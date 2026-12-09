@@ -1,6 +1,7 @@
 import GUI from "lil-gui";
 import type { App } from "../app";
-import { DUMMY_MODES } from "../sim/ai/trainingDummy";
+import { OPPONENTS } from "../app";
+import { DIFFICULTIES } from "../content/ai";
 import { addPoseEditor } from "./poseEditor";
 
 type Tunable =
@@ -32,7 +33,9 @@ export function createDevPanel(app: App): GUI {
 	const s = app.settings;
 
 	const match = gui.addFolder("Match");
-	match.add(s, "opponent", DUMMY_MODES).name("Dummy (1–5)").listen();
+	match.add(s, "opponent", OPPONENTS).name("Opponent (6 AI, 1–5 dummy)").listen();
+	match.add(s, "difficulty", DIFFICULTIES).name("AI level (7–9)").listen();
+	match.add(s, "watch").name("Watch AI vs AI (0)").listen();
 	match.add(s, "refillHealth").name("Refill health").listen();
 	match.add(s, "paused").name("Pause (P)").listen();
 	match.add({ step: () => app.stepOnce() }, "step").name("Step one tick (N)");

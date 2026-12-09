@@ -99,6 +99,14 @@ body {
 		-1px -1px 0 #000;
 }
 
+.hud-who {
+	font-size: 12px;
+	letter-spacing: 1px;
+	text-transform: uppercase;
+	opacity: 0.85;
+	text-shadow: 1px 1px 0 #000;
+}
+
 .hud-track {
 	position: relative;
 	width: 100%;

@@ -1,14 +1,20 @@
+import type { Difficulty } from "./content/ai";
 import { cityArena } from "./content/city";
 import { type FighterDef, heroes } from "./content/fighters";
 import { HumanController } from "./input/humanController";
 import type { GameView } from "./render/gameView";
-import { type DummyMode, TrainingDummy } from "./sim/ai/trainingDummy";
+import { FighterAI } from "./sim/ai/fighterAI";
+import { DUMMY_MODES, type DummyMode, TrainingDummy } from "./sim/ai/trainingDummy";
 import type { SimEvent } from "./sim/events";
 import type { InputFrame } from "./sim/input";
 import { FixedStepLoop } from "./sim/loop";
 import { type InputPair, Sim } from "./sim/sim";
 
 export type ReplayState = "none" | "running" | "match" | "mismatch";
+
+/** Who player 2 is: the AI opponent, or the practice dummy in one of its modes. */
+export type Opponent = "ai" | DummyMode;
+export const OPPONENTS: readonly Opponent[] = ["ai", ...DUMMY_MODES];
 
 export interface DevSettings {
 	paused: boolean;
@@ -17,7 +23,11 @@ export interface DevSettings {
 	showPhysics: boolean;
 	showHitboxes: boolean;
 	showStats: boolean;
-	opponent: DummyMode;
+	opponent: Opponent;
+	/** How good the AI opponent is. */
+	difficulty: Difficulty;
+	/** Watch: the AI plays player 1 too. */
+	watch: boolean;
 	/** Training: health refills a moment after a combo. */
 	refillHealth: boolean;
 }
@@ -48,7 +58,9 @@ export class App {
 		showPhysics: false,
 		showHitboxes: false,
 		showStats: true,
-		opponent: "stand",
+		opponent: "ai",
+		difficulty: "normal",
+		watch: false,
 		refillHealth: false,
 	};
 	replayState: ReplayState = "none";
@@ -62,6 +74,9 @@ export class App {
 	readonly restartListeners: ((sim: Sim) => void)[] = [];
 
 	private dummy: TrainingDummy;
+	private ai: FighterAI;
+	/** Plays player 1 in watch mode. */
+	private stand: FighterAI;
 	private replay: { log: InputPair[]; hash: string; endTick: number } | null = null;
 	private pendingSteps = 0;
 	private lastTime = 0;
@@ -79,6 +94,8 @@ export class App {
 		this.sim = sim;
 		this.human = new HumanController(window);
 		this.dummy = new TrainingDummy(seed);
+		this.ai = new FighterAI(seed, this.settings.difficulty, sim);
+		this.stand = new FighterAI(seed + 101, this.settings.difficulty, sim);
 		view.setSim(sim);
 	}
 
@@ -105,6 +122,8 @@ export class App {
 			this.sim.dispose();
 			this.sim = next;
 			this.dummy = new TrainingDummy(seed);
+			this.ai = new FighterAI(seed, this.settings.difficulty, next);
+			this.stand = new FighterAI(seed + 101, this.settings.difficulty, next);
 			this.replay = null;
 			this.replayState = "none";
 			this.slowmo = 0;
@@ -186,9 +205,17 @@ export class App {
 		const recorded = this.replay?.log[this.sim.tick];
 		if (recorded) return recorded;
 		const [me, them] = this.sim.fighters;
-		this.dummy.mode = this.settings.opponent;
-		this.sim.rules.refillHealth = this.settings.refillHealth;
-		return [human, this.dummy.think(them, me, this.sim.props ?? undefined)];
+		const props = this.sim.props ?? undefined;
+		const s = this.settings;
+		this.sim.rules.refillHealth = s.refillHealth;
+		this.ai.setDifficulty(s.difficulty);
+		this.stand.setDifficulty(s.difficulty);
+		// Both AIs watch every tick (they see the fight a little late, so they need to keep looking).
+		const ai = this.ai.think(them, me, props);
+		const p1 = s.watch ? this.stand.think(me, them, props) : human;
+		if (s.opponent === "ai") return [p1, ai];
+		this.dummy.mode = s.opponent;
+		return [p1, this.dummy.think(them, me, props)];
 	}
 
 	private checkReplay(): void {

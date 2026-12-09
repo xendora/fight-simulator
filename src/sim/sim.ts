@@ -157,6 +157,7 @@ export class Sim {
 		const ctx: CombatContext = {
 			tick: this.tick,
 			events: this.events,
+			room: (p, x, z, max) => this.solidAlong(p, x, z, max),
 			world: destruction
 				? {
 						smash: (p, d, s) => this.smashAt(p, d, s),
@@ -197,16 +198,16 @@ export class Sim {
 		const solid = isSolid(a) && isSolid(b);
 		const wa = want[0] as Vec3;
 		const wb = want[1] as Vec3;
-		const first = solid ? contactDepth(a, b, wa, wb) : null;
+		const first = solid ? easeApart(contactDepth(a, b, wa, wb), a, b) : null;
 		const da = first ? offset(wa, first, -first.depth / 2) : wa;
 		const db = first ? offset(wb, first, first.depth / 2) : wb;
 		let ma = this.collide(0, da, frozen[0] as boolean);
 		let mb = this.collide(1, db, frozen[1] as boolean);
 		// ...and if a wall stopped one of them taking its share, the other takes the rest.
-		const rest = solid ? contactDepth(a, b, ma.moved, mb.moved) : null;
+		const rest = solid ? easeApart(contactDepth(a, b, ma.moved, mb.moved), a, b) : null;
 		if (rest && rest.depth > 1e-4) {
 			ma = this.collide(0, offset(ma.moved, rest, -rest.depth), frozen[0] as boolean);
-			const left = contactDepth(a, b, ma.moved, mb.moved);
+			const left = easeApart(contactDepth(a, b, ma.moved, mb.moved), a, b);
 			if (left && left.depth > 1e-4) mb = this.collide(1, offset(mb.moved, left, left.depth), frozen[1] as boolean);
 		}
 
@@ -282,7 +283,9 @@ export class Sim {
 			}
 		}
 		if (!best) return;
-		const thrown = f.action.kind === "launched";
+		// Flying, or skidding along the floor after a hard knock.
+		const skidding = (f.action.kind === "knockdown" || f.action.kind === "ko") && Math.hypot(vel.x, vel.z) > 1;
+		const thrown = f.action.kind === "launched" || skidding;
 		const flying = thrown || f.action.kind === "pounce" || (f.action.kind === "stomp" && f.action.plunging);
 		let broke = 0;
 		// One slam per flight: a car shoved along by the body doesn't get hit again and again.
@@ -444,9 +447,7 @@ export class Sim {
 		props.lift(best, f.index);
 		f.holding = best;
 		f.holdingHalf = props.half(best).x;
-		// Face it to pick it up.
-		const p = props.position(best);
-		f.facing = Math.atan2(p.x - f.pos.x, p.z - f.pos.z);
+		// (They turn to face it as they bend for it: see holdProps.)
 		this.events.push({ type: "propLift", tick: this.tick, who: f.index, prop: best });
 		return true;
 	}
@@ -477,6 +478,8 @@ export class Sim {
 				if (k === "lift" || k === "carry" || k === "throwProp") f.action = freeAction();
 				continue;
 			}
+			// Turning to face it while bending to pick it up (at their usual turning speed).
+			if (k === "lift") faceToward(f, props.liftFrom(i));
 			if (k === "lift" || k === "carry" || k === "throwProp") props.carry(i, this.holdPoint(f), f.facing);
 			else this.putDown(f);
 		}
@@ -727,6 +730,54 @@ export class Sim {
 		return true;
 	}
 
+	/**
+	 * How far along a level line from a point (at chest height) the first
+	 * thing solid to fighters is: a wall, block, intact building or prop. Up
+	 * to `max`. For the AI, between ticks.
+	 */
+	solidAlong(from: Readonly<Vec3>, dirX: number, dirZ: number, max: number): number {
+		const len = Math.hypot(dirX, dirZ);
+		if (len < 1e-6) return max;
+		const ray = new RAPIER.Ray({ x: from.x, y: from.y + 1, z: from.z }, { x: dirX / len, y: 0, z: dirZ / len });
+		const hit = this.world.castRay(
+			ray,
+			max,
+			true,
+			RAPIER.QueryFilterFlags.EXCLUDE_KINEMATIC | RAPIER.QueryFilterFlags.EXCLUDE_SENSORS,
+			undefined,
+			undefined,
+			undefined,
+			(c) => this.blocksFighters(c.handle),
+		);
+		return hit ? hit.timeOfImpact : max;
+	}
+
+	/**
+	 * How far along a level line from a point (at chest height) the first
+	 * intact building wall is, up to `max`: something a body can be smashed
+	 * through. For the AI, between ticks.
+	 */
+	buildingAlong(from: Readonly<Vec3>, dirX: number, dirZ: number, max: number): number {
+		const d = this.destruction;
+		const len = Math.hypot(dirX, dirZ);
+		if (!d || len < 1e-6) return max;
+		const ray = new RAPIER.Ray({ x: from.x, y: from.y + 1, z: from.z }, { x: dirX / len, y: 0, z: dirZ / len });
+		const hit = this.world.castRay(
+			ray,
+			max,
+			true,
+			RAPIER.QueryFilterFlags.EXCLUDE_KINEMATIC | RAPIER.QueryFilterFlags.EXCLUDE_SENSORS,
+			undefined,
+			undefined,
+			undefined,
+			(c) => {
+				const chunk = d.chunkOf(c.handle);
+				return chunk !== undefined && d.state(chunk) === INTACT;
+			},
+		);
+		return hit ? hit.timeOfImpact : max;
+	}
+
 	private respawn(f: FighterState): void {
 		const spawn = lifted(this.arena.spawns[f.index]);
 		f.pos = { ...spawn };
@@ -816,7 +867,26 @@ const ACTION_CODES: ActionKind[] = [
 function isSolid(f: FighterState): boolean {
 	const k = f.action.kind;
 	if (k === "launched" && f.action.landDamage !== undefined && f.action.frame < 12) return false;
-	return k !== "knockdown" && k !== "getup" && k !== "ko" && k !== "held";
+	// Getting up is solid: someone standing over them gets eased aside as they rise.
+	return k !== "knockdown" && k !== "ko" && k !== "held";
+}
+
+/** Most an overlap that was already there (someone getting up under another) is undone in one tick, metres. */
+const EASE_APART = 0.1;
+
+/**
+ * Fighters never move into each other, but an overlap that was already
+ * there (one was lying down, or getting up, under the other) is undone a
+ * little each tick rather than all at once, so nobody is shoved across
+ * the ground in a single frame.
+ */
+function easeApart(c: Contact | null, a: FighterState, b: FighterState): Contact | null {
+	if (!c) return null;
+	const reach = a.def.radius + b.def.radius;
+	const was = Math.max(0, reach - Math.hypot(b.pos.x - a.pos.x, b.pos.z - a.pos.z));
+	const keep = Math.max(0, was - EASE_APART);
+	const depth = c.depth - keep;
+	return depth > 1e-4 ? { ...c, depth } : null;
 }
 
 interface Collided {

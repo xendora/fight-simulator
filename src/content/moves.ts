@@ -371,7 +371,9 @@ export const MOVES: Readonly<Record<MoveId, MoveDef>> = {
 		hitstun: 24,
 		blockstun: 16,
 		hitStop: 9,
-		knockback: [13, 0],
+		// Hard enough to take them off their feet and send them flying (through a wall, if one's there).
+		knockback: [13, 3],
+		launch: true,
 		hitbox: { at: [0, 1.05, 1.0], radius: 0.34 },
 		lunge: { speed: 3, from: 4, to: 12 },
 	}),

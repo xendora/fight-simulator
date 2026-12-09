@@ -53,11 +53,11 @@ function tackle(g: FighterState, v: FighterState, ctx: CombatContext): void {
 	}
 	setAction(g, "pounceMount", POUNCE.mount);
 	g.vel.x = 0;
-	g.vel.y = 0;
+	g.vel.y = Math.min(0, g.vel.y);
 	g.vel.z = 0;
-	g.pos.x = v.pos.x - dx * 0.15;
-	g.pos.z = v.pos.z - dz * 0.15;
-	g.pos.y = Math.min(g.pos.y, v.pos.y + 0.2);
+	// Onto them: the pouncer glides the last of the way over the first frames on top (see act()).
+	g.action.originX = v.pos.x - dx * 0.15;
+	g.action.originZ = v.pos.z - dz * 0.15;
 	g.facing = Math.atan2(dx, dz);
 	g.hitStop = POUNCE.hitStop;
 	v.hitStop = POUNCE.hitStop;

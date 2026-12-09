@@ -7,6 +7,8 @@ const hex = (c: number) => `#${c.toString(16).padStart(6, "0")}`;
 
 interface Side {
 	name: HTMLElement;
+	/** Who's playing it: you, the AI (and how good), or the dummy (and its mode). */
+	who: HTMLElement;
 	fill: HTMLElement;
 	ghost: HTMLElement;
 	combo: HTMLElement;
@@ -23,11 +25,14 @@ export class Hud {
 	private readonly moves: HTMLElement;
 	private calloutTimer = 0;
 
-	constructor(el: HTMLElement, app: App) {
+	constructor(
+		el: HTMLElement,
+		private readonly app: App,
+	) {
 		el.innerHTML = `
 			<div class="hud-bars">
-				<div class="hud-side p1"><span class="hud-name"></span><div class="hud-track"><div class="hud-ghost"></div><div class="hud-fill"></div></div></div>
-				<div class="hud-side p2"><span class="hud-name"></span><div class="hud-track"><div class="hud-ghost"></div><div class="hud-fill"></div></div></div>
+				<div class="hud-side p1"><span class="hud-name"></span><div class="hud-track"><div class="hud-ghost"></div><div class="hud-fill"></div></div><span class="hud-who"></span></div>
+				<div class="hud-side p2"><span class="hud-name"></span><div class="hud-track"><div class="hud-ghost"></div><div class="hud-fill"></div></div><span class="hud-who"></span></div>
 			</div>
 			<div class="hud-combo p1"></div>
 			<div class="hud-combo p2"></div>
@@ -38,6 +43,7 @@ export class Hud {
 			const root = el.querySelector(`.hud-side.${cls}`) as HTMLElement;
 			return {
 				name: root.querySelector(".hud-name") as HTMLElement,
+				who: root.querySelector(".hud-who") as HTMLElement,
 				fill: root.querySelector(".hud-fill") as HTMLElement,
 				ghost: root.querySelector(".hud-ghost") as HTMLElement,
 				combo: el.querySelector(`.hud-combo.${cls}`) as HTMLElement,
@@ -142,7 +148,14 @@ export class Hud {
 
 	/** Called every frame. */
 	update(sim: Sim, dt: number): void {
+		const set = this.app.settings;
+		const who = [
+			set.watch ? `AI · ${set.difficulty}` : "You",
+			set.opponent === "ai" ? `AI · ${set.difficulty}` : `Dummy · ${set.opponent}`,
+		];
 		for (const [i, s] of this.sides.entries()) {
+			const label = who[i] as string;
+			if (s.who.textContent !== label) s.who.textContent = label;
 			const f = sim.fighters[i];
 			if (!f) continue;
 			const hp = f.hp / f.def.maxHp;

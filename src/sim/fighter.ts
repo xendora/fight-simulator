@@ -107,6 +107,13 @@ export interface ActionState {
 	charging?: boolean;
 	/** Set when a charged strike is let go: 0 (just charged) to 1 (full power). */
 	power?: number;
+	/**
+	 * A strike that connected: where it met the opponent's body (world), so
+	 * the striking hand or foot can be drawn touching it.
+	 */
+	strikeAt?: Vec3;
+	/** Launched: already bounced off the floor once (the next landing skids). */
+	bounced?: boolean;
 	/** Flying: already slammed into something this flight (it only hurts once). */
 	slammed?: boolean;
 	/** Landing: how hard it was, 0 (a drop of about 2 m) to 1 (the highest jump). */
@@ -117,6 +124,8 @@ export interface ActionState {
 	stompFrom?: number;
 	stompHold?: number;
 	plunging?: boolean;
+	/** Stomp: the frame the plunge began. */
+	plungeFrom?: number;
 }
 
 /** Where on the body the last blow landed, for hit reactions. */

@@ -65,7 +65,7 @@ export function resolveGrabs(fighters: readonly [FighterState, FighterState], ct
 	// Someone lying on the floor can be taken by the ankle.
 	for (const g of fighters) {
 		const v = fighters[1 - g.index] as FighterState;
-		if (g.hitStop === 0 && reaching(g) && legGrabbable(g, v)) {
+		if (g.hitStop === 0 && reaching(g) && legGrabbable(g, v) && roomToSwing(g, v, ctx)) {
 			startLegSmash(g, v, ctx);
 			return;
 		}
@@ -209,13 +209,18 @@ function thrownSpot(g: FighterState, v: FighterState, frame: number): { x: numbe
 }
 
 /** The victim rides the throw: pulled off balance, loaded on the hip, rotated over it. */
+/** Frames over which a thrown body is eased onto the throw's path. */
+const THROW_EASE_IN = 4;
+
 function thrownMove(v: FighterState, g: FighterState): Vec3 {
 	const spot = thrownSpot(g, v, g.action.frame);
 	v.facing = Math.atan2(g.action.dirX ?? 0, g.action.dirZ ?? 0);
 	v.vel.x = 0;
 	v.vel.z = 0;
 	const m = fall(v);
-	return { x: spot.x - v.pos.x, y: m.y, z: spot.z - v.pos.z };
+	// Onto the throw's path over its first few frames (wherever the hold had them), not in one jump.
+	const k = Math.min(1, (g.action.frame + 1) / THROW_EASE_IN);
+	return { x: (spot.x - v.pos.x) * k, y: m.y, z: (spot.z - v.pos.z) * k };
 }
 
 function startFinish(g: FighterState, v: FighterState, finish: GrabFinish, ctx: CombatContext): void {
@@ -351,6 +356,29 @@ function legGrabbable(g: FighterState, v: FighterState): boolean {
 	const fx = v.pos.x + Math.sin(v.facing) * LEG_SMASH.leg * bodyScale(v.def);
 	const fz = v.pos.z + Math.cos(v.facing) * LEG_SMASH.leg * bodyScale(v.def);
 	return Math.hypot(fx - g.pos.x, fz - g.pos.z) <= g.def.radius + LEG_SMASH.reach * bodyScale(g.def);
+}
+
+/**
+ * Is there room to swing them? The swing carries the body over the grabber's
+ * head from one side to the other, so it needs clear space both ways along
+ * it (low down too). Nobody is swung through a wall, a block or a car.
+ */
+function roomToSwing(g: FighterState, v: FighterState, ctx: CombatContext): boolean {
+	const room = ctx.room;
+	if (!room) return true;
+	let dx = v.pos.x - g.pos.x;
+	let dz = v.pos.z - g.pos.z;
+	const d = Math.hypot(dx, dz) || 1;
+	dx /= d;
+	dz /= d;
+	const need = LEG_SMASH.room * pairScale(g, v);
+	// From where the swing turns: the spot the grabber steps to (see startLegSmash).
+	const start = smashPath(0).pelvis.fwd * pairScale(g, v);
+	for (const lift of [0, -0.6]) {
+		const from = { x: v.pos.x - dx * start, y: g.pos.y + lift, z: v.pos.z - dz * start };
+		if (room(from, dx, dz, need) < need || room(from, -dx, -dz, need) < need) return false;
+	}
+	return true;
 }
 
 /**

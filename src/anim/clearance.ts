@@ -94,6 +94,9 @@ interface Part {
 /** How much a part may still overlap a surface (metres): touching, not inside. */
 export const CLEAR_TOLERANCE = 0.005;
 
+/** A solid whose underside is this close to the floor (or below it) stands on the floor. */
+const GROUNDED = 0.05;
+
 export class Clearance {
 	private readonly boxes: Box[];
 	private readonly parts: Part[] = [];
@@ -141,7 +144,8 @@ export class Clearance {
 		shift.x = 0;
 		shift.y = 0;
 		shift.z = 0;
-		for (let round = 0; round < 4; round++) {
+		// (Up to eight rounds: a body lying in a corner can touch the floor and both walls at once.)
+		for (let round = 0; round < 8; round++) {
 			// Push out along each axis by the most any part needs (both ways, if squeezed).
 			let px = 0;
 			let nx = 0;
@@ -307,7 +311,11 @@ export class Clearance {
 		let mz = dz - qz;
 		const dist = Math.hypot(mx, my, mz);
 		if (dist >= radius) return false;
-		if (dist > 1e-9) {
+		// Something standing on the floor has nothing under it: never push a part down
+		// out of its underside (straight into the floor). Out through an open side instead.
+		const grounded = b.cy - (Math.abs(m[3]) * b.hx + Math.abs(m[4]) * b.hy + Math.abs(m[5]) * b.hz) <= GROUNDED;
+		const down = dist > 1e-9 && m[3] * mx + m[4] * my + m[5] * mz < -0.5 * dist;
+		if (dist > 1e-9 && !(grounded && down)) {
 			// Outside but too close: straight out to the surface plus the radius.
 			const k = (radius - dist) / dist;
 			mx *= k;
@@ -333,6 +341,7 @@ export class Clearance {
 			const consider = (t: number, d: number, h: number, axisIndex: 0 | 1 | 2) => {
 				if (!open(t, h)) return;
 				const side = toward ? Math.sign(t) : Math.sign(d || 1);
+				if (grounded && side * (m[3 + axisIndex] as number) < -0.5) return;
 				const e = side * h - d;
 				if (Math.abs(e) >= best.size) return;
 				best.size = Math.abs(e);

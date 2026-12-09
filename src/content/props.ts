@@ -67,6 +67,9 @@ export function cityProps(): PropDef[] {
 		{ kind: "crate", at: { x: 13.5, z: 13.8 }, yaw: 0.1 },
 		{ kind: "crate", at: { x: 14.4, z: 13.9 }, yaw: 0.5 },
 		{ kind: "crate", at: { x: 12.6, z: 13.5 }, yaw: 0 },
+		// And either side of the kiosk, by where fights start.
+		{ kind: "crate", at: { x: -5.6, z: -19.6 }, yaw: 0.25 },
+		{ kind: "crate", at: { x: 5.8, z: -19.4 }, yaw: -0.4 },
 	];
 	return props;
 }

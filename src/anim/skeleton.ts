@@ -123,6 +123,7 @@ function rotate(out: V, r: Readonly<Q>, x: number, y: number, z: number, base?: 
 const tmpA: Q = [0, 0, 0, 1];
 const tmpB: Q = [0, 0, 0, 1];
 const pole = v();
+const steady = v();
 const target = v();
 
 /**
@@ -169,9 +170,13 @@ export function solveSkeleton(
 		const shoulder = L ? out.shoulderL : out.shoulderR;
 		rotate(shoulder, out.qChest, side * BODY.shoulderOut * bulk, BODY.shoulderUp, 0, out.chest);
 		place(L ? p.handL : p.handR, target);
+		// (Unfolded first: keeping hands out of walls has the last word.)
+		unfold(shoulder, target, out.qBody);
 		fixLimb?.(L ? "handL" : "handR", target);
 		const e = L ? p.elbowL : p.elbowR;
 		rotate(pole, out.qBody, e[0], e[1], e[2]);
+		// Elbows otherwise go out to the side (never along an arm hanging down and back).
+		rotate(steady, out.qBody, side, 0, -0.2);
 		solveTwoBone(
 			shoulder,
 			target,
@@ -180,6 +185,7 @@ export function solveSkeleton(
 			pole,
 			L ? out.elbowL : out.elbowR,
 			L ? out.fistL : out.fistR,
+			steady,
 		);
 
 		const hip = L ? out.hipL : out.hipR;
@@ -188,9 +194,47 @@ export function solveSkeleton(
 		fixLimb?.(L ? "footL" : "footR", target);
 		const k = L ? p.kneeL : p.kneeR;
 		rotate(pole, out.qBody, k[0], k[1], k[2]);
-		solveTwoBone(hip, target, BODY.thigh, BODY.shin, pole, L ? out.kneeL : out.kneeR, L ? out.ankleL : out.ankleR);
+		// Knees otherwise go forward and a little out.
+		rotate(steady, out.qBody, side * 0.25, 0, 1);
+		solveTwoBone(
+			hip,
+			target,
+			BODY.thigh,
+			BODY.shin,
+			pole,
+			L ? out.kneeL : out.kneeR,
+			L ? out.ankleL : out.ankleR,
+			steady,
+		);
 	}
 	return out;
+}
+
+/**
+ * An arm folded flat (the hand almost at the shoulder) has no steady
+ * direction: a couple of centimetres of hand movement would swing the elbow
+ * right round. Keep the hand at least this far out, easing it forward and down.
+ */
+const MIN_ARM = 0.2;
+const unfoldDir = v();
+function unfold(shoulder: V, target: V, qBody: Readonly<Q>): void {
+	const dx = target.x - shoulder.x;
+	const dy = target.y - shoulder.y;
+	const dz = target.z - shoulder.z;
+	const d = Math.hypot(dx, dy, dz);
+	if (d >= MIN_ARM) return;
+	rotate(unfoldDir, qBody, 0, -0.5, 1);
+	const push = (MIN_ARM - d) * 2;
+	let x = dx + unfoldDir.x * push;
+	let y = dy + unfoldDir.y * push;
+	let z = dz + unfoldDir.z * push;
+	const l = Math.hypot(x, y, z) || 1;
+	x *= MIN_ARM / l;
+	y *= MIN_ARM / l;
+	z *= MIN_ARM / l;
+	target.x = shoulder.x + x;
+	target.y = shoulder.y + y;
+	target.z = shoulder.z + z;
 }
 
 /** Rotate a rig-space offset by one of the joint orientations (for callers placing things on the body). */

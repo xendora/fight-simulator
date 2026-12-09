@@ -30,6 +30,8 @@ test.beforeEach(async ({ page }) => {
 	});
 	await page.goto("/");
 	await page.waitForFunction(() => window.__fight?.ready === true);
+	// Most tests drive player 1 against a still opponent: the standing dummy.
+	await page.keyboard.press("Digit1");
 	test.info().attach("errors", { body: JSON.stringify(errors) });
 	expect(errors).toEqual([]);
 });
@@ -124,4 +126,20 @@ test("a knockout shows K.O. and starts a new fight", async ({ page }) => {
 	await page.keyboard.press("KeyJ");
 	await expect(page.locator(".hud-banner")).toHaveText("K.O.");
 	await expect.poll(async () => (await state(page)).tick, { timeout: 15_000 }).toBeLessThan(60);
+});
+
+test("the AI opponent comes and fights", async ({ page }) => {
+	await page.keyboard.press("Digit6");
+	await page.evaluate(() => {
+		const app = window.__fight?.app;
+		if (!app) throw new Error("game not ready");
+		const w = window as unknown as { aiAttacks: number };
+		w.aiAttacks = 0;
+		app.eventListeners.push((events) => {
+			for (const e of events) if (e.type === "attack" && e.who === 1) w.aiAttacks++;
+		});
+	});
+	await waitTicks(page, 60 * 6);
+	const attacks = await page.evaluate(() => (window as unknown as { aiAttacks: number }).aiAttacks);
+	expect(attacks).toBeGreaterThan(0);
 });

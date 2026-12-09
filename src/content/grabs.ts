@@ -187,6 +187,8 @@ export const LEG_SMASH = {
 	land: { id: "legSmash", name: "Leg smash", duration: 0, impact: 0, damage: 1.5, hitStop: 8, down: 44 } as FinishDef,
 	/** Ankle to pelvis, standard body. */
 	leg: 0.88,
+	/** Clear space needed both ways along the swing (from the grabber, standard bodies), metres. */
+	room: 2.6,
 } as const;
 
 /**

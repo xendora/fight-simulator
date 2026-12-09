@@ -1,5 +1,6 @@
 import { App } from "./app";
 import { Sfx } from "./audio/sfx";
+import { DIFFICULTIES } from "./content/ai";
 import { createDevPanel } from "./dev/devPanel";
 import { StatsOverlay } from "./dev/statsOverlay";
 import { GameView } from "./render/gameView";
@@ -49,6 +50,11 @@ async function main(): Promise<void> {
 		else if (e.code === "KeyR") void app.restart();
 		else if (e.code === "KeyM") hud.toggleMoveList();
 		else if (/^Digit[1-5]$/.test(e.code)) s.opponent = DUMMY_MODES[Number(e.code.slice(5)) - 1] ?? s.opponent;
+		else if (e.code === "Digit6") s.opponent = "ai";
+		else if (/^Digit[7-9]$/.test(e.code)) {
+			s.opponent = "ai";
+			s.difficulty = DIFFICULTIES[Number(e.code.slice(5)) - 7] ?? s.difficulty;
+		} else if (e.code === "Digit0") s.watch = !s.watch;
 	});
 
 	await view.warmUp();

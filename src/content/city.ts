@@ -141,9 +141,11 @@ export function cityArena(): CityDef {
 		blocks,
 		structures,
 		props: cityProps(),
+		// On the south side of the plaza, each with a building at their back (the corner shop
+		// and the apartments) and the kiosk beside them: there's something to be smashed into.
 		spawns: [
-			{ x: -4, y: 0, z: 0 },
-			{ x: 4, y: 0, z: 0 },
+			{ x: -3.5, y: 0, z: -16 },
+			{ x: 3.5, y: 0, z: -16 },
 		],
 	};
 }

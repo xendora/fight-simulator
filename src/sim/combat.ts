@@ -70,6 +70,8 @@ export interface CombatContext {
 	tick: number;
 	events: SimEvent[];
 	world?: WorldHooks;
+	/** How far along a level line from a point the first solid thing is (up to max), if known. */
+	room?: (from: Vec3, dirX: number, dirZ: number, max: number) => number;
 }
 
 /** States a combo carries on through (a leg smash's victim is held between its hits). */
@@ -228,7 +230,10 @@ export function decide(f: FighterState, opp: FighterState, input: InputFrame, ct
 			if (!a.plunging) {
 				const held = isHeld(input, Button.Dodge);
 				if (held && (a.stompHold ?? 0) < STOMP.holdMax) a.stompHold = (a.stompHold ?? 0) + 1;
-				else if (a.frame >= STOMP.hang) a.plunging = true;
+				else if (a.frame >= STOMP.hang) {
+					a.plunging = true;
+					a.plungeFrom = a.frame;
+				}
 			}
 			break;
 		// Grab holds and finishes are run by grab.ts.
@@ -496,10 +501,25 @@ export function act(f: FighterState, input: InputFrame): Vec3 {
 		}
 		case "launched":
 			return coast(f, 0);
+		case "knockdown":
+		case "ko":
+			// Skidding to a stop after a hard landing.
+			return coast(f, TUMBLE.skidDecel);
 		case "pounce":
 			// Crouched until the leap, then flying on its arc.
 			return a.frame <= POUNCE.crouch ? coast(f, 60) : coast(f, 0);
 		case "pounceMount":
+			if (a.originX !== undefined && a.originZ !== undefined && a.frame < MOUNT_GLIDE) {
+				// Settle onto them over a few frames, not in one leap.
+				const k = 1 / (MOUNT_GLIDE - a.frame);
+				const mx = (a.originX - f.pos.x) * k;
+				const mz = (a.originZ - f.pos.z) * k;
+				f.vel.x = 0;
+				f.vel.z = 0;
+				const drop = fall(f);
+				return { x: mx, y: drop.y, z: mz };
+			}
+			return coast(f, 60);
 		case "pounceMiss":
 		case "lift":
 			return coast(f, 60);
@@ -516,7 +536,8 @@ export function act(f: FighterState, input: InputFrame): Vec3 {
 			}
 			f.vel.x = input.moveX * STOMP.drift;
 			f.vel.z = input.moveZ * STOMP.drift;
-			f.vel.y = -STOMP.speed;
+			// Into the plunge over a few frames (from hanging still to full speed in one would look like a jump cut).
+			f.vel.y = -STOMP.speed * Math.min(1, (a.frame - (a.plungeFrom ?? a.frame) + 1) / PLUNGE_RAMP);
 			return { x: f.vel.x * DT, y: f.vel.y * DT, z: f.vel.z * DT };
 		}
 		case "grab":
@@ -534,6 +555,25 @@ export function act(f: FighterState, input: InputFrame): Vec3 {
 			return coast(f, 30);
 	}
 }
+
+/**
+ * A body knocked flying hard doesn't stop where it lands: it bounces once
+ * (from this speed, m/s, keeping this share of it and rising by this share)
+ * and then skids along on its back, slowing at skidDecel (m/s²), if it's
+ * still going faster than skidFrom.
+ */
+export const TUMBLE = { bounceFrom: 8, keep: 0.75, rise: 0.25, skidFrom: 2.5, skidDecel: 9 } as const;
+/** Landing speed treated as the hardest bounce (for the thud). */
+const SMASH_SPEED = 16;
+
+/** The least upward speed (m/s) a standing fighter knocked off their feet leaves the floor with. */
+const MIN_LIFT = 4.5;
+
+/** Frames a stomp takes to reach full plunging speed. */
+const PLUNGE_RAMP = 3;
+
+/** Frames a pouncer takes to settle on top of the one they tackled. */
+const MOUNT_GLIDE = 6;
 
 /** Falling faster than this (m/s, about a 2 m drop) lands hard enough to need a moment to recover. */
 export const HARD_LANDING = 11;
@@ -560,8 +600,31 @@ export function landFromFall(f: FighterState, wasGrounded: boolean, fallSpeed: n
 export function afterMove(f: FighterState, ctx: CombatContext): void {
 	const a = f.action;
 	if (a.kind === "launched" && f.grounded && a.frame > 2) {
-		f.vel.x = 0;
-		f.vel.z = 0;
+		const speed = Math.hypot(f.vel.x, f.vel.z);
+		// Knocked flying hard: bounce once off the floor and carry on...
+		if (a.landDamage === undefined && !a.bounced && speed >= TUMBLE.bounceFrom) {
+			const slammed = a.slammed;
+			setAction(f, "launched");
+			f.action.bounced = true;
+			f.action.slammed = slammed;
+			f.vel.x *= TUMBLE.keep;
+			f.vel.z *= TUMBLE.keep;
+			f.vel.y = speed * TUMBLE.rise;
+			f.grounded = false;
+			ctx.events.push({
+				type: "land",
+				tick: ctx.tick,
+				who: f.index,
+				point: { ...f.pos },
+				strength: Math.min(1, speed / SMASH_SPEED),
+			});
+			return;
+		}
+		// ...then skid along on their back (see act()), rather than stopping dead.
+		if (speed < TUMBLE.skidFrom) {
+			f.vel.x = 0;
+			f.vel.z = 0;
+		}
 		if (f.koed) {
 			setAction(f, "ko");
 		} else {
@@ -738,8 +801,24 @@ function applyParry({ attacker, victim, move, point }: Contact, ctx: CombatConte
 	});
 }
 
+/** How far the drawn body's surface is from its middle (standard body); the collision capsule is wider. */
+const BODY_SURFACE = 0.17;
+
+/** Where a strike meets the drawn body: on its surface, toward the strike, at the strike's height. */
+function strikeSpot(victim: Readonly<FighterState>, point: Vec3): Vec3 {
+	const dx = point.x - victim.pos.x;
+	const dz = point.z - victim.pos.z;
+	const d = Math.hypot(dx, dz) || 1;
+	const s = bodyScale(victim.def);
+	const r = BODY_SURFACE * s;
+	// Between the hips and the head of a standing body.
+	const y = Math.min(victim.pos.y + 1.55 * s, Math.max(victim.pos.y + 0.6 * s, point.y));
+	return { x: victim.pos.x + (dx / d) * r, y, z: victim.pos.z + (dz / d) * r };
+}
+
 function applyBlock({ attacker, victim, move, point }: Contact, ctx: CombatContext): void {
 	attacker.action.connected = true;
+	attacker.action.strikeAt = strikeSpot(victim, point);
 	airContact(attacker);
 	attacker.action.hits++;
 	setAction(victim, "blockstun", move.blockstun);
@@ -775,6 +854,7 @@ function applyBlock({ attacker, victim, move, point }: Contact, ctx: CombatConte
 
 function applyHit({ attacker, victim, move, point }: Contact, counter: boolean, ctx: CombatContext): void {
 	attacker.action.connected = true;
+	attacker.action.strikeAt = strikeSpot(victim, point);
 	airContact(attacker);
 	attacker.action.hits++;
 	const boost = chargeBoost(attacker.action);
@@ -818,7 +898,12 @@ function applyHit({ attacker, victim, move, point }: Contact, counter: boolean, 
 		victim.vel.x = fwd.x * kbF;
 		victim.vel.z = fwd.z * kbF;
 	}
-	if (launch) victim.grounded = false;
+	if (launch) {
+		victim.grounded = false;
+		// Knocked off their feet from standing: always a little lift, so they're seen to go over
+		// (a few centimetres would be snapped straight back to the floor, and they'd drop flat at once).
+		if (!airborne && !move.spike) victim.vel.y = Math.max(victim.vel.y, MIN_LIFT);
+	}
 
 	const charged = attacker.action.power === undefined ? 0 : 2 + Math.round(CHARGE.hitStop * power);
 	const stop = move.hitStop + (counter ? COUNTER_HITSTOP : 0) + charged;
