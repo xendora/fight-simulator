@@ -85,6 +85,24 @@ export class Sfx {
 				case "pounce":
 					this.whoosh(0.18);
 					break;
+				case "smash":
+					// Crumbling masonry: a low thud and a long gritty crash.
+					this.thump(0.5 + 0.5 * e.strength, false, 40);
+					this.noiseBurst(0.4 + 0.4 * e.strength, 0.35 + Math.min(0.5, e.chunks * 0.05), "lowpass", 900);
+					this.noiseBurst(0.25, 0.25, "bandpass", 2400, 0.7);
+					break;
+				case "propLift":
+					this.whoosh(0.06);
+					break;
+				case "propThrow":
+					this.whoosh(0.22);
+					break;
+				case "propHit":
+					// A clang off metal, a knock off wood or concrete; a crash when it breaks.
+					this.noiseBurst(0.3 + 0.3 * e.strength, e.broke ? 0.4 : 0.12, "bandpass", 1600, 1.2);
+					this.tone("square", 420 + 200 * e.strength, 180, 0.06 + 0.06 * e.strength, 0.18);
+					if (e.broke) this.thump(0.6, false, 60);
+					break;
 				case "land":
 					this.thump(0.25 + 0.45 * e.strength, false, 50);
 					break;

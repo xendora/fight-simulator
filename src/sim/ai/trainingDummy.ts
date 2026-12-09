@@ -1,8 +1,10 @@
 import { GRAB, LEG_SMASH } from "../../content/grabs";
 import { type ComboPath, comboPaths, MOVES, type MoveId } from "../../content/moves";
 import { CHARGE, POUNCE } from "../../content/power";
+import { canLift, THROW } from "../../content/props";
 import type { FighterState } from "../fighter";
 import { Button, type InputFrame, makeInput, NEUTRAL } from "../input";
+import type { Props } from "../props";
 import { Rng } from "../rng";
 import { PlaceholderBot } from "./placeholderBot";
 
@@ -30,7 +32,8 @@ const GRAB_RANGE = 1.5;
  * - parry: parries your strikes, then punishes the stun with a combo; breaks most grabs
  * - attack: walks up and throws strings from the whole move list at you,
  *   grabs now and then and charges up strikes (both more often when you
- *   block), jumps in to stomp or pounces from further out, and if you're
+ *   block), jumps in to stomp or pounces from further out, picks up crates,
+ *   barriers (and cars, if strong enough) to throw at you, and if you're
  *   down, takes you by the leg
  * - wander: the old placeholder bot
  */
@@ -51,6 +54,8 @@ export class TrainingDummy {
 	private breakAt = -1;
 	/** Ticks spent pressing grab at a fallen player's feet (alternate press and release). */
 	private tap = 0;
+	/** The prop being fetched to throw (-1: none). */
+	private fetch = -1;
 	/** The player's knockdown last decided on, and whether to go for the leg this time. */
 	private downSeen: FighterState["action"] | null = null;
 	private legChoice = false;
@@ -67,7 +72,7 @@ export class TrainingDummy {
 		this.wanderer = new PlaceholderBot(seed);
 	}
 
-	think(self: Readonly<FighterState>, other: Readonly<FighterState>): InputFrame {
+	think(self: Readonly<FighterState>, other: Readonly<FighterState>, props?: Readonly<Props>): InputFrame {
 		switch (this.mode) {
 			case "stand":
 				return NEUTRAL;
@@ -76,7 +81,7 @@ export class TrainingDummy {
 			case "parry":
 				return this.parry(self, other);
 			case "attack":
-				return this.attack(self, other);
+				return this.attack(self, other, props);
 			case "wander":
 				return this.wanderer.think(self, other);
 		}
@@ -130,9 +135,11 @@ export class TrainingDummy {
 		return NEUTRAL;
 	}
 
-	private attack(self: Readonly<FighterState>, other: Readonly<FighterState>): InputFrame {
+	private attack(self: Readonly<FighterState>, other: Readonly<FighterState>, props?: Readonly<Props>): InputFrame {
 		const breakOut = this.escape(self, 0.35);
 		if (breakOut) return breakOut;
+		const thrown = this.throwing(self, other, props);
+		if (thrown) return thrown;
 		if (this.charge) return this.charging(self);
 		if (this.stompPlan) return this.stomp(self, other);
 		if (this.queue.length > 0 || this.rest > 0) return this.playString(self, other);
@@ -191,6 +198,67 @@ export class TrainingDummy {
 			this.legChoice = this.rng.chance(0.5);
 		}
 		return this.legChoice;
+	}
+
+	/**
+	 * Throwing things: now and then, with the player out of reach, fetch a
+	 * prop nearby and lift it; with one overhead, close to a good range and
+	 * throw it. Returns null when not busy with that.
+	 */
+	private throwing(
+		self: Readonly<FighterState>,
+		other: Readonly<FighterState>,
+		props?: Readonly<Props>,
+	): InputFrame | null {
+		if (!props) return null;
+		const k = self.action.kind;
+		const dx = other.pos.x - self.pos.x;
+		const dz = other.pos.z - self.pos.z;
+		const dist = Math.hypot(dx, dz) || 1;
+		if (k === "lift" || k === "throwProp") return NEUTRAL;
+		if (k === "carry") {
+			this.fetch = -1;
+			// Get into range, then let fly.
+			if (dist < 3) return makeInput(-dx / dist, -dz / dist, 0);
+			if (dist > 15) return makeInput(dx / dist, dz / dist, 0);
+			return this.rng.chance(0.06) ? makeInput(0, 0, Button.Punch) : NEUTRAL;
+		}
+		if (k !== "free") {
+			this.fetch = -1;
+			return null;
+		}
+		if (this.fetch < 0 && this.cooldown === 0 && dist > THROW.clearOf + 2 && this.rng.chance(0.012)) {
+			let best = -1;
+			let bestD = 7;
+			for (let i = 0; i < props.count; i++) {
+				if (!props.loose(i) || !canLift(props.kind(i), self.def.power)) continue;
+				const d = props.distanceTo(i, self.pos);
+				if (d < bestD) {
+					best = i;
+					bestD = d;
+				}
+			}
+			this.fetch = best;
+		}
+		const i = this.fetch;
+		if (i < 0) return null;
+		if (!props.loose(i) || dist < THROW.clearOf) {
+			this.fetch = -1;
+			return null;
+		}
+		// Walk up to it, then pick it up (pressing grab on alternate ticks).
+		const p = props.position(i);
+		const px = p.x - self.pos.x;
+		const pz = p.z - self.pos.z;
+		const pd = Math.hypot(px, pz) || 1;
+		if (
+			props.distanceTo(i, { x: self.pos.x, y: self.pos.y + 0.4, z: self.pos.z }) >
+			self.def.radius + THROW.reach * 0.6
+		) {
+			return makeInput(px / pd, pz / pd, 0);
+		}
+		this.cooldown = this.rng.int(80, 160);
+		return makeInput(0, 0, this.tap++ % 2 === 0 ? Button.Grab : 0);
 	}
 
 	/** Walk to the fallen player's feet and take them by the ankle. */

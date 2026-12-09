@@ -30,6 +30,7 @@ async function main(): Promise<void> {
 	const sfx = new Sfx(window);
 	app.eventListeners.push((events, a) => {
 		view.effects.handle(events, a.sim);
+		view.handleWorld(events);
 		sfx.handle(events);
 	});
 	app.onFrameListeners.push((gameDt) => hud.update(app.sim, gameDt));

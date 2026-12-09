@@ -4,6 +4,7 @@ import { CLEAR_TOLERANCE, Clearance } from "../src/anim/clearance";
 import { POSES } from "../src/anim/poses";
 import { newJoints, solveSkeleton } from "../src/anim/skeleton";
 import { type ArenaDef, testArena } from "../src/content/arena";
+import { cityArena } from "../src/content/city";
 import { bodyScale, heroes } from "../src/content/fighters";
 import { TrainingDummy } from "../src/sim/ai/trainingDummy";
 import { Sim } from "../src/sim/sim";
@@ -49,29 +50,37 @@ describe("no clipping", () => {
 		["against a boundary wall", [27.5, 0], [29, 0]],
 		["in a corner", [28, 28], [29, 29.2]],
 		["beside a block", [-10, -5.6], [-10, -6.6]],
+		["in the city, by a building they smash", [0, -15.5], [0, -17]],
+		["in the city, by the tall apartments", [14, -14], [14.5, -15.5]],
+		["in the city, among cars, crates and a lamp post", [9.5, -7], [11, -9.5]],
 	];
 
 	it.each(places)(
 		"a long fight %s never draws anyone inside anything",
 		async (where, a, b) => {
-			const arena: ArenaDef = testArena();
+			const arena: ArenaDef = where.startsWith("in the city") ? cityArena() : testArena();
 			arena.spawns = [
 				{ x: a[0], y: 0, z: a[1] },
 				{ x: b[0], y: 0, z: b[1] },
 			];
-			const clearance = new Clearance(arena);
 			const joints = newJoints();
 			const shift = { x: 0, y: 0, z: 0 };
 			const open = where === "in the open";
 			const problems: string[] = [];
 			for (const seed of [1, 2]) {
 				const sim = await Sim.create({ arena, seed });
+				// Buildings count as solid while intact, and stop counting as they break.
+				const clearance = new Clearance(arena, sim.destruction ?? undefined, sim.props ?? undefined);
 				const dummies = [new TrainingDummy(seed * 7), new TrainingDummy(seed * 13)];
 				for (const d of dummies) d.mode = "attack";
 				const animators = [new Animator(), new Animator()];
 				for (let t = 0; t < 60 * 40; t++) {
 					const [f0, f1] = sim.fighters;
-					sim.step([(dummies[0] as TrainingDummy).think(f0, f1), (dummies[1] as TrainingDummy).think(f1, f0)]);
+					const props = sim.props ?? undefined;
+					sim.step([
+						(dummies[0] as TrainingDummy).think(f0, f1, props),
+						(dummies[1] as TrainingDummy).think(f1, f0, props),
+					]);
 					sim.drainEvents();
 					// Keep the fight going.
 					for (const f of sim.fighters) {

@@ -17,9 +17,15 @@ export PATH="$HOME/.nvm/versions/node/v24.18.0/bin:$PATH"
 ## Layout
 
 - `src/sim/`: the game rules. A fixed 60 Hz, deterministic simulation. It never imports rendering, input, audio, UI, `anim/` or three.js; `tests/architecture.test.ts` enforces this.
-- `src/content/`: data, such as moves, grabs, power moves, damage units, fighters and the arena.
+- `src/content/`: data, such as moves, grabs, power moves, damage units, fighters, the arenas, the city (`city.ts`) and street props (`props.ts`).
 - `src/anim/`: purely visual and headless-testable. Covers poses, the animator, the skeleton (`skeleton.ts`) and clearance (`clearance.ts`).
 - `src/render/`, `src/ui/`, `src/audio/`, `src/input/`: three.js drawing, HUD, sound and controls. They react to `SimEvent`s and never change the simulation.
+
+The game is played in the city (`cityArena()`); tests mostly use the plain `testArena()`.
+
+- **Buildings** are destructible chunks (`src/sim/destruction.ts`). Intact chunks are fixed bodies and block fighters. Broken ones are loose debris that doesn't block them.
+- **Street props** (`src/sim/props.ts`) block fighters unless snapped, carried or flying.
+- **Which colliders block fighters** is decided in `Sim.blocksFighters`, answered from our own records. Never call into Rapier from inside a character-controller query.
 
 ## Rules
 
@@ -31,8 +37,9 @@ How it is kept:
 
 - **One body shape.** Where every joint is comes only from `solveSkeleton` in `src/anim/skeleton.ts`. Both the drawn rig (`HeroRig.applyJoints`) and the clearance checks use it, so what is checked is what is drawn. Don't place body parts any other way.
 - **Clearance runs last.** Each frame, `GameView.render` calls `FighterView.keepClear` for every fighter after posing and after `attachTo`. `Clearance` slides hands and feet out of surfaces before the limbs are solved, then moves the whole body clear of anything still overlapping. Never draw a fighter after it, skip it, or move a fighter's root once it has run.
+- **Clearance knows everything solid:** arena blocks, intact building chunks (rebuilt when any break) and solid props (read fresh each fit, at any rotation). Anything new that is solid to fighters must be added to it too.
 - **Author poses that rest on surfaces, not through them.** Keep soles at foot `y` ≥ 0.08. Point lying knees and elbows away from the floor. Kneeling knees and planted hands should touch, not sink. Clearance is the safety net, not the plan.
-- **Tests guard it.** `tests/clipping.test.ts` checks every authored pose on both builds. It also runs long fights between two attack-mode dummies in the open, against a boundary wall, in a corner and beside a block, and fails if any body part ends up inside anything. On open ground it also fails if clearance has to move a body far, since that means a pose or move is badly made.
+- **Tests guard it.** `tests/clipping.test.ts` checks every authored pose on both builds. It also runs long fights between two attack-mode dummies in the open, against a boundary wall, in a corner, beside a block, and in the city (smashing a building, by the tall apartments, among cars, crates and a lamp post). It fails if any body part ends up inside anything. On open ground it also fails if clearance has to move a body far, since that means a pose or move is badly made.
 - **New moves must be covered.** When adding a move or pose, make sure the attack-mode dummy (`src/sim/ai/trainingDummy.ts`) uses it so the clipping fights exercise it, or add a scripted case to `tests/clipping.test.ts`.
 - **In the simulation,** move fighters through the character controller. If a position must be set directly (a tackle landing, a throw release), put it where the fighter's capsule fits.
 

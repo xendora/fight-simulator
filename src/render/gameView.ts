@@ -1,13 +1,17 @@
 import * as THREE from "three/webgpu";
 import { Clearance } from "../anim/clearance";
+import { isCity } from "../content/city";
 import { activeHitbox } from "../sim/combat";
+import type { SimEvent } from "../sim/events";
 import { centreOffset } from "../sim/fighter";
 import type { Sim } from "../sim/sim";
 import { buildArena, disposeTree } from "./arenaView";
+import { CityView } from "./cityView";
 import { Effects } from "./effects";
 import { FightCamera } from "./fightCamera";
 import { FighterView } from "./fighterView";
 import { PhysicsDebugView } from "./physicsDebugView";
+import { PropView } from "./propView";
 
 export interface GameViewOptions {
 	/** Use the WebGL2 backend even where WebGPU is available. */
@@ -31,6 +35,8 @@ export class GameView {
 	/** One view per fighter, in sim order. */
 	fighters: FighterView[] = [];
 	private clearance: Clearance | null = null;
+	private city: CityView | null = null;
+	private props: PropView | null = null;
 	private readonly scratch = new THREE.Vector3();
 
 	private constructor(renderer: THREE.WebGPURenderer) {
@@ -101,6 +107,11 @@ export class GameView {
 		return (this.renderer.backend as { isWebGPUBackend?: boolean }).isWebGPUBackend ? "WebGPU" : "WebGL2";
 	}
 
+	/** World reactions to simulation events: dents in cars. */
+	handleWorld(events: readonly SimEvent[]): void {
+		for (const e of events) if (e.type === "propHit") this.props?.dent(e.prop, e.point, e.strength);
+	}
+
 	/** Build meshes for a (new) match. */
 	setSim(sim: Sim): void {
 		if (this.arena) {
@@ -111,10 +122,13 @@ export class GameView {
 			this.scene.remove(f.root);
 			disposeTree(f.root);
 		}
-		this.arena = buildArena(sim.arena);
+		this.city = isCity(sim.arena) && sim.destruction ? new CityView(sim.arena, sim.destruction) : null;
+		this.arena = this.city ? this.city.group : buildArena(sim.arena);
+		this.props = sim.props ? new PropView(sim.props) : null;
+		if (this.props) this.arena.add(this.props.group);
 		this.scene.add(this.arena);
 		this.fighters = sim.fighters.map((state) => new FighterView(state));
-		this.clearance = new Clearance(sim.arena);
+		this.clearance = new Clearance(sim.arena, sim.destruction ?? undefined, sim.props ?? undefined);
 		for (const f of this.fighters) this.scene.add(f.root);
 		this.fightCamera.snap();
 		this.effects.clear();
@@ -156,6 +170,14 @@ export class GameView {
 			});
 			this.fightCamera.update(this.camera, a.root.position, b.root.position, points, realDt);
 		}
+		// Each fighter's chest: a building in the way of either fades out.
+		const chests = this.fighters.map((f) => ({
+			x: f.root.position.x,
+			y: f.root.position.y + 1.2,
+			z: f.root.position.z,
+		}));
+		this.city?.update(alpha, this.camera, chests, realDt);
+		this.props?.update(alpha);
 		this.effects.update(dt, this.camera);
 		for (const [i, f] of sim.fighters.entries()) {
 			const mesh = this.hitboxes[i] as THREE.Mesh;

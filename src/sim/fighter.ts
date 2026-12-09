@@ -57,7 +57,13 @@ export type ActionKind =
 	/** Sprawled after a pounce that missed. */
 	| "pounceMiss"
 	/** Swinging a fallen opponent by the ankle: two smashes, then a throw. */
-	| "legSmash";
+	| "legSmash"
+	/** Bending to pick a prop up and lifting it overhead. */
+	| "lift"
+	/** Walking with a prop held overhead. */
+	| "carry"
+	/** Throwing the prop held overhead. */
+	| "throwProp";
 
 export interface ActionState {
 	kind: ActionKind;
@@ -101,6 +107,8 @@ export interface ActionState {
 	charging?: boolean;
 	/** Set when a charged strike is let go: 0 (just charged) to 1 (full power). */
 	power?: number;
+	/** Flying: already slammed into something this flight (it only hurts once). */
+	slammed?: boolean;
 	/** Landing: how hard it was, 0 (a drop of about 2 m) to 1 (the highest jump). */
 	impact?: number;
 	/** Knocked down: already stomped on or leg-grabbed while lying here (only once per knockdown). */
@@ -148,6 +156,9 @@ export interface FighterState {
 	jumpBuffer: number;
 	/** Ticks jump has been held on the ground, crouched and charging (0 when not). */
 	jumpCharge: number;
+	/** The prop held overhead (-1: none), and its half-width (for where the hands go). */
+	holding: number;
+	holdingHalf: number;
 	prevButtons: number;
 	/** How many jumps this fighter has started (handy for tests and debug readouts). */
 	jumps: number;
@@ -183,6 +194,8 @@ export function createFighter(index: 0 | 1, def: FighterDef, spawn: Vec3, facing
 		coyote: COYOTE_TICKS,
 		jumpBuffer: 0,
 		jumpCharge: 0,
+		holding: -1,
+		holdingHalf: 0,
 		prevButtons: 0,
 		jumps: 0,
 		hp: def.maxHp,

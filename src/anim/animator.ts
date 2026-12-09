@@ -2,6 +2,7 @@ import { bodyScale } from "../content/fighters";
 import { smashPath, throwArc } from "../content/grabs";
 import { MOVES, type MoveId } from "../content/moves";
 import { CHARGE, POUNCE, STOMP } from "../content/power";
+import { THROW } from "../content/props";
 import { type ActionKind, type FighterState, fullJumpTicks } from "../sim/fighter";
 import { GRAB_ANIMS, type Key, MOVE_ANIMS, sampleKeys } from "./moveAnims";
 import { clonePose, copyPose, lerpPose, type Pose } from "./pose";
@@ -35,6 +36,9 @@ const FOLLOW: Partial<Record<ActionKind, number>> = {
 	pounceMount: 40,
 	pounceMiss: 30,
 	legSmash: 45,
+	lift: 26,
+	carry: 26,
+	throwProp: 34,
 };
 
 const smooth = (t: number) => t * t * (3 - 2 * t);
@@ -154,6 +158,28 @@ export class Animator {
 				t.lean = 10 + 34 * -Math.sin(r) * (Math.cos(r) < 0 ? 1 : 0.4);
 				t.hip[1] = 0.9 - 0.16 * Math.max(0, -Math.cos(r));
 				t.headPitch = 25 * -Math.sin(r);
+				break;
+			}
+			case "lift": {
+				// Bend to it, then straighten up raising it overhead.
+				const p = a.duration > 0 ? frame / a.duration : 1;
+				if (p < 0.35) lerpPose(t, POSES.guard, POSES.liftLow, smooth(p / 0.35));
+				else lerpPose(t, POSES.liftLow, POSES.carryOverhead, smooth((p - 0.35) / 0.65));
+				this.holdWidth(f);
+				break;
+			}
+			case "carry":
+				copyPose(t, POSES.carryOverhead);
+				this.stepFeet(f, dt);
+				this.holdWidth(f);
+				break;
+			case "throwProp": {
+				// Wind back, then heave it at them and follow through.
+				const r = THROW.release;
+				if (frame < r - 4) lerpPose(t, POSES.carryOverhead, POSES.throwWind, smooth(frame / (r - 4)));
+				else if (frame < r) lerpPose(t, POSES.throwWind, POSES.throwHeave, smooth((frame - r + 4) / 4));
+				else lerpPose(t, POSES.throwHeave, POSES.guard, smooth(Math.min(1, (frame - r) / Math.max(1, a.duration - r))));
+				if (frame < r) this.holdWidth(f);
 				break;
 			}
 			case "stomp":
@@ -386,6 +412,14 @@ export class Animator {
 		t.bodyPitch = from + (to - from) * q;
 		// Pelvis from throw height down to lying height (the down pose's).
 		t.lift = (POSES.down.hip[1] + POSES.down.lift - t.hip[1]) * q;
+	}
+
+	/** Hands to the sides of whatever is held (wider for a car than a crate). */
+	private holdWidth(f: Readonly<FighterState>): void {
+		if (f.holding < 0) return;
+		const w = (f.holdingHalf + 0.06) / bodyScale(f.def);
+		this.target.handL[0] = Math.max(0.2, w);
+		this.target.handR[0] = -Math.max(0.2, w);
 	}
 
 	/** Blend between the key poses around this frame. */

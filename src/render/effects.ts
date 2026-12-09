@@ -151,6 +151,20 @@ export class Effects {
 					this.kick(0.55);
 					break;
 				}
+				case "smash":
+					// Breaking through: a burst of dust and chips, and a jolt.
+					this.spawn(e.point, STYLES.dust, 1.2 + 1.6 * e.strength + Math.min(1, e.chunks / 10));
+					if (e.chunks > 0) this.spawn(e.point, STYLES.hit, 0.6 + e.strength);
+					this.kick(0.12 + 0.3 * e.strength + Math.min(0.2, e.chunks * 0.02));
+					break;
+				case "propHit": {
+					const kind = sim.props?.kind(e.prop);
+					// Sparks off a car or lamp post; dust and splinters off concrete and wood.
+					const style = kind === "car" || kind === "lamp" ? STYLES.hit : STYLES.dust;
+					this.spawn(e.point, style, 0.5 + e.strength * (e.broke ? 1.6 : 0.9));
+					this.kick(0.04 + 0.12 * e.strength + (e.broke ? 0.1 : 0));
+					break;
+				}
 				case "land":
 					this.spawn({ x: e.point.x, y: e.point.y + 0.12, z: e.point.z }, STYLES.dust, 0.6 + 0.8 * e.strength);
 					this.kick(0.03 + 0.15 * e.strength);

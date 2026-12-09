@@ -14,7 +14,7 @@ export type SimEvent =
 			attacker: 0 | 1;
 			victim: 0 | 1;
 			/** The strike, grab finish, stomp or pounce that did the damage. */
-			move: MoveId | GrabFinish | "stomp" | "pounce" | "legSmash";
+			move: MoveId | GrabFinish | "stomp" | "pounce" | "legSmash" | "wallSlam" | "thrownProp";
 			damage: number;
 			counter: boolean;
 			launch: boolean;
@@ -30,7 +30,7 @@ export type SimEvent =
 			tick: number;
 			attacker: 0 | 1;
 			victim: 0 | 1;
-			move: MoveId | "stomp";
+			move: MoveId | "stomp" | "thrownProp";
 			point: Vec3;
 			strength: number;
 	  }
@@ -49,6 +49,13 @@ export type SimEvent =
 	| { type: "pounce"; tick: number; who: 0 | 1 }
 	/** Came down hard from a jump or fall: strength 0..1. */
 	| { type: "land"; tick: number; who: 0 | 1; point: Vec3; strength: number }
+	/** Something smashed through a building (chunks broke loose) or slammed into a wall. */
+	| { type: "smash"; tick: number; point: Vec3; strength: number; chunks: number }
+	/** A street prop was hit (by a body, a strike or a blast); broke: it snapped, smashed or was wrecked. */
+	| { type: "propHit"; tick: number; prop: number; point: Vec3; strength: number; damage: number; broke: boolean }
+	/** Picked a prop up, or threw it. */
+	| { type: "propLift"; tick: number; who: 0 | 1; prop: number }
+	| { type: "propThrow"; tick: number; who: 0 | 1; prop: number }
 	/** A body smashed into the floor. */
 	| { type: "slam"; tick: number; point: Vec3; strength: number }
 	/** The one held broke free. */

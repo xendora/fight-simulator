@@ -27,6 +27,24 @@ export interface Placement {
 	scale: number;
 }
 
+/** Destructible building chunks: those still intact count as solid. */
+export interface ChunkSource {
+	readonly count: number;
+	/** Changes whenever a chunk stops being intact. */
+	readonly version: number;
+	def(i: number): { center: V; half: V };
+	structureOf(i: number): number;
+	/** 0 while intact. */
+	state(i: number): number;
+}
+
+/** The intact chunks of one building, with the box round them all. */
+interface ChunkGroup {
+	min: V;
+	max: V;
+	boxes: Box[];
+}
+
 interface Box {
 	cx: number;
 	cy: number;
@@ -34,9 +52,36 @@ interface Box {
 	hx: number;
 	hy: number;
 	hz: number;
-	/** Rotation about x (ramps). */
-	cos: number;
-	sin: number;
+	/** Rotation, box frame to world, as a 3×3 matrix by rows. */
+	m: [number, number, number, number, number, number, number, number, number];
+}
+
+const IDENTITY = (): Box["m"] => [1, 0, 0, 0, 1, 0, 0, 0, 1];
+
+/** Rotation about x (ramps). */
+function tiltX(a: number): Box["m"] {
+	const c = Math.cos(a);
+	const s = Math.sin(a);
+	return [1, 0, 0, 0, c, -s, 0, s, c];
+}
+
+/** Rotation from a unit quaternion. */
+function fromQuat(q: { x: number; y: number; z: number; w: number }, m: Box["m"]): void {
+	const { x, y, z, w } = q;
+	m[0] = 1 - 2 * (y * y + z * z);
+	m[1] = 2 * (x * y - z * w);
+	m[2] = 2 * (x * z + y * w);
+	m[3] = 2 * (x * y + z * w);
+	m[4] = 1 - 2 * (x * x + z * z);
+	m[5] = 2 * (y * z - x * w);
+	m[6] = 2 * (x * z - y * w);
+	m[7] = 2 * (y * z + x * w);
+	m[8] = 1 - 2 * (x * x + y * y);
+}
+
+/** Moving solids, like street props: written into `out`, returning how many. */
+export interface MovingSolids {
+	solidBoxes(out: { center: V; half: V; q: { x: number; y: number; z: number; w: number } }[]): number;
 }
 
 /** A body part as a sphere in the rig's space, standard body. */
@@ -56,10 +101,20 @@ export class Clearance {
 	private readonly world: V = { x: 0, y: 0, z: 0 };
 	/** A point known to be in open space (the body's hips over its feet), to push buried parts back toward. */
 	private readonly open: V = { x: 0, y: 0, z: 0 };
+	private groups: ChunkGroup[] = [];
+	/** Moving solids, read fresh for each body fitted. */
+	private readonly movingRaw: { center: V; half: V; q: { x: number; y: number; z: number; w: number } }[] = [];
+	private readonly movingBoxes: Box[] = [];
+	private movingCount = 0;
+	private chunksVersion = -1;
 	/** The part found deepest by the last deepest() (for test messages). */
 	deepestPart = "";
 
-	constructor(arena: Readonly<ArenaDef>) {
+	constructor(
+		arena: Readonly<ArenaDef>,
+		private readonly chunks?: ChunkSource,
+		private readonly moving?: MovingSolids,
+	) {
 		this.boxes = arena.blocks.map((b) => ({
 			cx: b.center.x,
 			cy: b.center.y,
@@ -67,8 +122,7 @@ export class Clearance {
 			hx: b.half.x,
 			hy: b.half.y,
 			hz: b.half.z,
-			cos: Math.cos(b.tiltX ?? 0),
-			sin: Math.sin(b.tiltX ?? 0),
+			m: tiltX(b.tiltX ?? 0),
 		}));
 		for (let i = 0; i < 40; i++) this.parts.push({ name: "", at: { x: 0, y: 0, z: 0 }, radius: 0 });
 	}
@@ -81,6 +135,7 @@ export class Clearance {
 	fit(pose: Readonly<Pose>, bulk: number, at: Readonly<Placement>, joints: Joints, shift: V): number {
 		const s = at.scale;
 		this.setOpen(at);
+		this.refreshMoving();
 		solveSkeleton(pose, bulk, joints, (limb, target) => this.fixLimb(limb, target, bulk, at));
 		const count = this.bodyParts(joints, bulk);
 		shift.x = 0;
@@ -117,6 +172,7 @@ export class Clearance {
 	deepest(joints: Readonly<Joints>, bulk: number, at: Readonly<Placement>, shift: Readonly<V>): number {
 		const count = this.bodyParts(joints, bulk);
 		this.setOpen(at);
+		this.refreshMoving();
 		let worst = 0;
 		this.deepestPart = "";
 		for (let i = 0; i < count; i++) {
@@ -151,69 +207,152 @@ export class Clearance {
 		out.y = 0;
 		out.z = 0;
 		let moved = false;
-		for (const b of this.boxes) {
-			// Into the box's frame.
-			const dx = p.x + out.x - b.cx;
-			const dy0 = p.y + out.y - b.cy;
-			const dz0 = p.z + out.z - b.cz;
-			const dy = dy0 * b.cos + dz0 * b.sin;
-			const dz = -dy0 * b.sin + dz0 * b.cos;
-			if (Math.abs(dx) > b.hx + radius || Math.abs(dy) > b.hy + radius || Math.abs(dz) > b.hz + radius) continue;
-			const qx = Math.max(-b.hx, Math.min(b.hx, dx));
-			const qy = Math.max(-b.hy, Math.min(b.hy, dy));
-			const qz = Math.max(-b.hz, Math.min(b.hz, dz));
-			let mx = dx - qx;
-			let my = dy - qy;
-			let mz = dz - qz;
-			const dist = Math.hypot(mx, my, mz);
-			if (dist >= radius) continue;
-			if (dist > 1e-9) {
-				// Outside but too close: straight out to the surface plus the radius.
-				const k = (radius - dist) / dist;
-				mx *= k;
-				my *= k;
-				mz *= k;
-			} else {
-				// Centre inside: out through the nearest face that faces open space. (The faces
-				// the open point lies beyond; any other face may lead straight into the next
-				// solid, like the bottom of a wall into the floor.)
-				let tx = 0;
-				let ty = 0;
-				let tz = 0;
-				if (toward) {
-					tx = toward.x - b.cx;
-					const ty0 = toward.y - b.cy;
-					const tz0 = toward.z - b.cz;
-					ty = ty0 * b.cos + tz0 * b.sin;
-					tz = -ty0 * b.sin + tz0 * b.cos;
-				}
-				const open = (t: number, h: number) => !toward || Math.abs(t) > h;
-				const best = { size: Number.POSITIVE_INFINITY, x: 0, y: 0, z: 0 };
-				const consider = (t: number, d: number, h: number, axisIndex: 0 | 1 | 2) => {
-					if (!open(t, h)) return;
-					const side = toward ? Math.sign(t) : Math.sign(d || 1);
-					const e = side * h - d;
-					if (Math.abs(e) >= best.size) return;
-					best.size = Math.abs(e);
-					best.x = axisIndex === 0 ? e + side * radius : 0;
-					best.y = axisIndex === 1 ? e + side * radius : 0;
-					best.z = axisIndex === 2 ? e + side * radius : 0;
-				};
-				consider(tx, dx, b.hx, 0);
-				consider(ty, dy, b.hy, 1);
-				consider(tz, dz, b.hz, 2);
-				if (!Number.isFinite(best.size)) continue;
-				mx = best.x;
-				my = best.y;
-				mz = best.z;
+		for (const b of this.boxes) if (this.pushBox(b, p, radius, out, toward)) moved = true;
+		for (let i = 0; i < this.movingCount; i++) {
+			if (this.pushBox(this.movingBoxes[i] as Box, p, radius, out, toward)) moved = true;
+		}
+		this.refreshChunks();
+		for (const g of this.groups) {
+			// Skip buildings nowhere near.
+			const r = radius + 0.05;
+			const x = p.x + out.x;
+			const y = p.y + out.y;
+			const z = p.z + out.z;
+			if (
+				x < g.min.x - r ||
+				x > g.max.x + r ||
+				y < g.min.y - r ||
+				y > g.max.y + r ||
+				z < g.min.z - r ||
+				z > g.max.z + r
+			) {
+				continue;
 			}
-			// Back to the world.
-			out.x += mx;
-			out.y += my * b.cos - mz * b.sin;
-			out.z += my * b.sin + mz * b.cos;
-			moved = true;
+			for (const b of g.boxes) if (this.pushBox(b, p, radius, out, toward)) moved = true;
 		}
 		return moved;
+	}
+
+	/** Read where the moving solids (props) are now. */
+	private refreshMoving(): void {
+		if (!this.moving) return;
+		this.movingCount = this.moving.solidBoxes(this.movingRaw);
+		for (let i = 0; i < this.movingCount; i++) {
+			const r = this.movingRaw[i] as (typeof this.movingRaw)[number];
+			if (!this.movingBoxes[i]) this.movingBoxes[i] = { cx: 0, cy: 0, cz: 0, hx: 0, hy: 0, hz: 0, m: IDENTITY() };
+			const b = this.movingBoxes[i] as Box;
+			b.cx = r.center.x;
+			b.cy = r.center.y;
+			b.cz = r.center.z;
+			b.hx = r.half.x;
+			b.hy = r.half.y;
+			b.hz = r.half.z;
+			fromQuat(r.q, b.m);
+		}
+	}
+
+	/** Rebuild the solid building chunks when any have broken since last time. */
+	private refreshChunks(): void {
+		const c = this.chunks;
+		if (!c || c.version === this.chunksVersion) return;
+		this.chunksVersion = c.version;
+		const byStructure = new Map<number, ChunkGroup>();
+		for (let i = 0; i < c.count; i++) {
+			if (c.state(i) !== 0) continue;
+			const d = c.def(i);
+			let g = byStructure.get(c.structureOf(i));
+			if (!g) {
+				g = {
+					min: { x: Number.POSITIVE_INFINITY, y: Number.POSITIVE_INFINITY, z: Number.POSITIVE_INFINITY },
+					max: { x: Number.NEGATIVE_INFINITY, y: Number.NEGATIVE_INFINITY, z: Number.NEGATIVE_INFINITY },
+					boxes: [],
+				};
+				byStructure.set(c.structureOf(i), g);
+			}
+			g.boxes.push({
+				cx: d.center.x,
+				cy: d.center.y,
+				cz: d.center.z,
+				hx: d.half.x,
+				hy: d.half.y,
+				hz: d.half.z,
+				m: IDENTITY(),
+			});
+			g.min.x = Math.min(g.min.x, d.center.x - d.half.x);
+			g.min.y = Math.min(g.min.y, d.center.y - d.half.y);
+			g.min.z = Math.min(g.min.z, d.center.z - d.half.z);
+			g.max.x = Math.max(g.max.x, d.center.x + d.half.x);
+			g.max.y = Math.max(g.max.y, d.center.y + d.half.y);
+			g.max.z = Math.max(g.max.z, d.center.z + d.half.z);
+		}
+		this.groups = [...byStructure.values()];
+	}
+
+	/** Push a sphere (already moved by `out`) out of one box, adding to `out`. */
+	private pushBox(b: Box, p: V, radius: number, out: V, toward?: Readonly<V>): boolean {
+		// Into the box's frame.
+		const m = b.m;
+		const wx = p.x + out.x - b.cx;
+		const wy = p.y + out.y - b.cy;
+		const wz = p.z + out.z - b.cz;
+		const dx = m[0] * wx + m[3] * wy + m[6] * wz;
+		const dy = m[1] * wx + m[4] * wy + m[7] * wz;
+		const dz = m[2] * wx + m[5] * wy + m[8] * wz;
+		if (Math.abs(dx) > b.hx + radius || Math.abs(dy) > b.hy + radius || Math.abs(dz) > b.hz + radius) return false;
+		const qx = Math.max(-b.hx, Math.min(b.hx, dx));
+		const qy = Math.max(-b.hy, Math.min(b.hy, dy));
+		const qz = Math.max(-b.hz, Math.min(b.hz, dz));
+		let mx = dx - qx;
+		let my = dy - qy;
+		let mz = dz - qz;
+		const dist = Math.hypot(mx, my, mz);
+		if (dist >= radius) return false;
+		if (dist > 1e-9) {
+			// Outside but too close: straight out to the surface plus the radius.
+			const k = (radius - dist) / dist;
+			mx *= k;
+			my *= k;
+			mz *= k;
+		} else {
+			// Centre inside: out through the nearest face that faces open space. (The faces
+			// the open point lies beyond; any other face may lead straight into the next
+			// solid, like the bottom of a wall into the floor.)
+			let tx = 0;
+			let ty = 0;
+			let tz = 0;
+			if (toward) {
+				const ox = toward.x - b.cx;
+				const oy = toward.y - b.cy;
+				const oz = toward.z - b.cz;
+				tx = m[0] * ox + m[3] * oy + m[6] * oz;
+				ty = m[1] * ox + m[4] * oy + m[7] * oz;
+				tz = m[2] * ox + m[5] * oy + m[8] * oz;
+			}
+			const open = (t: number, h: number) => !toward || Math.abs(t) > h;
+			const best = { size: Number.POSITIVE_INFINITY, x: 0, y: 0, z: 0 };
+			const consider = (t: number, d: number, h: number, axisIndex: 0 | 1 | 2) => {
+				if (!open(t, h)) return;
+				const side = toward ? Math.sign(t) : Math.sign(d || 1);
+				const e = side * h - d;
+				if (Math.abs(e) >= best.size) return;
+				best.size = Math.abs(e);
+				best.x = axisIndex === 0 ? e + side * radius : 0;
+				best.y = axisIndex === 1 ? e + side * radius : 0;
+				best.z = axisIndex === 2 ? e + side * radius : 0;
+			};
+			consider(tx, dx, b.hx, 0);
+			consider(ty, dy, b.hy, 1);
+			consider(tz, dz, b.hz, 2);
+			if (!Number.isFinite(best.size)) return false;
+			mx = best.x;
+			my = best.y;
+			mz = best.z;
+		}
+		// Back to the world.
+		out.x += m[0] * mx + m[1] * my + m[2] * mz;
+		out.y += m[3] * mx + m[4] * my + m[5] * mz;
+		out.z += m[6] * mx + m[7] * my + m[8] * mz;
+		return true;
 	}
 
 	/** Slide a hand or foot target (rig space) out of any surface. */

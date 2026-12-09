@@ -1,3 +1,4 @@
+import { cityArena } from "./content/city";
 import { type FighterDef, heroes } from "./content/fighters";
 import { HumanController } from "./input/humanController";
 import type { GameView } from "./render/gameView";
@@ -83,7 +84,7 @@ export class App {
 
 	static async create(view: GameView, seed = 1): Promise<App> {
 		const defs = heroes();
-		const sim = await Sim.create({ seed, fighters: defs });
+		const sim = await Sim.create({ seed, fighters: defs, arena: cityArena() });
 		return new App(view, sim, defs, seed);
 	}
 
@@ -100,7 +101,7 @@ export class App {
 		this.busy = true;
 		try {
 			this.seed = seed;
-			const next = await Sim.create({ seed, fighters: this.fighterDefs });
+			const next = await Sim.create({ seed, fighters: this.fighterDefs, arena: cityArena() });
 			this.sim.dispose();
 			this.sim = next;
 			this.dummy = new TrainingDummy(seed);
@@ -187,7 +188,7 @@ export class App {
 		const [me, them] = this.sim.fighters;
 		this.dummy.mode = this.settings.opponent;
 		this.sim.rules.refillHealth = this.settings.refillHealth;
-		return [human, this.dummy.think(them, me)];
+		return [human, this.dummy.think(them, me, this.sim.props ?? undefined)];
 	}
 
 	private checkReplay(): void {

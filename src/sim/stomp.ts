@@ -4,6 +4,9 @@ import { range, STOMP } from "../content/power";
 import { type CombatContext, hurt, isInFront, isInvulnerable } from "./combat";
 import { type FighterState, forwardOf, setAction } from "./fighter";
 
+/** A stomp breaks building chunks as an impact this fast would (m/s), weakest to strongest. */
+const STOMP_BREAK: readonly [number, number] = [8, 30];
+
 /**
  * A stomp hitting the ground. Starting one is in combat.ts with the other
  * buttons; this is the landing. Run after the move, before afterMove().
@@ -25,6 +28,10 @@ export function landStomp(f: FighterState, opp: FighterState, ctx: CombatContext
 	f.vel.z = 0;
 	const point = { x: f.pos.x, y: f.pos.y, z: f.pos.z };
 	ctx.events.push({ type: "stompImpact", tick: ctx.tick, who: f.index, point, power, radius });
+	// It breaks what's under and around it: a roof can give way (and down they go).
+	const breakAs = STOMP_BREAK[0] + (STOMP_BREAK[1] - STOMP_BREAK[0]) * power;
+	ctx.world?.smash({ x: point.x, y: point.y - 0.1, z: point.z }, { x: 0, y: -1, z: 0 }, breakAs);
+	ctx.world?.blast(point, radius, power, f);
 	shockwave(f, opp, power, radius, ctx);
 }
 

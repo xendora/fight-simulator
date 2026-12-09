@@ -12,6 +12,7 @@ import {
 	type V3,
 } from "../content/moves";
 import { CHARGE, POUNCE, range, STOMP } from "../content/power";
+import { THROW } from "../content/props";
 import type { SimEvent } from "./events";
 import {
 	ACTION_BUFFER_TICKS,
@@ -51,9 +52,24 @@ export const COUNTER_HITSTOP = 3;
 export const JUGGLE_DECAY = 0.85;
 export const MAX_AIR_MOVES = 2;
 
+/** What the rules can do to the world around the fighters (buildings), where there is one. */
+export interface WorldHooks {
+	/** Break building chunks round a point (see sim/destruction.ts); returns how many broke. */
+	smash(point: Vec3, dir: Vec3, speed: number): number;
+	/** A stomp's blast through the street props round it: power 0..1, radius in metres. */
+	blast(point: Vec3, radius: number, power: number, by: FighterState): void;
+	/** Pick up the nearest prop the fighter can lift, if any (and the opponent isn't close); true if they did. */
+	pickUp(f: FighterState, opp: FighterState): boolean;
+	/** Throw the prop held overhead at the opponent. */
+	throwAt(f: FighterState, opp: FighterState): void;
+	/** Set down (or drop) the prop held. */
+	putDown(f: FighterState): void;
+}
+
 export interface CombatContext {
 	tick: number;
 	events: SimEvent[];
+	world?: WorldHooks;
 }
 
 /** States a combo carries on through (a leg smash's victim is held between its hits). */
@@ -107,6 +123,7 @@ export function decide(f: FighterState, opp: FighterState, input: InputFrame, ct
 				startStomp(f, ctx);
 			} else if (f.grounded && b?.button === "Grab") {
 				if (wantsPounce(f, opp, b.moveX, b.moveZ)) startPounce(f, ctx);
+				else if (ctx.world?.pickUp(f, opp)) startLift(f);
 				else startGrab(f, ctx);
 			} else if (f.grounded && b?.button === "Dodge") {
 				startDodge(f, opp, b.moveX, b.moveZ, ctx);
@@ -185,6 +202,23 @@ export function decide(f: FighterState, opp: FighterState, input: InputFrame, ct
 		// The leap and its landing are in pounce.ts.
 		case "pounce":
 			if (a.frame === POUNCE.crouch) leapAt(f, opp);
+			break;
+		case "lift":
+			if (a.frame >= a.duration) setAction(f, "carry");
+			break;
+		case "carry":
+			if (b && (b.button === "Punch" || b.button === "Kick")) {
+				setAction(f, "throwProp", THROW.throwFrames);
+				f.buffer = null;
+			} else if (b?.button === "Grab") {
+				f.buffer = null;
+				ctx.world?.putDown(f);
+				f.action = freeAction();
+			}
+			break;
+		case "throwProp":
+			if (a.frame === THROW.release) ctx.world?.throwAt(f, opp);
+			if (a.frame >= a.duration) f.action = freeAction();
 			break;
 		// Run by grab.ts.
 		case "legSmash":
@@ -383,6 +417,13 @@ function leapAt(f: FighterState, opp: FighterState): void {
 	f.action.dirZ = dz;
 }
 
+function startLift(f: FighterState): void {
+	setAction(f, "lift", THROW.lift);
+	f.buffer = null;
+	f.vel.x = 0;
+	f.vel.z = 0;
+}
+
 function startGrab(f: FighterState, ctx: CombatContext): void {
 	setAction(f, "grab", grabFrames());
 	f.buffer = null;
@@ -460,7 +501,11 @@ export function act(f: FighterState, input: InputFrame): Vec3 {
 			return a.frame <= POUNCE.crouch ? coast(f, 60) : coast(f, 0);
 		case "pounceMount":
 		case "pounceMiss":
+		case "lift":
 			return coast(f, 60);
+		case "carry":
+			// Walking with it overhead: slower, and no jumping.
+			return locomotion(f, input, THROW.carrySpeed, false);
 		case "stomp": {
 			if (!a.plunging) {
 				// Hang in the air, gathering for the plunge.
@@ -541,6 +586,8 @@ export function tracksOpponent(f: FighterState): boolean {
 	if (a.kind === "attack") return a.frame < Math.max(1, MOVES[a.move as MoveId].startup - 2);
 	if (a.kind === "grab") return a.frame < GRAB.startup - 1;
 	if (a.kind === "pounce") return a.frame < POUNCE.crouch;
+	if (a.kind === "carry") return true;
+	if (a.kind === "throwProp") return a.frame < THROW.release;
 	return false;
 }
 
@@ -600,6 +647,7 @@ function isCounterHit(v: FighterState): boolean {
 	if (a.kind === "parryWhiff" || a.kind === "stunned" || a.kind === "grab") return true;
 	if (a.kind === "stomp" || a.kind === "stompLand") return true;
 	if (a.kind === "pounceMiss" || (a.kind === "pounce" && a.frame < POUNCE.crouch)) return true;
+	if (a.kind === "lift" || a.kind === "throwProp") return true;
 	if (a.kind === "attack") return a.frame < MOVES[a.move as MoveId].startup;
 	return a.kind === "dodge" && a.frame >= DODGE_INVULN[1];
 }
