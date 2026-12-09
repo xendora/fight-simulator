@@ -177,7 +177,7 @@ export class GameView {
 			z: f.root.position.z,
 		}));
 		this.city?.update(alpha, this.camera, chests, realDt);
-		this.props?.update(alpha);
+		this.props?.update(alpha, dt);
 		this.effects.update(dt, this.camera);
 		for (const [i, f] of sim.fighters.entries()) {
 			const mesh = this.hitboxes[i] as THREE.Mesh;
