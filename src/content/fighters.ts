@@ -10,6 +10,8 @@ export interface HeroLook {
 	emblem: Emblem;
 	/** Width of the body relative to a standard build (1 = standard). */
 	bulk: number;
+	/** A cape, if they wear one: its colour and lining, how far it hangs (metres) and how wide it flares. */
+	cape?: { color: number; lining: number; length: number; flare: number };
 }
 
 export interface FighterDef {
@@ -47,7 +49,16 @@ export function heroes(): [FighterDef, FighterDef] {
 	return [
 		{
 			name: "Kestrel",
-			look: { primary: 0x1f8f8c, secondary: 0x16323a, accent: 0xf2b632, skin: 0xd9a07a, emblem: "chevron", bulk: 0.92 },
+			look: {
+				primary: 0x1f8f8c,
+				secondary: 0x16323a,
+				accent: 0xf2b632,
+				skin: 0xd9a07a,
+				emblem: "chevron",
+				bulk: 0.92,
+				// Long and light: it streams out behind a hero who's always moving.
+				cape: { color: 0xf2b632, lining: 0x9a6a12, length: 1.02, flare: 1.7 },
+			},
 			radius: 0.4,
 			halfHeight: 0.5,
 			runSpeed: 8.5,
@@ -63,7 +74,16 @@ export function heroes(): [FighterDef, FighterDef] {
 		},
 		{
 			name: "Basalt",
-			look: { primary: 0xb8362f, secondary: 0x2b2e35, accent: 0xe8e2d0, skin: 0x8d5a3b, emblem: "diamond", bulk: 1.15 },
+			look: {
+				primary: 0xb8362f,
+				secondary: 0x2b2e35,
+				accent: 0xe8e2d0,
+				skin: 0x8d5a3b,
+				emblem: "diamond",
+				bulk: 1.15,
+				// Short and heavy: a mantle to the small of the back.
+				cape: { color: 0x2b2e35, lining: 0x8f2a25, length: 0.66, flare: 1.25 },
+			},
 			radius: 0.45,
 			halfHeight: 0.5,
 			runSpeed: 7.5,

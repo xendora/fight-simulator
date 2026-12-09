@@ -1,7 +1,9 @@
 import { describe, expect, it } from "vitest";
 import { Animator } from "../src/anim/animator";
+import { Cape, capeInputs, newCapeInputs } from "../src/anim/cape";
 import { CLEAR_TOLERANCE, Clearance } from "../src/anim/clearance";
 import { POSES } from "../src/anim/poses";
+import { limpFrame, Ragdoll } from "../src/anim/ragdoll";
 import { newJoints, solveSkeleton } from "../src/anim/skeleton";
 import { type ArenaDef, testArena } from "../src/content/arena";
 import { cityArena } from "../src/content/city";
@@ -74,6 +76,13 @@ describe("no clipping", () => {
 				const dummies = [new TrainingDummy(seed * 7), new TrainingDummy(seed * 13)];
 				for (const d of dummies) d.mode = "attack";
 				const animators = [new Animator(), new Animator()];
+				// Capes are part of the fighter: they're kept out of everything too.
+				const capes = sim.fighters.map((f) => {
+					const c = f.def.look.cape;
+					return c ? new Cape({ length: c.length, width: 0.9, flare: c.flare }) : null;
+				});
+				const capeIn = newCapeInputs();
+				const push = { x: 0, y: 0, z: 0 };
 				for (let t = 0; t < 60 * 40; t++) {
 					const [f0, f1] = sim.fighters;
 					const props = sim.props ?? undefined;
@@ -98,6 +107,25 @@ describe("no clipping", () => {
 								`seed ${seed} tick ${t}: ${what}: ${clearance.deepestPart} ${(depth * 100).toFixed(1)} cm inside`,
 							);
 						}
+						const cape = capes[f.index];
+						if (cape) {
+							const placed = { ...at, x: at.x + shift.x, y: at.y + shift.y, z: at.z + shift.z };
+							capeInputs(joints, placed, f.def.look.bulk, capeIn);
+							cape.step(DT, capeIn, at.scale, (p, r, out, toward) => clearance.pushOut(p, r, out, toward));
+							for (let i = 0; i < cape.points.length; i += 3) {
+								const p = {
+									x: cape.points[i] as number,
+									y: cape.points[i + 1] as number,
+									z: cape.points[i + 2] as number,
+								};
+								if (!clearance.pushOut(p, 0, push)) continue;
+								const deep = Math.hypot(push.x, push.y, push.z);
+								if (deep > CLEAR_TOLERANCE) {
+									problems.push(`seed ${seed} tick ${t}: ${what}: cape ${(deep * 100).toFixed(1)} cm inside`);
+									break;
+								}
+							}
+						}
 						const moved = Math.hypot(shift.x, shift.y, shift.z);
 						if (open && moved > OPEN_GROUND_MAX_SHIFT) {
 							problems.push(
@@ -108,6 +136,81 @@ describe("no clipping", () => {
 				}
 				sim.dispose();
 			}
+			expect(problems.slice(0, 10)).toEqual([]);
+		},
+		60_000,
+	);
+
+	it.each(places)(
+		"a knocked-out body gone limp %s stays out of everything",
+		async (where, a, b) => {
+			const arena: ArenaDef = where.startsWith("in the city") ? cityArena() : testArena();
+			arena.spawns = [
+				{ x: a[0], y: 0, z: a[1] },
+				{ x: b[0], y: 0, z: b[1] },
+			];
+			const problems: string[] = [];
+			let knockouts = 0;
+			for (const seed of [1, 2, 3]) {
+				const sim = await Sim.create({ arena, seed });
+				const clearance = new Clearance(arena, sim.destruction ?? undefined, sim.props ?? undefined);
+				const dummies = [new TrainingDummy(seed * 7), new TrainingDummy(seed * 13)];
+				for (const d of dummies) d.mode = "attack";
+				const animators = [new Animator(), new Animator()];
+				const joints = [newJoints(), newJoints()];
+				const shift = { x: 0, y: 0, z: 0 };
+				const place = { x: 0, y: 0, z: 0, yaw: 0, scale: 1 };
+				let limp: { who: 0 | 1; body: Ragdoll; ticks: number } | null = null;
+				// Fight a while, then the next hit on player 2 is the knockout; watch the body for five seconds.
+				const weakenAt = 200 + seed * 150;
+				for (let t = 0; t < 60 * 60 && (!limp || limp.ticks < 300); t++) {
+					const [f0, f1] = sim.fighters;
+					const props = sim.props ?? undefined;
+					sim.step([
+						(dummies[0] as TrainingDummy).think(f0, f1, props),
+						(dummies[1] as TrainingDummy).think(f1, f0, props),
+					]);
+					sim.drainEvents();
+					if (!limp) {
+						f0.hp = f0.def.maxHp;
+						f1.hp = t >= weakenAt ? Math.min(f1.hp, 1) : f1.def.maxHp;
+					}
+					for (const f of sim.fighters) {
+						const at = { x: f.pos.x, y: f.pos.y - SKIN, z: f.pos.z, yaw: f.facing, scale: bodyScale(f.def) };
+						const j = joints[f.index] as ReturnType<typeof newJoints>;
+						if (limp && limp.who === f.index) {
+							// As the game draws it (see FighterView): towed while the simulation still carries the body.
+							const moving = f.action.kind === "launched" || Math.hypot(f.vel.x, f.vel.z) > 0.6;
+							place.yaw = at.yaw;
+							place.scale = at.scale;
+							const depth = limpFrame(limp.body, DT, moving ? at : null, clearance, f.def.look.bulk, place, j, shift);
+							limp.ticks++;
+							if (depth > CLEAR_TOLERANCE) {
+								problems.push(
+									`seed ${seed} tick ${t}: limp ${f.def.name} ${limp.ticks} ticks in: ${clearance.deepestPart} ${(depth * 100).toFixed(1)} cm inside`,
+								);
+							}
+							continue;
+						}
+						const pose = (animators[f.index] as Animator).update(f, 1, DT);
+						clearance.fit(pose, f.def.look.bulk, at, j, shift);
+						if (f.koed && !limp) {
+							const hit = f.lastHit;
+							const power = hit ? 2 + 5 * hit.strength : 2;
+							const spin = hit ? { x: hit.dirX * power, y: 1.5, z: hit.dirZ * power } : { x: 0, y: 0, z: 0 };
+							const from = { ...at, x: at.x + shift.x, y: at.y + shift.y, z: at.z + shift.z };
+							limp = {
+								who: f.index,
+								body: new Ragdoll(j, from, f.def.look.bulk, f.vel, spin, f.def.gravity),
+								ticks: 0,
+							};
+							knockouts++;
+						}
+					}
+				}
+				sim.dispose();
+			}
+			expect(knockouts).toBeGreaterThan(0);
 			expect(problems.slice(0, 10)).toEqual([]);
 		},
 		60_000,

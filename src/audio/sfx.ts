@@ -1,14 +1,46 @@
+import { bodyScale } from "../content/fighters";
+import { MOVES, type MoveId } from "../content/moves";
+import type { PropKind } from "../content/props";
 import type { SimEvent } from "../sim/events";
+import type { Sim } from "../sim/sim";
+import type { Vec3 } from "../sim/vec";
+import { Music } from "./music";
+import { CENTRE, type Material, Synth, type Voice } from "./synth";
+
+/** Where on screen (and how far off) a point in the world is, for placing its sound. */
+export type Locate = (p: Readonly<Vec3>) => Voice;
+
+const PROP_MATERIAL: Record<PropKind, Material> = { car: "metal", lamp: "metal", barrier: "concrete", crate: "wood" };
+/** Distance covered per footstep, standard body (m). */
+const STEP_LENGTH = 0.85;
+/** How long a car's alarm goes after it's hit hard (s), and the gap between beeps. */
+const ALARM = { seconds: 5, beat: 0.26 };
 
 /**
- * A handful of impact sounds synthesised with Web Audio: no sound files.
- * A stand-in until the full audio pass in Phase 5.
+ * The game's sound: turns what happens in the fight into the synth's sounds,
+ * placed left to right by where they happen on screen, with footsteps, a
+ * city behind it all, car alarms and the fight's music. All generated.
  */
 export class Sfx {
-	volume = 0.6;
+	volume = 0.7;
+	/** Sound effects and music can each be turned off. */
+	soundOn = true;
+	musicOn = true;
+	/** How many of each sound have played (the browser tests and debugging read this). */
+	readonly played: Record<string, number> = {};
 	private ctx: AudioContext | null = null;
 	private master: GainNode | null = null;
-	private noise: AudioBuffer | null = null;
+	private synth: Synth | null = null;
+	private music: Music | null = null;
+	private musicGain: GainNode | null = null;
+	private wantMusic = false;
+	/** Distance each fighter has run since their last footstep, and whether they were on the ground. */
+	private readonly strode = [0, 0];
+	private readonly wasGrounded = [true, true];
+	/** Car alarms going: which prop, seconds left, seconds to the next beep, which pitch is next. */
+	private readonly alarms: { prop: number; left: number; wait: number; high: boolean }[] = [];
+	private hornIn = 6;
+	private ambience: { gain: GainNode } | null = null;
 
 	constructor(target: Window) {
 		// Browsers only allow audio after the player has pressed something.
@@ -20,184 +52,256 @@ export class Sfx {
 		target.addEventListener("pointerdown", unlock);
 	}
 
-	private ensure(): AudioContext | null {
-		if (this.ctx) return this.ctx;
+	private ensure(): Synth | null {
+		if (this.synth) return this.synth;
 		if (typeof AudioContext === "undefined") return null;
 		const ctx = new AudioContext();
+		// Everything goes through a limiter, so a pile-up of big hits never clips.
+		const limiter = ctx.createDynamicsCompressor();
+		limiter.threshold.value = -10;
+		limiter.knee.value = 8;
+		limiter.ratio.value = 12;
+		limiter.attack.value = 0.002;
+		limiter.release.value = 0.15;
+		limiter.connect(ctx.destination);
 		this.master = ctx.createGain();
-		this.master.connect(ctx.destination);
-		const len = Math.floor(ctx.sampleRate * 0.5);
-		this.noise = ctx.createBuffer(1, len, ctx.sampleRate);
-		const data = this.noise.getChannelData(0);
-		for (let i = 0; i < len; i++) data[i] = Math.random() * 2 - 1;
+		this.master.connect(limiter);
+		this.musicGain = ctx.createGain();
+		this.musicGain.gain.value = 0.32;
+		this.musicGain.connect(this.master);
+		this.music = new Music(ctx, this.musicGain);
+		this.synth = new Synth(ctx, this.master);
 		this.ctx = ctx;
-		return ctx;
+		this.startAmbience(ctx);
+		return this.synth;
 	}
 
-	handle(events: readonly SimEvent[]): void {
-		if (this.ctx?.state !== "running" || !this.master) return;
-		this.master.gain.value = this.volume;
+	/** The city in the background: a low wash of far-off traffic. */
+	private startAmbience(ctx: AudioContext): void {
+		const len = ctx.sampleRate * 4;
+		const buf = ctx.createBuffer(1, len, ctx.sampleRate);
+		const data = buf.getChannelData(0);
+		// Brown noise (each sample a small step from the last): a rumble rather than a hiss.
+		let last = 0;
+		for (let i = 0; i < len; i++) {
+			last = (last + (Math.random() * 2 - 1) * 0.02) / 1.02;
+			data[i] = last * 3.5;
+		}
+		const src = ctx.createBufferSource();
+		src.buffer = buf;
+		src.loop = true;
+		const f = ctx.createBiquadFilter();
+		f.type = "lowpass";
+		f.frequency.value = 500;
+		const gain = ctx.createGain();
+		gain.gain.value = 0.05;
+		src
+			.connect(f)
+			.connect(gain)
+			.connect(this.master as GainNode);
+		src.start();
+		this.ambience = { gain };
+	}
+
+	private ready(): Synth | null {
+		const ctx = this.ctx;
+		if (ctx?.state !== "running" || !this.master || !this.soundOn) return null;
+		return this.synth;
+	}
+
+	private count(name: string): void {
+		this.played[name] = (this.played[name] ?? 0) + 1;
+	}
+
+	/** Menu sounds. */
+	ui(what: "move" | "pick" | "back"): void {
+		this.count(`ui:${what}`);
+		this.ready()?.ui(what);
+	}
+
+	/** The match's calls: a round announced, "fight!", time up, the match won or lost. */
+	sting(what: "round" | "fight" | "win" | "lose" | "timeUp"): void {
+		this.count(`sting:${what}`);
+		this.ready()?.sting(what);
+	}
+
+	/** Play the fight's music, or stop it (it fades). `intensity` 0..1 picks it up for the tense moments. */
+	setMusic(on: boolean, intensity = 0): void {
+		this.wantMusic = on;
+		if (this.music) this.music.intensity = intensity;
+	}
+
+	/** Called every frame: footsteps, landings, alarms, the far-off city, and the music's next notes. */
+	update(sim: Sim, dt: number, locate: Locate): void {
+		if (this.master) this.master.gain.value = this.soundOn || this.musicOn ? this.volume : 0;
+		if (this.ambience) this.ambience.gain.gain.value = this.soundOn ? 0.05 : 0;
+		const music = this.music;
+		if (music && this.ctx?.state === "running") {
+			const on = this.wantMusic && this.musicOn;
+			if (on && !music.on) {
+				music.start();
+				this.count("music:start");
+			} else if (!on && music.on) music.stop();
+			music.update();
+		}
+		const synth = this.ready();
+		if (dt <= 0) return;
+		for (const f of sim.fighters) {
+			const i = f.index;
+			const scale = bodyScale(f.def);
+			const heavy = Math.min(1, Math.max(0, (f.def.weight - 1) * 3));
+			const at = () => locate({ x: f.pos.x, y: f.pos.y + 0.1, z: f.pos.z });
+			const speed = Math.hypot(f.vel.x, f.vel.z);
+			// Footsteps, by distance run.
+			if (f.grounded && speed > 1.2 && (f.action.kind === "free" || f.action.kind === "carry")) {
+				this.strode[i] = (this.strode[i] as number) + speed * dt;
+				if ((this.strode[i] as number) >= STEP_LENGTH * scale) {
+					this.strode[i] = 0;
+					this.count("step");
+					synth?.step(at(), heavy);
+				}
+			} else if (speed < 0.3) this.strode[i] = STEP_LENGTH * scale * 0.6;
+			// Touching down from a jump (hard landings have their own, louder, event).
+			if (f.grounded && !this.wasGrounded[i] && f.action.kind === "free") {
+				this.count("touchdown");
+				synth?.thud(at(), 0.25 + 0.2 * heavy);
+			}
+			this.wasGrounded[i] = f.grounded;
+		}
+		// Car alarms.
+		for (let k = this.alarms.length - 1; k >= 0; k--) {
+			const a = this.alarms[k] as (typeof this.alarms)[number];
+			a.left -= dt;
+			a.wait -= dt;
+			const props = sim.props;
+			if (a.left <= 0 || !props || !props.present(a.prop) || props.broken(a.prop)) {
+				this.alarms.splice(k, 1);
+				continue;
+			}
+			if (a.wait <= 0) {
+				a.wait = ALARM.beat;
+				a.high = !a.high;
+				this.count("alarm");
+				const v = locate(props.position(a.prop));
+				synth?.alarmBeep({ pan: v.pan, level: v.level * 0.8 }, a.high);
+			}
+		}
+		// Somewhere across town, now and then, a horn.
+		this.hornIn -= dt;
+		if (this.hornIn <= 0) {
+			this.hornIn = 7 + Math.random() * 14;
+			this.count("horn");
+			synth?.distantHorn({ pan: Math.random() * 1.6 - 0.8, level: 0.5 + Math.random() * 0.5 });
+		}
+	}
+
+	handle(events: readonly SimEvent[], sim: Sim, locate: Locate): void {
+		const synth = this.ready();
+		const feet = (who: 0 | 1) => {
+			const f = sim.fighters[who];
+			return locate({ x: f.pos.x, y: f.pos.y + 1, z: f.pos.z });
+		};
 		for (const e of events) {
+			this.count(e.type);
+			if (!synth) continue;
 			switch (e.type) {
-				case "attack":
-					this.whoosh(0.12);
+				case "attack": {
+					// Heavier, slower strikes cut the air lower and longer.
+					const move = MOVES[e.move as MoveId];
+					synth.whoosh(feet(e.who), Math.min(1, (move.startup - 5) / 9 + (move.damage - 1) / 3));
 					break;
-				case "hit":
-					this.thump(0.35 + e.strength * 0.65, e.counter);
+				}
+				case "hit": {
+					const kick = /kick|sweep|tail/i.test(e.move);
+					if (e.move === "thrownProp" || e.move === "wallSlam") synth.thud(locate(e.point), e.strength);
+					else synth.hit(locate(e.point), e.strength, e.counter, kick);
 					break;
+				}
 				case "block":
-					this.click(0.4 + e.strength * 0.3);
+					synth.block(locate(e.point), e.strength);
 					break;
 				case "parry":
-					this.ring();
-					break;
-				case "knockdown":
-					this.thump(0.5, false, 55);
-					break;
-				case "ko":
-					this.boom();
-					break;
-				case "dodge":
-				case "grab":
-					this.whoosh(0.08);
-					break;
-				case "grabbed":
-					this.click(0.5);
-					break;
-				case "finish":
-					this.whoosh(0.16);
-					break;
-				case "chargeStart":
-					// Rising whine while the charge builds.
-					this.tone("sawtooth", 110, 440, 0.05, 0.65);
-					this.tone("sine", 220, 880, 0.08, 0.65);
-					break;
-				case "chargeRelease":
-					this.whoosh(0.12 + 0.12 * e.power);
+					synth.parry(locate(e.point));
 					break;
 				case "guardBreak":
-					this.noiseBurst(0.6, 0.18, "lowpass", 1400);
-					this.thump(0.9, true, 50);
+					synth.guardBreak(locate(e.point));
 					break;
-				case "stomp":
-					this.whoosh(0.1);
+				case "knockdown":
+					synth.thud(feet(e.who), 0.55);
 					break;
-				case "pounce":
-					this.whoosh(0.18);
+				case "ko":
+					synth.knockout(feet(e.victim));
 					break;
-				case "smash":
-					// Crumbling masonry: a low thud and a long gritty crash.
-					this.thump(0.5 + 0.5 * e.strength, false, 40);
-					this.noiseBurst(0.4 + 0.4 * e.strength, 0.35 + Math.min(0.5, e.chunks * 0.05), "lowpass", 900);
-					this.noiseBurst(0.25, 0.25, "bandpass", 2400, 0.7);
+				case "dodge":
+					synth.whoosh(feet(e.who), 0.15);
 					break;
-				case "propLift":
-					this.whoosh(0.06);
+				case "grab":
+					synth.whoosh(feet(e.who), 0.1);
 					break;
-				case "propThrow":
-					this.whoosh(0.22);
-					break;
-				case "propHit":
-					// A clang off metal, a knock off wood or concrete; a crash when it breaks.
-					this.noiseBurst(0.3 + 0.3 * e.strength, e.broke ? 0.4 : 0.12, "bandpass", 1600, 1.2);
-					this.tone("square", 420 + 200 * e.strength, 180, 0.06 + 0.06 * e.strength, 0.18);
-					if (e.broke) this.thump(0.6, false, 60);
-					break;
-				case "land":
-					this.thump(0.25 + 0.45 * e.strength, false, 50);
-					break;
-				case "slam":
-					this.thump(0.6 + 0.4 * e.strength, false, 45);
-					this.noiseBurst(0.35, 0.2, "lowpass", 500);
-					break;
-				case "stompImpact":
-					this.thump(0.5 + 0.5 * e.power, false, 38);
-					this.noiseBurst(0.3 + 0.5 * e.power, 0.25 + 0.4 * e.power, "lowpass", 380);
+				case "grabbed":
+					synth.grab(locate(e.point));
 					break;
 				case "grabBreak":
-					this.click(0.9);
-					this.whoosh(0.1);
+					synth.grab(locate(e.point));
+					synth.whoosh(locate(e.point), 0.3);
+					break;
+				case "finish":
+					synth.whoosh(feet(e.who), 0.8);
+					break;
+				case "chargeStart":
+					synth.charge(feet(e.who));
+					break;
+				case "chargeRelease":
+					synth.whoosh(feet(e.who), 0.5 + 0.5 * e.power);
+					break;
+				case "stomp":
+					synth.whoosh(feet(e.who), 0.7);
+					break;
+				case "pounce":
+					synth.whoosh(feet(e.who), 0.9);
+					break;
+				case "land":
+					synth.thud(locate(e.point), 0.3 + 0.6 * e.strength);
+					break;
+				case "slam":
+					synth.thud(locate(e.point), 0.6 + 0.4 * e.strength);
+					break;
+				case "stompImpact":
+					synth.thud(locate(e.point), 0.6 + 0.4 * e.power);
+					synth.material(locate(e.point), "concrete", 0.4 + 0.6 * e.power, e.power > 0.5);
+					break;
+				case "smash":
+					// Through (or against) a building: masonry, and often a window with it.
+					synth.material(locate(e.point), "concrete", 0.5 + 0.5 * e.strength, e.chunks > 0);
+					if (e.chunks >= 3) synth.material(locate(e.point), "glass", 0.6);
+					break;
+				case "propLift":
+					synth.whoosh(feet(e.who), 0.3);
+					break;
+				case "propThrow":
+					synth.whoosh(feet(e.who), 1);
+					break;
+				case "propHit": {
+					const kind = sim.props?.kind(e.prop);
+					if (!kind) break;
+					synth.material(locate(e.point), PROP_MATERIAL[kind], 0.3 + 0.7 * e.strength, e.broke);
+					// A car hit hard sets its alarm off (until it's wrecked).
+					if (kind === "car" && !e.broke && e.strength >= 0.45 && !this.alarms.some((a) => a.prop === e.prop)) {
+						this.alarms.push({ prop: e.prop, left: ALARM.seconds, wait: 0.3, high: false });
+					}
+					break;
+				}
+				case "timeUp":
+					synth.sting("timeUp");
 					break;
 			}
 		}
 	}
 
-	private noiseBurst(gain: number, duration: number, filter: BiquadFilterType, freq: number, q = 1): void {
-		const ctx = this.ctx as AudioContext;
-		const src = ctx.createBufferSource();
-		src.buffer = this.noise;
-		const f = ctx.createBiquadFilter();
-		f.type = filter;
-		f.frequency.value = freq;
-		f.Q.value = q;
-		const g = ctx.createGain();
-		const t = ctx.currentTime;
-		g.gain.setValueAtTime(gain, t);
-		g.gain.exponentialRampToValueAtTime(0.001, t + duration);
-		src
-			.connect(f)
-			.connect(g)
-			.connect(this.master as GainNode);
-		src.start(t);
-		src.stop(t + duration + 0.02);
-	}
-
-	private tone(type: OscillatorType, from: number, to: number, gain: number, duration: number): void {
-		const ctx = this.ctx as AudioContext;
-		const o = ctx.createOscillator();
-		o.type = type;
-		const t = ctx.currentTime;
-		o.frequency.setValueAtTime(from, t);
-		o.frequency.exponentialRampToValueAtTime(to, t + duration);
-		const g = ctx.createGain();
-		g.gain.setValueAtTime(gain, t);
-		g.gain.exponentialRampToValueAtTime(0.001, t + duration);
-		o.connect(g).connect(this.master as GainNode);
-		o.start(t);
-		o.stop(t + duration + 0.02);
-	}
-
-	private thump(strength: number, counter: boolean, low = 70): void {
-		this.noiseBurst(0.5 * strength, 0.09, "bandpass", counter ? 1800 : 1100, 0.8);
-		this.tone("sine", low * 2, low * 0.6, 0.9 * strength, 0.16 + strength * 0.08);
-		if (counter) this.tone("square", 220, 110, 0.12, 0.12);
-	}
-
-	private click(strength: number): void {
-		this.noiseBurst(0.35 * strength, 0.05, "highpass", 2500);
-		this.tone("triangle", 700, 500, 0.25 * strength, 0.06);
-	}
-
-	private ring(): void {
-		this.tone("sine", 1250, 1180, 0.35, 0.45);
-		this.tone("sine", 1880, 1800, 0.2, 0.35);
-		this.noiseBurst(0.3, 0.06, "highpass", 3000);
-	}
-
-	private whoosh(gain: number): void {
-		const ctx = this.ctx as AudioContext;
-		const src = ctx.createBufferSource();
-		src.buffer = this.noise;
-		const f = ctx.createBiquadFilter();
-		f.type = "bandpass";
-		f.Q.value = 1.5;
-		const t = ctx.currentTime;
-		f.frequency.setValueAtTime(400, t);
-		f.frequency.exponentialRampToValueAtTime(1600, t + 0.12);
-		const g = ctx.createGain();
-		g.gain.setValueAtTime(0.001, t);
-		g.gain.exponentialRampToValueAtTime(gain, t + 0.04);
-		g.gain.exponentialRampToValueAtTime(0.001, t + 0.14);
-		src
-			.connect(f)
-			.connect(g)
-			.connect(this.master as GainNode);
-		src.start(t);
-		src.stop(t + 0.16);
-	}
-
-	private boom(): void {
-		this.tone("sine", 90, 35, 1, 0.8);
-		this.noiseBurst(0.6, 0.5, "lowpass", 600);
+	/** Stop anything that carries on by itself (alarms), for a new fight. */
+	reset(): void {
+		this.alarms.length = 0;
 	}
 }
+
+export { CENTRE };

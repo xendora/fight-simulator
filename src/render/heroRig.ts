@@ -3,9 +3,10 @@ import type { V } from "../anim/ik";
 import type { Pose } from "../anim/pose";
 import { BODY, type Joints, newJoints, type Q, solveSkeleton } from "../anim/skeleton";
 import type { Emblem, HeroLook } from "../content/fighters";
+import { outline } from "./outline";
 
 /** Three-step toon shading ramp, generated rather than loaded. */
-function toonRamp(): THREE.DataTexture {
+export function toonRamp(): THREE.DataTexture {
 	const data = new Uint8Array([90, 90, 90, 255, 170, 170, 170, 255, 255, 255, 255, 255]);
 	const tex = new THREE.DataTexture(data, 3, 1, THREE.RGBAFormat);
 	tex.minFilter = THREE.NearestFilter;
@@ -104,6 +105,7 @@ export class HeroRig {
 		belt.scale.z = 0.72;
 		belt.position.y = 0.06;
 		this.parts.pelvis?.add(belt);
+		outline(belt);
 
 		const emblem = new THREE.Mesh(
 			new THREE.PlaneGeometry(0.16 * b, 0.16 * b),
@@ -123,6 +125,7 @@ export class HeroRig {
 			secondary,
 		);
 		this.parts.head?.add(mask);
+		outline(mask, 0.006);
 		const eyeMat = new THREE.MeshBasicMaterial({ color: 0xffffff });
 		for (const side of [-1, 1]) {
 			const eye = new THREE.Mesh(new THREE.BoxGeometry(0.045, 0.018, 0.02), eyeMat);
@@ -151,6 +154,8 @@ export class HeroRig {
 		mesh.name = name;
 		this.parts[name] = mesh;
 		this.root.add(mesh);
+		// Inked round the edges, comic-book style.
+		outline(mesh);
 		return mesh;
 	}
 

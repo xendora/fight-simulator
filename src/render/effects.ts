@@ -101,6 +101,9 @@ const STYLES = {
 	dust: { color: 0xb7aa98, core: 0xd8cfc2, size: 0.9, rays: 0, life: 0.35, ring: true },
 } satisfies Record<string, BurstStyle>;
 
+const PUNCHES = ["POW!", "WHAM!", "BAM!", "THWACK!"];
+const KICKS = ["KRAK!", "WHAK!", "KA-THUD!", "BOOT!"];
+
 /** Comic-style impact bursts and camera shake, driven by simulation events. */
 export class Effects {
 	readonly group = new THREE.Group();
@@ -114,6 +117,9 @@ export class Effects {
 	private readonly craterGeo = new THREE.PlaneGeometry(1, 1).rotateX(-Math.PI / 2);
 	private crater: THREE.CanvasTexture | null = null;
 	private readonly numbers = new DamageNumbers();
+	private wordWait = 0;
+	/** Called for the biggest moments, with where and how big (the impact-frame overlay listens). */
+	onImpact: ((at: Vec3, strength: number) => void) | null = null;
 
 	constructor() {
 		this.group.name = "effects";
@@ -125,6 +131,16 @@ export class Effects {
 			switch (e.type) {
 				case "hit":
 					if (e.damage > 0) this.numbers.show(String(e.damage), e.point, e.counter ? "counter" : "hit", e.strength);
+					if (e.strength >= 0.7 && e.move !== "wallSlam") {
+						const kick = /kick|sweep|tail/i.test(e.move);
+						this.say(
+							e.point,
+							sim.fighters[e.victim].koed ? ["KA-POW!", "KRAKOOM!"] : kick ? KICKS : PUNCHES,
+							"#e8312b",
+							e.strength,
+						);
+						this.impact(e.point, e.strength);
+					}
 					if (sim.fighters[e.victim].koed) break;
 					this.spawn(e.point, e.counter ? STYLES.counter : STYLES.hit, 0.7 + e.strength * 0.8);
 					this.kick(0.08 + e.strength * 0.22 + (e.counter ? 0.1 : 0));
@@ -154,7 +170,11 @@ export class Effects {
 				case "smash":
 					// Breaking through: a burst of dust and chips, and a jolt.
 					this.spawn(e.point, STYLES.dust, 1.2 + 1.6 * e.strength + Math.min(1, e.chunks / 10));
-					if (e.chunks > 0) this.spawn(e.point, STYLES.hit, 0.6 + e.strength);
+					if (e.chunks > 0) {
+						this.spawn(e.point, STYLES.hit, 0.6 + e.strength);
+						this.say(e.point, ["CRASH!", "KRASH!", "SMASH!"], "#8a5a2b", 0.9);
+						this.impact(e.point, 0.9);
+					}
 					this.kick(0.12 + 0.3 * e.strength + Math.min(0.2, e.chunks * 0.02));
 					break;
 				case "propHit": {
@@ -162,6 +182,9 @@ export class Effects {
 					// Sparks off a car or lamp post; dust and splinters off concrete and wood.
 					const style = kind === "car" || kind === "lamp" ? STYLES.hit : STYLES.dust;
 					this.spawn(e.point, style, 0.5 + e.strength * (e.broke ? 1.6 : 0.9));
+					if (kind === "car" && e.strength >= 0.6)
+						this.say(e.point, e.broke ? ["KRUNCH!"] : ["CLANG!", "KLONK!"], "#3f6fb5", e.strength);
+					else if (e.broke && kind === "crate") this.say(e.point, ["CRACK!", "SPLINTER!"], "#8a5a2b", 0.7);
 					this.kick(0.04 + 0.12 * e.strength + (e.broke ? 0.1 : 0));
 					break;
 				}
@@ -181,6 +204,7 @@ export class Effects {
 					}
 					break;
 				case "guardBreak":
+					this.impact(e.point, 0.8);
 					this.spawn(e.point, STYLES.counter, 1.4);
 					this.spawn(e.point, STYLES.block, 1.6);
 					this.kick(0.3);
@@ -192,6 +216,10 @@ export class Effects {
 					this.wave(e.point, e.radius * 0.6, 0.22 + 0.15 * p);
 					this.craterAt(e.point, 0.9 + 1.6 * p);
 					this.kick(0.15 + 0.45 * p);
+					if (p >= 0.5) {
+						this.say({ x: e.point.x, y: e.point.y + 0.6, z: e.point.z }, ["THOOM!", "BOOM!"], "#d9822b", p);
+						this.impact(e.point, p);
+					}
 					break;
 				}
 				case "knockdown": {
@@ -202,6 +230,18 @@ export class Effects {
 				}
 			}
 		}
+	}
+
+	/** A comic word out of a big moment (not too many at once: they'd bury the fight). */
+	private say(at: Vec3, words: readonly string[], fill: string, weight: number): void {
+		if (this.wordWait > 0) return;
+		this.wordWait = 0.32;
+		this.numbers.word(words[Math.floor(Math.random() * words.length)] as string, at, fill, weight);
+	}
+
+	/** An impact frame: speed lines bursting from the blow (drawn over the game by whoever listens). */
+	private impact(at: Vec3, strength: number): void {
+		this.onImpact?.(at, strength);
 	}
 
 	private kick(amount: number): void {
@@ -313,6 +353,7 @@ export class Effects {
 
 	/** Animate bursts toward the camera and shake it. Call after the camera has been placed. */
 	update(dt: number, camera: THREE.PerspectiveCamera): void {
+		this.wordWait -= dt;
 		this.updateMarks(dt);
 		this.numbers.update(dt);
 		for (const b of this.bursts) {

@@ -39,6 +39,8 @@ export type SimEvent =
 	| { type: "dodge"; tick: number; who: 0 | 1 }
 	| { type: "knockdown"; tick: number; who: 0 | 1 }
 	| { type: "ko"; tick: number; victim: 0 | 1; winner: 0 | 1 }
+	/** The round's time ran out: the winner is whoever has more of their health left (null: a draw). */
+	| { type: "timeUp"; tick: number; winner: 0 | 1 | null }
 	/** Reached out to grab. */
 	| { type: "grab"; tick: number; who: 0 | 1 }
 	/** The grab caught someone. */

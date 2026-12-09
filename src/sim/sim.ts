@@ -55,6 +55,8 @@ export interface SimOptions {
 export interface Rules {
 	/** Training: health refills once a fighter has gone a moment without being hit. */
 	refillHealth: boolean;
+	/** A round's length in ticks (0: no limit). When it runs out, whoever has more of their health left wins. */
+	timeLimit: number;
 }
 
 /** Ticks without being hit before training refills health. */
@@ -85,8 +87,10 @@ export class Sim {
 	/** Every input the simulation has consumed, one pair per tick. */
 	readonly inputLog: InputPair[] = [];
 	readonly rules: Rules;
-	/** Index of the fighter who won by KO, once someone has. */
+	/** Index of the fighter who won (by KO, or on health when time ran out), once someone has. */
 	winner: 0 | 1 | null = null;
+	/** Time ran out (with `winner` still null, the round was a draw). */
+	timeUp = false;
 	/** Events since the last drainEvents(). */
 	private events: SimEvent[] = [];
 	/** Destructible buildings, in a city. */
@@ -111,7 +115,7 @@ export class Sim {
 		this.rng = new Rng(this.seed);
 		this.arena = options.arena ?? testArena();
 		const defs = options.fighters ?? heroes();
-		this.rules = { refillHealth: false, ...options.rules };
+		this.rules = { refillHealth: false, timeLimit: 0, ...options.rules };
 
 		this.world = new RAPIER.World({ x: 0, y: WORLD_GRAVITY, z: 0 });
 		this.world.timestep = DT;
@@ -254,6 +258,14 @@ export class Sim {
 			) {
 				f.hp = f.def.maxHp;
 			}
+		}
+
+		// Time: whoever has more of their health left takes the round.
+		if (this.rules.timeLimit > 0 && !this.timeUp && this.winner === null && this.tick + 1 >= this.rules.timeLimit) {
+			this.timeUp = true;
+			const left = fighters.map((f) => f.hp / f.def.maxHp) as [number, number];
+			this.winner = Math.abs(left[0] - left[1]) < 1e-9 ? null : left[0] > left[1] ? 0 : 1;
+			this.events.push({ type: "timeUp", tick: this.tick, winner: this.winner });
 		}
 
 		this.holdProps();

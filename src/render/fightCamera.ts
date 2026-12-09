@@ -35,6 +35,14 @@ export class FightCamera {
 	readonly target: Vec3 = { x: 0, y: 1, z: 0 };
 	readonly options: FightCameraOptions;
 	private snapped = false;
+	/** A big hit: 0..1, pushes the camera in for a moment. */
+	private punchIn = 0;
+	/** A knockout: 0..1 as the camera closes in and drifts round. */
+	private ko = 0;
+	private koOn = false;
+	/** Extra turn and distance, on top of the framing (the sweep in at the start of a round, the drift round a knockout). */
+	private turn = 0;
+	private pullBack = 0;
 
 	constructor(options: Partial<FightCameraOptions> = {}) {
 		this.options = { ...DEFAULTS, ...options };
@@ -43,6 +51,27 @@ export class FightCamera {
 	/** Jump straight to the ideal framing on the next update (after a restart, for instance). */
 	snap(): void {
 		this.snapped = false;
+		this.punchIn = 0;
+		this.ko = 0;
+		this.koOn = false;
+		this.turn = 0;
+		this.pullBack = 0;
+	}
+
+	/** A big hit just landed (strength 0..1): push in for a moment. Never so far that anyone leaves the frame. */
+	punch(strength: number): void {
+		this.punchIn = Math.min(1, Math.max(this.punchIn, strength));
+	}
+
+	/** Someone's been knocked out (or is back up): close in and drift round them. */
+	knockout(on: boolean): void {
+		this.koOn = on;
+	}
+
+	/** The start of a round: come in from further out and to one side, settling as the round is announced. */
+	sweepIn(side = 1): void {
+		this.turn = 0.75 * side;
+		this.pullBack = 0.55;
 	}
 
 	/**
@@ -84,22 +113,37 @@ export class FightCamera {
 		const vfov = (camera.fov * Math.PI) / 180;
 		const tanV = Math.tan(vfov / 2);
 		const tanH = tanV * camera.aspect;
-		const comfort = clamp(this.distanceToFit(points, tanH, tanV, comfortFill, pitch), minDistance, maxDistance);
-		const hard = clamp(this.distanceToFit(points, tanH, tanV, hardFill, pitch), minDistance, maxDistance);
+		// Drama: a punch-in fades in a fraction of a second; a knockout holds the camera closer.
+		this.punchIn *= Math.exp(-5 * dt);
+		this.ko += ((this.koOn ? 1 : 0) - this.ko) * ease(2.2, dt);
+		if (this.koOn) this.turn += 0.16 * dt;
+		else this.turn *= Math.exp(-2.4 * dt);
+		this.pullBack *= Math.exp(-2.4 * dt);
+		const close = Math.max(this.punchIn * 0.6, this.ko);
+		const fill = comfortFill + (hardFill - 0.04 - comfortFill) * close;
+		const nearest = minDistance * (1 - 0.3 * this.ko);
+		const comfort = clamp(this.distanceToFit(points, tanH, tanV, fill, pitch), nearest, maxDistance);
+		const hard = clamp(this.distanceToFit(points, tanH, tanV, hardFill, pitch), nearest, maxDistance);
 		if (!this.snapped) {
 			this.distance = comfort;
 			this.snapped = true;
 		} else {
 			// Pull out quickly, push in slowly, and never closer than keeps everyone in frame.
-			this.distance += (comfort - this.distance) * ease(comfort > this.distance ? 6 : 1.5, dt);
+			// (A punch-in is quick; settling back in after pulling out is slow.)
+			const inRate = 1.5 + 9 * this.punchIn + 2 * this.ko;
+			this.distance += (comfort - this.distance) * ease(comfort > this.distance ? 6 : inRate, dt);
 			this.distance = Math.max(this.distance, hard);
 		}
 
-		const horiz = Math.cos(pitch) * this.distance;
+		// The extra turn and distance only move the picture: `yaw` (which the controls
+		// are worked out from) stays the plain side-on view.
+		const far = this.distance * (1 + this.pullBack);
+		const horiz = Math.cos(pitch) * far;
+		const view = this.yaw + this.turn;
 		camera.position.set(
-			this.target.x + Math.sin(this.yaw) * horiz,
-			this.target.y + Math.sin(pitch) * this.distance,
-			this.target.z + Math.cos(this.yaw) * horiz,
+			this.target.x + Math.sin(view) * horiz,
+			this.target.y + Math.sin(pitch) * far,
+			this.target.z + Math.cos(view) * horiz,
 		);
 		camera.lookAt(this.target.x, this.target.y, this.target.z);
 	}

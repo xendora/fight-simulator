@@ -114,10 +114,17 @@ interface BuildingMeshes {
 	windows: THREE.InstancedMesh;
 	/** For each chunk of the building: which mesh, and which instance in it. */
 	slots: { mesh: THREE.InstancedMesh; index: number; chunk: number }[];
-	materials: THREE.MeshStandardMaterial[];
 	box: THREE.Box3;
-	opacity: number;
+	/** How far each chunk is cut away so a fighter behind it can be seen: 0 (whole) to 1 (gone). */
+	cut: Float32Array;
+	/** Some chunk is cut away (so there's easing back to do). */
+	cutting: boolean;
 }
+
+/** Chunks this close to the line from the camera to a fighter are cut away (metres). */
+const CUT_RADIUS = 2.3;
+/** How fast a chunk shrinks away or comes back (1/s). */
+const CUT_RATE = 12;
 
 /**
  * The city's look: ground, barriers, a skyline beyond, and buildings drawn
@@ -196,7 +203,15 @@ export class CityView {
 					structure.center.z + structure.size.z / 2,
 				),
 			);
-			this.buildings.push({ structure, solid, windows, slots, materials: [solidMat, windowMat], box, opacity: 1 });
+			this.buildings.push({
+				structure,
+				solid,
+				windows,
+				slots,
+				box,
+				cut: new Float32Array(slots.length),
+				cutting: false,
+			});
 			first += structure.chunks.length;
 		}
 	}
@@ -234,27 +249,71 @@ export class CityView {
 				b.solid.instanceMatrix.needsUpdate = true;
 				b.windows.instanceMatrix.needsUpdate = true;
 			}
-			// Fade a building that stands between the camera and either fighter.
-			let blocking = false;
-			for (const f of fighters) {
-				this.ray.origin.copy(camera.position);
-				this.ray.direction.set(f.x, f.y, f.z).sub(camera.position);
-				const toFighter = this.ray.direction.length();
-				this.ray.direction.normalize();
-				const hit = this.ray.intersectBox(b.box, this.p);
-				if (hit !== null && hit.distanceTo(camera.position) < toFighter - 0.3) blocking = true;
+			this.cutAway(b, camera, fighters, dt);
+		}
+	}
+
+	/**
+	 * A building between the camera and a fighter is cut away just where it
+	 * hides them: the chunks along that line of sight shrink out of the way,
+	 * and the rest of the building (and any hole smashed through it) stays.
+	 */
+	private cutAway(b: BuildingMeshes, camera: THREE.Camera, fighters: readonly Vec3[], dt: number): void {
+		const d = this.destruction;
+		const cam = camera.position;
+		// The lines of sight this building is actually in the way of.
+		const lines: { dx: number; dy: number; dz: number; len: number }[] = [];
+		for (const f of fighters) {
+			this.ray.origin.copy(cam);
+			this.ray.direction.set(f.x, f.y, f.z).sub(cam);
+			const len = this.ray.direction.length();
+			this.ray.direction.normalize();
+			const hit = this.ray.intersectBox(b.box, this.p);
+			if (hit !== null && hit.distanceTo(cam) < len - 0.3) {
+				lines.push({ dx: this.ray.direction.x, dy: this.ray.direction.y, dz: this.ray.direction.z, len });
 			}
-			const want = blocking ? 0.22 : 1;
-			b.opacity += (want - b.opacity) * (1 - Math.exp(-8 * dt));
-			const faded = b.opacity < 0.98;
-			for (const mat of b.materials) {
-				if (mat.transparent !== faded) {
-					mat.transparent = faded;
-					mat.depthWrite = !faded;
-					mat.needsUpdate = true;
-				}
-				mat.opacity = b.opacity;
+		}
+		if (lines.length === 0 && !b.cutting) return;
+		const ease = 1 - Math.exp(-CUT_RATE * dt);
+		let any = false;
+		let changed = false;
+		for (const [k, slot] of b.slots.entries()) {
+			if (d.state(slot.chunk) !== INTACT) continue;
+			const def = d.def(slot.chunk);
+			let want = 0;
+			for (const l of lines) {
+				const ox = def.center.x - cam.x;
+				const oy = def.center.y - cam.y;
+				const oz = def.center.z - cam.z;
+				const t = ox * l.dx + oy * l.dy + oz * l.dz;
+				// Only what's in front of the fighter, not behind them.
+				if (t < 0 || t > l.len + 0.4) continue;
+				const off = Math.hypot(ox - l.dx * t, oy - l.dy * t, oz - l.dz * t);
+				const reach = CUT_RADIUS + Math.max(def.half.x, def.half.y, def.half.z) * 0.5;
+				if (off < reach) want = 1;
 			}
+			const was = b.cut[k] as number;
+			if (was === want) {
+				if (want > 0) any = true;
+				continue;
+			}
+			let now = was + (want - was) * ease;
+			if (Math.abs(now - want) < 0.02) now = want;
+			b.cut[k] = now;
+			if (now > 0) any = true;
+			const scale = 1 - now;
+			this.m.compose(
+				this.p.set(def.center.x, def.center.y, def.center.z),
+				this.q.identity(),
+				this.s.set(def.half.x * 2 * scale, def.half.y * 2 * scale, def.half.z * 2 * scale),
+			);
+			slot.mesh.setMatrixAt(slot.index, this.m);
+			changed = true;
+		}
+		b.cutting = any;
+		if (changed) {
+			b.solid.instanceMatrix.needsUpdate = true;
+			b.windows.instanceMatrix.needsUpdate = true;
 		}
 	}
 

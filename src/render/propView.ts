@@ -3,6 +3,7 @@ import { PROP_SPECS, type PropKind } from "../content/props";
 import type { Props } from "../sim/props";
 import type { Vec3 } from "../sim/vec";
 import { CarModel } from "./carModel";
+import { outline } from "./outline";
 
 /** Planks for crates, drawn once. */
 function crateTexture(): THREE.CanvasTexture {
@@ -67,6 +68,7 @@ export class PropView {
 				m.castShadow = true;
 				m.receiveShadow = true;
 				root.add(m);
+				outline(m, 0.02);
 				return m;
 			};
 			if (def.kind === "car") {

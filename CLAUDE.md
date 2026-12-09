@@ -10,7 +10,7 @@ Node 24 is needed; the default shell Node is too old. Start every command with:
 export PATH="$HOME/.nvm/versions/node/v24.18.0/bin:$PATH"
 ```
 
-- `npm run dev`: the game (the preview config is named `game`, on port 5180)
+- `npm run dev`: the game (the preview config is named `game`, on port 5180). It opens on the title screen; `/?training` goes straight to training against the practice dummy, with the debug keys (the browser tests use it).
 - `npm run check`: typecheck, lint (Biome), unit tests (Vitest) and browser tests (Playwright). It must pass before any commit.
 - `npm run format`: Biome formatting (tabs, line width 120)
 - `npm run spar`: combat repetitions. AI-vs-AI fights run headless and print a report on how combat feels. Settings come from the environment:
@@ -32,8 +32,10 @@ export PATH="$HOME/.nvm/versions/node/v24.18.0/bin:$PATH"
 - `spar/`: the sparring runner and its feel measurements (`npm run spar`). It's not part of `npm run check`, but `tests/ai.test.ts` runs a short version.
 - `src/sim/`: the game rules. A fixed 60 Hz, deterministic simulation. It never imports rendering, input, audio, UI, `anim/` or three.js; `tests/architecture.test.ts` enforces this.
 - `src/content/`: data, such as moves, grabs, power moves, damage units, fighters, the arenas, the city (`city.ts`) and street props (`props.ts`).
-- `src/anim/`: purely visual and headless-testable. Covers poses, the animator, the skeleton (`skeleton.ts`) and clearance (`clearance.ts`).
-- `src/render/`, `src/ui/`, `src/audio/`, `src/input/`: three.js drawing, HUD, sound and controls. They react to `SimEvent`s and never change the simulation.
+- `src/anim/`: purely visual and headless-testable. Covers poses, the animator, the skeleton (`skeleton.ts`), clearance (`clearance.ts`), capes (`cape.ts`) and the limp body of a knockout (`ragdoll.ts`).
+- `src/match.ts`: a match's rounds and score (best of three), as a plain state machine. `src/app.ts` runs it and the three modes: `attract` (the AI fights itself behind the title screen), `match` and `training`. A round's clock is a simulation rule (`Rules.timeLimit`).
+- `src/render/`, `src/ui/`, `src/audio/`, `src/input/`: three.js drawing, HUD and menus, sound and controls. They react to `SimEvent`s and never change the simulation.
+- `src/audio/`: every sound is generated. `synth.ts` holds the recipes, which take any audio context, so they can be rendered offline to check them. `sfx.ts` maps events to sounds, and `music.ts` is the fight's music.
 
 The game is played in the city (`cityArena()`); tests mostly use the plain `testArena()`.
 
@@ -45,15 +47,16 @@ The game is played in the city (`cityArena()`); tests mostly use the plain `test
 
 ### Characters never clip through the floor, walls or blocks
 
-No part of a fighter may ever be drawn inside the floor, a wall, a block or a ramp. That includes head, torso, arms, hands, legs and feet, in every pose, move and transition, including lying down, getting up, being thrown, swung or slammed, and landing. This is a standing requirement from the project owner.
+No part of a fighter may ever be drawn inside the floor, a wall, a block or a ramp. That includes head, torso, arms, hands, legs and feet, in every pose, move and transition, including lying down, getting up, being thrown, swung or slammed, and landing. It includes their cape, and their limp body after a knockout. This is a standing requirement from the project owner.
 
 How it is kept:
 
 - **One body shape.** Where every joint is comes only from `solveSkeleton` in `src/anim/skeleton.ts`. Both the drawn rig (`HeroRig.applyJoints`) and the clearance checks use it, so what is checked is what is drawn. Don't place body parts any other way.
 - **Clearance runs last.** Each frame, `GameView.render` calls `FighterView.keepClear` for every fighter after posing and after `attachTo`. `Clearance` slides hands and feet out of surfaces before the limbs are solved, then moves the whole body clear of anything still overlapping. Never draw a fighter after it, skip it, or move a fighter's root once it has run.
+- **Capes and knocked-out bodies go through clearance too.** A cape's points and a ragdoll's joints are pushed out of solids by `Clearance.pushOut` every step, and a ragdoll is drawn through `limpFrame` (`src/anim/ragdoll.ts`), which gives `Clearance.settle` the last word. Anything else added to a fighter must do the same.
 - **Clearance knows everything solid:** arena blocks, intact building chunks (rebuilt when any break) and solid props (read fresh each fit, at any rotation). Anything new that is solid to fighters must be added to it too.
 - **Author poses that rest on surfaces, not through them.** Keep soles at foot `y` ≥ 0.08. Point lying knees and elbows away from the floor. Kneeling knees and planted hands should touch, not sink. Clearance is the safety net, not the plan.
-- **Tests guard it.** `tests/clipping.test.ts` checks every authored pose on both builds. It also runs long fights between two attack-mode dummies in the open, against a boundary wall, in a corner, beside a block, and in the city (smashing a building, by the tall apartments, among cars, crates and a lamp post). It fails if any body part ends up inside anything. On open ground it also fails if clearance has to move a body far, since that means a pose or move is badly made.
+- **Tests guard it.** `tests/clipping.test.ts` checks every authored pose on both builds. It also runs long fights between two attack-mode dummies in the open, against a boundary wall, in a corner, beside a block, and in the city (smashing a building, by the tall apartments, among cars, crates and a lamp post). It fails if any body part or any point of a cape ends up inside anything. It also knocks a fighter out in each scene and watches the limp body for five seconds. On open ground it also fails if clearance has to move a body far, since that means a pose or move is badly made.
 - **New moves must be covered.** When adding a move or pose, make sure the attack-mode dummy (`src/sim/ai/trainingDummy.ts`) uses it so the clipping fights exercise it, or add a scripted case to `tests/clipping.test.ts`. Teach the AI to use it too.
 - **In the simulation,** move fighters through the character controller. If a position must be set directly (a tackle landing, a throw release), put it where the fighter's capsule fits.
 

@@ -1,0 +1,335 @@
+/**
+ * Every sound in the game, generated: no sound files. Each recipe builds a
+ * short graph of oscillators and filtered noise on whatever audio context
+ * it's given, so the same recipes play live in the game and can be rendered
+ * offline to check them.
+ */
+
+/** Where a sound plays from: left-right (-1..1) and how loud (0..1). */
+export interface Voice {
+	pan: number;
+	level: number;
+}
+
+export const CENTRE: Voice = { pan: 0, level: 1 };
+
+/** What something that gets hit is made of. */
+export type Material = "metal" | "wood" | "concrete" | "glass";
+
+const rand = (lo: number, hi: number) => lo + Math.random() * (hi - lo);
+
+export class Synth {
+	private readonly noise: AudioBuffer;
+
+	constructor(
+		readonly ctx: BaseAudioContext,
+		readonly out: AudioNode,
+	) {
+		const len = Math.floor(ctx.sampleRate * 1.5);
+		this.noise = ctx.createBuffer(1, len, ctx.sampleRate);
+		const data = this.noise.getChannelData(0);
+		for (let i = 0; i < len; i++) data[i] = Math.random() * 2 - 1;
+	}
+
+	// ── Building blocks ────────────────────────────────────────────────
+
+	/** A place in the stereo picture to play into. */
+	private at(v: Voice): AudioNode {
+		// (Never trust where it came from: a sound must not be able to throw.)
+		const g = this.ctx.createGain();
+		g.gain.value = Number.isFinite(v.level) ? Math.max(0, Math.min(1, v.level)) : 1;
+		const p = this.ctx.createStereoPanner();
+		p.pan.value = Number.isFinite(v.pan) ? Math.max(-1, Math.min(1, v.pan)) : 0;
+		g.connect(p).connect(this.out);
+		return g;
+	}
+
+	/** A pitched tone sliding from one frequency to another, fading out. */
+	private tone(
+		to: AudioNode,
+		type: OscillatorType,
+		from: number,
+		end: number,
+		peak: number,
+		duration: number,
+		delay = 0,
+		attack = 0.004,
+	): void {
+		const ctx = this.ctx;
+		const t = ctx.currentTime + delay;
+		const o = ctx.createOscillator();
+		o.type = type;
+		o.frequency.setValueAtTime(from, t);
+		o.frequency.exponentialRampToValueAtTime(Math.max(1, end), t + duration);
+		const g = ctx.createGain();
+		g.gain.setValueAtTime(0.0001, t);
+		g.gain.exponentialRampToValueAtTime(Math.max(0.0002, peak), t + attack);
+		g.gain.exponentialRampToValueAtTime(0.0001, t + duration);
+		o.connect(g).connect(to);
+		o.start(t);
+		o.stop(t + duration + 0.03);
+	}
+
+	/** A burst of filtered noise, optionally sweeping the filter. */
+	private burst(
+		to: AudioNode,
+		filter: BiquadFilterType,
+		freq: number,
+		peak: number,
+		duration: number,
+		opts: { q?: number; sweepTo?: number; delay?: number; attack?: number } = {},
+	): void {
+		const ctx = this.ctx;
+		const t = ctx.currentTime + (opts.delay ?? 0);
+		const src = ctx.createBufferSource();
+		src.buffer = this.noise;
+		const f = ctx.createBiquadFilter();
+		f.type = filter;
+		f.Q.value = opts.q ?? 1;
+		f.frequency.setValueAtTime(freq, t);
+		if (opts.sweepTo) f.frequency.exponentialRampToValueAtTime(opts.sweepTo, t + duration);
+		const g = ctx.createGain();
+		const attack = opts.attack ?? 0.003;
+		g.gain.setValueAtTime(0.0001, t);
+		g.gain.exponentialRampToValueAtTime(Math.max(0.0002, peak), t + attack);
+		g.gain.exponentialRampToValueAtTime(0.0001, t + duration);
+		src.connect(f).connect(g).connect(to);
+		src.start(t, Math.random() * 0.5);
+		src.stop(t + duration + 0.03);
+	}
+
+	// ── Fighting ───────────────────────────────────────────────────────
+
+	/** A limb cutting the air. `weight` 0 (a jab) to 1 (a big spinning kick): heavier is lower and longer. */
+	whoosh(v: Voice, weight: number): void {
+		const to = this.at(v);
+		const dur = 0.1 + 0.14 * weight;
+		this.burst(to, "bandpass", 420 - 120 * weight, 0.7 + 0.5 * weight, dur, {
+			q: 1.4,
+			sweepTo: 2000 - 900 * weight,
+			attack: dur * 0.35,
+		});
+	}
+
+	/** A blow landing on a body. Strength 0..1: light taps to bone-shaking; a counter adds a sting. */
+	hit(v: Voice, strength: number, counter = false, kick = false): void {
+		const to = this.at(v);
+		const s = Math.max(0.1, Math.min(1, strength));
+		// The thump of the body taking it.
+		this.tone(to, "sine", 170 - 70 * s, 42, 0.3 + 0.6 * s, 0.11 + 0.12 * s);
+		// The smack of the contact.
+		this.burst(to, "bandpass", kick ? 800 : 1300, 0.3 + 0.35 * s, 0.045 + 0.04 * s, { q: 0.9 });
+		if (s > 0.45) this.burst(to, "highpass", 3200, 0.22 * s, 0.03);
+		if (s > 0.7) {
+			// The big ones: a low boom under it, and a crunch.
+			this.tone(to, "sine", 70, 28, 0.55 * s, 0.34);
+			this.burst(to, "lowpass", 500, 0.3 * s, 0.16);
+		}
+		if (counter) this.tone(to, "square", 340, 150, 0.1, 0.13);
+	}
+
+	/** A blow stopped by a guard: duller, with no ring to it. */
+	block(v: Voice, strength: number): void {
+		const to = this.at(v);
+		this.burst(to, "lowpass", 800, 0.28 + 0.2 * strength, 0.06);
+		this.tone(to, "triangle", 300, 190, 0.2 + 0.15 * strength, 0.07);
+	}
+
+	/** A parry: a bright ring, like a blade turned aside. */
+	parry(v: Voice): void {
+		const to = this.at(v);
+		for (const [mult, peak, dur] of [
+			[1, 0.3, 0.55],
+			[1.5, 0.16, 0.42],
+			[2.76, 0.1, 0.3],
+			[4.07, 0.06, 0.2],
+		] as const) {
+			this.tone(to, "sine", 1150 * mult, 1130 * mult, peak, dur);
+		}
+		this.burst(to, "highpass", 3500, 0.25, 0.05);
+	}
+
+	/** A guard smashed open. */
+	guardBreak(v: Voice): void {
+		const to = this.at(v);
+		this.burst(to, "lowpass", 1600, 0.5, 0.2);
+		this.tone(to, "sawtooth", 220, 60, 0.25, 0.25);
+		this.hit(v, 0.9, true);
+	}
+
+	/** Hands closing on a body. */
+	grab(v: Voice): void {
+		const to = this.at(v);
+		this.burst(to, "lowpass", 1200, 0.3, 0.05);
+		this.tone(to, "triangle", 420, 300, 0.16, 0.06);
+	}
+
+	/** Power building for a charged strike or jump: a rising whine. */
+	charge(v: Voice): void {
+		const to = this.at(v);
+		this.tone(to, "sawtooth", 110, 440, 0.09, 0.65, 0, 0.3);
+		this.tone(to, "sine", 220, 880, 0.14, 0.65, 0, 0.3);
+	}
+
+	/** A body hitting the floor, or a hard landing. */
+	thud(v: Voice, strength: number): void {
+		const to = this.at(v);
+		const s = Math.max(0.15, Math.min(1, strength));
+		this.tone(to, "sine", 120, 38, 0.25 + 0.55 * s, 0.14 + 0.1 * s);
+		this.burst(to, "lowpass", 340, 0.2 + 0.3 * s, 0.1 + 0.08 * s);
+	}
+
+	/** A footstep. */
+	step(v: Voice, heavy: number): void {
+		const to = this.at(v);
+		this.burst(to, "lowpass", rand(520, 820), 0.12 + 0.08 * heavy, 0.04);
+		this.tone(to, "sine", 95 - 20 * heavy, 55, 0.1 + 0.12 * heavy, 0.05);
+	}
+
+	/** The knockout blow: everything drops out from under it. */
+	knockout(v: Voice): void {
+		const to = this.at(v);
+		this.tone(to, "sine", 95, 26, 0.9, 1.1);
+		this.burst(to, "lowpass", 600, 0.5, 0.6);
+		this.burst(to, "highpass", 2500, 0.3, 0.08);
+	}
+
+	// ── The city ───────────────────────────────────────────────────────
+
+	/** Something hit: the sound of what it's made of. `breaking` when it gives way. */
+	material(v: Voice, what: Material, strength: number, breaking = false): void {
+		const to = this.at(v);
+		const s = Math.max(0.15, Math.min(1, strength));
+		switch (what) {
+			case "metal": {
+				// Car bodywork: a clang of clashing partials, and the crunch of it folding.
+				const base = rand(170, 240);
+				for (const [mult, peak, dur] of [
+					[1, 0.3, 0.5],
+					[1.59, 0.2, 0.42],
+					[2.14, 0.14, 0.32],
+					[2.83, 0.1, 0.24],
+					[3.61, 0.07, 0.16],
+				] as const) {
+					this.tone(to, "sine", base * mult, base * mult * 0.985, peak * s, dur * (0.6 + 0.6 * s));
+				}
+				this.burst(to, "bandpass", 2400, 0.3 * s, 0.07, { q: 1.5 });
+				this.burst(to, "lowpass", 700, 0.3 * s, 0.12);
+				if (breaking) {
+					this.burst(to, "lowpass", 1400, 0.45, 0.45, { sweepTo: 300 });
+					this.material(v, "glass", 0.8);
+				}
+				break;
+			}
+			case "glass": {
+				// A splash of high noise, and shards ringing as they scatter.
+				this.burst(to, "highpass", 4200, 0.28 * s, 0.22);
+				const shards = Math.round(6 + 8 * s);
+				for (let i = 0; i < shards; i++) {
+					const f = rand(2400, 7200);
+					this.tone(to, "sine", f, f * 0.97, rand(0.03, 0.08) * s, rand(0.06, 0.2), rand(0, 0.38));
+				}
+				break;
+			}
+			case "wood": {
+				// A crate: a hollow knock and splintering cracks.
+				this.tone(to, "sine", 210, 95, 0.4 * s, 0.1);
+				this.burst(to, "bandpass", 1100, 0.4 * s, 0.07, { q: 2 });
+				const cracks = breaking ? 6 : 2;
+				for (let i = 0; i < cracks; i++) {
+					this.burst(to, "bandpass", rand(900, 2600), rand(0.12, 0.3) * s, rand(0.02, 0.05), {
+						q: 3,
+						delay: rand(0.02, breaking ? 0.3 : 0.1),
+					});
+				}
+				break;
+			}
+			case "concrete": {
+				// Masonry: a deep thud, a rumble, and rubble ticking down after it.
+				this.tone(to, "sine", 80, 30, 0.6 * s, 0.3);
+				this.burst(to, "lowpass", 420, 0.4 * s, breaking ? 0.9 : 0.35, { sweepTo: 160 });
+				const bits = breaking ? 14 : 4;
+				for (let i = 0; i < bits; i++) {
+					this.burst(to, "bandpass", rand(1200, 3600), rand(0.04, 0.1) * s, rand(0.015, 0.04), {
+						q: 2.5,
+						delay: rand(0.05, breaking ? 0.9 : 0.3),
+					});
+				}
+				break;
+			}
+		}
+	}
+
+	/** One beep of a car alarm (two alternating pitches, a little way off). */
+	alarmBeep(v: Voice, high: boolean): void {
+		const to = this.at(v);
+		const f = this.ctx.createBiquadFilter();
+		f.type = "lowpass";
+		f.frequency.value = 2600;
+		f.connect(to);
+		this.tone(f, "square", high ? 980 : 760, high ? 980 : 760, 0.09, 0.2, 0, 0.01);
+	}
+
+	/** A horn somewhere across town. */
+	distantHorn(v: Voice): void {
+		const to = this.at(v);
+		const f = this.ctx.createBiquadFilter();
+		f.type = "lowpass";
+		f.frequency.value = 900;
+		f.connect(to);
+		const dur = rand(0.35, 0.9);
+		this.tone(f, "sawtooth", 392, 388, 0.02, dur, 0, 0.05);
+		this.tone(f, "sawtooth", 494, 490, 0.016, dur, 0, 0.05);
+	}
+
+	// ── Menus and the match ────────────────────────────────────────────
+
+	ui(what: "move" | "pick" | "back"): void {
+		const to = this.at(CENTRE);
+		if (what === "move") this.tone(to, "triangle", 660, 640, 0.2, 0.05);
+		else if (what === "pick") {
+			this.tone(to, "triangle", 520, 520, 0.28, 0.07);
+			this.tone(to, "triangle", 780, 780, 0.28, 0.12, 0.06);
+		} else this.tone(to, "triangle", 420, 300, 0.24, 0.1);
+	}
+
+	/** Short musical calls for the match: the round announced, "fight!", a round or the match won or lost. */
+	sting(what: "round" | "fight" | "win" | "lose" | "timeUp"): void {
+		const to = this.at(CENTRE);
+		const note = (semis: number, delay: number, dur: number, peak = 0.14, type: OscillatorType = "square") => {
+			const f = 220 * 2 ** (semis / 12);
+			const lp = this.ctx.createBiquadFilter();
+			lp.type = "lowpass";
+			lp.frequency.value = 2400;
+			lp.connect(to);
+			this.tone(lp, type, f, f, peak, dur, delay, 0.01);
+			this.tone(lp, "triangle", f * 2, f * 2, peak * 0.5, dur, delay, 0.01);
+		};
+		switch (what) {
+			case "round":
+				note(0, 0, 0.22);
+				note(7, 0.16, 0.34);
+				break;
+			case "fight":
+				for (const s of [0, 4, 7, 12]) note(s, 0, 0.5, 0.11, "sawtooth");
+				this.burst(to, "highpass", 2500, 0.2, 0.12);
+				this.tone(to, "sine", 110, 55, 0.4, 0.3);
+				break;
+			case "win":
+				[0, 4, 7, 12, 16].forEach((s, i) => {
+					note(s, i * 0.11, i === 4 ? 0.7 : 0.2);
+				});
+				break;
+			case "lose":
+				[7, 3, 0, -5].forEach((s, i) => {
+					note(s, i * 0.2, i === 3 ? 0.8 : 0.28, 0.12, "triangle");
+				});
+				break;
+			case "timeUp":
+				note(12, 0, 0.14);
+				note(12, 0.18, 0.14);
+				note(12, 0.36, 0.5);
+				break;
+		}
+	}
+}

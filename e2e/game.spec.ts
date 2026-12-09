@@ -28,7 +28,7 @@ test.beforeEach(async ({ page }) => {
 	page.on("console", (m) => {
 		if (m.type() === "error") errors.push(m.text());
 	});
-	await page.goto("/");
+	await page.goto("/?training");
 	await page.waitForFunction(() => window.__fight?.ready === true);
 	// Most tests drive player 1 against a still opponent: the standing dummy.
 	await page.keyboard.press("Digit1");
@@ -142,4 +142,93 @@ test("the AI opponent comes and fights", async ({ page }) => {
 	await waitTicks(page, 60 * 6);
 	const attacks = await page.evaluate(() => (window as unknown as { aiAttacks: number }).aiAttacks);
 	expect(attacks).toBeGreaterThan(0);
+});
+
+test("the title screen leads into a match of rounds", async ({ page }) => {
+	test.setTimeout(120_000);
+	await page.goto("/");
+	await page.waitForFunction(() => window.__fight?.ready === true);
+	// The title, over a fight the AI is having with itself.
+	await expect(page.getByRole("heading", { name: /FIGHT/ })).toBeVisible();
+	expect(await page.evaluate(() => window.__fight?.app.mode)).toBe("attract");
+	await page.getByRole("button", { name: "Fight", exact: true }).click();
+	// Choose Basalt, and an easy opponent.
+	await page.getByRole("button", { name: /Basalt/ }).click();
+	await page.getByRole("button", { name: "easy" }).click();
+	await page.getByRole("button", { name: "Fight!" }).click();
+	await page.waitForFunction(() => window.__fight?.app.mode === "match" && window.__fight.app.match?.phase === "intro");
+	// (The round's fight is loaded a moment after the match begins.)
+	await page.waitForFunction(() => document.querySelector(".hud-timer")?.textContent === "90");
+	const start = await page.evaluate(() => {
+		const app = window.__fight?.app;
+		if (!app) throw new Error("game not ready");
+		return {
+			player: app.sim.fighters[0].def.name,
+			level: app.settings.difficulty,
+			timer: document.querySelector(".hud-timer")?.textContent,
+			banner: document.querySelector(".hud-banner")?.textContent,
+			pips: [...document.querySelectorAll(".hud-pips")].map((e) => e.textContent),
+		};
+	});
+	expect(start.player).toBe("Basalt");
+	expect(start.level).toBe("easy");
+	expect(start.timer).toBe("90");
+	expect(start.banner).toBe("ROUND 1");
+	expect(start.pips).toEqual(["○○", "○○"]);
+	// Then they're let go, the clock runs, and the round's call was sounded.
+	await page.waitForFunction(() => window.__fight?.app.match?.phase === "fight", undefined, { timeout: 15_000 });
+	await page.waitForFunction(() => Number(document.querySelector(".hud-timer")?.textContent) < 90, undefined, {
+		timeout: 15_000,
+	});
+	const heard = await page.evaluate(() => window.__fight?.sfx.played ?? {});
+	expect(heard["sting:round"]).toBeGreaterThan(0);
+	expect(heard["sting:fight"]).toBeGreaterThan(0);
+
+	// Esc pauses, and the menu can take us back to the title.
+	await page.keyboard.press("Escape");
+	await expect(page.getByRole("heading", { name: "Paused" })).toBeVisible();
+	expect(await page.evaluate(() => window.__fight?.app.settings.paused)).toBe(true);
+	await page.getByRole("button", { name: "Quit to title" }).click();
+	await page.waitForFunction(() => window.__fight?.app.mode === "attract");
+	await expect(page.getByRole("button", { name: "Training" })).toBeVisible();
+});
+
+test("a knockout wins the round, and two rounds win the match", async ({ page }) => {
+	test.setTimeout(180_000);
+	await page.goto("/");
+	await page.waitForFunction(() => window.__fight?.ready === true);
+	await page.getByRole("button", { name: "Fight", exact: true }).click();
+	await page.getByRole("button", { name: "Fight!" }).click();
+	for (const round of [1, 2]) {
+		await page.waitForFunction(
+			(n) => window.__fight?.app.match?.round === n && window.__fight.app.match.phase === "fight",
+			round,
+			{ timeout: 60_000 },
+		);
+		// Stand in for a won fight: the opponent is all but out and right in front of us, and we jab
+		// (tapping: holding the button would charge the punch) until one lands.
+		for (let i = 0; i < 60; i++) {
+			const fighting = await page.evaluate(() => {
+				const app = window.__fight?.app;
+				if (!app) throw new Error("game not ready");
+				if (app.match?.phase !== "fight") return false;
+				const [me, them] = app.sim.fighters;
+				me.hp = me.def.maxHp;
+				them.hp = 1;
+				if (them.action.kind === "free" || them.action.kind === "guard") {
+					them.pos.x = me.pos.x + 1.1;
+					them.pos.z = me.pos.z;
+				}
+				return true;
+			});
+			if (!fighting) break;
+			await page.keyboard.press("KeyJ", { delay: 40 });
+			await page.waitForTimeout(200);
+		}
+		await page.waitForFunction(() => window.__fight?.app.match?.phase !== "fight", undefined, { timeout: 60_000 });
+	}
+	// The result comes up, with both rounds to the player.
+	await expect(page.getByRole("heading", { name: "YOU WIN" })).toBeVisible({ timeout: 60_000 });
+	expect(await page.evaluate(() => window.__fight?.app.match?.wins)).toEqual([2, 0]);
+	await expect(page.getByRole("button", { name: "Rematch" })).toBeVisible();
 });

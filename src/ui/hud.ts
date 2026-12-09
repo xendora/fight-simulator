@@ -1,5 +1,6 @@
 import type { App } from "../app";
 import { comboPaths, MOVES } from "../content/moves";
+import { MATCH } from "../match";
 import type { SimEvent } from "../sim/events";
 import type { Sim } from "../sim/sim";
 
@@ -9,6 +10,8 @@ interface Side {
 	name: HTMLElement;
 	/** Who's playing it: you, the AI (and how good), or the dummy (and its mode). */
 	who: HTMLElement;
+	/** Rounds won this match, as filled and empty marks. */
+	pips: HTMLElement;
 	fill: HTMLElement;
 	ghost: HTMLElement;
 	combo: HTMLElement;
@@ -23,7 +26,11 @@ export class Hud {
 	private readonly callout: HTMLElement;
 	private readonly banner: HTMLElement;
 	private readonly moves: HTMLElement;
+	private readonly timer: HTMLElement;
+	private readonly root: HTMLElement;
 	private calloutTimer = 0;
+	/** What the banner last said for the match (so it pops once per message). */
+	private bannerKey = "";
 
 	constructor(
 		el: HTMLElement,
@@ -31,8 +38,9 @@ export class Hud {
 	) {
 		el.innerHTML = `
 			<div class="hud-bars">
-				<div class="hud-side p1"><span class="hud-name"></span><div class="hud-track"><div class="hud-ghost"></div><div class="hud-fill"></div></div><span class="hud-who"></span></div>
-				<div class="hud-side p2"><span class="hud-name"></span><div class="hud-track"><div class="hud-ghost"></div><div class="hud-fill"></div></div><span class="hud-who"></span></div>
+				<div class="hud-side p1"><span class="hud-name"></span><div class="hud-track"><div class="hud-ghost"></div><div class="hud-fill"></div></div><span class="hud-who"></span><span class="hud-pips"></span></div>
+				<div class="hud-timer"></div>
+				<div class="hud-side p2"><span class="hud-name"></span><div class="hud-track"><div class="hud-ghost"></div><div class="hud-fill"></div></div><span class="hud-who"></span><span class="hud-pips"></span></div>
 			</div>
 			<div class="hud-combo p1"></div>
 			<div class="hud-combo p2"></div>
@@ -44,6 +52,7 @@ export class Hud {
 			return {
 				name: root.querySelector(".hud-name") as HTMLElement,
 				who: root.querySelector(".hud-who") as HTMLElement,
+				pips: root.querySelector(".hud-pips") as HTMLElement,
 				fill: root.querySelector(".hud-fill") as HTMLElement,
 				ghost: root.querySelector(".hud-ghost") as HTMLElement,
 				combo: el.querySelector(`.hud-combo.${cls}`) as HTMLElement,
@@ -56,6 +65,8 @@ export class Hud {
 		this.callout = el.querySelector(".hud-callout") as HTMLElement;
 		this.banner = el.querySelector(".hud-banner") as HTMLElement;
 		this.moves = el.querySelector(".hud-moves") as HTMLElement;
+		this.timer = el.querySelector(".hud-timer") as HTMLElement;
+		this.root = el;
 		this.moves.innerHTML = moveListHtml();
 		this.reset(app.sim);
 		app.restartListeners.push((sim) => this.reset(sim));
@@ -74,6 +85,7 @@ export class Hud {
 		}
 		this.banner.textContent = "";
 		this.banner.classList.remove("show");
+		this.bannerKey = "";
 		this.callout.classList.remove("show");
 	}
 
@@ -112,7 +124,8 @@ export class Hud {
 				this.say("BREAK!", 0xffffff, false, `${sim.fighters[e.who].def.name} escaped the grab`);
 			} else if (e.type === "parryWhiff") {
 				this.say("missed parry", 0xbbbbbb, true);
-			} else if (e.type === "ko") {
+			} else if (e.type === "ko" && !this.app.match) {
+				// (In a match, the banner follows the round: see matchBanner.)
 				this.banner.textContent = "K.O.";
 				this.pop(this.banner);
 				this.banner.classList.add("show");
@@ -134,6 +147,28 @@ export class Hud {
 		this.calloutTimer = sub ? 1.4 : 0.9;
 	}
 
+	/** Keep the big banner in step with the match (each message pops in once). */
+	private matchBanner(sim: Sim): void {
+		if (!this.app.match) {
+			this.bannerKey = "";
+			return;
+		}
+		const b = bannerFor(this.app, sim);
+		const key = b ? `${b.text}|${b.sub ?? ""}` : "";
+		if (key === this.bannerKey) return;
+		this.bannerKey = key;
+		this.banner.classList.toggle("show", b !== null);
+		if (!b) return;
+		this.banner.textContent = b.text;
+		if (b.sub) {
+			const line = document.createElement("small");
+			line.textContent = b.sub;
+			this.banner.append(line);
+		}
+		this.banner.classList.toggle("calm", Boolean(b.calm));
+		this.pop(this.banner);
+	}
+
 	/** Show or hide the move list. */
 	toggleMoveList(): void {
 		this.moves.hidden = !this.moves.hidden;
@@ -149,13 +184,26 @@ export class Hud {
 	/** Called every frame. */
 	update(sim: Sim, dt: number): void {
 		const set = this.app.settings;
+		const mode = this.app.mode;
+		const match = this.app.match;
+		// Behind the title screen there's no HUD: just the fight.
+		this.root.classList.toggle("attract", mode === "attract");
 		const who = [
-			set.watch ? `AI · ${set.difficulty}` : "You",
-			set.opponent === "ai" ? `AI · ${set.difficulty}` : `Dummy · ${set.opponent}`,
+			set.watch || mode === "attract" ? `AI · ${set.difficulty}` : "You",
+			set.opponent === "ai" || mode !== "training" ? `AI · ${set.difficulty}` : `Dummy · ${set.opponent}`,
 		];
+		const left = this.app.timeLeft;
+		const time = left === null ? "" : String(left);
+		if (this.timer.textContent !== time) this.timer.textContent = time;
+		this.timer.classList.toggle("low", left !== null && left <= 10);
+		this.matchBanner(sim);
 		for (const [i, s] of this.sides.entries()) {
 			const label = who[i] as string;
 			if (s.who.textContent !== label) s.who.textContent = label;
+			const pips = match
+				? "●".repeat(match.wins[i] ?? 0) + "○".repeat(Math.max(0, MATCH.roundsToWin - (match.wins[i] ?? 0)))
+				: "";
+			if (s.pips.textContent !== pips) s.pips.textContent = pips;
 			const f = sim.fighters[i];
 			if (!f) continue;
 			const hp = f.hp / f.def.maxHp;
@@ -180,6 +228,34 @@ export class Hud {
 			if (this.calloutTimer <= 0) this.callout.classList.remove("show");
 		}
 	}
+}
+
+/** The banner for a match: the round being announced, "Fight!", how the round ended, who won. */
+function bannerFor(app: App, sim: Sim): { text: string; sub?: string; calm?: boolean } | null {
+	const m = app.match;
+	if (!m) return null;
+	if (m.phase === "intro") {
+		if (m.call === "fight") return { text: "FIGHT!" };
+		const deciding = m.wins[0] === MATCH.roundsToWin - 1 && m.wins[1] === MATCH.roundsToWin - 1;
+		return { text: deciding ? "FINAL ROUND" : `ROUND ${m.round}`, calm: true };
+	}
+	if (m.phase === "fight") return m.clock < 0.6 ? { text: "FIGHT!" } : null;
+	const last = m.last;
+	if (!last) return null;
+	if (m.phase === "roundOver" && m.clock < 1.7) {
+		if (last.how === "ko") return { text: "K.O.", sub: last.perfect ? "PERFECT" : undefined };
+		return { text: last.how === "time" ? "TIME UP" : "DRAW" };
+	}
+	if (m.decided && m.phase === "roundOver") {
+		const lead = m.wins[0] === m.wins[1] ? null : m.wins[0] > m.wins[1] ? 0 : 1;
+		return lead === null
+			? { text: "DRAW", calm: true }
+			: { text: `${sim.fighters[lead].def.name.toUpperCase()} WINS`, calm: true };
+	}
+	if (m.phase === "roundOver" && last.winner !== null) {
+		return { text: `${sim.fighters[last.winner].def.name.toUpperCase()}`, sub: "takes the round", calm: true };
+	}
+	return null;
 }
 
 /** The move list, generated from the move data so it never goes stale. */

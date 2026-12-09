@@ -136,10 +136,21 @@ export class Clearance {
 	 * deep the deepest part still is (0 when clear).
 	 */
 	fit(pose: Readonly<Pose>, bulk: number, at: Readonly<Placement>, joints: Joints, shift: V): number {
-		const s = at.scale;
 		this.setOpen(at);
 		this.refreshMoving();
 		solveSkeleton(pose, bulk, joints, (limb, target) => this.fixLimb(limb, target, bulk, at));
+		return this.settle(joints, bulk, at, shift);
+	}
+
+	/**
+	 * Move a body whose joints are already worked out (a ragdoll's) clear of
+	 * anything it overlaps. Fills `shift` (world: how far to move the whole
+	 * drawn body) and returns how deep the deepest part still is.
+	 */
+	settle(joints: Readonly<Joints>, bulk: number, at: Readonly<Placement>, shift: V): number {
+		const s = at.scale;
+		this.setOpen(at);
+		this.refreshMoving();
 		const count = this.bodyParts(joints, bulk);
 		shift.x = 0;
 		shift.y = 0;

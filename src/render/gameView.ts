@@ -107,9 +107,15 @@ export class GameView {
 		return (this.renderer.backend as { isWebGPUBackend?: boolean }).isWebGPUBackend ? "WebGPU" : "WebGL2";
 	}
 
-	/** World reactions to simulation events: dents in cars. */
+	/** World reactions to simulation events: dents in cars, and the camera pushing in on big hits. */
 	handleWorld(events: readonly SimEvent[]): void {
-		for (const e of events) if (e.type === "propHit") this.props?.dent(e.prop, e.point, e.strength);
+		for (const e of events) {
+			if (e.type === "propHit") this.props?.dent(e.prop, e.point, e.strength);
+			else if (e.type === "hit" && e.strength >= 0.55) this.fightCamera.punch(e.strength);
+			else if (e.type === "guardBreak" || e.type === "parry") this.fightCamera.punch(0.7);
+			else if (e.type === "smash" && e.chunks > 0) this.fightCamera.punch(0.8);
+			else if (e.type === "stompImpact") this.fightCamera.punch(0.5 + 0.5 * e.power);
+		}
 	}
 
 	/** Build meshes for a (new) match. */
@@ -121,6 +127,10 @@ export class GameView {
 		for (const f of this.fighters) {
 			this.scene.remove(f.root);
 			disposeTree(f.root);
+			for (const o of f.loose) {
+				this.scene.remove(o);
+				disposeTree(o);
+			}
 		}
 		this.city = isCity(sim.arena) && sim.destruction ? new CityView(sim.arena, sim.destruction) : null;
 		this.arena = this.city ? this.city.group : buildArena(sim.arena);
@@ -129,12 +139,17 @@ export class GameView {
 		this.scene.add(this.arena);
 		this.fighters = sim.fighters.map((state) => new FighterView(state));
 		this.clearance = new Clearance(sim.arena, sim.destruction ?? undefined, sim.props ?? undefined);
-		for (const f of this.fighters) this.scene.add(f.root);
+		for (const f of this.fighters) {
+			this.scene.add(f.root);
+			for (const o of f.loose) this.scene.add(o);
+		}
 		this.fightCamera.snap();
 		this.effects.clear();
 	}
 
 	resize(width: number, height: number): void {
+		// (A hidden page reports no size: keep the last real one, or the camera's sums go wrong.)
+		if (width <= 0 || height <= 0) return;
 		this.renderer.setSize(width, height, false);
 		this.camera.aspect = width / Math.max(height, 1);
 		this.camera.updateProjectionMatrix();
@@ -168,6 +183,7 @@ export class GameView {
 					{ x: p.x, y: p.y + top, z: p.z },
 				];
 			});
+			this.fightCamera.knockout(sim.fighters.some((f) => f.koed));
 			this.fightCamera.update(this.camera, a.root.position, b.root.position, points, realDt);
 		}
 		// Each fighter's chest: a building in the way of either fades out.
@@ -194,6 +210,29 @@ export class GameView {
 			this.physicsDebug.update(vertices, colors);
 		}
 		this.renderer.render(this.scene, this.camera);
+	}
+
+	/** Where a point in the world is on screen: 0..1 from the top left (clamped to the screen). */
+	toScreen(p: Readonly<{ x: number; y: number; z: number }>): { x: number; y: number } {
+		const v = this.scratch.set(p.x, p.y, p.z).project(this.camera);
+		if (!Number.isFinite(v.x) || !Number.isFinite(v.y)) return { x: 0.5, y: 0.5 };
+		return { x: Math.max(0, Math.min(1, (v.x + 1) / 2)), y: Math.max(0, Math.min(1, (1 - v.y) / 2)) };
+	}
+
+	/**
+	 * Where a point in the world sits for the ear: left to right as it is on
+	 * screen, and quieter the further it is from the camera.
+	 */
+	locate(p: Readonly<{ x: number; y: number; z: number }>): { pan: number; level: number } {
+		const v = this.scratch.set(p.x, p.y, p.z);
+		const dist = v.distanceTo(this.camera.position);
+		v.project(this.camera);
+		// (A point on the camera's own plane has no place on screen: dead centre will do.)
+		const x = Number.isFinite(v.x) ? v.x : 0;
+		return {
+			pan: Math.max(-0.85, Math.min(0.85, x * 0.8)),
+			level: Number.isFinite(dist) ? Math.max(0.35, Math.min(1, 1.25 - dist / 55)) : 1,
+		};
 	}
 
 	/** Is every fighter's head and feet inside the frame? Used by tests and the debug readout. */

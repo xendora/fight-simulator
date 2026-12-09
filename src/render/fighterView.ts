@@ -1,16 +1,19 @@
 import * as THREE from "three/webgpu";
 import { Animator } from "../anim/animator";
+import { Cape, capeInputs, newCapeInputs } from "../anim/cape";
 import type { Clearance } from "../anim/clearance";
 import { strikingLimb } from "../anim/moveAnims";
 import type { Pose } from "../anim/pose";
+import { limpFrame, Ragdoll } from "../anim/ragdoll";
 import { newJoints } from "../anim/skeleton";
 import { bodyScale } from "../content/fighters";
 import type { MoveId } from "../content/moves";
 import { CHARGE, STOMP } from "../content/power";
 import { type FighterState, fullJumpTicks } from "../sim/fighter";
 import { angleDelta } from "../sim/vec";
+import { CapeView } from "./capeView";
 import { ChargeGlow } from "./chargeGlow";
-import { HeroRig } from "./heroRig";
+import { HeroRig, toonRamp } from "./heroRig";
 import { StunStars } from "./stunStars";
 
 /** The character controller keeps bodies this far off the ground; drop the drawing by the same. */
@@ -33,6 +36,18 @@ export class FighterView {
 	private readonly joints = newJoints();
 	private readonly shift = { x: 0, y: 0, z: 0 };
 	private shakeFrame = 0;
+	/** Their cape, if they wear one: the cloth, its drawing, and what it hangs from this frame. */
+	private readonly cape: Cape | null = null;
+	private readonly capeView: CapeView | null = null;
+	private readonly capeIn = newCapeInputs();
+	private frameDt = 0;
+	/** Knocked out: the body gone limp (it takes over from the animation). */
+	private ragdoll: Ragdoll | null = null;
+	/** Where the simulation has the knocked-out body while it's still carrying it along (null once at rest). */
+	private tow: { x: number; y: number; z: number } | null = null;
+	private readonly place = { x: 0, y: 0, z: 0, yaw: 0, scale: 1 };
+	/** Things of this fighter's that are drawn in the world, not on the body (the cape). */
+	readonly loose: THREE.Object3D[] = [];
 	/** Drawing offset that puts a held body in the grabber's hands. */
 	private readonly attach = new THREE.Vector3();
 	private readonly va = new THREE.Vector3();
@@ -47,6 +62,12 @@ export class FighterView {
 		this.rig.root.add(this.stars.group);
 		this.glow = new ChargeGlow(state.def.look.accent);
 		this.rig.root.add(this.glow.group);
+		const cape = state.def.look.cape;
+		if (cape) {
+			this.cape = new Cape({ length: cape.length, width: 0.9, flare: cape.flare });
+			this.capeView = new CapeView(this.cape, cape.color, cape.lining, toonRamp());
+			this.loose.push(this.capeView.mesh);
+		}
 	}
 
 	get root() {
@@ -70,6 +91,17 @@ export class FighterView {
 			root.position.z += hit.dirZ * s;
 		}
 
+		this.frameDt = dt;
+		if (state.koed && !this.ragdoll && this.pose) this.goLimp(state);
+		if (this.ragdoll) {
+			// The limp body is worked out in keepClear(); the simulation only tows it while it's still on the move.
+			const moving = state.action.kind === "launched" || Math.hypot(state.vel.x, state.vel.z) > 0.6;
+			this.tow = moving ? { x: root.position.x, y: root.position.y, z: root.position.z } : null;
+			this.stars.update(false, 0, dt);
+			this.glow.update(0, this.glowAt, dt);
+			this.rig.flash(state.hitStop > 0 ? 0.9 : 0);
+			return;
+		}
 		const pose = this.animator.update(state, alpha, dt);
 		this.pose = pose;
 		this.rig.apply(pose);
@@ -104,11 +136,52 @@ export class FighterView {
 		this.glow.update(level, this.glowAt, dt);
 	}
 
+	/** Knocked out: go limp from the pose as last drawn, moving as the simulation has them, spun by the blow. */
+	private goLimp(state: Readonly<FighterState>): void {
+		const root = this.rig.root;
+		// (Where the body was drawn last frame: this frame's root hasn't had clearance yet.)
+		const at = {
+			x: root.position.x,
+			y: root.position.y,
+			z: root.position.z,
+			yaw: root.rotation.y,
+			scale: root.scale.x,
+		};
+		const hit = state.lastHit;
+		const power = hit ? 2 + 5 * hit.strength : 2;
+		const spin = hit ? { x: hit.dirX * power, y: 1.5, z: hit.dirZ * power } : { x: 0, y: 0, z: 0 };
+		this.ragdoll = new Ragdoll(this.joints, at, this.bulk, state.vel, spin, state.def.gravity);
+		this.attach.set(0, 0, 0);
+	}
+
+	/** The limp body: move it on, keep it clear of everything, and draw the rig round it. */
+	private drawLimp(ragdoll: Ragdoll, clearance: Clearance): void {
+		const root = this.rig.root;
+		const place = this.place;
+		place.yaw = root.rotation.y;
+		place.scale = root.scale.x;
+		// (The same last word as for a living body: nothing drawn inside anything.)
+		limpFrame(ragdoll, this.frameDt, this.tow, clearance, this.bulk, place, this.joints, this.shift);
+		root.position.set(place.x, place.y, place.z);
+		this.rig.applyJoints(this.joints);
+		if (this.cape && this.capeView) {
+			capeInputs(this.joints, place, this.bulk, this.capeIn);
+			this.cape.step(this.frameDt, this.capeIn, place.scale, (p, r, out, toward) =>
+				clearance.pushOut(p, r, out, toward),
+			);
+			this.capeView.update();
+		}
+	}
+
 	/**
 	 * Keep every part of the drawn body out of the floor, walls and blocks
 	 * (see Clearance). Call last for the frame, after attachTo().
 	 */
 	keepClear(clearance: Clearance): void {
+		if (this.ragdoll) {
+			this.drawLimp(this.ragdoll, clearance);
+			return;
+		}
 		if (!this.pose) return;
 		const root = this.rig.root;
 		const at = {
@@ -123,6 +196,15 @@ export class FighterView {
 		root.position.y += this.shift.y;
 		root.position.z += this.shift.z;
 		this.rig.applyJoints(this.joints);
+		// The cape follows the body as finally drawn, and is kept out of everything solid too.
+		if (this.cape && this.capeView) {
+			at.x = root.position.x;
+			at.y = root.position.y;
+			at.z = root.position.z;
+			capeInputs(this.joints, at, this.bulk, this.capeIn);
+			this.cape.step(this.frameDt, this.capeIn, at.scale, (p, r, out, toward) => clearance.pushOut(p, r, out, toward));
+			this.capeView.update();
+		}
 	}
 
 	/** World point between the fists, where a grab holds on. */
@@ -140,6 +222,7 @@ export class FighterView {
 	 * Call after both fighters' update() for the frame.
 	 */
 	attachTo(grabber: FighterView | null, dt: number, by: "chest" | "ankle" = "chest"): void {
+		if (this.ragdoll) return;
 		const root = this.rig.root;
 		root.position.sub(this.attach);
 		if (grabber) {

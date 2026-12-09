@@ -1,5 +1,6 @@
 import * as THREE from "three/webgpu";
 import type { Vec3 } from "../sim/vec";
+import { INK, outline } from "./outline";
 
 /**
  * A car drawn from simple shapes that shows its damage.
@@ -175,6 +176,7 @@ export class CarModel {
 			[-1, -1],
 		] as const) {
 			const wheel = this.add(new THREE.Mesh(new THREE.CylinderGeometry(0.36, 0.36, 0.26, 14), tyre));
+			outline(wheel, 0.02);
 			wheel.rotation.z = Math.PI / 2;
 			wheel.position.set(sx * (h.x - 0.08), -h.y + 0.36, sz * h.z * 0.62);
 			this.wheels.push(wheel);
@@ -393,6 +395,11 @@ export class CarModel {
 
 	private panel(geo: THREE.BoxGeometry, material: THREE.Material, sags: boolean): THREE.Mesh {
 		const mesh = this.add(new THREE.Mesh(geo, material));
+		// Its ink outline shares the panel's own shape (so it dents with it), drawn a touch bigger.
+		const line = new THREE.Mesh(geo, INK);
+		const p0 = geo.parameters;
+		line.scale.set(1 + 0.05 / p0.width, 1 + 0.05 / p0.height, 1 + 0.05 / p0.depth);
+		mesh.add(line);
 		const base = Float32Array.from((geo.getAttribute("position") as THREE.BufferAttribute).array);
 		const p = geo.parameters;
 		this.panels.push({
