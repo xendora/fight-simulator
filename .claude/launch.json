@@ -1,0 +1,17 @@
+{
+  "version": "0.0.1",
+  "configurations": [
+    {
+      "name": "game",
+      "runtimeExecutable": "/Users/aseemupadhyay/.nvm/versions/node/v24.18.0/bin/node",
+      "runtimeArgs": ["/Users/aseemupadhyay/external/fight-simulator/node_modules/vite/bin/vite.js", "/Users/aseemupadhyay/external/fight-simulator", "--port", "5180", "--strictPort"],
+      "port": 5180
+    },
+    {
+      "name": "physics-bench",
+      "runtimeExecutable": "/Users/aseemupadhyay/.nvm/versions/node/v24.18.0/bin/node",
+      "runtimeArgs": ["/Users/aseemupadhyay/external/fight-simulator/spikes/physics-bench/node_modules/vite/bin/vite.js", "/Users/aseemupadhyay/external/fight-simulator/spikes/physics-bench", "--port", "5199", "--strictPort"],
+      "port": 5199
+    }
+  ]
+}
