@@ -18,10 +18,7 @@ const PAD_BUTTONS: [number, number][] = [
 /** Reads the first connected gamepad, if any. */
 export class GamepadSource {
 	sample(): PadSample | null {
-		const pads =
-			typeof navigator.getGamepads === "function"
-				? navigator.getGamepads()
-				: [];
+		const pads = typeof navigator.getGamepads === "function" ? navigator.getGamepads() : [];
 		const pad = pads.find((p) => p?.connected);
 		if (!pad) return null;
 		let x = pad.axes[0] ?? 0;
@@ -37,14 +34,11 @@ export class GamepadSource {
 			y = (y / len) * scaled;
 		}
 		let buttons = 0;
-		for (const [index, button] of PAD_BUTTONS)
-			if (pad.buttons[index]?.pressed) buttons |= button;
+		for (const [index, button] of PAD_BUTTONS) if (pad.buttons[index]?.pressed) buttons |= button;
 		// D-pad as a fallback stick.
 		if (x === 0 && y === 0) {
-			x =
-				(pad.buttons[15]?.pressed ? 1 : 0) - (pad.buttons[14]?.pressed ? 1 : 0);
-			y =
-				(pad.buttons[12]?.pressed ? 1 : 0) - (pad.buttons[13]?.pressed ? 1 : 0);
+			x = (pad.buttons[15]?.pressed ? 1 : 0) - (pad.buttons[14]?.pressed ? 1 : 0);
+			y = (pad.buttons[12]?.pressed ? 1 : 0) - (pad.buttons[13]?.pressed ? 1 : 0);
 		}
 		return { x, y, buttons };
 	}

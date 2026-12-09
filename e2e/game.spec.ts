@@ -19,9 +19,7 @@ async function state(page: Page) {
 
 async function waitTicks(page: Page, ticks: number) {
 	const start = (await state(page)).tick;
-	await expect
-		.poll(async () => (await state(page)).tick, { timeout: 20_000 })
-		.toBeGreaterThanOrEqual(start + ticks);
+	await expect.poll(async () => (await state(page)).tick, { timeout: 20_000 }).toBeGreaterThanOrEqual(start + ticks);
 }
 
 test.beforeEach(async ({ page }) => {
@@ -36,9 +34,7 @@ test.beforeEach(async ({ page }) => {
 	expect(errors).toEqual([]);
 });
 
-test("starts with both fighters on the ground and in view", async ({
-	page,
-}) => {
+test("starts with both fighters on the ground and in view", async ({ page }) => {
 	await waitTicks(page, 10);
 	const s = await state(page);
 	expect(s.onScreen).toBe(true);
@@ -53,9 +49,7 @@ test("the keyboard moves and jumps player 1", async ({ page }) => {
 	await waitTicks(page, 40);
 	await page.keyboard.up("KeyD");
 	const after = await state(page);
-	expect(
-		Math.hypot(after.p1.x - before.p1.x, after.p1.z - before.p1.z),
-	).toBeGreaterThan(2);
+	expect(Math.hypot(after.p1.x - before.p1.x, after.p1.z - before.p1.z)).toBeGreaterThan(2);
 
 	await page.keyboard.down("Space");
 	await waitTicks(page, 15);
@@ -65,9 +59,9 @@ test("the keyboard moves and jumps player 1", async ({ page }) => {
 	expect(rising.p1.y).toBeGreaterThan(1);
 });
 
-test("the opponent moves and both stay in view while fighting", async ({
-	page,
-}) => {
+test("the opponent moves and both stay in view while fighting", async ({ page }) => {
+	// Dummy mode 5: wander.
+	await page.keyboard.press("Digit5");
 	const start = await state(page);
 	let alwaysOnScreen = true;
 	await page.keyboard.down("KeyW");
@@ -77,22 +71,53 @@ test("the opponent moves and both stay in view while fighting", async ({
 	}
 	await page.keyboard.up("KeyW");
 	const end = await state(page);
-	expect(
-		Math.hypot(end.p2.x - start.p2.x, end.p2.z - start.p2.z),
-	).toBeGreaterThan(0.5);
+	expect(Math.hypot(end.p2.x - start.p2.x, end.p2.z - start.p2.z)).toBeGreaterThan(0.5);
 	expect(alwaysOnScreen).toBe(true);
 });
 
-test("replaying the match from the start reproduces it exactly", async ({
-	page,
-}) => {
+test("replaying the match from the start reproduces it exactly", async ({ page }) => {
 	await page.keyboard.down("KeyA");
 	await waitTicks(page, 60);
 	await page.keyboard.press("Space");
 	await waitTicks(page, 60);
 	await page.keyboard.up("KeyA");
 	await page.evaluate(() => window.__fight?.app.replayFromStart());
+	await expect.poll(async () => (await state(page)).replay, { timeout: 30_000 }).toBe("match");
+});
+
+async function closeIn(page: Page) {
+	await page.keyboard.down("KeyD");
 	await expect
-		.poll(async () => (await state(page)).replay, { timeout: 30_000 })
-		.toBe("match");
+		.poll(async () => {
+			const s = await state(page);
+			return Math.hypot(s.p1.x - s.p2.x, s.p1.z - s.p2.z);
+		})
+		.toBeLessThan(1.7);
+	await page.keyboard.up("KeyD");
+	await waitTicks(page, 15);
+}
+
+test("a punch string hits the dummy and the HUD counts the combo", async ({ page }) => {
+	await closeIn(page);
+	for (let i = 0; i < 4; i++) {
+		await page.keyboard.press("KeyJ");
+		await waitTicks(page, 8);
+	}
+	await expect(page.locator(".hud-combo.p1")).toContainText("HITS");
+	const hp = await page.evaluate(() => {
+		const f = window.__fight?.app.sim.fighters[1];
+		return f ? f.hp / f.def.maxHp : 1;
+	});
+	expect(hp).toBeLessThan(1);
+});
+
+test("a knockout shows K.O. and starts a new fight", async ({ page }) => {
+	await closeIn(page);
+	await page.evaluate(() => {
+		const f = window.__fight?.app.sim.fighters[1];
+		if (f) f.hp = 10;
+	});
+	await page.keyboard.press("KeyJ");
+	await expect(page.locator(".hud-banner")).toHaveText("K.O.");
+	await expect.poll(async () => (await state(page)).tick, { timeout: 15_000 }).toBeLessThan(60);
 });

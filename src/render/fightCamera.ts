@@ -48,15 +48,8 @@ export class FightCamera {
 	/**
 	 * @param points Feet and head of every fighter, already interpolated.
 	 */
-	update(
-		camera: PerspectiveCamera,
-		a: Vec3,
-		b: Vec3,
-		points: readonly Vec3[],
-		dt: number,
-	): void {
-		const { pitch, minDistance, maxDistance, comfortFill, hardFill } =
-			this.options;
+	update(camera: PerspectiveCamera, a: Vec3, b: Vec3, points: readonly Vec3[], dt: number): void {
+		const { pitch, minDistance, maxDistance, comfortFill, hardFill } = this.options;
 		const dx = b.x - a.x;
 		const dz = b.z - a.z;
 		const sep = Math.hypot(dx, dz);
@@ -91,23 +84,14 @@ export class FightCamera {
 		const vfov = (camera.fov * Math.PI) / 180;
 		const tanV = Math.tan(vfov / 2);
 		const tanH = tanV * camera.aspect;
-		const comfort = clamp(
-			this.distanceToFit(points, tanH, tanV, comfortFill, pitch),
-			minDistance,
-			maxDistance,
-		);
-		const hard = clamp(
-			this.distanceToFit(points, tanH, tanV, hardFill, pitch),
-			minDistance,
-			maxDistance,
-		);
+		const comfort = clamp(this.distanceToFit(points, tanH, tanV, comfortFill, pitch), minDistance, maxDistance);
+		const hard = clamp(this.distanceToFit(points, tanH, tanV, hardFill, pitch), minDistance, maxDistance);
 		if (!this.snapped) {
 			this.distance = comfort;
 			this.snapped = true;
 		} else {
 			// Pull out quickly, push in slowly, and never closer than keeps everyone in frame.
-			this.distance +=
-				(comfort - this.distance) * ease(comfort > this.distance ? 6 : 1.5, dt);
+			this.distance += (comfort - this.distance) * ease(comfort > this.distance ? 6 : 1.5, dt);
 			this.distance = Math.max(this.distance, hard);
 		}
 
@@ -124,13 +108,7 @@ export class FightCamera {
 	 * Smallest camera distance at which every point sits within `fill` of the
 	 * frame (1 = touching the edge), for the current yaw, pitch and target.
 	 */
-	private distanceToFit(
-		points: readonly Vec3[],
-		tanH: number,
-		tanV: number,
-		fill: number,
-		pitch: number,
-	): number {
+	private distanceToFit(points: readonly Vec3[], tanH: number, tanV: number, fill: number, pitch: number): number {
 		const cp = Math.cos(pitch);
 		const sp = Math.sin(pitch);
 		const sy = Math.sin(this.yaw);
@@ -147,15 +125,10 @@ export class FightCamera {
 			const x = ox * right.x + oz * right.z;
 			const y = ox * up.x + oy * up.y + oz * up.z;
 			const z = ox * back.x + oy * back.y + oz * back.z;
-			need = Math.max(
-				need,
-				Math.abs(x) / (tanH * fill) + z,
-				Math.abs(y) / (tanV * fill) + z,
-			);
+			need = Math.max(need, Math.abs(x) / (tanH * fill) + z, Math.abs(y) / (tanV * fill) + z);
 		}
 		return need;
 	}
 }
 
-const clamp = (v: number, lo: number, hi: number) =>
-	Math.min(hi, Math.max(lo, v));
+const clamp = (v: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, v));

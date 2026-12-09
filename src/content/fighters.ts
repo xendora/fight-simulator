@@ -1,7 +1,20 @@
+/** Shapes for the generated chest emblem. */
+export type Emblem = "chevron" | "diamond";
+
+/** How a hero looks. The simulation never reads this. */
+export interface HeroLook {
+	primary: number;
+	secondary: number;
+	accent: number;
+	skin: number;
+	emblem: Emblem;
+	/** Width of the body relative to a standard build (1 = standard). */
+	bulk: number;
+}
+
 export interface FighterDef {
 	name: string;
-	/** Display colour (hex); the simulation ignores it. */
-	color: number;
+	look: HeroLook;
 	/** Capsule radius and the half-length of its straight middle, in metres. */
 	radius: number;
 	halfHeight: number;
@@ -19,28 +32,59 @@ export interface FighterDef {
 	jumpCut: number;
 	/** How fast the fighter turns to face the opponent, rad/s. */
 	turnRate: number;
+	maxHp: number;
+	/** Damage dealt is multiplied by this. */
+	power: number;
+	/** Knockback taken is divided by this. */
+	weight: number;
 }
 
-const base = {
-	radius: 0.4,
-	halfHeight: 0.5,
-	runSpeed: 8,
-	groundAccel: 70,
-	airAccel: 20,
-	jumpHeight: 3,
-	gravity: 32,
-	jumpCut: 0.5,
-	turnRate: 14,
-} satisfies Omit<FighterDef, "name" | "color">;
+/** Height every pose and hitbox is authored for; bigger heroes are scaled up from it. */
+export const STANDARD_HEIGHT = 1.8;
 
-/** Placeholder heroes until Phase 1 brings the generated bodies. */
-export function placeholderFighters(): [FighterDef, FighterDef] {
+/** Two original heroes: same moves, different builds. */
+export function heroes(): [FighterDef, FighterDef] {
 	return [
-		{ ...base, name: "Player", color: 0x2f7cf6 },
-		{ ...base, name: "AI", color: 0xe5484d },
+		{
+			name: "Kestrel",
+			look: { primary: 0x1f8f8c, secondary: 0x16323a, accent: 0xf2b632, skin: 0xd9a07a, emblem: "chevron", bulk: 0.92 },
+			radius: 0.4,
+			halfHeight: 0.5,
+			runSpeed: 8.5,
+			groundAccel: 75,
+			airAccel: 22,
+			jumpHeight: 3.2,
+			gravity: 32,
+			jumpCut: 0.5,
+			turnRate: 14,
+			maxHp: 1000,
+			power: 1,
+			weight: 1,
+		},
+		{
+			name: "Basalt",
+			look: { primary: 0xb8362f, secondary: 0x2b2e35, accent: 0xe8e2d0, skin: 0x8d5a3b, emblem: "diamond", bulk: 1.15 },
+			radius: 0.45,
+			halfHeight: 0.5,
+			runSpeed: 7.5,
+			groundAccel: 60,
+			airAccel: 18,
+			jumpHeight: 2.8,
+			gravity: 32,
+			jumpCut: 0.5,
+			turnRate: 12,
+			maxHp: 1150,
+			power: 1.12,
+			weight: 1.25,
+		},
 	];
 }
 
 export function fighterHeight(def: FighterDef): number {
 	return 2 * (def.radius + def.halfHeight);
+}
+
+/** Scale from the standard build to this hero, for poses and hitboxes. */
+export function bodyScale(def: FighterDef): number {
+	return fighterHeight(def) / STANDARD_HEIGHT;
 }

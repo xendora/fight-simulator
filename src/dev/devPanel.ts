@@ -1,6 +1,7 @@
 import GUI from "lil-gui";
 import type { App } from "../app";
-import type { FighterDef } from "../content/fighters";
+import { DUMMY_MODES } from "../sim/ai/trainingDummy";
+import { addPoseEditor } from "./poseEditor";
 
 type Tunable =
 	| "runSpeed"
@@ -9,7 +10,21 @@ type Tunable =
 	| "jumpHeight"
 	| "gravity"
 	| "jumpCut"
-	| "turnRate";
+	| "turnRate"
+	| "power"
+	| "weight";
+
+const RANGES: Record<Tunable, [number, number, number]> = {
+	runSpeed: [1, 25, 0.5],
+	groundAccel: [5, 200, 5],
+	airAccel: [0, 100, 1],
+	jumpHeight: [0.5, 12, 0.25],
+	gravity: [5, 80, 1],
+	jumpCut: [0, 1, 0.05],
+	turnRate: [1, 40, 1],
+	power: [0.5, 2, 0.05],
+	weight: [0.5, 2, 0.05],
+};
 
 /** Tuning sliders and match controls. Toggle with the backquote key. */
 export function createDevPanel(app: App): GUI {
@@ -17,37 +32,27 @@ export function createDevPanel(app: App): GUI {
 	const s = app.settings;
 
 	const match = gui.addFolder("Match");
+	match.add(s, "opponent", DUMMY_MODES).name("Dummy (1–5)").listen();
+	match.add(s, "refillHealth").name("Refill health").listen();
 	match.add(s, "paused").name("Pause (P)").listen();
 	match.add({ step: () => app.stepOnce() }, "step").name("Step one tick (N)");
 	match.add(s, "timeScale", 0.05, 2, 0.05).name("Game speed").listen();
-	match.add(s, "opponent", ["bot", "idle"]).name("Opponent").listen();
-	match.add({ restart: () => void app.restart() }, "restart").name("Restart");
-	match
-		.add({ replay: () => void app.replayFromStart() }, "replay")
-		.name("Replay from start");
+	match.add({ restart: () => void app.restart() }, "restart").name("Restart (R)");
+	match.add({ replay: () => void app.replayFromStart() }, "replay").name("Replay from start");
 
 	const debug = gui.addFolder("Debug");
+	debug.add(s, "showHitboxes").name("Hitboxes (H)").listen();
 	debug.add(s, "showPhysics").name("Physics shapes").listen();
 	debug.add(s, "showStats").name("Stats").listen();
 
-	// Both fighters share the placeholder stats for now, so one set of sliders drives both.
-	const tune = gui.addFolder("Fighter tuning (both)");
-	const proxy: Pick<FighterDef, Tunable> = { ...app.fighterDefs[0] };
-	const ranges: Record<Tunable, [number, number, number]> = {
-		runSpeed: [1, 25, 0.5],
-		groundAccel: [5, 200, 5],
-		airAccel: [0, 100, 1],
-		jumpHeight: [0.5, 12, 0.25],
-		gravity: [5, 80, 1],
-		jumpCut: [0, 1, 0.05],
-		turnRate: [1, 40, 1],
-	};
-	for (const key of Object.keys(ranges) as Tunable[]) {
-		const [min, max, step] = ranges[key];
-		tune.add(proxy, key, min, max, step).onChange((v: number) => {
-			for (const def of app.fighterDefs) def[key] = v;
-		});
+	for (const def of app.fighterDefs) {
+		const tune = gui.addFolder(`Tuning: ${def.name}`);
+		for (const key of Object.keys(RANGES) as Tunable[]) {
+			const [min, max, step] = RANGES[key];
+			tune.add(def, key, min, max, step);
+		}
+		tune.close();
 	}
-	tune.close();
+	addPoseEditor(gui, app);
 	return gui;
 }

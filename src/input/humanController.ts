@@ -6,11 +6,7 @@ import { KeyboardSource, type PadSample } from "./keyboard";
  * Turn a stick direction on screen into a direction on the ground. viewYaw
  * is the camera's yaw (0 = camera on +z looking toward −z).
  */
-export function screenToWorld(
-	x: number,
-	y: number,
-	viewYaw: number,
-): { x: number; z: number } {
+export function screenToWorld(x: number, y: number, viewYaw: number): { x: number; z: number } {
 	const fx = -Math.sin(viewYaw);
 	const fz = -Math.cos(viewYaw);
 	// right = forward × up

@@ -1,12 +1,16 @@
 import { type ArenaDef, testArena } from "../content/arena";
-import { type FighterDef, placeholderFighters } from "../content/fighters";
+import { type FighterDef, heroes } from "../content/fighters";
+import { act, afterMove, type CombatContext, decide, endTick, resolveHits, tracksOpponent } from "./combat";
+import type { SimEvent } from "./events";
 import {
+	type ActionKind,
+	ageBuffers,
 	centreOffset,
 	createFighter,
 	type FighterState,
 	faceToward,
 	finishMove,
-	planMove,
+	readInput,
 } from "./fighter";
 import type { InputFrame } from "./input";
 import { initPhysics, RAPIER, tiltXQuat, WORLD_GRAVITY } from "./physics";
@@ -20,7 +24,24 @@ export interface SimOptions {
 	arena?: ArenaDef;
 	fighters?: [FighterDef, FighterDef];
 	seed?: number;
+	rules?: Partial<Rules>;
 }
+
+export interface Rules {
+	/** Training: health refills once a fighter has gone a moment without being hit. */
+	refillHealth: boolean;
+}
+
+/** Ticks without being hit before training refills health. */
+const REFILL_DELAY = 90;
+
+/**
+ * Fighters start this far above their spawn point and drop onto it. Starting
+ * exactly in contact makes the character controller treat the ground as
+ * already overlapping, and the fighter slowly sinks into it.
+ */
+const SPAWN_LIFT = 0.05;
+const lifted = (p: Vec3): Vec3 => ({ x: p.x, y: p.y + SPAWN_LIFT, z: p.z });
 
 /** Below this height a fighter is put back at their spawn point. */
 const FALL_LIMIT = -30;
@@ -38,11 +59,14 @@ export class Sim {
 	readonly fighters: [FighterState, FighterState];
 	/** Every input the simulation has consumed, one pair per tick. */
 	readonly inputLog: InputPair[] = [];
+	readonly rules: Rules;
+	/** Index of the fighter who won by KO, once someone has. */
+	winner: 0 | 1 | null = null;
+	/** Events since the last drainEvents(). */
+	private events: SimEvent[] = [];
 
 	private readonly world: InstanceType<typeof RAPIER.World>;
-	private readonly controller: InstanceType<
-		typeof RAPIER.KinematicCharacterController
-	>;
+	private readonly controller: InstanceType<typeof RAPIER.KinematicCharacterController>;
 	private readonly bodies: InstanceType<typeof RAPIER.RigidBody>[] = [];
 	private readonly colliders: InstanceType<typeof RAPIER.Collider>[] = [];
 	private disposed = false;
@@ -57,43 +81,27 @@ export class Sim {
 		this.seed = options.seed ?? 1;
 		this.rng = new Rng(this.seed);
 		this.arena = options.arena ?? testArena();
-		const defs = options.fighters ?? placeholderFighters();
+		const defs = options.fighters ?? heroes();
+		this.rules = { refillHealth: false, ...options.rules };
 
 		this.world = new RAPIER.World({ x: 0, y: WORLD_GRAVITY, z: 0 });
 		this.world.timestep = DT;
 
 		for (const block of this.arena.blocks) {
-			const desc = RAPIER.RigidBodyDesc.fixed().setTranslation(
-				block.center.x,
-				block.center.y,
-				block.center.z,
-			);
+			const desc = RAPIER.RigidBodyDesc.fixed().setTranslation(block.center.x, block.center.y, block.center.z);
 			if (block.tiltX) desc.setRotation(tiltXQuat(block.tiltX));
 			const body = this.world.createRigidBody(desc);
-			this.world.createCollider(
-				RAPIER.ColliderDesc.cuboid(block.half.x, block.half.y, block.half.z),
-				body,
-			);
+			this.world.createCollider(RAPIER.ColliderDesc.cuboid(block.half.x, block.half.y, block.half.z), body);
 		}
 
-		const [s0, s1] = this.arena.spawns;
+		const [s0, s1] = this.arena.spawns.map(lifted) as [Vec3, Vec3];
 		const face0 = Math.atan2(s1.x - s0.x, s1.z - s0.z);
-		this.fighters = [
-			createFighter(0, defs[0], s0, face0),
-			createFighter(1, defs[1], s1, face0 + Math.PI),
-		];
+		this.fighters = [createFighter(0, defs[0], s0, face0), createFighter(1, defs[1], s1, face0 + Math.PI)];
 		for (const f of this.fighters) {
 			const body = this.world.createRigidBody(
-				RAPIER.RigidBodyDesc.kinematicPositionBased().setTranslation(
-					f.pos.x,
-					f.pos.y + centreOffset(f.def),
-					f.pos.z,
-				),
+				RAPIER.RigidBodyDesc.kinematicPositionBased().setTranslation(f.pos.x, f.pos.y + centreOffset(f.def), f.pos.z),
 			);
-			const collider = this.world.createCollider(
-				RAPIER.ColliderDesc.capsule(f.def.halfHeight, f.def.radius),
-				body,
-			);
+			const collider = this.world.createCollider(RAPIER.ColliderDesc.capsule(f.def.halfHeight, f.def.radius), body);
 			this.bodies.push(body);
 			this.colliders.push(collider);
 		}
@@ -109,50 +117,94 @@ export class Sim {
 	/** Advance exactly one tick. */
 	step(inputs: InputPair): void {
 		if (this.disposed) throw new Error("Sim was disposed");
-		const [a, b] = this.fighters;
-		for (const f of this.fighters) {
+		const fighters = this.fighters;
+		const [a, b] = fighters;
+		const ctx: CombatContext = { tick: this.tick, events: this.events };
+
+		for (const f of fighters) {
 			f.prevPos.x = f.pos.x;
 			f.prevPos.y = f.pos.y;
 			f.prevPos.z = f.pos.z;
 			f.prevFacing = f.facing;
 		}
+		// Fighters in hit-stop are frozen this tick, but still read their buttons.
+		const frozen = fighters.map((f) => {
+			const isFrozen = f.hitStop > 0;
+			if (isFrozen) f.hitStop--;
+			return isFrozen;
+		});
+		for (const f of fighters) readInput(f, inputs[f.index]);
+		for (const f of fighters) {
+			if (!frozen[f.index]) decide(f, fighters[1 - f.index] as FighterState, inputs[f.index], ctx);
+		}
+		const want = fighters.map((f) => (frozen[f.index] ? { x: 0, y: 0, z: 0 } : act(f, inputs[f.index])));
 
-		const want = [planMove(a, inputs[0]), planMove(b, inputs[1])] as const;
 		// Split any fighter-vs-fighter overlap between the two moves...
-		const first = contactDepth(a, b, want[0], want[1]);
-		const da = first ? offset(want[0], first, -first.depth / 2) : want[0];
-		const db = first ? offset(want[1], first, first.depth / 2) : want[1];
-		let ma = this.collide(0, da);
-		let mb = this.collide(1, db);
+		const solid = isSolid(a) && isSolid(b);
+		const wa = want[0] as Vec3;
+		const wb = want[1] as Vec3;
+		const first = solid ? contactDepth(a, b, wa, wb) : null;
+		const da = first ? offset(wa, first, -first.depth / 2) : wa;
+		const db = first ? offset(wb, first, first.depth / 2) : wb;
+		let ma = this.collide(0, da, frozen[0] as boolean);
+		let mb = this.collide(1, db, frozen[1] as boolean);
 		// ...and if a wall stopped one of them taking its share, the other takes the rest.
-		const rest = contactDepth(a, b, ma.moved, mb.moved);
+		const rest = solid ? contactDepth(a, b, ma.moved, mb.moved) : null;
 		if (rest && rest.depth > 1e-4) {
-			ma = this.collide(0, offset(ma.moved, rest, -rest.depth));
+			ma = this.collide(0, offset(ma.moved, rest, -rest.depth), frozen[0] as boolean);
 			const left = contactDepth(a, b, ma.moved, mb.moved);
-			if (left && left.depth > 1e-4)
-				mb = this.collide(1, offset(mb.moved, left, left.depth));
+			if (left && left.depth > 1e-4) mb = this.collide(1, offset(mb.moved, left, left.depth), frozen[1] as boolean);
 		}
 
 		const moves = [ma, mb];
-		for (let i = 0; i < 2; i++) {
-			const f = this.fighters[i] as FighterState;
-			const other = this.fighters[1 - i] as FighterState;
-			const input = inputs[i] as InputFrame;
-			const m = moves[i] as Collided;
-			finishMove(f, want[i] as Vec3, m.moved, m.grounded, input);
-			faceToward(f, other.pos);
+		for (const f of fighters) {
+			const i = f.index;
+			const other = fighters[1 - i] as FighterState;
+			if (!frozen[i]) {
+				const m = moves[i] as Collided;
+				finishMove(f, m.asked, m.moved, m.grounded);
+				afterMove(f, ctx);
+				if (tracksOpponent(f)) faceToward(f, other.pos);
+			}
 			if (f.pos.y < FALL_LIMIT) this.respawn(f);
 			const body = this.bodies[i] as InstanceType<typeof RAPIER.RigidBody>;
-			body.setNextKinematicTranslation({
-				x: f.pos.x,
-				y: f.pos.y + centreOffset(f.def),
-				z: f.pos.z,
-			});
+			body.setNextKinematicTranslation({ x: f.pos.x, y: f.pos.y + centreOffset(f.def), z: f.pos.z });
+		}
+
+		resolveHits(fighters, ctx);
+		for (const f of fighters) {
+			if (frozen[f.index]) continue;
+			ageBuffers(f);
+			endTick(f);
+		}
+		for (const f of fighters) {
+			if (f.koed && this.winner === null) this.winner = (1 - f.index) as 0 | 1;
+			if (
+				this.rules.refillHealth &&
+				!f.koed &&
+				f.hp < f.def.maxHp &&
+				this.tick - f.lastHitTick > REFILL_DELAY &&
+				f.action.kind === "free"
+			) {
+				f.hp = f.def.maxHp;
+			}
 		}
 
 		this.world.step();
 		this.inputLog.push([inputs[0], inputs[1]]);
 		this.tick++;
+	}
+
+	/** Hand over the events since the last call. */
+	drainEvents(): SimEvent[] {
+		const out = this.events;
+		this.events = [];
+		return out;
+	}
+
+	/** Events since the last drain, without removing them. */
+	peekEvents(): readonly SimEvent[] {
+		return this.events;
 	}
 
 	/**
@@ -161,31 +213,30 @@ export class Sim {
 	 * corrected move. Fighters ignore each other here (kinematic bodies are
 	 * excluded); contactDepth keeps them apart.
 	 */
-	private collide(i: number, want: Vec3): Collided {
+	private collide(i: number, want: Vec3, frozen: boolean): Collided {
+		const f = this.fighters[i] as FighterState;
+		if (frozen) return { asked: want, moved: { x: 0, y: 0, z: 0 }, grounded: f.grounded };
 		const collider = this.colliders[i] as InstanceType<typeof RAPIER.Collider>;
 		this.controller.computeColliderMovement(
 			collider,
 			want,
-			RAPIER.QueryFilterFlags.EXCLUDE_KINEMATIC |
-				RAPIER.QueryFilterFlags.EXCLUDE_SENSORS,
+			RAPIER.QueryFilterFlags.EXCLUDE_KINEMATIC | RAPIER.QueryFilterFlags.EXCLUDE_SENSORS,
 		);
 		const m = this.controller.computedMovement();
 		return {
+			asked: want,
 			moved: { x: m.x, y: m.y, z: m.z },
 			grounded: this.controller.computedGrounded(),
 		};
 	}
 
 	private respawn(f: FighterState): void {
-		const spawn = this.arena.spawns[f.index];
+		const spawn = lifted(this.arena.spawns[f.index]);
 		f.pos = { ...spawn };
 		f.prevPos = { ...spawn };
 		f.vel = { x: 0, y: 0, z: 0 };
 		const body = this.bodies[f.index] as InstanceType<typeof RAPIER.RigidBody>;
-		body.setTranslation(
-			{ x: spawn.x, y: spawn.y + centreOffset(f.def), z: spawn.z },
-			true,
-		);
+		body.setTranslation({ x: spawn.x, y: spawn.y + centreOffset(f.def), z: spawn.z }, true);
 	}
 
 	/** Physics shapes as line segments, for the debug overlay. */
@@ -206,18 +257,8 @@ export class Sim {
 		mix(this.world.takeSnapshot());
 		const nums: number[] = [this.tick];
 		for (const f of this.fighters) {
-			nums.push(
-				f.pos.x,
-				f.pos.y,
-				f.pos.z,
-				f.vel.x,
-				f.vel.y,
-				f.vel.z,
-				f.facing,
-				f.coyote,
-				f.jumpBuffer,
-				f.jumps,
-			);
+			nums.push(f.pos.x, f.pos.y, f.pos.z, f.vel.x, f.vel.y, f.vel.z, f.facing, f.coyote, f.jumpBuffer, f.jumps);
+			nums.push(f.hp, f.hitStop, f.action.frame, ACTION_CODES.indexOf(f.action.kind), f.comboHits, f.juggles);
 		}
 		mix(new Uint8Array(new Float64Array(nums).buffer));
 		return (h >>> 0).toString(16).padStart(8, "0");
@@ -231,7 +272,31 @@ export class Sim {
 	}
 }
 
+const ACTION_CODES: ActionKind[] = [
+	"free",
+	"attack",
+	"guard",
+	"parryWhiff",
+	"blockstun",
+	"hitstun",
+	"launched",
+	"knockdown",
+	"getup",
+	"staggered",
+	"dodge",
+	"landing",
+	"ko",
+];
+
+/** Lying fighters can be walked over; everyone else pushes. */
+function isSolid(f: FighterState): boolean {
+	const k = f.action.kind;
+	return k !== "knockdown" && k !== "getup" && k !== "ko";
+}
+
 interface Collided {
+	/** The move handed to the character controller (after fighter-vs-fighter pushes). */
+	asked: Vec3;
 	moved: Vec3;
 	grounded: boolean;
 }
@@ -249,16 +314,10 @@ export interface Contact {
  * The direction comes from their positions before the move, so even a very
  * fast move can't pass through to the far side.
  */
-export function contactDepth(
-	a: FighterState,
-	b: FighterState,
-	da: Vec3,
-	db: Vec3,
-): Contact | null {
+export function contactDepth(a: FighterState, b: FighterState, da: Vec3, db: Vec3): Contact | null {
 	const ya = a.pos.y + da.y;
 	const yb = b.pos.y + db.y;
-	if (ya >= yb + 2 * centreOffset(b.def) || yb >= ya + 2 * centreOffset(a.def))
-		return null;
+	if (ya >= yb + 2 * centreOffset(b.def) || yb >= ya + 2 * centreOffset(a.def)) return null;
 
 	let nx = b.pos.x - a.pos.x;
 	let nz = b.pos.z - a.pos.z;

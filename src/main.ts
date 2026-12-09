@@ -1,7 +1,10 @@
 import { App } from "./app";
+import { Sfx } from "./audio/sfx";
 import { createDevPanel } from "./dev/devPanel";
 import { StatsOverlay } from "./dev/statsOverlay";
 import { GameView } from "./render/gameView";
+import { DUMMY_MODES } from "./sim/ai/trainingDummy";
+import { Hud } from "./ui/hud";
 import "./style.css";
 
 declare global {
@@ -20,25 +23,33 @@ function element(id: string): HTMLElement {
 async function main(): Promise<void> {
 	const container = element("game");
 	const params = new URLSearchParams(location.search);
-	const view = await GameView.create(container, {
-		forceWebGL: params.has("webgl"),
-	});
+	const view = await GameView.create(container, { forceWebGL: params.has("webgl") });
 	const app = await App.create(view, Number(params.get("seed") ?? 1) || 1);
 	new StatsOverlay(element("stats"), app);
+	const hud = new Hud(element("hud"), app);
+	const sfx = new Sfx(window);
+	app.eventListeners.push((events, a) => {
+		view.effects.handle(events, a.sim);
+		sfx.handle(events);
+	});
+	app.onFrameListeners.push((gameDt) => hud.update(app.sim, gameDt));
 	const gui = createDevPanel(app);
 	gui.hide();
 
-	new ResizeObserver(() =>
-		view.resize(container.clientWidth, container.clientHeight),
-	).observe(container);
+	new ResizeObserver(() => view.resize(container.clientWidth, container.clientHeight)).observe(container);
 
 	window.addEventListener("keydown", (e) => {
 		if (e.repeat || e.ctrlKey || e.metaKey || e.altKey) return;
+		const s = app.settings;
 		if (e.code === "Backquote") gui.show(gui._hidden);
-		else if (e.code === "KeyP") app.settings.paused = !app.settings.paused;
-		else if (e.code === "KeyN" && app.settings.paused) app.stepOnce();
+		else if (e.code === "KeyP") s.paused = !s.paused;
+		else if (e.code === "KeyN" && s.paused) app.stepOnce();
+		else if (e.code === "KeyH") s.showHitboxes = !s.showHitboxes;
+		else if (e.code === "KeyR") void app.restart();
+		else if (/^Digit[1-5]$/.test(e.code)) s.opponent = DUMMY_MODES[Number(e.code.slice(5)) - 1] ?? s.opponent;
 	});
 
+	await view.warmUp();
 	app.start();
 	window.__fight = { app, ready: true };
 }

@@ -1,7 +1,9 @@
 import * as THREE from "three/webgpu";
+import { activeHitbox } from "../sim/combat";
 import { centreOffset } from "../sim/fighter";
 import type { Sim } from "../sim/sim";
 import { buildArena, disposeTree } from "./arenaView";
+import { Effects } from "./effects";
 import { FightCamera } from "./fightCamera";
 import { FighterView } from "./fighterView";
 import { PhysicsDebugView } from "./physicsDebugView";
@@ -21,8 +23,12 @@ export class GameView {
 	readonly camera = new THREE.PerspectiveCamera(50, 1, 0.1, 500);
 	readonly fightCamera = new FightCamera();
 	readonly physicsDebug = new PhysicsDebugView();
+	readonly effects = new Effects();
+	/** Wireframe spheres showing strikes' active hitboxes. */
+	private readonly hitboxes: THREE.Mesh[] = [];
 	private arena: THREE.Group | null = null;
-	private fighters: FighterView[] = [];
+	/** One view per fighter, in sim order. */
+	fighters: FighterView[] = [];
 	private readonly scratch = new THREE.Vector3();
 
 	private constructor(renderer: THREE.WebGPURenderer) {
@@ -45,12 +51,23 @@ export class GameView {
 		sun.shadow.bias = -0.0005;
 		this.scene.add(sun);
 		this.scene.add(this.physicsDebug.lines);
+		this.scene.add(this.effects.group);
+		const hbMat = new THREE.MeshBasicMaterial({
+			color: 0xff2040,
+			wireframe: true,
+			depthTest: false,
+			transparent: true,
+		});
+		for (let i = 0; i < 2; i++) {
+			const m = new THREE.Mesh(new THREE.SphereGeometry(1, 12, 8), hbMat);
+			m.renderOrder = 11;
+			m.visible = false;
+			this.hitboxes.push(m);
+			this.scene.add(m);
+		}
 	}
 
-	static async create(
-		container: HTMLElement,
-		options: GameViewOptions = {},
-	): Promise<GameView> {
+	static async create(container: HTMLElement, options: GameViewOptions = {}): Promise<GameView> {
 		const renderer = new THREE.WebGPURenderer({
 			antialias: true,
 			forceWebGL: options.forceWebGL ?? false,
@@ -64,12 +81,22 @@ export class GameView {
 		return view;
 	}
 
+	/**
+	 * Draw every kind of effect once, off the clock, so the first punch of
+	 * the fight doesn't stall while shaders compile.
+	 */
+	async warmUp(): Promise<void> {
+		this.effects.warmUp(this.fightCamera.target);
+		for (const m of this.hitboxes) m.visible = true;
+		await this.renderer.compileAsync(this.scene, this.camera);
+		this.renderer.render(this.scene, this.camera);
+		this.effects.clear();
+		for (const m of this.hitboxes) m.visible = false;
+	}
+
 	/** Which graphics API ended up in use. */
 	get backendName(): "WebGPU" | "WebGL2" {
-		return (this.renderer.backend as { isWebGPUBackend?: boolean })
-			.isWebGPUBackend
-			? "WebGPU"
-			: "WebGL2";
+		return (this.renderer.backend as { isWebGPUBackend?: boolean }).isWebGPUBackend ? "WebGPU" : "WebGL2";
 	}
 
 	/** Build meshes for a (new) match. */
@@ -87,6 +114,7 @@ export class GameView {
 		this.fighters = sim.fighters.map((state) => new FighterView(state));
 		for (const f of this.fighters) this.scene.add(f.root);
 		this.fightCamera.snap();
+		this.effects.clear();
 	}
 
 	resize(width: number, height: number): void {
@@ -95,9 +123,12 @@ export class GameView {
 		this.camera.updateProjectionMatrix();
 	}
 
-	render(sim: Sim, alpha: number, dt: number, showPhysics: boolean): void {
-		for (const [i, state] of sim.fighters.entries())
-			this.fighters[i]?.update(state, alpha);
+	/**
+	 * @param dt game seconds this frame (0 while paused): drives animation and effects
+	 * @param realDt wall-clock seconds: drives the camera, so it still settles while paused
+	 */
+	render(sim: Sim, alpha: number, dt: number, realDt: number, showPhysics: boolean, showHitboxes = false): void {
+		for (const [i, state] of sim.fighters.entries()) this.fighters[i]?.update(state, alpha, dt);
 		const [a, b] = this.fighters;
 		if (a && b) {
 			// Feet and head of each fighter: the camera keeps all of them in frame.
@@ -110,13 +141,17 @@ export class GameView {
 					{ x: p.x, y: p.y + top, z: p.z },
 				];
 			});
-			this.fightCamera.update(
-				this.camera,
-				a.root.position,
-				b.root.position,
-				points,
-				dt,
-			);
+			this.fightCamera.update(this.camera, a.root.position, b.root.position, points, realDt);
+		}
+		this.effects.update(dt, this.camera);
+		for (const [i, f] of sim.fighters.entries()) {
+			const mesh = this.hitboxes[i] as THREE.Mesh;
+			const hb = showHitboxes ? activeHitbox(f) : null;
+			mesh.visible = hb !== null;
+			if (hb) {
+				mesh.position.set(hb.center.x, hb.center.y, hb.center.z);
+				mesh.scale.setScalar(hb.radius);
+			}
 		}
 		this.physicsDebug.lines.visible = showPhysics;
 		if (showPhysics) {

@@ -1,12 +1,12 @@
-import { type FighterDef, placeholderFighters } from "./content/fighters";
+import { type FighterDef, heroes } from "./content/fighters";
 import { HumanController } from "./input/humanController";
 import type { GameView } from "./render/gameView";
-import { PlaceholderBot } from "./sim/ai/placeholderBot";
-import { type InputFrame, NEUTRAL } from "./sim/input";
+import { type DummyMode, TrainingDummy } from "./sim/ai/trainingDummy";
+import type { SimEvent } from "./sim/events";
+import type { InputFrame } from "./sim/input";
 import { FixedStepLoop } from "./sim/loop";
 import { type InputPair, Sim } from "./sim/sim";
 
-export type Opponent = "bot" | "idle";
 export type ReplayState = "none" | "running" | "match" | "mismatch";
 
 export interface DevSettings {
@@ -14,8 +14,11 @@ export interface DevSettings {
 	/** 1 = normal speed; lower for slow motion. */
 	timeScale: number;
 	showPhysics: boolean;
+	showHitboxes: boolean;
 	showStats: boolean;
-	opponent: Opponent;
+	opponent: DummyMode;
+	/** Training: health refills a moment after a combo. */
+	refillHealth: boolean;
 }
 
 export interface FrameTimes {
@@ -25,9 +28,14 @@ export interface FrameTimes {
 	renderMs: number;
 }
 
+/** Seconds of slow motion after a knockout, and how slow. */
+const KO_SLOWMO = { seconds: 1.4, scale: 0.25 };
+/** Seconds after a knockout before the next fight starts. */
+const KO_RESTART = 3.5;
+
 /**
  * Glue between the pieces: feeds input to the simulation at a fixed 60 ticks
- * a second and draws the result every display frame.
+ * a second, hands its events to whoever listens, and draws every frame.
  */
 export class App {
 	sim: Sim;
@@ -37,19 +45,28 @@ export class App {
 		paused: false,
 		timeScale: 1,
 		showPhysics: false,
+		showHitboxes: false,
 		showStats: true,
-		opponent: "bot",
+		opponent: "stand",
+		refillHealth: false,
 	};
 	replayState: ReplayState = "none";
 	/** Called after every rendered frame (the stats overlay listens here). */
 	onFrame: ((times: FrameTimes) => void) | null = null;
+	/** Called after every rendered frame. */
+	readonly onFrameListeners: ((gameDt: number) => void)[] = [];
+	/** Called with each frame's simulation events (HUD, effects, audio). */
+	readonly eventListeners: ((events: readonly SimEvent[], app: App) => void)[] = [];
+	/** Called after a restart with the new simulation. */
+	readonly restartListeners: ((sim: Sim) => void)[] = [];
 
-	private bot: PlaceholderBot;
-	private replay: { log: InputPair[]; hash: string; endTick: number } | null =
-		null;
+	private dummy: TrainingDummy;
+	private replay: { log: InputPair[]; hash: string; endTick: number } | null = null;
 	private pendingSteps = 0;
 	private lastTime = 0;
 	private busy = false;
+	private slowmo = 0;
+	private restartIn = -1;
 
 	private constructor(
 		readonly view: GameView,
@@ -60,12 +77,12 @@ export class App {
 	) {
 		this.sim = sim;
 		this.human = new HumanController(window);
-		this.bot = new PlaceholderBot(seed);
+		this.dummy = new TrainingDummy(seed);
 		view.setSim(sim);
 	}
 
 	static async create(view: GameView, seed = 1): Promise<App> {
-		const defs = placeholderFighters();
+		const defs = heroes();
 		const sim = await Sim.create({ seed, fighters: defs });
 		return new App(view, sim, defs, seed);
 	}
@@ -86,11 +103,14 @@ export class App {
 			const next = await Sim.create({ seed, fighters: this.fighterDefs });
 			this.sim.dispose();
 			this.sim = next;
-			this.bot = new PlaceholderBot(seed);
+			this.dummy = new TrainingDummy(seed);
 			this.replay = null;
 			this.replayState = "none";
+			this.slowmo = 0;
+			this.restartIn = -1;
 			this.loop.reset();
 			this.view.setSim(next);
+			for (const l of this.restartListeners) l(next);
 		} finally {
 			this.busy = false;
 		}
@@ -101,11 +121,7 @@ export class App {
 	 * recorded so far. When it catches up, the state fingerprint must match.
 	 */
 	async replayFromStart(): Promise<void> {
-		const recording = {
-			log: this.sim.inputLog.slice(),
-			hash: this.sim.hash(),
-			endTick: this.sim.tick,
-		};
+		const recording = { log: this.sim.inputLog.slice(), hash: this.sim.hash(), endTick: this.sim.tick };
 		await this.restart(this.seed);
 		if (recording.endTick === 0) return;
 		this.replay = recording;
@@ -119,14 +135,20 @@ export class App {
 
 		let ticks: number;
 		let alpha: number;
+		// Seconds of game time this frame: zero while paused, slower in slow motion.
+		// Animation, effects and the HUD run on this so they pause and slow with the game.
+		let gameDt = 0;
 		if (this.settings.paused) {
 			ticks = this.pendingSteps;
 			this.pendingSteps = 0;
 			alpha = 1;
 			this.loop.reset();
 		} else {
-			({ ticks, alpha } = this.loop.advance(dt * this.settings.timeScale));
+			const scale = this.settings.timeScale * (this.slowmo > 0 ? KO_SLOWMO.scale : 1);
+			gameDt = dt * scale;
+			({ ticks, alpha } = this.loop.advance(gameDt));
 		}
+		if (this.slowmo > 0) this.slowmo -= dt;
 
 		let simMs = 0;
 		if (ticks > 0) {
@@ -141,25 +163,36 @@ export class App {
 			}
 		}
 
+		const events = this.sim.drainEvents();
+		if (events.some((e) => e.type === "ko")) {
+			this.slowmo = KO_SLOWMO.seconds;
+			this.restartIn = KO_RESTART;
+		}
+		for (const l of this.eventListeners) l(events, this);
+		if (this.restartIn > 0) {
+			this.restartIn -= dt;
+			if (this.restartIn <= 0) void this.restart();
+		}
+
 		const r0 = performance.now();
-		this.view.render(this.sim, alpha, dt, this.settings.showPhysics);
+		this.view.render(this.sim, alpha, gameDt, dt, this.settings.showPhysics, this.settings.showHitboxes);
 		const renderMs = performance.now() - r0;
 		this.onFrame?.({ frameMs: dt * 1000, ticks, simMs, renderMs });
+		for (const l of this.onFrameListeners) l(gameDt);
 	};
 
 	private nextInputs(human: InputFrame): InputPair {
 		const recorded = this.replay?.log[this.sim.tick];
 		if (recorded) return recorded;
 		const [me, them] = this.sim.fighters;
-		const p2 =
-			this.settings.opponent === "bot" ? this.bot.think(them, me) : NEUTRAL;
-		return [human, p2];
+		this.dummy.mode = this.settings.opponent;
+		this.sim.rules.refillHealth = this.settings.refillHealth;
+		return [human, this.dummy.think(them, me)];
 	}
 
 	private checkReplay(): void {
 		if (!this.replay || this.sim.tick < this.replay.endTick) return;
-		this.replayState =
-			this.sim.hash() === this.replay.hash ? "match" : "mismatch";
+		this.replayState = this.sim.hash() === this.replay.hash ? "match" : "mismatch";
 		this.replay = null;
 	}
 }

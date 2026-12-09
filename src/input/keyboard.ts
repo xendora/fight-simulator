@@ -59,13 +59,10 @@ export class KeyboardSource {
 	}
 
 	sample(): PadSample {
-		const held = (codes: string[]) =>
-			codes.some((c) => this.down.has(c) || this.tapped.has(c));
-		const axis = (neg: string[], pos: string[]) =>
-			(held(pos) ? 1 : 0) - (held(neg) ? 1 : 0);
+		const held = (codes: string[]) => codes.some((c) => this.down.has(c) || this.tapped.has(c));
+		const axis = (neg: string[], pos: string[]) => (held(pos) ? 1 : 0) - (held(neg) ? 1 : 0);
 		let buttons = 0;
-		for (const name of BUTTON_NAMES)
-			if (held(this.keys.buttons[name])) buttons |= Button[name];
+		for (const name of BUTTON_NAMES) if (held(this.keys.buttons[name])) buttons |= Button[name];
 		const out = {
 			x: axis(this.keys.left, this.keys.right),
 			y: axis(this.keys.back, this.keys.forward),

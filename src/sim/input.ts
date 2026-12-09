@@ -30,11 +30,7 @@ export const NEUTRAL: InputFrame = Object.freeze({
 const STEPS = 127;
 
 /** Clamp to the unit circle and snap to 1/127 steps so inputs record compactly and replay exactly. */
-export function makeInput(
-	moveX: number,
-	moveZ: number,
-	buttons: number,
-): InputFrame {
+export function makeInput(moveX: number, moveZ: number, buttons: number): InputFrame {
 	let x = Number.isFinite(moveX) ? moveX : 0;
 	let z = Number.isFinite(moveZ) ? moveZ : 0;
 	const len = Math.hypot(x, z);

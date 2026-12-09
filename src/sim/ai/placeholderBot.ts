@@ -19,10 +19,7 @@ export class PlaceholderBot {
 		this.rng = new Rng(seed);
 	}
 
-	think(
-		self: Readonly<FighterState>,
-		other: Readonly<FighterState>,
-	): InputFrame {
+	think(self: Readonly<FighterState>, other: Readonly<FighterState>): InputFrame {
 		const dx = other.pos.x - self.pos.x;
 		const dz = other.pos.z - self.pos.z;
 		const dist = Math.hypot(dx, dz) || 1;
@@ -72,9 +69,7 @@ export class PlaceholderBot {
 				: dist < 3
 					? { approach: 1, circle: 4, retreat: 4, idle: 1 }
 					: { approach: 3, circle: 4, retreat: 1, idle: 2 };
-		let r =
-			this.rng.next() *
-			(weights.approach + weights.circle + weights.retreat + weights.idle);
+		let r = this.rng.next() * (weights.approach + weights.circle + weights.retreat + weights.idle);
 		for (const mode of Object.keys(weights) as Mode[]) {
 			r -= weights[mode];
 			if (r < 0) {

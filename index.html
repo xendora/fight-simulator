@@ -7,8 +7,12 @@
 	</head>
 	<body>
 		<div id="game"></div>
+		<div id="hud"></div>
 		<pre id="stats" class="stats"></pre>
-		<div class="help">WASD / left stick: move · Space / A: jump · ` dev panel · P pause · N step</div>
+		<div class="help">
+			WASD move · Space jump · J punch · K kick · L block (tap just before a hit to parry) · Shift dodge · back + K sweep<br />
+			Strings: J J J J · J J K K · K K J · in the air J or K · Dummy: 1 stand 2 block 3 parry 4 attack 5 wander · H hitboxes · R restart · ` dev panel
+		</div>
 		<div id="error" class="error" hidden></div>
 		<script type="module" src="/src/main.ts"></script>
 	</body>

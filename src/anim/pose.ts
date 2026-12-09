@@ -1,0 +1,113 @@
+/**
+ * A pose, written the way a person would describe it: where the hands and
+ * feet are, how the torso leans and twists. Arms and legs are then solved
+ * with two-bone IK, so poses never need joint angles.
+ *
+ * Positions are metres in the fighter's own frame for a standard 1.8 m body
+ * (x = toward their left, y = up from the feet, z = forward). Angles are in
+ * degrees.
+ */
+export type P3 = [number, number, number];
+
+export interface Pose {
+	/** Centre of the pelvis. */
+	hip: P3;
+	/** Whole-body turn about the vertical (spins). Positive turns left. */
+	spin: number;
+	/** Whole-body tilt about the hips. Negative falls backward. */
+	bodyPitch: number;
+	/** Raise or lower the whole body (after bodyPitch), metres. */
+	lift: number;
+	/** Hips turn, positive to the left. */
+	pelvisYaw: number;
+	/** Spine bend forward. */
+	lean: number;
+	/** Spine bend toward the left. */
+	side: number;
+	/** Chest turn relative to the hips, positive to the left. */
+	twist: number;
+	/** Positive nods down. */
+	headPitch: number;
+	headYaw: number;
+	handL: P3;
+	handR: P3;
+	footL: P3;
+	footR: P3;
+	/** Directions the elbows and knees bend toward. */
+	elbowL: P3;
+	elbowR: P3;
+	kneeL: P3;
+	kneeR: P3;
+}
+
+const VEC_KEYS = ["hip", "handL", "handR", "footL", "footR", "elbowL", "elbowR", "kneeL", "kneeR"] as const;
+const NUM_KEYS = ["spin", "bodyPitch", "lift", "pelvisYaw", "lean", "side", "twist", "headPitch", "headYaw"] as const;
+export const POSE_VEC_KEYS: readonly (typeof VEC_KEYS)[number][] = VEC_KEYS;
+export const POSE_NUM_KEYS: readonly (typeof NUM_KEYS)[number][] = NUM_KEYS;
+
+/** The defaults every pose starts from: standing straight, arms down. */
+export const NEUTRAL_POSE: Readonly<Pose> = {
+	hip: [0, 0.95, 0],
+	spin: 0,
+	bodyPitch: 0,
+	lift: 0,
+	pelvisYaw: 0,
+	lean: 0,
+	side: 0,
+	twist: 0,
+	headPitch: 0,
+	headYaw: 0,
+	handL: [0.25, 0.85, 0],
+	handR: [-0.25, 0.85, 0],
+	footL: [0.12, 0.08, 0],
+	footR: [-0.12, 0.08, 0],
+	elbowL: [0.4, -0.3, -1],
+	elbowR: [-0.4, -0.3, -1],
+	kneeL: [0.15, 0, 1],
+	kneeR: [-0.15, 0, 1],
+};
+
+export function clonePose(p: Readonly<Pose>): Pose {
+	const out = { ...p } as Pose;
+	for (const k of VEC_KEYS) out[k] = [...p[k]] as P3;
+	return out;
+}
+
+/** Fill in a partial pose from the neutral one (or another base). */
+export function pose(partial: Partial<Pose>, base: Readonly<Pose> = NEUTRAL_POSE): Pose {
+	const out = clonePose(base);
+	Object.assign(out, partial);
+	for (const k of VEC_KEYS) out[k] = [...(partial[k] ?? base[k])] as P3;
+	return out;
+}
+
+/** out = a + (b − a)·t, written into out (which may be a or b). */
+export function lerpPose(out: Pose, a: Readonly<Pose>, b: Readonly<Pose>, t: number): Pose {
+	for (const k of NUM_KEYS) out[k] = a[k] + (b[k] - a[k]) * t;
+	for (const k of VEC_KEYS) {
+		const o = out[k];
+		const va = a[k];
+		const vb = b[k];
+		o[0] = va[0] + (vb[0] - va[0]) * t;
+		o[1] = va[1] + (vb[1] - va[1]) * t;
+		o[2] = va[2] + (vb[2] - va[2]) * t;
+	}
+	return out;
+}
+
+export function copyPose(out: Pose, p: Readonly<Pose>): Pose {
+	return lerpPose(out, p, p, 0);
+}
+
+/** Pose as TypeScript, for pasting back into poses.ts from the pose editor. */
+export function poseToCode(p: Readonly<Pose>): string {
+	const r = (n: number) => Math.round(n * 1000) / 1000;
+	const parts: string[] = [];
+	for (const k of NUM_KEYS) if (p[k] !== NEUTRAL_POSE[k]) parts.push(`${k}: ${r(p[k])}`);
+	for (const k of VEC_KEYS) {
+		const v = p[k];
+		const n = NEUTRAL_POSE[k];
+		if (v[0] !== n[0] || v[1] !== n[1] || v[2] !== n[2]) parts.push(`${k}: [${v.map(r).join(", ")}]`);
+	}
+	return `pose({ ${parts.join(", ")} })`;
+}

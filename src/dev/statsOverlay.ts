@@ -38,8 +38,7 @@ export class StatsOverlay {
 			`P1 ${p1.pos.x.toFixed(1)}, ${p1.pos.y.toFixed(1)}, ${p1.pos.z.toFixed(1)}  ${p1.grounded ? "ground" : "air"}`,
 			`in view: ${view.fightersOnScreen(sim) ? "both" : "NO"}`,
 		];
-		if (this.app.replayState !== "none")
-			lines.push(`replay: ${this.app.replayState}`);
+		if (this.app.replayState !== "none") lines.push(`replay: ${this.app.replayState}`);
 		this.el.textContent = lines.join("\n");
 		this.el.hidden = !settings.showStats;
 
