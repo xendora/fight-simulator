@@ -67,6 +67,35 @@ export class Sfx {
 				case "finish":
 					this.whoosh(0.16);
 					break;
+				case "chargeStart":
+					// Rising whine while the charge builds.
+					this.tone("sawtooth", 110, 440, 0.05, 0.65);
+					this.tone("sine", 220, 880, 0.08, 0.65);
+					break;
+				case "chargeRelease":
+					this.whoosh(0.12 + 0.12 * e.power);
+					break;
+				case "guardBreak":
+					this.noiseBurst(0.6, 0.18, "lowpass", 1400);
+					this.thump(0.9, true, 50);
+					break;
+				case "stomp":
+					this.whoosh(0.1);
+					break;
+				case "pounce":
+					this.whoosh(0.18);
+					break;
+				case "land":
+					this.thump(0.25 + 0.45 * e.strength, false, 50);
+					break;
+				case "slam":
+					this.thump(0.6 + 0.4 * e.strength, false, 45);
+					this.noiseBurst(0.35, 0.2, "lowpass", 500);
+					break;
+				case "stompImpact":
+					this.thump(0.5 + 0.5 * e.power, false, 38);
+					this.noiseBurst(0.3 + 0.5 * e.power, 0.25 + 0.4 * e.power, "lowpass", 380);
+					break;
 				case "grabBreak":
 					this.click(0.9);
 					this.whoosh(0.1);

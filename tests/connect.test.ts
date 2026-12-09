@@ -41,10 +41,14 @@ function ready(f: FighterState): boolean {
 	return (a.connected && a.hits >= (m.hits ?? 1)) || a.frame >= m.startup + m.active;
 }
 
+/** Ticks crouched charging a jump before the air strings: a 3.2 m jump. */
+const CROUCH = 48;
+
 /**
  * Player 1 enters the string, pressing each button once the previous move
- * can be followed up, `late` ticks after that. In the air, they jump toward
- * the opponent and press the first button `pressAt` ticks into the jump.
+ * can be followed up, `late` ticks after that. In the air, they charge a
+ * jump, leap toward the opponent and press the first button `pressAt` ticks
+ * after take-off.
  */
 function play(sim: Sim, path: ComboPath, late: number, pressAt = 0): MoveId[] {
 	const air = path.inputs.startsWith("air");
@@ -55,15 +59,24 @@ function play(sim: Sim, path: ComboPath, late: number, pressAt = 0): MoveId[] {
 	let rest = 0;
 	let wait = 0;
 	let waitingOn: FighterState["action"] | null = null;
-	for (let t = 0; t < 300; t++) {
-		let buttons = air && t < 14 ? Button.Jump : 0;
-		let stick = air ? 1 : 0;
+	for (let t = 0; t < 360; t++) {
+		const takeoff = air ? CROUCH : 0;
+		let buttons = air && t < CROUCH ? Button.Jump : 0;
+		// Leap toward them (no creeping closer while crouched).
+		let stick = air && t >= CROUCH ? 1 : 0;
 		if (waitingOn && me.action !== waitingOn) {
 			waitingOn = null;
 			wait = late;
 		}
 		if (rest > 0) rest--;
-		else if (!waitingOn && i < tokens.length && t >= pressAt && ready(me) && (!air || !me.grounded) && wait-- <= 0) {
+		else if (
+			!waitingOn &&
+			i < tokens.length &&
+			t >= takeoff + pressAt &&
+			ready(me) &&
+			(!air || !me.grounded) &&
+			wait-- <= 0
+		) {
 			const tok = tokens[i++] as string;
 			buttons |= tok.endsWith("P") ? Button.Punch : Button.Kick;
 			// Player 1 stands at −x, so toward the opponent is +x.

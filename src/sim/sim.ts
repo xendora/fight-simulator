@@ -1,6 +1,15 @@
 import { type ArenaDef, testArena } from "../content/arena";
 import { type FighterDef, heroes } from "../content/fighters";
-import { act, afterMove, type CombatContext, decide, endTick, resolveHits, tracksOpponent } from "./combat";
+import {
+	act,
+	afterMove,
+	type CombatContext,
+	decide,
+	endTick,
+	landFromFall,
+	resolveHits,
+	tracksOpponent,
+} from "./combat";
 import type { SimEvent } from "./events";
 import {
 	type ActionKind,
@@ -15,7 +24,9 @@ import {
 import { actGrab, decideGrab, landThrow, resolveGrabs } from "./grab";
 import type { InputFrame } from "./input";
 import { initPhysics, RAPIER, tiltXQuat, WORLD_GRAVITY } from "./physics";
+import { landPounce, resolvePounce } from "./pounce";
 import { Rng } from "./rng";
+import { landStomp } from "./stomp";
 import { DT } from "./time";
 import type { Vec3 } from "./vec";
 
@@ -170,8 +181,13 @@ export class Sim {
 			const other = fighters[1 - i] as FighterState;
 			if (!frozen[i]) {
 				const m = moves[i] as Collided;
+				const wasGrounded = f.grounded;
+				const fallSpeed = -f.vel.y;
 				finishMove(f, m.asked, m.moved, m.grounded);
+				landFromFall(f, wasGrounded, fallSpeed, ctx);
 				landThrow(f, ctx);
+				landStomp(f, other, ctx);
+				landPounce(f);
 				afterMove(f, ctx);
 				if (tracksOpponent(f)) faceToward(f, other.pos);
 			}
@@ -182,10 +198,11 @@ export class Sim {
 
 		resolveHits(fighters, ctx);
 		resolveGrabs(fighters, ctx);
+		resolvePounce(fighters, ctx);
 		for (const f of fighters) {
 			if (frozen[f.index]) continue;
 			ageBuffers(f);
-			endTick(f);
+			endTick(f, ctx);
 		}
 		for (const f of fighters) {
 			if (f.koed && this.winner === null) this.winner = (1 - f.index) as 0 | 1;
@@ -267,7 +284,19 @@ export class Sim {
 		mix(this.world.takeSnapshot());
 		const nums: number[] = [this.tick];
 		for (const f of this.fighters) {
-			nums.push(f.pos.x, f.pos.y, f.pos.z, f.vel.x, f.vel.y, f.vel.z, f.facing, f.coyote, f.jumpBuffer, f.jumps);
+			nums.push(
+				f.pos.x,
+				f.pos.y,
+				f.pos.z,
+				f.vel.x,
+				f.vel.y,
+				f.vel.z,
+				f.facing,
+				f.coyote,
+				f.jumpBuffer,
+				f.jumps,
+				f.jumpCharge,
+			);
 			nums.push(f.hp, f.hitStop, f.action.frame, ACTION_CODES.indexOf(f.action.kind), f.comboHits, f.juggles);
 		}
 		mix(new Uint8Array(new Float64Array(nums).buffer));
@@ -301,6 +330,12 @@ const ACTION_CODES: ActionKind[] = [
 	"throw",
 	"takedown",
 	"held",
+	"stomp",
+	"stompLand",
+	"pounce",
+	"pounceMount",
+	"pounceMiss",
+	"legSmash",
 ];
 
 /**
@@ -310,7 +345,7 @@ const ACTION_CODES: ActionKind[] = [
  */
 function isSolid(f: FighterState): boolean {
 	const k = f.action.kind;
-	if (k === "launched" && f.action.finish === "throw" && f.action.frame < 12) return false;
+	if (k === "launched" && f.action.landDamage !== undefined && f.action.frame < 12) return false;
 	return k !== "knockdown" && k !== "getup" && k !== "ko" && k !== "held";
 }
 

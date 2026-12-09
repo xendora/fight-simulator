@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it } from "vitest";
 import { testArena } from "../src/content/arena";
+import { DAMAGE } from "../src/content/damage";
 import { type ComboPath, comboPaths, MOVES, type MoveId, STARTERS } from "../src/content/moves";
 import { STUN } from "../src/sim/combat";
 import type { SimEvent } from "../src/sim/events";
@@ -94,7 +95,9 @@ describe("move list", () => {
 
 	it.each(air.map((p) => [p.inputs, p] as const))("%s comes out as listed in the air", async (_name, path) => {
 		const sim = await duel(3);
-		for (let t = 0; t < 8; t++) sim.step([makeInput(0, 0, Button.Jump), NEUTRAL]);
+		// Charge a jump for a moment, let go, and wait to leave the ground.
+		for (let t = 0; t < 40; t++) sim.step([makeInput(0, 0, Button.Jump), NEUTRAL]);
+		for (let t = 0; t < 3; t++) sim.step([NEUTRAL, NEUTRAL]);
 		sim.drainEvents();
 		const events = perform(sim, path);
 		expect(of(events, "attack").map((e) => e.move)).toEqual(path.moves);
@@ -154,6 +157,9 @@ describe("strings in detail", () => {
 			"meteorFist",
 		]);
 		expect(of(events, "knockdown")).toHaveLength(1);
+		// Six hits worth 8.5 X, plus half again, is more than a combo may take: it stops at the cap.
+		expect(b.def.maxHp - b.hp).toBe(Math.round(DAMAGE.comboCap * b.def.maxHp));
+		expect(of(events, "comboEnd")[0]?.hits).toBe(6);
 	});
 });
 

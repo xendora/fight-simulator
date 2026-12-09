@@ -24,12 +24,12 @@ export interface FighterDef {
 	groundAccel: number;
 	/** How fast speed changes in the air, m/s². */
 	airAccel: number;
-	/** Apex of a full jump, metres. */
+	/** Highest jump, metres above the ground they jumped from. */
 	jumpHeight: number;
+	/** Seconds of holding jump for the highest jump; shorter holds jump proportionally lower. */
+	jumpCharge: number;
 	/** Gravity for this fighter, m/s² (heavier than real for snappy jumps). */
 	gravity: number;
-	/** Vertical speed is multiplied by this when jump is released while rising. */
-	jumpCut: number;
 	/** How fast the fighter turns to face the opponent, rad/s. */
 	turnRate: number;
 	maxHp: number;
@@ -53,9 +53,9 @@ export function heroes(): [FighterDef, FighterDef] {
 			runSpeed: 8.5,
 			groundAccel: 75,
 			airAccel: 22,
-			jumpHeight: 3.2,
+			jumpHeight: 8,
+			jumpCharge: 2,
 			gravity: 32,
-			jumpCut: 0.5,
 			turnRate: 14,
 			maxHp: 1000,
 			power: 1,
@@ -69,9 +69,9 @@ export function heroes(): [FighterDef, FighterDef] {
 			runSpeed: 7.5,
 			groundAccel: 60,
 			airAccel: 18,
-			jumpHeight: 2.8,
+			jumpHeight: 8,
+			jumpCharge: 2,
 			gravity: 32,
-			jumpCut: 0.5,
 			turnRate: 12,
 			maxHp: 1150,
 			power: 1.12,

@@ -1,0 +1,44 @@
+# Fight simulator
+
+A browser superhero fighting game, human vs AI. Three.js (WebGPU with a WebGL2 fallback) and Rapier physics, TypeScript, Vite. Every model, animation, effect and sound is generated in code.
+
+## Commands
+
+Node 24 is needed; the default shell Node is too old. Start every command with:
+
+```bash
+export PATH="$HOME/.nvm/versions/node/v24.18.0/bin:$PATH"
+```
+
+- `npm run dev`: the game (the preview config is named `game`, on port 5180)
+- `npm run check`: typecheck, lint (Biome), unit tests (Vitest) and browser tests (Playwright). It must pass before any commit.
+- `npm run format`: Biome formatting (tabs, line width 120)
+
+## Layout
+
+- `src/sim/`: the game rules. A fixed 60 Hz, deterministic simulation. It never imports rendering, input, audio, UI, `anim/` or three.js; `tests/architecture.test.ts` enforces this.
+- `src/content/`: data, such as moves, grabs, power moves, damage units, fighters and the arena.
+- `src/anim/`: purely visual and headless-testable. Covers poses, the animator, the skeleton (`skeleton.ts`) and clearance (`clearance.ts`).
+- `src/render/`, `src/ui/`, `src/audio/`, `src/input/`: three.js drawing, HUD, sound and controls. They react to `SimEvent`s and never change the simulation.
+
+## Rules
+
+### Characters never clip through the floor, walls or blocks
+
+No part of a fighter may ever be drawn inside the floor, a wall, a block or a ramp. That includes head, torso, arms, hands, legs and feet, in every pose, move and transition, including lying down, getting up, being thrown, swung or slammed, and landing. This is a standing requirement from the project owner.
+
+How it is kept:
+
+- **One body shape.** Where every joint is comes only from `solveSkeleton` in `src/anim/skeleton.ts`. Both the drawn rig (`HeroRig.applyJoints`) and the clearance checks use it, so what is checked is what is drawn. Don't place body parts any other way.
+- **Clearance runs last.** Each frame, `GameView.render` calls `FighterView.keepClear` for every fighter after posing and after `attachTo`. `Clearance` slides hands and feet out of surfaces before the limbs are solved, then moves the whole body clear of anything still overlapping. Never draw a fighter after it, skip it, or move a fighter's root once it has run.
+- **Author poses that rest on surfaces, not through them.** Keep soles at foot `y` ≥ 0.08. Point lying knees and elbows away from the floor. Kneeling knees and planted hands should touch, not sink. Clearance is the safety net, not the plan.
+- **Tests guard it.** `tests/clipping.test.ts` checks every authored pose on both builds. It also runs long fights between two attack-mode dummies in the open, against a boundary wall, in a corner and beside a block, and fails if any body part ends up inside anything. On open ground it also fails if clearance has to move a body far, since that means a pose or move is badly made.
+- **New moves must be covered.** When adding a move or pose, make sure the attack-mode dummy (`src/sim/ai/trainingDummy.ts`) uses it so the clipping fights exercise it, or add a scripted case to `tests/clipping.test.ts`.
+- **In the simulation,** move fighters through the character controller. If a position must be set directly (a tackle landing, a throw release), put it where the fighter's capsule fits.
+
+### Other conventions
+
+- **Determinism.** The simulation must replay exactly from its inputs. Use the seeded `Rng`, never `Math.random`, and keep the order of updates fixed.
+- **Moves are data.** Frame data, hitboxes and damage live in `src/content/`. Damage is in units of X (`src/content/damage.ts`); combos pay a bonus, capped per combo.
+- **Shared paths.** Moves with a shared path, such as the hip throw (`throwArc`) and the leg smash (`smashPath`), drive the simulation and the animation from the same function. Keep them in step.
+- **Verify in the game.** After changing anything visible, check it in the browser, not only in tests.

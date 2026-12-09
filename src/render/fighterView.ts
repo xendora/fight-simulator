@@ -1,8 +1,15 @@
 import * as THREE from "three/webgpu";
 import { Animator } from "../anim/animator";
+import type { Clearance } from "../anim/clearance";
+import { strikingLimb } from "../anim/moveAnims";
+import type { Pose } from "../anim/pose";
+import { newJoints } from "../anim/skeleton";
 import { bodyScale } from "../content/fighters";
-import type { FighterState } from "../sim/fighter";
+import type { MoveId } from "../content/moves";
+import { CHARGE, STOMP } from "../content/power";
+import { type FighterState, fullJumpTicks } from "../sim/fighter";
 import { angleDelta } from "../sim/vec";
+import { ChargeGlow } from "./chargeGlow";
 import { HeroRig } from "./heroRig";
 import { StunStars } from "./stunStars";
 
@@ -19,6 +26,12 @@ export class FighterView {
 	readonly rig: HeroRig;
 	readonly animator = new Animator();
 	private readonly stars = new StunStars();
+	private readonly glow: ChargeGlow;
+	private readonly glowAt = new THREE.Vector3();
+	private pose: Readonly<Pose> | null = null;
+	private readonly bulk: number;
+	private readonly joints = newJoints();
+	private readonly shift = { x: 0, y: 0, z: 0 };
 	private shakeFrame = 0;
 	/** Drawing offset that puts a held body in the grabber's hands. */
 	private readonly attach = new THREE.Vector3();
@@ -28,9 +41,12 @@ export class FighterView {
 
 	constructor(state: Readonly<FighterState>) {
 		this.rig = new HeroRig(state.def.look);
+		this.bulk = state.def.look.bulk;
 		this.rig.root.name = state.def.name;
 		this.rig.root.scale.setScalar(bodyScale(state.def));
 		this.rig.root.add(this.stars.group);
+		this.glow = new ChargeGlow(state.def.look.accent);
+		this.rig.root.add(this.glow.group);
 	}
 
 	get root() {
@@ -55,8 +71,10 @@ export class FighterView {
 		}
 
 		const pose = this.animator.update(state, alpha, dt);
+		this.pose = pose;
 		this.rig.apply(pose);
 		this.stars.update(state.action.kind === "stunned", pose.hip[1] + 0.78, dt);
+		this.updateGlow(state, dt);
 
 		root.position.add(this.attach);
 
@@ -64,6 +82,47 @@ export class FighterView {
 		const kind = state.action.kind;
 		const flashing = state.hitStop > 0 && (kind === "hitstun" || kind === "launched" || kind === "knockdown");
 		this.rig.flash(flashing ? 0.9 : 0);
+	}
+
+	/** Light on the striking fist or foot while charging, and through the swing of a charged strike. */
+	private updateGlow(state: Readonly<FighterState>, dt: number): void {
+		const a = state.action;
+		let level = 0;
+		if (state.jumpCharge > 0) {
+			// Power gathering at the feet for a big jump.
+			level = Math.min(1, state.jumpCharge / fullJumpTicks(state.def));
+			this.rig.localPosition("footL", this.glowAt).add(this.rig.localPosition("footR", this.va)).multiplyScalar(0.5);
+		} else if (a.kind === "stomp" && !a.plunging) {
+			level = Math.min(1, (a.stompHold ?? 0) / STOMP.holdMax);
+			this.rig.localPosition("fistL", this.glowAt).add(this.rig.localPosition("fistR", this.va)).multiplyScalar(0.5);
+		} else if (a.kind === "attack" && a.move) {
+			if (a.charging) level = Math.min(1, (a.charge ?? 0) / CHARGE.max);
+			else if (a.power !== undefined && !a.connected) level = Math.max(0.35, a.power);
+			// (Fading out, it stays where the limb last was.)
+			if (level > 0) this.rig.localPosition(strikingLimb(a.move as MoveId), this.glowAt);
+		}
+		this.glow.update(level, this.glowAt, dt);
+	}
+
+	/**
+	 * Keep every part of the drawn body out of the floor, walls and blocks
+	 * (see Clearance). Call last for the frame, after attachTo().
+	 */
+	keepClear(clearance: Clearance): void {
+		if (!this.pose) return;
+		const root = this.rig.root;
+		const at = {
+			x: root.position.x,
+			y: root.position.y,
+			z: root.position.z,
+			yaw: root.rotation.y,
+			scale: root.scale.x,
+		};
+		clearance.fit(this.pose, this.bulk, at, this.joints, this.shift);
+		root.position.x += this.shift.x;
+		root.position.y += this.shift.y;
+		root.position.z += this.shift.z;
+		this.rig.applyJoints(this.joints);
 	}
 
 	/** World point between the fists, where a grab holds on. */
@@ -74,25 +133,37 @@ export class FighterView {
 
 	/**
 	 * Draw this fighter held in the grabber's hands: the front of their upper
-	 * chest goes where the fists are. Purely visual, so lifts and slams follow
-	 * the grabber's arms exactly; the simulation only keeps them close. With no
-	 * grabber, ease back to where the simulation has them.
+	 * chest (or, swung by the leg, their ankle) goes where the fists are.
+	 * Purely visual, so lifts, slams and swings follow the grabber's arms
+	 * exactly; the simulation only keeps them close. With no grabber, ease
+	 * back to where the simulation has them.
 	 * Call after both fighters' update() for the frame.
 	 */
-	attachTo(grabber: FighterView | null, dt: number): void {
+	attachTo(grabber: FighterView | null, dt: number, by: "chest" | "ankle" = "chest"): void {
 		const root = this.rig.root;
 		root.position.sub(this.attach);
 		if (grabber) {
 			root.updateMatrixWorld(true);
 			grabber.rig.root.updateMatrixWorld(true);
 			const grip = grabber.gripPoint(this.va);
-			const chest = this.rig.worldPosition("shoulderL", this.vb);
-			chest.add(this.rig.worldPosition("shoulderR", this.vc)).multiplyScalar(0.5);
-			chest.addScaledVector(this.rig.chestForward(this.vc), CHEST_DEPTH * root.scale.x);
-			const want = grip.sub(chest);
-			// Never push them into the floor: a low grip just takes hold lower down.
-			want.y = Math.max(0, want.y);
-			this.attach.lerp(want, 1 - Math.exp(-ATTACH_IN * dt));
+			let held: THREE.Vector3;
+			if (by === "ankle") {
+				held = this.rig.worldPosition("footL", this.vb);
+			} else {
+				held = this.rig.worldPosition("shoulderL", this.vb);
+				held.add(this.rig.worldPosition("shoulderR", this.vc)).multiplyScalar(0.5);
+				held.addScaledVector(this.rig.chestForward(this.vc), CHEST_DEPTH * root.scale.x);
+			}
+			const want = grip.sub(held);
+			if (by === "ankle") {
+				// A fast swing: stay right in the hands (only never sink far into the floor).
+				want.y = Math.max(-0.1, want.y);
+				this.attach.copy(want);
+			} else {
+				// Never push them into the floor: a low grip just takes hold lower down.
+				want.y = Math.max(0, want.y);
+				this.attach.lerp(want, 1 - Math.exp(-ATTACH_IN * dt));
+			}
 		} else {
 			this.attach.multiplyScalar(Math.exp(-ATTACH_OUT * dt));
 		}

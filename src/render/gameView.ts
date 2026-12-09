@@ -1,4 +1,5 @@
 import * as THREE from "three/webgpu";
+import { Clearance } from "../anim/clearance";
 import { activeHitbox } from "../sim/combat";
 import { centreOffset } from "../sim/fighter";
 import type { Sim } from "../sim/sim";
@@ -29,6 +30,7 @@ export class GameView {
 	private arena: THREE.Group | null = null;
 	/** One view per fighter, in sim order. */
 	fighters: FighterView[] = [];
+	private clearance: Clearance | null = null;
 	private readonly scratch = new THREE.Vector3();
 
 	private constructor(renderer: THREE.WebGPURenderer) {
@@ -112,6 +114,7 @@ export class GameView {
 		this.arena = buildArena(sim.arena);
 		this.scene.add(this.arena);
 		this.fighters = sim.fighters.map((state) => new FighterView(state));
+		this.clearance = new Clearance(sim.arena);
 		for (const f of this.fighters) this.scene.add(f.root);
 		this.fightCamera.snap();
 		this.effects.clear();
@@ -132,10 +135,13 @@ export class GameView {
 		// A held fighter is drawn in the grabber's hands.
 		for (const [i, state] of sim.fighters.entries()) {
 			// (Not in a throw: its path already puts them over the grabber's hip.)
-			const held = state.action.kind === "held" && state.action.finish !== "throw";
+			const finish = state.action.finish;
+			const held = state.action.kind === "held" && finish !== "throw";
 			const grabber = held ? (this.fighters[1 - i] ?? null) : null;
-			this.fighters[i]?.attachTo(grabber, dt);
+			this.fighters[i]?.attachTo(grabber, dt, finish === "legSmash" ? "ankle" : "chest");
 		}
+		// Last: no part of anyone is ever drawn inside the floor, a wall or a block.
+		if (this.clearance) for (const f of this.fighters) f.keepClear(this.clearance);
 		const [a, b] = this.fighters;
 		if (a && b) {
 			// Feet and head of each fighter: the camera keeps all of them in frame.

@@ -2,6 +2,7 @@ import * as THREE from "three/webgpu";
 import type { SimEvent } from "../sim/events";
 import type { Sim } from "../sim/sim";
 import type { Vec3 } from "../sim/vec";
+import { DamageNumbers } from "./damageNumbers";
 
 interface Burst {
 	root: THREE.Group;
@@ -9,6 +10,77 @@ interface Burst {
 	life: number;
 	size: number;
 	materials: THREE.MeshBasicMaterial[];
+}
+
+/** Something flat on the ground: a stomp's shockwave or the crater it leaves. */
+interface GroundMark {
+	mesh: THREE.Mesh;
+	material: THREE.MeshBasicMaterial;
+	age: number;
+	life: number;
+	/** Shockwave: grows out to this radius. Crater: fixed size, fades at the end. */
+	radius: number;
+	kind: "wave" | "crater";
+}
+
+/** Craters kept at once; the oldest goes first. */
+const MAX_CRATERS = 6;
+
+/** A cracked, scorched patch, drawn once on a canvas. */
+function craterTexture(): THREE.CanvasTexture {
+	const size = 256;
+	const canvas = document.createElement("canvas");
+	canvas.width = size;
+	canvas.height = size;
+	const g = canvas.getContext("2d") as CanvasRenderingContext2D;
+	const c = size / 2;
+	const shade = g.createRadialGradient(c, c, 0, c, c, c);
+	shade.addColorStop(0, "rgba(20,18,16,0.85)");
+	shade.addColorStop(0.35, "rgba(40,36,32,0.6)");
+	shade.addColorStop(0.7, "rgba(60,54,48,0.25)");
+	shade.addColorStop(1, "rgba(60,54,48,0)");
+	g.fillStyle = shade;
+	g.fillRect(0, 0, size, size);
+	// Cracks running out from the middle, each forking once.
+	g.strokeStyle = "rgba(10,9,8,0.9)";
+	g.lineCap = "round";
+	let seed = 7;
+	const rand = () => {
+		seed = (seed * 16807) % 2147483647;
+		return seed / 2147483647;
+	};
+	for (let i = 0; i < 11; i++) {
+		let a = (i / 11) * Math.PI * 2 + rand() * 0.4;
+		let x = c + Math.cos(a) * 14;
+		let y = c + Math.sin(a) * 14;
+		g.lineWidth = 3.5;
+		g.beginPath();
+		g.moveTo(x, y);
+		const steps = 5 + Math.floor(rand() * 4);
+		for (let k = 0; k < steps; k++) {
+			a += (rand() - 0.5) * 0.7;
+			const len = 10 + rand() * 12;
+			x += Math.cos(a) * len;
+			y += Math.sin(a) * len;
+			g.lineTo(x, y);
+			if (k === 2) {
+				g.stroke();
+				g.lineWidth = 1.5;
+				g.beginPath();
+				g.moveTo(x, y);
+				const b = a + (rand() > 0.5 ? 0.8 : -0.8);
+				g.lineTo(x + Math.cos(b) * 26, y + Math.sin(b) * 26);
+				g.stroke();
+				g.lineWidth = 2.5;
+				g.beginPath();
+				g.moveTo(x, y);
+			}
+		}
+		g.stroke();
+	}
+	const tex = new THREE.CanvasTexture(canvas);
+	tex.colorSpace = THREE.SRGBColorSpace;
+	return tex;
 }
 
 interface BurstStyle {
@@ -37,15 +109,22 @@ export class Effects {
 	private readonly rayGeo = new THREE.PlaneGeometry(0.06, 1);
 	private readonly coreGeo = new THREE.CircleGeometry(0.5, 20);
 	private readonly ringGeo = new THREE.RingGeometry(0.42, 0.5, 32);
+	private marks: GroundMark[] = [];
+	private readonly waveGeo = new THREE.RingGeometry(0.82, 1, 64).rotateX(-Math.PI / 2);
+	private readonly craterGeo = new THREE.PlaneGeometry(1, 1).rotateX(-Math.PI / 2);
+	private crater: THREE.CanvasTexture | null = null;
+	private readonly numbers = new DamageNumbers();
 
 	constructor() {
 		this.group.name = "effects";
+		this.group.add(this.numbers.group);
 	}
 
 	handle(events: readonly SimEvent[], sim: Sim): void {
 		for (const e of events) {
 			switch (e.type) {
 				case "hit":
+					if (e.damage > 0) this.numbers.show(String(e.damage), e.point, e.counter ? "counter" : "hit", e.strength);
 					if (sim.fighters[e.victim].koed) break;
 					this.spawn(e.point, e.counter ? STYLES.counter : STYLES.hit, 0.7 + e.strength * 0.8);
 					this.kick(0.08 + e.strength * 0.22 + (e.counter ? 0.1 : 0));
@@ -70,6 +149,35 @@ export class Effects {
 					const v = sim.fighters[e.victim];
 					this.spawn({ x: v.pos.x, y: v.pos.y + 1.2, z: v.pos.z }, STYLES.ko, 1.2);
 					this.kick(0.55);
+					break;
+				}
+				case "land":
+					this.spawn({ x: e.point.x, y: e.point.y + 0.12, z: e.point.z }, STYLES.dust, 0.6 + 0.8 * e.strength);
+					this.kick(0.03 + 0.15 * e.strength);
+					break;
+				case "slam":
+					this.spawn({ x: e.point.x, y: e.point.y + 0.2, z: e.point.z }, STYLES.dust, 0.9 + e.strength);
+					this.craterAt(e.point, 0.6 + 0.5 * e.strength);
+					this.kick(0.12 + 0.2 * e.strength);
+					break;
+				case "comboEnd":
+					if (e.bonus > 0) {
+						const v = sim.fighters[e.victim];
+						this.numbers.show(`+${e.bonus}`, { x: v.pos.x, y: v.pos.y + 1.7, z: v.pos.z }, "bonus", 1);
+					}
+					break;
+				case "guardBreak":
+					this.spawn(e.point, STYLES.counter, 1.4);
+					this.spawn(e.point, STYLES.block, 1.6);
+					this.kick(0.3);
+					break;
+				case "stompImpact": {
+					const p = e.power;
+					this.spawn({ x: e.point.x, y: e.point.y + 0.25, z: e.point.z }, STYLES.dust, 1 + 1.4 * p);
+					this.wave(e.point, e.radius, 0.3 + 0.2 * p);
+					this.wave(e.point, e.radius * 0.6, 0.22 + 0.15 * p);
+					this.craterAt(e.point, 0.9 + 1.6 * p);
+					this.kick(0.15 + 0.45 * p);
 					break;
 				}
 				case "knockdown": {
@@ -130,8 +238,69 @@ export class Effects {
 		this.bursts.push({ root, age: 0, life: style.life, size: style.size * scale, materials });
 	}
 
+	/** A ring racing out across the ground to the shockwave's reach. */
+	private wave(at: Vec3, radius: number, life: number): void {
+		const material = new THREE.MeshBasicMaterial({
+			color: 0xf1e6d2,
+			transparent: true,
+			depthWrite: false,
+			side: THREE.DoubleSide,
+		});
+		const mesh = new THREE.Mesh(this.waveGeo, material);
+		mesh.position.set(at.x, at.y + 0.04, at.z);
+		mesh.renderOrder = 5;
+		this.group.add(mesh);
+		this.marks.push({ mesh, material, age: 0, life, radius, kind: "wave" });
+	}
+
+	/** A cracked crater that stays a while, then fades. */
+	private craterAt(at: Vec3, size: number): void {
+		this.crater ??= craterTexture();
+		const material = new THREE.MeshBasicMaterial({
+			map: this.crater,
+			transparent: true,
+			depthWrite: false,
+			polygonOffset: true,
+			polygonOffsetFactor: -2,
+		});
+		const mesh = new THREE.Mesh(this.craterGeo, material);
+		mesh.position.set(at.x, at.y + 0.012, at.z);
+		mesh.rotation.y = Math.random() * Math.PI * 2;
+		mesh.scale.setScalar(size);
+		mesh.renderOrder = 1;
+		this.group.add(mesh);
+		this.marks.push({ mesh, material, age: 0, life: 9, radius: size, kind: "crater" });
+		const craters = this.marks.filter((m) => m.kind === "crater");
+		if (craters.length > MAX_CRATERS) {
+			const oldest = craters[0] as GroundMark;
+			oldest.age = Math.max(oldest.age, oldest.life - 0.5);
+		}
+	}
+
+	private updateMarks(dt: number): void {
+		for (const m of this.marks) {
+			m.age += dt;
+			const t = Math.min(1, m.age / m.life);
+			if (m.kind === "wave") {
+				const r = m.radius * (0.15 + 0.85 * (1 - (1 - t) ** 3));
+				m.mesh.scale.set(r, 1, r);
+				m.material.opacity = 0.85 * (1 - t);
+			} else {
+				// Full strength until the last two seconds.
+				m.material.opacity = Math.min(1, (m.life - m.age) / 2);
+			}
+		}
+		for (const m of this.marks.filter((m) => m.age >= m.life)) {
+			this.group.remove(m.mesh);
+			m.material.dispose();
+		}
+		this.marks = this.marks.filter((m) => m.age < m.life);
+	}
+
 	/** Animate bursts toward the camera and shake it. Call after the camera has been placed. */
 	update(dt: number, camera: THREE.PerspectiveCamera): void {
+		this.updateMarks(dt);
+		this.numbers.update(dt);
 		for (const b of this.bursts) {
 			b.age += dt;
 			const t = Math.min(1, b.age / b.life);
@@ -159,11 +328,19 @@ export class Effects {
 	/** One burst of every style, so their shaders get compiled before the fight. */
 	warmUp(at: Vec3): void {
 		for (const style of Object.values(STYLES)) this.spawn(at, style, 1);
+		this.wave(at, 1, 0.1);
+		this.craterAt(at, 0.01);
 	}
 
 	clear(): void {
 		for (const b of this.bursts) this.group.remove(b.root);
 		this.bursts = [];
+		for (const m of this.marks) {
+			this.group.remove(m.mesh);
+			m.material.dispose();
+		}
+		this.marks = [];
+		this.numbers.clear();
 		this.shake = 0;
 	}
 }

@@ -74,6 +74,7 @@ export class Hud {
 	private handle(events: readonly SimEvent[], sim: Sim): void {
 		for (const e of events) {
 			if (e.type === "hit") {
+				if (e.move === "pounce") this.say("POUNCE!", sim.fighters[e.attacker].def.look.accent);
 				const s = this.sides[e.attacker];
 				if (e.combo >= 2) {
 					s.combo.innerHTML = `<b>${e.combo}</b> HITS<small>${e.comboDamage} dmg</small>`;
@@ -81,13 +82,26 @@ export class Hud {
 					s.comboTimer = 1.4;
 				}
 				if (e.counter) this.say("COUNTER!", 0xff7a2e);
+			} else if (e.type === "comboEnd") {
+				// The combo's payoff: its hits' damage plus the bonus for being a combo.
+				const s = this.sides[e.attacker];
+				s.combo.innerHTML = `<b>${e.hits}</b> HITS<small>${e.damage} + <em>${e.bonus} bonus</em> = ${e.damage + e.bonus}</small>`;
+				this.pop(s.combo);
+				s.comboTimer = 2.2;
 			} else if (e.type === "attack") {
 				const technique = MOVES[e.move].technique;
 				if (technique) this.say(`${technique.toUpperCase()}!`, sim.fighters[e.who].def.look.accent);
 			} else if (e.type === "parry") {
 				this.say("PARRY!", 0x4ff3ff, false, `${sim.fighters[e.attacker].def.name} is stunned`);
 			} else if (e.type === "finish") {
-				this.say(`${e.finish.toUpperCase()}!`, sim.fighters[e.who].def.look.accent);
+				const label = e.finish === "legSmash" ? "LEG SMASH" : e.finish.toUpperCase();
+				this.say(`${label}!`, sim.fighters[e.who].def.look.accent);
+			} else if (e.type === "chargeRelease") {
+				if (e.power >= 1) this.say("FULL POWER!", sim.fighters[e.who].def.look.accent, true);
+			} else if (e.type === "guardBreak") {
+				this.say("GUARD BREAK!", 0xff7a2e);
+			} else if (e.type === "stompImpact") {
+				if (e.power >= 0.2) this.say(e.power >= 0.8 ? "MEGA STOMP!" : "STOMP!", sim.fighters[e.who].def.look.accent);
 			} else if (e.type === "grabBreak") {
 				this.say("BREAK!", 0xffffff, false, `${sim.fighters[e.who].def.name} escaped the grab`);
 			} else if (e.type === "parryWhiff") {
@@ -169,9 +183,13 @@ function moveListHtml(): string {
 	return `<h2>Move list <small>M to close</small></h2>
 		<p>J punch · K kick · → toward / ← away from the opponent · <b>bold</b> = kung fu technique.
 		Press the next button as the previous strike lands. After a launcher (Uppercut, Crane Kick) press Space to chase them into the air.</p>
+		<p>Combos pay: when two or more hits in a row end, the combo deals half its damage again as a bonus (one combo can take at most 40% of their health).</p>
 		<table>${rows.join("")}</table>
 		<h2>Grabs</h2>
 		<p>I grabs. A grab beats a block but loses to any strike. While holding them, push W A S D toward where you
 		want a throw to land. Caught? Tap I straight away to break free.</p>
-		<table>${row("I J", "Grab › <b>Throw</b> (hip throw: over your back, they land behind you)")}${row("I K", "Grab › <b>Takedown</b> (slam them down in front of you, more damage)")}</table>`;
+		<table>${row("I J", "Grab › <b>Throw</b> (hip throw: over your back, they land behind you)")}${row("I K", "Grab › <b>Takedown</b> (slam them down in front of you, more damage)")}${row("→ I", "<b>Pounce</b> from 2–6 m away: leap at them and tackle them flat. Goes through a block; a strike or dodge stops it, and a miss leaves you sprawled")}${row("I at their feet", "<b>Leg smash</b> on a fallen opponent: smash them down behind you, then in front, then throw them away (once per knockdown)")}</table>
+		<h2>Power moves</h2>
+		<p>You can walk while holding a charged strike. Charged strikes can still be parried, grabbed, or hit out of the wind-up. A stomp leaves you open as you get up.</p>
+		<table>${row("hold J / K", "<b>Charge</b> any starter: up to double damage. Full power breaks a guard and knocks them down")}${row("hold Space", "<b>Charged jump</b>: crouch, let go to leap. Height grows with the hold: 2 m at ½ s, 4 m at 1 s, 8 m at 2 s")}${row("air Shift", "<b>Stomp</b>: hold to hang and gather, let go to plunge. Power: 65% from the height you started at (most from 8 m), 35% from the hold (most at 1 s)")}</table>`;
 }

@@ -1,6 +1,7 @@
 import { FINISHES, GRAB, type GrabFinish, grabFrames, HIP_THROW } from "../content/grabs";
 import { MOVES, type MoveDef, type MoveId, totalFrames } from "../content/moves";
-import type { PoseName } from "./poses";
+import type { P3 } from "./pose";
+import { POSES, type PoseName } from "./poses";
 
 /** A pose to reach by a given frame of the move. */
 export type Key = readonly [frame: number, pose: PoseName];
@@ -148,4 +149,28 @@ export function sampleKeys(keys: readonly Key[], frame: number): { a: PoseName; 
 	}
 	const last = keys[keys.length - 1] as Key;
 	return { a: last[1], b: last[1], t: 0 };
+}
+
+export type Limb = "fistL" | "fistR" | "footL" | "footR";
+const limbs = new Map<MoveId, Limb>();
+
+/** The fist or foot that does the hitting in a move: whichever its hit pose puts on the hitbox. */
+export function strikingLimb(id: MoveId): Limb {
+	const cached = limbs.get(id);
+	if (cached) return cached;
+	const move = MOVES[id];
+	const s = sampleKeys(MOVE_ANIMS[id], move.startup);
+	const p = POSES[s.b];
+	const at = move.hitbox.at;
+	const d = (v: P3) => Math.hypot(v[0] - at[0], v[1] - at[1], v[2] - at[2]);
+	const options: [Limb, P3][] = [
+		["fistL", p.handL],
+		["fistR", p.handR],
+		["footL", p.footL],
+		["footR", p.footR],
+	];
+	let best = options[0] as [Limb, P3];
+	for (const o of options) if (d(o[1]) < d(best[1])) best = o;
+	limbs.set(id, best[0]);
+	return best[0];
 }

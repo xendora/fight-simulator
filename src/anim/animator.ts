@@ -1,7 +1,8 @@
 import { bodyScale } from "../content/fighters";
-import { HIP_THROW, throwArc } from "../content/grabs";
-import type { MoveId } from "../content/moves";
-import type { ActionKind, FighterState } from "../sim/fighter";
+import { smashPath, throwArc } from "../content/grabs";
+import { MOVES, type MoveId } from "../content/moves";
+import { CHARGE, POUNCE, STOMP } from "../content/power";
+import { type ActionKind, type FighterState, fullJumpTicks } from "../sim/fighter";
 import { GRAB_ANIMS, type Key, MOVE_ANIMS, sampleKeys } from "./moveAnims";
 import { clonePose, copyPose, lerpPose, type Pose } from "./pose";
 import { POSES } from "./poses";
@@ -20,17 +21,33 @@ const FOLLOW: Partial<Record<ActionKind, number>> = {
 	guard: 30,
 	blockstun: 40,
 	free: 16,
-	knockdown: 12,
-	getup: 18,
+	knockdown: 22,
+	getup: 34,
 	ko: 8,
 	grab: 38,
 	hold: 30,
 	throw: 34,
 	takedown: 34,
 	held: 30,
+	stomp: 30,
+	stompLand: 45,
+	pounce: 34,
+	pounceMount: 40,
+	pounceMiss: 30,
+	legSmash: 45,
 };
 
 const smooth = (t: number) => t * t * (3 - 2 * t);
+
+/**
+ * Following a path tied to the simulation (a throw, a swing, a tumble through
+ * the air and the bounce off the floor): the body's tilt and height are drawn
+ * exactly, never smoothed, or they'd lag behind where the body really is.
+ */
+function onPath(a: FighterState["action"]): boolean {
+	if (a.kind === "held") return a.finish === "throw" || a.finish === "legSmash";
+	return a.kind === "launched" || (a.kind === "knockdown" && a.frame < 16);
+}
 
 /**
  * Works out a fighter's pose every rendered frame from their simulation
@@ -48,6 +65,13 @@ export class Animator {
 	private reactFwd = 0;
 	private reactLeft = 0;
 	private seenHit = -1;
+	/** Vertical speed when last in the air, and how deep the knees are still bent from the landing (0..1). */
+	private airVy = 0;
+	private wasAirborne = false;
+	private squash = 0;
+	/** The action last seen, and the body's tilt when the current flight began (a juggle carries on from it). */
+	private seenAction: FighterState["action"] | null = null;
+	private flightFrom = 0;
 
 	update(f: Readonly<FighterState>, alpha: number, dt: number): Pose {
 		this.time += dt;
@@ -55,12 +79,14 @@ export class Animator {
 		const frozen = f.hitStop > 0;
 		const frame = f.action.frame + (frozen ? 0 : alpha);
 		this.buildTarget(f, frame, dt);
+		this.absorbLanding(f, dt);
 		this.addHitReaction(f, dt);
 
 		// A throw's path is already smooth; following it loosely would just lag behind it.
-		const k = f.action.finish === "throw" ? 60 : (FOLLOW[f.action.kind] ?? 20);
+		const exact = onPath(f.action);
+		const k = exact ? 60 : (FOLLOW[f.action.kind] ?? 20);
 		lerpPose(this.out, this.out, this.target, 1 - Math.exp(-k * dt));
-		if (f.action.finish === "throw") {
+		if (exact) {
 			// The body's height and turn are the throw's path itself (the simulation hands
 			// height over to the pose and back on the same tick), so they're never smoothed.
 			this.out.bodyPitch = this.target.bodyPitch;
@@ -72,14 +98,81 @@ export class Animator {
 	private buildTarget(f: Readonly<FighterState>, frame: number, dt: number): void {
 		const t = this.target;
 		const a = f.action;
+		if (a !== this.seenAction) {
+			this.seenAction = a;
+			this.flightFrom = this.out.bodyPitch;
+		}
 		switch (a.kind) {
 			case "free":
 				if (f.grounded) this.locomotion(f, dt);
-				else copyPose(t, POSES.jump);
+				else this.airborne(f);
 				break;
-			case "attack":
-				this.keyed(MOVE_ANIMS[a.move as MoveId], frame);
+			case "attack": {
+				const keys = MOVE_ANIMS[a.move as MoveId];
+				let at = frame;
+				if (a.charging || a.power !== undefined) {
+					// A charged strike holds its wind-up (the last key before the strike) until it's let go.
+					const startup = MOVES[a.move as MoveId].startup;
+					const wind = Math.max(0, ...keys.filter((k) => k[0] < startup).map((k) => k[0]));
+					at = a.charging ? wind : Math.max(frame, wind);
+				}
+				this.keyed(keys, at);
+				if (a.charging) {
+					// Walking it into range: the legs step while the arms stay coiled.
+					this.stepFeet(f, dt);
+					// Coiled at the end of the wind-up, sinking lower and shaking harder as power builds.
+					const level = Math.min(1, (a.charge ?? 0) / CHARGE.max);
+					t.hip[1] -= 0.07 * level;
+					t.lean -= 5 * level;
+					t.hip[0] += 0.012 * level * Math.sin(this.time * 83);
+					t.side += 2.5 * level * Math.sin(this.time * 61);
+					t.headPitch += 6 * level;
+				}
 				break;
+			}
+			case "pounce":
+				copyPose(t, a.frame < POUNCE.crouch ? POSES.pounceCrouch : POSES.pounceLeap);
+				break;
+			case "pounceMount": {
+				// Pinning them, then climbing off into guard.
+				const p = a.duration > 0 ? frame / a.duration : 1;
+				lerpPose(t, POSES.pounceMount, POSES.guard, smooth(Math.max(0, (p - 0.6) / 0.4)));
+				break;
+			}
+			case "pounceMiss": {
+				const p = a.duration > 0 ? frame / a.duration : 1;
+				lerpPose(t, POSES.pounceSprawl, POSES.guard, smooth(Math.max(0, (p - 0.5) / 0.5)));
+				break;
+			}
+			case "legSmash": {
+				// Two hands on the ankle, swinging it like a sledgehammer: lean into each smash.
+				const p = smashPath(frame);
+				const r = (p.pitch * Math.PI) / 180;
+				copyPose(t, POSES.smashBase);
+				t.handL = [0.05, p.hand.up, p.hand.fwd];
+				t.handR = [-0.05, p.hand.up - 0.04, p.hand.fwd];
+				t.lean = 10 + 34 * -Math.sin(r) * (Math.cos(r) < 0 ? 1 : 0.4);
+				t.hip[1] = 0.9 - 0.16 * Math.max(0, -Math.cos(r));
+				t.headPitch = 25 * -Math.sin(r);
+				break;
+			}
+			case "stomp":
+				copyPose(t, a.plunging ? POSES.stompDive : POSES.stompHang);
+				if (!a.plunging) {
+					// Gathering: curl tighter and shake as the hold builds.
+					const level = Math.min(1, (a.stompHold ?? 0) / STOMP.holdMax);
+					t.lean -= 8 * level;
+					t.footL[1] += 0.12 * level;
+					t.footR[1] += 0.12 * level;
+					t.hip[0] += 0.015 * level * Math.sin(this.time * 77);
+				}
+				break;
+			case "stompLand": {
+				// Hold the landing, then rise back into guard.
+				const p = a.duration > 0 ? frame / a.duration : 1;
+				lerpPose(t, POSES.stompImpact, POSES.guard, smooth(Math.max(0, (p - 0.55) / 0.45)));
+				break;
+			}
 			case "grab":
 				this.keyed(GRAB_ANIMS.reach, frame);
 				break;
@@ -103,6 +196,12 @@ export class Animator {
 					const p = throwArc(k);
 					t.bodyPitch = p.pitch;
 					t.lift = p.up - t.hip[1];
+				} else if (a.finish === "legSmash") {
+					// Hanging from the ankle in the swing: legs straight up to the grip, arms trailing.
+					const p = smashPath(frame - (a.finishFrom ?? 0));
+					copyPose(t, POSES.dangled);
+					t.bodyPitch = p.pitch;
+					t.lift = p.pelvis.up - t.hip[1];
 				} else if (a.finish) this.keyed(GRAB_ANIMS.held[a.finish], frame - (a.finishFrom ?? 0));
 				else {
 					// Struggling against the grip.
@@ -140,22 +239,49 @@ export class Animator {
 				t.hip[0] += 0.04 * Math.sin(w);
 				break;
 			}
-			case "launched":
-				if (a.finish === "throw") {
+			case "launched": {
+				if (a.spinTo !== undefined) {
 					this.thrown(f, frame);
 					break;
 				}
+				// Tip over backward through the flight, timed to land flat as they touch down; arms flailing.
 				copyPose(t, POSES.launched);
-				// Tip over backward through the flight, ready to land flat.
-				t.bodyPitch = -Math.min(75, frame * 4);
+				const q = this.flightDone(f, frame);
+				const from = Math.max(-82, Math.min(0, this.flightFrom));
+				t.bodyPitch = from + (-82 - from) * q;
+				// Over the last half of the flight the hips come down to lying height, meeting the floor flat.
+				t.lift = (POSES.down.hip[1] + POSES.down.lift - t.hip[1]) * smooth(Math.max(0, (q - 0.5) / 0.5));
+				t.handL[1] += 0.14 * Math.sin(this.time * 9);
+				t.handR[1] += 0.14 * Math.sin(this.time * 9 + 2);
+				t.footL[1] += 0.1 * Math.sin(this.time * 7 + 1);
 				break;
-			case "knockdown":
+			}
+			case "knockdown": {
 				copyPose(t, POSES.down);
+				// Hitting the floor: the body bounces once, then settles.
+				const k = Math.min(1, frame / 14);
+				const bounce = Math.sin(Math.PI * k) * (1 - k);
+				t.lift += 0.16 * bounce;
+				t.bodyPitch += 8 * bounce;
+				t.headPitch -= 20 * bounce;
 				break;
+			}
 			case "getup": {
 				const p = a.duration > 0 ? frame / a.duration : 1;
-				if (p < 0.5) lerpPose(t, POSES.down, POSES.getupKneel, smooth(p * 2));
-				else lerpPose(t, POSES.getupKneel, POSES.guard, smooth((p - 0.5) * 2));
+				// Curl up, sit up on the hands, roll onto a hand and knee, kneel pushing on the knee, stand.
+				const stages: [number, Pose][] = [
+					[0, POSES.down],
+					[0.13, POSES.getupCurl],
+					[0.3, POSES.getupSit],
+					[0.52, POSES.getupRoll],
+					[0.76, POSES.getupKneel],
+					[1, POSES.guard],
+				];
+				let i = 1;
+				while (i < stages.length - 1 && p > (stages[i] as [number, Pose])[0]) i++;
+				const [p0, a0] = stages[i - 1] as [number, Pose];
+				const [p1, a1] = stages[i] as [number, Pose];
+				lerpPose(t, a0, a1, smooth(Math.min(1, Math.max(0, (p - p0) / (p1 - p0)))));
 				break;
 			}
 			case "dodge": {
@@ -165,13 +291,79 @@ export class Animator {
 				t.side += 22 * left;
 				break;
 			}
-			case "landing":
+			case "landing": {
+				// A hard landing: sink deep, then rise back up into guard over the recovery.
 				copyPose(t, POSES.land);
+				const p = a.duration > 0 ? Math.min(1, frame / a.duration) : 1;
+				const deep = (a.impact ?? 0.5) * (1 - smooth(p));
+				t.hip[1] -= 0.18 * deep;
+				t.lean += 12 * deep;
+				t.handL[0] += 0.2 * deep;
+				t.handR[0] -= 0.2 * deep;
+				t.handL[1] -= 0.3 * deep;
+				t.handR[1] -= 0.3 * deep;
 				break;
+			}
 			case "ko":
 				copyPose(t, POSES.ko);
 				break;
 		}
+	}
+
+	/** In the air on a jump or fall: stretched on the way up, tucked at the top, reaching down on the way down. */
+	private airborne(f: Readonly<FighterState>): void {
+		const t = this.target;
+		// Vertical speed against that of a middling jump's take-off.
+		const up = f.vel.y / 14;
+		if (up > 0.2) lerpPose(t, POSES.jump, POSES.jumpRise, smooth(Math.min(1, (up - 0.2) / 0.6)));
+		else if (up < -0.2) lerpPose(t, POSES.jump, POSES.jumpFall, smooth(Math.min(1, (-up - 0.2) / 0.6)));
+		else copyPose(t, POSES.jump);
+		// Lean into any drift.
+		const speed = Math.hypot(f.vel.x, f.vel.z);
+		if (speed > 0.5) {
+			const { fwd, left } = this.local(f, f.vel.x / speed, f.vel.z / speed);
+			const w = Math.min(1, speed / f.def.runSpeed);
+			t.lean += 12 * w * fwd;
+			t.side += 8 * w * left;
+		}
+	}
+
+	/** How far through a ballistic flight the fighter is (0 at the start, 1 touching the floor at y = 0). */
+	private flightDone(f: Readonly<FighterState>, frame: number): number {
+		const flown = frame / 60;
+		const g = f.def.gravity;
+		const y = Math.max(0, f.pos.y);
+		const left = (f.vel.y + Math.sqrt(Math.max(0, f.vel.y * f.vel.y + 2 * g * y))) / g;
+		return Math.min(1, flown / Math.max(1e-3, flown + left));
+	}
+
+	/**
+	 * Touching down bends the knees in proportion to the speed of the fall,
+	 * then they spring back up. (Hard landings also get a recovery in the
+	 * simulation, shown by the landing pose.)
+	 */
+	private absorbLanding(f: Readonly<FighterState>, dt: number): void {
+		if (!f.grounded) {
+			this.airVy = f.vel.y;
+			this.wasAirborne = true;
+		} else if (this.wasAirborne) {
+			this.wasAirborne = false;
+			this.squash = Math.max(this.squash, Math.min(1, Math.max(0, (-this.airVy - 3) / 18)));
+		}
+		if (this.squash < 0.01) return;
+		const k = f.action.kind;
+		if (k === "free" || k === "guard" || k === "attack") {
+			const s = this.squash;
+			const t = this.target;
+			t.hip[1] -= 0.3 * s;
+			t.lean += 16 * s;
+			t.headPitch += 8 * s;
+			t.footL[0] += 0.06 * s;
+			t.footR[0] -= 0.06 * s;
+			t.handL[1] -= 0.25 * s;
+			t.handR[1] -= 0.25 * s;
+		}
+		this.squash *= Math.exp(-6 * dt);
 	}
 
 	/**
@@ -181,7 +373,9 @@ export class Animator {
 	 */
 	private thrown(f: Readonly<FighterState>, frame: number): void {
 		const t = this.target;
-		const h = HIP_THROW;
+		const a = f.action;
+		const from = a.spinFrom ?? 0;
+		const to = a.spinTo ?? -90;
 		// Time already flown, and time left until the floor (ballistic, floor at y = 0).
 		const flown = frame / 60;
 		const g = f.def.gravity;
@@ -189,7 +383,7 @@ export class Animator {
 		const left = (f.vel.y + Math.sqrt(f.vel.y * f.vel.y + 2 * g * y)) / g;
 		const q = Math.min(1, flown / Math.max(1e-3, flown + left));
 		lerpPose(t, POSES.heldOver, POSES.thrownFlight, smooth(Math.min(1, q * 1.6)));
-		t.bodyPitch = h.over.pitch + (h.landPitch - h.over.pitch) * q;
+		t.bodyPitch = from + (to - from) * q;
 		// Pelvis from throw height down to lying height (the down pose's).
 		t.lift = (POSES.down.hip[1] + POSES.down.lift - t.hip[1]) * q;
 	}
@@ -214,20 +408,11 @@ export class Animator {
 		t.hip[1] += breath;
 		t.handL[1] += breath;
 		t.handR[1] += breath;
+		this.jumpCrouch(f);
 		if (w < 0.02) return;
 
 		const { fwd, left } = this.local(f, f.vel.x / (speed * scale), f.vel.z / (speed * scale));
-		const feet: [Pose["footL"], number, number][] = [
-			[t.footL, this.phase, 0.12],
-			[t.footR, this.phase + Math.PI, -0.12],
-		];
-		for (const [foot, ph, x] of feet) {
-			const off = Math.cos(ph) * (STRIDE / 4) * w;
-			const lift = Math.max(0, -Math.sin(ph)) * 0.24 * w;
-			foot[0] += (x - foot[0]) * w + left * off;
-			foot[2] += (0 - foot[2]) * w + fwd * off;
-			foot[1] += lift;
-		}
+		this.placeFeet(w, fwd, left);
 		// Arms swing against the legs.
 		const swing = Math.cos(this.phase) * 0.22 * w;
 		const runL: [number, number, number] = [0.22, 1.12, 0.05 - swing];
@@ -240,6 +425,52 @@ export class Animator {
 		t.side += 10 * w * left;
 		t.twist *= 1 - w;
 		t.hip[1] += -0.05 * w + 0.035 * w * Math.abs(Math.cos(this.phase));
+	}
+
+	/** Feet cycling through steps, blended in by w (0..1), moving along (fwd, left). */
+	private placeFeet(w: number, fwd: number, left: number): void {
+		const t = this.target;
+		const feet: [Pose["footL"], number, number][] = [
+			[t.footL, this.phase, 0.12],
+			[t.footR, this.phase + Math.PI, -0.12],
+		];
+		for (const [foot, ph, x] of feet) {
+			const off = Math.cos(ph) * (STRIDE / 4) * w;
+			const lift = Math.max(0, -Math.sin(ph)) * 0.24 * w;
+			foot[0] += (x - foot[0]) * w + left * off;
+			foot[2] += (0 - foot[2]) * w + fwd * off;
+			foot[1] += lift;
+		}
+	}
+
+	/** Steps for whatever pose is set, when the fighter is moving (walking a charge in, say). */
+	private stepFeet(f: Readonly<FighterState>, dt: number): void {
+		const scale = bodyScale(f.def);
+		const speed = Math.hypot(f.vel.x, f.vel.z) / scale;
+		this.phase = (this.phase + (speed * dt * 2 * Math.PI) / STRIDE) % (2 * Math.PI);
+		const w = Math.min(1, speed / FULL_RUN) * 1.6;
+		if (w < 0.02) return;
+		const { fwd, left } = this.local(f, f.vel.x / (speed * scale), f.vel.z / (speed * scale));
+		this.placeFeet(Math.min(1, w), fwd, left);
+	}
+
+	/** Holding jump: sink into a crouch, deeper the longer it's held, arms swung back to spring. */
+	private jumpCrouch(f: Readonly<FighterState>): void {
+		if (f.jumpCharge <= 0) return;
+		const t = this.target;
+		const level = Math.min(1, f.jumpCharge / fullJumpTicks(f.def));
+		const k = Math.min(1, 0.35 + level);
+		t.hip[1] -= 0.32 * k;
+		t.lean += 18 * k;
+		t.headPitch -= 10 * k;
+		t.footL[0] += 0.08 * k;
+		t.footR[0] -= 0.08 * k;
+		t.handL[1] -= 0.35 * k;
+		t.handR[1] -= 0.35 * k;
+		t.handL[2] -= 0.3 * k;
+		t.handR[2] -= 0.3 * k;
+		// At full power it quivers, ready to go.
+		if (level >= 1) t.hip[0] += 0.01 * Math.sin(this.time * 70);
 	}
 
 	/** Snap the body away from each new blow, then settle. */

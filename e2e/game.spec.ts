@@ -51,10 +51,14 @@ test("the keyboard moves and jumps player 1", async ({ page }) => {
 	const after = await state(page);
 	expect(Math.hypot(after.p1.x - before.p1.x, after.p1.z - before.p1.z)).toBeGreaterThan(2);
 
+	// Hold to charge the jump (half a second: about 2 m), let go to leap.
 	await page.keyboard.down("Space");
-	await waitTicks(page, 15);
-	const rising = await state(page);
+	await waitTicks(page, 30);
+	const crouched = await state(page);
 	await page.keyboard.up("Space");
+	await waitTicks(page, 12);
+	const rising = await state(page);
+	expect(crouched.p1.jumps).toBe(0);
 	expect(rising.p1.jumps).toBe(1);
 	expect(rising.p1.y).toBeGreaterThan(1);
 });

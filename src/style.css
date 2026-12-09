@@ -261,3 +261,8 @@ body {
 .hud-moves b {
 	color: #4ff3ff;
 }
+
+.hud-combo small em {
+	font-style: normal;
+	color: #ffd34d;
+}

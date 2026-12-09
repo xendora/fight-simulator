@@ -9,7 +9,7 @@ type Tunable =
 	| "airAccel"
 	| "jumpHeight"
 	| "gravity"
-	| "jumpCut"
+	| "jumpCharge"
 	| "turnRate"
 	| "power"
 	| "weight";
@@ -20,7 +20,7 @@ const RANGES: Record<Tunable, [number, number, number]> = {
 	airAccel: [0, 100, 1],
 	jumpHeight: [0.5, 12, 0.25],
 	gravity: [5, 80, 1],
-	jumpCut: [0, 1, 0.05],
+	jumpCharge: [0.1, 4, 0.05],
 	turnRate: [1, 40, 1],
 	power: [0.5, 2, 0.05],
 	weight: [0.5, 2, 0.05],

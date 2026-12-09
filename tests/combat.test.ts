@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it } from "vitest";
 import { testArena } from "../src/content/arena";
-import { MOVES } from "../src/content/moves";
+import { DAMAGE, units } from "../src/content/damage";
+import { MOVES, type MoveId } from "../src/content/moves";
 import { PARRY_WHIFF } from "../src/sim/combat";
 import type { SimEvent } from "../src/sim/events";
 import { Button, type InputFrame, makeInput, NEUTRAL } from "../src/sim/input";
@@ -73,7 +74,7 @@ describe("strikes", () => {
 		const hits = of(events, "hit");
 		expect(hits).toHaveLength(1);
 		expect(hits[0]?.move).toBe("jab");
-		expect(b.hp).toBe(start - MOVES.jab.damage);
+		expect(b.hp).toBe(start - units(MOVES.jab.damage));
 		expect(froze).toBe(true);
 	});
 
@@ -94,13 +95,21 @@ describe("strikes", () => {
 		expect(of(events, "knockdown")).toHaveLength(1);
 	});
 
-	it("later hits in a combo do less damage", async () => {
+	it("every hit in a combo does its full damage, and the combo then pays half again", async () => {
 		const { sim, events } = await duel();
+		const [, b] = sim.fighters;
 		run(sim, events, 140, taps(Button.Punch, 8, 6));
 		const hits = of(events, "hit");
-		expect(hits[1]?.damage).toBe(Math.round(MOVES.cross.damage * 0.9));
-		expect(hits[3]?.damage).toBe(Math.round(MOVES.uppercut.damage * 0.7));
+		expect(hits.map((h) => h.damage)).toEqual(
+			["jab", "cross", "hook", "uppercut"].map((m) => units(MOVES[m as MoveId].damage)),
+		);
 		expect(hits[3]?.combo).toBe(4);
+		const total = hits.reduce((sum, h) => sum + h.damage, 0);
+		const end = of(events, "comboEnd");
+		expect(end).toHaveLength(1);
+		expect(end[0]?.hits).toBe(4);
+		expect(end[0]?.bonus).toBe(Math.round(total * (DAMAGE.comboBonus - 1)));
+		expect(b.def.maxHp - b.hp).toBe(Math.round(total * DAMAGE.comboBonus));
 	});
 
 	it("kung fu: punch, punch, kick, kick becomes Tiger Palm into Whirlwind Kick", async () => {
@@ -146,7 +155,7 @@ describe("defence", () => {
 		run(sim, events, 30, { 20: Button.Punch }, {}, { p1Hold: Button.Block });
 		expect(of(events, "block")).toHaveLength(1);
 		expect(of(events, "hit")).toHaveLength(0);
-		expect(b.hp).toBe(start - MOVES.jab.chip);
+		expect(b.hp).toBe(start - Math.round(units(MOVES.jab.damage) * DAMAGE.chip));
 	});
 
 	it("pressing block just before a strike lands parries it and stuns the attacker", async () => {
@@ -167,7 +176,7 @@ describe("defence", () => {
 		expect(of(events, "parryWhiff")).toHaveLength(1);
 		const hit = of(events, "hit")[0];
 		expect(hit?.counter).toBe(true);
-		expect(hit?.damage).toBe(Math.round(MOVES.jab.damage * 1.25));
+		expect(hit?.damage).toBe(Math.round(units(MOVES.jab.damage) * DAMAGE.counter));
 		expect(PARRY_WHIFF).toBeGreaterThan(MOVES.jab.startup);
 	});
 

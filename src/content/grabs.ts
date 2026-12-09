@@ -40,12 +40,13 @@ export const GRAB = {
 } as const;
 
 export interface FinishDef {
-	id: GrabFinish;
+	id: GrabFinish | "legSmash";
 	name: string;
 	/** Frames for the whole finish. */
 	duration: number;
 	/** Frame the victim is released or hits the floor. */
 	impact: number;
+	/** In units of X (see damage.ts). */
 	damage: number;
 	hitStop: number;
 	/** Throw: victim's speed on release, [forward, up] in m/s, before their weight. */
@@ -61,7 +62,7 @@ export const FINISHES: Readonly<Record<GrabFinish, FinishDef>> = {
 		duration: 36,
 		// Released here; the damage lands when they hit the floor.
 		impact: 18,
-		damage: 95,
+		damage: 2,
 		hitStop: 8,
 		down: 44,
 	},
@@ -70,7 +71,7 @@ export const FINISHES: Readonly<Record<GrabFinish, FinishDef>> = {
 		name: "Takedown",
 		duration: 46,
 		impact: 22,
-		damage: 120,
+		damage: 2.5,
 		hitStop: 12,
 		down: 60,
 	},
@@ -160,4 +161,82 @@ export function throwArc(frame: number): ThrowPoint {
 		up: hermite(h.load.up, h.over.up, h.speed.up * per, t),
 		pitch: hermite(h.load.pitch, h.over.pitch, h.speed.pitch * per, t),
 	};
+}
+
+/**
+ * Leg smash: Grab next to an opponent lying on the floor. The grabber takes
+ * them by the ankle and, like swinging a sledgehammer, brings them over their
+ * head to smash them down behind, back over to smash them down in front, then
+ * swings them up and lets go so they fly away and land on their back.
+ *
+ * Damage in units of X: a smash each, and the landing. All three are one
+ * combo, so the bonus makes it 5.25 X in all.
+ */
+export const LEG_SMASH = {
+	/** How close to their feet the grabber must be (past touching). */
+	reach: 0.9,
+	duration: 66,
+	/** Frames each smash hits the floor, and the frame they're let go. */
+	impacts: [22, 42] as const,
+	release: 54,
+	smash: 1,
+	hitStop: 6,
+	/** Speed on release, along the grabber's facing and up, m/s. */
+	toss: [8, 5] as const,
+	/** The landing after the toss. */
+	land: { id: "legSmash", name: "Leg smash", duration: 0, impact: 0, damage: 1.5, hitStop: 8, down: 44 } as FinishDef,
+	/** Ankle to pelvis, standard body. */
+	leg: 0.88,
+} as const;
+
+/**
+ * The swing, as the body's angle from the held ankle (degrees, the held
+ * fighter's forward tilt: -90 lies flat away from the grabber, 0 points
+ * straight up, +90 lies flat behind the grabber). Smashes go a little past
+ * flat so the body meets the floor.
+ */
+const SMASH_KEYS: readonly [frame: number, angle: number][] = [
+	[0, -95],
+	[5, -95],
+	[14, 0],
+	[22, 115],
+	[26, 115],
+	[34, 0],
+	[42, -115],
+	[46, -115],
+	[54, -45],
+];
+
+export interface SmashPoint {
+	/** The held fighter's forward tilt, degrees. */
+	pitch: number;
+	/** Where the grabber's hands (and the ankle) are, in the grabber's frame: forward and up. */
+	hand: { fwd: number; up: number };
+	/** Where the held fighter's pelvis is, in the grabber's frame. */
+	pelvis: { fwd: number; up: number };
+}
+
+/** The swing on a given frame of the leg smash. */
+export function smashPath(frame: number): SmashPoint {
+	let pitch = SMASH_KEYS[0]?.[1] ?? 0;
+	for (let i = 1; i < SMASH_KEYS.length; i++) {
+		const [f0, a0] = SMASH_KEYS[i - 1] as [number, number];
+		const [f1, a1] = SMASH_KEYS[i] as [number, number];
+		if (frame <= f1) {
+			const t = Math.min(1, Math.max(0, (frame - f0) / (f1 - f0)));
+			pitch = a0 + (a1 - a0) * t * t * (3 - 2 * t);
+			break;
+		}
+		pitch = a1;
+	}
+	const r = (pitch * Math.PI) / 180;
+	// Hands go overhead when the body points up, down by the hips when it's slammed flat;
+	// at the start they reach down to the ankle on the floor and pick it up.
+	const pickup = Math.min(1, frame / 8);
+	// (1.8 m is about as high as arms reach overhead.)
+	const swingUp = 0.9 + 0.9 * Math.max(0, Math.cos(r));
+	const hand = { fwd: 0.2 - 0.4 * Math.sin(r), up: 0.2 + (swingUp - 0.2) * pickup * pickup * (3 - 2 * pickup) };
+	// The held fighter faces the grabber, so their "forward" is the grabber's backward.
+	const pelvis = { fwd: hand.fwd - Math.sin(r) * LEG_SMASH.leg, up: hand.up + Math.cos(r) * LEG_SMASH.leg };
+	return { pitch, hand, pelvis };
 }

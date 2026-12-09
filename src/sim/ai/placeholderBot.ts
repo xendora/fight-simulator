@@ -57,7 +57,8 @@ export class PlaceholderBot {
 			this.jumpHold--;
 			buttons |= Button.Jump;
 		} else if (self.grounded && this.rng.chance(0.012)) {
-			this.jumpHold = this.rng.int(4, 20);
+			// Crouch a little or a lot: jumps are charged by holding.
+			this.jumpHold = this.rng.int(6, 70);
 		}
 		return makeInput(mx, mz, buttons);
 	}

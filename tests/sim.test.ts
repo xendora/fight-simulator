@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it } from "vitest";
 import { type ArenaDef, testArena } from "../src/content/arena";
 import { PlaceholderBot } from "../src/sim/ai/placeholderBot";
-import { jumpSpeed } from "../src/sim/fighter";
+import { fullJumpTicks, jumpHeightFor, MIN_HOP } from "../src/sim/fighter";
 import { Button, type InputFrame, makeInput, NEUTRAL } from "../src/sim/input";
 import { Rng } from "../src/sim/rng";
 import { Sim } from "../src/sim/sim";
@@ -49,35 +49,75 @@ describe("fighter movement", () => {
 		expect(f.pos.x - x0).toBeCloseTo(f.def.runSpeed, 1);
 	});
 
-	it("a full jump reaches its apex height and lands", async () => {
+	/** Hold jump for `held` ticks, let go, and return the highest point reached and whether it landed. */
+	async function jumpFor(
+		held: number,
+	): Promise<{ apex: number; jumps: number; landed: boolean; leftGroundAt: number }> {
 		const sim = await newSim();
 		const f = sim.fighters[0];
 		run(sim, 10, NEUTRAL);
 		let apex = 0;
-		const airTicks = Math.ceil((2 * jumpSpeed(f.def)) / f.def.gravity / (1 / TICK_RATE)) + 10;
-		for (let i = 0; i < airTicks; i++) {
-			sim.step([makeInput(0, 0, Button.Jump), NEUTRAL]);
+		let leftGroundAt = -1;
+		for (let t = 0; t < held + 4 * TICK_RATE; t++) {
+			sim.step([t < held ? makeInput(0, 0, Button.Jump) : NEUTRAL, NEUTRAL]);
+			if (leftGroundAt < 0 && f.pos.y > 0.1) leftGroundAt = t;
 			apex = Math.max(apex, f.pos.y);
 		}
-		expect(f.jumps).toBe(1);
-		expect(apex).toBeGreaterThan(f.def.jumpHeight * 0.95);
-		expect(apex).toBeLessThan(f.def.jumpHeight * 1.05);
-		expect(f.grounded).toBe(true);
+		return { apex, jumps: f.jumps, landed: f.grounded, leftGroundAt };
+	}
+
+	it("holding jump crouches and charges it; the leap comes on letting go", async () => {
+		const { leftGroundAt, jumps } = await jumpFor(30);
+		expect(leftGroundAt).toBeGreaterThanOrEqual(30);
+		expect(leftGroundAt).toBeLessThan(33);
+		expect(jumps).toBe(1);
 	});
 
-	it("holding jump does not bounce again; tapping makes a lower hop", async () => {
+	it("two seconds of holding reaches the highest jump, 8 m, and lands", async () => {
+		const sim = await newSim();
+		const def = sim.fighters[0].def;
+		expect(def.jumpHeight).toBe(8);
+		expect(fullJumpTicks(def)).toBe(2 * TICK_RATE);
+		const { apex, landed } = await jumpFor(fullJumpTicks(def));
+		expect(apex).toBeGreaterThan(8 * 0.97);
+		expect(apex).toBeLessThan(8 * 1.03);
+		expect(landed).toBe(true);
+	});
+
+	it.each([
+		[0.5, 2],
+		[1, 4],
+		[1.5, 6],
+	])("holding %s s jumps %s m (in proportion)", async (seconds, metres) => {
+		const { apex } = await jumpFor(seconds * TICK_RATE);
+		expect(apex).toBeGreaterThan(metres * 0.95);
+		expect(apex).toBeLessThan(metres * 1.05);
+	});
+
+	it("holding past two seconds adds nothing; a tap is a small hop", async () => {
+		const over = await jumpFor(3 * TICK_RATE);
+		expect(over.apex).toBeLessThan(8 * 1.03);
+		const tap = await jumpFor(1);
+		expect(tap.apex).toBeGreaterThan(MIN_HOP * 0.9);
+		expect(tap.apex).toBeLessThan(MIN_HOP * 1.1);
+	});
+
+	it("heights for every hold time follow a straight line up to the highest", async () => {
+		const sim = await newSim();
+		const def = sim.fighters[0].def;
+		for (const ticks of [15, 30, 45, 60, 90, 120]) {
+			expect(jumpHeightFor(def, ticks)).toBeCloseTo(Math.max(MIN_HOP, (8 * ticks) / 120));
+		}
+	});
+
+	it("still holding jump after landing doesn't jump again", async () => {
 		const sim = await newSim();
 		const f = sim.fighters[0];
 		run(sim, 10, NEUTRAL);
-		sim.step([makeInput(0, 0, Button.Jump), NEUTRAL]);
-		let apex = 0;
-		for (let i = 0; i < 90; i++) {
-			sim.step([NEUTRAL, NEUTRAL]);
-			apex = Math.max(apex, f.pos.y);
-		}
-		expect(apex).toBeLessThan(f.def.jumpHeight * 0.6);
-		run(sim, 120, makeInput(0, 0, Button.Jump));
-		expect(f.jumps).toBe(2);
+		run(sim, 30, makeInput(0, 0, Button.Jump));
+		run(sim, 1, NEUTRAL);
+		run(sim, 200, makeInput(0, 0, Button.Jump));
+		expect(f.jumps).toBe(1);
 	});
 
 	it("walls stop fighters", async () => {
@@ -172,5 +212,40 @@ describe("fighter contact", () => {
 		run(sim, 2 * TICK_RATE, makeInput(1, 0, 0));
 		expect(b.pos.x).toBeGreaterThan(2);
 		expect(Math.hypot(b.pos.x - a.pos.x, b.pos.z - a.pos.z)).toBeGreaterThan(a.def.radius + b.def.radius - 0.01);
+	});
+});
+
+describe("landings", () => {
+	/** Jump after holding `held` ticks; collect the landing that follows. */
+	async function landAfter(held: number) {
+		const sim = await newSim();
+		const f = sim.fighters[0];
+		run(sim, 10, NEUTRAL);
+		let lands = 0;
+		let landing: { duration: number; impact: number } | null = null;
+		for (let t = 0; t < held + 4 * TICK_RATE; t++) {
+			sim.step([t < held ? makeInput(0, 0, Button.Jump) : NEUTRAL, NEUTRAL]);
+			lands += sim.drainEvents().filter((e) => e.type === "land").length;
+			if (!landing && f.action.kind === "landing")
+				landing = { duration: f.action.duration, impact: f.action.impact ?? 0 };
+		}
+		return { landing, lands };
+	}
+
+	it("a small hop lands lightly: no recovery", async () => {
+		const { landing, lands } = await landAfter(10);
+		expect(landing).toBeNull();
+		expect(lands).toBe(0);
+	});
+
+	it("a big drop lands hard: a short recovery and dust, more the higher it was", async () => {
+		const mid = await landAfter(60);
+		const top = await landAfter(120);
+		expect(mid.landing).not.toBeNull();
+		expect(top.landing).not.toBeNull();
+		expect(top.lands).toBe(1);
+		expect(top.landing?.impact).toBeGreaterThan(mid.landing?.impact ?? 1);
+		expect(top.landing?.duration).toBeGreaterThan(mid.landing?.duration ?? 99);
+		expect(top.landing?.duration).toBeLessThanOrEqual(14);
 	});
 });

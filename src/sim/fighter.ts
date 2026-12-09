@@ -2,13 +2,17 @@ import type { FighterDef } from "../content/fighters";
 import type { GrabFinish } from "../content/grabs";
 import type { AttackButton, MoveId } from "../content/moves";
 import { Button, type InputFrame, isHeld } from "./input";
-import { DT } from "./time";
+import { DT, TICK_RATE } from "./time";
 import { angleDelta, type Vec3, vec3 } from "./vec";
 
 /** Ticks after walking off a ledge during which a jump still works. */
 export const COYOTE_TICKS = 6;
 /** Ticks a jump press is remembered before landing. */
 export const JUMP_BUFFER_TICKS = 6;
+/** The lowest jump, however short the press. */
+export const MIN_HOP = 0.5;
+/** Walking speed while crouched charging a jump, as a share of running. */
+export const JUMP_CHARGE_SPEED = 0.4;
 /** Ticks an attack or block press is remembered until the fighter can act on it. */
 export const ACTION_BUFFER_TICKS = 8;
 
@@ -41,7 +45,19 @@ export type ActionKind =
 	/** Slamming the held opponent to the floor. */
 	| "takedown"
 	/** Caught by the opponent's grab. */
-	| "held";
+	| "held"
+	/** Stomp: hanging in the air, then plunging. */
+	| "stomp"
+	/** Stuck in the crater after a stomp. */
+	| "stompLand"
+	/** Pounce: crouched gathering, then leaping at the opponent. */
+	| "pounce"
+	/** On top of the opponent after a pounce landed on them. */
+	| "pounceMount"
+	/** Sprawled after a pounce that missed. */
+	| "pounceMiss"
+	/** Swinging a fallen opponent by the ankle: two smashes, then a throw. */
+	| "legSmash";
 
 export interface ActionState {
 	kind: ActionKind;
@@ -63,17 +79,36 @@ export interface ActionState {
 	 * Held: what the grabber is doing with them, and the frame of this action
 	 * it started on. Launched: "throw" while flying from a throw.
 	 */
-	finish?: GrabFinish;
+	finish?: GrabFinish | "legSmash";
 	finishFrom?: number;
 	/** Held in a throw: where the grabber stood when it started. */
 	originX?: number;
 	originZ?: number;
-	/** Thrown: damage they take on hitting the floor. */
+	/** Thrown: damage they take on hitting the floor, and which throw it was. */
 	landDamage?: number;
+	landKind?: "throw" | "legSmash";
+	/** Thrown: the body's forward tilt when let go, and on landing (degrees), for the tumble in between. */
+	spinFrom?: number;
+	spinTo?: number;
 	/** Aimed dive: the velocity it locked in. */
 	diveVel?: Vec3;
 	/** No dive this time (nothing below to dive at), or the dive ended on contact. */
 	diveOff?: boolean;
+	/** A ground starter that can still be charged: the button that holds it. */
+	chargeButton?: AttackButton;
+	/** Frames held at the wind-up so far, and whether it's being held this tick (the clock stops). */
+	charge?: number;
+	charging?: boolean;
+	/** Set when a charged strike is let go: 0 (just charged) to 1 (full power). */
+	power?: number;
+	/** Landing: how hard it was, 0 (a drop of about 2 m) to 1 (the highest jump). */
+	impact?: number;
+	/** Knocked down: already stomped on or leg-grabbed while lying here (only once per knockdown). */
+	floorPunished?: boolean;
+	/** Stomp: height it started from, ticks Dodge was held, and whether it's plunging yet. */
+	stompFrom?: number;
+	stompHold?: number;
+	plunging?: boolean;
 }
 
 /** Where on the body the last blow landed, for hit reactions. */
@@ -111,8 +146,8 @@ export interface FighterState {
 	grounded: boolean;
 	coyote: number;
 	jumpBuffer: number;
-	/** Rising from a jump that can still be cut short by releasing the button. */
-	jumpRising: boolean;
+	/** Ticks jump has been held on the ground, crouched and charging (0 when not). */
+	jumpCharge: number;
 	prevButtons: number;
 	/** How many jumps this fighter has started (handy for tests and debug readouts). */
 	jumps: number;
@@ -147,7 +182,7 @@ export function createFighter(index: 0 | 1, def: FighterDef, spawn: Vec3, facing
 		grounded: true,
 		coyote: COYOTE_TICKS,
 		jumpBuffer: 0,
-		jumpRising: false,
+		jumpCharge: 0,
 		prevButtons: 0,
 		jumps: 0,
 		hp: def.maxHp,
@@ -172,8 +207,29 @@ export function setAction(f: FighterState, kind: ActionKind, duration = 0, move:
 	f.action = { kind, frame: 0, duration, move, connected: false, hits: 0, parryOk: false };
 }
 
-export function jumpSpeed(def: FighterDef): number {
-	return Math.sqrt(2 * def.gravity * def.jumpHeight);
+/** Ticks of holding jump for the highest jump. */
+export function fullJumpTicks(def: FighterDef): number {
+	return Math.max(1, Math.round(def.jumpCharge * TICK_RATE));
+}
+
+/** How high a jump goes after holding the button this many ticks: in proportion, up to the highest. */
+export function jumpHeightFor(def: FighterDef, ticks: number): number {
+	return Math.max(MIN_HOP, def.jumpHeight * Math.min(1, ticks / fullJumpTicks(def)));
+}
+
+/** Take-off speed to reach a height (the highest jump by default). */
+export function jumpSpeed(def: FighterDef, height = def.jumpHeight): number {
+	return Math.sqrt(2 * def.gravity * height);
+}
+
+/** Leave the ground with enough speed to rise this high. */
+export function leap(f: FighterState, height: number): void {
+	f.vel.y = jumpSpeed(f.def, height);
+	f.grounded = false;
+	f.coyote = 0;
+	f.jumpBuffer = 0;
+	f.jumpCharge = 0;
+	f.jumps++;
 }
 
 /** Height from the feet to the capsule centre. */
@@ -211,27 +267,29 @@ export function ageBuffers(f: FighterState): void {
 /**
  * Running and jumping from stick input. Returns the movement the fighter
  * wants this tick; collision is resolved afterwards by the caller.
+ *
+ * Jumping is charged: holding jump on the ground crouches and builds the
+ * jump; letting go leaps, higher the longer it was held (see jumpHeightFor).
+ * A press just before landing, or just after walking off a ledge, still counts.
  */
-export function locomotion(f: FighterState, input: InputFrame, speedScale = 1): Vec3 {
+export function locomotion(f: FighterState, input: InputFrame, speedScale = 1, canJump = true): Vec3 {
 	const def = f.def;
-	const targetX = input.moveX * def.runSpeed * speedScale;
-	const targetZ = input.moveZ * def.runSpeed * speedScale;
+	const held = isHeld(input, Button.Jump);
+	const onGround = f.grounded || f.coyote > 0;
+	if (!canJump || !onGround) {
+		f.jumpCharge = 0;
+	} else if (held && (f.jumpCharge > 0 || f.jumpBuffer > 0)) {
+		f.jumpCharge = Math.min(fullJumpTicks(def), f.jumpCharge + 1);
+		f.jumpBuffer = 0;
+	}
+	const crouched = f.jumpCharge > 0 ? JUMP_CHARGE_SPEED : 1;
+	const targetX = input.moveX * def.runSpeed * speedScale * crouched;
+	const targetZ = input.moveZ * def.runSpeed * speedScale * crouched;
 	approachHorizontal(f, targetX, targetZ, (f.grounded ? def.groundAccel : def.airAccel) * DT);
 
-	// Jump, with coyote time and an input buffer.
-	if (f.jumpBuffer > 0 && (f.grounded || f.coyote > 0)) {
-		f.vel.y = jumpSpeed(def);
-		f.grounded = false;
-		f.coyote = 0;
-		f.jumpBuffer = 0;
-		f.jumpRising = true;
-		f.jumps++;
+	if (canJump && onGround && !held && (f.jumpCharge > 0 || f.jumpBuffer > 0)) {
+		leap(f, jumpHeightFor(def, f.jumpCharge));
 	}
-	if (f.jumpRising && f.vel.y > 0 && !isHeld(input, Button.Jump)) {
-		f.vel.y *= def.jumpCut;
-		f.jumpRising = false;
-	}
-	if (f.vel.y <= 0) f.jumpRising = false;
 	return fall(f);
 }
 

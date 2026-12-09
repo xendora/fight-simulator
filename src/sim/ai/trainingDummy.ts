@@ -1,5 +1,6 @@
-import { GRAB } from "../../content/grabs";
+import { GRAB, LEG_SMASH } from "../../content/grabs";
 import { type ComboPath, comboPaths, MOVES, type MoveId } from "../../content/moves";
+import { CHARGE, POUNCE } from "../../content/power";
 import type { FighterState } from "../fighter";
 import { Button, type InputFrame, makeInput, NEUTRAL } from "../input";
 import { Rng } from "../rng";
@@ -27,8 +28,10 @@ const GRAB_RANGE = 1.5;
  * - stand: does nothing
  * - block: holds block
  * - parry: parries your strikes, then punishes the stun with a combo; breaks most grabs
- * - attack: walks up and throws strings from the whole move list at you, and
- *   grabs now and then (more often when you block)
+ * - attack: walks up and throws strings from the whole move list at you,
+ *   grabs now and then and charges up strikes (both more often when you
+ *   block), jumps in to stomp or pounces from further out, and if you're
+ *   down, takes you by the leg
  * - wander: the old placeholder bot
  */
 export class TrainingDummy {
@@ -46,6 +49,18 @@ export class TrainingDummy {
 	private waited = 0;
 	/** Held only: the frame of being held on which to press grab and break free (-1: not decided). */
 	private breakAt = -1;
+	/** Ticks spent pressing grab at a fallen player's feet (alternate press and release). */
+	private tap = 0;
+	/** The player's knockdown last decided on, and whether to go for the leg this time. */
+	private downSeen: FighterState["action"] | null = null;
+	private legChoice = false;
+	/** Charging: the button being held and for how many more ticks. */
+	private charge: { button: number; ticks: number } | null = null;
+	/**
+	 * Stomping: ticks into the plan, how long to crouch charging the jump,
+	 * how long to hold the stomp, and ticks it has been held so far (-1: not yet).
+	 */
+	private stompPlan: { t: number; crouch: number; hold: number; held: number } | null = null;
 
 	constructor(seed: number) {
 		this.rng = new Rng(seed ^ 0x9e3779b9);
@@ -102,7 +117,8 @@ export class TrainingDummy {
 			return makeInput(0, 0, Button.Block);
 		}
 		const a = other.action;
-		if (a.kind === "attack" && !a.connected) {
+		// A charging strike is parried as it's let go, not while it's held.
+		if (a.kind === "attack" && !a.connected && !a.charging) {
 			const move = MOVES[a.move as MoveId];
 			const untilActive = move.startup - a.frame;
 			const near = Math.hypot(other.pos.x - self.pos.x, other.pos.z - self.pos.z) < 2.6;
@@ -117,6 +133,8 @@ export class TrainingDummy {
 	private attack(self: Readonly<FighterState>, other: Readonly<FighterState>): InputFrame {
 		const breakOut = this.escape(self, 0.35);
 		if (breakOut) return breakOut;
+		if (this.charge) return this.charging(self);
+		if (this.stompPlan) return this.stomp(self, other);
 		if (this.queue.length > 0 || this.rest > 0) return this.playString(self, other);
 		const dx = other.pos.x - self.pos.x;
 		const dz = other.pos.z - self.pos.z;
@@ -124,6 +142,26 @@ export class TrainingDummy {
 		if (this.cooldown > 0) this.cooldown--;
 		if (self.action.kind !== "free") return NEUTRAL;
 		const guarding = other.action.kind === "guard" || other.action.kind === "blockstun";
+		if (other.action.kind === "knockdown" && !other.action.floorPunished && this.goForLeg(other)) {
+			return this.legSmash(self, other);
+		}
+		if (this.cooldown === 0 && dist > POUNCE.minRange + 0.6 && dist < POUNCE.maxRange && this.rng.chance(0.015)) {
+			this.cooldown = this.rng.int(60, 120);
+			return makeInput(dx / dist, dz / dist, Button.Grab);
+		}
+		if (this.cooldown === 0 && dist < 1.5 && this.rng.chance(guarding ? 0.35 : 0.06)) {
+			// Wind up a big one: long enough to break a guard most of the time.
+			const button = this.rng.chance(0.5) ? Button.Punch : Button.Kick;
+			const startup = MOVES[button === Button.Punch ? "jab" : "frontKick"].startup;
+			this.charge = { button, ticks: startup + this.rng.int(CHARGE.max - 12, CHARGE.max + 4) };
+			this.cooldown = this.rng.int(60, 120);
+			return this.charging(self);
+		}
+		if (this.cooldown === 0 && dist > 2.2 && dist < 4.5 && this.rng.chance(0.1)) {
+			this.stompPlan = { t: 0, crouch: this.rng.int(40, 120), hold: this.rng.int(0, 60), held: -1 };
+			this.cooldown = this.rng.int(70, 130);
+			return this.stomp(self, other);
+		}
 		if (this.cooldown === 0 && dist < GRAB_RANGE && this.rng.chance(guarding ? 0.7 : 0.2)) {
 			// Grab, then throw or slam.
 			this.cooldown = this.rng.int(50, 110);
@@ -143,6 +181,67 @@ export class TrainingDummy {
 			}
 		}
 		if (dist > 1.4) return makeInput(dx / dist, dz / dist, 0);
+		return NEUTRAL;
+	}
+
+	/** Each time the player goes down, decide once whether to go for their leg. */
+	private goForLeg(other: Readonly<FighterState>): boolean {
+		if (this.downSeen !== other.action) {
+			this.downSeen = other.action;
+			this.legChoice = this.rng.chance(0.5);
+		}
+		return this.legChoice;
+	}
+
+	/** Walk to the fallen player's feet and take them by the ankle. */
+	private legSmash(self: Readonly<FighterState>, other: Readonly<FighterState>): InputFrame {
+		// Lying on their back, their feet point the way they face.
+		const fx = other.pos.x + Math.sin(other.facing) * (LEG_SMASH.leg + 0.4);
+		const fz = other.pos.z + Math.cos(other.facing) * (LEG_SMASH.leg + 0.4);
+		const dx = fx - self.pos.x;
+		const dz = fz - self.pos.z;
+		const d = Math.hypot(dx, dz) || 1;
+		if (d > 0.35) return makeInput(dx / d, dz / d, 0);
+		// There: grab (every other tick, so each is a fresh press).
+		return makeInput(0, 0, this.tap++ % 2 === 0 ? Button.Grab : 0);
+	}
+
+	/** Hold the button until the charge is done (or something knocks it out of us). */
+	private charging(self: Readonly<FighterState>): InputFrame {
+		const c = this.charge;
+		const k = self.action.kind;
+		if (!c || c.ticks-- <= 0 || (k !== "attack" && k !== "free")) {
+			this.charge = null;
+			return NEUTRAL;
+		}
+		return makeInput(0, 0, c.button);
+	}
+
+	/**
+	 * Crouch and charge a jump (creeping toward them), leap, then near the
+	 * top (or once over them) hold dodge a while to power the stomp, and let go.
+	 */
+	private stomp(self: Readonly<FighterState>, other: Readonly<FighterState>): InputFrame {
+		const plan = this.stompPlan;
+		if (!plan) return NEUTRAL;
+		plan.t++;
+		const dx = other.pos.x - self.pos.x;
+		const dz = other.pos.z - self.pos.z;
+		const d = Math.hypot(dx, dz) || 1;
+		const k = self.action.kind;
+		const done = k === "stompLand" || k === "launched" || k === "hitstun" || k === "knockdown";
+		const landedWithout = plan.t > plan.crouch + 6 && self.grounded && k !== "stomp";
+		if (done || landedWithout || plan.t > plan.crouch + 260) {
+			this.stompPlan = null;
+			return NEUTRAL;
+		}
+		if (plan.t <= plan.crouch) return makeInput(dx / d, dz / d, Button.Jump);
+		if (plan.held < 0) {
+			// In the air: start the stomp near the top of the jump, or once over them.
+			if (!self.grounded && (self.vel.y < 1.5 || d < 1.1)) plan.held = 0;
+			else return makeInput(dx / d, dz / d, 0);
+		}
+		if (plan.held++ <= plan.hold) return makeInput(dx / d, dz / d, Button.Dodge);
 		return NEUTRAL;
 	}
 

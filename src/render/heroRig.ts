@@ -1,23 +1,8 @@
 import * as THREE from "three/webgpu";
-import { solveTwoBone, type V } from "../anim/ik";
-import type { P3, Pose } from "../anim/pose";
+import type { V } from "../anim/ik";
+import type { Pose } from "../anim/pose";
+import { BODY, type Joints, newJoints, type Q, solveSkeleton } from "../anim/skeleton";
 import type { Emblem, HeroLook } from "../content/fighters";
-
-/** Body measurements for the standard 1.8 m figure (the rig is scaled for each hero). */
-const BODY = {
-	chest: 0.28,
-	shoulderUp: 0.14,
-	shoulderOut: 0.19,
-	neck: 0.2,
-	head: 0.36,
-	headRadius: 0.12,
-	hipOut: 0.1,
-	hipDown: 0.06,
-	upperArm: 0.29,
-	forearm: 0.29,
-	thigh: 0.42,
-	shin: 0.41,
-};
 
 /** Three-step toon shading ramp, generated rather than loaded. */
 function toonRamp(): THREE.DataTexture {
@@ -82,15 +67,9 @@ export class HeroRig {
 	private readonly qChest = new THREE.Quaternion();
 	private readonly qHead = new THREE.Quaternion();
 	private readonly qWorld = new THREE.Quaternion();
-	private readonly q = new THREE.Quaternion();
-	private readonly e = new THREE.Euler();
-	private readonly pivot = new THREE.Vector3();
-	private readonly pelvis = new THREE.Vector3();
-	private readonly chest = new THREE.Vector3();
+	private readonly joints: Joints = newJoints();
 	private readonly v = new THREE.Vector3();
 	private readonly w = new THREE.Vector3();
-	private readonly mid: V = { x: 0, y: 0, z: 0 };
-	private readonly end: V = { x: 0, y: 0, z: 0 };
 
 	constructor(look: HeroLook) {
 		this.bulk = look.bulk;
@@ -179,8 +158,16 @@ export class HeroRig {
 		return this.parts[name] as THREE.Mesh;
 	}
 
+	/** Where a body part is, in the rig's own space (as apply() last placed it). */
+	localPosition(name: "fistL" | "fistR" | "footL" | "footR" | "chest", out: THREE.Vector3): THREE.Vector3 {
+		return out.copy(this.part(name).position);
+	}
+
 	/** Where a body part is in the world (call after apply() and a matrix update). */
-	worldPosition(name: "fistL" | "fistR" | "shoulderL" | "shoulderR" | "chest", out: THREE.Vector3): THREE.Vector3 {
+	worldPosition(
+		name: "fistL" | "fistR" | "shoulderL" | "shoulderR" | "chest" | "footL" | "footR",
+		out: THREE.Vector3,
+	): THREE.Vector3 {
 		return this.part(name).getWorldPosition(out);
 	}
 
@@ -189,76 +176,49 @@ export class HeroRig {
 		return out.set(0, 0, 1).applyQuaternion(this.part("chest").getWorldQuaternion(this.qWorld));
 	}
 
-	/** Body-frame point from the pose → rig space (after whole-body pitch, spin and lift). */
-	private place(p: Readonly<P3>, lift: number, out: THREE.Vector3): THREE.Vector3 {
-		out.set(p[0], p[1], p[2]).sub(this.pivot).applyQuaternion(this.qBody).add(this.pivot);
-		out.y += lift;
-		return out;
-	}
-
+	/** Pose the rig. (Joints come from the shared skeleton, so they match what clearance checks.) */
 	apply(p: Readonly<Pose>): void {
-		const d = Math.PI / 180;
-		this.pivot.set(0, p.hip[1], p.hip[2]);
-		this.qBody.setFromEuler(this.e.set(p.bodyPitch * d, p.spin * d, 0, "YXZ"));
-		this.qPelvis.copy(this.qBody).multiply(this.q.setFromAxisAngle(UP, p.pelvisYaw * d));
-		this.qSpine.copy(this.qPelvis).multiply(this.q.setFromEuler(this.e.set(p.lean * d, 0, -p.side * d, "XYZ")));
-		this.qChest.copy(this.qSpine).multiply(this.q.setFromAxisAngle(UP, p.twist * d));
-		this.qHead.copy(this.qChest).multiply(this.q.setFromEuler(this.e.set(p.headPitch * d, p.headYaw * d, 0, "YXZ")));
-
-		const pelvis = this.place(p.hip, p.lift, this.pelvis);
-		this.set("pelvis", pelvis, this.qPelvis);
-		this.set("abs", this.v.set(0, 0.12, 0).applyQuaternion(this.qSpine).add(pelvis), this.qSpine);
-		const chest = this.chest.set(0, BODY.chest, 0).applyQuaternion(this.qSpine).add(pelvis);
-		this.set("chest", this.v.set(0, 0.04, 0).applyQuaternion(this.qChest).add(chest), this.qChest);
-		this.set(
-			"neck",
-			this.v
-				.set(0, BODY.neck + 0.03, 0)
-				.applyQuaternion(this.qChest)
-				.add(chest),
-			this.qChest,
-		);
-		this.set("head", this.v.set(0, BODY.head, 0).applyQuaternion(this.qChest).add(chest), this.qHead);
-
-		const b = this.bulk;
-		for (const [s, side] of [
-			["L", 1],
-			["R", -1],
-		] as const) {
-			// Arm.
-			const shoulder = this.v
-				.set(side * BODY.shoulderOut * b, BODY.shoulderUp, 0)
-				.applyQuaternion(this.qChest)
-				.add(chest);
-			this.set(`shoulder${s}`, shoulder, this.qChest);
-			const hand = this.place(s === "L" ? p.handL : p.handR, p.lift, this.w);
-			const elbowPole = s === "L" ? p.elbowL : p.elbowR;
-			const pole = this.dir(elbowPole);
-			solveTwoBone(shoulder, hand, BODY.upperArm, BODY.forearm, pole, this.mid, this.end);
-			this.bone(`upperArm${s}`, shoulder, this.mid);
-			this.bone(`forearm${s}`, this.mid, this.end, 0.05);
-			this.part(`fist${s}`).position.set(this.end.x, this.end.y, this.end.z);
-
-			// Leg.
-			const hipJoint = this.v
-				.set(side * BODY.hipOut * b, -BODY.hipDown, 0)
-				.applyQuaternion(this.qPelvis)
-				.add(pelvis);
-			const ankle = this.place(s === "L" ? p.footL : p.footR, p.lift, this.w);
-			const knee = this.dir(s === "L" ? p.kneeL : p.kneeR);
-			solveTwoBone(hipJoint, ankle, BODY.thigh, BODY.shin, knee, this.mid, this.end);
-			this.bone(`thigh${s}`, hipJoint, this.mid);
-			this.bone(`shin${s}`, this.mid, this.end);
-			const foot = this.part(`foot${s}`);
-			foot.position.set(this.end.x, this.end.y, this.end.z);
-			foot.quaternion.copy(this.qBody);
-		}
+		this.applyJoints(solveSkeleton(p, this.bulk, this.joints));
 	}
 
-	/** A pose direction turned with the whole body. */
-	private dir(v: Readonly<P3>): V {
-		const t = new THREE.Vector3(v[0], v[1], v[2]).applyQuaternion(this.qBody);
-		return { x: t.x, y: t.y, z: t.z };
+	/** Place every part from already-solved joints. */
+	applyJoints(j: Readonly<Joints>): void {
+		const q = (r: Readonly<Q>, out: THREE.Quaternion) => out.set(r[0], r[1], r[2], r[3]);
+		const qPelvis = q(j.qPelvis, this.qPelvis);
+		const qSpine = q(j.qSpine, this.qSpine);
+		const qChest = q(j.qChest, this.qChest);
+		const qHead = q(j.qHead, this.qHead);
+		const qBody = q(j.qBody, this.qBody);
+		const at = (p: V) => this.v.set(p.x, p.y, p.z);
+		this.set("pelvis", at(j.pelvis), qPelvis);
+		this.set("abs", at(j.abs), qSpine);
+		this.set(
+			"chest",
+			this.v
+				.set(0, 0.04, 0)
+				.applyQuaternion(qChest)
+				.add(this.w.set(j.chest.x, j.chest.y, j.chest.z)),
+			qChest,
+		);
+		this.set("neck", at(j.neck), qChest);
+		this.set("head", at(j.head), qHead);
+		for (const s of ["L", "R"] as const) {
+			const shoulder = s === "L" ? j.shoulderL : j.shoulderR;
+			const elbow = s === "L" ? j.elbowL : j.elbowR;
+			const fist = s === "L" ? j.fistL : j.fistR;
+			this.set(`shoulder${s}`, at(shoulder), qChest);
+			this.bone(`upperArm${s}`, shoulder, elbow);
+			this.bone(`forearm${s}`, elbow, fist, 0.05);
+			this.part(`fist${s}`).position.set(fist.x, fist.y, fist.z);
+			const hip = s === "L" ? j.hipL : j.hipR;
+			const knee = s === "L" ? j.kneeL : j.kneeR;
+			const ankle = s === "L" ? j.ankleL : j.ankleR;
+			this.bone(`thigh${s}`, hip, knee);
+			this.bone(`shin${s}`, knee, ankle);
+			const foot = this.part(`foot${s}`);
+			foot.position.set(ankle.x, ankle.y, ankle.z);
+			foot.quaternion.copy(qBody);
+		}
 	}
 
 	private set(name: string, pos: THREE.Vector3, q: THREE.Quaternion): void {

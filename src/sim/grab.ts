@@ -1,13 +1,21 @@
+import { strengthOf, units } from "../content/damage";
 import { bodyScale, fighterHeight } from "../content/fighters";
-import { FINISHES, type FinishDef, GRAB, type GrabFinish, HIP_THROW, throwArc } from "../content/grabs";
-import { COMBO_DECAY, type CombatContext, isInFront, isInvulnerable, MIN_COMBO_SCALE } from "./combat";
+import {
+	FINISHES,
+	type FinishDef,
+	GRAB,
+	type GrabFinish,
+	HIP_THROW,
+	LEG_SMASH,
+	smashPath,
+	throwArc,
+} from "../content/grabs";
+import { type CombatContext, hurt, isInFront, isInvulnerable } from "./combat";
 import { type FighterState, fall, forwardOf, freeAction, setAction } from "./fighter";
 import type { InputFrame } from "./input";
 import { DT } from "./time";
 import { angleDelta, type Vec3 } from "./vec";
 
-/** Strongest single blow, used to turn damage into a 0..1 strength (matches combat.ts). */
-const HEAVIEST = 110;
 /** Fastest a held fighter is pulled into place, metres per tick. */
 const PULL = 0.12;
 
@@ -54,6 +62,14 @@ function inReach(g: FighterState, v: FighterState): boolean {
  * that lands the same tick wins. Two grabs catching each other cancel out.
  */
 export function resolveGrabs(fighters: readonly [FighterState, FighterState], ctx: CombatContext): void {
+	// Someone lying on the floor can be taken by the ankle.
+	for (const g of fighters) {
+		const v = fighters[1 - g.index] as FighterState;
+		if (g.hitStop === 0 && reaching(g) && legGrabbable(g, v)) {
+			startLegSmash(g, v, ctx);
+			return;
+		}
+	}
 	const catches = fighters.filter((g) => {
 		const v = fighters[1 - g.index] as FighterState;
 		return g.hitStop === 0 && reaching(g) && catchable(v) && inReach(g, v);
@@ -98,10 +114,25 @@ export function decideGrab(f: FighterState, opp: FighterState, ctx: CombatContex
 			if (a.frame >= fin.duration) f.action = freeAction();
 			return;
 		}
+		case "legSmash": {
+			const holding = opp.action.kind === "held" && opp.action.finish === "legSmash";
+			// Each smash once: its freeze holds the frame, so it would come round again.
+			const which = (LEG_SMASH.impacts as readonly number[]).indexOf(a.frame);
+			if (holding && which >= a.hits) {
+				a.hits = which + 1;
+				smash(f, opp, ctx);
+			}
+			if (holding && a.frame === LEG_SMASH.release) toss(f, opp);
+			if (a.frame >= LEG_SMASH.duration || (!holding && a.frame < LEG_SMASH.release)) f.action = freeAction();
+			return;
+		}
 		case "held": {
 			const k = opp.action.kind;
-			if (k !== "hold" && k !== "throw" && k !== "takedown") f.action = freeAction();
-			else if (a.frame < GRAB.breakWindow && f.buffer?.button === "Grab") breakFree(f, opp, ctx);
+			if (k !== "hold" && k !== "throw" && k !== "takedown" && k !== "legSmash") f.action = freeAction();
+			// Grabbed standing, a quick press breaks free; taken by the ankle off the floor, there's no escape.
+			else if (a.finish !== "legSmash" && a.frame < GRAB.breakWindow && f.buffer?.button === "Grab") {
+				breakFree(f, opp, ctx);
+			}
 			return;
 		}
 	}
@@ -123,8 +154,10 @@ export function actGrab(f: FighterState, opp: FighterState, input: InputFrame): 
 		f.facing = Math.atan2(Math.sin(f.facing), Math.cos(f.facing));
 	}
 	if (a.kind === "throw") return throwerMove(f);
+	if (a.kind === "legSmash") return swingerMove(f);
 	if (a.kind !== "held") return null;
 	if (a.finish === "throw" && opp.action.kind === "throw") return thrownMove(f, opp);
+	if (a.finish === "legSmash" && opp.action.kind === "legSmash") return swungMove(f, opp);
 	const fwd = forwardOf(opp);
 	const gap = (GRAB.holdGap * (bodyScale(opp.def) + bodyScale(f.def))) / 2;
 	let dx = opp.pos.x + fwd.x * gap - f.pos.x;
@@ -203,9 +236,9 @@ function startFinish(g: FighterState, v: FighterState, finish: GrabFinish, ctx: 
 	ctx.events.push({ type: "finish", tick: ctx.tick, who: g.index, finish });
 }
 
-function finishDamage(g: FighterState, v: FighterState, fin: FinishDef): number {
-	const scale = Math.max(MIN_COMBO_SCALE, 1 - COMBO_DECAY * v.comboHits);
-	return Math.round(fin.damage * g.def.power * scale);
+/** A grab finish's damage in health points (the combo cap is applied when it lands). */
+function finishDamage(g: FighterState, fin: FinishDef): number {
+	return units(fin.damage) * g.def.power;
 }
 
 /** The throw lets go (they fly on), or the takedown hits the floor. */
@@ -218,7 +251,7 @@ function impact(g: FighterState, v: FighterState, fin: FinishDef, ctx: CombatCon
 	v.vel.z = 0;
 	const fwd = forwardOf(g);
 	g.hitStop = fin.hitStop;
-	hitFloor(v, g.index, fin, finishDamage(g, v, fin), fwd.x, fwd.z, ctx);
+	hitFloor(v, g.index, fin, finishDamage(g, fin), fwd.x, fwd.z, ctx);
 }
 
 /**
@@ -235,7 +268,7 @@ function release(g: FighterState, v: FighterState): void {
 	// The animation had them lifted this far by the hip; from here the simulation carries them.
 	// (Across the ground they're already in place; this tick's flight takes them on from there.)
 	const rise = (throwArc(h.release).up - h.start.up) * sv;
-	const damage = finishDamage(g, v, FINISHES.throw);
+	const damage = finishDamage(g, FINISHES.throw);
 	v.pos.y += rise;
 	v.prevPos.y += rise;
 	setAction(v, "launched");
@@ -243,6 +276,9 @@ function release(g: FighterState, v: FighterState): void {
 	v.action.dirX = dx;
 	v.action.dirZ = dz;
 	v.action.landDamage = damage;
+	v.action.landKind = "throw";
+	v.action.spinFrom = h.over.pitch;
+	v.action.spinTo = h.landPitch;
 	v.vel.x = dx * h.speed.fwd * s;
 	v.vel.z = dz * h.speed.fwd * s;
 	v.vel.y = h.speed.up * sv;
@@ -252,11 +288,17 @@ function release(g: FighterState, v: FighterState): void {
 /** A thrown fighter hitting the floor: that's where a throw hurts. Run after the move, before afterMove(). */
 export function landThrow(f: FighterState, ctx: CombatContext): void {
 	const a = f.action;
-	if (a.kind !== "launched" || a.finish !== "throw" || !f.grounded || a.frame <= 2) return;
+	if (a.kind !== "launched" || a.landDamage === undefined || !f.grounded || a.frame <= 2) return;
 	f.vel.x = 0;
 	f.vel.z = 0;
-	// They land on their back facing the way they flew, so the floor pushes them backward.
-	hitFloor(f, (1 - f.index) as 0 | 1, FINISHES.throw, a.landDamage ?? 0, -(a.dirX ?? 0), -(a.dirZ ?? 0), ctx);
+	const legSmash = a.landKind === "legSmash";
+	// A hip throw lands them on their back facing the way they flew, so the floor pushes them
+	// backward; a leg-smash toss flies them backward, so it pushes them on the way they flew.
+	const sign = legSmash ? 1 : -1;
+	const fin = legSmash ? LEG_SMASH.land : FINISHES.throw;
+	hitFloor(f, (1 - f.index) as 0 | 1, fin, a.landDamage, sign * (a.dirX ?? 0), sign * (a.dirZ ?? 0), ctx);
+	// After a leg smash they can't be grabbed by the leg again before getting up (no loops).
+	if (legSmash && f.action.kind === "knockdown") f.action.floorPunished = true;
 }
 
 /**
@@ -272,10 +314,7 @@ function hitFloor(
 	dirZ: number,
 	ctx: CombatContext,
 ): void {
-	v.hp = Math.max(0, v.hp - damage);
-	v.comboHits++;
-	v.comboDamage += damage;
-	v.lastHitTick = ctx.tick;
+	const dealt = hurt(v, damage, ctx.tick);
 	v.koed = v.hp <= 0;
 	if (v.koed) {
 		setAction(v, "ko");
@@ -285,7 +324,7 @@ function hitFloor(
 		ctx.events.push({ type: "knockdown", tick: ctx.tick, who: v.index });
 	}
 	v.hitStop = fin.hitStop;
-	const strength = Math.min(1, damage / HEAVIEST);
+	const strength = strengthOf(fin.damage);
 	const point = { x: v.pos.x, y: v.pos.y + 0.2, z: v.pos.z };
 	// The floor stops them, so the body barely recoils (a full hit reaction would bend them through it).
 	v.lastHit = { tick: ctx.tick, dirX, dirZ, strength: strength * 0.3, height: 0.2, blocked: false };
@@ -295,7 +334,7 @@ function hitFloor(
 		attacker: by,
 		victim: v.index,
 		move: fin.id,
-		damage,
+		damage: dealt,
 		counter: false,
 		launch: true,
 		combo: v.comboHits,
@@ -303,6 +342,134 @@ function hitFloor(
 		point,
 		strength,
 	});
+}
+
+/** Lying on the floor, not yet punished there, with the grabber at their feet. */
+function legGrabbable(g: FighterState, v: FighterState): boolean {
+	if (v.action.kind !== "knockdown" || v.action.floorPunished || v.koed || !g.grounded) return false;
+	// Lying on their back, their feet are toward the way they face.
+	const fx = v.pos.x + Math.sin(v.facing) * LEG_SMASH.leg * bodyScale(v.def);
+	const fz = v.pos.z + Math.cos(v.facing) * LEG_SMASH.leg * bodyScale(v.def);
+	return Math.hypot(fx - g.pos.x, fz - g.pos.z) <= g.def.radius + LEG_SMASH.reach * bodyScale(g.def);
+}
+
+/**
+ * Take a fallen opponent by the ankle. The grabber steps to where the swing
+ * starts (so the ankle is in their hands) and turns them to face the grabber.
+ */
+function startLegSmash(g: FighterState, v: FighterState, ctx: CombatContext): void {
+	let dx = v.pos.x - g.pos.x;
+	let dz = v.pos.z - g.pos.z;
+	const d = Math.hypot(dx, dz);
+	if (d > 1e-3) {
+		dx /= d;
+		dz /= d;
+	} else {
+		dx = Math.sin(g.facing);
+		dz = Math.cos(g.facing);
+	}
+	const start = smashPath(0).pelvis.fwd * pairScale(g, v);
+	setAction(g, "legSmash", LEG_SMASH.duration);
+	g.action.dirX = dx;
+	g.action.dirZ = dz;
+	g.action.originX = v.pos.x - dx * start;
+	g.action.originZ = v.pos.z - dz * start;
+	g.facing = Math.atan2(dx, dz);
+	setAction(v, "held");
+	v.action.finish = "legSmash";
+	v.action.finishFrom = 0;
+	v.facing = Math.atan2(-dx, -dz);
+	for (const f of [g, v]) {
+		f.vel.x = 0;
+		f.vel.z = 0;
+		f.hitStop = 4;
+	}
+	ctx.events.push({ type: "grabbed", tick: ctx.tick, attacker: g.index, victim: v.index, point: { ...v.pos } });
+	ctx.events.push({ type: "finish", tick: ctx.tick, who: g.index, finish: "legSmash" });
+}
+
+/** The swinger plants at the swing's spot, facing along it. */
+function swingerMove(g: FighterState): Vec3 {
+	const a = g.action;
+	g.facing = Math.atan2(a.dirX ?? 0, a.dirZ ?? 0);
+	g.vel.x = 0;
+	g.vel.z = 0;
+	const m = fall(g);
+	let dx = (a.originX ?? g.pos.x) - g.pos.x;
+	let dz = (a.originZ ?? g.pos.z) - g.pos.z;
+	const d = Math.hypot(dx, dz);
+	if (d > 0.2) {
+		dx *= 0.2 / d;
+		dz *= 0.2 / d;
+	}
+	return { x: dx, y: m.y, z: dz };
+}
+
+/** The one swung goes where the swing has their body, across the ground (height is the pose's). */
+function swungMove(v: FighterState, g: FighterState): Vec3 {
+	const a = g.action;
+	const dx = a.dirX ?? 0;
+	const dz = a.dirZ ?? 0;
+	const p = smashPath(g.action.frame).pelvis.fwd * pairScale(g, v);
+	v.facing = Math.atan2(-dx, -dz);
+	v.vel.x = 0;
+	v.vel.z = 0;
+	const m = fall(v);
+	return { x: (a.originX ?? g.pos.x) + dx * p - v.pos.x, y: m.y, z: (a.originZ ?? g.pos.z) + dz * p - v.pos.z };
+}
+
+/** One of the smashes into the floor. */
+function smash(g: FighterState, v: FighterState, ctx: CombatContext): void {
+	const damage = hurt(v, units(LEG_SMASH.smash) * g.def.power, ctx.tick);
+	const strength = strengthOf(LEG_SMASH.smash);
+	g.hitStop = LEG_SMASH.hitStop;
+	v.hitStop = LEG_SMASH.hitStop;
+	const point = { x: v.pos.x, y: v.pos.y + 0.2, z: v.pos.z };
+	v.lastHit = { tick: ctx.tick, dirX: 0, dirZ: 0, strength: strength * 0.3, height: 0.2, blocked: false };
+	ctx.events.push({ type: "slam", tick: ctx.tick, point: { x: v.pos.x, y: v.pos.y, z: v.pos.z }, strength });
+	ctx.events.push({
+		type: "hit",
+		tick: ctx.tick,
+		attacker: g.index,
+		victim: v.index,
+		move: "legSmash",
+		damage,
+		counter: false,
+		launch: false,
+		combo: v.comboHits,
+		comboDamage: v.comboDamage,
+		point,
+		strength,
+	});
+	if (v.hp <= 0) {
+		v.koed = true;
+		setAction(v, "ko");
+		ctx.events.push({ type: "ko", tick: ctx.tick, victim: v.index, winner: g.index });
+	}
+}
+
+/** Let go at the top of the last swing: they fly off the way the grabber faces and land on their back. */
+function toss(g: FighterState, v: FighterState): void {
+	const a = g.action;
+	const dx = a.dirX ?? 0;
+	const dz = a.dirZ ?? 0;
+	const p = smashPath(LEG_SMASH.release);
+	const sv = bodyScale(v.def);
+	const s = pairScale(g, v);
+	const rise = (p.pelvis.up - HIP_THROW.start.up) * sv;
+	v.pos.y += rise;
+	v.prevPos.y += rise;
+	setAction(v, "launched");
+	v.action.dirX = dx;
+	v.action.dirZ = dz;
+	v.action.landDamage = units(LEG_SMASH.land.damage) * g.def.power;
+	v.action.landKind = "legSmash";
+	v.action.spinFrom = p.pitch;
+	v.action.spinTo = -90;
+	v.vel.x = dx * LEG_SMASH.toss[0] * s;
+	v.vel.z = dz * LEG_SMASH.toss[0] * s;
+	v.vel.y = LEG_SMASH.toss[1] * sv;
+	v.grounded = false;
 }
 
 /** Both stagger back out of the grab. `who` is the one who broke it. */
