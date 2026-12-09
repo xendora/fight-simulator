@@ -58,6 +58,14 @@ export class Effects {
 					this.spawn(e.point, STYLES.parry, 1);
 					this.kick(0.18);
 					break;
+				case "grabbed":
+					this.spawn(e.point, STYLES.block, 0.7);
+					this.kick(0.05);
+					break;
+				case "grabBreak":
+					this.spawn(e.point, STYLES.parry, 0.8);
+					this.kick(0.1);
+					break;
 				case "ko": {
 					const v = sim.fighters[e.victim];
 					this.spawn({ x: v.pos.x, y: v.pos.y + 1.2, z: v.pos.z }, STYLES.ko, 1.2);

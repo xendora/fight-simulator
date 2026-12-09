@@ -1,5 +1,15 @@
 import { bodyScale, fighterHeight } from "../content/fighters";
-import { type AttackButton, MOVES, type MoveDef, type MoveId, totalFrames, type V3 } from "../content/moves";
+import { GRAB, grabFrames } from "../content/grabs";
+import {
+	type AttackButton,
+	MOVES,
+	type MoveDef,
+	type MoveId,
+	STARTERS,
+	type Stick,
+	totalFrames,
+	type V3,
+} from "../content/moves";
 import type { SimEvent } from "./events";
 import {
 	ACTION_BUFFER_TICKS,
@@ -22,8 +32,8 @@ export const PARRY_WINDOW = 8;
 export const PARRY_TAP = 14;
 /** Frames left open after a missed parry. */
 export const PARRY_WHIFF = 16;
-/** Frames an attacker reels after being parried. */
-export const STAGGER = 40;
+/** Frames an attacker stays stunned after being parried (unless hit sooner). */
+export const STUN = 80;
 export const PARRY_HITSTOP = 14;
 export const KNOCKDOWN = 40;
 export const GETUP = 24;
@@ -51,7 +61,7 @@ export interface CombatContext {
 const isStunned = (k: ActionKind) => k === "hitstun" || k === "launched";
 
 /** Which way the stick pointed relative to the opponent when a button was pressed. */
-function stickToward(f: FighterState, opp: FighterState, moveX: number, moveZ: number): "toward" | "back" | "neutral" {
+function stickToward(f: FighterState, opp: FighterState, moveX: number, moveZ: number): Stick {
 	if (Math.hypot(moveX, moveZ) < 0.3) return "neutral";
 	const dx = opp.pos.x - f.pos.x;
 	const dz = opp.pos.z - f.pos.z;
@@ -68,12 +78,8 @@ export function starterFor(
 	moveX: number,
 	moveZ: number,
 ): MoveId | null {
-	if (!f.grounded) {
-		if (f.airMoves >= MAX_AIR_MOVES) return null;
-		return button === "Punch" ? "airPunch" : "flyingKick";
-	}
-	if (button === "Kick") return stickToward(f, opp, moveX, moveZ) === "back" ? "sweep" : "frontKick";
-	return "jab";
+	if (!f.grounded) return f.airMoves >= MAX_AIR_MOVES ? null : STARTERS.air[button];
+	return STARTERS.ground[button][stickToward(f, opp, moveX, moveZ)];
 }
 
 function startMove(f: FighterState, id: MoveId, ctx: CombatContext): void {
@@ -98,6 +104,8 @@ export function decide(f: FighterState, opp: FighterState, input: InputFrame, ct
 			if (b && (b.button === "Punch" || b.button === "Kick")) {
 				const id = starterFor(f, opp, b.button, b.moveX, b.moveZ);
 				if (id) startMove(f, id, ctx);
+			} else if (f.grounded && b?.button === "Grab") {
+				startGrab(f, ctx);
 			} else if (f.grounded && b?.button === "Dodge") {
 				startDodge(f, opp, b.moveX, b.moveZ, ctx);
 			} else if (f.grounded && (b?.button === "Block" || blockHeld)) {
@@ -109,6 +117,8 @@ export function decide(f: FighterState, opp: FighterState, input: InputFrame, ct
 			if (b && (b.button === "Punch" || b.button === "Kick")) {
 				const id = starterFor(f, opp, b.button, b.moveX, b.moveZ);
 				if (id) startMove(f, id, ctx);
+			} else if (b?.button === "Grab") {
+				startGrab(f, ctx);
 			} else if (!blockHeld) {
 				const parried = a.connected;
 				if (a.frame < PARRY_TAP && !parried) {
@@ -126,7 +136,9 @@ export function decide(f: FighterState, opp: FighterState, input: InputFrame, ct
 			const move = MOVES[a.move as MoveId];
 			const total = totalFrames(move);
 			const afterActive = a.frame >= move.startup + move.active;
-			const canCancel = a.frame >= (move.cancelFrom ?? move.startup) && (a.connected || afterActive);
+			// Follow-ups come once every hit has landed (or the strike has missed).
+			const allHit = a.connected && a.hits >= (move.hits ?? 1);
+			const canCancel = a.frame >= (move.cancelFrom ?? move.startup) && (allHit || afterActive);
 			if (canCancel && b && (b.button === "Punch" || b.button === "Kick")) {
 				const next = move.cancels?.find((c) => c.button === b.button);
 				if (next && (!MOVES[next.to].air || !f.grounded)) {
@@ -134,6 +146,7 @@ export function decide(f: FighterState, opp: FighterState, input: InputFrame, ct
 					break;
 				}
 			}
+			if (move.dive?.aim && a.frame === move.dive.from) aimDive(f, opp, move);
 			if (move.jumpCancel && a.connected && afterActive && f.jumpBuffer > 0 && f.grounded) {
 				f.action = freeAction();
 				break;
@@ -152,16 +165,102 @@ export function decide(f: FighterState, opp: FighterState, input: InputFrame, ct
 			break;
 		case "hitstun":
 		case "parryWhiff":
-		case "staggered":
+		case "stunned":
 		case "dodge":
 		case "landing":
 		case "getup":
 			if (a.frame >= a.duration) f.action = freeAction();
 			break;
+		case "grab":
+			if (a.frame >= a.duration) f.action = freeAction();
+			break;
+		// Grab holds and finishes are run by grab.ts.
+		case "hold":
+		case "throw":
+		case "takedown":
+		case "held":
 		case "launched":
 		case "ko":
 			break;
 	}
+}
+
+/** Steepest and shallowest an aimed dive goes, below the horizontal. */
+const DIVE_ANGLES: readonly [number, number] = [(15 * Math.PI) / 180, (80 * Math.PI) / 180];
+/** Aimed dives only lock on to someone in front and within this distance. */
+const DIVE_RANGE = 8;
+/** How far below the feet a strike that sweeps down reaches without diving (standard body). */
+const DIVE_REACH = 0.3;
+
+/**
+ * Point a diving attack's strike at the middle of the opponent's body, at
+ * the dive's own speed. Locked in once: it doesn't follow them after.
+ */
+function aimDive(f: FighterState, opp: FighterState, move: MoveDef): void {
+	const dive = move.dive;
+	if (!dive) return;
+	const fwd = forwardOf(f);
+	// In front of the body and in range?
+	const bx = opp.pos.x - f.pos.x;
+	const bz = opp.pos.z - f.pos.z;
+	const inFront = bx * fwd.x + bz * fwd.z > -0.2 && Math.hypot(bx, bz) < DIVE_RANGE;
+	// Line from the strike (fist or foot) to the middle of their body.
+	const strike = toWorld(f, move.hitbox.at, bodyScale(f.def));
+	const tx = opp.pos.x - strike.x;
+	const tz = opp.pos.z - strike.z;
+	const ty = opp.pos.y + fighterHeight(opp.def) * 0.5 - strike.y;
+	const across = Math.hypot(tx, tz);
+	const ahead = tx * fwd.x + tz * fwd.z;
+	const below = Math.atan2(-ty, Math.max(across, 1e-3));
+	// Only aim down at someone below; at someone level or above (a juggle) the dive keeps its usual line.
+	// A strike that dives only when it must: not if its own sweep already reaches down to them.
+	// Judged from where the jump will have them when the strike comes out, not where they are now.
+	const t = Math.max(0, move.startup - dive.from) * DT;
+	const feetThen = f.pos.y + f.vel.y * t - 0.5 * f.def.gravity * t * t;
+	const outOfReach = opp.pos.y + fighterHeight(opp.def) < feetThen - DIVE_REACH * bodyScale(f.def);
+	if (!inFront || below < DIVE_ANGLES[0] || (dive.onlyBelow && !outOfReach)) {
+		if (dive.onlyBelow) f.action.diveOff = true;
+		return;
+	}
+	const speed = Math.hypot(dive.forward, dive.down);
+	if (ahead < 0.2) {
+		// Already over them, the leading fist or foot past them: drop on them, drifting back to bring it onto them.
+		const k = speed / Math.max(1e-3, Math.hypot(across, ty));
+		f.action.diveVel = { x: tx * k, y: Math.min(ty * k, -speed * Math.sin(DIVE_ANGLES[1])), z: tz * k };
+		return;
+	}
+	const angle = Math.min(DIVE_ANGLES[1], below);
+	const dx = tx / across;
+	const dz = tz / across;
+	f.action.diveVel = { x: dx * Math.cos(angle) * speed, y: -Math.sin(angle) * speed, z: dz * Math.cos(angle) * speed };
+	f.facing = Math.atan2(dx, dz);
+}
+
+/**
+ * An air strike that connects bounces the attacker up a little, ready for a
+ * follow-up. If it was diving, the dive stops there (it doesn't carry on
+ * through them); otherwise they keep drifting along with a juggled opponent.
+ */
+const AIR_HIT_POP = 4;
+
+function airContact(f: FighterState): void {
+	const a = f.action;
+	if (f.grounded || a.kind !== "attack") return;
+	const move = MOVES[a.move as MoveId];
+	if (!move.air) return;
+	const diving = move.dive !== undefined && a.frame >= move.dive.from && !a.diveOff;
+	if (diving) {
+		a.diveOff = true;
+		f.vel.x *= 0.2;
+		f.vel.z *= 0.2;
+	}
+	f.vel.y = Math.max(f.vel.y, AIR_HIT_POP);
+}
+
+function startGrab(f: FighterState, ctx: CombatContext): void {
+	setAction(f, "grab", grabFrames());
+	f.buffer = null;
+	ctx.events.push({ type: "grab", tick: ctx.tick, who: f.index });
 }
 
 function startGuard(f: FighterState, bufferTicksLeft: number): void {
@@ -200,10 +299,11 @@ export function act(f: FighterState, input: InputFrame): Vec3 {
 		case "attack": {
 			const move = MOVES[a.move as MoveId];
 			const fwd = forwardOf(f);
-			if (move.dive && a.frame >= move.dive.from) {
-				f.vel.x = fwd.x * move.dive.forward;
-				f.vel.z = fwd.z * move.dive.forward;
-				f.vel.y = -move.dive.down;
+			if (move.dive && a.frame >= move.dive.from && !a.diveOff) {
+				const v = a.diveVel;
+				f.vel.x = v ? v.x : fwd.x * move.dive.forward;
+				f.vel.z = v ? v.z : fwd.z * move.dive.forward;
+				f.vel.y = v ? v.y : -move.dive.down;
 				return { x: f.vel.x * DT, y: f.vel.y * DT, z: f.vel.z * DT };
 			}
 			if (move.rise && a.frame >= move.rise.from && a.frame < move.rise.to) {
@@ -225,6 +325,14 @@ export function act(f: FighterState, input: InputFrame): Vec3 {
 		}
 		case "launched":
 			return coast(f, 0);
+		case "grab":
+			if (a.frame < GRAB.startup && f.grounded) {
+				const fwd = forwardOf(f);
+				f.vel.x = fwd.x * GRAB.step;
+				f.vel.z = fwd.z * GRAB.step;
+				return fall(f);
+			}
+			return coast(f, 40);
 		case "guard":
 		case "blockstun":
 			return coast(f, 40);
@@ -260,13 +368,14 @@ export function tracksOpponent(f: FighterState): boolean {
 	const a = f.action;
 	if (a.kind === "free" || a.kind === "guard" || a.kind === "blockstun" || a.kind === "getup") return true;
 	if (a.kind === "attack") return a.frame < Math.max(1, MOVES[a.move as MoveId].startup - 2);
+	if (a.kind === "grab") return a.frame < GRAB.startup - 1;
 	return false;
 }
 
 export function isInvulnerable(f: FighterState): boolean {
 	const a = f.action;
 	if (f.koed) return true;
-	if (a.kind === "knockdown" || a.kind === "getup" || a.kind === "ko") return true;
+	if (a.kind === "knockdown" || a.kind === "getup" || a.kind === "ko" || a.kind === "held") return true;
 	return a.kind === "dodge" && a.frame >= DODGE_INVULN[0] && a.frame < DODGE_INVULN[1];
 }
 
@@ -306,7 +415,7 @@ function bodyContact(f: Readonly<FighterState>, p: Vec3): { point: Vec3; dist: n
 	return { point, dist: Math.hypot(p.x - point.x, p.y - point.y, p.z - point.z) };
 }
 
-function isInFront(victim: FighterState, attacker: FighterState): boolean {
+export function isInFront(victim: FighterState, attacker: FighterState): boolean {
 	const fwd = forwardOf(victim);
 	const dx = attacker.pos.x - victim.pos.x;
 	const dz = attacker.pos.z - victim.pos.z;
@@ -316,7 +425,7 @@ function isInFront(victim: FighterState, attacker: FighterState): boolean {
 
 function isCounterHit(v: FighterState): boolean {
 	const a = v.action;
-	if (a.kind === "parryWhiff" || a.kind === "staggered") return true;
+	if (a.kind === "parryWhiff" || a.kind === "stunned" || a.kind === "grab") return true;
 	if (a.kind === "attack") return a.frame < MOVES[a.move as MoveId].startup;
 	return a.kind === "dodge" && a.frame >= DODGE_INVULN[1];
 }
@@ -336,7 +445,7 @@ export function resolveHits(fighters: readonly [FighterState, FighterState], ctx
 	const contacts: Contact[] = [];
 	for (const attacker of fighters) {
 		const victim = fighters[1 - attacker.index] as FighterState;
-		if (attacker.hitStop > 0 || attacker.action.connected) continue;
+		if (attacker.hitStop > 0 || !readyToHit(attacker)) continue;
 		const hb = activeHitbox(attacker);
 		if (!hb || isInvulnerable(victim)) continue;
 		const c = bodyContact(victim, hb.center);
@@ -357,6 +466,16 @@ export function resolveHits(fighters: readonly [FighterState, FighterState], ctx
 	}
 }
 
+/** Has this strike got a hit left, and is it time for it? */
+function readyToHit(f: FighterState): boolean {
+	const a = f.action;
+	if (a.kind !== "attack") return false;
+	const move = MOVES[a.move as MoveId];
+	const hits = move.hits ?? 1;
+	if (a.hits >= hits) return false;
+	return a.frame >= move.startup + a.hits * (move.hitEvery ?? 0);
+}
+
 function outcome(victim: FighterState, attacker: FighterState): "parry" | "block" | "hit" {
 	const a = victim.action;
 	const front = isInFront(victim, attacker) && victim.grounded;
@@ -366,7 +485,8 @@ function outcome(victim: FighterState, attacker: FighterState): "parry" | "block
 }
 
 function applyParry({ attacker, victim, move, point }: Contact, ctx: CombatContext): void {
-	setAction(attacker, "staggered", STAGGER);
+	attacker.action.hits++;
+	setAction(attacker, "stunned", STUN);
 	attacker.vel.x = 0;
 	attacker.vel.z = 0;
 	victim.action.connected = true;
@@ -385,6 +505,8 @@ function applyParry({ attacker, victim, move, point }: Contact, ctx: CombatConte
 
 function applyBlock({ attacker, victim, move, point }: Contact, ctx: CombatContext): void {
 	attacker.action.connected = true;
+	airContact(attacker);
+	attacker.action.hits++;
 	setAction(victim, "blockstun", move.blockstun);
 	victim.hp = Math.max(1, victim.hp - Math.round(move.chip * attacker.def.power));
 	const fwd = forwardOf(attacker);
@@ -415,6 +537,8 @@ function applyBlock({ attacker, victim, move, point }: Contact, ctx: CombatConte
 
 function applyHit({ attacker, victim, move, point }: Contact, counter: boolean, ctx: CombatContext): void {
 	attacker.action.connected = true;
+	airContact(attacker);
+	attacker.action.hits++;
 	const scale = Math.max(MIN_COMBO_SCALE, 1 - COMBO_DECAY * victim.comboHits);
 	const damage = Math.round(move.damage * attacker.def.power * scale * (counter ? COUNTER_DAMAGE : 1));
 	victim.hp = Math.max(0, victim.hp - damage);
@@ -440,7 +564,8 @@ function applyHit({ attacker, victim, move, point }: Contact, counter: boolean, 
 		setAction(victim, "launched");
 		victim.vel.x = fwd.x * kbF;
 		victim.vel.z = fwd.z * kbF;
-		victim.vel.y = airborne ? Math.max(kbU, 5) * JUGGLE_DECAY ** victim.juggles : kbU;
+		if (move.spike) victim.vel.y = kbU;
+		else victim.vel.y = airborne ? Math.max(kbU, 5) * JUGGLE_DECAY ** victim.juggles : kbU;
 		if (airborne) victim.juggles++;
 	} else {
 		setAction(victim, "hitstun", move.hitstun + (counter ? COUNTER_HITSTUN : 0));

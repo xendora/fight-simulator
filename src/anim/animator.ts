@@ -1,7 +1,8 @@
 import { bodyScale } from "../content/fighters";
+import { HIP_THROW, throwArc } from "../content/grabs";
 import type { MoveId } from "../content/moves";
 import type { ActionKind, FighterState } from "../sim/fighter";
-import { MOVE_ANIMS, sampleKeys } from "./moveAnims";
+import { GRAB_ANIMS, type Key, MOVE_ANIMS, sampleKeys } from "./moveAnims";
 import { clonePose, copyPose, lerpPose, type Pose } from "./pose";
 import { POSES } from "./poses";
 
@@ -15,13 +16,18 @@ const FOLLOW: Partial<Record<ActionKind, number>> = {
 	attack: 38,
 	hitstun: 45,
 	launched: 30,
-	staggered: 40,
+	stunned: 40,
 	guard: 30,
 	blockstun: 40,
 	free: 16,
 	knockdown: 12,
 	getup: 18,
 	ko: 8,
+	grab: 38,
+	hold: 30,
+	throw: 34,
+	takedown: 34,
+	held: 30,
 };
 
 const smooth = (t: number) => t * t * (3 - 2 * t);
@@ -51,8 +57,15 @@ export class Animator {
 		this.buildTarget(f, frame, dt);
 		this.addHitReaction(f, dt);
 
-		const k = FOLLOW[f.action.kind] ?? 20;
+		// A throw's path is already smooth; following it loosely would just lag behind it.
+		const k = f.action.finish === "throw" ? 60 : (FOLLOW[f.action.kind] ?? 20);
 		lerpPose(this.out, this.out, this.target, 1 - Math.exp(-k * dt));
+		if (f.action.finish === "throw") {
+			// The body's height and turn are the throw's path itself (the simulation hands
+			// height over to the pose and back on the same tick), so they're never smoothed.
+			this.out.bodyPitch = this.target.bodyPitch;
+			this.out.lift = this.target.lift;
+		}
 		return this.out;
 	}
 
@@ -64,12 +77,42 @@ export class Animator {
 				if (f.grounded) this.locomotion(f, dt);
 				else copyPose(t, POSES.jump);
 				break;
-			case "attack": {
-				const keys = MOVE_ANIMS[a.move as MoveId];
-				const s = sampleKeys(keys, frame);
-				lerpPose(t, POSES[s.a], POSES[s.b], smooth(s.t));
+			case "attack":
+				this.keyed(MOVE_ANIMS[a.move as MoveId], frame);
+				break;
+			case "grab":
+				this.keyed(GRAB_ANIMS.reach, frame);
+				break;
+			case "hold": {
+				// Wrestling for control.
+				copyPose(t, POSES.grabHold);
+				const w = this.time * 9;
+				t.side += 4 * Math.sin(w);
+				t.twist += 5 * Math.sin(w * 0.7);
 				break;
 			}
+			case "throw":
+			case "takedown":
+				this.keyed(GRAB_ANIMS.finish[a.kind], frame);
+				break;
+			case "held":
+				if (a.finish === "throw") {
+					// Limbs from the key poses; the body's turn and height from the throw's path.
+					const k = frame - (a.finishFrom ?? 0);
+					this.keyed(GRAB_ANIMS.held.throw, k);
+					const p = throwArc(k);
+					t.bodyPitch = p.pitch;
+					t.lift = p.up - t.hip[1];
+				} else if (a.finish) this.keyed(GRAB_ANIMS.held[a.finish], frame - (a.finishFrom ?? 0));
+				else {
+					// Struggling against the grip.
+					copyPose(t, POSES.held);
+					const w = this.time * 11;
+					t.side -= 6 * Math.sin(w);
+					t.twist += 8 * Math.sin(w * 0.8);
+					t.headYaw += 14 * Math.sin(w * 0.6);
+				}
+				break;
 			case "guard":
 				copyPose(t, a.connected ? POSES.parrySweep : POSES.block);
 				break;
@@ -86,10 +129,22 @@ export class Animator {
 				lerpPose(t, hurt, POSES.guard, smooth(Math.min(1, back)));
 				break;
 			}
-			case "staggered":
-				copyPose(t, POSES.staggered);
+			case "stunned": {
+				// Dazed: sway in slow circles with the head lolling.
+				copyPose(t, POSES.stunned);
+				const w = this.time * 3.2;
+				t.side += 11 * Math.sin(w);
+				t.lean += 7 * Math.cos(w);
+				t.headPitch += 12 * Math.sin(w * 2);
+				t.headYaw += 18 * Math.cos(w);
+				t.hip[0] += 0.04 * Math.sin(w);
 				break;
+			}
 			case "launched":
+				if (a.finish === "throw") {
+					this.thrown(f, frame);
+					break;
+				}
 				copyPose(t, POSES.launched);
 				// Tip over backward through the flight, ready to land flat.
 				t.bodyPitch = -Math.min(75, frame * 4);
@@ -117,6 +172,32 @@ export class Animator {
 				copyPose(t, POSES.ko);
 				break;
 		}
+	}
+
+	/**
+	 * Flying from a hip throw: keep turning at the speed the throw gave them
+	 * and come down so they land flat on their back exactly as they touch
+	 * the floor (when the knockdown pose takes over).
+	 */
+	private thrown(f: Readonly<FighterState>, frame: number): void {
+		const t = this.target;
+		const h = HIP_THROW;
+		// Time already flown, and time left until the floor (ballistic, floor at y = 0).
+		const flown = frame / 60;
+		const g = f.def.gravity;
+		const y = Math.max(0, f.pos.y);
+		const left = (f.vel.y + Math.sqrt(f.vel.y * f.vel.y + 2 * g * y)) / g;
+		const q = Math.min(1, flown / Math.max(1e-3, flown + left));
+		lerpPose(t, POSES.heldOver, POSES.thrownFlight, smooth(Math.min(1, q * 1.6)));
+		t.bodyPitch = h.over.pitch + (h.landPitch - h.over.pitch) * q;
+		// Pelvis from throw height down to lying height (the down pose's).
+		t.lift = (POSES.down.hip[1] + POSES.down.lift - t.hip[1]) * q;
+	}
+
+	/** Blend between the key poses around this frame. */
+	private keyed(keys: readonly Key[], frame: number): void {
+		const s = sampleKeys(keys, frame);
+		lerpPose(this.target, POSES[s.a], POSES[s.b], smooth(s.t));
 	}
 
 	/** Procedural running: feet cycle with distance travelled so they don't slide much. */

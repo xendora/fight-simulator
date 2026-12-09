@@ -1,4 +1,5 @@
 import type { FighterDef } from "../content/fighters";
+import type { GrabFinish } from "../content/grabs";
 import type { AttackButton, MoveId } from "../content/moves";
 import { Button, type InputFrame, isHeld } from "./input";
 import { DT } from "./time";
@@ -25,12 +26,22 @@ export type ActionKind =
 	| "launched"
 	| "knockdown"
 	| "getup"
-	/** Had an attack parried. */
-	| "staggered"
+	/** Had an attack parried: dazed, can't act, and the next hit is a counter. */
+	| "stunned"
 	| "dodge"
 	/** Recovering from an air attack that hit the ground. */
 	| "landing"
-	| "ko";
+	| "ko"
+	/** Reaching out to grab (and stuck in place if it catches nothing). */
+	| "grab"
+	/** Holding the opponent, choosing a finish. */
+	| "hold"
+	/** Throwing the held opponent. */
+	| "throw"
+	/** Slamming the held opponent to the floor. */
+	| "takedown"
+	/** Caught by the opponent's grab. */
+	| "held";
 
 export interface ActionState {
 	kind: ActionKind;
@@ -41,11 +52,28 @@ export interface ActionState {
 	move: MoveId | null;
 	/** This attack has already hit, been blocked or been parried. */
 	connected: boolean;
+	/** Contacts this attack has made (multi-hit moves make several). */
+	hits: number;
 	/** Guard only: still inside the parry window. */
 	parryOk: boolean;
-	/** Dodge only: direction of travel. */
+	/** Dodge: direction of travel. Thrown: the throw direction. */
 	dirX?: number;
 	dirZ?: number;
+	/**
+	 * Held: what the grabber is doing with them, and the frame of this action
+	 * it started on. Launched: "throw" while flying from a throw.
+	 */
+	finish?: GrabFinish;
+	finishFrom?: number;
+	/** Held in a throw: where the grabber stood when it started. */
+	originX?: number;
+	originZ?: number;
+	/** Thrown: damage they take on hitting the floor. */
+	landDamage?: number;
+	/** Aimed dive: the velocity it locked in. */
+	diveVel?: Vec3;
+	/** No dive this time (nothing below to dive at), or the dive ended on contact. */
+	diveOff?: boolean;
 }
 
 /** Where on the body the last blow landed, for hit reactions. */
@@ -62,7 +90,7 @@ export interface LastHit {
 }
 
 export interface BufferedPress {
-	button: AttackButton | "Block" | "Dodge";
+	button: AttackButton | "Grab" | "Block" | "Dodge";
 	/** Stick direction when pressed, in world space. */
 	moveX: number;
 	moveZ: number;
@@ -137,11 +165,11 @@ export function createFighter(index: 0 | 1, def: FighterDef, spawn: Vec3, facing
 }
 
 export function freeAction(): ActionState {
-	return { kind: "free", frame: 0, duration: 0, move: null, connected: false, parryOk: false };
+	return { kind: "free", frame: 0, duration: 0, move: null, connected: false, hits: 0, parryOk: false };
 }
 
 export function setAction(f: FighterState, kind: ActionKind, duration = 0, move: MoveId | null = null): void {
-	f.action = { kind, frame: 0, duration, move, connected: false, parryOk: false };
+	f.action = { kind, frame: 0, duration, move, connected: false, hits: 0, parryOk: false };
 }
 
 export function jumpSpeed(def: FighterDef): number {
@@ -161,10 +189,11 @@ export function readInput(f: FighterState, input: InputFrame): void {
 	const pressed = input.buttons & ~f.prevButtons;
 	f.prevButtons = input.buttons;
 	if (pressed & Button.Jump) f.jumpBuffer = JUMP_BUFFER_TICKS;
-	// Latest press wins; attacks outrank block and dodge when pressed together.
+	// Latest press wins; attacks outrank grab, block and dodge when pressed together.
 	const order: [number, BufferedPress["button"]][] = [
 		[Button.Dodge, "Dodge"],
 		[Button.Block, "Block"],
+		[Button.Grab, "Grab"],
 		[Button.Kick, "Kick"],
 		[Button.Punch, "Punch"],
 	];

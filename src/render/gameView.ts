@@ -129,6 +129,13 @@ export class GameView {
 	 */
 	render(sim: Sim, alpha: number, dt: number, realDt: number, showPhysics: boolean, showHitboxes = false): void {
 		for (const [i, state] of sim.fighters.entries()) this.fighters[i]?.update(state, alpha, dt);
+		// A held fighter is drawn in the grabber's hands.
+		for (const [i, state] of sim.fighters.entries()) {
+			// (Not in a throw: its path already puts them over the grabber's hip.)
+			const held = state.action.kind === "held" && state.action.finish !== "throw";
+			const grabber = held ? (this.fighters[1 - i] ?? null) : null;
+			this.fighters[i]?.attachTo(grabber, dt);
+		}
 		const [a, b] = this.fighters;
 		if (a && b) {
 			// Feet and head of each fighter: the camera keeps all of them in frame.

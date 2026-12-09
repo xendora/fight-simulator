@@ -149,7 +149,7 @@ describe("defence", () => {
 		expect(b.hp).toBe(start - MOVES.jab.chip);
 	});
 
-	it("pressing block just before a strike lands parries it and staggers the attacker", async () => {
+	it("pressing block just before a strike lands parries it and stuns the attacker", async () => {
 		const { sim, events } = await duel();
 		const [a, b] = sim.fighters;
 		const start = b.hp;
@@ -158,7 +158,7 @@ describe("defence", () => {
 		run(sim, events, 12, { 0: Button.Punch }, p1);
 		expect(of(events, "parry")).toHaveLength(1);
 		expect(b.hp).toBe(start);
-		expect(a.action.kind).toBe("staggered");
+		expect(a.action.kind).toBe("stunned");
 	});
 
 	it("a missed parry leaves the defender open to a counter hit", async () => {

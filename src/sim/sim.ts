@@ -12,6 +12,7 @@ import {
 	finishMove,
 	readInput,
 } from "./fighter";
+import { actGrab, decideGrab, landThrow, resolveGrabs } from "./grab";
 import type { InputFrame } from "./input";
 import { initPhysics, RAPIER, tiltXQuat, WORLD_GRAVITY } from "./physics";
 import { Rng } from "./rng";
@@ -135,9 +136,16 @@ export class Sim {
 		});
 		for (const f of fighters) readInput(f, inputs[f.index]);
 		for (const f of fighters) {
-			if (!frozen[f.index]) decide(f, fighters[1 - f.index] as FighterState, inputs[f.index], ctx);
+			if (frozen[f.index]) continue;
+			const other = fighters[1 - f.index] as FighterState;
+			decide(f, other, inputs[f.index], ctx);
+			decideGrab(f, other, ctx);
 		}
-		const want = fighters.map((f) => (frozen[f.index] ? { x: 0, y: 0, z: 0 } : act(f, inputs[f.index])));
+		const want = fighters.map((f) => {
+			if (frozen[f.index]) return { x: 0, y: 0, z: 0 };
+			const input = inputs[f.index];
+			return actGrab(f, fighters[1 - f.index] as FighterState, input) ?? act(f, input);
+		});
 
 		// Split any fighter-vs-fighter overlap between the two moves...
 		const solid = isSolid(a) && isSolid(b);
@@ -163,6 +171,7 @@ export class Sim {
 			if (!frozen[i]) {
 				const m = moves[i] as Collided;
 				finishMove(f, m.asked, m.moved, m.grounded);
+				landThrow(f, ctx);
 				afterMove(f, ctx);
 				if (tracksOpponent(f)) faceToward(f, other.pos);
 			}
@@ -172,6 +181,7 @@ export class Sim {
 		}
 
 		resolveHits(fighters, ctx);
+		resolveGrabs(fighters, ctx);
 		for (const f of fighters) {
 			if (frozen[f.index]) continue;
 			ageBuffers(f);
@@ -282,16 +292,26 @@ const ACTION_CODES: ActionKind[] = [
 	"launched",
 	"knockdown",
 	"getup",
-	"staggered",
+	"stunned",
 	"dodge",
 	"landing",
 	"ko",
+	"grab",
+	"hold",
+	"throw",
+	"takedown",
+	"held",
 ];
 
-/** Lying fighters can be walked over; everyone else pushes. */
+/**
+ * Lying fighters can be walked over, and a held one goes where the grabber
+ * puts them (as does one just thrown over the grabber's hip); everyone else
+ * pushes.
+ */
 function isSolid(f: FighterState): boolean {
 	const k = f.action.kind;
-	return k !== "knockdown" && k !== "getup" && k !== "ko";
+	if (k === "launched" && f.action.finish === "throw" && f.action.frame < 12) return false;
+	return k !== "knockdown" && k !== "getup" && k !== "ko" && k !== "held";
 }
 
 interface Collided {

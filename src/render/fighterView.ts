@@ -1,22 +1,36 @@
+import * as THREE from "three/webgpu";
 import { Animator } from "../anim/animator";
 import { bodyScale } from "../content/fighters";
 import type { FighterState } from "../sim/fighter";
 import { angleDelta } from "../sim/vec";
 import { HeroRig } from "./heroRig";
+import { StunStars } from "./stunStars";
 
 /** The character controller keeps bodies this far off the ground; drop the drawing by the same. */
 const SKIN = 0.02;
+/** How far in front of the shoulders the chest surface is, standard body (a grip lands here). */
+const CHEST_DEPTH = 0.12;
+/** How fast a held body snaps into the grabber's hands, and eases back to its real place after (1/s). */
+const ATTACH_IN = 30;
+const ATTACH_OUT = 10;
 
 /** A generated hero, posed each frame from the fighter's simulation state. */
 export class FighterView {
 	readonly rig: HeroRig;
 	readonly animator = new Animator();
+	private readonly stars = new StunStars();
 	private shakeFrame = 0;
+	/** Drawing offset that puts a held body in the grabber's hands. */
+	private readonly attach = new THREE.Vector3();
+	private readonly va = new THREE.Vector3();
+	private readonly vb = new THREE.Vector3();
+	private readonly vc = new THREE.Vector3();
 
 	constructor(state: Readonly<FighterState>) {
 		this.rig = new HeroRig(state.def.look);
 		this.rig.root.name = state.def.name;
 		this.rig.root.scale.setScalar(bodyScale(state.def));
+		this.rig.root.add(this.stars.group);
 	}
 
 	get root() {
@@ -40,11 +54,48 @@ export class FighterView {
 			root.position.z += hit.dirZ * s;
 		}
 
-		this.rig.apply(this.animator.update(state, alpha, dt));
+		const pose = this.animator.update(state, alpha, dt);
+		this.rig.apply(pose);
+		this.stars.update(state.action.kind === "stunned", pose.hip[1] + 0.78, dt);
+
+		root.position.add(this.attach);
 
 		// White flash on the victim for the freeze after a clean hit.
 		const kind = state.action.kind;
-		const flashing = state.hitStop > 0 && (kind === "hitstun" || kind === "launched");
+		const flashing = state.hitStop > 0 && (kind === "hitstun" || kind === "launched" || kind === "knockdown");
 		this.rig.flash(flashing ? 0.9 : 0);
+	}
+
+	/** World point between the fists, where a grab holds on. */
+	gripPoint(out: THREE.Vector3): THREE.Vector3 {
+		this.rig.worldPosition("fistL", out);
+		return out.add(this.rig.worldPosition("fistR", this.vc)).multiplyScalar(0.5);
+	}
+
+	/**
+	 * Draw this fighter held in the grabber's hands: the front of their upper
+	 * chest goes where the fists are. Purely visual, so lifts and slams follow
+	 * the grabber's arms exactly; the simulation only keeps them close. With no
+	 * grabber, ease back to where the simulation has them.
+	 * Call after both fighters' update() for the frame.
+	 */
+	attachTo(grabber: FighterView | null, dt: number): void {
+		const root = this.rig.root;
+		root.position.sub(this.attach);
+		if (grabber) {
+			root.updateMatrixWorld(true);
+			grabber.rig.root.updateMatrixWorld(true);
+			const grip = grabber.gripPoint(this.va);
+			const chest = this.rig.worldPosition("shoulderL", this.vb);
+			chest.add(this.rig.worldPosition("shoulderR", this.vc)).multiplyScalar(0.5);
+			chest.addScaledVector(this.rig.chestForward(this.vc), CHEST_DEPTH * root.scale.x);
+			const want = grip.sub(chest);
+			// Never push them into the floor: a low grip just takes hold lower down.
+			want.y = Math.max(0, want.y);
+			this.attach.lerp(want, 1 - Math.exp(-ATTACH_IN * dt));
+		} else {
+			this.attach.multiplyScalar(Math.exp(-ATTACH_OUT * dt));
+		}
+		root.position.add(this.attach);
 	}
 }

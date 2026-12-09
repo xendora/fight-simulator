@@ -1,5 +1,5 @@
 import type { App } from "../app";
-import { MOVES } from "../content/moves";
+import { comboPaths, MOVES } from "../content/moves";
 import type { SimEvent } from "../sim/events";
 import type { Sim } from "../sim/sim";
 
@@ -20,6 +20,7 @@ export class Hud {
 	private readonly sides: [Side, Side];
 	private readonly callout: HTMLElement;
 	private readonly banner: HTMLElement;
+	private readonly moves: HTMLElement;
 	private calloutTimer = 0;
 
 	constructor(el: HTMLElement, app: App) {
@@ -31,7 +32,8 @@ export class Hud {
 			<div class="hud-combo p1"></div>
 			<div class="hud-combo p2"></div>
 			<div class="hud-callout"></div>
-			<div class="hud-banner"></div>`;
+			<div class="hud-banner"></div>
+			<div class="hud-moves" hidden></div>`;
 		const side = (cls: string): Side => {
 			const root = el.querySelector(`.hud-side.${cls}`) as HTMLElement;
 			return {
@@ -47,6 +49,8 @@ export class Hud {
 		this.sides = [side("p1"), side("p2")];
 		this.callout = el.querySelector(".hud-callout") as HTMLElement;
 		this.banner = el.querySelector(".hud-banner") as HTMLElement;
+		this.moves = el.querySelector(".hud-moves") as HTMLElement;
+		this.moves.innerHTML = moveListHtml();
 		this.reset(app.sim);
 		app.restartListeners.push((sim) => this.reset(sim));
 		app.eventListeners.push((events, a) => this.handle(events, a.sim));
@@ -81,7 +85,11 @@ export class Hud {
 				const technique = MOVES[e.move].technique;
 				if (technique) this.say(`${technique.toUpperCase()}!`, sim.fighters[e.who].def.look.accent);
 			} else if (e.type === "parry") {
-				this.say("PARRY!", 0x4ff3ff);
+				this.say("PARRY!", 0x4ff3ff, false, `${sim.fighters[e.attacker].def.name} is stunned`);
+			} else if (e.type === "finish") {
+				this.say(`${e.finish.toUpperCase()}!`, sim.fighters[e.who].def.look.accent);
+			} else if (e.type === "grabBreak") {
+				this.say("BREAK!", 0xffffff, false, `${sim.fighters[e.who].def.name} escaped the grab`);
 			} else if (e.type === "parryWhiff") {
 				this.say("missed parry", 0xbbbbbb, true);
 			} else if (e.type === "ko") {
@@ -92,13 +100,23 @@ export class Hud {
 		}
 	}
 
-	private say(text: string, color: number, small = false): void {
+	private say(text: string, color: number, small = false, sub?: string): void {
 		this.callout.textContent = text;
+		if (sub) {
+			const line = document.createElement("small");
+			line.textContent = sub;
+			this.callout.append(line);
+		}
 		this.callout.style.color = hex(color);
 		this.callout.classList.toggle("small", small);
 		this.pop(this.callout);
 		this.callout.classList.add("show");
-		this.calloutTimer = 0.9;
+		this.calloutTimer = sub ? 1.4 : 0.9;
+	}
+
+	/** Show or hide the move list. */
+	toggleMoveList(): void {
+		this.moves.hidden = !this.moves.hidden;
 	}
 
 	/** Restart an element's pop-in animation. */
@@ -135,4 +153,25 @@ export class Hud {
 			if (this.calloutTimer <= 0) this.callout.classList.remove("show");
 		}
 	}
+}
+
+/** The move list, generated from the move data so it never goes stale. */
+function moveListHtml(): string {
+	const paths = comboPaths();
+	// Only full strings: a path that another path extends is shown as part of that one.
+	const full = paths.filter((p) => !paths.some((q) => q !== p && q.inputs.startsWith(`${p.inputs} `)));
+	const row = (inputs: string, moves: string) => `<tr><td class="keys">${inputs}</td><td>${moves}</td></tr>`;
+	const name = (id: keyof typeof MOVES) => {
+		const m = MOVES[id];
+		return m.technique ? `<b>${m.technique}</b>` : m.name;
+	};
+	const rows = full.map((p) => row(p.inputs.replace(/P/g, "J"), p.moves.map(name).join(" › ")));
+	return `<h2>Move list <small>M to close</small></h2>
+		<p>J punch · K kick · → toward / ← away from the opponent · <b>bold</b> = kung fu technique.
+		Press the next button as the previous strike lands. After a launcher (Uppercut, Crane Kick) press Space to chase them into the air.</p>
+		<table>${rows.join("")}</table>
+		<h2>Grabs</h2>
+		<p>I grabs. A grab beats a block but loses to any strike. While holding them, push W A S D toward where you
+		want a throw to land. Caught? Tap I straight away to break free.</p>
+		<table>${row("I J", "Grab › <b>Throw</b> (hip throw: over your back, they land behind you)")}${row("I K", "Grab › <b>Takedown</b> (slam them down in front of you, more damage)")}</table>`;
 }

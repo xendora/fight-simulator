@@ -58,7 +58,18 @@ export class Sfx {
 					this.boom();
 					break;
 				case "dodge":
+				case "grab":
 					this.whoosh(0.08);
+					break;
+				case "grabbed":
+					this.click(0.5);
+					break;
+				case "finish":
+					this.whoosh(0.16);
+					break;
+				case "grabBreak":
+					this.click(0.9);
+					this.whoosh(0.1);
 					break;
 			}
 		}

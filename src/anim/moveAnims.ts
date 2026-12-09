@@ -1,3 +1,4 @@
+import { FINISHES, GRAB, type GrabFinish, grabFrames, HIP_THROW } from "../content/grabs";
 import { MOVES, type MoveDef, type MoveId, totalFrames } from "../content/moves";
 import type { PoseName } from "./poses";
 
@@ -24,6 +25,19 @@ function airStrike(m: MoveDef, wind: PoseName, hit: PoseName): Key[] {
 		[totalFrames(m) - 2, hit],
 		[totalFrames(m), "jump"],
 	];
+}
+
+/** Multi-hit strikes: alternate two poses, one per hit. */
+function flurry(m: MoveDef, left: PoseName, right: PoseName): Key[] {
+	const keys: Key[] = [
+		[0, "guard"],
+		[Math.max(1, m.startup - 2), right],
+	];
+	const every = m.hitEvery ?? 4;
+	const hits = m.hits ?? 1;
+	for (let i = 0; i < hits; i++) keys.push([m.startup + i * every, i % 2 === 0 ? left : right]);
+	keys.push([totalFrames(m), "guard"]);
+	return keys;
 }
 
 const M = MOVES;
@@ -55,7 +69,69 @@ export const MOVE_ANIMS: Readonly<Record<MoveId, readonly Key[]>> = {
 		[totalFrames(M.risingDragon), "guard"],
 	],
 	airPunch: airStrike(M.airPunch, "airPunchWind", "airPunchHit"),
+	rushElbow: strike(M.rushElbow, "rushElbowWind", "rushElbowHit"),
+	mantisFlurry: flurry(M.mantisFlurry, "mantisL", "mantisR"),
+	craneKick: strike(M.craneKick, "craneWind", "craneHit", "craneEnd"),
+	sideKick: strike(M.sideKick, "sideKickWind", "sideKickHit"),
+	spinBackfist: strike(M.spinBackfist, "backfistWind", "backfistHit", "backfistEnd"),
+	hammerFist: strike(M.hammerFist, "hammerWind", "hammerHit", "hammerEnd"),
+	lowKick: strike(M.lowKick, "lowKickWind", "lowKickHit"),
+	axeKick: strike(M.axeKick, "axeWind", "axeHit", "axeEnd"),
+	dragonTail: strike(M.dragonTail, "dragonTailWind", "dragonTailHit", "dragonTailEnd"),
+	spinHookKick: strike(M.spinHookKick, "spinHookWind", "spinHookHit", "spinHookEnd"),
+	meteorFist: airStrike(M.meteorFist, "meteorWind", "meteorHit"),
 	flyingKick: airStrike(M.flyingKick, "flyingKickWind", "flyingKickHit"),
+};
+
+const T = FINISHES.throw;
+const H = HIP_THROW;
+const D = FINISHES.takedown;
+const reachEnd = GRAB.startup + GRAB.active;
+
+/** Key poses for grabs: the grabber's side, and the held fighter's side of each finish. */
+export const GRAB_ANIMS: Readonly<{
+	reach: readonly Key[];
+	finish: Record<GrabFinish, readonly Key[]>;
+	held: Record<GrabFinish, readonly Key[]>;
+}> = {
+	reach: [
+		[0, "guard"],
+		[GRAB.startup - 1, "grabReach"],
+		[reachEnd, "grabReach"],
+		[reachEnd + 6, "grabWhiff"],
+		[grabFrames() - 4, "grabWhiff"],
+		[grabFrames(), "guard"],
+	],
+	finish: {
+		throw: [
+			[0, "grabHold"],
+			[4, "throwPull"],
+			[H.loaded + 2, "throwLoad"],
+			[H.release, "throwBow"],
+			[H.release + 8, "throwFollow"],
+			[T.duration, "guard"],
+		],
+		takedown: [
+			[0, "grabHold"],
+			[D.impact - 9, "takedownLift"],
+			[D.impact, "takedownSlam"],
+			[D.impact + 12, "takedownSlam"],
+			[D.duration, "guard"],
+		],
+	},
+	held: {
+		throw: [
+			[0, "held"],
+			[4, "heldPulled"],
+			[H.loaded, "heldLoaded"],
+			[H.release, "heldOver"],
+		],
+		takedown: [
+			[0, "held"],
+			[D.impact - 9, "heldLifted"],
+			[D.impact, "down"],
+		],
+	},
 };
 
 /** The two keys around a frame and how far between them it is. */

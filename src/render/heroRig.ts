@@ -81,6 +81,7 @@ export class HeroRig {
 	private readonly qSpine = new THREE.Quaternion();
 	private readonly qChest = new THREE.Quaternion();
 	private readonly qHead = new THREE.Quaternion();
+	private readonly qWorld = new THREE.Quaternion();
 	private readonly q = new THREE.Quaternion();
 	private readonly e = new THREE.Euler();
 	private readonly pivot = new THREE.Vector3();
@@ -176,6 +177,16 @@ export class HeroRig {
 
 	private part(name: string): THREE.Mesh {
 		return this.parts[name] as THREE.Mesh;
+	}
+
+	/** Where a body part is in the world (call after apply() and a matrix update). */
+	worldPosition(name: "fistL" | "fistR" | "shoulderL" | "shoulderR" | "chest", out: THREE.Vector3): THREE.Vector3 {
+		return this.part(name).getWorldPosition(out);
+	}
+
+	/** The way the chest faces, in the world. */
+	chestForward(out: THREE.Vector3): THREE.Vector3 {
+		return out.set(0, 0, 1).applyQuaternion(this.part("chest").getWorldQuaternion(this.qWorld));
 	}
 
 	/** Body-frame point from the pose → rig space (after whole-body pitch, spin and lift). */

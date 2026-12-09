@@ -1,3 +1,4 @@
+import type { GrabFinish } from "../content/grabs";
 import type { MoveId } from "../content/moves";
 import type { Vec3 } from "./vec";
 
@@ -12,7 +13,8 @@ export type SimEvent =
 			tick: number;
 			attacker: 0 | 1;
 			victim: 0 | 1;
-			move: MoveId;
+			/** The strike, or the grab finish that did the damage. */
+			move: MoveId | GrabFinish;
 			damage: number;
 			counter: boolean;
 			launch: boolean;
@@ -28,4 +30,12 @@ export type SimEvent =
 	| { type: "parryWhiff"; tick: number; who: 0 | 1 }
 	| { type: "dodge"; tick: number; who: 0 | 1 }
 	| { type: "knockdown"; tick: number; who: 0 | 1 }
-	| { type: "ko"; tick: number; victim: 0 | 1; winner: 0 | 1 };
+	| { type: "ko"; tick: number; victim: 0 | 1; winner: 0 | 1 }
+	/** Reached out to grab. */
+	| { type: "grab"; tick: number; who: 0 | 1 }
+	/** The grab caught someone. */
+	| { type: "grabbed"; tick: number; attacker: 0 | 1; victim: 0 | 1; point: Vec3 }
+	/** The grabber chose what to do with them. */
+	| { type: "finish"; tick: number; who: 0 | 1; finish: GrabFinish }
+	/** The one held broke free. */
+	| { type: "grabBreak"; tick: number; who: 0 | 1; point: Vec3 };

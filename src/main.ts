@@ -46,6 +46,7 @@ async function main(): Promise<void> {
 		else if (e.code === "KeyN" && s.paused) app.stepOnce();
 		else if (e.code === "KeyH") s.showHitboxes = !s.showHitboxes;
 		else if (e.code === "KeyR") void app.restart();
+		else if (e.code === "KeyM") hud.toggleMoveList();
 		else if (/^Digit[1-5]$/.test(e.code)) s.opponent = DUMMY_MODES[Number(e.code.slice(5)) - 1] ?? s.opponent;
 	});
 

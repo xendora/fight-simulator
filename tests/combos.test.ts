@@ -1,0 +1,239 @@
+import { afterEach, describe, expect, it } from "vitest";
+import { testArena } from "../src/content/arena";
+import { type ComboPath, comboPaths, MOVES, type MoveId, STARTERS } from "../src/content/moves";
+import { STUN } from "../src/sim/combat";
+import type { SimEvent } from "../src/sim/events";
+import type { FighterState } from "../src/sim/fighter";
+import { Button, type InputFrame, makeInput, NEUTRAL } from "../src/sim/input";
+import { Sim } from "../src/sim/sim";
+
+const sims: Sim[] = [];
+afterEach(() => {
+	for (const s of sims.splice(0)) s.dispose();
+});
+
+async function duel(gap = 1.2): Promise<Sim> {
+	const arena = testArena();
+	arena.spawns = [
+		{ x: -gap / 2, y: 0, z: 0 },
+		{ x: gap / 2, y: 0, z: 0 },
+	];
+	const sim = await Sim.create({ arena });
+	sims.push(sim);
+	for (let i = 0; i < 10; i++) sim.step([NEUTRAL, NEUTRAL]);
+	sim.drainEvents();
+	return sim;
+}
+
+/** Can fighter f's current move be followed up now? */
+function ready(f: FighterState): boolean {
+	const a = f.action;
+	if (a.kind === "free") return true;
+	if (a.kind !== "attack") return false;
+	const m = MOVES[a.move as MoveId];
+	return (a.connected && a.hits >= (m.hits ?? 1)) || a.frame >= m.startup + m.active;
+}
+
+/** Player 1 enters a string from the move list, pressing each button as soon as it can count. */
+function perform(sim: Sim, path: ComboPath, p2: () => InputFrame = () => NEUTRAL): SimEvent[] {
+	const events: SimEvent[] = [];
+	const tokens = path.inputs.replace(/^air /, "").split(" ");
+	const [me] = sim.fighters;
+	let i = 0;
+	let rest = 0;
+	// Don't press again until the last press has started its move (one buffered press at a time).
+	let waitingOn: FighterState["action"] | null = null;
+	let waited = 0;
+	for (let t = 0; t < 400; t++) {
+		let input = NEUTRAL;
+		if (waitingOn && (me.action !== waitingOn || ++waited > 30)) waitingOn = null;
+		if (rest > 0) rest--;
+		else if (!waitingOn && i < tokens.length && ready(me)) {
+			waitingOn = me.action;
+			waited = 0;
+			const tok = tokens[i++] as string;
+			const button = tok.endsWith("P") ? Button.Punch : Button.Kick;
+			// Fighter 1 stands at +x, so toward is +x.
+			const x = tok.startsWith("→") ? 1 : tok.startsWith("←") ? -1 : 0;
+			input = makeInput(x, 0, button);
+			rest = 1;
+		}
+		sim.step([input, p2()]);
+		events.push(...sim.drainEvents());
+		if (i >= tokens.length && me.action.kind !== "attack" && t > 5) break;
+	}
+	return events;
+}
+
+const of = <T extends SimEvent["type"]>(events: SimEvent[], type: T) =>
+	events.filter((e): e is Extract<SimEvent, { type: T }> => e.type === type);
+
+const ground = comboPaths().filter((p) => !p.inputs.startsWith("air"));
+const air = comboPaths().filter((p) => p.inputs.startsWith("air"));
+
+describe("move list", () => {
+	it("every move can be reached from a starter", () => {
+		const reachable = new Set(comboPaths().flatMap((p) => p.moves));
+		expect([...reachable].sort()).toEqual((Object.keys(MOVES) as MoveId[]).sort());
+	});
+
+	it("has directional starters for both buttons", () => {
+		expect(new Set(Object.values(STARTERS.ground.Punch)).size).toBe(3);
+		expect(new Set(Object.values(STARTERS.ground.Kick)).size).toBe(3);
+	});
+
+	it("names at least eight kung fu techniques", () => {
+		expect(Object.values(MOVES).filter((m) => m.technique).length).toBeGreaterThanOrEqual(8);
+	});
+
+	it.each(ground.map((p) => [p.inputs, p] as const))("%s comes out as listed", async (_name, path) => {
+		const sim = await duel();
+		const events = perform(sim, path);
+		expect(of(events, "attack").map((e) => e.move)).toEqual(path.moves);
+	});
+
+	it.each(air.map((p) => [p.inputs, p] as const))("%s comes out as listed in the air", async (_name, path) => {
+		const sim = await duel(3);
+		for (let t = 0; t < 8; t++) sim.step([makeInput(0, 0, Button.Jump), NEUTRAL]);
+		sim.drainEvents();
+		const events = perform(sim, path);
+		expect(of(events, "attack").map((e) => e.move)).toEqual(path.moves);
+	});
+});
+
+describe("strings in detail", () => {
+	// (Every string landing every hit is covered by connect.test.ts.)
+	it("the Mantis Flurry lands five times", async () => {
+		const sim = await duel();
+		const events = perform(sim, { inputs: "→P P", moves: ["rushElbow", "mantisFlurry"] });
+		expect(of(events, "hit").filter((e) => e.move === "mantisFlurry")).toHaveLength(5);
+	});
+
+	it("uppercut, jump after them, air punch, Meteor Fist: spikes them into a knockdown", async () => {
+		const sim = await duel();
+		const [a, b] = sim.fighters;
+		const events: SimEvent[] = [];
+		let step = 0;
+		let rest = 0;
+		let jumpHeld = 0;
+		let waitingOn: FighterState["action"] | null = null;
+		for (let t = 0; t < 160; t++) {
+			let buttons = 0;
+			if (waitingOn && a.action !== waitingOn) waitingOn = null;
+			const free = !waitingOn && rest === 0 && ready(a);
+			if (rest > 0) rest--;
+			if (step < 4 && free) {
+				buttons = Button.Punch; // jab, cross, hook, uppercut
+			} else if (step === 4 && a.action.move === "uppercut" && a.action.connected && a.action.frame >= 13) {
+				jumpHeld = 14; // jump cancel, held for a full jump
+			} else if (step === 5 && free && !a.grounded && a.pos.y + 0.2 >= b.pos.y) {
+				buttons = Button.Punch; // air punch once level with them
+			} else if (step === 6 && free) {
+				buttons = Button.Punch; // meteor fist
+			} else {
+				step--;
+			}
+			step++;
+			if (buttons) {
+				waitingOn = a.action;
+				rest = 1;
+			}
+			if (jumpHeld > 0) {
+				jumpHeld--;
+				buttons |= Button.Jump;
+			}
+			sim.step([makeInput(step >= 5 ? 1 : 0, 0, buttons), NEUTRAL]);
+			events.push(...sim.drainEvents());
+		}
+		expect(of(events, "hit").map((h) => h.move)).toEqual([
+			"jab",
+			"cross",
+			"hook",
+			"uppercut",
+			"airPunch",
+			"meteorFist",
+		]);
+		expect(of(events, "knockdown")).toHaveLength(1);
+	});
+});
+
+describe("stun after a parry", () => {
+	async function parried(): Promise<{ sim: Sim; events: SimEvent[] }> {
+		const sim = await duel();
+		const events: SimEvent[] = [];
+		for (let t = 0; t < 12; t++) {
+			sim.step([makeInput(0, 0, t === 0 ? Button.Punch : 0), makeInput(0, 0, t >= 2 ? Button.Block : 0)]);
+			events.push(...sim.drainEvents());
+		}
+		expect(of(events, "parry")).toHaveLength(1);
+		return { sim, events };
+	}
+
+	it("leaves the attacker stunned and unable to act", async () => {
+		const { sim, events } = await parried();
+		const [a] = sim.fighters;
+		expect(a.action.kind).toBe("stunned");
+		// Mashing does nothing while stunned.
+		for (let t = 0; t < STUN - 10; t++) {
+			sim.step([makeInput(0, 0, t % 2 === 0 ? Button.Punch | Button.Kick : Button.Block), NEUTRAL]);
+			events.push(...sim.drainEvents());
+		}
+		expect(a.action.kind).toBe("stunned");
+		expect(of(events, "attack")).toHaveLength(1);
+	});
+
+	it("wears off on its own", async () => {
+		const { sim } = await parried();
+		for (let t = 0; t < STUN + 30; t++) sim.step([NEUTRAL, NEUTRAL]);
+		expect(sim.fighters[0].action.kind).toBe("free");
+	});
+
+	it("lasts long enough to punish with a full string", async () => {
+		const { sim } = await parried();
+		// Let go of block, then fighter 2 punches back with jab, cross, hook, uppercut.
+		const events: SimEvent[] = [];
+		const [a, b] = sim.fighters;
+		let rest = 0;
+		let presses = 0;
+		let waitingOn: FighterState["action"] | null = null;
+		for (let t = 0; t < 200; t++) {
+			let input = NEUTRAL;
+			if (waitingOn && b.action !== waitingOn) waitingOn = null;
+			if (rest > 0) rest--;
+			else if (!waitingOn && presses < 4 && ready(b)) {
+				waitingOn = b.action;
+				input = makeInput(0, 0, Button.Punch);
+				presses++;
+				rest = 1;
+			}
+			sim.step([NEUTRAL, input]);
+			events.push(...sim.drainEvents());
+		}
+		const hits = of(events, "hit").filter((e) => e.attacker === 1);
+		expect(hits.map((h) => h.move)).toEqual(["jab", "cross", "hook", "uppercut"]);
+		// The first blow on a stunned fighter is a counter hit and ends the stun.
+		expect(hits[0]?.counter).toBe(true);
+		expect(a.action.kind).not.toBe("stunned");
+	});
+});
+
+describe("training dummy", () => {
+	it("attack mode throws a variety of strings from the move list", async () => {
+		const { TrainingDummy } = await import("../src/sim/ai/trainingDummy");
+		const sim = await duel(3);
+		const dummy = new TrainingDummy(7);
+		dummy.mode = "attack";
+		const events: SimEvent[] = [];
+		const [me, them] = sim.fighters;
+		for (let t = 0; t < 60 * 40; t++) {
+			sim.step([NEUTRAL, dummy.think(them, me)]);
+			events.push(...sim.drainEvents());
+			// Keep the player alive so the dummy keeps going.
+			me.hp = me.def.maxHp;
+		}
+		const moves = new Set(of(events, "attack").map((e) => e.move));
+		const techniques = new Set(of(events, "attack").flatMap((e) => (e.technique ? [e.technique] : [])));
+		expect(moves.size).toBeGreaterThanOrEqual(10);
+		expect(techniques.size).toBeGreaterThanOrEqual(4);
+	});
+});

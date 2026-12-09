@@ -84,6 +84,10 @@ export function pose(partial: Partial<Pose>, base: Readonly<Pose> = NEUTRAL_POSE
 /** out = a + (b − a)·t, written into out (which may be a or b). */
 export function lerpPose(out: Pose, a: Readonly<Pose>, b: Readonly<Pose>, t: number): Pose {
 	for (const k of NUM_KEYS) out[k] = a[k] + (b[k] - a[k]) * t;
+	// Spins and tumbles take the short way round, so a 360° spin ending at 0
+	// doesn't rewind. (Keep consecutive keys less than 180° apart.)
+	out.spin = a.spin + shortest(a.spin, b.spin) * t;
+	out.bodyPitch = a.bodyPitch + shortest(a.bodyPitch, b.bodyPitch) * t;
 	for (const k of VEC_KEYS) {
 		const o = out[k];
 		const va = a[k];
@@ -94,6 +98,9 @@ export function lerpPose(out: Pose, a: Readonly<Pose>, b: Readonly<Pose>, t: num
 	}
 	return out;
 }
+
+/** Signed difference b − a in degrees, the short way round. */
+const shortest = (a: number, b: number) => ((((b - a) % 360) + 540) % 360) - 180;
 
 export function copyPose(out: Pose, p: Readonly<Pose>): Pose {
 	return lerpPose(out, p, p, 0);
