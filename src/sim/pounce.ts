@@ -1,7 +1,7 @@
 import { strengthOf, units } from "../content/damage";
 import { bodyScale } from "../content/fighters";
 import { POUNCE } from "../content/power";
-import { type CombatContext, hurt, isInvulnerable } from "./combat";
+import { type CombatContext, hurt, isInvulnerable, runBoost } from "./combat";
 import { type FighterState, setAction } from "./fighter";
 
 /**
@@ -36,14 +36,21 @@ export function landPounce(f: FighterState): void {
 function tackle(g: FighterState, v: FighterState, ctx: CombatContext): void {
 	const dx = g.action.dirX ?? Math.sin(g.facing);
 	const dz = g.action.dirZ ?? Math.cos(g.facing);
-	const damage = hurt(v, units(POUNCE.damage) * g.def.power, ctx.tick);
+	// (Off a sprint it hits harder, by how long the run was.)
+	const run = g.action.runUp;
+	const worth = POUNCE.damage * runBoost(run ?? 0).damage;
+	const damage = hurt(v, units(worth) * g.def.power, ctx);
 	v.koed = v.hp <= 0;
 	// Bowled over backward, away from the pouncer, who lands on top of them.
 	v.facing = Math.atan2(-dx, -dz);
 	v.vel.x = 0;
 	v.vel.z = 0;
-	v.pos.x += dx * 0.3;
-	v.pos.z += dz * 0.3;
+	// (Never into a boundary wall: a body put inside one is thrown back out the next tick.)
+	const room = ctx.arenaHalf === undefined ? Number.POSITIVE_INFINITY : ctx.arenaHalf - v.def.radius - 0.02;
+	const shoved = (at: number, by: number) =>
+		Math.abs(at + by) > room ? Math.sign(at) * Math.max(room, Math.abs(at)) : at + by;
+	v.pos.x = shoved(v.pos.x, dx * 0.3);
+	v.pos.z = shoved(v.pos.z, dz * 0.3);
 	if (v.koed) {
 		setAction(v, "ko");
 		ctx.events.push({ type: "ko", tick: ctx.tick, victim: v.index, winner: g.index });
@@ -62,7 +69,7 @@ function tackle(g: FighterState, v: FighterState, ctx: CombatContext): void {
 	g.hitStop = POUNCE.hitStop;
 	v.hitStop = POUNCE.hitStop;
 	const point = { x: v.pos.x, y: v.pos.y + 0.6, z: v.pos.z };
-	const strength = strengthOf(POUNCE.damage);
+	const strength = strengthOf(worth);
 	v.lastHit = { tick: ctx.tick, dirX: dx, dirZ: dz, strength: strength * 0.5, height: 1, blocked: false };
 	ctx.events.push({ type: "slam", tick: ctx.tick, point: { x: v.pos.x, y: v.pos.y, z: v.pos.z }, strength });
 	ctx.events.push({
@@ -78,5 +85,6 @@ function tackle(g: FighterState, v: FighterState, ctx: CombatContext): void {
 		comboDamage: v.comboDamage,
 		point,
 		strength,
+		runUp: run,
 	});
 }

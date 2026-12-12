@@ -209,7 +209,7 @@ describe("the super hurl", () => {
 describe("who uses the super hurl", () => {
 	it("the practice dummy goes for it, wherever it's there to be had", async () => {
 		let hurls = 0;
-		for (const seed of [1, 2, 3, 4]) {
+		for (const seed of [1, 2, 3, 4, 5, 6, 7, 8]) {
 			const sim = await Sim.create({ arena: cityArena(), seed, rules: { freeSuper: true } });
 			sims.push(sim);
 			const dummies = [new TrainingDummy(seed * 7), new TrainingDummy(seed * 13)];
@@ -228,7 +228,7 @@ describe("who uses the super hurl", () => {
 			}
 		}
 		expect(hurls).toBeGreaterThan(0);
-	});
+	}, 30_000);
 
 	it("the AI does, once its meter is full: its next grab is the one", async () => {
 		const arena = cityArena();

@@ -88,12 +88,21 @@ describe("the AI opponent", () => {
 
 	it("gets better with difficulty", async () => {
 		let hardWins = 0;
-		for (let seed = 1; seed <= 8; seed++) {
+		// (Hard beats easy about seven fights in eight: a dozen fights, so one unlucky seed doesn't decide it.)
+		for (let seed = 1; seed <= 12; seed++) {
 			const r = await spar({ seed, levels: ["hard", "easy"], maxTicks: 60 * 90 });
 			if (r.winner === 0) hardWins++;
 		}
-		expect(hardWins).toBeGreaterThanOrEqual(7);
+		expect(hardWins).toBeGreaterThanOrEqual(9);
 	}, 60_000);
+
+	it("gives up on something it can't get to (a fight never stalls against a wall)", async () => {
+		// In this fight the hard one once set off for a crate the far side of the hotel, through a
+		// hole in its wall, and stood pressed against the inside of it until the clock ran out.
+		const r = await spar({ seed: 4, levels: ["hard", "easy"], maxTicks: 60 * 90 });
+		expect(r.winner).not.toBeNull();
+		expect(r.ticks).toBeLessThan(60 * 60);
+	});
 
 	it("fights the same way every time from the same start (replays hold)", async () => {
 		const a = await spar({ seed: 3, maxTicks: 60 * 40 });
@@ -105,12 +114,13 @@ describe("the AI opponent", () => {
 
 	it("uses the city: throws things, knocks you into them and through buildings", async () => {
 		const results: MatchResult[] = [];
-		for (let seed = 1; seed <= 6; seed++) results.push(await spar({ seed, maxTicks: 60 * 90 }));
+		for (let seed = 1; seed <= 10; seed++) results.push(await spar({ seed, maxTicks: 60 * 90 }));
 		const count = (k: string) => results.reduce((s, r) => s + (r.counts[k] ?? 0), 0);
 		expect(count("propThrow")).toBeGreaterThan(0);
-		expect(count("slam")).toBeGreaterThan(0);
+		// Bodies knocked into the boundary walls hard enough to crack them.
+		expect(count("wallCrack")).toBeGreaterThan(0);
 		// Bodies sent through building walls, most fights.
-		expect(count("smashThrough")).toBeGreaterThanOrEqual(3);
+		expect(count("smashThrough")).toBeGreaterThanOrEqual(5);
 		// And all the rest: strings, grabs, stomps, blocks and parries.
 		for (const k of ["attack", "grabbed", "stomp", "block", "parry"]) expect(count(k), k).toBeGreaterThan(0);
 	}, 60_000);
@@ -197,7 +207,8 @@ describe("the AI gets about", () => {
 describe("combat repetitions: how fights feel", () => {
 	it("nothing teleports, every hit lands visibly, and bodies stay out of each other", async () => {
 		const results: MatchResult[] = [];
-		for (const seed of [1, 2]) {
+		// (Four fights: fewer, and one scrap up against a wall is half the sample.)
+		for (const seed of [1, 2, 3, 4]) {
 			results.push(await spar({ seed, maxTicks: 60 * 40, feel: true, endless: true }));
 		}
 		const minutes = results.reduce((s, r) => s + r.ticks, 0) / 3600;

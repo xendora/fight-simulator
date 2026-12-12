@@ -18,6 +18,26 @@ export interface ChunkDef {
 	center: { x: number; y: number; z: number };
 	half: { x: number; y: number; z: number };
 	kind: ChunkKind;
+	/** A window's bottom row: where someone looking out of it leans. */
+	sill?: boolean;
+}
+
+/**
+ * How a building's walls divide into chunks: where the columns of its front
+ * and back walls start (x) and those of its side walls (z), how wide they are,
+ * how tall a row is, how many rows make a storey and how many of them its
+ * windows take, and where the walls stop and the roof starts. The renderer
+ * lays the walls' look out by these.
+ */
+export interface StructureGrid {
+	x0: number;
+	z0: number;
+	cw: number;
+	cd: number;
+	rowHeight: number;
+	perStorey: number;
+	band: number;
+	wallTop: number;
 }
 
 export interface StructureDef {
@@ -29,6 +49,7 @@ export interface StructureDef {
 	/** Wall colour family for the renderer. */
 	palette: "brick" | "concrete" | "stucco" | "glass";
 	chunks: ChunkDef[];
+	grid: StructureGrid;
 }
 
 export interface CityDef extends ArenaDef {
@@ -39,17 +60,32 @@ export interface CityDef extends ArenaDef {
 const HALF = 30;
 const WALL_H = 3;
 const GROUND_THICK = 1;
-/** Target chunk size; each wall divides evenly near it. */
-const CHUNK = 1.5;
+/** Target chunk size; each wall divides evenly near it. (A fighter is 1.8 m tall: a chunk is a good deal smaller.) */
+const CHUNK = 1;
 const WALL_THICK = 0.5;
 const ROOF_THICK = 0.4;
 /** Storey height: one row of windows per storey. */
 const STOREY = 3;
 
 /**
- * A hollow building of chunks. Rows alternate wall and window by storey
- * (window band in the upper half of each storey), corners and the ground
- * row are plain wall.
+ * How a building's walls divide into rows: how many there are, how many make
+ * a storey, and how many of a storey's rows its windows take up (they start
+ * one row up from its floor). The renderer draws a window across all of its
+ * rows, so it needs the same numbers.
+ */
+export function storeys(height: number): { rows: number; rowHeight: number; perStorey: number; band: number } {
+	const rows = Math.max(1, Math.round((height - ROOF_THICK) / CHUNK));
+	const rowHeight = (height - ROOF_THICK) / rows;
+	const perStorey = Math.max(2, Math.round(STOREY / rowHeight));
+	// (A building too low for a whole storey has what window there is room for.)
+	return { rows, rowHeight, perStorey, band: Math.min(perStorey, rows) - 1 };
+}
+
+/**
+ * A hollow building of chunks. Each storey is a row of wall with a band of
+ * windows above it, the windows a chunk wide and the band tall, with a pier
+ * of wall between one window and the next (glass buildings are all window).
+ * Corners and the ground row are plain wall.
  */
 export function building(
 	name: string,
@@ -63,15 +99,21 @@ export function building(
 	const chunks: ChunkDef[] = [];
 	const nx = Math.max(2, Math.round(sx / CHUNK));
 	const nz = Math.max(2, Math.round(sz / CHUNK));
-	const ny = Math.max(1, Math.round((height - ROOF_THICK) / CHUNK));
+	const { rows: ny, rowHeight: ch, perStorey, band } = storeys(height);
 	const cw = sx / nx;
 	const cd = sz / nz;
-	const ch = (height - ROOF_THICK) / ny;
 	const kindAt = (row: number, col: number, cols: number): ChunkKind => {
-		if (row === 0 || col === 0 || col === cols - 1) return "wall";
-		const y = (row + 0.5) * ch;
-		return y % STOREY > STOREY * 0.4 ? "window" : "wall";
+		if (col === 0 || col === cols - 1) return "wall";
+		if (palette !== "glass" && col % 2 === 0) return "wall";
+		// A window only where the whole of it fits under the roof.
+		const inStorey = row % perStorey;
+		return inStorey >= 1 && inStorey <= band && row - inStorey + band < ny ? "window" : "wall";
 	};
+	const inner = sz - 2 * WALL_THICK;
+	const nzi = Math.max(1, Math.round(inner / CHUNK));
+	const cdi = inner / nzi;
+	const sillAt = (row: number, col: number, cols: number) =>
+		row % perStorey === 1 && kindAt(row, col, cols) === "window";
 	for (let row = 0; row < ny; row++) {
 		const y = (row + 0.5) * ch;
 		// Front and back walls, full width.
@@ -82,13 +124,11 @@ export function building(
 					center: { x, y, z: cz + side * (sz / 2 - WALL_THICK / 2) },
 					half: { x: cw / 2, y: ch / 2, z: WALL_THICK / 2 },
 					kind: kindAt(row, i, nx),
+					sill: sillAt(row, i, nx),
 				});
 			}
 		}
 		// Side walls, between the front and back walls.
-		const inner = sz - 2 * WALL_THICK;
-		const nzi = Math.max(1, Math.round(inner / CHUNK));
-		const cdi = inner / nzi;
 		for (let k = 0; k < nzi; k++) {
 			const z = cz - inner / 2 + (k + 0.5) * cdi;
 			for (const side of [-1, 1]) {
@@ -96,6 +136,7 @@ export function building(
 					center: { x: cx + side * (sx / 2 - WALL_THICK / 2), y, z },
 					half: { x: WALL_THICK / 2, y: ch / 2, z: cdi / 2 },
 					kind: kindAt(row, k + 1, nzi + 2),
+					sill: sillAt(row, k + 1, nzi + 2),
 				});
 			}
 		}
@@ -110,7 +151,17 @@ export function building(
 			});
 		}
 	}
-	return { name, center: { x: cx, z: cz }, size: { x: sx, z: sz }, height, palette, chunks };
+	const grid: StructureGrid = {
+		x0: cx - sx / 2,
+		z0: cz - inner / 2,
+		cw,
+		cd: cdi,
+		rowHeight: ch,
+		perStorey,
+		band,
+		wallTop: height - ROOF_THICK,
+	};
+	return { name, center: { x: cx, z: cz }, size: { x: sx, z: sz }, height, palette, chunks, grid };
 }
 
 /** The city block the fights happen in. */

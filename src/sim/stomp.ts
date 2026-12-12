@@ -56,7 +56,7 @@ function stompDowned(
 	dz: number,
 	ctx: CombatContext,
 ): void {
-	const damage = hurt(v, units(worth) * f.def.power, ctx.tick);
+	const damage = hurt(v, units(worth) * f.def.power, ctx);
 	v.action.floorPunished = true;
 	v.koed = v.hp <= 0;
 	if (v.koed) {
@@ -110,7 +110,7 @@ function shockwave(f: FighterState, v: FighterState, power: number, radius: numb
 
 	if (guarding && power < STOMP.guardBreak && !direct) {
 		// Braced against it: chip damage and a shove.
-		v.hp = Math.max(1, v.hp - Math.round(units(worth) * DAMAGE.chip * f.def.power));
+		v.hp = Math.max(1, v.hp - Math.round(units(worth) * DAMAGE.chip * f.def.power * (ctx.damageScale ?? 1)));
 		setAction(v, "blockstun", STOMP.blockstun);
 		const push = (range(STOMP.fling, power) * falloff * 0.6) / v.def.weight;
 		v.vel.x = dx * push;
@@ -133,7 +133,7 @@ function shockwave(f: FighterState, v: FighterState, power: number, radius: numb
 		return;
 	}
 
-	const damage = hurt(v, units(worth) * f.def.power, ctx.tick);
+	const damage = hurt(v, units(worth) * f.def.power, ctx);
 	v.koed = v.hp <= 0;
 
 	if (direct && !v.koed) {

@@ -21,6 +21,7 @@ export const DEFAULT_KEYS: KeyBindings = {
 		Block: ["KeyL"],
 		Jump: ["Space"],
 		Dodge: ["ShiftLeft", "ShiftRight"],
+		Tear: ["KeyU"],
 	},
 };
 

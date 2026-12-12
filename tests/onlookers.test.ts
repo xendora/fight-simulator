@@ -276,7 +276,7 @@ describe("people at windows", () => {
 		expect(one.lean).toBe(1);
 	});
 
-	it("fall into the street when the wall they're leaning out of is smashed, then pick themselves up", async () => {
+	it("fall into the street when the wall they're leaning out of is smashed, and it kills them", async () => {
 		const sim = await fight();
 		const crowd = sim.crowd;
 		const d = sim.destruction;
@@ -298,15 +298,15 @@ describe("people at windows", () => {
 			sim.step([NEUTRAL, NEUTRAL]);
 			moods.add(one.mood);
 		}
-		// Down to the street they went, lay there a moment, and got up.
-		expect(moods.has("down")).toBe(true);
+		// Down to the street they went, and there they lie: nobody gets up from that.
+		expect(moods.has("down")).toBe(false);
 		expect(one.y).toBe(0);
-		expect(["walk", "watch", "flee"]).toContain(one.mood);
+		expect(one.mood).toBe("dead");
 		expect(Math.hypot(one.x - from.x, one.z - from.z)).toBeGreaterThan(0.5);
 		// The others are still at their windows.
 		expect(crowd.people.slice(k + 1).every((p) => p.mood === "peep")).toBe(true);
-		// And once in the street they can be picked up like anyone else.
-		expect(crowd.grabbable(k)).toBe(true);
+		// (Nobody picks the dead up, nor anyone still at a window.)
+		expect(crowd.grabbable(k)).toBe(false);
 		expect(crowd.grabbable(k + 1)).toBe(false);
 	});
 });

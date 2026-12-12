@@ -1,7 +1,8 @@
 import { bodyScale } from "../content/fighters";
+import { SPRINT } from "../content/flow";
 import { SUPER_HURL, smashPath, throwArc } from "../content/grabs";
 import { MOVES, type MoveId } from "../content/moves";
-import { CHARGE, POUNCE, STOMP } from "../content/power";
+import { CHARGE, POUNCE, STOMP, TEAR } from "../content/power";
 import { THROW } from "../content/props";
 import { type ActionKind, type FighterState, fullJumpTicks } from "../sim/fighter";
 import { GRAB_ANIMS, type Key, MOVE_ANIMS, sampleKeys, strikingLimb } from "./moveAnims";
@@ -33,6 +34,7 @@ const FOLLOW: Partial<Record<ActionKind, number>> = {
 	stomp: 30,
 	stompLand: 45,
 	pounce: 34,
+	tear: 34,
 	pounceMount: 40,
 	pounceMiss: 30,
 	legSmash: 45,
@@ -245,6 +247,16 @@ export class Animator {
 			case "pounce":
 				copyPose(t, a.frame < POUNCE.crouch ? POSES.pounceCrouch : POSES.pounceLeap);
 				break;
+			case "tear": {
+				// Gathered for a moment, then flung forward flat out, hands first; and up out of it into guard.
+				// (Eased from each into the next: the dash is fast, but no part of them leaps.)
+				const into = frame - TEAR.startup;
+				if (into < 0) lerpPose(t, POSES.guard, POSES.pounceCrouch, smooth(Math.min(1, (frame + 1) / TEAR.startup)));
+				else if (into < TEAR.frames) {
+					lerpPose(t, POSES.pounceCrouch, POSES.pounceLeap, smooth(Math.min(1, (into + 1) / 5)));
+				} else lerpPose(t, POSES.pounceLeap, POSES.guard, smooth(Math.min(1, (into - TEAR.frames) / TEAR.recovery)));
+				break;
+			}
 			case "pounceMount": {
 				// Pinning them, then climbing off into guard.
 				const p = a.duration > 0 ? frame / a.duration : 1;
@@ -630,7 +642,10 @@ export class Animator {
 		const scale = bodyScale(f.def);
 		const speed = Math.hypot(f.vel.x, f.vel.z) / scale;
 		const w = Math.min(1, speed / FULL_RUN);
-		this.phase = (this.phase + (speed * dt * 2 * Math.PI) / STRIDE) % (2 * Math.PI);
+		// Sprinting (0 to 1, by how far past their own pace they're going): the stride lengthens, so
+		// the legs reach further and don't just spin faster.
+		const sprint = Math.max(0, Math.min(1, ((speed * scale) / f.def.runSpeed - 1) / (SPRINT.speed - 1)));
+		this.phase = (this.phase + (speed * dt * 2 * Math.PI) / (STRIDE * (1 + 0.8 * sprint))) % (2 * Math.PI);
 
 		// Breathing when still.
 		const breath = Math.sin(this.time * 2.4) * 0.008 * (1 - w);
@@ -641,32 +656,33 @@ export class Animator {
 		if (w < 0.02) return;
 
 		const { fwd, left } = this.local(f, f.vel.x / (speed * scale), f.vel.z / (speed * scale));
-		this.placeFeet(w, fwd, left);
+		this.placeFeet(w, fwd, left, 1 + 0.3 * sprint);
 		// Arms swing against the legs, elbows bent about square: from beside the hip at
 		// the back up to chest height in front (never folded tight against the shoulder).
-		const swing = Math.cos(this.phase) * w;
+		const swing = Math.cos(this.phase) * w * (1 + 0.35 * sprint);
 		const runL: [number, number, number] = [0.23, 1.03 - 0.07 * swing, 0.1 - 0.3 * swing];
 		const runR: [number, number, number] = [-0.23, 1.03 + 0.07 * swing, 0.1 + 0.3 * swing];
 		for (let i = 0; i < 3; i++) {
 			t.handL[i] = (t.handL[i] as number) + ((runL[i] as number) - (t.handL[i] as number)) * w * 0.85;
 			t.handR[i] = (t.handR[i] as number) + ((runR[i] as number) - (t.handR[i] as number)) * w * 0.85;
 		}
-		t.lean += 14 * w * fwd;
+		// (Head down and driving forward in a sprint.)
+		t.lean += (14 + 13 * sprint) * w * fwd;
 		t.side += 10 * w * left;
 		t.twist *= 1 - w;
-		t.hip[1] += -0.05 * w + 0.035 * w * Math.abs(Math.cos(this.phase));
+		t.hip[1] += -0.05 * w + 0.035 * w * Math.abs(Math.cos(this.phase)) - 0.04 * sprint;
 	}
 
-	/** Feet cycling through steps, blended in by w (0..1), moving along (fwd, left). */
-	private placeFeet(w: number, fwd: number, left: number): void {
+	/** Feet cycling through steps, blended in by w (0..1), moving along (fwd, left); `reach` lengthens the step. */
+	private placeFeet(w: number, fwd: number, left: number, reach = 1): void {
 		const t = this.target;
 		const feet: [Pose["footL"], number, number][] = [
 			[t.footL, this.phase, 0.12],
 			[t.footR, this.phase + Math.PI, -0.12],
 		];
 		for (const [foot, ph, x] of feet) {
-			const off = Math.cos(ph) * (STRIDE / 4) * w;
-			const lift = Math.max(0, -Math.sin(ph)) * 0.24 * w;
+			const off = Math.cos(ph) * (STRIDE / 4) * w * reach;
+			const lift = Math.max(0, -Math.sin(ph)) * 0.24 * w * reach;
 			foot[0] += (x - foot[0]) * w + left * off;
 			foot[2] += (0 - foot[2]) * w + fwd * off;
 			foot[1] += lift;

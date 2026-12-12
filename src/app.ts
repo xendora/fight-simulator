@@ -2,7 +2,7 @@ import type { Difficulty } from "./content/ai";
 import { cityArena } from "./content/city";
 import { type FighterDef, heroes } from "./content/fighters";
 import { HumanController } from "./input/humanController";
-import { MATCH, Match } from "./match";
+import { CINEMATIC, MATCH, Match } from "./match";
 import type { GameView } from "./render/gameView";
 import type { QualityChoice } from "./render/quality";
 import { FighterAI } from "./sim/ai/fighterAI";
@@ -11,15 +11,18 @@ import type { SimEvent } from "./sim/events";
 import { type InputFrame, NEUTRAL } from "./sim/input";
 import { FixedStepLoop } from "./sim/loop";
 import { type InputPair, Sim } from "./sim/sim";
+import { SlowMotion } from "./slowmo";
 
 export type ReplayState = "none" | "running" | "match" | "mismatch";
 
 /**
  * What the game is doing: showing a fight behind the title screen (the AI
- * plays both sides), playing a match of rounds against the AI, or training
- * against the practice dummy with the debug keys.
+ * plays both sides), playing a match of rounds against the AI, training
+ * against the practice dummy with the debug keys, or cinematic: a match
+ * between the two AIs, made to last, in which they show all they can do
+ * (see CINEMATIC).
  */
-export type Mode = "attract" | "match" | "training";
+export type Mode = "attract" | "match" | "training" | "cinematic";
 
 /** Who player 2 is: the AI opponent, or the practice dummy in one of its modes. */
 export type Opponent = "ai" | DummyMode;
@@ -55,17 +58,6 @@ export interface FrameTimes {
 	renderMs: number;
 }
 
-/** Seconds of slow motion after a knockout, and how slow. */
-const KO_SLOWMO = { seconds: 1.4, scale: 0.25 };
-/** The same for the knockout that wins the match: longer and slower. */
-const FINISH_SLOWMO = { seconds: 2.6, scale: 0.16 };
-/**
- * A beat of slow motion when a blow that matters lands: a critical hit (a
- * counter-hit, a guard broken), a combo reaching three hits (and every
- * third after that), or one of the heaviest blows there are. Short, and
- * not again for `rest` seconds after, so it stays a punctuation mark.
- */
-export const HIT_SLOWMO = { seconds: 0.3, scale: 0.3, rest: 1.1, comboEvery: 3, heavy: 0.85 };
 /** Ticks the fighters are held at the start of a round (while it's announced), before the clock starts. */
 const INTRO_TICKS = Math.round((MATCH.announce + MATCH.ready) * 60);
 /** Seconds after a knockout before the next fight starts. */
@@ -118,12 +110,8 @@ export class App {
 	private lastTime = 0;
 	/** Building the next fight: frames wait until it's ready. */
 	busy = false;
-	private slowmo = 0;
-	private slowmoScale = KO_SLOWMO.scale;
-	/** Seconds before another hit can slow time (see HIT_SLOWMO). */
-	private slowRest = 0;
-	/** How many times a hit has slowed time (for tests). */
-	slowBeats = 0;
+	/** When time slows: after a knockout, and for a beat when a blow that matters lands (see slowmo.ts). */
+	readonly slow = new SlowMotion();
 	private restartIn = -1;
 
 	private constructor(
@@ -153,11 +141,16 @@ export class App {
 		return this.mode === "match" && this.playerHero === 1 ? [b, a] : [a, b];
 	}
 
-	/** Seconds left on the round's clock (match mode; otherwise null). */
+	/** How long a round is in this mode (seconds). */
+	private get roundSeconds(): number {
+		return this.mode === "cinematic" ? CINEMATIC.roundSeconds : MATCH.roundSeconds;
+	}
+
+	/** Seconds left on the round's clock (in a match; otherwise null). */
 	get timeLeft(): number | null {
 		const limit = this.sim.rules.timeLimit;
-		if (this.mode !== "match" || limit <= 0) return null;
-		return Math.min(MATCH.roundSeconds, Math.max(0, Math.ceil((limit - this.sim.tick) / 60)));
+		if (!this.match || limit <= 0) return null;
+		return Math.min(this.roundSeconds, Math.max(0, Math.ceil((limit - this.sim.tick) / 60)));
 	}
 
 	/** Start a match against the AI: best of three rounds. */
@@ -165,6 +158,17 @@ export class App {
 		this.mode = "match";
 		this.playerHero = hero;
 		this.settings.difficulty = difficulty;
+		this.settings.opponent = "ai";
+		this.settings.watch = false;
+		this.settings.refillHealth = false;
+		this.settings.paused = false;
+		this.match = new Match();
+		await this.restart(this.seed + 1);
+	}
+
+	/** Cinematic mode: the two AIs fight a match and show everything they have. Nobody plays. */
+	async startCinematic(): Promise<void> {
+		this.mode = "cinematic";
 		this.settings.opponent = "ai";
 		this.settings.watch = false;
 		this.settings.refillHealth = false;
@@ -207,19 +211,34 @@ export class App {
 		this.busy = true;
 		try {
 			this.seed = seed;
-			const timeLimit = this.mode === "match" ? INTRO_TICKS + MATCH.roundSeconds * 60 : 0;
-			// (In training the super hurl is always there to practise.)
-			const rules = { timeLimit, freeSuper: this.mode === "training" };
+			const cinematic = this.mode === "cinematic";
+			const timeLimit = this.match ? INTRO_TICKS + this.roundSeconds * 60 : 0;
+			// (In training the super hurl is always there to practise. A cinematic round is made to last.)
+			const rules = {
+				timeLimit,
+				freeSuper: this.mode === "training",
+				damageScale: cinematic ? CINEMATIC.damage : 1,
+				noKoBefore: cinematic ? INTRO_TICKS + CINEMATIC.minSeconds * 60 : 0,
+			};
 			const next = await Sim.create({ seed, fighters: this.lineup(), arena: cityArena(), rules });
 			this.sim.dispose();
 			this.sim = next;
 			this.dummy = new TrainingDummy(seed);
+			// (In a cinematic match each carries on down its list from where it had got to the round before.)
+			const carried = cinematic && this.match !== null && this.match.round > 1 ? [this.ai, this.stand] : [];
 			this.ai = new FighterAI(seed, this.settings.difficulty, next);
 			this.stand = new FighterAI(seed + 101, this.settings.difficulty, next);
+			this.ai.showcase = cinematic;
+			this.stand.showcase = cinematic;
+			for (const [k, was] of carried.entries())
+				(k === 0 ? this.ai : this.stand).resume(was.shownSoFar, ...was.turnsTaken);
+			// (Nobody playing, the camera is behind one of them for a fight, then the other.)
+			const turnAbout =
+				cinematic && this.match ? this.match.round % 2 === 0 : this.mode === "attract" && seed % 2 === 1;
+			this.view.follow = turnAbout ? 1 : 0;
 			this.replay = null;
 			this.replayState = "none";
-			this.slowmo = 0;
-			this.slowRest = 0;
+			this.slow.reset();
 			this.restartIn = -1;
 			this.loop.reset();
 			this.view.setSim(next);
@@ -261,11 +280,10 @@ export class App {
 			alpha = 1;
 			this.loop.reset();
 		} else {
-			const scale = this.settings.timeScale * (this.slowmo > 0 ? this.slowmoScale : 1);
-			gameDt = dt * scale;
+			gameDt = dt * this.settings.timeScale * this.slow.scale;
 			({ ticks, alpha } = this.loop.advance(gameDt));
 		}
-		if (this.slowmo > 0) this.slowmo -= dt;
+		this.slow.advance(dt);
 
 		let simMs = 0;
 		if (ticks > 0) {
@@ -281,8 +299,7 @@ export class App {
 		}
 
 		const events = this.sim.drainEvents();
-		if (this.slowRest > 0) this.slowRest -= dt;
-		this.hitBeat(events);
+		this.slow.watch(events);
 		this.roundEvents(events);
 		for (const l of this.eventListeners) l(events, this);
 		if (this.restartIn > 0) {
@@ -295,8 +312,9 @@ export class App {
 		}
 
 		const r0 = performance.now();
-		// The title screen's fight has no player to stay with: it's watched from the side.
-		this.view.fightCamera.chase = this.mode !== "attract" && this.settings.camera === "chase";
+		// From behind a fighter (the title screen's fight too: behind one of them, a fight about); or
+		// side-on, with both framed, if that's what the player has asked for their own fights.
+		this.view.fightCamera.chase = this.mode === "attract" || this.settings.camera === "chase";
 		this.view.render(this.sim, alpha, gameDt, dt, this.settings.showPhysics, this.settings.showHitboxes);
 		const renderMs = performance.now() - r0;
 		this.onFrame?.({ frameMs: dt * 1000, ticks, simMs, renderMs });
@@ -311,8 +329,7 @@ export class App {
 		const match = this.match;
 		if (!match) {
 			if (ko) {
-				this.slowmo = KO_SLOWMO.seconds;
-				this.slowmoScale = KO_SLOWMO.scale;
+				this.slow.knockout(false);
 				this.restartIn = KO_RESTART;
 			}
 			return;
@@ -324,27 +341,7 @@ export class App {
 			how: ko ? "ko" : winner === null ? "draw" : "time",
 			perfect: w !== null && w !== undefined && w.hp >= w.def.maxHp,
 		});
-		if (ko) {
-			const slow = match.decided ? FINISH_SLOWMO : KO_SLOWMO;
-			this.slowmo = slow.seconds;
-			this.slowmoScale = slow.scale;
-		}
-	}
-
-	/** A blow that matters landed: a beat of slow motion (unless time is slowed already, or was a moment ago). */
-	private hitBeat(events: readonly SimEvent[]): void {
-		if (this.slowmo > 0 || this.slowRest > 0) return;
-		const big = events.some((e) => {
-			if (e.type === "guardBreak") return true;
-			if (e.type !== "hit" || e.damage <= 0) return false;
-			const combo = e.combo >= HIT_SLOWMO.comboEvery && e.combo % HIT_SLOWMO.comboEvery === 0;
-			return e.counter || combo || e.strength >= HIT_SLOWMO.heavy;
-		});
-		if (!big) return;
-		this.slowmo = HIT_SLOWMO.seconds;
-		this.slowmoScale = HIT_SLOWMO.scale;
-		this.slowRest = HIT_SLOWMO.seconds + HIT_SLOWMO.rest;
-		this.slowBeats++;
+		if (ko) this.slow.knockout(match.decided);
 	}
 
 	private nextInputs(human: InputFrame): InputPair {
@@ -356,11 +353,21 @@ export class App {
 		const props = this.sim.props ?? undefined;
 		const s = this.settings;
 		this.sim.rules.refillHealth = s.refillHealth;
-		this.ai.setDifficulty(s.difficulty);
-		this.stand.setDifficulty(s.difficulty);
+		const level = this.mode === "cinematic" ? CINEMATIC.level : s.difficulty;
+		// A cinematic match isn't allowed to end with things unshown: in a round that could decide it, nobody
+		// is knocked out while either of them still has something on their list (the round's clock still runs).
+		if (this.mode === "cinematic" && this.match) {
+			const deciding = this.match.wins.some((w) => w >= MATCH.roundsToWin - 1);
+			const unshown = this.ai.showcaseLeft.length + this.stand.showcaseLeft.length > 0;
+			this.sim.rules.noKoBefore =
+				deciding && unshown ? this.sim.rules.timeLimit : INTRO_TICKS + CINEMATIC.minSeconds * 60;
+		}
+		this.ai.setDifficulty(level);
+		this.stand.setDifficulty(level);
 		// Both AIs watch every tick (they see the fight a little late, so they need to keep looking).
 		const ai = this.ai.think(them, me, props);
-		const p1 = s.watch || this.mode === "attract" ? this.stand.think(me, them, props) : human;
+		const watched = s.watch || this.mode === "attract" || this.mode === "cinematic";
+		const p1 = watched ? this.stand.think(me, them, props) : human;
 		if (s.opponent === "ai" || this.mode !== "training") return [p1, ai];
 		this.dummy.mode = s.opponent;
 		return [p1, this.dummy.think(them, me, props)];

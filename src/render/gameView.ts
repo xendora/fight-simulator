@@ -11,6 +11,7 @@ import type { SimEvent } from "../sim/events";
 import { centreOffset } from "../sim/fighter";
 import type { PropBox } from "../sim/props";
 import type { Sim } from "../sim/sim";
+import type { Vec3 } from "../sim/vec";
 import { buildArena, disposeTree } from "./arenaView";
 import { BloodView } from "./bloodView";
 import { CityView } from "./cityView";
@@ -30,6 +31,9 @@ export interface GameViewOptions {
 	quality?: Quality;
 }
 
+/** No fighters: what the city is told to keep in view when it's to cut nothing open. */
+const NOBODY: readonly Vec3[] = [];
+
 /**
  * Everything drawn on screen. It only ever reads the simulation; nothing in
  * here changes game state.
@@ -39,6 +43,8 @@ export class GameView {
 	readonly scene = new THREE.Scene();
 	readonly camera = new THREE.PerspectiveCamera(50, 1, 0.1, 500);
 	readonly fightCamera = new FightCamera();
+	/** Which fighter the camera behind the player stays with (the player's: the first, except in cinematic mode). */
+	follow: 0 | 1 = 0;
 	readonly physicsDebug = new PhysicsDebugView();
 	readonly effects = new Effects();
 	/** Wireframe spheres showing strikes' active hitboxes. */
@@ -69,6 +75,19 @@ export class GameView {
 	/** The people in the street (in the city), and their drawing. */
 	private crowd: Crowd | null = null;
 	private readonly crowdView = new CrowdView();
+	/** Shown over the opponent's head while a building hides them (see `mark`). */
+	private readonly marker = new THREE.Mesh(
+		new THREE.OctahedronGeometry(0.2).scale(1, 1.5, 1),
+		new THREE.MeshBasicMaterial({
+			color: 0xffffff,
+			depthTest: false,
+			depthWrite: false,
+			transparent: true,
+			opacity: 0.9,
+		}),
+	);
+	private markerShown = 0;
+	private markerTime = 0;
 	/** Every hero drawn so far, by name. */
 	private readonly heroes = new Map<string, FighterView>();
 	private readonly scratch = new THREE.Vector3();
@@ -102,6 +121,10 @@ export class GameView {
 		this.scene.add(this.physicsDebug.lines);
 		this.scene.add(this.effects.group);
 		this.scene.add(this.crowdView.group);
+		this.marker.name = "opponent marker";
+		this.marker.renderOrder = 999;
+		this.marker.visible = false;
+		this.scene.add(this.marker);
 		this.scene.add(this.bloodView.group);
 		this.scene.add(this.debris.mesh);
 		const hbMat = new THREE.MeshBasicMaterial({
@@ -149,6 +172,7 @@ export class GameView {
 		this.city?.wallView?.showExtras(true);
 		this.crowdView.showExtras(true);
 		for (const m of this.hitboxes) m.visible = true;
+		this.marker.visible = true;
 		const culled: THREE.Object3D[] = [];
 		this.scene.traverse((o) => {
 			if (!o.frustumCulled) return;
@@ -165,6 +189,7 @@ export class GameView {
 		this.city?.wallView?.showExtras(false);
 		this.crowdView.showExtras(false);
 		for (const m of this.hitboxes) m.visible = false;
+		this.marker.visible = false;
 	}
 
 	/**
@@ -177,7 +202,7 @@ export class GameView {
 
 	/** What the people in the street are doing: how many are walking, running, flying and lying down (for tests). */
 	get crowdMoods(): Record<string, number> {
-		const moods: Record<string, number> = { walk: 0, flee: 0, fly: 0, down: 0, held: 0 };
+		const moods: Record<string, number> = { walk: 0, flee: 0, fly: 0, down: 0, held: 0, dead: 0 };
 		for (const p of this.crowd?.people ?? []) moods[p.mood] = (moods[p.mood] ?? 0) + 1;
 		return moods;
 	}
@@ -228,6 +253,11 @@ export class GameView {
 				const hit = victim.lastHit;
 				this.blood.spill(e.point, hit?.dirX ?? 0, hit?.dirZ ?? 0, e.damage, this.stoodOn[e.victim] ?? 0);
 				this.fighters[e.victim]?.injure(victim, e.damage);
+			}
+			// A bystander killed: blood thrown up as they land, and the pool they lie in.
+			if (e.type === "bystanderDown") {
+				this.blood.spill({ x: e.point.x, y: e.point.y + 0.3, z: e.point.z }, 0, 0, 60, e.point.y);
+				this.blood.pool(e.point.x, e.point.z, e.point.y);
 			}
 			if (e.type === "propHit") this.props?.dent(e.prop, e.point, e.strength);
 			else if (e.type === "hit" && e.strength >= 0.55) this.fightCamera.punch(e.strength);
@@ -450,8 +480,34 @@ export class GameView {
 		);
 		this.blood.reset();
 		this.stoodOn.fill(0);
+		// Walls are solid to the camera behind the player: it keeps to the near side of them.
+		const walls = this.city;
+		this.fightCamera.sight = walls ? (from, to) => walls.clearTo(from, to) : null;
 		this.fightCamera.snap();
+		const opponent = sim.fighters[1 - this.follow];
+		if (opponent) (this.marker.material as THREE.MeshBasicMaterial).color.setHex(opponent.def.look.accent);
+		this.marker.visible = false;
 		this.effects.clear();
+	}
+
+	/**
+	 * The marker over the opponent's head, for when a building stands between
+	 * them and the camera: drawn over everything, so the player always knows
+	 * where they are. Hidden while they're in plain sight.
+	 */
+	private mark(chest: Readonly<Vec3> | undefined, dt: number): void {
+		const hidden = chest !== undefined && this.city !== null && this.city.clearTo(this.camera.position, chest) < 1;
+		// (A moment's grace either way, so it doesn't flicker as they pass a corner.)
+		this.markerShown += ((hidden ? 1 : 0) - this.markerShown) * (1 - Math.exp(-10 * dt));
+		this.marker.visible = this.markerShown > 0.05 && chest !== undefined;
+		if (!this.marker.visible || !chest) return;
+		this.markerTime += dt;
+		const size = this.markerShown * (1 + 0.12 * Math.sin(this.markerTime * 6));
+		this.marker.position.set(chest.x, chest.y + 1.25 + 0.08 * Math.sin(this.markerTime * 3), chest.z);
+		this.marker.rotation.y = this.markerTime * 2.2;
+		// (The same size on screen however far off they are, within reason.)
+		const far = this.camera.position.distanceTo(this.marker.position);
+		this.marker.scale.setScalar(size * Math.max(1, far / 12));
 	}
 
 	private setProps(sim: Sim): void {
@@ -513,10 +569,14 @@ export class GameView {
 		if (this.clearance) for (const f of this.fighters) f.keepClear(this.clearance);
 		this.crowdView.update(this.terrain, dt);
 		const t2 = performance.now();
-		const [a, b] = this.fighters;
+		// (The one the camera stays with comes first.)
+		const order = this.follow === 1 ? [1, 0] : [0, 1];
+		const a = this.fighters[order[0] as number];
+		const b = this.fighters[order[1] as number];
 		if (a && b) {
 			// Feet and head of each fighter: the camera keeps all of them in frame.
-			const points = this.fighters.flatMap((view, i) => {
+			const points = order.flatMap((i) => {
+				const view = this.fighters[i] as FighterView;
 				const p = view.root.position;
 				const def = sim.fighters[i]?.def;
 				const top = def ? 2 * centreOffset(def) : 1.8;
@@ -537,13 +597,17 @@ export class GameView {
 				inTheWay,
 			);
 		}
-		// Each fighter's chest: a building in the way of either fades out.
+		// Each fighter's chest. Side-on (the title screen's fight), a building in the way of either is cut
+		// open. Behind the player nothing is: the camera keeps out of buildings instead, and an opponent a
+		// building hides is marked over their head.
 		const chests = this.fighters.map((f) => ({
 			x: f.root.position.x,
 			y: f.root.position.y + 1.2,
 			z: f.root.position.z,
 		}));
-		this.city?.update(alpha, this.camera, chests, realDt);
+		const chase = this.fightCamera.chase;
+		this.city?.update(alpha, this.camera, chase ? NOBODY : chests, realDt);
+		this.mark(chase ? chests[1 - this.follow] : undefined, realDt);
 		this.props?.update(alpha, dt, this.terrain);
 		this.effects.update(dt, this.camera);
 		for (const [i, f] of sim.fighters.entries()) {

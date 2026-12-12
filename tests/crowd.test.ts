@@ -77,13 +77,14 @@ describe("the crowd", () => {
 		expect(p.mood).toBe("walk");
 	});
 
-	it("is bowled over by a body going past fast, lies there, then gets up and runs", () => {
+	it("is bowled over by a fighter running into them, lies there, then gets up and runs", () => {
 		const c = crowd();
 		const p = c.people[0];
 		if (!p) throw new Error("nobody");
 		p.x = 0;
 		p.z = 0;
-		c.step(1 / 60, [{ x: 0.6, y: 0, z: 0, speed: 12 }], walls);
+		// (A run, not a sprint: that's survivable.)
+		c.step(1 / 60, [{ x: 0.6, y: 0, z: 0, speed: 8 }], walls);
 		expect(p.mood).toBe("fly");
 		const moods = new Set<string>();
 		let highest = 0;
@@ -114,6 +115,90 @@ describe("the crowd", () => {
 		expect(near.vx).toBeGreaterThan(0);
 		expect(far.mood).toBe("flee");
 		expect(away.mood).toBe("walk");
+	});
+
+	it("is killed by a body going past faster than a run: they lie where they land for good", () => {
+		const c = crowd();
+		const p = c.people[0];
+		if (!p) throw new Error("nobody");
+		p.x = 0;
+		p.z = 0;
+		expect(CROWD.killSpeed).toBeGreaterThan(CROWD.bowlSpeed);
+		c.step(1 / 60, [{ x: 0.6, y: 0, z: 0, speed: CROWD.killSpeed + 2 }], walls);
+		expect(p.mood).toBe("fly");
+		for (let i = 0; i < 60 * 3; i++) c.step(1 / 60, nobody, walls);
+		expect(p.mood).toBe("dead");
+		expect(c.dead).toBe(1);
+		// Reported once, to whoever asks.
+		expect(c.takeFallen([])).toEqual([0]);
+		expect(c.takeFallen([])).toEqual([]);
+		// And there they stay: flat on the ground, whatever happens round them.
+		const lay = { x: p.x, z: p.z };
+		c.scare({ x: p.x + 0.5, y: 0, z: p.z }, 12, 6);
+		c.strike({ x: p.x, y: 0.2, z: p.z }, 1, 1, 0, 8);
+		for (let i = 0; i < 60 * 20; i++) c.step(1 / 60, [{ x: p.x + 0.4, y: 0, z: p.z, speed: 14 }], walls);
+		expect(p.mood).toBe("dead");
+		expect({ x: p.x, z: p.z }).toEqual(lay);
+		expect(p.y).toBe(0);
+		expect(p.tumble).toBeCloseTo(Math.PI / 2, 5);
+		expect(c.grabbable(0)).toBe(false);
+		expect(c.dead).toBe(1);
+	});
+
+	it("is killed by a blast, a strike or anything thrown; those who see it run", () => {
+		const c = crowd();
+		const [blasted, struck, witness, away] = c.people;
+		if (!blasted || !struck || !witness || !away) throw new Error("nobody");
+		for (const p of c.people) {
+			p.x = 25;
+			p.z = 25;
+		}
+		blasted.x = 1;
+		blasted.z = 0;
+		struck.x = -12;
+		struck.z = 0;
+		witness.x = -12;
+		witness.z = 5;
+		witness.mood = "watch";
+		c.scare({ x: 0, y: 0, z: 0 }, 6, 3);
+		// A strike at chest height, half a metre from them: knocked the way it was going.
+		expect(c.strike({ x: -12.4, y: 1.1, z: 0 }, 0.4, 1, 0, 7)).toBe(1);
+		expect(struck.mood).toBe("fly");
+		expect(struck.vx).toBeGreaterThan(3);
+		// (Too high, or too far, it misses.)
+		expect(c.strike({ x: 25, y: 4, z: 25 }, 0.4, 1, 0, 7)).toBe(0);
+		expect(c.strike({ x: 20, y: 1, z: 20 }, 0.4, 1, 0, 7)).toBe(0);
+		for (let i = 0; i < 60 * 3; i++) c.step(1 / 60, nobody, walls);
+		expect(blasted.mood).toBe("dead");
+		expect(struck.mood).toBe("dead");
+		expect(c.dead).toBe(2);
+		expect(c.takeFallen([]).sort()).toEqual([0, 1]);
+		// The one stood watching nearby took fright; the far-off ones didn't.
+		const moodNow: string = witness.mood;
+		expect(moodNow === "flee" || witness.ring > CROWD.ring[1] || !witness.settled).toBe(true);
+		expect(away.mood).not.toBe("dead");
+	});
+
+	it("thrown, they don't get up; set down, they do", () => {
+		const c = crowd();
+		const [thrown, dropped] = c.people;
+		if (!thrown || !dropped) throw new Error("nobody");
+		for (const [k, fatal] of [
+			[0, true],
+			[1, false],
+		] as const) {
+			c.take(k);
+			c.carried(k, { x: k * 6, y: 2.2, z: 0 }, 0);
+			c.release(k, { x: fatal ? 9 : 0, y: 1, z: 0 }, fatal);
+		}
+		const moods = new Set<string>();
+		for (let i = 0; i < 60 * 6; i++) {
+			c.step(1 / 60, nobody, walls);
+			moods.add(dropped.mood);
+		}
+		expect(thrown.mood).toBe("dead");
+		expect([...moods]).toEqual(expect.arrayContaining(["fly", "down", "flee"]));
+		expect(dropped.mood).not.toBe("dead");
 	});
 
 	it("is the same crowd every time for the same seed", () => {

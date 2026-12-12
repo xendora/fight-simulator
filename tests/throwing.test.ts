@@ -136,14 +136,20 @@ describe("picking up and throwing", () => {
 		expect(sim.props?.position(prop).y ?? 9).toBeLessThan(1);
 	});
 
-	it("only the strong can lift a car", async () => {
+	it("either hero can lift a car; only the strong can lift a van", async () => {
 		// The first car is at (12.5, -5.5), 1.9 m wide.
-		const weak = await city([10.6, -5.5], [3, -5.5]);
+		for (const basalt of [false, true]) {
+			const sim = await city([10.6, -5.5], [3, -5.5], basalt);
+			const events = run(sim, THROW.lift + 4, press(Button.Grab));
+			expect(of(events, "propLift")).toHaveLength(1);
+			expect(sim.props?.kind(sim.fighters[0].holding)).toBe("car");
+		}
+		// The van is at (12.6, 7.6), 2.1 m wide.
+		const weak = await city([10.6, 7.6], [3, 7.6]);
 		expect(of(run(weak, 30, press(Button.Grab)), "propLift")).toHaveLength(0);
-		const strong = await city([10.6, -5.5], [3, -5.5], true);
-		const events = run(strong, THROW.lift + 4, press(Button.Grab));
-		expect(of(events, "propLift")).toHaveLength(1);
-		expect(strong.props?.kind(strong.fighters[0].holding)).toBe("car");
+		const strong = await city([10.6, 7.6], [3, 7.6], true);
+		expect(of(run(strong, THROW.lift + 4, press(Button.Grab)), "propLift")).toHaveLength(1);
+		expect(strong.props?.kind(strong.fighters[0].holding)).toBe("van");
 	});
 
 	it("a car thrown at someone knocks them flying", async () => {

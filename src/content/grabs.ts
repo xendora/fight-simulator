@@ -121,6 +121,8 @@ export const SUPER_HURL = {
 	duration: 68,
 	/** The swing starts slow and whips up: the turn made by frame f is (f / release) to this power. */
 	whip: 1.6,
+	/** The one swung moves no further than this in a frame (metres): fast, but never a leap. */
+	catchUp: 0.29,
 	/** How far in front of the grabber the one swung is held, at the start and by the end (a share of the usual hold). */
 	arm: [1, 1.5] as const,
 	/** How fast they fly (m/s), and the frames it takes to get to that speed. */

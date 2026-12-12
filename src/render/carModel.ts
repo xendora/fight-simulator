@@ -23,6 +23,9 @@ interface Panel {
 	half: THREE.Vector3;
 	/** Sags as the car is crushed (the cabin and roof). */
 	sags: boolean;
+	/** The whole part this is a piece of (see `part`): where its middle is along the car, and half its length. */
+	middle: number;
+	reach: number;
 }
 
 interface Shard {
@@ -136,6 +139,17 @@ function shatteredGlass(): THREE.CanvasTexture {
 
 export class CarModel {
 	readonly root = new THREE.Group();
+	/**
+	 * The car is built in two: everything ahead of its middle, and everything
+	 * behind. Whole, the two sit together and it is one car; cut in two by a
+	 * tear-through dash (`slice`), they come apart.
+	 */
+	private readonly front = new THREE.Group();
+	private readonly rear = new THREE.Group();
+	/** How far apart the two halves are, 0 (whole) to 1, where that's heading, and which way they've slewed. */
+	private apart = 0;
+	private cut = 0;
+	private slew = 1;
 	private readonly panels: Panel[] = [];
 	private readonly paint: THREE.MeshStandardMaterial;
 	private readonly baseColor: THREE.Color;
@@ -169,25 +183,24 @@ export class CarModel {
 		this.paint = new THREE.MeshStandardMaterial({ color, roughness: 0.35, metalness: 0.4 });
 		this.glass = new THREE.MeshStandardMaterial({ color: 0x24303c, roughness: 0.15, metalness: 0.3 });
 		this.lights = new THREE.MeshStandardMaterial({ color: 0xfff4c2, emissive: 0xffe9a0, emissiveIntensity: 1.2 });
-		const body = this.panel(new THREE.BoxGeometry(h.x * 2, h.y * 1.05, h.z * 2, 10, 5, 20), this.paint, false);
-		body.position.y = -h.y * 0.25;
+		this.root.add(this.front, this.rear);
+		this.part(h.x * 2, h.y * 1.05, h.z * 2, [10, 5, 20], this.paint, false, -h.y * 0.25, 0);
 		const cabinLength = long ? 1.5 : 1.05;
 		const cabinAt = long ? -0.22 : -0.08;
-		const cabin = this.panel(
-			new THREE.BoxGeometry(h.x * 1.78, h.y * 0.8, h.z * cabinLength, 8, 5, 10),
+		this.part(
+			h.x * 1.78,
+			h.y * 0.8,
+			h.z * cabinLength,
+			[8, 5, 10],
 			long ? this.paint : this.glass,
 			true,
+			h.y * 0.62,
+			h.z * cabinAt,
 		);
-		cabin.position.set(0, h.y * 0.62, h.z * cabinAt);
-		const roof = this.panel(
-			new THREE.BoxGeometry(h.x * 1.8, 0.06, h.z * (cabinLength - 0.05), 8, 1, 10),
-			this.paint,
-			true,
-		);
-		roof.position.set(0, h.y * 1.02, h.z * cabinAt);
+		this.part(h.x * 1.8, 0.06, h.z * (cabinLength - 0.05), [8, 1, 10], this.paint, true, h.y * 1.02, h.z * cabinAt);
 		if (long) {
 			// A van's windscreen and side windows, on the front of its box.
-			const screen = this.add(new THREE.Mesh(new THREE.BoxGeometry(h.x * 1.6, h.y * 0.5, 0.04), this.glass));
+			const screen = this.add(new THREE.Mesh(new THREE.BoxGeometry(h.x * 1.6, h.y * 0.5, 0.04), this.glass), true);
 			screen.position.set(0, h.y * 0.66, h.z * (cabinAt + cabinLength / 2) + 0.02);
 		}
 		for (const [sx, sz] of [
@@ -196,16 +209,42 @@ export class CarModel {
 			[1, -1],
 			[-1, -1],
 		] as const) {
-			const wheel = this.add(new THREE.Mesh(new THREE.CylinderGeometry(0.36, 0.36, 0.26, 14), tyre));
+			const wheel = this.add(new THREE.Mesh(new THREE.CylinderGeometry(0.36, 0.36, 0.26, 14), tyre), sz > 0);
 			outline(wheel, 0.02);
 			wheel.rotation.z = Math.PI / 2;
 			wheel.position.set(sx * (h.x - 0.08), -h.y + 0.36, sz * h.z * 0.62);
 			this.wheels.push(wheel);
 		}
 		for (const sx of [1, -1]) {
-			const lamp = this.add(new THREE.Mesh(new THREE.BoxGeometry(0.3, 0.12, 0.05), this.lights));
+			const lamp = this.add(new THREE.Mesh(new THREE.BoxGeometry(0.3, 0.12, 0.05), this.lights), true);
 			lamp.position.set(sx * h.x * 0.6, -h.y * 0.05, h.z + 0.01);
 		}
+	}
+
+	/**
+	 * Cut in two across the middle (or whole again): the halves ease apart,
+	 * each dropping its cut end to the road and slewing a little, `side` (+1
+	 * or −1) saying which way.
+	 */
+	slice(on: boolean, side = 1): void {
+		if (on && this.cut === 0) this.slew = side;
+		this.cut = on ? 1 : 0;
+		if (!on && this.apart !== 0) {
+			this.apart = 0;
+			this.sit();
+		}
+	}
+
+	/** Put the two halves where they are for how far apart they've come. */
+	private sit(): void {
+		const a = this.apart * this.apart * (3 - 2 * this.apart);
+		// Each half pivots on its own axle, so its cut end goes down and its wheels stay on the road.
+		const axle = this.h.z * 0.62;
+		const tip = 0.1 * a;
+		this.front.rotation.set(-tip, 0.14 * this.slew * a, 0.03 * a);
+		this.front.position.set(0.14 * this.slew * a, axle * Math.sin(-tip), 0.26 * a);
+		this.rear.rotation.set(tip, 0.1 * this.slew * a, -0.04 * a);
+		this.rear.position.set(-0.1 * this.slew * a, -axle * Math.sin(tip), -0.26 * a);
 	}
 
 	/** How damaged it looks, 0 (as new) to 1 (wrecked). */
@@ -287,8 +326,13 @@ export class CarModel {
 		if (strength > 0.45) this.knockOff(at, strength);
 	}
 
-	/** Bits flying, smoke rising. */
+	/** Bits flying, smoke rising, and its halves coming apart if it's been cut. */
 	update(dt: number): void {
+		if (this.apart !== this.cut && dt > 0) {
+			this.apart += (this.cut - this.apart) * (1 - Math.exp(-9 * dt));
+			if (Math.abs(this.cut - this.apart) < 0.005) this.apart = this.cut;
+			this.sit();
+		}
 		for (const s of this.shards) {
 			s.age += dt;
 			s.vel.y -= 9.8 * dt;
@@ -350,6 +394,9 @@ export class CarModel {
 		this.puffs.length = 0;
 		this.smokeClock = 0;
 		this.burning = false;
+		this.cut = 0;
+		this.apart = 0;
+		this.sit();
 		this.level = -1;
 		this.setDamage(0);
 	}
@@ -433,8 +480,9 @@ export class CarModel {
 					const middle = 1 - Math.min(1, Math.abs(bx) / p.half.x) * 0.5;
 					y -= (d * d * 0.18 + (wrecked ? 0.2 : 0)) * middle * up;
 				}
-				// Crumpled ends.
-				if (Math.abs(bz) > p.half.z * 0.75) z -= Math.sign(bz) * d * 0.12;
+				// Crumpled ends (the ends of the car: not where its two halves meet).
+				const along = p.mesh.position.z + bz - p.middle;
+				if (Math.abs(along) > p.reach * 0.75) z -= Math.sign(along) * d * 0.12;
 				x += p.dent[v] as number;
 				y += p.dent[v + 1] as number;
 				z += p.dent[v + 2] as number;
@@ -445,8 +493,45 @@ export class CarModel {
 		}
 	}
 
-	private panel(geo: THREE.BoxGeometry, material: THREE.Material, sags: boolean): THREE.Mesh {
-		const mesh = this.add(new THREE.Mesh(geo, material));
+	/**
+	 * A part of the bodywork (a box `length` long, its middle `at` along the
+	 * car and `y` up it), built as a piece ahead of the car's middle and a
+	 * piece behind, which meet there.
+	 */
+	private part(
+		width: number,
+		height: number,
+		length: number,
+		segments: readonly [number, number, number],
+		material: THREE.Material,
+		sags: boolean,
+		y: number,
+		at: number,
+	): void {
+		const from = at - length / 2;
+		const to = at + length / 2;
+		for (const [z0, z1, ahead] of [
+			[Math.max(from, 0), to, true],
+			[from, Math.min(to, 0), false],
+		] as const) {
+			const piece = z1 - z0;
+			if (piece < 0.02) continue;
+			const along = Math.max(1, Math.round((segments[2] * piece) / length));
+			const geo = new THREE.BoxGeometry(width, height, piece, segments[0], segments[1], along);
+			const mesh = this.panel(geo, material, sags, ahead, at, length / 2);
+			mesh.position.set(0, y, (z0 + z1) / 2);
+		}
+	}
+
+	private panel(
+		geo: THREE.BoxGeometry,
+		material: THREE.Material,
+		sags: boolean,
+		ahead: boolean,
+		middle: number,
+		reach: number,
+	): THREE.Mesh {
+		const mesh = this.add(new THREE.Mesh(geo, material), ahead);
 		// Its ink outline shares the panel's own shape (so it dents with it), drawn a touch bigger.
 		const line = new THREE.Mesh(geo, INK);
 		const p0 = geo.parameters;
@@ -460,14 +545,17 @@ export class CarModel {
 			dent: new Float32Array(base.length),
 			half: new THREE.Vector3(p.width / 2, p.height / 2, p.depth / 2),
 			sags,
+			middle,
+			reach,
 		});
 		return mesh;
 	}
 
-	private add(m: THREE.Mesh): THREE.Mesh {
+	/** Add a piece to the half of the car it belongs to. */
+	private add(m: THREE.Mesh, ahead: boolean): THREE.Mesh {
 		m.castShadow = true;
 		m.receiveShadow = true;
-		this.root.add(m);
+		(ahead ? this.front : this.rear).add(m);
 		return m;
 	}
 }

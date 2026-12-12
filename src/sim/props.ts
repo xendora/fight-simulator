@@ -17,6 +17,10 @@ interface Prop {
 	heldBy: number;
 	/** Thrown: by whom (-1 when not flying dangerously), and the tick it left their hands. */
 	thrownBy: number;
+	/** Thrown (not set down) since it was last picked up. */
+	wasThrown: boolean;
+	/** Cut in two by a tear-through dash: a wreck in two pieces, in nobody's way. */
+	sliced: boolean;
 	thrownAt: number;
 	/** Where it was picked up from, for the lift. */
 	liftFrom: Vec3;
@@ -34,6 +38,14 @@ export interface PropBox {
 }
 
 export type PropHit = { broke: boolean; damage: number };
+
+/**
+ * Collision groups (membership in the high half, what it collides with in
+ * the low). Fighters' bodies are in a group of their own, so that something
+ * can be solid to everything but them.
+ */
+export const FIGHTER_GROUPS = 0x0002ffff;
+const CLEAR_OF_FIGHTERS = 0x0001fffd;
 
 /**
  * The street props, as bodies in the simulation's physics world. Cars,
@@ -90,6 +102,8 @@ export class Props {
 				broken: false,
 				heldBy: -1,
 				thrownBy: -1,
+				wasThrown: false,
+				sliced: false,
 				thrownAt: 0,
 				liftFrom: { x: 0, y: 0, z: 0 },
 				fuse: -1,
@@ -107,6 +121,8 @@ export class Props {
 				broken: false,
 				heldBy: -1,
 				thrownBy: -1,
+				wasThrown: false,
+				sliced: false,
 				thrownAt: 0,
 				liftFrom: { x: 0, y: 0, z: 0 },
 				fuse: -1,
@@ -171,7 +187,9 @@ export class Props {
 			const p = this.list[i] as Prop;
 			if (!p.body || p.heldBy >= 0 || p.thrownBy >= 0) continue;
 			const v = p.body.linvel();
-			this.crowd.release(i - this.firstPerson, { x: v.x, y: v.y, z: v.z });
+			// (Thrown, they don't get up from it; set down, they do.)
+			this.crowd.release(i - this.firstPerson, { x: v.x, y: v.y, z: v.z }, p.wasThrown);
+			p.wasThrown = false;
 			this.byCollider.delete(p.collider);
 			this.world.removeRigidBody(p.body);
 			p.body = null;
@@ -214,7 +232,36 @@ export class Props {
 		const i = this.byCollider.get(colliderHandle);
 		if (i === undefined) return false;
 		const p = this.list[i] as Prop;
-		return p.body !== null && !(p.spec.breaks === "snap" && p.broken) && p.heldBy < 0 && p.thrownBy < 0;
+		return p.body !== null && !(p.spec.breaks === "snap" && p.broken) && !p.sliced && p.heldBy < 0 && p.thrownBy < 0;
+	}
+
+	/** Has it been cut in two (see `slice`)? */
+	sliced(i: number): boolean {
+		return (this.list[i] as Prop).sliced;
+	}
+
+	/**
+	 * Cut a car or a van in two: it's a wreck from now on, but one that never
+	 * burns or blows up (it was cut, not smashed), and its two halves are in
+	 * nobody's way. Shoved by `impulse`. False if it can't be cut (it isn't
+	 * something that leaves a wreck, or it has been already).
+	 */
+	slice(i: number, impulse: Vec3): boolean {
+		const p = this.list[i] as Prop;
+		if (!p.body || p.sliced || p.spec.breaks !== "wreck" || this.personOf(i) >= 0 || p.exploded) return false;
+		p.sliced = true;
+		p.broken = true;
+		p.health = 0;
+		p.fuse = -1;
+		p.heldBy = -1;
+		p.thrownBy = -1;
+		// (Two dead halves: it's shoved a little, and settles where it is and not down the street. Fighters'
+		// bodies no longer touch it at all, or the one who cut it would plough it along in front of them.)
+		p.body.setLinearDamping(7);
+		p.body.setAngularDamping(7);
+		this.world.getCollider(p.collider)?.setCollisionGroups(CLEAR_OF_FIGHTERS);
+		if (p.body.isDynamic()) p.body.applyImpulse(impulse, true);
+		return true;
 	}
 
 	half(i: number): Vec3 {
@@ -286,6 +333,7 @@ export class Props {
 		p.body.setLinvel(vel, true);
 		p.body.setAngvel({ x: thrown ? vel.z * 0.3 : 0, y: thrown ? 2 : 0, z: thrown ? -vel.x * 0.3 : 0 }, true);
 		p.thrownBy = thrown ? by : -1;
+		p.wasThrown = thrown;
 		p.thrownAt = tick;
 	}
 

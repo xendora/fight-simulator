@@ -281,6 +281,19 @@ export class Effects {
 					this.say(e.point, ["FWOOOSH!", "HEAVE!"], "#f2b632", 1);
 					this.kick(0.25);
 					break;
+				case "tear":
+					this.say(
+						{ x: e.point.x, y: e.point.y + 1.4, z: e.point.z },
+						["RRRIP!", "SHRAAK!", "ZWOOSH!"],
+						"#4ff3ff",
+						0.8,
+					);
+					this.kick(0.2);
+					break;
+				case "propSliced":
+					this.say({ x: e.point.x, y: e.point.y + 1, z: e.point.z }, ["SLICE!", "SHINNG!"], "#e8e2d0", 1);
+					this.kick(0.35);
+					break;
 			}
 		}
 	}

@@ -1,6 +1,6 @@
 import { DAMAGE, strengthOf, units } from "../content/damage";
 import { bodyScale, fighterHeight } from "../content/fighters";
-import { FLOW } from "../content/flow";
+import { FLOW, SPRINT } from "../content/flow";
 import { GRAB, grabFrames } from "../content/grabs";
 import {
 	type AttackButton,
@@ -25,9 +25,12 @@ import {
 	freeAction,
 	leap,
 	locomotion,
+	restSprint,
+	runUp,
 	setAction,
 } from "./fighter";
 import { Button, type InputFrame, isHeld } from "./input";
+import { startTear, tearMove } from "./tear";
 import { DT } from "./time";
 import type { Vec3 } from "./vec";
 
@@ -77,6 +80,9 @@ export interface CombatContext {
 	arenaHalf?: number;
 	/** The height of the top of the arena's boundary walls. */
 	wallTop?: number;
+	/** Every blow does this share of its damage, and nobody is knocked out before this tick (see Rules). */
+	damageScale?: number;
+	noKoBefore?: number;
 	/** The super hurl needs no meter (training). */
 	freeSuper?: boolean;
 }
@@ -106,9 +112,19 @@ export function starterFor(
 	return STARTERS.ground[button][stickToward(f, opp, moveX, moveZ)];
 }
 
+/** The run a fighter has behind them goes into what they start now (0 to 1), and is spent. */
+function spendRun(f: FighterState): number {
+	const run = runUp(f);
+	f.sprint = 0;
+	f.sprintKeep = 0;
+	return run;
+}
+
 function startMove(f: FighterState, id: MoveId, ctx: CombatContext, opp?: FighterState): void {
 	const move = MOVES[id];
+	const run = spendRun(f);
 	setAction(f, "attack", totalFrames(move), id);
+	if (run > 0) f.action.runUp = run;
 	if (move.air) f.airMoves++;
 	else if (opp) f.action.lungeSpeed = stepIn(f, opp, move);
 	f.buffer = null;
@@ -138,7 +154,9 @@ function stepIn(f: FighterState, opp: FighterState, move: MoveDef): number | und
 	// (It has to be there by the time the strike is out.)
 	const frames = Math.max(1, Math.min(to, move.startup + 1) - from);
 	const need = (dist - reach) / (frames * DT);
-	if (need <= (move.lunge?.speed ?? 0) || need > FLOW.stepInSpeed) return undefined;
+	// (Off a run they're carried in from further away: as fast as they were running.)
+	const most = f.action.runUp ? Math.max(FLOW.stepInSpeed, f.def.runSpeed * SPRINT.speed) : FLOW.stepInSpeed;
+	if (need <= (move.lunge?.speed ?? 0) || need > most) return undefined;
 	return need;
 }
 
@@ -168,7 +186,10 @@ export function decide(f: FighterState, opp: FighterState, input: InputFrame, ct
 
 	switch (a.kind) {
 		case "free": {
-			if (b && (b.button === "Punch" || b.button === "Kick")) {
+			if (b?.button === "Tear") {
+				// (On the ground or in the air alike.)
+				startTear(f, b.moveX, b.moveZ, ctx);
+			} else if (b && (b.button === "Punch" || b.button === "Kick")) {
 				strikeFromBuffer(f, opp, ctx);
 			} else if (!f.grounded && b?.button === "Dodge") {
 				startStomp(f, ctx);
@@ -184,7 +205,9 @@ export function decide(f: FighterState, opp: FighterState, input: InputFrame, ct
 			break;
 		}
 		case "guard": {
-			if (b && (b.button === "Punch" || b.button === "Kick")) {
+			if (b?.button === "Tear") {
+				startTear(f, b.moveX, b.moveZ, ctx);
+			} else if (b && (b.button === "Punch" || b.button === "Kick")) {
 				strikeFromBuffer(f, opp, ctx);
 			} else if (b?.button === "Grab") {
 				if (wantsPounce(f, opp, b.moveX, b.moveZ)) startPounce(f, ctx);
@@ -265,6 +288,12 @@ export function decide(f: FighterState, opp: FighterState, input: InputFrame, ct
 			if (a.frame >= a.duration || (a.riseAsked && still && a.frame >= FLOW.quickRise)) setAction(f, "getup", GETUP);
 			break;
 		}
+		case "tear":
+			if (a.frame >= a.duration) {
+				f.action = freeAction();
+				decide(f, opp, input, ctx);
+			}
+			break;
 		case "dodge":
 			// A strike or grab can come straight out of the end of a dodge.
 			if (a.frame >= FLOW.dashAttackFrom && a.frame < a.duration && f.grounded && b) {
@@ -459,11 +488,22 @@ function holdCharge(f: FighterState, move: MoveDef, held: boolean, ctx: CombatCo
 
 /** Damage, knockback and stagger multipliers for a strike: more for a charged one. */
 function chargeBoost(a: FighterState["action"]): { damage: number; knockback: number; full: boolean } {
-	if (a.power === undefined) return { damage: 1, knockback: 1, full: false };
+	// A running start multiplies it too: by how long the run was (see SPRINT).
+	const ran = runBoost(a.runUp ?? 0);
+	if (a.power === undefined) return ran;
 	return {
-		damage: range(CHARGE.damage, a.power),
-		knockback: range(CHARGE.knockback, a.power),
-		full: a.power >= CHARGE.full,
+		damage: range(CHARGE.damage, a.power) * ran.damage,
+		knockback: range(CHARGE.knockback, a.power) * ran.knockback,
+		full: a.power >= CHARGE.full || ran.full,
+	};
+}
+
+/** What a run-up does to the blow at the end of it: `run` is how much of the longest run it was, 0 to 1. */
+export function runBoost(run: number): { damage: number; knockback: number; full: boolean } {
+	return {
+		damage: 1 + (SPRINT.damage - 1) * run,
+		knockback: 1 + (SPRINT.knockback - 1) * run,
+		full: run >= SPRINT.floors,
 	};
 }
 
@@ -483,7 +523,9 @@ function wantsPounce(f: FighterState, opp: FighterState, moveX: number, moveZ: n
 }
 
 function startPounce(f: FighterState, ctx: CombatContext): void {
+	const run = spendRun(f);
 	setAction(f, "pounce");
+	if (run > 0) f.action.runUp = run;
 	f.buffer = null;
 	ctx.events.push({ type: "pounce", tick: ctx.tick, who: f.index });
 }
@@ -564,6 +606,7 @@ export function act(f: FighterState, input: InputFrame): Vec3 {
 		f.jumpCharge = 0;
 		f.gliding = false;
 		f.wallRun = null;
+		restSprint(f);
 	}
 	switch (a.kind) {
 		case "free":
@@ -601,6 +644,8 @@ export function act(f: FighterState, input: InputFrame): Vec3 {
 			f.vel.z = (a.dirZ ?? 0) * DODGE_SPEED * t;
 			return fall(f);
 		}
+		case "tear":
+			return tearMove(f);
 		case "launched":
 			return coast(f, 0);
 		case "knockdown":
@@ -930,7 +975,9 @@ function applyBlock({ attacker, victim, move, point }: Contact, ctx: CombatConte
 	setAction(victim, "blockstun", move.blockstun);
 	const boost = chargeBoost(attacker.action);
 	// Some gets through a block, but blocking never finishes anyone.
-	const chip = Math.round(units(move.damage) * DAMAGE.chip * attacker.def.power * boost.damage);
+	const chip = Math.round(
+		units(move.damage) * DAMAGE.chip * attacker.def.power * boost.damage * (ctx.damageScale ?? 1),
+	);
 	victim.hp = Math.max(1, victim.hp - chip);
 	const fwd = forwardOf(attacker);
 	const push = (move.knockback[0] * 0.6 * boost.knockback) / victim.def.weight;
@@ -971,7 +1018,7 @@ function applyHit({ attacker, victim, move, point }: Contact, counter: boolean, 
 	const damage = hurt(
 		victim,
 		units(move.damage) * attacker.def.power * (counter ? DAMAGE.counter : 1) * boost.damage,
-		ctx.tick,
+		ctx,
 	);
 
 	const fwd = forwardOf(attacker);
@@ -1043,6 +1090,7 @@ function applyHit({ attacker, victim, move, point }: Contact, counter: boolean, 
 		comboDamage: victim.comboDamage,
 		point,
 		strength,
+		runUp: attacker.action.runUp,
 	});
 }
 
@@ -1051,15 +1099,24 @@ function applyHit({ attacker, victim, move, point }: Contact, counter: boolean, 
  * combo cap leaves room for the bonus: hits stop doing damage once the combo
  * has taken its share. Returns the damage actually dealt.
  */
-export function hurt(v: FighterState, hp: number, tick: number): number {
+export function hurt(
+	v: FighterState,
+	hp: number,
+	ctx: Pick<CombatContext, "tick" | "damageScale" | "noKoBefore">,
+): number {
 	const room = Math.max(0, comboCap(v) - v.comboDamage);
-	const dealt = Math.round(Math.min(hp, room));
+	let dealt = Math.round(Math.min(hp * (ctx.damageScale ?? 1), room));
+	// (A fight that has a while to run yet: nothing finishes them before it has.)
+	if (tooSoon(ctx)) dealt = Math.min(dealt, Math.max(0, v.hp - 1));
 	v.hp = Math.max(0, v.hp - dealt);
 	v.comboHits++;
 	v.comboDamage += dealt;
-	v.lastHitTick = tick;
+	v.lastHitTick = ctx.tick;
 	return dealt;
 }
+
+/** Is it too early in the fight for a knockout (see Rules.noKoBefore)? */
+const tooSoon = (ctx: Pick<CombatContext, "tick" | "noKoBefore">) => ctx.tick < (ctx.noKoBefore ?? 0);
 
 /** Most of this fighter's health one combo can take, bonus included. */
 const comboCap = (v: FighterState) => DAMAGE.comboCap * v.def.maxHp;
@@ -1070,7 +1127,8 @@ const comboCap = (v: FighterState) => DAMAGE.comboCap * v.def.maxHp;
  */
 function endCombo(v: FighterState, ctx: CombatContext): void {
 	if (v.comboHits < DAMAGE.comboMinHits || v.koed) return;
-	const bonus = Math.round(Math.max(0, Math.min(v.comboDamage * (DAMAGE.comboBonus - 1), comboCap(v) - v.comboDamage)));
+	let bonus = Math.round(Math.max(0, Math.min(v.comboDamage * (DAMAGE.comboBonus - 1), comboCap(v) - v.comboDamage)));
+	if (tooSoon(ctx)) bonus = Math.min(bonus, Math.max(0, v.hp - 1));
 	v.hp = Math.max(0, v.hp - bonus);
 	const by = (1 - v.index) as 0 | 1;
 	ctx.events.push({

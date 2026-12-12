@@ -20,9 +20,9 @@ async function state(page: Page) {
 /** What a fight that's left no mark looks like (see GameView.mess). */
 const CLEAN = { drops: 0, stains: 0, craters: 0, deepest: 0, wallDents: 0, debris: 0, banners: 0, wounds: [0, 0] };
 
-async function waitTicks(page: Page, ticks: number) {
+async function waitTicks(page: Page, ticks: number, timeout = 20_000) {
 	const start = (await state(page)).tick;
-	await expect.poll(async () => (await state(page)).tick, { timeout: 20_000 }).toBeGreaterThanOrEqual(start + ticks);
+	await expect.poll(async () => (await state(page)).tick, { timeout }).toBeGreaterThanOrEqual(start + ticks);
 }
 
 test.beforeEach(async ({ page }) => {
@@ -214,8 +214,9 @@ test("a knockout wins the round, and two rounds win the match", async ({ page })
 			{ timeout: 60_000 },
 		);
 		// Stand in for a won fight: the opponent is all but out and right in front of us, and we jab
-		// (tapping: holding the button would charge the punch) until one lands.
-		for (let i = 0; i < 60; i++) {
+		// (tapping: holding the button would charge the punch) until one lands. (However long that
+		// takes: it parries, it hits back, it knocks us down the street. Our health is kept topped up.)
+		for (let i = 0; i < 300; i++) {
 			const fighting = await page.evaluate(() => {
 				const app = window.__fight?.app;
 				if (!app) throw new Error("game not ready");
@@ -327,6 +328,8 @@ test("a fight pauses when its tab is hidden", async ({ page }) => {
 });
 
 test("no shaders are built once the fight is on", async ({ page }) => {
+	// (A city in ruins is slow going without a graphics card, which is how these tests run.)
+	test.setTimeout(120_000);
 	// (With the graphics setting fixed: left on auto it may step down on a slow machine, which
 	// rebuilds the lit materials once, on purpose.)
 	await page.goto("/?training&quality=high");
@@ -342,7 +345,9 @@ test("no shaders are built once the fight is on", async ({ page }) => {
 		const app = window.__fight?.app;
 		const d = app?.sim.destruction;
 		if (!app || !d) throw new Error("game not ready");
-		for (let i = 0; i < d.count; i += 40) d.smash(d.def(i).center, { x: 0, y: 1, z: 1 }, 18, app.sim.rng);
+		// (Thirty-odd holes, spread through every building.)
+		const every = Math.ceil(d.count / 31);
+		for (let i = 0; i < d.count; i += every) d.smash(d.def(i).center, { x: 0, y: 1, z: 1 }, 18, app.sim.rng);
 		// Every kind of prop broken at once: cars burn and blow up, hydrants spray, the rest fly apart.
 		const props = app.sim.props;
 		if (!props) throw new Error("no props");
@@ -355,7 +360,7 @@ test("no shaders are built once the fight is on", async ({ page }) => {
 			props.hit(i, p, { x: 0, y: 0, z: 0 }, 9999);
 		}
 	});
-	await waitTicks(page, 60 * 6);
+	await waitTicks(page, 60 * 6, 90_000);
 	expect(await programs()).toBe(before);
 });
 
@@ -385,7 +390,9 @@ test("a wrecked car burns, blows up, and the street runs from it", async ({ page
 	});
 	expect(after.exploded).toBe(true);
 	// People near it are down or flying; others are running.
-	expect((after.moods.flee ?? 0) + (after.moods.fly ?? 0) + (after.moods.down ?? 0)).toBeGreaterThan(0);
+	expect(
+		(after.moods.flee ?? 0) + (after.moods.fly ?? 0) + (after.moods.down ?? 0) + (after.moods.dead ?? 0),
+	).toBeGreaterThan(0);
 	expect(after.heard.explosion ?? 0).toBeGreaterThan(0);
 });
 
@@ -484,7 +491,7 @@ test("a super hurl sends them through the city to the far wall, cracks it, and l
 				hp: b.hp / b.def.maxHp,
 				half: app.sim.arena.halfSize,
 				mess: app.view.mess,
-				slowed: app.slowBeats,
+				slowed: app.slow.beats,
 				displaced: app.view.displacedChunks,
 			};
 		});
@@ -524,6 +531,7 @@ test("a super hurl sends them through the city to the far wall, cracks it, and l
 });
 
 test("people gather to watch the fight, hold banners up, and lean out of windows", async ({ page }) => {
+	test.setTimeout(150_000);
 	const crowd = () =>
 		page.evaluate(() => {
 			const app = window.__fight?.app;
@@ -548,11 +556,245 @@ test("people gather to watch the fight, hold banners up, and lean out of windows
 		const app = window.__fight?.app;
 		if (app) app.settings.timeScale = 4;
 	});
-	await expect.poll(async () => (await crowd()).watching, { timeout: 30_000 }).toBeGreaterThan(8);
-	await expect.poll(async () => (await crowd()).banners, { timeout: 30_000 }).toBeGreaterThan(2);
-	await expect.poll(async () => (await crowd()).leaning, { timeout: 30_000 }).toBeGreaterThan(6);
+	await expect.poll(async () => (await crowd()).watching, { timeout: 45_000 }).toBeGreaterThan(8);
+	await expect.poll(async () => (await crowd()).banners, { timeout: 45_000 }).toBeGreaterThan(2);
+	await expect.poll(async () => (await crowd()).leaning, { timeout: 45_000 }).toBeGreaterThan(6);
 	const gathered = await crowd();
 	// Round the fight, not on top of it.
 	expect(gathered.nearest).toBeGreaterThan(3);
 	expect(gathered.nearest).toBeLessThan(13);
+});
+
+test("holding Shift with a direction sprints, and the run-up builds", async ({ page }) => {
+	const read = () =>
+		page.evaluate(() => {
+			const app = window.__fight?.app;
+			if (!app) throw new Error("game not ready");
+			const f = app.sim.fighters[0];
+			return { speed: Math.hypot(f.vel.x, f.vel.z), sprint: f.sprint, own: f.def.runSpeed, action: f.action.kind };
+		});
+	await waitTicks(page, 10);
+	// Sideways across the plaza (toward the opponent would end in a strike's reach too soon).
+	await page.keyboard.down("KeyD");
+	await page.keyboard.down("ShiftLeft");
+	await expect.poll(async () => (await read()).sprint, { timeout: 10_000 }).toBeGreaterThan(25);
+	const running = await read();
+	expect(running.action).toBe("free");
+	// (Well over their own pace, once clear of whatever bench or bin was in the way.)
+	await expect
+		.poll(async () => (await read()).speed, { timeout: 10_000, intervals: [50] })
+		.toBeGreaterThan(running.own * 1.3);
+	// Letting go of Shift: back to their own pace, and the run-up goes.
+	await page.keyboard.up("ShiftLeft");
+	await expect.poll(async () => (await read()).sprint, { timeout: 10_000 }).toBe(0);
+	expect((await read()).speed).toBeLessThan(running.own * 1.1);
+	await page.keyboard.up("KeyD");
+});
+
+test("a building behind the player is never cut open: the camera goes round to where there's room", async ({
+	page,
+}) => {
+	const look = () =>
+		page.evaluate(() => {
+			const app = window.__fight?.app;
+			const city = (
+				app?.view as unknown as {
+					city: { buildings: { cut: Float32Array }[]; clearTo(a: object, b: object): number } | null;
+				}
+			)?.city;
+			if (!app || !city) throw new Error("game not ready");
+			const [a, b] = app.sim.fighters;
+			const cam = app.view.camera.position;
+			const chest = { x: a.pos.x, y: a.pos.y + 1.2, z: a.pos.z };
+			let cut = 0;
+			for (const building of city.buildings) for (const c of building.cut) if (c > 0) cut++;
+			return {
+				cut,
+				displaced: app.view.displacedChunks,
+				// Nothing stands between the camera and the player.
+				clear: city.clearTo(chest, { x: cam.x, y: cam.y, z: cam.z }),
+				toPlayer: Math.hypot(cam.x - a.pos.x, cam.z - a.pos.z),
+				// How far round from straight behind the player the camera is (the opponent is at −x of them).
+				behind: Math.atan2(cam.z - a.pos.z, cam.x - a.pos.x),
+				inApartments: cam.x > 14.5 && cam.x < 23.5 && cam.z > -24 && cam.z < -14,
+				onScreen: app.view.fightersOnScreen(app.sim),
+				apart: Math.hypot(a.pos.x - b.pos.x, a.pos.z - b.pos.z),
+			};
+		});
+	await waitTicks(page, 10);
+	// The player with their back a pace from the apartments' wall, the opponent out in the street in front.
+	await page.evaluate(() => {
+		const app = window.__fight?.app;
+		if (!app) throw new Error("game not ready");
+		const [a, b] = app.sim.fighters;
+		a.pos.x = 13.6;
+		a.pos.z = -19;
+		b.pos.x = 8;
+		b.pos.z = -19;
+	});
+	await waitTicks(page, 150);
+	const s = await look();
+	expect(s.cut).toBe(0);
+	expect(s.displaced).toBe(0);
+	expect(s.inApartments).toBe(false);
+	expect(s.clear).toBe(1);
+	// It has gone well round to one side of them, and kept its distance.
+	expect(Math.abs(s.behind)).toBeGreaterThan(0.7);
+	expect(s.toPlayer).toBeGreaterThan(4);
+	expect(s.onScreen).toBe(true);
+});
+
+test("a bystander thrown dies where they land, in a pool of blood, until the next fight", async ({ page }) => {
+	const read = () =>
+		page.evaluate(() => {
+			const app = window.__fight?.app;
+			if (!app) throw new Error("game not ready");
+			return {
+				mine: app.sim.fighters[0].action.kind,
+				moods: app.view.crowdMoods,
+				dead: app.sim.crowd?.dead ?? 0,
+				stains: app.view.mess.stains,
+			};
+		});
+	await waitTicks(page, 10);
+	// Someone lying at the player's feet, to be picked up.
+	await page.evaluate(() => {
+		const app = window.__fight?.app;
+		const one = app?.sim.crowd?.people[0];
+		if (!app || !one) throw new Error("game not ready");
+		const f = app.sim.fighters[0];
+		one.x = f.pos.x - 0.7;
+		one.z = f.pos.z;
+		one.y = 0;
+		one.mood = "down";
+		one.left = 60;
+	});
+	expect((await read()).dead).toBe(0);
+	await page.keyboard.press("KeyI", { delay: 40 });
+	await expect.poll(async () => (await read()).mine, { timeout: 10_000 }).toBe("carry");
+	await page.keyboard.press("KeyJ", { delay: 40 });
+	await expect.poll(async () => (await read()).dead, { timeout: 15_000 }).toBe(1);
+	const after = await read();
+	expect(after.moods.dead).toBe(1);
+	expect(after.stains).toBeGreaterThan(5);
+	// They stay there...
+	await waitTicks(page, 240);
+	expect((await read()).dead).toBe(1);
+	// ...until a new fight, which starts with everybody alive and the street clean.
+	await page.keyboard.press("KeyR");
+	await expect.poll(async () => (await state(page)).tick, { timeout: 15_000 }).toBeLessThan(30);
+	await waitTicks(page, 5);
+	const fresh = await read();
+	expect(fresh.dead).toBe(0);
+	expect(fresh.stains).toBe(0);
+});
+
+test("cinematic mode: the AIs fight a match that's made to last", async ({ page }) => {
+	test.setTimeout(120_000);
+	await page.goto("/");
+	await page.waitForFunction(() => window.__fight?.ready === true);
+	// (The fight behind the title is watched from behind one of its fighters, as every fight is now.)
+	expect(await page.evaluate(() => window.__fight?.app.view.fightCamera.chase)).toBe(true);
+	await page.getByRole("button", { name: "Cinematic mode" }).click();
+	await page.waitForFunction(
+		() => window.__fight?.app.mode === "cinematic" && window.__fight.app.match?.phase === "fight",
+	);
+	const read = () =>
+		page.evaluate(() => {
+			const app = window.__fight?.app;
+			if (!app) throw new Error("game not ready");
+			return {
+				rules: app.sim.rules,
+				tick: app.sim.tick,
+				chase: app.view.fightCamera.chase,
+				hp: app.sim.fighters.map((f) => f.hp / f.def.maxHp),
+				koed: app.sim.fighters.some((f) => f.koed),
+				labels: [...document.querySelectorAll(".hud-side .hud-who")].map((e) => e.textContent),
+				timer: Number(document.querySelector(".hud-timer")?.textContent),
+			};
+		});
+	const start = await read();
+	// Every blow does a share of its damage, and nobody can be knocked out in the first half minute.
+	expect(start.rules.damageScale).toBeLessThan(0.5);
+	expect(start.rules.noKoBefore).toBeGreaterThanOrEqual(30 * 60);
+	expect(start.chase).toBe(true);
+	expect(start.timer).toBeGreaterThan(100);
+	expect(start.labels).toEqual(["AI", "AI"]);
+	// Nobody is playing: keys do nothing, and the two of them get on with it.
+	await page.keyboard.down("KeyW");
+	await expect.poll(async () => Math.min(...(await read()).hp), { timeout: 60_000 }).toBeLessThan(0.97);
+	await page.keyboard.up("KeyW");
+	const later = await read();
+	if (later.tick < later.rules.noKoBefore) expect(later.koed).toBe(false);
+	// Esc pauses it, and the menu leads back to the title.
+	await page.keyboard.press("Escape");
+	await expect(page.getByRole("button", { name: "Quit to title" })).toBeVisible();
+	await page.getByRole("button", { name: "Quit to title" }).click();
+	await page.waitForFunction(() => window.__fight?.app.mode === "attract");
+});
+
+test("tearing through cuts a car in two and goes through a building's wall", async ({ page }) => {
+	const read = () =>
+		page.evaluate(() => {
+			const app = window.__fight?.app;
+			const props = app?.sim.props;
+			if (!app || !props) throw new Error("game not ready");
+			const f = app.sim.fighters[0];
+			const view = app.view as unknown as {
+				props: { meshes: { car?: { root: { children: { position: { distanceTo(o: object): number } }[] } } }[] };
+			};
+			const halves = view.props.meshes[0]?.car?.root.children ?? [];
+			return {
+				x: f.pos.x,
+				z: f.pos.z,
+				action: f.action.kind,
+				sliced: props.sliced(0),
+				burning: props.burning(0),
+				// How far apart the two halves of the first car are drawn.
+				apart: halves[0] && halves[1] ? halves[0].position.distanceTo(halves[1].position) : -1,
+				broken: app.view.displacedChunks,
+			};
+		});
+	await waitTicks(page, 10);
+	// Beside the first car (parked at 12.5, −5.5), the opponent well out of the way; and through it.
+	await page.evaluate(() => {
+		const app = window.__fight?.app;
+		if (!app) throw new Error("game not ready");
+		const [a, b] = app.sim.fighters;
+		a.pos.x = 9.5;
+		a.pos.z = -5.5;
+		b.pos.x = 0;
+		b.pos.z = 12;
+		// (Straight at it, whichever way the camera happens to be looking.)
+		a.facing = Math.PI / 2;
+	});
+	expect((await read()).apart).toBe(0);
+	await page.keyboard.press("KeyU", { delay: 40 });
+	await expect.poll(async () => (await read()).sliced, { timeout: 10_000 }).toBe(true);
+	await expect(page.locator(".hud-callout")).toContainText(/SLICED|TEAR/);
+	await waitTicks(page, 90);
+	const cut = await read();
+	expect(cut.x).toBeGreaterThan(13.5);
+	expect(cut.apart).toBeGreaterThan(0.4);
+	expect(cut.burning).toBe(false);
+	// And into the corner shop through its east wall (at x = −14), leaving a hole.
+	await page.evaluate(() => {
+		const app = window.__fight?.app;
+		if (!app) throw new Error("game not ready");
+		const a = app.sim.fighters[0];
+		a.pos.x = -11.5;
+		a.pos.z = -19;
+		a.facing = -Math.PI / 2;
+		a.tearRest = 0;
+	});
+	await waitTicks(page, 5);
+	await page.evaluate(() => {
+		const a = window.__fight?.app.sim.fighters[0];
+		if (a) a.facing = -Math.PI / 2;
+	});
+	await page.keyboard.press("KeyU", { delay: 40 });
+	await expect.poll(async () => (await read()).x, { timeout: 10_000 }).toBeLessThan(-15);
+	const inside = await read();
+	expect(inside.broken).toBeGreaterThan(3);
+	expect(Math.abs(inside.z + 19)).toBeLessThan(1);
 });

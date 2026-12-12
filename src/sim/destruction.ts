@@ -37,6 +37,8 @@ export class Destruction {
 	private readonly loose: number[] = [];
 	/** Counts every change to which chunks are intact (for anything caching the solid shape). */
 	version = 0;
+	/** The chunks the last smash or blast broke loose (those it left unsupported too). */
+	readonly loosened: number[] = [];
 	/** Transforms for drawing: position and rotation (x, y, z, qx, qy, qz, qw) per chunk, now and a tick ago. */
 	readonly now: Float32Array;
 	readonly before: Float32Array;
@@ -111,13 +113,15 @@ export class Destruction {
 
 	/**
 	 * Break the building chunks round a point, flinging them along `dir` at
-	 * a share of `speed`. The hole's size grows with the speed. Returns how
-	 * many chunks broke (none if it was too slow).
+	 * a share of `speed`. The hole's size grows with the speed (or is `hole`
+	 * metres across its radius, if that's given). Returns how many chunks
+	 * broke (none if it was too slow).
 	 */
-	smash(point: Vec3, dir: Vec3, speed: number, rng: Rng): number {
+	smash(point: Vec3, dir: Vec3, speed: number, rng: Rng, hole?: number): number {
+		this.loosened.length = 0;
 		if (speed < SMASH.breakSpeed) return 0;
 		const k = Math.min(1, (speed - SMASH.breakSpeed) / (SMASH.fullSpeed - SMASH.breakSpeed));
-		const radius = SMASH.radius[0] + (SMASH.radius[1] - SMASH.radius[0]) * k;
+		const radius = hole ?? SMASH.radius[0] + (SMASH.radius[1] - SMASH.radius[0]) * k;
 		const len = Math.hypot(dir.x, dir.y, dir.z) || 1;
 		let broke = 0;
 		for (let i = 0; i < this.chunks.length; i++) {
@@ -141,6 +145,7 @@ export class Destruction {
 	 * unsupported falls. Returns how many chunks broke.
 	 */
 	blast(point: Vec3, radius: number, speed: number, rng: Rng): number {
+		this.loosened.length = 0;
 		let broke = 0;
 		for (let i = 0; i < this.chunks.length; i++) {
 			const c = this.chunks[i] as Chunk;
@@ -217,6 +222,7 @@ export class Destruction {
 		c.body.setLinvel(vel, true);
 		c.body.setAngvel({ x: vel.z * 0.6, y: 0, z: -vel.x * 0.6 }, true);
 		this.loose.push(i);
+		this.loosened.push(i);
 		this.version++;
 		// Too much debris: clear the oldest.
 		while (this.loose.length > SMASH.maxLoose) {

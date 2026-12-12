@@ -290,6 +290,14 @@ export class Sfx {
 					synth.whoosh(locate(e.point), 1);
 					synth.thud(locate(e.point), 0.5);
 					break;
+				case "tear":
+					synth.whoosh(locate(e.point), 0.8);
+					break;
+				case "propSliced":
+					// Metal parting: the clang of it, and the thud of the halves dropping.
+					synth.material(locate(e.point), "metal", 1, true);
+					synth.thud(locate(e.point), 0.6);
+					break;
 				case "propLift":
 					synth.whoosh(feet(e.who), 0.3);
 					break;

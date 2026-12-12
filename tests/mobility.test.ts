@@ -141,8 +141,12 @@ describe("wall-running", () => {
 			if (me.wallRun) {
 				onWall++;
 				fastest = Math.max(fastest, me.vel.y);
-				// Facing the wall (which is toward +x).
-				expect(Math.sin(me.facing)).toBeGreaterThan(0.9);
+				// Facing the wall (which is toward +x), once they've had a moment to turn to it: a quick
+				// turn, not a snap round in one frame.
+				if (onWall > 16) expect(Math.sin(me.facing)).toBeGreaterThan(0.9);
+				expect(
+					Math.abs(Math.atan2(Math.sin(me.facing - me.prevFacing), Math.cos(me.facing - me.prevFacing))),
+				).toBeLessThan(0.3);
 			}
 		});
 		expect(onWall).toBeGreaterThan(50);

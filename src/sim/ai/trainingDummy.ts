@@ -40,6 +40,11 @@ export class TrainingDummy {
 	private readonly wanderer: PlaceholderBot;
 	private blockTicks = 0;
 	private cooldown = 60;
+	/** Attack mode: ticks it could have torn through before it next does, and how many grabs it has gone for. */
+	private tearIn = 120;
+	private grabs = 0;
+	/** Attack mode: closing in at a sprint (Dodge was held last tick). */
+	private sprinting = false;
 	/** The player's knockdown last decided on, and whether to go for the leg this time. */
 	private downSeen: FighterState["action"] | null = null;
 	private legChoice = false;
@@ -95,6 +100,8 @@ export class TrainingDummy {
 	}
 
 	private attack(self: Readonly<FighterState>, other: Readonly<FighterState>, props?: Readonly<Props>): InputFrame {
+		const wasSprinting = this.sprinting;
+		this.sprinting = false;
 		const breakOut = this.hands.escape(self, 0.35);
 		if (breakOut) return breakOut;
 		const playing = this.hands.play(self, other, props);
@@ -103,6 +110,11 @@ export class TrainingDummy {
 		const dz = other.pos.z - self.pos.z;
 		const dist = Math.hypot(dx, dz) || 1;
 		if (this.cooldown > 0) this.cooldown--;
+		// The dodge a sprint starts with: Dodge stays held through it, so it comes out of it running.
+		if (self.action.kind === "dodge" && wasSprinting) {
+			this.sprinting = true;
+			return makeInput(dx / dist, dz / dist, Button.Dodge);
+		}
 		if (self.action.kind !== "free") return NEUTRAL;
 		if (props && this.cooldown === 0 && dist > THROW.clearOf + 2 && this.rng.chance(0.012)) {
 			const prop = this.hands.nearestLiftable(self, props, 7);
@@ -120,6 +132,12 @@ export class TrainingDummy {
 			this.cooldown = this.rng.int(60, 120);
 			return makeInput(dx / dist, dz / dist, Button.Grab);
 		}
+		if (this.cooldown === 0 && dist > 2.5 && dist < 7 && --this.tearIn <= 0) {
+			// Tearing through, straight at them (and through whatever's between): every so often.
+			this.tearIn = 260;
+			this.cooldown = 70;
+			return makeInput(dx / dist, dz / dist, Button.Tear);
+		}
 		if (this.cooldown === 0 && dist < 1.5 && this.rng.chance(guarding ? 0.35 : 0.06)) {
 			// Wind up a big one: long enough to break a guard most of the time.
 			const button = this.rng.chance(0.5) ? Button.Punch : Button.Kick;
@@ -136,11 +154,8 @@ export class TrainingDummy {
 		if (this.cooldown === 0 && dist < GRAB_RANGE && this.rng.chance(guarding ? 0.7 : 0.2)) {
 			// Grab, then throw or slam.
 			this.cooldown = this.rng.int(50, 110);
-			// (Every finish: a throw, a takedown, the throw let go as a hurl, or the super hurl, when it's to be had.)
-			const finish = this.rng.next();
-			this.hands.grab(
-				finish < 0.3 ? Button.Punch : finish < 0.55 ? Button.Kick : finish < 0.8 ? Button.Grab : Button.Jump,
-			);
+			// (Every finish in turn: a throw, a takedown, the throw let go as a hurl, and the super hurl, when it's to be had.)
+			this.hands.grab([Button.Punch, Button.Kick, Button.Grab, Button.Jump][this.grabs++ % 4] as number);
 			return this.hands.play(self, other) ?? NEUTRAL;
 		}
 		if (this.cooldown === 0 && dist < 3.2) {
@@ -152,7 +167,11 @@ export class TrainingDummy {
 				return this.hands.play(self, other) ?? NEUTRAL;
 			}
 		}
-		if (dist > 1.4) return makeInput(dx / dist, dz / dist, 0);
+		// From a long way off it sprints in, so what it does when it gets there comes off a run. (Dodge
+		// is only ever pressed from far off, and held from then on: pressed up close it would be a dodge.)
+		// (And only with its feet on the ground: in the air, Dodge is a stomp.)
+		this.sprinting = self.grounded && (dist > 5 || (wasSprinting && dist > 1.4));
+		if (dist > 1.4) return makeInput(dx / dist, dz / dist, this.sprinting ? Button.Dodge : 0);
 		return NEUTRAL;
 	}
 

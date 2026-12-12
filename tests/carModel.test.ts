@@ -15,8 +15,11 @@ const half = PROP_SPECS.car.half;
 
 /** Every vertex position of the car's painted body, in the car's frame. */
 function bodyShape(car: CarModel): number[] {
-	const body = car.root.children[0] as THREE.Mesh;
-	return Array.from((body.geometry.getAttribute("position") as THREE.BufferAttribute).array);
+	// (The car is built as a front half and a rear half: the body is the first piece of each.)
+	return car.root.children.flatMap((half) => {
+		const body = half.children[0] as THREE.Mesh;
+		return Array.from((body.geometry.getAttribute("position") as THREE.BufferAttribute).array);
+	});
 }
 
 function moved(a: number[], b: number[]): number {
@@ -52,7 +55,8 @@ describe("car damage looks", () => {
 		const car = new CarModel(0xaa2222, half, new THREE.MeshStandardMaterial());
 		car.setDamage(0);
 		const fresh = bodyShape(car);
-		const roof = car.root.children[2] as THREE.Mesh;
+		// (The front half's pieces, in the order they're built: body, cabin, roof.)
+		const roof = (car.root.children[0] as THREE.Object3D).children[2] as THREE.Mesh;
 		const roofTop = () => {
 			roof.geometry.computeBoundingBox();
 			return (roof.geometry.boundingBox as THREE.Box3).max.y;
@@ -84,5 +88,31 @@ describe("car damage looks", () => {
 		// Damaged and dented differs from merely damaged: the dent wasn't lost.
 		expect(moved(bodyShape(dentedOnly), bodyShape(car))).toBeGreaterThan(0.15);
 		expect(moved(before, bodyShape(car))).toBeGreaterThan(0.15);
+	});
+
+	it("is one car until it's cut in two; then its halves come apart, and sit together again for the next fight", () => {
+		const car = new CarModel(0xaa2222, half, new THREE.MeshStandardMaterial());
+		const [front, rear] = car.root.children as [THREE.Object3D, THREE.Object3D];
+		const gap = () => front.position.distanceTo(rear.position);
+		// Whole: both halves exactly where they were built, however long it stands.
+		for (let i = 0; i < 30; i++) car.update(1 / 60);
+		expect(gap()).toBe(0);
+		expect(Math.abs(front.rotation.y)).toBe(0);
+		car.slice(true, 1);
+		for (let i = 0; i < 90; i++) car.update(1 / 60);
+		expect(gap()).toBeGreaterThan(0.4);
+		// Each drops its cut end toward the road (never its wheels through it), and slews.
+		expect(front.rotation.x).toBeLessThan(0);
+		expect(rear.rotation.x).toBeGreaterThan(0);
+		expect(Math.abs(front.rotation.y)).toBeGreaterThan(0.05);
+		expect(front.position.y).toBeLessThanOrEqual(0);
+		expect(front.position.y).toBeGreaterThan(-0.2);
+		// It stays cut.
+		const cut = gap();
+		for (let i = 0; i < 60; i++) car.update(1 / 60);
+		expect(gap()).toBeCloseTo(cut, 2);
+		car.reset();
+		expect(gap()).toBe(0);
+		expect(Math.abs(front.rotation.x)).toBe(0);
 	});
 });

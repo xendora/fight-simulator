@@ -170,6 +170,7 @@ export async function startGame(progress: (done: number, doing: string) => void)
 	await view.warmUp(app.sim);
 	// Straight into training with ?training (the browser tests use it); otherwise the title screen.
 	if (params.has("training")) await app.startTraining();
+	else if (params.has("cinematic")) await app.startCinematic();
 	else menu.show("title");
 	app.start();
 	progress(1, "Ready");

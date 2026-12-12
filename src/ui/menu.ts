@@ -29,10 +29,11 @@ const CONTROLS: [string, string][] = [
 	["J / K", "Punch / kick (hold to charge; → or ← with it for other starters)"],
 	["I", "Grab, then J throw, K takedown or I again to hurl them into a building · → I pounce"],
 	["I, then Space", "Super hurl, with the SUPER bar full: through everything, to the far wall"],
-	["I, then J", "By a crate, a car or a bystander: pick it up, and throw it"],
+	["I, then J", "By a crate, a bench, a car or a bystander: pick it up, and throw it (a van takes Basalt)"],
 	["In the air", "Hold Space to glide · push into a building's wall to run up it (Space kicks off)"],
 	["L", "Block (tap just before a hit lands to parry)"],
-	["Shift", "Dodge · in the air: stomp (hold for more power)"],
+	["Shift", "Dodge · keep it held and push a direction to sprint · in the air: stomp (hold for more power)"],
+	["U", "Tear through: a dash through whatever is in the way (walls, cars), on the ground or in the air"],
 	["M", "Full move list"],
 	["Esc", "Pause"],
 ];
@@ -44,7 +45,8 @@ const PAD_CONTROLS: [string, string][] = [
 	["X / Y", "Punch / kick"],
 	["B", "Grab (then A, with the SUPER bar full: super hurl)"],
 	["RB / RT", "Block"],
-	["LB / LT", "Dodge / stomp"],
+	["LB", "Dodge / sprint / stomp"],
+	["LT", "Tear through"],
 	["Start", "Pause"],
 ];
 
@@ -112,7 +114,7 @@ export class Menu {
 	/** Esc: pause a fight, or go back a screen. */
 	escape(): void {
 		const mode = this.app.mode;
-		if (this.screen === "none" && (mode === "match" || mode === "training")) {
+		if (this.screen === "none" && mode !== "attract") {
 			if (this.app.match?.phase === "matchOver") return;
 			this.app.settings.paused = true;
 			this.show("pause");
@@ -216,7 +218,12 @@ export class Menu {
 				break;
 			case "rematch":
 				this.show("none");
-				void app.startMatch(app.playerHero, app.settings.difficulty);
+				if (app.mode === "cinematic") void app.startCinematic();
+				else void app.startMatch(app.playerHero, app.settings.difficulty);
+				break;
+			case "cinematic":
+				this.show("none");
+				void app.startCinematic();
 				break;
 			case "training":
 				this.show("none");
@@ -278,7 +285,7 @@ export class Menu {
 		switch (screen) {
 			case "title":
 				return `<div class="menu-title"><h1>FIGHT<br><span>SIMULATOR</span></h1>
-					<nav>${btn("Fight", "select", { first: true })}${btn("Training", "training")}${btn("Controls", "controls")}${btn("Options", "options")}</nav>
+					<nav>${btn("Fight", "select", { first: true })}${btn("Training", "training")}${btn("Cinematic mode", "cinematic")}${btn("Controls", "controls")}${btn("Options", "options")}</nav>
 					<p class="menu-hint">W S or ↑ ↓ to choose · Enter or J to pick · or use a gamepad</p></div>`;
 			case "select": {
 				const bar = (label: string, n: number) =>
@@ -319,13 +326,22 @@ export class Menu {
 			case "pause":
 				return `<div class="menu-panel narrow"><h2>Paused</h2>
 					<nav>${btn("Resume", "resume", { first: true })}${btn("Controls", "controls")}${btn("Options", "options")}${
-						app.mode === "match" ? btn("Restart match", "rematch") : ""
+						app.mode === "match" || app.mode === "cinematic" ? btn("Restart match", "rematch") : ""
 					}${btn("Quit to title", "title")}</nav></div>`;
 			case "result": {
 				const m = app.match;
 				if (!m) return "";
 				const names = app.sim.fighters.map((f) => f.def.name);
-				const head = m.winner === null ? "DRAW" : m.winner === 0 ? "YOU WIN" : "YOU LOSE";
+				// (In cinematic mode nobody is playing: it's whoever won.)
+				const watching = app.mode === "cinematic";
+				const head =
+					m.winner === null
+						? "DRAW"
+						: watching
+							? `${(names[m.winner] ?? "").toUpperCase()} WINS`
+							: m.winner === 0
+								? "YOU WIN"
+								: "YOU LOSE";
 				const rounds = m.results
 					.map((r, i) => {
 						const who = r.winner === null ? "Draw" : names[r.winner];
@@ -333,10 +349,10 @@ export class Menu {
 						return `<tr><td class="keys">Round ${i + 1}</td><td>${who}${r.winner === null ? "" : ` · ${how}`}${r.perfect ? " · <b>perfect</b>" : ""}</td></tr>`;
 					})
 					.join("");
-				return `<div class="menu-panel narrow result ${m.winner === 0 ? "won" : m.winner === 1 ? "lost" : ""}"><h1>${head}</h1>
-					<p class="menu-note">${names[0]} ${m.wins[0]} – ${m.wins[1]} ${names[1]} · AI on ${app.settings.difficulty}</p>
+				return `<div class="menu-panel narrow result ${watching || m.winner === 0 ? "won" : m.winner === 1 ? "lost" : ""}"><h1>${head}</h1>
+					<p class="menu-note">${names[0]} ${m.wins[0]} – ${m.wins[1]} ${names[1]} · ${watching ? "cinematic mode" : `AI on ${app.settings.difficulty}`}</p>
 					<table>${rounds}</table>
-					<nav>${btn("Rematch", "rematch", { first: true })}${btn("Change fighter", "select")}${btn("Title", "title")}</nav></div>`;
+					<nav>${btn(watching ? "Watch again" : "Rematch", "rematch", { first: true })}${watching ? "" : btn("Change fighter", "select")}${btn("Title", "title")}</nav></div>`;
 			}
 			default:
 				return "";

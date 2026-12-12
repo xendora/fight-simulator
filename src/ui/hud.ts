@@ -1,6 +1,7 @@
 import type { App } from "../app";
 import { comboPaths, MOVES } from "../content/moves";
 import { MATCH } from "../match";
+import { runBoost } from "../sim/combat";
 import type { SimEvent } from "../sim/events";
 import type { Sim } from "../sim/sim";
 
@@ -104,6 +105,11 @@ export class Hud {
 					this.pop(s.combo);
 					s.comboTimer = 1.4;
 				}
+				// Off a sprint: what the run added.
+				if (e.runUp !== undefined && e.runUp >= 0.2 && e.damage > 0) {
+					const more = Math.round((runBoost(e.runUp).damage - 1) * 100);
+					this.say("RUNNING START!", sim.fighters[e.attacker].def.look.accent, false, `+${more}% damage`);
+				}
 				if (e.counter) this.say("COUNTER!", 0xff7a2e);
 			} else if (e.type === "comboEnd") {
 				// The combo's payoff: its hits' damage plus the bonus for being a combo.
@@ -120,6 +126,10 @@ export class Hud {
 				const label =
 					e.finish === "legSmash" ? "LEG SMASH" : e.finish === "superHurl" ? "SUPER HURL" : e.finish.toUpperCase();
 				this.say(`${label}!`, sim.fighters[e.who].def.look.accent);
+			} else if (e.type === "tear") {
+				this.say("TEAR THROUGH!", sim.fighters[e.who].def.look.accent, true);
+			} else if (e.type === "propSliced") {
+				this.say("SLICED!", 0xe8e2d0);
 			} else if (e.type === "chargeRelease") {
 				if (e.power >= 1) this.say("FULL POWER!", sim.fighters[e.who].def.look.accent, true);
 			} else if (e.type === "guardBreak") {
@@ -195,8 +205,12 @@ export class Hud {
 		// Behind the title screen there's no HUD: just the fight.
 		this.root.classList.toggle("attract", mode === "attract");
 		const who = [
-			set.watch || mode === "attract" ? `AI · ${set.difficulty}` : "You",
-			set.opponent === "ai" || mode !== "training" ? `AI · ${set.difficulty}` : `Dummy · ${set.opponent}`,
+			mode === "cinematic" ? "AI" : set.watch || mode === "attract" ? `AI · ${set.difficulty}` : "You",
+			mode === "cinematic"
+				? "AI"
+				: set.opponent === "ai" || mode !== "training"
+					? `AI · ${set.difficulty}`
+					: `Dummy · ${set.opponent}`,
 		];
 		const left = this.app.timeLeft;
 		const time = left === null ? "" : String(left);
@@ -288,8 +302,8 @@ function moveListHtml(): string {
 		<p>I grabs. A grab beats a block but loses to any strike. While holding them, push W A S D toward where you
 		want a throw to land. Caught? Tap I straight away to break free. Anyone sent flying into a wall that holds
 		(the walls round the block always do) gets up dazed.</p>
-		<table>${row("I J", "Grab › <b>Throw</b> (hip throw: over your back, they land behind you)")}${row("I K", "Grab › <b>Takedown</b> (slam them down in front of you, more damage)")}${row("I I", "Grab › <b>Hurl</b>: the throw let go far harder. Little damage in the open, but they go through walls, and every wall hurts: aim it at a building")}${row("I Space", "Grab › <b>Super hurl</b>, when your SUPER bar is full (it fills as you deal damage and as you take it; in training it's always full). You swing them round and let go at the far wall: they go through every building, car and crate on the way, each one hurting, hit the wall hardest of all, and get up dazed")}${row("→ I", "<b>Pounce</b> from 2–6 m away: leap at them and tackle them flat. Goes through a block; a strike or dodge stops it, and a miss leaves you sprawled")}${row("I at their feet", "<b>Leg smash</b> on a fallen opponent: smash them down behind you, then in front, then throw them away (once per knockdown)")}${row("I by a crate", "<b>Pick it up</b> (crates, bins, benches, fuel drums; Basalt can lift a car), then J or K to throw it at them, I to set it down. They can block it or dodge it. A fuel drum blows up where it lands")}${row("I by a bystander", "<b>Pick them up</b> and throw them the same way: it leaves your opponent dazed where they stand")}</table>
+		<table>${row("I J", "Grab › <b>Throw</b> (hip throw: over your back, they land behind you)")}${row("I K", "Grab › <b>Takedown</b> (slam them down in front of you, more damage)")}${row("I I", "Grab › <b>Hurl</b>: the throw let go far harder. Little damage in the open, but they go through walls, and every wall hurts: aim it at a building")}${row("I Space", "Grab › <b>Super hurl</b>, when your SUPER bar is full (it fills as you deal damage and as you take it; in training it's always full). You swing them round and let go at the far wall: they go through every building, car and crate on the way, each one hurting, hit the wall hardest of all, and get up dazed")}${row("→ I", "<b>Pounce</b> from 2–6 m away: leap at them and tackle them flat. Goes through a block; a strike or dodge stops it, and a miss leaves you sprawled")}${row("I at their feet", "<b>Leg smash</b> on a fallen opponent: smash them down behind you, then in front, then throw them away (once per knockdown)")}${row("I by a crate", "<b>Pick it up</b> (crates, bins, benches, fuel drums, and cars; Basalt can lift a van too), then J or K to throw it at them, I to set it down. They can block it or dodge it. A fuel drum blows up where it lands")}${row("I by a bystander", "<b>Pick them up</b> and throw them the same way: it leaves your opponent dazed where they stand")}</table>
 		<h2>Power moves</h2>
 		<p>You can walk while holding a charged strike. Charged strikes can still be parried, grabbed, or hit out of the wind-up. A stomp leaves you open as you get up.</p>
-		<table>${row("hold J / K", "<b>Charge</b> any starter: up to double damage. Full power breaks a guard and knocks them down")}${row("hold Space", "<b>Charged jump</b>: crouch, let go to leap. Height grows with the hold: 2 m at ½ s, 4 m at 1 s, 8 m at 2 s")}${row("air: hold Space", "<b>Glide</b>: once you're falling, hold Space to sink slowly and be carried the way you push")}${row("air: push at a wall", "<b>Wall-run</b>: jump at a building and keep pushing into its wall to run up it and over onto the roof. Space kicks off")}${row("air Shift", "<b>Stomp</b>: hold to hang and gather, let go to plunge. Power: 65% from the height you started at (most from 8 m), 35% from the hold (most at 1 s)")}</table>`;
+		<table>${row("hold J / K", "<b>Charge</b> any starter: up to double damage. Full power breaks a guard and knocks them down")}${row("U", "<b>Tear through</b>: a dash that goes straight through whatever is in the way, along the way you push (or the way you face). On the ground or in the air. A hole in a wall the size of you: the way out of a building, or into one. A car or a van is cut in two. Crates, bins and benches are sent flying, and so are the pieces of wall: any of it that hits your opponent hurts them, and so does the dash itself (a guard holds it). A moment's rest before the next")}${row("hold Shift + move", "<b>Sprint</b>: Shift dodges at once; keep it held with a direction pushed and you come out of the dodge at a sprint, more than half as fast again. The strike you land off the run (or the pounce, or a flying kick if you jump) hits harder the longer you ran: up to double damage after 2 s, and from 1½ s it knocks them off their feet")}${row("hold Space", "<b>Charged jump</b>: crouch, let go to leap. Height grows with the hold: 2 m at ½ s, 4 m at 1 s, 8 m at 2 s")}${row("air: hold Space", "<b>Glide</b>: once you're falling, hold Space to sink slowly and be carried the way you push")}${row("air: push at a wall", "<b>Wall-run</b>: jump at a building and keep pushing into its wall to run up it and over onto the roof. Space kicks off")}${row("air Shift", "<b>Stomp</b>: hold to hang and gather, let go to plunge. Power: 65% from the height you started at (most from 8 m), 35% from the hold (most at 1 s)")}</table>`;
 }

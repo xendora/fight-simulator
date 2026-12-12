@@ -313,7 +313,7 @@ export class CrowdView {
 		const running = p.mood === "flee";
 		const held = p.mood === "held";
 		const peeping = p.mood === "peep";
-		const fallen = p.mood === "fly" || p.mood === "down" || held;
+		const fallen = p.mood === "fly" || p.mood === "down" || p.mood === "dead" || held;
 		// Stood watching: feet together. (A stride only moves on when they do, so it would freeze mid-step.)
 		const stood = peeping || (p.mood === "watch" && p.settled && Math.hypot(p.vx, p.vz) < 0.1);
 		const cheering = p.cheer > 0 && !fallen && !running;

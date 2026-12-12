@@ -347,7 +347,7 @@ function hitFloor(
 	dirZ: number,
 	ctx: CombatContext,
 ): void {
-	const dealt = hurt(v, damage, ctx.tick);
+	const dealt = hurt(v, damage, ctx);
 	v.koed = v.hp <= 0;
 	if (v.koed) {
 		setAction(v, "ko");
@@ -476,7 +476,7 @@ function swungMove(v: FighterState, g: FighterState): Vec3 {
 
 /** One of the smashes into the floor. */
 function smash(g: FighterState, v: FighterState, ctx: CombatContext): void {
-	const damage = hurt(v, units(LEG_SMASH.smash) * g.def.power, ctx.tick);
+	const damage = hurt(v, units(LEG_SMASH.smash) * g.def.power, ctx);
 	const strength = strengthOf(LEG_SMASH.smash);
 	g.hitStop = LEG_SMASH.hitStop;
 	v.hitStop = LEG_SMASH.hitStop;
@@ -604,7 +604,13 @@ function spunMove(v: FighterState, g: FighterState): Vec3 {
 	v.vel.x = 0;
 	v.vel.z = 0;
 	const m = fall(v);
-	return { x: g.pos.x + fwd.x * gap - v.pos.x, y: m.y, z: g.pos.z + fwd.z * gap - v.pos.z };
+	// (Held up against a wall for a moment and then let past it, they catch the swing up over a few
+	// frames: never in one leap.)
+	const dx = g.pos.x + fwd.x * gap - v.pos.x;
+	const dz = g.pos.z + fwd.z * gap - v.pos.z;
+	const step = Math.hypot(dx, dz);
+	const k = step > SUPER_HURL.catchUp ? SUPER_HURL.catchUp / step : 1;
+	return { x: dx * k, y: m.y, z: dz * k };
 }
 
 /** Let go: they fly level at the far wall (see rocketMove), hurt a little already. */
@@ -639,7 +645,7 @@ function letFly(g: FighterState, v: FighterState, ctx: CombatContext): void {
  */
 export function rocketHit(v: FighterState, worth: number, point: Vec3, strength: number, ctx: CombatContext): void {
 	if (v.koed) return;
-	const damage = hurt(v, units(worth), ctx.tick);
+	const damage = hurt(v, units(worth), ctx);
 	const by = (1 - v.index) as 0 | 1;
 	v.lastHit = {
 		tick: ctx.tick,

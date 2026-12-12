@@ -34,6 +34,33 @@ export const FLOW = {
 } as const;
 
 /**
+ * Sprinting: hold Dodge with the stick pushed, on the ground. (A press of
+ * Dodge still dodges at once; holding it on comes out of the dodge at a
+ * sprint.) The longer the run, the more the strike at the end of it does:
+ * its damage is multiplied by how long they ran, in a straight line from
+ * `from` frames of sprinting up to `damage` times at `full` frames. Only
+ * the first strike out of the run carries it (a pounce does too), and it
+ * has to start within `keep` frames of the run ending; a jump keeps it for
+ * as long as they're in the air, so a flying kick off a run carries it too.
+ */
+export const SPRINT = {
+	/** Running speed, as a multiple of the fighter's own. */
+	speed: 1.6,
+	/** How hard the stick must be pushed. */
+	stick: 0.5,
+	/** Frames of sprinting before it counts for anything, and for the most it can. */
+	from: 15,
+	full: 120,
+	/** What a strike off the longest run is multiplied by: damage, and how far it knocks them. */
+	damage: 2,
+	knockback: 1.5,
+	/** A run this near to the longest knocks them off their feet, whatever the strike (0 to 1). */
+	floors: 0.75,
+	/** Frames after the run ends that a strike still carries it. */
+	keep: 14,
+} as const;
+
+/**
  * Getting about off the ground. Speeds are m/s, frames are ticks.
  *
  * Gliding: hold Jump while falling. The fall slows to a steady sink and the

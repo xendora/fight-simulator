@@ -67,7 +67,7 @@ export const PROP_SPECS: Readonly<Record<PropKind, PropSpec>> = {
 		weight: 4,
 		material: "metal",
 		breaks: "wreck",
-		lift: "strong",
+		lift: "anyone",
 		throwSpeed: 11,
 		friction: 0.45,
 		explodes: { fuse: 50, radius: 5.5, damage: 2.5 },
@@ -329,7 +329,7 @@ export const THROW = {
 	reach: 0.9,
 	/** Picking up is only possible with the opponent at least this far away (closer, it's a grab). */
 	clearOf: 2.4,
-	/** A fighter at least this strong (power) can lift what only the strong can (a car, a van). */
+	/** A fighter at least this strong (power) can lift what only the strong can (a van). */
 	strength: 1.1,
 	/** Frames bending down to lift it overhead. */
 	lift: 16,
@@ -347,7 +347,7 @@ export const THROW = {
 	stagger: 24,
 } as const;
 
-/** What a fighter can pick up. Vehicles only by the strong. */
+/** What a fighter can pick up. A van, only the strong; a car, either of them (they're superheroes). */
 export function canLift(kind: PropKind, power: number): boolean {
 	const lift = PROP_SPECS[kind].lift;
 	return lift === "anyone" || (lift === "strong" && power >= THROW.strength);

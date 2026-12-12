@@ -16,6 +16,9 @@ export const BLOOD = {
 	gravity: 20,
 	/** A blow worth this much damage or more also leaves a pool where they stood. */
 	poolFrom: 90,
+	/** Someone killed lies in a pool about this far across (metres), made of this many stains run together. */
+	deathPool: 1.5,
+	deathStains: 7,
 } as const;
 
 /** Numbers stored per drop: where, how fast, how big, and the height of the surface under it. */
@@ -106,6 +109,28 @@ export class Blood {
 			// (Fill the gap with the last live drop.)
 			const last = --this.dropCount * DROP;
 			if (last !== o) d.copyWithin(o, last, last + DROP);
+		}
+	}
+
+	/**
+	 * Someone has been killed and lies here: a pool of blood under them, spreading
+	 * out from where they lie (it stays for the rest of the fight, as every stain does).
+	 */
+	pool(x: number, z: number, floor: number, random: () => number = Math.random): void {
+		const across = BLOOD.deathPool;
+		// (A stain's size is half its width. One big one under them, and smaller ones run into its edge.)
+		this.stain(x, z, floor, across * 0.36, random() * 6.3, 1.15);
+		for (let n = 1; n < BLOOD.deathStains; n++) {
+			const turn = (n / (BLOOD.deathStains - 1)) * 6.3 + random();
+			const out = across * (0.22 + 0.16 * random());
+			this.stain(
+				x + Math.sin(turn) * out,
+				z + Math.cos(turn) * out,
+				floor,
+				across * (0.13 + 0.1 * random()),
+				turn,
+				1 + random() * 0.5,
+			);
 		}
 	}
 

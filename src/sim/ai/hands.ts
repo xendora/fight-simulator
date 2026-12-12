@@ -35,6 +35,13 @@ export class Hands {
 	private tap = 0;
 	/** The prop being fetched to throw (-1: none). */
 	fetching = -1;
+	/** A prop it set out for and couldn't get to (-1: none): not worth setting out for again. */
+	private outOfReach = -1;
+	/** Walking to a prop, or toward them with one overhead: where it was when it last looked, and ticks since. */
+	private readonly walkedFrom = { x: 0, z: 0, ticks: 0 };
+	/** Ticks left going round whatever is in the way, and which way round. */
+	private detour = 0;
+	private detourSide = 1;
 	/** Charging: the button being held, for how many more ticks, and the stick (toward them, or still). */
 	private charge: { button: number; ticks: number; walk: boolean } | null = null;
 	/**
@@ -64,6 +71,20 @@ export class Hands {
 		this.stompPlan = null;
 		this.fetching = -1;
 		this.pressedDuring = null;
+		this.walkedFrom.ticks = 0;
+		this.detour = 0;
+	}
+
+	/** Walking somewhere (call each tick of it): has it got nowhere for a while? Something is in the way. */
+	private gotNowhere(self: Readonly<FighterState>): boolean {
+		const w = this.walkedFrom;
+		if (w.ticks === 0) {
+			w.x = self.pos.x;
+			w.z = self.pos.z;
+		}
+		if (++w.ticks < 45) return false;
+		w.ticks = 0;
+		return Math.hypot(self.pos.x - w.x, self.pos.z - w.z) < 0.25;
 	}
 
 	/**
@@ -72,7 +93,9 @@ export class Hands {
 	 * first is only made if the one before it hit.
 	 */
 	string(path: ComboPath, keep = Number.POSITIVE_INFINITY, confirm = false): void {
+		// (An air string's name starts "air": that's where it's done, not a button.)
 		this.queue = path.inputs
+			.replace(/^air /, "")
 			.split(" ")
 			.slice(0, Math.max(1, keep))
 			.map((token, i) => ({
@@ -142,7 +165,7 @@ export class Hands {
 		let best = -1;
 		let bestD = within;
 		for (let i = 0; i < props.count; i++) {
-			if (!props.loose(i) || !canLift(props.kind(i), self.def.power)) continue;
+			if (i === this.outOfReach || !props.loose(i) || !canLift(props.kind(i), self.def.power)) continue;
 			// Something that blows up is worth going further for.
 			// (And a bystander, who'll run, less far.)
 			const kind = props.kind(i);
@@ -172,10 +195,22 @@ export class Hands {
 		if (k === "lift" || k === "throwProp") return NEUTRAL;
 		if (k === "carry") {
 			this.fetching = -1;
+			this.outOfReach = -1;
 			// Get into range, then let fly (from outside the blast, if it's going to blow up).
 			const blast = self.holding >= 0 ? PROP_SPECS[props.kind(self.holding)].explodes?.radius : undefined;
 			if (dist < (blast === undefined ? 3 : blast + 1.5)) return makeInput(-dx / dist, -dz / dist, 0);
-			if (dist > 15) return makeInput(dx / dist, dz / dist, 0);
+			if (dist > 15) {
+				// Something in the way: sidestep round it a while, then make for them again.
+				if (this.detour > 0) {
+					this.detour--;
+					return makeInput((-dz / dist) * this.detourSide, (dx / dist) * this.detourSide, 0);
+				}
+				if (this.gotNowhere(self)) {
+					this.detour = 50;
+					this.detourSide = -this.detourSide;
+				}
+				return makeInput(dx / dist, dz / dist, 0);
+			}
 			return this.rng.chance(this.throwChance) ? makeInput(0, 0, Button.Punch) : NEUTRAL;
 		}
 		const i = this.fetching;
@@ -193,6 +228,12 @@ export class Hands {
 			props.distanceTo(i, { x: self.pos.x, y: self.pos.y + 0.4, z: self.pos.z }) >
 			self.def.radius + THROW.reach * 0.6
 		) {
+			// A wall between here and it: leave it, and find something else to do.
+			if (this.gotNowhere(self)) {
+				this.outOfReach = i;
+				this.fetching = -1;
+				return null;
+			}
 			return makeInput(px / pd, pz / pd, 0);
 		}
 		return makeInput(0, 0, this.tap++ % 2 === 0 ? Button.Grab : 0);

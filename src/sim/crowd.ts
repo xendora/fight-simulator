@@ -13,16 +13,24 @@ type V = Vec3;
  * blast or a body going past at speed (then picks themselves up and runs).
  * A fighter can pick one up and throw them (see Props: while carried or in
  * the air they're a prop like any other, and come back here when they
- * land). Nobody is hurt.
+ * land).
+ *
+ * The fight kills whoever it hits. Anyone caught by a blast or a stomp, by
+ * a strike, by a body or a thing going past fast, by a super hurl's flight,
+ * or thrown, is flung off their feet and doesn't get up: they lie where
+ * they land for the rest of the fight (mood `dead`), and the rest run from
+ * the sight. Only someone bumped by a fighter at no more than a run, or
+ * picked up and set down again, gets up and goes.
  *
  * A few more watch from windows, leaning out over the sill. If the wall
- * they're leaning out of is smashed, they fall with it into the street.
+ * they're leaning out of is smashed, they fall with it into the street,
+ * and that kills them too.
  *
  * Part of the simulation, so it replays: they have their own seeded
  * generator, and never touch the fight's.
  */
 
-export type Mood = "walk" | "watch" | "flee" | "fly" | "down" | "held" | "peep";
+export type Mood = "walk" | "watch" | "flee" | "fly" | "down" | "held" | "peep" | "dead";
 
 /** What someone makes of a fight: stops to watch it, keeps well away from it, or has somewhere to be. */
 export type Nature = "curious" | "nervous" | "busy";
@@ -76,6 +84,8 @@ export interface Person {
 	/** At a window: how far out they're leaning, 0 (inside, out of sight) to 1; and seconds left ducked back inside. */
 	lean: number;
 	duck: number;
+	/** Hurt past getting up: when they land, they stay down. */
+	doomed: boolean;
 }
 
 /** A window someone can watch from: its chunk, the middle of its outer face, and the way that face looks. */
@@ -142,6 +152,10 @@ export const CROWD = {
 	/** A body going faster than this (m/s) within this distance bowls them over. */
 	bowlSpeed: 6,
 	bowlRange: 1.1,
+	/** Bowled over by a body going at least this fast (m/s: a sprint, a body flung or thrown), they don't get up. */
+	killSpeed: 10,
+	/** Those who see someone killed within this far (metres) run. */
+	horror: 7,
 	/** How long they lie where they fell (seconds). */
 	downFor: 2.4,
 	/** Their size for keeping them out of things (metres). */
@@ -162,6 +176,8 @@ export class Crowd {
 	readonly street: number;
 	/** What there is to watch this tick: the fight, or each fighter on their own. */
 	private readonly sights: Threat[] = [];
+	/** Those who have just died (their places in `people`), until whoever reports it takes them (see `takeFallen`). */
+	private readonly fallen: number[] = [];
 
 	/**
 	 * @param halfSize half the width of the block (it's square, walled in)
@@ -255,6 +271,7 @@ export class Crowd {
 		| "perch"
 		| "lean"
 		| "duck"
+		| "doomed"
 	> {
 		const r = this.rng.next();
 		const nature: Nature = r < CROWD.curious ? "curious" : r < CROWD.curious + CROWD.busy ? "busy" : "nervous";
@@ -272,7 +289,23 @@ export class Crowd {
 			perch: -1,
 			lean: 0,
 			duck: 0,
+			doomed: false,
 		};
+	}
+
+	/** How many have been killed. */
+	get dead(): number {
+		let n = 0;
+		for (const p of this.people) if (p.mood === "dead") n++;
+		return n;
+	}
+
+	/** Those killed since this was last asked (their places in `people`), into `out`. */
+	takeFallen(out: number[]): number[] {
+		out.length = 0;
+		for (const k of this.fallen) out.push(k);
+		this.fallen.length = 0;
+		return out;
 	}
 
 	/**
@@ -285,10 +318,35 @@ export class Crowd {
 		const out = { x: Math.sin(p.heading), z: Math.cos(p.heading) };
 		p.perch = -1;
 		p.lean = 0;
-		// (Whatever broke the wall is coming through it: clear of the wall, and down.)
+		// (Whatever broke the wall is coming through it: clear of the wall, and down. Nobody walks away from that.)
 		p.x += out.x * 0.9;
 		p.z += out.z * 0.9;
-		this.throwOff(p, out.x * this.rng.range(2, 4.5), this.rng.range(1, 3), out.z * this.rng.range(2, 4.5));
+		this.throwOff(p, out.x * this.rng.range(2, 4.5), this.rng.range(1, 3), out.z * this.rng.range(2, 4.5), true);
+	}
+
+	/**
+	 * Something hit whoever is within `radius` of a point (a strike, a thing
+	 * thrown, a body flying past): they're knocked the way it was going
+	 * (dirX, dirZ) at `speed`, and killed. Returns how many it hit.
+	 */
+	strike(point: Readonly<V>, radius: number, dirX: number, dirZ: number, speed: number): number {
+		let hit = 0;
+		for (const p of this.people) {
+			if (p.mood === "dead" || p.mood === "fly" || p.mood === "held" || p.mood === "peep") continue;
+			// (Standing, they're 1.7 m of person; lying down, they're on the ground.)
+			const height = p.mood === "down" ? 0.4 : 1.7 * p.scale;
+			if (point.y < p.y - radius || point.y > p.y + height + radius) continue;
+			const dx = p.x - point.x;
+			const dz = p.z - point.z;
+			const d = Math.hypot(dx, dz);
+			if (d > radius + CROWD.radius * p.scale) continue;
+			// Mostly the way it was going, and a little away from where it hit.
+			const ax = d > 1e-3 ? dx / d : 0;
+			const az = d > 1e-3 ? dz / d : 0;
+			this.throwOff(p, (dirX + ax * 0.4) * speed, 2.5 + speed * 0.35, (dirZ + az * 0.4) * speed, true);
+			hit++;
+		}
+		return hit;
 	}
 
 	/**
@@ -302,7 +360,7 @@ export class Crowd {
 		}
 	}
 
-	/** Can this one be picked up? (On their feet or lying down, in the street: not already in the air or in hand.) */
+	/** Can this one be picked up? (On their feet or lying down, in the street: not already in the air or in hand, nor dead.) */
 	grabbable(k: number): boolean {
 		const p = this.people[k];
 		if (!p || p.y >= 0.5) return false;
@@ -331,14 +389,14 @@ export class Crowd {
 		p.stride += 0.5;
 	}
 
-	/** Let go of (dropped, or landed after being thrown): they fall from where they are at that speed, then get up and run. */
-	release(k: number, vel: Readonly<V>): void {
+	/**
+	 * Let go of: they fall from where they are at that speed. Set down, they
+	 * get up and run; `thrown`, they don't get up.
+	 */
+	release(k: number, vel: Readonly<V>, thrown = false): void {
 		const p = this.people[k];
 		if (p?.mood !== "held") return;
-		p.mood = "fly";
-		p.vx = vel.x;
-		p.vy = vel.y;
-		p.vz = vel.z;
+		this.throwOff(p, vel.x, vel.y, vel.z, thrown);
 	}
 
 	/** Is this spot inside a building (with a margin round it)? */
@@ -367,6 +425,7 @@ export class Crowd {
 			const dx = p.x - point.x;
 			const dz = p.z - point.z;
 			const d = Math.hypot(dx, dz);
+			if (p.mood === "dead") continue;
 			if (p.mood === "peep") {
 				// At a window: back inside for a bit.
 				if (d <= radius * 1.5) p.duck = Math.max(p.duck, this.rng.range(1.5, 4.5));
@@ -375,9 +434,10 @@ export class Crowd {
 			if (d > radius || Math.abs(point.y - p.y) > 4) continue;
 			const nx = d > 1e-3 ? dx / d : 1;
 			const nz = d > 1e-3 ? dz / d : 0;
-			if (d <= knock && p.mood !== "fly") {
+			if (d <= knock && p.mood !== "fly" && p.mood !== "held") {
+				// Inside the blast: thrown off their feet, and killed.
 				const power = 1 - 0.5 * (d / Math.max(knock, 1e-3));
-				this.throwOff(p, nx * 7 * power, 4 + 4 * power, nz * 7 * power);
+				this.throwOff(p, nx * 7 * power, 4 + 4 * power, nz * 7 * power, true);
 			} else if (p.mood === "watch" && d > radius * 0.6) {
 				// Watching from a fair way off: that was a bit close. They give it more room.
 				p.ring = Math.min(CROWD.ring[1] + 3, p.ring + 1.2);
@@ -431,12 +491,17 @@ export class Crowd {
 		return best;
 	}
 
-	private throwOff(p: Person, vx: number, vy: number, vz: number): void {
+	/** Off their feet and through the air. `fatal`: they won't be getting up from where they land. */
+	private throwOff(p: Person, vx: number, vy: number, vz: number, fatal: boolean): void {
 		p.mood = "fly";
 		p.vx = vx;
 		p.vy = vy;
 		p.vz = vz;
 		p.y = Math.max(p.y, 0.05);
+		p.settled = false;
+		p.banner = 0;
+		p.cheer = 0;
+		if (fatal) p.doomed = true;
 	}
 
 	/**
@@ -470,13 +535,14 @@ export class Crowd {
 					nearD = d;
 				}
 			}
-			// (In someone's hands: they go where they're carried.)
-			if (p.mood === "held") continue;
+			// (In someone's hands: they go where they're carried. Dead: they lie where they fell.)
+			if (p.mood === "held" || p.mood === "dead") continue;
 			if (near && p.mood !== "fly" && p.mood !== "down") {
 				if (nearD < CROWD.bowlRange && near.speed > CROWD.bowlSpeed) {
+					// Run into: knocked down. By anything faster than a run (a sprint, a body flung), killed.
 					const nx = (p.x - near.x) / (nearD || 1);
 					const nz = (p.z - near.z) / (nearD || 1);
-					this.throwOff(p, nx * 5, 4.5, nz * 5);
+					this.throwOff(p, nx * 5, 4.5, nz * 5, near.speed >= CROWD.killSpeed);
 				} else if (nearD < this.nerve(p) || (near.speed > CROWD.bowlSpeed && nearD < CROWD.tooClose + 1.5)) {
 					p.mood = "flee";
 					p.left = CROWD.fleeFor;
@@ -494,8 +560,16 @@ export class Crowd {
 					p.vx = 0;
 					p.vy = 0;
 					p.vz = 0;
-					p.mood = "down";
-					p.left = CROWD.downFor;
+					p.tumble = Math.PI / 2;
+					if (p.doomed) {
+						// That's the end of them: there they lie, and whoever saw it runs.
+						p.mood = "dead";
+						this.fallen.push(k);
+						this.scare(p, CROWD.horror);
+					} else {
+						p.mood = "down";
+						p.left = CROWD.downFor;
+					}
 				}
 			} else if (p.mood === "down") {
 				p.left -= dt;

@@ -12,7 +12,7 @@ const PAD_BUTTONS: [number, number][] = [
 	[5, Button.Block], // RB / R1
 	[7, Button.Block], // RT / R2
 	[4, Button.Dodge], // LB / L1
-	[6, Button.Dodge], // LT / L2
+	[6, Button.Tear], // LT / L2
 ];
 
 /** Reads the first connected gamepad, if any. */

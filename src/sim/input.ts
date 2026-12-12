@@ -6,6 +6,7 @@ export const Button = {
 	Block: 1 << 3,
 	Jump: 1 << 4,
 	Dodge: 1 << 5,
+	Tear: 1 << 6,
 } as const;
 export type ButtonName = keyof typeof Button;
 export const BUTTON_NAMES = Object.keys(Button) as ButtonName[];

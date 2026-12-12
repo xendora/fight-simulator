@@ -103,3 +103,39 @@ export const POUNCE = {
 	/** Frames sprawled after missing. */
 	miss: 28,
 } as const;
+
+/**
+ * Tearing through: the Tear button, on the ground or in the air. A moment
+ * gathered, then a dash along the stick (or the way they face) that goes
+ * straight through whatever is in the way: a hole in a building's wall, a
+ * car or a van sliced in half, anything lighter sent flying. It is the way
+ * out of a building, and through one. The opponent in its path is knocked
+ * down; and what it throws about is dangerous to them for a moment after:
+ * pieces of wall, and the crates, bins and benches it sends flying.
+ */
+export const TEAR = {
+	/** Frames gathered before it goes, frames of the dash, and frames coming out of it. */
+	startup: 6,
+	frames: 16,
+	recovery: 12,
+	/** Speed of the dash (m/s), reached over `ramp` frames and let go of over as many. */
+	speed: 24,
+	ramp: 3,
+	/** What it breaks: everything within this far of its path (metres), and this far ahead of it. */
+	hole: 1.2,
+	ahead: 1.5,
+	/** Frames before it can be done again. */
+	rest: 80,
+	/** The opponent in its way: damage (units of X), how far they're knocked (along, up), and the freeze. */
+	damage: 2,
+	knock: [9, 6] as const,
+	hitStop: 8,
+	reach: 0.45,
+	/** Loose things in its way are sent flying at this (m/s: along the dash, off to the side, up). */
+	fling: { along: 15, side: 5, up: 5 },
+	/**
+	 * Pieces of wall it broke loose hurt the opponent if they hit them: while they're moving at least
+	 * `speed`, for `frames` after the dash, each worth `damage`, no more than `most` of them from one dash.
+	 */
+	debris: { speed: 5, frames: 90, reach: 0.6, damage: 0.5, most: 4 },
+} as const;

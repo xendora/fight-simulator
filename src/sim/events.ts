@@ -23,13 +23,17 @@ export type SimEvent =
 				| "wallSlam"
 				| "thrownProp"
 				| "explosion"
-				| "superHurl";
+				| "superHurl"
+				| "tear"
+				| "debris";
 			damage: number;
 			counter: boolean;
 			launch: boolean;
 			/** Hits in the combo so far, including this one. */
 			combo: number;
 			comboDamage: number;
+			/** Struck off a sprint: how much of the longest run it had behind it, 0 to 1 (see SPRINT). */
+			runUp?: number;
 			point: Vec3;
 			/** 0..1, how heavy the blow was. */
 			strength: number;
@@ -39,7 +43,7 @@ export type SimEvent =
 			tick: number;
 			attacker: 0 | 1;
 			victim: 0 | 1;
-			move: MoveId | "stomp" | "thrownProp" | "explosion";
+			move: MoveId | "stomp" | "thrownProp" | "explosion" | "tear" | "debris";
 			point: Vec3;
 			strength: number;
 	  }
@@ -67,6 +71,10 @@ export type SimEvent =
 	| { type: "dazed"; tick: number; who: 0 | 1; frames: number }
 	/** Leapt at the opponent. */
 	| { type: "pounce"; tick: number; who: 0 | 1 }
+	/** A tear-through dash setting off: from where, which way, and whether from the air. */
+	| { type: "tear"; tick: number; who: 0 | 1; point: Vec3; dirX: number; dirZ: number; air: boolean }
+	/** A car or van cut in two by one: which, and the way the cut ran. */
+	| { type: "propSliced"; tick: number; prop: number; point: Vec3; dirX: number; dirZ: number }
 	/** Came down hard from a jump or fall: strength 0..1. */
 	| { type: "land"; tick: number; who: 0 | 1; point: Vec3; strength: number }
 	/** Something smashed through a building (chunks broke loose) or slammed into a wall. */
@@ -90,6 +98,8 @@ export type SimEvent =
 	| { type: "chargeRelease"; tick: number; who: 0 | 1; move: MoveId; power: number }
 	/** A strike or stomp went through a guard. */
 	| { type: "guardBreak"; tick: number; attacker: 0 | 1; victim: 0 | 1; point: Vec3 }
+	/** A bystander killed by the fight: who (their place in the crowd), and where they lie (the middle of them). */
+	| { type: "bystanderDown"; tick: number; who: number; point: Vec3 }
 	/** A combo of two or more hits ended; the bonus is extra damage it dealt for being a combo. */
 	| {
 			type: "comboEnd";

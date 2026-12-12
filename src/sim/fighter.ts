@@ -1,5 +1,5 @@
 import type { FighterDef } from "../content/fighters";
-import { MOBILITY } from "../content/flow";
+import { MOBILITY, SPRINT } from "../content/flow";
 import type { GrabFinish } from "../content/grabs";
 import type { AttackButton, MoveId } from "../content/moves";
 import { Button, type InputFrame, isHeld } from "./input";
@@ -34,6 +34,8 @@ export type ActionKind =
 	/** Had an attack parried: dazed, can't act, and the next hit is a counter. */
 	| "stunned"
 	| "dodge"
+	/** Tearing through: a dash that goes through whatever is in the way (see TEAR). */
+	| "tear"
 	/** Recovering from an air attack that hit the ground. */
 	| "landing"
 	| "ko"
@@ -119,6 +121,8 @@ export interface ActionState {
 	landed?: boolean;
 	/** A strike stepping in to reach: the speed it carries its fighter forward at (in place of the move's own). */
 	lungeSpeed?: number;
+	/** A strike or pounce off a sprint: how much of the longest run it carries, 0 to 1 (see SPRINT). */
+	runUp?: number;
 	/** A throw let go as a hurl (far and flat, into buildings); and, on the one thrown, that they were hurled. */
 	hurl?: boolean;
 	/** Super hurl, the thrower: the way they faced as the swing began, and how far it turns them (radians). */
@@ -167,7 +171,7 @@ export interface LastHit {
 }
 
 export interface BufferedPress {
-	button: AttackButton | "Grab" | "Block" | "Dodge";
+	button: AttackButton | "Grab" | "Block" | "Dodge" | "Tear";
 	/** Stick direction when pressed, in world space. */
 	moveX: number;
 	moveZ: number;
@@ -232,6 +236,11 @@ export interface FighterState {
 	dazed: number;
 	/** No wall stun before this tick (see WALL_HIT.rest). */
 	wallRest: number;
+	/** Frames sprinted in this run (see SPRINT), and frames left that a strike still carries it once it has ended. */
+	sprint: number;
+	sprintKeep: number;
+	/** No tearing through before this tick (see TEAR.rest). */
+	tearRest: number;
 }
 
 export function createFighter(index: 0 | 1, def: FighterDef, spawn: Vec3, facing: number): FighterState {
@@ -270,6 +279,9 @@ export function createFighter(index: 0 | 1, def: FighterDef, spawn: Vec3, facing
 		super: 0,
 		dazed: 0,
 		wallRest: 0,
+		sprint: 0,
+		sprintKeep: 0,
+		tearRest: 0,
 	};
 }
 
@@ -322,6 +334,7 @@ export function readInput(f: FighterState, input: InputFrame): void {
 	// Latest press wins; attacks outrank grab, block and dodge when pressed together.
 	const order: [number, BufferedPress["button"]][] = [
 		[Button.Dodge, "Dodge"],
+		[Button.Tear, "Tear"],
 		[Button.Block, "Block"],
 		[Button.Grab, "Grab"],
 		[Button.Kick, "Kick"],
@@ -364,14 +377,41 @@ export function locomotion(f: FighterState, input: InputFrame, speedScale = 1, c
 		if (glide(f, input, held)) return fall(f, MOBILITY.glide.sink);
 	}
 	const crouched = f.jumpCharge > 0 ? JUMP_CHARGE_SPEED : 1;
-	const targetX = input.moveX * def.runSpeed * speedScale * crouched;
-	const targetZ = input.moveZ * def.runSpeed * speedScale * crouched;
+	// Sprinting: Dodge held, the stick pushed, feet on the ground and not crouched to jump.
+	const sprinting =
+		canJump &&
+		speedScale === 1 &&
+		f.grounded &&
+		f.jumpCharge === 0 &&
+		isHeld(input, Button.Dodge) &&
+		Math.hypot(input.moveX, input.moveZ) >= SPRINT.stick;
+	if (sprinting) {
+		f.sprint++;
+		f.sprintKeep = SPRINT.keep;
+	} else if (canJump && speedScale === 1) {
+		// (A jump off a run keeps it until they land.)
+		restSprint(f, !f.grounded);
+	}
+	const pace = sprinting ? SPRINT.speed : 1;
+	const targetX = input.moveX * def.runSpeed * speedScale * crouched * pace;
+	const targetZ = input.moveZ * def.runSpeed * speedScale * crouched * pace;
 	approachHorizontal(f, targetX, targetZ, (f.grounded ? def.groundAccel : def.airAccel) * DT);
 
 	if (canJump && onGround && !held && (f.jumpCharge > 0 || f.jumpBuffer > 0)) {
 		leap(f, jumpHeightFor(def, f.jumpCharge));
 	}
 	return fall(f);
+}
+
+/** A tick not spent sprinting: the run is lost once its grace is up (which `waits` while they're in the air). */
+export function restSprint(f: FighterState, waits = false): void {
+	if (f.sprint === 0 || waits) return;
+	if (--f.sprintKeep <= 0) f.sprint = 0;
+}
+
+/** How much of the longest run a fighter has behind them right now, 0 to 1 (see SPRINT). */
+export function runUp(f: Readonly<FighterState>): number {
+	return f.sprint < SPRINT.from ? 0 : Math.min(1, f.sprint / SPRINT.full);
 }
 
 /**
@@ -383,7 +423,7 @@ function wallRunning(f: FighterState, input: InputFrame): Vec3 | null {
 	const wall = f.wallRun;
 	const w = MOBILITY.wallRun;
 	if (!wall || f.wallTicks >= w.max) return null;
-	f.facing = Math.atan2(wall.x, wall.z);
+	faceToward(f, { x: f.pos.x + wall.x, y: f.pos.y, z: f.pos.z + wall.z });
 	if (f.jumpBuffer > 0) {
 		// Kick off: away from the wall and up, and that's the wall done with for this jump.
 		f.jumpBuffer = 0;

@@ -77,6 +77,22 @@ export const AI_LEVELS: Readonly<Record<Difficulty, AiLevel>> = {
 	},
 };
 
+/**
+ * How a fighter showing off plays (cinematic mode): as sharp as the best
+ * with what it does itself, but it lets far more through, never wriggles
+ * out of a grab, and plays a string to its end whether or not it's landing,
+ * so that what each of them can do gets seen.
+ */
+export const AI_SHOWCASE: AiLevel = {
+	...AI_LEVELS.hard,
+	defend: 0.4,
+	parry: 0.2,
+	comboFinish: 1,
+	hitConfirm: false,
+	breakGrab: 0,
+	whim: 0.45,
+};
+
 /** Distances the AI works with, metres between the two fighters' centres. */
 export const AI_RANGE = {
 	/** Close enough for a neutral starter or a grab. */
@@ -91,4 +107,6 @@ export const AI_RANGE = {
 	drive: 12,
 	/** A wall this close behind itself means it's being cornered. */
 	cornered: 1.8,
+	/** Closing in from this far or more, it sprints (and keeps sprinting until it's there, for the run-up). */
+	sprint: 7,
 } as const;

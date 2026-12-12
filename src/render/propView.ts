@@ -232,7 +232,10 @@ export class PropView {
 					m.root.position.y += top * (1 - Math.max(0, base) / TERRAIN.settleBelow);
 				}
 			}
-			m.car?.setDamage(s.broken(i) ? 1 : 1 - s.health(i) / m.maxHealth);
+			// (Cut in two it's battered, not burnt out: it was sliced, not smashed.)
+			const cut = s.sliced(i);
+			m.car?.setDamage(cut ? 0.5 : s.broken(i) ? 1 : 1 - s.health(i) / m.maxHealth);
+			m.car?.slice(cut, i % 2 === 0 ? 1 : -1);
 		}
 	}
 

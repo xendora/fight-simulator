@@ -21,6 +21,23 @@ export const MATCH = {
 	maxRounds: 5,
 } as const;
 
+/**
+ * Cinematic mode: the AI plays both fighters, and they show everything
+ * they can do. A round can't end in a knockout before `minSeconds` are up
+ * (until then no blow takes anyone's last sliver of health), and every blow
+ * does `damage` of what it would in a match, so a round runs a minute or
+ * two and the combos, throws and the rest all get their turn. Each fighter
+ * works down a list of everything it can do (`FighterAI.showcase`), and
+ * carries on down it from round to round.
+ */
+export const CINEMATIC = {
+	minSeconds: 30,
+	damage: 0.2,
+	roundSeconds: 150,
+	/** How well they both fight. */
+	level: "hard",
+} as const;
+
 export type MatchPhase = "intro" | "fight" | "roundOver" | "matchOver";
 /** How a round ended. */
 export type RoundEnd = "ko" | "time" | "draw";
