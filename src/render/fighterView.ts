@@ -6,6 +6,7 @@ import { strikingLimb } from "../anim/moveAnims";
 import type { Pose } from "../anim/pose";
 import { limpFrame, Ragdoll } from "../anim/ragdoll";
 import { newJoints } from "../anim/skeleton";
+import type { Terrain } from "../anim/terrain";
 import { bodyScale } from "../content/fighters";
 import type { MoveId } from "../content/moves";
 import { CHARGE, STOMP } from "../content/power";
@@ -27,7 +28,7 @@ const ATTACH_OUT = 10;
 /** A generated hero, posed each frame from the fighter's simulation state. */
 export class FighterView {
 	readonly rig: HeroRig;
-	readonly animator = new Animator();
+	animator = new Animator();
 	private readonly stars = new StunStars();
 	private readonly glow: ChargeGlow;
 	private readonly glowAt = new THREE.Vector3();
@@ -46,6 +47,8 @@ export class FighterView {
 	/** Where the simulation has the knocked-out body while it's still carrying it along (null once at rest). */
 	private tow: { x: number; y: number; z: number } | null = null;
 	private readonly place = { x: 0, y: 0, z: 0, yaw: 0, scale: 1 };
+	/** The ground they're drawn on, where it can be dug into craters. */
+	terrain: Terrain | null = null;
 	/** Things of this fighter's that are drawn in the world, not on the body (the cape). */
 	readonly loose: THREE.Object3D[] = [];
 	/** Drawing offset that puts a held body in the grabber's hands. */
@@ -74,6 +77,51 @@ export class FighterView {
 		return this.rig.root;
 	}
 
+	/** Show (or put away) the parts only seen now and then, the stun stars and the charge glow: for warming up. */
+	showExtras(on: boolean): void {
+		this.stars.group.visible = on;
+		this.glow.group.visible = on;
+	}
+
+	/**
+	 * A blow landed on them: it shows. The wound is where the blow hit (by
+	 * its height) on the side it came from, bigger for a harder one.
+	 */
+	injure(state: Readonly<FighterState>, damage: number): void {
+		const hit = state.lastHit;
+		if (!hit || damage <= 0) return;
+		// The way to whoever struck is back along the blow, turned into the body's own frame.
+		const c = Math.cos(state.facing);
+		const s = Math.sin(state.facing);
+		const fromX = -hit.dirX * c + hit.dirZ * s;
+		const fromZ = -hit.dirX * s - hit.dirZ * c;
+		this.rig.wound(hit.height / bodyScale(state.def), fromX, fromZ, damage);
+	}
+
+	/**
+	 * The same hero in a new fight: nothing carried over from the last one
+	 * (not the pose, the limp body, the cape's swing, a grip or a glow).
+	 */
+	reset(state: Readonly<FighterState>): void {
+		this.animator = new Animator();
+		this.pose = null;
+		this.ragdoll = null;
+		this.tow = null;
+		this.attach.set(0, 0, 0);
+		this.shakeFrame = 0;
+		this.frameDt = 0;
+		this.rig.root.scale.setScalar(bodyScale(state.def));
+		this.rig.flash(0);
+		this.rig.clearWounds();
+		this.joints.settled = false;
+		this.shift.x = 0;
+		this.shift.y = 0;
+		this.shift.z = 0;
+		this.stars.reset();
+		this.glow.reset();
+		this.cape?.reset();
+	}
+
 	/** Place the body between the last two ticks; alpha 0 = previous tick, 1 = latest. */
 	update(state: Readonly<FighterState>, alpha: number, dt: number): void {
 		const p = state.prevPos;
@@ -81,6 +129,10 @@ export class FighterView {
 		const root = this.rig.root;
 		root.position.set(p.x + (c.x - p.x) * alpha, p.y + (c.y - p.y) * alpha - SKIN, p.z + (c.z - p.z) * alpha);
 		root.rotation.y = state.prevFacing + angleDelta(state.prevFacing, state.facing) * alpha;
+		// Standing (or lying) on the ground as it now is: down in a crater, up on its lip.
+		if (this.terrain) {
+			root.position.y += this.terrain.settle(root.position.x, root.position.z, root.position.y + SKIN);
+		}
 
 		// Shudder along the blow while frozen in hit-stop.
 		const hit = state.lastHit;
@@ -191,6 +243,8 @@ export class FighterView {
 			yaw: root.rotation.y,
 			scale: root.scale.x,
 		};
+		// (How long since these joints were last solved: a limb is only let move so far in that time.)
+		this.joints.step = Math.min(0.05, Math.max(1 / 120, this.frameDt));
 		clearance.fit(this.pose, this.bulk, at, this.joints, this.shift);
 		root.position.x += this.shift.x;
 		root.position.y += this.shift.y;

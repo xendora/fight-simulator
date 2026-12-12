@@ -3,9 +3,12 @@
  * are metres for a standard 1.8 m body.
  *
  * A grab beats a guard but loses to strikes. Once it catches someone the
- * grabber holds them and picks a finish: Punch (or Grab again) hip-throws
- * them, Kick slams them down. The one being held can break free by pressing
- * Grab quickly.
+ * grabber holds them and picks a finish: Punch hip-throws them, Kick slams
+ * them down, and Grab again hurls them (the same throw over the hip, let go
+ * far harder: they fly a long way, low, and go through whatever they meet).
+ * With the super meter full, Jump is the super hurl: swung round and let go
+ * at the far wall, through everything on the way (see SUPER_HURL).
+ * The one being held can break free by pressing Grab quickly.
  */
 
 export type GrabFinish = "throw" | "takedown";
@@ -76,6 +79,92 @@ export const FINISHES: Readonly<Record<GrabFinish, FinishDef>> = {
 		down: 60,
 	},
 };
+
+/**
+ * The hurl: a hip throw let go far harder, to send them into (and through)
+ * a building. It does little by itself: its damage is in what they hit.
+ * Flying into a wall hurts by the speed (SMASH.slamDamage), each wall they
+ * go through hurts again, and then they come down and slide.
+ */
+export const HURL = {
+	/** Speed on release, m/s: along the throw, and up (low and flat, so they reach a wall before the ground). */
+	speed: { fwd: 17, up: 4.5 },
+	/** Units of X when they finally come down (a hip throw's slam is 2). */
+	damage: 1,
+	/** The share of their speed they keep, sliding on across the ground, after coming down. */
+	slide: 0.6,
+	/** The AI hurls when a building is within this far in some direction (metres). */
+	reach: 13,
+} as const;
+
+/**
+ * The super meter: it fills as a fighter deals damage and as they take it,
+ * and a full one pays for a super hurl. Each is the share of the meter
+ * gained for taking away (or losing) the whole of a health bar.
+ */
+export const SUPER = {
+	dealt: 2,
+	taken: 1.5,
+} as const;
+
+/**
+ * The super hurl: the grabber swings the one they hold right round and lets
+ * go at the boundary wall furthest away. They fly there in a straight line,
+ * level, and nothing in between stops them: building walls are smashed
+ * open, cars and crates wrecked and knocked aside, each costing them a
+ * little more, and the wall at the end costs most of all (and stuns them:
+ * see WALL_HIT). Damage in units of X; a combo's cap still holds.
+ */
+export const SUPER_HURL = {
+	/** Frames of the swing before they're let go, and of the whole move (the thrower recovers after). */
+	release: 44,
+	duration: 68,
+	/** The swing starts slow and whips up: the turn made by frame f is (f / release) to this power. */
+	whip: 1.6,
+	/** How far in front of the grabber the one swung is held, at the start and by the end (a share of the usual hold). */
+	arm: [1, 1.5] as const,
+	/** How fast they fly (m/s), and the frames it takes to get to that speed. */
+	speed: 42,
+	ramp: 3,
+	/** How high their feet fly above the floor (metres). */
+	height: 0.9,
+	/** Everything within this far of their path is broken (metres), from this far ahead of them. */
+	bore: 1.8,
+	ahead: 3.2,
+	/** Things knocked out of the way leave at about this speed (m/s): along the flight, sideways, and up. */
+	fling: { along: 16, side: 14, up: 7 },
+	damage: {
+		/** Let go. */
+		release: 0.5,
+		/** Each building wall they go through. */
+		wall: 0.5,
+		/** Each car, crate, post... they go through (only the first few count). */
+		prop: 0.25,
+		maxProps: 4,
+		/** The wall that stops them. */
+		end: 2.5,
+	},
+	/** Chunks broken within this many frames of the last are the same wall (a building's far wall is further on than that). */
+	wallGap: 5,
+	/** The freeze as they hit the wall at the end. */
+	hitStop: 14,
+	/** A flight is over by this many frames, whatever happened (nothing should ever make it last). */
+	maxFrames: 150,
+} as const;
+
+/**
+ * Sent flying into a wall that holds (a boundary wall, or a building's at
+ * too slow a speed to break it), a fighter is left dazed: once they are
+ * back on their feet they stand stunned.
+ */
+export const WALL_HIT = {
+	/** How hard a hit it takes (0: just fast enough to hurt, SMASH.slamSpeed; 1: as fast as it gets, SMASH.fullSpeed). */
+	from: 0.2,
+	/** Frames stunned, from the lightest hit that counts to the hardest. */
+	stun: [36, 60] as const,
+	/** No second wall stun for this long after one (frames), so a wall is not a trap. */
+	rest: 480,
+} as const;
 
 export function grabFrames(): number {
 	return GRAB.startup + GRAB.active + GRAB.recovery;

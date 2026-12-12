@@ -48,13 +48,44 @@ body {
 .error {
 	position: fixed;
 	inset: 0;
+	z-index: 60;
 	display: grid;
 	place-items: center;
 	padding: 2rem;
-	color: #ffb4b4;
-	background: #1b1e24;
-	font-size: 16px;
+	color: #e6edf3;
+	background: rgb(11 13 20 / 94%);
+	font:
+		16px / 1.5 system-ui,
+		sans-serif;
 	text-align: center;
+}
+
+.error > div {
+	max-width: 520px;
+}
+
+.error strong {
+	display: block;
+	font:
+		italic 900 34px "Arial Black",
+		Impact,
+		system-ui,
+		sans-serif;
+	color: #ffd34d;
+	text-shadow: 3px 3px 0 #000;
+}
+
+.error button {
+	padding: 10px 28px;
+	border: 3px solid #000;
+	background: #ffd34d;
+	color: #000;
+	font:
+		900 16px "Arial Black",
+		Impact,
+		system-ui,
+		sans-serif;
+	cursor: pointer;
 }
 
 .error[hidden] {
@@ -131,6 +162,56 @@ body {
 
 .hud-ghost {
 	background: #e53935;
+}
+
+/* The super meter: a thin bar under the health bar, lit up when it's full. */
+.hud-super {
+	position: relative;
+	width: 46%;
+	height: 9px;
+	background: #1a1c22;
+	border: 2px solid #000;
+	border-radius: 2px;
+	overflow: hidden;
+	transform: skewX(-12deg);
+}
+
+.hud-side.p2 .hud-super {
+	transform: skewX(12deg) scaleX(-1);
+}
+
+.hud-super-fill {
+	position: absolute;
+	inset: 0 auto 0 0;
+	width: 0;
+	background: #f2b632;
+}
+
+.hud-super-label {
+	position: absolute;
+	inset: 0;
+	display: none;
+	font-size: 8px;
+	line-height: 9px;
+	letter-spacing: 2px;
+	text-align: center;
+	color: #000;
+}
+
+.hud-side.p2 .hud-super-label {
+	transform: scaleX(-1);
+}
+
+.hud-super.full {
+	box-shadow: 0 0 10px #ffd34d;
+}
+
+.hud-super.full .hud-super-fill {
+	background: #ffe27a;
+}
+
+.hud-super.full .hud-super-label {
+	display: block;
 }
 
 .hud-combo {

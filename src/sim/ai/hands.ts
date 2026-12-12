@@ -1,6 +1,6 @@
 import { GRAB, LEG_SMASH } from "../../content/grabs";
 import { type ComboPath, MOVES, type MoveId } from "../../content/moves";
-import { canLift, THROW } from "../../content/props";
+import { canLift, PROP_SPECS, THROW } from "../../content/props";
 import type { FighterState } from "../fighter";
 import { Button, type InputFrame, makeInput, NEUTRAL } from "../input";
 import type { Props } from "../props";
@@ -143,7 +143,10 @@ export class Hands {
 		let bestD = within;
 		for (let i = 0; i < props.count; i++) {
 			if (!props.loose(i) || !canLift(props.kind(i), self.def.power)) continue;
-			const d = props.distanceTo(i, self.pos);
+			// Something that blows up is worth going further for.
+			// (And a bystander, who'll run, less far.)
+			const kind = props.kind(i);
+			const d = props.distanceTo(i, self.pos) * (PROP_SPECS[kind].explodes ? 0.6 : kind === "person" ? 1.5 : 1);
 			if (d < bestD) {
 				best = i;
 				bestD = d;
@@ -169,8 +172,9 @@ export class Hands {
 		if (k === "lift" || k === "throwProp") return NEUTRAL;
 		if (k === "carry") {
 			this.fetching = -1;
-			// Get into range, then let fly.
-			if (dist < 3) return makeInput(-dx / dist, -dz / dist, 0);
+			// Get into range, then let fly (from outside the blast, if it's going to blow up).
+			const blast = self.holding >= 0 ? PROP_SPECS[props.kind(self.holding)].explodes?.radius : undefined;
+			if (dist < (blast === undefined ? 3 : blast + 1.5)) return makeInput(-dx / dist, -dz / dist, 0);
 			if (dist > 15) return makeInput(dx / dist, dz / dist, 0);
 			return this.rng.chance(this.throwChance) ? makeInput(0, 0, Button.Punch) : NEUTRAL;
 		}

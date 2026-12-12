@@ -87,6 +87,11 @@ export class Destruction {
 		return this.chunks.length;
 	}
 
+	/** How many chunks are loose debris right now. */
+	get looseCount(): number {
+		return this.loose.length;
+	}
+
 	state(i: number): number {
 		return (this.chunks[i] as Chunk).state;
 	}
@@ -128,6 +133,42 @@ export class Destruction {
 		}
 		if (broke > 0) this.collapse(rng);
 		return broke;
+	}
+
+	/**
+	 * A blast: every intact chunk within `radius` of a point is blown away
+	 * from it at `speed` (the nearer, the faster), and whatever that leaves
+	 * unsupported falls. Returns how many chunks broke.
+	 */
+	blast(point: Vec3, radius: number, speed: number, rng: Rng): number {
+		let broke = 0;
+		for (let i = 0; i < this.chunks.length; i++) {
+			const c = this.chunks[i] as Chunk;
+			if (c.state !== INTACT) continue;
+			const d = boxDistance(c.def, point);
+			if (d > radius) continue;
+			const dx = c.def.center.x - point.x;
+			const dy = c.def.center.y - point.y;
+			const dz = c.def.center.z - point.z;
+			const len = Math.hypot(dx, dy, dz) || 1;
+			const fly = speed * (1 - 0.5 * (d / radius));
+			this.loosen(i, {
+				x: (dx / len) * fly + rng.range(-1, 1) * SMASH.scatter,
+				y: (dy / len) * fly + rng.range(0.5, 1.5) * SMASH.scatter,
+				z: (dz / len) * fly + rng.range(-1, 1) * SMASH.scatter,
+			});
+			broke++;
+		}
+		if (broke > 0) this.collapse(rng);
+		return broke;
+	}
+
+	/** Is any intact chunk within `radius` of a point? */
+	touching(point: Vec3, radius: number): boolean {
+		for (const c of this.chunks) {
+			if (c.state === INTACT && boxDistance(c.def, point) <= radius) return true;
+		}
+		return false;
 	}
 
 	/** Record where every loose chunk is (call once per tick, after the physics step). */

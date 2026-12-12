@@ -193,15 +193,18 @@ describe("grabs", () => {
 
 	it("can't grab someone in hitstun", async () => {
 		const sim = await duel();
-		const [, them] = sim.fighters;
 		let grabbedInStun = false;
+		// What they were doing a tick ago: taking hold of someone with hitstun still to run is what mustn't happen.
+		let was: { kind: string; frame: number; duration: number } | null = null;
 		const p1: Script = (t, s) => {
-			if (s.fighters[1].action.kind === "held" && t < 20) grabbedInStun = true;
+			const a = s.fighters[1].action;
+			if (a.kind === "held" && was?.kind === "hitstun" && was.frame < was.duration - 1) grabbedInStun = true;
+			was = { kind: a.kind, frame: a.frame, duration: a.duration };
+			// A jab, and a grab buffered to come out the moment the jab lets go.
 			return t === 0 ? makeInput(0, 0, Button.Punch) : t === 9 ? makeInput(0, 0, Button.Grab) : NEUTRAL;
 		};
-		run(sim, 30, p1);
+		run(sim, 40, p1);
 		expect(grabbedInStun).toBe(false);
-		expect(them.action.kind).not.toBe("held");
 	});
 
 	it("can steer the throw while holding", async () => {

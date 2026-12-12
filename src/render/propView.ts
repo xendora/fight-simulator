@@ -1,4 +1,5 @@
 import * as THREE from "three/webgpu";
+import { TERRAIN, type Terrain } from "../anim/terrain";
 import { PROP_SPECS, type PropKind } from "../content/props";
 import type { Props } from "../sim/props";
 import type { Vec3 } from "../sim/vec";
@@ -35,8 +36,10 @@ function crateTexture(): THREE.CanvasTexture {
 interface PropMesh {
 	kind: PropKind;
 	root: THREE.Group;
-	/** Cars only: the model that shows the damage. */
+	/** Cars and vans: the model that shows the damage. */
 	car?: CarModel;
+	/** Hydrants: the water that sprays from where it stood once it's broken off. */
+	jet?: THREE.Group;
 	maxHealth: number;
 }
 
@@ -50,14 +53,30 @@ export class PropView {
 	private readonly meshes: PropMesh[] = [];
 	private readonly q = new THREE.Quaternion();
 	private readonly qb = new THREE.Quaternion();
+	private time = 0;
 
-	constructor(private readonly props: Props) {
+	constructor(private props: Props) {
 		this.group.name = "props";
 		const crate = new THREE.MeshStandardMaterial({ map: crateTexture(), roughness: 0.85 });
 		const concrete = new THREE.MeshStandardMaterial({ color: 0xb9b5ac, roughness: 0.95 });
 		const metal = new THREE.MeshStandardMaterial({ color: 0x3b4048, roughness: 0.5, metalness: 0.6 });
 		const tyre = new THREE.MeshStandardMaterial({ color: 0x18181a, roughness: 0.9 });
 		const light = new THREE.MeshStandardMaterial({ color: 0xfff4c2, emissive: 0xffe9a0, emissiveIntensity: 1.2 });
+		const wood = new THREE.MeshStandardMaterial({ color: 0x8a5a33, roughness: 0.8 });
+		const binGreen = new THREE.MeshStandardMaterial({ color: 0x2f5d43, roughness: 0.6, metalness: 0.3 });
+		const drumRed = new THREE.MeshStandardMaterial({ color: 0xc23a2b, roughness: 0.5, metalness: 0.4 });
+		const hazard = new THREE.MeshStandardMaterial({ color: 0xf2c21a, roughness: 0.6 });
+		const hydrantRed = new THREE.MeshStandardMaterial({ color: 0xd0342c, roughness: 0.5, metalness: 0.3 });
+		const lamps = [0xff3b30, 0xffb02e, 0x34c759].map(
+			(c) => new THREE.MeshStandardMaterial({ color: c, emissive: c, emissiveIntensity: 0.9 }),
+		);
+		const water = new THREE.MeshBasicMaterial({
+			color: 0xcfeaff,
+			transparent: true,
+			opacity: 0.6,
+			depthWrite: false,
+			side: THREE.DoubleSide,
+		});
 		for (let i = 0; i < props.count; i++) {
 			const def = props.def(i);
 			const spec = PROP_SPECS[def.kind];
@@ -71,8 +90,10 @@ export class PropView {
 				outline(m, 0.02);
 				return m;
 			};
-			if (def.kind === "car") {
-				const car = new CarModel(def.color ?? 0x999999, h, tyre);
+			if (def.kind === "person") {
+				// (A bystander in hand or in the air: the crowd draws them, there's nothing to add here.)
+			} else if (def.kind === "car" || def.kind === "van") {
+				const car = new CarModel(def.color ?? 0x999999, h, tyre, def.kind === "van");
 				car.attachLoose(this.group);
 				mesh.car = car;
 				root = car.root;
@@ -98,6 +119,55 @@ export class PropView {
 				geo.translate(0, 0, -h.x);
 				geo.rotateY(Math.PI / 2);
 				add(new THREE.Mesh(geo, concrete));
+			} else if (def.kind === "light") {
+				// A traffic light: a post with its three lamps facing the street.
+				add(new THREE.Mesh(new THREE.CylinderGeometry(0.07, 0.11, h.y * 2, 10), metal));
+				const box = add(new THREE.Mesh(new THREE.BoxGeometry(0.34, 0.95, 0.26), metal));
+				box.position.set(0, h.y - 0.5, 0.2);
+				for (const [k, m] of lamps.entries()) {
+					const lamp = new THREE.Mesh(new THREE.SphereGeometry(0.09, 10, 8), m);
+					lamp.position.set(0, h.y - 0.22 - k * 0.28, 0.34);
+					root.add(lamp);
+				}
+			} else if (def.kind === "bin") {
+				add(new THREE.Mesh(new THREE.CylinderGeometry(h.x, h.x * 0.85, h.y * 2, 12), binGreen));
+				const rim = add(new THREE.Mesh(new THREE.CylinderGeometry(h.x * 1.08, h.x * 1.08, 0.08, 12), metal));
+				rim.position.y = h.y - 0.04;
+			} else if (def.kind === "barrel") {
+				add(new THREE.Mesh(new THREE.CylinderGeometry(h.x, h.x, h.y * 2, 14), drumRed));
+				for (const y of [-0.5, 0.5]) {
+					const band = new THREE.Mesh(new THREE.CylinderGeometry(h.x * 1.04, h.x * 1.04, 0.1, 14), hazard);
+					band.position.y = y * h.y;
+					band.castShadow = true;
+					root.add(band);
+				}
+			} else if (def.kind === "hydrant") {
+				add(new THREE.Mesh(new THREE.CylinderGeometry(0.13, 0.17, h.y * 1.6, 10), hydrantRed)).position.y = -h.y * 0.2;
+				add(new THREE.Mesh(new THREE.SphereGeometry(0.15, 10, 8), hydrantRed)).position.y = h.y * 0.62;
+				const spout = add(new THREE.Mesh(new THREE.CylinderGeometry(0.06, 0.06, 0.42, 8), metal));
+				spout.rotation.z = Math.PI / 2;
+				spout.position.y = h.y * 0.15;
+				// What's left when it's knocked off: a column of water, and the spray falling round it.
+				const jet = new THREE.Group();
+				const column = new THREE.Mesh(new THREE.CylinderGeometry(0.34, 0.1, 3.4, 12, 1, true), water);
+				column.position.y = 1.7;
+				const spray = new THREE.Mesh(new THREE.SphereGeometry(0.9, 12, 8), water);
+				spray.scale.set(1, 0.45, 1);
+				spray.position.y = 3.4;
+				const pool = new THREE.Mesh(new THREE.CircleGeometry(1.9, 24), water);
+				pool.rotation.x = -Math.PI / 2;
+				pool.position.y = 0.02;
+				jet.add(column, spray, pool);
+				jet.position.set(def.at.x, 0, def.at.z);
+				jet.visible = false;
+				this.group.add(jet);
+				mesh.jet = jet;
+			} else if (def.kind === "bench") {
+				add(new THREE.Mesh(new THREE.BoxGeometry(h.x * 2, 0.08, h.z * 1.7), wood)).position.y = 0.02;
+				add(new THREE.Mesh(new THREE.BoxGeometry(h.x * 2, 0.36, 0.07), wood)).position.set(0, h.y - 0.2, -h.z + 0.04);
+				for (const x of [-0.7, 0.7]) {
+					add(new THREE.Mesh(new THREE.BoxGeometry(0.08, h.y, h.z * 1.6), metal)).position.set(x * h.x, -h.y / 2, 0);
+				}
 			} else {
 				add(new THREE.Mesh(new THREE.BoxGeometry(h.x * 2, h.y * 2, h.z * 2), crate));
 			}
@@ -106,12 +176,41 @@ export class PropView {
 		}
 	}
 
+	/** Show (or put away) what's only seen once something breaks, the hydrants' spray: for warming up. */
+	showExtras(on: boolean): void {
+		for (const m of this.meshes) if (m.jet) m.jet.visible = on;
+	}
+
+	/** Can these meshes stand for that fight's props? (The same kinds, in the same order.) */
+	fits(props: Props): boolean {
+		return props.count === this.meshes.length && this.meshes.every((m, i) => props.def(i).kind === m.kind);
+	}
+
+	/** A new fight with the same props: follow it, everything mended. */
+	rebind(props: Props): void {
+		this.props = props;
+		for (const m of this.meshes) {
+			m.car?.reset();
+			if (m.jet) m.jet.visible = false;
+		}
+		this.time = 0;
+	}
+
 	/** Follow the simulation (between its last two ticks), and show each car's damage. */
-	update(alpha: number, dt = 0): void {
+	update(alpha: number, dt = 0, terrain: Terrain | null = null): void {
 		const s = this.props;
+		this.time += dt;
 		for (const [i, m] of this.meshes.entries()) {
+			if (m.car) m.car.burning = s.burning(i);
 			m.car?.update(dt);
 			m.root.visible = s.present(i);
+			if (m.jet) {
+				// The main sprays on (pulsing) once the hydrant has gone.
+				m.jet.visible = !m.root.visible;
+				if (terrain) m.jet.position.y = terrain.heightAt(m.jet.position.x, m.jet.position.z);
+				const pulse = 1 + 0.08 * Math.sin(this.time * 23 + i) + 0.05 * Math.sin(this.time * 37);
+				m.jet.scale.set(1, pulse, 1);
+			}
 			if (!m.root.visible) continue;
 			const o = i * 7;
 			const was = s.before;
@@ -121,6 +220,18 @@ export class PropView {
 			this.q.set(was[o + 3] as number, was[o + 4] as number, was[o + 5] as number, was[o + 6] as number);
 			this.qb.set(now[o + 3] as number, now[o + 4] as number, now[o + 5] as number, now[o + 6] as number);
 			m.root.quaternion.copy(this.q.slerp(this.qb, alpha));
+			if (terrain) {
+				// Set down onto the ground as it now is: resting on the highest of it under them
+				// (a car straddles a crater, it doesn't sink into its lip).
+				const half = PROP_SPECS[m.kind].half;
+				const base = m.root.position.y - half.y;
+				if (base < TERRAIN.settleBelow) {
+					const q = m.root.quaternion;
+					const yaw = Math.atan2(2 * (q.w * q.y + q.x * q.z), 1 - 2 * (q.y * q.y + q.x * q.x));
+					const top = terrain.highestUnder(m.root.position.x, m.root.position.z, half.x, half.z, yaw);
+					m.root.position.y += top * (1 - Math.max(0, base) / TERRAIN.settleBelow);
+				}
+			}
 			m.car?.setDamage(s.broken(i) ? 1 : 1 - s.health(i) / m.maxHealth);
 		}
 	}

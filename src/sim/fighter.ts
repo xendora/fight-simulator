@@ -1,4 +1,5 @@
 import type { FighterDef } from "../content/fighters";
+import { MOBILITY } from "../content/flow";
 import type { GrabFinish } from "../content/grabs";
 import type { AttackButton, MoveId } from "../content/moves";
 import { Button, type InputFrame, isHeld } from "./input";
@@ -14,7 +15,7 @@ export const MIN_HOP = 0.5;
 /** Walking speed while crouched charging a jump, as a share of running. */
 export const JUMP_CHARGE_SPEED = 0.4;
 /** Ticks an attack or block press is remembered until the fighter can act on it. */
-export const ACTION_BUFFER_TICKS = 8;
+export const ACTION_BUFFER_TICKS = 10;
 
 export type ActionKind =
 	/** Moving, jumping or standing; can do anything. */
@@ -58,6 +59,8 @@ export type ActionKind =
 	| "pounceMiss"
 	/** Swinging a fallen opponent by the ankle: two smashes, then a throw. */
 	| "legSmash"
+	/** Swinging the held opponent round to let them go at the far wall. */
+	| "superHurl"
 	/** Bending to pick a prop up and lifting it overhead. */
 	| "lift"
 	/** Walking with a prop held overhead. */
@@ -85,7 +88,7 @@ export interface ActionState {
 	 * Held: what the grabber is doing with them, and the frame of this action
 	 * it started on. Launched: "throw" while flying from a throw.
 	 */
-	finish?: GrabFinish | "legSmash";
+	finish?: GrabFinish | "legSmash" | "superHurl";
 	finishFrom?: number;
 	/** Held in a throw: where the grabber stood when it started. */
 	originX?: number;
@@ -112,12 +115,34 @@ export interface ActionState {
 	 * the striking hand or foot can be drawn touching it.
 	 */
 	strikeAt?: Vec3;
+	/** A strike that hit the opponent (not blocked, not a prop): its recovery can be cut short (see FLOW). */
+	landed?: boolean;
+	/** A strike stepping in to reach: the speed it carries its fighter forward at (in place of the move's own). */
+	lungeSpeed?: number;
+	/** A throw let go as a hurl (far and flat, into buildings); and, on the one thrown, that they were hurled. */
+	hurl?: boolean;
+	/** Super hurl, the thrower: the way they faced as the swing began, and how far it turns them (radians). */
+	turnFrom?: number;
+	turnBy?: number;
+	/**
+	 * Launched by a super hurl: flying level along (dirX, dirZ) at this
+	 * height until a wall that holds stops them. Nothing else does.
+	 */
+	rocket?: boolean;
+	rocketY?: number;
+	/** In that flight: the frame they last broke through part of a building, and how many props have been counted against them. */
+	brokeAt?: number;
+	rocketProps?: number;
+	/** A strike that has already knocked a hole in a wall (it only does once). */
+	brokeWall?: boolean;
 	/** Launched: already bounced off the floor once (the next landing skids). */
 	bounced?: boolean;
 	/** Flying: already slammed into something this flight (it only hurts once). */
 	slammed?: boolean;
 	/** Landing: how hard it was, 0 (a drop of about 2 m) to 1 (the highest jump). */
 	impact?: number;
+	/** Knocked down: they've pressed something, so they get up as soon as they can (see FLOW.quickRise). */
+	riseAsked?: boolean;
 	/** Knocked down: already stomped on or leg-grabbed while lying here (only once per knockdown). */
 	floorPunished?: boolean;
 	/** Stomp: height it started from, ticks Dodge was held, and whether it's plunging yet. */
@@ -165,6 +190,19 @@ export interface FighterState {
 	jumpBuffer: number;
 	/** Ticks jump has been held on the ground, crouched and charging (0 when not). */
 	jumpCharge: number;
+	/** Gliding (holding Jump while falling): see MOBILITY. */
+	gliding: boolean;
+	/**
+	 * Running up a wall: the way into the wall (a unit vector along the
+	 * ground), set by the simulation each tick the fighter is against one and
+	 * pushing into it; null otherwise.
+	 */
+	wallRun: { x: number; z: number } | null;
+	/** Ticks off the ground since last standing on it, and how many of them were spent on walls. */
+	airTicks: number;
+	wallTicks: number;
+	/** A strike cut short after hitting: it can't be started again before this tick (when it would have ended). */
+	noRepeat: { move: MoveId; until: number } | null;
 	/** The prop held overhead (-1: none), and its half-width (for where the hands go). */
 	holding: number;
 	holdingHalf: number;
@@ -188,6 +226,12 @@ export interface FighterState {
 	lastHitTick: number;
 	/** Downed for good. */
 	koed: boolean;
+	/** The super meter, 0 to 1 (see SUPER). */
+	super: number;
+	/** Frames of stun owed for hitting a wall: they stand dazed this long once back on their feet. */
+	dazed: number;
+	/** No wall stun before this tick (see WALL_HIT.rest). */
+	wallRest: number;
 }
 
 export function createFighter(index: 0 | 1, def: FighterDef, spawn: Vec3, facing: number): FighterState {
@@ -203,6 +247,11 @@ export function createFighter(index: 0 | 1, def: FighterDef, spawn: Vec3, facing
 		coyote: COYOTE_TICKS,
 		jumpBuffer: 0,
 		jumpCharge: 0,
+		noRepeat: null,
+		gliding: false,
+		wallRun: null,
+		airTicks: 0,
+		wallTicks: 0,
 		holding: -1,
 		holdingHalf: 0,
 		prevButtons: 0,
@@ -218,6 +267,9 @@ export function createFighter(index: 0 | 1, def: FighterDef, spawn: Vec3, facing
 		lastHit: null,
 		lastHitTick: -1000,
 		koed: false,
+		super: 0,
+		dazed: 0,
+		wallRest: 0,
 	};
 }
 
@@ -304,6 +356,13 @@ export function locomotion(f: FighterState, input: InputFrame, speedScale = 1, c
 		f.jumpCharge = Math.min(fullJumpTicks(def), f.jumpCharge + 1);
 		f.jumpBuffer = 0;
 	}
+	// Off the ground: up a wall, or gliding, if that's what they're doing.
+	f.gliding = false;
+	if (canJump && !onGround) {
+		const up = wallRunning(f, input);
+		if (up) return up;
+		if (glide(f, input, held)) return fall(f, MOBILITY.glide.sink);
+	}
 	const crouched = f.jumpCharge > 0 ? JUMP_CHARGE_SPEED : 1;
 	const targetX = input.moveX * def.runSpeed * speedScale * crouched;
 	const targetZ = input.moveZ * def.runSpeed * speedScale * crouched;
@@ -313,6 +372,58 @@ export function locomotion(f: FighterState, input: InputFrame, speedScale = 1, c
 		leap(f, jumpHeightFor(def, f.jumpCharge));
 	}
 	return fall(f);
+}
+
+/**
+ * Running up a wall (see MOBILITY): straight up at a steady speed, pressed
+ * into it, facing it. Jump kicks off it, back and up. Returns this tick's
+ * movement, or null when not on a wall.
+ */
+function wallRunning(f: FighterState, input: InputFrame): Vec3 | null {
+	const wall = f.wallRun;
+	const w = MOBILITY.wallRun;
+	if (!wall || f.wallTicks >= w.max) return null;
+	f.facing = Math.atan2(wall.x, wall.z);
+	if (f.jumpBuffer > 0) {
+		// Kick off: away from the wall and up, and that's the wall done with for this jump.
+		f.jumpBuffer = 0;
+		f.wallRun = null;
+		f.wallTicks = w.max;
+		f.vel.x = -wall.x * w.kick[0];
+		f.vel.z = -wall.z * w.kick[0];
+		f.vel.y = w.kick[1];
+		f.jumps++;
+		return { x: f.vel.x * DT, y: f.vel.y * DT, z: f.vel.z * DT };
+	}
+	f.wallTicks++;
+	// Along the wall as the stick leans, into it to stay on, and up.
+	const along = input.moveX * -wall.z + input.moveZ * wall.x;
+	f.vel.x = wall.x * w.press + -wall.z * along * 3;
+	f.vel.z = wall.z * w.press + wall.x * along * 3;
+	f.vel.y = w.speed;
+	return { x: f.vel.x * DT, y: f.vel.y * DT, z: f.vel.z * DT };
+}
+
+/**
+ * Gliding (see MOBILITY): with Jump held while falling, the fall eases to a
+ * steady sink and the fighter is carried the way the stick points (or on
+ * the way they face), turning to face it. True while gliding.
+ */
+function glide(f: FighterState, input: InputFrame, held: boolean): boolean {
+	const g = MOBILITY.glide;
+	if (!held || f.vel.y >= 0 || f.airTicks < g.after) return false;
+	f.gliding = true;
+	const stick = Math.hypot(input.moveX, input.moveZ);
+	const dx = stick > 0.3 ? input.moveX / stick : Math.sin(f.facing);
+	const dz = stick > 0.3 ? input.moveZ / stick : Math.cos(f.facing);
+	approachHorizontal(f, dx * g.speed, dz * g.speed, g.accel * DT);
+	// The fall is caught, not stopped dead.
+	if (f.vel.y < -g.sink) f.vel.y += (-g.sink - f.vel.y) * g.ease;
+	// Facing the way they're going (a glide isn't squared up to anyone).
+	const want = Math.atan2(f.vel.x, f.vel.z);
+	const step = f.def.turnRate * DT;
+	f.facing += Math.max(-step, Math.min(step, angleDelta(f.facing, want)));
+	return true;
 }
 
 /** No steering: slow down on the ground, keep momentum in the air. */
@@ -327,12 +438,14 @@ export function coast(f: FighterState, groundDecel = 30): Vec3 {
  * keeps them on slopes and notices ledges. (Pushing down every tick made the
  * controller stall a running fighter for a tick now and then.)
  */
-export function fall(f: FighterState): Vec3 {
+export function fall(f: FighterState, sink?: number): Vec3 {
 	if (f.grounded && f.vel.y <= 0) {
 		f.vel.y = 0;
 		return { x: f.vel.x * DT, y: 0, z: f.vel.z * DT };
 	}
-	f.vel.y -= f.def.gravity * DT;
+	// (Gliding: gravity only takes the fall as far as the glide's sink rate.)
+	if (sink === undefined) f.vel.y -= f.def.gravity * DT;
+	else if (f.vel.y > -sink) f.vel.y = Math.max(-sink, f.vel.y - f.def.gravity * DT);
 	return { x: f.vel.x * DT, y: f.vel.y * DT, z: f.vel.z * DT };
 }
 
@@ -365,8 +478,12 @@ export function finishMove(f: FighterState, desired: Vec3, moved: Vec3, grounded
 		if (f.vel.y < 0) f.vel.y = 0;
 		f.coyote = COYOTE_TICKS;
 		f.airMoves = 0;
-	} else if (f.coyote > 0) {
-		f.coyote--;
+		f.airTicks = 0;
+		f.wallTicks = 0;
+		f.gliding = false;
+	} else {
+		f.airTicks++;
+		if (f.coyote > 0) f.coyote--;
 	}
 }
 

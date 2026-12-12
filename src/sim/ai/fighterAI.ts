@@ -1,8 +1,9 @@
 import { AI_LEVELS, AI_RANGE, type AiLevel, type Difficulty } from "../../content/ai";
-import { LEG_SMASH } from "../../content/grabs";
+import { FLOW } from "../../content/flow";
+import { HURL, LEG_SMASH } from "../../content/grabs";
 import { type ComboPath, comboPaths, MOVES, type MoveDef, type MoveId, totalFrames } from "../../content/moves";
 import { CHARGE, POUNCE } from "../../content/power";
-import { THROW } from "../../content/props";
+import { PROP_SPECS, THROW } from "../../content/props";
 import { GETUP, PARRY_TAP, PARRY_WINDOW } from "../combat";
 import type { ActionKind, ActionState, FighterState } from "../fighter";
 import { Button, type InputFrame, makeInput, NEUTRAL } from "../input";
@@ -179,6 +180,11 @@ const knocksAway = (m: MoveDef) => Boolean(m.launch || m.knockdown) || m.knockba
 /** Sends them flying fast enough to go through a wall. */
 const flings = (m: MoveDef) => Boolean(m.launch) && m.knockback[0] >= 7;
 
+/** An opponent this much higher or lower (metres) is on another level: something to climb to, or come down from. */
+const LEVEL_GAP = 2.2;
+/** Ticks after a throw before it thinks of throwing again, and before it's as keen on it as ever. */
+const THROW_REST: readonly [number, number] = [360, 840];
+
 /**
  * The AI opponent. It plays through the same controller a person does:
  * every tick it returns the buttons and stick it's pressing.
@@ -209,9 +215,18 @@ export class FighterAI {
 	private circleDir = 1;
 	/** The knockdown last decided on, and what to do about it. */
 	private downSeen: Readonly<ActionState> | null = null;
+	/** When it last threw something (it doesn't go straight for the next thing to throw). */
+	private threwAt = -THROW_REST[1];
+	/** The fire it's near: which prop, when it first was, and whether it runs from this one. */
+	private fire: { prop: number; since: number; runs: boolean } | null = null;
+	/** Its own knockdown: the one it has decided about, and the frame it gets up on (-1: it lies there). */
+	private downFor: Readonly<ActionState> | null = null;
+	private riseAt = -1;
 	private downPlan: "leg" | "stomp" | "wait" = "wait";
 	/** The opening last decided on (punish once per opening). */
 	private openingSeen: Readonly<ActionState> | null = null;
+	/** The early recovery (after landing a strike) it last decided whether to follow up. */
+	private followedFor: FighterState["noRepeat"] = null;
 	/** Chasing a launched opponent into the air. */
 	private chase = 0;
 	/** Hopping in with an air strike: ticks left. */
@@ -219,6 +234,10 @@ export class FighterAI {
 	/** Holding them: the way to push the stick to aim the throw (null: don't). */
 	private aim: { x: number; z: number } | null = null;
 	private aimFor: Readonly<ActionState> | null = null;
+	/** Holding them with a building in reach: this throw is going to be a hurl into it. */
+	private hurling = false;
+	/** Holding them with the super meter full: this one goes to the far wall. */
+	private superHurling = false;
 	/** Getting up: what to do as we rise, decided once per get-up, and until when. */
 	private rising: { kind: "guard" | "jab" | "dodge" | "stand"; until: number } | null = null;
 	private risingFor: Readonly<ActionState> | null = null;
@@ -264,6 +283,7 @@ export class FighterAI {
 		this.habits.observe(seen);
 		this.hands.throwChance = 0.04 + 0.06 * this.level.aggression;
 
+		if (self.action.kind === "throwProp") this.threwAt = this.tick;
 		const breakOut = this.hands.escape(self, this.level.breakGrab);
 		if (breakOut) {
 			this.reset();
@@ -275,6 +295,10 @@ export class FighterAI {
 		this.spotThreat(self, seen, props);
 		if (this.defence) return this.defend(self, other, seen);
 
+		// Something burning nearby is about to blow up: get clear of it first.
+		const clear = props ? this.clearOfFire(self, props) : null;
+		if (clear) return clear;
+
 		const aimed = this.aimThrow(self);
 		if (aimed) return aimed;
 		const chasing = this.chaseUp(self, other);
@@ -283,6 +307,10 @@ export class FighterAI {
 
 		const playing = this.hands.play(self, other, props);
 		if (playing) return playing;
+
+		// They're well above or below: go up after them, or glide down to them.
+		const level = this.changeLevel(self, seen);
+		if (level) return level;
 
 		if (self.action.kind === "getup") return this.wakeUp(self, other, seen);
 		if (this.rising && this.tick < this.rising.until) return this.risingStep(self, other, seen);
@@ -296,11 +324,29 @@ export class FighterAI {
 				return NEUTRAL;
 			}
 		}
+		if (self.action.kind === "knockdown") return this.quickRise(self);
 		if (self.action.kind !== "free" && self.action.kind !== "guard") {
 			this.note = self.action.kind;
 			return NEUTRAL;
 		}
 		return this.openPlay(self, other, seen, props);
+	}
+
+	/**
+	 * Knocked down: get straight up (by pressing something) and not lie there
+	 * to be stomped on, as often as this level defends itself, and as soon as
+	 * its reactions allow.
+	 */
+	private quickRise(self: Readonly<FighterState>): InputFrame {
+		const a = self.action;
+		if (a !== this.downFor) {
+			this.downFor = a;
+			this.riseAt = this.rng.chance(this.level.defend)
+				? FLOW.quickRise + this.rng.int(this.level.reaction[0], this.level.reaction[1])
+				: -1;
+		}
+		this.note = "down";
+		return this.riseAt >= 0 && a.frame >= this.riseAt ? makeInput(0, 0, Button.Dodge) : NEUTRAL;
 	}
 
 	private reset(): void {
@@ -413,6 +459,95 @@ export class FighterAI {
 			return ticks;
 		}
 		return null;
+	}
+
+	/**
+	 * An opponent up on a roof, or down in the street from one: get to them.
+	 * Going up, it walks to the wall, hops, and pushes into it (which runs up
+	 * it, and over the top). Coming down, it walks off the edge toward them
+	 * and glides in. Null when they're near enough its own height.
+	 */
+	private changeLevel(self: Readonly<FighterState>, seen: Seen): InputFrame | null {
+		if (self.action.kind !== "free") return null;
+		const up = seen.pos.y - self.pos.y;
+		const dx = seen.pos.x - self.pos.x;
+		const dz = seen.pos.z - self.pos.z;
+		const d = Math.hypot(dx, dz) || 1;
+		const x = dx / d;
+		const z = dz / d;
+		if (!self.grounded) {
+			// On the wall, or in the air below them: keep pushing their way.
+			if (self.wallRun || up > LEVEL_GAP) {
+				this.note = "climb";
+				return makeInput(x, z, 0);
+			}
+			// Falling, with them well below and some way off: glide.
+			if (self.vel.y < -1 && up < -LEVEL_GAP && d > 4) {
+				this.note = "glide";
+				return makeInput(x, z, Button.Jump);
+			}
+			return null;
+		}
+		if (up > LEVEL_GAP) {
+			this.hands.cancel();
+			this.intent = null;
+			this.note = "climb";
+			// At the wall (or under them): a hop, two ticks of Jump and let go, and keep pushing.
+			const atWall = this.world ? this.world.solidAlong(self.pos, x, z, 2) < 1.1 : d < 2;
+			return makeInput(x, z, (atWall || d < 1.5) && this.tick % 30 < 2 ? Button.Jump : 0);
+		}
+		if (up < -LEVEL_GAP && d > 1) {
+			this.hands.cancel();
+			this.intent = null;
+			this.note = "descend";
+			return makeInput(x, z, 0);
+		}
+		return null;
+	}
+
+	/**
+	 * A burning car or fuel drum within reach of its blast: run from it (as
+	 * often as this level defends itself, and only once it has had time to
+	 * notice the fire), dodging away at the last moment if still too close.
+	 */
+	private clearOfFire(self: Readonly<FighterState>, props: Readonly<Props>): InputFrame | null {
+		const k = self.action.kind;
+		if ((k !== "free" && k !== "guard") || !self.grounded) return null;
+		let fire = -1;
+		let near = Number.POSITIVE_INFINITY;
+		let reach = 0;
+		for (let i = 0; i < props.count; i++) {
+			if (!props.burning(i) || !props.present(i)) continue;
+			const radius = PROP_SPECS[props.kind(i)].explodes?.radius ?? 0;
+			const d = props.distanceTo(i, self.pos);
+			if (d < radius + 1 && d < near) {
+				fire = i;
+				near = d;
+				reach = radius;
+			}
+		}
+		if (fire < 0) {
+			this.fire = null;
+			return null;
+		}
+		if (this.fire?.prop !== fire) {
+			this.fire = { prop: fire, since: this.tick, runs: this.rng.chance(this.level.defend) };
+		}
+		if (!this.fire.runs || this.tick - this.fire.since < this.delay) return null;
+		this.hands.cancel();
+		this.intent = null;
+		this.note = "fire";
+		const p = props.position(fire);
+		let x = self.pos.x - p.x;
+		let z = self.pos.z - p.z;
+		const d = Math.hypot(x, z) || 1;
+		x /= d;
+		z /= d;
+		// Not into a wall: along it instead.
+		if (this.world && this.world.solidAlong(self.pos, x, z, 2.5) < 1.5) [x, z] = [-z, x];
+		// Still well inside the blast: a dodge covers the ground faster (and it can't touch them mid-dodge).
+		const dodge = near < reach * 0.6 && k === "free" && this.tick % 24 === 0;
+		return makeInput(x, z, dodge ? Button.Dodge : 0);
 	}
 
 	private press(kind: Defence["kind"], pressAt: number, until: number, dirX: number, dirZ: number): Defence {
@@ -548,6 +683,23 @@ export class FighterAI {
 			}
 		}
 
+		// Our strike landed and we're free early (see FLOW): keep the pressure on with something else.
+		const freed = self.noRepeat;
+		if (freed && freed !== this.followedFor && this.tick < freed.until && !this.hands.busy) {
+			this.followedFor = freed;
+			const last = MOVES[freed.move];
+			if (!last.launch && !last.knockdown && dist < AI_RANGE.rush && this.rng.chance(lv.comboFinish * lv.aggression)) {
+				this.intent = null;
+				const pool = GROUND_STRINGS.filter(
+					(p) =>
+						p.moves[0] !== freed.move && (dist < AI_RANGE.close ? !p.inputs.startsWith("←") : p.inputs.startsWith("→")),
+				);
+				this.note = "follow";
+				this.startString(this.pickString(pool, false));
+				return this.hands.play(self, other, props) ?? NEUTRAL;
+			}
+		}
+
 		// They've just stepped into reach: that changes things, so think again now.
 		const inReach = dist < AI_RANGE.close * 1.15;
 		if (inReach && !this.wasInReach) this.nextThink = this.tick;
@@ -619,7 +771,12 @@ export class FighterAI {
 			w.pounce = 0.25 * (1 + 2 * h.guard) * (1 - 0.5 * h.strike) * (1 - h.dodge);
 		}
 		if (props && dist > THROW.clearOf + 1.5 && this.hands.nearestLiftable(self, props, 9) >= 0) {
-			w.fetch = 0.3 + (dist > 6 ? 0.5 : 0);
+			// (The street is full of things to throw: having just thrown one, it comes in and fights for a while.)
+			const rested = Math.min(
+				1,
+				Math.max(0, (this.tick - this.threwAt - THROW_REST[0]) / (THROW_REST[1] - THROW_REST[0])),
+			);
+			w.fetch = (0.3 + (dist > 6 ? 0.5 : 0)) * rested;
 		}
 		if (cornered && dist < 2.6) w.circle = 1.5;
 		return this.weighted(Object.entries(w) as [Option, number][]);
@@ -995,7 +1152,25 @@ export class FighterAI {
 		if (this.aimFor !== a) {
 			this.aimFor = a;
 			this.aim = null;
-			if (this.world && this.level.punish >= 0.6) {
+			this.hurling = false;
+			// The meter's full: this is what it's for (now, or they keep it for the next grab).
+			this.superHurling = self.super >= 1 && this.rng.chance(Math.max(0.5, this.level.punish));
+			// A building within a hurl's reach: send them into it (as often as this level punishes).
+			if (this.world?.buildingAlong && this.rng.chance(this.level.punish)) {
+				let near: number = HURL.reach;
+				for (let i = 0; i < 16; i++) {
+					const ang = (i / 16) * Math.PI * 2;
+					const x = Math.sin(ang);
+					const z = Math.cos(ang);
+					const d = this.world.buildingAlong(self.pos, x, z, HURL.reach);
+					if (d < near) {
+						near = d;
+						this.aim = { x, z };
+						this.hurling = true;
+					}
+				}
+			}
+			if (!this.hurling && this.world && this.level.punish >= 0.6) {
 				let best = 3.5;
 				for (let i = 0; i < 8; i++) {
 					const ang = (i / 8) * Math.PI * 2;
@@ -1011,11 +1186,14 @@ export class FighterAI {
 				}
 			}
 		}
-		if (!this.aim || a.frame > 24) return null;
+		// (A press every other frame, from a moment after the catch: the swing aims itself.)
+		if (this.superHurling) return makeInput(0, 0, a.frame >= 3 && a.frame % 2 === 1 ? Button.Jump : 0);
+		if (!this.aim) return null;
 		// Facing away from where the stick points: the hip throw lands them that way.
 		const want = Math.atan2(-this.aim.x, -this.aim.z);
 		const off = Math.abs(Math.atan2(Math.sin(want - self.facing), Math.cos(want - self.facing)));
-		if (off < 0.25) return null;
+		// Lined up (or out of time): a hurl is let go with Grab; otherwise the hands finish as they'd planned.
+		if (off < 0.25 || a.frame > 24) return this.hurling ? makeInput(this.aim.x, this.aim.z, Button.Grab) : null;
 		return makeInput(this.aim.x, this.aim.z, 0);
 	}
 

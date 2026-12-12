@@ -132,6 +132,12 @@ export class Cape {
 		}
 	}
 
+	/** Forget where the cloth was: the next step hangs it afresh from wherever the wearer now is. */
+	reset(): void {
+		this.started = false;
+		this.carry = 0;
+	}
+
 	/**
 	 * Move the cloth on by `dt` seconds (0 leaves it where it is).
 	 * @param keepOut moves a point out of the floor, walls and props (it has the last word)

@@ -1,5 +1,6 @@
 import { DAMAGE, strengthOf, units } from "../content/damage";
 import { bodyScale, fighterHeight } from "../content/fighters";
+import { FLOW } from "../content/flow";
 import { GRAB, grabFrames } from "../content/grabs";
 import {
 	type AttackButton,
@@ -72,6 +73,12 @@ export interface CombatContext {
 	world?: WorldHooks;
 	/** How far along a level line from a point the first solid thing is (up to max), if known. */
 	room?: (from: Vec3, dirX: number, dirZ: number, max: number) => number;
+	/** Half the width of the (square) arena, for moves that aim at its walls. */
+	arenaHalf?: number;
+	/** The height of the top of the arena's boundary walls. */
+	wallTop?: number;
+	/** The super hurl needs no meter (training). */
+	freeSuper?: boolean;
 }
 
 /** States a combo carries on through (a leg smash's victim is held between its hits). */
@@ -99,12 +106,55 @@ export function starterFor(
 	return STARTERS.ground[button][stickToward(f, opp, moveX, moveZ)];
 }
 
-function startMove(f: FighterState, id: MoveId, ctx: CombatContext): void {
+function startMove(f: FighterState, id: MoveId, ctx: CombatContext, opp?: FighterState): void {
 	const move = MOVES[id];
 	setAction(f, "attack", totalFrames(move), id);
 	if (move.air) f.airMoves++;
+	else if (opp) f.action.lungeSpeed = stepIn(f, opp, move);
 	f.buffer = null;
 	ctx.events.push({ type: "attack", tick: ctx.tick, who: f.index, move: id, technique: move.technique });
+}
+
+/** The frames a ground strike carries its fighter forward over: the move's own lunge, or its wind-up. */
+function lungeWindow(move: MoveDef): { from: number; to: number } {
+	return move.lunge ? { from: move.lunge.from, to: move.lunge.to } : { from: 0, to: move.startup };
+}
+
+/**
+ * Stepping in: the speed a ground strike needs to carry its fighter at so it
+ * reaches an opponent standing a little out of range, if it's more than the
+ * move's own step and no more than a step can be (see FLOW). Otherwise
+ * undefined: the move does what it always does.
+ */
+function stepIn(f: FighterState, opp: FighterState, move: MoveDef): number | undefined {
+	if (!f.grounded || Math.abs(opp.pos.y - f.pos.y) > 0.8) return undefined;
+	// (Nobody steps in on someone who can't be hit: lying down, getting up, held.)
+	if (isInvulnerable(opp)) return undefined;
+	const dist = Math.hypot(opp.pos.x - f.pos.x, opp.pos.z - f.pos.z);
+	const hb = move.hitbox;
+	const far = Math.max(hb.at[2], hb.to ? hb.to[2] : hb.at[2]);
+	const reach = (far + hb.radius * FLOW.stepInOverlap) * bodyScale(f.def) + opp.def.radius;
+	const { from, to } = lungeWindow(move);
+	// (It has to be there by the time the strike is out.)
+	const frames = Math.max(1, Math.min(to, move.startup + 1) - from);
+	const need = (dist - reach) / (frames * DT);
+	if (need <= (move.lunge?.speed ?? 0) || need > FLOW.stepInSpeed) return undefined;
+	return need;
+}
+
+/** A starter out of a strike cut short is held back while it's the same strike again (see FLOW.recoverOnHit). */
+function repeatLocked(f: FighterState, id: MoveId, ctx: CombatContext): boolean {
+	return f.noRepeat !== null && f.noRepeat.move === id && ctx.tick < f.noRepeat.until;
+}
+
+/** A buffered strike: start it, if there's one to start. True if something began. */
+function strikeFromBuffer(f: FighterState, opp: FighterState, ctx: CombatContext): boolean {
+	const b = f.buffer;
+	if (!b || (b.button !== "Punch" && b.button !== "Kick")) return false;
+	const id = starterFor(f, opp, b.button, b.moveX, b.moveZ);
+	if (!id || repeatLocked(f, id, ctx)) return false;
+	startStarter(f, id, b.button, ctx, opp);
+	return true;
 }
 
 /**
@@ -119,8 +169,7 @@ export function decide(f: FighterState, opp: FighterState, input: InputFrame, ct
 	switch (a.kind) {
 		case "free": {
 			if (b && (b.button === "Punch" || b.button === "Kick")) {
-				const id = starterFor(f, opp, b.button, b.moveX, b.moveZ);
-				if (id) startStarter(f, id, b.button, ctx);
+				strikeFromBuffer(f, opp, ctx);
 			} else if (!f.grounded && b?.button === "Dodge") {
 				startStomp(f, ctx);
 			} else if (f.grounded && b?.button === "Grab") {
@@ -136,11 +185,16 @@ export function decide(f: FighterState, opp: FighterState, input: InputFrame, ct
 		}
 		case "guard": {
 			if (b && (b.button === "Punch" || b.button === "Kick")) {
-				const id = starterFor(f, opp, b.button, b.moveX, b.moveZ);
-				if (id) startStarter(f, id, b.button, ctx);
+				strikeFromBuffer(f, opp, ctx);
 			} else if (b?.button === "Grab") {
 				if (wantsPounce(f, opp, b.moveX, b.moveZ)) startPounce(f, ctx);
 				else startGrab(f, ctx);
+			} else if (b?.button === "Dodge" && f.grounded) {
+				// Straight out of the guard into a dodge.
+				startDodge(f, opp, b.moveX, b.moveZ, ctx);
+			} else if (f.jumpBuffer > 0 && f.grounded) {
+				// ...or a jump (the crouch for it starts this tick).
+				f.action = freeAction();
 			} else if (!blockHeld) {
 				const parried = a.connected;
 				if (a.frame < PARRY_TAP && !parried) {
@@ -165,7 +219,22 @@ export function decide(f: FighterState, opp: FighterState, input: InputFrame, ct
 			if (canCancel && b && (b.button === "Punch" || b.button === "Kick")) {
 				const next = move.cancels?.find((c) => c.button === b.button);
 				if (next && (!MOVES[next.to].air || !f.grounded)) {
-					startMove(f, next.to, ctx);
+					startMove(f, next.to, ctx, opp);
+					break;
+				}
+			}
+			if (afterActive && f.grounded && !move.air && a.frame < total) {
+				const into = a.frame - move.startup - move.active;
+				// A dodge cuts the recovery short: at once after a hit, late in it otherwise.
+				if (b?.button === "Dodge" && into >= (a.landed ? 0 : Math.ceil(move.recovery * FLOW.dodgeOutOnMiss))) {
+					startDodge(f, opp, b.moveX, b.moveZ, ctx);
+					break;
+				}
+				// Having hit, they're free early: for anything but the same strike again.
+				if (a.landed && into >= Math.ceil(move.recovery * FLOW.recoverOnHit)) {
+					f.noRepeat = { move: move.id, until: ctx.tick + (total - a.frame) };
+					f.action = freeAction();
+					decide(f, opp, input, ctx);
 					break;
 				}
 			}
@@ -184,16 +253,41 @@ export function decide(f: FighterState, opp: FighterState, input: InputFrame, ct
 				else f.action = freeAction();
 			}
 			break;
-		case "knockdown":
-			if (a.frame >= a.duration) setAction(f, "getup", GETUP);
+		case "knockdown": {
+			// Up at once if they ask (once they've stopped sliding), otherwise when the time's up.
+			// (A press while still sliding is remembered: they're up the moment they can be.)
+			const still = f.grounded && Math.hypot(f.vel.x, f.vel.z) < 1;
+			if (b !== null || f.jumpBuffer > 0) {
+				a.riseAsked = true;
+				f.buffer = null;
+				f.jumpBuffer = 0;
+			}
+			if (a.frame >= a.duration || (a.riseAsked && still && a.frame >= FLOW.quickRise)) setAction(f, "getup", GETUP);
+			break;
+		}
+		case "dodge":
+			// A strike or grab can come straight out of the end of a dodge.
+			if (a.frame >= FLOW.dashAttackFrom && a.frame < a.duration && f.grounded && b) {
+				if (strikeFromBuffer(f, opp, ctx)) break;
+				if (b.button === "Grab") {
+					f.action = freeAction();
+					decide(f, opp, input, ctx);
+					break;
+				}
+			}
+			if (a.frame >= a.duration) f.action = freeAction();
 			break;
 		case "hitstun":
 		case "parryWhiff":
 		case "stunned":
-		case "dodge":
 		case "landing":
 		case "getup":
-			if (a.frame >= a.duration) f.action = freeAction();
+			if (a.frame < a.duration) break;
+			if (a.kind === "getup" && f.dazed > 0) {
+				// Up, but not all there: a wall left them dazed (see WALL_HIT).
+				setAction(f, "stunned", f.dazed);
+				f.dazed = 0;
+			} else f.action = freeAction();
 			break;
 		case "grab":
 		case "stompLand":
@@ -330,8 +424,8 @@ function chaseJump(f: FighterState, opp: FighterState): void {
 }
 
 /** A strike started from neutral: ground ones can be charged by holding the button. */
-function startStarter(f: FighterState, id: MoveId, button: AttackButton, ctx: CombatContext): void {
-	startMove(f, id, ctx);
+function startStarter(f: FighterState, id: MoveId, button: AttackButton, ctx: CombatContext, opp?: FighterState): void {
+	startMove(f, id, ctx, opp);
 	if (f.grounded && !MOVES[id].air) f.action.chargeButton = button;
 }
 
@@ -465,8 +559,12 @@ function startDodge(f: FighterState, opp: FighterState, moveX: number, moveZ: nu
 /** Velocity for this tick from the current action; returns the desired movement. */
 export function act(f: FighterState, input: InputFrame): Vec3 {
 	const a = f.action;
-	// Crouching for a jump only lasts while free to move.
-	if (a.kind !== "free") f.jumpCharge = 0;
+	// Crouching for a jump only lasts while free to move; and so do gliding and running up a wall.
+	if (a.kind !== "free") {
+		f.jumpCharge = 0;
+		f.gliding = false;
+		f.wallRun = null;
+	}
 	switch (a.kind) {
 		case "free":
 			return locomotion(f, input);
@@ -486,9 +584,13 @@ export function act(f: FighterState, input: InputFrame): Vec3 {
 				f.vel.y = move.rise.speed;
 				f.grounded = false;
 			}
-			if (move.lunge && a.frame >= move.lunge.from && a.frame < move.lunge.to && f.grounded) {
-				f.vel.x = fwd.x * move.lunge.speed;
-				f.vel.z = fwd.z * move.lunge.speed;
+			const lunge = lungeWindow(move);
+			if ((move.lunge || a.lungeSpeed !== undefined) && a.frame >= lunge.from && a.frame < lunge.to && f.grounded) {
+				// Stepping in to reach them only lasts until the strike is out; after that it's the move's own step.
+				const stepping = a.lungeSpeed !== undefined && a.frame <= move.startup;
+				const speed = stepping ? (a.lungeSpeed as number) : (move.lunge?.speed ?? 0);
+				f.vel.x = fwd.x * speed;
+				f.vel.z = fwd.z * speed;
 				return fall(f);
 			}
 			return coast(f, 40);
@@ -644,6 +746,8 @@ export function afterMove(f: FighterState, ctx: CombatContext): void {
 /** Should the fighter keep turning toward the opponent this tick? */
 export function tracksOpponent(f: FighterState): boolean {
 	const a = f.action;
+	// (Gliding, they face the way they're going; on a wall, the wall.)
+	if (a.kind === "free" && (f.gliding || f.wallRun)) return false;
 	if (a.kind === "free" || a.kind === "guard" || a.kind === "blockstun" || a.kind === "getup") return true;
 	if (a.charging) return true;
 	if (a.kind === "attack") return a.frame < Math.max(1, MOVES[a.move as MoveId].startup - 2);
@@ -658,6 +762,8 @@ export function isInvulnerable(f: FighterState): boolean {
 	const a = f.action;
 	if (f.koed) return true;
 	if (a.kind === "knockdown" || a.kind === "getup" || a.kind === "ko" || a.kind === "held") return true;
+	// (Hurled at the far wall, nothing on the way turns them aside: what the flight costs them is its own.)
+	if (a.kind === "launched" && a.rocket) return true;
 	return a.kind === "dodge" && a.frame >= DODGE_INVULN[0] && a.frame < DODGE_INVULN[1];
 }
 
@@ -854,9 +960,12 @@ function applyBlock({ attacker, victim, move, point }: Contact, ctx: CombatConte
 
 function applyHit({ attacker, victim, move, point }: Contact, counter: boolean, ctx: CombatContext): void {
 	attacker.action.connected = true;
+	attacker.action.landed = true;
 	attacker.action.strikeAt = strikeSpot(victim, point);
 	airContact(attacker);
 	attacker.action.hits++;
+	// The longer the combo, the sooner they recover from each hit.
+	const worn = Math.max(FLOW.comboFloor, 1 - FLOW.comboDecay * victim.comboHits);
 	const boost = chargeBoost(attacker.action);
 	const power = attacker.action.power ?? 0;
 	const damage = hurt(
@@ -891,9 +1000,12 @@ function applyHit({ attacker, victim, move, point }: Contact, counter: boolean, 
 		setAction(
 			victim,
 			"hitstun",
-			move.hitstun +
-				(counter ? COUNTER_HITSTUN : 0) +
-				(attacker.action.power === undefined ? 0 : Math.round(CHARGE.hitstun * power)),
+			Math.round(
+				(move.hitstun +
+					(counter ? COUNTER_HITSTUN : 0) +
+					(attacker.action.power === undefined ? 0 : Math.round(CHARGE.hitstun * power))) *
+					worn,
+			),
 		);
 		victim.vel.x = fwd.x * kbF;
 		victim.vel.z = fwd.z * kbF;

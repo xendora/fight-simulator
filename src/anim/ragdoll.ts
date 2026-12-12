@@ -106,6 +106,21 @@ const APART: [Name, Name, number][] = [
 	["kneeR", "chest", 0.45],
 ];
 
+/**
+ * Knees and elbows only bend one way. Each: the bone above the joint, the
+ * joint, the end of the bone below it, the two points that give the body's
+ * left-to-right line there (the hinge's axis), and which way the lower bone
+ * may swing from straight: a shin only backward (−1), a forearm only forward (+1).
+ */
+const HINGES: [Name, Name, Name, Name, Name, number][] = [
+	["hipL", "kneeL", "ankleL", "hipL", "hipR", -1],
+	["hipR", "kneeR", "ankleR", "hipL", "hipR", -1],
+	["shoulderL", "elbowL", "fistL", "shoulderL", "shoulderR", 1],
+	["shoulderR", "elbowR", "fistR", "shoulderL", "shoulderR", 1],
+];
+/** How much of a joint bent the wrong way is put right each round. */
+const HINGE_STIFF = 0.5;
+
 const SUBSTEP = 1 / 120;
 const MAX_SUBSTEPS = 5;
 const ROUNDS = 8;
@@ -252,6 +267,72 @@ export class Ragdoll {
 		};
 		for (const [k, [a, b]] of STICKS.entries()) pull(INDEX[a], INDEX[b], this.rest[k] as number, false);
 		for (const [k, [a, b]] of APART.entries()) pull(INDEX[a], INDEX[b], this.apart[k] as number, true);
+		for (const h of HINGES) this.hinge(h);
+	}
+
+	/**
+	 * Keep a knee or elbow from bending backward: if the lower bone has swung
+	 * to the wrong side of the upper one, the joint and the far end are moved
+	 * until it's straight again.
+	 */
+	private hinge([top, mid, end, left, right, way]: (typeof HINGES)[number]): void {
+		const pts = this.points;
+		const t = INDEX[top] * 3;
+		const m = INDEX[mid] * 3;
+		const e = INDEX[end] * 3;
+		const l = INDEX[left] * 3;
+		const r = INDEX[right] * 3;
+		// The upper bone, and the body's left-to-right line.
+		const ux = (pts[m] as number) - (pts[t] as number);
+		const uy = (pts[m + 1] as number) - (pts[t + 1] as number);
+		const uz = (pts[m + 2] as number) - (pts[t + 2] as number);
+		const ax = (pts[l] as number) - (pts[r] as number);
+		const ay = (pts[l + 1] as number) - (pts[r + 1] as number);
+		const az = (pts[l + 2] as number) - (pts[r + 2] as number);
+		// The way the joint faces: square to both (forward, for a limb hanging down).
+		let nx = uy * az - uz * ay;
+		let ny = uz * ax - ux * az;
+		let nz = ux * ay - uy * ax;
+		const nl = Math.hypot(nx, ny, nz);
+		// (A limb held straight out to the side has no forward to speak of: leave it be.)
+		if (nl < 0.3 * Math.hypot(ux, uy, uz) * Math.hypot(ax, ay, az)) return;
+		nx /= nl;
+		ny /= nl;
+		nz /= nl;
+		const fx = (pts[e] as number) - (pts[m] as number);
+		const fy = (pts[e + 1] as number) - (pts[m + 1] as number);
+		const fz = (pts[e + 2] as number) - (pts[m + 2] as number);
+		// How far the lower bone has swung the wrong way (metres at its end).
+		const wrong = -way * (fx * nx + fy * ny + fz * nz);
+		if (wrong <= 0) return;
+		const k = wrong * HINGE_STIFF * 0.5 * way;
+		pts[e] = (pts[e] as number) + nx * k;
+		pts[e + 1] = (pts[e + 1] as number) + ny * k;
+		pts[e + 2] = (pts[e + 2] as number) + nz * k;
+		pts[m] = (pts[m] as number) - nx * k;
+		pts[m + 1] = (pts[m + 1] as number) - ny * k;
+		pts[m + 2] = (pts[m + 2] as number) - nz * k;
+	}
+
+	/**
+	 * How far a knee or elbow is bent the wrong way, as a share of the lower
+	 * bone's length (0: not at all). For tests.
+	 */
+	bentBackward(): number {
+		const pts = this.points;
+		let worst = 0;
+		for (const [top, mid, end, left, right, way] of HINGES) {
+			const at = (n: Name, a: number) => pts[INDEX[n] * 3 + a] as number;
+			const u = [0, 1, 2].map((a) => at(mid, a) - at(top, a)) as [number, number, number];
+			const ax = [0, 1, 2].map((a) => at(left, a) - at(right, a)) as [number, number, number];
+			const f = [0, 1, 2].map((a) => at(end, a) - at(mid, a)) as [number, number, number];
+			const n = [u[1] * ax[2] - u[2] * ax[1], u[2] * ax[0] - u[0] * ax[2], u[0] * ax[1] - u[1] * ax[0]];
+			const nl = Math.hypot(...n);
+			if (nl < 0.3 * Math.hypot(...u) * Math.hypot(...ax)) continue;
+			const wrong = (-way * (f[0] * (n[0] as number) + f[1] * (n[1] as number) + f[2] * (n[2] as number))) / nl;
+			worst = Math.max(worst, wrong / (Math.hypot(...f) || 1));
+		}
+		return worst;
 	}
 
 	/** Out of the floor, walls and props, dragging against whatever it touches. */

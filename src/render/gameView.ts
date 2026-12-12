@@ -1,21 +1,33 @@
 import * as THREE from "three/webgpu";
+import { Blood } from "../anim/blood";
 import { Clearance } from "../anim/clearance";
+import { Terrain } from "../anim/terrain";
+import { WallDents } from "../anim/wallDents";
 import { isCity } from "../content/city";
+import { PROP_SPECS } from "../content/props";
 import { activeHitbox } from "../sim/combat";
+import type { Crowd } from "../sim/crowd";
 import type { SimEvent } from "../sim/events";
 import { centreOffset } from "../sim/fighter";
+import type { PropBox } from "../sim/props";
 import type { Sim } from "../sim/sim";
 import { buildArena, disposeTree } from "./arenaView";
+import { BloodView } from "./bloodView";
 import { CityView } from "./cityView";
+import { CrowdView } from "./crowdView";
+import { Debris } from "./debris";
 import { Effects } from "./effects";
-import { FightCamera } from "./fightCamera";
+import { FightCamera, type Obstacle } from "./fightCamera";
 import { FighterView } from "./fighterView";
+import { INK } from "./outline";
 import { PhysicsDebugView } from "./physicsDebugView";
 import { PropView } from "./propView";
+import { QUALITIES, type Quality } from "./quality";
 
 export interface GameViewOptions {
 	/** Use the WebGL2 backend even where WebGPU is available. */
 	forceWebGL?: boolean;
+	quality?: Quality;
 }
 
 /**
@@ -35,9 +47,37 @@ export class GameView {
 	/** One view per fighter, in sim order. */
 	fighters: FighterView[] = [];
 	private clearance: Clearance | null = null;
+	/** Scratch lists for the camera: where the solid props are, and which of them could hide a fighter. */
+	private readonly propBoxes: PropBox[] = [];
+	private readonly cameraObstacles: Obstacle[] = [];
 	private city: CityView | null = null;
 	private props: PropView | null = null;
+	/** Blood spilled this fight: drops in the air, stains on the ground. */
+	private readonly blood = new Blood();
+	private readonly bloodView = new BloodView(this.blood);
+	/** The bits that fly off whatever breaks. */
+	private readonly debris = new Debris();
+	private readonly debrisColor = new THREE.Color();
+	/** The height of what each fighter last stood on (blood from a blow in mid-air falls to it). */
+	private readonly stoodOn = [0, 0];
+	/** The city's ground, which impacts dig craters into (flat again each fight). */
+	private terrain: Terrain | null = null;
+	/** The boundary walls' dents (a city's walls only). */
+	private walls: WallDents | null = null;
+	/** Where each fighter last scraped the ground while sliding across it (null: not sliding). */
+	private readonly scraped: ({ x: number; z: number } | null)[] = [null, null];
+	/** The people in the street (in the city), and their drawing. */
+	private crowd: Crowd | null = null;
+	private readonly crowdView = new CrowdView();
+	/** Every hero drawn so far, by name. */
+	private readonly heroes = new Map<string, FighterView>();
 	private readonly scratch = new THREE.Vector3();
+	/** Where the last frame's drawing time went, in milliseconds (for the benchmark). */
+	readonly times = { pose: 0, clear: 0, world: 0, draw: 0 };
+	quality: Quality = QUALITIES.high;
+	private readonly sun: THREE.DirectionalLight;
+	private width = 0;
+	private height = 0;
 
 	private constructor(renderer: THREE.WebGPURenderer) {
 		this.renderer = renderer;
@@ -58,8 +98,12 @@ export class GameView {
 		s.far = 90;
 		sun.shadow.bias = -0.0005;
 		this.scene.add(sun);
+		this.sun = sun;
 		this.scene.add(this.physicsDebug.lines);
 		this.scene.add(this.effects.group);
+		this.scene.add(this.crowdView.group);
+		this.scene.add(this.bloodView.group);
+		this.scene.add(this.debris.mesh);
 		const hbMat = new THREE.MeshBasicMaterial({
 			color: 0xff2040,
 			wireframe: true,
@@ -80,26 +124,92 @@ export class GameView {
 			antialias: true,
 			forceWebGL: options.forceWebGL ?? false,
 		});
-		renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
 		renderer.shadowMap.enabled = true;
 		await renderer.init();
 		container.appendChild(renderer.domElement);
 		const view = new GameView(renderer);
+		view.setQuality(options.quality ?? QUALITIES.high);
 		view.resize(container.clientWidth, container.clientHeight);
 		return view;
 	}
 
 	/**
-	 * Draw every kind of effect once, off the clock, so the first punch of
-	 * the fight doesn't stall while shaders compile.
+	 * Draw everything a fight can show once, off the clock, so its shaders
+	 * are compiled before the fight and not at the first punch (or the first
+	 * time the camera turns to a car). Normally whatever is out of the
+	 * camera's sight is skipped, so for this one frame nothing is.
 	 */
-	async warmUp(): Promise<void> {
+	async warmUp(sim: Sim): Promise<void> {
+		this.render(sim, 1, 0, 0, false);
 		this.effects.warmUp(this.fightCamera.target);
+		this.effects.update(0, this.camera);
+		for (const f of this.fighters) f.showExtras(true);
+		this.props?.showExtras(true);
+		this.city?.ground?.showExtras(true);
+		this.city?.wallView?.showExtras(true);
+		this.crowdView.showExtras(true);
 		for (const m of this.hitboxes) m.visible = true;
+		const culled: THREE.Object3D[] = [];
+		this.scene.traverse((o) => {
+			if (!o.frustumCulled) return;
+			o.frustumCulled = false;
+			culled.push(o);
+		});
 		await this.renderer.compileAsync(this.scene, this.camera);
 		this.renderer.render(this.scene, this.camera);
+		for (const o of culled) o.frustumCulled = true;
 		this.effects.clear();
+		for (const f of this.fighters) f.showExtras(false);
+		this.props?.showExtras(false);
+		this.city?.ground?.showExtras(false);
+		this.city?.wallView?.showExtras(false);
+		this.crowdView.showExtras(false);
 		for (const m of this.hitboxes) m.visible = false;
+	}
+
+	/**
+	 * How many shader programs have been built. It shouldn't grow once a fight
+	 * is on: each new one is a stall (the browser tests check).
+	 */
+	get shaderPrograms(): number {
+		return (this.renderer.info.memory as { programs?: number }).programs ?? 0;
+	}
+
+	/** What the people in the street are doing: how many are walking, running, flying and lying down (for tests). */
+	get crowdMoods(): Record<string, number> {
+		const moods: Record<string, number> = { walk: 0, flee: 0, fly: 0, down: 0, held: 0 };
+		for (const p of this.crowd?.people ?? []) moods[p.mood] = (moods[p.mood] ?? 0) + 1;
+		return moods;
+	}
+
+	/** How much blood is about, and how deep the ground has been dug (for tests). */
+	get mess(): {
+		drops: number;
+		stains: number;
+		craters: number;
+		deepest: number;
+		wallDents: number;
+		debris: number;
+		banners: number;
+		wounds: number[];
+	} {
+		let deepest = 0;
+		for (const h of this.terrain?.heights ?? []) if (h < deepest) deepest = h;
+		return {
+			drops: this.blood.dropCount,
+			stains: this.blood.stainCount,
+			craters: this.terrain?.craters.length ?? 0,
+			deepest,
+			wallDents: this.walls?.made ?? 0,
+			debris: this.debris.count,
+			banners: this.crowdView.bannersUp,
+			wounds: this.fighters.map((f) => f.rig.woundCount),
+		};
+	}
+
+	/** How many building chunks aren't drawn whole and in place (for tests). */
+	get displacedChunks(): number {
+		return this.city?.displaced() ?? 0;
 	}
 
 	/** Which graphics API ended up in use. */
@@ -108,8 +218,17 @@ export class GameView {
 	}
 
 	/** World reactions to simulation events: dents in cars, and the camera pushing in on big hits. */
-	handleWorld(events: readonly SimEvent[]): void {
+	handleWorld(events: readonly SimEvent[], sim: Sim): void {
+		this.dig(events, sim);
+		this.scatter(events, sim);
 		for (const e of events) {
+			// Every blow that hurts draws blood, by how much it hurt, and leaves its mark on them.
+			if (e.type === "hit" && e.damage > 0) {
+				const victim = sim.fighters[e.victim];
+				const hit = victim.lastHit;
+				this.blood.spill(e.point, hit?.dirX ?? 0, hit?.dirZ ?? 0, e.damage, this.stoodOn[e.victim] ?? 0);
+				this.fighters[e.victim]?.injure(victim, e.damage);
+			}
 			if (e.type === "propHit") this.props?.dent(e.prop, e.point, e.strength);
 			else if (e.type === "hit" && e.strength >= 0.55) this.fightCamera.punch(e.strength);
 			else if (e.type === "guardBreak" || e.type === "parry") this.fightCamera.punch(0.7);
@@ -118,38 +237,251 @@ export class GameView {
 		}
 	}
 
-	/** Build meshes for a (new) match. */
-	setSim(sim: Sim): void {
-		if (this.arena) {
-			this.scene.remove(this.arena);
-			disposeTree(this.arena);
-		}
-		for (const f of this.fighters) {
-			this.scene.remove(f.root);
-			disposeTree(f.root);
-			for (const o of f.loose) {
-				this.scene.remove(o);
-				disposeTree(o);
+	/**
+	 * Things that break throw bits of themselves about: masonry out of a
+	 * smashed wall (in the building's own colour), splinters off a crate,
+	 * shards off a car, chips off the street under a stomp or a blast.
+	 */
+	private scatter(events: readonly SimEvent[], sim: Sim): void {
+		const c = this.debrisColor;
+		const up = { x: 0, y: 0.4, z: 0 };
+		for (const e of events) {
+			if (e.type === "smash" && e.chunks > 0) {
+				const color = this.city ? this.city.colorAt(e.point, c) : c.setHex(0x9a968f);
+				this.debris.burst(e.point, up, Math.min(46, 8 + e.chunks * 2), 3 + 6 * e.strength, 0.17, color);
+				// (And finer stuff: grit and mortar.)
+				this.debris.burst(
+					e.point,
+					up,
+					Math.min(30, 6 + e.chunks),
+					2 + 5 * e.strength,
+					0.07,
+					color.multiplyScalar(1.15),
+				);
+			} else if (e.type === "wallCrack") {
+				this.debris.burst(
+					e.point,
+					e.normal,
+					Math.round(5 + 22 * e.strength),
+					2 + 6 * e.strength,
+					0.13,
+					c.setHex(0xa39f97),
+				);
+			} else if (e.type === "propHit" && (e.broke || e.strength >= 0.5)) {
+				const kind = sim.props?.kind(e.prop);
+				if (!kind) continue;
+				const made = PROP_SPECS[kind].material;
+				if (made === "soft") continue;
+				const n = Math.round((e.broke ? 14 : 4) + 8 * e.strength);
+				if (made === "wood") this.debris.burst(e.point, up, n + 6, 3 + 4 * e.strength, 0.11, c.setHex(0x9a6a3a), 1);
+				else if (made === "concrete") this.debris.burst(e.point, up, n, 3 + 4 * e.strength, 0.13, c.setHex(0xa39f97));
+				else {
+					// Metal: bits of trim and, off a car or van, glass.
+					this.debris.burst(e.point, up, Math.round(n * 0.6), 4 + 4 * e.strength, 0.09, c.setHex(0x4a4f57), 1);
+					if (kind === "car" || kind === "van") {
+						this.debris.burst(e.point, up, n, 4 + 5 * e.strength, 0.05, c.setHex(0x9fd0e0), 1);
+					}
+				}
+			} else if (e.type === "explosion") {
+				this.debris.burst(e.point, up, 40, 6 + 5 * e.power, 0.12, c.setHex(0x2a2826));
+				this.debris.burst(e.point, up, 24, 8 + 5 * e.power, 0.07, c.setHex(0x5a5550), 1);
+			} else if (e.type === "stompImpact" && e.point.y < 0.6) {
+				this.debris.burst(e.point, up, Math.round(6 + 22 * e.power), 2 + 6 * e.power, 0.1, c.setHex(0x8a8580));
+			} else if (e.type === "slam" && e.point.y < 0.6) {
+				this.debris.burst(e.point, up, Math.round(4 + 10 * e.strength), 2 + 3 * e.strength, 0.08, c.setHex(0x8a8580));
 			}
 		}
-		this.city = isCity(sim.arena) && sim.destruction ? new CityView(sim.arena, sim.destruction) : null;
-		this.arena = this.city ? this.city.group : buildArena(sim.arena);
-		this.props = sim.props ? new PropView(sim.props) : null;
-		if (this.props) this.arena.add(this.props.group);
-		this.scene.add(this.arena);
-		this.fighters = sim.fighters.map((state) => new FighterView(state));
-		this.clearance = new Clearance(sim.arena, sim.destruction ?? undefined, sim.props ?? undefined);
+	}
+
+	/**
+	 * The ground takes the fight's impacts: a crater under every stomp, slam,
+	 * hard landing, knockdown and blast, deeper and wider for a harder one.
+	 * (Only at street level: what lands on a roof breaks the roof.)
+	 */
+	private dig(events: readonly SimEvent[], sim: Sim): void {
+		this.dent(events);
+		const t = this.terrain;
+		if (!t) return;
+		const street = (p: Readonly<{ y: number }>) => p.y < 0.6;
+		for (const e of events) {
+			if (e.type === "stompImpact" && street(e.point)) {
+				t.crater(e.point.x, e.point.z, e.radius * 0.5, 0.14 + 0.5 * e.power, 0.5 + 0.5 * e.power);
+			} else if (e.type === "slam" && street(e.point)) {
+				t.crater(e.point.x, e.point.z, 0.85 + 0.6 * e.strength, 0.1 + 0.22 * e.strength, 0.45);
+			} else if (e.type === "land" && e.strength >= 0.25 && street(e.point)) {
+				t.crater(e.point.x, e.point.z, 0.45 + 0.55 * e.strength, 0.04 + 0.14 * e.strength, 0.3);
+			} else if (e.type === "hit" && (e.move === "throw" || e.move === "takedown")) {
+				// A grab's finish puts them into the ground: a takedown hardest.
+				const p = sim.fighters[e.victim].pos;
+				if (street(p)) t.crater(p.x, p.z, e.move === "takedown" ? 1.2 : 1, 0.1 + 0.18 * e.strength, 0.45);
+			} else if (e.type === "knockdown") {
+				const p = sim.fighters[e.who].pos;
+				if (street(p)) t.crater(p.x, p.z, 0.75, 0.07, 0.3);
+			} else if (e.type === "explosion" && street(e.point)) {
+				t.crater(e.point.x, e.point.z, e.radius * 0.42, 0.42, 1);
+			}
+		}
+	}
+
+	/**
+	 * The boundary walls take damage too: a body flung into one, or a heavy
+	 * strike, leaves a dent with cracks round it, and rubble at its foot; a
+	 * blast near one pits it.
+	 */
+	private dent(events: readonly SimEvent[]): void {
+		const w = this.walls;
+		if (!w) return;
+		for (const e of events) {
+			if (e.type === "wallCrack") {
+				const s = e.strength;
+				if (!w.dent(e.point, 0.55 + 1.15 * s, 0.07 + 0.3 * s, 0.4 + 0.6 * s)) continue;
+				// What came off the wall lies at its foot.
+				this.terrain?.crater(
+					e.point.x + e.normal.x * 1.2,
+					e.point.z + e.normal.z * 1.2,
+					0.5 + 0.5 * s,
+					0.03 + 0.05 * s,
+					0.3,
+				);
+			} else if (e.type === "explosion") {
+				w.dent(e.point, e.radius * 0.4, 0.3, 1, e.radius * 0.7);
+			}
+		}
+	}
+
+	/** A body sliding across the ground ploughs a furrow in it: a scrape every third of a metre. */
+	private furrows(sim: Sim): void {
+		const t = this.terrain;
+		if (!t) return;
+		for (const f of sim.fighters) {
+			const k = f.action.kind;
+			const sliding =
+				f.grounded &&
+				f.pos.y < 0.4 &&
+				(k === "knockdown" || k === "ko" || k === "launched") &&
+				Math.hypot(f.vel.x, f.vel.z) > 2.5;
+			const last = this.scraped[f.index];
+			if (!sliding) this.scraped[f.index] = null;
+			else if (!last || Math.hypot(f.pos.x - last.x, f.pos.z - last.z) > 0.35) {
+				t.crater(f.pos.x, f.pos.z, 0.5, 0.045, 0.35);
+				this.scraped[f.index] = { x: f.pos.x, z: f.pos.z };
+			}
+		}
+	}
+
+	/**
+	 * Draw a (new) fight. The city, its props and the heroes are built once
+	 * and kept: a new round in the same place only puts them back as they
+	 * were, which is far quicker than making them again.
+	 */
+	setSim(sim: Sim): void {
+		this.debris.reset();
+		const city = isCity(sim.arena) && sim.destruction ? sim.arena : null;
+		if (city && sim.destruction && this.city?.fits(city)) {
+			this.city.rebind(sim.destruction);
+			this.terrain?.reset();
+			this.walls?.reset();
+			if (sim.props && this.props?.fits(sim.props)) this.props.rebind(sim.props);
+			else this.setProps(sim);
+		} else {
+			if (this.arena) {
+				this.scene.remove(this.arena);
+				disposeTree(this.arena);
+			}
+			this.props = null;
+			this.terrain = city
+				? new Terrain(
+						city.halfSize,
+						city.structures.map((b) => ({ x: b.center.x, z: b.center.z, hx: b.size.x / 2, hz: b.size.z / 2 })),
+					)
+				: null;
+			this.walls = city
+				? new WallDents(
+						city.blocks.filter((b) => b.kind === "wall"),
+						city.halfSize,
+					)
+				: null;
+			this.city = city && sim.destruction ? new CityView(city, sim.destruction, this.terrain, this.walls) : null;
+			this.arena = this.city ? this.city.group : buildArena(sim.arena);
+			this.setProps(sim);
+			this.scene.add(this.arena);
+		}
+
+		// Heroes are kept by name, so a rematch (or the other side of the same pairing) reuses them.
+		const taken = new Set<FighterView>();
+		const next = sim.fighters.map((state) => {
+			const kept = this.heroes.get(state.def.name);
+			if (kept && !taken.has(kept)) {
+				taken.add(kept);
+				kept.reset(state);
+				return kept;
+			}
+			const made = new FighterView(state);
+			if (!kept) this.heroes.set(state.def.name, made);
+			taken.add(made);
+			return made;
+		});
 		for (const f of this.fighters) {
+			this.scene.remove(f.root);
+			for (const o of f.loose) this.scene.remove(o);
+			// (One that isn't kept is finished with.)
+			if (this.heroes.get(f.rig.root.name) !== f) {
+				disposeTree(f.root);
+				for (const o of f.loose) disposeTree(o);
+			}
+		}
+		this.fighters = next;
+		this.clearance = new Clearance(sim.arena, sim.destruction ?? undefined, sim.props ?? undefined);
+		// The floor is the ground as dug: nobody is drawn inside it, and everybody stands on it.
+		const terrain = this.terrain;
+		this.clearance.ground = terrain ? (x, z) => terrain.heightAt(x, z) : null;
+		this.effects.realCraters = terrain !== null;
+		this.scraped.fill(null);
+		for (const f of this.fighters) {
+			f.terrain = terrain;
 			this.scene.add(f.root);
 			for (const o of f.loose) this.scene.add(o);
 		}
+		// The street's people are the simulation's: this only draws them.
+		this.crowd = sim.crowd;
+		this.crowdView.bind(
+			this.crowd,
+			sim.fighters.map((f) => ({ name: f.def.name, primary: f.def.look.primary, accent: f.def.look.accent })),
+		);
+		this.blood.reset();
+		this.stoodOn.fill(0);
 		this.fightCamera.snap();
 		this.effects.clear();
+	}
+
+	private setProps(sim: Sim): void {
+		if (this.props) {
+			this.arena?.remove(this.props.group);
+			disposeTree(this.props.group);
+		}
+		this.props = sim.props ? new PropView(sim.props) : null;
+		if (this.props) this.arena?.add(this.props.group);
+	}
+
+	/** How much drawing work to spend: resolution, shadows and outlines. Changes nothing about the fight. */
+	setQuality(q: Quality): void {
+		this.quality = q;
+		this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, q.pixelRatio));
+		if (this.width > 0) this.renderer.setSize(this.width, this.height, false);
+		const sun = this.sun;
+		sun.castShadow = q.shadowMap > 0;
+		if (q.shadowMap > 0 && sun.shadow.mapSize.x !== q.shadowMap) {
+			sun.shadow.mapSize.set(q.shadowMap, q.shadowMap);
+			sun.shadow.map?.setSize(q.shadowMap, q.shadowMap);
+		}
+		INK.visible = q.outlines;
 	}
 
 	resize(width: number, height: number): void {
 		// (A hidden page reports no size: keep the last real one, or the camera's sums go wrong.)
 		if (width <= 0 || height <= 0) return;
+		this.width = width;
+		this.height = height;
 		this.renderer.setSize(width, height, false);
 		this.camera.aspect = width / Math.max(height, 1);
 		this.camera.updateProjectionMatrix();
@@ -160,6 +492,13 @@ export class GameView {
 	 * @param realDt wall-clock seconds: drives the camera, so it still settles while paused
 	 */
 	render(sim: Sim, alpha: number, dt: number, realDt: number, showPhysics: boolean, showHitboxes = false): void {
+		const t0 = performance.now();
+		if (dt > 0) this.furrows(sim);
+		for (const f of sim.fighters) if (f.grounded) this.stoodOn[f.index] = f.pos.y;
+		const terrain = this.terrain;
+		this.blood.step(dt, terrain ? (x, z) => terrain.heightAt(x, z) : undefined);
+		this.bloodView.update(terrain);
+		this.debris.update(dt, terrain ? (x, z) => terrain.heightAt(x, z) : undefined);
 		for (const [i, state] of sim.fighters.entries()) this.fighters[i]?.update(state, alpha, dt);
 		// A held fighter is drawn in the grabber's hands.
 		for (const [i, state] of sim.fighters.entries()) {
@@ -170,7 +509,10 @@ export class GameView {
 			this.fighters[i]?.attachTo(grabber, dt, finish === "legSmash" ? "ankle" : "chest");
 		}
 		// Last: no part of anyone is ever drawn inside the floor, a wall or a block.
+		const t1 = performance.now();
 		if (this.clearance) for (const f of this.fighters) f.keepClear(this.clearance);
+		this.crowdView.update(this.terrain, dt);
+		const t2 = performance.now();
 		const [a, b] = this.fighters;
 		if (a && b) {
 			// Feet and head of each fighter: the camera keeps all of them in frame.
@@ -184,7 +526,16 @@ export class GameView {
 				];
 			});
 			this.fightCamera.knockout(sim.fighters.some((f) => f.koed));
-			this.fightCamera.update(this.camera, a.root.position, b.root.position, points, realDt);
+			const inTheWay = this.fightCamera.chase ? this.obstacles(sim) : 0;
+			this.fightCamera.update(
+				this.camera,
+				a.root.position,
+				b.root.position,
+				points,
+				realDt,
+				this.cameraObstacles,
+				inTheWay,
+			);
 		}
 		// Each fighter's chest: a building in the way of either fades out.
 		const chests = this.fighters.map((f) => ({
@@ -193,7 +544,7 @@ export class GameView {
 			z: f.root.position.z,
 		}));
 		this.city?.update(alpha, this.camera, chests, realDt);
-		this.props?.update(alpha, dt);
+		this.props?.update(alpha, dt, this.terrain);
 		this.effects.update(dt, this.camera);
 		for (const [i, f] of sim.fighters.entries()) {
 			const mesh = this.hitboxes[i] as THREE.Mesh;
@@ -209,7 +560,40 @@ export class GameView {
 			const { vertices, colors } = sim.debugLines();
 			this.physicsDebug.update(vertices, colors);
 		}
+		const t3 = performance.now();
 		this.renderer.render(this.scene, this.camera);
+		const t = this.times;
+		t.pose = t1 - t0;
+		t.clear = t2 - t1;
+		t.world = t3 - t2;
+		t.draw = performance.now() - t3;
+	}
+
+	/**
+	 * The solid props big enough to hide a fighter (cars, vans, crates, not
+	 * posts), for the camera to look over. Fills `cameraObstacles`; returns how many.
+	 */
+	private obstacles(sim: Sim): number {
+		const count = sim.props?.solidBoxes(this.propBoxes) ?? 0;
+		let n = 0;
+		for (let i = 0; i < count; i++) {
+			const box = this.propBoxes[i];
+			if (!box || Math.min(box.half.x, box.half.z) < 0.25) continue;
+			let o = this.cameraObstacles[n];
+			if (!o) {
+				o = { x: 0, z: 0, yaw: 0, halfX: 0, halfZ: 0, top: 0 };
+				this.cameraObstacles[n] = o;
+			}
+			const q = box.q;
+			o.x = box.center.x;
+			o.z = box.center.z;
+			o.yaw = Math.atan2(2 * (q.w * q.y + q.x * q.z), 1 - 2 * (q.y * q.y + q.x * q.x));
+			o.halfX = box.half.x;
+			o.halfZ = box.half.z;
+			o.top = box.center.y + box.half.y;
+			n++;
+		}
+		return n;
 	}
 
 	/** Where a point in the world is on screen: 0..1 from the top left (clamped to the screen). */

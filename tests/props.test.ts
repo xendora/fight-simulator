@@ -61,9 +61,10 @@ describe("street props", () => {
 		const props = sim.props;
 		expect(props).not.toBeNull();
 		const kinds = new Set(Array.from({ length: props?.count ?? 0 }, (_, i) => props?.kind(i)));
-		expect([...kinds].sort()).toEqual(["barrier", "car", "crate", "lamp"]);
+		expect([...kinds].sort()).toEqual(Object.keys(PROP_SPECS).sort());
 		for (let i = 0; i < (props?.count ?? 0); i++) {
-			expect(props?.present(i)).toBe(true);
+			// (A bystander is only a prop once someone has picked them up.)
+			expect(props?.present(i)).toBe(props?.kind(i) !== "person");
 			expect(props?.broken(i)).toBe(false);
 		}
 	});

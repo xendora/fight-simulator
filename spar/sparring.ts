@@ -8,6 +8,7 @@ import { cityArena } from "../src/content/city";
 import { bodyScale, type FighterDef, heroes } from "../src/content/fighters";
 import { MOVES, type MoveId } from "../src/content/moves";
 import { FighterAI } from "../src/sim/ai/fighterAI";
+import type { SimEvent } from "../src/sim/events";
 import { ACTION_BUFFER_TICKS, type FighterState } from "../src/sim/fighter";
 import { Button, type InputFrame } from "../src/sim/input";
 import { Sim } from "../src/sim/sim";
@@ -101,6 +102,8 @@ export interface SparOptions {
 	feel?: boolean;
 	/** Health refills, so the fight goes on to maxTicks (for feel runs). */
 	endless?: boolean;
+	/** Called after every tick with the fight as it stands and that tick's events: for looking closely at a moment a report named. */
+	watch?: (sim: Sim, events: readonly SimEvent[]) => void;
 }
 
 const LIMBS = ["fistL", "fistR", "ankleL", "ankleR", "elbowL", "elbowR", "kneeL", "kneeR"] as const;
@@ -263,6 +266,7 @@ export async function spar(o: SparOptions): Promise<MatchResult> {
 		);
 		sim.step(inputs);
 		const events = sim.drainEvents();
+		o.watch?.(sim, events);
 		for (const e of events) {
 			if (e.type !== "hit") continue;
 			count(`hitWhile:${before[e.victim]}`);
@@ -307,7 +311,10 @@ export async function spar(o: SparOptions): Promise<MatchResult> {
 				const p = list[i] as (typeof list)[number];
 				if (f.action !== p.action) list.splice(i, 1);
 				else if (sim.tick - p.tick > ACTION_BUFFER_TICKS + 2 + f.hitStop) {
-					if (f.hitStop === 0) note(r.drops, f, `${p.what} pressed during ${p.state}, nothing happened`, 1);
+					// (A press while knocked down and still sliding is remembered: they get up when they've stopped.)
+					if (f.hitStop === 0 && !f.action.riseAsked) {
+						note(r.drops, f, `${p.what} pressed during ${p.state}, nothing happened`, 1);
+					}
 					list.splice(i, 1);
 				}
 			}
@@ -347,6 +354,14 @@ export async function spar(o: SparOptions): Promise<MatchResult> {
 				const j = joints[i] as Joints;
 				const w = world[i] as Record<string, P>;
 				for (const n of ALL) w[n] = toWorld(j[n], f, shift[i] as P);
+				// (When the whole drawn body has been moved clear of something, say so: that's the cause to look at.)
+				const cleared = (who: number) => {
+					const sh = shift[who] as P;
+					const far = Math.hypot(sh.x, sh.y, sh.z);
+					return far > 0.1
+						? ` [drawn ${(far * 100).toFixed(0)} cm clear of something at ${f.pos.x.toFixed(1)}, ${f.pos.y.toFixed(1)}, ${f.pos.z.toFixed(1)}]`
+						: "";
+				};
 				// Pops: a body part leaping out of the motion it was in (fast but smooth motion is fine).
 				const prev = prevWorld[i];
 				const steps = prevStep[i] as Record<string, number>;
@@ -369,7 +384,7 @@ export async function spar(o: SparOptions): Promise<MatchResult> {
 							note(
 								struck ? r.impactSnaps : r.pops,
 								f,
-								`${n} jumped ${(d * 100).toFixed(0)} cm (was moving ${(before * 100).toFixed(0)}): ${changed}${describe(f)}`,
+								`${n} jumped ${(d * 100).toFixed(0)} cm (was moving ${(before * 100).toFixed(0)}): ${changed}${describe(f)}${cleared(f.index)}`,
 								d,
 							);
 						}

@@ -1,5 +1,5 @@
 import { bodyScale } from "../content/fighters";
-import { smashPath, throwArc } from "../content/grabs";
+import { SUPER_HURL, smashPath, throwArc } from "../content/grabs";
 import { MOVES, type MoveId } from "../content/moves";
 import { CHARGE, POUNCE, STOMP } from "../content/power";
 import { THROW } from "../content/props";
@@ -64,10 +64,13 @@ const STRIKING: ReadonlySet<ActionKind> = new Set<ActionKind>([
 	"throw",
 	"takedown",
 	"legSmash",
+	"superHurl",
 	"held",
 	"pounce",
 	"throwProp",
 ]);
+/** Seconds over which a new strike's pose is eased into (three ticks). */
+const STRIKE_EASE = 0.05;
 /** Fastest the hips move in the body's own frame (m/s). */
 const HIP_SPEED = 6;
 const LIMITED = ["hip", "handL", "handR", "footL", "footR"] as const;
@@ -109,6 +112,9 @@ export class Animator {
 	/** The action last seen, and the body's tilt when the current flight began (a juggle carries on from it). */
 	private seenAction: FighterState["action"] | null = null;
 	private flightFrom = 0;
+	/** The strike being eased into, and how long it has been going (seconds, up to STRIKE_EASE). */
+	private easedFor: FighterState["action"] | null = null;
+	private easeIn = STRIKE_EASE;
 	/** The drawn pose's hands, feet and hips last frame (to limit how fast they move). */
 	private readonly was: Record<(typeof LIMITED)[number], [number, number, number]> = {
 		hip: [0, 0, 0],
@@ -146,7 +152,14 @@ export class Animator {
 		// A throw's path is already smooth; following it loosely would just lag behind it.
 		const exact = onPath(f.action);
 		const k = exact ? 60 : (FOLLOW[f.action.kind] ?? 20);
-		const share = 1 - Math.exp(-k * dt);
+		// A strike started out of another (a string, a cancel) or from standing eases into its
+		// wind-up over its first frames: the whole body setting off at full rate in one frame is a jolt.
+		if (f.action !== this.easedFor) {
+			this.easedFor = f.action;
+			this.easeIn = f.action.kind === "attack" && !exact ? 0 : STRIKE_EASE;
+		}
+		this.easeIn = Math.min(STRIKE_EASE, this.easeIn + dt);
+		const share = (1 - Math.exp(-k * dt)) * (this.easeIn / STRIKE_EASE);
 		for (const key of LIMITED) {
 			const o = this.out[key];
 			const was = this.was[key];
@@ -309,6 +322,18 @@ export class Animator {
 			case "takedown":
 				this.keyed(GRAB_ANIMS.finish[a.kind], frame);
 				break;
+			case "superHurl": {
+				// Swinging them round at arm's length, leaning back against the pull; then the arms follow them out.
+				const swing = smooth(Math.min(1, frame / SUPER_HURL.release));
+				const after = smooth(Math.max(0, Math.min(1, (frame - SUPER_HURL.release) / 18)));
+				copyPose(t, POSES.grabHold);
+				t.lean -= 20 * swing * (1 - after);
+				t.hip[1] -= 0.08 * swing * (1 - after);
+				t.handL[2] += 0.16 * swing;
+				t.handR[2] += 0.16 * swing;
+				if (after > 0) lerpPose(t, t, POSES.guard, after);
+				break;
+			}
 			case "held":
 				if (a.finish === "throw") {
 					// Limbs from the key poses; the body's turn and height from the throw's path.
@@ -323,6 +348,18 @@ export class Animator {
 					copyPose(t, POSES.dangled);
 					t.bodyPitch = p.pitch;
 					t.lift = p.pelvis.up - t.hip[1];
+				} else if (a.finish === "superHurl") {
+					// Swung round by the chest: the legs fly out behind as the swing whips up.
+					const out = smooth(Math.min(1, (frame - (a.finishFrom ?? 0)) / (SUPER_HURL.release * 0.7)));
+					copyPose(t, POSES.held);
+					t.lean -= 14 * out;
+					t.headPitch -= 10 * out;
+					t.footL[1] += 0.42 * out;
+					t.footL[2] -= 0.55 * out;
+					t.footR[1] += 0.5 * out;
+					t.footR[2] -= 0.42 * out;
+					t.handL[1] += 0.12 * Math.sin(this.time * 13) * out;
+					t.handR[1] += 0.12 * Math.sin(this.time * 13 + 2) * out;
 				} else if (a.finish) this.keyed(GRAB_ANIMS.held[a.finish], frame - (a.finishFrom ?? 0));
 				else {
 					// Struggling against the grip.
@@ -367,12 +404,16 @@ export class Animator {
 				}
 				// Tip over backward through the flight, timed to land flat as they touch down; arms flailing.
 				copyPose(t, POSES.launched);
-				const q = this.flightDone(f, frame);
+				// Hurled at the far wall: laid out flat on their back within a few frames, and held so the whole way.
+				// (And after the wall stops them: `rocketProps` stays set, so the fall carries on from there.)
+				const hurled = a.rocketProps !== undefined;
+				const laid = smooth(Math.min(1, frame / 8));
+				const q = hurled ? laid : this.flightDone(f, frame);
 				const from = Math.max(-82, Math.min(0, this.flightFrom));
 				t.bodyPitch = from + (-82 - from) * q;
 				// Over the last half of the flight the hips come down to lying height, meeting the floor flat.
 				// (Bouncing off the floor after a hard knock, they stay lying flat the whole way.)
-				const settle = a.bounced ? 1 : smooth(Math.max(0, (q - 0.5) / 0.5));
+				const settle = a.bounced ? 1 : hurled ? laid : smooth(Math.max(0, (q - 0.5) / 0.5));
 				t.lift = (POSES.down.hip[1] + POSES.down.lift - t.hip[1]) * settle;
 				t.handL[1] += 0.14 * Math.sin(this.time * 9);
 				t.handR[1] += 0.14 * Math.sin(this.time * 9 + 2);
@@ -436,6 +477,21 @@ export class Animator {
 	/** In the air on a jump or fall: stretched on the way up, tucked at the top, reaching down on the way down. */
 	private airborne(f: Readonly<FighterState>): void {
 		const t = this.target;
+		if (f.wallRun) {
+			// Up a wall: a quick scramble, hand over hand.
+			const swing = 0.5 + 0.5 * Math.sin(this.time * 15);
+			lerpPose(t, POSES.wallRunA, POSES.wallRunB, smooth(swing));
+			return;
+		}
+		if (f.gliding) {
+			copyPose(t, POSES.glide);
+			// Banking into a turn, and a little give in the arms.
+			const speed = Math.hypot(f.vel.x, f.vel.z);
+			if (speed > 0.5) t.side += 10 * this.local(f, f.vel.x / speed, f.vel.z / speed).left;
+			t.handL[1] += 0.04 * Math.sin(this.time * 7);
+			t.handR[1] -= 0.04 * Math.sin(this.time * 7);
+			return;
+		}
 		// Vertical speed against that of a middling jump's take-off.
 		const up = f.vel.y / 14;
 		if (up > 0.2) lerpPose(t, POSES.jump, POSES.jumpRise, smooth(Math.min(1, (up - 0.2) / 0.6)));

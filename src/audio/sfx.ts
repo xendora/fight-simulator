@@ -1,16 +1,15 @@
 import { bodyScale } from "../content/fighters";
 import { MOVES, type MoveId } from "../content/moves";
-import type { PropKind } from "../content/props";
+import { PROP_SPECS } from "../content/props";
 import type { SimEvent } from "../sim/events";
 import type { Sim } from "../sim/sim";
 import type { Vec3 } from "../sim/vec";
 import { Music } from "./music";
-import { CENTRE, type Material, Synth, type Voice } from "./synth";
+import { CENTRE, Synth, type Voice } from "./synth";
 
 /** Where on screen (and how far off) a point in the world is, for placing its sound. */
 export type Locate = (p: Readonly<Vec3>) => Voice;
 
-const PROP_MATERIAL: Record<PropKind, Material> = { car: "metal", lamp: "metal", barrier: "concrete", crate: "wood" };
 /** Distance covered per footstep, standard body (m). */
 const STEP_LENGTH = 0.85;
 /** How long a car's alarm goes after it's hit hard (s), and the gap between beeps. */
@@ -50,6 +49,13 @@ export class Sfx {
 		};
 		target.addEventListener("keydown", unlock);
 		target.addEventListener("pointerdown", unlock);
+	}
+
+	/** Stop everything while nobody can see the game (and start again after). */
+	hush(quiet: boolean): void {
+		if (!this.ctx) return;
+		if (quiet) void this.ctx.suspend();
+		else void this.ctx.resume();
 	}
 
 	private ensure(): Synth | null {
@@ -275,6 +281,15 @@ export class Sfx {
 					synth.material(locate(e.point), "concrete", 0.5 + 0.5 * e.strength, e.chunks > 0);
 					if (e.chunks >= 3) synth.material(locate(e.point), "glass", 0.6);
 					break;
+				case "wallCrack":
+					// A wall that holds: the thud of it, and the concrete cracking.
+					synth.thud(locate(e.point), 0.5 + 0.5 * e.strength);
+					synth.material(locate(e.point), "concrete", 0.4 + 0.6 * e.strength, e.strength >= 0.6);
+					break;
+				case "superHurl":
+					synth.whoosh(locate(e.point), 1);
+					synth.thud(locate(e.point), 0.5);
+					break;
 				case "propLift":
 					synth.whoosh(feet(e.who), 0.3);
 					break;
@@ -284,13 +299,24 @@ export class Sfx {
 				case "propHit": {
 					const kind = sim.props?.kind(e.prop);
 					if (!kind) break;
-					synth.material(locate(e.point), PROP_MATERIAL[kind], 0.3 + 0.7 * e.strength, e.broke);
-					// A car hit hard sets its alarm off (until it's wrecked).
-					if (kind === "car" && !e.broke && e.strength >= 0.45 && !this.alarms.some((a) => a.prop === e.prop)) {
+					// (A body, not a thing: a thud.)
+					const made = PROP_SPECS[kind].material;
+					if (made === "soft") synth.thud(locate(e.point), 0.3 + 0.5 * e.strength);
+					else synth.material(locate(e.point), made, 0.3 + 0.7 * e.strength, e.broke);
+					// A car or van hit hard sets its alarm off (until it's wrecked).
+					const vehicle = kind === "car" || kind === "van";
+					if (vehicle && !e.broke && e.strength >= 0.45 && !this.alarms.some((a) => a.prop === e.prop)) {
 						this.alarms.push({ prop: e.prop, left: ALARM.seconds, wait: 0.3, high: false });
 					}
+					if (kind === "hydrant" && e.broke) synth.gush(locate(e.point));
 					break;
 				}
+				case "ignite":
+					if (sim.props) synth.ignite(locate(sim.props.position(e.prop)));
+					break;
+				case "explosion":
+					synth.explosion(locate(e.point), e.power);
+					break;
 				case "timeUp":
 					synth.sting("timeUp");
 					break;

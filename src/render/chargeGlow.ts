@@ -40,6 +40,12 @@ export class ChargeGlow {
 		this.group.visible = false;
 	}
 
+	/** Out at once (a new fight). */
+	reset(): void {
+		this.shown = 0;
+		this.group.visible = false;
+	}
+
 	/**
 	 * @param level 0 (none) .. 1 (full power)
 	 * @param at where the striking limb is, in the rig's space

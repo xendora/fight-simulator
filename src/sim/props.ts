@@ -1,4 +1,5 @@
 import { PROP_SPECS, type PropDef, type PropSpec } from "../content/props";
+import type { Crowd } from "./crowd";
 import { RAPIER } from "./physics";
 import type { Vec3 } from "./vec";
 
@@ -19,6 +20,10 @@ interface Prop {
 	thrownAt: number;
 	/** Where it was picked up from, for the lift. */
 	liftFrom: Vec3;
+	/** Broken and about to blow up: ticks left (-1: not burning). */
+	fuse: number;
+	/** It has blown up (it only does once). */
+	exploded: boolean;
 }
 
 /** An oriented box: centre, half-extents, rotation (quaternion). */
@@ -43,10 +48,20 @@ export class Props {
 	readonly now: Float32Array;
 	readonly before: Float32Array;
 
+	/** The first of the slots kept for bystanders (one each, after the street's own props). */
+	private readonly firstPerson: number;
+
+	/**
+	 * @param crowd the people in the street: each can be picked up, and is a
+	 *   prop (with a body in the physics world) for as long as they're
+	 *   carried or in the air
+	 */
 	constructor(
 		private readonly world: World,
 		defs: readonly PropDef[],
+		private readonly crowd: Crowd | null = null,
 	) {
+		this.firstPerson = defs.length;
 		for (const def of defs) {
 			const spec = PROP_SPECS[def.kind];
 			const desc = (spec.anchored ? RAPIER.RigidBodyDesc.fixed() : RAPIER.RigidBodyDesc.dynamic())
@@ -59,8 +74,7 @@ export class Props {
 			const collider = world.createCollider(
 				RAPIER.ColliderDesc.cuboid(spec.half.x, spec.half.y, spec.half.z)
 					.setMass(spec.mass)
-					// Tyres and smooth undersides slide.
-					.setFriction(spec.kind === "car" ? 0.45 : 0.7)
+					.setFriction(spec.friction)
 					.setRestitution(0.1),
 				body,
 			);
@@ -78,12 +92,91 @@ export class Props {
 				thrownBy: -1,
 				thrownAt: 0,
 				liftFrom: { x: 0, y: 0, z: 0 },
+				fuse: -1,
+				exploded: false,
+			});
+		}
+		// A slot for each bystander: empty (no body) until someone picks them up.
+		for (let k = 0; k < (crowd?.people.length ?? 0); k++) {
+			this.list.push({
+				def: { kind: "person", at: { x: 0, z: 0 }, yaw: 0 },
+				spec: PROP_SPECS.person,
+				body: null,
+				collider: -1,
+				health: PROP_SPECS.person.health,
+				broken: false,
+				heldBy: -1,
+				thrownBy: -1,
+				thrownAt: 0,
+				liftFrom: { x: 0, y: 0, z: 0 },
+				fuse: -1,
+				exploded: false,
 			});
 		}
 		this.now = new Float32Array(this.list.length * 7);
 		this.before = new Float32Array(this.list.length * 7);
 		this.afterStep();
 		this.before.set(this.now);
+	}
+
+	/** Which bystander a prop is (their place in the crowd), or -1 if it isn't one. */
+	personOf(i: number): number {
+		return i >= this.firstPerson ? i - this.firstPerson : -1;
+	}
+
+	/** A bystander still in the street (not yet anybody's prop), if this slot is one's. */
+	private bystander(i: number): { x: number; y: number; z: number } | null {
+		const k = this.personOf(i);
+		if (k < 0 || !this.crowd || (this.list[i] as Prop).body) return null;
+		return this.crowd.people[k] ?? null;
+	}
+
+	/**
+	 * Take a bystander off the street: from now until they're let go they're
+	 * a body in the physics world like any other prop. (Call before lift.)
+	 */
+	summon(i: number): void {
+		const p = this.list[i] as Prop;
+		const k = this.personOf(i);
+		const who = this.crowd?.people[k];
+		if (!who || p.body || !this.crowd) return;
+		const half = p.spec.half;
+		const body = this.world.createRigidBody(
+			RAPIER.RigidBodyDesc.dynamic()
+				.setTranslation(who.x, who.y + half.y + 0.01, who.z)
+				.setLinearDamping(0.2)
+				.setAngularDamping(0.6),
+		);
+		const collider = this.world.createCollider(
+			RAPIER.ColliderDesc.cuboid(half.x, half.y, half.z).setMass(p.spec.mass).setFriction(p.spec.friction),
+			body,
+		);
+		p.body = body;
+		p.collider = collider.handle;
+		p.heldBy = -1;
+		p.thrownBy = -1;
+		this.byCollider.set(collider.handle, i);
+		this.now.set([who.x, who.y + half.y + 0.01, who.z, 0, 0, 0, 1], i * 7);
+		this.before.set(this.now.subarray(i * 7, i * 7 + 7), i * 7);
+		this.crowd.take(k);
+	}
+
+	/**
+	 * Bystanders who've been let go (dropped, or thrown and now spent) go
+	 * back to the street: they fall from where they are, get up and run.
+	 */
+	returnPeople(): void {
+		if (!this.crowd) return;
+		for (let i = this.firstPerson; i < this.list.length; i++) {
+			const p = this.list[i] as Prop;
+			if (!p.body || p.heldBy >= 0 || p.thrownBy >= 0) continue;
+			const v = p.body.linvel();
+			this.crowd.release(i - this.firstPerson, { x: v.x, y: v.y, z: v.z });
+			this.byCollider.delete(p.collider);
+			this.world.removeRigidBody(p.body);
+			p.body = null;
+			p.collider = -1;
+		}
 	}
 
 	get count(): number {
@@ -116,21 +209,22 @@ export class Props {
 		return this.byCollider.get(colliderHandle);
 	}
 
-	/** Does this collider stop fighters? (Props do, except a snapped lamp post, or one carried or flying.) */
+	/** Does this collider stop fighters? (Props do, except a snapped post, or one carried or flying.) */
 	blocks(colliderHandle: number): boolean {
 		const i = this.byCollider.get(colliderHandle);
 		if (i === undefined) return false;
 		const p = this.list[i] as Prop;
-		return p.body !== null && !(p.def.kind === "lamp" && p.broken) && p.heldBy < 0 && p.thrownBy < 0;
+		return p.body !== null && !(p.spec.breaks === "snap" && p.broken) && p.heldBy < 0 && p.thrownBy < 0;
 	}
 
 	half(i: number): Vec3 {
 		return (this.list[i] as Prop).spec.half;
 	}
 
-	/** Free to be picked up: there, unbroken, not already carried or flying. */
+	/** Free to be picked up: there, unbroken, not already carried or flying. (A bystander: on the street, not in the air.) */
 	loose(i: number): boolean {
 		const p = this.list[i] as Prop;
+		if (this.bystander(i)) return this.crowd?.grabbable(this.personOf(i)) ?? false;
 		return p.body !== null && !p.broken && p.heldBy < 0 && p.thrownBy < 0;
 	}
 
@@ -156,6 +250,8 @@ export class Props {
 
 	/** Distance from a point to the prop's box (0 inside). */
 	distanceTo(i: number, p: Vec3): number {
+		const who = this.bystander(i);
+		if (who) return Math.max(0, Math.hypot(who.x - p.x, who.z - p.z) - 0.3);
 		return boxDistance(this.now, i * 7, (this.list[i] as Prop).spec.half, p);
 	}
 
@@ -225,8 +321,10 @@ export class Props {
 			broke = true;
 			p.heldBy = -1;
 			p.thrownBy = -1;
-			if (p.def.kind === "lamp") p.body.setBodyType(RAPIER.RigidBodyType.Dynamic, true);
-			if (p.def.kind === "barrier" || p.def.kind === "crate") {
+			if (p.spec.breaks === "snap" || p.spec.anchored) p.body.setBodyType(RAPIER.RigidBodyType.Dynamic, true);
+			// Something that blows up burns first (and stays until it does).
+			if (p.spec.explodes) p.fuse = p.spec.explodes.fuse;
+			else if (p.spec.breaks === "smash") {
 				this.world.removeRigidBody(p.body);
 				p.body = null;
 				return { broke, damage: dealt };
@@ -234,6 +332,70 @@ export class Props {
 		}
 		if (p.body.isDynamic()) p.body.applyImpulseAtPoint(impulse, point, true);
 		return { broke, damage: dealt };
+	}
+
+	/** A post (or hydrant) still standing where it was planted. */
+	standing(i: number): boolean {
+		const p = this.list[i] as Prop;
+		return p.body !== null && p.spec.anchored && !p.broken;
+	}
+
+	/** Light and loose enough for a falling body to knock aside: there, free to move, and no heavier than a bench. */
+	light(i: number): boolean {
+		const p = this.list[i] as Prop;
+		return Boolean(p.body?.isDynamic()) && p.heldBy < 0 && p.thrownBy < 0 && p.spec.mass <= LIGHT_MASS;
+	}
+
+	/** Make sure it's moving along the ground in a direction (a unit vector) at least this fast. */
+	nudge(i: number, nx: number, nz: number, speed: number): void {
+		const b = (this.list[i] as Prop).body;
+		if (!b) return;
+		const v = b.linvel();
+		const going = v.x * nx + v.z * nz;
+		if (going >= speed) return;
+		b.setLinvel({ x: v.x + nx * (speed - going), y: v.y, z: v.z + nz * (speed - going) }, true);
+	}
+
+	/** Broken and about to blow up. */
+	burning(i: number): boolean {
+		return (this.list[i] as Prop).fuse >= 0;
+	}
+
+	/** Has it blown up? */
+	exploded(i: number): boolean {
+		return (this.list[i] as Prop).exploded;
+	}
+
+	/** Burn the fuses down by a tick. Returns the props that blow up now (in order). */
+	burnFuses(): number[] {
+		const due: number[] = [];
+		for (const [i, p] of this.list.entries()) {
+			if (p.fuse < 0) continue;
+			if (p.fuse-- > 0) continue;
+			p.fuse = -1;
+			p.exploded = true;
+			due.push(i);
+		}
+		return due;
+	}
+
+	/**
+	 * It has just blown up: a wreck is thrown into the air by it (and stays);
+	 * anything else is gone. Whoever was carrying it isn't any more.
+	 */
+	blownUp(i: number): void {
+		const p = this.list[i] as Prop;
+		p.heldBy = -1;
+		p.thrownBy = -1;
+		if (!p.body) return;
+		if (p.spec.breaks === "wreck") {
+			if (!p.body.isDynamic()) p.body.setBodyType(RAPIER.RigidBodyType.Dynamic, true);
+			p.body.applyImpulse({ x: 0, y: p.spec.mass * 5.5, z: 0 }, true);
+			p.body.applyTorqueImpulse({ x: p.spec.mass * 1.2, y: 0, z: p.spec.mass * 0.6 }, true);
+			return;
+		}
+		this.world.removeRigidBody(p.body);
+		p.body = null;
 	}
 
 	/** The props that block fighters, as oriented boxes (for clearance). Returns how many were written. */
@@ -271,8 +433,10 @@ export class Props {
 		return -1;
 	}
 
-	/** Where a prop is now. */
+	/** Where a prop is now (a bystander still in the street: where they are). */
 	position(i: number): Vec3 {
+		const who = this.bystander(i);
+		if (who) return { x: who.x, y: who.y + 0.85, z: who.z };
 		const o = i * 7;
 		return { x: this.now[o] as number, y: this.now[o + 1] as number, z: this.now[o + 2] as number };
 	}
@@ -285,9 +449,17 @@ export class Props {
 			const t = p.body.translation();
 			const r = p.body.rotation();
 			this.now.set([t.x, t.y, t.z, r.x, r.y, r.z, r.w], i * 7);
+			// A bystander in hand or in the air: the crowd is told where they are.
+			if (i >= this.firstPerson) {
+				const yaw = Math.atan2(2 * (r.w * r.y + r.x * r.z), 1 - 2 * (r.y * r.y + r.x * r.x));
+				this.crowd?.carried(i - this.firstPerson, t, yaw);
+			}
 		}
 	}
 }
+
+/** The heaviest thing a body knocks aside as it goes down (kg): a bench, not a barrier. */
+const LIGHT_MASS = 100;
 
 /** Distance from a point to a prop's oriented box (0 inside), using its stored transform. */
 function boxDistance(now: Float32Array, o: number, half: Vec3, p: Vec3): number {

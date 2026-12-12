@@ -28,6 +28,17 @@ export const BODY = {
 export type Q = [number, number, number, number];
 
 export interface Joints {
+	/**
+	 * These joints hold a pose already solved (so the next solve keeps each
+	 * elbow and knee from moving further than it can in the time). Set it
+	 * false to solve a pose afresh: a new fight, a pose that has nothing to
+	 * do with the last.
+	 */
+	settled: boolean;
+	/** Seconds since the pose these joints hold was solved (a sixtieth, unless whoever draws says otherwise). */
+	step: number;
+	/** Where each elbow and knee was from its shoulder or hip, in the body's own frame (left arm, right arm, left leg, right leg). */
+	bends: [V, V, V, V];
 	pelvis: V;
 	abs: V;
 	chest: V;
@@ -60,6 +71,9 @@ const q = (): Q => [0, 0, 0, 1];
 
 export function newJoints(): Joints {
 	return {
+		settled: false,
+		step: 1 / 60,
+		bends: [v(), v(), v(), v()],
 		pelvis: v(),
 		abs: v(),
 		chest: v(),
@@ -120,6 +134,78 @@ function rotate(out: V, r: Readonly<Q>, x: number, y: number, z: number, base?: 
 	return out;
 }
 
+/**
+ * The fastest an elbow and a knee move against the body (m/s): as fast as
+ * the hardest strike swings them, and no faster. A hand or foot target can
+ * be perfectly smooth and still throw the joint between them right across
+ * (the bend flipping sides, a folded arm passing the shoulder): this is
+ * what stops that being a jump.
+ */
+const ELBOW_SPEED = 13;
+const KNEE_SPEED = 15;
+const conj: Q = [0, 0, 0, 1];
+const was = v();
+
+/** The body's turn undone: for taking a direction into the body's own frame. */
+function undo(r: Readonly<Q>): Q {
+	conj[0] = -r[0];
+	conj[1] = -r[1];
+	conj[2] = -r[2];
+	conj[3] = r[3];
+	return conj;
+}
+
+/**
+ * After a limb is solved: if its middle joint has gone further from where
+ * it was (against the body as it's turned now, so a spin isn't counted)
+ * than it can in the time, bring it back to as far as it can have gone,
+ * keeping both bones their length. The hand or foot then trails its target
+ * for that frame and catches up over the next. Either way, remember where
+ * the joint is for next time.
+ */
+function steadyLimb(
+	out: Joints,
+	which: number,
+	root: Readonly<V>,
+	mid: V,
+	end: V,
+	upper: number,
+	lower: number,
+	speed: number,
+): void {
+	const kept = out.bends[which] as V;
+	if (out.settled) {
+		rotate(was, out.qBody, kept.x, kept.y, kept.z);
+		let dx = mid.x - root.x - was.x;
+		let dy = mid.y - root.y - was.y;
+		let dz = mid.z - root.z - was.z;
+		const d = Math.hypot(dx, dy, dz);
+		const most = speed * out.step;
+		if (d > most) {
+			// As far toward the new place as there's time for, then back onto the upper bone's reach.
+			dx = was.x + (dx * most) / d;
+			dy = was.y + (dy * most) / d;
+			dz = was.z + (dz * most) / d;
+			const l = Math.hypot(dx, dy, dz) || 1;
+			mid.x = root.x + (dx * upper) / l;
+			mid.y = root.y + (dy * upper) / l;
+			mid.z = root.z + (dz * upper) / l;
+			// The lower bone still points at where the hand or foot was going.
+			let ex = end.x - mid.x;
+			let ey = end.y - mid.y;
+			let ez = end.z - mid.z;
+			const el = Math.hypot(ex, ey, ez) || 1;
+			ex /= el;
+			ey /= el;
+			ez /= el;
+			end.x = mid.x + ex * lower;
+			end.y = mid.y + ey * lower;
+			end.z = mid.z + ez * lower;
+		}
+	}
+	rotate(kept, undo(out.qBody), mid.x - root.x, mid.y - root.y, mid.z - root.z);
+}
+
 const tmpA: Q = [0, 0, 0, 1];
 const tmpB: Q = [0, 0, 0, 1];
 const pole = v();
@@ -177,16 +263,10 @@ export function solveSkeleton(
 		rotate(pole, out.qBody, e[0], e[1], e[2]);
 		// Elbows otherwise go out to the side (never along an arm hanging down and back).
 		rotate(steady, out.qBody, side, 0, -0.2);
-		solveTwoBone(
-			shoulder,
-			target,
-			BODY.upperArm,
-			BODY.forearm,
-			pole,
-			L ? out.elbowL : out.elbowR,
-			L ? out.fistL : out.fistR,
-			steady,
-		);
+		const elbow = L ? out.elbowL : out.elbowR;
+		const fist = L ? out.fistL : out.fistR;
+		solveTwoBone(shoulder, target, BODY.upperArm, BODY.forearm, pole, elbow, fist, steady);
+		steadyLimb(out, L ? 0 : 1, shoulder, elbow, fist, BODY.upperArm, BODY.forearm, ELBOW_SPEED);
 
 		const hip = L ? out.hipL : out.hipR;
 		rotate(hip, out.qPelvis, side * BODY.hipOut * bulk, -BODY.hipDown, 0, out.pelvis);
@@ -196,17 +276,12 @@ export function solveSkeleton(
 		rotate(pole, out.qBody, k[0], k[1], k[2]);
 		// Knees otherwise go forward and a little out.
 		rotate(steady, out.qBody, side * 0.25, 0, 1);
-		solveTwoBone(
-			hip,
-			target,
-			BODY.thigh,
-			BODY.shin,
-			pole,
-			L ? out.kneeL : out.kneeR,
-			L ? out.ankleL : out.ankleR,
-			steady,
-		);
+		const knee = L ? out.kneeL : out.kneeR;
+		const ankle = L ? out.ankleL : out.ankleR;
+		solveTwoBone(hip, target, BODY.thigh, BODY.shin, pole, knee, ankle, steady);
+		steadyLimb(out, L ? 2 : 3, hip, knee, ankle, BODY.thigh, BODY.shin, KNEE_SPEED);
 	}
+	out.settled = true;
 	return out;
 }
 

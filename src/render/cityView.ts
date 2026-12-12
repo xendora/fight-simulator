@@ -1,7 +1,11 @@
 import * as THREE from "three/webgpu";
+import type { Terrain } from "../anim/terrain";
+import type { WallDents } from "../anim/wallDents";
 import type { CityDef, StructureDef } from "../content/city";
 import { type Destruction, GONE, INTACT } from "../sim/destruction";
 import type { Vec3 } from "../sim/vec";
+import { TerrainView } from "./terrainView";
+import { WALL_RECESS, WallView } from "./wallView";
 
 /** Wall colours for each building palette. */
 const PALETTES: Record<StructureDef["palette"], { wall: number; trim: number; roof: number }> = {
@@ -108,17 +112,75 @@ function groundTexture(city: CityDef): THREE.CanvasTexture {
 	});
 }
 
+/** One chunk of a building, as drawn. */
+interface Slot {
+	/** Which mesh draws it whole, and which instance in it. */
+	mesh: THREE.InstancedMesh;
+	index: number;
+	chunk: number;
+	/** Its colour whole (an instance colour: windows are white, tinted by their material), and as a broken piece. */
+	color: THREE.Color;
+	broken: THREE.Color;
+	/** 0 while untouched; once something next to it has broken away, a number its cracks are drawn from. */
+	scar: number;
+}
+
 interface BuildingMeshes {
 	structure: StructureDef;
 	solid: THREE.InstancedMesh;
 	windows: THREE.InstancedMesh;
 	/** For each chunk of the building: which mesh, and which instance in it. */
-	slots: { mesh: THREE.InstancedMesh; index: number; chunk: number }[];
+	slots: Slot[];
 	box: THREE.Box3;
 	/** How far each chunk is cut away so a fighter behind it can be seen: 0 (whole) to 1 (gone). */
 	cut: Float32Array;
 	/** Some chunk is cut away (so there's easing back to do). */
 	cutting: boolean;
+}
+
+/** How many shapes of broken piece there are (a chunk keeps the one it's given). */
+const SHAPES = 3;
+/** Chunks with their middles this close to one that broke away are left cracked and blackened (metres). */
+const SCAR_REACH = 1.9;
+
+/** A steady pseudo-random number in 0..1. */
+function steady(n: number): number {
+	let h = Math.imul(n | 0, 374761393);
+	h = Math.imul(h ^ (h >>> 13), 1274126177);
+	h ^= h >>> 16;
+	return (h >>> 0) / 4294967295;
+}
+
+/**
+ * A broken piece of wall: a unit block with its corners knocked off, its
+ * edges chipped and its faces uneven, so that what falls out of a building
+ * is rubble and not a neat box. (Never bigger than the block it came from.)
+ */
+function brokenShape(seed: number): THREE.BufferGeometry {
+	const box = new THREE.BoxGeometry(1, 1, 1, 2, 2, 2);
+	const pos = box.getAttribute("position") as THREE.BufferAttribute;
+	for (let i = 0; i < pos.count; i++) {
+		const at = [pos.getX(i), pos.getY(i), pos.getZ(i)] as [number, number, number];
+		// The same point is on up to three faces: every copy of it must move the same way.
+		const key = Math.round(at[0] * 2) * 9 + Math.round(at[1] * 2) * 3 + Math.round(at[2] * 2) + seed * 131;
+		// How many of its coordinates are on the outside of the block: 3 at a corner, 2 on an edge, 1 in a face.
+		const outer = at.filter((v) => Math.abs(v) > 0.49).length;
+		const bite =
+			outer === 3 ? 0.1 + 0.26 * steady(key) : outer === 2 ? 0.02 + 0.14 * steady(key + 1) : 0.07 * steady(key + 2);
+		for (let k = 0; k < 3; k++) {
+			const v = at[k] as number;
+			// Outside coordinates are pulled in; the others slide about a little.
+			at[k] =
+				Math.abs(v) > 0.49
+					? v * (1 - bite * (0.6 + 0.8 * steady(key + 7 + k)))
+					: v + (steady(key + 11 + k) - 0.5) * 0.16;
+		}
+		pos.setXYZ(i, at[0], at[1], at[2]);
+	}
+	const shape = box.toNonIndexed();
+	shape.computeVertexNormals();
+	box.dispose();
+	return shape;
 }
 
 /** Chunks this close to the line from the camera to a fighter are cut away (metres). */
@@ -140,12 +202,35 @@ export class CityView {
 	private readonly s = new THREE.Vector3();
 	private readonly ray = new THREE.Ray();
 	private readonly hidden = new THREE.Matrix4().makeScale(0, 0, 0);
+	private readonly e = new THREE.Euler();
+	private readonly tint = new THREE.Color();
+	/** Chunks that have broken loose are drawn as rubble: one mesh for each shape of broken piece. */
+	private readonly rubble: THREE.InstancedMesh[] = [];
+	/** Each chunk: still part of its building when last looked at (1), or not (0). */
+	private whole = new Uint8Array(0);
+	/** How many loose chunks of each shape there are this frame, and were drawn last frame. */
+	private readonly loose = new Array<number>(SHAPES).fill(0);
+	private readonly looseDrawn = new Array<number>(SHAPES).fill(0);
+
+	/** The ground, where it can be dug into craters. */
+	readonly ground: TerrainView | null = null;
+	readonly wallView: WallView | null = null;
 
 	constructor(
-		city: CityDef,
-		private readonly destruction: Destruction,
+		private readonly city: CityDef,
+		private destruction: Destruction,
+		private readonly terrain: Terrain | null = null,
+		private readonly walls: WallDents | null = null,
 	) {
 		this.group.name = "city";
+		if (walls) {
+			this.wallView = new WallView(walls);
+			this.group.add(this.wallView.group);
+		}
+		if (terrain) {
+			this.ground = new TerrainView(terrain, groundTexture(city));
+			this.group.add(this.ground.group);
+		}
 		this.buildGround(city);
 		this.buildSkyline(city);
 		const unit = new THREE.BoxGeometry(1, 1, 1);
@@ -174,27 +259,24 @@ export class CityView {
 			const slots: BuildingMeshes["slots"] = [];
 			let si = 0;
 			let wi = 0;
-			const color = new THREE.Color();
 			for (const [k, def] of structure.chunks.entries()) {
 				const isWindow = def.kind === "window";
 				const mesh = isWindow ? windows : solid;
 				const index = isWindow ? wi++ : si++;
-				slots.push({ mesh, index, chunk: first + k });
-				this.m.compose(
-					this.p.set(def.center.x, def.center.y, def.center.z),
-					this.q.identity(),
-					this.s.set(def.half.x * 2, def.half.y * 2, def.half.z * 2),
-				);
-				mesh.setMatrixAt(index, this.m);
-				if (!isWindow) {
-					const base = def.kind === "roof" ? colors.roof : def.kind === "trim" ? colors.trim : colors.wall;
-					color.setHex(base).multiplyScalar(RAND_SHADE[k % RAND_SHADE.length] as number);
-					mesh.setColorAt(index, color);
-				}
+				const base = def.kind === "roof" ? colors.roof : def.kind === "trim" ? colors.trim : colors.wall;
+				const shade = RAND_SHADE[k % RAND_SHADE.length] as number;
+				// (A window's colour comes from its material; its instance colour only ever darkens it.)
+				const color = isWindow ? new THREE.Color(1, 1, 1) : new THREE.Color(base).multiplyScalar(shade);
+				// Broken open, a piece shows what it's made of: a little darker and duller than its face.
+				const broken = new THREE.Color(isWindow ? colors.wall : base).multiplyScalar(0.78 * shade);
+				const slot: Slot = { mesh, index, chunk: first + k, color, broken, scar: 0 };
+				slots.push(slot);
+				this.place(slot, def, 0);
+				mesh.setColorAt(index, color);
 			}
 			solid.instanceMatrix.needsUpdate = true;
 			windows.instanceMatrix.needsUpdate = true;
-			if (solid.instanceColor) solid.instanceColor.needsUpdate = true;
+			for (const mesh of [solid, windows]) if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true;
 			const box = new THREE.Box3(
 				new THREE.Vector3(structure.center.x - structure.size.x / 2, 0, structure.center.z - structure.size.z / 2),
 				new THREE.Vector3(
@@ -214,6 +296,123 @@ export class CityView {
 			});
 			first += structure.chunks.length;
 		}
+		this.whole = new Uint8Array(first).fill(1);
+		// Rubble: every loose chunk, whichever building it fell from, in one of a few shapes.
+		const rubbleMat = new THREE.MeshStandardMaterial({ roughness: 0.95, metalness: 0, flatShading: true });
+		const white = new THREE.Color(1, 1, 1);
+		for (let shape = 0; shape < SHAPES; shape++) {
+			const mesh = new THREE.InstancedMesh(brokenShape(shape + 1), rubbleMat, Math.ceil(first / SHAPES) + 1);
+			for (let i = 0; i < mesh.count; i++) {
+				mesh.setMatrixAt(i, this.hidden);
+				mesh.setColorAt(i, white);
+			}
+			// (Always at least one drawn, of no size, so its shader is ready before anything breaks.)
+			mesh.count = 1;
+			mesh.castShadow = true;
+			mesh.receiveShadow = true;
+			mesh.frustumCulled = false;
+			this.rubble.push(mesh);
+			this.group.add(mesh);
+		}
+	}
+
+	/**
+	 * Put a chunk in its place in its building, cut away for the camera by
+	 * `cut` (0: whole, 1: gone). One left cracked by a break beside it sits a
+	 * little shrunk and askew, so the edge of a hole is ragged and split.
+	 */
+	private place(slot: Slot, def: { center: Vec3; half: Vec3 }, cut: number): void {
+		let size = 1 - cut;
+		this.q.identity();
+		if (slot.scar > 0) {
+			const r = (n: number) => steady(slot.scar * 13 + n) - 0.5;
+			size *= 0.93 + 0.06 * r(0);
+			this.q.setFromEuler(this.e.set(r(1) * 0.1, r(2) * 0.1, r(3) * 0.1));
+		}
+		this.m.compose(
+			this.p.set(def.center.x, def.center.y, def.center.z),
+			this.q,
+			this.s.set(def.half.x * 2 * size, def.half.y * 2 * size, def.half.z * 2 * size),
+		);
+		slot.mesh.setMatrixAt(slot.index, this.m);
+	}
+
+	/** A chunk has just broken away: the ones still standing next to it are left cracked and blackened. */
+	private scarRound(b: BuildingMeshes, gone: Slot): void {
+		const d = this.destruction;
+		const from = d.def(gone.chunk).center;
+		for (const [k, slot] of b.slots.entries()) {
+			if (slot.scar > 0 || d.state(slot.chunk) !== INTACT) continue;
+			const def = d.def(slot.chunk);
+			const c = def.center;
+			if (Math.hypot(c.x - from.x, c.y - from.y, c.z - from.z) > SCAR_REACH) continue;
+			slot.scar = slot.chunk + 1;
+			this.place(slot, def, b.cut[k] as number);
+			slot.mesh.setColorAt(slot.index, this.tint.copy(slot.color).multiplyScalar(0.55 + 0.25 * steady(slot.scar)));
+			if (slot.mesh.instanceColor) slot.mesh.instanceColor.needsUpdate = true;
+			slot.mesh.instanceMatrix.needsUpdate = true;
+		}
+	}
+
+	/** What a building at (or by) a point is made of, as a colour: for the bits that fly off it. */
+	colorAt(point: Readonly<Vec3>, out: THREE.Color): THREE.Color {
+		for (const b of this.buildings) {
+			if (b.box.distanceToPoint(this.p.set(point.x, Math.min(point.y, b.box.max.y), point.z)) < 2.5) {
+				return out.setHex(PALETTES[b.structure.palette].wall).multiplyScalar(0.8);
+			}
+		}
+		return out.setHex(0x9a968f);
+	}
+
+	/** Can this stand for that city? (The same buildings, chunk for chunk.) */
+	fits(city: CityDef): boolean {
+		const a = this.city.structures;
+		const b = city.structures;
+		return (
+			city.halfSize === this.city.halfSize &&
+			a.length === b.length &&
+			a.every((s, i) => {
+				const o = b[i] as StructureDef;
+				return s.name === o.name && s.chunks.length === o.chunks.length && s.height === o.height;
+			})
+		);
+	}
+
+	/**
+	 * How many chunks aren't drawn whole and in their place in the building
+	 * (broken loose, cleared away, or cut away for the camera). For tests.
+	 */
+	displaced(): number {
+		let n = 0;
+		for (const b of this.buildings) {
+			for (const slot of b.slots) {
+				const def = this.destruction.def(slot.chunk);
+				slot.mesh.getMatrixAt(slot.index, this.m);
+				this.m.decompose(this.p, this.q, this.s);
+				const moved = Math.hypot(this.p.x - def.center.x, this.p.y - def.center.y, this.p.z - def.center.z) > 0.01;
+				if (moved || Math.abs(this.s.x - def.half.x * 2) > 0.01 || Math.abs(this.q.w) < 0.999) n++;
+			}
+		}
+		return n;
+	}
+
+	/** A new fight in the same city: follow it, every building whole again. */
+	rebind(destruction: Destruction): void {
+		this.destruction = destruction;
+		for (const b of this.buildings) {
+			for (const slot of b.slots) {
+				slot.scar = 0;
+				this.place(slot, destruction.def(slot.chunk), 0);
+				slot.mesh.setColorAt(slot.index, slot.color);
+			}
+			b.cut.fill(0);
+			b.cutting = false;
+			for (const mesh of [b.solid, b.windows]) {
+				mesh.instanceMatrix.needsUpdate = true;
+				if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true;
+			}
+		}
+		this.whole.fill(1);
 	}
 
 	/**
@@ -222,34 +421,56 @@ export class CityView {
 	 * fades out so they stay in view (even inside it).
 	 */
 	update(alpha: number, camera: THREE.Camera, fighters: readonly Vec3[], dt: number): void {
+		this.ground?.update();
+		this.wallView?.update();
 		const d = this.destruction;
+		const loose = this.loose.fill(0);
 		for (const b of this.buildings) {
 			let touched = false;
 			for (const slot of b.slots) {
 				const state = d.state(slot.chunk);
 				if (state === INTACT) continue;
-				touched = true;
-				if (state === GONE) {
-					slot.mesh.setMatrixAt(slot.index, this.hidden);
-					continue;
+				if (this.whole[slot.chunk]) {
+					this.whole[slot.chunk] = 0;
+					this.scarRound(b, slot);
 				}
+				touched = true;
+				// Out of the wall it isn't a neat block any more: it's drawn as rubble (below), or not at all.
+				slot.mesh.setMatrixAt(slot.index, this.hidden);
+				if (state === GONE) continue;
 				const o = slot.chunk * 7;
 				const now = d.now;
 				const was = d.before;
 				const def = d.def(slot.chunk);
 				const lerp = (k: number) => (was[o + k] as number) + ((now[o + k] as number) - (was[o + k] as number)) * alpha;
 				this.p.set(lerp(0), lerp(1), lerp(2));
+				// (Rubble lies on the ground as it is: down in a crater, if that's where it fell.)
+				if (this.terrain) this.p.y += this.terrain.settle(this.p.x, this.p.z, this.p.y - 0.45);
 				this.q.set(was[o + 3] as number, was[o + 4] as number, was[o + 5] as number, was[o + 6] as number);
 				this.qb.set(now[o + 3] as number, now[o + 4] as number, now[o + 5] as number, now[o + 6] as number);
 				this.q.slerp(this.qb, alpha);
 				this.m.compose(this.p, this.q, this.s.set(def.half.x * 2, def.half.y * 2, def.half.z * 2));
-				slot.mesh.setMatrixAt(slot.index, this.m);
+				const shape = slot.chunk % SHAPES;
+				const mesh = this.rubble[shape] as THREE.InstancedMesh;
+				const n = loose[shape] as number;
+				loose[shape] = n + 1;
+				mesh.setMatrixAt(n, this.m);
+				mesh.setColorAt(n, slot.broken);
 			}
 			if (touched) {
 				b.solid.instanceMatrix.needsUpdate = true;
 				b.windows.instanceMatrix.needsUpdate = true;
 			}
 			this.cutAway(b, camera, fighters, dt);
+		}
+		for (const [shape, mesh] of this.rubble.entries()) {
+			const n = loose[shape] as number;
+			if (n === 0 && this.looseDrawn[shape] === 0) continue;
+			if (n === 0) mesh.setMatrixAt(0, this.hidden);
+			this.looseDrawn[shape] = n;
+			mesh.count = Math.max(1, n);
+			mesh.instanceMatrix.needsUpdate = true;
+			if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true;
 		}
 	}
 
@@ -301,13 +522,7 @@ export class CityView {
 			if (Math.abs(now - want) < 0.02) now = want;
 			b.cut[k] = now;
 			if (now > 0) any = true;
-			const scale = 1 - now;
-			this.m.compose(
-				this.p.set(def.center.x, def.center.y, def.center.z),
-				this.q.identity(),
-				this.s.set(def.half.x * 2 * scale, def.half.y * 2 * scale, def.half.z * 2 * scale),
-			);
-			slot.mesh.setMatrixAt(slot.index, this.m);
+			this.place(slot, def, now);
 			changed = true;
 		}
 		b.cutting = any;
@@ -319,27 +534,53 @@ export class CityView {
 
 	private buildGround(city: CityDef): void {
 		const size = city.halfSize * 2;
-		const ground = new THREE.Mesh(
-			new THREE.PlaneGeometry(size, size),
-			new THREE.MeshStandardMaterial({ map: groundTexture(city), roughness: 0.95 }),
-		);
-		ground.rotation.x = -Math.PI / 2;
-		ground.position.y = 0.002;
-		ground.receiveShadow = true;
-		this.group.add(ground);
-		// The world beyond the block, under the skyline.
-		const beyond = new THREE.Mesh(
-			new THREE.PlaneGeometry(400, 400),
-			new THREE.MeshStandardMaterial({ color: 0x45474b, roughness: 1 }),
-		);
-		beyond.rotation.x = -Math.PI / 2;
-		beyond.position.y = -0.01;
-		this.group.add(beyond);
+		if (!this.ground) {
+			const ground = new THREE.Mesh(
+				new THREE.PlaneGeometry(size, size),
+				new THREE.MeshStandardMaterial({ map: groundTexture(city), roughness: 0.95 }),
+			);
+			ground.rotation.x = -Math.PI / 2;
+			ground.position.y = 0.002;
+			ground.receiveShadow = true;
+			this.group.add(ground);
+		}
+		// The world beyond the block, under the skyline: four strips round it (nothing under the block
+		// itself, where a crater would otherwise show it through the hole).
+		const beyond = new THREE.MeshStandardMaterial({ color: 0x45474b, roughness: 1 });
+		const far = 200;
+		const half = city.halfSize;
+		for (const [x, z, w, d] of [
+			[0, -(half + far) / 2, far * 2, far - half],
+			[0, (half + far) / 2, far * 2, far - half],
+			[-(half + far) / 2, 0, far - half, half * 2],
+			[(half + far) / 2, 0, far - half, half * 2],
+		] as const) {
+			const strip = new THREE.Mesh(new THREE.PlaneGeometry(w, d), beyond);
+			strip.rotation.x = -Math.PI / 2;
+			strip.position.set(x, -0.01, z);
+			this.group.add(strip);
+		}
 		const barrier = new THREE.MeshStandardMaterial({ color: 0xb8b4ab, roughness: 0.9 });
 		for (const block of city.blocks) {
 			if (block.kind !== "wall") continue;
-			const mesh = new THREE.Mesh(new THREE.BoxGeometry(block.half.x * 2, block.half.y * 2, block.half.z * 2), barrier);
-			mesh.position.set(block.center.x, block.center.y, block.center.z);
+			// With walls that dent, the block is drawn set back from its true face (which WallView
+			// draws, dents and all): there has to be somewhere for a dent to go.
+			const back = this.walls ? WALL_RECESS / 2 : 0;
+			const alongX = block.half.x > block.half.z;
+			const out = alongX ? Math.sign(block.center.z) : Math.sign(block.center.x);
+			const mesh = new THREE.Mesh(
+				new THREE.BoxGeometry(
+					(block.half.x - (alongX ? 0 : back)) * 2,
+					block.half.y * 2,
+					(block.half.z - (alongX ? back : 0)) * 2,
+				),
+				barrier,
+			);
+			mesh.position.set(
+				block.center.x + (alongX ? 0 : out * back),
+				block.center.y,
+				block.center.z + (alongX ? out * back : 0),
+			);
 			mesh.castShadow = true;
 			mesh.receiveShadow = true;
 			this.group.add(mesh);

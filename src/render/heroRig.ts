@@ -50,6 +50,26 @@ function emblemTexture(shape: Emblem, color: number, edge: number): THREE.Canvas
 }
 
 const UP = new THREE.Vector3(0, 1, 0);
+const OUT = new THREE.Vector3(0, 0, 1);
+
+/** Wounds a body can show at once (after that, the ones it has get bigger). */
+const MAX_WOUNDS = 16;
+/**
+ * Where a wound can sit: the body part, how far its surface is from its
+ * middle (sideways and front to back, as shares of the build's bulk where
+ * the part widens with it), and how far up or down it a wound can be.
+ */
+const WOUND_PARTS: Record<string, { rx: number; rz: number; span: number; bulk: boolean }> = {
+	head: { rx: BODY.headRadius, rz: BODY.headRadius, span: 0.07, bulk: false },
+	chest: { rx: 0.18, rz: 0.125, span: 0.13, bulk: true },
+	abs: { rx: 0.15, rz: 0.105, span: 0.07, bulk: true },
+	upperArmL: { rx: 0.058, rz: 0.058, span: 0.09, bulk: true },
+	upperArmR: { rx: 0.058, rz: 0.058, span: 0.09, bulk: true },
+	thighL: { rx: 0.08, rz: 0.08, span: 0.13, bulk: true },
+	thighR: { rx: 0.08, rz: 0.08, span: 0.13, bulk: true },
+	shinL: { rx: 0.065, rz: 0.065, span: 0.11, bulk: true },
+	shinR: { rx: 0.065, rz: 0.065, span: 0.11, bulk: true },
+};
 
 /**
  * An "action figure" body made of simple shapes. Each frame, apply() places
@@ -59,6 +79,8 @@ export class HeroRig {
 	readonly root = new THREE.Group();
 	readonly materials: THREE.MeshToonMaterial[] = [];
 	private readonly parts: Record<string, THREE.Mesh> = {};
+	private readonly wounds: THREE.Mesh[] = [];
+	private woundsShown = 0;
 	private readonly bulk: number;
 
 	// Scratch objects so apply() allocates nothing.
@@ -146,6 +168,74 @@ export class HeroRig {
 			this.add(`foot${s}`, footGeo, secondary);
 		}
 		this.root.name = "hero";
+
+		// Wounds: made now and kept out of sight, so showing one costs nothing.
+		const blood = new THREE.MeshBasicMaterial({ color: 0x7c0d11 });
+		const blot = new THREE.SphereGeometry(1, 8, 6);
+		for (let i = 0; i < MAX_WOUNDS; i++) {
+			const wound = new THREE.Mesh(blot, blood);
+			wound.name = "wound";
+			wound.visible = false;
+			this.root.add(wound);
+			this.wounds.push(wound);
+		}
+	}
+
+	/** How many wounds are showing. */
+	get woundCount(): number {
+		return this.woundsShown;
+	}
+
+	/**
+	 * Show an injury where a blow landed: a patch of blood on the part of the
+	 * body at that height, on the side the blow came from, bigger for a harder
+	 * one. Once the body has all the wounds it can show, the old ones spread.
+	 * @param height how high up the body the blow landed (metres above the feet, standard size)
+	 * @param fromX,fromZ the way to whoever struck, in the body's own frame (x left, z forward)
+	 * @param damage health points lost
+	 */
+	wound(height: number, fromX: number, fromZ: number, damage: number, random: () => number = Math.random): void {
+		const side = fromX >= 0 ? "L" : "R";
+		const name =
+			height > 1.45
+				? "head"
+				: height > 1.12
+					? random() < 0.25
+						? `upperArm${side}`
+						: "chest"
+					: height > 0.9
+						? "abs"
+						: height > 0.48
+							? `thigh${side}`
+							: `shin${side}`;
+		const size = 0.022 + Math.min(0.07, damage / 2200);
+		if (this.woundsShown >= MAX_WOUNDS) {
+			const old = this.wounds[Math.floor(random() * MAX_WOUNDS)] as THREE.Mesh;
+			old.scale.multiplyScalar(1.12);
+			return;
+		}
+		const spot = WOUND_PARTS[name] as (typeof WOUND_PARTS)[string];
+		const mesh = this.wounds[this.woundsShown++] as THREE.Mesh;
+		const wide = spot.bulk ? this.bulk : 1;
+		// On the part's surface, toward whoever struck (give or take), somewhere along its length.
+		const angle = Math.atan2(fromX, fromZ) + (random() - 0.5) * 1.2;
+		const nx = Math.sin(angle);
+		const nz = Math.cos(angle);
+		mesh.position.set(nx * spot.rx * wide, (random() - 0.5) * 2 * spot.span, nz * spot.rz * wide);
+		// Flat against the body: thin along the way it faces out.
+		mesh.quaternion.setFromUnitVectors(OUT, this.v.set(nx, 0, nz));
+		mesh.scale.set(size * (0.8 + random() * 0.6), size * (0.8 + random() * 0.6), size * 0.3);
+		this.part(name).add(mesh);
+		mesh.visible = true;
+	}
+
+	/** Whole again (a new fight). */
+	clearWounds(): void {
+		for (const w of this.wounds) {
+			w.visible = false;
+			this.root.add(w);
+		}
+		this.woundsShown = 0;
 	}
 
 	private add(name: string, geo: THREE.BufferGeometry, m: THREE.Material): THREE.Mesh {

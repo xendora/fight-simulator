@@ -4,6 +4,7 @@ import { type FighterDef, heroes } from "./content/fighters";
 import { HumanController } from "./input/humanController";
 import { MATCH, Match } from "./match";
 import type { GameView } from "./render/gameView";
+import type { QualityChoice } from "./render/quality";
 import { FighterAI } from "./sim/ai/fighterAI";
 import { DUMMY_MODES, type DummyMode, TrainingDummy } from "./sim/ai/trainingDummy";
 import type { SimEvent } from "./sim/events";
@@ -41,6 +42,10 @@ export interface DevSettings {
 	/** Sound effects, and the fight's music. */
 	sound: boolean;
 	music: boolean;
+	/** How much drawing work to spend, or "auto" to let the game find what this machine manages. */
+	quality: QualityChoice;
+	/** The view of a fight: from behind the player ("chase"), or from the side with both fighters framed. */
+	camera: "chase" | "side";
 }
 
 export interface FrameTimes {
@@ -54,6 +59,13 @@ export interface FrameTimes {
 const KO_SLOWMO = { seconds: 1.4, scale: 0.25 };
 /** The same for the knockout that wins the match: longer and slower. */
 const FINISH_SLOWMO = { seconds: 2.6, scale: 0.16 };
+/**
+ * A beat of slow motion when a blow that matters lands: a critical hit (a
+ * counter-hit, a guard broken), a combo reaching three hits (and every
+ * third after that), or one of the heaviest blows there are. Short, and
+ * not again for `rest` seconds after, so it stays a punctuation mark.
+ */
+export const HIT_SLOWMO = { seconds: 0.3, scale: 0.3, rest: 1.1, comboEvery: 3, heavy: 0.85 };
 /** Ticks the fighters are held at the start of a round (while it's announced), before the clock starts. */
 const INTRO_TICKS = Math.round((MATCH.announce + MATCH.ready) * 60);
 /** Seconds after a knockout before the next fight starts. */
@@ -79,6 +91,8 @@ export class App {
 		refillHealth: false,
 		sound: true,
 		music: true,
+		quality: "auto",
+		camera: "chase",
 	};
 	mode: Mode = "attract";
 	/** The match being played (match mode only). */
@@ -102,9 +116,14 @@ export class App {
 	private replay: { log: InputPair[]; hash: string; endTick: number } | null = null;
 	private pendingSteps = 0;
 	private lastTime = 0;
-	private busy = false;
+	/** Building the next fight: frames wait until it's ready. */
+	busy = false;
 	private slowmo = 0;
 	private slowmoScale = KO_SLOWMO.scale;
+	/** Seconds before another hit can slow time (see HIT_SLOWMO). */
+	private slowRest = 0;
+	/** How many times a hit has slowed time (for tests). */
+	slowBeats = 0;
 	private restartIn = -1;
 
 	private constructor(
@@ -165,14 +184,14 @@ export class App {
 	}
 
 	/** Back to the title screen, with the AI fighting itself behind it. */
-	async toTitle(): Promise<void> {
+	async toTitle(seed = this.seed + 7): Promise<void> {
 		this.mode = "attract";
 		this.match = null;
 		this.settings.opponent = "ai";
 		this.settings.watch = false;
 		this.settings.refillHealth = false;
 		this.settings.paused = false;
-		await this.restart(this.seed + 7);
+		await this.restart(seed);
 	}
 
 	start(): void {
@@ -189,7 +208,9 @@ export class App {
 		try {
 			this.seed = seed;
 			const timeLimit = this.mode === "match" ? INTRO_TICKS + MATCH.roundSeconds * 60 : 0;
-			const next = await Sim.create({ seed, fighters: this.lineup(), arena: cityArena(), rules: { timeLimit } });
+			// (In training the super hurl is always there to practise.)
+			const rules = { timeLimit, freeSuper: this.mode === "training" };
+			const next = await Sim.create({ seed, fighters: this.lineup(), arena: cityArena(), rules });
 			this.sim.dispose();
 			this.sim = next;
 			this.dummy = new TrainingDummy(seed);
@@ -198,6 +219,7 @@ export class App {
 			this.replay = null;
 			this.replayState = "none";
 			this.slowmo = 0;
+			this.slowRest = 0;
 			this.restartIn = -1;
 			this.loop.reset();
 			this.view.setSim(next);
@@ -221,7 +243,8 @@ export class App {
 		this.replayState = "running";
 	}
 
-	private readonly frame = (now: number) => {
+	/** One frame: the browser calls it, and so does the benchmark, on its own clock. */
+	readonly frame = (now: number) => {
 		// (Never negative: a clock that steps back mustn't run anything in reverse.)
 		const dt = this.lastTime ? Math.max(0, Math.min((now - this.lastTime) / 1000, 0.25)) : 0;
 		this.lastTime = now;
@@ -258,6 +281,8 @@ export class App {
 		}
 
 		const events = this.sim.drainEvents();
+		if (this.slowRest > 0) this.slowRest -= dt;
+		this.hitBeat(events);
 		this.roundEvents(events);
 		for (const l of this.eventListeners) l(events, this);
 		if (this.restartIn > 0) {
@@ -270,6 +295,8 @@ export class App {
 		}
 
 		const r0 = performance.now();
+		// The title screen's fight has no player to stay with: it's watched from the side.
+		this.view.fightCamera.chase = this.mode !== "attract" && this.settings.camera === "chase";
 		this.view.render(this.sim, alpha, gameDt, dt, this.settings.showPhysics, this.settings.showHitboxes);
 		const renderMs = performance.now() - r0;
 		this.onFrame?.({ frameMs: dt * 1000, ticks, simMs, renderMs });
@@ -302,6 +329,22 @@ export class App {
 			this.slowmo = slow.seconds;
 			this.slowmoScale = slow.scale;
 		}
+	}
+
+	/** A blow that matters landed: a beat of slow motion (unless time is slowed already, or was a moment ago). */
+	private hitBeat(events: readonly SimEvent[]): void {
+		if (this.slowmo > 0 || this.slowRest > 0) return;
+		const big = events.some((e) => {
+			if (e.type === "guardBreak") return true;
+			if (e.type !== "hit" || e.damage <= 0) return false;
+			const combo = e.combo >= HIT_SLOWMO.comboEvery && e.combo % HIT_SLOWMO.comboEvery === 0;
+			return e.counter || combo || e.strength >= HIT_SLOWMO.heavy;
+		});
+		if (!big) return;
+		this.slowmo = HIT_SLOWMO.seconds;
+		this.slowmoScale = HIT_SLOWMO.scale;
+		this.slowRest = HIT_SLOWMO.seconds + HIT_SLOWMO.rest;
+		this.slowBeats++;
 	}
 
 	private nextInputs(human: InputFrame): InputPair {

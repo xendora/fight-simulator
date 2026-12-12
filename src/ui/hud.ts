@@ -14,6 +14,9 @@ interface Side {
 	pips: HTMLElement;
 	fill: HTMLElement;
 	ghost: HTMLElement;
+	/** The super meter under the health bar, and the part of it that's filled. */
+	meter: HTMLElement;
+	meterFill: HTMLElement;
 	combo: HTMLElement;
 	ghostHp: number;
 	ghostHold: number;
@@ -38,9 +41,9 @@ export class Hud {
 	) {
 		el.innerHTML = `
 			<div class="hud-bars">
-				<div class="hud-side p1"><span class="hud-name"></span><div class="hud-track"><div class="hud-ghost"></div><div class="hud-fill"></div></div><span class="hud-who"></span><span class="hud-pips"></span></div>
+				<div class="hud-side p1"><span class="hud-name"></span><div class="hud-track"><div class="hud-ghost"></div><div class="hud-fill"></div></div><div class="hud-super"><div class="hud-super-fill"></div><span class="hud-super-label">SUPER</span></div><span class="hud-who"></span><span class="hud-pips"></span></div>
 				<div class="hud-timer"></div>
-				<div class="hud-side p2"><span class="hud-name"></span><div class="hud-track"><div class="hud-ghost"></div><div class="hud-fill"></div></div><span class="hud-who"></span><span class="hud-pips"></span></div>
+				<div class="hud-side p2"><span class="hud-name"></span><div class="hud-track"><div class="hud-ghost"></div><div class="hud-fill"></div></div><div class="hud-super"><div class="hud-super-fill"></div><span class="hud-super-label">SUPER</span></div><span class="hud-who"></span><span class="hud-pips"></span></div>
 			</div>
 			<div class="hud-combo p1"></div>
 			<div class="hud-combo p2"></div>
@@ -55,6 +58,8 @@ export class Hud {
 				pips: root.querySelector(".hud-pips") as HTMLElement,
 				fill: root.querySelector(".hud-fill") as HTMLElement,
 				ghost: root.querySelector(".hud-ghost") as HTMLElement,
+				meter: root.querySelector(".hud-super") as HTMLElement,
+				meterFill: root.querySelector(".hud-super-fill") as HTMLElement,
 				combo: el.querySelector(`.hud-combo.${cls}`) as HTMLElement,
 				ghostHp: 1,
 				ghostHold: 0,
@@ -112,7 +117,8 @@ export class Hud {
 			} else if (e.type === "parry") {
 				this.say("PARRY!", 0x4ff3ff, false, `${sim.fighters[e.attacker].def.name} is stunned`);
 			} else if (e.type === "finish") {
-				const label = e.finish === "legSmash" ? "LEG SMASH" : e.finish.toUpperCase();
+				const label =
+					e.finish === "legSmash" ? "LEG SMASH" : e.finish === "superHurl" ? "SUPER HURL" : e.finish.toUpperCase();
 				this.say(`${label}!`, sim.fighters[e.who].def.look.accent);
 			} else if (e.type === "chargeRelease") {
 				if (e.power >= 1) this.say("FULL POWER!", sim.fighters[e.who].def.look.accent, true);
@@ -218,6 +224,10 @@ export class Hud {
 				s.ghostHold = 0;
 			}
 			s.ghost.style.width = `${s.ghostHp * 100}%`;
+			// The super meter: full, it lights up (in training it always is).
+			const meter = sim.rules.freeSuper ? 1 : f.super;
+			s.meterFill.style.width = `${meter * 100}%`;
+			s.meter.classList.toggle("full", meter >= 1);
 			if (s.comboTimer > 0) {
 				s.comboTimer -= dt;
 				if (s.comboTimer <= 0) s.combo.textContent = "";
@@ -276,9 +286,10 @@ function moveListHtml(): string {
 		<table>${rows.join("")}</table>
 		<h2>Grabs</h2>
 		<p>I grabs. A grab beats a block but loses to any strike. While holding them, push W A S D toward where you
-		want a throw to land. Caught? Tap I straight away to break free.</p>
-		<table>${row("I J", "Grab › <b>Throw</b> (hip throw: over your back, they land behind you)")}${row("I K", "Grab › <b>Takedown</b> (slam them down in front of you, more damage)")}${row("→ I", "<b>Pounce</b> from 2–6 m away: leap at them and tackle them flat. Goes through a block; a strike or dodge stops it, and a miss leaves you sprawled")}${row("I at their feet", "<b>Leg smash</b> on a fallen opponent: smash them down behind you, then in front, then throw them away (once per knockdown)")}${row("I by a crate", "<b>Pick it up</b> (crates, barriers; Basalt can lift a car), then J or K to throw it at them, I to set it down. They can block it or dodge it")}</table>
+		want a throw to land. Caught? Tap I straight away to break free. Anyone sent flying into a wall that holds
+		(the walls round the block always do) gets up dazed.</p>
+		<table>${row("I J", "Grab › <b>Throw</b> (hip throw: over your back, they land behind you)")}${row("I K", "Grab › <b>Takedown</b> (slam them down in front of you, more damage)")}${row("I I", "Grab › <b>Hurl</b>: the throw let go far harder. Little damage in the open, but they go through walls, and every wall hurts: aim it at a building")}${row("I Space", "Grab › <b>Super hurl</b>, when your SUPER bar is full (it fills as you deal damage and as you take it; in training it's always full). You swing them round and let go at the far wall: they go through every building, car and crate on the way, each one hurting, hit the wall hardest of all, and get up dazed")}${row("→ I", "<b>Pounce</b> from 2–6 m away: leap at them and tackle them flat. Goes through a block; a strike or dodge stops it, and a miss leaves you sprawled")}${row("I at their feet", "<b>Leg smash</b> on a fallen opponent: smash them down behind you, then in front, then throw them away (once per knockdown)")}${row("I by a crate", "<b>Pick it up</b> (crates, bins, benches, fuel drums; Basalt can lift a car), then J or K to throw it at them, I to set it down. They can block it or dodge it. A fuel drum blows up where it lands")}${row("I by a bystander", "<b>Pick them up</b> and throw them the same way: it leaves your opponent dazed where they stand")}</table>
 		<h2>Power moves</h2>
 		<p>You can walk while holding a charged strike. Charged strikes can still be parried, grabbed, or hit out of the wind-up. A stomp leaves you open as you get up.</p>
-		<table>${row("hold J / K", "<b>Charge</b> any starter: up to double damage. Full power breaks a guard and knocks them down")}${row("hold Space", "<b>Charged jump</b>: crouch, let go to leap. Height grows with the hold: 2 m at ½ s, 4 m at 1 s, 8 m at 2 s")}${row("air Shift", "<b>Stomp</b>: hold to hang and gather, let go to plunge. Power: 65% from the height you started at (most from 8 m), 35% from the hold (most at 1 s)")}</table>`;
+		<table>${row("hold J / K", "<b>Charge</b> any starter: up to double damage. Full power breaks a guard and knocks them down")}${row("hold Space", "<b>Charged jump</b>: crouch, let go to leap. Height grows with the hold: 2 m at ½ s, 4 m at 1 s, 8 m at 2 s")}${row("air: hold Space", "<b>Glide</b>: once you're falling, hold Space to sink slowly and be carried the way you push")}${row("air: push at a wall", "<b>Wall-run</b>: jump at a building and keep pushing into its wall to run up it and over onto the roof. Space kicks off")}${row("air Shift", "<b>Stomp</b>: hold to hang and gather, let go to plunge. Power: 65% from the height you started at (most from 8 m), 35% from the hold (most at 1 s)")}</table>`;
 }

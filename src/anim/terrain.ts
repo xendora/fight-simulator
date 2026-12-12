@@ -1,0 +1,200 @@
+/**
+ * The ground as something that breaks: a grid of heights that impacts dig
+ * craters into. It starts flat (every height 0) and only ever changes where
+ * something hits it; the dents stay for the rest of the fight.
+ *
+ * Purely visual and headless: the simulation's floor stays flat, and what's
+ * drawn (fighters, props, rubble, people, blood) is set down onto this
+ * surface. Clearance is told about it too, so nothing is drawn inside it.
+ */
+
+/** A patch of ground that mustn't be dug (a building stands on it): centre and half-size. */
+export interface Keep {
+	x: number;
+	z: number;
+	hx: number;
+	hz: number;
+}
+
+export const TERRAIN = {
+	/** Size of a grid square (metres). */
+	cell: 0.25,
+	/** The deepest the ground can be dug, however many times it's hit (metres). */
+	maxDepth: 0.9,
+	/** The lip thrown up round a crater: how high (a share of its depth) and how wide (a share of its radius). */
+	rim: 0.2,
+	rimWidth: 0.4,
+	/** The highest a lip can pile up (metres). */
+	maxRim: 0.22,
+	/** Things this far above the ground are no longer set down onto it (metres): a jump leaves the crater behind. */
+	settleBelow: 1.2,
+} as const;
+
+/** A crater: where, how wide, how deep (all metres), for whoever draws them. */
+export interface Crater {
+	x: number;
+	z: number;
+	radius: number;
+	depth: number;
+}
+
+export class Terrain {
+	/** Squares along a side. */
+	readonly n: number;
+	readonly cell: number;
+	/** Height at each grid point (row by row along z, then x): 0 is untouched ground. */
+	readonly heights: Float32Array;
+	/** How broken up and scorched each point is, 0 (clean) to 1. */
+	readonly scorch: Float32Array;
+	/** Points that can't be dug (under buildings, at the edge). */
+	private readonly fixed: Uint8Array;
+	/** Counts every change, for whoever draws it. */
+	version = 0;
+	/** The grid points changed since `clean()`: [first column, last column, first row, last row], or null. */
+	dirty: [number, number, number, number] | null = null;
+	/** Every crater dug so far, in order. */
+	readonly craters: Crater[] = [];
+
+	/**
+	 * @param half half the width of the ground (it's square, centred on the origin)
+	 * @param keep where buildings stand
+	 */
+	constructor(
+		readonly half: number,
+		keep: readonly Keep[] = [],
+		cell: number = TERRAIN.cell,
+	) {
+		this.cell = cell;
+		this.n = Math.round((half * 2) / cell);
+		const points = (this.n + 1) * (this.n + 1);
+		this.heights = new Float32Array(points);
+		this.scorch = new Float32Array(points);
+		this.fixed = new Uint8Array(points);
+		const margin = 0.35;
+		for (let j = 0; j <= this.n; j++) {
+			for (let i = 0; i <= this.n; i++) {
+				const x = -half + i * cell;
+				const z = -half + j * cell;
+				const edge = Math.abs(x) > half - 0.6 || Math.abs(z) > half - 0.6;
+				const built = keep.some((k) => Math.abs(x - k.x) < k.hx + margin && Math.abs(z - k.z) < k.hz + margin);
+				if (edge || built) this.fixed[j * (this.n + 1) + i] = 1;
+			}
+		}
+	}
+
+	/** Flat again (a new fight). */
+	reset(): void {
+		this.heights.fill(0);
+		this.scorch.fill(0);
+		this.craters.length = 0;
+		this.dirty = [0, this.n, 0, this.n];
+		this.version++;
+	}
+
+	/** Whoever draws it has caught up. */
+	clean(): void {
+		this.dirty = null;
+	}
+
+	/**
+	 * Dig a crater: a bowl `radius` across its half-width and `depth` deep at
+	 * the middle, with a lip thrown up round it. Hitting the same place again
+	 * digs deeper, down to the limit. `scorch` (0..1) is how broken and
+	 * blackened it leaves the surface.
+	 */
+	crater(x: number, z: number, radius: number, depth: number, scorch = 0.5): void {
+		if (radius <= 0 || depth <= 0 || Math.abs(x) > this.half || Math.abs(z) > this.half) return;
+		const reach = radius * (1 + TERRAIN.rimWidth);
+		const cell = this.cell;
+		const i0 = Math.max(0, Math.floor((x - reach + this.half) / cell));
+		const i1 = Math.min(this.n, Math.ceil((x + reach + this.half) / cell));
+		const j0 = Math.max(0, Math.floor((z - reach + this.half) / cell));
+		const j1 = Math.min(this.n, Math.ceil((z + reach + this.half) / cell));
+		let changed = false;
+		for (let j = j0; j <= j1; j++) {
+			for (let i = i0; i <= i1; i++) {
+				const k = j * (this.n + 1) + i;
+				if (this.fixed[k]) continue;
+				const dx = -this.half + i * cell - x;
+				const dz = -this.half + j * cell - z;
+				const t = Math.hypot(dx, dz) / radius;
+				if (t >= 1 + TERRAIN.rimWidth) continue;
+				// Broken ground isn't smooth: each point is a little off the ideal bowl (the same every time).
+				const rough = 1 + 0.3 * jitter(i, j);
+				let h = this.heights[k] as number;
+				if (t < 1) {
+					h -= depth * (0.5 + 0.5 * Math.cos(Math.PI * t)) * rough;
+				} else {
+					h += depth * TERRAIN.rim * Math.sin((Math.PI * (t - 1)) / TERRAIN.rimWidth) * rough;
+				}
+				this.heights[k] = Math.max(-TERRAIN.maxDepth, Math.min(TERRAIN.maxRim, h));
+				const dark = scorch * Math.max(0, 1 - t * t * 0.7);
+				if (dark > (this.scorch[k] as number)) this.scorch[k] = Math.min(1, dark);
+				changed = true;
+			}
+		}
+		if (!changed) return;
+		this.craters.push({ x, z, radius, depth });
+		const d = this.dirty;
+		this.dirty = d
+			? [Math.min(d[0], i0), Math.max(d[1], i1), Math.min(d[2], j0), Math.max(d[3], j1)]
+			: [i0, i1, j0, j1];
+		this.version++;
+	}
+
+	/** How high the ground is at a point (0 where it's untouched, or off the grid). */
+	heightAt(x: number, z: number): number {
+		const fx = (x + this.half) / this.cell;
+		const fz = (z + this.half) / this.cell;
+		if (fx < 0 || fz < 0 || fx >= this.n || fz >= this.n) return 0;
+		const i = Math.floor(fx);
+		const j = Math.floor(fz);
+		const tx = fx - i;
+		const tz = fz - j;
+		const row = this.n + 1;
+		const a = this.heights[j * row + i] as number;
+		const b = this.heights[j * row + i + 1] as number;
+		const c = this.heights[(j + 1) * row + i] as number;
+		const d = this.heights[(j + 1) * row + i + 1] as number;
+		return a + (b - a) * tx + (c - a) * tz + (a - b - c + d) * tx * tz;
+	}
+
+	/**
+	 * How far to move something drawn at height `y` (above the flat floor) so
+	 * it sits on the ground as it now is: all the way when it's on the floor,
+	 * less as it rises, nothing once it's well clear (on a roof, mid-jump).
+	 */
+	settle(x: number, z: number, y: number): number {
+		if (y >= TERRAIN.settleBelow) return 0;
+		const h = this.heightAt(x, z);
+		return y <= 0 ? h : h * (1 - y / TERRAIN.settleBelow);
+	}
+
+	/** The highest the ground is under a box lying on it (its middle and its four corners): what it rests on. */
+	highestUnder(x: number, z: number, hx: number, hz: number, yaw: number): number {
+		const c = Math.cos(yaw);
+		const s = Math.sin(yaw);
+		let top = this.heightAt(x, z);
+		for (const [sx, sz] of CORNERS) {
+			const px = x + sx * hx * c + sz * hz * s;
+			const pz = z - sx * hx * s + sz * hz * c;
+			top = Math.max(top, this.heightAt(px, pz));
+		}
+		return top;
+	}
+}
+
+const CORNERS: readonly (readonly [number, number])[] = [
+	[1, 1],
+	[1, -1],
+	[-1, 1],
+	[-1, -1],
+];
+
+/** A steady pseudo-random number in −1..1 for a grid point. */
+function jitter(i: number, j: number): number {
+	let h = (Math.imul(i, 374761393) + Math.imul(j, 668265263)) | 0;
+	h = Math.imul(h ^ (h >>> 13), 1274126177);
+	h ^= h >>> 16;
+	return ((h >>> 0) / 4294967295) * 2 - 1;
+}

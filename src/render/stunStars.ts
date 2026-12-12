@@ -30,6 +30,12 @@ export class StunStars {
 		this.group.visible = false;
 	}
 
+	/** Gone at once (a new fight). */
+	reset(): void {
+		this.show = 0;
+		this.group.visible = false;
+	}
+
 	/** @param height top of the head, in the fighter's own (unscaled) frame */
 	update(active: boolean, height: number, dt: number): void {
 		// Pop in quickly, fade out a little slower.

@@ -136,7 +136,11 @@ export class TrainingDummy {
 		if (this.cooldown === 0 && dist < GRAB_RANGE && this.rng.chance(guarding ? 0.7 : 0.2)) {
 			// Grab, then throw or slam.
 			this.cooldown = this.rng.int(50, 110);
-			this.hands.grab(this.rng.chance(0.5) ? Button.Punch : Button.Kick);
+			// (Every finish: a throw, a takedown, the throw let go as a hurl, or the super hurl, when it's to be had.)
+			const finish = this.rng.next();
+			this.hands.grab(
+				finish < 0.3 ? Button.Punch : finish < 0.55 ? Button.Kick : finish < 0.8 ? Button.Grab : Button.Jump,
+			);
 			return this.hands.play(self, other) ?? NEUTRAL;
 		}
 		if (this.cooldown === 0 && dist < 3.2) {

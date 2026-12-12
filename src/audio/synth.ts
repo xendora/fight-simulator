@@ -196,6 +196,30 @@ export class Synth {
 
 	// ── The city ───────────────────────────────────────────────────────
 
+	/** Something blowing up: a crack, a deep boom that rolls away, and debris pattering down after it. */
+	explosion(v: Voice, size: number): void {
+		const to = this.at(v);
+		const s = Math.max(0.3, Math.min(1, size));
+		this.burst(to, "highpass", 1800, 0.5 * s, 0.07);
+		this.tone(to, "sine", 110, 24, 0.95 * s, 0.9 + 0.5 * s);
+		this.tone(to, "triangle", 70, 30, 0.5 * s, 0.5);
+		this.burst(to, "lowpass", 900, 0.75 * s, 0.9 + 0.6 * s, { sweepTo: 120 });
+		this.burst(to, "bandpass", 2600, 0.14 * s, 0.6, { delay: 0.25, q: 0.8, attack: 0.1 });
+	}
+
+	/** Something catching fire: a soft whump and a crackle. */
+	ignite(v: Voice): void {
+		const to = this.at(v);
+		this.burst(to, "lowpass", 500, 0.3, 0.3, { attack: 0.05 });
+		this.burst(to, "highpass", 3000, 0.08, 0.5, { attack: 0.1 });
+	}
+
+	/** Water bursting from a broken main. */
+	gush(v: Voice): void {
+		const to = this.at(v);
+		this.burst(to, "bandpass", 1500, 0.35, 1.6, { q: 0.5, attack: 0.08, sweepTo: 2600 });
+	}
+
 	/** Something hit: the sound of what it's made of. `breaking` when it gives way. */
 	material(v: Voice, what: Material, strength: number, breaking = false): void {
 		const to = this.at(v);

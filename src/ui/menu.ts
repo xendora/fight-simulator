@@ -2,8 +2,12 @@ import type { App } from "../app";
 import { DIFFICULTIES, type Difficulty } from "../content/ai";
 import type { FighterDef } from "../content/fighters";
 import { MATCH } from "../match";
+import { QUALITY_CHOICES } from "../render/quality";
 
-type Screen = "none" | "title" | "select" | "controls" | "pause" | "result";
+type Screen = "none" | "title" | "select" | "controls" | "options" | "pause" | "result";
+
+/** Seconds a held direction on a gamepad waits before it repeats, and between repeats. */
+const PAD_REPEAT = { first: 0.4, next: 0.14 };
 
 const hex = (c: number) => `#${c.toString(16).padStart(6, "0")}`;
 
@@ -23,29 +27,47 @@ const CONTROLS: [string, string][] = [
 	["W A S D", "Move"],
 	["Space", "Jump (hold to leap higher, up to 8 m)"],
 	["J / K", "Punch / kick (hold to charge; → or ← with it for other starters)"],
-	["I", "Grab, then J throw or K takedown · → I pounce · by a crate: pick it up"],
+	["I", "Grab, then J throw, K takedown or I again to hurl them into a building · → I pounce"],
+	["I, then Space", "Super hurl, with the SUPER bar full: through everything, to the far wall"],
+	["I, then J", "By a crate, a car or a bystander: pick it up, and throw it"],
+	["In the air", "Hold Space to glide · push into a building's wall to run up it (Space kicks off)"],
 	["L", "Block (tap just before a hit lands to parry)"],
 	["Shift", "Dodge · in the air: stomp (hold for more power)"],
 	["M", "Full move list"],
 	["Esc", "Pause"],
 ];
 
+/** The same on a gamepad (standard layout). */
+const PAD_CONTROLS: [string, string][] = [
+	["Stick / D-pad", "Move"],
+	["A", "Jump"],
+	["X / Y", "Punch / kick"],
+	["B", "Grab (then A, with the SUPER bar full: super hurl)"],
+	["RB / RT", "Block"],
+	["LB / LT", "Dodge / stomp"],
+	["Start", "Pause"],
+];
+
 /**
  * The game's menus, in plain HTML over the fight: title, choosing a fighter
  * and the AI's level, the pause menu, the controls, and the result of a
- * match. Buttons work with the mouse, or with W/S or the arrow keys and
- * Enter (or J).
+ * match. Buttons work with the mouse, with W/S or the arrow keys and Enter
+ * (or J), or with a gamepad (stick or D-pad, A to pick, B to go back).
  */
 export class Menu {
 	screen: Screen = "none";
 	private readonly el: HTMLElement;
 	private hero: 0 | 1 = 0;
 	private level: Difficulty = "normal";
-	/** Where "back" from the controls goes. */
-	private controlsFrom: Screen = "title";
+	/** Where "back" from the controls or the options goes. */
+	private backTo: Screen = "title";
+	/** The gamepad as last read: which way it was pushed, what was held, and when a held direction next repeats. */
+	private pad = { dir: "", buttons: 0, repeatAt: 0 };
 	private shownResult = false;
 	/** Called when a button is pressed or the choice moves (for sounds). */
 	onSound: ((what: "move" | "pick" | "back") => void) | null = null;
+	/** Called when the graphics setting is changed. */
+	onQuality: (() => void) | null = null;
 	/** Called to show or hide the full move list. */
 	onMoveList: (() => void) | null = null;
 
@@ -78,6 +100,7 @@ export class Menu {
 
 	/** Called every frame: brings up the result when a match ends. */
 	update(): void {
+		this.readPad();
 		const m = this.app.match;
 		if (m?.phase === "matchOver" && !this.shownResult) {
 			this.shownResult = true;
@@ -94,33 +117,80 @@ export class Menu {
 			this.app.settings.paused = true;
 			this.show("pause");
 		} else if (this.screen === "pause") this.act("resume");
-		else if (this.screen === "controls") this.act("back");
+		else if (this.screen === "controls" || this.screen === "options") this.act("back");
 		else if (this.screen === "select") this.act("title");
+	}
+
+	private buttons(): HTMLButtonElement[] {
+		return [...this.el.querySelectorAll<HTMLButtonElement>("button")];
+	}
+
+	/** Move the choice: to the next row of buttons (up and down), or along this row (left and right). */
+	private step(by: number, sameRow: boolean): void {
+		const buttons = this.buttons();
+		if (buttons.length === 0) return;
+		const at = buttons.indexOf(document.activeElement as HTMLButtonElement);
+		const row = (b: HTMLButtonElement | undefined) => b?.dataset.row ?? "";
+		let i = Math.max(0, at);
+		for (let n = 0; n < buttons.length; n++) {
+			i = (i + by + buttons.length) % buttons.length;
+			const same = row(buttons[i]) === row(buttons[at]);
+			if (at < 0 || same === sameRow) break;
+		}
+		buttons[i]?.focus();
+		this.onSound?.("move");
+	}
+
+	/** Press the chosen button. */
+	private press(): void {
+		const b = document.activeElement as HTMLElement | null;
+		if (b instanceof HTMLButtonElement && this.el.contains(b)) b.click();
 	}
 
 	private key(e: KeyboardEvent): void {
 		if (!this.open || e.ctrlKey || e.metaKey || e.altKey) return;
-		const buttons = [...this.el.querySelectorAll<HTMLButtonElement>("button")];
-		const at = buttons.indexOf(document.activeElement as HTMLButtonElement);
-		const row = (b: HTMLButtonElement | undefined) => b?.dataset.row ?? "";
-		const step = (by: number, sameRow: boolean) => {
-			if (buttons.length === 0) return;
-			let i = Math.max(0, at);
-			for (let n = 0; n < buttons.length; n++) {
-				i = (i + by + buttons.length) % buttons.length;
-				const same = row(buttons[i]) === row(buttons[at]);
-				if (at < 0 || same === sameRow) break;
-			}
-			buttons[i]?.focus();
-			this.onSound?.("move");
-		};
-		if (e.code === "ArrowDown" || e.code === "KeyS") step(1, false);
-		else if (e.code === "ArrowUp" || e.code === "KeyW") step(-1, false);
-		else if (e.code === "ArrowRight" || e.code === "KeyD") step(1, true);
-		else if (e.code === "ArrowLeft" || e.code === "KeyA") step(-1, true);
-		else if (e.code === "KeyJ" && at >= 0) buttons[at]?.click();
+		if (e.code === "ArrowDown" || e.code === "KeyS") this.step(1, false);
+		else if (e.code === "ArrowUp" || e.code === "KeyW") this.step(-1, false);
+		else if (e.code === "ArrowRight" || e.code === "KeyD") this.step(1, true);
+		else if (e.code === "ArrowLeft" || e.code === "KeyA") this.step(-1, true);
+		else if (e.code === "KeyJ") this.press();
 		else return;
 		e.preventDefault();
+	}
+
+	/**
+	 * The gamepad, read once a frame: the stick or D-pad moves the choice
+	 * (repeating while held), A picks, B goes back, Start pauses and resumes.
+	 */
+	private readPad(): void {
+		const pads = typeof navigator.getGamepads === "function" ? navigator.getGamepads() : [];
+		const pad = pads.find((p) => p?.connected);
+		if (!pad) return;
+		const held = (i: number) => (pad.buttons[i]?.pressed ? 1 : 0);
+		const buttons = held(0) | (held(1) << 1) | (held(9) << 2);
+		const fresh = buttons & ~this.pad.buttons;
+		this.pad.buttons = buttons;
+		const x = (pad.axes[0] ?? 0) + held(15) - held(14);
+		const y = (pad.axes[1] ?? 0) + held(13) - held(12);
+		const dir = Math.abs(y) > 0.55 ? (y > 0 ? "down" : "up") : Math.abs(x) > 0.55 ? (x > 0 ? "right" : "left") : "";
+		const now = performance.now() / 1000;
+		let move = false;
+		if (dir !== this.pad.dir) {
+			this.pad.dir = dir;
+			this.pad.repeatAt = now + PAD_REPEAT.first;
+			move = dir !== "";
+		} else if (dir !== "" && now >= this.pad.repeatAt) {
+			this.pad.repeatAt = now + PAD_REPEAT.next;
+			move = true;
+		}
+		if (fresh & 4) {
+			this.escape();
+			return;
+		}
+		if (!this.open) return;
+		if (move) this.step(dir === "down" || dir === "right" ? 1 : -1, dir === "left" || dir === "right");
+		if (fresh & 1) this.press();
+		else if (fresh & 2) this.escape();
 	}
 
 	private act(what: string, arg?: string): void {
@@ -153,18 +223,34 @@ export class Menu {
 				void app.startTraining();
 				break;
 			case "controls":
-				this.controlsFrom = this.screen;
-				this.show("controls");
+			case "options":
+				this.backTo = this.screen;
+				this.show(what);
 				break;
+			case "quality": {
+				const at = QUALITY_CHOICES.indexOf(app.settings.quality);
+				app.settings.quality = QUALITY_CHOICES[(at + 1) % QUALITY_CHOICES.length] ?? "auto";
+				localStorage.setItem("fight.quality", app.settings.quality);
+				this.onQuality?.();
+				this.show(this.screen);
+				this.el.querySelector<HTMLButtonElement>('button[data-do="quality"]')?.focus();
+				break;
+			}
 			case "moves":
 				this.onMoveList?.();
 				break;
 			case "back":
-				this.show(this.controlsFrom);
+				this.show(this.backTo);
 				break;
 			case "resume":
 				app.settings.paused = false;
 				this.show("none");
+				break;
+			case "camera":
+				app.settings.camera = app.settings.camera === "chase" ? "side" : "chase";
+				localStorage.setItem("fight.camera", app.settings.camera);
+				this.show(this.screen);
+				this.el.querySelector<HTMLButtonElement>('button[data-do="camera"]')?.focus();
 				break;
 			case "sound":
 			case "music": {
@@ -192,8 +278,8 @@ export class Menu {
 		switch (screen) {
 			case "title":
 				return `<div class="menu-title"><h1>FIGHT<br><span>SIMULATOR</span></h1>
-					<nav>${btn("Fight", "select", { first: true })}${btn("Training", "training")}${btn("Controls", "controls")}</nav>
-					<p class="menu-hint">W S or ↑ ↓ to choose · Enter or J to pick</p></div>`;
+					<nav>${btn("Fight", "select", { first: true })}${btn("Training", "training")}${btn("Controls", "controls")}${btn("Options", "options")}</nav>
+					<p class="menu-hint">W S or ↑ ↓ to choose · Enter or J to pick · or use a gamepad</p></div>`;
 			case "select": {
 				const bar = (label: string, n: number) =>
 					`<div class="stat"><span>${label}</span><i>${"<b></b>".repeat(n)}${"<s></s>".repeat(5 - n)}</i></div>`;
@@ -213,14 +299,26 @@ export class Menu {
 			case "controls":
 				return `<div class="menu-panel"><h2>Controls</h2>
 					<table>${CONTROLS.map(([k, v]) => `<tr><td class="keys">${k}</td><td>${v}</td></tr>`).join("")}</table>
+					<h2>Gamepad</h2>
+					<table>${PAD_CONTROLS.map(([k, v]) => `<tr><td class="keys">${k}</td><td>${v}</td></tr>`).join("")}</table>
 					<p class="menu-note">A strike beats a grab, a block beats a strike, a grab beats a block. Two or more hits in a row pay a combo bonus.</p>
 					<nav class="row">${btn("Back", "back", { first: true, row: "go" })}${btn("Full move list", "moves", { row: "go" })}</nav></div>`;
-			case "pause":
-				return `<div class="menu-panel narrow"><h2>Paused</h2>
-					<nav>${btn("Resume", "resume", { first: true })}${btn("Controls", "controls")}${btn(
+			case "options": {
+				const q = app.settings.quality;
+				const graphics = q === "auto" ? `auto (${app.view.quality.name})` : q;
+				return `<div class="menu-panel narrow"><h2>Options</h2>
+					<nav>${btn(`Graphics: ${graphics}`, "quality", { first: true })}${btn(
+						`Camera: ${app.settings.camera === "chase" ? "behind you" : "side on"}`,
+						"camera",
+					)}${btn(
 						`Sound: ${app.settings.sound ? "on" : "off"}`,
 						"sound",
-					)}${btn(`Music: ${app.settings.music ? "on" : "off"}`, "music")}${
+					)}${btn(`Music: ${app.settings.music ? "on" : "off"}`, "music")}${btn("Back", "back")}</nav>
+					<p class="menu-note">Graphics on auto starts high and steps down if this machine can't keep up. Lower settings draw fewer pixels, then drop shadows and outlines; the fight itself is the same. The camera behind you keeps your fighter in view and forward is toward your opponent; side on frames both fighters.</p></div>`;
+			}
+			case "pause":
+				return `<div class="menu-panel narrow"><h2>Paused</h2>
+					<nav>${btn("Resume", "resume", { first: true })}${btn("Controls", "controls")}${btn("Options", "options")}${
 						app.mode === "match" ? btn("Restart match", "rematch") : ""
 					}${btn("Quit to title", "title")}</nav></div>`;
 			case "result": {

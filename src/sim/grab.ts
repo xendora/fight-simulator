@@ -6,7 +6,9 @@ import {
 	GRAB,
 	type GrabFinish,
 	HIP_THROW,
+	HURL,
 	LEG_SMASH,
+	SUPER_HURL,
 	smashPath,
 	throwArc,
 } from "../content/grabs";
@@ -101,9 +103,14 @@ export function decideGrab(f: FighterState, opp: FighterState, ctx: CombatContex
 				return;
 			}
 			const b = f.buffer;
-			if (b?.button === "Kick") startFinish(f, opp, "takedown", ctx);
+			// Jump, with the meter full: the super hurl.
+			if (f.jumpBuffer > 0 && superReady(f, ctx)) startSuperHurl(f, opp, ctx);
+			else if (b?.button === "Kick") startFinish(f, opp, "takedown", ctx);
 			else if (b?.button === "Punch" || b?.button === "Grab" || a.frame >= a.duration) {
+				// Grab again: the same throw, let go as a hurl.
+				const hurl = b?.button === "Grab";
 				startFinish(f, opp, "throw", ctx);
+				f.action.hurl = hurl;
 			}
 			return;
 		}
@@ -112,6 +119,13 @@ export function decideGrab(f: FighterState, opp: FighterState, ctx: CombatContex
 			const fin = FINISHES[a.kind];
 			if (a.frame === fin.impact && opp.action.kind === "held") impact(f, opp, fin, ctx);
 			if (a.frame >= fin.duration) f.action = freeAction();
+			return;
+		}
+		case "superHurl": {
+			if (a.frame === SUPER_HURL.release && opp.action.kind === "held") letFly(f, opp, ctx);
+			if (a.frame >= SUPER_HURL.duration || (a.frame < SUPER_HURL.release && opp.action.kind !== "held")) {
+				f.action = freeAction();
+			}
 			return;
 		}
 		case "legSmash": {
@@ -128,7 +142,9 @@ export function decideGrab(f: FighterState, opp: FighterState, ctx: CombatContex
 		}
 		case "held": {
 			const k = opp.action.kind;
-			if (k !== "hold" && k !== "throw" && k !== "takedown" && k !== "legSmash") f.action = freeAction();
+			if (k !== "hold" && k !== "throw" && k !== "takedown" && k !== "legSmash" && k !== "superHurl") {
+				f.action = freeAction();
+			}
 			// Grabbed standing, a quick press breaks free; taken by the ankle off the floor, there's no escape.
 			else if (a.finish !== "legSmash" && a.frame < GRAB.breakWindow && f.buffer?.button === "Grab") {
 				breakFree(f, opp, ctx);
@@ -155,8 +171,11 @@ export function actGrab(f: FighterState, opp: FighterState, input: InputFrame): 
 	}
 	if (a.kind === "throw") return throwerMove(f);
 	if (a.kind === "legSmash") return swingerMove(f);
+	if (a.kind === "superHurl") return spinnerMove(f);
+	if (a.kind === "launched" && a.rocket) return rocketMove(f);
 	if (a.kind !== "held") return null;
 	if (a.finish === "throw" && opp.action.kind === "throw") return thrownMove(f, opp);
+	if (a.finish === "superHurl" && opp.action.kind === "superHurl") return spunMove(f, opp);
 	if (a.finish === "legSmash" && opp.action.kind === "legSmash") return swungMove(f, opp);
 	const fwd = forwardOf(opp);
 	const gap = (GRAB.holdGap * (bodyScale(opp.def) + bodyScale(f.def))) / 2;
@@ -273,7 +292,10 @@ function release(g: FighterState, v: FighterState): void {
 	// The animation had them lifted this far by the hip; from here the simulation carries them.
 	// (Across the ground they're already in place; this tick's flight takes them on from there.)
 	const rise = (throwArc(h.release).up - h.start.up) * sv;
-	const damage = finishDamage(g, FINISHES.throw);
+	const hurl = a.hurl === true;
+	const damage = hurl ? units(HURL.damage) * g.def.power : finishDamage(g, FINISHES.throw);
+	const fwd = hurl ? HURL.speed.fwd : h.speed.fwd;
+	const up = hurl ? HURL.speed.up : h.speed.up;
 	v.pos.y += rise;
 	v.prevPos.y += rise;
 	setAction(v, "launched");
@@ -284,9 +306,10 @@ function release(g: FighterState, v: FighterState): void {
 	v.action.landKind = "throw";
 	v.action.spinFrom = h.over.pitch;
 	v.action.spinTo = h.landPitch;
-	v.vel.x = dx * h.speed.fwd * s;
-	v.vel.z = dz * h.speed.fwd * s;
-	v.vel.y = h.speed.up * sv;
+	v.action.hurl = hurl;
+	v.vel.x = dx * fwd * s;
+	v.vel.z = dz * fwd * s;
+	v.vel.y = up * sv;
 	v.grounded = false;
 }
 
@@ -294,6 +317,9 @@ function release(g: FighterState, v: FighterState): void {
 export function landThrow(f: FighterState, ctx: CombatContext): void {
 	const a = f.action;
 	if (a.kind !== "launched" || a.landDamage === undefined || !f.grounded || a.frame <= 2) return;
+	// Hurled, they don't stop where they come down: they slide on (and into whatever's there).
+	const slideX = a.hurl ? f.vel.x * HURL.slide : 0;
+	const slideZ = a.hurl ? f.vel.z * HURL.slide : 0;
 	f.vel.x = 0;
 	f.vel.z = 0;
 	const legSmash = a.landKind === "legSmash";
@@ -302,6 +328,8 @@ export function landThrow(f: FighterState, ctx: CombatContext): void {
 	const sign = legSmash ? 1 : -1;
 	const fin = legSmash ? LEG_SMASH.land : FINISHES.throw;
 	hitFloor(f, (1 - f.index) as 0 | 1, fin, a.landDamage, sign * (a.dirX ?? 0), sign * (a.dirZ ?? 0), ctx);
+	f.vel.x = slideX;
+	f.vel.z = slideZ;
 	// After a leg smash they can't be grabbed by the leg again before getting up (no loops).
 	if (legSmash && f.action.kind === "knockdown") f.action.floorPunished = true;
 }
@@ -498,6 +526,162 @@ function toss(g: FighterState, v: FighterState): void {
 	v.vel.z = dz * LEG_SMASH.toss[0] * s;
 	v.vel.y = LEG_SMASH.toss[1] * sv;
 	v.grounded = false;
+}
+
+/** Is the super hurl theirs to use? (The meter's full, or it's free.) */
+export function superReady(f: Readonly<FighterState>, ctx: Readonly<CombatContext>): boolean {
+	return ctx.freeSuper === true || f.super >= 1;
+}
+
+/**
+ * The way to the boundary wall furthest from a point: straight at it (along
+ * x or z). Without an arena to measure, null.
+ */
+export function farWall(x: number, z: number, half: number | undefined): { x: number; z: number } | null {
+	if (half === undefined) return null;
+	// How far each wall is: +x, −x, +z, −z. (Ties go to the first, so the same throw always goes the same way.)
+	const ways = [
+		{ x: 1, z: 0, far: half - x },
+		{ x: -1, z: 0, far: half + x },
+		{ x: 0, z: 1, far: half - z },
+		{ x: 0, z: -1, far: half + z },
+	];
+	let best = ways[0] as (typeof ways)[number];
+	for (const w of ways) if (w.far > best.far + 1e-9) best = w;
+	return { x: best.x, z: best.z };
+}
+
+/**
+ * Start the super hurl: the grabber will swing them a full turn or so,
+ * ending up facing the furthest wall, and let go.
+ */
+function startSuperHurl(g: FighterState, v: FighterState, ctx: CombatContext): void {
+	const fwd = forwardOf(g);
+	const way = farWall(g.pos.x, g.pos.z, ctx.arenaHalf) ?? fwd;
+	const turn = angleDelta(g.facing, Math.atan2(way.x, way.z));
+	const from = g.facing;
+	setAction(g, "superHurl", SUPER_HURL.duration);
+	g.buffer = null;
+	g.jumpBuffer = 0;
+	g.action.dirX = way.x;
+	g.action.dirZ = way.z;
+	g.action.turnFrom = from;
+	// Round once on the way: the long way if that's nearer one turn, the short way plus a turn if not.
+	const side = turn >= 0 ? 1 : -1;
+	g.action.turnBy = Math.abs(turn) <= Math.PI / 2 ? turn + side * 2 * Math.PI : turn - side * 2 * Math.PI;
+	v.action.finish = "superHurl";
+	v.action.finishFrom = v.action.frame;
+	ctx.events.push({ type: "finish", tick: ctx.tick, who: g.index, finish: "superHurl" });
+}
+
+/** How far through its turn the swing is on a frame, 0 to 1: slow at first, fastest as they're let go. */
+export function swingTurn(frame: number): number {
+	return clamp01(frame / SUPER_HURL.release) ** SUPER_HURL.whip;
+}
+
+/** The swinger turns on the spot. */
+function spinnerMove(g: FighterState): Vec3 {
+	const a = g.action;
+	const facing = (a.turnFrom ?? g.facing) + (a.turnBy ?? 0) * swingTurn(a.frame);
+	g.facing = Math.atan2(Math.sin(facing), Math.cos(facing));
+	return coastStill(g);
+}
+
+function coastStill(f: FighterState): Vec3 {
+	f.vel.x = 0;
+	f.vel.z = 0;
+	const m = fall(f);
+	return { x: 0, y: m.y, z: 0 };
+}
+
+/** The one swung is carried round in front of the swinger, further out as the swing whips up. */
+function spunMove(v: FighterState, g: FighterState): Vec3 {
+	const fwd = forwardOf(g);
+	const t = clamp01(g.action.frame / SUPER_HURL.release);
+	const arm = SUPER_HURL.arm[0] + (SUPER_HURL.arm[1] - SUPER_HURL.arm[0]) * smoothstep(t);
+	const gap = ((GRAB.holdGap * (bodyScale(g.def) + bodyScale(v.def))) / 2) * arm;
+	v.facing = Math.atan2(-fwd.x, -fwd.z);
+	v.vel.x = 0;
+	v.vel.z = 0;
+	const m = fall(v);
+	return { x: g.pos.x + fwd.x * gap - v.pos.x, y: m.y, z: g.pos.z + fwd.z * gap - v.pos.z };
+}
+
+/** Let go: they fly level at the far wall (see rocketMove), hurt a little already. */
+function letFly(g: FighterState, v: FighterState, ctx: CombatContext): void {
+	const dx = g.action.dirX ?? Math.sin(g.facing);
+	const dz = g.action.dirZ ?? Math.cos(g.facing);
+	const sv = bodyScale(v.def);
+	// Paid for now, as they go (if they'd broken free of the swing, the meter would still be there).
+	if (!ctx.freeSuper) g.super = 0;
+	setAction(v, "launched");
+	v.action.rocket = true;
+	v.action.dirX = dx;
+	v.action.dirZ = dz;
+	// (Level with where the thrower stands, so they meet the wall and not the sky above it.)
+	const level = Math.min(v.pos.y, g.pos.y) + SUPER_HURL.height * sv;
+	v.action.rocketY = ctx.wallTop === undefined ? level : Math.min(level, Math.max(0.3, ctx.wallTop - 2 * sv));
+	v.action.rocketProps = 0;
+	v.vel.x = 0;
+	v.vel.y = 0;
+	v.vel.z = 0;
+	v.grounded = false;
+	// Back first, the way they were held: facing the one who threw them.
+	v.facing = Math.atan2(-dx, -dz);
+	const point = { x: v.pos.x, y: v.pos.y + 1, z: v.pos.z };
+	ctx.events.push({ type: "superHurl", tick: ctx.tick, who: g.index, victim: v.index, point, dirX: dx, dirZ: dz });
+	rocketHit(v, SUPER_HURL.damage.release * g.def.power, point, 0.5, ctx);
+}
+
+/**
+ * A blow taken in a super hurl's flight (let go, through a wall, through a
+ * car, into the wall at the end): damage in units of X (the thrower's power already counted).
+ */
+export function rocketHit(v: FighterState, worth: number, point: Vec3, strength: number, ctx: CombatContext): void {
+	if (v.koed) return;
+	const damage = hurt(v, units(worth), ctx.tick);
+	const by = (1 - v.index) as 0 | 1;
+	v.lastHit = {
+		tick: ctx.tick,
+		dirX: v.action.dirX ?? 0,
+		dirZ: v.action.dirZ ?? 0,
+		strength: strength * 0.5,
+		height: 1,
+		blocked: false,
+	};
+	ctx.events.push({
+		type: "hit",
+		tick: ctx.tick,
+		attacker: by,
+		victim: v.index,
+		move: "superHurl",
+		damage,
+		counter: false,
+		launch: true,
+		combo: v.comboHits,
+		comboDamage: v.comboDamage,
+		point,
+		strength,
+	});
+	if (v.hp <= 0) {
+		v.koed = true;
+		ctx.events.push({ type: "ko", tick: ctx.tick, victim: v.index, winner: by });
+	}
+}
+
+/**
+ * The flight of a super hurl: straight along its line, level, getting up
+ * to speed over the first frames. Gravity waits until something stops them.
+ */
+function rocketMove(v: FighterState): Vec3 {
+	const a = v.action;
+	const speed = SUPER_HURL.speed * Math.min(1, (a.frame + 1) / SUPER_HURL.ramp);
+	v.vel.x = (a.dirX ?? 0) * speed;
+	v.vel.z = (a.dirZ ?? 0) * speed;
+	// Up (or down) to the height of the flight over the first few metres.
+	const rise = (a.rocketY ?? v.pos.y) - v.pos.y;
+	v.vel.y = Math.max(-25, Math.min(25, rise * 12));
+	return { x: v.vel.x * DT, y: v.vel.y * DT, z: v.vel.z * DT };
 }
 
 /** Both stagger back out of the grab. `who` is the one who broke it. */

@@ -128,12 +128,23 @@ export function cityArena(): CityDef {
 		{ kind: "wall", center: { x: HALF + 0.5, y: WALL_H / 2, z: 0 }, half: { x: 0.5, y: WALL_H / 2, z: HALF } },
 	];
 	// Round the plaza: a mix of heights, most reachable with a full jump.
+	// (The first five keep their order: tests find them by it.)
 	const structures = [
 		building("Corner shop", -19, -19, 10, 8, 4.6, "stucco"),
 		building("Apartments", 19, -19, 9, 10, 12.4, "brick"),
 		building("Offices", -19, 19, 9, 9, 7.6, "glass"),
 		building("Warehouse", 19, 19, 12, 9, 6.1, "concrete"),
 		building("Kiosk", 0, -21, 6, 5, 3.1, "stucco"),
+		// Along the sides of the block, between the corners: the streets are walled in.
+		building("Bank", -21, 0, 8, 10, 9.1, "concrete"),
+		building("Diner", 21, 0, 8, 9, 4.6, "stucco"),
+		building("Garage", 0, 22, 10, 6, 4.6, "concrete"),
+		// A thin tower and a bookshop either side of the kiosk, by where fights start.
+		building("Hotel", 8.5, -22.5, 5, 5, 15.4, "glass"),
+		building("Bookshop", -9, -23, 5, 4, 6.1, "brick"),
+		// And in the plaza itself: a newsstand and a bus shelter.
+		building("Newsstand", -7, 6, 3, 2.4, 2.8, "stucco"),
+		building("Bus shelter", 8.5, 4, 1.6, 4.5, 2.6, "glass"),
 	];
 	return {
 		name: "City block",
@@ -171,7 +182,19 @@ export const SMASH = {
 	slamSpeed: 5,
 	slamDamage: [0.5, 1.5] as const,
 	/** Loose debris kept at once; the oldest go first. */
-	maxLoose: 350,
+	maxLoose: 600,
+	/**
+	 * A strike worth at least this much (units of X, charge included) that
+	 * lands on a wall knocks a hole in it; at fullStrike or more the hole is
+	 * as big as a strike makes. Lighter strikes leave walls alone.
+	 */
+	strikeBreaks: 1.5,
+	fullStrike: 4,
+	/** The hole a strike makes, in metres across its radius, from just breaking to full. */
+	strikeRadius: [0.8, 1.6] as const,
+	/** A stomp this strong or more (0..1) blows out the walls round where it lands, out to this share of its shockwave. */
+	stompBreaks: 0.35,
+	stompShare: 0.55,
 	/** Collision shapes are this much smaller than the drawn chunks, so touching chunks don't wedge. */
 	inset: 0.02,
 	/** Chunk density, kg/m³ (light concrete). */

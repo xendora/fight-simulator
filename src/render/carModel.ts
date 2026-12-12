@@ -144,6 +144,7 @@ export class CarModel {
 	private readonly wheels: THREE.Mesh[] = [];
 	private readonly shards: Shard[] = [];
 	private readonly puffs: Puff[] = [];
+	private readonly sparePuffs: THREE.Sprite[] = [];
 	private level = -1;
 	private smokeClock = 0;
 	/** Heights in the car's frame: the top of the body, and the top of the roof. */
@@ -152,10 +153,15 @@ export class CarModel {
 	private readonly v = new THREE.Vector3();
 	private readonly local = new THREE.Vector3();
 
+	/** On fire (wrecked, and about to blow up): flames pour off it. */
+	burning = false;
+
+	/** @param long a van: the cabin runs most of its length */
 	constructor(
 		color: number,
 		private readonly h: Vec3,
 		tyre: THREE.Material,
+		long = false,
 	) {
 		this.belt = h.y * 0.275;
 		this.roofTop = h.y * 1.02 + 0.03;
@@ -165,10 +171,25 @@ export class CarModel {
 		this.lights = new THREE.MeshStandardMaterial({ color: 0xfff4c2, emissive: 0xffe9a0, emissiveIntensity: 1.2 });
 		const body = this.panel(new THREE.BoxGeometry(h.x * 2, h.y * 1.05, h.z * 2, 10, 5, 20), this.paint, false);
 		body.position.y = -h.y * 0.25;
-		const cabin = this.panel(new THREE.BoxGeometry(h.x * 1.78, h.y * 0.8, h.z * 1.05, 8, 5, 10), this.glass, true);
-		cabin.position.set(0, h.y * 0.62, -h.z * 0.08);
-		const roof = this.panel(new THREE.BoxGeometry(h.x * 1.8, 0.06, h.z * 1.0, 8, 1, 10), this.paint, true);
-		roof.position.set(0, h.y * 1.02, -h.z * 0.08);
+		const cabinLength = long ? 1.5 : 1.05;
+		const cabinAt = long ? -0.22 : -0.08;
+		const cabin = this.panel(
+			new THREE.BoxGeometry(h.x * 1.78, h.y * 0.8, h.z * cabinLength, 8, 5, 10),
+			long ? this.paint : this.glass,
+			true,
+		);
+		cabin.position.set(0, h.y * 0.62, h.z * cabinAt);
+		const roof = this.panel(
+			new THREE.BoxGeometry(h.x * 1.8, 0.06, h.z * (cabinLength - 0.05), 8, 1, 10),
+			this.paint,
+			true,
+		);
+		roof.position.set(0, h.y * 1.02, h.z * cabinAt);
+		if (long) {
+			// A van's windscreen and side windows, on the front of its box.
+			const screen = this.add(new THREE.Mesh(new THREE.BoxGeometry(h.x * 1.6, h.y * 0.5, 0.04), this.glass));
+			screen.position.set(0, h.y * 0.66, h.z * (cabinAt + cabinLength / 2) + 0.02);
+		}
 		for (const [sx, sz] of [
 			[1, 1],
 			[-1, 1],
@@ -291,10 +312,10 @@ export class CarModel {
 		this.shards.splice(0, this.shards.length, ...this.shards.filter((x) => x.age <= 3.5));
 
 		// Smoke from the engine: a wisp when badly damaged, a column when wrecked.
-		if (this.level >= 0.6 && dt > 0) {
+		if ((this.level >= 0.6 || this.burning) && dt > 0) {
 			this.smokeClock -= dt;
 			if (this.smokeClock <= 0) {
-				this.smokeClock = this.level >= 1 ? 0.09 : 0.35;
+				this.smokeClock = this.burning ? 0.035 : this.level >= 1 ? 0.09 : 0.35;
 				this.puff();
 			}
 		}
@@ -305,11 +326,32 @@ export class CarModel {
 			p.sprite.scale.setScalar(0.8 + 2.6 * t);
 			(p.sprite.material as THREE.SpriteMaterial).opacity = 0.9 * (1 - t);
 		}
-		for (const p of this.puffs.filter((x) => x.age >= x.life)) {
-			p.sprite.parent?.remove(p.sprite);
-			(p.sprite.material as THREE.SpriteMaterial).dispose();
+		for (const p of this.puffs) {
+			if (p.age < p.life) continue;
+			// (Kept to be the next puff: making sprites mid-fight stalls it.)
+			p.sprite.visible = false;
+			this.sparePuffs.push(p.sprite);
 		}
 		this.puffs.splice(0, this.puffs.length, ...this.puffs.filter((x) => x.age < x.life));
+	}
+
+	/** As new again, for the next fight: no dents, no bits on the road, no smoke. */
+	reset(): void {
+		for (const p of this.panels) p.dent.fill(0);
+		for (const s of this.shards) {
+			s.mesh.parent?.remove(s.mesh);
+			s.mesh.geometry.dispose();
+		}
+		this.shards.length = 0;
+		for (const p of this.puffs) {
+			p.sprite.visible = false;
+			this.sparePuffs.push(p.sprite);
+		}
+		this.puffs.length = 0;
+		this.smokeClock = 0;
+		this.burning = false;
+		this.level = -1;
+		this.setDamage(0);
 	}
 
 	/** Shards and smoke live in the world, not on the car (they mustn't move with it). */
@@ -320,20 +362,28 @@ export class CarModel {
 	private loose: THREE.Object3D | null = null;
 
 	private puff(): void {
-		if (!this.loose || this.puffs.length > 40) return;
-		const sprite = new THREE.Sprite(
-			new THREE.SpriteMaterial({ map: smokeTexture(), transparent: true, depthWrite: false, opacity: 0.75 }),
+		if (!this.loose || this.puffs.length > (this.burning ? 60 : 40)) return;
+		const sprite =
+			this.sparePuffs.pop() ??
+			new THREE.Sprite(
+				new THREE.SpriteMaterial({ map: smokeTexture(), transparent: true, depthWrite: false, opacity: 0.75 }),
+			);
+		sprite.visible = true;
+		// Flames while it burns (bright, and gone quickly); smoke otherwise.
+		const flame = this.burning && Math.random() < 0.75;
+		(sprite.material as THREE.SpriteMaterial).color.setHex(
+			flame ? (Math.random() < 0.5 ? 0xffb02e : 0xff5a1f) : 0xffffff,
 		);
 		// From under the bonnet.
 		this.v.set((Math.random() - 0.5) * this.h.x, this.h.y * 0.4, this.h.z * 0.6);
 		this.root.localToWorld(this.v);
 		sprite.position.copy(this.v);
 		sprite.scale.setScalar(0.5);
-		this.loose.add(sprite);
+		if (sprite.parent !== this.loose) this.loose.add(sprite);
 		this.puffs.push({
 			sprite,
 			age: 0,
-			life: 2.2 + Math.random() * 1.2,
+			life: flame ? 0.35 + Math.random() * 0.3 : 2.2 + Math.random() * 1.2,
 			drift: new THREE.Vector3((Math.random() - 0.5) * 0.4, 1.1 + Math.random() * 0.5, (Math.random() - 0.5) * 0.4),
 		});
 	}
@@ -347,7 +397,9 @@ export class CarModel {
 				new THREE.BoxGeometry(0.25 + Math.random() * 0.35, 0.03, 0.2 + Math.random() * 0.3),
 				i === 0 ? this.paint : this.glass,
 			);
+			// (Lit and shadowed exactly as the panels are, so a shard needs no shader of its own.)
 			mesh.castShadow = true;
+			mesh.receiveShadow = true;
 			mesh.position.set(at.x, at.y, at.z);
 			this.loose.add(mesh);
 			this.shards.push({

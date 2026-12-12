@@ -87,6 +87,57 @@ export const POSES = {
 		},
 		guard,
 	),
+	// Gliding: laid out along the wind, arms swept wide and back, legs trailing, eyes ahead.
+	glide: pose(
+		{
+			hip: [0, 0.95, 0],
+			bodyPitch: 58,
+			lean: 6,
+			headPitch: -38,
+			handL: [0.78, 1.34, -0.12],
+			handR: [-0.78, 1.34, -0.12],
+			elbowL: [0.6, 0.2, -0.7],
+			elbowR: [-0.6, 0.2, -0.7],
+			footL: [0.13, 0.1, -0.1],
+			footR: [-0.13, 0.14, -0.22],
+			kneeL: [0.1, 0, 1],
+			kneeR: [-0.1, 0, 1],
+		},
+		guard,
+	),
+	// Running up a wall: one knee driven high and the opposite hand reaching up it, then the other pair.
+	wallRunA: pose(
+		{
+			hip: [0, 0.95, -0.02],
+			lean: 12,
+			headPitch: -22,
+			handL: [0.24, 1.72, 0.2],
+			handR: [-0.26, 1.02, 0.14],
+			elbowL: [0.7, -0.3, -0.5],
+			elbowR: [-0.7, -0.4, -0.6],
+			footL: [0.13, 0.12, -0.08],
+			footR: [-0.13, 0.52, 0.16],
+			kneeL: [0.1, 0, 1],
+			kneeR: [-0.1, 0.2, 1],
+		},
+		guard,
+	),
+	wallRunB: pose(
+		{
+			hip: [0, 0.95, -0.02],
+			lean: 12,
+			headPitch: -22,
+			handL: [0.26, 1.02, 0.14],
+			handR: [-0.24, 1.72, 0.2],
+			elbowL: [0.7, -0.4, -0.6],
+			elbowR: [-0.7, -0.3, -0.5],
+			footL: [0.13, 0.52, 0.16],
+			footR: [-0.13, 0.12, -0.08],
+			kneeL: [0.1, 0.2, 1],
+			kneeR: [-0.1, 0, 1],
+		},
+		guard,
+	),
 	land: pose(
 		{
 			hip: [0, 0.68, 0],

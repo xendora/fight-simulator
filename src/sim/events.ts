@@ -14,7 +14,16 @@ export type SimEvent =
 			attacker: 0 | 1;
 			victim: 0 | 1;
 			/** The strike, grab finish, stomp or pounce that did the damage. */
-			move: MoveId | GrabFinish | "stomp" | "pounce" | "legSmash" | "wallSlam" | "thrownProp";
+			move:
+				| MoveId
+				| GrabFinish
+				| "stomp"
+				| "pounce"
+				| "legSmash"
+				| "wallSlam"
+				| "thrownProp"
+				| "explosion"
+				| "superHurl";
 			damage: number;
 			counter: boolean;
 			launch: boolean;
@@ -30,7 +39,7 @@ export type SimEvent =
 			tick: number;
 			attacker: 0 | 1;
 			victim: 0 | 1;
-			move: MoveId | "stomp" | "thrownProp";
+			move: MoveId | "stomp" | "thrownProp" | "explosion";
 			point: Vec3;
 			strength: number;
 	  }
@@ -46,7 +55,16 @@ export type SimEvent =
 	/** The grab caught someone. */
 	| { type: "grabbed"; tick: number; attacker: 0 | 1; victim: 0 | 1; point: Vec3 }
 	/** The grabber chose what to do with them. */
-	| { type: "finish"; tick: number; who: 0 | 1; finish: GrabFinish | "legSmash" }
+	| { type: "finish"; tick: number; who: 0 | 1; finish: GrabFinish | "legSmash" | "superHurl" }
+	/** A super hurl let go: who threw, who flies, from where and which way. */
+	| { type: "superHurl"; tick: number; who: 0 | 1; victim: 0 | 1; point: Vec3; dirX: number; dirZ: number }
+	/**
+	 * A wall that doesn't break took a blow (a body flung into it, a heavy
+	 * strike): where, the wall's face direction there, and how hard (0..1).
+	 */
+	| { type: "wallCrack"; tick: number; point: Vec3; normal: Vec3; strength: number }
+	/** Someone was left dazed by a wall (they stand stunned once back on their feet). */
+	| { type: "dazed"; tick: number; who: 0 | 1; frames: number }
 	/** Leapt at the opponent. */
 	| { type: "pounce"; tick: number; who: 0 | 1 }
 	/** Came down hard from a jump or fall: strength 0..1. */
@@ -58,6 +76,10 @@ export type SimEvent =
 	/** Picked a prop up, or threw it. */
 	| { type: "propLift"; tick: number; who: 0 | 1; prop: number }
 	| { type: "propThrow"; tick: number; who: 0 | 1; prop: number }
+	/** Something blew up (a wrecked car, a fuel drum): where, and how far the blast reached. */
+	| { type: "explosion"; tick: number; prop: number; point: Vec3; radius: number; power: number }
+	/** A broken prop caught fire: it blows up when its fuse runs out. */
+	| { type: "ignite"; tick: number; prop: number; fuse: number }
 	/** A body smashed into the floor. */
 	| { type: "slam"; tick: number; point: Vec3; strength: number }
 	/** The one held broke free. */

@@ -2,11 +2,12 @@ import { afterEach, describe, expect, it } from "vitest";
 import { type MatchResult, spar } from "../spar/sparring";
 import { AI_LEVELS, DIFFICULTIES } from "../src/content/ai";
 import { testArena } from "../src/content/arena";
+import { cityArena } from "../src/content/city";
 import { heroes } from "../src/content/fighters";
 import { FighterAI } from "../src/sim/ai/fighterAI";
 import { TrainingDummy } from "../src/sim/ai/trainingDummy";
 import { createFighter, setAction } from "../src/sim/fighter";
-import { Button } from "../src/sim/input";
+import { Button, NEUTRAL } from "../src/sim/input";
 import { Sim } from "../src/sim/sim";
 
 const sims: Sim[] = [];
@@ -113,6 +114,84 @@ describe("the AI opponent", () => {
 		// And all the rest: strings, grabs, stomps, blocks and parries.
 		for (const k of ["attack", "grabbed", "stomp", "block", "parry"]) expect(count(k), k).toBeGreaterThan(0);
 	}, 60_000);
+});
+
+describe("the AI gets about", () => {
+	/** The opponent (who does nothing) put somewhere, the AI somewhere else: how the AI gets on over ten seconds. */
+	const chase = async (them: [number, number, number], me: [number, number]) => {
+		const arena = cityArena();
+		arena.spawns = [
+			{ x: them[0], y: 0, z: them[2] },
+			{ x: me[0], y: 0, z: me[1] },
+		];
+		const sim = await Sim.create({ arena, seed: 3 });
+		sims.push(sim);
+		const [target, self] = sim.fighters;
+		const ai = new FighterAI(3, "normal", sim);
+		let highest = 0;
+		let onWall = 0;
+		let glided = 0;
+		let nearest = Number.POSITIVE_INFINITY;
+		let targetY = 0;
+		for (let t = 0; t < 60 * 10; t++) {
+			// (Held where they are for the first moments, so they're standing there when the AI looks.)
+			if (t < 5) {
+				target.pos.y = them[1];
+				target.vel.y = 0;
+			}
+			sim.step([NEUTRAL, ai.think(self, target, sim.props ?? undefined)]);
+			sim.drainEvents();
+			target.hp = target.def.maxHp;
+			highest = Math.max(highest, self.pos.y);
+			if (self.wallRun) onWall++;
+			if (self.gliding) glided++;
+			if (t === 20) targetY = target.pos.y;
+			if (Math.abs(self.pos.y - target.pos.y) < 1 && target.pos.y > them[1] - 1) {
+				nearest = Math.min(nearest, Math.hypot(self.pos.x - target.pos.x, self.pos.z - target.pos.z));
+			}
+		}
+		return { highest, onWall, glided, nearest, targetY };
+	};
+
+	it("runs up a wall to an opponent on the roof", async () => {
+		// On the corner shop's roof (4.6 m up); the AI starts in the street beside it.
+		const r = await chase([-19, 4.7, -19], [-11.5, -19]);
+		expect(r.targetY).toBeGreaterThan(4.5);
+		expect(r.onWall).toBeGreaterThan(10);
+		expect(r.highest).toBeGreaterThan(4.5);
+		// And gets to them while they're still up there.
+		expect(r.nearest).toBeLessThan(2.5);
+	});
+
+	it("comes down off a roof to an opponent in the street, gliding if they're some way off", async () => {
+		// The AI on the apartments' roof (12.4 m), the opponent out in the plaza.
+		const arena = cityArena();
+		arena.spawns = [
+			{ x: 2, y: 0, z: -8 },
+			{ x: 17, y: 0, z: -19 },
+		];
+		const sim = await Sim.create({ arena, seed: 3 });
+		sims.push(sim);
+		const [target, self] = sim.fighters;
+		const ai = new FighterAI(3, "normal", sim);
+		let glided = 0;
+		let landed = -1;
+		for (let t = 0; t < 60 * 10; t++) {
+			if (t < 5) {
+				self.pos.y = 12.6;
+				self.vel.y = 0;
+			}
+			sim.step([NEUTRAL, ai.think(self, target, sim.props ?? undefined)]);
+			sim.drainEvents();
+			target.hp = target.def.maxHp;
+			if (self.gliding) glided++;
+			if (landed < 0 && t > 60 && self.grounded && self.pos.y < 1) landed = t;
+		}
+		// (It may well break the glide off to dive on them.)
+		expect(glided).toBeGreaterThan(5);
+		expect(landed).toBeGreaterThan(0);
+		expect(Math.hypot(self.pos.x - target.pos.x, self.pos.z - target.pos.z)).toBeLessThan(8);
+	});
 });
 
 describe("combat repetitions: how fights feel", () => {

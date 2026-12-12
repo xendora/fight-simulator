@@ -54,6 +54,8 @@ interface Box {
 	hz: number;
 	/** Rotation, box frame to world, as a 3×3 matrix by rows. */
 	m: [number, number, number, number, number, number, number, number, number];
+	/** The floor itself (whose top may have been dug into: see `Clearance.ground`). */
+	floor?: boolean;
 }
 
 const IDENTITY = (): Box["m"] => [1, 0, 0, 0, 1, 0, 0, 0, 1];
@@ -93,6 +95,21 @@ interface Part {
 
 /** How much a part may still overlap a surface (metres): touching, not inside. */
 export const CLEAR_TOLERANCE = 0.005;
+/** The share of last frame's move a body starts this frame's from (so it eases back over a few frames once clear). */
+const KEEP_SHIFT = 0.8;
+/** How far to look for room for a body that's squeezed (metres), nearest first; and which ways. */
+const ESCAPE_DISTANCES = [0.12, 0.25, 0.4, 0.6] as const;
+const ESCAPE_WAYS: readonly (readonly [number, number, number])[] = [
+	[1, 0, 0],
+	[-1, 0, 0],
+	[0, 0, 1],
+	[0, 0, -1],
+	[0.7, 0, 0.7],
+	[-0.7, 0, 0.7],
+	[0.7, 0, -0.7],
+	[-0.7, 0, -0.7],
+	[0, 0.6, 0],
+];
 
 /** A solid whose underside is this close to the floor (or below it) stands on the floor. */
 const GROUNDED = 0.05;
@@ -113,6 +130,12 @@ export class Clearance {
 	/** The part found deepest by the last deepest() (for test messages). */
 	deepestPart = "";
 
+	/**
+	 * How high the ground is at a spot, where it's been dug into craters (0:
+	 * untouched). With this set, the floor is that surface, not a flat one.
+	 */
+	ground: ((x: number, z: number) => number) | null = null;
+
 	constructor(
 		arena: Readonly<ArenaDef>,
 		private readonly chunks?: ChunkSource,
@@ -126,6 +149,7 @@ export class Clearance {
 			hy: b.half.y,
 			hz: b.half.z,
 			m: tiltX(b.tiltX ?? 0),
+			floor: b.kind === "ground" && !b.tiltX,
 		}));
 		for (let i = 0; i < 40; i++) this.parts.push({ name: "", at: { x: 0, y: 0, z: 0 }, radius: 0 });
 	}
@@ -139,7 +163,10 @@ export class Clearance {
 		this.setOpen(at);
 		this.refreshMoving();
 		solveSkeleton(pose, bulk, joints, (limb, target) => this.fixLimb(limb, target, bulk, at));
-		return this.settle(joints, bulk, at, shift);
+		// Start from most of where the body was moved to last time (`shift` as it comes in), not from
+		// scratch: a body squeezed past something is eased back as it comes clear, not snapped back,
+		// and doesn't hop from one side of the thing to the other between frames.
+		return this.settleFrom(joints, bulk, at, shift, shift.x * KEEP_SHIFT, shift.y * KEEP_SHIFT, shift.z * KEEP_SHIFT);
 	}
 
 	/**
@@ -148,16 +175,66 @@ export class Clearance {
 	 * drawn body) and returns how deep the deepest part still is.
 	 */
 	settle(joints: Readonly<Joints>, bulk: number, at: Readonly<Placement>, shift: V): number {
+		return this.settleFrom(joints, bulk, at, shift, 0, 0, 0);
+	}
+
+	/** `settle`, starting the search from a given move (0, 0, 0: from where the body is). */
+	private settleFrom(
+		joints: Readonly<Joints>,
+		bulk: number,
+		at: Readonly<Placement>,
+		shift: V,
+		fromX: number,
+		fromY: number,
+		fromZ: number,
+	): number {
 		const s = at.scale;
 		this.setOpen(at);
 		this.refreshMoving();
 		const count = this.bodyParts(joints, bulk);
-		shift.x = 0;
-		shift.y = 0;
-		shift.z = 0;
+		// (A move too small to see is no move: the body goes back to exactly where it is.)
+		const tiny = Math.hypot(fromX, fromY, fromZ) < 0.004;
+		shift.x = tiny ? 0 : fromX;
+		shift.y = tiny ? 0 : fromY;
+		shift.z = tiny ? 0 : fromZ;
 		// (Up to eight rounds: a body lying in a corner can touch the floor and both walls at once.)
-		for (let round = 0; round < 8; round++) {
-			// Push out along each axis by the most any part needs (both ways, if squeezed).
+		this.relax(count, at, shift, s, 8);
+		let depth = this.deepest(joints, bulk, at, shift);
+		if (depth <= CLEAR_TOLERANCE) return depth;
+		// Still caught: squeezed between things that push opposite ways (a wall and a crate, a floor and
+		// an overhang), where easing out a little at a time gets nowhere. Look for room nearby instead:
+		// the nearest place the whole body fits, trying the closest first.
+		const from = { x: shift.x, y: shift.y, z: shift.z };
+		const best = { x: shift.x, y: shift.y, z: shift.z, depth };
+		for (const far of ESCAPE_DISTANCES) {
+			for (const [dx, dy, dz] of ESCAPE_WAYS) {
+				shift.x = from.x + dx * far;
+				shift.y = from.y + dy * far;
+				shift.z = from.z + dz * far;
+				this.relax(count, at, shift, s, 3);
+				depth = this.deepest(joints, bulk, at, shift);
+				if (depth < best.depth - 1e-6) {
+					best.x = shift.x;
+					best.y = shift.y;
+					best.z = shift.z;
+					best.depth = depth;
+				}
+				if (depth <= CLEAR_TOLERANCE) return depth;
+			}
+		}
+		shift.x = best.x;
+		shift.y = best.y;
+		shift.z = best.z;
+		return this.deepest(joints, bulk, at, shift);
+	}
+
+	/**
+	 * Ease a body out of what it overlaps: each round, move it along each
+	 * axis by the most any part needs (both ways, if squeezed). `count` is
+	 * how many parts `bodyParts` laid out.
+	 */
+	private relax(count: number, at: Readonly<Placement>, shift: V, s: number, rounds: number): void {
+		for (let round = 0; round < rounds; round++) {
 			let px = 0;
 			let nx = 0;
 			let py = 0;
@@ -180,7 +257,6 @@ export class Clearance {
 			shift.y += py + ny;
 			shift.z += pz + nz;
 		}
-		return this.deepest(joints, bulk, at, shift);
 	}
 
 	/** How deep the deepest part of an already-solved body goes into any solid (0 when clear). */
@@ -222,7 +298,11 @@ export class Clearance {
 		out.y = 0;
 		out.z = 0;
 		let moved = false;
-		for (const b of this.boxes) if (this.pushBox(b, p, radius, out, toward)) moved = true;
+		for (const b of this.boxes) {
+			// Dug ground: the floor's top is wherever the ground now is at that spot.
+			const hit = b.floor && this.ground ? this.pushFloor(b, p, radius, out) : this.pushBox(b, p, radius, out, toward);
+			if (hit) moved = true;
+		}
 		for (let i = 0; i < this.movingCount; i++) {
 			if (this.pushBox(this.movingBoxes[i] as Box, p, radius, out, toward)) moved = true;
 		}
@@ -246,6 +326,18 @@ export class Clearance {
 			for (const b of g.boxes) if (this.pushBox(b, p, radius, out, toward)) moved = true;
 		}
 		return moved;
+	}
+
+	/** Out of the floor where its surface has been dug or piled up: straight up to wherever the ground is there. */
+	private pushFloor(b: Box, p: V, radius: number, out: V): boolean {
+		const x = p.x + out.x;
+		const z = p.z + out.z;
+		if (!this.ground || Math.abs(x - b.cx) > b.hx || Math.abs(z - b.cz) > b.hz) return false;
+		const top = b.cy + b.hy + this.ground(x, z);
+		const low = p.y + out.y - radius;
+		if (low >= top) return false;
+		out.y += top - low;
+		return true;
 	}
 
 	/** Read where the moving solids (props) are now. */
