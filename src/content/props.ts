@@ -353,6 +353,33 @@ export const THROW = {
 } as const;
 
 /**
+ * What a fighter carries is solid to walls, like they are: see `Sim.carryTo`.
+ * Against one it stays where it fits and slides back over their head, and
+ * they can't walk on past where their hands would leave it.
+ */
+export const CARRY = {
+	/** It can be this far from over their head: its narrower half, less this (metres), so their hands stay under it... */
+	margin: 0.15,
+	/** ...or this, if that is less (something small). */
+	least: 0.15,
+	/** And this much lower than they'd hold it (under a ceiling). */
+	low: 0.12,
+	/** Further off than that by this (pulled, or lifted where there's no room for it), it's out of their hands. */
+	lost: 0.25,
+	/**
+	 * Moving, it counts as this much smaller all round (so that what it only touches isn't in its way), and is
+	 * kept this far off what stops it: more than the corners of the smaller box are short by at any angle,
+	 * and than a chunk's collider is smaller than the wall drawn (`SMASH.inset`).
+	 */
+	skin: 0.03,
+	gap: 0.08,
+	/** Stopped, it's left this much further off again. */
+	clear: 0.01,
+	/** It turns to the way its carrier faces by no more than this a tick (radians): more than they turn by. */
+	turn: 0.3,
+} as const;
+
+/**
  * Nothing rests on a fighter. A prop that comes down on one (a van dropped
  * as its carrier is hit, a car a blast tumbles onto them) gives way: see
  * `Sim.offFighters`.
