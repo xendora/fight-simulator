@@ -23,7 +23,7 @@ export PATH="$HOME/.nvm/versions/node/v24.18.0/bin:$PATH"
   - `SPAR_TICKS`: length
 
   Each problem it lists names a seed and tick to replay.
-- **The benchmark.** In the browser console, `await __fight.bench()` runs an AI-vs-AI fight on its own clock and prints where each frame's time goes (simulation, posing, clearance, drawing), the draw calls, and the slowest frames. Options: `{ frames, seed, stress: true, gpu: true }`. `stress` wrecks buildings far faster than a fight does; `gpu` waits for the graphics card each frame to time it. The same seed gives the same fight, so runs compare.
+- **The benchmark.** In the browser console, `await __fight.bench()` runs an AI-vs-AI fight on its own clock and prints where each frame's time goes (simulation, posing, clearance, drawing), the draw calls, and the slowest frames. Options: `{ frames, seed, stress: true, gpu: true }`. `stress` wrecks buildings far faster than a fight does; `gpu` waits for the graphics card each frame to time it. The same seed gives the same fight, so runs compare. It starts each frame as three.js's own loop does (`nextFrame` in `src/dev/bench.ts`): the sun's shadow map and any post-processing pass only draw when three.js's frame count moves on, so without it they'd be skipped on most frames and the numbers would come out low.
 - **URL options:** `?training`, `?cinematic`, `?seed=N`, `?webgl` (force the WebGL 2 backend), `?quality=low|medium|high|auto`.
 
 ## Layout

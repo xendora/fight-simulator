@@ -53,6 +53,27 @@ function spread(values: number[]): Spread {
 	};
 }
 
+/** The part of the renderer that counts frames (three.js keeps it to itself). */
+interface Frames {
+	_nodes?: { nodeFrame?: { frameId: number; update(): void } };
+}
+
+/**
+ * Start a new frame as three.js's own animation loop does. Work it does once a
+ * frame (the sun's shadow map, a post-processing pass) waits for the frame
+ * count to move on; frames run by hand would otherwise skip it most of the
+ * time and come out cheaper than they are.
+ */
+function nextFrame(renderer: App["view"]["renderer"]): void {
+	const frame = (renderer as unknown as Frames)._nodes?.nodeFrame;
+	if (!frame)
+		throw new Error("bench: three.js no longer has renderer._nodes.nodeFrame; see nextFrame in src/dev/bench.ts");
+	frame.update();
+	(renderer.info as { frame: number }).frame = frame.frameId;
+	// (The counts are only cleared here: three.js's loop would clear them while the graphics card is waited for.)
+	renderer.info.reset();
+}
+
 /**
  * Run a fight between two AIs on a clock of our own (a steady 60 frames a
  * second, however fast the machine gets through them) and report where the
@@ -65,6 +86,8 @@ export async function runBench(app: App, options: BenchOptions = {}): Promise<Be
 	const view = app.view;
 	const renderer = view.renderer;
 	renderer.setAnimationLoop(null);
+	const autoReset = renderer.info.autoReset;
+	renderer.info.autoReset = false;
 	await app.toTitle(options.seed ?? 1);
 
 	const cols = {
@@ -92,6 +115,7 @@ export async function runBench(app: App, options: BenchOptions = {}): Promise<Be
 		// A few frames first, so nothing is measured while it's still being built.
 		for (let i = 0; i < 20; i++) {
 			now += 1000 / 60;
+			nextFrame(renderer);
 			app.frame(now);
 		}
 		for (let i = 0; i < frames; i++) {
@@ -110,8 +134,7 @@ export async function runBench(app: App, options: BenchOptions = {}): Promise<Be
 				const out = { x: -pick.center.x, y: 2, z: -pick.center.z };
 				d.smash({ ...pick.center, y: Math.min(pick.center.y, 3) }, out, 16, sim.rng);
 			}
-			// (The renderer only clears its counts itself when it runs the frames.)
-			renderer.info.reset();
+			nextFrame(renderer);
 			const t0 = performance.now();
 			app.frame(now);
 			const ms = performance.now() - t0;
@@ -137,6 +160,7 @@ export async function runBench(app: App, options: BenchOptions = {}): Promise<Be
 			if (i % 120 === 119) await new Promise((r) => setTimeout(r, 0));
 		}
 	} finally {
+		renderer.info.autoReset = autoReset;
 		app.onFrame = before;
 		await app.toTitle();
 		app.start();
