@@ -5,7 +5,7 @@ import { bodyScale, type FighterDef, heroes } from "../content/fighters";
 import { MOBILITY } from "../content/flow";
 import { SUPER, SUPER_HURL, WALL_HIT } from "../content/grabs";
 import { MOVES, type MoveId } from "../content/moves";
-import { range, STOMP, TEAR } from "../content/power";
+import { CUT, range, STOMP, TEAR } from "../content/power";
 import { BLAST, canLift, PROP_SPECS, THROW } from "../content/props";
 import {
 	act,
@@ -117,6 +117,8 @@ export class Sim {
 	private readonly torn: [Set<number>, Set<number>] = [new Set(), new Set()];
 	/** Pieces of wall a tear-through broke loose, while they're still dangerous: which chunk, whose dash, until which tick. */
 	private readonly shrapnel: { chunk: number; by: 0 | 1; until: number }[] = [];
+	/** Pieces of building lately broken loose (by anything), which kill the bystanders they land on: see `debrisOnCrowd`. */
+	private readonly falling: { chunk: number; until: number }[] = [];
 	/** How many of them have hit the opponent from each fighter's latest dash, and when the last did. */
 	private readonly struckByDebris: ({ tick: number; hits: number } | undefined)[] = [undefined, undefined];
 	private readonly fallen: number[] = [];
@@ -368,6 +370,7 @@ export class Sim {
 		this.world.step();
 		destruction?.afterStep();
 		this.props?.afterStep();
+		this.settleHalves();
 		this.stepCrowd();
 		this.inputLog.push([inputs[0], inputs[1]]);
 		this.tick++;
@@ -640,11 +643,20 @@ export class Sim {
 			const side = Math.abs(off) > 0.05 ? Math.sign(off) : i % 2 === 0 ? 1 : -1;
 			const spec = PROP_SPECS[props.kind(i)];
 			if (spec.breaks === "wreck") {
-				// A car, a van: cut in two where they went through it, and its halves shoved apart.
-				const shove = props.mass(i) * 0.6;
-				if (props.slice(i, { x: dir.x * shove, y: 0, z: dir.z * shove })) {
+				// A car, a van: cut in two along the line they went through it on, each part to its own side.
+				const other = props.slice(i, f.pos, dir.x, dir.z);
+				if (other >= 0) {
+					torn.add(other);
 					this.events.push({ type: "propSliced", tick: this.tick, prop: i, point: { ...p }, dirX: dir.x, dirZ: dir.z });
 					this.propWasHit(i, p, 1, { broke: true, damage: 0 });
+				} else if (props.sliced(i) && props.distanceTo(i, { x: f.pos.x, y: mid, z: f.pos.z }) < f.def.radius + 0.5) {
+					// What's left of one, torn through again: shoved out of the way.
+					const shove = CUT.shove;
+					props.part(i, {
+						x: dir.x * shove.along + dir.z * side * shove.side,
+						y: shove.up,
+						z: dir.z * shove.along - dir.x * side * shove.side,
+					});
 				}
 			} else if (spec.anchored || props.broken(i)) {
 				// A post or a hydrant: snapped off and knocked aside.
@@ -670,6 +682,30 @@ export class Sim {
 				);
 				this.events.push({ type: "propThrow", tick: this.tick, who: f.index, prop: i });
 			}
+		}
+	}
+
+	/**
+	 * The parts of a car that's been cut in two are solid to fighters, like
+	 * the car was, but not while one of them is still inside it (whoever cut
+	 * it is in the middle of it as it parts): each becomes solid once both
+	 * fighters are clear of it.
+	 */
+	private settleHalves(): void {
+		const props = this.props;
+		if (!props) return;
+		for (let i = 0; i < props.count; i++) {
+			if (!props.parted(i)) continue;
+			let clear = true;
+			for (const f of this.fighters) {
+				if (tearing(f)) clear = false;
+				const r = f.def.radius;
+				const top = f.pos.y + 2 * centreOffset(f.def) - r;
+				for (const y of [f.pos.y + r, f.pos.y + centreOffset(f.def), top]) {
+					if (props.distanceTo(i, { x: f.pos.x, y, z: f.pos.z }) < r + CUT.clear) clear = false;
+				}
+			}
+			if (clear) props.solidify(i);
 		}
 	}
 
@@ -990,6 +1026,7 @@ export class Sim {
 		if (!this.destruction) return 0;
 		const broke = this.destruction.blast(point, radius, speed, this.rng);
 		if (broke > 0) {
+			this.noteDebris();
 			this.events.push({ type: "smash", tick: this.tick, point: { ...point }, strength: 1, chunks: broke });
 		}
 		return broke;
@@ -1019,6 +1056,7 @@ export class Sim {
 				this.rng,
 			);
 			if (broke === 0) continue;
+			this.noteDebris();
 			f.hitStop = Math.max(f.hitStop, PROP_HITSTOP);
 			ctx.events.push({
 				type: "smash",
@@ -1172,6 +1210,46 @@ export class Sim {
 		return null;
 	}
 
+	/** Whatever a smash or a blast has just broken loose is dangerous to the street's people while it falls. */
+	private noteDebris(): void {
+		if (!this.destruction || !this.crowd) return;
+		for (const chunk of this.destruction.loosened) this.falling.push({ chunk, until: this.tick + CROWD.debrisFor });
+	}
+
+	/**
+	 * Falling masonry kills whoever it lands on: any piece of a building
+	 * still moving at speed, for a while after it broke loose.
+	 */
+	private debrisOnCrowd(crowd: Crowd): void {
+		const d = this.destruction;
+		if (!d) return;
+		for (let n = this.falling.length - 1; n >= 0; n--) {
+			const piece = this.falling[n] as (typeof this.falling)[number];
+			if (this.tick > piece.until || d.state(piece.chunk) !== LOOSE) {
+				this.falling.splice(n, 1);
+				continue;
+			}
+			const o = piece.chunk * 7;
+			const x = d.now[o] as number;
+			const y = d.now[o + 1] as number;
+			const z = d.now[o + 2] as number;
+			const vx = (x - (d.before[o] as number)) / DT;
+			const vy = (y - (d.before[o + 1] as number)) / DT;
+			const vz = (z - (d.before[o + 2] as number)) / DT;
+			if (Math.hypot(vx, vy, vz) < CROWD.debrisSpeed) continue;
+			// (Knocked the way it's going across the ground; straight down, away from under it.)
+			const across = Math.hypot(vx, vz);
+			const reach = Math.max(d.def(piece.chunk).half.x, d.def(piece.chunk).half.z) + 0.1;
+			crowd.strike(
+				{ x, y, z },
+				reach,
+				across > 0.5 ? vx / across : 0,
+				across > 0.5 ? vz / across : 0,
+				Math.min(7, 2 + across * 0.6),
+			);
+		}
+	}
+
 	/**
 	 * The street's people, a tick on: they run from the fighters and from
 	 * whatever just happened (this tick's events), and keep out of the props.
@@ -1215,6 +1293,8 @@ export class Sim {
 			const half = flying.half(i);
 			crowd.strike(flying.position(i), Math.max(half.x, half.z), v.x / speed, v.z / speed, Math.min(9, speed * 0.6));
 		}
+		// ...and by falling masonry.
+		this.debrisOnCrowd(crowd);
 		// Anyone leaning out of a window that's no longer there goes down with it.
 		const d = this.destruction;
 		if (d) {
@@ -1248,8 +1328,19 @@ export class Sim {
 					const oz = b.half.z + r - Math.abs(lz);
 					if (ox <= 0 || oz <= 0) continue;
 					// Out through the nearer side.
-					const px = ox < oz ? Math.sign(lx || 1) * ox : 0;
-					const pz = ox < oz ? 0 : Math.sign(lz || 1) * oz;
+					let px = ox < oz ? Math.sign(lx || 1) * ox : 0;
+					let pz = ox < oz ? 0 : Math.sign(lz || 1) * oz;
+					// (What's left of a car cut in two: only the part that's there, and out past the cut if that's nearer.)
+					const cut = b.cut;
+					const level = cut ? Math.hypot(cut.x, cut.z) : 0;
+					if (cut && level > 0.3) {
+						const past = (cut.x * lx + cut.z * lz + cut.d) / level + r;
+						if (past <= 0) continue;
+						if (past < Math.min(ox, oz)) {
+							px = (-cut.x / level) * past;
+							pz = (-cut.z / level) * past;
+						}
+					}
 					out.x += px * c + pz * s;
 					out.z += -px * s + pz * c;
 					moved = true;
@@ -1259,9 +1350,8 @@ export class Sim {
 		);
 		for (const k of crowd.takeFallen(this.fallen)) {
 			const p = crowd.people[k] as (typeof crowd.people)[number];
-			// (Where the middle of them lies: they went over the way they were facing, from their feet.)
-			const lie = 0.85 * p.scale;
-			const point = { x: p.x + Math.sin(p.heading) * lie, y: p.y, z: p.z + Math.cos(p.heading) * lie };
+			// (Where the middle of them lies.)
+			const point = { x: p.x, y: p.y, z: p.z };
 			this.events.push({ type: "bystanderDown", tick: this.tick, who: k, point });
 		}
 	}
@@ -1383,6 +1473,7 @@ export class Sim {
 		props.lift(best, f.index);
 		f.holding = best;
 		f.holdingHalf = props.half(best).x;
+		f.holdingPerson = props.personOf(best) >= 0;
 		// (They turn to face it as they bend for it: see holdProps.)
 		this.events.push({ type: "propLift", tick: this.tick, who: f.index, prop: best });
 		return true;
@@ -1394,6 +1485,15 @@ export class Sim {
 		const i = f.holding;
 		const half = props.half(i);
 		const over = { x: f.pos.x, y: f.pos.y + 2 * centreOffset(f.def) + half.y + 0.05, z: f.pos.z };
+		const who = this.crowd?.people[props.personOf(i)];
+		if (who) {
+			// A bystander isn't lifted like a crate: they're held up by the neck, at arm's length, feet off the ground.
+			const s = bodyScale(f.def);
+			const fwd = forwardOf(f);
+			over.x += fwd.x * THROW.neck.reach * s;
+			over.z += fwd.z * THROW.neck.reach * s;
+			over.y = f.pos.y + THROW.neck.height * s - THROW.neck.at * who.scale + half.y;
+		}
 		if (f.action.kind !== "lift") return over;
 		const from = props.liftFrom(i);
 		const t = Math.min(1, f.action.frame / THROW.lift);
@@ -1416,8 +1516,10 @@ export class Sim {
 			}
 			// Turning to face it while bending to pick it up (at their usual turning speed).
 			if (k === "lift") faceToward(f, props.liftFrom(i));
-			if (k === "lift" || k === "carry" || k === "throwProp") props.carry(i, this.holdPoint(f), f.facing);
-			else this.putDown(f);
+			// (Someone held by the neck faces whoever has them.)
+			if (k === "lift" || k === "carry" || k === "throwProp") {
+				props.carry(i, this.holdPoint(f), f.holdingPerson ? f.facing + Math.PI : f.facing);
+			} else this.putDown(f);
 		}
 	}
 
@@ -1586,6 +1688,7 @@ export class Sim {
 		if (!this.destruction) return 0;
 		const broke = this.destruction.smash(point, dir, speed, this.rng, hole);
 		if (broke > 0) {
+			this.noteDebris();
 			this.events.push({
 				type: "smash",
 				tick: this.tick,

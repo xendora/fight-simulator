@@ -45,6 +45,14 @@ interface ChunkGroup {
 	boxes: Box[];
 }
 
+/** A plane in a box's own frame: a unit normal and an offset. */
+interface Plane {
+	x: number;
+	y: number;
+	z: number;
+	d: number;
+}
+
 interface Box {
 	cx: number;
 	cy: number;
@@ -56,6 +64,8 @@ interface Box {
 	m: [number, number, number, number, number, number, number, number, number];
 	/** The floor itself (whose top may have been dug into: see `Clearance.ground`). */
 	floor?: boolean;
+	/** Cut in two: only the part of the box where `x·px + y·py + z·pz + d >= 0` (in its own frame) is there. */
+	cut?: Plane | null;
 }
 
 const IDENTITY = (): Box["m"] => [1, 0, 0, 0, 1, 0, 0, 0, 1];
@@ -81,9 +91,17 @@ function fromQuat(q: { x: number; y: number; z: number; w: number }, m: Box["m"]
 	m[8] = 1 - 2 * (x * x + y * y);
 }
 
+/** A moving solid: an oriented box, or (cut in two) the part of one on one side of a plane. */
+interface MovingBox {
+	center: V;
+	half: V;
+	q: { x: number; y: number; z: number; w: number };
+	cut?: Plane | null;
+}
+
 /** Moving solids, like street props: written into `out`, returning how many. */
 export interface MovingSolids {
-	solidBoxes(out: { center: V; half: V; q: { x: number; y: number; z: number; w: number } }[]): number;
+	solidBoxes(out: MovingBox[]): number;
 }
 
 /** A body part as a sphere in the rig's space, standard body. */
@@ -123,7 +141,7 @@ export class Clearance {
 	private readonly open: V = { x: 0, y: 0, z: 0 };
 	private groups: ChunkGroup[] = [];
 	/** Moving solids, read fresh for each body fitted. */
-	private readonly movingRaw: { center: V; half: V; q: { x: number; y: number; z: number; w: number } }[] = [];
+	private readonly movingRaw: MovingBox[] = [];
 	private readonly movingBoxes: Box[] = [];
 	private movingCount = 0;
 	private chunksVersion = -1;
@@ -345,7 +363,7 @@ export class Clearance {
 		if (!this.moving) return;
 		this.movingCount = this.moving.solidBoxes(this.movingRaw);
 		for (let i = 0; i < this.movingCount; i++) {
-			const r = this.movingRaw[i] as (typeof this.movingRaw)[number];
+			const r = this.movingRaw[i] as MovingBox;
 			if (!this.movingBoxes[i]) this.movingBoxes[i] = { cx: 0, cy: 0, cz: 0, hx: 0, hy: 0, hz: 0, m: IDENTITY() };
 			const b = this.movingBoxes[i] as Box;
 			b.cx = r.center.x;
@@ -354,6 +372,7 @@ export class Clearance {
 			b.hx = r.half.x;
 			b.hy = r.half.y;
 			b.hz = r.half.z;
+			b.cut = r.cut ?? null;
 			fromQuat(r.q, b.m);
 		}
 	}
@@ -414,6 +433,11 @@ export class Clearance {
 		let mz = dz - qz;
 		const dist = Math.hypot(mx, my, mz);
 		if (dist >= radius) return false;
+		// What's left of something cut in two: only the part on its side of the cut is there.
+		const cut = b.cut;
+		const past = cut ? cut.x * dx + cut.y * dy + cut.z * dz + cut.d + radius : 0;
+		if (cut && past <= 0) return false;
+		let size = 0;
 		// Something standing on the floor has nothing under it: never push a part down
 		// out of its underside (straight into the floor). Out through an open side instead.
 		const grounded = b.cy - (Math.abs(m[3]) * b.hx + Math.abs(m[4]) * b.hy + Math.abs(m[5]) * b.hz) <= GROUNDED;
@@ -424,6 +448,7 @@ export class Clearance {
 			mx *= k;
 			my *= k;
 			mz *= k;
+			size = radius - dist;
 		} else {
 			// Centre inside: out through the nearest face that faces open space. (The faces
 			// the open point lies beyond; any other face may lead straight into the next
@@ -455,11 +480,18 @@ export class Clearance {
 			consider(tx, dx, b.hx, 0);
 			consider(ty, dy, b.hy, 1);
 			consider(tz, dz, b.hz, 2);
-			if (!Number.isFinite(best.size)) return false;
+			if (!Number.isFinite(best.size) && !cut) return false;
 			mx = best.x;
 			my = best.y;
 			mz = best.z;
+			size = best.size + radius;
 		}
+		// Out past the cut, where that's the shorter way (and doesn't lead down into the floor).
+		if (cut && past < size && !(grounded && m[3] * cut.x + m[4] * cut.y + m[5] * cut.z > 0.5)) {
+			mx = -cut.x * past;
+			my = -cut.y * past;
+			mz = -cut.z * past;
+		} else if (!Number.isFinite(size)) return false;
 		// Back to the world.
 		out.x += m[0] * mx + m[1] * my + m[2] * mz;
 		out.y += m[3] * mx + m[4] * my + m[5] * mz;

@@ -139,3 +139,24 @@ export const TEAR = {
 	 */
 	debris: { speed: 5, frames: 90, reach: 0.6, damage: 0.5, most: 4 },
 } as const;
+
+/**
+ * A car or a van torn through is cut in two along the line of the dash,
+ * wherever that crossed it and at whatever angle: lengthways, across, or
+ * corner to corner. Each part is a wreck of its own, as solid as the car was.
+ */
+export const CUT = {
+	/** The cut passes no further off the middle than this share of the way to the edge (so neither part is a sliver). */
+	offCentre: 0.45,
+	/** The parts leave each other at this (m/s: each to its side of the line, on along it, up), turning at `spin` (rad/s). */
+	apart: 2.6,
+	along: 1.4,
+	up: 1.6,
+	spin: 0.8,
+	/** How quickly they come to rest (damping: a car's is 0.2 to 0.4). */
+	damping: 1.2,
+	/** A part is solid to a fighter once it's this far clear of them (metres). */
+	clear: 0.12,
+	/** A part torn through again is shoved out of the way at this (m/s: along the dash, off to the side, up). */
+	shove: { along: 5, side: 4, up: 2.5 },
+} as const;

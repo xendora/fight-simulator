@@ -15,7 +15,7 @@ import type { Vec3 } from "../sim/vec";
 import { buildArena, disposeTree } from "./arenaView";
 import { BloodView } from "./bloodView";
 import { CityView } from "./cityView";
-import { CrowdView } from "./crowdView";
+import { type CrowdFrame, CrowdView } from "./crowdView";
 import { Debris } from "./debris";
 import { Effects } from "./effects";
 import { FightCamera, type Obstacle } from "./fightCamera";
@@ -562,6 +562,30 @@ export class GameView {
 		this.camera.updateProjectionMatrix();
 	}
 
+	private readonly fist = new THREE.Vector3();
+	private readonly crowdNeeds: CrowdFrame = {};
+
+	/**
+	 * What the crowd's drawing needs from this frame: whose fist has whom by
+	 * the neck (once the fighters are posed and clear, so the fist is where
+	 * it's drawn), and what's solid, for whoever has gone limp.
+	 */
+	private crowdFrame(sim: Sim): CrowdFrame {
+		const props = sim.props;
+		const clearance = this.clearance;
+		this.crowdNeeds.keepOut = clearance ? (p, r, out) => clearance.pushOut(p, r, out) : undefined;
+		this.crowdNeeds.grip = (k) => {
+			for (const [i, f] of sim.fighters.entries()) {
+				if (f.holding < 0 || !props || props.personOf(f.holding) !== k || props.heldBy(f.holding) !== i) continue;
+				// (Not until the hand has got there: it reaches for them first.)
+				if (f.action.kind === "lift" && f.action.frame < f.action.duration * 0.4) return null;
+				return this.fighters[i]?.fist(this.fist) ?? null;
+			}
+			return null;
+		};
+		return this.crowdNeeds;
+	}
+
 	/**
 	 * @param dt game seconds this frame (0 while paused): drives animation and effects
 	 * @param realDt wall-clock seconds: drives the camera, so it still settles while paused
@@ -586,7 +610,7 @@ export class GameView {
 		// Last: no part of anyone is ever drawn inside the floor, a wall or a block.
 		const t1 = performance.now();
 		if (this.clearance) for (const f of this.fighters) f.keepClear(this.clearance);
-		this.crowdView.update(this.terrain, dt);
+		this.crowdView.update(this.terrain, dt, this.crowdFrame(sim));
 		const t2 = performance.now();
 		// (The one the camera stays with comes first.)
 		const order = this.follow === 1 ? [1, 0] : [0, 1];

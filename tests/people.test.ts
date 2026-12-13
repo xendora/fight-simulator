@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it } from "vitest";
 import { cityArena } from "../src/content/city";
 import { units } from "../src/content/damage";
+import { bodyScale } from "../src/content/fighters";
 import { PROP_SPECS, THROW } from "../src/content/props";
 import type { SimEvent } from "../src/sim/events";
 import { Button, type InputFrame, makeInput, NEUTRAL } from "../src/sim/input";
@@ -69,7 +70,7 @@ describe("bystanders", () => {
 		expect(a.sim.hash()).toBe(b.sim.hash());
 	});
 
-	it("one can be picked up off the street and carried overhead", async () => {
+	it("one can be seized off the street and held up by the neck, at arm's length", async () => {
 		const { sim, who } = await withBystander();
 		const events = run(sim, THROW.lift + 6, (t) => (t === 0 ? makeInput(0, 0, Button.Grab) : NEUTRAL));
 		const lifted = of(events, "propLift");
@@ -79,11 +80,28 @@ describe("bystanders", () => {
 		expect(sim.props?.personOf(prop)).toBe(who);
 		expect(sim.fighters[0].holding).toBe(prop);
 		expect(sim.fighters[0].action.kind).toBe("carry");
-		// They're in hand: above the fighter's head, and not walking anywhere.
+		// They're in hand: not overhead like a crate, but out in front, feet off the ground, facing whoever has them.
 		const p = sim.crowd?.people[who];
-		expect(p?.mood).toBe("held");
-		expect(p?.y ?? 0).toBeGreaterThan(1.4);
-		expect(Math.hypot((p?.x ?? 9) - sim.fighters[0].pos.x, (p?.z ?? 9) - sim.fighters[0].pos.z)).toBeLessThan(1.5);
+		const me = sim.fighters[0];
+		if (!p) throw new Error("nobody");
+		expect(p.mood).toBe("held");
+		expect(p.gripped).toBe(true);
+		expect(p.y).toBeGreaterThan(0.1);
+		expect(p.y).toBeLessThan(0.9);
+		const ahead = (p.x - me.pos.x) * Math.sin(me.facing) + (p.z - me.pos.z) * Math.cos(me.facing);
+		const across = (p.x - me.pos.x) * Math.cos(me.facing) - (p.z - me.pos.z) * Math.sin(me.facing);
+		expect(ahead).toBeCloseTo(THROW.neck.reach * bodyScale(me.def), 1);
+		expect(Math.abs(across)).toBeLessThan(0.1);
+		// Their neck is at the height of the fist that has it.
+		expect(p.y + THROW.neck.at * p.scale).toBeCloseTo(me.pos.y + THROW.neck.height * bodyScale(me.def), 1);
+		expect(Math.cos(p.heading - (me.facing + Math.PI))).toBeGreaterThan(0.95);
+		// They go where the fighter goes, and turn as the fighter turns.
+		run(sim, 40, () => makeInput(1, 0, 0));
+		const after = (p.x - me.pos.x) * Math.sin(me.facing) + (p.z - me.pos.z) * Math.cos(me.facing);
+		expect(after).toBeCloseTo(THROW.neck.reach * bodyScale(me.def), 1);
+		// Thrown, they're let go of: in the air, not in the fist.
+		run(sim, THROW.release + 4, (t) => (t === 0 ? makeInput(0, 0, Button.Punch) : NEUTRAL));
+		expect(p.gripped).toBe(false);
 	});
 
 	it("thrown at the opponent, they daze them and hurt by how fast they arrive; and it kills them", async () => {

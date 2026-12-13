@@ -2,7 +2,9 @@ import { afterEach, describe, expect, it } from "vitest";
 import { testArena } from "../src/content/arena";
 import { cityArena } from "../src/content/city";
 import { DAMAGE } from "../src/content/damage";
-import { TEAR } from "../src/content/power";
+import { CUT, TEAR } from "../src/content/power";
+import { PROP_SPECS } from "../src/content/props";
+import { CROWD } from "../src/sim/crowd";
 import { INTACT } from "../src/sim/destruction";
 import type { SimEvent } from "../src/sim/events";
 import { Button, type InputFrame, makeInput, NEUTRAL } from "../src/sim/input";
@@ -158,26 +160,153 @@ describe("tearing through", () => {
 		expect(me.pos.x + 11).toBeGreaterThan(5);
 	});
 
-	it("cuts a car in two, which is then in nobody's way and never blows up", async () => {
+	/** The slot of the part cut off prop `i` (it's a prop of its own), or -1. */
+	const otherHalf = (sim: Sim, i: number) => {
+		const props = sim.props;
+		for (let j = 0; j < (props?.count ?? 0); j++) if (props?.cutFrom(j) === i && props.present(j)) return j;
+		return -1;
+	};
+
+	it("cuts a car in two along the line of the dash, whichever way it goes through it", async () => {
+		// The first car is parked at (12.5, −5.5), its length along z.
+		for (const [from, dir, normal] of [
+			// Across it: front from rear.
+			[
+				[9.5, -5.5],
+				[1, 0],
+				[0, 1],
+			],
+			// Along it: left from right.
+			[
+				[12.5, -9.5],
+				[0, 1],
+				[1, 0],
+			],
+			// Corner to corner.
+			[
+				[10.2, -8.2],
+				[0.6, 0.8],
+				[0.8, 0.6],
+			],
+		] as const) {
+			const sim = await fight(true, [from[0], from[1]], [-20, 20]);
+			const props = sim.props;
+			if (!props) throw new Error("no props");
+			expect(props.kind(0)).toBe("car");
+			expect(otherHalf(sim, 0)).toBe(-1);
+			const events = run(sim, whole + 60, tear(dir[0], dir[1]));
+			expect(of(events, "propSliced").map((e) => e.prop)).toEqual([0]);
+			// The cut is square to the dash (in the car's own frame; it stands square to the street).
+			const cut = props.cutOf(0);
+			if (!cut) throw new Error("not cut");
+			expect(Math.abs(cut.x)).toBeCloseTo(normal[0], 1);
+			expect(Math.abs(cut.z)).toBeCloseTo(normal[1], 1);
+			expect(Math.abs(cut.y)).toBeLessThan(0.05);
+			// Two wrecks now, each the other's other half, gone to opposite sides of the line.
+			const other = otherHalf(sim, 0);
+			expect(other).toBeGreaterThan(0);
+			expect(props.sliced(other)).toBe(true);
+			expect(props.broken(0) && props.broken(other)).toBe(true);
+			const theirs = props.cutOf(other);
+			expect(theirs?.x).toBeCloseTo(-cut.x, 6);
+			expect(theirs?.d).toBeCloseTo(-cut.d, 6);
+			const side = (i: number) => {
+				const at = props.position(i);
+				return (at.x - from[0]) * dir[1] - (at.z - from[1]) * dir[0];
+			};
+			expect(side(0) * side(other)).toBeLessThan(0);
+			expect(Math.abs(side(0) - side(other))).toBeGreaterThan(0.8);
+			// Both still stand on the road.
+			expect(props.position(0).y).toBeGreaterThan(0.5);
+			expect(props.position(other).y).toBeGreaterThan(0.5);
+		}
+	});
+
+	it("cuts it where the dash crossed it, not always through the middle", async () => {
+		const sim = await fight(true, [9.5, -4.4], [-20, 20]);
+		const props = sim.props;
+		if (!props) throw new Error("no props");
+		run(sim, whole + 6, tear(1, 0));
+		// 1.1 m ahead of the car's middle: that's where the cut is.
+		expect(Math.abs(props.cutOf(0)?.d ?? 0)).toBeGreaterThan(0.8);
+		// Right at its nose: no further off than leaves two real pieces.
+		const nose = await fight(true, [9.5, -3.5], [-20, 20]);
+		run(nose, whole + 6, tear(1, 0));
+		const most = PROP_SPECS.car.half.z * CUT.offCentre;
+		expect(Math.abs(nose.props?.cutOf(0)?.d ?? 0)).toBeCloseTo(most, 3);
+	});
+
+	it("leaves two halves that are as solid as the car was, and never blow up", async () => {
 		const sim = await fight(true, [9.5, -5.5], [-20, 20]);
 		const props = sim.props;
 		if (!props) throw new Error("no props");
-		// The first car is parked at (12.5, −5.5).
-		expect(props.kind(0)).toBe("car");
 		const [me] = sim.fighters;
-		const events = run(sim, whole + 6, tear(1, 0));
-		expect(of(events, "propSliced").map((e) => e.prop)).toEqual([0]);
-		expect(props.sliced(0)).toBe(true);
-		expect(props.broken(0)).toBe(true);
+		run(sim, whole + 6, tear(1, 0));
 		// Straight through it.
 		expect(me.pos.x).toBeGreaterThan(14);
+		const other = otherHalf(sim, 0);
+		// Clear of them both now, so both are in the way again.
+		expect(props.parted(0) || props.parted(other)).toBe(false);
 		// No fire, no blast: it was cut, not smashed.
 		const after = run(sim, 60 * 4, () => NEUTRAL);
-		expect(props.burning(0)).toBe(false);
+		expect(props.burning(0) || props.burning(other)).toBe(false);
 		expect(of(after, "explosion")).toHaveLength(0);
-		// And they can walk back through where it stands.
-		run(sim, 90, () => makeInput(-1, 0, 0));
-		expect(me.pos.x).toBeLessThan(11);
+		// Walk round to stand beside the rear half, then into it: it stops them.
+		for (const i of [0, other]) {
+			const at = props.position(i);
+			// (The middle of what's left of it is off to its own side of where the car's middle was.)
+			const cut = props.cutOf(i);
+			const z = at.z + Math.sign(cut?.z ?? 0) * 1.1;
+			const walker = await fight(true, [at.x + 3, z], [-20, 20]);
+			const p2 = walker.props;
+			if (!p2) throw new Error("no props");
+			// (The same cut, in a fight of its own.)
+			run(walker, 1, () => NEUTRAL);
+			walker.fighters[0].pos.x = 9.5;
+			walker.fighters[0].pos.z = -5.5;
+			run(walker, whole + 6, tear(1, 0));
+			walker.fighters[0].pos.x = at.x + 3;
+			walker.fighters[0].pos.z = z;
+			run(walker, 150, () => makeInput(-1, 0, 0));
+			// Stopped at its side: not through it, and not shoving it along.
+			expect(walker.fighters[0].pos.x).toBeGreaterThan(at.x + PROP_SPECS.car.half.x);
+			expect(Math.abs(p2.position(i).x - at.x)).toBeLessThan(0.6);
+		}
+	});
+
+	it("keeps a half out of a fighter's way until they're clear of it, and shoves aside one torn through again", async () => {
+		const sim = await fight(true, [12.5, -9.5], [-20, 20]);
+		const props = sim.props;
+		if (!props) throw new Error("no props");
+		const [me] = sim.fighters;
+		// Lengthways, and stop inside it: the dash runs out before its far end.
+		let wasParted = false;
+		for (let t = 0; t < whole + 30; t++) {
+			sim.step([t === 0 ? makeInput(0, 1, Button.Tear) : NEUTRAL, NEUTRAL]);
+			if (props.sliced(0) && props.parted(0)) wasParted = true;
+			// Never shoved about by the car they're inside.
+			expect(Math.abs(me.pos.x - 12.5)).toBeLessThan(0.3);
+		}
+		expect(wasParted).toBe(true);
+		const other = otherHalf(sim, 0);
+		expect(other).toBeGreaterThan(0);
+		// Through one of the halves again: it's knocked out of the way, not cut again.
+		const at = props.position(other);
+		const cut = props.cutOf(other);
+		const again = await fight(true, [12.5, -9.5], [-20, 20]);
+		const p2 = again.props;
+		if (!p2) throw new Error("no props");
+		run(again, whole + 30, tear(0, 1));
+		const mid = { x: at.x + Math.sign(cut?.x ?? 0) * 0.5, z: at.z };
+		again.fighters[0].pos.x = mid.x;
+		again.fighters[0].pos.z = mid.z - 3.5;
+		again.fighters[0].tearRest = 0;
+		run(again, 2, () => NEUTRAL);
+		const events = run(again, whole + 40, tear(0, 1));
+		expect(of(events, "propSliced")).toHaveLength(0);
+		expect(Math.hypot(p2.position(other).x - at.x, p2.position(other).z - at.z)).toBeGreaterThan(0.5);
+		expect(again.fighters[0].pos.z).toBeGreaterThan(mid.z);
+		expect(p2.parted(other)).toBe(false);
 	});
 
 	it("knocks down an opponent in its way, for what the data says; a guard facing it holds", async () => {
@@ -252,6 +381,44 @@ describe("tearing through", () => {
 		run(sim, whole + 6, tear(1, 0));
 		expect(me.pos.x).toBeLessThan(30);
 		expect(me.pos.x).toBeGreaterThan(28.5);
+	});
+
+	it("the pieces of wall it sends flying kill a bystander they land on", async () => {
+		// Someone inside the corner shop, behind the wall the dash comes through and well off its line:
+		// out of reach of the dash itself, and of the blast of the wall breaking.
+		const sim = await fight(true, [-11.5, -19], [20, 20]);
+		const one = sim.crowd?.people[0];
+		if (!one) throw new Error("nobody");
+		const spot = { x: -15.8, z: -17.3 };
+		const events: SimEvent[] = [];
+		for (let t = 0; t < 200; t++) {
+			if (one.mood !== "fly" && one.mood !== "dead") {
+				one.x = spot.x;
+				one.z = spot.z;
+				one.y = 0;
+				one.mood = "watch";
+			}
+			sim.step([tear(-1, 0)(t), NEUTRAL]);
+			events.push(...sim.drainEvents());
+		}
+		expect(Math.abs(spot.z + 19)).toBeGreaterThan(TEAR.hole * 0.8 + CROWD.radius * one.scale + 0.3);
+		for (const e of of(events, "smash")) {
+			expect(Math.hypot(e.point.x - spot.x, e.point.z - spot.z)).toBeGreaterThan(1.7);
+		}
+		expect(one.mood).toBe("dead");
+		expect(of(events, "bystanderDown").filter((e) => e.who === 0)).toHaveLength(1);
+		// A step further from the hole, the pieces miss, and they live.
+		const safe = await fight(true, [-11.5, -19], [20, 20]);
+		const other = safe.crowd?.people[0];
+		if (!other) throw new Error("nobody");
+		for (let t = 0; t < 200; t++) {
+			if (other.mood !== "fly" && other.mood !== "dead") {
+				other.x = spot.x;
+				other.z = spot.z + 0.6;
+			}
+			safe.step([tear(-1, 0)(t), NEUTRAL]);
+		}
+		expect(other.mood).not.toBe("dead");
 	});
 
 	it("kills a bystander in its path", async () => {

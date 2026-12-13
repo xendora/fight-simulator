@@ -345,6 +345,11 @@ export const THROW = {
 	speedFactor: [0.6, 1.3] as const,
 	/** Light things stagger (frames); heavy ones knock down. */
 	stagger: 24,
+	/**
+	 * A bystander is held by the neck, in one hand: the hand is this far ahead of the fighter and this
+	 * high (metres, for a fighter of standard size), and `at` is how far up a bystander their neck is.
+	 */
+	neck: { reach: 0.52, height: 1.7, at: 1.42 },
 } as const;
 
 /** What a fighter can pick up. A van, only the strong; a car, either of them (they're superheroes). */

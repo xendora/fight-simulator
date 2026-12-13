@@ -283,23 +283,32 @@ export class Animator {
 			case "lift": {
 				// Bend to it, then straighten up raising it overhead.
 				const p = a.duration > 0 ? frame / a.duration : 1;
+				if (f.holdingPerson) {
+					// A bystander: a hand out to their throat, then up they go.
+					if (p < 0.4) lerpPose(t, POSES.guard, POSES.neckReach, smooth(p / 0.4));
+					else lerpPose(t, POSES.neckReach, POSES.neckHold, smooth((p - 0.4) / 0.6));
+					break;
+				}
 				if (p < 0.35) lerpPose(t, POSES.guard, POSES.liftLow, smooth(p / 0.35));
 				else lerpPose(t, POSES.liftLow, POSES.carryOverhead, smooth((p - 0.35) / 0.65));
 				this.holdWidth(f);
 				break;
 			}
 			case "carry":
-				copyPose(t, POSES.carryOverhead);
+				copyPose(t, f.holdingPerson ? POSES.neckHold : POSES.carryOverhead);
 				this.stepFeet(f, dt);
-				this.holdWidth(f);
+				if (!f.holdingPerson) this.holdWidth(f);
 				break;
 			case "throwProp": {
 				// Wind back, then heave it at them and follow through.
 				const r = THROW.release;
-				if (frame < r - 4) lerpPose(t, POSES.carryOverhead, POSES.throwWind, smooth(frame / (r - 4)));
-				else if (frame < r) lerpPose(t, POSES.throwWind, POSES.throwHeave, smooth((frame - r + 4) / 4));
-				else lerpPose(t, POSES.throwHeave, POSES.guard, smooth(Math.min(1, (frame - r) / Math.max(1, a.duration - r))));
-				if (frame < r) this.holdWidth(f);
+				const [held, wind, heave] = f.holdingPerson
+					? [POSES.neckHold, POSES.neckWind, POSES.neckHurl]
+					: [POSES.carryOverhead, POSES.throwWind, POSES.throwHeave];
+				if (frame < r - 4) lerpPose(t, held, wind, smooth(frame / (r - 4)));
+				else if (frame < r) lerpPose(t, wind, heave, smooth((frame - r + 4) / 4));
+				else lerpPose(t, heave, POSES.guard, smooth(Math.min(1, (frame - r) / Math.max(1, a.duration - r))));
+				if (frame < r && !f.holdingPerson) this.holdWidth(f);
 				break;
 			}
 			case "stomp":

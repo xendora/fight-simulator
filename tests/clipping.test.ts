@@ -31,7 +31,50 @@ const POSE_TOLERANCE = 0.01;
 /** On open ground, clearance should only ever need small corrections; a big one means a pose or move is badly made. */
 const OPEN_GROUND_MAX_SHIFT = 0.35;
 
+/** What a scene needs done to it before the fight: a car cut corner to corner, its halves where they came to rest. */
+function prepare(where: string, sim: Sim): void {
+	if (!where.endsWith("a car cut in two")) return;
+	// (The first car is parked at (12.5, −5.5).)
+	sim.props?.slice(0, { x: 12.5, y: 0, z: -5.5 }, 0.6, 0.8);
+	for (let t = 0; t < 90; t++) sim.step([NEUTRAL, NEUTRAL]);
+	sim.drainEvents();
+}
+
 describe("no clipping", () => {
+	it("a car cut in two is solid where it's still there, and nowhere else", () => {
+		// What's left of a 2 m cube is its +x side; the cut runs a little off its middle.
+		const half = {
+			center: { x: 0, y: 1, z: 0 },
+			half: { x: 1, y: 1, z: 1 },
+			q: { x: 0, y: 0, z: 0, w: 1 },
+			cut: { x: 1, y: 0, z: 0, d: 0.2 },
+		};
+		const c = new Clearance(testArena(), undefined, {
+			solidBoxes: (out) => {
+				out[0] = half;
+				return 1;
+			},
+		});
+		// (Read the moving solids, as fitting a body does.)
+		const read = () => c.deepest(newJoints(), 1, { x: 30, y: 0, z: 30, yaw: 0, scale: 1 }, { x: 0, y: 0, z: 0 });
+		read();
+		const out = { x: 0, y: 0, z: 0 };
+		// Where the other half was: nothing there now.
+		expect(c.pushOut({ x: -0.7, y: 1, z: 0 }, 0.1, out)).toBe(false);
+		// Just inside the cut: out through it, the short way (not across the whole box).
+		expect(c.pushOut({ x: -0.1, y: 1, z: 0 }, 0.1, out)).toBe(true);
+		expect(out.x).toBeCloseTo(-0.2, 5);
+		expect(Math.abs(out.y) + Math.abs(out.z)).toBeLessThan(1e-9);
+		// Deep in what's left, near its far side: out that side, as for any box.
+		expect(c.pushOut({ x: 0.9, y: 1, z: 0 }, 0.1, out)).toBe(true);
+		expect(out.x).toBeCloseTo(0.2, 5);
+		// The cut the other way round: the other half, and the same spot is now inside it.
+		half.cut = { x: -1, y: 0, z: 0, d: -0.2 };
+		read();
+		expect(c.pushOut({ x: -0.7, y: 1, z: 0 }, 0.1, out)).toBe(true);
+		expect(c.pushOut({ x: 0.9, y: 1, z: 0 }, 0.1, out)).toBe(false);
+	});
+
 	it("every authored pose stands clear of the floor, on either build", () => {
 		const c = new Clearance(testArena());
 		const j = newJoints();
@@ -59,6 +102,7 @@ describe("no clipping", () => {
 		["in the city, by a building they smash", [0, -15.5], [0, -17]],
 		["in the city, by the tall apartments", [14, -14], [14.5, -15.5]],
 		["in the city, among cars, crates and a lamp post", [9.5, -7], [11, -9.5]],
+		["in the city, beside a car cut in two", [14.6, -7.6], [15.4, -8.8]],
 		["in the city, between the kiosk and the hotel, by a fuel drum", [4.3, -18], [4.6, -16.2]],
 		["in the city, in the plaza by the newsstand, a bench and a hydrant", [-5, 9], [-3.4, 10]],
 		// Indoors: among the walls, doors and furniture of a ground-floor room, and on a floor slab upstairs.
@@ -88,6 +132,7 @@ describe("no clipping", () => {
 			let indoors = 0;
 			for (const seed of home ? [1, 2, 3, 4, 5, 6] : [1, 2]) {
 				const sim = await Sim.create({ arena, seed, rules: { freeSuper: true } });
+				prepare(where, sim);
 				// Buildings count as solid while intact, and stop counting as they break.
 				const clearance = new Clearance(arena, sim.destruction ?? undefined, sim.props ?? undefined);
 				const dummies = [new TrainingDummy(seed * 7), new TrainingDummy(seed * 13)];
@@ -185,6 +230,7 @@ describe("no clipping", () => {
 			let knockouts = 0;
 			for (const seed of [1, 2, 3]) {
 				const sim = await Sim.create({ arena, seed, rules: { freeSuper: true } });
+				prepare(where, sim);
 				const clearance = new Clearance(arena, sim.destruction ?? undefined, sim.props ?? undefined);
 				const dummies = [new TrainingDummy(seed * 7), new TrainingDummy(seed * 13)];
 				for (const d of dummies) d.mode = "attack";

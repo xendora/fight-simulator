@@ -3,7 +3,7 @@ import { TERRAIN, type Terrain } from "../anim/terrain";
 import { PROP_SPECS, type PropKind } from "../content/props";
 import type { Props } from "../sim/props";
 import type { Vec3 } from "../sim/vec";
-import { CarModel } from "./carModel";
+import { CarModel, cutaway } from "./carModel";
 import { outline } from "./outline";
 
 /** Planks for crates, drawn once. */
@@ -60,7 +60,7 @@ export class PropView {
 		const crate = new THREE.MeshStandardMaterial({ map: crateTexture(), roughness: 0.85 });
 		const concrete = new THREE.MeshStandardMaterial({ color: 0xb9b5ac, roughness: 0.95 });
 		const metal = new THREE.MeshStandardMaterial({ color: 0x3b4048, roughness: 0.5, metalness: 0.6 });
-		const tyre = new THREE.MeshStandardMaterial({ color: 0x18181a, roughness: 0.9 });
+		const tyre = cutaway(new THREE.MeshStandardNodeMaterial({ color: 0x18181a, roughness: 0.9 }));
 		const light = new THREE.MeshStandardMaterial({ color: 0xfff4c2, emissive: 0xffe9a0, emissiveIntensity: 1.2 });
 		const wood = new THREE.MeshStandardMaterial({ color: 0x8a5a33, roughness: 0.8 });
 		const binGreen = new THREE.MeshStandardMaterial({ color: 0x2f5d43, roughness: 0.6, metalness: 0.3 });
@@ -176,9 +176,15 @@ export class PropView {
 		}
 	}
 
-	/** Show (or put away) what's only seen once something breaks, the hydrants' spray: for warming up. */
+	/**
+	 * Show (or put away) what's only seen once something breaks: the hydrants'
+	 * spray, and the other halves of cars cut in two. For warming up.
+	 */
 	showExtras(on: boolean): void {
-		for (const m of this.meshes) if (m.jet) m.jet.visible = on;
+		for (const [i, m] of this.meshes.entries()) {
+			if (m.jet) m.jet.visible = on;
+			if (m.car && !this.props.present(i)) m.root.visible = on;
+		}
 	}
 
 	/** Can these meshes stand for that fight's props? (The same kinds, in the same order.) */
@@ -232,10 +238,15 @@ export class PropView {
 					m.root.position.y += top * (1 - Math.max(0, base) / TERRAIN.settleBelow);
 				}
 			}
-			// (Cut in two it's battered, not burnt out: it was sliced, not smashed.)
-			const cut = s.sliced(i);
-			m.car?.setDamage(cut ? 0.5 : s.broken(i) ? 1 : 1 - s.health(i) / m.maxHealth);
-			m.car?.slice(cut, i % 2 === 0 ? 1 : -1);
+			if (!m.car) continue;
+			// Cut in two: only its own part is drawn, and the part cut off it starts out looking as it did.
+			const cut = s.cutOf(i);
+			const from = this.meshes[s.cutFrom(i)]?.car;
+			if (cut && !m.car.isCut && from) m.car.copyDamage(from);
+			m.car.setCut(cut);
+			m.car.place();
+			// (Cut in two it's battered, not burnt out, unless it had burnt out already: it was sliced, not smashed.)
+			m.car.setDamage(cut && !s.exploded(i) ? 0.5 : s.broken(i) ? 1 : 1 - s.health(i) / m.maxHealth);
 		}
 	}
 

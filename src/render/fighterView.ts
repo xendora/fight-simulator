@@ -261,6 +261,11 @@ export class FighterView {
 		}
 	}
 
+	/** World point of the right fist: the one that has a bystander by the neck. */
+	fist(out: THREE.Vector3): THREE.Vector3 {
+		return this.rig.worldPosition("fistR", out);
+	}
+
 	/** World point between the fists, where a grab holds on. */
 	gripPoint(out: THREE.Vector3): THREE.Vector3 {
 		this.rig.worldPosition("fistL", out);

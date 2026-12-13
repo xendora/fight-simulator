@@ -147,7 +147,8 @@ test("the AI opponent comes and fights", async ({ page }) => {
 			}
 		});
 	});
-	await waitTicks(page, 60 * 6);
+	test.setTimeout(90_000);
+	await waitTicks(page, 60 * 6, 60_000);
 	const attacks = await page.evaluate(() => (window as unknown as { aiAttacks: number }).aiAttacks);
 	expect(attacks).toBeGreaterThan(0);
 });
@@ -287,6 +288,8 @@ test("a new fight puts the city and both fighters back as new", async ({ page })
 });
 
 test("the graphics setting can be changed, and is remembered", async ({ page }) => {
+	// (The game is loaded twice here, which without a graphics card is most of half a minute.)
+	test.setTimeout(90_000);
 	await page.goto("/");
 	await page.waitForFunction(() => window.__fight?.ready === true);
 	// The loading screen has gone, and the title is up.
@@ -649,11 +652,17 @@ test("a bystander thrown dies where they land, in a pool of blood, until the nex
 		page.evaluate(() => {
 			const app = window.__fight?.app;
 			if (!app) throw new Error("game not ready");
+			const one = app.sim.crowd?.people[0];
+			const view = app.view as unknown as { crowdView: { isLimp(i: number): boolean } };
 			return {
 				mine: app.sim.fighters[0].action.kind,
 				moods: app.view.crowdMoods,
 				dead: app.sim.crowd?.dead ?? 0,
 				stains: app.view.mess.stains,
+				// The one who gets picked up: in a fist, how high their feet are, and whether they're drawn limp.
+				gripped: one?.mood === "held" && one.gripped,
+				feet: (one?.y ?? 0) - app.sim.fighters[0].pos.y,
+				limp: view.crowdView.isLimp(0),
 			};
 		});
 	await waitTicks(page, 10);
@@ -672,11 +681,18 @@ test("a bystander thrown dies where they land, in a pool of blood, until the nex
 	expect((await read()).dead).toBe(0);
 	await page.keyboard.press("KeyI", { delay: 40 });
 	await expect.poll(async () => (await read()).mine, { timeout: 10_000 }).toBe("carry");
+	// Held up by the neck: feet off the ground, hanging limp from the fist.
+	const held = await read();
+	expect(held.gripped).toBe(true);
+	expect(held.feet).toBeGreaterThan(0.1);
+	expect(held.feet).toBeLessThan(0.9);
+	expect(held.limp).toBe(true);
 	await page.keyboard.press("KeyJ", { delay: 40 });
 	await expect.poll(async () => (await read()).dead, { timeout: 15_000 }).toBe(1);
 	const after = await read();
 	expect(after.moods.dead).toBe(1);
 	expect(after.stains).toBeGreaterThan(5);
+	expect(after.limp).toBe(true);
 	// They stay there...
 	await waitTicks(page, 240);
 	expect((await read()).dead).toBe(1);
@@ -687,6 +703,7 @@ test("a bystander thrown dies where they land, in a pool of blood, until the nex
 	const fresh = await read();
 	expect(fresh.dead).toBe(0);
 	expect(fresh.stains).toBe(0);
+	expect(fresh.limp).toBe(false);
 });
 
 test("cinematic mode: the AIs fight a match that's made to last", async ({ page }) => {
@@ -741,17 +758,26 @@ test("tearing through cuts a car in two and goes through a building's wall", asy
 			if (!app || !props) throw new Error("game not ready");
 			const f = app.sim.fighters[0];
 			const view = app.view as unknown as {
-				props: { meshes: { car?: { root: { children: { position: { distanceTo(o: object): number } }[] } } }[] };
+				props: { meshes: { car?: { isCut: boolean; root: { visible: boolean } } }[] };
 			};
-			const halves = view.props.meshes[0]?.car?.root.children ?? [];
+			// The part cut off the first car is a prop of its own, drawn by a car model of its own.
+			let other = -1;
+			for (let i = 0; i < props.count; i++) if (props.cutFrom(i) === 0 && props.present(i)) other = i;
+			const a = props.position(0);
+			const b = other >= 0 ? props.position(other) : a;
+			const drawn = [0, other].map((i) => view.props.meshes[i]?.car);
 			return {
 				x: f.pos.x,
 				z: f.pos.z,
 				action: f.action.kind,
 				sliced: props.sliced(0),
 				burning: props.burning(0),
-				// How far apart the two halves of the first car are drawn.
-				apart: halves[0] && halves[1] ? halves[0].position.distanceTo(halves[1].position) : -1,
+				// How far apart the two halves of the first car are, whether each is drawn as its own side of the
+				// cut, and whether they're solid yet.
+				apart: Math.hypot(a.x - b.x, a.z - b.z),
+				drawnCut: drawn.filter((car) => car?.isCut && car.root.visible).length,
+				cut: props.cutOf(0),
+				inTheWay: other >= 0 && !props.parted(0) && !props.parted(other),
 				broken: app.view.displacedChunks,
 			};
 		});
@@ -769,13 +795,19 @@ test("tearing through cuts a car in two and goes through a building's wall", asy
 		a.facing = Math.PI / 2;
 	});
 	expect((await read()).apart).toBe(0);
+	expect((await read()).drawnCut).toBe(0);
 	await page.keyboard.press("KeyU", { delay: 40 });
 	await expect.poll(async () => (await read()).sliced, { timeout: 10_000 }).toBe(true);
 	await expect(page.locator(".hud-callout")).toContainText(/SLICED|TEAR/);
 	await waitTicks(page, 90);
 	const cut = await read();
 	expect(cut.x).toBeGreaterThan(13.5);
-	expect(cut.apart).toBeGreaterThan(0.4);
+	expect(cut.apart).toBeGreaterThan(0.8);
+	expect(cut.drawnCut).toBe(2);
+	// Across it, as the dash went: the cut is square to the car's length.
+	expect(Math.abs(cut.cut?.z ?? 0)).toBeGreaterThan(0.95);
+	// Two wrecks, both in the way again now they're clear of them.
+	expect(cut.inTheWay).toBe(true);
 	expect(cut.burning).toBe(false);
 	// And into the corner shop through its east wall (at x = −14), leaving a hole.
 	await page.evaluate(() => {

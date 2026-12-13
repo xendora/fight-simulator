@@ -1,5 +1,6 @@
 import { defineConfig, devices } from "@playwright/test";
 
+/** `E2E_PORT` moves the tests' server, so two checkouts can run them at once. */
 const port = Number(process.env.E2E_PORT) || 5182;
 /** With E2E_BUILD set, the tests run against the built game (as it's published), not the dev server. */
 const built = Boolean(process.env.E2E_BUILD);

@@ -1,4 +1,5 @@
 import { MOVES, type V3 } from "../content/moves";
+import { THROW } from "../content/props";
 import { type P3, type Pose, pose } from "./pose";
 
 /** Where a strike's hitbox is, so the fist or foot in the pose lands exactly on it. */
@@ -1073,6 +1074,65 @@ export const POSES = {
 			handR: [-0.28, 1.6, 0.62],
 			elbowL: [0.7, -0.4, 0],
 			elbowR: [-0.7, -0.4, 0],
+			footL: [0.2, 0.08, 0.38],
+			footR: [-0.2, 0.12, -0.34],
+		},
+		guard,
+	),
+	// A bystander: seized by the throat, held up at arm's length in one hand, swung back, hurled.
+	// (The hand is where THROW.neck says their neck is.)
+	neckReach: pose(
+		{
+			hip: [0, 0.86, 0.06],
+			lean: 20,
+			twist: 18,
+			headPitch: 4,
+			handR: [-0.06, 1.3, 0.6],
+			elbowR: [-0.7, -0.6, 0],
+			handL: [0.24, 1.2, 0.16],
+			footL: [0.18, 0.08, 0.26],
+			footR: [-0.18, 0.08, -0.22],
+		},
+		guard,
+	),
+	neckHold: pose(
+		{
+			hip: [0, 0.92, 0],
+			lean: -2,
+			twist: 14,
+			headPitch: -10,
+			handR: [-0.06, THROW.neck.height, THROW.neck.reach],
+			elbowR: [-0.8, -0.7, 0],
+			handL: [0.26, 1.12, 0.12],
+			elbowL: [0.7, -0.8, -0.3],
+			footL: [0.2, 0.08, 0.14],
+			footR: [-0.2, 0.08, -0.16],
+		},
+		guard,
+	),
+	neckWind: pose(
+		{
+			hip: [0, 0.88, -0.08],
+			lean: -12,
+			twist: -34,
+			headPitch: -4,
+			handR: [-0.44, 1.76, 0.08],
+			elbowR: [-1, -0.4, -0.4],
+			handL: [0.3, 1.3, 0.34],
+			footL: [0.2, 0.08, 0.3],
+			footR: [-0.2, 0.08, -0.3],
+		},
+		guard,
+	),
+	neckHurl: pose(
+		{
+			hip: [0, 0.86, 0.14],
+			lean: 28,
+			twist: 38,
+			headPitch: 8,
+			handR: [0.04, 1.42, 0.7],
+			elbowR: [-0.7, -0.5, 0],
+			handL: [0.3, 1.0, -0.16],
 			footL: [0.2, 0.08, 0.38],
 			footR: [-0.2, 0.12, -0.34],
 		},

@@ -210,6 +210,8 @@ export interface FighterState {
 	/** The prop held overhead (-1: none), and its half-width (for where the hands go). */
 	holding: number;
 	holdingHalf: number;
+	/** What's held is a bystander: by the neck, in one hand, out in front (not overhead in two). */
+	holdingPerson: boolean;
 	prevButtons: number;
 	/** How many jumps this fighter has started (handy for tests and debug readouts). */
 	jumps: number;
@@ -263,6 +265,7 @@ export function createFighter(index: 0 | 1, def: FighterDef, spawn: Vec3, facing
 		wallTicks: 0,
 		holding: -1,
 		holdingHalf: 0,
+		holdingPerson: false,
 		prevButtons: 0,
 		jumps: 0,
 		hp: def.maxHp,

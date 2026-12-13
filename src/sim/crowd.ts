@@ -86,6 +86,8 @@ export interface Person {
 	duck: number;
 	/** Hurt past getting up: when they land, they stay down. */
 	doomed: boolean;
+	/** While `held`: in a fighter's hand, by the neck (false once they've been thrown, and are in the air). */
+	gripped: boolean;
 }
 
 /** A window someone can watch from: its chunk, the middle of its outer face, and the way that face looks. */
@@ -156,6 +158,9 @@ export const CROWD = {
 	killSpeed: 10,
 	/** Those who see someone killed within this far (metres) run. */
 	horror: 7,
+	/** A piece of a building kills whoever it lands on while it's moving at least this fast (m/s), for this many ticks after it broke loose. */
+	debrisSpeed: 3,
+	debrisFor: 150,
 	/** How long they lie where they fell (seconds). */
 	downFor: 2.4,
 	/** Their size for keeping them out of things (metres). */
@@ -272,6 +277,7 @@ export class Crowd {
 		| "lean"
 		| "duck"
 		| "doomed"
+		| "gripped"
 	> {
 		const r = this.rng.next();
 		const nature: Nature = r < CROWD.curious ? "curious" : r < CROWD.curious + CROWD.busy ? "busy" : "nervous";
@@ -290,6 +296,7 @@ export class Crowd {
 			lean: 0,
 			duck: 0,
 			doomed: false,
+			gripped: false,
 		};
 	}
 
@@ -374,18 +381,20 @@ export class Crowd {
 	}
 
 	/**
-	 * Where they are while carried or thrown: `at` is their middle, `yaw`
-	 * the way their head points. (Held flat overhead; thrown, the same way up.)
+	 * Where they are while in someone's hand or thrown: `at` is their
+	 * middle, `yaw` the way they face. `gripped`: still in the hand (held up
+	 * by the neck, facing whoever has them); otherwise they're in the air.
 	 */
-	carried(k: number, at: Readonly<V>, yaw: number): void {
+	carried(k: number, at: Readonly<V>, yaw: number, gripped = true): void {
 		const p = this.people[k];
 		if (p?.mood !== "held") return;
-		const reach = 0.85 * p.scale;
 		p.heading = yaw;
-		p.x = at.x - Math.sin(yaw) * reach;
-		p.y = Math.max(0, at.y - 0.2);
-		p.z = at.z - Math.cos(yaw) * reach;
-		p.tumble = Math.PI / 2;
+		p.x = at.x;
+		// (Their feet: their middle is `PROP_SPECS.person.half.y` up from them.)
+		p.y = Math.max(0, at.y - 0.85);
+		p.z = at.z;
+		p.tumble = 0;
+		p.gripped = gripped;
 		p.stride += 0.5;
 	}
 

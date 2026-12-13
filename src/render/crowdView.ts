@@ -1,4 +1,5 @@
 import * as THREE from "three/webgpu";
+import { FIGURE, type KeepOut, LimpBodies, POINT } from "../anim/limp";
 import type { Terrain } from "../anim/terrain";
 import { slogansFor } from "../content/slogans";
 import { CROWD, type Crowd, type Person } from "../sim/crowd";
@@ -40,13 +41,25 @@ interface Banner {
 
 const hex = (n: number) => `#${n.toString(16).padStart(6, "0")}`;
 
+/** What the crowd's drawing needs from the rest of the frame. */
+export interface CrowdFrame {
+	/** Where the fist is that has someone by the neck (their place in the crowd), if a fighter has them. */
+	grip?: (k: number) => Readonly<{ x: number; y: number; z: number }> | null;
+	/** Keeps limp bodies out of walls, cars and the rest. */
+	keepOut?: KeepOut;
+}
+
 /**
  * The crowd, drawn: simple people (a body, a head, two arms, two legs), each
  * part one instanced mesh for the whole crowd, so they cost a handful of
  * draw calls however many there are. They stride as they walk, stand and
  * crane to watch a fight, cheer, hold banners up for their fighter, lean
- * out of windows, throw their arms up as they run, and sprawl when they're
- * knocked down.
+ * out of windows, and throw their arms up as they run.
+ *
+ * Knocked off their feet, thrown, held up by the neck or lying dead, they
+ * go limp (`LimpBodies`): the simulation says where the body is, and their
+ * head, arms and legs trail and flop from it, and lie however they land.
+ * Someone who gets up eases from where they lay back into their stride.
  *
  * Every slogan is painted once, on one sheet; a banner is a strip of cloth
  * showing its owner's part of it. Nothing is made while a fight is on.
@@ -72,6 +85,21 @@ export class CrowdView {
 	private readonly v = new THREE.Vector3();
 	private readonly s = new THREE.Vector3();
 	private readonly color = new THREE.Color();
+	/** Everybody's limp body (in use only while they're off their feet). */
+	private readonly limp = new LimpBodies(MAX_CROWD);
+	/** The pose just worked out for somebody: how far each part swings, and their arms spread. */
+	private readonly swing = { torso: 0, legL: 0, legR: 0, armL: 0, armR: 0, out: 0 };
+	/** That pose as the seven points of a limp body, and their left. */
+	private readonly joints = new Float32Array(21);
+	private readonly left = new THREE.Vector3();
+	private readonly a = new THREE.Vector3();
+	private readonly b = new THREE.Vector3();
+	private readonly c = new THREE.Vector3();
+	private readonly x = new THREE.Vector3();
+	private readonly y = new THREE.Vector3();
+	private readonly z = new THREE.Vector3();
+	private readonly pin = { x: 0, y: 0, z: 0 };
+	private readonly holder = { x: 0, z: 0 };
 
 	constructor() {
 		this.group.name = "crowd";
@@ -191,6 +219,7 @@ export class CrowdView {
 	bind(crowd: Crowd | null, sides: readonly Side[] = []): void {
 		this.crowd = crowd;
 		this.group.visible = crowd !== null;
+		this.limp.reset();
 		for (const b of this.banners) {
 			b.owner = -1;
 			b.cloth.visible = false;
@@ -242,17 +271,35 @@ export class CrowdView {
 
 	/**
 	 * Pose everybody as they are now.
-	 * @param dt seconds since the last frame (for what sways and waves by itself)
+	 * @param dt seconds since the last frame (for what sways and waves by itself, and for limp bodies)
 	 */
-	update(terrain: Terrain | null = null, dt = 1 / 60): void {
+	update(terrain: Terrain | null = null, dt = 1 / 60, frame: Readonly<CrowdFrame> = {}): void {
 		const crowd = this.crowd;
 		if (!crowd) return;
 		this.time += dt;
 		const n = Math.min(crowd.people.length, MAX_CROWD);
+		const ground = terrain ? (x: number, z: number) => terrain.heightAt(x, z) : undefined;
 		for (let i = 0; i < n; i++) {
 			const p = crowd.people[i] as Person;
 			const onStreet = p.mood !== "held" && p.mood !== "peep";
 			this.pose(i, p, terrain && onStreet ? terrain.settle(p.x, p.z, p.y) : 0);
+			const limp = p.mood === "fly" || p.mood === "down" || p.mood === "dead" || p.mood === "held";
+			if (!limp && !this.limp.active(i)) {
+				this.stand(i);
+				continue;
+			}
+			this.jointsOf();
+			if (!limp) {
+				// Getting up: from where they lay into their stride.
+				if (this.limp.rise(i, this.joints, this.left, dt)) {
+					this.stand(i);
+					continue;
+				}
+			} else {
+				if (!this.limp.active(i)) this.limp.begin(i, this.joints, this.left, { x: p.vx, y: p.vy, z: p.vz }, p.scale);
+				this.flop(i, p, dt, frame, ground);
+			}
+			this.sprawl(i, p.scale);
 		}
 		for (const part of [this.torso, this.head, ...this.legs, ...this.arms]) {
 			part.mesh.count = n;
@@ -260,6 +307,121 @@ export class CrowdView {
 		}
 		this.placeBanners(terrain);
 	}
+
+	/** Is somebody limp just now (for tests)? */
+	isLimp(i: number): boolean {
+		return this.limp.active(i);
+	}
+
+	/** A limp body, a frame on: held where the simulation has it, the rest of it following. */
+	private flop(
+		i: number,
+		p: Person,
+		dt: number,
+		frame: Readonly<CrowdFrame>,
+		ground: ((x: number, z: number) => number) | undefined,
+	): void {
+		const s = p.scale;
+		const pin = this.pin;
+		pin.x = p.x;
+		pin.z = p.z;
+		if (p.mood === "held" && p.gripped) {
+			// In a fist, by the neck: they hang from it, clutch at the arm and kick.
+			const fist = frame.grip?.(i);
+			pin.y = p.y + (FIGURE.hip + FIGURE.spine) * s;
+			if (fist) {
+				pin.x = fist.x;
+				pin.y = fist.y;
+				pin.z = fist.z;
+			}
+			this.holder.x = Math.sin(p.heading);
+			this.holder.z = Math.cos(p.heading);
+			this.limp.step(i, dt, { pin: "neck", at: pin, ground, keepOut: frame.keepOut, holder: this.holder });
+			return;
+		}
+		// Dead, and come to rest: there they lie.
+		if (p.mood === "dead" && this.limp.atRest(i)) return;
+		if (p.mood === "held") {
+			// Thrown: the simulation has their middle.
+			pin.y = p.y + 0.85;
+		} else {
+			// In the air or on the ground: their hips come down from standing height as they go over.
+			const over = Math.min(1, p.tumble / (Math.PI / 2));
+			const lift = FIGURE.hip + ((FIGURE.radius[POINT.pelvis] as number) - FIGURE.hip) * over;
+			pin.y = p.y + lift * s + (ground ? ground(p.x, p.z) : 0);
+		}
+		this.limp.step(i, dt, { pin: "pelvis", at: pin, ground, keepOut: frame.keepOut });
+	}
+
+	/** The pose just worked out (see `pose`), as the seven points of a limp body. */
+	private jointsOf(): void {
+		const w = this.swing;
+		const put = (k: number, v: THREE.Vector3) => {
+			this.joints[k * 3] = v.x;
+			this.joints[k * 3 + 1] = v.y;
+			this.joints[k * 3 + 2] = v.z;
+		};
+		/** The far end of a part hung from its joint (or, `up`, a point that far above the joint). */
+		const end = (part: Part, swing: number, out: number, length: number) => {
+			this.e.set(-swing, 0, out, "XYZ");
+			this.q.setFromEuler(this.e);
+			return this.v.set(0, -length, 0).applyQuaternion(this.q).add(part.pivot).applyMatrix4(this.root);
+		};
+		const hipToChest = this.torso.pivot.y - FIGURE.hip;
+		put(POINT.pelvis, end(this.torso, w.torso, 0, hipToChest));
+		put(POINT.neck, end(this.torso, w.torso, 0, hipToChest - FIGURE.spine));
+		put(POINT.head, this.v.copy(this.head.pivot).applyMatrix4(this.root));
+		put(POINT.handL, end(this.arms[0], w.armL, w.out, FIGURE.arm));
+		put(POINT.handR, end(this.arms[1], w.armR, -w.out, FIGURE.arm));
+		put(POINT.footL, end(this.legs[0], w.legL, 0, FIGURE.leg));
+		put(POINT.footR, end(this.legs[1], w.legR, 0, FIGURE.leg));
+		this.left.setFromMatrixColumn(this.root, 0).normalize();
+	}
+
+	/** Draw somebody from their limp body: each part laid between the points it joins. */
+	private sprawl(i: number, s: number): void {
+		const limp = this.limp;
+		const side = this.left.fromArray(limp.side, i * 3);
+		const at = (k: number, out: THREE.Vector3) => out.fromArray(limp.points, (i * 7 + k) * 3);
+		/** A part with its length along `up`, its middle at `middle`. */
+		const lay = (part: Part, middle: THREE.Vector3, up: THREE.Vector3) => {
+			this.y.copy(up);
+			this.x.copy(side).addScaledVector(this.y, -side.dot(this.y));
+			if (this.x.lengthSq() < 1e-6) this.x.set(this.y.z, 0, -this.y.x);
+			if (this.x.lengthSq() < 1e-6) this.x.set(1, 0, 0);
+			this.x.normalize();
+			this.z.crossVectors(this.x, this.y);
+			this.m.makeBasis(this.x, this.y, this.z);
+			this.m.scale(this.s.set(s, s, s));
+			this.m.setPosition(middle);
+			part.mesh.setMatrixAt(i, this.m);
+		};
+		const pelvis = at(POINT.pelvis, this.a);
+		const neck = at(POINT.neck, this.b);
+		const spine = this.c.subVectors(neck, pelvis).normalize();
+		const u = this.v.copy(spine);
+		lay(this.torso, this.c.copy(pelvis).addScaledVector(u, (this.torso.pivot.y - FIGURE.hip) * s), u);
+		lay(this.head, at(POINT.head, this.c), u);
+		for (const [k, part, root, along, aside] of [
+			[POINT.handL, this.arms[0], neck, -FIGURE.shoulderDrop, FIGURE.shoulder],
+			[POINT.handR, this.arms[1], neck, -FIGURE.shoulderDrop, -FIGURE.shoulder],
+			[POINT.footL, this.legs[0], pelvis, 0, FIGURE.hipHalf],
+			[POINT.footR, this.legs[1], pelvis, 0, -FIGURE.hipHalf],
+		] as const) {
+			// (From where it joins the body to its end.)
+			const joint = this.c
+				.copy(root)
+				.addScaledVector(u, along * s)
+				.addScaledVector(side, aside * s);
+			const tip = at(k, this.z);
+			const up = this.y.subVectors(joint, tip);
+			const middle = joint.add(tip).multiplyScalar(0.5);
+			if (up.lengthSq() < 1e-8) up.set(0, 1, 0);
+			lay(part, middle, this.e3.copy(up).normalize());
+		}
+	}
+
+	private readonly e3 = new THREE.Vector3();
 
 	/** Each banner over its owner's head, as far up as they've got it; put away when it's down. */
 	private placeBanners(terrain: Terrain | null): void {
@@ -308,24 +470,27 @@ export class CrowdView {
 		this.poles.instanceMatrix.needsUpdate = true;
 	}
 
-	/** @param ground how far the ground under them is from flat (they stand on it) */
+	/**
+	 * Work out how somebody stands: where their whole body is (`root`) and
+	 * how each part swings (`swing`). Drawn by `stand`; a limp body starts
+	 * from it, and someone getting up eases back into it.
+	 * @param ground how far the ground under them is from flat (they stand on it)
+	 */
 	private pose(i: number, p: Person, ground: number): void {
 		const running = p.mood === "flee";
-		const held = p.mood === "held";
 		const peeping = p.mood === "peep";
-		const fallen = p.mood === "fly" || p.mood === "down" || p.mood === "dead" || held;
 		// Stood watching: feet together. (A stride only moves on when they do, so it would freeze mid-step.)
 		const stood = peeping || (p.mood === "watch" && p.settled && Math.hypot(p.vx, p.vz) < 0.1);
-		const cheering = p.cheer > 0 && !fallen && !running;
+		const cheering = p.cheer > 0 && !running;
 		const t = this.time + i * 1.7;
-		const swing = fallen || stood ? 0 : Math.sin(p.stride) * (running ? 0.95 : 0.5);
-		// The whole body: where they stand, the way they face, tipped over if they've been knocked down
-		// (lifted a little as they go over, so they lie on the ground and not in it); at a window,
-		// leant out over the sill from the hips.
+		const swing = stood ? 0 : Math.sin(p.stride) * (running ? 0.95 : 0.5);
+		// The whole body: where they stand, the way they face, tipped over if they're getting up from the
+		// ground (lifted a little as they go over, so they lie on it and not in it); at a window, leant
+		// out over the sill from the hips.
 		this.e.set(peeping ? p.lean * 0.36 : p.tumble, p.heading, stood ? Math.sin(t * 0.9) * 0.025 : 0, "YXZ");
 		this.q.setFromEuler(this.e);
 		const hop = cheering && !peeping ? Math.abs(Math.sin(t * 9)) * 0.1 : 0;
-		const bob = fallen || stood ? hop : Math.abs(Math.cos(p.stride)) * (running ? 0.07 : 0.03);
+		const bob = stood ? hop : Math.abs(Math.cos(p.stride)) * (running ? 0.07 : 0.03);
 		// (Ducked back inside, there's nothing of them to see.)
 		const size = peeping && p.lean < 0.02 ? 0 : p.scale;
 		this.root.compose(
@@ -333,19 +498,13 @@ export class CrowdView {
 			this.q,
 			this.s.set(size, size, size),
 		);
-		this.place(this.torso, i, running ? 0.25 : 0, 0);
-		this.place(this.head, i, 0, 0);
-		// (In someone's hands, or thrown: kicking.)
-		const kick = held ? Math.sin(p.stride) * 0.7 : 0;
-		this.place(this.legs[0], i, fallen ? 0.35 + kick : swing, 0);
-		this.place(this.legs[1], i, fallen ? -0.3 - kick : -swing, 0);
-		// Arms: swinging against the legs; thrown up and waving when running for it; flung wide when down.
-		let up = running ? Math.PI - 0.5 : fallen ? 2.5 : 0;
+		// Arms: swinging against the legs; thrown up and waving when running for it.
+		let up = running ? Math.PI - 0.5 : 0;
 		let wave = running ? Math.sin(p.stride * 1.7) * 0.35 : 0;
-		let out = fallen ? 0.9 : running ? 0.25 : 0.06;
+		let out = running ? 0.25 : 0.06;
 		let left = up + (running ? wave : -swing * 0.8);
 		let right = up + (running ? -wave : swing * 0.8);
-		if (!fallen && !running) {
+		if (!running) {
 			if (p.banner > 0.03) {
 				// Holding a banner up: arms overhead and apart.
 				const rise = p.banner * p.banner * (3 - 2 * p.banner);
@@ -371,8 +530,24 @@ export class CrowdView {
 				out = 0.32;
 			}
 		}
-		this.place(this.arms[0], i, left, out);
-		this.place(this.arms[1], i, right, -out);
+		const w = this.swing;
+		w.torso = running ? 0.25 : 0;
+		w.legL = swing;
+		w.legR = -swing;
+		w.armL = left;
+		w.armR = right;
+		w.out = out;
+	}
+
+	/** Draw somebody as they were just posed. */
+	private stand(i: number): void {
+		const w = this.swing;
+		this.place(this.torso, i, w.torso, 0);
+		this.place(this.head, i, 0, 0);
+		this.place(this.legs[0], i, w.legL, 0);
+		this.place(this.legs[1], i, w.legR, 0);
+		this.place(this.arms[0], i, w.armL, w.out);
+		this.place(this.arms[1], i, w.armR, -w.out);
 	}
 
 	/** One part of one person: hung from its joint, swung forward by `swing` and outward by `out` (radians). */
