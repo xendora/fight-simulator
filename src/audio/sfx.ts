@@ -281,6 +281,14 @@ export class Sfx {
 					synth.material(locate(e.point), "concrete", 0.5 + 0.5 * e.strength, e.chunks > 0);
 					if (e.chunks >= 3) synth.material(locate(e.point), "glass", 0.6);
 					break;
+				case "collapse":
+					// Part of a building coming down: it cracks as it goes, and lands with a thud and a rumble of masonry.
+					if (!e.landed) synth.material(locate(e.point), "concrete", 0.3 + Math.min(0.3, e.chunks * 0.03));
+					else if (e.strength > 0.05) {
+						synth.thud(locate(e.point), 0.4 + 0.6 * e.strength);
+						synth.material(locate(e.point), "concrete", 0.4 + 0.6 * e.strength, e.strength >= 0.3);
+					}
+					break;
 				case "wallCrack":
 					// A wall that holds: the thud of it, and the concrete cracking.
 					synth.thud(locate(e.point), 0.5 + 0.5 * e.strength);

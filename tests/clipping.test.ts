@@ -50,7 +50,8 @@ describe("no clipping", () => {
 		expect(bad).toEqual([]);
 	});
 
-	const places: [string, [number, number], [number, number]][] = [
+	// (Where each of the two starts: x and z, and for the last of these, how far up.)
+	const places: [string, [number, number], [number, number], number?][] = [
 		["in the open", [-1, 0], [1, 0]],
 		["against a boundary wall", [27.5, 0], [29, 0]],
 		["in a corner", [28, 28], [29, 29.2]],
@@ -60,15 +61,18 @@ describe("no clipping", () => {
 		["in the city, among cars, crates and a lamp post", [9.5, -7], [11, -9.5]],
 		["in the city, between the kiosk and the hotel, by a fuel drum", [4.3, -18], [4.6, -16.2]],
 		["in the city, in the plaza by the newsstand, a bench and a hydrant", [-5, 9], [-3.4, 10]],
+		// Indoors: among the walls, doors and furniture of a ground-floor room, and on a floor slab upstairs.
+		["in the city, in a ground-floor room of the apartments", [16.4, -17.2], [17.6, -16]],
+		["in the city, upstairs in the apartments", [16.4, -17.2], [17.6, -16], 3.4],
 	];
 
 	it.each(places)(
 		"a long fight %s never draws anyone inside anything",
-		async (where, a, b) => {
+		async (where, a, b, up = 0) => {
 			const arena: ArenaDef = where.startsWith("in the city") ? cityArena() : testArena();
 			arena.spawns = [
-				{ x: a[0], y: 0, z: a[1] },
-				{ x: b[0], y: 0, z: b[1] },
+				{ x: a[0], y: up, z: a[1] },
+				{ x: b[0], y: up, z: b[1] },
 			];
 			// (Each fighter's own, as in the game: a limb's bend is kept from one frame to the next.)
 			const bothJoints = [newJoints(), newJoints()];
@@ -78,7 +82,11 @@ describe("no clipping", () => {
 			];
 			const open = where === "in the open";
 			const problems: string[] = [];
-			for (const seed of [1, 2]) {
+			// Indoors, a fight is watched for as long as it stays in the building it started in (out in the
+			// street it is one of the fights above): more of them, so there's enough of it.
+			const home = where.includes("the apartments") ? (cityArena().structures[1]?.inside?.space ?? null) : null;
+			let indoors = 0;
+			for (const seed of home ? [1, 2, 3, 4, 5, 6] : [1, 2]) {
 				const sim = await Sim.create({ arena, seed, rules: { freeSuper: true } });
 				// Buildings count as solid while intact, and stop counting as they break.
 				const clearance = new Clearance(arena, sim.destruction ?? undefined, sim.props ?? undefined);
@@ -106,6 +114,18 @@ describe("no clipping", () => {
 						f.koed = false;
 					}
 					sim.winner = null;
+					if (home) {
+						const left = sim.fighters.some(
+							(f) =>
+								f.pos.x < home.min.x ||
+								f.pos.x > home.max.x ||
+								f.pos.z < home.min.z ||
+								f.pos.z > home.max.z ||
+								f.pos.y < up - 1.5,
+						);
+						if (left) break;
+						indoors++;
+					}
 					for (const f of sim.fighters) {
 						const pose = (animators[f.index] as Animator).update(f, 1, DT);
 						const at = { x: f.pos.x, y: f.pos.y - SKIN, z: f.pos.z, yaw: f.facing, scale: bodyScale(f.def) };
@@ -148,17 +168,18 @@ describe("no clipping", () => {
 				sim.dispose();
 			}
 			expect(problems.slice(0, 10)).toEqual([]);
+			if (home) expect(indoors).toBeGreaterThan(60 * 20);
 		},
 		60_000,
 	);
 
 	it.each(places)(
 		"a knocked-out body gone limp %s stays out of everything",
-		async (where, a, b) => {
+		async (where, a, b, up = 0) => {
 			const arena: ArenaDef = where.startsWith("in the city") ? cityArena() : testArena();
 			arena.spawns = [
-				{ x: a[0], y: 0, z: a[1] },
-				{ x: b[0], y: 0, z: b[1] },
+				{ x: a[0], y: up, z: a[1] },
+				{ x: b[0], y: up, z: b[1] },
 			];
 			const problems: string[] = [];
 			let knockouts = 0;

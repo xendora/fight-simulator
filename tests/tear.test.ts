@@ -101,15 +101,16 @@ describe("tearing through", () => {
 	});
 
 	it("goes through a building's wall and leaves a hole the size of them: in, and out again", async () => {
-		// In the street beside the corner shop (its east wall is at x = −14), facing it.
-		const sim = await fight(true, [-11.5, -19], [20, 20]);
+		// In the street beside the corner shop (its east wall is at x = −14), facing it: in line with the
+		// middle of one of its rooms (a wall runs along the middle of the shop, at z = −19).
+		const sim = await fight(true, [-11.5, -17.2], [20, 20]);
 		const [me] = sim.fighters;
 		const before = intact(sim);
 		const events = run(sim, whole + 6, tear(-1, 0));
 		// Inside now, having gone straight through.
 		expect(me.pos.x).toBeLessThan(-15);
 		expect(me.pos.x).toBeGreaterThan(-23);
-		expect(Math.abs(me.pos.z + 19)).toBeLessThan(0.3);
+		expect(Math.abs(me.pos.z + 17.2)).toBeLessThan(0.3);
 		expect(of(events, "smash").length).toBeGreaterThan(0);
 		const broke = before - intact(sim);
 		expect(broke).toBeGreaterThanOrEqual(4);
@@ -213,7 +214,11 @@ describe("tearing through", () => {
 		const cost = debris.reduce((sum, e) => sum + e.damage, 0);
 		const bonus = of(events, "comboEnd").reduce((sum, e) => sum + e.bonus, 0);
 		expect(cost).toBeGreaterThan(0);
-		expect(hp - them.hp).toBe(cost + bonus);
+		// (And what the wall between the rooms cost them, if the dash brought it down on them.)
+		const fell = of(events, "hit")
+			.filter((e) => e.move === "collapse" && e.victim === 1)
+			.reduce((sum, e) => sum + e.damage, 0);
+		expect(hp - them.hp).toBe(cost + bonus + fell);
 		for (const e of debris) expect(e.attacker).toBe(0);
 	});
 

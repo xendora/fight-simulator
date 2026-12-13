@@ -1,10 +1,11 @@
 import * as THREE from "three/webgpu";
 import type { Terrain } from "../anim/terrain";
 import type { WallDents } from "../anim/wallDents";
-import { type CityDef, SMASH, type StructureDef } from "../content/city";
-import { type Destruction, GONE, INTACT } from "../sim/destruction";
+import { type ChunkDef, type ChunkKind, type CityDef, SMASH, type StructureDef } from "../content/city";
+import { type Destruction, FITTED, GONE, INTACT } from "../sim/destruction";
 import type { Vec3 } from "../sim/vec";
-import { canvasTexture, facade, PALETTES } from "./facade";
+import { canvasTexture, FLOORS, facade, PALETTES, PLASTER, SLAB } from "./facade";
+import { FITTING_TINTS, type FittingPart, furnitureParts, TINTED } from "./furniture";
 import { TerrainView } from "./terrainView";
 import { WALL_RECESS, WallView } from "./wallView";
 
@@ -39,6 +40,47 @@ function groundTexture(city: CityDef): THREE.CanvasTexture {
 				((s.size.x + 2 * pad) / (2 * half)) * size,
 				((s.size.z + 2 * pad) / (2 * half)) * size,
 			);
+		}
+		// The ground floor of everything that can be gone into: what its upstairs floors are laid with.
+		for (const s of city.structures) {
+			const space = s.inside?.space;
+			if (!space) continue;
+			const F = FLOORS[s.use];
+			const [x, z] = [px(space.min.x), px(space.min.z)];
+			const [w, d] = [px(space.max.x) - x, px(space.max.z) - z];
+			const css = (hex: number) => `#${hex.toString(16).padStart(6, "0")}`;
+			g.fillStyle = css(F.a);
+			g.fillRect(x - 2, z - 2, w + 4, d + 4);
+			g.save();
+			g.beginPath();
+			g.rect(x - 2, z - 2, w + 4, d + 4);
+			g.clip();
+			// Its boards or tiles: every other one the darker, and a line between.
+			const [cw, cd] = [(F.cell[0] / (2 * half)) * size, (F.cell[1] / (2 * half)) * size];
+			const n0 = Math.floor(space.min.x / F.cell[0]);
+			const n1 = Math.ceil(space.max.x / F.cell[0]);
+			const m0 = Math.floor(space.min.z / F.cell[1]) - 1;
+			const m1 = Math.ceil(space.max.z / F.cell[1]);
+			for (let n = n0; n < n1; n++) {
+				const shift = F.stagger ? steady(n * 17 + 5) : 0;
+				for (let m = m0; m < m1; m++) {
+					const tx = px(n * F.cell[0]);
+					const tz = px((m + (1 - shift)) * F.cell[1]);
+					const dark = F.chequer ? (n + m) % 2 !== 0 : steady(n * 131 + m * 7) > 0.5;
+					if (dark) {
+						g.fillStyle = css(F.b);
+						g.globalAlpha = F.chequer ? 1 : 0.4 + 0.6 * steady(n * 31 + m * 3);
+						g.fillRect(tx, tz, cw, cd);
+						g.globalAlpha = 1;
+					}
+					if (cw >= 4) {
+						g.fillStyle = "rgba(0,0,0,0.22)";
+						g.fillRect(tx, tz, 1, cd);
+						g.fillRect(tx, tz, cw, 1);
+					}
+				}
+			}
+			g.restore();
 		}
 		// Paved plaza in the middle.
 		const p0 = px(-11);
@@ -82,6 +124,28 @@ interface Slot {
 	broken: THREE.Color;
 	/** 0 while untouched; once something next to it has broken away, a number its cracks are drawn from. */
 	scar: number;
+	/** It has lost what held it up and is about to come down: it hangs a little out of true. */
+	sag: boolean;
+	/** A floor, a roof: it sags downward. */
+	flat: boolean;
+}
+
+/** A piece of furniture or a door, as drawn. */
+interface Fitting {
+	/** The boxes it is made of, and the first of them among the furniture's boxes once it's drawn (-1 until its building is opened). */
+	parts: readonly FittingPart[];
+	index: number;
+	/** The building it's in (an index into `buildings`), and its own colour. */
+	home: number;
+	tint: number;
+	/** A street door: seen from outside, so drawn whether the building has been opened or not. */
+	street: boolean;
+	chunk: number;
+	def: ChunkDef;
+	/** It stands on the ground (so it goes down with a crater dug under it). */
+	grounded: boolean;
+	/** How it was last drawn: in its place, knocked loose, or not at all. */
+	shown: number;
 }
 
 interface BuildingMeshes {
@@ -95,12 +159,20 @@ interface BuildingMeshes {
 	cut: Float32Array;
 	/** Some chunk is cut away (so there's easing back to do). */
 	cutting: boolean;
+	/** Its furniture, and whether what is inside it is drawn yet (see `CityView.open`). */
+	fittings: Fitting[];
+	open: boolean;
+	/** How many of `solid`'s instances are its shell (they come first), and how many there are with its floors and inner walls. */
+	shell: number;
+	all: number;
 }
 
 /** A chunk that breaks loose is drawn in this many pieces, which come apart as it tumbles. */
 const FRAGMENTS = 3;
 /** How many shapes of broken piece there are (each piece of a chunk is a different one, and keeps it). */
 const SHAPES = 5;
+/** And one more mesh: whole blocks, for chunks coming down together as a section of wall or slab of floor. */
+const WHOLE = SHAPES;
 /** How far the pieces of a chunk have drifted apart once they've settled, as a share of how far each is from its middle. */
 const DRIFT = 0.4;
 /** Chunks with their middles this close to one that broke away are left cracked and blackened (metres). */
@@ -204,6 +276,7 @@ export class CityView {
 	private readonly s = new THREE.Vector3();
 	private readonly ray = new THREE.Ray();
 	private readonly hidden = new THREE.Matrix4().makeScale(0, 0, 0);
+	private readonly part = new THREE.Matrix4();
 	private readonly e = new THREE.Euler();
 	private readonly tint = new THREE.Color();
 	private readonly o = new THREE.Vector3();
@@ -211,14 +284,22 @@ export class CityView {
 	private readonly qf = new THREE.Quaternion();
 	/** Chunks that have broken loose are drawn as rubble: one mesh for each shape of broken piece. */
 	private readonly rubble: THREE.InstancedMesh[] = [];
+	/** What's in the rooms: one mesh for each kind of fitting, across the whole city. */
+	private readonly fittings: Fitting[] = [];
+	/** Every box of every piece of furniture: one mesh of them (see `furnitureParts`). */
+	private readonly furniture: THREE.InstancedMesh;
+	private readonly turned = new THREE.Quaternion();
+	/** The buildings' and the ground's last changes this view has caught up with. */
+	private seen = -1;
+	private dug = -1;
 	/** Each chunk: still part of its building when last looked at (1), or not (0). */
 	private whole = new Uint8Array(0);
 	/** Seconds this view has been drawn for, and when each chunk broke loose by that clock. */
 	private clock = 0;
 	private brokeAt = new Float32Array(0);
 	/** How many loose chunks of each shape there are this frame, and were drawn last frame. */
-	private readonly loose = new Array<number>(SHAPES).fill(0);
-	private readonly looseDrawn = new Array<number>(SHAPES).fill(0);
+	private readonly loose = new Array<number>(SHAPES + 1).fill(0);
+	private readonly looseDrawn = new Array<number>(SHAPES + 1).fill(0);
 
 	/** The ground, where it can be dug into craters. */
 	readonly ground: TerrainView | null = null;
@@ -242,13 +323,31 @@ export class CityView {
 		this.buildGround(city);
 		this.buildSkyline(city);
 		const unit = new THREE.BoxGeometry(1, 1, 1);
+		// Furniture first: one mesh of plain boxes for all of it, in the rubble's material (so, its shader program).
+		const rubbleMat = new THREE.MeshStandardMaterial({ roughness: 0.95, metalness: 0, flatShading: true });
+		let boxes = 0;
+		for (const structure of city.structures) {
+			for (const c of structure.chunks) if (c.fitting) boxes += furnitureParts(c.fitting).length;
+		}
+		// (One more than there are: the first is never anything, so the mesh is always drawn, whatever is shut.)
+		this.furniture = new THREE.InstancedMesh(unit.toNonIndexed(), rubbleMat, boxes + 1);
+		for (let i = 0; i <= boxes; i++) {
+			this.furniture.setMatrixAt(i, this.hidden);
+			this.furniture.setColorAt(i, this.tint.setHex(0xffffff));
+		}
+		this.furniture.count = 1;
+		// (Indoors, under a roof: they take shadow but needn't cast it.)
+		this.furniture.receiveShadow = true;
+		this.furniture.frustumCulled = false;
+		this.group.add(this.furniture);
 		let first = 0;
 		for (const structure of city.structures) {
 			const colors = PALETTES[structure.palette];
 			const look = facade(structure);
 			const kinds = structure.chunks.map((c) => c.kind);
 			const nWindows = kinds.filter((k) => k === "window").length;
-			const solid = new THREE.InstancedMesh(unit, look.solid, kinds.length - nWindows);
+			const nFittings = kinds.filter((k) => k === "fitting").length;
+			const solid = new THREE.InstancedMesh(unit, look.solid, kinds.length - nWindows - nFittings);
 			const windows = new THREE.InstancedMesh(unit, look.windows, Math.max(1, nWindows));
 			windows.count = nWindows;
 			for (const mesh of [solid, windows]) {
@@ -258,12 +357,34 @@ export class CityView {
 				this.group.add(mesh);
 			}
 			const slots: BuildingMeshes["slots"] = [];
+			const fittings: Fitting[] = [];
+			// (The shell first, then what's inside it: so a building that is shut draws only the first of them.)
+			const indoors = (k: ChunkKind) => k === "floor" || k === "partition" || k === "column";
+			const nIndoors = kinds.filter(indoors).length;
+			const shell = kinds.length - nWindows - nFittings - nIndoors;
+			let ii = shell;
 			let si = 0;
 			let wi = 0;
 			for (const [k, def] of structure.chunks.entries()) {
+				if (def.fitting) {
+					const fitting: Fitting = {
+						parts: furnitureParts(def.fitting),
+						index: -1,
+						home: this.buildings.length,
+						tint: TINTED[def.fitting] ? (FITTING_TINTS[def.tint ?? 0] as number) : 0xffffff,
+						street: def.fitting === "door" && def.tint === FITTING_TINTS.length - 1,
+						chunk: first + k,
+						def,
+						grounded: def.center.y - def.half.y < 0.2,
+						shown: 0,
+					};
+					this.fittings.push(fitting);
+					fittings.push(fitting);
+					continue;
+				}
 				const isWindow = def.kind === "window";
 				const mesh = isWindow ? windows : solid;
-				const index = isWindow ? wi++ : si++;
+				const index = isWindow ? wi++ : indoors(def.kind) ? ii++ : si++;
 				const base = def.kind === "roof" ? colors.roof : def.kind === "trim" ? colors.trim : colors.wall;
 				const shade = RAND_SHADE[k % RAND_SHADE.length] as number;
 				// (A wall's or a window's look comes from its material, and its instance colour only ever darkens
@@ -271,8 +392,20 @@ export class CityView {
 				const plain = def.kind === "roof" || def.kind === "trim";
 				const color = plain ? new THREE.Color(base).multiplyScalar(shade) : new THREE.Color(1, 1, 1);
 				// Broken open, a piece shows what it's made of: a little darker and duller than its face.
-				const broken = new THREE.Color(isWindow ? colors.wall : base).multiplyScalar(0.78 * shade);
-				const slot: Slot = { mesh, index, chunk: first + k, color, broken, scar: 0 };
+				// (Indoors: the boards of a floor, the plaster of a wall between rooms, the concrete of a column.)
+				const made =
+					def.kind === "floor"
+						? FLOORS[structure.use].a
+						: def.kind === "partition"
+							? (PLASTER[0] as number)
+							: def.kind === "column"
+								? SLAB
+								: isWindow
+									? colors.wall
+									: base;
+				const broken = new THREE.Color(made).multiplyScalar(0.78 * shade);
+				const flat = def.kind === "floor" || def.kind === "roof";
+				const slot: Slot = { mesh, index, chunk: first + k, color, broken, scar: 0, sag: false, flat };
 				slots.push(slot);
 				this.place(slot, def, 0);
 				mesh.setColorAt(index, color);
@@ -296,17 +429,22 @@ export class CityView {
 				box,
 				cut: new Float32Array(slots.length),
 				cutting: false,
+				fittings,
+				open: false,
+				shell,
+				all: shell + nIndoors,
 			});
 			first += structure.chunks.length;
 		}
+		this.shut();
 		this.whole = new Uint8Array(first).fill(1);
 		this.brokeAt = new Float32Array(first);
 		// Rubble: the pieces of every loose chunk, whichever building it fell from, in a few shapes.
 		// (No two pieces of a chunk are the same shape, so no shape is ever needed more often than there are loose chunks.)
-		const rubbleMat = new THREE.MeshStandardMaterial({ roughness: 0.95, metalness: 0, flatShading: true });
 		const white = new THREE.Color(1, 1, 1);
-		for (let shape = 0; shape < SHAPES; shape++) {
-			const mesh = new THREE.InstancedMesh(brokenShape(shape + 1), rubbleMat, Math.min(first, SMASH.maxLoose) + 1);
+		for (let shape = 0; shape <= SHAPES; shape++) {
+			const geometry = shape === WHOLE ? unit.toNonIndexed() : brokenShape(shape + 1);
+			const mesh = new THREE.InstancedMesh(geometry, rubbleMat, Math.min(first, SMASH.maxLoose) + 1);
 			for (let i = 0; i < mesh.count; i++) {
 				mesh.setMatrixAt(i, this.hidden);
 				mesh.setColorAt(i, white);
@@ -328,14 +466,18 @@ export class CityView {
 	 */
 	private place(slot: Slot, def: { center: Vec3; half: Vec3 }, cut: number): void {
 		let size = 1 - cut;
+		let drop = 0;
 		this.q.identity();
 		if (slot.scar > 0) {
 			const r = (n: number) => steady(slot.scar * 13 + n) - 0.5;
 			size *= 0.93 + 0.06 * r(0);
-			this.q.setFromEuler(this.e.set(r(1) * 0.1, r(2) * 0.1, r(3) * 0.1));
+			// (With nothing under it any more, it hangs further out of true; a floor sags.)
+			const lean = slot.sag ? 0.2 : 0.1;
+			this.q.setFromEuler(this.e.set(r(1) * lean, r(2) * (slot.flat ? 0.03 : lean), r(3) * lean));
+			if (slot.sag) drop = slot.flat ? 0.07 + 0.08 * (r(4) + 0.5) : 0.03;
 		}
 		this.m.compose(
-			this.p.set(def.center.x, def.center.y, def.center.z),
+			this.p.set(def.center.x, def.center.y - drop, def.center.z),
 			this.q,
 			this.s.set(def.half.x * 2 * size, def.half.y * 2 * size, def.half.z * 2 * size),
 		);
@@ -356,6 +498,135 @@ export class CityView {
 			slot.mesh.setColorAt(slot.index, this.tint.copy(slot.color).multiplyScalar(0.55 + 0.25 * steady(slot.scar)));
 			if (slot.mesh.instanceColor) slot.mesh.instanceColor.needsUpdate = true;
 			slot.mesh.instanceMatrix.needsUpdate = true;
+		}
+	}
+
+	/**
+	 * A chunk that has lost its support and hasn't yet come down is drawn
+	 * cracked and hanging out of true: the wall over a hole leans, the floor
+	 * with its walls gone sags, for the moment before it goes.
+	 */
+	private hang(b: BuildingMeshes): void {
+		const d = this.destruction;
+		let changed = false;
+		for (const [k, slot] of b.slots.entries()) {
+			if (slot.sag || d.state(slot.chunk) !== INTACT || !d.failing(slot.chunk)) continue;
+			slot.sag = true;
+			if (slot.scar === 0) slot.scar = slot.chunk + 1;
+			this.place(slot, d.def(slot.chunk), b.cut[k] as number);
+			slot.mesh.setColorAt(slot.index, this.tint.copy(slot.color).multiplyScalar(0.6 + 0.2 * steady(slot.scar)));
+			changed = true;
+		}
+		if (!changed) return;
+		for (const mesh of [b.solid, b.windows]) {
+			mesh.instanceMatrix.needsUpdate = true;
+			if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true;
+		}
+	}
+
+	/**
+	 * Every building shut: only its shell is drawn, and of all the furniture
+	 * only the street doors. What is in a building can't be seen until it is
+	 * opened, so it isn't drawn until then: `open` gives each piece of
+	 * furniture its place in its mesh, and draws the floors and inner walls.
+	 * (Nothing is made for it. The meshes are there, and drawn, from the start.)
+	 */
+	private shut(): void {
+		this.furniture.count = 1;
+		for (const f of this.fittings) {
+			f.index = -1;
+			f.shown = 0;
+		}
+		for (const b of this.buildings) {
+			b.open = false;
+			b.solid.count = b.shell;
+		}
+		for (const f of this.fittings) if (f.street) this.draw(f);
+	}
+
+	/** A building has a hole in it, its door is off, or the camera is in it: its furniture is drawn from now on. */
+	private open(b: BuildingMeshes): void {
+		if (b.open) return;
+		b.open = true;
+		b.solid.count = b.all;
+		for (const f of b.fittings) this.draw(f);
+	}
+
+	private draw(f: Fitting): void {
+		if (f.index >= 0) return;
+		f.index = this.furniture.count;
+		this.furniture.count += f.parts.length;
+		for (const [k, part] of f.parts.entries()) {
+			this.furniture.setColorAt(f.index + k, this.tint.setHex(f.tint).multiply(part.color));
+		}
+		if (this.furniture.instanceColor) this.furniture.instanceColor.needsUpdate = true;
+		this.stand(f);
+	}
+
+	/** Stand a fitting where it belongs in its room (down in a crater, if one has been dug under it). */
+	private stand(f: Fitting): void {
+		if (f.index < 0) return;
+		const c = f.def.center;
+		const h = f.def.half;
+		const turn = f.def.turn ?? 0;
+		const along = turn % 2 === 0;
+		let y = c.y;
+		if (f.grounded && this.terrain) y += this.terrain.settle(c.x, c.z, c.y - h.y);
+		this.m.compose(
+			this.p.set(c.x, y, c.z),
+			this.q.setFromAxisAngle(this.o.set(0, 1, 0), (turn * Math.PI) / 2),
+			this.s.set((along ? h.x : h.z) * 2, h.y * 2, (along ? h.z : h.x) * 2),
+		);
+		this.put(f, this.m);
+		f.shown = 0;
+	}
+
+	/** Each of a fitting's boxes, with the fitting as a whole at `whole`. */
+	private put(f: Fitting, whole: THREE.Matrix4): void {
+		for (const [k, part] of f.parts.entries()) {
+			this.furniture.setMatrixAt(f.index + k, this.part.multiplyMatrices(whole, part.place));
+		}
+		this.furniture.instanceMatrix.needsUpdate = true;
+	}
+
+	/** Furniture follows the simulation: standing where it was put, flying and tumbling once knocked, gone once it's flattened or cleared. */
+	private furnish(alpha: number): void {
+		const d = this.destruction;
+		const dug = this.terrain ? this.terrain.version : 0;
+		const redig = dug !== this.dug;
+		this.dug = dug;
+		for (const f of this.fittings) {
+			const state = d.state(f.chunk);
+			if (state === FITTED) {
+				if (f.shown !== 0 || (redig && f.grounded)) this.stand(f);
+				continue;
+			}
+			// (Knocked or flattened: a door off its hinges, or something reached it. The building is open.)
+			if (f.index < 0 || !(this.buildings[f.home] as BuildingMeshes).open) {
+				this.open(this.buildings[f.home] as BuildingMeshes);
+			}
+			if (state === GONE) {
+				if (f.shown === 2) continue;
+				this.put(f, this.hidden);
+				f.shown = 2;
+				continue;
+			}
+			const o = f.chunk * 7;
+			const now = d.now;
+			const was = d.before;
+			const lerp = (k: number) => (was[o + k] as number) + ((now[o + k] as number) - (was[o + k] as number)) * alpha;
+			const h = f.def.half;
+			const turn = f.def.turn ?? 0;
+			const along = turn % 2 === 0;
+			this.p.set(lerp(0), lerp(1), lerp(2));
+			if (this.terrain) this.p.y += this.terrain.settle(this.p.x, this.p.z, this.p.y - 0.45);
+			this.q.set(was[o + 3] as number, was[o + 4] as number, was[o + 5] as number, was[o + 6] as number);
+			this.qb.set(now[o + 3] as number, now[o + 4] as number, now[o + 5] as number, now[o + 6] as number);
+			this.q.slerp(this.qb, alpha);
+			this.q.multiply(this.turned.setFromAxisAngle(this.o.set(0, 1, 0), (turn * Math.PI) / 2));
+			this.m.compose(this.p, this.q, this.s.set((along ? h.x : h.z) * 2, h.y * 2, (along ? h.z : h.x) * 2));
+			this.put(f, this.m);
+			f.shown = 1;
 		}
 	}
 
@@ -440,6 +711,7 @@ export class CityView {
 				if (moved || Math.abs(this.s.x - def.half.x * 2) > 0.01 || Math.abs(this.q.w) < 0.999) n++;
 			}
 		}
+		for (const f of this.fittings) if (f.shown !== 0) n++;
 		return n;
 	}
 
@@ -449,6 +721,7 @@ export class CityView {
 		for (const b of this.buildings) {
 			for (const slot of b.slots) {
 				slot.scar = 0;
+				slot.sag = false;
 				this.place(slot, destruction.def(slot.chunk), 0);
 				slot.mesh.setColorAt(slot.index, slot.color);
 			}
@@ -461,6 +734,8 @@ export class CityView {
 		}
 		this.whole.fill(1);
 		this.brokeAt.fill(0);
+		this.seen = -1;
+		this.shut();
 	}
 
 	/**
@@ -477,7 +752,23 @@ export class CityView {
 		this.clock += dt;
 		const d = this.destruction;
 		const loose = this.loose.fill(0);
+		const changed = d.version !== this.seen;
+		this.seen = d.version;
+		// A building is opened by a hole in it, by the camera being in it, or by being cut open for the side-on view.
 		for (const b of this.buildings) {
+			if (b.open) continue;
+			if (b.cutting || b.box.distanceToPoint(camera.position) < 1) this.open(b);
+			else if (changed) {
+				for (const slot of b.slots) {
+					if (d.state(slot.chunk) === INTACT) continue;
+					this.open(b);
+					break;
+				}
+			}
+		}
+		this.furnish(alpha);
+		for (const b of this.buildings) {
+			if (changed) this.hang(b);
 			let touched = false;
 			for (const slot of b.slots) {
 				const state = d.state(slot.chunk);
@@ -502,6 +793,17 @@ export class CityView {
 				this.q.set(was[o + 3] as number, was[o + 4] as number, was[o + 5] as number, was[o + 6] as number);
 				this.qb.set(now[o + 3] as number, now[o + 4] as number, now[o + 5] as number, now[o + 6] as number);
 				this.q.slerp(this.qb, alpha);
+				if (d.joined(slot.chunk)) {
+					// Still part of the section it came away as: a whole block of it, until that lands and breaks up.
+					this.brokeAt[slot.chunk] = this.clock;
+					const mesh = this.rubble[WHOLE] as THREE.InstancedMesh;
+					const n = loose[WHOLE] as number;
+					loose[WHOLE] = n + 1;
+					this.m.compose(this.p, this.q, this.s.set(def.half.x * 2, def.half.y * 2, def.half.z * 2));
+					mesh.setMatrixAt(n, this.m);
+					mesh.setColorAt(n, slot.broken);
+					continue;
+				}
 				this.shatter(slot, def.half, 1 - Math.exp(-4 * (this.clock - (this.brokeAt[slot.chunk] as number))));
 			}
 			if (touched) {

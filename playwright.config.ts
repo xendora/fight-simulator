@@ -1,6 +1,6 @@
 import { defineConfig, devices } from "@playwright/test";
 
-const port = 5182;
+const port = Number(process.env.E2E_PORT) || 5182;
 /** With E2E_BUILD set, the tests run against the built game (as it's published), not the dev server. */
 const built = Boolean(process.env.E2E_BUILD);
 

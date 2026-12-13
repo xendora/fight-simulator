@@ -328,7 +328,9 @@ export async function spar(o: SparOptions): Promise<MatchResult> {
 			lastMoved[f.index] = moved;
 			// A sudden leap, out of keeping with how it was moving (a fast swing or fall is fine).
 			if (moved > FEEL.snap && moved > 2.5 * Math.max(before, 0.04)) {
-				note(r.snaps, f, `moved ${moved.toFixed(2)} m in a tick during ${describe(f)}`, moved);
+				// (Knocked down or sent flying, the moment it happens: part of the impact, like a turn is.)
+				const struck = REACTIONS.has(f.action.kind) && f.action.frame <= 1;
+				note(struck ? r.impactSnaps : r.snaps, f, `moved ${moved.toFixed(2)} m in a tick during ${describe(f)}`, moved);
 			}
 			const turned = Math.abs(angleDelta(f.prevFacing, f.facing));
 			lastTurn[f.index] = turned;

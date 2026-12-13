@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it } from "vitest";
 import { cityArena, SMASH } from "../src/content/city";
-import { INTACT, LOOSE } from "../src/sim/destruction";
+import { FITTED, INTACT, LOOSE } from "../src/sim/destruction";
 import type { SimEvent } from "../src/sim/events";
 import { type FighterState, setAction } from "../src/sim/fighter";
 import { Button, makeInput, NEUTRAL } from "../src/sim/input";
@@ -63,7 +63,9 @@ describe("the city", () => {
 		const d = sim.destruction;
 		expect(d).not.toBeNull();
 		expect(d?.count).toBeGreaterThan(400);
-		expect(count(sim, INTACT)).toBe(d?.count);
+		// (All of it whole: the buildings, and the furniture standing in them.)
+		expect(count(sim, INTACT) + count(sim, FITTED)).toBe(d?.count);
+		expect(count(sim, FITTED)).toBeGreaterThan(100);
 		for (const f of sim.fighters) expect(f.grounded).toBe(true);
 	});
 });
@@ -127,6 +129,8 @@ describe("smashing through buildings", () => {
 		}
 		expect(ground).toBeGreaterThan(0);
 		expect(above).toBeGreaterThan(0);
+		// (It hangs for a moment first.)
+		run(sim, 60);
 		let standing = 0;
 		for (let i = 0; i < d.count; i++) if (d.structureOf(i) === kiosk && d.state(i) === INTACT) standing++;
 		expect(standing).toBe(0);

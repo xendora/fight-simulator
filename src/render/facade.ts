@@ -6,6 +6,7 @@ import {
 	float,
 	floor,
 	fract,
+	min,
 	mix,
 	normalWorld,
 	positionWorld,
@@ -17,7 +18,7 @@ import {
 	vec3,
 } from "three/tsl";
 import * as THREE from "three/webgpu";
-import type { StructureDef } from "../content/city";
+import { type BuildingUse, INTERIOR, type StructureDef } from "../content/city";
 
 /**
  * What a building's walls look like: brick in courses, cast concrete, stucco
@@ -432,6 +433,28 @@ function sheetsFor(palette: Palette): Sheets {
 	return both;
 }
 
+/**
+ * What a building's floors are laid with, by what it's for: boards, carpet
+ * tiles, a chequer of tiles, bare concrete. Each is a grid of cells (this
+ * big, metres), every one a shade between two colours, with a dark line
+ * round it this wide (a share of the cell). Boards are laid staggered.
+ */
+export const FLOORS: Record<
+	BuildingUse,
+	{ cell: [number, number]; a: number; b: number; seam: number; chequer: boolean; stagger: boolean }
+> = {
+	home: { cell: [0.16, 1.3], a: 0xa5713f, b: 0x80552f, seam: 0.07, chequer: false, stagger: true },
+	office: { cell: [0.5, 0.5], a: 0x5d6673, b: 0x545c68, seam: 0.03, chequer: false, stagger: false },
+	shop: { cell: [0.45, 0.45], a: 0xd6d0c2, b: 0x8a9698, seam: 0.035, chequer: true, stagger: false },
+	store: { cell: [2.4, 2.4], a: 0x8e8d88, b: 0x83827d, seam: 0.012, chequer: false, stagger: false },
+};
+
+/** What the walls of a building's rooms are painted, a storey at a time; its skirting boards, ceilings, and the concrete of its slabs. */
+export const PLASTER = [0xe6dcc6, 0xc9d6cf, 0xe3cdb8, 0xd3d0dc] as const;
+export const SKIRTING = 0x5b4a3c;
+export const CEILING = 0xecebe4;
+export const SLAB = 0x8c8a85;
+
 export interface Facade {
 	/** For the building's wall, roof and trim chunks. */
 	solid: THREE.Material;
@@ -468,8 +491,80 @@ export function facade(structure: StructureDef): Facade {
 	const up = positionWorld.y.div(rowHeight);
 	const wall = texture(wallSheet, vec2(along.mul(0.5), up.div(perStorey))).rgb;
 
+	// Indoors: anything within the space the outer walls enclose (their inner faces, and the whole of every
+	// floor slab and wall between rooms) is plaster, skirting, floor and ceiling, laid out in the world like
+	// the walls outside. (A building with nothing inside has no such space.)
+	const space = structure.inside?.space;
+	const edge = 0.07;
+	const in0 = uniform(new THREE.Vector2(space ? space.min.x - edge : 1e6, space ? space.min.z - edge : 1e6));
+	const in1 = uniform(new THREE.Vector2(space ? space.max.x + edge : -1e6, space ? space.max.z + edge : -1e6));
+	const here = positionWorld.xz;
+	const indoors = step(in0.x, here.x).mul(step(here.x, in1.x)).mul(step(in0.y, here.y)).mul(step(here.y, in1.y));
+	const storeyHeight = uniform(grid.rowHeight * grid.perStorey);
+	const level = floor(positionWorld.y.add(0.01).div(storeyHeight));
+	// How far up its storey a point is, and how thick the slab at the bottom of that storey is (none, on the ground).
+	const rise = positionWorld.y.sub(level.mul(storeyHeight));
+	const slab = step(0.5, level).mul(INTERIOR.slab);
+	const inSlab = step(rise, slab.sub(0.004));
+	const skirting = step(rise, slab.add(0.11)).mul(float(1).sub(inSlab));
+	const pick = fract(sin(level.mul(12.9898).add(x0.mul(3.17)).add(z0.mul(1.31))).mul(43758.5453));
+	const paint = (i: number) => uniform(new THREE.Color(PLASTER[i] as number));
+	const plaster = mix(
+		mix(paint(0), paint(1), step(0.25, pick)),
+		mix(paint(2), paint(3), step(0.75, pick)),
+		step(0.5, pick),
+	);
+	// (A little darker toward the floor, as a room is.)
+	const lit = clamp(rise.sub(slab).div(storeyHeight), 0, 1).mul(0.14).add(0.88);
+	const room = mix(
+		mix(plaster.mul(lit), uniform(new THREE.Color(SKIRTING)), skirting),
+		uniform(new THREE.Color(SLAB)),
+		inSlab,
+	);
+	// The floor: a grid of boards or tiles, each its own shade, with a line round it.
+	// (What differs from one kind of floor to another is all in uniforms, never in the code: every building's
+	// walls are then one shader program, not one a kind. Each program is time at the start to build.)
+	const F = FLOORS[structure.use];
+	const staggered = uniform(F.stagger ? 1 : 0);
+	const chequered = uniform(F.chequer ? 1 : 0);
+	const seam = uniform(F.seam);
+	const cell = uniform(new THREE.Vector2(F.cell[0], F.cell[1]));
+	const column0 = floor(here.x.div(cell.x));
+	const shift = fract(sin(column0.mul(91.7)).mul(43758.5453)).mul(staggered);
+	const laid = vec2(here.x.div(cell.x), here.y.div(cell.y).add(shift));
+	const tile = floor(laid);
+	const roll0 = fract(sin(tile.x.mul(12.9898).add(tile.y.mul(78.233))).mul(43758.5453));
+	const shade = mix(roll0, fract(tile.x.add(tile.y).mul(0.5)).mul(2), chequered);
+	const within = fract(laid);
+	const fromEdge = min(
+		min(within.x, float(1).sub(within.x)),
+		min(within.y, float(1).sub(within.y)).mul(cell.y.div(cell.x)),
+	);
+	const boards = mix(uniform(new THREE.Color(F.a)), uniform(new THREE.Color(F.b)), shade).mul(
+		mix(float(0.62), float(1), step(seam, fromEdge)),
+	);
+	// (Only the top of a slab is floor: the top of a broken wall is what the wall is made of.)
+	const onSlab = step(abs(rise.sub(slab)), 0.03).mul(step(0.5, level));
+	const facingUp = step(0, normalWorld.y);
+	const flatIndoors = mix(
+		uniform(new THREE.Color(CEILING)),
+		mix(uniform(new THREE.Color(SLAB)), boards, onSlab),
+		facingUp,
+	);
+
+	// Rooms have light of their own (lamps, and daylight thrown about off pale walls), which nothing
+	// outdoors gives them: a ceiling most of all, which the sky never reaches.
+	const below = step(positionWorld.y, wallTop);
+	const glow = indoors.mul(below).mul(mix(mix(float(0.5), float(0.16), facingUp), float(0.2), upright));
+	const lamp = mix(flatIndoors, room, upright).mul(glow);
+
 	const solid = new THREE.MeshStandardNodeMaterial({ roughness: 0.85, metalness: 0.02 });
-	solid.colorNode = mix(mix(core, wall, upright), vec3(1, 1, 1), step(wallTop, positionWorld.y));
+	solid.emissiveNode = lamp;
+	solid.colorNode = mix(
+		mix(mix(core, flatIndoors, indoors), mix(wall, room, indoors), upright),
+		vec3(1, 1, 1),
+		step(wallTop, positionWorld.y),
+	);
 
 	// Which of the windows this one is: the same for the whole of it, different from its neighbours.
 	const column = floor(along);
@@ -477,16 +572,18 @@ export function facade(structure: StructureDef): Facade {
 	const roll = fract(sin(column.mul(12.9898).add(storey.mul(78.233)).add(sideways.mul(37.719))).mul(43758.5453));
 	const kind = floor(roll.mul(KINDS));
 	// How far up the window: it starts a row above the storey's floor, and is `band` rows tall.
-	const rise = clamp(up.sub(storey.mul(perStorey)).sub(1).div(band), 0, 1);
+	const paneRise = clamp(up.sub(storey.mul(perStorey)).sub(1).div(band), 0, 1);
 	// (Sampled with the slope of where the point is on the wall, which runs smoothly from one window to the next: the
 	// place on the sheet jumps between them, and would otherwise leave a line of blur down every join.)
 	const slope = vec2(along.div(KINDS), up.div(band));
-	const pane = texture(windowSheet, vec2(fract(along).add(kind).div(KINDS), rise)).grad(dFdx(slope), dFdy(slope));
+	const pane = texture(windowSheet, vec2(fract(along).add(kind).div(KINDS), paneRise)).grad(dFdx(slope), dFdy(slope));
 	// (Clear parts of the sheet are black: the window is laid over the wall, not blended with it.)
-	const front = wall.mul(float(1).sub(pane.a)).add(pane.rgb);
+	// (From indoors it's the same window, set in the room's wall.)
+	const front = mix(wall, room, indoors).mul(float(1).sub(pane.a)).add(pane.rgb);
 
 	const windows = new THREE.MeshStandardNodeMaterial({ roughness: 0.85, metalness: 0.02 });
-	windows.colorNode = mix(core, front, upright);
+	windows.colorNode = mix(mix(core, flatIndoors, indoors), front, upright);
+	windows.emissiveNode = lamp;
 	windows.roughnessNode = mix(float(0.85), float(0.32), pane.a.mul(upright));
 	return { solid, windows };
 }

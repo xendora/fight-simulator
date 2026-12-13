@@ -1,5 +1,5 @@
 import { type ArenaBlock, type ArenaDef, testArena } from "../content/arena";
-import { isCity, SMASH, type StructureDef } from "../content/city";
+import { isCity, SMASH, STRUCTURE, type StructureDef } from "../content/city";
 import { DAMAGE, strengthOf, units } from "../content/damage";
 import { bodyScale, type FighterDef, heroes } from "../content/fighters";
 import { MOBILITY } from "../content/flow";
@@ -21,7 +21,7 @@ import {
 	tracksOpponent,
 } from "./combat";
 import { CROWD, Crowd, type WindowSpot } from "./crowd";
-import { Destruction, INTACT, LOOSE } from "./destruction";
+import { Destruction, INTACT, LOOSE, type Section } from "./destruction";
 import type { SimEvent } from "./events";
 import {
 	type ActionKind,
@@ -120,6 +120,8 @@ export class Sim {
 	/** How many of them have hit the opponent from each fighter's latest dash, and when the last did. */
 	private readonly struckByDebris: ({ tick: number; hits: number } | undefined)[] = [undefined, undefined];
 	private readonly fallen: number[] = [];
+	/** Until which tick each fighter has had enough of a building coming down on them. */
+	private readonly crushRest: [number, number] = [0, 0];
 	/** The colliders of the arena's own walls and blocks (which never break). */
 	private readonly arenaWalls = new Set<number>();
 	private readonly wallBlocks: ArenaBlock[] = [];
@@ -360,6 +362,7 @@ export class Sim {
 		this.missiles(ctx);
 		this.shrapnelHits(ctx);
 		this.explosions(ctx);
+		this.collapses(ctx);
 		this.knockAside();
 		this.props?.returnPeople();
 		this.world.step();
@@ -394,6 +397,8 @@ export class Sim {
 		let into = 0;
 		for (const h of hits) {
 			const s = -(vel.x * h.normal.x + vel.y * h.normal.y + vel.z * h.normal.z);
+			// (A floor is ground to land on, like the street: only coming down on it very hard is a hit at all.)
+			if (h.floor && s < SMASH.floorSpeed) continue;
 			if (s > into) {
 				into = s;
 				best = h;
@@ -421,10 +426,11 @@ export class Sim {
 			}
 		} else if (flying && into >= SMASH.breakSpeed) broke = this.smashAt(best.point, vel, into);
 		if (broke > 0) {
-			// Through the wall: carry on, a little slower.
-			f.vel.x = vel.x * SMASH.throughKeeps;
-			f.vel.y = vel.y * SMASH.throughKeeps;
-			f.vel.z = vel.z * SMASH.throughKeeps;
+			// Through the wall: carry on, a little slower. (Through a floor: a good deal slower.)
+			const keeps = best.floor ? SMASH.floorKeeps : SMASH.throughKeeps;
+			f.vel.x = vel.x * keeps;
+			f.vel.y = vel.y * keeps;
+			f.vel.z = vel.z * keeps;
 			f.grounded = false;
 		}
 		if (thrown && fresh && into >= SMASH.slamSpeed && !f.koed) {
@@ -548,10 +554,11 @@ export class Sim {
 		const mid = f.pos.y + centreOffset(f.def);
 		const power = (this.fighters[1 - f.index] as FighterState).def.power;
 		// Walls: a hole where they are, and one ahead, so the way is open before they get there.
+		// (What costs them is a building's outside walls, as ever: the walls between its rooms just go.)
 		let broke = 0;
 		for (const ahead of [0, SUPER_HURL.ahead]) {
 			const point = { x: f.pos.x + dir.x * ahead, y: mid, z: f.pos.z + dir.z * ahead };
-			broke += this.smashAt(point, dir, SUPER_HURL.speed);
+			if (this.smashAt(point, dir, SUPER_HURL.speed) > 0) broke += this.destruction?.outer ?? 0;
 		}
 		if (broke > 0) {
 			// One wall, however many frames it takes to get through all of it.
@@ -866,6 +873,116 @@ export class Sim {
 		});
 		const fuse = PROP_SPECS[(this.props as Props).kind(i)].explodes?.fuse;
 		if (hit.broke && fuse !== undefined) this.events.push({ type: "ignite", tick: this.tick, prop: i, fuse });
+	}
+
+	/**
+	 * Buildings, a tick on: what has lost its support comes down (see
+	 * `Destruction.step`). A section of wall or floor that comes down on a
+	 * fighter hurts them and throws them down (a guard takes a share of it, a
+	 * dodge takes nothing), and one that lands on anyone in the street kills
+	 * them, as a wall coming down always has. Whoever walks into furniture
+	 * sends it flying.
+	 */
+	private collapses(ctx: CombatContext): void {
+		const d = this.destruction;
+		if (!d) return;
+		d.step(this.rng);
+		const crowd = this.crowd;
+		const C = STRUCTURE.crush;
+		if (d.fell.chunks > 0) {
+			const point = { x: d.fell.x, y: d.fell.y, z: d.fell.z };
+			ctx.events.push({ type: "collapse", tick: ctx.tick, point, chunks: d.fell.chunks, landed: false, strength: 0 });
+			crowd?.scare(point, 9);
+		}
+		for (const l of d.landings) {
+			const point = { x: l.x, y: l.y, z: l.z };
+			const strength = Math.min(1, (l.speed / 12) * Math.min(1, l.chunks / 6));
+			ctx.events.push({ type: "collapse", tick: ctx.tick, point, chunks: l.chunks + l.broke, landed: true, strength });
+			// (Set down gently, it only frightens them.)
+			crowd?.scare(point, 8, l.speed >= C.speed ? l.radius + 0.4 : 0);
+		}
+		for (const sec of d.sections) {
+			if (!sec || sec.vy > -C.speed) continue;
+			for (const f of this.fighters) {
+				if ((sec.hit & (1 << f.index)) !== 0) continue;
+				const height = 2 * centreOffset(f.def);
+				if (!d.over(sec, f.pos, height, f.def.radius + C.radius)) continue;
+				sec.hit |= 1 << f.index;
+				this.crush(f, sec, ctx);
+			}
+		}
+		for (const f of this.fighters) {
+			if (d.knock(f.pos, 2 * centreOffset(f.def), f.def.radius + 0.08, f.vel, this.rng) === 0) continue;
+			const point = { x: f.pos.x, y: f.pos.y + centreOffset(f.def), z: f.pos.z };
+			ctx.events.push({ type: "smash", tick: ctx.tick, point, strength: 0.15, chunks: 0 });
+		}
+	}
+
+	/** A falling section of a building comes down on a fighter. */
+	private crush(f: FighterState, sec: Section, ctx: CombatContext): void {
+		if (isInvulnerable(f) || tearing(f) || ctx.tick < (this.crushRest[f.index] ?? 0)) return;
+		const C = STRUCTURE.crush;
+		this.crushRest[f.index] = ctx.tick + 40;
+		const worth = range(C.damage, Math.min(1, (sec.count - 2) / (C.full - 2)));
+		const other = (1 - f.index) as 0 | 1;
+		const mid = f.pos.y + centreOffset(f.def);
+		const hitAt = { x: f.pos.x, y: mid + centreOffset(f.def) * 0.8, z: f.pos.z };
+		const strength = strengthOf(worth);
+		f.hitStop = 6;
+		if (f.grounded && (f.action.kind === "guard" || f.action.kind === "blockstun")) {
+			f.hp = Math.max(1, f.hp - Math.round(units(worth) * BLAST.guarded * (ctx.damageScale ?? 1)));
+			setAction(f, "blockstun", 18);
+			ctx.events.push({
+				type: "block",
+				tick: ctx.tick,
+				attacker: other,
+				victim: f.index,
+				move: "collapse",
+				point: hitAt,
+				strength,
+			});
+			return;
+		}
+		if (f.holding >= 0) this.putDown(f);
+		const dealt = hurt(f, units(worth), ctx);
+		// Thrown down, and out from under it the way they were facing away from its middle.
+		const at = { x: 0, y: 0, z: 0, radius: 0 };
+		(this.destruction as Destruction).whereabouts(sec, at);
+		let dx = f.pos.x - at.x;
+		let dz = f.pos.z - at.z;
+		const flat = Math.hypot(dx, dz);
+		if (flat > 1e-3) {
+			dx /= flat;
+			dz /= flat;
+		} else {
+			const fwd = forwardOf(f);
+			dx = -fwd.x;
+			dz = -fwd.z;
+		}
+		setAction(f, "launched");
+		f.vel.x = (dx * 4) / f.def.weight;
+		f.vel.z = (dz * 4) / f.def.weight;
+		f.vel.y = 3 / f.def.weight;
+		f.grounded = false;
+		if (f.hp <= 0) {
+			f.koed = true;
+			ctx.events.push({ type: "ko", tick: ctx.tick, victim: f.index, winner: other });
+		}
+		f.lastHit = { tick: ctx.tick, dirX: dx, dirZ: dz, strength, height: mid - f.pos.y, blocked: false };
+		ctx.events.push({
+			type: "hit",
+			tick: ctx.tick,
+			attacker: other,
+			victim: f.index,
+			move: "collapse",
+			damage: dealt,
+			counter: false,
+			launch: true,
+			combo: f.comboHits,
+			comboDamage: f.comboDamage,
+			point: hitAt,
+			strength,
+		});
 	}
 
 	/** Blow out the building chunks round a point; tells the renderer and sound. */
@@ -1528,13 +1645,15 @@ export class Sim {
 			if (handle === undefined || !c) continue;
 			const prop = props?.propOf(handle);
 			const wall = this.arenaWalls.has(handle);
-			if (prop === undefined && !wall && this.destruction?.chunkOf(handle) === undefined) continue;
+			const chunk = this.destruction?.chunkOf(handle);
+			if (prop === undefined && !wall && chunk === undefined) continue;
 			const hit: ChunkHit = {
 				point: { x: c.witness1.x, y: c.witness1.y, z: c.witness1.z },
 				normal: { x: c.normal1.x, y: c.normal1.y, z: c.normal1.z },
 				prop,
 			};
 			if (wall) hit.wall = true;
+			if (chunk !== undefined && c.normal1.y > 0.5 && this.destruction?.def(chunk).kind === "floor") hit.floor = true;
 			hits.push(hit);
 		}
 		// Against a wall of stacked chunks the controller can call the join between two of them
@@ -1809,6 +1928,8 @@ interface ChunkHit {
 	prop?: number;
 	/** Set when it was one of the arena's own walls or blocks. */
 	wall?: boolean;
+	/** Set when it was a floor inside a building, come down onto. */
+	floor?: boolean;
 }
 
 /** A fighter's mass for shoving things, kg (times their weight). */

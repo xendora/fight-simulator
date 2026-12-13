@@ -191,6 +191,17 @@ export class Effects {
 					}
 					this.kick(0.12 + 0.3 * e.strength + Math.min(0.2, e.chunks * 0.02));
 					break;
+				case "collapse":
+					// Part of a building coming down: dust as it goes, and a cloud and a jolt where it lands.
+					if (!e.landed) {
+						this.spawn(e.point, STYLES.dust, 0.7 + Math.min(1, e.chunks / 12));
+						this.kick(0.04);
+					} else if (e.strength > 0.05) {
+						this.spawn(e.point, STYLES.dust, 1 + 2 * e.strength);
+						if (e.strength >= 0.45) this.say(e.point, ["KRUMBLE!", "CRASH!", "WHUMP!"], "#8a5a2b", 0.9);
+						this.kick(0.08 + 0.35 * e.strength);
+					}
+					break;
 				case "propHit": {
 					const kind = sim.props?.kind(e.prop);
 					// Sparks off a car or lamp post; dust and splinters off concrete and wood.

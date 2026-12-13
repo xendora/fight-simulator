@@ -261,7 +261,9 @@ export function decide(f: FighterState, opp: FighterState, input: InputFrame, ct
 					break;
 				}
 			}
-			if (move.dive?.aim && a.frame === move.dive.from) aimDive(f, opp, move);
+			// (One that has already hit, point-blank on its first frame, keeps its line: there's nothing left to aim
+			// at but someone it has just sent flying, and turning to them then is a snap.)
+			if (move.dive?.aim && a.frame === move.dive.from && !a.connected) aimDive(f, opp, move);
 			if (move.jumpCancel && a.connected && afterActive && f.jumpBuffer > 0 && f.grounded) {
 				f.action = freeAction();
 				chaseJump(f, opp);

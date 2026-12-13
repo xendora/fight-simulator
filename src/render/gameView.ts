@@ -263,6 +263,7 @@ export class GameView {
 			else if (e.type === "hit" && e.strength >= 0.55) this.fightCamera.punch(e.strength);
 			else if (e.type === "guardBreak" || e.type === "parry") this.fightCamera.punch(0.7);
 			else if (e.type === "smash" && e.chunks > 0) this.fightCamera.punch(0.8);
+			else if (e.type === "collapse" && e.landed && e.strength >= 0.3) this.fightCamera.punch(0.3 + 0.5 * e.strength);
 			else if (e.type === "stompImpact") this.fightCamera.punch(0.5 + 0.5 * e.power);
 		}
 	}
@@ -288,6 +289,21 @@ export class GameView {
 					0.07,
 					color.multiplyScalar(1.15),
 				);
+			} else if (e.type === "collapse") {
+				// Part of a building coming away drops grit; where it lands, it throws masonry about.
+				const color = this.city ? this.city.colorAt(e.point, c) : c.setHex(0x9a968f);
+				if (!e.landed) this.debris.burst(e.point, up, Math.min(14, 3 + e.chunks), 1.5, 0.07, color);
+				else if (e.strength > 0.05) {
+					this.debris.burst(e.point, up, Math.min(40, 6 + e.chunks * 3), 2 + 6 * e.strength, 0.16, color);
+					this.debris.burst(
+						e.point,
+						up,
+						Math.min(24, 4 + e.chunks * 2),
+						2 + 4 * e.strength,
+						0.07,
+						color.multiplyScalar(1.15),
+					);
+				}
 			} else if (e.type === "wallCrack") {
 				this.debris.burst(
 					e.point,
@@ -349,6 +365,9 @@ export class GameView {
 				if (street(p)) t.crater(p.x, p.z, 0.75, 0.07, 0.3);
 			} else if (e.type === "explosion" && street(e.point)) {
 				t.crater(e.point.x, e.point.z, e.radius * 0.42, 0.42, 1);
+			} else if (e.type === "collapse" && e.landed && e.strength >= 0.25 && street(e.point)) {
+				// A section of wall or floor coming down on the street dents it.
+				t.crater(e.point.x, e.point.z, 0.7 + 0.9 * e.strength, 0.03 + 0.1 * e.strength, 0.3);
 			}
 		}
 	}
