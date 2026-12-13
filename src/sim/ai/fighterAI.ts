@@ -1,0 +1,1627 @@
+import { AI_LEVELS, AI_RANGE, AI_SHOWCASE, type AiLevel, type Difficulty } from "../../content/ai";
+import { FLOW } from "../../content/flow";
+import { HURL, LEG_SMASH } from "../../content/grabs";
+import { type ComboPath, comboPaths, MOVES, type MoveDef, type MoveId, totalFrames } from "../../content/moves";
+import { CHARGE, POUNCE } from "../../content/power";
+import { PROP_SPECS, THROW } from "../../content/props";
+import { GETUP, PARRY_TAP, PARRY_WINDOW } from "../combat";
+import type { ActionKind, ActionState, FighterState } from "../fighter";
+import { Button, type InputFrame, makeInput, NEUTRAL } from "../input";
+import type { Props } from "../props";
+import { Rng } from "../rng";
+import type { Vec3 } from "../vec";
+import { Hands } from "./hands";
+import { GROUND_STRINGS } from "./trainingDummy";
+
+/** What the AI can find out about the place: how far the nearest solid thing is along a line. */
+export interface Surroundings {
+	/** The fight's own tick (for what a fighter's state says in ticks: when it can tear through again). */
+	readonly tick?: number;
+	solidAlong(from: Readonly<Vec3>, dirX: number, dirZ: number, max: number): number;
+	/** The same, counting only building walls that can still be smashed through. */
+	buildingAlong?(from: Readonly<Vec3>, dirX: number, dirZ: number, max: number): number;
+}
+
+/** The opponent as the AI last saw them: a copy, some ticks old. */
+interface Seen {
+	/** The AI's tick when this was seen. */
+	tick: number;
+	pos: Vec3;
+	vel: Vec3;
+	facing: number;
+	grounded: boolean;
+	/** The action itself, to tell a new action from the same one going on. */
+	action: Readonly<ActionState>;
+	kind: ActionKind;
+	frame: number;
+	move: MoveId | null;
+	connected: boolean;
+	charging: boolean;
+	floorPunished: boolean;
+	holding: number;
+	hp: number;
+	maxHp: number;
+}
+
+/** How far from the opponent a wall or car is worth steering the fight toward. */
+const HERD_RANGE = 15;
+/** How far from the opponent a building is worth steering the fight toward (to smash them through it). */
+const BUILDING_RANGE = 22;
+const AIR_STRINGS: readonly ComboPath[] = comboPaths().filter((p) => p.inputs.startsWith("air"));
+const HISTORY = 40;
+
+/**
+ * Remembers what the opponent did, to see it late like a person does: the
+ * AI decides from how they were `delay` ticks ago.
+ */
+class Sight {
+	private readonly seen: Seen[] = [];
+	private next = 0;
+
+	record(tick: number, o: Readonly<FighterState>): void {
+		const a = o.action;
+		const s: Seen = {
+			tick,
+			pos: { x: o.pos.x, y: o.pos.y, z: o.pos.z },
+			vel: { x: o.vel.x, y: o.vel.y, z: o.vel.z },
+			facing: o.facing,
+			grounded: o.grounded,
+			action: a,
+			kind: a.kind,
+			frame: a.frame,
+			move: a.move,
+			connected: a.connected,
+			charging: Boolean(a.charging),
+			floorPunished: Boolean(a.floorPunished),
+			holding: o.holding,
+			hp: o.hp,
+			maxHp: o.def.maxHp,
+		};
+		this.seen[this.next] = s;
+		this.next = (this.next + 1) % HISTORY;
+	}
+
+	/** How they looked `delay` ticks ago (or as long ago as remembered). */
+	ago(delay: number): Seen {
+		const n = this.seen.length;
+		const back = Math.min(delay, n - 1);
+		return this.seen[(this.next - 1 - back + HISTORY * 2) % HISTORY] as Seen;
+	}
+}
+
+/**
+ * The opponent's habits, as shares of what they choose to do, learned as
+ * the fight goes on.
+ */
+export class Habits {
+	/** Of the things they start: guarding, striking, grabbing, dodging, jumping, pouncing. */
+	guard = 0.2;
+	strike = 0.5;
+	grab = 0.1;
+	dodge = 0.1;
+	jump = 0.05;
+	pounce = 0.05;
+	/** Of their strikes, the share they charge up. */
+	heavy = 0.1;
+	private last: Readonly<ActionState> | null = null;
+	private wasGrounded = true;
+	private chargeSeen: Readonly<ActionState> | null = null;
+
+	constructor(private readonly rate: number) {}
+
+	observe(s: Seen): void {
+		if (s.action !== this.last) {
+			this.last = s.action;
+			const k = s.kind;
+			if (k === "guard") this.bump("guard");
+			else if (k === "attack" && s.grounded) this.bump("strike");
+			else if (k === "grab") this.bump("grab");
+			else if (k === "dodge") this.bump("dodge");
+			else if (k === "pounce") this.bump("pounce");
+			if (k === "attack" && s.grounded) this.heavy *= 1 - this.rate;
+		}
+		if (s.charging && this.chargeSeen !== s.action) {
+			this.chargeSeen = s.action;
+			this.heavy += this.rate * 3 * (1 - this.heavy);
+		}
+		if (this.wasGrounded && !s.grounded && s.kind === "free") this.bump("jump");
+		this.wasGrounded = s.grounded;
+	}
+
+	private bump(which: "guard" | "strike" | "grab" | "dodge" | "jump" | "pounce"): void {
+		const r = this.rate;
+		this.guard *= 1 - r;
+		this.strike *= 1 - r;
+		this.grab *= 1 - r;
+		this.dodge *= 1 - r;
+		this.jump *= 1 - r;
+		this.pounce *= 1 - r;
+		this[which] += r;
+	}
+}
+
+/** A reaction to something the opponent is doing: when to press what, and until when. */
+interface Defence {
+	kind: "parry" | "block" | "dodge" | "jab" | "back";
+	pressAt: number;
+	until: number;
+	dirX: number;
+	dirZ: number;
+}
+
+/** Something the AI does in open play for a while. */
+interface Intent {
+	kind: "approach" | "hover" | "back" | "guard" | "circle";
+	ticks: number;
+}
+
+/** What a fighter showing off makes sure to get round to (see `showcase`). */
+const SHOW_PIECES = ["charge", "stomp", "pounce", "fetch", "jumpIn", "tear", "aerial", "runUp"] as const;
+/** And the ways of finishing a grab, each of which it gets round to (the super hurl whenever the meter's full). */
+const SHOW_FINISHES = ["finish:throw", "finish:takedown", "finish:hurl"] as const;
+
+type Option =
+	| "string"
+	| "rush"
+	| "grab"
+	| "charge"
+	| "stomp"
+	| "pounce"
+	| "fetch"
+	| "jumpIn"
+	| "tear"
+	| "aerial"
+	| "runUp"
+	| "approach"
+	| "hover"
+	| "back"
+	| "guard"
+	| "circle";
+
+/** Ticks of reach a strike has, roughly, in metres between centres: hitbox, lunge and both bodies. */
+function reachOf(move: MoveDef): number {
+	const lunge = move.lunge ? (move.lunge.speed * (move.lunge.to - move.lunge.from)) / 60 : 0;
+	return move.hitbox.at[2] + move.hitbox.radius + lunge + 0.5;
+}
+
+const totalDamage = (p: ComboPath) => p.moves.reduce((sum, id) => sum + MOVES[id].damage, 0);
+const ends = (p: ComboPath) => MOVES[p.moves[p.moves.length - 1] as MoveId];
+const knocksAway = (m: MoveDef) => Boolean(m.launch || m.knockdown) || m.knockback[0] >= 5;
+/** Sends them flying fast enough to go through a wall. */
+const flings = (m: MoveDef) => Boolean(m.launch) && m.knockback[0] >= 7;
+
+/** An opponent this much higher or lower (metres) is on another level: something to climb to, or come down from. */
+const LEVEL_GAP = 2.2;
+/** Ticks after a throw before it thinks of throwing again, and before it's as keen on it as ever. */
+const THROW_REST: readonly [number, number] = [360, 840];
+
+/**
+ * The AI opponent. It plays through the same controller a person does:
+ * every tick it returns the buttons and stick it's pressing.
+ *
+ * - It sees the opponent late (by difficulty), so it reacts like a person:
+ *   slow wind-ups can be parried or dodged on reaction, quick jabs can't.
+ * - Every few ticks in open play it weighs its options (strings, grabs,
+ *   charged strikes, stomps, pounces, throwing things, moving about) and
+ *   picks one, loosely, so it isn't predictable.
+ * - It learns the opponent's habits and leans against them: more grabs
+ *   against a blocker, more parries against heavy hitters.
+ * - It uses the place: it drives the opponent into walls and cars, and
+ *   gets out of corners.
+ */
+export class FighterAI {
+	level: AiLevel;
+	readonly habits: Habits;
+	private readonly rng: Rng;
+	private readonly hands: Hands;
+	private readonly sight = new Sight();
+	private tick = 0;
+	private delay: number;
+	private nextThink = 0;
+	private defence: Defence | null = null;
+	/** The opponent action last reacted to (each is reacted to once). */
+	private reactedTo: Readonly<ActionState> | null = null;
+	private intent: Intent | null = null;
+	private circleDir = 1;
+	/** Closing in at a sprint: the tick it last held Dodge for it (it only keeps holding, never presses up close). */
+	private sprintedAt = -10;
+	/** The knockdown last decided on, and what to do about it. */
+	private downSeen: Readonly<ActionState> | null = null;
+	/** When it last threw something (it doesn't go straight for the next thing to throw). */
+	private threwAt = -THROW_REST[1];
+	/** The fire it's near: which prop, when it first was, and whether it runs from this one. */
+	private fire: { prop: number; since: number; runs: boolean } | null = null;
+	/** Its own knockdown: the one it has decided about, and the frame it gets up on (-1: it lies there). */
+	private downFor: Readonly<ActionState> | null = null;
+	private riseAt = -1;
+	private downPlan: "leg" | "stomp" | "wait" = "wait";
+	/** The opening last decided on (punish once per opening). */
+	private openingSeen: Readonly<ActionState> | null = null;
+	/** The early recovery (after landing a strike) it last decided whether to follow up. */
+	private followedFor: FighterState["noRepeat"] = null;
+	/** Chasing a launched opponent into the air. */
+	private chase = 0;
+	/** Hopping in with an air strike: ticks left. */
+	private jumpIn = 0;
+	/** Holding them: the way to push the stick to aim the throw (null: don't). */
+	private aim: { x: number; z: number } | null = null;
+	private aimFor: Readonly<ActionState> | null = null;
+	/** Holding them with a building in reach: this throw is going to be a hurl into it. */
+	private hurling = false;
+	/** Holding them with the super meter full: this one goes to the far wall. */
+	private superHurling = false;
+	/**
+	 * Showing off (cinematic mode): it goes for whatever it hasn't done yet.
+	 * Strings are played to the end, and each in turn; so is each way of
+	 * finishing a grab; and the things it does least (stomps, pounces,
+	 * charged blows, throwing what's lying about) come up until they've been seen.
+	 */
+	private showing = false;
+	private readonly shown = new Set<string>();
+	/** Everything it has ever shown (`shown` is cleared a part at a time, to go round again). */
+	private readonly everShown = new Set<string>();
+	private grabsShown = 0;
+	/** The string it's in the middle of showing (it counts as shown once its last move is thrown). */
+	private showingString: ComboPath | null = null;
+	/**
+	 * Showing off in the air: a high jump (off a building's wall, if there's
+	 * one to run up), a glide over to them, and something to finish with.
+	 */
+	private aerial: {
+		t: number;
+		/** Ticks crouched for the jump. */
+		crouch: number;
+		/** The way to a wall to run up first (null: straight up from here), and ticks spent on it. */
+		wall: { x: number; z: number } | null;
+		climbed: number;
+		leapt: boolean;
+		finish: "kick" | "stomp" | "tear";
+	} | null = null;
+	private aerialsShown = 0;
+	/** Showing off a run-up: sprinting at them from a long way off, to strike as it arrives (ticks of it so far; -1: not). */
+	private runningUp = -1;
+	/** Getting up: what to do as we rise, decided once per get-up, and until when. */
+	private rising: { kind: "guard" | "jab" | "dodge" | "stand"; until: number } | null = null;
+	private risingFor: Readonly<ActionState> | null = null;
+	/** Standing over them as they get up: the tick they'll be up, and what to do then. */
+	private wake: { rise: number; kind: "meaty" | "guard" | "grab" | "back"; done: boolean } | null = null;
+	private wakeFor: Readonly<ActionState> | null = null;
+	/** Where the last decision came from (for `doing`). */
+	private note = "";
+	/** The opponent was within reach last tick. */
+	private wasInReach = false;
+	/** Where it was a while ago, to notice being stuck. */
+	private stuckAt: { x: number; z: number; tick: number } = { x: 0, z: 0, tick: 0 };
+
+	constructor(
+		seed: number,
+		difficulty: Difficulty = "normal",
+		private readonly world?: Surroundings,
+	) {
+		this.level = AI_LEVELS[difficulty];
+		this.rng = new Rng(seed ^ 0x5bd1e995);
+		this.hands = new Hands(this.rng);
+		this.habits = new Habits(this.level.learn);
+		this.delay = this.rng.int(this.level.reaction[0], this.level.reaction[1]);
+	}
+
+	/** What it's up to, for debugging and the sparring report. */
+	get doing(): string {
+		if (this.defence) return `defending:${this.defence.kind}`;
+		if (this.hands.busy) return "plan";
+		if (this.intent) return this.intent.kind;
+		return `idle:${this.note}`;
+	}
+
+	setDifficulty(difficulty: Difficulty): void {
+		this.level = this.showing ? AI_SHOWCASE : AI_LEVELS[difficulty];
+	}
+
+	get showcase(): boolean {
+		return this.showing;
+	}
+
+	/** Showing off, or not (see AI_SHOWCASE). */
+	set showcase(on: boolean) {
+		if (on === this.showing) return;
+		this.showing = on;
+		if (on) this.level = AI_SHOWCASE;
+	}
+
+	/** What it has shown so far: the strings played to their end, and the rest of the set pieces. */
+	get shownSoFar(): readonly string[] {
+		return [...this.everShown];
+	}
+
+	/**
+	 * What it has still to show, of everything on its list: every string
+	 * played to its end, every set piece, every way of finishing a grab, the
+	 * super hurl, and a tear through the air.
+	 */
+	get showcaseLeft(): string[] {
+		const list = [
+			...[...GROUND_STRINGS, ...AIR_STRINGS].filter((p) => this.isWhole(p)).map((p) => p.inputs),
+			...SHOW_PIECES,
+			...SHOW_FINISHES,
+			"finish:superHurl",
+			"tear:air",
+			"wallRun",
+		];
+		return list.filter((k) => !this.everShown.has(k));
+	}
+
+	/** Carry on from what another has already shown (the same fighter, in the round before). */
+	resume(shown: readonly string[], grabs = 0, aerials = 0): void {
+		for (const k of shown) {
+			this.shown.add(k);
+			this.everShown.add(k);
+		}
+		this.grabsShown = grabs;
+		this.aerialsShown = aerials;
+	}
+
+	/** How many grabs and aerial routines it has gone for (to hand on, with `shownSoFar`). */
+	get turnsTaken(): readonly [number, number] {
+		return [this.grabsShown, this.aerialsShown];
+	}
+
+	think(self: Readonly<FighterState>, other: Readonly<FighterState>, props?: Readonly<Props>): InputFrame {
+		this.tick++;
+		this.sight.record(this.tick, other);
+		if (this.tick % 90 === 0) this.delay = this.rng.int(this.level.reaction[0], this.level.reaction[1]);
+		const seen = this.sight.ago(this.delay);
+		this.habits.observe(seen);
+		this.hands.throwChance = 0.04 + 0.06 * this.level.aggression;
+
+		if (self.action.kind === "throwProp") this.threwAt = this.tick;
+		// (Showing off: a string counts once its last move is on its way.)
+		if (this.showing) this.noteShown(self);
+		const breakOut = this.hands.escape(self, this.level.breakGrab);
+		if (breakOut) {
+			this.reset();
+			return breakOut;
+		}
+		if (self.koed || other.koed) return NEUTRAL;
+
+		// Something coming at us? Reacting to it comes first.
+		this.spotThreat(self, seen, props);
+		if (this.defence) return this.defend(self, other, seen);
+
+		// Something burning nearby is about to blow up: get clear of it first.
+		const clear = props ? this.clearOfFire(self, props) : null;
+		if (clear) return clear;
+
+		const aimed = this.aimThrow(self);
+		if (aimed) return aimed;
+		const chasing = this.chaseUp(self, other);
+		if (chasing) return chasing;
+		if (this.jumpIn > 0) return this.hopIn(self, other);
+		if (this.aerial) return this.aerialStep(self, other);
+		if (this.runningUp >= 0) return this.runUpStep(self, other);
+
+		const playing = this.hands.play(self, other, props);
+		if (playing) return playing;
+
+		// They're well above or below: go up after them, or glide down to them.
+		const level = this.changeLevel(self, seen);
+		if (level) return level;
+
+		if (self.action.kind === "getup") return this.wakeUp(self, other, seen);
+		if (this.rising && this.tick < this.rising.until) return this.risingStep(self, other, seen);
+		this.rising = null;
+		if (self.action.kind === "blockstun") return makeInput(0, 0, Button.Block);
+		if (self.action.kind === "guard") {
+			// Parried them: punish the daze.
+			if (self.action.connected) return this.punishParry(self, other);
+			if (this.intent?.kind !== "guard") {
+				this.note = "unguard";
+				return NEUTRAL;
+			}
+		}
+		if (self.action.kind === "knockdown") return this.quickRise(self);
+		// The dodge a sprint starts with: Dodge stays held through it (let go, it would be pressed again
+		// after, and that's another dodge), so it comes out of it running.
+		if (self.action.kind === "dodge" && this.sprintedAt === this.tick - 1) {
+			this.sprintedAt = this.tick;
+			const dx = seen.pos.x - self.pos.x;
+			const dz = seen.pos.z - self.pos.z;
+			const d = Math.hypot(dx, dz) || 1;
+			return makeInput(dx / d, dz / d, Button.Dodge);
+		}
+		if (self.action.kind !== "free" && self.action.kind !== "guard") {
+			this.note = self.action.kind;
+			return NEUTRAL;
+		}
+		return this.openPlay(self, other, seen, props);
+	}
+
+	/**
+	 * Knocked down: get straight up (by pressing something) and not lie there
+	 * to be stomped on, as often as this level defends itself, and as soon as
+	 * its reactions allow.
+	 */
+	private quickRise(self: Readonly<FighterState>): InputFrame {
+		const a = self.action;
+		if (a !== this.downFor) {
+			this.downFor = a;
+			this.riseAt = this.rng.chance(this.level.defend)
+				? FLOW.quickRise + this.rng.int(this.level.reaction[0], this.level.reaction[1])
+				: -1;
+		}
+		this.note = "down";
+		return this.riseAt >= 0 && a.frame >= this.riseAt ? makeInput(0, 0, Button.Dodge) : NEUTRAL;
+	}
+
+	private reset(): void {
+		this.hands.cancel();
+		this.defence = null;
+		this.intent = null;
+		this.chase = 0;
+		this.jumpIn = 0;
+		this.aerial = null;
+		this.runningUp = -1;
+	}
+
+	// ── Reacting ───────────────────────────────────────────────────────
+
+	/** Look at what the opponent is doing (as seen, late) and decide whether to react. */
+	private spotThreat(self: Readonly<FighterState>, seen: Seen, props?: Readonly<Props>): void {
+		if (this.defence) return;
+		const k = self.action.kind;
+		const canAct = k === "free" || k === "guard" || (k === "attack" && this.inRecovery(self));
+		if (!canAct || !self.grounded) return;
+		const dx = seen.pos.x - self.pos.x;
+		const dz = seen.pos.z - self.pos.z;
+		const dist = Math.hypot(dx, dz) || 1;
+		const lv = this.level;
+		const late = this.tick - seen.tick;
+
+		const thrown = props ? this.incoming(self, props) : null;
+		if (thrown !== null) {
+			if (this.rng.chance(lv.defend)) this.dodgeAt(self, seen, this.tick + Math.max(0, thrown - 6), true);
+			return;
+		}
+		if (seen.action === this.reactedTo) return;
+
+		if (seen.kind === "attack" && !seen.connected && seen.move) {
+			this.reactedTo = seen.action;
+			const move = MOVES[seen.move];
+			if (dist > reachOf(move) + 0.4) return;
+			if (seen.charging) {
+				// A charging strike: get out of its way, jab it before it's let go, or (worse) block it.
+				if (!this.rng.chance(lv.defend)) return;
+				if (dist < 1.5 && this.rng.chance(0.5)) this.defence = this.press("jab", this.tick, this.tick + 2, 0, 0);
+				else this.defence = this.press("back", this.tick, this.tick + 26, -dx / dist, -dz / dist);
+				this.hands.cancel();
+				return;
+			}
+			const untilActive = move.startup - seen.frame - late;
+			if (untilActive < 1) {
+				// Too late to see it coming: guard what's left of the string, sometimes.
+				if (this.rng.chance(lv.defend * 0.5)) this.blockFor(move, untilActive);
+				return;
+			}
+			if (!this.rng.chance(Math.min(0.97, lv.defend + 0.2 * this.habits.heavy))) return;
+			this.hands.cancel();
+			const parry = Math.min(0.95, lv.parry + 0.3 * this.habits.heavy);
+			if (this.rng.chance(parry)) {
+				// Press block just before it lands, inside the parry window.
+				const lead = this.rng.int(1, PARRY_WINDOW - 3);
+				const at = this.tick + Math.max(0, untilActive - lead);
+				this.defence = this.press("parry", at, at + PARRY_TAP + 4, 0, 0);
+			} else if (knocksAway(move) && this.rng.chance(0.5)) {
+				this.dodgeAt(self, seen, this.tick + Math.max(0, untilActive - 4), false);
+			} else {
+				this.blockFor(move, untilActive);
+			}
+			return;
+		}
+		if (seen.kind === "pounce" && dist < POUNCE.maxRange + 1) {
+			this.reactedTo = seen.action;
+			if (!this.rng.chance(lv.defend)) return;
+			this.hands.cancel();
+			// The leap comes at the end of the crouch: a strike or a dodge stops it.
+			const leapIn = POUNCE.crouch - seen.frame - late;
+			if (dist < 2.2) this.defence = this.press("jab", this.tick, this.tick + 2, 0, 0);
+			else this.dodgeAt(self, seen, this.tick + Math.max(0, leapIn + 4), true);
+			return;
+		}
+		if (seen.kind === "stomp" && Math.hypot(dx, dz) < 3.2) {
+			this.reactedTo = seen.action;
+			if (!this.rng.chance(lv.defend)) return;
+			this.hands.cancel();
+			this.defence = this.press("back", this.tick, this.tick + 30, -dx / dist, -dz / dist);
+			return;
+		}
+		if (seen.kind === "grab" && dist < 1.8 && lv.hitConfirm) {
+			// A grab reaching in: a strike beats it, if in time.
+			this.reactedTo = seen.action;
+			if (seen.frame + late < 4 && this.rng.chance(lv.defend * 0.6)) {
+				this.hands.cancel();
+				this.defence = this.press("jab", this.tick, this.tick + 2, 0, 0);
+			}
+		}
+	}
+
+	/** Ticks until a prop thrown by the opponent reaches us, if one is headed our way. */
+	private incoming(self: Readonly<FighterState>, props: Readonly<Props>): number | null {
+		for (let i = 0; i < props.count; i++) {
+			if (props.thrownBy(i) !== 1 - self.index) continue;
+			const p = props.position(i);
+			const v = props.velocity(i);
+			const rx = self.pos.x - p.x;
+			const rz = self.pos.z - p.z;
+			const speed2 = v.x * v.x + v.z * v.z;
+			if (speed2 < 1) continue;
+			const t = (rx * v.x + rz * v.z) / speed2;
+			if (t < 0 || t > 0.6) continue;
+			const missX = rx - v.x * t;
+			const missZ = rz - v.z * t;
+			if (Math.hypot(missX, missZ) > 1.6) continue;
+			// Seen late too: it has to be spotted, then reacted to.
+			const ticks = Math.round(t * 60);
+			if (ticks <= this.delay * 0.5) continue;
+			return ticks;
+		}
+		return null;
+	}
+
+	/**
+	 * An opponent up on a roof, or down in the street from one: get to them.
+	 * Going up, it walks to the wall, hops, and pushes into it (which runs up
+	 * it, and over the top). Coming down, it walks off the edge toward them
+	 * and glides in. Null when they're near enough its own height.
+	 */
+	private changeLevel(self: Readonly<FighterState>, seen: Seen): InputFrame | null {
+		if (self.action.kind !== "free") return null;
+		const up = seen.pos.y - self.pos.y;
+		const dx = seen.pos.x - self.pos.x;
+		const dz = seen.pos.z - self.pos.z;
+		const d = Math.hypot(dx, dz) || 1;
+		const x = dx / d;
+		const z = dz / d;
+		if (!self.grounded) {
+			// On the wall, or in the air below them: keep pushing their way.
+			if (self.wallRun || up > LEVEL_GAP) {
+				this.note = "climb";
+				return makeInput(x, z, 0);
+			}
+			// Falling, with them well below and some way off: glide.
+			if (self.vel.y < -1 && up < -LEVEL_GAP && d > 4) {
+				this.note = "glide";
+				return makeInput(x, z, Button.Jump);
+			}
+			return null;
+		}
+		if (up > LEVEL_GAP) {
+			this.hands.cancel();
+			this.intent = null;
+			this.note = "climb";
+			// At the wall (or under them): a hop, two ticks of Jump and let go, and keep pushing.
+			const atWall = this.world ? this.world.solidAlong(self.pos, x, z, 2) < 1.1 : d < 2;
+			return makeInput(x, z, (atWall || d < 1.5) && this.tick % 30 < 2 ? Button.Jump : 0);
+		}
+		if (up < -LEVEL_GAP && d > 1) {
+			this.hands.cancel();
+			this.intent = null;
+			this.note = "descend";
+			return makeInput(x, z, 0);
+		}
+		return null;
+	}
+
+	/**
+	 * A burning car or fuel drum within reach of its blast: run from it (as
+	 * often as this level defends itself, and only once it has had time to
+	 * notice the fire), dodging away at the last moment if still too close.
+	 */
+	private clearOfFire(self: Readonly<FighterState>, props: Readonly<Props>): InputFrame | null {
+		const k = self.action.kind;
+		if ((k !== "free" && k !== "guard") || !self.grounded) return null;
+		let fire = -1;
+		let near = Number.POSITIVE_INFINITY;
+		let reach = 0;
+		for (let i = 0; i < props.count; i++) {
+			if (!props.burning(i) || !props.present(i)) continue;
+			const radius = PROP_SPECS[props.kind(i)].explodes?.radius ?? 0;
+			const d = props.distanceTo(i, self.pos);
+			if (d < radius + 1 && d < near) {
+				fire = i;
+				near = d;
+				reach = radius;
+			}
+		}
+		if (fire < 0) {
+			this.fire = null;
+			return null;
+		}
+		if (this.fire?.prop !== fire) {
+			this.fire = { prop: fire, since: this.tick, runs: this.rng.chance(this.level.defend) };
+		}
+		if (!this.fire.runs || this.tick - this.fire.since < this.delay) return null;
+		this.hands.cancel();
+		this.intent = null;
+		this.note = "fire";
+		const p = props.position(fire);
+		let x = self.pos.x - p.x;
+		let z = self.pos.z - p.z;
+		const d = Math.hypot(x, z) || 1;
+		x /= d;
+		z /= d;
+		// Not into a wall: along it instead.
+		if (this.world && this.world.solidAlong(self.pos, x, z, 2.5) < 1.5) [x, z] = [-z, x];
+		// Still well inside the blast: a dodge covers the ground faster (and it can't touch them mid-dodge).
+		const dodge = near < reach * 0.6 && k === "free" && this.tick % 24 === 0;
+		return makeInput(x, z, dodge ? Button.Dodge : 0);
+	}
+
+	private press(kind: Defence["kind"], pressAt: number, until: number, dirX: number, dirZ: number): Defence {
+		return { kind, pressAt, until, dirX, dirZ };
+	}
+
+	private blockFor(move: MoveDef, untilActive: number): void {
+		this.hands.cancel();
+		const hits = (move.hits ?? 1) * (move.hitEvery ?? 0);
+		// Hold through the hit, and a while longer in case the string goes on (never short enough to whiff a parry).
+		const until = this.tick + Math.max(PARRY_TAP + 2, untilActive + move.active + hits + 10);
+		this.defence = this.press("block", this.tick, until, 0, 0);
+	}
+
+	/** Dodge sideways (or away), at a given tick. */
+	private dodgeAt(self: Readonly<FighterState>, seen: Seen, at: number, sideways: boolean): void {
+		this.hands.cancel();
+		const dx = seen.pos.x - self.pos.x;
+		const dz = seen.pos.z - self.pos.z;
+		const d = Math.hypot(dx, dz) || 1;
+		let x = sideways ? -dz / d : -dx / d;
+		let z = sideways ? dx / d : -dz / d;
+		if (sideways && this.rng.chance(0.5)) {
+			x = -x;
+			z = -z;
+		}
+		// Not into a wall.
+		if (this.world && this.world.solidAlong(self.pos, x, z, 3) < 2) {
+			x = -x;
+			z = -z;
+		}
+		this.defence = this.press("dodge", at, at + 1, x, z);
+	}
+
+	private defend(self: Readonly<FighterState>, other: Readonly<FighterState>, seen: Seen): InputFrame {
+		const d = this.defence as Defence;
+		const k = self.action.kind;
+		// Hit anyway, grabbed, knocked down: the reaction is moot.
+		if (k === "hitstun" || k === "launched" || k === "knockdown" || k === "held" || k === "stunned") {
+			this.defence = null;
+			return NEUTRAL;
+		}
+		if (this.tick < d.pressAt) return NEUTRAL;
+		switch (d.kind) {
+			case "parry":
+			case "block": {
+				if (k === "guard" && self.action.connected && d.kind === "parry") {
+					// Parried: straight on to punishing.
+					this.defence = null;
+					return this.punishParry(self, other);
+				}
+				const stillComing = seen.kind === "attack" && !seen.connected;
+				if (this.tick >= d.until && (!stillComing || d.kind === "parry")) {
+					this.defence = null;
+					return NEUTRAL;
+				}
+				return makeInput(0, 0, Button.Block);
+			}
+			case "dodge":
+				this.defence = null;
+				return makeInput(d.dirX, d.dirZ, Button.Dodge);
+			case "jab":
+				this.defence = null;
+				return makeInput(0, 0, Button.Punch);
+			case "back":
+				if (this.tick >= d.until) this.defence = null;
+				return makeInput(d.dirX, d.dirZ, 0);
+		}
+	}
+
+	private inRecovery(self: Readonly<FighterState>): boolean {
+		const a = self.action;
+		if (a.kind !== "attack") return false;
+		const move = MOVES[a.move as MoveId];
+		return a.frame >= move.startup + move.active && !this.hands.busy;
+	}
+
+	// ── Punishing ──────────────────────────────────────────────────────
+
+	/** The opponent is dazed from our parry: hit them with the best string we know. */
+	private punishParry(self: Readonly<FighterState>, other: Readonly<FighterState>): InputFrame {
+		if (!this.rng.chance(this.level.punish)) return NEUTRAL;
+		const pool = GROUND_STRINGS.filter((p) => p.moves.length >= 2 && !p.inputs.startsWith("←"));
+		this.startString(this.pickString(pool, false));
+		return this.hands.play(self, other) ?? NEUTRAL;
+	}
+
+	/** An opening they've left: a whiffed strike, a missed pounce, the crater after a stomp… */
+	private opening(seen: Seen, dist: number): boolean {
+		const late = this.tick - seen.tick;
+		const k = seen.kind;
+		if (k === "stunned" || k === "parryWhiff" || k === "pounceMiss" || k === "stompLand") return true;
+		if (k === "grab" && seen.frame + late > 12) return dist < AI_RANGE.rush;
+		if (k === "attack" && seen.move && !seen.connected) {
+			const move = MOVES[seen.move];
+			const now = seen.frame + late;
+			const left = totalFrames(move) - now;
+			return now > move.startup + move.active && left > 8;
+		}
+		return false;
+	}
+
+	// ── Open play ──────────────────────────────────────────────────────
+
+	private openPlay(
+		self: Readonly<FighterState>,
+		other: Readonly<FighterState>,
+		seen: Seen,
+		props?: Readonly<Props>,
+	): InputFrame {
+		const dx = seen.pos.x - self.pos.x;
+		const dz = seen.pos.z - self.pos.z;
+		const dist = Math.hypot(dx, dz) || 1;
+		const lv = this.level;
+
+		// They're down: stomp them, take a leg, or wait by them for when they get up.
+		this.note = "open";
+		if (seen.kind === "knockdown" || seen.kind === "getup") {
+			this.note = "down";
+			return this.whileDown(self, other, seen, dist);
+		}
+
+		// An opening: go for it.
+		if (seen.action !== this.openingSeen && this.opening(seen, dist) && dist < AI_RANGE.rush + 0.4) {
+			this.openingSeen = seen.action;
+			if (this.rng.chance(lv.punish)) {
+				this.intent = null;
+				const pool = GROUND_STRINGS.filter((p) =>
+					dist < AI_RANGE.close ? !p.inputs.startsWith("←") : p.inputs.startsWith("→"),
+				);
+				this.startString(this.pickString(pool, false));
+				return this.hands.play(self, other, props) ?? NEUTRAL;
+			}
+		}
+
+		// Our strike landed and we're free early (see FLOW): keep the pressure on with something else.
+		const freed = self.noRepeat;
+		if (freed && freed !== this.followedFor && this.tick < freed.until && !this.hands.busy) {
+			this.followedFor = freed;
+			const last = MOVES[freed.move];
+			if (!last.launch && !last.knockdown && dist < AI_RANGE.rush && this.rng.chance(lv.comboFinish * lv.aggression)) {
+				this.intent = null;
+				const pool = GROUND_STRINGS.filter(
+					(p) =>
+						p.moves[0] !== freed.move && (dist < AI_RANGE.close ? !p.inputs.startsWith("←") : p.inputs.startsWith("→")),
+				);
+				this.note = "follow";
+				this.startString(this.pickString(pool, false));
+				return this.hands.play(self, other, props) ?? NEUTRAL;
+			}
+		}
+
+		// They've just stepped into reach: that changes things, so think again now.
+		const inReach = dist < AI_RANGE.close * 1.15;
+		if (inReach && !this.wasInReach) this.nextThink = this.tick;
+		this.wasInReach = inReach;
+
+		if (this.intent && this.intent.ticks > 0 && this.tick < this.nextThink) {
+			this.intent.ticks--;
+			return this.moveFor(self, seen, dist);
+		}
+		this.nextThink = this.tick + this.rng.int(lv.thinkEvery[0], lv.thinkEvery[1]);
+		const choice = this.choose(self, seen, dist, props);
+		return this.doOption(choice, self, other, seen, dist, props);
+	}
+
+	/** Weigh every option and pick one, loosely. */
+	private choose(self: Readonly<FighterState>, seen: Seen, dist: number, props?: Readonly<Props>): Option {
+		const lv = this.level;
+		const h = this.habits;
+		const agg = lv.aggression * (self.hp < self.def.maxHp * 0.3 ? 0.75 : 1) * (seen.hp < seen.maxHp * 0.3 ? 1.25 : 1);
+		const theyGuard = seen.kind === "guard" || seen.kind === "blockstun";
+		const theyCarry = seen.holding >= 0;
+		// Coming at us: closing in fast, likely to swing.
+		const closing = (seen.vel.x * (self.pos.x - seen.pos.x) + seen.vel.z * (self.pos.z - seen.pos.z)) / dist > 2;
+		const wallBehindThem = this.wallBehind(seen.pos, seen.pos.x - self.pos.x, seen.pos.z - self.pos.z);
+		const wallBehindMe = this.wallBehind(self.pos, self.pos.x - seen.pos.x, self.pos.z - seen.pos.z);
+		const cornered = wallBehindMe < AI_RANGE.cornered;
+		// A building not far behind them: knock them through it.
+		const drive = this.buildingBehind(seen.pos, seen.pos.x - self.pos.x, seen.pos.z - self.pos.z) < AI_RANGE.drive;
+		// A building just behind us: a hip throw puts them through it.
+		const throwInto = this.buildingBehind(self.pos, self.pos.x - seen.pos.x, self.pos.z - seen.pos.z) < 4;
+		const close = dist < AI_RANGE.close;
+		const w: Partial<Record<Option, number>> = {};
+		// Up close it's rock-paper-scissors: a strike beats a grab, a guard beats a strike, a grab beats a guard.
+		if (close) {
+			w.string = (0.6 + agg) * (theyGuard ? 0.4 : 1) * (1 + 0.8 * h.grab) * (1 - 0.5 * h.guard);
+			w.grab =
+				0.45 *
+				(0.5 + agg) *
+				(1 + 2.5 * h.guard) *
+				(theyGuard ? 2.2 : 1) *
+				(1 - 0.6 * h.strike) *
+				(wallBehindMe < 3 ? 1.5 : 1);
+			w.guard =
+				0.6 * (1.4 - agg) * (1 + 1.5 * h.strike) * (closing ? 1.6 : 1) * (theyGuard ? 0.3 : 1) * (theyCarry ? 0 : 1);
+			w.back = 0.35 * (1.3 - agg) * (1 + h.grab) * (cornered ? 0.1 : 1);
+			w.charge = 0.15 * (1 + 2 * h.guard) * (1 - 0.6 * h.strike) * (wallBehindThem < AI_RANGE.wall ? 1.4 : 1);
+		} else if (dist < AI_RANGE.rush) {
+			w.rush = 0.7 * (0.5 + agg) * (theyGuard ? 0.5 : 1) * (theyCarry ? 2 : 1);
+			w.approach = 0.5 * (0.4 + agg) * (theyCarry ? 2 : 1);
+			w.hover = 0.8 * (1.3 - agg) * (1 + h.strike);
+			w.guard = 0.25 * (1 + h.strike) * (1.2 - agg);
+			w.charge = 0.12 * (1 + 2 * h.guard) * (1 - 0.6 * h.strike);
+			if (dist > 2.2) w.stomp = 0.12;
+			if (dist > 2.4) w.jumpIn = 0.1 * (1 - h.jump);
+		} else {
+			w.approach = 0.4 + agg;
+			w.hover = 0.5 * (1.2 - agg);
+			if (dist < 4.5) w.stomp = 0.15;
+			if (dist < 4.2) w.jumpIn = 0.12;
+		}
+		if (drive) {
+			if (w.string !== undefined) w.string *= 1.4;
+			if (w.rush !== undefined) w.rush *= 1.4;
+			if (w.charge !== undefined) w.charge *= 2.5;
+			if (w.hover !== undefined) w.hover *= 0.6;
+		}
+		if (throwInto && w.grab !== undefined) w.grab *= 2.5;
+		if (dist > POUNCE.minRange + 0.4 && dist < POUNCE.maxRange - 0.5) {
+			w.pounce = 0.25 * (1 + 2 * h.guard) * (1 - 0.5 * h.strike) * (1 - h.dodge);
+		}
+		if (props && dist > THROW.clearOf + 1.5 && this.hands.nearestLiftable(self, props, 9) >= 0) {
+			// (The street is full of things to throw: having just thrown one, it comes in and fights for a while.)
+			const rested = Math.min(
+				1,
+				Math.max(0, (this.tick - this.threwAt - THROW_REST[0]) / (THROW_REST[1] - THROW_REST[0])),
+			);
+			w.fetch = (0.3 + (dist > 6 ? 0.5 : 0)) * rested;
+		}
+		if (cornered && dist < 2.6) w.circle = 1.5;
+		// Tearing through: straight at them from a little way off, now and then; and whenever something
+		// solid stands between (a wall, a car), since through it is quicker than round it.
+		if (self.grounded && this.canTear(self)) {
+			if (dist > 3 && dist < 7.5) w.tear = 0.14 * agg;
+			const fx = (seen.pos.x - self.pos.x) / dist;
+			const fz = (seen.pos.z - self.pos.z) / dist;
+			if (this.world && dist > 2 && dist < 16 && this.world.solidAlong(self.pos, fx, fz, dist) < dist - 0.8) {
+				w.tear = 0.5 + agg;
+			}
+		}
+		if (this.showcase) {
+			// Showing off in the air, from far enough off to have somewhere to glide to (and again, until a
+			// wall has been run up and the air torn through).
+			if (self.grounded && dist > 5) {
+				w.aerial = this.everShown.has("wallRun") && this.everShown.has("tear:air") ? 0.2 : 1.2;
+			}
+			// And a run-up, from far enough off for the run to count for something.
+			if (self.grounded && dist > 9) w.runUp = 0.2;
+			// The meter's full: a grab now is the super hurl.
+			if (self.super >= 1 && w.grab !== undefined) w.grab *= 3;
+		}
+		// Showing off: what hasn't been seen yet is far the likeliest thing to come next.
+		if (this.showcase) {
+			for (const o of SHOW_PIECES) {
+				const x = w[o];
+				if (x !== undefined && !this.shown.has(o)) w[o] = Math.max(x, 0.25) * 5;
+			}
+			// A grab, while there's a way of finishing one still to be seen; a string, while there's one unplayed.
+			// (Or the super hurl, with the meter full.)
+			const finishes = SHOW_FINISHES.some((x) => !this.shown.has(x)) || !this.everShown.has("finish:superHurl");
+			if (finishes && dist < AI_RANGE.close * 1.15 && self.grounded) w.grab = Math.max(w.grab ?? 0, 0.5) * 3;
+			const unplayed = (o: "string" | "rush") =>
+				GROUND_STRINGS.some(
+					(p) => (o === "rush") === p.inputs.startsWith("→") && this.isWhole(p) && !this.shown.has(p.inputs),
+				);
+			// A hop in, while there's an air string unplayed.
+			if (AIR_STRINGS.some((p) => this.isWhole(p) && !this.shown.has(p.inputs))) {
+				w.jumpIn = Math.max(w.jumpIn ?? 0, 0.25) * (dist < 6 ? 5 : 1);
+			}
+			if (w.string !== undefined && unplayed("string")) w.string *= 1.6;
+			if (w.rush !== undefined && unplayed("rush")) w.rush *= 1.6;
+		}
+		return this.weighted(Object.entries(w) as [Option, number][]);
+	}
+
+	/**
+	 * Pick one of several things by weight. The less whimsical the AI, the
+	 * more it favours the heavier ones, but anything can come up.
+	 */
+	private weighted<T>(entries: readonly (readonly [T, number])[]): T {
+		const sharp = 1 + (1 - Math.min(1, this.level.whim)) * 2;
+		let total = 0;
+		const ws = entries.map(([o, x]) => {
+			const v = Math.max(0, x) ** sharp;
+			total += v;
+			return [o, v] as const;
+		});
+		let r = this.rng.next() * total;
+		for (const [o, v] of ws) {
+			r -= v;
+			if (r <= 0) return o;
+		}
+		return (ws[ws.length - 1] as readonly [T, number])[0];
+	}
+
+	private doOption(
+		o: Option,
+		self: Readonly<FighterState>,
+		other: Readonly<FighterState>,
+		seen: Seen,
+		dist: number,
+		props?: Readonly<Props>,
+	): InputFrame {
+		const lv = this.level;
+		this.intent = null;
+		if (o === "aerial") {
+			this.startAerial(self, seen);
+			return this.aerialStep(self, other);
+		}
+		if (o === "runUp") {
+			this.hands.cancel();
+			this.runningUp = 0;
+			return this.runUpStep(self, other);
+		}
+		switch (o) {
+			case "string":
+			case "rush": {
+				// (Showing off, the starters that step back are as good as any: they're all to be seen.)
+				const pool = GROUND_STRINGS.filter((p) =>
+					o === "string"
+						? !p.inputs.startsWith("←") || this.showcase || this.rng.chance(0.3)
+						: p.inputs.startsWith("→"),
+				);
+				const wall = this.wallBehind(seen.pos, seen.pos.x - self.pos.x, seen.pos.z - self.pos.z) < AI_RANGE.wall;
+				const drive = this.buildingBehind(seen.pos, seen.pos.x - self.pos.x, seen.pos.z - self.pos.z) < AI_RANGE.drive;
+				this.startString(this.pickString(pool, wall, drive));
+				return this.hands.play(self, other, props) ?? NEUTRAL;
+			}
+			case "grab": {
+				const wallBehindMe =
+					this.wallBehind(self.pos, self.pos.x - seen.pos.x, self.pos.z - seen.pos.z) < 3 ||
+					this.buildingBehind(self.pos, self.pos.x - seen.pos.x, self.pos.z - seen.pos.z) < 4;
+				// A hip throw lands them behind us: into the wall, if there is one.
+				const finish = wallBehindMe || this.rng.chance(0.5) ? Button.Punch : Button.Kick;
+				this.hands.grab(this.finishFor(finish));
+				return this.hands.play(self, other, props) ?? NEUTRAL;
+			}
+			case "charge": {
+				const button = this.rng.chance(0.5) ? Button.Punch : Button.Kick;
+				const startup = MOVES[button === Button.Punch ? "jab" : "frontKick"].startup;
+				// Harder AIs hold it to full power more often (and always with a building to send them through).
+				const drive = this.buildingBehind(seen.pos, seen.pos.x - self.pos.x, seen.pos.z - self.pos.z) < AI_RANGE.drive;
+				const full = drive || this.rng.chance(0.3 + 0.6 * lv.comboFinish);
+				const hold = full ? CHARGE.max + this.rng.int(0, 4) : this.rng.int(12, CHARGE.max - 6);
+				this.hands.chargeUp(button, startup + hold, true);
+				return this.hands.play(self, other, props) ?? NEUTRAL;
+			}
+			case "stomp":
+				this.hands.stomp(this.rng.int(30, 90), this.rng.int(0, 40));
+				return this.hands.play(self, other, props) ?? NEUTRAL;
+			case "pounce": {
+				const dx = seen.pos.x - self.pos.x;
+				const dz = seen.pos.z - self.pos.z;
+				return makeInput(dx / dist, dz / dist, Button.Grab);
+			}
+			case "tear":
+				return makeInput((seen.pos.x - self.pos.x) / dist, (seen.pos.z - self.pos.z) / dist, Button.Tear);
+			case "fetch":
+				if (props) this.hands.fetching = this.hands.nearestLiftable(self, props, 9);
+				return this.hands.play(self, other, props) ?? NEUTRAL;
+			case "jumpIn":
+				this.jumpIn = 70;
+				return this.hopIn(self, other);
+			default:
+				this.intent = { kind: o, ticks: this.rng.int(12, 40) };
+				if (o === "hover") this.circleDir = this.herd(self, seen) ?? (this.rng.chance(0.5) ? 1 : -1);
+				if (o === "approach") this.circleDir = this.herd(self, seen) ?? 0;
+				if (o === "circle") this.circleDir = this.rng.chance(0.5) ? 1 : -1;
+				return this.moveFor(self, seen, dist);
+		}
+	}
+
+	/** Choose a string from a pool: more damage is better, and a big finisher near a wall better still. */
+	private pickString(pool: readonly ComboPath[], wall: boolean, drive = false): ComboPath {
+		if (pool.length === 0) return GROUND_STRINGS[0] as ComboPath;
+		const lv = this.level;
+		const scored = pool.map((p) => {
+			const last = ends(p);
+			let s = totalDamage(p) * lv.comboFinish ** (p.moves.length - 1);
+			if (knocksAway(last)) s *= wall ? 1.8 : 1.15;
+			// A building behind them: finish with something that sends them flying through it.
+			if (drive) s *= flings(last) ? 3 : last.launch ? 1.5 : 0.7;
+			// A quick first hit is safer against someone who strikes a lot.
+			s /= 1 + MOVES[p.moves[0] as MoveId].startup / 20;
+			return [p, s] as const;
+		});
+		const best = Math.max(...scored.map(([, x]) => x));
+		if (this.showcase) return this.freshString(pool);
+		return this.weighted(scored.map(([p, x]) => [p, x / best] as const));
+	}
+
+	/** Could it tear through right now (the last one was long enough ago)? */
+	private canTear(self: Readonly<FighterState>): boolean {
+		return self.action.kind === "free" && (this.world?.tick ?? this.tick) >= self.tearRest;
+	}
+
+	/**
+	 * Showing off: tick off whatever it's seen to be doing right now. (Things
+	 * count when they happen, not when they're decided on: a string once its
+	 * last move is on its way, a throw once they're being thrown.)
+	 */
+	private noteShown(self: Readonly<FighterState>): void {
+		const a = self.action;
+		// (Into both: what's been seen this time round, and what's been seen at all.)
+		const shown = {
+			add: (k: string) => {
+				this.shown.add(k);
+				this.everShown.add(k);
+			},
+		};
+		const showing = this.showingString;
+		if (showing && a.kind === "attack" && a.move === showing.moves[showing.moves.length - 1]) {
+			shown.add(showing.inputs);
+			this.showingString = null;
+		}
+		if (a.kind === "attack") {
+			if (a.power !== undefined) shown.add("charge");
+			if (a.move && MOVES[a.move].air) shown.add("jumpIn");
+		}
+		if (a.kind === "throw") shown.add(a.hurl ? "finish:hurl" : "finish:throw");
+		else if (a.kind === "takedown") shown.add("finish:takedown");
+		else if (a.kind === "superHurl") shown.add("finish:superHurl");
+		else if (a.kind === "stomp") shown.add("stomp");
+		else if (a.kind === "pounce") shown.add("pounce");
+		else if (a.kind === "throwProp") shown.add("fetch");
+		else if (a.kind === "tear") shown.add(self.grounded ? "tear" : "tear:air");
+		if (self.gliding) shown.add("aerial");
+		if (self.wallRun && self.wallTicks > 8) shown.add("wallRun");
+		if (a.runUp !== undefined) shown.add("runUp");
+		// (Seen them all: round again. The same for the ways of finishing a grab.)
+		if (SHOW_PIECES.every((x) => this.shown.has(x))) for (const x of SHOW_PIECES) this.shown.delete(x);
+		if (SHOW_FINISHES.every((x) => this.shown.has(x))) {
+			for (const x of SHOW_FINISHES) this.shown.delete(x);
+			this.shown.delete("finish:superHurl");
+		}
+	}
+
+	/**
+	 * Showing off: a whole string from the pool that it hasn't played to its
+	 * end yet, if there's one to be had (and once they've all been played,
+	 * round again).
+	 */
+	private freshString(from: readonly ComboPath[]): ComboPath {
+		// (From close in, the starters that step back are to be seen too, wherever the choice came from.)
+		const close = from.some((p) => !p.inputs.startsWith("→") && !p.inputs.startsWith("air"));
+		const pool = close ? [...new Set([...from, ...GROUND_STRINGS.filter((p) => p.inputs.startsWith("←"))])] : from;
+		const whole = pool.filter((p) => this.isWhole(p));
+		const fresh = whole.filter((p) => !this.shown.has(p.inputs));
+		if (whole.length > 0 && fresh.length === 0) for (const p of whole) this.shown.delete(p.inputs);
+		return this.rng.pick(fresh.length > 0 ? fresh : whole.length > 0 ? whole : pool);
+	}
+
+	/** How to finish a grab: as it meant to; or, showing off, a throw, a takedown or a hurl, whichever hasn't been seen yet. */
+	private finishFor(meant: number): number {
+		if (!this.showcase) return meant;
+		const ways = [Button.Punch, Button.Kick, Button.Grab] as const;
+		const unseen = ways.filter((_, i) => !this.shown.has(SHOW_FINISHES[i] as string));
+		// (The first of those not yet seen; all seen, each in turn.)
+		return unseen.length > 0 ? (unseen[0] as number) : (ways[this.grabsShown++ % 3] as number);
+	}
+
+	/** Is this the whole of a string (nothing follows its last move), and not just the start of a longer one? */
+	private isWhole(p: ComboPath): boolean {
+		return (MOVES[p.moves[p.moves.length - 1] as MoveId].cancels ?? []).length === 0;
+	}
+
+	/** Start a string, dropping the end of it as a less practised player would. */
+	private startString(path: ComboPath): void {
+		let keep = 1;
+		while (keep < path.moves.length && (this.showcase || this.rng.chance(this.level.comboFinish))) keep++;
+		this.hands.string(path, keep, this.level.hitConfirm);
+		this.showingString = this.showcase ? path : null;
+	}
+
+	/** Showing off in the air: decide how (off a wall if one's near, and what to finish with). */
+	private startAerial(self: Readonly<FighterState>, seen: Seen): void {
+		this.hands.cancel();
+		this.intent = null;
+		// A building's wall within a short run, the nearest of the ways there are to look: up it first.
+		let wall: { x: number; z: number } | null = null;
+		let nearest = 7;
+		const toward = Math.atan2(seen.pos.x - self.pos.x, seen.pos.z - self.pos.z);
+		for (let k = 0; k < 8 && this.world?.buildingAlong; k++) {
+			const way = toward + (k * Math.PI) / 4;
+			const x = Math.sin(way);
+			const z = Math.cos(way);
+			const d = this.world.buildingAlong(self.pos, x, z, 7);
+			// (And nothing else in the way of getting to it.)
+			if (d < nearest && this.world.solidAlong(self.pos, x, z, 7) >= d - 0.3) {
+				nearest = d;
+				wall = { x, z };
+			}
+		}
+		// (Once a wall-run has been seen, every other time it's the plain jump.)
+		if (this.everShown.has("wallRun") && this.aerialsShown % 2 === 1) wall = null;
+		// What to finish with: a tear through the air if that's not been seen, an air string if there's one
+		// unplayed, and otherwise each in turn.
+		const turn = (["kick", "stomp", "tear"] as const)[this.aerialsShown % 3] ?? "kick";
+		const finish = !this.everShown.has("tear:air")
+			? "tear"
+			: AIR_STRINGS.some((p) => this.isWhole(p) && !this.shown.has(p.inputs))
+				? "kick"
+				: turn;
+		this.aerialsShown++;
+		this.aerial = { t: 0, crouch: wall ? 4 : this.rng.int(50, 70), wall, climbed: 0, leapt: false, finish };
+	}
+
+	/**
+	 * The next tick of it: crouch and leap (or run at the wall, hop onto it,
+	 * run up it and kick off), glide over to them once falling, and finish
+	 * with an air string, a stomp or a tear through the air.
+	 */
+	private aerialStep(self: Readonly<FighterState>, other: Readonly<FighterState>): InputFrame {
+		const plan = this.aerial;
+		if (!plan) return NEUTRAL;
+		plan.t++;
+		const dx = other.pos.x - self.pos.x;
+		const dz = other.pos.z - self.pos.z;
+		const d = Math.hypot(dx, dz) || 1;
+		const k = self.action.kind;
+		const landed = plan.leapt && self.grounded && self.airTicks === 0;
+		if (plan.t > 480 || (k !== "free" && k !== "stomp") || landed) {
+			this.aerial = null;
+			return NEUTRAL;
+		}
+		if (!self.grounded) plan.leapt = true;
+		if (self.grounded) {
+			const wall = plan.wall;
+			if (wall && !plan.leapt) {
+				// Run at the wall, and hop as it's reached (two ticks of Jump, and let go).
+				const gap = this.world ? this.world.solidAlong(self.pos, wall.x, wall.z, 3) : 0;
+				if (plan.t > 150) plan.wall = null;
+				return makeInput(wall.x, wall.z, gap < 1.1 && plan.t % 30 < 2 ? Button.Jump : 0);
+			}
+			// Crouch for the jump, creeping their way, then let go.
+			return makeInput(dx / d, dz / d, plan.t <= plan.crouch ? Button.Jump : 0);
+		}
+		// On the wall: up it for a while, then kick off.
+		const wall = plan.wall;
+		if (wall && (self.wallRun || plan.climbed === 0) && plan.climbed < 45) {
+			if (self.wallRun) plan.climbed++;
+			else if (self.vel.y < -2) plan.wall = null;
+			return makeInput(wall.x, wall.z, plan.climbed === 44 ? Button.Jump : 0);
+		}
+		// Rising: their way. Falling: gliding their way.
+		if (self.vel.y > 0.5) return makeInput(dx / d, dz / d, 0);
+		if (d < 2.6 || (self.pos.y - other.pos.y < 1.2 && self.gliding)) {
+			// Over them (or nearly down): the finish.
+			this.aerial = null;
+			if (plan.finish === "tear" && this.canTearNow(self)) return makeInput(dx / d, dz / d, Button.Tear);
+			if (plan.finish === "stomp" && self.pos.y - other.pos.y > 1.5) {
+				this.hands.stomp(0, this.rng.int(10, 30));
+				return this.hands.play(self, other) ?? NEUTRAL;
+			}
+			this.startString(this.freshString(AIR_STRINGS));
+			return this.hands.play(self, other) ?? NEUTRAL;
+		}
+		return makeInput(dx / d, dz / d, Button.Jump);
+	}
+
+	/**
+	 * Showing off a run-up: sprint straight at them (Dodge pressed once, far
+	 * off, and held: through the dodge it starts with, and on), and as it
+	 * comes into a rushing starter's reach, still sprinting, strike.
+	 */
+	private runUpStep(self: Readonly<FighterState>, other: Readonly<FighterState>): InputFrame {
+		const t = this.runningUp++;
+		const dx = other.pos.x - self.pos.x;
+		const dz = other.pos.z - self.pos.z;
+		const d = Math.hypot(dx, dz) || 1;
+		const k = self.action.kind;
+		// (Knocked out of it, gone on too long, got nowhere, or off the ground: leave it.)
+		if ((k !== "free" && k !== "dodge") || t > 300 || !self.grounded || (t > 40 && self.sprint === 0 && k === "free")) {
+			this.runningUp = -1;
+			return NEUTRAL;
+		}
+		if (d < AI_RANGE.rush - 0.2 && k === "free") {
+			this.runningUp = -1;
+			this.startString(this.freshString(GROUND_STRINGS.filter((p) => p.inputs.startsWith("→"))));
+			return this.hands.play(self, other) ?? NEUTRAL;
+		}
+		return makeInput(dx / d, dz / d, Button.Dodge);
+	}
+
+	/** Could it tear through right now, from the air or the ground? */
+	private canTearNow(self: Readonly<FighterState>): boolean {
+		return (this.world?.tick ?? this.tick) >= self.tearRest;
+	}
+
+	/** Moving about in open play: closing in, hovering just out of reach, backing off, circling, guarding. */
+	private moveFor(self: Readonly<FighterState>, seen: Seen, dist: number): InputFrame {
+		const intent = this.intent;
+		if (!intent) return NEUTRAL;
+		const dx = seen.pos.x - self.pos.x;
+		const dz = seen.pos.z - self.pos.z;
+		const fx = dx / dist;
+		const fz = dz / dist;
+		// Stuck against something: through it, if it's on the way to them and that can be done; or round it.
+		if (this.tick - this.stuckAt.tick > 40) {
+			const moved = Math.hypot(self.pos.x - this.stuckAt.x, self.pos.z - this.stuckAt.z);
+			this.stuckAt = { x: self.pos.x, z: self.pos.z, tick: this.tick };
+			if (moved < 0.15 && (intent.kind === "approach" || intent.kind === "back")) {
+				if (intent.kind === "approach" && self.grounded && this.canTear(self)) {
+					this.intent = null;
+					return makeInput(fx, fz, Button.Tear);
+				}
+				this.intent = { kind: "circle", ticks: 40 };
+				this.circleDir = -this.circleDir;
+			}
+		}
+		switch (intent.kind) {
+			case "approach": {
+				// Re-aim now and then (the line to them moves as both move).
+				if (intent.ticks % 15 === 0) this.circleDir = this.herd(self, seen) ?? this.circleDir;
+				if (dist < AI_RANGE.close * 0.9) {
+					// There: decide what to do about it straight away.
+					this.intent = null;
+					this.nextThink = this.tick;
+					return NEUTRAL;
+				}
+				// From a long way off, at a sprint: what it lands when it gets there hits the harder for it.
+				// (Dodge is pressed only from far off, and held from then on: pressed up close it would be a dodge.)
+				// (And only with its feet on the ground: in the air, Dodge is a stomp.)
+				const sprint = self.grounded && (dist > AI_RANGE.sprint || this.sprintedAt === this.tick - 1);
+				if (sprint) this.sprintedAt = this.tick;
+				// Coming in at an angle that puts their back to a building.
+				return makeInput(fx - fz * this.circleDir * 0.6, fz + fx * this.circleDir * 0.6, sprint ? Button.Dodge : 0);
+			}
+			case "back": {
+				if (this.world && this.world.solidAlong(self.pos, -fx, -fz, 2) < 1.2) {
+					this.intent = { kind: "circle", ticks: 30 };
+					return this.moveFor(self, seen, dist);
+				}
+				return makeInput(-fx, -fz, 0);
+			}
+			case "hover":
+			case "circle": {
+				// Sidestep round them, drifting to a comfortable distance. Lined up with a building
+				// behind them, press in instead: they give ground, back toward it.
+				const pressing = intent.kind === "hover" && this.circleDir === 0;
+				const want =
+					intent.kind === "circle"
+						? AI_RANGE.hover[1] + 0.6
+						: pressing
+							? AI_RANGE.close + 0.6
+							: (AI_RANGE.hover[0] + AI_RANGE.hover[1]) / 2;
+				const pull = Math.max(-1, Math.min(1, (dist - want) * 1.2));
+				const side = intent.kind === "circle" ? 1 : 0.55;
+				const sx = -fz * this.circleDir * side + fx * pull;
+				const sz = fx * this.circleDir * side + fz * pull;
+				if (this.world && this.world.solidAlong(self.pos, sx, sz, 1.5) < 0.9) this.circleDir = -this.circleDir;
+				return makeInput(sx, sz, 0);
+			}
+			case "guard":
+				return makeInput(0, 0, Button.Block);
+		}
+	}
+
+	/**
+	 * They're down: decide once per knockdown whether to stomp them, take a
+	 * leg, or wait close by. As they get up, it knows the rhythm of a get-up
+	 * and times what it does to the moment they're up: a strike landing right
+	 * then, a guard, a grab, or stepping back.
+	 */
+	private whileDown(self: Readonly<FighterState>, other: Readonly<FighterState>, seen: Seen, dist: number): InputFrame {
+		const lv = this.level;
+		if (seen.kind === "knockdown" && seen.action !== this.downSeen) {
+			this.downSeen = seen.action;
+			const r = this.rng.next();
+			this.downPlan = seen.floorPunished
+				? "wait"
+				: r < 0.35
+					? "leg"
+					: r < 0.55 + 0.2 * lv.aggression
+						? "stomp"
+						: "wait";
+			// No room to swing them by the leg (a wall or car beside them): stomp instead.
+			if (this.downPlan === "leg" && !this.roomToSwing(seen)) this.downPlan = "stomp";
+		}
+		const live = other.action.kind;
+		if (seen.kind === "knockdown" && !seen.floorPunished && live === "knockdown" && !other.action.floorPunished) {
+			if (this.downPlan === "leg") return this.hands.legSmash(self, other);
+			if (this.downPlan === "stomp" && dist > 1.2 && dist < 4) {
+				this.downPlan = "wait";
+				// Coming down just short of the body: the shockwave catches them, nobody stands on them.
+				this.hands.stomp(this.rng.int(20, 40), this.rng.int(0, 20), 1.2);
+				return this.hands.play(self, other) ?? NEUTRAL;
+			}
+		}
+		if (seen.kind === "getup" && seen.action !== this.wakeFor) {
+			this.wakeFor = seen.action;
+			const h = this.habits;
+			const kind = this.weighted([
+				["meaty", 0.3 + lv.aggression],
+				["guard", 0.6 * (1.2 - lv.aggression) * (1 + h.strike)],
+				["grab", 0.3 * (1 + 2 * h.guard)],
+				["back", 0.2],
+			] as const);
+			this.wake = { rise: seen.tick + (GETUP - seen.frame), kind, done: false };
+		}
+		const dx = seen.pos.x - self.pos.x;
+		const dz = seen.pos.z - self.pos.z;
+		const w = this.wake;
+		if (w && seen.kind === "getup") {
+			const left = w.rise - this.tick;
+			switch (w.kind) {
+				case "meaty":
+					// Pressed so the strike comes out just as they're up.
+					if (!w.done && left <= MOVES.jab.startup - 1 && dist < AI_RANGE.close + 0.2) {
+						w.done = true;
+						this.startString(
+							this.pickString(
+								GROUND_STRINGS.filter((p) => p.inputs.startsWith("P") || p.inputs.startsWith("K")),
+								false,
+							),
+						);
+						return this.hands.play(self, other) ?? NEUTRAL;
+					}
+					break;
+				case "grab":
+					if (!w.done && left <= 3 && dist < AI_RANGE.close) {
+						w.done = true;
+						this.hands.grab(this.finishFor(this.rng.chance(0.5) ? Button.Punch : Button.Kick));
+						return this.hands.play(self, other) ?? NEUTRAL;
+					}
+					break;
+				case "guard":
+					if (left <= 6) {
+						this.intent = { kind: "guard", ticks: 20 };
+						this.nextThink = this.tick + 20;
+						return makeInput(0, 0, Button.Block);
+					}
+					break;
+				case "back":
+					if (left <= 10) {
+						this.intent = { kind: "back", ticks: 18 };
+						this.nextThink = this.tick + 18;
+						return makeInput(-dx / dist, -dz / dist, 0);
+					}
+					break;
+			}
+		}
+		// Wait close by, off their feet (lying on their back, the feet point the way they face),
+		// clear of the body that's about to get up.
+		const want = w?.kind === "meaty" || w?.kind === "grab" ? 1.25 : 1.75;
+		const sx = seen.pos.x + Math.sin(seen.facing) * want - self.pos.x;
+		const sz = seen.pos.z + Math.cos(seen.facing) * want - self.pos.z;
+		const off = Math.hypot(sx, sz);
+		if (off < 0.2) return NEUTRAL;
+		// Going round them, not over them.
+		const across = dist < want * 0.9 ? 1 : 0;
+		return makeInput(sx / off - (across * dx) / dist, sz / off - (across * dz) / dist, 0);
+	}
+
+	/** Getting up: decide once what to do the moment we're up. */
+	private wakeUp(self: Readonly<FighterState>, other: Readonly<FighterState>, seen: Seen): InputFrame {
+		const a = self.action;
+		if (this.risingFor !== a) {
+			this.risingFor = a;
+			this.hands.cancel();
+			this.defence = null;
+			const lv = this.level;
+			const near = Math.hypot(seen.pos.x - self.pos.x, seen.pos.z - self.pos.z) < 2.2;
+			const kind = near
+				? this.weighted([
+						["guard", 0.8 * (1.3 - lv.aggression) * (1 + this.habits.strike)],
+						["jab", 0.25 + 0.4 * lv.aggression],
+						["dodge", 0.3],
+						["stand", 0.25 * (1 - lv.aggression)],
+					] as const)
+				: ("stand" as const);
+			this.rising = { kind, until: 0 };
+		}
+		const r = this.rising;
+		if (!r) return NEUTRAL;
+		// The last few frames of the get-up: buffer the press so it comes out right away.
+		if (a.frame < GETUP - 5) return NEUTRAL;
+		r.until = this.tick + (r.kind === "guard" ? 22 : 6);
+		return this.risingStep(self, other, seen);
+	}
+
+	private risingStep(self: Readonly<FighterState>, other: Readonly<FighterState>, seen: Seen): InputFrame {
+		const r = this.rising;
+		if (!r) return NEUTRAL;
+		const dx = seen.pos.x - self.pos.x;
+		const dz = seen.pos.z - self.pos.z;
+		const d = Math.hypot(dx, dz) || 1;
+		switch (r.kind) {
+			case "guard":
+				return makeInput(0, 0, Button.Block);
+			case "jab":
+				r.until = 0;
+				return makeInput(0, 0, Button.Punch);
+			case "dodge":
+				r.until = 0;
+				return makeInput(-dx / d, -dz / d, Button.Dodge);
+			case "stand":
+				void other;
+				return NEUTRAL;
+		}
+	}
+
+	// ── Combos into the air, hopping in, aiming throws ─────────────────
+
+	/** After a launcher lands, jump after them and finish in the air. */
+	private chaseUp(self: Readonly<FighterState>, other: Readonly<FighterState>): InputFrame | null {
+		const a = self.action;
+		if (this.chase === 0 && a.kind === "attack" && a.connected && other.action.kind === "launched") {
+			const move = MOVES[a.move as MoveId];
+			if (move.jumpCancel && a.frame >= move.startup + move.active && this.rng.chance(this.level.comboFinish * 0.8)) {
+				this.hands.cancel();
+				this.chase = 60;
+				return makeInput(0, 0, Button.Jump);
+			}
+		}
+		if (this.chase <= 0) return null;
+		this.chase--;
+		if (self.grounded && this.chase < 52) {
+			this.chase = 0;
+			return null;
+		}
+		if (!self.grounded && self.action.kind === "free") {
+			const d = Math.hypot(other.pos.x - self.pos.x, other.pos.z - self.pos.z);
+			if (d < 1.8 && Math.abs(other.pos.y - self.pos.y) < 1.4) {
+				this.chase = 0;
+				this.startString(this.rng.pick(AIR_STRINGS));
+				return this.hands.play(self, other) ?? NEUTRAL;
+			}
+		}
+		return NEUTRAL;
+	}
+
+	/** A short hop toward them, with an air strike as they come into reach. */
+	private hopIn(self: Readonly<FighterState>, other: Readonly<FighterState>): InputFrame {
+		this.jumpIn--;
+		const dx = other.pos.x - self.pos.x;
+		const dz = other.pos.z - self.pos.z;
+		const d = Math.hypot(dx, dz) || 1;
+		if (self.action.kind !== "free" || (self.grounded && this.jumpIn < 58)) {
+			this.jumpIn = 0;
+			return NEUTRAL;
+		}
+		if (self.grounded) {
+			// Crouch a moment (a low hop), then go.
+			return makeInput(dx / d, dz / d, this.jumpIn > 62 ? Button.Jump : 0);
+		}
+		if (d < 2.2 && self.vel.y < 2) {
+			this.jumpIn = 0;
+			this.startString(this.showcase ? this.freshString(AIR_STRINGS) : this.rng.pick(AIR_STRINGS));
+			return this.hands.play(self, other) ?? NEUTRAL;
+		}
+		return makeInput(dx / d, dz / d, 0);
+	}
+
+	/** Holding them: turn so the throw lands them in a wall or car, if one is near. */
+	private aimThrow(self: Readonly<FighterState>): InputFrame | null {
+		const a = self.action;
+		if (a.kind !== "hold") return null;
+		if (this.aimFor !== a) {
+			this.aimFor = a;
+			this.aim = null;
+			this.hurling = false;
+			// The meter's full: this is what it's for (now, or they keep it for the next grab).
+			// (Showing off: once, and again when the other ways of finishing a grab have had their turn.)
+			this.superHurling =
+				self.super >= 1 &&
+				(this.showcase ? !this.shown.has("finish:superHurl") : this.rng.chance(Math.max(0.5, this.level.punish)));
+			// A building within a hurl's reach: send them into it (as often as this level punishes).
+			// (Showing off, it's the list that says how this grab is finished, not what's standing near.)
+			if (!this.showcase && this.world?.buildingAlong && this.rng.chance(this.level.punish)) {
+				let near: number = HURL.reach;
+				for (let i = 0; i < 16; i++) {
+					const ang = (i / 16) * Math.PI * 2;
+					const x = Math.sin(ang);
+					const z = Math.cos(ang);
+					const d = this.world.buildingAlong(self.pos, x, z, HURL.reach);
+					if (d < near) {
+						near = d;
+						this.aim = { x, z };
+						this.hurling = true;
+					}
+				}
+			}
+			if (!this.hurling && this.world && this.level.punish >= 0.6) {
+				let best = 3.5;
+				for (let i = 0; i < 8; i++) {
+					const ang = (i / 8) * Math.PI * 2;
+					const x = Math.sin(ang);
+					const z = Math.cos(ang);
+					// A building wall counts for more than a car or lamp.
+					const b = this.world.buildingAlong?.(self.pos, x, z, 3.5) ?? 3.5;
+					const d = Math.min(this.world.solidAlong(self.pos, x, z, 3.5) + 1, b);
+					if (d < best) {
+						best = d;
+						this.aim = { x, z };
+					}
+				}
+			}
+		}
+		// (A press every other frame, from a moment after the catch: the swing aims itself.)
+		if (this.superHurling) return makeInput(0, 0, a.frame >= 3 && a.frame % 2 === 1 ? Button.Jump : 0);
+		if (!this.aim) return null;
+		// Facing away from where the stick points: the hip throw lands them that way.
+		const want = Math.atan2(-this.aim.x, -this.aim.z);
+		const off = Math.abs(Math.atan2(Math.sin(want - self.facing), Math.cos(want - self.facing)));
+		// Lined up (or out of time): a hurl is let go with Grab; otherwise the hands finish as they'd planned.
+		if (off < 0.25 || a.frame > 24) return this.hurling ? makeInput(this.aim.x, this.aim.z, Button.Grab) : null;
+		return makeInput(this.aim.x, this.aim.z, 0);
+	}
+
+	/**
+	 * Which way to circle so the opponent ends up with their back to the
+	 * nearest wall or car (to knock them into it): +1 or -1, or null if
+	 * there's nothing near enough to bother.
+	 */
+	private herd(self: Readonly<FighterState>, seen: Seen): number | null {
+		const world = this.world;
+		if (!world) return null;
+		// A building to put them through, if there's one in sight; otherwise the nearest wall or car.
+		const look = (range: number, along: (x: number, z: number) => number) => {
+			let best = range;
+			let at: { x: number; z: number } | null = null;
+			for (let i = 0; i < 16; i++) {
+				const ang = (i / 16) * Math.PI * 2;
+				const x = Math.sin(ang);
+				const z = Math.cos(ang);
+				const d = along(x, z);
+				if (d < best) {
+					best = d;
+					at = { x, z };
+				}
+			}
+			return at;
+		};
+		const target =
+			(world.buildingAlong &&
+				look(BUILDING_RANGE, (x, z) => world.buildingAlong?.(seen.pos, x, z, BUILDING_RANGE) ?? BUILDING_RANGE)) ??
+			look(HERD_RANGE, (x, z) => world.solidAlong(seen.pos, x, z, HERD_RANGE));
+		if (!target) return null;
+		// From us through them should point at it: turn the way that closes the angle.
+		const ux = seen.pos.x - self.pos.x;
+		const uz = seen.pos.z - self.pos.z;
+		const cross = ux * target.z - uz * target.x;
+		const dot = ux * target.x + uz * target.z;
+		// Lined up: hold the line (no circling).
+		if (dot > 0 && Math.abs(cross) < 0.25 * Math.hypot(ux, uz)) return 0;
+		// Circling sideways (perpendicular, by circleDir) moves us; moving us one way turns the line the other.
+		return cross > 0 ? -1 : 1;
+	}
+
+	/** Room to swing someone lying here by the leg: clear both ways along the line they lie on. */
+	private roomToSwing(seen: Seen): boolean {
+		if (!this.world) return true;
+		const x = Math.sin(seen.facing);
+		const z = Math.cos(seen.facing);
+		const need = LEG_SMASH.room + LEG_SMASH.leg + 0.4;
+		return this.world.solidAlong(seen.pos, x, z, need) >= need && this.world.solidAlong(seen.pos, -x, -z, need) >= need;
+	}
+
+	/** How far behind a point (looking along a direction) the nearest building wall is. */
+	private buildingBehind(from: Readonly<Vec3>, dirX: number, dirZ: number): number {
+		if (!this.world?.buildingAlong) return Number.POSITIVE_INFINITY;
+		return this.world.buildingAlong(from, dirX, dirZ, AI_RANGE.drive);
+	}
+
+	/** How far behind a point (looking along a direction) the nearest solid thing is. */
+	private wallBehind(from: Readonly<Vec3>, dirX: number, dirZ: number): number {
+		if (!this.world) return Number.POSITIVE_INFINITY;
+		return this.world.solidAlong(from, dirX, dirZ, 5);
+	}
+}

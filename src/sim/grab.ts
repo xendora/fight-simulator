@@ -1,0 +1,716 @@
+import { strengthOf, units } from "../content/damage";
+import { bodyScale, fighterHeight } from "../content/fighters";
+import {
+	FINISHES,
+	type FinishDef,
+	GRAB,
+	type GrabFinish,
+	HIP_THROW,
+	HURL,
+	LEG_SMASH,
+	SUPER_HURL,
+	smashPath,
+	throwArc,
+} from "../content/grabs";
+import { type CombatContext, hurt, isInFront, isInvulnerable } from "./combat";
+import { type FighterState, fall, forwardOf, freeAction, setAction } from "./fighter";
+import type { InputFrame } from "./input";
+import { DT } from "./time";
+import { angleDelta, type Vec3 } from "./vec";
+
+/** Fastest a held fighter is pulled into place, metres per tick. */
+const PULL = 0.12;
+
+/**
+ * Grab rules: catching, holding, the two finishes and breaking free.
+ * Starting a grab is in combat.ts with the other buttons; everything after
+ * the reach is here.
+ */
+
+/** Is this fighter in a state a grab can catch? Strikes and stagger protect; so does being off the ground. */
+function catchable(v: FighterState): boolean {
+	if (!v.grounded || isInvulnerable(v)) return false;
+	switch (v.action.kind) {
+		case "free":
+		case "guard":
+		case "parryWhiff":
+		case "stunned":
+		case "attack":
+		case "dodge":
+		case "landing":
+		case "grab":
+			return true;
+		default:
+			return false;
+	}
+}
+
+function reaching(f: FighterState): boolean {
+	const a = f.action;
+	return a.kind === "grab" && a.frame >= GRAB.startup && a.frame < GRAB.startup + GRAB.active;
+}
+
+function inReach(g: FighterState, v: FighterState): boolean {
+	const d = Math.hypot(v.pos.x - g.pos.x, v.pos.z - g.pos.z);
+	return (
+		d <= g.def.radius + v.def.radius + GRAB.reach * bodyScale(g.def) &&
+		Math.abs(v.pos.y - g.pos.y) < 0.5 &&
+		isInFront(g, v)
+	);
+}
+
+/**
+ * Check both fighters' grabs. Run after strikes are resolved, so a strike
+ * that lands the same tick wins. Two grabs catching each other cancel out.
+ */
+export function resolveGrabs(fighters: readonly [FighterState, FighterState], ctx: CombatContext): void {
+	// Someone lying on the floor can be taken by the ankle.
+	for (const g of fighters) {
+		const v = fighters[1 - g.index] as FighterState;
+		if (g.hitStop === 0 && reaching(g) && legGrabbable(g, v) && roomToSwing(g, v, ctx)) {
+			startLegSmash(g, v, ctx);
+			return;
+		}
+	}
+	const catches = fighters.filter((g) => {
+		const v = fighters[1 - g.index] as FighterState;
+		return g.hitStop === 0 && reaching(g) && catchable(v) && inReach(g, v);
+	});
+	if (catches.length === 2) {
+		breakFree(fighters[0], fighters[1], ctx);
+		return;
+	}
+	const g = catches[0];
+	if (!g) return;
+	const v = fighters[1 - g.index] as FighterState;
+	setAction(g, "hold", GRAB.holdMax);
+	setAction(v, "held");
+	for (const f of [g, v]) {
+		f.vel.x = 0;
+		f.vel.z = 0;
+		f.hitStop = GRAB.catchStop;
+	}
+	ctx.events.push({ type: "grabbed", tick: ctx.tick, attacker: g.index, victim: v.index, point: between(g, v) });
+}
+
+/** Holding, finishing and breaking free. Called after decide(), not during hit-stop. */
+export function decideGrab(f: FighterState, opp: FighterState, ctx: CombatContext): void {
+	const a = f.action;
+	switch (a.kind) {
+		case "hold": {
+			if (opp.action.kind !== "held") {
+				f.action = freeAction();
+				return;
+			}
+			const b = f.buffer;
+			// Jump, with the meter full: the super hurl.
+			if (f.jumpBuffer > 0 && superReady(f, ctx)) startSuperHurl(f, opp, ctx);
+			else if (b?.button === "Kick") startFinish(f, opp, "takedown", ctx);
+			else if (b?.button === "Punch" || b?.button === "Grab" || a.frame >= a.duration) {
+				// Grab again: the same throw, let go as a hurl.
+				const hurl = b?.button === "Grab";
+				startFinish(f, opp, "throw", ctx);
+				f.action.hurl = hurl;
+			}
+			return;
+		}
+		case "throw":
+		case "takedown": {
+			const fin = FINISHES[a.kind];
+			if (a.frame === fin.impact && opp.action.kind === "held") impact(f, opp, fin, ctx);
+			if (a.frame >= fin.duration) f.action = freeAction();
+			return;
+		}
+		case "superHurl": {
+			if (a.frame === SUPER_HURL.release && opp.action.kind === "held") letFly(f, opp, ctx);
+			if (a.frame >= SUPER_HURL.duration || (a.frame < SUPER_HURL.release && opp.action.kind !== "held")) {
+				f.action = freeAction();
+			}
+			return;
+		}
+		case "legSmash": {
+			const holding = opp.action.kind === "held" && opp.action.finish === "legSmash";
+			// Each smash once: its freeze holds the frame, so it would come round again.
+			const which = (LEG_SMASH.impacts as readonly number[]).indexOf(a.frame);
+			if (holding && which >= a.hits) {
+				a.hits = which + 1;
+				smash(f, opp, ctx);
+			}
+			if (holding && a.frame === LEG_SMASH.release) toss(f, opp);
+			if (a.frame >= LEG_SMASH.duration || (!holding && a.frame < LEG_SMASH.release)) f.action = freeAction();
+			return;
+		}
+		case "held": {
+			const k = opp.action.kind;
+			if (k !== "hold" && k !== "throw" && k !== "takedown" && k !== "legSmash" && k !== "superHurl") {
+				f.action = freeAction();
+			}
+			// Grabbed standing, a quick press breaks free; taken by the ankle off the floor, there's no escape.
+			else if (a.finish !== "legSmash" && a.frame < GRAB.breakWindow && f.buffer?.button === "Grab") {
+				breakFree(f, opp, ctx);
+			}
+			return;
+		}
+	}
+}
+
+/**
+ * Movement while grabbing or held, or null to leave it to combat.act().
+ * While holding, the stick picks where a throw will land: the grabber turns
+ * away from it, since a hip throw sends the victim over their back. The one
+ * held is kept in front of the grabber, facing them, and during a throw
+ * follows the hip throw's path exactly.
+ */
+export function actGrab(f: FighterState, opp: FighterState, input: InputFrame): Vec3 | null {
+	const a = f.action;
+	if (a.kind === "hold" && Math.hypot(input.moveX, input.moveZ) > 0.3) {
+		const want = Math.atan2(-input.moveX, -input.moveZ);
+		const step = f.def.turnRate * GRAB.holdTurn * DT;
+		f.facing += Math.max(-step, Math.min(step, angleDelta(f.facing, want)));
+		f.facing = Math.atan2(Math.sin(f.facing), Math.cos(f.facing));
+	}
+	if (a.kind === "throw") return throwerMove(f);
+	if (a.kind === "legSmash") return swingerMove(f);
+	if (a.kind === "superHurl") return spinnerMove(f);
+	if (a.kind === "launched" && a.rocket) return rocketMove(f);
+	if (a.kind !== "held") return null;
+	if (a.finish === "throw" && opp.action.kind === "throw") return thrownMove(f, opp);
+	if (a.finish === "superHurl" && opp.action.kind === "superHurl") return spunMove(f, opp);
+	if (a.finish === "legSmash" && opp.action.kind === "legSmash") return swungMove(f, opp);
+	const fwd = forwardOf(opp);
+	const gap = (GRAB.holdGap * (bodyScale(opp.def) + bodyScale(f.def))) / 2;
+	let dx = opp.pos.x + fwd.x * gap - f.pos.x;
+	let dz = opp.pos.z + fwd.z * gap - f.pos.z;
+	const d = Math.hypot(dx, dz);
+	if (d > PULL) {
+		dx *= PULL / d;
+		dz *= PULL / d;
+	}
+	f.facing = Math.atan2(-fwd.x, -fwd.z);
+	f.vel.x = 0;
+	f.vel.z = 0;
+	const m = fall(f);
+	return { x: dx, y: m.y, z: dz };
+}
+
+const smoothstep = (t: number) => t * t * (3 - 2 * t);
+const clamp01 = (t: number) => Math.min(1, Math.max(0, t));
+const pairScale = (a: FighterState, b: FighterState) => (bodyScale(a.def) + bodyScale(b.def)) / 2;
+
+/** The grabber steps in and turns their back into the victim. */
+function throwerMove(g: FighterState): Vec3 {
+	const a = g.action;
+	const dx = a.dirX ?? 0;
+	const dz = a.dirZ ?? 0;
+	const h = HIP_THROW;
+	const step = h.stepIn * bodyScale(g.def) * smoothstep(clamp01(a.frame / h.stepEnd));
+	const turn = smoothstep(clamp01((a.frame - h.turnFrom) / (h.turnTo - h.turnFrom)));
+	const facing = Math.atan2(-dx, -dz) + Math.PI * turn;
+	g.facing = Math.atan2(Math.sin(facing), Math.cos(facing));
+	g.vel.x = 0;
+	g.vel.z = 0;
+	const m = fall(g);
+	return { x: (a.originX ?? g.pos.x) - dx * step - g.pos.x, y: m.y, z: (a.originZ ?? g.pos.z) - dz * step - g.pos.z };
+}
+
+/** Where the throw has the victim on this frame, on the ground plane. */
+function thrownSpot(g: FighterState, v: FighterState, frame: number): { x: number; z: number } {
+	const a = g.action;
+	const dx = a.dirX ?? 0;
+	const dz = a.dirZ ?? 0;
+	const p = throwArc(frame);
+	const s = pairScale(g, v);
+	// Right of someone facing (dx, dz) is (-dz, dx).
+	return {
+		x: (a.originX ?? g.pos.x) + (dx * p.fwd - dz * p.side) * s,
+		z: (a.originZ ?? g.pos.z) + (dz * p.fwd + dx * p.side) * s,
+	};
+}
+
+/** The victim rides the throw: pulled off balance, loaded on the hip, rotated over it. */
+/** Frames over which a thrown body is eased onto the throw's path. */
+const THROW_EASE_IN = 4;
+
+function thrownMove(v: FighterState, g: FighterState): Vec3 {
+	const spot = thrownSpot(g, v, g.action.frame);
+	v.facing = Math.atan2(g.action.dirX ?? 0, g.action.dirZ ?? 0);
+	v.vel.x = 0;
+	v.vel.z = 0;
+	const m = fall(v);
+	// Onto the throw's path over its first few frames (wherever the hold had them), not in one jump.
+	const k = Math.min(1, (g.action.frame + 1) / THROW_EASE_IN);
+	return { x: (spot.x - v.pos.x) * k, y: m.y, z: (spot.z - v.pos.z) * k };
+}
+
+function startFinish(g: FighterState, v: FighterState, finish: GrabFinish, ctx: CombatContext): void {
+	setAction(g, finish, FINISHES[finish].duration);
+	g.buffer = null;
+	v.action.finish = finish;
+	v.action.finishFrom = v.action.frame;
+	if (finish === "throw") {
+		// Over the hip means they land behind where the grabber faces now.
+		const fwd = forwardOf(g);
+		for (const a of [g.action, v.action]) {
+			a.dirX = -fwd.x;
+			a.dirZ = -fwd.z;
+			a.originX = g.pos.x;
+			a.originZ = g.pos.z;
+		}
+	}
+	ctx.events.push({ type: "finish", tick: ctx.tick, who: g.index, finish });
+}
+
+/** A grab finish's damage in health points (the combo cap is applied when it lands). */
+function finishDamage(g: FighterState, fin: FinishDef): number {
+	return units(fin.damage) * g.def.power;
+}
+
+/** The throw lets go (they fly on), or the takedown hits the floor. */
+function impact(g: FighterState, v: FighterState, fin: FinishDef, ctx: CombatContext): void {
+	if (fin.id === "throw") {
+		release(g, v);
+		return;
+	}
+	v.vel.x = 0;
+	v.vel.z = 0;
+	const fwd = forwardOf(g);
+	g.hitStop = fin.hitStop;
+	hitFloor(v, g.index, fin, finishDamage(g, fin), fwd.x, fwd.z, ctx);
+}
+
+/**
+ * Let go at the top of the hip: the victim leaves from where the throw has
+ * them, at the speed they were already moving, and flies on spinning.
+ */
+function release(g: FighterState, v: FighterState): void {
+	const h = HIP_THROW;
+	const a = g.action;
+	const dx = a.dirX ?? 0;
+	const dz = a.dirZ ?? 0;
+	const sv = bodyScale(v.def);
+	const s = pairScale(g, v);
+	// The animation had them lifted this far by the hip; from here the simulation carries them.
+	// (Across the ground they're already in place; this tick's flight takes them on from there.)
+	const rise = (throwArc(h.release).up - h.start.up) * sv;
+	const hurl = a.hurl === true;
+	const damage = hurl ? units(HURL.damage) * g.def.power : finishDamage(g, FINISHES.throw);
+	const fwd = hurl ? HURL.speed.fwd : h.speed.fwd;
+	const up = hurl ? HURL.speed.up : h.speed.up;
+	v.pos.y += rise;
+	v.prevPos.y += rise;
+	setAction(v, "launched");
+	v.action.finish = "throw";
+	v.action.dirX = dx;
+	v.action.dirZ = dz;
+	v.action.landDamage = damage;
+	v.action.landKind = "throw";
+	v.action.spinFrom = h.over.pitch;
+	v.action.spinTo = h.landPitch;
+	v.action.hurl = hurl;
+	v.vel.x = dx * fwd * s;
+	v.vel.z = dz * fwd * s;
+	v.vel.y = up * sv;
+	v.grounded = false;
+}
+
+/** A thrown fighter hitting the floor: that's where a throw hurts. Run after the move, before afterMove(). */
+export function landThrow(f: FighterState, ctx: CombatContext): void {
+	const a = f.action;
+	if (a.kind !== "launched" || a.landDamage === undefined || !f.grounded || a.frame <= 2) return;
+	// Hurled, they don't stop where they come down: they slide on (and into whatever's there).
+	const slideX = a.hurl ? f.vel.x * HURL.slide : 0;
+	const slideZ = a.hurl ? f.vel.z * HURL.slide : 0;
+	f.vel.x = 0;
+	f.vel.z = 0;
+	const legSmash = a.landKind === "legSmash";
+	// A hip throw lands them on their back facing the way they flew, so the floor pushes them
+	// backward; a leg-smash toss flies them backward, so it pushes them on the way they flew.
+	const sign = legSmash ? 1 : -1;
+	const fin = legSmash ? LEG_SMASH.land : FINISHES.throw;
+	hitFloor(f, (1 - f.index) as 0 | 1, fin, a.landDamage, sign * (a.dirX ?? 0), sign * (a.dirZ ?? 0), ctx);
+	f.vel.x = slideX;
+	f.vel.z = slideZ;
+	// After a leg smash they can't be grabbed by the leg again before getting up (no loops).
+	if (legSmash && f.action.kind === "knockdown") f.action.floorPunished = true;
+}
+
+/**
+ * Damage, knockdown (or KO) and the impact, for a finish putting someone on
+ * the floor. (dirX, dirZ) is the way the impact pushes their body.
+ */
+function hitFloor(
+	v: FighterState,
+	by: 0 | 1,
+	fin: FinishDef,
+	damage: number,
+	dirX: number,
+	dirZ: number,
+	ctx: CombatContext,
+): void {
+	const dealt = hurt(v, damage, ctx);
+	v.koed = v.hp <= 0;
+	if (v.koed) {
+		setAction(v, "ko");
+		ctx.events.push({ type: "ko", tick: ctx.tick, victim: v.index, winner: by });
+	} else {
+		setAction(v, "knockdown", fin.down ?? 40);
+		ctx.events.push({ type: "knockdown", tick: ctx.tick, who: v.index });
+	}
+	v.hitStop = fin.hitStop;
+	const strength = strengthOf(fin.damage);
+	const point = { x: v.pos.x, y: v.pos.y + 0.2, z: v.pos.z };
+	// The floor stops them, so the body barely recoils (a full hit reaction would bend them through it).
+	v.lastHit = { tick: ctx.tick, dirX, dirZ, strength: strength * 0.3, height: 0.2, blocked: false };
+	ctx.events.push({
+		type: "hit",
+		tick: ctx.tick,
+		attacker: by,
+		victim: v.index,
+		move: fin.id,
+		damage: dealt,
+		counter: false,
+		launch: true,
+		combo: v.comboHits,
+		comboDamage: v.comboDamage,
+		point,
+		strength,
+	});
+}
+
+/** Lying on the floor, not yet punished there, with the grabber at their feet. */
+function legGrabbable(g: FighterState, v: FighterState): boolean {
+	if (v.action.kind !== "knockdown" || v.action.floorPunished || v.koed || !g.grounded) return false;
+	// Lying on their back, their feet are toward the way they face.
+	const fx = v.pos.x + Math.sin(v.facing) * LEG_SMASH.leg * bodyScale(v.def);
+	const fz = v.pos.z + Math.cos(v.facing) * LEG_SMASH.leg * bodyScale(v.def);
+	return Math.hypot(fx - g.pos.x, fz - g.pos.z) <= g.def.radius + LEG_SMASH.reach * bodyScale(g.def);
+}
+
+/**
+ * Is there room to swing them? The swing carries the body over the grabber's
+ * head from one side to the other, so it needs clear space both ways along
+ * it (low down too). Nobody is swung through a wall, a block or a car.
+ */
+function roomToSwing(g: FighterState, v: FighterState, ctx: CombatContext): boolean {
+	const room = ctx.room;
+	if (!room) return true;
+	let dx = v.pos.x - g.pos.x;
+	let dz = v.pos.z - g.pos.z;
+	const d = Math.hypot(dx, dz) || 1;
+	dx /= d;
+	dz /= d;
+	const need = LEG_SMASH.room * pairScale(g, v);
+	// From where the swing turns: the spot the grabber steps to (see startLegSmash).
+	const start = smashPath(0).pelvis.fwd * pairScale(g, v);
+	for (const lift of [0, -0.6]) {
+		const from = { x: v.pos.x - dx * start, y: g.pos.y + lift, z: v.pos.z - dz * start };
+		if (room(from, dx, dz, need) < need || room(from, -dx, -dz, need) < need) return false;
+	}
+	return true;
+}
+
+/**
+ * Take a fallen opponent by the ankle. The grabber steps to where the swing
+ * starts (so the ankle is in their hands) and turns them to face the grabber.
+ */
+function startLegSmash(g: FighterState, v: FighterState, ctx: CombatContext): void {
+	let dx = v.pos.x - g.pos.x;
+	let dz = v.pos.z - g.pos.z;
+	const d = Math.hypot(dx, dz);
+	if (d > 1e-3) {
+		dx /= d;
+		dz /= d;
+	} else {
+		dx = Math.sin(g.facing);
+		dz = Math.cos(g.facing);
+	}
+	const start = smashPath(0).pelvis.fwd * pairScale(g, v);
+	setAction(g, "legSmash", LEG_SMASH.duration);
+	g.action.dirX = dx;
+	g.action.dirZ = dz;
+	g.action.originX = v.pos.x - dx * start;
+	g.action.originZ = v.pos.z - dz * start;
+	g.facing = Math.atan2(dx, dz);
+	setAction(v, "held");
+	v.action.finish = "legSmash";
+	v.action.finishFrom = 0;
+	v.facing = Math.atan2(-dx, -dz);
+	for (const f of [g, v]) {
+		f.vel.x = 0;
+		f.vel.z = 0;
+		f.hitStop = 4;
+	}
+	ctx.events.push({ type: "grabbed", tick: ctx.tick, attacker: g.index, victim: v.index, point: { ...v.pos } });
+	ctx.events.push({ type: "finish", tick: ctx.tick, who: g.index, finish: "legSmash" });
+}
+
+/** The swinger plants at the swing's spot, facing along it. */
+function swingerMove(g: FighterState): Vec3 {
+	const a = g.action;
+	g.facing = Math.atan2(a.dirX ?? 0, a.dirZ ?? 0);
+	g.vel.x = 0;
+	g.vel.z = 0;
+	const m = fall(g);
+	let dx = (a.originX ?? g.pos.x) - g.pos.x;
+	let dz = (a.originZ ?? g.pos.z) - g.pos.z;
+	const d = Math.hypot(dx, dz);
+	if (d > 0.2) {
+		dx *= 0.2 / d;
+		dz *= 0.2 / d;
+	}
+	return { x: dx, y: m.y, z: dz };
+}
+
+/** The one swung goes where the swing has their body, across the ground (height is the pose's). */
+function swungMove(v: FighterState, g: FighterState): Vec3 {
+	const a = g.action;
+	const dx = a.dirX ?? 0;
+	const dz = a.dirZ ?? 0;
+	const p = smashPath(g.action.frame).pelvis.fwd * pairScale(g, v);
+	v.facing = Math.atan2(-dx, -dz);
+	v.vel.x = 0;
+	v.vel.z = 0;
+	const m = fall(v);
+	return { x: (a.originX ?? g.pos.x) + dx * p - v.pos.x, y: m.y, z: (a.originZ ?? g.pos.z) + dz * p - v.pos.z };
+}
+
+/** One of the smashes into the floor. */
+function smash(g: FighterState, v: FighterState, ctx: CombatContext): void {
+	const damage = hurt(v, units(LEG_SMASH.smash) * g.def.power, ctx);
+	const strength = strengthOf(LEG_SMASH.smash);
+	g.hitStop = LEG_SMASH.hitStop;
+	v.hitStop = LEG_SMASH.hitStop;
+	const point = { x: v.pos.x, y: v.pos.y + 0.2, z: v.pos.z };
+	v.lastHit = { tick: ctx.tick, dirX: 0, dirZ: 0, strength: strength * 0.3, height: 0.2, blocked: false };
+	ctx.events.push({ type: "slam", tick: ctx.tick, point: { x: v.pos.x, y: v.pos.y, z: v.pos.z }, strength });
+	ctx.events.push({
+		type: "hit",
+		tick: ctx.tick,
+		attacker: g.index,
+		victim: v.index,
+		move: "legSmash",
+		damage,
+		counter: false,
+		launch: false,
+		combo: v.comboHits,
+		comboDamage: v.comboDamage,
+		point,
+		strength,
+	});
+	if (v.hp <= 0) {
+		v.koed = true;
+		setAction(v, "ko");
+		ctx.events.push({ type: "ko", tick: ctx.tick, victim: v.index, winner: g.index });
+	}
+}
+
+/** Let go at the top of the last swing: they fly off the way the grabber faces and land on their back. */
+function toss(g: FighterState, v: FighterState): void {
+	const a = g.action;
+	const dx = a.dirX ?? 0;
+	const dz = a.dirZ ?? 0;
+	const p = smashPath(LEG_SMASH.release);
+	const sv = bodyScale(v.def);
+	const s = pairScale(g, v);
+	const rise = (p.pelvis.up - HIP_THROW.start.up) * sv;
+	v.pos.y += rise;
+	v.prevPos.y += rise;
+	setAction(v, "launched");
+	v.action.dirX = dx;
+	v.action.dirZ = dz;
+	v.action.landDamage = units(LEG_SMASH.land.damage) * g.def.power;
+	v.action.landKind = "legSmash";
+	v.action.spinFrom = p.pitch;
+	v.action.spinTo = -90;
+	v.vel.x = dx * LEG_SMASH.toss[0] * s;
+	v.vel.z = dz * LEG_SMASH.toss[0] * s;
+	v.vel.y = LEG_SMASH.toss[1] * sv;
+	v.grounded = false;
+}
+
+/** Is the super hurl theirs to use? (The meter's full, or it's free.) */
+export function superReady(f: Readonly<FighterState>, ctx: Readonly<CombatContext>): boolean {
+	return ctx.freeSuper === true || f.super >= 1;
+}
+
+/**
+ * The way to the boundary wall furthest from a point: straight at it (along
+ * x or z). Without an arena to measure, null.
+ */
+export function farWall(x: number, z: number, half: number | undefined): { x: number; z: number } | null {
+	if (half === undefined) return null;
+	// How far each wall is: +x, −x, +z, −z. (Ties go to the first, so the same throw always goes the same way.)
+	const ways = [
+		{ x: 1, z: 0, far: half - x },
+		{ x: -1, z: 0, far: half + x },
+		{ x: 0, z: 1, far: half - z },
+		{ x: 0, z: -1, far: half + z },
+	];
+	let best = ways[0] as (typeof ways)[number];
+	for (const w of ways) if (w.far > best.far + 1e-9) best = w;
+	return { x: best.x, z: best.z };
+}
+
+/**
+ * Start the super hurl: the grabber will swing them a full turn or so,
+ * ending up facing the furthest wall, and let go.
+ */
+function startSuperHurl(g: FighterState, v: FighterState, ctx: CombatContext): void {
+	const fwd = forwardOf(g);
+	const way = farWall(g.pos.x, g.pos.z, ctx.arenaHalf) ?? fwd;
+	const turn = angleDelta(g.facing, Math.atan2(way.x, way.z));
+	const from = g.facing;
+	setAction(g, "superHurl", SUPER_HURL.duration);
+	g.buffer = null;
+	g.jumpBuffer = 0;
+	g.action.dirX = way.x;
+	g.action.dirZ = way.z;
+	g.action.turnFrom = from;
+	// Round once on the way: the long way if that's nearer one turn, the short way plus a turn if not.
+	const side = turn >= 0 ? 1 : -1;
+	g.action.turnBy = Math.abs(turn) <= Math.PI / 2 ? turn + side * 2 * Math.PI : turn - side * 2 * Math.PI;
+	v.action.finish = "superHurl";
+	v.action.finishFrom = v.action.frame;
+	ctx.events.push({ type: "finish", tick: ctx.tick, who: g.index, finish: "superHurl" });
+}
+
+/** How far through its turn the swing is on a frame, 0 to 1: slow at first, fastest as they're let go. */
+export function swingTurn(frame: number): number {
+	return clamp01(frame / SUPER_HURL.release) ** SUPER_HURL.whip;
+}
+
+/** The swinger turns on the spot. */
+function spinnerMove(g: FighterState): Vec3 {
+	const a = g.action;
+	const facing = (a.turnFrom ?? g.facing) + (a.turnBy ?? 0) * swingTurn(a.frame);
+	g.facing = Math.atan2(Math.sin(facing), Math.cos(facing));
+	return coastStill(g);
+}
+
+function coastStill(f: FighterState): Vec3 {
+	f.vel.x = 0;
+	f.vel.z = 0;
+	const m = fall(f);
+	return { x: 0, y: m.y, z: 0 };
+}
+
+/** The one swung is carried round in front of the swinger, further out as the swing whips up. */
+function spunMove(v: FighterState, g: FighterState): Vec3 {
+	const fwd = forwardOf(g);
+	const t = clamp01(g.action.frame / SUPER_HURL.release);
+	const arm = SUPER_HURL.arm[0] + (SUPER_HURL.arm[1] - SUPER_HURL.arm[0]) * smoothstep(t);
+	const gap = ((GRAB.holdGap * (bodyScale(g.def) + bodyScale(v.def))) / 2) * arm;
+	v.facing = Math.atan2(-fwd.x, -fwd.z);
+	v.vel.x = 0;
+	v.vel.z = 0;
+	const m = fall(v);
+	// (Held up against a wall for a moment and then let past it, they catch the swing up over a few
+	// frames: never in one leap.)
+	const dx = g.pos.x + fwd.x * gap - v.pos.x;
+	const dz = g.pos.z + fwd.z * gap - v.pos.z;
+	const step = Math.hypot(dx, dz);
+	const k = step > SUPER_HURL.catchUp ? SUPER_HURL.catchUp / step : 1;
+	return { x: dx * k, y: m.y, z: dz * k };
+}
+
+/** Let go: they fly level at the far wall (see rocketMove), hurt a little already. */
+function letFly(g: FighterState, v: FighterState, ctx: CombatContext): void {
+	const dx = g.action.dirX ?? Math.sin(g.facing);
+	const dz = g.action.dirZ ?? Math.cos(g.facing);
+	const sv = bodyScale(v.def);
+	// Paid for now, as they go (if they'd broken free of the swing, the meter would still be there).
+	if (!ctx.freeSuper) g.super = 0;
+	setAction(v, "launched");
+	v.action.rocket = true;
+	v.action.dirX = dx;
+	v.action.dirZ = dz;
+	// (Level with where the thrower stands, so they meet the wall and not the sky above it.)
+	const level = Math.min(v.pos.y, g.pos.y) + SUPER_HURL.height * sv;
+	v.action.rocketY = ctx.wallTop === undefined ? level : Math.min(level, Math.max(0.3, ctx.wallTop - 2 * sv));
+	v.action.rocketProps = 0;
+	v.vel.x = 0;
+	v.vel.y = 0;
+	v.vel.z = 0;
+	v.grounded = false;
+	// Back first, the way they were held: facing the one who threw them.
+	v.facing = Math.atan2(-dx, -dz);
+	const point = { x: v.pos.x, y: v.pos.y + 1, z: v.pos.z };
+	ctx.events.push({ type: "superHurl", tick: ctx.tick, who: g.index, victim: v.index, point, dirX: dx, dirZ: dz });
+	rocketHit(v, SUPER_HURL.damage.release * g.def.power, point, 0.5, ctx);
+}
+
+/**
+ * A blow taken in a super hurl's flight (let go, through a wall, through a
+ * car, into the wall at the end): damage in units of X (the thrower's power already counted).
+ */
+export function rocketHit(v: FighterState, worth: number, point: Vec3, strength: number, ctx: CombatContext): void {
+	if (v.koed) return;
+	const damage = hurt(v, units(worth), ctx);
+	const by = (1 - v.index) as 0 | 1;
+	v.lastHit = {
+		tick: ctx.tick,
+		dirX: v.action.dirX ?? 0,
+		dirZ: v.action.dirZ ?? 0,
+		strength: strength * 0.5,
+		height: 1,
+		blocked: false,
+	};
+	ctx.events.push({
+		type: "hit",
+		tick: ctx.tick,
+		attacker: by,
+		victim: v.index,
+		move: "superHurl",
+		damage,
+		counter: false,
+		launch: true,
+		combo: v.comboHits,
+		comboDamage: v.comboDamage,
+		point,
+		strength,
+	});
+	if (v.hp <= 0) {
+		v.koed = true;
+		ctx.events.push({ type: "ko", tick: ctx.tick, victim: v.index, winner: by });
+	}
+}
+
+/**
+ * The flight of a super hurl: straight along its line, level, getting up
+ * to speed over the first frames. Gravity waits until something stops them.
+ */
+function rocketMove(v: FighterState): Vec3 {
+	const a = v.action;
+	const speed = SUPER_HURL.speed * Math.min(1, (a.frame + 1) / SUPER_HURL.ramp);
+	v.vel.x = (a.dirX ?? 0) * speed;
+	v.vel.z = (a.dirZ ?? 0) * speed;
+	// Up (or down) to the height of the flight over the first few metres.
+	const rise = (a.rocketY ?? v.pos.y) - v.pos.y;
+	v.vel.y = Math.max(-25, Math.min(25, rise * 12));
+	return { x: v.vel.x * DT, y: v.vel.y * DT, z: v.vel.z * DT };
+}
+
+/** Both stagger back out of the grab. `who` is the one who broke it. */
+function breakFree(who: FighterState, other: FighterState, ctx: CombatContext): void {
+	let nx = who.pos.x - other.pos.x;
+	let nz = who.pos.z - other.pos.z;
+	const d = Math.hypot(nx, nz) || 1;
+	nx /= d;
+	nz /= d;
+	for (const [f, sign] of [
+		[who, 1],
+		[other, -1],
+	] as const) {
+		setAction(f, "blockstun", GRAB.breakStagger);
+		f.buffer = null;
+		f.vel.x = (nx * sign * GRAB.breakPush) / f.def.weight;
+		f.vel.z = (nz * sign * GRAB.breakPush) / f.def.weight;
+		f.hitStop = GRAB.catchStop;
+	}
+	ctx.events.push({ type: "grabBreak", tick: ctx.tick, who: who.index, point: between(who, other) });
+}
+
+function between(a: FighterState, b: FighterState): Vec3 {
+	const y = Math.min(fighterHeight(a.def), fighterHeight(b.def)) * 0.72;
+	return { x: (a.pos.x + b.pos.x) / 2, y: (a.pos.y + b.pos.y) / 2 + y, z: (a.pos.z + b.pos.z) / 2 };
+}

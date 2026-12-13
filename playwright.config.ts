@@ -1,6 +1,9 @@
 import { defineConfig, devices } from "@playwright/test";
 
-const port = 5182;
+/** `E2E_PORT` moves the tests' server, so two checkouts can run them at once. */
+const port = Number(process.env.E2E_PORT) || 5182;
+/** With E2E_BUILD set, the tests run against the built game (as it's published), not the dev server. */
+const built = Boolean(process.env.E2E_BUILD);
 
 export default defineConfig({
 	testDir: "e2e",
@@ -24,7 +27,9 @@ export default defineConfig({
 	],
 	webServer: {
 		// --bypass-lock lets the tests run while a dev server is already open.
-		command: `npx vite --port ${port} --strictPort --bypass-lock`,
+		command: built
+			? `npx vite build && npx vite preview --port ${port} --strictPort`
+			: `npx vite --port ${port} --strictPort --bypass-lock`,
 		port,
 		reuseExistingServer: false,
 	},

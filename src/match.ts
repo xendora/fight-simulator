@@ -1,0 +1,128 @@
+/**
+ * A match: rounds, who has won how many, and what's going on right now
+ * (the "Round 1… Fight!" intro, the fight, the moment after a knockout,
+ * the result). It only keeps score and time; the app starts each round's
+ * fight and tells it how the round ended.
+ */
+
+export const MATCH = {
+	/** Rounds needed to win the match (best of three). */
+	roundsToWin: 2,
+	/** A round's time limit, seconds. */
+	roundSeconds: 90,
+	/** Seconds of "Round N" before "Fight!", and how long "Fight!" holds the fighters. */
+	announce: 1.5,
+	ready: 0.7,
+	/** Seconds after a round ends before the next one starts (the knockout plays out). */
+	afterRound: 3.6,
+	/** Seconds after the deciding knockout before the result comes up (longer: it's the big one). */
+	afterMatch: 4.6,
+	/** Most rounds a match can go (draws don't score), after which whoever is ahead wins. */
+	maxRounds: 5,
+} as const;
+
+/**
+ * Cinematic mode: the AI plays both fighters, and they show everything
+ * they can do. A round can't end in a knockout before `minSeconds` are up
+ * (until then no blow takes anyone's last sliver of health), and every blow
+ * does `damage` of what it would in a match, so a round runs a minute or
+ * two and the combos, throws and the rest all get their turn. Each fighter
+ * works down a list of everything it can do (`FighterAI.showcase`), and
+ * carries on down it from round to round.
+ */
+export const CINEMATIC = {
+	minSeconds: 30,
+	damage: 0.2,
+	roundSeconds: 150,
+	/** How well they both fight. */
+	level: "hard",
+} as const;
+
+export type MatchPhase = "intro" | "fight" | "roundOver" | "matchOver";
+/** How a round ended. */
+export type RoundEnd = "ko" | "time" | "draw";
+
+export interface RoundResult {
+	winner: 0 | 1 | null;
+	how: RoundEnd;
+	/** The winner took no damage at all. */
+	perfect: boolean;
+}
+
+/** What the match wants the app to do next, once a pause has run its course. */
+export type MatchStep = "startRound" | "showResult" | null;
+
+export class Match {
+	round = 1;
+	readonly wins: [number, number] = [0, 0];
+	phase: MatchPhase = "intro";
+	/** Seconds spent in the current phase. */
+	clock = 0;
+	/** How each round so far ended. */
+	readonly results: RoundResult[] = [];
+	/** The match's winner, once it's over (null: drawn). */
+	winner: 0 | 1 | null = null;
+
+	/** Are the fighters free to fight? (Not during the intro, or after the round is decided.) */
+	get fighting(): boolean {
+		return this.phase === "fight";
+	}
+
+	/** During the intro: "round" while the round is announced, then "fight". */
+	get call(): "round" | "fight" | null {
+		if (this.phase === "intro") return this.clock < MATCH.announce ? "round" : "fight";
+		return null;
+	}
+
+	/** The round that just ended. */
+	get last(): RoundResult | null {
+		return this.results[this.results.length - 1] ?? null;
+	}
+
+	/** The deciding round has been won. */
+	get decided(): boolean {
+		return this.phase === "matchOver" || (this.phase === "roundOver" && this.isOver());
+	}
+
+	/**
+	 * Move time on (real seconds). Returns what should happen now, if
+	 * anything: start the next round's fight, or show the result.
+	 */
+	update(dt: number): MatchStep {
+		this.clock += dt;
+		if (this.phase === "intro" && this.clock >= MATCH.announce + MATCH.ready) {
+			this.phase = "fight";
+			this.clock = 0;
+		} else if (this.phase === "roundOver") {
+			const over = this.isOver();
+			if (this.clock >= (over ? MATCH.afterMatch : MATCH.afterRound)) {
+				if (over) {
+					this.phase = "matchOver";
+					this.clock = 0;
+					this.winner = this.wins[0] === this.wins[1] ? null : this.wins[0] > this.wins[1] ? 0 : 1;
+					return "showResult";
+				}
+				this.round++;
+				this.phase = "intro";
+				this.clock = 0;
+				return "startRound";
+			}
+		}
+		return null;
+	}
+
+	/** The round's fight ended: a knockout, or time ran out. */
+	endRound(result: RoundResult): void {
+		if (this.phase !== "fight" && this.phase !== "intro") return;
+		this.results.push(result);
+		if (result.winner !== null) this.wins[result.winner]++;
+		this.phase = "roundOver";
+		this.clock = 0;
+	}
+
+	private isOver(): boolean {
+		return (
+			this.wins[0] >= MATCH.roundsToWin || this.wins[1] >= MATCH.roundsToWin || this.results.length >= MATCH.maxRounds
+		);
+	}
+}

@@ -1,0 +1,85 @@
+# Fight Simulator
+
+A superhero fighting game that runs in the browser: you against the AI, one on one, in a city block you can smash each other through. Every model, animation, effect and sound is generated in code, so there are no asset files.
+
+Built with Three.js (WebGPU, falling back to WebGL 2), Rapier physics, TypeScript and Vite.
+
+## Playing
+
+Pick **Fight** on the title screen, choose a fighter and how good the AI should be, and win two rounds out of three. **Training** puts you in front of a practice dummy instead. **Cinematic mode** is to watch: the AI plays both fighters, and they show everything they can do.
+
+| Keyboard  | Gamepad        |                                                                                                                      |
+| --------- | -------------- | -------------------------------------------------------------------------------------------------------------------- |
+| W A S D   | Stick or D-pad | Move                                                                                                                 |
+| Space     | A              | Jump (hold to leap higher). In the air: hold to glide; push into a building's wall to run up it                      |
+| J / K     | X / Y          | Punch / kick (hold to charge)                                                                                        |
+| I         | B              | Grab, then J to throw, K for a takedown, or I again to hurl them into a building                                     |
+| I, Space  | B, then A      | Super hurl, when your SUPER bar is full: through everything in the way, to the far wall                              |
+| I, then J | B, then X      | By a crate, a bench, a car or a bystander: pick it up (a bystander, by the neck), then throw it (a van takes Basalt) |
+| L         | RB / RT        | Block (tap just before a hit lands to parry)                                                                         |
+| Shift     | LB             | Dodge. Keep it held with a direction pushed: sprint. In the air: stomp                                               |
+| U         | LT             | Tear through: a dash straight through walls and cars, on the ground or in the air                                    |
+| M         |                | Full move list                                                                                                       |
+| Esc       | Start          | Pause                                                                                                                |
+
+The camera sits behind your fighter's back, a little to one shoulder, and looks past them at your opponent, so pushing forward goes at them. It never lets your fighter out of the picture, and it lifts to look over a car that would hide them. Buildings are solid to it and are never cut open or faded: with a wall behind you it swings round to the side where there is room (the controls turn with the picture), and in a corner with no room anywhere it comes in close and looks down. If a building hides your opponent, a marker over their head shows where they are. When your opponent ends up behind you, it waits a beat and then swings round to your back again. The fight behind the title screen is watched the same way, from behind one of its fighters. (Options has the older side-on view for your own fights, which frames both fighters by cutting open the buildings in the way.)
+
+A strike beats a grab, a block beats a strike, and a grab beats a block. Landing a hit lets you act again sooner, so different strikes link into each other; a dodge gets you out of a strike early, and a strike comes straight out of a dodge. Knocked down, press anything to get up at once.
+
+Shift dodges at once. Keep it held with a direction pushed and you come out of the dodge at a sprint, more than half as fast again. The longer the run, the harder the strike at the end of it: its damage is multiplied by how long you ran, up to double after two seconds, and from a second and a half it knocks them off their feet. Only the first strike off the run carries it (a pounce does too, and so does a flying kick if you jump), and it has to come within a moment of the run ending.
+
+U tears through: a moment gathered, then a dash along the way you push (or the way you face) that goes straight through whatever is in the way. A building's wall gets a hole the size of you, which is the way out of a building you've been knocked into, and the way into one. A car or a van is cut in two along the line you went through it on (across it, along it, corner to corner), and each part is a wreck of its own, as solid as the car was. Posts snap, and crates, bins and benches are sent flying. It works in the air too, level through it at the height you were. Your opponent in its path is knocked down (a guard facing it holds), and what it throws about hurts them if it hits: the pieces of wall for a moment after, and anything it sent flying as if you'd thrown it. It needs a moment's rest before the next.
+
+A blow that matters slows time for a beat: a counter-hit, a broken guard, the third hit of a combo (and every third after), the last move of a string, one of the heaviest blows. A super hurl slows it twice, as you let go and as they hit the far wall.
+
+Under each health bar is a SUPER bar, which fills as you deal damage and as you take it. Full, it pays for the super hurl: grab, then Space. You swing them round and let go at the far wall of the block, and nothing between stops them: they go through every building, car and crate on the way, each one hurting, and hit the wall hardest of all. In training the bar is always full.
+
+Anyone sent flying into a wall that holds is left dazed: back on their feet, they stand stunned for a moment. The walls round the block always hold.
+
+The fight leaves its mark. The ground craters under stomps, slams and blasts, and a body thrown across it ploughs a furrow. The walls round the block dent and crack where someone is flung into them. Every hit draws blood, more for a harder one, and shows as a wound on whoever took it. Craters and stains stay until the round ends.
+
+The city breaks. Its buildings are brick, concrete, stucco and glass, built of pieces about a metre across. Being thrown or kicked into one at speed puts you through the wall, heavy and charged strikes knock holes in walls, and a big stomp brings them down. A wrecked car burns for a moment and then blows up, and so do the red fuel drums: throw one, or knock someone into one. What comes out of a wall is rubble, not blocks: each piece breaks into a few lumps that come apart as they fall, with chips and dust, and the edge of the hole is left cracked and blackened.
+
+The street is full of people. Most of them stop to watch a fight, in a loose ring that moves with it; many have picked a side, and hold up a banner for their fighter. Others lean out of windows to watch. They all get out of the way when the fight comes at them, but the fight kills whoever it catches: anyone inside the blast of a stomp or an explosion, hit by a strike, by something thrown or by falling masonry, run into at a sprint, in the line of a super hurl, or leaning out of a window when its wall is smashed. A bystander isn't lifted like a crate: you seize them by the neck and hold them up at arm's length in one hand, kicking. Thrown, they die too (at your opponent, a bystander leaves them dazed). Anyone off their feet goes limp: head, arms and legs trail and flop as they're flung, and they lie however they land. The dead lie where they fell, in their blood, until the round ends. Only someone bumped at a run, or picked up and set down again, gets up.
+
+**Cinematic mode** is a match between the two AIs, made to be watched. Every blow does a fifth of its usual damage and nobody can be knocked out in the first thirty seconds, so a round runs a minute or two. Each fighter works down a list of everything it can do and ticks a thing off only when it has actually done it: every string played to its end (the air ones too), every way of finishing a grab, the super hurl, a charged blow, a stomp, a pounce, throwing what's lying about, a strike off a sprint, a run up a wall and a glide down, and tearing through on the ground and in the air. The list carries over from round to round, and a round that could decide the match can't end in a knockout while either of them still has something left on theirs (its clock still runs). The camera is behind one of them for a round, then the other.
+
+**Options** (on the title screen and the pause menu) has the camera and the graphics setting. Left on auto, it starts high and steps down if the machine can't keep up. Lower settings draw fewer pixels, then drop shadows and ink outlines. The fight itself is identical on every setting.
+
+## Running it
+
+Node 22.12 or newer is needed.
+
+```bash
+npm install
+```
+
+```bash
+npm run dev
+```
+
+Then open http://localhost:5180.
+
+## Building it for a website
+
+```bash
+npm run build
+```
+
+This writes the whole game to `dist/`: an HTML page and a handful of scripts, about 2 MB to download. It's a static site with relative paths, so the folder can be put on any web host, at any address, as it is. `npm run preview` serves it locally on port 5181 to try it.
+
+The physics engine and the renderer are in files of their own. They make up most of the download and only change when those libraries are updated, so a returning player's browser keeps them.
+
+## What it needs
+
+A current Chrome, Edge, Firefox or Safari with hardware acceleration on. The game says so plainly if the browser can't run it. A fight pauses when its tab is hidden.
+
+## Working on it
+
+```bash
+npm run check
+```
+
+runs the typecheck, the linter, the unit tests and the browser tests. `npm run test:release` runs the browser tests against the built game instead of the dev server.
+
+`npm run spar` has the AI fight itself many times and reports how the combat feels. `CLAUDE.md` describes the layout of the code, the project's rules and the other tools (the benchmark, the dev panel, the URL options).

@@ -4,11 +4,86 @@
 		<meta charset="utf-8" />
 		<meta name="viewport" content="width=device-width, initial-scale=1" />
 		<title>Fight Simulator</title>
+		<meta name="description" content="A superhero fighting game in the browser: smash through a city, one on one against the AI." />
+		<meta name="theme-color" content="#0b0d14" />
+		<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='12' fill='%230b0d14'/%3E%3Cpath d='M32 6l7 17 18-5-11 15 14 12-18 1 2 14-12-10-12 10 2-14-18-1 14-12L7 18l18 5z' fill='%23ffd34d' stroke='%23e8312b' stroke-width='3' stroke-linejoin='round'/%3E%3C/svg%3E" />
+		<style>
+			/* The loading screen: here, not in the stylesheet, so it's up before anything else has arrived. */
+			html,
+			body {
+				margin: 0;
+				height: 100%;
+				background: #0b0d14;
+			}
+			#loading {
+				position: fixed;
+				inset: 0;
+				z-index: 50;
+				display: grid;
+				place-content: center;
+				justify-items: center;
+				gap: 22px;
+				background: radial-gradient(ellipse at center, #1b2233, #0b0d14 70%);
+				color: #fff;
+				font-family: "Arial Black", Impact, system-ui, sans-serif;
+				transition: opacity 0.4s;
+			}
+			#loading.done {
+				opacity: 0;
+				pointer-events: none;
+			}
+			#loading h1 {
+				margin: 0;
+				font-size: clamp(40px, 9vw, 96px);
+				line-height: 0.9;
+				font-style: italic;
+				text-align: center;
+				color: #ffd34d;
+				text-shadow: 4px 4px 0 #e8312b, 7px 7px 0 #000;
+			}
+			#loading h1 span {
+				color: #fff;
+				font-size: 0.55em;
+				letter-spacing: 0.12em;
+			}
+			#loading .track {
+				width: min(320px, 70vw);
+				height: 10px;
+				border: 3px solid #000;
+				background: #2a3145;
+				overflow: hidden;
+			}
+			#loading-bar {
+				height: 100%;
+				background: #ffd34d;
+				transform-origin: left;
+				transform: scaleX(0.05);
+				transition: transform 0.3s;
+			}
+			#loading-doing {
+				margin: 0;
+				font: 600 14px system-ui, sans-serif;
+				letter-spacing: 0.04em;
+				color: #b9c2d6;
+			}
+		</style>
 	</head>
 	<body>
+		<div id="loading">
+			<h1>FIGHT<br /><span>SIMULATOR</span></h1>
+			<div class="track"><div id="loading-bar"></div></div>
+			<p id="loading-doing">Loading</p>
+		</div>
+		<noscript>The game needs JavaScript turned on.</noscript>
 		<div id="game"></div>
+		<div id="impact" class="impact"></div>
+		<div id="hud"></div>
+		<div id="menu" class="menu" hidden></div>
 		<pre id="stats" class="stats"></pre>
-		<div class="help">WASD / left stick: move · Space / A: jump · ` dev panel · P pause · N step</div>
+		<div class="help" id="help" hidden>
+			WASD move · Space jump (hold longer to leap higher: up to 8 m after 2 s) · J punch · K kick · → / ← + J or K for more starters · Hold J or K to charge · I grab, then J throw, K takedown, I again to hurl them, or Space for the super hurl to the far wall (tap I when grabbed to break free) · → I pounce · I at a fallen opponent's feet: leg smash · I by a crate, a car or a bystander: pick up, J throw · L block (tap just before a hit to parry and stun) · Shift dodge (keep it held with a direction to sprint: the longer the run, the harder the strike at the end of it; in the air: stomp, hold for more power) · U tear through (a dash through walls and cars, on the ground or in the air) · in the air: hold Space to glide, push into a building's wall to run up it<br />
+			<b>M move list</b> · Opponent: 6 AI (7 easy 8 normal 9 hard) · practice dummy 1 stand 2 block 3 parry 4 attack 5 wander · 0 watch AI vs AI · H hitboxes · R restart · ` dev panel
+		</div>
 		<div id="error" class="error" hidden></div>
 		<script type="module" src="/src/main.ts"></script>
 	</body>

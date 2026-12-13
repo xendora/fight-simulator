@@ -22,14 +22,7 @@ export function buildArena(arena: ArenaDef): THREE.Group {
 			});
 			materials.set(block.kind, material);
 		}
-		const mesh = new THREE.Mesh(
-			new THREE.BoxGeometry(
-				block.half.x * 2,
-				block.half.y * 2,
-				block.half.z * 2,
-			),
-			material,
-		);
+		const mesh = new THREE.Mesh(new THREE.BoxGeometry(block.half.x * 2, block.half.y * 2, block.half.z * 2), material);
 		mesh.position.set(block.center.x, block.center.y, block.center.z);
 		if (block.tiltX) mesh.rotation.x = block.tiltX;
 		mesh.castShadow = block.kind !== "ground";

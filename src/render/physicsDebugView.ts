@@ -28,10 +28,7 @@ export class PhysicsDebugView {
 			rgb[i * 3 + 1] = rgba[i * 4 + 1] as number;
 			rgb[i * 3 + 2] = rgba[i * 4 + 2] as number;
 		}
-		this.geometry.setAttribute(
-			"position",
-			new THREE.BufferAttribute(vertices, 3),
-		);
+		this.geometry.setAttribute("position", new THREE.BufferAttribute(vertices, 3));
 		this.geometry.setAttribute("color", new THREE.BufferAttribute(rgb, 3));
 		this.geometry.computeBoundingSphere();
 	}

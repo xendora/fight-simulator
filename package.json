@@ -16,6 +16,8 @@
 		"test": "vitest run",
 		"test:watch": "vitest",
 		"test:e2e": "playwright test",
+		"test:release": "E2E_BUILD=1 playwright test",
+		"spar": "vitest run --config vitest.spar.config.ts",
 		"check": "npm run typecheck && npm run lint && npm run test && npm run test:e2e"
 	},
 	"dependencies": {

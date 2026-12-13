@@ -1,16 +1,49 @@
-import { type ArenaDef, testArena } from "../content/arena";
-import { type FighterDef, placeholderFighters } from "../content/fighters";
+import { type ArenaBlock, type ArenaDef, testArena } from "../content/arena";
+import { isCity, SMASH, STRUCTURE, type StructureDef } from "../content/city";
+import { DAMAGE, strengthOf, units } from "../content/damage";
+import { bodyScale, type FighterDef, heroes } from "../content/fighters";
+import { MOBILITY } from "../content/flow";
+import { SUPER, SUPER_HURL, WALL_HIT } from "../content/grabs";
+import { MOVES, type MoveId } from "../content/moves";
+import { CUT, range, STOMP, TEAR } from "../content/power";
+import { BLAST, canLift, ON_FIGHTER, PROP_SPECS, THROW } from "../content/props";
 import {
+	act,
+	activeHitbox,
+	afterMove,
+	type CombatContext,
+	decide,
+	endTick,
+	hurt,
+	isInvulnerable,
+	landFromFall,
+	resolveHits,
+	tracksOpponent,
+} from "./combat";
+import { CROWD, Crowd, type WindowSpot } from "./crowd";
+import { Destruction, INTACT, LOOSE, type Section } from "./destruction";
+import type { SimEvent } from "./events";
+import {
+	type ActionKind,
+	ageBuffers,
 	centreOffset,
 	createFighter,
 	type FighterState,
 	faceToward,
 	finishMove,
-	planMove,
+	forwardOf,
+	freeAction,
+	readInput,
+	setAction,
 } from "./fighter";
+import { actGrab, decideGrab, landThrow, resolveGrabs, rocketHit } from "./grab";
 import type { InputFrame } from "./input";
 import { initPhysics, RAPIER, tiltXQuat, WORLD_GRAVITY } from "./physics";
+import { landPounce, resolvePounce } from "./pounce";
+import { FIGHTER_GROUPS, type PropBox, Props } from "./props";
 import { Rng } from "./rng";
+import { landStomp } from "./stomp";
+import { resolveTear, tearing } from "./tear";
 import { DT } from "./time";
 import type { Vec3 } from "./vec";
 
@@ -20,7 +53,35 @@ export interface SimOptions {
 	arena?: ArenaDef;
 	fighters?: [FighterDef, FighterDef];
 	seed?: number;
+	rules?: Partial<Rules>;
 }
+
+export interface Rules {
+	/** Training: health refills once a fighter has gone a moment without being hit. */
+	refillHealth: boolean;
+	/** A round's length in ticks (0: no limit). When it runs out, whoever has more of their health left wins. */
+	timeLimit: number;
+	/** Training: the super hurl needs no meter. */
+	freeSuper: boolean;
+	/**
+	 * Every blow does this share of its damage (1: all of it). For fights
+	 * that are meant to last: a show of everything the fighters can do.
+	 */
+	damageScale: number;
+	/** Nobody can be knocked out before this tick (0: no such rule): until then, a blow leaves them at least a sliver. */
+	noKoBefore: number;
+}
+
+/** Ticks without being hit before training refills health. */
+const REFILL_DELAY = 90;
+
+/**
+ * Fighters start this far above their spawn point and drop onto it. Starting
+ * exactly in contact makes the character controller treat the ground as
+ * already overlapping, and the fighter slowly sinks into it.
+ */
+const SPAWN_LIFT = 0.05;
+const lifted = (p: Vec3): Vec3 => ({ x: p.x, y: p.y + SPAWN_LIFT, z: p.z });
 
 /** Below this height a fighter is put back at their spawn point. */
 const FALL_LIMIT = -30;
@@ -38,11 +99,45 @@ export class Sim {
 	readonly fighters: [FighterState, FighterState];
 	/** Every input the simulation has consumed, one pair per tick. */
 	readonly inputLog: InputPair[] = [];
+	readonly rules: Rules;
+	/** Index of the fighter who won (by KO, or on health when time ran out), once someone has. */
+	winner: 0 | 1 | null = null;
+	/** Time ran out (with `winner` still null, the round was a draw). */
+	timeUp = false;
+	/** Events since the last drainEvents(). */
+	private events: SimEvent[] = [];
+	/** Destructible buildings, in a city. */
+	readonly destruction: Destruction | null = null;
+	/** Street props (cars, lamp posts, barriers, crates), in a city. */
+	readonly props: Props | null = null;
+	/** The people in the street, in a city. */
+	readonly crowd: Crowd | null = null;
+	private readonly crowdBoxes: PropBox[] = [];
+	/** Tearing through: the props each fighter's dash has already dealt with. */
+	private readonly torn: [Set<number>, Set<number>] = [new Set(), new Set()];
+	/** Pieces of wall a tear-through broke loose, while they're still dangerous: which chunk, whose dash, until which tick. */
+	private readonly shrapnel: { chunk: number; by: 0 | 1; until: number }[] = [];
+	/** Pieces of building lately broken loose (by anything), which kill the bystanders they land on: see `debrisOnCrowd`. */
+	private readonly falling: { chunk: number; until: number }[] = [];
+	/** How many of them have hit the opponent from each fighter's latest dash, and when the last did. */
+	private readonly struckByDebris: ({ tick: number; hits: number } | undefined)[] = [undefined, undefined];
+	private readonly fallen: number[] = [];
+	/** Until which tick each fighter has had enough of a building coming down on them. */
+	private readonly crushRest: [number, number] = [0, 0];
+	/** Scratch, for `offFighters`. */
+	private readonly probe: Vec3 = { x: 0, y: 0, z: 0 };
+	private readonly wayOff = { x: 1, z: 0 };
+	/** The colliders of the arena's own walls and blocks (which never break). */
+	private readonly arenaWalls = new Set<number>();
+	private readonly wallBlocks: ArenaBlock[] = [];
+	/** The height of the top of the boundary walls (undefined: there are none). */
+	private wallTop: number | undefined;
+	/** A super hurl in flight: the fighter passing through everything, and the props already knocked out of their way. */
+	private passing = false;
+	private readonly bored = new Set<number>();
 
 	private readonly world: InstanceType<typeof RAPIER.World>;
-	private readonly controller: InstanceType<
-		typeof RAPIER.KinematicCharacterController
-	>;
+	private readonly controller: InstanceType<typeof RAPIER.KinematicCharacterController>;
 	private readonly bodies: InstanceType<typeof RAPIER.RigidBody>[] = [];
 	private readonly colliders: InstanceType<typeof RAPIER.Collider>[] = [];
 	private disposed = false;
@@ -57,41 +152,60 @@ export class Sim {
 		this.seed = options.seed ?? 1;
 		this.rng = new Rng(this.seed);
 		this.arena = options.arena ?? testArena();
-		const defs = options.fighters ?? placeholderFighters();
+		const defs = options.fighters ?? heroes();
+		this.rules = {
+			refillHealth: false,
+			timeLimit: 0,
+			freeSuper: false,
+			damageScale: 1,
+			noKoBefore: 0,
+			...options.rules,
+		};
 
 		this.world = new RAPIER.World({ x: 0, y: WORLD_GRAVITY, z: 0 });
 		this.world.timestep = DT;
 
 		for (const block of this.arena.blocks) {
-			const desc = RAPIER.RigidBodyDesc.fixed().setTranslation(
-				block.center.x,
-				block.center.y,
-				block.center.z,
-			);
+			const desc = RAPIER.RigidBodyDesc.fixed().setTranslation(block.center.x, block.center.y, block.center.z);
 			if (block.tiltX) desc.setRotation(tiltXQuat(block.tiltX));
 			const body = this.world.createRigidBody(desc);
-			this.world.createCollider(
+			const collider = this.world.createCollider(
 				RAPIER.ColliderDesc.cuboid(block.half.x, block.half.y, block.half.z),
 				body,
 			);
+			// Walls and blocks: what a flung body slams into without breaking it.
+			if (block.kind === "wall" || block.kind === "block") {
+				this.arenaWalls.add(collider.handle);
+				this.wallBlocks.push(block);
+			}
+			if (block.kind === "wall")
+				this.wallTop = Math.min(this.wallTop ?? Number.POSITIVE_INFINITY, block.center.y + block.half.y);
 		}
 
-		const [s0, s1] = this.arena.spawns;
+		if (isCity(this.arena)) {
+			this.destruction = new Destruction(this.world, this.arena.structures);
+			// The people in the street (with their own generator: they never touch the fight's).
+			this.crowd = new Crowd(
+				this.arena.halfSize,
+				this.arena.structures.map((b) => ({ x: b.center.x, z: b.center.z, hx: b.size.x / 2, hz: b.size.z / 2 })),
+				CROWD.count,
+				this.seed,
+				this.arena.spawns,
+				windowSpots(this.arena.structures),
+			);
+			this.props = new Props(this.world, this.arena.props, this.crowd);
+		}
+
+		const [s0, s1] = this.arena.spawns.map(lifted) as [Vec3, Vec3];
 		const face0 = Math.atan2(s1.x - s0.x, s1.z - s0.z);
-		this.fighters = [
-			createFighter(0, defs[0], s0, face0),
-			createFighter(1, defs[1], s1, face0 + Math.PI),
-		];
+		this.fighters = [createFighter(0, defs[0], s0, face0), createFighter(1, defs[1], s1, face0 + Math.PI)];
 		for (const f of this.fighters) {
 			const body = this.world.createRigidBody(
-				RAPIER.RigidBodyDesc.kinematicPositionBased().setTranslation(
-					f.pos.x,
-					f.pos.y + centreOffset(f.def),
-					f.pos.z,
-				),
+				RAPIER.RigidBodyDesc.kinematicPositionBased().setTranslation(f.pos.x, f.pos.y + centreOffset(f.def), f.pos.z),
 			);
+			// (In a group of their own, so that a thing can be told to ignore fighters: see Props.slice.)
 			const collider = this.world.createCollider(
-				RAPIER.ColliderDesc.capsule(f.def.halfHeight, f.def.radius),
+				RAPIER.ColliderDesc.capsule(f.def.halfHeight, f.def.radius).setCollisionGroups(FIGHTER_GROUPS),
 				body,
 			);
 			this.bodies.push(body);
@@ -109,50 +223,1560 @@ export class Sim {
 	/** Advance exactly one tick. */
 	step(inputs: InputPair): void {
 		if (this.disposed) throw new Error("Sim was disposed");
-		const [a, b] = this.fighters;
-		for (const f of this.fighters) {
+		const fighters = this.fighters;
+		const [a, b] = fighters;
+		const destruction = this.destruction;
+		const ctx: CombatContext = {
+			tick: this.tick,
+			events: this.events,
+			room: (p, x, z, max) => this.solidAlong(p, x, z, max),
+			arenaHalf: this.arena.halfSize,
+			wallTop: this.wallTop,
+			freeSuper: this.rules.freeSuper,
+			damageScale: this.rules.damageScale,
+			noKoBefore: this.rules.noKoBefore,
+			world: destruction
+				? {
+						smash: (p, d, s) => this.smashAt(p, d, s),
+						blast: (p, r, power, by) => this.stompBlast(p, r, power, by),
+						pickUp: (f, opp) => this.pickUp(f, opp),
+						throwAt: (f, opp) => this.throwAt(f, opp),
+						putDown: (f) => this.putDown(f),
+					}
+				: undefined,
+		};
+
+		for (const f of fighters) {
 			f.prevPos.x = f.pos.x;
 			f.prevPos.y = f.pos.y;
 			f.prevPos.z = f.pos.z;
 			f.prevFacing = f.facing;
 		}
+		const hpBefore = fighters.map((f) => f.hp);
+		// Fighters in hit-stop are frozen this tick, but still read their buttons.
+		const frozen = fighters.map((f) => {
+			const isFrozen = f.hitStop > 0;
+			if (isFrozen) f.hitStop--;
+			return isFrozen;
+		});
+		for (const f of fighters) readInput(f, inputs[f.index]);
+		for (const f of fighters) {
+			if (frozen[f.index]) continue;
+			const other = fighters[1 - f.index] as FighterState;
+			decide(f, other, inputs[f.index], ctx);
+			decideGrab(f, other, ctx);
+		}
+		const want = fighters.map((f) => {
+			if (frozen[f.index]) return { x: 0, y: 0, z: 0 };
+			this.boreThrough(f, ctx);
+			this.tearThrough(f, ctx);
+			const input = inputs[f.index];
+			const move = actGrab(f, fighters[1 - f.index] as FighterState, input) ?? act(f, input);
+			const off = this.offPosts(f);
+			return off ? { x: move.x + off.x, y: move.y, z: move.z + off.z } : move;
+		});
 
-		const want = [planMove(a, inputs[0]), planMove(b, inputs[1])] as const;
 		// Split any fighter-vs-fighter overlap between the two moves...
-		const first = contactDepth(a, b, want[0], want[1]);
-		const da = first ? offset(want[0], first, -first.depth / 2) : want[0];
-		const db = first ? offset(want[1], first, first.depth / 2) : want[1];
-		let ma = this.collide(0, da);
-		let mb = this.collide(1, db);
+		const solid = isSolid(a) && isSolid(b);
+		const wa = want[0] as Vec3;
+		const wb = want[1] as Vec3;
+		const first = solid ? easeApart(contactDepth(a, b, wa, wb), a, b) : null;
+		const da = first ? offset(wa, first, -first.depth / 2) : wa;
+		const db = first ? offset(wb, first, first.depth / 2) : wb;
+		let ma = this.collide(0, da, frozen[0] as boolean);
+		let mb = this.collide(1, db, frozen[1] as boolean);
 		// ...and if a wall stopped one of them taking its share, the other takes the rest.
-		const rest = contactDepth(a, b, ma.moved, mb.moved);
+		const rest = solid ? easeApart(contactDepth(a, b, ma.moved, mb.moved), a, b) : null;
 		if (rest && rest.depth > 1e-4) {
-			ma = this.collide(0, offset(ma.moved, rest, -rest.depth));
-			const left = contactDepth(a, b, ma.moved, mb.moved);
-			if (left && left.depth > 1e-4)
-				mb = this.collide(1, offset(mb.moved, left, left.depth));
+			ma = this.collide(0, offset(ma.moved, rest, -rest.depth), frozen[0] as boolean);
+			const left = easeApart(contactDepth(a, b, ma.moved, mb.moved), a, b);
+			if (left && left.depth > 1e-4) mb = this.collide(1, offset(mb.moved, left, left.depth), frozen[1] as boolean);
 		}
 
 		const moves = [ma, mb];
-		for (let i = 0; i < 2; i++) {
-			const f = this.fighters[i] as FighterState;
-			const other = this.fighters[1 - i] as FighterState;
-			const input = inputs[i] as InputFrame;
-			const m = moves[i] as Collided;
-			finishMove(f, want[i] as Vec3, m.moved, m.grounded, input);
-			faceToward(f, other.pos);
+		for (const f of fighters) {
+			const i = f.index;
+			const other = fighters[1 - i] as FighterState;
+			if (!frozen[i]) {
+				const m = moves[i] as Collided;
+				const wasGrounded = f.grounded;
+				const fallSpeed = -f.vel.y;
+				const flying = { x: f.vel.x, y: f.vel.y, z: f.vel.z };
+				finishMove(f, m.asked, m.moved, m.grounded);
+				// (On a wall they turn to face it as they run up it: see wallRunning. Having turned for that
+				// this tick, they don't turn again for the opponent if the wall has just run out.)
+				const wasOnWall = f.wallRun !== null;
+				f.wallRun = this.wallFor(f, m.hits, inputs[i]);
+				this.hitBuildings(f, m, flying, ctx);
+				landFromFall(f, wasGrounded, fallSpeed, ctx);
+				landThrow(f, ctx);
+				landStomp(f, other, ctx);
+				landPounce(f);
+				afterMove(f, ctx);
+				if (tracksOpponent(f) && !(wasOnWall && f.action.kind === "free")) faceToward(f, other.pos);
+			}
 			if (f.pos.y < FALL_LIMIT) this.respawn(f);
 			const body = this.bodies[i] as InstanceType<typeof RAPIER.RigidBody>;
-			body.setNextKinematicTranslation({
-				x: f.pos.x,
-				y: f.pos.y + centreOffset(f.def),
-				z: f.pos.z,
-			});
+			body.setNextKinematicTranslation({ x: f.pos.x, y: f.pos.y + centreOffset(f.def), z: f.pos.z });
 		}
 
+		resolveHits(fighters, ctx);
+		this.strikeProps();
+		this.strikeWalls(ctx);
+		this.strikeArenaWalls(ctx);
+		resolveGrabs(fighters, ctx);
+		resolvePounce(fighters, ctx);
+		resolveTear(fighters, ctx);
+		for (const f of fighters) {
+			if (frozen[f.index]) continue;
+			ageBuffers(f);
+			endTick(f, ctx);
+		}
+		// The super meter: filled by damage dealt and by damage taken.
+		for (const f of fighters) {
+			const lost = (hpBefore[f.index] as number) - f.hp;
+			if (lost <= 0) continue;
+			// (By what the blows were worth, not by what a long fight's rules let through.)
+			const share = lost / f.def.maxHp / (this.rules.damageScale || 1);
+			const other = fighters[1 - f.index] as FighterState;
+			f.super = Math.min(1, f.super + share * SUPER.taken);
+			other.super = Math.min(1, other.super + share * SUPER.dealt);
+		}
+		for (const f of fighters) {
+			if (f.koed && this.winner === null) this.winner = (1 - f.index) as 0 | 1;
+			if (
+				this.rules.refillHealth &&
+				!f.koed &&
+				f.hp < f.def.maxHp &&
+				this.tick - f.lastHitTick > REFILL_DELAY &&
+				f.action.kind === "free"
+			) {
+				f.hp = f.def.maxHp;
+			}
+		}
+
+		// Time: whoever has more of their health left takes the round.
+		if (this.rules.timeLimit > 0 && !this.timeUp && this.winner === null && this.tick + 1 >= this.rules.timeLimit) {
+			this.timeUp = true;
+			const left = fighters.map((f) => f.hp / f.def.maxHp) as [number, number];
+			this.winner = Math.abs(left[0] - left[1]) < 1e-9 ? null : left[0] > left[1] ? 0 : 1;
+			this.events.push({ type: "timeUp", tick: this.tick, winner: this.winner });
+		}
+
+		this.holdProps();
+		this.missiles(ctx);
+		this.shrapnelHits(ctx);
+		this.explosions(ctx);
+		this.collapses(ctx);
+		this.knockAside();
+		this.props?.returnPeople();
+		this.offFighters();
 		this.world.step();
+		destruction?.afterStep();
+		this.props?.afterStep();
+		this.settleHalves();
+		this.stepCrowd();
 		this.inputLog.push([inputs[0], inputs[1]]);
 		this.tick++;
+	}
+
+	/**
+	 * A fighter who ran into building chunks this tick: flying fast into one
+	 * breaks through (keeping some speed) and, if they were sent flying,
+	 * hurts; slamming into one a little slower just hurts.
+	 */
+	private hitBuildings(f: FighterState, m: Collided, vel: Vec3, ctx: CombatContext): void {
+		const hits = m.hits;
+		const rocket = f.action.kind === "launched" && f.action.rocket === true;
+		if (hits.length === 0) {
+			// A super hurl stopped dead by something that isn't on record: that's the end of it all the same.
+			const asked = Math.hypot(m.asked.x, m.asked.z);
+			if (rocket && f.action.frame >= SUPER_HURL.ramp && Math.hypot(m.moved.x, m.moved.z) < asked * 0.3) {
+				const dir = { x: f.action.dirX ?? 0, z: f.action.dirZ ?? 0 };
+				const r = f.def.radius;
+				const point = { x: f.pos.x + dir.x * r, y: f.pos.y + centreOffset(f.def), z: f.pos.z + dir.z * r };
+				this.hitWall(f, { point, normal: { x: -dir.x, y: 0, z: -dir.z }, wall: true }, 0, ctx);
+			}
+			return;
+		}
+		// The hardest hit: speed straight into the face of what was hit.
+		let best: ChunkHit | null = null;
+		let into = 0;
+		for (const h of hits) {
+			const s = -(vel.x * h.normal.x + vel.y * h.normal.y + vel.z * h.normal.z);
+			// (A floor is ground to land on, like the street: only coming down on it very hard is a hit at all.)
+			if (h.floor && s < SMASH.floorSpeed) continue;
+			if (s > into) {
+				into = s;
+				best = h;
+			}
+		}
+		if (!best) return;
+		if (best.wall) {
+			this.hitWall(f, best, into, ctx);
+			return;
+		}
+		// Flying, or skidding along the floor after a hard knock.
+		const skidding = (f.action.kind === "knockdown" || f.action.kind === "ko") && Math.hypot(vel.x, vel.z) > 1;
+		const thrown = f.action.kind === "launched" || skidding;
+		const flying = thrown || f.action.kind === "pounce" || (f.action.kind === "stomp" && f.action.plunging);
+		let broke = 0;
+		// One slam per flight: a car shoved along by the body doesn't get hit again and again.
+		const fresh = !f.action.slammed;
+		if (best.prop !== undefined) {
+			// A prop: dented or snapped and shoved by the body's momentum; the body stops.
+			if (flying && fresh && into >= SMASH.slamSpeed && this.slamProp(best.prop, best.point, vel, into, f)) {
+				// It gave way (a post snapped, a crate burst): on through it, a little slower, like a wall.
+				f.vel.x = vel.x * SMASH.throughKeeps;
+				f.vel.y = vel.y * SMASH.throughKeeps;
+				f.vel.z = vel.z * SMASH.throughKeeps;
+			}
+		} else if (flying && into >= SMASH.breakSpeed) broke = this.smashAt(best.point, vel, into);
+		if (broke > 0) {
+			// Through the wall: carry on, a little slower. (Through a floor: a good deal slower.)
+			const keeps = best.floor ? SMASH.floorKeeps : SMASH.throughKeeps;
+			f.vel.x = vel.x * keeps;
+			f.vel.y = vel.y * keeps;
+			f.vel.z = vel.z * keeps;
+			f.grounded = false;
+		}
+		if (thrown && fresh && into >= SMASH.slamSpeed && !f.koed) {
+			f.action.slammed = true;
+			const k = Math.min(1, (into - SMASH.slamSpeed) / (SMASH.fullSpeed - SMASH.slamSpeed));
+			const damage = hurt(f, units(SMASH.slamDamage[0] + (SMASH.slamDamage[1] - SMASH.slamDamage[0]) * k), ctx);
+			if (f.hp <= 0) {
+				f.koed = true;
+				ctx.events.push({ type: "ko", tick: ctx.tick, victim: f.index, winner: (1 - f.index) as 0 | 1 });
+			}
+			ctx.events.push({
+				type: "hit",
+				tick: ctx.tick,
+				attacker: (1 - f.index) as 0 | 1,
+				victim: f.index,
+				move: "wallSlam",
+				damage,
+				counter: false,
+				launch: true,
+				combo: f.comboHits,
+				comboDamage: f.comboDamage,
+				point: { ...best.point },
+				strength: Math.min(1, 0.3 + k),
+			});
+			// A building's wall that held leaves them as dazed as any other.
+			if (broke === 0 && best.prop === undefined) this.daze(f, k, ctx);
+		}
+		if (broke === 0 && thrown && into >= SMASH.slamSpeed && best.prop === undefined) {
+			const strength = Math.min(1, into / SMASH.fullSpeed);
+			ctx.events.push({ type: "smash", tick: ctx.tick, point: { ...best.point }, strength, chunks: 0 });
+		}
+	}
+
+	/**
+	 * A body flung into one of the arena's own walls (or blocks), which never
+	 * break: it hurts by the speed, cracks the wall, and leaves them dazed. A
+	 * super hurl ends here, with its heaviest blow.
+	 */
+	private hitWall(f: FighterState, hit: ChunkHit, into: number, ctx: CombatContext): void {
+		const a = f.action;
+		const other = this.fighters[1 - f.index] as FighterState;
+		if (a.kind === "launched" && a.rocket) {
+			a.rocket = false;
+			a.slammed = true;
+			f.vel.x = 0;
+			f.vel.y = 0;
+			f.vel.z = 0;
+			rocketHit(f, SUPER_HURL.damage.end * other.def.power, { ...hit.point }, 1, ctx);
+			f.hitStop = SUPER_HURL.hitStop;
+			ctx.events.push({
+				type: "wallCrack",
+				tick: ctx.tick,
+				point: { ...hit.point },
+				normal: { ...hit.normal },
+				strength: 1,
+			});
+			this.daze(f, 1, ctx);
+			return;
+		}
+		const skidding = (a.kind === "knockdown" || a.kind === "ko") && Math.hypot(f.vel.x, f.vel.z) > 1;
+		// (Only a wall's face: coming down on top of a block is a landing.)
+		if (Math.abs(hit.normal.y) > 0.5 || into < SMASH.slamSpeed || a.slammed) return;
+		if (a.kind !== "launched" && !skidding) return;
+		a.slammed = true;
+		const k = Math.min(1, (into - SMASH.slamSpeed) / (SMASH.fullSpeed - SMASH.slamSpeed));
+		ctx.events.push({
+			type: "wallCrack",
+			tick: ctx.tick,
+			point: { ...hit.point },
+			normal: { ...hit.normal },
+			strength: 0.35 + 0.65 * k,
+		});
+		if (f.koed) return;
+		const damage = hurt(f, units(SMASH.slamDamage[0] + (SMASH.slamDamage[1] - SMASH.slamDamage[0]) * k), ctx);
+		if (f.hp <= 0) {
+			f.koed = true;
+			ctx.events.push({ type: "ko", tick: ctx.tick, victim: f.index, winner: other.index });
+		}
+		ctx.events.push({
+			type: "hit",
+			tick: ctx.tick,
+			attacker: other.index,
+			victim: f.index,
+			move: "wallSlam",
+			damage,
+			counter: false,
+			launch: true,
+			combo: f.comboHits,
+			comboDamage: f.comboDamage,
+			point: { ...hit.point },
+			strength: Math.min(1, 0.3 + k),
+		});
+		this.daze(f, k, ctx);
+	}
+
+	/** A wall that held leaves them dazed (by how hard they hit it, 0..1): they stand stunned once they're up. */
+	private daze(f: FighterState, k: number, ctx: CombatContext): void {
+		if (f.koed || ctx.tick < f.wallRest || k < WALL_HIT.from) return;
+		f.dazed = Math.round(range(WALL_HIT.stun, k));
+		f.wallRest = ctx.tick + WALL_HIT.rest;
+		ctx.events.push({ type: "dazed", tick: ctx.tick, who: f.index, frames: f.dazed });
+	}
+
+	/**
+	 * A super hurl in flight: nothing between the one thrown and the far wall
+	 * stops them. Building walls ahead are smashed open, props knocked out of
+	 * the way (and wrecked), each costing them a little more.
+	 */
+	private boreThrough(f: FighterState, ctx: CombatContext): void {
+		const a = f.action;
+		if (a.kind !== "launched" || !a.rocket) return;
+		if (a.frame === 0) this.bored.clear();
+		if (f.koed || a.frame > SUPER_HURL.maxFrames) {
+			// Out cold on the way (or going nowhere): the rest is an ordinary fall.
+			a.rocket = false;
+			f.vel.x *= 0.4;
+			f.vel.z *= 0.4;
+			return;
+		}
+		const dir = { x: a.dirX ?? 0, y: 0, z: a.dirZ ?? 0 };
+		const mid = f.pos.y + centreOffset(f.def);
+		const power = (this.fighters[1 - f.index] as FighterState).def.power;
+		// Walls: a hole where they are, and one ahead, so the way is open before they get there.
+		// (What costs them is a building's outside walls, as ever: the walls between its rooms just go.)
+		let broke = 0;
+		for (const ahead of [0, SUPER_HURL.ahead]) {
+			const point = { x: f.pos.x + dir.x * ahead, y: mid, z: f.pos.z + dir.z * ahead };
+			if (this.smashAt(point, dir, SUPER_HURL.speed) > 0) broke += this.destruction?.outer ?? 0;
+		}
+		if (broke > 0) {
+			// One wall, however many frames it takes to get through all of it.
+			if (a.brokeAt === undefined || a.frame - a.brokeAt > SUPER_HURL.wallGap) {
+				rocketHit(f, SUPER_HURL.damage.wall * power, { x: f.pos.x, y: mid, z: f.pos.z }, 0.7, ctx);
+			}
+			a.brokeAt = a.frame;
+		}
+		const props = this.props;
+		if (!props) return;
+		const fling = SUPER_HURL.fling;
+		for (let i = 0; i < props.count; i++) {
+			if (this.bored.has(i) || !props.present(i) || props.personOf(i) >= 0 || props.heldBy(i) >= 0) continue;
+			const p = props.position(i);
+			const half = props.half(i);
+			const reach = Math.max(half.x, half.z);
+			const along = (p.x - f.pos.x) * dir.x + (p.z - f.pos.z) * dir.z;
+			if (along < -reach || along > SUPER_HURL.ahead + reach) continue;
+			const off = (p.x - f.pos.x) * dir.z - (p.z - f.pos.z) * dir.x;
+			if (Math.abs(off) > SUPER_HURL.bore + Math.min(half.x, half.z)) continue;
+			if (Math.abs(p.y - mid) > SUPER_HURL.bore + half.y) continue;
+			this.bored.add(i);
+			// Off to whichever side it's already on (dead centre: one side for odd, the other for even).
+			const side = Math.abs(off) > 0.05 ? Math.sign(off) : i % 2 === 0 ? 1 : -1;
+			const mass = props.mass(i);
+			const impulse = {
+				x: (dir.x * fling.along + dir.z * side * fling.side) * mass,
+				y: fling.up * mass,
+				z: (dir.z * fling.along - dir.x * side * fling.side) * mass,
+			};
+			const hit = props.hit(i, p, impulse, props.health(i));
+			this.propWasHit(i, p, 1, hit);
+			const counted = a.rocketProps ?? 0;
+			if (counted < SUPER_HURL.damage.maxProps) {
+				a.rocketProps = counted + 1;
+				rocketHit(f, SUPER_HURL.damage.prop * power, { x: p.x, y: mid, z: p.z }, 0.45, ctx);
+			}
+			if (f.koed) return;
+		}
+	}
+
+	/**
+	 * Tearing through (see TEAR): whatever is in the dash's way is broken as
+	 * they come to it. A building's wall gets a hole the size of them, and the
+	 * pieces go on ahead (dangerous to the opponent for a moment: see
+	 * `shrapnelHits`). A car or a van is cut in two. Posts snap. Anything
+	 * loose is sent flying, as dangerous as if it had been thrown.
+	 */
+	private tearThrough(f: FighterState, ctx: CombatContext): void {
+		if (!tearing(f)) return;
+		const a = f.action;
+		if (a.frame === TEAR.startup) this.torn[f.index]?.clear();
+		const dir = { x: a.dirX ?? 0, y: 0, z: a.dirZ ?? 0 };
+		const mid = f.pos.y + centreOffset(f.def);
+		// Walls: a hole where they are, and one ahead, so the way is open before they get there.
+		for (const ahead of [0, TEAR.ahead]) {
+			const point = { x: f.pos.x + dir.x * ahead, y: mid, z: f.pos.z + dir.z * ahead };
+			if (this.smashAt(point, dir, TEAR.speed, TEAR.hole) === 0 || !this.destruction) continue;
+			for (const chunk of this.destruction.loosened) {
+				this.shrapnel.push({ chunk, by: f.index, until: ctx.tick + TEAR.frames + TEAR.debris.frames });
+			}
+		}
+		const props = this.props;
+		const torn = this.torn[f.index];
+		if (!props || !torn) return;
+		const fling = TEAR.fling;
+		for (let i = 0; i < props.count; i++) {
+			if (torn.has(i) || !props.present(i) || props.personOf(i) >= 0 || props.heldBy(i) >= 0) continue;
+			const p = props.position(i);
+			const half = props.half(i);
+			const reach = Math.max(half.x, half.z);
+			const along = (p.x - f.pos.x) * dir.x + (p.z - f.pos.z) * dir.z;
+			if (along < -reach || along > TEAR.ahead + reach) continue;
+			const off = (p.x - f.pos.x) * dir.z - (p.z - f.pos.z) * dir.x;
+			if (Math.abs(off) > f.def.radius + reach) continue;
+			if (Math.abs(p.y - mid) > centreOffset(f.def) + half.y) continue;
+			torn.add(i);
+			// Off to whichever side it's already on (dead centre: one side for odd, the other for even).
+			const side = Math.abs(off) > 0.05 ? Math.sign(off) : i % 2 === 0 ? 1 : -1;
+			const spec = PROP_SPECS[props.kind(i)];
+			if (spec.breaks === "wreck") {
+				// A car, a van: cut in two along the line they went through it on, each part to its own side.
+				const other = props.slice(i, f.pos, dir.x, dir.z);
+				if (other >= 0) {
+					torn.add(other);
+					this.events.push({ type: "propSliced", tick: this.tick, prop: i, point: { ...p }, dirX: dir.x, dirZ: dir.z });
+					this.propWasHit(i, p, 1, { broke: true, damage: 0 });
+				} else if (props.sliced(i) && props.distanceTo(i, { x: f.pos.x, y: mid, z: f.pos.z }) < f.def.radius + 0.5) {
+					// What's left of one, torn through again: shoved out of the way.
+					const shove = CUT.shove;
+					props.part(i, {
+						x: dir.x * shove.along + dir.z * side * shove.side,
+						y: shove.up,
+						z: dir.z * shove.along - dir.x * side * shove.side,
+					});
+				}
+			} else if (spec.anchored || props.broken(i)) {
+				// A post or a hydrant: snapped off and knocked aside.
+				const mass = props.mass(i);
+				const impulse = {
+					x: (dir.x * fling.along + dir.z * side * fling.side) * mass,
+					y: fling.up * mass,
+					z: (dir.z * fling.along - dir.x * side * fling.side) * mass,
+				};
+				this.propWasHit(i, p, 1, props.hit(i, p, impulse, props.health(i)));
+			} else {
+				// Anything loose: sent flying ahead and aside, and as dangerous as if it had been thrown.
+				props.release(
+					i,
+					{
+						x: dir.x * fling.along + dir.z * side * fling.side,
+						y: fling.up,
+						z: dir.z * fling.along - dir.x * side * fling.side,
+					},
+					f.index,
+					this.tick,
+					true,
+				);
+				this.events.push({ type: "propThrow", tick: this.tick, who: f.index, prop: i });
+			}
+		}
+	}
+
+	/**
+	 * Nothing rests on a fighter. A prop that comes down on one (a van dropped
+	 * as its carrier is hit, a car a blast tumbles onto them) can't be held up
+	 * by their head; and with something solid inside the body it moves, the
+	 * character controller puts that body through the street to get it out.
+	 * So the prop gives way: it's solid to nothing of theirs until they're
+	 * clear of it (`settleHalves`), falls past them, and is sent off to its
+	 * side, away from them.
+	 */
+	private offFighters(): void {
+		const props = this.props;
+		if (!props) return;
+		const at = this.probe;
+		const side = this.wayOff;
+		for (let i = 0; i < props.count; i++) {
+			if (!props.inTheWay(i)) continue;
+			const p = props.position(i);
+			const half = props.half(i);
+			const reach = Math.hypot(half.x, half.y, half.z);
+			let falling = -1;
+			let on = false;
+			let awayX = 0;
+			let awayZ = 0;
+			let widest = 0;
+			for (const f of this.fighters) {
+				const r = f.def.radius;
+				const height = 2 * centreOffset(f.def);
+				const dx = p.x - f.pos.x;
+				const dz = p.z - f.pos.z;
+				if (Math.hypot(dx, dz) > reach + r || Math.abs(p.y - f.pos.y - height / 2) > reach + height) continue;
+				// (What it falls in the next tick or two counts as there already: it's caught before it's deep.)
+				if (falling < 0) falling = Math.max(0, -props.velocity(i).y) * DT * 2;
+				at.x = f.pos.x;
+				at.z = f.pos.z;
+				// Bearing on the top of their head...
+				at.y = f.pos.y + height;
+				let touching = props.distanceTo(i, at) < r * ON_FIGHTER.crown + ON_FIGHTER.slack + falling;
+				// ...or well inside them.
+				for (const y of [f.pos.y + r, f.pos.y + height / 2, f.pos.y + height - r]) {
+					at.y = y;
+					if (props.distanceTo(i, at) < r - ON_FIGHTER.depth) touching = true;
+				}
+				if (!touching) continue;
+				on = true;
+				awayX += dx;
+				awayZ += dz;
+				widest = Math.max(widest, r);
+			}
+			if (!on) continue;
+			// Off sideways (a car across its width: the short way), to the side further from them; dead over
+			// them, the way it's going already (out of the hands of whoever was carrying it: forward).
+			if (Math.hypot(awayX, awayZ) < 0.2) {
+				const v = props.velocity(i);
+				awayX = v.x;
+				awayZ = v.z;
+			}
+			const far = props.wayOff(i, awayX, awayZ, side) + widest + CUT.clear;
+			props.giveWay(i, side.x, side.z, far / ON_FIGHTER.within, ON_FIGHTER.up);
+		}
+	}
+
+	/**
+	 * A prop that isn't solid to fighters for now (the parts of a car just cut
+	 * in two: whoever cut it is in the middle of it as it parts; something
+	 * that came down on one of them: `offFighters`) becomes solid, like
+	 * anything else, once both fighters are clear of it.
+	 */
+	private settleHalves(): void {
+		const props = this.props;
+		if (!props) return;
+		for (let i = 0; i < props.count; i++) {
+			if (!props.parted(i)) continue;
+			let clear = true;
+			for (const f of this.fighters) {
+				if (tearing(f)) clear = false;
+				const r = f.def.radius;
+				const top = f.pos.y + 2 * centreOffset(f.def) - r;
+				// (Still over their head is not clear of them: solid, it would come down on them again.)
+				const over = Math.max(top, props.position(i).y);
+				for (const y of [f.pos.y + r, f.pos.y + centreOffset(f.def), top, over]) {
+					if (props.distanceTo(i, { x: f.pos.x, y, z: f.pos.z }) < r + CUT.clear) clear = false;
+				}
+			}
+			if (clear) props.solidify(i);
+		}
+	}
+
+	/**
+	 * Pieces of wall a tear-through broke loose: for a moment after, one that
+	 * hits the opponent while it's still moving fast hurts them (a few from
+	 * any one dash, at most). A guard facing it takes a share; a dodge, nothing.
+	 */
+	private shrapnelHits(ctx: CombatContext): void {
+		const d = this.destruction;
+		if (!d || this.shrapnel.length === 0) return;
+		for (let n = this.shrapnel.length - 1; n >= 0; n--) {
+			const s = this.shrapnel[n] as (typeof this.shrapnel)[number];
+			if (ctx.tick > s.until || d.state(s.chunk) !== LOOSE) {
+				this.shrapnel.splice(n, 1);
+				continue;
+			}
+			const victim = this.fighters[1 - s.by] as FighterState;
+			const o = s.chunk * 7;
+			const x = d.now[o] as number;
+			const y = d.now[o + 1] as number;
+			const z = d.now[o + 2] as number;
+			const vx = (x - (d.before[o] as number)) / DT;
+			const vy = (y - (d.before[o + 1] as number)) / DT;
+			const vz = (z - (d.before[o + 2] as number)) / DT;
+			const speed = Math.hypot(vx, vy, vz);
+			// (Spent: lying about, or as good as.)
+			if (speed < TEAR.debris.speed) {
+				if (ctx.tick > s.until - TEAR.debris.frames + 20) this.shrapnel.splice(n, 1);
+				continue;
+			}
+			if (isInvulnerable(victim) || tearing(victim)) continue;
+			const top = victim.pos.y + 2 * centreOffset(victim.def) - victim.def.radius;
+			const at = Math.max(victim.pos.y + victim.def.radius, Math.min(top, y));
+			if (Math.hypot(x - victim.pos.x, y - at, z - victim.pos.z) > victim.def.radius + TEAR.debris.reach) continue;
+			this.shrapnel.splice(n, 1);
+			const count = this.struckByDebris[s.by] ?? { tick: -1000, hits: 0 };
+			// (Counted afresh for each dash.)
+			if (ctx.tick - count.tick > TEAR.frames + TEAR.debris.frames) count.hits = 0;
+			if (count.hits >= TEAR.debris.most) continue;
+			count.hits++;
+			count.tick = ctx.tick;
+			this.struckByDebris[s.by] = count;
+			const by = this.fighters[s.by] as FighterState;
+			const flat = Math.hypot(vx, vz) || 1;
+			const dir = { x: vx / flat, z: vz / flat };
+			const point = { x, y, z };
+			const damage = units(TEAR.debris.damage) * by.def.power;
+			const strength = strengthOf(TEAR.debris.damage);
+			const facing = forwardOf(victim);
+			const front = -(dir.x * facing.x + dir.z * facing.z) > 0.17;
+			if (front && victim.grounded && (victim.action.kind === "guard" || victim.action.kind === "blockstun")) {
+				victim.hp = Math.max(1, victim.hp - Math.round(damage * DAMAGE.chip * (ctx.damageScale ?? 1)));
+				setAction(victim, "blockstun", 10);
+				ctx.events.push({
+					type: "block",
+					tick: ctx.tick,
+					attacker: s.by,
+					victim: victim.index,
+					move: "debris",
+					point,
+					strength,
+				});
+				continue;
+			}
+			const dealt = hurt(victim, damage, ctx);
+			if (victim.hp <= 0) {
+				victim.koed = true;
+				setAction(victim, "launched");
+				victim.vel.x = (dir.x * 5) / victim.def.weight;
+				victim.vel.z = (dir.z * 5) / victim.def.weight;
+				victim.vel.y = 4 / victim.def.weight;
+				victim.grounded = false;
+				ctx.events.push({ type: "ko", tick: ctx.tick, victim: victim.index, winner: s.by });
+			} else if (victim.grounded && victim.action.kind !== "knockdown" && victim.action.kind !== "getup") {
+				setAction(victim, "hitstun", THROW.stagger);
+				victim.vel.x = (dir.x * 3) / victim.def.weight;
+				victim.vel.z = (dir.z * 3) / victim.def.weight;
+			}
+			victim.hitStop = 4;
+			victim.lastHit = { tick: ctx.tick, dirX: dir.x, dirZ: dir.z, strength, height: y - victim.pos.y, blocked: false };
+			ctx.events.push({
+				type: "hit",
+				tick: ctx.tick,
+				attacker: s.by,
+				victim: victim.index,
+				move: "debris",
+				damage: dealt,
+				counter: false,
+				launch: victim.koed,
+				combo: victim.comboHits,
+				comboDamage: victim.comboDamage,
+				point,
+				strength,
+			});
+		}
+	}
+
+	/**
+	 * A body flung into a prop: it takes damage by the speed, and the body's
+	 * momentum shoves it. Returns whether that broke it out of the way (a
+	 * wreck stays in the way).
+	 */
+	private slamProp(i: number, point: Vec3, vel: Vec3, into: number, f: FighterState): boolean {
+		const props = this.props;
+		if (!props) return false;
+		const k = Math.min(1, (into - SMASH.slamSpeed) / (SMASH.fullSpeed - SMASH.slamSpeed));
+		const momentum = FIGHTER_MASS * f.def.weight * PROP_SHOVE;
+		// Pushed through its middle, so it slides more than it rocks.
+		const middle = { x: point.x, y: props.position(i).y, z: point.z };
+		const hit = props.hit(
+			i,
+			middle,
+			{ x: vel.x * momentum, y: Math.max(0, vel.y) * momentum, z: vel.z * momentum },
+			units(1 + 2 * k),
+		);
+		this.propWasHit(i, point, 0.3 + 0.7 * k, hit);
+		return hit.broke && PROP_SPECS[props.kind(i)].breaks !== "wreck";
+	}
+
+	/**
+	 * Strikes that meet a prop instead of the opponent: it's dented and
+	 * shoved, and the blow stops there (a short freeze, as on a hit).
+	 */
+	private strikeProps(): void {
+		const props = this.props;
+		if (!props) return;
+		for (const f of this.fighters) {
+			const a = f.action;
+			if (f.hitStop > 0 || a.kind !== "attack" || a.connected) continue;
+			const hb = activeHitbox(f);
+			if (!hb) continue;
+			const i = props.touching(hb.center, hb.radius);
+			if (i < 0) continue;
+			const move = MOVES[a.move as MoveId];
+			const boost = a.power === undefined ? 1 : 1 + a.power;
+			const damage = units(move.damage) * f.def.power * boost;
+			const fwd = { x: Math.sin(f.facing), z: Math.cos(f.facing) };
+			// A shove that a crate feels and a car barely does.
+			const push = Math.min(STRIKE_SHOVE * move.damage * boost, props.mass(i) * MAX_SHOVE_SPEED);
+			const hit = props.hit(i, hb.center, { x: fwd.x * push, y: push * 0.25, z: fwd.z * push }, damage);
+			a.connected = true;
+			a.hits++;
+			f.hitStop = PROP_HITSTOP;
+			this.propWasHit(i, hb.center, Math.min(1, (move.damage * boost) / 2.5), hit);
+		}
+	}
+
+	/** A stomp's blast: props round it are thrown up and out and damaged, and a strong one blows the walls out. */
+	private stompBlast(point: Vec3, radius: number, power: number, by: FighterState): void {
+		this.blastProps(
+			point,
+			radius,
+			1 + 4 * power,
+			1.5 + 4.5 * power,
+			units(range(STOMP.damage, power)) * by.def.power,
+			-1,
+		);
+		if (power >= SMASH.stompBreaks) this.blastWalls(point, radius * SMASH.stompShare, 6 + 8 * power);
+	}
+
+	/**
+	 * A blast at a point: props within `radius` are thrown outward and upward
+	 * (at these speeds, m/s, at its heart) and damaged, less the further off.
+	 * `skip` is a prop to leave out (the one that blew up).
+	 */
+	private blastProps(point: Vec3, radius: number, out: number, up: number, damage: number, skip: number): void {
+		const props = this.props;
+		if (!props) return;
+		for (let i = 0; i < props.count; i++) {
+			if (i === skip || !props.present(i)) continue;
+			const p = props.position(i);
+			const dx = p.x - point.x;
+			const dz = p.z - point.z;
+			const d = Math.hypot(dx, dz);
+			if (d > radius || Math.abs(p.y - point.y) > 3) continue;
+			const falloff = 1 - 0.5 * (d / radius);
+			const m = props.mass(i);
+			const nx = d > 1e-3 ? dx / d : 0;
+			const nz = d > 1e-3 ? dz / d : 0;
+			const hit = props.hit(
+				i,
+				{ x: p.x - nx * 0.3, y: p.y - 0.2, z: p.z - nz * 0.3 },
+				{ x: nx * m * out * falloff, y: m * up * falloff, z: nz * m * out * falloff },
+				damage * falloff,
+			);
+			this.propWasHit(i, p, Math.min(1, 0.3 + 0.7 * falloff), hit);
+		}
+	}
+
+	/** Tell the world a prop was hit; and if that set it alight, that too. */
+	private propWasHit(i: number, point: Vec3, strength: number, hit: { damage: number; broke: boolean }): void {
+		this.events.push({
+			type: "propHit",
+			tick: this.tick,
+			prop: i,
+			point: { ...point },
+			strength,
+			damage: hit.damage,
+			broke: hit.broke,
+		});
+		const fuse = PROP_SPECS[(this.props as Props).kind(i)].explodes?.fuse;
+		if (hit.broke && fuse !== undefined) this.events.push({ type: "ignite", tick: this.tick, prop: i, fuse });
+	}
+
+	/**
+	 * Buildings, a tick on: what has lost its support comes down (see
+	 * `Destruction.step`). A section of wall or floor that comes down on a
+	 * fighter hurts them and throws them down (a guard takes a share of it, a
+	 * dodge takes nothing), and one that lands on anyone in the street kills
+	 * them, as a wall coming down always has. Whoever walks into furniture
+	 * sends it flying.
+	 */
+	private collapses(ctx: CombatContext): void {
+		const d = this.destruction;
+		if (!d) return;
+		d.step(this.rng);
+		const crowd = this.crowd;
+		const C = STRUCTURE.crush;
+		if (d.fell.chunks > 0) {
+			const point = { x: d.fell.x, y: d.fell.y, z: d.fell.z };
+			ctx.events.push({ type: "collapse", tick: ctx.tick, point, chunks: d.fell.chunks, landed: false, strength: 0 });
+			crowd?.scare(point, 9);
+		}
+		for (const l of d.landings) {
+			const point = { x: l.x, y: l.y, z: l.z };
+			const strength = Math.min(1, (l.speed / 12) * Math.min(1, l.chunks / 6));
+			ctx.events.push({ type: "collapse", tick: ctx.tick, point, chunks: l.chunks + l.broke, landed: true, strength });
+			// (Set down gently, it only frightens them.)
+			crowd?.scare(point, 8, l.speed >= C.speed ? l.radius + 0.4 : 0);
+		}
+		for (const sec of d.sections) {
+			if (!sec || sec.vy > -C.speed) continue;
+			for (const f of this.fighters) {
+				if ((sec.hit & (1 << f.index)) !== 0) continue;
+				const height = 2 * centreOffset(f.def);
+				if (!d.over(sec, f.pos, height, f.def.radius + C.radius)) continue;
+				sec.hit |= 1 << f.index;
+				this.crush(f, sec, ctx);
+			}
+		}
+		for (const f of this.fighters) {
+			if (d.knock(f.pos, 2 * centreOffset(f.def), f.def.radius + 0.08, f.vel, this.rng) === 0) continue;
+			const point = { x: f.pos.x, y: f.pos.y + centreOffset(f.def), z: f.pos.z };
+			ctx.events.push({ type: "smash", tick: ctx.tick, point, strength: 0.15, chunks: 0 });
+		}
+	}
+
+	/** A falling section of a building comes down on a fighter. */
+	private crush(f: FighterState, sec: Section, ctx: CombatContext): void {
+		if (isInvulnerable(f) || tearing(f) || ctx.tick < (this.crushRest[f.index] ?? 0)) return;
+		const C = STRUCTURE.crush;
+		this.crushRest[f.index] = ctx.tick + 40;
+		const worth = range(C.damage, Math.min(1, (sec.count - 2) / (C.full - 2)));
+		const other = (1 - f.index) as 0 | 1;
+		const mid = f.pos.y + centreOffset(f.def);
+		const hitAt = { x: f.pos.x, y: mid + centreOffset(f.def) * 0.8, z: f.pos.z };
+		const strength = strengthOf(worth);
+		f.hitStop = 6;
+		if (f.grounded && (f.action.kind === "guard" || f.action.kind === "blockstun")) {
+			f.hp = Math.max(1, f.hp - Math.round(units(worth) * BLAST.guarded * (ctx.damageScale ?? 1)));
+			setAction(f, "blockstun", 18);
+			ctx.events.push({
+				type: "block",
+				tick: ctx.tick,
+				attacker: other,
+				victim: f.index,
+				move: "collapse",
+				point: hitAt,
+				strength,
+			});
+			return;
+		}
+		if (f.holding >= 0) this.putDown(f);
+		const dealt = hurt(f, units(worth), ctx);
+		// Thrown down, and out from under it the way they were facing away from its middle.
+		const at = { x: 0, y: 0, z: 0, radius: 0 };
+		(this.destruction as Destruction).whereabouts(sec, at);
+		let dx = f.pos.x - at.x;
+		let dz = f.pos.z - at.z;
+		const flat = Math.hypot(dx, dz);
+		if (flat > 1e-3) {
+			dx /= flat;
+			dz /= flat;
+		} else {
+			const fwd = forwardOf(f);
+			dx = -fwd.x;
+			dz = -fwd.z;
+		}
+		setAction(f, "launched");
+		f.vel.x = (dx * 4) / f.def.weight;
+		f.vel.z = (dz * 4) / f.def.weight;
+		f.vel.y = 3 / f.def.weight;
+		f.grounded = false;
+		if (f.hp <= 0) {
+			f.koed = true;
+			ctx.events.push({ type: "ko", tick: ctx.tick, victim: f.index, winner: other });
+		}
+		f.lastHit = { tick: ctx.tick, dirX: dx, dirZ: dz, strength, height: mid - f.pos.y, blocked: false };
+		ctx.events.push({
+			type: "hit",
+			tick: ctx.tick,
+			attacker: other,
+			victim: f.index,
+			move: "collapse",
+			damage: dealt,
+			counter: false,
+			launch: true,
+			combo: f.comboHits,
+			comboDamage: f.comboDamage,
+			point: hitAt,
+			strength,
+		});
+	}
+
+	/** Blow out the building chunks round a point; tells the renderer and sound. */
+	private blastWalls(point: Vec3, radius: number, speed: number): number {
+		if (!this.destruction) return 0;
+		const broke = this.destruction.blast(point, radius, speed, this.rng);
+		if (broke > 0) {
+			this.noteDebris();
+			this.events.push({ type: "smash", tick: this.tick, point: { ...point }, strength: 1, chunks: broke });
+		}
+		return broke;
+	}
+
+	/**
+	 * A heavy strike that meets a wall knocks a hole in it (once per strike).
+	 * It doesn't stop the strike: whoever is behind the wall can still be hit.
+	 */
+	private strikeWalls(ctx: CombatContext): void {
+		const d = this.destruction;
+		if (!d) return;
+		for (const f of this.fighters) {
+			const a = f.action;
+			if (f.hitStop > 0 || a.kind !== "attack" || a.brokeWall) continue;
+			const hb = activeHitbox(f);
+			if (!hb) continue;
+			const worth = hb.move.damage * (a.power === undefined ? 1 : 1 + a.power) * f.def.power;
+			if (worth < SMASH.strikeBreaks || !d.touching(hb.center, hb.radius)) continue;
+			a.brokeWall = true;
+			const k = Math.min(1, (worth - SMASH.strikeBreaks) / (SMASH.fullStrike - SMASH.strikeBreaks));
+			const fwd = forwardOf(f);
+			const broke = d.blast(
+				{ x: hb.center.x - fwd.x * 0.3, y: hb.center.y, z: hb.center.z - fwd.z * 0.3 },
+				range(SMASH.strikeRadius, k) * bodyScale(f.def),
+				7 + 9 * k,
+				this.rng,
+			);
+			if (broke === 0) continue;
+			this.noteDebris();
+			f.hitStop = Math.max(f.hitStop, PROP_HITSTOP);
+			ctx.events.push({
+				type: "smash",
+				tick: ctx.tick,
+				point: { ...hb.center },
+				strength: 0.4 + 0.6 * k,
+				chunks: broke,
+			});
+		}
+	}
+
+	/** A heavy strike that lands on one of the arena's own walls: it can't break it, but it cracks it. */
+	private strikeArenaWalls(ctx: CombatContext): void {
+		for (const f of this.fighters) {
+			const a = f.action;
+			if (f.hitStop > 0 || a.kind !== "attack" || a.brokeWall) continue;
+			const hb = activeHitbox(f);
+			if (!hb) continue;
+			const worth = hb.move.damage * (a.power === undefined ? 1 : 1 + a.power) * f.def.power;
+			if (worth < SMASH.strikeBreaks) continue;
+			for (const block of this.wallBlocks) {
+				// The nearest point of the wall to the fist or foot.
+				const c = block.center;
+				const h = block.half;
+				const point = {
+					x: Math.max(c.x - h.x, Math.min(c.x + h.x, hb.center.x)),
+					y: Math.max(c.y - h.y, Math.min(c.y + h.y, hb.center.y)),
+					z: Math.max(c.z - h.z, Math.min(c.z + h.z, hb.center.z)),
+				};
+				let nx = hb.center.x - point.x;
+				let ny = hb.center.y - point.y;
+				let nz = hb.center.z - point.z;
+				let gap = Math.hypot(nx, ny, nz);
+				if (gap > hb.radius) continue;
+				if (gap < 1e-6) {
+					// The blow reached right into the wall: it's cracked where it went in, facing back at whoever struck it.
+					nx = f.pos.x - point.x;
+					ny = 0;
+					nz = f.pos.z - point.z;
+					gap = Math.hypot(nx, nz) || 1;
+				}
+				a.brokeWall = true;
+				const k = Math.min(1, (worth - SMASH.strikeBreaks) / (SMASH.fullStrike - SMASH.strikeBreaks));
+				ctx.events.push({
+					type: "wallCrack",
+					tick: ctx.tick,
+					point,
+					normal: { x: nx / gap, y: ny / gap, z: nz / gap },
+					strength: 0.25 + 0.5 * k,
+				});
+				break;
+			}
+		}
+	}
+
+	/**
+	 * A body coming down, or lying where it fell, knocks light loose things
+	 * (crates, bins, drums, benches) out from under it: there has to be room
+	 * on the ground for all of it, not just for its capsule.
+	 */
+	private knockAside(): void {
+		const props = this.props;
+		if (!props) return;
+		for (const f of this.fighters) {
+			const k = f.action.kind;
+			const falling = k === "launched" && f.vel.y < 0;
+			if (!falling && k !== "knockdown" && k !== "ko") continue;
+			const scale = bodyScale(f.def);
+			// The body, laid out along the way it faces: about a metre either side of its middle.
+			const reach = BODY_HALF_LENGTH * scale;
+			const fx = Math.sin(f.facing);
+			const fz = Math.cos(f.facing);
+			for (let i = 0; i < props.count; i++) {
+				if (!props.light(i)) continue;
+				const p = props.position(i);
+				const half = props.half(i);
+				// (Only what it's about to land among: within a body's height below it, or beside it.)
+				if (p.y - half.y > f.pos.y + 1 || p.y + half.y < f.pos.y - 1.8) continue;
+				const rx = p.x - f.pos.x;
+				const rz = p.z - f.pos.z;
+				const along = Math.max(-reach, Math.min(reach, rx * fx + rz * fz));
+				const ox = rx - fx * along;
+				const oz = rz - fz * along;
+				const off = Math.hypot(ox, oz);
+				if (off >= Math.hypot(half.x, half.z) + BODY_HALF_WIDTH * scale) continue;
+				// Out sideways from the body (or, dead on its line, to one side of it).
+				if (off > 1e-3) props.nudge(i, ox / off, oz / off, KNOCK_ASIDE);
+				else props.nudge(i, -fz, fx, KNOCK_ASIDE);
+			}
+		}
+	}
+
+	/**
+	 * The wall a fighter is running up, if any: in the air, free to move,
+	 * against a building's wall and pushing the stick into it (see MOBILITY).
+	 * Returns the way into the wall, along the ground.
+	 */
+	private wallFor(f: FighterState, hits: readonly ChunkHit[], input: InputFrame): { x: number; z: number } | null {
+		if (f.grounded || f.action.kind !== "free" || f.wallTicks >= MOBILITY.wallRun.max) return null;
+		const stick = Math.hypot(input.moveX, input.moveZ);
+		if (stick < 0.5) return null;
+		for (const h of hits) {
+			// A wall, not a roof's edge or a car: a building chunk met side on.
+			if (h.prop !== undefined || Math.abs(h.normal.y) > 0.3) continue;
+			const nx = h.normal.x;
+			const nz = h.normal.z;
+			const len = Math.hypot(nx, nz);
+			if (len < 1e-3) continue;
+			// Whichever way the normal is given, "into the wall" is the way the stick is pushing.
+			const dot = (input.moveX * nx + input.moveZ * nz) / (len * stick);
+			if (Math.abs(dot) < MOBILITY.wallRun.into) continue;
+			const sign = dot > 0 ? 1 : -1;
+			return { x: (nx / len) * sign, z: (nz / len) * sign };
+		}
+		return null;
+	}
+
+	/**
+	 * A body knocked flying, or lying where it fell, can't come to rest
+	 * across a standing post (a lamp post, a traffic light, a hydrant): its
+	 * capsule fits beside one, but the whole of it lying down doesn't. So it
+	 * slides off sideways, a little each tick, until all of it is clear.
+	 * Returns that tick's sideways move, if any.
+	 */
+	private offPosts(f: FighterState): { x: number; z: number } | null {
+		const props = this.props;
+		const k = f.action.kind;
+		if (!props || (k !== "launched" && k !== "knockdown" && k !== "ko")) return null;
+		const scale = bodyScale(f.def);
+		const reach = BODY_HALF_LENGTH * scale;
+		const fx = Math.sin(f.facing);
+		const fz = Math.cos(f.facing);
+		for (let i = 0; i < props.count; i++) {
+			if (!props.standing(i)) continue;
+			const p = props.position(i);
+			const half = props.half(i);
+			if (p.y - half.y > f.pos.y + 1.2 || p.y + half.y < f.pos.y - 0.5) continue;
+			const rx = p.x - f.pos.x;
+			const rz = p.z - f.pos.z;
+			const along = rx * fx + rz * fz;
+			if (Math.abs(along) > reach + half.x) continue;
+			const ox = rx - fx * along;
+			const oz = rz - fz * along;
+			const off = Math.hypot(ox, oz);
+			const short = Math.hypot(half.x, half.z) + BODY_HALF_WIDTH * scale - off;
+			if (short <= 0) continue;
+			const step = Math.min(short, SLIDE_OFF * DT);
+			// Away from the post (dead on the body's line: to one side of it).
+			return off > 1e-3 ? { x: (-ox / off) * step, z: (-oz / off) * step } : { x: fz * step, z: -fx * step };
+		}
+		return null;
+	}
+
+	/** Whatever a smash or a blast has just broken loose is dangerous to the street's people while it falls. */
+	private noteDebris(): void {
+		if (!this.destruction || !this.crowd) return;
+		for (const chunk of this.destruction.loosened) this.falling.push({ chunk, until: this.tick + CROWD.debrisFor });
+	}
+
+	/**
+	 * Falling masonry kills whoever it lands on: any piece of a building
+	 * still moving at speed, for a while after it broke loose.
+	 */
+	private debrisOnCrowd(crowd: Crowd): void {
+		const d = this.destruction;
+		if (!d) return;
+		for (let n = this.falling.length - 1; n >= 0; n--) {
+			const piece = this.falling[n] as (typeof this.falling)[number];
+			if (this.tick > piece.until || d.state(piece.chunk) !== LOOSE) {
+				this.falling.splice(n, 1);
+				continue;
+			}
+			const o = piece.chunk * 7;
+			const x = d.now[o] as number;
+			const y = d.now[o + 1] as number;
+			const z = d.now[o + 2] as number;
+			const vx = (x - (d.before[o] as number)) / DT;
+			const vy = (y - (d.before[o + 1] as number)) / DT;
+			const vz = (z - (d.before[o + 2] as number)) / DT;
+			if (Math.hypot(vx, vy, vz) < CROWD.debrisSpeed) continue;
+			// (Knocked the way it's going across the ground; straight down, away from under it.)
+			const across = Math.hypot(vx, vz);
+			const reach = Math.max(d.def(piece.chunk).half.x, d.def(piece.chunk).half.z) + 0.1;
+			crowd.strike(
+				{ x, y, z },
+				reach,
+				across > 0.5 ? vx / across : 0,
+				across > 0.5 ? vz / across : 0,
+				Math.min(7, 2 + across * 0.6),
+			);
+		}
+	}
+
+	/**
+	 * The street's people, a tick on: they run from the fighters and from
+	 * whatever just happened (this tick's events), and keep out of the props.
+	 */
+	private stepCrowd(): void {
+		const crowd = this.crowd;
+		if (!crowd) return;
+		for (let k = this.events.length - 1; k >= 0; k--) {
+			const e = this.events[k] as SimEvent;
+			if (e.tick !== this.tick) break;
+			// People run from anything loud, and are thrown down by a blast.
+			if (e.type === "explosion") crowd.scare(e.point, e.radius * 3.5, e.radius * 0.9);
+			else if (e.type === "stompImpact") crowd.scare(e.point, e.radius * 2.2, e.radius * 0.75);
+			else if (e.type === "smash" && e.chunks > 0) crowd.scare(e.point, 8, 1.6);
+			else if ((e.type === "hit" && e.strength >= 0.6) || (e.type === "propHit" && e.broke)) crowd.scare(e.point, 6);
+			// A good blow gets a cheer from whoever landed it has on their side.
+			if (e.type === "hit" && e.strength >= 0.45 && e.damage > 0) crowd.cheerFor(e.attacker);
+		}
+		// Whoever is in the way of the fight is killed by it: by a strike...
+		for (const f of this.fighters) {
+			const hb = f.action.kind === "attack" ? activeHitbox(f) : null;
+			if (hb) crowd.strike(hb.center, hb.radius + 0.15, Math.sin(f.facing), Math.cos(f.facing), 5 + 4 * hb.move.damage);
+			// ...by someone tearing through...
+			if (tearing(f)) {
+				const mid = { x: f.pos.x, y: f.pos.y + centreOffset(f.def), z: f.pos.z };
+				crowd.strike(mid, TEAR.hole * 0.8, f.action.dirX ?? 0, f.action.dirZ ?? 0, 8);
+			}
+			// ...by a body flung the length of the block (everyone along the line of a super hurl)...
+			if (f.action.kind === "launched" && f.action.rocket) {
+				const mid = { x: f.pos.x, y: f.pos.y + centreOffset(f.def), z: f.pos.z };
+				crowd.strike(mid, SUPER_HURL.bore, f.action.dirX ?? 0, f.action.dirZ ?? 0, 9);
+			}
+		}
+		// ...and by anything thrown.
+		const flying = this.props;
+		for (let i = 0; flying && i < flying.count; i++) {
+			if (flying.thrownBy(i) < 0 || !flying.present(i)) continue;
+			const v = flying.velocity(i);
+			const speed = Math.hypot(v.x, v.z);
+			if (speed < CROWD.bowlSpeed) continue;
+			const half = flying.half(i);
+			crowd.strike(flying.position(i), Math.max(half.x, half.z), v.x / speed, v.z / speed, Math.min(9, speed * 0.6));
+		}
+		// ...and by falling masonry.
+		this.debrisOnCrowd(crowd);
+		// Anyone leaning out of a window that's no longer there goes down with it.
+		const d = this.destruction;
+		if (d) {
+			for (let k = crowd.street; k < crowd.people.length; k++) {
+				const perch = (crowd.people[k] as (typeof crowd.people)[number]).perch;
+				if (perch >= 0 && d.state(perch) !== INTACT) crowd.fall(k);
+			}
+		}
+		const props = this.props;
+		const boxes = props ? props.solidBoxes(this.crowdBoxes) : 0;
+		crowd.step(
+			DT,
+			this.fighters.map((f) => ({ x: f.pos.x, y: f.pos.y, z: f.pos.z, speed: Math.hypot(f.vel.x, f.vel.z) })),
+			(p, r, out) => {
+				out.x = 0;
+				out.y = 0;
+				out.z = 0;
+				let moved = false;
+				for (let i = 0; i < boxes; i++) {
+					const b = this.crowdBoxes[i] as PropBox;
+					// (Only what's at their height; and flat on the ground is near enough: its turn about up.)
+					if (Math.abs(p.y - b.center.y) > b.half.y + r) continue;
+					const yaw = Math.atan2(2 * (b.q.w * b.q.y + b.q.x * b.q.z), 1 - 2 * (b.q.y * b.q.y + b.q.x * b.q.x));
+					const c = Math.cos(yaw);
+					const s = Math.sin(yaw);
+					const dx = p.x + out.x - b.center.x;
+					const dz = p.z + out.z - b.center.z;
+					const lx = dx * c - dz * s;
+					const lz = dx * s + dz * c;
+					const ox = b.half.x + r - Math.abs(lx);
+					const oz = b.half.z + r - Math.abs(lz);
+					if (ox <= 0 || oz <= 0) continue;
+					// Out through the nearer side.
+					let px = ox < oz ? Math.sign(lx || 1) * ox : 0;
+					let pz = ox < oz ? 0 : Math.sign(lz || 1) * oz;
+					// (What's left of a car cut in two: only the part that's there, and out past the cut if that's nearer.)
+					const cut = b.cut;
+					const level = cut ? Math.hypot(cut.x, cut.z) : 0;
+					if (cut && level > 0.3) {
+						const past = (cut.x * lx + cut.z * lz + cut.d) / level + r;
+						if (past <= 0) continue;
+						if (past < Math.min(ox, oz)) {
+							px = (-cut.x / level) * past;
+							pz = (-cut.z / level) * past;
+						}
+					}
+					out.x += px * c + pz * s;
+					out.z += -px * s + pz * c;
+					moved = true;
+				}
+				return moved;
+			},
+		);
+		for (const k of crowd.takeFallen(this.fallen)) {
+			const p = crowd.people[k] as (typeof crowd.people)[number];
+			// (Where the middle of them lies.)
+			const point = { x: p.x, y: p.y, z: p.z };
+			this.events.push({ type: "bystanderDown", tick: this.tick, who: k, point });
+		}
+	}
+
+	/** Burning wrecks and fuel drums whose time has come: each blows up. */
+	private explosions(ctx: CombatContext): void {
+		const props = this.props;
+		if (!props) return;
+		for (const i of props.burnFuses()) {
+			const spec = PROP_SPECS[props.kind(i)];
+			const boom = spec.explodes;
+			if (!boom || !props.present(i)) continue;
+			const point = props.position(i);
+			// Whoever was carrying it has it go off in their hands.
+			for (const f of this.fighters) if (f.holding === i) f.holding = -1;
+			props.blownUp(i);
+			ctx.events.push({
+				type: "explosion",
+				tick: ctx.tick,
+				prop: i,
+				point,
+				radius: boom.radius,
+				power: boom.damage / 3,
+			});
+			for (const f of this.fighters) this.blastFighter(f, point, boom.radius, boom.damage, ctx);
+			this.blastProps(point, boom.radius, BLAST.propFling, BLAST.propFling * 0.8, units(boom.damage), i);
+			this.blastWalls(point, boom.radius * BLAST.wreckShare, BLAST.debrisSpeed);
+		}
+	}
+
+	/** A fighter caught in a blast: hurt and thrown clear, less the further from it (blocked, they keep their feet). */
+	private blastFighter(f: FighterState, point: Vec3, radius: number, worth: number, ctx: CombatContext): void {
+		if (isInvulnerable(f)) return;
+		const mid = f.pos.y + centreOffset(f.def);
+		let dx = f.pos.x - point.x;
+		let dz = f.pos.z - point.z;
+		const flat = Math.hypot(dx, dz);
+		const d = Math.hypot(flat, mid - point.y);
+		if (d > radius + f.def.radius) return;
+		if (flat > 1e-3) {
+			dx /= flat;
+			dz /= flat;
+		} else {
+			const fwd = forwardOf(f);
+			dx = -fwd.x;
+			dz = -fwd.z;
+		}
+		const falloff = 1 - (1 - BLAST.edge) * Math.min(1, d / radius);
+		const facing = forwardOf(f);
+		const front = -(dx * facing.x + dz * facing.z) > 0.17;
+		const other = (1 - f.index) as 0 | 1;
+		const hitAt = { x: f.pos.x, y: mid, z: f.pos.z };
+		const strength = Math.min(1, 0.5 + 0.5 * falloff);
+		f.hitStop = 8;
+		if (front && f.grounded && (f.action.kind === "guard" || f.action.kind === "blockstun")) {
+			f.hp = Math.max(1, f.hp - Math.round(units(worth) * falloff * BLAST.guarded * (ctx.damageScale ?? 1)));
+			setAction(f, "blockstun", 22);
+			f.vel.x = dx * 5;
+			f.vel.z = dz * 5;
+			ctx.events.push({
+				type: "block",
+				tick: ctx.tick,
+				attacker: other,
+				victim: f.index,
+				move: "explosion",
+				point: hitAt,
+				strength,
+			});
+			return;
+		}
+		// (Whatever they were carrying is dropped.)
+		if (f.holding >= 0) this.putDown(f);
+		const dealt = hurt(f, units(worth) * falloff, ctx);
+		setAction(f, "launched");
+		f.vel.x = (dx * BLAST.fling[0] * falloff) / f.def.weight;
+		f.vel.z = (dz * BLAST.fling[0] * falloff) / f.def.weight;
+		f.vel.y = (BLAST.fling[1] * (0.6 + 0.4 * falloff)) / f.def.weight;
+		f.grounded = false;
+		if (f.hp <= 0) {
+			f.koed = true;
+			ctx.events.push({ type: "ko", tick: ctx.tick, victim: f.index, winner: other });
+		}
+		f.lastHit = { tick: ctx.tick, dirX: dx, dirZ: dz, strength, height: mid - f.pos.y, blocked: false };
+		ctx.events.push({
+			type: "hit",
+			tick: ctx.tick,
+			attacker: other,
+			victim: f.index,
+			move: "explosion",
+			damage: dealt,
+			counter: false,
+			launch: true,
+			combo: f.comboHits,
+			comboDamage: f.comboDamage,
+			point: hitAt,
+			strength,
+		});
+	}
+
+	/** Pick up the nearest prop the fighter can lift, unless the opponent is close enough to grab instead. */
+	private pickUp(f: FighterState, opp: FighterState): boolean {
+		const props = this.props;
+		if (!props || f.holding >= 0) return false;
+		if (Math.hypot(opp.pos.x - f.pos.x, opp.pos.z - f.pos.z) < THROW.clearOf) return false;
+		let best = -1;
+		let bestD = Number.POSITIVE_INFINITY;
+		const feet = { x: f.pos.x, y: f.pos.y + 0.4, z: f.pos.z };
+		for (let i = 0; i < props.count; i++) {
+			if (!props.loose(i) || !canLift(props.kind(i), f.def.power)) continue;
+			const d = props.distanceTo(i, feet);
+			if (d <= f.def.radius + THROW.reach && d < bestD) {
+				best = i;
+				bestD = d;
+			}
+		}
+		if (best < 0) return false;
+		// (A bystander becomes a prop the moment they're picked up.)
+		props.summon(best);
+		props.lift(best, f.index);
+		f.holding = best;
+		f.holdingHalf = props.half(best).x;
+		f.holdingPerson = props.personOf(best) >= 0;
+		// (They turn to face it as they bend for it: see holdProps.)
+		this.events.push({ type: "propLift", tick: this.tick, who: f.index, prop: best });
+		return true;
+	}
+
+	/** Where a fighter holds their prop: overhead, rising there as they lift it. */
+	private holdPoint(f: FighterState): Vec3 {
+		const props = this.props as Props;
+		const i = f.holding;
+		const half = props.half(i);
+		const over = { x: f.pos.x, y: f.pos.y + 2 * centreOffset(f.def) + half.y + 0.05, z: f.pos.z };
+		const who = this.crowd?.people[props.personOf(i)];
+		if (who) {
+			// A bystander isn't lifted like a crate: they're held up by the neck, at arm's length, feet off the ground.
+			const s = bodyScale(f.def);
+			const fwd = forwardOf(f);
+			over.x += fwd.x * THROW.neck.reach * s;
+			over.z += fwd.z * THROW.neck.reach * s;
+			over.y = f.pos.y + THROW.neck.height * s - THROW.neck.at * who.scale + half.y;
+		}
+		if (f.action.kind !== "lift") return over;
+		const from = props.liftFrom(i);
+		const t = Math.min(1, f.action.frame / THROW.lift);
+		const k = t * t * (3 - 2 * t);
+		return { x: from.x + (over.x - from.x) * k, y: from.y + (over.y - from.y) * k, z: from.z + (over.z - from.z) * k };
+	}
+
+	/** Carried props go with their fighter; one knocked out of their hands falls. */
+	private holdProps(): void {
+		const props = this.props;
+		if (!props) return;
+		for (const f of this.fighters) {
+			const i = f.holding;
+			if (i < 0) continue;
+			const k = f.action.kind;
+			if (!props.present(i) || props.heldBy(i) !== f.index) {
+				f.holding = -1;
+				if (k === "lift" || k === "carry" || k === "throwProp") f.action = freeAction();
+				continue;
+			}
+			// Turning to face it while bending to pick it up (at their usual turning speed).
+			if (k === "lift") faceToward(f, props.liftFrom(i));
+			// (Someone held by the neck faces whoever has them.)
+			if (k === "lift" || k === "carry" || k === "throwProp") {
+				props.carry(i, this.holdPoint(f), f.holdingPerson ? f.facing + Math.PI : f.facing);
+			} else this.putDown(f);
+		}
+	}
+
+	/** Throw the held prop in an arc that comes down on the opponent's chest. */
+	private throwAt(f: FighterState, opp: FighterState): void {
+		const props = this.props;
+		const i = f.holding;
+		if (!props || i < 0) return;
+		const from = props.position(i);
+		const to = { x: opp.pos.x, y: opp.pos.y + centreOffset(opp.def) * 1.1, z: opp.pos.z };
+		let dx = to.x - from.x;
+		let dz = to.z - from.z;
+		const d = Math.hypot(dx, dz);
+		if (d < 0.5) {
+			dx = Math.sin(f.facing);
+			dz = Math.cos(f.facing);
+		} else {
+			dx /= d;
+			dz /= d;
+		}
+		const speed = PROP_SPECS[props.kind(i)].throwSpeed;
+		const t = Math.min(1.2, Math.max(0.15, d / speed));
+		const vy = (to.y - from.y) / t + 0.5 * -WORLD_GRAVITY * t;
+		props.release(i, { x: dx * speed, y: vy, z: dz * speed }, f.index, this.tick, true);
+		f.holding = -1;
+		this.events.push({ type: "propThrow", tick: this.tick, who: f.index, prop: i });
+	}
+
+	/** Set the held prop down (or let it fall, if knocked out of their hands). */
+	private putDown(f: FighterState): void {
+		const props = this.props;
+		const i = f.holding;
+		if (!props || i < 0) return;
+		const fwd = forwardOf(f);
+		props.release(i, { x: fwd.x * 1.5, y: 0.5, z: fwd.z * 1.5 }, f.index, this.tick, false);
+		f.holding = -1;
+	}
+
+	/**
+	 * Thrown props in flight: they hit the opponent (or are blocked, or
+	 * dodged), smash into buildings, and stop being dangerous once they slow.
+	 */
+	private missiles(ctx: CombatContext): void {
+		const props = this.props;
+		if (!props) return;
+		for (let i = 0; i < props.count; i++) {
+			const by = props.thrownBy(i);
+			if (by < 0 || !props.present(i)) continue;
+			const v = props.velocity(i);
+			const speed = Math.hypot(v.x, v.y, v.z);
+			const age = this.tick - props.thrownAt(i);
+			if (age > THROW.deadlyFrames || (age > 6 && speed < THROW.deadlySpeed)) {
+				props.spent(i, false);
+				continue;
+			}
+			const half = props.half(i);
+			// Where it will be by next tick (it would bounce off them before then), and how far its corners reach.
+			const now = props.position(i);
+			const p = { x: now.x + v.x * DT, y: now.y + v.y * DT, z: now.z + v.z * DT };
+			const reach = Math.hypot(half.x, half.y, half.z);
+			// Into a building: it smashes through, a little slower.
+			if (speed >= SMASH.breakSpeed) {
+				const ahead = { x: p.x + v.x * DT * 2, y: p.y + v.y * DT * 2, z: p.z + v.z * DT * 2 };
+				this.smashAt(ahead, v, speed * Math.min(1, props.mass(i) / 300 + 0.6));
+			}
+			const victim = this.fighters[1 - by] as FighterState;
+			const thrower = this.fighters[by] as FighterState;
+			if (isInvulnerable(victim)) continue;
+			const top = victim.pos.y + 2 * centreOffset(victim.def) - victim.def.radius;
+			const y = Math.max(victim.pos.y + victim.def.radius, Math.min(top, p.y));
+			const gap = Math.hypot(p.x - victim.pos.x, p.y - y, p.z - victim.pos.z);
+			if (gap > reach + victim.def.radius) continue;
+			this.missileHit(i, victim, thrower, v, speed, ctx);
+		}
+	}
+
+	private missileHit(
+		i: number,
+		victim: FighterState,
+		thrower: FighterState,
+		v: Vec3,
+		speed: number,
+		ctx: CombatContext,
+	): void {
+		const props = this.props as Props;
+		const kind = props.kind(i);
+		const spec = PROP_SPECS[kind];
+		const k = Math.min(1, speed / spec.throwSpeed);
+		const damage = units(spec.weight) * range(THROW.speedFactor, k) * thrower.def.power;
+		const len = Math.hypot(v.x, v.z) || 1;
+		const dir = { x: v.x / len, z: v.z / len };
+		const point = props.position(i);
+		const strength = Math.min(1, spec.weight / 2.5);
+		const facing = forwardOf(victim);
+		const front = -(dir.x * facing.x + dir.z * facing.z) > 0.17;
+		props.spent(i, true);
+		victim.hitStop = 7;
+		if (front && victim.grounded && (victim.action.kind === "guard" || victim.action.kind === "blockstun")) {
+			// Blocked: some gets through, and a shove.
+			victim.hp = Math.max(1, victim.hp - Math.round(damage * DAMAGE.chip * (ctx.damageScale ?? 1)));
+			setAction(victim, "blockstun", 16);
+			victim.vel.x = dir.x * 3;
+			victim.vel.z = dir.z * 3;
+			ctx.events.push({
+				type: "block",
+				tick: ctx.tick,
+				attacker: thrower.index,
+				victim: victim.index,
+				move: "thrownProp",
+				point,
+				strength,
+			});
+			return;
+		}
+		const dealt = hurt(victim, damage, ctx);
+		const heavy = spec.weight >= 1.5 && spec.stuns === undefined;
+		if (spec.stuns !== undefined && victim.hp > 0 && victim.grounded) {
+			// Hit by a body: left dazed where they stand.
+			setAction(victim, "stunned", spec.stuns);
+			victim.vel.x = (dir.x * 2) / victim.def.weight;
+			victim.vel.z = (dir.z * 2) / victim.def.weight;
+		} else if (victim.hp <= 0 || heavy || spec.stuns !== undefined) {
+			setAction(victim, "launched");
+			victim.vel.x = (dir.x * 6) / victim.def.weight;
+			victim.vel.z = (dir.z * 6) / victim.def.weight;
+			victim.vel.y = 5 / victim.def.weight;
+			victim.grounded = false;
+		} else {
+			setAction(victim, "hitstun", THROW.stagger);
+			victim.vel.x = (dir.x * 4) / victim.def.weight;
+			victim.vel.z = (dir.z * 4) / victim.def.weight;
+		}
+		if (victim.hp <= 0) {
+			victim.koed = true;
+			ctx.events.push({ type: "ko", tick: ctx.tick, victim: victim.index, winner: thrower.index });
+		}
+		victim.lastHit = {
+			tick: ctx.tick,
+			dirX: dir.x,
+			dirZ: dir.z,
+			strength,
+			height: point.y - victim.pos.y,
+			blocked: false,
+		};
+		ctx.events.push({
+			type: "hit",
+			tick: ctx.tick,
+			attacker: thrower.index,
+			victim: victim.index,
+			move: "thrownProp",
+			damage: dealt,
+			counter: false,
+			launch: heavy,
+			combo: victim.comboHits,
+			comboDamage: victim.comboDamage,
+			point,
+			strength,
+		});
+		// Light things break on the hit; heavy ones dent.
+		const hit = props.hit(i, point, { x: 0, y: 0, z: 0 }, units(spec.breaks === "smash" ? 1.5 : 0.75));
+		this.propWasHit(i, point, strength, hit);
+	}
+
+	/** Break building chunks round a point; tells the renderer and sound. */
+	private smashAt(point: Vec3, dir: Vec3, speed: number, hole?: number): number {
+		if (!this.destruction) return 0;
+		const broke = this.destruction.smash(point, dir, speed, this.rng, hole);
+		if (broke > 0) {
+			this.noteDebris();
+			this.events.push({
+				type: "smash",
+				tick: this.tick,
+				point: { ...point },
+				strength: Math.min(1, speed / SMASH.fullSpeed),
+				chunks: broke,
+			});
+		}
+		return broke;
+	}
+
+	/** Hand over the events since the last call. */
+	drainEvents(): SimEvent[] {
+		const out = this.events;
+		this.events = [];
+		return out;
+	}
+
+	/** Events since the last drain, without removing them. */
+	peekEvents(): readonly SimEvent[] {
+		return this.events;
 	}
 
 	/**
@@ -161,31 +1785,157 @@ export class Sim {
 	 * corrected move. Fighters ignore each other here (kinematic bodies are
 	 * excluded); contactDepth keeps them apart.
 	 */
-	private collide(i: number, want: Vec3): Collided {
+	private collide(i: number, want: Vec3, frozen: boolean): Collided {
+		const f = this.fighters[i] as FighterState;
+		if (frozen) return { asked: want, moved: { x: 0, y: 0, z: 0 }, grounded: f.grounded, hits: [] };
 		const collider = this.colliders[i] as InstanceType<typeof RAPIER.Collider>;
+		// Fixed things block fighters, and so do props; loose debris doesn't (fighters shove it aside).
+		const props = this.props;
+		// (Hurled at the far wall, they go through everything on the way: see boreThrough.)
+		// (And so does someone tearing through: what's in their way is broken as they come to it.)
+		this.passing = (f.action.kind === "launched" && f.action.rocket === true) || tearing(f);
+		// (Only someone on the ground is kept on it: a body in the air isn't to be pulled down onto
+		// whatever is just below it.)
+		if (f.grounded) this.controller.enableSnapToGround(0.3);
+		else this.controller.disableSnapToGround();
 		this.controller.computeColliderMovement(
 			collider,
 			want,
-			RAPIER.QueryFilterFlags.EXCLUDE_KINEMATIC |
-				RAPIER.QueryFilterFlags.EXCLUDE_SENSORS,
+			RAPIER.QueryFilterFlags.EXCLUDE_KINEMATIC | RAPIER.QueryFilterFlags.EXCLUDE_SENSORS,
+			undefined,
+			// (Answered from our own records: calling into the physics engine here, mid-query, isn't allowed.)
+			(c) => this.blocksFighters(c.handle),
 		);
 		const m = this.controller.computedMovement();
-		return {
-			moved: { x: m.x, y: m.y, z: m.z },
-			grounded: this.controller.computedGrounded(),
-		};
+		this.passing = false;
+		const hits: ChunkHit[] = [];
+		for (let k = 0; k < this.controller.numComputedCollisions(); k++) {
+			const c = this.controller.computedCollision(k);
+			const handle = c?.collider?.handle;
+			if (handle === undefined || !c) continue;
+			const prop = props?.propOf(handle);
+			const wall = this.arenaWalls.has(handle);
+			const chunk = this.destruction?.chunkOf(handle);
+			if (prop === undefined && !wall && chunk === undefined) continue;
+			const hit: ChunkHit = {
+				point: { x: c.witness1.x, y: c.witness1.y, z: c.witness1.z },
+				normal: { x: c.normal1.x, y: c.normal1.y, z: c.normal1.z },
+				prop,
+			};
+			if (wall) hit.wall = true;
+			if (chunk !== undefined && c.normal1.y > 0.5 && this.destruction?.def(chunk).kind === "floor") hit.floor = true;
+			hits.push(hit);
+		}
+		// Against a wall of stacked chunks the controller can call the join between two of them
+		// ground. Landing means something is underfoot: if nothing is, they haven't landed.
+		let grounded = this.controller.computedGrounded();
+		if (grounded && !f.grounded && props) {
+			const under = this.underfoot(f, m);
+			const post = under === null ? undefined : props.propOf(under);
+			if (under === null) grounded = false;
+			else if (post !== undefined && props.standing(post)) {
+				// Nothing thin holds a fighter up: come down on a hydrant or a post, and it breaks under them.
+				const at = props.position(post);
+				this.propWasHit(post, at, 0.6, props.hit(post, at, { x: 0, y: 0, z: 0 }, props.health(post)));
+				grounded = false;
+			}
+		}
+		return { asked: want, moved: { x: m.x, y: m.y, z: m.z }, grounded, hits };
+	}
+
+	/**
+	 * Is there something solid under a fighter's feet once they've made this
+	 * move: straight below their middle, or below a point out toward their
+	 * edge on any side (standing on a ledge, or wedged on the lip of something)?
+	 * Returns its collider, or null if there's nothing.
+	 */
+	private underfoot(f: FighterState, moved: Readonly<Vec3>): number | null {
+		const r = f.def.radius;
+		const x = f.pos.x + moved.x;
+		const y = f.pos.y + moved.y + r;
+		const z = f.pos.z + moved.z;
+		for (const [ox, oz] of UNDERFOOT) {
+			const ray = new RAPIER.Ray({ x: x + ox * r, y, z: z + oz * r }, { x: 0, y: -1, z: 0 });
+			const hit = this.world.castRay(
+				ray,
+				r + SUPPORT_REACH,
+				true,
+				RAPIER.QueryFilterFlags.EXCLUDE_KINEMATIC | RAPIER.QueryFilterFlags.EXCLUDE_SENSORS,
+				undefined,
+				undefined,
+				undefined,
+				(c) => this.blocksFighters(c.handle),
+			);
+			if (hit) return hit.collider.handle;
+		}
+		return null;
+	}
+
+	/** Does a collider stop fighters? Intact building chunks and props do; loose debris doesn't. */
+	private blocksFighters(handle: number): boolean {
+		const d = this.destruction;
+		const chunk = d?.chunkOf(handle);
+		if (d && chunk !== undefined) return !this.passing && d.state(chunk) === INTACT;
+		const prop = this.props?.propOf(handle);
+		if (this.props && prop !== undefined) return !this.passing && this.props.blocks(handle);
+		return true;
+	}
+
+	/**
+	 * How far along a level line from a point (at chest height) the first
+	 * thing solid to fighters is: a wall, block, intact building or prop. Up
+	 * to `max`. For the AI, between ticks.
+	 */
+	solidAlong(from: Readonly<Vec3>, dirX: number, dirZ: number, max: number): number {
+		const len = Math.hypot(dirX, dirZ);
+		if (len < 1e-6) return max;
+		const ray = new RAPIER.Ray({ x: from.x, y: from.y + 1, z: from.z }, { x: dirX / len, y: 0, z: dirZ / len });
+		const hit = this.world.castRay(
+			ray,
+			max,
+			true,
+			RAPIER.QueryFilterFlags.EXCLUDE_KINEMATIC | RAPIER.QueryFilterFlags.EXCLUDE_SENSORS,
+			undefined,
+			undefined,
+			undefined,
+			(c) => this.blocksFighters(c.handle),
+		);
+		return hit ? hit.timeOfImpact : max;
+	}
+
+	/**
+	 * How far along a level line from a point (at chest height) the first
+	 * intact building wall is, up to `max`: something a body can be smashed
+	 * through. For the AI, between ticks.
+	 */
+	buildingAlong(from: Readonly<Vec3>, dirX: number, dirZ: number, max: number): number {
+		const d = this.destruction;
+		const len = Math.hypot(dirX, dirZ);
+		if (!d || len < 1e-6) return max;
+		const ray = new RAPIER.Ray({ x: from.x, y: from.y + 1, z: from.z }, { x: dirX / len, y: 0, z: dirZ / len });
+		const hit = this.world.castRay(
+			ray,
+			max,
+			true,
+			RAPIER.QueryFilterFlags.EXCLUDE_KINEMATIC | RAPIER.QueryFilterFlags.EXCLUDE_SENSORS,
+			undefined,
+			undefined,
+			undefined,
+			(c) => {
+				const chunk = d.chunkOf(c.handle);
+				return chunk !== undefined && d.state(chunk) === INTACT;
+			},
+		);
+		return hit ? hit.timeOfImpact : max;
 	}
 
 	private respawn(f: FighterState): void {
-		const spawn = this.arena.spawns[f.index];
+		const spawn = lifted(this.arena.spawns[f.index]);
 		f.pos = { ...spawn };
 		f.prevPos = { ...spawn };
 		f.vel = { x: 0, y: 0, z: 0 };
 		const body = this.bodies[f.index] as InstanceType<typeof RAPIER.RigidBody>;
-		body.setTranslation(
-			{ x: spawn.x, y: spawn.y + centreOffset(f.def), z: spawn.z },
-			true,
-		);
+		body.setTranslation({ x: spawn.x, y: spawn.y + centreOffset(f.def), z: spawn.z }, true);
 	}
 
 	/** Physics shapes as line segments, for the debug overlay. */
@@ -217,7 +1967,10 @@ export class Sim {
 				f.coyote,
 				f.jumpBuffer,
 				f.jumps,
+				f.jumpCharge,
 			);
+			nums.push(f.hp, f.hitStop, f.action.frame, ACTION_CODES.indexOf(f.action.kind), f.comboHits, f.juggles);
+			nums.push(f.super, f.dazed, f.wallRest, f.sprint, f.sprintKeep, f.tearRest);
 		}
 		mix(new Uint8Array(new Float64Array(nums).buffer));
 		return (h >>> 0).toString(16).padStart(8, "0");
@@ -231,10 +1984,157 @@ export class Sim {
 	}
 }
 
+/**
+ * The windows people might watch a fight from: those a storey or more up
+ * that look in toward the middle of the block, on buildings tall enough to
+ * have an upstairs.
+ */
+function windowSpots(structures: readonly StructureDef[]): WindowSpot[] {
+	const spots: WindowSpot[] = [];
+	let first = 0;
+	for (const b of structures) {
+		for (const [k, c] of b.chunks.entries()) {
+			// (A window is more than one chunk tall: they lean over the bottom one.)
+			if (c.kind !== "window" || !c.sill || b.height < 4 || c.center.y < 1.6 || c.center.y > 11) continue;
+			// Its thin side is the way through the wall; outward is away from the building's middle.
+			const alongX = c.half.x < c.half.z;
+			const nx = alongX ? Math.sign(c.center.x - b.center.x) : 0;
+			const nz = alongX ? 0 : Math.sign(c.center.z - b.center.z);
+			if (nx * -b.center.x + nz * -b.center.z <= 0) continue;
+			spots.push({
+				chunk: first + k,
+				x: c.center.x + nx * c.half.x,
+				y: c.center.y,
+				z: c.center.z + nz * c.half.z,
+				nx,
+				nz,
+			});
+		}
+		first += b.chunks.length;
+	}
+	return spots;
+}
+
+const ACTION_CODES: ActionKind[] = [
+	"free",
+	"attack",
+	"guard",
+	"parryWhiff",
+	"blockstun",
+	"hitstun",
+	"launched",
+	"knockdown",
+	"getup",
+	"stunned",
+	"dodge",
+	"landing",
+	"ko",
+	"grab",
+	"hold",
+	"throw",
+	"takedown",
+	"held",
+	"stomp",
+	"stompLand",
+	"pounce",
+	"pounceMount",
+	"pounceMiss",
+	"legSmash",
+	"lift",
+	"carry",
+	"throwProp",
+	"superHurl",
+	"tear",
+];
+
+/**
+ * Lying fighters can be walked over, and a held one goes where the grabber
+ * puts them (as does one just thrown over the grabber's hip); everyone else
+ * pushes.
+ */
+function isSolid(f: FighterState): boolean {
+	const k = f.action.kind;
+	if (k === "launched" && f.action.landDamage !== undefined && f.action.frame < 12) return false;
+	// (Hurled at the far wall, they go through everything: the one who threw them too.)
+	if (k === "launched" && f.action.rocket) return false;
+	// (Tearing through, the opponent is knocked out of the way, not run up against.)
+	if (tearing(f)) return false;
+	// Getting up is solid: someone standing over them gets eased aside as they rise.
+	return k !== "knockdown" && k !== "ko" && k !== "held";
+}
+
+/** Most an overlap that was already there (someone getting up under another) is undone in one tick, metres. */
+const EASE_APART = 0.1;
+
+/**
+ * Fighters never move into each other, but an overlap that was already
+ * there (one was lying down, or getting up, under the other) is undone a
+ * little each tick rather than all at once, so nobody is shoved across
+ * the ground in a single frame.
+ */
+function easeApart(c: Contact | null, a: FighterState, b: FighterState): Contact | null {
+	if (!c) return null;
+	const reach = a.def.radius + b.def.radius;
+	const was = Math.max(0, reach - Math.hypot(b.pos.x - a.pos.x, b.pos.z - a.pos.z));
+	const keep = Math.max(0, was - EASE_APART);
+	const depth = c.depth - keep;
+	return depth > 1e-4 ? { ...c, depth } : null;
+}
+
 interface Collided {
+	/** The move handed to the character controller (after fighter-vs-fighter pushes). */
+	asked: Vec3;
 	moved: Vec3;
 	grounded: boolean;
+	/** Building chunks it ran into on the way. */
+	hits: ChunkHit[];
 }
+
+/** Running into a building chunk or a prop: where, and its outward face direction there. */
+interface ChunkHit {
+	point: Vec3;
+	normal: Vec3;
+	/** Set when it was a prop. */
+	prop?: number;
+	/** Set when it was one of the arena's own walls or blocks. */
+	wall?: boolean;
+	/** Set when it was a floor inside a building, come down onto. */
+	floor?: boolean;
+}
+
+/** A fighter's mass for shoving things, kg (times their weight). */
+const FIGHTER_MASS = 90;
+/** Share of a flung body's momentum that goes into the prop it hits. */
+const PROP_SHOVE = 2;
+/** Impulse (kg·m/s) per unit of X a strike shoves a prop with, and the most speed it can give one. */
+const STRIKE_SHOVE = 260;
+const MAX_SHOVE_SPEED = 9;
+/** Freeze on striking a prop. */
+const PROP_HITSTOP = 5;
+/** A body lying down, for knocking things out from under it: half its length and half its width (metres, standard size). */
+const BODY_HALF_LENGTH = 1.05;
+const BODY_HALF_WIDTH = 0.75;
+/**
+ * Where under a fighter to look for something to stand on (shares of their
+ * radius from their middle): the middle, a ring halfway out, and a ring
+ * nearly at their edge (wedged on the lip of something, that's all that's
+ * under them). Not the very edge: a wall they're sliding down is there.
+ */
+const UNDERFOOT: readonly (readonly [number, number])[] = [
+	[0, 0],
+	...[0.55, 0.9].flatMap((r) =>
+		Array.from({ length: 8 }, (_, k): [number, number] => [
+			r * Math.cos((k * Math.PI) / 4),
+			r * Math.sin((k * Math.PI) / 4),
+		]),
+	),
+];
+/** How far below their feet it can be and still be what they've landed on (metres). */
+const SUPPORT_REACH = 0.2;
+/** How fast a body lying across a post slides off it (m/s). */
+const SLIDE_OFF = 3;
+/** How fast a light prop is knocked out of a falling body's way (m/s). */
+const KNOCK_ASIDE = 3.5;
 
 export interface Contact {
 	/** Unit direction from a to b on the ground plane, taken from where they stood at the start of the tick. */
@@ -249,16 +2149,10 @@ export interface Contact {
  * The direction comes from their positions before the move, so even a very
  * fast move can't pass through to the far side.
  */
-export function contactDepth(
-	a: FighterState,
-	b: FighterState,
-	da: Vec3,
-	db: Vec3,
-): Contact | null {
+export function contactDepth(a: FighterState, b: FighterState, da: Vec3, db: Vec3): Contact | null {
 	const ya = a.pos.y + da.y;
 	const yb = b.pos.y + db.y;
-	if (ya >= yb + 2 * centreOffset(b.def) || yb >= ya + 2 * centreOffset(a.def))
-		return null;
+	if (ya >= yb + 2 * centreOffset(b.def) || yb >= ya + 2 * centreOffset(a.def)) return null;
 
 	let nx = b.pos.x - a.pos.x;
 	let nz = b.pos.z - a.pos.z;

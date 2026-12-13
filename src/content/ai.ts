@@ -1,0 +1,112 @@
+/**
+ * The AI opponent's tuning, as data. Ticks are simulation ticks (60 a second).
+ *
+ * The AI plays through a controller like a person: it sees the fight a
+ * little late, weighs its options a few times a second and presses buttons.
+ * Difficulty changes how late it sees, how well it defends, how cleanly it
+ * finishes combos and how much it presses.
+ */
+
+export type Difficulty = "easy" | "normal" | "hard";
+export const DIFFICULTIES: readonly Difficulty[] = ["easy", "normal", "hard"];
+
+export interface AiLevel {
+	/** How late it sees what the opponent does, ticks (re-rolled now and then within this range). */
+	reaction: readonly [number, number];
+	/** Ticks between weighing its options in open play. */
+	thinkEvery: readonly [number, number];
+	/** Chance it reacts at all to a strike it sees coming in time. */
+	defend: number;
+	/** Of those, the chance it goes for a parry (otherwise it blocks or dodges). */
+	parry: number;
+	/** Chance it keeps going at each further press of a combo. */
+	comboFinish: number;
+	/** Only carries on a combo if the last hit landed (not blocked). */
+	hitConfirm: boolean;
+	/** Chance it punishes an opening: a whiff, a parried strike, a missed pounce or stomp. */
+	punish: number;
+	/** Chance of breaking a grab. */
+	breakGrab: number;
+	/** 0..1: how much it likes attacking over waiting. */
+	aggression: number;
+	/** How random its choices are: 0 always picks the best, higher picks more loosely. */
+	whim: number;
+	/** How fast it learns the opponent's habits: weight of each new observation. */
+	learn: number;
+}
+
+export const AI_LEVELS: Readonly<Record<Difficulty, AiLevel>> = {
+	easy: {
+		reaction: [17, 20],
+		thinkEvery: [16, 26],
+		defend: 0.35,
+		parry: 0.15,
+		comboFinish: 0.55,
+		hitConfirm: false,
+		punish: 0.3,
+		breakGrab: 0.2,
+		aggression: 0.4,
+		whim: 0.7,
+		learn: 0.04,
+	},
+	normal: {
+		reaction: [12, 15],
+		thinkEvery: [10, 16],
+		defend: 0.65,
+		parry: 0.35,
+		comboFinish: 0.8,
+		hitConfirm: false,
+		punish: 0.65,
+		breakGrab: 0.45,
+		aggression: 0.6,
+		whim: 0.4,
+		learn: 0.08,
+	},
+	hard: {
+		reaction: [8, 10],
+		thinkEvery: [6, 10],
+		defend: 0.88,
+		parry: 0.6,
+		comboFinish: 0.95,
+		hitConfirm: true,
+		punish: 0.9,
+		breakGrab: 0.7,
+		aggression: 0.7,
+		whim: 0.2,
+		learn: 0.12,
+	},
+};
+
+/**
+ * How a fighter showing off plays (cinematic mode): as sharp as the best
+ * with what it does itself, but it lets far more through, never wriggles
+ * out of a grab, and plays a string to its end whether or not it's landing,
+ * so that what each of them can do gets seen.
+ */
+export const AI_SHOWCASE: AiLevel = {
+	...AI_LEVELS.hard,
+	defend: 0.4,
+	parry: 0.2,
+	comboFinish: 1,
+	hitConfirm: false,
+	breakGrab: 0,
+	whim: 0.45,
+};
+
+/** Distances the AI works with, metres between the two fighters' centres. */
+export const AI_RANGE = {
+	/** Close enough for a neutral starter or a grab. */
+	close: 1.45,
+	/** Rushing starters (→P, →K) reach this far. */
+	rush: 3.1,
+	/** Where it likes to hover in open play: just outside a rushing starter's reach, so they have to step in first. */
+	hover: [3.2, 3.8] as const,
+	/** A wall or car this close behind the opponent is worth knocking them into (a big kick sends them this far). */
+	wall: 6,
+	/** A building this close behind the opponent: go all out to knock them through it. */
+	drive: 12,
+	/** A wall this close behind itself means it's being cornered. */
+	cornered: 1.8,
+	/** Closing in from this far or more, it sprints (and keeps sprinting until it's there, for the run-up). */
+	sprint: 7,
+} as const;

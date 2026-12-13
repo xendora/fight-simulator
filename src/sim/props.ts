@@ -1,0 +1,818 @@
+import { CUT } from "../content/power";
+import { PROP_SPECS, type PropDef, type PropSpec } from "../content/props";
+import type { Crowd } from "./crowd";
+import { RAPIER } from "./physics";
+import type { Vec3 } from "./vec";
+
+type World = InstanceType<typeof RAPIER.World>;
+
+interface Prop {
+	def: PropDef;
+	spec: PropSpec;
+	body: InstanceType<typeof RAPIER.RigidBody> | null;
+	collider: number;
+	health: number;
+	/** Car: wrecked (still there, still solid). Lamp: snapped and falling. Barrier, crate: smashed and gone. */
+	broken: boolean;
+	/** Held overhead by a fighter (index), or -1. */
+	heldBy: number;
+	/** Thrown: by whom (-1 when not flying dangerously), and the tick it left their hands. */
+	thrownBy: number;
+	/** Thrown (not set down) since it was last picked up. */
+	wasThrown: boolean;
+	/**
+	 * Cut in two by a tear-through dash: which part of its box is left of it
+	 * (see `Cut`). The other part is a prop of its own from then on (`spare`).
+	 */
+	cut: Cut | null;
+	/** Just cut (or torn through again): not solid to fighters until they're clear of it. */
+	parted: boolean;
+	/** A car or a van: the empty slot kept for its other half (-1: it has none). A half: -1. */
+	spare: number;
+	/** A half: the prop it was cut from (-1: it's nobody's half). */
+	cutFrom: number;
+	thrownAt: number;
+	/** Where it was picked up from, for the lift. */
+	liftFrom: Vec3;
+	/** Broken and about to blow up: ticks left (-1: not burning). */
+	fuse: number;
+	/** It has blown up (it only does once). */
+	exploded: boolean;
+}
+
+/**
+ * What's left of a prop that has been cut in two: the part of its box on
+ * one side of a plane, in the prop's own frame. A point (x, y, z) of the box
+ * is still there where `x·px + y·py + z·pz + d >= 0`.
+ */
+export interface Cut {
+	x: number;
+	y: number;
+	z: number;
+	d: number;
+}
+
+/** An oriented box: centre, half-extents, rotation (quaternion). Cut in two, only the part `cut` leaves. */
+export interface PropBox {
+	center: Vec3;
+	half: Vec3;
+	q: { x: number; y: number; z: number; w: number };
+	cut: Cut | null;
+}
+
+export type PropHit = { broke: boolean; damage: number };
+
+/**
+ * Collision groups (membership in the high half, what it collides with in
+ * the low). Fighters' bodies are in a group of their own, so that something
+ * can be solid to everything but them.
+ */
+export const FIGHTER_GROUPS = 0x0002ffff;
+const CLEAR_OF_FIGHTERS = 0x0001fffd;
+const SOLID_TO_ALL = 0xffffffff;
+
+/**
+ * The street props, as bodies in the simulation's physics world. Cars,
+ * barriers and crates are loose: shoved by blows and blasts, they slide,
+ * roll and flip. Lamp posts stand fixed until snapped. They all block
+ * fighters (a snapped lamp post doesn't), and all take damage.
+ */
+export class Props {
+	private readonly list: Prop[] = [];
+	private readonly byCollider = new Map<number, number>();
+	/** For drawing: position and rotation (x, y, z, qx, qy, qz, qw) per prop, now and a tick ago. */
+	readonly now: Float32Array;
+	readonly before: Float32Array;
+
+	/** The first of the slots kept for bystanders (one each, after the street's own props). */
+	private readonly firstPerson: number;
+	/** The first of the slots kept for the other halves of things cut in two (after the bystanders'). */
+	private readonly firstHalf: number;
+
+	/**
+	 * @param crowd the people in the street: each can be picked up, and is a
+	 *   prop (with a body in the physics world) for as long as they're
+	 *   carried or in the air
+	 */
+	constructor(
+		private readonly world: World,
+		defs: readonly PropDef[],
+		private readonly crowd: Crowd | null = null,
+	) {
+		this.firstPerson = defs.length;
+		for (const def of defs) {
+			const spec = PROP_SPECS[def.kind];
+			const desc = (spec.anchored ? RAPIER.RigidBodyDesc.fixed() : RAPIER.RigidBodyDesc.dynamic())
+				.setTranslation(def.at.x, spec.half.y + 0.01, def.at.z)
+				.setRotation({ x: 0, y: Math.sin(def.yaw / 2), z: 0, w: Math.cos(def.yaw / 2) })
+				.setLinearDamping(0.2)
+				.setAngularDamping(0.4)
+				.setCanSleep(true);
+			const body = world.createRigidBody(desc);
+			const collider = world.createCollider(
+				RAPIER.ColliderDesc.cuboid(spec.half.x, spec.half.y, spec.half.z)
+					.setMass(spec.mass)
+					.setFriction(spec.friction)
+					.setRestitution(0.1),
+				body,
+			);
+			// Start at rest.
+			body.sleep();
+			this.byCollider.set(collider.handle, this.list.length);
+			this.list.push({
+				def,
+				spec,
+				body,
+				collider: collider.handle,
+				health: spec.health,
+				broken: false,
+				heldBy: -1,
+				thrownBy: -1,
+				wasThrown: false,
+				cut: null,
+				parted: false,
+				spare: -1,
+				cutFrom: -1,
+				thrownAt: 0,
+				liftFrom: { x: 0, y: 0, z: 0 },
+				fuse: -1,
+				exploded: false,
+			});
+		}
+		// A slot for each bystander: empty (no body) until someone picks them up.
+		for (let k = 0; k < (crowd?.people.length ?? 0); k++) {
+			this.list.push({
+				def: { kind: "person", at: { x: 0, z: 0 }, yaw: 0 },
+				spec: PROP_SPECS.person,
+				body: null,
+				collider: -1,
+				health: PROP_SPECS.person.health,
+				broken: false,
+				heldBy: -1,
+				thrownBy: -1,
+				wasThrown: false,
+				cut: null,
+				parted: false,
+				spare: -1,
+				cutFrom: -1,
+				thrownAt: 0,
+				liftFrom: { x: 0, y: 0, z: 0 },
+				fuse: -1,
+				exploded: false,
+			});
+		}
+		// And a slot for the other half of anything that can be cut in two: empty until it is.
+		this.firstHalf = this.list.length;
+		for (let i = 0; i < this.firstPerson; i++) {
+			const whole = this.list[i] as Prop;
+			if (whole.spec.breaks !== "wreck") continue;
+			whole.spare = this.list.length;
+			this.list.push({
+				def: whole.def,
+				spec: whole.spec,
+				body: null,
+				collider: -1,
+				health: 0,
+				broken: true,
+				heldBy: -1,
+				thrownBy: -1,
+				wasThrown: false,
+				cut: null,
+				parted: false,
+				spare: -1,
+				cutFrom: i,
+				thrownAt: 0,
+				liftFrom: { x: 0, y: 0, z: 0 },
+				fuse: -1,
+				exploded: false,
+			});
+		}
+		this.now = new Float32Array(this.list.length * 7);
+		this.before = new Float32Array(this.list.length * 7);
+		this.afterStep();
+		this.before.set(this.now);
+	}
+
+	/** Which bystander a prop is (their place in the crowd), or -1 if it isn't one. */
+	personOf(i: number): number {
+		return i >= this.firstPerson && i < this.firstHalf ? i - this.firstPerson : -1;
+	}
+
+	/** A bystander still in the street (not yet anybody's prop), if this slot is one's. */
+	private bystander(i: number): { x: number; y: number; z: number } | null {
+		const k = this.personOf(i);
+		if (k < 0 || !this.crowd || (this.list[i] as Prop).body) return null;
+		return this.crowd.people[k] ?? null;
+	}
+
+	/**
+	 * Take a bystander off the street: from now until they're let go they're
+	 * a body in the physics world like any other prop. (Call before lift.)
+	 */
+	summon(i: number): void {
+		const p = this.list[i] as Prop;
+		const k = this.personOf(i);
+		const who = this.crowd?.people[k];
+		if (!who || p.body || !this.crowd) return;
+		const half = p.spec.half;
+		const body = this.world.createRigidBody(
+			RAPIER.RigidBodyDesc.dynamic()
+				.setTranslation(who.x, who.y + half.y + 0.01, who.z)
+				.setLinearDamping(0.2)
+				.setAngularDamping(0.6),
+		);
+		const collider = this.world.createCollider(
+			RAPIER.ColliderDesc.cuboid(half.x, half.y, half.z).setMass(p.spec.mass).setFriction(p.spec.friction),
+			body,
+		);
+		p.body = body;
+		p.collider = collider.handle;
+		p.heldBy = -1;
+		p.thrownBy = -1;
+		this.byCollider.set(collider.handle, i);
+		this.now.set([who.x, who.y + half.y + 0.01, who.z, 0, 0, 0, 1], i * 7);
+		this.before.set(this.now.subarray(i * 7, i * 7 + 7), i * 7);
+		this.crowd.take(k);
+	}
+
+	/**
+	 * Bystanders who've been let go (dropped, or thrown and now spent) go
+	 * back to the street: they fall from where they are, get up and run.
+	 */
+	returnPeople(): void {
+		if (!this.crowd) return;
+		for (let i = this.firstPerson; i < this.firstHalf; i++) {
+			const p = this.list[i] as Prop;
+			if (!p.body || p.heldBy >= 0 || p.thrownBy >= 0) continue;
+			const v = p.body.linvel();
+			// (Thrown, they don't get up from it; set down, they do.)
+			this.crowd.release(i - this.firstPerson, { x: v.x, y: v.y, z: v.z }, p.wasThrown);
+			p.wasThrown = false;
+			this.byCollider.delete(p.collider);
+			this.world.removeRigidBody(p.body);
+			p.body = null;
+			p.collider = -1;
+		}
+	}
+
+	get count(): number {
+		return this.list.length;
+	}
+
+	kind(i: number): PropDef["kind"] {
+		return (this.list[i] as Prop).def.kind;
+	}
+
+	def(i: number): PropDef {
+		return (this.list[i] as Prop).def;
+	}
+
+	health(i: number): number {
+		return (this.list[i] as Prop).health;
+	}
+
+	broken(i: number): boolean {
+		return (this.list[i] as Prop).broken;
+	}
+
+	/** Still in the world (smashed barriers and crates are gone). */
+	present(i: number): boolean {
+		return (this.list[i] as Prop).body !== null;
+	}
+
+	/** The prop a collider belongs to, if any. */
+	propOf(colliderHandle: number): number | undefined {
+		return this.byCollider.get(colliderHandle);
+	}
+
+	/** Does this collider stop fighters? (Props do, except a snapped post, or one carried or flying.) */
+	blocks(colliderHandle: number): boolean {
+		const i = this.byCollider.get(colliderHandle);
+		if (i === undefined) return false;
+		const p = this.list[i] as Prop;
+		return p.body !== null && !(p.spec.breaks === "snap" && p.broken) && !p.parted && p.heldBy < 0 && p.thrownBy < 0;
+	}
+
+	/** Has it been cut in two (see `slice`)? True of both halves. */
+	sliced(i: number): boolean {
+		return (this.list[i] as Prop).cut !== null;
+	}
+
+	/** What's left of it, if it has been cut in two (in its own frame); null if it's whole. */
+	cutOf(i: number): Cut | null {
+		return (this.list[i] as Prop).cut;
+	}
+
+	/** The prop this one is the other half of (-1 if it isn't a half cut off something). */
+	cutFrom(i: number): number {
+		return (this.list[i] as Prop).cutFrom;
+	}
+
+	/** Cut (or torn through again, or come down on a fighter) and not yet solid to fighters: see `solidify`. */
+	parted(i: number): boolean {
+		const p = this.list[i] as Prop;
+		return p.body !== null && p.parted;
+	}
+
+	/** The fighters are clear of it: from now on it's in their way like anything else. */
+	solidify(i: number): void {
+		const p = this.list[i] as Prop;
+		if (!p.body || !p.parted) return;
+		p.parted = false;
+		this.world.getCollider(p.collider)?.setCollisionGroups(SOLID_TO_ALL);
+	}
+
+	/** There, free to move and solid to fighters: not carried, flying, anchored, or already giving way. (Never a bystander.) */
+	inTheWay(i: number): boolean {
+		const p = this.list[i] as Prop;
+		return Boolean(p.body?.isDynamic()) && this.personOf(i) < 0 && this.blocks(p.collider);
+	}
+
+	/**
+	 * Which way off someone it should go: along the ground, across its
+	 * narrower side (a car's width, not its length) as it lies now, to the
+	 * side nearer the way given (`toX`, `toZ`: any length). Something about as
+	 * wide as it's long goes along whichever of its sides is nearer that way.
+	 * A unit vector, in `out`; returns how far the prop reaches that way from
+	 * its middle.
+	 */
+	wayOff(i: number, toX: number, toZ: number, out: { x: number; z: number }): number {
+		const half = (this.list[i] as Prop).spec.half;
+		const o = i * 7;
+		const qx = this.now[o + 3] as number;
+		const qy = this.now[o + 4] as number;
+		const qz = this.now[o + 5] as number;
+		const qw = this.now[o + 6] as number;
+		// Its own x and z axes, in the world, flat on the ground.
+		const ax = 1 - 2 * (qy * qy + qz * qz);
+		const az = 2 * (qx * qz - qw * qy);
+		const bx = 2 * (qx * qz + qw * qy);
+		const bz = 1 - 2 * (qx * qx + qy * qy);
+		const a = Math.hypot(ax, az);
+		const b = Math.hypot(bx, bz);
+		let across: boolean;
+		if (a < 0.5 || b < 0.5) {
+			// (Tipped up, one of its sides points at the sky: the other will do.)
+			across = a >= b;
+		} else if (Math.min(half.x, half.z) < 0.8 * Math.max(half.x, half.z)) {
+			across = half.x < half.z;
+		} else {
+			across = Math.abs(toX * ax + toZ * az) / a >= Math.abs(toX * bx + toZ * bz) / b;
+		}
+		const length = across ? a : b;
+		if (length < 1e-3) {
+			out.x = 1;
+			out.z = 0;
+			return Math.max(half.x, half.z);
+		}
+		const x = (across ? ax : bx) / length;
+		const z = (across ? az : bz) / length;
+		const sign = toX * x + toZ * z < 0 ? -1 : 1;
+		out.x = x * sign;
+		out.z = z * sign;
+		return across ? half.x : half.z;
+	}
+
+	/**
+	 * Something that has come down on a fighter: out of their way. From now
+	 * until they're clear of it (`solidify`) it's solid to nothing of theirs,
+	 * so it falls past them; and it's sent off them along the ground, with a
+	 * little lift, so that mostly it lands beside them.
+	 */
+	giveWay(i: number, nx: number, nz: number, speed: number, up: number): void {
+		const p = this.list[i] as Prop;
+		if (!p.body?.isDynamic() || p.parted) return;
+		p.parted = true;
+		this.world.getCollider(p.collider)?.setCollisionGroups(CLEAR_OF_FIGHTERS);
+		const v = p.body.linvel();
+		const going = v.x * nx + v.z * nz;
+		const more = Math.max(0, speed - going);
+		p.body.setLinvel({ x: v.x + nx * more, y: Math.max(v.y, up), z: v.z + nz * more }, true);
+	}
+
+	/**
+	 * A half that someone is tearing through again: out of their way (and not
+	 * solid to them until they're clear of it), at this speed.
+	 */
+	part(i: number, vel: Vec3): void {
+		const p = this.list[i] as Prop;
+		if (!p.body || !p.cut) return;
+		p.parted = true;
+		this.world.getCollider(p.collider)?.setCollisionGroups(CLEAR_OF_FIGHTERS);
+		if (p.body.isDynamic()) p.body.setLinvel(vel, true);
+	}
+
+	/**
+	 * Cut a car or a van in two, along the line someone went through it on:
+	 * straight down through `at`, along (dirX, dirZ). It's a wreck from now
+	 * on, but one that never burns or blows up (it was cut, not smashed).
+	 *
+	 * Each half is a body of its own: this prop is left with the part on one
+	 * side of the cut, and its spare slot becomes the other. They're pushed
+	 * apart, away from the line. Neither is solid to fighters until they're
+	 * clear of it (`solidify`): whoever cut it is in the middle of it.
+	 *
+	 * Returns the other half's slot, or -1 if it can't be cut (it isn't
+	 * something that leaves a wreck, or it has been already).
+	 */
+	slice(i: number, at: Readonly<Vec3>, dirX: number, dirZ: number): number {
+		const p = this.list[i] as Prop;
+		const other = this.list[p.spare];
+		if (!p.body || p.cut || !other || other.body || p.spec.breaks !== "wreck") return -1;
+		const t = p.body.translation();
+		const r = p.body.rotation();
+		const v = p.body.linvel();
+		// The cut, in the world: upright, its normal level and square to the dash. In the car's own frame:
+		const side = { x: dirZ, y: 0, z: -dirX };
+		const n = unrotate(r, side);
+		const h = p.spec.half;
+		// How far off the car's middle it passes: never so far that one "half" is a sliver.
+		const most = (Math.abs(n.x) * h.x + Math.abs(n.y) * h.y + Math.abs(n.z) * h.z) * CUT.offCentre;
+		const d = Math.max(-most, Math.min(most, side.x * (t.x - at.x) + side.z * (t.z - at.z)));
+		p.cut = { x: n.x, y: n.y, z: n.z, d };
+		other.cut = { x: -n.x, y: -n.y, z: -n.z, d: -d };
+		for (const half of [p, other]) {
+			half.broken = true;
+			half.health = 0;
+			half.fuse = -1;
+			half.heldBy = -1;
+			half.thrownBy = -1;
+			half.wasThrown = false;
+			half.parted = true;
+			half.exploded = p.exploded;
+		}
+		// This one: its box gives way to what's left of it.
+		this.byCollider.delete(p.collider);
+		this.world.removeCollider(this.world.getCollider(p.collider), false);
+		if (!p.body.isDynamic()) p.body.setBodyType(RAPIER.RigidBodyType.Dynamic, true);
+		p.collider = this.halfCollider(p, i);
+		// The other: a body where this one is.
+		other.body = this.world.createRigidBody(
+			RAPIER.RigidBodyDesc.dynamic()
+				.setTranslation(t.x, t.y, t.z)
+				.setRotation(r)
+				.setLinearDamping(CUT.damping)
+				.setAngularDamping(CUT.damping)
+				.setCanSleep(true),
+		);
+		other.collider = this.halfCollider(other, p.spare);
+		p.body.setLinearDamping(CUT.damping);
+		p.body.setAngularDamping(CUT.damping);
+		this.now.copyWithin(p.spare * 7, i * 7, i * 7 + 7);
+		this.before.copyWithin(p.spare * 7, i * 7, i * 7 + 7);
+		// Apart: each to its own side of the line, a little on along it, and slewing as it goes.
+		for (const [half, way] of [
+			[p, 1],
+			[other, -1],
+		] as const) {
+			half.body?.setLinvel(
+				{
+					x: v.x + side.x * way * CUT.apart + dirX * CUT.along,
+					y: v.y + CUT.up,
+					z: v.z + side.z * way * CUT.apart + dirZ * CUT.along,
+				},
+				true,
+			);
+			half.body?.setAngvel({ x: 0, y: way * CUT.spin, z: 0 }, true);
+		}
+		return p.spare;
+	}
+
+	/** The body of a half: what its cut leaves of its box (and not in the fighters' way: see `solidify`). */
+	private halfCollider(p: Prop, i: number): number {
+		const h = p.spec.half;
+		const points = p.cut ? cutBox(h, p.cut) : null;
+		const shape =
+			(points && points.length >= 12 ? RAPIER.ColliderDesc.convexHull(points) : null) ??
+			RAPIER.ColliderDesc.cuboid(h.x, h.y, h.z);
+		const collider = this.world.createCollider(
+			shape
+				.setMass(p.spec.mass / 2)
+				.setFriction(p.spec.friction)
+				.setRestitution(0.1)
+				.setCollisionGroups(CLEAR_OF_FIGHTERS),
+			p.body as InstanceType<typeof RAPIER.RigidBody>,
+		);
+		this.byCollider.set(collider.handle, i);
+		return collider.handle;
+	}
+
+	half(i: number): Vec3 {
+		return (this.list[i] as Prop).spec.half;
+	}
+
+	/** Free to be picked up: there, unbroken, not already carried or flying. (A bystander: on the street, not in the air.) */
+	loose(i: number): boolean {
+		const p = this.list[i] as Prop;
+		if (this.bystander(i)) return this.crowd?.grabbable(this.personOf(i)) ?? false;
+		return p.body !== null && !p.broken && p.heldBy < 0 && p.thrownBy < 0;
+	}
+
+	heldBy(i: number): number {
+		return (this.list[i] as Prop).heldBy;
+	}
+
+	/** Flying dangerously from a throw: by whom (-1 if not), and since when. */
+	thrownBy(i: number): number {
+		return (this.list[i] as Prop).thrownBy;
+	}
+
+	thrownAt(i: number): number {
+		return (this.list[i] as Prop).thrownAt;
+	}
+
+	velocity(i: number): Vec3 {
+		const b = (this.list[i] as Prop).body;
+		if (!b) return { x: 0, y: 0, z: 0 };
+		const v = b.linvel();
+		return { x: v.x, y: v.y, z: v.z };
+	}
+
+	/** Distance from a point to the prop (its box, or what's left of it once cut): 0 inside. */
+	distanceTo(i: number, p: Vec3): number {
+		const who = this.bystander(i);
+		if (who) return Math.max(0, Math.hypot(who.x - p.x, who.z - p.z) - 0.3);
+		const prop = this.list[i] as Prop;
+		return boxDistance(this.now, i * 7, prop.spec.half, p, prop.cut);
+	}
+
+	/** A fighter takes hold of it: it's moved by hand from now on (see carry). */
+	lift(i: number, by: number): void {
+		const p = this.list[i] as Prop;
+		if (!p.body) return;
+		p.heldBy = by;
+		p.liftFrom = this.position(i);
+		p.body.setBodyType(RAPIER.RigidBodyType.KinematicPositionBased, true);
+	}
+
+	liftFrom(i: number): Vec3 {
+		return (this.list[i] as Prop).liftFrom;
+	}
+
+	/** Where the hands have it this tick. */
+	carry(i: number, at: Vec3, yaw: number): void {
+		const b = (this.list[i] as Prop).body;
+		if (!b) return;
+		b.setNextKinematicTranslation(at);
+		b.setNextKinematicRotation({ x: 0, y: Math.sin(yaw / 2), z: 0, w: Math.cos(yaw / 2) });
+	}
+
+	/** Let go of it at a speed: thrown (dangerous until it slows) or just dropped. */
+	release(i: number, vel: Vec3, by: number, tick: number, thrown: boolean): void {
+		const p = this.list[i] as Prop;
+		p.heldBy = -1;
+		if (!p.body) return;
+		p.body.setBodyType(RAPIER.RigidBodyType.Dynamic, true);
+		p.body.enableCcd(thrown);
+		p.body.setLinvel(vel, true);
+		p.body.setAngvel({ x: thrown ? vel.z * 0.3 : 0, y: thrown ? 2 : 0, z: thrown ? -vel.x * 0.3 : 0 }, true);
+		p.thrownBy = thrown ? by : -1;
+		p.wasThrown = thrown;
+		p.thrownAt = tick;
+	}
+
+	/** It hit someone (or stopped being dangerous): it bounces off, and is harmless from now. */
+	spent(i: number, bounce: boolean): void {
+		const p = this.list[i] as Prop;
+		p.thrownBy = -1;
+		if (!p.body) return;
+		p.body.enableCcd(false);
+		if (bounce) {
+			const v = p.body.linvel();
+			p.body.setLinvel({ x: -v.x * 0.25, y: 2.5, z: -v.z * 0.25 }, true);
+		}
+	}
+
+	mass(i: number): number {
+		return (this.list[i] as Prop).spec.mass;
+	}
+
+	/**
+	 * Hit a prop: push it (an impulse at a point, kg·m/s) and damage it. A
+	 * lamp post snaps and falls, a barrier or crate is smashed, a car is
+	 * wrecked (but stays). Returns the damage and whether it broke now.
+	 */
+	hit(i: number, point: Vec3, impulse: Vec3, damage: number): PropHit {
+		const p = this.list[i] as Prop;
+		if (!p.body) return { broke: false, damage: 0 };
+		const dealt = Math.max(0, Math.min(p.health, Math.round(damage)));
+		p.health -= dealt;
+		let broke = false;
+		if (p.health <= 0 && !p.broken) {
+			p.broken = true;
+			broke = true;
+			p.heldBy = -1;
+			p.thrownBy = -1;
+			if (p.spec.breaks === "snap" || p.spec.anchored) p.body.setBodyType(RAPIER.RigidBodyType.Dynamic, true);
+			// Something that blows up burns first (and stays until it does).
+			if (p.spec.explodes) p.fuse = p.spec.explodes.fuse;
+			else if (p.spec.breaks === "smash") {
+				this.world.removeRigidBody(p.body);
+				p.body = null;
+				return { broke, damage: dealt };
+			}
+		}
+		if (p.body.isDynamic()) p.body.applyImpulseAtPoint(impulse, point, true);
+		return { broke, damage: dealt };
+	}
+
+	/** A post (or hydrant) still standing where it was planted. */
+	standing(i: number): boolean {
+		const p = this.list[i] as Prop;
+		return p.body !== null && p.spec.anchored && !p.broken;
+	}
+
+	/** Light and loose enough for a falling body to knock aside: there, free to move, and no heavier than a bench. */
+	light(i: number): boolean {
+		const p = this.list[i] as Prop;
+		return Boolean(p.body?.isDynamic()) && p.heldBy < 0 && p.thrownBy < 0 && p.spec.mass <= LIGHT_MASS;
+	}
+
+	/** Make sure it's moving along the ground in a direction (a unit vector) at least this fast. */
+	nudge(i: number, nx: number, nz: number, speed: number): void {
+		const b = (this.list[i] as Prop).body;
+		if (!b) return;
+		const v = b.linvel();
+		const going = v.x * nx + v.z * nz;
+		if (going >= speed) return;
+		b.setLinvel({ x: v.x + nx * (speed - going), y: v.y, z: v.z + nz * (speed - going) }, true);
+	}
+
+	/** Broken and about to blow up. */
+	burning(i: number): boolean {
+		return (this.list[i] as Prop).fuse >= 0;
+	}
+
+	/** Has it blown up? */
+	exploded(i: number): boolean {
+		return (this.list[i] as Prop).exploded;
+	}
+
+	/** Burn the fuses down by a tick. Returns the props that blow up now (in order). */
+	burnFuses(): number[] {
+		const due: number[] = [];
+		for (const [i, p] of this.list.entries()) {
+			if (p.fuse < 0) continue;
+			if (p.fuse-- > 0) continue;
+			p.fuse = -1;
+			p.exploded = true;
+			due.push(i);
+		}
+		return due;
+	}
+
+	/**
+	 * It has just blown up: a wreck is thrown into the air by it (and stays);
+	 * anything else is gone. Whoever was carrying it isn't any more.
+	 */
+	blownUp(i: number): void {
+		const p = this.list[i] as Prop;
+		p.heldBy = -1;
+		p.thrownBy = -1;
+		if (!p.body) return;
+		if (p.spec.breaks === "wreck") {
+			if (!p.body.isDynamic()) p.body.setBodyType(RAPIER.RigidBodyType.Dynamic, true);
+			p.body.applyImpulse({ x: 0, y: p.spec.mass * 5.5, z: 0 }, true);
+			p.body.applyTorqueImpulse({ x: p.spec.mass * 1.2, y: 0, z: p.spec.mass * 0.6 }, true);
+			return;
+		}
+		this.world.removeRigidBody(p.body);
+		p.body = null;
+	}
+
+	/** The props that block fighters, as oriented boxes (for clearance). Returns how many were written. */
+	solidBoxes(out: PropBox[]): number {
+		let n = 0;
+		for (const [i, p] of this.list.entries()) {
+			if (!p.body || !this.blocks(p.collider)) continue;
+			// (A carried or flying prop isn't solid to bodies; it's handled as a missile.)
+			const o = i * 7;
+			if (!out[n]) {
+				out[n] = { center: { x: 0, y: 0, z: 0 }, half: { x: 0, y: 0, z: 0 }, q: { x: 0, y: 0, z: 0, w: 1 }, cut: null };
+			}
+			const b = out[n] as PropBox;
+			b.center.x = this.now[o] as number;
+			b.center.y = this.now[o + 1] as number;
+			b.center.z = this.now[o + 2] as number;
+			b.q.x = this.now[o + 3] as number;
+			b.q.y = this.now[o + 4] as number;
+			b.q.z = this.now[o + 5] as number;
+			b.q.w = this.now[o + 6] as number;
+			b.half.x = p.spec.half.x;
+			b.half.y = p.spec.half.y;
+			b.half.z = p.spec.half.z;
+			b.cut = p.cut;
+			n++;
+		}
+		return n;
+	}
+
+	/** The first present prop a sphere touches (for strikes), or -1. */
+	touching(center: Vec3, radius: number): number {
+		for (const [i, p] of this.list.entries()) {
+			if (!p.body) continue;
+			const o = i * 7;
+			const d = boxDistance(this.now, o, p.spec.half, center, p.cut);
+			if (d <= radius) return i;
+		}
+		return -1;
+	}
+
+	/** Where a prop is now (a bystander still in the street: where they are). */
+	position(i: number): Vec3 {
+		const who = this.bystander(i);
+		if (who) return { x: who.x, y: who.y + 0.85, z: who.z };
+		const o = i * 7;
+		return { x: this.now[o] as number, y: this.now[o + 1] as number, z: this.now[o + 2] as number };
+	}
+
+	/** Record where every prop is (call once per tick, after the physics step). */
+	afterStep(): void {
+		this.before.set(this.now);
+		for (const [i, p] of this.list.entries()) {
+			if (!p.body) continue;
+			const t = p.body.translation();
+			const r = p.body.rotation();
+			this.now.set([t.x, t.y, t.z, r.x, r.y, r.z, r.w], i * 7);
+			// A bystander in hand or in the air: the crowd is told where they are.
+			if (i >= this.firstPerson && i < this.firstHalf) {
+				const yaw = Math.atan2(2 * (r.w * r.y + r.x * r.z), 1 - 2 * (r.y * r.y + r.x * r.x));
+				this.crowd?.carried(i - this.firstPerson, t, yaw, p.heldBy >= 0);
+			}
+		}
+	}
+}
+
+/** The heaviest thing a body knocks aside as it goes down (kg): a bench, not a barrier. */
+const LIGHT_MASS = 100;
+
+/** A vector turned into a body's own frame (by the inverse of its rotation). */
+function unrotate(q: { x: number; y: number; z: number; w: number }, v: Readonly<Vec3>): Vec3 {
+	const ix = q.w * v.x - q.y * v.z + q.z * v.y;
+	const iy = q.w * v.y - q.z * v.x + q.x * v.z;
+	const iz = q.w * v.z - q.x * v.y + q.y * v.x;
+	const iw = q.x * v.x + q.y * v.y + q.z * v.z;
+	return {
+		x: ix * q.w + iw * q.x + iy * q.z - iz * q.y,
+		y: iy * q.w + iw * q.y + iz * q.x - ix * q.z,
+		z: iz * q.w + iw * q.z + ix * q.y - iy * q.x,
+	};
+}
+
+/**
+ * The corners of what a cut leaves of a box (x, y, z each, in the box's
+ * frame): the box's own corners on the side that's left, and where the cut
+ * crosses its edges.
+ */
+export function cutBox(h: Readonly<Vec3>, cut: Readonly<Cut>): Float32Array {
+	const corners: [number, number, number][] = [];
+	for (const sx of [-1, 1])
+		for (const sy of [-1, 1]) for (const sz of [-1, 1]) corners.push([sx * h.x, sy * h.y, sz * h.z]);
+	const side = (c: readonly [number, number, number]) => cut.x * c[0] + cut.y * c[1] + cut.z * c[2] + cut.d;
+	const out: number[] = [];
+	for (const c of corners) if (side(c) >= 0) out.push(...c);
+	for (let a = 0; a < 8; a++) {
+		for (let b = a + 1; b < 8; b++) {
+			const p = corners[a] as [number, number, number];
+			const q = corners[b] as [number, number, number];
+			// (An edge: two corners that differ along one axis only.)
+			const differ = Number(p[0] !== q[0]) + Number(p[1] !== q[1]) + Number(p[2] !== q[2]);
+			if (differ !== 1) continue;
+			const sp = side(p);
+			const sq = side(q);
+			if (sp >= 0 === sq >= 0) continue;
+			const k = sp / (sp - sq);
+			out.push(p[0] + (q[0] - p[0]) * k, p[1] + (q[1] - p[1]) * k, p[2] + (q[2] - p[2]) * k);
+		}
+	}
+	return Float32Array.from(out);
+}
+
+/**
+ * Distance from a point to a prop's oriented box (0 inside), using its
+ * stored transform. Cut in two, to what's left of it: no nearer than the
+ * cut is. (Never more than the true distance, and right wherever it matters:
+ * beside the box, or beside the cut.)
+ */
+function boxDistance(now: Float32Array, o: number, half: Vec3, p: Vec3, cut: Cut | null = null): number {
+	const qx = now[o + 3] as number;
+	const qy = now[o + 4] as number;
+	const qz = now[o + 5] as number;
+	const qw = now[o + 6] as number;
+	// Into the box's frame: rotate by the inverse rotation.
+	const x = p.x - (now[o] as number);
+	const y = p.y - (now[o + 1] as number);
+	const z = p.z - (now[o + 2] as number);
+	const ix = qw * x - qy * z + qz * y;
+	const iy = qw * y - qz * x + qx * z;
+	const iz = qw * z - qx * y + qy * x;
+	const iw = qx * x + qy * y + qz * z;
+	const lx = ix * qw + iw * qx + iy * qz - iz * qy;
+	const ly = iy * qw + iw * qy + iz * qx - ix * qz;
+	const lz = iz * qw + iw * qz + ix * qy - iy * qx;
+	const dx = Math.max(0, Math.abs(lx) - half.x);
+	const dy = Math.max(0, Math.abs(ly) - half.y);
+	const dz = Math.max(0, Math.abs(lz) - half.z);
+	const box = Math.hypot(dx, dy, dz);
+	return cut ? Math.max(box, -(cut.x * lx + cut.y * ly + cut.z * lz + cut.d)) : box;
+}

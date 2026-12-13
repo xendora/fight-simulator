@@ -1,0 +1,186 @@
+import { App } from "./app";
+import { Sfx } from "./audio/sfx";
+import { DIFFICULTIES } from "./content/ai";
+import type { BenchOptions } from "./dev/bench";
+import { StatsOverlay } from "./dev/statsOverlay";
+import { GameView } from "./render/gameView";
+import { AutoQuality, QUALITIES, QUALITY_CHOICES, type QualityChoice, type QualityName } from "./render/quality";
+import { DUMMY_MODES } from "./sim/ai/trainingDummy";
+import { showFatal } from "./ui/fatal";
+import { Hud } from "./ui/hud";
+import { ImpactFrame } from "./ui/impactFrame";
+import { Menu } from "./ui/menu";
+
+declare global {
+	interface Window {
+		/** Debug handle for the console and the browser tests. */
+		__fight?: { app: App; ready: true; sfx: Sfx; bench: (options?: BenchOptions) => Promise<string> };
+	}
+}
+
+function element(id: string): HTMLElement {
+	const el = document.getElementById(id);
+	if (!el) throw new Error(`#${id} is missing from index.html`);
+	return el;
+}
+
+/** A setting to start on when it's left to the game: high, or medium where the machine is clearly a small one. */
+function startingQuality(): QualityName {
+	const small = (navigator.hardwareConcurrency ?? 8) <= 4 || matchMedia("(pointer: coarse)").matches;
+	return small ? "medium" : "high";
+}
+
+/**
+ * Build the game and start it. `progress` is told how far along it is (0 to
+ * 1) and what it's doing, for the loading screen.
+ */
+export async function startGame(progress: (done: number, doing: string) => void): Promise<void> {
+	const container = element("game");
+	const params = new URLSearchParams(location.search);
+	// The graphics setting: the player's choice if they made one (or ?quality=low), otherwise found as it plays.
+	const asked = params.get("quality") ?? localStorage.getItem("fight.quality");
+	const choice: QualityChoice = QUALITY_CHOICES.find((q) => q === asked) ?? "auto";
+	const auto = new AutoQuality(startingQuality());
+	progress(0.5, "Starting the graphics");
+	const view = await GameView.create(container, {
+		forceWebGL: params.has("webgl"),
+		quality: QUALITIES[choice === "auto" ? auto.level : choice],
+	});
+	progress(0.65, "Building the city");
+	const app = await App.create(view, Number(params.get("seed") ?? 1) || 1);
+	app.settings.quality = choice;
+	new StatsOverlay(element("stats"), app);
+	const hud = new Hud(element("hud"), app);
+	const sfx = new Sfx(window);
+	const locate = (p: { x: number; y: number; z: number }) => view.locate(p);
+	const impact = new ImpactFrame(element("impact"));
+	view.effects.onImpact = (at, strength) => {
+		const p = view.toScreen(at);
+		impact.show(p.x, p.y, strength);
+	};
+	app.eventListeners.push((events, a) => {
+		view.effects.handle(events, a.sim);
+		view.handleWorld(events, a.sim);
+		sfx.handle(events, a.sim, locate);
+	});
+	app.restartListeners.push(() => sfx.reset());
+	const menu = new Menu(element("menu"), app);
+	menu.onMoveList = () => hud.toggleMoveList();
+	menu.onSound = (what) => sfx.ui(what);
+	menu.onQuality = () => {
+		const q = app.settings.quality;
+		view.setQuality(QUALITIES[q === "auto" ? auto.level : q]);
+	};
+	// Sound choices are remembered between visits.
+	app.settings.sound = localStorage.getItem("fight.sound") !== "off";
+	app.settings.music = localStorage.getItem("fight.music") !== "off";
+	app.settings.camera = localStorage.getItem("fight.camera") === "side" ? "side" : "chase";
+	/** What the match was last heard doing, so each call sounds once. */
+	let heard = "";
+	const help = element("help");
+	const stats = element("stats");
+	let lastFrame = 0;
+	app.onFrameListeners.push((gameDt) => {
+		// Left on auto, the graphics setting steps down if the frames come slowly.
+		const clock = performance.now();
+		const stepped = app.settings.quality === "auto" && !document.hidden ? auto.frame(clock - lastFrame) : null;
+		lastFrame = clock;
+		if (stepped) view.setQuality(QUALITIES[stepped]);
+		hud.update(app.sim, gameDt);
+		menu.update();
+		// The match's calls, and its music: playing while they fight, tenser in a deciding round or near the end.
+		const m = app.match;
+		const now = m ? `${m.round}:${m.phase}:${m.call ?? ""}` : "";
+		if (now !== heard) {
+			heard = now;
+			if (m?.call === "round") sfx.sting("round");
+			else if (m?.call === "fight") sfx.sting("fight");
+			else if (m?.phase === "matchOver") sfx.sting(m.winner === 1 ? "lose" : "win");
+		}
+		const tense =
+			m !== null &&
+			(m.wins[0] + m.wins[1] >= 2 ||
+				app.sim.fighters.some((f) => f.hp < f.def.maxHp * 0.3) ||
+				(app.timeLeft ?? 99) <= 15);
+		sfx.soundOn = app.settings.sound;
+		sfx.musicOn = app.settings.music;
+		sfx.setMusic(m !== null && m.phase === "fight" && !app.settings.paused, tense ? 1 : 0);
+		sfx.update(app.sim, gameDt, locate);
+		// The key reminders and the debug readout belong to training.
+		const training = app.mode === "training";
+		if (help.hidden === training) help.hidden = !training;
+		const showStats = training && app.settings.showStats;
+		if (stats.hidden === showStats) stats.hidden = !showStats;
+	});
+	// The dev panel is only fetched if it's asked for.
+	let panel: Promise<{ show(show?: boolean): unknown; _hidden: boolean }> | null = null;
+	const togglePanel = async () => {
+		const first = panel === null;
+		panel ??= import("./dev/devPanel").then((m) => m.createDevPanel(app));
+		const gui = await panel;
+		gui.show(first ? true : gui._hidden);
+	};
+
+	new ResizeObserver(() => view.resize(container.clientWidth, container.clientHeight)).observe(container);
+
+	window.addEventListener("keydown", (e) => {
+		if (e.repeat || e.ctrlKey || e.metaKey || e.altKey) return;
+		const s = app.settings;
+		if (e.code === "Escape") {
+			menu.escape();
+			return;
+		}
+		if (menu.open) return;
+		if (e.code === "KeyM") hud.toggleMoveList();
+		// Everything else here is a debug key, for training only.
+		if (app.mode !== "training") return;
+		if (e.code === "Backquote") void togglePanel();
+		else if (e.code === "KeyP") s.paused = !s.paused;
+		else if (e.code === "KeyN" && s.paused) app.stepOnce();
+		else if (e.code === "KeyH") s.showHitboxes = !s.showHitboxes;
+		else if (e.code === "KeyR") void app.restart();
+		else if (/^Digit[1-5]$/.test(e.code)) s.opponent = DUMMY_MODES[Number(e.code.slice(5)) - 1] ?? s.opponent;
+		else if (e.code === "Digit6") s.opponent = "ai";
+		else if (/^Digit[7-9]$/.test(e.code)) {
+			s.opponent = "ai";
+			s.difficulty = DIFFICULTIES[Number(e.code.slice(5)) - 7] ?? s.difficulty;
+		} else if (e.code === "Digit0") s.watch = !s.watch;
+	});
+
+	// A tab nobody is looking at: the fight waits (paused), and so does the sound.
+	document.addEventListener("visibilitychange", () => {
+		sfx.hush(document.hidden);
+		if (document.hidden && !menu.open) menu.escape();
+	});
+
+	// The graphics device can be taken away (a driver restart, the laptop switching cards). Nothing
+	// can be drawn after that, so stop and say so.
+	view.renderer.onDeviceLost = (info) => {
+		console.error("Graphics device lost", info);
+		view.renderer.setAnimationLoop(null);
+		app.settings.paused = true;
+		sfx.hush(true);
+		showFatal(
+			"The graphics stopped",
+			"The browser took the graphics device away. Reloading the page brings the game back.",
+		);
+	};
+
+	progress(0.85, "Warming up");
+	await view.warmUp(app.sim);
+	// Straight into training with ?training (the browser tests use it); otherwise the title screen.
+	if (params.has("training")) await app.startTraining();
+	else if (params.has("cinematic")) await app.startCinematic();
+	else menu.show("title");
+	app.start();
+	progress(1, "Ready");
+	window.__fight = {
+		app,
+		ready: true,
+		sfx,
+		bench: async (options) => {
+			const { benchText, runBench } = await import("./dev/bench");
+			return benchText(await runBench(app, options));
+		},
+	};
+}

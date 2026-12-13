@@ -1,0 +1,122 @@
+import type { GrabFinish } from "../content/grabs";
+import type { MoveId } from "../content/moves";
+import type { Vec3 } from "./vec";
+
+/**
+ * Things that happened in a tick. Graphics, audio and the HUD react to these;
+ * the simulation never reads them back.
+ */
+export type SimEvent =
+	| { type: "attack"; tick: number; who: 0 | 1; move: MoveId; technique?: string }
+	| {
+			type: "hit";
+			tick: number;
+			attacker: 0 | 1;
+			victim: 0 | 1;
+			/** The strike, grab finish, stomp or pounce that did the damage. */
+			move:
+				| MoveId
+				| GrabFinish
+				| "stomp"
+				| "pounce"
+				| "legSmash"
+				| "wallSlam"
+				| "thrownProp"
+				| "explosion"
+				| "superHurl"
+				| "tear"
+				| "debris"
+				| "collapse";
+			damage: number;
+			counter: boolean;
+			launch: boolean;
+			/** Hits in the combo so far, including this one. */
+			combo: number;
+			comboDamage: number;
+			/** Struck off a sprint: how much of the longest run it had behind it, 0 to 1 (see SPRINT). */
+			runUp?: number;
+			point: Vec3;
+			/** 0..1, how heavy the blow was. */
+			strength: number;
+	  }
+	| {
+			type: "block";
+			tick: number;
+			attacker: 0 | 1;
+			victim: 0 | 1;
+			move: MoveId | "stomp" | "thrownProp" | "explosion" | "tear" | "debris" | "collapse";
+			point: Vec3;
+			strength: number;
+	  }
+	| { type: "parry"; tick: number; attacker: 0 | 1; victim: 0 | 1; move: MoveId; point: Vec3 }
+	| { type: "parryWhiff"; tick: number; who: 0 | 1 }
+	| { type: "dodge"; tick: number; who: 0 | 1 }
+	| { type: "knockdown"; tick: number; who: 0 | 1 }
+	| { type: "ko"; tick: number; victim: 0 | 1; winner: 0 | 1 }
+	/** The round's time ran out: the winner is whoever has more of their health left (null: a draw). */
+	| { type: "timeUp"; tick: number; winner: 0 | 1 | null }
+	/** Reached out to grab. */
+	| { type: "grab"; tick: number; who: 0 | 1 }
+	/** The grab caught someone. */
+	| { type: "grabbed"; tick: number; attacker: 0 | 1; victim: 0 | 1; point: Vec3 }
+	/** The grabber chose what to do with them. */
+	| { type: "finish"; tick: number; who: 0 | 1; finish: GrabFinish | "legSmash" | "superHurl" }
+	/** A super hurl let go: who threw, who flies, from where and which way. */
+	| { type: "superHurl"; tick: number; who: 0 | 1; victim: 0 | 1; point: Vec3; dirX: number; dirZ: number }
+	/**
+	 * A wall that doesn't break took a blow (a body flung into it, a heavy
+	 * strike): where, the wall's face direction there, and how hard (0..1).
+	 */
+	| { type: "wallCrack"; tick: number; point: Vec3; normal: Vec3; strength: number }
+	/** Someone was left dazed by a wall (they stand stunned once back on their feet). */
+	| { type: "dazed"; tick: number; who: 0 | 1; frames: number }
+	/** Leapt at the opponent. */
+	| { type: "pounce"; tick: number; who: 0 | 1 }
+	/** A tear-through dash setting off: from where, which way, and whether from the air. */
+	| { type: "tear"; tick: number; who: 0 | 1; point: Vec3; dirX: number; dirZ: number; air: boolean }
+	/** A car or van cut in two by one: which, and the way the cut ran. */
+	| { type: "propSliced"; tick: number; prop: number; point: Vec3; dirX: number; dirZ: number }
+	/** Came down hard from a jump or fall: strength 0..1. */
+	| { type: "land"; tick: number; who: 0 | 1; point: Vec3; strength: number }
+	/** Something smashed through a building (chunks broke loose) or slammed into a wall. */
+	| { type: "smash"; tick: number; point: Vec3; strength: number; chunks: number }
+	/**
+	 * Part of a building with nothing left to hold it up: it came away (so many chunks, about there),
+	 * or, `landed`, a section of it came down there (strength 0..1 by how much and how fast).
+	 */
+	| { type: "collapse"; tick: number; point: Vec3; chunks: number; landed: boolean; strength: number }
+	/** A street prop was hit (by a body, a strike or a blast); broke: it snapped, smashed or was wrecked. */
+	| { type: "propHit"; tick: number; prop: number; point: Vec3; strength: number; damage: number; broke: boolean }
+	/** Picked a prop up, or threw it. */
+	| { type: "propLift"; tick: number; who: 0 | 1; prop: number }
+	| { type: "propThrow"; tick: number; who: 0 | 1; prop: number }
+	/** Something blew up (a wrecked car, a fuel drum): where, and how far the blast reached. */
+	| { type: "explosion"; tick: number; prop: number; point: Vec3; radius: number; power: number }
+	/** A broken prop caught fire: it blows up when its fuse runs out. */
+	| { type: "ignite"; tick: number; prop: number; fuse: number }
+	/** A body smashed into the floor. */
+	| { type: "slam"; tick: number; point: Vec3; strength: number }
+	/** The one held broke free. */
+	| { type: "grabBreak"; tick: number; who: 0 | 1; point: Vec3 }
+	/** Held a strike long enough to charge it. */
+	| { type: "chargeStart"; tick: number; who: 0 | 1; move: MoveId }
+	/** Let a charged strike go; power 0..1. */
+	| { type: "chargeRelease"; tick: number; who: 0 | 1; move: MoveId; power: number }
+	/** A strike or stomp went through a guard. */
+	| { type: "guardBreak"; tick: number; attacker: 0 | 1; victim: 0 | 1; point: Vec3 }
+	/** A bystander killed by the fight: who (their place in the crowd), and where they lie (the middle of them). */
+	| { type: "bystanderDown"; tick: number; who: number; point: Vec3 }
+	/** A combo of two or more hits ended; the bonus is extra damage it dealt for being a combo. */
+	| {
+			type: "comboEnd";
+			tick: number;
+			attacker: 0 | 1;
+			victim: 0 | 1;
+			hits: number;
+			damage: number;
+			bonus: number;
+	  }
+	/** Started a stomp in the air. */
+	| { type: "stomp"; tick: number; who: 0 | 1 }
+	/** A stomp hit the ground: power 0..1, shockwave radius in metres. */
+	| { type: "stompImpact"; tick: number; who: 0 | 1; point: Vec3; power: number; radius: number };

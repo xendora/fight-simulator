@@ -1,0 +1,349 @@
+import { bodyScale } from "../content/fighters";
+import { MOVES, type MoveId } from "../content/moves";
+import { PROP_SPECS } from "../content/props";
+import type { SimEvent } from "../sim/events";
+import type { Sim } from "../sim/sim";
+import type { Vec3 } from "../sim/vec";
+import { Music } from "./music";
+import { CENTRE, Synth, type Voice } from "./synth";
+
+/** Where on screen (and how far off) a point in the world is, for placing its sound. */
+export type Locate = (p: Readonly<Vec3>) => Voice;
+
+/** Distance covered per footstep, standard body (m). */
+const STEP_LENGTH = 0.85;
+/** How long a car's alarm goes after it's hit hard (s), and the gap between beeps. */
+const ALARM = { seconds: 5, beat: 0.26 };
+
+/**
+ * The game's sound: turns what happens in the fight into the synth's sounds,
+ * placed left to right by where they happen on screen, with footsteps, a
+ * city behind it all, car alarms and the fight's music. All generated.
+ */
+export class Sfx {
+	volume = 0.7;
+	/** Sound effects and music can each be turned off. */
+	soundOn = true;
+	musicOn = true;
+	/** How many of each sound have played (the browser tests and debugging read this). */
+	readonly played: Record<string, number> = {};
+	private ctx: AudioContext | null = null;
+	private master: GainNode | null = null;
+	private synth: Synth | null = null;
+	private music: Music | null = null;
+	private musicGain: GainNode | null = null;
+	private wantMusic = false;
+	/** Distance each fighter has run since their last footstep, and whether they were on the ground. */
+	private readonly strode = [0, 0];
+	private readonly wasGrounded = [true, true];
+	/** Car alarms going: which prop, seconds left, seconds to the next beep, which pitch is next. */
+	private readonly alarms: { prop: number; left: number; wait: number; high: boolean }[] = [];
+	private hornIn = 6;
+	private ambience: { gain: GainNode } | null = null;
+
+	constructor(target: Window) {
+		// Browsers only allow audio after the player has pressed something.
+		const unlock = () => {
+			this.ensure();
+			void this.ctx?.resume();
+		};
+		target.addEventListener("keydown", unlock);
+		target.addEventListener("pointerdown", unlock);
+	}
+
+	/** Stop everything while nobody can see the game (and start again after). */
+	hush(quiet: boolean): void {
+		if (!this.ctx) return;
+		if (quiet) void this.ctx.suspend();
+		else void this.ctx.resume();
+	}
+
+	private ensure(): Synth | null {
+		if (this.synth) return this.synth;
+		if (typeof AudioContext === "undefined") return null;
+		const ctx = new AudioContext();
+		// Everything goes through a limiter, so a pile-up of big hits never clips.
+		const limiter = ctx.createDynamicsCompressor();
+		limiter.threshold.value = -10;
+		limiter.knee.value = 8;
+		limiter.ratio.value = 12;
+		limiter.attack.value = 0.002;
+		limiter.release.value = 0.15;
+		limiter.connect(ctx.destination);
+		this.master = ctx.createGain();
+		this.master.connect(limiter);
+		this.musicGain = ctx.createGain();
+		this.musicGain.gain.value = 0.32;
+		this.musicGain.connect(this.master);
+		this.music = new Music(ctx, this.musicGain);
+		this.synth = new Synth(ctx, this.master);
+		this.ctx = ctx;
+		this.startAmbience(ctx);
+		return this.synth;
+	}
+
+	/** The city in the background: a low wash of far-off traffic. */
+	private startAmbience(ctx: AudioContext): void {
+		const len = ctx.sampleRate * 4;
+		const buf = ctx.createBuffer(1, len, ctx.sampleRate);
+		const data = buf.getChannelData(0);
+		// Brown noise (each sample a small step from the last): a rumble rather than a hiss.
+		let last = 0;
+		for (let i = 0; i < len; i++) {
+			last = (last + (Math.random() * 2 - 1) * 0.02) / 1.02;
+			data[i] = last * 3.5;
+		}
+		const src = ctx.createBufferSource();
+		src.buffer = buf;
+		src.loop = true;
+		const f = ctx.createBiquadFilter();
+		f.type = "lowpass";
+		f.frequency.value = 500;
+		const gain = ctx.createGain();
+		gain.gain.value = 0.05;
+		src
+			.connect(f)
+			.connect(gain)
+			.connect(this.master as GainNode);
+		src.start();
+		this.ambience = { gain };
+	}
+
+	private ready(): Synth | null {
+		const ctx = this.ctx;
+		if (ctx?.state !== "running" || !this.master || !this.soundOn) return null;
+		return this.synth;
+	}
+
+	private count(name: string): void {
+		this.played[name] = (this.played[name] ?? 0) + 1;
+	}
+
+	/** Menu sounds. */
+	ui(what: "move" | "pick" | "back"): void {
+		this.count(`ui:${what}`);
+		this.ready()?.ui(what);
+	}
+
+	/** The match's calls: a round announced, "fight!", time up, the match won or lost. */
+	sting(what: "round" | "fight" | "win" | "lose" | "timeUp"): void {
+		this.count(`sting:${what}`);
+		this.ready()?.sting(what);
+	}
+
+	/** Play the fight's music, or stop it (it fades). `intensity` 0..1 picks it up for the tense moments. */
+	setMusic(on: boolean, intensity = 0): void {
+		this.wantMusic = on;
+		if (this.music) this.music.intensity = intensity;
+	}
+
+	/** Called every frame: footsteps, landings, alarms, the far-off city, and the music's next notes. */
+	update(sim: Sim, dt: number, locate: Locate): void {
+		if (this.master) this.master.gain.value = this.soundOn || this.musicOn ? this.volume : 0;
+		if (this.ambience) this.ambience.gain.gain.value = this.soundOn ? 0.05 : 0;
+		const music = this.music;
+		if (music && this.ctx?.state === "running") {
+			const on = this.wantMusic && this.musicOn;
+			if (on && !music.on) {
+				music.start();
+				this.count("music:start");
+			} else if (!on && music.on) music.stop();
+			music.update();
+		}
+		const synth = this.ready();
+		if (dt <= 0) return;
+		for (const f of sim.fighters) {
+			const i = f.index;
+			const scale = bodyScale(f.def);
+			const heavy = Math.min(1, Math.max(0, (f.def.weight - 1) * 3));
+			const at = () => locate({ x: f.pos.x, y: f.pos.y + 0.1, z: f.pos.z });
+			const speed = Math.hypot(f.vel.x, f.vel.z);
+			// Footsteps, by distance run.
+			if (f.grounded && speed > 1.2 && (f.action.kind === "free" || f.action.kind === "carry")) {
+				this.strode[i] = (this.strode[i] as number) + speed * dt;
+				if ((this.strode[i] as number) >= STEP_LENGTH * scale) {
+					this.strode[i] = 0;
+					this.count("step");
+					synth?.step(at(), heavy);
+				}
+			} else if (speed < 0.3) this.strode[i] = STEP_LENGTH * scale * 0.6;
+			// Touching down from a jump (hard landings have their own, louder, event).
+			if (f.grounded && !this.wasGrounded[i] && f.action.kind === "free") {
+				this.count("touchdown");
+				synth?.thud(at(), 0.25 + 0.2 * heavy);
+			}
+			this.wasGrounded[i] = f.grounded;
+		}
+		// Car alarms.
+		for (let k = this.alarms.length - 1; k >= 0; k--) {
+			const a = this.alarms[k] as (typeof this.alarms)[number];
+			a.left -= dt;
+			a.wait -= dt;
+			const props = sim.props;
+			if (a.left <= 0 || !props || !props.present(a.prop) || props.broken(a.prop)) {
+				this.alarms.splice(k, 1);
+				continue;
+			}
+			if (a.wait <= 0) {
+				a.wait = ALARM.beat;
+				a.high = !a.high;
+				this.count("alarm");
+				const v = locate(props.position(a.prop));
+				synth?.alarmBeep({ pan: v.pan, level: v.level * 0.8 }, a.high);
+			}
+		}
+		// Somewhere across town, now and then, a horn.
+		this.hornIn -= dt;
+		if (this.hornIn <= 0) {
+			this.hornIn = 7 + Math.random() * 14;
+			this.count("horn");
+			synth?.distantHorn({ pan: Math.random() * 1.6 - 0.8, level: 0.5 + Math.random() * 0.5 });
+		}
+	}
+
+	handle(events: readonly SimEvent[], sim: Sim, locate: Locate): void {
+		const synth = this.ready();
+		const feet = (who: 0 | 1) => {
+			const f = sim.fighters[who];
+			return locate({ x: f.pos.x, y: f.pos.y + 1, z: f.pos.z });
+		};
+		for (const e of events) {
+			this.count(e.type);
+			if (!synth) continue;
+			switch (e.type) {
+				case "attack": {
+					// Heavier, slower strikes cut the air lower and longer.
+					const move = MOVES[e.move as MoveId];
+					synth.whoosh(feet(e.who), Math.min(1, (move.startup - 5) / 9 + (move.damage - 1) / 3));
+					break;
+				}
+				case "hit": {
+					const kick = /kick|sweep|tail/i.test(e.move);
+					if (e.move === "thrownProp" || e.move === "wallSlam") synth.thud(locate(e.point), e.strength);
+					else synth.hit(locate(e.point), e.strength, e.counter, kick);
+					break;
+				}
+				case "block":
+					synth.block(locate(e.point), e.strength);
+					break;
+				case "parry":
+					synth.parry(locate(e.point));
+					break;
+				case "guardBreak":
+					synth.guardBreak(locate(e.point));
+					break;
+				case "knockdown":
+					synth.thud(feet(e.who), 0.55);
+					break;
+				case "ko":
+					synth.knockout(feet(e.victim));
+					break;
+				case "dodge":
+					synth.whoosh(feet(e.who), 0.15);
+					break;
+				case "grab":
+					synth.whoosh(feet(e.who), 0.1);
+					break;
+				case "grabbed":
+					synth.grab(locate(e.point));
+					break;
+				case "grabBreak":
+					synth.grab(locate(e.point));
+					synth.whoosh(locate(e.point), 0.3);
+					break;
+				case "finish":
+					synth.whoosh(feet(e.who), 0.8);
+					break;
+				case "chargeStart":
+					synth.charge(feet(e.who));
+					break;
+				case "chargeRelease":
+					synth.whoosh(feet(e.who), 0.5 + 0.5 * e.power);
+					break;
+				case "stomp":
+					synth.whoosh(feet(e.who), 0.7);
+					break;
+				case "pounce":
+					synth.whoosh(feet(e.who), 0.9);
+					break;
+				case "land":
+					synth.thud(locate(e.point), 0.3 + 0.6 * e.strength);
+					break;
+				case "slam":
+					synth.thud(locate(e.point), 0.6 + 0.4 * e.strength);
+					break;
+				case "stompImpact":
+					synth.thud(locate(e.point), 0.6 + 0.4 * e.power);
+					synth.material(locate(e.point), "concrete", 0.4 + 0.6 * e.power, e.power > 0.5);
+					break;
+				case "smash":
+					// Through (or against) a building: masonry, and often a window with it.
+					synth.material(locate(e.point), "concrete", 0.5 + 0.5 * e.strength, e.chunks > 0);
+					if (e.chunks >= 3) synth.material(locate(e.point), "glass", 0.6);
+					break;
+				case "collapse":
+					// Part of a building coming down: it cracks as it goes, and lands with a thud and a rumble of masonry.
+					if (!e.landed) synth.material(locate(e.point), "concrete", 0.3 + Math.min(0.3, e.chunks * 0.03));
+					else if (e.strength > 0.05) {
+						synth.thud(locate(e.point), 0.4 + 0.6 * e.strength);
+						synth.material(locate(e.point), "concrete", 0.4 + 0.6 * e.strength, e.strength >= 0.3);
+					}
+					break;
+				case "wallCrack":
+					// A wall that holds: the thud of it, and the concrete cracking.
+					synth.thud(locate(e.point), 0.5 + 0.5 * e.strength);
+					synth.material(locate(e.point), "concrete", 0.4 + 0.6 * e.strength, e.strength >= 0.6);
+					break;
+				case "superHurl":
+					synth.whoosh(locate(e.point), 1);
+					synth.thud(locate(e.point), 0.5);
+					break;
+				case "tear":
+					synth.whoosh(locate(e.point), 0.8);
+					break;
+				case "propSliced":
+					// Metal parting: the clang of it, and the thud of the halves dropping.
+					synth.material(locate(e.point), "metal", 1, true);
+					synth.thud(locate(e.point), 0.6);
+					break;
+				case "propLift":
+					synth.whoosh(feet(e.who), 0.3);
+					break;
+				case "propThrow":
+					synth.whoosh(feet(e.who), 1);
+					break;
+				case "propHit": {
+					const kind = sim.props?.kind(e.prop);
+					if (!kind) break;
+					// (A body, not a thing: a thud.)
+					const made = PROP_SPECS[kind].material;
+					if (made === "soft") synth.thud(locate(e.point), 0.3 + 0.5 * e.strength);
+					else synth.material(locate(e.point), made, 0.3 + 0.7 * e.strength, e.broke);
+					// A car or van hit hard sets its alarm off (until it's wrecked).
+					const vehicle = kind === "car" || kind === "van";
+					if (vehicle && !e.broke && e.strength >= 0.45 && !this.alarms.some((a) => a.prop === e.prop)) {
+						this.alarms.push({ prop: e.prop, left: ALARM.seconds, wait: 0.3, high: false });
+					}
+					if (kind === "hydrant" && e.broke) synth.gush(locate(e.point));
+					break;
+				}
+				case "ignite":
+					if (sim.props) synth.ignite(locate(sim.props.position(e.prop)));
+					break;
+				case "explosion":
+					synth.explosion(locate(e.point), e.power);
+					break;
+				case "timeUp":
+					synth.sting("timeUp");
+					break;
+			}
+		}
+	}
+
+	/** Stop anything that carries on by itself (alarms), for a new fight. */
+	reset(): void {
+		this.alarms.length = 0;
+	}
+}
+
+export { CENTRE };

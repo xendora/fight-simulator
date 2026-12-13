@@ -23,6 +23,11 @@ export class Rng {
 		return min + Math.floor(this.next() * (maxInclusive - min + 1));
 	}
 
+	/** A random element (the array must not be empty). */
+	pick<T>(items: readonly T[]): T {
+		return items[Math.floor(this.next() * items.length)] as T;
+	}
+
 	chance(p: number): boolean {
 		return this.next() < p;
 	}

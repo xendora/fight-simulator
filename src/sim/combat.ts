@@ -1,0 +1,1165 @@
+import { DAMAGE, strengthOf, units } from "../content/damage";
+import { bodyScale, fighterHeight } from "../content/fighters";
+import { FLOW, SPRINT } from "../content/flow";
+import { GRAB, grabFrames } from "../content/grabs";
+import {
+	type AttackButton,
+	MOVES,
+	type MoveDef,
+	type MoveId,
+	STARTERS,
+	type Stick,
+	totalFrames,
+	type V3,
+} from "../content/moves";
+import { CHARGE, POUNCE, range, STOMP } from "../content/power";
+import { THROW } from "../content/props";
+import type { SimEvent } from "./events";
+import {
+	ACTION_BUFFER_TICKS,
+	type ActionKind,
+	coast,
+	type FighterState,
+	fall,
+	forwardOf,
+	freeAction,
+	leap,
+	locomotion,
+	restSprint,
+	runUp,
+	setAction,
+} from "./fighter";
+import { Button, type InputFrame, isHeld } from "./input";
+import { startTear, tearMove } from "./tear";
+import { DT } from "./time";
+import type { Vec3 } from "./vec";
+
+/** Frames after pressing block in which an incoming strike is parried. */
+export const PARRY_WINDOW = 8;
+/** Releasing block before this many frames without parrying counts as a missed parry. */
+export const PARRY_TAP = 14;
+/** Frames left open after a missed parry. */
+export const PARRY_WHIFF = 16;
+/** Frames an attacker stays stunned after being parried (unless hit sooner). */
+export const STUN = 80;
+export const PARRY_HITSTOP = 14;
+export const KNOCKDOWN = 40;
+/** Getting up: sit up, roll onto a hand and knee, stand. Invulnerable throughout. */
+export const GETUP = 40;
+export const DODGE = 20;
+/** Dodge frames [from, to) that no strike can touch. */
+export const DODGE_INVULN: readonly [number, number] = [1, 12];
+export const DODGE_SPEED = 14;
+export const COUNTER_HITSTUN = 6;
+export const COUNTER_HITSTOP = 3;
+/** Each juggle hit keeps the victim up a little less. */
+export const JUGGLE_DECAY = 0.85;
+export const MAX_AIR_MOVES = 2;
+
+/** What the rules can do to the world around the fighters (buildings), where there is one. */
+export interface WorldHooks {
+	/** Break building chunks round a point (see sim/destruction.ts); returns how many broke. */
+	smash(point: Vec3, dir: Vec3, speed: number): number;
+	/** A stomp's blast through the street props round it: power 0..1, radius in metres. */
+	blast(point: Vec3, radius: number, power: number, by: FighterState): void;
+	/** Pick up the nearest prop the fighter can lift, if any (and the opponent isn't close); true if they did. */
+	pickUp(f: FighterState, opp: FighterState): boolean;
+	/** Throw the prop held overhead at the opponent. */
+	throwAt(f: FighterState, opp: FighterState): void;
+	/** Set down (or drop) the prop held. */
+	putDown(f: FighterState): void;
+}
+
+export interface CombatContext {
+	tick: number;
+	events: SimEvent[];
+	world?: WorldHooks;
+	/** How far along a level line from a point the first solid thing is (up to max), if known. */
+	room?: (from: Vec3, dirX: number, dirZ: number, max: number) => number;
+	/** Half the width of the (square) arena, for moves that aim at its walls. */
+	arenaHalf?: number;
+	/** The height of the top of the arena's boundary walls. */
+	wallTop?: number;
+	/** Every blow does this share of its damage, and nobody is knocked out before this tick (see Rules). */
+	damageScale?: number;
+	noKoBefore?: number;
+	/** The super hurl needs no meter (training). */
+	freeSuper?: boolean;
+}
+
+/** States a combo carries on through (a leg smash's victim is held between its hits). */
+const isStunned = (k: ActionKind) => k === "hitstun" || k === "launched" || k === "held";
+
+/** Which way the stick pointed relative to the opponent when a button was pressed. */
+function stickToward(f: FighterState, opp: FighterState, moveX: number, moveZ: number): Stick {
+	if (Math.hypot(moveX, moveZ) < 0.3) return "neutral";
+	const dx = opp.pos.x - f.pos.x;
+	const dz = opp.pos.z - f.pos.z;
+	const d = Math.hypot(dx, dz) || 1;
+	const rel = (moveX * dx + moveZ * dz) / d / Math.hypot(moveX, moveZ);
+	return rel > 0.5 ? "toward" : rel < -0.5 ? "back" : "neutral";
+}
+
+/** The move a button starts from neutral. */
+export function starterFor(
+	f: FighterState,
+	opp: FighterState,
+	button: AttackButton,
+	moveX: number,
+	moveZ: number,
+): MoveId | null {
+	if (!f.grounded) return f.airMoves >= MAX_AIR_MOVES ? null : STARTERS.air[button];
+	return STARTERS.ground[button][stickToward(f, opp, moveX, moveZ)];
+}
+
+/** The run a fighter has behind them goes into what they start now (0 to 1), and is spent. */
+function spendRun(f: FighterState): number {
+	const run = runUp(f);
+	f.sprint = 0;
+	f.sprintKeep = 0;
+	return run;
+}
+
+function startMove(f: FighterState, id: MoveId, ctx: CombatContext, opp?: FighterState): void {
+	const move = MOVES[id];
+	const run = spendRun(f);
+	setAction(f, "attack", totalFrames(move), id);
+	if (run > 0) f.action.runUp = run;
+	if (move.air) f.airMoves++;
+	else if (opp) f.action.lungeSpeed = stepIn(f, opp, move);
+	f.buffer = null;
+	ctx.events.push({ type: "attack", tick: ctx.tick, who: f.index, move: id, technique: move.technique });
+}
+
+/** The frames a ground strike carries its fighter forward over: the move's own lunge, or its wind-up. */
+function lungeWindow(move: MoveDef): { from: number; to: number } {
+	return move.lunge ? { from: move.lunge.from, to: move.lunge.to } : { from: 0, to: move.startup };
+}
+
+/**
+ * Stepping in: the speed a ground strike needs to carry its fighter at so it
+ * reaches an opponent standing a little out of range, if it's more than the
+ * move's own step and no more than a step can be (see FLOW). Otherwise
+ * undefined: the move does what it always does.
+ */
+function stepIn(f: FighterState, opp: FighterState, move: MoveDef): number | undefined {
+	if (!f.grounded || Math.abs(opp.pos.y - f.pos.y) > 0.8) return undefined;
+	// (Nobody steps in on someone who can't be hit: lying down, getting up, held.)
+	if (isInvulnerable(opp)) return undefined;
+	const dist = Math.hypot(opp.pos.x - f.pos.x, opp.pos.z - f.pos.z);
+	const hb = move.hitbox;
+	const far = Math.max(hb.at[2], hb.to ? hb.to[2] : hb.at[2]);
+	const reach = (far + hb.radius * FLOW.stepInOverlap) * bodyScale(f.def) + opp.def.radius;
+	const { from, to } = lungeWindow(move);
+	// (It has to be there by the time the strike is out.)
+	const frames = Math.max(1, Math.min(to, move.startup + 1) - from);
+	const need = (dist - reach) / (frames * DT);
+	// (Off a run they're carried in from further away: as fast as they were running.)
+	const most = f.action.runUp ? Math.max(FLOW.stepInSpeed, f.def.runSpeed * SPRINT.speed) : FLOW.stepInSpeed;
+	if (need <= (move.lunge?.speed ?? 0) || need > most) return undefined;
+	return need;
+}
+
+/** A starter out of a strike cut short is held back while it's the same strike again (see FLOW.recoverOnHit). */
+function repeatLocked(f: FighterState, id: MoveId, ctx: CombatContext): boolean {
+	return f.noRepeat !== null && f.noRepeat.move === id && ctx.tick < f.noRepeat.until;
+}
+
+/** A buffered strike: start it, if there's one to start. True if something began. */
+function strikeFromBuffer(f: FighterState, opp: FighterState, ctx: CombatContext): boolean {
+	const b = f.buffer;
+	if (!b || (b.button !== "Punch" && b.button !== "Kick")) return false;
+	const id = starterFor(f, opp, b.button, b.moveX, b.moveZ);
+	if (!id || repeatLocked(f, id, ctx)) return false;
+	startStarter(f, id, b.button, ctx, opp);
+	return true;
+}
+
+/**
+ * Decide what the fighter is doing this tick: start moves, chain, block,
+ * recover. Called once per tick, not during hit-stop.
+ */
+export function decide(f: FighterState, opp: FighterState, input: InputFrame, ctx: CombatContext): void {
+	const a = f.action;
+	const b = f.buffer;
+	const blockHeld = isHeld(input, Button.Block);
+
+	switch (a.kind) {
+		case "free": {
+			if (b?.button === "Tear") {
+				// (On the ground or in the air alike.)
+				startTear(f, b.moveX, b.moveZ, ctx);
+			} else if (b && (b.button === "Punch" || b.button === "Kick")) {
+				strikeFromBuffer(f, opp, ctx);
+			} else if (!f.grounded && b?.button === "Dodge") {
+				startStomp(f, ctx);
+			} else if (f.grounded && b?.button === "Grab") {
+				if (wantsPounce(f, opp, b.moveX, b.moveZ)) startPounce(f, ctx);
+				else if (ctx.world?.pickUp(f, opp)) startLift(f);
+				else startGrab(f, ctx);
+			} else if (f.grounded && b?.button === "Dodge") {
+				startDodge(f, opp, b.moveX, b.moveZ, ctx);
+			} else if (f.grounded && (b?.button === "Block" || blockHeld)) {
+				startGuard(f, b?.button === "Block" ? b.ticks : 0);
+			}
+			break;
+		}
+		case "guard": {
+			if (b?.button === "Tear") {
+				startTear(f, b.moveX, b.moveZ, ctx);
+			} else if (b && (b.button === "Punch" || b.button === "Kick")) {
+				strikeFromBuffer(f, opp, ctx);
+			} else if (b?.button === "Grab") {
+				if (wantsPounce(f, opp, b.moveX, b.moveZ)) startPounce(f, ctx);
+				else startGrab(f, ctx);
+			} else if (b?.button === "Dodge" && f.grounded) {
+				// Straight out of the guard into a dodge.
+				startDodge(f, opp, b.moveX, b.moveZ, ctx);
+			} else if (f.jumpBuffer > 0 && f.grounded) {
+				// ...or a jump (the crouch for it starts this tick).
+				f.action = freeAction();
+			} else if (!blockHeld) {
+				const parried = a.connected;
+				if (a.frame < PARRY_TAP && !parried) {
+					setAction(f, "parryWhiff", PARRY_WHIFF);
+					ctx.events.push({ type: "parryWhiff", tick: ctx.tick, who: f.index });
+				} else {
+					f.action = freeAction();
+				}
+			} else {
+				a.parryOk = a.frame < PARRY_WINDOW && !a.connected;
+			}
+			break;
+		}
+		case "attack": {
+			const move = MOVES[a.move as MoveId];
+			if (a.chargeButton && holdCharge(f, move, isHeld(input, Button[a.chargeButton]), ctx)) break;
+			const total = totalFrames(move);
+			const afterActive = a.frame >= move.startup + move.active;
+			// Follow-ups come once every hit has landed (or the strike has missed).
+			const allHit = a.connected && a.hits >= (move.hits ?? 1);
+			const canCancel = a.frame >= (move.cancelFrom ?? move.startup) && (allHit || afterActive);
+			if (canCancel && b && (b.button === "Punch" || b.button === "Kick")) {
+				const next = move.cancels?.find((c) => c.button === b.button);
+				if (next && (!MOVES[next.to].air || !f.grounded)) {
+					startMove(f, next.to, ctx, opp);
+					break;
+				}
+			}
+			if (afterActive && f.grounded && !move.air && a.frame < total) {
+				const into = a.frame - move.startup - move.active;
+				// A dodge cuts the recovery short: at once after a hit, late in it otherwise.
+				if (b?.button === "Dodge" && into >= (a.landed ? 0 : Math.ceil(move.recovery * FLOW.dodgeOutOnMiss))) {
+					startDodge(f, opp, b.moveX, b.moveZ, ctx);
+					break;
+				}
+				// Having hit, they're free early: for anything but the same strike again.
+				if (a.landed && into >= Math.ceil(move.recovery * FLOW.recoverOnHit)) {
+					f.noRepeat = { move: move.id, until: ctx.tick + (total - a.frame) };
+					f.action = freeAction();
+					decide(f, opp, input, ctx);
+					break;
+				}
+			}
+			// (One that has already hit, point-blank on its first frame, keeps its line: there's nothing left to aim
+			// at but someone it has just sent flying, and turning to them then is a snap.)
+			if (move.dive?.aim && a.frame === move.dive.from && !a.connected) aimDive(f, opp, move);
+			if (move.jumpCancel && a.connected && afterActive && f.jumpBuffer > 0 && f.grounded) {
+				f.action = freeAction();
+				chaseJump(f, opp);
+				break;
+			}
+			if (a.frame >= total) f.action = freeAction();
+			break;
+		}
+		case "blockstun":
+			if (a.frame >= a.duration) {
+				if (blockHeld) startGuard(f, 0);
+				else f.action = freeAction();
+			}
+			break;
+		case "knockdown": {
+			// Up at once if they ask (once they've stopped sliding), otherwise when the time's up.
+			// (A press while still sliding is remembered: they're up the moment they can be.)
+			const still = f.grounded && Math.hypot(f.vel.x, f.vel.z) < 1;
+			if (b !== null || f.jumpBuffer > 0) {
+				a.riseAsked = true;
+				f.buffer = null;
+				f.jumpBuffer = 0;
+			}
+			if (a.frame >= a.duration || (a.riseAsked && still && a.frame >= FLOW.quickRise)) setAction(f, "getup", GETUP);
+			break;
+		}
+		case "tear":
+			if (a.frame >= a.duration) {
+				f.action = freeAction();
+				decide(f, opp, input, ctx);
+			}
+			break;
+		case "dodge":
+			// A strike or grab can come straight out of the end of a dodge.
+			if (a.frame >= FLOW.dashAttackFrom && a.frame < a.duration && f.grounded && b) {
+				if (strikeFromBuffer(f, opp, ctx)) break;
+				if (b.button === "Grab") {
+					f.action = freeAction();
+					decide(f, opp, input, ctx);
+					break;
+				}
+			}
+			if (a.frame >= a.duration) f.action = freeAction();
+			break;
+		case "hitstun":
+		case "parryWhiff":
+		case "stunned":
+		case "landing":
+		case "getup":
+			if (a.frame < a.duration) break;
+			if (a.kind === "getup" && f.dazed > 0) {
+				// Up, but not all there: a wall left them dazed (see WALL_HIT).
+				setAction(f, "stunned", f.dazed);
+				f.dazed = 0;
+			} else f.action = freeAction();
+			break;
+		case "grab":
+		case "stompLand":
+		case "pounceMount":
+		case "pounceMiss":
+			if (a.frame >= a.duration) f.action = freeAction();
+			break;
+		// The leap and its landing are in pounce.ts.
+		case "pounce":
+			if (a.frame === POUNCE.crouch) leapAt(f, opp);
+			break;
+		case "lift":
+			if (a.frame >= a.duration) setAction(f, "carry");
+			break;
+		case "carry":
+			if (b && (b.button === "Punch" || b.button === "Kick")) {
+				setAction(f, "throwProp", THROW.throwFrames);
+				f.buffer = null;
+			} else if (b?.button === "Grab") {
+				f.buffer = null;
+				ctx.world?.putDown(f);
+				f.action = freeAction();
+			}
+			break;
+		case "throwProp":
+			if (a.frame === THROW.release) ctx.world?.throwAt(f, opp);
+			if (a.frame >= a.duration) f.action = freeAction();
+			break;
+		// Run by grab.ts.
+		case "legSmash":
+		case "stomp":
+			// Hang while Dodge is held (at least a moment, at most holdMax), then plunge.
+			// The landing is in stomp.ts.
+			if (!a.plunging) {
+				const held = isHeld(input, Button.Dodge);
+				if (held && (a.stompHold ?? 0) < STOMP.holdMax) a.stompHold = (a.stompHold ?? 0) + 1;
+				else if (a.frame >= STOMP.hang) {
+					a.plunging = true;
+					a.plungeFrom = a.frame;
+				}
+			}
+			break;
+		// Grab holds and finishes are run by grab.ts.
+		case "hold":
+		case "throw":
+		case "takedown":
+		case "held":
+		case "launched":
+		case "ko":
+			break;
+	}
+}
+
+/** Steepest and shallowest an aimed dive goes, below the horizontal. */
+const DIVE_ANGLES: readonly [number, number] = [(15 * Math.PI) / 180, (80 * Math.PI) / 180];
+/** Aimed dives only lock on to someone in front and within this distance. */
+const DIVE_RANGE = 8;
+/** How far below the feet a strike that sweeps down reaches without diving (standard body). */
+const DIVE_REACH = 0.3;
+
+/**
+ * Point a diving attack's strike at the middle of the opponent's body, at
+ * the dive's own speed. Locked in once: it doesn't follow them after.
+ */
+function aimDive(f: FighterState, opp: FighterState, move: MoveDef): void {
+	const dive = move.dive;
+	if (!dive) return;
+	const fwd = forwardOf(f);
+	// In front of the body and in range?
+	const bx = opp.pos.x - f.pos.x;
+	const bz = opp.pos.z - f.pos.z;
+	const inFront = bx * fwd.x + bz * fwd.z > -0.2 && Math.hypot(bx, bz) < DIVE_RANGE;
+	// Line from the strike (fist or foot) to the middle of their body.
+	const strike = toWorld(f, move.hitbox.at, bodyScale(f.def));
+	const tx = opp.pos.x - strike.x;
+	const tz = opp.pos.z - strike.z;
+	const ty = opp.pos.y + fighterHeight(opp.def) * 0.5 - strike.y;
+	const across = Math.hypot(tx, tz);
+	const ahead = tx * fwd.x + tz * fwd.z;
+	const below = Math.atan2(-ty, Math.max(across, 1e-3));
+	// Only aim down at someone below; at someone level or above (a juggle) the dive keeps its usual line.
+	// A strike that dives only when it must: not if its own sweep already reaches down to them.
+	// Judged from where the jump will have them when the strike comes out, not where they are now.
+	const t = Math.max(0, move.startup - dive.from) * DT;
+	const feetThen = f.pos.y + f.vel.y * t - 0.5 * f.def.gravity * t * t;
+	const outOfReach = opp.pos.y + fighterHeight(opp.def) < feetThen - DIVE_REACH * bodyScale(f.def);
+	if (!inFront || below < DIVE_ANGLES[0] || (dive.onlyBelow && !outOfReach)) {
+		if (dive.onlyBelow) f.action.diveOff = true;
+		return;
+	}
+	const speed = Math.hypot(dive.forward, dive.down);
+	if (ahead < 0.2) {
+		// Already over them, the leading fist or foot past them: drop on them, drifting back to bring it onto them.
+		const k = speed / Math.max(1e-3, Math.hypot(across, ty));
+		f.action.diveVel = { x: tx * k, y: Math.min(ty * k, -speed * Math.sin(DIVE_ANGLES[1])), z: tz * k };
+		return;
+	}
+	const angle = Math.min(DIVE_ANGLES[1], below);
+	const dx = tx / across;
+	const dz = tz / across;
+	f.action.diveVel = { x: dx * Math.cos(angle) * speed, y: -Math.sin(angle) * speed, z: dz * Math.cos(angle) * speed };
+	f.facing = Math.atan2(dx, dz);
+}
+
+/**
+ * An air strike that connects bounces the attacker up a little, ready for a
+ * follow-up. If it was diving, the dive stops there (it doesn't carry on
+ * through them); otherwise they keep drifting along with a juggled opponent.
+ */
+const AIR_HIT_POP = 4;
+
+function airContact(f: FighterState): void {
+	const a = f.action;
+	if (f.grounded || a.kind !== "attack") return;
+	const move = MOVES[a.move as MoveId];
+	if (!move.air) return;
+	const diving = move.dive !== undefined && a.frame >= move.dive.from && !a.diveOff;
+	if (diving) {
+		a.diveOff = true;
+		f.vel.x *= 0.2;
+		f.vel.z *= 0.2;
+	}
+	f.vel.y = Math.max(f.vel.y, AIR_HIT_POP);
+}
+
+/**
+ * Jumping after someone just launched: no time to charge, so the leap goes
+ * straight to where they're flying (a little above, to strike down at them).
+ */
+function chaseJump(f: FighterState, opp: FighterState): void {
+	const g = opp.def.gravity;
+	const apex = opp.pos.y + Math.max(0, opp.vel.y) ** 2 / (2 * g);
+	leap(f, Math.min(f.def.jumpHeight, Math.max(2, apex - f.pos.y + 0.3)));
+}
+
+/** A strike started from neutral: ground ones can be charged by holding the button. */
+function startStarter(f: FighterState, id: MoveId, button: AttackButton, ctx: CombatContext, opp?: FighterState): void {
+	startMove(f, id, ctx, opp);
+	if (f.grounded && !MOVES[id].air) f.action.chargeButton = button;
+}
+
+/**
+ * Charging: while the button is held at the end of the wind-up the strike
+ * waits there and builds power; letting go (or reaching full power) fires
+ * it. Returns true while it's holding, so nothing else happens this tick.
+ */
+function holdCharge(f: FighterState, move: MoveDef, held: boolean, ctx: CombatContext): boolean {
+	const a = f.action;
+	const charge = a.charge ?? 0;
+	if (a.power !== undefined) return false;
+	if (a.frame >= move.startup - 1 && held && charge < CHARGE.max) {
+		a.charging = true;
+		a.charge = charge + 1;
+		if (a.charge === CHARGE.min) ctx.events.push({ type: "chargeStart", tick: ctx.tick, who: f.index, move: move.id });
+		return true;
+	}
+	if (a.frame < move.startup - 1 && held) return false;
+	// Let go (or full): a short hold is just the normal strike.
+	a.charging = false;
+	a.chargeButton = undefined;
+	if (charge >= CHARGE.min) {
+		// Power rises in a straight line with the hold, from the very first frame of it.
+		a.power = Math.min(1, charge / CHARGE.max);
+		a.frame = Math.max(0, move.startup - 1 - CHARGE.windBack);
+		ctx.events.push({ type: "chargeRelease", tick: ctx.tick, who: f.index, move: move.id, power: a.power });
+	}
+	return false;
+}
+
+/** Damage, knockback and stagger multipliers for a strike: more for a charged one. */
+function chargeBoost(a: FighterState["action"]): { damage: number; knockback: number; full: boolean } {
+	// A running start multiplies it too: by how long the run was (see SPRINT).
+	const ran = runBoost(a.runUp ?? 0);
+	if (a.power === undefined) return ran;
+	return {
+		damage: range(CHARGE.damage, a.power) * ran.damage,
+		knockback: range(CHARGE.knockback, a.power) * ran.knockback,
+		full: a.power >= CHARGE.full || ran.full,
+	};
+}
+
+/** What a run-up does to the blow at the end of it: `run` is how much of the longest run it was, 0 to 1. */
+export function runBoost(run: number): { damage: number; knockback: number; full: boolean } {
+	return {
+		damage: 1 + (SPRINT.damage - 1) * run,
+		knockback: 1 + (SPRINT.knockback - 1) * run,
+		full: run >= SPRINT.floors,
+	};
+}
+
+/** In the air, start a stomp: hang for a moment, then plunge. */
+function startStomp(f: FighterState, ctx: CombatContext): void {
+	setAction(f, "stomp");
+	f.action.stompFrom = f.pos.y;
+	f.buffer = null;
+	ctx.events.push({ type: "stomp", tick: ctx.tick, who: f.index });
+}
+
+/** Toward + Grab, far enough away: a pounce instead of a grab. */
+function wantsPounce(f: FighterState, opp: FighterState, moveX: number, moveZ: number): boolean {
+	if (stickToward(f, opp, moveX, moveZ) !== "toward") return false;
+	const d = Math.hypot(opp.pos.x - f.pos.x, opp.pos.z - f.pos.z);
+	return d >= POUNCE.minRange && d <= POUNCE.maxRange + 1;
+}
+
+function startPounce(f: FighterState, ctx: CombatContext): void {
+	const run = spendRun(f);
+	setAction(f, "pounce");
+	if (run > 0) f.action.runUp = run;
+	f.buffer = null;
+	ctx.events.push({ type: "pounce", tick: ctx.tick, who: f.index });
+}
+
+/**
+ * The leap: an arc that comes down where the opponent is standing now
+ * (it doesn't follow them after, so they can step or dodge out of it).
+ */
+function leapAt(f: FighterState, opp: FighterState): void {
+	let dx = opp.pos.x - f.pos.x;
+	let dz = opp.pos.z - f.pos.z;
+	const full = Math.hypot(dx, dz);
+	if (full < 1e-3) {
+		const fwd = forwardOf(f);
+		dx = fwd.x;
+		dz = fwd.z;
+	} else {
+		dx /= full;
+		dz /= full;
+	}
+	// Aim to come down on them, not past them.
+	const d = Math.min(POUNCE.maxRange, Math.max(0.6, full - opp.def.radius * 0.5));
+	const time = Math.max(0.16, d / POUNCE.speed);
+	f.vel.x = (dx * d) / time;
+	f.vel.z = (dz * d) / time;
+	f.vel.y = (f.def.gravity * time) / 2 + Math.max(0, opp.pos.y - f.pos.y) / time;
+	f.grounded = false;
+	f.facing = Math.atan2(dx, dz);
+	f.action.dirX = dx;
+	f.action.dirZ = dz;
+}
+
+function startLift(f: FighterState): void {
+	setAction(f, "lift", THROW.lift);
+	f.buffer = null;
+	f.vel.x = 0;
+	f.vel.z = 0;
+}
+
+function startGrab(f: FighterState, ctx: CombatContext): void {
+	setAction(f, "grab", grabFrames());
+	f.buffer = null;
+	ctx.events.push({ type: "grab", tick: ctx.tick, who: f.index });
+}
+
+function startGuard(f: FighterState, bufferTicksLeft: number): void {
+	setAction(f, "guard");
+	if (bufferTicksLeft > 0) {
+		// The parry window counts from the press, not from when the guard started.
+		f.action.frame = ACTION_BUFFER_TICKS - bufferTicksLeft;
+		f.action.parryOk = f.action.frame < PARRY_WINDOW;
+		f.buffer = null;
+	}
+}
+
+function startDodge(f: FighterState, opp: FighterState, moveX: number, moveZ: number, ctx: CombatContext): void {
+	let dx = moveX;
+	let dz = moveZ;
+	const len = Math.hypot(dx, dz);
+	if (len < 0.3) {
+		// No direction: hop back, away from the opponent.
+		dx = f.pos.x - opp.pos.x;
+		dz = f.pos.z - opp.pos.z;
+	}
+	const d = Math.hypot(dx, dz) || 1;
+	setAction(f, "dodge", DODGE);
+	f.action.dirX = dx / d;
+	f.action.dirZ = dz / d;
+	f.buffer = null;
+	ctx.events.push({ type: "dodge", tick: ctx.tick, who: f.index });
+}
+
+/** Velocity for this tick from the current action; returns the desired movement. */
+export function act(f: FighterState, input: InputFrame): Vec3 {
+	const a = f.action;
+	// Crouching for a jump only lasts while free to move; and so do gliding and running up a wall.
+	if (a.kind !== "free") {
+		f.jumpCharge = 0;
+		f.gliding = false;
+		f.wallRun = null;
+		restSprint(f);
+	}
+	switch (a.kind) {
+		case "free":
+			return locomotion(f, input);
+		case "attack": {
+			const move = MOVES[a.move as MoveId];
+			const fwd = forwardOf(f);
+			// Holding a charge: walk (slowly) to line it up, but no jumping.
+			if (a.charging) return locomotion(f, input, CHARGE.moveSpeed, false);
+			if (move.dive && a.frame >= move.dive.from && !a.diveOff) {
+				const v = a.diveVel;
+				f.vel.x = v ? v.x : fwd.x * move.dive.forward;
+				f.vel.z = v ? v.z : fwd.z * move.dive.forward;
+				f.vel.y = v ? v.y : -move.dive.down;
+				return { x: f.vel.x * DT, y: f.vel.y * DT, z: f.vel.z * DT };
+			}
+			if (move.rise && a.frame >= move.rise.from && a.frame < move.rise.to) {
+				f.vel.y = move.rise.speed;
+				f.grounded = false;
+			}
+			const lunge = lungeWindow(move);
+			if ((move.lunge || a.lungeSpeed !== undefined) && a.frame >= lunge.from && a.frame < lunge.to && f.grounded) {
+				// Stepping in to reach them only lasts until the strike is out; after that it's the move's own step.
+				const stepping = a.lungeSpeed !== undefined && a.frame <= move.startup;
+				const speed = stepping ? (a.lungeSpeed as number) : (move.lunge?.speed ?? 0);
+				f.vel.x = fwd.x * speed;
+				f.vel.z = fwd.z * speed;
+				return fall(f);
+			}
+			return coast(f, 40);
+		}
+		case "dodge": {
+			const t = a.frame < 4 ? 1 : Math.max(0, 1 - (a.frame - 4) / 12);
+			f.vel.x = (a.dirX ?? 0) * DODGE_SPEED * t;
+			f.vel.z = (a.dirZ ?? 0) * DODGE_SPEED * t;
+			return fall(f);
+		}
+		case "tear":
+			return tearMove(f);
+		case "launched":
+			return coast(f, 0);
+		case "knockdown":
+		case "ko":
+			// Skidding to a stop after a hard landing.
+			return coast(f, TUMBLE.skidDecel);
+		case "pounce":
+			// Crouched until the leap, then flying on its arc.
+			return a.frame <= POUNCE.crouch ? coast(f, 60) : coast(f, 0);
+		case "pounceMount":
+			if (a.originX !== undefined && a.originZ !== undefined && a.frame < MOUNT_GLIDE) {
+				// Settle onto them over a few frames, not in one leap.
+				const k = 1 / (MOUNT_GLIDE - a.frame);
+				const mx = (a.originX - f.pos.x) * k;
+				const mz = (a.originZ - f.pos.z) * k;
+				f.vel.x = 0;
+				f.vel.z = 0;
+				const drop = fall(f);
+				return { x: mx, y: drop.y, z: mz };
+			}
+			return coast(f, 60);
+		case "pounceMiss":
+		case "lift":
+			return coast(f, 60);
+		case "carry":
+			// Walking with it overhead: slower, and no jumping.
+			return locomotion(f, input, THROW.carrySpeed, false);
+		case "stomp": {
+			if (!a.plunging) {
+				// Hang in the air, gathering for the plunge.
+				f.vel.x = 0;
+				f.vel.y = 0;
+				f.vel.z = 0;
+				return { x: 0, y: 0, z: 0 };
+			}
+			f.vel.x = input.moveX * STOMP.drift;
+			f.vel.z = input.moveZ * STOMP.drift;
+			// Into the plunge over a few frames (from hanging still to full speed in one would look like a jump cut).
+			f.vel.y = -STOMP.speed * Math.min(1, (a.frame - (a.plungeFrom ?? a.frame) + 1) / PLUNGE_RAMP);
+			return { x: f.vel.x * DT, y: f.vel.y * DT, z: f.vel.z * DT };
+		}
+		case "grab":
+			if (a.frame < GRAB.startup && f.grounded) {
+				const fwd = forwardOf(f);
+				f.vel.x = fwd.x * GRAB.step;
+				f.vel.z = fwd.z * GRAB.step;
+				return fall(f);
+			}
+			return coast(f, 40);
+		case "guard":
+		case "blockstun":
+			return coast(f, 40);
+		default:
+			return coast(f, 30);
+	}
+}
+
+/**
+ * A body knocked flying hard doesn't stop where it lands: it bounces once
+ * (from this speed, m/s, keeping this share of it and rising by this share)
+ * and then skids along on its back, slowing at skidDecel (m/s²), if it's
+ * still going faster than skidFrom.
+ */
+export const TUMBLE = { bounceFrom: 8, keep: 0.75, rise: 0.25, skidFrom: 2.5, skidDecel: 9 } as const;
+/** Landing speed treated as the hardest bounce (for the thud). */
+const SMASH_SPEED = 16;
+
+/** The least upward speed (m/s) a standing fighter knocked off their feet leaves the floor with. */
+const MIN_LIFT = 4.5;
+
+/** Frames a stomp takes to reach full plunging speed. */
+const PLUNGE_RAMP = 3;
+
+/** Frames a pouncer takes to settle on top of the one they tackled. */
+const MOUNT_GLIDE = 6;
+
+/** Falling faster than this (m/s, about a 2 m drop) lands hard enough to need a moment to recover. */
+export const HARD_LANDING = 11;
+/** Recovery after a hard landing, frames: from just hard enough to the highest jump. */
+export const LANDING_LAG: readonly [number, number] = [4, 14];
+
+/**
+ * Touching down from a jump or fall while free to move: a hard landing
+ * costs a short recovery (bent knees, a puff of dust), scaled by how fast
+ * they came down. `fallSpeed` is the downward speed just before touching down.
+ */
+export function landFromFall(f: FighterState, wasGrounded: boolean, fallSpeed: number, ctx: CombatContext): void {
+	if (wasGrounded || !f.grounded || f.action.kind !== "free" || fallSpeed < HARD_LANDING) return;
+	const top = Math.sqrt(2 * f.def.gravity * f.def.jumpHeight);
+	const impact = Math.min(1, (fallSpeed - HARD_LANDING) / Math.max(1, top - HARD_LANDING));
+	setAction(f, "landing", Math.round(range(LANDING_LAG, impact)));
+	f.action.impact = impact;
+	f.vel.x *= 0.3;
+	f.vel.z *= 0.3;
+	ctx.events.push({ type: "land", tick: ctx.tick, who: f.index, point: { ...f.pos }, strength: impact });
+}
+
+/** Changes that depend on where the move put the fighter (landing). */
+export function afterMove(f: FighterState, ctx: CombatContext): void {
+	const a = f.action;
+	if (a.kind === "launched" && f.grounded && a.frame > 2) {
+		const speed = Math.hypot(f.vel.x, f.vel.z);
+		// Knocked flying hard: bounce once off the floor and carry on...
+		if (a.landDamage === undefined && !a.bounced && speed >= TUMBLE.bounceFrom) {
+			const slammed = a.slammed;
+			setAction(f, "launched");
+			f.action.bounced = true;
+			f.action.slammed = slammed;
+			f.vel.x *= TUMBLE.keep;
+			f.vel.z *= TUMBLE.keep;
+			f.vel.y = speed * TUMBLE.rise;
+			f.grounded = false;
+			ctx.events.push({
+				type: "land",
+				tick: ctx.tick,
+				who: f.index,
+				point: { ...f.pos },
+				strength: Math.min(1, speed / SMASH_SPEED),
+			});
+			return;
+		}
+		// ...then skid along on their back (see act()), rather than stopping dead.
+		if (speed < TUMBLE.skidFrom) {
+			f.vel.x = 0;
+			f.vel.z = 0;
+		}
+		if (f.koed) {
+			setAction(f, "ko");
+		} else {
+			setAction(f, "knockdown", KNOCKDOWN);
+			ctx.events.push({ type: "knockdown", tick: ctx.tick, who: f.index });
+		}
+	} else if (a.kind === "attack" && f.grounded && a.frame > 0) {
+		const move = MOVES[a.move as MoveId];
+		if (move.air) {
+			f.vel.x = 0;
+			f.vel.z = 0;
+			setAction(f, "landing", move.landing ?? 6);
+		}
+	}
+}
+
+/** Should the fighter keep turning toward the opponent this tick? */
+export function tracksOpponent(f: FighterState): boolean {
+	const a = f.action;
+	// (Gliding, they face the way they're going; on a wall, the wall.)
+	if (a.kind === "free" && (f.gliding || f.wallRun)) return false;
+	if (a.kind === "free" || a.kind === "guard" || a.kind === "blockstun" || a.kind === "getup") return true;
+	if (a.charging) return true;
+	if (a.kind === "attack") return a.frame < Math.max(1, MOVES[a.move as MoveId].startup - 2);
+	if (a.kind === "grab") return a.frame < GRAB.startup - 1;
+	if (a.kind === "pounce") return a.frame < POUNCE.crouch;
+	if (a.kind === "carry") return true;
+	if (a.kind === "throwProp") return a.frame < THROW.release;
+	return false;
+}
+
+export function isInvulnerable(f: FighterState): boolean {
+	const a = f.action;
+	if (f.koed) return true;
+	if (a.kind === "knockdown" || a.kind === "getup" || a.kind === "ko" || a.kind === "held") return true;
+	// (Hurled at the far wall, nothing on the way turns them aside: what the flight costs them is its own.)
+	if (a.kind === "launched" && a.rocket) return true;
+	return a.kind === "dodge" && a.frame >= DODGE_INVULN[0] && a.frame < DODGE_INVULN[1];
+}
+
+/** A strike's hit sphere in world space, or null outside its active frames. */
+export function activeHitbox(f: Readonly<FighterState>): { center: Vec3; radius: number; move: MoveDef } | null {
+	const a = f.action;
+	if (a.kind !== "attack") return null;
+	const move = MOVES[a.move as MoveId];
+	const k = a.frame - move.startup;
+	if (k < 0 || k >= move.active) return null;
+	const hb = move.hitbox;
+	const t = move.active > 1 ? k / (move.active - 1) : 0;
+	const local: V3 = hb.to
+		? [lerp(hb.at[0], hb.to[0], t), lerp(hb.at[1], hb.to[1], t), lerp(hb.at[2], hb.to[2], t)]
+		: hb.at;
+	const s = bodyScale(f.def);
+	return { center: toWorld(f, local, s), radius: hb.radius * s, move };
+}
+
+/** Attacker-frame point (x left, y up, z forward) → world. */
+export function toWorld(f: Readonly<FighterState>, p: V3, scale = 1): Vec3 {
+	const fx = Math.sin(f.facing);
+	const fz = Math.cos(f.facing);
+	// Left of a fighter facing (fx, fz) is (fz, -fx).
+	const x = p[0] * scale;
+	const z = p[2] * scale;
+	return { x: f.pos.x + fz * x + fx * z, y: f.pos.y + p[1] * scale, z: f.pos.z - fx * x + fz * z };
+}
+
+/** Closest point on the fighter's body (a vertical segment) to a point, plus the distance to it. */
+function bodyContact(f: Readonly<FighterState>, p: Vec3): { point: Vec3; dist: number } {
+	const r = f.def.radius;
+	const lo = f.pos.y + r;
+	const hi = f.pos.y + fighterHeight(f.def) - r;
+	const y = Math.min(hi, Math.max(lo, p.y));
+	const point = { x: f.pos.x, y, z: f.pos.z };
+	return { point, dist: Math.hypot(p.x - point.x, p.y - point.y, p.z - point.z) };
+}
+
+export function isInFront(victim: FighterState, attacker: FighterState): boolean {
+	const fwd = forwardOf(victim);
+	const dx = attacker.pos.x - victim.pos.x;
+	const dz = attacker.pos.z - victim.pos.z;
+	const d = Math.hypot(dx, dz) || 1;
+	return (fwd.x * dx + fwd.z * dz) / d > -0.17;
+}
+
+function isCounterHit(v: FighterState): boolean {
+	const a = v.action;
+	if (a.kind === "parryWhiff" || a.kind === "stunned" || a.kind === "grab") return true;
+	if (a.kind === "stomp" || a.kind === "stompLand") return true;
+	if (a.kind === "pounceMiss" || (a.kind === "pounce" && a.frame < POUNCE.crouch)) return true;
+	if (a.kind === "lift" || a.kind === "throwProp") return true;
+	if (a.kind === "attack") return a.frame < MOVES[a.move as MoveId].startup;
+	return a.kind === "dodge" && a.frame >= DODGE_INVULN[1];
+}
+
+interface Contact {
+	attacker: FighterState;
+	victim: FighterState;
+	move: MoveDef;
+	point: Vec3;
+}
+
+/**
+ * Check both fighters' strikes against each other's bodies and apply the
+ * results. Both are tested before either is applied, so blows can trade.
+ */
+export function resolveHits(fighters: readonly [FighterState, FighterState], ctx: CombatContext): void {
+	const contacts: Contact[] = [];
+	for (const attacker of fighters) {
+		const victim = fighters[1 - attacker.index] as FighterState;
+		if (attacker.hitStop > 0 || !readyToHit(attacker)) continue;
+		const hb = activeHitbox(attacker);
+		if (!hb || isInvulnerable(victim)) continue;
+		const c = bodyContact(victim, hb.center);
+		if (c.dist > hb.radius + victim.def.radius) continue;
+		const point = {
+			x: (hb.center.x + c.point.x) / 2,
+			y: (hb.center.y + c.point.y) / 2,
+			z: (hb.center.z + c.point.z) / 2,
+		};
+		contacts.push({ attacker, victim, move: hb.move, point });
+	}
+	// Decide every outcome from the state before any of them is applied.
+	const outcomes = contacts.map((c) => ({ c, kind: outcome(c.victim, c.attacker), counter: isCounterHit(c.victim) }));
+	for (const { c, kind, counter } of outcomes) {
+		if (kind === "parry") applyParry(c, ctx);
+		else if (kind === "block") applyBlock(c, ctx);
+		else {
+			if (kind === "guardBreak") {
+				ctx.events.push({
+					type: "guardBreak",
+					tick: ctx.tick,
+					attacker: c.attacker.index,
+					victim: c.victim.index,
+					point: c.point,
+				});
+			}
+			applyHit(c, counter, ctx);
+		}
+	}
+}
+
+/** Has this strike got a hit left, and is it time for it? */
+function readyToHit(f: FighterState): boolean {
+	const a = f.action;
+	if (a.kind !== "attack") return false;
+	const move = MOVES[a.move as MoveId];
+	const hits = move.hits ?? 1;
+	if (a.hits >= hits) return false;
+	return a.frame >= move.startup + a.hits * (move.hitEvery ?? 0);
+}
+
+function outcome(victim: FighterState, attacker: FighterState): "parry" | "block" | "guardBreak" | "hit" {
+	const a = victim.action;
+	const front = isInFront(victim, attacker) && victim.grounded;
+	if (front && a.kind === "guard" && a.parryOk) return "parry";
+	if (front && (a.kind === "guard" || a.kind === "blockstun")) {
+		return chargeBoost(attacker.action).full ? "guardBreak" : "block";
+	}
+	return "hit";
+}
+
+function applyParry({ attacker, victim, move, point }: Contact, ctx: CombatContext): void {
+	attacker.action.hits++;
+	setAction(attacker, "stunned", STUN);
+	attacker.vel.x = 0;
+	attacker.vel.z = 0;
+	victim.action.connected = true;
+	victim.action.parryOk = false;
+	attacker.hitStop = PARRY_HITSTOP;
+	victim.hitStop = PARRY_HITSTOP;
+	ctx.events.push({
+		type: "parry",
+		tick: ctx.tick,
+		attacker: attacker.index,
+		victim: victim.index,
+		move: move.id,
+		point,
+	});
+}
+
+/** How far the drawn body's surface is from its middle (standard body); the collision capsule is wider. */
+const BODY_SURFACE = 0.17;
+
+/** Where a strike meets the drawn body: on its surface, toward the strike, at the strike's height. */
+function strikeSpot(victim: Readonly<FighterState>, point: Vec3): Vec3 {
+	const dx = point.x - victim.pos.x;
+	const dz = point.z - victim.pos.z;
+	const d = Math.hypot(dx, dz) || 1;
+	const s = bodyScale(victim.def);
+	const r = BODY_SURFACE * s;
+	// Between the hips and the head of a standing body.
+	const y = Math.min(victim.pos.y + 1.55 * s, Math.max(victim.pos.y + 0.6 * s, point.y));
+	return { x: victim.pos.x + (dx / d) * r, y, z: victim.pos.z + (dz / d) * r };
+}
+
+function applyBlock({ attacker, victim, move, point }: Contact, ctx: CombatContext): void {
+	attacker.action.connected = true;
+	attacker.action.strikeAt = strikeSpot(victim, point);
+	airContact(attacker);
+	attacker.action.hits++;
+	setAction(victim, "blockstun", move.blockstun);
+	const boost = chargeBoost(attacker.action);
+	// Some gets through a block, but blocking never finishes anyone.
+	const chip = Math.round(
+		units(move.damage) * DAMAGE.chip * attacker.def.power * boost.damage * (ctx.damageScale ?? 1),
+	);
+	victim.hp = Math.max(1, victim.hp - chip);
+	const fwd = forwardOf(attacker);
+	const push = (move.knockback[0] * 0.6 * boost.knockback) / victim.def.weight;
+	victim.vel.x = fwd.x * push;
+	victim.vel.z = fwd.z * push;
+	const stop = Math.max(3, move.hitStop - 2);
+	attacker.hitStop = stop;
+	victim.hitStop = stop;
+	victim.lastHit = {
+		tick: ctx.tick,
+		dirX: fwd.x,
+		dirZ: fwd.z,
+		strength: strengthOf(move.damage),
+		height: point.y - victim.pos.y,
+		blocked: true,
+	};
+	ctx.events.push({
+		type: "block",
+		tick: ctx.tick,
+		attacker: attacker.index,
+		victim: victim.index,
+		move: move.id,
+		point,
+		strength: strengthOf(move.damage),
+	});
+}
+
+function applyHit({ attacker, victim, move, point }: Contact, counter: boolean, ctx: CombatContext): void {
+	attacker.action.connected = true;
+	attacker.action.landed = true;
+	attacker.action.strikeAt = strikeSpot(victim, point);
+	airContact(attacker);
+	attacker.action.hits++;
+	// The longer the combo, the sooner they recover from each hit.
+	const worn = Math.max(FLOW.comboFloor, 1 - FLOW.comboDecay * victim.comboHits);
+	const boost = chargeBoost(attacker.action);
+	const power = attacker.action.power ?? 0;
+	const damage = hurt(
+		victim,
+		units(move.damage) * attacker.def.power * (counter ? DAMAGE.counter : 1) * boost.damage,
+		ctx,
+	);
+
+	const fwd = forwardOf(attacker);
+	const kbF = (move.knockback[0] * boost.knockback) / victim.def.weight;
+	// A full-power strike knocks them off their feet, so it always lifts them a little.
+	const kbU = (boost.full ? Math.max(move.knockback[1], 5) : move.knockback[1]) / victim.def.weight;
+	const airborne = !victim.grounded || victim.action.kind === "launched";
+	let launch = Boolean(move.launch || move.knockdown) || airborne || boost.full;
+
+	if (victim.hp <= 0) {
+		victim.koed = true;
+		launch = true;
+		setAction(victim, "launched");
+		victim.vel.x = fwd.x * Math.max(kbF, 7);
+		victim.vel.z = fwd.z * Math.max(kbF, 7);
+		victim.vel.y = Math.max(kbU, 7);
+		ctx.events.push({ type: "ko", tick: ctx.tick, victim: victim.index, winner: attacker.index });
+	} else if (launch) {
+		setAction(victim, "launched");
+		victim.vel.x = fwd.x * kbF;
+		victim.vel.z = fwd.z * kbF;
+		if (move.spike) victim.vel.y = kbU;
+		else victim.vel.y = airborne ? Math.max(kbU, 5) * JUGGLE_DECAY ** victim.juggles : kbU;
+		if (airborne) victim.juggles++;
+	} else {
+		setAction(
+			victim,
+			"hitstun",
+			Math.round(
+				(move.hitstun +
+					(counter ? COUNTER_HITSTUN : 0) +
+					(attacker.action.power === undefined ? 0 : Math.round(CHARGE.hitstun * power))) *
+					worn,
+			),
+		);
+		victim.vel.x = fwd.x * kbF;
+		victim.vel.z = fwd.z * kbF;
+	}
+	if (launch) {
+		victim.grounded = false;
+		// Knocked off their feet from standing: always a little lift, so they're seen to go over
+		// (a few centimetres would be snapped straight back to the floor, and they'd drop flat at once).
+		if (!airborne && !move.spike) victim.vel.y = Math.max(victim.vel.y, MIN_LIFT);
+	}
+
+	const charged = attacker.action.power === undefined ? 0 : 2 + Math.round(CHARGE.hitStop * power);
+	const stop = move.hitStop + (counter ? COUNTER_HITSTOP : 0) + charged;
+	attacker.hitStop = stop;
+	victim.hitStop = stop;
+	const strength = strengthOf(move.damage * boost.damage);
+	victim.lastHit = {
+		tick: ctx.tick,
+		dirX: fwd.x,
+		dirZ: fwd.z,
+		strength,
+		height: point.y - victim.pos.y,
+		blocked: false,
+	};
+	ctx.events.push({
+		type: "hit",
+		tick: ctx.tick,
+		attacker: attacker.index,
+		victim: victim.index,
+		move: move.id,
+		damage,
+		counter,
+		launch,
+		combo: victim.comboHits,
+		comboDamage: victim.comboDamage,
+		point,
+		strength,
+		runUp: attacker.action.runUp,
+	});
+}
+
+/**
+ * Take damage (health points) as part of the combo the victim is in. The
+ * combo cap leaves room for the bonus: hits stop doing damage once the combo
+ * has taken its share. Returns the damage actually dealt.
+ */
+export function hurt(
+	v: FighterState,
+	hp: number,
+	ctx: Pick<CombatContext, "tick" | "damageScale" | "noKoBefore">,
+): number {
+	const room = Math.max(0, comboCap(v) - v.comboDamage);
+	let dealt = Math.round(Math.min(hp * (ctx.damageScale ?? 1), room));
+	// (A fight that has a while to run yet: nothing finishes them before it has.)
+	if (tooSoon(ctx)) dealt = Math.min(dealt, Math.max(0, v.hp - 1));
+	v.hp = Math.max(0, v.hp - dealt);
+	v.comboHits++;
+	v.comboDamage += dealt;
+	v.lastHitTick = ctx.tick;
+	return dealt;
+}
+
+/** Is it too early in the fight for a knockout (see Rules.noKoBefore)? */
+const tooSoon = (ctx: Pick<CombatContext, "tick" | "noKoBefore">) => ctx.tick < (ctx.noKoBefore ?? 0);
+
+/** Most of this fighter's health one combo can take, bonus included. */
+const comboCap = (v: FighterState) => DAMAGE.comboCap * v.def.maxHp;
+
+/**
+ * The combo is over (the victim has recovered or hit the floor): if it was
+ * two or more hits, it pays its bonus now, within the cap. That can KO.
+ */
+function endCombo(v: FighterState, ctx: CombatContext): void {
+	if (v.comboHits < DAMAGE.comboMinHits || v.koed) return;
+	let bonus = Math.round(Math.max(0, Math.min(v.comboDamage * (DAMAGE.comboBonus - 1), comboCap(v) - v.comboDamage)));
+	if (tooSoon(ctx)) bonus = Math.min(bonus, Math.max(0, v.hp - 1));
+	v.hp = Math.max(0, v.hp - bonus);
+	const by = (1 - v.index) as 0 | 1;
+	ctx.events.push({
+		type: "comboEnd",
+		tick: ctx.tick,
+		attacker: by,
+		victim: v.index,
+		hits: v.comboHits,
+		damage: v.comboDamage,
+		bonus,
+	});
+	if (v.hp <= 0) {
+		v.koed = true;
+		setAction(v, "ko");
+		ctx.events.push({ type: "ko", tick: ctx.tick, victim: v.index, winner: by });
+	}
+}
+
+/** End-of-tick bookkeeping: advance the action clock and end finished combos. */
+export function endTick(f: FighterState, ctx: CombatContext): void {
+	if (f.hitStop > 0) return;
+	// A charging strike waits at the end of its wind-up.
+	if (!f.action.charging) f.action.frame++;
+	if (!isStunned(f.action.kind)) {
+		if (f.comboHits > 0) endCombo(f, ctx);
+		f.comboHits = 0;
+		f.comboDamage = 0;
+		f.juggles = 0;
+	}
+}
+
+const lerp = (a: number, b: number, t: number) => a + (b - a) * t;

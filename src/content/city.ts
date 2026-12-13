@@ -1,0 +1,763 @@
+import type { ArenaBlock, ArenaDef } from "./arena";
+import { cityProps, type PropDef } from "./props";
+
+/**
+ * The city: a block of streets around an open plaza, with destructible
+ * buildings. Everything is generated here from a few numbers; the look
+ * (asphalt, windows, brick, wallpaper) is added by the renderer.
+ *
+ * A building is a shell of chunks (walls one chunk thick, and a roof) with a
+ * home inside it: a floor slab at every storey, interior walls dividing each
+ * storey into rooms with doorways between them, a way in from the street, a
+ * stairwell up through the floors, and furniture. A chunk is a box that
+ * stays put until something breaks it loose, or until what holds it up has
+ * gone (see sim/destruction.ts). Most roofs are low enough for a full jump
+ * (8 m), so fights can go up onto them.
+ */
+
+/**
+ * What a chunk is. Walls, windows, partitions (interior walls) and columns
+ * stand and carry; floors, roofs and a roof's trim span between them;
+ * fittings (furniture, doors) are what a home has in it.
+ */
+export type ChunkKind = "wall" | "window" | "roof" | "trim" | "floor" | "partition" | "column" | "fitting";
+
+/** The things a home, an office or a shop has in it. */
+export type FittingKind = "sofa" | "bed" | "table" | "shelf" | "fridge" | "counter" | "chair" | "door";
+
+export interface ChunkDef {
+	center: { x: number; y: number; z: number };
+	half: { x: number; y: number; z: number };
+	kind: ChunkKind;
+	/** A window's bottom row: where someone looking out of it leans. */
+	sill?: boolean;
+	/** A fitting: what it is, which way it faces (quarter turns about up; 0 faces +z, 1 faces +x) and which of its colours. */
+	fitting?: FittingKind;
+	turn?: number;
+	tint?: number;
+}
+
+/**
+ * How a building's walls divide into chunks: where the columns of its front
+ * and back walls start (x) and those of its side walls (z), how wide they are,
+ * how tall a row is, how many rows make a storey and how many of them its
+ * windows take, and where the walls stop and the roof starts. The renderer
+ * lays the walls' look out by these.
+ */
+export interface StructureGrid {
+	x0: number;
+	z0: number;
+	cw: number;
+	cd: number;
+	rowHeight: number;
+	perStorey: number;
+	band: number;
+	wallTop: number;
+}
+
+/** A rectangle on the ground. */
+export interface Rect {
+	min: { x: number; z: number };
+	max: { x: number; z: number };
+}
+
+/** One room: which storey it is on, the space between its walls, and its floor and ceiling. */
+export interface RoomDef extends Rect {
+	storey: number;
+	floor: number;
+	ceiling: number;
+}
+
+/** What a building has inside its walls. */
+export interface Inside {
+	/** The space inside the outer walls. */
+	space: Rect;
+	/** Each storey's floor (the top of its slab; the ground, for the first) and its ceiling. */
+	floors: number[];
+	ceilings: number[];
+	rooms: RoomDef[];
+	/** The way in from the street: the middle of the doorway on the wall's outer face, which way is out, and how wide it is. */
+	door: { x: number; z: number; nx: number; nz: number; width: number; height: number } | null;
+	/** The stairwell: an opening left in every floor slab, one above the other. */
+	well: Rect | null;
+}
+
+/** What a building is for: it decides how it's divided up and what's in it. (Upstairs of a shop is a home.) */
+export type BuildingUse = "home" | "office" | "shop" | "store";
+
+export interface StructureDef {
+	name: string;
+	/** Footprint centre on the ground, size, and height. */
+	center: { x: number; z: number };
+	size: { x: number; z: number };
+	height: number;
+	/** Wall colour family for the renderer. */
+	palette: "brick" | "concrete" | "stucco" | "glass";
+	use: BuildingUse;
+	chunks: ChunkDef[];
+	grid: StructureGrid;
+	/** Its rooms and floors, or null for something too small to go into (a newsstand, a bus shelter). */
+	inside: Inside | null;
+}
+
+export interface CityDef extends ArenaDef {
+	structures: StructureDef[];
+	props: PropDef[];
+}
+
+const HALF = 30;
+const WALL_H = 3;
+const GROUND_THICK = 1;
+/** Target chunk size; each wall divides evenly near it. (A fighter is 1.8 m tall: a chunk is a good deal smaller.) */
+const CHUNK = 1;
+const WALL_THICK = 0.5;
+const ROOF_THICK = 0.4;
+/** Storey height: one row of windows per storey. */
+const STOREY = 3;
+
+/** The inside of a building. Metres. */
+export const INTERIOR = {
+	/** Narrower inside than this either way, and a building is left a shell. */
+	least: 2.4,
+	/** A floor slab's thickness, and about how far across each of its panels is. */
+	slab: 0.3,
+	panel: 1.4,
+	/** An interior wall's thickness, and about how wide each of its panels is. */
+	partition: 0.2,
+	partitionPanel: 1,
+	/** A doorway between rooms: its width and height (the tallest fighter is 1.9 m). */
+	doorWidth: 1.3,
+	doorHeight: 2.2,
+	/** About how far apart the walls across a building are, and how wide it has to be to get a wall along its middle too. */
+	room: 4.2,
+	spine: 6.5,
+	/** An open hall (a warehouse, a garage) is held up by columns instead: this thick, about this far apart. */
+	column: 0.5,
+	bay: 3.6,
+} as const;
+
+/**
+ * What each fitting is, as a box: how wide it is along the wall it stands
+ * against, how tall, and how far it comes out from the wall.
+ */
+export const FITTINGS: Record<FittingKind, { w: number; h: number; d: number }> = {
+	sofa: { w: 1.8, h: 0.8, d: 0.85 },
+	bed: { w: 1.4, h: 0.6, d: 2 },
+	table: { w: 1.3, h: 0.76, d: 0.8 },
+	shelf: { w: 1, h: 1.9, d: 0.4 },
+	fridge: { w: 0.7, h: 1.8, d: 0.7 },
+	counter: { w: 1.7, h: 0.92, d: 0.6 },
+	chair: { w: 0.5, h: 0.9, d: 0.5 },
+	door: { w: 1, h: 2.05, d: 0.08 },
+};
+
+/** What goes in a room, by what the room is for. (What doesn't fit is left out.) */
+const ROOMS: Record<string, readonly FittingKind[]> = {
+	living: ["sofa", "table", "shelf", "chair"],
+	bedroom: ["bed", "shelf", "chair"],
+	kitchen: ["fridge", "counter", "table", "chair"],
+	office: ["counter", "chair", "shelf", "table"],
+	shop: ["counter", "shelf", "shelf", "shelf"],
+	store: ["shelf", "shelf", "counter", "shelf"],
+};
+const HOME = ["living", "bedroom", "kitchen", "bedroom"] as const;
+
+/** A steady pseudo-random number in 0..1 from a few whole numbers (the same building every time). */
+function steady(a: number, b = 0, c = 0, d = 0): number {
+	let h =
+		Math.imul(a | 0, 374761393) ^ Math.imul(b | 0, 668265263) ^ Math.imul(c | 0, 2147483647) ^ Math.imul(d | 0, 40503);
+	h = Math.imul(h ^ (h >>> 13), 1274126177);
+	h ^= h >>> 16;
+	return (h >>> 0) / 4294967296;
+}
+
+/**
+ * How a building's walls divide into rows: how many there are, how many make
+ * a storey, and how many of a storey's rows its windows take up (they start
+ * one row up from its floor). The renderer draws a window across all of its
+ * rows, so it needs the same numbers.
+ */
+export function storeys(height: number): { rows: number; rowHeight: number; perStorey: number; band: number } {
+	const rows = Math.max(1, Math.round((height - ROOF_THICK) / CHUNK));
+	const rowHeight = (height - ROOF_THICK) / rows;
+	const perStorey = Math.max(2, Math.round(STOREY / rowHeight));
+	// (A building too low for a whole storey has what window there is room for.)
+	return { rows, rowHeight, perStorey, band: Math.min(perStorey, rows) - 1 };
+}
+
+/**
+ * A building of chunks. Each storey is a row of wall with a band of windows
+ * above it, the windows a chunk wide and the band tall, with a pier of wall
+ * between one window and the next (glass buildings are all window). Corners
+ * and the ground row are plain wall, but for a doorway on the side that
+ * faces the middle of the block. Inside (see `furnish`): floors, rooms,
+ * a stairwell and what's in them.
+ */
+export function building(
+	name: string,
+	cx: number,
+	cz: number,
+	sx: number,
+	sz: number,
+	height: number,
+	palette: StructureDef["palette"],
+	use: BuildingUse = "home",
+): StructureDef {
+	const chunks: ChunkDef[] = [];
+	const nx = Math.max(2, Math.round(sx / CHUNK));
+	const nz = Math.max(2, Math.round(sz / CHUNK));
+	const { rows: ny, rowHeight: ch, perStorey, band } = storeys(height);
+	const cw = sx / nx;
+	const cd = sz / nz;
+	const kindAt = (row: number, col: number, cols: number): ChunkKind => {
+		if (col === 0 || col === cols - 1) return "wall";
+		if (palette !== "glass" && col % 2 === 0) return "wall";
+		// A window only where the whole of it fits under the roof.
+		const inStorey = row % perStorey;
+		return inStorey >= 1 && inStorey <= band && row - inStorey + band < ny ? "window" : "wall";
+	};
+	const inner = sz - 2 * WALL_THICK;
+	const nzi = Math.max(1, Math.round(inner / CHUNK));
+	const cdi = inner / nzi;
+	const sillAt = (row: number, col: number, cols: number) =>
+		row % perStorey === 1 && kindAt(row, col, cols) === "window";
+	const roomy = sx - 2 * WALL_THICK >= INTERIOR.least && inner >= INTERIOR.least;
+	// The way in: on the wall that looks toward the middle of the block (the front or back wall, if it's
+	// no further round than a side wall), off to one side of its middle, two rows tall.
+	// (Tall enough for the tallest fighter, 1.9 m, with something to spare.)
+	const doorRows = Math.ceil(1.98 / ch);
+	const onSide = Math.abs(cx) > Math.abs(cz);
+	const doorCols = onSide ? nzi + 2 : nx;
+	const doorWide = doorCols >= 8 ? 2 : 1;
+	const doorFrom = Math.min(doorCols - 1 - doorWide, Math.round(doorCols * 0.62));
+	const doorSide = onSide ? (cx > 0 ? -1 : 1) : cz > 0 ? -1 : 1;
+	const hasDoor = roomy && doorRows <= ny && doorFrom >= 1;
+	const inDoor = (row: number, col: number, side: number, sideWall: boolean) =>
+		hasDoor &&
+		sideWall === onSide &&
+		side === doorSide &&
+		row < doorRows &&
+		col >= doorFrom &&
+		col < doorFrom + doorWide;
+	for (let row = 0; row < ny; row++) {
+		const y = (row + 0.5) * ch;
+		// Front and back walls, full width.
+		for (let i = 0; i < nx; i++) {
+			const x = cx - sx / 2 + (i + 0.5) * cw;
+			for (const side of [-1, 1]) {
+				if (inDoor(row, i, side, false)) continue;
+				chunks.push({
+					center: { x, y, z: cz + side * (sz / 2 - WALL_THICK / 2) },
+					half: { x: cw / 2, y: ch / 2, z: WALL_THICK / 2 },
+					kind: kindAt(row, i, nx),
+					sill: sillAt(row, i, nx),
+				});
+			}
+		}
+		// Side walls, between the front and back walls.
+		for (let k = 0; k < nzi; k++) {
+			const z = cz - inner / 2 + (k + 0.5) * cdi;
+			for (const side of [-1, 1]) {
+				if (inDoor(row, k + 1, side, true)) continue;
+				chunks.push({
+					center: { x: cx + side * (sx / 2 - WALL_THICK / 2), y, z },
+					half: { x: WALL_THICK / 2, y: ch / 2, z: cdi / 2 },
+					kind: kindAt(row, k + 1, nzi + 2),
+					sill: sillAt(row, k + 1, nzi + 2),
+				});
+			}
+		}
+	}
+	// The roof, resting on the walls.
+	for (let i = 0; i < nx; i++) {
+		for (let k = 0; k < nz; k++) {
+			chunks.push({
+				center: { x: cx - sx / 2 + (i + 0.5) * cw, y: height - ROOF_THICK / 2, z: cz - sz / 2 + (k + 0.5) * cd },
+				half: { x: cw / 2, y: ROOF_THICK / 2, z: cd / 2 },
+				kind: i === 0 || k === 0 || i === nx - 1 || k === nz - 1 ? "trim" : "roof",
+			});
+		}
+	}
+	const grid: StructureGrid = {
+		x0: cx - sx / 2,
+		z0: cz - inner / 2,
+		cw,
+		cd: cdi,
+		rowHeight: ch,
+		perStorey,
+		band,
+		wallTop: height - ROOF_THICK,
+	};
+	let inside: Inside | null = null;
+	if (roomy) {
+		// Where the doorway is: the middle of it, on the wall's outer face.
+		const mid = doorFrom + doorWide / 2;
+		const door = !hasDoor
+			? null
+			: onSide
+				? {
+						x: cx + doorSide * (sx / 2),
+						z: cz - sz / 2 + (mid === 0 ? 0 : WALL_THICK + (mid - 1) * cdi),
+						nx: doorSide,
+						nz: 0,
+						width: doorWide * cdi,
+						height: doorRows * ch,
+					}
+				: {
+						x: cx - sx / 2 + mid * cw,
+						z: cz + doorSide * (sz / 2),
+						nx: 0,
+						nz: doorSide,
+						width: doorWide * cw,
+						height: doorRows * ch,
+					};
+		inside = furnish(chunks, name, { cx, cz, sx, sz }, { rows: ny, rowHeight: ch, perStorey }, use, door);
+	}
+	return { name, center: { x: cx, z: cz }, size: { x: sx, z: sz }, height, palette, use, chunks, grid, inside };
+}
+
+/** An interior wall to build: along x or z at a fixed place on the other, from `a` to `b`. */
+interface Run {
+	alongX: boolean;
+	at: number;
+	a: number;
+	b: number;
+}
+
+/**
+ * The inside of a building, added to its chunks: a floor slab at every
+ * storey above the first (with the stairwell left open in one corner),
+ * interior walls with a doorway in each stretch between two rooms (or
+ * columns, in an open hall), a door in every doorway and the street door,
+ * and furniture against the walls of every room.
+ */
+function furnish(
+	chunks: ChunkDef[],
+	name: string,
+	at: { cx: number; cz: number; sx: number; sz: number },
+	rows: { rows: number; rowHeight: number; perStorey: number },
+	use: BuildingUse,
+	door: Inside["door"],
+): Inside {
+	const I = INTERIOR;
+	const space: Rect = {
+		min: { x: at.cx - at.sx / 2 + WALL_THICK, z: at.cz - at.sz / 2 + WALL_THICK },
+		max: { x: at.cx + at.sx / 2 - WALL_THICK, z: at.cz + at.sz / 2 - WALL_THICK },
+	};
+	const ix = space.max.x - space.min.x;
+	const iz = space.max.z - space.min.z;
+	const count = Math.max(1, Math.floor(rows.rows / rows.perStorey));
+	const wallTop = rows.rows * rows.rowHeight;
+	const floors: number[] = [];
+	const ceilings: number[] = [];
+	for (let k = 0; k < count; k++) {
+		const base = k * rows.perStorey * rows.rowHeight;
+		floors.push(k === 0 ? 0 : base + I.slab);
+		ceilings.push(k === count - 1 ? wallTop : (k + 1) * rows.perStorey * rows.rowHeight);
+	}
+	let seed = 0;
+	for (let i = 0; i < name.length; i++) seed = (Math.imul(seed, 31) + name.charCodeAt(i)) | 0;
+
+	// How each storey is divided: walls across the long way, and one along the middle if it's wide enough.
+	const hall = use === "store";
+	const longX = ix > iz;
+	const long = longX ? ix : iz;
+	const short = longX ? iz : ix;
+	const l0 = longX ? space.min.x : space.min.z;
+	const s0 = longX ? space.min.z : space.min.x;
+	const across = hall ? 1 : Math.max(1, Math.min(3, Math.round(long / I.room)));
+	const spine = !hall && short >= I.spine;
+	const cuts: number[] = [];
+	for (let j = 1; j < across; j++) cuts.push(l0 + (long * j) / across);
+	const mid = s0 + short / 2;
+	const t = I.partition / 2;
+
+	// The floor slabs' panels, and the stairwell: the corner panel (and the next along, if no wall stands over it).
+	const npx = Math.max(1, Math.round(ix / I.panel));
+	const npz = Math.max(1, Math.round(iz / I.panel));
+	const pw = ix / npx;
+	const pd = iz / npz;
+	let wellDeep = 0;
+	if (count > 1 && npx >= 2 && npz >= 2) {
+		const firstWall = Math.min(
+			longX ? (spine ? mid - t : space.max.z) : (cuts[0] ?? space.max.z) - t,
+			space.max.z - pd + 0.01,
+		);
+		wellDeep = Math.max(1, Math.min(2, Math.floor((firstWall - space.min.z + 0.01) / pd)));
+	}
+	const well: Rect | null =
+		wellDeep > 0 ? { min: { ...space.min }, max: { x: space.min.x + pw, z: space.min.z + wellDeep * pd } } : null;
+	for (let k = 1; k < count; k++) {
+		const y = (floors[k] as number) - I.slab / 2;
+		for (let i = 0; i < npx; i++) {
+			for (let j = 0; j < npz; j++) {
+				if (i === 0 && j < wellDeep) continue;
+				chunks.push({
+					center: { x: space.min.x + (i + 0.5) * pw, y, z: space.min.z + (j + 0.5) * pd },
+					half: { x: pw / 2, y: I.slab / 2, z: pd / 2 },
+					kind: "floor",
+				});
+			}
+		}
+	}
+
+	// The interior walls, the same on every storey (one stands on the other, through the slab between).
+	const runs: Run[] = [];
+	for (const cut of cuts) {
+		// (A wall across goes the whole way; the one along the middle stops either side of it.)
+		if (spine) {
+			runs.push({ alongX: !longX, at: cut, a: s0, b: mid });
+			runs.push({ alongX: !longX, at: cut, a: mid, b: s0 + short });
+		} else runs.push({ alongX: !longX, at: cut, a: s0, b: s0 + short });
+	}
+	if (spine) {
+		const ends = [l0, ...cuts, l0 + long];
+		for (let j = 0; j + 1 < ends.length; j++) {
+			runs.push({
+				alongX: longX,
+				at: mid,
+				a: (ends[j] as number) + (j === 0 ? 0 : t),
+				b: (ends[j + 1] as number) - (j + 1 === ends.length - 1 ? 0 : t),
+			});
+		}
+	}
+	// Columns, in a hall: in a grid, or down the middle of a narrow one.
+	const posts: { x: number; z: number }[] = [];
+	if (hall) {
+		const along = (from: number, len: number) => {
+			const bays = Math.max(1, Math.round(len / I.bay));
+			const out: number[] = [];
+			for (let j = 1; j < bays; j++) out.push(from + (len * j) / bays);
+			return out.length > 0 ? out : [from + len / 2];
+		};
+		for (const x of along(space.min.x, ix)) for (const z of along(space.min.z, iz)) posts.push({ x, z });
+	}
+
+	const rooms: RoomDef[] = [];
+	/** Where nothing may stand: doorways and the way through them, the stairwell, the columns. */
+	const clear: Rect[][] = [];
+	for (let k = 0; k < count; k++) {
+		const floor = floors[k] as number;
+		const ceiling = ceilings[k] as number;
+		const keep: Rect[] = [];
+		clear.push(keep);
+		if (well) keep.push({ min: { x: well.min.x, z: well.min.z }, max: { x: well.max.x + 0.3, z: well.max.z + 0.3 } });
+		// Each wall is a stack of rows: two up to the top of a doorway, and the rest above it.
+		const tops = [I.doorHeight / 2, I.doorHeight];
+		const rest = ceiling - floor - I.doorHeight;
+		const more = Math.max(1, Math.round(rest / 1.1));
+		for (let r = 1; r <= more; r++) tops.push(I.doorHeight + (rest * r) / more);
+		const panel = (run: Run, from: number, to: number, lowest: number) => {
+			const n = Math.max(1, Math.round((to - from) / I.partitionPanel));
+			const w = (to - from) / n;
+			for (let c = 0; c < n; c++) {
+				const u = from + (c + 0.5) * w;
+				for (let r = lowest; r < tops.length; r++) {
+					const y0 = r === 0 ? 0 : (tops[r - 1] as number);
+					const y1 = tops[r] as number;
+					chunks.push({
+						center: { x: run.alongX ? u : run.at, y: floor + (y0 + y1) / 2, z: run.alongX ? run.at : u },
+						half: { x: run.alongX ? w / 2 : t, y: (y1 - y0) / 2, z: run.alongX ? t : w / 2 },
+						kind: "partition",
+					});
+				}
+			}
+		};
+		for (const [r, run] of runs.entries()) {
+			const len = run.b - run.a;
+			if (len < I.doorWidth + 0.8) {
+				panel(run, run.a, run.b, 0);
+				continue;
+			}
+			// A doorway somewhere along it (a different place on each storey), with the wall carried over the top.
+			const from = run.a + 0.4 + steady(seed, k, r, 1) * (len - I.doorWidth - 0.8);
+			const to = from + I.doorWidth;
+			if (from - run.a > 0.05) panel(run, run.a, from, 0);
+			panel(run, from, to, 2);
+			if (run.b - to > 0.05) panel(run, to, run.b, 0);
+			const u = (from + to) / 2;
+			const reach = 1;
+			keep.push(
+				run.alongX
+					? { min: { x: from - 0.1, z: run.at - reach }, max: { x: to + 0.1, z: run.at + reach } }
+					: { min: { x: run.at - reach, z: from - 0.1 }, max: { x: run.at + reach, z: to + 0.1 } },
+			);
+			const leaf = FITTINGS.door;
+			chunks.push({
+				center: { x: run.alongX ? u : run.at, y: floor + leaf.h / 2, z: run.alongX ? run.at : u },
+				half: {
+					x: run.alongX ? I.doorWidth / 2 - 0.04 : leaf.d / 2,
+					y: leaf.h / 2,
+					z: run.alongX ? leaf.d / 2 : I.doorWidth / 2 - 0.04,
+				},
+				kind: "fitting",
+				fitting: "door",
+				turn: run.alongX ? 0 : 1,
+				tint: Math.floor(steady(seed, k, r, 2) * 4),
+			});
+		}
+		for (const p of posts) {
+			const h = I.column / 2;
+			const n = Math.max(1, Math.round((ceiling - floor) / CHUNK));
+			const rise = (ceiling - floor) / n;
+			for (let r = 0; r < n; r++) {
+				chunks.push({
+					center: { x: p.x, y: floor + (r + 0.5) * rise, z: p.z },
+					half: { x: h, y: rise / 2, z: h },
+					kind: "column",
+				});
+			}
+			keep.push({ min: { x: p.x - h - 0.1, z: p.z - h - 0.1 }, max: { x: p.x + h + 0.1, z: p.z + h + 0.1 } });
+		}
+		// The rooms the walls leave.
+		const longEnds = [l0, ...cuts, l0 + long];
+		const shortEnds = spine ? [s0, mid, s0 + short] : [s0, s0 + short];
+		for (let a = 0; a + 1 < longEnds.length; a++) {
+			for (let b = 0; b + 1 < shortEnds.length; b++) {
+				const la = (longEnds[a] as number) + (a === 0 ? 0 : t);
+				const lb = (longEnds[a + 1] as number) - (a + 2 === longEnds.length ? 0 : t);
+				const sa = (shortEnds[b] as number) + (b === 0 ? 0 : t);
+				const sb = (shortEnds[b + 1] as number) - (b + 2 === shortEnds.length ? 0 : t);
+				rooms.push({
+					storey: k,
+					floor,
+					ceiling,
+					min: { x: longX ? la : sa, z: longX ? sa : la },
+					max: { x: longX ? lb : sb, z: longX ? sb : lb },
+				});
+			}
+		}
+	}
+
+	// The street door: a leaf in each column of the doorway, and the way in kept clear.
+	if (door) {
+		const leaf = FITTINGS.door;
+		const wide = Math.max(1, Math.round(door.width / CHUNK));
+		const w = door.width / wide;
+		for (let c = 0; c < wide; c++) {
+			const u = -door.width / 2 + (c + 0.5) * w;
+			const alongX = door.nz !== 0;
+			const h = Math.min(leaf.h, door.height - 0.04);
+			chunks.push({
+				center: {
+					x: door.x + (alongX ? u : -door.nx * (WALL_THICK / 2)),
+					y: h / 2,
+					z: door.z + (alongX ? -door.nz * (WALL_THICK / 2) : u),
+				},
+				half: { x: alongX ? w / 2 - 0.04 : leaf.d / 2, y: h / 2, z: alongX ? leaf.d / 2 : w / 2 - 0.04 },
+				kind: "fitting",
+				fitting: "door",
+				turn: alongX ? (door.nz > 0 ? 0 : 2) : door.nx > 0 ? 1 : 3,
+				tint: 4,
+			});
+		}
+		const inX = -door.nx * (WALL_THICK + 1.2);
+		const inZ = -door.nz * (WALL_THICK + 1.2);
+		const hx = door.nz !== 0 ? door.width / 2 + 0.1 : 0;
+		const hz = door.nx !== 0 ? door.width / 2 + 0.1 : 0;
+		(clear[0] as Rect[]).push({
+			min: { x: Math.min(door.x, door.x + inX) - hx, z: Math.min(door.z, door.z + inZ) - hz },
+			max: { x: Math.max(door.x, door.x + inX) + hx, z: Math.max(door.z, door.z + inZ) + hz },
+		});
+	}
+
+	// Furniture: each thing goes against a wall of its room, wherever it first fits clear of the doors and each other.
+	for (const [n, room] of rooms.entries()) {
+		const keep = clear[room.storey] as Rect[];
+		const upstairs = room.storey > 0 && use !== "office" && use !== "store";
+		const what =
+			use === "home" || upstairs
+				? (HOME[(n + room.storey) % HOME.length] as string)
+				: use === "office"
+					? "office"
+					: use;
+		const placed: Rect[] = [];
+		const fits = (r: Rect) =>
+			r.min.x >= room.min.x + 0.04 &&
+			r.max.x <= room.max.x - 0.04 &&
+			r.min.z >= room.min.z + 0.04 &&
+			r.max.z <= room.max.z - 0.04 &&
+			![...keep, ...placed].some(
+				(o) => r.min.x < o.max.x && r.max.x > o.min.x && r.min.z < o.max.z && r.max.z > o.min.z,
+			);
+		for (const [m, kind] of (ROOMS[what] as readonly FittingKind[]).entries()) {
+			const f = FITTINGS[kind];
+			if (f.h > room.ceiling - room.floor - 0.1) continue;
+			const first = Math.floor(steady(seed, n, m, 3) * 4);
+			search: for (let w = 0; w < 4; w++) {
+				// Which wall of the room: its low x, high x, low z or high z side. It faces into the room.
+				const wall = (first + w) % 4;
+				const alongZ = wall < 2;
+				const lo = alongZ ? room.min.z : room.min.x;
+				const hi = alongZ ? room.max.z : room.max.x;
+				for (const share of [0.5, 0.18, 0.82, 0.34, 0.66]) {
+					const u = lo + f.w / 2 + 0.08 + share * (hi - lo - f.w - 0.16);
+					const off = f.d / 2 + 0.06;
+					const x = alongZ ? (wall === 0 ? room.min.x + off : room.max.x - off) : u;
+					const z = alongZ ? u : wall === 2 ? room.min.z + off : room.max.z - off;
+					const hx = alongZ ? f.d / 2 : f.w / 2;
+					const hz = alongZ ? f.w / 2 : f.d / 2;
+					const spot: Rect = { min: { x: x - hx, z: z - hz }, max: { x: x + hx, z: z + hz } };
+					if (hi - lo < f.w + 0.2 || !fits(spot)) continue;
+					placed.push({
+						min: { x: spot.min.x - 0.12, z: spot.min.z - 0.12 },
+						max: { x: spot.max.x + 0.12, z: spot.max.z + 0.12 },
+					});
+					chunks.push({
+						center: { x, y: room.floor + f.h / 2, z },
+						half: { x: hx, y: f.h / 2, z: hz },
+						kind: "fitting",
+						fitting: kind,
+						turn: wall === 0 ? 1 : wall === 1 ? 3 : wall === 2 ? 0 : 2,
+						tint: Math.floor(steady(seed, n, m, 4) * 4),
+					});
+					break search;
+				}
+			}
+		}
+	}
+	return { space, floors, ceilings, rooms, door, well };
+}
+
+/** The city block the fights happen in. */
+export function cityArena(): CityDef {
+	const blocks: ArenaBlock[] = [
+		{
+			kind: "ground",
+			center: { x: 0, y: -GROUND_THICK / 2, z: 0 },
+			half: { x: HALF, y: GROUND_THICK / 2, z: HALF },
+		},
+		// Concrete barriers round the block.
+		{ kind: "wall", center: { x: 0, y: WALL_H / 2, z: -HALF - 0.5 }, half: { x: HALF + 1, y: WALL_H / 2, z: 0.5 } },
+		{ kind: "wall", center: { x: 0, y: WALL_H / 2, z: HALF + 0.5 }, half: { x: HALF + 1, y: WALL_H / 2, z: 0.5 } },
+		{ kind: "wall", center: { x: -HALF - 0.5, y: WALL_H / 2, z: 0 }, half: { x: 0.5, y: WALL_H / 2, z: HALF } },
+		{ kind: "wall", center: { x: HALF + 0.5, y: WALL_H / 2, z: 0 }, half: { x: 0.5, y: WALL_H / 2, z: HALF } },
+	];
+	// Round the plaza: a mix of heights, most reachable with a full jump.
+	// (The first five keep their order: tests find them by it.)
+	const structures = [
+		building("Corner shop", -19, -19, 10, 8, 4.6, "stucco", "shop"),
+		building("Apartments", 19, -19, 9, 10, 12.4, "brick", "home"),
+		building("Offices", -19, 19, 9, 9, 7.6, "glass", "office"),
+		building("Warehouse", 19, 19, 12, 9, 6.1, "concrete", "store"),
+		building("Kiosk", 0, -21, 6, 5, 3.1, "stucco", "shop"),
+		// Along the sides of the block, between the corners: the streets are walled in.
+		building("Bank", -21, 0, 8, 10, 9.1, "concrete", "office"),
+		building("Diner", 21, 0, 8, 9, 4.6, "stucco", "shop"),
+		building("Garage", 0, 22, 10, 6, 4.6, "concrete", "store"),
+		// A thin tower and a bookshop either side of the kiosk, by where fights start.
+		building("Hotel", 8.5, -22.5, 5, 5, 15.4, "glass", "home"),
+		building("Bookshop", -9, -23, 5, 4, 6.1, "brick", "shop"),
+		// And in the plaza itself: a newsstand and a bus shelter.
+		building("Newsstand", -7, 6, 3, 2.4, 2.8, "stucco", "shop"),
+		building("Bus shelter", 8.5, 4, 1.6, 4.5, 2.6, "glass", "shop"),
+	];
+	return {
+		name: "City block",
+		halfSize: HALF,
+		blocks,
+		structures,
+		props: cityProps(),
+		// On the south side of the plaza, each with a building at their back (the corner shop
+		// and the apartments) and the kiosk beside them: there's something to be smashed into.
+		spawns: [
+			{ x: -3.5, y: 0, z: -16 },
+			{ x: 3.5, y: 0, z: -16 },
+		],
+	};
+}
+
+export function isCity(arena: ArenaDef): arena is CityDef {
+	return Array.isArray((arena as CityDef).structures);
+}
+
+/** How things break. Speeds in m/s, distances in metres. */
+export const SMASH = {
+	/** Hitting a chunk at least this fast (into its face) breaks it. */
+	breakSpeed: 7,
+	/** At this speed or more, the hole is as big as it gets. */
+	fullSpeed: 20,
+	/** Radius of the hole, from just breaking to full speed. */
+	radius: [0.9, 2.2] as const,
+	/** Broken pieces fly on with this share of the impact's speed, plus some scatter. */
+	carry: 0.55,
+	scatter: 2.5,
+	/** A fighter who breaks through keeps this share of their speed. */
+	throughKeeps: 0.7,
+	/**
+	 * A floor is harder to go through than a wall: coming down onto one breaks it only at this speed or
+	 * more (a fall of four metres or so: a knock off their feet in a room leaves the floor alone), and
+	 * whoever goes through keeps this share of their speed (so they stop on the floor below, mostly).
+	 */
+	floorSpeed: 16,
+	floorKeeps: 0.4,
+	/** Thrown into a wall at least this fast hurts, more the faster (units of X). */
+	slamSpeed: 5,
+	slamDamage: [0.5, 1.5] as const,
+	/** Loose debris kept at once; the oldest go first. */
+	maxLoose: 600,
+	/**
+	 * A strike worth at least this much (units of X, charge included) that
+	 * lands on a wall knocks a hole in it; at fullStrike or more the hole is
+	 * as big as a strike makes. Lighter strikes leave walls alone.
+	 */
+	strikeBreaks: 1.5,
+	fullStrike: 4,
+	/** The hole a strike makes, in metres across its radius, from just breaking to full. */
+	strikeRadius: [0.8, 1.6] as const,
+	/** A stomp this strong or more (0..1) blows out the walls round where it lands, out to this share of its shockwave. */
+	stompBreaks: 0.35,
+	stompShare: 0.55,
+	/** Collision shapes are this much smaller than the drawn chunks, so touching chunks don't wedge. */
+	inset: 0.02,
+	/** Chunk density, kg/m³ (light concrete). */
+	density: 600,
+} as const;
+
+/**
+ * How a building stands, and how it comes down (see sim/destruction.ts).
+ * Everything is held up from the ground: a chunk rests on what is directly
+ * under it, a floor or a roof also bears on the walls its edges meet, and
+ * what has nothing under it can hang off its neighbours for a little way.
+ */
+export const STRUCTURE = {
+	/**
+	 * How far a chunk with nothing under it can be carried by the ones beside
+	 * it, in chunks from the nearest that is held from below: a wall over an
+	 * opening (in its own line only: not round a corner), a floor out from
+	 * the wall that bears it, a roof. A column stands or falls. (A fitting
+	 * goes with whatever it stands on, however that is held.)
+	 */
+	span: { wall: 2, window: 2, partition: 1, column: 0, floor: 1, roof: 2, trim: 2, fitting: 200 } as Record<
+		ChunkKind,
+		number
+	>,
+	/**
+	 * What has lost its support hangs for a moment before it goes, cracked:
+	 * so many ticks, more for a floor (it sags), more the further from the
+	 * break (ticks a metre), and a few either way.
+	 */
+	wait: 5,
+	floorWait: 16,
+	spread: 2.2,
+	jitter: 3,
+	/** What goes together comes down in one piece: a section of wall or slab up to this far across (metres). */
+	section: 3.2,
+	/** A section that loses this much of its fall in a tick (m/s) has landed: it breaks up. */
+	landSpeed: 3.5,
+	/**
+	 * A section of at least this many chunks that lands this hard (m/s) on a
+	 * floor or a roof goes through it: what's within `reach` of the section
+	 * and no more than `under` below it breaks, and comes down too.
+	 */
+	pancake: { chunks: 3, speed: 5.5, reach: 0.3, under: 0.9 },
+	/**
+	 * A section falling at least this fast hurts a fighter it comes down on,
+	 * and throws them down: this much (units of X) for a section of two chunks,
+	 * up to that much for one of `full` chunks or more. A guard takes a share
+	 * (as of a blast); a dodge, nothing.
+	 */
+	crush: { speed: 3.5, damage: [0.5, 1.5] as const, full: 8, radius: 0.15 },
+	/** A fitting a fighter walks into is knocked flying: with this share of their speed, at least so fast, and up. */
+	knock: { carry: 0.9, least: 2.5, up: 2.5 },
+} as const;
