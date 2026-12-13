@@ -1,11 +1,12 @@
 import { afterEach, describe, expect, it } from "vitest";
 import { cityArena } from "../src/content/city";
-import { THROW } from "../src/content/props";
+import { CARRY, THROW } from "../src/content/props";
 import { LOOSE } from "../src/sim/destruction";
 import type { SimEvent } from "../src/sim/events";
 import { centreOffset } from "../src/sim/fighter";
 import { Button, type InputFrame, makeInput, NEUTRAL } from "../src/sim/input";
 import { Sim } from "../src/sim/sim";
+import { angleDelta } from "../src/sim/vec";
 
 const sims: Sim[] = [];
 afterEach(() => {
@@ -313,6 +314,153 @@ describe("something that comes down on a fighter", () => {
 		expect(props.parted(0)).toBe(false);
 		const now = props.position(0);
 		expect(Math.hypot(now.x - at.x, now.z - at.z)).toBeLessThan(0.05);
+	});
+});
+
+describe("what a fighter carries is solid to walls", () => {
+	/** How far a prop reaches from its middle along x and along z, as it's turned now. */
+	const reach = (sim: Sim, prop: number): { x: number; z: number } => {
+		const props = sim.props as NonNullable<typeof sim.props>;
+		const half = props.half(prop);
+		const c = Math.abs(Math.cos(props.yaw(prop)));
+		const s = Math.abs(Math.sin(props.yaw(prop)));
+		return { x: c * half.x + s * half.z, z: c * half.z + s * half.x };
+	};
+
+	/**
+	 * Basalt lifts the van (at (12.6, 7.6)) and walks from point to point. `each` is called every tick
+	 * the van is in their hands.
+	 */
+	async function carryVan(route: [number, number][], each: (sim: Sim, van: number) => void) {
+		const sim = await city([10.6, 7.6], [4, 9], true);
+		const [me] = sim.fighters;
+		let leg = 0;
+		let stood = 0;
+		for (let t = 0; t < 900 && leg < route.length && stood < 90; t++) {
+			const goal = route[leg] as [number, number];
+			const gx = goal[0] - me.pos.x;
+			const gz = goal[1] - me.pos.z;
+			const d = Math.hypot(gx, gz);
+			if (d < 0.25) {
+				leg++;
+				continue;
+			}
+			const from = { x: me.pos.x, z: me.pos.z };
+			sim.step([t === 0 ? makeInput(0, 0, Button.Grab) : t > 24 ? makeInput(gx / d, gz / d, 0) : NEUTRAL, NEUTRAL]);
+			stood = t > 24 && Math.hypot(me.pos.x - from.x, me.pos.z - from.z) < 0.005 ? stood + 1 : 0;
+			if (me.holding >= 0) each(sim, me.holding);
+		}
+		return { sim, me, legs: leg };
+	}
+
+	it("carried at a building, a van stops at its wall, and its carrier where their hands would leave it", async () => {
+		// The warehouse's front wall faces the street at z = 14.5.
+		let furthest = 0;
+		const { sim, me } = await carryVan(
+			[
+				[16, 10],
+				[16, 14.4],
+			],
+			(s, van) => {
+				furthest = Math.max(furthest, (s.props?.position(van).z ?? 0) + reach(s, van).z);
+			},
+		);
+		// (It used to go two metres into the building.)
+		expect(furthest).toBeGreaterThan(14.3);
+		expect(furthest).toBeLessThan(14.5);
+		// Still in their hands, over their head or nearly: they were stopped short of the wall with it.
+		expect(me.action.kind).toBe("carry");
+		const van = sim.props?.position(me.holding) ?? { x: 0, z: 0 };
+		expect(Math.hypot(van.x - me.pos.x, van.z - me.pos.z)).toBeLessThan(1);
+		expect(me.pos.z).toBeGreaterThan(13);
+		expect(me.pos.z).toBeLessThan(14);
+		expect(sim.destruction?.looseCount).toBe(0);
+	});
+
+	it("it stops at the boundary wall too", async () => {
+		// (Its inner face is at x = 30.)
+		let furthest = 0;
+		const { me } = await carryVan([[29.6, 7.6]], (s, van) => {
+			furthest = Math.max(furthest, (s.props?.position(van).x ?? 0) + reach(s, van).x);
+		});
+		expect(furthest).toBeGreaterThan(29.8);
+		expect(furthest).toBeLessThan(30);
+		expect(me.action.kind).toBe("carry");
+	});
+
+	it("beside a wall it isn't swung into it: it keeps the way it points until there's room, then comes round", async () => {
+		const sim = await city([10.6, 7.6], [4, 9], true);
+		const props = sim.props as NonNullable<typeof sim.props>;
+		const [me] = sim.fighters;
+		let furthest = 0;
+		let swing = 0;
+		let last = Number.NaN;
+		let van = -1;
+		/** Walk a fighter to a point (the other stands), watching the van each tick. */
+		const walk = (who: 0 | 1, goal: [number, number]) => {
+			const f = sim.fighters[who];
+			for (let t = 0; t < 400; t++) {
+				const gx = goal[0] - f.pos.x;
+				const gz = goal[1] - f.pos.z;
+				const d = Math.hypot(gx, gz);
+				if (d < 0.25) break;
+				const go = makeInput(gx / d, gz / d, 0);
+				sim.step(who === 0 ? [go, NEUTRAL] : [NEUTRAL, go]);
+				watch();
+			}
+		};
+		const watch = () => {
+			if (me.holding < 0) return;
+			van = me.holding;
+			furthest = Math.max(furthest, props.position(van).z + reach(sim, van).z);
+			const yaw = props.yaw(van);
+			if (!Number.isNaN(last)) swing = Math.max(swing, Math.abs(angleDelta(last, yaw)));
+			last = yaw;
+		};
+		for (let t = 0; t < 26; t++) {
+			sim.step([t === 0 ? makeInput(0, 0, Button.Grab) : NEUTRAL, NEUTRAL]);
+			watch();
+		}
+		// Up to the warehouse's wall with it, lengthways along the wall (the opponent is off down the street).
+		walk(0, [16, 12.6]);
+		walk(0, [16, 13.4]);
+		const along = reach(sim, van).z;
+		expect(along).toBeLessThan(1.8);
+		// The opponent comes round to the street side of them: facing them would swing the van's end into the wall.
+		walk(1, [16, 7]);
+		expect(me.action.kind).toBe("carry");
+		expect(Math.abs(angleDelta(props.yaw(van), me.facing))).toBeGreaterThan(0.5);
+		expect(reach(sim, van).z).toBeLessThan(along + 0.2);
+		// Away from the wall, it comes round to the way they face.
+		walk(0, [16, 9.5]);
+		run(sim, 30);
+		watch();
+		expect(me.holding).toBe(van);
+		expect(Math.abs(angleDelta(props.yaw(van), me.facing))).toBeLessThan(1e-3);
+		expect(furthest).toBeLessThan(14.5);
+		// And never snapped round, from the ground up.
+		expect(swing).toBeLessThan(CARRY.turn + 1e-3);
+	});
+
+	it("nothing is lifted through a wall: it stays on its own side, out of their hands", async () => {
+		// Two crates stand against the warehouse's front wall, outside; the fighter is inside it, by the wall.
+		const sim = await city([14.4, 15.5], [3, 0]);
+		const props = sim.props as NonNullable<typeof sim.props>;
+		const [me] = sim.fighters;
+		let crate = -1;
+		let furthest = 0;
+		const events = run(sim, THROW.lift + 20, (t) => {
+			if (me.holding >= 0) crate = me.holding;
+			if (crate >= 0) furthest = Math.max(furthest, props.position(crate).z + reach(sim, crate).z);
+			return t === 0 ? makeInput(0, 0, Button.Grab) : NEUTRAL;
+		});
+		expect(of(events, "propLift")).toHaveLength(1);
+		expect(props.kind(crate)).toBe("crate");
+		expect(furthest).toBeLessThan(14.5);
+		expect(me.holding).toBe(-1);
+		expect(me.action.kind).toBe("free");
+		expect(props.heldBy(crate)).toBe(-1);
+		expect(props.position(crate).z).toBeLessThan(14.5);
 	});
 });
 

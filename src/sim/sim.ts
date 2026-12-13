@@ -6,7 +6,7 @@ import { MOBILITY } from "../content/flow";
 import { SUPER, SUPER_HURL, WALL_HIT } from "../content/grabs";
 import { MOVES, type MoveId } from "../content/moves";
 import { CUT, range, STOMP, TEAR } from "../content/power";
-import { BLAST, canLift, ON_FIGHTER, PROP_SPECS, THROW } from "../content/props";
+import { BLAST, CARRY, canLift, ON_FIGHTER, PROP_SPECS, THROW } from "../content/props";
 import {
 	act,
 	activeHitbox,
@@ -45,7 +45,7 @@ import { Rng } from "./rng";
 import { landStomp } from "./stomp";
 import { resolveTear, tearing } from "./tear";
 import { DT } from "./time";
-import type { Vec3 } from "./vec";
+import { angleDelta, type Vec3 } from "./vec";
 
 export type InputPair = readonly [InputFrame, InputFrame];
 
@@ -1584,10 +1584,148 @@ export class Sim {
 			// Turning to face it while bending to pick it up (at their usual turning speed).
 			if (k === "lift") faceToward(f, props.liftFrom(i));
 			// (Someone held by the neck faces whoever has them.)
-			if (k === "lift" || k === "carry" || k === "throwProp") {
-				props.carry(i, this.holdPoint(f), f.holdingPerson ? f.facing + Math.PI : f.facing);
-			} else this.putDown(f);
+			if (k !== "lift" && k !== "carry" && k !== "throwProp") this.putDown(f);
+			else if (f.holdingPerson) props.carry(i, this.holdPoint(f), f.facing + Math.PI);
+			else if (!this.carryTo(i, this.holdPoint(f), f.facing)) {
+				// A wall kept it from them: it's out of their hands, where it is.
+				props.release(i, { x: 0, y: 0, z: 0 }, f.index, this.tick, false);
+				f.holding = -1;
+				f.action = freeAction();
+			}
 		}
+	}
+
+	/** How far from over its carrier's head a prop can be and still be in their hands (along the ground). */
+	private carrySlack(i: number): number {
+		const half = (this.props as Props).half(i);
+		return Math.max(CARRY.least, Math.min(half.x, half.z) - CARRY.margin);
+	}
+
+	/**
+	 * Move a carried prop to where it's held (`at`, pointing along `yaw`), as
+	 * far as walls let it. What a fighter carries is solid to the arena's
+	 * walls and to buildings, like they are: against one it stays where it
+	 * fits, sliding along it, and keeps the way it points while turning would
+	 * put it in the wall. (It's a kinematic body, which the physics would move
+	 * through anything.) Returns false if that leaves it too far from their
+	 * hands to be held.
+	 */
+	private carryTo(i: number, at: Vec3, yaw: number): boolean {
+		const props = this.props as Props;
+		const half = props.half(i);
+		const pos = props.position(i);
+		let points = props.yaw(i);
+		const shape = new RAPIER.Cuboid(half.x - CARRY.skin, half.y - CARRY.skin, half.z - CARRY.skin);
+		const rot = { x: 0, y: Math.sin(points / 2), z: 0, w: Math.cos(points / 2) };
+		if (!this.carryAlong(pos, rot, shape, at.x, at.y, at.z)) {
+			// Stopped: what's left of the way, a direction at a time (so it slides along what stopped it).
+			this.carryAlong(pos, rot, shape, pos.x, at.y, pos.z);
+			this.carryAlong(pos, rot, shape, at.x, pos.y, pos.z);
+			this.carryAlong(pos, rot, shape, pos.x, pos.y, at.z);
+		}
+		// It turns to the way they face, no faster than `CARRY.turn` (they turn slower than that, so it
+		// keeps up; after a wall has held it back it comes round, not snaps round), and only into room.
+		const turn = angleDelta(points, yaw);
+		const next = Math.abs(turn) <= CARRY.turn ? yaw : points + Math.sign(turn) * CARRY.turn;
+		if (Math.abs(turn) < 1e-6) points = yaw;
+		else {
+			// (Turned, it must be as far off a wall as moving leaves it: a wall's chunks are a little
+			// smaller than the wall drawn, so only touching them is already in it.)
+			const room = CARRY.gap - CARRY.skin;
+			const inTheWay = this.world.intersectionWithShape(
+				pos,
+				{ x: 0, y: Math.sin(next / 2), z: 0, w: Math.cos(next / 2) },
+				new RAPIER.Cuboid(half.x + room, half.y + room, half.z + room),
+				RAPIER.QueryFilterFlags.EXCLUDE_KINEMATIC | RAPIER.QueryFilterFlags.EXCLUDE_SENSORS,
+				undefined,
+				undefined,
+				undefined,
+				(c) => this.stopsCarried(c.handle),
+			);
+			if (!inTheWay) points = next;
+		}
+		const off = Math.hypot(at.x - pos.x, at.z - pos.z);
+		if (off > this.carrySlack(i) + CARRY.lost || Math.abs(at.y - pos.y) > CARRY.low + CARRY.lost) return false;
+		props.carry(i, pos, points);
+		return true;
+	}
+
+	/**
+	 * Move a carried prop's place (`pos`, changed here) straight to a point,
+	 * or as far that way as it can go before a wall. Returns whether it got there.
+	 */
+	private carryAlong(
+		pos: Vec3,
+		rot: { x: number; y: number; z: number; w: number },
+		shape: InstanceType<typeof RAPIER.Cuboid>,
+		x: number,
+		y: number,
+		z: number,
+	): boolean {
+		const dx = x - pos.x;
+		const dy = y - pos.y;
+		const dz = z - pos.z;
+		const far = Math.hypot(dx, dy, dz);
+		// (One already in a wall, lifted from beside it, can still come out of it: only going in is stopped.)
+		const hit =
+			far < 1e-6
+				? null
+				: this.world.castShape(
+						pos,
+						rot,
+						{ x: dx, y: dy, z: dz },
+						shape,
+						CARRY.gap,
+						1,
+						false,
+						RAPIER.QueryFilterFlags.EXCLUDE_KINEMATIC | RAPIER.QueryFilterFlags.EXCLUDE_SENSORS,
+						undefined,
+						undefined,
+						undefined,
+						(c) => this.stopsCarried(c.handle),
+					);
+		if (!hit) {
+			pos.x = x;
+			pos.y = y;
+			pos.z = z;
+			return true;
+		}
+		// (The cast stops it the gap short of what it met. A little shorter still, measured square to that,
+		// so that sliding along a wall from here it starts clear of the gap, not on its edge.)
+		const n = hit.normal1;
+		const square = Math.max(0.1, -(dx * n.x + dy * n.y + dz * n.z) / far);
+		const share = Math.max(0, hit.time_of_impact * far - CARRY.clear / square) / far;
+		pos.x += dx * share;
+		pos.y += dy * share;
+		pos.z += dz * share;
+		return false;
+	}
+
+	/** Does a collider stop what a fighter carries? The arena's walls and blocks, and a building's standing chunks. */
+	private stopsCarried(handle: number): boolean {
+		if (this.arenaWalls.has(handle)) return true;
+		const d = this.destruction;
+		const chunk = d?.chunkOf(handle);
+		return d !== null && d !== undefined && chunk !== undefined && d.state(chunk) === INTACT;
+	}
+
+	/**
+	 * A fighter can't walk on past where their hands would leave what they
+	 * carry: with it held back by a wall as far as it can be (`carrySlack`),
+	 * the part of their move that takes them further from it is dropped.
+	 */
+	private tethered(f: FighterState, want: Vec3): Vec3 {
+		const props = this.props;
+		const i = f.holding;
+		if (!props || i < 0 || f.holdingPerson || (f.action.kind !== "carry" && f.action.kind !== "throwProp")) return want;
+		const p = props.position(i);
+		const lx = f.pos.x - p.x;
+		const lz = f.pos.z - p.z;
+		const off = Math.hypot(lx, lz);
+		if (off < this.carrySlack(i)) return want;
+		const further = (want.x * lx + want.z * lz) / off;
+		if (further <= 0) return want;
+		return { x: want.x - (lx / off) * further, y: want.y, z: want.z - (lz / off) * further };
 	}
 
 	/** Throw the held prop in an arc that comes down on the opponent's chest. */
@@ -1788,6 +1926,7 @@ export class Sim {
 	private collide(i: number, want: Vec3, frozen: boolean): Collided {
 		const f = this.fighters[i] as FighterState;
 		if (frozen) return { asked: want, moved: { x: 0, y: 0, z: 0 }, grounded: f.grounded, hits: [] };
+		want = this.tethered(f, want);
 		const collider = this.colliders[i] as InstanceType<typeof RAPIER.Collider>;
 		// Fixed things block fighters, and so do props; loose debris doesn't (fighters shove it aside).
 		const props = this.props;

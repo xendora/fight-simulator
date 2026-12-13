@@ -557,6 +557,16 @@ export class Props {
 		b.setNextKinematicRotation({ x: 0, y: Math.sin(yaw / 2), z: 0, w: Math.cos(yaw / 2) });
 	}
 
+	/** Which way it points along the ground (the heading of its own z axis), as it lies now. */
+	yaw(i: number): number {
+		const o = i * 7;
+		const qx = this.now[o + 3] as number;
+		const qy = this.now[o + 4] as number;
+		const qz = this.now[o + 5] as number;
+		const qw = this.now[o + 6] as number;
+		return Math.atan2(2 * (qx * qz + qw * qy), 1 - 2 * (qx * qx + qy * qy));
+	}
+
 	/** Let go of it at a speed: thrown (dangerous until it slows) or just dropped. */
 	release(i: number, vel: Vec3, by: number, tick: number, thrown: boolean): void {
 		const p = this.list[i] as Prop;
