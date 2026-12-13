@@ -204,6 +204,8 @@ export async function spar(o: SparOptions): Promise<MatchResult> {
 
 	let lastAttack = 0;
 	const lastMoved = [0, 0];
+	/** Each fighter's hit-stop as the last tick ended (more than 0: frozen through this one). */
+	const stopped = [0, 0];
 	const lastTurn = [0, 0];
 	const prevInput: InputFrame[] = [
 		{ moveX: 0, moveZ: 0, buttons: 0 },
@@ -325,7 +327,11 @@ export async function spar(o: SparOptions): Promise<MatchResult> {
 			const turnedBefore = lastTurn[f.index] as number;
 			const moved = Math.hypot(f.pos.x - f.prevPos.x, f.pos.y - f.prevPos.y, f.pos.z - f.prevPos.z);
 			const before = lastMoved[f.index] as number;
-			lastMoved[f.index] = moved;
+			// (Frozen in hit-stop, a body goes on afterwards as fast as it was going: how it was moving is
+			// what it was doing before the freeze. A dash that lands a hit is the one fast enough to show it.)
+			const frozen = (stopped[f.index] as number) > 0;
+			stopped[f.index] = f.hitStop;
+			if (!frozen) lastMoved[f.index] = moved;
 			// A sudden leap, out of keeping with how it was moving (a fast swing or fall is fine).
 			if (moved > FEEL.snap && moved > 2.5 * Math.max(before, 0.04)) {
 				// (Knocked down or sent flying, the moment it happens: part of the impact, like a turn is.)

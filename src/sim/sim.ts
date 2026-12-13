@@ -6,7 +6,7 @@ import { MOBILITY } from "../content/flow";
 import { SUPER, SUPER_HURL, WALL_HIT } from "../content/grabs";
 import { MOVES, type MoveId } from "../content/moves";
 import { CUT, range, STOMP, TEAR } from "../content/power";
-import { BLAST, canLift, PROP_SPECS, THROW } from "../content/props";
+import { BLAST, canLift, ON_FIGHTER, PROP_SPECS, THROW } from "../content/props";
 import {
 	act,
 	activeHitbox,
@@ -124,6 +124,9 @@ export class Sim {
 	private readonly fallen: number[] = [];
 	/** Until which tick each fighter has had enough of a building coming down on them. */
 	private readonly crushRest: [number, number] = [0, 0];
+	/** Scratch, for `offFighters`. */
+	private readonly probe: Vec3 = { x: 0, y: 0, z: 0 };
+	private readonly wayOff = { x: 1, z: 0 };
 	/** The colliders of the arena's own walls and blocks (which never break). */
 	private readonly arenaWalls = new Set<number>();
 	private readonly wallBlocks: ArenaBlock[] = [];
@@ -367,6 +370,7 @@ export class Sim {
 		this.collapses(ctx);
 		this.knockAside();
 		this.props?.returnPeople();
+		this.offFighters();
 		this.world.step();
 		destruction?.afterStep();
 		this.props?.afterStep();
@@ -686,10 +690,71 @@ export class Sim {
 	}
 
 	/**
-	 * The parts of a car that's been cut in two are solid to fighters, like
-	 * the car was, but not while one of them is still inside it (whoever cut
-	 * it is in the middle of it as it parts): each becomes solid once both
-	 * fighters are clear of it.
+	 * Nothing rests on a fighter. A prop that comes down on one (a van dropped
+	 * as its carrier is hit, a car a blast tumbles onto them) can't be held up
+	 * by their head; and with something solid inside the body it moves, the
+	 * character controller puts that body through the street to get it out.
+	 * So the prop gives way: it's solid to nothing of theirs until they're
+	 * clear of it (`settleHalves`), falls past them, and is sent off to its
+	 * side, away from them.
+	 */
+	private offFighters(): void {
+		const props = this.props;
+		if (!props) return;
+		const at = this.probe;
+		const side = this.wayOff;
+		for (let i = 0; i < props.count; i++) {
+			if (!props.inTheWay(i)) continue;
+			const p = props.position(i);
+			const half = props.half(i);
+			const reach = Math.hypot(half.x, half.y, half.z);
+			let falling = -1;
+			let on = false;
+			let awayX = 0;
+			let awayZ = 0;
+			let widest = 0;
+			for (const f of this.fighters) {
+				const r = f.def.radius;
+				const height = 2 * centreOffset(f.def);
+				const dx = p.x - f.pos.x;
+				const dz = p.z - f.pos.z;
+				if (Math.hypot(dx, dz) > reach + r || Math.abs(p.y - f.pos.y - height / 2) > reach + height) continue;
+				// (What it falls in the next tick or two counts as there already: it's caught before it's deep.)
+				if (falling < 0) falling = Math.max(0, -props.velocity(i).y) * DT * 2;
+				at.x = f.pos.x;
+				at.z = f.pos.z;
+				// Bearing on the top of their head...
+				at.y = f.pos.y + height;
+				let touching = props.distanceTo(i, at) < r * ON_FIGHTER.crown + ON_FIGHTER.slack + falling;
+				// ...or well inside them.
+				for (const y of [f.pos.y + r, f.pos.y + height / 2, f.pos.y + height - r]) {
+					at.y = y;
+					if (props.distanceTo(i, at) < r - ON_FIGHTER.depth) touching = true;
+				}
+				if (!touching) continue;
+				on = true;
+				awayX += dx;
+				awayZ += dz;
+				widest = Math.max(widest, r);
+			}
+			if (!on) continue;
+			// Off sideways (a car across its width: the short way), to the side further from them; dead over
+			// them, the way it's going already (out of the hands of whoever was carrying it: forward).
+			if (Math.hypot(awayX, awayZ) < 0.2) {
+				const v = props.velocity(i);
+				awayX = v.x;
+				awayZ = v.z;
+			}
+			const far = props.wayOff(i, awayX, awayZ, side) + widest + CUT.clear;
+			props.giveWay(i, side.x, side.z, far / ON_FIGHTER.within, ON_FIGHTER.up);
+		}
+	}
+
+	/**
+	 * A prop that isn't solid to fighters for now (the parts of a car just cut
+	 * in two: whoever cut it is in the middle of it as it parts; something
+	 * that came down on one of them: `offFighters`) becomes solid, like
+	 * anything else, once both fighters are clear of it.
 	 */
 	private settleHalves(): void {
 		const props = this.props;
@@ -701,7 +766,9 @@ export class Sim {
 				if (tearing(f)) clear = false;
 				const r = f.def.radius;
 				const top = f.pos.y + 2 * centreOffset(f.def) - r;
-				for (const y of [f.pos.y + r, f.pos.y + centreOffset(f.def), top]) {
+				// (Still over their head is not clear of them: solid, it would come down on them again.)
+				const over = Math.max(top, props.position(i).y);
+				for (const y of [f.pos.y + r, f.pos.y + centreOffset(f.def), top, over]) {
 					if (props.distanceTo(i, { x: f.pos.x, y, z: f.pos.z }) < r + CUT.clear) clear = false;
 				}
 			}

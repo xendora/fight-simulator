@@ -308,18 +308,86 @@ export class Props {
 		return (this.list[i] as Prop).cutFrom;
 	}
 
-	/** Cut (or torn through again) and not yet solid to fighters: see `solidify`. */
+	/** Cut (or torn through again, or come down on a fighter) and not yet solid to fighters: see `solidify`. */
 	parted(i: number): boolean {
 		const p = this.list[i] as Prop;
 		return p.body !== null && p.parted;
 	}
 
-	/** The fighters are clear of a half: from now on it's in their way like anything else. */
+	/** The fighters are clear of it: from now on it's in their way like anything else. */
 	solidify(i: number): void {
 		const p = this.list[i] as Prop;
 		if (!p.body || !p.parted) return;
 		p.parted = false;
 		this.world.getCollider(p.collider)?.setCollisionGroups(SOLID_TO_ALL);
+	}
+
+	/** There, free to move and solid to fighters: not carried, flying, anchored, or already giving way. (Never a bystander.) */
+	inTheWay(i: number): boolean {
+		const p = this.list[i] as Prop;
+		return Boolean(p.body?.isDynamic()) && this.personOf(i) < 0 && this.blocks(p.collider);
+	}
+
+	/**
+	 * Which way off someone it should go: along the ground, across its
+	 * narrower side (a car's width, not its length) as it lies now, to the
+	 * side nearer the way given (`toX`, `toZ`: any length). Something about as
+	 * wide as it's long goes along whichever of its sides is nearer that way.
+	 * A unit vector, in `out`; returns how far the prop reaches that way from
+	 * its middle.
+	 */
+	wayOff(i: number, toX: number, toZ: number, out: { x: number; z: number }): number {
+		const half = (this.list[i] as Prop).spec.half;
+		const o = i * 7;
+		const qx = this.now[o + 3] as number;
+		const qy = this.now[o + 4] as number;
+		const qz = this.now[o + 5] as number;
+		const qw = this.now[o + 6] as number;
+		// Its own x and z axes, in the world, flat on the ground.
+		const ax = 1 - 2 * (qy * qy + qz * qz);
+		const az = 2 * (qx * qz - qw * qy);
+		const bx = 2 * (qx * qz + qw * qy);
+		const bz = 1 - 2 * (qx * qx + qy * qy);
+		const a = Math.hypot(ax, az);
+		const b = Math.hypot(bx, bz);
+		let across: boolean;
+		if (a < 0.5 || b < 0.5) {
+			// (Tipped up, one of its sides points at the sky: the other will do.)
+			across = a >= b;
+		} else if (Math.min(half.x, half.z) < 0.8 * Math.max(half.x, half.z)) {
+			across = half.x < half.z;
+		} else {
+			across = Math.abs(toX * ax + toZ * az) / a >= Math.abs(toX * bx + toZ * bz) / b;
+		}
+		const length = across ? a : b;
+		if (length < 1e-3) {
+			out.x = 1;
+			out.z = 0;
+			return Math.max(half.x, half.z);
+		}
+		const x = (across ? ax : bx) / length;
+		const z = (across ? az : bz) / length;
+		const sign = toX * x + toZ * z < 0 ? -1 : 1;
+		out.x = x * sign;
+		out.z = z * sign;
+		return across ? half.x : half.z;
+	}
+
+	/**
+	 * Something that has come down on a fighter: out of their way. From now
+	 * until they're clear of it (`solidify`) it's solid to nothing of theirs,
+	 * so it falls past them; and it's sent off them along the ground, with a
+	 * little lift, so that mostly it lands beside them.
+	 */
+	giveWay(i: number, nx: number, nz: number, speed: number, up: number): void {
+		const p = this.list[i] as Prop;
+		if (!p.body?.isDynamic() || p.parted) return;
+		p.parted = true;
+		this.world.getCollider(p.collider)?.setCollisionGroups(CLEAR_OF_FIGHTERS);
+		const v = p.body.linvel();
+		const going = v.x * nx + v.z * nz;
+		const more = Math.max(0, speed - going);
+		p.body.setLinvel({ x: v.x + nx * more, y: Math.max(v.y, up), z: v.z + nz * more }, true);
 	}
 
 	/**

@@ -352,6 +352,22 @@ export const THROW = {
 	neck: { reach: 0.52, height: 1.7, at: 1.42 },
 } as const;
 
+/**
+ * Nothing rests on a fighter. A prop that comes down on one (a van dropped
+ * as its carrier is hit, a car a blast tumbles onto them) gives way: see
+ * `Sim.offFighters`.
+ */
+export const ON_FIGHTER = {
+	/** It is on them once it's this deep in their body (metres)... */
+	depth: 0.1,
+	/** ...or bearing on the top of their head: this near the crown (a share of their radius, plus metres). */
+	crown: 0.3,
+	slack: 0.03,
+	/** It leaves them fast enough to be clear of them in this long (seconds), along the ground, and at this upward (m/s). */
+	within: 0.4,
+	up: 1.5,
+} as const;
+
 /** What a fighter can pick up. A van, only the strong; a car, either of them (they're superheroes). */
 export function canLift(kind: PropKind, power: number): boolean {
 	const lift = PROP_SPECS[kind].lift;
