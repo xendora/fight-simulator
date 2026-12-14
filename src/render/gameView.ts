@@ -20,6 +20,7 @@ import { CityView } from "./cityView";
 import { type CrowdFrame, CrowdView } from "./crowdView";
 import { Debris } from "./debris";
 import { Effects } from "./effects";
+import { EJECTA, Ejecta } from "./ejecta";
 import { FightCamera, type Obstacle } from "./fightCamera";
 import { FighterView } from "./fighterView";
 import { Grade } from "./grade";
@@ -81,8 +82,15 @@ export class GameView {
 	private terrain: Terrain | null = null;
 	/** The boundary walls' dents (a city's walls only). */
 	private walls: WallDents | null = null;
-	/** Where each fighter last scraped the ground while sliding across it (null: not sliding). */
+	/** Where each fighter last scraped the ground while sliding across it (null: not sliding), and last sprayed grit off it. */
 	private readonly scraped: ({ x: number; z: number } | null)[] = [null, null];
+	private readonly sprayed: ({ x: number; z: number } | null)[] = [null, null];
+	/** What broken ground throws out (grit, stones, pieces of paving, earth), into `debris`. */
+	private readonly ejecta = new Ejecta(
+		this.debris,
+		(x, z, out) => this.city?.ground?.colorAt(x, z, out) ?? out.setHex(muted(0x8a8580)),
+		(x, z) => this.terrain?.heightAt(x, z) ?? 0,
+	);
 	/** The people in the street (in the city), and their drawing. */
 	private crowd: Crowd | null = null;
 	private readonly crowdView = new CrowdView();
@@ -407,22 +415,6 @@ export class GameView {
 			} else if (e.type === "explosion") {
 				this.debris.burst(e.point, up, 40, 6 + 5 * e.power, 0.12, c.setHex(muted(0x2a2826)));
 				this.debris.burst(e.point, up, 24, 8 + 5 * e.power, 0.07, c.setHex(muted(0x5a5550)), 1);
-			} else if (e.type === "stompImpact" && e.point.y < 0.6) {
-				this.debris.burst(e.point, up, Math.round(6 + 22 * e.power), 2 + 6 * e.power, 0.1, c.setHex(muted(0x8a8580)));
-			} else if (e.type === "clap" && e.point.y < 2.4) {
-				// Grit off the street, thrown ahead of the hands the way the wave goes.
-				const ahead = { x: e.dirX, y: 0.25, z: e.dirZ };
-				const feet = { x: e.point.x + e.dirX * 0.8, y: Math.max(0.1, e.point.y - 1.1), z: e.point.z + e.dirZ * 0.8 };
-				this.debris.burst(feet, ahead, Math.round(8 + 26 * e.power), 6 + 10 * e.power, 0.07, c.setHex(muted(0x8a8580)));
-			} else if (e.type === "slam" && e.point.y < 0.6) {
-				this.debris.burst(
-					e.point,
-					up,
-					Math.round(4 + 10 * e.strength),
-					2 + 3 * e.strength,
-					0.08,
-					c.setHex(muted(0x8a8580)),
-				);
 			}
 		}
 	}
@@ -437,31 +429,67 @@ export class GameView {
 		const t = this.terrain;
 		if (!t) return;
 		const street = (p: Readonly<{ y: number }>) => p.y < 0.6;
+		// A hole dug, and what it throws out: by something going (vx, vz), as hard as `power`.
+		const dug = (
+			x: number,
+			z: number,
+			radius: number,
+			depth: number,
+			scorch: number,
+			vx: number,
+			vz: number,
+			power: number,
+		) => {
+			t.crater(x, z, radius, depth, scorch);
+			this.ejecta.crater(x, z, radius, depth, vx, vz, power);
+		};
+		const going = (who: 0 | 1) => sim.fighters[who].vel;
 		for (const e of events) {
 			if (e.type === "stompImpact" && street(e.point)) {
-				t.crater(e.point.x, e.point.z, e.radius * 0.5, 0.14 + 0.5 * e.power, 0.5 + 0.5 * e.power);
+				dug(e.point.x, e.point.z, e.radius * 0.5, 0.14 + 0.5 * e.power, 0.5 + 0.5 * e.power, 0, 0, 0.5 + 0.5 * e.power);
 			} else if (e.type === "clap" && e.point.y < 2.4) {
-				// The street in front of a thunderclap is scoured: shallow, and longer the harder it was.
+				// The street in front of a thunderclap is scoured: shallow, and longer the harder it was; what's
+				// scoured out goes with the wave.
+				const v = 4 + 8 * e.power;
 				for (let k = 1; k <= Math.round(1 + 3 * e.power); k++) {
 					const out = 0.7 + k * 1.1;
-					t.crater(e.point.x + e.dirX * out, e.point.z + e.dirZ * out, 0.7 + 0.25 * k, 0.03 + 0.06 * e.power, 0.3);
+					const x = e.point.x + e.dirX * out;
+					const z = e.point.z + e.dirZ * out;
+					dug(x, z, 0.7 + 0.25 * k, 0.03 + 0.06 * e.power, 0.3, e.dirX * v, e.dirZ * v, 0.3 + 0.3 * e.power);
 				}
 			} else if (e.type === "slam" && street(e.point)) {
-				t.crater(e.point.x, e.point.z, 0.85 + 0.6 * e.strength, 0.1 + 0.22 * e.strength, 0.45);
+				dug(
+					e.point.x,
+					e.point.z,
+					0.85 + 0.6 * e.strength,
+					0.1 + 0.22 * e.strength,
+					0.45,
+					0,
+					0,
+					0.35 + 0.65 * e.strength,
+				);
 			} else if (e.type === "land" && e.strength >= 0.25 && street(e.point)) {
-				t.crater(e.point.x, e.point.z, 0.45 + 0.55 * e.strength, 0.04 + 0.14 * e.strength, 0.3);
+				const v = going(e.who);
+				dug(e.point.x, e.point.z, 0.45 + 0.55 * e.strength, 0.04 + 0.14 * e.strength, 0.3, v.x, v.z, e.strength * 0.8);
 			} else if (e.type === "hit" && (e.move === "throw" || e.move === "takedown")) {
 				// A grab's finish puts them into the ground: a takedown hardest.
-				const p = sim.fighters[e.victim].pos;
-				if (street(p)) t.crater(p.x, p.z, e.move === "takedown" ? 1.2 : 1, 0.1 + 0.18 * e.strength, 0.45);
+				const f = sim.fighters[e.victim];
+				const p = f.pos;
+				if (street(p)) {
+					const deep = 0.1 + 0.18 * e.strength;
+					dug(p.x, p.z, e.move === "takedown" ? 1.2 : 1, deep, 0.45, f.vel.x, f.vel.z, 0.4 + 0.6 * e.strength);
+				}
 			} else if (e.type === "knockdown") {
-				const p = sim.fighters[e.who].pos;
-				if (street(p)) t.crater(p.x, p.z, 0.75, 0.07, 0.3);
+				const f = sim.fighters[e.who];
+				const p = f.pos;
+				// (Harder the faster they were going when they came down.)
+				if (street(p))
+					dug(p.x, p.z, 0.75, 0.07, 0.3, f.vel.x, f.vel.z, Math.min(0.7, 0.25 + Math.hypot(f.vel.x, f.vel.z) / 25));
 			} else if (e.type === "explosion" && street(e.point)) {
-				t.crater(e.point.x, e.point.z, e.radius * 0.42, 0.42, 1);
+				dug(e.point.x, e.point.z, e.radius * 0.42, 0.42, 1, 0, 0, 1);
 			} else if (e.type === "collapse" && e.landed && e.strength >= 0.25 && street(e.point)) {
 				// A section of wall or floor coming down on the street dents it.
-				t.crater(e.point.x, e.point.z, 0.7 + 0.9 * e.strength, 0.03 + 0.1 * e.strength, 0.3);
+				dug(e.point.x, e.point.z, 0.7 + 0.9 * e.strength, 0.03 + 0.1 * e.strength, 0.3, 0, 0, 0.3 * e.strength);
 			}
 		}
 	}
@@ -492,22 +520,34 @@ export class GameView {
 		}
 	}
 
-	/** A body sliding across the ground ploughs a furrow in it: a scrape every third of a metre. */
+	/**
+	 * A body sliding across the ground ploughs a furrow in it (a scrape every
+	 * third of a metre), sprays grit off the front of it, forward and out to
+	 * the sides, and leaves a trail of dust hanging low behind it.
+	 */
 	private furrows(sim: Sim): void {
 		const t = this.terrain;
 		if (!t) return;
 		for (const f of sim.fighters) {
 			const k = f.action.kind;
+			const speed = Math.hypot(f.vel.x, f.vel.z);
 			const sliding =
-				f.grounded &&
-				f.pos.y < 0.4 &&
-				(k === "knockdown" || k === "ko" || k === "launched") &&
-				Math.hypot(f.vel.x, f.vel.z) > 2.5;
+				f.grounded && f.pos.y < 0.4 && (k === "knockdown" || k === "ko" || k === "launched") && speed > 2.5;
 			const last = this.scraped[f.index];
-			if (!sliding) this.scraped[f.index] = null;
-			else if (!last || Math.hypot(f.pos.x - last.x, f.pos.z - last.z) > 0.35) {
+			if (!sliding) {
+				this.scraped[f.index] = null;
+				this.sprayed[f.index] = null;
+				continue;
+			}
+			if (!last || Math.hypot(f.pos.x - last.x, f.pos.z - last.z) > 0.35) {
 				t.crater(f.pos.x, f.pos.z, 0.5, 0.045, 0.35);
 				this.scraped[f.index] = { x: f.pos.x, z: f.pos.z };
+				this.effects.scuff({ x: f.pos.x, y: t.heightAt(f.pos.x, f.pos.z), z: f.pos.z }, f.vel.x, f.vel.z);
+			}
+			const sprayed = this.sprayed[f.index];
+			if (!sprayed || Math.hypot(f.pos.x - sprayed.x, f.pos.z - sprayed.z) > EJECTA.slide.every) {
+				this.ejecta.slide(f.pos.x, f.pos.z, f.vel.x, f.vel.z);
+				this.sprayed[f.index] = { x: f.pos.x, z: f.pos.z };
 			}
 		}
 	}
@@ -583,6 +623,7 @@ export class GameView {
 		this.clearance.ground = terrain ? (x, z) => terrain.heightAt(x, z) : null;
 		this.effects.realCraters = terrain !== null;
 		this.scraped.fill(null);
+		this.sprayed.fill(null);
 		for (const f of this.fighters) {
 			f.terrain = terrain;
 			this.scene.add(f.root);
@@ -698,7 +739,7 @@ export class GameView {
 		const terrain = this.terrain;
 		this.blood.step(dt, terrain ? (x, z) => terrain.heightAt(x, z) : undefined);
 		this.bloodView.update(terrain);
-		this.debris.update(dt, terrain ? (x, z) => terrain.heightAt(x, z) : undefined);
+		this.debris.update(dt, terrain ? (x, z) => terrain.heightAt(x, z) : undefined, terrain?.version ?? 0);
 		for (const [i, state] of sim.fighters.entries()) this.fighters[i]?.update(state, alpha, dt);
 		// A held fighter is drawn in the grabber's hands.
 		for (const [i, state] of sim.fighters.entries()) {

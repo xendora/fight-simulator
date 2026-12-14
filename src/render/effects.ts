@@ -656,6 +656,29 @@ class Grit {
 		this.ring(low, 3.2, 1.2);
 	}
 
+	/** Dust kicked up from under a body sliding along the ground (going `fx`, `fz` at `speed`), left hanging low. */
+	scuff(at: Vec3, fx: number, fz: number, speed: number): void {
+		const n = speed > 6 ? 3 : 2;
+		for (let i = 0; i < n; i++) {
+			const p = { x: at.x + rnd(-0.25, 0.25), y: at.y + 0.08, z: at.z + rnd(-0.25, 0.25) };
+			const m = this.mote(this.puffs, p, DUST, rnd(0.85, 1.12), rnd(0.28, 0.42), rnd(1.4, 2.4));
+			// Carried on a little the way the body went, spreading out to the sides and rising only a little.
+			const side = rnd(-1, 1) * 0.6;
+			const v = speed * rnd(0.12, 0.3);
+			m.vx = fx * v - fz * side;
+			m.vz = fz * v + fx * side;
+			m.vy = rnd(0.15, 0.55);
+			m.from = rnd(0.25, 0.4);
+			m.to = rnd(0.9, 1.5);
+			m.drag = 2.2;
+			m.fall = -0.08;
+			m.soft = true;
+			m.rot = rnd(-0.5, 0.5);
+			m.spin = rnd(-0.3, 0.3);
+			m.floor = at.y + m.from * 0.3;
+		}
+	}
+
 	/** A ring of dust racing out low along the ground to `radius`. */
 	ring(at: Vec3, radius: number, life: number): void {
 		const n = Math.min(26, Math.round(10 + radius * 2.5));
@@ -769,6 +792,8 @@ export class Effects {
 	 * strongest) and how long ago it started (seconds). It swings back and settles (`update`).
 	 */
 	private roll = 0;
+	/** How many slides have kicked up dust (the comic look puffs every other time). */
+	private scuffs = 0;
 	private rolled = 0;
 	private readonly rayGeo = new THREE.PlaneGeometry(0.06, 1);
 	private readonly coreGeo = new THREE.CircleGeometry(0.5, 20);
@@ -923,10 +948,13 @@ export class Effects {
 				}
 				case "land":
 					this.spawn({ x: e.point.x, y: e.point.y + 0.12, z: e.point.z }, STYLES.dust, 0.6 + 0.8 * e.strength);
+					// (A hard one blows dust out low along the ground, all round.)
+					if (this.grit && e.strength >= 0.3) this.grit.ring(e.point, 0.6 + 1.6 * e.strength, 0.3 + 0.5 * e.strength);
 					this.kick(0.03 + 0.15 * e.strength);
 					break;
 				case "slam":
 					this.spawn({ x: e.point.x, y: e.point.y + 0.2, z: e.point.z }, STYLES.dust, 0.9 + e.strength);
+					this.grit?.ring(e.point, 1.2 + 1.8 * e.strength, 0.5 + 0.6 * e.strength);
 					this.craterAt(e.point, 0.6 + 0.5 * e.strength);
 					this.kick(0.12 + 0.2 * e.strength);
 					break;
@@ -958,6 +986,7 @@ export class Effects {
 				case "knockdown": {
 					const f = sim.fighters[e.who];
 					this.spawn({ x: f.pos.x, y: f.pos.y + 0.15, z: f.pos.z }, STYLES.dust, 1);
+					this.grit?.ring(f.pos, 1.3, 0.55);
 					this.kick(0.12);
 					break;
 				}
@@ -1139,6 +1168,22 @@ export class Effects {
 		const spare = this.spareBursts.get(b.style);
 		if (spare) spare.push(b);
 		else this.spareBursts.set(b.style, [b]);
+	}
+
+	/**
+	 * A body sliding over the ground at `at`, going (vx, vz): dust kicked up
+	 * from under it, left hanging low behind it and drifting on a little the
+	 * way it went. (In the comic look, a small puff every other time.)
+	 */
+	scuff(at: Vec3, vx: number, vz: number): void {
+		const speed = Math.hypot(vx, vz);
+		if (speed < 0.5) return;
+		if (this.grit) {
+			this.grit.scuff(at, vx / speed, vz / speed, speed);
+			return;
+		}
+		this.scuffs++;
+		if (this.scuffs % 2 === 0) this.spawn({ x: at.x, y: at.y + 0.1, z: at.z }, STYLES.dust, 0.45);
 	}
 
 	/** A ring racing out across the ground to the shockwave's reach. */

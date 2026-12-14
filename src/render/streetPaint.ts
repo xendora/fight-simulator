@@ -83,8 +83,19 @@ function sheet(city: CityDef, size: number) {
 	return { canvas, g, px, rect, per: size / (2 * half) };
 }
 
-/** The street's colours (sRGB, 2048 px over the block). */
+const painted = new WeakMap<CityDef, THREE.CanvasTexture>();
+
+/** The street's colours (sRGB, 2048 px over the block). Painted the first time they're asked for a city, and kept. */
 export function streetColours(city: CityDef): THREE.CanvasTexture {
+	let sheet = painted.get(city);
+	if (!sheet) {
+		sheet = paintStreet(city);
+		painted.set(city, sheet);
+	}
+	return sheet;
+}
+
+function paintStreet(city: CityDef): THREE.CanvasTexture {
 	const size = 2048;
 	const half = city.halfSize;
 	const { canvas, g, px, rect, per } = sheet(city, size);

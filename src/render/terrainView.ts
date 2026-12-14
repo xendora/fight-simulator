@@ -4,15 +4,16 @@ import type { CityDef } from "../content/city";
 import { craterTexture } from "./effects";
 import { groundTexture } from "./ground";
 import { look } from "./look";
-import { crackMaterial, rubbleMaterial, streetMaterial } from "./street";
+import { crackMaterial, groundCracks, streetMaterial } from "./street";
+import { streetColours } from "./streetPaint";
 
 /** Cracked patches laid over craters at once (the oldest is taken up for the next; the hole itself stays). */
 const MAX_CRACKS = 56;
 /** Rings and spokes of a cracked patch's mesh (it follows the ground's shape). */
 const RINGS = 6;
 const SPOKES = 18;
-/** Chunks of broken paving lying about craters at once. */
-const MAX_RUBBLE = 520;
+/** How finely the ground's colours are kept for asking what colour a spot is (cells across the block). */
+const SAMPLES = 192;
 /** What broken ground looks like against the paving round it (the paving's colour is multiplied by this). */
 const DIRT = new THREE.Color(0x5a4c40);
 
@@ -31,9 +32,10 @@ interface Crack {
 /**
  * The ground, drawn: a fine mesh that takes the terrain's heights, so a
  * crater is a real hollow with a lip, lit and shadowed like everything
- * else. Broken ground is darkened to bare earth, each crater gets a patch
- * of cracks that follows its shape, and chunks of paving lie round its rim.
- * All of it is built once and reused: nothing is made when a crater is.
+ * else. Broken ground is darkened to bare earth, and each crater gets a
+ * patch of cracks that follows its shape. (What is thrown out of it is
+ * debris: see `GameView.eject`.) All of it is built once and reused: nothing
+ * is made when a crater is.
  */
 export class TerrainView {
 	readonly group = new THREE.Group();
@@ -45,16 +47,11 @@ export class TerrainView {
 	/** Lit (the gritty look): the cracked patches have normals, set from the ground's slope. */
 	private readonly lit = look().shading === "pbr";
 	private nextCrack = 0;
-	private readonly rubble: THREE.InstancedMesh;
-	/** Each chunk of rubble: where it lies and how big it is (its height is the ground's). */
-	private readonly rocks: { x: number; z: number; size: number; q: THREE.Quaternion }[] = [];
-	private nextRock = 0;
 	private seen = -1;
 	private cratersSeen = 0;
-	private readonly m = new THREE.Matrix4();
-	private readonly v = new THREE.Vector3();
-	private readonly s = new THREE.Vector3();
-	private readonly e = new THREE.Euler();
+	/** The street's colours, a little coarser (sRGB bytes, rows from −z), for asking what a spot is. */
+	private readonly colours: Uint8ClampedArray;
+	private readonly half: number;
 
 	constructor(
 		private readonly terrain: Terrain,
@@ -71,9 +68,12 @@ export class TerrainView {
 		geo.setAttribute("color", this.color);
 		for (const a of [this.position, this.normal, this.color]) a.setUsage(THREE.DynamicDrawUsage);
 		// (In the gritty look the street's material reads the vertex colours itself, for how broken the ground is.)
+		const sheet = this.lit ? streetColours(city) : groundTexture(city);
 		const material = this.lit
 			? streetMaterial(city, DIRT)
-			: new THREE.MeshStandardMaterial({ map: groundTexture(city), roughness: 0.95, vertexColors: true });
+			: new THREE.MeshStandardMaterial({ map: sheet, roughness: 0.95, vertexColors: true });
+		this.half = city.halfSize;
+		this.colours = sampled(sheet.image as CanvasImageSource);
 		this.ground = new THREE.Mesh(geo, material);
 		this.ground.position.y = 0.002;
 		this.ground.receiveShadow = true;
@@ -82,7 +82,7 @@ export class TerrainView {
 
 		// Cracked patches: flat discs whose points are set down onto the ground wherever they're laid.
 		const crackMat = this.lit
-			? crackMaterial(craterTexture())
+			? crackMaterial(groundCracks())
 			: new THREE.MeshBasicMaterial({
 					map: craterTexture(),
 					transparent: true,
@@ -124,21 +124,28 @@ export class TerrainView {
 			this.group.add(mesh);
 			this.cracks.push({ mesh, position, normal, x: 0, z: 0, size: 1, turn: 0, used: false });
 		}
+	}
 
-		// Rubble: one instanced mesh of little blocks.
-		this.rubble = new THREE.InstancedMesh(
-			new THREE.BoxGeometry(1, 0.6, 0.8),
-			this.lit ? rubbleMaterial() : new THREE.MeshStandardMaterial({ color: 0x8a8580, roughness: 0.95 }),
-			MAX_RUBBLE,
+	/**
+	 * What the ground at a spot is, as a colour: asphalt, paving or a
+	 * pavement, and darker toward bare earth where it's been broken.
+	 */
+	colorAt(x: number, z: number, out: THREE.Color): THREE.Color {
+		const at = (v: number) =>
+			Math.max(0, Math.min(SAMPLES - 1, Math.floor(((v + this.half) / (2 * this.half)) * SAMPLES)));
+		const k = (at(z) * SAMPLES + at(x)) * 4;
+		out.setRGB(
+			(this.colours[k] as number) / 255,
+			(this.colours[k + 1] as number) / 255,
+			(this.colours[k + 2] as number) / 255,
+			THREE.SRGBColorSpace,
 		);
-		this.rubble.castShadow = true;
-		this.rubble.receiveShadow = true;
-		this.rubble.frustumCulled = false;
-		// (Always at least one drawn, tucked out of sight, so its shader is ready before the first crater.)
-		this.m.makeScale(0, 0, 0);
-		for (let i = 0; i < MAX_RUBBLE; i++) this.rubble.setMatrixAt(i, this.m);
-		this.rubble.count = 1;
-		this.group.add(this.rubble);
+		const t = this.terrain;
+		const n = t.n;
+		const i = Math.max(0, Math.min(n, Math.round(((x + t.half) / (2 * t.half)) * n)));
+		const j = Math.max(0, Math.min(n, Math.round(((z + t.half) / (2 * t.half)) * n)));
+		const dark = t.scorch[j * (n + 1) + i] as number;
+		return out.lerp(DIRT, dark * 0.6);
 	}
 
 	/** Show the cracked patches (or put them away): for warming up. */
@@ -158,9 +165,6 @@ export class TerrainView {
 				c.used = false;
 				c.mesh.visible = false;
 			}
-			this.rocks.length = 0;
-			this.nextRock = 0;
-			this.rubble.count = 1;
 		}
 		const dirty = t.dirty;
 		if (dirty) {
@@ -171,12 +175,9 @@ export class TerrainView {
 			const c = t.craters[this.cratersSeen] as (typeof t.craters)[number];
 			// (The little scrapes of a body sliding get no patch of their own: there'd be dozens.)
 			if (c.radius >= 0.7) this.crack(c.x, c.z, c.radius * 1.25);
-			this.scatter(c.x, c.z, c.radius, c.depth);
 		}
 		// Whatever lies on ground that has just moved goes with it.
 		for (const c of this.cracks) if (c.used) this.lay(c);
-		for (let i = 0; i < this.rocks.length; i++) this.placeRock(i);
-		this.rubble.instanceMatrix.needsUpdate = true;
 	}
 
 	/** Take the terrain's heights (and how scorched it is) for a patch of the mesh, and relight it. */
@@ -253,37 +254,14 @@ export class TerrainView {
 		c.position.needsUpdate = true;
 		if (c.normal) c.normal.needsUpdate = true;
 	}
+}
 
-	/** Throw chunks of paving out round a new crater: more, and bigger, for a bigger one. */
-	private scatter(x: number, z: number, radius: number, depth: number): void {
-		const count = Math.min(14, Math.round(2 + radius * 3 + depth * 10));
-		for (let n = 0; n < count; n++) {
-			const a = Math.random() * Math.PI * 2;
-			const d = radius * (0.75 + Math.random() * 0.8);
-			const rock = {
-				x: x + Math.cos(a) * d,
-				z: z + Math.sin(a) * d,
-				size: (0.07 + Math.random() * 0.16) * Math.min(1.6, 0.7 + radius * 0.4),
-				q: new THREE.Quaternion().setFromEuler(
-					this.e.set(Math.random() * 0.6 - 0.3, Math.random() * 6.3, Math.random() * 0.6 - 0.3),
-				),
-			};
-			if (this.rocks.length < MAX_RUBBLE) this.rocks.push(rock);
-			else {
-				this.rocks[this.nextRock] = rock;
-				this.nextRock = (this.nextRock + 1) % MAX_RUBBLE;
-			}
-		}
-		this.rubble.count = Math.max(1, this.rocks.length);
-	}
-
-	private placeRock(i: number): void {
-		const r = this.rocks[i] as (typeof this.rocks)[number];
-		this.m.compose(
-			this.v.set(r.x, this.terrain.heightAt(r.x, r.z) + r.size * 0.25, r.z),
-			r.q,
-			this.s.set(r.size, r.size, r.size),
-		);
-		this.rubble.setMatrixAt(i, this.m);
-	}
+/** A painted sheet, made coarser and read back once (sRGB bytes). */
+function sampled(image: CanvasImageSource): Uint8ClampedArray {
+	const canvas = document.createElement("canvas");
+	canvas.width = SAMPLES;
+	canvas.height = SAMPLES;
+	const g = canvas.getContext("2d", { willReadFrequently: true }) as CanvasRenderingContext2D;
+	g.drawImage(image, 0, 0, SAMPLES, SAMPLES);
+	return g.getImageData(0, 0, SAMPLES, SAMPLES).data;
 }
