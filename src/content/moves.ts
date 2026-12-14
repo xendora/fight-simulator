@@ -39,7 +39,11 @@ export type MoveId =
 	| "avalanche"
 	| "stoneBrow"
 	| "twinComet"
-	| "scissorKnee";
+	| "scissorKnee"
+	| "skywardElbow"
+	| "stoop"
+	| "ricochet"
+	| "millstone";
 
 export type AttackButton = "Punch" | "Kick";
 export type V3 = readonly [number, number, number];
@@ -100,7 +104,27 @@ export interface MoveDef {
 	 * doesn't steer after that, so a dodge still beats it. With onlyBelow it
 	 * only dives at someone clearly below; otherwise the strike stays put.
 	 */
-	dive?: { forward: number; down: number; from: number; aim?: boolean; onlyBelow?: boolean };
+	dive?: {
+		forward: number;
+		down: number;
+		from: number;
+		aim?: boolean;
+		onlyBelow?: boolean;
+		/**
+		 * The steepest and shallowest it aims, degrees below the horizontal (negative: above). Without
+		 * them a dive only aims down at someone below; with them it can go level, or up at someone above.
+		 */
+		angles?: readonly [number, number];
+	};
+	/** Turns to face the opponent over its wind-up (at most `turn` radians a frame): off a wall, they're behind. */
+	turnToFoe?: number;
+	/**
+	 * Only for someone lying knocked down (and not punished there yet: see `floorPunished`); it passes
+	 * over anyone standing. It keeps them down.
+	 */
+	downed?: boolean;
+	/** Hits harder for the height it was started from above where it lands: `per` units of X a metre, at most `most`. */
+	fall?: { per: number; most: number };
 	/** Follow-ups: pressing this button inside the cancel window starts the next move. */
 	cancels?: readonly { button: AttackButton; to: MoveId }[];
 	/** First frame a follow-up can start (default: first active frame). */
@@ -748,6 +772,92 @@ export const MOVES: Readonly<Record<MoveId, MoveDef>> = {
 		lunge: { speed: 5, from: 0, to: 8 },
 		rise: { speed: 7, from: 4, to: 10 },
 	}),
+	// Off the ground: back + Punch in the air, Punch in a glide, Kick on a wall, Kick over someone lying down.
+	skywardElbow: m({
+		id: "skywardElbow",
+		name: "Skyward Elbow",
+		technique: "Skyward Elbow",
+		part: "elbow",
+		air: true,
+		startup: 6,
+		active: 4,
+		recovery: 12,
+		damage: 1.25,
+		hitstun: 20,
+		blockstun: 12,
+		hitStop: 8,
+		// Up: someone falling goes up again, someone standing is lifted into the air.
+		knockback: [1, 9],
+		launch: true,
+		hitbox: { at: [0, 1.0, 0.6], to: [0, 1.9, 0.45], radius: 0.36 },
+		cancels: [
+			{ button: "Punch", to: "meteorFist" },
+			{ button: "Kick", to: "flyingKick" },
+		],
+		landing: 6,
+	}),
+	stoop: m({
+		id: "stoop",
+		name: "Stoop",
+		technique: "Stoop",
+		part: "shoulder",
+		air: true,
+		startup: 6,
+		active: 24,
+		recovery: 10,
+		damage: 2,
+		hitstun: 24,
+		blockstun: 16,
+		hitStop: 10,
+		knockback: [10, 4],
+		launch: true,
+		hitbox: { at: [0, 1.1, 0.6], radius: 0.4 },
+		// Level along the glide, at whoever is ahead: on the ground, in the air, up on a roof.
+		dive: { forward: 20, down: 1, from: 6, aim: true, angles: [-30, 50] },
+		landing: 14,
+	}),
+	ricochet: m({
+		id: "ricochet",
+		name: "Ricochet",
+		technique: "Ricochet",
+		part: "foot",
+		air: true,
+		// Off the wall, turning to them on the way, then straight at them.
+		startup: 12,
+		active: 30,
+		recovery: 10,
+		damage: 2.25,
+		hitstun: 26,
+		blockstun: 16,
+		hitStop: 11,
+		knockback: [12, 4],
+		launch: true,
+		hitbox: { at: [0.1, 0.9, 0.75], radius: 0.38 },
+		dive: { forward: 16, down: 4, from: 12, aim: true, angles: [-30, 70] },
+		turnToFoe: 0.28,
+		landing: 10,
+	}),
+	millstone: m({
+		id: "millstone",
+		name: "Millstone",
+		technique: "Millstone",
+		part: "knee",
+		air: true,
+		startup: 8,
+		active: 30,
+		recovery: 6,
+		damage: 1.5,
+		hitstun: 0,
+		blockstun: 0,
+		hitStop: 11,
+		knockback: [0, 0],
+		hitbox: { at: [0, 0.2, 0.35], radius: 0.35 },
+		// Straight down onto the body.
+		dive: { forward: 3, down: 14, from: 8, aim: true },
+		downed: true,
+		fall: { per: 1 / 6, most: 1 },
+		landing: 24,
+	}),
 };
 
 export function totalFrames(move: MoveDef): number {
@@ -764,21 +874,31 @@ export type Stick = "neutral" | "toward" | "back";
 export const STARTERS: Readonly<{
 	ground: Record<AttackButton, Record<Stick, MoveId>>;
 	air: Record<AttackButton, MoveId>;
+	/** In the air with the stick away from the opponent (the rest is as `air`). */
+	airBack: Partial<Record<AttackButton, MoveId>>;
 	run: Record<AttackButton, MoveId>;
+	/** Gliding (see MOBILITY.glide), running up a wall, and in the air over an opponent lying knocked down. */
+	glide: Partial<Record<AttackButton, MoveId>>;
+	wall: Partial<Record<AttackButton, MoveId>>;
+	downed: Partial<Record<AttackButton, MoveId>>;
 }> = {
 	ground: {
 		Punch: { neutral: "jab", toward: "rushElbow", back: "spinBackfist" },
 		Kick: { neutral: "frontKick", toward: "sideKick", back: "sweep" },
 	},
 	air: { Punch: "airPunch", Kick: "flyingKick" },
+	airBack: { Punch: "skywardElbow" },
 	run: { Punch: "batteringRam", Kick: "cometKnee" },
+	glide: { Punch: "stoop" },
+	wall: { Kick: "ricochet" },
+	downed: { Kick: "millstone" },
 };
 
-/** Where a string is started: standing, in the air, or running. */
-export type StringContext = "ground" | "air" | "run";
+/** Where a string is started: standing, in the air, running, gliding, on a wall, or over someone lying down. */
+export type StringContext = "ground" | "air" | "run" | "glide" | "wall" | "downed";
 
 export interface ComboPath {
-	/** How to enter it, e.g. "→P P K", "air P K", "run P P". */
+	/** How to enter it, e.g. "→P P K", "air ←P K", "run P P", "glide P", "wall K", "downed K". */
 	inputs: string;
 	moves: MoveId[];
 	context: StringContext;
@@ -820,8 +940,14 @@ export function comboPaths(set?: Moveset): ComboPath[] {
 		}
 		const air = STARTERS.air[button];
 		walk(air, [`air ${letter(button)}`], [air], "air");
+		const back = STARTERS.airBack[button];
+		if (back) walk(back, [`air ←${letter(button)}`], [back], "air");
 		const run = STARTERS.run[button];
 		walk(run, [`run ${letter(button)}`], [run], "run");
+		for (const context of ["glide", "wall", "downed"] as const) {
+			const id = STARTERS[context][button];
+			if (id) walk(id, [`${context} ${letter(button)}`], [id], context);
+		}
 	}
 	return set === undefined ? out : out.filter((p) => p.only === undefined || p.only === set);
 }

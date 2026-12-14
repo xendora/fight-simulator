@@ -147,6 +147,8 @@ describe("cinematic mode: the AIs show what they can do", () => {
 				else if (e.type === "chargeRelease") did[e.who].add("charged blow");
 				else if (e.type === "dodge") did[e.who].add("dodge");
 				else if (e.type === "hit" && e.runUp) did[e.attacker].add("strike off a sprint");
+				else if (e.type === "finish" && e.finish === "plummet") did[e.who].add("plummet");
+				else if (e.type === "springboard") did[e.who].add("springboard");
 				else if (e.type === "ko") ko = e.tick;
 			}
 		}
@@ -199,6 +201,8 @@ describe("cinematic mode: the AIs show what they can do", () => {
 		"sprint",
 		"strike off a sprint",
 		"dodge",
+		"plummet",
+		"springboard",
 	];
 
 	it("a round always lasts at least the time it's promised, and is over within its limit", async () => {

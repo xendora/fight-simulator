@@ -122,7 +122,6 @@ const STRIKERS: Readonly<Record<StrikePart, readonly (keyof Joints)[]>> = {
 	shoulder: ["shoulderL", "shoulderR"],
 };
 const SHOULDERS = ["shoulderL", "shoulderR"] as const;
-/** Contact is between bodies on purpose in these. */
 /** Being hit, launched, dazed: the first frames snap on purpose. */
 const REACTIONS = new Set([
 	"hitstun",
@@ -134,12 +133,28 @@ const REACTIONS = new Set([
 	"stompLand",
 	"pounceMount",
 ]);
-const HANDS_ON = new Set(["hold", "held", "throw", "takedown", "legSmash", "pounceMount", "pounce", "grab"]);
-/** A head or shoulder strike that has landed: the bodies meet on purpose (the head or shoulder on the other). */
-const butting = (f: Readonly<FighterState>) =>
-	f.action.kind === "attack" &&
-	f.action.connected &&
-	(MOVES[f.action.move as MoveId].part === "head" || MOVES[f.action.move as MoveId].part === "shoulder");
+/** Contact is between bodies on purpose in these (a grab in the air, and driving down the one it caught, too). */
+const HANDS_ON = new Set([
+	"hold",
+	"held",
+	"throw",
+	"takedown",
+	"legSmash",
+	"pounceMount",
+	"pounce",
+	"grab",
+	"airGrab",
+	"plummet",
+]);
+/**
+ * A head or shoulder strike that has landed, or one dropped onto someone lying down (a knee): the bodies
+ * meet on purpose (the head or shoulder on the other, or the one striking down on top of them).
+ */
+const butting = (f: Readonly<FighterState>) => {
+	if (f.action.kind !== "attack" || !f.action.connected) return false;
+	const move = MOVES[f.action.move as MoveId];
+	return move.part === "head" || move.part === "shoulder" || move.downed === true;
+};
 
 type P = { x: number; y: number; z: number };
 

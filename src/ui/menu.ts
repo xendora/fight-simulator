@@ -61,7 +61,14 @@ const CONTROLS: [string, string][] = [
 	["I", "Grab, then J throw, K takedown or I again to hurl them into a building · → I pounce"],
 	["I, then Space", "Super hurl, with the SUPER bar full: through everything, to the far wall"],
 	["I, then J", "By a crate, a bench, a car or a bystander: pick it up, and throw it (a van takes Basalt)"],
-	["In the air", "Hold Space to glide · push into a building's wall to run up it (Space kicks off)"],
+	[
+		"In the air",
+		"Hold Space to glide · push into a wall to run up it (Space kicks off) · I: catch them, drive them down",
+	],
+	[
+		"J / K in the air",
+		"J gliding: swoop · K up a wall: kick off at them · K over them down: drop a knee · Space after a hit: spring off",
+	],
 	["L", "Block (tap just before a hit lands to parry)"],
 	["Shift", "Dodge · keep it held and push a direction to sprint · in the air: stomp (hold for more power)"],
 	["J / K, sprinting", "Running strike: Battering Ram / Comet Knee (the longer the run, the harder it lands)"],
@@ -80,6 +87,10 @@ const PAD_CONTROLS: [string, string][] = [
 	["RB / RT", "Block"],
 	["LB", "Dodge / sprint / stomp"],
 	["X / Y, sprinting", "Running strike: Battering Ram / Comet Knee"],
+	[
+		"In the air",
+		"Hold A to glide · X gliding: swoop · Y up a wall or over them down · A after a hit: spring off · B: catch them",
+	],
 	["LT", "Tear through"],
 	["R3", "Thunderclap (hold to charge)"],
 	["Start", "Pause"],

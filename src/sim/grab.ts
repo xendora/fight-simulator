@@ -8,6 +8,8 @@ import {
 	HIP_THROW,
 	HURL,
 	LEG_SMASH,
+	PLUMMET,
+	PLUMMET_LAND,
 	SUPER_HURL,
 	smashPath,
 	throwArc,
@@ -64,6 +66,14 @@ function inReach(g: FighterState, v: FighterState): boolean {
  * that lands the same tick wins. Two grabs catching each other cancel out.
  */
 export function resolveGrabs(fighters: readonly [FighterState, FighterState], ctx: CombatContext): void {
+	// In the air, someone off the ground too can be caught and driven down.
+	for (const g of fighters) {
+		const v = fighters[1 - g.index] as FighterState;
+		if (g.hitStop === 0 && reachingInAir(g) && airCatchable(v) && inAirReach(g, v)) {
+			startPlummet(g, v, ctx);
+			return;
+		}
+	}
 	// Someone lying on the floor can be taken by the ankle.
 	for (const g of fighters) {
 		const v = fighters[1 - g.index] as FighterState;
@@ -93,10 +103,75 @@ export function resolveGrabs(fighters: readonly [FighterState, FighterState], ct
 	ctx.events.push({ type: "grabbed", tick: ctx.tick, attacker: g.index, victim: v.index, point: between(g, v) });
 }
 
+/** An air grab's hands can catch this frame. */
+function reachingInAir(f: FighterState): boolean {
+	const a = f.action;
+	return (
+		a.kind === "airGrab" && !f.grounded && a.frame >= PLUMMET.startup && a.frame < PLUMMET.startup + PLUMMET.active
+	);
+}
+
+/** Off the ground and open to it: jumping, falling, flying from a launcher (not hurled at the far wall). */
+function airCatchable(v: FighterState): boolean {
+	if (v.grounded || isInvulnerable(v)) return false;
+	const k = v.action.kind;
+	// (Already being thrown down: once is enough.)
+	if (k === "launched") return v.action.landDamage === undefined;
+	return k === "free" || k === "attack" || k === "airGrab" || k === "stomp";
+}
+
+function inAirReach(g: FighterState, v: FighterState): boolean {
+	const d = Math.hypot(v.pos.x - g.pos.x, v.pos.z - g.pos.z);
+	return (
+		d <= g.def.radius + v.def.radius + PLUMMET.reach * bodyScale(g.def) &&
+		Math.abs(v.pos.y - g.pos.y) <= PLUMMET.reachUp * bodyScale(g.def) &&
+		isInFront(g, v)
+	);
+}
+
+/**
+ * The catch: they're turned over and driven straight down, landing on their
+ * back (the landing hurts: see `landThrow`); the grabber drops after them,
+ * a little back.
+ */
+function startPlummet(g: FighterState, v: FighterState, ctx: CombatContext): void {
+	const fwd = forwardOf(g);
+	setAction(g, "plummet", PLUMMET.frames);
+	g.vel.x = -fwd.x * PLUMMET.back;
+	g.vel.z = -fwd.z * PLUMMET.back;
+	g.vel.y = -PLUMMET.follow;
+	setAction(v, "launched");
+	const a = v.action;
+	a.landDamage = units(PLUMMET.damage) * g.def.power;
+	a.landKind = "plummet";
+	a.dirX = fwd.x;
+	a.dirZ = fwd.z;
+	a.fromY = v.pos.y;
+	a.spinFrom = PLUMMET.spinFrom;
+	a.spinTo = PLUMMET.spinTo;
+	v.vel.x = fwd.x * PLUMMET.along;
+	v.vel.z = fwd.z * PLUMMET.along;
+	v.vel.y = -PLUMMET.drive;
+	v.grounded = false;
+	g.hitStop = PLUMMET.catchStop;
+	v.hitStop = PLUMMET.catchStop;
+	// (Where the hands took hold, so they're drawn on them: about the chest.)
+	g.action.strikeAt = { x: v.pos.x, y: v.pos.y + 1.25 * bodyScale(v.def), z: v.pos.z };
+	ctx.events.push({ type: "grabbed", tick: ctx.tick, attacker: g.index, victim: v.index, point: between(g, v) });
+	ctx.events.push({ type: "finish", tick: ctx.tick, who: g.index, finish: "plummet" });
+}
+
 /** Holding, finishing and breaking free. Called after decide(), not during hit-stop. */
 export function decideGrab(f: FighterState, opp: FighterState, ctx: CombatContext): void {
 	const a = f.action;
 	switch (a.kind) {
+		case "airGrab":
+			// (Empty-handed: it's over once they're down, or the reach has run its course.)
+			if ((f.grounded && a.frame > 1) || a.frame >= a.duration) f.action = freeAction();
+			return;
+		case "plummet":
+			if (a.frame >= a.duration) f.action = freeAction();
+			return;
 		case "hold": {
 			if (opp.action.kind !== "held") {
 				f.action = freeAction();
@@ -323,15 +398,30 @@ export function landThrow(f: FighterState, ctx: CombatContext): void {
 	f.vel.x = 0;
 	f.vel.z = 0;
 	const legSmash = a.landKind === "legSmash";
+	const plummet = a.landKind === "plummet";
 	// A hip throw lands them on their back facing the way they flew, so the floor pushes them
-	// backward; a leg-smash toss flies them backward, so it pushes them on the way they flew.
-	const sign = legSmash ? 1 : -1;
-	const fin = legSmash ? LEG_SMASH.land : FINISHES.throw;
-	hitFloor(f, (1 - f.index) as 0 | 1, fin, a.landDamage, sign * (a.dirX ?? 0), sign * (a.dirZ ?? 0), ctx);
+	// backward; a leg-smash toss flies them backward, and a plummet drives them on, so those push
+	// them on the way they flew.
+	const sign = legSmash || plummet ? 1 : -1;
+	const fin = legSmash ? LEG_SMASH.land : plummet ? PLUMMET_LAND : FINISHES.throw;
+	// (A plummet is worth more the harder they hit: its damage and how heavy it looks and sounds.)
+	const worth = plummet ? PLUMMET.damage + PLUMMET.most * plummetHard(f) : fin.damage;
+	const damage = (a.landDamage * worth) / fin.damage;
+	hitFloor(f, (1 - f.index) as 0 | 1, fin, damage, sign * (a.dirX ?? 0), sign * (a.dirZ ?? 0), ctx, worth);
 	f.vel.x = slideX;
 	f.vel.z = slideZ;
 	// After a leg smash they can't be grabbed by the leg again before getting up (no loops).
 	if (legSmash && f.action.kind === "knockdown") f.action.floorPunished = true;
+}
+
+/**
+ * How hard a plummet hit the floor, 0 to 1: from how fast they were going,
+ * worked out from how far they were driven down (the speed it gave them, then gravity).
+ */
+function plummetHard(f: FighterState): number {
+	const fell = Math.max(0, (f.action.fromY ?? f.pos.y) - f.pos.y);
+	const speed = Math.sqrt(PLUMMET.drive * PLUMMET.drive + 2 * f.def.gravity * fell);
+	return Math.min(1, Math.max(0, (speed - PLUMMET.drive) / (PLUMMET.fullSpeed - PLUMMET.drive)));
 }
 
 /**
@@ -346,6 +436,8 @@ function hitFloor(
 	dirX: number,
 	dirZ: number,
 	ctx: CombatContext,
+	/** What it was worth in units of X, for how heavy it looks and sounds (the finish's own, unless said). */
+	worth = fin.damage,
 ): void {
 	const dealt = hurt(v, damage, ctx);
 	v.koed = v.hp <= 0;
@@ -357,7 +449,7 @@ function hitFloor(
 		ctx.events.push({ type: "knockdown", tick: ctx.tick, who: v.index });
 	}
 	v.hitStop = fin.hitStop;
-	const strength = strengthOf(fin.damage);
+	const strength = strengthOf(worth);
 	const point = { x: v.pos.x, y: v.pos.y + 0.2, z: v.pos.z };
 	// The floor stops them, so the body barely recoils (a full hit reaction would bend them through it).
 	v.lastHit = { tick: ctx.tick, dirX, dirZ, strength: strength * 0.3, height: 0.2, blocked: false };

@@ -93,6 +93,9 @@ describe("strikes", () => {
 		expect(hits.map((h) => h.move)).toEqual(["jab", "cross", "hook", "uppercut"]);
 		expect(hits.at(-1)?.launch).toBe(true);
 		expect(of(events, "knockdown")).toHaveLength(1);
+		// Each hit says whether it ends the string (for slow motion): only the uppercut, which nothing follows.
+		expect(MOVES.uppercut.cancels ?? []).toEqual([]);
+		expect(hits.map((h) => h.ender)).toEqual([false, false, false, true]);
 	});
 
 	it("every hit in a combo does its full damage, and the combo then pays half again", async () => {

@@ -225,6 +225,11 @@ export class Sfx {
 						synth.hit(locate(e.point), e.strength * 0.85, e.counter, true);
 						synth.thud(locate(e.point), e.strength);
 					} else synth.hit(locate(e.point), e.strength, e.counter, part !== undefined && KICKING_PARTS.has(part));
+					if (e.move === "plummet") {
+						// Driven into the ground from the air: the whole body landing, and the ground giving under it.
+						synth.thud(locate(e.point), 1);
+						synth.material(locate(e.point), "concrete", 0.8, true);
+					}
 					break;
 				}
 				case "block":
@@ -297,6 +302,11 @@ export class Sfx {
 					// A wall that holds: the thud of it, and the concrete cracking.
 					synth.thud(locate(e.point), 0.5 + 0.5 * e.strength);
 					synth.material(locate(e.point), "concrete", 0.4 + 0.6 * e.strength, e.strength >= 0.6);
+					break;
+				case "springboard":
+					// A foot pushing off a body, and the hop up.
+					synth.thud(locate(e.point), 0.25);
+					synth.whoosh(locate(e.point), 0.3);
 					break;
 				case "superHurl":
 					synth.whoosh(locate(e.point), 1);

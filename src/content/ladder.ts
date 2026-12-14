@@ -132,7 +132,7 @@ export const ROSTER: readonly Opponent[] = [
 		level: with_(
 			"normal",
 			{ reaction: [10, 13], aggression: 0.75 },
-			{ tear: 3, jumpIn: 2.2, stomp: 2.2, rush: 1.5, approach: 1.4, hover: 0.6 },
+			{ tear: 3, jumpIn: 2.2, stomp: 2.2, aerial: 2.2, rush: 1.5, approach: 1.4, hover: 0.6 },
 		),
 		colors: {
 			primary: 0xe8e8f0,

@@ -61,6 +61,19 @@ export const SPRINT = {
 } as const;
 
 /**
+ * Springboard: an air strike that hit (not blocked), Jump: they hop up off
+ * the one they hit, with one more air move to spend. Once a jump.
+ */
+export const SPRINGBOARD = {
+	/** How high the hop takes them (metres). */
+	height: 2.2,
+	/** And a little back off them (m/s), so the next strike has room. */
+	back: 2,
+	/** How many a jump allows. */
+	most: 1,
+} as const;
+
+/**
  * Getting about off the ground. Speeds are m/s, frames are ticks.
  *
  * Gliding: hold Jump while falling. The fall slows to a steady sink and the

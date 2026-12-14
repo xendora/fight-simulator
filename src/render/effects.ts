@@ -862,6 +862,14 @@ export class Effects {
 						// (Only with their feet on the ground, or only just off it: a blow in the air raises nothing.)
 						if (v.grounded || v.airTicks < 4) this.grit.ring(v.pos, 1 + 1.6 * e.strength, 0.35 + 0.4 * e.strength);
 					}
+					if (e.move === "plummet") {
+						// Driven down out of the air into the ground: as a slam, and heavier.
+						const v = sim.fighters[e.victim];
+						this.spawn({ x: v.pos.x, y: v.pos.y + 0.2, z: v.pos.z }, STYLES.dust, 1.4 + e.strength);
+						this.grit?.ring(v.pos, 1.6 + 2 * e.strength, 0.6 + 0.6 * e.strength);
+						this.craterAt(v.pos, 0.8 + 0.6 * e.strength);
+						this.kick(0.25);
+					}
 					break;
 				case "block":
 					this.spawn(e.point, STYLES.block, 0.8 + e.strength * 0.5, this.way(sim, e.attacker, e.victim));
@@ -1003,6 +1011,10 @@ export class Effects {
 					this.kick(0.1 + 0.4 * e.strength);
 					break;
 				}
+				case "springboard":
+					// Hopping off the one just hit: a puff where the feet pushed off.
+					this.spawn(e.point, STYLES.dust, 0.5);
+					break;
 				case "superHurl":
 					this.say(e.point, ["FWOOOSH!", "HEAVE!"], "#f2b632", 1);
 					this.kick(0.25);

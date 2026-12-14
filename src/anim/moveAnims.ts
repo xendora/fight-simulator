@@ -1,5 +1,5 @@
 import { FLOW } from "../content/flow";
-import { FINISHES, GRAB, type GrabFinish, grabFrames, HIP_THROW } from "../content/grabs";
+import { FINISHES, GRAB, type GrabFinish, grabFrames, HIP_THROW, PLUMMET } from "../content/grabs";
 import { MOVES, type MoveDef, type MoveId, type StrikePart, totalFrames } from "../content/moves";
 import type { V } from "./ik";
 import { POSES, type PoseName } from "./poses";
@@ -20,10 +20,11 @@ function strike(m: MoveDef, wind: PoseName, hit: PoseName, end: PoseName = hit):
 	];
 }
 
-function airStrike(m: MoveDef, wind: PoseName, hit: PoseName): Key[] {
+/** A strike in the air, from `from` (a jump, a glide); `windFor` is how many frames before the hit the wind-up is reached. */
+function airStrike(m: MoveDef, wind: PoseName, hit: PoseName, from: PoseName = "jump", windFor = 3): Key[] {
 	return [
-		[0, "jump"],
-		[Math.max(1, m.startup - 3), wind],
+		[0, from],
+		[Math.max(1, m.startup - windFor), wind],
 		[m.startup, hit],
 		[totalFrames(m) - 2, hit],
 		[totalFrames(m), "jump"],
@@ -143,19 +144,69 @@ export const MOVE_ANIMS: Readonly<Record<MoveId, readonly Key[]>> = {
 	stoneBrow: strikeBack(M.stoneBrow, "stoneBrowWind", "stoneBrowHit", "stoneBrowEnd", 5, "frontKickHit", 1),
 	turningElbow: strikeBack(M.turningElbow, "turningElbowWind", "turningElbowHit", "turningElbowEnd", 6),
 	anvilElbow: strikeBack(M.anvilElbow, "anvilWind", "anvilHit", "anvilEnd", 5, "sweepEnd"),
+	// From under them: curled, then up through them elbow first, rising with it (to the top of its
+	// sweep a frame after the last active one: the hand would otherwise fly up after a hit's freeze).
+	skywardElbow: [
+		[0, "jump"],
+		[M.skywardElbow.startup - 3, "skywardWind"],
+		[M.skywardElbow.startup, "skywardHit"],
+		[M.skywardElbow.startup + M.skywardElbow.active, "skywardEnd"],
+		[M.skywardElbow.startup + M.skywardElbow.active + 4, "skywardEnd"],
+		[totalFrames(M.skywardElbow), "jump"],
+	],
+	// Out of a glide, gathered, then laid out shoulder first along the swoop (see `ALONG_DIVE`), and
+	// up out of it over the recovery: a body laid flat takes a while to come upright.
+	stoop: [
+		[0, "glide"],
+		[M.stoop.startup - 3, "stoopWind"],
+		[M.stoop.startup, "stoopHit"],
+		[M.stoop.startup + M.stoop.active - 1, "stoopHit"],
+		[totalFrames(M.stoop), "jumpFall"],
+	],
+	// Shoved off the wall, curled up turning to them over the wind-up, and the kick out of the curl.
+	ricochet: [
+		[0, "wallRunA"],
+		[2, "ricochetPush"],
+		[7, "ricochetCoil"],
+		[M.ricochet.startup - 2, "ricochetCoil"],
+		[M.ricochet.startup, "ricochetHit"],
+		[totalFrames(M.ricochet) - 2, "ricochetHit"],
+		[totalFrames(M.ricochet), "jump"],
+	],
+	millstone: airStrike(M.millstone, "millstoneWind", "millstoneHit", "jump", 4),
 };
 
 const T = FINISHES.throw;
 const H = HIP_THROW;
 const D = FINISHES.takedown;
 const reachEnd = GRAB.startup + GRAB.active;
+const P = PLUMMET;
+const airReachEnd = P.startup + P.active;
 
-/** Key poses for grabs: the grabber's side, and the held fighter's side of each finish. */
+/**
+ * Key poses for grabs: the grabber's side, and the held fighter's side of each finish. And in the
+ * air (see PLUMMET): the reach, which falls back into a jump's tuck if it catches nothing, and the
+ * catch, held through its freeze, then driving them down and easing into the fall.
+ */
 export const GRAB_ANIMS: Readonly<{
 	reach: readonly Key[];
 	finish: Record<GrabFinish, readonly Key[]>;
 	held: Record<GrabFinish, readonly Key[]>;
+	airReach: readonly Key[];
+	plummet: readonly Key[];
 }> = {
+	airReach: [
+		[0, "jump"],
+		[P.startup - 1, "airGrabReach"],
+		[airReachEnd, "airGrabReach"],
+		[airReachEnd + 8, "jump"],
+	],
+	plummet: [
+		[0, "airGrabReach"],
+		[4, "plummetDrive"],
+		[P.frames - 6, "plummetDrive"],
+		[P.frames, "jumpFall"],
+	],
 	reach: [
 		[0, "guard"],
 		[GRAB.startup - 1, "grabReach"],
@@ -194,6 +245,15 @@ export const GRAB_ANIMS: Readonly<{
 			[D.impact, "down"],
 		],
 	},
+};
+
+/**
+ * Strikes whose body is laid out along the dive (see `MoveDef.dive`): the part that leads it, and the
+ * tilt the hit pose was made for (degrees, as `Pose.bodyPitch`: 90 is flat). The body is tilted to the
+ * dive's own line about what leads, so what leads stays where the hit pose has it.
+ */
+export const ALONG_DIVE: Readonly<Partial<Record<MoveId, { lead: keyof Joints; pitch: number }>>> = {
+	stoop: { lead: "shoulderL", pitch: 72 },
 };
 
 /** The two keys around a frame and how far between them it is. */

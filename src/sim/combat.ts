@@ -1,7 +1,7 @@
 import { DAMAGE, strengthOf, units } from "../content/damage";
 import { bodyScale, fighterHeight } from "../content/fighters";
-import { FLOW, SPRINT } from "../content/flow";
-import { GRAB, grabFrames } from "../content/grabs";
+import { FLOW, MOBILITY, SPRINGBOARD, SPRINT } from "../content/flow";
+import { GRAB, grabFrames, PLUMMET } from "../content/grabs";
 import {
 	type AttackButton,
 	hasMove,
@@ -34,7 +34,7 @@ import {
 import { Button, type InputFrame, isHeld } from "./input";
 import { startTear, tearMove } from "./tear";
 import { DT } from "./time";
-import type { Vec3 } from "./vec";
+import { angleDelta, type Vec3 } from "./vec";
 
 /** Frames after pressing block in which an incoming strike is parried. */
 export const PARRY_WINDOW = 8;
@@ -110,10 +110,32 @@ export function starterFor(
 	moveX: number,
 	moveZ: number,
 ): MoveId | null {
-	if (!f.grounded) return f.airMoves >= MAX_AIR_MOVES ? null : STARTERS.air[button];
+	if (!f.grounded) {
+		if (f.airMoves >= MAX_AIR_MOVES) return null;
+		// On a wall, in a glide, over someone lying down, with the stick back: each has its own.
+		const wall = STARTERS.wall[button];
+		if (wall && f.wallRun) return wall;
+		const glide = STARTERS.glide[button];
+		if (glide && f.gliding) return glide;
+		const downed = STARTERS.downed[button];
+		if (downed && overDowned(f, opp)) return downed;
+		const back = STARTERS.airBack[button];
+		if (back && stickToward(f, opp, moveX, moveZ) === "back") return back;
+		return STARTERS.air[button];
+	}
 	// Running (a strike now would carry the run): the running strikes, whatever the stick.
 	if (runUp(f) > 0) return STARTERS.run[button];
 	return STARTERS.ground[button][stickToward(f, opp, moveX, moveZ)];
+}
+
+/** Someone lying knocked down, not yet punished there (see `floorPunished`). */
+export function lyingOpen(v: Readonly<FighterState>): boolean {
+	return v.action.kind === "knockdown" && !v.action.floorPunished && !v.koed;
+}
+
+/** In the air above an opponent who is lying open (see `lyingOpen`), close enough to come down on them. */
+function overDowned(f: Readonly<FighterState>, opp: Readonly<FighterState>): boolean {
+	return lyingOpen(opp) && f.pos.y - opp.pos.y > 0.8 && Math.hypot(opp.pos.x - f.pos.x, opp.pos.z - f.pos.z) < 2.5;
 }
 
 /** The run a fighter has behind them goes into what they start now (0 to 1), and is spent. */
@@ -129,6 +151,17 @@ function startMove(f: FighterState, id: MoveId, ctx: CombatContext, opp?: Fighte
 	const run = spendRun(f);
 	setAction(f, "attack", totalFrames(move), id);
 	if (run > 0) f.action.runUp = run;
+	if (move.fall) f.action.fromY = f.pos.y;
+	// Off a wall: kicked back off it first, to turn and come at them (see MoveDef.turnToFoe).
+	if (move.turnToFoe !== undefined && f.wallRun) {
+		const w = f.wallRun;
+		const kick = MOBILITY.wallRun.kick;
+		f.vel.x = -w.x * kick[0];
+		f.vel.z = -w.z * kick[0];
+		f.vel.y = kick[1] * 0.7;
+		f.wallRun = null;
+		f.wallTicks = MOBILITY.wallRun.max;
+	}
 	if (move.air) f.airMoves++;
 	else if (opp) f.action.lungeSpeed = stepIn(f, opp, move);
 	f.buffer = null;
@@ -200,6 +233,9 @@ export function decide(f: FighterState, opp: FighterState, input: InputFrame, ct
 				strikeFromBuffer(f, opp, ctx);
 			} else if (!f.grounded && b?.button === "Dodge") {
 				startStomp(f, ctx);
+			} else if (!f.grounded && b?.button === "Grab") {
+				// (One of the moves a jump allows: with none left, it waits for the landing.)
+				if (f.airMoves < MAX_AIR_MOVES) startAirGrab(f, ctx);
 			} else if (f.grounded && b?.button === "Grab") {
 				if (wantsPounce(f, opp, b.moveX, b.moveZ)) startPounce(f, ctx);
 				else if (ctx.world?.pickUp(f, opp)) startLift(f);
@@ -273,7 +309,13 @@ export function decide(f: FighterState, opp: FighterState, input: InputFrame, ct
 			}
 			// (One that has already hit, point-blank on its first frame, keeps its line: there's nothing left to aim
 			// at but someone it has just sent flying, and turning to them then is a snap.)
+			if (move.turnToFoe !== undefined && a.frame < move.startup) turnTo(f, opp, move.turnToFoe);
 			if (move.dive?.aim && a.frame === move.dive.from && !a.connected) aimDive(f, opp, move);
+			// Springboard: off the one an air strike just hit, up for one more.
+			if (move.air && a.landed && !f.grounded && f.jumpBuffer > 0 && f.springs < SPRINGBOARD.most) {
+				springOff(f, ctx);
+				break;
+			}
 			if (move.jumpCancel && a.connected && afterActive && f.jumpBuffer > 0 && f.grounded) {
 				f.action = freeAction();
 				chaseJump(f, opp);
@@ -375,6 +417,8 @@ export function decide(f: FighterState, opp: FighterState, input: InputFrame, ct
 			}
 			break;
 		// Grab holds and finishes are run by grab.ts.
+		case "airGrab":
+		case "plummet":
 		case "hold":
 		case "throw":
 		case "takedown":
@@ -408,7 +452,9 @@ function aimDive(f: FighterState, opp: FighterState, move: MoveDef): void {
 	const strike = toWorld(f, move.hitbox.at, bodyScale(f.def));
 	const tx = opp.pos.x - strike.x;
 	const tz = opp.pos.z - strike.z;
-	const ty = opp.pos.y + fighterHeight(opp.def) * 0.5 - strike.y;
+	// (At the middle of their body: lying down, that's their chest on the floor.)
+	const middle = move.downed ? LYING.up * bodyScale(opp.def) : fighterHeight(opp.def) * 0.5;
+	const ty = opp.pos.y + middle - strike.y;
 	const across = Math.hypot(tx, tz);
 	const ahead = tx * fwd.x + tz * fwd.z;
 	const below = Math.atan2(-ty, Math.max(across, 1e-3));
@@ -418,7 +464,9 @@ function aimDive(f: FighterState, opp: FighterState, move: MoveDef): void {
 	const t = Math.max(0, move.startup - dive.from) * DT;
 	const feetThen = f.pos.y + f.vel.y * t - 0.5 * f.def.gravity * t * t;
 	const outOfReach = opp.pos.y + fighterHeight(opp.def) < feetThen - DIVE_REACH * bodyScale(f.def);
-	if (!inFront || below < DIVE_ANGLES[0] || (dive.onlyBelow && !outOfReach)) {
+	const lo = dive.angles ? (dive.angles[0] * Math.PI) / 180 : DIVE_ANGLES[0];
+	const hi = dive.angles ? (dive.angles[1] * Math.PI) / 180 : DIVE_ANGLES[1];
+	if (!inFront || below < lo || (dive.onlyBelow && !outOfReach)) {
 		if (dive.onlyBelow) f.action.diveOff = true;
 		return;
 	}
@@ -426,15 +474,20 @@ function aimDive(f: FighterState, opp: FighterState, move: MoveDef): void {
 	if (ahead < 0.2) {
 		// Already over them, the leading fist or foot past them: drop on them, drifting back to bring it onto them.
 		const k = speed / Math.max(1e-3, Math.hypot(across, ty));
-		f.action.diveVel = { x: tx * k, y: Math.min(ty * k, -speed * Math.sin(DIVE_ANGLES[1])), z: tz * k };
+		f.action.diveVel = { x: tx * k, y: Math.min(ty * k, -speed * Math.sin(hi)), z: tz * k };
 		return;
 	}
-	const angle = Math.min(DIVE_ANGLES[1], below);
+	const angle = Math.min(hi, below);
 	const dx = tx / across;
 	const dz = tz / across;
 	f.action.diveVel = { x: dx * Math.cos(angle) * speed, y: -Math.sin(angle) * speed, z: dz * Math.cos(angle) * speed };
-	f.facing = Math.atan2(dx, dz);
+	// (Turned toward the line it takes, but never round in one frame: the dive goes where it's aimed either way.)
+	const turn = angleDelta(f.facing, Math.atan2(dx, dz));
+	f.facing += Math.max(-DIVE_TURN, Math.min(DIVE_TURN, turn));
 }
+
+/** Most an aimed dive turns its fighter on the frame it's aimed (radians): quick, but not a snap. */
+const DIVE_TURN = 0.25;
 
 /**
  * An air strike that connects bounces the attacker up a little, ready for a
@@ -442,6 +495,8 @@ function aimDive(f: FighterState, opp: FighterState, move: MoveDef): void {
  * through them); otherwise they keep drifting along with a juggled opponent.
  */
 const AIR_HIT_POP = 4;
+/** Frames of landing after a strike on someone lying down that hit (see MoveDef.downed). */
+const DOWNED_HIT_LANDING = 10;
 
 function airContact(f: FighterState): void {
 	const a = f.action;
@@ -454,6 +509,8 @@ function airContact(f: FighterState): void {
 		f.vel.x *= 0.2;
 		f.vel.z *= 0.2;
 	}
+	// (A knee dropped on someone lying down stays down there with them: no bounce back up.)
+	if (move.downed) return;
 	f.vel.y = Math.max(f.vel.y, AIR_HIT_POP);
 }
 
@@ -465,6 +522,36 @@ function chaseJump(f: FighterState, opp: FighterState): void {
 	const g = opp.def.gravity;
 	const apex = opp.pos.y + Math.max(0, opp.vel.y) ** 2 / (2 * g);
 	leap(f, Math.min(f.def.jumpHeight, Math.max(2, apex - f.pos.y + 0.3)));
+}
+
+/** Turn toward the opponent by at most `most` radians this tick. */
+function turnTo(f: FighterState, opp: FighterState, most: number): void {
+	const dx = opp.pos.x - f.pos.x;
+	const dz = opp.pos.z - f.pos.z;
+	if (dx * dx + dz * dz < 1e-6) return;
+	const d = angleDelta(f.facing, Math.atan2(dx, dz));
+	f.facing += Math.max(-most, Math.min(most, d));
+	f.facing = Math.atan2(Math.sin(f.facing), Math.cos(f.facing));
+}
+
+/** Springboard (see SPRINGBOARD): hop up and back off the one just hit, with an air move given back. */
+function springOff(f: FighterState, ctx: CombatContext): void {
+	f.springs++;
+	f.airMoves = Math.max(0, f.airMoves - 1);
+	f.action = freeAction();
+	const fwd = forwardOf(f);
+	leap(f, SPRINGBOARD.height);
+	f.vel.x = -fwd.x * SPRINGBOARD.back;
+	f.vel.z = -fwd.z * SPRINGBOARD.back;
+	ctx.events.push({ type: "springboard", tick: ctx.tick, who: f.index, point: { ...f.pos } });
+}
+
+/** In the air: reach for someone off the ground too (see PLUMMET; the catch is in grab.ts). */
+function startAirGrab(f: FighterState, ctx: CombatContext): void {
+	setAction(f, "airGrab", PLUMMET.startup + PLUMMET.active + PLUMMET.recovery);
+	f.airMoves++;
+	f.buffer = null;
+	ctx.events.push({ type: "grab", tick: ctx.tick, who: f.index });
 }
 
 /** A strike started from neutral: ground ones can be charged by holding the button. */
@@ -802,7 +889,8 @@ export function afterMove(f: FighterState, ctx: CombatContext): void {
 		if (move.air) {
 			f.vel.x = 0;
 			f.vel.z = 0;
-			setAction(f, "landing", move.landing ?? 6);
+			// (Dropped on someone lying down: a miss leaves them sprawled; a hit, just getting up off them.)
+			setAction(f, "landing", move.downed && a.landed ? DOWNED_HIT_LANDING : (move.landing ?? 6));
 		}
 	}
 }
@@ -816,8 +904,14 @@ export function tracksOpponent(f: FighterState): boolean {
 	if (a.charging) return true;
 	// (A thunderclap is aimed while it's gathered; once the hands are on their way in, it goes where it goes.)
 	if (a.kind === "clap") return gathering(f);
-	if (a.kind === "attack") return a.frame < Math.max(1, MOVES[a.move as MoveId].startup - 2);
+	if (a.kind === "attack") {
+		const m = MOVES[a.move as MoveId];
+		// (Off a wall it turns by its own measure; a swoop keeps the line of the glide unless it aims.)
+		if (m.turnToFoe !== undefined || m.dive?.angles) return false;
+		return a.frame < Math.max(1, m.startup - 2);
+	}
 	if (a.kind === "grab") return a.frame < GRAB.startup - 1;
+	if (a.kind === "airGrab") return a.frame < PLUMMET.startup - 1;
 	if (a.kind === "pounce") return a.frame < POUNCE.crouch;
 	if (a.kind === "carry") return true;
 	if (a.kind === "throwProp") return a.frame < THROW.release;
@@ -869,6 +963,22 @@ function bodyContact(f: Readonly<FighterState>, p: Vec3): { point: Vec3; dist: n
 	return { point, dist: Math.hypot(p.x - point.x, p.y - point.y, p.z - point.z) };
 }
 
+/**
+ * Closest point on a body lying on its back (as the knockdown pose lays it: head
+ * behind where they face, feet ahead, chest about a quarter metre up) to a point.
+ */
+function lyingContact(f: Readonly<FighterState>, p: Vec3): { point: Vec3; dist: number } {
+	const s = bodyScale(f.def);
+	const fwd = forwardOf(f);
+	const y = f.pos.y + LYING.up * s;
+	const t = Math.max(LYING.head * s, Math.min(LYING.feet * s, (p.x - f.pos.x) * fwd.x + (p.z - f.pos.z) * fwd.z));
+	const point = { x: f.pos.x + fwd.x * t, y, z: f.pos.z + fwd.z * t };
+	return { point, dist: Math.hypot(p.x - point.x, p.y - point.y, p.z - point.z) };
+}
+
+/** A body lying on its back, along the way it faces (standard body, metres): head end, feet end, and how high. */
+const LYING = { head: -0.95, feet: 0.8, up: 0.22 } as const;
+
 export function isInFront(victim: FighterState, attacker: FighterState): boolean {
 	const fwd = forwardOf(victim);
 	const dx = attacker.pos.x - victim.pos.x;
@@ -879,7 +989,7 @@ export function isInFront(victim: FighterState, attacker: FighterState): boolean
 
 function isCounterHit(v: FighterState): boolean {
 	const a = v.action;
-	if (a.kind === "parryWhiff" || a.kind === "stunned" || a.kind === "grab") return true;
+	if (a.kind === "parryWhiff" || a.kind === "stunned" || a.kind === "grab" || a.kind === "airGrab") return true;
 	if (a.kind === "stomp" || a.kind === "stompLand") return true;
 	if (a.kind === "pounceMiss" || (a.kind === "pounce" && a.frame < POUNCE.crouch)) return true;
 	if (a.kind === "lift" || a.kind === "throwProp") return true;
@@ -904,9 +1014,12 @@ export function resolveHits(fighters: readonly [FighterState, FighterState], ctx
 		const victim = fighters[1 - attacker.index] as FighterState;
 		if (attacker.hitStop > 0 || !readyToHit(attacker)) continue;
 		const hb = activeHitbox(attacker);
-		if (!hb || isInvulnerable(victim)) continue;
-		const c = bodyContact(victim, hb.center);
-		if (c.dist > hb.radius + victim.def.radius) continue;
+		// (A strike for someone lying down reaches only them; any other, never them.)
+		if (!hb || (hb.move.downed ? !lyingOpen(victim) : isInvulnerable(victim))) continue;
+		// (Someone lying down is met where they lie, at their body's own surface: not the upright capsule.)
+		const lying = hb.move.downed === true;
+		const c = lying ? lyingContact(victim, hb.center) : bodyContact(victim, hb.center);
+		if (c.dist > hb.radius + (lying ? BODY_SURFACE * bodyScale(victim.def) : victim.def.radius)) continue;
 		const point = {
 			x: (hb.center.x + c.point.x) / 2,
 			y: (hb.center.y + c.point.y) / 2,
@@ -983,6 +1096,10 @@ function strikeSpot(victim: Readonly<FighterState>, point: Vec3): Vec3 {
 	const d = Math.hypot(dx, dz) || 1;
 	const s = bodyScale(victim.def);
 	const r = BODY_SURFACE * s;
+	// Lying down: on the body on the floor, about as high as a chest lying on its back.
+	if (victim.action.kind === "knockdown" || victim.action.kind === "ko") {
+		return { x: victim.pos.x + (dx / d) * r, y: victim.pos.y + 0.25 * s, z: victim.pos.z + (dz / d) * r };
+	}
 	// Between the hips and the head of a standing body.
 	const y = Math.min(victim.pos.y + 1.55 * s, Math.max(victim.pos.y + 0.6 * s, point.y));
 	return { x: victim.pos.x + (dx / d) * r, y, z: victim.pos.z + (dz / d) * r };
@@ -1036,11 +1153,19 @@ function applyHit({ attacker, victim, move, point }: Contact, counter: boolean, 
 	const worn = Math.max(FLOW.comboFloor, 1 - FLOW.comboDecay * victim.comboHits);
 	const boost = chargeBoost(attacker.action);
 	const power = attacker.action.power ?? 0;
+	// (One that hits harder for its fall: by the height it came down from.)
+	const from = attacker.action.fromY;
+	const fell =
+		move.fall && from !== undefined ? Math.min(move.fall.most, Math.max(0, from - attacker.pos.y) * move.fall.per) : 0;
 	const damage = hurt(
 		victim,
-		units(move.damage) * attacker.def.power * (counter ? DAMAGE.counter : 1) * boost.damage,
+		units(move.damage + fell) * attacker.def.power * (counter ? DAMAGE.counter : 1) * boost.damage,
 		ctx,
 	);
+	if (move.downed) {
+		keepDown(attacker, victim, move, point, damage, fell, ctx);
+		return;
+	}
 
 	const fwd = forwardOf(attacker);
 	const kbF = (move.knockback[0] * boost.knockback) / victim.def.weight;
@@ -1113,6 +1238,58 @@ function applyHit({ attacker, victim, move, point }: Contact, counter: boolean, 
 		strength,
 		runUp: attacker.action.runUp,
 		ender: (move.cancels ?? []).every((c) => !hasMove(attacker.def.moveset, c.to)),
+	});
+}
+
+/**
+ * A strike on someone lying down (see MoveDef.downed): they stay down, now
+ * punished there (no second floor punishment before they're up), and the
+ * ground takes the blow under them.
+ */
+function keepDown(
+	attacker: FighterState,
+	victim: FighterState,
+	move: MoveDef,
+	point: Vec3,
+	damage: number,
+	fell: number,
+	ctx: CombatContext,
+): void {
+	victim.vel.x = 0;
+	victim.vel.z = 0;
+	if (victim.hp <= 0) {
+		victim.koed = true;
+		setAction(victim, "ko");
+		ctx.events.push({ type: "ko", tick: ctx.tick, victim: victim.index, winner: attacker.index });
+	} else {
+		setAction(victim, "knockdown", KNOCKDOWN);
+		victim.action.floorPunished = true;
+	}
+	attacker.hitStop = move.hitStop;
+	victim.hitStop = move.hitStop;
+	const fwd = forwardOf(attacker);
+	const strength = strengthOf(move.damage + fell);
+	victim.lastHit = { tick: ctx.tick, dirX: fwd.x, dirZ: fwd.z, strength: strength * 0.3, height: 0.2, blocked: false };
+	ctx.events.push({
+		type: "slam",
+		tick: ctx.tick,
+		point: { x: victim.pos.x, y: victim.pos.y, z: victim.pos.z },
+		strength,
+	});
+	ctx.events.push({
+		type: "hit",
+		tick: ctx.tick,
+		attacker: attacker.index,
+		victim: victim.index,
+		move: move.id,
+		damage,
+		counter: false,
+		launch: false,
+		combo: victim.comboHits,
+		comboDamage: victim.comboDamage,
+		point,
+		strength,
+		ender: true,
 	});
 }
 

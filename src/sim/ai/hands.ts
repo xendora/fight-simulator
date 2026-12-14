@@ -1,13 +1,24 @@
 import { AI_RANGE } from "../../content/ai";
-import type { Moveset } from "../../content/fighters";
-import { SPRINT } from "../../content/flow";
-import { GRAB, LEG_SMASH } from "../../content/grabs";
+import { bodyScale, type Moveset } from "../../content/fighters";
+import { MOBILITY, SPRINGBOARD, SPRINT } from "../../content/flow";
+import { GRAB, LEG_SMASH, PLUMMET } from "../../content/grabs";
 import { type ComboPath, comboPaths, hasMove, MOVES, type MoveDef, type MoveId, STARTERS } from "../../content/moves";
 import { canLift, PROP_SPECS, THROW } from "../../content/props";
+import { lyingOpen, MAX_AIR_MOVES } from "../combat";
 import { type FighterState, runUp } from "../fighter";
 import { Button, type InputFrame, makeInput, NEUTRAL } from "../input";
 import type { Props } from "../props";
 import type { Rng } from "../rng";
+import type { Vec3 } from "../vec";
+
+/** What an AI can find out about the place: how far the nearest solid thing is along a line. */
+export interface Surroundings {
+	/** The fight's own tick (for what a fighter's state says in ticks: when it can tear through again). */
+	readonly tick?: number;
+	solidAlong(from: Readonly<Vec3>, dirX: number, dirZ: number, max: number): number;
+	/** The same, counting only building walls that can still be smashed through. */
+	buildingAlong?(from: Readonly<Vec3>, dirX: number, dirZ: number, max: number): number;
+}
 
 interface Press {
 	button: number;
@@ -20,6 +31,36 @@ interface Press {
 	first?: boolean;
 	/** A running strike: sprint at them first, and press it with the run behind it (see `runIn`). */
 	run?: boolean;
+	/** Springboard: Jump off the one the strike before it hit (only if it hit, in the air), for one more. */
+	spring?: boolean;
+	/** In the air: wait to press it until they're in its reach (see `airReach`); give it up on landing. */
+	near?: boolean;
+}
+
+/** What comes after a springboard: an air string, or an air grab. */
+export type SpringThen = ComboPath | "grab";
+
+/**
+ * Getting off the ground for something done there (see `takeOff`): a jump
+ * (or a run at a building's wall and up it), and once in place, the press.
+ */
+interface Sky {
+	t: number;
+	/** What it's for: an air string, a glide's, a wall's, one over someone lying down, or an air grab. */
+	then: "air" | "glide" | "wall" | "downed" | "grab";
+	path: ComboPath | null;
+	keep: number;
+	confirm: boolean;
+	spring: SpringThen | null;
+	/** Ticks to crouch charging the jump (0: it's already on its way up, or up). */
+	crouch: number;
+	/** Crouch and rise without coming their way (to glide in from where it is). */
+	still: boolean;
+	/** The way to the wall it runs up (along the ground), ticks to climb before the press, and ticks climbed. */
+	wall: { x: number; z: number } | null;
+	climb: number;
+	climbed: number;
+	leapt: boolean;
 }
 
 /** The strings a fighter with a set of moves can play, by where they're started (see `stringsFor`). */
@@ -27,6 +68,10 @@ export interface StringPools {
 	ground: readonly ComboPath[];
 	air: readonly ComboPath[];
 	run: readonly ComboPath[];
+	/** Started in a glide, on a wall, and in the air over someone lying down. */
+	glide: readonly ComboPath[];
+	wall: readonly ComboPath[];
+	downed: readonly ComboPath[];
 	/** The whole strings among them: nothing of theirs follows the last move (not just the start of a longer one). */
 	whole: readonly ComboPath[];
 }
@@ -45,6 +90,9 @@ export function stringsFor(set: Moveset | undefined): StringPools {
 			ground: all.filter((p) => p.context === "ground"),
 			air: all.filter((p) => p.context === "air"),
 			run: all.filter((p) => p.context === "run"),
+			glide: all.filter((p) => p.context === "glide"),
+			wall: all.filter((p) => p.context === "wall"),
+			downed: all.filter((p) => p.context === "downed"),
 			whole: all.filter((p) => isWhole(p, set)),
 		};
 		POOLS.set(set, pools);
@@ -83,6 +131,84 @@ export function runReach(move: MoveDef): number {
 	const hb = move.hitbox;
 	const far = Math.max(hb.at[2], hb.to ? hb.to[2] : hb.at[2]);
 	return (far + hb.radius + travel + 0.3) * 0.85;
+}
+
+/** Horizontal distance and height (theirs above ours) to the opponent. */
+function apart(self: Readonly<FighterState>, other: Readonly<FighterState>) {
+	const dx = other.pos.x - self.pos.x;
+	const dz = other.pos.z - self.pos.z;
+	return { dx, dz, across: Math.hypot(dx, dz), up: other.pos.y - self.pos.y };
+}
+
+/**
+ * Gliding, with them ahead and in a swoop's reach: near enough for the dive
+ * to get there before it's spent, and at an angle it aims at (see the
+ * Stoop's `dive.angles`, with a margin).
+ */
+export function inSwoop(self: Readonly<FighterState>, other: Readonly<FighterState>): boolean {
+	if (!self.gliding) return false;
+	const { dx, dz, across, up } = apart(self, other);
+	if (across < 1 || across > 5.2) return false;
+	const ahead = (dx * Math.sin(self.facing) + dz * Math.cos(self.facing)) / across;
+	// (Their middle, from the shoulder it leads with.)
+	const below = (Math.atan2(-(up - 0.2), across) * 180) / Math.PI;
+	return ahead > 0.85 && below > -25 && below < 45;
+}
+
+/**
+ * On a wall, with them behind (away from it) and within the reach of a kick
+ * back off it, turning, and the dive at them that follows (see Ricochet).
+ */
+export function inRicochet(self: Readonly<FighterState>, other: Readonly<FighterState>): boolean {
+	const w = self.wallRun;
+	if (!w) return false;
+	const { dx, dz, across, up } = apart(self, other);
+	if (across < 1 || across > 6.5) return false;
+	const behind = -(dx * w.x + dz * w.z) / across;
+	return behind > 0.2 && up < 1.5 && -up < across * 2.5 + 1;
+}
+
+/** Over someone lying open (see `lyingOpen`), high enough and near enough to come down on them (see Millstone). */
+export function overDowned(self: Readonly<FighterState>, other: Readonly<FighterState>): boolean {
+	const { across, up } = apart(self, other);
+	return lyingOpen(other) && !self.grounded && -up > 0.85 && across < 2.3;
+}
+
+/** In the air, near enough an opponent in the air to catch them with an air grab pressed now (it reaches a few frames on). */
+export function airGrabReach(self: Readonly<FighterState>, other: Readonly<FighterState>): boolean {
+	if (self.grounded || other.grounded) return false;
+	// Where they'll be, each to the other, as the hands come out.
+	const t = (PLUMMET.startup + 1) / 60;
+	const dx = other.pos.x - self.pos.x + (other.vel.x - self.vel.x) * t;
+	const dz = other.pos.z - self.pos.z + (other.vel.z - self.vel.z) * t;
+	const up = other.pos.y - self.pos.y + (other.vel.y - self.vel.y) * t;
+	const s = bodyScale(self.def);
+	return (
+		Math.hypot(dx, dz) < self.def.radius + other.def.radius + PLUMMET.reach * s - 0.1 &&
+		Math.abs(up) < PLUMMET.reachUp * s - 0.2
+	);
+}
+
+/** In the air, within reach of an air strike. */
+function airReach(self: Readonly<FighterState>, other: Readonly<FighterState>): boolean {
+	const { across, up } = apart(self, other);
+	return across < 2.2 && Math.abs(up) < 1.5;
+}
+
+/** The presses of a string. (Its name's first word, when it's where the string is started, isn't a button.) */
+function presses(path: ComboPath, keep: number, confirm: boolean): Press[] {
+	const run = path.context === "run";
+	return path.inputs
+		.replace(/^(air|run|glide|wall|downed) /, "")
+		.split(" ")
+		.slice(0, Math.max(1, keep))
+		.map((token, i) => ({
+			button: token.endsWith("P") ? Button.Punch : Button.Kick,
+			stick: token.startsWith("→") ? "toward" : token.startsWith("←") ? "back" : "neutral",
+			confirm: confirm && i > 0,
+			first: i === 0,
+			run: run && i === 0,
+		}));
 }
 
 /**
@@ -136,12 +262,19 @@ export class Hands {
 	runNear = RUN_NEAR;
 	/** Throwing what's held: chance per tick of letting fly once in range. */
 	throwChance = 0.06;
+	/** Getting off the ground for something done there (see `takeOff`). */
+	private sky: Sky | null = null;
 
-	constructor(private readonly rng: Rng) {}
+	constructor(
+		private readonly rng: Rng,
+		private readonly world?: Surroundings,
+	) {}
 
-	/** Busy with a plan (a string, a charge, a stomp or fetching something). */
+	/** Busy with a plan (a string, a charge, a stomp, something in the air, or fetching something). */
 	get busy(): boolean {
-		return this.queue.length > 0 || this.rest > 0 || this.charge !== null || this.stompPlan !== null;
+		return (
+			this.queue.length > 0 || this.rest > 0 || this.charge !== null || this.stompPlan !== null || this.sky !== null
+		);
 	}
 
 	get stomping(): boolean {
@@ -154,6 +287,7 @@ export class Hands {
 		this.rest = 0;
 		this.charge = null;
 		this.stompPlan = null;
+		this.sky = null;
 		this.fetching = -1;
 		this.pressedDuring = null;
 		this.walkedFrom.ticks = 0;
@@ -179,21 +313,76 @@ export class Hands {
 	 * first is only made if the one before it hit. A running string ("run
 	 * P P") starts with a sprint at them (see `runIn`).
 	 */
-	string(path: ComboPath, keep = Number.POSITIVE_INFINITY, confirm = false): void {
-		// (An air or running string's name starts "air" or "run": that's where it's done, not a button.)
-		const run = path.context === "run";
-		this.queue = path.inputs
-			.replace(/^(air|run) /, "")
-			.split(" ")
-			.slice(0, Math.max(1, keep))
-			.map((token, i) => ({
-				button: token.endsWith("P") ? Button.Punch : Button.Kick,
-				stick: token.startsWith("→") ? "toward" : token.startsWith("←") ? "back" : "neutral",
-				confirm: confirm && i > 0,
-				first: i === 0,
-				run: run && i === 0,
-			}));
+	string(path: ComboPath, keep = Number.POSITIVE_INFINITY, confirm = false, spring: SpringThen | null = null): void {
+		this.queue = presses(path, keep, confirm);
+		// Off the ground, and it lands: up off them (see SPRINGBOARD), and something more on the way down.
+		if (spring && path.context !== "ground" && path.context !== "run") {
+			this.queue.push({ button: Button.Jump, stick: "neutral", spring: true });
+			if (spring === "grab") this.queue.push({ button: Button.Grab, stick: "neutral", near: true });
+			else
+				this.queue.push(...presses(spring, Number.POSITIVE_INFINITY, confirm).map((p, i) => ({ ...p, near: i === 0 })));
+		}
 		this.starting = 0;
+	}
+
+	/**
+	 * Something done off the ground: an air string (`path` in the "air"
+	 * context), a swoop out of a glide ("glide"), a kick off a building's
+	 * wall ("wall"), a drop onto someone lying down ("downed"), or with
+	 * `grab`, an air grab. It crouches `crouch` ticks and jumps their way
+	 * (`still`: straight up), or with `wall`, runs that way to a wall, hops
+	 * onto it and runs up it `climb` ticks; then waits until they're where
+	 * that can reach them, and presses it. (With `crouch` 0 it's already on
+	 * its way up, or up.) Given up on landing, or if knocked out of it.
+	 */
+	takeOff(o: {
+		path?: ComboPath;
+		grab?: boolean;
+		crouch?: number;
+		still?: boolean;
+		wall?: { x: number; z: number } | null;
+		climb?: number;
+		keep?: number;
+		confirm?: boolean;
+		spring?: SpringThen | null;
+	}): void {
+		this.cancel();
+		const then =
+			o.grab || !o.path ? "grab" : o.path.context === "ground" || o.path.context === "run" ? "air" : o.path.context;
+		this.sky = {
+			t: 0,
+			then,
+			path: o.path ?? null,
+			keep: o.keep ?? Number.POSITIVE_INFINITY,
+			confirm: o.confirm ?? false,
+			spring: o.spring ?? null,
+			crouch: o.crouch ?? 0,
+			still: o.still ?? false,
+			wall: then === "wall" ? (o.wall ?? null) : null,
+			climb: o.climb ?? 10,
+			climbed: 0,
+			leapt: false,
+		};
+	}
+
+	/**
+	 * The nearest building wall within `within` metres with nothing else in
+	 * the way of getting to it, looking eight ways round from `toward`
+	 * (radians): the way to it, and how far. Null without one (or without a
+	 * way of telling).
+	 */
+	findWall(self: Readonly<FighterState>, toward: number, within = 7): { x: number; z: number; d: number } | null {
+		const world = this.world;
+		if (!world?.buildingAlong) return null;
+		let best: { x: number; z: number; d: number } | null = null;
+		for (let k = 0; k < 8; k++) {
+			const way = toward + (k * Math.PI) / 4;
+			const x = Math.sin(way);
+			const z = Math.cos(way);
+			const d = world.buildingAlong(self.pos, x, z, within);
+			if (d < (best?.d ?? within) && world.solidAlong(self.pos, x, z, within) >= d - 0.3) best = { x, z, d };
+		}
+		return best;
 	}
 
 	/** Grab, then finish with a throw (Punch) or a takedown (Kick). */
@@ -227,6 +416,7 @@ export class Hands {
 		if (carried) return carried;
 		if (this.charge) return this.charging(self, other);
 		if (this.stompPlan) return this.stompStep(self, other);
+		if (this.sky) return this.skyStep(self, other);
 		if (this.queue.length > 0 || this.rest > 0) return this.playString(self, other);
 		return null;
 	}
@@ -412,6 +602,104 @@ export class Hands {
 		return NEUTRAL;
 	}
 
+	/** The next tick of getting into the air for something, and doing it once there (see `takeOff`). */
+	private skyStep(self: Readonly<FighterState>, other: Readonly<FighterState>): InputFrame {
+		const s = this.sky as Sky;
+		s.t++;
+		const { dx, dz, across } = apart(self, other);
+		const d = across || 1;
+		const x = dx / d;
+		const z = dz / d;
+		const end = () => {
+			this.sky = null;
+			return NEUTRAL;
+		};
+		// (Knocked out of it, too long about it, no air moves left, or down again without it.)
+		if (self.action.kind !== "free" || s.t > 360 || self.airMoves >= MAX_AIR_MOVES) return end();
+		// (Off the ground before the jump, it isn't the jump: a step off a kerb, a stumble.)
+		if (!self.grounded) s.leapt ||= s.t > s.crouch;
+		else if (s.leapt) return end();
+		if (self.grounded) {
+			const wall = s.wall;
+			if (wall) {
+				// Run at the wall, and hop as it's reached (two ticks of Jump, and let go).
+				if (s.t > 150) return end();
+				const gap = this.world ? this.world.solidAlong(self.pos, wall.x, wall.z, 3) : 0;
+				return makeInput(wall.x, wall.z, gap < 1.1 && s.t % 30 < 2 ? Button.Jump : 0);
+			}
+			// Crouch for the jump (creeping their way, unless it's to stay put), then let go.
+			if (s.t > s.crouch + 4) return end();
+			return makeInput(s.still ? 0 : x, s.still ? 0 : z, s.t <= s.crouch ? Button.Jump : 0);
+		}
+		switch (s.then) {
+			case "wall": {
+				const on = self.wallRun;
+				if (!on) {
+					// Not on it yet: into it. (Come off it, or falling short of it: that's that.)
+					if (s.climbed > 0 || !s.wall || self.vel.y < -2) return end();
+					return makeInput(s.wall.x, s.wall.z, 0);
+				}
+				// Up it a way, then off it at them once they're behind, in reach (or before the wall runs out).
+				s.climbed++;
+				const late = s.climbed >= s.climb + 12 || self.wallTicks >= MOBILITY.wallRun.max - 3;
+				if (s.climbed < s.climb || (!late && !inRicochet(self, other))) return makeInput(on.x, on.z, 0);
+				return this.pressFromSky(self, other);
+			}
+			case "glide":
+				// Rising: as it was. Falling: gliding their way, and swooping once they're in reach.
+				if (inSwoop(self, other)) return this.pressFromSky(self, other);
+				if (self.vel.y > 0) return s.still ? NEUTRAL : makeInput(x, z, 0);
+				return makeInput(x, z, Button.Jump);
+			case "downed":
+				// Over them (or, near the top of the hop, as near over them as it's going to be): down onto them. (Up
+				// again, or never down: that's that.)
+				if (!lyingOpen(other) && other.action.kind !== "launched") return end();
+				if (overDowned(self, other) && (across < 1.6 || self.vel.y < 2)) return this.pressFromSky(self, other);
+				return makeInput(x, z, 0);
+			case "grab":
+				if (airGrabReach(self, other)) {
+					this.sky = null;
+					this.rest = 1;
+					return makeInput(0, 0, Button.Grab);
+				}
+				return makeInput(x, z, 0);
+			case "air":
+				if (airReach(self, other) && self.vel.y < 2) return this.pressFromSky(self, other);
+				return makeInput(x, z, 0);
+		}
+	}
+
+	/** In place, off the ground: the string it got up there for. */
+	private pressFromSky(self: Readonly<FighterState>, other: Readonly<FighterState>): InputFrame {
+		const s = this.sky as Sky;
+		this.sky = null;
+		if (!s.path) return NEUTRAL;
+		this.string(s.path, s.keep, s.confirm, s.spring);
+		return this.playString(self, other);
+	}
+
+	/**
+	 * A springboard (see SPRINGBOARD): Jump, as soon as the air strike it
+	 * follows has hit. Blocked, missed, or down already: the rest is given up.
+	 */
+	private springStep(self: Readonly<FighterState>): InputFrame {
+		const a = self.action;
+		const move = a.kind === "attack" ? MOVES[a.move as MoveId] : null;
+		if (move?.air && !self.grounded) {
+			if (a.landed && self.springs < SPRINGBOARD.most) {
+				this.queue.shift();
+				this.rest = 1;
+				this.pressedDuring = a;
+				this.waited = 0;
+				return makeInput(0, 0, Button.Jump);
+			}
+			// (Not hit yet: it still might.)
+			if (!a.connected && a.frame < move.startup + move.active) return NEUTRAL;
+		}
+		this.queue = [];
+		return NEUTRAL;
+	}
+
 	/**
 	 * Press the next button of the string as soon as the current move can
 	 * be followed up.
@@ -430,6 +718,20 @@ export class Hands {
 			this.pressedDuring = null;
 		}
 		if (next.run) return this.runIn(self, other, next);
+		if (next.spring) return this.springStep(self);
+		if (next.near) {
+			// Up off them: on the way down, in at them again once they're in reach.
+			if (a.kind !== "free" || self.grounded) {
+				this.queue = [];
+				return NEUTRAL;
+			}
+			const reach =
+				next.button === Button.Grab ? airGrabReach(self, other) : airReach(self, other) || overDowned(self, other);
+			if (!reach) {
+				const { dx, dz, across } = apart(self, other);
+				return makeInput(dx / (across || 1), dz / (across || 1), 0);
+			}
+		}
 		// Still carrying a run: a strike pressed now would be a running one, not the start of this string.
 		// Let it lapse first (it soon does, with Dodge let go).
 		if (next.first && a.kind === "free" && self.grounded && runUp(self) > 0) {

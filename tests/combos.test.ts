@@ -8,6 +8,7 @@ import type { SimEvent } from "../src/sim/events";
 import { type FighterState, runUp } from "../src/sim/fighter";
 import { Button, type InputFrame, makeInput, NEUTRAL } from "../src/sim/input";
 import { Sim } from "../src/sim/sim";
+import { cases, play, stage, tokensOf } from "./support/strings";
 
 const sims: Sim[] = [];
 afterEach(() => {
@@ -46,7 +47,7 @@ function ready(f: FighterState): boolean {
  */
 function perform(sim: Sim, path: ComboPath, p2: () => InputFrame = () => NEUTRAL): SimEvent[] {
 	const events: SimEvent[] = [];
-	const tokens = path.inputs.replace(/^(air|run) /, "").split(" ");
+	const tokens = tokensOf(path);
 	const [me, them] = sim.fighters;
 	let i = 0;
 	let rest = 0;
@@ -94,6 +95,8 @@ const strings = (context: ComboPath["context"]) =>
 const ground = strings("ground");
 const air = strings("air");
 const run = strings("run");
+/** Strings started gliding, on a wall or over someone lying down. */
+const elsewhere = [...strings("glide"), ...strings("wall"), ...strings("downed")];
 
 describe("move list", () => {
 	it("every move can be reached from a starter", () => {
@@ -121,10 +124,15 @@ describe("move list", () => {
 
 	it("every string says where it's started, in its inputs as well", () => {
 		for (const p of comboPaths()) {
-			expect(p.inputs.startsWith("air "), p.inputs).toBe(p.context === "air");
-			expect(p.inputs.startsWith("run "), p.inputs).toBe(p.context === "run");
+			const word = p.inputs.split(" ")[0] as string;
+			const said = ["air", "run", "glide", "wall", "downed"].includes(word) ? word : "ground";
+			expect(said, p.inputs).toBe(p.context);
+			// (Only the first button of a string says which way the stick points.)
+			for (const tok of tokensOf(p).slice(1)) expect(tok, p.inputs).toMatch(/^[PK]$/);
 		}
-		expect(run.length).toBeGreaterThan(0);
+		for (const context of ["run", "glide", "wall", "downed"] as const) {
+			expect(strings(context).length, context).toBeGreaterThan(0);
+		}
 	});
 
 	it("has directional starters for both buttons, and running ones apart from them", () => {
@@ -138,6 +146,32 @@ describe("move list", () => {
 			expect(Object.values(STARTERS.air)).not.toContain(id);
 			expect(MOVES[id].air).toBeFalsy();
 		}
+	});
+
+	it("starts each of the moves off the ground with its own: no starter is another's", () => {
+		const off = [
+			...Object.values(STARTERS.air),
+			...Object.values(STARTERS.airBack),
+			...Object.values(STARTERS.glide),
+			...Object.values(STARTERS.wall),
+			...Object.values(STARTERS.downed),
+		];
+		// The air ones, all of them, and none the same as another.
+		for (const id of off) expect(MOVES[id].air, id).toBe(true);
+		expect(new Set(off).size).toBe(off.length);
+		const standing = [...Object.values(STARTERS.ground.Punch), ...Object.values(STARTERS.ground.Kick)];
+		for (const id of [...standing, ...Object.values(STARTERS.run)]) expect(off).not.toContain(id);
+		// Each new starter is a move of its own, for one button.
+		expect(STARTERS.airBack).toEqual({ Punch: "skywardElbow" });
+		expect(STARTERS.glide).toEqual({ Punch: "stoop" });
+		expect(STARTERS.wall).toEqual({ Kick: "ricochet" });
+		expect(STARTERS.downed).toEqual({ Kick: "millstone" });
+		// And only Millstone is for someone lying down.
+		expect(
+			Object.values(MOVES)
+				.filter((m) => m.downed)
+				.map((m) => m.id),
+		).toEqual(["millstone"]);
 	});
 
 	it("names at least eight kung fu techniques", () => {
@@ -155,6 +189,20 @@ describe("move list", () => {
 		const events = perform(sim, path);
 		expect(of(events, "attack").map((e) => e.move)).toEqual(path.moves);
 	});
+
+	it.each([...air.filter(([, inputs]) => inputs.startsWith("air ←")), ...elsewhere])(
+		"%s: %s comes out as listed where it's started",
+		async (hero, _name, path) => {
+			// (Set up as connect.test.ts plays them: from a hop, gliding at them, off a wall, over them lying down.)
+			const way = cases(path)[0];
+			if (!way) throw new Error(`no way to play ${path.inputs}`);
+			const started: MoveId[] = [];
+			play(await stage(path.context, way.gap, hero), path, way.late, way.pressAt, (events) => {
+				for (const e of of([...events], "attack")) if (e.who === 0) started.push(e.move as MoveId);
+			});
+			expect(started).toEqual(path.moves);
+		},
+	);
 
 	it.each(air)("%s: %s comes out as listed in the air", async (hero, _name, path) => {
 		const sim = await duel(3, hero);
