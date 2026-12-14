@@ -1,8 +1,8 @@
-import { AI_LEVELS, AI_RANGE, AI_SHOWCASE, type AiLevel, type Difficulty } from "../../content/ai";
+import { AI_LEVELS, AI_RANGE, AI_SHOWCASE, type AiLevel, type AiOption, type Difficulty } from "../../content/ai";
 import { FLOW } from "../../content/flow";
 import { HURL, LEG_SMASH } from "../../content/grabs";
 import { type ComboPath, comboPaths, MOVES, type MoveDef, type MoveId, totalFrames } from "../../content/moves";
-import { CHARGE, POUNCE } from "../../content/power";
+import { CHARGE, CLAP, POUNCE } from "../../content/power";
 import { PROP_SPECS, THROW } from "../../content/props";
 import { GETUP, PARRY_TAP, PARRY_WINDOW } from "../combat";
 import type { ActionKind, ActionState, FighterState } from "../fighter";
@@ -89,6 +89,26 @@ class Sight {
 	}
 }
 
+/** What a fighter's habits come to, as numbers (see `Habits`). */
+export interface HabitsSnapshot {
+	guard: number;
+	strike: number;
+	grab: number;
+	dodge: number;
+	jump: number;
+	pounce: number;
+	heavy: number;
+}
+export const HABIT_KEYS: readonly (keyof HabitsSnapshot)[] = [
+	"guard",
+	"strike",
+	"grab",
+	"dodge",
+	"jump",
+	"pounce",
+	"heavy",
+];
+
 /**
  * The opponent's habits, as shares of what they choose to do, learned as
  * the fight goes on.
@@ -128,6 +148,20 @@ export class Habits {
 		this.wasGrounded = s.grounded;
 	}
 
+	/** What it has learned, to keep (a rival remembers a player from one fight to the next). */
+	snapshot(): HabitsSnapshot {
+		const { guard, strike, grab, dodge, jump, pounce, heavy } = this;
+		return { guard, strike, grab, dodge, jump, pounce, heavy };
+	}
+
+	/** Start from what was learned before (anything not a share from 0 to 1 is left as it is). */
+	restore(s: Partial<HabitsSnapshot>): void {
+		for (const k of HABIT_KEYS) {
+			const v = s[k];
+			if (typeof v === "number" && Number.isFinite(v) && v >= 0 && v <= 1) this[k] = v;
+		}
+	}
+
 	private bump(which: "guard" | "strike" | "grab" | "dodge" | "jump" | "pounce"): void {
 		const r = this.rate;
 		this.guard *= 1 - r;
@@ -156,27 +190,11 @@ interface Intent {
 }
 
 /** What a fighter showing off makes sure to get round to (see `showcase`). */
-const SHOW_PIECES = ["charge", "stomp", "pounce", "fetch", "jumpIn", "tear", "aerial", "runUp"] as const;
+const SHOW_PIECES = ["charge", "stomp", "pounce", "fetch", "jumpIn", "tear", "clap", "aerial", "runUp"] as const;
 /** And the ways of finishing a grab, each of which it gets round to (the super hurl whenever the meter's full). */
 const SHOW_FINISHES = ["finish:throw", "finish:takedown", "finish:hurl"] as const;
 
-type Option =
-	| "string"
-	| "rush"
-	| "grab"
-	| "charge"
-	| "stomp"
-	| "pounce"
-	| "fetch"
-	| "jumpIn"
-	| "tear"
-	| "aerial"
-	| "runUp"
-	| "approach"
-	| "hover"
-	| "back"
-	| "guard"
-	| "circle";
+type Option = AiOption;
 
 /** Ticks of reach a strike has, roughly, in metres between centres: hitbox, lunge and both bodies. */
 function reachOf(move: MoveDef): number {
@@ -295,10 +313,10 @@ export class FighterAI {
 
 	constructor(
 		seed: number,
-		difficulty: Difficulty = "normal",
+		difficulty: Difficulty | AiLevel = "normal",
 		private readonly world?: Surroundings,
 	) {
-		this.level = AI_LEVELS[difficulty];
+		this.level = typeof difficulty === "string" ? AI_LEVELS[difficulty] : difficulty;
 		this.rng = new Rng(seed ^ 0x5bd1e995);
 		this.hands = new Hands(this.rng);
 		this.habits = new Habits(this.level.learn);
@@ -313,8 +331,9 @@ export class FighterAI {
 		return `idle:${this.note}`;
 	}
 
-	setDifficulty(difficulty: Difficulty): void {
-		this.level = this.showing ? AI_SHOWCASE : AI_LEVELS[difficulty];
+	/** How good it is: one of the difficulties, or a level of its own (a named opponent's). */
+	setDifficulty(difficulty: Difficulty | AiLevel): void {
+		this.level = this.showing ? AI_SHOWCASE : typeof difficulty === "string" ? AI_LEVELS[difficulty] : difficulty;
 	}
 
 	get showcase(): boolean {
@@ -526,6 +545,15 @@ export class FighterAI {
 			else this.dodgeAt(self, seen, this.tick + Math.max(0, leapIn + 4), true);
 			return;
 		}
+		if (seen.kind === "clap" && !seen.connected && dist < CLAP.reach[1]) {
+			// Arms wide for a thunderclap: hit them out of it from close to, or brace for it (there's no telling when it comes).
+			this.reactedTo = seen.action;
+			if (!this.rng.chance(lv.defend)) return;
+			this.hands.cancel();
+			if (dist < 2.4 && this.rng.chance(0.6)) this.defence = this.press("jab", this.tick, this.tick + 2, 0, 0);
+			else this.defence = this.press("block", this.tick, this.tick + PARRY_TAP + 12, 0, 0);
+			return;
+		}
 		if (seen.kind === "stomp" && Math.hypot(dx, dz) < 3.2) {
 			this.reactedTo = seen.action;
 			if (!this.rng.chance(lv.defend)) return;
@@ -704,7 +732,8 @@ export class FighterAI {
 					this.defence = null;
 					return this.punishParry(self, other);
 				}
-				const stillComing = seen.kind === "attack" && !seen.connected;
+				// (A thunderclap being gathered is still coming for as long as it's held.)
+				const stillComing = (seen.kind === "attack" || seen.kind === "clap") && !seen.connected;
 				if (this.tick >= d.until && (!stillComing || d.kind === "parry")) {
 					this.defence = null;
 					return NEUTRAL;
@@ -894,6 +923,13 @@ export class FighterAI {
 				w.tear = 0.5 + agg;
 			}
 		}
+		// A thunderclap: from a little way off, more with a building behind them to send them through, or
+		// something in their hands to knock out of them; and up close with our back to a wall, to make room.
+		if (self.grounded && this.canClap(self)) {
+			if (dist > 3 && dist < CLAP.reach[1] * 0.75) {
+				w.clap = 0.12 * (0.5 + agg) * (drive ? 1.8 : 1) * (theyCarry ? 2.5 : 1) * (theyGuard ? 0.5 : 1);
+			} else if (close && cornered) w.clap = 0.3;
+		}
 		if (this.showcase) {
 			// Showing off in the air, from far enough off to have somewhere to glide to (and again, until a
 			// wall has been run up and the air torn through).
@@ -925,6 +961,11 @@ export class FighterAI {
 			}
 			if (w.string !== undefined && unplayed("string")) w.string *= 1.6;
 			if (w.rush !== undefined && unplayed("rush")) w.rush *= 1.6;
+		}
+		// Its own way of fighting (a named opponent's), on top of everything above.
+		const style = lv.style;
+		if (style) {
+			for (const [o, x] of Object.entries(w) as [Option, number][]) w[o] = x * (style[o] ?? 1);
 		}
 		return this.weighted(Object.entries(w) as [Option, number][]);
 	}
@@ -1011,6 +1052,19 @@ export class FighterAI {
 			}
 			case "tear":
 				return makeInput((seen.pos.x - self.pos.x) / dist, (seen.pos.z - self.pos.z) / dist, Button.Tear);
+			case "clap": {
+				// Up close it's a tap, to get them off us. From further off: held longer the further they are,
+				// and to full power (more often the better it is) when there's a building to put them through.
+				const drive = this.buildingBehind(seen.pos, seen.pos.x - self.pos.x, seen.pos.z - self.pos.z) < AI_RANGE.drive;
+				const full = dist > 3 && (drive || this.rng.chance(0.2 + 0.5 * lv.comboFinish));
+				const least = Math.min(
+					CLAP.max,
+					Math.max(0, Math.round(((dist - CLAP.reach[0] + 1.5) / (CLAP.reach[1] - CLAP.reach[0])) * CLAP.max)),
+				);
+				const hold = dist <= 3 ? 0 : full ? CLAP.max + 4 : this.rng.int(least, Math.max(least, CLAP.max - 8));
+				this.hands.chargeUp(Button.Clap, CLAP.startup + hold + 1);
+				return this.hands.play(self, other, props) ?? NEUTRAL;
+			}
 			case "fetch":
 				if (props) this.hands.fetching = this.hands.nearestLiftable(self, props, 9);
 				return this.hands.play(self, other, props) ?? NEUTRAL;
@@ -1043,6 +1097,11 @@ export class FighterAI {
 		const best = Math.max(...scored.map(([, x]) => x));
 		if (this.showcase) return this.freshString(pool);
 		return this.weighted(scored.map(([p, x]) => [p, x / best] as const));
+	}
+
+	/** Could it clap right now (the last one was long enough ago)? */
+	private canClap(self: Readonly<FighterState>): boolean {
+		return self.action.kind === "free" && (this.world?.tick ?? this.tick) >= self.clapRest;
 	}
 
 	/** Could it tear through right now (the last one was long enough ago)? */
@@ -1080,6 +1139,7 @@ export class FighterAI {
 		else if (a.kind === "pounce") shown.add("pounce");
 		else if (a.kind === "throwProp") shown.add("fetch");
 		else if (a.kind === "tear") shown.add(self.grounded ? "tear" : "tear:air");
+		else if (a.kind === "clap" && a.connected) shown.add("clap");
 		if (self.gliding) shown.add("aerial");
 		if (self.wallRun && self.wallTicks > 8) shown.add("wallRun");
 		if (a.runUp !== undefined) shown.add("runUp");

@@ -3,18 +3,29 @@ import { Sfx } from "./audio/sfx";
 import { DIFFICULTIES } from "./content/ai";
 import type { BenchOptions } from "./dev/bench";
 import { StatsOverlay } from "./dev/statsOverlay";
+import { Keeper } from "./progress/keeper";
+import { browserStore, readSetting } from "./progress/profile";
 import { GameView } from "./render/gameView";
+import { look, lookNamed, useLook } from "./render/look";
 import { AutoQuality, QUALITIES, QUALITY_CHOICES, type QualityChoice, type QualityName } from "./render/quality";
 import { DUMMY_MODES } from "./sim/ai/trainingDummy";
 import { showFatal } from "./ui/fatal";
 import { Hud } from "./ui/hud";
 import { ImpactFrame } from "./ui/impactFrame";
 import { Menu } from "./ui/menu";
+import { ProgressHud } from "./ui/progressHud";
 
 declare global {
 	interface Window {
 		/** Debug handle for the console and the browser tests. */
-		__fight?: { app: App; ready: true; sfx: Sfx; bench: (options?: BenchOptions) => Promise<string> };
+		__fight?: {
+			app: App;
+			ready: true;
+			sfx: Sfx;
+			/** The player's progress. */
+			keeper: Keeper;
+			bench: (options?: BenchOptions) => Promise<string>;
+		};
 	}
 }
 
@@ -37,10 +48,15 @@ function startingQuality(): QualityName {
 export async function startGame(progress: (done: number, doing: string) => void): Promise<void> {
 	const container = element("game");
 	const params = new URLSearchParams(location.search);
+	// (Settings and progress are kept in local storage, where the browser allows it.)
+	const store = browserStore();
 	// The graphics setting: the player's choice if they made one (or ?quality=low), otherwise found as it plays.
-	const asked = params.get("quality") ?? localStorage.getItem("fight.quality");
+	const asked = params.get("quality") ?? readSetting(store, "fight.quality");
 	const choice: QualityChoice = QUALITY_CHOICES.find((q) => q === asked) ?? "auto";
 	const auto = new AutoQuality(startingQuality());
+	// The look: ?look=comic or gritty, otherwise the player's choice, otherwise gritty. Fixed for the page.
+	useLook(lookNamed(params.get("look")) ?? lookNamed(readSetting(store, "fight.look")) ?? "gritty");
+	document.body.classList.add(`look-${look().hud}`);
 	progress(0.5, "Starting the graphics");
 	const view = await GameView.create(container, {
 		forceWebGL: params.has("webgl"),
@@ -65,6 +81,15 @@ export async function startGame(progress: (done: number, doing: string) => void)
 	});
 	app.restartListeners.push(() => sfx.reset());
 	const menu = new Menu(element("menu"), app);
+	// The player's progress: records, suits, today's fight, the ladder (?day=2026-12-14 pretends it's that day).
+	const day = params.get("day");
+	const keeper = new Keeper(
+		app,
+		store,
+		day && /^\d{4}-\d{2}-\d{2}$/.test(day) ? () => new Date(`${day}T12:00:00Z`) : undefined,
+	);
+	menu.keeper = keeper;
+	const progressHud = new ProgressHud(element("hud"), app, keeper);
 	menu.onMoveList = () => hud.toggleMoveList();
 	menu.onSound = (what) => sfx.ui(what);
 	menu.onQuality = () => {
@@ -72,9 +97,9 @@ export async function startGame(progress: (done: number, doing: string) => void)
 		view.setQuality(QUALITIES[q === "auto" ? auto.level : q]);
 	};
 	// Sound choices are remembered between visits.
-	app.settings.sound = localStorage.getItem("fight.sound") !== "off";
-	app.settings.music = localStorage.getItem("fight.music") !== "off";
-	app.settings.camera = localStorage.getItem("fight.camera") === "side" ? "side" : "chase";
+	app.settings.sound = readSetting(store, "fight.sound") !== "off";
+	app.settings.music = readSetting(store, "fight.music") !== "off";
+	app.settings.camera = readSetting(store, "fight.camera") === "side" ? "side" : "chase";
 	/** What the match was last heard doing, so each call sounds once. */
 	let heard = "";
 	const help = element("help");
@@ -87,6 +112,7 @@ export async function startGame(progress: (done: number, doing: string) => void)
 		lastFrame = clock;
 		if (stepped) view.setQuality(QUALITIES[stepped]);
 		hud.update(app.sim, gameDt);
+		progressHud.update(gameDt);
 		menu.update();
 		// The match's calls, and its music: playing while they fight, tenser in a deciding round or near the end.
 		const m = app.match;
@@ -136,7 +162,8 @@ export async function startGame(progress: (done: number, doing: string) => void)
 		if (app.mode !== "training") return;
 		if (e.code === "Backquote") void togglePanel();
 		else if (e.code === "KeyP") s.paused = !s.paused;
-		else if (e.code === "KeyN" && s.paused) app.stepOnce();
+		// (Not N, which it was: N is the thunderclap.)
+		else if (e.code === "Period" && s.paused) app.stepOnce();
 		else if (e.code === "KeyH") s.showHitboxes = !s.showHitboxes;
 		else if (e.code === "KeyR") void app.restart();
 		else if (/^Digit[1-5]$/.test(e.code)) s.opponent = DUMMY_MODES[Number(e.code.slice(5)) - 1] ?? s.opponent;
@@ -178,6 +205,7 @@ export async function startGame(progress: (done: number, doing: string) => void)
 		app,
 		ready: true,
 		sfx,
+		keeper,
 		bench: async (options) => {
 			const { benchText, runBench } = await import("./dev/bench");
 			return benchText(await runBench(app, options));

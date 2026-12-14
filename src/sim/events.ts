@@ -25,6 +25,7 @@ export type SimEvent =
 				| "explosion"
 				| "superHurl"
 				| "tear"
+				| "clap"
 				| "debris"
 				| "collapse";
 			damage: number;
@@ -44,7 +45,7 @@ export type SimEvent =
 			tick: number;
 			attacker: 0 | 1;
 			victim: 0 | 1;
-			move: MoveId | "stomp" | "thrownProp" | "explosion" | "tear" | "debris" | "collapse";
+			move: MoveId | "stomp" | "thrownProp" | "explosion" | "tear" | "clap" | "debris" | "collapse";
 			point: Vec3;
 			strength: number;
 	  }
@@ -74,6 +75,27 @@ export type SimEvent =
 	| { type: "pounce"; tick: number; who: 0 | 1 }
 	/** A tear-through dash setting off: from where, which way, and whether from the air. */
 	| { type: "tear"; tick: number; who: 0 | 1; point: Vec3; dirX: number; dirZ: number; air: boolean }
+	/** The arms going wide for a thunderclap (see CLAP). */
+	| { type: "clapStart"; tick: number; who: 0 | 1 }
+	/** One being held long enough to count for something (see CLAP.held). */
+	| { type: "clapCharge"; tick: number; who: 0 | 1 }
+	/**
+	 * The hands met: a shockwave leaves `point` along (dirX, dirZ). Power 0..1;
+	 * its front travels at `speed` (m/s) out to `reach` (metres), and stands
+	 * `height` above where it began.
+	 */
+	| {
+			type: "clap";
+			tick: number;
+			who: 0 | 1;
+			point: Vec3;
+			dirX: number;
+			dirZ: number;
+			power: number;
+			reach: number;
+			speed: number;
+			height: number;
+	  }
 	/** A car or van cut in two by one: which, and the way the cut ran. */
 	| { type: "propSliced"; tick: number; prop: number; point: Vec3; dirX: number; dirZ: number }
 	/** Came down hard from a jump or fall: strength 0..1. */

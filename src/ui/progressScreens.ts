@@ -1,0 +1,271 @@
+import type { App } from "../app";
+import { CHALLENGES, goalText, MEDALS } from "../content/challenges";
+import { type FighterDef, heroes } from "../content/fighters";
+import { RIVAL, ROSTER } from "../content/ladder";
+import { MOVES, type MoveId } from "../content/moves";
+import { rankName } from "../content/score";
+import { suitsFor, wearing } from "../content/suits";
+import { recentDays } from "../progress/daily";
+import type { Keeper } from "../progress/keeper";
+import { earnedSuits, meets, nextSuit, progressToward, streak } from "../progress/profile";
+import { TRIALS } from "../progress/trial";
+import type { HabitsSnapshot } from "../sim/ai/fighterAI";
+import { keysOf, points } from "./progressHud";
+
+/**
+ * The menu screens for the player's progress: today's fight, the ladder,
+ * challenges and combo trials, records, choosing a suit, and the parts of
+ * the result screen that tell what a match earned. Plain HTML, as the rest
+ * of the menu is; `Menu` shows them and handles their buttons.
+ */
+
+export type Btn = (
+	label: string,
+	action: string,
+	opts?: { arg?: string; first?: boolean; on?: boolean; row?: string; disabled?: boolean },
+) => string;
+
+export const hex = (c: number) => `#${c.toString(16).padStart(6, "0")}`;
+const esc = (s: string) =>
+	s.replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c] ?? c);
+
+/** What the title screen says to someone coming back: today's fight, the run of days, the next suit. */
+export function titleGreeting(keeper: Keeper): string {
+	const p = keeper.profile;
+	const d = keeper.daily;
+	const hero = heroes()[d.hero].name;
+	const today = p.days[d.day];
+	const s = streak(p.played, keeper.today);
+	const lines = [
+		`<p class="today"><b>Today's fight</b> ${hero} against ${d.opponent.name} · ${d.twist.name}${
+			today ? ` · your best today ${points(today.best)}` : ""
+		}</p>`,
+	];
+	if (s.days > 1) lines.push(`<p>${s.days} days of fights in a row${s.today ? "" : ": keep it going today"}</p>`);
+	const next = nextSuit(p);
+	if (next) lines.push(`<p>Next suit: ${next.name} for ${next.hero} · ${progressToward(p, next.unlock)}</p>`);
+	if (!keeper.keeping) lines.push(`<p class="warn">This browser won't keep your progress between visits.</p>`);
+	return `<div class="menu-greet">${lines.join("")}</div>`;
+}
+
+/** Today's fight: who, which twist, how today has gone, and the calendar. */
+export function dailyScreen(keeper: Keeper, btn: Btn): string {
+	const p = keeper.profile;
+	const d = keeper.daily;
+	const hero = heroes()[d.hero].name;
+	const today = p.days[d.day];
+	const s = streak(p.played, keeper.today);
+	const cells = recentDays(keeper.today, 14)
+		.map((day) => {
+			const r = p.days[day];
+			const played = p.played.includes(day);
+			const cls = [r?.won ? "won" : r ? "lost" : played ? "played" : "", day === keeper.today ? "now" : ""]
+				.filter(Boolean)
+				.join(" ");
+			return `<i class="${cls}" title="${day}${r ? ` · best ${points(r.best)}` : ""}">${Number(day.slice(8))}</i>`;
+		})
+		.join("");
+	return `<div class="menu-panel"><h2>Today's fight · day ${d.number}</h2>
+		<p class="menu-note">You play <b>${hero}</b> against <b>${d.opponent.name}</b>. ${esc(d.opponent.line)}</p>
+		<p class="menu-note"><b>${d.twist.name}.</b> ${d.twist.line} One round, the same fight for everyone today. Play it as often as you like: your first try is kept, and your best.</p>
+		<p class="menu-note">${
+			today
+				? `Today: first try ${points(today.first)} · best ${points(today.best)} · ${today.tries} ${today.tries === 1 ? "try" : "tries"}`
+				: "Not played yet today."
+		}</p>
+		<div class="calendar">${cells}</div>
+		<p class="menu-note">${s.days > 0 ? `${s.days} ${s.days === 1 ? "day" : "days"} in a row (one day missed is forgiven).` : "Play on a few days running for a suit."}</p>
+		<nav class="row">${btn("Fight it", "playDaily", { first: true, row: "go" })}${btn("Back", "title", { row: "go" })}</nav></div>`;
+}
+
+/** What the rival's file says about the player, from their habits as she last saw them. */
+export function rivalFile(h: HabitsSnapshot | null): string[] {
+	if (!h) return [];
+	const out: string[] = [];
+	if (h.guard > 0.3) out.push("You hide behind your guard: she'll grab you out of it.");
+	if (h.strike > 0.62) out.push("You go for strikes first: she'll guard and make you pay.");
+	if (h.grab > 0.16) out.push("You reach for grabs: she'll strike as you do.");
+	if (h.dodge > 0.16) out.push("You dodge out of trouble.");
+	if (h.jump > 0.09) out.push("You like to jump in.");
+	if (h.pounce > 0.08) out.push("You pounce from range: she'll be ready for it.");
+	if (h.heavy > 0.2) out.push(`You charge one strike in ${Math.max(2, Math.round(1 / h.heavy))}: she'll parry it.`);
+	if (out.length === 0) out.push("Nothing to go on: you're hard to read.");
+	return out;
+}
+
+/** The ladder: the seven, how far up the player has been, and the rival's file. */
+export function ladderScreen(app: App, keeper: Keeper, hero: 0 | 1, btn: Btn): string {
+	const p = keeper.profile;
+	const rows = ROSTER.map((o, i) => {
+		const beaten = i < p.ladder.best;
+		return `<tr class="${beaten ? "beaten" : ""}"><td class="keys">${i + 1}</td><td><b>${o.name}</b> <small>${o.rating}${
+			o.rounds > 1 ? " · best of three" : ""
+		}</small><br><span>${esc(o.line)}</span></td></tr>`;
+	}).join("");
+	const file = rivalFile(p.rival.habits);
+	const met = p.rival.met;
+	const rival =
+		met > 0
+			? `<h2>${RIVAL.name}'s file on you</h2><p class="menu-note">Met ${met} ${met === 1 ? "time" : "times"}, beaten ${p.rival.beaten}.</p><ul class="file">${file.map((l) => `<li>${l}</li>`).join("")}</ul>`
+			: "";
+	const card = (def: FighterDef, i: number) =>
+		btn(def.name, "ladderHero", { arg: String(i), on: hero === i, row: "hero" });
+	return `<div class="menu-panel"><h2>The ladder</h2>
+		<p class="menu-note">Seven opponents, each with a way of fighting all their own. One round each, and the last is best of three. Lose one and the run is over; the score runs on from fight to fight.</p>
+		<table class="ladder">${rows}</table>
+		${rival}
+		<p class="menu-note">${p.ladder.runs > 0 ? `Best: ${p.ladder.best} of ${ROSTER.length} beaten · best run ${points(p.ladder.bestScore)} · ${p.ladder.cleared} cleared` : "Not climbed yet."}</p>
+		<div class="levels">${app.fighterDefs.map(card).join("")}</div>
+		<nav class="row">${btn("Start the climb", "startLadder", { first: true, row: "go" })}${btn("Back", "title", { row: "go" })}</nav></div>`;
+}
+
+/** Challenges, with their medals and what the next one takes, and the combo trials. */
+export function challengesScreen(keeper: Keeper, btn: Btn): string {
+	const p = keeper.profile;
+	const rows = CHALLENGES.map((c) => {
+		const m = p.medals[c.id]?.medal ?? 0;
+		const goal = m >= 3 ? "All three medals." : `${m > 0 ? "Next: " : ""}${goalText(c, m + 1)}.`;
+		return `<tr><td class="medal m${m}">${m > 0 ? MEDALS[m] : "–"}</td><td><b>${c.name}</b><br><span>${goal}</span></td></tr>`;
+	}).join("");
+	const medals = Object.values(p.medals).filter((m) => m.medal > 0).length;
+	const trials = TRIALS.map((t, i) =>
+		btn(`${p.trials.includes(t.inputs) ? "✓ " : ""}${keysOf(t.inputs)}`, "trial", {
+			arg: String(i),
+			row: `trials${Math.floor(i / 4)}`,
+		}),
+	).join("");
+	return `<div class="menu-panel"><h2>Challenges <small>${medals} of ${CHALLENGES.length} with a medal</small></h2>
+		<p class="menu-note">Done in any round against the AI: a match, today's fight or the ladder. Some need a harder opponent for the better medals.</p>
+		<table class="challenges">${rows}</table>
+		<h2>Combo trials <small>${p.trials.length} of ${TRIALS.length}</small></h2>
+		<p class="menu-note">Land each string of the move list on the practice dummy, whole, in one combo.</p>
+		<div class="trials">${trials}</div>
+		<nav class="row">${btn("Back", "title", { first: true, row: "go" })}</nav></div>`;
+}
+
+/** Records, totals, suits and the save code. */
+export function recordsScreen(app: App, keeper: Keeper, btn: Btn, note = ""): string {
+	const p = keeper.profile;
+	const r = p.records;
+	const row = (k: string, v: string) => `<tr><td class="keys">${k}</td><td>${v}</td></tr>`;
+	const records = [
+		row("Best round", points(r.bestRound)),
+		row("Best fight", points(r.bestFight)),
+		row("Longest combo", r.bestCombo > 0 ? `${r.bestCombo} hits` : "–"),
+		row("Hardest blow", r.hardest > 0 ? String(Math.round(r.hardest)) : "–"),
+		row("Fastest knockout", r.fastestKo > 0 ? `${r.fastestKo.toFixed(1)} s` : "–"),
+		row("Most buildings in a round", String(r.mostBuildings)),
+		row("Highest style rank", r.bestRank > 0 ? rankName(r.bestRank) : "–"),
+		row("Perfect rounds", String(r.perfects)),
+		row("Techniques landed", `${r.techniques.length} of ${Object.values(MOVES).filter((m) => m.technique).length}`),
+		row("Strings landed whole", `${r.strings.length}`),
+	].join("");
+	const wins = app.fighterDefs
+		.map((def) =>
+			row(
+				def.name,
+				(["easy", "normal", "hard"] as const)
+					.map((l) => {
+						const h = p.byHero[`${def.name}:${l}`];
+						return `${l} ${h ? `${h.won}/${h.played}` : "–"}`;
+					})
+					.join(" · "),
+			),
+		)
+		.join("");
+	const t = p.totals;
+	const totals = [
+		row("Fights", `${p.fights} (${p.wins} won)`),
+		row("Rounds", String(t.rounds)),
+		row("Knockouts", String(t.knockouts)),
+		row("Buildings gone through", String(t.buildings)),
+		row("Days played", String(p.played.length)),
+	].join("");
+	const earned = earnedSuits(p);
+	const suits = app.fighterDefs
+		.map((def) =>
+			row(
+				def.name,
+				suitsFor(def.name)
+					.map((s) => (earned.includes(s) ? s.name : `<s title="${progressToward(p, s.unlock)}">${s.name}</s>`))
+					.join(" · "),
+			),
+		)
+		.join("");
+	return `<div class="menu-panel"><h2>Records</h2><table>${records}</table>
+		<h2>Matches won</h2><table>${wins}</table>
+		<h2>All told</h2><table>${totals}</table>
+		<h2>Suits</h2><table>${suits}</table>
+		<p class="menu-note">${
+			keeper.keeping
+				? "Kept in this browser. To carry it to another, copy the save code and load it there."
+				: "This browser won't keep your progress between visits: copy the save code to keep it."
+		}${note ? ` <b>${esc(note)}</b>` : ""}</p>
+		<nav class="row">${btn("Back", "title", { first: true, row: "go" })}${btn("Copy save code", "copyCode", { row: "go" })}${btn("Load save code", "loadCode", { row: "go" })}</nav></div>`;
+}
+
+/** The suits of the hero being chosen: earned ones to pick from, the rest with what earns them. */
+export function suitPicker(keeper: Keeper, def: FighterDef, btn: Btn): string {
+	const p = keeper.profile;
+	const worn = keeper.suitOf(def.name);
+	const suits = suitsFor(def.name);
+	const buttons = suits
+		.map((s) => {
+			const have = meets(p, s.unlock);
+			const look = wearing(def, s).look;
+			return btn(
+				`<i class="swatch" style="--c:${hex(look.primary)};--a:${hex(look.accent)}"></i>${have ? s.name : `${s.name} <small>locked</small>`}`,
+				"suit",
+				{ arg: s.id, on: worn?.id === s.id, row: "suit", disabled: !have },
+			);
+		})
+		.join("");
+	const locked = suits.filter((s) => !meets(p, s.unlock));
+	const how = locked.map((s) => `${s.name}: ${progressToward(p, s.unlock)}`).join(" · ");
+	return `<h2>Suit</h2><div class="levels suits">${buttons}</div>${how ? `<p class="menu-note">${how}</p>` : ""}`;
+}
+
+/** What the match earned, for the result screen (score, records, medals, suits, today's fight, the ladder). */
+export function resultExtras(app: App, keeper: Keeper, btn: Btn): { body: string; nav: string } {
+	const last = keeper.last;
+	const m = app.match;
+	if (!last || !m || app.mode !== "match") return { body: "", nav: "" };
+	const rec = last.record;
+	const best = Math.max(0, ...rec.rounds.map((r) => r.bestRank));
+	const lines: string[] = [];
+	for (const r of last.news.records) lines.push(`<li class="new">New best · ${r}</li>`);
+	for (const md of last.news.medals) {
+		const c = CHALLENGES.find((x) => x.id === md.id);
+		if (c) lines.push(`<li class="medal m${md.medal}">${MEDALS[md.medal]} · ${c.name}</li>`);
+	}
+	for (const s of last.news.suits) lines.push(`<li class="new">New suit · ${s.name} for ${s.hero}</li>`);
+	for (const f of last.news.firsts.slice(0, 3)) {
+		const [kind, what] = f.split(":");
+		if (kind === "technique") lines.push(`<li>First time · ${MOVES[what as MoveId]?.name ?? what}</li>`);
+		else lines.push(`<li>First time · the whole of ${keysOf(what ?? "")}</li>`);
+	}
+	let extra = "";
+	let nav = "";
+	if (last.day) {
+		extra += `<p class="menu-note">${last.day.first ? "Your first try today: it's the one that's kept." : last.day.best ? "Your best today." : ""}</p>
+			<p class="share">${esc(last.day.share)}</p>`;
+		nav += btn("Copy result", "share", { row: "go" });
+	}
+	const run = app.ladder;
+	if (run) {
+		const next = ROSTER[run.rung + 1];
+		extra += `<p class="menu-note">Ladder: ${run.results.filter((r) => r.won).length} of ${ROSTER.length} beaten · run score ${points(run.score)}</p>`;
+		if (!run.over && next) {
+			extra += `<p class="menu-note">Next: <b>${next.name}</b>. ${esc(next.line)}</p>`;
+			if (next.rival) {
+				const file = rivalFile(keeper.profile.rival.habits);
+				if (keeper.profile.rival.met > 0) extra += `<ul class="file">${file.map((l) => `<li>${l}</li>`).join("")}</ul>`;
+			}
+		} else if (run.over && m.winner === 0) extra += `<p class="menu-note"><b>The ladder is yours.</b></p>`;
+	}
+	if (last.rival) extra += `<p class="menu-note">${RIVAL.name} has met you ${last.rival.met} times. She remembers.</p>`;
+	const body = `<p class="score">${points(rec.score)}<small>${best > 0 ? rankName(best) : ""}</small></p>${
+		lines.length ? `<ul class="news">${lines.join("")}</ul>` : ""
+	}${extra}`;
+	return { body, nav };
+}

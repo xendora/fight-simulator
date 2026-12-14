@@ -1,0 +1,204 @@
+import { float, sin, smoothstep, uniform, uv } from "three/tsl";
+import * as THREE from "three/webgpu";
+import { CLAP } from "../content/power";
+import type { SimEvent } from "../sim/events";
+import { look } from "./look";
+
+/** How many can be on their way at once (each fighter's, and one still fading). */
+const POOL = 3;
+/** Seconds a wave takes to fade once it has got as far as it goes. */
+const FADE = 0.18;
+/** How far below the hands it stands (to about the ground), metres. */
+const BELOW = 1.2;
+/** Ripples: each is this share of the front's distance out, and this bright. */
+const RIPPLES: readonly (readonly [number, number])[] = [
+	[1, 1],
+	[0.9, 0.5],
+	[0.79, 0.26],
+];
+
+interface Shown {
+	mesh: THREE.Mesh;
+	age: number;
+	/** Seconds it travels, how far it gets, how fast, how hard it was. */
+	life: number;
+	reach: number;
+	speed: number;
+	power: number;
+	height: number;
+}
+
+/**
+ * How strongly each mesh is drawn: its own number (`userData.strength`), so
+ * every wave shares one material and one shader.
+ */
+const strength = uniform(0).onObjectUpdate(({ object }) => (object?.userData.strength as number | undefined) ?? 0);
+
+/**
+ * A thunderclap's shockwave, to look at: a curved wall of pressure racing
+ * out from the hands the way they faced, spreading as it goes, with ripples
+ * following the front, thinning as it runs out of strength. The simulation's
+ * wave (`Sim.shockwaves`) is what hurls things; this is drawn where that is,
+ * from the same numbers (the `clap` event's speed, reach and height).
+ *
+ * Pooled: a few are built at the start and shown again, so a clap makes
+ * nothing mid-fight.
+ */
+export class Shockwaves {
+	readonly group = new THREE.Group();
+	private readonly waves: Shown[] = [];
+	private readonly material: THREE.MeshBasicNodeMaterial;
+
+	constructor() {
+		this.group.name = "shockwaves";
+		// (The gritty look: light, brighter than white so it blooms. The comic one: a pale sheet.)
+		const hot = look().overlays.bursts === "sparks";
+		const material = new THREE.MeshBasicNodeMaterial({
+			color: hot ? new THREE.Color(1, 0.95, 0.86).multiplyScalar(1.25) : new THREE.Color(0xe6f8ff),
+			transparent: true,
+			depthWrite: false,
+			side: THREE.DoubleSide,
+			blending: hot ? THREE.AdditiveBlending : THREE.NormalBlending,
+			fog: false,
+		});
+		// Across the arc (u) it fades out at both ends; up it (v) it is strongest low down and thins to nothing
+		// at the top; and it is ribbed, like air you can see.
+		const u = uv().x;
+		const v = uv().y;
+		const ends = smoothstep(0, 0.12, u).mul(smoothstep(0, 0.12, u.oneMinus()));
+		const rise = smoothstep(0, 0.04, v).mul(v.oneMinus().pow(0.9));
+		const ribs = sin(u.mul(90).add(v.mul(7)))
+			.mul(0.3)
+			.add(0.7);
+		// (Densest where it meets the street, so the front reads from behind and from above.)
+		const foot = float(1)
+			.sub(smoothstep(0.02, 0.24, v))
+			.mul(0.7);
+		// (Each ripple's own brightness is carried in the second uv channel.)
+		const ripple = uv(1).x;
+		// (Added light piles up where the ripples overlap, and blooms: it needs far less of it.)
+		material.opacityNode = ends
+			.mul(rise.mul(ribs).add(foot))
+			.mul(ripple)
+			.mul(strength)
+			.mul(hot ? 0.42 : 1)
+			.min(1);
+		this.material = material;
+		const geometry = arc();
+		for (let i = 0; i < POOL; i++) {
+			const mesh = new THREE.Mesh(geometry, material);
+			mesh.visible = false;
+			mesh.frustumCulled = false;
+			mesh.renderOrder = 6;
+			mesh.userData.strength = 0;
+			this.group.add(mesh);
+			this.waves.push({ mesh, age: 0, life: 0, reach: 1, speed: 1, power: 0, height: 1 });
+		}
+	}
+
+	handle(events: readonly SimEvent[]): void {
+		for (const e of events) {
+			if (e.type !== "clap") continue;
+			// One that's free, or else the one furthest gone.
+			let w = this.waves.find((x) => !x.mesh.visible);
+			if (!w) w = this.waves.reduce((a, b) => (a.age / a.life > b.age / b.life ? a : b));
+			w.age = 0;
+			w.reach = e.reach;
+			w.speed = e.speed;
+			w.life = e.reach / e.speed;
+			w.power = e.power;
+			w.height = e.height + BELOW;
+			w.mesh.position.set(e.point.x, e.point.y - BELOW, e.point.z);
+			w.mesh.rotation.y = Math.atan2(e.dirX, e.dirZ);
+			w.mesh.visible = true;
+			this.place(w);
+		}
+	}
+
+	/** Move every wave on by `dt` seconds of the game's clock. */
+	update(dt: number): void {
+		for (const w of this.waves) {
+			if (!w.mesh.visible) continue;
+			w.age += dt;
+			if (w.age >= w.life + FADE) {
+				w.mesh.visible = false;
+				continue;
+			}
+			this.place(w);
+		}
+	}
+
+	private place(w: Shown): void {
+		const out = Math.min(w.reach, Math.max(0.3, w.age * w.speed));
+		w.mesh.scale.set(out, w.height, out);
+		const left = 1 - (1 - CLAP.edge) * (out / w.reach);
+		const fade = w.age <= w.life ? 1 : Math.max(0, 1 - (w.age - w.life) / FADE);
+		// (Snaps in over the first few centimetres, so it doesn't start as a blob at the hands.)
+		const start = Math.min(1, out / 0.8);
+		w.mesh.userData.strength = (0.45 + 0.55 * w.power) * left * fade * start;
+	}
+
+	/** Show (or put away) one of them: for warming up, so its shader is built before a fight. */
+	showExtras(on: boolean): void {
+		const w = this.waves[0];
+		if (!w || (!on && w.life > 0 && w.age < w.life + FADE)) return;
+		w.mesh.visible = on;
+		w.mesh.userData.strength = on ? 0.01 : 0;
+	}
+
+	/** Out at once (a new fight). */
+	clear(): void {
+		for (const w of this.waves) {
+			w.mesh.visible = false;
+			w.life = 0;
+			w.age = 0;
+		}
+	}
+
+	dispose(): void {
+		this.waves[0]?.mesh.geometry.dispose();
+		this.material.dispose();
+	}
+}
+
+/**
+ * The shape, a metre out and a metre tall (it's scaled to the wave): a strip
+ * of an upright cylinder as wide as the wave spreads, leaning back toward
+ * its top like a bow wave, once for each ripple.
+ */
+function arc(): THREE.BufferGeometry {
+	const half = Math.atan(CLAP.spread);
+	const across = 48;
+	const upward = 8;
+	const positions: number[] = [];
+	const uvs: number[] = [];
+	const bright: number[] = [];
+	const index: number[] = [];
+	for (const [share, level] of RIPPLES) {
+		const base = positions.length / 3;
+		for (let j = 0; j <= upward; j++) {
+			const v = j / upward;
+			const r = share * (1 - 0.14 * v * v);
+			for (let i = 0; i <= across; i++) {
+				const u = i / across;
+				const a = -half + 2 * half * u;
+				positions.push(Math.sin(a) * r, v, Math.cos(a) * r);
+				uvs.push(u, v);
+				bright.push(level, 0);
+			}
+		}
+		for (let j = 0; j < upward; j++) {
+			for (let i = 0; i < across; i++) {
+				const a = base + j * (across + 1) + i;
+				const b = a + across + 1;
+				index.push(a, a + 1, b, a + 1, b + 1, b);
+			}
+		}
+	}
+	const g = new THREE.BufferGeometry();
+	g.setAttribute("position", new THREE.Float32BufferAttribute(positions, 3));
+	g.setAttribute("uv", new THREE.Float32BufferAttribute(uvs, 2));
+	g.setAttribute("uv1", new THREE.Float32BufferAttribute(bright, 2));
+	g.setIndex(index);
+	return g;
+}

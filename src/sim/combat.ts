@@ -14,6 +14,7 @@ import {
 } from "../content/moves";
 import { CHARGE, POUNCE, range, STOMP } from "../content/power";
 import { THROW } from "../content/props";
+import { gathering, holdClap, startClap } from "./clap";
 import type { SimEvent } from "./events";
 import {
 	ACTION_BUFFER_TICKS,
@@ -189,6 +190,9 @@ export function decide(f: FighterState, opp: FighterState, input: InputFrame, ct
 			if (b?.button === "Tear") {
 				// (On the ground or in the air alike.)
 				startTear(f, b.moveX, b.moveZ, ctx);
+			} else if (b?.button === "Clap") {
+				// (Feet on the ground: pressed in the air, it waits a moment for the landing.)
+				if (f.grounded) startClap(f, ctx);
 			} else if (b && (b.button === "Punch" || b.button === "Kick")) {
 				strikeFromBuffer(f, opp, ctx);
 			} else if (!f.grounded && b?.button === "Dodge") {
@@ -207,6 +211,8 @@ export function decide(f: FighterState, opp: FighterState, input: InputFrame, ct
 		case "guard": {
 			if (b?.button === "Tear") {
 				startTear(f, b.moveX, b.moveZ, ctx);
+			} else if (b?.button === "Clap" && f.grounded) {
+				startClap(f, ctx);
 			} else if (b && (b.button === "Punch" || b.button === "Kick")) {
 				strikeFromBuffer(f, opp, ctx);
 			} else if (b?.button === "Grab") {
@@ -295,6 +301,9 @@ export function decide(f: FighterState, opp: FighterState, input: InputFrame, ct
 				f.action = freeAction();
 				decide(f, opp, input, ctx);
 			}
+			break;
+		case "clap":
+			holdClap(f, isHeld(input, Button.Clap), ctx);
 			break;
 		case "dodge":
 			// A strike or grab can come straight out of the end of a dodge.
@@ -648,6 +657,9 @@ export function act(f: FighterState, input: InputFrame): Vec3 {
 		}
 		case "tear":
 			return tearMove(f);
+		case "clap":
+			// Planted where they stand.
+			return coast(f, 60);
 		case "launched":
 			return coast(f, 0);
 		case "knockdown":
@@ -797,6 +809,8 @@ export function tracksOpponent(f: FighterState): boolean {
 	if (a.kind === "free" && (f.gliding || f.wallRun)) return false;
 	if (a.kind === "free" || a.kind === "guard" || a.kind === "blockstun" || a.kind === "getup") return true;
 	if (a.charging) return true;
+	// (A thunderclap is aimed while it's gathered; once the hands are on their way in, it goes where it goes.)
+	if (a.kind === "clap") return gathering(f);
 	if (a.kind === "attack") return a.frame < Math.max(1, MOVES[a.move as MoveId].startup - 2);
 	if (a.kind === "grab") return a.frame < GRAB.startup - 1;
 	if (a.kind === "pounce") return a.frame < POUNCE.crouch;

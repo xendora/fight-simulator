@@ -1,5 +1,6 @@
 import * as THREE from "three/webgpu";
 import type { FittingKind } from "../content/city";
+import { look, muted } from "./look";
 
 /**
  * What is in a building's rooms, to look at: a sofa, a bed, a table, shelves
@@ -11,7 +12,15 @@ import type { FittingKind } from "../content/city";
  * Parts in a pale colour take the tint of the one drawn (the cloth of a
  * sofa, the paint on a door); wood, steel and the like are dark enough that
  * it hardly shows on them.
+ *
+ * In the gritty look every colour is muted (`muted`), a little more than
+ * most: worn rooms, not a catalogue.
  */
+
+/** A colour of the furniture's, as the look in use has it. */
+function tone(hex: number): number {
+	return look().shading === "pbr" ? muted(hex, 1.2) : hex;
+}
 
 type Part = readonly [x0: number, x1: number, y0: number, y1: number, z0: number, z1: number, color: number];
 
@@ -165,7 +174,7 @@ export function furnitureParts(kind: FittingKind): readonly FittingPart[] {
 				new THREE.Quaternion(),
 				new THREE.Vector3(x1 - x0, y1 - y0, z1 - z0),
 			),
-			color: new THREE.Color(hex),
+			color: new THREE.Color(tone(hex)),
 		}));
 		made.set(kind, list);
 	}
@@ -174,6 +183,11 @@ export function furnitureParts(kind: FittingKind): readonly FittingPart[] {
 
 /** The colours a fitting comes in (`ChunkDef.tint`): four for what's in a room, and the last for a street door. */
 export const FITTING_TINTS = [0xcbb89c, 0x8ea3b6, 0xb5665a, 0x7f9a7a, 0x33503f] as const;
+/** The colour of a fitting's tint (`ChunkDef.tint`), as the look in use has it. */
+export function fittingTint(i: number): number {
+	return tone(FITTING_TINTS[i] ?? (FITTING_TINTS[0] as number));
+}
+
 /** Which fittings take a tint: the rest are as they're made. */
 export const TINTED: Record<FittingKind, boolean> = {
 	sofa: true,

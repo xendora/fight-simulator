@@ -1,6 +1,7 @@
 import * as THREE from "three/webgpu";
 import { BLOOD, type Blood, STAIN } from "../anim/blood";
 import type { Terrain } from "../anim/terrain";
+import { look } from "./look";
 
 /** A splash of blood as seen from above: a ragged blot with a few spots thrown off it. Drawn once. */
 function splatTexture(): THREE.CanvasTexture {
@@ -58,25 +59,33 @@ export class BloodView {
 
 	constructor(private readonly blood: Blood) {
 		this.group.name = "blood";
+		// Comic: flat red paint. Gritty: lit, dark, and wet (glossy), so it sits in the light like the rest.
+		const gore = look().blood;
+		const stain = {
+			color: gore.stain,
+			alphaMap: splatTexture(),
+			transparent: true,
+			opacity: 0.92,
+			depthWrite: false,
+			polygonOffset: true,
+			polygonOffsetFactor: -3,
+		};
 		this.drops = new THREE.InstancedMesh(
 			new THREE.SphereGeometry(1, 6, 5),
-			new THREE.MeshBasicMaterial({ color: 0x9a1014 }),
+			gore.lit
+				? new THREE.MeshStandardMaterial({ color: gore.drop, roughness: gore.roughness })
+				: new THREE.MeshBasicMaterial({ color: gore.drop }),
 			BLOOD.maxDrops,
 		);
 		const flat = new THREE.PlaneGeometry(2, 2).rotateX(-Math.PI / 2);
 		this.stains = new THREE.InstancedMesh(
 			flat,
-			new THREE.MeshBasicMaterial({
-				color: 0x7a0c10,
-				alphaMap: splatTexture(),
-				transparent: true,
-				opacity: 0.92,
-				depthWrite: false,
-				polygonOffset: true,
-				polygonOffsetFactor: -3,
-			}),
+			gore.lit
+				? new THREE.MeshStandardMaterial({ ...stain, roughness: gore.roughness, metalness: 0 })
+				: new THREE.MeshBasicMaterial(stain),
 			BLOOD.maxStains,
 		);
+		this.stains.receiveShadow = gore.lit;
 		this.stains.renderOrder = 2;
 		// (One of each is always drawn, out of sight, so their shaders are ready before the first blow.)
 		this.m.makeScale(0, 0, 0);

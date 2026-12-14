@@ -1,3 +1,5 @@
+import type { RoundStats } from "./progress/tally";
+
 /**
  * A match: rounds, who has won how many, and what's going on right now
  * (the "Round 1… Fight!" intro, the fight, the moment after a knockout,
@@ -47,12 +49,16 @@ export interface RoundResult {
 	how: RoundEnd;
 	/** The winner took no damage at all. */
 	perfect: boolean;
+	/** What player 1 did in it, and their score (see `FightTally`). */
+	stats?: RoundStats;
 }
 
 /** What the match wants the app to do next, once a pause has run its course. */
 export type MatchStep = "startRound" | "showResult" | null;
 
 export class Match {
+	/** Rounds needed to win it: best of three, or a single round (today's fight, most of the ladder). */
+	readonly roundsToWin: number;
 	round = 1;
 	readonly wins: [number, number] = [0, 0];
 	phase: MatchPhase = "intro";
@@ -62,6 +68,10 @@ export class Match {
 	readonly results: RoundResult[] = [];
 	/** The match's winner, once it's over (null: drawn). */
 	winner: 0 | 1 | null = null;
+
+	constructor(roundsToWin: number = MATCH.roundsToWin) {
+		this.roundsToWin = Math.max(1, roundsToWin);
+	}
 
 	/** Are the fighters free to fight? (Not during the intro, or after the round is decided.) */
 	get fighting(): boolean {
@@ -122,7 +132,7 @@ export class Match {
 
 	private isOver(): boolean {
 		return (
-			this.wins[0] >= MATCH.roundsToWin || this.wins[1] >= MATCH.roundsToWin || this.results.length >= MATCH.maxRounds
+			this.wins[0] >= this.roundsToWin || this.wins[1] >= this.roundsToWin || this.results.length >= MATCH.maxRounds
 		);
 	}
 }

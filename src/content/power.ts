@@ -124,8 +124,8 @@ export const TEAR = {
 	/** What it breaks: everything within this far of its path (metres), and this far ahead of it. */
 	hole: 1.2,
 	ahead: 1.5,
-	/** Frames before it can be done again. */
-	rest: 80,
+	/** Frames before it can be done again (from the moment it sets off): two and a half seconds. */
+	rest: 150,
 	/** The opponent in its way: damage (units of X), how far they're knocked (along, up), and the freeze. */
 	damage: 2,
 	knock: [9, 6] as const,
@@ -159,4 +159,80 @@ export const CUT = {
 	clear: 0.12,
 	/** A part torn through again is shoved out of the way at this (m/s: along the dash, off to the side, up). */
 	shove: { along: 5, side: 4, up: 2.5 },
+} as const;
+
+/**
+ * The thunderclap: the Clap button, on the ground. The arms go wide, and
+ * for as long as the button is held power gathers (a tap is the weakest;
+ * `max` frames the strongest, and it goes off by itself then). The hands
+ * come together, and the clap throws a shockwave out ahead: a front that
+ * spreads as it travels and hurls whatever it reaches. The opponent is
+ * hurt and flung (a guard facing it takes a share and keeps their feet,
+ * unless the clap is near full power; a dodge takes nothing; so does a
+ * jump over it, or a wall it couldn't break). Crates, bins, benches and
+ * drums are thrown ahead of it, as dangerous as if they'd been thrown by
+ * hand; cars are shoved and dented; posts snap. Rubble lying in its way is
+ * swept off, furniture is sent flying, and the walls nearest are blown in
+ * (what that leaves unsupported comes down). Bystanders in its way are
+ * killed. All by how hard it was (0 to 1) and how far it has come.
+ */
+export const CLAP = {
+	/** Frames for the arms to go wide: the hold counts from the end of them. */
+	startup: 10,
+	/** Frames held to full power; and held this long, it shows (and sounds) that it's being charged. */
+	max: 54,
+	held: 8,
+	/** Frames from letting go to the hands meeting. */
+	swing: 6,
+	/** Frames after the clap before they can do anything else, weakest to strongest. */
+	recovery: [22, 34] as const,
+	/** Frames before the next, counted from the clap; one knocked out of them before the hands met costs `spoiled`. */
+	rest: 360,
+	spoiled: 150,
+	/** Where the hands meet: this far in front of the fighter, this high (metres, standard body). */
+	hands: [0.5, 1.25] as const,
+	/** How fast the front travels (m/s), and how far it gets (metres), weakest to strongest. */
+	speed: 28,
+	reach: [6, 15] as const,
+	/** How it spreads: this wide each side where it leaves the hands (metres), and that much more for every metre on (0.84: forty degrees each side). */
+	mouth: 0.7,
+	spread: 0.84,
+	/** How far above the hands it reaches (metres), weakest to strongest: jump higher than this and it passes underneath. */
+	height: [1.5, 2.6] as const,
+	/** What is left of its strength where it gives out. */
+	edge: 0.35,
+	/** The opponent: damage in units of X at the hands, weakest to strongest. */
+	damage: [1.2, 3.6] as const,
+	/** They're flung along it and up at this (m/s, before their weight). */
+	fling: [9, 20] as const,
+	lift: [5.5, 9.5] as const,
+	/** This strong or stronger, it goes through a guard. Weaker, a guard holds: a share gets through, and a shove. */
+	guardBreak: 0.85,
+	blockstun: 20,
+	shove: 7,
+	hitStop: [5, 12] as const,
+	/** The opponent is caught if the front finds them within this far of it (metres): they can't slip through it between two frames. */
+	catch: 0.6,
+	props: {
+		/** Thrown ahead of it and up at this (m/s). */
+		fling: [7, 18] as const,
+		up: [2.5, 6] as const,
+		/** Anything heavier than this (kg) is thrown that much less, though never less than `least` of it. */
+		heavy: 260,
+		least: 0.3,
+		/** What it does to a car, a post, a drum (units of X). */
+		damage: [1, 3] as const,
+	},
+	walls: {
+		/** It breaks standing walls within this far of the hands (metres), and no more than this many chunks of them. */
+		reach: [2.5, 11] as const,
+		most: [4, 48] as const,
+		/** Rubble, furniture and the pieces of wall it breaks leave at this (m/s). */
+		speed: [9, 20] as const,
+		up: [2, 5] as const,
+	},
+	/** Bystanders are thrown at this (m/s). */
+	crowd: [6, 11] as const,
+	/** A boundary wall it reaches with at least this much of its strength left cracks. */
+	cracks: 0.45,
 } as const;

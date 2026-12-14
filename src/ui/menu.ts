@@ -1,10 +1,40 @@
 import type { App } from "../app";
 import { DIFFICULTIES, type Difficulty } from "../content/ai";
 import type { FighterDef } from "../content/fighters";
+import { ROSTER } from "../content/ladder";
+import { wearing } from "../content/suits";
 import { MATCH } from "../match";
+import type { Keeper } from "../progress/keeper";
+import { browserStore, exportCode, importCode, writeSetting } from "../progress/profile";
+import { TRIALS } from "../progress/trial";
+import { LOOK_NAMES } from "../render/look";
 import { QUALITY_CHOICES } from "../render/quality";
+import {
+	type Btn,
+	challengesScreen,
+	dailyScreen,
+	ladderScreen,
+	recordsScreen,
+	resultExtras,
+	suitPicker,
+	titleGreeting,
+} from "./progressScreens";
 
-type Screen = "none" | "title" | "select" | "controls" | "options" | "pause" | "result";
+type Screen =
+	| "none"
+	| "title"
+	| "select"
+	| "controls"
+	| "options"
+	| "pause"
+	| "result"
+	| "daily"
+	| "ladder"
+	| "challenges"
+	| "records";
+
+/** Remember a setting, if this browser keeps anything. */
+const remember = (key: string, value: string) => writeSetting(browserStore(), key, value);
 
 /** Seconds a held direction on a gamepad waits before it repeats, and between repeats. */
 const PAD_REPEAT = { first: 0.4, next: 0.14 };
@@ -34,6 +64,7 @@ const CONTROLS: [string, string][] = [
 	["L", "Block (tap just before a hit lands to parry)"],
 	["Shift", "Dodge · keep it held and push a direction to sprint · in the air: stomp (hold for more power)"],
 	["U", "Tear through: a dash through whatever is in the way (walls, cars), on the ground or in the air"],
+	["N", "Thunderclap: a shockwave that hurls everything in front of you (hold to charge it)"],
 	["M", "Full move list"],
 	["Esc", "Pause"],
 ];
@@ -47,6 +78,7 @@ const PAD_CONTROLS: [string, string][] = [
 	["RB / RT", "Block"],
 	["LB", "Dodge / sprint / stomp"],
 	["LT", "Tear through"],
+	["R3", "Thunderclap (hold to charge)"],
 	["Start", "Pause"],
 ];
 
@@ -72,6 +104,12 @@ export class Menu {
 	onQuality: (() => void) | null = null;
 	/** Called to show or hide the full move list. */
 	onMoveList: (() => void) | null = null;
+	/** The player's progress (records, suits, today's fight, the ladder), once it's loaded. */
+	keeper: Keeper | null = null;
+	/** The hero chosen for a climb up the ladder. */
+	private ladderHero: 0 | 1 = 0;
+	/** A word for the records screen (the save code copied, or not). */
+	private note = "";
 
 	constructor(
 		el: HTMLElement,
@@ -120,11 +158,11 @@ export class Menu {
 			this.show("pause");
 		} else if (this.screen === "pause") this.act("resume");
 		else if (this.screen === "controls" || this.screen === "options") this.act("back");
-		else if (this.screen === "select") this.act("title");
+		else if (["select", "daily", "ladder", "challenges", "records"].includes(this.screen)) this.act("title");
 	}
 
 	private buttons(): HTMLButtonElement[] {
-		return [...this.el.querySelectorAll<HTMLButtonElement>("button")];
+		return [...this.el.querySelectorAll<HTMLButtonElement>("button:not([disabled])")];
 	}
 
 	/** Move the choice: to the next row of buttons (up and down), or along this row (left and right). */
@@ -216,11 +254,88 @@ export class Menu {
 				this.show("none");
 				void app.startMatch(this.hero, this.level);
 				break;
-			case "rematch":
+			case "rematch": {
+				const from = this.screen;
 				this.show("none");
-				if (app.mode === "cinematic") void app.startCinematic();
-				else void app.startMatch(app.playerHero, app.settings.difficulty);
+				// (From the pause menu on the ladder: this rung again, not the whole climb.)
+				if (from === "pause" && app.kind === "ladder") void app.retryRung();
+				else void app.rematch();
 				break;
+			}
+			case "daily":
+			case "ladder":
+			case "challenges":
+			case "records":
+				this.note = "";
+				this.show(what);
+				break;
+			case "playDaily":
+				if (!this.keeper) break;
+				this.show("none");
+				void app.startDaily(this.keeper.daily);
+				break;
+			case "ladderHero":
+				this.ladderHero = Number(arg) === 1 ? 1 : 0;
+				this.show("ladder");
+				this.el
+					.querySelector<HTMLButtonElement>(`button[data-do="ladderHero"][data-arg="${this.ladderHero}"]`)
+					?.focus();
+				break;
+			case "startLadder":
+				this.show("none");
+				void app.startLadder(this.ladderHero);
+				break;
+			case "nextRung":
+				this.show("none");
+				void app.nextRung();
+				break;
+			case "trial": {
+				const path = TRIALS[Number(arg)];
+				if (!path) break;
+				this.show("none");
+				void app.startTrial(path);
+				break;
+			}
+			case "nextTrial": {
+				const at = app.trial ? TRIALS.indexOf(app.trial.path) : -1;
+				const path = TRIALS[(at + 1) % TRIALS.length];
+				if (!path) break;
+				this.show("none");
+				app.settings.paused = false;
+				void app.startTrial(path);
+				break;
+			}
+			case "suit":
+				if (arg && this.keeper?.wear(arg)) {
+					this.show("select");
+					this.el.querySelector<HTMLButtonElement>(`button[data-do="suit"][data-arg="${arg}"]`)?.focus();
+				}
+				break;
+			case "share": {
+				const line = this.keeper?.last?.day?.share;
+				if (line) void navigator.clipboard?.writeText(line).catch(() => undefined);
+				break;
+			}
+			case "copyCode": {
+				if (!this.keeper) break;
+				const code = exportCode(this.keeper.profile);
+				const copied = navigator.clipboard?.writeText(code);
+				this.note = "Copied.";
+				if (!copied) this.note = "Couldn't copy it here.";
+				void copied?.catch(() => undefined);
+				this.show("records");
+				break;
+			}
+			case "loadCode": {
+				if (!this.keeper) break;
+				const code = window.prompt("Paste a save code:");
+				if (code === null) break;
+				const p = importCode(code);
+				if (p) this.keeper.replace(p);
+				this.note = p ? "Loaded." : "That isn't a save code.";
+				this.show("records");
+				break;
+			}
 			case "cinematic":
 				this.show("none");
 				void app.startCinematic();
@@ -237,10 +352,20 @@ export class Menu {
 			case "quality": {
 				const at = QUALITY_CHOICES.indexOf(app.settings.quality);
 				app.settings.quality = QUALITY_CHOICES[(at + 1) % QUALITY_CHOICES.length] ?? "auto";
-				localStorage.setItem("fight.quality", app.settings.quality);
+				remember("fight.quality", app.settings.quality);
 				this.onQuality?.();
 				this.show(this.screen);
 				this.el.querySelector<HTMLButtonElement>('button[data-do="quality"]')?.focus();
+				break;
+			}
+			case "look": {
+				// The look is fixed for the page: a new one is a reload (and it's remembered).
+				const at = LOOK_NAMES.indexOf(app.settings.look);
+				const next = LOOK_NAMES[(at + 1) % LOOK_NAMES.length] ?? "gritty";
+				remember("fight.look", next);
+				const url = new URL(location.href);
+				url.searchParams.delete("look");
+				location.replace(url.toString());
 				break;
 			}
 			case "moves":
@@ -255,14 +380,14 @@ export class Menu {
 				break;
 			case "camera":
 				app.settings.camera = app.settings.camera === "chase" ? "side" : "chase";
-				localStorage.setItem("fight.camera", app.settings.camera);
+				remember("fight.camera", app.settings.camera);
 				this.show(this.screen);
 				this.el.querySelector<HTMLButtonElement>('button[data-do="camera"]')?.focus();
 				break;
 			case "sound":
 			case "music": {
 				app.settings[what] = !app.settings[what];
-				localStorage.setItem(`fight.${what}`, app.settings[what] ? "on" : "off");
+				remember(`fight.${what}`, app.settings[what] ? "on" : "off");
 				this.show(this.screen);
 				this.el.querySelector<HTMLButtonElement>(`button[data-do="${what}"]`)?.focus();
 				break;
@@ -276,28 +401,31 @@ export class Menu {
 
 	private html(screen: Screen): string {
 		const app = this.app;
-		const btn = (
-			label: string,
-			action: string,
-			opts: { arg?: string; first?: boolean; on?: boolean; row?: string } = {},
-		) =>
-			`<button data-do="${action}"${opts.arg !== undefined ? ` data-arg="${opts.arg}"` : ""}${opts.first ? " data-first" : ""}${opts.row ? ` data-row="${opts.row}"` : ""}${opts.on ? ' class="on"' : ""}>${label}</button>`;
+		const btn: Btn = (label, action, opts = {}) =>
+			`<button data-do="${action}"${opts.arg !== undefined ? ` data-arg="${opts.arg}"` : ""}${opts.first ? " data-first" : ""}${opts.row ? ` data-row="${opts.row}"` : ""}${opts.on ? ' class="on"' : ""}${opts.disabled ? " disabled" : ""}>${label}</button>`;
+		const keeper = this.keeper;
 		switch (screen) {
 			case "title":
 				return `<div class="menu-title"><h1>FIGHT<br><span>SIMULATOR</span></h1>
-					<nav>${btn("Fight", "select", { first: true })}${btn("Training", "training")}${btn("Cinematic mode", "cinematic")}${btn("Controls", "controls")}${btn("Options", "options")}</nav>
+					${keeper ? titleGreeting(keeper) : ""}
+					<nav>${keeper ? btn("Today's fight", "daily", { first: true }) : ""}${btn("Fight", "select", { first: !keeper })}${
+						keeper ? `${btn("Ladder", "ladder")}${btn("Challenges", "challenges")}` : ""
+					}${btn("Training", "training")}${btn("Cinematic mode", "cinematic")}${keeper ? btn("Records", "records") : ""}${btn("Controls", "controls")}${btn("Options", "options")}</nav>
 					<p class="menu-hint">W S or ↑ ↓ to choose · Enter or J to pick · or use a gamepad</p></div>`;
 			case "select": {
 				const bar = (label: string, n: number) =>
 					`<div class="stat"><span>${label}</span><i>${"<b></b>".repeat(n)}${"<s></s>".repeat(5 - n)}</i></div>`;
-				const card = (def: FighterDef, i: number) => {
-					const info = BLURB[def.name] ?? { line: "", speed: 3, power: 3, health: 3 };
+				const card = (plain: FighterDef, i: number) => {
+					const info = BLURB[plain.name] ?? { line: "", speed: 3, power: 3, health: 3 };
+					// (In the suit they'll wear.)
+					const def = wearing(plain, keeper?.suitOf(plain.name));
 					return `<button class="hero${this.hero === i ? " on" : ""}" data-do="hero" data-arg="${i}" data-row="hero" style="--c:${hex(def.look.primary)};--a:${hex(def.look.accent)}"${this.hero === i ? " data-first" : ""}>
 						<strong>${def.name}</strong><em>${info.line}</em>
 						${bar("Speed", info.speed)}${bar("Power", info.power)}${bar("Health", info.health)}</button>`;
 				};
 				return `<div class="menu-panel"><h2>Choose your fighter</h2>
 					<div class="heroes">${app.fighterDefs.map(card).join("")}</div>
+					${keeper ? suitPicker(keeper, app.fighterDefs[this.hero], btn) : ""}
 					<h2>Opponent</h2>
 					<div class="levels">${DIFFICULTIES.map((d) => btn(d, "level", { arg: d, on: d === this.level, row: "level" })).join("")}</div>
 					<p class="menu-note">${LEVEL_NOTE[this.level]} Best of ${MATCH.roundsToWin * 2 - 1} rounds, ${MATCH.roundSeconds} seconds each.</p>
@@ -315,19 +443,34 @@ export class Menu {
 				const graphics = q === "auto" ? `auto (${app.view.quality.name})` : q;
 				return `<div class="menu-panel narrow"><h2>Options</h2>
 					<nav>${btn(`Graphics: ${graphics}`, "quality", { first: true })}${btn(
-						`Camera: ${app.settings.camera === "chase" ? "behind you" : "side on"}`,
-						"camera",
-					)}${btn(
+						`Look: ${app.settings.look === "gritty" ? "gritty" : "comic book"}`,
+						"look",
+					)}${btn(`Camera: ${app.settings.camera === "chase" ? "behind you" : "side on"}`, "camera")}${btn(
 						`Sound: ${app.settings.sound ? "on" : "off"}`,
 						"sound",
 					)}${btn(`Music: ${app.settings.music ? "on" : "off"}`, "music")}${btn("Back", "back")}</nav>
-					<p class="menu-note">Graphics on auto starts high and steps down if this machine can't keep up. Lower settings draw fewer pixels, then drop shadows and outlines; the fight itself is the same. The camera behind you keeps your fighter in view and forward is toward your opponent; side on frames both fighters.</p></div>`;
+					<p class="menu-note">Graphics on auto starts high and steps down if this machine can't keep up. Lower settings draw fewer pixels, then drop shadows and outlines; the fight itself is the same. Changing the look restarts the game. The camera behind you keeps your fighter in view and forward is toward your opponent; side on frames both fighters.</p></div>`;
 			}
-			case "pause":
+			case "pause": {
+				const restart =
+					app.mode === "trial"
+						? btn("Next trial", "nextTrial")
+						: app.mode === "cinematic" || (app.mode === "match" && app.kind === "match")
+							? btn("Restart match", "rematch")
+							: app.mode === "match"
+								? btn("Restart fight", "rematch")
+								: "";
 				return `<div class="menu-panel narrow"><h2>Paused</h2>
-					<nav>${btn("Resume", "resume", { first: true })}${btn("Controls", "controls")}${btn("Options", "options")}${
-						app.mode === "match" || app.mode === "cinematic" ? btn("Restart match", "rematch") : ""
-					}${btn("Quit to title", "title")}</nav></div>`;
+					<nav>${btn("Resume", "resume", { first: true })}${restart}${btn("Controls", "controls")}${btn("Options", "options")}${btn("Quit to title", "title")}</nav></div>`;
+			}
+			case "daily":
+				return keeper ? dailyScreen(keeper, btn) : "";
+			case "ladder":
+				return keeper ? ladderScreen(app, keeper, this.ladderHero, btn) : "";
+			case "challenges":
+				return keeper ? challengesScreen(keeper, btn) : "";
+			case "records":
+				return keeper ? recordsScreen(app, keeper, btn, this.note) : "";
 			case "result": {
 				const m = app.match;
 				if (!m) return "";
@@ -346,13 +489,33 @@ export class Menu {
 					.map((r, i) => {
 						const who = r.winner === null ? "Draw" : names[r.winner];
 						const how = r.how === "ko" ? "knockout" : r.how === "time" ? "on time" : "time ran out";
-						return `<tr><td class="keys">Round ${i + 1}</td><td>${who}${r.winner === null ? "" : ` · ${how}`}${r.perfect ? " · <b>perfect</b>" : ""}</td></tr>`;
+						const score = !watching && r.stats ? `<td class="num">${r.stats.score.toLocaleString("en")}</td>` : "";
+						return `<tr><td class="keys">Round ${i + 1}</td><td>${who}${r.winner === null ? "" : ` · ${how}`}${r.perfect ? " · <b>perfect</b>" : ""}</td>${score}</tr>`;
 					})
 					.join("");
+				const extras = keeper && !watching ? resultExtras(app, keeper, btn) : { body: "", nav: "" };
+				const against =
+					app.kind === "daily"
+						? `today's fight · ${app.twist.name}`
+						: app.kind === "ladder" && app.ladder
+							? `ladder, rung ${app.ladder.rung + 1}`
+							: `AI on ${app.settings.difficulty}`;
+				const run = app.ladder;
+				const go = watching
+					? btn("Watch again", "rematch", { first: true })
+					: app.kind === "daily"
+						? btn("Try again", "rematch", { first: true })
+						: app.kind === "ladder" && run
+							? !run.over
+								? btn(`Next: ${ROSTER[run.rung + 1]?.name ?? ""}`, "nextRung", { first: true })
+								: btn("New run", "rematch", { first: true })
+							: btn("Rematch", "rematch", { first: true });
+				const change = watching || app.kind !== "match" ? "" : btn("Change fighter", "select");
 				return `<div class="menu-panel narrow result ${watching || m.winner === 0 ? "won" : m.winner === 1 ? "lost" : ""}"><h1>${head}</h1>
-					<p class="menu-note">${names[0]} ${m.wins[0]} – ${m.wins[1]} ${names[1]} · ${watching ? "cinematic mode" : `AI on ${app.settings.difficulty}`}</p>
+					<p class="menu-note">${names[0]} ${m.wins[0]} – ${m.wins[1]} ${names[1]} · ${watching ? "cinematic mode" : against}</p>
+					${extras.body}
 					<table>${rounds}</table>
-					<nav>${btn(watching ? "Watch again" : "Rematch", "rematch", { first: true })}${watching ? "" : btn("Change fighter", "select")}${btn("Title", "title")}</nav></div>`;
+					<nav>${go}${extras.nav}${change}${btn("Title", "title")}</nav></div>`;
 			}
 			default:
 				return "";

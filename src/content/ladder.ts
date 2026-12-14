@@ -1,0 +1,220 @@
+import { AI_LEVELS, type AiLevel, type AiStyle, type Difficulty } from "./ai";
+import { type FighterDef, type HeroLook, heroes } from "./fighters";
+
+/**
+ * The ladder: a run of named opponents, each fighting their own way, from a
+ * reckless beginner to a rival who keeps a file on the player. Every one is
+ * one of the two heroes' bodies (the same moves, build and reach) in colours
+ * of their own, with an AI level and a style (see `AiStyle`).
+ */
+
+export interface Opponent {
+	id: string;
+	name: string;
+	/** Whose body they fight in: 0 Kestrel's, 1 Basalt's. */
+	body: 0 | 1;
+	/** One line on how they fight, and what beats it. */
+	line: string;
+	/** How they rate, for challenges and records (the level they're nearest). */
+	rating: Difficulty;
+	level: AiLevel;
+	/** Their colours, in both looks. */
+	colors: {
+		primary: number;
+		secondary: number;
+		accent: number;
+		cape: { color: number; lining: number };
+		gritty: { primary: number; secondary: number; accent: number; cape: { color: number; lining: number } };
+	};
+	/** Rounds to win against them (the last of the ladder is best of three). */
+	rounds: number;
+	/** Remembers the player from one fight to the next (see `Profile.rival`). */
+	rival?: boolean;
+}
+
+const with_ = (base: Difficulty, more: Partial<AiLevel>, style: AiStyle): AiLevel => ({
+	...AI_LEVELS[base],
+	...more,
+	style,
+});
+
+export const ROSTER: readonly Opponent[] = [
+	{
+		id: "tinder",
+		name: "Tinder",
+		body: 0,
+		line: "All gas. Comes straight at you and forgets to block: let them run onto a strike.",
+		rating: "easy",
+		level: with_("easy", { aggression: 0.8 }, { approach: 1.6, string: 1.3, rush: 1.4, guard: 0.4, hover: 0.4 }),
+		colors: {
+			primary: 0xe0582a,
+			secondary: 0x2a1a14,
+			accent: 0xffd24a,
+			cape: { color: 0xffd24a, lining: 0x9a5a10 },
+			gritty: {
+				primary: 0x8e4a2c,
+				secondary: 0x201612,
+				accent: 0xa89048,
+				cape: { color: 0x8a7238, lining: 0x3a2a12 },
+			},
+		},
+		rounds: 1,
+	},
+	{
+		id: "magpie",
+		name: "Magpie",
+		body: 0,
+		line: "Throws whatever is lying about, and keeps their distance to do it. Close in.",
+		rating: "easy",
+		level: with_("easy", { defend: 0.45, punish: 0.4 }, { fetch: 4, back: 1.5, hover: 1.3, approach: 0.7 }),
+		colors: {
+			primary: 0x1e2230,
+			secondary: 0xe8e8ee,
+			accent: 0x3ac0e0,
+			cape: { color: 0x101218, lining: 0x3ac0e0 },
+			gritty: {
+				primary: 0x1e2028,
+				secondary: 0x9a9ca2,
+				accent: 0x4a8494,
+				cape: { color: 0x14161a, lining: 0x2e5660 },
+			},
+		},
+		rounds: 1,
+	},
+	{
+		id: "bulwark",
+		name: "Bulwark",
+		body: 1,
+		line: "Hides behind a guard and waits for you to swing. A grab beats a guard.",
+		rating: "normal",
+		level: with_("normal", { aggression: 0.35, parry: 0.5 }, { guard: 2.4, back: 1.3, hover: 1.4, grab: 0.6 }),
+		colors: {
+			primary: 0x5a6a3a,
+			secondary: 0x2a2e22,
+			accent: 0xd8c890,
+			cape: { color: 0x2a2e22, lining: 0x5a6a3a },
+			gritty: {
+				primary: 0x4a5434,
+				secondary: 0x22241e,
+				accent: 0x9a9070,
+				cape: { color: 0x22241e, lining: 0x3a4228 },
+			},
+		},
+		rounds: 1,
+	},
+	{
+		id: "clamp",
+		name: "Clamp",
+		body: 1,
+		line: "Wants hold of you: grabs, pounces, throws you into walls. Strike first.",
+		rating: "normal",
+		level: with_("normal", { breakGrab: 0.6 }, { grab: 2.8, pounce: 3, approach: 1.3, string: 0.7 }),
+		colors: {
+			primary: 0x6a2a6a,
+			secondary: 0x1e141e,
+			accent: 0xe0e04a,
+			cape: { color: 0x1e141e, lining: 0x6a2a6a },
+			gritty: {
+				primary: 0x4a2a48,
+				secondary: 0x1a141a,
+				accent: 0x9e9a48,
+				cape: { color: 0x1a141a, lining: 0x3e2240 },
+			},
+		},
+		rounds: 1,
+	},
+	{
+		id: "comet",
+		name: "Comet",
+		body: 0,
+		line: "Never stands still: dashes through walls, drops out of the sky, stomps. Block, then punish.",
+		rating: "normal",
+		level: with_(
+			"normal",
+			{ reaction: [10, 13], aggression: 0.75 },
+			{ tear: 3, jumpIn: 2.2, stomp: 2.2, rush: 1.5, approach: 1.4, hover: 0.6 },
+		),
+		colors: {
+			primary: 0xe8e8f0,
+			secondary: 0x2a3a5a,
+			accent: 0x4aa0ff,
+			cape: { color: 0x4aa0ff, lining: 0x1a3a7a },
+			gritty: {
+				primary: 0xa0a2a8,
+				secondary: 0x22283a,
+				accent: 0x4a6e98,
+				cape: { color: 0x3a5478, lining: 0x1a2438 },
+			},
+		},
+		rounds: 1,
+	},
+	{
+		id: "rampart",
+		name: "Rampart",
+		body: 1,
+		line: "Hits like a falling wall, and knows where the walls are. Don't stand with your back to one.",
+		rating: "hard",
+		level: with_("hard", { parry: 0.45 }, { charge: 2.6, rush: 1.6, string: 1.3, hover: 0.7 }),
+		colors: {
+			primary: 0x8a8a80,
+			secondary: 0x2a2a28,
+			accent: 0xff4a3a,
+			cape: { color: 0x2a2a28, lining: 0xff4a3a },
+			gritty: {
+				primary: 0x6a6a62,
+				secondary: 0x222220,
+				accent: 0x9a3a30,
+				cape: { color: 0x222220, lining: 0x5a2420 },
+			},
+		},
+		rounds: 1,
+	},
+	{
+		id: "nightjar",
+		name: "Nightjar",
+		body: 0,
+		line: "Watches. Remembers. Keeps a file on you from every fight, and leans on what's in it.",
+		rating: "hard",
+		level: with_(
+			"hard",
+			{ reaction: [6, 8], defend: 0.92, parry: 0.7, punish: 0.95, breakGrab: 0.8, whim: 0.15, learn: 0.16 },
+			{ hover: 1.2, guard: 1.1 },
+		),
+		colors: {
+			primary: 0x2a2236,
+			secondary: 0x0e0c12,
+			accent: 0xb07aff,
+			cape: { color: 0x0e0c12, lining: 0xb07aff },
+			gritty: {
+				primary: 0x26222e,
+				secondary: 0x0e0c10,
+				accent: 0x7a5aa0,
+				cape: { color: 0x0e0c10, lining: 0x4a3666 },
+			},
+		},
+		rounds: 2,
+		rival: true,
+	},
+];
+
+export function opponentById(id: string): Opponent | undefined {
+	return ROSTER.find((o) => o.id === id);
+}
+
+/** The rival (the ladder's last opponent). */
+export const RIVAL = ROSTER.find((o) => o.rival) as Opponent;
+
+/** The fighter an opponent is: a hero's body and build, under their own name and colours. */
+export function opponentDef(o: Opponent): FighterDef {
+	const base = heroes()[o.body];
+	const c = o.colors;
+	const look: HeroLook = {
+		...base.look,
+		primary: c.primary,
+		secondary: c.secondary,
+		accent: c.accent,
+		cape: base.look.cape ? { ...base.look.cape, color: c.cape.color, lining: c.cape.lining } : undefined,
+		gritty: base.look.gritty ? { ...base.look.gritty, ...c.gritty } : undefined,
+	};
+	return { ...base, name: o.name, look };
+}

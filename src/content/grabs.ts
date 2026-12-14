@@ -119,6 +119,8 @@ export const SUPER_HURL = {
 	/** Frames of the swing before they're let go, and of the whole move (the thrower recovers after). */
 	release: 44,
 	duration: 68,
+	/** Frames before the next, counted from letting go, however full the meter is by then: ten seconds. */
+	rest: 600,
 	/** The swing starts slow and whips up: the turn made by frame f is (f / release) to this power. */
 	whip: 1.6,
 	/** The one swung moves no further than this in a frame (metres): fast, but never a leap. */

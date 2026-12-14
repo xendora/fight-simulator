@@ -9,18 +9,21 @@ import { newJoints } from "../anim/skeleton";
 import type { Terrain } from "../anim/terrain";
 import { bodyScale } from "../content/fighters";
 import type { MoveId } from "../content/moves";
-import { CHARGE, STOMP } from "../content/power";
+import { CHARGE, CLAP, STOMP } from "../content/power";
 import { type FighterState, fullJumpTicks } from "../sim/fighter";
 import { angleDelta } from "../sim/vec";
 import { CapeView } from "./capeView";
 import { ChargeGlow } from "./chargeGlow";
-import { HeroRig, toonRamp } from "./heroRig";
+import { HeroRig } from "./heroRig";
+import { look } from "./look";
 import { StunStars } from "./stunStars";
 
 /** The character controller keeps bodies this far off the ground; drop the drawing by the same. */
 const SKIN = 0.02;
 /** How far in front of the shoulders the chest surface is, standard body (a grip lands here). */
 const CHEST_DEPTH = 0.12;
+/** How much grime a suit gathers for each share of a fighter's health lost (gritty look: 1 is filthy). */
+const GRIME_PER_HEALTH = 1.2;
 /** How fast a held body snaps into the grabber's hands, and eases back to its real place after (1/s). */
 const ATTACH_IN = 30;
 const ATTACH_OUT = 10;
@@ -32,6 +35,9 @@ export class FighterView {
 	private readonly stars = new StunStars();
 	private readonly glow: ChargeGlow;
 	private readonly glowAt = new THREE.Vector3();
+	/** A second light, for the other hand of a thunderclap (which gathers in both). */
+	private readonly glowL: ChargeGlow;
+	private readonly glowLAt = new THREE.Vector3();
 	private pose: Readonly<Pose> | null = null;
 	private readonly bulk: number;
 	private readonly joints = newJoints();
@@ -64,11 +70,17 @@ export class FighterView {
 		this.rig.root.scale.setScalar(bodyScale(state.def));
 		this.rig.root.add(this.stars.group);
 		this.glow = new ChargeGlow(state.def.look.accent);
-		this.rig.root.add(this.glow.group);
+		this.glowL = new ChargeGlow(state.def.look.accent);
+		this.rig.root.add(this.glow.group, this.glowL.group);
 		const cape = state.def.look.cape;
 		if (cape) {
 			this.cape = new Cape({ length: cape.length, width: 0.9, flare: cape.flare });
-			this.capeView = new CapeView(this.cape, cape.color, cape.lining, toonRamp());
+			// (The gritty look has its own colours for it.)
+			const tone = look().shading === "pbr" ? (state.def.look.gritty?.cape ?? null) : null;
+			this.capeView = new CapeView(this.cape, tone?.color ?? cape.color, tone?.lining ?? cape.lining, tone !== null, {
+				width: (0.9 * 0.38 * (1 + cape.flare)) / 2,
+				length: cape.length,
+			});
 			this.loose.push(this.capeView.mesh);
 		}
 	}
@@ -81,6 +93,7 @@ export class FighterView {
 	showExtras(on: boolean): void {
 		this.stars.group.visible = on;
 		this.glow.group.visible = on;
+		this.glowL.group.visible = on;
 	}
 
 	/**
@@ -96,6 +109,8 @@ export class FighterView {
 		const fromX = -hit.dirX * c + hit.dirZ * s;
 		const fromZ = -hit.dirX * s - hit.dirZ * c;
 		this.rig.wound(hit.height / bodyScale(state.def), fromX, fromZ, damage);
+		// The suit wears it too: dust, scuffs and blood, more the more they've taken.
+		this.rig.grime += (damage / state.def.maxHp) * GRIME_PER_HEALTH;
 	}
 
 	/**
@@ -113,12 +128,14 @@ export class FighterView {
 		this.rig.root.scale.setScalar(bodyScale(state.def));
 		this.rig.flash(0);
 		this.rig.clearWounds();
+		this.rig.grime = 0;
 		this.joints.settled = false;
 		this.shift.x = 0;
 		this.shift.y = 0;
 		this.shift.z = 0;
 		this.stars.reset();
 		this.glow.reset();
+		this.glowL.reset();
 		this.cape?.reset();
 	}
 
@@ -151,13 +168,15 @@ export class FighterView {
 			this.tow = moving ? { x: root.position.x, y: root.position.y, z: root.position.z } : null;
 			this.stars.update(false, 0, dt);
 			this.glow.update(0, this.glowAt, dt);
-			this.rig.flash(state.hitStop > 0 ? 0.9 : 0);
+			this.glowL.update(0, this.glowLAt, dt);
+			const sting = look().overlays;
+			this.rig.flash(state.hitStop > 0 ? sting.bodyFlash : 0, sting.bodyFlashColor);
 			return;
 		}
 		const pose = this.animator.update(state, alpha, dt);
 		this.pose = pose;
 		this.rig.apply(pose);
-		this.stars.update(state.action.kind === "stunned", pose.hip[1] + 0.78, dt);
+		this.stars.update(state.action.kind === "stunned" && look().overlays.stunStars, pose.hip[1] + 0.78, dt);
 		this.updateGlow(state, dt);
 
 		root.position.add(this.attach);
@@ -165,7 +184,9 @@ export class FighterView {
 		// White flash on the victim for the freeze after a clean hit.
 		const kind = state.action.kind;
 		const flashing = state.hitStop > 0 && (kind === "hitstun" || kind === "launched" || kind === "knockdown");
-		this.rig.flash(flashing ? 0.9 : 0);
+		// (Comic: a white-out. Gritty: a warm sting across the body, under the sparks.)
+		const sting = look().overlays;
+		this.rig.flash(flashing ? sting.bodyFlash : 0, sting.bodyFlashColor);
 	}
 
 	/** Light on the striking fist or foot while charging, and through the swing of a charged strike. */
@@ -185,6 +206,15 @@ export class FighterView {
 			// (Fading out, it stays where the limb last was.)
 			if (level > 0) this.rig.localPosition(strikingLimb(a.move as MoveId), this.glowAt);
 		}
+		// A thunderclap gathers in both hands (a little even from a tap), and shows until they've met.
+		let both = 0;
+		if (a.kind === "clap" && !a.connected) {
+			both = 0.25 + 0.75 * (a.power ?? Math.min(1, (a.charge ?? 0) / CLAP.max));
+			this.rig.localPosition("fistR", this.glowAt);
+			this.rig.localPosition("fistL", this.glowLAt);
+			level = both;
+		}
+		this.glowL.update(both, this.glowLAt, dt);
 		this.glow.update(level, this.glowAt, dt);
 	}
 

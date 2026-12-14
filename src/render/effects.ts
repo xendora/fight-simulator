@@ -1,9 +1,11 @@
+import { abs, instancedDynamicBufferAttribute, mix, step, texture } from "three/tsl";
 import * as THREE from "three/webgpu";
 import { PROP_SPECS } from "../content/props";
 import type { SimEvent } from "../sim/events";
 import type { Sim } from "../sim/sim";
 import type { Vec3 } from "../sim/vec";
 import { DamageNumbers } from "./damageNumbers";
+import { look } from "./look";
 
 interface Burst {
 	root: THREE.Group;
@@ -107,12 +109,650 @@ const STYLES = {
 	smoke: { color: 0x2f2b28, core: 0x4a4540, size: 1.6, rays: 9, life: 1.1 },
 } satisfies Record<string, BurstStyle>;
 
+// ---------------------------------------------------------------------------
+// The gritty look's impacts: sparks, flashes, fire and embers (one additive
+// instanced mesh) and dust and smoke (one soft, blended one). Two meshes and
+// two shader programs for all of it, built once; a new burst only takes up
+// motes that already exist.
+
+/** Glowing motes (sparks, flashes, flames, embers) and soft ones (dust, smoke) about at once: the oldest give way. */
+const MAX_GLOWS = 512;
+const MAX_PUFFS = 320;
+
+/** One spark, flash, flame, ember or puff. */
+interface Mote {
+	x: number;
+	y: number;
+	z: number;
+	vx: number;
+	vy: number;
+	vz: number;
+	age: number;
+	life: number;
+	/** Size across at birth and at the end, m (a spark's is its width). */
+	from: number;
+	to: number;
+	/** Colour (linear; over 1 to catch the bloom) and opacity at full. */
+	r: number;
+	g: number;
+	b: number;
+	a: number;
+	/** Fall, m/s² (negative rises), and drag, 1/s. */
+	fall: number;
+	drag: number;
+	/** A puff's turn, and how fast it turns. */
+	rot: number;
+	spin: number;
+	/** Seconds of travel a spark is stretched over (0: a round sprite). */
+	streak: number;
+	/** Fades like dust (a quick swell, a long thinning) rather than burning out. */
+	soft: boolean;
+	/** How fast a soft one thins (higher: sooner). */
+	thin: number;
+	/** Drawn this far toward the camera (m), so a flash at a blow isn't buried in the body it hit. */
+	near: number;
+	/** Skips off the ground (sparks, embers) rather than resting on it. */
+	bounce: boolean;
+	/** Drawn as a ragged flame rather than a round glow (glowing motes only). */
+	flame: boolean;
+	/** The lowest it goes: the ground, or the floor it rose from. */
+	floor: number;
+}
+
+function blank(): Mote {
+	return {
+		x: 0,
+		y: 0,
+		z: 0,
+		vx: 0,
+		vy: 0,
+		vz: 0,
+		age: 0,
+		life: 1,
+		from: 1,
+		to: 1,
+		r: 1,
+		g: 1,
+		b: 1,
+		a: 1,
+		fall: 0,
+		drag: 0,
+		rot: 0,
+		spin: 0,
+		streak: 0,
+		soft: false,
+		thin: 1.6,
+		near: 0,
+		bounce: false,
+		flame: false,
+		floor: 0,
+	};
+}
+
+const BLANK: Readonly<Mote> = blank();
+
+/** Dust off the street and masonry (grey-brown), and the smoke of a fire (near black). */
+const DUST = 0x766d61;
+const SMOKE = 0x3a3531;
+const UP_A_LITTLE: Vec3 = { x: 0, y: 0.5, z: 0 };
+
+let glowTex: THREE.CanvasTexture | null = null;
+let puffTex: THREE.CanvasTexture | null = null;
+
+/** A soft round glow, brightest in the middle (in red: data, not colour). Drawn once and shared. */
+export function glowTexture(): THREE.CanvasTexture {
+	if (glowTex) return glowTex;
+	const size = 64;
+	const canvas = document.createElement("canvas");
+	canvas.width = size;
+	canvas.height = size;
+	const g = canvas.getContext("2d") as CanvasRenderingContext2D;
+	g.fillStyle = "#000";
+	g.fillRect(0, 0, size, size);
+	const c = size / 2;
+	const shade = g.createRadialGradient(c, c, 0, c, c, c);
+	shade.addColorStop(0, "#fff");
+	shade.addColorStop(0.12, "#e8e8e8");
+	shade.addColorStop(0.35, "#5a5a5a");
+	shade.addColorStop(0.65, "#141414");
+	shade.addColorStop(1, "#000");
+	g.fillStyle = shade;
+	g.fillRect(0, 0, size, size);
+	glowTex = new THREE.CanvasTexture(canvas);
+	return glowTex;
+}
+
+/**
+ * A puff of dust or smoke: a clump of soft lobes, lighter on top where the
+ * sky falls on it (rgb is that shading, alpha the cloud). Drawn once, seeded.
+ */
+export function puffTexture(): THREE.CanvasTexture {
+	if (puffTex) return puffTex;
+	const size = 128;
+	const canvas = document.createElement("canvas");
+	canvas.width = size;
+	canvas.height = size;
+	const g = canvas.getContext("2d") as CanvasRenderingContext2D;
+	let seed = 41;
+	const rand = () => {
+		seed = (seed * 16807) % 2147483647;
+		return seed / 2147483647;
+	};
+	const c = size / 2;
+	const lobe = (x: number, y: number, r: number, a: number) => {
+		const s = g.createRadialGradient(x, y, 0, x, y, r);
+		s.addColorStop(0, `rgba(255,255,255,${a})`);
+		s.addColorStop(0.55, `rgba(255,255,255,${a * 0.55})`);
+		s.addColorStop(1, "rgba(255,255,255,0)");
+		g.fillStyle = s;
+		g.fillRect(0, 0, size, size);
+	};
+	lobe(c, c, c * 0.9, 0.4);
+	for (let i = 0; i < 26; i++) {
+		const a = rand() * Math.PI * 2;
+		const d = Math.sqrt(rand()) * c * 0.5;
+		lobe(c + Math.cos(a) * d, c + Math.sin(a) * d, c * (0.14 + rand() * 0.3), 0.18 + rand() * 0.25);
+	}
+	// Wisps torn out of it, so no two puffs in a cloud read as the same ball.
+	g.globalCompositeOperation = "destination-out";
+	for (let i = 0; i < 14; i++) {
+		const a = rand() * Math.PI * 2;
+		const d = c * (0.35 + rand() * 0.4);
+		const x = c + Math.cos(a) * d;
+		const y = c + Math.sin(a) * d;
+		const r = c * (0.08 + rand() * 0.16);
+		const s = g.createRadialGradient(x, y, 0, x, y, r);
+		s.addColorStop(0, "rgba(0,0,0,0.55)");
+		s.addColorStop(1, "rgba(0,0,0,0)");
+		g.fillStyle = s;
+		g.fillRect(0, 0, size, size);
+	}
+	// Light from above: the underside darker, the cloud's alpha kept.
+	g.globalCompositeOperation = "source-atop";
+	const sky = g.createLinearGradient(0, 0, 0, size);
+	sky.addColorStop(0.15, "rgb(255,255,255)");
+	sky.addColorStop(0.6, "rgb(205,205,205)");
+	sky.addColorStop(1, "rgb(140,140,140)");
+	g.fillStyle = sky;
+	g.fillRect(0, 0, size, size);
+	puffTex = new THREE.CanvasTexture(canvas);
+	return puffTex;
+}
+
+/**
+ * A pool of motes drawn as one instanced quad each: camera-facing, or
+ * stretched along its flight. Colour and opacity are per instance (`tint`),
+ * written each frame with the matrices; the live motes are packed into the
+ * first instances, so the count drawn is the count alive.
+ */
+class Motes {
+	readonly mesh: THREE.InstancedMesh;
+	private readonly free: Mote[] = [];
+	private live: Mote[] = [];
+	private steal = 0;
+	private readonly tint: THREE.InstancedBufferAttribute;
+
+	constructor(max: number, glow: boolean) {
+		const geo = new THREE.PlaneGeometry(1, 1);
+		this.tint = new THREE.InstancedBufferAttribute(new Float32Array(max * 4), 4);
+		this.tint.setUsage(THREE.DynamicDrawUsage);
+		// (Typed loosely by three: it is a vec4 per instance.)
+		const tint = instancedDynamicBufferAttribute(this.tint, "vec4") as unknown as THREE.Node<"vec4">;
+		const material = new THREE.MeshBasicNodeMaterial({
+			transparent: true,
+			depthWrite: false,
+			side: THREE.DoubleSide,
+			blending: glow ? THREE.AdditiveBlending : THREE.NormalBlending,
+			// (Light added in the haze would light the haze: sparks keep their own colour.)
+			fog: !glow,
+		});
+		if (glow) {
+			// A round glow, or (opacity written negative) a ragged lick of flame: the puff's cloud, lit by its shading.
+			const puff = texture(puffTexture());
+			const flame = step(tint.w, 0);
+			material.colorNode = tint.xyz;
+			material.opacityNode = abs(tint.w).mul(mix(texture(glowTexture()).r, puff.a.mul(puff.r), flame));
+		} else {
+			const s = texture(puffTexture());
+			material.colorNode = tint.xyz.mul(s.rgb);
+			material.opacityNode = tint.w.mul(s.a);
+		}
+		this.mesh = new THREE.InstancedMesh(geo, material, max);
+		this.mesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+		this.mesh.frustumCulled = false;
+		this.mesh.renderOrder = glow ? 7 : 6;
+		this.mesh.name = glow ? "sparks" : "dust";
+		for (let i = 0; i < max; i++) {
+			this.free.push(blank());
+		}
+		this.pack(0);
+	}
+
+	/** A mote to set going (the oldest still going if all are). */
+	take(): Mote {
+		let m = this.free.pop();
+		if (m) this.live.push(m);
+		else {
+			m = this.live[this.steal % this.live.length] as Mote;
+			this.steal++;
+		}
+		Object.assign(m, BLANK);
+		return m;
+	}
+
+	/** Gone, all of them. */
+	clear(): void {
+		for (const m of this.live) this.free.push(m);
+		this.live.length = 0;
+		this.pack(0);
+	}
+
+	/**
+	 * Move every mote on and write where it's drawn.
+	 * @param e the camera's world matrix (its right, up and position)
+	 */
+	update(dt: number, e: ArrayLike<number>): void {
+		const rx = e[0] as number;
+		const ry = e[1] as number;
+		const rz = e[2] as number;
+		const ux = e[4] as number;
+		const uy = e[5] as number;
+		const uz = e[6] as number;
+		const cx = e[12] as number;
+		const cy = e[13] as number;
+		const cz = e[14] as number;
+		const mat = this.mesh.instanceMatrix.array as Float32Array;
+		const tint = this.tint.array as Float32Array;
+		let n = 0;
+		for (const m of this.live) {
+			m.age += dt;
+			if (m.age >= m.life) {
+				this.free.push(m);
+				continue;
+			}
+			if (dt > 0) {
+				const keep = Math.exp(-m.drag * dt);
+				m.vx *= keep;
+				m.vy = m.vy * keep - m.fall * dt;
+				m.vz *= keep;
+				m.x += m.vx * dt;
+				m.y += m.vy * dt;
+				m.z += m.vz * dt;
+				m.rot += m.spin * dt;
+				if (m.y < m.floor) {
+					m.y = m.floor;
+					if (m.bounce && m.vy < 0) {
+						m.vy *= -0.3;
+						m.vx *= 0.6;
+						m.vz *= 0.6;
+					} else m.vy = Math.max(0, m.vy);
+				}
+			}
+			const t = m.age / m.life;
+			const fade = m.soft ? Math.min(1, t / 0.1) * (1 - t) ** m.thin : (1 - t) * (1 - t);
+			const size = m.from + (m.to - m.from) * (1 - (1 - t) * (1 - t));
+			// Toward the camera.
+			let kx = cx - m.x;
+			let ky = cy - m.y;
+			let kz = cz - m.z;
+			const kl = Math.hypot(kx, ky, kz) || 1;
+			kx /= kl;
+			ky /= kl;
+			kz /= kl;
+			let px = m.x + kx * m.near;
+			let py = m.y + ky * m.near;
+			let pz = m.z + kz * m.near;
+			let ax: number;
+			let ay: number;
+			let az: number;
+			let bx: number;
+			let by: number;
+			let bz: number;
+			const speed = Math.hypot(m.vx, m.vy, m.vz);
+			const o = n * 16;
+			if (m.streak > 0 && speed > 0.5) {
+				// A streak along its flight, its head where it is: across it, the side facing the camera.
+				const len = Math.max(size * 2, speed * m.streak);
+				const dx = m.vx / speed;
+				const dy = m.vy / speed;
+				const dz = m.vz / speed;
+				let sx = dy * kz - dz * ky;
+				let sy = dz * kx - dx * kz;
+				let sz = dx * ky - dy * kx;
+				const sl = Math.hypot(sx, sy, sz);
+				if (sl < 0.05) {
+					sx = rx;
+					sy = ry;
+					sz = rz;
+				} else {
+					sx /= sl;
+					sy /= sl;
+					sz /= sl;
+				}
+				ax = sx * size;
+				ay = sy * size;
+				az = sz * size;
+				bx = dx * len;
+				by = dy * len;
+				bz = dz * len;
+				px -= bx * 0.5;
+				py -= by * 0.5;
+				pz -= bz * 0.5;
+			} else {
+				const cs = Math.cos(m.rot) * size;
+				const sn = Math.sin(m.rot) * size;
+				ax = rx * cs + ux * sn;
+				ay = ry * cs + uy * sn;
+				az = rz * cs + uz * sn;
+				bx = ux * cs - rx * sn;
+				by = uy * cs - ry * sn;
+				bz = uz * cs - rz * sn;
+			}
+			mat[o] = ax;
+			mat[o + 1] = ay;
+			mat[o + 2] = az;
+			mat[o + 3] = 0;
+			mat[o + 4] = bx;
+			mat[o + 5] = by;
+			mat[o + 6] = bz;
+			mat[o + 7] = 0;
+			mat[o + 8] = kx;
+			mat[o + 9] = ky;
+			mat[o + 10] = kz;
+			mat[o + 11] = 0;
+			mat[o + 12] = px;
+			mat[o + 13] = py;
+			mat[o + 14] = pz;
+			mat[o + 15] = 1;
+			const c = n * 4;
+			tint[c] = m.r;
+			tint[c + 1] = m.g;
+			tint[c + 2] = m.b;
+			tint[c + 3] = m.flame ? -m.a * fade : m.a * fade;
+			this.live[n++] = m;
+		}
+		this.live.length = n;
+		this.pack(n);
+	}
+
+	/** Draw the first `n` (one of no size when there are none, so its shader stays ready). */
+	private pack(n: number): void {
+		if (n === 0) {
+			(this.mesh.instanceMatrix.array as Float32Array).fill(0, 0, 16);
+			(this.tint.array as Float32Array).fill(0, 0, 4);
+		}
+		this.mesh.count = Math.max(1, n);
+		this.mesh.instanceMatrix.clearUpdateRanges();
+		this.mesh.instanceMatrix.addUpdateRange(0, Math.max(1, n) * 16);
+		this.mesh.instanceMatrix.needsUpdate = true;
+		this.tint.clearUpdateRanges();
+		this.tint.addUpdateRange(0, Math.max(1, n) * 4);
+		this.tint.needsUpdate = true;
+	}
+}
+
+const tone = new THREE.Color();
+const rnd = (a: number, b: number) => a + Math.random() * (b - a);
+
+/** The gritty look's impacts, by what happened. */
+class Grit {
+	readonly glows = new Motes(MAX_GLOWS, true);
+	readonly puffs = new Motes(MAX_PUFFS, false);
+	/** The camera's right and up, as of the last frame (a parry's ring of sparks lies across the view). */
+	private readonly right = new THREE.Vector3(1, 0, 0);
+	private readonly up = new THREE.Vector3(0, 1, 0);
+
+	update(dt: number, camera: THREE.Camera): void {
+		camera.updateMatrixWorld();
+		const e = camera.matrixWorld.elements;
+		this.right.set(e[0] as number, e[1] as number, e[2] as number);
+		this.up.set(e[4] as number, e[5] as number, e[6] as number);
+		this.glows.update(dt, e);
+		this.puffs.update(dt, e);
+	}
+
+	clear(): void {
+		this.glows.clear();
+		this.puffs.clear();
+	}
+
+	/** A mote of a colour (sRGB hex) at a brightness, at a point. */
+	private mote(pool: Motes, at: Vec3, hex: number, power: number, alpha: number, life: number): Mote {
+		const m = pool.take();
+		tone.setHex(hex);
+		m.r = tone.r * power;
+		m.g = tone.g * power;
+		m.b = tone.b * power;
+		m.a = alpha;
+		m.x = at.x;
+		m.y = at.y;
+		m.z = at.z;
+		m.life = life;
+		m.floor = Math.min(at.y, 0.02);
+		return m;
+	}
+
+	/** Sets a mote going: every way at once, leaning toward `dir` by `lean`. */
+	private fling(m: Mote, speed: number, dir: Vec3 | null, lean: number, upward = 0): void {
+		const u = Math.random() * 2 - 1;
+		const a = Math.random() * Math.PI * 2;
+		const s = Math.sqrt(1 - u * u);
+		let x = s * Math.cos(a);
+		let y = u + upward;
+		let z = s * Math.sin(a);
+		if (dir) {
+			x += dir.x * lean;
+			y += dir.y * lean;
+			z += dir.z * lean;
+		}
+		const l = Math.hypot(x, y, z) || 1;
+		m.vx = (x / l) * speed;
+		m.vy = (y / l) * speed;
+		m.vz = (z / l) * speed;
+	}
+
+	/** A brief white-hot flash at a point. */
+	flash(at: Vec3, size: number, hex: number, power: number, life: number): void {
+		const m = this.mote(this.glows, at, hex, power, 1, life);
+		m.from = size * 0.6;
+		m.to = size;
+		m.near = 0.35;
+		m.rot = Math.random() * 6.3;
+	}
+
+	/**
+	 * Sparks or grit flying off a blow: thin, fast, short-lived streaks,
+	 * glancing back off what was hit and out to the sides (`dir` is the way
+	 * the blow went), from all over the spot it landed.
+	 */
+	sparks(at: Vec3, count: number, speed: number, hex: number, power: number, dir: Vec3 | null, life = 0.18): void {
+		for (let i = 0; i < count; i++) {
+			const m = this.mote(this.glows, at, hex, power * rnd(0.55, 1.15), 1, life * rnd(0.55, 1.3));
+			this.fling(m, speed * rnd(0.35, 1.1), dir, -0.45, 0.3);
+			m.x += rnd(-0.07, 0.07);
+			m.y += rnd(-0.07, 0.07);
+			m.z += rnd(-0.07, 0.07);
+			m.from = m.to = rnd(0.01, 0.02);
+			m.streak = rnd(0.015, 0.03);
+			m.fall = 16;
+			m.drag = 3.5;
+			m.near = 0.15;
+			m.bounce = true;
+		}
+	}
+
+	/** Dust thrown up: soft clouds that swell, drift and thin out. */
+	dust(
+		at: Vec3,
+		count: number,
+		size: number,
+		speed: number,
+		hex: number,
+		alpha: number,
+		life: number,
+		dir: Vec3 | null = null,
+	): void {
+		for (let i = 0; i < count; i++) {
+			const shade = rnd(0.85, 1.12);
+			const m = this.mote(this.puffs, at, hex, shade, alpha * rnd(0.7, 1), life * rnd(0.7, 1.25));
+			this.fling(m, speed * rnd(0.3, 1), dir, 0.7, 0.5);
+			m.x += m.vx * 0.04;
+			m.y += m.vy * 0.04;
+			m.z += m.vz * 0.04;
+			m.from = size * rnd(0.3, 0.5);
+			m.to = size * rnd(1, 1.5);
+			m.drag = 2.6;
+			m.fall = -0.25;
+			m.soft = true;
+			m.rot = rnd(-0.5, 0.5);
+			m.spin = rnd(-0.4, 0.4);
+			m.floor = Math.min(at.y, 0) + m.from * 0.35;
+		}
+	}
+
+	/** A blow landing: a flash, a spray of sparks and grit, and a little dust. Hotter and bigger for a counter. */
+	hit(at: Vec3, scale: number, dir: Vec3 | null, counter: boolean): void {
+		const heat = counter ? 1.5 : 1;
+		this.flash(at, 0.55 * scale * heat, counter ? 0xffc89a : 0xfff0d8, 2.6 * heat, 0.06 + 0.03 * scale);
+		this.sparks(at, Math.round((5 + 8 * scale) * heat), 6 + 6 * scale, counter ? 0xffa45c : 0xffd7a0, 3.5 * heat, dir);
+		this.dust(at, Math.round(1 + 2 * scale), 0.6 * scale, 1.4, DUST, 0.45, 0.55);
+	}
+
+	/** A blow on a guard: duller, cooler sparks, and a dim flash. */
+	block(at: Vec3, scale: number, dir: Vec3 | null): void {
+		this.flash(at, 0.4 * scale, 0xcfd8e0, 1.1, 0.06);
+		this.sparks(at, Math.round(3 + 4 * scale), 3 + 4 * scale, 0xb9c2c8, 1.3, dir, 0.14);
+	}
+
+	/** A parry: a crisp bright flash and a short ring of sparks across the view. */
+	parry(at: Vec3, scale: number): void {
+		this.flash(at, 1.1 * scale, 0xffffff, 5, 0.1);
+		this.flash(at, 0.4 * scale, 0xffffff, 8, 0.05);
+		const n = 18;
+		for (let i = 0; i < n; i++) {
+			const a = (i / n) * Math.PI * 2 + rnd(-0.08, 0.08);
+			const m = this.mote(this.glows, at, 0xfff3e2, 4.5, 1, rnd(0.1, 0.15));
+			const c = Math.cos(a);
+			const s = Math.sin(a);
+			const v = 10 * scale * rnd(0.85, 1.1);
+			m.vx = (this.right.x * c + this.up.x * s) * v;
+			m.vy = (this.right.y * c + this.up.y * s) * v;
+			m.vz = (this.right.z * c + this.up.z * s) * v;
+			m.from = m.to = 0.018;
+			m.streak = 0.03;
+			m.drag = 7;
+			m.near = 0.3;
+		}
+	}
+
+	/** A knockout: a heavy burst of dust from the ground up, and the blow's own sparks. */
+	ko(at: Vec3, ground: number): void {
+		this.hit(at, 1.4, null, true);
+		const low = { x: at.x, y: ground + 0.3, z: at.z };
+		this.dust(low, 14, 2.2, 4.5, DUST, 0.6, 1.6, UP_A_LITTLE);
+		this.ring(low, 3.2, 1.2);
+	}
+
+	/** A ring of dust racing out low along the ground to `radius`. */
+	ring(at: Vec3, radius: number, life: number): void {
+		const n = Math.min(26, Math.round(10 + radius * 2.5));
+		const drag = 3;
+		for (let i = 0; i < n; i++) {
+			const a = (i / n) * Math.PI * 2 + rnd(-0.15, 0.15);
+			const r = radius * 0.12;
+			const p = { x: at.x + Math.cos(a) * r, y: at.y + 0.15, z: at.z + Math.sin(a) * r };
+			const m = this.mote(this.puffs, p, DUST, rnd(0.85, 1.1), rnd(0.4, 0.6), (0.7 + life * 1.5) * rnd(0.8, 1.2));
+			const v = radius * drag * 0.9 * rnd(0.85, 1.1);
+			m.vx = Math.cos(a) * v;
+			m.vz = Math.sin(a) * v;
+			m.vy = rnd(0.2, 0.8);
+			m.from = 0.3 + radius * 0.04;
+			m.to = 0.8 + radius * 0.14;
+			m.drag = drag;
+			m.fall = 0.6;
+			m.soft = true;
+			m.rot = rnd(-0.5, 0.5);
+			m.spin = rnd(-0.5, 0.5);
+			m.floor = at.y + m.from * 0.3;
+		}
+	}
+
+	/** A fireball: a white-hot core into the bloom, flames rolling up, and embers. */
+	fire(at: Vec3, scale: number): void {
+		for (let i = 0; i < 7; i++) {
+			// Two round and brief, the flash of it; the rest ragged and rolling up, the burning.
+			const round = i < 2;
+			const m = this.mote(
+				this.glows,
+				at,
+				0xffc078,
+				round ? rnd(5, 7) : rnd(2.5, 4),
+				1,
+				round ? rnd(0.12, 0.2) : rnd(0.3, 0.55),
+			);
+			this.fling(m, rnd(0.5, 2.5) * scale, null, 0, 0.6);
+			m.from = 0.6 * scale;
+			m.to = round ? 1.7 * scale : rnd(2.2, 3) * scale;
+			m.drag = 3;
+			m.fall = round ? 0 : -2.5;
+			m.near = 0.5;
+			m.rot = Math.random() * 6.3;
+			m.spin = rnd(-0.8, 0.8);
+			m.flame = !round;
+		}
+		for (let i = 0; i < 14; i++) {
+			const m = this.mote(this.glows, at, i % 2 ? 0xff6a22 : 0xff9238, rnd(2, 3.5), 1, rnd(0.45, 0.95));
+			this.fling(m, rnd(1.5, 4) * scale, null, 0, 0.8);
+			m.from = 0.5 * scale;
+			m.to = rnd(1.3, 2) * scale;
+			m.drag = 2.2;
+			m.fall = -3;
+			m.rot = Math.random() * 6.3;
+			m.spin = rnd(-1, 1);
+			m.flame = true;
+		}
+		for (let i = 0; i < Math.round(18 + 14 * scale); i++) {
+			const m = this.mote(this.glows, at, 0xff8a3a, rnd(3, 6), 1, rnd(0.8, 1.8));
+			this.fling(m, rnd(4, 13) * Math.sqrt(scale), null, 0, 0.7);
+			m.from = m.to = rnd(0.02, 0.035);
+			m.streak = 0.025;
+			m.fall = 5;
+			m.drag = 1.3;
+			m.bounce = true;
+		}
+	}
+
+	/** Smoke: dark, heavy and slow, rolling up and spreading. */
+	smoke(at: Vec3, scale: number, count = 14): void {
+		for (let i = 0; i < count; i++) {
+			const m = this.mote(this.puffs, at, SMOKE, rnd(0.75, 1.2), rnd(0.85, 1), rnd(3.5, 5.5) * Math.sqrt(scale));
+			m.thin = 0.9;
+			this.fling(m, rnd(0.6, 2) * scale, null, 0, 0.9);
+			m.from = rnd(0.6, 1) * scale;
+			m.to = rnd(2.6, 3.6) * scale;
+			m.drag = 1;
+			m.fall = -0.4;
+			m.soft = true;
+			m.rot = rnd(-0.5, 0.5);
+			m.spin = rnd(-0.3, 0.3);
+			m.floor = at.y;
+		}
+	}
+}
+
 const PUNCHES = ["POW!", "WHAM!", "BAM!", "THWACK!"];
 const KICKS = ["KRAK!", "WHAK!", "KA-THUD!", "BOOT!"];
 
-/** Comic-style impact bursts and camera shake, driven by simulation events. */
+/**
+ * Impacts and camera shake, driven by simulation events: comic star bursts,
+ * or in the gritty look sparks, flashes, dust, fire and smoke.
+ */
 export class Effects {
 	readonly group = new THREE.Group();
+	/** The gritty look's sparks and dust (null in the comic look, which has its star bursts). */
+	private readonly grit = look().overlays.bursts === "sparks" ? new Grit() : null;
+	/** The way a blow went (attacker to victim), for the spray off it. */
+	private readonly blow = { x: 0, y: 0, z: 0 };
 	private bursts: Burst[] = [];
 	/**
 	 * Bursts and ground marks that have finished, kept to be shown again:
@@ -138,13 +778,28 @@ export class Effects {
 	constructor() {
 		this.group.name = "effects";
 		this.group.add(this.numbers.group);
+		if (this.grit) this.group.add(this.grit.puffs.mesh, this.grit.glows.mesh);
+	}
+
+	/** The way from one fighter to the other, flat (null if they're on top of each other). */
+	private way(sim: Sim, from: 0 | 1, to: 0 | 1): Vec3 | null {
+		const a = sim.fighters[from].pos;
+		const b = sim.fighters[to].pos;
+		const x = b.x - a.x;
+		const z = b.z - a.z;
+		const l = Math.hypot(x, z);
+		if (l < 0.01) return null;
+		this.blow.x = x / l;
+		this.blow.z = z / l;
+		return this.blow;
 	}
 
 	handle(events: readonly SimEvent[], sim: Sim): void {
 		for (const e of events) {
 			switch (e.type) {
 				case "hit":
-					if (e.damage > 0) this.numbers.show(String(e.damage), e.point, e.counter ? "counter" : "hit", e.strength);
+					if (e.damage > 0 && look().overlays.numbers !== "off")
+						this.numbers.show(String(e.damage), e.point, e.counter ? "counter" : "hit", e.strength);
 					if (e.strength >= 0.7 && e.move !== "wallSlam") {
 						const kick = /kick|sweep|tail/i.test(e.move);
 						this.say(
@@ -156,11 +811,16 @@ export class Effects {
 						this.impact(e.point, e.strength);
 					}
 					if (sim.fighters[e.victim].koed) break;
-					this.spawn(e.point, e.counter ? STYLES.counter : STYLES.hit, 0.7 + e.strength * 0.8);
+					this.spawn(
+						e.point,
+						e.counter ? STYLES.counter : STYLES.hit,
+						0.7 + e.strength * 0.8,
+						this.way(sim, e.attacker, e.victim),
+					);
 					this.kick(0.08 + e.strength * 0.22 + (e.counter ? 0.1 : 0));
 					break;
 				case "block":
-					this.spawn(e.point, STYLES.block, 0.8 + e.strength * 0.5);
+					this.spawn(e.point, STYLES.block, 0.8 + e.strength * 0.5, this.way(sim, e.attacker, e.victim));
 					this.kick(0.04 + e.strength * 0.06);
 					break;
 				case "parry":
@@ -219,7 +879,13 @@ export class Effects {
 				}
 				case "ignite": {
 					const p = sim.props?.position(e.prop);
-					if (p) this.spawn({ x: p.x, y: p.y + 0.5, z: p.z }, STYLES.counter, 1.1);
+					if (!p) break;
+					const at = { x: p.x, y: p.y + 0.5, z: p.z };
+					if (this.grit) {
+						// Catching: a flare, and smoke beginning to pour off it.
+						this.grit.fire(at, 0.3);
+						this.grit.smoke(at, 0.45, 5);
+					} else this.spawn(at, STYLES.counter, 1.1);
 					break;
 				}
 				case "explosion": {
@@ -246,7 +912,7 @@ export class Effects {
 					this.kick(0.12 + 0.2 * e.strength);
 					break;
 				case "comboEnd":
-					if (e.bonus > 0) {
+					if (e.bonus > 0 && look().overlays.numbers !== "off") {
 						const v = sim.fighters[e.victim];
 						this.numbers.show(`+${e.bonus}`, { x: v.pos.x, y: v.pos.y + 1.7, z: v.pos.z }, "bonus", 1);
 					}
@@ -301,6 +967,25 @@ export class Effects {
 					);
 					this.kick(0.2);
 					break;
+				case "clap": {
+					// The hands meeting: a crack of light between them, dust off the ground ahead, and a jolt.
+					const p = e.power;
+					this.spawn(e.point, STYLES.block, 1 + 0.9 * p);
+					this.spawn(
+						{ x: e.point.x + e.dirX * 1.2, y: Math.max(0.15, e.point.y - 1.1), z: e.point.z + e.dirZ * 1.2 },
+						STYLES.dust,
+						1.2 + 1.6 * p,
+					);
+					this.kick(0.18 + 0.4 * p);
+					this.say(
+						{ x: e.point.x, y: e.point.y + 0.7, z: e.point.z },
+						["KRAKOOM!", "THOOOM!", "BWAMM!"],
+						"#dff6ff",
+						0.6 + 0.4 * p,
+					);
+					if (p >= 0.6) this.impact(e.point, p);
+					break;
+				}
 				case "propSliced":
 					this.say({ x: e.point.x, y: e.point.y + 1, z: e.point.z }, ["SLICE!", "SHINNG!"], "#e8e2d0", 1);
 					this.kick(0.35);
@@ -311,21 +996,25 @@ export class Effects {
 
 	/** A comic word out of a big moment (not too many at once: they'd bury the fight). */
 	private say(at: Vec3, words: readonly string[], fill: string, weight: number): void {
-		if (this.wordWait > 0) return;
+		if (this.wordWait > 0 || !look().overlays.words) return;
 		this.wordWait = 0.32;
 		this.numbers.word(words[Math.floor(Math.random() * words.length)] as string, at, fill, weight);
 	}
 
 	/** An impact frame: speed lines bursting from the blow (drawn over the game by whoever listens). */
 	private impact(at: Vec3, strength: number): void {
-		this.onImpact?.(at, strength);
+		if (look().overlays.impactFrame) this.onImpact?.(at, strength);
 	}
 
 	private kick(amount: number): void {
 		this.shake = Math.min(0.7, Math.max(this.shake, amount));
 	}
 
-	private spawn(at: Vec3, style: BurstStyle, scale: number): void {
+	private spawn(at: Vec3, style: BurstStyle, scale: number, dir: Vec3 | null = null): void {
+		if (this.grit) {
+			this.gritty(this.grit, at, style, scale, dir);
+			return;
+		}
 		const b = this.spareBursts.get(style)?.pop() ?? this.buildBurst(style);
 		b.root.position.set(at.x, at.y, at.z);
 		// A fresh scatter of rays each time.
@@ -343,6 +1032,44 @@ export class Effects {
 		b.root.scale.setScalar(b.size * 0.55);
 		b.root.visible = true;
 		this.bursts.push(b);
+	}
+
+	/** What a burst is in the gritty look: sparks, flashes, dust, fire or smoke. */
+	private gritty(grit: Grit, at: Vec3, style: BurstStyle, scale: number, dir: Vec3 | null): void {
+		switch (style) {
+			case STYLES.hit:
+				grit.hit(at, scale, dir, false);
+				break;
+			case STYLES.counter:
+				grit.hit(at, scale, dir, true);
+				break;
+			case STYLES.block:
+				grit.block(at, scale, dir);
+				break;
+			case STYLES.parry:
+				grit.parry(at, scale);
+				break;
+			case STYLES.ko:
+				grit.ko(at, at.y - 1.2);
+				break;
+			case STYLES.dust:
+				grit.dust(
+					at,
+					Math.min(16, Math.round(3 + 3 * scale)),
+					0.5 + 0.55 * scale,
+					1.2 + 1.4 * scale,
+					DUST,
+					0.5,
+					0.9 + 0.35 * scale,
+				);
+				break;
+			case STYLES.fire:
+				grit.fire(at, scale);
+				break;
+			case STYLES.smoke:
+				grit.smoke(at, scale);
+				break;
+		}
 	}
 
 	private buildBurst(style: BurstStyle): Burst {
@@ -388,6 +1115,11 @@ export class Effects {
 
 	/** A ring racing out across the ground to the shockwave's reach. */
 	private wave(at: Vec3, radius: number, life: number): void {
+		if (this.grit) {
+			// (In the gritty look, a low ring of dust.)
+			this.grit.ring(at, radius, life);
+			return;
+		}
 		const m = this.spareMarks.wave.pop() ?? this.buildMark("wave");
 		m.mesh.position.set(at.x, at.y + 0.04, at.z);
 		m.mesh.scale.set(radius * 0.15, 1, radius * 0.15);
@@ -471,6 +1203,7 @@ export class Effects {
 		this.wordWait -= dt;
 		this.updateMarks(dt);
 		this.numbers.update(dt);
+		this.grit?.update(dt, camera);
 		for (const b of this.bursts) {
 			b.age += dt;
 			const t = Math.min(1, b.age / b.life);
@@ -498,6 +1231,7 @@ export class Effects {
 	warmUp(at: Vec3): void {
 		for (const style of Object.values(STYLES)) for (let i = 0; i < 3; i++) this.spawn(at, style, 1);
 		for (let i = 0; i < 2; i++) this.wave(at, 1, 0.1);
+		// (The gritty look's motes are two meshes, always drawn: spawning one of each shows them.)
 		for (let i = 0; i < 3; i++) this.craterAt(at, 0.01);
 		this.numbers.warmUp(at);
 	}
@@ -511,6 +1245,7 @@ export class Effects {
 		}
 		this.marks = [];
 		this.numbers.clear();
+		this.grit?.clear();
 		this.shake = 0;
 	}
 }

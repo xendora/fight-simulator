@@ -214,6 +214,147 @@ body {
 	display: block;
 }
 
+/* The moves that rest between uses (tear through, thunderclap, super hurl): an icon each, under the bars. */
+.hud-powers {
+	display: flex;
+	gap: 16px;
+	margin-top: 10px;
+	padding-bottom: 12px;
+}
+
+.hud-side.p2 .hud-powers {
+	flex-direction: row-reverse;
+}
+
+.hud-power {
+	--left: 0;
+	--fill: 1;
+
+	position: relative;
+	display: grid;
+	place-items: center;
+	width: 40px;
+	height: 40px;
+	color: #ffd34d;
+	background: #1a1c22;
+	border: 2px solid #000;
+	border-radius: 7px;
+	box-shadow: 2px 2px 0 #000;
+}
+
+.hud-power svg {
+	position: relative;
+	width: 26px;
+	height: 26px;
+	fill: none;
+	stroke: currentcolor;
+	stroke-width: 2.4;
+	stroke-linecap: round;
+	stroke-linejoin: round;
+}
+
+/* How full the super meter is, rising in the hurl's icon. */
+.hud-power-fill {
+	position: absolute;
+	inset: auto 0 0;
+	height: calc(var(--fill) * 100%);
+	border-radius: 0 0 5px 5px;
+	background: rgb(242 182 50 / 0%);
+}
+
+.hud-power.locked .hud-power-fill {
+	background: rgb(242 182 50 / 34%);
+}
+
+/* The rest still to go: a dark sweep that opens up clockwise as it runs out. */
+.hud-power-rest {
+	position: absolute;
+	inset: 0;
+	border-radius: 5px;
+	background: conic-gradient(rgb(0 0 0 / 0%) calc((1 - var(--left)) * 360deg), rgb(0 0 0 / 74%) 0);
+}
+
+.hud-power-n {
+	position: absolute;
+	inset: 0;
+	display: grid;
+	place-items: center;
+	font-size: 19px;
+	font-variant-numeric: tabular-nums;
+	color: #fff;
+	text-shadow:
+		1px 1px 0 #000,
+		-1px -1px 0 #000;
+}
+
+.hud-power kbd {
+	position: absolute;
+	top: -9px;
+	left: 50%;
+	transform: translateX(-50%);
+	display: none;
+	padding: 0 4px;
+	font: inherit;
+	font-size: 10px;
+	line-height: 14px;
+	white-space: nowrap;
+	color: #000;
+	background: #fff;
+	border: 1px solid #000;
+	border-radius: 3px;
+}
+
+.hud-powers.mine kbd {
+	display: block;
+}
+
+.hud-power-name {
+	position: absolute;
+	top: calc(100% + 3px);
+	left: 50%;
+	transform: translateX(-50%);
+	font-size: 9px;
+	letter-spacing: 1px;
+	text-transform: uppercase;
+	color: #fff;
+	text-shadow: 1px 1px 0 #000;
+	opacity: 0.85;
+}
+
+.hud-power.resting,
+.hud-power.locked {
+	color: #8d8f98;
+}
+
+.hud-power.resting svg {
+	opacity: 0.5;
+}
+
+.hud-power.doing {
+	color: #fff;
+	background: #c9412b;
+	box-shadow:
+		2px 2px 0 #000,
+		0 0 12px #ffd34d;
+}
+
+.hud-power.pop {
+	animation: power-ready 0.45s ease-out;
+}
+
+@keyframes power-ready {
+	0% {
+		transform: scale(1.35);
+		box-shadow:
+			2px 2px 0 #000,
+			0 0 18px #ffe27a;
+	}
+
+	100% {
+		transform: scale(1);
+	}
+}
+
 .hud-combo {
 	position: absolute;
 	top: 32%;
@@ -655,3 +796,1171 @@ body {
 		transform: scale(1.06);
 	}
 }
+
+/*
+ * The plain HUD, for the gritty look (`look-plain` on the page; the rules above
+ * are the comic look's, and stay as they are). Thin bars, a condensed system
+ * font (nothing downloaded), off-white with one muted accent, no skew, no
+ * offset shadows: it should sit over a cold, dark city without shouting.
+ */
+
+/* biome-ignore-start lint/style/noDescendingSpecificity: every rule here is an override for one look, and each one the comic rules above would outrank is overridden in turn below. */
+body.look-plain {
+	--ink: #e6e6e0;
+	--dim: #9a9c96;
+	--accent: #c4a15e;
+	--hurt: #9a3a30;
+	--panel: rgb(14 16 17 / 78%);
+	--line: rgb(230 230 224 / 16%);
+	--head:
+		"DIN Condensed", "Avenir Next Condensed", "Barlow Condensed", "Roboto Condensed", "Arial Narrow", system-ui,
+		sans-serif;
+	--text: "Avenir Next Condensed", "Barlow Condensed", "Roboto Condensed", "Arial Narrow", system-ui, sans-serif;
+	background: #0d0f10;
+}
+
+body.look-plain #hud {
+	font-family: var(--text);
+	font-weight: 500;
+	color: var(--ink);
+}
+
+/* A faint shade at the top, so the bars and names read against a bright sky. */
+body.look-plain #hud::before {
+	content: "";
+	position: absolute;
+	inset: 0 0 auto;
+	height: 96px;
+	background: linear-gradient(rgb(6 7 8 / 42%), rgb(6 7 8 / 0%));
+}
+
+body.look-plain #hud.attract::before {
+	display: none;
+}
+
+body.look-plain .hud-bars {
+	top: 18px;
+	gap: 28px;
+	width: min(820px, 76vw);
+}
+
+body.look-plain .hud-side {
+	gap: 5px;
+}
+
+body.look-plain .hud-name {
+	display: flex;
+	align-items: center;
+	gap: 7px;
+	font-family: var(--head);
+	font-size: 17px;
+	letter-spacing: 0.14em;
+	color: var(--ink);
+	text-shadow: 0 1px 2px rgb(0 0 0 / 60%);
+}
+
+/* The hero's own colour, kept to a small mark by the name. */
+body.look-plain .hud-name::before {
+	content: "";
+	width: 3px;
+	height: 0.8em;
+	background: var(--hero, var(--accent));
+}
+
+body.look-plain .hud-side.p2 .hud-name {
+	flex-direction: row-reverse;
+}
+
+body.look-plain .hud-who {
+	font-size: 11px;
+	letter-spacing: 0.16em;
+	color: var(--dim);
+	opacity: 1;
+	text-shadow: none;
+}
+
+body.look-plain .hud-track {
+	height: 6px;
+	background: rgb(230 230 224 / 10%);
+	border: none;
+	border-radius: 0;
+	box-shadow: 0 0 0 1px rgb(0 0 0 / 45%);
+	transform: none;
+}
+
+body.look-plain .hud-side.p2 .hud-track,
+body.look-plain .hud-side.p2 .hud-super {
+	transform: scaleX(-1);
+}
+
+body.look-plain .hud-fill {
+	background: var(--ink);
+}
+
+body.look-plain .hud-ghost {
+	background: var(--hurt);
+}
+
+body.look-plain .hud-super {
+	width: 38%;
+	height: 2px;
+	margin-top: 1px;
+	background: rgb(230 230 224 / 10%);
+	border: none;
+	border-radius: 0;
+	overflow: visible;
+	transform: none;
+}
+
+body.look-plain .hud-super-fill {
+	background: rgb(196 161 94 / 55%);
+}
+
+body.look-plain .hud-super.full {
+	box-shadow: none;
+}
+
+body.look-plain .hud-super.full .hud-super-fill {
+	background: var(--accent);
+}
+
+/* "SUPER", beside the bar once it's full (outside it: the bar is too thin to hold a word). */
+body.look-plain .hud-super-label {
+	inset: auto auto auto calc(100% + 8px);
+	top: -5px;
+	font-family: var(--text);
+	font-size: 10px;
+	font-weight: 600;
+	line-height: 12px;
+	letter-spacing: 0.24em;
+	color: var(--accent);
+}
+
+/* The moves that rest: thin squares, off-white lines, the accent when one is being done. */
+body.look-plain .hud-powers {
+	gap: 18px;
+	margin-top: 10px;
+}
+
+body.look-plain .hud-power {
+	width: 34px;
+	height: 34px;
+	color: var(--ink);
+	background: rgb(13 15 16 / 50%);
+	border: 1px solid var(--line);
+	border-radius: 2px;
+	box-shadow: none;
+}
+
+body.look-plain .hud-power svg {
+	width: 21px;
+	height: 21px;
+	stroke-width: 1.5;
+}
+
+body.look-plain .hud-power-fill,
+body.look-plain .hud-power-rest {
+	border-radius: 0;
+}
+
+body.look-plain .hud-power.locked .hud-power-fill {
+	background: rgb(230 230 224 / 16%);
+}
+
+body.look-plain .hud-power-rest {
+	background: conic-gradient(rgb(0 0 0 / 0%) calc((1 - var(--left)) * 360deg), rgb(6 7 8 / 70%) 0);
+}
+
+body.look-plain .hud-power-n {
+	font-family: var(--head);
+	font-size: 17px;
+	font-weight: 400;
+	color: var(--ink);
+	text-shadow: none;
+}
+
+body.look-plain .hud-power kbd {
+	top: -7px;
+	font-family: var(--text);
+	font-size: 9px;
+	font-weight: 600;
+	line-height: 12px;
+	letter-spacing: 0.06em;
+	color: #0d0f10;
+	background: var(--ink);
+	border: 0;
+	border-radius: 1px;
+}
+
+body.look-plain .hud-power-name {
+	font-size: 8px;
+	font-weight: 600;
+	letter-spacing: 0.2em;
+	color: var(--ink);
+	text-shadow: none;
+	opacity: 0.6;
+}
+
+body.look-plain .hud-power.resting,
+body.look-plain .hud-power.locked {
+	color: rgb(230 230 224 / 45%);
+}
+
+body.look-plain .hud-power.doing {
+	color: #0d0f10;
+	background: var(--accent);
+	border-color: var(--accent);
+	box-shadow: none;
+}
+
+body.look-plain .hud-power.pop {
+	animation: power-ready-plain 0.5s ease-out;
+}
+
+@keyframes power-ready-plain {
+	0% {
+		background: var(--accent);
+		border-color: var(--accent);
+	}
+
+	100% {
+		background: rgb(13 15 16 / 50%);
+	}
+}
+
+body.look-plain .hud-timer {
+	min-width: 56px;
+	font-family: var(--head);
+	font-size: 30px;
+	line-height: 1;
+	letter-spacing: 0.04em;
+	text-shadow: 0 1px 3px rgb(0 0 0 / 60%);
+}
+
+body.look-plain .hud-timer.low {
+	color: #c8685a;
+}
+
+body.look-plain .hud-pips {
+	font-size: 9px;
+	letter-spacing: 6px;
+	color: var(--accent);
+	text-shadow: none;
+}
+
+/* The combo: small and quiet, "7 HITS · 330". */
+body.look-plain .hud-combo {
+	top: 30%;
+	padding: 5px 10px;
+	font-family: var(--head);
+	font-size: 18px;
+	letter-spacing: 0.12em;
+	color: var(--ink);
+	text-shadow: none;
+	background: linear-gradient(90deg, rgb(10 12 13 / 55%), rgb(10 12 13 / 0%));
+	border-left: 2px solid var(--accent);
+}
+
+body.look-plain .hud-combo:empty {
+	display: none;
+}
+
+body.look-plain .hud-combo.p2 {
+	background: linear-gradient(270deg, rgb(10 12 13 / 55%), rgb(10 12 13 / 0%));
+	border-left: none;
+	border-right: 2px solid var(--accent);
+}
+
+body.look-plain .hud-combo b {
+	font-weight: inherit;
+	color: var(--accent);
+}
+
+body.look-plain .hud-combo small {
+	margin-top: 2px;
+	font-family: var(--text);
+	font-size: 11px;
+	letter-spacing: 0.1em;
+	color: var(--dim);
+}
+
+body.look-plain .hud-combo small em {
+	color: var(--dim);
+}
+
+/* Call-outs: terse, spaced, with a short line in the colour of whoever made them. */
+body.look-plain .hud-callout {
+	top: 23%;
+	font-family: var(--head);
+	font-size: 22px;
+	letter-spacing: 0.32em;
+	text-transform: uppercase;
+	color: var(--ink);
+	text-shadow: 0 1px 4px rgb(0 0 0 / 70%);
+	transition: opacity 0.35s;
+}
+
+body.look-plain .hud-callout::after {
+	content: "";
+	display: block;
+	width: 26px;
+	height: 2px;
+	margin: 7px auto 0;
+	background: var(--tint, var(--accent));
+}
+
+body.look-plain .hud-callout.small {
+	font-size: 15px;
+	letter-spacing: 0.26em;
+}
+
+body.look-plain .hud-callout small {
+	margin-top: 4px;
+	font-family: var(--text);
+	font-size: 13px;
+	letter-spacing: 0.08em;
+	text-transform: none;
+	color: var(--dim);
+}
+
+/* The banner: a knockout, a round, the fight's start. Spaced capitals that fade in and out. */
+body.look-plain .hud-banner {
+	top: 38%;
+	font-family: var(--head);
+	font-size: 64px;
+	line-height: 1;
+	letter-spacing: 0.5em;
+	text-indent: 0.5em;
+	color: var(--ink);
+	text-shadow: 0 2px 12px rgb(0 0 0 / 55%);
+	transition: opacity 0.6s ease-out;
+}
+
+body.look-plain .hud-banner.calm {
+	font-size: 40px;
+	color: var(--ink);
+	letter-spacing: 0.42em;
+	text-indent: 0.42em;
+}
+
+body.look-plain #hud .hud-banner small {
+	margin-top: 14px;
+	font-family: var(--text);
+	font-size: 14px;
+	letter-spacing: 0.4em;
+	color: var(--accent);
+}
+
+body.look-plain .hud-banner::after {
+	content: "";
+	display: block;
+	width: 120px;
+	height: 1px;
+	margin: 18px auto 0;
+	background: linear-gradient(90deg, transparent, rgb(230 230 224 / 55%), transparent);
+}
+
+/* No comic pop: a fade, opening out a little. */
+body.look-plain .pop {
+	animation: plain-in 0.45s ease-out;
+}
+
+body.look-plain .hud-banner.pop {
+	animation: plain-banner 0.9s ease-out;
+}
+
+@keyframes plain-in {
+	0% {
+		opacity: 0;
+		transform: translateY(4px);
+	}
+	100% {
+		opacity: 1;
+		transform: none;
+	}
+}
+
+@keyframes plain-banner {
+	0% {
+		opacity: 0;
+		letter-spacing: 0.3em;
+		filter: blur(3px);
+	}
+	100% {
+		opacity: 1;
+		filter: none;
+	}
+}
+
+body.look-plain .hud-moves {
+	background: rgb(12 14 15 / 88%);
+	border: 1px solid var(--line);
+	border-radius: 0;
+	font-family: var(--text);
+	color: var(--ink);
+}
+
+body.look-plain .hud-moves h2 {
+	font-family: var(--head);
+	font-weight: 400;
+	letter-spacing: 0.14em;
+	text-transform: uppercase;
+}
+
+body.look-plain .hud-moves h2 small,
+body.look-plain .hud-moves p {
+	color: var(--dim);
+}
+
+body.look-plain .hud-moves td.keys,
+body.look-plain .menu td.keys {
+	color: var(--accent);
+}
+
+body.look-plain .hud-moves b {
+	color: var(--ink);
+}
+
+/* Menus: flat dark panels, thin lines, the chosen button marked by a bar at its left. */
+body.look-plain .menu {
+	font-family: var(--text);
+	font-weight: 500;
+	color: var(--ink);
+	background: radial-gradient(ellipse at center, rgb(8 9 10 / 40%), rgb(8 9 10 / 80%));
+}
+
+body.look-plain .menu[data-screen="title"] {
+	background: linear-gradient(90deg, rgb(8 9 10 / 84%) 0%, rgb(8 9 10 / 50%) 40%, rgb(8 9 10 / 0%) 70%);
+}
+
+body.look-plain .menu h1 {
+	margin-bottom: 36px;
+	font-family: var(--head);
+	font-weight: 400;
+	font-size: clamp(48px, 7vw, 92px);
+	line-height: 1;
+	letter-spacing: 0.22em;
+	color: var(--ink);
+	text-shadow: none;
+	transform: none;
+}
+
+body.look-plain .menu h1 span {
+	display: inline-block;
+	margin-top: 10px;
+	padding-top: 12px;
+	border-top: 1px solid var(--line);
+	font-family: var(--text);
+	font-size: 0.26em;
+	font-weight: 500;
+	letter-spacing: 0.62em;
+	color: var(--dim);
+}
+
+body.look-plain .menu h2 {
+	font-family: var(--head);
+	font-weight: 400;
+	font-size: 18px;
+	letter-spacing: 0.22em;
+	color: var(--ink);
+	text-shadow: none;
+}
+
+body.look-plain .menu nav {
+	gap: 2px;
+}
+
+body.look-plain .menu nav.row {
+	gap: 10px;
+}
+
+body.look-plain .menu button {
+	position: relative;
+	font-family: var(--text);
+	font-weight: 500;
+	font-size: 19px;
+	letter-spacing: 0.16em;
+	color: rgb(230 230 224 / 72%);
+	background: transparent;
+	border: none;
+	border-left: 2px solid transparent;
+	border-radius: 0;
+	padding: 7px 18px 7px 14px;
+	transform: none;
+	transition:
+		color 0.12s,
+		background 0.12s,
+		border-color 0.12s,
+		padding 0.12s;
+}
+
+body.look-plain .menu-panel button {
+	text-align: left;
+	background: rgb(230 230 224 / 4%);
+}
+
+body.look-plain .menu button:hover,
+body.look-plain .menu button:focus-visible {
+	color: var(--ink);
+	background: linear-gradient(90deg, rgb(230 230 224 / 10%), rgb(230 230 224 / 0%));
+	border-left-color: var(--accent);
+	padding-left: 20px;
+	transform: none;
+}
+
+body.look-plain .menu button.on {
+	color: var(--ink);
+	border-color: transparent;
+	box-shadow: inset 0 -1px 0 var(--accent);
+}
+
+body.look-plain .menu-panel {
+	background: var(--panel);
+	border: 1px solid var(--line);
+	border-radius: 0;
+	backdrop-filter: blur(6px);
+}
+
+body.look-plain .menu-hint,
+body.look-plain .menu-note {
+	font-family: var(--text);
+	font-size: 14px;
+	letter-spacing: 0.02em;
+	color: var(--dim);
+}
+
+body.look-plain .menu-hint {
+	margin-top: 28px;
+	letter-spacing: 0.08em;
+}
+
+body.look-plain .menu button.hero {
+	gap: 8px;
+	border-left: 2px solid var(--c);
+	padding: 14px 16px 14px 18px;
+}
+
+body.look-plain .menu button.hero:hover,
+body.look-plain .menu button.hero:focus-visible {
+	background: rgb(230 230 224 / 8%);
+	border-left-color: var(--accent);
+	padding-left: 18px;
+	transform: none;
+}
+
+body.look-plain .menu button.hero.on {
+	box-shadow: inset 0 0 0 1px rgb(230 230 224 / 22%);
+}
+
+body.look-plain .menu button.hero strong {
+	font-family: var(--head);
+	font-weight: 400;
+	font-size: 26px;
+	letter-spacing: 0.14em;
+	color: var(--ink);
+	text-shadow: none;
+}
+
+body.look-plain .menu button.hero em {
+	font-family: var(--text);
+	letter-spacing: 0.02em;
+	color: var(--dim);
+}
+
+body.look-plain .menu .stat {
+	font-family: var(--text);
+	font-size: 12px;
+	letter-spacing: 0.14em;
+	color: var(--dim);
+}
+
+body.look-plain .menu .stat b,
+body.look-plain .menu .stat s {
+	width: 20px;
+	height: 3px;
+	border: none;
+	background: var(--ink);
+}
+
+body.look-plain .menu .stat s {
+	background: rgb(230 230 224 / 14%);
+}
+
+body.look-plain .menu table {
+	font-family: var(--text);
+	color: var(--ink);
+}
+
+body.look-plain .menu .result h1 {
+	font-size: 44px;
+	letter-spacing: 0.2em;
+}
+
+body.look-plain .menu .result.lost h1 {
+	color: #c8685a;
+}
+
+body.look-plain .menu .result b {
+	color: var(--accent);
+	font-weight: 500;
+}
+
+/* The message when the game can't go on. */
+body.look-plain .error {
+	color: var(--ink);
+	background: rgb(11 12 13 / 95%);
+	font-family: var(--text);
+}
+
+body.look-plain .error strong {
+	font-family: var(--head);
+	font-style: normal;
+	font-weight: 400;
+	font-size: 28px;
+	letter-spacing: 0.16em;
+	color: var(--ink);
+	text-shadow: none;
+}
+
+body.look-plain .error button {
+	padding: 9px 26px;
+	border: 1px solid var(--line);
+	border-left: 2px solid var(--accent);
+	background: rgb(230 230 224 / 6%);
+	color: var(--ink);
+	font-family: var(--text);
+	font-weight: 500;
+	font-size: 15px;
+	letter-spacing: 0.18em;
+	text-transform: uppercase;
+}
+
+/* (The comic look's speed lines are never shown in this look; kept off even if asked.) */
+body.look-plain .impact {
+	display: none;
+}
+
+/* biome-ignore-end lint/style/noDescendingSpecificity: (end of the plain HUD's overrides) */
+
+/*
+ * Progress: the score and style rank while fighting, call-outs, the card
+ * between rounds, a combo trial's panel, and the menu screens for today's
+ * fight, the ladder, challenges, records and suits. The comic look's rules
+ * first; the plain look's overrides after them.
+ */
+
+/* biome-ignore-start lint/style/noDescendingSpecificity: these follow the plain look's overrides of the menu above (which outrank them where they meet), and then have overrides of their own for it. */
+.hud-score {
+	position: absolute;
+	top: 78px;
+	left: 50%;
+	transform: translateX(-50%);
+	display: flex;
+	flex-direction: column;
+	align-items: center;
+	gap: 2px;
+	text-shadow: 2px 2px 0 #000;
+}
+
+.hud-score[hidden] {
+	display: none;
+}
+
+.hud-score-n {
+	font-size: 22px;
+	letter-spacing: 1px;
+	font-variant-numeric: tabular-nums;
+}
+
+.hud-rank {
+	display: flex;
+	flex-direction: column;
+	align-items: center;
+	gap: 3px;
+	font-size: 13px;
+	letter-spacing: 2px;
+	text-transform: uppercase;
+	color: #ffd34d;
+}
+
+.hud-rank i {
+	font-style: normal;
+}
+
+.hud-rank[data-rank="0"] i {
+	color: #9aa3ad;
+}
+
+.hud-rank-bar {
+	width: 110px;
+	height: 5px;
+	background: rgb(0 0 0 / 55%);
+	border: 1px solid #000;
+}
+
+.hud-rank-bar > span {
+	display: block;
+	height: 100%;
+	background: #ffd34d;
+	transition: width 0.15s;
+}
+
+.hud-rank.pop i,
+.hud-toast.pop {
+	animation: rank-pop 0.35s ease-out;
+}
+
+@keyframes rank-pop {
+	0% {
+		transform: scale(1.6);
+	}
+	100% {
+		transform: scale(1);
+	}
+}
+
+.hud-toast {
+	position: absolute;
+	top: 31%;
+	width: 100%;
+	text-align: center;
+	font-size: 28px;
+	letter-spacing: 2px;
+	color: #ffd34d;
+	opacity: 0;
+	transition: opacity 0.25s;
+	text-shadow:
+		3px 3px 0 #000,
+		-2px -2px 0 #000;
+}
+
+.hud-toast.show {
+	opacity: 1;
+}
+
+.hud-card,
+.hud-trial {
+	position: absolute;
+	padding: 14px 20px;
+	background: rgb(10 12 18 / 82%);
+	border: 3px solid #000;
+	border-radius: 6px;
+	font:
+		14px ui-sans-serif,
+		system-ui,
+		sans-serif;
+}
+
+.hud-card[hidden],
+.hud-trial[hidden] {
+	display: none;
+}
+
+.hud-card {
+	right: 6vw;
+	top: 40%;
+	min-width: 220px;
+}
+
+.hud-card h3,
+.hud-trial h3 {
+	margin: 0 0 6px;
+	font-family: "Arial Black", Impact, system-ui, sans-serif;
+	font-size: 15px;
+	letter-spacing: 2px;
+	text-transform: uppercase;
+	color: #c9d1d9;
+}
+
+.hud-card b {
+	display: block;
+	font-family: "Arial Black", Impact, system-ui, sans-serif;
+	font-size: 34px;
+	color: #ffd34d;
+}
+
+.hud-card em {
+	display: block;
+	margin-bottom: 8px;
+	font-style: normal;
+	text-transform: uppercase;
+	letter-spacing: 2px;
+}
+
+.hud-card td {
+	padding: 2px 14px 2px 0;
+}
+
+.hud-trial {
+	left: 3vw;
+	top: 190px;
+	width: min(330px, 40vw);
+}
+
+.hud-trial .keys {
+	margin: 0 0 6px;
+	font:
+		20px ui-monospace,
+		Menlo,
+		monospace;
+	color: #ffd34d;
+}
+
+.hud-trial ol {
+	margin: 0;
+	padding-left: 22px;
+}
+
+.hud-trial li {
+	padding: 2px 0;
+	color: #9aa3ad;
+}
+
+.hud-trial li.done {
+	color: #7be07b;
+}
+
+.hud-trial li.done::after {
+	content: " ✓";
+}
+
+.hud-trial li.next {
+	color: #fff;
+}
+
+.hud-trial .hint {
+	margin: 8px 0 0;
+	color: #c9d1d9;
+	font-size: 13px;
+}
+
+.menu-greet {
+	margin: -12px 0 20px;
+	font:
+		15px ui-sans-serif,
+		system-ui,
+		sans-serif;
+	color: #c9d1d9;
+	text-shadow: 1px 1px 0 #000;
+}
+
+.menu-greet p {
+	margin: 4px 0;
+}
+
+.menu-greet .today b {
+	color: #ffd34d;
+	text-transform: uppercase;
+	letter-spacing: 1px;
+	margin-right: 6px;
+}
+
+.menu-greet .warn {
+	color: #ff9a7a;
+}
+
+.menu h2 small {
+	font-size: 13px;
+	letter-spacing: 1px;
+	color: #9aa3ad;
+	margin-left: 8px;
+}
+
+.menu .calendar {
+	display: grid;
+	grid-template-columns: repeat(14, 1fr);
+	gap: 4px;
+	margin-top: 12px;
+}
+
+.menu .calendar i {
+	font:
+		normal 12px ui-sans-serif,
+		system-ui,
+		sans-serif;
+	text-align: center;
+	padding: 6px 0;
+	background: #20242e;
+	border: 1px solid #000;
+	color: #6e7681;
+}
+
+.menu .calendar i.played {
+	background: #2f3a4a;
+	color: #c9d1d9;
+}
+
+.menu .calendar i.lost {
+	background: #4a2a26;
+	color: #fff;
+}
+
+.menu .calendar i.won {
+	background: #ffd34d;
+	color: #111;
+}
+
+.menu .calendar i.now {
+	outline: 2px solid #fff;
+}
+
+.menu table.ladder td,
+.menu table.challenges td {
+	padding: 6px 14px 6px 0;
+}
+
+.menu table.ladder small {
+	color: #9aa3ad;
+	text-transform: uppercase;
+	letter-spacing: 1px;
+}
+
+.menu table.ladder span,
+.menu table.challenges span {
+	color: #c9d1d9;
+}
+
+.menu table.ladder tr.beaten b::after {
+	content: " ✓";
+	color: #7be07b;
+}
+
+.menu td.medal {
+	white-space: nowrap;
+	text-transform: uppercase;
+	letter-spacing: 1px;
+	color: #6e7681;
+}
+
+.menu .medal.m1 {
+	color: #d08a4a;
+}
+
+.menu .medal.m2 {
+	color: #c9d1d9;
+}
+
+.menu .medal.m3 {
+	color: #ffd34d;
+}
+
+.menu .trials {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 8px;
+}
+
+.menu .trials button,
+.menu .suits button {
+	font-size: 16px;
+	padding: 6px 14px;
+	text-transform: none;
+}
+
+.menu button[disabled] {
+	opacity: 0.45;
+	cursor: default;
+}
+
+.menu .swatch {
+	display: inline-block;
+	width: 14px;
+	height: 14px;
+	margin-right: 8px;
+	vertical-align: -1px;
+	background: linear-gradient(135deg, var(--c) 55%, var(--a) 55%);
+	border: 1px solid #000;
+}
+
+.menu .suits {
+	flex-wrap: wrap;
+	margin-bottom: 6px;
+}
+
+.menu .suits + p {
+	margin-bottom: 16px;
+}
+
+.menu ul.news,
+.menu ul.file {
+	margin: 10px 0;
+	padding-left: 20px;
+	font:
+		14px ui-sans-serif,
+		system-ui,
+		sans-serif;
+}
+
+.menu ul.news li.new {
+	color: #ffd34d;
+}
+
+.menu .result .score {
+	margin: 6px 0 0;
+	font-size: 40px;
+	color: #ffd34d;
+	text-shadow: 3px 3px 0 #000;
+}
+
+.menu .result .score small {
+	margin-left: 12px;
+	font-size: 18px;
+	letter-spacing: 2px;
+	text-transform: uppercase;
+	color: #fff;
+}
+
+.menu .result td.num {
+	text-align: right;
+	font-variant-numeric: tabular-nums;
+}
+
+.menu .share {
+	padding: 8px 10px;
+	font:
+		13px ui-monospace,
+		Menlo,
+		monospace;
+	background: rgb(0 0 0 / 35%);
+	border: 1px solid #000;
+	user-select: all;
+}
+
+body.look-plain .hud-score {
+	top: 74px;
+	text-shadow: none;
+}
+
+body.look-plain .hud-score-n {
+	font-family: var(--head);
+	font-weight: 400;
+	font-size: 22px;
+	letter-spacing: 0.08em;
+}
+
+body.look-plain .hud-rank {
+	font-family: var(--text);
+	font-size: 12px;
+	letter-spacing: 0.2em;
+	color: var(--accent);
+}
+
+body.look-plain .hud-rank[data-rank="0"] i {
+	color: var(--dim);
+}
+
+body.look-plain .hud-rank-bar {
+	height: 2px;
+	border: 0;
+	background: var(--line);
+}
+
+body.look-plain .hud-rank-bar > span {
+	background: var(--accent);
+}
+
+body.look-plain .hud-toast {
+	font-family: var(--head);
+	font-weight: 400;
+	font-size: 22px;
+	letter-spacing: 0.2em;
+	text-transform: uppercase;
+	color: var(--ink);
+	text-shadow: 0 1px 3px rgb(0 0 0 / 60%);
+}
+
+body.look-plain .hud-card,
+body.look-plain .hud-trial {
+	background: var(--panel);
+	border: 1px solid var(--line);
+	border-left: 2px solid var(--accent);
+	border-radius: 0;
+	font-family: var(--text);
+	color: var(--ink);
+}
+
+body.look-plain .hud-card h3,
+body.look-plain .hud-trial h3 {
+	font-family: var(--head);
+	font-weight: 400;
+	letter-spacing: 0.18em;
+	color: var(--dim);
+}
+
+body.look-plain .hud-card b {
+	font-family: var(--head);
+	font-weight: 400;
+	color: var(--ink);
+}
+
+body.look-plain .hud-trial .keys,
+body.look-plain .menu-greet .today b,
+body.look-plain .menu .result .score,
+body.look-plain .menu .medal.m3 {
+	color: var(--accent);
+	text-shadow: none;
+}
+
+body.look-plain .hud-trial li.done {
+	color: var(--ink);
+}
+
+body.look-plain .menu-greet {
+	font-family: var(--text);
+	color: var(--dim);
+	text-shadow: none;
+}
+
+body.look-plain .menu .calendar i {
+	font-family: var(--text);
+	background: rgb(230 230 224 / 4%);
+	border: 1px solid var(--line);
+}
+
+body.look-plain .menu .calendar i.played {
+	background: rgb(230 230 224 / 10%);
+	color: var(--ink);
+}
+
+body.look-plain .menu .calendar i.lost {
+	background: rgb(154 58 48 / 45%);
+}
+
+body.look-plain .menu .calendar i.won {
+	background: var(--accent);
+	color: #0d0f10;
+}
+
+body.look-plain .menu .result .score {
+	font-family: var(--head);
+	font-weight: 400;
+}
+
+body.look-plain .menu ul.news li.new {
+	color: var(--accent);
+}
+
+body.look-plain .menu .share {
+	background: rgb(230 230 224 / 5%);
+	border: 1px solid var(--line);
+}
+/* The title's list is long: on a short screen it closes up rather than run off the bottom. */
+.menu[data-screen="title"] {
+	overflow-y: auto;
+}
+
+body.look-comic .menu[data-screen="title"] h1 {
+	margin-bottom: clamp(10px, 3vh, 28px);
+	font-size: clamp(48px, min(9vw, 13vh), 120px);
+}
+
+body.look-comic .menu[data-screen="title"] nav {
+	gap: clamp(4px, 1vh, 10px);
+}
+
+body.look-comic .menu[data-screen="title"] nav button {
+	font-size: clamp(16px, 2.7vh, 24px);
+	padding: clamp(3px, 0.7vh, 8px) 22px;
+}
+
+/* biome-ignore-end lint/style/noDescendingSpecificity: (end of the plain look's progress overrides) */

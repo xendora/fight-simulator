@@ -22,6 +22,7 @@ export const DEFAULT_KEYS: KeyBindings = {
 		Jump: ["Space"],
 		Dodge: ["ShiftLeft", "ShiftRight"],
 		Tear: ["KeyU"],
+		Clap: ["KeyN"],
 	},
 };
 
@@ -31,6 +32,11 @@ export interface PadSample {
 	/** Stick forward (away from the player), −1..1. */
 	y: number;
 	buttons: number;
+	/**
+	 * Those of the buttons that were tapped since the last sample and are up again: a press, not a hold.
+	 * (A sample is used for every tick of its frame, and on a slow machine that is many: see `HumanController.held`.)
+	 */
+	taps?: number;
 }
 
 /**
@@ -63,11 +69,18 @@ export class KeyboardSource {
 		const held = (codes: string[]) => codes.some((c) => this.down.has(c) || this.tapped.has(c));
 		const axis = (neg: string[], pos: string[]) => (held(pos) ? 1 : 0) - (held(neg) ? 1 : 0);
 		let buttons = 0;
-		for (const name of BUTTON_NAMES) if (held(this.keys.buttons[name])) buttons |= Button[name];
+		let taps = 0;
+		for (const name of BUTTON_NAMES) {
+			const codes = this.keys.buttons[name];
+			if (!held(codes)) continue;
+			buttons |= Button[name];
+			if (!codes.some((c) => this.down.has(c))) taps |= Button[name];
+		}
 		const out = {
 			x: axis(this.keys.left, this.keys.right),
 			y: axis(this.keys.back, this.keys.forward),
 			buttons,
+			taps,
 		};
 		this.tapped.clear();
 		return out;

@@ -1,0 +1,447 @@
+import type { StructureDef } from "../content/city";
+import { comboPaths, MOVES, type MoveId } from "../content/moves";
+import { rankOf, SCORE, STYLE } from "../content/score";
+import type { SimEvent } from "../sim/events";
+
+/**
+ * What one side did in a round, counted from the simulation's events, and
+ * the score and style rank that come of it (see `src/content/score.ts`).
+ *
+ * A plain state machine like `SlowMotion`: fed each frame's events, never
+ * touching the simulation, so the same fight always tallies the same.
+ */
+
+type Side = 0 | 1;
+interface Point {
+	x: number;
+	y: number;
+	z: number;
+}
+
+/** The full strings of the move list (a path another path extends is part of that one), with two moves or more. */
+export const FULL_STRINGS = (() => {
+	const paths = comboPaths();
+	return paths.filter((p) => p.moves.length >= 2 && !paths.some((q) => q !== p && q.inputs.startsWith(`${p.inputs} `)));
+})();
+
+/** Which button each strike comes from (from the move list's strings). */
+const BUTTON: ReadonlyMap<MoveId, "P" | "K"> = (() => {
+	const out = new Map<MoveId, "P" | "K">();
+	for (const p of comboPaths()) {
+		const keys = p.inputs.replace(/^air /, "").split(" ");
+		for (const [i, id] of p.moves.entries()) {
+			const k = keys[i]?.slice(-1);
+			if (k === "P" || k === "K") out.set(id, k);
+		}
+	}
+	return out;
+})();
+
+/** What kind of blow a hit was. */
+export type BlowKind = "punch" | "kick" | "grab" | "stomp" | "pounce" | "thrown" | "tear" | "place";
+
+export function blowKind(move: string): BlowKind {
+	if (move in MOVES) return BUTTON.get(move as MoveId) === "K" ? "kick" : "punch";
+	switch (move) {
+		case "stomp":
+			return "stomp";
+		case "pounce":
+			return "pounce";
+		case "thrownProp":
+			return "thrown";
+		case "tear":
+			return "tear";
+		case "explosion":
+		case "debris":
+			return "place";
+		default:
+			// Grab finishes, the leg smash, the wall slam, the super hurl.
+			return "grab";
+	}
+}
+
+/** One round, as one side played it. */
+export interface RoundStats {
+	score: number;
+	/** The highest style rank reached (0: none). */
+	bestRank: number;
+	hits: number;
+	damage: number;
+	taken: number;
+	bestCombo: number;
+	bestComboDamage: number;
+	/** The heaviest single blow's damage. */
+	hardest: number;
+	counters: number;
+	parries: number;
+	guardBreaks: number;
+	dodges: number;
+	knockdowns: number;
+	/** Hits landed by kind of blow. */
+	blows: Record<BlowKind, number>;
+	/** Strikes landed in the air. */
+	airHits: number;
+	/** Every different move landed, and the named techniques among them. */
+	moves: string[];
+	techniques: string[];
+	/** Full strings landed to their end (their inputs, as the move list shows them). */
+	strings: string[];
+	/** Grab finishes used. */
+	finishes: string[];
+	superHurls: number;
+	tears: number;
+	sliced: number;
+	stomps: number;
+	bigStomps: number;
+	thrown: number;
+	/** Buildings the opponent was put through, by name (each once a moment). */
+	buildings: string[];
+	/** The fight's toll on the place (whoever caused it). */
+	chunks: number;
+	props: number;
+	explosions: number;
+	bystanders: number;
+	/** The best run-up a blow had behind it, 0 to 1. */
+	runUp: number;
+	/** How the round ended for this side. */
+	won: boolean;
+	ko: boolean;
+	perfect: boolean;
+	/** Seconds the round's fight lasted. */
+	seconds: number;
+	/** What the knockout blow was ("" if the round wasn't won by one). */
+	finisher: string;
+}
+
+/** Something the HUD should say as it happens. */
+export type TallyNews = { kind: "building"; name: string } | { kind: "rank"; rank: number };
+
+/** Ticks within which another smash of the same building is the same trip through it. */
+const SAME_TRIP = 45;
+/** How far from the opponent (metres) a smash counts as theirs. */
+const NEAR = 2.6;
+
+export class FightTally {
+	score = 0;
+	style = 0;
+	private best = 0;
+	private s: RoundStats = blank();
+	private readonly lastMoves: string[] = [];
+	private lastMove = "";
+	private lastGain = 0;
+	/** The tick style has drained up to. */
+	private drainedTo = 0;
+	private comboMoves: string[] = [];
+	private readonly lastTrip = new Map<string, number>();
+	private tearAt = -1000;
+	private finisher = "";
+	private readonly news: TallyNews[] = [];
+	/** The tick the round's fight starts on (after its announcement), once it has. */
+	private start = 0;
+	private begun = false;
+
+	constructor(
+		/** Whose round it counts. */
+		readonly me: Side = 0,
+		/** The city's buildings, to name the ones broken through. */
+		private readonly structures: readonly StructureDef[] = [],
+	) {}
+
+	/**
+	 * The round's fight has started (its announcement is over): its time is
+	 * counted from here. Only the first call after a reset counts.
+	 */
+	begin(tick: number): void {
+		if (this.begun) return;
+		this.begun = true;
+		this.start = tick;
+		this.lastGain = Math.max(this.lastGain, tick);
+		this.drainedTo = Math.max(this.drainedTo, tick);
+	}
+
+	/** A new round: everything back to nothing. */
+	reset(startTick = 0): void {
+		this.begun = false;
+		this.score = 0;
+		this.style = 0;
+		this.best = 0;
+		this.s = blank();
+		this.lastMoves.length = 0;
+		this.lastMove = "";
+		this.lastGain = startTick;
+		this.drainedTo = startTick;
+		this.comboMoves = [];
+		this.lastTrip.clear();
+		this.tearAt = -1000;
+		this.finisher = "";
+		this.news.length = 0;
+		this.start = startTick;
+	}
+
+	/** The style rank now (0: none). */
+	get rank(): number {
+		return rankOf(this.style);
+	}
+
+	/** How far into the rank style is, 0 to 1. */
+	get rankFill(): number {
+		const r = this.rank;
+		if (r >= 5) return 1;
+		return (this.style - r * STYLE.perRank) / STYLE.perRank;
+	}
+
+	/** What has happened that's worth saying, since this was last asked. */
+	takeNews(): TallyNews[] {
+		return this.news.splice(0);
+	}
+
+	/** The round so far. */
+	get stats(): Readonly<RoundStats> {
+		return this.s;
+	}
+
+	/**
+	 * A frame's events. `tick` is the simulation's tick now; `foe` where the
+	 * opponent is (smashes near them are theirs to have gone through).
+	 */
+	watch(events: readonly SimEvent[], tick: number, foe?: Point): void {
+		const me = this.me;
+		const s = this.s;
+		for (const e of events) {
+			switch (e.type) {
+				case "hit":
+					if (e.attacker === me) this.landed(e);
+					else if (e.damage > 0) {
+						s.taken += e.damage;
+						this.gain(e.strength >= 0.8 ? STYLE.hurtHeavy : STYLE.hurt, e.tick, false);
+					}
+					break;
+				case "comboEnd":
+					if (e.attacker !== me) break;
+					if (e.hits >= 3) {
+						this.points(SCORE.comboHit * e.hits + 2 * e.bonus);
+						this.gain(STYLE.comboHit * e.hits, e.tick);
+					}
+					break;
+				case "parry":
+					if (e.victim !== me) break;
+					s.parries++;
+					this.points(SCORE.parry);
+					this.gain(STYLE.parry, e.tick);
+					break;
+				case "guardBreak":
+					if (e.attacker !== me) break;
+					s.guardBreaks++;
+					this.points(SCORE.guardBreak);
+					this.gain(STYLE.guardBreak, e.tick);
+					break;
+				case "dodge":
+					if (e.who === me) s.dodges++;
+					break;
+				case "knockdown":
+					if (e.who === me) break;
+					s.knockdowns++;
+					this.points(SCORE.knockdown);
+					break;
+				case "finish":
+					if (e.who === me && !s.finishes.includes(e.finish)) s.finishes.push(e.finish);
+					break;
+				case "superHurl":
+					if (e.who !== me) break;
+					s.superHurls++;
+					this.points(SCORE.superHurl);
+					this.gain(STYLE.superHurl, e.tick);
+					break;
+				case "tear":
+					if (e.who !== me) break;
+					s.tears++;
+					this.tearAt = e.tick;
+					break;
+				case "propSliced":
+					if (e.tick - this.tearAt > 90) break;
+					s.sliced++;
+					this.points(SCORE.slice);
+					this.gain(STYLE.slice, e.tick);
+					break;
+				case "propThrow":
+					if (e.who === me) s.thrown++;
+					break;
+				case "stompImpact":
+					if (e.who !== me || e.power < 0.2) break;
+					s.stomps++;
+					if (e.power >= 0.8) s.bigStomps++;
+					break;
+				case "smash":
+					s.chunks += e.chunks;
+					if (foe && e.chunks > 0) this.smashed(e.point, e.tick, foe);
+					break;
+				case "propHit":
+					if (e.broke) s.props++;
+					break;
+				case "explosion":
+					s.explosions++;
+					break;
+				case "bystanderDown":
+					s.bystanders++;
+					break;
+			}
+		}
+		// Standing about: style drains once nothing has gone in for a while.
+		const from = Math.max(this.lastGain + STYLE.idle, this.drainedTo);
+		if (tick > from) {
+			const before = this.rank;
+			this.style = Math.max(0, this.style - STYLE.drain * (tick - from));
+			if (this.rank !== before) this.news.push({ kind: "rank", rank: this.rank });
+		}
+		this.drainedTo = Math.max(this.drainedTo, tick);
+	}
+
+	/**
+	 * The round is over: add what its end is worth and give the whole of it.
+	 * `winner` as the match has it; `endTick` the tick it ended on.
+	 */
+	finish(end: { winner: Side | null; how: "ko" | "time" | "draw"; perfect: boolean }, endTick: number): RoundStats {
+		const s = this.s;
+		s.won = end.winner === this.me;
+		s.ko = s.won && end.how === "ko";
+		s.perfect = s.won && end.perfect;
+		s.seconds = Math.max(0, (endTick - this.start) / 60);
+		s.finisher = s.ko ? this.finisher : "";
+		if (s.ko) this.points(SCORE.knockout);
+		if (s.won && end.how === "time") this.points(SCORE.timeWin);
+		if (s.perfect) this.points(SCORE.perfect);
+		s.score = Math.round(this.score);
+		s.bestRank = this.best;
+		return { ...s, blows: { ...s.blows } };
+	}
+
+	/** Seconds-left bonus for a knockout (the app knows the clock). */
+	timeBonus(secondsLeft: number): void {
+		if (secondsLeft > 0) this.points(SCORE.perSecondLeft * secondsLeft);
+	}
+
+	private landed(e: Extract<SimEvent, { type: "hit" }>): void {
+		const s = this.s;
+		const move = e.move as string;
+		s.hits++;
+		s.damage += e.damage;
+		s.hardest = Math.max(s.hardest, e.damage);
+		if (e.combo > s.bestCombo) s.bestCombo = e.combo;
+		s.bestComboDamage = Math.max(s.bestComboDamage, e.comboDamage);
+		s.blows[blowKind(move)]++;
+		if (e.runUp !== undefined) s.runUp = Math.max(s.runUp, e.runUp);
+		this.finisher = move;
+		const def = move in MOVES ? MOVES[move as MoveId] : null;
+		if (def?.air) s.airHits++;
+		if (!s.moves.includes(move)) s.moves.push(move);
+		this.points(SCORE.damage * e.damage);
+		if (e.counter) {
+			s.counters++;
+			this.points(SCORE.counter);
+		}
+		// Style: a hit, more for a move not used lately, less for the same again (a multi-hit move's later hits
+		// are the same blow: they count once).
+		const again = move === this.lastMove && e.combo > 1;
+		let style = STYLE.hit;
+		if (!again && !this.lastMoves.includes(move)) style += STYLE.fresh;
+		if (again && !(def?.hits && def.hits > 1)) style += STYLE.repeat;
+		if (e.counter) style += STYLE.counter;
+		if (move === "thrownProp") style += STYLE.thrown;
+		if (move === "stomp") {
+			style += STYLE.stomp;
+			this.points(e.strength >= 0.8 ? SCORE.bigStomp : SCORE.stomp);
+		}
+		if (def?.technique && !again) {
+			if (!s.techniques.includes(move)) s.techniques.push(move);
+			this.points(SCORE.technique);
+			style += STYLE.technique;
+		}
+		this.gain(style, e.tick);
+		if (!again) {
+			this.lastMoves.push(move);
+			if (this.lastMoves.length > STYLE.window) this.lastMoves.shift();
+		}
+		this.lastMove = move;
+		// Strings landed to their end: the combo's moves so far end with one of the move list's full strings.
+		if (e.combo <= 1) this.comboMoves = [];
+		if (this.comboMoves[this.comboMoves.length - 1] !== move) this.comboMoves.push(move);
+		for (const p of FULL_STRINGS) {
+			if (s.strings.includes(p.inputs) || p.moves.length > this.comboMoves.length) continue;
+			const tail = this.comboMoves.slice(-p.moves.length);
+			if (tail.every((m, i) => m === p.moves[i])) s.strings.push(p.inputs);
+		}
+	}
+
+	/** A building broke near the opponent: they went through it (once a trip, and paid up to a point). */
+	private smashed(at: Point, tick: number, foe: Point): void {
+		if (Math.hypot(at.x - foe.x, at.y - foe.y, at.z - foe.z) > NEAR) return;
+		const b = this.structures.find(
+			(b) =>
+				Math.abs(at.x - b.center.x) <= b.size.x / 2 + 1 &&
+				Math.abs(at.z - b.center.z) <= b.size.z / 2 + 1 &&
+				at.y <= b.height + 1,
+		);
+		if (!b) return;
+		const last = this.lastTrip.get(b.name);
+		this.lastTrip.set(b.name, tick);
+		if (last !== undefined && tick - last < SAME_TRIP) return;
+		this.s.buildings.push(b.name);
+		if (this.s.buildings.length <= SCORE.buildingsPaid) this.points(SCORE.building);
+		this.gain(STYLE.building, tick);
+		this.news.push({ kind: "building", name: b.name });
+	}
+
+	private points(n: number): void {
+		this.score += n * (SCORE.multiplier[this.rank] ?? 1);
+	}
+
+	private gain(n: number, tick: number, counts = true): void {
+		const before = this.rank;
+		this.style = Math.max(0, Math.min(STYLE.max, this.style + n));
+		if (counts) this.lastGain = tick;
+		const now = this.rank;
+		if (now > this.best) this.best = now;
+		if (now !== before) this.news.push({ kind: "rank", rank: now });
+	}
+}
+
+function blank(): RoundStats {
+	return {
+		score: 0,
+		bestRank: 0,
+		hits: 0,
+		damage: 0,
+		taken: 0,
+		bestCombo: 0,
+		bestComboDamage: 0,
+		hardest: 0,
+		counters: 0,
+		parries: 0,
+		guardBreaks: 0,
+		dodges: 0,
+		knockdowns: 0,
+		blows: { punch: 0, kick: 0, grab: 0, stomp: 0, pounce: 0, thrown: 0, tear: 0, place: 0 },
+		airHits: 0,
+		moves: [],
+		techniques: [],
+		strings: [],
+		finishes: [],
+		superHurls: 0,
+		tears: 0,
+		sliced: 0,
+		stomps: 0,
+		bigStomps: 0,
+		thrown: 0,
+		buildings: [],
+		chunks: 0,
+		props: 0,
+		explosions: 0,
+		bystanders: 0,
+		runUp: 0,
+		won: false,
+		ko: false,
+		perfect: false,
+		seconds: 0,
+		finisher: "",
+	};
+}

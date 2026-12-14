@@ -2,6 +2,7 @@ import { type ChunkDef, type ChunkKind, SMASH, STRUCTURE, type StructureDef } fr
 import { RAPIER } from "./physics";
 import type { Rng } from "./rng";
 import type { Vec3 } from "./vec";
+import { type Front, inFront } from "./wave";
 
 /** A chunk is part of its building, breaking loose as debris, or cleared away. */
 export const INTACT = 0;
@@ -331,6 +332,8 @@ export class Destruction {
 	version = 0;
 	/** The chunks the last smash or blast broke loose. */
 	readonly loosened: number[] = [];
+	/** The rubble the last shockwave sent on its way (see `wave`). */
+	readonly swept: number[] = [];
 	/** How many of them were part of an outside wall. */
 	outer = 0;
 	/** How many pieces of furniture have been flattened under falling sections, all told. */
@@ -525,6 +528,104 @@ export class Destruction {
 			if (any) this.assess(s, point, rng);
 		}
 		return broke;
+	}
+
+	/**
+	 * A shockwave's front going by (see `Front`: the band it crossed this
+	 * tick). Rubble lying in it is swept off the way the wave is going, at
+	 * `speed` and `up` (m/s); furniture is sent flying; and standing walls,
+	 * partitions and columns in it break, as long as they're within
+	 * `breakWithin` metres of where the wave began and it has `budget` chunks
+	 * left to break (floors and roofs it passes along, and leaves). Whatever
+	 * that leaves unsupported comes down after. Returns how many standing
+	 * chunks broke; `loosened` has everything that came loose, `swept` the
+	 * rubble sent on.
+	 */
+	wave(w: Readonly<Front>, breakWithin: number, budget: number, speed: number, up: number, rng: Rng): number {
+		this.loosened.length = 0;
+		this.swept.length = 0;
+		this.outer = 0;
+		const fly = (x: number, z: number): Vec3 => {
+			const rx = x - w.x;
+			const rz = z - w.z;
+			const d = Math.hypot(rx, rz) || 1;
+			return {
+				x: (rx / d) * speed + rng.range(-1, 1) * SMASH.scatter,
+				y: up + rng.range(0, 1) * SMASH.scatter,
+				z: (rz / d) * speed + rng.range(-1, 1) * SMASH.scatter,
+			};
+		};
+		// What's already lying about: on its way.
+		for (const i of this.loose) {
+			const c = this.chunks[i] as Chunk;
+			if (!c.body || c.section >= 0) continue;
+			const at = c.body.translation();
+			if (inFront(w, at.x, at.y, at.z, 0.5) < 0) continue;
+			const v = fly(at.x, at.z);
+			c.body.setLinvel(v, true);
+			c.body.setAngvel({ x: v.z * 0.6, y: 0, z: -v.x * 0.6 }, true);
+			this.swept.push(i);
+		}
+		let broke = 0;
+		const origin = { x: w.x, y: w.y, z: w.z };
+		for (let s = 0; s < this.first.length; s++) {
+			if (!this.near(s, origin, w.to)) continue;
+			const end = (this.first[s] as number) + (this.frames[s] as Frame).footing.length;
+			let any = false;
+			for (let i = this.first[s] as number; i < end; i++) {
+				const c = this.chunks[i] as Chunk;
+				if (c.state !== INTACT && c.state !== FITTED) continue;
+				if (c.state === INTACT && flat(c.def.kind)) continue;
+				const at = c.def.center;
+				const d = inFront(w, at.x, at.y, at.z, Math.max(c.def.half.x, c.def.half.z));
+				if (d < 0) continue;
+				if (c.state === INTACT) {
+					if (d > breakWithin || broke >= budget) continue;
+					broke++;
+				}
+				this.loosen(i, fly(at.x, at.z));
+				any = true;
+			}
+			if (any) this.assess(s, origin, rng);
+		}
+		return broke;
+	}
+
+	/** Does any standing chunk lie across the straight line between two points? */
+	between(a: Readonly<Vec3>, b: Readonly<Vec3>): boolean {
+		const dx = b.x - a.x;
+		const dy = b.y - a.y;
+		const dz = b.z - a.z;
+		const reach = Math.hypot(dx, dz);
+		for (let s = 0; s < this.first.length; s++) {
+			if (!this.near(s, a, reach)) continue;
+			const end = (this.first[s] as number) + (this.frames[s] as Frame).footing.length;
+			for (let i = this.first[s] as number; i < end; i++) {
+				const c = this.chunks[i] as Chunk;
+				if (c.state !== INTACT) continue;
+				// (The line against the box, a side at a time: the part of it inside all three is inside the box.)
+				let t0 = 0;
+				let t1 = 1;
+				const lo = [c.def.center.x - c.def.half.x, c.def.center.y - c.def.half.y, c.def.center.z - c.def.half.z];
+				const hi = [c.def.center.x + c.def.half.x, c.def.center.y + c.def.half.y, c.def.center.z + c.def.half.z];
+				const from = [a.x, a.y, a.z];
+				const along = [dx, dy, dz];
+				for (let k = 0; k < 3 && t0 <= t1; k++) {
+					const o = from[k] as number;
+					const v = along[k] as number;
+					if (Math.abs(v) < 1e-9) {
+						if (o < (lo[k] as number) || o > (hi[k] as number)) t1 = -1;
+						continue;
+					}
+					const p = ((lo[k] as number) - o) / v;
+					const q = ((hi[k] as number) - o) / v;
+					t0 = Math.max(t0, Math.min(p, q));
+					t1 = Math.min(t1, Math.max(p, q));
+				}
+				if (t0 <= t1) return true;
+			}
+		}
+		return false;
 	}
 
 	/** Is any intact chunk within `radius` of a point? */

@@ -1,117 +1,41 @@
+import {
+	abs,
+	float,
+	floor,
+	fract,
+	mix,
+	normalWorldGeometry,
+	positionWorld,
+	sin,
+	step,
+	uniform,
+	vec2,
+	vec3,
+} from "three/tsl";
 import * as THREE from "three/webgpu";
 import type { Terrain } from "../anim/terrain";
 import type { WallDents } from "../anim/wallDents";
 import { type ChunkDef, type ChunkKind, type CityDef, SMASH, type StructureDef } from "../content/city";
 import { type Destruction, FITTED, GONE, INTACT } from "../sim/destruction";
 import type { Vec3 } from "../sim/vec";
-import { canvasTexture, FLOORS, facade, PALETTES, PLASTER, SLAB } from "./facade";
-import { FITTING_TINTS, type FittingPart, furnitureParts, TINTED } from "./furniture";
+import { FLOORS, facade, indoor, PLASTER, paletteOf, SLAB } from "./facade";
+import { FITTING_TINTS, type FittingPart, fittingTint, furnitureParts, TINTED } from "./furniture";
+import { flatGround, surrounds } from "./ground";
+import { look } from "./look";
+import { applySurface } from "./surfaces";
 import { TerrainView } from "./terrainView";
 import { WALL_RECESS, WallView } from "./wallView";
 
+/**
+ * How much darker a broken piece is than its face, and how far toward the
+ * grey of its dust (worn: dusty, so dark brick still reads as rubble in the
+ * shade). (The look is chosen after this is loaded: asked for when it's built.)
+ */
+const broken = () => (look().shading === "pbr" ? { darker: 0.75, dust: 0.32 } : { darker: 0.78, dust: 0 });
+const DUST = new THREE.Color(0x8d887d);
+
 /** Roof and trim chunks are told apart a little, like slabs. (Walls aren't: their look runs across the chunks.) */
 const RAND_SHADE = [0.96, 1, 1.03, 0.98, 1.01];
-
-/** Streets, pavements and a paved plaza, 60 m square. */
-function groundTexture(city: CityDef): THREE.CanvasTexture {
-	const size = 2048;
-	const half = city.halfSize;
-	const px = (m: number) => ((m + half) / (2 * half)) * size;
-	return canvasTexture(size, size, (g) => {
-		// Asphalt with a little grain.
-		g.fillStyle = "#3d3f43";
-		g.fillRect(0, 0, size, size);
-		let seed = 3;
-		const rand = () => {
-			seed = (seed * 16807) % 2147483647;
-			return seed / 2147483647;
-		};
-		for (let i = 0; i < 9000; i++) {
-			g.fillStyle = rand() > 0.5 ? "rgba(255,255,255,0.035)" : "rgba(0,0,0,0.06)";
-			g.fillRect(rand() * size, rand() * size, 3, 3);
-		}
-		// Pavements round each building.
-		g.fillStyle = "#8d8a84";
-		for (const s of city.structures) {
-			const pad = 2.5;
-			g.fillRect(
-				px(s.center.x - s.size.x / 2 - pad),
-				px(s.center.z - s.size.z / 2 - pad),
-				((s.size.x + 2 * pad) / (2 * half)) * size,
-				((s.size.z + 2 * pad) / (2 * half)) * size,
-			);
-		}
-		// The ground floor of everything that can be gone into: what its upstairs floors are laid with.
-		for (const s of city.structures) {
-			const space = s.inside?.space;
-			if (!space) continue;
-			const F = FLOORS[s.use];
-			const [x, z] = [px(space.min.x), px(space.min.z)];
-			const [w, d] = [px(space.max.x) - x, px(space.max.z) - z];
-			const css = (hex: number) => `#${hex.toString(16).padStart(6, "0")}`;
-			g.fillStyle = css(F.a);
-			g.fillRect(x - 2, z - 2, w + 4, d + 4);
-			g.save();
-			g.beginPath();
-			g.rect(x - 2, z - 2, w + 4, d + 4);
-			g.clip();
-			// Its boards or tiles: every other one the darker, and a line between.
-			const [cw, cd] = [(F.cell[0] / (2 * half)) * size, (F.cell[1] / (2 * half)) * size];
-			const n0 = Math.floor(space.min.x / F.cell[0]);
-			const n1 = Math.ceil(space.max.x / F.cell[0]);
-			const m0 = Math.floor(space.min.z / F.cell[1]) - 1;
-			const m1 = Math.ceil(space.max.z / F.cell[1]);
-			for (let n = n0; n < n1; n++) {
-				const shift = F.stagger ? steady(n * 17 + 5) : 0;
-				for (let m = m0; m < m1; m++) {
-					const tx = px(n * F.cell[0]);
-					const tz = px((m + (1 - shift)) * F.cell[1]);
-					const dark = F.chequer ? (n + m) % 2 !== 0 : steady(n * 131 + m * 7) > 0.5;
-					if (dark) {
-						g.fillStyle = css(F.b);
-						g.globalAlpha = F.chequer ? 1 : 0.4 + 0.6 * steady(n * 31 + m * 3);
-						g.fillRect(tx, tz, cw, cd);
-						g.globalAlpha = 1;
-					}
-					if (cw >= 4) {
-						g.fillStyle = "rgba(0,0,0,0.22)";
-						g.fillRect(tx, tz, 1, cd);
-						g.fillRect(tx, tz, cw, 1);
-					}
-				}
-			}
-			g.restore();
-		}
-		// Paved plaza in the middle.
-		const p0 = px(-11);
-		const p1 = px(11);
-		g.fillStyle = "#a59d8f";
-		g.fillRect(p0, p0, p1 - p0, p1 - p0);
-		g.strokeStyle = "rgba(60,55,50,0.35)";
-		g.lineWidth = 2;
-		for (let m = -11; m <= 11; m += 1.5) {
-			g.beginPath();
-			g.moveTo(px(m), p0);
-			g.lineTo(px(m), p1);
-			g.moveTo(p0, px(m));
-			g.lineTo(p1, px(m));
-			g.stroke();
-		}
-		// Lane markings along the streets that cross the block.
-		g.strokeStyle = "#e8d56a";
-		g.lineWidth = 6;
-		g.setLineDash([40, 30]);
-		for (const m of [-12.5, 12.5]) {
-			g.beginPath();
-			g.moveTo(px(m), 0);
-			g.lineTo(px(m), size);
-			g.moveTo(0, px(m));
-			g.lineTo(size, px(m));
-			g.stroke();
-		}
-		g.setLineDash([]);
-	});
-}
 
 /** One chunk of a building, as drawn. */
 interface Slot {
@@ -257,6 +181,45 @@ function enters(
 	return t0 <= 0 ? (inside ? 0 : 1) : t0;
 }
 
+/** (The tile's size and the range of roughness are written into the shader's code: the same for both, or they'd be two programs.) */
+const RUBBLE_TILE = 0.8;
+const RUBBLE_ROUGH: [number, number] = [0.62, 0.98];
+
+/**
+ * What rubble and furniture are drawn in: plain boxes, each coloured by its
+ * instance. In a physically based look, broken concrete for the rubble and
+ * a smoother, finer grain for the furniture: the same nodes, with different
+ * maps and numbers (uniforms), so still the one shader program between them.
+ */
+function rubbleMaterials(): { rubble: THREE.Material; furniture: THREE.Material } {
+	if (look().shading !== "pbr") {
+		const rubble = new THREE.MeshStandardMaterial({ roughness: 0.95, metalness: 0, flatShading: true });
+		return { rubble, furniture: rubble };
+	}
+	const rubble = new THREE.MeshStandardNodeMaterial({ roughness: 0.95, metalness: 0, flatShading: true });
+	applySurface(rubble, "concrete", {
+		mapping: "world",
+		tile: RUBBLE_TILE,
+		relief: 1.6,
+		roughness: RUBBLE_ROUGH,
+		variation: 0.4,
+		cavity: 0.4,
+	});
+	const furniture = new THREE.MeshStandardNodeMaterial({ roughness: 0.95, metalness: 0, flatShading: true });
+	applySurface(furniture, "plaster", {
+		mapping: "world",
+		tile: RUBBLE_TILE,
+		relief: 0.35,
+		roughness: RUBBLE_ROUGH,
+		variation: 0.18,
+		cavity: 0.3,
+	});
+	return { rubble, furniture };
+}
+
+/** The skyline's windows (the gritty look): a grid on every face of its towers, and the share of them lit. */
+const SKYLINE = { cell: [1.5, 3.2] as const, lit: 0.06, glow: 0.55, warm: 0x7a5e40, cold: 0x50626a };
+
 /** Chunks this close to the line from the camera to a fighter are cut away (metres). */
 const CUT_RADIUS = 2.3;
 /** How fast a chunk shrinks away or comes back (1/s). */
@@ -317,20 +280,20 @@ export class CityView {
 			this.group.add(this.wallView.group);
 		}
 		if (terrain) {
-			this.ground = new TerrainView(terrain, groundTexture(city));
+			this.ground = new TerrainView(terrain, city);
 			this.group.add(this.ground.group);
 		}
 		this.buildGround(city);
 		this.buildSkyline(city);
 		const unit = new THREE.BoxGeometry(1, 1, 1);
 		// Furniture first: one mesh of plain boxes for all of it, in the rubble's material (so, its shader program).
-		const rubbleMat = new THREE.MeshStandardMaterial({ roughness: 0.95, metalness: 0, flatShading: true });
+		const { rubble: rubbleMat, furniture: furnitureMat } = rubbleMaterials();
 		let boxes = 0;
 		for (const structure of city.structures) {
 			for (const c of structure.chunks) if (c.fitting) boxes += furnitureParts(c.fitting).length;
 		}
 		// (One more than there are: the first is never anything, so the mesh is always drawn, whatever is shut.)
-		this.furniture = new THREE.InstancedMesh(unit.toNonIndexed(), rubbleMat, boxes + 1);
+		this.furniture = new THREE.InstancedMesh(unit.toNonIndexed(), furnitureMat, boxes + 1);
 		for (let i = 0; i <= boxes; i++) {
 			this.furniture.setMatrixAt(i, this.hidden);
 			this.furniture.setColorAt(i, this.tint.setHex(0xffffff));
@@ -341,8 +304,9 @@ export class CityView {
 		this.furniture.frustumCulled = false;
 		this.group.add(this.furniture);
 		let first = 0;
+		const { darker, dust } = broken();
 		for (const structure of city.structures) {
-			const colors = PALETTES[structure.palette];
+			const colors = paletteOf(structure.palette);
 			const look = facade(structure);
 			const kinds = structure.chunks.map((c) => c.kind);
 			const nWindows = kinds.filter((k) => k === "window").length;
@@ -371,7 +335,7 @@ export class CityView {
 						parts: furnitureParts(def.fitting),
 						index: -1,
 						home: this.buildings.length,
-						tint: TINTED[def.fitting] ? (FITTING_TINTS[def.tint ?? 0] as number) : 0xffffff,
+						tint: TINTED[def.fitting] ? fittingTint(def.tint ?? 0) : 0xffffff,
 						street: def.fitting === "door" && def.tint === FITTING_TINTS.length - 1,
 						chunk: first + k,
 						def,
@@ -397,13 +361,13 @@ export class CityView {
 					def.kind === "floor"
 						? FLOORS[structure.use].a
 						: def.kind === "partition"
-							? (PLASTER[0] as number)
+							? indoor(PLASTER[0])
 							: def.kind === "column"
-								? SLAB
+								? indoor(SLAB)
 								: isWindow
 									? colors.wall
 									: base;
-				const broken = new THREE.Color(made).multiplyScalar(0.78 * shade);
+				const broken = new THREE.Color(made).lerp(DUST, dust).multiplyScalar(darker * shade);
 				const flat = def.kind === "floor" || def.kind === "roof";
 				const slot: Slot = { mesh, index, chunk: first + k, color, broken, scar: 0, sag: false, flat };
 				slots.push(slot);
@@ -634,7 +598,7 @@ export class CityView {
 	colorAt(point: Readonly<Vec3>, out: THREE.Color): THREE.Color {
 		for (const b of this.buildings) {
 			if (b.box.distanceToPoint(this.p.set(point.x, Math.min(point.y, b.box.max.y), point.z)) < 2.5) {
-				return out.setHex(PALETTES[b.structure.palette].wall).multiplyScalar(0.8);
+				return out.setHex(paletteOf(b.structure.palette).wall).multiplyScalar(0.8);
 			}
 		}
 		return out.setHex(0x9a968f);
@@ -925,63 +889,18 @@ export class CityView {
 		}
 	}
 
+	/** The ground (when it isn't a terrain that craters), what lies beyond the block, and the boundary walls. */
 	private buildGround(city: CityDef): void {
-		const size = city.halfSize * 2;
-		if (!this.ground) {
-			const ground = new THREE.Mesh(
-				new THREE.PlaneGeometry(size, size),
-				new THREE.MeshStandardMaterial({ map: groundTexture(city), roughness: 0.95 }),
-			);
-			ground.rotation.x = -Math.PI / 2;
-			ground.position.y = 0.002;
-			ground.receiveShadow = true;
-			this.group.add(ground);
-		}
-		// The world beyond the block, under the skyline: four strips round it (nothing under the block
-		// itself, where a crater would otherwise show it through the hole).
-		const beyond = new THREE.MeshStandardMaterial({ color: 0x45474b, roughness: 1 });
-		const far = 200;
-		const half = city.halfSize;
-		for (const [x, z, w, d] of [
-			[0, -(half + far) / 2, far * 2, far - half],
-			[0, (half + far) / 2, far * 2, far - half],
-			[-(half + far) / 2, 0, far - half, half * 2],
-			[(half + far) / 2, 0, far - half, half * 2],
-		] as const) {
-			const strip = new THREE.Mesh(new THREE.PlaneGeometry(w, d), beyond);
-			strip.rotation.x = -Math.PI / 2;
-			strip.position.set(x, -0.01, z);
-			this.group.add(strip);
-		}
-		const barrier = new THREE.MeshStandardMaterial({ color: 0xb8b4ab, roughness: 0.9 });
-		for (const block of city.blocks) {
-			if (block.kind !== "wall") continue;
-			// With walls that dent, the block is drawn set back from its true face (which WallView
-			// draws, dents and all): there has to be somewhere for a dent to go.
-			const back = this.walls ? WALL_RECESS / 2 : 0;
-			const alongX = block.half.x > block.half.z;
-			const out = alongX ? Math.sign(block.center.z) : Math.sign(block.center.x);
-			const mesh = new THREE.Mesh(
-				new THREE.BoxGeometry(
-					(block.half.x - (alongX ? 0 : back)) * 2,
-					block.half.y * 2,
-					(block.half.z - (alongX ? back : 0)) * 2,
-				),
-				barrier,
-			);
-			mesh.position.set(
-				block.center.x + (alongX ? 0 : out * back),
-				block.center.y,
-				block.center.z + (alongX ? out * back : 0),
-			);
-			mesh.castShadow = true;
-			mesh.receiveShadow = true;
-			this.group.add(mesh);
-		}
+		if (!this.ground) this.group.add(flatGround(city));
+		for (const o of surrounds(city, this.walls ? WALL_RECESS / 2 : 0)) this.group.add(o);
 	}
 
 	/** Tall blocks out past the barriers, fading into the haze. */
 	private buildSkyline(city: CityDef): void {
+		if (look().shading === "pbr") {
+			this.buildDarkSkyline(city);
+			return;
+		}
 		const geo = new THREE.BoxGeometry(1, 1, 1);
 		const mat = new THREE.MeshStandardMaterial({ color: 0x8b98a8, roughness: 0.9 });
 		const count = 64;
@@ -1005,6 +924,75 @@ export class CityView {
 			mesh.setMatrixAt(i, this.m);
 			mesh.setColorAt(i, color.setHSL(0.58, 0.08, 0.45 + rand() * 0.2));
 		}
+		this.group.add(mesh);
+	}
+
+	/**
+	 * The skyline in the gritty look: dark towers in the haze, taller and more
+	 * varied (some stepped back toward the top), with a few windows lit. The
+	 * windows are worked out in the shader from where a point is on its face,
+	 * so it's one program and nothing painted.
+	 */
+	private buildDarkSkyline(city: CityDef): void {
+		const towers = 72;
+		const tops = 28;
+		const mat = new THREE.MeshStandardNodeMaterial({ roughness: 0.9, metalness: 0 });
+		const n = normalWorldGeometry;
+		const upright = float(1).sub(step(0.5, abs(n.y)));
+		// Along a face (whichever way it turns), and up it, in window cells.
+		const along = positionWorld.x.mul(n.z).sub(positionWorld.z.mul(n.x));
+		const cellSize = uniform(new THREE.Vector2(SKYLINE.cell[0], SKYLINE.cell[1]));
+		const at = vec2(along, positionWorld.y).div(cellSize);
+		const id = floor(at);
+		const inCell = fract(at);
+		const pane = step(0.3, inCell.x)
+			.mul(step(inCell.x, 0.7))
+			.mul(step(0.35, inCell.y))
+			.mul(step(inCell.y, 0.75))
+			.mul(upright)
+			.mul(step(4, positionWorld.y));
+		const roll = fract(
+			sin(id.x.mul(12.9898).add(id.y.mul(78.233)).add(n.x.mul(4.1)).add(n.z.mul(7.3))).mul(43758.5453),
+		);
+		const lit = step(float(1).sub(uniform(SKYLINE.lit)), roll).mul(pane);
+		const warmth = step(0.45, fract(roll.mul(97.31)));
+		const light = mix(uniform(new THREE.Color(SKYLINE.cold)), uniform(new THREE.Color(SKYLINE.warm)), warmth);
+		// (Unlit windows are a little darker and glossier than the wall round them.)
+		mat.colorNode = vec3(float(1).sub(pane.mul(0.3)));
+		mat.roughnessNode = mix(float(0.92), float(0.35), pane);
+		mat.emissiveNode = light.mul(lit).mul(uniform(SKYLINE.glow));
+		const mesh = new THREE.InstancedMesh(new THREE.BoxGeometry(1, 1, 1), mat, towers + tops);
+		let seed = 23;
+		const rand = () => {
+			seed = (seed * 16807) % 2147483647;
+			return seed / 2147483647;
+		};
+		const color = new THREE.Color();
+		const yAxis = new THREE.Vector3(0, 1, 0);
+		let k = 0;
+		const put = (x: number, y: number, z: number, angle: number, w: number, h: number, d: number) => {
+			this.m.compose(this.p.set(x, y, z), this.q.setFromAxisAngle(yAxis, angle), this.s.set(w, h, d));
+			mesh.setMatrixAt(k, this.m);
+			mesh.setColorAt(k, color.setHSL(0.5 + rand() * 0.08, 0.05 + rand() * 0.04, 0.1 + rand() * 0.07));
+			k++;
+		};
+		for (let i = 0; i < towers; i++) {
+			const angle = (i / towers) * Math.PI * 2 + rand() * 0.06;
+			// (Every third one further back, so the ring reads as a city rather than a fence.)
+			const r = city.halfSize + 14 + rand() * 30 + (i % 3 === 0 ? 22 : 0);
+			const w = 6 + rand() * 12;
+			const h = 18 + rand() * rand() * 70 + (i % 3 === 0 ? 14 : 0);
+			const d = 6 + rand() * 10;
+			const x = Math.cos(angle) * r;
+			const z = Math.sin(angle) * r;
+			put(x, h / 2, z, -angle, w, h, d);
+			if (k < towers + tops && i % 5 !== 1 && h > 34 && rand() > 0.35) {
+				// A narrower block stepped back on top.
+				const th = 6 + rand() * 18;
+				put(x, h + th / 2, z, -angle, w * (0.45 + rand() * 0.3), th, d * (0.5 + rand() * 0.3));
+			}
+		}
+		mesh.count = k;
 		this.group.add(mesh);
 	}
 }

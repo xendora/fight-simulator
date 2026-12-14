@@ -1,6 +1,8 @@
 import type { App } from "../app";
+import { SUPER_HURL } from "../content/grabs";
 import { comboPaths, MOVES } from "../content/moves";
-import { MATCH } from "../match";
+import { CLAP, TEAR } from "../content/power";
+import { look, muted } from "../render/look";
 import { runBoost } from "../sim/combat";
 import type { SimEvent } from "../sim/events";
 import type { Sim } from "../sim/sim";
@@ -19,6 +21,9 @@ interface Side {
 	meter: HTMLElement;
 	meterFill: HTMLElement;
 	combo: HTMLElement;
+	/** The moves that rest between uses, an icon each (in the order of `POWERS`). */
+	powers: HTMLElement;
+	power: PowerIcon[];
 	ghostHp: number;
 	ghostHold: number;
 	comboTimer: number;
@@ -33,6 +38,8 @@ export class Hud {
 	private readonly timer: HTMLElement;
 	private readonly root: HTMLElement;
 	private calloutTimer = 0;
+	/** The gritty look's HUD: quieter words, no exclamation marks, off-white with a muted accent. */
+	private readonly plain = look().hud === "plain";
 	/** What the banner last said for the match (so it pops once per message). */
 	private bannerKey = "";
 
@@ -42,9 +49,9 @@ export class Hud {
 	) {
 		el.innerHTML = `
 			<div class="hud-bars">
-				<div class="hud-side p1"><span class="hud-name"></span><div class="hud-track"><div class="hud-ghost"></div><div class="hud-fill"></div></div><div class="hud-super"><div class="hud-super-fill"></div><span class="hud-super-label">SUPER</span></div><span class="hud-who"></span><span class="hud-pips"></span></div>
+				<div class="hud-side p1"><span class="hud-name"></span><div class="hud-track"><div class="hud-ghost"></div><div class="hud-fill"></div></div><div class="hud-super"><div class="hud-super-fill"></div><span class="hud-super-label">SUPER</span></div><span class="hud-who"></span><span class="hud-pips"></span>${powersHtml()}</div>
 				<div class="hud-timer"></div>
-				<div class="hud-side p2"><span class="hud-name"></span><div class="hud-track"><div class="hud-ghost"></div><div class="hud-fill"></div></div><div class="hud-super"><div class="hud-super-fill"></div><span class="hud-super-label">SUPER</span></div><span class="hud-who"></span><span class="hud-pips"></span></div>
+				<div class="hud-side p2"><span class="hud-name"></span><div class="hud-track"><div class="hud-ghost"></div><div class="hud-fill"></div></div><div class="hud-super"><div class="hud-super-fill"></div><span class="hud-super-label">SUPER</span></div><span class="hud-who"></span><span class="hud-pips"></span>${powersHtml()}</div>
 			</div>
 			<div class="hud-combo p1"></div>
 			<div class="hud-combo p2"></div>
@@ -62,6 +69,15 @@ export class Hud {
 				meter: root.querySelector(".hud-super") as HTMLElement,
 				meterFill: root.querySelector(".hud-super-fill") as HTMLElement,
 				combo: el.querySelector(`.hud-combo.${cls}`) as HTMLElement,
+				powers: root.querySelector(".hud-powers") as HTMLElement,
+				power: [...root.querySelectorAll<HTMLElement>(".hud-power")].map((icon) => ({
+					el: icon,
+					count: icon.querySelector(".hud-power-n") as HTMLElement,
+					left: -1,
+					fill: -1,
+					seconds: "",
+					state: "",
+				})),
 				ghostHp: 1,
 				ghostHold: 0,
 				comboTimer: 0,
@@ -84,8 +100,13 @@ export class Hud {
 			const def = sim.fighters[i]?.def;
 			if (!def) continue;
 			s.name.textContent = def.name;
-			s.name.style.color = hex(def.look.accent);
-			s.fill.style.background = hex(def.look.primary);
+			if (this.plain) {
+				// (The bars are off-white; the hero's colour is a small mark by the name.)
+				s.name.style.setProperty("--hero", hex(muted(def.look.accent, 0.6)));
+			} else {
+				s.name.style.color = hex(def.look.accent);
+				s.fill.style.background = hex(def.look.primary);
+			}
 			s.ghostHp = 1;
 			s.combo.textContent = "";
 		}
@@ -101,7 +122,9 @@ export class Hud {
 				if (e.move === "pounce") this.say("POUNCE!", sim.fighters[e.attacker].def.look.accent);
 				const s = this.sides[e.attacker];
 				if (e.combo >= 2) {
-					s.combo.innerHTML = `<b>${e.combo}</b> HITS<small>${e.comboDamage} dmg</small>`;
+					s.combo.innerHTML = this.plain
+						? `<b>${e.combo}</b> HITS · ${e.comboDamage}`
+						: `<b>${e.combo}</b> HITS<small>${e.comboDamage} dmg</small>`;
 					this.pop(s.combo);
 					s.comboTimer = 1.4;
 				}
@@ -114,7 +137,9 @@ export class Hud {
 			} else if (e.type === "comboEnd") {
 				// The combo's payoff: its hits' damage plus the bonus for being a combo.
 				const s = this.sides[e.attacker];
-				s.combo.innerHTML = `<b>${e.hits}</b> HITS<small>${e.damage} + <em>${e.bonus} bonus</em> = ${e.damage + e.bonus}</small>`;
+				s.combo.innerHTML = this.plain
+					? `<b>${e.hits}</b> HITS · ${e.damage + e.bonus}<small>${e.damage} + ${e.bonus} bonus</small>`
+					: `<b>${e.hits}</b> HITS<small>${e.damage} + <em>${e.bonus} bonus</em> = ${e.damage + e.bonus}</small>`;
 				this.pop(s.combo);
 				s.comboTimer = 2.2;
 			} else if (e.type === "attack") {
@@ -150,14 +175,16 @@ export class Hud {
 	}
 
 	private say(text: string, color: number, small = false, sub?: string): void {
-		this.callout.textContent = text;
+		this.callout.textContent = this.terse(text);
 		if (sub) {
 			const line = document.createElement("small");
 			line.textContent = sub;
 			this.callout.append(line);
 		}
-		this.callout.style.color = hex(color);
-		this.callout.classList.toggle("small", small);
+		if (this.plain) this.callout.style.setProperty("--tint", hex(muted(color, 0.6)));
+		else this.callout.style.color = hex(color);
+		// (Plain call-outs are all small; the comic look's big ones are its own.)
+		this.callout.classList.toggle("small", small || (this.plain && Boolean(sub)));
 		this.pop(this.callout);
 		this.callout.classList.add("show");
 		this.calloutTimer = sub ? 1.4 : 0.9;
@@ -175,7 +202,7 @@ export class Hud {
 		this.bannerKey = key;
 		this.banner.classList.toggle("show", b !== null);
 		if (!b) return;
-		this.banner.textContent = b.text;
+		this.banner.textContent = this.terse(b.text);
 		if (b.sub) {
 			const line = document.createElement("small");
 			line.textContent = b.sub;
@@ -183,6 +210,58 @@ export class Hud {
 		}
 		this.banner.classList.toggle("calm", Boolean(b.calm));
 		this.pop(this.banner);
+	}
+
+	/** A call-out as the look says it: the plain HUD drops the comic exclamation marks. */
+	private terse(text: string): string {
+		return this.plain ? text.replace(/!$/, "") : text;
+	}
+
+	/**
+	 * The three moves that rest between uses, on one side: each icon dark and
+	 * sweeping round clockwise with the seconds left while it rests, lit when
+	 * it can be used, and bright while it's being done. The super hurl's also
+	 * fills with the super meter, and stays locked until that is full.
+	 * (Nothing is written to the page unless what it shows has changed.)
+	 */
+	private powers(s: Side, sim: Sim, who: number, meter: number, mine: boolean): void {
+		const f = sim.fighters[who];
+		if (!f) return;
+		s.powers.classList.toggle("mine", mine);
+		const kind = f.action.kind;
+		const all: readonly (readonly [rest: number, total: number, doing: boolean, fill: number])[] = [
+			[f.tearRest, TEAR.rest, kind === "tear", 1],
+			[f.clapRest, CLAP.rest, kind === "clap", 1],
+			[f.superRest, SUPER_HURL.rest, kind === "superHurl", meter],
+		];
+		for (const [k, [rest, total, doing, fill]] of all.entries()) {
+			const p = s.power[k];
+			if (!p) continue;
+			const ticks = doing ? 0 : Math.max(0, rest - sim.tick);
+			const left = Math.round(Math.min(1, ticks / total) * 100) / 100;
+			const state = doing ? "doing" : ticks > 0 ? "resting" : fill < 1 ? "locked" : "ready";
+			if (state !== p.state) {
+				p.el.classList.remove("doing", "resting", "locked", "ready");
+				p.el.classList.add(state);
+				// Back from its rest: a flash, so it's seen without looking for it.
+				if (state === "ready" && p.state === "resting") this.pop(p.el);
+				p.state = state;
+			}
+			if (left !== p.left) {
+				p.el.style.setProperty("--left", String(left));
+				p.left = left;
+			}
+			const filled = Math.round(Math.min(1, fill) * 50) / 50;
+			if (filled !== p.fill) {
+				p.el.style.setProperty("--fill", String(filled));
+				p.fill = filled;
+			}
+			const seconds = ticks > 0 ? String(Math.ceil(ticks / 60)) : "";
+			if (seconds !== p.seconds) {
+				p.count.textContent = seconds;
+				p.seconds = seconds;
+			}
+		}
 	}
 
 	/** Show or hide the move list. */
@@ -208,8 +287,10 @@ export class Hud {
 			mode === "cinematic" ? "AI" : set.watch || mode === "attract" ? `AI · ${set.difficulty}` : "You",
 			mode === "cinematic"
 				? "AI"
-				: set.opponent === "ai" || mode !== "training"
-					? `AI · ${set.difficulty}`
+				: set.opponent === "ai" || (mode !== "training" && mode !== "trial")
+					? this.app.foe
+						? `AI · ${this.app.foe.rating}`
+						: `AI · ${set.difficulty}`
 					: `Dummy · ${set.opponent}`,
 		];
 		const left = this.app.timeLeft;
@@ -221,7 +302,7 @@ export class Hud {
 			const label = who[i] as string;
 			if (s.who.textContent !== label) s.who.textContent = label;
 			const pips = match
-				? "●".repeat(match.wins[i] ?? 0) + "○".repeat(Math.max(0, MATCH.roundsToWin - (match.wins[i] ?? 0)))
+				? "●".repeat(match.wins[i] ?? 0) + "○".repeat(Math.max(0, match.roundsToWin - (match.wins[i] ?? 0)))
 				: "";
 			if (s.pips.textContent !== pips) s.pips.textContent = pips;
 			const f = sim.fighters[i];
@@ -242,6 +323,7 @@ export class Hud {
 			const meter = sim.rules.freeSuper ? 1 : f.super;
 			s.meterFill.style.width = `${meter * 100}%`;
 			s.meter.classList.toggle("full", meter >= 1);
+			this.powers(s, sim, i, meter, label === "You");
 			if (s.comboTimer > 0) {
 				s.comboTimer -= dt;
 				if (s.comboTimer <= 0) s.combo.textContent = "";
@@ -254,13 +336,59 @@ export class Hud {
 	}
 }
 
+interface PowerIcon {
+	el: HTMLElement;
+	/** The seconds left, written over it. */
+	count: HTMLElement;
+	/** What it last showed (so the page is only touched when that changes). */
+	left: number;
+	fill: number;
+	seconds: string;
+	state: string;
+}
+
+/**
+ * The moves that have to rest between uses, as the HUD shows them: a name,
+ * the key (shown on the side a person plays), and a drawing (24 × 24, in
+ * lines). In this order on the left side; mirrored on the right.
+ */
+const POWERS: readonly { id: string; name: string; key: string; icon: string }[] = [
+	{
+		// A dash, through a wall that's breaking.
+		id: "tear",
+		name: "Tear",
+		key: "U",
+		icon: `<path d="M2 12h12M10 7l5 5-5 5"/><path d="M19 2v5l2.5 2.5L19 13v4l2 2v3"/>`,
+	},
+	{
+		// Two hands meeting, and what comes off them.
+		id: "clap",
+		name: "Clap",
+		key: "N",
+		icon: `<path d="M3 7l6.5 5L3 17M21 7l-6.5 5L21 17"/><path d="M12 2v4.5M12 17.5V22M7.5 3l1.2 2.6M16.5 3l-1.2 2.6M7.5 21l1.2-2.6M16.5 21l-1.2-2.6"/>`,
+	},
+	{
+		// A body let go, and the streaks behind it.
+		id: "hurl",
+		name: "Hurl",
+		key: "I › Space",
+		icon: `<circle cx="16.5" cy="7.5" r="3.6"/><path d="M2.5 20.5c3.6-1.2 6.8-3.6 9.6-7.3M2.5 14c2.2-.6 4.2-2 6-4M9 21.5c2.4-1.2 4.6-3.4 6.4-6.4"/>`,
+	},
+];
+
+function powersHtml(): string {
+	const icon = (p: (typeof POWERS)[number]) =>
+		`<div class="hud-power ${p.id} ready"><i class="hud-power-fill"></i><svg viewBox="0 0 24 24" aria-hidden="true">${p.icon}</svg><i class="hud-power-rest"></i><b class="hud-power-n"></b><kbd>${p.key}</kbd><span class="hud-power-name">${p.name}</span></div>`;
+	return `<div class="hud-powers">${POWERS.map(icon).join("")}</div>`;
+}
+
 /** The banner for a match: the round being announced, "Fight!", how the round ended, who won. */
 function bannerFor(app: App, sim: Sim): { text: string; sub?: string; calm?: boolean } | null {
 	const m = app.match;
 	if (!m) return null;
 	if (m.phase === "intro") {
 		if (m.call === "fight") return { text: "FIGHT!" };
-		const deciding = m.wins[0] === MATCH.roundsToWin - 1 && m.wins[1] === MATCH.roundsToWin - 1;
+		const deciding = m.roundsToWin > 1 && m.wins[0] === m.roundsToWin - 1 && m.wins[1] === m.roundsToWin - 1;
 		return { text: deciding ? "FINAL ROUND" : `ROUND ${m.round}`, calm: true };
 	}
 	if (m.phase === "fight") return m.clock < 0.6 ? { text: "FIGHT!" } : null;
@@ -304,6 +432,7 @@ function moveListHtml(): string {
 		(the walls round the block always do) gets up dazed.</p>
 		<table>${row("I J", "Grab › <b>Throw</b> (hip throw: over your back, they land behind you)")}${row("I K", "Grab › <b>Takedown</b> (slam them down in front of you, more damage)")}${row("I I", "Grab › <b>Hurl</b>: the throw let go far harder. Little damage in the open, but they go through walls, and every wall hurts: aim it at a building")}${row("I Space", "Grab › <b>Super hurl</b>, when your SUPER bar is full (it fills as you deal damage and as you take it; in training it's always full). You swing them round and let go at the far wall: they go through every building, car and crate on the way, each one hurting, hit the wall hardest of all, and get up dazed")}${row("→ I", "<b>Pounce</b> from 2–6 m away: leap at them and tackle them flat. Goes through a block; a strike or dodge stops it, and a miss leaves you sprawled")}${row("I at their feet", "<b>Leg smash</b> on a fallen opponent: smash them down behind you, then in front, then throw them away (once per knockdown)")}${row("I by a crate", "<b>Pick it up</b> (crates, bins, benches, fuel drums, and cars; Basalt can lift a van too), then J or K to throw it at them, I to set it down. They can block it or dodge it. A fuel drum blows up where it lands")}${row("I by a bystander", "<b>Pick them up</b> and throw them the same way: it leaves your opponent dazed where they stand")}</table>
 		<h2>Power moves</h2>
+		<p>The tear, the thunderclap and the super hurl each rest before the next: the three icons under your health bar show how long is left.</p>
 		<p>You can walk while holding a charged strike. Charged strikes can still be parried, grabbed, or hit out of the wind-up. A stomp leaves you open as you get up.</p>
-		<table>${row("hold J / K", "<b>Charge</b> any starter: up to double damage. Full power breaks a guard and knocks them down")}${row("U", "<b>Tear through</b>: a dash that goes straight through whatever is in the way, along the way you push (or the way you face). On the ground or in the air. A hole in a wall the size of you: the way out of a building, or into one. A car or a van is cut in two. Crates, bins and benches are sent flying, and so are the pieces of wall: any of it that hits your opponent hurts them, and so does the dash itself (a guard holds it). A moment's rest before the next")}${row("hold Shift + move", "<b>Sprint</b>: Shift dodges at once; keep it held with a direction pushed and you come out of the dodge at a sprint, more than half as fast again. The strike you land off the run (or the pounce, or a flying kick if you jump) hits harder the longer you ran: up to double damage after 2 s, and from 1½ s it knocks them off their feet")}${row("hold Space", "<b>Charged jump</b>: crouch, let go to leap. Height grows with the hold: 2 m at ½ s, 4 m at 1 s, 8 m at 2 s")}${row("air: hold Space", "<b>Glide</b>: once you're falling, hold Space to sink slowly and be carried the way you push")}${row("air: push at a wall", "<b>Wall-run</b>: jump at a building and keep pushing into its wall to run up it and over onto the roof. Space kicks off")}${row("air Shift", "<b>Stomp</b>: hold to hang and gather, let go to plunge. Power: 65% from the height you started at (most from 8 m), 35% from the hold (most at 1 s)")}</table>`;
+		<table>${row("hold J / K", "<b>Charge</b> any starter: up to double damage. Full power breaks a guard and knocks them down")}${row("U", "<b>Tear through</b>: a dash that goes straight through whatever is in the way, along the way you push (or the way you face). On the ground or in the air. A hole in a wall the size of you: the way out of a building, or into one. A car or a van is cut in two. Crates, bins and benches are sent flying, and so are the pieces of wall: any of it that hits your opponent hurts them, and so does the dash itself (a guard holds it). It rests 2½ s before the next")}${row("N (hold to charge)", "<b>Thunderclap</b>: arms wide, then the hands together, and a shockwave goes out the way you face, spreading as it goes. Hold N to charge it, up to a little under a second: a tap reaches 6 m and shoves, a full one reaches 15 m. It hurls your opponent (a guard holds, unless it was all but fully charged; a dodge, a jump over it or a standing wall between you saves them), throws crates, bins and benches as if you'd thrown them, shoves cars, sweeps rubble off the street, blows in the walls of buildings, and kills anyone in the street in its way. You stand still to gather it, and any hit stops it. It rests 6 s before the next")}${row("hold Shift + move", "<b>Sprint</b>: Shift dodges at once; keep it held with a direction pushed and you come out of the dodge at a sprint, more than half as fast again. The strike you land off the run (or the pounce, or a flying kick if you jump) hits harder the longer you ran: up to double damage after 2 s, and from 1½ s it knocks them off their feet")}${row("hold Space", "<b>Charged jump</b>: crouch, let go to leap. Height grows with the hold: 2 m at ½ s, 4 m at 1 s, 8 m at 2 s")}${row("air: hold Space", "<b>Glide</b>: once you're falling, hold Space to sink slowly and be carried the way you push")}${row("air: push at a wall", "<b>Wall-run</b>: jump at a building and keep pushing into its wall to run up it and over onto the roof. Space kicks off")}${row("air Shift", "<b>Stomp</b>: hold to hang and gather, let go to plunge. Power: 65% from the height you started at (most from 8 m), 35% from the hold (most at 1 s)")}</table>`;
 }
