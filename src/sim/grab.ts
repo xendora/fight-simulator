@@ -1,6 +1,8 @@
 import { strengthOf, units } from "../content/damage";
 import { bodyScale, fighterHeight } from "../content/fighters";
 import {
+	CLINCH,
+	DRIVE,
 	FINISHES,
 	type FinishDef,
 	GRAB,
@@ -14,6 +16,7 @@ import {
 	smashPath,
 	throwArc,
 } from "../content/grabs";
+import { POUNCE } from "../content/power";
 import { type CombatContext, hurt, isInFront, isInvulnerable } from "./combat";
 import { type FighterState, fall, forwardOf, freeAction, setAction } from "./fighter";
 import type { InputFrame } from "./input";
@@ -28,6 +31,10 @@ const PULL = 0.12;
  * Starting a grab is in combat.ts with the other buttons; everything after
  * the reach is here.
  */
+
+/** A finish that can't be broken out of once it has started (a throw's is over too soon to matter). */
+const committed = (finish: FighterState["action"]["finish"]): boolean =>
+	finish === "legSmash" || finish === "headbutt" || finish === "knees" || finish === "drive";
 
 /** Is this fighter in a state a grab can catch? Strikes and stagger protect; so does being off the ground. */
 function catchable(v: FighterState): boolean {
@@ -180,6 +187,10 @@ export function decideGrab(f: FighterState, opp: FighterState, ctx: CombatContex
 			const b = f.buffer;
 			// Jump, with the meter full: the super hurl.
 			if (f.jumpBuffer > 0 && superReady(f, ctx)) startSuperHurl(f, opp, ctx);
+			// Striking in the clinch, or running them into something (see CLINCH, DRIVE).
+			else if (b?.button === "Tear") startFinish(f, opp, "headbutt", ctx);
+			else if (b?.button === "Clap") startFinish(f, opp, "knees", ctx);
+			else if (b?.button === "Dodge") startDrive(f, opp, b.moveX, b.moveZ, ctx);
 			else if (b?.button === "Kick") startFinish(f, opp, "takedown", ctx);
 			else if (b?.button === "Punch" || b?.button === "Grab" || a.frame >= a.duration) {
 				// Grab again: the same throw, let go as a hurl.
@@ -189,6 +200,24 @@ export function decideGrab(f: FighterState, opp: FighterState, ctx: CombatContex
 			}
 			return;
 		}
+		case "headbutt":
+			if (a.frame === FINISHES.headbutt.impact && opp.action.kind === "held") headbutt(f, opp, ctx);
+			if (a.frame >= a.duration) f.action = freeAction();
+			return;
+		case "knees": {
+			const holding = opp.action.kind === "held" && opp.action.finish === "knees";
+			// Each knee once: its freeze holds the frame, so it would come round again.
+			const which = (CLINCH.knees as readonly number[]).indexOf(a.frame);
+			if (holding && which >= a.hits) {
+				a.hits = which + 1;
+				knee(f, opp, which === CLINCH.knees.length - 1, ctx);
+			}
+			if (a.frame >= a.duration || (!holding && a.hits < CLINCH.knees.length)) f.action = freeAction();
+			return;
+		}
+		case "drive":
+			driving(f, opp, ctx);
+			return;
 		case "throw":
 		case "takedown": {
 			const fin = FINISHES[a.kind];
@@ -217,11 +246,21 @@ export function decideGrab(f: FighterState, opp: FighterState, ctx: CombatContex
 		}
 		case "held": {
 			const k = opp.action.kind;
-			if (k !== "hold" && k !== "throw" && k !== "takedown" && k !== "legSmash" && k !== "superHurl") {
+			const holding =
+				k === "hold" ||
+				k === "throw" ||
+				k === "takedown" ||
+				k === "headbutt" ||
+				k === "knees" ||
+				k === "drive" ||
+				k === "legSmash" ||
+				k === "superHurl";
+			if (!holding) {
 				f.action = freeAction();
 			}
-			// Grabbed standing, a quick press breaks free; taken by the ankle off the floor, there's no escape.
-			else if (a.finish !== "legSmash" && a.frame < GRAB.breakWindow && f.buffer?.button === "Grab") {
+			// Grabbed standing, a quick press breaks free; taken by the ankle off the floor, or once a
+			// blow in the clinch or a drive has started, there's no escape.
+			else if (!committed(a.finish) && a.frame < GRAB.breakWindow && f.buffer?.button === "Grab") {
 				breakFree(f, opp, ctx);
 			}
 			return;
@@ -248,7 +287,9 @@ export function actGrab(f: FighterState, opp: FighterState, input: InputFrame): 
 	if (a.kind === "legSmash") return swingerMove(f);
 	if (a.kind === "superHurl") return spinnerMove(f);
 	if (a.kind === "launched" && a.rocket) return rocketMove(f);
+	if (a.kind === "drive") return driverMove(f);
 	if (a.kind !== "held") return null;
+	if (a.finish === "drive" && opp.action.kind === "drive") return drivenMove(f, opp);
 	if (a.finish === "throw" && opp.action.kind === "throw") return thrownMove(f, opp);
 	if (a.finish === "superHurl" && opp.action.kind === "superHurl") return spunMove(f, opp);
 	if (a.finish === "legSmash" && opp.action.kind === "legSmash") return swungMove(f, opp);
@@ -802,6 +843,254 @@ function breakFree(who: FighterState, other: FighterState, ctx: CombatContext): 
 	}
 	ctx.events.push({ type: "grabBreak", tick: ctx.tick, who: who.index, point: between(who, other) });
 }
+
+// ── Striking in the clinch (see CLINCH) ───────────────────────────────
+
+/** A clinch blow landing: damage and the freeze, the hit event, and a knockout if that's what it was. True if it was. */
+function clinchBlow(
+	g: FighterState,
+	v: FighterState,
+	fin: FinishDef,
+	height: number,
+	last: boolean,
+	ctx: CombatContext,
+	dazes = false,
+): boolean {
+	const fwd = forwardOf(g);
+	const dealt = hurt(v, units(fin.damage) * g.def.power, ctx);
+	g.hitStop = fin.hitStop;
+	v.hitStop = fin.hitStop;
+	const strength = strengthOf(fin.damage);
+	const point = { x: (g.pos.x + v.pos.x) / 2, y: v.pos.y + height * bodyScale(v.def), z: (g.pos.z + v.pos.z) / 2 };
+	v.lastHit = { tick: ctx.tick, dirX: fwd.x, dirZ: fwd.z, strength, height: height * bodyScale(v.def), blocked: false };
+	const ko = v.hp <= 0;
+	ctx.events.push({
+		type: "hit",
+		tick: ctx.tick,
+		attacker: g.index,
+		victim: v.index,
+		move: fin.id as GrabFinish,
+		damage: dealt,
+		counter: false,
+		launch: ko,
+		combo: v.comboHits,
+		comboDamage: v.comboDamage,
+		point,
+		strength,
+		ender: last,
+		...(dazes && !ko ? { dazed: true } : {}),
+	});
+	if (!ko) return false;
+	// Knocked out of the grip: over backward.
+	v.koed = true;
+	setAction(v, "launched");
+	v.vel.x = fwd.x * 6;
+	v.vel.z = fwd.z * 6;
+	v.vel.y = 6;
+	v.grounded = false;
+	ctx.events.push({ type: "ko", tick: ctx.tick, victim: v.index, winner: g.index });
+	return true;
+}
+
+/** The headbutt lands: let go of them on their feet, dazed (or, dazed lately, only staggered), a step back. */
+function headbutt(g: FighterState, v: FighterState, ctx: CombatContext): void {
+	const dazes = ctx.tick >= v.clinchRest;
+	if (clinchBlow(g, v, FINISHES.headbutt, 1.6, true, ctx, dazes)) return;
+	const fwd = forwardOf(g);
+	if (dazes) {
+		setAction(v, "stunned", CLINCH.daze);
+		v.clinchRest = ctx.tick + CLINCH.rest;
+	} else setAction(v, "hitstun", CLINCH.stagger);
+	v.vel.x = (fwd.x * CLINCH.push) / v.def.weight;
+	v.vel.z = (fwd.z * CLINCH.push) / v.def.weight;
+}
+
+/** A knee lands; the last one shoves them off, staggering, to kick range. */
+function knee(g: FighterState, v: FighterState, last: boolean, ctx: CombatContext): void {
+	if (clinchBlow(g, v, FINISHES.knees, 1.0, last, ctx) || !last) return;
+	const fwd = forwardOf(g);
+	setAction(v, "hitstun", CLINCH.shoveStun);
+	v.vel.x = (fwd.x * CLINCH.shove) / v.def.weight;
+	v.vel.z = (fwd.z * CLINCH.shove) / v.def.weight;
+}
+
+// ── Wall Drive (see DRIVE) ────────────────────────────────────────────
+
+function startDrive(g: FighterState, v: FighterState, mx: number, mz: number, ctx: CombatContext): void {
+	setAction(g, "drive", DRIVE.windup + DRIVE.run + DRIVE.follow);
+	const len = Math.hypot(mx, mz);
+	const fwd = forwardOf(g);
+	g.action.dirX = len > 0.3 ? mx / len : fwd.x;
+	g.action.dirZ = len > 0.3 ? mz / len : fwd.z;
+	g.buffer = null;
+	v.action.finish = "drive";
+	v.action.finishFrom = v.action.frame;
+	ctx.events.push({ type: "finish", tick: ctx.tick, who: g.index, finish: "drive" });
+}
+
+/** Each frame of a Wall Drive: turning, then running them at whatever is ahead. */
+function driving(g: FighterState, v: FighterState, ctx: CombatContext): void {
+	const a = g.action;
+	const dx = a.dirX ?? 0;
+	const dz = a.dirZ ?? 0;
+	const holding = v.action.kind === "held" && v.action.finish === "drive";
+	if (a.frame < DRIVE.windup) {
+		// Turning to the way it goes, the one held swung round in front.
+		const d = angleDelta(g.facing, Math.atan2(dx, dz));
+		g.facing += Math.max(-DRIVE.turn, Math.min(DRIVE.turn, d));
+		g.facing = Math.atan2(Math.sin(g.facing), Math.cos(g.facing));
+	} else if (holding) {
+		g.facing = Math.atan2(dx, dz);
+		// Something solid just ahead of the one carried (or already holding them back): into it they go.
+		if (solidAhead(g, v, dx, dz, ctx)) slamAhead(g, v, ctx);
+		else if (a.frame >= DRIVE.windup + DRIVE.run) tackleDown(g, v, ctx);
+	}
+	// (Running on after letting go: not over them, if they came down just ahead.)
+	if (a.hits > 0 && (v.action.kind === "knockdown" || v.action.kind === "ko")) {
+		const ax = v.pos.x - g.pos.x;
+		const az = v.pos.z - g.pos.z;
+		if (ax * dx + az * dz > 0 && Math.hypot(ax, az) < g.def.radius + v.def.radius + 0.5) a.duration = a.frame;
+	}
+	// (Done: run its course, or the one held got away before being let go.)
+	if (g.action.kind === "drive" && (a.frame >= a.duration || (!holding && a.hits === 0))) {
+		g.action = freeAction();
+	}
+}
+
+/**
+ * Is something solid just ahead of the one carried? Looked for at waist and
+ * chest height (a ray can slip between two blocks of a wall at one height, and
+ * a low block is under the chest's), and known for certain once it's holding
+ * them back from where they're carried.
+ */
+function solidAhead(g: FighterState, v: FighterState, dx: number, dz: number, ctx: CombatContext): boolean {
+	const fwd = forwardOf(g);
+	const gap = (GRAB.holdGap * (bodyScale(g.def) + bodyScale(v.def))) / 2;
+	const behind = Math.hypot(g.pos.x + fwd.x * gap - v.pos.x, g.pos.z + fwd.z * gap - v.pos.z);
+	if (g.action.frame > DRIVE.windup + 2 && behind > DRIVE.held) return true;
+	if (!ctx.room) return false;
+	const near = DRIVE.near * bodyScale(v.def) + v.def.radius;
+	// (`room` looks a metre up from where it's given: these are about a metre and 0.4 m up.)
+	for (const up of [0, -0.6]) {
+		if (ctx.room({ x: v.pos.x, y: v.pos.y + up, z: v.pos.z }, dx, dz, 3) <= near) return true;
+	}
+	return false;
+}
+
+/** Let go into whatever is ahead (the flight's own rules do the rest: walls broken, cars dented, a boundary wall's daze). */
+function slamAhead(g: FighterState, v: FighterState, ctx: CombatContext): void {
+	const a = g.action;
+	const dx = a.dirX ?? 0;
+	const dz = a.dirZ ?? 0;
+	const dealt = hurt(v, units(DRIVE.damage) * g.def.power, ctx);
+	setAction(v, "launched");
+	v.vel.x = dx * DRIVE.release[0];
+	v.vel.z = dz * DRIVE.release[0];
+	v.vel.y = DRIVE.release[1];
+	v.grounded = false;
+	v.koed = v.hp <= 0;
+	// The driver runs on behind them a few frames more.
+	a.duration = a.frame + DRIVE.follow;
+	a.hits = 1;
+	const strength = strengthOf(DRIVE.damage);
+	const point = { x: v.pos.x, y: v.pos.y + 1.1 * bodyScale(v.def), z: v.pos.z };
+	v.lastHit = { tick: ctx.tick, dirX: dx, dirZ: dz, strength, height: 1.1, blocked: false };
+	ctx.events.push({
+		type: "hit",
+		tick: ctx.tick,
+		attacker: g.index,
+		victim: v.index,
+		move: "drive",
+		damage: dealt,
+		counter: false,
+		launch: true,
+		combo: v.comboHits,
+		comboDamage: v.comboDamage,
+		point,
+		strength,
+		ender: true,
+	});
+	if (v.koed) ctx.events.push({ type: "ko", tick: ctx.tick, victim: v.index, winner: g.index });
+}
+
+/** Nothing in the way: the charge ends in a tackle, the driver on top of them. */
+function tackleDown(g: FighterState, v: FighterState, ctx: CombatContext): void {
+	const dx = g.action.dirX ?? 0;
+	const dz = g.action.dirZ ?? 0;
+	const dealt = hurt(v, units(DRIVE.tackle) * g.def.power, ctx);
+	v.koed = v.hp <= 0;
+	// Bowled over backward, away from the driver.
+	v.facing = Math.atan2(-dx, -dz);
+	v.vel.x = 0;
+	v.vel.z = 0;
+	if (v.koed) {
+		setAction(v, "ko");
+		ctx.events.push({ type: "ko", tick: ctx.tick, victim: v.index, winner: g.index });
+	} else {
+		setAction(v, "knockdown", DRIVE.down);
+		ctx.events.push({ type: "knockdown", tick: ctx.tick, who: v.index });
+	}
+	setAction(g, "pounceMount", POUNCE.mount);
+	g.vel.x = 0;
+	g.vel.z = 0;
+	g.action.originX = v.pos.x - dx * 0.15;
+	g.action.originZ = v.pos.z - dz * 0.15;
+	g.facing = Math.atan2(dx, dz);
+	g.hitStop = DRIVE.hitStop;
+	v.hitStop = DRIVE.hitStop;
+	const strength = strengthOf(DRIVE.tackle);
+	v.lastHit = { tick: ctx.tick, dirX: dx, dirZ: dz, strength: strength * 0.5, height: 1, blocked: false };
+	ctx.events.push({ type: "slam", tick: ctx.tick, point: { x: v.pos.x, y: v.pos.y, z: v.pos.z }, strength });
+	ctx.events.push({
+		type: "hit",
+		tick: ctx.tick,
+		attacker: g.index,
+		victim: v.index,
+		move: "drive",
+		damage: dealt,
+		counter: false,
+		launch: true,
+		combo: v.comboHits,
+		comboDamage: v.comboDamage,
+		point: { x: v.pos.x, y: v.pos.y + 0.6, z: v.pos.z },
+		strength,
+		ender: true,
+	});
+}
+
+/** The driver: planted while turning, then at a run; after letting go, running on and slowing. */
+function driverMove(g: FighterState): Vec3 {
+	const a = g.action;
+	const into = a.frame - DRIVE.windup;
+	let speed = 0;
+	if (into >= 0 && a.hits === 0) speed = DRIVE.speed;
+	else if (a.hits > 0) speed = DRIVE.speed * Math.max(0, (a.duration - a.frame) / DRIVE.follow);
+	g.vel.x = (a.dirX ?? 0) * speed;
+	g.vel.z = (a.dirZ ?? 0) * speed;
+	const m = fall(g);
+	return { x: g.vel.x * DT, y: m.y, z: g.vel.z * DT };
+}
+
+/** The one driven: carried at arm's length in front of the driver, facing them. */
+function drivenMove(v: FighterState, g: FighterState): Vec3 {
+	const fwd = forwardOf(g);
+	const gap = (GRAB.holdGap * (bodyScale(g.def) + bodyScale(v.def))) / 2;
+	let dx = g.pos.x + fwd.x * gap - v.pos.x;
+	let dz = g.pos.z + fwd.z * gap - v.pos.z;
+	const d = Math.hypot(dx, dz);
+	if (d > DRIVEN_PULL) {
+		dx *= DRIVEN_PULL / d;
+		dz *= DRIVEN_PULL / d;
+	}
+	v.facing = Math.atan2(-fwd.x, -fwd.z);
+	v.vel.x = 0;
+	v.vel.z = 0;
+	const m = fall(v);
+	return { x: dx, y: m.y, z: dz };
+}
+
+/** Fastest the one driven is carried into place, metres a tick (faster than a hold's pull: they're at a run). */
+const DRIVEN_PULL = 0.3;
 
 function between(a: FighterState, b: FighterState): Vec3 {
 	const y = Math.min(fighterHeight(a.def), fighterHeight(b.def)) * 0.72;

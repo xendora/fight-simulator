@@ -95,8 +95,14 @@ const strings = (context: ComboPath["context"]) =>
 const ground = strings("ground");
 const air = strings("air");
 const run = strings("run");
-/** Strings started gliding, on a wall or over someone lying down. */
-const elsewhere = [...strings("glide"), ...strings("wall"), ...strings("downed")];
+/** Strings started gliding, on a wall, over someone lying down, beside them or on top of them. */
+const elsewhere = [
+	...strings("glide"),
+	...strings("wall"),
+	...strings("downed"),
+	...strings("floor"),
+	...strings("mount"),
+];
 
 describe("move list", () => {
 	it("every move can be reached from a starter", () => {
@@ -125,12 +131,12 @@ describe("move list", () => {
 	it("every string says where it's started, in its inputs as well", () => {
 		for (const p of comboPaths()) {
 			const word = p.inputs.split(" ")[0] as string;
-			const said = ["air", "run", "glide", "wall", "downed"].includes(word) ? word : "ground";
+			const said = ["air", "run", "glide", "wall", "downed", "floor", "mount"].includes(word) ? word : "ground";
 			expect(said, p.inputs).toBe(p.context);
 			// (Only the first button of a string says which way the stick points.)
 			for (const tok of tokensOf(p).slice(1)) expect(tok, p.inputs).toMatch(/^[PK]$/);
 		}
-		for (const context of ["run", "glide", "wall", "downed"] as const) {
+		for (const context of ["run", "glide", "wall", "downed", "floor", "mount"] as const) {
 			expect(strings(context).length, context).toBeGreaterThan(0);
 		}
 	});
@@ -166,12 +172,42 @@ describe("move list", () => {
 		expect(STARTERS.glide).toEqual({ Punch: "stoop" });
 		expect(STARTERS.wall).toEqual({ Kick: "ricochet" });
 		expect(STARTERS.downed).toEqual({ Kick: "millstone" });
-		// And only Millstone is for someone lying down.
+		// And only Millstone is for someone lying down, of the air ones.
+		expect(
+			Object.values(MOVES)
+				.filter((m) => m.downed && m.air)
+				.map((m) => m.id),
+		).toEqual(["millstone"]);
+	});
+
+	it("starts the strikes for someone lying down from the ground with their own: Gavel, Pestle and Hailfall", () => {
+		expect(STARTERS.floor).toEqual({ Punch: "gavel", Kick: "pestle" });
+		expect(STARTERS.mount).toEqual({ Punch: "hailfall" });
+		const floor = [...Object.values(STARTERS.floor), ...Object.values(STARTERS.mount)];
+		// Ground strikes, each a move of its own, none another starter.
+		for (const id of floor) expect(MOVES[id].air, id).toBeFalsy();
+		expect(new Set(floor).size).toBe(floor.length);
+		const others = [
+			...Object.values(STARTERS.ground.Punch),
+			...Object.values(STARTERS.ground.Kick),
+			...Object.values(STARTERS.run),
+			...Object.values(STARTERS.air),
+			...Object.values(STARTERS.airBack),
+			...Object.values(STARTERS.glide),
+			...Object.values(STARTERS.wall),
+			...Object.values(STARTERS.downed),
+		];
+		for (const id of floor) expect(others, id).not.toContain(id);
+		// The strikes for someone lying down: these and the Millstone, and no others.
 		expect(
 			Object.values(MOVES)
 				.filter((m) => m.downed)
-				.map((m) => m.id),
-		).toEqual(["millstone"]);
+				.map((m) => m.id)
+				.sort(),
+		).toEqual(["gavel", "hailfall", "millstone", "pestle"]);
+		// Each a single blow but Hailfall, three elbows 8 frames apart.
+		expect([MOVES.gavel.hits ?? 1, MOVES.pestle.hits ?? 1]).toEqual([1, 1]);
+		expect([MOVES.hailfall.hits, MOVES.hailfall.hitEvery]).toEqual([3, 8]);
 	});
 
 	it("names at least eight kung fu techniques", () => {

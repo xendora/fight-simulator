@@ -75,6 +75,21 @@ describe("which blows slow time", () => {
 		expect(beatIn([hit({ strength: 0.8 })])).toBeNull();
 	});
 
+	it("a headbutt in the clinch does (it dazes them), though its damage is light", () => {
+		expect(beatIn([hit({ move: "headbutt", strength: 0.5, ender: true, dazed: true })])).toBe("daze");
+		// (It matters more than a counter-hit in the same frame.)
+		expect(beatIn([hit({ counter: true }), hit({ move: "headbutt", strength: 0.5, dazed: true })])).toBe("daze");
+		// The knees and the drive's release are only as big as their blows.
+		expect(beatIn([hit({ move: "knees", strength: 0.24, ender: true })])).toBeNull();
+		expect(beatIn([hit({ move: "drive", strength: 0.4, ender: true })])).toBeNull();
+		// (Dazed all the same when the combo has already taken all it may.)
+		expect(beatIn([hit({ move: "headbutt", strength: 0.5, damage: 0, dazed: true })])).toBe("daze");
+	});
+
+	it("a headbutt that only staggers them (dazed too lately) doesn't", () => {
+		expect(beatIn([hit({ move: "headbutt", strength: 0.5 })])).toBe(null);
+	});
+
 	it("the last move of a string does, landing as part of a combo", () => {
 		const last = ender();
 		expect(beatIn([hit({ move: last, combo: 2 })])).toBe("finisher");

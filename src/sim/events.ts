@@ -21,6 +21,7 @@ export type SimEvent =
 				| "pounce"
 				| "legSmash"
 				| "plummet"
+				| "drive"
 				| "wallSlam"
 				| "thrownProp"
 				| "explosion"
@@ -39,6 +40,8 @@ export type SimEvent =
 			runUp?: number;
 			/** A strike that ends its string: nothing follows it that its fighter has (see MoveDef.only). */
 			ender?: boolean;
+			/** It left them dazed on their feet (a clinch headbutt: see CLINCH). */
+			dazed?: boolean;
 			point: Vec3;
 			/** 0..1, how heavy the blow was. */
 			strength: number;
@@ -64,7 +67,7 @@ export type SimEvent =
 	/** The grab caught someone. */
 	| { type: "grabbed"; tick: number; attacker: 0 | 1; victim: 0 | 1; point: Vec3 }
 	/** The grabber chose what to do with them. */
-	| { type: "finish"; tick: number; who: 0 | 1; finish: GrabFinish | "legSmash" | "superHurl" | "plummet" }
+	| { type: "finish"; tick: number; who: 0 | 1; finish: GrabFinish | "legSmash" | "superHurl" | "plummet" | "drive" }
 	/** Hopped up off the one an air strike just hit (see SPRINGBOARD). */
 	| { type: "springboard"; tick: number; who: 0 | 1; point: Vec3 }
 	/** A super hurl let go: who threw, who flies, from where and which way. */

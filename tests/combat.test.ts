@@ -129,17 +129,26 @@ describe("strikes", () => {
 		expect(of(events, "attack").map((e) => e.move)).toEqual(["frontKick", "roundhouse", "risingDragon"]);
 	});
 
-	it("back + kick sweeps the opponent off their feet; they can't be hit while down", async () => {
+	it("back + kick sweeps the opponent off their feet; down there, only one strike for the floor reaches them", async () => {
 		const { sim, events } = await duel();
+		const [me, them] = sim.fighters;
 		// Fighter 0 stands at −x, so "back" is −x.
 		run(sim, events, 2, { 0: Button.Kick }, {}, { p0Move: [-1, 0] });
-		run(sim, events, 60);
+		for (let t = 0; t < 60 && (them.action.kind !== "knockdown" || me.action.kind !== "free"); t++) run(sim, events, 1);
 		expect(of(events, "attack")[0]?.move).toBe("sweep");
 		expect(of(events, "knockdown")).toHaveLength(1);
-		expect(sim.fighters[1].action.kind).toMatch(/knockdown|getup/);
-		const hp = sim.fighters[1].hp;
+		expect(them.action.kind).toBe("knockdown");
+		// Punch beside them lying there is the Gavel (see clinch.test.ts), and it lands, once.
+		let hp = them.hp;
+		run(sim, events, 40, { 0: Button.Punch });
+		expect(of(events, "attack").map((e) => e.move)).toEqual(["sweep", "gavel"]);
+		expect(them.hp).toBeLessThan(hp);
+		expect(them.action.kind).toBe("knockdown");
+		// After it, Punch is the jab again, which can't touch them while they're down.
+		hp = them.hp;
 		run(sim, events, 30, { 0: Button.Punch });
-		expect(sim.fighters[1].hp).toBe(hp);
+		expect(of(events, "attack").map((e) => e.move)).toEqual(["sweep", "gavel", "jab"]);
+		expect(them.hp).toBe(hp);
 	});
 
 	it("kick in the air is a flying kick", async () => {

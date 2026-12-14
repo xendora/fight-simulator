@@ -154,7 +154,8 @@ export const CHALLENGES: readonly Challenge[] = [
 		name: "Grappler",
 		goal: "Finish grabs {n} different ways in one round",
 		measure: (r) => r.finishes.length,
-		tiers: [2, 3, 4],
+		// (There are many ways now: a throw, a takedown, a hurl, a headbutt, knees, a drive, a leg smash, a plummet...)
+		tiers: [3, 4, 6],
 	},
 	{
 		id: "demolition",

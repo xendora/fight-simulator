@@ -9,15 +9,16 @@ import { type Attacker, cases, play, stage } from "./support/strings";
  * must land every hit: from close, mid and long range on the ground, from a
  * jump toward them in the air (a hop, for the Skyward Elbow), off a sprint at
  * them pressed from close, mid and long range, from a glide at them, off a
- * wall with them a few metres back from it, and from a leap over them lying
- * down. (How each is played: `cases` in support/strings.ts.)
+ * wall with them a few metres back from it, from a leap over them lying
+ * down, beside them lying down, and on top of them after a pounce. (How each
+ * is played: `cases` in support/strings.ts.)
  */
 
 const expected = (path: ComboPath) => path.moves.flatMap((m) => Array<MoveId>(MOVES[m].hits ?? 1).fill(m));
 const label = (p: ComboPath) => p.inputs.replace(/P/g, "J");
 
 const attackers: Attacker[] = ["Kestrel", "Basalt"];
-const contexts: StringContext[] = ["ground", "air", "run", "glide", "wall", "downed"];
+const contexts: StringContext[] = ["ground", "air", "run", "glide", "wall", "downed", "floor", "mount"];
 /** The strings this hero can play, started in this context. */
 const strings = (attacker: Attacker, context: StringContext) => {
 	const def = heroes().find((h) => h.name === attacker);

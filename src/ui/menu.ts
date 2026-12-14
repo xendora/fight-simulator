@@ -59,6 +59,10 @@ const CONTROLS: [string, string][] = [
 	["Space", "Jump (hold to leap higher, up to 8 m)"],
 	["J / K", "Punch / kick (hold to charge; → or ← with it for other starters)"],
 	["I", "Grab, then J throw, K takedown or I again to hurl them into a building · → I pounce"],
+	[
+		"I, then U / N / Shift",
+		"In the clinch: headbutt (dazes) / three knees / drive them into a wall (aim with W A S D)",
+	],
 	["I, then Space", "Super hurl, with the SUPER bar full: through everything, to the far wall"],
 	["I, then J", "By a crate, a bench, a car or a bystander: pick it up, and throw it (a van takes Basalt)"],
 	[
@@ -71,6 +75,7 @@ const CONTROLS: [string, string][] = [
 	],
 	["L", "Block (tap just before a hit lands to parry)"],
 	["Shift", "Dodge · keep it held and push a direction to sprint · in the air: stomp (hold for more power)"],
+	["J / K by them down", "Beside a fallen opponent: elbow / stamp · J on top of them after a pounce: elbows"],
 	["J / K, sprinting", "Running strike: Battering Ram / Comet Knee (the longer the run, the harder it lands)"],
 	["U", "Tear through: a dash through whatever is in the way (walls, cars), on the ground or in the air"],
 	["N", "Thunderclap: a shockwave that hurls everything in front of you (hold to charge it)"],
@@ -83,9 +88,10 @@ const PAD_CONTROLS: [string, string][] = [
 	["Stick / D-pad", "Move"],
 	["A", "Jump"],
 	["X / Y", "Punch / kick"],
-	["B", "Grab (then A, with the SUPER bar full: super hurl)"],
+	["B", "Grab, then X throw, Y takedown, B hurl, LT headbutt, R3 knees, LB drive (A, SUPER full: super hurl)"],
 	["RB / RT", "Block"],
 	["LB", "Dodge / sprint / stomp"],
+	["X / Y by them down", "Beside a fallen opponent: elbow / stamp · X on top after a pounce: elbows"],
 	["X / Y, sprinting", "Running strike: Battering Ram / Comet Knee"],
 	[
 		"In the air",

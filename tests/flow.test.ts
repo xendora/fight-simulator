@@ -205,4 +205,9 @@ describe("combat flow", () => {
 		expect(early).toBeLessThanOrEqual(FLOW.quickRise + 1);
 		expect(asked).toBeLessThanOrEqual(21);
 	});
+
+	it("getting up at once can't slip out between Hailfall's elbows: each lands before a quick rise could", () => {
+		// (Each elbow lays them in a fresh knockdown; see clinch.test.ts for it played against someone pressing to rise.)
+		expect(MOVES.hailfall.hitEvery ?? 0).toBeLessThan(FLOW.quickRise);
+	});
 });

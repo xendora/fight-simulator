@@ -6,7 +6,7 @@ import type { ArenaDef } from "../src/content/arena";
 import { testArena } from "../src/content/arena";
 import { cityArena } from "../src/content/city";
 import { bodyScale, type FighterDef, heroes } from "../src/content/fighters";
-import { MOVES, type MoveId, type StrikePart } from "../src/content/moves";
+import { MOVES, type MoveId, STARTERS, type StrikePart } from "../src/content/moves";
 import { FighterAI } from "../src/sim/ai/fighterAI";
 import type { SimEvent } from "../src/sim/events";
 import { ACTION_BUFFER_TICKS, type FighterState } from "../src/sim/fighter";
@@ -133,12 +133,18 @@ const REACTIONS = new Set([
 	"stompLand",
 	"pounceMount",
 ]);
-/** Contact is between bodies on purpose in these (a grab in the air, and driving down the one it caught, too). */
+/**
+ * Contact is between bodies on purpose in these (a grab in the air, and driving down the one it caught, too;
+ * striking in the clinch, and running someone along in a Wall Drive).
+ */
 const HANDS_ON = new Set([
 	"hold",
 	"held",
 	"throw",
 	"takedown",
+	"headbutt",
+	"knees",
+	"drive",
 	"legSmash",
 	"pounceMount",
 	"pounce",
@@ -147,14 +153,19 @@ const HANDS_ON = new Set([
 	"plummet",
 ]);
 /**
- * A head or shoulder strike that has landed, or one dropped onto someone lying down (a knee): the bodies
- * meet on purpose (the head or shoulder on the other, or the one striking down on top of them).
+ * A head or shoulder strike that has landed, or one on someone lying down (a knee dropped on them, an elbow
+ * or a heel from beside them, elbows from on top of them): the bodies meet on purpose (the head or shoulder
+ * on the other, or the one striking down on top of them).
  */
 const butting = (f: Readonly<FighterState>) => {
-	if (f.action.kind !== "attack" || !f.action.connected) return false;
+	if (f.action.kind !== "attack") return false;
 	const move = MOVES[f.action.move as MoveId];
+	// (A strike from on top of them after a pounce is started there, astride them: on purpose from the first frame.)
+	if (MOUNTED.has(move.id)) return true;
+	if (!f.action.connected) return false;
 	return move.part === "head" || move.part === "shoulder" || move.downed === true;
 };
+const MOUNTED: ReadonlySet<MoveId> = new Set(Object.values(STARTERS.mount));
 
 type P = { x: number; y: number; z: number };
 

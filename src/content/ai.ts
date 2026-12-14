@@ -30,11 +30,15 @@ export type AiOption =
 	| "guard"
 	| "circle";
 
+/** The ways it finishes a grab (see `FighterAI.finishFor`). */
+export type AiFinish = "throw" | "takedown" | "hurl" | "headbutt" | "knees" | "drive";
+
 /**
  * A way of fighting: how much more (above 1) or less (below 1) than usual
- * it goes for each option. A named opponent is a level and a style.
+ * it goes for each option, and for each way of finishing a grab. A named
+ * opponent is a level and a style.
  */
-export type AiStyle = Readonly<Partial<Record<AiOption, number>>>;
+export type AiStyle = Readonly<Partial<Record<AiOption | AiFinish, number>>>;
 
 export interface AiLevel {
 	/** How late it sees what the opponent does, ticks (re-rolled now and then within this range). */
@@ -178,4 +182,6 @@ export const VARIETY = {
 	attacks: 3,
 	/** ...and each time one of them is among those, it is this much as likely to come next. */
 	repeat: 0.8,
+	/** A way of finishing a grab it used in one of its last two: this much as likely, for each. */
+	finish: 0.45,
 } as const;

@@ -7,6 +7,7 @@ import { footprints, isCity } from "../content/city";
 import { strengthOf } from "../content/damage";
 import type { FighterDef } from "../content/fighters";
 import { PLUMMET } from "../content/grabs";
+import { MOVES, type MoveId } from "../content/moves";
 import { PROP_SPECS } from "../content/props";
 import { activeHitbox } from "../sim/combat";
 import type { Crowd } from "../sim/crowd";
@@ -448,6 +449,9 @@ export class GameView {
 			this.ejecta.crater(x, z, radius, depth, vx, vz, power);
 		};
 		const going = (who: 0 | 1) => sim.fighters[who].vel;
+		// A strike from the ground on someone lying there (an elbow, a heel: see MoveDef.downed) presses them into
+		// the ground less than a body coming down on it does, and some land again and again in one place.
+		const pressed = events.some((e) => e.type === "hit" && floorStrike(e.move));
 		for (const e of events) {
 			if (e.type === "stompImpact" && street(e.point)) {
 				dug(e.point.x, e.point.z, e.radius * 0.5, 0.14 + 0.5 * e.power, 0.5 + 0.5 * e.power, 0, 0, 0.5 + 0.5 * e.power);
@@ -462,15 +466,16 @@ export class GameView {
 					dug(x, z, 0.7 + 0.25 * k, 0.03 + 0.06 * e.power, 0.3, e.dirX * v, e.dirZ * v, 0.3 + 0.3 * e.power);
 				}
 			} else if (e.type === "slam" && street(e.point)) {
+				const less = pressed ? FLOOR_STRIKE_DIG : 1;
 				dug(
 					e.point.x,
 					e.point.z,
 					0.85 + 0.6 * e.strength,
-					0.1 + 0.22 * e.strength,
+					(0.1 + 0.22 * e.strength) * less,
 					0.45,
 					0,
 					0,
-					0.35 + 0.65 * e.strength,
+					(0.35 + 0.65 * e.strength) * less,
 				);
 			} else if (e.type === "land" && e.strength >= 0.25 && street(e.point)) {
 				const v = going(e.who);
@@ -919,6 +924,16 @@ export class GameView {
 function heroKey(def: Readonly<FighterDef>): string {
 	const l = def.look;
 	return `${def.name}:${l.primary}:${l.secondary}:${l.accent}:${l.cape?.color ?? ""}:${l.cape?.lining ?? ""}`;
+}
+
+/** How much of a slam's crater a strike from the ground on someone lying there digs (see `floorStrike`). */
+export const FLOOR_STRIKE_DIG = 0.5;
+
+/** A strike on someone lying down from the ground beside or on top of them (not one dropped from the air). */
+export function floorStrike(move: string): boolean {
+	if (!(move in MOVES)) return false;
+	const m = MOVES[move as MoveId];
+	return m.downed === true && m.fall === undefined;
 }
 
 /** How hard a plummet hit the floor, 0 to 1, from its hit's strength (which grows with the fall: see `landThrow`). */

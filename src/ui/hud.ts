@@ -1,6 +1,6 @@
 import type { App } from "../app";
 import type { FighterDef, Moveset } from "../content/fighters";
-import { SUPER_HURL } from "../content/grabs";
+import { FINISHES, SUPER_HURL } from "../content/grabs";
 import { type ComboPath, comboPaths, hasMove, MOVES, type StringContext } from "../content/moves";
 import { CLAP, TEAR } from "../content/power";
 import { look, muted } from "../render/look";
@@ -129,6 +129,11 @@ export class Hud {
 		for (const e of events) {
 			if (e.type === "hit") {
 				if (e.move === "pounce") this.say("POUNCE!", sim.fighters[e.attacker].def.look.accent);
+				if (e.move === "headbutt") {
+					const v = sim.fighters[e.victim];
+					const sub = v.koed ? undefined : `${v.def.name} is ${v.action.kind === "stunned" ? "dazed" : "staggered"}`;
+					this.say(`${finishLabel("headbutt")}!`, sim.fighters[e.attacker].def.look.accent, false, sub);
+				}
 				const s = this.sides[e.attacker];
 				if (e.combo >= 2) {
 					s.combo.innerHTML = this.plain
@@ -157,9 +162,8 @@ export class Hud {
 			} else if (e.type === "parry") {
 				this.say("PARRY!", 0x4ff3ff, false, `${sim.fighters[e.attacker].def.name} is stunned`);
 			} else if (e.type === "finish") {
-				const label =
-					e.finish === "legSmash" ? "LEG SMASH" : e.finish === "superHurl" ? "SUPER HURL" : e.finish.toUpperCase();
-				this.say(`${label}!`, sim.fighters[e.who].def.look.accent);
+				// (The headbutt is called as it lands, when it's known whether it dazed them.)
+				if (e.finish !== "headbutt") this.say(`${finishLabel(e.finish)}!`, sim.fighters[e.who].def.look.accent);
 			} else if (e.type === "springboard") {
 				this.say("SPRINGBOARD", sim.fighters[e.who].def.look.accent, true);
 			} else if (e.type === "tear") {
@@ -421,6 +425,23 @@ function bannerFor(app: App, sim: Sim): { text: string; sub?: string; calm?: boo
 	return null;
 }
 
+/** What the HUD calls a grab's finish ("legSmash": "LEG SMASH"). */
+export function finishLabel(finish: Extract<SimEvent, { type: "finish" }>["finish"]): string {
+	switch (finish) {
+		case "legSmash":
+			return "LEG SMASH";
+		case "superHurl":
+			return "SUPER HURL";
+		case "headbutt":
+		case "knees":
+			return FINISHES[finish].name.toUpperCase();
+		case "drive":
+			return "WALL DRIVE";
+		default:
+			return finish.toUpperCase();
+	}
+}
+
 /** Whose own a set of moves is, as the move list says it ("basalt": "Basalt"). */
 const ownerOf = (set: Moveset) => set.charAt(0).toUpperCase() + set.slice(1);
 
@@ -428,7 +449,7 @@ const ownerOf = (set: Moveset) => set.charAt(0).toUpperCase() + set.slice(1);
  * The move list, generated from the move data so it never goes stale: the
  * strings this hero has (their own marked), grouped by where they start
  * (standing, in the air, running, gliding, up a wall, over a fallen
- * opponent), each group under a line saying how to get there.
+ * opponent, beside one, on top of one), each group under a line saying how to get there.
  */
 function moveListHtml(def: Readonly<FighterDef> | undefined): string {
 	const set = def?.moveset;
@@ -449,7 +470,7 @@ function moveListHtml(def: Readonly<FighterDef> | undefined): string {
 	const of = (context: StringContext) =>
 		full
 			.filter((p) => p.context === context)
-			.map((p) => line(p, p.inputs.replace(/^(air|run|glide|wall|downed) /, "")))
+			.map((p) => line(p, p.inputs.replace(/^(air|run|glide|wall|downed|floor|mount) /, "")))
 			.join("");
 	const group = (context: StringContext, heading: string) => {
 		const lines = of(context);
@@ -469,11 +490,13 @@ function moveListHtml(def: Readonly<FighterDef> | undefined): string {
 		${group("glide", "Gliding (hold Space while falling), then")}
 		${group("wall", "Running up a wall, then")}
 		${group("downed", "In the air over them while they're down, then")}
+		${group("floor", "Beside them while they're down, then")}
+		${group("mount", "On top of them after a pounce, then")}
 		<h2>Grabs</h2>
 		<p>I grabs. A grab beats a block but loses to any strike. While holding them, push W A S D toward where you
 		want a throw to land. Caught? Tap I straight away to break free. Anyone sent flying into a wall that holds
 		(the walls round the block always do) gets up dazed.</p>
-		<table>${row("I J", "Grab › <b>Throw</b> (hip throw: over your back, they land behind you)")}${row("I K", "Grab › <b>Takedown</b> (slam them down in front of you, more damage)")}${row("I I", "Grab › <b>Hurl</b>: the throw let go far harder. Little damage in the open, but they go through walls, and every wall hurts: aim it at a building")}${row("I Space", "Grab › <b>Super hurl</b>, when your SUPER bar is full (it fills as you deal damage and as you take it; in training it's always full). You swing them round and let go at the far wall: they go through every building, car and crate on the way, each one hurting, hit the wall hardest of all, and get up dazed")}${row("air I", "<b>Plummet</b>: I in the air, beside someone off the ground (jumping, striking in the air, or flying from a launcher): catch them and drive them down onto their back, harder the faster they hit. Caught a couple of metres or more over an upper floor, they go through it")}${row("→ I", "<b>Pounce</b> from 2–6 m away: leap at them and tackle them flat. Goes through a block; a strike or dodge stops it, and a miss leaves you sprawled")}${row("I at their feet", "<b>Leg smash</b> on a fallen opponent: smash them down behind you, then in front, then throw them away (once per knockdown)")}${row("I by a crate", "<b>Pick it up</b> (crates, bins, benches, fuel drums, and cars; Basalt can lift a van too), then J or K to throw it at them, I to set it down. They can block it or dodge it. A fuel drum blows up where it lands")}${row("I by a bystander", "<b>Pick them up</b> and throw them the same way: it leaves your opponent dazed where they stand")}</table>
+		<table>${row("I J", "Grab › <b>Throw</b> (hip throw: over your back, they land behind you)")}${row("I K", "Grab › <b>Takedown</b> (slam them down in front of you, more damage)")}${row("I I", "Grab › <b>Hurl</b>: the throw let go far harder. Little damage in the open, but they go through walls, and every wall hurts: aim it at a building")}${row("I U", `Grab › <b>${FINISHES.headbutt.name}</b>: a headbutt in the clinch. They're let go on their feet, dazed (a second one soon after only staggers them)`)}${row("I N", `Grab › <b>${FINISHES.knees.name}</b>: three knees to the body and a shove away, staggering, at kick range`)}${row("I Shift", "Grab › <b>Wall Drive</b>: push W A S D to aim, and run them into whatever is there: a building wall (through it), a car, the wall round the block. Nothing there, a tackle, and you land on top of them")}${row("I Space", "Grab › <b>Super hurl</b>, when your SUPER bar is full (it fills as you deal damage and as you take it; in training it's always full). You swing them round and let go at the far wall: they go through every building, car and crate on the way, each one hurting, hit the wall hardest of all, and get up dazed")}${row("air I", "<b>Plummet</b>: I in the air, beside someone off the ground (jumping, striking in the air, or flying from a launcher): catch them and drive them down onto their back, harder the faster they hit. Caught a couple of metres or more over an upper floor, they go through it")}${row("→ I", "<b>Pounce</b> from 2–6 m away: leap at them and tackle them flat. Goes through a block; a strike or dodge stops it, and a miss leaves you sprawled")}${row("I at their feet", "<b>Leg smash</b> on a fallen opponent: smash them down behind you, then in front, then throw them away (once per knockdown)")}${row("I by a crate", "<b>Pick it up</b> (crates, bins, benches, fuel drums, and cars; Basalt can lift a van too), then J or K to throw it at them, I to set it down. They can block it or dodge it. A fuel drum blows up where it lands")}${row("I by a bystander", "<b>Pick them up</b> and throw them the same way: it leaves your opponent dazed where they stand")}</table>
 		<h2>Power moves</h2>
 		<p>The tear, the thunderclap and the super hurl each rest before the next: the three icons under your health bar show how long is left.</p>
 		<p>You can walk while holding a charged strike. Charged strikes can still be parried, grabbed, or hit out of the wind-up. A stomp leaves you open as you get up.</p>

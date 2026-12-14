@@ -120,8 +120,25 @@ describe("the tally", () => {
 		expect(blowKind("roundhouse")).toBe("kick");
 		expect(blowKind("throw")).toBe("grab");
 		expect(blowKind("thrownProp")).toBe("thrown");
+		// The clinch's finishes and the Wall Drive are a grab's; the strikes on someone down are strikes.
+		for (const finish of ["headbutt", "knees", "drive"]) expect(blowKind(finish)).toBe("grab");
+		expect(blowKind("gavel")).toBe("punch");
+		expect(blowKind("pestle")).toBe("kick");
+		expect(blowKind("hailfall")).toBe("punch");
 		// Every strike in the move list is a punch or a kick.
 		for (const id of Object.keys(MOVES)) expect(["punch", "kick"]).toContain(blowKind(id));
+	});
+
+	it("counts the clinch's finishes and the Wall Drive as ways of finishing a grab (the Grappler)", () => {
+		const t = new FightTally();
+		t.reset(0);
+		for (const finish of ["throw", "headbutt", "knees", "drive", "headbutt"] as const)
+			t.watch([{ type: "finish", tick, who: 0, finish }], tick);
+		t.watch([{ type: "finish", tick, who: 1, finish: "takedown" }], tick);
+		expect(t.stats.finishes).toEqual(["throw", "headbutt", "knees", "drive"]);
+		const grappler = CHALLENGES.find((c) => c.id === "grabs");
+		if (!grappler) throw new Error("no Grappler");
+		expect(grappler.measure(t.stats, "normal")).toBe(4);
 	});
 
 	it("adds what the round's end is worth", () => {
@@ -306,6 +323,8 @@ describe("combo trials", () => {
 	it("are the move list's ground strings", () => {
 		expect(TRIALS.length).toBeGreaterThan(8);
 		for (const t of TRIALS) expect(t.moves.length).toBeGreaterThan(1);
+		// (None started off the ground, beside someone down or on top of them.)
+		for (const t of TRIALS) expect(t.context).toBe("ground");
 	});
 
 	it("pass when the string lands in order in one combo, and start over when it doesn't", () => {
