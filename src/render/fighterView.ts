@@ -189,7 +189,7 @@ export class FighterView {
 		this.rig.flash(flashing ? sting.bodyFlash : 0, sting.bodyFlashColor);
 	}
 
-	/** Light on the striking fist or foot while charging, and through the swing of a charged strike. */
+	/** Light on what strikes (a fist, foot, elbow, knee, the head or a shoulder) while charging, and through the swing of a charged strike. */
 	private updateGlow(state: Readonly<FighterState>, dt: number): void {
 		const a = state.action;
 		let level = 0;

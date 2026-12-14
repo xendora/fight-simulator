@@ -1,7 +1,9 @@
+import { FLOW } from "../content/flow";
 import { FINISHES, GRAB, type GrabFinish, grabFrames, HIP_THROW } from "../content/grabs";
-import { MOVES, type MoveDef, type MoveId, totalFrames } from "../content/moves";
-import type { P3 } from "./pose";
+import { MOVES, type MoveDef, type MoveId, type StrikePart, totalFrames } from "../content/moves";
+import type { V } from "./ik";
 import { POSES, type PoseName } from "./poses";
+import { type Joints, newJoints, solveSkeleton } from "./skeleton";
 
 /** A pose to reach by a given frame of the move. */
 export type Key = readonly [frame: number, pose: PoseName];
@@ -25,6 +27,55 @@ function airStrike(m: MoveDef, wind: PoseName, hit: PoseName): Key[] {
 		[m.startup, hit],
 		[totalFrames(m) - 2, hit],
 		[totalFrames(m), "jump"],
+	];
+}
+
+/**
+ * A strike that ends far from guard (crouched, or thrown right through): its end pose held
+ * only a moment, and mostly back in guard by the time a hit frees its fighter (see
+ * `FLOW.recoverOnHit`), so being let go early isn't a lurch back to guard. `windAt` is when
+ * the wind-up is reached (a head or a whole body thrown forward needs longer to get there);
+ * `from` is where it starts: for a follow-up only ever started out of one strike, that
+ * strike's last pose, so the string runs on from it instead of by way of guard. `early`
+ * brings the hit pose that many frames before the first active one: the drawn body trails
+ * its keys a little, and a head thrown forward should be there when the blow lands.
+ */
+function strikeBack(
+	m: MoveDef,
+	wind: PoseName,
+	hit: PoseName,
+	end: PoseName,
+	windAt = m.startup - 3,
+	from: PoseName = "guard",
+	early = 0,
+): Key[] {
+	const done = m.startup + m.active - 1;
+	const freed = m.startup + m.active + Math.ceil(m.recovery * FLOW.recoverOnHit);
+	return [
+		[0, from],
+		[Math.max(1, windAt), wind],
+		[m.startup - early, hit],
+		[done, end],
+		[done + 2, end],
+		[freed + 2, "guard"],
+		[totalFrames(m), "guard"],
+	];
+}
+
+/**
+ * A knee that carries them up: it ends tucked as in a jump (they may well be in the air), then
+ * guard. (`from` as for `strikeBack`.)
+ */
+function rising(m: MoveDef, wind: PoseName, hit: PoseName, end: PoseName, from: PoseName = "guard"): Key[] {
+	const done = m.startup + m.active - 1;
+	return [
+		[0, from],
+		[Math.max(1, m.startup - 3), wind],
+		[m.startup, hit],
+		[done, end],
+		[done + Math.floor(m.recovery / 3), end],
+		[totalFrames(m) - 6, "jump"],
+		[totalFrames(m), "guard"],
 	];
 }
 
@@ -82,6 +133,16 @@ export const MOVE_ANIMS: Readonly<Record<MoveId, readonly Key[]>> = {
 	spinHookKick: strike(M.spinHookKick, "spinHookWind", "spinHookHit", "spinHookEnd"),
 	meteorFist: airStrike(M.meteorFist, "meteorWind", "meteorHit"),
 	flyingKick: airStrike(M.flyingKick, "flyingKickWind", "flyingKickHit"),
+	batteringRam: strike(M.batteringRam, "ramWind", "ramHit"),
+	avalanche: strikeBack(M.avalanche, "avalancheWind", "avalancheHit", "avalancheEnd", 9, "ramsHeadHit"),
+	cometKnee: rising(M.cometKnee, "cometWind", "cometHit", "cometEnd"),
+	twinComet: rising(M.twinComet, "twinWind", "twinHit", "twinEnd", "cometEnd"),
+	risingKnee: rising(M.risingKnee, "risingKneeWind", "risingKneeHit", "risingKneeEnd", "backfistEnd"),
+	scissorKnee: rising(M.scissorKnee, "scissorWind", "scissorHit", "scissorEnd", "risingKneeEnd"),
+	ramsHead: strikeBack(M.ramsHead, "ramsHeadWind", "ramsHeadHit", "ramsHeadHit", 4, "guard", 1),
+	stoneBrow: strikeBack(M.stoneBrow, "stoneBrowWind", "stoneBrowHit", "stoneBrowEnd", 5, "frontKickHit", 1),
+	turningElbow: strikeBack(M.turningElbow, "turningElbowWind", "turningElbowHit", "turningElbowEnd", 6),
+	anvilElbow: strikeBack(M.anvilElbow, "anvilWind", "anvilHit", "anvilEnd", 5, "sweepEnd"),
 };
 
 const T = FINISHES.throw;
@@ -151,26 +212,62 @@ export function sampleKeys(keys: readonly Key[], frame: number): { a: PoseName; 
 	return { a: last[1], b: last[1], t: 0 };
 }
 
-export type Limb = "fistL" | "fistR" | "footL" | "footR";
+/** A part of the body a strike can land with, by side: the names the skeleton and the rig give them. */
+export type Limb =
+	| "fistL"
+	| "fistR"
+	| "footL"
+	| "footR"
+	| "elbowL"
+	| "elbowR"
+	| "kneeL"
+	| "kneeR"
+	| "head"
+	| "shoulderL"
+	| "shoulderR";
+
+/** Each part's candidates, and the joint of the solved skeleton that stands for it. */
+const PART_LIMBS: Readonly<Record<StrikePart, readonly (readonly [Limb, keyof Joints])[]>> = {
+	fist: [
+		["fistL", "fistL"],
+		["fistR", "fistR"],
+	],
+	foot: [
+		["footL", "ankleL"],
+		["footR", "ankleR"],
+	],
+	elbow: [
+		["elbowL", "elbowL"],
+		["elbowR", "elbowR"],
+	],
+	knee: [
+		["kneeL", "kneeL"],
+		["kneeR", "kneeR"],
+	],
+	head: [["head", "head"]],
+	shoulder: [
+		["shoulderL", "shoulderL"],
+		["shoulderR", "shoulderR"],
+	],
+};
+
 const limbs = new Map<MoveId, Limb>();
 
-/** The fist or foot that does the hitting in a move: whichever its hit pose puts on the hitbox. */
+/**
+ * What does the hitting in a move: of the move's part (`MoveDef.part`), the
+ * side its hit pose puts nearest the hitbox, as the skeleton solves it.
+ */
 export function strikingLimb(id: MoveId): Limb {
 	const cached = limbs.get(id);
 	if (cached) return cached;
 	const move = MOVES[id];
 	const s = sampleKeys(MOVE_ANIMS[id], move.startup);
-	const p = POSES[s.b];
+	const j = solveSkeleton(POSES[s.b], 1, newJoints());
 	const at = move.hitbox.at;
-	const d = (v: P3) => Math.hypot(v[0] - at[0], v[1] - at[1], v[2] - at[2]);
-	const options: [Limb, P3][] = [
-		["fistL", p.handL],
-		["fistR", p.handR],
-		["footL", p.footL],
-		["footR", p.footR],
-	];
-	let best = options[0] as [Limb, P3];
-	for (const o of options) if (d(o[1]) < d(best[1])) best = o;
+	const d = (v: V) => Math.hypot(v.x - at[0], v.y - at[1], v.z - at[2]);
+	const options = PART_LIMBS[move.part];
+	let best = options[0] as readonly [Limb, keyof Joints];
+	for (const o of options) if (d(j[o[1]] as V) < d(j[best[1]] as V)) best = o;
 	limbs.set(id, best[0]);
 	return best[0];
 }

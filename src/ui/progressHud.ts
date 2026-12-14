@@ -2,7 +2,7 @@ import type { App } from "../app";
 import { MOVES, type MoveId } from "../content/moves";
 import { rankName } from "../content/score";
 import type { Keeper } from "../progress/keeper";
-import { TRIALS } from "../progress/trial";
+import { trialsFor } from "../progress/trial";
 import { look } from "../render/look";
 import type { SimEvent } from "../sim/events";
 
@@ -161,7 +161,9 @@ export class ProgressHud {
 		const key = `${t.path.inputs}:${t.landed}:${t.done}`;
 		if (key === this.trialKey) return;
 		this.trialKey = key;
-		const at = TRIALS.indexOf(t.path) + 1;
+		// (Counted among the trials of the hero being played.)
+		const offered = trialsFor(this.app.fighterDefs[this.app.playerHero].moveset);
+		const at = offered.indexOf(t.path) + 1;
 		const passed = this.keeper.profile.trials.includes(t.path.inputs);
 		const moves = t.path.moves
 			.map((id, i) => {
@@ -170,7 +172,7 @@ export class ProgressHud {
 				return `<li class="${state}">${m.technique ? `<b>${m.name}</b>` : m.name}</li>`;
 			})
 			.join("");
-		this.trial.innerHTML = `<h3>Combo trial ${at} of ${TRIALS.length}${passed ? " · passed" : ""}</h3>
+		this.trial.innerHTML = `<h3>Combo trial ${at} of ${offered.length}${passed ? " · passed" : ""}</h3>
 			<p class="keys">${keysOf(t.path.inputs)}</p><ol>${moves}</ol>
 			<p class="hint">${
 				t.done

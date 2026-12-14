@@ -14,6 +14,7 @@ import {
 	challengesScreen,
 	dailyScreen,
 	ladderScreen,
+	offeredTrials,
 	recordsScreen,
 	resultExtras,
 	suitPicker,
@@ -63,6 +64,7 @@ const CONTROLS: [string, string][] = [
 	["In the air", "Hold Space to glide · push into a building's wall to run up it (Space kicks off)"],
 	["L", "Block (tap just before a hit lands to parry)"],
 	["Shift", "Dodge · keep it held and push a direction to sprint · in the air: stomp (hold for more power)"],
+	["J / K, sprinting", "Running strike: Battering Ram / Comet Knee (the longer the run, the harder it lands)"],
 	["U", "Tear through: a dash through whatever is in the way (walls, cars), on the ground or in the air"],
 	["N", "Thunderclap: a shockwave that hurls everything in front of you (hold to charge it)"],
 	["M", "Full move list"],
@@ -77,6 +79,7 @@ const PAD_CONTROLS: [string, string][] = [
 	["B", "Grab (then A, with the SUPER bar full: super hurl)"],
 	["RB / RT", "Block"],
 	["LB", "Dodge / sprint / stomp"],
+	["X / Y, sprinting", "Running strike: Battering Ram / Comet Knee"],
 	["LT", "Tear through"],
 	["R3", "Thunderclap (hold to charge)"],
 	["Start", "Pause"],
@@ -281,6 +284,12 @@ export class Menu {
 					.querySelector<HTMLButtonElement>(`button[data-do="ladderHero"][data-arg="${this.ladderHero}"]`)
 					?.focus();
 				break;
+			case "trialHero":
+				// (Whose trials: they're played as that hero.)
+				app.playerHero = Number(arg) === 1 ? 1 : 0;
+				this.show("challenges");
+				this.el.querySelector<HTMLButtonElement>(`button[data-do="trialHero"][data-arg="${app.playerHero}"]`)?.focus();
+				break;
 			case "startLadder":
 				this.show("none");
 				void app.startLadder(this.ladderHero);
@@ -297,8 +306,10 @@ export class Menu {
 				break;
 			}
 			case "nextTrial": {
-				const at = app.trial ? TRIALS.indexOf(app.trial.path) : -1;
-				const path = TRIALS[(at + 1) % TRIALS.length];
+				// (The next of the hero's own.)
+				const offered = offeredTrials(app);
+				const at = app.trial ? offered.indexOf(app.trial.path) : -1;
+				const path = offered[(at + 1) % offered.length];
 				if (!path) break;
 				this.show("none");
 				app.settings.paused = false;
@@ -479,7 +490,7 @@ export class Menu {
 			case "ladder":
 				return keeper ? ladderScreen(app, keeper, this.ladderHero, btn) : "";
 			case "challenges":
-				return keeper ? challengesScreen(keeper, btn) : "";
+				return keeper ? challengesScreen(app, keeper, btn) : "";
 			case "records":
 				return keeper ? recordsScreen(app, keeper, btn, this.note) : "";
 			case "result": {

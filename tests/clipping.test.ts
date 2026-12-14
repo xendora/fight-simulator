@@ -245,7 +245,10 @@ describe("no clipping", () => {
 							}
 						}
 						const moved = Math.hypot(shift.x, shift.y, shift.z);
-						if (open && moved > OPEN_GROUND_MAX_SHIFT) {
+						// (Hurled into a boundary wall, a body is against a wall, not on open ground: being kept out
+						// of it is what clearance is for, and it is still checked for being drawn inside it above.)
+						const atWall = arena.halfSize - Math.max(Math.abs(f.pos.x), Math.abs(f.pos.z)) < 1.5;
+						if (open && !atWall && moved > OPEN_GROUND_MAX_SHIFT) {
 							problems.push(
 								`seed ${seed} tick ${t}: ${what}: needed moving ${(moved * 100).toFixed(0)} cm on open ground`,
 							);

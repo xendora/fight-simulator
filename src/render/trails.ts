@@ -1,5 +1,7 @@
 import { attribute, float, vec3 } from "three/tsl";
 import * as THREE from "three/webgpu";
+import { type Limb, strikingLimb } from "../anim/moveAnims";
+import { MOVES } from "../content/moves";
 import type { FighterState } from "../sim/fighter";
 import type { HeroRig } from "./heroRig";
 import { look } from "./look";
@@ -9,7 +11,8 @@ import { look } from "./look";
  * camera's shutter makes of something that fast. A faint ribbon behind
  * whichever hand or foot is moving fastest, while a strike is on and only
  * once it's really moving, thinning and fading out behind it in a tenth of
- * a second. Only to look at.
+ * a second. A strike made with an elbow, a knee, the head or a shoulder
+ * leaves it behind that instead (`strikingLimb`). Only to look at.
  *
  * Each fighter has one ribbon, built at the start and reused for every
  * strike (its points are rewritten in place), so nothing is made mid-fight.
@@ -28,8 +31,10 @@ export const TRAIL = {
 	points: 14,
 };
 
-const LIMBS = ["fistL", "fistR", "footL", "footR"] as const;
-type Limb = (typeof LIMBS)[number];
+/** The hands and feet: of these, a punch or kick trails the fastest. */
+const ENDS: readonly Limb[] = ["fistL", "fistR", "footL", "footR"];
+/** Everything that can strike, each followed every frame so its speed is known when a strike is made with it. */
+const LIMBS: readonly Limb[] = [...ENDS, "elbowL", "elbowR", "kneeL", "kneeR", "head", "shoulderL", "shoulderR"];
 
 interface Point {
 	x: number;
@@ -86,8 +91,12 @@ class Trail {
 	update(dt: number, rig: HeroRig, state: Readonly<FighterState>, camera: THREE.Camera): void {
 		for (const p of this.points) p.age += dt;
 		while (this.points.length > 0 && (this.points[this.points.length - 1] as Point).age > TRAIL.life) this.points.pop();
-		// The fastest hand or foot, while a strike is on.
-		const striking = state.action.kind === "attack" && !state.koed;
+		// The fastest hand or foot, while a strike is on; or, a strike made with anything else, that.
+		const a = state.action;
+		const striking = a.kind === "attack" && !state.koed;
+		const move = striking ? a.move : null;
+		const part = move ? MOVES[move].part : "fist";
+		const only = move && part !== "fist" && part !== "foot" ? strikingLimb(move) : null;
 		let best: Limb | null = null;
 		let bestSpeed = 0;
 		for (const l of LIMBS) {
@@ -95,7 +104,8 @@ class Trail {
 			rig.worldPosition(l, this.at);
 			const speed = this.known ? this.at.distanceTo(was) / dt : 0;
 			was.copy(this.at);
-			if (striking && speed > bestSpeed) {
+			const candidate = only === null ? ENDS.includes(l) : l === only;
+			if (striking && candidate && speed > bestSpeed) {
 				bestSpeed = speed;
 				best = l;
 			}
@@ -193,7 +203,7 @@ export class Trails {
 		for (const t of this.trails) this.group.add(t.mesh);
 	}
 
-	/** Follow each fighter's hands and feet (game seconds: nothing moves while paused). */
+	/** Follow each fighter's hands and feet, and whatever else strikes (game seconds: nothing moves while paused). */
 	update(dt: number, rigs: readonly HeroRig[], states: readonly Readonly<FighterState>[], camera: THREE.Camera): void {
 		if (dt <= 0) return;
 		for (const [i, t] of this.trails.entries()) {

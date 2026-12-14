@@ -1,6 +1,9 @@
 import { afterEach, describe, expect, it } from "vitest";
 import { testArena } from "../src/content/arena";
+import { units } from "../src/content/damage";
+import { heroes } from "../src/content/fighters";
 import { SPRINT } from "../src/content/flow";
+import { MOVES, STARTERS } from "../src/content/moves";
 import { runBoost } from "../src/sim/combat";
 import type { SimEvent } from "../src/sim/events";
 import { runUp } from "../src/sim/fighter";
@@ -88,24 +91,28 @@ describe("sprinting", () => {
 		const some = short.hits[0];
 		const most = long.hits[0];
 		if (!base || !some || !most) throw new Error("a strike missed");
-		// The same strike each time.
-		expect(some.move).toBe(base.move);
-		expect(most.move).toBe(base.move);
+		// Walked in, it's the ordinary strike, with nothing of a run in it; off a run, the running one.
+		expect(base.move).toBe(STARTERS.ground.Punch.toward);
 		expect(base.runUp).toBeUndefined();
 		expect(walked.ran).toBe(0);
+		expect(some.move).toBe(STARTERS.run.Punch);
+		expect(most.move).toBe(STARTERS.run.Punch);
+		const [kestrel] = heroes();
+		const plain = units(MOVES[STARTERS.run.Punch].damage) * kestrel.power;
 
 		// A short run: part of the bonus, in step with how long it was.
 		expect(short.ran).toBeGreaterThan(SPRINT.from);
 		expect(short.ran).toBeLessThan(SPRINT.full);
 		expect(some.runUp).toBeCloseTo(short.ran / SPRINT.full, 5);
-		expect(some.damage).toBe(Math.round(base.damage * (1 + (SPRINT.damage - 1) * (short.ran / SPRINT.full))));
+		expect(some.damage).toBe(Math.round(plain * (1 + (SPRINT.damage - 1) * (short.ran / SPRINT.full))));
 		// The longest run: the whole of it, and no more however far they came.
 		expect(long.ran).toBeGreaterThan(SPRINT.full);
 		expect(most.runUp).toBe(1);
-		expect(most.damage).toBe(Math.round(base.damage * SPRINT.damage));
-		expect(most.strength).toBeGreaterThan(base.strength);
-		// And it knocks them off their feet.
+		expect(most.damage).toBe(Math.round(plain * SPRINT.damage));
+		expect(most.strength).toBeGreaterThan(some.strength);
+		// And it knocks them off their feet, where a short one only shoves them.
 		expect(base.launch).toBe(false);
+		expect(some.launch).toBe(false);
 		expect(most.launch).toBe(true);
 	});
 

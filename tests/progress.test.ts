@@ -156,6 +156,12 @@ describe("the tally", () => {
 			const [p, q] = sim.fighters;
 			sim.step([one.think(p, q), two.think(q, p)]);
 			t.watch(sim.drainEvents(), sim.tick, sim.fighters[1].pos);
+			// (Kept going: a quick knockout would leave too little to count.)
+			for (const f of sim.fighters) {
+				f.hp = f.def.maxHp;
+				f.koed = false;
+			}
+			sim.winner = null;
 		}
 		expect(t.stats.hits).toBeGreaterThan(0);
 		expect(t.score).toBeGreaterThan(0);

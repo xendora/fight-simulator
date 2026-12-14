@@ -1,6 +1,7 @@
 import type { App } from "../app";
+import type { FighterDef, Moveset } from "../content/fighters";
 import { SUPER_HURL } from "../content/grabs";
-import { comboPaths, MOVES } from "../content/moves";
+import { type ComboPath, comboPaths, hasMove, MOVES } from "../content/moves";
 import { CLAP, TEAR } from "../content/power";
 import { look, muted } from "../render/look";
 import { runBoost } from "../sim/combat";
@@ -35,6 +36,8 @@ export class Hud {
 	private readonly callout: HTMLElement;
 	private readonly banner: HTMLElement;
 	private readonly moves: HTMLElement;
+	/** Whose move list is up (name and set of moves). */
+	private movesFor = "";
 	private readonly timer: HTMLElement;
 	private readonly root: HTMLElement;
 	private calloutTimer = 0;
@@ -89,13 +92,19 @@ export class Hud {
 		this.moves = el.querySelector(".hud-moves") as HTMLElement;
 		this.timer = el.querySelector(".hud-timer") as HTMLElement;
 		this.root = el;
-		this.moves.innerHTML = moveListHtml();
 		this.reset(app.sim);
 		app.restartListeners.push((sim) => this.reset(sim));
 		app.eventListeners.push((events, a) => this.handle(events, a.sim));
 	}
 
 	private reset(sim: Sim): void {
+		// The move list is player 1's hero's.
+		const mine = sim.fighters[0]?.def;
+		const key = `${mine?.name}:${mine?.moveset}`;
+		if (key !== this.movesFor) {
+			this.movesFor = key;
+			this.moves.innerHTML = moveListHtml(mine);
+		}
 		for (const [i, s] of this.sides.entries()) {
 			const def = sim.fighters[i]?.def;
 			if (!def) continue;
@@ -410,9 +419,17 @@ function bannerFor(app: App, sim: Sim): { text: string; sub?: string; calm?: boo
 	return null;
 }
 
-/** The move list, generated from the move data so it never goes stale. */
-function moveListHtml(): string {
-	const paths = comboPaths();
+/** Whose own a set of moves is, as the move list says it ("basalt": "Basalt"). */
+const ownerOf = (set: Moveset) => set.charAt(0).toUpperCase() + set.slice(1);
+
+/**
+ * The move list, generated from the move data so it never goes stale: the
+ * strings this hero has (their own marked), standing and in the air, then
+ * the running ones.
+ */
+function moveListHtml(def: Readonly<FighterDef> | undefined): string {
+	const set = def?.moveset;
+	const paths = comboPaths(set);
 	// Only full strings: a path that another path extends is shown as part of that one.
 	const full = paths.filter((p) => !paths.some((q) => q !== p && q.inputs.startsWith(`${p.inputs} `)));
 	const row = (inputs: string, moves: string) => `<tr><td class="keys">${inputs}</td><td>${moves}</td></tr>`;
@@ -420,12 +437,24 @@ function moveListHtml(): string {
 		const m = MOVES[id];
 		return m.technique ? `<b>${m.technique}</b>` : m.name;
 	};
-	const rows = full.map((p) => row(p.inputs.replace(/P/g, "J"), p.moves.map(name).join(" › ")));
-	return `<h2>Move list <small>M to close</small></h2>
+	const line = (p: ComboPath, inputs = p.inputs) =>
+		row(
+			inputs.replace(/P/g, "J"),
+			p.moves.map(name).join(" › ") + (p.only ? ` <small>· ${ownerOf(p.only)}'s own</small>` : ""),
+		);
+	const rows = full.filter((p) => p.context !== "run").map((p) => line(p));
+	const running = full.filter((p) => p.context === "run").map((p) => line(p, p.inputs.replace(/^run /, "")));
+	const launchers = Object.values(MOVES)
+		.filter((m) => m.jumpCancel && hasMove(set, m.id))
+		.map((m) => m.technique ?? m.name)
+		.join(", ");
+	return `<h2>Move list${def ? ` · ${def.name}` : ""} <small>M to close</small></h2>
 		<p>J punch · K kick · → toward / ← away from the opponent · <b>bold</b> = kung fu technique.
-		Press the next button as the previous strike lands. After a launcher (Uppercut, Crane Kick) press Space to chase them into the air.</p>
+		Press the next button as the previous strike lands. After a launcher (${launchers}) press Space to chase them into the air.</p>
 		<p>Combos pay: when two or more hits in a row end, the combo deals half its damage again as a bonus (one combo can take at most 40% of their health).</p>
 		<table>${rows.join("")}</table>
+		<p>Running: hold Shift with a direction, then</p>
+		<table>${running.join("")}</table>
 		<h2>Grabs</h2>
 		<p>I grabs. A grab beats a block but loses to any strike. While holding them, push W A S D toward where you
 		want a throw to land. Caught? Tap I straight away to break free. Anyone sent flying into a wall that holds

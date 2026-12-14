@@ -1,4 +1,3 @@
-import { MOVES, type MoveId } from "./content/moves";
 import type { SimEvent } from "./sim/events";
 
 /**
@@ -70,8 +69,8 @@ export function beatIn(events: readonly SimEvent[]): Beat | null {
 			}
 			if (e.damage <= 0) continue;
 			if (e.strength >= HIT_SLOWMO.heavy) take("heavy");
-			const last = e.move in MOVES && (MOVES[e.move as MoveId].cancels ?? []).length === 0;
-			if (last && e.combo >= HIT_SLOWMO.finisherFrom) take("finisher");
+			// (The last of a string for whoever struck it: another hero's own follow-up doesn't count.)
+			if (e.ender && e.combo >= HIT_SLOWMO.finisherFrom) take("finisher");
 			if (e.counter) take("counter");
 			if (e.combo >= HIT_SLOWMO.comboEvery && e.combo % HIT_SLOWMO.comboEvery === 0) take("combo");
 		}

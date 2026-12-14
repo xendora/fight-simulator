@@ -1,9 +1,21 @@
+import type { Moveset } from "../content/fighters";
 import type { ComboPath } from "../content/moves";
 import type { SimEvent } from "../sim/events";
-import { FULL_STRINGS } from "./tally";
+import { FULL_STRINGS, fullStringsFor } from "./tally";
 
-/** The combo trials: every full ground string of the move list, to land on the practice dummy. */
-export const TRIALS: readonly ComboPath[] = FULL_STRINGS.filter((p) => !p.inputs.startsWith("air"));
+/**
+ * The combo trials: every full string of the move list started standing
+ * (not in the air, nor off a run: a trial is against the dummy standing
+ * still), to land on the practice dummy. Each hero's own are in it too; a
+ * player is offered only their hero's (`trialsFor`).
+ */
+export const TRIALS: readonly ComboPath[] = FULL_STRINGS.filter((p) => p.context === "ground");
+
+/** The trials a hero with this set of moves can do (the very same paths as in `TRIALS`, in its order). */
+export function trialsFor(set: Moveset | undefined): ComboPath[] {
+	const theirs = fullStringsFor(set);
+	return TRIALS.filter((p) => theirs.includes(p));
+}
 
 /**
  * One combo trial: land this string's moves, in order, in one combo. A

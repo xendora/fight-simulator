@@ -1,18 +1,18 @@
-import { type ComboPath, comboPaths, MOVES, type MoveId } from "../../content/moves";
+import { type ComboPath, MOVES, type MoveId } from "../../content/moves";
 import { CHARGE, CLAP, POUNCE } from "../../content/power";
 import { THROW } from "../../content/props";
 import type { FighterState } from "../fighter";
 import { Button, type InputFrame, makeInput, NEUTRAL } from "../input";
 import type { Props } from "../props";
 import { Rng } from "../rng";
-import { Hands } from "./hands";
+import { Hands, stringsFor } from "./hands";
 import { PlaceholderBot } from "./placeholderBot";
 
 export type DummyMode = "stand" | "block" | "parry" | "attack" | "wander";
 export const DUMMY_MODES: readonly DummyMode[] = ["stand", "block", "parry", "attack", "wander"];
 
-/** Ground strings the dummy can throw, from the move data. */
-export const GROUND_STRINGS: readonly ComboPath[] = comboPaths().filter((p) => !p.inputs.startsWith("air"));
+/** A running strike is started from further off than this (just outside any string's reach): see `Hands.runNear`. */
+const RUN_NEAR = 3.4;
 
 /** Close enough to try a grab (the grab steps in a little). */
 export const GRAB_RANGE = 1.5;
@@ -23,7 +23,8 @@ export const GRAB_RANGE = 1.5;
  * - stand: does nothing
  * - block: holds block
  * - parry: parries your strikes, then punishes the stun with a combo; breaks most grabs
- * - attack: walks up and throws strings from the whole move list at you,
+ * - attack: walks up and throws strings from the whole of its hero's move
+ *   list at you (from a long way off, sprinting in with a running strike),
  *   grabs now and then and charges up strikes (both more often when you
  *   block), jumps in to stomp or pounces from further out, picks up crates,
  *   barriers (and cars, if strong enough) to throw at you, and if you're
@@ -46,8 +47,14 @@ export class TrainingDummy {
 	private clapIn = 200;
 	private claps = 0;
 	private grabs = 0;
-	/** Attack mode: closing in at a sprint (Dodge was held last tick). */
-	private sprinting = false;
+	/** Attack mode: ticks before it next sprints in with a running strike. */
+	private runIn = 60;
+	/** How many times it has started each move, and the strike it last counted. */
+	private readonly used = new Map<MoveId, number>();
+	private counted: FighterState["action"] | null = null;
+	/** Attack mode: a string it means to throw once it has stepped in close enough, and ticks spent stepping in. */
+	private next: ComboPath | null = null;
+	private steppingIn = 0;
 	/** The player's knockdown last decided on, and whether to go for the leg this time. */
 	private downSeen: FighterState["action"] | null = null;
 	private legChoice = false;
@@ -55,6 +62,7 @@ export class TrainingDummy {
 	constructor(seed: number) {
 		this.rng = new Rng(seed ^ 0x9e3779b9);
 		this.hands = new Hands(this.rng);
+		this.hands.runNear = RUN_NEAR;
 		this.wanderer = new PlaceholderBot(seed);
 	}
 
@@ -81,7 +89,7 @@ export class TrainingDummy {
 		if (self.action.kind === "guard" && self.action.connected) {
 			// Parried: the attacker is stunned, so punish with a full string.
 			this.blockTicks = 0;
-			this.hands.string(this.rng.pick(GROUND_STRINGS.filter((p) => p.moves.length >= 3)));
+			this.hands.string(this.rng.pick(stringsFor(self.def.moveset).ground.filter((p) => p.moves.length >= 3)));
 			return NEUTRAL;
 		}
 		if (this.blockTicks > 0) {
@@ -103,8 +111,11 @@ export class TrainingDummy {
 	}
 
 	private attack(self: Readonly<FighterState>, other: Readonly<FighterState>, props?: Readonly<Props>): InputFrame {
-		const wasSprinting = this.sprinting;
-		this.sprinting = false;
+		if (self.action.kind === "attack" && self.action !== this.counted) {
+			this.counted = self.action;
+			const id = self.action.move as MoveId;
+			this.used.set(id, (this.used.get(id) ?? 0) + 1);
+		}
 		const breakOut = this.hands.escape(self, 0.35);
 		if (breakOut) return breakOut;
 		const playing = this.hands.play(self, other, props);
@@ -113,11 +124,7 @@ export class TrainingDummy {
 		const dz = other.pos.z - self.pos.z;
 		const dist = Math.hypot(dx, dz) || 1;
 		if (this.cooldown > 0) this.cooldown--;
-		// The dodge a sprint starts with: Dodge stays held through it, so it comes out of it running.
-		if (self.action.kind === "dodge" && wasSprinting) {
-			this.sprinting = true;
-			return makeInput(dx / dist, dz / dist, Button.Dodge);
-		}
+		if (this.runIn > 0) this.runIn--;
 		if (self.action.kind !== "free") return NEUTRAL;
 		if (props && this.cooldown === 0 && dist > THROW.clearOf + 2 && this.rng.chance(0.012)) {
 			const prop = this.hands.nearestLiftable(self, props, 7);
@@ -165,25 +172,58 @@ export class TrainingDummy {
 		if (this.cooldown === 0 && dist < GRAB_RANGE && this.rng.chance(guarding ? 0.7 : 0.2)) {
 			// Grab, then throw or slam.
 			this.cooldown = this.rng.int(50, 110);
-			// (Every finish in turn: a throw, a takedown, the throw let go as a hurl, and the super hurl, when it's to be had.)
-			this.hands.grab([Button.Punch, Button.Kick, Button.Grab, Button.Jump][this.grabs++ % 4] as number);
+			// (Every finish in turn: the super hurl, when it's to be had (otherwise the hold runs out and it's a
+			// throw), a throw, a takedown, and the throw let go as a hurl.)
+			this.hands.grab([Button.Jump, Button.Punch, Button.Kick, Button.Grab][this.grabs++ % 4] as number);
 			return this.hands.play(self, other) ?? NEUTRAL;
 		}
+		const strings = stringsFor(self.def.moveset);
 		if (this.cooldown === 0 && dist < 3.2) {
-			// Rushing starters (→P, →K) work from further out than the rest.
-			const pool = GROUND_STRINGS.filter((p) => (dist < 1.5 ? true : p.inputs.startsWith("→")));
-			if (pool.length > 0) {
+			// Rushing starters (→P, →K) work from further out than the rest: any other string it has a mind
+			// to throw, it steps in for first (for a while).
+			const next = this.next ?? this.leastUsed(strings.ground);
+			this.next = null;
+			if (dist < 1.5 || next.inputs.startsWith("→")) {
 				this.cooldown = this.rng.int(40, 100);
-				this.hands.string(this.rng.pick(pool));
+				this.steppingIn = 0;
+				this.hands.string(next);
 				return this.hands.play(self, other) ?? NEUTRAL;
 			}
+			if (++this.steppingIn < 40) this.next = next;
+			else this.steppingIn = 0;
+		} else this.steppingIn = 0;
+		if (
+			this.cooldown === 0 &&
+			self.grounded &&
+			dist > RUN_NEAR &&
+			this.runIn <= 0 &&
+			strings.run.length > 0 &&
+			this.rng.chance(0.05)
+		) {
+			// Every so often, from further off, it sprints in and strikes off the run: out round them and in, if
+			// it has to (the hands see to the sprint).
+			// (Its own clock is all the rest it takes after one: it gets there ready to go on.)
+			this.runIn = this.rng.int(90, 200);
+			this.hands.string(this.leastUsed(strings.run));
+			return this.hands.play(self, other) ?? NEUTRAL;
 		}
-		// From a long way off it sprints in, so what it does when it gets there comes off a run. (Dodge
-		// is only ever pressed from far off, and held from then on: pressed up close it would be a dodge.)
-		// (And only with its feet on the ground: in the air, Dodge is a stomp.)
-		this.sprinting = self.grounded && (dist > 5 || (wasSprinting && dist > 1.4));
-		if (dist > 1.4) return makeInput(dx / dist, dz / dist, this.sprinting ? Button.Dodge : 0);
+		if (dist > 1.4) return makeInput(dx / dist, dz / dist, 0);
 		return NEUTRAL;
+	}
+
+	/**
+	 * A string from the pool, any of them, but the likelier the less it has
+	 * used the least used move in it: so before long it has thrown everything
+	 * on its move list, and goes on throwing all of it.
+	 */
+	private leastUsed(pool: readonly ComboPath[]): ComboPath {
+		const weights = pool.map((p) => 1 / (1 + Math.min(...p.moves.map((m) => this.used.get(m) ?? 0))) ** 2);
+		let r = this.rng.next() * weights.reduce((a, b) => a + b, 0);
+		for (const [i, p] of pool.entries()) {
+			r -= weights[i] as number;
+			if (r <= 0) return p;
+		}
+		return pool[pool.length - 1] as ComboPath;
 	}
 
 	/** Each time the player goes down, decide once whether to go for their leg. */

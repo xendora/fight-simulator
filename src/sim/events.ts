@@ -36,6 +36,8 @@ export type SimEvent =
 			comboDamage: number;
 			/** Struck off a sprint: how much of the longest run it had behind it, 0 to 1 (see SPRINT). */
 			runUp?: number;
+			/** A strike that ends its string: nothing follows it that its fighter has (see MoveDef.only). */
+			ender?: boolean;
 			point: Vec3;
 			/** 0..1, how heavy the blow was. */
 			strength: number;

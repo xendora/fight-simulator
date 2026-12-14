@@ -1,7 +1,10 @@
+import { AI_RANGE } from "../../content/ai";
+import type { Moveset } from "../../content/fighters";
+import { SPRINT } from "../../content/flow";
 import { GRAB, LEG_SMASH } from "../../content/grabs";
-import { type ComboPath, MOVES, type MoveId } from "../../content/moves";
+import { type ComboPath, comboPaths, hasMove, MOVES, type MoveDef, type MoveId, STARTERS } from "../../content/moves";
 import { canLift, PROP_SPECS, THROW } from "../../content/props";
-import type { FighterState } from "../fighter";
+import { type FighterState, runUp } from "../fighter";
 import { Button, type InputFrame, makeInput, NEUTRAL } from "../input";
 import type { Props } from "../props";
 import type { Rng } from "../rng";
@@ -13,6 +16,73 @@ interface Press {
 	finish?: boolean;
 	/** Only press it if the press before it hit (not blocked or missed). */
 	confirm?: boolean;
+	/** The first press of a string. */
+	first?: boolean;
+	/** A running strike: sprint at them first, and press it with the run behind it (see `runIn`). */
+	run?: boolean;
+}
+
+/** The strings a fighter with a set of moves can play, by where they're started (see `stringsFor`). */
+export interface StringPools {
+	ground: readonly ComboPath[];
+	air: readonly ComboPath[];
+	run: readonly ComboPath[];
+	/** The whole strings among them: nothing of theirs follows the last move (not just the start of a longer one). */
+	whole: readonly ComboPath[];
+}
+
+const POOLS = new Map<Moveset | undefined, StringPools>();
+
+/**
+ * Every string a fighter with this set of moves can play (none: only the
+ * moves everyone has), split by where it's started. Worked out once a set.
+ */
+export function stringsFor(set: Moveset | undefined): StringPools {
+	let pools = POOLS.get(set);
+	if (!pools) {
+		const all = comboPaths(set).filter((p) => p.moves.every((id) => hasMove(set, id)));
+		pools = {
+			ground: all.filter((p) => p.context === "ground"),
+			air: all.filter((p) => p.context === "air"),
+			run: all.filter((p) => p.context === "run"),
+			whole: all.filter((p) => isWhole(p, set)),
+		};
+		POOLS.set(set, pools);
+	}
+	return pools;
+}
+
+/** Is this the whole of a string, for a fighter with this set of moves (nothing they have follows its last move)? */
+export function isWhole(p: ComboPath, set: Moveset | undefined): boolean {
+	const last = MOVES[p.moves[p.moves.length - 1] as MoveId];
+	return !(last.cancels ?? []).some((c) => hasMove(set, c.to));
+}
+
+/**
+ * Sprinting in for a running strike: from this far off or more, straight at them (there's room for the run to
+ * count before it gets there, even with them coming on).
+ */
+export const RUN_FROM = AI_RANGE.sprint + 1;
+/** Nearer than that, it runs round them first, keeping about this far off until the run counts (see `runIn`)... */
+const RUN_ROUND = 6;
+/** ...and from no nearer than this does it start a run at all (Dodge pressed up close is just a dodge). */
+export const RUN_NEAR = 4.5;
+/** Ticks it carries something about, trying to get into range, before it throws it anyway. */
+const CARRY_GIVE_UP = 600;
+/** Ticks to get the run going and into reach before giving it up. */
+const RUN_GIVE_UP = 150;
+
+/**
+ * How near (metres between centres) to press a running strike: well inside
+ * what it reaches, carried on by its own lunge through its startup and
+ * active frames.
+ */
+export function runReach(move: MoveDef): number {
+	const l = move.lunge;
+	const travel = l ? (l.speed * Math.max(0, Math.min(l.to, move.startup + move.active) - l.from)) / 60 : 0;
+	const hb = move.hitbox;
+	const far = Math.max(hb.at[2], hb.to ? hb.to[2] : hb.at[2]);
+	return (far + hb.radius + travel + 0.3) * 0.85;
 }
 
 /**
@@ -29,12 +99,22 @@ export class Hands {
 	/** The action that was running when we last pressed; wait for it to change before pressing again. */
 	private pressedDuring: FighterState["action"] | null = null;
 	private waited = 0;
+	/** Ticks spent on the start of the string: the run-up to a running strike, or waiting for a run to lapse. */
+	private starting = 0;
+	/** Running round them before coming in for a running strike: which way (0: straight at them). */
+	private runSide = 0;
 	/** Held only: the frame of being held on which to press grab and break free (-1: not decided). */
 	private breakAt = -1;
 	/** Ticks spent pressing grab at a fallen opponent's feet, or a prop (alternate press and release). */
 	private tap = 0;
 	/** The prop being fetched to throw (-1: none). */
 	fetching = -1;
+	/** Fetching it: it was in the middle of picking it up, and how many times it has had it slip out of its hands. */
+	private lifted = false;
+	private dropped = 0;
+	private droppedOf = -1;
+	/** Ticks it has been carrying what it holds without throwing it. */
+	private carried = 0;
 	/** A prop it set out for and couldn't get to (-1: none): not worth setting out for again. */
 	private outOfReach = -1;
 	/** Walking to a prop, or toward them with one overhead: where it was when it last looked, and ticks since. */
@@ -49,6 +129,11 @@ export class Hands {
 	 * how long to hold the stomp, and ticks it has been held so far (-1: not yet).
 	 */
 	private stompPlan: { t: number; crouch: number; hold: number; held: number; short: number } | null = null;
+	/**
+	 * A running strike is started (Dodge pressed for the sprint) only from
+	 * further off than this: from nearer than `RUN_FROM`, it runs round them first.
+	 */
+	runNear = RUN_NEAR;
 	/** Throwing what's held: chance per tick of letting fly once in range. */
 	throwChance = 0.06;
 
@@ -73,6 +158,7 @@ export class Hands {
 		this.pressedDuring = null;
 		this.walkedFrom.ticks = 0;
 		this.detour = 0;
+		this.starting = 0;
 	}
 
 	/** Walking somewhere (call each tick of it): has it got nowhere for a while? Something is in the way. */
@@ -90,19 +176,24 @@ export class Hands {
 	/**
 	 * Play a string. `keep` presses of it are made (the rest are dropped, as a
 	 * less practised player would); with `confirm`, each press after the
-	 * first is only made if the one before it hit.
+	 * first is only made if the one before it hit. A running string ("run
+	 * P P") starts with a sprint at them (see `runIn`).
 	 */
 	string(path: ComboPath, keep = Number.POSITIVE_INFINITY, confirm = false): void {
-		// (An air string's name starts "air": that's where it's done, not a button.)
+		// (An air or running string's name starts "air" or "run": that's where it's done, not a button.)
+		const run = path.context === "run";
 		this.queue = path.inputs
-			.replace(/^air /, "")
+			.replace(/^(air|run) /, "")
 			.split(" ")
 			.slice(0, Math.max(1, keep))
 			.map((token, i) => ({
 				button: token.endsWith("P") ? Button.Punch : Button.Kick,
 				stick: token.startsWith("→") ? "toward" : token.startsWith("←") ? "back" : "neutral",
 				confirm: confirm && i > 0,
+				first: i === 0,
+				run: run && i === 0,
 			}));
+		this.starting = 0;
 	}
 
 	/** Grab, then finish with a throw (Punch) or a takedown (Kick). */
@@ -192,10 +283,17 @@ export class Hands {
 		const dx = other.pos.x - self.pos.x;
 		const dz = other.pos.z - self.pos.z;
 		const dist = Math.hypot(dx, dz) || 1;
-		if (k === "lift" || k === "throwProp") return NEUTRAL;
+		if (k === "lift" || k === "throwProp") {
+			if (k === "lift") this.lifted = true;
+			return NEUTRAL;
+		}
 		if (k === "carry") {
 			this.fetching = -1;
 			this.outOfReach = -1;
+			this.lifted = false;
+			this.dropped = 0;
+			// Carried long enough without getting into range (they're somewhere it can't get to): let fly anyway.
+			if (++this.carried > CARRY_GIVE_UP) return makeInput(0, 0, this.carried % 2 === 0 ? Button.Punch : 0);
 			// Get into range, then let fly (from outside the blast, if it's going to blow up).
 			const blast = self.holding >= 0 ? PROP_SPECS[props.kind(self.holding)].explodes?.radius : undefined;
 			if (dist < (blast === undefined ? 3 : blast + 1.5)) return makeInput(-dx / dist, -dz / dist, 0);
@@ -213,8 +311,22 @@ export class Hands {
 			}
 			return this.rng.chance(this.throwChance) ? makeInput(0, 0, Button.Punch) : NEUTRAL;
 		}
+		this.carried = 0;
 		const i = this.fetching;
 		if (i < 0) return null;
+		// Picked up and out of its hands again before it was carrying it (a wall, a ceiling over it): after
+		// a second time, it's not to be had from here.
+		if (this.lifted) {
+			this.lifted = false;
+			if (this.droppedOf !== i) this.dropped = 0;
+			this.droppedOf = i;
+			if (++this.dropped >= 2) {
+				this.outOfReach = i;
+				this.fetching = -1;
+				this.dropped = 0;
+				return null;
+			}
+		}
 		if (k !== "free" || !props.loose(i) || dist < THROW.clearOf) {
 			this.fetching = -1;
 			return null;
@@ -317,6 +429,13 @@ export class Hands {
 			if (a === this.pressedDuring && ++this.waited < 30) return NEUTRAL;
 			this.pressedDuring = null;
 		}
+		if (next.run) return this.runIn(self, other, next);
+		// Still carrying a run: a strike pressed now would be a running one, not the start of this string.
+		// Let it lapse first (it soon does, with Dodge let go).
+		if (next.first && a.kind === "free" && self.grounded && runUp(self) > 0) {
+			if (++this.starting > SPRINT.keep + 4) this.queue = [];
+			return NEUTRAL;
+		}
 		let ready = a.kind === "free";
 		if (a.kind === "attack") {
 			const move = MOVES[a.move as MoveId];
@@ -348,5 +467,67 @@ export class Hands {
 		const d = Math.hypot(dx, dz) || 1;
 		const sign = next.stick === "toward" ? 1 : next.stick === "back" ? -1 : 0;
 		return makeInput((sign * dx) / d, (sign * dz) / d, next.button);
+	}
+
+	/**
+	 * The start of a running string: a sprint (Dodge pressed only from far
+	 * off, and only with feet on the ground, and held from then on: through
+	 * the dodge a sprint starts with, and on), then, once the run counts and
+	 * they're in the strike's reach, the strike, pressed with Dodge still held.
+	 * From far enough off the sprint is straight at them. From nearer (but
+	 * never close), there isn't room for the run to count before it's on top
+	 * of them, so it runs round them a little way out first and comes in once
+	 * it does. Knocked out of it, off the ground, too near before the run
+	 * counts, or too long about it: the string is given up.
+	 */
+	private runIn(self: Readonly<FighterState>, other: Readonly<FighterState>, next: Press): InputFrame {
+		const a = self.action;
+		const dx = other.pos.x - self.pos.x;
+		const dz = other.pos.z - self.pos.z;
+		const d = Math.hypot(dx, dz) || 1;
+		const fx = dx / d;
+		const fz = dz / d;
+		// (Held last tick: holding it on isn't a press. Let go, pressing it again would be another dodge.)
+		const held = (self.prevButtons & Button.Dodge) !== 0;
+		const running = runUp(self) > 0;
+		// Which way to run: at them, or (going round, before the run counts) across, keeping the distance.
+		const way = () => {
+			if (running || this.runSide === 0) return makeInput(fx, fz, Button.Dodge);
+			const pull = Math.max(-1, Math.min(1, (d - RUN_ROUND) / 2));
+			const x = -fz * this.runSide + fx * pull;
+			const z = fx * this.runSide + fz * pull;
+			const n = Math.hypot(x, z) || 1;
+			return makeInput(x / n, z / n, Button.Dodge);
+		};
+		const giveUp = () => {
+			this.queue = [];
+			this.starting = 0;
+			this.walkedFrom.ticks = 0;
+			return NEUTRAL;
+		};
+		if (++this.starting > RUN_GIVE_UP) return giveUp();
+		// The dodge the sprint starts with: hold on through it.
+		if (a.kind === "dodge") return held ? way() : giveUp();
+		if (a.kind !== "free" || !self.grounded) return giveUp();
+		if (running && d <= runReach(MOVES[STARTERS.run[next.button === Button.Punch ? "Punch" : "Kick"]])) {
+			this.queue.shift();
+			this.rest = 1;
+			this.pressedDuring = a;
+			this.waited = 0;
+			this.starting = 0;
+			this.walkedFrom.ticks = 0;
+			return makeInput(fx, fz, next.button | (held ? Button.Dodge : 0));
+		}
+		if (held) {
+			// Run into them before the run counted for anything: no running strike to be had. (Or into
+			// something in the way, and got nowhere for a while.)
+			if (!running && d < self.def.radius + other.def.radius + 0.5) return giveUp();
+			if (this.gotNowhere(self)) return giveUp();
+			return way();
+		}
+		// Not sprinting: start it, from far enough off (straight at them, or round them).
+		if (running || d <= this.runNear) return giveUp();
+		this.runSide = d > RUN_FROM ? 0 : this.rng.chance(0.5) ? 1 : -1;
+		return way();
 	}
 }

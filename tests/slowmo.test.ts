@@ -1,11 +1,12 @@
 import { afterEach, describe, expect, it } from "vitest";
 import { cityArena } from "../src/content/city";
-import { type ComboPath, comboPaths, MOVES, type MoveId } from "../src/content/moves";
+import { heroes, type Moveset } from "../src/content/fighters";
+import { type ComboPath, comboPaths, hasMove, MOVES, type MoveId } from "../src/content/moves";
 import type { SimEvent } from "../src/sim/events";
 import { Button, makeInput, NEUTRAL } from "../src/sim/input";
 import { Sim } from "../src/sim/sim";
 import { type Beat, beatIn, FINISH_SLOWMO, HIT_SLOWMO, KO_SLOWMO, SlowMotion } from "../src/slowmo";
-import { type Attacker, duel, play } from "./support/strings";
+import { type Attacker, duel, play, RUNWAY } from "./support/strings";
 
 const sims: Sim[] = [];
 afterEach(() => {
@@ -16,7 +17,11 @@ const TICK = 1 / 60;
 
 /** A hit event, with whatever about it matters to the test. */
 function hit(over: Partial<Extract<SimEvent, { type: "hit" }>>): SimEvent {
+	// (A strike with nothing to follow it ends its string, as combat marks it; anyone's follow-up counts here.)
+	const move = over.move ?? "jab";
+	const ender = move in MOVES && (MOVES[move as MoveId].cancels ?? []).length === 0;
 	return {
+		ender,
 		type: "hit",
 		tick: 0,
 		attacker: 0,
@@ -33,8 +38,12 @@ function hit(over: Partial<Extract<SimEvent, { type: "hit" }>>): SimEvent {
 	};
 }
 
-/** Is this the whole of a string (nothing follows its last move), and not just the start of a longer one? */
-const whole = (p: ComboPath) => (MOVES[p.moves[p.moves.length - 1] as MoveId].cancels ?? []).length === 0;
+/**
+ * Is this the whole of a string (nothing follows its last move), and not just
+ * the start of a longer one? For a hero with a set of moves, nothing of theirs.
+ */
+const whole = (p: ComboPath, set?: Moveset) =>
+	(MOVES[p.moves[p.moves.length - 1] as MoveId].cancels ?? []).every((c) => set !== undefined && !hasMove(set, c.to));
 
 /** A move that ends a string. */
 function ender(): MoveId {
@@ -128,14 +137,17 @@ function watcher(slow: SlowMotion, beats: Beat[]): (events: readonly SimEvent[])
 	};
 }
 
-// Every string done to its end, and every start of one that is three moves or more.
-const shown = comboPaths().filter((p) => p.moves.length >= 3 || (p.moves.length === 2 && whole(p)));
-const strings = shown.filter((p) => !p.inputs.startsWith("air"));
-const airStrings = shown.filter((p) => p.inputs.startsWith("air"));
+// Every string done to its end, and every start of one that is three moves or more: those this hero has.
+const shown = (attacker: Attacker, context: ComboPath["context"]) => {
+	const set = heroes().find((h) => h.name === attacker)?.moveset;
+	return comboPaths(set)
+		.filter((p) => p.context === context && (p.moves.length >= 3 || (p.moves.length === 2 && whole(p, set))))
+		.map((p) => [p.inputs.replace(/P/g, "J"), p] as const);
+};
 const attackers: Attacker[] = ["Kestrel", "Basalt"];
 
 describe.each(attackers)("%s: every string that lands slows time", (attacker) => {
-	it.each(strings.map((p) => [p.inputs.replace(/P/g, "J"), p] as const))("%s", async (_name, path) => {
+	it.each(shown(attacker, "ground"))("%s", async (_name, path) => {
 		const beats: Beat[] = [];
 		const hits = play(await duel(1.3, attacker), path, 0, 0, watcher(new SlowMotion(), beats));
 		expect(hits.length).toBeGreaterThanOrEqual(path.moves.length);
@@ -143,9 +155,17 @@ describe.each(attackers)("%s: every string that lands slows time", (attacker) =>
 		expect(beats.length, `beats: ${beats.join(", ") || "none"}`).toBeGreaterThan(0);
 	});
 
-	it.each(airStrings.map((p) => [p.inputs.replace(/P/g, "J"), p] as const))("%s", async (_name, path) => {
+	it.each(shown(attacker, "air"))("%s", async (_name, path) => {
 		const beats: Beat[] = [];
 		const hits = play(await duel(1.8, attacker), path, 0, 10, watcher(new SlowMotion(), beats));
+		expect(hits.length).toBeGreaterThanOrEqual(path.moves.length);
+		expect(beats.length, `beats: ${beats.join(", ") || "none"}`).toBeGreaterThan(0);
+	});
+
+	it.each(shown(attacker, "run"))("%s", async (_name, path) => {
+		const beats: Beat[] = [];
+		// Sprinting at them, the first button pressed 2 m off.
+		const hits = play(await duel(2 + RUNWAY, attacker), path, 0, 2, watcher(new SlowMotion(), beats));
 		expect(hits.length).toBeGreaterThanOrEqual(path.moves.length);
 		expect(beats.length, `beats: ${beats.join(", ") || "none"}`).toBeGreaterThan(0);
 	});

@@ -1,7 +1,8 @@
 import { afterEach, describe, expect, it } from "vitest";
 import { testArena } from "../src/content/arena";
 import { cityArena } from "../src/content/city";
-import { comboPaths, MOVES, type MoveId } from "../src/content/moves";
+import type { Moveset } from "../src/content/fighters";
+import { comboPaths, hasMove, MOVES, type MoveId } from "../src/content/moves";
 import { CINEMATIC } from "../src/match";
 import { FighterAI } from "../src/sim/ai/fighterAI";
 import type { SimEvent } from "../src/sim/events";
@@ -82,7 +83,16 @@ describe("rules for a fight that's meant to last", () => {
 });
 
 describe("cinematic mode: the AIs show what they can do", () => {
-	const whole = comboPaths().filter((p) => (MOVES[p.moves[p.moves.length - 1] as MoveId].cancels ?? []).length === 0);
+	/**
+	 * The whole strings a fighter with this set of moves can play: each of its moves theirs, and nothing of
+	 * theirs to follow the last (another hero's own move after it doesn't count: they haven't got it).
+	 */
+	const wholeFor = (set: Moveset | undefined) =>
+		comboPaths(set).filter(
+			(p) =>
+				p.moves.every((m) => hasMove(set, m)) &&
+				!(MOVES[p.moves[p.moves.length - 1] as MoveId].cancels ?? []).some((c) => hasMove(set, c.to)),
+		);
 	const rules = {
 		damageScale: CINEMATIC.damage,
 		noKoBefore: CINEMATIC.minSeconds * 60,
@@ -96,6 +106,8 @@ describe("cinematic mode: the AIs show what they can do", () => {
 		/** What each fighter was seen to do, by the events and the state of the fight (not by its own account). */
 		did: [Set<string>, Set<string>];
 		ais: readonly [FighterAI, FighterAI];
+		/** Whose moves each fighter has. */
+		sets: [Moveset | undefined, Moveset | undefined];
 	}
 
 	/** A round as the game runs it in cinematic mode: both AIs showing off, each carrying on from the round before. */
@@ -140,9 +152,17 @@ describe("cinematic mode: the AIs show what they can do", () => {
 		}
 		// (And the strings each has played to the end, which only it knows it meant.)
 		for (const [i, ai] of ais.entries()) {
+			const whole = wholeFor(sim.fighters[i]?.def.moveset);
 			for (const k of ai.shownSoFar) if (whole.some((p) => p.inputs === k)) did[i as 0 | 1].add(`string ${k}`);
 		}
-		return { ticks: sim.tick, ko, winner: sim.winner, did, ais };
+		return {
+			ticks: sim.tick,
+			ko,
+			winner: sim.winner,
+			did,
+			ais,
+			sets: [sim.fighters[0].def.moveset, sim.fighters[1].def.moveset],
+		};
 	}
 
 	/** A whole match: rounds until one of them has won two (or three have been fought). */
@@ -157,10 +177,12 @@ describe("cinematic mode: the AIs show what they can do", () => {
 		return rounds;
 	}
 
-	/** Everything there is to show. */
-	const everything = [
-		...Object.keys(MOVES).map((m) => `move ${m}`),
-		...whole.map((p) => `string ${p.inputs}`),
+	/** Everything there is for a fighter with this set of moves to show: every move and whole string of theirs, and the rest. */
+	const everythingFor = (set: Moveset | undefined) => [
+		...Object.keys(MOVES)
+			.filter((m) => hasMove(set, m as MoveId))
+			.map((m) => `move ${m}`),
+		...wholeFor(set).map((p) => `string ${p.inputs}`),
 		"throw",
 		"takedown",
 		"hurl",
@@ -196,7 +218,8 @@ describe("cinematic mode: the AIs show what they can do", () => {
 			// (Unless the deciding round ran out its clock first: then it's whatever there was time for.)
 			const ranOut = last.ko < 0;
 			for (const who of [0, 1] as const) {
-				const missing = everything.filter((k) => !last.did[who].has(k));
+				// (Each is promised what its own hero has: not the other's own moves, nor strings with them in.)
+				const missing = everythingFor(last.sets[who]).filter((k) => !last.did[who].has(k));
 				// (What depends on the other one or on where they are can't be promised of each alone: a leg
 				// smash needs them down and staying down, a strike off a sprint a clear run at them.)
 				const promised = missing.filter((k) => k !== "leg smash" && k !== "strike off a sprint" && k !== "sprint");
@@ -205,9 +228,11 @@ describe("cinematic mode: the AIs show what they can do", () => {
 				// And what it says it has left is the same story.
 				if (!ranOut) expect(last.ais[who].showcaseLeft).toEqual([]);
 			}
-			// Between the two of them: all of it.
+			// Between the two of them: all of it, and every move there is.
 			const between = new Set([...last.did[0], ...last.did[1]]);
-			if (!ranOut) expect(everything.filter((k) => !between.has(k))).toEqual([]);
+			const everything = new Set([...everythingFor(last.sets[0]), ...everythingFor(last.sets[1])]);
+			for (const m of Object.keys(MOVES)) everything.add(`move ${m}`);
+			if (!ranOut) expect([...everything].filter((k) => !between.has(k))).toEqual([]);
 		},
 		300_000,
 	);
