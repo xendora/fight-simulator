@@ -177,7 +177,7 @@ describe("no clipping", () => {
 				prepare(where, sim);
 				// Buildings count as solid while intact, and stop counting as they break.
 				const clearance = new Clearance(arena, sim.destruction ?? undefined, sim.props ?? undefined);
-				const dummies = [new TrainingDummy(seed * 7), new TrainingDummy(seed * 13)];
+				const dummies = [new TrainingDummy(seed * 7, sim), new TrainingDummy(seed * 13, sim)];
 				for (const d of dummies) d.mode = "attack";
 				const animators = [new Animator(), new Animator()];
 				// Capes are part of the fighter: they're kept out of everything too.
@@ -279,7 +279,7 @@ describe("no clipping", () => {
 				const sim = await Sim.create({ arena, seed, rules: { freeSuper: true } });
 				prepare(where, sim);
 				const clearance = new Clearance(arena, sim.destruction ?? undefined, sim.props ?? undefined);
-				const dummies = [new TrainingDummy(seed * 7), new TrainingDummy(seed * 13)];
+				const dummies = [new TrainingDummy(seed * 7, sim), new TrainingDummy(seed * 13, sim)];
 				for (const d of dummies) d.mode = "attack";
 				const animators = [new Animator(), new Animator()];
 				const joints = [newJoints(), newJoints()];

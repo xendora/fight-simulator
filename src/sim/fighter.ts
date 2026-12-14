@@ -43,6 +43,10 @@ export type ActionKind =
 	| "ko"
 	/** Reaching out to grab (and stuck in place if it catches nothing). */
 	| "grab"
+	/** Reaching out in the air for someone off the ground too (see PLUMMET). */
+	| "airGrab"
+	/** Driving the one caught in the air down to the ground. */
+	| "plummet"
 	/** Holding the opponent, choosing a finish. */
 	| "hold"
 	/** Throwing the held opponent. */
@@ -99,7 +103,7 @@ export interface ActionState {
 	originZ?: number;
 	/** Thrown: damage they take on hitting the floor, and which throw it was. */
 	landDamage?: number;
-	landKind?: "throw" | "legSmash";
+	landKind?: "throw" | "legSmash" | "plummet";
 	/** Thrown: the body's forward tilt when let go, and on landing (degrees), for the tumble in between. */
 	spinFrom?: number;
 	spinTo?: number;
@@ -157,6 +161,8 @@ export interface ActionState {
 	plunging?: boolean;
 	/** Stomp: the frame the plunge began. */
 	plungeFrom?: number;
+	/** A strike that hits harder for its fall (see MoveDef.fall): the height it was started from. */
+	fromY?: number;
 }
 
 /** Where on the body the last blow landed, for hit reactions. */
@@ -230,6 +236,8 @@ export interface FighterState {
 	juggles: number;
 	/** Air attacks used since leaving the ground. */
 	airMoves: number;
+	/** Springboards off an opponent since leaving the ground (see SPRINGBOARD). */
+	springs: number;
 	lastHit: LastHit | null;
 	lastHitTick: number;
 	/** Downed for good. */
@@ -281,6 +289,7 @@ export function createFighter(index: 0 | 1, def: FighterDef, spawn: Vec3, facing
 		comboDamage: 0,
 		juggles: 0,
 		airMoves: 0,
+		springs: 0,
 		lastHit: null,
 		lastHitTick: -1000,
 		koed: false,
@@ -529,6 +538,7 @@ export function finishMove(f: FighterState, desired: Vec3, moved: Vec3, grounded
 		if (f.vel.y < 0) f.vel.y = 0;
 		f.coyote = COYOTE_TICKS;
 		f.airMoves = 0;
+		f.springs = 0;
 		f.airTicks = 0;
 		f.wallTicks = 0;
 		f.gliding = false;

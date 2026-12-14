@@ -183,7 +183,7 @@ export class App {
 	) {
 		this.sim = sim;
 		this.human = new HumanController(window);
-		this.dummy = new TrainingDummy(seed);
+		this.dummy = new TrainingDummy(seed, sim);
 		this.ai = new FighterAI(seed, this.settings.difficulty, sim);
 		this.stand = new FighterAI(seed + 101, this.settings.difficulty, sim);
 		this.settings.brickwork = isCity(sim.arena) && sim.arena.brickwork;
@@ -387,7 +387,8 @@ export class App {
 			});
 			this.sim.dispose();
 			this.sim = next;
-			this.dummy = new TrainingDummy(seed);
+			// (Given the world, it can find a wall to run up.)
+			this.dummy = new TrainingDummy(seed, next);
 			// (In a cinematic match each carries on down its list from where it had got to the round before.)
 			const carried = cinematic && this.match !== null && this.match.round > 1 ? [this.ai, this.stand] : [];
 			// (In a match against the AI, what it has learned of the player's habits it keeps from round to round;

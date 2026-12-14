@@ -4,12 +4,14 @@ import { Clearance } from "../anim/clearance";
 import { Terrain } from "../anim/terrain";
 import { WallDents } from "../anim/wallDents";
 import { footprints, isCity } from "../content/city";
+import { strengthOf } from "../content/damage";
 import type { FighterDef } from "../content/fighters";
+import { PLUMMET } from "../content/grabs";
 import { PROP_SPECS } from "../content/props";
 import { activeHitbox } from "../sim/combat";
 import type { Crowd } from "../sim/crowd";
 import type { SimEvent } from "../sim/events";
-import { centreOffset } from "../sim/fighter";
+import { centreOffset, forwardOf } from "../sim/fighter";
 import type { PropBox } from "../sim/props";
 import type { Sim } from "../sim/sim";
 import type { Vec3 } from "../sim/vec";
@@ -481,6 +483,17 @@ export class GameView {
 					const deep = 0.1 + 0.18 * e.strength;
 					dug(p.x, p.z, e.move === "takedown" ? 1.2 : 1, deep, 0.45, f.vel.x, f.vel.z, 0.4 + 0.6 * e.strength);
 				}
+			} else if (e.type === "hit" && e.move === "plummet") {
+				// Driven down out of the air: a wider, deeper hole than a takedown's, more so the further they fell,
+				// and what it throws goes on the way they were driven.
+				const f = sim.fighters[e.victim];
+				const p = f.pos;
+				if (street(p)) {
+					const hard = plummetHardness(e.strength);
+					const fwd = forwardOf(sim.fighters[e.attacker]);
+					const v = PLUMMET.along + 2 * hard;
+					dug(p.x, p.z, 1.2 + 0.4 * hard, 0.18 + 0.16 * hard, 0.5, fwd.x * v, fwd.z * v, 0.7 + 0.3 * hard);
+				}
 			} else if (e.type === "knockdown") {
 				const f = sim.fighters[e.who];
 				const p = f.pos;
@@ -906,4 +919,11 @@ export class GameView {
 function heroKey(def: Readonly<FighterDef>): string {
 	const l = def.look;
 	return `${def.name}:${l.primary}:${l.secondary}:${l.accent}:${l.cape?.color ?? ""}:${l.cape?.lining ?? ""}`;
+}
+
+/** How hard a plummet hit the floor, 0 to 1, from its hit's strength (which grows with the fall: see `landThrow`). */
+export function plummetHardness(strength: number): number {
+	const least = strengthOf(PLUMMET.damage);
+	const most = strengthOf(PLUMMET.damage + PLUMMET.most);
+	return Math.min(1, Math.max(0, (strength - least) / Math.max(1e-6, most - least)));
 }

@@ -69,6 +69,12 @@ describe("which blows slow time", () => {
 		expect(beatIn([hit({ combo: 6 })])).toBe("combo");
 	});
 
+	it("a plummet's landing does, every one, as a heavy blow", () => {
+		// (Its strength is a grab finish's 0.8, under `heavy`, however hard it came down.)
+		expect(beatIn([hit({ move: "plummet", strength: 0.8, damage: 80 })])).toBe("heavy");
+		expect(beatIn([hit({ strength: 0.8 })])).toBeNull();
+	});
+
 	it("the last move of a string does, landing as part of a combo", () => {
 		const last = ender();
 		expect(beatIn([hit({ move: last, combo: 2 })])).toBe("finisher");

@@ -362,7 +362,8 @@ export class FightTally {
 		if (e.runUp !== undefined) s.runUp = Math.max(s.runUp, e.runUp);
 		this.finisher = move;
 		const def = move in MOVES ? MOVES[move as MoveId] : null;
-		if (def?.air) s.airHits++;
+		// (A plummet is done in the air too.)
+		if (def?.air || e.move === "plummet") s.airHits++;
 		if (!s.moves.includes(move)) s.moves.push(move);
 		this.points(SCORE.damage * e.damage);
 		if (e.counter) {

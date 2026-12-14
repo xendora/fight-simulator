@@ -43,7 +43,7 @@ export const GRAB = {
 } as const;
 
 export interface FinishDef {
-	id: GrabFinish | "legSmash";
+	id: GrabFinish | "legSmash" | "plummet";
 	name: string;
 	/** Frames for the whole finish. */
 	duration: number;
@@ -169,6 +169,53 @@ export const WALL_HIT = {
 	/** No second wall stun for this long after one (frames), so a wall is not a trap. */
 	rest: 480,
 } as const;
+
+/**
+ * Plummet: Grab in the air, beside an opponent who is off the ground too (a
+ * jump, or flying from a launcher). Caught, they're turned over and driven
+ * straight down: they come down on their back, hurt by how fast they hit
+ * (and through a floor, from high enough), and the grabber drops after them.
+ * It counts as one of the moves a jump allows.
+ */
+export const PLUMMET = {
+	/** Reaching out: frames before the hands can catch, frames they can, and frames falling empty-handed after. */
+	startup: 5,
+	active: 5,
+	recovery: 14,
+	/** Reach past touching, across and up or down. */
+	reach: 0.7,
+	reachUp: 1.3,
+	/** The freeze on the catch. */
+	catchStop: 8,
+	/** They're driven down at this (m/s), and a little along the way the grabber faces. */
+	drive: 14,
+	along: 2,
+	/** In units of X when they land: this, and up to `most` more the faster they hit (from `drive` up to `fullSpeed` m/s). */
+	damage: 2,
+	most: 1,
+	fullSpeed: 26,
+	hitStop: 12,
+	/** Frames down. */
+	down: 52,
+	/** The grabber: frames of driving them down, and how they follow (m/s back, and down). */
+	frames: 16,
+	back: 1.5,
+	follow: 6,
+	/** How they land: the turn of their body, degrees, as they're let go and on the floor (on their back). */
+	spinFrom: -40,
+	spinTo: -90,
+} as const;
+
+/** The landing after a plummet, as a finish (its damage is worked out when they hit). */
+export const PLUMMET_LAND: FinishDef = {
+	id: "plummet",
+	name: "Plummet",
+	duration: 0,
+	impact: 0,
+	damage: PLUMMET.damage,
+	hitStop: PLUMMET.hitStop,
+	down: PLUMMET.down,
+};
 
 export function grabFrames(): number {
 	return GRAB.startup + GRAB.active + GRAB.recovery;

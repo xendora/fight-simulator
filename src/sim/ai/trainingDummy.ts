@@ -1,11 +1,12 @@
 import { type ComboPath, MOVES, type MoveId } from "../../content/moves";
 import { CHARGE, CLAP, POUNCE } from "../../content/power";
 import { THROW } from "../../content/props";
+import { lyingOpen, MAX_AIR_MOVES } from "../combat";
 import type { FighterState } from "../fighter";
 import { Button, type InputFrame, makeInput, NEUTRAL } from "../input";
 import type { Props } from "../props";
 import { Rng } from "../rng";
-import { Hands, stringsFor } from "./hands";
+import { Hands, type SpringThen, type StringPools, type Surroundings, stringsFor } from "./hands";
 import { PlaceholderBot } from "./placeholderBot";
 
 export type DummyMode = "stand" | "block" | "parry" | "attack" | "wander";
@@ -28,7 +29,12 @@ export const GRAB_RANGE = 1.5;
  *   grabs now and then and charges up strikes (both more often when you
  *   block), jumps in to stomp or pounces from further out, picks up crates,
  *   barriers (and cars, if strong enough) to throw at you, and if you're
- *   down, takes you by the leg
+ *   down, takes you by the leg or drops a knee on you. It gets off the
+ *   ground too: hops in with air strings (springing off you for one more
+ *   now and then), jumps after you when its launcher sends you up, grabs
+ *   you out of the air, glides in to swoop on you from further off, and
+ *   (given the place, to find a building's wall) runs up a wall and kicks
+ *   off it at you
  * - wander: the old placeholder bot
  *
  * Unlike the AI opponent it sees everything at once and follows simple
@@ -55,13 +61,22 @@ export class TrainingDummy {
 	/** Attack mode: a string it means to throw once it has stepped in close enough, and ticks spent stepping in. */
 	private next: ComboPath | null = null;
 	private steppingIn = 0;
-	/** The player's knockdown last decided on, and whether to go for the leg this time. */
+	/** The player's knockdown last decided on, and what to do about it this time. */
 	private downSeen: FighterState["action"] | null = null;
-	private legChoice = false;
+	private downChoice: "leg" | "drop" | "none" = "none";
+	/** Attack mode: ticks before it next hops in with an air string, glides in, or runs up a wall (and how many of each). */
+	private hopIn = 150;
+	private glideIn = 200;
+	private wallIn = 240;
+	private hops = 0;
+	/** The launcher of its own it last decided whether to jump after, and how many times it has. */
+	private chased: FighterState["action"] | null = null;
+	private chases = 0;
 
-	constructor(seed: number) {
+	/** With the place to look round (`world`), it can find a building's wall to run up. */
+	constructor(seed: number, world?: Surroundings) {
 		this.rng = new Rng(seed ^ 0x9e3779b9);
-		this.hands = new Hands(this.rng);
+		this.hands = new Hands(this.rng, world);
 		this.hands.runNear = RUN_NEAR;
 		this.wanderer = new PlaceholderBot(seed);
 	}
@@ -125,7 +140,15 @@ export class TrainingDummy {
 		const dist = Math.hypot(dx, dz) || 1;
 		if (this.cooldown > 0) this.cooldown--;
 		if (this.runIn > 0) this.runIn--;
+		this.hopIn--;
+		this.glideIn--;
+		this.wallIn--;
+		const strings = stringsFor(self.def.moveset);
+		const chase = this.chaseUp(self, other, strings);
+		if (chase) return chase;
 		if (self.action.kind !== "free") return NEUTRAL;
+		const off = this.offTheGround(self, other, dist, strings);
+		if (off) return off;
 		if (props && this.cooldown === 0 && dist > THROW.clearOf + 2 && this.rng.chance(0.012)) {
 			const prop = this.hands.nearestLiftable(self, props, 7);
 			if (prop >= 0) {
@@ -135,9 +158,6 @@ export class TrainingDummy {
 			}
 		}
 		const guarding = other.action.kind === "guard" || other.action.kind === "blockstun";
-		if (other.action.kind === "knockdown" && !other.action.floorPunished && this.goForLeg(other)) {
-			return this.hands.legSmash(self, other);
-		}
 		if (this.cooldown === 0 && dist > POUNCE.minRange + 0.6 && dist < POUNCE.maxRange && this.rng.chance(0.015)) {
 			this.cooldown = this.rng.int(60, 120);
 			return makeInput(dx / dist, dz / dist, Button.Grab);
@@ -177,7 +197,6 @@ export class TrainingDummy {
 			this.hands.grab([Button.Jump, Button.Punch, Button.Kick, Button.Grab][this.grabs++ % 4] as number);
 			return this.hands.play(self, other) ?? NEUTRAL;
 		}
-		const strings = stringsFor(self.def.moveset);
 		if (this.cooldown === 0 && dist < 3.2) {
 			// Rushing starters (→P, →K) work from further out than the rest: any other string it has a mind
 			// to throw, it steps in for first (for a while).
@@ -226,12 +245,112 @@ export class TrainingDummy {
 		return pool[pool.length - 1] as ComboPath;
 	}
 
-	/** Each time the player goes down, decide once whether to go for their leg. */
-	private goForLeg(other: Readonly<FighterState>): boolean {
-		if (this.downSeen !== other.action) {
-			this.downSeen = other.action;
-			this.legChoice = this.rng.chance(0.5);
+	/**
+	 * Its own launcher has sent them up: straight out of it with a jump
+	 * after them (mostly), for an air string or (every third time) to grab
+	 * them out of the air.
+	 */
+	private chaseUp(
+		self: Readonly<FighterState>,
+		other: Readonly<FighterState>,
+		strings: StringPools,
+	): InputFrame | null {
+		const a = self.action;
+		if (a.kind !== "attack" || !a.connected || a === this.chased || other.action.kind !== "launched") return null;
+		const move = MOVES[a.move as MoveId];
+		if (!move.jumpCancel || a.frame < move.startup + move.active || !self.grounded) return null;
+		this.chased = a;
+		if (!this.rng.chance(0.75)) return null;
+		if (this.chases++ % 3 === 0) this.hands.takeOff({ grab: true });
+		else this.hands.takeOff({ path: this.leastUsed(strings.air), spring: this.springThen(strings) });
+		return makeInput(0, 0, Button.Jump);
+	}
+
+	/**
+	 * Off the ground: onto someone lying down (or by the leg instead), up
+	 * after someone in the air to grab them, and every so often, a hop in
+	 * with an air string, a glide in from further off and a run up a wall.
+	 */
+	private offTheGround(
+		self: Readonly<FighterState>,
+		other: Readonly<FighterState>,
+		dist: number,
+		strings: StringPools,
+	): InputFrame | null {
+		const dx = other.pos.x - self.pos.x;
+		const dz = other.pos.z - self.pos.z;
+		const play = () => this.hands.play(self, other) ?? NEUTRAL;
+		if (self.airMoves >= MAX_AIR_MOVES) return null;
+		// Each time they go down: take them by the leg, drop a knee on them from a hop, or neither. (As they
+		// come down, near enough, it's off the ground already.)
+		const falling = other.action.kind === "launched" && other.vel.y < 0 && other.pos.y - self.pos.y < 1.2;
+		if (lyingOpen(other) || (falling && dist < 2.5)) {
+			if (this.downSeen !== other.action) {
+				this.downSeen = other.action;
+				const r = this.rng.next();
+				this.downChoice = r < 0.4 ? "leg" : r < 0.8 ? "drop" : "none";
+			}
+			if (this.downChoice === "leg" && self.grounded && lyingOpen(other)) return this.hands.legSmash(self, other);
+			const drop = strings.downed[0];
+			if (this.downChoice === "drop" && drop) {
+				if (dist > 3) return self.grounded ? makeInput(dx / dist, dz / dist, 0) : null;
+				this.downChoice = "none";
+				this.hands.takeOff({ path: drop, crouch: self.grounded ? this.rng.int(14, 18) : 0 });
+				return play();
+			}
 		}
-		return this.legChoice;
+		if (!self.grounded || this.cooldown > 0) return null;
+		// Up after them, to catch them in the air: a hop as high as they are.
+		const up = other.pos.y - self.pos.y;
+		const k = other.action.kind;
+		const open =
+			k === "free" || k === "attack" || k === "stomp" || (k === "launched" && other.action.landDamage === undefined);
+		if (!other.grounded && open && dist < 3 && up > 0.4 && up < 3.2 && this.rng.chance(0.08)) {
+			this.cooldown = 60;
+			this.hands.takeOff({ grab: true, crouch: Math.max(2, Math.min(40, Math.round((up - 0.6) * 15))) });
+			return play();
+		}
+		// A hop their way from up close, and an air string as they come into reach. (From further off, it's
+		// a jump in to stomp: see below.)
+		if (this.hopIn <= 0 && dist < 2.4) {
+			this.hopIn = this.rng.int(150, 260);
+			this.cooldown = 60;
+			this.hands.takeOff({
+				path: this.leastUsed(strings.air),
+				crouch: this.rng.int(14, 26),
+				spring: this.springThen(strings),
+			});
+			return play();
+		}
+		// From further off (knocked some way away): up, and glide in to swoop on them.
+		const glide = strings.glide[0];
+		if (this.glideIn <= 0 && dist > 5 && dist < 9 && glide) {
+			this.glideIn = this.rng.int(200, 360);
+			this.cooldown = 60;
+			// (From not far off, straight up and in from there; from further, on its way as it goes up.)
+			const near = dist < 6.5;
+			this.hands.takeOff({ path: glide, crouch: near ? this.rng.int(35, 45) : this.rng.int(22, 30), still: near });
+			return play();
+		}
+		// A building's wall near, and them not far: up it, and off it at them. (It looks for one now and then.)
+		const wall = strings.wall[0];
+		if (this.wallIn <= 0 && dist > 1.5 && dist < 7 && wall) {
+			const at = this.hands.findWall(self, Math.atan2(-dx, -dz), 6);
+			if (!at) {
+				this.wallIn = 30;
+				return null;
+			}
+			this.wallIn = this.rng.int(180, 320);
+			this.cooldown = 60;
+			this.hands.takeOff({ path: wall, wall: at, climb: this.rng.int(4, 10) });
+			return play();
+		}
+		return null;
+	}
+
+	/** What follows an air string's last blow, if it lands: a springboard off them now and then, into an air grab or another. */
+	private springThen(strings: StringPools): SpringThen | null {
+		const turn = this.hops++ % 3;
+		return turn === 0 ? null : turn === 1 ? "grab" : this.leastUsed(strings.air);
 	}
 }

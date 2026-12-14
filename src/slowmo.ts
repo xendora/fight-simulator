@@ -18,7 +18,8 @@ export const FINISH_SLOWMO = { seconds: 2.6, scale: 0.16 };
  * - a critical hit: a counter-hit, or a guard broken;
  * - a combo: its third hit (and every third after), and the last move of a
  *   string landing as part of one;
- * - one of the heaviest blows there are;
+ * - one of the heaviest blows there are, and a plummet's landing (every one:
+ *   it is a grab's finish from the air, worth more than its strength says);
  * - a super hurl, twice: as they're let go, and as they hit the far wall.
  *
  * Short, and not again for `rest` seconds after unless what lands then
@@ -68,7 +69,7 @@ export function beatIn(events: readonly SimEvent[]): Beat | null {
 				continue;
 			}
 			if (e.damage <= 0) continue;
-			if (e.strength >= HIT_SLOWMO.heavy) take("heavy");
+			if (e.strength >= HIT_SLOWMO.heavy || e.move === "plummet") take("heavy");
 			// (The last of a string for whoever struck it: another hero's own follow-up doesn't count.)
 			if (e.ender && e.combo >= HIT_SLOWMO.finisherFrom) take("finisher");
 			if (e.counter) take("counter");

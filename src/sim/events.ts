@@ -20,6 +20,7 @@ export type SimEvent =
 				| "stomp"
 				| "pounce"
 				| "legSmash"
+				| "plummet"
 				| "wallSlam"
 				| "thrownProp"
 				| "explosion"
@@ -63,7 +64,9 @@ export type SimEvent =
 	/** The grab caught someone. */
 	| { type: "grabbed"; tick: number; attacker: 0 | 1; victim: 0 | 1; point: Vec3 }
 	/** The grabber chose what to do with them. */
-	| { type: "finish"; tick: number; who: 0 | 1; finish: GrabFinish | "legSmash" | "superHurl" }
+	| { type: "finish"; tick: number; who: 0 | 1; finish: GrabFinish | "legSmash" | "superHurl" | "plummet" }
+	/** Hopped up off the one an air strike just hit (see SPRINGBOARD). */
+	| { type: "springboard"; tick: number; who: 0 | 1; point: Vec3 }
 	/** A super hurl let go: who threw, who flies, from where and which way. */
 	| { type: "superHurl"; tick: number; who: 0 | 1; victim: 0 | 1; point: Vec3; dirX: number; dirZ: number }
 	/**
