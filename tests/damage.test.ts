@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it } from "vitest";
 import { testArena } from "../src/content/arena";
 import { DAMAGE, units } from "../src/content/damage";
-import { FINISHES } from "../src/content/grabs";
+import { CLINCH, DRIVE, FINISHES } from "../src/content/grabs";
 import { MOVES } from "../src/content/moves";
 import type { SimEvent } from "../src/sim/events";
 import { Button, makeInput, NEUTRAL } from "../src/sim/input";
@@ -49,6 +49,16 @@ describe("damage in units of X", () => {
 		}
 		expect(FINISHES.throw.damage).toBe(2);
 		expect(FINISHES.takedown.damage).toBe(2.5);
+	});
+
+	it("the floor strikes, the clinch and Wall Drive are worth what they say", () => {
+		expect([MOVES.gavel.damage, MOVES.pestle.damage, MOVES.hailfall.damage]).toEqual([2, 1.5, 0.5]);
+		expect([FINISHES.headbutt.damage, FINISHES.knees.damage, DRIVE.damage, DRIVE.tackle]).toEqual([1.25, 0.6, 1, 1.5]);
+		for (const n of [FINISHES.headbutt.damage, FINISHES.knees.damage, DRIVE.damage, DRIVE.tackle]) {
+			expect(n).toBeGreaterThan(0);
+			expect(n).toBeLessThanOrEqual(DAMAGE.heaviest);
+		}
+		expect([CLINCH.knees.length, MOVES.hailfall.hits]).toEqual([3, 3]);
 	});
 
 	it("a single hit is just its damage: no combo, no bonus", async () => {

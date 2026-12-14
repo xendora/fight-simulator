@@ -3,6 +3,7 @@ import {
 	AI_RANGE,
 	AI_SHOWCASE,
 	AI_SHOWN_ALL,
+	type AiFinish,
 	type AiLevel,
 	type AiOption,
 	type Difficulty,
@@ -10,7 +11,7 @@ import {
 } from "../../content/ai";
 import type { Moveset } from "../../content/fighters";
 import { FLOW } from "../../content/flow";
-import { HURL, LEG_SMASH } from "../../content/grabs";
+import { CLINCH, FINISHES, HURL, LEG_SMASH } from "../../content/grabs";
 import {
 	type ComboPath,
 	comboPaths,
@@ -22,13 +23,14 @@ import {
 } from "../../content/moves";
 import { CHARGE, CLAP, POUNCE } from "../../content/power";
 import { PROP_SPECS, THROW } from "../../content/props";
-import { GETUP, MAX_AIR_MOVES, PARRY_TAP, PARRY_WINDOW } from "../combat";
+import { GETUP, KNOCKDOWN, MAX_AIR_MOVES, PARRY_TAP, PARRY_WINDOW } from "../combat";
 import { type ActionKind, type ActionState, type FighterState, fullJumpTicks, runUp } from "../fighter";
 import { Button, type InputFrame, makeInput, NEUTRAL } from "../input";
 import type { Props } from "../props";
 import { Rng } from "../rng";
 import type { Vec3 } from "../vec";
 import {
+	DRIVE_REACH,
 	Hands,
 	inSwoop,
 	isWhole,
@@ -215,7 +217,16 @@ interface Intent {
 /** What a fighter showing off makes sure to get round to (see `showcase`). */
 const SHOW_PIECES = ["charge", "stomp", "pounce", "fetch", "jumpIn", "tear", "clap", "aerial", "runUp"] as const;
 /** And the ways of finishing a grab, each of which it gets round to (the super hurl whenever the meter's full). */
-const SHOW_FINISHES = ["finish:throw", "finish:takedown", "finish:hurl"] as const;
+const SHOW_FINISHES = [
+	"finish:throw",
+	"finish:takedown",
+	"finish:hurl",
+	"finish:headbutt",
+	"finish:knees",
+	"finish:drive",
+] as const;
+/** The button for each of those (in the same order). */
+const FINISH_BUTTONS = [Button.Punch, Button.Kick, Button.Grab, Button.Tear, Button.Clap, Button.Dodge] as const;
 
 type Option = AiOption;
 
@@ -263,6 +274,9 @@ const RUN_STRIKE = 0.4;
 /** How much it fancies sprinting in with a running strike, from some way off (see `choose`). */
 const RUN_WEIGHT = 0.6;
 
+/** The slower of the two floor strikes to land (frames): how long one takes, for whether there's time for it. */
+const FLOOR_STARTUP = Math.max(...(["Punch", "Kick"] as const).map((b) => MOVES[STARTERS.floor[b] ?? "jab"].startup));
+
 /** An opponent this much higher or lower (metres) is on another level: something to climb to, or come down from. */
 const LEVEL_GAP = 2.2;
 /** Ticks after a throw before it thinks of throwing again, and before it's as keen on it as ever. */
@@ -307,7 +321,7 @@ export class FighterAI {
 	/** Its own knockdown: the one it has decided about, and the frame it gets up on (-1: it lies there). */
 	private downFor: Readonly<ActionState> | null = null;
 	private riseAt = -1;
-	private downPlan: "leg" | "stomp" | "drop" | "wait" = "wait";
+	private downPlan: "leg" | "stomp" | "drop" | "floor" | "wait" = "wait";
 	/** The opening last decided on (punish once per opening). */
 	private openingSeen: Readonly<ActionState> | null = null;
 	/** The early recovery (after landing a strike) it last decided whether to follow up. */
@@ -331,6 +345,17 @@ export class FighterAI {
 	private hurling = false;
 	/** Holding them with the super meter full: this one goes to the far wall. */
 	private superHurling = false;
+	/** The ways it last finished a grab, latest last (it mixes those up too: see `VARIETY.finish`). */
+	private readonly lastFinishes: AiFinish[] = [];
+	/** When its last headbutt landed (a second within `CLINCH.rest` only staggers them), and the blow in the clinch it last followed up. */
+	private headbuttAt = Number.NEGATIVE_INFINITY;
+	private clinchFor: Readonly<ActionState> | null = null;
+	/** Its own pounce (or Wall Drive's tackle) it last came down on them from. */
+	private mountedFor: Readonly<ActionState> | null = null;
+	/** Its own tear it last counted as shown (see `noteShown`). */
+	private tearSeen: Readonly<ActionState> | null = null;
+	/** Its own grab finish it last counted (see `lastFinishes`). */
+	private finishSeen: Readonly<ActionState> | null = null;
 	/**
 	 * Showing off (cinematic mode): it goes for whatever it hasn't done yet.
 	 * Strings are played to the end, and each in turn; so is each way of
@@ -474,6 +499,7 @@ export class FighterAI {
 		this.hands.throwChance = 0.04 + 0.06 * this.level.aggression;
 
 		if (self.action.kind === "throwProp") this.threwAt = this.tick;
+		this.noteFinish(self);
 		if (self.action.kind === "attack" && self.action.move) this.thrown.add(self.action.move);
 		// (Showing off: a string counts once its last move is on its way. With nothing of its own left to show,
 		// it eases off, so the other has the room to show theirs.)
@@ -506,6 +532,8 @@ export class FighterAI {
 		const dropping = this.dropOn(self, other, seen);
 		if (dropping) return dropping;
 
+		this.mountUp(self);
+		this.afterClinch(self, seen);
 		const playing = this.hands.play(self, other, props);
 		if (playing) return playing;
 
@@ -1040,7 +1068,13 @@ export class FighterAI {
 			if (w.hover !== undefined) w.hover *= 0.6;
 		}
 		if (throwInto && w.grab !== undefined) w.grab *= 2.5;
-		if (dist > POUNCE.minRange + 0.4 && dist < POUNCE.maxRange - 0.5) {
+		// (A pounce comes down on someone on the ground, about level with it: not on someone in the air.)
+		if (
+			dist > POUNCE.minRange + 0.4 &&
+			dist < POUNCE.maxRange - 0.5 &&
+			seen.grounded &&
+			Math.abs(seen.pos.y - self.pos.y) < 1
+		) {
 			w.pounce = 0.25 * (1 + 2 * h.guard) * (1 - 0.5 * h.strike) * (1 - h.dodge);
 		}
 		// (Feet on the ground: nothing's picked up in mid-air, and walking to it isn't getting down to them.)
@@ -1098,7 +1132,8 @@ export class FighterAI {
 			// wall has been run up, the air torn through, and a swoop and a kick off a wall seen).
 			if (self.grounded && dist > 5) {
 				const unseen = [this.strings.wall[0], this.strings.glide[0]].some((p) => p && !this.everShown.has(p.inputs));
-				w.aerial = this.everShown.has("wallRun") && this.everShown.has("tear:air") && !unseen ? 0.2 : 1.2;
+				// (There's more to see up close since the clinch and the floor came in: the air gets its turn too.)
+				w.aerial = this.everShown.has("wallRun") && this.everShown.has("tear:air") && !unseen ? 0.2 : 2.4;
 			}
 			// (A kick off a wall still to be seen, and a wall to run up not far off: that, from nearer too.)
 			const kick = this.strings.wall[0];
@@ -1108,6 +1143,9 @@ export class FighterAI {
 			}
 			// The meter's full: a grab now is the super hurl.
 			if (self.super >= 1 && w.grab !== undefined) w.grab *= 3;
+			// On top of them after a pounce: the elbows, while they're still to be seen.
+			const rain = this.strings.mount[0];
+			if (rain && !this.everShown.has(rain.inputs) && w.pounce !== undefined) w.pounce *= 3;
 		}
 		// Showing off: what hasn't been seen yet is far the likeliest thing to come next.
 		if (this.showcase) {
@@ -1207,15 +1245,9 @@ export class FighterAI {
 				this.startFrom(self, pool, wall, drive);
 				return this.hands.play(self, other, props) ?? NEUTRAL;
 			}
-			case "grab": {
-				const wallBehindMe =
-					this.wallBehind(self.pos, self.pos.x - seen.pos.x, self.pos.z - seen.pos.z) < 3 ||
-					this.buildingBehind(self.pos, self.pos.x - seen.pos.x, self.pos.z - seen.pos.z) < 4;
-				// A hip throw lands them behind us: into the wall, if there is one.
-				const finish = wallBehindMe || this.rng.chance(0.5) ? Button.Punch : Button.Kick;
-				this.hands.grab(this.finishFor(finish));
+			case "grab":
+				this.grabWith(self, seen);
 				return this.hands.play(self, other, props) ?? NEUTRAL;
-			}
 			case "charge": {
 				const button = this.rng.chance(0.5) ? Button.Punch : Button.Kick;
 				const startup = MOVES[button === Button.Punch ? "jab" : "frontKick"].startup;
@@ -1351,12 +1383,18 @@ export class FighterAI {
 		}
 		if (a.kind === "throw") shown.add(a.hurl ? "finish:hurl" : "finish:throw");
 		else if (a.kind === "takedown") shown.add("finish:takedown");
+		else if (a.kind === "headbutt") shown.add("finish:headbutt");
+		else if (a.kind === "knees") shown.add("finish:knees");
+		else if (a.kind === "drive") shown.add("finish:drive");
 		else if (a.kind === "superHurl") shown.add("finish:superHurl");
 		else if (a.kind === "stomp") shown.add("stomp");
 		else if (a.kind === "pounce") shown.add("pounce");
 		else if (a.kind === "throwProp") shown.add("fetch");
-		else if (a.kind === "tear") shown.add(self.grounded ? "tear" : "tear:air");
-		else if (a.kind === "clap" && a.connected) shown.add("clap");
+		else if (a.kind === "tear" && a !== this.tearSeen) {
+			// (On or off the ground as it's started: a dash along the street can run off a ledge.)
+			this.tearSeen = a;
+			shown.add(self.grounded ? "tear" : "tear:air");
+		} else if (a.kind === "clap" && a.connected) shown.add("clap");
 		else if (a.kind === "plummet") shown.add("plummet");
 		if (self.springs > 0) shown.add("springboard");
 		if (self.gliding) shown.add("aerial");
@@ -1385,13 +1423,110 @@ export class FighterAI {
 		return this.rng.pick(fresh.length > 0 ? fresh : whole.length > 0 ? whole : pool);
 	}
 
-	/** How to finish a grab: as it meant to; or, showing off, a throw, a takedown or a hurl, whichever hasn't been seen yet. */
-	private finishFor(meant: number): number {
-		if (!this.showcase) return meant;
-		const ways = [Button.Punch, Button.Kick, Button.Grab] as const;
-		const unseen = ways.filter((_, i) => !this.shown.has(SHOW_FINISHES[i] as string));
-		// (The first of those not yet seen; all seen, each in turn.)
-		return unseen.length > 0 ? (unseen[0] as number) : (ways[this.grabsShown++ % 3] as number);
+	/**
+	 * Grab them, meaning to finish it the way that suits (see `finishFor`);
+	 * after a takedown, now and then, down on them with a floor strike while
+	 * they lie there (it knows it put them down, and where).
+	 */
+	private grabWith(self: Readonly<FighterState>, seen: Seen): void {
+		const { button, aim } = this.finishFor(self, seen);
+		this.hands.grab(button, aim ?? undefined);
+		if (button !== Button.Kick) return;
+		const floor = this.strings.floor;
+		const unshown = floor.filter((p) => !this.shown.has(p.inputs));
+		const keen = this.showcase ? (unshown.length > 0 ? 1 : 0.3) : 0.5 * this.level.comboFinish * this.level.aggression;
+		if (floor.length === 0 || !this.rng.chance(keen)) return;
+		const path = this.showcase ? this.freshString(floor) : this.pickString(floor, false);
+		this.hands.andThen(path);
+		this.noteString(path);
+	}
+
+	/**
+	 * How to finish a grab, and where to aim it. Up close, with judgement:
+	 * a hip throw (into a wall behind us, if there is one), a takedown, the
+	 * headbutt to daze them for a string (less once it has lately: a second
+	 * only staggers), the knees for damage that leaves it safe, and a Wall
+	 * Drive into something solid near (a building's wall, most of all, to
+	 * put them through it; more in a corner), or a tackle in the open
+	 * (from on top of them, the elbows). Not the way it did last time, if it
+	 * can help it (see `VARIETY.finish`). Showing off: whichever way hasn't
+	 * been seen yet.
+	 */
+	private finishFor(
+		self: Readonly<FighterState>,
+		seen: Seen,
+	): { button: number; aim: { x: number; z: number } | null } {
+		const drive = this.driveAim(self);
+		if (this.showcase) {
+			const unseen = FINISH_BUTTONS.filter((_, i) => !this.shown.has(SHOW_FINISHES[i] as string));
+			// (The first of those not yet seen; all seen, each in turn.)
+			const button = (
+				unseen.length > 0 ? unseen[0] : FINISH_BUTTONS[this.grabsShown++ % FINISH_BUTTONS.length]
+			) as number;
+			return { button, aim: button === Button.Dodge ? (drive?.aim ?? null) : null };
+		}
+		const lv = this.level;
+		const away = { x: self.pos.x - seen.pos.x, z: self.pos.z - seen.pos.z };
+		// A hip throw lands them behind us: into the wall, if there is one.
+		const wallBehindMe =
+			this.wallBehind(self.pos, away.x, away.z) < 3 || this.buildingBehind(self.pos, away.x, away.z) < 4;
+		const dazes = this.tick >= this.headbuttAt + CLINCH.rest;
+		const w: [AiFinish, number][] = [
+			["throw", wallBehindMe ? 1.5 : 0.8],
+			["takedown", 0.8],
+			// (Dazed, they're open to a string it can count on finishing: the better it finishes them, the more.)
+			["headbutt", (0.4 + 0.6 * lv.comboFinish) * (dazes ? 1 : 0.3)],
+			// (Damage with no opening left after it: the more careful it is, the more.)
+			["knees", 0.55 + 0.4 * (1 - lv.aggression)],
+			[
+				"drive",
+				drive
+					? 0.75 * (0.5 + lv.aggression) * (drive.building ? 1.4 : 1) * (drive.corner ? 1.3 : 1)
+					: 0.3 * lv.comboFinish,
+			],
+		];
+		const style = lv.style;
+		for (const e of w) {
+			for (const was of this.lastFinishes) if (was === e[0]) e[1] *= VARIETY.finish;
+			if (style) e[1] *= style[e[0]] ?? 1;
+		}
+		const way = this.weighted(w);
+		const button = (FINISH_BUTTONS[SHOW_FINISHES.indexOf(`finish:${way}` as (typeof SHOW_FINISHES)[number])] ??
+			Button.Punch) as number;
+		return { button, aim: way === "drive" ? (drive?.aim ?? null) : null };
+	}
+
+	/**
+	 * A Wall Drive from here: the way to the nearest solid thing within its
+	 * run (a building's wall before anything else near as near: through it
+	 * they go), and whether that is a building's wall, and whether it's
+	 * backed into a corner (something solid near on two sides). Null with
+	 * nothing near enough, or no way of telling.
+	 */
+	private driveAim(
+		self: Readonly<FighterState>,
+	): { aim: { x: number; z: number }; building: boolean; corner: boolean } | null {
+		const world = this.world;
+		if (!world) return null;
+		let best: { aim: { x: number; z: number }; building: boolean } | null = null;
+		let bestD = DRIVE_REACH;
+		let sides = 0;
+		for (let i = 0; i < 16; i++) {
+			const ang = (i / 16) * Math.PI * 2;
+			const x = Math.sin(ang);
+			const z = Math.cos(ang);
+			const d = world.solidAlong(self.pos, x, z, DRIVE_REACH);
+			const b = world.buildingAlong?.(self.pos, x, z, DRIVE_REACH) ?? DRIVE_REACH;
+			// (A quarter of the way round: one of four sides.)
+			if (i % 4 === 0 && Math.min(d, b) < DRIVE_REACH * 0.6) sides++;
+			const building = b <= d + 0.3;
+			const score = Math.min(d, b) - (building ? 1.5 : 0);
+			if (Math.min(d, b) < DRIVE_REACH && score < bestD) {
+				bestD = score;
+				best = { aim: { x, z }, building };
+			}
+		}
+		return best ? { ...best, corner: sides >= 2 } : null;
 	}
 
 	/** Showing off: is there a running string it has still to play to its end (this time round)? */
@@ -1464,8 +1599,12 @@ export class FighterAI {
 		const glideIn = () => {
 			if (!swoop) return false;
 			this.aerialsShown++;
-			// (A jump of a metre and a half or so is enough to glide in from: on its way as it goes up.)
-			this.hands.takeOff({ path: swoop, crouch: this.rng.int(22, 30) });
+			// (A jump of a metre and a half or so is enough to glide in from, on its way as it goes up; from further
+			// off, higher: a glide carries about four metres for each it sinks, and the swoop wants them a few
+			// metres ahead with it still well above them.)
+			const high = Math.min(self.def.jumpHeight, 1.5 + Math.max(0, dist - 5) / 4);
+			const crouch = Math.round((high / self.def.jumpHeight) * fullJumpTicks(self.def));
+			this.hands.takeOff({ path: swoop, crouch: Math.max(this.rng.int(22, 30), crouch) });
 			this.noteString(swoop);
 			return true;
 		};
@@ -1477,11 +1616,15 @@ export class FighterAI {
 			// Showing off: up a wall and off it at them (a run up it seen on the way), a tear through the air
 			// (the plain way), a swoop out of a glide, whichever of those is still to be seen; then any of it.
 			if (wallWanted && ricochet(12)) return;
+			// (A swoop still to be seen: every other time, that, before the tear through the air is seen too. From
+			// within a glide's reach.)
+			const glideReach = dist < 12;
+			if (fresh(swoop) && glideReach && this.aerialsShown % 2 === 1 && glideIn()) return;
 			if (this.everShown.has("tear:air")) {
-				if (fresh(swoop) && glideIn()) return;
+				if (fresh(swoop) && glideReach && glideIn()) return;
 				const r = this.rng.next();
 				if (r < 0.3 && wall && ricochet(12)) return;
-				if (r > 0.7 && glideIn()) return;
+				if (r > 0.7 && glideReach && glideIn()) return;
 			}
 		}
 		// (Once a wall-run has been seen, every other time it's the plain jump.)
@@ -1679,6 +1822,24 @@ export class FighterAI {
 						: "wait";
 			// No room to swing them by the leg (a wall or car beside them): stomp instead.
 			if (this.downPlan === "leg" && !this.roomToSwing(seen)) this.downPlan = "stomp";
+			// Already beside them: an elbow or a heel down into them, quicker than anything else. (It sees them
+			// go down late, and a knockdown is soon over: from further off, there isn't the time to get there.)
+			// Showing off, while one of those is still to be seen, from a step or two further too.
+			const floor = this.strings.floor;
+			const beside = dist < 1.9;
+			const unshown = this.showcase && floor.some((p) => !this.shown.has(p.inputs));
+			// (Down this long, as it sees them now: with the time a strike takes to land, and a step or two to get
+			// there, is there time before the shortest knockdown is over?)
+			const down = seen.frame + this.tick - seen.tick;
+			const time = KNOCKDOWN - down - FLOOR_STARTUP - (beside ? 0 : 10) > 0;
+			if (
+				!seen.floorPunished &&
+				floor.length > 0 &&
+				time &&
+				((beside && this.rng.chance(0.45 + 0.35 * lv.aggression)) || (unshown && dist < 3))
+			) {
+				this.downPlan = "floor";
+			}
 			// (Showing off, while dropping a knee on someone lying there is still to be seen: that. In a fight
 			// it's from a hop as they land, or from the air: from the ground, by the time it's over them they're
 			// mostly up. See `pursue`.)
@@ -1688,6 +1849,13 @@ export class FighterAI {
 		const live = other.action.kind;
 		if (seen.kind === "knockdown" && !seen.floorPunished && live === "knockdown" && !other.action.floorPunished) {
 			if (this.downPlan === "leg") return this.hands.legSmash(self, other);
+			if (this.downPlan === "floor") {
+				// (The hands walk it to beside them, if it isn't quite, and give it up if they're up first.)
+				this.downPlan = "wait";
+				const floor = this.strings.floor;
+				this.startString(this.showcase ? this.freshString(floor) : this.pickString(floor, false));
+				return this.hands.play(self, other) ?? NEUTRAL;
+			}
 			const drop = this.strings.downed[0];
 			if (this.downPlan === "drop" && drop && dist < 3.2) {
 				// A hop high enough to come down on them hard, and the knee as it's over them.
@@ -1734,7 +1902,7 @@ export class FighterAI {
 				case "grab":
 					if (!w.done && left <= 3 && dist < AI_RANGE.close) {
 						w.done = true;
-						this.hands.grab(this.finishFor(this.rng.chance(0.5) ? Button.Punch : Button.Kick));
+						this.grabWith(self, seen);
 						return this.hands.play(self, other) ?? NEUTRAL;
 					}
 					break;
@@ -1879,11 +2047,20 @@ export class FighterAI {
 	private pursue(self: Readonly<FighterState>, other: Readonly<FighterState>): InputFrame | null {
 		const a = self.action;
 		const drop = this.strings.downed[0];
-		if (!drop) return null;
+		if (!drop) {
+			// (No knee to drop on them: still, a floor strike after its own blow.)
+			if (a.kind === "attack" && a.landed && a !== this.pursuedFor) {
+				this.pursuedFor = a;
+				this.floorAfter(MOVES[a.move as MoveId]);
+			}
+			return null;
+		}
 		if (a.kind === "attack" && a.landed && a !== this.pursuedFor) {
 			this.pursuedFor = a;
 			const move = MOVES[a.move as MoveId];
 			const down = other.action.kind === "launched" || other.action.kind === "knockdown";
+			// Put down where they stood, a step away: an elbow or a heel down into them as soon as it's free.
+			if (this.floorAfter(move)) return null;
 			if ((move.launch || move.knockdown) && !move.jumpCancel && !move.air && down) {
 				const keen = this.showcase && !this.shown.has(drop.inputs) ? 0.9 : 0.3 * (0.5 + this.level.aggression);
 				if (this.rng.chance(keen)) {
@@ -1907,6 +2084,29 @@ export class FighterAI {
 		this.hands.takeOff({ path: drop, crouch: 14 });
 		this.noteString(drop);
 		return this.hands.play(self, other) ?? NEUTRAL;
+	}
+
+	/**
+	 * Its own blow has just put them down where they stood (not flying: a
+	 * sweep, an axe kick), so they're lying a step away (it knows what its
+	 * blow does): now and then (showing off, while one is still to be seen,
+	 * always) a floor strike, pressed as soon as it's free, from beside them.
+	 * True if that's what it's doing.
+	 */
+	private floorAfter(move: MoveDef): boolean {
+		const floor = this.strings.floor;
+		if (!move.knockdown || move.launch || move.air || move.downed || floor.length === 0) return false;
+		// (More of the string to come: strikes for someone standing, on someone lying down, are no use. Showing
+		// off, though, a string is played to its end.)
+		if (this.hands.busy && this.showcase) return false;
+		const unshown = this.showcase && floor.some((p) => !this.shown.has(p.inputs));
+		const lv = this.level;
+		const keen = this.showcase ? (unshown ? 1 : 0.35) : 0.25 + 0.5 * lv.comboFinish * lv.aggression;
+		if (!this.rng.chance(keen)) return false;
+		this.intent = null;
+		this.hands.cancel();
+		this.startString(this.showcase ? this.freshString(floor) : this.pickString(floor, false));
+		return true;
 	}
 
 	/**
@@ -1975,6 +2175,78 @@ export class FighterAI {
 		return null;
 	}
 
+	/**
+	 * On top of them after its own pounce, or its Wall Drive's tackle (it
+	 * knows where it is): elbows down on them, as often as it finishes what
+	 * it starts (showing off, while that's still to be seen, always).
+	 */
+	private mountUp(self: Readonly<FighterState>): void {
+		const a = self.action;
+		if (a.kind !== "pounceMount" || a === this.mountedFor) return;
+		this.mountedFor = a;
+		const rain = this.strings.mount[0];
+		if (!rain || this.hands.busy) return;
+		const keen = this.showcase ? (this.shown.has(rain.inputs) ? 0.6 : 1) : 0.4 + 0.6 * this.level.comboFinish;
+		if (this.rng.chance(keen)) this.startString(rain);
+	}
+
+	/**
+	 * Its own headbutt has landed (it felt it), leaving them dazed on their
+	 * feet a moment, every hit on them a counter-hit (unless it dazed them
+	 * lately: then they only stagger, and it's less keen): a string into
+	 * them as soon as it's free. After the knees, now and then, a rushing
+	 * string at them: they're shoved off to a kick's reach, staggering.
+	 */
+	private afterClinch(self: Readonly<FighterState>, seen: Seen): void {
+		const a = self.action;
+		if ((a.kind !== "headbutt" && a.kind !== "knees") || a === this.clinchFor) return;
+		const butt = a.kind === "headbutt";
+		const landed = butt ? a.frame >= FINISHES.headbutt.impact && self.hitStop > 0 : a.hits >= CLINCH.knees.length;
+		if (!landed) return;
+		this.clinchFor = a;
+		const dazed = butt && this.tick >= this.headbuttAt + CLINCH.rest;
+		if (dazed) this.headbuttAt = this.tick;
+		const lv = this.level;
+		const keen = this.showcase
+			? 1
+			: dazed
+				? 0.5 + 0.5 * lv.comboFinish
+				: butt
+					? 0.4 * lv.aggression
+					: 0.6 * lv.comboFinish * lv.aggression;
+		if (this.hands.busy || !this.rng.chance(keen)) return;
+		this.intent = null;
+		this.note = butt ? "headbutt" : "knees";
+		// Showing off, with ways of finishing a grab still to be seen: hold of them again while they're dazed.
+		const finishes = SHOW_FINISHES.some((x) => !this.shown.has(x));
+		if (dazed && this.showcase && finishes) {
+			this.grabWith(self, seen);
+			return;
+		}
+		const pool = this.strings.ground.filter((p) => (butt ? !p.inputs.startsWith("←") : p.inputs.startsWith("→")));
+		const wall = this.wallBehind(seen.pos, seen.pos.x - self.pos.x, seen.pos.z - self.pos.z) < AI_RANGE.wall;
+		this.startFrom(self, pool, wall);
+	}
+
+	/** Its own grab finish, as it starts: one of the ways it last finished one (and when its last headbutt was). */
+	private noteFinish(self: Readonly<FighterState>): void {
+		const a = self.action;
+		if (a === this.finishSeen) return;
+		const k = a.kind;
+		const way: AiFinish | null =
+			k === "throw"
+				? a.hurl
+					? "hurl"
+					: "throw"
+				: k === "takedown" || k === "headbutt" || k === "knees" || k === "drive"
+					? k
+					: null;
+		if (!way) return;
+		this.finishSeen = a;
+		this.lastFinishes.push(way);
+		if (this.lastFinishes.length > 2) this.lastFinishes.shift();
+	}
+
 	/** Holding them: turn so the throw lands them in a wall or car, if one is near. */
 	private aimThrow(self: Readonly<FighterState>): InputFrame | null {
 		const a = self.action;
@@ -1983,6 +2255,14 @@ export class FighterAI {
 			this.aimFor = a;
 			this.aim = null;
 			this.hurling = false;
+			// Not a throw it means to finish with (a takedown, a headbutt, the knees, a Wall Drive): nothing to aim
+			// but a drive, at what's nearest now it has hold of them. (Unless it's the super hurl: see below.)
+			const meant = this.hands.finishing?.button;
+			const throwing = meant === undefined || meant === Button.Punch || meant === Button.Grab;
+			if (meant === Button.Dodge) {
+				const drive = this.driveAim(self);
+				if (drive) this.hands.aimFinish(drive.aim);
+			}
 			// The meter's full: this is what it's for (now, or they keep it for the next grab).
 			// (Showing off: once, and again when the other ways of finishing a grab have had their turn.)
 			this.superHurling =
@@ -1990,7 +2270,7 @@ export class FighterAI {
 				(this.showcase ? !this.shown.has("finish:superHurl") : this.rng.chance(Math.max(0.5, this.level.punish)));
 			// A building within a hurl's reach: send them into it (as often as this level punishes).
 			// (Showing off, it's the list that says how this grab is finished, not what's standing near.)
-			if (!this.showcase && this.world?.buildingAlong && this.rng.chance(this.level.punish)) {
+			if (throwing && !this.showcase && this.world?.buildingAlong && this.rng.chance(this.level.punish)) {
 				let near: number = HURL.reach;
 				for (let i = 0; i < 16; i++) {
 					const ang = (i / 16) * Math.PI * 2;
@@ -2004,7 +2284,7 @@ export class FighterAI {
 					}
 				}
 			}
-			if (!this.hurling && this.world && this.level.punish >= 0.6) {
+			if (throwing && !this.hurling && this.world && this.level.punish >= 0.6) {
 				let best = 3.5;
 				for (let i = 0; i < 8; i++) {
 					const ang = (i / 8) * Math.PI * 2;

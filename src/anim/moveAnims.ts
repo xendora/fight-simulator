@@ -1,5 +1,5 @@
 import { FLOW } from "../content/flow";
-import { FINISHES, GRAB, type GrabFinish, grabFrames, HIP_THROW, PLUMMET } from "../content/grabs";
+import { CLINCH, FINISHES, GRAB, type GrabFinish, grabFrames, HIP_THROW, PLUMMET } from "../content/grabs";
 import { MOVES, type MoveDef, type MoveId, type StrikePart, totalFrames } from "../content/moves";
 import type { V } from "./ik";
 import { POSES, type PoseName } from "./poses";
@@ -174,11 +174,39 @@ export const MOVE_ANIMS: Readonly<Record<MoveId, readonly Key[]>> = {
 		[totalFrames(M.ricochet), "jump"],
 	],
 	millstone: airStrike(M.millstone, "millstoneWind", "millstoneHit", "jump", 4),
+	// Beside someone lying down: down on one knee with the elbow (the drop takes a while: from standing to
+	// kneeling); the heel stamped down.
+	gavel: strikeBack(M.gavel, "gavelWind", "gavelHit", "gavelHit", M.gavel.startup - 6),
+	pestle: strikeBack(M.pestle, "pestleWind", "pestleHit", "pestleHit", M.pestle.startup - 3),
+	hailfall: hail(M.hailfall),
 };
+
+/**
+ * Hailfall, from on top of them after a pounce: down onto the knees astride them, then an elbow
+ * brought down on each hit, one side, the other, and both together for the last, each raised
+ * high first; then up off them.
+ */
+function hail(m: MoveDef): Key[] {
+	const every = m.hitEvery ?? 8;
+	const [one, two, three] = [m.startup, m.startup + every, m.startup + 2 * every];
+	return [
+		[0, "pounceMount"],
+		[one - 3, "hailCockR"],
+		[one, "hailR"],
+		[two - 3, "hailCockL"],
+		[two, "hailL"],
+		[three - 3, "hailCockBoth"],
+		[three, "hailBoth"],
+		[three + 4, "hailBoth"],
+		[totalFrames(m), "guard"],
+	];
+}
 
 const T = FINISHES.throw;
 const H = HIP_THROW;
 const D = FINISHES.takedown;
+const B = FINISHES.headbutt;
+const [K1, K2, K3] = CLINCH.knees;
 const reachEnd = GRAB.startup + GRAB.active;
 const P = PLUMMET;
 const airReachEnd = P.startup + P.active;
@@ -231,6 +259,27 @@ export const GRAB_ANIMS: Readonly<{
 			[D.impact + 12, "takedownSlam"],
 			[D.duration, "guard"],
 		],
+		// Pulled in by the collar, rocking back; the head driven into theirs; then let go.
+		headbutt: [
+			[0, "grabHold"],
+			[B.impact - 4, "headbuttPull"],
+			[B.impact, "headbuttHit"],
+			[B.impact + 5, "headbuttHit"],
+			[B.duration, "guard"],
+		],
+		// Hands behind their neck, a knee up on each, right, left, right; then shoved off with both hands.
+		knees: [
+			[0, "grabHold"],
+			[K1 - 4, "clinchNeck"],
+			[K1, "kneeUpR"],
+			[K1 + 4, "clinchNeck"],
+			[K2, "kneeUpL"],
+			[K2 + 4, "clinchNeck"],
+			[K3, "kneeUpR"],
+			[K3 + 4, "kneeShove"],
+			[K3 + 7, "kneeShove"],
+			[FINISHES.knees.duration, "guard"],
+		],
 	},
 	held: {
 		throw: [
@@ -243,6 +292,22 @@ export const GRAB_ANIMS: Readonly<{
 			[0, "held"],
 			[D.impact - 9, "heldLifted"],
 			[D.impact, "down"],
+		],
+		// (Let go at the impact, dazed or staggered: that takes over from there.)
+		headbutt: [
+			[0, "held"],
+			[B.impact - 4, "heldYanked"],
+			[B.impact, "heldYanked"],
+		],
+		// Bent over by the grip, doubled up by each knee (the last lets them go, staggering).
+		knees: [
+			[0, "held"],
+			[K1 - 4, "heldBent"],
+			[K1, "heldKneed"],
+			[K1 + 4, "heldBent"],
+			[K2, "heldKneed"],
+			[K2 + 4, "heldBent"],
+			[K3, "heldKneed"],
 		],
 	},
 };

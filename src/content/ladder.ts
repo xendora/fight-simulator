@@ -108,7 +108,7 @@ export const ROSTER: readonly Opponent[] = [
 		body: 1,
 		line: "Wants hold of you: grabs, pounces, throws you into walls. Strike first.",
 		rating: "normal",
-		level: with_("normal", { breakGrab: 0.6 }, { grab: 2.8, pounce: 3, approach: 1.3, string: 0.7 }),
+		level: with_("normal", { breakGrab: 0.6 }, { grab: 2.8, pounce: 3, approach: 1.3, string: 0.7, drive: 2.2 }),
 		colors: {
 			primary: 0x6a2a6a,
 			secondary: 0x1e141e,

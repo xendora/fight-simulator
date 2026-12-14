@@ -1,7 +1,7 @@
 import { AI_RANGE } from "../../content/ai";
 import { bodyScale, type Moveset } from "../../content/fighters";
 import { MOBILITY, SPRINGBOARD, SPRINT } from "../../content/flow";
-import { GRAB, LEG_SMASH, PLUMMET } from "../../content/grabs";
+import { DRIVE, GRAB, LEG_SMASH, PLUMMET } from "../../content/grabs";
 import { type ComboPath, comboPaths, hasMove, MOVES, type MoveDef, type MoveId, STARTERS } from "../../content/moves";
 import { canLift, PROP_SPECS, THROW } from "../../content/props";
 import { lyingOpen, MAX_AIR_MOVES } from "../combat";
@@ -35,6 +35,14 @@ interface Press {
 	spring?: boolean;
 	/** In the air: wait to press it until they're in its reach (see `airReach`); give it up on landing. */
 	near?: boolean;
+	/** On the ground beside someone lying open: walk to where it reaches them first (see `besideStep`). */
+	beside?: boolean;
+	/** On top of them after a pounce: pressed once it's there (see `mountStep`). */
+	mount?: boolean;
+	/** A grab finish pressed with the stick this way (a Wall Drive goes where the stick points). */
+	aim?: { x: number; z: number };
+	/** The strike it's meant to start. */
+	move?: MoveId;
 }
 
 /** What comes after a springboard: an air string, or an air grab. */
@@ -72,6 +80,9 @@ export interface StringPools {
 	glide: readonly ComboPath[];
 	wall: readonly ComboPath[];
 	downed: readonly ComboPath[];
+	/** Started on the ground beside someone lying open, and on top of them after a pounce. */
+	floor: readonly ComboPath[];
+	mount: readonly ComboPath[];
 	/** The whole strings among them: nothing of theirs follows the last move (not just the start of a longer one). */
 	whole: readonly ComboPath[];
 }
@@ -93,6 +104,8 @@ export function stringsFor(set: Moveset | undefined): StringPools {
 			glide: all.filter((p) => p.context === "glide"),
 			wall: all.filter((p) => p.context === "wall"),
 			downed: all.filter((p) => p.context === "downed"),
+			floor: all.filter((p) => p.context === "floor"),
+			mount: all.filter((p) => p.context === "mount"),
 			whole: all.filter((p) => isWhole(p, set)),
 		};
 		POOLS.set(set, pools);
@@ -117,8 +130,20 @@ const RUN_ROUND = 6;
 export const RUN_NEAR = 4.5;
 /** Ticks it carries something about, trying to get into range, before it throws it anyway. */
 const CARRY_GIVE_UP = 600;
+/**
+ * How far off (metres, from the one holding) something solid can be for a Wall Drive to run the one held into it:
+ * the run, and the one held ahead of them at arm's length.
+ */
+export const DRIVE_REACH = (DRIVE.speed * DRIVE.run) / 60 + GRAB.holdGap;
 /** Ticks to get the run going and into reach before giving it up. */
 const RUN_GIVE_UP = 150;
+/** Ticks to get beside someone lying down (and for its own blow to be over) before giving up on a floor strike. */
+const BESIDE_GIVE_UP = 45;
+/**
+ * Where to be for a floor strike (metres between centres, standard body): near enough that the blow comes down on
+ * them, not so near it goes past them (see Gavel's and Pestle's hitboxes and lunges), and inside `FLOOR_REACH`.
+ */
+const BESIDE = { near: 0.75, far: 1.45 } as const;
 
 /**
  * How near (metres between centres) to press a running strike: well inside
@@ -199,7 +224,7 @@ function airReach(self: Readonly<FighterState>, other: Readonly<FighterState>): 
 function presses(path: ComboPath, keep: number, confirm: boolean): Press[] {
 	const run = path.context === "run";
 	return path.inputs
-		.replace(/^(air|run|glide|wall|downed) /, "")
+		.replace(/^(air|run|glide|wall|downed|floor|mount) /, "")
 		.split(" ")
 		.slice(0, Math.max(1, keep))
 		.map((token, i) => ({
@@ -208,6 +233,9 @@ function presses(path: ComboPath, keep: number, confirm: boolean): Press[] {
 			confirm: confirm && i > 0,
 			first: i === 0,
 			run: run && i === 0,
+			beside: path.context === "floor" && i === 0,
+			move: path.moves[i],
+			mount: path.context === "mount" && i === 0,
 		}));
 }
 
@@ -225,6 +253,8 @@ export class Hands {
 	/** The action that was running when we last pressed; wait for it to change before pressing again. */
 	private pressedDuring: FighterState["action"] | null = null;
 	private waited = 0;
+	/** The strike the last press of a string was meant to start (null: none, or not a string's). */
+	private meant: MoveId | null = null;
 	/** Ticks spent on the start of the string: the run-up to a running strike, or waiting for a run to lapse. */
 	private starting = 0;
 	/** Running round them before coming in for a running strike: which way (0: straight at them). */
@@ -315,6 +345,7 @@ export class Hands {
 	 */
 	string(path: ComboPath, keep = Number.POSITIVE_INFINITY, confirm = false, spring: SpringThen | null = null): void {
 		this.queue = presses(path, keep, confirm);
+		this.meant = null;
 		// Off the ground, and it lands: up off them (see SPRINGBOARD), and something more on the way down.
 		if (spring && path.context !== "ground" && path.context !== "run") {
 			this.queue.push({ button: Button.Jump, stick: "neutral", spring: true });
@@ -323,6 +354,14 @@ export class Hands {
 				this.queue.push(...presses(spring, Number.POSITIVE_INFINITY, confirm).map((p, i) => ({ ...p, near: i === 0 })));
 		}
 		this.starting = 0;
+	}
+
+	/**
+	 * And after what's under way, a string (a floor strike after a takedown;
+	 * a string on someone a headbutt has dazed): pressed once it's over.
+	 */
+	andThen(path: ComboPath, keep = Number.POSITIVE_INFINITY, confirm = false): void {
+		this.queue.push(...presses(path, keep, confirm));
 	}
 
 	/**
@@ -347,8 +386,8 @@ export class Hands {
 		spring?: SpringThen | null;
 	}): void {
 		this.cancel();
-		const then =
-			o.grab || !o.path ? "grab" : o.path.context === "ground" || o.path.context === "run" ? "air" : o.path.context;
+		const c = o.path?.context;
+		const then = o.grab || !o.path ? "grab" : c === "glide" || c === "wall" || c === "downed" ? c : "air";
 		this.sky = {
 			t: 0,
 			then,
@@ -385,12 +424,31 @@ export class Hands {
 		return best;
 	}
 
-	/** Grab, then finish with a throw (Punch) or a takedown (Kick). */
-	grab(finish: number): void {
+	/**
+	 * Grab, then finish: a throw (Punch), a takedown (Kick), a hurl (Grab),
+	 * the super hurl (Jump, with the meter full), a headbutt (Tear), knees
+	 * (Clap), or a Wall Drive (Dodge), pressed with the stick toward `aim`
+	 * if given (it goes where the stick points).
+	 */
+	grab(finish: number, aim?: { x: number; z: number }): void {
 		this.queue = [
 			{ button: Button.Grab, stick: "neutral" },
-			{ button: finish, stick: "neutral", finish: true },
+			aim
+				? { button: finish, stick: "neutral", finish: true, aim }
+				: { button: finish, stick: "neutral", finish: true },
 		];
+	}
+
+	/** The grab finish it means to press (once holding someone), if that's what it's about: its button, and where to aim it. */
+	get finishing(): { button: number; aim?: { x: number; z: number } } | null {
+		const next = this.queue.find((p) => p.finish);
+		return next ? { button: next.button, aim: next.aim } : null;
+	}
+
+	/** Aim the grab finish it means to press another way (a Wall Drive: at what's nearest, now it has hold of them). */
+	aimFinish(aim: { x: number; z: number }): void {
+		const next = this.queue.find((p) => p.finish);
+		if (next) next.aim = aim;
 	}
 
 	/** Hold an attack button this many ticks to charge it (or Clap, for a thunderclap); with `walk`, creep toward them meanwhile. */
@@ -719,6 +777,16 @@ export class Hands {
 		}
 		if (next.run) return this.runIn(self, other, next);
 		if (next.spring) return this.springStep(self);
+		if (next.mount) return this.mountStep(self, other);
+		if (next.beside) {
+			// (Its own blow that put them down, or its grab's finish, still under way: wait for it to be over.)
+			if (a.kind === "takedown" || a.kind === "throw") return NEUTRAL;
+			if (a.kind !== "free") {
+				if (a.kind !== "attack" || ++this.starting > BESIDE_GIVE_UP) this.queue = [];
+				return NEUTRAL;
+			}
+			if (!this.besideStep(self, other)) return this.besideWalk(self, other);
+		}
 		if (next.near) {
 			// Up off them: on the way down, in at them again once they're in reach.
 			if (a.kind !== "free" || self.grounded) {
@@ -741,6 +809,12 @@ export class Hands {
 		let ready = a.kind === "free";
 		if (a.kind === "attack") {
 			const move = MOVES[a.move as MoveId];
+			// What it pressed came out as a strike on someone lying down (they were down beside it): the rest of
+			// the string, for someone standing, is no use.
+			if (move.downed && this.meant !== null && !MOVES[this.meant].downed && !next.finish) {
+				this.queue = [];
+				return NEUTRAL;
+			}
 			const allHit = a.connected && a.hits >= (move.hits ?? 1);
 			ready = allHit || a.frame >= move.startup + move.active;
 			// Hit-confirm: carry on only if that hit landed (they're reeling, not guarding).
@@ -755,8 +829,10 @@ export class Hands {
 		// A finish waits for the grab to catch; a strike can't follow a grab.
 		if (next.finish) ready = a.kind === "hold" && a.frame >= this.rng.int(0, 8);
 		if (!ready) {
-			// The string was broken (parried, knocked down, grab missed…): give up on it.
-			if (a.kind !== "attack" && a.kind !== "grab" && a.kind !== "hold") this.queue = [];
+			// The string was broken (parried, knocked down, grab missed…): give up on it. (Its own blows in the
+			// clinch are over soon enough: what's next comes after.)
+			const own = a.kind === "headbutt" || a.kind === "knees";
+			if (a.kind !== "attack" && a.kind !== "grab" && a.kind !== "hold" && !own) this.queue = [];
 			if (next.finish && a.kind === "free") this.queue = [];
 			return NEUTRAL;
 		}
@@ -764,11 +840,73 @@ export class Hands {
 		this.rest = 1;
 		this.pressedDuring = a;
 		this.waited = 0;
+		this.meant = next.move ?? null;
 		const dx = other.pos.x - self.pos.x;
 		const dz = other.pos.z - self.pos.z;
 		const d = Math.hypot(dx, dz) || 1;
+		this.starting = 0;
+		if (next.aim) return makeInput(next.aim.x, next.aim.z, next.button);
 		const sign = next.stick === "toward" ? 1 : next.stick === "back" ? -1 : 0;
 		return makeInput((sign * dx) / d, (sign * dz) / d, next.button);
+	}
+
+	/**
+	 * A floor strike: is it where one comes down on them (beside them, near
+	 * enough and not too near), with them lying open still?
+	 */
+	private besideStep(self: Readonly<FighterState>, other: Readonly<FighterState>): boolean {
+		const { across, up } = apart(self, other);
+		const s = bodyScale(self.def);
+		return lyingOpen(other) && Math.abs(up) < 0.8 && across > BESIDE.near * s && across < BESIDE.far * s;
+	}
+
+	/**
+	 * Not there yet: walk to beside them (or back off a step, too near). They
+	 * aren't lying open any more (or on their way down, about to be), or it's
+	 * taking too long: given up.
+	 */
+	private besideWalk(self: Readonly<FighterState>, other: Readonly<FighterState>): InputFrame {
+		const { dx, dz, across } = apart(self, other);
+		const falling = other.action.kind === "launched" && !other.koed;
+		if ((!lyingOpen(other) && !falling) || !self.grounded || ++this.starting > BESIDE_GIVE_UP) {
+			this.queue = [];
+			this.starting = 0;
+			return NEUTRAL;
+		}
+		const d = across || 1;
+		const s = bodyScale(self.def);
+		if (across <= BESIDE.near * s) return makeInput(-dx / d, -dz / d, 0);
+		// (Beside the body, not at its head or feet: lying on their back, they lie along the way they face.)
+		const fx = Math.sin(other.facing);
+		const fz = Math.cos(other.facing);
+		const side = -dx * fz + dz * fx >= 0 ? 1 : -1;
+		const want = ((BESIDE.near + BESIDE.far) / 2) * s;
+		const tx = other.pos.x + fz * side * want - self.pos.x;
+		const tz = other.pos.z - fx * side * want - self.pos.z;
+		const td = Math.hypot(tx, tz) || 1;
+		return makeInput(tx / td, tz / td, 0);
+	}
+
+	/**
+	 * On top of them after a pounce (or a Wall Drive's tackle): press it,
+	 * every other tick so each is a fresh press, until it's started. (Off
+	 * them, or they're not lying open: given up.)
+	 */
+	private mountStep(self: Readonly<FighterState>, other: Readonly<FighterState>): InputFrame {
+		const next = this.queue[0] as Press;
+		const a = self.action;
+		if (a.kind === "attack" && a.move === STARTERS.mount[next.button === Button.Punch ? "Punch" : "Kick"]) {
+			this.queue.shift();
+			this.pressedDuring = a;
+			this.waited = 0;
+			return NEUTRAL;
+		}
+		if (a.kind === "pounce" || a.kind === "drive") return NEUTRAL;
+		if (a.kind !== "pounceMount" || !lyingOpen(other)) {
+			this.queue = [];
+			return NEUTRAL;
+		}
+		return makeInput(0, 0, this.tap++ % 2 === 0 ? next.button : 0);
 	}
 
 	/**

@@ -43,7 +43,10 @@ export type MoveId =
 	| "skywardElbow"
 	| "stoop"
 	| "ricochet"
-	| "millstone";
+	| "millstone"
+	| "gavel"
+	| "pestle"
+	| "hailfall";
 
 export type AttackButton = "Punch" | "Kick";
 export type V3 = readonly [number, number, number];
@@ -803,7 +806,7 @@ export const MOVES: Readonly<Record<MoveId, MoveDef>> = {
 		part: "shoulder",
 		air: true,
 		startup: 6,
-		active: 24,
+		active: 26,
 		recovery: 10,
 		damage: 2,
 		hitstun: 24,
@@ -858,6 +861,62 @@ export const MOVES: Readonly<Record<MoveId, MoveDef>> = {
 		fall: { per: 1 / 6, most: 1 },
 		landing: 24,
 	}),
+	// On someone lying down, from the ground: Punch or Kick beside them; Punch on top of them after a pounce.
+	gavel: m({
+		id: "gavel",
+		name: "Gavel",
+		technique: "Gavel",
+		part: "elbow",
+		// Down on one knee beside them, the elbow driven into the body.
+		startup: 9,
+		active: 5,
+		recovery: 24,
+		damage: 2,
+		hitstun: 0,
+		blockstun: 0,
+		hitStop: 11,
+		knockback: [0, 0],
+		hitbox: { at: [0, 0.35, 0.6], radius: 0.4 },
+		lunge: { speed: 3, from: 0, to: 10 },
+		downed: true,
+	}),
+	pestle: m({
+		id: "pestle",
+		name: "Pestle",
+		technique: "Pestle",
+		part: "foot",
+		// A heel stamped down onto them.
+		startup: 7,
+		active: 4,
+		recovery: 20,
+		damage: 1.5,
+		hitstun: 0,
+		blockstun: 0,
+		hitStop: 10,
+		knockback: [0, 0],
+		hitbox: { at: [0.05, 0.25, 0.55], radius: 0.38 },
+		lunge: { speed: 2, from: 0, to: 8 },
+		downed: true,
+	}),
+	hailfall: m({
+		id: "hailfall",
+		name: "Hailfall",
+		technique: "Hailfall",
+		part: "elbow",
+		// On top of them after a pounce: three elbows, one each side and the last with both.
+		startup: 6,
+		active: 18,
+		recovery: 8,
+		damage: 0.5,
+		hitstun: 0,
+		blockstun: 0,
+		hitStop: 6,
+		knockback: [0, 0],
+		hits: 3,
+		hitEvery: 8,
+		hitbox: { at: [0, 0.3, 0.3], radius: 0.45 },
+		downed: true,
+	}),
 };
 
 export function totalFrames(move: MoveDef): number {
@@ -881,6 +940,9 @@ export const STARTERS: Readonly<{
 	glide: Partial<Record<AttackButton, MoveId>>;
 	wall: Partial<Record<AttackButton, MoveId>>;
 	downed: Partial<Record<AttackButton, MoveId>>;
+	/** On the ground beside an opponent lying knocked down (and not punished there yet), and on top of one after a pounce. */
+	floor: Partial<Record<AttackButton, MoveId>>;
+	mount: Partial<Record<AttackButton, MoveId>>;
 }> = {
 	ground: {
 		Punch: { neutral: "jab", toward: "rushElbow", back: "spinBackfist" },
@@ -892,10 +954,15 @@ export const STARTERS: Readonly<{
 	glide: { Punch: "stoop" },
 	wall: { Kick: "ricochet" },
 	downed: { Kick: "millstone" },
+	floor: { Punch: "gavel", Kick: "pestle" },
+	mount: { Punch: "hailfall" },
 };
 
-/** Where a string is started: standing, in the air, running, gliding, on a wall, or over someone lying down. */
-export type StringContext = "ground" | "air" | "run" | "glide" | "wall" | "downed";
+/**
+ * Where a string is started: standing, in the air, running, gliding, on a wall, in the air over
+ * someone lying down, on the ground beside them, or on top of them after a pounce.
+ */
+export type StringContext = "ground" | "air" | "run" | "glide" | "wall" | "downed" | "floor" | "mount";
 
 export interface ComboPath {
 	/** How to enter it, e.g. "→P P K", "air ←P K", "run P P", "glide P", "wall K", "downed K". */
@@ -944,7 +1011,7 @@ export function comboPaths(set?: Moveset): ComboPath[] {
 		if (back) walk(back, [`air ←${letter(button)}`], [back], "air");
 		const run = STARTERS.run[button];
 		walk(run, [`run ${letter(button)}`], [run], "run");
-		for (const context of ["glide", "wall", "downed"] as const) {
+		for (const context of ["glide", "wall", "downed", "floor", "mount"] as const) {
 			const id = STARTERS[context][button];
 			if (id) walk(id, [`${context} ${letter(button)}`], [id], context);
 		}

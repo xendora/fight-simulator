@@ -221,6 +221,20 @@ describe("grabs", () => {
 		expect(them.pos.z - me.pos.z).toBeGreaterThan(1.5);
 	});
 
+	it("Tear, Clap and Dodge while holding are the clinch's own: Skull Bell, Piston Knees and Wall Drive", async () => {
+		// (Each in detail: clinch.test.ts.)
+		for (const [button, finish, first] of [
+			[Button.Tear, "headbutt", "headbutt"],
+			[Button.Clap, "knees", "knees"],
+			[Button.Dodge, "drive", "drive"],
+		] as const) {
+			const sim = await duel();
+			const events = run(sim, 120, both(tap(0, Button.Grab), tap(14, button)));
+			expect(of(events, "finish").map((e) => e.finish)).toEqual([finish]);
+			expect(of(events, "hit")[0]?.move).toBe(first);
+		}
+	});
+
 	it("stays deterministic", async () => {
 		const play = async () => {
 			const sim = await duel();

@@ -769,6 +769,18 @@ class Grit {
 
 const PUNCHES = ["POW!", "WHAM!", "BAM!", "THWACK!"];
 const KICKS = ["KRAK!", "WHAK!", "KA-THUD!", "BOOT!"];
+const HEADBUTTS = ["KONK!", "KRAK!", "THUNK!"];
+const DRIVES = ["WHUMP!", "KA-THUD!", "SLAM!"];
+
+/**
+ * How big a hit looks: its strength, but a clinch headbutt (it dazes) and a
+ * Wall Drive (the run ending) are moments bigger than their damage says.
+ */
+export function showWeight(move: string, strength: number): number {
+	if (move === "headbutt") return Math.max(strength, 0.8);
+	if (move === "drive") return Math.max(strength, 0.75);
+	return strength;
+}
 
 /**
  * Impacts and camera shake, driven by simulation events: comic star bursts,
@@ -832,20 +844,17 @@ export class Effects {
 	handle(events: readonly SimEvent[], sim: Sim): void {
 		for (const e of events) {
 			switch (e.type) {
-				case "hit":
+				case "hit": {
 					if (e.damage > 0 && look().overlays.numbers !== "off")
 						this.numbers.show(String(e.damage), e.point, e.counter ? "counter" : "hit", e.strength);
-					if (e.strength >= 0.7 && e.move !== "wallSlam") {
+					const weight = showWeight(e.move, e.strength);
+					if (weight >= 0.7 && e.move !== "wallSlam") {
 						const kick = e.move in MOVES && KICKING_PARTS.has(MOVES[e.move as MoveId].part);
-						this.say(
-							e.point,
-							sim.fighters[e.victim].koed ? ["KA-POW!", "KRAKOOM!"] : kick ? KICKS : PUNCHES,
-							"#e8312b",
-							e.strength,
-						);
-						this.impact(e.point, e.strength);
+						const words = e.move === "headbutt" ? HEADBUTTS : e.move === "drive" ? DRIVES : kick ? KICKS : PUNCHES;
+						this.say(e.point, sim.fighters[e.victim].koed ? ["KA-POW!", "KRAKOOM!"] : words, "#e8312b", weight);
+						this.impact(e.point, weight);
 					}
-					if (e.strength >= ROLL.from) this.tilt(e.strength, e.attacker === 0 ? 1 : -1);
+					if (weight >= ROLL.from) this.tilt(weight, e.attacker === 0 ? 1 : -1);
 					if (sim.fighters[e.victim].koed) break;
 					this.spawn(
 						e.point,
@@ -853,14 +862,14 @@ export class Effects {
 						0.7 + e.strength * 0.8,
 						this.way(sim, e.attacker, e.victim),
 					);
-					this.kick(0.08 + e.strength * 0.22 + (e.counter ? 0.1 : 0));
+					this.kick(0.08 + weight * 0.22 + (e.counter ? 0.1 : 0));
 					// A heavy blow shakes the dust off them, and the air it pushes raises a ring of it round their feet.
-					if (this.grit && e.strength >= 0.7) {
+					if (this.grit && weight >= 0.7) {
 						const v = sim.fighters[e.victim];
 						const dir = this.way(sim, e.attacker, e.victim);
-						this.grit.dust(e.point, Math.round(2 + 4 * e.strength), 0.45, 3 + 3 * e.strength, DUST, 0.32, 0.5, dir);
+						this.grit.dust(e.point, Math.round(2 + 4 * weight), 0.45, 3 + 3 * weight, DUST, 0.32, 0.5, dir);
 						// (Only with their feet on the ground, or only just off it: a blow in the air raises nothing.)
-						if (v.grounded || v.airTicks < 4) this.grit.ring(v.pos, 1 + 1.6 * e.strength, 0.35 + 0.4 * e.strength);
+						if (v.grounded || v.airTicks < 4) this.grit.ring(v.pos, 1 + 1.6 * weight, 0.35 + 0.4 * weight);
 					}
 					if (e.move === "plummet") {
 						// Driven down out of the air into the ground: as a slam, and heavier.
@@ -871,6 +880,7 @@ export class Effects {
 						this.kick(0.25);
 					}
 					break;
+				}
 				case "block":
 					this.spawn(e.point, STYLES.block, 0.8 + e.strength * 0.5, this.way(sim, e.attacker, e.victim));
 					this.kick(0.04 + e.strength * 0.06);

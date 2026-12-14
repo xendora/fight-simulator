@@ -220,7 +220,19 @@ export class Sfx {
 				case "hit": {
 					const part = e.move in MOVES ? MOVES[e.move as MoveId].part : undefined;
 					if (e.move === "thrownProp" || e.move === "wallSlam") synth.thud(locate(e.point), e.strength);
-					else if (part === "head" || part === "shoulder") {
+					else if (e.move === "headbutt") {
+						// Skull on skull: a heavy, dull crack (no ring of a fist), and the thud of the weight behind it.
+						synth.hit(locate(e.point), Math.max(0.75, e.strength), e.counter, true);
+						synth.thud(locate(e.point), 0.6);
+					} else if (e.move === "knees") {
+						// A knee into the body: a short smack, mostly thud.
+						synth.hit(locate(e.point), e.strength, false, true);
+						synth.thud(locate(e.point), 0.35 + e.strength);
+					} else if (e.move === "drive") {
+						// The run's end: let go into whatever was there (that has its own sound too), or bowled over.
+						synth.hit(locate(e.point), Math.max(0.7, e.strength), false, true);
+						synth.thud(locate(e.point), 0.8);
+					} else if (part === "head" || part === "shoulder") {
 						// A head or a shoulder: the whole weight behind it, so a low smack and a dull thud under it, no crack.
 						synth.hit(locate(e.point), e.strength * 0.85, e.counter, true);
 						synth.thud(locate(e.point), e.strength);
@@ -261,7 +273,8 @@ export class Sfx {
 					synth.whoosh(locate(e.point), 0.3);
 					break;
 				case "finish":
-					synth.whoosh(feet(e.who), 0.8);
+					// (In the clinch the blow is short and close: a small draw of breath, not a swing.)
+					synth.whoosh(feet(e.who), e.finish === "headbutt" || e.finish === "knees" ? 0.3 : 0.8);
 					break;
 				case "chargeStart":
 					synth.charge(feet(e.who));

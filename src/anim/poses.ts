@@ -23,6 +23,88 @@ const guard = pose({
 
 const tucked = { footL: [0.15, 0.45, 0.18] as P3, footR: [-0.15, 0.55, -0.08] as P3 };
 
+/** The same pose the other way round: left for right. */
+function mirror(p: Readonly<Pose>): Pose {
+	const flip = (v: Readonly<P3>): P3 => [-v[0], v[1], v[2]];
+	return {
+		...p,
+		spin: -p.spin,
+		pelvisYaw: -p.pelvisYaw,
+		side: -p.side,
+		twist: -p.twist,
+		headYaw: -p.headYaw,
+		hip: flip(p.hip),
+		handL: flip(p.handR),
+		handR: flip(p.handL),
+		footL: flip(p.footR),
+		footR: flip(p.footL),
+		elbowL: flip(p.elbowR),
+		elbowR: flip(p.elbowL),
+		kneeL: flip(p.kneeR),
+		kneeR: flip(p.kneeL),
+	};
+}
+
+/**
+ * On top of someone lying down after a pounce (see Hailfall), kneeling astride their hips: both knees
+ * on the floor either side of them, shins flat behind. The right elbow driven down into their chest,
+ * the left raised for the next; and gathering for the next, the left high and the right coming up.
+ */
+const astride = {
+	footL: [0.35, 0.08, -0.33] as P3,
+	footR: [-0.35, 0.08, -0.33] as P3,
+	kneeL: [0.5, -1, 0.5] as P3,
+	kneeR: [-0.5, -1, 0.5] as P3,
+};
+const hailR = pose(
+	{
+		hip: [0, 0.51, 0.03],
+		lean: 64,
+		twist: 18,
+		side: -4,
+		headPitch: 10,
+		...astride,
+		handR: [0.04, 0.67, 0.5],
+		elbowR: [-0.3, -1, 0.1],
+		handL: [0.27, 0.98, 0.3],
+		elbowL: [0.7, 0.3, -0.5],
+	},
+	guard,
+);
+const hailCockL = pose(
+	{
+		hip: [0, 0.515, 0],
+		lean: 22,
+		twist: -16,
+		side: 4,
+		headPitch: 22,
+		...astride,
+		handL: [0.16, 1.52, 0.08],
+		elbowL: [0.9, 0.3, -0.2],
+		handR: [-0.22, 0.98, 0.34],
+		elbowR: [-0.7, -0.4, -0.3],
+	},
+	guard,
+);
+
+/** In the clinch (see CLINCH), a knee driven up into their body, both hands behind their neck. */
+const kneeUpR = pose(
+	{
+		hip: [0, 0.92, -0.04],
+		lean: -14,
+		twist: 0,
+		headPitch: 18,
+		handL: [0.09, 1.34, 0.44],
+		handR: [-0.09, 1.33, 0.44],
+		elbowL: [0.5, -0.8, 0.3],
+		elbowR: [-0.5, -0.8, 0.3],
+		footL: [0.15, 0.08, -0.08],
+		footR: [-0.1, 0.64, 0.2],
+		kneeR: [0, 0.6, 1],
+	},
+	guard,
+);
+
 /**
  * The pose library. It is a plain object on purpose: the pose editor (dev
  * panel) edits these in place so changes show up live.
@@ -1194,6 +1276,115 @@ export const POSES = {
 		guard,
 	),
 
+	// Beside someone lying down (see Gavel): rising tall with the right elbow cocked over the shoulder, then
+	// dropped onto the right knee (touching the floor, the shin behind it), the left foot planted ahead,
+	// and the elbow driven down into the body, the fist folded in to the chest.
+	gavelWind: pose(
+		{
+			hip: [0, 0.8, 0.02],
+			lean: 10,
+			twist: -30,
+			headPitch: 26,
+			footL: [0.18, 0.08, 0.3],
+			kneeL: [0.4, 0, 1],
+			footR: [-0.16, 0.08, -0.3],
+			kneeR: [-0.3, 0, 1],
+			handR: [-0.16, 1.54, 0.02],
+			elbowR: [-0.5, 1, -0.3],
+			handL: [0.3, 1.2, 0.35],
+			elbowL: [0.8, -0.5, 0],
+		},
+		guard,
+	),
+	gavelHit: pose(
+		{
+			hip: [0.03, 0.555, 0.04],
+			lean: 64,
+			twist: 30,
+			side: -2,
+			headPitch: 14,
+			footL: [0.22, 0.08, 0.42],
+			kneeL: [0.5, 0.4, 1],
+			footR: [-0.12, 0.08, -0.46],
+			kneeR: [-0.15, -1, 0.25],
+			handR: [0.08, 0.6, 0.6],
+			elbowR: [-0.3, -1, 0.2],
+			handL: [0.28, 0.5, 0.5],
+			elbowL: [0.8, -0.4, 0],
+		},
+		guard,
+	),
+	// Beside them (see Pestle): the left knee lifted high, eyes down on them, arms out; then the heel
+	// stamped down onto the body, the standing leg bending under it.
+	pestleWind: pose(
+		{
+			hip: [0, 0.9, -0.02],
+			lean: -2,
+			twist: -6,
+			headPitch: 28,
+			footL: [0.1, 0.66, 0.22],
+			kneeL: [0, 0.6, 1],
+			footR: [-0.14, 0.08, -0.12],
+			kneeR: [-0.3, 0, 1],
+			handL: [0.42, 1.3, 0.12],
+			elbowL: [0.6, -0.4, -0.6],
+			handR: [-0.44, 1.34, 0.02],
+			elbowR: [-0.6, -0.4, -0.6],
+		},
+		guard,
+	),
+	pestleHit: pose(
+		{
+			hip: [0, 0.8, -0.02],
+			lean: 12,
+			twist: -4,
+			headPitch: 34,
+			footL: at(hb.pestle.hitbox.at),
+			kneeL: [0, 0.5, 1],
+			footR: [-0.14, 0.08, -0.14],
+			kneeR: [-0.3, 0, 1],
+			handL: [0.46, 1.18, 0.04],
+			elbowL: [0.6, -0.4, -0.6],
+			handR: [-0.46, 1.24, -0.04],
+			elbowR: [-0.6, -0.4, -0.6],
+		},
+		guard,
+	),
+	// Astride them after a pounce (see Hailfall): an elbow down, the other up, one side then the other;
+	// then both raised together and both brought down.
+	hailR,
+	hailL: mirror(hailR),
+	hailCockL,
+	hailCockR: mirror(hailCockL),
+	hailCockBoth: pose(
+		{
+			hip: [0, 0.515, -0.02],
+			lean: 18,
+			twist: 0,
+			headPitch: 24,
+			...astride,
+			handR: [-0.13, 1.36, 0.2],
+			elbowR: [-0.9, 0.3, -0.1],
+			handL: [0.13, 1.36, 0.2],
+			elbowL: [0.9, 0.3, -0.1],
+		},
+		guard,
+	),
+	hailBoth: pose(
+		{
+			hip: [0, 0.51, 0.03],
+			lean: 66,
+			twist: 0,
+			headPitch: 10,
+			...astride,
+			handR: [0.02, 0.67, 0.52],
+			elbowR: [-0.4, -1, 0.1],
+			handL: [-0.02, 0.69, 0.52],
+			elbowL: [0.4, -1, 0.1],
+		},
+		guard,
+	),
+
 	// Being hit.
 	hitHigh: pose(
 		{
@@ -1500,6 +1691,172 @@ export const POSES = {
 			elbowR: [-0.7, -0.6, 0],
 			footL: [0.16, 0.3, 0.2],
 			footR: [-0.16, 0.22, 0.05],
+		},
+		guard,
+	),
+
+	// Striking in the clinch (see CLINCH). The headbutt: pulled in by the collar, rocking back, then the head
+	// driven into theirs; and the one held, yanked in by it.
+	headbuttPull: pose(
+		{
+			hip: [0, 0.9, -0.04],
+			lean: -6,
+			twist: 0,
+			headPitch: -18,
+			handL: [0.12, 1.4, 0.36],
+			handR: [-0.12, 1.38, 0.36],
+			elbowL: [0.8, -0.6, -0.2],
+			elbowR: [-0.8, -0.6, -0.2],
+			footL: [0.18, 0.08, 0.16],
+			footR: [-0.18, 0.08, -0.26],
+		},
+		guard,
+	),
+	headbuttHit: pose(
+		{
+			hip: [0, 0.87, 0.14],
+			lean: 32,
+			twist: 0,
+			headPitch: 22,
+			handL: [0.14, 1.34, 0.46],
+			handR: [-0.14, 1.32, 0.46],
+			elbowL: [0.8, -0.6, 0],
+			elbowR: [-0.8, -0.6, 0],
+			footL: [0.18, 0.08, 0.34],
+			footR: [-0.18, 0.08, -0.26],
+		},
+		guard,
+	),
+	heldYanked: pose(
+		{
+			hip: [0, 0.9, 0.02],
+			lean: 6,
+			twist: 0,
+			headPitch: -4,
+			handL: [0.2, 1.3, 0.3],
+			handR: [-0.2, 1.28, 0.3],
+			elbowL: [0.7, -0.6, 0],
+			elbowR: [-0.7, -0.6, 0],
+			footL: [0.18, 0.1, 0],
+			footR: [-0.18, 0.1, -0.16],
+		},
+		guard,
+	),
+	// The knees: both hands behind their neck pulling their head down, a knee up into the body, one leg
+	// then the other; and the shove that ends it. The one held is bent over by the grip, doubled up by each knee.
+	clinchNeck: pose(
+		{
+			hip: [0, 0.9, -0.06],
+			lean: 0,
+			twist: 0,
+			headPitch: 14,
+			handL: [0.09, 1.38, 0.46],
+			handR: [-0.09, 1.37, 0.46],
+			elbowL: [0.5, -0.8, 0.3],
+			elbowR: [-0.5, -0.8, 0.3],
+			footL: [0.17, 0.08, 0.04],
+			footR: [-0.17, 0.08, -0.22],
+		},
+		guard,
+	),
+	kneeUpR,
+	kneeUpL: mirror(kneeUpR),
+	kneeShove: pose(
+		{
+			hip: [0, 0.88, 0],
+			lean: 8,
+			twist: 0,
+			headPitch: 6,
+			handL: [0.18, 1.3, 0.56],
+			handR: [-0.18, 1.28, 0.56],
+			elbowL: [0.6, -0.8, 0],
+			elbowR: [-0.6, -0.8, 0],
+			footL: [0.17, 0.08, 0.28],
+			footR: [-0.17, 0.08, -0.3],
+		},
+		guard,
+	),
+	heldBent: pose(
+		{
+			hip: [0, 0.86, -0.08],
+			lean: 34,
+			twist: 0,
+			headPitch: 30,
+			handL: [0.24, 1.02, 0.36],
+			handR: [-0.24, 1, 0.34],
+			elbowL: [0.7, -0.6, 0],
+			elbowR: [-0.7, -0.6, 0],
+			footL: [0.18, 0.08, -0.02],
+			footR: [-0.18, 0.08, -0.2],
+		},
+		guard,
+	),
+	heldKneed: pose(
+		{
+			hip: [0, 0.92, -0.06],
+			lean: 46,
+			twist: 0,
+			headPitch: 34,
+			handL: [0.2, 0.98, 0.3],
+			handR: [-0.2, 0.96, 0.28],
+			elbowL: [0.7, -0.6, 0],
+			elbowR: [-0.7, -0.6, 0],
+			footL: [0.16, 0.13, -0.06],
+			footR: [-0.16, 0.15, -0.24],
+		},
+		guard,
+	),
+	// Wall Drive (see DRIVE): dropping low into them, then running bent over, the right shoulder in their
+	// middle, the head to one side of them and both arms round their waist (the legs come from a run cycle).
+	// The one driven is pushed back on their heels, folded over the driver's back, hands on it.
+	driveLoad: pose(
+		{
+			hip: [0.04, 0.76, -0.06],
+			lean: 44,
+			twist: 30,
+			side: 22,
+			headPitch: -22,
+			headYaw: 16,
+			handL: [0.19, 0.98, 0.62],
+			handR: [-0.19, 0.96, 0.64],
+			elbowL: [0.8, 0, -0.2],
+			elbowR: [-0.8, 0, -0.2],
+			footL: [0.2, 0.08, 0.22],
+			footR: [-0.2, 0.08, -0.36],
+		},
+		guard,
+	),
+	driveRun: pose(
+		{
+			hip: [0.04, 0.74, -0.02],
+			lean: 50,
+			twist: 34,
+			side: 26,
+			headPitch: -26,
+			headYaw: 20,
+			handL: [0.19, 0.98, 0.66],
+			handR: [-0.19, 0.96, 0.68],
+			elbowL: [0.8, 0, -0.2],
+			elbowR: [-0.8, 0, -0.2],
+			footL: [0.15, 0.08, 0.3],
+			footR: [-0.15, 0.08, -0.3],
+		},
+		guard,
+	),
+	driven: pose(
+		{
+			hip: [0, 0.9, 0],
+			lean: 22,
+			twist: 0,
+			headPitch: 30,
+			handL: [0.22, 1.2, 0.44],
+			handR: [-0.2, 1.18, 0.46],
+			elbowL: [0.7, 0.3, -0.3],
+			elbowR: [-0.7, 0.3, -0.3],
+			footL: [0.16, 0.12, -0.08],
+			footR: [-0.16, 0.16, -0.22],
+			kneeL: [0.2, 0, 1],
+			kneeR: [-0.2, 0, 1],
 		},
 		guard,
 	),

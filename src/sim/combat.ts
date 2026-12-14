@@ -123,6 +123,9 @@ export function starterFor(
 		if (back && stickToward(f, opp, moveX, moveZ) === "back") return back;
 		return STARTERS.air[button];
 	}
+	// Beside someone lying open: the strikes for the floor.
+	const floor = STARTERS.floor[button];
+	if (floor && besideDowned(f, opp)) return floor;
 	// Running (a strike now would carry the run): the running strikes, whatever the stick.
 	if (runUp(f) > 0) return STARTERS.run[button];
 	return STARTERS.ground[button][stickToward(f, opp, moveX, moveZ)];
@@ -137,6 +140,18 @@ export function lyingOpen(v: Readonly<FighterState>): boolean {
 function overDowned(f: Readonly<FighterState>, opp: Readonly<FighterState>): boolean {
 	return lyingOpen(opp) && f.pos.y - opp.pos.y > 0.8 && Math.hypot(opp.pos.x - f.pos.x, opp.pos.z - f.pos.z) < 2.5;
 }
+
+/** On the ground beside an opponent who is lying open, near enough to strike down at them. */
+function besideDowned(f: Readonly<FighterState>, opp: Readonly<FighterState>): boolean {
+	return (
+		lyingOpen(opp) &&
+		Math.abs(opp.pos.y - f.pos.y) < 0.8 &&
+		Math.hypot(opp.pos.x - f.pos.x, opp.pos.z - f.pos.z) < FLOOR_REACH * bodyScale(f.def)
+	);
+}
+
+/** How near someone lying down has to be (standard body, metres) for Punch and Kick to be the floor strikes. */
+const FLOOR_REACH = 2;
 
 /** The run a fighter has behind them goes into what they start now (0 to 1), and is spent. */
 function spendRun(f: FighterState): number {
@@ -163,7 +178,7 @@ function startMove(f: FighterState, id: MoveId, ctx: CombatContext, opp?: Fighte
 		f.wallTicks = MOBILITY.wallRun.max;
 	}
 	if (move.air) f.airMoves++;
-	else if (opp) f.action.lungeSpeed = stepIn(f, opp, move);
+	else if (opp) f.action.lungeSpeed = move.downed ? floorStep(f, opp, move) : stepIn(f, opp, move);
 	f.buffer = null;
 	ctx.events.push({ type: "attack", tick: ctx.tick, who: f.index, move: id, technique: move.technique });
 }
@@ -195,6 +210,21 @@ function stepIn(f: FighterState, opp: FighterState, move: MoveDef): number | und
 	const most = f.action.runUp ? Math.max(FLOW.stepInSpeed, f.def.runSpeed * SPRINT.speed) : FLOW.stepInSpeed;
 	if (need <= (move.lunge?.speed ?? 0) || need > most) return undefined;
 	return need;
+}
+
+/**
+ * A strike down at someone lying there steps in just as far as it needs to
+ * (the body lies along the ground: from beside it, or from its head or feet,
+ * a fixed step would carry the strike past it, or plant a knee on it).
+ */
+function floorStep(f: FighterState, opp: FighterState, move: MoveDef): number | undefined {
+	if (!move.lunge) return undefined;
+	const near = lyingContact(opp, f.pos).point;
+	const across = Math.hypot(near.x - f.pos.x, near.z - f.pos.z);
+	const reach = move.hitbox.at[2] * bodyScale(f.def);
+	const { from, to } = lungeWindow(move);
+	const frames = Math.max(1, Math.min(to, move.startup + 1) - from);
+	return Math.min(FLOW.stepInSpeed, Math.max(0, (across - reach) / (frames * DT)));
 }
 
 /** A starter out of a strike cut short is held back while it's the same strike again (see FLOW.recoverOnHit). */
@@ -375,9 +405,18 @@ export function decide(f: FighterState, opp: FighterState, input: InputFrame, ct
 				f.dazed = 0;
 			} else f.action = freeAction();
 			break;
+		case "pounceMount": {
+			// On top of them: Punch rains elbows down on them.
+			const mount = b && (b.button === "Punch" || b.button === "Kick") ? STARTERS.mount[b.button] : undefined;
+			if (mount && a.frame >= MOUNT_GLIDE && lyingOpen(opp)) {
+				startMove(f, mount, ctx, opp);
+				break;
+			}
+			if (a.frame >= a.duration) f.action = freeAction();
+			break;
+		}
 		case "grab":
 		case "stompLand":
-		case "pounceMount":
 		case "pounceMiss":
 			if (a.frame >= a.duration) f.action = freeAction();
 			break;
@@ -419,6 +458,9 @@ export function decide(f: FighterState, opp: FighterState, input: InputFrame, ct
 		// Grab holds and finishes are run by grab.ts.
 		case "airGrab":
 		case "plummet":
+		case "headbutt":
+		case "knees":
+		case "drive":
 		case "hold":
 		case "throw":
 		case "takedown":
@@ -453,7 +495,10 @@ function aimDive(f: FighterState, opp: FighterState, move: MoveDef): void {
 	const tx = opp.pos.x - strike.x;
 	const tz = opp.pos.z - strike.z;
 	// (At the middle of their body: lying down, that's their chest on the floor.)
-	const middle = move.downed ? LYING.up * bodyScale(opp.def) : fighterHeight(opp.def) * 0.5;
+	let middle = move.downed ? LYING.up * bodyScale(opp.def) : fighterHeight(opp.def) * 0.5;
+	// (A swoop that can fly level comes in on someone standing at its own height above their feet, never
+	// lower: aimed at their middle from up high, its feet would meet the ground short of them.)
+	if (dive.angles && opp.grounded) middle = Math.max(middle, move.hitbox.at[1] * bodyScale(f.def));
 	const ty = opp.pos.y + middle - strike.y;
 	const across = Math.hypot(tx, tz);
 	const ahead = tx * fwd.x + tz * fwd.z;
@@ -486,6 +531,9 @@ function aimDive(f: FighterState, opp: FighterState, move: MoveDef): void {
 	f.facing += Math.max(-DIVE_TURN, Math.min(DIVE_TURN, turn));
 }
 
+/** Frames a swoop that can fly level takes to come up to its speed. */
+const DIVE_RAMP = 4;
+
 /** Most an aimed dive turns its fighter on the frame it's aimed (radians): quick, but not a snap. */
 const DIVE_TURN = 0.25;
 
@@ -495,6 +543,8 @@ const DIVE_TURN = 0.25;
  * through them); otherwise they keep drifting along with a juggled opponent.
  */
 const AIR_HIT_POP = 4;
+/** Hopping back off someone lying down after a knee dropped on them (m/s: back, and up), to land beside them, not on them. */
+const DOWNED_OFF = [4, 3] as const;
 /** Frames of landing after a strike on someone lying down that hit (see MoveDef.downed). */
 const DOWNED_HIT_LANDING = 10;
 
@@ -509,8 +559,14 @@ function airContact(f: FighterState): void {
 		f.vel.x *= 0.2;
 		f.vel.z *= 0.2;
 	}
-	// (A knee dropped on someone lying down stays down there with them: no bounce back up.)
-	if (move.downed) return;
+	// (A knee dropped on someone lying down doesn't bounce up for more: it hops back off them, to land beside them.)
+	if (move.downed) {
+		const fwd = forwardOf(f);
+		f.vel.x = -fwd.x * DOWNED_OFF[0];
+		f.vel.z = -fwd.z * DOWNED_OFF[0];
+		f.vel.y = DOWNED_OFF[1];
+		return;
+	}
 	f.vel.y = Math.max(f.vel.y, AIR_HIT_POP);
 }
 
@@ -721,9 +777,19 @@ export function act(f: FighterState, input: InputFrame): Vec3 {
 			if (a.charging) return locomotion(f, input, CHARGE.moveSpeed, false);
 			if (move.dive && a.frame >= move.dive.from && !a.diveOff) {
 				const v = a.diveVel;
-				f.vel.x = v ? v.x : fwd.x * move.dive.forward;
-				f.vel.z = v ? v.z : fwd.z * move.dive.forward;
-				f.vel.y = v ? v.y : -move.dive.down;
+				const vx = v ? v.x : fwd.x * move.dive.forward;
+				const vz = v ? v.z : fwd.z * move.dive.forward;
+				const vy = v ? v.y : -move.dive.down;
+				// (A swoop that can fly level comes up to speed across the ground over a few frames: from a
+				// glide or off a wall to flat out in one would be a jump cut. The ones that only drop are
+				// quick enough as they are.)
+				const k = move.dive.angles ? Math.min(1, (a.frame - move.dive.from + 1) / DIVE_RAMP) : 1;
+				// (Along the line it was aimed on: as fast down it as it has got across, so it doesn't come
+				// down short of them while it's getting up to speed.)
+				f.vel.x += (vx - f.vel.x) * k;
+				f.vel.z += (vz - f.vel.z) * k;
+				const across = Math.hypot(vx, vz);
+				f.vel.y = across > 1e-3 ? vy * Math.min(1, Math.hypot(f.vel.x, f.vel.z) / across) : vy;
 				return { x: f.vel.x * DT, y: f.vel.y * DT, z: f.vel.z * DT };
 			}
 			if (move.rise && a.frame >= move.rise.from && a.frame < move.rise.to) {
@@ -1014,8 +1080,11 @@ export function resolveHits(fighters: readonly [FighterState, FighterState], ctx
 		const victim = fighters[1 - attacker.index] as FighterState;
 		if (attacker.hitStop > 0 || !readyToHit(attacker)) continue;
 		const hb = activeHitbox(attacker);
-		// (A strike for someone lying down reaches only them; any other, never them.)
-		if (!hb || (hb.move.downed ? !lyingOpen(victim) : isInvulnerable(victim))) continue;
+		// (A strike for someone lying down reaches only them, once a knockdown, though one that lands
+		// several times lands them all; any other strike, never them.)
+		if (!hb) continue;
+		const again = attacker.action.hits > 0 && victim.action.kind === "knockdown" && !victim.koed;
+		if (hb.move.downed ? !lyingOpen(victim) && !again : isInvulnerable(victim)) continue;
 		// (Someone lying down is met where they lie, at their body's own surface: not the upright capsule.)
 		const lying = hb.move.downed === true;
 		const c = lying ? lyingContact(victim, hb.center) : bodyContact(victim, hb.center);
@@ -1096,9 +1165,10 @@ function strikeSpot(victim: Readonly<FighterState>, point: Vec3): Vec3 {
 	const d = Math.hypot(dx, dz) || 1;
 	const s = bodyScale(victim.def);
 	const r = BODY_SURFACE * s;
-	// Lying down: on the body on the floor, about as high as a chest lying on its back.
+	// Lying down: on the body where the strike met it (chest, hips or legs), about as high as it lies.
 	if (victim.action.kind === "knockdown" || victim.action.kind === "ko") {
-		return { x: victim.pos.x + (dx / d) * r, y: victim.pos.y + 0.25 * s, z: victim.pos.z + (dz / d) * r };
+		const on = lyingContact(victim, point).point;
+		return { x: on.x, y: victim.pos.y + 0.25 * s, z: on.z };
 	}
 	// Between the hips and the head of a standing body.
 	const y = Math.min(victim.pos.y + 1.55 * s, Math.max(victim.pos.y + 0.6 * s, point.y));

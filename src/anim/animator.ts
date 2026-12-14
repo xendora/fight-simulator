@@ -1,10 +1,11 @@
 import { bodyScale } from "../content/fighters";
 import { SPRINT } from "../content/flow";
-import { PLUMMET, SUPER_HURL, smashPath, throwArc } from "../content/grabs";
+import { DRIVE, PLUMMET, SUPER_HURL, smashPath, throwArc } from "../content/grabs";
 import { MOVES, type MoveId } from "../content/moves";
 import { CHARGE, CLAP, POUNCE, STOMP, TEAR } from "../content/power";
 import { THROW } from "../content/props";
 import { type ActionKind, type FighterState, fullJumpTicks } from "../sim/fighter";
+import { DT } from "../sim/time";
 import { ALONG_DIVE, GRAB_ANIMS, type Key, type Limb, MOVE_ANIMS, sampleKeys, strikingLimb } from "./moveAnims";
 import { clonePose, copyPose, lerpPose, type P3, type Pose } from "./pose";
 import { POSES } from "./poses";
@@ -33,6 +34,9 @@ const FOLLOW: Partial<Record<ActionKind, number>> = {
 	hold: 30,
 	throw: 34,
 	takedown: 34,
+	headbutt: 38,
+	knees: 38,
+	drive: 30,
 	held: 30,
 	stomp: 30,
 	stompLand: 45,
@@ -53,6 +57,8 @@ const DEG = Math.PI / 180;
 const MIN_REACTION = 0.42;
 /** Frames over which a strike's hand or foot leaves the spot it hit. */
 const CONTACT_FADE = 8;
+/** The same for each blow of a strike that lands several times, after its freeze: soon, for the next. */
+const BLOW_FADE = 5;
 /**
  * The most a strike's contact moves the whole body (standard body, m): to put a head or a
  * shoulder on the spot, or an elbow or knee that couldn't get there from where its shoulder
@@ -72,6 +78,12 @@ const CONTACT_RELEASE = 10;
 const CONTACT_LET_GO = 0.55;
 /** ...easing off over this much nearer. */
 const CONTACT_EASE_OFF = 0.3;
+/**
+ * Someone lying down is struck on top of the body: this far above the spot (which is in the middle of
+ * its depth, see `strikeSpot`) (standard body, m). And a fist or foot's middle is this far above that.
+ */
+const CONTACT_TOP = 0.06;
+const CONTACT_SOLE = 0.06;
 /** The most it moves a hand or foot to bring the elbow or knee before it onto the spot. */
 const CONTACT_LIMB = 0.35;
 type End = "handL" | "handR" | "footL" | "footR";
@@ -133,6 +145,9 @@ const STRIKING: ReadonlySet<ActionKind> = new Set<ActionKind>([
 	"plummet",
 	"throw",
 	"takedown",
+	"headbutt",
+	"knees",
+	"drive",
 	"legSmash",
 	"superHurl",
 	"held",
@@ -172,8 +187,16 @@ const PLUMMET_HANDS = 0.17;
 const PLUMMET_LET_GO = 6;
 /** Frames, once a plummet's freeze is over, by which they're laid out on their back, however far the floor is. */
 const PLUMMET_TUMBLE = 7;
+/** A Wall Drive's strides (see `runLegs`: a cycle's length and each foot's swing): a sprint's, driving hard. */
+const DRIVE_STRIDE: readonly [number, number] = [STRIDE * 1.8, 1.3];
+/** And the strides of the one driven backward ahead of them: short and quick, scrambling to keep up. */
+const DRIVEN_STRIDE: readonly [number, number] = [STRIDE * 1.4, 0.6];
 /** Frames (drawn, freeze or not) over which a body that hit the floor before it was laid flat (a thrown one) settles into lying there. */
 const LAND_EASE = 5;
+/** And over which one knocked flat from their feet (pounced on, tackled) falls there: inside the blow's freeze. */
+const FALL_EASE = 8;
+/** Frames over which a Wall Drive's driver, having let go, comes up out of the drive (running on all the while). */
+const DRIVE_RISE = 8;
 /** The same for one landing on their feet in the middle of a strike in the air (laid out flat in a swoop, say). */
 const LAND_SWING = 10;
 /** A flight cut short (spiked down from low, bouncing): the fastest the body tips and drops to lying (per frame: degrees, m). */
@@ -209,6 +232,7 @@ export class Animator {
 	/** Down from a throw: the body's tilt and lift as it met the floor. */
 	private landFrom: [number, number] | null = null;
 	private landFor = 0;
+	private landEase = LAND_EASE;
 	/** Landing out of a strike in the air. */
 	private struckDown = false;
 	/** The strike being eased into, and how long it has been going (seconds, up to STRIKE_EASE). */
@@ -245,6 +269,10 @@ export class Animator {
 	private readonly rig: P3 = [0, 0, 0];
 	/** How much of the way to the spot a strike's contact last moved the body and limb (see `landJoint`). */
 	private contactHeld = 0;
+	/** A strike that lands several times: the blows seen so far, the frame of the last and what landed it. */
+	private blows = 0;
+	private blowAt = 0;
+	private blowLimb: Limb = "fistL";
 
 	update(f: Readonly<FighterState>, alpha: number, dt: number): Pose {
 		this.time += dt;
@@ -330,13 +358,16 @@ export class Animator {
 		const a = f.action;
 		if (a !== this.seenAction) {
 			// Down from a flight (one cut short: a plummet onto a floor nearer than y = 0, a spike from low
-			// down), or landing in the middle of a strike: from however the body met the floor.
+			// down), or landing in the middle of a strike: from however the body met the floor. And bowled
+			// over where they stood (a pounce, a tackle): falling, not laid flat in a frame.
 			const was = this.seenAction;
-			const down = a.kind === "knockdown" && was?.kind === "launched";
+			const down = a.kind === "knockdown" && was !== null && was.kind !== "knockdown" && was.kind !== "ko";
 			this.landFrom = down ? [this.out.bodyPitch, this.out.lift] : null;
+			this.landEase = was?.kind === "launched" ? LAND_EASE : FALL_EASE;
 			this.struckDown = a.kind === "landing" && was?.kind === "attack";
 			this.landFor = 0;
 			this.contactHeld = 0;
+			this.blows = 0;
 			this.seenAction = a;
 			this.flightFrom = this.out.bodyPitch;
 		}
@@ -508,8 +539,33 @@ export class Animator {
 			}
 			case "throw":
 			case "takedown":
+			case "headbutt":
+			case "knees":
 				this.keyed(GRAB_ANIMS.finish[a.kind], frame);
 				break;
+			case "drive": {
+				// Planted, turning and dropping low into them; then running them along bent over, a shoulder
+				// in their middle; let go, coming up out of it and running on.
+				if (frame < DRIVE.windup) {
+					lerpPose(t, POSES.grabHold, POSES.driveLoad, smooth(Math.min(1, (frame + 1) / DRIVE.windup)));
+					break;
+				}
+				copyPose(t, POSES.driveRun);
+				if (a.hits > 0) {
+					const from = a.duration - DRIVE.follow;
+					lerpPose(t, t, POSES.guard, smooth(Math.min(1, Math.max(0, (frame - from) / DRIVE_RISE))));
+				}
+				// (By how far they went this tick: stopped by a wall, the legs stop too.)
+				this.runLegs(
+					f,
+					(f.pos.x - f.prevPos.x) / DT,
+					(f.pos.z - f.prevPos.z) / DT,
+					dt,
+					DRIVE_STRIDE[0],
+					DRIVE_STRIDE[1],
+				);
+				break;
+			}
 			case "superHurl": {
 				// Swinging them round at arm's length, leaning back against the pull; then the arms follow them out.
 				const swing = smooth(Math.min(1, frame / SUPER_HURL.release));
@@ -548,6 +604,19 @@ export class Animator {
 					t.footR[2] -= 0.42 * out;
 					t.handL[1] += 0.12 * Math.sin(this.time * 13) * out;
 					t.handR[1] += 0.12 * Math.sin(this.time * 13 + 2) * out;
+				} else if (a.finish === "drive") {
+					// Swung round in front, then driven backward, folded over the driver, feet scrambling to keep up.
+					const k = frame - (a.finishFrom ?? 0);
+					lerpPose(t, POSES.held, POSES.driven, smooth(Math.min(1, k / DRIVE.windup)));
+					// (Carried along by the driver, not by a speed of their own: by how far they went this tick.)
+					this.runLegs(
+						f,
+						(f.pos.x - f.prevPos.x) / DT,
+						(f.pos.z - f.prevPos.z) / DT,
+						dt,
+						DRIVEN_STRIDE[0],
+						DRIVEN_STRIDE[1],
+					);
 				} else if (a.finish) this.keyed(GRAB_ANIMS.held[a.finish], frame - (a.finishFrom ?? 0));
 				else {
 					// Struggling against the grip.
@@ -627,9 +696,9 @@ export class Animator {
 				t.headPitch -= 20 * bounce;
 				// (By the clock, not the action's frames: they're still through the freeze of the landing.)
 				this.landFor += dt * 60;
-				if (this.landFrom && this.landFor < LAND_EASE) {
+				if (this.landFrom && this.landFor < this.landEase) {
 					const [pitch, lift] = this.landFrom;
-					const e = smooth(this.landFor / LAND_EASE);
+					const e = smooth(this.landFor / this.landEase);
 					t.bodyPitch = pitch + (t.bodyPitch - pitch) * e;
 					t.lift = lift + (t.lift - lift) * e;
 				}
@@ -842,16 +911,31 @@ export class Animator {
 		const at = a.strikeAt;
 		if (!at) return;
 		const move = MOVES[a.move as MoveId];
-		const end = move.startup + move.active + 2;
-		const w = f.hitStop > 0 || frame <= end ? 1 : Math.max(0, 1 - (frame - end) / CONTACT_FADE);
-		if (w <= 0) return;
 		const [rx, ry, rz] = this.toRig(f, at);
-		const limb = strikingLimb(a.move as MoveId);
+		let limb = strikingLimb(a.move as MoveId);
+		let w: number;
+		if ((move.hits ?? 1) > 1 && move.downed) {
+			// Elbows rained down on someone lying there: each blow with whichever side the move brings down on
+			// the spot (one, then the other), held through its own freeze and soon let go, so the next can come.
+			// (A flurry standing keeps the one fist on the spot through all of it, as it always has.)
+			if (a.hits !== this.blows) {
+				this.blows = a.hits;
+				this.blowAt = frame;
+				this.blowLimb = this.nearerSide(f, limb, rx, ry, rz);
+			}
+			limb = this.blowLimb;
+			w = f.hitStop > 0 ? 1 : Math.max(0, 1 - (frame - this.blowAt) / BLOW_FADE);
+		} else {
+			const end = move.startup + move.active + 2;
+			w = f.hitStop > 0 || frame <= end ? 1 : Math.max(0, 1 - (frame - end) / CONTACT_FADE);
+		}
+		if (w <= 0) return;
 		const dive = move.air === true && move.dive !== undefined;
 		const striker = (dive ? DIVING[limb] : undefined) ?? STRIKERS[limb];
 		if (striker.end && !striker.root) {
-			// A fist or foot is a target itself: put it there.
-			this.placeEnd(striker.end, rx, ry, rz, w);
+			// A fist or foot is a target itself: put it there. (Down on someone lying down, on top of the
+			// body, its middle above that by as much as there is of it below: the sole or knuckles touch.)
+			this.placeEnd(striker.end, rx, ry + (move.downed ? CONTACT_TOP + CONTACT_SOLE : 0), rz, w);
 			return;
 		}
 		// (The joint is the middle of the elbow, knee, head or shoulder: it stops short of the spot by
@@ -860,11 +944,25 @@ export class Animator {
 		const most = dive ? CONTACT_DIVE : CONTACT_BODY;
 		const bulk = f.def.look.bulk;
 		if (move.downed) {
-			this.landJoint(striker, rx, ry + striker.round, rz, bulk, w, f.hitStop > 0, most, dt);
+			this.landJoint(striker, rx, ry + CONTACT_TOP + striker.round, rz, bulk, w, f.hitStop > 0, most, dt);
 			return;
 		}
 		const back = Math.min(0.5, striker.round / (Math.hypot(rx, rz) || 1));
 		this.landJoint(striker, rx - rx * back, ry, rz - rz * back, bulk, w, f.hitStop > 0, most, dt);
+	}
+
+	/** Of a striking part's two sides (an elbow, a fist), the one the target pose has nearer a spot (rig space). */
+	private nearerSide(f: Readonly<FighterState>, limb: Limb, rx: number, ry: number, rz: number): Limb {
+		const side = limb.at(-1);
+		if (side !== "L" && side !== "R") return limb;
+		const other = `${limb.slice(0, -1)}${side === "L" ? "R" : "L"}` as Limb;
+		this.probe.settled = false;
+		const j = solveSkeleton(this.target, f.def.look.bulk, this.probe);
+		const d = (l: Limb) => {
+			const p = j[STRIKERS[l].joint] as { x: number; y: number; z: number };
+			return Math.hypot(p.x - rx, p.y - ry, p.z - rz);
+		};
+		return d(other) < d(limb) ? other : limb;
 	}
 
 	/** A point in the world, in the rig's frame (feet at the origin, facing +z, standard body size). */
@@ -1111,6 +1209,22 @@ export class Animator {
 			foot[2] += (0 - foot[2]) * w + fwd * off;
 			foot[1] += lift;
 		}
+	}
+
+	/**
+	 * A run's legs for whatever pose is set, at a speed (world, m/s): `stride` is how far a whole
+	 * cycle goes (standard body, m) and `reach` how far each foot swings (as `placeFeet`'s). The hips
+	 * bob with each stride.
+	 */
+	private runLegs(f: Readonly<FighterState>, vx: number, vz: number, dt: number, stride: number, reach: number): void {
+		const scale = bodyScale(f.def);
+		const speed = Math.hypot(vx, vz) / scale;
+		this.phase = (this.phase + (speed * dt * 2 * Math.PI) / stride) % (2 * Math.PI);
+		const w = Math.min(1, speed / FULL_RUN);
+		if (w < 0.02) return;
+		const { fwd, left } = this.local(f, vx / (speed * scale), vz / (speed * scale));
+		this.placeFeet(w, fwd, left, reach);
+		this.target.hip[1] += 0.035 * w * Math.abs(Math.cos(this.phase)) - 0.03 * w;
 	}
 
 	/** Steps for whatever pose is set, when the fighter is moving (walking a charge in, say). */

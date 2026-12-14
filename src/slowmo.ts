@@ -20,6 +20,8 @@ export const FINISH_SLOWMO = { seconds: 2.6, scale: 0.16 };
  *   string landing as part of one;
  * - one of the heaviest blows there are, and a plummet's landing (every one:
  *   it is a grab's finish from the air, worth more than its strength says);
+ * - a headbutt in the clinch (Skull Bell) that leaves them dazed: a light
+ *   blow by its damage, but the opening it makes is the moment;
  * - a super hurl, twice: as they're let go, and as they hit the far wall.
  *
  * Short, and not again for `rest` seconds after unless what lands then
@@ -40,13 +42,14 @@ export const HIT_SLOWMO = {
 	wall: { seconds: 0.75, scale: 0.18 },
 } as const;
 
-export type Beat = "counter" | "combo" | "heavy" | "guardBreak" | "finisher" | "release" | "wall";
+export type Beat = "counter" | "combo" | "heavy" | "daze" | "guardBreak" | "finisher" | "release" | "wall";
 
 /** How much each matters: one that matters more than the last may follow it straight away. */
 const WEIGHT: Record<Beat, number> = {
 	counter: 1,
 	combo: 1,
 	heavy: 2,
+	daze: 2,
 	guardBreak: 2,
 	finisher: 2,
 	release: 3,
@@ -68,6 +71,8 @@ export function beatIn(events: readonly SimEvent[]): Beat | null {
 				if (e.strength >= 0.95) take("wall");
 				continue;
 			}
+			// (Dazed all the same when a combo has taken all it may.)
+			if (e.dazed) take("daze");
 			if (e.damage <= 0) continue;
 			if (e.strength >= HIT_SLOWMO.heavy || e.move === "plummet") take("heavy");
 			// (The last of a string for whoever struck it: another hero's own follow-up doesn't count.)

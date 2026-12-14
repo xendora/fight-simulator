@@ -275,7 +275,8 @@ describe("Stoop", () => {
 			() => ++glided > 20,
 			() => {
 				const a = me.action;
-				if (a.kind === "attack" && a.move === "stoop" && a.frame > (MOVES.stoop.dive?.from ?? 0)) {
+				// (Once it's up to speed: it takes a few frames to get there from the glide.)
+				if (a.kind === "attack" && a.move === "stoop" && a.frame > (MOVES.stoop.dive?.from ?? 0) + 4) {
 					dive.push({ x: me.vel.x, y: me.vel.y });
 				}
 			},

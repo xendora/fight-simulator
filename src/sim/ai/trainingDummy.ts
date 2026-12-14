@@ -6,7 +6,7 @@ import type { FighterState } from "../fighter";
 import { Button, type InputFrame, makeInput, NEUTRAL } from "../input";
 import type { Props } from "../props";
 import { Rng } from "../rng";
-import { Hands, type SpringThen, type StringPools, type Surroundings, stringsFor } from "./hands";
+import { DRIVE_REACH, Hands, type SpringThen, type StringPools, type Surroundings, stringsFor } from "./hands";
 import { PlaceholderBot } from "./placeholderBot";
 
 export type DummyMode = "stand" | "block" | "parry" | "attack" | "wander";
@@ -14,6 +14,22 @@ export const DUMMY_MODES: readonly DummyMode[] = ["stand", "block", "parry", "at
 
 /** A running strike is started from further off than this (just outside any string's reach): see `Hands.runNear`. */
 const RUN_NEAR = 3.4;
+
+/**
+ * The ways of finishing a grab, and the button for each: the super hurl (when it's to be had: otherwise the hold
+ * runs out and it's a throw), a throw, a takedown, the throw let go as a hurl, a headbutt, the knees and a Wall Drive.
+ */
+const FINISH_BUTTONS = {
+	superHurl: Button.Jump,
+	throw: Button.Punch,
+	takedown: Button.Kick,
+	hurl: Button.Grab,
+	headbutt: Button.Tear,
+	knees: Button.Clap,
+	drive: Button.Dodge,
+} as const;
+type FinishWay = keyof typeof FINISH_BUTTONS;
+const FINISH_WAYS = Object.keys(FINISH_BUTTONS) as FinishWay[];
 
 /** Close enough to try a grab (the grab steps in a little). */
 export const GRAB_RANGE = 1.5;
@@ -27,9 +43,13 @@ export const GRAB_RANGE = 1.5;
  * - attack: walks up and throws strings from the whole of its hero's move
  *   list at you (from a long way off, sprinting in with a running strike),
  *   grabs now and then and charges up strikes (both more often when you
- *   block), jumps in to stomp or pounces from further out, picks up crates,
- *   barriers (and cars, if strong enough) to throw at you, and if you're
- *   down, takes you by the leg or drops a knee on you. It gets off the
+ *   block), finishing each grab every way in turn (throws, a takedown, a
+ *   hurl, the super hurl, a headbutt, the knees, and a Wall Drive into
+ *   whatever's near, or a tackle in the open), jumps in to stomp or pounces
+ *   from further out (and on top of you, rains elbows down), picks up
+ *   crates, barriers (and cars, if strong enough) to throw at you, and if
+ *   you're down, takes you by the leg, drops a knee on you, or strikes down
+ *   at you from beside you. It gets off the
  *   ground too: hops in with air strings (springing off you for one more
  *   now and then), jumps after you when its launcher sends you up, grabs
  *   you out of the air, glides in to swoop on you from further off, and
@@ -47,12 +67,16 @@ export class TrainingDummy {
 	private readonly wanderer: PlaceholderBot;
 	private blockTicks = 0;
 	private cooldown = 60;
-	/** Attack mode: ticks it could have torn through before it next does, and how many grabs it has gone for. */
+	/** Attack mode: ticks it could have torn through before it next does. */
 	private tearIn = 120;
 	/** Attack mode: the same for a thunderclap, and how many it has done (a tap, a half, a full one in turn). */
 	private clapIn = 200;
 	private claps = 0;
-	private grabs = 0;
+	/** Attack mode: how many times it has finished a grab each way, and the finish it last counted. */
+	private readonly finished = new Map<FinishWay, number>();
+	private finishSeen: FighterState["action"] | null = null;
+	/** Attack mode: ticks before it next pounces, from a pounce's range. */
+	private pounceIn = 200;
 	/** Attack mode: ticks before it next sprints in with a running strike. */
 	private runIn = 60;
 	/** How many times it has started each move, and the strike it last counted. */
@@ -63,7 +87,9 @@ export class TrainingDummy {
 	private steppingIn = 0;
 	/** The player's knockdown last decided on, and what to do about it this time. */
 	private downSeen: FighterState["action"] | null = null;
-	private downChoice: "leg" | "drop" | "none" = "none";
+	private downChoice: "leg" | "drop" | "floor" | "none" = "none";
+	/** Its own pounce (or Wall Drive's tackle) it last came down on them from, to rain elbows on them. */
+	private mounted: FighterState["action"] | null = null;
 	/** Attack mode: ticks before it next hops in with an air string, glides in, or runs up a wall (and how many of each). */
 	private hopIn = 150;
 	private glideIn = 200;
@@ -74,7 +100,10 @@ export class TrainingDummy {
 	private chases = 0;
 
 	/** With the place to look round (`world`), it can find a building's wall to run up. */
-	constructor(seed: number, world?: Surroundings) {
+	constructor(
+		seed: number,
+		private readonly world?: Surroundings,
+	) {
 		this.rng = new Rng(seed ^ 0x9e3779b9);
 		this.hands = new Hands(this.rng, world);
 		this.hands.runNear = RUN_NEAR;
@@ -131,8 +160,16 @@ export class TrainingDummy {
 			const id = self.action.move as MoveId;
 			this.used.set(id, (this.used.get(id) ?? 0) + 1);
 		}
+		this.countFinish(self);
 		const breakOut = this.hands.escape(self, 0.35);
 		if (breakOut) return breakOut;
+		const strings = stringsFor(self.def.moveset);
+		// On top of them after its pounce (or a Wall Drive's tackle): elbows down on them.
+		const mount = strings.mount[0];
+		if (self.action.kind === "pounceMount" && self.action !== this.mounted && mount) {
+			this.mounted = self.action;
+			this.hands.string(mount);
+		}
 		const playing = this.hands.play(self, other, props);
 		if (playing) return playing;
 		const dx = other.pos.x - self.pos.x;
@@ -143,7 +180,7 @@ export class TrainingDummy {
 		this.hopIn--;
 		this.glideIn--;
 		this.wallIn--;
-		const strings = stringsFor(self.def.moveset);
+		this.pounceIn--;
 		const chase = this.chaseUp(self, other, strings);
 		if (chase) return chase;
 		if (self.action.kind !== "free") return NEUTRAL;
@@ -158,8 +195,11 @@ export class TrainingDummy {
 			}
 		}
 		const guarding = other.action.kind === "guard" || other.action.kind === "blockstun";
-		if (this.cooldown === 0 && dist > POUNCE.minRange + 0.6 && dist < POUNCE.maxRange && this.rng.chance(0.015)) {
+		// A pounce from its range: now and then, and once in a while for sure (on top of them, it rains elbows down).
+		const pounceRange = dist > POUNCE.minRange + 0.6 && dist < POUNCE.maxRange;
+		if (this.cooldown === 0 && pounceRange && (this.pounceIn <= 0 || this.rng.chance(0.015))) {
 			this.cooldown = this.rng.int(60, 120);
+			this.pounceIn = this.rng.int(240, 420);
 			return makeInput(dx / dist, dz / dist, Button.Grab);
 		}
 		if (this.cooldown === 0 && dist > 2.5 && dist < 7 && --this.tearIn <= 0) {
@@ -184,17 +224,22 @@ export class TrainingDummy {
 			this.cooldown = this.rng.int(60, 120);
 			return this.hands.play(self, other) ?? NEUTRAL;
 		}
-		if (this.cooldown === 0 && dist > 2.2 && dist < 4.5 && this.rng.chance(0.1)) {
+		// (Often enough to be seen among everything else it does from this far.)
+		if (this.cooldown === 0 && dist > 2.2 && dist < 4.5 && this.rng.chance(0.25)) {
 			this.hands.stomp(this.rng.int(40, 120), this.rng.int(0, 60));
 			this.cooldown = this.rng.int(70, 130);
 			return this.hands.play(self, other) ?? NEUTRAL;
 		}
-		if (this.cooldown === 0 && dist < GRAB_RANGE && this.rng.chance(guarding ? 0.7 : 0.2)) {
+		if (this.cooldown === 0 && dist < GRAB_RANGE && this.rng.chance(guarding ? 0.7 : 0.3)) {
 			// Grab, then throw or slam.
 			this.cooldown = this.rng.int(50, 110);
 			// (Every finish in turn: the super hurl, when it's to be had (otherwise the hold runs out and it's a
-			// throw), a throw, a takedown, and the throw let go as a hurl.)
-			this.hands.grab([Button.Jump, Button.Punch, Button.Kick, Button.Grab][this.grabs++ % 4] as number);
+			// throw), a throw, a takedown, the throw let go as a hurl, a headbutt, the knees, and a Wall Drive: at
+			// the nearest thing solid, if there's something near, or a tackle in the open. With something solid
+			// near, a Wall Drive into it as often as not.)
+			const solid = this.nearestSolid(self);
+			const finish = solid && this.rng.chance(0.4) ? Button.Dodge : FINISH_BUTTONS[this.leastFinished()];
+			this.hands.grab(finish, finish === Button.Dodge ? (solid ?? undefined) : undefined);
 			return this.hands.play(self, other) ?? NEUTRAL;
 		}
 		if (this.cooldown === 0 && dist < 3.2) {
@@ -228,6 +273,48 @@ export class TrainingDummy {
 		}
 		if (dist > 1.4) return makeInput(dx / dist, dz / dist, 0);
 		return NEUTRAL;
+	}
+
+	/** A grab of its own being finished: count the way it was (see `leastFinished`). */
+	private countFinish(self: Readonly<FighterState>): void {
+		const a = self.action;
+		if (a === this.finishSeen) return;
+		const k = a.kind;
+		const way: FinishWay | null =
+			k === "throw"
+				? a.hurl
+					? "hurl"
+					: "throw"
+				: k === "takedown" || k === "headbutt" || k === "knees" || k === "drive" || k === "superHurl"
+					? k
+					: null;
+		if (!way) return;
+		this.finishSeen = a;
+		this.finished.set(way, (this.finished.get(way) ?? 0) + 1);
+	}
+
+	/** The way of finishing a grab it has used least (any of those, if several): so it gets round to all of them. */
+	private leastFinished(): FinishWay {
+		const least = Math.min(...FINISH_WAYS.map((w) => this.finished.get(w) ?? 0));
+		return this.rng.pick(FINISH_WAYS.filter((w) => (this.finished.get(w) ?? 0) === least));
+	}
+
+	/** The way to the nearest solid thing (a wall, a car) within a Wall Drive's run, looking eight ways round. */
+	private nearestSolid(self: Readonly<FighterState>): { x: number; z: number } | null {
+		const world = this.world;
+		if (!world) return null;
+		let best: { x: number; z: number } | null = null;
+		let near = DRIVE_REACH;
+		for (let k = 0; k < 8; k++) {
+			const x = Math.sin((k * Math.PI) / 4);
+			const z = Math.cos((k * Math.PI) / 4);
+			const d = world.solidAlong(self.pos, x, z, DRIVE_REACH);
+			if (d < near) {
+				near = d;
+				best = { x, z };
+			}
+		}
+		return best;
 	}
 
 	/**
@@ -288,9 +375,15 @@ export class TrainingDummy {
 			if (this.downSeen !== other.action) {
 				this.downSeen = other.action;
 				const r = this.rng.next();
-				this.downChoice = r < 0.4 ? "leg" : r < 0.8 ? "drop" : "none";
+				this.downChoice = r < 0.3 ? "leg" : r < 0.55 ? "drop" : r < 0.9 ? "floor" : "none";
 			}
 			if (this.downChoice === "leg" && self.grounded && lyingOpen(other)) return this.hands.legSmash(self, other);
+			// Beside them (walking there, if it isn't), an elbow or a heel down into them.
+			if (this.downChoice === "floor" && self.grounded && lyingOpen(other) && strings.floor.length > 0) {
+				this.downChoice = "none";
+				this.hands.string(this.leastUsed(strings.floor));
+				return play();
+			}
 			const drop = strings.downed[0];
 			if (this.downChoice === "drop" && drop) {
 				if (dist > 3) return self.grounded ? makeInput(dx / dist, dz / dist, 0) : null;

@@ -95,6 +95,12 @@ export function cases(path: ComboPath): Case[] {
 			return every([2, 3], [5, 20], [0]);
 		case "downed":
 			return every([1.2, 2.4, 3.2], [1.5, 2.2], [0]);
+		case "floor":
+			// Beside them lying down, near and as far as the floor strikes reach (2 m), pressed as they land and later.
+			return every([1.0, 1.5, 1.9], [0, 20], [0]);
+		case "mount":
+			// A pounce from near, mid and long range, pressed on the first frame it can be and later on top.
+			return every([2.5, 4, 6], [MOUNT_FROM, 14], [0]);
 	}
 }
 
@@ -117,6 +123,9 @@ const HOP_CROUCH = 6;
 /** How far back a running string starts from where its first button is pressed: a run-up well past `SPRINT.from`. */
 export const RUNWAY = 7;
 
+/** The first frame on top of them after a pounce that Punch rains elbows down (see Hailfall). */
+export const MOUNT_FROM = 6;
+
 /** How high over someone lying down a string started over them is pressed (they must be 0.8 m over them). */
 const OVER = 1.2;
 
@@ -124,7 +133,8 @@ const OVER = 1.2;
 const HOP = 20;
 
 /** The buttons of a string, without the word for where it's started. */
-export const tokensOf = (path: ComboPath) => path.inputs.replace(/^(air|run|glide|wall|downed) /, "").split(" ");
+export const tokensOf = (path: ComboPath) =>
+	path.inputs.replace(/^(air|run|glide|wall|downed|floor|mount) /, "").split(" ");
 
 /**
  * Player 1 enters the string, pressing each button once the previous move
@@ -146,7 +156,11 @@ export const tokensOf = (path: ComboPath) => path.inputs.replace(/^(air|run|glid
  *   and run up it, and press it `pressAt` ticks up the wall;
  * - over someone lying down: the opponent is knocked down as player 1
  *   leaves the ground in a leap at them (`KNOCKDOWN` frames, as a sweep
- *   leaves them), and it's pressed once `OVER` above them and within `pressAt` metres across.
+ *   leaves them), and it's pressed once `OVER` above them and within `pressAt` metres across;
+ * - on the floor beside them: the opponent is knocked down where they stand,
+ *   `gap` metres off, and it's pressed `pressAt` ticks later;
+ * - on top of them: player 1 pounces at them (toward + Grab) and presses it
+ *   on the `pressAt`th frame on top of them once it lands.
  *
  * Returns the moves that hit, in order; `see` is shown every tick's events.
  */
@@ -172,6 +186,12 @@ export function play(
 		let buttons = leaping && t < crouch ? Button.Jump : 0;
 		// Leap toward them (no creeping closer while crouched).
 		let stick = leaping && t >= crouch && (first || context === "air") ? 1 : 0;
+		if (context === "floor" && t === 0) setAction(them, "knockdown", KNOCKDOWN * 3);
+		// The pounce, from where they stand.
+		if (context === "mount" && t === 0) {
+			buttons |= Button.Grab;
+			stick = 1;
+		}
 		if (context === "downed" && t === crouch) {
 			// (They've just been swept off their feet; and they stay down long enough for the
 			// highest jump to come down on them, which is what's being tested here, not the timing.)
@@ -207,13 +227,17 @@ export function play(
 							? me.wallRun !== null && me.wallTicks >= pressAt
 							: context === "downed"
 								? !me.grounded && me.pos.y - them.pos.y > OVER && across <= pressAt
-								: true;
+								: context === "floor"
+									? t >= pressAt
+									: context === "mount"
+										? me.action.kind === "pounceMount" && me.action.frame >= pressAt
+										: true;
 		if (rest > 0) rest--;
 		else if (
 			!waitingOn &&
 			i < tokens.length &&
 			time &&
-			ready(me) &&
+			(ready(me) || (first && context === "mount")) &&
 			(context !== "air" || !me.grounded) &&
 			wait-- <= 0
 		) {

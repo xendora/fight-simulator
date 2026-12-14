@@ -53,6 +53,12 @@ export type ActionKind =
 	| "throw"
 	/** Slamming the held opponent to the floor. */
 	| "takedown"
+	/** Headbutting the held opponent, and letting them go dazed (see CLINCH). */
+	| "headbutt"
+	/** Kneeing the held opponent three times, then shoving them off (see CLINCH). */
+	| "knees"
+	/** Running the held opponent into whatever is ahead (see DRIVE). */
+	| "drive"
 	/** Caught by the opponent's grab. */
 	| "held"
 	/** Stomp: hanging in the air, then plunging. */
@@ -96,7 +102,7 @@ export interface ActionState {
 	 * Held: what the grabber is doing with them, and the frame of this action
 	 * it started on. Launched: "throw" while flying from a throw.
 	 */
-	finish?: GrabFinish | "legSmash" | "superHurl";
+	finish?: GrabFinish | "legSmash" | "superHurl" | "drive";
 	finishFrom?: number;
 	/** Held in a throw: where the grabber stood when it started. */
 	originX?: number;
@@ -251,6 +257,8 @@ export interface FighterState {
 	/** Frames sprinted in this run (see SPRINT), and frames left that a strike still carries it once it has ended. */
 	sprint: number;
 	sprintKeep: number;
+	/** Not dazed by a clinch headbutt again before this tick (see CLINCH.rest). */
+	clinchRest: number;
 	/** No tearing through before this tick (see TEAR.rest). */
 	tearRest: number;
 	/** No thunderclap before this tick (see CLAP.rest), and no super hurl (see SUPER_HURL.rest). */
@@ -298,6 +306,7 @@ export function createFighter(index: 0 | 1, def: FighterDef, spawn: Vec3, facing
 		wallRest: 0,
 		sprint: 0,
 		sprintKeep: 0,
+		clinchRest: 0,
 		tearRest: 0,
 		clapRest: 0,
 		superRest: 0,

@@ -7,11 +7,13 @@
  * them down, and Grab again hurls them (the same throw over the hip, let go
  * far harder: they fly a long way, low, and go through whatever they meet).
  * With the super meter full, Jump is the super hurl: swung round and let go
- * at the far wall, through everything on the way (see SUPER_HURL).
+ * at the far wall, through everything on the way (see SUPER_HURL). Tear is
+ * a headbutt that lets them go dazed on their feet, Clap three knees and a
+ * shove (see CLINCH), and Dodge runs them into whatever is ahead (see DRIVE).
  * The one being held can break free by pressing Grab quickly.
  */
 
-export type GrabFinish = "throw" | "takedown";
+export type GrabFinish = "throw" | "takedown" | "headbutt" | "knees";
 
 export const GRAB = {
 	/** Reaching out: frames before the hands can catch. */
@@ -78,7 +80,71 @@ export const FINISHES: Readonly<Record<GrabFinish, FinishDef>> = {
 		hitStop: 12,
 		down: 60,
 	},
+	headbutt: {
+		id: "headbutt",
+		name: "Skull Bell",
+		duration: 22,
+		impact: 8,
+		damage: 1.25,
+		hitStop: 10,
+	},
+	knees: {
+		id: "knees",
+		name: "Piston Knees",
+		duration: 36,
+		// The first of three (see CLINCH.knees); each is worth `damage`.
+		impact: 8,
+		damage: 0.6,
+		hitStop: 6,
+	},
 };
+
+/**
+ * Striking in the clinch, still holding them. The headbutt lets them go on
+ * their feet, dazed (not again before `rest`: then just staggered), a step
+ * apart. The knees land three times and the last shoves them off to kick range.
+ */
+export const CLINCH = {
+	/** Frames dazed after the headbutt, and frames before another can daze (otherwise a stagger of `stagger`). */
+	daze: 36,
+	rest: 480,
+	stagger: 24,
+	/** How hard the headbutt sends them back (m/s, before their weight): a step apart. */
+	push: 5,
+	/** The frames the knees land on, and the shove that ends them (m/s), and the stagger it leaves. */
+	knees: [8, 16, 24] as const,
+	shove: 8,
+	shoveStun: 20,
+} as const;
+
+/**
+ * Wall Drive: Dodge while holding. The grabber turns to the way the stick
+ * points (or keeps the way they face), then charges, carrying the one held
+ * ahead of them. Whatever stops them stops it: a building's wall or a car
+ * (they're slammed into it and through it, if it gives: the hurl's rules),
+ * a boundary wall (cracked, and they're dazed by it). With nothing in the way,
+ * the charge ends in a tackle, the driver on top of them.
+ */
+export const DRIVE = {
+	/** Frames turning to the way it goes (at most `turn` radians a frame), and the most frames of running. */
+	windup: 12,
+	turn: 0.28,
+	run: 36,
+	/** Running speed (m/s), and how near something solid has to be ahead of the one carried to slam them into it (metres). */
+	speed: 9,
+	near: 0.9,
+	/** Slammed: let go at this (m/s, along and up), and damage in units of X on top of the slam's own. */
+	release: [16, 2] as const,
+	damage: 1,
+	/** Frames the driver runs on after letting go, slowing (through the hole they made, if they made one). */
+	follow: 24,
+	/** The one carried held back this far from where the driver carries them (metres): something stopped them. */
+	held: 0.35,
+	/** No wall: the tackle at the end, in units of X, and frames down; the driver stays on top (`POUNCE.mount`). */
+	tackle: 1.5,
+	down: 52,
+	hitStop: 10,
+} as const;
 
 /**
  * The hurl: a hip throw let go far harder, to send them into (and through)
