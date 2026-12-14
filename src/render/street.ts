@@ -204,8 +204,8 @@ export function beyondMaterial(): THREE.MeshStandardNodeMaterial {
 }
 
 /** Broken paving lying round a crater: lumps of concrete, lit. */
-export function rubbleMaterial(): THREE.MeshStandardNodeMaterial {
-	const m = new THREE.MeshStandardNodeMaterial({ color: muted(0x75716b), roughness: 0.9, metalness: 0 });
+export function rubbleMaterial(tint: number = muted(0x75716b)): THREE.MeshStandardNodeMaterial {
+	const m = new THREE.MeshStandardNodeMaterial({ color: tint, roughness: 0.9, metalness: 0 });
 	m.name = "crater rubble";
 	const c = surfaceNodes("concrete", {
 		mapping: "world",
@@ -218,6 +218,118 @@ export function rubbleMaterial(): THREE.MeshStandardNodeMaterial {
 	m.roughnessNode = c.roughness;
 	m.normalNode = c.normal;
 	return m;
+}
+
+/**
+ * The cracks in broken ground (the gritty look): what concrete and tarmac do
+ * under a blow. Fine, jagged cracks running out from the hole, each thinner
+ * and fainter as it goes and some forking, broken rings of cracks round it
+ * where the surface has split into pieces, the edges of the cracks chipped
+ * pale, and the middle crushed dark. Painted once (512 px across a patch).
+ */
+export function groundCracks(): THREE.CanvasTexture {
+	const size = 512;
+	const canvas = document.createElement("canvas");
+	canvas.width = size;
+	canvas.height = size;
+	const g = canvas.getContext("2d") as CanvasRenderingContext2D;
+	const c = size / 2;
+	let seed = 19;
+	const rand = () => {
+		seed = (seed * 16807) % 2147483647;
+		return seed / 2147483647;
+	};
+	// Crushed and dirty in the middle, fading out well inside the patch.
+	const shade = g.createRadialGradient(c, c, 0, c, c, c * 0.8);
+	shade.addColorStop(0, "rgba(22,20,17,0.7)");
+	shade.addColorStop(0.45, "rgba(38,34,30,0.38)");
+	shade.addColorStop(0.75, "rgba(55,50,44,0.12)");
+	shade.addColorStop(1, "rgba(55,50,44,0)");
+	g.fillStyle = shade;
+	g.fillRect(0, 0, size, size);
+	g.lineCap = "round";
+	g.lineJoin = "round";
+	/** A crack from (x, y) going `a`, for `steps` jagged steps of about `len`, thinning from `w`; it may fork. */
+	const crack = (
+		x: number,
+		y: number,
+		a: number,
+		steps: number,
+		len: number,
+		w: number,
+		alpha: number,
+		forks: number,
+	) => {
+		for (let k = 0; k < steps; k++) {
+			a += (rand() - 0.5) * 0.9;
+			const step = len * (0.6 + rand() * 0.8);
+			const nx = x + Math.cos(a) * step;
+			const ny = y + Math.sin(a) * step;
+			const fade = 1 - k / steps;
+			// The chipped edge, pale, beside the crack; then the crack, dark.
+			g.strokeStyle = `rgba(205,196,182,${0.16 * fade})`;
+			g.lineWidth = w * fade + 1.6;
+			g.beginPath();
+			g.moveTo(x + 1, y + 1);
+			g.lineTo(nx + 1, ny + 1);
+			g.stroke();
+			g.strokeStyle = `rgba(12,11,9,${alpha * (0.35 + 0.65 * fade)})`;
+			g.lineWidth = Math.max(0.6, w * fade);
+			g.beginPath();
+			g.moveTo(x, y);
+			g.lineTo(nx, ny);
+			g.stroke();
+			if (forks > 0 && k > 0 && rand() < 0.3) {
+				crack(
+					nx,
+					ny,
+					a + (rand() > 0.5 ? 1 : -1) * (0.5 + rand() * 0.6),
+					steps - k - 1,
+					len * 0.8,
+					w * fade * 0.6,
+					alpha * 0.8,
+					forks - 1,
+				);
+			}
+			x = nx;
+			y = ny;
+		}
+	};
+	// Running out from the hole: a few long ones, more short ones.
+	const n = 13;
+	for (let i = 0; i < n; i++) {
+		const a = (i / n) * Math.PI * 2 + (rand() - 0.5) * 0.5;
+		const r = c * (0.12 + rand() * 0.1);
+		const long = rand() < 0.45;
+		crack(c + Math.cos(a) * r, c + Math.sin(a) * r, a, long ? 9 : 4 + Math.floor(rand() * 3), c * 0.085, 2.6, 0.85, 2);
+	}
+	// Broken rings round the hole: arcs of crack, here and there, where the surface split into pieces.
+	for (const [ring, pieces] of [
+		[0.3, 5],
+		[0.48, 4],
+	] as const) {
+		for (let k = 0; k < pieces; k++) {
+			const from = rand() * Math.PI * 2;
+			const span = 0.4 + rand() * 0.7;
+			const r0 = c * ring * (0.9 + rand() * 0.2);
+			g.strokeStyle = `rgba(14,12,10,${0.55 + rand() * 0.25})`;
+			g.lineWidth = 1.2 + rand() * 0.9;
+			g.beginPath();
+			for (let t = 0; t <= 8; t++) {
+				const a = from + (span * t) / 8;
+				const r = r0 * (1 + (rand() - 0.5) * 0.08);
+				const x = c + Math.cos(a) * r;
+				const y = c + Math.sin(a) * r;
+				if (t === 0) g.moveTo(x, y);
+				else g.lineTo(x, y);
+			}
+			g.stroke();
+		}
+	}
+	const tex = new THREE.CanvasTexture(canvas);
+	tex.colorSpace = THREE.SRGBColorSpace;
+	tex.anisotropy = 4;
+	return tex;
 }
 
 /** The cracked patch laid over a crater or a dent, lit (its meshes need normals). */

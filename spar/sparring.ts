@@ -94,6 +94,8 @@ export interface SparOptions {
 	/** Fighter defs, in order (default: the two heroes). */
 	fighters?: [FighterDef, FighterDef];
 	place?: "open" | "city";
+	/** In the city: brick walls laid brick by brick (see `BRICK`). */
+	bricks?: boolean;
 	/** Start each on the other's side (the sides of a place differ: what's near, what's behind). */
 	swapSides?: boolean;
 	/** Longest the match runs (ticks). */
@@ -139,8 +141,8 @@ function toWorld(j: P, f: Readonly<FighterState>, shift: P): P {
 
 const dist3 = (a: P, b: P) => Math.hypot(a.x - b.x, a.y - b.y, a.z - b.z);
 
-function placeFor(where: "open" | "city"): ArenaDef {
-	if (where === "city") return cityArena();
+function placeFor(where: "open" | "city", bricks = false): ArenaDef {
+	if (where === "city") return cityArena({ brickwork: bricks });
 	const arena = testArena();
 	arena.spawns = [
 		{ x: -3, y: 0, z: 6 },
@@ -153,7 +155,7 @@ export async function spar(o: SparOptions): Promise<MatchResult> {
 	const levels = o.levels ?? ["normal", "normal"];
 	const defs = o.fighters ?? heroes();
 	const place = o.place ?? "city";
-	const arena = placeFor(place);
+	const arena = placeFor(place, o.bricks);
 	if (o.swapSides) arena.spawns = [arena.spawns[1], arena.spawns[0]] as typeof arena.spawns;
 	const sim = await Sim.create({ seed: o.seed, arena, fighters: defs });
 	const ais = [new FighterAI(o.seed * 7 + 1, levels[0], sim), new FighterAI(o.seed * 13 + 5, levels[1], sim)] as const;

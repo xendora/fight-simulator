@@ -368,6 +368,14 @@ export class Menu {
 				location.replace(url.toString());
 				break;
 			}
+			case "bricks": {
+				// Brickwork is part of every fight's city: a change is a reload (and it's remembered).
+				remember("fight.bricks", app.settings.brickwork ? "off" : "on");
+				const url = new URL(location.href);
+				url.searchParams.delete("bricks");
+				location.replace(url.toString());
+				break;
+			}
 			case "moves":
 				this.onMoveList?.();
 				break;
@@ -445,11 +453,14 @@ export class Menu {
 					<nav>${btn(`Graphics: ${graphics}`, "quality", { first: true })}${btn(
 						`Look: ${app.settings.look === "gritty" ? "gritty" : "comic book"}`,
 						"look",
-					)}${btn(`Camera: ${app.settings.camera === "chase" ? "behind you" : "side on"}`, "camera")}${btn(
+					)}${btn(`Brickwork: ${app.settings.brickwork ? "on" : "off"}`, "bricks")}${btn(
+						`Camera: ${app.settings.camera === "chase" ? "behind you" : "side on"}`,
+						"camera",
+					)}${btn(
 						`Sound: ${app.settings.sound ? "on" : "off"}`,
 						"sound",
 					)}${btn(`Music: ${app.settings.music ? "on" : "off"}`, "music")}${btn("Back", "back")}</nav>
-					<p class="menu-note">Graphics on auto starts high and steps down if this machine can't keep up. Lower settings draw fewer pixels, then drop shadows and outlines; the fight itself is the same. Changing the look restarts the game. The camera behind you keeps your fighter in view and forward is toward your opponent; side on frames both fighters.</p></div>`;
+					<p class="menu-note">Graphics on auto starts high and steps down if this machine can't keep up. Lower settings draw fewer pixels, then drop shadows and outlines; the fight itself is the same. Changing the look restarts the game. Brickwork lays brick walls brick by brick, to break a brick at a time and leave loose bricks about: it asks more of the machine, and changing it restarts the game too. The camera behind you keeps your fighter in view and forward is toward your opponent; side on frames both fighters.</p></div>`;
 			}
 			case "pause": {
 				const restart =

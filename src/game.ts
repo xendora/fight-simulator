@@ -63,7 +63,9 @@ export async function startGame(progress: (done: number, doing: string) => void)
 		quality: QUALITIES[choice === "auto" ? auto.level : choice],
 	});
 	progress(0.65, "Building the city");
-	const app = await App.create(view, Number(params.get("seed") ?? 1) || 1);
+	// Brickwork: ?bricks=1 or 0, otherwise the player's choice, otherwise off. Fixed for the page.
+	const bricks = params.get("bricks") ?? readSetting(store, "fight.bricks");
+	const app = await App.create(view, Number(params.get("seed") ?? 1) || 1, bricks === "1" || bricks === "on");
 	app.settings.quality = choice;
 	new StatsOverlay(element("stats"), app);
 	const hud = new Hud(element("hud"), app);

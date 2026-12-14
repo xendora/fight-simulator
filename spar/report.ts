@@ -31,6 +31,7 @@ export interface ReportOptions {
 	maxTicks: number;
 	endless?: boolean;
 	swap?: boolean;
+	bricks?: boolean;
 }
 
 export async function run(o: ReportOptions): Promise<{ results: MatchResult[]; text: string }> {
@@ -44,6 +45,7 @@ export async function run(o: ReportOptions): Promise<{ results: MatchResult[]; t
 				levels: o.levels,
 				fighters: swap ? [defs[1], defs[0]] : [defs[0], defs[1]],
 				place: o.place,
+				bricks: o.bricks,
 				feel: o.feel,
 				maxTicks: o.maxTicks,
 				endless: o.endless,

@@ -10,8 +10,10 @@ import { cityArena } from "../src/content/city";
 import { bodyScale, heroes } from "../src/content/fighters";
 import { TrainingDummy } from "../src/sim/ai/trainingDummy";
 import { Button, type InputFrame, makeInput, NEUTRAL } from "../src/sim/input";
+import { Rng } from "../src/sim/rng";
 import { Sim } from "../src/sim/sim";
 import { DT } from "../src/sim/time";
+import type { Vec3 } from "../src/sim/vec";
 
 /**
  * No part of a fighter is ever drawn inside the floor, a wall or a block.
@@ -33,6 +35,41 @@ const OPEN_GROUND_MAX_SHIFT = 0.35;
 
 /** What a scene needs done to it before the fight: a car cut corner to corner, its halves where they came to rest. */
 function prepare(where: string, sim: Sim): void {
+	if (where.includes("brickwork")) {
+		// Holes knocked in the brick walls beside them, from their side: loose bricks lie about where they fight,
+		// and what's left of the walls is all steps and teeth.
+		const d = sim.destruction;
+		const rng = new Rng(9);
+		const holes = where.includes("corner shop")
+			? [
+					[
+						{ x: -14.25, y: 1.2, z: -17.2 },
+						{ x: 1, y: 0, z: 0 },
+					],
+					[
+						{ x: -14.25, y: 2.6, z: -19.8 },
+						{ x: 1, y: 0, z: 0 },
+					],
+				]
+			: [
+					[
+						{ x: 14.75, y: 1.2, z: -15.6 },
+						{ x: -1, y: 0, z: 0 },
+					],
+					[
+						{ x: 15.8, y: 1.4, z: -14.25 },
+						{ x: 0, y: 0, z: 1 },
+					],
+					[
+						{ x: 14.75, y: 3.5, z: -18 },
+						{ x: -1, y: 0, z: 0 },
+					],
+				];
+		for (const [at, dir] of holes) d?.smash(at as Vec3, dir as Vec3, 11, rng);
+		for (let t = 0; t < 120; t++) sim.step([NEUTRAL, NEUTRAL]);
+		sim.drainEvents();
+		return;
+	}
 	if (!where.endsWith("a car cut in two")) return;
 	// (The first car is parked at (12.5, −5.5).)
 	sim.props?.slice(0, { x: 12.5, y: 0, z: -5.5 }, 0.6, 0.8);
@@ -108,12 +145,17 @@ describe("no clipping", () => {
 		// Indoors: among the walls, doors and furniture of a ground-floor room, and on a floor slab upstairs.
 		["in the city, in a ground-floor room of the apartments", [16.4, -17.2], [17.6, -16]],
 		["in the city, upstairs in the apartments", [16.4, -17.2], [17.6, -16], 3.4],
+		// With brickwork on: among loose bricks and walls with bricks knocked out of them.
+		["in the city with brickwork, by the brick apartments", [14, -14], [14.2, -15.4]],
+		["in the city with brickwork, by the corner shop", [-12.6, -17.2], [-11.4, -17.6]],
 	];
 
 	it.each(places)(
 		"a long fight %s never draws anyone inside anything",
 		async (where, a, b, up = 0) => {
-			const arena: ArenaDef = where.startsWith("in the city") ? cityArena() : testArena();
+			const arena: ArenaDef = where.startsWith("in the city")
+				? cityArena({ brickwork: where.includes("brickwork") })
+				: testArena();
 			arena.spawns = [
 				{ x: a[0], y: up, z: a[1] },
 				{ x: b[0], y: up, z: b[1] },
@@ -221,7 +263,9 @@ describe("no clipping", () => {
 	it.each(places)(
 		"a knocked-out body gone limp %s stays out of everything",
 		async (where, a, b, up = 0) => {
-			const arena: ArenaDef = where.startsWith("in the city") ? cityArena() : testArena();
+			const arena: ArenaDef = where.startsWith("in the city")
+				? cityArena({ brickwork: where.includes("brickwork") })
+				: testArena();
 			arena.spawns = [
 				{ x: a[0], y: up, z: a[1] },
 				{ x: b[0], y: up, z: b[1] },

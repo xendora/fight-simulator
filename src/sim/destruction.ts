@@ -1,4 +1,5 @@
-import { type ChunkDef, type ChunkKind, SMASH, STRUCTURE, type StructureDef } from "../content/city";
+import { BRICK, type ChunkDef, type ChunkKind, SMASH, STRUCTURE, type StructureDef } from "../content/city";
+import { type Brick, Masonry, type Rect } from "./masonry";
 import { RAPIER } from "./physics";
 import type { Rng } from "./rng";
 import type { Vec3 } from "./vec";
@@ -20,6 +21,8 @@ interface Chunk {
 	structure: number;
 	body: Body | null;
 	collider: Collider | null;
+	/** A wall with bricks out of it: what's left of it, a collider a box (and `collider` is null). */
+	parts: Collider[] | null;
 	state: number;
 	/** The tick it comes down at, once what held it up has gone (-1 while it's held). */
 	due: number;
@@ -345,9 +348,29 @@ export class Destruction {
 	readonly now: Float32Array;
 	readonly before: Float32Array;
 
+	/** Walls laid brick by brick (null: none are). */
+	readonly masonry: Masonry | null = null;
+	/** Where the loose bricks are among the chunks (they come after every building's), and how many there can be. */
+	readonly brickFirst: number;
+	readonly brickCount: number;
+	/** Brick slots free to be thrown, and how many bricks are loose now. */
+	private readonly freeBricks: number[] = [];
+	private looseBricks = 0;
+	/** Bricks that came out of walls this blow (flung) or since (fallen, with nothing left under them), and the chunks they came out of. */
+	private readonly flung = new Map<number, Brick>();
+	private readonly fallen = new Map<number, Brick>();
+	private readonly opened = new Set<number>();
+	/** How many bricks have been thrown this tick (`thrownAt`). */
+	private thrown = 0;
+	private thrownAt = -1;
+	/** The buildings a wall went out of altogether in the last `crumble`. */
+	private readonly emptied = new Set<number>();
+	private readonly standingFn = (i: number) => (this.chunks[i] as Chunk).state === INTACT;
+
 	constructor(
 		private readonly world: World,
 		readonly structures: readonly StructureDef[],
+		brickwork = false,
 	) {
 		for (const [s, structure] of structures.entries()) {
 			this.first.push(this.chunks.length);
@@ -372,11 +395,31 @@ export class Destruction {
 					structure: s,
 					body: null,
 					collider,
+					parts: null,
 					state: def.kind === "fitting" ? FITTED : INTACT,
 					due: -1,
 					section: -1,
 				});
 			}
+		}
+		const built = this.chunks.length;
+		const masonry = brickwork ? new Masonry(structures, this.first, (i) => (this.chunks[i] as Chunk).def) : null;
+		this.masonry = masonry && masonry.laidCount > 0 ? masonry : null;
+		// The loose bricks: chunks of their own after the buildings', none of them out yet.
+		this.brickFirst = built;
+		this.brickCount = this.masonry ? BRICK.live : 0;
+		for (let k = 0; k < this.brickCount; k++) {
+			this.chunks.push({
+				def: { center: { x: 0, y: -50, z: 0 }, half: { x: 0.1, y: 0.04, z: 0.05 }, kind: "brick" },
+				structure: -1,
+				body: null,
+				collider: null,
+				parts: null,
+				state: GONE,
+				due: -1,
+				section: -1,
+			});
+			this.freeBricks.push(built + this.brickCount - 1 - k);
 		}
 		this.now = new Float32Array(this.chunks.length * 7);
 		this.before = new Float32Array(this.chunks.length * 7);
@@ -472,6 +515,7 @@ export class Destruction {
 		const level = radius * (0.35 + 0.65 * Math.abs(dir.y / len));
 		const fly = speed * SMASH.carry;
 		let broke = 0;
+		this.flung.clear();
 		for (let s = 0; s < this.first.length; s++) {
 			if (!this.near(s, point, radius)) continue;
 			const end = (this.first[s] as number) + (this.frames[s] as Frame).footing.length;
@@ -479,6 +523,15 @@ export class Destruction {
 			for (let i = this.first[s] as number; i < end; i++) {
 				const c = this.chunks[i] as Chunk;
 				if (c.state !== INTACT && c.state !== FITTED) continue;
+				if (c.state === INTACT && this.masonry?.laid(i)) {
+					// Laid in brick: the bricks it reaches, not the chunk.
+					if (boxDistance(c.def, point) > radius + LAID_REACH) continue;
+					if (this.knockBricks(i, point, radius)) {
+						broke++;
+						any = true;
+					}
+					continue;
+				}
 				if (boxDistance(c.def, point) > (flat(c.def.kind) ? level : radius)) continue;
 				if (c.state === INTACT) broke++;
 				this.loosen(i, {
@@ -488,7 +541,14 @@ export class Destruction {
 				});
 				any = true;
 			}
-			if (any) this.assess(s, point, rng);
+			if (any) {
+				this.crumble(rng, () => ({
+					x: (dir.x / len) * fly + rng.range(-1, 1) * SMASH.scatter,
+					y: (dir.y / len) * fly + rng.range(0, 1) * SMASH.scatter,
+					z: (dir.z / len) * fly + rng.range(-1, 1) * SMASH.scatter,
+				}));
+				this.assess(s, point, rng);
+			}
 		}
 		return broke;
 	}
@@ -501,6 +561,7 @@ export class Destruction {
 	blast(point: Vec3, radius: number, speed: number, rng: Rng): number {
 		this.loosened.length = 0;
 		this.outer = 0;
+		this.flung.clear();
 		let broke = 0;
 		for (let s = 0; s < this.first.length; s++) {
 			if (!this.near(s, point, radius)) continue;
@@ -509,6 +570,14 @@ export class Destruction {
 			for (let i = this.first[s] as number; i < end; i++) {
 				const c = this.chunks[i] as Chunk;
 				if (c.state !== INTACT && c.state !== FITTED) continue;
+				if (c.state === INTACT && this.masonry?.laid(i)) {
+					if (boxDistance(c.def, point) > radius + LAID_REACH) continue;
+					if (this.knockBricks(i, point, radius)) {
+						broke++;
+						any = true;
+					}
+					continue;
+				}
 				const d = boxDistance(c.def, point);
 				// (A floor takes more breaking than a wall, unless the blast is right on it.)
 				if (d > (flat(c.def.kind) ? radius * 0.6 : radius)) continue;
@@ -525,7 +594,22 @@ export class Destruction {
 				});
 				any = true;
 			}
-			if (any) this.assess(s, point, rng);
+			if (any) {
+				// (Bricks fly from where they were, away from the blast.)
+				this.crumble(rng, (b) => {
+					const dx = b.x - point.x;
+					const dy = b.y - point.y;
+					const dz = b.z - point.z;
+					const len = Math.hypot(dx, dy, dz) || 1;
+					const fly = speed * (1 - 0.5 * Math.min(1, len / radius));
+					return {
+						x: (dx / len) * fly + rng.range(-1, 1) * SMASH.scatter,
+						y: (dy / len) * fly + rng.range(0.5, 1.5) * SMASH.scatter,
+						z: (dz / len) * fly + rng.range(-1, 1) * SMASH.scatter,
+					};
+				});
+				this.assess(s, point, rng);
+			}
 		}
 		return broke;
 	}
@@ -545,6 +629,7 @@ export class Destruction {
 		this.loosened.length = 0;
 		this.swept.length = 0;
 		this.outer = 0;
+		this.flung.clear();
 		const fly = (x: number, z: number): Vec3 => {
 			const rx = x - w.x;
 			const rz = z - w.z;
@@ -583,10 +668,19 @@ export class Destruction {
 					if (d > breakWithin || broke >= budget) continue;
 					broke++;
 				}
+				if (c.state === INTACT && this.masonry?.laid(i)) {
+					// A wall of bricks the wave reaches comes out brick by brick, all of it.
+					this.clearBricks(i);
+					any = true;
+					continue;
+				}
 				this.loosen(i, fly(at.x, at.z));
 				any = true;
 			}
-			if (any) this.assess(s, origin, rng);
+			if (any) {
+				this.crumble(rng, (b) => fly(b.x, b.z));
+				this.assess(s, origin, rng);
+			}
 		}
 		return broke;
 	}
@@ -603,26 +697,29 @@ export class Destruction {
 			for (let i = this.first[s] as number; i < end; i++) {
 				const c = this.chunks[i] as Chunk;
 				if (c.state !== INTACT) continue;
-				// (The line against the box, a side at a time: the part of it inside all three is inside the box.)
-				let t0 = 0;
-				let t1 = 1;
-				const lo = [c.def.center.x - c.def.half.x, c.def.center.y - c.def.half.y, c.def.center.z - c.def.half.z];
-				const hi = [c.def.center.x + c.def.half.x, c.def.center.y + c.def.half.y, c.def.center.z + c.def.half.z];
-				const from = [a.x, a.y, a.z];
-				const along = [dx, dy, dz];
-				for (let k = 0; k < 3 && t0 <= t1; k++) {
-					const o = from[k] as number;
-					const v = along[k] as number;
-					if (Math.abs(v) < 1e-9) {
-						if (o < (lo[k] as number) || o > (hi[k] as number)) t1 = -1;
-						continue;
+				const parts = this.masonry?.partsOf(i);
+				for (const box of parts ?? [c.def]) {
+					// (The line against the box, a side at a time: the part of it inside all three is inside the box.)
+					let t0 = 0;
+					let t1 = 1;
+					const lo = [box.center.x - box.half.x, box.center.y - box.half.y, box.center.z - box.half.z];
+					const hi = [box.center.x + box.half.x, box.center.y + box.half.y, box.center.z + box.half.z];
+					const from = [a.x, a.y, a.z];
+					const along = [dx, dy, dz];
+					for (let k = 0; k < 3 && t0 <= t1; k++) {
+						const o = from[k] as number;
+						const v = along[k] as number;
+						if (Math.abs(v) < 1e-9) {
+							if (o < (lo[k] as number) || o > (hi[k] as number)) t1 = -1;
+							continue;
+						}
+						const p = ((lo[k] as number) - o) / v;
+						const q = ((hi[k] as number) - o) / v;
+						t0 = Math.max(t0, Math.min(p, q));
+						t1 = Math.min(t1, Math.max(p, q));
 					}
-					const p = ((lo[k] as number) - o) / v;
-					const q = ((hi[k] as number) - o) / v;
-					t0 = Math.max(t0, Math.min(p, q));
-					t1 = Math.min(t1, Math.max(p, q));
+					if (t0 <= t1) return true;
 				}
-				if (t0 <= t1) return true;
 			}
 		}
 		return false;
@@ -635,7 +732,9 @@ export class Destruction {
 			const end = (this.first[s] as number) + (this.frames[s] as Frame).footing.length;
 			for (let i = this.first[s] as number; i < end; i++) {
 				const c = this.chunks[i] as Chunk;
-				if (c.state === INTACT && boxDistance(c.def, point) <= radius) return true;
+				if (c.state !== INTACT || boxDistance(c.def, point) > radius) continue;
+				const parts = this.masonry?.partsOf(i);
+				if (!parts || parts.some((b) => boxDistance(b, point) <= radius)) return true;
 			}
 		}
 		return false;
@@ -708,6 +807,15 @@ export class Destruction {
 			}
 		}
 		this.pending = waiting;
+		// (Bricks left with nothing under them by what came down, come down after it.)
+		if (this.masonry?.dirty) {
+			this.flung.clear();
+			this.crumble(rng, () => ({ x: 0, y: 0, z: 0 }));
+			for (const s of this.emptied) {
+				const st = this.structures[s] as StructureDef;
+				this.assess(s, { x: st.center.x, y: st.height / 2, z: st.center.z }, rng);
+			}
+		}
 		if (this.fell.chunks > 0) {
 			this.fell.x /= this.fell.chunks;
 			this.fell.y /= this.fell.chunks;
@@ -1093,6 +1201,13 @@ export class Destruction {
 
 	/** Take a chunk's body out of the world (its own, or its place in a section). */
 	private unhook(c: Chunk): void {
+		if (c.parts) {
+			for (const part of c.parts) {
+				this.byCollider.delete(part.handle);
+				this.world.removeCollider(part, false);
+			}
+			c.parts = null;
+		}
 		if (c.collider) this.byCollider.delete(c.collider.handle);
 		if (c.section >= 0) {
 			const sec = this.sections[c.section];
@@ -1116,6 +1231,8 @@ export class Destruction {
 		const c = this.chunks[i] as Chunk;
 		if (c.state !== INTACT && c.state !== FITTED) return;
 		if (c.state === INTACT && (c.def.kind === "wall" || c.def.kind === "window")) this.outer++;
+		// (What it held up of the brickwork beside it is looked at again.)
+		this.masonry?.touch(i);
 		// Out of the building, and a body of its own from here on.
 		this.unhook(c);
 		c.state = LOOSE;
@@ -1136,17 +1253,216 @@ export class Destruction {
 
 	/** Too much debris: clear the oldest. */
 	private trim(): void {
-		while (this.loose.length > SMASH.maxLoose) {
-			const old = this.loose.shift() as number;
+		// (Loose bricks have a limit of their own: see `throwBrick`.)
+		while (this.loose.length - this.looseBricks > SMASH.maxLoose) {
+			const k = this.loose.findIndex((i) => i < this.brickFirst);
+			const old = this.loose[k] as number;
+			this.loose.splice(k, 1);
 			const o = this.chunks[old] as Chunk;
 			this.unhook(o);
 			o.state = GONE;
 		}
 	}
+
+	/** Is this chunk a loose brick's (out of a wall, or waiting to be)? */
+	isBrick(i: number): boolean {
+		return i >= this.brickFirst && i < this.brickFirst + this.brickCount;
+	}
+
+	/** What's left of a wall with bricks out of it, as boxes; null for any other chunk, or one that's all there. */
+	parts(i: number): readonly Rect[] | null {
+		return this.masonry?.partsOf(i) ?? null;
+	}
+
+	/** Ticks counted by `step` (loose bricks move every one). */
+	get ticks(): number {
+		return this.clock;
+	}
+
+	/** How many loose bricks there are. */
+	get brickCountLoose(): number {
+		return this.looseBricks;
+	}
+
+	/** Take the bricks a blow reaches out of a laid wall. Returns whether any came out. */
+	private knockBricks(i: number, point: Vec3, radius: number): boolean {
+		const m = this.masonry as Masonry;
+		if (m.take(i, point, radius, this.flung) === 0) return false;
+		this.opened.add(i);
+		this.outer++;
+		return true;
+	}
+
+	/** Take every brick still in a laid wall out of it. */
+	private clearBricks(i: number): void {
+		const m = this.masonry as Masonry;
+		m.clear(i, this.flung);
+		this.opened.add(i);
+		this.outer++;
+	}
+
+	/**
+	 * After bricks have come out: whatever bricks that left with nothing
+	 * under them come out too, a wall left with too little of itself
+	 * (`BRICK.keep`) goes altogether, what's left of each wall that lost any
+	 * is reshaped, and the bricks that came out are thrown, `fling` saying how
+	 * fast (the ones that only fell, straight down), as many as there's room
+	 * for. Determined by the walls alone, so it replays.
+	 */
+	private crumble(rng: Rng, fling: (b: Brick) => Vec3): void {
+		const m = this.masonry;
+		if (!m) return;
+		this.fallen.clear();
+		const touched = this.opened;
+		this.emptied.clear();
+		for (let round = 0; round < 16; round++) {
+			m.settle(this.fallen, touched, this.standingFn);
+			let cleared = false;
+			for (const i of touched) {
+				const c = this.chunks[i] as Chunk;
+				if (c.state !== INTACT) continue;
+				if (m.share(i) < BRICK.keep && m.share(i) > 0) {
+					m.clear(i, this.fallen);
+					cleared = true;
+				}
+			}
+			if (!cleared && !m.dirty) break;
+		}
+		for (const i of touched) {
+			const c = this.chunks[i] as Chunk;
+			if (c.state !== INTACT) continue;
+			if (m.share(i) <= 0) {
+				// Nothing left of it.
+				this.unhook(c);
+				c.state = GONE;
+				m.touch(i);
+				this.emptied.add(c.structure);
+			} else this.reshape(i);
+			this.version++;
+		}
+		touched.clear();
+		// Thrown: as many as one blow sends (and this tick has room for), spread over all that came out, those
+		// knocked out first.
+		const all = this.flung.size + this.fallen.size;
+		if (all === 0) return;
+		if (this.thrownAt !== this.clock) {
+			this.thrownAt = this.clock;
+			this.thrown = 0;
+		}
+		const room = Math.min(BRICK.perBlow, BRICK.perTick - this.thrown);
+		if (room <= 0) {
+			this.flung.clear();
+			this.fallen.clear();
+			return;
+		}
+		this.thrown += Math.min(room, all);
+		const every = all / Math.min(room, all);
+		let next = 0;
+		let n = 0;
+		for (const [from, falls] of [
+			[this.flung, false],
+			[this.fallen, true],
+		] as const) {
+			for (const b of from.values()) {
+				if (n++ < next) continue;
+				next += every;
+				this.throwBrick(b, falls ? { x: rng.range(-0.4, 0.4), y: 0, z: rng.range(-0.4, 0.4) } : fling(b), rng);
+			}
+		}
+		this.flung.clear();
+		this.fallen.clear();
+	}
+
+	/** A wall with bricks out of it gets colliders the shape of what's left (each a box, none with a body). */
+	private reshape(i: number): void {
+		const c = this.chunks[i] as Chunk;
+		const parts = this.masonry?.partsOf(i);
+		if (!parts) return;
+		if (c.collider) {
+			this.byCollider.delete(c.collider.handle);
+			this.world.removeCollider(c.collider, false);
+			c.collider = null;
+		}
+		if (c.parts) {
+			for (const part of c.parts) {
+				this.byCollider.delete(part.handle);
+				this.world.removeCollider(part, false);
+			}
+		}
+		c.parts = parts.map((box) => {
+			const collider = this.world.createCollider(
+				this.shape({ center: box.center, half: box.half, kind: c.def.kind }).setTranslation(
+					box.center.x,
+					box.center.y,
+					box.center.z,
+				),
+			);
+			this.byCollider.set(collider.handle, i);
+			return collider;
+		});
+	}
+
+	/**
+	 * A brick out of a wall, thrown at `vel`: a body of its own from a free
+	 * slot (or the oldest brick's, cleared away for it). Somewhere through
+	 * the wall's thickness, a brick's size less its mortar.
+	 */
+	private throwBrick(b: Brick, vel: Vec3, rng: Rng): void {
+		let i = this.freeBricks.pop();
+		if (i === undefined) {
+			const k = this.loose.findIndex((j) => j >= this.brickFirst);
+			if (k < 0) return;
+			i = this.loose[k] as number;
+			this.loose.splice(k, 1);
+			const old = this.chunks[i] as Chunk;
+			this.unhook(old);
+			old.state = GONE;
+			this.looseBricks--;
+		}
+		const c = this.chunks[i] as Chunk;
+		const depth = Math.min(BRICK.depth, b.thick);
+		const across = rng.range(-1, 1) * Math.max(0, b.thick / 2 - depth / 2);
+		const long = Math.max(0.02, b.length / 2 - BRICK.joint / 2);
+		const tall = Math.max(0.02, b.height / 2 - BRICK.joint / 2);
+		c.def.center.x = b.x + (b.alongX ? 0 : across);
+		c.def.center.y = b.y;
+		c.def.center.z = b.z + (b.alongX ? across : 0);
+		c.def.half.x = b.alongX ? long : depth / 2;
+		c.def.half.y = tall;
+		c.def.half.z = b.alongX ? depth / 2 : long;
+		const at = c.def.center;
+		c.body = this.world.createRigidBody(
+			RAPIER.RigidBodyDesc.dynamic()
+				.setTranslation(at.x, at.y, at.z)
+				.setLinvel(vel.x, vel.y, vel.z)
+				.setAngvel({ x: vel.z * 0.9 + rng.range(-2, 2), y: rng.range(-2, 2), z: -vel.x * 0.9 + rng.range(-2, 2) })
+				.setLinearDamping(BRICK.damping)
+				.setAngularDamping(BRICK.spinDamping),
+		);
+		c.collider = this.world.createCollider(
+			RAPIER.ColliderDesc.cuboid(c.def.half.x, c.def.half.y, c.def.half.z)
+				.setDensity(BRICK.density)
+				.setCollisionGroups(RUBBLE)
+				.setFriction(0.9)
+				.setRestitution(0.05),
+			c.body,
+		);
+		this.byCollider.set(c.collider.handle, i);
+		c.state = LOOSE;
+		const o = i * 7;
+		this.now.set([at.x, at.y, at.z, 0, 0, 0, 1], o);
+		this.before.set([at.x, at.y, at.z, 0, 0, 0, 1], o);
+		this.loose.push(i);
+		this.loosened.push(i);
+		this.looseBricks++;
+	}
 }
 
+/** How much further than a blow's reach to look at a wall laid in brick (a brick's length: one of its bricks may straddle the next). */
+const LAID_REACH = 0.3;
+
 /** Distance from a point to a chunk's box (0 inside). */
-function boxDistance(def: ChunkDef, p: Vec3): number {
+function boxDistance(def: Rect, p: Vec3): number {
 	const dx = Math.max(0, Math.abs(p.x - def.center.x) - def.half.x);
 	const dy = Math.max(0, Math.abs(p.y - def.center.y) - def.half.y);
 	const dz = Math.max(0, Math.abs(p.z - def.center.z) - def.half.z);
