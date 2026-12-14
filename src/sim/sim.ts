@@ -200,7 +200,7 @@ export class Sim {
 		}
 
 		if (isCity(this.arena)) {
-			this.destruction = new Destruction(this.world, this.arena.structures);
+			this.destruction = new Destruction(this.world, this.arena.structures, this.arena.brickwork);
 			// The people in the street (with their own generator: they never touch the fight's).
 			this.crowd = new Crowd(
 				this.arena.halfSize,

@@ -36,7 +36,21 @@ export interface ChunkSource {
 	structureOf(i: number): number;
 	/** 0 while intact. */
 	state(i: number): number;
+	/** What's left of a wall with bricks out of it, as boxes (null: the chunk is all there, or isn't laid in brick). */
+	parts?(i: number): readonly { center: V; half: V }[] | null;
+	/**
+	 * Loose bricks (see `BRICK`): which chunks they are, how many ticks have
+	 * gone (they move every tick), and where each is now (position and
+	 * rotation, seven numbers a chunk).
+	 */
+	readonly brickFirst?: number;
+	readonly brickCount?: number;
+	readonly ticks?: number;
+	readonly now?: Float32Array;
 }
+
+/** Loose bricks are looked up by where they are, in squares this wide (metres). */
+const BRICK_CELL = 1;
 
 /** The intact chunks of one building, with the box round them all. */
 interface ChunkGroup {
@@ -145,6 +159,10 @@ export class Clearance {
 	private readonly movingBoxes: Box[] = [];
 	private movingCount = 0;
 	private chunksVersion = -1;
+	/** Loose bricks, as boxes, by the square of ground they're over; and the tick they were read on. */
+	private readonly brickBoxes: Box[] = [];
+	private readonly brickCells = new Map<number, Box[]>();
+	private bricksTick = -1;
 	/** The part found deepest by the last deepest() (for test messages). */
 	deepestPart = "";
 
@@ -324,6 +342,20 @@ export class Clearance {
 		for (let i = 0; i < this.movingCount; i++) {
 			if (this.pushBox(this.movingBoxes[i] as Box, p, radius, out, toward)) moved = true;
 		}
+		this.refreshBricks();
+		if (this.brickCells.size > 0) {
+			// (A brick is never more than a cell's half from its middle: look in the squares round the sphere.)
+			const reach = radius + 0.2;
+			const x = p.x + out.x;
+			const z = p.z + out.z;
+			for (let gx = Math.floor((x - reach) / BRICK_CELL); gx <= Math.floor((x + reach) / BRICK_CELL); gx++) {
+				for (let gz = Math.floor((z - reach) / BRICK_CELL); gz <= Math.floor((z + reach) / BRICK_CELL); gz++) {
+					const cell = this.brickCells.get(cellKey(gx, gz));
+					if (!cell) continue;
+					for (const b of cell) if (this.pushBox(b, p, radius, out, toward)) moved = true;
+				}
+			}
+		}
 		this.refreshChunks();
 		for (const g of this.groups) {
 			// Skip buildings nowhere near.
@@ -377,6 +409,39 @@ export class Clearance {
 		}
 	}
 
+	/** Read where the loose bricks are, once a tick. */
+	private refreshBricks(): void {
+		const c = this.chunks;
+		if (!c?.brickCount || !c.now || c.ticks === this.bricksTick) return;
+		this.bricksTick = c.ticks ?? -1;
+		this.brickCells.clear();
+		const first = c.brickFirst ?? 0;
+		const now = c.now;
+		for (let k = 0; k < c.brickCount; k++) {
+			const i = first + k;
+			if (!this.brickBoxes[k]) this.brickBoxes[k] = { cx: 0, cy: 0, cz: 0, hx: 0, hy: 0, hz: 0, m: IDENTITY() };
+			// (1: loose. Cleared away, or not yet out of a wall, it isn't anywhere.)
+			if (c.state(i) !== 1) continue;
+			const b = this.brickBoxes[k] as Box;
+			const o = i * 7;
+			const h = c.def(i).half;
+			b.cx = now[o] as number;
+			b.cy = now[o + 1] as number;
+			b.cz = now[o + 2] as number;
+			b.hx = h.x;
+			b.hy = h.y;
+			b.hz = h.z;
+			fromQuat(
+				{ x: now[o + 3] as number, y: now[o + 4] as number, z: now[o + 5] as number, w: now[o + 6] as number },
+				b.m,
+			);
+			const key = cellKey(Math.floor(b.cx / BRICK_CELL), Math.floor(b.cz / BRICK_CELL));
+			const cell = this.brickCells.get(key);
+			if (cell) cell.push(b);
+			else this.brickCells.set(key, [b]);
+		}
+	}
+
 	/** Rebuild the solid building chunks when any have broken since last time. */
 	private refreshChunks(): void {
 		const c = this.chunks;
@@ -395,15 +460,18 @@ export class Clearance {
 				};
 				byStructure.set(c.structureOf(i), g);
 			}
-			g.boxes.push({
-				cx: d.center.x,
-				cy: d.center.y,
-				cz: d.center.z,
-				hx: d.half.x,
-				hy: d.half.y,
-				hz: d.half.z,
-				m: IDENTITY(),
-			});
+			// (A wall with bricks out of it is what's left of it.)
+			for (const box of c.parts?.(i) ?? [d]) {
+				g.boxes.push({
+					cx: box.center.x,
+					cy: box.center.y,
+					cz: box.center.z,
+					hx: box.half.x,
+					hy: box.half.y,
+					hz: box.half.z,
+					m: IDENTITY(),
+				});
+			}
 			g.min.x = Math.min(g.min.x, d.center.x - d.half.x);
 			g.min.y = Math.min(g.min.y, d.center.y - d.half.y);
 			g.min.z = Math.min(g.min.z, d.center.z - d.half.z);
@@ -581,4 +649,9 @@ export class Clearance {
 		}
 		return n;
 	}
+}
+
+/** A square of ground's key, for looking loose bricks up by. */
+function cellKey(gx: number, gz: number): number {
+	return (gx + 4096) * 8192 + gz + 4096;
 }

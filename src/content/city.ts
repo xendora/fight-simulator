@@ -18,9 +18,11 @@ import { cityProps, type PropDef } from "./props";
 /**
  * What a chunk is. Walls, windows, partitions (interior walls) and columns
  * stand and carry; floors, roofs and a roof's trim span between them;
- * fittings (furniture, doors) are what a home has in it.
+ * fittings (furniture, doors) are what a home has in it. A brick is one
+ * that has come out of a wall laid in brick (see `BRICK`): loose from the
+ * start, never part of a building.
  */
-export type ChunkKind = "wall" | "window" | "roof" | "trim" | "floor" | "partition" | "column" | "fitting";
+export type ChunkKind = "wall" | "window" | "roof" | "trim" | "floor" | "partition" | "column" | "fitting" | "brick";
 
 /** The things a home, an office or a shop has in it. */
 export type FittingKind = "sofa" | "bed" | "table" | "shelf" | "fridge" | "counter" | "chair" | "door";
@@ -103,6 +105,13 @@ export interface StructureDef {
 export interface CityDef extends ArenaDef {
 	structures: StructureDef[];
 	props: PropDef[];
+	/**
+	 * Walls of brick are laid brick by brick (see `BRICK`): they break a brick
+	 * at a time and leave loose bricks about. Chosen by the player (it costs
+	 * more to simulate and draw); off, a brick wall breaks a chunk at a time
+	 * like any other.
+	 */
+	brickwork: boolean;
 }
 
 const HALF = 30;
@@ -619,8 +628,8 @@ function furnish(
 	return { space, floors, ceilings, rooms, door, well };
 }
 
-/** The city block the fights happen in. */
-export function cityArena(): CityDef {
+/** The city block the fights happen in (`brickwork`: brick walls laid brick by brick). */
+export function cityArena(options: { brickwork?: boolean } = {}): CityDef {
 	const blocks: ArenaBlock[] = [
 		{
 			kind: "ground",
@@ -636,14 +645,14 @@ export function cityArena(): CityDef {
 	// Round the plaza: a mix of heights, most reachable with a full jump.
 	// (The first five keep their order: tests find them by it.)
 	const structures = [
-		building("Corner shop", -19, -19, 10, 8, 4.6, "stucco", "shop"),
+		building("Corner shop", -19, -19, 10, 8, 4.6, "brick", "shop"),
 		building("Apartments", 19, -19, 9, 10, 12.4, "brick", "home"),
 		building("Offices", -19, 19, 9, 9, 7.6, "glass", "office"),
-		building("Warehouse", 19, 19, 12, 9, 6.1, "concrete", "store"),
+		building("Warehouse", 19, 19, 12, 9, 6.1, "brick", "store"),
 		building("Kiosk", 0, -21, 6, 5, 3.1, "stucco", "shop"),
 		// Along the sides of the block, between the corners: the streets are walled in.
 		building("Bank", -21, 0, 8, 10, 9.1, "concrete", "office"),
-		building("Diner", 21, 0, 8, 9, 4.6, "stucco", "shop"),
+		building("Diner", 21, 0, 8, 9, 4.6, "brick", "shop"),
 		building("Garage", 0, 22, 10, 6, 4.6, "concrete", "store"),
 		// A thin tower and a bookshop either side of the kiosk, by where fights start.
 		building("Hotel", 8.5, -22.5, 5, 5, 15.4, "glass", "home"),
@@ -658,6 +667,7 @@ export function cityArena(): CityDef {
 		blocks,
 		structures,
 		props: cityProps(),
+		brickwork: options.brickwork ?? false,
 		// On the south side of the plaza, each with a building at their back (the corner shop
 		// and the apartments) and the kiosk beside them: there's something to be smashed into.
 		spawns: [
@@ -728,7 +738,7 @@ export const STRUCTURE = {
 	 * the wall that bears it, a roof. A column stands or falls. (A fitting
 	 * goes with whatever it stands on, however that is held.)
 	 */
-	span: { wall: 2, window: 2, partition: 1, column: 0, floor: 1, roof: 2, trim: 2, fitting: 200 } as Record<
+	span: { wall: 2, window: 2, partition: 1, column: 0, floor: 1, roof: 2, trim: 2, fitting: 200, brick: 0 } as Record<
 		ChunkKind,
 		number
 	>,
@@ -760,4 +770,39 @@ export const STRUCTURE = {
 	crush: { speed: 3.5, damage: [0.5, 1.5] as const, full: 8, radius: 0.15 },
 	/** A fitting a fighter walks into is knocked flying: with this share of their speed, at least so fast, and up. */
 	knock: { carry: 0.9, least: 2.5, up: 2.5 },
+} as const;
+
+/**
+ * Walls laid brick by brick (with `CityDef.brickwork`). A wall chunk of a
+ * brick building is a stretch of bricks in courses, in running bond: each
+ * course shifted half a brick from the one under it, so the joints step. A
+ * blow takes out the bricks it reaches, not the chunk; a brick with nothing
+ * left under it (not even half of one) comes out after them, so a hole
+ * closes over in steps, as brickwork does; and a chunk left with too little
+ * of itself goes altogether. The bricks are the ones painted on the wall
+ * (see `brick` in render/facade.ts), so what breaks is what was drawn.
+ * Windows, and every other kind of wall, break a chunk at a time.
+ */
+export const BRICK = {
+	/** Courses to a row of chunks, and half bricks across a chunk (four bricks: 250 mm, by 12 courses of about 83 mm). */
+	courses: 12,
+	halves: 8,
+	/** A chunk left with less than this share of its bricks comes out altogether. */
+	keep: 0.35,
+	/**
+	 * Loose bricks: as many as are about at once (the oldest are cleared for
+	 * the next), as many as one blow sends flying (the rest are dust), and as
+	 * many as come out in one tick however many blows there are (a dash
+	 * through a wall is a blow a tick).
+	 */
+	live: 360,
+	perBlow: 70,
+	perTick: 45,
+	/** A loose brick: its mortar joint (gone, so it's that much smaller than its place in the wall), how deep it is, and its weight (kg/m³). */
+	joint: 0.012,
+	depth: 0.11,
+	density: 1900,
+	/** How fast a loose brick's tumbling and sliding die away (so a pile of them comes to rest, and costs nothing, soon). */
+	spinDamping: 1.2,
+	damping: 0.25,
 } as const;

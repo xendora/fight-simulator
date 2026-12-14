@@ -22,7 +22,7 @@ import {
 	vec4,
 } from "three/tsl";
 import * as THREE from "three/webgpu";
-import { type BuildingUse, INTERIOR, type StructureDef } from "../content/city";
+import { BRICK, type BuildingUse, INTERIOR, type StructureDef } from "../content/city";
 import { look, muted } from "./look";
 import { type SurfaceKind, surface } from "./surfaces";
 
@@ -339,8 +339,12 @@ function brick(g: CanvasRenderingContext2D, colors: Colors, R: Relief | null = n
 	g.fillStyle = R ? "#4b4640" : "#b3a797";
 	g.fillRect(0, 0, TILE_W, TILE_H);
 	R?.box(0, 0, TILE_W, TILE_H, 62, 250);
-	const courses = 32;
-	const perRow = 8;
+	// The bricks the simulation lays (see BRICK): a tile is a storey of three rows of chunks, and two chunks
+	// across, so 36 courses up and 8 bricks across. Counting up from the storey's floor (the bottom of the
+	// sheet, which is drawn upside down), odd courses are shifted half a brick: so a brick painted here is
+	// a brick that can come out of the wall.
+	const courses = BRICK.courses * 3;
+	const perRow = BRICK.halves;
 	const h = TILE_H / courses;
 	const w = TILE_W / perRow;
 	for (let row = 0; row < courses; row++) {
@@ -349,7 +353,7 @@ function brick(g: CanvasRenderingContext2D, colors: Colors, R: Relief | null = n
 			const roll = rand();
 			return roll < 0.08 ? 0.68 + 0.1 * rand() : roll > 0.93 ? 1.16 : 0.88 + 0.24 * rand();
 		});
-		const shift = row % 2 === 0 ? 0 : w / 2;
+		const shift = (courses - 1 - row) % 2 === 1 ? w / 2 : 0;
 		for (let i = -1; i < perRow; i++) {
 			const x = i * w + shift;
 			const shade = shades[(i + perRow) % perRow] as number;
@@ -370,7 +374,8 @@ function brick(g: CanvasRenderingContext2D, colors: Colors, R: Relief | null = n
 		mottle(g, rand, 20, 0.09);
 		weather(g, rand, 44);
 	}
-	floorBand(g, colors.trim, 44, R);
+	// (Two courses deep, so it ends on a joint.)
+	floorBand(g, colors.trim, Math.round(2 * h), R);
 }
 
 function concrete(g: CanvasRenderingContext2D, colors: Colors, R: Relief | null = null): void {
@@ -971,6 +976,20 @@ export function facade(structure: StructureDef): Facade {
 	const in1 = uniform(new THREE.Vector2(space ? space.max.x + edge : -1e6, space ? space.max.z + edge : -1e6));
 	const here = positionWorld.xz;
 	const indoors = step(in0.x, here.x).mul(step(here.x, in1.x)).mul(step(in0.y, here.y)).mul(step(here.y, in1.y));
+	// (A flat face is indoors only well inside: the top of a wall broken off, brick by brick, is what it's made of
+	// right through, not floor along its inner edge.)
+	const inset = uniform(edge + 0.01);
+	const flatIn = step(in0.x.add(inset), here.x)
+		.mul(step(here.x, in1.x.sub(inset)))
+		.mul(step(in0.y.add(inset), here.y))
+		.mul(step(here.y, in1.y.sub(inset)));
+	// (And an upright face is plaster only within a couple of centimetres of the room: the broken end of a wall
+	// shows its plaster as the thin skin it is.)
+	const skin = uniform(edge - 0.02);
+	const plastered = step(in0.x.add(skin), here.x)
+		.mul(step(here.x, in1.x.sub(skin)))
+		.mul(step(in0.y.add(skin), here.y))
+		.mul(step(here.y, in1.y.sub(skin)));
 	const storeyHeight = uniform(grid.rowHeight * grid.perStorey);
 	const level = floor(positionWorld.y.add(0.01).div(storeyHeight));
 	// How far up its storey a point is, and how thick the slab at the bottom of that storey is (none, on the ground).
@@ -1045,14 +1064,14 @@ export function facade(structure: StructureDef): Facade {
 	if (!worn) {
 		solid.emissiveNode = lamp;
 		solid.colorNode = mix(
-			mix(mix(core, flatIndoors, indoors), mix(wall, room, indoors), upright),
+			mix(mix(core, flatIndoors, flatIn), mix(wall, room, plastered), upright),
 			vec3(1, 1, 1),
 			step(wallTop, positionWorld.y),
 		);
 		// (Clear parts of the sheet are black: the window is laid over the wall, not blended with it.)
 		// (From indoors it's the same window, set in the room's wall.)
-		const front = mix(wall, room, indoors).mul(float(1).sub(pane.a)).add(pane.rgb);
-		windows.colorNode = mix(mix(core, flatIndoors, indoors), front, upright);
+		const front = mix(wall, room, plastered).mul(float(1).sub(pane.a)).add(pane.rgb);
+		windows.colorNode = mix(mix(core, flatIndoors, flatIn), front, upright);
 		windows.emissiveNode = lamp;
 		windows.roughnessNode = mix(float(0.85), float(0.32), pane.a.mul(upright));
 		return { solid, windows };
@@ -1138,7 +1157,7 @@ export function facade(structure: StructureDef): Facade {
 	const flatRough = mix(float(0.92), float(0.62), onSlab.mul(indoors));
 
 	solid.colorNode = mix(
-		mix(mix(core, flatIndoors, indoors), weathered(mix(wall, room, indoors)), upright).mul(grain),
+		mix(mix(core, flatIndoors, flatIn), weathered(mix(wall, room, plastered)), upright).mul(grain),
 		grain.mul(0.9),
 		roofed,
 	);
@@ -1149,11 +1168,11 @@ export function facade(structure: StructureDef): Facade {
 	// The window's relief and glow, sampled as its colours are.
 	const paneRelief = texture(made.windowsRelief as THREE.DataTexture, paneAt).grad(dFdx(slope), dFdy(slope));
 	const inPane = pane.a.mul(upright);
-	const front = weathered(mix(wall, room, indoors))
+	const front = weathered(mix(wall, room, plastered))
 		.mul(grain)
 		.mul(float(1).sub(pane.a))
 		.add(pane.rgb);
-	windows.colorNode = mix(mix(core, flatIndoors, indoors).mul(grain), front, upright);
+	windows.colorNode = mix(mix(core, flatIndoors, flatIn).mul(grain), front, upright);
 	const lampLit = uniform(GRIME.lamp);
 	windows.emissiveNode = lamp.mul(roomLight).add(pane.rgb.mul(paneRelief.w).mul(inPane).mul(lampLit));
 	const paneSlope = paneRelief.xy.mul(2).sub(1).mul(reliefStrength).mul(upright);

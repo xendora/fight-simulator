@@ -1,5 +1,5 @@
 import type { AiLevel, Difficulty } from "./content/ai";
-import { cityArena } from "./content/city";
+import { cityArena, isCity } from "./content/city";
 import { type FighterDef, heroes } from "./content/fighters";
 import { type Opponent as Named, opponentDef, ROSTER } from "./content/ladder";
 import type { ComboPath } from "./content/moves";
@@ -81,6 +81,12 @@ export interface DevSettings {
 	camera: "chase" | "side";
 	/** How the game looks (see render/look.ts): fixed for the page, changed by reloading it. */
 	look: LookName;
+	/**
+	 * Brick walls laid brick by brick (see `BRICK`): off unless the player
+	 * chooses it, since it costs more to simulate and draw. Fixed for the page
+	 * (it's part of every fight's city), changed by reloading it.
+	 */
+	brickwork: boolean;
 }
 
 export interface FrameTimes {
@@ -118,6 +124,7 @@ export class App {
 		quality: "auto",
 		camera: "chase",
 		look: look().name,
+		brickwork: false,
 	};
 	mode: Mode = "attract";
 	/** The match being played (match mode only). */
@@ -179,13 +186,15 @@ export class App {
 		this.dummy = new TrainingDummy(seed);
 		this.ai = new FighterAI(seed, this.settings.difficulty, sim);
 		this.stand = new FighterAI(seed + 101, this.settings.difficulty, sim);
+		this.settings.brickwork = isCity(sim.arena) && sim.arena.brickwork;
 		this.tally = new FightTally(0, cityArena().structures);
 		view.setSim(sim);
 	}
 
-	static async create(view: GameView, seed = 1): Promise<App> {
+	/** @param brickwork brick walls laid brick by brick, for every fight on this page */
+	static async create(view: GameView, seed = 1, brickwork = false): Promise<App> {
 		const defs = heroes();
-		const sim = await Sim.create({ seed, fighters: defs, arena: cityArena() });
+		const sim = await Sim.create({ seed, fighters: defs, arena: cityArena({ brickwork }) });
 		return new App(view, sim, defs, seed);
 	}
 
@@ -369,7 +378,12 @@ export class App {
 				damageScale: cinematic ? CINEMATIC.damage : (twisted?.damageScale ?? 1),
 				noKoBefore: cinematic ? INTRO_TICKS + CINEMATIC.minSeconds * 60 : 0,
 			};
-			const next = await Sim.create({ seed, fighters: this.lineup(), arena: cityArena(), rules });
+			const next = await Sim.create({
+				seed,
+				fighters: this.lineup(),
+				arena: cityArena({ brickwork: this.settings.brickwork }),
+				rules,
+			});
 			this.sim.dispose();
 			this.sim = next;
 			this.dummy = new TrainingDummy(seed);
