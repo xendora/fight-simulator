@@ -271,6 +271,31 @@ describe("fight camera", () => {
 				expect(onScreen(boxed.camera, bodyPoints(a, a).slice(0, 2))).toBeLessThan(1);
 			});
 
+			it("in a room with a ceiling, stays low over the shoulder instead of looking down from overhead", () => {
+				const open = settle(a, b, []);
+				// A small room: walls a couple of metres off all round, and the floor above at 2.7 m.
+				const room: Box[] = [
+					behind(2),
+					{ min: { x: -20, y: 0, z: -18 }, max: { x: 20, y: 30, z: -7 } },
+					{ min: { x: 3, y: 0, z: -20 }, max: { x: 13, y: 30, z: 20 } },
+					{ min: { x: -13, y: 0, z: -20 }, max: { x: -3, y: 30, z: 20 } },
+					{ min: { x: -20, y: 2.7, z: -20 }, max: { x: 20, y: 3, z: 20 } },
+				];
+				const inside = settle(a, b, room);
+				expect(inside.farthestIn).toBeLessThanOrEqual(0);
+				// Under the ceiling, and not looking down any more steeply than out in the street.
+				expect(inside.camera.position.y).toBeLessThan(2.7);
+				expect(inside.cam.pitch).toBeLessThanOrEqual(Math.max(open.cam.pitch, CHASE.indoorPitch) + 1e-6);
+				expect(inside.cam.pitch).toBeLessThan(CHASE.crampedPitch);
+				// The opponent is in the picture, and the player from the hips up: over the shoulder, up close
+				// (to see their feet too it would have to look down from over their head).
+				const hipsUp = [
+					{ x: a.x, y: 1, z: a.z },
+					{ x: a.x, y: 1.8, z: a.z },
+				];
+				expect(onScreen(inside.camera, [...hipsUp, ...bodyPoints(b, b).slice(0, 2)])).toBeLessThan(1);
+			});
+
 			it("draws back out once there is room again", () => {
 				const camera = new PerspectiveCamera(50, 16 / 9, 0.1, 500);
 				const cam = chaseCamera();

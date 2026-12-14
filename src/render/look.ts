@@ -3,7 +3,7 @@ import * as THREE from "three/webgpu";
 /**
  * How the game looks, as data. There are two: the comic-book look the game
  * was built with (toon shading, ink outlines, comic words), and a gritty
- * one (a cold, muted, hard-lit city of physically based surfaces). Views
+ * one (a hard-lit city of physically based surfaces, warm light and cool shadows). Views
  * read the look; nothing else asks which one it is by name.
  *
  * The look is chosen once, before anything is built (`useLook`), and kept
@@ -112,33 +112,35 @@ export const LOOKS: Record<LookName, Look> = {
 		name: "gritty",
 		shading: "pbr",
 		outlines: false,
-		// Overcast, late in the day: a low grey-green sky, darker overhead, and haze in the streets.
-		sky: { zenith: 0x3e4a48, horizon: 0x7d8984, ground: 0x23241f, haze: 0x6c7672 },
-		fog: { near: 30, far: 150 },
-		// (About a quarter haze at street level 30 m off; none above the rooftops.)
-		heightFog: { density: 0.0035, height: 5 },
+		// Late in the day under broken cloud: a slate-blue sky, warm low sun, and a little haze in the streets.
+		// (Cool in the shadows, warm in the light, and the colours kept: gritty by contrast and texture, not by washing them out.)
+		sky: { zenith: 0x34465e, horizon: 0x9aa3ab, ground: 0x2a2622, haze: 0x8a929a },
+		fog: { near: 34, far: 160 },
+		// (About a fifth haze at street level 30 m off; none above the rooftops.)
+		heightFog: { density: 0.0028, height: 5 },
 		toneMapping: "aces",
 		// (Bright enough that what stands in shadow still reads: the shadows stay deep, not black.)
-		exposure: 1.25,
-		fill: { sky: 0x8fa39a, ground: 0x2b2c2a, intensity: 1.0 },
-		// Low and hard, a little cold: long shadows across the street.
-		sun: { color: 0xe2ebe2, intensity: 3.3, from: [24, 17, 6] },
+		exposure: 1.3,
+		fill: { sky: 0x9fb0c8, ground: 0x3a322a, intensity: 1.0 },
+		// Low and hard, warm: long shadows across the street.
+		sun: { color: 0xffe2bd, intensity: 3.5, from: [24, 17, 6] },
 		// (Strong enough for wet ground, glass and paint to show the sky.)
 		environment: 1.1,
-		rim: { color: 0xbfd6d2, strength: 0.65 },
+		rim: { color: 0xd8e4ff, strength: 0.7 },
 		grade: {
-			slope: [1.02, 1.0, 0.96],
-			offset: [-0.006, 0.0, -0.004],
-			power: [1.08, 1.04, 1.1],
-			saturation: 0.74,
-			shadowTint: 0x1d3a36,
-			shadowTintAmount: 0.18,
-			vignette: 0.38,
-			grain: 0.06,
-			bloom: { strength: 0.22, radius: 0.4, threshold: 0.85 },
+			// A little warmth in the light, a deeper curve for contrast.
+			slope: [1.04, 1.0, 0.97],
+			offset: [-0.004, -0.002, 0.002],
+			power: [1.07, 1.06, 1.04],
+			saturation: 1.06,
+			shadowTint: 0x22324a,
+			shadowTintAmount: 0.14,
+			vignette: 0.36,
+			grain: 0.055,
+			bloom: { strength: 0.26, radius: 0.4, threshold: 0.82 },
 		},
-		mute: 0.42,
-		darken: 0.12,
+		mute: 0.16,
+		darken: 0.08,
 		overlays: {
 			words: false,
 			impactFrame: false,

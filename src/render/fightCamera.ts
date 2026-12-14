@@ -76,6 +76,30 @@ export const CHASE = {
 	/** Once there's room again it draws back out at this rate (1/s). It comes in at once. */
 	backOut: 3,
 	/**
+	 * Indoors (a floor or roof over the player's head), looking down from above is no way out: the
+	 * ceiling is there. So under a ceiling it stays low, over the shoulder, and comes in as close as the
+	 * room makes it: it looks for a ceiling this far over their chest (metres), keeps `ceilingGap` under
+	 * it, sits `indoorRise` over their chest if the ceiling leaves room (over their head, not in it),
+	 * and looks down by no more than `indoorPitch` (and no less than `indoorMinPitch`).
+	 */
+	roofProbe: 4,
+	ceilingGap: 0.35,
+	indoorRise: 0.75,
+	indoorPitch: (30 * Math.PI) / 180,
+	indoorMinPitch: (-4 * Math.PI) / 180,
+	/**
+	 * Indoors it takes itself to be this much wider either side (metres), along lines that run parallel
+	 * from beside the player: so it stays in the player's room, not off through a doorway into the next.
+	 */
+	indoorWidth: 0.3,
+	/** And however close it is, it looks at least this share of the way from the player to where it would look in the open. */
+	indoorLook: 0.7,
+	/** Indoors, a way round the player with this much room (metres) will do. */
+	indoorReach: 2.2,
+	/** How fast it takes to being under a ceiling, and out from under one (1/s). */
+	indoorIn: 8,
+	indoorOut: 2.5,
+	/**
 	 * The opponent suddenly behind the player (thrown over them, dodged past: further round than `flip`
 	 * radians): it waits `delay` seconds before swinging round to the player's back again.
 	 */
@@ -140,6 +164,10 @@ export class FightCamera {
 	private roomy = 1;
 	/** And past that: 0 at CHASE.nearest, up to 1 at CHASE.closest. */
 	private tight = 0;
+	/** How much it is under a ceiling: 0 out in the open, 1 indoors (see CHASE.roofProbe). */
+	private indoors = 0;
+	/** How far over the player's chest the ceiling is (metres; the probe's length with none). */
+	private headroom: number = CHASE.roofProbe;
 	/** The turn that is straight behind the player (it holds the last one while the fighters are on top of each other). */
 	private behind = 0;
 	/** How far round from straight behind the player it has gone to find room (radians, signed: see CHASE.aside). */
@@ -152,6 +180,7 @@ export class FightCamera {
 	private fov = 0;
 	private readonly chest: Vec3 = { x: 0, y: 0, z: 0 };
 	private readonly spot: Vec3 = { x: 0, y: 0, z: 0 };
+	private readonly beside: Vec3 = { x: 0, y: 0, z: 0 };
 	private readonly them: Vec3 = { x: 0, y: 0, z: 0 };
 	readonly target: Vec3 = { x: 0, y: 1, z: 0 };
 	readonly options: FightCameraOptions;
@@ -181,6 +210,8 @@ export class FightCamera {
 		this.arm = Number.POSITIVE_INFINITY;
 		this.roomy = 1;
 		this.tight = 0;
+		this.indoors = 0;
+		this.headroom = CHASE.roofProbe;
 		this.aside = 0;
 		this.asideFor = CHASE.hold;
 		this.flipped = 0;
@@ -239,6 +270,8 @@ export class FightCamera {
 			// Behind the player, on the far side of them from the opponent; or as near to that as there's room for.
 			if (sep > CHASE.holdWithin) this.behind = Math.atan2(-dx, -dz);
 			const shoulder = CHASE.shoulder * clamp(1 - (sep - 4) / 16, 0.4, 1);
+			// (Under a ceiling or not: that changes what it asks of the room round the player.)
+			this.underRoof(a, dt);
 			wantYaw = this.behind + this.roundWalls(a, b, this.behind, shoulder, dt);
 			// (Squeezed by a wall, it gets round to where there's room without hanging about.)
 			turnRate = Math.max(CHASE.turn * clamp(sep / 3, 0.3, 1), CHASE.squeezedTurn * (1 - this.roomy));
@@ -250,16 +283,30 @@ export class FightCamera {
 			// A car in the way: look down over it.
 			const over = this.pitchOver(a, obstacles, count);
 			wantPitch = Math.max(wantPitch, Math.min(over, CHASE.maxPitch));
-			// A wall close behind: from above, the more steeply the less room there is.
+			// A wall close behind: from above, the more steeply the less room there is. (Not under a
+			// ceiling: there is no above, so it stays low and comes in over the shoulder.)
+			const open = 1 - this.indoors;
 			wantPitch = Math.max(
 				wantPitch,
 				CHASE.pitch +
-					(CHASE.crampedPitch - CHASE.pitch) * (1 - this.roomy) +
-					(CHASE.overheadPitch - CHASE.crampedPitch) * this.tight,
+					((CHASE.crampedPitch - CHASE.pitch) * (1 - this.roomy) +
+						(CHASE.overheadPitch - CHASE.crampedPitch) * this.tight) *
+						open,
 			);
+			if (this.indoors > 0) {
+				// Over their head at the distance it has, and never higher than the ceiling lets it be.
+				const reach = Math.max(CHASE.closest, Math.min(this.distance, this.arm));
+				const slope = (rise: number) => Math.asin(clamp(rise / reach, -1, 1));
+				const over = clamp(slope(CHASE.indoorRise), CHASE.indoorMinPitch, CHASE.indoorPitch);
+				const ceiling = Math.max(CHASE.indoorMinPitch, slope(this.headroom - CHASE.ceilingGap));
+				const indoor = Math.min(Math.max(wantPitch, over), ceiling);
+				wantPitch += (indoor - wantPitch) * this.indoors;
+			}
 			// Look a little past the player (less, up close); at a knockout, at the middle of it all.
-			// (Right in on top of them, it looks at them and nothing else.)
-			const near = Math.min(sep * CHASE.lead, CHASE.maxLead) * (0.25 + 0.75 * this.roomy) * (1 - this.tight);
+			// (Right in on top of them, it looks at them and nothing else. Indoors, it still looks past them.)
+			const roomy = this.roomy + (1 - this.roomy) * this.indoors * 0.6;
+			const near =
+				Math.min(sep * CHASE.lead, CHASE.maxLead) * (0.25 + 0.75 * roomy) * (1 - this.tight * (1 - this.indoors));
 			lead = near + (sep / 2 - near) * this.ko;
 			lift = 1.3 + clamp((b.y - a.y) * 0.2, -0.8, 2) * (1 - this.ko) + ((b.y - a.y) / 2) * this.ko;
 		} else if (sep > 0.75) {
@@ -286,8 +333,9 @@ export class FightCamera {
 			const swing = waiting ? 0 : off * ease(turnRate, dt);
 			const most = this.chase ? CHASE.maxTurn * (1 + (CHASE.squeezedMaxTurn - 1) * (1 - this.roomy)) * dt : Math.PI;
 			this.yaw += clamp(swing, -most, most);
-			// (Up smartly to keep the fighter in sight, back down gently.)
-			this.pitch += (wantPitch - this.pitch) * ease(wantPitch > this.pitch ? 6 : 2, dt);
+			// (Up smartly to keep the fighter in sight, back down gently; but down smartly under a ceiling.)
+			const down = 2 + 6 * this.indoors;
+			this.pitch += (wantPitch - this.pitch) * ease(wantPitch > this.pitch ? 6 : down, dt);
 			this.shoulder += (wantShoulder - this.shoulder) * ease(3, dt);
 			const t = ease(8, dt);
 			this.target.x += (wantTarget.x - this.target.x) * t;
@@ -347,7 +395,11 @@ export class FightCamera {
 		let lz = this.target.z;
 		if (this.chase && this.sight) {
 			far = this.within(a, far, bx, by, bz, dt);
-			const share = clamp((this.arm - CHASE.closest) / (CHASE.minDistance - CHASE.closest), 0, 1);
+			// (Indoors it is low, behind their shoulder, not over their head: it can look on past them.)
+			const share = Math.max(
+				clamp((this.arm - CHASE.closest) / (CHASE.minDistance - CHASE.closest), 0, 1),
+				CHASE.indoorLook * this.indoors,
+			);
 			lx = this.chest.x + (lx - this.chest.x) * share;
 			ly = this.chest.y + (ly - this.chest.y) * share;
 			lz = this.chest.z + (lz - this.chest.z) * share;
@@ -355,6 +407,8 @@ export class FightCamera {
 			this.arm = Number.POSITIVE_INFINITY;
 			this.roomy = 1;
 			this.tight = 0;
+			this.indoors = 0;
+			this.headroom = CHASE.roofProbe;
 		}
 		camera.position.set(lx + bx * far, ly + by * far, lz + bz * far);
 		camera.lookAt(lx, ly, lz);
@@ -381,7 +435,9 @@ export class FightCamera {
 		them.x = b.x;
 		them.y = b.y + 1.3;
 		them.z = b.z;
-		const reach = Math.min(this.distance, CHASE.minDistance * 1.2);
+		// (Indoors it asks for less: a room never has the room the street has, and going round the player
+		// to the longest way across it would lose the opponent off the side of the picture.)
+		const reach = Math.min(this.distance, this.indoors > 0.5 ? CHASE.indoorReach : CHASE.minDistance * 1.2);
 		const horiz = Math.cos(this.pitch) * reach;
 		const rise = Math.sin(this.pitch) * reach;
 		/**
@@ -424,6 +480,34 @@ export class FightCamera {
 	}
 
 	/**
+	 * Is there a ceiling over the player (a floor slab, a roof)? Eases `indoors`
+	 * toward 1 if so, and keeps `headroom`, how far over their chest it is.
+	 */
+	private underRoof(a: Vec3, dt: number): void {
+		const sight = this.sight;
+		let want = 0;
+		let headroom: number = CHASE.roofProbe;
+		if (sight) {
+			const chest = this.chest;
+			chest.x = a.x;
+			chest.y = a.y + 1.3;
+			chest.z = a.z;
+			const up = this.spot;
+			up.x = a.x;
+			up.y = chest.y + CHASE.roofProbe;
+			up.z = a.z;
+			const clear = sight(chest, up);
+			if (clear < 1) {
+				want = 1;
+				headroom = clear * CHASE.roofProbe;
+			}
+		}
+		this.headroom = headroom;
+		if (!this.snapped) this.indoors = want;
+		this.indoors += (want - this.indoors) * ease(want > this.indoors ? CHASE.indoorIn : CHASE.indoorOut, dt);
+	}
+
+	/**
 	 * Walls are solid to the chase view: how far back it may sit (no more
 	 * than `far`) with nothing standing between it and its fighter. It comes
 	 * in at once and draws back out gently; `roomy` follows how cramped it is.
@@ -443,6 +527,19 @@ export class FightCamera {
 			this.spot.y = this.target.y + by * far;
 			this.spot.z = this.target.z + bz * far + sz * side;
 			clear = Math.min(clear, sight(chest, this.spot));
+		}
+		// Indoors, wider, and from beside the player: a doorway is not room enough for it.
+		if (this.indoors > 0.5) {
+			const wide = (CHASE.width + CHASE.indoorWidth) / CHASE.width;
+			for (const side of [-1, 1]) {
+				this.beside.x = chest.x + sx * side * wide;
+				this.beside.y = chest.y;
+				this.beside.z = chest.z + sz * side * wide;
+				this.spot.x = this.target.x + bx * far + sx * side * wide;
+				this.spot.y = this.target.y + by * far;
+				this.spot.z = this.target.z + bz * far + sz * side * wide;
+				clear = Math.min(clear, sight(this.beside, this.spot));
+			}
 		}
 		const whole = Math.hypot(
 			this.target.x + bx * far - chest.x,

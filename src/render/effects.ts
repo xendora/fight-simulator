@@ -193,6 +193,9 @@ const BLANK: Readonly<Mote> = blank();
 
 /** Dust off the street and masonry (grey-brown), and the smoke of a fire (near black). */
 const DUST = 0x766d61;
+
+/** The camera rolling with a heavy blow: from how strong a blow (0..1), how far at most (radians), how fast it swings back (rad/s) and settles (1/s). */
+const ROLL = { from: 0.6, most: 0.045, swing: 11, settle: 5.5 };
 const SMOKE = 0x3a3531;
 const UP_A_LITTLE: Vec3 = { x: 0, y: 0.5, z: 0 };
 
@@ -761,6 +764,12 @@ export class Effects {
 	private readonly spareBursts = new Map<BurstStyle, Burst[]>();
 	private readonly spareMarks: Record<GroundMark["kind"], GroundMark[]> = { wave: [], crater: [] };
 	private shake = 0;
+	/**
+	 * The camera rolling with a heavy blow, as a hand-held one would: how far (radians, signed, at its
+	 * strongest) and how long ago it started (seconds). It swings back and settles (`update`).
+	 */
+	private roll = 0;
+	private rolled = 0;
 	private readonly rayGeo = new THREE.PlaneGeometry(0.06, 1);
 	private readonly coreGeo = new THREE.CircleGeometry(0.5, 20);
 	private readonly ringGeo = new THREE.RingGeometry(0.42, 0.5, 32);
@@ -810,6 +819,7 @@ export class Effects {
 						);
 						this.impact(e.point, e.strength);
 					}
+					if (e.strength >= ROLL.from) this.tilt(e.strength, e.attacker === 0 ? 1 : -1);
 					if (sim.fighters[e.victim].koed) break;
 					this.spawn(
 						e.point,
@@ -818,6 +828,14 @@ export class Effects {
 						this.way(sim, e.attacker, e.victim),
 					);
 					this.kick(0.08 + e.strength * 0.22 + (e.counter ? 0.1 : 0));
+					// A heavy blow shakes the dust off them, and the air it pushes raises a ring of it round their feet.
+					if (this.grit && e.strength >= 0.7) {
+						const v = sim.fighters[e.victim];
+						const dir = this.way(sim, e.attacker, e.victim);
+						this.grit.dust(e.point, Math.round(2 + 4 * e.strength), 0.45, 3 + 3 * e.strength, DUST, 0.32, 0.5, dir);
+						// (Only with their feet on the ground, or only just off it: a blow in the air raises nothing.)
+						if (v.grounded || v.airTicks < 4) this.grit.ring(v.pos, 1 + 1.6 * e.strength, 0.35 + 0.4 * e.strength);
+					}
 					break;
 				case "block":
 					this.spawn(e.point, STYLES.block, 0.8 + e.strength * 0.5, this.way(sim, e.attacker, e.victim));
@@ -826,6 +844,7 @@ export class Effects {
 				case "parry":
 					this.spawn(e.point, STYLES.parry, 1);
 					this.kick(0.18);
+					this.tilt(0.6, e.attacker === 0 ? -1 : 1);
 					break;
 				case "grabbed":
 					this.spawn(e.point, STYLES.block, 0.7);
@@ -1008,6 +1027,15 @@ export class Effects {
 
 	private kick(amount: number): void {
 		this.shake = Math.min(0.7, Math.max(this.shake, amount));
+	}
+
+	/** Roll the camera with a heavy blow (strength 0..1), one way or the other. A bigger one takes over. */
+	private tilt(strength: number, way: number): void {
+		const amount = ROLL.most * Math.min(1, (strength - ROLL.from * 0.5) / (1 - ROLL.from * 0.5)) * way;
+		const now = this.roll * Math.exp(-ROLL.settle * this.rolled);
+		if (Math.abs(amount) < Math.abs(now)) return;
+		this.roll = amount;
+		this.rolled = 0;
 	}
 
 	private spawn(at: Vec3, style: BurstStyle, scale: number, dir: Vec3 | null = null): void {
@@ -1215,6 +1243,13 @@ export class Effects {
 		for (const b of this.bursts) if (b.age >= b.life) this.retire(b);
 		this.bursts = this.bursts.filter((b) => b.age < b.life);
 
+		// The roll: over to one side, a little back past level, and settled, in a fraction of a second.
+		if (this.roll !== 0) {
+			this.rolled += dt;
+			const left = Math.exp(-ROLL.settle * this.rolled);
+			if (left < 0.01) this.roll = 0;
+			else camera.rotateZ(this.roll * left * Math.cos(ROLL.swing * this.rolled));
+		}
 		if (this.shake > 0.001 && dt > 0) {
 			const s = this.shake;
 			camera.position.x += (Math.random() - 0.5) * s;
@@ -1247,5 +1282,6 @@ export class Effects {
 		this.numbers.clear();
 		this.grit?.clear();
 		this.shake = 0;
+		this.roll = 0;
 	}
 }
