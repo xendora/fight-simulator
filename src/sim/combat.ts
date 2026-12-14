@@ -4,6 +4,7 @@ import { FLOW, SPRINT } from "../content/flow";
 import { GRAB, grabFrames } from "../content/grabs";
 import {
 	type AttackButton,
+	hasMove,
 	MOVES,
 	type MoveDef,
 	type MoveId,
@@ -110,6 +111,8 @@ export function starterFor(
 	moveZ: number,
 ): MoveId | null {
 	if (!f.grounded) return f.airMoves >= MAX_AIR_MOVES ? null : STARTERS.air[button];
+	// Running (a strike now would carry the run): the running strikes, whatever the stick.
+	if (runUp(f) > 0) return STARTERS.run[button];
 	return STARTERS.ground[button][stickToward(f, opp, moveX, moveZ)];
 }
 
@@ -246,7 +249,8 @@ export function decide(f: FighterState, opp: FighterState, input: InputFrame, ct
 			const allHit = a.connected && a.hits >= (move.hits ?? 1);
 			const canCancel = a.frame >= (move.cancelFrom ?? move.startup) && (allHit || afterActive);
 			if (canCancel && b && (b.button === "Punch" || b.button === "Kick")) {
-				const next = move.cancels?.find((c) => c.button === b.button);
+				// (Another hero's own move isn't there to follow up with: see MoveDef.only.)
+				const next = move.cancels?.find((c) => c.button === b.button && hasMove(f.def.moveset, c.to));
 				if (next && (!MOVES[next.to].air || !f.grounded)) {
 					startMove(f, next.to, ctx, opp);
 					break;
@@ -466,7 +470,8 @@ function chaseJump(f: FighterState, opp: FighterState): void {
 /** A strike started from neutral: ground ones can be charged by holding the button. */
 function startStarter(f: FighterState, id: MoveId, button: AttackButton, ctx: CombatContext, opp?: FighterState): void {
 	startMove(f, id, ctx, opp);
-	if (f.grounded && !MOVES[id].air) f.action.chargeButton = button;
+	// (The running strikes go as they are: there's no stopping mid-stride to gather.)
+	if (f.grounded && !MOVES[id].air && id !== STARTERS.run[button]) f.action.chargeButton = button;
 }
 
 /**
@@ -1107,6 +1112,7 @@ function applyHit({ attacker, victim, move, point }: Contact, counter: boolean, 
 		point,
 		strength,
 		runUp: attacker.action.runUp,
+		ender: (move.cancels ?? []).every((c) => !hasMove(attacker.def.moveset, c.to)),
 	});
 }
 

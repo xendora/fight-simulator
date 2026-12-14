@@ -5,9 +5,10 @@ import { MOVES, type MoveId } from "../content/moves";
 import { CHARGE, CLAP, POUNCE, STOMP, TEAR } from "../content/power";
 import { THROW } from "../content/props";
 import { type ActionKind, type FighterState, fullJumpTicks } from "../sim/fighter";
-import { GRAB_ANIMS, type Key, MOVE_ANIMS, sampleKeys, strikingLimb } from "./moveAnims";
-import { clonePose, copyPose, lerpPose, type Pose } from "./pose";
+import { GRAB_ANIMS, type Key, type Limb, MOVE_ANIMS, sampleKeys, strikingLimb } from "./moveAnims";
+import { clonePose, copyPose, lerpPose, type P3, type Pose } from "./pose";
 import { POSES } from "./poses";
+import { BODY, type Joints, newJoints, solveSkeleton } from "./skeleton";
 
 /** Distance covered in one full running cycle (two steps), standard body. */
 const STRIDE = 1.7;
@@ -50,6 +51,49 @@ const DEG = Math.PI / 180;
 const MIN_REACTION = 0.42;
 /** Frames over which a strike's hand or foot leaves the spot it hit. */
 const CONTACT_FADE = 8;
+/**
+ * The most a strike's contact moves the whole body (standard body, m): to put a head or a
+ * shoulder on the spot, or an elbow or knee that couldn't get there from where its shoulder
+ * or hip is. Further than this and the strike is drawn a little short, rather than the body leaping.
+ */
+const CONTACT_BODY = 0.3;
+/** The most of that which may be backward (the spot nearer than the strike reaches to). */
+const CONTACT_BACK = 0.1;
+/** After the freeze, a spot this far from where the move has the joint is let go of altogether (m)... */
+const CONTACT_LET_GO = 0.55;
+/** ...easing off over this much nearer. */
+const CONTACT_EASE_OFF = 0.3;
+/** The most it moves a hand or foot to bring the elbow or knee before it onto the spot. */
+const CONTACT_LIMB = 0.35;
+type End = "handL" | "handR" | "footL" | "footR";
+interface Striker {
+	/** The joint of the skeleton that lands. */
+	joint: keyof Joints;
+	/**
+	 * How far it stops short of the spot (standard body, m): about as far as its surface is from
+	 * the joint. (Less for the head: the spot is on the chest's surface, in front of the face.)
+	 */
+	round: number;
+	/** The pose's target that carries it (a hand or foot). */
+	end?: End;
+	/** For an elbow or knee, the joint it swings from, and the bone between. */
+	root?: keyof Joints;
+	bone?: number;
+}
+/** What lands, for each striking part. */
+const STRIKERS: Readonly<Record<Limb, Striker>> = {
+	fistL: { joint: "fistL", round: 0, end: "handL" },
+	fistR: { joint: "fistR", round: 0, end: "handR" },
+	footL: { joint: "ankleL", round: 0, end: "footL" },
+	footR: { joint: "ankleR", round: 0, end: "footR" },
+	elbowL: { joint: "elbowL", round: 0.05, end: "handL", root: "shoulderL", bone: BODY.upperArm },
+	elbowR: { joint: "elbowR", round: 0.05, end: "handR", root: "shoulderR", bone: BODY.upperArm },
+	kneeL: { joint: "kneeL", round: 0.06, end: "footL", root: "hipL", bone: BODY.thigh },
+	kneeR: { joint: "kneeR", round: 0.06, end: "footR", root: "hipR", bone: BODY.thigh },
+	head: { joint: "head", round: 0.05 },
+	shoulderL: { joint: "shoulderL", round: 0.05 },
+	shoulderR: { joint: "shoulderR", round: 0.05 },
+};
 /** Fastest a hand or foot moves in the body's own frame (m/s): a hard kick's foot is about this fast. */
 const LIMB_SPEED = 15;
 /** The same outside strikes and hit reactions (moving about, jumping, landing): brisk, never a flick. */
@@ -134,6 +178,17 @@ export class Animator {
 	private pitchTo = 0;
 	private rawPitch = 0;
 	private pitchNow = 0;
+	/** The target pose solved, for finding where its elbow, knee, head or shoulder is (never drawn). */
+	private readonly probe: Joints = newJoints();
+	/** The target's hands, feet and hips before a contact moved them. */
+	private readonly unmoved: Record<(typeof LIMITED)[number], P3> = {
+		hip: [0, 0, 0],
+		handL: [0, 0, 0],
+		handR: [0, 0, 0],
+		footL: [0, 0, 0],
+		footR: [0, 0, 0],
+	};
+	private readonly turned: P3 = [0, 0, 0];
 
 	update(f: Readonly<FighterState>, alpha: number, dt: number): Pose {
 		this.time += dt;
@@ -154,7 +209,8 @@ export class Animator {
 		this.rawPitch = this.target.bodyPitch;
 
 		// A throw's path is already smooth; following it loosely would just lag behind it.
-		const exact = onPath(f.action);
+		// (Not while still frozen on the blow that sent them flying: see `struckStill`.)
+		const exact = onPath(f.action) && !this.struckStill(f);
 		const k = exact ? 60 : (FOLLOW[f.action.kind] ?? 20);
 		// A strike started out of another (a string, a cancel) or from standing eases into its
 		// wind-up over its first frames: the whole body setting off at full rate in one frame is a jolt.
@@ -428,10 +484,8 @@ export class Animator {
 				copyPose(t, POSES.parryWhiff);
 				break;
 			case "hitstun": {
-				const high = (f.lastHit?.height ?? 1.5) > 1.25 * bodyScale(f.def);
-				const hurt = high ? POSES.hitHigh : POSES.hitBody;
 				const back = a.duration > 0 ? Math.max(0, (frame / a.duration - 0.6) / 0.4) : 0;
-				lerpPose(t, hurt, POSES.guard, smooth(Math.min(1, back)));
+				lerpPose(t, this.struck(f), POSES.guard, smooth(Math.min(1, back)));
 				break;
 			}
 			case "stunned": {
@@ -448,6 +502,11 @@ export class Animator {
 			case "launched": {
 				if (a.spinTo !== undefined) {
 					this.thrown(f, frame);
+					break;
+				}
+				if (this.struckStill(f)) {
+					// Frozen on the blow that sends them: rocked by it where they stood, so it's seen to land.
+					this.struck(f);
 					break;
 				}
 				// Tip over backward through the flight, timed to land flat as they touch down; arms flailing.
@@ -624,9 +683,9 @@ export class Animator {
 	}
 
 	/**
-	 * A strike that connected: put the striking fist or foot on the spot it hit,
-	 * through the freeze, then let the move's own keys take it back. (The hit
-	 * itself is decided against a padded body; this makes it look like contact.)
+	 * A strike that connected: put what struck (a fist or foot, an elbow, a knee, the head,
+	 * a shoulder) on the spot it hit, through the freeze, then let the move's own keys take it
+	 * back. (The hit itself is decided against a padded body; this makes it look like contact.)
 	 */
 	private reachContact(f: Readonly<FighterState>, a: FighterState["action"], frame: number): void {
 		const at = a.strikeAt;
@@ -645,24 +704,170 @@ export class Animator {
 		const rx = (wx * c - wz * sn) / s;
 		const ry = (at.y - f.pos.y) / s;
 		const rz = (wx * sn + wz * c) / s;
-		// ...then undo the body's spin and tilt about the hips, which the skeleton applies to hand and foot targets.
-		const py = t.hip[1];
-		const pz = t.hip[2];
-		const x0 = rx;
-		const y0 = ry - py - t.lift;
-		const z0 = rz - pz;
+		const striker = STRIKERS[strikingLimb(a.move as MoveId)];
+		if (striker.end && !striker.root) {
+			// A fist or foot is a target itself: put it there. (The skeleton turns and tilts hand and
+			// foot targets with the body about the hips, so that's undone first.)
+			const py = t.hip[1];
+			const pz = t.hip[2];
+			const u = this.unturn(rx, ry - py - t.lift, rz - pz);
+			const v = t[striker.end];
+			v[0] += (u[0] - v[0]) * w;
+			v[1] += (u[1] + py - v[1]) * w;
+			v[2] += (u[2] + pz - v[2]) * w;
+			return;
+		}
+		// (The joint is the middle of the elbow, knee, head or shoulder: it stops short of the spot by
+		// as much as there is of it, back the way it came, so its surface is what touches.)
+		const back = striker.round / (Math.hypot(rx, rz) || 1);
+		this.landJoint(striker, rx - rx * back, ry, rz - rz * back, f.def.look.bulk, w, f.hitStop > 0);
+	}
+
+	/**
+	 * Bring an elbow, a knee, the head or a shoulder onto a spot (rig space) by moving what
+	 * carries it: the body (hips and hands) for the head and a shoulder, and for an elbow or
+	 * knee the hand or foot beyond it, with the body following only as far as the spot is out
+	 * of reach of the shoulder or hip it swings from. Solved a few times over, as a limb's
+	 * middle doesn't follow its end one for one. Then all of it weighed by `w`.
+	 */
+	private landJoint(
+		striker: Striker,
+		cx: number,
+		cy: number,
+		cz: number,
+		bulk: number,
+		weight: number,
+		frozen: boolean,
+	): void {
+		const t = this.target;
+		let w = weight;
+		for (const key of LIMITED) {
+			const o = this.unmoved[key];
+			const v = t[key];
+			o[0] = v[0];
+			o[1] = v[1];
+			o[2] = v[2];
+		}
+		let bx = 0;
+		let by = 0;
+		let bz = 0;
+		for (let i = 0; i < 4; i++) {
+			this.probe.settled = false;
+			const j = solveSkeleton(t, bulk, this.probe);
+			const p = j[striker.joint] as { x: number; y: number; z: number };
+			const dx = cx - p.x;
+			const dy = cy - p.y;
+			const dz = cz - p.z;
+			if (i === 0 && !frozen) {
+				// Out of the freeze, both bodies move on: as the spot falls further behind where the
+				// move would have the joint, it's let go of, rather than the limb dragged back to it.
+				const off = Math.hypot(dx, dy, dz);
+				w *= Math.min(1, Math.max(0, (CONTACT_LET_GO - off) / CONTACT_EASE_OFF));
+				if (w <= 0) return;
+			}
+			let mx = dx;
+			let my = dy;
+			let mz = dz;
+			if (striker.root && striker.bone) {
+				const r = j[striker.root] as { x: number; y: number; z: number };
+				const ex = cx - r.x;
+				const ey = cy - r.y;
+				const ez = cz - r.z;
+				const d = Math.hypot(ex, ey, ez);
+				const reach = striker.bone * 0.97;
+				const k = d > reach ? 1 - reach / d : 0;
+				mx = ex * k;
+				my = ey * k;
+				mz = ez * k;
+			}
+			// The body goes no further in all than CONTACT_BODY, and hardly back at all: a spot
+			// it has gone on past (still lunging after the blow) is let go, not pulled back to.
+			let nx = bx + mx;
+			let ny = by + my;
+			let nz = Math.max(-CONTACT_BACK, bz + mz);
+			const n = Math.hypot(nx, ny, nz);
+			if (n > CONTACT_BODY) {
+				nx *= CONTACT_BODY / n;
+				ny *= CONTACT_BODY / n;
+				nz *= CONTACT_BODY / n;
+			}
+			mx = nx - bx;
+			my = ny - by;
+			mz = nz - bz;
+			bx = nx;
+			by = ny;
+			bz = nz;
+			const m = this.unturn(mx, my, mz);
+			for (const key of LIMITED) {
+				// (The hips carry the hands, and a knee's foot; the other foot stays planted.)
+				if ((key === "footL" || key === "footR") && key !== striker.end) continue;
+				const v = t[key];
+				v[0] += m[0];
+				v[1] += m[1];
+				v[2] += m[2];
+			}
+			if (striker.end) {
+				// The rest of the way by the hand or foot.
+				const e = this.unturn(dx - mx, dy - my, dz - mz);
+				const v = t[striker.end];
+				v[0] += e[0];
+				v[1] += e[1];
+				v[2] += e[2];
+			}
+		}
+		if (striker.end) {
+			// A hand or foot goes no further than the body did and CONTACT_LIMB besides.
+			const o = this.unmoved[striker.end];
+			const v = t[striker.end];
+			const most = Math.hypot(bx, by, bz) + CONTACT_LIMB;
+			const d = Math.hypot(v[0] - o[0], v[1] - o[1], v[2] - o[2]);
+			if (d > most) {
+				for (let k = 0; k < 3; k++) v[k] = (o[k] as number) + ((v[k] as number) - (o[k] as number)) * (most / d);
+			}
+		}
+		for (const key of LIMITED) {
+			const o = this.unmoved[key];
+			const v = t[key];
+			for (let k = 0; k < 3; k++) v[k] = (o[k] as number) + ((v[k] as number) - (o[k] as number)) * w;
+		}
+	}
+
+	/** A direction in the rig's frame, in the pose's own: the body's spin and tilt (as the target has them) undone. */
+	private unturn(x: number, y: number, z: number): P3 {
+		const t = this.target;
 		const sp = -t.spin * DEG;
-		const x1 = x0 * Math.cos(sp) + z0 * Math.sin(sp);
-		const z1 = -x0 * Math.sin(sp) + z0 * Math.cos(sp);
+		const x1 = x * Math.cos(sp) + z * Math.sin(sp);
+		const z1 = -x * Math.sin(sp) + z * Math.cos(sp);
 		const pt = -t.bodyPitch * DEG;
-		const y2 = y0 * Math.cos(pt) - z1 * Math.sin(pt);
-		const z2 = y0 * Math.sin(pt) + z1 * Math.cos(pt);
-		const limb = strikingLimb(a.move as MoveId);
-		const key = limb === "fistL" ? "handL" : limb === "fistR" ? "handR" : limb;
-		const v = t[key];
-		v[0] += (x1 - v[0]) * w;
-		v[1] += (y2 + py - v[1]) * w;
-		v[2] += (z2 + pz - v[2]) * w;
+		const o = this.turned;
+		o[0] = x1;
+		o[1] = y * Math.cos(pt) - z1 * Math.sin(pt);
+		o[2] = y * Math.sin(pt) + z1 * Math.cos(pt);
+		return o;
+	}
+
+	/** Rocked by a blow, high or to the body (into the target, and returned). */
+	private struck(f: Readonly<FighterState>): Pose {
+		const high = (f.lastHit?.height ?? 1.5) > 1.25 * bodyScale(f.def);
+		return copyPose(this.target, high ? POSES.hitHigh : POSES.hitBody);
+	}
+
+	/**
+	 * Sent flying from their feet, and still in the freeze of the blow that did it. The flight
+	 * starts when the freeze ends: until then they're drawn struck where they stand, or they'd
+	 * be laid back out of reach of the fist, foot, knee or head before it was seen to land.
+	 * (Not a body already tumbling in a juggle: that carries straight on.)
+	 */
+	private struckStill(f: Readonly<FighterState>): boolean {
+		const a = f.action;
+		return (
+			a.kind === "launched" &&
+			f.hitStop > 0 &&
+			a.frame === 0 &&
+			a.spinTo === undefined &&
+			a.rocketProps === undefined &&
+			Math.abs(this.flightFrom) < 20
+		);
 	}
 
 	/** Blend between the key poses around this frame. */

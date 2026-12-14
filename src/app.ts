@@ -202,7 +202,8 @@ export class App {
 	private lineup(): [FighterDef, FighterDef] {
 		const [a, b] = this.fighterDefs;
 		const playing = this.mode === "match" || this.mode === "trial" || this.mode === "training";
-		const swap = this.mode === "match" && this.playerHero === 1;
+		// (A trial is played as the hero whose trials were chosen.)
+		const swap = (this.mode === "match" || this.mode === "trial") && this.playerHero === 1;
 		const [mine, theirs] = swap ? [b, a] : [a, b];
 		const me = playing ? wearing(mine, this.suits.get(mine.name)) : mine;
 		return [me, this.mode === "match" && this.foe ? opponentDef(this.foe) : theirs];
@@ -412,6 +413,8 @@ export class App {
 			this.replayState = "none";
 			this.slow.reset();
 			this.tally.reset(this.match ? INTRO_TICKS : 0);
+			// (Only the player's own hero's strings count as played whole.)
+			this.tally.moveset = next.fighters[0].def.moveset;
 			if (this.trial) this.trial = new TrialRun(this.trial.path);
 			this.restartIn = -1;
 			this.loop.reset();

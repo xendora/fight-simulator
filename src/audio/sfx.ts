@@ -1,5 +1,5 @@
 import { bodyScale } from "../content/fighters";
-import { MOVES, type MoveId } from "../content/moves";
+import { KICKING_PARTS, MOVES, type MoveId } from "../content/moves";
 import { PROP_SPECS } from "../content/props";
 import type { SimEvent } from "../sim/events";
 import type { Sim } from "../sim/sim";
@@ -218,9 +218,13 @@ export class Sfx {
 					break;
 				}
 				case "hit": {
-					const kick = /kick|sweep|tail/i.test(e.move);
+					const part = e.move in MOVES ? MOVES[e.move as MoveId].part : undefined;
 					if (e.move === "thrownProp" || e.move === "wallSlam") synth.thud(locate(e.point), e.strength);
-					else synth.hit(locate(e.point), e.strength, e.counter, kick);
+					else if (part === "head" || part === "shoulder") {
+						// A head or a shoulder: the whole weight behind it, so a low smack and a dull thud under it, no crack.
+						synth.hit(locate(e.point), e.strength * 0.85, e.counter, true);
+						synth.thud(locate(e.point), e.strength);
+					} else synth.hit(locate(e.point), e.strength, e.counter, part !== undefined && KICKING_PARTS.has(part));
 					break;
 				}
 				case "block":

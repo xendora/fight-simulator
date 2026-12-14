@@ -6,7 +6,7 @@ import type { ArenaDef } from "../src/content/arena";
 import { testArena } from "../src/content/arena";
 import { cityArena } from "../src/content/city";
 import { bodyScale, type FighterDef, heroes } from "../src/content/fighters";
-import { MOVES, type MoveId } from "../src/content/moves";
+import { MOVES, type MoveId, type StrikePart } from "../src/content/moves";
 import { FighterAI } from "../src/sim/ai/fighterAI";
 import type { SimEvent } from "../src/sim/events";
 import { ACTION_BUFFER_TICKS, type FighterState } from "../src/sim/fighter";
@@ -112,6 +112,16 @@ const LIMBS = ["fistL", "fistR", "ankleL", "ankleR", "elbowL", "elbowR", "kneeL"
 const CORE = ["head", "chest", "pelvis"] as const;
 const TORSO = ["pelvis", "abs", "chest", "head"] as const;
 const ALL = [...LIMBS, ...TORSO] as const;
+/** The joints that stand for each part a strike lands with (either side's). */
+const STRIKERS: Readonly<Record<StrikePart, readonly (keyof Joints)[]>> = {
+	fist: ["fistL", "fistR"],
+	foot: ["ankleL", "ankleR"],
+	elbow: ["elbowL", "elbowR"],
+	knee: ["kneeL", "kneeR"],
+	head: ["head"],
+	shoulder: ["shoulderL", "shoulderR"],
+};
+const SHOULDERS = ["shoulderL", "shoulderR"] as const;
 /** Contact is between bodies on purpose in these. */
 /** Being hit, launched, dazed: the first frames snap on purpose. */
 const REACTIONS = new Set([
@@ -125,6 +135,11 @@ const REACTIONS = new Set([
 	"pounceMount",
 ]);
 const HANDS_ON = new Set(["hold", "held", "throw", "takedown", "legSmash", "pounceMount", "pounce", "grab"]);
+/** A head or shoulder strike that has landed: the bodies meet on purpose (the head or shoulder on the other). */
+const butting = (f: Readonly<FighterState>) =>
+	f.action.kind === "attack" &&
+	f.action.connected &&
+	(MOVES[f.action.move as MoveId].part === "head" || MOVES[f.action.move as MoveId].part === "shoulder");
 
 type P = { x: number; y: number; z: number };
 
@@ -364,6 +379,7 @@ export async function spar(o: SparOptions): Promise<MatchResult> {
 				const j = joints[i] as Joints;
 				const w = world[i] as Record<string, P>;
 				for (const n of ALL) w[n] = toWorld(j[n], f, shift[i] as P);
+				for (const n of SHOULDERS) w[n] = toWorld(j[n], f, shift[i] as P);
 				// (When the whole drawn body has been moved clear of something, say so: that's the cause to look at.)
 				const cleared = (who: number) => {
 					const sh = shift[who] as P;
@@ -404,7 +420,8 @@ export async function spar(o: SparOptions): Promise<MatchResult> {
 				prevWorld[i] = { ...w };
 				prevAction[i] = f.action;
 			}
-			// Hits that don't touch: the closest the striking hand or foot gets to the body during the freeze.
+			// Hits that don't touch: the closest what struck (the move's own part, the side nearer the hit)
+			// gets to the body during the freeze.
 			for (const e of events) {
 				if (e.type !== "hit" && e.type !== "block") continue;
 				if (!(e.move in MOVES)) continue;
@@ -423,9 +440,10 @@ export async function spar(o: SparOptions): Promise<MatchResult> {
 				const h = contacts[c] as (typeof contacts)[number];
 				const wa = world[h.a] as Record<string, P>;
 				const wv = world[h.v] as Record<string, P>;
-				let striker = wa.fistR as P;
+				const part = STRIKERS[MOVES[h.move as MoveId].part];
+				let striker = wa[part[0] as string] as P;
 				let near = Number.POSITIVE_INFINITY;
-				for (const n of LIMBS) {
+				for (const n of part) {
 					const d = dist3(wa[n] as P, h.point);
 					if (d < near) {
 						near = d;
@@ -451,7 +469,7 @@ export async function spar(o: SparOptions): Promise<MatchResult> {
 			}
 			// Bodies drawn inside each other.
 			const [a, b] = sim.fighters;
-			if (!HANDS_ON.has(a.action.kind) && !HANDS_ON.has(b.action.kind)) {
+			if (!HANDS_ON.has(a.action.kind) && !HANDS_ON.has(b.action.kind) && !butting(a) && !butting(b)) {
 				let closest = Number.POSITIVE_INFINITY;
 				const w0 = world[0] as Record<string, P>;
 				const w1 = world[1] as Record<string, P>;

@@ -1,3 +1,5 @@
+import type { Moveset } from "./fighters";
+
 /**
  * Every attack as data. Frame counts are simulation ticks (60 a second).
  * Positions are metres in the attacker's frame, for a standard 1.8 m body:
@@ -27,10 +29,30 @@ export type MoveId =
 	| "axeKick"
 	| "dragonTail"
 	| "spinHookKick"
-	| "meteorFist";
+	| "meteorFist"
+	| "batteringRam"
+	| "cometKnee"
+	| "ramsHead"
+	| "turningElbow"
+	| "risingKnee"
+	| "anvilElbow"
+	| "avalanche"
+	| "stoneBrow"
+	| "twinComet"
+	| "scissorKnee";
 
 export type AttackButton = "Punch" | "Kick";
 export type V3 = readonly [number, number, number];
+
+/**
+ * The part of the body a strike lands with. Only the views read it (where the
+ * strike is drawn touching, what glows and trails, how it sounds): to the
+ * simulation a strike is its hitbox, whatever hits.
+ */
+export type StrikePart = "fist" | "foot" | "elbow" | "knee" | "head" | "shoulder";
+
+/** Whether a part is swung like a kick (sounds, score) or like a punch. */
+export const KICKING_PARTS: ReadonlySet<StrikePart> = new Set(["foot", "knee"]);
 
 export interface Hitbox {
 	/** Centre on the first active frame. */
@@ -45,6 +67,10 @@ export interface MoveDef {
 	name: string;
 	/** Named kung fu technique, announced when it starts. */
 	technique?: string;
+	/** What lands: a fist, a foot, an elbow, a knee, the head or a shoulder. */
+	part: StrikePart;
+	/** Only a fighter with this set of moves has it (see `FighterDef.moveset`); everyone else, never. */
+	only?: Moveset;
 	/** Performed in the air; ends early on landing. */
 	air?: boolean;
 	startup: number;
@@ -96,6 +122,7 @@ export const MOVES: Readonly<Record<MoveId, MoveDef>> = {
 	// Fists: jab → cross → hook → uppercut.
 	jab: m({
 		id: "jab",
+		part: "fist",
 		name: "Jab",
 		startup: 5,
 		active: 3,
@@ -114,6 +141,7 @@ export const MOVES: Readonly<Record<MoveId, MoveDef>> = {
 	}),
 	cross: m({
 		id: "cross",
+		part: "fist",
 		name: "Cross",
 		startup: 7,
 		active: 3,
@@ -132,6 +160,7 @@ export const MOVES: Readonly<Record<MoveId, MoveDef>> = {
 	}),
 	hook: m({
 		id: "hook",
+		part: "fist",
 		name: "Hook",
 		startup: 8,
 		active: 3,
@@ -150,6 +179,7 @@ export const MOVES: Readonly<Record<MoveId, MoveDef>> = {
 	}),
 	uppercut: m({
 		id: "uppercut",
+		part: "fist",
 		name: "Uppercut",
 		startup: 9,
 		active: 4,
@@ -168,6 +198,7 @@ export const MOVES: Readonly<Record<MoveId, MoveDef>> = {
 	// Legs.
 	frontKick: m({
 		id: "frontKick",
+		part: "foot",
 		name: "Front kick",
 		startup: 8,
 		active: 3,
@@ -179,10 +210,14 @@ export const MOVES: Readonly<Record<MoveId, MoveDef>> = {
 		knockback: [6, 0],
 		hitbox: { at: [0.1, 0.95, 0.88], radius: 0.3 },
 		lunge: { speed: 2, from: 0, to: 8 },
-		cancels: [{ button: "Kick", to: "roundhouse" }],
+		cancels: [
+			{ button: "Kick", to: "roundhouse" },
+			{ button: "Punch", to: "stoneBrow" },
+		],
 	}),
 	roundhouse: m({
 		id: "roundhouse",
+		part: "foot",
 		name: "Roundhouse",
 		startup: 10,
 		active: 4,
@@ -201,6 +236,7 @@ export const MOVES: Readonly<Record<MoveId, MoveDef>> = {
 	}),
 	sweep: m({
 		id: "sweep",
+		part: "foot",
 		name: "Sweep",
 		startup: 10,
 		active: 4,
@@ -212,12 +248,16 @@ export const MOVES: Readonly<Record<MoveId, MoveDef>> = {
 		knockback: [2, 5],
 		knockdown: true,
 		hitbox: { at: [-0.7, 0.2, 0.45], to: [0.2, 0.2, 0.95], radius: 0.34 },
-		cancels: [{ button: "Kick", to: "dragonTail" }],
+		cancels: [
+			{ button: "Kick", to: "dragonTail" },
+			{ button: "Punch", to: "anvilElbow" },
+		],
 	}),
 
 	// Kung fu: chains that turn into named techniques.
 	tigerPalm: m({
 		id: "tigerPalm",
+		part: "fist",
 		name: "Tiger Palm",
 		technique: "Tiger Palm",
 		startup: 11,
@@ -230,10 +270,14 @@ export const MOVES: Readonly<Record<MoveId, MoveDef>> = {
 		knockback: [7, 0],
 		hitbox: { at: [0, 1.3, 0.82], radius: 0.32 },
 		lunge: { speed: 5, from: 4, to: 12 },
-		cancels: [{ button: "Kick", to: "whirlwindKick" }],
+		cancels: [
+			{ button: "Kick", to: "whirlwindKick" },
+			{ button: "Punch", to: "turningElbow" },
+		],
 	}),
 	whirlwindKick: m({
 		id: "whirlwindKick",
+		part: "foot",
 		name: "Whirlwind Kick",
 		technique: "Whirlwind Kick",
 		startup: 12,
@@ -250,6 +294,7 @@ export const MOVES: Readonly<Record<MoveId, MoveDef>> = {
 	}),
 	risingDragon: m({
 		id: "risingDragon",
+		part: "fist",
 		name: "Rising Dragon",
 		technique: "Rising Dragon",
 		startup: 8,
@@ -270,6 +315,7 @@ export const MOVES: Readonly<Record<MoveId, MoveDef>> = {
 	// Air.
 	airPunch: m({
 		id: "airPunch",
+		part: "fist",
 		name: "Air punch",
 		air: true,
 		startup: 6,
@@ -292,6 +338,7 @@ export const MOVES: Readonly<Record<MoveId, MoveDef>> = {
 	}),
 	flyingKick: m({
 		id: "flyingKick",
+		part: "foot",
 		name: "Flying kick",
 		air: true,
 		startup: 7,
@@ -310,6 +357,7 @@ export const MOVES: Readonly<Record<MoveId, MoveDef>> = {
 	// Directional starters and their follow-ups.
 	rushElbow: m({
 		id: "rushElbow",
+		part: "elbow",
 		name: "Elbow Rush",
 		startup: 9,
 		active: 4,
@@ -328,6 +376,7 @@ export const MOVES: Readonly<Record<MoveId, MoveDef>> = {
 	}),
 	mantisFlurry: m({
 		id: "mantisFlurry",
+		part: "fist",
 		name: "Mantis Flurry",
 		technique: "Mantis Flurry",
 		startup: 6,
@@ -342,10 +391,14 @@ export const MOVES: Readonly<Record<MoveId, MoveDef>> = {
 		hitEvery: 4,
 		hitbox: { at: [0.1, 1.42, 0.7], to: [-0.06, 1.36, 0.72], radius: 0.3 },
 		lunge: { speed: 2, from: 0, to: 24 },
-		cancels: [{ button: "Kick", to: "craneKick" }],
+		cancels: [
+			{ button: "Kick", to: "craneKick" },
+			{ button: "Punch", to: "ramsHead" },
+		],
 	}),
 	craneKick: m({
 		id: "craneKick",
+		part: "foot",
 		name: "Crane Kick",
 		technique: "Crane Kick",
 		startup: 10,
@@ -363,6 +416,7 @@ export const MOVES: Readonly<Record<MoveId, MoveDef>> = {
 	}),
 	sideKick: m({
 		id: "sideKick",
+		part: "foot",
 		name: "Side Kick",
 		startup: 11,
 		active: 4,
@@ -379,6 +433,7 @@ export const MOVES: Readonly<Record<MoveId, MoveDef>> = {
 	}),
 	spinBackfist: m({
 		id: "spinBackfist",
+		part: "fist",
 		name: "Spinning Backfist",
 		startup: 8,
 		active: 3,
@@ -390,10 +445,14 @@ export const MOVES: Readonly<Record<MoveId, MoveDef>> = {
 		knockback: [3.5, 0],
 		hitbox: { at: [-0.4, 1.5, 0.5], to: [0.02, 1.5, 0.74], radius: 0.3 },
 		lunge: { speed: 3.5, from: 0, to: 9 },
-		cancels: [{ button: "Punch", to: "hammerFist" }],
+		cancels: [
+			{ button: "Punch", to: "hammerFist" },
+			{ button: "Kick", to: "risingKnee" },
+		],
 	}),
 	hammerFist: m({
 		id: "hammerFist",
+		part: "fist",
 		name: "Hammer Fist",
 		technique: "Hammer Fist",
 		startup: 13,
@@ -410,6 +469,7 @@ export const MOVES: Readonly<Record<MoveId, MoveDef>> = {
 	}),
 	lowKick: m({
 		id: "lowKick",
+		part: "foot",
 		name: "Low Kick",
 		startup: 7,
 		active: 3,
@@ -427,6 +487,7 @@ export const MOVES: Readonly<Record<MoveId, MoveDef>> = {
 	}),
 	axeKick: m({
 		id: "axeKick",
+		part: "foot",
 		name: "Falling Axe",
 		technique: "Falling Axe",
 		startup: 14,
@@ -443,6 +504,7 @@ export const MOVES: Readonly<Record<MoveId, MoveDef>> = {
 	}),
 	dragonTail: m({
 		id: "dragonTail",
+		part: "foot",
 		name: "Dragon Tail",
 		technique: "Dragon Tail",
 		startup: 9,
@@ -459,6 +521,7 @@ export const MOVES: Readonly<Record<MoveId, MoveDef>> = {
 	}),
 	spinHookKick: m({
 		id: "spinHookKick",
+		part: "foot",
 		name: "Tornado Kick",
 		technique: "Tornado Kick",
 		startup: 12,
@@ -475,6 +538,7 @@ export const MOVES: Readonly<Record<MoveId, MoveDef>> = {
 	}),
 	meteorFist: m({
 		id: "meteorFist",
+		part: "fist",
 		name: "Meteor Fist",
 		technique: "Meteor Fist",
 		air: true,
@@ -492,6 +556,198 @@ export const MOVES: Readonly<Record<MoveId, MoveDef>> = {
 		dive: { forward: 4, down: 12, from: 8, aim: true },
 		landing: 10,
 	}),
+	// Off a run: Punch or Kick while sprinting (see SPRINT), in place of the rushing starters.
+	batteringRam: m({
+		id: "batteringRam",
+		name: "Battering Ram",
+		technique: "Battering Ram",
+		part: "shoulder",
+		startup: 8,
+		active: 8,
+		recovery: 20,
+		damage: 1.75,
+		hitstun: 22,
+		blockstun: 16,
+		hitStop: 9,
+		// A shove, not a launch: they reel back with the runner still on them.
+		knockback: [9, 2],
+		hitbox: { at: [0, 1.22, 0.55], radius: 0.36 },
+		// Still running: the shoulder carries on at a sprint through its whole active time.
+		lunge: { speed: 12, from: 0, to: 16 },
+		cancels: [{ button: "Punch", to: "ramsHead" }],
+	}),
+	cometKnee: m({
+		id: "cometKnee",
+		name: "Comet Knee",
+		technique: "Comet Knee",
+		part: "knee",
+		startup: 9,
+		active: 5,
+		recovery: 22,
+		damage: 2,
+		hitstun: 24,
+		blockstun: 15,
+		hitStop: 10,
+		knockback: [3, 11],
+		launch: true,
+		hitbox: { at: [0.08, 1.0, 0.6], to: [0.08, 1.5, 0.55], radius: 0.34 },
+		lunge: { speed: 9, from: 0, to: 9 },
+		rise: { speed: 7, from: 7, to: 12 },
+		jumpCancel: true,
+		cancels: [{ button: "Kick", to: "twinComet" }],
+	}),
+
+	// Close in: the head, the elbows and the knees.
+	ramsHead: m({
+		id: "ramsHead",
+		name: "Ram's Head",
+		technique: "Ram's Head",
+		part: "head",
+		startup: 9,
+		active: 3,
+		recovery: 18,
+		damage: 1.5,
+		// The longest stagger that doesn't knock them down: they reel where they stand, still in reach.
+		// (It drives in after them: a body Battering Ram shoved is still going.)
+		hitstun: 30,
+		blockstun: 10,
+		hitStop: 10,
+		knockback: [1.5, 0],
+		hitbox: { at: [0, 1.48, 0.5], radius: 0.3 },
+		lunge: { speed: 8, from: 0, to: 9 },
+		cancels: [{ button: "Punch", to: "avalanche" }],
+	}),
+	turningElbow: m({
+		id: "turningElbow",
+		name: "Turning Elbow",
+		technique: "Turning Elbow",
+		part: "elbow",
+		startup: 13,
+		active: 4,
+		recovery: 16,
+		damage: 1.75,
+		hitstun: 24,
+		// Blocked, it leaves the blocker stuck longer than the elbow takes to come back: safe on a guard.
+		blockstun: 22,
+		hitStop: 10,
+		knockback: [5, 3],
+		knockdown: true,
+		hitbox: { at: [-0.3, 1.42, 0.4], to: [0, 1.42, 0.6], radius: 0.32 },
+		lunge: { speed: 3, from: 2, to: 11 },
+	}),
+	risingKnee: m({
+		id: "risingKnee",
+		name: "Rising Knee",
+		technique: "Rising Knee",
+		part: "knee",
+		startup: 8,
+		active: 4,
+		recovery: 18,
+		damage: 1.5,
+		hitstun: 22,
+		blockstun: 14,
+		hitStop: 9,
+		knockback: [2, 10],
+		launch: true,
+		hitbox: { at: [0.08, 0.95, 0.55], to: [0.08, 1.35, 0.5], radius: 0.32 },
+		lunge: { speed: 3, from: 0, to: 8 },
+		jumpCancel: true,
+		cancels: [{ button: "Kick", to: "scissorKnee" }],
+	}),
+	anvilElbow: m({
+		id: "anvilElbow",
+		name: "Anvil Elbow",
+		technique: "Anvil Elbow",
+		part: "elbow",
+		startup: 10,
+		active: 6,
+		recovery: 24,
+		damage: 2,
+		hitstun: 26,
+		blockstun: 18,
+		hitStop: 11,
+		// Dropped onto the body the sweep just lifted: straight down into the floor.
+		knockback: [1, -10],
+		knockdown: true,
+		spike: true,
+		hitbox: { at: [-0.04, 1.48, 0.5], to: [0.06, 0.52, 0.76], radius: 0.38 },
+		lunge: { speed: 3, from: 0, to: 10 },
+	}),
+
+	// Each hero's own, and the hardest single blows there are (DAMAGE.heaviest).
+	avalanche: m({
+		id: "avalanche",
+		name: "Avalanche",
+		technique: "Avalanche",
+		part: "shoulder",
+		only: "basalt",
+		startup: 12,
+		active: 6,
+		recovery: 24,
+		damage: 2.5,
+		hitstun: 30,
+		blockstun: 18,
+		hitStop: 13,
+		knockback: [17, 5],
+		launch: true,
+		hitbox: { at: [0, 1.15, 0.57], radius: 0.4 },
+		lunge: { speed: 10, from: 4, to: 16 },
+	}),
+	stoneBrow: m({
+		id: "stoneBrow",
+		name: "Stone Brow",
+		technique: "Stone Brow",
+		part: "head",
+		only: "basalt",
+		startup: 11,
+		active: 3,
+		recovery: 22,
+		damage: 2.5,
+		hitstun: 32,
+		blockstun: 14,
+		hitStop: 13,
+		knockback: [6, 4],
+		knockdown: true,
+		hitbox: { at: [0, 1.48, 0.5], radius: 0.32 },
+		lunge: { speed: 6, from: 0, to: 10 },
+	}),
+	twinComet: m({
+		id: "twinComet",
+		name: "Twin Comet",
+		technique: "Twin Comet",
+		part: "knee",
+		only: "kestrel",
+		startup: 6,
+		active: 5,
+		recovery: 24,
+		damage: 2.5,
+		hitstun: 28,
+		blockstun: 16,
+		hitStop: 13,
+		knockback: [10, 9],
+		launch: true,
+		hitbox: { at: [-0.08, 1.2, 0.6], to: [-0.08, 1.5, 0.52], radius: 0.38 },
+		rise: { speed: 8, from: 3, to: 9 },
+	}),
+	scissorKnee: m({
+		id: "scissorKnee",
+		name: "Scissor Knee",
+		technique: "Scissor Knee",
+		part: "knee",
+		only: "kestrel",
+		startup: 8,
+		active: 5,
+		recovery: 24,
+		damage: 2.5,
+		hitstun: 28,
+		blockstun: 16,
+		hitStop: 13,
+		knockback: [13, 5],
+		launch: true,
+		hitbox: { at: [0.08, 1.3, 0.6], to: [0.08, 1.46, 0.58], radius: 0.38 },
+		lunge: { speed: 5, from: 0, to: 8 },
+		rise: { speed: 7, from: 4, to: 10 },
+	}),
 };
 
 export function totalFrames(move: MoveDef): number {
@@ -500,46 +756,72 @@ export function totalFrames(move: MoveDef): number {
 
 export type Stick = "neutral" | "toward" | "back";
 
-/** Which move each button starts, by stick direction (toward or away from the opponent). */
+/**
+ * Which move each button starts: on the ground by stick direction (toward or
+ * away from the opponent), in the air, and while sprinting (see SPRINT: a
+ * strike that would carry the run), whatever the stick.
+ */
 export const STARTERS: Readonly<{
 	ground: Record<AttackButton, Record<Stick, MoveId>>;
 	air: Record<AttackButton, MoveId>;
+	run: Record<AttackButton, MoveId>;
 }> = {
 	ground: {
 		Punch: { neutral: "jab", toward: "rushElbow", back: "spinBackfist" },
 		Kick: { neutral: "frontKick", toward: "sideKick", back: "sweep" },
 	},
 	air: { Punch: "airPunch", Kick: "flyingKick" },
+	run: { Punch: "batteringRam", Kick: "cometKnee" },
 };
 
+/** Where a string is started: standing, in the air, or running. */
+export type StringContext = "ground" | "air" | "run";
+
 export interface ComboPath {
-	/** How to enter it, e.g. "→P P K". */
+	/** How to enter it, e.g. "→P P K", "air P K", "run P P". */
 	inputs: string;
 	moves: MoveId[];
+	context: StringContext;
+	/** It has a move only this set has (see `MoveDef.only`). */
+	only?: Moveset;
+}
+
+/** Can a fighter with this set of moves use this move? */
+export function hasMove(set: Moveset | undefined, id: MoveId): boolean {
+	const only = MOVES[id].only;
+	return only === undefined || only === set;
 }
 
 /**
  * Every string the move data allows, from each starter through its
  * follow-ups. Used for the in-game move list and by the training dummy.
+ * Given a set of moves, only the strings a fighter with it can play
+ * (otherwise every string, each hero's own included).
  */
-export function comboPaths(): ComboPath[] {
+export function comboPaths(set?: Moveset): ComboPath[] {
 	const out: ComboPath[] = [];
 	const arrow: Record<Stick, string> = { neutral: "", toward: "→", back: "←" };
-	const walk = (id: MoveId, inputs: string[], moves: MoveId[]) => {
+	const walk = (id: MoveId, inputs: string[], moves: MoveId[], context: StringContext, only?: Moveset) => {
 		const next = MOVES[id].cancels ?? [];
-		out.push({ inputs: inputs.join(" "), moves });
+		out.push(only ? { inputs: inputs.join(" "), moves, context, only } : { inputs: inputs.join(" "), moves, context });
 		for (const c of next) {
 			if (moves.includes(c.to)) continue;
-			walk(c.to, [...inputs, c.button === "Punch" ? "P" : "K"], [...moves, c.to]);
+			const its = MOVES[c.to].only;
+			// (A string never mixes two heroes' own moves.)
+			if (its && only && its !== only) continue;
+			walk(c.to, [...inputs, c.button === "Punch" ? "P" : "K"], [...moves, c.to], context, only ?? its);
 		}
 	};
+	const letter = (b: AttackButton) => (b === "Punch" ? "P" : "K");
 	for (const button of ["Punch", "Kick"] as const) {
 		for (const stick of ["neutral", "toward", "back"] as const) {
 			const id = STARTERS.ground[button][stick];
-			walk(id, [`${arrow[stick]}${button === "Punch" ? "P" : "K"}`], [id]);
+			walk(id, [`${arrow[stick]}${letter(button)}`], [id], "ground");
 		}
 		const air = STARTERS.air[button];
-		walk(air, [`air ${button === "Punch" ? "P" : "K"}`], [air]);
+		walk(air, [`air ${letter(button)}`], [air], "air");
+		const run = STARTERS.run[button];
+		walk(run, [`run ${letter(button)}`], [run], "run");
 	}
-	return out;
+	return set === undefined ? out : out.filter((p) => p.only === undefined || p.only === set);
 }

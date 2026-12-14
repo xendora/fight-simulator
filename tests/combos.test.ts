@@ -1,10 +1,11 @@
 import { afterEach, describe, expect, it } from "vitest";
 import { testArena } from "../src/content/arena";
 import { DAMAGE } from "../src/content/damage";
+import { heroes } from "../src/content/fighters";
 import { type ComboPath, comboPaths, MOVES, type MoveId, STARTERS } from "../src/content/moves";
 import { STUN } from "../src/sim/combat";
 import type { SimEvent } from "../src/sim/events";
-import type { FighterState } from "../src/sim/fighter";
+import { type FighterState, runUp } from "../src/sim/fighter";
 import { Button, type InputFrame, makeInput, NEUTRAL } from "../src/sim/input";
 import { Sim } from "../src/sim/sim";
 
@@ -13,13 +14,15 @@ afterEach(() => {
 	for (const s of sims.splice(0)) s.dispose();
 });
 
-async function duel(gap = 1.2): Promise<Sim> {
+/** Player 1 (Kestrel, unless Basalt is asked for) and the other hero, `gap` metres apart. */
+async function duel(gap = 1.2, first: "Kestrel" | "Basalt" = "Kestrel"): Promise<Sim> {
 	const arena = testArena();
 	arena.spawns = [
 		{ x: -gap / 2, y: 0, z: 0 },
 		{ x: gap / 2, y: 0, z: 0 },
 	];
-	const sim = await Sim.create({ arena });
+	const [kestrel, basalt] = heroes();
+	const sim = await Sim.create({ arena, fighters: first === "Kestrel" ? [kestrel, basalt] : [basalt, kestrel] });
 	sims.push(sim);
 	for (let i = 0; i < 10; i++) sim.step([NEUTRAL, NEUTRAL]);
 	sim.drainEvents();
@@ -35,28 +38,39 @@ function ready(f: FighterState): boolean {
 	return (a.connected && a.hits >= (m.hits ?? 1)) || a.frame >= m.startup + m.active;
 }
 
-/** Player 1 enters a string from the move list, pressing each button as soon as it can count. */
+/**
+ * Player 1 enters a string from the move list, pressing each button as soon
+ * as it can count. A running one, they sprint at the opponent first (the
+ * stick toward them, Dodge held) and press its first button, Dodge still
+ * held, once the run counts and they're within 2.5 m.
+ */
 function perform(sim: Sim, path: ComboPath, p2: () => InputFrame = () => NEUTRAL): SimEvent[] {
 	const events: SimEvent[] = [];
-	const tokens = path.inputs.replace(/^air /, "").split(" ");
-	const [me] = sim.fighters;
+	const tokens = path.inputs.replace(/^(air|run) /, "").split(" ");
+	const [me, them] = sim.fighters;
 	let i = 0;
 	let rest = 0;
 	// Don't press again until the last press has started its move (one buffered press at a time).
 	let waitingOn: FighterState["action"] | null = null;
 	let waited = 0;
 	for (let t = 0; t < 400; t++) {
-		let input = NEUTRAL;
+		const running = path.context === "run" && i === 0;
+		let input = running ? makeInput(1, 0, Button.Dodge) : NEUTRAL;
 		if (waitingOn && (me.action !== waitingOn || ++waited > 30)) waitingOn = null;
 		if (rest > 0) rest--;
-		else if (!waitingOn && i < tokens.length && ready(me)) {
+		else if (
+			!waitingOn &&
+			i < tokens.length &&
+			ready(me) &&
+			(!running || (runUp(me) > 0 && them.pos.x - me.pos.x < 2.5))
+		) {
 			waitingOn = me.action;
 			waited = 0;
 			const tok = tokens[i++] as string;
 			const button = tok.endsWith("P") ? Button.Punch : Button.Kick;
-			// Fighter 1 stands at +x, so toward is +x.
-			const x = tok.startsWith("→") ? 1 : tok.startsWith("←") ? -1 : 0;
-			input = makeInput(x, 0, button);
+			// Fighter 1 stands at −x, so toward is +x.
+			const x = running || tok.startsWith("→") ? 1 : tok.startsWith("←") ? -1 : 0;
+			input = makeInput(x, 0, button | (running ? Button.Dodge : 0));
 			rest = 1;
 		}
 		sim.step([input, p2()]);
@@ -69,8 +83,17 @@ function perform(sim: Sim, path: ComboPath, p2: () => InputFrame = () => NEUTRAL
 const of = <T extends SimEvent["type"]>(events: SimEvent[], type: T) =>
 	events.filter((e): e is Extract<SimEvent, { type: T }> => e.type === type);
 
-const ground = comboPaths().filter((p) => !p.inputs.startsWith("air"));
-const air = comboPaths().filter((p) => p.inputs.startsWith("air"));
+const HEROES = ["Kestrel", "Basalt"] as const;
+/** Each hero's strings, started standing, in the air or running: [hero, inputs, path]. */
+const strings = (context: ComboPath["context"]) =>
+	HEROES.flatMap((hero) =>
+		comboPaths(heroes().find((h) => h.name === hero)?.moveset)
+			.filter((p) => p.context === context)
+			.map((p) => [hero, p.inputs, p] as const),
+	);
+const ground = strings("ground");
+const air = strings("air");
+const run = strings("run");
 
 describe("move list", () => {
 	it("every move can be reached from a starter", () => {
@@ -78,23 +101,63 @@ describe("move list", () => {
 		expect([...reachable].sort()).toEqual((Object.keys(MOVES) as MoveId[]).sort());
 	});
 
-	it("has directional starters for both buttons", () => {
+	it("every move is in the list of one hero or the other, and a hero's own only in theirs", () => {
+		const [kestrel, basalt] = heroes();
+		const has = (set: typeof kestrel.moveset) => new Set(comboPaths(set).flatMap((p) => p.moves));
+		const k = has(kestrel.moveset);
+		const b = has(basalt.moveset);
+		for (const id of Object.keys(MOVES) as MoveId[]) {
+			const only = MOVES[id].only;
+			expect(k.has(id), `${id} for Kestrel`).toBe(only === undefined || only === kestrel.moveset);
+			expect(b.has(id), `${id} for Basalt`).toBe(only === undefined || only === basalt.moveset);
+		}
+		// (And no string mixes the two.)
+		for (const p of comboPaths()) {
+			const own = new Set(p.moves.flatMap((m) => (MOVES[m].only ? [MOVES[m].only] : [])));
+			expect(own.size, p.inputs).toBeLessThanOrEqual(1);
+			expect(p.only).toBe([...own][0]);
+		}
+	});
+
+	it("every string says where it's started, in its inputs as well", () => {
+		for (const p of comboPaths()) {
+			expect(p.inputs.startsWith("air "), p.inputs).toBe(p.context === "air");
+			expect(p.inputs.startsWith("run "), p.inputs).toBe(p.context === "run");
+		}
+		expect(run.length).toBeGreaterThan(0);
+	});
+
+	it("has directional starters for both buttons, and running ones apart from them", () => {
 		expect(new Set(Object.values(STARTERS.ground.Punch)).size).toBe(3);
 		expect(new Set(Object.values(STARTERS.ground.Kick)).size).toBe(3);
+		const standing = new Set([...Object.values(STARTERS.ground.Punch), ...Object.values(STARTERS.ground.Kick)]);
+		const running = Object.values(STARTERS.run);
+		expect(new Set(running).size).toBe(2);
+		for (const id of running) {
+			expect(standing.has(id), id).toBe(false);
+			expect(Object.values(STARTERS.air)).not.toContain(id);
+			expect(MOVES[id].air).toBeFalsy();
+		}
 	});
 
 	it("names at least eight kung fu techniques", () => {
 		expect(Object.values(MOVES).filter((m) => m.technique).length).toBeGreaterThanOrEqual(8);
 	});
 
-	it.each(ground.map((p) => [p.inputs, p] as const))("%s comes out as listed", async (_name, path) => {
-		const sim = await duel();
+	it.each(ground)("%s: %s comes out as listed", async (hero, _name, path) => {
+		const sim = await duel(1.2, hero);
 		const events = perform(sim, path);
 		expect(of(events, "attack").map((e) => e.move)).toEqual(path.moves);
 	});
 
-	it.each(air.map((p) => [p.inputs, p] as const))("%s comes out as listed in the air", async (_name, path) => {
-		const sim = await duel(3);
+	it.each(run)("%s: %s comes out as listed off a sprint", async (hero, _name, path) => {
+		const sim = await duel(10, hero);
+		const events = perform(sim, path);
+		expect(of(events, "attack").map((e) => e.move)).toEqual(path.moves);
+	});
+
+	it.each(air)("%s: %s comes out as listed in the air", async (hero, _name, path) => {
+		const sim = await duel(3, hero);
 		// Charge a jump for a moment, let go, and wait to leave the ground.
 		for (let t = 0; t < 40; t++) sim.step([makeInput(0, 0, Button.Jump), NEUTRAL]);
 		for (let t = 0; t < 3; t++) sim.step([NEUTRAL, NEUTRAL]);
@@ -108,7 +171,7 @@ describe("strings in detail", () => {
 	// (Every string landing every hit is covered by connect.test.ts.)
 	it("the Mantis Flurry lands five times", async () => {
 		const sim = await duel();
-		const events = perform(sim, { inputs: "→P P", moves: ["rushElbow", "mantisFlurry"] });
+		const events = perform(sim, { inputs: "→P P", moves: ["rushElbow", "mantisFlurry"], context: "ground" });
 		expect(of(events, "hit").filter((e) => e.move === "mantisFlurry")).toHaveLength(5);
 	});
 

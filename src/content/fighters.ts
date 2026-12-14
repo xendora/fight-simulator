@@ -25,8 +25,13 @@ export interface HeroLook {
 	};
 }
 
+/** Whose special moves a fighter has (see `MoveDef.only`): a named opponent keeps the set of the hero they're built on. */
+export type Moveset = "kestrel" | "basalt";
+
 export interface FighterDef {
 	name: string;
+	/** Their own moves, on top of the ones everyone has (none: only those). */
+	moveset?: Moveset;
 	look: HeroLook;
 	/** Capsule radius and the half-length of its straight middle, in metres. */
 	radius: number;
@@ -55,11 +60,12 @@ export interface FighterDef {
 /** Height every pose and hitbox is authored for; bigger heroes are scaled up from it. */
 export const STANDARD_HEIGHT = 1.8;
 
-/** Two original heroes: same moves, different builds. */
+/** Two original heroes: the same moves, a few of their own each, and different builds. */
 export function heroes(): [FighterDef, FighterDef] {
 	return [
 		{
 			name: "Kestrel",
+			moveset: "kestrel",
 			look: {
 				primary: 0x1f8f8c,
 				secondary: 0x16323a,
@@ -93,6 +99,7 @@ export function heroes(): [FighterDef, FighterDef] {
 		},
 		{
 			name: "Basalt",
+			moveset: "basalt",
 			look: {
 				primary: 0xb8362f,
 				secondary: 0x2b2e35,

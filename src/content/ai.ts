@@ -121,6 +121,18 @@ export const AI_SHOWCASE: AiLevel = {
 	whim: 0.45,
 };
 
+/**
+ * Showing off with everything of its own shown (while the other may still have things to show): it takes
+ * its time, pounces on less and lets far more through.
+ */
+export const AI_SHOWN_ALL: AiLevel = {
+	...AI_SHOWCASE,
+	aggression: 0.3,
+	punish: 0.3,
+	defend: 0.25,
+	parry: 0.1,
+};
+
 /** Distances the AI works with, metres between the two fighters' centres. */
 export const AI_RANGE = {
 	/** Close enough for a neutral starter or a grab. */
@@ -156,6 +168,10 @@ export const VARIETY = {
 	 * proportion; less, and a lighter string comes up more often against a heavier one).
 	 */
 	greed: 0.5,
+	/** A string that ends with one of its hero's own blows (the hardest there are) is this much more fancied. */
+	own: 1.4,
+	/** A string with a blow in it that it hasn't thrown yet this fight is this much more fancied. */
+	untried: 1.6,
 	/** The chance a string that steps back to start (←P, ←K) is in the running at all, in open play. */
 	stepBack: 0.55,
 	/** It remembers its last few attacks (a string, a grab, a charged blow, a clap...)... */

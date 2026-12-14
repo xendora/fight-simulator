@@ -3,7 +3,7 @@ import { testArena } from "../../src/content/arena";
 import { heroes } from "../../src/content/fighters";
 import { type ComboPath, MOVES, type MoveId } from "../../src/content/moves";
 import type { SimEvent } from "../../src/sim/events";
-import type { FighterState } from "../../src/sim/fighter";
+import { type FighterState, runUp } from "../../src/sim/fighter";
 import { Button, makeInput, NEUTRAL } from "../../src/sim/input";
 import { Sim } from "../../src/sim/sim";
 
@@ -41,12 +41,17 @@ function ready(f: FighterState): boolean {
 /** Ticks crouched charging a jump before the air strings: a 3.2 m jump. */
 const CROUCH = 48;
 
+/** How far back a running string starts from where its first button is pressed: a run-up well past `SPRINT.from`. */
+export const RUNWAY = 7;
+
 /**
  * Player 1 enters the string, pressing each button once the previous move
  * can be followed up, `late` ticks after that. In the air, they charge a
  * jump, leap toward the opponent and press the first button `pressAt` ticks
- * after take-off. Returns the moves that hit, in order; `see` is shown every
- * tick's events.
+ * after take-off. Off a run (start them `RUNWAY` further apart), they sprint
+ * at the opponent (the stick toward them, Dodge held) and press the first
+ * button, Dodge still held, once within `pressAt` metres of them. Returns the
+ * moves that hit, in order; `see` is shown every tick's events.
  */
 export function play(
 	sim: Sim,
@@ -55,9 +60,10 @@ export function play(
 	pressAt = 0,
 	see?: (events: readonly SimEvent[]) => void,
 ): MoveId[] {
-	const air = path.inputs.startsWith("air");
-	const tokens = path.inputs.replace(/^air /, "").split(" ");
-	const [me] = sim.fighters;
+	const air = path.context === "air";
+	const running = path.context === "run";
+	const tokens = path.inputs.replace(/^(air|run) /, "").split(" ");
+	const [me, them] = sim.fighters;
 	const hits: MoveId[] = [];
 	let i = 0;
 	let rest = 0;
@@ -68,6 +74,12 @@ export function play(
 		let buttons = air && t < CROUCH ? Button.Jump : 0;
 		// Leap toward them (no creeping closer while crouched).
 		let stick = air && t >= CROUCH ? 1 : 0;
+		// Sprinting in, until the first button.
+		const run = running && i === 0;
+		if (run) {
+			buttons |= Button.Dodge;
+			stick = 1;
+		}
 		if (waitingOn && me.action !== waitingOn) {
 			waitingOn = null;
 			wait = late;
@@ -76,7 +88,7 @@ export function play(
 		else if (
 			!waitingOn &&
 			i < tokens.length &&
-			t >= takeoff + pressAt &&
+			(run ? me.action.kind === "free" && runUp(me) > 0 && them.pos.x - me.pos.x <= pressAt : t >= takeoff + pressAt) &&
 			ready(me) &&
 			(!air || !me.grounded) &&
 			wait-- <= 0
@@ -84,7 +96,7 @@ export function play(
 			const tok = tokens[i++] as string;
 			buttons |= tok.endsWith("P") ? Button.Punch : Button.Kick;
 			// Player 1 stands at −x, so toward the opponent is +x.
-			if (!air) stick = tok.startsWith("→") ? 1 : tok.startsWith("←") ? -1 : 0;
+			if (!air && !run) stick = tok.startsWith("→") ? 1 : tok.startsWith("←") ? -1 : 0;
 			waitingOn = me.action;
 			rest = 1;
 		}

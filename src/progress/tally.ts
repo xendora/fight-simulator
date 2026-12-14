@@ -1,5 +1,6 @@
 import type { StructureDef } from "../content/city";
-import { comboPaths, MOVES, type MoveId } from "../content/moves";
+import type { Moveset } from "../content/fighters";
+import { type ComboPath, comboPaths, KICKING_PARTS, MOVES, type MoveId } from "../content/moves";
 import { rankOf, SCORE, STYLE } from "../content/score";
 import type { SimEvent } from "../sim/events";
 
@@ -18,30 +19,53 @@ interface Point {
 	z: number;
 }
 
-/** The full strings of the move list (a path another path extends is part of that one), with two moves or more. */
-export const FULL_STRINGS = (() => {
-	const paths = comboPaths();
+/**
+ * One hero's full strings: the strings of the move list they can play (see
+ * `comboPaths`) with two moves or more, a path another path extends being
+ * part of that one. Given no set of moves, every hero's strings, their own
+ * moves included, as one list.
+ */
+export function fullStrings(set?: Moveset): ComboPath[] {
+	const paths = comboPaths(set);
 	return paths.filter((p) => p.moves.length >= 2 && !paths.some((q) => q !== p && q.inputs.startsWith(`${p.inputs} `)));
+}
+
+/** Every set of moves a hero can have (the ones the move data names), and none. */
+const MOVESETS: readonly (Moveset | undefined)[] = [
+	undefined,
+	...new Set(Object.values(MOVES).flatMap((m) => (m.only ? [m.only] : []))),
+];
+
+/**
+ * Every string that is full for some hero, in the move list's order. (A
+ * string one hero ends where the other goes on, like Ram's Head before
+ * Basalt's Avalanche, is in it as well as the longer one.)
+ */
+export const FULL_STRINGS: readonly ComboPath[] = (() => {
+	const full = new Set(MOVESETS.flatMap((set) => fullStrings(set).map((p) => p.inputs)));
+	return comboPaths().filter((p) => full.has(p.inputs));
 })();
 
-/** Which button each strike comes from (from the move list's strings). */
-const BUTTON: ReadonlyMap<MoveId, "P" | "K"> = (() => {
-	const out = new Map<MoveId, "P" | "K">();
-	for (const p of comboPaths()) {
-		const keys = p.inputs.replace(/^air /, "").split(" ");
-		for (const [i, id] of p.moves.entries()) {
-			const k = keys[i]?.slice(-1);
-			if (k === "P" || k === "K") out.set(id, k);
-		}
+const FULL_FOR = new Map<Moveset, readonly ComboPath[]>();
+
+/** One hero's full strings, from `FULL_STRINGS` (so the very same paths); given no set of moves, all of them. */
+export function fullStringsFor(set?: Moveset): readonly ComboPath[] {
+	if (set === undefined) return FULL_STRINGS;
+	let out = FULL_FOR.get(set);
+	if (!out) {
+		const full = new Set(fullStrings(set).map((p) => p.inputs));
+		out = FULL_STRINGS.filter((p) => full.has(p.inputs));
+		FULL_FOR.set(set, out);
 	}
 	return out;
-})();
+}
 
 /** What kind of blow a hit was. */
 export type BlowKind = "punch" | "kick" | "grab" | "stomp" | "pounce" | "thrown" | "tear" | "place";
 
 export function blowKind(move: string): BlowKind {
-	if (move in MOVES) return BUTTON.get(move as MoveId) === "K" ? "kick" : "punch";
+	// (By what lands: a knee is a kick, an elbow, the head or a shoulder a punch.)
+	if (move in MOVES) return KICKING_PARTS.has(MOVES[move as MoveId].part) ? "kick" : "punch";
 	switch (move) {
 		case "stomp":
 			return "stomp";
@@ -124,6 +148,12 @@ const NEAR = 2.6;
 export class FightTally {
 	score = 0;
 	style = 0;
+	/**
+	 * The set of moves of the side counted, if known: then a string counts as
+	 * landed whole only if it is whole for that hero (see `fullStringsFor`).
+	 * Otherwise any hero's whole string counts.
+	 */
+	moveset: Moveset | undefined = undefined;
 	private best = 0;
 	private s: RoundStats = blank();
 	private readonly lastMoves: string[] = [];
@@ -365,7 +395,7 @@ export class FightTally {
 		// Strings landed to their end: the combo's moves so far end with one of the move list's full strings.
 		if (e.combo <= 1) this.comboMoves = [];
 		if (this.comboMoves[this.comboMoves.length - 1] !== move) this.comboMoves.push(move);
-		for (const p of FULL_STRINGS) {
+		for (const p of fullStringsFor(this.moveset)) {
 			if (s.strings.includes(p.inputs) || p.moves.length > this.comboMoves.length) continue;
 			const tail = this.comboMoves.slice(-p.moves.length);
 			if (tail.every((m, i) => m === p.moves[i])) s.strings.push(p.inputs);

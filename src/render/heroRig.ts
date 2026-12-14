@@ -16,6 +16,7 @@ import {
 } from "three/tsl";
 import * as THREE from "three/webgpu";
 import type { V } from "../anim/ik";
+import type { Limb } from "../anim/moveAnims";
 import type { Pose } from "../anim/pose";
 import { BODY, type Joints, newJoints, type Q, solveSkeleton } from "../anim/skeleton";
 import type { Emblem, HeroLook } from "../content/fighters";
@@ -291,6 +292,13 @@ export class HeroRig {
 	private readonly qHead = new THREE.Quaternion();
 	private readonly qWorld = new THREE.Quaternion();
 	private readonly joints: Joints = newJoints();
+	/** Where the elbows and knees were last placed (they have no part of their own: the arm and leg bend there). */
+	private readonly bends: Record<"elbowL" | "elbowR" | "kneeL" | "kneeR", THREE.Vector3> = {
+		elbowL: new THREE.Vector3(),
+		elbowR: new THREE.Vector3(),
+		kneeL: new THREE.Vector3(),
+		kneeR: new THREE.Vector3(),
+	};
 	private readonly v = new THREE.Vector3();
 	private readonly w = new THREE.Vector3();
 	private readonly ax = new THREE.Vector3();
@@ -614,16 +622,23 @@ export class HeroRig {
 		return this.parts[name] as THREE.Mesh;
 	}
 
-	/** Where a body part is, in the rig's own space (as apply() last placed it). */
-	localPosition(name: "fistL" | "fistR" | "footL" | "footR" | "chest", out: THREE.Vector3): THREE.Vector3 {
+	/**
+	 * Where a body part is, in the rig's own space (as apply() last placed it):
+	 * anything that can strike (see `Limb`: a fist, foot, elbow, knee, the head
+	 * or a shoulder), or the chest.
+	 */
+	localPosition(name: Limb | "chest", out: THREE.Vector3): THREE.Vector3 {
+		if (name === "elbowL" || name === "elbowR" || name === "kneeL" || name === "kneeR")
+			return out.copy(this.bends[name]);
 		return out.copy(this.part(name).position);
 	}
 
 	/** Where a body part is in the world (call after apply() and a matrix update). */
-	worldPosition(
-		name: "fistL" | "fistR" | "shoulderL" | "shoulderR" | "chest" | "footL" | "footR",
-		out: THREE.Vector3,
-	): THREE.Vector3 {
+	worldPosition(name: Limb | "chest", out: THREE.Vector3): THREE.Vector3 {
+		if (name === "elbowL" || name === "elbowR" || name === "kneeL" || name === "kneeR") {
+			// (Every part is a child of the root, so the root carries a bend into the world.)
+			return this.root.localToWorld(out.copy(this.bends[name]));
+		}
 		return this.part(name).getWorldPosition(out);
 	}
 
@@ -672,6 +687,8 @@ export class HeroRig {
 			const hip = s === "L" ? j.hipL : j.hipR;
 			const knee = s === "L" ? j.kneeL : j.kneeR;
 			const ankle = s === "L" ? j.ankleL : j.ankleR;
+			this.bends[`elbow${s}`].set(elbow.x, elbow.y, elbow.z);
+			this.bends[`knee${s}`].set(knee.x, knee.y, knee.z);
 			this.bone(`thigh${s}`, hip, knee, qBody);
 			this.bone(`shin${s}`, knee, ankle, qBody);
 			const foot = this.part(`foot${s}`);

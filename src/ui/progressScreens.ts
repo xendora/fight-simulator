@@ -2,13 +2,13 @@ import type { App } from "../app";
 import { CHALLENGES, goalText, MEDALS } from "../content/challenges";
 import { type FighterDef, heroes } from "../content/fighters";
 import { RIVAL, ROSTER } from "../content/ladder";
-import { MOVES, type MoveId } from "../content/moves";
+import { type ComboPath, MOVES, type MoveId } from "../content/moves";
 import { rankName } from "../content/score";
 import { suitsFor, wearing } from "../content/suits";
 import { recentDays } from "../progress/daily";
 import type { Keeper } from "../progress/keeper";
 import { earnedSuits, meets, nextSuit, progressToward, streak } from "../progress/profile";
-import { TRIALS } from "../progress/trial";
+import { TRIALS, trialsFor } from "../progress/trial";
 import type { HabitsSnapshot } from "../sim/ai/fighterAI";
 import { keysOf, points } from "./progressHud";
 
@@ -119,8 +119,17 @@ export function ladderScreen(app: App, keeper: Keeper, hero: 0 | 1, btn: Btn): s
 		<nav class="row">${btn("Start the climb", "startLadder", { first: true, row: "go" })}${btn("Back", "title", { row: "go" })}</nav></div>`;
 }
 
+/**
+ * The combo trials the player is offered: those of the hero they've chosen
+ * (`App.playerHero`), whose own strings among them (`trialsFor`). A trial is
+ * played as that hero (see `App.lineup`).
+ */
+export function offeredTrials(app: App): ComboPath[] {
+	return trialsFor(app.fighterDefs[app.playerHero].moveset);
+}
+
 /** Challenges, with their medals and what the next one takes, and the combo trials. */
-export function challengesScreen(keeper: Keeper, btn: Btn): string {
+export function challengesScreen(app: App, keeper: Keeper, btn: Btn): string {
 	const p = keeper.profile;
 	const rows = CHALLENGES.map((c) => {
 		const m = p.medals[c.id]?.medal ?? 0;
@@ -128,17 +137,25 @@ export function challengesScreen(keeper: Keeper, btn: Btn): string {
 		return `<tr><td class="medal m${m}">${m > 0 ? MEDALS[m] : "–"}</td><td><b>${c.name}</b><br><span>${goal}</span></td></tr>`;
 	}).join("");
 	const medals = Object.values(p.medals).filter((m) => m.medal > 0).length;
-	const trials = TRIALS.map((t, i) =>
-		btn(`${p.trials.includes(t.inputs) ? "✓ " : ""}${keysOf(t.inputs)}`, "trial", {
-			arg: String(i),
-			row: `trials${Math.floor(i / 4)}`,
-		}),
-	).join("");
+	const offered = offeredTrials(app);
+	// (Each button names its trial by where it is in TRIALS, whichever hero's list it's in.)
+	const trials = offered
+		.map((t, i) =>
+			btn(`${p.trials.includes(t.inputs) ? "✓ " : ""}${keysOf(t.inputs)}`, "trial", {
+				arg: String(TRIALS.indexOf(t)),
+				row: `trials${Math.floor(i / 4)}`,
+			}),
+		)
+		.join("");
+	const passed = offered.filter((t) => p.trials.includes(t.inputs)).length;
 	return `<div class="menu-panel"><h2>Challenges <small>${medals} of ${CHALLENGES.length} with a medal</small></h2>
 		<p class="menu-note">Done in any round against the AI: a match, today's fight or the ladder. Some need a harder opponent for the better medals.</p>
 		<table class="challenges">${rows}</table>
-		<h2>Combo trials <small>${p.trials.length} of ${TRIALS.length}</small></h2>
-		<p class="menu-note">Land each string of the move list on the practice dummy, whole, in one combo.</p>
+		<h2>Combo trials <small>${passed} of ${offered.length}</small></h2>
+		<p class="menu-note">Land each string of ${esc(app.fighterDefs[app.playerHero].name)}'s move list on the practice dummy, whole, in one combo.</p>
+		<div class="levels">${app.fighterDefs
+			.map((def, i) => btn(def.name, "trialHero", { arg: String(i), on: app.playerHero === i, row: "hero" }))
+			.join("")}</div>
 		<div class="trials">${trials}</div>
 		<nav class="row">${btn("Back", "title", { first: true, row: "go" })}</nav></div>`;
 }
