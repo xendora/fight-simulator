@@ -30,6 +30,7 @@ import { PropView } from "./propView";
 import { QUALITIES, type Quality } from "./quality";
 import { Shockwaves } from "./shockwave";
 import { fogNode, Sky } from "./sky";
+import { Trails } from "./trails";
 
 export interface GameViewOptions {
 	/** Use the WebGL2 backend even where WebGPU is available. */
@@ -53,6 +54,8 @@ export class GameView {
 	follow: 0 | 1 = 0;
 	readonly physicsDebug = new PhysicsDebugView();
 	readonly effects = new Effects();
+	/** The smear of a hard-thrown fist or foot. */
+	private readonly trails = new Trails(2);
 	/** Thunderclaps' shockwaves (pooled, like the rest). */
 	private readonly shockwaves = new Shockwaves();
 	/** Wireframe spheres showing strikes' active hitboxes. */
@@ -131,7 +134,7 @@ export class GameView {
 		this.scene.add(sun);
 		this.sun = sun;
 		this.scene.add(this.physicsDebug.lines);
-		this.scene.add(this.effects.group, this.shockwaves.group);
+		this.scene.add(this.effects.group, this.shockwaves.group, this.trails.group);
 		this.scene.add(this.crowdView.group);
 		this.marker.name = "opponent marker";
 		this.marker.renderOrder = 999;
@@ -198,6 +201,10 @@ export class GameView {
 		this.effects.warmUp(this.fightCamera.target);
 		this.effects.update(0, this.camera);
 		this.shockwaves.showExtras(true);
+		this.trails.showExtras(
+			true,
+			new THREE.Vector3(this.fightCamera.target.x, this.fightCamera.target.y, this.fightCamera.target.z),
+		);
 		for (const f of this.fighters) f.showExtras(true);
 		this.props?.showExtras(true);
 		this.city?.ground?.showExtras(true);
@@ -228,7 +235,9 @@ export class GameView {
 		done.dispose();
 		for (const o of culled) o.frustumCulled = true;
 		this.effects.clear();
+		this.trails.clear();
 		this.shockwaves.showExtras(false);
+		this.trails.showExtras(false);
 		for (const f of this.fighters) f.showExtras(false);
 		this.props?.showExtras(false);
 		this.city?.ground?.showExtras(false);
@@ -310,11 +319,24 @@ export class GameView {
 			else if (e.type === "hit" && e.strength >= 0.55) {
 				this.fightCamera.punch(e.strength);
 				if (e.strength >= 0.7) this.grade?.blowLanded(e.strength);
-			} else if (e.type === "guardBreak" || e.type === "parry") this.fightCamera.punch(0.7);
-			else if (e.type === "smash" && e.chunks > 0) this.fightCamera.punch(0.8);
-			else if (e.type === "collapse" && e.landed && e.strength >= 0.3) this.fightCamera.punch(0.3 + 0.5 * e.strength);
-			else if (e.type === "stompImpact") this.fightCamera.punch(0.5 + 0.5 * e.power);
-			else if (e.type === "clap") this.fightCamera.punch(0.4 + 0.6 * e.power);
+				// (The lens jolts with it: harder for a counter.)
+				this.grade?.jolted((e.strength - 0.45) * (e.counter ? 1.6 : 1.2));
+			} else if (e.type === "guardBreak" || e.type === "parry") {
+				this.fightCamera.punch(0.7);
+				this.grade?.jolted(0.5);
+			} else if (e.type === "smash" && e.chunks > 0) {
+				this.fightCamera.punch(0.8);
+				this.grade?.jolted(0.25 + Math.min(0.5, e.chunks * 0.05));
+			} else if (e.type === "collapse" && e.landed && e.strength >= 0.3) {
+				this.fightCamera.punch(0.3 + 0.5 * e.strength);
+				this.grade?.jolted(0.5 * e.strength);
+			} else if (e.type === "stompImpact") {
+				this.fightCamera.punch(0.5 + 0.5 * e.power);
+				this.grade?.jolted(0.3 + 0.5 * e.power);
+			} else if (e.type === "clap") {
+				this.fightCamera.punch(0.4 + 0.6 * e.power);
+				this.grade?.jolted(0.4 + 0.6 * e.power);
+			} else if (e.type === "explosion") this.grade?.jolted(0.9);
 		}
 	}
 
@@ -582,6 +604,7 @@ export class GameView {
 		if (opponent) (this.marker.material as THREE.MeshBasicMaterial).color.setHex(opponent.def.look.accent);
 		this.marker.visible = false;
 		this.effects.clear();
+		this.trails.clear();
 		this.shockwaves.clear();
 	}
 
@@ -732,6 +755,12 @@ export class GameView {
 		this.props?.update(alpha, dt, this.terrain);
 		this.effects.update(dt, this.camera);
 		this.shockwaves.update(dt);
+		this.trails.update(
+			dt,
+			this.fighters.map((f) => f.rig),
+			sim.fighters,
+			this.camera,
+		);
 		for (const [i, f] of sim.fighters.entries()) {
 			const mesh = this.hitboxes[i] as THREE.Mesh;
 			const hb = showHitboxes ? activeHitbox(f) : null;

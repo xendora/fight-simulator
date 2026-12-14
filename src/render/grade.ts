@@ -28,6 +28,10 @@ type GradeSettings = NonNullable<Look["grade"]>;
  * gain and gamma, saturation, a tint in the shadows), a vignette and a
  * little film grain, to the screen.
  *
+ * A heavy blow jolts the picture for a moment, as it would a camera held
+ * close to it: the colours part at the edges of the frame (the lens), the
+ * exposure kicks up, and the frame closes in (see `blowLanded`).
+ *
  * Two pipelines are built, with bloom and without (for the lowest graphics
  * setting): switching between them builds nothing, as both are drawn in
  * the warm-up. Everything else that differs is a uniform.
@@ -41,6 +45,8 @@ export class Grade {
 	private readonly grain: { value: number };
 	/** The edges' darkening after a heavy blow, 0..1: it dies away by itself (`step`). */
 	private readonly blow: { value: number };
+	/** The jolt of a heavy blow, 0..1: the colours parting and the exposure kick. Dies away quicker. */
+	private readonly jolt: { value: number };
 
 	constructor(renderer: THREE.WebGPURenderer, scene: THREE.Scene, camera: THREE.Camera, g: GradeSettings) {
 		const scenePass = pass(scene, camera);
@@ -55,6 +61,8 @@ export class Grade {
 		const edge = uniform(g.vignette);
 		const blow = uniform(0);
 		this.blow = blow;
+		const jolt = uniform(0);
+		this.jolt = jolt;
 		const darken = uniform(look().overlays.hitDarken);
 		const grain = uniform(g.grain);
 		this.grain = grain;
@@ -62,7 +70,8 @@ export class Grade {
 		const finish = (linear: typeof color.rgb) => {
 			// Tone mapped and into the screen's colour space first: the grade works on the picture as seen.
 			const seen = renderOutput(vec4(linear, 1), renderer.toneMapping, THREE.SRGBColorSpace);
-			const graded = cdl(seen, slope, offset, power, saturation).rgb;
+			// (A blow's jolt: a kick of exposure, gone in a moment.)
+			const graded = cdl(seen, slope, offset, power, saturation).rgb.mul(jolt.mul(JOLT.exposure).add(1));
 			// The shadows take on a little of the tint (the light parts keep their colour).
 			const dark = float(1).sub(smoothstep(0.04, 0.42, luminance(graded)));
 			const tinted = graded.mul(mix(vec3(1), tint, dark.mul(tintAmount)));
@@ -74,12 +83,18 @@ export class Grade {
 			return vec4(framed.add(noise.mul(grain).mul(mid)), 1);
 		};
 
+		// The lens: red and blue drawn a little out of line with green, further out toward the edges of the
+		// frame, by the jolt (none at rest: then all three come from the same place).
+		const at = uv();
+		const apart = at.sub(0.5).mul(jolt.mul(JOLT.fringe));
+		const parted = vec3(color.sample(at.add(apart)).r, color.g, color.sample(at.sub(apart)).b);
+
 		this.full = new THREE.RenderPipeline(renderer);
 		this.full.outputColorTransform = false;
-		this.full.outputNode = finish(color.rgb.add(glow.rgb));
+		this.full.outputNode = finish(parted.add(glow.rgb));
 		this.lean = new THREE.RenderPipeline(renderer);
 		this.lean.outputColorTransform = false;
-		this.lean.outputNode = finish(color.rgb);
+		this.lean.outputNode = finish(parted);
 	}
 
 	/** Draw the frame. */
@@ -98,9 +113,15 @@ export class Grade {
 		this.blow.value = Math.max(this.blow.value, Math.min(1, strength));
 	}
 
-	/** Ease the blow's darkening back (call each frame with the game's seconds). */
+	/** A blow jolts the picture (strength 0..1): the lens parts the colours and the exposure kicks, for a moment. */
+	jolted(strength: number): void {
+		this.jolt.value = Math.max(this.jolt.value, Math.min(1, strength));
+	}
+
+	/** Ease the blow's darkening and jolt back (call each frame with the game's seconds). */
 	step(dt: number): void {
 		this.blow.value *= Math.exp(-6 * dt);
+		this.jolt.value *= Math.exp(-JOLT.fade * dt);
 	}
 
 	/** Set from the graphics setting: bloom and full grain on the higher ones. */
@@ -109,6 +130,16 @@ export class Grade {
 		this.grain.value = high ? grain : grain * 0.5;
 	}
 }
+
+/** How hard a blow jolts the picture, at its strongest. */
+const JOLT = {
+	/** How far the colours part at the very corners of the frame (a share of the picture's size from its middle). */
+	fringe: 0.022,
+	/** How much the exposure kicks up. */
+	exposure: 0.16,
+	/** How fast it dies away (1/s). */
+	fade: 11,
+};
 
 /** The tint as a multiplier that keeps brightness: its brightest channel 1, the others below. */
 function shadowTint(hex: number) {

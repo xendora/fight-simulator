@@ -1,4 +1,12 @@
-import { AI_LEVELS, AI_RANGE, AI_SHOWCASE, type AiLevel, type AiOption, type Difficulty } from "../../content/ai";
+import {
+	AI_LEVELS,
+	AI_RANGE,
+	AI_SHOWCASE,
+	type AiLevel,
+	type AiOption,
+	type Difficulty,
+	VARIETY,
+} from "../../content/ai";
 import { FLOW } from "../../content/flow";
 import { HURL, LEG_SMASH } from "../../content/grabs";
 import { type ComboPath, comboPaths, MOVES, type MoveDef, type MoveId, totalFrames } from "../../content/moves";
@@ -204,6 +212,24 @@ function reachOf(move: MoveDef): number {
 
 const totalDamage = (p: ComboPath) => p.moves.reduce((sum, id) => sum + MOVES[id].damage, 0);
 const ends = (p: ComboPath) => MOVES[p.moves[p.moves.length - 1] as MoveId];
+
+/** The options that are attacks (as against moving about or guarding): the ones it mixes up. */
+const ATTACKS: ReadonlySet<Option> = new Set<Option>([
+	"string",
+	"rush",
+	"grab",
+	"charge",
+	"stomp",
+	"pounce",
+	"fetch",
+	"jumpIn",
+	"tear",
+	"clap",
+	"aerial",
+	"runUp",
+]);
+
+const STRING_BY_INPUTS = new Map(comboPaths().map((p) => [p.inputs, p] as const));
 const knocksAway = (m: MoveDef) => Boolean(m.launch || m.knockdown) || m.knockback[0] >= 5;
 /** Sends them flying fast enough to go through a wall. */
 const flings = (m: MoveDef) => Boolean(m.launch) && m.knockback[0] >= 7;
@@ -296,6 +322,12 @@ export class FighterAI {
 		finish: "kick" | "stomp" | "tear";
 	} | null = null;
 	private aerialsShown = 0;
+	/**
+	 * What it has done lately, so as not to do the same again and again: the strings it last started
+	 * (their inputs), and the last attacks it chose. A person mixes it up; so does it (see `VARIETY`).
+	 */
+	private readonly lately: string[] = [];
+	private readonly lastAttacks: Option[] = [];
 	/** Showing off a run-up: sprinting at them from a long way off, to strike as it arrives (ticks of it so far; -1: not). */
 	private runningUp = -1;
 	/** Getting up: what to do as we rise, decided once per get-up, and until when. */
@@ -962,6 +994,13 @@ export class FighterAI {
 			if (w.string !== undefined && unplayed("string")) w.string *= 1.6;
 			if (w.rush !== undefined && unplayed("rush")) w.rush *= 1.6;
 		}
+		// Mixing it up: an attack it has just used, less likely again straight away (more so the more often).
+		if (!this.showcase) {
+			for (const o of this.lastAttacks) {
+				const x = w[o];
+				if (x !== undefined) w[o] = x * VARIETY.repeat;
+			}
+		}
 		// Its own way of fighting (a named opponent's), on top of everything above.
 		const style = lv.style;
 		if (style) {
@@ -1000,6 +1039,10 @@ export class FighterAI {
 	): InputFrame {
 		const lv = this.level;
 		this.intent = null;
+		if (ATTACKS.has(o)) {
+			this.lastAttacks.push(o);
+			if (this.lastAttacks.length > VARIETY.attacks) this.lastAttacks.shift();
+		}
 		if (o === "aerial") {
 			this.startAerial(self, seen);
 			return this.aerialStep(self, other);
@@ -1015,7 +1058,7 @@ export class FighterAI {
 				// (Showing off, the starters that step back are as good as any: they're all to be seen.)
 				const pool = GROUND_STRINGS.filter((p) =>
 					o === "string"
-						? !p.inputs.startsWith("←") || this.showcase || this.rng.chance(0.3)
+						? !p.inputs.startsWith("←") || this.showcase || this.rng.chance(VARIETY.stepBack)
 						: p.inputs.startsWith("→"),
 				);
 				const wall = this.wallBehind(seen.pos, seen.pos.x - self.pos.x, seen.pos.z - self.pos.z) < AI_RANGE.wall;
@@ -1086,17 +1129,36 @@ export class FighterAI {
 		const lv = this.level;
 		const scored = pool.map((p) => {
 			const last = ends(p);
-			let s = totalDamage(p) * lv.comboFinish ** (p.moves.length - 1);
+			// (Damage counts, but not so much that the longest string always wins: see VARIETY.greed.)
+			let s = totalDamage(p) ** VARIETY.greed * lv.comboFinish ** (p.moves.length - 1);
 			if (knocksAway(last)) s *= wall ? 1.8 : 1.15;
 			// A building behind them: finish with something that sends them flying through it.
 			if (drive) s *= flings(last) ? 3 : last.launch ? 1.5 : 0.7;
 			// A quick first hit is safer against someone who strikes a lot.
 			s /= 1 + MOVES[p.moves[0] as MoveId].startup / 20;
+			// Not the same again: a string it played lately, or one that opens or ends as the last did, less.
+			s *= this.staleness(p);
 			return [p, s] as const;
 		});
 		const best = Math.max(...scored.map(([, x]) => x));
 		if (this.showcase) return this.freshString(pool);
 		return this.weighted(scored.map(([p, x]) => [p, x / best] as const));
+	}
+
+	/** How much less it fancies a string for having played it, or one like it, lately (1: not at all). */
+	private staleness(p: ComboPath): number {
+		let x = 1;
+		for (const inputs of this.lately) {
+			if (inputs === p.inputs) {
+				x *= VARIETY.again;
+				continue;
+			}
+			const was = STRING_BY_INPUTS.get(inputs);
+			if (!was) continue;
+			if (was.moves[0] === p.moves[0]) x *= VARIETY.sameStart;
+			if (ends(was) === ends(p)) x *= VARIETY.sameEnd;
+		}
+		return x;
 	}
 
 	/** Could it clap right now (the last one was long enough ago)? */
@@ -1186,6 +1248,8 @@ export class FighterAI {
 		while (keep < path.moves.length && (this.showcase || this.rng.chance(this.level.comboFinish))) keep++;
 		this.hands.string(path, keep, this.level.hitConfirm);
 		this.showingString = this.showcase ? path : null;
+		this.lately.push(path.inputs);
+		if (this.lately.length > VARIETY.strings) this.lately.shift();
 	}
 
 	/** Showing off in the air: decide how (off a wall if one's near, and what to finish with). */

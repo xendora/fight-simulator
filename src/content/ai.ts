@@ -138,3 +138,28 @@ export const AI_RANGE = {
 	/** Closing in from this far or more, it sprints (and keeps sprinting until it's there, for the run-up). */
 	sprint: 7,
 } as const;
+
+/**
+ * How much the AI mixes it up, so a fight isn't the same few strings over and over: a person
+ * has favourites, but doesn't throw the same thing every time.
+ */
+export const VARIETY = {
+	/** It remembers this many of the strings it last started... */
+	strings: 5,
+	/** ...and fancies one of them this much as much again, for each time it's among them. */
+	again: 0.3,
+	/** Opening as one of those did, or ending with the same blow: this much as much, for each. */
+	sameStart: 0.7,
+	sameEnd: 0.75,
+	/**
+	 * How much more damage a string does counts for in choosing it: as damage to this power (1: in
+	 * proportion; less, and a lighter string comes up more often against a heavier one).
+	 */
+	greed: 0.5,
+	/** The chance a string that steps back to start (←P, ←K) is in the running at all, in open play. */
+	stepBack: 0.55,
+	/** It remembers its last few attacks (a string, a grab, a charged blow, a clap...)... */
+	attacks: 3,
+	/** ...and each time one of them is among those, it is this much as likely to come next. */
+	repeat: 0.8,
+} as const;
