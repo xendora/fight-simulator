@@ -1,5 +1,5 @@
 import { type ArenaBlock, type ArenaDef, testArena } from "../content/arena";
-import { isCity, SMASH, STRUCTURE, type StructureDef } from "../content/city";
+import { footprints, isCity, SMASH, STRUCTURE, type StructureDef } from "../content/city";
 import { DAMAGE, strengthOf, units } from "../content/damage";
 import { bodyScale, type FighterDef, heroes } from "../content/fighters";
 import { MOBILITY } from "../content/flow";
@@ -204,7 +204,7 @@ export class Sim {
 			// The people in the street (with their own generator: they never touch the fight's).
 			this.crowd = new Crowd(
 				this.arena.halfSize,
-				this.arena.structures.map((b) => ({ x: b.center.x, z: b.center.z, hx: b.size.x / 2, hz: b.size.z / 2 })),
+				footprints(this.arena.structures),
 				CROWD.count,
 				this.seed,
 				this.arena.spawns,

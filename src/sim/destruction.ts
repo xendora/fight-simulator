@@ -48,6 +48,16 @@ export interface Frame {
 	built: Uint8Array;
 	/** Chunks with the same number here come down as one section, if they go together and touch. */
 	bucket: Int32Array;
+	/**
+	 * What each chunk weighs (its volume, m³: nothing for a fitting), what of
+	 * the ground it stands on (m², only for one with `footing`, never a
+	 * fitting), and where it is on the ground (its middle and half-size).
+	 */
+	weight: Float32Array;
+	base: Float32Array;
+	at: Float32Array;
+	/** As built: its weight for each square metre it stands on. What's left of it may bear STRUCTURE.load.over times this. */
+	load: number;
 }
 
 /** How much smaller than drawn each chunk of a falling section is, for collisions (metres a side). */
@@ -166,6 +176,19 @@ export function frameOf(structure: StructureDef): Frame {
 		}
 	}
 	const built = new Uint8Array(n);
+	const weight = new Float32Array(n);
+	const base = new Float32Array(n);
+	const at = new Float32Array(n * 4);
+	let total = 0;
+	let ground = 0;
+	for (const [i, c] of chunks.entries()) {
+		at.set([c.center.x, c.center.z, c.half.x, c.half.z], i * 4);
+		if (c.kind === "fitting") continue;
+		weight[i] = 8 * c.half.x * c.half.y * c.half.z;
+		if (footing[i]) base[i] = 4 * c.half.x * c.half.z;
+		total += weight[i] as number;
+		ground += base[i] as number;
+	}
 	const frame: Frame = {
 		over,
 		beside,
@@ -173,6 +196,10 @@ export function frameOf(structure: StructureDef): Frame {
 		limit: new Uint8Array(n).fill(ADRIFT - 1),
 		built,
 		bucket: new Int32Array(n),
+		weight,
+		base,
+		at,
+		load: ground > 0 ? total / ground : 0,
 	};
 	strain(frame, () => true, built);
 	for (let i = 0; i < n; i++) {
@@ -242,6 +269,116 @@ export function strain(frame: Frame, standing: (i: number) => boolean, out: Uint
 		}
 		level = next;
 	}
+}
+
+/**
+ * What still stands of a building (into `out`, as `strain` gives it: ADRIFT
+ * for what comes down). First, what is close enough to support (`strain`).
+ * Then, what that leaves is looked at piece by piece: each stretch of it
+ * that still holds together, and what of it reaches the ground. A piece
+ * comes down if it is more than that can bear (it weighs more for each square
+ * metre of it on the ground than STRUCTURE.load.over times as much as the
+ * building did as built: a building on one wall or one post of the many it
+ * had), or if its weight isn't over what it stands on (its middle is more
+ * than STRUCTURE.load.lean outside it: a canopy left on a post at one end),
+ * or if all it stands on is one point (within STRUCTURE.load.point across:
+ * one post, one stub of wall) and it reaches out past that: nothing is
+ * balanced on a post. All of it comes down but what stands on the ground:
+ * the stumps stay.
+ * And then whatever those held up goes too.
+ */
+export function settle(frame: Frame, standing: (i: number) => boolean, out: Uint8Array): void {
+	const n = out.length;
+	let crushed: Uint8Array | null = null;
+	const up = (i: number) => standing(i) && !crushed?.[i];
+	const root = new Int32Array(n);
+	const find = (i: number): number => {
+		let r = i;
+		while (root[r] !== r) r = root[r] as number;
+		while (root[i] !== r) {
+			const next = root[i] as number;
+			root[i] = r;
+			i = next;
+		}
+		return r;
+	};
+	// (Each time some of it is crushed, what's left is looked at again: a few times at most.)
+	for (let round = 0; round < 4; round++) {
+		strain(frame, up, out);
+		const counts = (i: number) => (out[i] as number) < ADRIFT && up(i) && (frame.weight[i] as number) > 0;
+		for (let i = 0; i < n; i++) root[i] = i;
+		for (let i = 0; i < n; i++) {
+			if (!counts(i)) continue;
+			for (const list of [frame.over[i] as number[], frame.beside[i] as number[]]) {
+				for (const j of list) {
+					if (!counts(j)) continue;
+					const a = find(i);
+					const b = find(j);
+					if (a !== b) root[a] = b;
+				}
+			}
+		}
+		// Each piece: its weight, where its weight is, and what of it is on the ground.
+		const pieces = new Map<number, { w: number; x: number; z: number; base: number; box: number[]; all: number[] }>();
+		for (let i = 0; i < n; i++) {
+			if (!counts(i)) continue;
+			const r = find(i);
+			let p = pieces.get(r);
+			if (!p) {
+				p = {
+					w: 0,
+					x: 0,
+					z: 0,
+					base: 0,
+					box: [Infinity, Infinity, -Infinity, -Infinity],
+					all: [Infinity, Infinity, -Infinity, -Infinity],
+				};
+				pieces.set(r, p);
+			}
+			const w = frame.weight[i] as number;
+			const o = i * 4;
+			const x = frame.at[o] as number;
+			const z = frame.at[o + 1] as number;
+			const hx = frame.at[o + 2] as number;
+			const hz = frame.at[o + 3] as number;
+			p.w += w;
+			p.x += x * w;
+			p.z += z * w;
+			grow(p.all, x, z, hx, hz);
+			const b = frame.base[i] as number;
+			if (b > 0) {
+				p.base += b;
+				grow(p.box, x, z, hx, hz);
+			}
+		}
+		const L = STRUCTURE.load;
+		const failed = new Set<number>();
+		for (const [r, p] of pieces) {
+			if (p.base <= 0) continue;
+			const x = p.x / p.w;
+			const z = p.z / p.w;
+			const [x0, z0, x1, z1] = p.box as [number, number, number, number];
+			const [a0, b0, a1, b1] = p.all as [number, number, number, number];
+			const over = p.w / p.base > frame.load * L.over;
+			const leans = x < x0 - L.lean || x > x1 + L.lean || z < z0 - L.lean || z > z1 + L.lean;
+			// (On one point: it keeps only what is over it.)
+			const point = x1 - x0 < L.point && z1 - z0 < L.point;
+			const perched = point && (a0 < x0 - L.lean || b0 < z0 - L.lean || a1 > x1 + L.lean || b1 > z1 + L.lean);
+			if (over || leans || perched) failed.add(r);
+		}
+		if (failed.size === 0) return;
+		crushed ??= new Uint8Array(n);
+		for (let i = 0; i < n; i++) if (counts(i) && !frame.footing[i] && failed.has(find(i))) crushed[i] = 1;
+	}
+	strain(frame, up, out);
+}
+
+/** Widen a box on the ground (x0, z0, x1, z1) to take in a chunk's. */
+function grow(box: number[], x: number, z: number, hx: number, hz: number): void {
+	box[0] = Math.min(box[0] as number, x - hx);
+	box[1] = Math.min(box[1] as number, z - hz);
+	box[2] = Math.max(box[2] as number, x + hx);
+	box[3] = Math.max(box[3] as number, z + hz);
 }
 
 const frames = new Map<string, Frame>();
@@ -972,7 +1109,7 @@ export class Destruction {
 
 	/**
 	 * Look at a building after something has broken in it: whatever no longer
-	 * has anything to hold it up (see `strain`) is given a moment, then comes
+	 * has anything to hold it up (see `settle`) is given a moment, then comes
 	 * down, in sections, the nearest to the break first.
 	 */
 	private assess(s: number, point: Vec3, rng: Rng): void {
@@ -984,7 +1121,7 @@ export class Destruction {
 			const c = chunks[first + i] as Chunk;
 			return (c.state === INTACT || c.state === FITTED) && c.due < 0;
 		};
-		strain(frame, standing, held);
+		settle(frame, standing, held);
 		const going: number[] = [];
 		for (let i = 0; i < held.length; i++) if (held[i] === ADRIFT && standing(i)) going.push(i);
 		if (going.length === 0) return;

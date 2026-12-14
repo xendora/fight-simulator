@@ -207,8 +207,9 @@ describe("the AI gets about", () => {
 describe("combat repetitions: how fights feel", () => {
 	it("nothing teleports, every hit lands visibly, and bodies stay out of each other", async () => {
 		const results: MatchResult[] = [];
-		// (Four fights: fewer, and one scrap up against a wall is half the sample.)
-		for (const seed of [1, 2, 3, 4]) {
+		// (Six fights: fewer, and one scrap up against a wall is too much of the sample. With four, any change
+		// to the city that sends a fight somewhere else could swing the rate of pops by a quarter.)
+		for (const seed of [1, 2, 3, 4, 5, 6]) {
 			results.push(await spar({ seed, maxTicks: 60 * 40, feel: true, endless: true }));
 		}
 		const minutes = results.reduce((s, r) => s + r.ticks, 0) / 3600;
