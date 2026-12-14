@@ -9,7 +9,7 @@ import {
 	type StructureDef,
 } from "../src/content/city";
 import { fighterHeight, heroes } from "../src/content/fighters";
-import { FITTED, frameOf, INTACT, LOOSE, strain } from "../src/sim/destruction";
+import { FITTED, frameOf, INTACT, LOOSE, settle, strain } from "../src/sim/destruction";
 import type { SimEvent } from "../src/sim/events";
 import { type FighterState, setAction } from "../src/sim/fighter";
 import { Button, makeInput, NEUTRAL } from "../src/sim/input";
@@ -63,7 +63,7 @@ describe("the inside of a building", () => {
 			"Kiosk",
 			"Bank",
 			"Diner",
-			"Garage",
+			"Petrol station",
 			"Hotel",
 			"Bookshop",
 		]);
@@ -268,7 +268,7 @@ function without(s: StructureDef, gone: (c: ChunkDef, i: number) => boolean): { 
 	const lost = new Set<number>();
 	for (const [i, c] of s.chunks.entries()) if (gone(c, i)) lost.add(i);
 	const held = new Uint8Array(s.chunks.length);
-	strain(frame, (i) => !lost.has(i), held);
+	settle(frame, (i) => !lost.has(i), held);
 	const fell: number[] = [];
 	for (let i = 0; i < held.length; i++) if (held[i] === 255 && !lost.has(i)) fell.push(i);
 	return { fell, lost };
@@ -290,6 +290,56 @@ describe("what holds a building up", () => {
 				expect(frame.limit[i]).toBe(STRUCTURE.span[c.kind]);
 			}
 		}
+	});
+
+	it("as built, every building bears its own weight, over what it stands on", () => {
+		for (const s of city.structures) {
+			const { fell } = without(s, () => false);
+			expect(
+				fell.map((i) => s.chunks[i]?.kind),
+				s.name,
+			).toEqual([]);
+		}
+	});
+
+	it("a canopy left on one of its posts comes down; on two of its six, it stands", () => {
+		const roof = named("Forecourt");
+		const post = (c: ChunkDef) => c.kind === "column";
+		const foot = (c: ChunkDef) => post(c) && bottom(c) < 0.05;
+		const at = (c: ChunkDef, x: number, z: number) =>
+			Math.abs(c.center.x - x) < 0.01 && Math.abs(c.center.z - z) < 0.01;
+		// Every post knocked out at its foot but the one at (3, 17).
+		const one = without(roof, (c) => foot(c) && !at(c, 3, 17));
+		const left = roof.chunks.filter((c, i) => !one.lost.has(i) && !one.fell.includes(i));
+		// All that's left is the stump of that post.
+		expect(left.map((c) => c.kind)).toEqual(["column"]);
+		// ...and on two side by side, (0, 17) and (3, 17): the part of the roof over them stands, the rest goes.
+		const two = without(roof, (c) => foot(c) && !at(c, 3, 17) && !at(c, 0, 17));
+		const still = roof.chunks.filter((c, i) => !two.lost.has(i) && !two.fell.includes(i));
+		expect(still.filter((c) => c.kind === "roof" || c.kind === "trim").length).toBeGreaterThan(8);
+		expect(still.filter(post).length).toBe(8);
+	});
+
+	it("a building left standing on one corner of its walls comes down, all but the stumps", () => {
+		const kiosk = named("Kiosk");
+		// The ground row of its walls, all but one corner.
+		const ground = (c: ChunkDef) => (c.kind === "wall" || c.kind === "window") && bottom(c) < 0.05;
+		const corner = (c: ChunkDef) =>
+			c.center.x < kiosk.center.x - kiosk.size.x / 2 + 1.2 && c.center.z < kiosk.center.z - kiosk.size.z / 2 + 1.2;
+		const { fell, lost } = without(kiosk, (c) => ground(c) && !corner(c));
+		const left = kiosk.chunks.filter((c, i) => !lost.has(i) && !fell.includes(i) && c.kind !== "fitting");
+		expect(left.length).toBeGreaterThan(0);
+		expect(left.every((c) => bottom(c) < 0.05)).toBe(true);
+		expect(fell.some((i) => kiosk.chunks[i]?.kind === "roof")).toBe(true);
+	});
+
+	it("a whole wall left on its own stands: a building's front can outlast the rest of it", () => {
+		const kiosk = named("Kiosk");
+		// Everything on the ground but its front wall (the one along z at its low edge).
+		const front = (c: ChunkDef) => Math.abs(c.center.z - (kiosk.center.z - kiosk.size.z / 2 + 0.25)) < 0.01;
+		const { fell, lost } = without(kiosk, (c) => bottom(c) < 0.05 && c.kind !== "fitting" && !front(c));
+		const standingFront = kiosk.chunks.filter((c, i) => front(c) && upright(c) && !lost.has(i) && !fell.includes(i));
+		expect(standingFront.length).toBeGreaterThan(kiosk.chunks.filter((c) => front(c) && upright(c)).length / 2);
 	});
 
 	// The floor slabs along the back wall, and in the corner where it meets the west wall.

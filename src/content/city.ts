@@ -100,6 +100,12 @@ export interface StructureDef {
 	grid: StructureGrid;
 	/** Its rooms and floors, or null for something too small to go into (a newsstand, a bus shelter). */
 	inside: Inside | null;
+	/**
+	 * Open at the sides: nothing but posts and a roof (a petrol station's
+	 * canopy). The ground under it is street: people walk under it and blasts
+	 * dig it. Everything else stands on a footprint that is closed off.
+	 */
+	open?: boolean;
 }
 
 export interface CityDef extends ArenaDef {
@@ -323,6 +329,81 @@ export function building(
 		inside = furnish(chunks, name, { cx, cz, sx, sz }, { rows: ny, rowHeight: ch, perStorey }, use, door);
 	}
 	return { name, center: { x: cx, z: cz }, size: { x: sx, z: sz }, height, palette, use, chunks, grid, inside };
+}
+
+/**
+ * A canopy: a flat roof on posts, open at the sides (a petrol station's, over
+ * its pumps). The posts are columns, a chunk a row, under the roof's edge at
+ * `posts` (x, z); the roof is a chunk thick, trimmed round its edge. It
+ * stands and falls like anything else: the roof rests on the posts, carried
+ * out from them across its panels, and a post gone takes the roof it held.
+ */
+export function canopy(
+	name: string,
+	cx: number,
+	cz: number,
+	sx: number,
+	sz: number,
+	height: number,
+	palette: StructureDef["palette"],
+	posts: readonly { x: number; z: number }[],
+): StructureDef {
+	const chunks: ChunkDef[] = [];
+	const top = height - ROOF_THICK;
+	const ny = Math.max(1, Math.round(top / CHUNK));
+	const rise = top / ny;
+	const h = INTERIOR.column / 2;
+	for (const p of posts) {
+		for (let r = 0; r < ny; r++) {
+			chunks.push({
+				center: { x: p.x, y: (r + 0.5) * rise, z: p.z },
+				half: { x: h, y: rise / 2, z: h },
+				kind: "column",
+			});
+		}
+	}
+	const nx = Math.max(2, Math.round(sx / CHUNK));
+	const nz = Math.max(2, Math.round(sz / CHUNK));
+	const cw = sx / nx;
+	const cd = sz / nz;
+	for (let i = 0; i < nx; i++) {
+		for (let k = 0; k < nz; k++) {
+			chunks.push({
+				center: { x: cx - sx / 2 + (i + 0.5) * cw, y: height - ROOF_THICK / 2, z: cz - sz / 2 + (k + 0.5) * cd },
+				half: { x: cw / 2, y: ROOF_THICK / 2, z: cd / 2 },
+				kind: i === 0 || k === 0 || i === nx - 1 || k === nz - 1 ? "trim" : "roof",
+			});
+		}
+	}
+	const grid: StructureGrid = {
+		x0: cx - sx / 2,
+		z0: cz - sz / 2,
+		cw,
+		cd,
+		rowHeight: rise,
+		perStorey: ny,
+		band: 0,
+		wallTop: top,
+	};
+	return {
+		name,
+		center: { x: cx, z: cz },
+		size: { x: sx, z: sz },
+		height,
+		palette,
+		use: "shop",
+		chunks,
+		grid,
+		inside: null,
+		open: true,
+	};
+}
+
+/** Where buildings stand closed off on the ground (centre and half-size): not under an open canopy. */
+export function footprints(structures: readonly StructureDef[]): { x: number; z: number; hx: number; hz: number }[] {
+	return structures
+		.filter((b) => !b.open)
+		.map((b) => ({ x: b.center.x, z: b.center.z, hx: b.size.x / 2, hz: b.size.z / 2 }));
 }
 
 /** An interior wall to build: along x or z at a fixed place on the other, from `a` to `b`. */
@@ -628,6 +709,13 @@ function furnish(
 	return { space, floors, ceilings, rooms, door, well };
 }
 
+/**
+ * Where the petrol station's canopy stands on the ground: three posts down
+ * each island of pumps (a pump either side of the middle one), so no panel
+ * of its roof is more than a roof can carry from one.
+ */
+const FORECOURT_POSTS = [-3, 0, 3].flatMap((x) => [17, 20].map((z) => ({ x, z })));
+
 /** The city block the fights happen in (`brickwork`: brick walls laid brick by brick). */
 export function cityArena(options: { brickwork?: boolean } = {}): CityDef {
 	const blocks: ArenaBlock[] = [
@@ -653,13 +741,16 @@ export function cityArena(options: { brickwork?: boolean } = {}): CityDef {
 		// Along the sides of the block, between the corners: the streets are walled in.
 		building("Bank", -21, 0, 8, 10, 9.1, "concrete", "office"),
 		building("Diner", 21, 0, 8, 9, 4.6, "brick", "shop"),
-		building("Garage", 0, 22, 10, 6, 4.6, "concrete", "store"),
+		// A petrol station: its shop at the back, and the forecourt's canopy over four pumps (see `cityProps`).
+		building("Petrol station", 0, 24, 8, 4, 3.6, "stucco", "shop"),
 		// A thin tower and a bookshop either side of the kiosk, by where fights start.
 		building("Hotel", 8.5, -22.5, 5, 5, 15.4, "glass", "home"),
 		building("Bookshop", -9, -23, 5, 4, 6.1, "brick", "shop"),
 		// And in the plaza itself: a newsstand and a bus shelter.
 		building("Newsstand", -7, 6, 3, 2.4, 2.8, "stucco", "shop"),
 		building("Bus shelter", 8.5, 4, 1.6, 4.5, 2.6, "glass", "shop"),
+		// The petrol station's canopy, on posts down its two islands of pumps.
+		canopy("Forecourt", 0, 18.5, 9, 6, 4.6, "stucco", FORECOURT_POSTS),
 	];
 	return {
 		name: "City block",
@@ -742,6 +833,18 @@ export const STRUCTURE = {
 		ChunkKind,
 		number
 	>,
+	/**
+	 * What a building can bear once it's broken (see `settle` in
+	 * sim/destruction.ts). A stretch of it that still holds together comes
+	 * down if it weighs more for each square metre of it on the ground than
+	 * `over` times as much as the whole did as built (it has lost most of what
+	 * held it up: a wall, a post, a pier is left with the rest of it on top),
+	 * or if its middle is more than `lean` metres out past the edge of what of
+	 * it is on the ground (it would go over), or if what of it is on the
+	 * ground is no more than `point` metres across either way (a post, a
+	 * stub of wall) and it reaches out more than `lean` past that.
+	 */
+	load: { over: 2, lean: 0.4, point: 1.2 },
 	/**
 	 * What has lost its support hangs for a moment before it goes, cracked:
 	 * so many ticks, more for a floor (it sags), more the further from the

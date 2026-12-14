@@ -353,7 +353,7 @@ describe("the super hurl never draws anyone inside anything", () => {
 	const starts: [string, boolean, [number, number], [number, number]][] = [
 		["across the plaza and through the diner", true, [-10.6, 0], [-9.4, 0]],
 		["down the street past the fuel drums", true, [5, -12], [6.2, -12]],
-		["from the plaza through the garage", true, [0, 10], [1.2, 10]],
+		["from the plaza through the petrol station", true, [0, 10], [1.2, 10]],
 		["out of a corner of the test arena, past its blocks", false, [-26, -26], [-24.8, -26]],
 		["along the test arena's wall", false, [-28.8, 6], [-28.8, 7.2]],
 	];

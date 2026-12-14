@@ -359,7 +359,9 @@ export class CityView {
 			const slots: BuildingMeshes["slots"] = [];
 			const fittings: Fitting[] = [];
 			// (The shell first, then what's inside it: so a building that is shut draws only the first of them.)
-			const indoors = (k: ChunkKind) => k === "floor" || k === "partition" || k === "column";
+			// (A canopy's posts stand outside, in the open: they're its shell.)
+			const indoors = (k: ChunkKind) =>
+				structure.inside !== null && (k === "floor" || k === "partition" || k === "column");
 			const nIndoors = kinds.filter(indoors).length;
 			const shell = kinds.length - nWindows - nFittings - nIndoors;
 			let ii = shell;

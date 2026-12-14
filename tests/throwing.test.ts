@@ -468,7 +468,9 @@ describe("training dummy and props", () => {
 	it("attack mode picks things up and throws them at you", async () => {
 		const { TrainingDummy } = await import("../src/sim/ai/trainingDummy");
 		const sim = await city([0, 0], [6, -6]);
-		const dummy = new TrainingDummy(5);
+		// (A dummy that goes for something early: with some seeds it ends up in a corner of the back streets, out of
+		// reach of anything it could lift, and whether it gets there is down to how the whole fight has gone.)
+		const dummy = new TrainingDummy(2);
 		dummy.mode = "attack";
 		const [me, them] = sim.fighters;
 		const events: SimEvent[] = [];

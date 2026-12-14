@@ -318,6 +318,28 @@ export class PropView {
 				jet.visible = false;
 				this.group.add(jet);
 				mesh.jet = jet;
+			} else if (def.kind === "pump") {
+				// A petrol pump: a red cabinet on a concrete plinth, a lit display on each face, a band of hazard
+				// yellow, a hose holstered on each side, and a cap on top. (In the materials the street has already.)
+				const plinth = 0.14;
+				add(new THREE.Mesh(new THREE.BoxGeometry(h.x * 2, plinth, h.z * 2), concrete)).position.y = -h.y + plinth / 2;
+				const body = h.y * 2 - plinth - 0.16;
+				add(new THREE.Mesh(new THREE.BoxGeometry(h.x * 1.8, body, h.z * 1.7), drumRed)).position.y =
+					-h.y + plinth + body / 2;
+				const band = add(new THREE.Mesh(new THREE.BoxGeometry(h.x * 1.84, 0.12, h.z * 1.74), hazard));
+				band.position.y = -h.y + plinth + body * 0.32;
+				add(new THREE.Mesh(new THREE.BoxGeometry(h.x * 2, 0.16, h.z * 2), metal)).position.y = h.y - 0.08;
+				for (const side of [-1, 1]) {
+					const screen = new THREE.Mesh(new THREE.BoxGeometry(h.x * 1.1, 0.3, 0.02), light);
+					screen.position.set(0, h.y * 0.42, side * (h.z * 0.85 + 0.01));
+					root.add(screen);
+					// The nozzle in its holster, and the hose hanging from it in a loop.
+					const nozzle = add(new THREE.Mesh(new THREE.BoxGeometry(0.06, 0.2, 0.08), metal));
+					nozzle.position.set(side * h.x * 0.92, h.y * 0.1, 0);
+					const hose = add(new THREE.Mesh(new THREE.TorusGeometry(0.2, 0.025, 6, 14, Math.PI), metal));
+					hose.rotation.set(0, Math.PI / 2, Math.PI);
+					hose.position.set(side * h.x * 0.92, -h.y * 0.12, 0);
+				}
 			} else if (def.kind === "bench") {
 				add(new THREE.Mesh(new THREE.BoxGeometry(h.x * 2, 0.08, h.z * 1.7), wood)).position.y = 0.02;
 				add(new THREE.Mesh(new THREE.BoxGeometry(h.x * 2, 0.36, 0.07), wood)).position.set(0, h.y - 0.2, -h.z + 0.04);

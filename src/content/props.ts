@@ -15,6 +15,7 @@ export type PropKind =
 	| "barrel"
 	| "hydrant"
 	| "bench"
+	| "pump"
 	| "person";
 
 /** What it's made of: how it sounds, and what flies off it. */
@@ -199,6 +200,23 @@ export const PROP_SPECS: Readonly<Record<PropKind, PropSpec>> = {
 		friction: 0.7,
 		stuns: 70,
 	}),
+	// A petrol pump, bolted to its island: a strong blow breaks it open, it catches, and
+	// a moment later the fuel under it goes up, harder and wider than a car (and sets off the
+	// pumps beside it, and whatever else is in reach).
+	pump: spec({
+		kind: "pump",
+		half: { x: 0.42, y: 0.9, z: 0.28 },
+		mass: 400,
+		health: 70,
+		anchored: true,
+		weight: 3,
+		material: "metal",
+		breaks: "smash",
+		lift: "no",
+		throwSpeed: 10,
+		friction: 0.6,
+		explodes: { fuse: 30, radius: 8, damage: 3.5 },
+	}),
 	bench: spec({
 		kind: "bench",
 		half: { x: 0.85, y: 0.4, z: 0.28 },
@@ -224,6 +242,13 @@ export interface PropDef {
 }
 
 const TAXI = 0xf2c21a;
+/** Where the petrol station's pumps stand: two islands, along the street, under its canopy (see `cityArena`). */
+export const PUMPS = [
+	{ x: -1.5, z: 17 },
+	{ x: 1.5, z: 17 },
+	{ x: -1.5, z: 20 },
+	{ x: 1.5, z: 20 },
+] as const;
 const QUARTER = Math.PI / 2;
 
 /**
@@ -297,7 +322,7 @@ export function cityProps(): PropDef[] {
 		{ kind: "bench", at: { x: 8.2, z: -2.6 }, yaw: -QUARTER },
 		{ kind: "bench", at: { x: -8.6, z: -1.2 }, yaw: QUARTER },
 		{ kind: "bench", at: { x: -1.5, z: -9.4 }, yaw: 0 },
-		// Fuel drums: by the warehouse, the garage and the diner, and one behind the kiosk.
+		// Fuel drums: by the warehouse, the petrol station and the diner, and one behind the kiosk.
 		{ kind: "barrel", at: { x: 11.6, z: 15.6 }, yaw: 0 },
 		{ kind: "barrel", at: { x: 12.2, z: 16.7 }, yaw: 0 },
 		{ kind: "barrel", at: { x: -6.3, z: 20 }, yaw: 0 },
@@ -319,6 +344,9 @@ export function cityProps(): PropDef[] {
 		{ kind: "barrier", at: { x: 2.5, z: -27 }, yaw: 0 },
 		{ kind: "barrier", at: { x: -27.4, z: -3 }, yaw: QUARTER },
 		{ kind: "barrier", at: { x: 27.4, z: 4 }, yaw: QUARTER },
+		// The petrol station's pumps, two to an island under its canopy, and a car filling up between them.
+		...PUMPS.map((at) => ({ kind: "pump" as const, at, yaw: 0 })),
+		{ kind: "car", at: { x: 0.6, z: 18.5 }, yaw: QUARTER, color: 0x9aa3ab },
 	];
 	return props;
 }
@@ -401,7 +429,7 @@ export function canLift(kind: PropKind, power: number): boolean {
 	return lift === "anyone" || (lift === "strong" && power >= THROW.strength);
 }
 
-/** A blast from something blowing up (a car, a fuel drum). */
+/** A blast from something blowing up (a car, a fuel drum, a petrol pump). */
 export const BLAST = {
 	/** At the rim, a blast does this share of what it does at its heart. */
 	edge: 0.4,

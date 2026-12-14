@@ -3,7 +3,7 @@ import { Blood } from "../anim/blood";
 import { Clearance } from "../anim/clearance";
 import { Terrain } from "../anim/terrain";
 import { WallDents } from "../anim/wallDents";
-import { isCity } from "../content/city";
+import { footprints, isCity } from "../content/city";
 import type { FighterDef } from "../content/fighters";
 import { PROP_SPECS } from "../content/props";
 import { activeHitbox } from "../sim/combat";
@@ -413,8 +413,10 @@ export class GameView {
 					}
 				}
 			} else if (e.type === "explosion") {
-				this.debris.burst(e.point, up, 40, 6 + 5 * e.power, 0.12, c.setHex(muted(0x2a2826)));
-				this.debris.burst(e.point, up, 24, 8 + 5 * e.power, 0.07, c.setHex(muted(0x5a5550)), 1);
+				// (More of it from a bigger blast: a petrol pump's throws half as much again as a car's.)
+				const more = Math.min(1.6, e.radius / 5.5);
+				this.debris.burst(e.point, up, Math.round(40 * more), 6 + 5 * e.power, 0.12, c.setHex(muted(0x2a2826)));
+				this.debris.burst(e.point, up, Math.round(24 * more), 8 + 5 * e.power, 0.07, c.setHex(muted(0x5a5550)), 1);
 			}
 		}
 	}
@@ -572,12 +574,7 @@ export class GameView {
 				disposeTree(this.arena);
 			}
 			this.props = null;
-			this.terrain = city
-				? new Terrain(
-						city.halfSize,
-						city.structures.map((b) => ({ x: b.center.x, z: b.center.z, hx: b.size.x / 2, hz: b.size.z / 2 })),
-					)
-				: null;
+			this.terrain = city ? new Terrain(city.halfSize, footprints(city.structures)) : null;
 			this.walls = city
 				? new WallDents(
 						city.blocks.filter((b) => b.kind === "wall"),
