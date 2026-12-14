@@ -2,7 +2,7 @@ import { bodyScale } from "../content/fighters";
 import { SPRINT } from "../content/flow";
 import { SUPER_HURL, smashPath, throwArc } from "../content/grabs";
 import { MOVES, type MoveId } from "../content/moves";
-import { CHARGE, POUNCE, STOMP, TEAR } from "../content/power";
+import { CHARGE, CLAP, POUNCE, STOMP, TEAR } from "../content/power";
 import { THROW } from "../content/props";
 import { type ActionKind, type FighterState, fullJumpTicks } from "../sim/fighter";
 import { GRAB_ANIMS, type Key, MOVE_ANIMS, sampleKeys, strikingLimb } from "./moveAnims";
@@ -35,6 +35,7 @@ const FOLLOW: Partial<Record<ActionKind, number>> = {
 	stompLand: 45,
 	pounce: 34,
 	tear: 34,
+	clap: 40,
 	pounceMount: 40,
 	pounceMiss: 30,
 	legSmash: 45,
@@ -68,6 +69,7 @@ const STRIKING: ReadonlySet<ActionKind> = new Set<ActionKind>([
 	"legSmash",
 	"superHurl",
 	"held",
+	"clap",
 	"pounce",
 	"throwProp",
 ]);
@@ -255,6 +257,31 @@ export class Animator {
 				else if (into < TEAR.frames) {
 					lerpPose(t, POSES.pounceCrouch, POSES.pounceLeap, smooth(Math.min(1, (into + 1) / 5)));
 				} else lerpPose(t, POSES.pounceLeap, POSES.guard, smooth(Math.min(1, (into - TEAR.frames) / TEAR.recovery)));
+				break;
+			}
+			case "clap": {
+				// Arms out wide over the wind-up, drawn further back and lower as it's held (shaking with it);
+				// then the hands whipped together in front, held there a beat, and back to guard.
+				const level = Math.min(1, (a.charge ?? 0) / CLAP.max);
+				lerpPose(t, POSES.clapWide, POSES.clapCoil, smooth(level));
+				if (a.power === undefined) {
+					const out = smooth(Math.min(1, (frame + 1) / CLAP.startup));
+					lerpPose(t, POSES.guard, t, out);
+					t.hip[0] += 0.012 * level * Math.sin(this.time * 83);
+					t.side += 2 * level * Math.sin(this.time * 61);
+				} else {
+					const into = frame - CLAP.startup;
+					const held = 7;
+					if (into < CLAP.swing) {
+						// (Slow off the mark, fastest as they meet.)
+						const k = Math.min(1, (into + 1) / CLAP.swing);
+						lerpPose(t, t, POSES.clapMeet, k * k);
+					} else if (into < CLAP.swing + held) copyPose(t, POSES.clapMeet);
+					else {
+						const rest = Math.max(1, a.duration - CLAP.startup - CLAP.swing - held);
+						lerpPose(t, POSES.clapMeet, POSES.guard, smooth(Math.min(1, (into - CLAP.swing - held) / rest)));
+					}
+				}
 				break;
 			}
 			case "pounceMount": {

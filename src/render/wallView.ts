@@ -1,6 +1,8 @@
 import * as THREE from "three/webgpu";
 import type { Scar, WallDents, WallFace } from "../anim/wallDents";
 import { craterTexture } from "./effects";
+import { look } from "./look";
+import { crackMaterial, wallMaterial } from "./street";
 
 /** Cracked patches laid over dents at once (the oldest is taken up for the next; the dent itself stays). */
 const MAX_CRACKS = 28;
@@ -23,6 +25,8 @@ interface Sheet {
 interface Crack {
 	mesh: THREE.Mesh;
 	position: THREE.BufferAttribute;
+	/** (Lit only.) */
+	normal: THREE.BufferAttribute | null;
 	scar: Scar | null;
 	turn: number;
 }
@@ -44,7 +48,10 @@ export class WallView {
 
 	constructor(private readonly walls: WallDents) {
 		this.group.name = "walls";
-		const mat = new THREE.MeshStandardMaterial({ color: CONCRETE, roughness: 0.9, vertexColors: true });
+		const lit = look().shading === "pbr";
+		const mat = lit
+			? wallMaterial()
+			: new THREE.MeshStandardMaterial({ color: CONCRETE, roughness: 0.9, vertexColors: true });
 		for (const face of walls.faces) {
 			const row = face.nu + 1;
 			const count = row * (face.nv + 1);
@@ -100,14 +107,16 @@ export class WallView {
 		}
 
 		// Cracked patches: discs whose points are set onto the wall wherever they're laid.
-		const crackMat = new THREE.MeshBasicMaterial({
-			map: craterTexture(),
-			transparent: true,
-			depthWrite: false,
-			side: THREE.DoubleSide,
-			polygonOffset: true,
-			polygonOffsetFactor: -2,
-		});
+		const crackMat = lit
+			? crackMaterial(craterTexture())
+			: new THREE.MeshBasicMaterial({
+					map: craterTexture(),
+					transparent: true,
+					depthWrite: false,
+					side: THREE.DoubleSide,
+					polygonOffset: true,
+					polygonOffsetFactor: -2,
+				});
 		const index: number[] = [];
 		const uv: number[] = [0.5, 0.5];
 		for (let r = 1; r <= RINGS; r++) {
@@ -126,6 +135,12 @@ export class WallView {
 			const position = new THREE.BufferAttribute(new Float32Array((1 + RINGS * SPOKES) * 3), 3);
 			position.setUsage(THREE.DynamicDrawUsage);
 			g.setAttribute("position", position);
+			let normal: THREE.BufferAttribute | null = null;
+			if (lit) {
+				// (Lit: facing out of whichever wall it's laid on, set when it is.)
+				normal = new THREE.BufferAttribute(new Float32Array((1 + RINGS * SPOKES) * 3), 3);
+				g.setAttribute("normal", normal);
+			}
 			g.setAttribute("uv", new THREE.BufferAttribute(new Float32Array(uv), 2));
 			g.setIndex(index);
 			const mesh = new THREE.Mesh(g, crackMat);
@@ -133,7 +148,7 @@ export class WallView {
 			mesh.frustumCulled = false;
 			mesh.visible = false;
 			this.group.add(mesh);
-			this.cracks.push({ mesh, position, scar: null, turn: 0 });
+			this.cracks.push({ mesh, position, normal, scar: null, turn: 0 });
 		}
 	}
 
@@ -171,6 +186,11 @@ export class WallView {
 			c.scar = scar;
 			c.turn = Math.random() * Math.PI * 2;
 			c.mesh.visible = true;
+			const face = w.faces[scar.face];
+			if (c.normal && face) {
+				for (let k = 0; k < c.normal.count; k++) c.normal.setXYZ(k, face.nx, 0, face.nz);
+				c.normal.needsUpdate = true;
+			}
 		}
 		// Whatever lies on a wall that has just moved goes with it.
 		for (const c of this.cracks) if (c.scar) this.lay(c, c.scar);

@@ -10,6 +10,32 @@
 export type Difficulty = "easy" | "normal" | "hard";
 export const DIFFICULTIES: readonly Difficulty[] = ["easy", "normal", "hard"];
 
+/** What the AI weighs in open play (see `FighterAI.choose`). */
+export type AiOption =
+	| "string"
+	| "rush"
+	| "grab"
+	| "charge"
+	| "stomp"
+	| "pounce"
+	| "fetch"
+	| "jumpIn"
+	| "tear"
+	| "clap"
+	| "aerial"
+	| "runUp"
+	| "approach"
+	| "hover"
+	| "back"
+	| "guard"
+	| "circle";
+
+/**
+ * A way of fighting: how much more (above 1) or less (below 1) than usual
+ * it goes for each option. A named opponent is a level and a style.
+ */
+export type AiStyle = Readonly<Partial<Record<AiOption, number>>>;
+
 export interface AiLevel {
 	/** How late it sees what the opponent does, ticks (re-rolled now and then within this range). */
 	reaction: readonly [number, number];
@@ -33,6 +59,8 @@ export interface AiLevel {
 	whim: number;
 	/** How fast it learns the opponent's habits: weight of each new observation. */
 	learn: number;
+	/** Its way of fighting, if it has one of its own (none: it weighs everything as it comes). */
+	style?: AiStyle;
 }
 
 export const AI_LEVELS: Readonly<Record<Difficulty, AiLevel>> = {

@@ -1,10 +1,19 @@
-import type { Difficulty } from "./content/ai";
+import type { AiLevel, Difficulty } from "./content/ai";
 import { cityArena } from "./content/city";
 import { type FighterDef, heroes } from "./content/fighters";
+import { type Opponent as Named, opponentDef, ROSTER } from "./content/ladder";
+import type { ComboPath } from "./content/moves";
+import { type Suit, wearing } from "./content/suits";
+import { type Twist, twistById } from "./content/twists";
 import { HumanController } from "./input/humanController";
 import { CINEMATIC, MATCH, Match } from "./match";
+import type { Daily } from "./progress/daily";
+import { FightTally } from "./progress/tally";
+import { TrialRun } from "./progress/trial";
 import type { GameView } from "./render/gameView";
+import { type LookName, look } from "./render/look";
 import type { QualityChoice } from "./render/quality";
+import type { HabitsSnapshot } from "./sim/ai/fighterAI";
 import { FighterAI } from "./sim/ai/fighterAI";
 import { DUMMY_MODES, type DummyMode, TrainingDummy } from "./sim/ai/trainingDummy";
 import type { SimEvent } from "./sim/events";
@@ -22,7 +31,28 @@ export type ReplayState = "none" | "running" | "match" | "mismatch";
  * between the two AIs, made to last, in which they show all they can do
  * (see CINEMATIC).
  */
-export type Mode = "attract" | "match" | "training" | "cinematic";
+export type Mode = "attract" | "match" | "training" | "cinematic" | "trial";
+
+/**
+ * What a match is for: a plain match against the AI at a level, today's
+ * fight (one round, the same for everyone), or a rung of the ladder.
+ */
+export type FightKind = "match" | "daily" | "ladder";
+
+/** A run up the ladder: who's climbing it, how far they've got, and the score so far. */
+export interface LadderRun {
+	hero: 0 | 1;
+	/** The rung being fought (0 is the first opponent). */
+	rung: number;
+	score: number;
+	/** How each rung went. */
+	results: { opponent: string; won: boolean; score: number }[];
+	/** Over: lost a rung, or beaten the last. */
+	over: boolean;
+}
+
+/** Seeds of the ladder's fights: the same for every run, so runs compare. */
+const LADDER_SEED = 70_000;
 
 /** Who player 2 is: the AI opponent, or the practice dummy in one of its modes. */
 export type Opponent = "ai" | DummyMode;
@@ -49,6 +79,8 @@ export interface DevSettings {
 	quality: QualityChoice;
 	/** The view of a fight: from behind the player ("chase"), or from the side with both fighters framed. */
 	camera: "chase" | "side";
+	/** How the game looks (see render/look.ts): fixed for the page, changed by reloading it. */
+	look: LookName;
 }
 
 export interface FrameTimes {
@@ -85,12 +117,33 @@ export class App {
 		music: true,
 		quality: "auto",
 		camera: "chase",
+		look: look().name,
 	};
 	mode: Mode = "attract";
 	/** The match being played (match mode only). */
 	match: Match | null = null;
 	/** Which hero the player plays in a match (index into the heroes), the AI taking the other. */
 	playerHero: 0 | 1 = 0;
+	/** What the match is for (see FightKind). */
+	kind: FightKind = "match";
+	/** A named opponent (today's fight, the ladder), or null for the other hero at the chosen level. */
+	foe: Named | null = null;
+	/** The rule bent for this match (today's fight). */
+	twist: Twist = twistById("straight");
+	/** Today's fight being played (kind "daily"). */
+	daily: Daily | null = null;
+	/** The ladder run (kind "ladder"). */
+	ladder: LadderRun | null = null;
+	/** The combo trial being played (mode "trial"). */
+	trial: TrialRun | null = null;
+	/** The suit each hero wears for the player (by hero name). */
+	readonly suits = new Map<string, Suit>();
+	/** What the rival remembers of the player, to start her fight with (null: nothing yet). */
+	rivalFile: HabitsSnapshot | null = null;
+	/** What player 1 is doing this round: score, style and everything counted (see FightTally). */
+	readonly tally: FightTally;
+	/** Called when a match is over and its result is to be shown (the progress is kept from here). */
+	readonly matchOverListeners: ((app: App) => void)[] = [];
 	replayState: ReplayState = "none";
 	/** Called after every rendered frame (the stats overlay listens here). */
 	onFrame: ((times: FrameTimes) => void) | null = null;
@@ -126,6 +179,7 @@ export class App {
 		this.dummy = new TrainingDummy(seed);
 		this.ai = new FighterAI(seed, this.settings.difficulty, sim);
 		this.stand = new FighterAI(seed + 101, this.settings.difficulty, sim);
+		this.tally = new FightTally(0, cityArena().structures);
 		view.setSim(sim);
 	}
 
@@ -135,15 +189,26 @@ export class App {
 		return new App(view, sim, defs, seed);
 	}
 
-	/** The two fighters in play order: the player's hero first in a match. */
+	/** The two fighters in play order: the player's hero (in their suit) first, then the opponent. */
 	private lineup(): [FighterDef, FighterDef] {
 		const [a, b] = this.fighterDefs;
-		return this.mode === "match" && this.playerHero === 1 ? [b, a] : [a, b];
+		const playing = this.mode === "match" || this.mode === "trial" || this.mode === "training";
+		const swap = this.mode === "match" && this.playerHero === 1;
+		const [mine, theirs] = swap ? [b, a] : [a, b];
+		const me = playing ? wearing(mine, this.suits.get(mine.name)) : mine;
+		return [me, this.mode === "match" && this.foe ? opponentDef(this.foe) : theirs];
 	}
 
 	/** How long a round is in this mode (seconds). */
-	private get roundSeconds(): number {
-		return this.mode === "cinematic" ? CINEMATIC.roundSeconds : MATCH.roundSeconds;
+	get roundSeconds(): number {
+		if (this.mode === "cinematic") return CINEMATIC.roundSeconds;
+		return (this.mode === "match" ? this.twist.roundSeconds : undefined) ?? MATCH.roundSeconds;
+	}
+
+	/** How good the AI opponent is: a named opponent's own level, or the chosen difficulty. */
+	private get foeLevel(): Difficulty | AiLevel {
+		if (this.mode === "cinematic") return CINEMATIC.level;
+		return this.mode === "match" && this.foe ? this.foe.level : this.settings.difficulty;
 	}
 
 	/** Seconds left on the round's clock (in a match; otherwise null). */
@@ -155,19 +220,102 @@ export class App {
 
 	/** Start a match against the AI: best of three rounds. */
 	async startMatch(hero: 0 | 1, difficulty: Difficulty): Promise<void> {
-		this.mode = "match";
-		this.playerHero = hero;
+		this.forMatch("match", hero);
 		this.settings.difficulty = difficulty;
-		this.settings.opponent = "ai";
-		this.settings.watch = false;
-		this.settings.refillHealth = false;
-		this.settings.paused = false;
 		this.match = new Match();
 		await this.restart(this.seed + 1);
 	}
 
+	/** Today's fight: one round, the hero, opponent, twist and seed the day gives. */
+	async startDaily(daily: Daily): Promise<void> {
+		this.forMatch("daily", daily.hero);
+		this.daily = daily;
+		this.foe = daily.opponent;
+		this.twist = daily.twist;
+		this.settings.difficulty = daily.opponent.rating;
+		this.match = new Match(1);
+		await this.restart(daily.seed);
+	}
+
+	/** Start up the ladder from the bottom, as this hero. */
+	async startLadder(hero: 0 | 1): Promise<void> {
+		this.forMatch("ladder", hero);
+		this.ladder = { hero, rung: 0, score: 0, results: [], over: false };
+		await this.ladderRung();
+	}
+
+	/** The next rung of the ladder (after winning the last one). */
+	async nextRung(): Promise<void> {
+		const run = this.ladder;
+		if (!run || run.over || run.rung + 1 >= ROSTER.length) return;
+		run.rung++;
+		this.forMatch("ladder", run.hero);
+		this.ladder = run;
+		await this.ladderRung();
+	}
+
+	/** This rung of the ladder again, from the start of its fight (the pause menu's restart). */
+	async retryRung(): Promise<void> {
+		const run = this.ladder;
+		if (!run) return;
+		this.forMatch("ladder", run.hero);
+		this.ladder = run;
+		await this.ladderRung();
+	}
+
+	private async ladderRung(): Promise<void> {
+		const run = this.ladder as LadderRun;
+		const foe = ROSTER[run.rung] as Named;
+		this.foe = foe;
+		this.settings.difficulty = foe.rating;
+		this.match = new Match(foe.rounds);
+		await this.restart(LADDER_SEED + run.rung * 97);
+	}
+
+	/** The same match again: a rematch, today's fight again, or (on the ladder) the run from the bottom. */
+	async rematch(): Promise<void> {
+		if (this.mode === "cinematic") await this.startCinematic();
+		else if (this.kind === "daily" && this.daily) await this.startDaily(this.daily);
+		else if (this.kind === "ladder" && this.ladder) await this.startLadder(this.ladder.hero);
+		else await this.startMatch(this.playerHero, this.settings.difficulty);
+	}
+
+	/** A combo trial: the practice dummy stands still, and the string is to be landed on it. */
+	async startTrial(path: ComboPath): Promise<void> {
+		this.leaveMatch();
+		this.mode = "trial";
+		this.trial = new TrialRun(path);
+		this.settings.opponent = "stand";
+		this.settings.refillHealth = true;
+		await this.restart(this.seed);
+	}
+
+	/** Set up for a match of this kind, as this hero, against the other hero unless told otherwise. */
+	private forMatch(kind: FightKind, hero: 0 | 1): void {
+		this.leaveMatch();
+		this.mode = "match";
+		this.kind = kind;
+		this.playerHero = hero;
+		this.settings.opponent = "ai";
+		this.settings.watch = false;
+		this.settings.refillHealth = false;
+		this.settings.paused = false;
+	}
+
+	/** Forget whatever the last match was for. */
+	private leaveMatch(): void {
+		this.kind = "match";
+		this.foe = null;
+		this.twist = twistById("straight");
+		this.daily = null;
+		this.ladder = null;
+		this.trial = null;
+		this.match = null;
+	}
+
 	/** Cinematic mode: the two AIs fight a match and show everything they have. Nobody plays. */
 	async startCinematic(): Promise<void> {
+		this.leaveMatch();
 		this.mode = "cinematic";
 		this.settings.opponent = "ai";
 		this.settings.watch = false;
@@ -179,8 +327,8 @@ export class App {
 
 	/** Train against the practice dummy: no rounds, and the debug keys work. */
 	async startTraining(): Promise<void> {
+		this.leaveMatch();
 		this.mode = "training";
-		this.match = null;
 		this.settings.opponent = "stand";
 		this.settings.watch = false;
 		this.settings.paused = false;
@@ -189,8 +337,8 @@ export class App {
 
 	/** Back to the title screen, with the AI fighting itself behind it. */
 	async toTitle(seed = this.seed + 7): Promise<void> {
+		this.leaveMatch();
 		this.mode = "attract";
-		this.match = null;
 		this.settings.opponent = "ai";
 		this.settings.watch = false;
 		this.settings.refillHealth = false;
@@ -214,10 +362,11 @@ export class App {
 			const cinematic = this.mode === "cinematic";
 			const timeLimit = this.match ? INTRO_TICKS + this.roundSeconds * 60 : 0;
 			// (In training the super hurl is always there to practise. A cinematic round is made to last.)
+			const twisted = this.mode === "match" ? this.twist : null;
 			const rules = {
 				timeLimit,
-				freeSuper: this.mode === "training",
-				damageScale: cinematic ? CINEMATIC.damage : 1,
+				freeSuper: this.mode === "training" || this.mode === "trial" || Boolean(twisted?.freeSuper),
+				damageScale: cinematic ? CINEMATIC.damage : (twisted?.damageScale ?? 1),
 				noKoBefore: cinematic ? INTRO_TICKS + CINEMATIC.minSeconds * 60 : 0,
 			};
 			const next = await Sim.create({ seed, fighters: this.lineup(), arena: cityArena(), rules });
@@ -226,7 +375,16 @@ export class App {
 			this.dummy = new TrainingDummy(seed);
 			// (In a cinematic match each carries on down its list from where it had got to the round before.)
 			const carried = cinematic && this.match !== null && this.match.round > 1 ? [this.ai, this.stand] : [];
-			this.ai = new FighterAI(seed, this.settings.difficulty, next);
+			// (In a match against the AI, what it has learned of the player's habits it keeps from round to round;
+			// the rival starts from her file on them.)
+			const learned =
+				this.mode === "match" && this.match !== null && this.match.round > 1
+					? this.ai.habits.snapshot()
+					: this.mode === "match" && this.foe?.rival
+						? this.rivalFile
+						: null;
+			this.ai = new FighterAI(seed, this.foeLevel, next);
+			if (learned) this.ai.habits.restore(learned);
 			this.stand = new FighterAI(seed + 101, this.settings.difficulty, next);
 			this.ai.showcase = cinematic;
 			this.stand.showcase = cinematic;
@@ -239,6 +397,8 @@ export class App {
 			this.replay = null;
 			this.replayState = "none";
 			this.slow.reset();
+			this.tally.reset(this.match ? INTRO_TICKS : 0);
+			if (this.trial) this.trial = new TrialRun(this.trial.path);
 			this.restartIn = -1;
 			this.loop.reset();
 			this.view.setSim(next);
@@ -289,8 +449,10 @@ export class App {
 		if (ticks > 0) {
 			// One device sample per frame, reused for every tick in it.
 			const human = this.human.read(this.view.fightCamera.yaw);
+			// (But a key only tapped is a press for the first of them, not a hold through them all.)
+			const held = ticks > 1 ? this.human.held(human) : human;
 			for (let i = 0; i < ticks; i++) {
-				const inputs = this.nextInputs(human);
+				const inputs = this.nextInputs(i === 0 ? human : held);
 				const t0 = performance.now();
 				this.sim.step(inputs);
 				simMs += performance.now() - t0;
@@ -300,6 +462,7 @@ export class App {
 
 		const events = this.sim.drainEvents();
 		this.slow.watch(events);
+		this.tally.watch(events, this.sim.tick, this.sim.fighters[1]?.pos);
 		this.roundEvents(events);
 		for (const l of this.eventListeners) l(events, this);
 		if (this.restartIn > 0) {
@@ -308,7 +471,9 @@ export class App {
 		}
 		if (this.match && !this.settings.paused) {
 			// The next round is a fresh fight; the result is the menu's to show.
-			if (this.match.update(dt) === "startRound") void this.restart(this.seed + 1);
+			const step = this.match.update(dt);
+			if (step === "startRound") void this.restart(this.seed + 1);
+			else if (step === "showResult") this.matchOver();
 		}
 
 		const r0 = performance.now();
@@ -336,12 +501,34 @@ export class App {
 		}
 		const winner = ko && ko.type === "ko" ? ko.winner : time && time.type === "timeUp" ? time.winner : null;
 		const w = winner === null ? null : this.sim.fighters[winner];
-		match.endRound({
-			winner,
-			how: ko ? "ko" : winner === null ? "draw" : "time",
-			perfect: w !== null && w !== undefined && w.hp >= w.def.maxHp,
-		});
+		const how = ko ? "ko" : winner === null ? "draw" : "time";
+		const perfect = w !== null && w !== undefined && w.hp >= w.def.maxHp;
+		if (match.phase === "fight" || match.phase === "intro") {
+			// The round as the player played it, with what its end is worth (a knockout pays for the time left).
+			if (ko && winner === 0) this.tally.timeBonus(this.timeLeft ?? 0);
+			const stats = this.tally.finish({ winner, how, perfect }, this.sim.tick);
+			match.endRound({ winner, how, perfect, stats });
+		}
 		if (ko) this.slow.knockout(match.decided);
+	}
+
+	/** The match is over: the ladder moves on (or ends), and whoever keeps the score hears of it. */
+	private matchOver(): void {
+		const m = this.match;
+		const run = this.ladder;
+		if (m && run && this.kind === "ladder") {
+			const score = m.results.reduce((sum, r) => sum + (r.stats?.score ?? 0), 0);
+			const won = m.winner === 0;
+			run.score += score;
+			run.results.push({ opponent: this.foe?.name ?? "", won, score });
+			if (!won || run.rung + 1 >= ROSTER.length) run.over = true;
+		}
+		for (const l of this.matchOverListeners) l(this);
+	}
+
+	/** What the AI opponent has learned of the player's habits (the rival keeps it). */
+	learnedHabits(): HabitsSnapshot {
+		return this.ai.habits.snapshot();
 	}
 
 	private nextInputs(human: InputFrame): InputPair {
@@ -349,11 +536,13 @@ export class App {
 		if (recorded) return recorded;
 		// Held still while the round is announced, and once it's decided.
 		if (this.match && !this.match.fighting) return [NEUTRAL, NEUTRAL];
+		// (The round's own time, for the tally, runs from the first tick they're let go.)
+		if (this.match) this.tally.begin(this.sim.tick);
 		const [me, them] = this.sim.fighters;
 		const props = this.sim.props ?? undefined;
 		const s = this.settings;
 		this.sim.rules.refillHealth = s.refillHealth;
-		const level = this.mode === "cinematic" ? CINEMATIC.level : s.difficulty;
+		const level = this.foeLevel;
 		// A cinematic match isn't allowed to end with things unshown: in a round that could decide it, nobody
 		// is knocked out while either of them still has something on their list (the round's clock still runs).
 		if (this.mode === "cinematic" && this.match) {
@@ -363,12 +552,12 @@ export class App {
 				deciding && unshown ? this.sim.rules.timeLimit : INTRO_TICKS + CINEMATIC.minSeconds * 60;
 		}
 		this.ai.setDifficulty(level);
-		this.stand.setDifficulty(level);
+		this.stand.setDifficulty(this.mode === "cinematic" ? CINEMATIC.level : s.difficulty);
 		// Both AIs watch every tick (they see the fight a little late, so they need to keep looking).
 		const ai = this.ai.think(them, me, props);
 		const watched = s.watch || this.mode === "attract" || this.mode === "cinematic";
 		const p1 = watched ? this.stand.think(me, them, props) : human;
-		if (s.opponent === "ai" || this.mode !== "training") return [p1, ai];
+		if (s.opponent === "ai" || (this.mode !== "training" && this.mode !== "trial")) return [p1, ai];
 		this.dummy.mode = s.opponent;
 		return [p1, this.dummy.think(them, me, props)];
 	}

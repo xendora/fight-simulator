@@ -1,7 +1,24 @@
-import { positionWorld, uniform } from "three/tsl";
+import {
+	abs,
+	float,
+	materialClearcoat,
+	materialClearcoatRoughness,
+	materialColor,
+	materialMetalness,
+	materialRoughness,
+	mix,
+	positionLocal,
+	positionWorld,
+	smoothstep,
+	uniform,
+	vec3,
+	vec4,
+} from "three/tsl";
 import * as THREE from "three/webgpu";
 import type { Vec3 } from "../sim/vec";
-import { outline } from "./outline";
+import { look, muted } from "./look";
+import { INKS, inked, outline } from "./outline";
+import { surfaceNodes } from "./surfaces";
 
 /**
  * A car drawn from simple shapes that shows its damage.
@@ -61,11 +78,124 @@ export function cutaway<T extends THREE.NodeMaterial>(material: T): T {
 	return material;
 }
 
+const NOWHERE = new THREE.Vector3();
+
+/**
+ * Where a point of a car or a prop is in the frame of the whole thing,
+ * measured up from the ground it stands on: the point in its own mesh, plus
+ * where that mesh sits in the thing (`userData.offset`, set as it's built).
+ * So a shader can lay grime by height on any part, wherever it sits, and
+ * the panels' dents move it. One node, shared by every material that asks.
+ */
+const offset = uniform(new THREE.Vector3()).onObjectUpdate(
+	({ object }) => (object?.userData.offset as THREE.Vector3 | undefined) ?? NOWHERE,
+);
+export const inThing = positionLocal.add(offset);
+
+/**
+ * A value kept in the drawn mesh's material (`material.userData[key]`), as
+ * a uniform: so many materials can share one set of nodes (and so one
+ * shader) and still differ. (Read from the mesh's own material, not the
+ * one it's being drawn with: a shadow is drawn with another, and still
+ * reads the colour's alpha.)
+ */
+export function fromMaterial(key: string, fallback: THREE.Vector4): THREE.Node<"vec4"> {
+	return uniform(fallback.clone()).onObjectUpdate(({ object }) => {
+		const m = (object as THREE.Mesh | undefined)?.material as THREE.Material | undefined;
+		return (m?.userData[key] as THREE.Vector4 | undefined) ?? fallback;
+	}) as unknown as THREE.Node<"vec4">;
+}
+
+type F = THREE.Node<"float">;
+
+/** The nodes of the gritty look's car paint, built once and shared by every car (one shader for them all). */
+interface PaintNodes {
+	color: THREE.Node<"vec4">;
+	roughness: F;
+	metalness: F;
+	clearcoat: F;
+	clearcoatRoughness: F;
+	normal: THREE.Node<"vec3">;
+}
+let paintNodes: PaintNodes | null = null;
+
+/**
+ * Car paint in the gritty look: a clear coat over the colour, worn. Chips
+ * and deep scratches go down to primer (more of them the more it's knocked
+ * about), and road grime and dust rise from the sills, thickest round the
+ * wheels. What differs between cars and with damage is all in the
+ * material's own values (colour, roughness, metalness, clear coat) and in
+ * `userData.grime`: x where the wheels are along it (m from the middle),
+ * y wear (0 as found, 1 burnt out), z how high the grime reaches (m),
+ * w how dirty this car is (0..1).
+ */
+function carPaint(): PaintNodes {
+	if (paintNodes) return paintNodes;
+	const s = surfaceNodes("paint", {
+		mapping: "local",
+		tile: 1.4,
+		relief: 0.45,
+		roughness: [0, 1],
+		variation: 0.16,
+		cavity: 0.3,
+	});
+	// The same tile laid far larger: where the dirt lies thicker.
+	const broad = surfaceNodes("paint", { mapping: "local", tile: 4.7, roughness: [0, 1] }).detail;
+	const car = fromMaterial("grime", new THREE.Vector4(2, 0, 0.7, 0.5));
+	const wear = car.y;
+	const p = inThing;
+	const arch = float(1).sub(smoothstep(0.3, 0.8, abs(abs(p.z).sub(car.x))));
+	const reach = car.z.mul(arch.mul(0.7).add(1));
+	const low = float(1).sub(smoothstep(reach.mul(0.25), reach, p.y));
+	const grime = low
+		.mul(broad.z.mul(1.4).add(0.2).min(1))
+		.mul(car.w.add(wear.mul(0.4)).min(1))
+		.add(broad.y.sub(0.6).max(0).mul(car.w).mul(0.35))
+		.min(1);
+	const chip = smoothstep(float(0.86).sub(wear.mul(0.3)), float(0.96).sub(wear.mul(0.3)), s.detail.y);
+	// Grey primer under the paint; rusted brown once it has burnt.
+	const primer = mix(vec3(0.19, 0.19, 0.18), vec3(0.14, 0.06, 0.03), wear);
+	const dust = vec3(0.13, 0.115, 0.09);
+	const painted = mix(materialColor.rgb, primer, chip).mul(s.color);
+	const color = vec4(mix(painted, dust.mul(s.color), grime.mul(0.85)), 1);
+	const bare = chip.max(grime);
+	const nodes: PaintNodes = {
+		color,
+		roughness: mix(materialRoughness.mul(s.detail.y.mul(0.5).add(0.75)), float(0.9), bare).min(1),
+		metalness: materialMetalness.mul(float(1).sub(bare)),
+		clearcoat: materialClearcoat.mul(float(1).sub(chip)).mul(float(1).sub(grime.mul(0.85))),
+		clearcoatRoughness: materialClearcoatRoughness.add(grime.mul(0.45)).min(1),
+		normal: s.normal,
+	};
+	paintNodes = nodes;
+	return nodes;
+}
+
+const tone = new THREE.Color();
+/**
+ * A car's colour in the gritty look: muted, and none as bright as new paint
+ * (the lightest, a white van, comes out a grubby grey-white; a yellow cab a
+ * dull mustard), keeping its hue so cars still tell apart.
+ */
+function weatheredPaint(hex: number): THREE.Color {
+	tone.setHex(muted(hex, 1.1));
+	const l = 0.2126 * tone.r + 0.7152 * tone.g + 0.0722 * tone.b;
+	return tone.multiplyScalar(l > 0 ? (0.025 + 0.42 * l) / l : 1).clone();
+}
+
+/** The look's car paint, worn as it's found: `setDamage` takes it on from there. */
+const PAINT = { roughness: 0.42, metalness: 0.25, clearcoat: 1, clearcoatRoughness: 0.06 };
+const GRITTY_SCUFFED = new THREE.Color(0x4a4640);
+const GRITTY_WRECKED = new THREE.Color(0x191613);
+
 /** The cars' ink outline (as `INK`, but cut with the car). */
 const CAR_INK = cutaway(new THREE.MeshBasicNodeMaterial({ color: 0x0a0a0f, side: THREE.BackSide }));
+INKS.push(CAR_INK);
 /** The deepest any spot can be pushed in, however often it's hit (m). */
 const MAX_DENT = 0.3;
 const WRECKED_PAINT = new THREE.Color(0x231f1c);
+/** Smoke's tint in the gritty look: darker, oily grey-brown. */
+const SOOT = 0x6f6860;
 const SCUFFED = new THREE.Color(0x5b534c);
 
 /** A repeatable pseudo-random value in [-1, 1] for a position, so duplicate vertices move together. */
@@ -170,6 +300,11 @@ function shatteredGlass(): THREE.CanvasTexture {
 	return shattered;
 }
 
+/** Every look the glass can have: made, so the warm-up can send them to the graphics card before any car is hit. */
+export function glassTextures(): THREE.Texture[] {
+	return [plainGlass(), crackedGlass(), shatteredGlass()];
+}
+
 export class CarModel {
 	readonly root = new THREE.Group();
 	private readonly body = new THREE.Group();
@@ -187,6 +322,10 @@ export class CarModel {
 	private readonly panels: Panel[] = [];
 	private readonly paint: THREE.MeshStandardNodeMaterial;
 	private readonly baseColor: THREE.Color;
+	/** Physically based (the gritty look): clear-coated, worn paint. */
+	private readonly pbr: boolean;
+	/** The paint's grime and wear (see `carPaint`), in the gritty look. */
+	private readonly grime: THREE.Vector4 | null = null;
 	private readonly glass: THREE.MeshStandardNodeMaterial;
 	private readonly lights: THREE.MeshStandardNodeMaterial;
 	private readonly wheels: THREE.Mesh[] = [];
@@ -213,9 +352,32 @@ export class CarModel {
 	) {
 		this.belt = h.y * 0.275;
 		this.roofTop = h.y * 1.02 + 0.03;
-		this.baseColor = new THREE.Color(color);
-		this.paint = cutaway(new THREE.MeshStandardNodeMaterial({ color, roughness: 0.35, metalness: 0.4 }));
-		this.glass = cutaway(new THREE.MeshStandardNodeMaterial({ map: plainGlass(), roughness: 0.15, metalness: 0.3 }));
+		this.pbr = look().shading === "pbr";
+		this.baseColor = this.pbr ? weatheredPaint(color) : new THREE.Color(color);
+		if (this.pbr) {
+			// Clear-coated paint, worn and dirty (see `carPaint`): every car shares its nodes, and so its shader.
+			const nodes = carPaint();
+			const paint = new THREE.MeshPhysicalNodeMaterial({ color: this.baseColor, ...PAINT });
+			paint.colorNode = nodes.color;
+			paint.roughnessNode = nodes.roughness;
+			paint.metalnessNode = nodes.metalness;
+			paint.clearcoatNode = nodes.clearcoat;
+			paint.clearcoatRoughnessNode = nodes.clearcoatRoughness;
+			paint.normalNode = nodes.normal;
+			// Some cars are dirtier than others (by their colour, so always the same one).
+			const dirt = 0.45 + 0.55 * ((Math.abs(Math.sin(color * 0.000731)) * 7.3) % 1);
+			this.grime = new THREE.Vector4(h.z * 0.62, 0, h.y * 0.6, dirt);
+			paint.userData.grime = this.grime;
+			this.paint = cutaway(paint);
+		} else {
+			this.paint = cutaway(new THREE.MeshStandardNodeMaterial({ color, roughness: 0.35, metalness: 0.4 }));
+		}
+		// Dark, glossy glass that shows the sky in the gritty look.
+		this.glass = cutaway(
+			this.pbr
+				? new THREE.MeshStandardNodeMaterial({ map: plainGlass(), color: 0x9aa3aa, roughness: 0.07, metalness: 0.2 })
+				: new THREE.MeshStandardNodeMaterial({ map: plainGlass(), roughness: 0.15, metalness: 0.3 }),
+		);
 		this.lights = cutaway(
 			new THREE.MeshStandardNodeMaterial({ color: 0xfff4c2, emissive: 0xffe9a0, emissiveIntensity: 1.2 }),
 		);
@@ -247,8 +409,10 @@ export class CarModel {
 		] as const) {
 			const wheel = this.add(new THREE.Mesh(new THREE.CylinderGeometry(0.36, 0.36, 0.26, 14), tyre));
 			const line = outline(wheel, 0.02);
-			line.material = CAR_INK;
-			line.userData.cut = this.clip;
+			if (line) {
+				line.material = CAR_INK;
+				line.userData.cut = this.clip;
+			}
 			wheel.rotation.z = Math.PI / 2;
 			wheel.position.set(sx * (h.x - 0.08), -h.y + 0.36, sz * h.z * 0.62);
 			this.wheels.push(wheel);
@@ -257,6 +421,8 @@ export class CarModel {
 			const lamp = this.add(new THREE.Mesh(new THREE.BoxGeometry(0.3, 0.12, 0.05), this.lights));
 			lamp.position.set(sx * h.x * 0.6, -h.y * 0.05, h.z + 0.01);
 		}
+		// Where each piece sits in the car, from the ground under it (for the grime: see `inThing`).
+		for (const m of this.body.children) m.userData.offset = new THREE.Vector3(0, h.y, 0).add(m.position);
 	}
 
 	/**
@@ -311,12 +477,26 @@ export class CarModel {
 		this.level = d;
 		const wrecked = d >= 1;
 		// Paint: scuffed with damage, charred when wrecked.
-		this.paint.color.copy(this.baseColor).lerp(SCUFFED, d * 0.45);
-		if (wrecked) this.paint.color.copy(WRECKED_PAINT);
-		this.paint.roughness = 0.35 + 0.5 * d;
-		this.paint.metalness = 0.4 * (1 - d);
+		if (this.pbr) {
+			// (Rougher, duller, the clear coat worn through and chipped to primer; a wreck charred matt.
+			// Only values change: the clear coat never quite reaches 0, which would rebuild the shader.)
+			const paint = this.paint as THREE.MeshPhysicalNodeMaterial;
+			paint.color.copy(this.baseColor).lerp(GRITTY_SCUFFED, d * 0.35);
+			if (wrecked) paint.color.copy(GRITTY_WRECKED);
+			paint.roughness = wrecked ? 0.92 : PAINT.roughness + 0.4 * d;
+			paint.metalness = wrecked ? 0.05 : PAINT.metalness * (1 - d);
+			paint.clearcoat = wrecked ? 0.02 : Math.max(0.05, PAINT.clearcoat - 0.85 * d);
+			paint.clearcoatRoughness = PAINT.clearcoatRoughness + 0.4 * d;
+			if (this.grime) this.grime.y = d;
+		} else {
+			this.paint.color.copy(this.baseColor).lerp(SCUFFED, d * 0.45);
+			if (wrecked) this.paint.color.copy(WRECKED_PAINT);
+			this.paint.roughness = 0.35 + 0.5 * d;
+			this.paint.metalness = 0.4 * (1 - d);
+		}
 		// Glass: cracked, then shattered.
 		this.glass.map = d >= 0.7 ? shatteredGlass() : d >= 0.3 ? crackedGlass() : plainGlass();
+		if (this.pbr) this.glass.roughness = d >= 0.3 ? 0.2 : 0.07;
 		// Lights die.
 		this.lights.emissiveIntensity = d >= 0.55 ? 0 : 1.2;
 		this.lights.color.set(d >= 0.55 ? 0x3a3a3a : 0xfff4c2);
@@ -460,7 +640,7 @@ export class CarModel {
 		// Flames while it burns (bright, and gone quickly); smoke otherwise.
 		const flame = this.burning && Math.random() < 0.75;
 		(sprite.material as THREE.SpriteMaterial).color.setHex(
-			flame ? (Math.random() < 0.5 ? 0xffb02e : 0xff5a1f) : 0xffffff,
+			flame ? (Math.random() < 0.5 ? 0xffb02e : 0xff5a1f) : this.pbr ? SOOT : 0xffffff,
 		);
 		// From under the bonnet.
 		this.v.set((Math.random() - 0.5) * this.h.x, this.h.y * 0.4, this.h.z * 0.6);
@@ -548,10 +728,12 @@ export class CarModel {
 		const mesh = this.add(new THREE.Mesh(geo, material));
 		mesh.position.set(0, y, at);
 		// Its ink outline shares the panel's own shape (so it dents with it), drawn a touch bigger.
-		const line = new THREE.Mesh(geo, CAR_INK);
-		line.scale.set(1 + 0.05 / width, 1 + 0.05 / height, 1 + 0.05 / length);
-		line.userData.cut = this.clip;
-		mesh.add(line);
+		if (inked()) {
+			const line = new THREE.Mesh(geo, CAR_INK);
+			line.scale.set(1 + 0.05 / width, 1 + 0.05 / height, 1 + 0.05 / length);
+			line.userData.cut = this.clip;
+			mesh.add(line);
+		}
 		const base = Float32Array.from((geo.getAttribute("position") as THREE.BufferAttribute).array);
 		this.panels.push({
 			mesh,

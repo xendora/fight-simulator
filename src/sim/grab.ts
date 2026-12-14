@@ -530,7 +530,7 @@ function toss(g: FighterState, v: FighterState): void {
 
 /** Is the super hurl theirs to use? (The meter's full, or it's free.) */
 export function superReady(f: Readonly<FighterState>, ctx: Readonly<CombatContext>): boolean {
-	return ctx.freeSuper === true || f.super >= 1;
+	return (ctx.freeSuper === true || f.super >= 1) && ctx.tick >= f.superRest;
 }
 
 /**
@@ -620,6 +620,7 @@ function letFly(g: FighterState, v: FighterState, ctx: CombatContext): void {
 	const sv = bodyScale(v.def);
 	// Paid for now, as they go (if they'd broken free of the swing, the meter would still be there).
 	if (!ctx.freeSuper) g.super = 0;
+	g.superRest = ctx.tick + SUPER_HURL.rest;
 	setAction(v, "launched");
 	v.action.rocket = true;
 	v.action.dirX = dx;

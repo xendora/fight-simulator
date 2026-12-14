@@ -36,6 +36,8 @@ export type ActionKind =
 	| "dodge"
 	/** Tearing through: a dash that goes through whatever is in the way (see TEAR). */
 	| "tear"
+	/** The thunderclap: arms wide (and held there while it charges), then the hands together (see CLAP). */
+	| "clap"
 	/** Recovering from an air attack that hit the ground. */
 	| "landing"
 	| "ko"
@@ -107,10 +109,10 @@ export interface ActionState {
 	diveOff?: boolean;
 	/** A ground starter that can still be charged: the button that holds it. */
 	chargeButton?: AttackButton;
-	/** Frames held at the wind-up so far, and whether it's being held this tick (the clock stops). */
+	/** Frames held at the wind-up so far, and whether it's being held this tick (the clock stops). A thunderclap's too. */
 	charge?: number;
 	charging?: boolean;
-	/** Set when a charged strike is let go: 0 (just charged) to 1 (full power). */
+	/** Set when a charged strike (or a thunderclap) is let go: 0 (just charged) to 1 (full power). */
 	power?: number;
 	/**
 	 * A strike that connected: where it met the opponent's body (world), so
@@ -171,7 +173,7 @@ export interface LastHit {
 }
 
 export interface BufferedPress {
-	button: AttackButton | "Grab" | "Block" | "Dodge" | "Tear";
+	button: AttackButton | "Grab" | "Block" | "Dodge" | "Tear" | "Clap";
 	/** Stick direction when pressed, in world space. */
 	moveX: number;
 	moveZ: number;
@@ -243,6 +245,9 @@ export interface FighterState {
 	sprintKeep: number;
 	/** No tearing through before this tick (see TEAR.rest). */
 	tearRest: number;
+	/** No thunderclap before this tick (see CLAP.rest), and no super hurl (see SUPER_HURL.rest). */
+	clapRest: number;
+	superRest: number;
 }
 
 export function createFighter(index: 0 | 1, def: FighterDef, spawn: Vec3, facing: number): FighterState {
@@ -285,6 +290,8 @@ export function createFighter(index: 0 | 1, def: FighterDef, spawn: Vec3, facing
 		sprint: 0,
 		sprintKeep: 0,
 		tearRest: 0,
+		clapRest: 0,
+		superRest: 0,
 	};
 }
 
@@ -338,6 +345,7 @@ export function readInput(f: FighterState, input: InputFrame): void {
 	const order: [number, BufferedPress["button"]][] = [
 		[Button.Dodge, "Dodge"],
 		[Button.Tear, "Tear"],
+		[Button.Clap, "Clap"],
 		[Button.Block, "Block"],
 		[Button.Grab, "Grab"],
 		[Button.Kick, "Kick"],

@@ -301,6 +301,16 @@ export class Sfx {
 				case "tear":
 					synth.whoosh(locate(e.point), 0.8);
 					break;
+				case "clapStart":
+					synth.whoosh(feet(e.who), 0.5);
+					break;
+				case "clapCharge":
+					// Held: the power gathering in it.
+					synth.charge(feet(e.who));
+					break;
+				case "clap":
+					synth.thunderclap(locate(e.point), e.power);
+					break;
 				case "propSliced":
 					// Metal parting: the clang of it, and the thud of the halves dropping.
 					synth.material(locate(e.point), "metal", 1, true);

@@ -5,8 +5,9 @@ import { bodyScale, type FighterDef, heroes } from "../content/fighters";
 import { MOBILITY } from "../content/flow";
 import { SUPER, SUPER_HURL, WALL_HIT } from "../content/grabs";
 import { MOVES, type MoveId } from "../content/moves";
-import { CUT, range, STOMP, TEAR } from "../content/power";
+import { CLAP, CUT, range, STOMP, TEAR } from "../content/power";
 import { BLAST, CARRY, canLift, ON_FIGHTER, PROP_SPECS, THROW } from "../content/props";
+import { clapHits, letClap, type Wave } from "./clap";
 import {
 	act,
 	activeHitbox,
@@ -46,6 +47,7 @@ import { landStomp } from "./stomp";
 import { resolveTear, tearing } from "./tear";
 import { DT } from "./time";
 import { angleDelta, type Vec3 } from "./vec";
+import { type Front, inFront, waveLeft } from "./wave";
 
 export type InputPair = readonly [InputFrame, InputFrame];
 
@@ -115,7 +117,22 @@ export class Sim {
 	private readonly crowdBoxes: PropBox[] = [];
 	/** Tearing through: the props each fighter's dash has already dealt with. */
 	private readonly torn: [Set<number>, Set<number>] = [new Set(), new Set()];
-	/** Pieces of wall a tear-through broke loose, while they're still dangerous: which chunk, whose dash, until which tick. */
+	/** Thunderclaps' shockwaves on their way (see `shockwaves`), and the band one crossed this tick. */
+	private readonly waves: Wave[] = [];
+	private readonly front: Front = {
+		x: 0,
+		y: 0,
+		z: 0,
+		dirX: 0,
+		dirZ: 1,
+		from: 0,
+		to: 0,
+		mouth: 0,
+		spread: 0,
+		up: 0,
+		down: 0,
+	};
+	/** Pieces of wall a tear-through or a thunderclap broke loose, while they're still dangerous: which chunk, whose doing, until which tick. */
 	private readonly shrapnel: { chunk: number; by: 0 | 1; until: number }[] = [];
 	/** Pieces of building lately broken loose (by anything), which kill the bystanders they land on: see `debrisOnCrowd`. */
 	private readonly falling: { chunk: number; until: number }[] = [];
@@ -327,6 +344,7 @@ export class Sim {
 		resolveGrabs(fighters, ctx);
 		resolvePounce(fighters, ctx);
 		resolveTear(fighters, ctx);
+		this.shockwaves(ctx);
 		for (const f of fighters) {
 			if (frozen[f.index]) continue;
 			ageBuffers(f);
@@ -685,6 +703,146 @@ export class Sim {
 					true,
 				);
 				this.events.push({ type: "propThrow", tick: this.tick, who: f.index, prop: i });
+			}
+		}
+	}
+
+	/**
+	 * Thunderclaps (see CLAP). A clap whose hands have just met sends its
+	 * shockwave off; and every wave on its way moves on a tick, having its say
+	 * over whatever its front crosses: walls, rubble and furniture, the
+	 * opponent, the street's props, the crowd, and the boundary wall at the end.
+	 */
+	private shockwaves(ctx: CombatContext): void {
+		for (const f of this.fighters) {
+			const wave = letClap(f, ctx);
+			if (wave) this.waves.push(wave);
+		}
+		for (let n = this.waves.length - 1; n >= 0; n--) {
+			const w = this.waves[n] as Wave;
+			const front = this.front;
+			front.x = w.x;
+			front.y = w.y;
+			front.z = w.z;
+			front.dirX = w.dirX;
+			front.dirZ = w.dirZ;
+			front.from = w.at;
+			front.to = Math.min(w.reach, w.at + CLAP.speed * DT);
+			front.mouth = CLAP.mouth;
+			front.spread = CLAP.spread;
+			front.up = w.up;
+			front.down = w.down;
+			w.at = front.to;
+			this.waveOn(w, front, ctx);
+			if (w.at >= w.reach) this.waves.splice(n, 1);
+		}
+	}
+
+	/** What a shockwave does to everything in the band its front crossed this tick. */
+	private waveOn(w: Wave, front: Readonly<Front>, ctx: CombatContext): void {
+		const by = this.fighters[w.by] as FighterState;
+		const foe = this.fighters[1 - w.by] as FighterState;
+		const p = w.power;
+		const out = (front.from + front.to) / 2;
+		const left = waveLeft(out, w.reach, CLAP.edge);
+		// Buildings first: what it breaks open, it carries on through.
+		const d = this.destruction;
+		if (d) {
+			const W = CLAP.walls;
+			const budget = Math.round(range(W.most, p)) - w.broke;
+			const broke = d.wave(front, range(W.reach, p), budget, range(W.speed, p) * left, range(W.up, p) * left, this.rng);
+			w.broke += broke;
+			if (d.loosened.length > 0 || d.swept.length > 0) {
+				// Whatever it sent flying is dangerous for a moment: to the opponent, and to anyone in the street.
+				const until = ctx.tick + TEAR.debris.frames;
+				if (d.swept.length > 0) {
+					for (let k = this.shrapnel.length - 1; k >= 0; k--) {
+						if (d.swept.includes((this.shrapnel[k] as (typeof this.shrapnel)[number]).chunk))
+							this.shrapnel.splice(k, 1);
+					}
+				}
+				for (const chunk of d.loosened) this.shrapnel.push({ chunk, by: w.by, until });
+				for (const chunk of d.swept) {
+					this.shrapnel.push({ chunk, by: w.by, until });
+					if (this.crowd) this.falling.push({ chunk, until: this.tick + CROWD.debrisFor });
+				}
+				this.noteDebris();
+			}
+			if (broke > 0) {
+				const point = { x: w.x + w.dirX * out, y: w.y, z: w.z + w.dirZ * out };
+				this.events.push({ type: "smash", tick: this.tick, point, strength: 0.4 + 0.6 * p * left, chunks: broke });
+			}
+		}
+		// The opponent, once: as the front gets to them (not someone who steps into its path behind it).
+		if (!w.met && Math.hypot(foe.pos.x - w.x, foe.pos.z - w.z) < front.to + foe.def.radius) {
+			w.met = true;
+			const mid = { x: foe.pos.x, y: foe.pos.y + centreOffset(foe.def), z: foe.pos.z };
+			const band = { ...front, from: Math.max(0, front.from - CLAP.catch), to: front.to + foe.def.radius };
+			const at = inFront(band, mid.x, mid.y, mid.z, foe.def.radius);
+			// (A wall it couldn't break stands between them: it stops there.)
+			const walled = at >= 0 && d !== null && d.between({ x: w.x, y: w.y, z: w.z }, mid);
+			if (at >= 0 && !walled && clapHits(by, foe, w, at, ctx) && foe.holding >= 0) this.putDown(foe);
+		}
+		const props = this.props;
+		if (props) {
+			const P = CLAP.props;
+			for (let i = 0; i < props.count; i++) {
+				if (!props.present(i) || props.personOf(i) >= 0 || props.heldBy(i) >= 0) continue;
+				const at = props.position(i);
+				const half = props.half(i);
+				// (By the part of it nearest the wave's height: a lamp post is caught by its foot.)
+				const y = Math.max(at.y - half.y, Math.min(at.y + half.y, w.y));
+				if (inFront(front, at.x, y, at.z, Math.max(half.x, half.z)) < 0) continue;
+				const rx = at.x - w.x;
+				const rz = at.z - w.z;
+				const flat = Math.hypot(rx, rz) || 1;
+				// (A car is shoved; a crate flies.)
+				const heft = Math.max(P.least, Math.min(1, P.heavy / props.mass(i)));
+				const vel = {
+					x: (rx / flat) * range(P.fling, p) * left * heft,
+					y: range(P.up, p) * left * heft,
+					z: (rz / flat) * range(P.fling, p) * left * heft,
+				};
+				const spec = PROP_SPECS[props.kind(i)];
+				const strength = Math.min(1, 0.3 + 0.7 * p * left);
+				if (spec.breaks === "wreck" || spec.anchored || spec.explodes || props.broken(i)) {
+					// A car, a post, a drum: hit by it (dented, snapped, set alight) and pushed.
+					const m = props.mass(i);
+					const hit = props.hit(
+						i,
+						{ x: at.x - (rx / flat) * 0.3, y: at.y - 0.2, z: at.z - (rz / flat) * 0.3 },
+						{ x: vel.x * m, y: vel.y * m, z: vel.z * m },
+						units(range(P.damage, p)) * left * by.def.power,
+					);
+					this.propWasHit(i, at, strength, hit);
+				} else {
+					// Anything loose: thrown ahead of it, and as dangerous as if it had been thrown by hand.
+					props.release(i, vel, w.by, this.tick, true);
+					this.propWasHit(i, at, strength, { damage: 0, broke: false });
+				}
+			}
+		}
+		this.crowd?.blow(front, range(CLAP.crowd, p) * left);
+		// The boundary wall ahead of it holds, as ever: a strong one cracks it.
+		if (!w.cracked && this.wallBlocks.length > 0) {
+			const half = this.arena.halfSize;
+			const far = (o: number, v: number) =>
+				v > 1e-6 ? (half - o) / v : v < -1e-6 ? (-half - o) / v : Number.POSITIVE_INFINITY;
+			const tx = far(w.x, w.dirX);
+			const tz = far(w.z, w.dirZ);
+			const t = Math.min(tx, tz);
+			if (t < front.to) {
+				w.cracked = true;
+				const strength = p * waveLeft(t, w.reach, CLAP.edge);
+				if (strength >= CLAP.cracks && w.y < (this.wallTop ?? 0)) {
+					this.events.push({
+						type: "wallCrack",
+						tick: this.tick,
+						point: { x: w.x + w.dirX * t, y: w.y, z: w.z + w.dirZ * t },
+						normal: tx < tz ? { x: -Math.sign(w.dirX), y: 0, z: 0 } : { x: 0, y: 0, z: -Math.sign(w.dirZ) },
+						strength,
+					});
+				}
 			}
 		}
 	}
@@ -1330,6 +1488,8 @@ export class Sim {
 			// People run from anything loud, and are thrown down by a blast.
 			if (e.type === "explosion") crowd.scare(e.point, e.radius * 3.5, e.radius * 0.9);
 			else if (e.type === "stompImpact") crowd.scare(e.point, e.radius * 2.2, e.radius * 0.75);
+			// (A thunderclap: everyone near runs. Whoever is in the wave's way is its own business: see `waveOn`.)
+			else if (e.type === "clap") crowd.scare(e.point, e.reach * 1.4);
 			else if (e.type === "smash" && e.chunks > 0) crowd.scare(e.point, 8, 1.6);
 			else if ((e.type === "hit" && e.strength >= 0.6) || (e.type === "propHit" && e.broke)) crowd.scare(e.point, 6);
 			// A good blow gets a cheer from whoever landed it has on their side.
@@ -2109,7 +2269,7 @@ export class Sim {
 				f.jumpCharge,
 			);
 			nums.push(f.hp, f.hitStop, f.action.frame, ACTION_CODES.indexOf(f.action.kind), f.comboHits, f.juggles);
-			nums.push(f.super, f.dazed, f.wallRest, f.sprint, f.sprintKeep, f.tearRest);
+			nums.push(f.super, f.dazed, f.wallRest, f.sprint, f.sprintKeep, f.tearRest, f.clapRest, f.superRest);
 		}
 		mix(new Uint8Array(new Float64Array(nums).buffer));
 		return (h >>> 0).toString(16).padStart(8, "0");
@@ -2184,6 +2344,7 @@ const ACTION_CODES: ActionKind[] = [
 	"throwProp",
 	"superHurl",
 	"tear",
+	"clap",
 ];
 
 /**

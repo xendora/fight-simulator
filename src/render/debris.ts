@@ -1,4 +1,5 @@
 import * as THREE from "three/webgpu";
+import { look, muted } from "./look";
 
 /** Bits of debris about at once: the oldest are taken up for the next. */
 const MAX_BITS = 900;
@@ -66,6 +67,7 @@ export class Debris {
 	private readonly s = new THREE.Vector3();
 	private readonly axis = new THREE.Vector3();
 	private readonly tint = new THREE.Color();
+	private readonly base = new THREE.Color();
 
 	constructor() {
 		this.mesh = new THREE.InstancedMesh(
@@ -119,6 +121,9 @@ export class Debris {
 		color: THREE.Color,
 		shape = 0,
 	): void {
+		// (Colours come as the comic look has them: in the gritty one, worn down to its muted palette.)
+		const pbr = look().shading === "pbr";
+		const base = pbr ? this.base.setHex(muted(color.getHex(), 0.8)) : color;
 		for (let n = 0; n < count; n++) {
 			// Mostly the way it was knocked, spread into a wide cone; always a little up.
 			const a = Math.random() * Math.PI * 2;
@@ -151,7 +156,10 @@ export class Debris {
 			}
 			this.moving++;
 			// Each a little lighter or darker than the rest.
-			this.mesh.setColorAt(i, this.tint.copy(color).multiplyScalar(0.75 + Math.random() * 0.4));
+			this.mesh.setColorAt(
+				i,
+				this.tint.copy(base).multiplyScalar(pbr ? 0.6 + Math.random() * 0.55 : 0.75 + Math.random() * 0.4),
+			);
 		}
 		this.mesh.count = Math.max(1, this.bits.length);
 		if (this.mesh.instanceColor) this.mesh.instanceColor.needsUpdate = true;

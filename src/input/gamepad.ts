@@ -13,6 +13,7 @@ const PAD_BUTTONS: [number, number][] = [
 	[7, Button.Block], // RT / R2
 	[4, Button.Dodge], // LB / L1
 	[6, Button.Tear], // LT / L2
+	[11, Button.Clap], // R3 (the right stick, pressed)
 ];
 
 /** Reads the first connected gamepad, if any. */

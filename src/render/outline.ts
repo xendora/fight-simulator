@@ -1,4 +1,5 @@
 import * as THREE from "three/webgpu";
+import { look } from "./look";
 
 /**
  * Ink outlines, comic-book style: each outlined shape gets a slightly fatter
@@ -7,6 +8,14 @@ import * as THREE from "three/webgpu";
  */
 
 export const INK = new THREE.MeshBasicMaterial({ color: 0x0a0a0f, side: THREE.BackSide });
+
+/** Every ink material (the cars have their own, cut with the car): the graphics setting shows or hides them all. */
+export const INKS: THREE.Material[] = [INK];
+
+/** Does the look in use draw ink outlines at all? (If not, none is made.) */
+export function inked(): boolean {
+	return look().outlines;
+}
 
 /** How thick the line is on a hero's body (metres, at standard size). */
 export const BODY_LINE = 0.013;
@@ -44,8 +53,9 @@ export function inflated(geo: THREE.BufferGeometry, thickness: number): THREE.Bu
 	return out;
 }
 
-/** Give a mesh its ink outline (as a child, so it moves with it). */
-export function outline(mesh: THREE.Mesh, thickness = BODY_LINE): THREE.Mesh {
+/** Give a mesh its ink outline (as a child, so it moves with it). Null in a look without ink. */
+export function outline(mesh: THREE.Mesh, thickness = BODY_LINE): THREE.Mesh | null {
+	if (!inked()) return null;
 	const line = new THREE.Mesh(inflated(mesh.geometry, thickness), INK);
 	line.name = "outline";
 	// (Counter the mesh's own scale, so a squashed part still has an even line.)

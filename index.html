@@ -66,9 +66,70 @@
 				letter-spacing: 0.04em;
 				color: #b9c2d6;
 			}
+			/* The gritty look's loading screen: plain, spaced capitals, a hairline bar. */
+			body.look-plain {
+				background: #0d0f10;
+			}
+			body.look-plain #loading {
+				gap: 26px;
+				background: radial-gradient(ellipse at center, #1a1d1e, #0b0c0d 72%);
+				color: #e6e6e0;
+				font-family: "DIN Condensed", "Avenir Next Condensed", "Barlow Condensed", "Roboto Condensed", "Arial Narrow",
+					system-ui, sans-serif;
+			}
+			body.look-plain #loading h1 {
+				font-size: clamp(36px, 6vw, 76px);
+				font-weight: 400;
+				line-height: 1;
+				font-style: normal;
+				letter-spacing: 0.22em;
+				text-indent: 0.22em;
+				color: #e6e6e0;
+				text-shadow: none;
+			}
+			body.look-plain #loading h1 span {
+				display: inline-block;
+				margin-top: 10px;
+				font-family: "Avenir Next Condensed", "Barlow Condensed", "Roboto Condensed", "Arial Narrow", system-ui,
+					sans-serif;
+				font-size: 0.26em;
+				font-weight: 500;
+				letter-spacing: 0.62em;
+				text-indent: 0.62em;
+				color: #9a9c96;
+			}
+			body.look-plain #loading .track {
+				width: min(260px, 60vw);
+				height: 2px;
+				border: none;
+				background: rgb(230 230 224 / 12%);
+			}
+			body.look-plain #loading-bar {
+				background: #c4a15e;
+			}
+			body.look-plain #loading-doing {
+				font: 500 12px "Avenir Next Condensed", "Arial Narrow", system-ui, sans-serif;
+				letter-spacing: 0.2em;
+				text-transform: uppercase;
+				color: #9a9c96;
+			}
 		</style>
 	</head>
 	<body>
+		<script>
+			// The look's class, set before anything downloads so the loading screen wears it (game.ts sets it again).
+			(() => {
+				let name = new URLSearchParams(location.search).get("look");
+				if (name !== "gritty" && name !== "comic") {
+					try {
+						name = localStorage.getItem("fight.look");
+					} catch {
+						name = null;
+					}
+				}
+				document.body.classList.add(name === "comic" ? "look-comic" : "look-plain");
+			})();
+		</script>
 		<div id="loading">
 			<h1>FIGHT<br /><span>SIMULATOR</span></h1>
 			<div class="track"><div id="loading-bar"></div></div>
@@ -81,7 +142,7 @@
 		<div id="menu" class="menu" hidden></div>
 		<pre id="stats" class="stats"></pre>
 		<div class="help" id="help" hidden>
-			WASD move · Space jump (hold longer to leap higher: up to 8 m after 2 s) · J punch · K kick · → / ← + J or K for more starters · Hold J or K to charge · I grab, then J throw, K takedown, I again to hurl them, or Space for the super hurl to the far wall (tap I when grabbed to break free) · → I pounce · I at a fallen opponent's feet: leg smash · I by a crate, a car or a bystander: pick up, J throw · L block (tap just before a hit to parry and stun) · Shift dodge (keep it held with a direction to sprint: the longer the run, the harder the strike at the end of it; in the air: stomp, hold for more power) · U tear through (a dash through walls and cars, on the ground or in the air) · in the air: hold Space to glide, push into a building's wall to run up it<br />
+			WASD move · Space jump (hold longer to leap higher: up to 8 m after 2 s) · J punch · K kick · → / ← + J or K for more starters · Hold J or K to charge · I grab, then J throw, K takedown, I again to hurl them, or Space for the super hurl to the far wall (tap I when grabbed to break free) · → I pounce · I at a fallen opponent's feet: leg smash · I by a crate, a car or a bystander: pick up, J throw · L block (tap just before a hit to parry and stun) · Shift dodge (keep it held with a direction to sprint: the longer the run, the harder the strike at the end of it; in the air: stomp, hold for more power) · U tear through (a dash through walls and cars, on the ground or in the air) · N thunderclap (hold to charge: a shockwave that hurls everything in front of you) · the tear, the clap and the super hurl each rest before the next (the icons under your health bar) · in the air: hold Space to glide, push into a building's wall to run up it<br />
 			<b>M move list</b> · Opponent: 6 AI (7 easy 8 normal 9 hard) · practice dummy 1 stand 2 block 3 parry 4 attack 5 wander · 0 watch AI vs AI · H hitboxes · R restart · ` dev panel
 		</div>
 		<div id="error" class="error" hidden></div>

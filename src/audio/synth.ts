@@ -171,6 +171,23 @@ export class Synth {
 		this.tone(to, "sine", 220, 880, 0.14, 0.65, 0, 0.3);
 	}
 
+	/**
+	 * A thunderclap: the crack of the hands, the boom of the air going out
+	 * from them, and the rush of it rolling away down the street. Power 0..1.
+	 */
+	thunderclap(v: Voice, power: number): void {
+		const to = this.at(v);
+		const p = Math.max(0, Math.min(1, power));
+		// The crack.
+		this.burst(to, "highpass", 2400, 0.45 + 0.3 * p, 0.05);
+		this.burst(to, "bandpass", 1100, 0.4 + 0.3 * p, 0.07, { q: 0.8 });
+		// The boom under it, lower and longer the harder it was.
+		this.tone(to, "sine", 130 - 40 * p, 30, 0.5 + 0.45 * p, 0.35 + 0.45 * p);
+		this.tone(to, "triangle", 75, 34, 0.2 + 0.3 * p, 0.3 + 0.2 * p);
+		// And the wave leaving: air, falling away.
+		this.burst(to, "lowpass", 1400, 0.3 + 0.4 * p, 0.3 + 0.5 * p, { sweepTo: 160, attack: 0.02, delay: 0.02 });
+	}
+
 	/** A body hitting the floor, or a hard landing. */
 	thud(v: Voice, strength: number): void {
 		const to = this.at(v);

@@ -1,5 +1,5 @@
 import { type ComboPath, comboPaths, MOVES, type MoveId } from "../../content/moves";
-import { CHARGE, POUNCE } from "../../content/power";
+import { CHARGE, CLAP, POUNCE } from "../../content/power";
 import { THROW } from "../../content/props";
 import type { FighterState } from "../fighter";
 import { Button, type InputFrame, makeInput, NEUTRAL } from "../input";
@@ -42,6 +42,9 @@ export class TrainingDummy {
 	private cooldown = 60;
 	/** Attack mode: ticks it could have torn through before it next does, and how many grabs it has gone for. */
 	private tearIn = 120;
+	/** Attack mode: the same for a thunderclap, and how many it has done (a tap, a half, a full one in turn). */
+	private clapIn = 200;
+	private claps = 0;
 	private grabs = 0;
 	/** Attack mode: closing in at a sprint (Dodge was held last tick). */
 	private sprinting = false;
@@ -137,6 +140,14 @@ export class TrainingDummy {
 			this.tearIn = 260;
 			this.cooldown = 70;
 			return makeInput(dx / dist, dz / dist, Button.Tear);
+		}
+		if (this.cooldown === 0 && self.grounded && dist > 2 && dist < 9 && --this.clapIn <= 0) {
+			// A thunderclap, every so often: a tap, a half-held one, one held to full power.
+			this.clapIn = 420;
+			this.cooldown = 80;
+			const hold = [0, CLAP.max / 2, CLAP.max + 4][this.claps++ % 3] as number;
+			this.hands.chargeUp(Button.Clap, CLAP.startup + hold + 1);
+			return this.hands.play(self, other) ?? NEUTRAL;
 		}
 		if (this.cooldown === 0 && dist < 1.5 && this.rng.chance(guarding ? 0.35 : 0.06)) {
 			// Wind up a big one: long enough to break a guard most of the time.

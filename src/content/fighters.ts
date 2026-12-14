@@ -12,6 +12,17 @@ export interface HeroLook {
 	bulk: number;
 	/** A cape, if they wear one: its colour and lining, how far it hangs (metres) and how wide it flares. */
 	cape?: { color: number; lining: number; length: number; flare: number };
+	/**
+	 * The gritty look's colours: muted, worn versions of the hero's own (so
+	 * the two are still told apart at a glance), used as they are.
+	 */
+	gritty?: {
+		primary: number;
+		secondary: number;
+		accent: number;
+		skin: number;
+		cape?: { color: number; lining: number };
+	};
 }
 
 export interface FighterDef {
@@ -58,6 +69,14 @@ export function heroes(): [FighterDef, FighterDef] {
 				bulk: 0.92,
 				// Long and light: it streams out behind a hero who's always moving.
 				cape: { color: 0xf2b632, lining: 0x9a6a12, length: 1.02, flare: 1.7 },
+				// Weathered teal, near-black slate, tarnished brass; an ochre cape lined in brown.
+				gritty: {
+					primary: 0x2b6763,
+					secondary: 0x1a2427,
+					accent: 0xa8843f,
+					skin: 0xb08068,
+					cape: { color: 0x7f6430, lining: 0x3a2b16 },
+				},
 			},
 			radius: 0.4,
 			halfHeight: 0.5,
@@ -83,6 +102,14 @@ export function heroes(): [FighterDef, FighterDef] {
 				bulk: 1.15,
 				// Short and heavy: a mantle to the small of the back.
 				cape: { color: 0x2b2e35, lining: 0x8f2a25, length: 0.66, flare: 1.25 },
+				// Oxblood, gunmetal, old bone; a charcoal mantle lined in dark red.
+				gritty: {
+					primary: 0x7a2924,
+					secondary: 0x2a2b2e,
+					accent: 0xaea795,
+					skin: 0x7a5038,
+					cape: { color: 0x26272a, lining: 0x521c18 },
+				},
 			},
 			radius: 0.45,
 			halfHeight: 0.5,

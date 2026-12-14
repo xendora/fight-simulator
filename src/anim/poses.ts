@@ -924,6 +924,60 @@ export const POSES = {
 		guard,
 	),
 
+	// The thunderclap: arms flung wide, chest out; drawn further back as it's held; then the hands
+	// driven together out in front, the whole body behind them.
+	clapWide: pose(
+		{
+			hip: [0, 0.86, -0.03],
+			lean: -6,
+			twist: 0,
+			headPitch: -3,
+			handL: [0.78, 1.36, -0.06],
+			handR: [-0.78, 1.36, -0.06],
+			elbowL: [0.5, -0.5, -1],
+			elbowR: [-0.5, -0.5, -1],
+			footL: [0.27, 0.08, 0.16],
+			footR: [-0.27, 0.08, -0.18],
+			kneeL: [0.4, 0, 1],
+			kneeR: [-0.4, 0, 1],
+		},
+		guard,
+	),
+	clapCoil: pose(
+		{
+			hip: [0, 0.78, -0.07],
+			lean: -14,
+			twist: 0,
+			headPitch: -8,
+			handL: [0.72, 1.44, -0.26],
+			handR: [-0.72, 1.44, -0.26],
+			elbowL: [0.5, -0.6, -1],
+			elbowR: [-0.5, -0.6, -1],
+			footL: [0.3, 0.08, 0.18],
+			footR: [-0.3, 0.08, -0.22],
+			kneeL: [0.45, 0, 1],
+			kneeR: [-0.45, 0, 1],
+		},
+		guard,
+	),
+	clapMeet: pose(
+		{
+			hip: [0, 0.82, 0.08],
+			lean: 20,
+			twist: 0,
+			headPitch: 8,
+			handL: [0.045, 1.3, 0.54],
+			handR: [-0.045, 1.3, 0.54],
+			elbowL: [1, -0.5, 0],
+			elbowR: [-1, -0.5, 0],
+			footL: [0.24, 0.08, 0.32],
+			footR: [-0.26, 0.08, -0.26],
+			kneeL: [0.35, 0, 1],
+			kneeR: [-0.35, 0, 1],
+		},
+		guard,
+	),
+
 	// Pounce: coil low, then fly at them arms first; pin them; or sprawl after a miss.
 	pounceCrouch: pose(
 		{

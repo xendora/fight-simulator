@@ -113,7 +113,7 @@ export class Hands {
 		];
 	}
 
-	/** Hold an attack button this many ticks to charge it; with `walk`, creep toward them meanwhile. */
+	/** Hold an attack button this many ticks to charge it (or Clap, for a thunderclap); with `walk`, creep toward them meanwhile. */
 	chargeUp(button: number, ticks: number, walk = false): void {
 		this.charge = { button, ticks, walk };
 	}
@@ -256,7 +256,7 @@ export class Hands {
 	private charging(self: Readonly<FighterState>, other: Readonly<FighterState>): InputFrame {
 		const c = this.charge;
 		const k = self.action.kind;
-		if (!c || c.ticks-- <= 0 || (k !== "attack" && k !== "free")) {
+		if (!c || c.ticks-- <= 0 || (k !== "attack" && k !== "free" && k !== "clap")) {
 			this.charge = null;
 			return NEUTRAL;
 		}

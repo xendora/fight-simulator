@@ -1,0 +1,181 @@
+import type { App } from "../app";
+import { MOVES, type MoveId } from "../content/moves";
+import { rankName } from "../content/score";
+import type { Keeper } from "../progress/keeper";
+import { TRIALS } from "../progress/trial";
+import { look } from "../render/look";
+import type { SimEvent } from "../sim/events";
+
+/** Seconds a toast ("THROUGH THE BANK") stays up. */
+const TOAST = 1.6;
+/** Seconds after a round ends before its card comes up (the knockout banner has its moment first). */
+const CARD_AFTER = 1.7;
+
+/** A number as the HUD shows it: 12,340. */
+export const points = (n: number) => Math.round(n).toLocaleString("en");
+
+/** A string's buttons as the keyboard has them (P is J). */
+export const keysOf = (inputs: string) => inputs.replace(/P/g, "J");
+
+/**
+ * The HUD's share of the player's progress: the score and style rank while
+ * they fight, a call-out when a body goes through a building, a card with the
+ * round's numbers between rounds, and the panel of a combo trial.
+ */
+export class ProgressHud {
+	private readonly score: HTMLElement;
+	private readonly scoreN: HTMLElement;
+	private readonly rank: HTMLElement;
+	private readonly rankName: HTMLElement;
+	private readonly rankBar: HTMLElement;
+	private readonly toast: HTMLElement;
+	private readonly card: HTMLElement;
+	private readonly trial: HTMLElement;
+	private shown = 0;
+	private shownRank = -1;
+	private toastTimer = 0;
+	private cardKey = "";
+	private trialKey = "";
+	private readonly plain = look().hud === "plain";
+
+	constructor(
+		root: HTMLElement,
+		private readonly app: App,
+		private readonly keeper: Keeper,
+	) {
+		const add = (html: string) => {
+			const t = document.createElement("template");
+			t.innerHTML = html.trim();
+			const el = t.content.firstElementChild as HTMLElement;
+			root.append(el);
+			return el;
+		};
+		this.score = add(
+			`<div class="hud-score" hidden><b class="hud-score-n">0</b><span class="hud-rank"><i></i><span class="hud-rank-bar"><span></span></span></span></div>`,
+		);
+		this.scoreN = this.score.querySelector(".hud-score-n") as HTMLElement;
+		this.rank = this.score.querySelector(".hud-rank") as HTMLElement;
+		this.rankName = this.rank.querySelector("i") as HTMLElement;
+		this.rankBar = this.rank.querySelector(".hud-rank-bar > span") as HTMLElement;
+		this.toast = add(`<div class="hud-toast"></div>`);
+		this.card = add(`<div class="hud-card" hidden></div>`);
+		this.trial = add(`<div class="hud-trial" hidden></div>`);
+		app.restartListeners.push(() => this.reset());
+		app.eventListeners.push((events) => this.handle(events));
+	}
+
+	private reset(): void {
+		this.shown = 0;
+		this.shownRank = -1;
+		this.toastTimer = 0;
+		this.toast.classList.remove("show");
+		this.trialKey = "";
+	}
+
+	private handle(events: readonly SimEvent[]): void {
+		const app = this.app;
+		for (const n of app.tally.takeNews()) {
+			if (n.kind === "building" && app.mode === "match") {
+				this.say(this.plain ? `Through the ${n.name.toLowerCase()}` : `THROUGH THE ${n.name.toUpperCase()}!`);
+			}
+		}
+		const trial = app.trial;
+		if (trial && app.mode === "trial" && trial.watch(events) === "done") {
+			const first = this.keeper.passTrial(trial.path.inputs);
+			this.say(first ? "TRIAL PASSED!" : "PASSED AGAIN");
+		}
+	}
+
+	private say(text: string): void {
+		this.toast.textContent = this.plain ? text.replace(/!$/, "") : text;
+		this.toast.classList.remove("pop");
+		void this.toast.offsetWidth;
+		this.toast.classList.add("pop", "show");
+		this.toastTimer = TOAST;
+	}
+
+	/** Called every frame. */
+	update(dt: number): void {
+		const app = this.app;
+		const m = app.match;
+		const fighting = app.mode === "match" && m !== null;
+		if (this.score.hidden === fighting) this.score.hidden = !fighting;
+		if (fighting) {
+			// The score counts up to what it is, quickly.
+			const target = app.tally.score;
+			this.shown = target < this.shown ? target : this.shown + (target - this.shown) * Math.min(1, dt * 10 + 0.05);
+			const text = points(this.shown);
+			if (this.scoreN.textContent !== text) this.scoreN.textContent = text;
+			const r = app.tally.rank;
+			if (r !== this.shownRank) {
+				const up = r > this.shownRank && this.shownRank >= 0;
+				this.shownRank = r;
+				this.rankName.textContent = r > 0 ? rankName(r) : "Style";
+				this.rank.dataset.rank = String(r);
+				if (up) {
+					this.rank.classList.remove("pop");
+					void this.rank.offsetWidth;
+					this.rank.classList.add("pop");
+				}
+			}
+			this.rankBar.style.width = `${Math.round(app.tally.rankFill * 100)}%`;
+		}
+		if (this.toastTimer > 0) {
+			this.toastTimer -= dt;
+			if (this.toastTimer <= 0) this.toast.classList.remove("show");
+		}
+		this.roundCard();
+		this.trialPanel();
+	}
+
+	/** Between rounds: what the round came to. */
+	private roundCard(): void {
+		const m = this.app.match;
+		const r = m?.last;
+		const show =
+			this.app.mode === "match" && m !== null && m.phase === "roundOver" && m.clock >= CARD_AFTER && r?.stats;
+		const key = show && m ? `${m.round}` : "";
+		if (key === this.cardKey) return;
+		this.cardKey = key;
+		this.card.hidden = !show;
+		const s = r?.stats;
+		if (!show || !s || !m) return;
+		const line = (label: string, value: string) => `<tr><td>${label}</td><td>${value}</td></tr>`;
+		const rows = [
+			line("Best combo", s.bestCombo > 1 ? `${s.bestCombo} hits` : "–"),
+			line("Moves landed", `${s.moves.length} different`),
+			s.buildings.length > 0 ? line("Through buildings", String(s.buildings.length)) : "",
+			s.ko ? line("Knockout in", `${s.seconds.toFixed(1)} s`) : "",
+		].join("");
+		this.card.innerHTML = `<h3>Round ${m.round}</h3><b>${points(s.score)}</b><em>${
+			s.bestRank > 0 ? rankName(s.bestRank) : "no style rank"
+		}</em><table>${rows}</table>`;
+	}
+
+	/** A combo trial: the string, the moves landed so far, and how to go on. */
+	private trialPanel(): void {
+		const t = this.app.trial;
+		const on = this.app.mode === "trial" && t !== null;
+		if (this.trial.hidden === on) this.trial.hidden = !on;
+		if (!on || !t) return;
+		const key = `${t.path.inputs}:${t.landed}:${t.done}`;
+		if (key === this.trialKey) return;
+		this.trialKey = key;
+		const at = TRIALS.indexOf(t.path) + 1;
+		const passed = this.keeper.profile.trials.includes(t.path.inputs);
+		const moves = t.path.moves
+			.map((id, i) => {
+				const m = MOVES[id as MoveId];
+				const state = i < t.landed ? "done" : i === t.landed && !t.done ? "next" : "";
+				return `<li class="${state}">${m.technique ? `<b>${m.name}</b>` : m.name}</li>`;
+			})
+			.join("");
+		this.trial.innerHTML = `<h3>Combo trial ${at} of ${TRIALS.length}${passed ? " · passed" : ""}</h3>
+			<p class="keys">${keysOf(t.path.inputs)}</p><ol>${moves}</ol>
+			<p class="hint">${
+				t.done
+					? "Done. Esc, then Next trial."
+					: "Land the whole string on the dummy in one combo: press the next button as each blow lands."
+			}</p>`;
+	}
+}

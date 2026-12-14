@@ -9,6 +9,8 @@ export default defineConfig({
 	testDir: "e2e",
 	timeout: 30_000,
 	fullyParallel: false,
+	// One at a time: the software renderer can't run two fights at test speed at once.
+	workers: 1,
 	reporter: "list",
 	use: {
 		baseURL: `http://localhost:${port}`,

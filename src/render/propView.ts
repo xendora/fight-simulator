@@ -1,27 +1,39 @@
+import { float, materialColor, materialMetalness, materialRoughness, mix, smoothstep, vec3, vec4 } from "three/tsl";
 import * as THREE from "three/webgpu";
 import { TERRAIN, type Terrain } from "../anim/terrain";
 import { PROP_SPECS, type PropKind } from "../content/props";
 import type { Props } from "../sim/props";
 import type { Vec3 } from "../sim/vec";
-import { CarModel, cutaway } from "./carModel";
+import { CarModel, cutaway, fromMaterial, inThing } from "./carModel";
+import { look, muted } from "./look";
 import { outline } from "./outline";
+import { applySurface, surfaceNodes } from "./surfaces";
 
-/** Planks for crates, drawn once. */
-function crateTexture(): THREE.CanvasTexture {
+/**
+ * Planks for crates, drawn once. In the gritty look they're weathered
+ * grey-brown and stand upright, as the wood's grain does.
+ */
+function crateTexture(gritty: boolean): THREE.CanvasTexture {
 	const canvas = document.createElement("canvas");
 	canvas.width = 128;
 	canvas.height = 128;
 	const g = canvas.getContext("2d") as CanvasRenderingContext2D;
-	g.fillStyle = "#b5874f";
+	g.fillStyle = gritty ? "#8a8070" : "#b5874f";
 	g.fillRect(0, 0, 128, 128);
-	g.strokeStyle = "#7a5530";
+	g.strokeStyle = gritty ? "#4a4238" : "#7a5530";
 	g.lineWidth = 3;
-	for (let y = 0; y <= 128; y += 32) {
+	for (let k = 0; k <= 128; k += 32) {
 		g.beginPath();
-		g.moveTo(0, y);
-		g.lineTo(128, y);
+		if (gritty) {
+			g.moveTo(k, 0);
+			g.lineTo(k, 128);
+		} else {
+			g.moveTo(0, k);
+			g.lineTo(128, k);
+		}
 		g.stroke();
 	}
+	if (gritty) g.strokeStyle = "#6b6153";
 	g.lineWidth = 10;
 	g.strokeRect(5, 5, 118, 118);
 	g.beginPath();
@@ -31,6 +43,116 @@ function crateTexture(): THREE.CanvasTexture {
 	const tex = new THREE.CanvasTexture(canvas);
 	tex.colorSpace = THREE.SRGBColorSpace;
 	return tex;
+}
+
+/** A tiny texture of one colour (so a plain wooden thing shares the crates' shader, which reads a map). */
+function plainTexture(color: string): THREE.CanvasTexture {
+	const canvas = document.createElement("canvas");
+	canvas.width = 4;
+	canvas.height = 4;
+	const g = canvas.getContext("2d") as CanvasRenderingContext2D;
+	g.fillStyle = color;
+	g.fillRect(0, 0, 4, 4);
+	const tex = new THREE.CanvasTexture(canvas);
+	tex.colorSpace = THREE.SRGBColorSpace;
+	return tex;
+}
+
+type F = THREE.Node<"float">;
+
+/** The nodes of the gritty look's painted metal and its wood, each built once and shared (one shader each). */
+interface Finish {
+	color: THREE.Node<"vec4">;
+	roughness: F;
+	metalness?: F;
+	normal: THREE.Node<"vec3">;
+}
+let paintedNodes: Finish | null = null;
+let woodNodes: Finish | null = null;
+
+/**
+ * Painted metal left out in the street (the gritty look): the paint faded,
+ * chipped and scratched, rust coming through in blotches, along the deepest
+ * scratches and up from the ground, and grime round the foot. What differs
+ * between kinds of prop is in the material's own values (colour, roughness,
+ * metalness) and `userData.weather`: x how rusted (0..1), y how grimy at
+ * the foot (0..1), z how high rust and grime climb (m), w how faded the
+ * paint is (0..1).
+ */
+function paintedMetal(): Finish {
+	if (paintedNodes) return paintedNodes;
+	const paint = surfaceNodes("paint", {
+		mapping: "local",
+		tile: 0.9,
+		relief: 0.6,
+		roughness: [0, 1],
+		variation: 0.22,
+		cavity: 0.35,
+	});
+	const rust = surfaceNodes("rust", {
+		mapping: "local",
+		tile: 0.6,
+		relief: 1,
+		roughness: [0.75, 1],
+		variation: 0.45,
+		cavity: 0.5,
+	});
+	// The rust's own tile laid far larger: where the paint has failed.
+	const blot = surfaceNodes("rust", { mapping: "local", tile: 2.1, roughness: [0, 1] }).detail;
+	const w = fromMaterial("weather", new THREE.Vector4(0.2, 0.5, 0.5, 0.2));
+	const low = float(1).sub(smoothstep(0, w.z, inThing.y));
+	const failing = smoothstep(0.4, 0.6, blot.z).mul(0.6).add(paint.detail.y.mul(0.25)).add(low.mul(0.3));
+	const rusted = smoothstep(float(1).sub(w.x), float(1.08).sub(w.x), failing);
+	const faded = mix(materialColor.rgb, vec3(0.12, 0.12, 0.115), w.w.mul(blot.y.mul(0.5).add(0.5)));
+	const metal = mix(faded.mul(paint.color), vec3(0.15, 0.06, 0.028).mul(rust.color), rusted);
+	const grime = low.mul(w.y).mul(blot.z.mul(1.2).add(0.3).min(1));
+	const dust = vec3(0.075, 0.068, 0.055);
+	paintedNodes = {
+		color: vec4(mix(metal, dust.mul(paint.color), grime.mul(0.75)), 1),
+		roughness: mix(materialRoughness.mul(paint.detail.y.mul(0.6).add(0.7)), rust.roughness, rusted)
+			.add(grime.mul(0.3))
+			.min(1),
+		metalness: materialMetalness.mul(float(1).sub(rusted)).mul(float(1).sub(grime)),
+		normal: mix(paint.normal, rust.normal, rusted).normalize(),
+	};
+	return paintedNodes;
+}
+
+/** Weathered wood (the gritty look): the material's map and colour, grained and checked. */
+function weatheredWood(): Finish {
+	if (woodNodes) return woodNodes;
+	const wood = surfaceNodes("wood", {
+		mapping: "local",
+		// (A wide grain, gently raised: weathered boards, not stripes.)
+		tile: 2,
+		relief: 0.45,
+		roughness: [0.72, 0.95],
+		variation: 0.3,
+		cavity: 0.55,
+	});
+	woodNodes = { color: vec4(materialColor.rgb.mul(wood.color), 1), roughness: wood.roughness, normal: wood.normal };
+	return woodNodes;
+}
+
+/** A material that takes on one of the finishes above. */
+function finished<T extends THREE.MeshStandardNodeMaterial>(m: T, f: Finish): T {
+	m.colorNode = f.color;
+	m.roughnessNode = f.roughness;
+	if (f.metalness) m.metalnessNode = f.metalness;
+	m.normalNode = f.normal;
+	return m;
+}
+
+/** Painted metal, weathered (see `paintedMetal`). */
+function painted(
+	color: number,
+	roughness: number,
+	metalness: number,
+	weather: [rust: number, grime: number, climbs: number, faded: number],
+): THREE.MeshStandardNodeMaterial {
+	const m = finished(new THREE.MeshStandardNodeMaterial({ color, roughness, metalness }), paintedMetal());
+	m.userData.weather = new THREE.Vector4(...weather);
+	return m;
 }
 
 interface PropMesh {
@@ -57,26 +179,58 @@ export class PropView {
 
 	constructor(private props: Props) {
 		this.group.name = "props";
-		const crate = new THREE.MeshStandardMaterial({ map: crateTexture(), roughness: 0.85 });
-		const concrete = new THREE.MeshStandardMaterial({ color: 0xb9b5ac, roughness: 0.95 });
-		const metal = new THREE.MeshStandardMaterial({ color: 0x3b4048, roughness: 0.5, metalness: 0.6 });
+		const gritty = look().shading === "pbr";
+		let crate: THREE.Material = new THREE.MeshStandardMaterial({ map: crateTexture(false), roughness: 0.85 });
+		let concrete: THREE.Material = new THREE.MeshStandardMaterial({ color: 0xb9b5ac, roughness: 0.95 });
+		let metal: THREE.Material = new THREE.MeshStandardMaterial({ color: 0x3b4048, roughness: 0.5, metalness: 0.6 });
 		const tyre = cutaway(new THREE.MeshStandardNodeMaterial({ color: 0x18181a, roughness: 0.9 }));
 		const light = new THREE.MeshStandardMaterial({ color: 0xfff4c2, emissive: 0xffe9a0, emissiveIntensity: 1.2 });
-		const wood = new THREE.MeshStandardMaterial({ color: 0x8a5a33, roughness: 0.8 });
-		const binGreen = new THREE.MeshStandardMaterial({ color: 0x2f5d43, roughness: 0.6, metalness: 0.3 });
-		const drumRed = new THREE.MeshStandardMaterial({ color: 0xc23a2b, roughness: 0.5, metalness: 0.4 });
-		const hazard = new THREE.MeshStandardMaterial({ color: 0xf2c21a, roughness: 0.6 });
-		const hydrantRed = new THREE.MeshStandardMaterial({ color: 0xd0342c, roughness: 0.5, metalness: 0.3 });
-		const lamps = [0xff3b30, 0xffb02e, 0x34c759].map(
+		let wood: THREE.Material = new THREE.MeshStandardMaterial({ color: 0x8a5a33, roughness: 0.8 });
+		let binGreen: THREE.Material = new THREE.MeshStandardMaterial({ color: 0x2f5d43, roughness: 0.6, metalness: 0.3 });
+		let drumRed: THREE.Material = new THREE.MeshStandardMaterial({ color: 0xc23a2b, roughness: 0.5, metalness: 0.4 });
+		let hazard: THREE.Material = new THREE.MeshStandardMaterial({ color: 0xf2c21a, roughness: 0.6 });
+		let hydrantRed: THREE.Material = new THREE.MeshStandardMaterial({
+			color: 0xd0342c,
+			roughness: 0.5,
+			metalness: 0.3,
+		});
+		let lamps = [0xff3b30, 0xffb02e, 0x34c759].map(
 			(c) => new THREE.MeshStandardMaterial({ color: c, emissive: c, emissiveIntensity: 0.9 }),
 		);
 		const water = new THREE.MeshBasicMaterial({
-			color: 0xcfeaff,
+			color: gritty ? 0x93a6ad : 0xcfeaff,
 			transparent: true,
-			opacity: 0.6,
+			opacity: gritty ? 0.45 : 0.6,
 			depthWrite: false,
 			side: THREE.DoubleSide,
 		});
+		if (gritty) {
+			// Worn by the street: weathered wood, cast concrete, rubber, and painted metal going to rust.
+			// (Each finish's nodes are shared, so every painted thing is one shader, and every wooden one another.)
+			crate = finished(new THREE.MeshStandardNodeMaterial({ map: crateTexture(true) }), weatheredWood());
+			wood = finished(new THREE.MeshStandardNodeMaterial({ map: plainTexture("#6e6356") }), weatheredWood());
+			concrete = new THREE.MeshStandardNodeMaterial({ color: muted(0xb9b5ac, 1.2), metalness: 0 });
+			applySurface(concrete as THREE.MeshStandardNodeMaterial, "concrete", {
+				mapping: "local",
+				tile: 1.6,
+				roughness: [0.78, 1],
+				variation: 0.4,
+				cavity: 0.55,
+			});
+			applySurface(tyre, "rubber", { mapping: "local", tile: 0.5, roughness: [0.72, 0.95], variation: 0.25 });
+			tyre.color.setHex(0x161616);
+			metal = painted(0x2b2e31, 0.65, 0.25, [0.22, 0.6, 0.7, 0.15]);
+			binGreen = painted(0x3d5444, 0.62, 0.15, [0.12, 0.95, 0.6, 0.3]);
+			drumRed = painted(0x7e3326, 0.55, 0.2, [0.45, 0.75, 0.45, 0.4]);
+			hazard = painted(0x6f5f33, 0.65, 0.1, [0.3, 0.85, 0.45, 0.4]);
+			hydrantRed = painted(0x83302a, 0.5, 0.2, [0.35, 0.85, 0.35, 0.3]);
+			// The signals still glow into the bloom, the red the dimmest.
+			lamps = [
+				[0xd8382c, 0.6],
+				[0xe0a032, 0.75],
+				[0x3fae5e, 0.75],
+			].map(([c, k]) => new THREE.MeshStandardMaterial({ color: c, emissive: c, emissiveIntensity: k }));
+		}
 		for (let i = 0; i < props.count; i++) {
 			const def = props.def(i);
 			const spec = PROP_SPECS[def.kind];
@@ -130,7 +284,9 @@ export class PropView {
 					root.add(lamp);
 				}
 			} else if (def.kind === "bin") {
-				add(new THREE.Mesh(new THREE.CylinderGeometry(h.x, h.x * 0.85, h.y * 2, 12), binGreen));
+				// (A shade short of the rim's top, so the two tops don't fight.)
+				add(new THREE.Mesh(new THREE.CylinderGeometry(h.x, h.x * 0.85, h.y * 2 - 0.02, 12), binGreen)).position.y =
+					-0.01;
 				const rim = add(new THREE.Mesh(new THREE.CylinderGeometry(h.x * 1.08, h.x * 1.08, 0.08, 12), metal));
 				rim.position.y = h.y - 0.04;
 			} else if (def.kind === "barrel") {
@@ -171,6 +327,8 @@ export class PropView {
 			} else {
 				add(new THREE.Mesh(new THREE.BoxGeometry(h.x * 2, h.y * 2, h.z * 2), crate));
 			}
+			// Where each piece sits in the prop, from the ground under it (for the grime and rust: see `inThing`).
+			if (!mesh.car) for (const m of root.children) m.userData.offset = new THREE.Vector3(0, h.y, 0).add(m.position);
 			this.group.add(root);
 			this.meshes.push(mesh);
 		}

@@ -3,7 +3,9 @@ import { FIGURE, type KeepOut, LimpBodies, POINT } from "../anim/limp";
 import type { Terrain } from "../anim/terrain";
 import { slogansFor } from "../content/slogans";
 import { CROWD, type Crowd, type Person } from "../sim/crowd";
-import { toonRamp } from "./heroRig";
+import { bodyMaterial } from "./heroRig";
+import { look, muted } from "./look";
+import { applySurface } from "./surfaces";
 
 /** Everyone is drawn (they're part of the fight: any of them can be picked up): the street's people, and those at windows. */
 const MAX_CROWD = CROWD.count + CROWD.peepers;
@@ -15,6 +17,14 @@ const BANNER = { width: 1.34, height: 0.5, cellW: 512, cellH: 192, columns: 4, s
 const SHIRTS = [0xd9534f, 0x3f7fbf, 0xe0a030, 0x4f9d69, 0x8e6bbf, 0xe8e4da, 0x2f3640, 0xd27d9b, 0x3aa6a0, 0xb5651d];
 const TROUSERS = [0x2c3e50, 0x3b3b45, 0x5d4a3a, 0x1f2a44, 0x6b7280, 0x40513b];
 const SKINS = [0xf1c9a5, 0xd9a07a, 0xb97a56, 0x8d5a3b, 0x6b4226];
+/** The gritty look's street clothes: dark jackets, denim, greys, olive, a few faded colours (used as they are). */
+const GRITTY_SHIRTS = [
+	0x2a2c2e, 0x3a4048, 0x4b5560, 0x55574f, 0x4a5038, 0x5d4a3a, 0x6e6a62, 0x7a3b33, 0x3d5566, 0x8a7a5a, 0x1f2326,
+	0x6b5c4b,
+];
+const GRITTY_TROUSERS = [0x2b3442, 0x34404f, 0x232527, 0x4a463c, 0x3b352d, 0x55524a];
+/** A banner's paint in the gritty look: the cloth's colours muted, the lettering off-white. */
+const GRITTY_BANNER = { mute: 0.9, light: "#cdc6b2", dark: "#18191b" };
 
 /** One body part, drawn for everybody at once: where it hangs from, and how long it is. */
 interface Part {
@@ -103,7 +113,14 @@ export class CrowdView {
 
 	constructor() {
 		this.group.name = "crowd";
-		const material = new THREE.MeshToonMaterial({ color: 0xffffff, gradientMap: toonRamp() });
+		// (White: each person's colours are instance colours, muted in the gritty look where they're picked.
+		// One material for every part: in the gritty look, woven cloth.)
+		const material = bodyMaterial(0xffffff, {
+			roughness: 0.8,
+			mute: 0,
+			surface: { kind: "cloth", tile: 7, roughness: [0.7, 0.95], relief: 0.3, variation: 0.3, cavity: 0.3 },
+		});
+		const gritty = look().shading === "pbr";
 		const part = (geo: THREE.BufferGeometry, pivot: [number, number, number], drop: number): Part => {
 			const mesh = new THREE.InstancedMesh(geo, material, MAX_CROWD);
 			mesh.castShadow = true;
@@ -126,7 +143,22 @@ export class CrowdView {
 		this.sheet = new THREE.CanvasTexture(canvas);
 		this.sheet.colorSpace = THREE.SRGBColorSpace;
 		this.sheet.anisotropy = 4;
-		const cloth = new THREE.MeshBasicMaterial({ map: this.sheet });
+		// (Comic: flat, as painted. Gritty: lit cloth, one material for every banner.)
+		let cloth: THREE.Material;
+		if (gritty) {
+			const lit = new THREE.MeshStandardNodeMaterial({ map: this.sheet, roughness: 0.85, metalness: 0 });
+			// (A banner's texture coordinates are the sheet's: about 5.35 m of cloth to one across it.)
+			applySurface(lit, "cloth", {
+				mapping: "uv",
+				tile: 5.35 * 4,
+				roughness: [0.72, 0.95],
+				relief: 0.4,
+				variation: 0.3,
+			});
+			cloth = lit;
+		} else {
+			cloth = new THREE.MeshBasicMaterial({ map: this.sheet });
+		}
 		const w = BANNER.width / 2;
 		const h = BANNER.height;
 		for (let i = 0; i < MAX_BANNERS; i++) {
@@ -136,6 +168,14 @@ export class CrowdView {
 				"position",
 				new THREE.BufferAttribute(
 					new Float32Array([-w, 0, 0, w, 0, 0, w, h, 0, -w, h, 0, w, 0, 0, -w, 0, 0, -w, h, 0, w, h, 0]),
+					3,
+				),
+			);
+			// (Facing out of each side, for the light.)
+			geo.setAttribute(
+				"normal",
+				new THREE.BufferAttribute(
+					new Float32Array([0, 0, 1, 0, 0, 1, 0, 0, 1, 0, 0, 1, 0, 0, -1, 0, 0, -1, 0, 0, -1, 0, 0, -1]),
 					3,
 				),
 			);
@@ -172,6 +212,10 @@ export class CrowdView {
 		g.clearRect(0, 0, BANNER.sheet, BANNER.sheet);
 		g.textAlign = "center";
 		g.textBaseline = "middle";
+		const gritty = look().shading === "pbr";
+		const tint = (c: number) => (gritty ? muted(c, GRITTY_BANNER.mute) : c);
+		const light = gritty ? GRITTY_BANNER.light : "#fff8e7";
+		const dark = gritty ? GRITTY_BANNER.dark : "#14161b";
 		g.lineJoin = "round";
 		for (const [side, hero] of sides.entries()) {
 			const slogans = slogansFor(hero.name);
@@ -181,9 +225,9 @@ export class CrowdView {
 				const y = Math.floor(cell / BANNER.columns) * BANNER.cellH;
 				// The cloth: the hero's colour (every other one the other way about), a stitched edge.
 				const flip = n % 3 === 1;
-				g.fillStyle = hex(flip ? hero.accent : hero.primary);
+				g.fillStyle = hex(tint(flip ? hero.accent : hero.primary));
 				g.fillRect(x, y, BANNER.cellW, BANNER.cellH);
-				g.strokeStyle = hex(flip ? hero.primary : hero.accent);
+				g.strokeStyle = hex(tint(flip ? hero.primary : hero.accent));
 				g.lineWidth = 10;
 				g.strokeRect(x + 9, y + 9, BANNER.cellW - 18, BANNER.cellH - 18);
 				// The words: as big as fits, hand-painted and not quite straight.
@@ -197,11 +241,11 @@ export class CrowdView {
 				g.translate(x + BANNER.cellW / 2, y + BANNER.cellH / 2 + 4);
 				g.rotate(((n % 5) - 2) * 0.012);
 				g.lineWidth = Math.max(5, size * 0.12);
-				g.strokeStyle = "#14161b";
+				g.strokeStyle = dark;
 				g.strokeText(text, 0, 0);
-				g.fillStyle = flip ? "#14161b" : "#fff8e7";
+				g.fillStyle = flip ? dark : light;
 				if (flip) {
-					g.strokeStyle = "#fff8e7";
+					g.strokeStyle = light;
 					g.strokeText(text, 0, 0);
 				}
 				g.fillText(text, 0, 0);
@@ -232,12 +276,17 @@ export class CrowdView {
 			const pick = (from: number[], salt: number) => from[(p.look + salt * 7) % from.length] as number;
 			// (Those on a side wear its colour, more often than not.)
 			const side = sides[p.fan];
-			const shirt = side && p.look % 3 !== 0 ? side.primary : pick(SHIRTS, 0);
+			// (In the gritty look, street clothes of its own; a fan's shirt is their hero's colour, muted.)
+			const gritty = look().shading === "pbr";
+			const shirt =
+				side && p.look % 3 !== 0 ? muted(side.primary, 1.2) : gritty ? pick(GRITTY_SHIRTS, 0) : pick(SHIRTS, 0);
+			const trousers = gritty ? pick(GRITTY_TROUSERS, 2) : pick(TROUSERS, 2);
+			const skin = muted(pick(SKINS, 1), 0.25);
 			this.torso.mesh.setColorAt(i, this.color.setHex(shirt));
-			this.head.mesh.setColorAt(i, this.color.setHex(pick(SKINS, 1)));
-			for (const l of this.legs) l.mesh.setColorAt(i, this.color.setHex(pick(TROUSERS, 2)));
+			this.head.mesh.setColorAt(i, this.color.setHex(skin));
+			for (const l of this.legs) l.mesh.setColorAt(i, this.color.setHex(trousers));
 			// (Sleeves: half of them wear long ones.)
-			for (const a of this.arms) a.mesh.setColorAt(i, this.color.setHex(p.look % 2 ? shirt : pick(SKINS, 1)));
+			for (const a of this.arms) a.mesh.setColorAt(i, this.color.setHex(p.look % 2 ? shirt : skin));
 			// Whoever's on a side has a banner (as far as the banners go round).
 			const banner = side ? this.banners[next] : undefined;
 			if (banner && p.perch < 0) {

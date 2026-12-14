@@ -4,6 +4,7 @@ import { Clearance } from "../anim/clearance";
 import { Terrain } from "../anim/terrain";
 import { WallDents } from "../anim/wallDents";
 import { isCity } from "../content/city";
+import type { FighterDef } from "../content/fighters";
 import { PROP_SPECS } from "../content/props";
 import { activeHitbox } from "../sim/combat";
 import type { Crowd } from "../sim/crowd";
@@ -14,16 +15,21 @@ import type { Sim } from "../sim/sim";
 import type { Vec3 } from "../sim/vec";
 import { buildArena, disposeTree } from "./arenaView";
 import { BloodView } from "./bloodView";
+import { glassTextures } from "./carModel";
 import { CityView } from "./cityView";
 import { type CrowdFrame, CrowdView } from "./crowdView";
 import { Debris } from "./debris";
 import { Effects } from "./effects";
 import { FightCamera, type Obstacle } from "./fightCamera";
 import { FighterView } from "./fighterView";
-import { INK } from "./outline";
+import { Grade } from "./grade";
+import { look, muted } from "./look";
+import { INKS } from "./outline";
 import { PhysicsDebugView } from "./physicsDebugView";
 import { PropView } from "./propView";
 import { QUALITIES, type Quality } from "./quality";
+import { Shockwaves } from "./shockwave";
+import { fogNode, Sky } from "./sky";
 
 export interface GameViewOptions {
 	/** Use the WebGL2 backend even where WebGPU is available. */
@@ -47,6 +53,8 @@ export class GameView {
 	follow: 0 | 1 = 0;
 	readonly physicsDebug = new PhysicsDebugView();
 	readonly effects = new Effects();
+	/** Thunderclaps' shockwaves (pooled, like the rest). */
+	private readonly shockwaves = new Shockwaves();
 	/** Wireframe spheres showing strikes' active hitboxes. */
 	private readonly hitboxes: THREE.Mesh[] = [];
 	private arena: THREE.Group | null = null;
@@ -95,17 +103,21 @@ export class GameView {
 	readonly times = { pose: 0, clear: 0, world: 0, draw: 0 };
 	quality: Quality = QUALITIES.high;
 	private readonly sun: THREE.DirectionalLight;
+	/** The sky dome and its light (in a look that has one), and the grade the picture goes through (likewise). */
+	private sky: Sky | null = null;
+	private grade: Grade | null = null;
 	private width = 0;
 	private height = 0;
 
 	private constructor(renderer: THREE.WebGPURenderer) {
 		this.renderer = renderer;
-		this.scene.background = new THREE.Color(0xa9c6e8);
-		this.scene.fog = new THREE.Fog(0xa9c6e8, 60, 160);
+		const lk = look();
+		this.scene.background = new THREE.Color(lk.sky.horizon);
+		this.scene.fog = new THREE.Fog(lk.sky.horizon, lk.fog.near, lk.fog.far);
 
-		this.scene.add(new THREE.HemisphereLight(0xdfeeff, 0x6b5a48, 1.4));
-		const sun = new THREE.DirectionalLight(0xfff3e0, 2.4);
-		sun.position.set(18, 30, 12);
+		this.scene.add(new THREE.HemisphereLight(lk.fill.sky, lk.fill.ground, lk.fill.intensity));
+		const sun = new THREE.DirectionalLight(lk.sun.color, lk.sun.intensity);
+		sun.position.set(...lk.sun.from);
 		sun.castShadow = true;
 		sun.shadow.mapSize.set(2048, 2048);
 		const s = sun.shadow.camera;
@@ -119,7 +131,7 @@ export class GameView {
 		this.scene.add(sun);
 		this.sun = sun;
 		this.scene.add(this.physicsDebug.lines);
-		this.scene.add(this.effects.group);
+		this.scene.add(this.effects.group, this.shockwaves.group);
 		this.scene.add(this.crowdView.group);
 		this.marker.name = "opponent marker";
 		this.marker.renderOrder = 999;
@@ -148,9 +160,28 @@ export class GameView {
 			forceWebGL: options.forceWebGL ?? false,
 		});
 		renderer.shadowMap.enabled = true;
+		const lk = look();
+		renderer.toneMapping =
+			lk.toneMapping === "aces"
+				? THREE.ACESFilmicToneMapping
+				: lk.toneMapping === "agx"
+					? THREE.AgXToneMapping
+					: THREE.NoToneMapping;
+		renderer.toneMappingExposure = lk.exposure;
 		await renderer.init();
 		container.appendChild(renderer.domElement);
 		const view = new GameView(renderer);
+		if (lk.environment > 0) {
+			// The sky, and everything physically based lit by it (built once, here).
+			const sky = new Sky(lk);
+			view.sky = sky;
+			view.scene.add(sky.mesh);
+			view.scene.environment = sky.environment(renderer);
+			view.scene.environmentIntensity = lk.environment;
+		}
+		const haze = fogNode(lk);
+		if (haze) view.scene.fogNode = haze;
+		if (lk.grade) view.grade = new Grade(renderer, view.scene, view.camera, lk.grade);
 		view.setQuality(options.quality ?? QUALITIES.high);
 		view.resize(container.clientWidth, container.clientHeight);
 		return view;
@@ -166,6 +197,7 @@ export class GameView {
 		this.render(sim, 1, 0, 0, false);
 		this.effects.warmUp(this.fightCamera.target);
 		this.effects.update(0, this.camera);
+		this.shockwaves.showExtras(true);
 		for (const f of this.fighters) f.showExtras(true);
 		this.props?.showExtras(true);
 		this.city?.ground?.showExtras(true);
@@ -180,9 +212,23 @@ export class GameView {
 			culled.push(o);
 		});
 		await this.renderer.compileAsync(this.scene, this.camera);
+		// (Cracked and shattered car glass: on the card now, not at the first car hit.)
+		for (const t of glassTextures()) this.renderer.initTexture(t);
+		// (Through the grade too, both ways: the scene drawn into its own target needs its own pipelines.)
 		this.renderer.render(this.scene, this.camera);
+		this.grade?.warm();
+		// The graphics card works through all of that in its own time: shaders are compiled and linked as
+		// it gets to them. Wait until it has, so the fight's first frame doesn't (several seconds on a slow
+		// renderer). Reading a pixel back comes after everything sent before it.
+		const done = new THREE.RenderTarget(1, 1);
+		this.renderer.setRenderTarget(done);
+		this.renderer.clear();
+		this.renderer.setRenderTarget(null);
+		await this.renderer.readRenderTargetPixelsAsync(done, 0, 0, 1, 1);
+		done.dispose();
 		for (const o of culled) o.frustumCulled = true;
 		this.effects.clear();
+		this.shockwaves.showExtras(false);
 		for (const f of this.fighters) f.showExtras(false);
 		this.props?.showExtras(false);
 		this.city?.ground?.showExtras(false);
@@ -246,6 +292,7 @@ export class GameView {
 	handleWorld(events: readonly SimEvent[], sim: Sim): void {
 		this.dig(events, sim);
 		this.scatter(events, sim);
+		this.shockwaves.handle(events);
 		for (const e of events) {
 			// Every blow that hurts draws blood, by how much it hurt, and leaves its mark on them.
 			if (e.type === "hit" && e.damage > 0) {
@@ -260,11 +307,14 @@ export class GameView {
 				this.blood.pool(e.point.x, e.point.z, e.point.y);
 			}
 			if (e.type === "propHit") this.props?.dent(e.prop, e.point, e.strength);
-			else if (e.type === "hit" && e.strength >= 0.55) this.fightCamera.punch(e.strength);
-			else if (e.type === "guardBreak" || e.type === "parry") this.fightCamera.punch(0.7);
+			else if (e.type === "hit" && e.strength >= 0.55) {
+				this.fightCamera.punch(e.strength);
+				if (e.strength >= 0.7) this.grade?.blowLanded(e.strength);
+			} else if (e.type === "guardBreak" || e.type === "parry") this.fightCamera.punch(0.7);
 			else if (e.type === "smash" && e.chunks > 0) this.fightCamera.punch(0.8);
 			else if (e.type === "collapse" && e.landed && e.strength >= 0.3) this.fightCamera.punch(0.3 + 0.5 * e.strength);
 			else if (e.type === "stompImpact") this.fightCamera.punch(0.5 + 0.5 * e.power);
+			else if (e.type === "clap") this.fightCamera.punch(0.4 + 0.6 * e.power);
 		}
 	}
 
@@ -278,7 +328,7 @@ export class GameView {
 		const up = { x: 0, y: 0.4, z: 0 };
 		for (const e of events) {
 			if (e.type === "smash" && e.chunks > 0) {
-				const color = this.city ? this.city.colorAt(e.point, c) : c.setHex(0x9a968f);
+				const color = this.city ? this.city.colorAt(e.point, c) : c.setHex(muted(0x9a968f));
 				this.debris.burst(e.point, up, Math.min(46, 8 + e.chunks * 2), 3 + 6 * e.strength, 0.17, color);
 				// (And finer stuff: grit and mortar.)
 				this.debris.burst(
@@ -291,7 +341,7 @@ export class GameView {
 				);
 			} else if (e.type === "collapse") {
 				// Part of a building coming away drops grit; where it lands, it throws masonry about.
-				const color = this.city ? this.city.colorAt(e.point, c) : c.setHex(0x9a968f);
+				const color = this.city ? this.city.colorAt(e.point, c) : c.setHex(muted(0x9a968f));
 				if (!e.landed) this.debris.burst(e.point, up, Math.min(14, 3 + e.chunks), 1.5, 0.07, color);
 				else if (e.strength > 0.05) {
 					this.debris.burst(e.point, up, Math.min(40, 6 + e.chunks * 3), 2 + 6 * e.strength, 0.16, color);
@@ -311,7 +361,7 @@ export class GameView {
 					Math.round(5 + 22 * e.strength),
 					2 + 6 * e.strength,
 					0.13,
-					c.setHex(0xa39f97),
+					c.setHex(muted(0xa39f97)),
 				);
 			} else if (e.type === "propHit" && (e.broke || e.strength >= 0.5)) {
 				const kind = sim.props?.kind(e.prop);
@@ -319,22 +369,38 @@ export class GameView {
 				const made = PROP_SPECS[kind].material;
 				if (made === "soft") continue;
 				const n = Math.round((e.broke ? 14 : 4) + 8 * e.strength);
-				if (made === "wood") this.debris.burst(e.point, up, n + 6, 3 + 4 * e.strength, 0.11, c.setHex(0x9a6a3a), 1);
-				else if (made === "concrete") this.debris.burst(e.point, up, n, 3 + 4 * e.strength, 0.13, c.setHex(0xa39f97));
+				if (made === "wood")
+					this.debris.burst(e.point, up, n + 6, 3 + 4 * e.strength, 0.11, c.setHex(muted(0x9a6a3a)), 1);
+				else if (made === "concrete")
+					this.debris.burst(e.point, up, n, 3 + 4 * e.strength, 0.13, c.setHex(muted(0xa39f97)));
 				else {
 					// Metal: bits of trim and, off a car or van, glass.
-					this.debris.burst(e.point, up, Math.round(n * 0.6), 4 + 4 * e.strength, 0.09, c.setHex(0x4a4f57), 1);
+					this.debris.burst(e.point, up, Math.round(n * 0.6), 4 + 4 * e.strength, 0.09, c.setHex(muted(0x4a4f57)), 1);
 					if (kind === "car" || kind === "van") {
-						this.debris.burst(e.point, up, n, 4 + 5 * e.strength, 0.05, c.setHex(0x9fd0e0), 1);
+						// (Glass: pale blue in the comic look, a dull grey-green sliver in the gritty one.)
+						const glass = look().shading === "pbr" ? 0x7c8f92 : 0x9fd0e0;
+						this.debris.burst(e.point, up, n, 4 + 5 * e.strength, 0.05, c.setHex(glass), 1);
 					}
 				}
 			} else if (e.type === "explosion") {
-				this.debris.burst(e.point, up, 40, 6 + 5 * e.power, 0.12, c.setHex(0x2a2826));
-				this.debris.burst(e.point, up, 24, 8 + 5 * e.power, 0.07, c.setHex(0x5a5550), 1);
+				this.debris.burst(e.point, up, 40, 6 + 5 * e.power, 0.12, c.setHex(muted(0x2a2826)));
+				this.debris.burst(e.point, up, 24, 8 + 5 * e.power, 0.07, c.setHex(muted(0x5a5550)), 1);
 			} else if (e.type === "stompImpact" && e.point.y < 0.6) {
-				this.debris.burst(e.point, up, Math.round(6 + 22 * e.power), 2 + 6 * e.power, 0.1, c.setHex(0x8a8580));
+				this.debris.burst(e.point, up, Math.round(6 + 22 * e.power), 2 + 6 * e.power, 0.1, c.setHex(muted(0x8a8580)));
+			} else if (e.type === "clap" && e.point.y < 2.4) {
+				// Grit off the street, thrown ahead of the hands the way the wave goes.
+				const ahead = { x: e.dirX, y: 0.25, z: e.dirZ };
+				const feet = { x: e.point.x + e.dirX * 0.8, y: Math.max(0.1, e.point.y - 1.1), z: e.point.z + e.dirZ * 0.8 };
+				this.debris.burst(feet, ahead, Math.round(8 + 26 * e.power), 6 + 10 * e.power, 0.07, c.setHex(muted(0x8a8580)));
 			} else if (e.type === "slam" && e.point.y < 0.6) {
-				this.debris.burst(e.point, up, Math.round(4 + 10 * e.strength), 2 + 3 * e.strength, 0.08, c.setHex(0x8a8580));
+				this.debris.burst(
+					e.point,
+					up,
+					Math.round(4 + 10 * e.strength),
+					2 + 3 * e.strength,
+					0.08,
+					c.setHex(muted(0x8a8580)),
+				);
 			}
 		}
 	}
@@ -352,6 +418,12 @@ export class GameView {
 		for (const e of events) {
 			if (e.type === "stompImpact" && street(e.point)) {
 				t.crater(e.point.x, e.point.z, e.radius * 0.5, 0.14 + 0.5 * e.power, 0.5 + 0.5 * e.power);
+			} else if (e.type === "clap" && e.point.y < 2.4) {
+				// The street in front of a thunderclap is scoured: shallow, and longer the harder it was.
+				for (let k = 1; k <= Math.round(1 + 3 * e.power); k++) {
+					const out = 0.7 + k * 1.1;
+					t.crater(e.point.x + e.dirX * out, e.point.z + e.dirZ * out, 0.7 + 0.25 * k, 0.03 + 0.06 * e.power, 0.3);
+				}
 			} else if (e.type === "slam" && street(e.point)) {
 				t.crater(e.point.x, e.point.z, 0.85 + 0.6 * e.strength, 0.1 + 0.22 * e.strength, 0.45);
 			} else if (e.type === "land" && e.strength >= 0.25 && street(e.point)) {
@@ -456,25 +528,28 @@ export class GameView {
 			this.scene.add(this.arena);
 		}
 
-		// Heroes are kept by name, so a rematch (or the other side of the same pairing) reuses them.
+		// Heroes are kept by name and colours (a suit, a named opponent), so a rematch (or the other side of the
+		// same pairing) reuses them.
 		const taken = new Set<FighterView>();
 		const next = sim.fighters.map((state) => {
-			const kept = this.heroes.get(state.def.name);
+			const key = heroKey(state.def);
+			const kept = this.heroes.get(key);
 			if (kept && !taken.has(kept)) {
 				taken.add(kept);
 				kept.reset(state);
 				return kept;
 			}
 			const made = new FighterView(state);
-			if (!kept) this.heroes.set(state.def.name, made);
+			if (!kept) this.heroes.set(key, made);
 			taken.add(made);
 			return made;
 		});
+		const keptViews = new Set(this.heroes.values());
 		for (const f of this.fighters) {
 			this.scene.remove(f.root);
 			for (const o of f.loose) this.scene.remove(o);
 			// (One that isn't kept is finished with.)
-			if (this.heroes.get(f.rig.root.name) !== f) {
+			if (!keptViews.has(f) && !taken.has(f)) {
 				disposeTree(f.root);
 				for (const o of f.loose) disposeTree(o);
 			}
@@ -507,6 +582,7 @@ export class GameView {
 		if (opponent) (this.marker.material as THREE.MeshBasicMaterial).color.setHex(opponent.def.look.accent);
 		this.marker.visible = false;
 		this.effects.clear();
+		this.shockwaves.clear();
 	}
 
 	/**
@@ -549,7 +625,9 @@ export class GameView {
 			sun.shadow.mapSize.set(q.shadowMap, q.shadowMap);
 			sun.shadow.map?.setSize(q.shadowMap, q.shadowMap);
 		}
-		INK.visible = q.outlines;
+		for (const ink of INKS) ink.visible = q.outlines;
+		const grading = look().grade;
+		if (grading) this.grade?.setQuality(q.name !== "low", grading.grain);
 	}
 
 	resize(width: number, height: number): void {
@@ -653,6 +731,7 @@ export class GameView {
 		this.mark(chase ? chests[1 - this.follow] : undefined, realDt);
 		this.props?.update(alpha, dt, this.terrain);
 		this.effects.update(dt, this.camera);
+		this.shockwaves.update(dt);
 		for (const [i, f] of sim.fighters.entries()) {
 			const mesh = this.hitboxes[i] as THREE.Mesh;
 			const hb = showHitboxes ? activeHitbox(f) : null;
@@ -668,7 +747,10 @@ export class GameView {
 			this.physicsDebug.update(vertices, colors);
 		}
 		const t3 = performance.now();
-		this.renderer.render(this.scene, this.camera);
+		this.sky?.follow(this.camera);
+		this.grade?.step(dt);
+		if (this.grade) this.grade.render();
+		else this.renderer.render(this.scene, this.camera);
 		const t = this.times;
 		t.pose = t1 - t0;
 		t.clear = t2 - t1;
@@ -741,4 +823,10 @@ export class GameView {
 			});
 		});
 	}
+}
+
+/** What a hero's view is kept under: their name and their colours (the same hero in another suit is another view). */
+function heroKey(def: Readonly<FighterDef>): string {
+	const l = def.look;
+	return `${def.name}:${l.primary}:${l.secondary}:${l.accent}:${l.cape?.color ?? ""}:${l.cape?.lining ?? ""}`;
 }

@@ -1,5 +1,6 @@
 import * as THREE from "three/webgpu";
 import type { Vec3 } from "../sim/vec";
+import { look } from "./look";
 
 /** A sprite with its own canvas to draw text on. Kept and redrawn, never made mid-fight. */
 interface Card {
@@ -26,6 +27,13 @@ const STYLES: Record<NumberStyle, { fill: string; stroke: string; scale: number 
 	hit: { fill: "#ffffff", stroke: "#1a1a1a", scale: 1 },
 	counter: { fill: "#ff8a3d", stroke: "#2a0f00", scale: 1.15 },
 	bonus: { fill: "#ffd34d", stroke: "#2a1f00", scale: 1.25 },
+};
+
+/** The plain numbers of the gritty look: small, thin, off-white, a little colour only where it means something. */
+const PLAIN: Record<NumberStyle, { fill: string; stroke: string; scale: number }> = {
+	hit: { fill: "#dcdcd6", stroke: "rgba(0,0,0,0.6)", scale: 0.62 },
+	counter: { fill: "#e8a66c", stroke: "rgba(0,0,0,0.6)", scale: 0.72 },
+	bonus: { fill: "#e2c77a", stroke: "rgba(0,0,0,0.6)", scale: 0.78 },
 };
 
 /** Damage numbers that pop out of each hit, float up and fade. Drawn with a canvas, no fonts loaded. */
@@ -72,14 +80,15 @@ export class DamageNumbers {
 
 	/** Show `text` at a point. Bigger blows get bigger numbers (weight 0..1). */
 	show(text: string, at: Vec3, style: NumberStyle, weight = 0.5): void {
-		const s = STYLES[style];
+		const plain = look().overlays.numbers === "plain";
+		const s = (plain ? PLAIN : STYLES)[style];
 		const card = this.card(false);
 		const g = card.g;
-		g.font = "900 64px system-ui, sans-serif";
+		g.font = plain ? "600 58px system-ui, sans-serif" : "900 64px system-ui, sans-serif";
 		g.textAlign = "center";
 		g.textBaseline = "middle";
 		g.lineJoin = "round";
-		g.lineWidth = 12;
+		g.lineWidth = plain ? 5 : 12;
 		g.strokeStyle = s.stroke;
 		g.strokeText(text, 128, 50);
 		g.fillStyle = s.fill;

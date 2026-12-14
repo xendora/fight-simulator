@@ -1,5 +1,6 @@
 import { Rng } from "./rng";
 import type { Vec3 } from "./vec";
+import { type Front, inFront } from "./wave";
 
 type V = Vec3;
 
@@ -351,6 +352,25 @@ export class Crowd {
 			const ax = d > 1e-3 ? dx / d : 0;
 			const az = d > 1e-3 ? dz / d : 0;
 			this.throwOff(p, (dirX + ax * 0.4) * speed, 2.5 + speed * 0.35, (dirZ + az * 0.4) * speed, true);
+			hit++;
+		}
+		return hit;
+	}
+
+	/**
+	 * A shockwave's front going by (see `Front`): whoever it crosses is thrown
+	 * the way it's going at `speed`, and killed. Returns how many.
+	 */
+	blow(w: Readonly<Front>, speed: number): number {
+		let hit = 0;
+		for (const p of this.people) {
+			if (p.mood === "dead" || p.mood === "fly" || p.mood === "held" || p.mood === "peep") continue;
+			const mid = p.mood === "down" ? 0.2 : 0.85 * p.scale;
+			if (inFront(w, p.x, p.y + mid, p.z, CROWD.radius * p.scale) < 0) continue;
+			const dx = p.x - w.x;
+			const dz = p.z - w.z;
+			const d = Math.hypot(dx, dz) || 1;
+			this.throwOff(p, (dx / d) * speed, 3 + speed * 0.3, (dz / d) * speed, true);
 			hit++;
 		}
 		return hit;

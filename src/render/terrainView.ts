@@ -1,6 +1,10 @@
 import * as THREE from "three/webgpu";
 import type { Terrain } from "../anim/terrain";
+import type { CityDef } from "../content/city";
 import { craterTexture } from "./effects";
+import { groundTexture } from "./ground";
+import { look } from "./look";
+import { crackMaterial, rubbleMaterial, streetMaterial } from "./street";
 
 /** Cracked patches laid over craters at once (the oldest is taken up for the next; the hole itself stays). */
 const MAX_CRACKS = 56;
@@ -15,6 +19,8 @@ const DIRT = new THREE.Color(0x5a4c40);
 interface Crack {
 	mesh: THREE.Mesh;
 	position: THREE.BufferAttribute;
+	/** (Lit only.) */
+	normal: THREE.BufferAttribute | null;
 	x: number;
 	z: number;
 	size: number;
@@ -36,6 +42,8 @@ export class TerrainView {
 	private readonly normal: THREE.BufferAttribute;
 	private readonly color: THREE.BufferAttribute;
 	private readonly cracks: Crack[] = [];
+	/** Lit (the gritty look): the cracked patches have normals, set from the ground's slope. */
+	private readonly lit = look().shading === "pbr";
 	private nextCrack = 0;
 	private readonly rubble: THREE.InstancedMesh;
 	/** Each chunk of rubble: where it lies and how big it is (its height is the ground's). */
@@ -50,7 +58,7 @@ export class TerrainView {
 
 	constructor(
 		private readonly terrain: Terrain,
-		map: THREE.Texture,
+		city: CityDef,
 	) {
 		this.group.name = "ground";
 		const size = terrain.half * 2;
@@ -62,21 +70,27 @@ export class TerrainView {
 		this.color = new THREE.BufferAttribute(new Float32Array(this.position.count * 3).fill(1), 3);
 		geo.setAttribute("color", this.color);
 		for (const a of [this.position, this.normal, this.color]) a.setUsage(THREE.DynamicDrawUsage);
-		this.ground = new THREE.Mesh(geo, new THREE.MeshStandardMaterial({ map, roughness: 0.95, vertexColors: true }));
+		// (In the gritty look the street's material reads the vertex colours itself, for how broken the ground is.)
+		const material = this.lit
+			? streetMaterial(city, DIRT)
+			: new THREE.MeshStandardMaterial({ map: groundTexture(city), roughness: 0.95, vertexColors: true });
+		this.ground = new THREE.Mesh(geo, material);
 		this.ground.position.y = 0.002;
 		this.ground.receiveShadow = true;
 		this.ground.frustumCulled = false;
 		this.group.add(this.ground);
 
 		// Cracked patches: flat discs whose points are set down onto the ground wherever they're laid.
-		const crackMat = new THREE.MeshBasicMaterial({
-			map: craterTexture(),
-			transparent: true,
-			depthWrite: false,
-			side: THREE.DoubleSide,
-			polygonOffset: true,
-			polygonOffsetFactor: -2,
-		});
+		const crackMat = this.lit
+			? crackMaterial(craterTexture())
+			: new THREE.MeshBasicMaterial({
+					map: craterTexture(),
+					transparent: true,
+					depthWrite: false,
+					side: THREE.DoubleSide,
+					polygonOffset: true,
+					polygonOffsetFactor: -2,
+				});
 		const index: number[] = [];
 		const uv: number[] = [0.5, 0.5];
 		for (let r = 1; r <= RINGS; r++) {
@@ -95,6 +109,12 @@ export class TerrainView {
 			const position = new THREE.BufferAttribute(new Float32Array((1 + RINGS * SPOKES) * 3), 3);
 			position.setUsage(THREE.DynamicDrawUsage);
 			g.setAttribute("position", position);
+			let normal: THREE.BufferAttribute | null = null;
+			if (this.lit) {
+				normal = new THREE.BufferAttribute(new Float32Array((1 + RINGS * SPOKES) * 3), 3);
+				normal.setUsage(THREE.DynamicDrawUsage);
+				g.setAttribute("normal", normal);
+			}
 			g.setAttribute("uv", new THREE.BufferAttribute(new Float32Array(uv), 2));
 			g.setIndex(index);
 			const mesh = new THREE.Mesh(g, crackMat);
@@ -102,13 +122,13 @@ export class TerrainView {
 			mesh.frustumCulled = false;
 			mesh.visible = false;
 			this.group.add(mesh);
-			this.cracks.push({ mesh, position, x: 0, z: 0, size: 1, turn: 0, used: false });
+			this.cracks.push({ mesh, position, normal, x: 0, z: 0, size: 1, turn: 0, used: false });
 		}
 
 		// Rubble: one instanced mesh of little blocks.
 		this.rubble = new THREE.InstancedMesh(
 			new THREE.BoxGeometry(1, 0.6, 0.8),
-			new THREE.MeshStandardMaterial({ color: 0x8a8580, roughness: 0.95 }),
+			this.lit ? rubbleMaterial() : new THREE.MeshStandardMaterial({ color: 0x8a8580, roughness: 0.95 }),
 			MAX_RUBBLE,
 		);
 		this.rubble.castShadow = true;
@@ -206,10 +226,21 @@ export class TerrainView {
 	/** Set a cracked patch's points down onto the ground as it is now. */
 	private lay(c: Crack): void {
 		const p = c.position.array as Float32Array;
+		const n = c.normal ? (c.normal.array as Float32Array) : null;
+		const t = this.terrain;
 		const put = (k: number, x: number, z: number) => {
 			p[k * 3] = x;
-			p[k * 3 + 1] = this.terrain.heightAt(x, z) + 0.02;
+			p[k * 3 + 1] = t.heightAt(x, z) + 0.02;
 			p[k * 3 + 2] = z;
+			if (n) {
+				// The ground's slope here, a cell either way.
+				const sx = (t.heightAt(x + t.cell, z) - t.heightAt(x - t.cell, z)) / (2 * t.cell);
+				const sz = (t.heightAt(x, z + t.cell) - t.heightAt(x, z - t.cell)) / (2 * t.cell);
+				const l = Math.hypot(sx, 1, sz);
+				n[k * 3] = -sx / l;
+				n[k * 3 + 1] = 1 / l;
+				n[k * 3 + 2] = -sz / l;
+			}
 		};
 		put(0, c.x, c.z);
 		for (let r = 1; r <= RINGS; r++) {
@@ -220,6 +251,7 @@ export class TerrainView {
 			}
 		}
 		c.position.needsUpdate = true;
+		if (c.normal) c.normal.needsUpdate = true;
 	}
 
 	/** Throw chunks of paving out round a new crater: more, and bigger, for a bigger one. */
