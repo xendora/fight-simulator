@@ -17,8 +17,12 @@ import type { Vec3 } from "./vec";
  * course of bricks runs on unbroken from one chunk to the next, as the
  * painted wall does.
  *
- * Only `wall` chunks are laid in brick. Windows and the rest stand or go a
- * chunk at a time, and the bricks round them rest on them while they stand.
+ * Windows are laid too: the brick round a window comes out a brick at a
+ * time like any other, and the window itself (its frame and glass:
+ * `BRICK.pane`, where `punchedWindows` paints it) is a piece of its own,
+ * across the two chunks it spans. It's never a brick: whatever reaches any
+ * of it breaks all of it, and the opening it leaves has a lintel over it,
+ * so the bricks above stand.
  */
 
 const HALVES = BRICK.halves;
@@ -71,9 +75,17 @@ interface Place {
 export class Masonry {
 	private readonly sides: Side[] = [];
 	private readonly places = new Map<number, Place>();
-	/** For each laid chunk: which of its halves are in it (1) or out (0), course by course; and how many are in it. */
+	/** For each laid chunk: which of its halves are in it (1) or out (0), course by course; and how many of its bricks' are. */
 	private readonly mask: Uint8Array;
 	private readonly left: Uint16Array;
+	/** Which of each laid chunk's halves are a window's, not a brick's; how many are bricks'; and which window it's part of (-1: none). */
+	private readonly glass: Uint8Array;
+	private readonly bricks: Uint16Array;
+	private readonly paneOf: Int32Array;
+	/** Each window: the laid chunks it spans, and whether it's been broken. */
+	private readonly panes: { laid: number[]; gone: boolean }[] = [];
+	/** The chunks that have changed since `Destruction` last looked (it reshapes them, and clears this). */
+	readonly touched = new Set<number>();
 	/** The chunk each laid wall is, and the shape what's left of it makes (null: all of it, or none). */
 	private readonly chunkOf: number[] = [];
 	private readonly parts: (Rect[] | null)[] = [];
@@ -86,9 +98,12 @@ export class Masonry {
 	 * @param defs every chunk, by that index
 	 */
 	constructor(structures: readonly StructureDef[], first: readonly number[], defs: (i: number) => ChunkDef) {
+		/** Window chunks: which laid chunk, which window, which of its rows (from 0 at the bottom), and how many rows it has. */
+		const glassy: { laid: number; pane: number; band: number; of: number }[] = [];
 		for (const [s, structure] of structures.entries()) {
 			if (structure.palette !== "brick") continue;
 			const g = structure.grid;
+			const windows = new Map<string, number>();
 			// The building's four faces: front and back (along x), then its two sides (along z).
 			const faces: { alongX: boolean; sign: number; at: { i: number; row: number; col: number }[] }[] = [
 				{ alongX: true, sign: -1, at: [] },
@@ -120,19 +135,49 @@ export class Masonry {
 				const side = this.sides.length;
 				for (const a of face.at) {
 					cells[a.row * cols + a.col] = a.i;
-					const laid = defs(a.i).kind === "wall" ? this.chunkOf.length : -1;
+					const laid = this.chunkOf.length;
 					laidAt[a.row * cols + a.col] = laid;
-					if (laid >= 0) {
-						this.chunkOf.push(a.i);
-						this.parts.push(null);
-					}
+					this.chunkOf.push(a.i);
+					this.parts.push(null);
 					this.places.set(a.i, { side, row: a.row, col: a.col, laid });
+					if (defs(a.i).kind === "window") {
+						// The window it's part of: the one in this column of this storey.
+						const storey = Math.floor(a.row / g.perStorey);
+						const key = `${side} ${a.col} ${storey}`;
+						let pane = windows.get(key);
+						if (pane === undefined) {
+							pane = this.panes.length;
+							this.panes.push({ laid: [], gone: false });
+							windows.set(key, pane);
+						}
+						(this.panes[pane] as { laid: number[] }).laid.push(laid);
+						glassy.push({ laid, pane, band: (a.row % g.perStorey) - 1, of: g.band });
+					}
 				}
 				this.sides.push({ rows, cols, cells, laid: laidAt, alongX: face.alongX, dirty: false, from: 0, to: -1 });
 			}
 		}
-		this.mask = new Uint8Array(this.chunkOf.length * UNITS).fill(1);
-		this.left = new Uint16Array(this.chunkOf.length).fill(UNITS);
+		const n = this.chunkOf.length;
+		this.mask = new Uint8Array(n * UNITS).fill(1);
+		this.glass = new Uint8Array(n * UNITS);
+		this.paneOf = new Int32Array(n).fill(-1);
+		this.bricks = new Uint16Array(n).fill(UNITS);
+		// A window's frame and glass: the halves whose middles are inside it, counted across all its rows.
+		const P = BRICK.pane;
+		for (const w of glassy) {
+			this.paneOf[w.laid] = w.pane;
+			for (let c = 0; c < COURSES; c++) {
+				const v = (w.band * COURSES + c + 0.5) / (w.of * COURSES);
+				if (v < P.y0 || v > P.y1) continue;
+				for (let h = 0; h < HALVES; h++) {
+					const u = (h + 0.5) / HALVES;
+					if (u < P.x0 || u > P.x1) continue;
+					this.glass[w.laid * UNITS + c * HALVES + h] = 1;
+					this.bricks[w.laid] = (this.bricks[w.laid] as number) - 1;
+				}
+			}
+		}
+		this.left = new Uint16Array(this.bricks);
 		this.defs = defs;
 	}
 
@@ -153,10 +198,17 @@ export class Masonry {
 		return (this.places.get(i)?.laid ?? -1) >= 0;
 	}
 
-	/** The share of its bricks a laid chunk still has (1 for any other). */
+	/** The share of its bricks a laid chunk still has (1 for any other). (A window's frame and glass aren't bricks.) */
 	share(i: number): number {
 		const laid = this.places.get(i)?.laid ?? -1;
-		return laid < 0 ? 1 : (this.left[laid] as number) / UNITS;
+		return laid < 0 ? 1 : (this.left[laid] as number) / (this.bricks[laid] as number);
+	}
+
+	/** Is this chunk part of a window that has been broken? */
+	paneBroken(i: number): boolean {
+		const laid = this.places.get(i)?.laid ?? -1;
+		const pane = laid < 0 ? -1 : (this.paneOf[laid] as number);
+		return pane >= 0 && (this.panes[pane] as { gone: boolean }).gone;
 	}
 
 	/** Is a half-brick of a laid chunk still in it? (`h` across, `c` up, in the chunk.) */
@@ -172,7 +224,7 @@ export class Masonry {
 	 */
 	partsOf(i: number): readonly Rect[] | null {
 		const laid = this.places.get(i)?.laid ?? -1;
-		if (laid < 0 || this.left[laid] === UNITS) return null;
+		if (laid < 0 || this.whole(laid)) return null;
 		let parts = this.parts[laid];
 		if (!parts) {
 			parts = this.shape(laid);
@@ -181,12 +233,19 @@ export class Masonry {
 		return parts;
 	}
 
+	/** Is a laid chunk all there: every brick, and its window unbroken? */
+	private whole(laid: number): boolean {
+		const pane = this.paneOf[laid] as number;
+		return this.left[laid] === this.bricks[laid] && (pane < 0 || !(this.panes[pane] as { gone: boolean }).gone);
+	}
+
 	/**
 	 * Take out of a chunk every brick within `radius` of a point (by the
 	 * nearest point of the brick). A brick that straddles this chunk and the
 	 * next comes out of both. What comes out goes into `out` (one entry a
-	 * brick, however many chunks it was in). Returns how many halves came
-	 * out of this chunk.
+	 * brick, however many chunks it was in). If it reaches the window the
+	 * chunk is part of, that breaks, all of it. Returns how many halves came
+	 * out of this chunk (bricks or window).
 	 */
 	take(i: number, point: Readonly<Vec3>, radius: number, out: Map<number, Brick>): number {
 		const place = this.places.get(i);
@@ -201,17 +260,26 @@ export class Masonry {
 			const dy = Math.max(0, Math.abs(point.y - (y0 + g.course / 2)) - g.course / 2);
 			if (dy > radius) continue;
 			for (let h = 0; h < HALVES; h++) {
-				if (this.mask[place.laid * UNITS + c * HALVES + h] !== 1) continue;
-				// The whole brick this half belongs to, along the wall.
+				const at = place.laid * UNITS + c * HALVES + h;
+				if (this.mask[at] !== 1) continue;
+				// The whole brick this half belongs to, along the wall (or, the window's, the half itself).
 				const global = place.col * HALVES + h;
-				const lo = global - ((((global + shift) % 2) + 2) % 2);
-				const a0 = g.start + (lo - place.col * HALVES) * g.unit;
-				const a1 = a0 + 2 * g.unit;
+				const glass = this.glass[at] === 1;
+				const lo = glass ? global : global - ((((global + shift) % 2) + 2) % 2);
+				// (A brick beside a window is only the half of it that isn't the window's.)
+				const partner = global === lo ? h + 1 : h - 1;
+				const alone = glass || (partner >= 0 && partner < HALVES && this.glass[at - h + partner] === 1);
+				const a0 = g.start + ((alone ? global : lo) - place.col * HALVES) * g.unit;
+				const a1 = a0 + (alone ? 1 : 2) * g.unit;
 				const p = g.alongX ? point.x : point.z;
 				const q = g.alongX ? point.z : point.x;
 				const da = Math.max(0, a0 - p, p - a1);
 				const dq = Math.max(0, Math.abs(q - g.across) - g.thick / 2);
 				if (Math.hypot(da, dy, dq) > radius) continue;
+				if (glass) {
+					taken += this.breakPane(this.paneOf[place.laid] as number);
+					continue;
+				}
 				this.remove(place.laid, h, c);
 				taken++;
 				this.collect(out, i, place.side, course, lo, h, c, g);
@@ -221,7 +289,7 @@ export class Masonry {
 		return taken;
 	}
 
-	/** Take every brick still in a chunk out of it (into `out`). Returns how many halves. */
+	/** Take every brick still in a chunk out of it (into `out`), and break its window. Returns how many halves. */
 	clear(i: number, out: Map<number, Brick>): number {
 		const place = this.places.get(i);
 		if (!place || place.laid < 0) return 0;
@@ -231,7 +299,12 @@ export class Masonry {
 			const course = place.row * COURSES + c;
 			const shift = course & 1;
 			for (let h = 0; h < HALVES; h++) {
-				if (this.mask[place.laid * UNITS + c * HALVES + h] !== 1) continue;
+				const at = place.laid * UNITS + c * HALVES + h;
+				if (this.mask[at] !== 1) continue;
+				if (this.glass[at] === 1) {
+					taken += this.breakPane(this.paneOf[place.laid] as number);
+					continue;
+				}
 				const global = place.col * HALVES + h;
 				const lo = global - ((((global + shift) % 2) + 2) % 2);
 				this.remove(place.laid, h, c);
@@ -241,6 +314,23 @@ export class Masonry {
 		}
 		if (taken > 0) this.changed(place);
 		return taken;
+	}
+
+	/** A window breaks: all of its frame and glass goes, out of every chunk it spans. Returns how many halves. */
+	private breakPane(pane: number): number {
+		const p = this.panes[pane] as { laid: number[]; gone: boolean };
+		if (p.gone) return 0;
+		p.gone = true;
+		let n = 0;
+		for (const laid of p.laid) {
+			for (let k = laid * UNITS; k < (laid + 1) * UNITS; k++) {
+				if (this.glass[k] !== 1 || this.mask[k] !== 1) continue;
+				this.mask[k] = 0;
+				n++;
+			}
+			this.changed(this.places.get(this.chunkOf[laid] as number) as Place);
+		}
+		return n;
 	}
 
 	/** Something on this chunk's face has changed (it came away, say): look again for bricks left with nothing under them. */
@@ -256,10 +346,12 @@ export class Masonry {
 	 * enough: that's the bond). So a hole closes over in steps, half a brick
 	 * a course from each side, and what's over the steps stands. Under a
 	 * brick, an opening (a doorway) holds it (there's a lintel), and so does
-	 * a window while it stands; the ground holds the bottom course. What comes
-	 * out goes into `out`; the chunks it came out of into `touched`.
+	 * a window's frame, glass or no glass; the ground holds the bottom
+	 * course. What comes out goes into `out`; the chunks it came out of into
+	 * `touched`.
 	 */
-	settle(out: Map<number, Brick>, touched: Set<number>, standing: (j: number) => boolean): void {
+	settle(out: Map<number, Brick>, standing: (j: number) => boolean): void {
+		const touched = this.touched;
 		for (const [n, side] of this.sides.entries()) {
 			if (!side.dirty) continue;
 			const { from, to } = side;
@@ -297,12 +389,13 @@ export class Masonry {
 							const laid = side.laid[cell] as number;
 							if (i < 0 || laid < 0 || !standing(i)) continue;
 							const h = hg % HALVES;
-							if (this.mask[laid * UNITS + c * HALVES + h] !== 1) continue;
+							const at = laid * UNITS + c * HALVES + h;
+							if (this.mask[at] !== 1 || this.glass[at] === 1) continue;
 							this.remove(laid, h, c);
 							this.collect(out, i, n, course, lo, h, c, geometry(this.defs(i)));
 							this.parts[laid] = null;
 							touched.add(i);
-							lost = course;
+							lost = Math.max(lost, course);
 						}
 					}
 				}
@@ -347,14 +440,18 @@ export class Masonry {
 		if (i < 0) return true;
 		const laid = side.laid[cell] as number;
 		if (laid < 0) return standing(i);
-		return standing(i) && this.mask[laid * UNITS + c * HALVES + (hg % HALVES)] === 1;
+		const at = laid * UNITS + c * HALVES + (hg % HALVES);
+		// (A window's frame holds what's over it, glass or no glass.)
+		return standing(i) && (this.glass[at] === 1 || this.mask[at] === 1);
 	}
 
 	/** Is the half-brick at `hg` (along the face) in course `c` of `row` there? */
 	private present(side: Side, row: number, c: number, hg: number, standing: (j: number) => boolean): boolean {
 		const cell = row * side.cols + Math.floor(hg / HALVES);
 		const laid = side.laid[cell] as number;
-		if (laid < 0 || this.mask[laid * UNITS + c * HALVES + (hg % HALVES)] !== 1) return false;
+		const at = laid * UNITS + c * HALVES + (hg % HALVES);
+		// (A window's frame and glass aren't a brick.)
+		if (laid < 0 || this.mask[at] !== 1 || this.glass[at] === 1) return false;
 		return standing(side.cells[cell] as number);
 	}
 
@@ -366,6 +463,7 @@ export class Masonry {
 	private changed(place: Place): void {
 		this.parts[place.laid] = null;
 		mark(this.sides[place.side] as Side, place.row);
+		this.touched.add(this.chunkOf[place.laid] as number);
 		this.version++;
 	}
 

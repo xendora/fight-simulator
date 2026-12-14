@@ -52,8 +52,8 @@ function plazaWall(d: Destruction): number[] {
 }
 
 /** Knock a hole in the Apartments' wall onto the plaza, from the plaza side. */
-function knock(sim: Sim, at = { x: 19.4, y: 1.3, z: -14.25 }, speed = 12): number {
-	return dest(sim).smash(at, { x: 0, y: 0, z: -1 }, speed, new Rng(3));
+function knock(sim: Sim, at = { x: 19.4, y: 1.3, z: -14.25 }, speed = 12, hole?: number): number {
+	return dest(sim).smash(at, { x: 0, y: 0, z: -1 }, speed, new Rng(3), hole);
 }
 
 describe("brickwork", () => {
@@ -75,10 +75,14 @@ describe("brickwork", () => {
 		const sim = await city([0, -16], [3, -16]);
 		const d = dest(sim);
 		let laid = 0;
-		for (const s of brick) for (const c of s.chunks) if (c.kind === "wall") laid++;
+		for (const s of brick) for (const c of s.chunks) if (c.kind === "wall" || c.kind === "window") laid++;
 		expect(d.masonry?.laidCount).toBe(laid);
-		// Windows aren't laid: they go a chunk at a time.
-		for (let i = 0; i < d.brickFirst; i++) if (d.def(i).kind === "window") expect(d.masonry?.laid(i)).toBe(false);
+		// Windows are laid too (the brick round them); nothing else is.
+		for (let i = 0; i < d.brickFirst; i++) {
+			const kind = d.def(i).kind;
+			const brickBuilding = d.structures[d.structureOf(i)]?.palette === "brick";
+			expect(d.masonry?.laid(i)).toBe(brickBuilding && (kind === "wall" || kind === "window"));
+		}
 	});
 
 	it("a blow takes out the bricks it reaches, not whole chunks, and leaves what's beyond it", async () => {
@@ -239,6 +243,88 @@ describe("brickwork", () => {
 		run(sim, TEAR.rest, () => NEUTRAL);
 		run(sim, whole + 6, (t) => (t === 0 ? makeInput(-1, 0, Button.Tear) : NEUTRAL));
 		expect(me.pos.x).toBeLessThan(-23);
+	});
+
+	it("a window is one piece: a blow that reaches it breaks all of it, the brick round it comes out a brick at a time, and what's over it stands", async () => {
+		const sim = await city([0, -16], [3, -16]);
+		const d = dest(sim);
+		const m = d.masonry;
+		if (!m) throw new Error("no masonry");
+		// The apartments' plaza wall: windows in every other column (x = 16, 18, 20, 22) on rows 1 and 2.
+		const at = (x: number, y: number) =>
+			plazaWall(d).find(
+				(i) => Math.abs(d.def(i).center.x - x) < 0.01 && Math.abs(d.def(i).center.y - y) < 0.01,
+			) as number;
+		const lower = at(18, 1.5);
+		const upper = at(18, 2.5);
+		const over = at(18, 3.5);
+		expect(d.def(lower).kind).toBe("window");
+		expect(m.paneBroken(lower)).toBe(false);
+		// A small blow on the glass low down: the whole window goes, up into the chunk over it, and no brick does.
+		knock(sim, { x: 18, y: 1.6, z: -14.25 }, 12, 0.15);
+		expect(m.paneBroken(lower)).toBe(true);
+		expect(m.paneBroken(upper)).toBe(true);
+		// Both its chunks still stand, as the brick round the opening.
+		for (const i of [lower, upper]) {
+			expect(d.state(i)).toBe(INTACT);
+			expect(m.share(i)).toBe(1);
+			expect(d.parts(i)).not.toBeNull();
+		}
+		// A small blow at its side: the brick of the jamb comes out a brick at a time.
+		knock(sim, { x: 17.6, y: 1.6, z: -14.25 }, 12, 0.3);
+		expect(d.state(lower)).toBe(INTACT);
+		expect(m.share(lower)).toBeLessThan(1);
+		expect(m.share(lower)).toBeGreaterThan(0.6);
+		// Over it, the lintel holds: the row above is all there.
+		expect(m.share(over)).toBe(1);
+		expect(m.hanging(standing(d))).toBe(0);
+		// And a window next door is untouched.
+		expect(m.paneBroken(at(22, 1.5))).toBe(false);
+	});
+
+	it("a wall with bricks out of it falls as what's left of it, and lands as bricks", async () => {
+		const sim = await city([0, -16], [3, -16]);
+		const d = dest(sim);
+		const m = d.masonry;
+		if (!m) throw new Error("no masonry");
+		// A few bricks out of a wall high up on the apartments' plaza side.
+		knock(sim, { x: 15, y: 7.3, z: -14.25 }, 12, 0.35);
+		run(sim, 5);
+		const wall = plazaWall(d);
+		const broken = wall.find((i) => d.state(i) === INTACT && d.parts(i) !== null && d.def(i).kind === "wall");
+		if (broken === undefined) throw new Error("no wall with bricks out of it");
+		const def = d.def(broken);
+		const whole = wall.find(
+			(i) =>
+				d.state(i) === INTACT &&
+				d.parts(i) === null &&
+				d.def(i).kind === "wall" &&
+				Math.abs(d.def(i).center.y - def.center.y) < 0.01 &&
+				Math.abs(d.def(i).center.x - def.center.x) < 1.5,
+		);
+		if (whole === undefined) throw new Error("no whole wall beside it");
+		const shape = d.parts(broken)?.length ?? 0;
+		// The two come away together, as a section.
+		(d as unknown as { drop(chunks: number[], rng: Rng): void }).drop([broken, whole], new Rng(2));
+		expect(d.joined(broken)).toBe(true);
+		expect(d.joined(whole)).toBe(true);
+		// Falling, the broken one is still the shape it was (what's drawn and what's solid).
+		expect(d.parts(broken)?.length).toBe(shape);
+		const bricks = d.brickCountLoose;
+		let landed = false;
+		for (let t = 0; t < 240 && !landed; t++) {
+			run(sim, 1);
+			landed = !d.joined(broken);
+		}
+		expect(landed).toBe(true);
+		// It broke up into its bricks where it landed; the whole one is a lump of rubble.
+		expect(d.state(broken)).toBe(GONE);
+		expect(d.brickCountLoose).toBeGreaterThan(bricks);
+		expect(d.state(whole)).toBe(LOOSE);
+		// And nothing lies about that is a broken wall drawn whole.
+		for (let i = 0; i < d.brickFirst; i++) {
+			if (d.state(i) === LOOSE && !d.joined(i) && m.laid(i)) expect(d.parts(i)).toBeNull();
+		}
 	});
 
 	it("replays exactly, bricks and all", async () => {
