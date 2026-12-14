@@ -585,6 +585,16 @@ export class GameView {
 					)
 				: null;
 			this.city = city && sim.destruction ? new CityView(city, sim.destruction, this.terrain, this.walls) : null;
+			if (this.city) {
+				// A window in brickwork broken: its glass, out of the wall away from the building, falling to the street.
+				const glass = new THREE.Color();
+				this.city.onGlass = (at, alongX, building) => {
+					const out = alongX ? Math.sign(at.z - building.z) || 1 : Math.sign(at.x - building.x) || 1;
+					const dir = { x: alongX ? 0 : out * 0.7, y: 0.1, z: alongX ? out * 0.7 : 0 };
+					glass.setHex(look().shading === "pbr" ? 0x7c8f92 : 0x9fd0e0);
+					this.debris.burst(at, dir, 12, 3.5, 0.06, glass, 1);
+				};
+			}
 			this.arena = this.city ? this.city.group : buildArena(sim.arena);
 			this.setProps(sim);
 			this.scene.add(this.arena);

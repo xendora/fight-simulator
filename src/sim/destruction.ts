@@ -359,7 +359,6 @@ export class Destruction {
 	/** Bricks that came out of walls this blow (flung) or since (fallen, with nothing left under them), and the chunks they came out of. */
 	private readonly flung = new Map<number, Brick>();
 	private readonly fallen = new Map<number, Brick>();
-	private readonly opened = new Set<number>();
 	/** How many bricks have been thrown this tick (`thrownAt`). */
 	private thrown = 0;
 	private thrownAt = -1;
@@ -1092,7 +1091,11 @@ export class Destruction {
 			spin.z = rng.range(-0.12, 0.12);
 		}
 		if (n === 1) {
-			this.loosen(members[0] as number, { x: push.x + rng.range(-0.3, 0.3), y: 0, z: push.z + rng.range(-0.3, 0.3) });
+			const one = members[0] as number;
+			const vel = { x: push.x + rng.range(-0.3, 0.3), y: 0, z: push.z + rng.range(-0.3, 0.3) };
+			// (A wall with bricks out of it comes away as the bricks it has left.)
+			if (this.masonry?.partsOf(one)) this.shatterLaid(one, 0, 0, 0, () => vel, rng);
+			else this.loosen(one, vel);
 			return;
 		}
 		const body = this.world.createRigidBody(
@@ -1106,14 +1109,29 @@ export class Destruction {
 			const c = this.chunks[i] as Chunk;
 			const at = c.def.center;
 			sec.offsets.push(at.x - x, at.y - y, at.z - z);
+			// (A wall with bricks out of it falls as what's left of it.)
+			const parts = this.masonry?.partsOf(i);
 			this.unhook(c);
-			c.collider = this.world.createCollider(
-				this.shape(c.def, SECTION_INSET)
-					.setTranslation(at.x - x, at.y - y, at.z - z)
-					.setCollisionGroups(FALLING),
-				body,
-			);
-			this.byCollider.set(c.collider.handle, i);
+			if (parts) {
+				c.parts = parts.map((box) => {
+					const part = this.world.createCollider(
+						this.shape({ center: box.center, half: box.half, kind: c.def.kind }, SECTION_INSET)
+							.setTranslation(box.center.x - x, box.center.y - y, box.center.z - z)
+							.setCollisionGroups(FALLING),
+						body,
+					);
+					this.byCollider.set(part.handle, i);
+					return part;
+				});
+			} else {
+				c.collider = this.world.createCollider(
+					this.shape(c.def, SECTION_INSET)
+						.setTranslation(at.x - x, at.y - y, at.z - z)
+						.setCollisionGroups(FALLING),
+					body,
+				);
+				this.byCollider.set(c.collider.handle, i);
+			}
 			c.state = LOOSE;
 			c.section = index;
 			this.loose.push(i);
@@ -1175,9 +1193,29 @@ export class Destruction {
 		const r = sec.body.rotation();
 		this.world.removeRigidBody(sec.body);
 		this.sections[index] = null;
+		this.flung.clear();
+		this.fallen.clear();
 		for (const i of live) {
 			const c = this.chunks[i] as Chunk;
 			const o = i * 7;
+			if (c.parts) {
+				// A wall with bricks out of it breaks up into the bricks it has left, where it landed.
+				for (const part of c.parts) this.byCollider.delete(part.handle);
+				c.parts = null;
+				c.section = -1;
+				const k = this.loose.indexOf(i);
+				if (k >= 0) this.loose.splice(k, 1);
+				const at = c.def.center;
+				this.shatterLaid(
+					i,
+					(this.now[o] as number) - at.x,
+					(this.now[o + 1] as number) - at.y,
+					(this.now[o + 2] as number) - at.z,
+					() => ({ x: v.x * 0.5 + rng.range(-1.2, 1.2), y: rng.range(0.5, 2), z: v.z * 0.5 + rng.range(-1.2, 1.2) }),
+					rng,
+				);
+				continue;
+			}
 			const px = (this.now[o] as number) - t.x;
 			const py = (this.now[o + 1] as number) - t.y;
 			const pz = (this.now[o + 2] as number) - t.z;
@@ -1288,7 +1326,6 @@ export class Destruction {
 	private knockBricks(i: number, point: Vec3, radius: number): boolean {
 		const m = this.masonry as Masonry;
 		if (m.take(i, point, radius, this.flung) === 0) return false;
-		this.opened.add(i);
 		this.outer++;
 		return true;
 	}
@@ -1297,7 +1334,6 @@ export class Destruction {
 	private clearBricks(i: number): void {
 		const m = this.masonry as Masonry;
 		m.clear(i, this.flung);
-		this.opened.add(i);
 		this.outer++;
 	}
 
@@ -1313,36 +1349,44 @@ export class Destruction {
 		const m = this.masonry;
 		if (!m) return;
 		this.fallen.clear();
-		const touched = this.opened;
+		const touched = m.touched;
 		this.emptied.clear();
+		const gone: number[] = [];
 		for (let round = 0; round < 16; round++) {
-			m.settle(this.fallen, touched, this.standingFn);
-			let cleared = false;
+			m.settle(this.fallen, this.standingFn);
+			let changed = false;
 			for (const i of touched) {
 				const c = this.chunks[i] as Chunk;
 				if (c.state !== INTACT) continue;
-				if (m.share(i) < BRICK.keep && m.share(i) > 0) {
-					m.clear(i, this.fallen);
-					cleared = true;
-				}
-			}
-			if (!cleared && !m.dirty) break;
-		}
-		for (const i of touched) {
-			const c = this.chunks[i] as Chunk;
-			if (c.state !== INTACT) continue;
-			if (m.share(i) <= 0) {
-				// Nothing left of it.
+				const share = m.share(i);
+				if (share >= BRICK.keep) continue;
+				// Too little of it left: the rest comes out; and with nothing left (a window's frame with no brick
+				// round it), it's gone, and what rested on it is looked at again.
+				m.clear(i, this.fallen);
 				this.unhook(c);
 				c.state = GONE;
 				m.touch(i);
 				this.emptied.add(c.structure);
-			} else this.reshape(i);
-			this.version++;
+				gone.push(i);
+				changed = true;
+			}
+			if (!changed && !m.dirty) break;
 		}
+		for (const i of touched) {
+			if ((this.chunks[i] as Chunk).state === INTACT) this.reshape(i);
+		}
+		if (touched.size > 0 || gone.length > 0) this.version++;
 		touched.clear();
-		// Thrown: as many as one blow sends (and this tick has room for), spread over all that came out, those
-		// knocked out first.
+		this.throwOut(rng, fling);
+	}
+
+	/**
+	 * The bricks that have come out (`flung` by a blow, `fallen` with nothing
+	 * under them) are thrown: as many as one blow sends (and this tick has
+	 * room for), spread over all that came out, those knocked out first.
+	 * `fling` says how fast; the fallen ones only drop.
+	 */
+	private throwOut(rng: Rng, fling: (b: Brick) => Vec3): void {
 		const all = this.flung.size + this.fallen.size;
 		if (all === 0) return;
 		if (this.thrownAt !== this.clock) {
@@ -1371,6 +1415,31 @@ export class Destruction {
 		}
 		this.flung.clear();
 		this.fallen.clear();
+	}
+
+	/**
+	 * A wall with bricks out of it, out of its building now (coming away on
+	 * its own, or landing as part of a section), breaks up into the bricks it
+	 * has left: moved by (dx, dy, dz) from where they were in the wall, thrown
+	 * as `fling` says. It's gone after.
+	 */
+	private shatterLaid(i: number, dx: number, dy: number, dz: number, fling: (b: Brick) => Vec3, rng: Rng): void {
+		const m = this.masonry as Masonry;
+		const c = this.chunks[i] as Chunk;
+		if (c.state === INTACT && (c.def.kind === "wall" || c.def.kind === "window")) this.outer++;
+		this.flung.clear();
+		this.fallen.clear();
+		m.clear(i, this.flung);
+		m.touched.delete(i);
+		for (const b of this.flung.values()) {
+			b.x += dx;
+			b.y += dy;
+			b.z += dz;
+		}
+		this.unhook(c);
+		c.state = GONE;
+		this.version++;
+		this.throwOut(rng, fling);
 	}
 
 	/** A wall with bricks out of it gets colliders the shape of what's left (each a box, none with a body). */

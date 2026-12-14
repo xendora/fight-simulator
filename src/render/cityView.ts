@@ -58,6 +58,15 @@ interface Slot {
 	/** With bricks out of it: what's left, as last drawn (null: all of it), and the spare instances of its mesh drawing that. */
 	rects: readonly Rect[] | null;
 	spares: number[];
+	/** Part of a window that has been seen to break (its glass thrown). */
+	glassGone: boolean;
+}
+
+/** Spare instances of a mesh, after its own: free ones, how far up they've been used, and where they start. */
+interface Spares {
+	free: number[];
+	top: number;
+	base: number;
 }
 
 /** A piece of furniture or a door, as drawn. */
@@ -95,9 +104,8 @@ interface BuildingMeshes {
 	/** How many of `solid`'s instances are its shell (they come first), and how many there are with its floors and inner walls. */
 	shell: number;
 	all: number;
-	/** Spare instances of `solid` after those, for what's left of walls with bricks out of them: free ones, and how far up they've been used. */
-	free: number[];
-	spareTop: number;
+	/** Spare instances of `solid` and of `windows` after their own, for what's left of walls with bricks out of them. */
+	spares: { solid: Spares; windows: Spares };
 }
 
 /** Spare instances a building keeps for each of its walls laid in brick (what's left of one is a few boxes). */
@@ -259,6 +267,12 @@ export class CityView {
 	private readonly qf = new THREE.Quaternion();
 	/** Chunks that have broken loose are drawn as rubble: one mesh for each shape of broken piece. */
 	private readonly rubble: THREE.InstancedMesh[] = [];
+	/**
+	 * Told when a window in brickwork breaks: the middle of one of its chunks,
+	 * which way its wall runs, and the middle of its building (glass goes out
+	 * of the wall, away from it). For throwing its glass.
+	 */
+	onGlass: ((at: Readonly<Vec3>, alongX: boolean, building: Readonly<{ x: number; z: number }>) => void) | null = null;
 	/** Loose bricks (none, without brickwork), each its own colour; and how many were drawn last frame. */
 	private readonly bricks: THREE.InstancedMesh | null = null;
 	private bricksDrawn = 0;
@@ -327,9 +341,14 @@ export class CityView {
 			const nWindows = kinds.filter((k) => k === "window").length;
 			const nFittings = kinds.filter((k) => k === "fitting").length;
 			// (Walls laid in brick keep spares: see `SPARES_EACH`.)
-			const laid = structure.chunks.filter((_, k) => destruction.masonry?.laid(first + k)).length;
-			const solid = new THREE.InstancedMesh(unit, look.solid, kinds.length - nWindows - nFittings + laid * SPARES_EACH);
-			const windows = new THREE.InstancedMesh(unit, look.windows, Math.max(1, nWindows));
+			const laid = (kind: ChunkKind) =>
+				structure.chunks.filter((c, k) => c.kind === kind && destruction.masonry?.laid(first + k)).length;
+			const solid = new THREE.InstancedMesh(
+				unit,
+				look.solid,
+				kinds.length - nWindows - nFittings + laid("wall") * SPARES_EACH,
+			);
+			const windows = new THREE.InstancedMesh(unit, look.windows, Math.max(1, nWindows + laid("window") * SPARES_EACH));
 			windows.count = nWindows;
 			for (const mesh of [solid, windows]) {
 				mesh.castShadow = true;
@@ -398,6 +417,7 @@ export class CityView {
 					laid: destruction.masonry?.laid(first + k) ?? false,
 					rects: null,
 					spares: [],
+					glassGone: false,
 				};
 				slots.push(slot);
 				this.place(slot, def, 0);
@@ -426,8 +446,10 @@ export class CityView {
 				open: false,
 				shell,
 				all: shell + nIndoors,
-				free: [],
-				spareTop: shell + nIndoors,
+				spares: {
+					solid: { free: [], top: shell + nIndoors, base: shell + nIndoors },
+					windows: { free: [], top: nWindows, base: nWindows },
+				},
 			});
 			first += structure.chunks.length;
 		}
@@ -439,7 +461,9 @@ export class CityView {
 		const white = new THREE.Color(1, 1, 1);
 		for (let shape = 0; shape <= SHAPES; shape++) {
 			const geometry = shape === WHOLE ? unit.toNonIndexed() : brokenShape(shape + 1);
-			const mesh = new THREE.InstancedMesh(geometry, rubbleMat, Math.min(first, SMASH.maxLoose) + 1);
+			// (Whole blocks: a wall with bricks out of it falls as a few.)
+			const room = Math.min(first, SMASH.maxLoose) + 1;
+			const mesh = new THREE.InstancedMesh(geometry, rubbleMat, shape === WHOLE ? room * 3 : room);
 			for (let i = 0; i < mesh.count; i++) {
 				mesh.setMatrixAt(i, this.hidden);
 				mesh.setColorAt(i, white);
@@ -473,6 +497,8 @@ export class CityView {
 		// (Spare instances are nothing until they're needed.)
 		for (const b of this.buildings) {
 			for (let k = b.all; k < b.solid.instanceMatrix.count; k++) b.solid.setMatrixAt(k, this.hidden);
+			for (let k = b.spares.windows.base; k < b.windows.instanceMatrix.count; k++)
+				b.windows.setMatrixAt(k, this.hidden);
 		}
 	}
 
@@ -484,17 +510,19 @@ export class CityView {
 	 */
 	private placeLaid(b: BuildingMeshes, slot: Slot, cut: number): void {
 		const rects = slot.rects as readonly Rect[];
-		slot.mesh.setMatrixAt(slot.index, this.hidden);
+		const mesh = slot.mesh;
+		const sp = this.sparesOf(b, slot);
+		mesh.setMatrixAt(slot.index, this.hidden);
 		while (slot.spares.length < rects.length) {
-			const k = b.free.pop() ?? (b.spareTop < b.solid.instanceMatrix.count ? b.spareTop++ : -1);
+			const k = sp.free.pop() ?? (sp.top < mesh.instanceMatrix.count ? sp.top++ : -1);
 			if (k < 0) break;
 			slot.spares.push(k);
-			b.solid.setColorAt(k, slot.color);
+			mesh.setColorAt(k, slot.color);
 		}
 		while (slot.spares.length > rects.length) {
 			const k = slot.spares.pop() as number;
-			b.solid.setMatrixAt(k, this.hidden);
-			b.free.push(k);
+			mesh.setMatrixAt(k, this.hidden);
+			sp.free.push(k);
 		}
 		const size = 1 - cut;
 		for (const [n, k] of slot.spares.entries()) {
@@ -504,22 +532,29 @@ export class CityView {
 				this.q.identity(),
 				this.s.set(r.half.x * 2 * size, r.half.y * 2 * size, r.half.z * 2 * size),
 			);
-			b.solid.setMatrixAt(k, this.m);
+			mesh.setMatrixAt(k, this.m);
 		}
-		if (b.solid.instanceColor) b.solid.instanceColor.needsUpdate = true;
-		b.solid.instanceMatrix.needsUpdate = true;
-		if (b.open) b.solid.count = Math.max(b.all, b.spareTop);
+		if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true;
+		mesh.instanceMatrix.needsUpdate = true;
+		if (mesh === b.windows) b.windows.count = b.spares.windows.top;
+		else if (b.open) b.solid.count = Math.max(b.all, b.spares.solid.top);
+	}
+
+	/** The spare instances of the mesh a chunk is drawn in. */
+	private sparesOf(b: BuildingMeshes, slot: Slot): Spares {
+		return slot.mesh === b.windows ? b.spares.windows : b.spares.solid;
 	}
 
 	/** A wall laid in brick that's gone altogether, or whole again (a new fight): its spare instances go back. */
 	private releaseLaid(b: BuildingMeshes, slot: Slot): void {
+		const sp = this.sparesOf(b, slot);
 		for (const k of slot.spares) {
-			b.solid.setMatrixAt(k, this.hidden);
-			b.free.push(k);
+			slot.mesh.setMatrixAt(k, this.hidden);
+			sp.free.push(k);
 		}
 		slot.spares.length = 0;
 		slot.rects = null;
-		b.solid.instanceMatrix.needsUpdate = true;
+		slot.mesh.instanceMatrix.needsUpdate = true;
 	}
 
 	/** Walls laid in brick that have lost bricks since they were last drawn: drawn as what's left of them. */
@@ -527,6 +562,12 @@ export class CityView {
 		const d = this.destruction;
 		for (const [k, slot] of b.slots.entries()) {
 			if (!slot.laid) continue;
+			if (!slot.glassGone && d.masonry?.paneBroken(slot.chunk)) {
+				// A window broken: its glass thrown, out of the wall the way the wall looks.
+				slot.glassGone = true;
+				const def = d.def(slot.chunk);
+				this.onGlass?.(def.center, def.half.x > def.half.z, b.structure.center);
+			}
 			const rects = d.state(slot.chunk) === INTACT ? d.parts(slot.chunk) : null;
 			if (rects === slot.rects) continue;
 			if (!rects) {
@@ -663,7 +704,7 @@ export class CityView {
 	private open(b: BuildingMeshes): void {
 		if (b.open) return;
 		b.open = true;
-		b.solid.count = Math.max(b.all, b.spareTop);
+		b.solid.count = Math.max(b.all, b.spares.solid.top);
 		for (const f of b.fittings) this.draw(f);
 	}
 
@@ -840,14 +881,18 @@ export class CityView {
 			for (const slot of b.slots) {
 				slot.scar = 0;
 				slot.sag = false;
+				slot.glassGone = false;
 				if (slot.laid) this.releaseLaid(b, slot);
 				this.place(slot, destruction.def(slot.chunk), 0);
 				slot.mesh.setColorAt(slot.index, slot.color);
 			}
 			b.cut.fill(0);
 			b.cutting = false;
-			b.free.length = 0;
-			b.spareTop = b.all;
+			for (const sp of [b.spares.solid, b.spares.windows]) {
+				sp.free.length = 0;
+				sp.top = sp.base;
+			}
+			b.windows.count = b.spares.windows.base;
 			for (const mesh of [b.solid, b.windows]) {
 				mesh.instanceMatrix.needsUpdate = true;
 				if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true;
@@ -925,14 +970,23 @@ export class CityView {
 				this.qb.set(now[o + 3] as number, now[o + 4] as number, now[o + 5] as number, now[o + 6] as number);
 				this.q.slerp(this.qb, alpha);
 				if (d.joined(slot.chunk)) {
-					// Still part of the section it came away as: a whole block of it, until that lands and breaks up.
+					// Still part of the section it came away as: a whole block of it (or, a wall with bricks out of it,
+					// what's left of it), until that lands and breaks up.
 					this.brokeAt[slot.chunk] = this.clock;
 					const mesh = this.rubble[WHOLE] as THREE.InstancedMesh;
-					const n = loose[WHOLE] as number;
-					loose[WHOLE] = n + 1;
-					this.m.compose(this.p, this.q, this.s.set(def.half.x * 2, def.half.y * 2, def.half.z * 2));
-					mesh.setMatrixAt(n, this.m);
-					mesh.setColorAt(n, slot.broken);
+					for (const box of (slot.laid && d.parts(slot.chunk)) || [def]) {
+						const n = loose[WHOLE] as number;
+						if (n >= mesh.instanceMatrix.count) break;
+						loose[WHOLE] = n + 1;
+						// (Where it is in the chunk, turned and carried as the chunk is.)
+						this.o
+							.set(box.center.x - def.center.x, box.center.y - def.center.y, box.center.z - def.center.z)
+							.applyQuaternion(this.q)
+							.add(this.p);
+						this.m.compose(this.o, this.q, this.s.set(box.half.x * 2, box.half.y * 2, box.half.z * 2));
+						mesh.setMatrixAt(n, this.m);
+						mesh.setColorAt(n, slot.broken);
+					}
 					continue;
 				}
 				this.shatter(slot, def.half, 1 - Math.exp(-4 * (this.clock - (this.brokeAt[slot.chunk] as number))));

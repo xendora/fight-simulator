@@ -781,12 +781,21 @@ export const STRUCTURE = {
  * closes over in steps, as brickwork does; and a chunk left with too little
  * of itself goes altogether. The bricks are the ones painted on the wall
  * (see `brick` in render/facade.ts), so what breaks is what was drawn.
- * Windows, and every other kind of wall, break a chunk at a time.
+ * Windows are laid too, the window itself a piece of its own (`pane`). Every
+ * other kind of wall breaks a chunk at a time.
  */
 export const BRICK = {
 	/** Courses to a row of chunks, and half bricks across a chunk (four bricks: 250 mm, by 12 courses of about 83 mm). */
 	courses: 12,
 	halves: 8,
+	/**
+	 * Where a window's frame and glass are, as shares of its column's width
+	 * and of its rows' height from the bottom: as `punchedWindows` paints it
+	 * (in render/facade.ts: the frame is 156 of the sheet's 256 px across, and
+	 * 394 of its 512 down, 56 up from its foot). A half-brick whose middle is
+	 * inside it is the window's, not a brick's.
+	 */
+	pane: { x0: 50 / 256, x1: 206 / 256, y0: 56 / 512, y1: 450 / 512 },
 	/** A chunk left with less than this share of its bricks comes out altogether. */
 	keep: 0.35,
 	/**
