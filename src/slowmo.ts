@@ -91,6 +91,11 @@ export class SlowMotion {
 	/** Seconds before a blow that matters no more than the last can slow time again, and how much the last mattered. */
 	private rest = 0;
 	private weight = 0;
+	/**
+	 * A hit-stop on every blow that lands (a movie shot to give each strike its moment), on top of the
+	 * beats above: so slow, for so long. Null: none.
+	 */
+	everyHit: { seconds: number; scale: number } | null = null;
 	/** How many times a blow has slowed time, and the last that did (for tests). */
 	beats = 0;
 	last: Beat | null = null;
@@ -125,6 +130,12 @@ export class SlowMotion {
 	/** This frame's events: a blow that matters slows time. Returns the beat, if there was one. */
 	watch(events: readonly SimEvent[]): Beat | null {
 		const beat = beatIn(events);
+		// (Every blow a moment of its own, unless something longer is already slowing time.)
+		const stop = this.everyHit;
+		if (stop && this.left <= 0 && events.some((e) => e.type === "hit" && e.damage > 0)) {
+			this.left = stop.seconds;
+			this.slow = stop.scale;
+		}
 		if (beat === null) return null;
 		if ((this.left > 0 || this.rest > 0) && WEIGHT[beat] <= this.weight) return null;
 		const how = beat === "release" ? HIT_SLOWMO.release : beat === "wall" ? HIT_SLOWMO.wall : HIT_SLOWMO;

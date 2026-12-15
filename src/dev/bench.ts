@@ -64,7 +64,7 @@ interface Frames {
  * count to move on; frames run by hand would otherwise skip it most of the
  * time and come out cheaper than they are.
  */
-function nextFrame(renderer: App["view"]["renderer"]): void {
+export function nextFrame(renderer: App["view"]["renderer"]): void {
 	const frame = (renderer as unknown as Frames)._nodes?.nodeFrame;
 	if (!frame)
 		throw new Error("bench: three.js no longer has renderer._nodes.nodeFrame; see nextFrame in src/dev/bench.ts");

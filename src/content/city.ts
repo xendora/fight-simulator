@@ -118,6 +118,8 @@ export interface CityDef extends ArenaDef {
 	 * like any other.
 	 */
 	brickwork: boolean;
+	/** How many people are about in the street (left out: `CROWD.count`). A movie's duel empties it. */
+	crowd?: number;
 }
 
 const HALF = 30;

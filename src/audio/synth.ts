@@ -20,6 +20,11 @@ const rand = (lo: number, hi: number) => lo + Math.random() * (hi - lo);
 
 export class Synth {
 	private readonly noise: AudioBuffer;
+	/**
+	 * Seconds from now that what's asked for is played (0: at once). Rendering
+	 * offline (a film's sound), everything is laid down at its own time.
+	 */
+	when = 0;
 
 	constructor(
 		readonly ctx: BaseAudioContext,
@@ -56,7 +61,7 @@ export class Synth {
 		attack = 0.004,
 	): void {
 		const ctx = this.ctx;
-		const t = ctx.currentTime + delay;
+		const t = ctx.currentTime + this.when + delay;
 		const o = ctx.createOscillator();
 		o.type = type;
 		o.frequency.setValueAtTime(from, t);
@@ -80,7 +85,7 @@ export class Synth {
 		opts: { q?: number; sweepTo?: number; delay?: number; attack?: number } = {},
 	): void {
 		const ctx = this.ctx;
-		const t = ctx.currentTime + (opts.delay ?? 0);
+		const t = ctx.currentTime + this.when + (opts.delay ?? 0);
 		const src = ctx.createBufferSource();
 		src.buffer = this.noise;
 		const f = ctx.createBiquadFilter();
@@ -201,6 +206,46 @@ export class Synth {
 		const to = this.at(v);
 		this.burst(to, "lowpass", rand(520, 820), 0.12 + 0.08 * heavy, 0.04);
 		this.tone(to, "sine", 95 - 20 * heavy, 55, 0.1 + 0.12 * heavy, 0.05);
+	}
+
+	// ── A movie's sound (see movieSound.ts) ─────────────────────────────
+
+	/**
+	 * A blow as a film hears it: a sub drop under everything, the punch of
+	 * the body, the crack of contact and a rush of air off it. Heavier is
+	 * lower, longer and louder. Strength 0..1.
+	 */
+	impact(v: Voice, strength: number): void {
+		const to = this.at(v);
+		const s = Math.max(0.15, Math.min(1, strength));
+		this.tone(to, "sine", 62 + 20 * (1 - s), 27, 0.5 + 0.5 * s, 0.25 + 0.75 * s);
+		this.tone(to, "sine", 180 - 60 * s, 46, 0.45 + 0.45 * s, 0.1 + 0.16 * s);
+		this.tone(to, "triangle", 95, 38, 0.25 * s, 0.2 + 0.2 * s);
+		this.burst(to, "highpass", 2600 + 1600 * (1 - s), 0.3 + 0.3 * s, 0.025 + 0.03 * s);
+		this.burst(to, "bandpass", 1100, 0.35 + 0.3 * s, 0.05 + 0.05 * s, { q: 0.7 });
+		this.burst(to, "lowpass", 700, 0.3 + 0.35 * s, 0.12 + 0.3 * s, { sweepTo: 90 });
+	}
+
+	/** The ringing in the ears after the biggest blow: a high tone left hanging. */
+	ring(v: Voice, seconds: number): void {
+		const to = this.at(v);
+		this.tone(to, "sine", 3150, 2980, 0.05, seconds, 0, 0.05);
+		this.tone(to, "sine", 1580, 1570, 0.025, seconds * 0.8, 0, 0.05);
+	}
+
+	/** A heartbeat: lub-dub, felt more than heard. */
+	pulse(v: Voice, level: number): void {
+		const to = this.at(v);
+		const l = Math.max(0, Math.min(1, level));
+		this.tone(to, "sine", 64, 36, 0.55 * l, 0.16);
+		this.tone(to, "sine", 56, 32, 0.4 * l, 0.14, 0.24);
+	}
+
+	/** Something gathering: noise rising and brightening over `seconds`, then gone (into the blow it leads to). */
+	swell(v: Voice, seconds: number, peak = 0.35): void {
+		const to = this.at(v);
+		this.burst(to, "bandpass", 300, peak, seconds, { q: 1.2, sweepTo: 3800, attack: seconds * 0.95 });
+		this.tone(to, "sawtooth", 55, 110, peak * 0.25, seconds, 0, seconds * 0.95);
 	}
 
 	/** The knockout blow: everything drops out from under it. */

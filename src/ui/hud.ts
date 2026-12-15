@@ -298,6 +298,8 @@ export class Hud {
 		const match = this.app.match;
 		// Behind the title screen there's no HUD: just the fight.
 		this.root.classList.toggle("attract", mode === "attract");
+		// (A movie has bars, titles and captions of its own: see MovieFrame.)
+		this.root.classList.toggle("movie", mode === "movie");
 		const who = [
 			mode === "cinematic" ? "AI" : set.watch || mode === "attract" ? `AI · ${set.difficulty}` : "You",
 			mode === "cinematic"

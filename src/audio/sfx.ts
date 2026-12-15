@@ -4,6 +4,15 @@ import { PROP_SPECS } from "../content/props";
 import type { SimEvent } from "../sim/events";
 import type { Sim } from "../sim/sim";
 import type { Vec3 } from "../sim/vec";
+import {
+	type Bed,
+	type FilmSound,
+	type MovieMoment,
+	MovieSound,
+	movieChain,
+	recordingSynth,
+	type SoundStyle,
+} from "./movieSound";
 import { Music } from "./music";
 import { CENTRE, Synth, type Voice } from "./synth";
 
@@ -40,6 +49,12 @@ export class Sfx {
 	private readonly alarms: { prop: number; left: number; wait: number; high: boolean }[] = [];
 	private hornIn = 6;
 	private ambience: { gain: GainNode } | null = null;
+	/** A movie's sound, while one plays (and the style it asked for, until there's an audio context to make it on). */
+	private movie: MovieSound | null = null;
+	private movieStyle: SoundStyle | null = null;
+	private movieChain: ReturnType<typeof movieChain> | null = null;
+	/** A film's sound being written down instead of played (see `record`). */
+	private recording: { sound: FilmSound; game: Synth; clock: () => number } | null = null;
 
 	constructor(target: Window) {
 		// Browsers only allow audio after the player has pressed something.
@@ -110,6 +125,7 @@ export class Sfx {
 	}
 
 	private ready(): Synth | null {
+		if (this.recording) return this.recording.game;
 		const ctx = this.ctx;
 		if (ctx?.state !== "running" || !this.master || !this.soundOn) return null;
 		return this.synth;
@@ -137,10 +153,69 @@ export class Sfx {
 		if (this.music) this.music.intensity = intensity;
 	}
 
+	/** A movie starts (with the sound it asks for), or stops (null). */
+	setMovie(style: SoundStyle | null): void {
+		if (style === this.movieStyle && (this.movie || style === null)) return;
+		this.movieStyle = style;
+		this.movie = null;
+		this.movieChain?.stop();
+		this.movieChain = null;
+		if (style === null) return;
+		const rec = this.recording;
+		if (rec) {
+			const film = rec.sound;
+			film.style = style;
+			const bed = (b: Bed) => film.beds.push({ t: rec.clock(), bed: { ...b } });
+			this.movie = new MovieSound(style, recordingSynth(film.calls, "movie", rec.clock), bed);
+			return;
+		}
+		if (!this.ctx || !this.master) return;
+		const chain = movieChain(this.ctx, this.master);
+		this.movieChain = chain;
+		const ctx = this.ctx;
+		this.movie = new MovieSound(style, chain.synth, (b) => chain.set(b, ctx.currentTime));
+	}
+
+	/** Each frame of a movie: what its sound needs to know (its bed, the heartbeat). */
+	movieFrame(m: MovieMoment): void {
+		// (Made once there's somewhere to play it: the browser lets sound start only after a key or a click.)
+		if (!this.movie && this.movieStyle && (this.ctx || this.recording)) {
+			const style = this.movieStyle;
+			this.movieStyle = null;
+			this.setMovie(style);
+		}
+		if (this.soundOn || this.recording) this.movie?.frame(m);
+	}
+
+	/**
+	 * Write a film's sound down instead of playing it: every sound asked for,
+	 * at `clock`'s time, to be rendered afterwards (`renderFilmSound`). Ends
+	 * with `stopRecording`, which hands it over.
+	 */
+	record(clock: () => number): void {
+		const sound: FilmSound = { style: "action", calls: [], beds: [], seconds: 0 };
+		this.recording = { sound, game: recordingSynth(sound.calls, "game", clock), clock };
+		const style = this.movieStyle ?? this.movie?.style ?? null;
+		this.movie = null;
+		this.movieStyle = style;
+	}
+
+	stopRecording(seconds: number): FilmSound | null {
+		const rec = this.recording;
+		this.recording = null;
+		this.movie = null;
+		this.movieStyle = null;
+		if (!rec) return null;
+		rec.sound.seconds = seconds;
+		return rec.sound;
+	}
+
 	/** Called every frame: footsteps, landings, alarms, the far-off city, and the music's next notes. */
 	update(sim: Sim, dt: number, locate: Locate): void {
 		if (this.master) this.master.gain.value = this.soundOn || this.musicOn ? this.volume : 0;
-		if (this.ambience) this.ambience.gain.gain.value = this.soundOn ? 0.05 : 0;
+		// (A duel has its own wind, not the city's traffic.)
+		const quiet = this.movie?.styled === true;
+		if (this.ambience) this.ambience.gain.gain.value = this.soundOn && !quiet ? 0.05 : 0;
 		const music = this.music;
 		if (music && this.ctx?.state === "running") {
 			const on = this.wantMusic && this.musicOn;
@@ -194,15 +269,17 @@ export class Sfx {
 		}
 		// Somewhere across town, now and then, a horn.
 		this.hornIn -= dt;
-		if (this.hornIn <= 0) {
+		if (this.hornIn <= 0 && !quiet) {
 			this.hornIn = 7 + Math.random() * 14;
 			this.count("horn");
 			synth?.distantHorn({ pan: Math.random() * 1.6 - 0.8, level: 0.5 + Math.random() * 0.5 });
 		}
 	}
 
-	handle(events: readonly SimEvent[], sim: Sim, locate: Locate): void {
+	handle(all: readonly SimEvent[], sim: Sim, locate: Locate): void {
 		const synth = this.ready();
+		// (A movie's own sound takes the fight's blows; the rest is the game's.)
+		const events = this.movie?.styled && (synth || this.recording) ? this.movie.handle(all, sim, locate) : all;
 		const feet = (who: 0 | 1) => {
 			const f = sim.fighters[who];
 			return locate({ x: f.pos.x, y: f.pos.y + 1, z: f.pos.z });

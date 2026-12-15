@@ -816,6 +816,8 @@ export class Effects {
 	private readonly craterGeo = new THREE.PlaneGeometry(1, 1).rotateX(-Math.PI / 2);
 	private crater: THREE.CanvasTexture | null = null;
 	private readonly numbers = new DamageNumbers();
+	/** Damage numbers over the blows (not in a movie: they're the HUD's kind of thing). */
+	showNumbers = true;
 	private wordWait = 0;
 	/** The ground is dug into real craters (the city's), so no flat crater marks are laid on it. */
 	realCraters = false;
@@ -845,7 +847,7 @@ export class Effects {
 		for (const e of events) {
 			switch (e.type) {
 				case "hit": {
-					if (e.damage > 0 && look().overlays.numbers !== "off")
+					if (e.damage > 0 && look().overlays.numbers !== "off" && this.showNumbers)
 						this.numbers.show(String(e.damage), e.point, e.counter ? "counter" : "hit", e.strength);
 					const weight = showWeight(e.move, e.strength);
 					if (weight >= 0.7 && e.move !== "wallSlam") {
@@ -978,7 +980,7 @@ export class Effects {
 					this.kick(0.12 + 0.2 * e.strength);
 					break;
 				case "comboEnd":
-					if (e.bonus > 0 && look().overlays.numbers !== "off") {
+					if (e.bonus > 0 && look().overlays.numbers !== "off" && this.showNumbers) {
 						const v = sim.fighters[e.victim];
 						this.numbers.show(`+${e.bonus}`, { x: v.pos.x, y: v.pos.y + 1.7, z: v.pos.z }, "bonus", 1);
 					}
