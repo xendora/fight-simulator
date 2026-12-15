@@ -77,6 +77,16 @@ export class Music {
 		for (let i = 0; t < seconds; i++, t += STEP) this.playStep(i % 128, t);
 	}
 
+	/** Schedule the loop from one time to another (seconds on the context's clock: a film's sound being rendered). */
+	renderBetween(from: number, to: number): void {
+		this.bus.gain.setValueAtTime(0, from);
+		this.bus.gain.linearRampToValueAtTime(1, from + 0.4);
+		this.bus.gain.setValueAtTime(1, Math.max(from + 0.4, to - 0.5));
+		this.bus.gain.linearRampToValueAtTime(0, to);
+		let i = 0;
+		for (let t = from + 0.05; t < to; t += STEP) this.playStep(i++ % 128, t);
+	}
+
 	private playStep(i: number, t: number): void {
 		const s = i % 16;
 		const bar = Math.floor(i / 16);

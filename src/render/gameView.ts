@@ -22,6 +22,7 @@ import { glassTextures } from "./carModel";
 import { CityView } from "./cityView";
 import { type CrowdFrame, CrowdView } from "./crowdView";
 import { Debris } from "./debris";
+import { type Blocker, blockedAlong, Director } from "./director";
 import { Effects } from "./effects";
 import { EJECTA, Ejecta } from "./ejecta";
 import { FightCamera, type Obstacle } from "./fightCamera";
@@ -54,6 +55,13 @@ export class GameView {
 	readonly scene = new THREE.Scene();
 	readonly camera = new THREE.PerspectiveCamera(50, 1, 0.1, 500);
 	readonly fightCamera = new FightCamera();
+	/** A movie's camera (see director.ts), in place of the fight's while `directing`. */
+	readonly director = new Director();
+	directing = false;
+	/** What in the street the director keeps in front of or looks over (cars, crates, bystanders), this frame. */
+	private readonly blockers: Blocker[] = [];
+	private readonly heads = [new THREE.Vector3(), new THREE.Vector3()];
+	private blockerCount = 0;
 	/** Which fighter the camera behind the player stays with (the player's: the first, except in cinematic mode). */
 	follow: 0 | 1 = 0;
 	readonly physicsDebug = new PhysicsDebugView();
@@ -310,6 +318,7 @@ export class GameView {
 
 	/** World reactions to simulation events: dents in cars, and the camera pushing in on big hits. */
 	handleWorld(events: readonly SimEvent[], sim: Sim): void {
+		if (this.directing) this.director.handle(events);
 		this.dig(events, sim);
 		this.scatter(events, sim);
 		this.shockwaves.handle(events);
@@ -665,6 +674,8 @@ export class GameView {
 		// Walls are solid to the camera behind the player: it keeps to the near side of them.
 		const walls = this.city;
 		this.fightCamera.sight = walls ? (from, to) => walls.clearTo(from, to) : null;
+		this.director.sight = this.fightCamera.sight;
+		this.director.blocked = (from, to) => blockedAlong(from, to, this.blockers, this.blockerCount);
 		this.fightCamera.snap();
 		const opponent = sim.fighters[1 - this.follow];
 		if (opponent) (this.marker.material as THREE.MeshBasicMaterial).color.setHex(opponent.def.look.accent);
@@ -719,9 +730,12 @@ export class GameView {
 		if (grading) this.grade?.setQuality(q.name !== "low", grading.grain);
 	}
 
-	resize(width: number, height: number): void {
+	/** Held at a size of its own (a film being made): the page's size is ignored until let go. */
+	heldSize = false;
+
+	resize(width: number, height: number, force = false): void {
 		// (A hidden page reports no size: keep the last real one, or the camera's sums go wrong.)
-		if (width <= 0 || height <= 0) return;
+		if (width <= 0 || height <= 0 || (this.heldSize && !force)) return;
 		this.width = width;
 		this.height = height;
 		this.renderer.setSize(width, height, false);
@@ -783,7 +797,8 @@ export class GameView {
 		const order = this.follow === 1 ? [1, 0] : [0, 1];
 		const a = this.fighters[order[0] as number];
 		const b = this.fighters[order[1] as number];
-		if (a && b) {
+		if (this.directing && this.fighters.length >= 2) this.direct(sim, realDt);
+		else if (a && b) {
 			// Feet and head of each fighter: the camera keeps all of them in frame.
 			const points = order.flatMap((i) => {
 				const view = this.fighters[i] as FighterView;
@@ -815,9 +830,10 @@ export class GameView {
 			y: f.root.position.y + 1.2,
 			z: f.root.position.z,
 		}));
-		const chase = this.fightCamera.chase;
+		// (A movie's camera keeps out of buildings too, and nobody needs marking for it.)
+		const chase = this.fightCamera.chase || this.directing;
 		this.city?.update(alpha, this.camera, chase ? NOBODY : chests, realDt);
-		this.mark(chase ? chests[1 - this.follow] : undefined, realDt);
+		this.mark(chase && !this.directing ? chests[1 - this.follow] : undefined, realDt);
 		this.props?.update(alpha, dt, this.terrain);
 		this.effects.update(dt, this.camera);
 		this.shockwaves.update(dt);
@@ -851,6 +867,53 @@ export class GameView {
 		t.clear = t2 - t1;
 		t.world = t3 - t2;
 		t.draw = performance.now() - t3;
+	}
+
+	/** A movie's shot: the director frames the fighters as they're drawn, and anyone flying from a super hurl. */
+	private direct(sim: Sim, dt: number): void {
+		const [f0, f1] = this.fighters as [FighterView, FighterView];
+		// Cars and crates big enough to hide someone, and the people standing about.
+		const props = this.obstacles(sim);
+		let n = 0;
+		const next = () => {
+			let b = this.blockers[n];
+			if (!b) {
+				b = { x: 0, z: 0, yaw: 0, halfX: 0, halfZ: 0, bottom: 0, top: 0 };
+				this.blockers[n] = b;
+			}
+			n++;
+			return b;
+		};
+		for (let i = 0; i < props; i++) {
+			const o = this.cameraObstacles[i] as Obstacle;
+			Object.assign(next(), { x: o.x, z: o.z, yaw: o.yaw, halfX: o.halfX, halfZ: o.halfZ, bottom: -1, top: o.top });
+		}
+		for (const p of sim.crowd?.people ?? []) {
+			if (p.mood !== "walk" && p.mood !== "watch" && p.mood !== "flee") continue;
+			Object.assign(next(), { x: p.x, z: p.z, yaw: 0, halfX: 0.35, halfZ: 0.35, bottom: p.y - 0.2, top: p.y + 1.85 });
+		}
+		this.blockerCount = n;
+		const height = (i: number) => {
+			const def = sim.fighters[i]?.def;
+			return def ? 2 * centreOffset(def) : 1.8;
+		};
+		const flying = (i: number) => {
+			const a = sim.fighters[i]?.action;
+			return a && a.kind === "launched" && a.rocket ? { x: a.dirX ?? 0, z: a.dirZ ?? 0 } : null;
+		};
+		const heads = this.heads;
+		f0.rig.headAt(heads[0] as THREE.Vector3);
+		f1.rig.headAt(heads[1] as THREE.Vector3);
+		this.director.update(
+			this.camera,
+			{
+				feet: [f0.root.position, f1.root.position],
+				height: [height(0), height(1)],
+				heads: [heads[0] as THREE.Vector3, heads[1] as THREE.Vector3],
+				flying: [flying(0), flying(1)],
+			},
+			dt,
+		);
 	}
 
 	/**

@@ -277,6 +277,12 @@ export class HeroRig {
 	readonly root = new THREE.Group();
 	readonly materials: BodyMaterial[] = [];
 	private readonly parts: Record<string, THREE.Mesh> = {};
+
+	/** Where the head is drawn, in the world (a movie's close-up looks it in the eye). */
+	headAt(out: THREE.Vector3): THREE.Vector3 {
+		const head = this.parts.head;
+		return head ? head.getWorldPosition(out) : out;
+	}
 	private readonly wounds: THREE.Mesh[] = [];
 	private woundsShown = 0;
 	private readonly bulk: number;

@@ -3,6 +3,7 @@ import { cityArena, isCity } from "./content/city";
 import { type FighterDef, heroes } from "./content/fighters";
 import { type Opponent as Named, opponentDef, ROSTER } from "./content/ladder";
 import type { ComboPath } from "./content/moves";
+import { MOVIE, SCENES, type Scene } from "./content/scenes";
 import { type Suit, wearing } from "./content/suits";
 import { type Twist, twistById } from "./content/twists";
 import { HumanController } from "./input/humanController";
@@ -10,9 +11,11 @@ import { CINEMATIC, MATCH, Match } from "./match";
 import type { Daily } from "./progress/daily";
 import { FightTally } from "./progress/tally";
 import { TrialRun } from "./progress/trial";
+import { CUTTING } from "./render/director";
 import type { GameView } from "./render/gameView";
 import { type LookName, look } from "./render/look";
 import type { QualityChoice } from "./render/quality";
+import { Choreography } from "./sim/ai/choreographer";
 import type { HabitsSnapshot } from "./sim/ai/fighterAI";
 import { FighterAI } from "./sim/ai/fighterAI";
 import { DUMMY_MODES, type DummyMode, TrainingDummy } from "./sim/ai/trainingDummy";
@@ -29,9 +32,29 @@ export type ReplayState = "none" | "running" | "match" | "mismatch";
  * plays both sides), playing a match of rounds against the AI, training
  * against the practice dummy with the debug keys, or cinematic: a match
  * between the two AIs, made to last, in which they show all they can do
- * (see CINEMATIC).
+ * (see CINEMATIC); or a movie: a fight played to a script and shot by the
+ * director (see `src/content/scenes.ts`).
  */
-export type Mode = "attract" | "match" | "training" | "cinematic" | "trial";
+export type Mode = "attract" | "match" | "training" | "cinematic" | "trial" | "movie";
+
+/** A movie being played (mode "movie"). Times are real seconds, not the fight's (slow motion doesn't slow them). */
+export interface MovieRun {
+	scene: Scene;
+	/** Both fighters' parts. */
+	play: Choreography;
+	/** Seconds since it started (paused time doesn't count). */
+	seconds: number;
+	/** When the knockout came (null: not yet). */
+	koAt: number | null;
+	/** Who won it (null: not over, or nobody). */
+	winner: 0 | 1 | null;
+	/** The last beat whose shot and caption were given. */
+	cued: number;
+	/** The caption on screen and when it went up. */
+	caption: { text: string; at: number } | null;
+	/** It's over: the end card has been shown. */
+	over: boolean;
+}
 
 /**
  * What a match is for: a plain match against the AI at a level, today's
@@ -143,6 +166,8 @@ export class App {
 	ladder: LadderRun | null = null;
 	/** The combo trial being played (mode "trial"). */
 	trial: TrialRun | null = null;
+	/** The movie being played (mode "movie"). */
+	movie: MovieRun | null = null;
 	/** The suit each hero wears for the player (by hero name). */
 	readonly suits = new Map<string, Suit>();
 	/** What the rival remembers of the player, to start her fight with (null: nothing yet). */
@@ -170,6 +195,8 @@ export class App {
 	private lastTime = 0;
 	/** Building the next fight: frames wait until it's ready. */
 	busy = false;
+	/** Real seconds the last frame covered. */
+	frameDt = 0;
 	/** When time slows: after a knockout, and for a beat when a blow that matters lands (see slowmo.ts). */
 	readonly slow = new SlowMotion();
 	private restartIn = -1;
@@ -284,7 +311,8 @@ export class App {
 
 	/** The same match again: a rematch, today's fight again, or (on the ladder) the run from the bottom. */
 	async rematch(): Promise<void> {
-		if (this.mode === "cinematic") await this.startCinematic();
+		if (this.mode === "movie" && this.movie) await this.startMovie(this.movie.scene);
+		else if (this.mode === "cinematic") await this.startCinematic();
 		else if (this.kind === "daily" && this.daily) await this.startDaily(this.daily);
 		else if (this.kind === "ladder" && this.ladder) await this.startLadder(this.ladder.hero);
 		else await this.startMatch(this.playerHero, this.settings.difficulty);
@@ -314,6 +342,8 @@ export class App {
 
 	/** Forget whatever the last match was for. */
 	private leaveMatch(): void {
+		this.movie = null;
+		this.view.directing = false;
 		this.kind = "match";
 		this.foe = null;
 		this.twist = twistById("straight");
@@ -333,6 +363,30 @@ export class App {
 		this.settings.paused = false;
 		this.match = new Match();
 		await this.restart(this.seed + 1);
+	}
+
+	/**
+	 * A movie: the scene's fight, played to its script (both fighters' parts)
+	 * and shot by the director, from the opening title to the end card.
+	 */
+	async startMovie(scene: Scene = SCENES[0] as Scene): Promise<void> {
+		this.leaveMatch();
+		this.mode = "movie";
+		this.settings.opponent = "ai";
+		this.settings.watch = false;
+		this.settings.refillHealth = false;
+		this.settings.paused = false;
+		this.movie = {
+			scene,
+			play: new Choreography(scene, scene.seed),
+			seconds: 0,
+			koAt: null,
+			winner: null,
+			cued: -1,
+			caption: null,
+			over: false,
+		};
+		await this.restart(scene.seed);
 	}
 
 	/** Train against the practice dummy: no rounds, and the debug keys work. */
@@ -370,21 +424,28 @@ export class App {
 		try {
 			this.seed = seed;
 			const cinematic = this.mode === "cinematic";
+			const movie = this.mode === "movie" ? this.movie : null;
 			const timeLimit = this.match ? INTRO_TICKS + this.roundSeconds * 60 : 0;
 			// (In training the super hurl is always there to practise. A cinematic round is made to last.)
 			const twisted = this.mode === "match" ? this.twist : null;
+			// (A movie's fight goes to its script: nobody is knocked out before the finish, and the super hurl
+			// is there whenever the script wants it.)
 			const rules = {
 				timeLimit,
-				freeSuper: this.mode === "training" || this.mode === "trial" || Boolean(twisted?.freeSuper),
-				damageScale: cinematic ? CINEMATIC.damage : (twisted?.damageScale ?? 1),
-				noKoBefore: cinematic ? INTRO_TICKS + CINEMATIC.minSeconds * 60 : 0,
+				freeSuper: this.mode === "training" || this.mode === "trial" || movie !== null || Boolean(twisted?.freeSuper),
+				damageScale: movie ? movie.scene.damage : cinematic ? CINEMATIC.damage : (twisted?.damageScale ?? 1),
+				noKoBefore: movie ? Number.MAX_SAFE_INTEGER : cinematic ? INTRO_TICKS + CINEMATIC.minSeconds * 60 : 0,
 			};
-			const next = await Sim.create({
-				seed,
-				fighters: this.lineup(),
-				arena: cityArena({ brickwork: this.settings.brickwork }),
-				rules,
-			});
+			const arena = cityArena({ brickwork: this.settings.brickwork });
+			// (A scene can say where its fighters start.)
+			if (movie?.scene.crowd !== undefined) arena.crowd = movie.scene.crowd;
+			const from = movie?.scene.spawns;
+			if (from)
+				arena.spawns = [
+					{ x: from[0].x, y: 0, z: from[0].z },
+					{ x: from[1].x, y: 0, z: from[1].z },
+				];
+			const next = await Sim.create({ seed, fighters: this.lineup(), arena, rules });
 			this.sim.dispose();
 			this.sim = next;
 			// (Given the world, it can find a wall to run up.)
@@ -402,6 +463,18 @@ export class App {
 			this.ai = new FighterAI(seed, this.foeLevel, next);
 			if (learned) this.ai.habits.restore(learned);
 			this.stand = new FighterAI(seed + 101, this.settings.difficulty, next);
+			if (movie) {
+				// (Given the world, it can find a wall to run up, and something to drive them into.)
+				movie.play = new Choreography(movie.scene, seed, next);
+				Object.assign(movie, { seconds: 0, koAt: null, winner: null, cued: -1, caption: null, over: false });
+				this.view.director.reset();
+			}
+			// A duel gives every blow its moment: a cut in close and a frame of flash (the director), and a hit-stop.
+			const duel = movie?.scene.style === "duel";
+			this.view.director.cutting = CUTTING[duel ? "duel" : "action"];
+			this.slow.everyHit = duel ? MOVIE.hitStop : null;
+			this.view.directing = movie !== null;
+			this.view.effects.showNumbers = movie === null;
 			this.ai.showcase = cinematic;
 			this.stand.showcase = cinematic;
 			for (const [k, was] of carried.entries())
@@ -445,6 +518,7 @@ export class App {
 		// (Never negative: a clock that steps back mustn't run anything in reverse.)
 		const dt = this.lastTime ? Math.max(0, Math.min((now - this.lastTime) / 1000, 0.25)) : 0;
 		this.lastTime = now;
+		this.frameDt = dt;
 		if (this.busy) return;
 
 		let ticks: number;
@@ -479,6 +553,7 @@ export class App {
 		}
 
 		const events = this.sim.drainEvents();
+		if (this.movie && !this.settings.paused) this.movieFrame(dt);
 		this.slow.watch(events);
 		this.tally.watch(events, this.sim.tick, this.sim.fighters[1]?.pos);
 		this.roundEvents(events);
@@ -504,11 +579,45 @@ export class App {
 		for (const l of this.onFrameListeners) l(gameDt);
 	};
 
+	/**
+	 * A movie's own clock: the shot and caption each beat asks for as it
+	 * starts, and once the knockout has had its moment and the end card its
+	 * time, the end. (One that never gets its knockout ends a while after
+	 * its last beat, or at `MOVIE.longest`.)
+	 */
+	private movieFrame(dt: number): void {
+		const movie = this.movie as MovieRun;
+		movie.seconds += dt;
+		const play = movie.play;
+		const beat = play.current;
+		if (play.beat !== movie.cued && beat) {
+			movie.cued = play.beat;
+			if (beat.shot) this.view.director.cue(beat.shot, beat.who);
+			if (beat.caption) movie.caption = { text: beat.caption, at: movie.seconds };
+		}
+		if (
+			movie.koAt === null &&
+			((play.over && play.log.length > 0 && this.sim.tick - (play.log.at(-1)?.ended ?? 0) > 360) ||
+				movie.seconds > MOVIE.longest)
+		)
+			movie.koAt = movie.seconds;
+		if (movie.koAt !== null && movie.seconds > movie.koAt + MOVIE.afterKo + MOVIE.endFor) movie.over = true;
+	}
+
 	/** A knockout or the clock running out: score the round, or (outside a match) just go again. */
 	private roundEvents(events: readonly SimEvent[]): void {
 		const ko = events.find((e) => e.type === "ko");
 		const time = events.find((e) => e.type === "timeUp");
 		if (!ko && !time) return;
+		if (this.movie) {
+			// The end of the movie's fight: in slow motion, and the director's last shot round the one who's down.
+			if (ko && ko.type === "ko" && this.movie.koAt === null) {
+				this.movie.koAt = this.movie.seconds;
+				this.movie.winner = ko.winner;
+				this.slow.knockout(true);
+			}
+			return;
+		}
 		const match = this.match;
 		if (!match) {
 			if (ko) {
@@ -552,6 +661,13 @@ export class App {
 	private nextInputs(human: InputFrame): InputPair {
 		const recorded = this.replay?.log[this.sim.tick];
 		if (recorded) return recorded;
+		const movie = this.movie;
+		if (movie) {
+			// The script plays both; blows knock out only once its finish has come (see `Choreography.mayKnockOut`).
+			const [a, b] = this.sim.fighters;
+			movie.play.setRules(this.sim.rules, this.sim.fighters, this.sim.arena.halfSize);
+			return movie.play.think(this.sim.tick, a, b, this.sim.props ?? undefined);
+		}
 		// Held still while the round is announced, and once it's decided.
 		if (this.match && !this.match.fighting) return [NEUTRAL, NEUTRAL];
 		// (The round's own time, for the tally, runs from the first tick they're let go.)

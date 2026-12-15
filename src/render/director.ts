@@ -1,0 +1,851 @@
+import type { PerspectiveCamera } from "three/webgpu";
+import { MOVIE, type Shot, type ShotKind } from "../content/scenes";
+import type { SimEvent } from "../sim/events";
+import type { Vec3 } from "../sim/vec";
+import type { Sight } from "./fightCamera";
+
+/** Where a shot puts the camera: where it is, what it looks at, how wide it sees (degrees), and its tilt (radians). */
+export interface Framing {
+	eye: Vec3;
+	look: Vec3;
+	fov: number;
+	roll: number;
+}
+
+/** What a shot is framed on: each fighter's feet and height, and anything flying. */
+export interface Subjects {
+	/** Feet, as drawn. */
+	feet: readonly [Readonly<Vec3>, Readonly<Vec3>];
+	/** Height of each, feet to the top of the head. */
+	height: readonly [number, number];
+	/** Where each one's head is, as drawn (if known: else it's worked out from their height). */
+	heads?: readonly [Readonly<Vec3>, Readonly<Vec3>];
+	/** A fighter flying from a super hurl: the way they're going (null: nobody). */
+	flying: readonly [{ x: number; z: number } | null, { x: number; z: number } | null];
+}
+
+/** How the director shoots. Distances in metres, times in seconds, angles in degrees unless said. */
+export const DIRECTING = {
+	/** The automatic director holds a shot this long (it goes round the lengths in turn, for a rhythm). */
+	lengths: [3.2, 2.4, 3.8, 2.8] as const,
+	/** It goes round these shots when nothing in particular is happening. */
+	rotation: [
+		"wide",
+		"overShoulder",
+		"tracking",
+		"lowAngle",
+		"overShoulder",
+		"orbit",
+		"closeUp",
+		"wide",
+		"dutch",
+		"tracking",
+	] as const satisfies readonly ShotKind[],
+	/** A blow this heavy (0..1), a counter, or one that ends a string, is cut to from close in across it. */
+	impactStrength: 0.75,
+	/** And held this long; and not again for so long after. */
+	impactFor: 1.3,
+	impactEvery: 2.5,
+	/** Someone knocked down: a low shot on them, this long. */
+	downFor: 1.8,
+	/** A blast, a building coming down, a thunderclap: wide, this long. */
+	wideFor: 2.2,
+	/** After a flight ends, it stays behind the one who flew this long. */
+	flightAfter: 1,
+	/** Never a cut sooner than this after the last one (but for the knockout). */
+	minShot: 0.9,
+	/** The camera keeps this far in front of a wall (it never goes into one, and nothing is ever cut away). */
+	margin: 0.35,
+	/** And no nearer its subject than this, if a wall pushes it in: then it tries the other side. */
+	nearest: 1.1,
+	/** The lowest it goes (above the street). */
+	floor: 0.3,
+	/** How quickly it follows its subjects within a shot (1/s): where it is, and where it looks. */
+	follow: 4,
+	aim: 7,
+	/** A shot that has lost sight of who it's about for this long is cut away from. */
+	lost: 0.5,
+	/** How far up from a subject's chest it looks for a ceiling (a floor slab, a roof): under one there's no shot from above. */
+	roofProbe: 6,
+} as const;
+
+/** How a director cuts: its rhythm, what it cuts in on, and how hard a blow shakes the picture. */
+export interface Cutting {
+	lengths: readonly number[];
+	rotation: readonly ShotKind[];
+	/** The shots it goes round while a fight is on (anyone swung within `calmAfter` seconds). */
+	fighting: readonly ShotKind[];
+	calmAfter: number;
+	/** The moment someone swings, it cuts to this (if not already on it, or in on a blow). Null: it doesn't. */
+	onSwing: ShotKind | null;
+	/** A blocked blow this heavy is cut in on too (Infinity: never). */
+	blockStrength: number;
+	/** A blow this heavy (0..1), a counter, an ender (or with `launch`, one that sends them flying) is cut in on. */
+	impactStrength: number;
+	launch: boolean;
+	impactFor: number;
+	impactEvery: number;
+	/** And from how near (metres), through how tight a lens (degrees). */
+	impactReach: number;
+	impactLens: number;
+	/** Someone knocked down: this shot of them, this long. */
+	downShot: ShotKind;
+	downFor: number;
+	/** A blast, a building coming down, a thunderclap. */
+	wideShot: ShotKind;
+	wideFor: number;
+	minShot: number;
+	/** A blow this heavy (or a counter, or the knockout) is a frame or two of flash: the picture inverted. */
+	flashFrom: number;
+	/** How long a flash is (real seconds: two frames of a film). */
+	flashFor: number;
+	/** Metres the camera shakes for a blow of full strength (0: not at all). */
+	shake: number;
+}
+
+export const CUTTING: Record<"action" | "duel", Cutting> = {
+	action: {
+		lengths: DIRECTING.lengths,
+		rotation: DIRECTING.rotation,
+		fighting: DIRECTING.rotation,
+		calmAfter: 2,
+		onSwing: null,
+		blockStrength: Number.POSITIVE_INFINITY,
+		impactStrength: DIRECTING.impactStrength,
+		launch: false,
+		impactFor: DIRECTING.impactFor,
+		impactEvery: DIRECTING.impactEvery,
+		impactReach: 2.6,
+		impactLens: 34,
+		downShot: "lowAngle",
+		downFor: DIRECTING.downFor,
+		wideShot: "wide",
+		wideFor: DIRECTING.wideFor,
+		minShot: DIRECTING.minShot,
+		flashFrom: Number.POSITIVE_INFINITY,
+		flashFor: 0,
+		shake: 0.04,
+	},
+	/**
+	 * A duel, after the hand-drawn ones it follows: exchanges side-on and far
+	 * back, so every move reads; every blow that counts cut in on from a foot
+	 * away, a frame of the picture inverted as it lands, and back out; long
+	 * shots held in between (the stand-offs are the script's). Shots run about
+	 * half a second in an exchange, as there.
+	 */
+	duel: {
+		lengths: [3.4, 2.4, 4.2, 2.8],
+		rotation: ["profile", "feet", "eyes", "vista", "overShoulder", "eyes"],
+		fighting: ["profile", "profile", "profile", "overShoulder"],
+		calmAfter: 2.2,
+		onSwing: "profile",
+		blockStrength: 0.6,
+		impactStrength: 0.5,
+		launch: true,
+		impactFor: 0.6,
+		impactEvery: 0,
+		impactReach: 2.2,
+		impactLens: 30,
+		downShot: "feet",
+		downFor: 1.4,
+		wideShot: "vista",
+		wideFor: 2.6,
+		minShot: 0.35,
+		flashFrom: 0.62,
+		flashFor: 0.07,
+		shake: 0.12,
+	},
+};
+
+const DEG = Math.PI / 180;
+const ease = (k: number, dt: number) => 1 - Math.exp(-k * dt);
+const smooth = (t: number) => t * t * (3 - 2 * t);
+
+/** The shots a fight is followed in (a swing doesn't cut away from these). */
+const FIGHTING_SHOTS = new Set<ShotKind>(["profile", "overShoulder", "wide", "tracking", "orbit"]);
+
+/** The shots of the two of them (they must see both). */
+const TWO_SHOTS = new Set<ShotKind>([
+	"establishing",
+	"wide",
+	"orbit",
+	"tracking",
+	"overhead",
+	"overShoulder",
+	"profile",
+	"vista",
+]);
+
+/** The shots that look down from high up: no good under a ceiling. */
+const FROM_ABOVE = new Set<ShotKind>(["establishing", "overhead"]);
+
+/** What a shot is, while it's on. */
+interface Take {
+	kind: ShotKind;
+	/** Who it's on. */
+	on: 0 | 1;
+	/** Seconds it's been on. */
+	t: number;
+	/**
+	 * How long it runs (Infinity: to the end). A scripted shot is held that long before the
+	 * director may cut away for a blow; its own shots it cuts away from as things happen.
+	 */
+	hold: number;
+	/** Which side of the line it's shot from (chosen at the cut, for the room there). */
+	side: 1 | -1;
+	/** The line between them as the shot started (a dolly keeps to it). */
+	baseX: number;
+	baseZ: number;
+	/** Scripted (from the shot list), not the director's own. */
+	scripted: boolean;
+	/** For a blow: the point it landed and the way it was going, and how near and how tight to see it from. */
+	at?: Vec3;
+	reach?: number;
+	lens?: number;
+	dirX?: number;
+	dirZ?: number;
+}
+
+/**
+ * Frame one shot: where the camera goes for this kind of shot on fighter
+ * `on`, `t` seconds into it, shot from `side`. Pure, so it can be tested.
+ */
+export function frameShot(take: Readonly<Take>, s: Readonly<Subjects>): Framing {
+	const a = s.feet[take.on];
+	const b = s.feet[1 - take.on] as Vec3;
+	const ah = s.height[take.on];
+	let dx = b.x - a.x;
+	let dz = b.z - a.z;
+	let sep = Math.hypot(dx, dz);
+	if (sep < 1e-3) {
+		dx = take.baseX;
+		dz = take.baseZ;
+		sep = 0;
+	}
+	const n = Math.hypot(dx, dz) || 1;
+	// The way from the subject to the other one, and across it (to the shot's side).
+	const fx = dx / n;
+	const fz = dz / n;
+	const px = -fz * take.side;
+	const pz = fx * take.side;
+	const mid = { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2, z: (a.z + b.z) / 2 };
+	const chest = (p: Readonly<Vec3>, h: number) => ({ x: p.x, y: p.y + h * 0.62, z: p.z });
+	const turn = (angle: number) => {
+		const c = Math.cos(angle * take.side);
+		const sn = Math.sin(angle * take.side);
+		return { x: fx * c - fz * sn, z: fx * sn + fz * c };
+	};
+	const t = take.t;
+	switch (take.kind) {
+		case "establishing": {
+			// From high and far, coming down and in over the first seconds.
+			const u = smooth(Math.min(1, t / 5));
+			const back = 30 - 14 * u;
+			const up = 15 - 10 * u;
+			return {
+				eye: { x: mid.x + px * back, y: mid.y + up, z: mid.z + pz * back },
+				look: { x: mid.x, y: mid.y + 1, z: mid.z },
+				fov: 40,
+				roll: 0,
+			};
+		}
+		case "wide": {
+			const back = Math.max(6.5, sep * 1.15 + 4.5);
+			return {
+				eye: { x: mid.x + px * back, y: mid.y + 2.2, z: mid.z + pz * back },
+				look: { x: mid.x, y: mid.y + 1.1, z: mid.z },
+				fov: 42,
+				roll: 0,
+			};
+		}
+		case "overShoulder": {
+			const look = chest(b, s.height[1 - take.on] as number);
+			return {
+				eye: { x: a.x - fx * 2.4 + px * 0.8, y: a.y + ah + 0.2, z: a.z - fz * 2.4 + pz * 0.8 },
+				look,
+				fov: 38,
+				roll: 0,
+			};
+		}
+		case "lowAngle": {
+			const w = turn(70 * DEG);
+			return {
+				eye: { x: a.x + w.x * 3.2, y: a.y + 0.35, z: a.z + w.z * 3.2 },
+				look: { x: a.x, y: a.y + ah * 0.7, z: a.z },
+				fov: 48,
+				roll: 0,
+			};
+		}
+		case "closeUp": {
+			const w = turn(35 * DEG);
+			return {
+				eye: { x: a.x + w.x * 1.7, y: a.y + ah * 0.86, z: a.z + w.z * 1.7 },
+				look: { x: a.x, y: a.y + ah * 0.8, z: a.z },
+				fov: 32,
+				roll: 0,
+			};
+		}
+		case "dutch": {
+			const w = turn(28 * DEG);
+			return {
+				eye: { x: a.x + w.x * 3.4, y: a.y + ah * 0.75, z: a.z + w.z * 3.4 },
+				look: chest(a, ah),
+				fov: 40,
+				roll: 14 * DEG * take.side,
+			};
+		}
+		case "orbit": {
+			const r = Math.max(5, sep * 0.8 + 3.6);
+			const angle = Math.atan2(take.baseX, take.baseZ) + Math.PI / 2 + 0.38 * t * take.side;
+			return {
+				eye: { x: mid.x + Math.sin(angle) * r, y: mid.y + 2, z: mid.z + Math.cos(angle) * r },
+				look: { x: mid.x, y: mid.y + 1.1, z: mid.z },
+				fov: 44,
+				roll: 0,
+			};
+		}
+		case "tracking": {
+			// Alongside, keeping to the line it started on (a dolly), and a little ahead of the subject.
+			const bn = Math.hypot(take.baseX, take.baseZ) || 1;
+			const qx = (-take.baseZ / bn) * take.side;
+			const qz = (take.baseX / bn) * take.side;
+			const back = 4.6 + sep * 0.55;
+			const centre = { x: a.x + (mid.x - a.x) * 0.7, y: a.y, z: a.z + (mid.z - a.z) * 0.7 };
+			return {
+				eye: { x: centre.x + qx * back, y: centre.y + 1.4, z: centre.z + qz * back },
+				look: { x: centre.x, y: centre.y + 1.1, z: centre.z },
+				fov: 40,
+				roll: 0,
+			};
+		}
+		case "overhead": {
+			const up = 9 + sep * 0.5;
+			return {
+				eye: { x: mid.x + px * 1.5, y: mid.y + up, z: mid.z + pz * 1.5 },
+				look: { x: mid.x, y: mid.y + 0.5, z: mid.z },
+				fov: 50,
+				roll: 0,
+			};
+		}
+		case "profile": {
+			// Side-on, far back through a long lens: both of them full length, every move readable.
+			const back = Math.max(10, sep * 1.5 + 8);
+			return {
+				eye: { x: mid.x + px * back, y: mid.y + 1.15, z: mid.z + pz * back },
+				look: { x: mid.x, y: mid.y + 1, z: mid.z },
+				fov: 24,
+				roll: 0,
+			};
+		}
+		case "vista": {
+			// Far and low, pushing in a little: small figures on a lot of ground.
+			const back = Math.max(34, sep * 2 + 26) - 4 * smooth(Math.min(1, t / 6));
+			return {
+				eye: { x: mid.x + px * back, y: mid.y + 1.7, z: mid.z + pz * back },
+				look: { x: mid.x, y: mid.y + 2.4, z: mid.z },
+				fov: 34,
+				roll: 0,
+			};
+		}
+		case "eyes": {
+			// A face filling the frame, from a little off the line to the other one, creeping in. (The eyes are
+			// a hand's width under the top of the head.)
+			const w = turn(22 * DEG);
+			const r = 1 - 0.18 * smooth(Math.min(1, t / 3));
+			const head = s.heads?.[take.on] ?? { x: a.x, y: a.y + ah - 0.13, z: a.z };
+			return {
+				eye: { x: head.x + w.x * r, y: head.y + 0.03, z: head.z + w.z * r },
+				look: { x: head.x, y: head.y, z: head.z },
+				fov: 30,
+				roll: 0,
+			};
+		}
+		case "feet": {
+			// On the ground beside them, looking along it at their feet and the other one beyond.
+			const w = turn(100 * DEG);
+			return {
+				eye: { x: a.x + w.x * 2.4 - fx * 0.8, y: a.y + 0.18, z: a.z + w.z * 2.4 - fz * 0.8 },
+				look: { x: a.x + fx * 1.2, y: a.y + 0.45, z: a.z + fz * 1.2 },
+				fov: 38,
+				roll: 0,
+			};
+		}
+		case "impact": {
+			// Close, across the line of the blow and a little behind the one taking it, looking at where it
+			// landed: the blow comes in toward the lens.
+			const at = take.at ?? chest(a, ah);
+			const bx = take.dirX ?? -fx;
+			const bz = take.dirZ ?? -fz;
+			const bn = Math.hypot(bx, bz) || 1;
+			const cx = (-bz / bn) * take.side;
+			const cz = (bx / bn) * take.side;
+			const r = take.reach ?? 2.6;
+			return {
+				eye: {
+					x: at.x + cx * r + (bx / bn) * 0.45 * r,
+					y: Math.max(a.y + 0.6, at.y - 0.2),
+					z: at.z + cz * r + (bz / bn) * 0.45 * r,
+				},
+				look: at,
+				fov: take.lens ?? 34,
+				roll: 6 * DEG * take.side,
+			};
+		}
+		case "flight": {
+			// Behind the one flying, looking on ahead of them.
+			const way = s.flying[take.on] ?? { x: take.dirX ?? fx, z: take.dirZ ?? fz };
+			const wn = Math.hypot(way.x, way.z) || 1;
+			const wx = way.x / wn;
+			const wz = way.z / wn;
+			const body = chest(a, ah);
+			return {
+				eye: {
+					x: body.x - wx * 4.5 + -wz * 1.2 * take.side,
+					y: body.y + 1,
+					z: body.z - wz * 4.5 + wx * 1.2 * take.side,
+				},
+				look: { x: body.x + wx * 3, y: body.y + 0.5, z: body.z + wz * 3 },
+				fov: 50,
+				roll: 0,
+			};
+		}
+	}
+}
+
+/** Something standing in the street that would hide a fighter: an upright box (a car, a crate, a bystander). */
+export interface Blocker {
+	x: number;
+	z: number;
+	/** Its turn about the vertical. */
+	yaw: number;
+	halfX: number;
+	halfZ: number;
+	bottom: number;
+	top: number;
+}
+
+/**
+ * How much of the straight line from one point to another is clear of the
+ * first `count` blockers (1: all of it). One the line starts inside (what
+ * the camera looks at is on it, or in it) doesn't count.
+ */
+export function blockedAlong(
+	from: Readonly<Vec3>,
+	to: Readonly<Vec3>,
+	blockers: readonly Blocker[],
+	count: number,
+): number {
+	let first = 1;
+	for (let i = 0; i < count; i++) {
+		const b = blockers[i] as Blocker;
+		// Into the box's own frame (turned by -yaw about its centre).
+		const c = Math.cos(b.yaw);
+		const sn = Math.sin(b.yaw);
+		const local = (p: Readonly<Vec3>) => {
+			const x = p.x - b.x;
+			const z = p.z - b.z;
+			return { x: x * c - z * sn, y: p.y, z: x * sn + z * c };
+		};
+		const p = local(from);
+		const q = local(to);
+		let enter = 0;
+		let exit = 1;
+		const slab = (p0: number, p1: number, lo: number, hi: number) => {
+			const d = p1 - p0;
+			if (Math.abs(d) < 1e-9) return p0 >= lo && p0 <= hi;
+			let t0 = (lo - p0) / d;
+			let t1 = (hi - p0) / d;
+			if (t0 > t1) [t0, t1] = [t1, t0];
+			enter = Math.max(enter, t0);
+			exit = Math.min(exit, t1);
+			return enter <= exit;
+		};
+		if (!slab(p.x, q.x, -b.halfX, b.halfX) || !slab(p.z, q.z, -b.halfZ, b.halfZ) || !slab(p.y, q.y, b.bottom, b.top))
+			continue;
+		if (enter <= 0.02) continue;
+		first = Math.min(first, enter);
+	}
+	return first;
+}
+
+/** The heights it tries to rise to (above what it looks at) to see over something in the street it can't get in front of. */
+const RISES = [1.4, 2.6, 4] as const;
+
+/**
+ * Keep the camera out of walls: if a wall stands between what it looks at
+ * and where it would be, it comes in to just this side of it. (Buildings are
+ * solid to it; nothing is cut away or hidden for it.) Something in the street
+ * in the way (a car, a bystander) it comes in front of too, or if that would
+ * put it right on top of its subject, rises to look over. Returns how far
+ * from what it looks at it ended up.
+ */
+export function placeClear(f: Framing, sight: Sight | null, blocked?: Sight | null): number {
+	const len = keepOutOfWalls(f, sight);
+	if (!blocked) return len;
+	const clear = blocked(f.look, f.eye);
+	if (clear >= 1) return len;
+	const keep = Math.max(0, clear - DIRECTING.margin / len);
+	if (keep * len >= Math.max(DIRECTING.nearest + 1, len * 0.5)) {
+		f.eye.x = f.look.x + (f.eye.x - f.look.x) * keep;
+		f.eye.y = f.look.y + (f.eye.y - f.look.y) * keep;
+		f.eye.z = f.look.z + (f.eye.z - f.look.z) * keep;
+		return keep * len;
+	}
+	for (const rise of RISES) {
+		const up: Framing = { ...f, eye: { x: f.eye.x, y: Math.max(f.eye.y, f.look.y + rise), z: f.eye.z } };
+		if (blocked(up.look, up.eye) >= 1) {
+			const l = keepOutOfWalls(up, sight);
+			f.eye = up.eye;
+			return l;
+		}
+	}
+	// (Nothing clear: in front of it, however close.)
+	f.eye.x = f.look.x + (f.eye.x - f.look.x) * keep;
+	f.eye.y = f.look.y + (f.eye.y - f.look.y) * keep;
+	f.eye.z = f.look.z + (f.eye.z - f.look.z) * keep;
+	return keep * len;
+}
+
+/** The walls alone (see `placeClear`). */
+function keepOutOfWalls(f: Framing, sight: Sight | null): number {
+	const ex = f.eye.x - f.look.x;
+	const ey = f.eye.y - f.look.y;
+	const ez = f.eye.z - f.look.z;
+	const len = Math.hypot(ex, ey, ez) || 1;
+	if (f.eye.y < DIRECTING.floor) f.eye.y = DIRECTING.floor;
+	if (!sight) return len;
+	const clear = sight(f.look, f.eye);
+	if (clear >= 1) return len;
+	const keep = Math.max(0, clear - DIRECTING.margin / len);
+	f.eye.x = f.look.x + ex * keep;
+	f.eye.y = Math.max(DIRECTING.floor, f.look.y + ey * keep);
+	f.eye.z = f.look.z + ez * keep;
+	return len * keep;
+}
+
+/**
+ * The movie's camera. It frames shots (`frameShot`) and cuts between them:
+ * to the shot the script asks for as a beat starts (`cue`), and otherwise
+ * by itself, going round a rotation of shots and cutting in close on a
+ * heavy blow, low on a knockdown, wide on a blast, behind a body flying
+ * from a super hurl, and round the one knocked out at the end. Whatever the
+ * shot, it keeps in front of walls (`placeClear`), so buildings stay solid.
+ */
+export class Director {
+	/** What stands in the camera's way (the city's standing walls), if anything. */
+	sight: Sight | null = null;
+	/** What in the street hides a fighter (cars, crates, bystanders), if anything. */
+	blocked: Sight | null = null;
+	/** How many cuts there have been (for tests, and for the variety). */
+	cuts = 0;
+	/** Seconds since anyone swung, landed or blocked a blow (a fight on, or a stand-off). */
+	private sinceAction = Number.POSITIVE_INFINITY;
+	/** How it cuts (see CUTTING). */
+	cutting: Cutting = CUTTING.action;
+	/** Seconds left of a flash: the picture inverted, a frame or two as a blow lands (see `Cutting.flashFrom`). */
+	flash = 0;
+	/** How hard the picture is shaking (metres), and the time it shakes by. */
+	private shaking = 0;
+	private clock = 0;
+	/** The side a profile is shot from, kept from one to the next (so they don't swap sides on screen). */
+	private axis: 1 | -1 = 1;
+	private take: Take | null = null;
+	/** The shot the automatic director takes next, and how long it holds it, in turn. */
+	private turn = 0;
+	/** Seconds since the last cut, and since the last cut in on a blow. */
+	private since = 0;
+	private sinceImpact = Number.POSITIVE_INFINITY;
+	/** The one who last struck (what a neutral shot is on, more often than not). */
+	private striker: 0 | 1 = 0;
+	/** A knockout: the rest is one shot round the one who's down. */
+	private ended = false;
+	/** A cut asked for, made at the next update (when the subjects are known). */
+	private pending: Omit<Take, "t" | "side" | "baseX" | "baseZ"> | null = null;
+	/** The camera as it is (eased toward the shot). */
+	private readonly eye: Vec3 = { x: 0, y: 0, z: 0 };
+	private readonly look: Vec3 = { x: 0, y: 0, z: 0 };
+	private fov = 45;
+	private roll = 0;
+	private snap = true;
+	/** Seconds the shot has gone without seeing who it's about (it cuts to one that can, before long). */
+	private hidden = 0;
+
+	/** Back to the start, for a new movie. */
+	reset(): void {
+		this.take = null;
+		this.pending = null;
+		this.turn = 0;
+		this.since = 0;
+		this.sinceImpact = Number.POSITIVE_INFINITY;
+		this.striker = 0;
+		this.ended = false;
+		this.cuts = 0;
+		this.snap = true;
+		this.flash = 0;
+		this.shaking = 0;
+		this.clock = 0;
+		this.sinceAction = Number.POSITIVE_INFINITY;
+		this.axis = 1;
+	}
+
+	/** The shot it's on (for the tests and the readout). */
+	get shot(): { kind: ShotKind; on: 0 | 1; scripted: boolean } | null {
+		const t = this.pending ?? this.take;
+		return t ? { kind: t.kind, on: t.on, scripted: t.scripted } : null;
+	}
+
+	/** The script's shot, as a beat starts (`who`: the beat's fighter). */
+	cue(shot: Readonly<Shot>, who: 0 | 1): void {
+		if (this.ended) return;
+		this.cut({ kind: shot.kind, on: shot.on ?? who, hold: shot.hold ?? MOVIE.hold, scripted: true });
+	}
+
+	/** What happened this frame, for the director's own cuts. */
+	handle(events: readonly SimEvent[]): void {
+		for (const e of events) {
+			if (e.type === "attack") this.striker = e.who;
+			if (e.type === "attack" || e.type === "hit" || e.type === "block") this.sinceAction = 0;
+			// Someone swings: side-on, to see it all (unless it's already that, or in on a blow, or the script's).
+			const swing = this.cutting.onSwing;
+			if (e.type === "attack" && swing && !this.ended && this.mayCut()) {
+				const now = this.pending ?? this.take;
+				if (now && now.kind !== swing && now.kind !== "impact" && !FIGHTING_SHOTS.has(now.kind))
+					this.cut({ kind: swing, on: e.who, hold: 2.4, scripted: false });
+			}
+			if (e.type === "block" && e.strength >= this.cutting.blockStrength && !this.ended && this.mayCut()) {
+				const v = e.point;
+				this.cut({
+					kind: "impact",
+					on: e.victim,
+					hold: this.cutting.impactFor,
+					scripted: false,
+					at: { x: v.x, y: v.y, z: v.z },
+					reach: this.cutting.impactReach,
+					lens: this.cutting.impactLens,
+				});
+			}
+			if (e.type === "hit" && e.damage > 0) {
+				this.shaking = Math.max(this.shaking, this.cutting.shake * e.strength);
+				if (e.strength >= this.cutting.flashFrom || (e.counter && this.cutting.flashFor > 0))
+					this.flash = this.cutting.flashFor;
+			}
+			if (e.type === "ko") this.flash = this.cutting.flashFor * 2;
+			if (e.type === "ko") {
+				this.ended = true;
+				this.cut({ kind: "orbit", on: e.victim, hold: Number.POSITIVE_INFINITY, scripted: false });
+				return;
+			}
+			if (this.ended) continue;
+			const free = this.mayCut();
+			if (e.type === "superHurl") {
+				if (!this.holding())
+					this.cut({ kind: "flight", on: e.victim, hold: 0.6, scripted: false, dirX: e.dirX, dirZ: e.dirZ });
+			} else if (e.type === "hit" && free && this.sinceImpact >= this.cutting.impactEvery && e.damage > 0) {
+				if (e.strength >= this.cutting.impactStrength || e.counter || e.ender || (this.cutting.launch && e.launch)) {
+					this.sinceImpact = 0;
+					const v = e.point;
+					this.cut({
+						kind: "impact",
+						on: e.victim,
+						hold: this.cutting.impactFor,
+						scripted: false,
+						at: { x: v.x, y: v.y, z: v.z },
+						reach: this.cutting.impactReach,
+						lens: this.cutting.impactLens,
+					});
+				}
+			} else if (e.type === "knockdown" && free && this.take?.kind !== "impact") {
+				this.cut({ kind: this.cutting.downShot, on: e.who, hold: this.cutting.downFor, scripted: false });
+			} else if (
+				free &&
+				(e.type === "explosion" || e.type === "clap" || (e.type === "collapse" && e.landed && e.strength >= 0.5))
+			) {
+				this.cut({ kind: this.cutting.wideShot, on: this.striker, hold: this.cutting.wideFor, scripted: false });
+			}
+		}
+	}
+
+	/** Is a scripted shot still being held? */
+	private holding(): boolean {
+		if (this.pending?.scripted) return true;
+		const t = this.pending ?? this.take;
+		return t?.scripted === true && this.since < t.hold;
+	}
+
+	/** May the director cut away by itself now? */
+	private mayCut(): boolean {
+		if (this.pending?.scripted) return false;
+		const t = this.pending ?? this.take;
+		if (!t) return true;
+		if (this.since < this.cutting.minShot) return false;
+		return !(t.scripted && this.since < t.hold);
+	}
+
+	private cut(next: Omit<Take, "t" | "side" | "baseX" | "baseZ">): void {
+		this.pending = next;
+	}
+
+	/** Place the camera for this frame. `dt`: real seconds (the camera moves at its own pace in slow motion). */
+	update(camera: PerspectiveCamera, s: Readonly<Subjects>, dt: number): void {
+		this.since += dt;
+		this.sinceImpact += dt;
+		this.clock += dt;
+		this.sinceAction += dt;
+		this.flash = Math.max(0, this.flash - dt);
+		this.shaking *= Math.exp(-9 * dt);
+		const take = this.take;
+		if (take) take.t += dt;
+		// Behind someone flying for as long as they fly, and a moment after.
+		if (take?.kind === "flight" && s.flying[take.on]) take.hold = this.since + DIRECTING.flightAfter;
+		// The director's own next shot, once this one has run its length.
+		if (!this.pending && !this.ended && (!take || this.since >= take.hold)) this.next();
+		// (No cut sooner than `minShot` after the last, but for the knockout's: a beat over quickly waits a moment for its shot.)
+		if (this.pending && (!take || this.ended || this.since >= this.cutting.minShot)) this.start(this.pending, s);
+		const now = this.take;
+		if (!now) return;
+		const want = frameShot(now, s);
+		placeClear(want, this.sight, this.blocked);
+		// Lost sight of them (gone through a wall, behind a van) for more than a moment: another shot.
+		this.hidden = this.sees(want.eye, now, s) ? 0 : this.hidden + dt;
+		// (Even the script's own shot: the nearest one that sees them, for what's left of its hold.)
+		if (this.hidden > DIRECTING.lost && !this.pending) {
+			if (this.holding()) this.cut({ ...now, hold: Math.max(this.cutting.minShot, now.hold - this.since) });
+			else if (!this.ended) this.next();
+			else this.cut({ ...now });
+		}
+		if (this.snap) {
+			Object.assign(this.eye, want.eye);
+			Object.assign(this.look, want.look);
+			this.fov = want.fov;
+			this.roll = want.roll;
+			this.snap = false;
+		} else {
+			// (A flight is fast: it keeps right up with it.)
+			const k = now.kind === "flight" ? 14 : DIRECTING.follow;
+			const e = ease(k, dt);
+			const l = ease(now.kind === "flight" ? 20 : DIRECTING.aim, dt);
+			this.eye.x += (want.eye.x - this.eye.x) * e;
+			this.eye.y += (want.eye.y - this.eye.y) * e;
+			this.eye.z += (want.eye.z - this.eye.z) * e;
+			this.look.x += (want.look.x - this.look.x) * l;
+			this.look.y += (want.look.y - this.look.y) * l;
+			this.look.z += (want.look.z - this.look.z) * l;
+			this.fov += (want.fov - this.fov) * e;
+			this.roll += (want.roll - this.roll) * e;
+		}
+		// Eased, it could have swung through a wall's corner: kept out of it again.
+		const placed: Framing = { eye: { ...this.eye }, look: this.look, fov: this.fov, roll: this.roll };
+		placeClear(placed, this.sight);
+		Object.assign(this.eye, placed.eye);
+		// A blow shakes the picture (a few centimetres, gone in a moment).
+		const a = this.shaking;
+		const c = this.clock;
+		const jx = a * (Math.sin(c * 71) + 0.6 * Math.sin(c * 43 + 1)) * 0.6;
+		const jy = a * (Math.sin(c * 59 + 2) + 0.6 * Math.sin(c * 37)) * 0.6;
+		camera.position.set(this.eye.x + jx, this.eye.y + jy, this.eye.z);
+		camera.up.set(0, 1, 0);
+		camera.lookAt(this.look.x + jx * 0.5, this.look.y + jy * 0.5, this.look.z);
+		if (this.roll !== 0) camera.rotateZ(this.roll);
+		if (Math.abs(camera.fov - this.fov) > 0.01) {
+			camera.fov = this.fov;
+			camera.updateProjectionMatrix();
+		}
+	}
+
+	/** The next shot in the rotation, on whoever struck last (or now and then the other one). */
+	private next(): void {
+		// (While they're at it, the fighting shots; the rest are for between.)
+		const fighting = this.sinceAction < this.cutting.calmAfter;
+		const rotation = fighting ? this.cutting.fighting : this.cutting.rotation;
+		const kind = rotation[this.turn % rotation.length] as ShotKind;
+		const on = (this.turn % 3 === 2 ? 1 - this.striker : this.striker) as 0 | 1;
+		const hold = this.cutting.lengths[this.turn % this.cutting.lengths.length] as number;
+		this.turn++;
+		this.cut({ kind, on, hold, scripted: false });
+	}
+
+	/**
+	 * Make the cut. The shot asked for, from whichever side has more room;
+	 * but if from there it can't see who it's about (behind a wall, inside a
+	 * building, behind a van), the nearest shot that can: over a shoulder,
+	 * low beside them, in close.
+	 */
+	private start(p: Omit<Take, "t" | "side" | "baseX" | "baseZ">, s: Readonly<Subjects>): void {
+		this.pending = null;
+		const a = s.feet[p.on];
+		const b = s.feet[1 - p.on] as Vec3;
+		let baseX = b.x - a.x;
+		let baseZ = b.z - a.z;
+		if (Math.hypot(baseX, baseZ) < 1e-3) {
+			baseX = this.take?.baseX ?? 1;
+			baseZ = this.take?.baseZ ?? 0;
+		}
+		const tryShot = (kind: ShotKind, on: 0 | 1, side: 1 | -1): { take: Take; room: number; seen: boolean } => {
+			// Under a ceiling there's no shot from high above: one from beside them instead.
+			const k = FROM_ABOVE.has(kind) && this.underRoof(s.feet[on], s.height[on]) ? "lowAngle" : kind;
+			const take: Take = { ...p, kind: k, on, t: 0, side, baseX, baseZ };
+			const f = frameShot(take, s);
+			const want = Math.hypot(f.eye.x - f.look.x, f.eye.y - f.look.y, f.eye.z - f.look.z) || 1;
+			const height = f.eye.y;
+			// (Having to rise over something in the way counts against a side: the shot isn't what was asked.)
+			const rose = (y: number) => (y - height > 0.5 ? 0.8 : 1);
+			const room = (placeClear(f, this.sight, this.blocked) / want) * rose(f.eye.y);
+			return { take, room, seen: this.sees(f.eye, take, s) };
+		};
+		// (Alternate which side is tried first, so the cuts don't all come from one side of the street.)
+		// (A profile keeps to the side the last was shot from: crossing the line would swap them on screen.)
+		const first: 1 | -1 = p.kind === "profile" ? this.axis : this.cuts % 2 === 0 ? 1 : -1;
+		const sides = [first, (first === 1 ? -1 : 1) as 1 | -1];
+		const other = (1 - p.on) as 0 | 1;
+		const choices: [ShotKind, 0 | 1][] = [
+			[p.kind, p.on],
+			["overShoulder", p.on],
+			["overShoulder", other],
+			["lowAngle", p.on],
+			["closeUp", p.on],
+			["lowAngle", other],
+		];
+		type Choice = ReturnType<typeof tryShot>;
+		// Of two sides: the first if it has the room, otherwise the roomier.
+		const better = (one: Choice, two: Choice) => (one.room >= 0.95 || one.room + 0.05 >= two.room ? one : two);
+		let pick: Choice | null = null;
+		let fallback: Choice | null = null;
+		for (const [kind, on] of choices) {
+			const [one, two] = sides.map((side) => tryShot(kind, on, side)) as [Choice, Choice];
+			fallback ??= better(one, two);
+			const seen = [one, two].filter((c) => c.seen);
+			if (seen.length === 0) continue;
+			pick = seen.length === 2 ? better(one, two) : (seen[0] as Choice);
+			break;
+		}
+		this.take = ((pick ?? fallback) as Choice).take;
+		if (this.take.kind === "profile") this.axis = this.take.side;
+		this.hidden = 0;
+		this.since = 0;
+		this.snap = true;
+		this.cuts++;
+	}
+
+	/**
+	 * Can a camera at `eye` see who the shot is about (their chest, past walls
+	 * and whatever stands in the street)? Both of them for a shot of the two,
+	 * the one it's on otherwise.
+	 */
+	private sees(eye: Readonly<Vec3>, take: Readonly<Take>, s: Readonly<Subjects>): boolean {
+		const both = TWO_SHOTS.has(take.kind);
+		for (const i of [0, 1] as const) {
+			if (!both && i !== take.on) continue;
+			const f = s.feet[i];
+			const chest = { x: f.x, y: f.y + s.height[i] * 0.62, z: f.z };
+			if (this.sight && this.sight(eye, chest) < 0.97) return false;
+			if (this.blocked && this.blocked(eye, chest) < 0.97) return false;
+		}
+		return true;
+	}
+
+	private underRoof(feet: Readonly<Vec3>, height: number): boolean {
+		if (!this.sight) return false;
+		const chest = { x: feet.x, y: feet.y + height * 0.62, z: feet.z };
+		return this.sight(chest, { x: chest.x, y: chest.y + DIRECTING.roofProbe, z: chest.z }) < 1;
+	}
+}

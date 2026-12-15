@@ -2,6 +2,7 @@ import type { App } from "../app";
 import { DIFFICULTIES, type Difficulty } from "../content/ai";
 import type { FighterDef } from "../content/fighters";
 import { ROSTER } from "../content/ladder";
+import { SCENES, type Scene, sceneById } from "../content/scenes";
 import { wearing } from "../content/suits";
 import { MATCH } from "../match";
 import type { Keeper } from "../progress/keeper";
@@ -32,7 +33,9 @@ type Screen =
 	| "daily"
 	| "ladder"
 	| "challenges"
-	| "records";
+	| "records"
+	| "movie"
+	| "filming";
 
 /** Remember a setting, if this browser keeps anything. */
 const remember = (key: string, value: string) => writeSetting(browserStore(), key, value);
@@ -130,6 +133,13 @@ export class Menu {
 	private ladderHero: 0 | 1 = 0;
 	/** A word for the records screen (the save code copied, or not). */
 	private note = "";
+	/** Called to make a film of a scene (null: this browser can't), and to stop one being made. */
+	onFilm: ((scene: Scene) => void) | null = null;
+	onStopFilm: (() => void) | null = null;
+	/** A word for the movie screen (a film saved, or what went wrong), and the scene being filmed. */
+	movieNote = "";
+	private filmingScene: Scene | null = null;
+	private shownMovieEnd = false;
 
 	constructor(
 		el: HTMLElement,
@@ -167,6 +177,24 @@ export class Menu {
 			this.show("result");
 		}
 		if (m?.phase !== "matchOver") this.shownResult = false;
+		// A movie over: back to the list of them (over the end card's black).
+		const over = this.app.mode === "movie" && this.app.movie?.over === true;
+		if (over && !this.shownMovieEnd && this.screen === "none") this.show("movie");
+		this.shownMovieEnd = over;
+	}
+
+	/** A film is being made of this scene (null: it's done, or stopped). */
+	filming(scene: Scene | null): void {
+		this.filmingScene = scene;
+		this.show(scene ? "filming" : "movie");
+	}
+
+	/** How far along the film is, 0 to 1 (just the bar, so the Stop button keeps its focus). */
+	filmProgress(done: number): void {
+		const bar = this.el.querySelector<HTMLElement>(".menu-progress i");
+		if (bar) bar.style.width = `${Math.round(done * 100)}%`;
+		const n = this.el.querySelector<HTMLElement>(".menu-progress-n");
+		if (n) n.textContent = `${Math.round(done * 100)}%`;
 	}
 
 	/** Esc: pause a fight, or go back a screen. */
@@ -178,7 +206,7 @@ export class Menu {
 			this.show("pause");
 		} else if (this.screen === "pause") this.act("resume");
 		else if (this.screen === "controls" || this.screen === "options") this.act("back");
-		else if (["select", "daily", "ladder", "challenges", "records"].includes(this.screen)) this.act("title");
+		else if (["select", "daily", "ladder", "challenges", "records", "movie"].includes(this.screen)) this.act("title");
 	}
 
 	private buttons(): HTMLButtonElement[] {
@@ -368,6 +396,25 @@ export class Menu {
 				this.show("none");
 				void app.startCinematic();
 				break;
+			case "movie":
+				this.movieNote = "";
+				this.show("movie");
+				break;
+			case "watch": {
+				const scene = sceneById(arg);
+				if (!scene) break;
+				this.show("none");
+				void app.startMovie(scene);
+				break;
+			}
+			case "film": {
+				const scene = sceneById(arg);
+				if (scene) this.onFilm?.(scene);
+				break;
+			}
+			case "stopFilm":
+				this.onStopFilm?.();
+				break;
 			case "training":
 				this.show("none");
 				void app.startTraining();
@@ -435,6 +482,20 @@ export class Menu {
 		}
 	}
 
+	/** The movies there are: watch one, or make a film of it. */
+	private movieScreen(btn: Btn): string {
+		const rows = SCENES.map((scene, i) => {
+			const film = this.onFilm ? btn("Make a film", "film", { arg: scene.id, row: scene.id }) : "";
+			return `<tr><td class="keys">${scene.title}</td><td>${scene.tagline} · ${scene.beats.length} beats</td><td>${btn("Watch", "watch", { arg: scene.id, row: scene.id, first: i === 0 })}${film}</td></tr>`;
+		}).join("");
+		const note = this.movieNote ? `<p class="menu-note">${this.movieNote}</p>` : "";
+		return `<div class="menu-panel"><h2>Movies</h2>
+			<table>${rows}</table>
+			${note}
+			<p class="menu-note">A fight played to a script, shot by a director: the script's own shots where it gives them, the director's where it doesn't. Making a film plays it again frame by frame and saves it as an MP4 (1920 × 800, 30 frames a second, no sound yet); it takes a few minutes.</p>
+			<nav class="row">${btn("Back", "title", { row: "go" })}</nav></div>`;
+	}
+
 	private html(screen: Screen): string {
 		const app = this.app;
 		const btn: Btn = (label, action, opts = {}) =>
@@ -446,7 +507,7 @@ export class Menu {
 					${keeper ? titleGreeting(keeper) : ""}
 					<nav>${keeper ? btn("Today's fight", "daily", { first: true }) : ""}${btn("Fight", "select", { first: !keeper })}${
 						keeper ? `${btn("Ladder", "ladder")}${btn("Challenges", "challenges")}` : ""
-					}${btn("Training", "training")}${btn("Cinematic mode", "cinematic")}${keeper ? btn("Records", "records") : ""}${btn("Controls", "controls")}${btn("Options", "options")}</nav>
+					}${btn("Training", "training")}${btn("Cinematic mode", "cinematic")}${btn("Movies", "movie")}${keeper ? btn("Records", "records") : ""}${btn("Controls", "controls")}${btn("Options", "options")}</nav>
 					<p class="menu-hint">W S or ↑ ↓ to choose · Enter or J to pick · or use a gamepad</p></div>`;
 			case "select": {
 				const bar = (label: string, n: number) =>
@@ -494,14 +555,23 @@ export class Menu {
 				const restart =
 					app.mode === "trial"
 						? btn("Next trial", "nextTrial")
-						: app.mode === "cinematic" || (app.mode === "match" && app.kind === "match")
-							? btn("Restart match", "rematch")
-							: app.mode === "match"
-								? btn("Restart fight", "rematch")
-								: "";
+						: app.mode === "movie"
+							? btn("Watch from the start", "rematch")
+							: app.mode === "cinematic" || (app.mode === "match" && app.kind === "match")
+								? btn("Restart match", "rematch")
+								: app.mode === "match"
+									? btn("Restart fight", "rematch")
+									: "";
 				return `<div class="menu-panel narrow"><h2>Paused</h2>
 					<nav>${btn("Resume", "resume", { first: true })}${restart}${btn("Controls", "controls")}${btn("Options", "options")}${btn("Quit to title", "title")}</nav></div>`;
 			}
+			case "movie":
+				return this.movieScreen(btn);
+			case "filming":
+				return `<div class="menu-panel narrow"><h2>Making a film</h2>
+					<p class="menu-note">${this.filmingScene?.title ?? ""}: every frame drawn in turn and encoded. <span class="menu-progress-n">0%</span></p>
+					<div class="menu-progress"><i style="width:0%"></i></div>
+					<nav>${btn("Stop", "stopFilm", { first: true })}</nav></div>`;
 			case "daily":
 				return keeper ? dailyScreen(keeper, btn) : "";
 			case "ladder":

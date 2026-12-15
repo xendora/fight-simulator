@@ -1,6 +1,7 @@
 import { App } from "./app";
 import { Sfx } from "./audio/sfx";
 import { DIFFICULTIES } from "./content/ai";
+import { SCENES, type Scene, sceneById } from "./content/scenes";
 import type { BenchOptions } from "./dev/bench";
 import { StatsOverlay } from "./dev/statsOverlay";
 import { Keeper } from "./progress/keeper";
@@ -13,6 +14,7 @@ import { showFatal } from "./ui/fatal";
 import { Hud } from "./ui/hud";
 import { ImpactFrame } from "./ui/impactFrame";
 import { Menu } from "./ui/menu";
+import { MovieFrame, movieCard } from "./ui/movieFrame";
 import { ProgressHud } from "./ui/progressHud";
 
 declare global {
@@ -25,6 +27,8 @@ declare global {
 			/** The player's progress. */
 			keeper: Keeper;
 			bench: (options?: BenchOptions) => Promise<string>;
+			/** Make a film of a scene (the first, unless named): an MP4, and its size in bytes. */
+			film: (scene?: string, options?: import("./movie/film").FilmOptions) => Promise<Blob>;
 		};
 	}
 }
@@ -83,6 +87,46 @@ export async function startGame(progress: (done: number, doing: string) => void)
 	});
 	app.restartListeners.push(() => sfx.reset());
 	const menu = new Menu(element("menu"), app);
+	const movieFrame = new MovieFrame(document.body);
+	/** A film being made (the quality isn't stepped down meanwhile, and there's no sound). */
+	let filming: AbortController | null = null;
+	const makeFilm = async (scene: Scene, options: import("./movie/film").FilmOptions = {}): Promise<Blob> => {
+		if (filming) throw new Error("a film is already being made");
+		const { film } = await import("./movie/film");
+		filming = new AbortController();
+		sfx.hush(true);
+		try {
+			const sound = { begin: (clock: () => number) => sfx.record(clock), end: (s: number) => sfx.stopRecording(s) };
+			return await film(app, scene, { ...options, signal: filming.signal, sound });
+		} finally {
+			filming = null;
+			sfx.hush(document.hidden);
+		}
+	};
+	if (typeof VideoEncoder !== "undefined") {
+		menu.onFilm = (scene) => {
+			menu.filming(scene);
+			makeFilm(scene, { onProgress: (done) => menu.filmProgress(done) })
+				.then((blob) => {
+					// Saved where the browser saves downloads.
+					const a = document.createElement("a");
+					a.href = URL.createObjectURL(blob);
+					a.download = `${scene.id}.mp4`;
+					a.click();
+					setTimeout(() => URL.revokeObjectURL(a.href), 60_000);
+					menu.movieNote = `Saved ${scene.id}.mp4 (${(blob.size / 1e6).toFixed(1)} MB) to your downloads.`;
+				})
+				.catch((e: unknown) => {
+					const stopped = e instanceof DOMException && e.name === "AbortError";
+					menu.movieNote = stopped
+						? "Stopped."
+						: `The film couldn't be made: ${e instanceof Error ? e.message : String(e)}`;
+					if (!stopped) console.error(e);
+				})
+				.finally(() => menu.filming(null));
+		};
+		menu.onStopFilm = () => filming?.abort();
+	}
 	// The player's progress: records, suits, today's fight, the ladder (?day=2026-12-14 pretends it's that day).
 	const day = params.get("day");
 	const keeper = new Keeper(
@@ -107,14 +151,20 @@ export async function startGame(progress: (done: number, doing: string) => void)
 	const help = element("help");
 	const stats = element("stats");
 	let lastFrame = 0;
+	/** Real seconds the last frame took (a film's own, while one's made). */
+	let lastDt = 0;
 	app.onFrameListeners.push((gameDt) => {
 		// Left on auto, the graphics setting steps down if the frames come slowly.
 		const clock = performance.now();
-		const stepped = app.settings.quality === "auto" && !document.hidden ? auto.frame(clock - lastFrame) : null;
+		lastDt = app.frameDt;
+		const stepped =
+			app.settings.quality === "auto" && !document.hidden && !filming ? auto.frame(clock - lastFrame) : null;
 		lastFrame = clock;
 		if (stepped) view.setQuality(QUALITIES[stepped]);
 		hud.update(app.sim, gameDt);
 		progressHud.update(gameDt);
+		// (While a film is made, its frames get the titles drawn in: none over the page.)
+		movieFrame.update(filming ? null : movieCard(app));
 		menu.update();
 		// The match's calls, and its music: playing while they fight, tenser in a deciding round or near the end.
 		const m = app.match;
@@ -132,7 +182,20 @@ export async function startGame(progress: (done: number, doing: string) => void)
 				(app.timeLeft ?? 99) <= 15);
 		sfx.soundOn = app.settings.sound;
 		sfx.musicOn = app.settings.music;
-		sfx.setMusic(m !== null && m.phase === "fight" && !app.settings.paused, tense ? 1 : 0);
+		const movie = app.movie;
+		const playing = m !== null && m.phase === "fight";
+		// (A duel's sound is its own: no music with a beat.)
+		const duel = movie?.scene.style === "duel";
+		const watching = movie !== null && movie.koAt === null && !duel;
+		sfx.setMusic((playing || watching) && !app.settings.paused, tense || movie?.play.finishing ? 1 : 0);
+		sfx.setMovie(movie ? (duel ? "duel" : "action") : null);
+		if (movie && !app.settings.paused)
+			sfx.movieFrame({
+				dt: lastDt,
+				slow: app.slow.scale,
+				finishing: movie.play.finishing || movie.play.current?.hush === true,
+				over: movie.koAt !== null,
+			});
 		sfx.update(app.sim, gameDt, locate);
 		// The key reminders and the debug readout belong to training.
 		const training = app.mode === "training";
@@ -200,6 +263,7 @@ export async function startGame(progress: (done: number, doing: string) => void)
 	// Straight into training with ?training (the browser tests use it); otherwise the title screen.
 	if (params.has("training")) await app.startTraining();
 	else if (params.has("cinematic")) await app.startCinematic();
+	else if (params.has("movie")) await app.startMovie(sceneById(params.get("movie")) ?? SCENES[0]);
 	else menu.show("title");
 	app.start();
 	progress(1, "Ready");
@@ -208,6 +272,7 @@ export async function startGame(progress: (done: number, doing: string) => void)
 		ready: true,
 		sfx,
 		keeper,
+		film: (scene, options) => makeFilm(sceneById(scene) ?? (SCENES[0] as Scene), options),
 		bench: async (options) => {
 			const { benchText, runBench } = await import("./dev/bench");
 			return benchText(await runBench(app, options));

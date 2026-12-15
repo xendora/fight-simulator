@@ -946,3 +946,45 @@ test("N claps: the shockwave hurls the opponent, and the big moves show their re
 	await expect.poll(async () => (await read()).tearRest, slow).toBeGreaterThan(0);
 	await expect(mine("tear")).toHaveClass(/doing|resting/, slow);
 });
+
+test("movies: the Movies menu lists the scenes, and one plays to its script with the director's camera", async ({
+	page,
+}) => {
+	test.setTimeout(120_000);
+	await page.goto(TITLE);
+	await page.waitForFunction(() => window.__fight?.ready === true);
+	await page.getByRole("button", { name: "Movies" }).click();
+	await expect(page.locator("#menu")).toContainText("Street Justice");
+	await expect(page.locator("#menu")).toContainText("Dust and Thunder");
+	await page.getByRole("button", { name: "Watch" }).first().click();
+	await page.waitForFunction(() => window.__fight?.app.mode === "movie" && window.__fight.app.movie !== null);
+	const read = () =>
+		page.evaluate(() => {
+			const app = window.__fight?.app;
+			if (!app?.movie) throw new Error("no movie");
+			return {
+				tick: app.sim.tick,
+				beat: app.movie.play.beat,
+				directing: app.view.directing,
+				shot: app.view.director.shot?.kind ?? null,
+				noKo: app.sim.rules.noKoBefore,
+				frame: !(document.querySelector(".movie-frame") as HTMLElement | null)?.hidden,
+				hud: document.getElementById("hud")?.classList.contains("movie"),
+			};
+		});
+	const start = await read();
+	expect(start.directing).toBe(true);
+	expect(start.frame).toBe(true);
+	expect(start.hud).toBe(true);
+	// The script's first beat is shot as it says, and nobody can be knocked out before its finish.
+	expect(start.noKo).toBeGreaterThan(1e9);
+	await expect.poll(async () => (await read()).shot, { timeout: 20_000 }).toBe("establishing");
+	// It goes on to the next beats.
+	await expect.poll(async () => (await read()).beat, { timeout: 60_000 }).toBeGreaterThanOrEqual(2);
+	// Esc pauses it, and the menu can start it again from the top.
+	await page.keyboard.press("Escape");
+	await expect(page.getByRole("button", { name: "Watch from the start" })).toBeVisible();
+	await page.getByRole("button", { name: "Quit to title" }).click();
+	await page.waitForFunction(() => window.__fight?.app.mode === "attract");
+	expect(await page.evaluate(() => window.__fight?.app.view.directing)).toBe(false);
+});

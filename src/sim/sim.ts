@@ -205,7 +205,7 @@ export class Sim {
 			this.crowd = new Crowd(
 				this.arena.halfSize,
 				footprints(this.arena.structures),
-				CROWD.count,
+				this.arena.crowd ?? CROWD.count,
 				this.seed,
 				this.arena.spawns,
 				windowSpots(this.arena.structures),
