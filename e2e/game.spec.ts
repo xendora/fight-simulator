@@ -429,8 +429,8 @@ for (const look of ["gritty", "comic"]) {
 				done.add(props.kind(i));
 				props.hit(i, p, { x: 0, y: 0, z: 0 }, 9999);
 			}
-			// And the heaviest blow there is: the picture dark for a frame, and both fighters lit up in it.
-			app.view.impact.landed(1, 1, "avalanche");
+			// And a knockout: the colour gone out of the whole picture, and coming back.
+			app.view.impact.landed({ victim: 1, weight: 1, move: "ko", ko: true });
 			// Late in a fight, as hot as it gets (and kept so): a blow lights the ground and has dust and stones off it.
 			app.heat.level = 1;
 			app.heat.update = () => {};
@@ -460,7 +460,7 @@ for (const look of ["gritty", "comic"]) {
 		// (The comic look has no light of its own for it: dust.)
 		expect(await page.evaluate(() => window.__fight?.app.view.mess.flares)).toBe(look === "gritty" ? 1 : 0);
 		await waitTicks(page, 60 * 6, 90_000);
-		expect(await page.evaluate(() => window.__fight?.app.view.impact.count ?? 0)).toBeGreaterThan(0);
+		expect(await page.evaluate(() => window.__fight?.app.view.impact.moments ?? 0)).toBeGreaterThan(0);
 		expect(await programs()).toBe(before);
 	});
 }

@@ -7,6 +7,7 @@ import {
 	mix,
 	normalView,
 	normalWorld,
+	output,
 	positionViewDirection,
 	smoothstep,
 	texture,
@@ -189,6 +190,27 @@ export function bodyMaterial(color: number, options: BodyOptions = {}): BodyMate
 	return m;
 }
 
+/** What a fighter's materials write as their alpha, which an opaque one has no use for. (More than sparks over each other add up to.) */
+export const FIGHTER = 100;
+
+/** Marks a material as a fighter's (gritty look), for the grade to tell the two of them from the street: in its alpha, so it's never seen. */
+export function asFighter<M extends THREE.Material>(m: M): M {
+	if (m instanceof THREE.MeshStandardNodeMaterial) m.outputNode = vec4(output.rgb, FIGHTER);
+	return m;
+}
+
+/**
+ * For anything see-through that can come between them and the camera (dust, smoke): it's laid over them as it
+ * ordinarily would be, but leaves their alpha as it is. They're still there behind it.
+ */
+export const OVER_FIGHTERS = {
+	blending: THREE.CustomBlending,
+	blendSrc: THREE.SrcAlphaFactor,
+	blendDst: THREE.OneMinusSrcAlphaFactor,
+	blendSrcAlpha: THREE.ZeroFactor,
+	blendDstAlpha: THREE.OneFactor,
+} as const;
+
 /** The chest emblem, drawn with canvas paths. */
 function emblemTexture(shape: Emblem, color: number, edge: number): THREE.CanvasTexture {
 	const size = 128;
@@ -284,8 +306,6 @@ export class HeroRig {
 		return head ? head.getWorldPosition(out) : out;
 	}
 	private readonly wounds: THREE.Mesh[] = [];
-	/** What the wounds are made of, where it can be lit up (see `light`). */
-	private gore: THREE.MeshStandardMaterial | null = null;
 	private woundsShown = 0;
 	private readonly bulk: number;
 	private readonly woundParts: typeof WOUND_PARTS;
@@ -325,9 +345,8 @@ export class HeroRig {
 		// Wounds: made now and kept out of sight, so showing one costs nothing.
 		const gore = look().blood;
 		const blood = gore.lit
-			? new THREE.MeshStandardMaterial({ color: gore.stain, roughness: gore.roughness })
+			? asFighter(new THREE.MeshStandardNodeMaterial({ color: gore.stain, roughness: gore.roughness }))
 			: new THREE.MeshBasicMaterial({ color: 0x7c0d11 });
-		if (blood instanceof THREE.MeshStandardMaterial) this.gore = blood;
 		const blot = new THREE.SphereGeometry(1, 8, 6);
 		for (let i = 0; i < MAX_WOUNDS; i++) {
 			const wound = new THREE.Mesh(blot, blood);
@@ -339,7 +358,7 @@ export class HeroRig {
 	}
 
 	private mat(color: number, options?: BodyOptions): BodyMaterial {
-		const m = bodyMaterial(color, options);
+		const m = asFighter(bodyMaterial(color, options));
 		this.materials.push(m);
 		return m;
 	}
@@ -501,15 +520,17 @@ export class HeroRig {
 		const size = 0.15 * b;
 		const emblem = new THREE.Mesh(
 			emblemPatch(b, size, 0.05),
-			new THREE.MeshStandardMaterial({
-				map: emblemTexture(hero.emblem, tone.accent, tone.secondary),
-				alphaTest: 0.5,
-				roughness: 0.55,
-				metalness: 0.2,
-				polygonOffset: true,
-				polygonOffsetFactor: -2,
-				polygonOffsetUnits: -2,
-			}),
+			asFighter(
+				new THREE.MeshStandardNodeMaterial({
+					map: emblemTexture(hero.emblem, tone.accent, tone.secondary),
+					alphaTest: 0.5,
+					roughness: 0.55,
+					metalness: 0.2,
+					polygonOffset: true,
+					polygonOffsetFactor: -2,
+					polygonOffsetUnits: -2,
+				}),
+			),
 		);
 		emblem.name = "emblem";
 		this.parts.chest?.add(emblem);
@@ -520,7 +541,7 @@ export class HeroRig {
 		const lenses = new THREE.Mesh(
 			lensShape(),
 			// (Smoked glass: dark, but it catches the sky.)
-			new THREE.MeshStandardMaterial({ color: 0x46524f, roughness: 0.08, metalness: 0.85 }),
+			asFighter(new THREE.MeshStandardNodeMaterial({ color: 0x46524f, roughness: 0.08, metalness: 0.85 })),
 		);
 		this.parts.head?.add(lenses);
 
@@ -742,14 +763,6 @@ export class HeroRig {
 		const z = this.az.crossVectors(x, y);
 		this.basis.makeBasis(x, y, z);
 		out.setFromRotationMatrix(this.basis);
-	}
-
-	/** Lit white all over, wounds and all (an impact frame: see impact.ts); 0 turns it off. */
-	light(amount: number): void {
-		this.flash(amount);
-		if (!this.gore) return;
-		this.gore.emissive.setHex(0xffffff);
-		this.gore.emissiveIntensity = amount;
 	}
 
 	/** Flash the whole body (hits) or tint it (parries); 0 turns it off. */

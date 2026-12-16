@@ -21,6 +21,8 @@ export class ChargeGlow {
 	private readonly hot = look().overlays.bursts === "sparks";
 	private shown = 0;
 	private time = 0;
+	/** How far through its beats it is (radians). */
+	private beats = 0;
 
 	constructor(color: number) {
 		if (this.hot) {
@@ -69,7 +71,7 @@ export class ChargeGlow {
 		this.group.visible = false;
 	}
 
-	/** Out at once (a new fight). */
+	/** Out at once (a new fight, or a blow that has landed). */
 	reset(): void {
 		this.shown = 0;
 		this.group.visible = false;
@@ -88,9 +90,12 @@ export class ChargeGlow {
 		if (!this.group.visible) return;
 		this.group.position.copy(at);
 		const full = level >= 0.999 ? 1 : 0;
+		// (The beats are counted as they go by. Worked out as the time by how fast they come, they race as that
+		// quickens, the more so the longer the game's been on: the glow jumped about at random, every frame.)
+		this.beats += (this.hot ? 7 + 16 * v : 10 + 14 * v) * dt;
 		if (this.hot) {
 			// A beat that quickens as it charges; at full power a hard, uneven flicker on top.
-			const beat = 0.5 + 0.5 * Math.sin(this.time * (7 + 16 * v));
+			const beat = 0.5 + 0.5 * Math.sin(this.beats);
 			const flicker = full ? 0.85 + 0.3 * Math.abs(Math.sin(this.time * 53) * Math.sin(this.time * 31)) : 1;
 			const pulse = (0.82 + 0.28 * beat) * flicker;
 			this.core.scale.setScalar((0.16 + 0.26 * v) * pulse);
@@ -99,7 +104,7 @@ export class ChargeGlow {
 			this.haloMat.opacity = Math.min(1, (0.2 + 0.5 * v + 0.2 * full) * pulse);
 			return;
 		}
-		const pulse = 1 + 0.12 * Math.sin(this.time * (10 + 14 * v));
+		const pulse = 1 + 0.12 * Math.sin(this.beats);
 		this.core.scale.setScalar((0.6 + 0.9 * v) * pulse);
 		this.halo.scale.setScalar((0.5 + 1.4 * v) * pulse);
 		this.coreMat.opacity = 0.5 + 0.5 * v;

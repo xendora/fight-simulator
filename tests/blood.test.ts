@@ -30,6 +30,25 @@ describe("blood", () => {
 		expect(b.dropCount).toBe(3);
 	});
 
+	it("drops start clear of where the blow landed, which is the thing to see, and already on their way", () => {
+		const b = new Blood();
+		b.spill(at, 1, 0, 400, 0, random());
+		expect(b.dropCount).toBe(BLOOD.most);
+		for (let i = 0; i < b.dropCount; i++) {
+			const [x, y, z, vx, vy, vz] = b.drops.subarray(i * 8, i * 8 + 6) as unknown as [
+				number,
+				number,
+				number,
+				number,
+				number,
+				number,
+			];
+			const out = [x - at.x, y - at.y, z - at.z] as const;
+			expect(Math.hypot(...out)).toBeGreaterThan(0.07);
+			expect(out[0] * vx + out[1] * vy + out[2] * vz).toBeGreaterThan(0);
+		}
+	});
+
 	it("drops fly the way the blow pushed, fall, and every one leaves a stain where it lands", () => {
 		const b = new Blood();
 		const drops = b.spill(at, 1, 0, 80, 0, random());

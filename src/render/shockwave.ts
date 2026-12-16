@@ -10,6 +10,8 @@ const POOL = 3;
 const FADE = 0.18;
 /** How far below the hands it stands (to about the ground), metres. */
 const BELOW = 1.2;
+/** How much of it is left to see once it has gone over someone: they, not it, are the thing to see then. */
+const PAST = 0.15;
 /** Ripples: each is this share of the front's distance out, and this bright. */
 const RIPPLES: readonly (readonly [number, number])[] = [
 	[1, 1],
@@ -26,6 +28,9 @@ interface Shown {
 	speed: number;
 	power: number;
 	height: number;
+	/** Whose it is, and whether it has reached the one it was for. */
+	who: 0 | 1;
+	past: boolean;
 }
 
 /**
@@ -39,7 +44,9 @@ const strength = uniform(0).onObjectUpdate(({ object }) => (object?.userData.str
  * out from the hands the way they faced, spreading as it goes, with ripples
  * following the front, thinning as it runs out of strength. The simulation's
  * wave (`Sim.shockwaves`) is what hurls things; this is drawn where that is,
- * from the same numbers (the `clap` event's speed, reach and height).
+ * from the same numbers (the `clap` event's speed, reach and height). Where it
+ * hits someone it has mostly spent itself on them, and goes on thin: as strong
+ * as ever, they were lost in the light of it.
  *
  * Pooled: a few are built at the start and shown again, so a clap makes
  * nothing mid-fight.
@@ -92,17 +99,22 @@ export class Shockwaves {
 			mesh.renderOrder = 6;
 			mesh.userData.strength = 0;
 			this.group.add(mesh);
-			this.waves.push({ mesh, age: 0, life: 0, reach: 1, speed: 1, power: 0, height: 1 });
+			this.waves.push({ mesh, age: 0, life: 0, reach: 1, speed: 1, power: 0, height: 1, who: 0, past: false });
 		}
 	}
 
 	handle(events: readonly SimEvent[]): void {
 		for (const e of events) {
+			if (e.type === "hit" && e.move === "clap") {
+				for (const w of this.waves) if (w.who === e.attacker) w.past = true;
+			}
 			if (e.type !== "clap") continue;
 			// One that's free, or else the one furthest gone.
 			let w = this.waves.find((x) => !x.mesh.visible);
 			if (!w) w = this.waves.reduce((a, b) => (a.age / a.life > b.age / b.life ? a : b));
 			w.age = 0;
+			w.who = e.who;
+			w.past = false;
 			w.reach = e.reach;
 			w.speed = e.speed;
 			w.life = e.reach / e.speed;
@@ -135,7 +147,7 @@ export class Shockwaves {
 		const fade = w.age <= w.life ? 1 : Math.max(0, 1 - (w.age - w.life) / FADE);
 		// (Snaps in over the first few centimetres, so it doesn't start as a blob at the hands.)
 		const start = Math.min(1, out / 0.8);
-		w.mesh.userData.strength = (0.45 + 0.55 * w.power) * left * fade * start;
+		w.mesh.userData.strength = (0.45 + 0.55 * w.power) * left * fade * start * (w.past ? PAST : 1);
 	}
 
 	/** Show (or put away) one of them: for warming up, so its shader is built before a fight. */

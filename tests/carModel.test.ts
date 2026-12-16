@@ -2,14 +2,9 @@ import * as THREE from "three/webgpu";
 import { beforeAll, describe, expect, it } from "vitest";
 import { PROP_SPECS } from "../src/content/props";
 import { CarModel } from "../src/render/carModel";
+import { standInCanvas } from "./support/canvas";
 
-// The car's textures are drawn on a canvas; give Node a do-nothing one.
-beforeAll(() => {
-	const g = new Proxy({}, { get: () => () => ({ addColorStop: () => {} }), set: () => true });
-	(globalThis as { document?: unknown }).document = {
-		createElement: () => ({ width: 0, height: 0, getContext: () => g }),
-	};
-});
+beforeAll(standInCanvas);
 
 const half = PROP_SPECS.car.half;
 

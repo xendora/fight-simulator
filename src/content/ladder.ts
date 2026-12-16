@@ -1,5 +1,5 @@
 import { AI_LEVELS, type AiLevel, type AiStyle, type Difficulty } from "./ai";
-import { type FighterDef, type HeroLook, heroes } from "./fighters";
+import { type FighterDef, type HeroLook, heroes, type Smear } from "./fighters";
 
 /**
  * The ladder: a run of named opponents, each fighting their own way, from a
@@ -25,6 +25,8 @@ export interface Opponent {
 		accent: number;
 		cape: { color: number; lining: number };
 		gritty: { primary: number; secondary: number; accent: number; cape: { color: number; lining: number } };
+		/** What smears off a heavy blow of theirs. */
+		smear: Smear;
 	};
 	/** Rounds to win against them (the last of the ladder is best of three). */
 	rounds: number;
@@ -57,6 +59,7 @@ export const ROSTER: readonly Opponent[] = [
 				accent: 0xa89048,
 				cape: { color: 0x8a7238, lining: 0x3a2a12 },
 			},
+			smear: { on: 0xff5a1c, back: 0xb3123a, into: 0xffe04a },
 		},
 		rounds: 1,
 	},
@@ -78,6 +81,7 @@ export const ROSTER: readonly Opponent[] = [
 				accent: 0x4a8494,
 				cape: { color: 0x14161a, lining: 0x2e5660 },
 			},
+			smear: { on: 0x2fd0f0, back: 0xe6ebf5, into: 0x6a6cff },
 		},
 		rounds: 1,
 	},
@@ -103,6 +107,7 @@ export const ROSTER: readonly Opponent[] = [
 				accent: 0x9a9070,
 				cape: { color: 0x22241e, lining: 0x3a4228 },
 			},
+			smear: { on: 0x5fb33a, back: 0xd8934a, into: 0xcfe23c },
 		},
 		rounds: 1,
 	},
@@ -128,6 +133,7 @@ export const ROSTER: readonly Opponent[] = [
 				accent: 0x9e9a48,
 				cape: { color: 0x1a141a, lining: 0x3e2240 },
 			},
+			smear: { on: 0xa62fb4, back: 0xd8e02c, into: 0xff5fa2 },
 		},
 		rounds: 1,
 	},
@@ -153,6 +159,7 @@ export const ROSTER: readonly Opponent[] = [
 				accent: 0x4a6e98,
 				cape: { color: 0x3a5478, lining: 0x1a2438 },
 			},
+			smear: { on: 0x3f9bff, back: 0x6a3df0, into: 0xc4ecff },
 		},
 		rounds: 1,
 	},
@@ -174,6 +181,7 @@ export const ROSTER: readonly Opponent[] = [
 				accent: 0x9a3a30,
 				cape: { color: 0x222220, lining: 0x5a2420 },
 			},
+			smear: { on: 0xff3350, back: 0x7f95ad, into: 0xffa6b4 },
 		},
 		rounds: 1,
 	},
@@ -209,6 +217,7 @@ export const ROSTER: readonly Opponent[] = [
 				accent: 0x7a5aa0,
 				cape: { color: 0x0e0c10, lining: 0x4a3666 },
 			},
+			smear: { on: 0x7a5cff, back: 0x2fe0a8, into: 0xc9b4ff },
 		},
 		rounds: 2,
 		rival: true,
@@ -233,6 +242,7 @@ export function opponentDef(o: Opponent): FighterDef {
 		accent: c.accent,
 		cape: base.look.cape ? { ...base.look.cape, color: c.cape.color, lining: c.cape.lining } : undefined,
 		gritty: base.look.gritty ? { ...base.look.gritty, ...c.gritty } : undefined,
+		smear: c.smear,
 	};
 	return { ...base, name: o.name, look };
 }

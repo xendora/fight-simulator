@@ -37,11 +37,11 @@ export const HEAT = {
  *
  * It must never strobe: however fast the blows come, it flares up no more
  * than once every `rest` seconds (real ones), twice a second at the most; in
- * between, they only keep the ground lit. A picture that has just gone dark
- * for a heavy blow (see `Impact`) has had a flash of its own, so after that
- * it waits longer (`afterDark`). And indoors, where pale walls all round
- * throw it back, there's less of it. The player can turn it off with the
- * rest of the flashes (Options: "Impact flashes").
+ * between, they only keep the ground lit. The picture's negative, in a
+ * duel (see src/render/impact.ts), is a flash of its own, so after one of
+ * those it waits longer (`afterDark`). And indoors, where pale walls all
+ * round throw it back, there's less of it. The player can turn it off with
+ * the rest of the flashes (Options: "Impact flashes").
  */
 export const BLOW_LIGHT = {
 	bright: 8,

@@ -104,9 +104,9 @@ export interface DevSettings {
 	/** The view of a fight: from behind the player ("chase"), or from the side with both fighters framed. */
 	camera: "chase" | "side";
 	/**
-	 * Impact flashes: the picture gone dark for a frame as a heavy blow lets go (see render/impact.ts), the
-	 * light blows throw on the ground late in a fight (render/blowLight.ts), the comic look's speed lines, and a
-	 * duel's inverted frame. Off for anyone they're a danger or a bother to.
+	 * Impact flashes: a heavy blow knocking the colour out of the picture, and its negative in a duel (see
+	 * render/impact.ts), the light blows throw on the ground late in a fight (render/blowLight.ts), and the comic
+	 * look's speed lines and inverted frame. Off for anyone they're a danger or a bother to.
 	 */
 	flashes: boolean;
 	/** How the game looks (see render/look.ts): fixed for the page, changed by reloading it. */
@@ -479,7 +479,7 @@ export class App {
 				Object.assign(movie, { seconds: 0, koAt: null, winner: null, cued: -1, caption: null, over: false });
 				this.view.director.reset();
 			}
-			// A duel gives every blow its moment: a cut in close and a frame of flash (the director), and a hit-stop.
+			// A duel gives every blow its moment: a cut in close (the director), and a hit-stop.
 			const duel = movie?.scene.style === "duel";
 			this.view.director.cutting = CUTTING[duel ? "duel" : "action"];
 			this.slow.everyHit = duel ? MOVIE.hitStop : null;

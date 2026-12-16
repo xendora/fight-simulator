@@ -7,6 +7,7 @@ import type { Sim } from "../sim/sim";
 import type { Vec3 } from "../sim/vec";
 import { DamageNumbers } from "./damageNumbers";
 import { markSize } from "./fightCamera";
+import { OVER_FIGHTERS } from "./heroRig";
 import { heft } from "./impact";
 import { look } from "./look";
 
@@ -312,7 +313,7 @@ class Motes {
 			transparent: true,
 			depthWrite: false,
 			side: THREE.DoubleSide,
-			blending: glow ? THREE.AdditiveBlending : THREE.NormalBlending,
+			...(glow ? { blending: THREE.AdditiveBlending } : OVER_FIGHTERS),
 			// (Light added in the haze would light the haze: sparks keep their own colour.)
 			fog: !glow,
 		});
@@ -510,15 +511,10 @@ class Grit {
 	readonly puffs = new Motes(MAX_PUFFS, false);
 	/** What colour the ground is at a spot (null: there's nothing to ask). */
 	ground: ((x: number, z: number, out: THREE.Color) => THREE.Color) | null = null;
-	/** The camera's right and up, as of the last frame (a parry's ring of sparks lies across the view). */
-	private readonly right = new THREE.Vector3(1, 0, 0);
-	private readonly up = new THREE.Vector3(0, 1, 0);
 
 	update(dt: number, camera: THREE.Camera): void {
 		camera.updateMatrixWorld();
 		const e = camera.matrixWorld.elements;
-		this.right.set(e[0] as number, e[1] as number, e[2] as number);
-		this.up.set(e[4] as number, e[5] as number, e[6] as number);
 		this.glows.update(dt, e);
 		this.puffs.update(dt, e);
 	}
@@ -575,15 +571,26 @@ class Grit {
 	/**
 	 * Sparks or grit flying off a blow: thin, fast, short-lived streaks,
 	 * glancing back off what was hit and out to the sides (`dir` is the way
-	 * the blow went), from all over the spot it landed.
+	 * the blow went), from all over the spot it landed, or (`clear`) from so
+	 * far out from it, so that the spot itself can be seen. `back`: how much
+	 * more of them go back the way it came than any other way.
 	 */
-	sparks(at: Vec3, count: number, speed: number, hex: number, power: number, dir: Vec3 | null, life = 0.18): void {
+	sparks(
+		at: Vec3,
+		count: number,
+		speed: number,
+		hex: number,
+		power: number,
+		dir: Vec3 | null,
+		{ life = 0.18, clear = 0, back = 0.45 } = {},
+	): void {
 		for (let i = 0; i < count; i++) {
 			const m = this.mote(this.glows, at, hex, power * rnd(0.55, 1.15), 1, life * rnd(0.55, 1.3));
-			this.fling(m, speed * rnd(0.35, 1.1), dir, -0.45, 0.3);
-			m.x += rnd(-0.07, 0.07);
-			m.y += rnd(-0.07, 0.07);
-			m.z += rnd(-0.07, 0.07);
+			this.fling(m, speed * rnd(0.35, 1.1), dir, -back, 0.3);
+			const out = clear / (Math.hypot(m.vx, m.vy, m.vz) || 1);
+			m.x += rnd(-0.07, 0.07) + m.vx * out;
+			m.y += rnd(-0.07, 0.07) + m.vy * out;
+			m.z += rnd(-0.07, 0.07) + m.vz * out;
 			m.from = m.to = rnd(0.01, 0.02);
 			m.streak = rnd(0.015, 0.03);
 			m.fall = 16;
@@ -622,40 +629,37 @@ class Grit {
 		}
 	}
 
-	/** A blow landing: a flash, a spray of sparks and grit, and a little dust. Hotter and bigger for a counter. */
+	/**
+	 * A blow landing: a glint, a spray of sparks and grit, and a little dust. Hotter for a counter. However heavy it
+	 * is, none of it covers what landed, which is the thing to see: the glint is smaller than a fist and no brighter
+	 * for it (slow motion can hold it there for a third of a second), and the sparks start out clear of the spot.
+	 */
 	hit(at: Vec3, scale: number, dir: Vec3 | null, counter: boolean): void {
-		const heat = counter ? 1.5 : 1;
-		// (Small and gone at once: what landed is what there is to see.)
-		this.flash(at, 0.36 * scale * heat, counter ? 0xffc89a : 0xfff0d8, 2.6 * heat, 0.04 + 0.02 * scale);
-		this.sparks(at, Math.round((5 + 8 * scale) * heat), 6 + 6 * scale, counter ? 0xffa45c : 0xffd7a0, 3.5 * heat, dir);
+		const heat = counter ? 1.3 : 1;
+		this.flash(at, Math.min(0.1, 0.2 * scale), counter ? 0xffc89a : 0xfff0d8, 1.1 * heat, 0.04);
+		const clear = 0.12 + 0.1 * Math.min(1.5, scale);
+		const colour = counter ? 0xffa45c : 0xffd7a0;
+		this.sparks(at, Math.round((4 + 4 * scale) * heat), 5 + 4 * scale, colour, 2.4 * heat, dir, { life: 0.16, clear });
 		this.dust(at, Math.round(1 + 2 * scale), 0.6 * scale, 1.4, DUST, 0.45, 0.55);
 	}
 
 	/** A blow on a guard: duller, cooler sparks, and a dim flash. */
 	block(at: Vec3, scale: number, dir: Vec3 | null): void {
 		this.flash(at, 0.4 * scale, 0xcfd8e0, 1.1, 0.06);
-		this.sparks(at, Math.round(3 + 4 * scale), 3 + 4 * scale, 0xb9c2c8, 1.3, dir, 0.14);
+		this.sparks(at, Math.round(3 + 4 * scale), 3 + 4 * scale, 0xb9c2c8, 1.3, dir, { life: 0.14 });
 	}
 
-	/** A parry: a crisp bright flash (a small one: there's a face behind it) and a short ring of sparks across the view. */
-	parry(at: Vec3, scale: number): void {
-		this.flash(at, 0.55 * scale, 0xffffff, 4, 0.07);
-		this.flash(at, 0.25 * scale, 0xffffff, 8, 0.05);
-		const n = 18;
-		for (let i = 0; i < n; i++) {
-			const a = (i / n) * Math.PI * 2 + rnd(-0.08, 0.08);
-			const m = this.mote(this.glows, at, 0xfff3e2, 4.5, 1, rnd(0.1, 0.15));
-			const c = Math.cos(a);
-			const s = Math.sin(a);
-			const v = 10 * scale * rnd(0.85, 1.1);
-			m.vx = (this.right.x * c + this.up.x * s) * v;
-			m.vy = (this.right.y * c + this.up.y * s) * v;
-			m.vz = (this.right.z * c + this.up.z * s) * v;
-			m.from = m.to = 0.018;
-			m.streak = 0.03;
-			m.drag = 7;
-			m.near = 0.3;
-		}
+	/**
+	 * A parry: a hard white glint (a small one: there's a face behind it), and white-hot sparks struck off it, back at
+	 * whoever swung (`dir` is the way the blow was going).
+	 */
+	parry(at: Vec3, scale: number, dir: Vec3 | null): void {
+		this.flash(at, 0.1 + 0.06 * scale, 0xffffff, 6, 0.07);
+		this.sparks(at, Math.round(8 + 14 * scale), 7 + 7 * scale, 0xfff3e2, 4.5, dir, {
+			life: 0.16,
+			clear: 0.14,
+			back: 1,
+		});
 	}
 
 	/** A knockout: a heavy burst of dust from the ground up, and the blow's own sparks. */
@@ -934,6 +938,7 @@ export class Effects {
 	private readonly spareBursts = new Map<BurstStyle, Burst[]>();
 	private readonly spareMarks: Record<GroundMark["kind"], GroundMark[]> = { wave: [], crater: [] };
 	private shake = 0;
+	private still = false;
 	/** How near the camera is to the fight, as a share of its usual distance: from close in it's shaken less, to look the same. */
 	near = 1;
 	/**
@@ -979,9 +984,10 @@ export class Effects {
 		return this.blow;
 	}
 
-	/** An impact frame, or not: nothing but the two fighters in it, so no numbers over them. */
-	clearView(on: boolean): void {
-		this.numbers.group.visible = !on;
+	/** A blow to be seen (see impact.ts): no numbers over it (`clear`), and the picture not shaken (`still`). */
+	clearView(clear: boolean, still: boolean): void {
+		this.numbers.group.visible = !clear;
+		this.still = still;
 	}
 
 	handle(events: readonly SimEvent[], sim: Sim): void {
@@ -1032,14 +1038,15 @@ export class Effects {
 					break;
 				case "parry":
 					// (By how heavy a blow it turned: a jab's is a glint in the exchange, a full swing's rings.)
-					this.spawn(e.point, STYLES.parry, 0.35 + 0.65 * e.strength);
+					this.spawn(e.point, STYLES.parry, 0.35 + 0.65 * e.strength, this.way(sim, e.attacker, e.victim));
 					this.kick(0.03 + 0.17 * heft(e.strength));
 					if (e.strength >= ROLL.from) this.tilt(0.6, e.attacker === 0 ? -1 : 1);
 					break;
 				case "clash":
-					// Strike on strike: a flash where they meet and sparks thrown back at both of them, and off two
-					// heavy ones a ring of dust round their feet.
-					this.spawn(e.point, STYLES.parry, 0.4 + 0.4 * e.strength);
+					// Strike on strike: sparks thrown back at both of them, and off two heavy ones a ring of dust round
+					// their feet. (A parry's flash as well, but only in the comic look: in the other, what met is the
+					// thing to see.)
+					if (!this.grit) this.spawn(e.point, STYLES.parry, 0.4 + 0.4 * e.strength);
 					this.spawn(e.point, STYLES.hit, 0.25 + 0.8 * e.strength, this.way(sim, 0, 1));
 					this.spawn(e.point, STYLES.hit, 0.25 + 0.8 * e.strength, this.way(sim, 1, 0));
 					this.kick(0.04 + 0.45 * heft(e.strength));
@@ -1302,7 +1309,7 @@ export class Effects {
 				grit.block(at, scale, dir);
 				break;
 			case STYLES.parry:
-				grit.parry(at, scale);
+				grit.parry(at, scale, dir);
 				break;
 			case STYLES.ko:
 				grit.ko(at, at.y - 1.2);
@@ -1520,7 +1527,7 @@ export class Effects {
 			if (left < 0.01) this.roll = 0;
 			else camera.rotateZ(this.roll * left * Math.cos(ROLL.swing * this.rolled));
 		}
-		if (this.shake > 0.001 && dt > 0) {
+		if (this.shake > 0.001 && dt > 0 && !this.still) {
 			const s = this.shake * this.near;
 			camera.position.x += (Math.random() - 0.5) * s;
 			camera.position.y += (Math.random() - 0.5) * s;

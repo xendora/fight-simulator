@@ -2,30 +2,82 @@ import { bloom } from "three/addons/tsl/display/BloomNode.js";
 import { vignette } from "three/addons/tsl/display/CRT.js";
 import {
 	cdl,
+	exp,
+	Fn,
 	float,
 	fract,
+	If,
 	luminance,
-	max,
 	mix,
 	pass,
 	rand,
 	renderOutput,
+	screenSize,
 	smoothstep,
 	time,
 	uniform,
 	uv,
+	vec2,
 	vec3,
 	vec4,
 } from "three/tsl";
 import * as THREE from "three/webgpu";
+import type { Smear } from "../content/fighters";
+import { FIGHTER } from "./heroRig";
 import { type Look, look } from "./look";
 
 type GradeSettings = NonNullable<Look["grade"]>;
 
-/** How bright a body is lit for an impact frame (linear): well past the brightest thing in a fight, sparks and fire too. */
-export const LIT = 60;
-/** And what's left of everything else (a tint, as it's seen on the screen). */
-const EMBER = vec3(0.42, 0.15, 0.09);
+/** What a heavy blow does to the picture, as it is this frame (see impact.ts). */
+export interface Struck {
+	/** Where on the picture it landed: 0..1 from the top left. */
+	x: number;
+	y: number;
+	/** How big things are there: how much of the picture's height a metre takes up. */
+	metre: number;
+	/** The way it went, across the picture and down it (a unit long), and how far what smears off it reaches (1: as usual). */
+	wayX: number;
+	wayY: number;
+	reach: number;
+	/** What colours smear off the two of them. */
+	colours: Smear;
+	/** How far the colour has gone (0: it's all there, 1: black and white). */
+	drained: number;
+	/** Gone out of the whole picture, or only round the blow. */
+	whole: boolean;
+	/** White and black, the other way round, as a negative is. */
+	negative: boolean;
+}
+
+/** How the picture looks with the colour gone. */
+const STRUCK = {
+	/**
+	 * One colour smears off the two of them the way the blow went, and another the way it came from, fading out over so
+	 * far (metres, but never more than so much of the picture's height). It's all behind them: they're as sharp as ever.
+	 */
+	smear: 0.39,
+	most: 0.055,
+	/** How strong it is round a heavy blow, and when it's the whole picture. */
+	tint: [0.8, 1] as const,
+	/** The first fades into the third between here and here (how much of the smear is left there): near them it's all the first. */
+	into: [0.22, 0.78] as const,
+	/**
+	 * And it's as strong as ever till there's no more than this left, so that what it fades into is seen for the colour
+	 * it is: thin over a dark street, gold is brown.
+	 */
+	holds: 0.62,
+	/** How many places along a smear are looked at. */
+	steps: 8,
+	/** What's as dark as this is black, and as light as this is white (as seen on the screen): the street, and the two of them. */
+	street: [0.05, 0.66] as const,
+	them: [0.02, 0.46] as const,
+	/** How much of its light the street keeps, when it's the whole picture, near the blow and far from it (metres). */
+	near: 0.66,
+	far: 0.4,
+	out: 5,
+	/** How far round the blow the colour goes, when it isn't (metres). */
+	round: 1.9,
+};
 
 /**
  * What happens to the picture after the scene is drawn, in a look that
@@ -36,7 +88,8 @@ const EMBER = vec3(0.42, 0.15, 0.09);
  *
  * A heavy blow jolts the picture for a moment, as it would a camera held
  * close to it: the colours part at the edges of the frame (the lens), the
- * exposure kicks up, and the frame closes in (see `blowLanded`).
+ * exposure kicks up, and the frame closes in (see `blowLanded`). The heaviest
+ * knock the colour out of it (`struck`).
  *
  * Two pipelines are built, with bloom and without (for the lowest graphics
  * setting): switching between them builds nothing, as both are drawn in
@@ -53,8 +106,19 @@ export class Grade {
 	private readonly blow: { value: number };
 	/** The jolt of a heavy blow, 0..1: the colours parting and the exposure kick. Dies away quicker. */
 	private readonly jolt: { value: number };
-	/** An impact frame (see impact.ts), 0 or 1: the picture dark but for whoever is lit up (`LIT`). */
-	private readonly eclipse: { value: number };
+	/** What a heavy blow is doing to the picture (see `Struck`), `whole` and `negative` each 0 or 1. */
+	private readonly blown: {
+		from: { value: THREE.Vector2 };
+		metre: { value: number };
+		way: { value: THREE.Vector2 };
+		reach: { value: number };
+		on: { value: THREE.Vector3 };
+		back: { value: THREE.Vector3 };
+		into: { value: THREE.Vector3 };
+		drained: { value: number };
+		whole: { value: number };
+		negative: { value: number };
+	};
 
 	constructor(renderer: THREE.WebGPURenderer, scene: THREE.Scene, camera: THREE.Camera, g: GradeSettings) {
 		const scenePass = pass(scene, camera);
@@ -71,8 +135,19 @@ export class Grade {
 		this.blow = blow;
 		const jolt = uniform(0);
 		this.jolt = jolt;
-		const eclipse = uniform(0);
-		this.eclipse = eclipse;
+		const blown = {
+			from: uniform(new THREE.Vector2(0.5, 0.5)),
+			metre: uniform(0.2),
+			way: uniform(new THREE.Vector2(1, 0)),
+			reach: uniform(1),
+			on: uniform(new THREE.Vector3()),
+			back: uniform(new THREE.Vector3()),
+			into: uniform(new THREE.Vector3()),
+			drained: uniform(0),
+			whole: uniform(0),
+			negative: uniform(0),
+		};
+		this.blown = blown;
 		const darken = uniform(look().overlays.hitDarken);
 		const grain = uniform(g.grain);
 		this.grain = grain;
@@ -91,12 +166,52 @@ export class Grade {
 			const noise = rand(fract(uv().add(time.mul(0.731)))).sub(0.5);
 			const mid = float(1).sub(luminance(framed).sub(0.5).abs().mul(1.6)).max(0.25);
 			const shown = framed.add(noise.mul(grain).mul(mid));
-			// An impact frame: what's lit past anything the scene has is white, and the rest sinks to a dull ember.
-			// (From the scene as it was drawn, without the bloom: that would make one great white ball of them.)
-			const lit = smoothstep(LIT * 0.3, LIT * 0.6, max(color.r, color.g, color.b));
-			const bare = luminance(color.rgb);
-			const ember = vec3(bare.div(bare.add(1))).mul(EMBER);
-			return vec4(mix(shown, mix(ember, vec3(0.97, 0.94, 0.9), lit), eclipse), 1);
+
+			// (Skipped altogether but for the moment a heavy blow has.)
+			return Fn(() => {
+				const out = vec3(shown).toVar();
+				If(blown.drained.greaterThan(0), () => {
+					out.assign(struck(shown, noise.mul(grain)));
+				});
+				return vec4(out, 1);
+			})();
+		};
+
+		/** The picture with the colour knocked out of it: from the scene without its bloom, so that it's crisp. */
+		const struck = (shown: THREE.Node<"vec3">, speck: THREE.Node<"float">) => {
+			const scene = color.sample(uv());
+			const them = who(scene.a);
+			const l = luminance(renderOutput(vec4(scene.rgb, 1), renderer.toneMapping, THREE.SRGBColorSpace).rgb);
+			const black = mix(STRUCK.street[0], STRUCK.them[0], them);
+			const tone = smoothstep(black, mix(STRUCK.street[1], STRUCK.them[1], them), l);
+			// The two of them as light as they are; the street, where it's the whole picture, falling away into the dark.
+			const tall = vec2(screenSize.y.div(screenSize.x), 1);
+			const metres = uv().sub(blown.from).div(tall).length().div(blown.metre);
+			const street = mix(1, mix(STRUCK.far, STRUCK.near, exp(metres.div(STRUCK.out).pow(2).negate())), blown.whole);
+			const grey = tone.mul(mix(street, 1, them));
+			const plain = vec3(mix(grey, float(1).sub(grey), blown.negative));
+			// The smears: how much of the way along one is a fighter, so less the further off them. (Looked at a little
+			// out of step from one pixel to the next: grain, not bands.)
+			const along = blown.way.mul(blown.metre.mul(STRUCK.smear).min(STRUCK.most)).mul(blown.reach).mul(tall);
+			const jitter = rand(uv().mul(1.7));
+			const smear = (way: 1 | -1) => {
+				let sum: THREE.Node<"float"> = float(0);
+				for (let i = 0; i < STRUCK.steps; i++) {
+					const at = uv().add(along.mul(jitter.add(i).mul(way / STRUCK.steps)));
+					sum = sum.add(who(color.sample(at).a));
+				}
+				return sum.div(STRUCK.steps).mul(float(1).sub(them));
+			};
+			const strength = mix(STRUCK.tint[0], STRUCK.tint[1], blown.whole);
+			const ahead = smear(-1);
+			const front = mix(blown.into, blown.on, smoothstep(STRUCK.into[0], STRUCK.into[1], ahead));
+			const tinted = mix(
+				mix(plain, blown.back, smear(1).mul(strength)),
+				front,
+				smoothstep(0, STRUCK.holds, ahead).mul(strength),
+			);
+			const round = smoothstep(STRUCK.round, STRUCK.round * 0.5, metres);
+			return mix(shown, tinted.add(speck), blown.drained.mul(mix(round, 1, blown.whole)));
 		};
 
 		// The lens: red and blue drawn a little out of line with green, further out toward the edges of the
@@ -134,9 +249,20 @@ export class Grade {
 		this.jolt.value = Math.max(this.jolt.value, Math.min(1, strength));
 	}
 
-	/** An impact frame, or not (call each frame). */
-	goDark(on: boolean): void {
-		this.eclipse.value = on ? 1 : 0;
+	/** What a heavy blow is doing to the picture, or nothing (call each frame, with where it is on the picture now). */
+	struck(s: Readonly<Struck> | null): void {
+		const blown = this.blown;
+		blown.drained.value = s?.drained ?? 0;
+		if (!s) return;
+		blown.from.value.set(s.x, s.y);
+		blown.metre.value = s.metre;
+		blown.way.value.set(s.wayX, s.wayY);
+		blown.reach.value = s.reach;
+		asSeen(s.colours.on, blown.on.value);
+		asSeen(s.colours.back, blown.back.value);
+		asSeen(s.colours.into, blown.into.value);
+		blown.whole.value = s.whole ? 1 : 0;
+		blown.negative.value = s.negative ? 1 : 0;
 	}
 
 	/** Ease the blow's darkening and jolt back (call each frame with the game's seconds). */
@@ -150,6 +276,16 @@ export class Grade {
 		this.bloomOn = high;
 		this.grain.value = high ? grain : grain * 0.5;
 	}
+}
+
+/** A colour (sRGB hex) as the grade has it, which works on the picture as it's seen. */
+function asSeen(hex: number, out: THREE.Vector3): void {
+	out.set((hex >> 16) & 255, (hex >> 8) & 255, hex & 255).divideScalar(255);
+}
+
+/** Is this one of the fighters, by the alpha they're drawn with (0..1: see `FIGHTER`)? */
+function who(alpha: THREE.Node<"float">): THREE.Node<"float"> {
+	return smoothstep(0.2, 0.8, alpha.sub(1).div(FIGHTER - 1));
 }
 
 /** How hard a blow jolts the picture, at its strongest. */
