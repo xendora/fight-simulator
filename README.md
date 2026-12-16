@@ -42,7 +42,7 @@ N is the thunderclap: arms flung wide, then the hands driven together, and a wal
 
 The tear, the thunderclap and the super hurl each have to rest before the next: 2½ seconds for a tear, 6 for a clap (2½ if you were hit out of it), 10 for a super hurl, from when you let go. Three icons under each health bar show them: dark and sweeping round with the seconds left while one rests, lit when it's ready. The super hurl's also fills with the SUPER bar, and stays locked until that is full.
 
-Light blows don't stop anyone: they flow one into the next. A heavy one holds you both on the contact for a moment, the picture goes dark for a single frame with the two of you lit in it, and then they're gone. (Impact flashes in Options turns that frame off.)
+Light blows don't stop anyone: they flow one into the next. A heavy one knocks the colour out of the two of you as it lands and smears the striker's own colours off the way it went: sideways for a straight blow, up for an uppercut, down for an overhead, further the harder it was. It holds you both on the contact for a moment, and then they're gone. A knockout takes the colour out of the whole street, in red, blue and gold. (Impact flashes in Options turns that off.)
 
 A fight builds as it goes. Its first blows are only blows. As health runs down on either side, each one drives dust out from under your feet, then throws light on the ground in the colour of whoever struck it, then makes the stones jump; by the end a heavy one cracks the paving where you stand. They sound heavier too, and the later rounds of a match start out hotter than the first. It's only to look at and to hear: no blow does more for it. (The light goes by Impact flashes too, and never flares more than twice a second.)
 

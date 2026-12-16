@@ -1,12 +1,29 @@
 /** Shapes for the generated chest emblem. */
 export type Emblem = "chevron" | "diamond";
 
+/**
+ * The three colours that smear off the two of them when someone lands a
+ * heavy blow (see `Grade.struck`): the way it went, the way it came from, and
+ * what the first fades into as it trails away. (That one is a neighbour of
+ * the first, or near white: far apart, they go muddy where they meet.)
+ */
+export interface Smear {
+	on: number;
+	back: number;
+	into: number;
+}
+
+/** A knockout's, whoever lands it: red into gold, and blue behind. Nobody else has these. */
+export const KNOCKOUT_SMEAR: Smear = { on: 0xea1714, back: 0x1947f7, into: 0xffb71f };
+
 /** How a hero looks. The simulation never reads this. */
 export interface HeroLook {
 	primary: number;
 	secondary: number;
 	accent: number;
 	skin: number;
+	/** What smears off a heavy blow of theirs: it's how you tell whose it was. */
+	smear: Smear;
 	emblem: Emblem;
 	/** Width of the body relative to a standard build (1 = standard). */
 	bulk: number;
@@ -71,6 +88,8 @@ export function heroes(): [FighterDef, FighterDef] {
 				secondary: 0x16323a,
 				accent: 0xf2b632,
 				skin: 0xd9a07a,
+				// Teal into deep blue, and gold behind.
+				smear: { on: 0x14c4bd, back: 0xf7b22a, into: 0x2a5cff },
 				emblem: "chevron",
 				bulk: 0.92,
 				// Long and light: it streams out behind a hero who's always moving.
@@ -105,6 +124,8 @@ export function heroes(): [FighterDef, FighterDef] {
 				secondary: 0x2b2e35,
 				accent: 0xe8e2d0,
 				skin: 0x8d5a3b,
+				// Red into ember, and bone behind.
+				smear: { on: 0xe8231a, back: 0xe9dcc0, into: 0xff8f1f },
 				emblem: "diamond",
 				bulk: 1.15,
 				// Short and heavy: a mantle to the small of the back.

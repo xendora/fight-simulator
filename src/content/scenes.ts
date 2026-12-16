@@ -146,8 +146,8 @@ export interface Scene {
 	damage: number;
 	/**
 	 * How it's shot and sounds: "action" (the default) is the game's own sound and a director
-	 * that cuts in on what matters; "duel" gives every blow its moment (a cut in close, a frame
-	 * of flash, a hit-stop) and a film's sound (see `SoundStyle` in `src/audio/movieSound.ts`).
+	 * that cuts in on what matters; "duel" gives every blow its moment (a cut in close, the
+	 * colour gone, a hit-stop) and a film's sound (see `SoundStyle` in `src/audio/movieSound.ts`).
 	 */
 	style?: "action" | "duel";
 	/** How many people are about in the street (else as many as in a match). */

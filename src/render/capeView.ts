@@ -1,6 +1,6 @@
 import * as THREE from "three/webgpu";
 import { CAPE_COLS, CAPE_ROWS, type Cape } from "../anim/cape";
-import { bodyMaterial } from "./heroRig";
+import { asFighter, bodyMaterial } from "./heroRig";
 
 /**
  * A cape, drawn: one sheet of cloth whose corners follow the simulated
@@ -9,7 +9,6 @@ import { bodyMaterial } from "./heroRig";
  */
 export class CapeView {
 	readonly mesh: THREE.Mesh;
-	private readonly cloth: readonly ReturnType<typeof bodyMaterial>[];
 	private readonly position: THREE.BufferAttribute;
 
 	constructor(
@@ -60,22 +59,13 @@ export class CapeView {
 			authored,
 			surface: { kind: "cloth", tile: 6, roughness: [0.6, 0.85], relief: 0.2, variation: 0.25, cavity: 0.3 },
 		});
-		this.mesh = new THREE.Mesh(geo, outer);
+		this.mesh = new THREE.Mesh(geo, asFighter(outer));
 		this.mesh.name = "cape";
 		this.mesh.castShadow = true;
 		this.mesh.frustumCulled = false;
-		const back = new THREE.Mesh(geo, inner);
+		const back = new THREE.Mesh(geo, asFighter(inner));
 		back.frustumCulled = false;
 		this.mesh.add(back);
-		this.cloth = [outer, inner];
-	}
-
-	/** Lit up, as the body it's on is (see `HeroRig.flash`); 0 turns it off. */
-	flash(amount: number): void {
-		for (const m of this.cloth) {
-			m.emissive.setHex(0xffffff);
-			m.emissiveIntensity = amount;
-		}
 	}
 
 	/** Copy the cloth's points in. */

@@ -3,6 +3,7 @@ import { MOVIE, type Shot, type ShotKind } from "../content/scenes";
 import type { SimEvent } from "../sim/events";
 import type { Vec3 } from "../sim/vec";
 import type { Sight } from "./fightCamera";
+import { IMPACTS, type ImpactStyle } from "./impact";
 
 /** Where a shot puts the camera: where it is, what it looks at, how wide it sees (degrees), and its tilt (radians). */
 export interface Framing {
@@ -95,10 +96,8 @@ export interface Cutting {
 	wideShot: ShotKind;
 	wideFor: number;
 	minShot: number;
-	/** A blow this heavy (or a counter, or the knockout) is a frame or two of flash: the picture inverted. */
-	flashFrom: number;
-	/** How long a flash is (real seconds: two frames of a film). */
-	flashFor: number;
+	/** What heavy blows do to the picture (see impact.ts). */
+	impacts: ImpactStyle;
 	/** Metres the camera shakes for a blow of full strength (0: not at all). */
 	shake: number;
 }
@@ -122,16 +121,15 @@ export const CUTTING: Record<"action" | "duel", Cutting> = {
 		wideShot: "wide",
 		wideFor: DIRECTING.wideFor,
 		minShot: DIRECTING.minShot,
-		flashFrom: Number.POSITIVE_INFINITY,
-		flashFor: 0,
+		impacts: IMPACTS.fight,
 		shake: 0.04,
 	},
 	/**
 	 * A duel, after the hand-drawn ones it follows: exchanges side-on and far
 	 * back, so every move reads; every blow that counts cut in on from a foot
-	 * away, a frame of the picture inverted as it lands, and back out; long
-	 * shots held in between (the stand-offs are the script's). Shots run about
-	 * half a second in an exchange, as there.
+	 * away, the last of an exchange in black and white and a frame of the other
+	 * way round, and back out; long shots held in between (the stand-offs are
+	 * the script's). Shots run about half a second in an exchange, as there.
 	 */
 	duel: {
 		lengths: [3.4, 2.4, 4.2, 2.8],
@@ -151,8 +149,7 @@ export const CUTTING: Record<"action" | "duel", Cutting> = {
 		wideShot: "vista",
 		wideFor: 2.6,
 		minShot: 0.35,
-		flashFrom: 0.62,
-		flashFor: 0.07,
+		impacts: IMPACTS.duel,
 		shake: 0.12,
 	},
 };
@@ -542,12 +539,6 @@ export class Director {
 	private sinceAction = Number.POSITIVE_INFINITY;
 	/** How it cuts (see CUTTING). */
 	cutting: Cutting = CUTTING.action;
-	/** Seconds left of a flash: the picture inverted, a frame or two as a blow lands (see `Cutting.flashFrom`). */
-	flash = 0;
-	/** It flashes blows itself, in the style it's cutting in. */
-	get flashes(): boolean {
-		return this.cutting.flashFor > 0;
-	}
 
 	/** How hard the picture is shaking (metres), and the time it shakes by. */
 	private shaking = 0;
@@ -586,7 +577,6 @@ export class Director {
 		this.ended = false;
 		this.cuts = 0;
 		this.snap = true;
-		this.flash = 0;
 		this.shaking = 0;
 		this.clock = 0;
 		this.sinceAction = Number.POSITIVE_INFINITY;
@@ -629,12 +619,7 @@ export class Director {
 					lens: this.cutting.impactLens,
 				});
 			}
-			if (e.type === "hit" && e.damage > 0) {
-				this.shaking = Math.max(this.shaking, this.cutting.shake * e.strength);
-				if (e.strength >= this.cutting.flashFrom || (e.counter && this.cutting.flashFor > 0))
-					this.flash = this.cutting.flashFor;
-			}
-			if (e.type === "ko") this.flash = this.cutting.flashFor * 2;
+			if (e.type === "hit" && e.damage > 0) this.shaking = Math.max(this.shaking, this.cutting.shake * e.strength);
 			if (e.type === "ko") {
 				this.ended = true;
 				this.cut({ kind: "orbit", on: e.victim, hold: Number.POSITIVE_INFINITY, scripted: false });
@@ -690,14 +675,16 @@ export class Director {
 		this.pending = next;
 	}
 
-	/** Place the camera for this frame. `dt`: real seconds (the camera moves at its own pace in slow motion). */
-	update(camera: PerspectiveCamera, s: Readonly<Subjects>, dt: number): void {
+	/**
+	 * Place the camera for this frame. `dt`: real seconds (the camera moves at its own pace in slow motion).
+	 * `still`: the picture's held still for a blow to be seen (see impact.ts): the shake waits.
+	 */
+	update(camera: PerspectiveCamera, s: Readonly<Subjects>, dt: number, still = false): void {
 		this.since += dt;
 		this.sinceImpact += dt;
 		this.clock += dt;
 		this.sinceAction += dt;
-		this.flash = Math.max(0, this.flash - dt);
-		this.shaking *= Math.exp(-9 * dt);
+		if (!still) this.shaking *= Math.exp(-9 * dt);
 		const take = this.take;
 		if (take) take.t += dt;
 		// Behind someone flying for as long as they fly, and a moment after.
@@ -743,7 +730,7 @@ export class Director {
 		placeClear(placed, this.sight);
 		Object.assign(this.eye, placed.eye);
 		// A blow shakes the picture (a few centimetres, gone in a moment).
-		const a = this.shaking;
+		const a = still ? 0 : this.shaking;
 		const c = this.clock;
 		const jx = a * (Math.sin(c * 71) + 0.6 * Math.sin(c * 43 + 1)) * 0.6;
 		const jy = a * (Math.sin(c * 59 + 2) + 0.6 * Math.sin(c * 37)) * 0.6;

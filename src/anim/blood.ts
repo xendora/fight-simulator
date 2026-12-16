@@ -14,6 +14,8 @@ export const BLOOD = {
 	maxDrops: 180,
 	maxStains: 1500,
 	gravity: 20,
+	/** They start this far along their way (metres), clear of where the blow landed: that's the thing to see. */
+	clear: 0.18,
 	/** A blow worth this much damage or more also leaves a pool where they stood. */
 	poolFrom: 90,
 	/** Someone killed lies in a pool about this far across (metres), made of this many stains run together. */
@@ -64,12 +66,16 @@ export class Blood {
 			const o = this.dropCount++ * DROP;
 			const along = 1.5 + random() * (3 + 5 * hard);
 			const across = (random() - 0.5) * 4;
-			this.drops[o] = point.x + (random() - 0.5) * 0.1;
-			this.drops[o + 1] = Math.max(floor + 0.05, point.y + (random() - 0.5) * 0.15);
-			this.drops[o + 2] = point.z + (random() - 0.5) * 0.1;
-			this.drops[o + 3] = dirX * along - dirZ * across;
-			this.drops[o + 4] = 1 + random() * (2.5 + 2.5 * hard);
-			this.drops[o + 5] = dirZ * along + dirX * across;
+			const vx = dirX * along - dirZ * across;
+			const vy = 1 + random() * (2.5 + 2.5 * hard);
+			const vz = dirZ * along + dirX * across;
+			const out = BLOOD.clear / Math.hypot(vx, vy, vz);
+			this.drops[o] = point.x + (random() - 0.5) * 0.1 + vx * out;
+			this.drops[o + 1] = Math.max(floor + 0.05, point.y + (random() - 0.5) * 0.15 + vy * out);
+			this.drops[o + 2] = point.z + (random() - 0.5) * 0.1 + vz * out;
+			this.drops[o + 3] = vx;
+			this.drops[o + 4] = vy;
+			this.drops[o + 5] = vz;
 			this.drops[o + 6] = 0.022 + random() * (0.03 + 0.03 * hard);
 			this.drops[o + 7] = floor;
 		}

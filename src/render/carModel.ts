@@ -16,6 +16,7 @@ import {
 } from "three/tsl";
 import * as THREE from "three/webgpu";
 import type { Vec3 } from "../sim/vec";
+import { OVER_FIGHTERS } from "./heroRig";
 import { look, muted } from "./look";
 import { INKS, inked, outline } from "./outline";
 import { surfaceNodes } from "./surfaces";
@@ -634,7 +635,13 @@ export class CarModel {
 		const sprite =
 			this.sparePuffs.pop() ??
 			new THREE.Sprite(
-				new THREE.SpriteMaterial({ map: smokeTexture(), transparent: true, depthWrite: false, opacity: 0.75 }),
+				new THREE.SpriteMaterial({
+					map: smokeTexture(),
+					transparent: true,
+					depthWrite: false,
+					opacity: 0.75,
+					...OVER_FIGHTERS,
+				}),
 			);
 		sprite.visible = true;
 		// Flames while it burns (bright, and gone quickly); smoke otherwise.

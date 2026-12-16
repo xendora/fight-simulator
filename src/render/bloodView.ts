@@ -1,6 +1,7 @@
 import * as THREE from "three/webgpu";
 import { BLOOD, type Blood, STAIN } from "../anim/blood";
 import type { Terrain } from "../anim/terrain";
+import { asFighter } from "./heroRig";
 import { look } from "./look";
 
 /** A splash of blood as seen from above: a ragged blot with a few spots thrown off it. Drawn once. */
@@ -40,6 +41,10 @@ function splatTexture(): THREE.CanvasTexture {
 	return tex;
 }
 
+const UP = new THREE.Vector3(0, 1, 0);
+/** A drop in the air: how big it's drawn (as a share of its size), how much longer for each m/s it's going, and at the most. */
+const DRAWN = { size: 0.46, out: 0.3, most: 2.2 };
+
 /**
  * Blood, drawn: the drops in the air and the stains on the ground, each one
  * instanced mesh for all of them (so thousands of stains cost one draw
@@ -70,10 +75,12 @@ export class BloodView {
 			polygonOffset: true,
 			polygonOffsetFactor: -3,
 		};
+		// (In the air it's still part of whoever it came off: what a heavy blow smears off them goes behind it too, not
+		// over it, where it would cover what landed.)
 		this.drops = new THREE.InstancedMesh(
 			new THREE.SphereGeometry(1, 6, 5),
 			gore.lit
-				? new THREE.MeshStandardMaterial({ color: gore.drop, roughness: gore.roughness })
+				? asFighter(new THREE.MeshStandardNodeMaterial({ color: gore.drop, roughness: gore.roughness }))
 				: new THREE.MeshBasicMaterial({ color: gore.drop }),
 			BLOOD.maxDrops,
 		);
@@ -103,9 +110,19 @@ export class BloodView {
 		const d = b.drops;
 		for (let i = 0; i < b.dropCount; i++) {
 			const o = i * 8;
-			const size = d[o + 6] as number;
-			this.m.makeScale(size, size, size);
-			this.m.setPosition(d[o] as number, d[o + 1] as number, d[o + 2] as number);
+			const size = (d[o + 6] as number) * DRAWN.size;
+			// Drawn out along the way it's flying, and as much thinner: flung, not a ball.
+			this.v.set(d[o + 3] as number, d[o + 4] as number, d[o + 5] as number);
+			const speed = this.v.length();
+			const long = 1 + Math.min(DRAWN.most, speed * DRAWN.out);
+			if (speed > 0.01) this.q.setFromUnitVectors(UP, this.v.divideScalar(speed));
+			else this.q.identity();
+			const thin = size / Math.sqrt(long);
+			this.m.compose(
+				this.v.set(d[o] as number, d[o + 1] as number, d[o + 2] as number),
+				this.q,
+				this.s.set(thin, size * long, thin),
+			);
 			this.drops.setMatrixAt(i, this.m);
 		}
 		if (b.dropCount === 0) {

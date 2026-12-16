@@ -1,4 +1,4 @@
-import type { FighterDef, HeroLook } from "./fighters";
+import type { FighterDef, HeroLook, Smear } from "./fighters";
 
 /**
  * Suits a player can earn for their hero: new colours for the suit and the
@@ -35,6 +35,8 @@ export interface Suit {
 		accent: number;
 		cape: { color: number; lining: number };
 		gritty: { primary: number; secondary: number; accent: number; cape: { color: number; lining: number } };
+		/** What smears off a heavy blow in it. (Never the other hero's: they may be who it's landing on.) */
+		smear: Smear;
 	};
 }
 
@@ -56,6 +58,7 @@ export const SUITS: readonly Suit[] = [
 				accent: 0xb0703f,
 				cape: { color: 0x84522c, lining: 0x3a2214 },
 			},
+			smear: { on: 0x4a5cff, back: 0xff8a3d, into: 0xa06aff },
 		},
 	},
 	{
@@ -74,6 +77,7 @@ export const SUITS: readonly Suit[] = [
 				accent: 0x8e3a30,
 				cape: { color: 0x6e2a24, lining: 0x2e1210 },
 			},
+			smear: { on: 0xf1e9dc, back: 0x6f93b8, into: 0xff9a4a },
 		},
 	},
 	{
@@ -92,6 +96,7 @@ export const SUITS: readonly Suit[] = [
 				accent: 0xb09a60,
 				cape: { color: 0x8a7444, lining: 0x3a301a },
 			},
+			smear: { on: 0xffd34a, back: 0xe85a8a, into: 0xffa07a },
 		},
 	},
 	{ id: "basalt", hero: "Basalt", name: "Standard", unlock: { kind: "start" } },
@@ -111,6 +116,7 @@ export const SUITS: readonly Suit[] = [
 				accent: 0xa8582a,
 				cape: { color: 0x241814, lining: 0x6a3018 },
 			},
+			smear: { on: 0xff7a1a, back: 0xb8b2c4, into: 0xffd36a },
 		},
 	},
 	{
@@ -129,6 +135,7 @@ export const SUITS: readonly Suit[] = [
 				accent: 0x8e7444,
 				cape: { color: 0x22201c, lining: 0x2e4a40 },
 			},
+			smear: { on: 0xf08a34, back: 0x3fae8c, into: 0xffd27a },
 		},
 	},
 	{
@@ -147,6 +154,7 @@ export const SUITS: readonly Suit[] = [
 				accent: 0xaea795,
 				cape: { color: 0x1a1d22, lining: 0x46546a },
 			},
+			smear: { on: 0x8c8ff0, back: 0xe8dcc0, into: 0xcfd4ff },
 		},
 	},
 	{
@@ -165,6 +173,7 @@ export const SUITS: readonly Suit[] = [
 				accent: 0xa88a40,
 				cape: { color: 0x7e6630, lining: 0x302610 },
 			},
+			smear: { on: 0xffc93a, back: 0x8a3fa0, into: 0xfff0a8 },
 		},
 	},
 ];
@@ -197,6 +206,7 @@ export function wearing(def: FighterDef, suit: Suit | undefined): FighterDef {
 					cape: c.gritty.cape,
 				}
 			: undefined,
+		smear: c.smear,
 	};
 	return { ...def, look };
 }

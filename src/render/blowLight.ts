@@ -30,7 +30,7 @@ export class Flare {
 		return true;
 	}
 
-	/** The picture has just gone dark for a blow: that was a flash too. */
+	/** The picture's turned to its negative for a blow (see impact.ts): that's a flash too. */
 	darkened(): void {
 		this.rest = Math.max(this.rest, BLOW_LIGHT.afterDark);
 	}

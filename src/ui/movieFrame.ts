@@ -11,7 +11,7 @@ export interface MovieCard {
 	/** When the knockout came (null: not yet), and the winner's name. */
 	koAt: number | null;
 	winner: string | null;
-	/** A blow landing: the picture inverted, for a frame or two. */
+	/** A big blow, in a look that can't draw its own flash (see `GameView.inverted`): the picture inverted. */
 	flash: boolean;
 }
 
@@ -26,7 +26,7 @@ export function movieCard(app: App): MovieCard | null {
 		caption: m.caption,
 		koAt: m.koAt,
 		winner: m.winner === null ? null : (app.sim.fighters[m.winner]?.def.name ?? null),
-		flash: app.settings.flashes && app.view.director.flash > 0,
+		flash: app.view.inverted,
 	};
 }
 

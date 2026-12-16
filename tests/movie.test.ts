@@ -1,9 +1,11 @@
+import { PerspectiveCamera, type Vector3 } from "three/webgpu";
 import { afterEach, describe, expect, it } from "vitest";
 import { cityArena } from "../src/content/city";
 import { heroes } from "../src/content/fighters";
 import { MOVIE, SCENES, type Scene, SHOT_KINDS } from "../src/content/scenes";
 import { muxMp4, readBoxes } from "../src/movie/mp4";
-import { type Blocker, blockedAlong, frameShot, placeClear } from "../src/render/director";
+import { type Blocker, blockedAlong, CUTTING, Director, frameShot, placeClear } from "../src/render/director";
+import { IMPACTS, Impact } from "../src/render/impact";
 import { Choreography, checkScene } from "../src/sim/ai/choreographer";
 import type { SimEvent } from "../src/sim/events";
 import { Sim } from "../src/sim/sim";
@@ -151,6 +153,87 @@ describe("the director", () => {
 		expect(close(near.look, near.eye)).toBe(1);
 		expect(near.eye.x).toBe(7);
 		expect(near.eye.y).toBeGreaterThan(1.5);
+	});
+});
+
+describe("a duel's heaviest blows", () => {
+	const TICK = 1 / 60;
+
+	it("turn the whole picture white and black a few times in the film: the last of an exchange, and the knockout", async () => {
+		const scene = SCENES.find((s) => s.style === "duel") as Scene;
+		const { events, koTick } = await play(scene);
+		const impact = new Impact();
+		impact.style = CUTTING.duel.impacts;
+		const white: number[] = [];
+		for (let tick = 0; tick <= koTick + 30; tick++) {
+			for (const e of events) {
+				if (e.tick !== tick) continue;
+				if (e.type === "ko") impact.landed({ victim: e.victim, weight: 1, move: "ko", ko: true });
+				// (What counts as the last of an exchange, as `GameView.handleWorld` has it.)
+				else if (e.type === "hit" && e.damage > 0) {
+					const last = e.ender === true && e.combo >= 2 && e.strength >= 0.7;
+					impact.landed({ victim: e.victim, weight: e.strength, move: e.move, at: e.point, last, counter: e.counter });
+				}
+			}
+			const before = impact.negatives;
+			impact.update(TICK, () => false);
+			if (impact.negatives > before) white.push(tick);
+		}
+		// (Not for every blow that counts: there are as many again that only take the colour from round them.)
+		expect(white.length).toBeGreaterThanOrEqual(4);
+		expect(white.length).toBeLessThanOrEqual(8);
+		expect(impact.moments).toBeGreaterThan(white.length + 3);
+		expect(white.at(-1) as number).toBeGreaterThan(koTick);
+		// (A good way apart, all of them. Real time runs no faster than the ticks do.)
+		for (let k = 1; k < white.length; k++)
+			expect(((white[k] as number) - (white[k - 1] as number)) * TICK).toBeGreaterThan(1);
+	}, 120_000);
+
+	it("are the duel's own: the other style's are a fight's", () => {
+		expect(CUTTING.duel.impacts).toBe(IMPACTS.duel);
+		expect(CUTTING.action.impacts).toBe(IMPACTS.fight);
+	});
+
+	it("the camera's held still for one to be seen, and shaken by it after", () => {
+		const director = new Director();
+		director.reset();
+		director.cutting = CUTTING.duel;
+		const camera = new PerspectiveCamera(50, 16 / 9, 0.1, 500);
+		const subjects = {
+			feet: [
+				{ x: -0.6, y: 0, z: 0 },
+				{ x: 0.6, y: 0, z: 0 },
+			] as [Vec3, Vec3],
+			height: [1.8, 1.9] as [number, number],
+			flying: [null, null] as [null, null],
+		};
+		const frame = (still: boolean) => {
+			director.update(camera, subjects, TICK, still);
+			return camera.position.clone();
+		};
+		for (let f = 0; f < 30; f++) frame(false);
+		const hit: SimEvent = {
+			type: "hit",
+			tick: 0,
+			attacker: 0,
+			victim: 1,
+			move: "hook",
+			damage: 40,
+			counter: false,
+			launch: false,
+			combo: 2,
+			comboDamage: 80,
+			point: { x: 0.4, y: 1.5, z: 0 },
+			strength: 1,
+			ender: true,
+		};
+		director.handle([hit]);
+		const moves = (eyes: Vector3[]) => eyes.slice(1).map((eye, k) => eye.distanceTo(eyes[k] as Vector3));
+		const held = Array.from({ length: 6 }, () => frame(true));
+		expect(Math.max(...moves(held))).toBeLessThan(0.005);
+		// (Centimetres, once it's back.)
+		const after = [held.at(-1) as Vector3, ...Array.from({ length: 4 }, () => frame(false))];
+		expect(Math.max(...moves(after))).toBeGreaterThan(0.02);
 	});
 });
 

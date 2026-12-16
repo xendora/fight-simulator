@@ -14,7 +14,6 @@ import { type FighterState, fullJumpTicks } from "../sim/fighter";
 import { angleDelta } from "../sim/vec";
 import { CapeView } from "./capeView";
 import { ChargeGlow } from "./chargeGlow";
-import { LIT } from "./grade";
 import { HeroRig } from "./heroRig";
 import { look } from "./look";
 import { StunStars } from "./stunStars";
@@ -128,7 +127,6 @@ export class FighterView {
 		this.frameDt = 0;
 		this.rig.root.scale.setScalar(bodyScale(state.def));
 		this.rig.flash(0);
-		this.light(false);
 		this.rig.clearWounds();
 		this.rig.grime = 0;
 		this.joints.settled = false;
@@ -141,8 +139,11 @@ export class FighterView {
 		this.cape?.reset();
 	}
 
-	/** Place the body between the last two ticks; alpha 0 = previous tick, 1 = latest. */
-	update(state: Readonly<FighterState>, alpha: number, dt: number): void {
+	/**
+	 * Place the body between the last two ticks; alpha 0 = previous tick, 1 = latest. `still`: the picture's held
+	 * still for a blow to be seen (see impact.ts), so it doesn't shudder.
+	 */
+	update(state: Readonly<FighterState>, alpha: number, dt: number, still = false): void {
 		const p = state.prevPos;
 		const c = state.pos;
 		const root = this.rig.root;
@@ -155,7 +156,7 @@ export class FighterView {
 
 		// Shudder along the blow while frozen in hit-stop.
 		const hit = state.lastHit;
-		if (state.hitStop > 0 && hit) {
+		if (state.hitStop > 0 && hit && !still) {
 			this.shakeFrame++;
 			const s = (this.shakeFrame % 2 === 0 ? 1 : -1) * 0.05 * hit.strength;
 			root.position.x += hit.dirX * s;
@@ -191,23 +192,16 @@ export class FighterView {
 		this.rig.flash(flashing ? sting.bodyFlash : 0, sting.bodyFlashColor);
 	}
 
-	private litUp = false;
-
-	/**
-	 * Lit white all over, cape and all, for an impact frame (see impact.ts), so far past white that the
-	 * grade can tell them from everything else in the picture. Call each frame, after `update`.
-	 */
-	light(on: boolean): void {
-		// (Every frame of it: `update` has just given the body its own flash.)
-		if (on) this.rig.light(LIT);
-		else if (this.litUp) this.rig.light(0);
-		if (on !== this.litUp) this.capeView?.flash(on ? LIT : 0);
-		this.litUp = on;
-	}
-
 	/** Light on what strikes (a fist, foot, elbow, knee, the head or a shoulder) while charging, and through the swing of a charged strike. */
 	private updateGlow(state: Readonly<FighterState>, dt: number): void {
 		const a = state.action;
+		// (What was gathered has all gone into the blow that has just landed, or been knocked out of them. Left to fade
+		// there, and that as slowly as the blow slows time, it would hide what landed.)
+		if (state.hitStop > 0 || (a.kind === "attack" && a.connected)) {
+			this.glow.reset();
+			this.glowL.reset();
+			return;
+		}
 		let level = 0;
 		if (state.jumpCharge > 0) {
 			// Power gathering at the feet for a big jump.
@@ -218,7 +212,7 @@ export class FighterView {
 			this.rig.localPosition("fistL", this.glowAt).add(this.rig.localPosition("fistR", this.va)).multiplyScalar(0.5);
 		} else if (a.kind === "attack" && a.move) {
 			if (a.charging) level = Math.min(1, (a.charge ?? 0) / CHARGE.max);
-			else if (a.power !== undefined && !a.connected) level = Math.max(0.35, a.power);
+			else if (a.power !== undefined) level = Math.max(0.35, a.power);
 			// (Fading out, it stays where the limb last was.)
 			if (level > 0) this.rig.localPosition(strikingLimb(a.move as MoveId), this.glowAt);
 		}
