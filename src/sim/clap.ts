@@ -1,7 +1,7 @@
 import { DAMAGE, strengthOf, units } from "../content/damage";
 import { bodyScale } from "../content/fighters";
 import { CLAP, range } from "../content/power";
-import { type CombatContext, hurt, isInFront, isInvulnerable } from "./combat";
+import { type CombatContext, hurt, isInFront, outOfTheWay } from "./combat";
 import { centreOffset, type FighterState, forwardOf, freeAction, setAction } from "./fighter";
 import { tearing } from "./tear";
 import type { Vec3 } from "./vec";
@@ -137,7 +137,7 @@ export function letClap(f: FighterState, ctx: CombatContext): Wave | null {
  * whether it threw them (so whatever they were carrying is dropped).
  */
 export function clapHits(g: FighterState, v: FighterState, w: Readonly<Wave>, d: number, ctx: CombatContext): boolean {
-	if (isInvulnerable(v) || tearing(v)) return false;
+	if (outOfTheWay(v) || tearing(v)) return false;
 	let dx = v.pos.x - w.x;
 	let dz = v.pos.z - w.z;
 	const flat = Math.hypot(dx, dz);

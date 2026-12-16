@@ -1,14 +1,14 @@
 import { bodyScale } from "../content/fighters";
 import { SPRINT } from "../content/flow";
 import { DRIVE, PLUMMET, SUPER_HURL, smashPath, throwArc } from "../content/grabs";
-import { MOVES, type MoveId } from "../content/moves";
+import { LIGHT_STOP, MOVES, type MoveId } from "../content/moves";
 import { CHARGE, CLAP, POUNCE, STOMP, TEAR } from "../content/power";
 import { THROW } from "../content/props";
 import { type ActionKind, type FighterState, fullJumpTicks } from "../sim/fighter";
 import { DT } from "../sim/time";
 import { ALONG_DIVE, GRAB_ANIMS, type Key, type Limb, MOVE_ANIMS, sampleKeys, strikingLimb } from "./moveAnims";
 import { clonePose, copyPose, lerpPose, type P3, type Pose } from "./pose";
-import { POSES } from "./poses";
+import { mirror, POSES } from "./poses";
 import { BODY, type Joints, newJoints, solveSkeleton } from "./skeleton";
 
 /** Distance covered in one full running cycle (two steps), standard body. */
@@ -22,6 +22,11 @@ const FOLLOW: Partial<Record<ActionKind, number>> = {
 	hitstun: 45,
 	launched: 30,
 	stunned: 40,
+	deflected: 45,
+	duck: 42,
+	dash: 40,
+	recover: 34,
+	roll: 40,
 	guard: 30,
 	blockstun: 40,
 	free: 16,
@@ -137,6 +142,10 @@ const STRIKING: ReadonlySet<ActionKind> = new Set<ActionKind>([
 	"hitstun",
 	"launched",
 	"stunned",
+	"deflected",
+	"duck",
+	"recover",
+	"roll",
 	"blockstun",
 	"guard",
 	"parryWhiff",
@@ -170,6 +179,7 @@ const shortestTurn = (a: number, b: number) => ((((b - a) % 360) + 540) % 360) -
  */
 function onPath(a: FighterState["action"]): boolean {
 	if (a.kind === "held") return a.finish === "throw" || a.finish === "legSmash";
+	if (a.kind === "recover" || a.kind === "roll") return true;
 	return a.kind === "launched" || (a.kind === "knockdown" && a.frame < 16);
 }
 
@@ -181,6 +191,54 @@ function caughtStill(f: Readonly<FighterState>): boolean {
 	const a = f.action;
 	return a.kind === "launched" && a.landKind === "plummet" && f.hitStop > 0 && a.frame === 0;
 }
+
+/**
+ * A body curled up and rolling along the ground, as a ball this round (its radius, standard body, m), its
+ * middle this far above and in front of the hips as the pose stands upright. So at any tilt on the way over,
+ * how high the hips are is worked out from the tilt (`rollHips`), and it's always the body's own back on the
+ * ground.
+ */
+const BALL = { round: 0.45, up: 0.17, front: 0.27 } as const;
+const rollHips = (pitch: number) => BALL.round - BALL.up * Math.cos(pitch * DEG) + BALL.front * Math.sin(pitch * DEG);
+/** The shares of a roll by which it's over (the feet under it again), and by which they start to stand up out of the skid. */
+const ROLL_OVER = 0.6;
+const ROLL_STAND = 0.68;
+/** Tipped back less than this as they land (degrees), they aren't rolling over, only sliding: caught up with in so many frames. */
+const ROLL_FROM = -42;
+const ROLL_CATCH = 7;
+/** The fastest the body drops to the ground as a roll starts (m a frame). */
+const ROLL_DROP = 0.12;
+/** The poses of a right arm and a right leg knocked aside. */
+const ASIDE = {
+	armL: POSES.armAside,
+	armR: mirror(POSES.armAside),
+	legL: POSES.legAside,
+	legR: mirror(POSES.legAside),
+};
+
+/** A dash's other foot forward, and how many frames each bound of one lasts. */
+const DASH_OTHER = mirror(POSES.dash);
+const DASH_BOUND = 13;
+/** A strike out of a dash comes up out of it over this many frames, the last of them a frame before it's out. */
+const DASH_UP = 6;
+
+/** Getting up: curl up, sit up on the hands, roll onto a hand and knee, kneel pushing on the knee, stand. (By share of the time it takes.) */
+const CLIMB_UP: readonly (readonly [number, Pose])[] = [
+	[0, POSES.down],
+	[0.13, POSES.getupCurl],
+	[0.3, POSES.getupSit],
+	[0.52, POSES.getupRoll],
+	[0.76, POSES.getupKneel],
+	[1, POSES.guard],
+];
+/** Or springing up off their back in one go: up onto the shoulders, the legs whipped over, and down into a crouch. */
+const SPRING_UP: readonly (readonly [number, Pose])[] = [
+	[0, POSES.down],
+	[0.3, POSES.springLoad],
+	[0.56, POSES.springArch],
+	[0.76, POSES.land],
+	[1, POSES.guard],
+];
 
 /** A plummet's grip: the hands this far either side of where it took hold (m), let go of over this many frames of the drive. */
 const PLUMMET_HANDS = 0.17;
@@ -229,6 +287,8 @@ export class Animator {
 	/** The action last seen, and the body's tilt when the current flight began (a juggle carries on from it). */
 	private seenAction: FighterState["action"] | null = null;
 	private flightFrom = 0;
+	/** And how far it was lifted (or lowered) as the action began. */
+	private liftFrom = 0;
 	/** Down from a throw: the body's tilt and lift as it met the floor. */
 	private landFrom: [number, number] | null = null;
 	private landFor = 0;
@@ -295,12 +355,17 @@ export class Animator {
 		// A throw's path is already smooth; following it loosely would just lag behind it.
 		// (Not while still frozen on the blow that sent them flying: see `struckStill`.)
 		const exact = onPath(f.action) && !this.struckStill(f) && !caughtStill(f);
-		const k = exact ? 60 : (FOLLOW[f.action.kind] ?? 20);
+		// (Turning over, in the air or along the ground, the turn is the path's; curling up for it isn't.)
+		const over = f.action.kind === "recover" || f.action.kind === "roll";
+		const k = exact && !over ? 60 : (FOLLOW[f.action.kind] ?? 20);
 		// A strike started out of another (a string, a cancel) or from standing eases into its
 		// wind-up over its first frames: the whole body setting off at full rate in one frame is a jolt.
+		// (So does dropping into a duck or a dash, and coming up out of a dash into whatever it's for.)
 		if (f.action !== this.easedFor) {
+			const into = f.action.kind;
+			const eased = (into === "attack" && !exact) || into === "duck" || into === "dash";
+			this.easeIn = eased || this.easedFor?.kind === "dash" ? 0 : STRIKE_EASE;
 			this.easedFor = f.action;
-			this.easeIn = f.action.kind === "attack" && !exact ? 0 : STRIKE_EASE;
 		}
 		this.easeIn = Math.min(STRIKE_EASE, this.easeIn + dt);
 		const share = (1 - Math.exp(-k * dt)) * (this.easeIn / STRIKE_EASE);
@@ -318,7 +383,7 @@ export class Animator {
 		// (Driven down from a plummet, the tilt and drop are the path's, but the arms and legs are thrown
 		// about by it no faster than any: the floor can be only a few frames off.)
 		const plummeting = f.action.kind === "launched" && f.action.landKind === "plummet";
-		if (dt > 0 && (!exact || plummeting)) {
+		if (dt > 0 && (!exact || plummeting || over)) {
 			for (const key of LIMITED) {
 				const o = this.out[key];
 				const was = this.was[key];
@@ -340,6 +405,8 @@ export class Animator {
 			// height over to the pose and back on the same tick), so they're never smoothed.
 			this.pitchNow = this.pitchTo;
 			this.out.lift = this.target.lift;
+			// (Rolling, where the hips are goes with it: between them that's how high the body is.)
+			if (over) for (let i = 0; i < 3; i++) this.out.hip[i] = this.target.hip[i] as number;
 		}
 		// Keep the running angles small (whole turns make no difference to the body).
 		const turns = Math.round(this.spinTo / 360) * 360;
@@ -370,6 +437,7 @@ export class Animator {
 			this.blows = 0;
 			this.seenAction = a;
 			this.flightFrom = this.out.bodyPitch;
+			this.liftFrom = this.out.lift;
 		}
 		switch (a.kind) {
 			case "free":
@@ -386,6 +454,14 @@ export class Animator {
 					at = a.charging ? wind : Math.max(frame, wind);
 				}
 				this.keyed(keys, at);
+				if (a.dashed && !a.connected) {
+					// Out of a dash: flat out still until the blow is nearly there, then up into it. (Not its turn,
+					// if it's one that spins: that takes the time it takes.)
+					const spin = t.spin;
+					const up = (frame - MOVES[a.move as MoveId].startup + DASH_UP) / (DASH_UP - 1);
+					if (up < 1) lerpPose(t, POSES.dash, t, smooth(Math.max(0, up)));
+					t.spin = spin;
+				}
 				const along = ALONG_DIVE[a.move as MoveId];
 				if (along) this.alongDive(f, along.lead, along.pitch);
 				if (a.strikeAt && a.connected) this.reachContact(f, a, frame, dt);
@@ -706,20 +782,80 @@ export class Animator {
 			}
 			case "getup": {
 				const p = a.duration > 0 ? frame / a.duration : 1;
-				// Curl up, sit up on the hands, roll onto a hand and knee, kneel pushing on the knee, stand.
-				const stages: [number, Pose][] = [
-					[0, POSES.down],
-					[0.13, POSES.getupCurl],
-					[0.3, POSES.getupSit],
-					[0.52, POSES.getupRoll],
-					[0.76, POSES.getupKneel],
-					[1, POSES.guard],
-				];
+				const stages = a.spring ? SPRING_UP : CLIMB_UP;
 				let i = 1;
 				while (i < stages.length - 1 && p > (stages[i] as [number, Pose])[0]) i++;
 				const [p0, a0] = stages[i - 1] as [number, Pose];
 				const [p1, a1] = stages[i] as [number, Pose];
 				lerpPose(t, a0, a1, smooth(Math.min(1, Math.max(0, (p - p0) / (p1 - p0)))));
+				break;
+			}
+			case "recover": {
+				// Knocked flying, and turning it over: on round backward the way they were tipping, curled up tight,
+				// then opening out with the feet reaching for the ground.
+				const p = a.duration > 0 ? Math.min(1, frame / a.duration) : 1;
+				const from = this.flightFrom > 0 ? this.flightFrom - 360 : this.flightFrom;
+				lerpPose(t, POSES.launched, POSES.flipTuck, smooth(Math.min(1, p / 0.25)));
+				lerpPose(t, t, POSES.jumpFall, smooth(Math.max(0, Math.min(1, (p - 0.6) / 0.4))));
+				t.bodyPitch = from + (-360 - from) * smooth(p);
+				t.lift = this.liftFrom * (1 - smooth(Math.min(1, p / 0.5)));
+				break;
+			}
+			case "roll": {
+				// Down from a flight, and over backward along the ground curled up, as a ball; the feet come under
+				// them still sliding, low and wide with a hand down; and up into guard.
+				const p = a.duration > 0 ? Math.min(1, frame / a.duration) : 1;
+				const from = this.flightFrom > 0 ? this.flightFrom - 360 : this.flightFrom;
+				if (from > ROLL_FROM) {
+					// Hardly off their feet: no going over, just the skid, from however they came down.
+					const k = smooth(Math.min(1, (frame + 1) / ROLL_CATCH));
+					copyPose(t, POSES.skid);
+					if (p > ROLL_STAND) lerpPose(t, t, POSES.guard, smooth((p - ROLL_STAND) / (1 - ROLL_STAND)));
+					t.bodyPitch = from * (1 - k);
+					t.lift = this.liftFrom * (1 - k);
+					break;
+				}
+				const pitch = from + (-360 - from) * smooth(Math.min(1, p / ROLL_OVER));
+				lerpPose(t, POSES.down, POSES.flipTuck, smooth(Math.min(1, p / 0.28)));
+				t.bodyPitch = pitch;
+				// (Down onto the ground no faster than a body drops.)
+				const drop = rollHips(pitch) - t.hip[1] - this.liftFrom;
+				const most = ROLL_DROP * (frame + 1);
+				t.lift = this.liftFrom + Math.max(-most, Math.min(most, drop));
+				const feet = smooth(Math.max(0, Math.min(1, (p - ROLL_OVER * 0.66) / (ROLL_OVER * 0.5))));
+				lerpPose(t, t, POSES.skid, feet);
+				t.bodyPitch = pitch + (-360 - pitch) * feet;
+				// (Right way up again: a whole turn is none.)
+				if (feet >= 1) t.bodyPitch = 0;
+				if (p > ROLL_STAND) lerpPose(t, t, POSES.guard, smooth((p - ROLL_STAND) / (1 - ROLL_STAND)));
+				break;
+			}
+			case "duck": {
+				// Straight down under it, and up again at the end.
+				const p = a.duration > 0 ? Math.min(1, frame / a.duration) : 1;
+				lerpPose(t, POSES.duck, POSES.guard, smooth(Math.max(0, (p - 0.72) / 0.28)));
+				break;
+			}
+			case "deflected": {
+				// The arm or leg it struck with knocked aside, the body turned after it; then gathering itself.
+				const p = a.duration > 0 ? Math.min(1, frame / a.duration) : 1;
+				const limb = a.move ? strikingLimb(a.move) : "fistL";
+				const leg = limb.startsWith("foot") || limb.startsWith("knee");
+				const aside = ASIDE[`${leg ? "leg" : "arm"}${limb.endsWith("R") ? "R" : "L"}`];
+				lerpPose(t, aside, POSES.guard, smooth(Math.max(0, (p - 0.5) / 0.5)));
+				break;
+			}
+			case "dash": {
+				// Flat out along the ground. A long one goes from foot to foot, changing over as each bound starts.
+				const bound = Math.floor(frame / DASH_BOUND);
+				const [from, to] = bound % 2 === 0 ? [DASH_OTHER, POSES.dash] : [POSES.dash, DASH_OTHER];
+				const k = bound === 0 ? frame / 6 : (frame / DASH_BOUND - bound) * 1.3;
+				if (bound === 0) copyPose(t, to);
+				else lerpPose(t, from, to, smooth(Math.min(1, k)));
+				// (The arms swing down past the hips on their way, not through the shoulders.)
+				const down = 0.32 * Math.sin(Math.PI * Math.min(1, k));
+				if (bound > 0) t.handL[1] -= down;
+				t.handR[1] -= down;
 				break;
 			}
 			case "dodge": {
@@ -926,8 +1062,10 @@ export class Animator {
 			limb = this.blowLimb;
 			w = f.hitStop > 0 ? 1 : Math.max(0, 1 - (frame - this.blowAt) / BLOW_FADE);
 		} else {
-			const end = move.startup + move.active + 2;
-			w = f.hitStop > 0 || frame <= end ? 1 : Math.max(0, 1 - (frame - end) / CONTACT_FADE);
+			// (A light strike is on the spot only while it's out, and straight back.)
+			const light = move.hitStop <= LIGHT_STOP;
+			const end = move.startup + move.active + (light ? -1 : 2);
+			w = f.hitStop > 0 || frame <= end ? 1 : Math.max(0, 1 - (frame - end) / (light ? BLOW_FADE : CONTACT_FADE));
 		}
 		if (w <= 0) return;
 		const dive = move.air === true && move.dive !== undefined;

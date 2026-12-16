@@ -1,6 +1,6 @@
 import { FLOW } from "../content/flow";
 import { CLINCH, FINISHES, GRAB, type GrabFinish, grabFrames, HIP_THROW, PLUMMET } from "../content/grabs";
-import { MOVES, type MoveDef, type MoveId, type StrikePart, totalFrames } from "../content/moves";
+import { LIGHT_STOP, MOVES, type MoveDef, type MoveId, type StrikePart, totalFrames } from "../content/moves";
 import type { V } from "./ik";
 import { POSES, type PoseName } from "./poses";
 import { type Joints, newJoints, solveSkeleton } from "./skeleton";
@@ -8,14 +8,21 @@ import { type Joints, newJoints, solveSkeleton } from "./skeleton";
 /** A pose to reach by a given frame of the move. */
 export type Key = readonly [frame: number, pose: PoseName];
 
-/** The usual strike: wind up, snap to the hit, hold it, return to guard. */
+/**
+ * The usual strike: wind up, snap to the hit, hold it, return to guard. A
+ * light one (see `LIGHT_STOP`) isn't held: it snaps straight back, and is
+ * well on its way home by the time the next of a string sets off.
+ */
 function strike(m: MoveDef, wind: PoseName, hit: PoseName, end: PoseName = hit): Key[] {
+	const done = m.startup + m.active - 1;
+	const light = m.hitStop <= LIGHT_STOP;
 	return [
 		[0, "guard"],
 		[Math.max(1, m.startup - 3), wind],
 		[m.startup, hit],
-		[m.startup + m.active - 1, end],
-		[m.startup + m.active + Math.floor(m.recovery / 3), end],
+		[done, end],
+		...(light ? [] : [[done + 1 + Math.floor(m.recovery / 3), end] as const]),
+		[light ? done + Math.ceil(m.recovery * 0.75) : totalFrames(m), "guard"],
 		[totalFrames(m), "guard"],
 	];
 }

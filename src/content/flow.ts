@@ -10,6 +10,12 @@ export const FLOW = {
 	 * would have run, so a combo has to be made of different things.
 	 */
 	recoverOnHit: 0.4,
+	/**
+	 * But no sooner than this many frames after it landed: for that long, at least, the next press carries
+	 * its string on. (A light blow hardly freezes anyone, and without this its string would have to be
+	 * pressed faster than people press.)
+	 */
+	stringFor: 13,
 	/** A dodge cuts a strike's recovery short: at once after a hit, after this share of it otherwise. */
 	dodgeOutOnMiss: 0.55,
 	/** Frames of a dodge before a strike or grab can come out of it (a dash attack). */
@@ -29,8 +35,112 @@ export const FLOW = {
 	 */
 	comboDecay: 0.05,
 	comboFloor: 0.5,
-	/** Lying knocked down (and no longer sliding): pressing anything after this many frames gets up at once. */
+	/**
+	 * Lying knocked down (and no longer sliding): pressing anything after this many frames springs them up
+	 * off their back at once (see RECOVER.spring).
+	 */
 	quickRise: 14,
+} as const;
+
+/**
+ * Getting back into it. Knocked flying, Dodge (or Jump) turns the tumble into
+ * a flip, and they come out of it upright in the air, free to fight; too low
+ * for that, or down before they can, and it's a roll as they land, straight
+ * back onto their feet. The press is remembered through the flight, so it can
+ * be made early. Flat on their back, any press springs them up.
+ *
+ * Not out of everything: a throw, a blow that drives them into the ground
+ * (`MoveDef.pins`), or a wall that dazed them puts them on their back whatever
+ * they press. From there it's the spring up.
+ */
+export const RECOVER = {
+	/** Frames into a flight before it can be turned over: every blow in the air starts it again, so a quick follow-up still catches them. */
+	after: 24,
+	/** How far above the ground they last stood on they must be to flip (metres): lower than that, it waits for the landing. */
+	height: 0.7,
+	/** The flip: how long, and for how much of it nothing can touch them (frames). */
+	flip: {
+		frames: 18,
+		safe: 12,
+		/** What's left of the speed they were flying at, the lift it gives them, and how fast the stick carries them (m/s). */
+		keeps: 0.4,
+		lift: 6,
+		drift: 5,
+		/** Frames after it that Dodge does nothing in the air: someone mashing their way out of a flight isn't asking to stomp. */
+		calm: 18,
+	},
+	/** The roll on landing. */
+	roll: {
+		frames: 24,
+		safe: 16,
+		/**
+		 * It carries on the way they were going, at this share of the speed, but no slower and no faster than
+		 * these (m/s), slowing all the while: from a hard knock, a long skid.
+		 */
+		keeps: 0.85,
+		speed: [4.5, 13] as const,
+		/** The stick away from the opponent takes it up to this much further; toward them, that much less far. */
+		steer: 0.6,
+	},
+	/** Springing up off their back: how long it takes (untouchable throughout, as getting up always is). */
+	spring: 22,
+} as const;
+
+/**
+ * A parry turns the strike aside and leaves whoever threw it open for a
+ * moment: the heavier the blow, the longer. The one who parried is free at
+ * once, to strike into it. Late in it the one turned aside can get a guard
+ * up, and so parry what comes back.
+ *
+ * Behind a guard, a fresh press of Block parries the next blow if it comes in
+ * time. Someone being hit can do it too, but once a combo: Block, timed to
+ * meet the next blow of the string, turns that one aside.
+ */
+export const PARRY = {
+	/** Frames left open, from the lightest blow there is to the heaviest. */
+	open: [14, 44] as const,
+	/** The freeze as it's turned aside, the same. */
+	stop: [3, 10] as const,
+	/** The share of that after which they can guard. */
+	guardFrom: 0.65,
+	/** How fast the two come apart (m/s). */
+	apart: 1.5,
+	/** In the middle of being hit: frames a press of Block waits for the next blow. */
+	reeling: 7,
+} as const;
+
+/**
+ * Ducking: Dodge with the stick let go, on the ground. They drop where they
+ * stand, under punches and high kicks; a strike to the body, a sweep, an
+ * overhead coming down or a grab catches them. A strike can come straight up
+ * out of it.
+ */
+export const DUCK = {
+	frames: 20,
+	/** Frames [from, to) they're low enough. */
+	low: [2, 15] as const,
+	/** Frames before a strike or a grab can come out of it. */
+	strikeFrom: 8,
+	/** A strike this high (metres above the feet it's thrown from, standard body) goes over them. */
+	under: 1.25,
+} as const;
+
+/**
+ * Strikes that meet: both on their feet, face to face, and about as heavy as
+ * each other, thrown so nearly together that neither got there first. Neither
+ * lands; both are knocked back a little, and either can carry straight on.
+ */
+export const CLASH = {
+	/** The second strike comes out within this many frames of the first reaching them. */
+	window: 4,
+	/** The most one can outweigh the other (as `strengthOf`, 0 to 1): past that, the heavier goes through. */
+	even: 0.35,
+	/** How far short of reaching the second may be and still meet the first (metres), and how far above or below it. */
+	slack: 0.25,
+	level: 0.6,
+	/** The freeze, and how hard they're thrown apart (m/s), from the lightest to the heaviest. */
+	stop: [4, 12] as const,
+	apart: [1.5, 5] as const,
 } as const;
 
 /**
@@ -58,6 +168,48 @@ export const SPRINT = {
 	floors: 0.75,
 	/** Frames after the run ends that a strike still carries it. */
 	keep: 14,
+} as const;
+
+/**
+ * Dashing in: Dodge tapped with the stick toward an opponent out of reach.
+ * (Held on, it comes out of the dodge at a sprint, as it always has.) A burst
+ * straight at them, all the way to arm's length, leaning after them if they
+ * move but not round a sidestep. A strike pressed on the way is thrown in
+ * time to land as they get there; a grab waits for it; anything that gets
+ * them out of it (a guard, a jump, a dodge) comes at once. Nothing protects
+ * them from the other fighter on the way: running into a strike is a
+ * counter-hit. (From things, a blast or a thrown car, they're as safe as the
+ * dodge would have kept them: see `outOfTheWay`.) Not through anything: with
+ * a wall or a car between, it's only a dodge.
+ */
+export const DASH = {
+	/** How fast, in their own run (22 to 26 m/s for the heroes there are), and the frames it takes to get up to it from a dodge's speed. */
+	speed: 3,
+	ramp: 4,
+	/** Let go of within this many frames, it was a tap. */
+	tap: 12,
+	/** From nearer than this a dodge gets there by itself; and this is as far as one carries (metres). */
+	from: 3,
+	most: 13,
+	/** How squarely the stick points at them (cosine). */
+	toward: 0.8,
+	/** Where it stops: this far off them (metres between centres)... */
+	stop: 1.25,
+	/** ...easing up over the last of it: no faster than this (m/s) and so much more for each metre still to go. */
+	ease: { at: 4, each: 15 },
+	/**
+	 * Their weight stops with the strike: what they have left of the dash (m/s) once it lands, or misses. What
+	 * it lands on takes the rest: shoved back by so much more (m/s).
+	 */
+	after: { landed: 3, missed: 9 },
+	shove: 2.5,
+	/** What has to be clear all the way: this far either side of the line, at these heights off the ground (metres). */
+	clear: { side: 0.32, heights: [0.35, 1.05] },
+	/** How far it turns after them (radians a frame), and how far off its line they have to be for it to have lost them (cosine). */
+	lean: 0.035,
+	lost: 0.6,
+	/** Frames off balance, having gone past them or run into something. */
+	stumble: 14,
 } as const;
 
 /**

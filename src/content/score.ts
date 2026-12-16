@@ -18,8 +18,11 @@ export const SCORE = {
 	damage: 1,
 	/** Each blow that matters, on top of its damage. */
 	counter: 120,
-	parry: 200,
+	parry: 120,
 	guardBreak: 200,
+	/** Their strike met with one of your own, and one ducked under. */
+	clash: 60,
+	slip: 80,
 	/** A named technique landing. */
 	technique: 80,
 	/** A combo of three or more hits ending: this much a hit, and twice its bonus damage. */
@@ -58,8 +61,10 @@ export const STYLE = {
 	/** The same move as the last one, again. */
 	repeat: -14,
 	counter: 22,
-	parry: 35,
+	parry: 26,
 	guardBreak: 30,
+	clash: 12,
+	slip: 18,
 	technique: 10,
 	/** Each hit of a combo of three or more, as it ends. */
 	comboHit: 6,

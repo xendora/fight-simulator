@@ -240,22 +240,26 @@ export class Clearance {
 		// Still caught: squeezed between things that push opposite ways (a wall and a crate, a floor and
 		// an overhang), where easing out a little at a time gets nowhere. Look for room nearby instead:
 		// the nearest place the whole body fits, trying the closest first.
-		const from = { x: shift.x, y: shift.y, z: shift.z };
+		// (And with none of those clear, once more from the best of them: a body slid round the corner of a
+		// car, its feet now behind it, has further to go than one look reaches.)
 		const best = { x: shift.x, y: shift.y, z: shift.z, depth };
-		for (const far of ESCAPE_DISTANCES) {
-			for (const [dx, dy, dz] of ESCAPE_WAYS) {
-				shift.x = from.x + dx * far;
-				shift.y = from.y + dy * far;
-				shift.z = from.z + dz * far;
-				this.relax(count, at, shift, s, 3);
-				depth = this.deepest(joints, bulk, at, shift);
-				if (depth < best.depth - 1e-6) {
-					best.x = shift.x;
-					best.y = shift.y;
-					best.z = shift.z;
-					best.depth = depth;
+		for (let look = 0; look < 2; look++) {
+			const from = { x: best.x, y: best.y, z: best.z };
+			for (const far of ESCAPE_DISTANCES) {
+				for (const [dx, dy, dz] of ESCAPE_WAYS) {
+					shift.x = from.x + dx * far;
+					shift.y = from.y + dy * far;
+					shift.z = from.z + dz * far;
+					this.relax(count, at, shift, s, 3);
+					depth = this.deepest(joints, bulk, at, shift);
+					if (depth < best.depth - 1e-6) {
+						best.x = shift.x;
+						best.y = shift.y;
+						best.z = shift.z;
+						best.depth = depth;
+					}
+					if (depth <= CLEAR_TOLERANCE) return depth;
 				}
-				if (depth <= CLEAR_TOLERANCE) return depth;
 			}
 		}
 		shift.x = best.x;

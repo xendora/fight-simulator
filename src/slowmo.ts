@@ -13,28 +13,27 @@ export const KO_SLOWMO = { seconds: 1.4, scale: 0.25 };
 export const FINISH_SLOWMO = { seconds: 2.6, scale: 0.16 };
 
 /**
- * A beat of slow motion when a blow that matters lands:
+ * A beat of slow motion when one of the biggest blows lands:
  *
- * - a critical hit: a counter-hit, or a guard broken;
- * - a combo: its third hit (and every third after), and the last move of a
- *   string landing as part of one;
+ * - the last move of a string, landing as part of a combo;
  * - one of the heaviest blows there are, and a plummet's landing (every one:
  *   it is a grab's finish from the air, worth more than its strength says);
- * - a headbutt in the clinch (Skull Bell) that leaves them dazed: a light
- *   blow by its damage, but the opening it makes is the moment;
  * - a super hurl, twice: as they're let go, and as they hit the far wall.
  *
+ * And nothing else. Time slowing is what says a blow was one of these: it
+ * once marked counter-hits, broken guards and every third hit of a combo
+ * too, and came so often (every two or three seconds) that it said nothing,
+ * and held the fight up.
+ *
  * Short, and not again for `rest` seconds after unless what lands then
- * matters more (a string's last move after a counter-hit opened it, the
- * wall at the end of a super hurl after anything), so it stays a
- * punctuation mark.
+ * matters more (the wall at the end of a super hurl, after anything), so it
+ * stays a punctuation mark.
  */
 export const HIT_SLOWMO = {
 	seconds: 0.3,
 	scale: 0.3,
-	rest: 1.1,
-	comboEvery: 3,
-	heavy: 0.85,
+	rest: 2.5,
+	heavy: 0.95,
 	/** A string's last move counts from this hit of the combo on. */
 	finisherFrom: 2,
 	/** The super hurl: as they're let go, and into the wall at the end of the flight. */
@@ -42,18 +41,14 @@ export const HIT_SLOWMO = {
 	wall: { seconds: 0.75, scale: 0.18 },
 } as const;
 
-export type Beat = "counter" | "combo" | "heavy" | "daze" | "guardBreak" | "finisher" | "release" | "wall";
+export type Beat = "heavy" | "finisher" | "release" | "wall";
 
 /** How much each matters: one that matters more than the last may follow it straight away. */
 const WEIGHT: Record<Beat, number> = {
-	counter: 1,
-	combo: 1,
-	heavy: 2,
-	daze: 2,
-	guardBreak: 2,
-	finisher: 2,
-	release: 3,
-	wall: 4,
+	finisher: 1,
+	heavy: 1,
+	release: 2,
+	wall: 3,
 };
 
 /** The blow that matters most among a frame's events, if any does. */
@@ -64,21 +59,16 @@ export function beatIn(events: readonly SimEvent[]): Beat | null {
 	};
 	for (const e of events) {
 		if (e.type === "superHurl") take("release");
-		else if (e.type === "guardBreak") take("guardBreak");
 		else if (e.type === "hit") {
 			if (e.move === "superHurl") {
 				// (Whatever it cost them: a combo that has taken all it may still ends at the wall.)
 				if (e.strength >= 0.95) take("wall");
 				continue;
 			}
-			// (Dazed all the same when a combo has taken all it may.)
-			if (e.dazed) take("daze");
 			if (e.damage <= 0) continue;
 			if (e.strength >= HIT_SLOWMO.heavy || e.move === "plummet") take("heavy");
 			// (The last of a string for whoever struck it: another hero's own follow-up doesn't count.)
 			if (e.ender && e.combo >= HIT_SLOWMO.finisherFrom) take("finisher");
-			if (e.counter) take("counter");
-			if (e.combo >= HIT_SLOWMO.comboEvery && e.combo % HIT_SLOWMO.comboEvery === 0) take("combo");
 		}
 	}
 	return best;

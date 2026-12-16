@@ -44,8 +44,13 @@ function catchable(v: FighterState): boolean {
 		case "guard":
 		case "parryWhiff":
 		case "stunned":
+		case "deflected":
 		case "attack":
 		case "dodge":
+		// (Under a strike, but not out of reach of two hands. Rolling, once they can be touched at all. Dashing onto them.)
+		case "duck":
+		case "roll":
+		case "dash":
 		case "landing":
 		case "grab":
 			return true;

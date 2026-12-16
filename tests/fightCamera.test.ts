@@ -101,6 +101,115 @@ describe("fight camera", () => {
 			expect(worst).toBeLessThanOrEqual(0.9);
 		});
 
+		/** The chase view settled on two fighters standing `gap` metres apart, the opponent `up` metres above. */
+		const settled = (gap: number, { up = 0, aspect = 16 / 9, ko = false } = {}) => {
+			const camera = new PerspectiveCamera(50, aspect, 0.1, 500);
+			const cam = chaseCamera();
+			cam.knockout(ko);
+			const a = { x: 0, y: 0, z: 0 };
+			const b = { x: 0, y: up, z: -gap };
+			const points = bodyPoints(a, b);
+			for (let t = 0; t < 300; t++) cam.update(camera, a, b, points, 1 / 60);
+			camera.updateMatrixWorld();
+			const tall = (k: number) => {
+				const feet = new Vector3(points[k]?.x, points[k]?.y, points[k]?.z).project(camera);
+				const head = new Vector3(points[k + 1]?.x, points[k + 1]?.y, points[k + 1]?.z).project(camera);
+				return (head.y - feet.y) / 2;
+			};
+			// How much of a punch at the opponent goes across the picture (1: all of it, 0: straight away from the camera).
+			const look = camera.getWorldDirection(new Vector3());
+			return { camera, cam, a, b, points, tall, across: Math.sqrt(1 - look.z ** 2) };
+		};
+
+		it("comes in for an exchange: nearer, and further round, so a blow is seen going across the picture", () => {
+			const near = settled(1.2);
+			const far = settled(8);
+			expect(near.cam.distance).toBeLessThan(CHASE.minDistance * 0.9);
+			// Each of them a bit under a third of the picture's height: 23 to 26% is too small to see a blow land by.
+			for (const k of [0, 2]) {
+				expect(near.tall(k)).toBeGreaterThan(0.27);
+				expect(near.tall(k)).toBeLessThan(0.33);
+			}
+			expect(near.across).toBeGreaterThan(0.65);
+			expect(far.across).toBeLessThan(0.5);
+			expect(onScreen(near.camera, near.points)).toBeLessThan(0.9);
+			// Forward on the stick is still straight at them, and the player is still the nearer of the two.
+			expect(Math.cos(near.cam.yaw)).toBeGreaterThan(0.999);
+			const p = near.camera.position;
+			expect(Math.hypot(p.x, p.z)).toBeLessThan(Math.hypot(p.x, p.z + 1.2));
+		});
+
+		it("goes round the player as the two of them close in, and doesn't come at them", () => {
+			// (It used to come 1.3 m nearer to them, and the project owner found that too near.)
+			const away = [1.2, 2, 3, 4, 5, 6, 8].map((gap) => {
+				const { x, z } = settled(gap).camera.position;
+				return Math.hypot(x, z);
+			});
+			expect(Math.min(...away)).toBeGreaterThan(5);
+			expect(Math.max(...away) - Math.min(...away)).toBeLessThan(0.6);
+		});
+
+		it("stays further back in a narrow window, which the two of them would fill from edge to edge", () => {
+			const wide = settled(1.2);
+			const narrow = settled(1.2, { aspect: 0.73 });
+			expect(narrow.cam.distance).toBeGreaterThan(wide.cam.distance + 0.8);
+			// (A tall, narrow window: never further than the usual view for it.)
+			expect(narrow.cam.distance).toBeLessThanOrEqual(CHASE.minDistance + 1e-6);
+			// What it takes in from side to side, where they are.
+			const across = 2 * narrow.cam.distance * Math.tan((25 * Math.PI) / 180) * 0.73;
+			expect(across).toBeGreaterThanOrEqual(CHASE.close.across - 0.01);
+			// A window of any ordinary shape gets the whole of the close view.
+			expect(settled(1.2, { aspect: 4 / 3 }).cam.distance).toBeCloseTo(wide.cam.distance, 2);
+		});
+
+		it("shows a knockout from as near as it would from the usual view, and no nearer", () => {
+			expect(settled(1.2, { ko: true }).cam.distance).toBeGreaterThanOrEqual(CHASE.minDistance * 0.7 - 1e-6);
+		});
+
+		it("draws back out as they part, without a jolt", () => {
+			const { cam, camera, a } = settled(1.2);
+			let was = camera.position.clone();
+			let fastest = 0;
+			for (let t = 0; t < 180; t++) {
+				// Knocked away at 10 m/s, to 9 m off.
+				const b = { x: 0, y: 0, z: -Math.min(9, 1.2 + (t * 10) / 60) };
+				cam.update(camera, a, b, bodyPoints(a, b), 1 / 60);
+				fastest = Math.max(fastest, camera.position.distanceTo(was) * 60);
+				was = camera.position.clone();
+			}
+			const far = settled(9);
+			expect(camera.position.distanceTo(far.camera.position)).toBeLessThan(0.3);
+			expect(fastest).toBeLessThan(12);
+		});
+
+		it("looks up at an opponent above, and down at one below", () => {
+			const level = settled(6);
+			expect(settled(6, { up: 6 }).cam.pitch).toBeLessThan(level.cam.pitch - 0.1);
+			expect(settled(6, { up: -4 }).cam.pitch).toBeGreaterThan(level.cam.pitch + 0.1);
+		});
+
+		it("pushes in at a heavy blow, up close too, and nobody leaves the picture for it", () => {
+			for (const gap of [1.2, 3, 7]) {
+				const { cam, camera, a, b, points } = settled(gap);
+				const before = camera.position.length();
+				cam.punch(1);
+				let nearest = before;
+				let worst = 0;
+				for (let t = 0; t < 60; t++) {
+					// (And let go a few frames on, knocking the camera along with them.)
+					if (t === 10) cam.knock(1, { x: 0, y: 0.3, z: -0.95 });
+					cam.update(camera, a, b, points, 1 / 60);
+					nearest = Math.min(nearest, camera.position.length());
+					worst = Math.max(worst, onScreen(camera, points));
+				}
+				expect(nearest, `${gap} m apart`).toBeLessThan(before * 0.95);
+				expect(worst, `${gap} m apart`).toBeLessThan(1);
+				// It's back where it was soon after.
+				for (let t = 0; t < 60; t++) cam.update(camera, a, b, points, 1 / 60);
+				expect(camera.position.length()).toBeCloseTo(before, 1);
+			}
+		});
+
 		it("makes forward the way to the opponent", () => {
 			const camera = new PerspectiveCamera(50, 16 / 9, 0.1, 500);
 			const cam = chaseCamera();

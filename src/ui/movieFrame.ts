@@ -26,7 +26,7 @@ export function movieCard(app: App): MovieCard | null {
 		caption: m.caption,
 		koAt: m.koAt,
 		winner: m.winner === null ? null : (app.sim.fighters[m.winner]?.def.name ?? null),
-		flash: app.view.director.flash > 0,
+		flash: app.settings.flashes && app.view.director.flash > 0,
 	};
 }
 

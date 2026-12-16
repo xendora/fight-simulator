@@ -138,6 +138,16 @@ export class MovieSound {
 				case "parry":
 					s.parry(locate(e.point));
 					break;
+				case "clash":
+					s.parry(locate(e.point));
+					s.impact(locate(e.point), 0.3 + 0.6 * e.strength);
+					break;
+				case "slip":
+					s.whoosh(locate(e.point), 0.35);
+					break;
+				case "recover":
+					s.whoosh(body(e.who), 0.4);
+					break;
 				case "knockdown":
 					s.thud(body(e.who), 0.8);
 					s.impact(body(e.who), 0.35);
@@ -151,6 +161,9 @@ export class MovieSound {
 				case "dodge":
 				case "grab":
 					s.whoosh(body(e.who), 0.25);
+					break;
+				case "dash":
+					s.whoosh(locate(e.point), 0.8);
 					break;
 				case "finish":
 				case "pounce":

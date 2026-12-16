@@ -16,8 +16,8 @@ import {
 	decide,
 	endTick,
 	hurt,
-	isInvulnerable,
 	landFromFall,
+	outOfTheWay,
 	resolveHits,
 	tracksOpponent,
 } from "./combat";
@@ -329,7 +329,7 @@ export class Sim {
 				landThrow(f, ctx);
 				landStomp(f, other, ctx);
 				landPounce(f);
-				afterMove(f, ctx);
+				afterMove(f, ctx, inputs[i]);
 				if (tracksOpponent(f) && !(wasOnWall && f.action.kind === "free")) faceToward(f, other.pos);
 			}
 			if (f.pos.y < FALL_LIMIT) this.respawn(f);
@@ -962,7 +962,7 @@ export class Sim {
 				if (ctx.tick > s.until - TEAR.debris.frames + 20) this.shrapnel.splice(n, 1);
 				continue;
 			}
-			if (isInvulnerable(victim) || tearing(victim)) continue;
+			if (outOfTheWay(victim) || tearing(victim)) continue;
 			const top = victim.pos.y + 2 * centreOffset(victim.def) - victim.def.radius;
 			const at = Math.max(victim.pos.y + victim.def.radius, Math.min(top, y));
 			if (Math.hypot(x - victim.pos.x, y - at, z - victim.pos.z) > victim.def.radius + TEAR.debris.reach) continue;
@@ -1181,7 +1181,7 @@ export class Sim {
 
 	/** A falling section of a building comes down on a fighter. */
 	private crush(f: FighterState, sec: Section, ctx: CombatContext): void {
-		if (isInvulnerable(f) || tearing(f) || ctx.tick < (this.crushRest[f.index] ?? 0)) return;
+		if (outOfTheWay(f) || tearing(f) || ctx.tick < (this.crushRest[f.index] ?? 0)) return;
 		const C = STRUCTURE.crush;
 		this.crushRest[f.index] = ctx.tick + 40;
 		const worth = range(C.damage, Math.min(1, (sec.count - 2) / (C.full - 2)));
@@ -1348,7 +1348,7 @@ export class Sim {
 		for (const f of this.fighters) {
 			const k = f.action.kind;
 			const falling = k === "launched" && f.vel.y < 0;
-			if (!falling && k !== "knockdown" && k !== "ko") continue;
+			if (!falling && k !== "knockdown" && k !== "ko" && k !== "roll") continue;
 			const scale = bodyScale(f.def);
 			// The body, laid out along the way it faces: about a metre either side of its middle.
 			const reach = BODY_HALF_LENGTH * scale;
@@ -1611,7 +1611,7 @@ export class Sim {
 
 	/** A fighter caught in a blast: hurt and thrown clear, less the further from it (blocked, they keep their feet). */
 	private blastFighter(f: FighterState, point: Vec3, radius: number, worth: number, ctx: CombatContext): void {
-		if (isInvulnerable(f)) return;
+		if (outOfTheWay(f)) return;
 		const mid = f.pos.y + centreOffset(f.def);
 		let dx = f.pos.x - point.x;
 		let dz = f.pos.z - point.z;
@@ -1952,7 +1952,7 @@ export class Sim {
 			}
 			const victim = this.fighters[1 - by] as FighterState;
 			const thrower = this.fighters[by] as FighterState;
-			if (isInvulnerable(victim)) continue;
+			if (outOfTheWay(victim)) continue;
 			const top = victim.pos.y + 2 * centreOffset(victim.def) - victim.def.radius;
 			const y = Math.max(victim.pos.y + victim.def.radius, Math.min(top, p.y));
 			const gap = Math.hypot(p.x - victim.pos.x, p.y - y, p.z - victim.pos.z);
@@ -2269,6 +2269,7 @@ export class Sim {
 				f.jumpCharge,
 			);
 			nums.push(f.hp, f.hitStop, f.action.frame, ACTION_CODES.indexOf(f.action.kind), f.comboHits, f.juggles);
+			nums.push(f.stoodAt, f.turnTried ? 1 : 0, f.stompRest);
 			nums.push(f.super, f.dazed, f.wallRest, f.sprint, f.sprintKeep, f.tearRest, f.clapRest, f.superRest);
 		}
 		mix(new Uint8Array(new Float64Array(nums).buffer));
@@ -2345,6 +2346,16 @@ const ACTION_CODES: ActionKind[] = [
 	"superHurl",
 	"tear",
 	"clap",
+	"airGrab",
+	"plummet",
+	"headbutt",
+	"knees",
+	"drive",
+	"deflected",
+	"duck",
+	"recover",
+	"roll",
+	"dash",
 ];
 
 /**

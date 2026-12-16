@@ -77,6 +77,7 @@ export async function startGame(progress: (done: number, doing: string) => void)
 	const locate = (p: { x: number; y: number; z: number }) => view.locate(p);
 	const impact = new ImpactFrame(element("impact"));
 	view.effects.onImpact = (at, strength) => {
+		if (!app.settings.flashes) return;
 		const p = view.toScreen(at);
 		impact.show(p.x, p.y, strength);
 	};
@@ -146,6 +147,9 @@ export async function startGame(progress: (done: number, doing: string) => void)
 	app.settings.sound = readSetting(store, "fight.sound") !== "off";
 	app.settings.music = readSetting(store, "fight.music") !== "off";
 	app.settings.camera = readSetting(store, "fight.camera") === "side" ? "side" : "chase";
+	// Impact flashes: the player's choice, otherwise on unless their system asks for less motion.
+	const flashes = readSetting(store, "fight.flashes");
+	app.settings.flashes = flashes ? flashes === "on" : !matchMedia("(prefers-reduced-motion: reduce)").matches;
 	/** What the match was last heard doing, so each call sounds once. */
 	let heard = "";
 	const help = element("help");
@@ -187,7 +191,8 @@ export async function startGame(progress: (done: number, doing: string) => void)
 		// (A duel's sound is its own: no music with a beat.)
 		const duel = movie?.scene.style === "duel";
 		const watching = movie !== null && movie.koAt === null && !duel;
-		sfx.setMusic((playing || watching) && !app.settings.paused, tense || movie?.play.finishing ? 1 : 0);
+		sfx.heat = app.heat.level;
+		sfx.setMusic((playing || watching) && !app.settings.paused, tense || movie?.play.finishing ? 1 : app.heat.level);
 		sfx.setMovie(movie ? (duel ? "duel" : "action") : null);
 		if (movie && !app.settings.paused)
 			sfx.movieFrame({

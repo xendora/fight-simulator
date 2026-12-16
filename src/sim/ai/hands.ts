@@ -1,10 +1,10 @@
 import { AI_RANGE } from "../../content/ai";
 import { bodyScale, type Moveset } from "../../content/fighters";
-import { MOBILITY, SPRINGBOARD, SPRINT } from "../../content/flow";
+import { DUCK, MOBILITY, SPRINGBOARD, SPRINT } from "../../content/flow";
 import { DRIVE, GRAB, LEG_SMASH, PLUMMET } from "../../content/grabs";
 import { type ComboPath, comboPaths, hasMove, MOVES, type MoveDef, type MoveId, STARTERS } from "../../content/moves";
 import { canLift, PROP_SPECS, THROW } from "../../content/props";
-import { lyingOpen, MAX_AIR_MOVES } from "../combat";
+import { canDash, lyingOpen, MAX_AIR_MOVES } from "../combat";
 import { type FighterState, runUp } from "../fighter";
 import { Button, type InputFrame, makeInput, NEUTRAL } from "../input";
 import type { Props } from "../props";
@@ -39,6 +39,8 @@ interface Press {
 	beside?: boolean;
 	/** On top of them after a pounce: pressed once it's there (see `mountStep`). */
 	mount?: boolean;
+	/** Done off a dash: dash in at them first, and press it on the way (see `dashStep`). */
+	dash?: boolean;
 	/** A grab finish pressed with the stick this way (a Wall Drive goes where the stick points). */
 	aim?: { x: number; z: number };
 	/** The strike it's meant to start. */
@@ -199,6 +201,11 @@ export function overDowned(self: Readonly<FighterState>, other: Readonly<Fighter
 	return lyingOpen(other) && !self.grounded && -up > 0.85 && across < 2.3;
 }
 
+/** Is there a dash to be had from here at someone standing there (see `canDash`)? */
+export function dashTo(self: Readonly<FighterState>, at: Readonly<Vec3>, world?: Surroundings): boolean {
+	return canDash(self, at, world && ((from, x, z, max) => world.solidAlong(from, x, z, max)));
+}
+
 /** In the air, near enough an opponent in the air to catch them with an air grab pressed now (it reaches a few frames on). */
 export function airGrabReach(self: Readonly<FighterState>, other: Readonly<FighterState>): boolean {
 	if (self.grounded || other.grounded) return false;
@@ -259,6 +266,8 @@ export class Hands {
 	private starting = 0;
 	/** Running round them before coming in for a running strike: which way (0: straight at them). */
 	private runSide = 0;
+	/** Dodge has been tapped for a dash. */
+	private tapped = false;
 	/** Held only: the frame of being held on which to press grab and break free (-1: not decided). */
 	private breakAt = -1;
 	/** Ticks spent pressing grab at a fallen opponent's feet, or a prop (alternate press and release). */
@@ -354,6 +363,16 @@ export class Hands {
 				this.queue.push(...presses(spring, Number.POSITIVE_INFINITY, confirm).map((p, i) => ({ ...p, near: i === 0 })));
 		}
 		this.starting = 0;
+	}
+
+	/**
+	 * What was just set (a string, a grab) is done off a dash: in at them
+	 * first (see DASH), the press made on the way, to come out as it gets there.
+	 */
+	dashIn(): void {
+		const first = this.queue[0];
+		if (first) first.dash = true;
+		this.tapped = false;
 	}
 
 	/**
@@ -776,6 +795,7 @@ export class Hands {
 			this.pressedDuring = null;
 		}
 		if (next.run) return this.runIn(self, other, next);
+		if (next.dash) return this.dashStep(self, other, next);
 		if (next.spring) return this.springStep(self);
 		if (next.mount) return this.mountStep(self, other);
 		if (next.beside) {
@@ -806,7 +826,9 @@ export class Hands {
 			if (++this.starting > SPRINT.keep + 4) this.queue = [];
 			return NEUTRAL;
 		}
-		let ready = a.kind === "free";
+		// (Down under their strike: up out of it with this as soon as that can be done.)
+		if (a.kind === "duck" && a.frame < DUCK.strikeFrom - 1) return NEUTRAL;
+		let ready = a.kind === "free" || a.kind === "duck";
 		if (a.kind === "attack") {
 			const move = MOVES[a.move as MoveId];
 			// What it pressed came out as a strike on someone lying down (they were down beside it): the rest of
@@ -819,7 +841,8 @@ export class Hands {
 			ready = allHit || a.frame >= move.startup + move.active;
 			// Hit-confirm: carry on only if that hit landed (they're reeling, not guarding).
 			if (ready && next.confirm) {
-				const reeling = other.action.kind === "hitstun" || other.action.kind === "launched";
+				// (Met by a strike of theirs, neither has the better of it: carry on.)
+				const reeling = other.action.kind === "hitstun" || other.action.kind === "launched" || a.clashed;
 				if (!a.connected || !reeling) {
 					this.queue = [];
 					return NEUTRAL;
@@ -907,6 +930,43 @@ export class Hands {
 			return NEUTRAL;
 		}
 		return makeInput(0, 0, this.tap++ % 2 === 0 ? next.button : 0);
+	}
+
+	/**
+	 * Dashing in: Dodge tapped with the stick at them and let go, and then, on
+	 * the way, the press itself (which the dash keeps until it can reach them).
+	 * If no dash comes of it (something in the way, or they've come nearer),
+	 * it's pressed from where it stands, if that's near enough to be any use.
+	 */
+	private dashStep(self: Readonly<FighterState>, other: Readonly<FighterState>, next: Press): InputFrame {
+		const a = self.action;
+		const { dx, dz, across } = apart(self, other);
+		const x = dx / (across || 1);
+		const z = dz / (across || 1);
+		if (a.kind === "dash") {
+			this.queue.shift();
+			this.rest = 1;
+			this.pressedDuring = a;
+			this.waited = 0;
+			this.starting = 0;
+			this.meant = next.move ?? null;
+			const sign = next.stick === "toward" ? 1 : next.stick === "back" ? -1 : 0;
+			return makeInput(sign * x, sign * z, next.button);
+		}
+		if (a.kind === "dodge") return makeInput(x, z, 0);
+		const ready = (a.kind === "free" || a.kind === "guard") && self.grounded;
+		if (!ready || (this.tapped && across > AI_RANGE.rush)) {
+			this.queue = [];
+			return NEUTRAL;
+		}
+		if (this.tapped) {
+			next.dash = false;
+			return NEUTRAL;
+		}
+		// (Still held from a sprint, it has to be let go before it can be tapped.)
+		if ((self.prevButtons & Button.Dodge) !== 0) return makeInput(x, z, 0);
+		this.tapped = true;
+		return makeInput(x, z, Button.Dodge);
 	}
 
 	/**

@@ -31,6 +31,8 @@ export const EJECTA = {
 	 * about this share of the body's speed.
 	 */
 	slide: { every: 0.12, count: [2, 5], size: [0.01, 0.035], share: [0.45, 0.95], side: 2.2, up: [0.4, 1.8] },
+	/** Stones lying about jump when a blow shakes the ground, late in a fight (see HEAT): how many, how big, how fast they go up and out. */
+	hop: { count: [3, 14], size: [0.02, 0.07], up: [1.2, 4.2], out: 0.9 },
 } as const;
 
 const rnd = (a: number, b: number) => a + Math.random() * (b - a);
@@ -142,6 +144,37 @@ export class Ejecta {
 			t.spin = rim ? rnd(4, 9) : rnd(3, 18);
 			t.color.copy(this.crushed).lerp(color, mix);
 			t.color.multiplyScalar(pbr ? rnd(0.72, 1.18) : rnd(0.85, 1.12));
+			this.debris.fling(t);
+		}
+	}
+
+	/** The ground shaken by a blow over it: stones and grit jump, all round (x, z) out to `radius`, by `power` (0 to 1). */
+	hop(x: number, z: number, radius: number, power: number): void {
+		const H = EJECTA.hop;
+		const p = Math.max(0, Math.min(1, power));
+		this.tones(x, z);
+		const t = this.t;
+		const pbr = look().shading === "pbr";
+		const n = Math.round(range(H.count, p));
+		for (let i = 0; i < n; i++) {
+			const a = Math.random() * Math.PI * 2;
+			// (Harder the nearer they are to it.)
+			const far = Math.sqrt(Math.random());
+			const r = radius * (0.2 + 0.8 * far);
+			t.x = x + Math.cos(a) * r;
+			t.z = z + Math.sin(a) * r;
+			t.size = range(H.size, Math.random() ** 2) * (0.7 + 0.3 * p);
+			t.long = rnd(0.75, 1.5);
+			t.flat = rnd(0.5, 0.95);
+			t.y = this.heightAt(t.x, t.z) + t.size * 0.5;
+			t.vy = range(H.up, p) * rnd(0.5, 1) * (1.1 - 0.5 * far);
+			t.vx = Math.cos(a) * H.out * rnd(0.2, 1);
+			t.vz = Math.sin(a) * H.out * rnd(0.2, 1);
+			t.spin = rnd(4, 18);
+			t.color
+				.copy(this.crushed)
+				.lerp(this.surface, 0.5)
+				.multiplyScalar(pbr ? rnd(0.75, 1.15) : rnd(0.85, 1.1));
 			this.debris.fling(t);
 		}
 	}

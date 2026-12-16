@@ -6,6 +6,8 @@ import type { SimEvent } from "../sim/events";
 import type { Sim } from "../sim/sim";
 import type { Vec3 } from "../sim/vec";
 import { DamageNumbers } from "./damageNumbers";
+import { markSize } from "./fightCamera";
+import { heft } from "./impact";
 import { look } from "./look";
 
 interface Burst {
@@ -194,6 +196,10 @@ const BLANK: Readonly<Mote> = blank();
 
 /** Dust off the street and masonry (grey-brown), and the smoke of a fire (near black). */
 const DUST = 0x766d61;
+/** Dust blown up off the street by someone's speed or power: paler, catching the light, so it shows against the ground it came off. */
+const RAISED = 0xb8ab95;
+/** How light pale paving is (linear): dust off anything darker is darker. */
+const PAVING = 0.2;
 
 /** The camera rolling with a heavy blow: from how strong a blow (0..1), how far at most (radians), how fast it swings back (rad/s) and settles (1/s). */
 const ROLL = { from: 0.6, most: 0.045, swing: 11, settle: 5.5 };
@@ -502,6 +508,8 @@ const rnd = (a: number, b: number) => a + Math.random() * (b - a);
 class Grit {
 	readonly glows = new Motes(MAX_GLOWS, true);
 	readonly puffs = new Motes(MAX_PUFFS, false);
+	/** What colour the ground is at a spot (null: there's nothing to ask). */
+	ground: ((x: number, z: number, out: THREE.Color) => THREE.Color) | null = null;
 	/** The camera's right and up, as of the last frame (a parry's ring of sparks lies across the view). */
 	private readonly right = new THREE.Vector3(1, 0, 0);
 	private readonly up = new THREE.Vector3(0, 1, 0);
@@ -617,7 +625,8 @@ class Grit {
 	/** A blow landing: a flash, a spray of sparks and grit, and a little dust. Hotter and bigger for a counter. */
 	hit(at: Vec3, scale: number, dir: Vec3 | null, counter: boolean): void {
 		const heat = counter ? 1.5 : 1;
-		this.flash(at, 0.55 * scale * heat, counter ? 0xffc89a : 0xfff0d8, 2.6 * heat, 0.06 + 0.03 * scale);
+		// (Small and gone at once: what landed is what there is to see.)
+		this.flash(at, 0.36 * scale * heat, counter ? 0xffc89a : 0xfff0d8, 2.6 * heat, 0.04 + 0.02 * scale);
 		this.sparks(at, Math.round((5 + 8 * scale) * heat), 6 + 6 * scale, counter ? 0xffa45c : 0xffd7a0, 3.5 * heat, dir);
 		this.dust(at, Math.round(1 + 2 * scale), 0.6 * scale, 1.4, DUST, 0.45, 0.55);
 	}
@@ -628,10 +637,10 @@ class Grit {
 		this.sparks(at, Math.round(3 + 4 * scale), 3 + 4 * scale, 0xb9c2c8, 1.3, dir, 0.14);
 	}
 
-	/** A parry: a crisp bright flash and a short ring of sparks across the view. */
+	/** A parry: a crisp bright flash (a small one: there's a face behind it) and a short ring of sparks across the view. */
 	parry(at: Vec3, scale: number): void {
-		this.flash(at, 1.1 * scale, 0xffffff, 5, 0.1);
-		this.flash(at, 0.4 * scale, 0xffffff, 8, 0.05);
+		this.flash(at, 0.55 * scale, 0xffffff, 4, 0.07);
+		this.flash(at, 0.25 * scale, 0xffffff, 8, 0.05);
 		const n = 18;
 		for (let i = 0; i < n; i++) {
 			const a = (i / n) * Math.PI * 2 + rnd(-0.08, 0.08);
@@ -678,6 +687,123 @@ class Grit {
 			m.spin = rnd(-0.3, 0.3);
 			m.floor = at.y + m.from * 0.3;
 		}
+	}
+
+	/** How light the dust off the ground at a spot is, next to what comes off pale paving: darker off tarmac. */
+	private shadeAt(at: Vec3): number {
+		if (!this.ground) return 1;
+		const { r, g, b } = this.ground(at.x, at.z, tone);
+		return 0.55 + 0.45 * Math.min(1, (0.2126 * r + 0.7152 * g + 0.0722 * b) / PAVING);
+	}
+
+	/** Pushing off hard (into a dash, going `fx`, `fz`): dust blown back low from under the feet. */
+	pushOff(at: Vec3, fx: number, fz: number): void {
+		const shade = this.shadeAt(at);
+		for (let i = 0; i < 11; i++) {
+			const side = rnd(-1, 1);
+			const p = { x: at.x - fx * 0.3 - fz * side * 0.2, y: at.y + 0.1, z: at.z - fz * 0.3 + fx * side * 0.2 };
+			const m = this.mote(this.puffs, p, RAISED, shade * rnd(0.85, 1.1), rnd(0.22, 0.45), rnd(0.6, 1.2));
+			const v = rnd(1.5, 8);
+			m.vx = -fx * v - fz * side * 1.8;
+			m.vz = -fz * v + fx * side * 1.8;
+			m.vy = rnd(0.3, 1.4);
+			m.from = rnd(0.25, 0.4);
+			m.to = rnd(0.9, 1.5);
+			m.drag = 3.4;
+			m.fall = -0.1;
+			m.soft = true;
+			m.rot = rnd(-0.5, 0.5);
+			m.spin = rnd(-0.5, 0.5);
+			m.floor = at.y + m.from * 0.3;
+		}
+	}
+
+	/**
+	 * Someone tearing past at `speed`: pale streaks of air left behind them,
+	 * at any height up to their own, and a puff of dust drawn up off the
+	 * ground after them.
+	 */
+	rush(at: Vec3, fx: number, fz: number, speed: number, tall: number): void {
+		const shade = this.shadeAt(at);
+		for (let i = 0; i < 2; i++) {
+			const side = rnd(-0.36, 0.36);
+			const p = { x: at.x - fx * 0.2 - fz * side, y: at.y + rnd(0.15, 0.75) * tall, z: at.z - fz * 0.2 + fx * side };
+			const m = this.mote(this.glows, p, 0xd6dde2, 1, rnd(0.35, 0.65), rnd(0.14, 0.24));
+			m.vx = fx * speed * 0.2;
+			m.vz = fz * speed * 0.2;
+			m.from = m.to = rnd(0.01, 0.02);
+			m.streak = rnd(0.14, 0.3);
+			m.drag = 2;
+		}
+		for (let i = 0; i < 3; i++) {
+			const p = { x: at.x + rnd(-0.3, 0.3), y: at.y + 0.1, z: at.z + rnd(-0.3, 0.3) };
+			const m = this.mote(this.puffs, p, RAISED, shade * rnd(0.85, 1.1), rnd(0.16, 0.36), rnd(0.5, 1.2));
+			const side = rnd(-1, 1) * 1.4;
+			const v = speed * rnd(0.08, 0.22);
+			m.vx = fx * v - fz * side;
+			m.vz = fz * v + fx * side;
+			m.vy = rnd(0.3, 1.1);
+			m.from = rnd(0.3, 0.45);
+			m.to = rnd(0.9, 1.4);
+			m.drag = 2.6;
+			m.fall = -0.1;
+			m.soft = true;
+			m.rot = rnd(-0.5, 0.5);
+			m.spin = rnd(-0.4, 0.4);
+			m.floor = at.y + m.from * 0.3;
+		}
+	}
+
+	/**
+	 * Dust driven out from under a blow, low along the ground on every side,
+	 * by `power` (0..1): a skirt of it round their feet, never high enough to
+	 * hide what's going on above it. `lit`: the light of the blow caught in it.
+	 */
+	skirt(at: Vec3, power: number, lit: Readonly<THREE.Color> | null): void {
+		const shade = this.shadeAt(at);
+		const n = Math.round(8 + 10 * power);
+		const turn = Math.random() * 6.3;
+		for (let i = 0; i < n; i++) {
+			const a = turn + (i / n) * Math.PI * 2 + rnd(-0.2, 0.2);
+			const r = rnd(0.2, 0.45);
+			const p = { x: at.x + Math.cos(a) * r, y: at.y + 0.08, z: at.z + Math.sin(a) * r };
+			const m = this.mote(
+				this.puffs,
+				p,
+				RAISED,
+				shade * rnd(0.85, 1.1),
+				rnd(0.3, 0.5) + 0.15 * power,
+				rnd(0.45, 0.8) + 0.35 * power,
+			);
+			const v = (2.4 + 5 * power) * rnd(0.7, 1.15);
+			if (lit) {
+				m.r += lit.r;
+				m.g += lit.g;
+				m.b += lit.b;
+			}
+			m.vx = Math.cos(a) * v;
+			m.vz = Math.sin(a) * v;
+			m.vy = rnd(0.15, 0.6);
+			m.from = rnd(0.18, 0.28) + 0.1 * power;
+			m.to = rnd(0.5, 0.75) + 0.55 * power;
+			m.drag = 3.6;
+			m.fall = 0.3;
+			m.soft = true;
+			m.rot = rnd(-0.5, 0.5);
+			m.spin = rnd(-0.5, 0.5);
+			m.floor = at.y + m.from * 0.3;
+		}
+	}
+
+	/** The light of a blow caught in the air over the ground: a wide faint glow, gone in a moment. */
+	haze(at: Vec3, color: Readonly<THREE.Color>, power: number): void {
+		const m = this.mote(this.glows, { x: at.x, y: at.y + 0.35, z: at.z }, 0xffffff, 1, 0.16 + 0.22 * power, 0.32);
+		m.r = color.r;
+		m.g = color.g;
+		m.b = color.b;
+		m.from = 1.4 + 0.8 * power;
+		m.to = 2.2 + 1.4 * power;
+		m.rot = Math.random() * 6.3;
 	}
 
 	/** A ring of dust racing out low along the ground to `radius`. */
@@ -771,6 +897,7 @@ const PUNCHES = ["POW!", "WHAM!", "BAM!", "THWACK!"];
 const KICKS = ["KRAK!", "WHAK!", "KA-THUD!", "BOOT!"];
 const HEADBUTTS = ["KONK!", "KRAK!", "THUNK!"];
 const DRIVES = ["WHUMP!", "KA-THUD!", "SLAM!"];
+const CLASHES = ["CLASH!", "KRANG!", "KRAK!"];
 
 /**
  * How big a hit looks: its strength, but a clinch headbutt (it dazes) and a
@@ -788,6 +915,13 @@ export function showWeight(move: string, strength: number): number {
  */
 export class Effects {
 	readonly group = new THREE.Group();
+	/** How hot the fight is (0..1, see HEAT): sparks fly further off a blow, and it shakes the picture a little more. */
+	heat = 0;
+	private readonly lit = new THREE.Color();
+	/** What colour the ground is at a spot: dust off it takes after it (null: there's nothing to ask). */
+	set ground(at: ((x: number, z: number, out: THREE.Color) => THREE.Color) | null) {
+		if (this.grit) this.grit.ground = at;
+	}
 	/** The gritty look's sparks and dust (null in the comic look, which has its star bursts). */
 	private readonly grit = look().overlays.bursts === "sparks" ? new Grit() : null;
 	/** The way a blow went (attacker to victim), for the spray off it. */
@@ -800,6 +934,8 @@ export class Effects {
 	private readonly spareBursts = new Map<BurstStyle, Burst[]>();
 	private readonly spareMarks: Record<GroundMark["kind"], GroundMark[]> = { wave: [], crater: [] };
 	private shake = 0;
+	/** How near the camera is to the fight, as a share of its usual distance: from close in it's shaken less, to look the same. */
+	near = 1;
 	/**
 	 * The camera rolling with a heavy blow, as a hand-held one would: how far (radians, signed, at its
 	 * strongest) and how long ago it started (seconds). It swings back and settles (`update`).
@@ -843,6 +979,11 @@ export class Effects {
 		return this.blow;
 	}
 
+	/** An impact frame, or not: nothing but the two fighters in it, so no numbers over them. */
+	clearView(on: boolean): void {
+		this.numbers.group.visible = !on;
+	}
+
 	handle(events: readonly SimEvent[], sim: Sim): void {
 		for (const e of events) {
 			switch (e.type) {
@@ -858,13 +999,15 @@ export class Effects {
 					}
 					if (weight >= ROLL.from) this.tilt(weight, e.attacker === 0 ? 1 : -1);
 					if (sim.fighters[e.victim].koed) break;
+					// (A spark for an ordinary blow, so it doesn't hide what landed; a burst for a heavy one, and only
+					// those shake the picture.)
 					this.spawn(
 						e.point,
 						e.counter ? STYLES.counter : STYLES.hit,
-						0.7 + e.strength * 0.8,
+						(0.2 + 1.3 * e.strength ** 1.4) * (1 + 0.5 * this.heat),
 						this.way(sim, e.attacker, e.victim),
 					);
-					this.kick(0.08 + weight * 0.22 + (e.counter ? 0.1 : 0));
+					this.kick((0.03 + 0.5 * heft(weight)) * (1 + 0.3 * this.heat) + (e.counter ? 0.05 : 0) + 0.03 * this.heat);
 					// A heavy blow shakes the dust off them, and the air it pushes raises a ring of it round their feet.
 					if (this.grit && weight >= 0.7) {
 						const v = sim.fighters[e.victim];
@@ -888,9 +1031,39 @@ export class Effects {
 					this.kick(0.04 + e.strength * 0.06);
 					break;
 				case "parry":
-					this.spawn(e.point, STYLES.parry, 1);
-					this.kick(0.18);
-					this.tilt(0.6, e.attacker === 0 ? -1 : 1);
+					// (By how heavy a blow it turned: a jab's is a glint in the exchange, a full swing's rings.)
+					this.spawn(e.point, STYLES.parry, 0.35 + 0.65 * e.strength);
+					this.kick(0.03 + 0.17 * heft(e.strength));
+					if (e.strength >= ROLL.from) this.tilt(0.6, e.attacker === 0 ? -1 : 1);
+					break;
+				case "clash":
+					// Strike on strike: a flash where they meet and sparks thrown back at both of them, and off two
+					// heavy ones a ring of dust round their feet.
+					this.spawn(e.point, STYLES.parry, 0.4 + 0.4 * e.strength);
+					this.spawn(e.point, STYLES.hit, 0.25 + 0.8 * e.strength, this.way(sim, 0, 1));
+					this.spawn(e.point, STYLES.hit, 0.25 + 0.8 * e.strength, this.way(sim, 1, 0));
+					this.kick(0.04 + 0.45 * heft(e.strength));
+					if (e.strength >= 0.7) {
+						this.say(e.point, CLASHES, "#ffb02e", e.strength);
+						this.impact(e.point, e.strength);
+					}
+					if (this.grit && e.strength >= 0.7) {
+						const [a, b] = sim.fighters;
+						const under = { x: (a.pos.x + b.pos.x) / 2, y: a.pos.y, z: (a.pos.z + b.pos.z) / 2 };
+						this.grit.ring(under, 1.2 + 1.6 * e.strength, 0.4 + 0.4 * e.strength);
+					}
+					break;
+				case "dash":
+					// Off at them: dust blown back from where the foot pushed off.
+					if (this.grit) this.grit.pushOff(e.point, e.dirX, e.dirZ);
+					else this.spawn({ x: e.point.x, y: e.point.y + 0.12, z: e.point.z }, STYLES.dust, 0.9);
+					break;
+				case "recover":
+					// Rolling up off the ground: the dust of it. (In the air there's none.)
+					if (e.how === "roll") {
+						this.spawn({ x: e.point.x, y: e.point.y + 0.15, z: e.point.z }, STYLES.dust, 0.8);
+						this.grit?.ring(e.point, 1.1, 0.4);
+					}
 					break;
 				case "grabbed":
 					this.spawn(e.point, STYLES.block, 0.7);
@@ -1196,6 +1369,33 @@ export class Effects {
 	}
 
 	/**
+	 * The ground under a blow, late in a fight: dust driven out from round
+	 * their feet, by `power` (0..1; see HEAT), with the light the blow throws
+	 * caught in it, this bright (0..1), in this colour; `flared`: it has just
+	 * flared up, and lights the air over the ground too.
+	 */
+	stir(at: Vec3, power: number, light: number, color: Readonly<THREE.Color> | null, flared: boolean): void {
+		if (power <= 0) return;
+		if (this.grit) {
+			const lit = color && light > 0 ? this.lit.copy(color).multiplyScalar(0.4 * light) : null;
+			this.grit.skirt(at, Math.min(1, power), lit);
+			if (color && flared) this.grit.haze(at, color, light);
+		} else this.spawn({ x: at.x, y: at.y + 0.12, z: at.z }, STYLES.dust, 0.3 + 0.8 * power);
+	}
+
+	/** Someone dashing past (feet at `at`, going (vx, vz), so tall): what they leave in the air and stir up off the ground. */
+	rush(at: Vec3, vx: number, vz: number, tall: number): void {
+		const speed = Math.hypot(vx, vz);
+		if (speed < 0.5) return;
+		if (this.grit) {
+			this.grit.rush(at, vx / speed, vz / speed, speed, tall);
+			return;
+		}
+		this.scuffs++;
+		if (this.scuffs % 3 === 0) this.spawn({ x: at.x, y: at.y + 0.1, z: at.z }, STYLES.dust, 0.4);
+	}
+
+	/**
 	 * A body sliding over the ground at `at`, going (vx, vz): dust kicked up
 	 * from under it, left hanging low behind it and drifting on a little the
 	 * way it went. (In the comic look, a small puff every other time.)
@@ -1300,13 +1500,13 @@ export class Effects {
 	update(dt: number, camera: THREE.PerspectiveCamera): void {
 		this.wordWait -= dt;
 		this.updateMarks(dt);
-		this.numbers.update(dt);
+		this.numbers.update(dt, camera.position);
 		this.grit?.update(dt, camera);
 		for (const b of this.bursts) {
 			b.age += dt;
 			const t = Math.min(1, b.age / b.life);
 			const grow = b.size * (0.55 + 0.9 * (1 - (1 - t) * (1 - t)));
-			b.root.scale.setScalar(grow);
+			b.root.scale.setScalar(grow * markSize(camera.position, b.root.position));
 			b.root.quaternion.copy(camera.quaternion);
 			for (const m of b.materials) m.opacity = 1 - t * t;
 		}
@@ -1321,7 +1521,7 @@ export class Effects {
 			else camera.rotateZ(this.roll * left * Math.cos(ROLL.swing * this.rolled));
 		}
 		if (this.shake > 0.001 && dt > 0) {
-			const s = this.shake;
+			const s = this.shake * this.near;
 			camera.position.x += (Math.random() - 0.5) * s;
 			camera.position.y += (Math.random() - 0.5) * s;
 			camera.position.z += (Math.random() - 0.5) * s * 0.5;

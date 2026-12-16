@@ -1,5 +1,6 @@
 import * as THREE from "three/webgpu";
 import type { Vec3 } from "../sim/vec";
+import { markSize } from "./fightCamera";
 import { look } from "./look";
 
 /** A sprite with its own canvas to draw text on. Kept and redrawn, never made mid-fight. */
@@ -141,22 +142,24 @@ export class DamageNumbers {
 		this.items.push({ card, age: 0, life: 0.6, from, size });
 	}
 
-	update(dt: number): void {
+	/** `eye`: where the camera is (see `markSize`). */
+	update(dt: number, eye: Readonly<Vec3>): void {
 		for (const n of this.items) {
 			n.age += dt;
 			const t = Math.min(1, n.age / n.life);
 			const { sprite, material } = n.card;
+			const near = markSize(eye, n.from);
 			if (n.card.word) {
 				// Bursts out past full size, settles, then fades fast.
 				const pop = t < 0.12 ? 0.3 + (t / 0.12) * 1.0 : 1.3 - Math.min(0.3, (t - 0.12) * 1.5);
-				sprite.scale.set(n.size * 2.1 * pop, n.size * 1.4 * pop, 1);
+				sprite.scale.set(n.size * 2.1 * pop * near, n.size * 1.4 * pop * near, 1);
 				material.opacity = t < 0.7 ? 1 : 1 - (t - 0.7) / 0.3;
 				continue;
 			}
 			// Pop in, then drift up and fade over the last part.
 			const pop = t < 0.15 ? 0.6 + (t / 0.15) * 0.6 : 1.2 - Math.min(0.2, (t - 0.15) * 0.6);
-			sprite.scale.set(n.size * 2.6 * pop, n.size * 0.98 * pop, 1);
-			sprite.position.y = n.from.y + 0.9 * (1 - (1 - t) * (1 - t));
+			sprite.scale.set(n.size * 2.6 * pop * near, n.size * 0.98 * pop * near, 1);
+			sprite.position.y = n.from.y + 0.9 * near * (1 - (1 - t) * (1 - t));
 			material.opacity = t < 0.6 ? 1 : 1 - (t - 0.6) / 0.4;
 		}
 		for (const n of this.items) if (n.age >= n.life) this.remove(n);

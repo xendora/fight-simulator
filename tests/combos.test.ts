@@ -3,7 +3,6 @@ import { testArena } from "../src/content/arena";
 import { DAMAGE } from "../src/content/damage";
 import { heroes } from "../src/content/fighters";
 import { type ComboPath, comboPaths, MOVES, type MoveId, STARTERS } from "../src/content/moves";
-import { STUN } from "../src/sim/combat";
 import type { SimEvent } from "../src/sim/events";
 import { type FighterState, runUp } from "../src/sim/fighter";
 import { Button, type InputFrame, makeInput, NEUTRAL } from "../src/sim/input";
@@ -310,7 +309,7 @@ describe("strings in detail", () => {
 	});
 });
 
-describe("stun after a parry", () => {
+describe("after a parry", () => {
 	async function parried(): Promise<{ sim: Sim; events: SimEvent[] }> {
 		const sim = await duel();
 		const events: SimEvent[] = [];
@@ -322,26 +321,30 @@ describe("stun after a parry", () => {
 		return { sim, events };
 	}
 
-	it("leaves the attacker stunned and unable to act", async () => {
+	it("the one who threw it is knocked open, and can't act", async () => {
 		const { sim, events } = await parried();
 		const [a] = sim.fighters;
-		expect(a.action.kind).toBe("stunned");
-		// Mashing does nothing while stunned.
-		for (let t = 0; t < STUN - 10; t++) {
-			sim.step([makeInput(0, 0, t % 2 === 0 ? Button.Punch | Button.Kick : Button.Block), NEUTRAL]);
+		expect(a.action.kind).toBe("deflected");
+		// Mashing does nothing until it's over.
+		const open = a.action.duration;
+		for (let t = 0; t < open - 5; t++) {
+			sim.step([makeInput(0, 0, t % 2 === 0 ? Button.Punch | Button.Kick : 0), NEUTRAL]);
 			events.push(...sim.drainEvents());
 		}
-		expect(a.action.kind).toBe("stunned");
+		expect(a.action.kind).toBe("deflected");
 		expect(of(events, "attack")).toHaveLength(1);
 	});
 
-	it("wears off on its own", async () => {
+	it("wears off on its own, soon", async () => {
 		const { sim } = await parried();
-		for (let t = 0; t < STUN + 30; t++) sim.step([NEUTRAL, NEUTRAL]);
-		expect(sim.fighters[0].action.kind).toBe("free");
+		const [a] = sim.fighters;
+		const open = a.action.duration + a.hitStop;
+		expect(open).toBeLessThanOrEqual(45);
+		for (let t = 0; t < open + 2; t++) sim.step([NEUTRAL, NEUTRAL]);
+		expect(a.action.kind).toBe("free");
 	});
 
-	it("lasts long enough to punish with a full string", async () => {
+	it("lasts long enough to catch with a full string, pressed at once", async () => {
 		const { sim } = await parried();
 		// Let go of block, then fighter 2 punches back with jab, cross, hook, uppercut.
 		const events: SimEvent[] = [];
@@ -364,9 +367,9 @@ describe("stun after a parry", () => {
 		}
 		const hits = of(events, "hit").filter((e) => e.attacker === 1);
 		expect(hits.map((h) => h.move)).toEqual(["jab", "cross", "hook", "uppercut"]);
-		// The first blow on a stunned fighter is a counter hit and ends the stun.
+		// The first blow on someone knocked open is a counter hit, and that's the end of it.
 		expect(hits[0]?.counter).toBe(true);
-		expect(a.action.kind).not.toBe("stunned");
+		expect(a.action.kind).not.toBe("deflected");
 	});
 });
 

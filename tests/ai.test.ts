@@ -4,6 +4,7 @@ import { AI_LEVELS, DIFFICULTIES } from "../src/content/ai";
 import { testArena } from "../src/content/arena";
 import { cityArena } from "../src/content/city";
 import { heroes } from "../src/content/fighters";
+import { MOVES } from "../src/content/moves";
 import { FighterAI } from "../src/sim/ai/fighterAI";
 import { TrainingDummy } from "../src/sim/ai/trainingDummy";
 import { createFighter, setAction } from "../src/sim/fighter";
@@ -53,6 +54,146 @@ describe("the AI opponent", () => {
 			if (level === "hard") expect(reacted).toBeGreaterThan(15);
 		}
 	});
+
+	it("nor to a dash: not till it can have seen it, and then it does something about it", () => {
+		const [kestrel, basalt] = heroes();
+		for (const level of DIFFICULTIES) {
+			let answered = 0;
+			for (let seed = 1; seed <= 30; seed++) {
+				// As above, from 9 m, and then they set off at it on a dash (its twin sees them stay as they are).
+				const me = createFighter(1, basalt, { x: 0, y: 0, z: 9 }, Math.PI);
+				const them = createFighter(0, kestrel, { x: 0, y: 0, z: 0 }, 0);
+				const still = createFighter(0, kestrel, { x: 0, y: 0, z: 0 }, 0);
+				const ai = new FighterAI(seed, level);
+				const twin = new FighterAI(seed, level);
+				for (let t = 0; t < 90; t++) {
+					ai.think(me, them);
+					twin.think(me, still);
+				}
+				setAction(them, "dash", 40);
+				for (let k = 0; k < 34; k++) {
+					them.action.frame = k;
+					const input = ai.think(me, them);
+					const control = twin.think(me, still);
+					if (k < AI_LEVELS[level].reaction[0]) {
+						expect(input, `${level} seed ${seed}, ${k} ticks into the dash`).toEqual(control);
+					} else if (input.buttons !== control.buttons && ai.doing.startsWith("defending")) {
+						answered++;
+						break;
+					}
+				}
+			}
+			// The quickest has an answer to it more often than not: a blow to run onto, a duck, a step aside or a guard.
+			if (level === "hard") expect(answered).toBeGreaterThan(15);
+		}
+	});
+
+	it("dashes in at every level, with something that lands as it gets there, and still does everything else", async () => {
+		for (const level of DIFFICULTIES) {
+			const counts: Record<string, number> = {};
+			let ticks = 0;
+			let landed = 0;
+			for (let seed = 1; seed <= 8; seed++) {
+				const r = await spar({
+					seed,
+					levels: [level, level],
+					maxTicks: 60 * 60,
+					watch: (sim, events) => {
+						for (const e of events) {
+							if (e.type === "hit" && e.move in MOVES && sim.fighters[e.attacker].action.dashed) landed++;
+						}
+					},
+				});
+				ticks += r.ticks;
+				for (const [k, n] of Object.entries(r.counts)) counts[k] = (counts[k] ?? 0) + n;
+			}
+			// (Two to ten a minute: often, but it isn't the only way it comes in.)
+			const aMinute = (counts.dash ?? 0) / (ticks / 3600);
+			expect(aMinute, level).toBeGreaterThan(2);
+			expect(aMinute, level).toBeLessThan(13);
+			expect(landed, level).toBeGreaterThan(2);
+			// (It once crowded out everything else it does from out of reach: nobody threw a thing in ten fights.)
+			expect(counts.propThrow ?? 0, level).toBeGreaterThan(0);
+		}
+	}, 60_000);
+
+	it("tries to parry its way out of a string on a guess: it presses the same whatever really comes next", () => {
+		const [kestrel, basalt] = heroes();
+		let tries = 0;
+		for (let seed = 1; seed <= 60; seed++) {
+			// Hit by a jab, close to. One of them follows it with a cross, one with a low kick, one with nothing at all.
+			const inputs = (["cross", "lowKick", null] as const).map((next) => {
+				const me = createFighter(1, basalt, { x: 0, y: 0, z: 1.1 }, Math.PI);
+				const them = createFighter(0, kestrel, { x: 0, y: 0, z: 0 }, 0);
+				const ai = new FighterAI(seed, "hard");
+				for (let t = 0; t < 30; t++) ai.think(me, them);
+				setAction(them, "attack", 17, "jab");
+				them.action.frame = 6;
+				them.action.connected = true;
+				setAction(me, "hitstun", 20);
+				me.comboHits = 1;
+				const pressed: number[] = [];
+				for (let t = 0; t < 18; t++) {
+					if (t === 2 && next) setAction(them, "attack", 22, next);
+					pressed.push(ai.think(me, them).buttons);
+					me.action.frame++;
+					them.action.frame++;
+				}
+				return pressed;
+			});
+			expect(inputs[1], `seed ${seed}`).toEqual(inputs[0]);
+			expect(inputs[2], `seed ${seed}`).toEqual(inputs[0]);
+			if (inputs[0]?.some((b) => b & Button.Block)) tries++;
+		}
+		// It does try, often, at this level; and only so often.
+		expect(tries).toBeGreaterThan(10);
+		expect(tries).toBeLessThan(50);
+	});
+
+	it("gets back into it: recovers from being knocked flying, the more often the better it is", async () => {
+		const share = async (level: "easy" | "hard") => {
+			let out = 0;
+			let down = 0;
+			for (let seed = 1; seed <= 6; seed++) {
+				const r = await spar({ seed, levels: [level, level], maxTicks: 60 * 60 });
+				out += r.counts.recover ?? 0;
+				down += r.counts.knockdown ?? 0;
+			}
+			return out / (out + down);
+		};
+		const easy = await share("easy");
+		const hard = await share("hard");
+		expect(easy).toBeGreaterThan(0.05);
+		expect(hard).toBeGreaterThan(easy + 0.2);
+	}, 60_000);
+
+	it("trades blows: parries, ducks and strikes that meet all come up, and the lead changes hands", async () => {
+		const counts: Record<string, number> = {};
+		let changes = 0;
+		let ticks = 0;
+		for (let seed = 1; seed <= 8; seed++) {
+			let last = -1;
+			const r = await spar({
+				seed,
+				levels: ["hard", "hard"],
+				maxTicks: 60 * 60,
+				watch: (_sim, events) => {
+					for (const e of events) {
+						if (e.type === "dodge" && e.duck) counts.duck = (counts.duck ?? 0) + 1;
+						if (e.type === "parry" && e.reeling) counts.turned = (counts.turned ?? 0) + 1;
+						if (e.type !== "hit" || e.damage <= 0) continue;
+						if (last >= 0 && last !== e.attacker) changes++;
+						last = e.attacker;
+					}
+				},
+			});
+			ticks += r.ticks;
+			for (const [k, n] of Object.entries(r.counts)) counts[k] = (counts[k] ?? 0) + n;
+		}
+		for (const k of ["parry", "turned", "duck", "clash"]) expect(counts[k] ?? 0, k).toBeGreaterThan(0);
+		// (Before any of this, it changed hands every six seconds or so.)
+		expect(ticks / 60 / changes).toBeLessThan(4.5);
+	}, 60_000);
 
 	it("learns that you block and grabs you more", async () => {
 		const arena = testArena();

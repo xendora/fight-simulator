@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it } from "vitest";
 import { testArena } from "../src/content/arena";
-import { FLOW } from "../src/content/flow";
+import { DASH, FLOW } from "../src/content/flow";
 import { MOVES, totalFrames } from "../src/content/moves";
 import { KNOCKDOWN } from "../src/sim/combat";
 import type { SimEvent } from "../src/sim/events";
@@ -114,7 +114,8 @@ describe("combat flow", () => {
 	});
 
 	it("a strike comes straight out of the end of a dodge", async () => {
-		const sim = await duel(6);
+		// (From near enough for a dodge to get there by itself: from further off, let go of, it's a dash. See dash.test.ts.)
+		const sim = await duel(DASH.from - 0.2);
 		const toward = (t: number) =>
 			t === 0 ? makeInput(1, 0, Button.Dodge) : t === 8 ? makeInput(0, 0, Button.Punch) : NEUTRAL;
 		const events = run(sim, 40, toward);

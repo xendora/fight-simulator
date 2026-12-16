@@ -75,6 +75,31 @@ function knockDown(f: FighterState, ticks = KNOCKDOWN): void {
 
 const [KESTREL, BASALT] = heroes() as [FighterDef, FighterDef];
 
+describe("an aimed dive", () => {
+	it("never goes faster than the dive does, even started right on top of them", async () => {
+		const kick = MOVES.flyingKick.dive;
+		if (!kick) throw new Error("the flying kick doesn't dive");
+		const speed = Math.hypot(kick.forward, kick.down);
+		// From just over them to a good way in front, level and from above: the foot past them in the nearest.
+		for (const gap of [0.3, 0.5, 0.8, 1.5, 3]) {
+			for (const up of [0.4, 0.9, 1.6, 2.5]) {
+				const sim = await place([-gap, 0, 0], [0, 0.15, 0]);
+				const [me] = sim.fighters;
+				me.pos.y = up;
+				me.grounded = false;
+				setAction(me, "attack", 33, "flyingKick");
+				let fastest = 0;
+				for (let t = 0; t < 12; t++) {
+					sim.step([NEUTRAL, NEUTRAL]);
+					const v = me.action.diveVel;
+					if (v) fastest = Math.max(fastest, Math.hypot(v.x, v.y, v.z));
+				}
+				expect(fastest, `${gap} m off, ${up} m up`).toBeLessThanOrEqual(speed + 1e-6);
+			}
+		}
+	});
+});
+
 describe("where each air move starts", () => {
 	/** Kestrel 2.5 m up and Basalt standing 1.5 m ahead (+x), unless the test says otherwise. */
 	const pair = () => {

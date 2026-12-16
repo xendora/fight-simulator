@@ -544,6 +544,11 @@ export class Director {
 	cutting: Cutting = CUTTING.action;
 	/** Seconds left of a flash: the picture inverted, a frame or two as a blow lands (see `Cutting.flashFrom`). */
 	flash = 0;
+	/** It flashes blows itself, in the style it's cutting in. */
+	get flashes(): boolean {
+		return this.cutting.flashFor > 0;
+	}
+
 	/** How hard the picture is shaking (metres), and the time it shakes by. */
 	private shaking = 0;
 	private clock = 0;

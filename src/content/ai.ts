@@ -14,6 +14,7 @@ export const DIFFICULTIES: readonly Difficulty[] = ["easy", "normal", "hard"];
 export type AiOption =
 	| "string"
 	| "rush"
+	| "dash"
 	| "grab"
 	| "charge"
 	| "stomp"
@@ -28,6 +29,7 @@ export type AiOption =
 	| "hover"
 	| "back"
 	| "guard"
+	| "weave"
 	| "circle";
 
 /** The ways it finishes a grab (see `FighterAI.finishFor`). */
@@ -47,8 +49,17 @@ export interface AiLevel {
 	thinkEvery: readonly [number, number];
 	/** Chance it reacts at all to a strike it sees coming in time. */
 	defend: number;
-	/** Of those, the chance it goes for a parry (otherwise it blocks or dodges). */
+	/** Of those, the chance it goes for a parry (otherwise it ducks, blocks or dodges). */
 	parry: number;
+	/** Of the rest, the chance it ducks one that comes in high, to strike up out of it. */
+	duck: number;
+	/**
+	 * In the middle of being hit, the chance (once a combo) that it tries to turn the next blow of the string
+	 * aside. It can't see that coming: it goes by what usually follows, and guesses at the timing.
+	 */
+	turn: number;
+	/** Knocked flying, the chance it turns it over or rolls out of the landing, not going down. */
+	recover: number;
 	/** Chance it keeps going at each further press of a combo. */
 	comboFinish: number;
 	/** Only carries on a combo if the last hit landed (not blocked). */
@@ -73,6 +84,9 @@ export const AI_LEVELS: Readonly<Record<Difficulty, AiLevel>> = {
 		thinkEvery: [16, 26],
 		defend: 0.35,
 		parry: 0.15,
+		duck: 0.15,
+		turn: 0.15,
+		recover: 0.35,
 		comboFinish: 0.55,
 		hitConfirm: false,
 		punish: 0.3,
@@ -86,6 +100,9 @@ export const AI_LEVELS: Readonly<Record<Difficulty, AiLevel>> = {
 		thinkEvery: [10, 16],
 		defend: 0.65,
 		parry: 0.35,
+		duck: 0.3,
+		turn: 0.45,
+		recover: 0.7,
 		comboFinish: 0.8,
 		hitConfirm: false,
 		punish: 0.65,
@@ -99,6 +116,9 @@ export const AI_LEVELS: Readonly<Record<Difficulty, AiLevel>> = {
 		thinkEvery: [6, 10],
 		defend: 0.88,
 		parry: 0.6,
+		duck: 0.4,
+		turn: 0.7,
+		recover: 0.9,
 		comboFinish: 0.95,
 		hitConfirm: true,
 		punish: 0.9,
@@ -119,6 +139,9 @@ export const AI_SHOWCASE: AiLevel = {
 	...AI_LEVELS.hard,
 	defend: 0.4,
 	parry: 0.2,
+	duck: 0.3,
+	turn: 0.1,
+	recover: 0.4,
 	comboFinish: 1,
 	hitConfirm: false,
 	breakGrab: 0,
@@ -135,6 +158,8 @@ export const AI_SHOWN_ALL: AiLevel = {
 	punish: 0.3,
 	defend: 0.25,
 	parry: 0.1,
+	turn: 0,
+	recover: 0.25,
 };
 
 /** Distances the AI works with, metres between the two fighters' centres. */
@@ -153,6 +178,43 @@ export const AI_RANGE = {
 	cornered: 1.8,
 	/** Closing in from this far or more, it sprints (and keeps sprinting until it's there, for the run-up). */
 	sprint: 7,
+} as const;
+
+/**
+ * An exchange: for a while after a blow lands, is blocked, parried or met, the AI stays in it. It presses on
+ * and comes back at them rather than standing off, so a fight goes in bursts with a breath between them.
+ */
+export const EXCHANGE = {
+	/** How long after the last of those it's still on (ticks). */
+	lasts: 80,
+	/**
+	 * How much more it fancies striking and closing in meanwhile, and how much less standing off or backing
+	 * away: for one as aggressive as can be, and for the rest by how aggressive they are.
+	 */
+	press: 1.1,
+	stand: 1,
+} as const;
+
+/** Dashing in at them from out of reach (see DASH), when there's a clear way to. */
+export const DASH_IN = {
+	/** How much it fancies that, at the least and for how aggressive it is. */
+	keen: 0.15,
+	aggressive: 0.6,
+	/** So many times that in the middle of an exchange (see EXCHANGE): driven apart, it's straight back in. */
+	exchange: 2,
+	/** How much less it fancies walking in while it could dash. */
+	walk: 0.7,
+	/**
+	 * And how much more the other things it does from there (throwing something, a running strike, a pounce, a
+	 * tear, a clap): it's out there for less of the time now, and there's more to a fight than dashing in.
+	 */
+	others: 1.4,
+	/** The chance it has a grab for them when it gets there, and how much likelier against someone who guards a lot. */
+	grab: 0.15,
+	guarded: 1.2,
+	/** One seen coming in at it: of the times it does something about that, how often it meets it with a blow, or steps round it. */
+	meet: 0.35,
+	aside: 0.3,
 } as const;
 
 /**

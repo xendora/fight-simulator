@@ -319,19 +319,23 @@ describe("stomp", () => {
 describe("training dummy power moves", () => {
 	it("attack mode charges, breaks guards and stomps", async () => {
 		const { TrainingDummy } = await import("../src/sim/ai/trainingDummy");
-		const sim = await duel(3);
-		const dummy = new TrainingDummy(11);
-		dummy.mode = "attack";
-		const [me, them] = sim.fighters;
+		// (Three of them, so it doesn't hang on one lucky seed.)
 		const events: SimEvent[] = [];
-		for (let t = 0; t < 60 * 90; t++) {
-			// Block half the time; wander back out now and then so it has room to jump in.
-			const phase = Math.floor(t / 240) % 3;
-			const dx = them.pos.x - me.pos.x;
-			const p1 = phase === 0 ? makeInput(0, 0, Button.Block) : phase === 1 ? makeInput(-Math.sign(dx), 0, 0) : NEUTRAL;
-			sim.step([p1, dummy.think(them, me)]);
-			events.push(...sim.drainEvents());
-			me.hp = me.def.maxHp;
+		for (const seed of [11, 12, 22]) {
+			const sim = await duel(3);
+			const dummy = new TrainingDummy(seed);
+			dummy.mode = "attack";
+			const [me, them] = sim.fighters;
+			for (let t = 0; t < 60 * 90; t++) {
+				// Block half the time; wander back out now and then so it has room to jump in.
+				const phase = Math.floor(t / 240) % 3;
+				const dx = them.pos.x - me.pos.x;
+				const p1 =
+					phase === 0 ? makeInput(0, 0, Button.Block) : phase === 1 ? makeInput(-Math.sign(dx), 0, 0) : NEUTRAL;
+				sim.step([p1, dummy.think(them, me)]);
+				events.push(...sim.drainEvents());
+				me.hp = me.def.maxHp;
+			}
 		}
 		expect(of(events, "chargeRelease").filter((e) => e.who === 1).length).toBeGreaterThan(2);
 		expect(of(events, "guardBreak").filter((e) => e.attacker === 1).length).toBeGreaterThan(0);

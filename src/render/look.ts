@@ -37,6 +37,8 @@ export interface Look {
 	environment: number;
 	/** Light round a hero's edge, so they read against a dark street (0: none). */
 	rim: { color: number; strength: number };
+	/** Late in a fight, a blow lights the ground under it (see `BlowLight`). */
+	blowLight: boolean;
 	/** Colour grading after the scene is drawn (null: none, the scene goes straight to the screen). */
 	grade: {
 		/** Per-channel slope, offset and power (ASC CDL), and saturation. */
@@ -92,6 +94,7 @@ export const LOOKS: Record<LookName, Look> = {
 		sun: { color: 0xfff3e0, intensity: 2.4, from: [18, 30, 12] },
 		environment: 0,
 		rim: { color: 0xffffff, strength: 0 },
+		blowLight: false,
 		grade: null,
 		mute: 0,
 		darken: 0,
@@ -127,6 +130,7 @@ export const LOOKS: Record<LookName, Look> = {
 		// (Strong enough for wet ground, glass and paint to show the sky.)
 		environment: 1.1,
 		rim: { color: 0xd8e4ff, strength: 0.7 },
+		blowLight: true,
 		grade: {
 			// A little warmth in the light, a deeper curve for contrast.
 			slope: [1.04, 1.0, 0.97],
