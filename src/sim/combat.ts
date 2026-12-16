@@ -329,8 +329,10 @@ export function decide(f: FighterState, opp: FighterState, input: InputFrame, ct
 					startDodge(f, opp, b.moveX, b.moveZ, ctx);
 					break;
 				}
-				// Having hit, they're free early: for anything but the same strike again.
-				if (a.landed && into >= Math.ceil(move.recovery * FLOW.recoverOnHit)) {
+				// Having hit, they're free early (once there's been time to press the string on): for anything but the
+				// same strike again.
+				const strung = ctx.tick - (a.landedAt ?? 0) >= FLOW.stringFor;
+				if (a.landed && strung && into >= Math.ceil(move.recovery * FLOW.recoverOnHit)) {
 					f.noRepeat = { move: move.id, until: ctx.tick + (total - a.frame) };
 					f.action = freeAction();
 					decide(f, opp, input, ctx);
@@ -519,7 +521,10 @@ function aimDive(f: FighterState, opp: FighterState, move: MoveDef): void {
 	if (ahead < 0.2) {
 		// Already over them, the leading fist or foot past them: drop on them, drifting back to bring it onto them.
 		const k = speed / Math.max(1e-3, Math.hypot(across, ty));
-		f.action.diveVel = { x: tx * k, y: Math.min(ty * k, -speed * Math.sin(hi)), z: tz * k };
+		const v = { x: tx * k, y: Math.min(ty * k, -speed * Math.sin(hi)), z: tz * k };
+		// (No faster than the dive goes, for all it's both dropping and drifting.)
+		const over = Math.max(1, Math.hypot(v.x, v.y, v.z) / speed);
+		f.action.diveVel = { x: v.x / over, y: v.y / over, z: v.z / over };
 		return;
 	}
 	const angle = Math.min(hi, below);
@@ -1191,7 +1196,8 @@ function applyBlock({ attacker, victim, move, point }: Contact, ctx: CombatConte
 	const push = (move.knockback[0] * 0.6 * boost.knockback) / victim.def.weight;
 	victim.vel.x = fwd.x * push;
 	victim.vel.z = fwd.z * push;
-	const stop = Math.max(3, move.hitStop - 2);
+	// (A little less than if it had landed; never more.)
+	const stop = Math.min(move.hitStop, Math.max(3, move.hitStop - 2));
 	attacker.hitStop = stop;
 	victim.hitStop = stop;
 	victim.lastHit = {
@@ -1216,6 +1222,7 @@ function applyBlock({ attacker, victim, move, point }: Contact, ctx: CombatConte
 function applyHit({ attacker, victim, move, point }: Contact, counter: boolean, ctx: CombatContext): void {
 	attacker.action.connected = true;
 	attacker.action.landed = true;
+	attacker.action.landedAt = ctx.tick;
 	attacker.action.strikeAt = strikeSpot(victim, point);
 	airContact(attacker);
 	attacker.action.hits++;

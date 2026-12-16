@@ -36,6 +36,34 @@ export const CHASE = {
 	maxLead: 2.5,
 	/** It sits this far round to one side (radians), so the player's back doesn't hide the fight; less when they're far apart. */
 	shoulder: 0.42,
+	/**
+	 * Within striking range it comes in: nearer, further round to the side, and lower. The two of them
+	 * fill more of the picture, and a blow is seen going across it, not end on past the player's back. It
+	 * does all of that once they are `near` apart (metres, feet to feet), and none of it from `far` on;
+	 * it comes in at `into` (1/s) and draws back out at `outOf`. (Only the picture is taken from further
+	 * round: `yaw`, which the controls follow, stays straight behind the player.)
+	 */
+	close: {
+		near: 2.4,
+		far: 5.5,
+		/**
+		 * At this it stays about as far from the player themself as they close in (5.2 to 5.7 m), and only
+		 * goes round them; each of the two is about 29% of the picture's height. The project owner found 4.8
+		 * too near: it came 1.3 m nearer to the player, and they were 36%.
+		 */
+		minDistance: 6.2,
+		/**
+		 * A narrow window shows less to either side, so there it comes in less: never so near that what it
+		 * takes in is under this from side to side (metres), or the two of them would fill it edge to edge.
+		 */
+		across: 5,
+		shoulder: 0.8,
+		pitch: (12 * Math.PI) / 180,
+		/** It looks this share of the way to the opponent (`lead` further off): midway, so both are in the middle. */
+		lead: 0.5,
+		into: 2.5,
+		outOf: 2,
+	},
 	/** How fast it swings round behind the player (1/s), slower when the fighters are close. */
 	turn: 3.5,
 	/** And never faster than this (radians a second), even when a throw puts the opponent behind the player. */
@@ -106,6 +134,15 @@ export const CHASE = {
 	flip: 1.9,
 	delay: 0.3,
 };
+
+/**
+ * A heavy blow throws the picture at it. As it lands, `in` toward the fight
+ * by this share of the way (past as near as the camera otherwise comes,
+ * though never so near that anyone leaves the frame); and as it lets go of
+ * whoever it hit, `along` the way they go, by so many metres. Each gets there
+ * at `rise` (1/s) and is gone at `fall`.
+ */
+export const PUSH = { in: 0.16, along: 0.3, rise: 45, fall: 5 };
 
 /**
  * How much of the straight line from one point to another is clear of
@@ -185,8 +222,17 @@ export class FightCamera {
 	readonly target: Vec3 = { x: 0, y: 1, z: 0 };
 	readonly options: FightCameraOptions;
 	private snapped = false;
-	/** A big hit: 0..1, pushes the camera in for a moment. */
+	/** How near the chase view comes with all the room it wants (metres): less within striking range (see CHASE.close). */
+	private least: number = CHASE.minDistance;
+	/** How far it has come in for an exchange: 0 for the usual view, 1 for all of CHASE.close. */
+	private closing = 0;
+	/** A big hit: 0..1, pushes the camera in for a moment (see PUSH); and how much of that is in the picture yet. */
 	private punchIn = 0;
+	private pushed = 0;
+	/** The same for knocking it along with whoever was hit: how hard and which way, and how far it has gone (metres). */
+	private knocking = 0;
+	private readonly way: Vec3 = { x: 0, y: 0, z: 0 };
+	private readonly knocked: Vec3 = { x: 0, y: 0, z: 0 };
 	/** A knockout: 0..1 as the camera closes in and drifts round. */
 	private ko = 0;
 	private koOn = false;
@@ -203,6 +249,10 @@ export class FightCamera {
 	snap(): void {
 		this.snapped = false;
 		this.punchIn = 0;
+		this.pushed = 0;
+		this.knocking = 0;
+		Object.assign(this.knocked, { x: 0, y: 0, z: 0 });
+		this.closing = 0;
 		this.ko = 0;
 		this.koOn = false;
 		this.turn = 0;
@@ -217,9 +267,16 @@ export class FightCamera {
 		this.flipped = 0;
 	}
 
-	/** A big hit just landed (strength 0..1): push in for a moment. Never so far that anyone leaves the frame. */
+	/** A big hit just landed (strength 0..1): push in for a moment. Never so far that anyone leaves the frame. See PUSH. */
 	punch(strength: number): void {
 		this.punchIn = Math.min(1, Math.max(this.punchIn, strength));
+	}
+
+	/** And it has let go of whoever it hit: the camera is knocked along the way they went (a unit vector, or shorter). */
+	knock(strength: number, way: Readonly<Vec3>): void {
+		if (strength < this.knocking) return;
+		this.knocking = Math.min(1, strength);
+		Object.assign(this.way, way);
 	}
 
 	/** Someone's been knocked out (or is back up): close in and drift round them. */
@@ -267,9 +324,18 @@ export class FightCamera {
 		let lead = sep / 2;
 		let lift = (b.y - a.y) / 2 + 1.1;
 		if (this.chase) {
+			// Within striking range, in close and further round; drawing back out as they part.
+			const c = CHASE.close;
+			const inRange = smooth(clamp((c.far - Math.hypot(sep, b.y - a.y)) / (c.far - c.near), 0, 1));
+			if (!this.snapped) this.closing = inRange;
+			this.closing += (inRange - this.closing) * ease(inRange > this.closing ? c.into : c.outOf, dt);
+			const closing = this.closing;
+			const wide = 2 * Math.tan((this.fov * Math.PI) / 360) * camera.aspect;
+			this.least = lerp(CHASE.minDistance, clamp(c.across / wide, c.minDistance, CHASE.minDistance), closing);
+			const level = lerp(CHASE.pitch, c.pitch, closing);
 			// Behind the player, on the far side of them from the opponent; or as near to that as there's room for.
 			if (sep > CHASE.holdWithin) this.behind = Math.atan2(-dx, -dz);
-			const shoulder = CHASE.shoulder * clamp(1 - (sep - 4) / 16, 0.4, 1);
+			const shoulder = lerp(CHASE.shoulder * clamp(1 - (sep - 4) / 16, 0.4, 1), c.shoulder, closing);
 			// (Under a ceiling or not: that changes what it asks of the room round the player.)
 			this.underRoof(a, dt);
 			wantYaw = this.behind + this.roundWalls(a, b, this.behind, shoulder, dt);
@@ -279,17 +345,18 @@ export class FightCamera {
 			wantShoulder = shoulder * shouldered(this.aside);
 			// An opponent up on a roof, or down in the street: tilt toward them.
 			const rise = Math.atan2(b.y - a.y, Math.max(sep, 4));
-			wantPitch = clamp(CHASE.pitch - rise * CHASE.tilt, CHASE.minPitch, CHASE.maxPitch);
+			wantPitch = clamp(level - rise * CHASE.tilt, CHASE.minPitch, CHASE.maxPitch);
 			// A car in the way: look down over it.
 			const over = this.pitchOver(a, obstacles, count);
 			wantPitch = Math.max(wantPitch, Math.min(over, CHASE.maxPitch));
 			// A wall close behind: from above, the more steeply the less room there is. (Not under a
 			// ceiling: there is no above, so it stays low and comes in over the shoulder.)
+			// (With all the room it wants, this changes nothing: an opponent above is still looked up at.)
 			const open = 1 - this.indoors;
 			wantPitch = Math.max(
 				wantPitch,
-				CHASE.pitch +
-					((CHASE.crampedPitch - CHASE.pitch) * (1 - this.roomy) +
+				wantPitch +
+					((CHASE.crampedPitch - wantPitch) * (1 - this.roomy) +
 						(CHASE.overheadPitch - CHASE.crampedPitch) * this.tight) *
 						open,
 			);
@@ -306,7 +373,9 @@ export class FightCamera {
 			// (Right in on top of them, it looks at them and nothing else. Indoors, it still looks past them.)
 			const roomy = this.roomy + (1 - this.roomy) * this.indoors * 0.6;
 			const near =
-				Math.min(sep * CHASE.lead, CHASE.maxLead) * (0.25 + 0.75 * roomy) * (1 - this.tight * (1 - this.indoors));
+				Math.min(sep * lerp(CHASE.lead, c.lead, closing), CHASE.maxLead) *
+				(0.25 + 0.75 * roomy) *
+				(1 - this.tight * (1 - this.indoors));
 			lead = near + (sep / 2 - near) * this.ko;
 			lift = 1.3 + clamp((b.y - a.y) * 0.2, -0.8, 2) * (1 - this.ko) + ((b.y - a.y) / 2) * this.ko;
 		} else if (sep > 0.75) {
@@ -351,19 +420,28 @@ export class FightCamera {
 		const vfov = (camera.fov * Math.PI) / 180;
 		const tanV = Math.tan(vfov / 2);
 		const tanH = tanV * camera.aspect;
-		// Drama: a punch-in fades in a fraction of a second; a knockout holds the camera closer.
-		this.punchIn *= Math.exp(-5 * dt);
+		// Drama: a push at a heavy blow is gone in a fraction of a second; a knockout holds the camera closer.
+		this.pushed += (this.punchIn - this.pushed) * ease(PUSH.rise, dt);
+		this.punchIn *= Math.exp(-PUSH.fall * dt);
+		const along = PUSH.along * this.knocking;
+		const went = this.knocked;
+		went.x += (this.way.x * along - went.x) * ease(PUSH.rise, dt);
+		went.y += (this.way.y * along - went.y) * ease(PUSH.rise, dt);
+		went.z += (this.way.z * along - went.z) * ease(PUSH.rise, dt);
+		this.knocking *= Math.exp(-PUSH.fall * dt);
 		this.ko += ((this.koOn ? 1 : 0) - this.ko) * ease(2.2, dt);
 		if (this.koOn) this.turn += 0.16 * dt;
 		else this.turn *= Math.exp(-2.4 * dt);
 		this.pullBack *= Math.exp(-2.4 * dt);
-		const close = Math.max(this.punchIn * 0.6, this.ko);
-		const fill = comfortFill + (hardFill - 0.04 - comfortFill) * close;
-		const nearest = (this.chase ? CHASE.minDistance : minDistance) * (1 - 0.3 * this.ko);
+		const fill = comfortFill + (hardFill - 0.04 - comfortFill) * this.ko;
+		// (A knockout is seen from as near as from the usual view, and no nearer for being in close already.)
+		const usual = this.chase ? CHASE.minDistance : minDistance;
+		const nearest = lerp(this.chase ? this.least : usual, usual * 0.7, this.ko);
 		// (The chase view stays near its fighter, except to show a knockout.)
 		const farthest = this.chase ? CHASE.maxDistance + (maxDistance - CHASE.maxDistance) * this.ko : maxDistance;
 		const comfort = clamp(this.distanceToFit(points, tanH, tanV, fill, pitch, from), nearest, farthest);
-		let hard = clamp(this.distanceToFit(points, tanH, tanV, hardFill, pitch, from), nearest, farthest);
+		const everyone = this.distanceToFit(points, tanH, tanV, hardFill, pitch, from);
+		let hard = clamp(everyone, nearest, farthest);
 		// Its own fighter it never loses, however far that takes it.
 		if (this.chase) {
 			const mine = this.distanceToFit(points.slice(0, 2), tanH, tanV, hardFill, pitch, from);
@@ -374,8 +452,7 @@ export class FightCamera {
 			this.snapped = true;
 		} else {
 			// Pull out quickly, push in slowly, and never closer than keeps everyone in frame.
-			// (A punch-in is quick; settling back in after pulling out is slow.)
-			const inRate = 1.5 + 9 * this.punchIn + 2 * this.ko;
+			const inRate = 1.5 + 2 * this.ko;
 			this.distance += (comfort - this.distance) * ease(comfort > this.distance ? 6 : inRate, dt);
 		}
 		this.distance = Math.max(this.distance, hard);
@@ -383,6 +460,8 @@ export class FightCamera {
 		// The extra turn and distance only move the picture: `yaw` (which the controls
 		// are worked out from) stays the plain view.
 		let far = this.distance * (1 + this.pullBack);
+		// (Nearer still for a moment at a heavy blow, as far as keeps everyone in the frame that was.)
+		if (this.pushed > 1e-3) far = Math.max(far * (1 - PUSH.in * this.pushed), Math.min(far, everyone));
 		const view = from + this.turn;
 		// The way from what it looks at back to where it sits.
 		const bx = Math.sin(view) * Math.cos(pitch);
@@ -397,7 +476,7 @@ export class FightCamera {
 			far = this.within(a, far, bx, by, bz, dt);
 			// (Indoors it is low, behind their shoulder, not over their head: it can look on past them.)
 			const share = Math.max(
-				clamp((this.arm - CHASE.closest) / (CHASE.minDistance - CHASE.closest), 0, 1),
+				clamp((this.arm - CHASE.closest) / (this.least - CHASE.closest), 0, 1),
 				CHASE.indoorLook * this.indoors,
 			);
 			lx = this.chest.x + (lx - this.chest.x) * share;
@@ -410,6 +489,10 @@ export class FightCamera {
 			this.indoors = 0;
 			this.headroom = CHASE.roofProbe;
 		}
+		// Knocked along with a heavy blow: what it looks at and where it sits alike.
+		lx += went.x;
+		ly += went.y;
+		lz += went.z;
 		camera.position.set(lx + bx * far, ly + by * far, lz + bz * far);
 		camera.lookAt(lx, ly, lz);
 	}
@@ -437,7 +520,7 @@ export class FightCamera {
 		them.z = b.z;
 		// (Indoors it asks for less: a room never has the room the street has, and going round the player
 		// to the longest way across it would lose the opponent off the side of the picture.)
-		const reach = Math.min(this.distance, this.indoors > 0.5 ? CHASE.indoorReach : CHASE.minDistance * 1.2);
+		const reach = Math.min(this.distance, this.indoors > 0.5 ? CHASE.indoorReach : this.least * 1.2);
 		const horiz = Math.cos(this.pitch) * reach;
 		const rise = Math.sin(this.pitch) * reach;
 		/**
@@ -551,7 +634,8 @@ export class FightCamera {
 		else if (room === Number.POSITIVE_INFINITY && this.arm >= far) this.arm = room;
 		else this.arm += (Math.min(room, far) - this.arm) * ease(CHASE.backOut, dt);
 		const reach = Math.min(far, this.arm);
-		const want = clamp((reach - CHASE.nearest) / (CHASE.minDistance - CHASE.nearest), 0, 1);
+		// (Cramped is with less than it wants: coming in for an exchange or a knockout isn't.)
+		const want = clamp((reach - CHASE.nearest) / Math.max(0.1, Math.min(this.least, far) - CHASE.nearest), 0, 1);
 		this.roomy += (want - this.roomy) * ease(want < this.roomy ? 10 : 2.5, dt);
 		const tight = clamp((CHASE.nearest - reach) / (CHASE.nearest - CHASE.closest), 0, 1);
 		this.tight += (tight - this.tight) * ease(tight > this.tight ? 10 : 2.5, dt);
@@ -639,6 +723,17 @@ export class FightCamera {
 }
 
 const clamp = (v: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, v));
+const lerp = (a: number, b: number, t: number) => a + (b - a) * t;
+const smooth = (t: number) => t * t * (3 - 2 * t);
+
+/**
+ * How big to draw something that marks a blow rather than being part of it (a damage number, a comic burst),
+ * at a point, for the camera at `eye`: full size from the usual view or further, and smaller in close, so
+ * that it looks no bigger there and doesn't cover the fight.
+ */
+export function markSize(eye: Readonly<Vec3>, at: Readonly<Vec3>): number {
+	return clamp(Math.hypot(eye.x - at.x, eye.y - at.y, eye.z - at.z) / CHASE.minDistance, 0.4, 1);
+}
 
 /** How much of the shoulder's offset the chase view keeps when it has gone this far round the player (radians). */
 const shouldered = (aside: number) => clamp(1 - Math.abs(aside) / 0.8, 0, 1);

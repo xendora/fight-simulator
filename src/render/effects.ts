@@ -6,6 +6,8 @@ import type { SimEvent } from "../sim/events";
 import type { Sim } from "../sim/sim";
 import type { Vec3 } from "../sim/vec";
 import { DamageNumbers } from "./damageNumbers";
+import { markSize } from "./fightCamera";
+import { heft } from "./impact";
 import { look } from "./look";
 
 interface Burst {
@@ -617,7 +619,8 @@ class Grit {
 	/** A blow landing: a flash, a spray of sparks and grit, and a little dust. Hotter and bigger for a counter. */
 	hit(at: Vec3, scale: number, dir: Vec3 | null, counter: boolean): void {
 		const heat = counter ? 1.5 : 1;
-		this.flash(at, 0.55 * scale * heat, counter ? 0xffc89a : 0xfff0d8, 2.6 * heat, 0.06 + 0.03 * scale);
+		// (Small and gone at once: what landed is what there is to see.)
+		this.flash(at, 0.36 * scale * heat, counter ? 0xffc89a : 0xfff0d8, 2.6 * heat, 0.04 + 0.02 * scale);
 		this.sparks(at, Math.round((5 + 8 * scale) * heat), 6 + 6 * scale, counter ? 0xffa45c : 0xffd7a0, 3.5 * heat, dir);
 		this.dust(at, Math.round(1 + 2 * scale), 0.6 * scale, 1.4, DUST, 0.45, 0.55);
 	}
@@ -800,6 +803,8 @@ export class Effects {
 	private readonly spareBursts = new Map<BurstStyle, Burst[]>();
 	private readonly spareMarks: Record<GroundMark["kind"], GroundMark[]> = { wave: [], crater: [] };
 	private shake = 0;
+	/** How near the camera is to the fight, as a share of its usual distance: from close in it's shaken less, to look the same. */
+	near = 1;
 	/**
 	 * The camera rolling with a heavy blow, as a hand-held one would: how far (radians, signed, at its
 	 * strongest) and how long ago it started (seconds). It swings back and settles (`update`).
@@ -843,6 +848,11 @@ export class Effects {
 		return this.blow;
 	}
 
+	/** An impact frame, or not: nothing but the two fighters in it, so no numbers over them. */
+	clearView(on: boolean): void {
+		this.numbers.group.visible = !on;
+	}
+
 	handle(events: readonly SimEvent[], sim: Sim): void {
 		for (const e of events) {
 			switch (e.type) {
@@ -858,13 +868,15 @@ export class Effects {
 					}
 					if (weight >= ROLL.from) this.tilt(weight, e.attacker === 0 ? 1 : -1);
 					if (sim.fighters[e.victim].koed) break;
+					// (A spark for an ordinary blow, so it doesn't hide what landed; a burst for a heavy one, and only
+					// those shake the picture.)
 					this.spawn(
 						e.point,
 						e.counter ? STYLES.counter : STYLES.hit,
-						0.7 + e.strength * 0.8,
+						0.2 + 1.3 * e.strength ** 1.4,
 						this.way(sim, e.attacker, e.victim),
 					);
-					this.kick(0.08 + weight * 0.22 + (e.counter ? 0.1 : 0));
+					this.kick(0.03 + 0.5 * heft(weight) + (e.counter ? 0.05 : 0));
 					// A heavy blow shakes the dust off them, and the air it pushes raises a ring of it round their feet.
 					if (this.grit && weight >= 0.7) {
 						const v = sim.fighters[e.victim];
@@ -1300,13 +1312,13 @@ export class Effects {
 	update(dt: number, camera: THREE.PerspectiveCamera): void {
 		this.wordWait -= dt;
 		this.updateMarks(dt);
-		this.numbers.update(dt);
+		this.numbers.update(dt, camera.position);
 		this.grit?.update(dt, camera);
 		for (const b of this.bursts) {
 			b.age += dt;
 			const t = Math.min(1, b.age / b.life);
 			const grow = b.size * (0.55 + 0.9 * (1 - (1 - t) * (1 - t)));
-			b.root.scale.setScalar(grow);
+			b.root.scale.setScalar(grow * markSize(camera.position, b.root.position));
 			b.root.quaternion.copy(camera.quaternion);
 			for (const m of b.materials) m.opacity = 1 - t * t;
 		}
@@ -1321,7 +1333,7 @@ export class Effects {
 			else camera.rotateZ(this.roll * left * Math.cos(ROLL.swing * this.rolled));
 		}
 		if (this.shake > 0.001 && dt > 0) {
-			const s = this.shake;
+			const s = this.shake * this.near;
 			camera.position.x += (Math.random() - 0.5) * s;
 			camera.position.y += (Math.random() - 0.5) * s;
 			camera.position.z += (Math.random() - 0.5) * s * 0.5;

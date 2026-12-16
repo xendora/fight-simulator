@@ -284,6 +284,8 @@ export class HeroRig {
 		return head ? head.getWorldPosition(out) : out;
 	}
 	private readonly wounds: THREE.Mesh[] = [];
+	/** What the wounds are made of, where it can be lit up (see `light`). */
+	private gore: THREE.MeshStandardMaterial | null = null;
 	private woundsShown = 0;
 	private readonly bulk: number;
 	private readonly woundParts: typeof WOUND_PARTS;
@@ -325,6 +327,7 @@ export class HeroRig {
 		const blood = gore.lit
 			? new THREE.MeshStandardMaterial({ color: gore.stain, roughness: gore.roughness })
 			: new THREE.MeshBasicMaterial({ color: 0x7c0d11 });
+		if (blood instanceof THREE.MeshStandardMaterial) this.gore = blood;
 		const blot = new THREE.SphereGeometry(1, 8, 6);
 		for (let i = 0; i < MAX_WOUNDS; i++) {
 			const wound = new THREE.Mesh(blot, blood);
@@ -739,6 +742,14 @@ export class HeroRig {
 		const z = this.az.crossVectors(x, y);
 		this.basis.makeBasis(x, y, z);
 		out.setFromRotationMatrix(this.basis);
+	}
+
+	/** Lit white all over, wounds and all (an impact frame: see impact.ts); 0 turns it off. */
+	light(amount: number): void {
+		this.flash(amount);
+		if (!this.gore) return;
+		this.gore.emissive.setHex(0xffffff);
+		this.gore.emissiveIntensity = amount;
 	}
 
 	/** Flash the whole body (hits) or tint it (parries); 0 turns it off. */

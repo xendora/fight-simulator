@@ -23,7 +23,7 @@ Pick **Fight** on the title screen, choose a fighter and how good the AI should 
 | M         |                | Full move list                                                                                                       |
 | Esc       | Start          | Pause                                                                                                                |
 
-The camera sits behind your fighter's back, a little to one shoulder, and looks past them at your opponent, so pushing forward goes at them. It never lets your fighter out of the picture, and it lifts to look over a car that would hide them. Buildings are solid to it and are never cut open or faded: with a wall behind you it swings round to the side where there is room (the controls turn with the picture), and in a corner with no room anywhere it comes in close and looks down. If a building hides your opponent, a marker over their head shows where they are. When your opponent ends up behind you, it waits a beat and then swings round to your back again. The fight behind the title screen is watched the same way, from behind one of its fighters. (Options has the older side-on view for your own fights, which frames both fighters by cutting open the buildings in the way.)
+The camera sits behind your fighter's back, a little to one shoulder, and looks past them at your opponent, so pushing forward goes at them. It never lets your fighter out of the picture, and it lifts to look over a car that would hide them. Buildings are solid to it and are never cut open or faded: with a wall behind you it swings round to the side where there is room (the controls turn with the picture), and in a corner with no room anywhere it comes in close and looks down. If a building hides your opponent, a marker over their head shows where they are. When your opponent ends up behind you, it waits a beat and then swings round to your back again. In striking range it swings further round to your side, so you see your blows land (forward is still at them), and back as you part. The fight behind the title screen is watched the same way, from behind one of its fighters. (Options has the older side-on view for your own fights, which frames both fighters by cutting open the buildings in the way.)
 
 A strike beats a grab, a block beats a strike, and a grab beats a block. Landing a hit lets you act again sooner, so different strikes link into each other; a dodge gets you out of a strike early, and a strike comes straight out of a dodge. Knocked down, press anything to get up at once.
 
@@ -35,7 +35,7 @@ N is the thunderclap: arms flung wide, then the hands driven together, and a wal
 
 The tear, the thunderclap and the super hurl each have to rest before the next: 2½ seconds for a tear, 6 for a clap (2½ if you were hit out of it), 10 for a super hurl, from when you let go. Three icons under each health bar show them: dark and sweeping round with the seconds left while one rests, lit when it's ready. The super hurl's also fills with the SUPER bar, and stays locked until that is full.
 
-A blow that matters slows time for a beat: a counter-hit, a broken guard, the third hit of a combo (and every third after), the last move of a string, one of the heaviest blows. A super hurl slows it twice, as you let go and as they hit the far wall.
+Light blows don't stop anyone: they flow one into the next. A heavy one holds you both on the contact for a moment, the picture goes dark for a single frame with the two of you lit in it, and then they're gone. (Impact flashes in Options turns that frame off.) The heaviest blows and the last move of a string slow time for a beat too. A super hurl slows it twice, as you let go and as they hit the far wall.
 
 Under each health bar is a SUPER bar, which fills as you deal damage and as you take it. Full, it pays for the super hurl: grab, then Space. You swing them round and let go at the far wall of the block, and nothing between stops them: they go through every building, car and crate on the way, each one hurting, and hit the wall hardest of all. In training the bar is always full.
 
@@ -58,7 +58,7 @@ The street is full of people. Most of them stop to watch a fight, in a loose rin
 
 It's all kept in the browser (local storage); Records can copy it out as a code to load into another.
 
-**Options** (on the title screen and the pause menu) has the camera and the graphics setting. Left on auto, it starts high and steps down if the machine can't keep up. Lower settings draw fewer pixels, then drop shadows and ink outlines. The fight itself is identical on every setting.
+**Options** (on the title screen and the pause menu) has the camera, the impact flashes and the graphics setting. Left on auto, it starts high and steps down if the machine can't keep up. Lower settings draw fewer pixels, then drop shadows and ink outlines. The fight itself is identical on every setting.
 
 ## Running it
 

@@ -14,6 +14,7 @@ import { type FighterState, fullJumpTicks } from "../sim/fighter";
 import { angleDelta } from "../sim/vec";
 import { CapeView } from "./capeView";
 import { ChargeGlow } from "./chargeGlow";
+import { LIT } from "./grade";
 import { HeroRig } from "./heroRig";
 import { look } from "./look";
 import { StunStars } from "./stunStars";
@@ -127,6 +128,7 @@ export class FighterView {
 		this.frameDt = 0;
 		this.rig.root.scale.setScalar(bodyScale(state.def));
 		this.rig.flash(0);
+		this.light(false);
 		this.rig.clearWounds();
 		this.rig.grime = 0;
 		this.joints.settled = false;
@@ -187,6 +189,20 @@ export class FighterView {
 		// (Comic: a white-out. Gritty: a warm sting across the body, under the sparks.)
 		const sting = look().overlays;
 		this.rig.flash(flashing ? sting.bodyFlash : 0, sting.bodyFlashColor);
+	}
+
+	private litUp = false;
+
+	/**
+	 * Lit white all over, cape and all, for an impact frame (see impact.ts), so far past white that the
+	 * grade can tell them from everything else in the picture. Call each frame, after `update`.
+	 */
+	light(on: boolean): void {
+		// (Every frame of it: `update` has just given the body its own flash.)
+		if (on) this.rig.light(LIT);
+		else if (this.litUp) this.rig.light(0);
+		if (on !== this.litUp) this.capeView?.flash(on ? LIT : 0);
+		this.litUp = on;
 	}
 
 	/** Light on what strikes (a fist, foot, elbow, knee, the head or a shoulder) while charging, and through the swing of a charged strike. */

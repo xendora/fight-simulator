@@ -314,11 +314,16 @@ test("the graphics setting can be changed, and is remembered", async ({ page }) 
 	await page.getByRole("button", { name: /Graphics/ }).click();
 	await expect(page.getByRole("button", { name: "Graphics: high" })).toBeVisible();
 	expect(await page.evaluate(() => window.__fight?.app.view.quality.name)).toBe("high");
+	// And the impact flashes, for anyone who wants none.
+	await page.getByRole("button", { name: "Impact flashes: on" }).click();
+	await expect(page.getByRole("button", { name: "Impact flashes: off" })).toBeFocused();
+	await expect.poll(() => page.evaluate(() => window.__fight?.app.view.flashes)).toBe(false);
 
 	await page.reload();
 	await page.waitForFunction(() => window.__fight?.ready === true);
 	expect(await page.evaluate(() => window.__fight?.app.settings.quality)).toBe("high");
 	expect(await page.evaluate(() => window.__fight?.app.view.quality.name)).toBe("high");
+	expect(await page.evaluate(() => window.__fight?.app.settings.flashes)).toBe(false);
 });
 
 test("the look can be changed, and is remembered", async ({ page }) => {
@@ -414,8 +419,11 @@ for (const look of ["gritty", "comic"]) {
 				done.add(props.kind(i));
 				props.hit(i, p, { x: 0, y: 0, z: 0 }, 9999);
 			}
+			// And the heaviest blow there is: the picture dark for a frame, and both fighters lit up in it.
+			app.view.impact.landed(1, 1, "avalanche");
 		});
 		await waitTicks(page, 60 * 6, 90_000);
+		expect(await page.evaluate(() => window.__fight?.app.view.impact.count ?? 0)).toBeGreaterThan(0);
 		expect(await programs()).toBe(before);
 	});
 }

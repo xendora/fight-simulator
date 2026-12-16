@@ -129,8 +129,9 @@ export interface ActionState {
 	 * the striking hand or foot can be drawn touching it.
 	 */
 	strikeAt?: Vec3;
-	/** A strike that hit the opponent (not blocked, not a prop): its recovery can be cut short (see FLOW). */
+	/** A strike that hit the opponent (not blocked, not a prop): its recovery can be cut short (see FLOW); and the tick it (last) did. */
 	landed?: boolean;
+	landedAt?: number;
 	/** A strike stepping in to reach: the speed it carries its fighter forward at (in place of the move's own). */
 	lungeSpeed?: number;
 	/** A strike or pounce off a sprint: how much of the longest run it carries, 0 to 1 (see SPRINT). */

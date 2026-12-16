@@ -16,6 +16,7 @@ import { centreOffset, forwardOf } from "../sim/fighter";
 import type { PropBox } from "../sim/props";
 import type { Sim } from "../sim/sim";
 import type { Vec3 } from "../sim/vec";
+import { HIT_SLOWMO } from "../slowmo";
 import { buildArena, disposeTree } from "./arenaView";
 import { BloodView } from "./bloodView";
 import { glassTextures } from "./carModel";
@@ -23,11 +24,12 @@ import { CityView } from "./cityView";
 import { type CrowdFrame, CrowdView } from "./crowdView";
 import { Debris } from "./debris";
 import { type Blocker, blockedAlong, Director } from "./director";
-import { Effects } from "./effects";
+import { Effects, showWeight } from "./effects";
 import { EJECTA, Ejecta } from "./ejecta";
-import { FightCamera, type Obstacle } from "./fightCamera";
+import { CHASE, FightCamera, type Obstacle } from "./fightCamera";
 import { FighterView } from "./fighterView";
 import { Grade } from "./grade";
+import { heft, IMPACT, Impact } from "./impact";
 import { look, muted } from "./look";
 import { INKS } from "./outline";
 import { PhysicsDebugView } from "./physicsDebugView";
@@ -86,6 +88,10 @@ export class GameView {
 	private readonly bloodView = new BloodView(this.blood);
 	/** The bits that fly off whatever breaks. */
 	private readonly debris = new Debris();
+	/** How a heavy blow is let go of: a frame gone dark, and the body away (see impact.ts). */
+	readonly impact = new Impact();
+	/** The picture may go dark for an impact frame (the player can turn that off: see `DevSettings.flashes`). */
+	flashes = true;
 	private readonly debrisColor = new THREE.Color();
 	/** The height of what each fighter last stood on (blood from a blow in mid-air falls to it). */
 	private readonly stoodOn = [0, 0];
@@ -336,19 +342,29 @@ export class GameView {
 				this.blood.pool(e.point.x, e.point.z, e.point.y);
 			}
 			if (e.type === "propHit") this.props?.dent(e.prop, e.point, e.strength);
-			else if (e.type === "hit" && e.strength >= 0.55) {
-				this.fightCamera.punch(e.strength);
-				if (e.strength >= 0.7) this.grade?.blowLanded(e.strength);
+			else if (e.type === "hit" && (e.damage > 0 || e.move === "superHurl")) {
+				// In at them by how heavy it was (an ordinary blow not at all), and held there with them until it
+				// lets them go (see `letGo`).
+				const weight = showWeight(e.move, e.strength);
+				// (The last blow of a string is one of the big ones, if there's any weight in it: see `HIT_SLOWMO`.)
+				const last = e.ender === true && e.combo >= HIT_SLOWMO.finisherFrom && weight >= 0.7;
+				this.impact.landed(e.victim, last ? Math.max(weight, IMPACT.from) : weight, e.move);
+				const heavy = heft(weight);
+				if (heavy <= 0) continue;
+				this.fightCamera.punch(heavy);
+				if (weight >= 0.7) this.grade?.blowLanded(weight);
 				// (The lens jolts with it: harder for a counter.)
-				this.grade?.jolted((e.strength - 0.45) * (e.counter ? 1.6 : 1.2));
+				this.grade?.jolted(heavy * (e.counter ? 0.9 : 0.7));
+			} else if (e.type === "ko") {
+				this.impact.landed(e.victim, 1, "ko", true);
 			} else if (e.type === "guardBreak" || e.type === "parry") {
-				this.fightCamera.punch(0.7);
+				this.fightCamera.punch(0.5);
 				this.grade?.jolted(0.5);
 			} else if (e.type === "smash" && e.chunks > 0) {
-				this.fightCamera.punch(0.8);
+				this.fightCamera.punch(0.15 + 0.25 * e.strength);
 				this.grade?.jolted(0.25 + Math.min(0.5, e.chunks * 0.05));
 			} else if (e.type === "collapse" && e.landed && e.strength >= 0.3) {
-				this.fightCamera.punch(0.3 + 0.5 * e.strength);
+				this.fightCamera.punch(0.3 * e.strength);
 				this.grade?.jolted(0.5 * e.strength);
 			} else if (e.type === "stompImpact") {
 				this.fightCamera.punch(0.5 + 0.5 * e.power);
@@ -358,6 +374,37 @@ export class GameView {
 				this.grade?.jolted(0.4 + 0.6 * e.power);
 			} else if (e.type === "explosion") this.grade?.jolted(0.9);
 		}
+	}
+
+	private readonly way: Vec3 = { x: 0, y: 0, z: 0 };
+
+	/**
+	 * A heavy blow's freeze over: the camera is knocked along the way they go, the lens jolts, and for the
+	 * heaviest the picture goes dark for a frame with the two of them lit in it (see impact.ts). Returns
+	 * whether this is that frame.
+	 */
+	private letGo(sim: Sim, realDt: number): boolean {
+		const impact = this.impact;
+		// (A duel has its own: see `Cutting.flashFrom`.)
+		impact.flashes = this.flashes && !(this.directing && this.director.flashes);
+		const blow = impact.update(realDt, (who) => sim.fighters[who].hitStop > 0);
+		if (blow) {
+			const weight = heft(blow.strength);
+			const { vel, lastHit } = sim.fighters[blow.victim];
+			const way = this.way;
+			// (As they're sent: flat out for one flung at 12 m/s. Not sent anywhere, a little the way it struck.)
+			const k = 1 / Math.max(12, Math.hypot(vel.x, vel.y, vel.z));
+			way.x = vel.x * k || (lastHit?.dirX ?? 0) * 0.35;
+			way.y = vel.y * k;
+			way.z = vel.z * k || (lastHit?.dirZ ?? 0) * 0.35;
+			this.fightCamera.knock(weight, way);
+			if (impact.dark) this.grade?.jolted(weight);
+		}
+		// (Only where the picture can go dark round them: the comic look has its own speed lines.)
+		const dark = impact.dark && this.grade !== null;
+		this.grade?.goDark(dark);
+		this.effects.clearView(dark);
+		return dark;
 	}
 
 	/**
@@ -683,6 +730,7 @@ export class GameView {
 		this.effects.clear();
 		this.trails.clear();
 		this.shockwaves.clear();
+		this.impact.reset();
 	}
 
 	/**
@@ -773,13 +821,17 @@ export class GameView {
 	 */
 	render(sim: Sim, alpha: number, dt: number, realDt: number, showPhysics: boolean, showHitboxes = false): void {
 		const t0 = performance.now();
+		const dark = this.letGo(sim, realDt);
 		if (dt > 0) this.furrows(sim);
 		for (const f of sim.fighters) if (f.grounded) this.stoodOn[f.index] = f.pos.y;
 		const terrain = this.terrain;
 		this.blood.step(dt, terrain ? (x, z) => terrain.heightAt(x, z) : undefined);
 		this.bloodView.update(terrain);
 		this.debris.update(dt, terrain ? (x, z) => terrain.heightAt(x, z) : undefined, terrain?.version ?? 0);
-		for (const [i, state] of sim.fighters.entries()) this.fighters[i]?.update(state, alpha, dt);
+		for (const [i, state] of sim.fighters.entries()) {
+			this.fighters[i]?.update(state, alpha, dt);
+			this.fighters[i]?.light(dark);
+		}
 		// A held fighter is drawn in the grabber's hands.
 		for (const [i, state] of sim.fighters.entries()) {
 			// (Not in a throw: its path already puts them over the grabber's hip.)
@@ -835,6 +887,8 @@ export class GameView {
 		this.city?.update(alpha, this.camera, chase ? NOBODY : chests, realDt);
 		this.mark(chase && !this.directing ? chests[1 - this.follow] : undefined, realDt);
 		this.props?.update(alpha, dt, this.terrain);
+		// (A movie's camera is wherever the shot wants it, and shaken as it comes.)
+		this.effects.near = this.directing ? 1 : Math.min(1, Math.max(0.5, this.fightCamera.distance / CHASE.minDistance));
 		this.effects.update(dt, this.camera);
 		this.shockwaves.update(dt);
 		this.trails.update(

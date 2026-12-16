@@ -9,6 +9,7 @@ import { bodyMaterial } from "./heroRig";
  */
 export class CapeView {
 	readonly mesh: THREE.Mesh;
+	private readonly cloth: readonly ReturnType<typeof bodyMaterial>[];
 	private readonly position: THREE.BufferAttribute;
 
 	constructor(
@@ -66,6 +67,15 @@ export class CapeView {
 		const back = new THREE.Mesh(geo, inner);
 		back.frustumCulled = false;
 		this.mesh.add(back);
+		this.cloth = [outer, inner];
+	}
+
+	/** Lit up, as the body it's on is (see `HeroRig.flash`); 0 turns it off. */
+	flash(amount: number): void {
+		for (const m of this.cloth) {
+			m.emissive.setHex(0xffffff);
+			m.emissiveIntensity = amount;
+		}
 	}
 
 	/** Copy the cloth's points in. */

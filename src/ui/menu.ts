@@ -468,7 +468,8 @@ export class Menu {
 				this.el.querySelector<HTMLButtonElement>('button[data-do="camera"]')?.focus();
 				break;
 			case "sound":
-			case "music": {
+			case "music":
+			case "flashes": {
 				app.settings[what] = !app.settings[what];
 				remember(`fight.${what}`, app.settings[what] ? "on" : "off");
 				this.show(this.screen);
@@ -545,11 +546,11 @@ export class Menu {
 					)}${btn(`Brickwork: ${app.settings.brickwork ? "on" : "off"}`, "bricks")}${btn(
 						`Camera: ${app.settings.camera === "chase" ? "behind you" : "side on"}`,
 						"camera",
-					)}${btn(
+					)}${btn(`Impact flashes: ${app.settings.flashes ? "on" : "off"}`, "flashes")}${btn(
 						`Sound: ${app.settings.sound ? "on" : "off"}`,
 						"sound",
 					)}${btn(`Music: ${app.settings.music ? "on" : "off"}`, "music")}${btn("Back", "back")}</nav>
-					<p class="menu-note">Graphics on auto starts high and steps down if this machine can't keep up. Lower settings draw fewer pixels, then drop shadows and outlines; the fight itself is the same. Changing the look restarts the game. Brickwork lays brick walls brick by brick, to break a brick at a time and leave loose bricks about: it asks more of the machine, and changing it restarts the game too. The camera behind you keeps your fighter in view and forward is toward your opponent; side on frames both fighters.</p></div>`;
+					<p class="menu-note">Graphics on auto starts high and steps down if this machine can't keep up. Lower settings draw fewer pixels, then drop shadows and outlines; the fight itself is the same. Changing the look restarts the game. Brickwork lays brick walls brick by brick, to break a brick at a time and leave loose bricks about: it asks more of the machine, and changing it restarts the game too. The camera behind you keeps your fighter in view and forward is toward your opponent; side on frames both fighters. Impact flashes are the frame of dark (or of speed lines) on the heaviest blows: turn them off if flashing pictures trouble you.</p></div>`;
 			}
 			case "pause": {
 				const restart =

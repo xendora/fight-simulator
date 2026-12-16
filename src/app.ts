@@ -102,6 +102,11 @@ export interface DevSettings {
 	quality: QualityChoice;
 	/** The view of a fight: from behind the player ("chase"), or from the side with both fighters framed. */
 	camera: "chase" | "side";
+	/**
+	 * Impact flashes: the picture gone dark for a frame as a heavy blow lets go (see render/impact.ts), the
+	 * comic look's speed lines, and a duel's inverted frame. Off for anyone they're a danger or a bother to.
+	 */
+	flashes: boolean;
 	/** How the game looks (see render/look.ts): fixed for the page, changed by reloading it. */
 	look: LookName;
 	/**
@@ -148,6 +153,7 @@ export class App {
 		camera: "chase",
 		look: look().name,
 		brickwork: false,
+		flashes: true,
 	};
 	mode: Mode = "attract";
 	/** The match being played (match mode only). */
@@ -573,6 +579,7 @@ export class App {
 		// From behind a fighter (the title screen's fight too: behind one of them, a fight about); or
 		// side-on, with both framed, if that's what the player has asked for their own fights.
 		this.view.fightCamera.chase = this.mode === "attract" || this.settings.camera === "chase";
+		this.view.flashes = this.settings.flashes;
 		this.view.render(this.sim, alpha, gameDt, dt, this.settings.showPhysics, this.settings.showHitboxes);
 		const renderMs = performance.now() - r0;
 		this.onFrame?.({ frameMs: dt * 1000, ticks, simMs, renderMs });

@@ -77,6 +77,7 @@ export async function startGame(progress: (done: number, doing: string) => void)
 	const locate = (p: { x: number; y: number; z: number }) => view.locate(p);
 	const impact = new ImpactFrame(element("impact"));
 	view.effects.onImpact = (at, strength) => {
+		if (!app.settings.flashes) return;
 		const p = view.toScreen(at);
 		impact.show(p.x, p.y, strength);
 	};
@@ -146,6 +147,9 @@ export async function startGame(progress: (done: number, doing: string) => void)
 	app.settings.sound = readSetting(store, "fight.sound") !== "off";
 	app.settings.music = readSetting(store, "fight.music") !== "off";
 	app.settings.camera = readSetting(store, "fight.camera") === "side" ? "side" : "chase";
+	// Impact flashes: the player's choice, otherwise on unless their system asks for less motion.
+	const flashes = readSetting(store, "fight.flashes");
+	app.settings.flashes = flashes ? flashes === "on" : !matchMedia("(prefers-reduced-motion: reduce)").matches;
 	/** What the match was last heard doing, so each call sounds once. */
 	let heard = "";
 	const help = element("help");

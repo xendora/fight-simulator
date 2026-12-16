@@ -248,7 +248,14 @@ describe("no clipping", () => {
 						// (Hurled into a boundary wall, a body is against a wall, not on open ground: being kept out
 						// of it is what clearance is for, and it is still checked for being drawn inside it above.)
 						const atWall = arena.halfSize - Math.max(Math.abs(f.pos.x), Math.abs(f.pos.z)) < 1.5;
-						if (open && !atWall && moved > OPEN_GROUND_MAX_SHIFT) {
+						// (Nor is it one that has come down against a block: the same goes for that.)
+						const atBlock = arena.blocks.some(
+							(b) =>
+								(b.kind === "block" || b.kind === "ramp") &&
+								Math.abs(f.pos.x - b.center.x) < b.half.x + 1.5 &&
+								Math.abs(f.pos.z - b.center.z) < b.half.z + 1.5,
+						);
+						if (open && !atWall && !atBlock && moved > OPEN_GROUND_MAX_SHIFT) {
 							problems.push(
 								`seed ${seed} tick ${t}: ${what}: needed moving ${(moved * 100).toFixed(0)} cm on open ground`,
 							);

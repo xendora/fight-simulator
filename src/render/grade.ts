@@ -5,6 +5,7 @@ import {
 	float,
 	fract,
 	luminance,
+	max,
 	mix,
 	pass,
 	rand,
@@ -20,6 +21,11 @@ import * as THREE from "three/webgpu";
 import { type Look, look } from "./look";
 
 type GradeSettings = NonNullable<Look["grade"]>;
+
+/** How bright a body is lit for an impact frame (linear): well past the brightest thing in a fight, sparks and fire too. */
+export const LIT = 60;
+/** And what's left of everything else (a tint, as it's seen on the screen). */
+const EMBER = vec3(0.42, 0.15, 0.09);
 
 /**
  * What happens to the picture after the scene is drawn, in a look that
@@ -47,6 +53,8 @@ export class Grade {
 	private readonly blow: { value: number };
 	/** The jolt of a heavy blow, 0..1: the colours parting and the exposure kick. Dies away quicker. */
 	private readonly jolt: { value: number };
+	/** An impact frame (see impact.ts), 0 or 1: the picture dark but for whoever is lit up (`LIT`). */
+	private readonly eclipse: { value: number };
 
 	constructor(renderer: THREE.WebGPURenderer, scene: THREE.Scene, camera: THREE.Camera, g: GradeSettings) {
 		const scenePass = pass(scene, camera);
@@ -63,6 +71,8 @@ export class Grade {
 		this.blow = blow;
 		const jolt = uniform(0);
 		this.jolt = jolt;
+		const eclipse = uniform(0);
+		this.eclipse = eclipse;
 		const darken = uniform(look().overlays.hitDarken);
 		const grain = uniform(g.grain);
 		this.grain = grain;
@@ -80,7 +90,13 @@ export class Grade {
 			// Grain: even noise, a frame at a time, strongest in the mid-tones.
 			const noise = rand(fract(uv().add(time.mul(0.731)))).sub(0.5);
 			const mid = float(1).sub(luminance(framed).sub(0.5).abs().mul(1.6)).max(0.25);
-			return vec4(framed.add(noise.mul(grain).mul(mid)), 1);
+			const shown = framed.add(noise.mul(grain).mul(mid));
+			// An impact frame: what's lit past anything the scene has is white, and the rest sinks to a dull ember.
+			// (From the scene as it was drawn, without the bloom: that would make one great white ball of them.)
+			const lit = smoothstep(LIT * 0.3, LIT * 0.6, max(color.r, color.g, color.b));
+			const bare = luminance(color.rgb);
+			const ember = vec3(bare.div(bare.add(1))).mul(EMBER);
+			return vec4(mix(shown, mix(ember, vec3(0.97, 0.94, 0.9), lit), eclipse), 1);
 		};
 
 		// The lens: red and blue drawn a little out of line with green, further out toward the edges of the
@@ -116,6 +132,11 @@ export class Grade {
 	/** A blow jolts the picture (strength 0..1): the lens parts the colours and the exposure kicks, for a moment. */
 	jolted(strength: number): void {
 		this.jolt.value = Math.max(this.jolt.value, Math.min(1, strength));
+	}
+
+	/** An impact frame, or not (call each frame). */
+	goDark(on: boolean): void {
+		this.eclipse.value = on ? 1 : 0;
 	}
 
 	/** Ease the blow's darkening and jolt back (call each frame with the game's seconds). */

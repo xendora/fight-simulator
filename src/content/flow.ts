@@ -10,6 +10,12 @@ export const FLOW = {
 	 * would have run, so a combo has to be made of different things.
 	 */
 	recoverOnHit: 0.4,
+	/**
+	 * But no sooner than this many frames after it landed: for that long, at least, the next press carries
+	 * its string on. (A light blow hardly freezes anyone, and without this its string would have to be
+	 * pressed faster than people press.)
+	 */
+	stringFor: 13,
 	/** A dodge cuts a strike's recovery short: at once after a hit, after this share of it otherwise. */
 	dodgeOutOnMiss: 0.55,
 	/** Frames of a dodge before a strike or grab can come out of it (a dash attack). */

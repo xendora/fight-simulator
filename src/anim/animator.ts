@@ -1,7 +1,7 @@
 import { bodyScale } from "../content/fighters";
 import { SPRINT } from "../content/flow";
 import { DRIVE, PLUMMET, SUPER_HURL, smashPath, throwArc } from "../content/grabs";
-import { MOVES, type MoveId } from "../content/moves";
+import { LIGHT_STOP, MOVES, type MoveId } from "../content/moves";
 import { CHARGE, CLAP, POUNCE, STOMP, TEAR } from "../content/power";
 import { THROW } from "../content/props";
 import { type ActionKind, type FighterState, fullJumpTicks } from "../sim/fighter";
@@ -926,8 +926,10 @@ export class Animator {
 			limb = this.blowLimb;
 			w = f.hitStop > 0 ? 1 : Math.max(0, 1 - (frame - this.blowAt) / BLOW_FADE);
 		} else {
-			const end = move.startup + move.active + 2;
-			w = f.hitStop > 0 || frame <= end ? 1 : Math.max(0, 1 - (frame - end) / CONTACT_FADE);
+			// (A light strike is on the spot only while it's out, and straight back.)
+			const light = move.hitStop <= LIGHT_STOP;
+			const end = move.startup + move.active + (light ? -1 : 2);
+			w = f.hitStop > 0 || frame <= end ? 1 : Math.max(0, 1 - (frame - end) / (light ? BLOW_FADE : CONTACT_FADE));
 		}
 		if (w <= 0) return;
 		const dive = move.air === true && move.dive !== undefined;
