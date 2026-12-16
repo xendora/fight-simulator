@@ -16,8 +16,8 @@ import {
 	decide,
 	endTick,
 	hurt,
-	isInvulnerable,
 	landFromFall,
+	outOfTheWay,
 	resolveHits,
 	tracksOpponent,
 } from "./combat";
@@ -962,7 +962,7 @@ export class Sim {
 				if (ctx.tick > s.until - TEAR.debris.frames + 20) this.shrapnel.splice(n, 1);
 				continue;
 			}
-			if (isInvulnerable(victim) || tearing(victim)) continue;
+			if (outOfTheWay(victim) || tearing(victim)) continue;
 			const top = victim.pos.y + 2 * centreOffset(victim.def) - victim.def.radius;
 			const at = Math.max(victim.pos.y + victim.def.radius, Math.min(top, y));
 			if (Math.hypot(x - victim.pos.x, y - at, z - victim.pos.z) > victim.def.radius + TEAR.debris.reach) continue;
@@ -1181,7 +1181,7 @@ export class Sim {
 
 	/** A falling section of a building comes down on a fighter. */
 	private crush(f: FighterState, sec: Section, ctx: CombatContext): void {
-		if (isInvulnerable(f) || tearing(f) || ctx.tick < (this.crushRest[f.index] ?? 0)) return;
+		if (outOfTheWay(f) || tearing(f) || ctx.tick < (this.crushRest[f.index] ?? 0)) return;
 		const C = STRUCTURE.crush;
 		this.crushRest[f.index] = ctx.tick + 40;
 		const worth = range(C.damage, Math.min(1, (sec.count - 2) / (C.full - 2)));
@@ -1611,7 +1611,7 @@ export class Sim {
 
 	/** A fighter caught in a blast: hurt and thrown clear, less the further from it (blocked, they keep their feet). */
 	private blastFighter(f: FighterState, point: Vec3, radius: number, worth: number, ctx: CombatContext): void {
-		if (isInvulnerable(f)) return;
+		if (outOfTheWay(f)) return;
 		const mid = f.pos.y + centreOffset(f.def);
 		let dx = f.pos.x - point.x;
 		let dz = f.pos.z - point.z;
@@ -1952,7 +1952,7 @@ export class Sim {
 			}
 			const victim = this.fighters[1 - by] as FighterState;
 			const thrower = this.fighters[by] as FighterState;
-			if (isInvulnerable(victim)) continue;
+			if (outOfTheWay(victim)) continue;
 			const top = victim.pos.y + 2 * centreOffset(victim.def) - victim.def.radius;
 			const y = Math.max(victim.pos.y + victim.def.radius, Math.min(top, p.y));
 			const gap = Math.hypot(p.x - victim.pos.x, p.y - y, p.z - victim.pos.z);
@@ -2355,6 +2355,7 @@ const ACTION_CODES: ActionKind[] = [
 	"duck",
 	"recover",
 	"roll",
+	"dash",
 ];
 
 /**

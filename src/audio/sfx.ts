@@ -1,6 +1,8 @@
 import { bodyScale } from "../content/fighters";
+import { HEAT } from "../content/heat";
 import { KICKING_PARTS, MOVES, type MoveId } from "../content/moves";
 import { PROP_SPECS } from "../content/props";
+import { heatOver } from "../heat";
 import type { SimEvent } from "../sim/events";
 import type { Sim } from "../sim/sim";
 import type { Vec3 } from "../sim/vec";
@@ -42,6 +44,8 @@ export class Sfx {
 	private music: Music | null = null;
 	private musicGain: GainNode | null = null;
 	private wantMusic = false;
+	/** How hot the fight is (0..1, see HEAT): its blows sound the heavier for it. */
+	heat = 0;
 	/** Distance each fighter has run since their last footstep, and whether they were on the ground. */
 	private readonly strode = [0, 0];
 	private readonly wasGrounded = [true, true];
@@ -151,6 +155,12 @@ export class Sfx {
 	setMusic(on: boolean, intensity = 0): void {
 		this.wantMusic = on;
 		if (this.music) this.music.intensity = intensity;
+	}
+
+	/** The weight under a blow, the more the hotter the fight. */
+	private weigh(v: Voice, strength: number): void {
+		const power = heatOver(this.heat, HEAT.from.sound) * (HEAT.least + (1 - HEAT.least) * strength);
+		if (power > 0) this.ready()?.deep(v, power);
 	}
 
 	/** A movie starts (with the sound it asks for), or stops (null). */
@@ -314,6 +324,7 @@ export class Sfx {
 						synth.hit(locate(e.point), e.strength * 0.85, e.counter, true);
 						synth.thud(locate(e.point), e.strength);
 					} else synth.hit(locate(e.point), e.strength, e.counter, part !== undefined && KICKING_PARTS.has(part));
+					this.weigh(locate(e.point), e.strength);
 					if (e.move === "plummet") {
 						// Driven into the ground from the air: the whole body landing, and the ground giving under it.
 						synth.thud(locate(e.point), 1);
@@ -323,6 +334,7 @@ export class Sfx {
 				}
 				case "block":
 					synth.block(locate(e.point), e.strength);
+					this.weigh(locate(e.point), e.strength * HEAT.blocked);
 					break;
 				case "parry":
 					// (A jab turned aside is a tick of it; a full swing rings.)
@@ -417,6 +429,11 @@ export class Sfx {
 				case "superHurl":
 					synth.whoosh(locate(e.point), 1);
 					synth.thud(locate(e.point), 0.5);
+					break;
+				case "dash":
+					// A foot driving off the ground, and the air they tear through.
+					synth.thud(locate(e.point), 0.3);
+					synth.whoosh(locate(e.point), 0.65);
 					break;
 				case "tear":
 					synth.whoosh(locate(e.point), 0.8);

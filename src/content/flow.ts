@@ -171,6 +171,48 @@ export const SPRINT = {
 } as const;
 
 /**
+ * Dashing in: Dodge tapped with the stick toward an opponent out of reach.
+ * (Held on, it comes out of the dodge at a sprint, as it always has.) A burst
+ * straight at them, all the way to arm's length, leaning after them if they
+ * move but not round a sidestep. A strike pressed on the way is thrown in
+ * time to land as they get there; a grab waits for it; anything that gets
+ * them out of it (a guard, a jump, a dodge) comes at once. Nothing protects
+ * them from the other fighter on the way: running into a strike is a
+ * counter-hit. (From things, a blast or a thrown car, they're as safe as the
+ * dodge would have kept them: see `outOfTheWay`.) Not through anything: with
+ * a wall or a car between, it's only a dodge.
+ */
+export const DASH = {
+	/** How fast, in their own run (22 to 26 m/s for the heroes there are), and the frames it takes to get up to it from a dodge's speed. */
+	speed: 3,
+	ramp: 4,
+	/** Let go of within this many frames, it was a tap. */
+	tap: 12,
+	/** From nearer than this a dodge gets there by itself; and this is as far as one carries (metres). */
+	from: 3,
+	most: 13,
+	/** How squarely the stick points at them (cosine). */
+	toward: 0.8,
+	/** Where it stops: this far off them (metres between centres)... */
+	stop: 1.25,
+	/** ...easing up over the last of it: no faster than this (m/s) and so much more for each metre still to go. */
+	ease: { at: 4, each: 15 },
+	/**
+	 * Their weight stops with the strike: what they have left of the dash (m/s) once it lands, or misses. What
+	 * it lands on takes the rest: shoved back by so much more (m/s).
+	 */
+	after: { landed: 3, missed: 9 },
+	shove: 2.5,
+	/** What has to be clear all the way: this far either side of the line, at these heights off the ground (metres). */
+	clear: { side: 0.32, heights: [0.35, 1.05] },
+	/** How far it turns after them (radians a frame), and how far off its line they have to be for it to have lost them (cosine). */
+	lean: 0.035,
+	lost: 0.6,
+	/** Frames off balance, having gone past them or run into something. */
+	stumble: 14,
+} as const;
+
+/**
  * Springboard: an air strike that hit (not blocked), Jump: they hop up off
  * the one they hit, with one more air move to spend. Once a jump.
  */

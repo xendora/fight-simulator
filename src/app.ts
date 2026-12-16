@@ -6,6 +6,7 @@ import type { ComboPath } from "./content/moves";
 import { MOVIE, SCENES, type Scene } from "./content/scenes";
 import { type Suit, wearing } from "./content/suits";
 import { type Twist, twistById } from "./content/twists";
+import { Heat } from "./heat";
 import { HumanController } from "./input/humanController";
 import { CINEMATIC, MATCH, Match } from "./match";
 import type { Daily } from "./progress/daily";
@@ -104,7 +105,8 @@ export interface DevSettings {
 	camera: "chase" | "side";
 	/**
 	 * Impact flashes: the picture gone dark for a frame as a heavy blow lets go (see render/impact.ts), the
-	 * comic look's speed lines, and a duel's inverted frame. Off for anyone they're a danger or a bother to.
+	 * light blows throw on the ground late in a fight (render/blowLight.ts), the comic look's speed lines, and a
+	 * duel's inverted frame. Off for anyone they're a danger or a bother to.
 	 */
 	flashes: boolean;
 	/** How the game looks (see render/look.ts): fixed for the page, changed by reloading it. */
@@ -205,6 +207,8 @@ export class App {
 	frameDt = 0;
 	/** When time slows: after a knockout, and for a beat when a blow that matters lands (see slowmo.ts). */
 	readonly slow = new SlowMotion();
+	/** How hot the fight is, which how much its blows do to the street (and how heavy they sound) grows with (see heat.ts). */
+	readonly heat = new Heat();
 	private restartIn = -1;
 
 	private constructor(
@@ -492,6 +496,7 @@ export class App {
 			this.replay = null;
 			this.replayState = "none";
 			this.slow.reset();
+			this.heat.reset(this.match?.round ?? 1);
 			this.tally.reset(this.match ? INTRO_TICKS : 0);
 			// (Only the player's own hero's strings count as played whole.)
 			this.tally.moveset = next.fighters[0].def.moveset;
@@ -559,6 +564,14 @@ export class App {
 		}
 
 		const events = this.sim.drainEvents();
+		const [one, two] = this.sim.fighters;
+		const movie = this.movie;
+		this.heat.update(
+			gameDt,
+			[one.hp / one.def.maxHp, two.hp / two.def.maxHp],
+			// (A movie's fight is scripted: it builds by how far through it is.)
+			movie ? Math.max(0, movie.play.beat) / movie.scene.beats.length : 0,
+		);
 		if (this.movie && !this.settings.paused) this.movieFrame(dt);
 		this.slow.watch(events);
 		this.tally.watch(events, this.sim.tick, this.sim.fighters[1]?.pos);
@@ -580,6 +593,7 @@ export class App {
 		// side-on, with both framed, if that's what the player has asked for their own fights.
 		this.view.fightCamera.chase = this.mode === "attract" || this.settings.camera === "chase";
 		this.view.flashes = this.settings.flashes;
+		this.view.heat = this.heat.level;
 		this.view.render(this.sim, alpha, gameDt, dt, this.settings.showPhysics, this.settings.showHitboxes);
 		const renderMs = performance.now() - r0;
 		this.onFrame?.({ frameMs: dt * 1000, ticks, simMs, renderMs });

@@ -29,6 +29,8 @@ export const TRAIL = {
 	opacity: 0.38,
 	/** Points kept along it. */
 	points: 14,
+	/** The hotter the fight (see HEAT), the wider, stronger and longer it is: so many times as much, at the hottest. */
+	hot: { width: 1.5, opacity: 1.9, life: 1.5 },
 };
 
 /** The hands and feet: of these, a punch or kick trails the fastest. */
@@ -57,6 +59,8 @@ class Trail {
 	private known = false;
 	/** The one it's following this strike. */
 	private limb: Limb | null = null;
+	/** How hot the fight is (see HEAT). */
+	heat = 0;
 	private readonly at = new THREE.Vector3();
 	private readonly side = new THREE.Vector3();
 	private readonly along = new THREE.Vector3();
@@ -90,7 +94,7 @@ class Trail {
 
 	update(dt: number, rig: HeroRig, state: Readonly<FighterState>, camera: THREE.Camera): void {
 		for (const p of this.points) p.age += dt;
-		while (this.points.length > 0 && (this.points[this.points.length - 1] as Point).age > TRAIL.life) this.points.pop();
+		while (this.points.length > 0 && (this.points[this.points.length - 1] as Point).age > this.life) this.points.pop();
 		// The fastest hand or foot, while a strike is on; or, a strike made with anything else, that.
 		const a = state.action;
 		const striking = a.kind === "attack" && !state.koed;
@@ -125,6 +129,11 @@ class Trail {
 		this.draw(camera);
 	}
 
+	/** How long a point of it lasts, as hot as the fight is. */
+	private get life(): number {
+		return TRAIL.life * (1 + (TRAIL.hot.life - 1) * this.heat);
+	}
+
 	/** Lay the ribbon along the points: across the way it goes and the way to the eye, thinning and fading as it ages. */
 	private draw(camera: THREE.Camera): void {
 		const pts = this.points;
@@ -132,6 +141,9 @@ class Trail {
 			this.geometry.setDrawRange(0, 0);
 			return;
 		}
+		const life = this.life;
+		const width = TRAIL.width * (1 + (TRAIL.hot.width - 1) * this.heat);
+		const opacity = TRAIL.opacity * (1 + (TRAIL.hot.opacity - 1) * this.heat);
 		for (let i = 0; i < pts.length; i++) {
 			const p = pts[i] as Point;
 			const q = pts[Math.min(pts.length - 1, i + 1)] as Point;
@@ -140,8 +152,8 @@ class Trail {
 			this.toEye.set(camera.position.x - p.x, camera.position.y - p.y, camera.position.z - p.z);
 			this.side.crossVectors(this.along, this.toEye);
 			if (this.side.lengthSq() < 1e-10) this.side.set(0, 1, 0);
-			const left = 1 - p.age / TRAIL.life;
-			this.side.normalize().multiplyScalar(TRAIL.width * 0.5 * left);
+			const left = 1 - p.age / life;
+			this.side.normalize().multiplyScalar(width * 0.5 * left);
 			const k = i * 6;
 			this.positions[k] = p.x + this.side.x;
 			this.positions[k + 1] = p.y + this.side.y;
@@ -151,7 +163,7 @@ class Trail {
 			this.positions[k + 5] = p.z - this.side.z;
 			// (Faded right at the hand, so the ribbon starts out of the fist, not on top of it.)
 			const lead = i === 0 ? 0.3 : 1;
-			const fade = TRAIL.opacity * p.strength * left * left * lead;
+			const fade = opacity * p.strength * left * left * lead;
 			this.fades[i * 2] = fade;
 			this.fades[i * 2 + 1] = fade;
 		}
@@ -203,10 +215,17 @@ export class Trails {
 		for (const t of this.trails) this.group.add(t.mesh);
 	}
 
-	/** Follow each fighter's hands and feet, and whatever else strikes (game seconds: nothing moves while paused). */
-	update(dt: number, rigs: readonly HeroRig[], states: readonly Readonly<FighterState>[], camera: THREE.Camera): void {
+	/** Follow each fighter's hands and feet, and whatever else strikes (game seconds: nothing moves while paused), in a fight this hot. */
+	update(
+		dt: number,
+		rigs: readonly HeroRig[],
+		states: readonly Readonly<FighterState>[],
+		camera: THREE.Camera,
+		heat = 0,
+	): void {
 		if (dt <= 0) return;
 		for (const [i, t] of this.trails.entries()) {
+			t.heat = heat;
 			const rig = rigs[i];
 			const state = states[i];
 			if (rig && state) t.update(dt, rig, state, camera);

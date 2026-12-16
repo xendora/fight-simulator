@@ -78,6 +78,7 @@ const CONTROLS: [string, string][] = [
 	],
 	["L", "Block · tap just before a hit lands to parry, even in the middle of being hit (once a combo)"],
 	["Shift", "Dodge · no direction: duck · held with a direction: sprint · in the air: stomp (hold for more power)"],
+	["Shift tapped at them", "From out of reach: dash in. J, K or I on the way lands as you get there"],
 	["Shift, knocked flying", "Flip out of it, or roll as you land · knocked down: any button springs you up"],
 	["J / K by them down", "Beside a fallen opponent: elbow / stamp · J on top of them after a pounce: elbows"],
 	["J / K, sprinting", "Running strike: Battering Ram / Comet Knee (the longer the run, the harder it lands)"],
@@ -94,7 +95,7 @@ const PAD_CONTROLS: [string, string][] = [
 	["X / Y", "Punch / kick"],
 	["B", "Grab, then X throw, Y takedown, B hurl, LT headbutt, R3 knees, LB drive (A, SUPER full: super hurl)"],
 	["RB / RT", "Block · tapped as a hit lands: parry"],
-	["LB", "Dodge / duck / sprint / stomp · knocked flying: flip or roll out of it"],
+	["LB", "Dodge / duck / sprint / stomp · tapped at them from out of reach: dash in · knocked flying: flip or roll"],
 	["X / Y by them down", "Beside a fallen opponent: elbow / stamp · X on top after a pounce: elbows"],
 	["X / Y, sprinting", "Running strike: Battering Ram / Comet Knee"],
 	[
@@ -551,7 +552,7 @@ export class Menu {
 						`Sound: ${app.settings.sound ? "on" : "off"}`,
 						"sound",
 					)}${btn(`Music: ${app.settings.music ? "on" : "off"}`, "music")}${btn("Back", "back")}</nav>
-					<p class="menu-note">Graphics on auto starts high and steps down if this machine can't keep up. Lower settings draw fewer pixels, then drop shadows and outlines; the fight itself is the same. Changing the look restarts the game. Brickwork lays brick walls brick by brick, to break a brick at a time and leave loose bricks about: it asks more of the machine, and changing it restarts the game too. The camera behind you keeps your fighter in view and forward is toward your opponent; side on frames both fighters. Impact flashes are the frame of dark (or of speed lines) on the heaviest blows: turn them off if flashing pictures trouble you.</p></div>`;
+					<p class="menu-note">Graphics on auto starts high and steps down if this machine can't keep up. Lower settings draw fewer pixels, then drop shadows and outlines; the fight itself is the same. Changing the look restarts the game. Brickwork lays brick walls brick by brick, to break a brick at a time and leave loose bricks about: it asks more of the machine, and changing it restarts the game too. The camera behind you keeps your fighter in view and forward is toward your opponent; side on frames both fighters. Impact flashes are the frame of dark (or of speed lines) on the heaviest blows, and the light blows throw on the ground late in a fight: turn them off if flashing pictures trouble you.</p></div>`;
 			}
 			case "pause": {
 				const restart =

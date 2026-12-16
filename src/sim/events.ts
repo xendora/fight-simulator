@@ -72,6 +72,8 @@ export type SimEvent =
 	| { type: "parryWhiff"; tick: number; who: 0 | 1 }
 	/** Dodged away, or (`duck`) dropped down where they stood. */
 	| { type: "dodge"; tick: number; who: 0 | 1; duck?: boolean }
+	/** Burst in at an opponent out of reach (see DASH): from where, which way, and how far off they were. */
+	| { type: "dash"; tick: number; who: 0 | 1; point: Vec3; dirX: number; dirZ: number; far: number }
 	/** A strike went over the head of someone ducking it. */
 	| { type: "slip"; tick: number; attacker: 0 | 1; who: 0 | 1; move: MoveId; point: Vec3 }
 	/** Two strikes met, and neither landed (see CLASH): each fighter's, and how heavy they were (0..1). */

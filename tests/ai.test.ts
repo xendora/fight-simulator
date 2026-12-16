@@ -4,6 +4,7 @@ import { AI_LEVELS, DIFFICULTIES } from "../src/content/ai";
 import { testArena } from "../src/content/arena";
 import { cityArena } from "../src/content/city";
 import { heroes } from "../src/content/fighters";
+import { MOVES } from "../src/content/moves";
 import { FighterAI } from "../src/sim/ai/fighterAI";
 import { TrainingDummy } from "../src/sim/ai/trainingDummy";
 import { createFighter, setAction } from "../src/sim/fighter";
@@ -53,6 +54,68 @@ describe("the AI opponent", () => {
 			if (level === "hard") expect(reacted).toBeGreaterThan(15);
 		}
 	});
+
+	it("nor to a dash: not till it can have seen it, and then it does something about it", () => {
+		const [kestrel, basalt] = heroes();
+		for (const level of DIFFICULTIES) {
+			let answered = 0;
+			for (let seed = 1; seed <= 30; seed++) {
+				// As above, from 9 m, and then they set off at it on a dash (its twin sees them stay as they are).
+				const me = createFighter(1, basalt, { x: 0, y: 0, z: 9 }, Math.PI);
+				const them = createFighter(0, kestrel, { x: 0, y: 0, z: 0 }, 0);
+				const still = createFighter(0, kestrel, { x: 0, y: 0, z: 0 }, 0);
+				const ai = new FighterAI(seed, level);
+				const twin = new FighterAI(seed, level);
+				for (let t = 0; t < 90; t++) {
+					ai.think(me, them);
+					twin.think(me, still);
+				}
+				setAction(them, "dash", 40);
+				for (let k = 0; k < 34; k++) {
+					them.action.frame = k;
+					const input = ai.think(me, them);
+					const control = twin.think(me, still);
+					if (k < AI_LEVELS[level].reaction[0]) {
+						expect(input, `${level} seed ${seed}, ${k} ticks into the dash`).toEqual(control);
+					} else if (input.buttons !== control.buttons && ai.doing.startsWith("defending")) {
+						answered++;
+						break;
+					}
+				}
+			}
+			// The quickest has an answer to it more often than not: a blow to run onto, a duck, a step aside or a guard.
+			if (level === "hard") expect(answered).toBeGreaterThan(15);
+		}
+	});
+
+	it("dashes in at every level, with something that lands as it gets there, and still does everything else", async () => {
+		for (const level of DIFFICULTIES) {
+			const counts: Record<string, number> = {};
+			let ticks = 0;
+			let landed = 0;
+			for (let seed = 1; seed <= 8; seed++) {
+				const r = await spar({
+					seed,
+					levels: [level, level],
+					maxTicks: 60 * 60,
+					watch: (sim, events) => {
+						for (const e of events) {
+							if (e.type === "hit" && e.move in MOVES && sim.fighters[e.attacker].action.dashed) landed++;
+						}
+					},
+				});
+				ticks += r.ticks;
+				for (const [k, n] of Object.entries(r.counts)) counts[k] = (counts[k] ?? 0) + n;
+			}
+			// (Two to ten a minute: often, but it isn't the only way it comes in.)
+			const aMinute = (counts.dash ?? 0) / (ticks / 3600);
+			expect(aMinute, level).toBeGreaterThan(2);
+			expect(aMinute, level).toBeLessThan(13);
+			expect(landed, level).toBeGreaterThan(2);
+			// (It once crowded out everything else it does from out of reach: nobody threw a thing in ten fights.)
+			expect(counts.propThrow ?? 0, level).toBeGreaterThan(0);
+		}
+	}, 60_000);
 
 	it("tries to parry its way out of a string on a guess: it presses the same whatever really comes next", () => {
 		const [kestrel, basalt] = heroes();

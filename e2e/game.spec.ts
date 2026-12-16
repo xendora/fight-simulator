@@ -18,7 +18,17 @@ async function state(page: Page) {
 }
 
 /** What a fight that's left no mark looks like (see GameView.mess). */
-const CLEAN = { drops: 0, stains: 0, craters: 0, deepest: 0, wallDents: 0, debris: 0, banners: 0, wounds: [0, 0] };
+const CLEAN = {
+	drops: 0,
+	stains: 0,
+	craters: 0,
+	deepest: 0,
+	wallDents: 0,
+	debris: 0,
+	banners: 0,
+	flares: 0,
+	wounds: [0, 0],
+};
 
 async function waitTicks(page: Page, ticks: number, timeout = 20_000) {
 	const start = (await state(page)).tick;
@@ -421,7 +431,34 @@ for (const look of ["gritty", "comic"]) {
 			}
 			// And the heaviest blow there is: the picture dark for a frame, and both fighters lit up in it.
 			app.view.impact.landed(1, 1, "avalanche");
+			// Late in a fight, as hot as it gets (and kept so): a blow lights the ground and has dust and stones off it.
+			app.heat.level = 1;
+			app.heat.update = () => {};
+			app.view.heat = 1;
+			const [a, b] = app.sim.fighters;
+			app.view.handleWorld(
+				[
+					{
+						type: "hit",
+						tick: app.sim.tick,
+						attacker: 0,
+						victim: 1,
+						move: "hook",
+						damage: 50,
+						counter: false,
+						launch: false,
+						combo: 1,
+						comboDamage: 50,
+						point: { x: (a.pos.x + b.pos.x) / 2, y: b.pos.y + 1.2, z: (a.pos.z + b.pos.z) / 2 },
+						strength: 0.8,
+						ender: false,
+					},
+				],
+				app.sim,
+			);
 		});
+		// (The comic look has no light of its own for it: dust.)
+		expect(await page.evaluate(() => window.__fight?.app.view.mess.flares)).toBe(look === "gritty" ? 1 : 0);
 		await waitTicks(page, 60 * 6, 90_000);
 		expect(await page.evaluate(() => window.__fight?.app.view.impact.count ?? 0)).toBeGreaterThan(0);
 		expect(await programs()).toBe(before);
@@ -653,6 +690,31 @@ test("holding Shift with a direction sprints, and the run-up builds", async ({ p
 	await expect.poll(async () => (await read()).sprint, { timeout: 10_000 }).toBe(0);
 	expect((await read()).speed).toBeLessThan(running.own * 1.1);
 	await page.keyboard.up("KeyD");
+});
+
+test("Shift tapped at the opponent dashes in, and a punch lands at the end of it", async ({ page }) => {
+	await waitTicks(page, 10);
+	await page.evaluate(() => {
+		const app = window.__fight?.app;
+		if (!app) throw new Error("game not ready");
+		const seen: string[] = [];
+		(window as unknown as { seen: string[] }).seen = seen;
+		app.eventListeners.push((events) => {
+			for (const e of events) {
+				if (e.type === "dash") seen.push(`dash:${e.who} from ${e.far > 5 ? "far" : "near"}`);
+				if (e.type === "hit") seen.push(`hit:${e.attacker}`);
+			}
+		});
+	});
+	const seen = () => page.evaluate(() => (window as unknown as { seen: string[] }).seen);
+	// W is toward them (the camera looks past the player at them).
+	await page.keyboard.down("KeyW");
+	await page.keyboard.press("ShiftLeft", { delay: 30 });
+	await expect.poll(seen, { timeout: 10_000 }).toContain("dash:0 from far");
+	await page.keyboard.up("KeyW");
+	// (At a few frames a second the dash is all but over in one: pressed on the way or at the end of it, it lands.)
+	await page.keyboard.press("KeyJ", { delay: 30 });
+	await expect.poll(seen, { timeout: 10_000 }).toContain("hit:0");
 });
 
 test("knocked flying, Shift gets you out of it and back on your feet", async ({ page }) => {

@@ -146,6 +146,7 @@ describe("cinematic mode: the AIs show what they can do", () => {
 				else if (e.type === "propThrow") did[e.who].add("throw a prop");
 				else if (e.type === "chargeRelease") did[e.who].add("charged blow");
 				else if (e.type === "dodge") did[e.who].add(e.duck ? "duck" : "dodge");
+				else if (e.type === "dash") did[e.who].add("dash");
 				else if (e.type === "recover") did[e.who].add(e.how);
 				else if (e.type === "parry") did[e.victim].add("parry");
 				else if (e.type === "hit" && e.runUp) did[e.attacker].add("strike off a sprint");
@@ -206,6 +207,7 @@ describe("cinematic mode: the AIs show what they can do", () => {
 		"sprint",
 		"strike off a sprint",
 		"dodge",
+		"dash",
 		"duck",
 		"flip",
 		"roll",

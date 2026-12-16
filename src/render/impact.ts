@@ -26,7 +26,7 @@ export function heft(strength: number): number {
 }
 
 /** What hurts someone without either of them striking a blow: never an impact frame. */
-const NOT_BLOWS: ReadonlySet<string> = new Set(["explosion", "thrownProp", "debris", "collapse"]);
+export const NOT_BLOWS: ReadonlySet<string> = new Set(["explosion", "thrownProp", "debris", "collapse"]);
 
 /** A blow both of them are still held on. */
 interface Held {

@@ -66,7 +66,7 @@ export const ROSTER: readonly Opponent[] = [
 		body: 0,
 		line: "Throws whatever is lying about, and keeps their distance to do it. Close in.",
 		rating: "easy",
-		level: with_("easy", { defend: 0.45, punish: 0.4 }, { fetch: 4, back: 1.5, hover: 1.3, approach: 0.7 }),
+		level: with_("easy", { defend: 0.45, punish: 0.4 }, { fetch: 4, back: 1.5, hover: 1.3, approach: 0.7, dash: 0.4 }),
 		colors: {
 			primary: 0x1e2230,
 			secondary: 0xe8e8ee,
@@ -90,7 +90,7 @@ export const ROSTER: readonly Opponent[] = [
 		level: with_(
 			"normal",
 			{ aggression: 0.35, parry: 0.5 },
-			{ guard: 2.4, weave: 0.3, back: 1.3, hover: 1.4, grab: 0.6 },
+			{ guard: 2.4, weave: 0.3, back: 1.3, hover: 1.4, grab: 0.6, dash: 0.4 },
 		),
 		colors: {
 			primary: 0x5a6a3a,
@@ -112,7 +112,11 @@ export const ROSTER: readonly Opponent[] = [
 		body: 1,
 		line: "Wants hold of you: grabs, pounces, throws you into walls. Strike first.",
 		rating: "normal",
-		level: with_("normal", { breakGrab: 0.6 }, { grab: 2.8, pounce: 3, approach: 1.3, string: 0.7, drive: 2.2 }),
+		level: with_(
+			"normal",
+			{ breakGrab: 0.6 },
+			{ grab: 2.8, pounce: 3, approach: 1.3, string: 0.7, drive: 2.2, dash: 1.2 },
+		),
 		colors: {
 			primary: 0x6a2a6a,
 			secondary: 0x1e141e,
@@ -136,7 +140,7 @@ export const ROSTER: readonly Opponent[] = [
 		level: with_(
 			"normal",
 			{ reaction: [10, 13], aggression: 0.75, recover: 0.85 },
-			{ tear: 3, weave: 1.8, jumpIn: 2.2, stomp: 2.2, aerial: 2.2, rush: 1.5, approach: 1.4, hover: 0.6 },
+			{ dash: 1.7, tear: 3, weave: 1.8, jumpIn: 2.2, stomp: 2.2, aerial: 2.2, rush: 1.5, approach: 1.4, hover: 0.6 },
 		),
 		colors: {
 			primary: 0xe8e8f0,

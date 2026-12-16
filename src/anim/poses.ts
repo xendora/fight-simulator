@@ -244,6 +244,27 @@ export const POSES = {
 		guard,
 	),
 
+	// Dashing in (see DASH): thrown forward low and flat out, the left arm across in front, the right fist cocked
+	// back behind, one leg driving up under the body and the other trailing straight off the ground it pushed from.
+	dash: pose(
+		{
+			hip: [0, 0.7, -0.04],
+			lean: 55,
+			twist: -30,
+			side: 3,
+			headPitch: -36,
+			handL: [0.16, 1.06, 0.66],
+			handR: [-0.46, 0.94, -0.3],
+			elbowL: [0.9, -0.4, 0.2],
+			elbowR: [-0.5, 0.7, -0.6],
+			footL: [0.13, 0.22, 0.26],
+			footR: [-0.15, 0.2, -0.8],
+			kneeL: [0.2, 0.5, 1],
+			kneeR: [-0.2, -0.3, 1],
+		},
+		guard,
+	),
+
 	// Ducking on the spot (see DUCK): sat right down under it, fists still up, eyes on them.
 	duck: pose(
 		{

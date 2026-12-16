@@ -38,6 +38,9 @@ export const CAPE_SKIN = 0.025;
 const GRAVITY = 16;
 /** Share of its motion the cloth keeps each step (the rest is air drag). */
 const DRAG = 0.975;
+/** Faster than this (m/s) the air takes hold of it, more the faster it goes (1/s for each m/s over): it streams out behind. */
+const FAST = 8;
+const WIND = 0.9;
 const SUBSTEP = 1 / 120;
 const MAX_SUBSTEPS = 5;
 const ROUNDS = 5;
@@ -164,9 +167,16 @@ export class Cape {
 			this.carry -= SUBSTEP;
 			// Carry on moving, drift down.
 			for (let i = CAPE_COLS * 3; i < pts.length; i += 3) {
+				const speed =
+					Math.hypot(
+						(pts[i] as number) - (was[i] as number),
+						(pts[i + 1] as number) - (was[i + 1] as number),
+						(pts[i + 2] as number) - (was[i + 2] as number),
+					) / SUBSTEP;
+				const keep = speed > FAST ? DRAG / (1 + (speed - FAST) * WIND * SUBSTEP) : DRAG;
 				for (let a = 0; a < 3; a++) {
 					const now = pts[i + a] as number;
-					const vel = (now - (was[i + a] as number)) * DRAG;
+					const vel = (now - (was[i + a] as number)) * keep;
 					was[i + a] = now;
 					pts[i + a] = now + vel - (a === 1 ? GRAVITY * SUBSTEP * SUBSTEP : 0);
 				}

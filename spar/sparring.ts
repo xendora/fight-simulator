@@ -357,7 +357,9 @@ export async function spar(o: SparOptions): Promise<MatchResult> {
 				const p = list[i] as (typeof list)[number];
 				if (f.action !== p.action) list.splice(i, 1);
 				else if (sim.tick - p.tick > ACTION_BUFFER_TICKS + 2 + f.hitStop) {
-					// (A press while knocked down and still sliding is remembered: they get up when they've stopped.)
+					// (A press while knocked down and still sliding is remembered: they get up when they've stopped. And one
+					// on the way in on a dash keeps until they're there.)
+					if (f.action.kind === "dash") continue;
 					if (f.hitStop === 0 && !f.action.riseAsked) {
 						note(r.drops, f, `${p.what} pressed during ${p.state}, nothing happened`, 1);
 					}

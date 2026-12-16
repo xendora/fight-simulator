@@ -133,6 +133,17 @@ export class Synth {
 		if (counter) this.tone(to, "square", 340, 150, 0.1, 0.13);
 	}
 
+	/** The weight under a blow late in a fight (see HEAT): a drop into the sub, and the ground shaking with it. `power` 0..1. */
+	deep(v: Voice, power: number): void {
+		const p = Math.max(0, Math.min(1, power));
+		if (p <= 0.02) return;
+		const to = this.at(v);
+		this.tone(to, "sine", 74 - 16 * p, 29, 0.45 * p, 0.16 + 0.3 * p);
+		// (Higher up too, or small speakers would have none of it.)
+		this.tone(to, "triangle", 150, 52, 0.26 * p, 0.12 + 0.18 * p);
+		this.burst(to, "lowpass", 420, 0.3 * p, 0.14 + 0.26 * p, { sweepTo: 80 });
+	}
+
 	/** A blow stopped by a guard: duller, with no ring to it. */
 	block(v: Voice, strength: number): void {
 		const to = this.at(v);

@@ -191,7 +191,8 @@ export async function startGame(progress: (done: number, doing: string) => void)
 		// (A duel's sound is its own: no music with a beat.)
 		const duel = movie?.scene.style === "duel";
 		const watching = movie !== null && movie.koAt === null && !duel;
-		sfx.setMusic((playing || watching) && !app.settings.paused, tense || movie?.play.finishing ? 1 : 0);
+		sfx.heat = app.heat.level;
+		sfx.setMusic((playing || watching) && !app.settings.paused, tense || movie?.play.finishing ? 1 : app.heat.level);
 		sfx.setMovie(movie ? (duel ? "duel" : "action") : null);
 		if (movie && !app.settings.paused)
 			sfx.movieFrame({

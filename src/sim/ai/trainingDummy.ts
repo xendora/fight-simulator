@@ -1,3 +1,4 @@
+import { DASH } from "../../content/flow";
 import { type ComboPath, MOVES, type MoveId } from "../../content/moves";
 import { CHARGE, CLAP, POUNCE } from "../../content/power";
 import { THROW } from "../../content/props";
@@ -6,7 +7,7 @@ import type { FighterState } from "../fighter";
 import { Button, type InputFrame, makeInput, NEUTRAL } from "../input";
 import type { Props } from "../props";
 import { Rng } from "../rng";
-import { DRIVE_REACH, Hands, type SpringThen, type StringPools, type Surroundings, stringsFor } from "./hands";
+import { DRIVE_REACH, dashTo, Hands, type SpringThen, type StringPools, type Surroundings, stringsFor } from "./hands";
 import { PlaceholderBot } from "./placeholderBot";
 
 export type DummyMode = "stand" | "block" | "parry" | "attack" | "wander";
@@ -42,8 +43,8 @@ export const GRAB_RANGE = 1.5;
  * - parry: parries your strikes, then punishes the stun with a combo; breaks most grabs
  * - attack: walks up and throws strings from the whole of its hero's move
  *   list at you (from a long way off, sprinting in with a running strike),
- *   grabs now and then and charges up strikes (both more often when you
- *   block), finishing each grab every way in turn (throws, a takedown, a
+ *   dashes in with a string or a grab, grabs now and then and charges up
+ *   strikes (both more often when you block), finishing each grab every way in turn (throws, a takedown, a
  *   hurl, the super hurl, a headbutt, the knees, and a Wall Drive into
  *   whatever's near, or a tackle in the open), jumps in to stomp or pounces
  *   from further out (and on top of you, rains elbows down), picks up
@@ -81,6 +82,9 @@ export class TrainingDummy {
 	private pounceIn = 200;
 	/** Attack mode: ticks before it next sprints in with a running strike. */
 	private runIn = 60;
+	/** Attack mode: the same for dashing in, and how many times it has (a grab off one every third time, a string otherwise). */
+	private dashIn = 100;
+	private dashes = 0;
 	/** How many times it has started each move, and the strike it last counted. */
 	private readonly used = new Map<MoveId, number>();
 	private counted: FighterState["action"] | null = null;
@@ -188,6 +192,7 @@ export class TrainingDummy {
 		const dist = Math.hypot(dx, dz) || 1;
 		if (this.cooldown > 0) this.cooldown--;
 		if (this.runIn > 0) this.runIn--;
+		if (this.dashIn > 0) this.dashIn--;
 		this.hopIn--;
 		this.glideIn--;
 		this.wallIn--;
@@ -251,6 +256,16 @@ export class TrainingDummy {
 			const solid = this.nearestSolid(self);
 			const finish = solid && this.rng.chance(0.4) ? Button.Dodge : FINISH_BUTTONS[this.leastFinished()];
 			this.hands.grab(finish, finish === Button.Dodge ? (solid ?? undefined) : undefined);
+			return this.hands.play(self, other) ?? NEUTRAL;
+		}
+		const far = dist > 4.5 && dist < DASH.most;
+		if (this.cooldown === 0 && this.dashIn === 0 && far && dashTo(self, other.pos, this.world)) {
+			// In at them on a dash, every so often, with something as it gets there. (Nearer, it stomps and the rest.)
+			this.dashIn = this.rng.int(160, 300);
+			this.cooldown = this.rng.int(30, 80);
+			if (this.dashes++ % 3 === 2) this.hands.grab(FINISH_BUTTONS[this.leastFinished()]);
+			else this.hands.string(this.leastUsed(strings.ground.filter((p) => !p.inputs.startsWith("←"))));
+			this.hands.dashIn();
 			return this.hands.play(self, other) ?? NEUTRAL;
 		}
 		if (this.cooldown === 0 && dist < 3.2) {

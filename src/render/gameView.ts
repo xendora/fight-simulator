@@ -5,11 +5,13 @@ import { Terrain } from "../anim/terrain";
 import { WallDents } from "../anim/wallDents";
 import { footprints, isCity } from "../content/city";
 import { strengthOf } from "../content/damage";
-import type { FighterDef } from "../content/fighters";
+import { type FighterDef, fighterHeight } from "../content/fighters";
 import { PLUMMET } from "../content/grabs";
+import { BLOW_LIGHT, HEAT } from "../content/heat";
 import { MOVES, type MoveId } from "../content/moves";
 import { PROP_SPECS } from "../content/props";
-import { activeHitbox } from "../sim/combat";
+import { heatOver } from "../heat";
+import { activeHitbox, dashing } from "../sim/combat";
 import type { Crowd } from "../sim/crowd";
 import type { SimEvent } from "../sim/events";
 import { centreOffset, forwardOf } from "../sim/fighter";
@@ -19,6 +21,7 @@ import type { Vec3 } from "../sim/vec";
 import { HIT_SLOWMO } from "../slowmo";
 import { buildArena, disposeTree } from "./arenaView";
 import { BloodView } from "./bloodView";
+import { BlowLight } from "./blowLight";
 import { glassTextures } from "./carModel";
 import { CityView } from "./cityView";
 import { type CrowdFrame, CrowdView } from "./crowdView";
@@ -29,7 +32,7 @@ import { EJECTA, Ejecta } from "./ejecta";
 import { CHASE, FightCamera, type Obstacle } from "./fightCamera";
 import { FighterView } from "./fighterView";
 import { Grade } from "./grade";
-import { heft, IMPACT, Impact } from "./impact";
+import { heft, IMPACT, Impact, NOT_BLOWS } from "./impact";
 import { look, muted } from "./look";
 import { INKS } from "./outline";
 import { PhysicsDebugView } from "./physicsDebugView";
@@ -47,6 +50,9 @@ export interface GameViewOptions {
 
 /** No fighters: what the city is told to keep in view when it's to cut nothing open. */
 const NOBODY: readonly Vec3[] = [];
+
+/** Someone dashing leaves air and dust behind them this often (metres). */
+const RUSH_EVERY = 0.5;
 
 /**
  * Everything drawn on screen. It only ever reads the simulation; nothing in
@@ -92,6 +98,10 @@ export class GameView {
 	readonly impact = new Impact();
 	/** The picture may go dark for an impact frame (the player can turn that off: see `DevSettings.flashes`). */
 	flashes = true;
+	/** How hot the fight is (0..1): what a blow does to the street under it grows with it (see HEAT, and `stir`). */
+	heat = 0;
+	/** The light a blow throws on the ground late in a fight (in a look that has it). */
+	private readonly blowLight = look().blowLight ? new BlowLight() : null;
 	private readonly debrisColor = new THREE.Color();
 	/** The height of what each fighter last stood on (blood from a blow in mid-air falls to it). */
 	private readonly stoodOn = [0, 0];
@@ -102,6 +112,8 @@ export class GameView {
 	/** Where each fighter last scraped the ground while sliding across it (null: not sliding), and last sprayed grit off it. */
 	private readonly scraped: ({ x: number; z: number } | null)[] = [null, null];
 	private readonly sprayed: ({ x: number; z: number } | null)[] = [null, null];
+	/** Where each fighter dashing in last left dust and air behind them (null: not dashing). */
+	private readonly rushed: ({ x: number; z: number } | null)[] = [null, null];
 	/** What broken ground throws out (grit, stones, pieces of paving, earth), into `debris`. */
 	private readonly ejecta = new Ejecta(
 		this.debris,
@@ -158,6 +170,7 @@ export class GameView {
 		sun.shadow.bias = -0.0005;
 		this.scene.add(sun);
 		this.sun = sun;
+		if (this.blowLight) this.scene.add(this.blowLight.light);
 		this.scene.add(this.physicsDebug.lines);
 		this.scene.add(this.effects.group, this.shockwaves.group, this.trails.group);
 		this.scene.add(this.crowdView.group);
@@ -287,7 +300,7 @@ export class GameView {
 		return moods;
 	}
 
-	/** How much blood is about, and how deep the ground has been dug (for tests). */
+	/** How much blood is about, how deep the ground has been dug, and how often a blow has lit it up (for tests). */
 	get mess(): {
 		drops: number;
 		stains: number;
@@ -296,6 +309,7 @@ export class GameView {
 		wallDents: number;
 		debris: number;
 		banners: number;
+		flares: number;
 		wounds: number[];
 	} {
 		let deepest = 0;
@@ -308,6 +322,7 @@ export class GameView {
 			wallDents: this.walls?.made ?? 0,
 			debris: this.debris.count,
 			banners: this.crowdView.bannersUp,
+			flares: this.blowLight?.flare.count ?? 0,
 			wounds: this.fighters.map((f) => f.rig.woundCount),
 		};
 	}
@@ -326,6 +341,7 @@ export class GameView {
 	handleWorld(events: readonly SimEvent[], sim: Sim): void {
 		if (this.directing) this.director.handle(events);
 		this.dig(events, sim);
+		this.stir(events, sim);
 		this.scatter(events, sim);
 		this.shockwaves.handle(events);
 		for (const e of events) {
@@ -493,6 +509,62 @@ export class GameView {
 	}
 
 	/**
+	 * What a blow does to the ground under it, the more the hotter the fight
+	 * (see HEAT): dust driven out from round their feet, the ground lit in the
+	 * colour of whoever struck it, stones jumping, and under a heavy one the
+	 * paving cracked. A blow on a guard does less of it, and one in the air the
+	 * less the higher up it is.
+	 */
+	private stir(events: readonly SimEvent[], sim: Sim): void {
+		const h = this.heat;
+		if (h <= 0) return;
+		for (const e of events) {
+			if (e.type === "dash" && e.point.y < 0.4 && this.terrain) {
+				// Pushing off into a dash: the ground gives under the foot.
+				const give = heatOver(h, HEAT.from.cracks);
+				if (give <= 0) continue;
+				this.terrain.crater(e.point.x, e.point.z, 0.4 + 0.2 * give, 0.015 + 0.03 * give, 0.25);
+				this.ejecta.crater(e.point.x, e.point.z, 0.45, 0.04, -5 * e.dirX, -5 * e.dirZ, 0.25 * give);
+			}
+			if (e.type !== "hit" && e.type !== "block" && e.type !== "clash") continue;
+			if (e.type === "hit" && (NOT_BLOWS.has(e.move) || e.damage <= 0)) continue;
+			const who = e.type === "clash" ? null : e.victim;
+			const [a, b] = sim.fighters;
+			const at = who === null ? { x: (a.pos.x + b.pos.x) / 2, z: (a.pos.z + b.pos.z) / 2 } : sim.fighters[who].pos;
+			// The ground there: what they last stood on (the street's dug surface, or a floor upstairs).
+			const stood = this.stoodOn[who ?? 0] as number;
+			const ground = stood < 0.4 && this.terrain ? this.terrain.heightAt(at.x, at.z) : stood;
+			const up = who === null ? 0 : sim.fighters[who].pos.y - stood;
+			const near = 1 - Math.max(0, up) / HEAT.above;
+			if (near <= 0) continue;
+			const weight = e.type === "hit" ? showWeight(e.move, e.strength) : e.strength;
+			const power = (HEAT.least + (1 - HEAT.least) * weight) * (e.type === "block" ? HEAT.blocked : 1) * near;
+			const from = HEAT.from;
+			// The light first (between the two of them, or over where one lies): the dust catches it.
+			const light = this.flashes && this.blowLight ? heatOver(h, from.light) * power : 0;
+			let flared = false;
+			if (light > 0 && this.blowLight) {
+				const color = e.type === "clash" ? 0xffffff : sim.fighters[e.attacker].def.look.accent;
+				const mid = who === null ? at : { x: (a.pos.x + b.pos.x) / 2, z: (a.pos.z + b.pos.z) / 2 };
+				const roof =
+					this.city?.clearTo({ x: at.x, y: ground + 1, z: at.z }, { x: at.x, y: ground + 4.5, z: at.z }) ?? 1;
+				const much = roof < 1 ? BLOW_LIGHT.indoors : 1;
+				flared = this.blowLight.strike(mid.x, ground, mid.z, this.camera.position, color, light * much);
+			}
+			const glow = this.blowLight?.flare.level ?? 0;
+			const tint = this.blowLight?.light.color ?? null;
+			this.effects.stir({ x: at.x, y: ground, z: at.z }, heatOver(h, from.dust) * power, glow, tint, flared);
+			const stones = heatOver(h, from.stones) * power;
+			if (stones > 0 && stood < 0.4) this.ejecta.hop(at.x, at.z, 1.6, stones);
+			const cracks = heatOver(h, from.cracks) * power;
+			if (cracks > 0 && e.type !== "block" && weight >= HEAT.heavy && stood < 0.4 && this.terrain) {
+				this.terrain.crater(at.x, at.z, 0.5 + 0.6 * cracks, 0.02 + 0.06 * cracks, 0.3);
+				this.ejecta.crater(at.x, at.z, 0.5 + 0.6 * cracks, 0.04, 0, 0, 0.3 * cracks);
+			}
+		}
+	}
+
+	/**
 	 * The ground takes the fight's impacts: a crater under every stomp, slam,
 	 * hard landing, knockdown and blast, deeper and wider for a harder one.
 	 * (Only at street level: what lands on a roof breaks the roof.)
@@ -641,6 +713,28 @@ export class GameView {
 	}
 
 	/**
+	 * Someone dashing in (see DASH) leaves streaks of air and a line of dust
+	 * behind them, every so far, and throws dust up ahead as they stop.
+	 */
+	private rushes(sim: Sim): void {
+		for (const f of sim.fighters) {
+			const last = this.rushed[f.index];
+			const at = { x: f.pos.x, y: f.pos.y, z: f.pos.z };
+			if (at.y < 0.4 && this.terrain) at.y = this.terrain.heightAt(at.x, at.z);
+			if (f.grounded && dashing(f)) {
+				if (last && Math.hypot(at.x - last.x, at.z - last.z) < RUSH_EVERY) continue;
+				this.effects.rush(at, f.vel.x, f.vel.z, fighterHeight(f.def));
+				this.rushed[f.index] = { x: at.x, z: at.z };
+			} else if (last) {
+				// Stopped: what they had been coming at goes into the ground under them.
+				const fwd = forwardOf(f);
+				if (f.grounded) this.effects.scuff(at, fwd.x * 9, fwd.z * 9);
+				this.rushed[f.index] = null;
+			}
+		}
+	}
+
+	/**
 	 * Draw a (new) fight. The city, its props and the heroes are built once
 	 * and kept: a new round in the same place only puts them back as they
 	 * were, which is far quicker than making them again.
@@ -716,6 +810,10 @@ export class GameView {
 		this.clearance.ground = terrain ? (x, z) => terrain.heightAt(x, z) : null;
 		this.effects.realCraters = terrain !== null;
 		this.scraped.fill(null);
+		this.rushed.fill(null);
+		const ground = this.city?.ground;
+		this.effects.ground = ground ? (x, z, out) => ground.colorAt(x, z, out) : null;
+		this.blowLight?.reset();
 		this.sprayed.fill(null);
 		for (const f of this.fighters) {
 			f.terrain = terrain;
@@ -834,7 +932,13 @@ export class GameView {
 	render(sim: Sim, alpha: number, dt: number, realDt: number, showPhysics: boolean, showHitboxes = false): void {
 		const t0 = performance.now();
 		const dark = this.letGo(sim, realDt);
-		if (dt > 0) this.furrows(sim);
+		this.effects.heat = this.heat;
+		if (dark) this.blowLight?.flare.darkened();
+		this.blowLight?.update(realDt);
+		if (dt > 0) {
+			this.furrows(sim);
+			this.rushes(sim);
+		}
 		for (const f of sim.fighters) if (f.grounded) this.stoodOn[f.index] = f.pos.y;
 		const terrain = this.terrain;
 		this.blood.step(dt, terrain ? (x, z) => terrain.heightAt(x, z) : undefined);
@@ -908,6 +1012,7 @@ export class GameView {
 			this.fighters.map((f) => f.rig),
 			sim.fighters,
 			this.camera,
+			this.heat,
 		);
 		for (const [i, f] of sim.fighters.entries()) {
 			const mesh = this.hitboxes[i] as THREE.Mesh;

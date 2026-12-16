@@ -14,6 +14,7 @@ export const DIFFICULTIES: readonly Difficulty[] = ["easy", "normal", "hard"];
 export type AiOption =
 	| "string"
 	| "rush"
+	| "dash"
 	| "grab"
 	| "charge"
 	| "stomp"
@@ -192,6 +193,28 @@ export const EXCHANGE = {
 	 */
 	press: 1.1,
 	stand: 1,
+} as const;
+
+/** Dashing in at them from out of reach (see DASH), when there's a clear way to. */
+export const DASH_IN = {
+	/** How much it fancies that, at the least and for how aggressive it is. */
+	keen: 0.15,
+	aggressive: 0.6,
+	/** So many times that in the middle of an exchange (see EXCHANGE): driven apart, it's straight back in. */
+	exchange: 2,
+	/** How much less it fancies walking in while it could dash. */
+	walk: 0.7,
+	/**
+	 * And how much more the other things it does from there (throwing something, a running strike, a pounce, a
+	 * tear, a clap): it's out there for less of the time now, and there's more to a fight than dashing in.
+	 */
+	others: 1.4,
+	/** The chance it has a grab for them when it gets there, and how much likelier against someone who guards a lot. */
+	grab: 0.15,
+	guarded: 1.2,
+	/** One seen coming in at it: of the times it does something about that, how often it meets it with a blow, or steps round it. */
+	meet: 0.35,
+	aside: 0.3,
 } as const;
 
 /**

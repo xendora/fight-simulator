@@ -24,6 +24,7 @@ const FOLLOW: Partial<Record<ActionKind, number>> = {
 	stunned: 40,
 	deflected: 45,
 	duck: 42,
+	dash: 40,
 	recover: 34,
 	roll: 40,
 	guard: 30,
@@ -215,6 +216,12 @@ const ASIDE = {
 	legR: mirror(POSES.legAside),
 };
 
+/** A dash's other foot forward, and how many frames each bound of one lasts. */
+const DASH_OTHER = mirror(POSES.dash);
+const DASH_BOUND = 13;
+/** A strike out of a dash comes up out of it over this many frames, the last of them a frame before it's out. */
+const DASH_UP = 6;
+
 /** Getting up: curl up, sit up on the hands, roll onto a hand and knee, kneel pushing on the knee, stand. (By share of the time it takes.) */
 const CLIMB_UP: readonly (readonly [number, Pose])[] = [
 	[0, POSES.down],
@@ -353,9 +360,12 @@ export class Animator {
 		const k = exact && !over ? 60 : (FOLLOW[f.action.kind] ?? 20);
 		// A strike started out of another (a string, a cancel) or from standing eases into its
 		// wind-up over its first frames: the whole body setting off at full rate in one frame is a jolt.
+		// (So does dropping into a duck or a dash, and coming up out of a dash into whatever it's for.)
 		if (f.action !== this.easedFor) {
+			const into = f.action.kind;
+			const eased = (into === "attack" && !exact) || into === "duck" || into === "dash";
+			this.easeIn = eased || this.easedFor?.kind === "dash" ? 0 : STRIKE_EASE;
 			this.easedFor = f.action;
-			this.easeIn = (f.action.kind === "attack" && !exact) || f.action.kind === "duck" ? 0 : STRIKE_EASE;
 		}
 		this.easeIn = Math.min(STRIKE_EASE, this.easeIn + dt);
 		const share = (1 - Math.exp(-k * dt)) * (this.easeIn / STRIKE_EASE);
@@ -444,6 +454,14 @@ export class Animator {
 					at = a.charging ? wind : Math.max(frame, wind);
 				}
 				this.keyed(keys, at);
+				if (a.dashed && !a.connected) {
+					// Out of a dash: flat out still until the blow is nearly there, then up into it. (Not its turn,
+					// if it's one that spins: that takes the time it takes.)
+					const spin = t.spin;
+					const up = (frame - MOVES[a.move as MoveId].startup + DASH_UP) / (DASH_UP - 1);
+					if (up < 1) lerpPose(t, POSES.dash, t, smooth(Math.max(0, up)));
+					t.spin = spin;
+				}
 				const along = ALONG_DIVE[a.move as MoveId];
 				if (along) this.alongDive(f, along.lead, along.pitch);
 				if (a.strikeAt && a.connected) this.reachContact(f, a, frame, dt);
@@ -825,6 +843,19 @@ export class Animator {
 				const leg = limb.startsWith("foot") || limb.startsWith("knee");
 				const aside = ASIDE[`${leg ? "leg" : "arm"}${limb.endsWith("R") ? "R" : "L"}`];
 				lerpPose(t, aside, POSES.guard, smooth(Math.max(0, (p - 0.5) / 0.5)));
+				break;
+			}
+			case "dash": {
+				// Flat out along the ground. A long one goes from foot to foot, changing over as each bound starts.
+				const bound = Math.floor(frame / DASH_BOUND);
+				const [from, to] = bound % 2 === 0 ? [DASH_OTHER, POSES.dash] : [POSES.dash, DASH_OTHER];
+				const k = bound === 0 ? frame / 6 : (frame / DASH_BOUND - bound) * 1.3;
+				if (bound === 0) copyPose(t, to);
+				else lerpPose(t, from, to, smooth(Math.min(1, k)));
+				// (The arms swing down past the hips on their way, not through the shoulders.)
+				const down = 0.32 * Math.sin(Math.PI * Math.min(1, k));
+				if (bound > 0) t.handL[1] -= down;
+				t.handR[1] -= down;
 				break;
 			}
 			case "dodge": {

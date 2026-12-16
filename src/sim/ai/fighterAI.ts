@@ -6,12 +6,13 @@ import {
 	type AiFinish,
 	type AiLevel,
 	type AiOption,
+	DASH_IN,
 	type Difficulty,
 	EXCHANGE,
 	VARIETY,
 } from "../../content/ai";
 import type { Moveset } from "../../content/fighters";
-import { DUCK, PARRY } from "../../content/flow";
+import { DASH, DUCK, PARRY } from "../../content/flow";
 import { CLINCH, FINISHES, HURL, LEG_SMASH } from "../../content/grabs";
 import {
 	type ComboPath,
@@ -24,7 +25,7 @@ import {
 } from "../../content/moves";
 import { CHARGE, CLAP, POUNCE } from "../../content/power";
 import { PROP_SPECS, THROW } from "../../content/props";
-import { KNOCKDOWN, MAX_AIR_MOVES, PARRY_TAP, PARRY_WINDOW } from "../combat";
+import { dashSpeed, KNOCKDOWN, MAX_AIR_MOVES, PARRY_TAP, PARRY_WINDOW } from "../combat";
 import { type ActionKind, type ActionState, type FighterState, fullJumpTicks, runUp } from "../fighter";
 import { Button, type InputFrame, makeInput, NEUTRAL } from "../input";
 import type { Props } from "../props";
@@ -32,6 +33,7 @@ import { Rng } from "../rng";
 import type { Vec3 } from "../vec";
 import {
 	DRIVE_REACH,
+	dashTo,
 	Hands,
 	inSwoop,
 	isWhole,
@@ -61,6 +63,8 @@ interface Seen {
 	move: MoveId | null;
 	connected: boolean;
 	charging: boolean;
+	/** A strike out of a dash: coming from further off than it would reach. */
+	dashed: boolean;
 	floorPunished: boolean;
 	holding: number;
 	/** Jumps they've made (to tell one jump from the next). */
@@ -97,6 +101,7 @@ class Sight {
 			move: a.move,
 			connected: a.connected,
 			charging: Boolean(a.charging),
+			dashed: Boolean(a.dashed),
 			floorPunished: Boolean(a.floorPunished),
 			holding: o.holding,
 			jumps: o.jumps,
@@ -163,6 +168,7 @@ export class Habits {
 			else if (k === "attack" && s.grounded) this.bump("strike");
 			else if (k === "grab") this.bump("grab");
 			else if (k === "dodge" || k === "duck") this.bump("dodge");
+			else if (k === "dash") this.bump("strike");
 			else if (k === "pounce") this.bump("pounce");
 			if (k === "attack" && s.grounded) this.heavy *= 1 - this.rate;
 		}
@@ -226,6 +232,7 @@ const SHOW_PIECES = [
 	"clap",
 	"aerial",
 	"runUp",
+	"dash",
 	"weave",
 ] as const;
 /** And the ways of finishing a grab, each of which it gets round to (the super hurl whenever the meter's full). */
@@ -255,6 +262,7 @@ const ends = (p: ComboPath) => MOVES[p.moves[p.moves.length - 1] as MoveId];
 const ATTACKS: ReadonlySet<Option> = new Set<Option>([
 	"string",
 	"rush",
+	"dash",
 	"grab",
 	"charge",
 	"stomp",
@@ -285,6 +293,9 @@ const RUN_REACT = 5;
 const RUN_STRIKE = 0.4;
 /** How much it fancies sprinting in with a running strike, from some way off (see `choose`). */
 const RUN_WEIGHT = 0.6;
+
+/** About how long a dash at someone this far off takes to land something (ticks, from Dodge being tapped). */
+const dashTicks = (f: Readonly<FighterState>, dist: number) => 4 + (dist - DASH.stop) / (dashSpeed(f) / 60);
 
 /** The slower of the two floor strikes to land (frames): how long one takes, for whether there's time for it. */
 const FLOOR_STARTUP = Math.max(...(["Punch", "Kick"] as const).map((b) => MOVES[STARTERS.floor[b] ?? "jab"].startup));
@@ -442,7 +453,8 @@ export class FighterAI {
 	private rising: { kind: "guard" | "jab" | "dodge" | "stand"; until: number } | null = null;
 	private risingFor: Readonly<ActionState> | null = null;
 	/** Standing over them as they get up: the tick they'll be up, and what to do then. */
-	private wake: { rise: number; kind: "meaty" | "guard" | "grab" | "back"; done: boolean } | null = null;
+	private wake: { rise: number; kind: "meaty" | "guard" | "grab" | "back"; done: boolean; dashed: boolean } | null =
+		null;
 	private wakeFor: Readonly<ActionState> | null = null;
 	/** Where the last decision came from (for `doing`). */
 	private note = "";
@@ -573,7 +585,7 @@ export class FighterAI {
 		if (back) return back;
 
 		// Something coming at us? Reacting to it comes first.
-		this.spotThreat(self, seen, props);
+		this.spotThreat(self, other, seen, props);
 		if (this.defence) return this.defend(self, other, seen);
 
 		// Something burning nearby is about to blow up: get clear of it first.
@@ -720,20 +732,24 @@ export class FighterAI {
 	}
 
 	/**
-	 * Just out of being knocked about, with them still in reach: straight back
-	 * at them with something quick, as often as it's aggressive. Null if not.
+	 * Just out of being knocked about: straight back at them, with something
+	 * quick if they're still in reach, or on a dash if they aren't, as often as
+	 * it's aggressive. Null if not.
 	 */
 	private strikeBack(
 		self: Readonly<FighterState>,
 		other: Readonly<FighterState>,
+		seen: Seen,
 		dist: number,
 		props?: Readonly<Props>,
 	): InputFrame | null {
 		if (this.tick - this.freedAt > 3 || !self.grounded || this.hands.busy) return null;
 		this.freedAt = -100;
-		if (dist > AI_RANGE.rush || !this.rng.chance(this.level.aggression)) return null;
+		const far = dist > AI_RANGE.rush;
+		if ((far && !dashTo(self, seen.pos, this.world)) || !this.rng.chance(this.level.aggression)) return null;
 		this.intent = null;
 		this.note = "back at them";
+		if (far) return this.dashAt(self, other, seen, props);
 		const near = dist < AI_RANGE.close * 1.2;
 		this.startFrom(
 			self,
@@ -778,10 +794,15 @@ export class FighterAI {
 	// ── Reacting ───────────────────────────────────────────────────────
 
 	/** Look at what the opponent is doing (as seen, late) and decide whether to react. */
-	private spotThreat(self: Readonly<FighterState>, seen: Seen, props?: Readonly<Props>): void {
+	private spotThreat(
+		self: Readonly<FighterState>,
+		other: Readonly<FighterState>,
+		seen: Seen,
+		props?: Readonly<Props>,
+	): void {
 		if (this.defence) return;
 		const k = self.action.kind;
-		const canAct = k === "free" || k === "guard" || (k === "attack" && this.inRecovery(self));
+		const canAct = k === "free" || k === "guard" || k === "dash" || (k === "attack" && this.inRecovery(self));
 		if (!canAct || !self.grounded) return;
 		const dx = seen.pos.x - self.pos.x;
 		const dz = seen.pos.z - self.pos.z;
@@ -809,12 +830,21 @@ export class FighterAI {
 			return;
 		}
 
+		// Dashing in at us: what comes out of it comes too fast to see, but the dash itself can be seen. (Dashing in
+		// at them ourselves, we meet in the middle.)
+		if (seen.kind === "dash") {
+			this.reactedTo = seen.action;
+			if (k === "dash" || dist > DASH.most || !this.rng.chance(lv.defend)) return;
+			this.meetDash(self, other, seen, dist, late);
+			return;
+		}
+
 		// (Thrown before it turned one aside: that was it. There's nothing to react to.)
 		const over = seen.tick - seen.frame <= this.parriedAt;
 		if (seen.kind === "attack" && !seen.connected && seen.move && !over) {
 			this.reactedTo = seen.action;
 			const move = MOVES[seen.move];
-			if (dist > reachOf(move) + 0.4) return;
+			if (dist > reachOf(move) + 0.4 && !seen.dashed) return;
 			if (seen.charging) {
 				// A charging strike: get out of its way, jab it before it's let go, or (worse) block it.
 				if (!this.rng.chance(lv.defend)) return;
@@ -882,6 +912,37 @@ export class FighterAI {
 				this.defence = this.press("jab", this.tick, this.tick + 2, 0, 0);
 			}
 		}
+	}
+
+	/**
+	 * Someone seen dashing in: a blow thrown to be out as they arrive, down
+	 * under theirs, a step to the side, or a guard brought up for it (late
+	 * enough to turn it aside, if that's what it's trying for). When they'll be
+	 * there it goes by how far off they were when it saw them, and how fast a
+	 * dash is.
+	 */
+	private meetDash(
+		self: Readonly<FighterState>,
+		other: Readonly<FighterState>,
+		seen: Seen,
+		dist: number,
+		late: number,
+	): void {
+		const lv = this.level;
+		this.hands.cancel();
+		const there = Math.max(0, Math.round((dist - DASH.stop) / (dashSpeed(other) / 60)) - late);
+		const at = (before: number) => this.tick + Math.max(0, there - before);
+		const jab = MOVES.jab.startup;
+		if (there >= jab && this.rng.chance(DASH_IN.meet)) {
+			this.defence = this.press("jab", at(jab + this.rng.int(0, 2)), this.tick + 60, 0, 0);
+		} else if (there >= DUCK.low[0] && this.rng.chance(lv.duck)) {
+			this.defence = this.press("duck", at(this.rng.int(2, 5)), this.tick + 60, 0, 0);
+		} else if (this.rng.chance(DASH_IN.aside)) {
+			this.dodgeAt(self, seen, at(this.rng.int(4, 7)), true);
+		} else if (this.rng.chance(lv.parry)) {
+			const from = at(this.rng.int(0, PARRY_WINDOW - 2));
+			this.defence = this.press("parry", from, from + PARRY_TAP + 4, 0, 0);
+		} else this.defence = this.press("block", this.tick, this.tick + there + 16, 0, 0);
 	}
 
 	/**
@@ -1175,7 +1236,7 @@ export class FighterAI {
 		}
 
 		// Out of being knocked about ourselves: back at them.
-		const back = this.strikeBack(self, other, dist, props);
+		const back = this.strikeBack(self, other, seen, dist, props);
 		if (back) return back;
 
 		// An opening: go for it.
@@ -1188,6 +1249,18 @@ export class FighterAI {
 				);
 				this.startFrom(self, pool);
 				return this.hands.play(self, other, props) ?? NEUTRAL;
+			}
+		}
+
+		// (From further off, on a dash, if they'll still be open when it gets there.)
+		if (seen.action !== this.openingSeen && this.opening(seen, dist) && dashTo(self, seen.pos, this.world)) {
+			const left = seen.action.duration - seen.frame - (this.tick - seen.tick);
+			if (left > dashTicks(self, dist)) {
+				this.openingSeen = seen.action;
+				if (this.rng.chance(lv.punish)) {
+					this.intent = null;
+					return this.dashAt(self, other, seen, props);
+				}
 			}
 		}
 
@@ -1336,6 +1409,16 @@ export class FighterAI {
 		// From some way off, up in the air: off a wall at them, or gliding in to swoop on them, now and then.
 		if (!this.showcase && self.grounded && dist > 5.5 && dist < 14)
 			w.aerial = Math.max(w.aerial ?? 0, 0.45 * (0.5 + agg));
+		// Dashing in: from out of reach, with a clear way to them. (And then it isn't so keen on walking in, and
+		// keener on the other things it does from out here.)
+		if (seen.grounded && dashTo(self, seen.pos, this.world)) {
+			w.dash = (DASH_IN.keen + DASH_IN.aggressive * agg) * (drive ? 1.2 : 1) * (theyCarry ? 1.4 : 1);
+			if (w.approach !== undefined) w.approach *= DASH_IN.walk;
+			for (const o of ["fetch", "pounce", "runUp", "tear", "clap"] as const) {
+				const x = w[o];
+				if (x !== undefined) w[o] = x * DASH_IN.others;
+			}
+		}
 		if (this.showcase) {
 			// Showing off in the air, from far enough off to have somewhere to glide to (and again, until a
 			// wall has been run up, the air torn through, and a swoop and a kick off a wall seen).
@@ -1383,7 +1466,8 @@ export class FighterAI {
 		if (!this.showcase && this.tick - this.heatAt < EXCHANGE.lasts) {
 			const press = 1 + EXCHANGE.press * lv.aggression;
 			const stand = 1 - EXCHANGE.stand * lv.aggression;
-			for (const o of ["string", "rush", "approach"] as const) if (w[o] !== undefined) w[o] *= press;
+			for (const o of ["string", "rush", "dash", "approach"] as const) if (w[o] !== undefined) w[o] *= press;
+			if (w.dash !== undefined) w.dash *= DASH_IN.exchange;
 			for (const o of ["hover", "back", "circle", "fetch", "stomp"] as const) if (w[o] !== undefined) w[o] *= stand;
 		}
 		// Mixing it up: an attack it has just used, less likely again straight away (more so the more often).
@@ -1448,6 +1532,8 @@ export class FighterAI {
 			return this.hands.play(self, other, props) ?? NEUTRAL;
 		}
 		switch (o) {
+			case "dash":
+				return this.dashAt(self, other, seen, props);
 			case "string":
 			case "rush": {
 				// (Showing off, the starters that step back are as good as any: they're all to be seen.)
@@ -1519,6 +1605,29 @@ export class FighterAI {
 				if (o === "circle") this.circleDir = this.rng.chance(0.5) ? 1 : -1;
 				return this.moveFor(self, other, seen, dist);
 		}
+	}
+
+	/** In at them on a dash, with a string for them when it gets there, or a grab (more against someone who guards a lot). */
+	private dashAt(
+		self: Readonly<FighterState>,
+		other: Readonly<FighterState>,
+		seen: Seen,
+		props?: Readonly<Props>,
+	): InputFrame {
+		this.note = "dash";
+		// (More so one that likes to get hold of people anyway.)
+		const grab = DASH_IN.grab * (1 + DASH_IN.guarded * this.habits.guard) * (this.level.style?.grab ?? 1);
+		if (this.rng.chance(Math.min(0.75, grab))) this.grabWith(self, seen);
+		else {
+			const x = seen.pos.x - self.pos.x;
+			const z = seen.pos.z - self.pos.z;
+			const wall = this.wallBehind(seen.pos, x, z) < AI_RANGE.wall;
+			const drive = this.buildingBehind(seen.pos, x, z) < AI_RANGE.drive;
+			const pool = this.strings.ground.filter((p) => !p.inputs.startsWith("←"));
+			this.startString(this.pickString(pool, wall, drive));
+		}
+		this.hands.dashIn();
+		return this.hands.play(self, other, props) ?? NEUTRAL;
 	}
 
 	/** Choose a string from a pool: more damage is better, and a big finisher near a wall better still. */
@@ -1616,6 +1725,7 @@ export class FighterAI {
 		} else if (a.kind === "clap" && a.connected) shown.add("clap");
 		else if (a.kind === "plummet") shown.add("plummet");
 		else if (a.kind === "duck") shown.add("weave");
+		else if (a.kind === "dash") shown.add("dash");
 		else if (a.kind === "recover") shown.add("flip");
 		else if (a.kind === "roll") shown.add("roll");
 		else if (a.kind === "guard" && a.connected) shown.add("parry");
@@ -2105,13 +2215,20 @@ export class FighterAI {
 				["grab", 0.3 * (1 + 2 * h.guard)],
 				["back", 0.2],
 			] as const);
-			this.wake = { rise: seen.tick + (seen.action.duration - seen.frame), kind, done: false };
+			this.wake = { rise: seen.tick + (seen.action.duration - seen.frame), kind, done: false, dashed: false };
 		}
 		const dx = seen.pos.x - self.pos.x;
 		const dz = seen.pos.z - self.pos.z;
 		const w = this.wake;
 		if (w && rising) {
 			const left = w.rise - this.tick;
+			// Some way off: in on a dash, to be there as they're up.
+			if ((w.kind === "meaty" || w.kind === "grab") && !w.dashed && left <= dashTicks(self, dist) - 2) {
+				if (self.action.kind === "free" && dashTo(self, seen.pos, this.world)) {
+					w.dashed = true;
+					if (this.rng.chance(lv.punish)) return this.dashAt(self, other, seen);
+				}
+			}
 			switch (w.kind) {
 				case "meaty":
 					// Pressed so the strike comes out just as they're up.

@@ -38,6 +38,8 @@ export type ActionKind =
 	| "dodge"
 	/** Dropped down where they stand, under anything high (see DUCK). */
 	| "duck"
+	/** Bursting in at an opponent out of reach (see DASH). */
+	| "dash"
 	/** Knocked flying, and turning the tumble into a flip to come out of it upright (see RECOVER). */
 	| "recover"
 	/** Down from a flight into a roll, back onto their feet (see RECOVER). */
@@ -148,6 +150,12 @@ export interface ActionState {
 	slipped?: boolean;
 	/** A strike stepping in to reach: the speed it carries its fighter forward at (in place of the move's own). */
 	lungeSpeed?: number;
+	/** A strike thrown out of a dash (see DASH): carried in on it all through its wind-up. */
+	dashed?: boolean;
+	/** Dashing in: how far there is to go (metres). */
+	toGo?: number;
+	/** The same, and a strike out of it: frames of the dodge it started as, and since, before this one (see `outOfTheWay`). */
+	dodged?: number;
 	/** A strike or pounce off a sprint: how much of the longest run it carries, 0 to 1 (see SPRINT). */
 	runUp?: number;
 	/** A throw let go as a hurl (far and flat, into buildings); and, on the one thrown, that they were hurled. */

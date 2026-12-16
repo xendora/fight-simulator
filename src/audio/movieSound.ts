@@ -162,6 +162,9 @@ export class MovieSound {
 				case "grab":
 					s.whoosh(body(e.who), 0.25);
 					break;
+				case "dash":
+					s.whoosh(locate(e.point), 0.8);
+					break;
 				case "finish":
 				case "pounce":
 				case "propThrow":
