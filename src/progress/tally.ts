@@ -259,6 +259,15 @@ export class FightTally {
 					this.points(SCORE.parry);
 					this.gain(STYLE.parry, e.tick);
 					break;
+				case "clash":
+					this.points(SCORE.clash);
+					this.gain(STYLE.clash, e.tick);
+					break;
+				case "slip":
+					if (e.who !== me) break;
+					this.points(SCORE.slip);
+					this.gain(STYLE.slip, e.tick);
+					break;
 				case "guardBreak":
 					if (e.attacker !== me) break;
 					s.guardBreaks++;

@@ -35,8 +35,112 @@ export const FLOW = {
 	 */
 	comboDecay: 0.05,
 	comboFloor: 0.5,
-	/** Lying knocked down (and no longer sliding): pressing anything after this many frames gets up at once. */
+	/**
+	 * Lying knocked down (and no longer sliding): pressing anything after this many frames springs them up
+	 * off their back at once (see RECOVER.spring).
+	 */
 	quickRise: 14,
+} as const;
+
+/**
+ * Getting back into it. Knocked flying, Dodge (or Jump) turns the tumble into
+ * a flip, and they come out of it upright in the air, free to fight; too low
+ * for that, or down before they can, and it's a roll as they land, straight
+ * back onto their feet. The press is remembered through the flight, so it can
+ * be made early. Flat on their back, any press springs them up.
+ *
+ * Not out of everything: a throw, a blow that drives them into the ground
+ * (`MoveDef.pins`), or a wall that dazed them puts them on their back whatever
+ * they press. From there it's the spring up.
+ */
+export const RECOVER = {
+	/** Frames into a flight before it can be turned over: every blow in the air starts it again, so a quick follow-up still catches them. */
+	after: 24,
+	/** How far above the ground they last stood on they must be to flip (metres): lower than that, it waits for the landing. */
+	height: 0.7,
+	/** The flip: how long, and for how much of it nothing can touch them (frames). */
+	flip: {
+		frames: 18,
+		safe: 12,
+		/** What's left of the speed they were flying at, the lift it gives them, and how fast the stick carries them (m/s). */
+		keeps: 0.4,
+		lift: 6,
+		drift: 5,
+		/** Frames after it that Dodge does nothing in the air: someone mashing their way out of a flight isn't asking to stomp. */
+		calm: 18,
+	},
+	/** The roll on landing. */
+	roll: {
+		frames: 24,
+		safe: 16,
+		/**
+		 * It carries on the way they were going, at this share of the speed, but no slower and no faster than
+		 * these (m/s), slowing all the while: from a hard knock, a long skid.
+		 */
+		keeps: 0.85,
+		speed: [4.5, 13] as const,
+		/** The stick away from the opponent takes it up to this much further; toward them, that much less far. */
+		steer: 0.6,
+	},
+	/** Springing up off their back: how long it takes (untouchable throughout, as getting up always is). */
+	spring: 22,
+} as const;
+
+/**
+ * A parry turns the strike aside and leaves whoever threw it open for a
+ * moment: the heavier the blow, the longer. The one who parried is free at
+ * once, to strike into it. Late in it the one turned aside can get a guard
+ * up, and so parry what comes back.
+ *
+ * Behind a guard, a fresh press of Block parries the next blow if it comes in
+ * time. Someone being hit can do it too, but once a combo: Block, timed to
+ * meet the next blow of the string, turns that one aside.
+ */
+export const PARRY = {
+	/** Frames left open, from the lightest blow there is to the heaviest. */
+	open: [14, 44] as const,
+	/** The freeze as it's turned aside, the same. */
+	stop: [3, 10] as const,
+	/** The share of that after which they can guard. */
+	guardFrom: 0.65,
+	/** How fast the two come apart (m/s). */
+	apart: 1.5,
+	/** In the middle of being hit: frames a press of Block waits for the next blow. */
+	reeling: 7,
+} as const;
+
+/**
+ * Ducking: Dodge with the stick let go, on the ground. They drop where they
+ * stand, under punches and high kicks; a strike to the body, a sweep, an
+ * overhead coming down or a grab catches them. A strike can come straight up
+ * out of it.
+ */
+export const DUCK = {
+	frames: 20,
+	/** Frames [from, to) they're low enough. */
+	low: [2, 15] as const,
+	/** Frames before a strike or a grab can come out of it. */
+	strikeFrom: 8,
+	/** A strike this high (metres above the feet it's thrown from, standard body) goes over them. */
+	under: 1.25,
+} as const;
+
+/**
+ * Strikes that meet: both on their feet, face to face, and about as heavy as
+ * each other, thrown so nearly together that neither got there first. Neither
+ * lands; both are knocked back a little, and either can carry straight on.
+ */
+export const CLASH = {
+	/** The second strike comes out within this many frames of the first reaching them. */
+	window: 4,
+	/** The most one can outweigh the other (as `strengthOf`, 0 to 1): past that, the heavier goes through. */
+	even: 0.35,
+	/** How far short of reaching the second may be and still meet the first (metres), and how far above or below it. */
+	slack: 0.25,
+	level: 0.6,
+	/** The freeze, and how hard they're thrown apart (m/s), from the lightest to the heaviest. */
+	stop: [4, 12] as const,
+	apart: [1.5, 5] as const,
 } as const;
 
 /**

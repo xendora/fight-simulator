@@ -145,7 +145,9 @@ describe("cinematic mode: the AIs show what they can do", () => {
 				else if (e.type === "pounce") did[e.who].add("pounce");
 				else if (e.type === "propThrow") did[e.who].add("throw a prop");
 				else if (e.type === "chargeRelease") did[e.who].add("charged blow");
-				else if (e.type === "dodge") did[e.who].add("dodge");
+				else if (e.type === "dodge") did[e.who].add(e.duck ? "duck" : "dodge");
+				else if (e.type === "recover") did[e.who].add(e.how);
+				else if (e.type === "parry") did[e.victim].add("parry");
 				else if (e.type === "hit" && e.runUp) did[e.attacker].add("strike off a sprint");
 				else if (e.type === "finish" && e.finish === "plummet") did[e.who].add("plummet");
 				else if (e.type === "finish" && e.finish === "headbutt") did[e.who].add("headbutt");
@@ -204,6 +206,10 @@ describe("cinematic mode: the AIs show what they can do", () => {
 		"sprint",
 		"strike off a sprint",
 		"dodge",
+		"duck",
+		"flip",
+		"roll",
+		"parry",
 		"plummet",
 		"springboard",
 		"headbutt",
@@ -220,8 +226,8 @@ describe("cinematic mode: the AIs show what they can do", () => {
 		}
 	}, 120_000);
 
-	// (Matches whose deciding round isn't cut short by the clock: about one in seven is, with more than a few
-	// things still to show, whatever the timing of the blows. Measured over eighteen.)
+	// (Matches whose deciding round isn't cut short by the clock with more than a few things still to show: over
+	// eighteen, one is. Getting up sooner after a knockdown has left far more time for it: it used to be four.)
 	it.each([23, 37, 101])(
 		"over a match (seed %i), each of them shows every move, every string and everything else there is",
 		async (seed) => {

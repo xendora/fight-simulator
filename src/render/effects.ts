@@ -631,10 +631,10 @@ class Grit {
 		this.sparks(at, Math.round(3 + 4 * scale), 3 + 4 * scale, 0xb9c2c8, 1.3, dir, 0.14);
 	}
 
-	/** A parry: a crisp bright flash and a short ring of sparks across the view. */
+	/** A parry: a crisp bright flash (a small one: there's a face behind it) and a short ring of sparks across the view. */
 	parry(at: Vec3, scale: number): void {
-		this.flash(at, 1.1 * scale, 0xffffff, 5, 0.1);
-		this.flash(at, 0.4 * scale, 0xffffff, 8, 0.05);
+		this.flash(at, 0.55 * scale, 0xffffff, 4, 0.07);
+		this.flash(at, 0.25 * scale, 0xffffff, 8, 0.05);
 		const n = 18;
 		for (let i = 0; i < n; i++) {
 			const a = (i / n) * Math.PI * 2 + rnd(-0.08, 0.08);
@@ -774,6 +774,7 @@ const PUNCHES = ["POW!", "WHAM!", "BAM!", "THWACK!"];
 const KICKS = ["KRAK!", "WHAK!", "KA-THUD!", "BOOT!"];
 const HEADBUTTS = ["KONK!", "KRAK!", "THUNK!"];
 const DRIVES = ["WHUMP!", "KA-THUD!", "SLAM!"];
+const CLASHES = ["CLASH!", "KRANG!", "KRAK!"];
 
 /**
  * How big a hit looks: its strength, but a clinch headbutt (it dazes) and a
@@ -900,9 +901,34 @@ export class Effects {
 					this.kick(0.04 + e.strength * 0.06);
 					break;
 				case "parry":
-					this.spawn(e.point, STYLES.parry, 1);
-					this.kick(0.18);
-					this.tilt(0.6, e.attacker === 0 ? -1 : 1);
+					// (By how heavy a blow it turned: a jab's is a glint in the exchange, a full swing's rings.)
+					this.spawn(e.point, STYLES.parry, 0.35 + 0.65 * e.strength);
+					this.kick(0.03 + 0.17 * heft(e.strength));
+					if (e.strength >= ROLL.from) this.tilt(0.6, e.attacker === 0 ? -1 : 1);
+					break;
+				case "clash":
+					// Strike on strike: a flash where they meet and sparks thrown back at both of them, and off two
+					// heavy ones a ring of dust round their feet.
+					this.spawn(e.point, STYLES.parry, 0.4 + 0.4 * e.strength);
+					this.spawn(e.point, STYLES.hit, 0.25 + 0.8 * e.strength, this.way(sim, 0, 1));
+					this.spawn(e.point, STYLES.hit, 0.25 + 0.8 * e.strength, this.way(sim, 1, 0));
+					this.kick(0.04 + 0.45 * heft(e.strength));
+					if (e.strength >= 0.7) {
+						this.say(e.point, CLASHES, "#ffb02e", e.strength);
+						this.impact(e.point, e.strength);
+					}
+					if (this.grit && e.strength >= 0.7) {
+						const [a, b] = sim.fighters;
+						const under = { x: (a.pos.x + b.pos.x) / 2, y: a.pos.y, z: (a.pos.z + b.pos.z) / 2 };
+						this.grit.ring(under, 1.2 + 1.6 * e.strength, 0.4 + 0.4 * e.strength);
+					}
+					break;
+				case "recover":
+					// Rolling up off the ground: the dust of it. (In the air there's none.)
+					if (e.how === "roll") {
+						this.spawn({ x: e.point.x, y: e.point.y + 0.15, z: e.point.z }, STYLES.dust, 0.8);
+						this.grit?.ring(e.point, 1.1, 0.4);
+					}
 					break;
 				case "grabbed":
 					this.spawn(e.point, STYLES.block, 0.7);

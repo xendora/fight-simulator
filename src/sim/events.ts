@@ -55,9 +55,29 @@ export type SimEvent =
 			point: Vec3;
 			strength: number;
 	  }
-	| { type: "parry"; tick: number; attacker: 0 | 1; victim: 0 | 1; move: MoveId; point: Vec3 }
+	/**
+	 * A strike turned aside: how heavy it was (0..1), and whether the one who turned it was in the middle
+	 * of being hit (`reeling`: see PARRY).
+	 */
+	| {
+			type: "parry";
+			tick: number;
+			attacker: 0 | 1;
+			victim: 0 | 1;
+			move: MoveId;
+			point: Vec3;
+			strength: number;
+			reeling: boolean;
+	  }
 	| { type: "parryWhiff"; tick: number; who: 0 | 1 }
-	| { type: "dodge"; tick: number; who: 0 | 1 }
+	/** Dodged away, or (`duck`) dropped down where they stood. */
+	| { type: "dodge"; tick: number; who: 0 | 1; duck?: boolean }
+	/** A strike went over the head of someone ducking it. */
+	| { type: "slip"; tick: number; attacker: 0 | 1; who: 0 | 1; move: MoveId; point: Vec3 }
+	/** Two strikes met, and neither landed (see CLASH): each fighter's, and how heavy they were (0..1). */
+	| { type: "clash"; tick: number; moves: readonly [MoveId, MoveId]; point: Vec3; strength: number }
+	/** Knocked flying, and back into it: turned over in the air, or rolled up off the ground (see RECOVER). */
+	| { type: "recover"; tick: number; who: 0 | 1; how: "flip" | "roll"; point: Vec3 }
 	| { type: "knockdown"; tick: number; who: 0 | 1 }
 	| { type: "ko"; tick: number; victim: 0 | 1; winner: 0 | 1 }
 	/** The round's time ran out: the winner is whoever has more of their health left (null: a draw). */

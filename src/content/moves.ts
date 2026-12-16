@@ -144,6 +144,8 @@ export interface MoveDef {
 	hitEvery?: number;
 	/** Drives an airborne victim straight down (knockback up is negative). */
 	spike?: boolean;
+	/** Drives them into the ground too hard to roll out of (see RECOVER): they're down until they spring up. */
+	pins?: boolean;
 }
 
 /** A strike that freezes no longer than this is a light one: it snaps out and straight back. */
@@ -497,6 +499,7 @@ export const MOVES: Readonly<Record<MoveId, MoveDef>> = {
 		hitStop: 11,
 		knockback: [2, 3],
 		knockdown: true,
+		pins: true,
 		hitbox: { at: [0, 1.9, 0.6], to: [0, 0.95, 0.7], radius: 0.36 },
 		lunge: { speed: 3, from: 4, to: 13 },
 	}),
@@ -532,6 +535,7 @@ export const MOVES: Readonly<Record<MoveId, MoveDef>> = {
 		hitStop: 11,
 		knockback: [2, 3],
 		knockdown: true,
+		pins: true,
 		hitbox: { at: [0.06, 2.0, 0.72], to: [0.06, 0.75, 0.86], radius: 0.34 },
 		lunge: { speed: 2, from: 2, to: 12 },
 	}),
@@ -584,6 +588,7 @@ export const MOVES: Readonly<Record<MoveId, MoveDef>> = {
 		hitStop: 10,
 		knockback: [3, -12],
 		knockdown: true,
+		pins: true,
 		spike: true,
 		hitbox: { at: [0, 0.7, 0.72], radius: 0.4 },
 		dive: { forward: 4, down: 12, from: 8, aim: true },
@@ -702,6 +707,7 @@ export const MOVES: Readonly<Record<MoveId, MoveDef>> = {
 		// Dropped onto the body the sweep just lifted: straight down into the floor.
 		knockback: [1, -10],
 		knockdown: true,
+		pins: true,
 		spike: true,
 		hitbox: { at: [-0.04, 1.48, 0.5], to: [0.06, 0.52, 0.76], radius: 0.38 },
 		lunge: { speed: 3, from: 0, to: 10 },

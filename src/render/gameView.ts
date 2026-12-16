@@ -357,9 +357,21 @@ export class GameView {
 				this.grade?.jolted(heavy * (e.counter ? 0.9 : 0.7));
 			} else if (e.type === "ko") {
 				this.impact.landed(e.victim, 1, "ko", true);
-			} else if (e.type === "guardBreak" || e.type === "parry") {
+			} else if (e.type === "guardBreak") {
 				this.fightCamera.punch(0.5);
 				this.grade?.jolted(0.5);
+			} else if (e.type === "parry") {
+				// (A light one turned aside is part of the exchange. A heavy one stops it.)
+				const turned = 0.5 * heft(e.strength);
+				this.fightCamera.punch(0.1 + turned);
+				this.grade?.jolted(0.1 + turned);
+			} else if (e.type === "clash") {
+				// Two heavy ones meeting are held, and let go of, as a heavy blow landing is.
+				this.impact.landed(0, e.strength, "clash");
+				const heavy = heft(e.strength);
+				if (heavy <= 0) continue;
+				this.fightCamera.punch(heavy);
+				this.grade?.jolted(heavy * 0.7);
 			} else if (e.type === "smash" && e.chunks > 0) {
 				this.fightCamera.punch(0.15 + 0.25 * e.strength);
 				this.grade?.jolted(0.25 + Math.min(0.5, e.chunks * 0.05));
@@ -607,8 +619,8 @@ export class GameView {
 		for (const f of sim.fighters) {
 			const k = f.action.kind;
 			const speed = Math.hypot(f.vel.x, f.vel.z);
-			const sliding =
-				f.grounded && f.pos.y < 0.4 && (k === "knockdown" || k === "ko" || k === "launched") && speed > 2.5;
+			const along = k === "knockdown" || k === "ko" || k === "launched" || k === "roll";
+			const sliding = f.grounded && f.pos.y < 0.4 && along && speed > 2.5;
 			const last = this.scraped[f.index];
 			if (!sliding) {
 				this.scraped[f.index] = null;

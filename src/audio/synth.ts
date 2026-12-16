@@ -140,9 +140,9 @@ export class Synth {
 		this.tone(to, "triangle", 300, 190, 0.2 + 0.15 * strength, 0.07);
 	}
 
-	/** A parry: a bright ring, like a blade turned aside. */
-	parry(v: Voice): void {
-		const to = this.at(v);
+	/** A parry: a bright ring, like a blade turned aside (`level`: how loud, 0..1). */
+	parry(v: Voice, level = 1): void {
+		const to = this.at({ pan: v.pan, level: v.level * level });
 		for (const [mult, peak, dur] of [
 			[1, 0.3, 0.55],
 			[1.5, 0.16, 0.42],

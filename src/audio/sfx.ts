@@ -325,7 +325,23 @@ export class Sfx {
 					synth.block(locate(e.point), e.strength);
 					break;
 				case "parry":
-					synth.parry(locate(e.point));
+					// (A jab turned aside is a tick of it; a full swing rings.)
+					synth.parry(locate(e.point), 0.35 + 0.65 * e.strength);
+					break;
+				case "clash":
+					// Strike on strike: the smack of it, with a ring over it.
+					synth.hit(locate(e.point), e.strength, false, true);
+					synth.parry(locate(e.point), 0.3 + 0.4 * e.strength);
+					if (e.strength >= 0.7) synth.thud(locate(e.point), e.strength);
+					break;
+				case "slip":
+					// The air of it going over.
+					synth.whoosh(locate(e.point), 0.35);
+					break;
+				case "recover":
+					// Turned over in the air, or rolling up off the ground.
+					synth.whoosh(feet(e.who), 0.35);
+					if (e.how === "roll") synth.thud(feet(e.who), 0.3);
 					break;
 				case "guardBreak":
 					synth.guardBreak(locate(e.point));

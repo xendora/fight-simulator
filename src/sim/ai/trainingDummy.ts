@@ -54,7 +54,9 @@ export const GRAB_RANGE = 1.5;
  *   now and then), jumps after you when its launcher sends you up, grabs
  *   you out of the air, glides in to swoop on you from further off, and
  *   (given the place, to find a building's wall) runs up a wall and kicks
- *   off it at you
+ *   off it at you. Half the time you send it flying or put it down, it flips
+ *   or rolls out of it or springs straight up; and now and then it parries
+ *   or ducks one of your strikes
  * - wander: the old placeholder bot
  *
  * Unlike the AI opponent it sees everything at once and follows simple
@@ -95,6 +97,13 @@ export class TrainingDummy {
 	private glideIn = 200;
 	private wallIn = 240;
 	private hops = 0;
+	/** Knocked flying or down: the action it has decided about, and the frame of it it presses on to get out of it (-1: it doesn't). */
+	private downFor: FighterState["action"] | null = null;
+	private upAt = -1;
+	/** The player's strike it last decided about, what it does about it, and ticks of holding Block left. */
+	private answered: FighterState["action"] | null = null;
+	private answer: "parry" | "duck" | "none" = "none";
+	private holdBlock = 0;
 	/** The launcher of its own it last decided whether to jump after, and how many times it has. */
 	private chased: FighterState["action"] | null = null;
 	private chases = 0;
@@ -163,6 +172,8 @@ export class TrainingDummy {
 		this.countFinish(self);
 		const breakOut = this.hands.escape(self, 0.35);
 		if (breakOut) return breakOut;
+		const back = this.getBack(self, other) ?? this.answerStrike(self, other);
+		if (back) return back;
 		const strings = stringsFor(self.def.moveset);
 		// On top of them after its pounce (or a Wall Drive's tackle): elbows down on them.
 		const mount = strings.mount[0];
@@ -273,6 +284,46 @@ export class TrainingDummy {
 		}
 		if (dist > 1.4) return makeInput(dx / dist, dz / dist, 0);
 		return NEUTRAL;
+	}
+
+	/** Knocked flying, or down: half the time, out of it (a flip, a roll on landing, or a spring up), one way or the other. */
+	private getBack(self: Readonly<FighterState>, other: Readonly<FighterState>): InputFrame | null {
+		const a = self.action;
+		if (a.kind !== "launched" && a.kind !== "knockdown") return null;
+		// (Whatever it was in the middle of is off.)
+		this.hands.cancel();
+		if (a !== this.downFor) {
+			this.downFor = a;
+			this.upAt = this.rng.chance(0.5) ? this.rng.int(4, 24) : -1;
+		}
+		if (this.upAt < 0 || a.frame < this.upAt) return NEUTRAL;
+		const dx = other.pos.x - self.pos.x;
+		const dz = other.pos.z - self.pos.z;
+		const d = (Math.hypot(dx, dz) || 1) * (this.upAt % 2 === 0 ? 1 : -1);
+		return makeInput(dx / d, dz / d, a.riseAsked ? 0 : Button.Dodge);
+	}
+
+	/** One of their strikes on its way in, close: now and then it's parried, or ducked. */
+	private answerStrike(self: Readonly<FighterState>, other: Readonly<FighterState>): InputFrame | null {
+		if (this.holdBlock > 0) {
+			this.holdBlock--;
+			return makeInput(0, 0, Button.Block);
+		}
+		const a = other.action;
+		if (self.action.kind !== "free" || !self.grounded || a.kind !== "attack" || a.connected || a.charging) return null;
+		if (a !== this.answered) {
+			this.answered = a;
+			const r = this.rng.next();
+			this.answer = r < 0.2 ? "parry" : r < 0.4 ? "duck" : "none";
+		}
+		const off = MOVES[a.move as MoveId].startup - a.frame;
+		if (this.answer === "none" || off < 1 || off > 4) return null;
+		if (Math.hypot(other.pos.x - self.pos.x, other.pos.z - self.pos.z) > 2.4) return null;
+		this.hands.cancel();
+		if (this.answer === "parry") this.holdBlock = 16;
+		const button = this.answer === "parry" ? Button.Block : Button.Dodge;
+		this.answer = "none";
+		return makeInput(0, 0, button);
 	}
 
 	/** A grab of its own being finished: count the way it was (see `leastFinished`). */

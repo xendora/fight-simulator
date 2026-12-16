@@ -160,7 +160,18 @@ export class Hud {
 				const technique = MOVES[e.move].technique;
 				if (technique) this.say(`${technique.toUpperCase()}!`, sim.fighters[e.who].def.look.accent);
 			} else if (e.type === "parry") {
-				this.say("PARRY!", 0x4ff3ff, false, `${sim.fighters[e.attacker].def.name} is stunned`);
+				// (A light one is part of the exchange, and called as such. Out of the middle of being hit, or off a
+				// heavy blow, it's worth a line.)
+				const sub = e.reeling
+					? `${sim.fighters[e.victim].def.name} turns it around`
+					: e.strength >= 0.7
+						? `${sim.fighters[e.attacker].def.name} is wide open`
+						: undefined;
+				this.say("PARRY!", 0x4ff3ff, sub === undefined, sub);
+			} else if (e.type === "clash") {
+				this.say("CLASH!", 0xffe9b0, e.strength < 0.7);
+			} else if (e.type === "slip") {
+				this.say("DUCKED", 0xdfe6ea, true);
 			} else if (e.type === "finish") {
 				// (The headbutt is called as it lands, when it's known whether it dazed them.)
 				if (e.finish !== "headbutt") this.say(`${finishLabel(e.finish)}!`, sim.fighters[e.who].def.look.accent);
@@ -499,6 +510,9 @@ function moveListHtml(def: Readonly<FighterDef> | undefined): string {
 		want a throw to land. Caught? Tap I straight away to break free. Anyone sent flying into a wall that holds
 		(the walls round the block always do) gets up dazed.</p>
 		<table>${row("I J", "Grab › <b>Throw</b> (hip throw: over your back, they land behind you)")}${row("I K", "Grab › <b>Takedown</b> (slam them down in front of you, more damage)")}${row("I I", "Grab › <b>Hurl</b>: the throw let go far harder. Little damage in the open, but they go through walls, and every wall hurts: aim it at a building")}${row("I U", `Grab › <b>${FINISHES.headbutt.name}</b>: a headbutt in the clinch. They're let go on their feet, dazed (a second one soon after only staggers them)`)}${row("I N", `Grab › <b>${FINISHES.knees.name}</b>: three knees to the body and a shove away, staggering, at kick range`)}${row("I Shift", "Grab › <b>Wall Drive</b>: push W A S D to aim, and run them into whatever is there: a building wall (through it), a car, the wall round the block. Nothing there, a tackle, and you land on top of them")}${row("I Space", "Grab › <b>Super hurl</b>, when your SUPER bar is full (it fills as you deal damage and as you take it; in training it's always full). You swing them round and let go at the far wall: they go through every building, car and crate on the way, each one hurting, hit the wall hardest of all, and get up dazed")}${row("air I", "<b>Plummet</b>: I in the air, beside someone off the ground (jumping, striking in the air, or flying from a launcher): catch them and drive them down onto their back, harder the faster they hit. Caught a couple of metres or more over an upper floor, they go through it")}${row("→ I", "<b>Pounce</b> from 2–6 m away: leap at them and tackle them flat. Goes through a block; a strike or dodge stops it, and a miss leaves you sprawled")}${row("I at their feet", "<b>Leg smash</b> on a fallen opponent: smash them down behind you, then in front, then throw them away (once per knockdown)")}${row("I by a crate", "<b>Pick it up</b> (crates, bins, benches, fuel drums, and cars; Basalt can lift a van too), then J or K to throw it at them, I to set it down. They can block it or dodge it. A fuel drum blows up where it lands")}${row("I by a bystander", "<b>Pick them up</b> and throw them the same way: it leaves your opponent dazed where they stand")}</table>
+		<h2>Getting out of trouble</h2>
+		<p>Nothing here needs a full bar or a rest. It's all timing.</p>
+		<table>${row("L, just in time", "<b>Parry</b>: press as a strike is about to land and it's turned aside. They're left open for a moment, longer the heavier the blow: strike into it at once, because late in it they can guard again")}${row("L, being hit", "<b>Turn a string</b>: time it to meet the next blow and that one is parried instead. One try a combo")}${row("Shift, no direction", "<b>Duck</b>: under punches and high kicks. J or K comes straight up out of it. A kick to the body, a sweep, a knee, an overhead or a grab catches you down there")}${row("Shift, knocked flying", "<b>Flip out of it</b> (Space does too): press at any point and you turn over and come out upright in the air, with your air moves to spend. Too low for that, and you <b>roll</b> as you land: push away to go further, toward them to stay close")}${row("any button, down", "<b>Spring up</b> off your back. A throw, or a blow that drives you into the ground, always puts you down first")}${row("J / K, together", "<b>Clash</b>: two strikes about as heavy, thrown at once, meet and stop each other. Keep going: the next of your string follows straight on")}</table>
 		<h2>Power moves</h2>
 		<p>The tear, the thunderclap and the super hurl each rest before the next: the three icons under your health bar show how long is left.</p>
 		<p>You can walk while holding a charged strike. Charged strikes can still be parried, grabbed, or hit out of the wind-up. A stomp leaves you open as you get up.</p>

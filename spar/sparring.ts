@@ -127,6 +127,7 @@ const REACTIONS = new Set([
 	"hitstun",
 	"launched",
 	"stunned",
+	"deflected",
 	"blockstun",
 	"knockdown",
 	"held",

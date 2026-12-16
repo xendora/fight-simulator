@@ -1,6 +1,6 @@
 import { AI_RANGE } from "../../content/ai";
 import { bodyScale, type Moveset } from "../../content/fighters";
-import { MOBILITY, SPRINGBOARD, SPRINT } from "../../content/flow";
+import { DUCK, MOBILITY, SPRINGBOARD, SPRINT } from "../../content/flow";
 import { DRIVE, GRAB, LEG_SMASH, PLUMMET } from "../../content/grabs";
 import { type ComboPath, comboPaths, hasMove, MOVES, type MoveDef, type MoveId, STARTERS } from "../../content/moves";
 import { canLift, PROP_SPECS, THROW } from "../../content/props";
@@ -806,7 +806,9 @@ export class Hands {
 			if (++this.starting > SPRINT.keep + 4) this.queue = [];
 			return NEUTRAL;
 		}
-		let ready = a.kind === "free";
+		// (Down under their strike: up out of it with this as soon as that can be done.)
+		if (a.kind === "duck" && a.frame < DUCK.strikeFrom - 1) return NEUTRAL;
+		let ready = a.kind === "free" || a.kind === "duck";
 		if (a.kind === "attack") {
 			const move = MOVES[a.move as MoveId];
 			// What it pressed came out as a strike on someone lying down (they were down beside it): the rest of
@@ -819,7 +821,8 @@ export class Hands {
 			ready = allHit || a.frame >= move.startup + move.active;
 			// Hit-confirm: carry on only if that hit landed (they're reeling, not guarding).
 			if (ready && next.confirm) {
-				const reeling = other.action.kind === "hitstun" || other.action.kind === "launched";
+				// (Met by a strike of theirs, neither has the better of it: carry on.)
+				const reeling = other.action.kind === "hitstun" || other.action.kind === "launched" || a.clashed;
 				if (!a.connected || !reeling) {
 					this.queue = [];
 					return NEUTRAL;

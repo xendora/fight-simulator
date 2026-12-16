@@ -655,6 +655,41 @@ test("holding Shift with a direction sprints, and the run-up builds", async ({ p
 	await page.keyboard.up("KeyD");
 });
 
+test("knocked flying, Shift gets you out of it and back on your feet", async ({ page }) => {
+	await waitTicks(page, 10);
+	// The dummy beside the player, with an uppercut on its way; and a note of what comes of it.
+	await page.evaluate(() => {
+		const app = window.__fight?.app;
+		if (!app) throw new Error("game not ready");
+		const seen: string[] = [];
+		(window as unknown as { seen: string[] }).seen = seen;
+		app.eventListeners.push((events) => {
+			for (const e of events) seen.push(e.type === "recover" ? `${e.type}:${e.who}` : e.type);
+		});
+		const [me, them] = app.sim.fighters;
+		them.pos.x = me.pos.x + 1.1;
+		them.pos.z = me.pos.z;
+		them.facing = -Math.PI / 2;
+		them.action = {
+			kind: "attack",
+			frame: 0,
+			duration: 33,
+			move: "uppercut",
+			connected: false,
+			hits: 0,
+			parryOk: false,
+		};
+	});
+	const seen = () => page.evaluate(() => (window as unknown as { seen: string[] }).seen);
+	await expect.poll(seen, { timeout: 10_000 }).toContain("hit");
+	// Mashed, as anyone would: no stomp comes of it.
+	for (let i = 0; i < 6; i++) await page.keyboard.press("ShiftLeft", { delay: 30 });
+	await expect.poll(seen, { timeout: 10_000 }).toContain("recover:0");
+	expect(await seen()).not.toContain("knockdown");
+	expect(await seen()).not.toContain("stomp");
+	await expect.poll(async () => (await state(page)).p1.grounded, { timeout: 10_000 }).toBe(true);
+});
+
 test("a building behind the player is never cut open: the camera goes round to where there's room", async ({
 	page,
 }) => {
@@ -980,9 +1015,10 @@ test("movies: the Movies menu lists the scenes, and one plays to its script with
 				hud: document.getElementById("hud")?.classList.contains("movie"),
 			};
 		});
+	// (Its frame goes up with the first picture drawn of it, a moment after it starts.)
+	await expect.poll(async () => (await read()).frame, { timeout: 10_000 }).toBe(true);
 	const start = await read();
 	expect(start.directing).toBe(true);
-	expect(start.frame).toBe(true);
 	expect(start.hud).toBe(true);
 	// The script's first beat is shot as it says, and nobody can be knocked out before its finish.
 	expect(start.noKo).toBeGreaterThan(1e9);

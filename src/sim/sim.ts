@@ -329,7 +329,7 @@ export class Sim {
 				landThrow(f, ctx);
 				landStomp(f, other, ctx);
 				landPounce(f);
-				afterMove(f, ctx);
+				afterMove(f, ctx, inputs[i]);
 				if (tracksOpponent(f) && !(wasOnWall && f.action.kind === "free")) faceToward(f, other.pos);
 			}
 			if (f.pos.y < FALL_LIMIT) this.respawn(f);
@@ -1348,7 +1348,7 @@ export class Sim {
 		for (const f of this.fighters) {
 			const k = f.action.kind;
 			const falling = k === "launched" && f.vel.y < 0;
-			if (!falling && k !== "knockdown" && k !== "ko") continue;
+			if (!falling && k !== "knockdown" && k !== "ko" && k !== "roll") continue;
 			const scale = bodyScale(f.def);
 			// The body, laid out along the way it faces: about a metre either side of its middle.
 			const reach = BODY_HALF_LENGTH * scale;
@@ -2269,6 +2269,7 @@ export class Sim {
 				f.jumpCharge,
 			);
 			nums.push(f.hp, f.hitStop, f.action.frame, ACTION_CODES.indexOf(f.action.kind), f.comboHits, f.juggles);
+			nums.push(f.stoodAt, f.turnTried ? 1 : 0, f.stompRest);
 			nums.push(f.super, f.dazed, f.wallRest, f.sprint, f.sprintKeep, f.tearRest, f.clapRest, f.superRest);
 		}
 		mix(new Uint8Array(new Float64Array(nums).buffer));
@@ -2345,6 +2346,15 @@ const ACTION_CODES: ActionKind[] = [
 	"superHurl",
 	"tear",
 	"clap",
+	"airGrab",
+	"plummet",
+	"headbutt",
+	"knees",
+	"drive",
+	"deflected",
+	"duck",
+	"recover",
+	"roll",
 ];
 
 /**

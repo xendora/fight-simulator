@@ -31,9 +31,17 @@ export type ActionKind =
 	| "launched"
 	| "knockdown"
 	| "getup"
-	/** Had an attack parried: dazed, can't act, and the next hit is a counter. */
+	/** Dazed on their feet (a wall, a headbutt, a body thrown at them): can't act, and the next hit is a counter. */
 	| "stunned"
+	/** Had a strike parried: knocked open for a moment, and the next hit is a counter (see PARRY). */
+	| "deflected"
 	| "dodge"
+	/** Dropped down where they stand, under anything high (see DUCK). */
+	| "duck"
+	/** Knocked flying, and turning the tumble into a flip to come out of it upright (see RECOVER). */
+	| "recover"
+	/** Down from a flight into a roll, back onto their feet (see RECOVER). */
+	| "roll"
 	/** Tearing through: a dash that goes through whatever is in the way (see TEAR). */
 	| "tear"
 	/** The thunderclap: arms wide (and held there while it charges), then the hands together (see CLAP). */
@@ -93,8 +101,10 @@ export interface ActionState {
 	connected: boolean;
 	/** Contacts this attack has made (multi-hit moves make several). */
 	hits: number;
-	/** Guard only: still inside the parry window. */
+	/** A strike that lands now is parried: a guard still inside its window, or someone being hit who timed it (see PARRY.reeling). */
 	parryOk: boolean;
+	/** Being hit: the frame that chance runs out on. */
+	parryUntil?: number;
 	/** Dodge: direction of travel. Thrown: the throw direction. */
 	dirX?: number;
 	dirZ?: number;
@@ -132,6 +142,10 @@ export interface ActionState {
 	/** A strike that hit the opponent (not blocked, not a prop): its recovery can be cut short (see FLOW); and the tick it (last) did. */
 	landed?: boolean;
 	landedAt?: number;
+	/** A strike that met another coming the other way (see CLASH): neither landed, and either can carry straight on. */
+	clashed?: boolean;
+	/** A strike that went over the head of someone ducking (it's only told of once). */
+	slipped?: boolean;
 	/** A strike stepping in to reach: the speed it carries its fighter forward at (in place of the move's own). */
 	lungeSpeed?: number;
 	/** A strike or pounce off a sprint: how much of the longest run it carries, 0 to 1 (see SPRINT). */
@@ -158,8 +172,14 @@ export interface ActionState {
 	slammed?: boolean;
 	/** Landing: how hard it was, 0 (a drop of about 2 m) to 1 (the highest jump). */
 	impact?: number;
-	/** Knocked down: they've pressed something, so they get up as soon as they can (see FLOW.quickRise). */
+	/** Knocked down, or flying: they've pressed something, so they get up, or turn it over, as soon as they can (see FLOW.quickRise, RECOVER). */
 	riseAsked?: boolean;
+	/** Launched: driven into the ground too hard to roll out of it (see MoveDef.pins). */
+	pinned?: boolean;
+	/** Getting up: springing off their back, quicker than climbing to their feet. */
+	spring?: boolean;
+	/** Rolling back to their feet: how fast it set off (m/s, along dirX and dirZ). */
+	rollSpeed?: number;
 	/** Knocked down: already stomped on or leg-grabbed while lying here (only once per knockdown). */
 	floorPunished?: boolean;
 	/** Stomp: height it started from, ticks Dodge was held, and whether it's plunging yet. */
@@ -205,6 +225,8 @@ export interface FighterState {
 	facing: number;
 	prevFacing: number;
 	grounded: boolean;
+	/** The height of the ground they last had under their feet (how far off it a flight has them: see RECOVER). */
+	stoodAt: number;
 	coyote: number;
 	jumpBuffer: number;
 	/** Ticks jump has been held on the ground, crouched and charging (0 when not). */
@@ -241,6 +263,8 @@ export interface FighterState {
 	comboDamage: number;
 	/** Times hit while already airborne in this combo (keeps juggles finite). */
 	juggles: number;
+	/** They've had their one try, this combo, at parrying the next blow of it (see PARRY.reeling). */
+	turnTried: boolean;
 	/** Air attacks used since leaving the ground. */
 	airMoves: number;
 	/** Springboards off an opponent since leaving the ground (see SPRINGBOARD). */
@@ -265,6 +289,8 @@ export interface FighterState {
 	/** No thunderclap before this tick (see CLAP.rest), and no super hurl (see SUPER_HURL.rest). */
 	clapRest: number;
 	superRest: number;
+	/** Dodge in the air isn't a stomp before this tick: they've just flipped out of a flight with it (see RECOVER.flip.calm). */
+	stompRest: number;
 }
 
 export function createFighter(index: 0 | 1, def: FighterDef, spawn: Vec3, facing: number): FighterState {
@@ -277,6 +303,7 @@ export function createFighter(index: 0 | 1, def: FighterDef, spawn: Vec3, facing
 		facing,
 		prevFacing: facing,
 		grounded: true,
+		stoodAt: spawn.y,
 		coyote: COYOTE_TICKS,
 		jumpBuffer: 0,
 		jumpCharge: 0,
@@ -297,6 +324,7 @@ export function createFighter(index: 0 | 1, def: FighterDef, spawn: Vec3, facing
 		comboHits: 0,
 		comboDamage: 0,
 		juggles: 0,
+		turnTried: false,
 		airMoves: 0,
 		springs: 0,
 		lastHit: null,
@@ -311,6 +339,7 @@ export function createFighter(index: 0 | 1, def: FighterDef, spawn: Vec3, facing
 		tearRest: 0,
 		clapRest: 0,
 		superRest: 0,
+		stompRest: 0,
 	};
 }
 
@@ -546,6 +575,7 @@ export function finishMove(f: FighterState, desired: Vec3, moved: Vec3, grounded
 	f.grounded = grounded && f.vel.y <= 0;
 	if (f.grounded) {
 		if (f.vel.y < 0) f.vel.y = 0;
+		f.stoodAt = f.pos.y;
 		f.coyote = COYOTE_TICKS;
 		f.airMoves = 0;
 		f.springs = 0;

@@ -24,7 +24,7 @@ const guard = pose({
 const tucked = { footL: [0.15, 0.45, 0.18] as P3, footR: [-0.15, 0.55, -0.08] as P3 };
 
 /** The same pose the other way round: left for right. */
-function mirror(p: Readonly<Pose>): Pose {
+export function mirror(p: Readonly<Pose>): Pose {
 	const flip = (v: Readonly<P3>): P3 => [-v[0], v[1], v[2]];
 	return {
 		...p,
@@ -240,6 +240,132 @@ export const POSES = {
 			handR: [-0.12, 1.25, 0.15],
 			footL: [0.28, 0.08, 0.1],
 			footR: [-0.28, 0.08, -0.1],
+		},
+		guard,
+	),
+
+	// Ducking on the spot (see DUCK): sat right down under it, fists still up, eyes on them.
+	duck: pose(
+		{
+			hip: [0, 0.48, -0.1],
+			lean: 32,
+			side: 8,
+			twist: -10,
+			headPitch: -8,
+			handL: [0.15, 0.98, 0.34],
+			handR: [-0.12, 0.94, 0.26],
+			elbowL: [0.6, -1, 0],
+			elbowR: [-0.6, -1, 0],
+			footL: [0.21, 0.08, 0.22],
+			footR: [-0.21, 0.08, -0.22],
+			kneeL: [0.6, 0.1, 1],
+			kneeR: [-0.6, 0.1, 1],
+		},
+		guard,
+	),
+
+	// Getting back into it (see RECOVER). Curled up tight: turning over in the air, and rolling along the ground.
+	flipTuck: pose(
+		{
+			hip: [0, 0.95, 0],
+			lean: 58,
+			twist: 0,
+			headPitch: 34,
+			handL: [0.17, 0.84, 0.44],
+			handR: [-0.17, 0.84, 0.44],
+			elbowL: [0.8, -0.2, 0.2],
+			elbowR: [-0.8, -0.2, 0.2],
+			footL: [0.11, 0.7, 0.26],
+			footR: [-0.11, 0.7, 0.22],
+			kneeL: [0.25, 0.9, 1],
+			kneeR: [-0.25, 0.9, 1],
+		},
+		guard,
+	),
+	// Up out of the roll, still sliding: low and wide, one hand down, the other out behind for balance.
+	skid: pose(
+		{
+			hip: [0, 0.5, -0.1],
+			lean: 48,
+			twist: 24,
+			side: -6,
+			headPitch: -30,
+			handL: [0.48, 1.02, -0.1],
+			handR: [-0.2, 0.07, 0.5],
+			elbowL: [0.7, 0.2, -0.6],
+			elbowR: [-0.7, 0.1, -0.2],
+			footL: [0.27, 0.08, 0.3],
+			footR: [-0.3, 0.08, -0.34],
+			kneeL: [0.5, 0.4, 1],
+			kneeR: [-0.7, 0.2, 0.8],
+		},
+		guard,
+	),
+	// Springing up off their back: rolled up onto the shoulders, knees over the face, hands planted by the ears...
+	springLoad: pose({
+		hip: [0, 0.95, 0],
+		bodyPitch: -128,
+		lift: -0.5,
+		lean: 46,
+		headPitch: 22,
+		handL: [0.27, 1.5, 0.02],
+		handR: [-0.27, 1.5, 0.02],
+		elbowL: [0.6, 0.5, 0.6],
+		elbowR: [-0.6, 0.5, 0.6],
+		footL: [0.13, 1.18, 0.5],
+		footR: [-0.13, 1.16, 0.46],
+		kneeL: [0.2, 0.3, 1],
+		kneeR: [-0.2, 0.3, 1],
+	}),
+	// ...and the legs whipped over and down, the whole body arched after them, hips thrown up.
+	springArch: pose({
+		hip: [0, 0.95, 0],
+		bodyPitch: -44,
+		lift: -0.2,
+		lean: -32,
+		headPitch: -18,
+		handL: [0.42, 1.5, -0.06],
+		handR: [-0.42, 1.5, -0.06],
+		elbowL: [0.7, -0.2, -0.6],
+		elbowR: [-0.7, -0.2, -0.6],
+		footL: [0.2, 0.22, -0.1],
+		footR: [-0.2, 0.24, -0.14],
+		kneeL: [0.25, 0.1, 1],
+		kneeR: [-0.25, 0.1, 1],
+	}),
+
+	// A strike parried (see PARRY), the left arm's and the left leg's: swatted out wide, the body turned after it.
+	armAside: pose(
+		{
+			hip: [0.02, 0.88, -0.07],
+			lean: -12,
+			twist: 34,
+			side: 7,
+			headPitch: -6,
+			headYaw: -16,
+			handL: [0.66, 1.5, -0.02],
+			handR: [-0.3, 1.16, 0.2],
+			elbowL: [0.5, -0.5, -0.8],
+			footL: [0.17, 0.08, 0.1],
+			footR: [-0.2, 0.08, -0.3],
+		},
+		guard,
+	),
+	legAside: pose(
+		{
+			hip: [0.05, 0.82, -0.04],
+			lean: 16,
+			twist: 26,
+			side: 9,
+			headPitch: 4,
+			headYaw: -10,
+			handL: [0.56, 1.2, 0.1],
+			handR: [-0.5, 1.12, 0.16],
+			elbowL: [0.6, -0.5, -0.5],
+			elbowR: [-0.6, -0.5, -0.5],
+			footL: [0.4, 0.08, 0.18],
+			footR: [-0.16, 0.08, -0.24],
+			kneeL: [0.7, 0, 1],
 		},
 		guard,
 	),
