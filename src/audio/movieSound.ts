@@ -1,5 +1,6 @@
 import type { SimEvent } from "../sim/events";
 import type { Sim } from "../sim/sim";
+import { Score } from "./score";
 import { CENTRE, Synth, type Voice } from "./synth";
 
 /**
@@ -14,8 +15,12 @@ import { CENTRE, Synth, type Voice } from "./synth";
  *   crack, a rush of air, and a room's worth of echo off the big ones);
  *   silence, all of it gone, as the finish comes; and after the last blow a
  *   ring in the ears and the wind coming back.
+ *
+ * - "exchange": the duel's blows, the light ones lighter (they come six a
+ *   second), over a score that drives as hard as the script says (see
+ *   `Score`), from a low note in a stand-off to flat out at the end.
  */
-export type SoundStyle = "action" | "duel";
+export type SoundStyle = "action" | "duel" | "exchange";
 
 /** The sound that runs on under a movie (0..1 each): wind, a drone, the game's music, and how muffled it all is (slow motion). */
 export interface Bed {
@@ -23,6 +28,8 @@ export interface Bed {
 	drone: number;
 	music: number;
 	muffle: number;
+	/** How hard the score drives, for a scene that has one. */
+	score?: number;
 }
 
 /** What a duel's sound needs to know of the movie each frame. */
@@ -35,6 +42,9 @@ export interface MovieMoment {
 	finishing: boolean;
 	/** Someone's been knocked out. */
 	over: boolean;
+	/** How hard the script has the score driving (0..1), and whether each of them has a blade out. */
+	score?: number;
+	blades?: readonly [boolean, boolean];
 }
 
 /** The sound's own numbers. Levels 0..1, times in seconds. */
@@ -48,7 +58,7 @@ export const SCORE = {
 	pulseEvery: 60 / 69,
 	/** Wind in a stand-off, and under an exchange. */
 	// (A stand-off sits about 12 dB under an exchange, as in the film measured.)
-	wind: { calm: 0.55, fighting: 0.2, after: 0.45 },
+	wind: { calm: 0.55, fighting: 0.2, after: 0.45, alone: 1.4 },
 	/** After the knockout, the ring in the ears lasts this long. */
 	ring: 4,
 	/** How much of everything goes to the echo. */
@@ -68,6 +78,8 @@ export class MovieSound {
 	private sinceHit = Number.POSITIVE_INFINITY;
 	private sinceBeat = 0;
 	private rang = false;
+	/** Who has a blade out. */
+	private blades: readonly [boolean, boolean] = [false, false];
 
 	constructor(
 		readonly style: SoundStyle,
@@ -77,13 +89,26 @@ export class MovieSound {
 
 	/** Does it handle the fight's own blows (rather than the game's sound)? */
 	get styled(): boolean {
-		return this.style === "duel";
+		return this.style !== "action";
+	}
+
+	/** Blade against blade. */
+	private get crossed(): boolean {
+		return this.blades[0] && this.blades[1];
 	}
 
 	/** Each frame: the bed, and the heartbeat. */
 	frame(m: MovieMoment): void {
 		if (this.style === "action") {
 			this.bed({ wind: 0, drone: 0, music: m.over ? 0 : 1, muffle: 0 });
+			return;
+		}
+		this.blades = m.blades ?? [false, false];
+		if (this.style === "exchange") {
+			// (The score is the script's, start to finish: only the wind comes and goes with it.)
+			const score = m.score ?? 0;
+			const wind = score < 0.05 ? SCORE.wind.alone : score < 0.15 ? SCORE.wind.calm : SCORE.wind.fighting * 0.6;
+			this.bed({ wind, drone: 0, music: 0, muffle: m.slow < 0.5 ? 0.85 : 0, score });
 			return;
 		}
 		this.heat *= Math.exp(-SCORE.cool * m.dt);
@@ -121,24 +146,47 @@ export class MovieSound {
 		for (const e of events) {
 			switch (e.type) {
 				case "attack":
-					s.whoosh(body(e.who), 0.6);
+					if (this.blades[e.who]) s.swish(body(e.who), 0.5);
+					else s.whoosh(body(e.who), 0.6);
+					break;
+				case "shade":
+					if (e.how === "hit") s.hit(locate(e.point), 0.5);
+					else if (e.how === "gone") s.puff(locate(e.point));
 					break;
 				case "hit": {
 					if (e.damage <= 0 && e.move === "superHurl") break;
+					if (this.style === "exchange" && e.strength < 0.6 && !e.ender) {
+						s.hit(locate(e.point), 0.35 + e.strength * 0.6, e.counter);
+						s.crack(locate(e.point), e.strength);
+						break;
+					}
 					const strength = 0.3 + 0.7 * e.strength;
 					s.impact(locate(e.point), strength + (e.counter ? 0.15 : 0));
+					if (this.style === "exchange") s.crack(locate(e.point), 1);
 					this.heat = Math.min(1, this.heat + SCORE.heat * strength);
 					this.sinceHit = 0;
 					break;
 				}
 				case "block":
+					if (this.crossed) {
+						s.steel(locate(e.point), e.strength);
+						break;
+					}
 					s.block(locate(e.point), e.strength);
+					if (this.style === "exchange") break;
 					s.impact(locate(e.point), 0.2);
 					break;
 				case "parry":
-					s.parry(locate(e.point));
+					if (this.crossed) s.steel(locate(e.point), 0.5 + 0.5 * e.strength);
+					else if (this.style === "exchange") s.block(locate(e.point), 0.6 + 0.4 * e.strength);
+					else s.parry(locate(e.point));
 					break;
 				case "clash":
+					if (this.crossed) {
+						s.steel(locate(e.point), 1);
+						s.impact(locate(e.point), 0.25 + 0.4 * e.strength);
+						break;
+					}
 					s.parry(locate(e.point));
 					s.impact(locate(e.point), 0.3 + 0.6 * e.strength);
 					break;
@@ -251,17 +299,39 @@ function noiseLoop(ctx: BaseAudioContext, brown: boolean): AudioBufferSourceNode
 	return src;
 }
 
+/** An exchange's tone (decibels), and how much louder it goes in. Set from what the film it follows measures. */
+const TONE = { low: -3, mid: 3, high: 8, level: 1.25 } as const;
+
 /**
  * The chain a movie's sound goes through, on any audio context (live, or
  * offline for a film): the synth for the blows into an echo, and the bed
  * under it (wind, rumble and a drone), all through a filter that muffles it
  * in slow motion. `set` moves the bed to a new state at a time.
  */
-export function movieChain(ctx: BaseAudioContext, out: AudioNode) {
+export function movieChain(ctx: BaseAudioContext, out: AudioNode, style: SoundStyle, live = true) {
 	const muffle = ctx.createBiquadFilter();
 	muffle.type = "lowpass";
 	muffle.frequency.value = 18000;
-	muffle.connect(out);
+	if (style === "exchange") {
+		// (Close and hard, as the films it follows are mixed: the top brought up, the very bottom held back, and all
+		// of it louder into the limiter.)
+		const low = ctx.createBiquadFilter();
+		low.type = "lowshelf";
+		low.frequency.value = 95;
+		low.gain.value = TONE.low;
+		const mid = ctx.createBiquadFilter();
+		mid.type = "peaking";
+		mid.frequency.value = 900;
+		mid.Q.value = 0.5;
+		mid.gain.value = TONE.mid;
+		const high = ctx.createBiquadFilter();
+		high.type = "highshelf";
+		high.frequency.value = 2600;
+		high.gain.value = TONE.high;
+		const level = ctx.createGain();
+		level.gain.value = TONE.level;
+		muffle.connect(low).connect(mid).connect(high).connect(level).connect(out);
+	} else muffle.connect(out);
 	const dry = ctx.createGain();
 	dry.connect(muffle);
 	const verb = ctx.createConvolver();
@@ -311,6 +381,7 @@ export function movieChain(ctx: BaseAudioContext, out: AudioNode) {
 		return o;
 	});
 	for (const n of [gust, rumble, lfo, ...oscs]) n.start();
+	const score = new Score(ctx, muffle);
 	const ramp = (p: AudioParam, v: number, at: number, k: number) => p.setTargetAtTime(v, at, k);
 	return {
 		synth,
@@ -320,8 +391,14 @@ export function movieChain(ctx: BaseAudioContext, out: AudioNode) {
 			ramp(wind.gain, b.wind, at, 0.35);
 			ramp(drone.gain, b.drone, at, 0.5);
 			ramp(muffle.frequency, b.muffle > 0 ? 18000 - 17000 * b.muffle : 18000, at, 0.08);
+			if (b.score !== undefined && live) {
+				score.level = b.score;
+				score.update();
+			}
 		},
+		score,
 		stop(): void {
+			score.stop();
 			for (const n of [gust, rumble, lfo, ...oscs]) n.stop();
 		},
 	};
@@ -334,6 +411,9 @@ export interface FilmSound {
 	beds: { t: number; bed: Bed }[];
 	seconds: number;
 }
+
+/** Rendering a film's sound, it stops this often to lay down what comes next, and that this far ahead (seconds). */
+const LAID = { every: 1, ahead: 1.5 } as const;
 
 /**
  * Render a film's sound offline: every call played again at its time, the
@@ -348,11 +428,14 @@ export async function renderFilmSound(film: FilmSound, sampleRate = 48_000): Pro
 	limiter.ratio.value = 12;
 	limiter.attack.value = 0.002;
 	limiter.release.value = 0.15;
-	limiter.connect(ctx.destination);
+	// (A hair under full: the limiter lets the very front of a blow through, and the encoder adds a little of its own.)
+	const trim = ctx.createGain();
+	trim.gain.value = 0.9;
+	limiter.connect(trim).connect(ctx.destination);
 	const master = ctx.createGain();
 	master.gain.value = 0.8;
 	master.connect(limiter);
-	const movie = movieChain(ctx, master);
+	const movie = movieChain(ctx, master, film.style, false);
 	const game = new Synth(ctx, movie.plain);
 	for (const { t, bed } of film.beds) movie.set(bed, t);
 	// The game's music, while the bed asked for it.
@@ -369,11 +452,33 @@ export async function renderFilmSound(film: FilmSound, sampleRate = 48_000): Pro
 		}
 	}
 	if (from >= 0) music.renderBetween(from, film.seconds);
-	for (const c of film.calls) {
-		const synth = c.bus === "movie" ? movie.synth : game;
-		synth.when = c.t;
-		const play = (synth as unknown as Record<string, (...a: unknown[]) => void>)[c.name];
-		play?.apply(synth, c.args);
+	// Everything else is laid down as it comes to it, a little ahead, not all at the start: thousands of notes
+	// waiting their turn would each cost it time from the first moment to the last.
+	const scored = film.beds.some((b) => (b.bed.score ?? 0) > 0);
+	let bed = 0;
+	const level = (t: number) => {
+		while (bed + 1 < film.beds.length && (film.beds[bed + 1] as (typeof film.beds)[number]).t <= t) bed++;
+		return film.beds[bed]?.bed.score ?? 0;
+	};
+	const calls = [...film.calls].sort((a, b) => a.t - b.t);
+	let called = 0;
+	const layTo = (until: number) => {
+		if (scored) movie.score.layTo(Math.min(until, film.seconds), level);
+		for (; called < calls.length; called++) {
+			const c = calls[called] as SynthCall;
+			if (c.t >= until) break;
+			const synth = c.bus === "movie" ? movie.synth : game;
+			synth.when = Math.max(0, c.t - ctx.currentTime);
+			const play = (synth as unknown as Record<string, (...a: unknown[]) => void>)[c.name];
+			play?.apply(synth, c.args);
+		}
+	};
+	layTo(LAID.ahead);
+	for (let t = LAID.every; t < film.seconds; t += LAID.every) {
+		void ctx.suspend(t).then(() => {
+			layTo(t + LAID.ahead);
+			void ctx.resume();
+		});
 	}
 	return ctx.startRendering();
 }

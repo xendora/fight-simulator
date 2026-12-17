@@ -29,6 +29,9 @@ export interface HeroLook {
 	bulk: number;
 	/** A cape, if they wear one: its colour and lining, how far it hangs (metres) and how wide it flares. */
 	cape?: { color: number; lining: number; length: number; flare: number };
+	/** The light in their eyes and round them when a movie lights either (see `Show` in scenes.ts); else their accent's. */
+	eyes?: number;
+	aura?: number;
 	/**
 	 * The gritty look's colours: muted, worn versions of the hero's own (so
 	 * the two are still told apart at a glance), used as they are.

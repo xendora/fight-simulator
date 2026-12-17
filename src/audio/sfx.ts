@@ -180,7 +180,7 @@ export class Sfx {
 			return;
 		}
 		if (!this.ctx || !this.master) return;
-		const chain = movieChain(this.ctx, this.master);
+		const chain = movieChain(this.ctx, this.master, style);
 		this.movieChain = chain;
 		const ctx = this.ctx;
 		this.movie = new MovieSound(style, chain.synth, (b) => chain.set(b, ctx.currentTime));

@@ -74,7 +74,15 @@ function rimLight() {
 	const rim = look().rim;
 	const edge = float(1).sub(dot(normalView, positionViewDirection).abs()).pow(3);
 	const up = normalWorld.y.mul(0.4).add(0.6).max(0);
-	return uniform(new THREE.Color(rim.color)).mul(edge.mul(up).mul(rim.strength));
+	return uniform(new THREE.Color(rim.color)).mul(edge.mul(up).mul(rimLevel));
+}
+
+/** How strong that light is (a uniform: a place's own light can have less of it). */
+const rimLevel = uniform(0);
+
+/** Set how strong the light round a body's edge is (the look's own: `Look.rim`). */
+export function setRim(strength: number): void {
+	rimLevel.value = strength;
 }
 
 /** How a surface is laid on a body (gritty look): by the mesh's texture coordinates, which are in metres on a hero. */
@@ -246,6 +254,11 @@ function emblemTexture(shape: Emblem, color: number, edge: number): THREE.Canvas
 
 const OUT = new THREE.Vector3(0, 0, 1);
 
+/** How bright lit eyes are, at the most (well into the bloom). */
+const EYES = 7;
+
+/** A wound spreads no wider than this (metres from its middle). */
+const WOUND_MOST = 0.1;
 /** Wounds a body can show at once (after that, the ones it has get bigger). */
 const MAX_WOUNDS = 16;
 /**
@@ -305,6 +318,41 @@ export class HeroRig {
 		const head = this.parts.head;
 		return head ? head.getWorldPosition(out) : out;
 	}
+
+	/** The way the face looks, in the world. */
+	gazeAt(out: THREE.Vector3): THREE.Vector3 {
+		const head = this.parts.head;
+		return out.set(0, 0, 1).applyQuaternion(head ? head.getWorldQuaternion(this.qWorld) : this.qWorld.identity());
+	}
+
+	/**
+	 * Where something held in the right hand is held (world), and the way it
+	 * points: along the forearm, leaning off it by `lean` (radians), up and
+	 * ahead of them and a little out to the side: so with the arm up it stands
+	 * out in front, not back through the head, and with the arm out it's raised.
+	 */
+	hold(at: THREE.Vector3, dir: THREE.Vector3, lean: number): void {
+		const fist = this.part("fistR");
+		fist.getWorldPosition(at);
+		dir.set(0, 1, 0).applyQuaternion(fist.getWorldQuaternion(this.qWorld)).normalize();
+		const off = this.chestForward(this.v).multiplyScalar(0.8);
+		const out = this.w.set(-0.45, 0, 0).applyQuaternion(this.qWorld);
+		off.add(out).setY(off.y + 0.75);
+		off.addScaledVector(dir, -off.dot(dir));
+		if (off.lengthSq() < 1e-6) return;
+		dir.multiplyScalar(Math.cos(lean)).addScaledVector(off.normalize(), Math.sin(lean)).normalize();
+	}
+
+	/** The lenses over the eyes (gritty look), which a movie can light from behind. */
+	private lens: THREE.MeshStandardNodeMaterial | null = null;
+
+	/** Light in the eyes: how bright (0: none), and of what colour. (Only uniforms change.) */
+	light(level: number, hex: number): void {
+		if (!this.lens) return;
+		this.lens.emissive.setHex(hex);
+		this.lens.emissiveIntensity = level * EYES;
+	}
+
 	private readonly wounds: THREE.Mesh[] = [];
 	private woundsShown = 0;
 	private readonly bulk: number;
@@ -538,11 +586,9 @@ export class HeroRig {
 		this.add("neck", neckShape(b), trunks);
 		// The head: a cowl over the skull, brow and eyes; the jaw bare. Dark lenses over the eyes.
 		this.add("head", headShape(), [secondary, skin]);
-		const lenses = new THREE.Mesh(
-			lensShape(),
-			// (Smoked glass: dark, but it catches the sky.)
-			asFighter(new THREE.MeshStandardNodeMaterial({ color: 0x46524f, roughness: 0.08, metalness: 0.85 })),
-		);
+		// (Smoked glass: dark, but it catches the sky.)
+		this.lens = asFighter(new THREE.MeshStandardNodeMaterial({ color: 0x46524f, roughness: 0.08, metalness: 0.85 }));
+		const lenses = new THREE.Mesh(lensShape(), this.lens);
 		this.parts.head?.add(lenses);
 
 		for (const [s, side] of [
@@ -610,7 +656,8 @@ export class HeroRig {
 		const size = 0.022 + Math.min(0.07, damage / 2200);
 		if (this.woundsShown >= MAX_WOUNDS) {
 			const old = this.wounds[Math.floor(random() * MAX_WOUNDS)] as THREE.Mesh;
-			old.scale.multiplyScalar(1.12);
+			// (Not for ever: a long fight would have them all over the face.)
+			if (Math.max(old.scale.x, old.scale.y) < WOUND_MOST) old.scale.multiplyScalar(1.12);
 			return;
 		}
 		const spot = this.woundParts[name] as (typeof WOUND_PARTS)[string];

@@ -23,6 +23,7 @@ import { FLOORS, facade, indoor, PLASTER, paletteOf, SLAB } from "./facade";
 import { FITTING_TINTS, type FittingPart, fittingTint, furnitureParts, TINTED } from "./furniture";
 import { flatGround, surrounds } from "./ground";
 import { look } from "./look";
+import { plainBeyond, plainSkyline } from "./plain";
 import { applySurface } from "./surfaces";
 import { TerrainView } from "./terrainView";
 import { WALL_RECESS, WallView } from "./wallView";
@@ -847,6 +848,7 @@ export class CityView {
 		const a = this.city.structures;
 		const b = city.structures;
 		return (
+			city.name === this.city.name &&
 			city.halfSize === this.city.halfSize &&
 			city.brickwork === this.city.brickwork &&
 			a.length === b.length &&
@@ -1115,12 +1117,20 @@ export class CityView {
 
 	/** The ground (when it isn't a terrain that craters), what lies beyond the block, and the boundary walls. */
 	private buildGround(city: CityDef): void {
+		if (city.open) {
+			for (const o of plainBeyond(this.terrain?.half ?? 0)) this.group.add(o);
+			return;
+		}
 		if (!this.ground) this.group.add(flatGround(city));
 		for (const o of surrounds(city, this.walls ? WALL_RECESS / 2 : 0)) this.group.add(o);
 	}
 
 	/** Tall blocks out past the barriers, fading into the haze. */
 	private buildSkyline(city: CityDef): void {
+		if (city.open) {
+			this.group.add(plainSkyline());
+			return;
+		}
 		if (look().shading === "pbr") {
 			this.buildDarkSkyline(city);
 			return;

@@ -1,6 +1,6 @@
 import type { App } from "../app";
 import { type FilmSound, renderFilmSound } from "../audio/movieSound";
-import type { Scene } from "../content/scenes";
+import { MOVIE, type Scene } from "../content/scenes";
 import { nextFrame } from "../dev/bench";
 import { QUALITIES } from "../render/quality";
 import { drawMovieCard, movieCard } from "../ui/movieFrame";
@@ -204,7 +204,10 @@ export async function film(app: App, scene: Scene, options: FilmOptions = {}): P
 			// (Don't run ahead of the encoder; and let the page breathe.)
 			while (encoder.encodeQueueSize > 4) await new Promise((r) => setTimeout(r, 1));
 			if (i % 10 === 0) {
-				const end = movie.koAt !== null ? movie.koAt + 8 + 0.1 : Math.max(guess, movie.seconds + 10);
+				const end =
+					movie.koAt !== null && movie.endAfter !== null
+						? movie.koAt + movie.endAfter + MOVIE.endFor + 0.1
+						: Math.max(guess, movie.seconds + 10);
 				options.onProgress?.(Math.min(0.99, movie.seconds / end));
 				await new Promise((r) => setTimeout(r, 0));
 			}

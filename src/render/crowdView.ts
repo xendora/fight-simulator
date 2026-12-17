@@ -2,7 +2,7 @@ import * as THREE from "three/webgpu";
 import { FIGURE, type KeepOut, LimpBodies, POINT } from "../anim/limp";
 import type { Terrain } from "../anim/terrain";
 import { slogansFor } from "../content/slogans";
-import { CROWD, type Crowd, type Person } from "../sim/crowd";
+import { CROWD, type Crowd, type Person, SHADE } from "../sim/crowd";
 import { bodyMaterial } from "./heroRig";
 import { look, muted } from "./look";
 import { applySurface } from "./surfaces";
@@ -84,6 +84,8 @@ export class CrowdView {
 	private readonly banners: Banner[] = [];
 	private readonly poles: THREE.InstancedMesh;
 	private readonly sheet: THREE.CanvasTexture;
+	/** The colour of any shades (see `Crowd.summon`). */
+	shadeOf = 0x2a0a0c;
 	/** The heroes the sheet is painted for (it's painted again only when they change). */
 	private painted = "";
 	private time = 0;
@@ -273,6 +275,13 @@ export class CrowdView {
 		let next = 0;
 		for (const [i, p] of crowd.people.entries()) {
 			if (i >= MAX_CROWD) break;
+			if (p.shade >= 0) {
+				// A shade: all of it the colour of whoever calls it up, each a little lighter or darker.
+				const whose = this.shadeOf;
+				const tone = this.color.setHex(whose).multiplyScalar(0.75 + 0.3 * ((p.look % 17) / 17));
+				for (const part of [this.torso, this.head, ...this.legs, ...this.arms]) part.mesh.setColorAt(i, tone);
+				continue;
+			}
 			const pick = (from: number[], salt: number) => from[(p.look + salt * 7) % from.length] as number;
 			// (Those on a side wear its colour, more often than not.)
 			const side = sides[p.fan];
@@ -330,6 +339,12 @@ export class CrowdView {
 		const ground = terrain ? (x: number, z: number) => terrain.heightAt(x, z) : undefined;
 		for (let i = 0; i < n; i++) {
 			const p = crowd.people[i] as Person;
+			if (p.mood === "away" || (p.shade >= 0 && p.left < 0)) {
+				// (A shade that isn't there.)
+				if (this.limp.active(i)) this.limp.end(i);
+				this.vanish(i);
+				continue;
+			}
 			const onStreet = p.mood !== "held" && p.mood !== "peep";
 			this.pose(i, p, terrain && onStreet ? terrain.settle(p.x, p.z, p.y) : 0);
 			const limp = p.mood === "fly" || p.mood === "down" || p.mood === "dead" || p.mood === "held";
@@ -355,6 +370,12 @@ export class CrowdView {
 			part.mesh.instanceMatrix.needsUpdate = true;
 		}
 		this.placeBanners(terrain);
+	}
+
+	/** Nothing of them to be seen. */
+	private vanish(i: number): void {
+		this.m.makeScale(0, 0, 0);
+		for (const part of [this.torso, this.head, ...this.legs, ...this.arms]) part.mesh.setMatrixAt(i, this.m);
 	}
 
 	/** Is somebody limp just now (for tests)? */
@@ -526,6 +547,10 @@ export class CrowdView {
 	 * @param ground how far the ground under them is from flat (they stand on it)
 	 */
 	private pose(i: number, p: Person, ground: number): void {
+		if (p.shade >= 0) {
+			this.poseShade(i, p, ground);
+			return;
+		}
 		const running = p.mood === "flee";
 		const peeping = p.mood === "peep";
 		// Stood watching: feet together. (A stride only moves on when they do, so it would freeze mid-step.)
@@ -586,6 +611,39 @@ export class CrowdView {
 		w.armL = left;
 		w.armR = right;
 		w.out = out;
+	}
+
+	/** A shade: stood ready in the ranks, running flat out, or throwing a blow. */
+	private poseShade(i: number, p: Person, ground: number): void {
+		const speed = Math.hypot(p.vx, p.vz);
+		const running = p.mood === "rush" && speed > 3;
+		const t = this.time + i * 1.7;
+		// (Run leaning into it; stood, a little sway.)
+		const lean = running ? 0.42 : 0.1;
+		this.e.set(lean + p.tumble, p.heading, running ? 0 : Math.sin(t * 1.4) * 0.03, "YXZ");
+		this.q.setFromEuler(this.e);
+		const bob = running ? Math.abs(Math.cos(p.stride)) * 0.08 : 0;
+		this.root.compose(
+			this.v.set(p.x, p.y + ground + Math.sin(p.tumble) * 0.2 + bob, p.z),
+			this.q,
+			this.s.set(p.scale, p.scale, p.scale),
+		);
+		const stride = running ? Math.sin(p.stride) * 1.05 : 0.22;
+		const w = this.swing;
+		w.torso = 0;
+		w.legL = stride;
+		w.legR = -stride;
+		w.armL = running ? -stride * 1.1 + 0.3 : 0.9 + Math.sin(t * 2) * 0.06;
+		w.armR = running ? stride * 1.1 + 0.3 : 0.7 - Math.sin(t * 2) * 0.06;
+		w.out = 0.14;
+		if (p.swing > 0) {
+			// A blow: the arm back, and round.
+			const u = 1 - p.swing / SHADE.swing;
+			const out = u < 0.45 ? -0.5 * (u / 0.45) : -0.5 + 2.2 * Math.min(1, (u - 0.45) / 0.2);
+			if (p.look % 2) w.armR = out;
+			else w.armL = out;
+			w.out = 0.1;
+		}
 	}
 
 	/** Draw somebody as they were just posed. */

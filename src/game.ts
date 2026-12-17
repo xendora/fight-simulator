@@ -189,17 +189,19 @@ export async function startGame(progress: (done: number, doing: string) => void)
 		const movie = app.movie;
 		const playing = m !== null && m.phase === "fight";
 		// (A duel's sound is its own: no music with a beat.)
-		const duel = movie?.scene.style === "duel";
-		const watching = movie !== null && movie.koAt === null && !duel;
+		const style = movie?.scene.style ?? "action";
+		const watching = movie !== null && movie.koAt === null && style === "action";
 		sfx.heat = app.heat.level;
 		sfx.setMusic((playing || watching) && !app.settings.paused, tense || movie?.play.finishing ? 1 : app.heat.level);
-		sfx.setMovie(movie ? (duel ? "duel" : "action") : null);
+		sfx.setMovie(movie ? style : null);
 		if (movie && !app.settings.paused)
 			sfx.movieFrame({
 				dt: lastDt,
 				slow: app.slow.scale,
 				finishing: movie.play.finishing || movie.play.current?.hush === true,
 				over: movie.koAt !== null,
+				score: movie.score,
+				blades: [view.blades.armed(0), view.blades.armed(1)],
 			});
 		sfx.update(app.sim, gameDt, locate);
 		// The key reminders and the debug readout belong to training.

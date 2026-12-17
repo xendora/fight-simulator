@@ -49,6 +49,45 @@ export class Synth {
 		return g;
 	}
 
+	/** Steel on steel: the edge of it, and the two blades ringing, out of tune with each other. */
+	steel(v: Voice, strength: number): void {
+		const to = this.at(v);
+		const s = Math.max(0.2, Math.min(1, strength));
+		const base = rand(1500, 2100);
+		for (const [mult, peak, dur] of [
+			[1, 0.2, 0.5],
+			[1.47, 0.16, 0.42],
+			[2.09, 0.13, 0.32],
+			[2.83, 0.1, 0.22],
+			[4.31, 0.07, 0.12],
+		] as const)
+			this.tone(to, "sine", base * mult, base * mult * 0.995, peak * (0.5 + 0.5 * s), dur * (0.5 + 0.7 * s));
+		this.burst(to, "highpass", 5200, 0.3 + 0.25 * s, 0.035);
+		this.burst(to, "bandpass", 2600, 0.2 * s, 0.09, { q: 2 });
+	}
+
+	/** A blade going through the air: thinner and higher than a fist. */
+	swish(v: Voice, weight: number): void {
+		const dur = 0.11 + 0.08 * weight;
+		this.burst(this.at(v), "bandpass", 1500, 0.35 + 0.25 * weight, dur, {
+			q: 2.2,
+			sweepTo: 5200,
+			attack: dur * 0.4,
+		});
+	}
+
+	/** The edge of a light blow, for a fight heard close to: skin and cloth, hardly a tenth of a second. */
+	crack(v: Voice, strength: number): void {
+		const to = this.at(v);
+		this.burst(to, "highpass", 4300, 0.3 + 0.25 * strength, 0.04);
+		this.burst(to, "bandpass", 2300, 0.28 + 0.2 * strength, 0.055, { q: 0.8 });
+	}
+
+	/** A shade, gone to dust: a breath of it. */
+	puff(v: Voice): void {
+		this.burst(this.at(v), "lowpass", 900, 0.22, 0.28, { sweepTo: 200, attack: 0.02 });
+	}
+
 	/** A pitched tone sliding from one frequency to another, fading out. */
 	private tone(
 		to: AudioNode,

@@ -120,6 +120,13 @@ export interface CityDef extends ArenaDef {
 	brickwork: boolean;
 	/** How many people are about in the street (left out: `CROWD.count`). A movie's duel empties it. */
 	crowd?: number;
+	/**
+	 * Open country, not a city block (see content/plain.ts): nothing stands on it, what holds the fight in
+	 * isn't drawn, and the ground can be dug within so far of the middle (metres), this finely.
+	 */
+	open?: { dug: number; cell: number };
+	/** How many of one fighter's shades there are to be called up (see `Crowd.summon`): they are the whole of the crowd. */
+	shades?: number;
 }
 
 const HALF = 30;

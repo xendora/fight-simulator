@@ -3,7 +3,8 @@ import { cityArena, isCity } from "./content/city";
 import { type FighterDef, heroes } from "./content/fighters";
 import { type Opponent as Named, opponentDef, ROSTER } from "./content/ladder";
 import type { ComboPath } from "./content/moves";
-import { MOVIE, SCENES, type Scene } from "./content/scenes";
+import { MOVIE, SCENES, type Scene, type Shot, type Show } from "./content/scenes";
+import { castFor, stageFor } from "./content/stage";
 import { type Suit, wearing } from "./content/suits";
 import { type Twist, twistById } from "./content/twists";
 import { Heat } from "./heat";
@@ -53,8 +54,39 @@ export interface MovieRun {
 	cued: number;
 	/** The caption on screen and when it went up. */
 	caption: { text: string; at: number } | null;
+	/** The go of a trade whose shot was last given (-1: none yet). */
+	going: number;
+	/** The beat's own run of shots: those still to come, and when the next is cut to (seconds since it started). */
+	shots: readonly Shot[];
+	nextShot: number;
+	/** The picture's cut to black until then (seconds since it started). */
+	blackTill: number;
+	/** What's seen on each of them just now, and how hard the score drives (see `Show` and `Beat.score`). */
+	show: Required<Show>;
+	score: number;
+	/** How long after the knockout the end card comes (null: the script runs on past it, and isn't done). */
+	endAfter: number | null;
 	/** It's over: the end card has been shown. */
 	over: boolean;
+}
+
+/** A movie about to start. */
+function unplayed(): Omit<MovieRun, "scene" | "play"> {
+	return {
+		seconds: 0,
+		koAt: null,
+		winner: null,
+		cued: -1,
+		caption: null,
+		going: -1,
+		shots: [],
+		nextShot: 0,
+		blackTill: 0,
+		show: { aura: [0, 0], eyes: [0, 0], ease: [0, 0], blade: [0, 0] },
+		score: 0,
+		endAfter: null,
+		over: false,
+	};
 }
 
 /**
@@ -389,12 +421,7 @@ export class App {
 		this.movie = {
 			scene,
 			play: new Choreography(scene, scene.seed),
-			seconds: 0,
-			koAt: null,
-			winner: null,
-			cued: -1,
-			caption: null,
-			over: false,
+			...unplayed(),
 		};
 		await this.restart(scene.seed);
 	}
@@ -446,16 +473,11 @@ export class App {
 				damageScale: movie ? movie.scene.damage : cinematic ? CINEMATIC.damage : (twisted?.damageScale ?? 1),
 				noKoBefore: movie ? Number.MAX_SAFE_INTEGER : cinematic ? INTRO_TICKS + CINEMATIC.minSeconds * 60 : 0,
 			};
-			const arena = cityArena({ brickwork: this.settings.brickwork });
-			// (A scene can say where its fighters start.)
-			if (movie?.scene.crowd !== undefined) arena.crowd = movie.scene.crowd;
-			const from = movie?.scene.spawns;
-			if (from)
-				arena.spawns = [
-					{ x: from[0].x, y: 0, z: from[0].z },
-					{ x: from[1].x, y: 0, z: from[1].z },
-				];
-			const next = await Sim.create({ seed, fighters: this.lineup(), arena, rules });
+			const { brickwork } = this.settings;
+			// (A scene says where it is, where its fighters start and what they wear.)
+			const arena = movie ? stageFor(movie.scene, { brickwork }) : cityArena({ brickwork });
+			const fighters = movie ? castFor(movie.scene, this.fighterDefs) : this.lineup();
+			const next = await Sim.create({ seed, fighters, arena, rules });
 			this.sim.dispose();
 			this.sim = next;
 			// (Given the world, it can find a wall to run up.)
@@ -476,15 +498,16 @@ export class App {
 			if (movie) {
 				// (Given the world, it can find a wall to run up, and something to drive them into.)
 				movie.play = new Choreography(movie.scene, seed, next);
-				Object.assign(movie, { seconds: 0, koAt: null, winner: null, cued: -1, caption: null, over: false });
+				Object.assign(movie, unplayed());
 				this.view.director.reset();
 			}
 			// A duel gives every blow its moment: a cut in close (the director), and a hit-stop.
-			const duel = movie?.scene.style === "duel";
-			this.view.director.cutting = CUTTING[duel ? "duel" : "action"];
-			this.slow.everyHit = duel ? MOVIE.hitStop : null;
+			const style = movie?.scene.style ?? "action";
+			this.view.director.cutting = CUTTING[style];
+			this.slow.everyHit = style === "duel" ? MOVIE.hitStop : null;
 			this.view.directing = movie !== null;
 			this.view.effects.showNumbers = movie === null;
+			this.view.unmarked = movie?.scene.unmarked ?? false;
 			this.ai.showcase = cinematic;
 			this.stand.showcase = cinematic;
 			for (const [k, was] of carried.entries())
@@ -503,7 +526,13 @@ export class App {
 			if (this.trial) this.trial = new TrialRun(this.trial.path);
 			this.restartIn = -1;
 			this.loop.reset();
+			// (Somewhere that hasn't been drawn before is made ready now, behind the title, not as it's first seen.)
+			const fresh = !this.view.knows(arena.name);
+			this.view.setLight(movie?.scene.light ?? null);
 			this.view.setSim(next);
+			if (movie) Object.assign(movie.show, movie.scene.beats[0]?.show);
+			this.view.show(movie?.show ?? null);
+			if (fresh || movie?.scene.dressed) await this.view.warmUp(next);
 			// Each round opens with the camera sweeping in (from alternate sides).
 			if (this.match) this.view.fightCamera.sweepIn(this.match.round % 2 === 1 ? 1 : -1);
 			for (const l of this.restartListeners) l(next);
@@ -615,14 +644,40 @@ export class App {
 			movie.cued = play.beat;
 			if (beat.shot) this.view.director.cue(beat.shot, beat.who);
 			if (beat.caption) movie.caption = { text: beat.caption, at: movie.seconds };
+			if (beat.black) movie.blackTill = movie.seconds + beat.black;
+			if (beat.score !== undefined) movie.score = beat.score;
+			Object.assign(movie.show, beat.show);
+			this.view.show(movie.show);
+			movie.going = -1;
+			movie.shots = beat.cuts ?? [];
+			movie.nextShot = movie.seconds + (beat.shot?.hold ?? MOVIE.hold);
+			this.slow.pace = beat.pace ?? 1;
 		}
+		const shot = movie.shots[0];
+		if (shot && beat && movie.seconds >= movie.nextShot) {
+			this.view.director.cue(shot, beat.who);
+			movie.shots = movie.shots.slice(1);
+			movie.nextShot = movie.seconds + (shot.hold ?? MOVIE.hold);
+		}
+		// (Within a trade, a go can have a shot of its own.)
+		const go = play.go;
+		if (go && go.at !== movie.going && beat) {
+			movie.going = go.at;
+			if (go.shot) this.view.director.cue(go.shot, beat.who);
+		}
+		// Out of beats: the end card comes a while after the knockout, or if the script ran on past that, after it.
+		if (movie.koAt !== null && movie.endAfter === null && play.over)
+			movie.endAfter = Math.max(MOVIE.afterKo, movie.seconds - movie.koAt);
 		if (
 			movie.koAt === null &&
 			((play.over && play.log.length > 0 && this.sim.tick - (play.log.at(-1)?.ended ?? 0) > 360) ||
 				movie.seconds > MOVIE.longest)
-		)
+		) {
 			movie.koAt = movie.seconds;
-		if (movie.koAt !== null && movie.seconds > movie.koAt + MOVIE.afterKo + MOVIE.endFor) movie.over = true;
+			movie.endAfter = MOVIE.afterKo;
+		}
+		if (movie.koAt !== null && movie.endAfter !== null && movie.seconds > movie.koAt + movie.endAfter + MOVIE.endFor)
+			movie.over = true;
 	}
 
 	/** A knockout or the clock running out: score the round, or (outside a match) just go again. */

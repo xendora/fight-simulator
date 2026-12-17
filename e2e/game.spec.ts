@@ -1061,6 +1061,7 @@ test("movies: the Movies menu lists the scenes, and one plays to its script with
 	await page.getByRole("button", { name: "Movies" }).click();
 	await expect(page.locator("#menu")).toContainText("Street Justice");
 	await expect(page.locator("#menu")).toContainText("Dust and Thunder");
+	await expect(page.locator("#menu")).toContainText("Ash and Gold");
 	await page.getByRole("button", { name: "Watch" }).first().click();
 	await page.waitForFunction(() => window.__fight?.app.mode === "movie" && window.__fight.app.movie !== null);
 	const read = () =>

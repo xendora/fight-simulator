@@ -85,6 +85,8 @@ export interface CombatContext {
 	/** Every blow does this share of its damage, and nobody is knocked out before this tick (see Rules). */
 	damageScale?: number;
 	noKoBefore?: number;
+	/** How fast a knockout's strike sends them off, at the least (see Rules.sentOff). */
+	sentOff?: readonly [number, number];
 	/** The super hurl needs no meter (training). */
 	freeSuper?: boolean;
 }
@@ -1720,9 +1722,10 @@ function applyHit({ attacker, victim, move, point }: Contact, counter: boolean, 
 		victim.koed = true;
 		launch = true;
 		setAction(victim, "launched");
-		victim.vel.x = fwd.x * Math.max(kbF, 7);
-		victim.vel.z = fwd.z * Math.max(kbF, 7);
-		victim.vel.y = Math.max(kbU, 7);
+		const [along, lift] = ctx.sentOff ?? [7, 7];
+		victim.vel.x = fwd.x * Math.max(kbF, along);
+		victim.vel.z = fwd.z * Math.max(kbF, along);
+		victim.vel.y = Math.max(kbU, lift);
 		ctx.events.push({ type: "ko", tick: ctx.tick, victim: victim.index, winner: attacker.index });
 	} else if (launch) {
 		setAction(victim, "launched");

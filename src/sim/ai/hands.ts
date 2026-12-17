@@ -5,6 +5,7 @@ import { DRIVE, GRAB, LEG_SMASH, PLUMMET } from "../../content/grabs";
 import { type ComboPath, comboPaths, hasMove, MOVES, type MoveDef, type MoveId, STARTERS } from "../../content/moves";
 import { canLift, PROP_SPECS, THROW } from "../../content/props";
 import { canDash, lyingOpen, MAX_AIR_MOVES } from "../combat";
+import type { Crowd } from "../crowd";
 import { type FighterState, runUp } from "../fighter";
 import { Button, type InputFrame, makeInput, NEUTRAL } from "../input";
 import type { Props } from "../props";
@@ -18,6 +19,10 @@ export interface Surroundings {
 	solidAlong(from: Readonly<Vec3>, dirX: number, dirZ: number, max: number): number;
 	/** The same, counting only building walls that can still be smashed through. */
 	buildingAlong?(from: Readonly<Vec3>, dirX: number, dirZ: number, max: number): number;
+	/** The people about, and any shades to be called up (see `Crowd.summon`). */
+	readonly crowd?: Crowd | null;
+	/** Put someone knocked out back on their feet (see `Sim.revive`). */
+	revive?(who: 0 | 1): void;
 }
 
 interface Press {
@@ -113,6 +118,11 @@ export function stringsFor(set: Moveset | undefined): StringPools {
 		POOLS.set(set, pools);
 	}
 	return pools;
+}
+
+/** Find a string by its inputs among those this set of moves can play. */
+export function stringNamed(set: Moveset | undefined, inputs: string): ComboPath | undefined {
+	return comboPaths(set).find((p) => p.inputs === inputs && p.moves.every((id) => hasMove(set, id)));
 }
 
 /** Is this the whole of a string, for a fighter with this set of moves (nothing they have follows its last move)? */

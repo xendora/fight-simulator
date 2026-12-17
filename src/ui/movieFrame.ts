@@ -13,6 +13,10 @@ export interface MovieCard {
 	winner: string | null;
 	/** A big blow, in a look that can't draw its own flash (see `GameView.inverted`): the picture inverted. */
 	flash: boolean;
+	/** Cut to black (a beat of the script: see `Beat.black`). */
+	black: boolean;
+	/** How long after the knockout the end card comes (seconds; null: not yet known). */
+	endAfter: number | null;
 }
 
 /** What's over the picture now, for a movie the app is playing. */
@@ -27,6 +31,8 @@ export function movieCard(app: App): MovieCard | null {
 		koAt: m.koAt,
 		winner: m.winner === null ? null : (app.sim.fighters[m.winner]?.def.name ?? null),
 		flash: app.view.inverted,
+		black: m.seconds < m.blackTill,
+		endAfter: m.endAfter,
 	};
 }
 
@@ -95,6 +101,7 @@ export function drawMovieCard(
 		ctx.fillRect(0, top, w, height);
 		ctx.globalCompositeOperation = "source-over";
 	}
+	if (card.black) black(1);
 	// In from black.
 	black(1 - t / 1.2);
 	// The title, over the opening.
@@ -108,8 +115,8 @@ export function drawMovieCard(
 		text(card.caption.text, 720, 30, alpha, 500, 0.12);
 	}
 	// After the knockout: a moment of it, then to black and the end card.
-	if (card.koAt !== null) {
-		const after = t - card.koAt - MOVIE.afterKo;
+	if (card.koAt !== null && card.endAfter !== null) {
+		const after = t - card.koAt - card.endAfter;
 		black(after / 1.2);
 		const alpha = Math.min(clamp01((after - 0.9) / 0.8), clamp01((MOVIE.endFor - after) / 0.6 + 0.4));
 		if (card.winner) text(`${card.winner.toUpperCase()} WINS`, 340, 64, alpha, 700, 0.2);

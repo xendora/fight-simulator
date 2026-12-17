@@ -15,13 +15,14 @@ import {
 	type CombatContext,
 	decide,
 	endTick,
+	GETUP,
 	hurt,
 	landFromFall,
 	outOfTheWay,
 	resolveHits,
 	tracksOpponent,
 } from "./combat";
-import { CROWD, Crowd, type WindowSpot } from "./crowd";
+import { CROWD, Crowd, SHADE, type ShadeNews, type WindowSpot } from "./crowd";
 import { Destruction, INTACT, LOOSE, type Section } from "./destruction";
 import type { SimEvent } from "./events";
 import {
@@ -72,6 +73,10 @@ export interface Rules {
 	damageScale: number;
 	/** Nobody can be knocked out before this tick (0: no such rule): until then, a blow leaves them at least a sliver. */
 	noKoBefore: number;
+	/** A strike that knocks someone out sends them off at least this fast (m/s: along, up), for a movie's last blow. */
+	sentOff?: readonly [number, number];
+	/** With the other one knocked out, the winner turns the way they walk (a movie's ending), not to whoever is down. */
+	atEase?: boolean;
 }
 
 /** Ticks without being hit before training refills health. */
@@ -139,6 +144,7 @@ export class Sim {
 	/** How many of them have hit the opponent from each fighter's latest dash, and when the last did. */
 	private readonly struckByDebris: ({ tick: number; hits: number } | undefined)[] = [undefined, undefined];
 	private readonly fallen: number[] = [];
+	private readonly shadeNews: ShadeNews[] = [];
 	/** Until which tick each fighter has had enough of a building coming down on them. */
 	private readonly crushRest: [number, number] = [0, 0];
 	/** Scratch, for `offFighters`. */
@@ -209,6 +215,7 @@ export class Sim {
 				this.seed,
 				this.arena.spawns,
 				windowSpots(this.arena.structures),
+				this.arena.shades,
 			);
 			this.props = new Props(this.world, this.arena.props, this.crowd);
 		}
@@ -252,6 +259,7 @@ export class Sim {
 			freeSuper: this.rules.freeSuper,
 			damageScale: this.rules.damageScale,
 			noKoBefore: this.rules.noKoBefore,
+			sentOff: this.rules.sentOff,
 			world: destruction
 				? {
 						smash: (p, d, s) => this.smashAt(p, d, s),
@@ -330,7 +338,14 @@ export class Sim {
 				landStomp(f, other, ctx);
 				landPounce(f);
 				afterMove(f, ctx, inputs[i]);
-				if (tracksOpponent(f) && !(wasOnWall && f.action.kind === "free")) faceToward(f, other.pos);
+				if (tracksOpponent(f) && !(wasOnWall && f.action.kind === "free")) {
+					// (With shades at them, the nearest of those is who they mind.)
+					const shade = this.crowd?.nearestShade(f.index, f.pos, SHADE.minds);
+					const away = this.rules.atEase && other.koed ? inputs[i] : null;
+					if (away && Math.hypot(away.moveX, away.moveZ) > 0.1)
+						faceToward(f, { x: f.pos.x + away.moveX, y: f.pos.y, z: f.pos.z + away.moveZ });
+					else if (!away) faceToward(f, shade ?? other.pos);
+				}
 			}
 			if (f.pos.y < FALL_LIMIT) this.respawn(f);
 			const body = this.bodies[i] as InstanceType<typeof RAPIER.RigidBody>;
@@ -396,6 +411,20 @@ export class Sim {
 		this.stepCrowd();
 		this.inputLog.push([inputs[0], inputs[1]]);
 		this.tick++;
+	}
+
+	/**
+	 * Someone knocked out gets up again: the fight stays lost, but they're on
+	 * their feet after it. Only a movie's script asks for this, after the end.
+	 */
+	revive(who: 0 | 1): void {
+		const f = this.fighters[who];
+		if (!f.koed) return;
+		f.koed = false;
+		f.hp = Math.max(1, f.hp);
+		f.vel.x = 0;
+		f.vel.z = 0;
+		setAction(f, "getup", GETUP);
 	}
 
 	/**
@@ -1580,6 +1609,10 @@ export class Sim {
 			// (Where the middle of them lies.)
 			const point = { x: p.x, y: p.y, z: p.z };
 			this.events.push({ type: "bystanderDown", tick: this.tick, who: k, point });
+		}
+		for (const { k, how } of crowd.takeNews(this.shadeNews)) {
+			const p = crowd.people[k] as (typeof crowd.people)[number];
+			this.events.push({ type: "shade", tick: this.tick, who: k, how, point: { x: p.x, y: p.y, z: p.z } });
 		}
 	}
 

@@ -14,6 +14,8 @@
  * angles itself (see `Director` in `src/render/director.ts`).
  */
 
+import type { Smear } from "./fighters";
+
 /** The kinds of shot the director knows. */
 export type ShotKind =
 	/** High and far, slowly coming down and in on the two of them. */
@@ -45,7 +47,17 @@ export type ShotKind =
 	/** As close as it gets on the subject's face. */
 	| "eyes"
 	/** Down on the ground by the subject's feet. */
-	| "feet";
+	| "feet"
+	/** Waist up and side-on, the two of them filling the frame: hands trading. */
+	| "twoShot"
+	/** The subject from behind and low, all of them, against the sky. */
+	| "back"
+	/** Close on the subject's fist, hanging at their side. */
+	| "fist"
+	/** Straight down from very high, as two of them come together. */
+	| "top"
+	/** The subject alone, side-on, the camera keeping level with them wherever they go. */
+	| "alone";
 
 export const SHOT_KINDS: readonly ShotKind[] = [
 	"establishing",
@@ -63,6 +75,11 @@ export const SHOT_KINDS: readonly ShotKind[] = [
 	"vista",
 	"eyes",
 	"feet",
+	"twoShot",
+	"back",
+	"fist",
+	"top",
+	"alone",
 ];
 
 export interface Shot {
@@ -76,6 +93,25 @@ export interface Shot {
 /** A way to finish a grab (see `Hands.grab`). */
 export type Finish = "throw" | "takedown" | "hurl" | "superHurl" | "headbutt" | "knees" | "drive";
 
+/**
+ * What the other one does about each blow of a string, in a trade: takes it
+ * (`t`), blocks it (`b`), parries it (`p`: which leaves whoever threw it
+ * open), or ducks under it (`d`: a blow to the head). In order, a letter a
+ * blow; the last letter goes for any blows after it.
+ */
+export type Answers = string;
+
+/** One go of a trade: whose, the string they throw, and how it's met. */
+export interface Go {
+	who: 0 | 1;
+	inputs: string;
+	met: Answers;
+	/** In off a dash (from out of reach). */
+	dash?: boolean;
+	/** How it's shot from here on (left out: the shot goes on). */
+	shot?: Shot;
+}
+
 /** What a fighter does in a beat. Strings are named by their inputs, as in the move list ("→P P K", "air P K"). */
 export type Act =
 	/** Stand ready, facing them. */
@@ -85,7 +121,19 @@ export type Act =
 	/** Walk round them, this way (1: anticlockwise seen from above), for so long. */
 	| { do: "circle"; seconds: number; way?: 1 | -1 }
 	/** A string on the ground (stepping in first), off a sprint ("run P P"), or beside them lying down ("floor P"). */
-	| { do: "string"; inputs: string }
+	| { do: "string"; inputs: string; dash?: boolean }
+	/** Both at it, blow for blow: each go begins the moment whoever's it is can throw it. */
+	| { do: "trade"; goes: readonly Go[] }
+	/** Both throw at the same moment (in off a dash, if there's room for one): the blows meet. */
+	| { do: "meet"; inputs: readonly [string, string]; dash?: boolean }
+	/** Call up so many shades, in ranks behind them (hands brought together: a small clap). */
+	| { do: "call"; shades: number }
+	/** Let the shades go, and fight through them with these strings in turn, till so many are left (the others: the other one's). */
+	| { do: "fell"; left: number; strings: readonly string[] }
+	/** Up again, after the knockout. (The fight's still lost: it's for the last shot of a movie.) */
+	| { do: "rise" }
+	/** Turn and walk away from them. */
+	| { do: "leave"; seconds: number }
 	/** A hop in with an air string (and a springboard off them into another, or an air grab). */
 	| { do: "air"; inputs: string; spring?: string | "grab" }
 	/** Up, and a swoop out of a glide. */
@@ -109,6 +157,21 @@ export type Act =
 	/** Pick up the nearest thing that can be thrown, and throw it at them. */
 	| { do: "lift" };
 
+/**
+ * What is seen on them, each of the two: 0 (not at all) to 1. Once a beat has
+ * set one it stays so until another sets it again.
+ */
+export interface Show {
+	/** A fire of light round them, in their own colour. */
+	aura?: readonly [number, number];
+	/** Their eyes lit. */
+	eyes?: readonly [number, number];
+	/** Stood at ease: arms hanging, no guard up (while they're only standing, or walking). */
+	ease?: readonly [number, number];
+	/** A blade in their hand. (Put away, it goes spinning off and stands in the ground.) */
+	blade?: readonly [number, number];
+}
+
 export interface Beat {
 	who: 0 | 1;
 	act: Act;
@@ -130,6 +193,29 @@ export interface Beat {
 	 * knocks out against the wall at the end of its flight.
 	 */
 	finish?: boolean;
+	/** And then how, one after another, each for its hold (after `shot`, within the same beat). */
+	cuts?: readonly Shot[];
+	/** How fast it all goes while this beat's on (1: as it is; less, slower), for a run seen from every side. */
+	pace?: number;
+	/** What's seen on them from here on (see `Show`). */
+	show?: Show;
+	/** Black for this many seconds as it starts: the picture cut, the sound going on. */
+	black?: number;
+	/** How hard the score drives from here on (0: silent, 1: flat out), for a scene that has one. */
+	score?: number;
+}
+
+/** A fighter's colours for a scene, in both looks (the gritty one's are used as they are). */
+export interface Dressed {
+	primary: number;
+	secondary: number;
+	accent: number;
+	skin: number;
+	gritty: { primary: number; secondary: number; accent: number; skin: number };
+	smear: Smear;
+	/** The light in their eyes, and round them (see `Show`). */
+	eyes: number;
+	aura: number;
 }
 
 export interface Scene {
@@ -147,9 +233,22 @@ export interface Scene {
 	/**
 	 * How it's shot and sounds: "action" (the default) is the game's own sound and a director
 	 * that cuts in on what matters; "duel" gives every blow its moment (a cut in close, the
-	 * colour gone, a hit-stop) and a film's sound (see `SoundStyle` in `src/audio/movieSound.ts`).
+	 * colour gone, a hit-stop) and a film's sound (see `SoundStyle` in `src/audio/movieSound.ts`);
+	 * "exchange" stays side-on and lets the blows run, cutting in only on the hardest, over a score.
 	 */
-	style?: "action" | "duel";
+	style?: "action" | "duel" | "exchange";
+	/** Where it happens (else the city block): bare ground to the horizon. */
+	place?: "plain";
+	/** The light it's in (else the look's own). */
+	light?: "dusk";
+	/** What they wear (no capes), if not their own colours. */
+	dressed?: readonly [Dressed, Dressed];
+	/** How many shades there are to call up. */
+	shades?: number;
+	/** No wounds are drawn on them, however long it goes on (dust and wear still are). */
+	unmarked?: boolean;
+	/** The knockout's blow sends them off at least this fast (m/s: along, up). */
+	sentOff?: readonly [number, number];
 	/** How many people are about in the street (else as many as in a match). */
 	crowd?: number;
 	/** Where the fighters start (else the arena's own places). */
@@ -178,7 +277,9 @@ export const MOVIE = {
 	/** The finish's blows do this many times their damage (up to what a combo can take: see `hurt`). */
 	finishDamage: 1e4,
 	/** The whole thing is given up after this long, knockout or not. */
-	longest: 240,
+	longest: 420,
+	/** A trade, or a fight through the shades, may take this long before it's given up (seconds). */
+	tradeLimit: 40,
 } as const;
 
 /**
@@ -269,7 +370,413 @@ const DUST_AND_THUNDER: Scene = {
 	],
 };
 
-export const SCENES: readonly Scene[] = [STREET_JUSTICE, DUST_AND_THUNDER];
+/** Kestrel in old gold with cold light in the eyes, Basalt in dried blood with white. */
+const GOLD: Dressed = {
+	primary: 0xc08a2c,
+	secondary: 0x94681f,
+	accent: 0xe0ab45,
+	skin: 0xc8963c,
+	gritty: { primary: 0xb07c26, secondary: 0x85601f, accent: 0xc99a3e, skin: 0xb58638 },
+	smear: { on: 0xf09a1c, back: 0x27c4e8, into: 0xfff0c4 },
+	eyes: 0x9ff0ff,
+	aura: 0x2fb8ff,
+};
+const OXBLOOD: Dressed = {
+	primary: 0x5a1114,
+	secondary: 0x3d0b0e,
+	accent: 0x7c1d1d,
+	skin: 0x5e1518,
+	gritty: { primary: 0x6b1014, secondary: 0x570c10, accent: 0x7d1a1a, skin: 0x611014 },
+	smear: { on: 0xc40f2c, back: 0xf2ece4, into: 0xff6b45 },
+	eyes: 0xffffff,
+	aura: 0xff5a48,
+};
+
+/** Its exchanges go a little quicker than life. */
+const TRADE_PACE = 1.15;
+
+/**
+ * Ash and Gold: the two of them on an empty plain at dusk, after the
+ * hand-drawn "Combat gods REMAKE" (Jhanzou), part for part with these two
+ * and this game's own moves: the long stand-off in close-ups, the run at
+ * each other, the first exchange blow for blow, a handful of shades, the
+ * harder exchanges with their eyes lit, the light that goes up round them,
+ * an army, the blades, the blow that puts him on his knees, and the last
+ * rush. Then the one who's left, walking away; and the one who isn't,
+ * opening his eyes.
+ */
+const ASH_AND_GOLD: Scene = {
+	id: "ash-and-gold",
+	title: "Ash and Gold",
+	tagline: "Kestrel · Basalt",
+	seed: 29,
+	damage: 0.6,
+	style: "exchange",
+	place: "plain",
+	light: "dusk",
+	dressed: [GOLD, OXBLOOD],
+	shades: 48,
+	unmarked: true,
+	sentOff: [24, 8],
+	spawns: [
+		{ x: -26, z: 0 },
+		{ x: 26, z: 0 },
+	],
+	beats: [
+		// The stand-off: each of them alone in the picture.
+		{
+			who: 0,
+			act: { do: "wait", seconds: 4.2 },
+			shot: { kind: "back", hold: 4.2 },
+			score: 0.1,
+			show: { ease: [1, 1] },
+		},
+		{ who: 1, act: { do: "wait", seconds: 2.8 }, shot: { kind: "lowAngle", hold: 2.8 }, score: 0.16 },
+		{ who: 0, act: { do: "wait", seconds: 2.6 }, shot: { kind: "fist", hold: 2.6 }, score: 0.22 },
+		{
+			who: 1,
+			act: { do: "wait", seconds: 2.6 },
+			shot: { kind: "eyes", hold: 2.6 },
+			score: 0.28,
+			show: { eyes: [0, 1] },
+		},
+		{ who: 0, act: { do: "wait", seconds: 2.2 }, shot: { kind: "alone", hold: 2.2 }, score: 0.34 },
+		{ who: 1, act: { do: "wait", seconds: 2.2 }, shot: { kind: "alone", hold: 2.2 }, score: 0.4 },
+		// The run at each other, seen from every side.
+		{
+			who: 0,
+			act: { do: "meet", inputs: ["run P", "run P"] },
+			black: 0.45,
+			show: { ease: [0, 0] },
+			pace: 0.36,
+			shot: { kind: "alone", on: 0, hold: 1.5 },
+			cuts: [
+				{ kind: "alone", on: 1, hold: 1.2 },
+				{ kind: "feet", on: 0, hold: 0.8 },
+				{ kind: "eyes", on: 1, hold: 0.8 },
+				{ kind: "top", hold: 3 },
+			],
+			score: 0.5,
+		},
+		// The first exchange.
+		{
+			who: 0,
+			pace: TRADE_PACE,
+			act: {
+				do: "trade",
+				goes: [
+					{ who: 0, inputs: "P P", met: "dd", shot: { kind: "profile", hold: 6 } },
+					{ who: 1, inputs: "P P", met: "bp" },
+					{ who: 0, inputs: "K K", met: "bb" },
+					{ who: 1, inputs: "P P P", met: "tbp" },
+					{ who: 0, inputs: "P K P", met: "ttp" },
+					{ who: 1, inputs: "←P", met: "d" },
+					{ who: 0, inputs: "P P", met: "tp" },
+					{ who: 1, inputs: "P K P P", met: "bbbp", shot: { kind: "twoShot", hold: 2.4 } },
+					{ who: 0, inputs: "P P P", met: "bbp" },
+					{ who: 1, inputs: "P P", met: "dd" },
+					{ who: 0, inputs: "K K", met: "tt", shot: { kind: "profile", hold: 5 } },
+					{ who: 1, inputs: "P K", met: "dt" },
+					{ who: 0, inputs: "P K P", met: "btp" },
+					{ who: 1, inputs: "→P", met: "p" },
+					{ who: 0, inputs: "P K P K K", met: "t" },
+				],
+			},
+			score: 0.6,
+		},
+		// Knocked back, he sends four of his shades.
+		{ who: 1, act: { do: "walk", to: 8 }, shot: { kind: "profile", hold: 1.6 }, pause: 0.2 },
+		{ who: 1, act: { do: "call", shades: 4 }, shot: { kind: "alone", on: 1, hold: 1.6 } },
+		{
+			who: 0,
+			act: { do: "fell", left: 0, strings: ["P K", "K K", "←P", "←K", "P P"] },
+			shot: { kind: "profile", hold: 9 },
+		},
+		{ who: 0, act: { do: "wait", seconds: 1.4 }, shot: { kind: "closeUp", hold: 1.4 }, score: 0.5 },
+		{ who: 1, act: { do: "wait", seconds: 1.3 }, shot: { kind: "lowAngle", hold: 1.3 } },
+		// In through the air, and at it again, harder.
+		{
+			who: 1,
+			act: { do: "air", inputs: "air K" },
+			shot: { kind: "alone", on: 1, hold: 1 },
+			other: "guard",
+			score: 0.65,
+		},
+		{
+			who: 1,
+			pace: TRADE_PACE,
+			act: {
+				do: "trade",
+				goes: [
+					{ who: 1, inputs: "P P", met: "bp", shot: { kind: "profile", hold: 6 } },
+					{ who: 0, inputs: "P P K", met: "ddp" },
+					{ who: 1, inputs: "P K P", met: "btp" },
+					{ who: 0, inputs: "←P", met: "d" },
+					{ who: 1, inputs: "K K", met: "tt" },
+					{ who: 0, inputs: "P P P", met: "btp" },
+					{ who: 1, inputs: "P P", met: "bp", shot: { kind: "twoShot", hold: 3.2 } },
+					{ who: 0, inputs: "P K P", met: "bbp" },
+					{ who: 1, inputs: "P P P", met: "bbp" },
+					{ who: 0, inputs: "P P", met: "dd" },
+					{ who: 1, inputs: "→P P P P", met: "t", shot: { kind: "profile", hold: 4 } },
+				],
+			},
+		},
+		// Put down by it; and up, with the light in his eyes too.
+		{ who: 1, act: { do: "wait", seconds: 1.2 }, shot: { kind: "alone", on: 0, hold: 1.6 }, score: 0.45 },
+		{ who: 0, act: { do: "wait", seconds: 1.8 }, shot: { kind: "eyes", on: 0, hold: 1.8 }, show: { eyes: [1, 1] } },
+		// He draws a blade; it's kicked out of his hand.
+		{
+			who: 0,
+			pace: TRADE_PACE,
+			act: {
+				do: "trade",
+				goes: [
+					{ who: 0, inputs: "→P", met: "p", dash: true, shot: { kind: "profile", hold: 2 } },
+					{ who: 1, inputs: "K K", met: "bb" },
+					{ who: 0, inputs: "P P", met: "bp", shot: { kind: "twoShot", hold: 2 } },
+					{ who: 1, inputs: "P P", met: "bp" },
+					{ who: 0, inputs: "P K", met: "dt" },
+				],
+			},
+			score: 0.65,
+		},
+		{ who: 1, act: { do: "wait", seconds: 1 }, shot: { kind: "fist", on: 1, hold: 1.2 }, show: { blade: [0, 1] } },
+		{
+			who: 1,
+			pace: TRADE_PACE,
+			act: {
+				do: "trade",
+				goes: [
+					{ who: 1, inputs: "←P", met: "d", shot: { kind: "profile", hold: 6 } },
+					{ who: 1, inputs: "P P P", met: "ddp" },
+					{ who: 0, inputs: "P K", met: "tt" },
+					{ who: 1, inputs: "P P", met: "dd" },
+					{ who: 0, inputs: "K K", met: "tt" },
+				],
+			},
+		},
+		{ who: 0, act: { do: "string", inputs: "←P K" }, show: { blade: [0, 0] } },
+		// Toe to toe, eyes lit, till they hit each other at the same moment.
+		{
+			who: 0,
+			pace: TRADE_PACE,
+			act: {
+				do: "trade",
+				goes: [
+					{ who: 0, inputs: "P P", met: "bp", dash: true, shot: { kind: "twoShot", hold: 7 } },
+					{ who: 1, inputs: "P P P", met: "ddp" },
+					{ who: 0, inputs: "P K P", met: "tbp" },
+					{ who: 1, inputs: "P P", met: "tp" },
+					{ who: 0, inputs: "P P P", met: "bbp" },
+					{ who: 1, inputs: "←P", met: "d" },
+					{ who: 0, inputs: "P P", met: "tp" },
+				],
+			},
+			score: 0.72,
+		},
+		{ who: 0, act: { do: "meet", inputs: ["→K", "→K"] }, shot: { kind: "profile", hold: 2.2 } },
+		// Apart; and the light goes up round both of them.
+		{ who: 0, act: { do: "walk", to: 6.5 }, shot: { kind: "profile", hold: 3 }, score: 0.35 },
+		{
+			who: 0,
+			act: { do: "wait", seconds: 3 },
+			black: 0.25,
+			shot: { kind: "profile", hold: 3.2 },
+			show: { aura: [1, 1], ease: [1, 1] },
+			score: 0.55,
+		},
+		{
+			who: 0,
+			act: { do: "meet", inputs: ["→P", "→P"], dash: true },
+			shot: { kind: "top", hold: 1 },
+			show: { ease: [0, 0] },
+			score: 0.85,
+		},
+		{
+			who: 1,
+			pace: TRADE_PACE,
+			act: {
+				do: "trade",
+				goes: [
+					{ who: 1, inputs: "P P P", met: "btp", shot: { kind: "profile", hold: 9 } },
+					{ who: 0, inputs: "P P K", met: "ttp" },
+					{ who: 1, inputs: "K K", met: "bb" },
+					{ who: 0, inputs: "←P", met: "t" },
+					{ who: 1, inputs: "P K P", met: "ddp" },
+					{ who: 0, inputs: "K K", met: "tt" },
+					{ who: 1, inputs: "P P", met: "dd" },
+					{ who: 0, inputs: "K K P", met: "t" },
+				],
+			},
+		},
+		// Up off the ground, and driven down into it.
+		{
+			who: 0,
+			act: { do: "air", inputs: "air ←P", spring: "grab" },
+			shot: { kind: "profile", hold: 9 },
+			score: 0.9,
+		},
+		// On his knees, he calls up all the rest.
+		{ who: 0, act: { do: "walk", to: 13 }, shot: { kind: "profile", hold: 2.4 }, show: { aura: [0, 0] }, score: 0.4 },
+		{ who: 1, act: { do: "wait", seconds: 1.2 }, shot: { kind: "closeUp", hold: 1.4 } },
+		{ who: 1, act: { do: "call", shades: 44 }, shot: { kind: "alone", on: 1, hold: 2.8 }, score: 0.55 },
+		{
+			who: 1,
+			act: { do: "wait", seconds: 2 },
+			shot: { kind: "back", on: 0, hold: 2 },
+			show: { ease: [1, 1] },
+		},
+		{ who: 0, act: { do: "wait", seconds: 1.4 }, shot: { kind: "fist", hold: 1.4 } },
+		{ who: 0, act: { do: "wait", seconds: 1.4 }, shot: { kind: "eyes", hold: 1.4 }, score: 0.75 },
+		{
+			who: 0,
+			act: {
+				do: "fell",
+				left: 0,
+				strings: [
+					"K K",
+					"P P K",
+					"←K K",
+					"P K K",
+					"stomp",
+					"←P P",
+					"→P P K",
+					"K K K",
+					"P P P P",
+					"clap",
+					"→K",
+					"←K P",
+					"P P K K",
+					"←P K",
+				],
+			},
+			shot: { kind: "profile", hold: 4 },
+			cuts: [
+				{ kind: "twoShot", hold: 0.1 },
+				{ kind: "alone", on: 0, hold: 60 },
+			],
+			show: { ease: [0, 1] },
+			score: 0.95,
+		},
+		// The blades.
+		{
+			who: 0,
+			act: { do: "walk", to: 12 },
+			shot: { kind: "alone", hold: 1.8 },
+			show: { blade: [1, 0], ease: [0, 0] },
+			score: 0.5,
+		},
+		{ who: 0, act: { do: "wait", seconds: 0.8 }, shot: { kind: "fist", hold: 0.8 } },
+		{ who: 1, act: { do: "wait", seconds: 1.5 }, shot: { kind: "lowAngle", hold: 1.5 }, show: { blade: [1, 1] } },
+		{ who: 1, act: { do: "wait", seconds: 1 }, shot: { kind: "eyes", hold: 1 } },
+		{
+			who: 0,
+			act: { do: "meet", inputs: ["→P", "→P"], dash: true },
+			shot: { kind: "profile", hold: 3 },
+			score: 0.88,
+		},
+		{
+			who: 0,
+			pace: TRADE_PACE,
+			act: {
+				do: "trade",
+				goes: [
+					{ who: 0, inputs: "P P P", met: "bbp" },
+					{ who: 1, inputs: "←P P", met: "bp" },
+					{ who: 0, inputs: "←P P", met: "bp" },
+					{ who: 1, inputs: "P P P", met: "bbp" },
+					{ who: 0, inputs: "P P", met: "dd", shot: { kind: "twoShot", hold: 2 } },
+					{ who: 1, inputs: "P P P", met: "bbp" },
+					{ who: 0, inputs: "←P P", met: "bp", shot: { kind: "profile", hold: 9 } },
+					{ who: 1, inputs: "P P", met: "dd" },
+					{ who: 0, inputs: "P P P", met: "bbp" },
+					{ who: 1, inputs: "←P P", met: "bp" },
+				],
+			},
+		},
+		{ who: 0, act: { do: "meet", inputs: ["←P", "←P"] }, shot: { kind: "twoShot", hold: 1.6 } },
+		{ who: 0, act: { do: "string", inputs: "K K K" }, shot: { kind: "profile", hold: 3 } },
+		// Both thrown away: hand to hand, the last exchange.
+		{
+			who: 1,
+			act: { do: "wait", seconds: 1.2 },
+			shot: { kind: "profile", hold: 1.6 },
+			show: { blade: [0, 0] },
+			score: 0.7,
+		},
+		{
+			who: 1,
+			pace: TRADE_PACE,
+			act: {
+				do: "trade",
+				goes: [
+					{ who: 1, inputs: "P P", met: "dd", dash: true, shot: { kind: "profile", hold: 9 } },
+					{ who: 0, inputs: "P P P", met: "btp" },
+					{ who: 1, inputs: "P K P", met: "ttp" },
+					{ who: 0, inputs: "K K", met: "bt" },
+					{ who: 1, inputs: "P P", met: "bp", shot: { kind: "twoShot", hold: 3 } },
+					{ who: 0, inputs: "P K P", met: "bbp" },
+					{ who: 1, inputs: "P P P", met: "bbp" },
+					{ who: 0, inputs: "P P", met: "bp" },
+					{ who: 1, inputs: "→P P P P", met: "t", shot: { kind: "profile", hold: 4 } },
+				],
+			},
+			score: 0.85,
+		},
+		// That one hurt. He comes on, slowly.
+		{ who: 1, act: { do: "wait", seconds: 1.4 }, shot: { kind: "alone", on: 0, hold: 2.2 }, score: 0.3 },
+		{ who: 1, act: { do: "walk", to: 6 }, shot: { kind: "lowAngle", on: 1, hold: 1.8 } },
+		{ who: 1, act: { do: "wait", seconds: 1.6 }, shot: { kind: "eyes", on: 1, hold: 1.6 } },
+		{
+			who: 0,
+			act: { do: "wait", seconds: 2.2 },
+			shot: { kind: "closeUp", on: 0, hold: 2.2 },
+			show: { aura: [1, 0] },
+			score: 0.5,
+		},
+		// The last rush.
+		{
+			who: 0,
+			pace: TRADE_PACE,
+			act: {
+				do: "trade",
+				goes: [
+					{ who: 0, inputs: "→P P P", met: "t", dash: true, shot: { kind: "profile", hold: 12 } },
+					{ who: 0, inputs: "P K P K K", met: "t" },
+					{ who: 0, inputs: "→P P K", met: "t", dash: true },
+					{ who: 0, inputs: "K K K", met: "t", dash: true },
+				],
+			},
+			score: 1,
+		},
+		{ who: 0, act: { do: "string", inputs: "→P P K", dash: true }, shot: { kind: "profile", hold: 2 } },
+		{
+			who: 0,
+			act: { do: "charge", button: "punch" },
+			shot: { kind: "eyes", on: 0, hold: 0.8 },
+			cuts: [{ kind: "twoShot", hold: 4 }],
+			hush: true,
+			finish: true,
+		},
+		// After it: where he lies; the one who's left, and gone; and in the dust, later, a man on his feet.
+		{ who: 0, act: { do: "wait", seconds: 3 }, shot: { kind: "alone", on: 1, hold: 4 }, score: 0, pause: 1.2 },
+		{
+			who: 0,
+			act: { do: "wait", seconds: 3 },
+			shot: { kind: "alone", on: 0, hold: 3 },
+			show: { aura: [0, 0], ease: [1, 0] },
+		},
+		{ who: 0, act: { do: "wait", seconds: 2.6 }, shot: { kind: "closeUp", on: 0, hold: 2.6 }, show: { eyes: [0, 0] } },
+		{ who: 0, act: { do: "leave", seconds: 4 }, shot: { kind: "alone", on: 0, hold: 4 } },
+		{ who: 1, act: { do: "rise" }, black: 2.2, show: { ease: [0, 1] } },
+		{ who: 1, act: { do: "wait", seconds: 2.4 }, shot: { kind: "back", on: 1, hold: 2.4 } },
+		{ who: 1, act: { do: "wait", seconds: 0.9 }, shot: { kind: "eyes", on: 1, hold: 4 } },
+		{ who: 1, act: { do: "wait", seconds: 2 }, show: { eyes: [0, 1] }, score: 0.12 },
+	],
+};
+
+export const SCENES: readonly Scene[] = [STREET_JUSTICE, DUST_AND_THUNDER, ASH_AND_GOLD];
 
 export function sceneById(id: string | null | undefined): Scene | undefined {
 	return SCENES.find((s) => s.id === id);

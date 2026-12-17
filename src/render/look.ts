@@ -161,6 +161,46 @@ export const LOOKS: Record<LookName, Look> = {
 	},
 };
 
+/**
+ * The light a place is seen in: the parts of a look that a movie can have
+ * another way (the rest of it, what things are made of and how the picture
+ * is graded, stays the look's own).
+ */
+export type Light = Pick<Look, "sky" | "fog" | "fill" | "sun"> & {
+	environment: number;
+	/** How much of the sun's glow shows in the sky (left out: all of it). */
+	glow?: number;
+	/** How strong the light round a hero's edge is (left out: the look's own). */
+	edge?: number;
+};
+export type LightName = "dusk";
+
+/**
+ * Dusk on the plain, the sun just gone: a dark violet-grey sky over a band of dull haze, brown ground, and what
+ * light there is coming low and soft from one side, so the two of them stand out by their colours.
+ */
+export const LIGHTS: Record<LightName, Record<LookName, Light>> = {
+	dusk: {
+		gritty: {
+			sky: { zenith: 0x1b1922, horizon: 0x51484b, ground: 0x3a302b, haze: 0x5f5553 },
+			fog: { near: 60, far: 260 },
+			fill: { sky: 0xa49db4, ground: 0x7a6658, intensity: 2.6 },
+			sun: { color: 0xffe0c6, intensity: 1.9, from: [14, 20, 22] },
+			environment: 2.2,
+			glow: 0,
+			edge: 0.22,
+		},
+		comic: {
+			sky: { zenith: 0x24212b, horizon: 0x4c4448, ground: 0x6b5548, haze: 0x5a5052 },
+			fog: { near: 70, far: 260 },
+			fill: { sky: 0xb9b0c8, ground: 0x6b5548, intensity: 1.5 },
+			sun: { color: 0xffe0c4, intensity: 2.0, from: [14, 20, 22] },
+			environment: 0,
+			glow: 0,
+		},
+	},
+};
+
 let active: Look = LOOKS.gritty;
 
 /** The look in use. */
@@ -171,6 +211,11 @@ export function look(): Look {
 /** Choose the look. Call before anything is built (game.ts does, from the options or `?look=`). */
 export function useLook(name: LookName): void {
 	active = LOOKS[name];
+}
+
+/** The light to see a place in: the look's own, or one by name. */
+export function lightNamed(name: LightName | null): Light {
+	return name ? LIGHTS[name][active.name] : active;
 }
 
 /** A look's name from a string (a URL option, a stored choice), or null if it isn't one. */

@@ -879,6 +879,56 @@ class Grit {
 		}
 	}
 
+	/** Owed to each of the two's auras: motes not yet given off (they come so many a second, whatever the frames). */
+	private readonly owed = [0, 0];
+
+	/**
+	 * A fire of light round somebody (feet at `at`, so tall): licks of it rising off them, behind them as they're seen,
+	 * so that it never covers what they do, and left behind as they move.
+	 */
+	aura(who: 0 | 1, at: Vec3, tall: number, hex: number, level: number, dt: number): void {
+		const owed = (this.owed[who] as number) + AURA.rate * level * dt;
+		const n = Math.min(14, Math.floor(owed));
+		this.owed[who] = owed - n;
+		for (let i = 0; i < n; i++) {
+			const a = Math.random() * Math.PI * 2;
+			const r = rnd(0.05, 0.3);
+			const up = Math.random() ** 1.3 * 0.85;
+			const p = { x: at.x + Math.cos(a) * r, y: at.y + 0.08 + up * tall, z: at.z + Math.sin(a) * r };
+			const m = this.mote(this.glows, p, hex, rnd(0.9, 1.8), rnd(0.4, 0.75) * (0.5 + 0.5 * level), rnd(0.22, 0.42));
+			// (Drawn out along the way it rises: a lick of flame, not a ball of it, and leaning in over them as it goes.)
+			m.vx = -Math.cos(a) * 0.35;
+			m.vz = -Math.sin(a) * 0.35;
+			m.vy = rnd(2.2, 4.2);
+			m.from = rnd(0.13, 0.22);
+			m.to = rnd(0.03, 0.07);
+			m.streak = rnd(0.14, 0.24);
+			m.fall = -3;
+			m.drag = 0.6;
+			m.near = -0.45;
+		}
+	}
+
+	/** Steel on steel: a hard white glint and long sparks, well clear of the two blades. */
+	steel(at: Vec3, strength: number): void {
+		this.flash(at, 0.22, 0xffffff, 5, 0.05);
+		this.sparks(at, Math.round(16 + 16 * strength), 9 + 6 * strength, 0xfff1d8, 4.5, null, { life: 0.26, clear: 0.2 });
+	}
+
+	/** A shade rising out of the dust, or going back to it. */
+	shade(at: Vec3, rising: boolean): void {
+		const p = { x: at.x, y: at.y + (rising ? 0.5 : 0.2), z: at.z };
+		this.dust(
+			p,
+			rising ? 2 : 5,
+			rising ? 0.9 : 1.1,
+			rising ? 0.8 : 1.3,
+			rising ? DUST : 0xd8d0cc,
+			rising ? 0.4 : 0.6,
+			0.8,
+		);
+	}
+
 	/** Smoke: dark, heavy and slow, rolling up and spreading. */
 	smoke(at: Vec3, scale: number, count = 14): void {
 		for (let i = 0; i < count; i++) {
@@ -896,6 +946,9 @@ class Grit {
 		}
 	}
 }
+
+/** An aura gives off this many licks of light a second, at its strongest. */
+const AURA = { rate: 210 } as const;
 
 const PUNCHES = ["POW!", "WHAM!", "BAM!", "THWACK!"];
 const KICKS = ["KRAK!", "WHAK!", "KA-THUD!", "BOOT!"];
@@ -971,6 +1024,17 @@ export class Effects {
 		if (this.grit) this.group.add(this.grit.puffs.mesh, this.grit.glows.mesh);
 	}
 
+	/** A fire of light round one of the two (see `Grit.aura`; the comic look has none). */
+	aura(who: 0 | 1, at: Vec3, tall: number, hex: number, level: number, dt: number): void {
+		if (level > 0 && dt > 0) this.grit?.aura(who, at, tall, hex, level, dt);
+	}
+
+	/** Blade met blade. */
+	steel(at: Vec3, strength: number): void {
+		if (this.grit) this.grit.steel(at, strength);
+		else this.spawn(at, STYLES.parry, 0.8 + 0.4 * strength);
+	}
+
 	/** The way from one fighter to the other, flat (null if they're on top of each other). */
 	private way(sim: Sim, from: 0 | 1, to: 0 | 1): Vec3 | null {
 		const a = sim.fighters[from].pos;
@@ -993,6 +1057,11 @@ export class Effects {
 	handle(events: readonly SimEvent[], sim: Sim): void {
 		for (const e of events) {
 			switch (e.type) {
+				case "shade":
+					if (e.how === "hit") this.spawn({ x: e.point.x, y: e.point.y + 1.1, z: e.point.z }, STYLES.hit, 0.7);
+					else if (this.grit) this.grit.shade(e.point, e.how === "rise");
+					else this.spawn({ x: e.point.x, y: e.point.y + 0.5, z: e.point.z }, STYLES.dust, 0.7);
+					break;
 				case "hit": {
 					if (e.damage > 0 && look().overlays.numbers !== "off" && this.showNumbers)
 						this.numbers.show(String(e.damage), e.point, e.counter ? "counter" : "hit", e.strength);
