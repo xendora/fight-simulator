@@ -151,8 +151,10 @@ export function heroes(): [FighterDef, FighterDef] {
 			jumpCharge: 2,
 			gravity: 32,
 			turnRate: 12,
-			maxHp: 1150,
-			power: 1.12,
+			// (A little more of each than Kestrel, and no more: his weight, his reach and his own blows are worth a
+			// good deal already. At 1150 and 1.12 he won more than six fights in ten between two of the AI.)
+			maxHp: 1030,
+			power: 1.04,
 			weight: 1.25,
 		},
 	];

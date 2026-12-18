@@ -653,7 +653,12 @@ export const MOVES: Readonly<Record<MoveId, MoveDef>> = {
 		knockback: [1.5, 0],
 		hitbox: { at: [0, 1.48, 0.5], radius: 0.3 },
 		lunge: { speed: 8, from: 0, to: 9 },
-		cancels: [{ button: "Punch", to: "avalanche" }],
+		// Into the hero's own, and on the other button: the hardest blows there are don't come to someone who
+		// only ever presses the one.
+		cancels: [
+			{ button: "Kick", to: "avalanche" },
+			{ button: "Kick", to: "scissorKnee" },
+		],
 	}),
 	turningElbow: m({
 		id: "turningElbow",

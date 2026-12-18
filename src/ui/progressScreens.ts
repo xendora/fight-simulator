@@ -8,7 +8,7 @@ import { suitsFor, wearing } from "../content/suits";
 import { recentDays } from "../progress/daily";
 import type { Keeper } from "../progress/keeper";
 import { earnedSuits, meets, nextSuit, progressToward, streak } from "../progress/profile";
-import { TRIALS, trialsFor } from "../progress/trial";
+import { TRIALS, trialId, trialsFor } from "../progress/trial";
 import type { HabitsSnapshot } from "../sim/ai/fighterAI";
 import { keysOf, points } from "./progressHud";
 
@@ -141,13 +141,13 @@ export function challengesScreen(app: App, keeper: Keeper, btn: Btn): string {
 	// (Each button names its trial by where it is in TRIALS, whichever hero's list it's in.)
 	const trials = offered
 		.map((t, i) =>
-			btn(`${p.trials.includes(t.inputs) ? "✓ " : ""}${keysOf(t.inputs)}`, "trial", {
+			btn(`${p.trials.includes(trialId(t)) ? "✓ " : ""}${keysOf(t.inputs)}`, "trial", {
 				arg: String(TRIALS.indexOf(t)),
 				row: `trials${Math.floor(i / 4)}`,
 			}),
 		)
 		.join("");
-	const passed = offered.filter((t) => p.trials.includes(t.inputs)).length;
+	const passed = offered.filter((t) => p.trials.includes(trialId(t))).length;
 	return `<div class="menu-panel"><h2>Challenges <small>${medals} of ${CHALLENGES.length} with a medal</small></h2>
 		<p class="menu-note">Done in any round against the AI: a match, today's fight or the ladder. Some need a harder opponent for the better medals.</p>
 		<table class="challenges">${rows}</table>

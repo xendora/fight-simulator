@@ -80,6 +80,38 @@ describe("the tally", () => {
 		expect(mixed.stats.moves.length).toBe(moves.length);
 	});
 
+	it("the same string over and over stays in the low ranks, however well it lands; a mixed fight goes to the top", () => {
+		const best = (strings: readonly (readonly MoveId[])[]) => {
+			const t = new FightTally();
+			t.reset(0);
+			let at = 100;
+			for (const moves of strings) {
+				// (Caught them swinging every time, and every blow of it landed.)
+				for (const [i, m] of moves.entries()) {
+					at += 12;
+					t.watch([{ ...hit(m, { combo: i + 1, counter: i === 0 }), tick: at }], at);
+				}
+				at += 30;
+				t.watch(
+					[{ type: "comboEnd", tick: at, attacker: 0, victim: 1, hits: moves.length, damage: 200, bonus: 100 }],
+					at,
+				);
+			}
+			return t.finish({ winner: 0, how: "ko", perfect: false }, at).bestRank;
+		};
+		const string = ["jab", "cross", "hook", "uppercut"] as const;
+		expect(best(Array(12).fill(string))).toBeLessThanOrEqual(2);
+		const mixed = [
+			string,
+			["frontKick", "roundhouse", "risingDragon"],
+			["rushElbow", "mantisFlurry", "ramsHead", "scissorKnee"],
+			["spinBackfist", "risingKnee"],
+			["sweep", "dragonTail"],
+			["airPunch", "meteorFist"],
+		] as const;
+		expect(best([...mixed, ...mixed])).toBe(RANKS.length);
+	});
+
 	it("loses style when hit, and when it stands about", () => {
 		const t = new FightTally();
 		t.reset(0);
@@ -215,7 +247,7 @@ describe("the profile", () => {
 		const p = blankProfile();
 		const news = recordFight(
 			p,
-			fight([round({ buildings: ["Bank", "Diner"], counters: 6, parries: 2, bestCombo: 8, bestRank: 4 })], {
+			fight([round({ buildings: ["Bank", "Diner", "Hotel"], counters: 7, parries: 3, bestCombo: 10, bestRank: 4 })], {
 				level: "hard",
 			}),
 			"2026-12-14",
@@ -294,9 +326,9 @@ describe("challenges", () => {
 		const walls = CHALLENGES.find((c) => c.id === "throughWalls");
 		const quick = CHALLENGES.find((c) => c.id === "quickKo");
 		if (!walls || !quick) throw new Error("missing");
-		expect([0, 1, 2, 3, 4, 9].map((v) => medalFor(walls, v))).toEqual([0, 1, 2, 2, 3, 3]);
-		expect([0, 70, 50, 30, 10].map((v) => medalFor(quick, v))).toEqual([0, 0, 1, 2, 3]);
-		expect(goalText(walls, 3)).toBe("Put them through 4 buildings in one round");
+		expect([0, 1, 2, 3, 5, 9].map((v) => medalFor(walls, v))).toEqual([0, 1, 1, 2, 3, 3]);
+		expect([0, 70, 40, 25, 10].map((v) => medalFor(quick, v))).toEqual([0, 0, 1, 2, 3]);
+		expect(goalText(walls, 3)).toBe("Put them through 5 buildings in one round");
 		for (const c of CHALLENGES) {
 			expect(c.goal.length).toBeGreaterThan(0);
 			expect(Number.isFinite(c.measure(round(), "normal"))).toBe(true);

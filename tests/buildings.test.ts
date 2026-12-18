@@ -274,6 +274,41 @@ function without(s: StructureDef, gone: (c: ChunkDef, i: number) => boolean): { 
 	return { fell, lost };
 }
 
+describe("looking for a wall", () => {
+	it("from the street, a line at chest height is stopped by every building's walls, all but at the door", async () => {
+		// (The AI goes by these. Chunks have a hair's breadth between them: one line at a metre up ran between
+		// two rows of three of these buildings and out the far side, and it never knew they were there.)
+		const sim = await Sim.create({ arena: city, seed: 1 });
+		sims.push(sim);
+		// (There's nothing to look at till the physics has been round once.)
+		sim.step([NEUTRAL, NEUTRAL]);
+		for (const s of lived) {
+			let seen = 0;
+			let looked = 0;
+			for (const [nx, nz] of [
+				[1, 0],
+				[-1, 0],
+				[0, 1],
+				[0, -1],
+			] as const) {
+				const long = nx === 0 ? s.size.x : s.size.z;
+				for (let u = 0.3; u < long - 0.3; u += 0.23) {
+					// Two metres out from this wall, where they'd be standing, looking straight at it.
+					const along = u - long / 2;
+					const from = {
+						x: s.center.x + nx * (s.size.x / 2 + 2) + (nx === 0 ? along : 0),
+						y: 0.02,
+						z: s.center.z + nz * (s.size.z / 2 + 2) + (nz === 0 ? along : 0),
+					};
+					looked++;
+					if (sim.buildingAlong(from, -nx, -nz, 4) < 2.1) seen++;
+				}
+			}
+			expect(seen / looked, s.name).toBeGreaterThan(0.85);
+		}
+	});
+});
+
 describe("what holds a building up", () => {
 	// The apartments: 9 × 10 m at (19, −19), four storeys. Its back wall is at z = −24 (its outer face),
 	// its west wall at x = 14.5. Inside, a wall across at z = −19 and one along the middle at x = 19.

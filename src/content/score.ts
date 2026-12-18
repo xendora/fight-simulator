@@ -4,10 +4,13 @@
  * score only watches it.
  *
  * Points come from damage dealt and from the blows that matter, each times
- * the style multiplier of the moment. Style rises with variety (a move not
- * used lately, a counter, a parry, a body put through a building) and falls
- * with repetition, with being hit and with standing about.
+ * the style multiplier of the moment. Style rises with variety (a blow not
+ * landed lately, a counter, a parry, a body put through a building) and falls
+ * with repetition, with being hit and with standing about. So the top ranks
+ * can't be had by doing one good thing over and over, however well it works.
  */
+
+import { DAMAGE } from "./damage";
 
 /** The style ranks, lowest first (below the first: no rank yet). */
 export const RANKS = ["Scrapper", "Bruiser", "Wrecker", "Menace", "Catastrophe"] as const;
@@ -51,23 +54,26 @@ export const SCORE = {
 
 /** How style rises and falls. A rank is `perRank` points of style. */
 export const STYLE = {
-	perRank: 100,
-	max: 100 * RANKS.length + 60,
-	/** A blow that lands. */
-	hit: 10,
-	/** A move not among the last `window` moves landed. */
-	fresh: 22,
-	window: 6,
-	/** The same move as the last one, again. */
-	repeat: -14,
+	perRank: 140,
+	max: 140 * RANKS.length + 60,
+	/**
+	 * A blow that lands, by how many of the last `window` before it were the same one: none, and it's worth a
+	 * good deal; the third time round, it costs. (The same window in which a strike
+	 * loses its force: see DAMAGE.stale.) One that lands several times, like a flurry, counts once.
+	 */
+	blow: [32, 8, -8, -18] as const,
+	window: DAMAGE.stale.memory,
+	/** What the place does to them for you: a wall they're flung into, masonry, a blast. */
+	place: 10,
 	counter: 22,
 	parry: 26,
 	guardBreak: 30,
 	clash: 12,
 	slip: 18,
+	/** A named technique, as a fresh blow. */
 	technique: 10,
-	/** Each hit of a combo of three or more, as it ends. */
-	comboHit: 6,
+	/** A combo with three or more fresh blows in it, as it ends: this for each of them. */
+	comboBlow: 8,
 	building: 45,
 	superHurl: 70,
 	slice: 25,

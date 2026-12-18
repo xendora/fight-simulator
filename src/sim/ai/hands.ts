@@ -142,6 +142,8 @@ const RUN_ROUND = 6;
 export const RUN_NEAR = 4.5;
 /** Ticks it carries something about, trying to get into range, before it throws it anyway. */
 const CARRY_GIVE_UP = 600;
+/** With them this near (metres), it throws what it's carrying at once, and doesn't wait for the right range. */
+const CARRY_CLOSE = 3.4;
 /**
  * How far off (metres, from the one holding) something solid can be for a Wall Drive to run the one held into it:
  * the run, and the one held ahead of them at arm's length.
@@ -394,6 +396,16 @@ export class Hands {
 	}
 
 	/**
+	 * In the middle of a string: on with it, by these buttons (whatever was still to come of it is off). With
+	 * `confirm`, each after the first only if the one before it hit.
+	 */
+	carryOn(buttons: readonly number[], confirm = false): void {
+		this.queue = buttons.map((button, i) => ({ button, stick: "neutral", confirm: confirm && i > 0 }));
+		this.meant = null;
+		this.starting = 0;
+	}
+
+	/**
 	 * Something done off the ground: an air string (`path` in the "air"
 	 * context), a swoop out of a glide ("glide"), a kick off a building's
 	 * wall ("wall"), a drop onto someone lying down ("downed"), or with
@@ -570,10 +582,16 @@ export class Hands {
 			this.lifted = false;
 			this.dropped = 0;
 			// Carried long enough without getting into range (they're somewhere it can't get to): let fly anyway.
-			if (++this.carried > CARRY_GIVE_UP) return makeInput(0, 0, this.carried % 2 === 0 ? Button.Punch : 0);
+			// (Every other tick, so that each is a fresh press.)
+			const press = (button: number) => makeInput(0, 0, this.carried % 2 === 0 ? button : 0);
+			if (++this.carried > CARRY_GIVE_UP) return press(Button.Punch);
 			// Get into range, then let fly (from outside the blast, if it's going to blow up).
 			const blast = self.holding >= 0 ? PROP_SPECS[props.kind(self.holding)].explodes?.radius : undefined;
-			if (dist < (blast === undefined ? 3 : blast + 1.5)) return makeInput(-dx / dist, -dz / dist, 0);
+			// They've come right up to it, and if it backed off they'd only keep up: at them with it from here, or
+			// if that would blow up in both their faces, down with it and fight.
+			if (blast === undefined && dist < CARRY_CLOSE) return press(Button.Punch);
+			if (blast !== undefined && dist < THROW.clearOf + 0.4) return press(Button.Grab);
+			if (blast !== undefined && dist < blast + 1.5) return makeInput(-dx / dist, -dz / dist, 0);
 			if (dist > 15) {
 				// Something in the way: sidestep round it a while, then make for them again.
 				if (this.detour > 0) {
@@ -838,7 +856,8 @@ export class Hands {
 		}
 		// (Down under their strike: up out of it with this as soon as that can be done.)
 		if (a.kind === "duck" && a.frame < DUCK.strikeFrom - 1) return NEUTRAL;
-		let ready = a.kind === "free" || a.kind === "duck";
+		// (A strike comes straight out of a guard too: off a parry, or a blow just blocked.)
+		let ready = a.kind === "free" || a.kind === "duck" || a.kind === "guard";
 		if (a.kind === "attack") {
 			const move = MOVES[a.move as MoveId];
 			// What it pressed came out as a strike on someone lying down (they were down beside it): the rest of

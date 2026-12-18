@@ -90,6 +90,12 @@ const REFILL_DELAY = 90;
 const SPAWN_LIFT = 0.05;
 const lifted = (p: Vec3): Vec3 => ({ x: p.x, y: p.y + SPAWN_LIFT, z: p.z });
 
+/** The two lines `firstAlong` looks along: how far up from the point it's given, and how far to the side (metres). */
+const LOOK = [
+	[1, 0],
+	[1.12, 0.06],
+] as const;
+
 /** Below this height a fighter is put back at their spawn point. */
 const FALL_LIMIT = -30;
 
@@ -1493,7 +1499,8 @@ export class Sim {
 			if (Math.hypot(vx, vy, vz) < CROWD.debrisSpeed) continue;
 			// (Knocked the way it's going across the ground; straight down, away from under it.)
 			const across = Math.hypot(vx, vz);
-			const reach = Math.max(d.def(piece.chunk).half.x, d.def(piece.chunk).half.z) + 0.1;
+			const size = d.size(piece.chunk);
+			const reach = Math.max(size.x, size.z) + 0.1;
 			crowd.strike(
 				{ x, y, z },
 				reach,
@@ -2219,20 +2226,7 @@ export class Sim {
 	 * to `max`. For the AI, between ticks.
 	 */
 	solidAlong(from: Readonly<Vec3>, dirX: number, dirZ: number, max: number): number {
-		const len = Math.hypot(dirX, dirZ);
-		if (len < 1e-6) return max;
-		const ray = new RAPIER.Ray({ x: from.x, y: from.y + 1, z: from.z }, { x: dirX / len, y: 0, z: dirZ / len });
-		const hit = this.world.castRay(
-			ray,
-			max,
-			true,
-			RAPIER.QueryFilterFlags.EXCLUDE_KINEMATIC | RAPIER.QueryFilterFlags.EXCLUDE_SENSORS,
-			undefined,
-			undefined,
-			undefined,
-			(c) => this.blocksFighters(c.handle),
-		);
-		return hit ? hit.timeOfImpact : max;
+		return this.firstAlong(from, dirX, dirZ, max, (handle) => this.blocksFighters(handle));
 	}
 
 	/**
@@ -2242,23 +2236,46 @@ export class Sim {
 	 */
 	buildingAlong(from: Readonly<Vec3>, dirX: number, dirZ: number, max: number): number {
 		const d = this.destruction;
+		if (!d) return max;
+		return this.firstAlong(from, dirX, dirZ, max, (handle) => {
+			const chunk = d.chunkOf(handle);
+			return chunk !== undefined && d.state(chunk) === INTACT;
+		});
+	}
+
+	/**
+	 * Looking along a level line a metre up from a point: how far off the first collider that `stops` it is.
+	 * Along two lines a hand's breadth apart, whichever is stopped sooner. There's a gap between any two of a
+	 * building's chunks, if only of a few centimetres (`SMASH.inset`), and one line alone can run along it: where
+	 * a building's rows are a metre tall it did so every time, and the AI saw straight through the walls.
+	 */
+	private firstAlong(
+		from: Readonly<Vec3>,
+		dirX: number,
+		dirZ: number,
+		max: number,
+		stops: (handle: number) => boolean,
+	): number {
 		const len = Math.hypot(dirX, dirZ);
-		if (!d || len < 1e-6) return max;
-		const ray = new RAPIER.Ray({ x: from.x, y: from.y + 1, z: from.z }, { x: dirX / len, y: 0, z: dirZ / len });
-		const hit = this.world.castRay(
-			ray,
-			max,
-			true,
-			RAPIER.QueryFilterFlags.EXCLUDE_KINEMATIC | RAPIER.QueryFilterFlags.EXCLUDE_SENSORS,
-			undefined,
-			undefined,
-			undefined,
-			(c) => {
-				const chunk = d.chunkOf(c.handle);
-				return chunk !== undefined && d.state(chunk) === INTACT;
-			},
-		);
-		return hit ? hit.timeOfImpact : max;
+		if (len < 1e-6) return max;
+		const x = dirX / len;
+		const z = dirZ / len;
+		let first = max;
+		for (const [up, aside] of LOOK) {
+			const ray = new RAPIER.Ray({ x: from.x - z * aside, y: from.y + up, z: from.z + x * aside }, { x, y: 0, z });
+			const hit = this.world.castRay(
+				ray,
+				first,
+				true,
+				RAPIER.QueryFilterFlags.EXCLUDE_KINEMATIC | RAPIER.QueryFilterFlags.EXCLUDE_SENSORS,
+				undefined,
+				undefined,
+				undefined,
+				(c) => stops(c.handle),
+			);
+			if (hit) first = Math.min(first, hit.timeOfImpact);
+		}
+		return first;
 	}
 
 	private respawn(f: FighterState): void {
@@ -2301,8 +2318,9 @@ export class Sim {
 				f.jumps,
 				f.jumpCharge,
 			);
-			nums.push(f.hp, f.hitStop, f.action.frame, ACTION_CODES.indexOf(f.action.kind), f.comboHits, f.juggles);
-			nums.push(f.stoodAt, f.turnTried ? 1 : 0, f.stompRest);
+			nums.push(f.hp, f.hitStop, f.action.frame, ACTION_CODES.indexOf(f.action.kind), f.comboHits, f.worn, f.juggles);
+			nums.push(f.stoodAt, f.turnTried ? 1 : 0, f.stompRest, f.comboBy.length);
+			for (let i = 0; i < DAMAGE.stale.memory; i++) nums.push(MOVE_CODES.indexOf(f.lately[i] as MoveId));
 			nums.push(f.super, f.dazed, f.wallRest, f.sprint, f.sprintKeep, f.tearRest, f.clapRest, f.superRest);
 		}
 		mix(new Uint8Array(new Float64Array(nums).buffer));
@@ -2348,6 +2366,7 @@ function windowSpots(structures: readonly StructureDef[]): WindowSpot[] {
 	return spots;
 }
 
+const MOVE_CODES = Object.keys(MOVES) as MoveId[];
 const ACTION_CODES: ActionKind[] = [
 	"free",
 	"attack",

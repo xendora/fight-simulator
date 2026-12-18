@@ -1,4 +1,5 @@
 import type { App } from "../app";
+import { DAMAGE } from "../content/damage";
 import type { FighterDef, Moveset } from "../content/fighters";
 import { FINISHES, SUPER_HURL } from "../content/grabs";
 import { type ComboPath, comboPaths, hasMove, MOVES, type StringContext } from "../content/moves";
@@ -41,6 +42,8 @@ export class Hud {
 	private readonly timer: HTMLElement;
 	private readonly root: HTMLElement;
 	private calloutTimer = 0;
+	/** Seconds before it's said again that the player is landing the same thing over and over. */
+	private staleTimer = 0;
 	/** The gritty look's HUD: quieter words, no exclamation marks, off-white with a muted accent. */
 	private readonly plain = look().hud === "plain";
 	/** What the banner last said for the match (so it pops once per message). */
@@ -119,6 +122,7 @@ export class Hud {
 			s.ghostHp = 1;
 			s.combo.textContent = "";
 		}
+		this.staleTimer = 0;
 		this.banner.textContent = "";
 		this.banner.classList.remove("show");
 		this.bannerKey = "";
@@ -148,6 +152,16 @@ export class Hud {
 					this.say("RUNNING START!", sim.fighters[e.attacker].def.look.accent, false, `+${more}% damage`);
 				}
 				if (e.counter) this.say("COUNTER!", 0xff7a2e);
+				// The player, landing the same thing over and over: what it's costing them, now and then.
+				else if (
+					e.attacker === 0 &&
+					(e.force ?? 1) < DAMAGE.stale.shown &&
+					this.staleTimer <= 0 &&
+					this.app.mode !== "cinematic"
+				) {
+					this.staleTimer = 5;
+					this.say("SAME AGAIN", 0xbbbbbb, true, `${Math.round((1 - (e.force ?? 1)) * 100)}% weaker: mix it up`);
+				}
 			} else if (e.type === "comboEnd") {
 				// The combo's payoff: its hits' damage plus the bonus for being a combo.
 				const s = this.sides[e.attacker];
@@ -357,6 +371,7 @@ export class Hud {
 				if (s.comboTimer <= 0) s.combo.textContent = "";
 			}
 		}
+		if (this.staleTimer > 0) this.staleTimer -= dt;
 		if (this.calloutTimer > 0) {
 			this.calloutTimer -= dt;
 			if (this.calloutTimer <= 0) this.callout.classList.remove("show");
@@ -496,7 +511,8 @@ function moveListHtml(def: Readonly<FighterDef> | undefined): string {
 	return `<h2>Move list${def ? ` · ${def.name}` : ""} <small>M to close</small></h2>
 		<p>J punch · K kick · → toward / ← away from the opponent · <b>bold</b> = kung fu technique.
 		Press the next button as the previous strike lands. After a launcher (${launchers}) press Space to chase them into the air.</p>
-		<p>Combos pay: when two or more hits in a row end, the combo deals half its damage again as a bonus (one combo can take at most 40% of their health).</p>
+		<p>Combos pay: when two or more hits in a row end, the combo deals half its damage again as a bonus (one combo can take at most 40% of their health).
+		The same strike over and over doesn't: each time it's among the last ${DAMAGE.stale.memory} you landed it does ${Math.round(DAMAGE.stale.each * 100)}% less, and the number it leaves is grey.</p>
 		<table>${of("ground")}</table>
 		${group("air", "In the air (Space, then; ←J is J with the stick away from them)")}
 		${group("run", "Running: hold Shift with a direction, then")}

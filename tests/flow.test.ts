@@ -187,6 +187,38 @@ describe("combat flow", () => {
 		expect(worn(MOVES.jab.hitstun, 40)).toBe(Math.round(MOVES.jab.hitstun * FLOW.comboFloor));
 	});
 
+	it("and so do hits just after a combo, until they've had a breath", async () => {
+		// A jab, time to recover from it, and another: how long each stuns them.
+		const jabs = async (apart: number) => {
+			const sim = await duel(1.2);
+			const [me, them] = sim.fighters;
+			const stuns: number[] = [];
+			let free = false;
+			let action = them.action;
+			run(
+				sim,
+				apart + 30,
+				(t) => (t === 0 || t === apart ? makeInput(0, 0, Button.Punch) : NEUTRAL),
+				() => {
+					if (them.action !== action && them.action.kind === "hitstun") stuns.push(them.action.duration);
+					action = them.action;
+					// (Kept in reach: each jab knocks them back a little.)
+					if (them.action.kind === "free") them.pos.x = me.pos.x + 1.2;
+					if (stuns.length === 1 && them.action.kind === "free") free = true;
+				},
+			);
+			expect(free, "they got out of the first before the second landed").toBe(true);
+			return stuns;
+		};
+		const full = MOVES.jab.hitstun;
+		const soon = Math.round(full * (1 - FLOW.comboDecay));
+		// Out of it, and hit again straight away: it's no new combo to them.
+		expect(await jabs(FLOW.breath - 6)).toEqual([full, soon]);
+		// With a breath between, it starts again.
+		expect(await jabs(FLOW.breath + 6)).toEqual([full, full]);
+		expect(soon).toBeLessThan(full);
+	});
+
 	it("a knocked-down fighter gets up at once on a press, and lies the full time without one", async () => {
 		const upAfter = async (script: (t: number) => InputFrame) => {
 			const sim = await duel(6);

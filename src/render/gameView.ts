@@ -874,6 +874,17 @@ export class GameView {
 					glass.setHex(look().shading === "pbr" ? 0x7c8f92 : 0x9fd0e0);
 					this.debris.burst(at, dir, 12, 3.5, 0.06, glass, 1);
 				};
+				// A chunk gone to dust (see SMASH.rubble): its grit and a few chips fall where it was, the colour of
+				// its wall. (So a wall coming down leaves a spread of fine stuff about its rubble, as one does.)
+				const dust = new THREE.Color();
+				const still = { x: 0, y: 0, z: 0 };
+				this.city.onDust = (at, half) => {
+					// (By how much there was of it: a piece of wall, a metre square and half a metre thick, is half a cubic metre.)
+					const much = Math.min(1.6, (8 * half.x * half.y * half.z) / 0.5);
+					const color = this.city?.colorAt(at, dust) ?? dust.setHex(muted(0x9a968f));
+					this.debris.burst(at, still, Math.round(2 + 7 * much), 1.4, 0.12, color);
+					this.debris.burst(at, still, Math.round(2 + 6 * much), 1.1, 0.05, color.multiplyScalar(1.15));
+				};
 			}
 			this.arena = this.city ? this.city.group : buildArena(sim.arena);
 			this.setProps(sim);

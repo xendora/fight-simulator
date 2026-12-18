@@ -1,6 +1,9 @@
 import { afterEach, describe, expect, it } from "vitest";
 import { testArena } from "../src/content/arena";
+import { cityArena, STARTS, startFor } from "../src/content/city";
+import { DASH } from "../src/content/flow";
 import { MATCH, Match } from "../src/match";
+import { canDash } from "../src/sim/combat";
 import type { SimEvent } from "../src/sim/events";
 import { NEUTRAL } from "../src/sim/input";
 import { Sim } from "../src/sim/sim";
@@ -75,6 +78,73 @@ describe("a match", () => {
 		m.endRound({ winner: 0, how: "ko", perfect: false });
 		m.endRound({ winner: 1, how: "ko", perfect: false });
 		expect(m.wins).toEqual([1, 0]);
+	});
+});
+
+describe("where a round starts", () => {
+	it.each(STARTS.map((s, i) => [s.by, i] as const))(
+		"by the %s: on clear ground, facing each other across open street, with it at the other's back",
+		async (by, start) => {
+			const arena = cityArena({ start });
+			const sim = await Sim.create({ arena, seed: 3 });
+			sims.push(sim);
+			const [me, them] = sim.fighters;
+			for (let t = 0; t < 30; t++) sim.step([NEUTRAL, NEUTRAL]);
+			// (Standing in something, they'd be pushed out of it.)
+			for (const f of [me, them]) {
+				const at = arena.spawns[f.index];
+				expect(f.grounded).toBe(true);
+				expect(Math.hypot(f.pos.x - at.x, f.pos.z - at.z)).toBeLessThan(0.02);
+			}
+			const far = Math.hypot(them.pos.x - me.pos.x, them.pos.z - me.pos.z);
+			expect(far).toBeGreaterThan(6.5);
+			expect(far).toBeLessThan(7.5);
+			expect(far).toBeGreaterThan(DASH.from);
+			const room = (p: typeof me.pos, x: number, z: number, max: number) => sim.solidAlong(p, x, z, max);
+			expect(canDash(me, them.pos, room), "a clear way to them").toBe(true);
+			expect(canDash(them, me.pos, room), "and back").toBe(true);
+			// Room to move: nothing solid within a metre of either, any way round.
+			for (const f of [me, them]) {
+				for (let k = 0; k < 16; k++) {
+					const a = (k / 16) * Math.PI * 2;
+					const at = `${k} sixteenths round from ${f.index === 0 ? "the first" : "the second"}`;
+					expect(sim.solidAlong(f.pos, Math.sin(a), Math.cos(a), 3), at).toBeGreaterThan(1);
+				}
+			}
+			// What the place is named for: near, and (but for the kiosk, beside them both) behind the second of them.
+			const b = arena.structures.find((s) => s.name === by);
+			if (!b) throw new Error(`no ${by}`);
+			const off = (x: number, z: number) =>
+				Math.hypot(
+					Math.max(0, Math.abs(x - b.center.x) - b.size.x / 2),
+					Math.max(0, Math.abs(z - b.center.z) - b.size.z / 2),
+				);
+			expect(off(them.pos.x, them.pos.z)).toBeLessThan(5);
+			if (start === 0) return;
+			const x = (them.pos.x - me.pos.x) / far;
+			const z = (them.pos.z - me.pos.z) / far;
+			const behind = sim.buildingAlong(them.pos, x, z, 6);
+			expect(behind).toBeLessThan(5);
+			expect(off(them.pos.x + x * (behind + 0.3), them.pos.z + z * (behind + 0.3))).toBeLessThan(0.5);
+		},
+	);
+
+	it("is somewhere new each round, until all the places have been had", () => {
+		for (const from of [0, 1, 7, 70_000, 1_000_123]) {
+			const seen = STARTS.map((_, k) => startFor(from + k));
+			expect(new Set(seen).size).toBe(STARTS.length);
+		}
+		expect(startFor(0)).toBe(0);
+		// (Any seed will do, a typed-in one too.)
+		for (const odd of [-3, 2.5]) expect(STARTS[startFor(odd)]).toBeDefined();
+	});
+
+	it("is by the kiosk for everything that isn't a round", () => {
+		const [a, b] = cityArena().spawns;
+		expect(STARTS[0]?.at).toEqual([
+			{ x: a.x, z: a.z },
+			{ x: b.x, z: b.z },
+		]);
 	});
 });
 

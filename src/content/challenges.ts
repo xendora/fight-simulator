@@ -8,7 +8,9 @@ import type { Difficulty } from "./ai";
  * the grabs, the strings, the power moves.
  *
  * `measure` reads a round as the player played it; the medal is the highest
- * tier the measure reaches (or, for `lower`, gets down to).
+ * tier the measure reaches (or, for `lower`, gets down to). The marks go with
+ * how long a round is (25 seconds or so: `MATCH.damage`): make rounds longer
+ * and they all come easier.
  */
 export interface Challenge {
 	id: string;
@@ -33,7 +35,7 @@ export const CHALLENGES: readonly Challenge[] = [
 		name: "Urban renewal",
 		goal: "Put them through {n} building{s} in one round",
 		measure: (r) => r.buildings.length,
-		tiers: [1, 2, 4],
+		tiers: [1, 3, 5],
 	},
 	{
 		id: "kicksOnly",
@@ -68,7 +70,7 @@ export const CHALLENGES: readonly Challenge[] = [
 		name: "Lights out",
 		goal: "Knock them out within {n} seconds (normal or hard)",
 		measure: (r, level) => (r.ko && level !== "easy" ? r.seconds : 0),
-		tiers: [60, 40, 25],
+		tiers: [40, 25, 18],
 		lower: true,
 	},
 	{
@@ -91,35 +93,35 @@ export const CHALLENGES: readonly Challenge[] = [
 		name: "Beat them to it",
 		goal: "Land {n} counter-hit{s} in one round",
 		measure: (r) => r.counters,
-		tiers: [3, 6, 10],
+		tiers: [4, 7, 10],
 	},
 	{
 		id: "parries",
 		name: "Read like a book",
 		goal: "Parry {n} blow{s} in one round",
 		measure: (r) => r.parries,
-		tiers: [2, 4, 7],
+		tiers: [3, 5, 8],
 	},
 	{
 		id: "longCombo",
 		name: "Don't let go",
 		goal: "Land a combo of {n} hits",
 		measure: (r) => r.bestCombo,
-		tiers: [4, 6, 8],
+		tiers: [6, 8, 10],
 	},
 	{
 		id: "techniques",
 		name: "Old school",
 		goal: "Land {n} different named techniques in one round",
 		measure: (r) => r.techniques.length,
-		tiers: [3, 5, 7],
+		tiers: [5, 7, 9],
 	},
 	{
 		id: "variety",
 		name: "Full repertoire",
 		goal: "Land {n} different moves in one round",
 		measure: (r) => r.moves.length,
-		tiers: [6, 10, 14],
+		tiers: [10, 14, 17],
 	},
 	{
 		id: "runUp",
@@ -162,7 +164,7 @@ export const CHALLENGES: readonly Challenge[] = [
 		name: "Demolition",
 		goal: "Break {n} pieces of the city in one round",
 		measure: (r) => r.chunks,
-		tiers: [40, 150, 400],
+		tiers: [80, 200, 400],
 	},
 	{
 		id: "style",

@@ -48,7 +48,7 @@ const hex = (c: number) => `#${c.toString(16).padStart(6, "0")}`;
 /** What to tell a player choosing between the heroes: one line, and three bars out of 5. */
 const BLURB: Record<string, { line: string; speed: number; power: number; health: number }> = {
 	Kestrel: { line: "Fast and light. Gets in first, and gets out again.", speed: 5, power: 3, health: 3 },
-	Basalt: { line: "Hits harder, takes more, and can pick up a van.", speed: 3, power: 5, health: 5 },
+	Basalt: { line: "Hits harder, takes more, and can pick up a van.", speed: 3, power: 4, health: 4 },
 };
 
 const LEVEL_NOTE: Record<Difficulty, string> = {

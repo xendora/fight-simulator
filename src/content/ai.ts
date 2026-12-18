@@ -103,7 +103,7 @@ export const AI_LEVELS: Readonly<Record<Difficulty, AiLevel>> = {
 		duck: 0.3,
 		turn: 0.45,
 		recover: 0.7,
-		comboFinish: 0.8,
+		comboFinish: 0.75,
 		hitConfirm: false,
 		punish: 0.65,
 		breakGrab: 0.45,
@@ -193,6 +193,18 @@ export const EXCHANGE = {
 	 */
 	press: 1.1,
 	stand: 1,
+} as const;
+
+/**
+ * Coming out of being hit with them still on top of it: their next blow is very likely on its way, and
+ * whatever it throws now runs into that. So before anything else it covers up, as often as it defends itself
+ * (`AiLevel.defend`, and more or less with its style's `guard`): a guard, or a try at a parry.
+ */
+export const COVER = {
+	/** They're on top of it within this (metres, as it sees them). */
+	within: 2.6,
+	/** What it reckons is coming: the quick strikes there are, and it goes by how long each takes to land. */
+	from: ["jab", "rushElbow", "frontKick"] as const,
 } as const;
 
 /** Dashing in at them from out of reach (see DASH), when there's a clear way to. */

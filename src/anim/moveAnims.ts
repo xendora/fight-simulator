@@ -189,6 +189,20 @@ export const MOVE_ANIMS: Readonly<Record<MoveId, readonly Key[]>> = {
 };
 
 /**
+ * A follow-up that can come out of either of two strikes starts from the last pose of whichever it was: its
+ * keys out of the one that isn't in MOVE_ANIMS.
+ */
+const OUT_OF: Readonly<Partial<Record<MoveId, Partial<Record<MoveId, readonly Key[]>>>>> = {
+	// (From leaning into the headbutt, down and off the ground.)
+	scissorKnee: { ramsHead: rising(M.scissorKnee, "scissorWind", "scissorHit", "scissorEnd", "ramsHeadHit") },
+};
+
+/** A strike's key poses, out of the strike before it in a string (null: it was started on its own). */
+export function keysFor(id: MoveId, before: MoveId | null): readonly Key[] {
+	return (before && OUT_OF[id]?.[before]) || MOVE_ANIMS[id];
+}
+
+/**
  * Hailfall, from on top of them after a pounce: down onto the knees astride them, then an elbow
  * brought down on each hit, one side, the other, and both together for the last, each raised
  * high first; then up off them.

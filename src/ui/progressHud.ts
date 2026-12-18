@@ -2,7 +2,7 @@ import type { App } from "../app";
 import { MOVES, type MoveId } from "../content/moves";
 import { rankName } from "../content/score";
 import type { Keeper } from "../progress/keeper";
-import { trialsFor } from "../progress/trial";
+import { trialId, trialsFor } from "../progress/trial";
 import { look } from "../render/look";
 import type { SimEvent } from "../sim/events";
 
@@ -81,7 +81,7 @@ export class ProgressHud {
 		}
 		const trial = app.trial;
 		if (trial && app.mode === "trial" && trial.watch(events) === "done") {
-			const first = this.keeper.passTrial(trial.path.inputs);
+			const first = this.keeper.passTrial(trialId(trial.path));
 			this.say(first ? "TRIAL PASSED!" : "PASSED AGAIN");
 		}
 	}
@@ -164,7 +164,7 @@ export class ProgressHud {
 		// (Counted among the trials of the hero being played.)
 		const offered = trialsFor(this.app.fighterDefs[this.app.playerHero].moveset);
 		const at = offered.indexOf(t.path) + 1;
-		const passed = this.keeper.profile.trials.includes(t.path.inputs);
+		const passed = this.keeper.profile.trials.includes(trialId(t.path));
 		const moves = t.path.moves
 			.map((id, i) => {
 				const m = MOVES[id as MoveId];

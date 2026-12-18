@@ -22,10 +22,12 @@ interface Floating {
 	size: number;
 }
 
-export type NumberStyle = "hit" | "counter" | "bonus";
+/** `stale`: a strike landed too often lately, doing a good deal less than it might (see DAMAGE.stale). */
+export type NumberStyle = "hit" | "stale" | "counter" | "bonus";
 
 const STYLES: Record<NumberStyle, { fill: string; stroke: string; scale: number }> = {
 	hit: { fill: "#ffffff", stroke: "#1a1a1a", scale: 1 },
+	stale: { fill: "#9aa0aa", stroke: "#1a1a1a", scale: 0.8 },
 	counter: { fill: "#ff8a3d", stroke: "#2a0f00", scale: 1.15 },
 	bonus: { fill: "#ffd34d", stroke: "#2a1f00", scale: 1.25 },
 };
@@ -33,6 +35,7 @@ const STYLES: Record<NumberStyle, { fill: string; stroke: string; scale: number 
 /** The plain numbers of the gritty look: small, thin, off-white, a little colour only where it means something. */
 const PLAIN: Record<NumberStyle, { fill: string; stroke: string; scale: number }> = {
 	hit: { fill: "#dcdcd6", stroke: "rgba(0,0,0,0.6)", scale: 0.62 },
+	stale: { fill: "#8c8c86", stroke: "rgba(0,0,0,0.6)", scale: 0.5 },
 	counter: { fill: "#e8a66c", stroke: "rgba(0,0,0,0.6)", scale: 0.72 },
 	bonus: { fill: "#e2c77a", stroke: "rgba(0,0,0,0.6)", scale: 0.78 },
 };

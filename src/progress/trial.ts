@@ -11,6 +11,15 @@ import { FULL_STRINGS, fullStringsFor } from "./tally";
  */
 export const TRIALS: readonly ComboPath[] = FULL_STRINGS.filter((p) => p.context === "ground");
 
+/** The presses that are one hero's own string and another's too. */
+const SHARED = new Set(TRIALS.filter((p) => TRIALS.some((q) => q !== p && q.inputs === p.inputs)).map((p) => p.inputs));
+
+/**
+ * What a trial passed is kept as: its presses, and whose it is where two
+ * heroes have a string of their own on the same ones.
+ */
+export const trialId = (p: ComboPath): string => (SHARED.has(p.inputs) ? `${p.inputs} (${p.only})` : p.inputs);
+
 /** The trials a hero with this set of moves can do (the very same paths as in `TRIALS`, in its order). */
 export function trialsFor(set: Moveset | undefined): ComboPath[] {
 	const theirs = fullStringsFor(set);

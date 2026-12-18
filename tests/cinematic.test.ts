@@ -228,9 +228,10 @@ describe("cinematic mode: the AIs show what they can do", () => {
 		}
 	}, 120_000);
 
-	// (Matches whose deciding round isn't cut short by the clock with more than a few things still to show: over
-	// eighteen, one is. Getting up sooner after a knockdown has left far more time for it: it used to be four.)
-	it.each([23, 37, 101])(
+	// (Matches whose deciding round isn't cut short by the clock with more than a few things still to show: of the
+	// first thirty-six seeds, six are, as many as before rounds were made longer, and 37, which this used to play,
+	// is another. Getting up sooner after a knockdown has left far more time for it.)
+	it.each([23, 38, 101])(
 		"over a match (seed %i), each of them shows every move, every string and everything else there is",
 		async (seed) => {
 			const rounds = await match(seed);

@@ -1,5 +1,6 @@
 import { abs, instancedDynamicBufferAttribute, mix, step, texture } from "three/tsl";
 import * as THREE from "three/webgpu";
+import { DAMAGE } from "../content/damage";
 import { KICKING_PARTS, MOVES, type MoveId } from "../content/moves";
 import { PROP_SPECS } from "../content/props";
 import type { SimEvent } from "../sim/events";
@@ -1064,7 +1065,12 @@ export class Effects {
 					break;
 				case "hit": {
 					if (e.damage > 0 && look().overlays.numbers !== "off" && this.showNumbers)
-						this.numbers.show(String(e.damage), e.point, e.counter ? "counter" : "hit", e.strength);
+						this.numbers.show(
+							String(e.damage),
+							e.point,
+							e.counter ? "counter" : (e.force ?? 1) < DAMAGE.stale.shown ? "stale" : "hit",
+							e.strength,
+						);
 					const weight = showWeight(e.move, e.strength);
 					if (weight >= 0.7 && e.move !== "wallSlam") {
 						const kick = e.move in MOVES && KICKING_PARTS.has(MOVES[e.move as MoveId].part);

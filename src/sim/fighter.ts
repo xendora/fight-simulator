@@ -144,6 +144,8 @@ export interface ActionState {
 	/** A strike that hit the opponent (not blocked, not a prop): its recovery can be cut short (see FLOW); and the tick it (last) did. */
 	landed?: boolean;
 	landedAt?: number;
+	/** The same: the share of its damage it does, for how often it has landed lately (1: all of it; see DAMAGE.stale). */
+	force?: number;
 	/** A strike that met another coming the other way (see CLASH): neither landed, and either can carry straight on. */
 	clashed?: boolean;
 	/** A strike that went over the head of someone ducking (it's only told of once). */
@@ -269,10 +271,15 @@ export interface FighterState {
 	/** Hits taken in the current combo (resets once out of stun). */
 	comboHits: number;
 	comboDamage: number;
-	/** Times hit while already airborne in this combo (keeps juggles finite). */
+	/** Hits taken without a breath between them, in this combo or the ones just before it (see FLOW.breath). */
+	worn: number;
+	/** Times hit while already airborne in this combo, and the strikes that have hit them in it (each keeps them up only once). */
 	juggles: number;
+	comboBy: MoveId[];
 	/** They've had their one try, this combo, at parrying the next blow of it (see PARRY.reeling). */
 	turnTried: boolean;
+	/** The strikes they last landed, latest last: landed again while it's among these, one does less (see DAMAGE.stale). */
+	lately: MoveId[];
 	/** Air attacks used since leaving the ground. */
 	airMoves: number;
 	/** Springboards off an opponent since leaving the ground (see SPRINGBOARD). */
@@ -331,8 +338,11 @@ export function createFighter(index: 0 | 1, def: FighterDef, spawn: Vec3, facing
 		buffer: null,
 		comboHits: 0,
 		comboDamage: 0,
+		worn: 0,
 		juggles: 0,
+		comboBy: [],
 		turnTried: false,
+		lately: [],
 		airMoves: 0,
 		springs: 0,
 		lastHit: null,

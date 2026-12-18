@@ -4,7 +4,7 @@ import { DAMAGE } from "../src/content/damage";
 import { heroes } from "../src/content/fighters";
 import { type ComboPath, comboPaths, MOVES, type MoveId, STARTERS } from "../src/content/moves";
 import type { SimEvent } from "../src/sim/events";
-import { type FighterState, runUp } from "../src/sim/fighter";
+import { type FighterState, runUp, setAction } from "../src/sim/fighter";
 import { Button, type InputFrame, makeInput, NEUTRAL } from "../src/sim/input";
 import { Sim } from "../src/sim/sim";
 import { cases, play, stage, tokensOf } from "./support/strings";
@@ -306,6 +306,48 @@ describe("strings in detail", () => {
 		// Six hits worth 8.5 X, plus half again, is more than a combo may take: it stops at the cap.
 		expect(b.def.maxHp - b.hp).toBe(Math.round(DAMAGE.comboCap * b.def.maxHp));
 		expect(of(events, "comboEnd")[0]?.hits).toBe(6);
+	});
+});
+
+describe("keeping someone in the air", () => {
+	/** A jab at someone falling past it: how fast they're going up or down once it's landed. */
+	async function jabbed(already: readonly MoveId[]): Promise<number> {
+		const sim = await duel(1);
+		const [, them] = sim.fighters;
+		them.pos.y = 0.9;
+		them.grounded = false;
+		setAction(them, "launched");
+		them.comboHits = already.length;
+		them.comboBy = [...already];
+		for (let t = 0; t < 20; t++) {
+			sim.step([t === 0 ? makeInput(0, 0, Button.Punch) : NEUTRAL, NEUTRAL]);
+			if (of(sim.drainEvents(), "hit").some((h) => h.move === "jab")) return them.vel.y;
+		}
+		throw new Error("the jab missed");
+	}
+
+	it("takes different strikes: one that has already hit them in this combo doesn't hold them up again", async () => {
+		expect(await jabbed([])).toBeGreaterThan(3);
+		expect(await jabbed(["uppercut"])).toBeGreaterThan(3);
+		expect(await jabbed(["jab", "uppercut"])).toBeLessThanOrEqual(0);
+	});
+
+	it("and the one button can't do it: Punch, over and over, is a string and a blow or two more", async () => {
+		const sim = await duel();
+		const [me, them] = sim.fighters;
+		let most = 0;
+		for (let t = 0; t < 600; t++) {
+			const x = them.pos.x - me.pos.x;
+			const z = them.pos.z - me.pos.z;
+			const d = Math.hypot(x, z) || 1;
+			const near = d < 1.6;
+			sim.step([makeInput(near ? 0 : x / d, near ? 0 : z / d, t % 9 < 3 ? Button.Punch : 0), NEUTRAL]);
+			for (const e of of(sim.drainEvents(), "comboEnd")) most = Math.max(most, e.hits);
+			them.hp = them.def.maxHp;
+		}
+		// (Jab, cross, hook, uppercut; or rushing in, an elbow, a flurry of five and the head. It was nine and more.)
+		expect(most).toBeGreaterThan(3);
+		expect(most).toBeLessThanOrEqual(8);
 	});
 });
 

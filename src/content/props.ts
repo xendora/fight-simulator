@@ -358,7 +358,7 @@ export const THROW = {
 	/** Picking up is only possible with the opponent at least this far away (closer, it's a grab). */
 	clearOf: 2.4,
 	/** A fighter at least this strong (power) can lift what only the strong can (a van). */
-	strength: 1.1,
+	strength: 1.04,
 	/** Frames bending down to lift it overhead. */
 	lift: 16,
 	/** Walking speed while carrying, as a share of running. */

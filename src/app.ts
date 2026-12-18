@@ -1,5 +1,5 @@
 import type { AiLevel, Difficulty } from "./content/ai";
-import { cityArena, isCity } from "./content/city";
+import { cityArena, isCity, startFor } from "./content/city";
 import { type FighterDef, heroes } from "./content/fighters";
 import { type Opponent as Named, opponentDef, ROSTER } from "./content/ladder";
 import type { ComboPath } from "./content/moves";
@@ -470,12 +470,19 @@ export class App {
 			const rules = {
 				timeLimit,
 				freeSuper: this.mode === "training" || this.mode === "trial" || movie !== null || Boolean(twisted?.freeSuper),
-				damageScale: movie ? movie.scene.damage : cinematic ? CINEMATIC.damage : (twisted?.damageScale ?? 1),
+				damageScale: movie
+					? movie.scene.damage
+					: cinematic
+						? CINEMATIC.damage
+						: MATCH.damage * (twisted?.damageScale ?? 1),
 				noKoBefore: movie ? Number.MAX_SAFE_INTEGER : cinematic ? INTRO_TICKS + CINEMATIC.minSeconds * 60 : 0,
 			};
 			const { brickwork } = this.settings;
-			// (A scene says where it is, where its fighters start and what they wear.)
-			const arena = movie ? stageFor(movie.scene, { brickwork }) : cityArena({ brickwork });
+			// (A round is fought somewhere new each time; training and the trials stay in one place. A scene says
+			// where it is, where its fighters start and what they wear.)
+			const settled = this.mode === "training" || this.mode === "trial";
+			const start = settled ? 0 : startFor(seed);
+			const arena = movie ? stageFor(movie.scene, { brickwork }) : cityArena({ brickwork, start });
 			const fighters = movie ? castFor(movie.scene, this.fighterDefs) : this.lineup();
 			const next = await Sim.create({ seed, fighters, arena, rules });
 			this.sim.dispose();

@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { testArena } from "../src/content/arena";
 import { cityArena, SMASH } from "../src/content/city";
 import { DAMAGE, units } from "../src/content/damage";
-import { type FighterDef, heroes } from "../src/content/fighters";
+import { type FighterDef, heroes, type Moveset } from "../src/content/fighters";
 import { FLOW, SPRINT } from "../src/content/flow";
 import { opponentDef, ROSTER } from "../src/content/ladder";
 import { type ComboPath, comboPaths, hasMove, MOVES, type MoveId, STARTERS } from "../src/content/moves";
@@ -59,12 +59,14 @@ function run(sim: Sim, ticks: number, p1: (t: number) => InputFrame, p2: (t: num
 /** Sprint toward +x (Dodge held, the stick pushed) for so many ticks. */
 const sprintFor = (sim: Sim, ticks: number) => run(sim, ticks, () => makeInput(1, 0, Button.Dodge));
 
-/** A string from the move list, by its inputs. */
-function path(inputs: string): ComboPath {
-	const p = comboPaths().find((c) => c.inputs === inputs);
+/** A string from the move list, by its inputs: where two heroes have one of their own on the same ones, this hero's. */
+function path(inputs: string, set?: Moveset): ComboPath {
+	const named = comboPaths().filter((c) => c.inputs === inputs);
+	const p = named.find((c) => c.only === set) ?? named[0];
 	if (!p) throw new Error(`no string ${inputs}`);
 	return p;
 }
+const setOf = (hero: Attacker) => heroes().find((h) => h.name === hero)?.moveset;
 
 /**
  * Player 1 plays a string at the other standing still (off a run, pressing
@@ -72,7 +74,7 @@ function path(inputs: string): ComboPath {
  * for it to play out. Every tick's events, and the moves started.
  */
 async function perform(attacker: Attacker, inputs: string, gap = 1.3) {
-	const p = path(inputs);
+	const p = path(inputs, setOf(attacker));
 	const running = p.context === "run";
 	const sim = await duel(running ? gap + RUNWAY : gap, attacker);
 	const ticks: SimEvent[][] = [];
@@ -376,12 +378,14 @@ describe("the close strikes", () => {
 describe("each hero's own", () => {
 	const own: Record<"kestrel" | "basalt", { inputs: string; move: MoveId }[]> = {
 		basalt: [
-			{ inputs: "run P P P", move: "avalanche" },
-			{ inputs: "→P P P P", move: "avalanche" },
+			{ inputs: "run P P K", move: "avalanche" },
+			{ inputs: "→P P P K", move: "avalanche" },
 			{ inputs: "K P", move: "stoneBrow" },
 		],
 		kestrel: [
 			{ inputs: "run K K", move: "twinComet" },
+			{ inputs: "run P P K", move: "scissorKnee" },
+			{ inputs: "→P P P K", move: "scissorKnee" },
 			{ inputs: "←P K K", move: "scissorKnee" },
 		],
 	};
@@ -408,8 +412,18 @@ describe("each hero's own", () => {
 	] as const)("%s gets theirs", async (attacker, set) => {
 		for (const { inputs, move } of own[set]) {
 			const { moves } = await perform(attacker, inputs, 2);
-			expect(moves, inputs).toEqual(path(inputs).moves);
+			expect(moves, inputs).toEqual(path(inputs, set).moves);
 			expect(moves.at(-1)).toBe(move);
+		}
+	});
+
+	it("come on the end of the same string for each of them, and from standing never on one button alone", () => {
+		const ends = (set: Moveset) => path("→P P P K", set).moves.at(-1);
+		expect([ends("basalt"), ends("kestrel")]).toEqual(["avalanche", "scissorKnee"]);
+		// (Whoever only ever presses Punch, or only Kick, gets everyone's strikes and not these.)
+		for (const p of comboPaths()) {
+			if (!p.only || p.context !== "ground") continue;
+			expect(/P/.test(p.inputs) && /K/.test(p.inputs), p.inputs).toBe(true);
 		}
 	});
 
@@ -422,12 +436,14 @@ describe("each hero's own", () => {
 			const why = `${attacker} ${inputs}`;
 			expect(moves, why).not.toContain(move);
 			// The string up to it comes out as it would; what the last press does after is a fresh start, if anything.
-			const before = path(inputs).moves.slice(0, -1);
+			// (Or, where they have one of their own on the same presses, that.)
+			const before = path(inputs, theirs).moves.slice(0, -1);
 			expect(moves.slice(0, before.length), why).toEqual(before);
 			const next = moves[before.length];
 			if (next !== undefined) {
 				const starters: MoveId[] = [...Object.values(STARTERS.ground.Punch), ...Object.values(STARTERS.ground.Kick)];
-				expect(starters, why).toContain(next);
+				const mine = own[theirs === "basalt" ? "kestrel" : "basalt"].find((o) => o.inputs === inputs)?.move;
+				expect(mine ? [mine] : starters, why).toContain(next);
 			}
 			expect(
 				of(events, "hit").map((h) => h.move),

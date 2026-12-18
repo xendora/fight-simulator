@@ -38,6 +38,8 @@ export type SimEvent =
 			comboDamage: number;
 			/** Struck off a sprint: how much of the longest run it had behind it, 0 to 1 (see SPRINT). */
 			runUp?: number;
+			/** A strike landed too often lately: the share of its damage it did (left out: all of it; see DAMAGE.stale). */
+			force?: number;
 			/** A strike that ends its string: nothing follows it that its fighter has (see MoveDef.only). */
 			ender?: boolean;
 			/** It left them dazed on their feet (a clinch headbutt: see CLINCH). */

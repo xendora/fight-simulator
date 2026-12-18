@@ -16,6 +16,13 @@ export const DAMAGE = {
 	comboMinHits: 2,
 	/** Most of the victim's health one combo can take, bonus included. */
 	comboCap: 0.4,
+	/**
+	 * The same strike landed over and over loses its force: for each time it's already among the last `memory`
+	 * strikes its fighter landed, `each` of its damage goes, down to `least` of it. (One that lands several
+	 * times, like a flurry, counts once.) Any other strike still does all of its own. Doing less than
+	 * `shown` of it, it's shown to be: the number it leaves is grey, and the HUD says so now and then.
+	 */
+	stale: { memory: 8, each: 0.2, least: 0.4, shown: 0.7 },
 	/** Counter-hits (striking someone mid-wind-up, stunned or recovering). */
 	counter: 1.25,
 	/** Blocked: this share of the attack's damage still gets through. */
