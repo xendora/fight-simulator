@@ -593,6 +593,9 @@ test("the camera stays behind the player, and pushing forward goes at the oppone
 });
 
 test("a super hurl sends them through the city to the far wall, cracks it, and leaves them dazed", async ({ page }) => {
+	// (Across the city, up again and a new fight: some 25 seconds on the software renderer with nothing else running,
+	// so the default 30 was lost to anything else the machine was doing.)
+	test.setTimeout(90_000);
 	// In training the meter is always full.
 	await expect(page.locator(".hud-side.p1 .hud-super")).toHaveClass(/full/);
 	await closeIn(page);

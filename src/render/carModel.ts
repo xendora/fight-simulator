@@ -4,6 +4,7 @@ import {
 	materialClearcoat,
 	materialClearcoatRoughness,
 	materialColor,
+	materialEmissive,
 	materialMetalness,
 	materialRoughness,
 	mix,
@@ -13,16 +14,19 @@ import {
 	uniform,
 	vec3,
 	vec4,
+	vertexColor,
 } from "three/tsl";
 import * as THREE from "three/webgpu";
 import type { Vec3 } from "../sim/vec";
+import { bodyFor, type CarBody, carShapes } from "./carShapes";
 import { OVER_FIGHTERS } from "./heroRig";
 import { look, muted } from "./look";
 import { INKS, inked, outline } from "./outline";
 import { surfaceNodes } from "./surfaces";
 
 /**
- * A car drawn from simple shapes that shows its damage.
+ * A car (or a van) that shows its damage: one of five kinds (see
+ * `carShapes`), a body and a cabin with its glass set in it, and wheels.
  *
  * Damage builds up two ways. Each hit leaves a dent where it landed (the
  * nearest bodywork pushed in, more the harder the hit). And the car's
@@ -102,8 +106,16 @@ export const inThing = positionLocal.add(offset);
  */
 export function fromMaterial(key: string, fallback: THREE.Vector4): THREE.Node<"vec4"> {
 	return uniform(fallback.clone()).onObjectUpdate(({ object }) => {
-		const m = (object as THREE.Mesh | undefined)?.material as THREE.Material | undefined;
-		return (m?.userData[key] as THREE.Vector4 | undefined) ?? fallback;
+		const own = (object as THREE.Mesh | undefined)?.material as THREE.Material | THREE.Material[] | undefined;
+		// (A mesh drawn in several materials, a car's body in its paint, trim and lights: the one that keeps it.)
+		if (Array.isArray(own)) {
+			for (const m of own) {
+				const v = m.userData[key] as THREE.Vector4 | undefined;
+				if (v) return v;
+			}
+			return fallback;
+		}
+		return (own?.userData[key] as THREE.Vector4 | undefined) ?? fallback;
 	}) as unknown as THREE.Node<"vec4">;
 }
 
@@ -329,7 +341,17 @@ export class CarModel {
 	private readonly grime: THREE.Vector4 | null = null;
 	private readonly glass: THREE.MeshStandardNodeMaterial;
 	private readonly lights: THREE.MeshStandardNodeMaterial;
-	private readonly wheels: THREE.Mesh[] = [];
+	/** Bumpers, grille, seams, plates, rims: one material, each part's colour its vertices'. */
+	private readonly trim: THREE.MeshStandardNodeMaterial;
+	/** The four wheels, as one mesh: their shape as made, each vertex's wheel, and each wheel's middle. */
+	private readonly wheels: THREE.Mesh;
+	private readonly wheelBase: Float32Array;
+	private readonly wheelOf: Uint8Array;
+	private readonly wheelAt: THREE.Vector3[];
+	private readonly tyreSize: number;
+	private flat = false;
+	/** Which kind of car it is. */
+	readonly kind: CarBody;
 	private readonly shards: Shard[] = [];
 	private readonly puffs: Puff[] = [];
 	private readonly sparePuffs: THREE.Sprite[] = [];
@@ -344,15 +366,21 @@ export class CarModel {
 	/** On fire (wrecked, and about to blow up): flames pour off it. */
 	burning = false;
 
-	/** @param long a van: the cabin runs most of its length */
+	/**
+	 * @param long a van
+	 * @param body which kind of car (left out: by whether it's a van and its colour, as `bodyFor` has it)
+	 */
 	constructor(
 		color: number,
 		private readonly h: Vec3,
 		tyre: THREE.Material,
 		long = false,
+		body: CarBody = bodyFor(long, color),
 	) {
-		this.belt = h.y * 0.275;
-		this.roofTop = h.y * 1.02 + 0.03;
+		this.kind = body;
+		const shapes = carShapes(body, h);
+		this.belt = shapes.belt;
+		this.roofTop = shapes.roofTop;
 		this.pbr = look().shading === "pbr";
 		this.baseColor = this.pbr ? weatheredPaint(color) : new THREE.Color(color);
 		if (this.pbr) {
@@ -379,48 +407,26 @@ export class CarModel {
 				? new THREE.MeshStandardNodeMaterial({ map: plainGlass(), color: 0x9aa3aa, roughness: 0.07, metalness: 0.2 })
 				: new THREE.MeshStandardNodeMaterial({ map: plainGlass(), roughness: 0.15, metalness: 0.3 }),
 		);
-		this.lights = cutaway(
-			new THREE.MeshStandardNodeMaterial({ color: 0xfff4c2, emissive: 0xffe9a0, emissiveIntensity: 1.2 }),
-		);
+		// The lights: a headlight warm white, a tail light red (by their vertices' colours: one shader for both).
+		const lights = new THREE.MeshStandardNodeMaterial({ color: 0xfff4c2, emissive: 0xffe9a0, emissiveIntensity: 1.2 });
+		lights.colorNode = materialColor.mul(vertexColor());
+		lights.emissiveNode = materialEmissive.mul(vertexColor());
+		this.lights = cutaway(lights);
+		this.trim = cutaway(new THREE.MeshStandardNodeMaterial({ vertexColors: true, roughness: 0.5, metalness: 0.3 }));
 		this.root.add(this.body);
-		this.part(h.x * 2, h.y * 1.05, h.z * 2, [10, 5, 20], this.paint, false, -h.y * 0.25, 0);
-		const cabinLength = long ? 1.5 : 1.05;
-		const cabinAt = long ? -0.22 : -0.08;
-		this.part(
-			h.x * 1.78,
-			h.y * 0.8,
-			h.z * cabinLength,
-			[8, 5, 10],
-			long ? this.paint : this.glass,
-			true,
-			h.y * 0.62,
-			h.z * cabinAt,
-		);
-		this.part(h.x * 1.8, 0.06, h.z * (cabinLength - 0.05), [8, 1, 10], this.paint, true, h.y * 1.02, h.z * cabinAt);
-		if (long) {
-			// A van's windscreen and side windows, on the front of its box.
-			const screen = this.add(new THREE.Mesh(new THREE.BoxGeometry(h.x * 1.6, h.y * 0.5, 0.04), this.glass));
-			screen.position.set(0, h.y * 0.66, h.z * (cabinAt + cabinLength / 2) + 0.02);
-		}
-		for (const [sx, sz] of [
-			[1, 1],
-			[-1, 1],
-			[1, -1],
-			[-1, -1],
-		] as const) {
-			const wheel = this.add(new THREE.Mesh(new THREE.CylinderGeometry(0.36, 0.36, 0.26, 14), tyre));
-			const line = outline(wheel, 0.02);
-			if (line) {
-				line.material = CAR_INK;
-				line.userData.cut = this.clip;
-			}
-			wheel.rotation.z = Math.PI / 2;
-			wheel.position.set(sx * (h.x - 0.08), -h.y + 0.36, sz * h.z * 0.62);
-			this.wheels.push(wheel);
-		}
-		for (const sx of [1, -1]) {
-			const lamp = this.add(new THREE.Mesh(new THREE.BoxGeometry(0.3, 0.12, 0.05), this.lights));
-			lamp.position.set(sx * h.x * 0.6, -h.y * 0.05, h.z + 0.01);
+		// The body and the cabin, each dented as one piece (the glass and the lights with them).
+		this.panel(shapes.lower, [this.paint, this.trim, this.lights], false);
+		this.panel(shapes.cabin, [this.paint, this.glass, this.lights], true);
+		// The wheels, all four as one.
+		this.wheels = this.add(new THREE.Mesh(shapes.wheels, [tyre, this.trim]));
+		this.wheelBase = Float32Array.from((shapes.wheels.getAttribute("position") as THREE.BufferAttribute).array);
+		this.wheelOf = shapes.wheelOf;
+		this.wheelAt = shapes.wheelAt;
+		this.tyreSize = shapes.tyre;
+		const line = outline(this.wheels, 0.02);
+		if (line) {
+			line.material = CAR_INK;
+			line.userData.cut = this.clip;
 		}
 		// Where each piece sits in the car, from the ground under it (for the grime: see `inThing`).
 		for (const m of this.body.children) m.userData.offset = new THREE.Vector3(0, h.y, 0).add(m.position);
@@ -502,10 +508,7 @@ export class CarModel {
 		this.lights.emissiveIntensity = d >= 0.55 ? 0 : 1.2;
 		this.lights.color.set(d >= 0.55 ? 0x3a3a3a : 0xfff4c2);
 		// Flat tyres on a wreck.
-		for (const w of this.wheels) {
-			w.scale.set(1, wrecked ? 0.75 : 1, wrecked ? 1.15 : 1);
-			w.position.y = -this.h.y + (wrecked ? 0.27 : 0.36);
-		}
+		this.flatten(wrecked);
 		this.reshape();
 	}
 
@@ -716,39 +719,49 @@ export class CarModel {
 				pos.setXYZ(i, x, y, z);
 			}
 			pos.needsUpdate = true;
+			// (Its pieces' own points: smooth over the body's skin, sharp at a box's edges.)
 			p.mesh.geometry.computeVertexNormals();
 		}
 	}
 
-	/** A part of the bodywork: a box `length` long, its middle `at` along the car and `y` up it. */
-	private part(
-		width: number,
-		height: number,
-		length: number,
-		segments: readonly [number, number, number],
-		material: THREE.Material,
-		sags: boolean,
-		y: number,
-		at: number,
-	): void {
-		const geo = new THREE.BoxGeometry(width, height, length, segments[0], segments[1], segments[2]);
-		const mesh = this.add(new THREE.Mesh(geo, material));
-		mesh.position.set(0, y, at);
+	/**
+	 * A piece of the bodywork that dents: its shape (in the car's frame), the materials of its groups, and whether
+	 * it sags as the car is crushed. Placed at its own middle, so its dents can be worked out from its box.
+	 */
+	private panel(geo: THREE.BufferGeometry, materials: THREE.Material[], sags: boolean): void {
+		geo.computeBoundingBox();
+		const box = geo.boundingBox as THREE.Box3;
+		const mid = box.getCenter(new THREE.Vector3());
+		const size = box.getSize(new THREE.Vector3());
+		geo.translate(-mid.x, -mid.y, -mid.z);
+		const mesh = this.add(new THREE.Mesh(geo, materials));
+		mesh.position.copy(mid);
 		// Its ink outline shares the panel's own shape (so it dents with it), drawn a touch bigger.
 		if (inked()) {
 			const line = new THREE.Mesh(geo, CAR_INK);
-			line.scale.set(1 + 0.05 / width, 1 + 0.05 / height, 1 + 0.05 / length);
+			line.scale.set(1 + 0.05 / size.x, 1 + 0.05 / size.y, 1 + 0.05 / size.z);
 			line.userData.cut = this.clip;
 			mesh.add(line);
 		}
 		const base = Float32Array.from((geo.getAttribute("position") as THREE.BufferAttribute).array);
-		this.panels.push({
-			mesh,
-			base,
-			dent: new Float32Array(base.length),
-			half: new THREE.Vector3(width / 2, height / 2, length / 2),
-			sags,
-		});
+		this.panels.push({ mesh, base, dent: new Float32Array(base.length), half: size.multiplyScalar(0.5), sags });
+	}
+
+	/** The tyres flat (a wreck) or as they were: lower and wider where they meet the road. */
+	private flatten(flat: boolean): void {
+		if (flat === this.flat) return;
+		this.flat = flat;
+		const pos = this.wheels.geometry.getAttribute("position") as THREE.BufferAttribute;
+		const sink = flat ? this.tyreSize * 0.25 : 0;
+		for (let i = 0; i < pos.count; i++) {
+			const c = this.wheelAt[this.wheelOf[i] as number] as THREE.Vector3;
+			const x = this.wheelBase[i * 3] as number;
+			const y = (this.wheelBase[i * 3 + 1] as number) - c.y;
+			const z = (this.wheelBase[i * 3 + 2] as number) - c.z;
+			pos.setXYZ(i, x, c.y - sink + y * (flat ? 0.75 : 1), c.z + z * (flat ? 1.15 : 1));
+		}
+		pos.needsUpdate = true;
+		this.wheels.geometry.computeBoundingSphere();
 	}
 
 	private add(m: THREE.Mesh): THREE.Mesh {

@@ -125,11 +125,13 @@ export const LOOKS: Record<LookName, Look> = {
 		toneMapping: "aces",
 		// (Bright enough that what stands in shadow still reads: the shadows stay deep, not black.)
 		exposure: 1.3,
-		fill: { sky: 0x9fb0c8, ground: 0x3a322a, intensity: 1.0 },
+		// (The shaded side lifted, chosen from mock-ups on 2026-12-18: a third of the picture was near black, now
+		// about a seventh; the sunlit side hardly changes, and the shadows keep their depth.)
+		fill: { sky: 0x9fb0c8, ground: 0x3a322a, intensity: 1.45 },
 		// Low and hard, warm: long shadows across the street.
 		sun: { color: 0xffe2bd, intensity: 3.5, from: [24, 17, 6] },
-		// (Strong enough for wet ground, glass and paint to show the sky.)
-		environment: 1.1,
+		// (Strong enough for wet ground, glass and paint to show the sky; and it lifts the shade with the fill.)
+		environment: 1.4,
 		rim: { color: 0xd8e4ff, strength: 0.7 },
 		blowLight: true,
 		grade: {

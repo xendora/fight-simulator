@@ -33,7 +33,6 @@ import {
 	headShape,
 	hipsShape,
 	jointPad,
-	lensShape,
 	neckShape,
 	shinShape,
 	shoulderPad,
@@ -256,6 +255,9 @@ const OUT = new THREE.Vector3(0, 0, 1);
 
 /** How bright lit eyes are, at the most (well into the bloom). */
 const EYES = 7;
+/** The eyes as they always are, lit white through the cowl (a little into the bloom). */
+const EYE_WHITE = 0xeef3ff;
+const EYES_LIT = 1.2;
 
 /** A wound spreads no wider than this (metres from its middle). */
 const WOUND_MOST = 0.1;
@@ -349,8 +351,9 @@ export class HeroRig {
 	/** Light in the eyes: how bright (0: none), and of what colour. (Only uniforms change.) */
 	light(level: number, hex: number): void {
 		if (!this.lens) return;
-		this.lens.emissive.setHex(hex);
-		this.lens.emissiveIntensity = level * EYES;
+		// (Lit white as ever; a movie lights them in a colour of its own, brighter.)
+		this.lens.emissive.setHex(level > 0 ? hex : EYE_WHITE);
+		this.lens.emissiveIntensity = EYES_LIT + level * EYES;
 	}
 
 	private readonly wounds: THREE.Mesh[] = [];
@@ -584,12 +587,16 @@ export class HeroRig {
 		this.parts.chest?.add(emblem);
 
 		this.add("neck", neckShape(b), trunks);
-		// The head: a cowl over the skull, brow and eyes; the jaw bare. Dark lenses over the eyes.
-		this.add("head", headShape(), [secondary, skin]);
-		// (Smoked glass: dark, but it catches the sky.)
-		this.lens = asFighter(new THREE.MeshStandardNodeMaterial({ color: 0x46524f, roughness: 0.08, metalness: 0.85 }));
-		const lenses = new THREE.Mesh(lensShape(), this.lens);
-		this.parts.head?.add(lenses);
+		// The head: a cowl over the skull, brow and eyes, the eyes lit white; the jaw bare.
+		this.lens = asFighter(
+			new THREE.MeshStandardNodeMaterial({
+				color: EYE_WHITE,
+				emissive: EYE_WHITE,
+				emissiveIntensity: EYES_LIT,
+				roughness: 0.2,
+			}),
+		);
+		this.add("head", headShape(), [secondary, skin, this.lens]);
 
 		for (const [s, side] of [
 			["L", 1],

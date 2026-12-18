@@ -130,8 +130,63 @@ const scaleRings = (rings: Ring[], b: number): Ring[] =>
  * cylinder is, inside it: radius 0.15 to 0.2, depth 0.68 of that).
  */
 export function chestShape(b: number): THREE.BufferGeometry {
-	return loft(capped(scaleRings(CHEST, b), 0.002), 28);
+	return carved(loft(capped(scaleRings(CHEST, b), 0.002), 36), b, chestCarve, CHEST_Y);
 }
+
+/** The chest's height, bottom to top (its rings'), for the carving. */
+const CHEST_Y = [-0.182, 0.182] as const;
+
+/**
+ * How far in from the ribcage's surface the muscle under the suit shows (metres), at a point across it (`x`, of a
+ * standard build) and up it (`up`, 0 at its bottom, 1 at its top): the breastbone, the underside of each
+ * pectoral (curving up toward the arm), the ribs below them, the hollow under the collarbones.
+ */
+function chestCarve(x: number, up: number): number {
+	const ax = Math.abs(x);
+	const under = 0.3 + 0.9 * ax;
+	let inward = 0.02 * bump(ax, 0, 0.016) * smoothstep(0.15, 0.4, up);
+	inward += 0.024 * bump(up, under, 0.05) * smoothstep(0.16, 0.02, ax);
+	inward += 0.014 * smoothstep(under - 0.02, under - 0.25, up) * smoothstep(0.0, 0.05, ax);
+	inward += 0.01 * bump(up, 0.86, 0.05) * smoothstep(0.02, 0.06, ax);
+	return inward;
+}
+
+/** The abdomen in blocks: a line down the middle and two across, and the sides in from them. */
+function absCarve(x: number, up: number): number {
+	const ax = Math.abs(x);
+	let inward = 0;
+	for (const r of [0.35, 0.65]) inward += 0.016 * bump(up, r, 0.03) * smoothstep(0.12, 0.0, ax);
+	inward += 0.016 * bump(ax, 0, 0.012);
+	return inward + 0.01 * smoothstep(0.06, 0.14, ax);
+}
+
+/**
+ * A torso part with the muscle under the suit carved into its front: only ever in (toward its axis), so it stays
+ * inside the shape the clearance is set for. (`b` is the build: the carving goes by a standard one's widths.)
+ */
+function carved(
+	geo: THREE.BufferGeometry,
+	b: number,
+	carve: (x: number, up: number) => number,
+	span: readonly [number, number],
+): THREE.BufferGeometry {
+	const p = geo.getAttribute("position") as THREE.BufferAttribute;
+	for (let i = 0; i < p.count; i++) {
+		const x = p.getX(i);
+		const y = p.getY(i);
+		const z = p.getZ(i);
+		if (z <= 0) continue;
+		const up = (y - span[0]) / (span[1] - span[0]);
+		const inward = carve(x / b, up) * smoothstep(0, 0.05, z);
+		const len = Math.hypot(x, z) || 1;
+		p.setXYZ(i, x - (x / len) * inward, y, z - (z / len) * inward);
+	}
+	geo.computeVertexNormals();
+	return geo;
+}
+
+/** The waist's height, bottom to top. */
+const ABS_Y = [-0.102, 0.102] as const;
 
 /** The comic look's chest cylinder's radius at a height (its depth is 0.68 of it). */
 const chestRadius = (y: number) => 0.15 + (0.05 * (y + 0.18)) / 0.36;
@@ -200,7 +255,8 @@ export function emblemPatch(b: number, size: number, centreY: number): THREE.Buf
 	geo.setAttribute("uv", new THREE.Float32BufferAttribute(uvs, 2));
 	geo.setIndex(index);
 	geo.computeVertexNormals();
-	return geo;
+	// (On the chest as it's carved: printed on it, it follows the muscle under it.)
+	return carved(geo, b, chestCarve, CHEST_Y);
 }
 
 /** The waist: narrower than the ribcage, inside the comic look's waist cylinder (radius 0.15, depth 0.105). */
@@ -212,7 +268,7 @@ export function waistShape(b: number): THREE.BufferGeometry {
 		{ y: 0.05, w: 0.122, f: 0.095, k: 0.096, n: 2.3 },
 		{ y: 0.1, w: 0.128, f: 0.096, k: 0.098, n: 2.3 },
 	];
-	return loft(capped(scaleRings(rings, b), 0.002), 28);
+	return carved(loft(capped(scaleRings(rings, b), 0.002), 36), b, absCarve, ABS_Y);
 }
 
 /** The hips, in trunks: inside the comic look's flattened ball (0.17 across, 0.105 up, 0.122 deep). */
@@ -265,44 +321,56 @@ export function neckShape(b: number): THREE.BufferGeometry {
 /** Where the head reaches out to (the comic look's head is a ball of 0.12; clearance checks 0.125). */
 const HEAD_MOST = 0.123;
 
-/** A point on the head's surface, given a direction from its middle (x left, y up, z forward). */
+const smoothstep = (a: number, b: number, v: number) => {
+	const t = Math.min(1, Math.max(0, (v - a) / (b - a)));
+	return t * t * (3 - 2 * t);
+};
+const bump = (v: number, at: number, w: number) => Math.exp(-(((v - at) / w) ** 2));
+
+/**
+ * A point on the head's surface, given a direction from its middle (x left, y up, z forward): the skull, the jaw
+ * narrowing to the chin, and a face carved into it (never built out: it stays inside `HEAD_MOST`). The sockets
+ * set in under the brow, in either side of the nose and under the cheekbones, a line for the mouth, the temples in.
+ */
 function headPoint(dx: number, dy: number, dz: number, out: THREE.Vector3): THREE.Vector3 {
-	const smooth = (a: number, b: number, v: number) => {
-		const t = Math.min(1, Math.max(0, (v - a) / (b - a)));
-		return t * t * (3 - 2 * t);
-	};
-	let x = dx * 0.112;
-	let y = dy * 0.122;
-	let z = dz * 0.116;
-	const front = smooth(0.2, 0.8, dz);
-	const low = smooth(0, -0.7, dy);
+	let x = dx * 0.11;
+	const y = dy * 0.123;
+	let z = dz * 0.117;
+	const front = smoothstep(0.15, 0.75, dz);
+	const low = smoothstep(0.05, -0.75, dy);
 	// The skull a little fuller behind and above.
-	if (dz < 0) z *= 1 + 0.04 * -dz;
+	if (dz < 0) z *= 1 + 0.05 * -dz;
 	// The jaw: narrower toward the chin, the chin forward.
-	x *= 1 - 0.28 * low * smooth(-0.4, 0.6, dz);
-	z += 0.012 * front * low;
-	// Cheekbones and the brow, standing a little proud; eye sockets set in.
-	const brow = Math.exp(-(((dy - 0.22) / 0.1) ** 2)) * front;
-	const eyes = Math.exp(-(((dy - 0.08) / 0.08) ** 2) - ((Math.abs(dx) - 0.33) / 0.15) ** 2) * front;
-	const nose = Math.exp(-(((dy + 0.05) / 0.12) ** 2) - (dx / 0.1) ** 2) * front;
-	const bump = 0.008 * brow - 0.006 * eyes + 0.009 * nose;
+	x *= 1 - 0.3 * low * smoothstep(-0.3, 0.6, dz);
+	z += 0.006 * front * low;
+	const ax = Math.abs(dx);
+	let inward = 0.016 * bump(dy, 0.1, 0.075) * bump(ax, 0.32, 0.13) * front;
+	inward += 0.005 * bump(dy, -0.12, 0.1) * bump(ax, 0.24, 0.07) * front;
+	inward += 0.004 * bump(dy, -0.32, 0.08) * bump(ax, 0.5, 0.12) * front;
+	inward += 0.003 * bump(dy, -0.43, 0.02) * bump(ax, 0, 0.16) * front;
+	inward += 0.007 * bump(dy, 0.18, 0.12) * bump(ax, 0.72, 0.12);
 	const l = Math.hypot(dx, dy, dz) || 1;
-	x += (dx / l) * bump;
-	y += (dy / l) * bump;
-	z += (dz / l) * bump;
-	out.set(x, y, z);
+	out.set(x - (dx / l) * inward, y - (dy / l) * inward, z - (dz / l) * inward);
 	const r = out.length();
 	if (r > HEAD_MOST) out.multiplyScalar(HEAD_MOST / r);
 	return out;
 }
 
+/** Is a direction from the head's middle in one of the eyes (they light), or in the bare face (below the mask)? */
+function faceAt(dx: number, dy: number, dz: number): "eye" | "bare" | "mask" {
+	if ((dy - 0.1) ** 2 / 0.05 ** 2 + (Math.abs(dx) - 0.33) ** 2 / 0.11 ** 2 < 1 && dz > 0.6) return "eye";
+	if (dz > 0.35 && dy < -0.05 && dy > -0.62 && Math.abs(dx) < 0.62) return "bare";
+	return "mask";
+}
+
 /**
- * A head under a cowl: the mask over the skull, brow and eyes, the jaw and
- * mouth bare. Two groups: 0 the mask, 1 the skin.
+ * A head under a cowl: the mask over the skull, brow and eyes, its eyes lit white, the jaw and mouth bare.
+ * Three groups: 0 the mask, 1 the skin, 2 the eyes (chosen a quad at a time by its middle's direction, so each
+ * edge runs along the mesh's own lines).
  */
 export function headShape(): THREE.BufferGeometry {
-	const segs = 30;
-	const rows = 22;
+	const segs = 48;
+	const rows = 36;
 	const pos: number[] = [];
 	const uvs: number[] = [];
 	const p = new THREE.Vector3();
@@ -315,26 +383,24 @@ export function headShape(): THREE.BufferGeometry {
 			uvs.push((c / segs) * 0.72, (1 - r / rows) * 0.36);
 		}
 	}
-	const mask: number[] = [];
-	const skin: number[] = [];
+	const groups: Record<"mask" | "bare" | "eye", number[]> = { mask: [], bare: [], eye: [] };
 	for (let r = 0; r < rows; r++) {
 		for (let c = 0; c < segs; c++) {
 			const a = r * (segs + 1) + c;
 			const d = a + segs + 1;
-			// Bare: the face below the nose and above the chin, in front of the ears. (Decided a quad at a
-			// time, by its middle's direction, so the mask's edge runs along the mesh's own lines.)
 			const phi = ((r + 0.5) / rows) * Math.PI;
 			const t = ((c + 0.5) / segs) * Math.PI * 2;
-			const bare = Math.abs(t - Math.PI / 2) < 1.05 && phi > Math.PI * 0.545 && phi < Math.PI * 0.84;
-			(bare ? skin : mask).push(a, a + 1, d, a + 1, d + 1, d);
+			const which = faceAt(Math.sin(phi) * Math.cos(t), Math.cos(phi), Math.sin(phi) * Math.sin(t));
+			groups[which].push(a, a + 1, d, a + 1, d + 1, d);
 		}
 	}
 	const geo = new THREE.BufferGeometry();
 	geo.setAttribute("position", new THREE.Float32BufferAttribute(pos, 3));
 	geo.setAttribute("uv", new THREE.Float32BufferAttribute(uvs, 2));
-	geo.setIndex([...mask, ...skin]);
-	geo.addGroup(0, mask.length, 0);
-	geo.addGroup(mask.length, skin.length, 1);
+	geo.setIndex([...groups.mask, ...groups.bare, ...groups.eye]);
+	geo.addGroup(0, groups.mask.length, 0);
+	geo.addGroup(groups.mask.length, groups.bare.length, 1);
+	geo.addGroup(groups.mask.length + groups.bare.length, groups.eye.length, 2);
 	geo.computeVertexNormals();
 	// (The seam, and the poles: one normal for every copy of a point.)
 	const nor = geo.getAttribute("normal") as THREE.BufferAttribute;
@@ -352,27 +418,6 @@ export function headShape(): THREE.BufferGeometry {
 		nor.setXYZ(row + segs, x / l, y / l, z / l);
 	}
 	return geo;
-}
-
-/** The two lenses over the eyes (the left one at +x), on the mask's surface. */
-export function lensShape(): THREE.BufferGeometry {
-	const parts: THREE.BufferGeometry[] = [];
-	const p = new THREE.Vector3();
-	for (const side of [-1, 1]) {
-		const lens = new THREE.SphereGeometry(1, 14, 8);
-		lens.scale(0.024, 0.012, 0.008);
-		lens.rotateZ(side * -0.22);
-		// Where the eye is, on the surface: tipped to face out along it.
-		const dir = new THREE.Vector3(side * 0.34, 0.09, 0.94).normalize();
-		headPoint(dir.x, dir.y, dir.z, p);
-		const q = new THREE.Quaternion().setFromUnitVectors(new THREE.Vector3(0, 0, 1), dir);
-		lens.applyQuaternion(q);
-		// (Its back half sunk into the mask, its face standing proud of it.)
-		p.addScaledVector(dir, 0.001);
-		lens.translate(p.x, p.y, p.z);
-		parts.push(lens);
-	}
-	return merge(parts);
 }
 
 /** The deltoid under a shoulder pad (inside the comic look's shoulder ball, 0.075). */
