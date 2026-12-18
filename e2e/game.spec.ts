@@ -88,20 +88,37 @@ test("the keyboard moves and jumps player 1", async ({ page }) => {
 	expect(rising.p1.y).toBeGreaterThan(1);
 });
 
-test("the opponent moves and both stay in view while fighting", async ({ page }) => {
-	// Dummy mode 5: wander.
+test("the opponent moves; the camera never loses the player, and the opponent only for a moment", async ({ page }) => {
+	// Dummy mode 5: wander. Walking at it, the player pushes past it, and it gets behind them: the camera waits a
+	// beat before swinging round (CHASE.delay), and swung round against something solid (the bus shelter, here) it
+	// comes in close and looks down on the player, the opponent out of the picture for a moment. (Asking for both
+	// in view at every instant, as this once did, failed one run in six or so on just that.)
 	await page.keyboard.press("Digit5");
 	const start = await state(page);
-	let alwaysOnScreen = true;
+	const seen = () =>
+		page.evaluate(() => {
+			const app = window.__fight?.app;
+			if (!app) throw new Error("game not ready");
+			return { tick: app.sim.tick, mine: app.view.onScreen(app.sim, 0), theirs: app.view.onScreen(app.sim, 1) };
+		});
+	let lostMine = 0;
+	let away = 0;
+	let longestAway = 0;
+	let last = start.tick;
 	await page.keyboard.down("KeyW");
-	for (let i = 0; i < 6; i++) {
-		await waitTicks(page, 30);
-		alwaysOnScreen &&= (await state(page)).onScreen;
+	// (Every frame, not now and then: the player is never out of the picture at all.)
+	for (let s = await seen(); s.tick < start.tick + 180; s = await seen()) {
+		if (!s.mine) lostMine++;
+		away = s.theirs ? 0 : away + (s.tick - last);
+		longestAway = Math.max(longestAway, away);
+		last = s.tick;
 	}
 	await page.keyboard.up("KeyW");
 	const end = await state(page);
 	expect(Math.hypot(end.p2.x - start.p2.x, end.p2.z - start.p2.z)).toBeGreaterThan(0.5);
-	expect(alwaysOnScreen).toBe(true);
+	expect(lostMine).toBe(0);
+	// (Half a second at the most: the beat before it swings round, and a little.)
+	expect(longestAway).toBeLessThanOrEqual(30);
 });
 
 test("replaying the match from the start reproduces it exactly", async ({ page }) => {

@@ -1373,17 +1373,21 @@ export class GameView {
 
 	/** Is every fighter's head and feet inside the frame? Used by tests and the debug readout. */
 	fightersOnScreen(sim: Sim): boolean {
+		return this.fighters.every((_, i) => this.onScreen(sim, i));
+	}
+
+	/** Is this fighter in the picture, feet and head? */
+	onScreen(sim: Sim, i: number): boolean {
+		const view = this.fighters[i];
+		const def = sim.fighters[i]?.def;
+		if (!view || !def) return false;
 		this.camera.updateMatrixWorld();
-		return this.fighters.every((view, i) => {
-			const def = sim.fighters[i]?.def;
-			if (!def) return false;
-			return [0, 2 * centreOffset(def)].every((dy) => {
-				const p = this.scratch
-					.copy(view.root.position)
-					.setY(view.root.position.y + dy)
-					.project(this.camera);
-				return Math.abs(p.x) <= 1 && Math.abs(p.y) <= 1 && p.z < 1;
-			});
+		return [0, 2 * centreOffset(def)].every((dy) => {
+			const p = this.scratch
+				.copy(view.root.position)
+				.setY(view.root.position.y + dy)
+				.project(this.camera);
+			return Math.abs(p.x) <= 1 && Math.abs(p.y) <= 1 && p.z < 1;
 		});
 	}
 }
