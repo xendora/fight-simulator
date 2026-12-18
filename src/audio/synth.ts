@@ -1,3 +1,5 @@
+import type { StrikePart } from "../content/moves";
+
 /**
  * Every sound in the game, generated: no sound files. Each recipe builds a
  * short graph of oscillators and filtered noise on whatever audio context
@@ -17,6 +19,37 @@ export const CENTRE: Voice = { pan: 0, level: 1 };
 export type Material = "metal" | "wood" | "concrete" | "glass";
 
 const rand = (lo: number, hi: number) => lo + Math.random() * (hi - lo);
+/** A number a little off what it is, by up to a share of it either way. */
+const vary = (x: number, by: number) => x * (1 + (Math.random() * 2 - 1) * by);
+
+/**
+ * What lands, as a hit sounds: the band its smack is in (Hz) and how sharp that is (Q), the
+ * body's thump under it (Hz, at its lightest), how much crack it has over it, and how long it
+ * rings on (against a fist's). A fist is sharp, an elbow bonier, a foot lower and longer, a knee
+ * or a head dull, a shoulder mostly the weight behind it.
+ */
+const STRIKERS: Record<StrikePart, { band: number; q: number; thump: number; crack: number; length: number }> = {
+	fist: { band: 1350, q: 0.9, thump: 170, crack: 1, length: 1 },
+	elbow: { band: 1800, q: 1.4, thump: 185, crack: 1.25, length: 0.8 },
+	foot: { band: 820, q: 0.8, thump: 150, crack: 0.75, length: 1.25 },
+	knee: { band: 620, q: 1.1, thump: 125, crack: 0.35, length: 1.1 },
+	head: { band: 520, q: 1.2, thump: 115, crack: 0.2, length: 1.2 },
+	shoulder: { band: 430, q: 0.9, thump: 105, crack: 0.1, length: 1.35 },
+};
+
+/** The crowd's voices, against how they were first made: a full cheer some 9 dB under a jab, not 17. */
+const CROWD_LOUD = 2.5;
+
+/** How a blow lands, for its sound (see `Synth.hit`). */
+export interface HitHow {
+	/** What landed (a fist, unless it says). */
+	part?: StrikePart;
+	/** A counter-hit: a sting over it. */
+	counter?: boolean;
+	/** How heavy the one who threw it is, 0 (the lightest) to 1, and the one it landed on: heavier is lower. */
+	weight?: number;
+	body?: number;
+}
 
 export class Synth {
 	private readonly noise: AudioBuffer;
@@ -155,21 +188,48 @@ export class Synth {
 		});
 	}
 
-	/** A blow landing on a body. Strength 0..1: light taps to bone-shaking; a counter adds a sting. */
-	hit(v: Voice, strength: number, counter = false, kick = false): void {
-		const to = this.at(v);
+	/**
+	 * A blow landing on a body: the thump of the body taking it, the smack of the contact, and, the
+	 * harder it was (strength 0..1), a crack over it and a boom under. What landed sets the smack's
+	 * band and how much crack it has (see STRIKERS); a heavier striker, and a heavier body, sound lower.
+	 * And no two are alike: each is pitched, filtered and timed a little differently, and now and then
+	 * has a second, higher smack in it. (Two jabs that differed only in their noise were heard as one
+	 * sound played over and over, a hundred times a minute.)
+	 */
+	hit(v: Voice, strength: number, how: HitHow = {}): void {
+		// (A heavier striker lands louder too.)
+		const to = this.at({ pan: v.pan, level: v.level * (1 + 0.15 * (how.weight ?? 0)) });
 		const s = Math.max(0.1, Math.min(1, strength));
+		const k = STRIKERS[how.part ?? "fist"];
+		const lower = 1 - 0.3 * (how.weight ?? 0) - 0.15 * (how.body ?? 0);
+		const long = vary(k.length, 0.12);
 		// The thump of the body taking it.
-		this.tone(to, "sine", 170 - 70 * s, 42, 0.3 + 0.6 * s, 0.11 + 0.12 * s);
-		// The smack of the contact.
-		this.burst(to, "bandpass", kick ? 800 : 1300, 0.3 + 0.35 * s, 0.045 + 0.04 * s, { q: 0.9 });
-		if (s > 0.45) this.burst(to, "highpass", 3200, 0.22 * s, 0.03);
+		this.tone(
+			to,
+			"sine",
+			vary((k.thump - 70 * s) * lower, 0.1),
+			vary(42, 0.1),
+			vary(0.3 + 0.6 * s, 0.1),
+			(0.11 + 0.12 * s) * long,
+		);
+		// The smack of the contact (a hair after the thump, or before it), and half the time a second, higher one.
+		const band = vary(k.band, 0.15) * (0.85 + 0.15 * lower);
+		const late = rand(0, 0.007);
+		const smack = vary(0.3 + 0.35 * s, 0.12);
+		this.burst(to, "bandpass", band, smack, (0.045 + 0.04 * s) * long, { q: vary(k.q, 0.25), delay: late });
+		if (Math.random() < 0.5)
+			this.burst(to, "bandpass", band * rand(1.7, 2.4), smack * rand(0.3, 0.55), (0.03 + 0.02 * s) * long, {
+				q: rand(1.5, 3),
+				delay: late + rand(0.002, 0.01),
+			});
+		// The crack over it.
+		if (s > 0.35) this.burst(to, "highpass", vary(3200, 0.2), 0.22 * s * k.crack * vary(1, 0.2), vary(0.03, 0.25));
 		if (s > 0.7) {
 			// The big ones: a low boom under it, and a crunch.
-			this.tone(to, "sine", 70, 28, 0.55 * s, 0.34);
-			this.burst(to, "lowpass", 500, 0.3 * s, 0.16);
+			this.tone(to, "sine", vary(70, 0.1) * lower, 28, 0.55 * s, vary(0.34, 0.15));
+			this.burst(to, "lowpass", vary(500, 0.2), 0.3 * s, vary(0.16, 0.2));
 		}
-		if (counter) this.tone(to, "square", 340, 150, 0.1, 0.13);
+		if (how.counter) this.tone(to, "square", vary(340, 0.08), 150, 0.1, 0.13);
 	}
 
 	/** The weight under a blow late in a fight (see HEAT): a drop into the sub, and the ground shaking with it. `power` 0..1. */
@@ -209,7 +269,7 @@ export class Synth {
 		const to = this.at(v);
 		this.burst(to, "lowpass", 1600, 0.5, 0.2);
 		this.tone(to, "sawtooth", 220, 60, 0.25, 0.25);
-		this.hit(v, 0.9, true);
+		this.hit(v, 0.9, { counter: true });
 	}
 
 	/** Hands closing on a body. */
@@ -304,6 +364,112 @@ export class Synth {
 		this.tone(to, "sine", 95, 26, 0.9, 1.1);
 		this.burst(to, "lowpass", 600, 0.5, 0.6);
 		this.burst(to, "highpass", 2500, 0.3, 0.08);
+	}
+
+	// ── The crowd ──────────────────────────────────────────────────────
+
+	/**
+	 * A voice: a buzz at `f0` (a sawtooth, as vocal folds are) through the
+	 * mouth's two resonances, `formant` and a second higher one, rising a
+	 * little and falling away over `dur` (`glide`: how far, a share of f0),
+	 * with a shake in it (`vibrato`, a share of f0, at about 6 a second).
+	 */
+	private voice(
+		to: AudioNode,
+		f0: number,
+		formant: number,
+		peak: number,
+		dur: number,
+		delay: number,
+		glide: number,
+		vibrato: number,
+	): void {
+		const ctx = this.ctx;
+		const t = ctx.currentTime + this.when + delay;
+		const o = ctx.createOscillator();
+		o.type = "sawtooth";
+		o.frequency.setValueAtTime(f0, t);
+		o.frequency.linearRampToValueAtTime(f0 * (1 + glide * 0.4), t + dur * 0.3);
+		o.frequency.exponentialRampToValueAtTime(Math.max(40, f0 * (1 - glide)), t + dur);
+		if (vibrato > 0) {
+			const lfo = ctx.createOscillator();
+			lfo.frequency.value = rand(5, 7.5);
+			const depth = ctx.createGain();
+			depth.gain.value = f0 * vibrato;
+			lfo.connect(depth).connect(o.frequency);
+			lfo.start(t);
+			lfo.stop(t + dur + 0.03);
+		}
+		const g = ctx.createGain();
+		g.gain.setValueAtTime(0.0001, t);
+		g.gain.exponentialRampToValueAtTime(Math.max(0.0002, peak), t + Math.min(0.06, dur * 0.25));
+		g.gain.setValueAtTime(Math.max(0.0002, peak), t + dur * 0.55);
+		g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+		for (const [f, q, share] of [
+			[formant, 5, 1],
+			[formant * rand(2.2, 2.8), 7, 0.45],
+		] as const) {
+			const bp = ctx.createBiquadFilter();
+			bp.type = "bandpass";
+			bp.frequency.value = f;
+			bp.Q.value = q;
+			const part = ctx.createGain();
+			part.gain.value = share;
+			o.connect(bp).connect(part).connect(g);
+		}
+		g.connect(to);
+		o.start(t);
+		o.stop(t + dur + 0.03);
+	}
+
+	/**
+	 * Those watching who are on a side, cheering a blow landed: a few voices
+	 * shouting, each its own pitch and when, over the wash of a crowd's
+	 * noise. `size` 0..1: how many.
+	 */
+	cheer(v: Voice, size: number): void {
+		const to = this.at(v);
+		const z = Math.max(0, Math.min(1, size));
+		const long = rand(0.8, 1.3);
+		const L = CROWD_LOUD;
+		this.burst(to, "bandpass", rand(800, 1000), (0.06 + 0.16 * z) * L, long, { q: 0.8, attack: 0.08 });
+		this.burst(to, "bandpass", rand(2100, 2600), (0.03 + 0.08 * z) * L, long * 0.8, { q: 1.2, attack: 0.1 });
+		const voices = 2 + Math.round(6 * z);
+		for (let i = 0; i < voices; i++) {
+			const f0 = rand(170, 420);
+			this.voice(to, f0, rand(650, 1100), rand(0.025, 0.05) * L, rand(0.35, 0.9), rand(0, 0.3), rand(0.1, 0.25), 0.02);
+		}
+	}
+
+	/** A heavy blow, seen by those watching: an "ooh" from them, drawn in and let go. `size` 0..1: how many. */
+	gasp(v: Voice, size: number): void {
+		const to = this.at(v);
+		const z = Math.max(0, Math.min(1, size));
+		const L = CROWD_LOUD;
+		this.burst(to, "bandpass", 1300, (0.04 + 0.08 * z) * L, 0.18, { q: 1, sweepTo: 2100, attack: 0.08 });
+		const voices = 2 + Math.round(5 * z);
+		for (let i = 0; i < voices; i++) {
+			const f0 = rand(130, 260);
+			this.voice(
+				to,
+				f0,
+				rand(330, 460),
+				rand(0.03, 0.055) * L,
+				rand(0.4, 0.75),
+				rand(0.05, 0.2),
+				rand(0.05, 0.15),
+				0.015,
+			);
+		}
+	}
+
+	/** One person screaming: high, shaking, rising and falling away. */
+	scream(v: Voice): void {
+		const to = this.at(v);
+		const dur = rand(0.4, 0.85);
+		const L = CROWD_LOUD;
+		this.voice(to, rand(450, 900), rand(1000, 1450), rand(0.04, 0.07) * L, dur, 0, rand(0.15, 0.3), rand(0.025, 0.04));
+		this.burst(to, "bandpass", rand(2300, 2900), 0.03 * L, dur * 0.8, { q: 2, attack: 0.03 });
 	}
 
 	// ── The city ───────────────────────────────────────────────────────

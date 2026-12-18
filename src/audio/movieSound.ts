@@ -156,7 +156,7 @@ export class MovieSound {
 				case "hit": {
 					if (e.damage <= 0 && e.move === "superHurl") break;
 					if (this.style === "exchange" && e.strength < 0.6 && !e.ender) {
-						s.hit(locate(e.point), 0.35 + e.strength * 0.6, e.counter);
+						s.hit(locate(e.point), 0.35 + e.strength * 0.6, { counter: e.counter });
 						s.crack(locate(e.point), e.strength);
 						break;
 					}

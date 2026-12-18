@@ -1,5 +1,6 @@
 import { App } from "./app";
 import { Sfx } from "./audio/sfx";
+import { MUSIC_LEVELS } from "./audio/tracks";
 import { DIFFICULTIES } from "./content/ai";
 import { SCENES, type Scene, sceneById } from "./content/scenes";
 import type { BenchOptions } from "./dev/bench";
@@ -161,6 +162,9 @@ export async function startGame(progress: (done: number, doing: string) => void)
 	app.settings.flashes = flashes ? flashes === "on" : !matchMedia("(prefers-reduced-motion: reduce)").matches;
 	/** What the match was last heard doing, so each call sounds once. */
 	let heard = "";
+	/** The match (or movie) the music is playing for, and which piece of music that is. */
+	let musicFor: unknown = null;
+	let piece = -1;
 	const help = element("help");
 	const devHelp = help.querySelector<HTMLElement>(".help-dev") ?? help;
 	const stats = element("stats");
@@ -200,11 +204,25 @@ export async function startGame(progress: (done: number, doing: string) => void)
 		sfx.musicLevel = app.settings.musicVolume;
 		const movie = app.movie;
 		const playing = m !== null && m.phase === "fight";
+		// The music carries on through a match: quieter between rounds, then building again with the fight. A new
+		// match (or movie) is a new piece, on the next of the tracks.
+		const owner = m ?? movie;
+		if (owner !== musicFor) {
+			musicFor = owner;
+			if (owner) piece++;
+		}
+		const between = m !== null && (m.phase === "intro" || m.phase === "roundOver");
 		// (A duel's sound is its own: no music with a beat.)
 		const style = movie?.scene.style ?? "action";
 		const watching = movie !== null && movie.koAt === null && style === "action";
 		sfx.heat = app.heat.level;
-		sfx.setMusic((playing || watching) && !app.settings.paused, tense || movie?.play.finishing ? 1 : app.heat.level);
+		// (In a fight it starts out driving and builds with the heat; between rounds, only the chords and a soft kick.)
+		const intensity = between
+			? MUSIC_LEVELS.between
+			: tense || movie?.play.finishing
+				? 1
+				: MUSIC_LEVELS.floor + (1 - MUSIC_LEVELS.floor) * app.heat.level;
+		sfx.setMusic((playing || between || watching) && !app.settings.paused, intensity, piece);
 		sfx.setMovie(movie ? style : null);
 		if (movie && !app.settings.paused)
 			sfx.movieFrame({
