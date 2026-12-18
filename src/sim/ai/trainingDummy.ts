@@ -10,8 +10,12 @@ import { Rng } from "../rng";
 import { DRIVE_REACH, dashTo, Hands, type SpringThen, type StringPools, type Surroundings, stringsFor } from "./hands";
 import { PlaceholderBot } from "./placeholderBot";
 
-export type DummyMode = "stand" | "block" | "parry" | "attack" | "wander";
+export type DummyMode = "stand" | "block" | "parry" | "attack" | "wander" | "jab";
+/** The modes training's number keys choose between (`jab` is the guided first fight's own). */
 export const DUMMY_MODES: readonly DummyMode[] = ["stand", "block", "parry", "attack", "wander"];
+
+/** Jab mode: how near it walks up (metres between the two), and ticks between its punches. */
+const JAB = { near: 1.3, every: 120 } as const;
 
 /** A running strike is started from further off than this (just outside any string's reach): see `Hands.runNear`. */
 const RUN_NEAR = 3.4;
@@ -59,6 +63,9 @@ export const GRAB_RANGE = 1.5;
  *   or rolls out of it or springs straight up; and now and then it parries
  *   or ducks one of your strikes
  * - wander: the old placeholder bot
+ * - jab: walks up to arm's length and throws one punch every two seconds,
+ *   and nothing else: something to learn to block, parry and dodge against
+ *   (the guided first fight's: see LESSONS)
  *
  * Unlike the AI opponent it sees everything at once and follows simple
  * routines: it's for practising against, not for a fight.
@@ -112,6 +119,9 @@ export class TrainingDummy {
 	private chased: FighterState["action"] | null = null;
 	private chases = 0;
 
+	/** Jab mode: ticks before its next punch. */
+	private jabIn: number = JAB.every;
+
 	/** With the place to look round (`world`), it can find a building's wall to run up. */
 	constructor(
 		seed: number,
@@ -135,7 +145,20 @@ export class TrainingDummy {
 				return this.attack(self, other, props);
 			case "wander":
 				return this.wanderer.think(self, other);
+			case "jab":
+				return this.jab(self, other);
 		}
+	}
+
+	private jab(self: Readonly<FighterState>, other: Readonly<FighterState>): InputFrame {
+		if (self.action.kind !== "free") return NEUTRAL;
+		const dx = other.pos.x - self.pos.x;
+		const dz = other.pos.z - self.pos.z;
+		const d = Math.hypot(dx, dz);
+		if (d > JAB.near + 0.4) return makeInput(dx / d, dz / d, 0);
+		if (--this.jabIn > 0) return NEUTRAL;
+		this.jabIn = JAB.every;
+		return makeInput(0, 0, Button.Punch);
 	}
 
 	private parry(self: Readonly<FighterState>, other: Readonly<FighterState>): InputFrame {

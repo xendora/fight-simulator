@@ -4,6 +4,7 @@ import { DIFFICULTIES } from "./content/ai";
 import { SCENES, type Scene, sceneById } from "./content/scenes";
 import type { BenchOptions } from "./dev/bench";
 import { StatsOverlay } from "./dev/statsOverlay";
+import { boundTo, loadKeys } from "./input/keyboard";
 import { Keeper } from "./progress/keeper";
 import { browserStore, readSetting } from "./progress/profile";
 import { GameView } from "./render/gameView";
@@ -137,15 +138,23 @@ export async function startGame(progress: (done: number, doing: string) => void)
 	);
 	menu.keeper = keeper;
 	const progressHud = new ProgressHud(element("hud"), app, keeper);
-	menu.onMoveList = () => hud.toggleMoveList();
 	menu.onSound = (what) => sfx.ui(what);
 	menu.onQuality = () => {
 		const q = app.settings.quality;
 		view.setQuality(QUALITIES[q === "auto" ? auto.level : q]);
 	};
-	// Sound choices are remembered between visits.
-	app.settings.sound = readSetting(store, "fight.sound") !== "off";
-	app.settings.music = readSetting(store, "fight.music") !== "off";
+	// How loud the sound and the music are, remembered between visits. (They were once only on or off.)
+	const level = (key: string, was: string): number => {
+		const v = Number(readSetting(store, key) ?? Number.NaN);
+		if (Number.isFinite(v)) return Math.min(1, Math.max(0, v));
+		return readSetting(store, was) === "off" ? 0 : 1;
+	};
+	app.settings.soundVolume = level("fight.soundVolume", "fight.sound");
+	app.settings.musicVolume = level("fight.musicVolume", "fight.music");
+	// The keys, as the player set them on a visit before (if they did).
+	loadKeys(readSetting(store, "fight.keys"));
+	// The developer's readouts in training, if asked for.
+	app.settings.showStats = params.has("debug");
 	app.settings.camera = readSetting(store, "fight.camera") === "side" ? "side" : "chase";
 	// Impact flashes: the player's choice, otherwise on unless their system asks for less motion.
 	const flashes = readSetting(store, "fight.flashes");
@@ -153,6 +162,7 @@ export async function startGame(progress: (done: number, doing: string) => void)
 	/** What the match was last heard doing, so each call sounds once. */
 	let heard = "";
 	const help = element("help");
+	const devHelp = help.querySelector<HTMLElement>(".help-dev") ?? help;
 	const stats = element("stats");
 	let lastFrame = 0;
 	/** Real seconds the last frame took (a film's own, while one's made). */
@@ -184,8 +194,10 @@ export async function startGame(progress: (done: number, doing: string) => void)
 			(m.wins[0] + m.wins[1] >= 2 ||
 				app.sim.fighters.some((f) => f.hp < f.def.maxHp * 0.3) ||
 				(app.timeLeft ?? 99) <= 15);
-		sfx.soundOn = app.settings.sound;
-		sfx.musicOn = app.settings.music;
+		sfx.soundOn = app.settings.soundVolume > 0;
+		sfx.musicOn = app.settings.musicVolume > 0;
+		sfx.soundLevel = app.settings.soundVolume;
+		sfx.musicLevel = app.settings.musicVolume;
 		const movie = app.movie;
 		const playing = m !== null && m.phase === "fight";
 		// (A duel's sound is its own: no music with a beat.)
@@ -204,11 +216,12 @@ export async function startGame(progress: (done: number, doing: string) => void)
 				blades: [view.blades.armed(0), view.blades.armed(1)],
 			});
 		sfx.update(app.sim, gameDt, locate);
-		// The key reminders and the debug readout belong to training.
+		// What the dummy can be told belongs to training; so do the developer's readouts, if asked for.
 		const training = app.mode === "training";
 		if (help.hidden === training) help.hidden = !training;
 		const showStats = training && app.settings.showStats;
 		if (stats.hidden === showStats) stats.hidden = !showStats;
+		if (devHelp.hidden === app.settings.showStats) devHelp.hidden = !app.settings.showStats;
 	});
 	// The dev panel is only fetched if it's asked for.
 	let panel: Promise<{ show(show?: boolean): unknown; _hidden: boolean }> | null = null;
@@ -230,8 +243,8 @@ export async function startGame(progress: (done: number, doing: string) => void)
 		}
 		if (menu.open) return;
 		if (e.code === "KeyM") hud.toggleMoveList();
-		// Everything else here is a debug key, for training only.
-		if (app.mode !== "training") return;
+		// Everything else here is a debug key, for training only, and only if the player hasn't given it to a move.
+		if (app.mode !== "training" || boundTo(e.code) !== null) return;
 		if (e.code === "Backquote") void togglePanel();
 		else if (e.code === "KeyP") s.paused = !s.paused;
 		// (Not N, which it was: N is the thunderclap.)

@@ -1,6 +1,8 @@
 import type { App } from "../app";
+import { LESSONS } from "../content/lessons";
 import { MOVES, type MoveId } from "../content/moves";
 import { rankName } from "../content/score";
+import { type Action, keyFor, keysOf, keysVersion, moveKeys } from "../input/keyboard";
 import type { Keeper } from "../progress/keeper";
 import { trialId, trialsFor } from "../progress/trial";
 import { look } from "../render/look";
@@ -15,7 +17,8 @@ const CARD_AFTER = 1.7;
 export const points = (n: number) => Math.round(n).toLocaleString("en");
 
 /** A string's buttons as the keyboard has them (P is J). */
-export const keysOf = (inputs: string) => inputs.replace(/P/g, "J");
+/** A string's presses as the keys that make them (the keys in use: see `KEYS`). */
+export { keysOf };
 
 /**
  * The HUD's share of the player's progress: the score and style rank while
@@ -31,6 +34,9 @@ export class ProgressHud {
 	private readonly toast: HTMLElement;
 	private readonly card: HTMLElement;
 	private readonly trial: HTMLElement;
+	/** The guided first fight's panel: the lesson, what to press, and how much of it is done. */
+	private readonly lesson: HTMLElement;
+	private lessonKey = "";
 	private shown = 0;
 	private shownRank = -1;
 	private toastTimer = 0;
@@ -60,6 +66,7 @@ export class ProgressHud {
 		this.toast = add(`<div class="hud-toast"></div>`);
 		this.card = add(`<div class="hud-card" hidden></div>`);
 		this.trial = add(`<div class="hud-trial" hidden></div>`);
+		this.lesson = add(`<div class="hud-lesson" hidden></div>`);
 		app.restartListeners.push(() => this.reset());
 		app.eventListeners.push((events) => this.handle(events));
 	}
@@ -70,6 +77,7 @@ export class ProgressHud {
 		this.toastTimer = 0;
 		this.toast.classList.remove("show");
 		this.trialKey = "";
+		this.lessonKey = "";
 	}
 
 	private handle(events: readonly SimEvent[]): void {
@@ -126,6 +134,7 @@ export class ProgressHud {
 		}
 		this.roundCard();
 		this.trialPanel();
+		this.lessonPanel();
 	}
 
 	/** Between rounds: what the round came to. */
@@ -150,6 +159,39 @@ export class ProgressHud {
 		this.card.innerHTML = `<h3>Round ${m.round}</h3><b>${points(s.score)}</b><em>${
 			s.bestRank > 0 ? rankName(s.bestRank) : "no style rank"
 		}</em><table>${rows}</table>`;
+	}
+
+	/**
+	 * The guided first fight: which lesson, what to do (its keys as they're set), how much of it is done,
+	 * and a tick when it is.
+	 */
+	private lessonPanel(): void {
+		const run = this.app.lesson;
+		const lesson = run?.lesson ?? null;
+		const on = this.app.mode === "lesson" && run !== null && lesson !== null;
+		if (this.lesson.hidden === on) this.lesson.hidden = !on;
+		if (!on || !run || !lesson) return;
+		const done = run.doneFor >= 0;
+		const key = `${run.step}:${run.count}:${done}:${keysVersion}`;
+		if (key === this.lessonKey) return;
+		this.lessonKey = key;
+		const say = lesson.say.replace(/\{(\w+)\}/g, (_, a: string) =>
+			a === "Move" ? `<kbd>${moveKeys()}</kbd>` : `<kbd>${keyFor(a as Action)}</kbd>`,
+		);
+		const pips =
+			lesson.check === "move"
+				? `<p class="lesson-count">${run.count} of ${lesson.need} m</p>`
+				: `<p class="lesson-count">${"<b>●</b>".repeat(run.count)}${"○".repeat(lesson.need - run.count)}</p>`;
+		this.lesson.classList.toggle("done", done);
+		this.lesson.innerHTML = `<h3>Lesson ${run.step + 1} of ${LESSONS.length}</h3>
+			<p class="lesson-title">${done ? "✓ " : ""}${lesson.title}</p>
+			<p class="lesson-say">${say}</p>${pips}
+			<p class="hint">${done ? "Done." : "Esc to pause, or to skip this one."}</p>`;
+		if (done) {
+			this.lesson.classList.remove("pop");
+			void this.lesson.offsetWidth;
+			this.lesson.classList.add("pop");
+		}
 	}
 
 	/** A combo trial: the string, the moves landed so far, and how to go on. */

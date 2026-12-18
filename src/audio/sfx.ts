@@ -26,6 +26,9 @@ const STEP_LENGTH = 0.85;
 /** How long a car's alarm goes after it's hit hard (s), and the gap between beeps. */
 const ALARM = { seconds: 5, beat: 0.26 };
 
+/** The music, under the sound effects, at full volume. */
+const MUSIC_LEVEL = 0.32;
+
 /**
  * The game's sound: turns what happens in the fight into the synth's sounds,
  * placed left to right by where they happen on screen, with footsteps, a
@@ -33,13 +36,17 @@ const ALARM = { seconds: 5, beat: 0.26 };
  */
 export class Sfx {
 	volume = 0.7;
-	/** Sound effects and music can each be turned off. */
+	/** Sound effects and music can each be turned off, and each has a level of its own, 0 to 1 (Options' sliders). */
 	soundOn = true;
 	musicOn = true;
+	soundLevel = 1;
+	musicLevel = 1;
 	/** How many of each sound have played (the browser tests and debugging read this). */
 	readonly played: Record<string, number> = {};
 	private ctx: AudioContext | null = null;
 	private master: GainNode | null = null;
+	/** The sound effects (the city's hum and a movie's sound with them), on their way to the master. */
+	private fx: GainNode | null = null;
 	private synth: Synth | null = null;
 	private music: Music | null = null;
 	private musicGain: GainNode | null = null;
@@ -91,11 +98,13 @@ export class Sfx {
 		limiter.connect(ctx.destination);
 		this.master = ctx.createGain();
 		this.master.connect(limiter);
+		this.fx = ctx.createGain();
+		this.fx.connect(this.master);
 		this.musicGain = ctx.createGain();
-		this.musicGain.gain.value = 0.32;
+		this.musicGain.gain.value = MUSIC_LEVEL;
 		this.musicGain.connect(this.master);
 		this.music = new Music(ctx, this.musicGain);
-		this.synth = new Synth(ctx, this.master);
+		this.synth = new Synth(ctx, this.fx);
 		this.ctx = ctx;
 		this.startAmbience(ctx);
 		return this.synth;
@@ -123,7 +132,7 @@ export class Sfx {
 		src
 			.connect(f)
 			.connect(gain)
-			.connect(this.master as GainNode);
+			.connect(this.fx as GainNode);
 		src.start();
 		this.ambience = { gain };
 	}
@@ -179,8 +188,8 @@ export class Sfx {
 			this.movie = new MovieSound(style, recordingSynth(film.calls, "movie", rec.clock), bed);
 			return;
 		}
-		if (!this.ctx || !this.master) return;
-		const chain = movieChain(this.ctx, this.master, style);
+		if (!this.ctx || !this.fx) return;
+		const chain = movieChain(this.ctx, this.fx, style);
 		this.movieChain = chain;
 		const ctx = this.ctx;
 		this.movie = new MovieSound(style, chain.synth, (b) => chain.set(b, ctx.currentTime));
@@ -223,6 +232,8 @@ export class Sfx {
 	/** Called every frame: footsteps, landings, alarms, the far-off city, and the music's next notes. */
 	update(sim: Sim, dt: number, locate: Locate): void {
 		if (this.master) this.master.gain.value = this.soundOn || this.musicOn ? this.volume : 0;
+		if (this.fx) this.fx.gain.value = this.soundLevel;
+		if (this.musicGain) this.musicGain.gain.value = MUSIC_LEVEL * this.musicLevel;
 		// (A duel has its own wind, not the city's traffic.)
 		const quiet = this.movie?.styled === true;
 		if (this.ambience) this.ambience.gain.gain.value = this.soundOn && !quiet ? 0.05 : 0;

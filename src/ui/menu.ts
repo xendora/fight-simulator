@@ -4,12 +4,24 @@ import type { FighterDef } from "../content/fighters";
 import { ROSTER } from "../content/ladder";
 import { SCENES, type Scene, sceneById } from "../content/scenes";
 import { wearing } from "../content/suits";
+import {
+	ACTIONS,
+	type Action,
+	boundTo,
+	keyFor,
+	keyName,
+	keysToSave,
+	moveKeys,
+	rebind,
+	resetKeys,
+} from "../input/keyboard";
 import { MATCH } from "../match";
 import type { Keeper } from "../progress/keeper";
-import { browserStore, exportCode, importCode, writeSetting } from "../progress/profile";
+import { browserStore, exportCode, importCode, readSetting, writeSetting } from "../progress/profile";
 import { TRIALS } from "../progress/trial";
-import { LOOK_NAMES } from "../render/look";
+import { LOOK_NAMES, look } from "../render/look";
 import { QUALITY_CHOICES } from "../render/quality";
+import { moveListHtml } from "./hud";
 import {
 	type Btn,
 	challengesScreen,
@@ -27,9 +39,12 @@ type Screen =
 	| "title"
 	| "select"
 	| "controls"
+	| "moves"
+	| "keys"
 	| "options"
 	| "pause"
 	| "result"
+	| "learned"
 	| "daily"
 	| "ladder"
 	| "challenges"
@@ -45,6 +60,24 @@ const PAD_REPEAT = { first: 0.4, next: 0.14 };
 
 const hex = (c: number) => `#${c.toString(16).padStart(6, "0")}`;
 
+/** A level to set (the sound's, the music's): quieter, how loud now, louder. */
+function volume(label: string, which: string, level: number): string {
+	const pct = Math.round(level * 100);
+	const step = (way: number, sign: string, word: string) =>
+		`<button data-do="vol" data-arg="${which}:${way}" data-row="${which}" aria-label="${label} ${word}">${sign}</button>`;
+	return `<div class="volume"><span>${label}</span>${step(-1, "−", "quieter")}<i class="meter" role="meter" aria-label="${label}" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${pct}"><b style="width:${pct}%"></b></i>${step(1, "+", "louder")}<span class="num">${pct === 0 ? "off" : `${pct}%`}</span></div>`;
+}
+
+/** A touch screen and nothing else to play with: no keyboard (no fine pointer to go with one) and no gamepad. */
+function touchOnly(): boolean {
+	const pads = typeof navigator.getGamepads === "function" ? navigator.getGamepads() : [];
+	return (
+		matchMedia("(pointer: coarse)").matches &&
+		!matchMedia("(any-pointer: fine)").matches &&
+		!pads.some((p) => p?.connected)
+	);
+}
+
 /** What to tell a player choosing between the heroes: one line, and three bars out of 5. */
 const BLURB: Record<string, { line: string; speed: number; power: number; health: number }> = {
 	Kestrel: { line: "Fast and light. Gets in first, and gets out again.", speed: 5, power: 3, health: 3 },
@@ -57,36 +90,53 @@ const LEVEL_NOTE: Record<Difficulty, string> = {
 	hard: "Quick reactions, parries slow strikes, learns your habits fast.",
 };
 
-const CONTROLS: [string, string][] = [
-	["W A S D", "Move"],
-	["Space", "Jump (hold to leap higher, up to 8 m)"],
-	["J / K", "Punch / kick (hold to charge; → or ← with it for other starters)"],
-	["I", "Grab, then J throw, K takedown or I again to hurl them into a building · → I pounce"],
-	[
-		"I, then U / N / Shift",
-		"In the clinch: headbutt (dazes) / three knees / drive them into a wall (aim with W A S D)",
-	],
-	["I, then Space", "Super hurl, with the SUPER bar full: through everything, to the far wall"],
-	["I, then J", "By a crate, a bench, a car or a bystander: pick it up, and throw it (a van takes Basalt)"],
-	[
-		"In the air",
-		"Hold Space to glide · push into a wall to run up it (Space kicks off) · I: catch them, drive them down",
-	],
-	[
-		"J / K in the air",
-		"J gliding: swoop · K up a wall: kick off at them · K over them down: drop a knee · Space after a hit: spring off",
-	],
-	["L", "Block · tap just before a hit lands to parry, even in the middle of being hit (once a combo)"],
-	["Shift", "Dodge · no direction: duck · held with a direction: sprint · in the air: stomp (hold for more power)"],
-	["Shift tapped at them", "From out of reach: dash in. J, K or I on the way lands as you get there"],
-	["Shift, knocked flying", "Flip out of it, or roll as you land · knocked down: any button springs you up"],
-	["J / K by them down", "Beside a fallen opponent: elbow / stamp · J on top of them after a pounce: elbows"],
-	["J / K, sprinting", "Running strike: Battering Ram / Comet Knee (the longer the run, the harder it lands)"],
-	["U", "Tear through: a dash through whatever is in the way (walls, cars), on the ground or in the air"],
-	["N", "Thunderclap: a shockwave that hurls everything in front of you (hold to charge it)"],
-	["M", "Full move list"],
-	["Esc", "Pause"],
-];
+/** The keyboard's controls, with the keys as they're set now (see `KEYS`). */
+function controls(): [string, string][] {
+	const [P, K, G, L, J, D, T, C, MV] = [
+		keyFor("Punch"),
+		keyFor("Kick"),
+		keyFor("Grab"),
+		keyFor("Block"),
+		keyFor("Jump"),
+		keyFor("Dodge"),
+		keyFor("Tear"),
+		keyFor("Clap"),
+		moveKeys(),
+	];
+	return [
+		[MV, "Move"],
+		[J, "Jump (hold to leap higher, up to 8 m)"],
+		[`${P} / ${K}`, "Punch / kick (hold to charge; → or ← with it for other starters)"],
+		[G, `Grab, then ${P} throw, ${K} takedown or ${G} again to hurl them into a building · → ${G} pounce`],
+		[
+			`${G}, then ${T} / ${C} / ${D}`,
+			`In the clinch: headbutt (dazes) / three knees / drive them into a wall (aim with ${MV})`,
+		],
+		[`${G}, then ${J}`, "Super hurl, with the SUPER bar full: through everything, to the far wall"],
+		[`${G}, then ${P}`, "By a crate, a bench, a car or a bystander: pick it up, and throw it (a van takes Basalt)"],
+		[
+			"In the air",
+			`Hold ${J} to glide · push into a wall to run up it (${J} kicks off) · ${G}: catch them, drive them down`,
+		],
+		[
+			`${P} / ${K} in the air`,
+			`${P} gliding: swoop · ${K} up a wall: kick off at them · ${K} over them down: drop a knee · ${J} after a hit: spring off`,
+		],
+		[L, "Block · tap just before a hit lands to parry, even in the middle of being hit (once a combo)"],
+		[D, "Dodge · no direction: duck · held with a direction: sprint · in the air: stomp (hold for more power)"],
+		[`${D} tapped at them`, `From out of reach: dash in. ${P}, ${K} or ${G} on the way lands as you get there`],
+		[`${D}, knocked flying`, "Flip out of it, or roll as you land · knocked down: any button springs you up"],
+		[
+			`${P} / ${K} by them down`,
+			`Beside a fallen opponent: elbow / stamp · ${P} on top of them after a pounce: elbows`,
+		],
+		[`${P} / ${K}, sprinting`, "Running strike: Battering Ram / Comet Knee (the longer the run, the harder it lands)"],
+		[T, "Tear through: a dash through whatever is in the way (walls, cars), on the ground or in the air"],
+		[C, "Thunderclap: a shockwave that hurls everything in front of you (hold to charge it)"],
+		["M", "Full move list"],
+		["Esc", "Pause"],
+	];
+}
 
 /** The same on a gamepad (standard layout). */
 const PAD_CONTROLS: [string, string][] = [
@@ -127,8 +177,11 @@ export class Menu {
 	onSound: ((what: "move" | "pick" | "back") => void) | null = null;
 	/** Called when the graphics setting is changed. */
 	onQuality: (() => void) | null = null;
-	/** Called to show or hide the full move list. */
-	onMoveList: (() => void) | null = null;
+	/** Whose move list the move list screen shows. */
+	private movesHero: 0 | 1 = 0;
+	/** Changing a key: what for (waiting for the key), and a word on the last change. */
+	private waiting: Action | null = null;
+	private keysNote = "";
 	/** The player's progress (records, suits, today's fight, the ladder), once it's loaded. */
 	keeper: Keeper | null = null;
 	/** The hero chosen for a climb up the ladder. */
@@ -162,12 +215,17 @@ export class Menu {
 	}
 
 	show(screen: Screen): void {
+		// (Gone from the keys, a key pressed isn't one being set.)
+		if (screen !== "keys") this.waiting = null;
 		this.screen = screen;
 		this.el.hidden = screen === "none";
 		this.el.dataset.screen = screen;
 		this.el.innerHTML = this.html(screen);
 		const first = this.el.querySelector<HTMLButtonElement>("button[data-first]") ?? this.el.querySelector("button");
-		first?.focus();
+		// (Opened at the top, whichever button has the focus: Back, at the foot of a long screen, had it scrolled
+		// to the bottom.)
+		first?.focus({ preventScroll: true });
+		for (const panel of this.el.querySelectorAll<HTMLElement>(".menu-panel")) panel.scrollTop = 0;
 	}
 
 	/** Called every frame: brings up the result when a match ends. */
@@ -179,6 +237,11 @@ export class Menu {
 			this.show("result");
 		}
 		if (m?.phase !== "matchOver") this.shownResult = false;
+		// Every lesson done (or skipped): said so, and remembered, so the title stops putting the lessons first.
+		if (this.app.mode === "lesson" && this.app.lesson?.over && this.screen === "none") {
+			remember("fight.learned", "1");
+			this.show("learned");
+		}
 		// A movie over: back to the list of them (over the end card's black).
 		const over = this.app.mode === "movie" && this.app.movie?.over === true;
 		if (over && !this.shownMovieEnd && this.screen === "none") this.show("movie");
@@ -207,26 +270,43 @@ export class Menu {
 			this.app.settings.paused = true;
 			this.show("pause");
 		} else if (this.screen === "pause") this.act("resume");
-		else if (this.screen === "controls" || this.screen === "options") this.act("back");
-		else if (["select", "daily", "ladder", "challenges", "records", "movie"].includes(this.screen)) this.act("title");
+		else if (this.screen === "moves") this.act("controls");
+		else if (this.screen === "keys") {
+			// (Waiting for a key: that's off, and nothing changes.)
+			if (this.waiting) this.act("rebind");
+			else this.act("controls");
+		} else if (this.screen === "controls" || this.screen === "options") this.act("back");
+		else if (["select", "daily", "ladder", "challenges", "records", "movie", "learned"].includes(this.screen))
+			this.act("title");
 	}
 
 	private buttons(): HTMLButtonElement[] {
 		return [...this.el.querySelectorAll<HTMLButtonElement>("button:not([disabled])")];
 	}
 
-	/** Move the choice: to the next row of buttons (up and down), or along this row (left and right). */
+	/**
+	 * Move the choice: to the next row of buttons (up and down), or along this row (left and right). Buttons
+	 * side by side share a `data-row`; one with none is a row of its own. (Treating every such button as one
+	 * row, up and down went nowhere in a plain list: the title's own.)
+	 */
 	private step(by: number, sameRow: boolean): void {
 		const buttons = this.buttons();
 		if (buttons.length === 0) return;
 		const at = buttons.indexOf(document.activeElement as HTMLButtonElement);
-		const row = (b: HTMLButtonElement | undefined) => b?.dataset.row ?? "";
-		let i = Math.max(0, at);
+		if (at < 0) {
+			buttons[by > 0 ? 0 : buttons.length - 1]?.focus();
+			this.onSound?.("move");
+			return;
+		}
+		const here = buttons[at]?.dataset.row ?? "";
+		const inRow = (b: HTMLButtonElement | undefined) => here !== "" && b?.dataset.row === here;
+		let i = at;
 		for (let n = 0; n < buttons.length; n++) {
 			i = (i + by + buttons.length) % buttons.length;
-			const same = row(buttons[i]) === row(buttons[at]);
-			if (at < 0 || same === sameRow) break;
+			if (inRow(buttons[i]) === sameRow) break;
 		}
+		// (Along a row that has nothing else in it: nowhere to go.)
+		if (i === at || inRow(buttons[i]) !== sameRow) return;
 		buttons[i]?.focus();
 		this.onSound?.("move");
 	}
@@ -239,6 +319,11 @@ export class Menu {
 
 	private key(e: KeyboardEvent): void {
 		if (!this.open || e.ctrlKey || e.metaKey || e.altKey) return;
+		if (this.waiting && e.code !== "Escape") {
+			e.preventDefault();
+			this.takeKey(this.waiting, e.code);
+			return;
+		}
 		if (e.code === "ArrowDown" || e.code === "KeyS") this.step(1, false);
 		else if (e.code === "ArrowUp" || e.code === "KeyW") this.step(-1, false);
 		else if (e.code === "ArrowRight" || e.code === "KeyD") this.step(1, true);
@@ -246,6 +331,24 @@ export class Menu {
 		else if (e.code === "KeyJ") this.press();
 		else return;
 		e.preventDefault();
+	}
+
+	/** The key pressed while changing one: it's this action's now (swapped with whatever had it), unless it's kept. */
+	private takeKey(action: Action, code: string): void {
+		const name = (a: Action) => ACTIONS.find((x) => x.action === a)?.name ?? a;
+		const had = boundTo(code);
+		if (!rebind(action, code)) this.keysNote = `${keyName(code)} is kept: Esc pauses, and M shows the move list.`;
+		else {
+			remember("fight.keys", keysToSave());
+			this.keysNote =
+				had && had !== action
+					? `${name(action)} is ${keyName(code)}, and ${name(had)} has ${keyFor(had)} instead.`
+					: `${name(action)} is ${keyName(code)}.`;
+		}
+		this.waiting = null;
+		this.onSound?.("pick");
+		this.show("keys");
+		this.el.querySelector<HTMLButtonElement>(`button[data-do="rebind"][data-arg="${action}"]`)?.focus();
 	}
 
 	/**
@@ -423,7 +526,8 @@ export class Menu {
 				break;
 			case "controls":
 			case "options":
-				this.backTo = this.screen;
+				// (Back from the move list is to the controls, which keep where they came from.)
+				if (this.screen !== "moves") this.backTo = this.screen;
 				this.show(what);
 				break;
 			case "quality": {
@@ -453,8 +557,36 @@ export class Menu {
 				location.replace(url.toString());
 				break;
 			}
+			case "keys":
+				this.waiting = null;
+				this.keysNote = "";
+				this.show("keys");
+				break;
+			case "rebind": {
+				// (Pressed again while it waits, or Esc: not now.)
+				const was = this.waiting;
+				this.waiting = arg && arg !== was ? (arg as Action) : null;
+				this.keysNote = "";
+				this.show("keys");
+				this.el.querySelector<HTMLButtonElement>(`button[data-do="rebind"][data-arg="${arg ?? was}"]`)?.focus();
+				break;
+			}
+			case "resetKeys":
+				resetKeys();
+				remember("fight.keys", keysToSave());
+				this.waiting = null;
+				this.keysNote = "The usual keys again.";
+				this.show("keys");
+				this.el.querySelector<HTMLButtonElement>('button[data-do="resetKeys"]')?.focus();
+				break;
 			case "moves":
-				this.onMoveList?.();
+				this.movesHero = app.playerHero;
+				this.show("moves");
+				break;
+			case "movesHero":
+				this.movesHero = Number(arg) === 1 ? 1 : 0;
+				this.show("moves");
+				this.el.querySelector<HTMLButtonElement>(`button[data-do="movesHero"][data-arg="${this.movesHero}"]`)?.focus();
 				break;
 			case "back":
 				this.show(this.backTo);
@@ -469,15 +601,39 @@ export class Menu {
 				this.show(this.screen);
 				this.el.querySelector<HTMLButtonElement>('button[data-do="camera"]')?.focus();
 				break;
-			case "sound":
-			case "music":
+			case "vol": {
+				// A step of a tenth up or down, of the sound or the music.
+				const [which, way] = (arg ?? "").split(":");
+				const key = which === "music" ? "musicVolume" : "soundVolume";
+				const next = Math.round(Math.min(1, Math.max(0, app.settings[key] + Number(way) * 0.1)) * 10) / 10;
+				app.settings[key] = next;
+				remember(`fight.${key}`, String(next));
+				this.show(this.screen);
+				this.el.querySelector<HTMLButtonElement>(`button[data-do="vol"][data-arg="${arg}"]`)?.focus();
+				break;
+			}
 			case "flashes": {
-				app.settings[what] = !app.settings[what];
-				remember(`fight.${what}`, app.settings[what] ? "on" : "off");
+				app.settings.flashes = !app.settings.flashes;
+				remember("fight.flashes", app.settings.flashes ? "on" : "off");
 				this.show(this.screen);
 				this.el.querySelector<HTMLButtonElement>(`button[data-do="${what}"]`)?.focus();
 				break;
 			}
+			case "lesson":
+				this.show("none");
+				void app.startLesson();
+				break;
+			case "skipLesson":
+				app.skipLesson();
+				app.settings.paused = false;
+				this.show("none");
+				break;
+			case "learnedFight":
+				// (The lessons over: a first real fight, against an opponent who goes easy.)
+				this.level = "easy";
+				this.show("none");
+				void app.startMatch(app.playerHero, "easy");
+				break;
 			case "title":
 				this.show("title");
 				void app.toTitle();
@@ -495,7 +651,7 @@ export class Menu {
 		return `<div class="menu-panel"><h2>Movies</h2>
 			<table>${rows}</table>
 			${note}
-			<p class="menu-note">A fight played to a script, shot by a director: the script's own shots where it gives them, the director's where it doesn't. Making a film plays it again frame by frame and saves it as an MP4 (1920 × 800, 30 frames a second, no sound yet); it takes a few minutes.</p>
+			<p class="menu-note">A fight played to a script, shot by a director: the script's own shots where it gives them, the director's where it doesn't. Making a film plays it again frame by frame and saves it as an MP4 (1920 × 800, 30 frames a second, with its sound); it takes a few minutes.</p>
 			<nav class="row">${btn("Back", "title", { row: "go" })}</nav></div>`;
 	}
 
@@ -505,13 +661,17 @@ export class Menu {
 			`<button data-do="${action}"${opts.arg !== undefined ? ` data-arg="${opts.arg}"` : ""}${opts.first ? " data-first" : ""}${opts.row ? ` data-row="${opts.row}"` : ""}${opts.on ? ' class="on"' : ""}${opts.disabled ? " disabled" : ""}>${label}</button>`;
 		const keeper = this.keeper;
 		switch (screen) {
-			case "title":
+			case "title": {
+				// (The lessons first for someone who hasn't been through them; after Training once they have.)
+				const learned = readSetting(browserStore(), "fight.learned") === "1";
+				const learn = btn("Learn to fight", "lesson", { first: !learned });
 				return `<div class="menu-title"><h1>FIGHT<br><span>SIMULATOR</span></h1>
 					${keeper ? titleGreeting(keeper) : ""}
-					<nav>${keeper ? btn("Today's fight", "daily", { first: true }) : ""}${btn("Fight", "select", { first: !keeper })}${
+					<nav>${learned ? "" : learn}${keeper ? btn("Today's fight", "daily", { first: learned }) : ""}${btn("Fight", "select", { first: learned && !keeper })}${
 						keeper ? `${btn("Ladder", "ladder")}${btn("Challenges", "challenges")}` : ""
-					}${btn("Training", "training")}${btn("Cinematic mode", "cinematic")}${btn("Movies", "movie")}${keeper ? btn("Records", "records") : ""}${btn("Controls", "controls")}${btn("Options", "options")}</nav>
-					<p class="menu-hint">W S or ↑ ↓ to choose · Enter or J to pick · or use a gamepad</p></div>`;
+					}${btn("Training", "training")}${learned ? learn : ""}${btn("Cinematic mode", "cinematic")}${btn("Movies", "movie")}${keeper ? btn("Records", "records") : ""}${btn("Controls", "controls")}${btn("Options", "options")}</nav>
+					${touchOnly() ? '<p class="menu-hint warn">This game is played with a keyboard or a gamepad. With only a touch screen you can watch it: cinematic mode and the movies.</p>' : '<p class="menu-hint">W S or ↑ ↓ to choose · Enter or J to pick · or use a gamepad</p>'}</div>`;
+			}
 			case "select": {
 				const bar = (label: string, n: number) =>
 					`<div class="stat"><span>${label}</span><i>${"<b></b>".repeat(n)}${"<s></s>".repeat(5 - n)}</i></div>`;
@@ -533,11 +693,37 @@ export class Menu {
 			}
 			case "controls":
 				return `<div class="menu-panel"><h2>Controls</h2>
-					<table>${CONTROLS.map(([k, v]) => `<tr><td class="keys">${k}</td><td>${v}</td></tr>`).join("")}</table>
+					<table>${controls()
+						.map(([k, v]) => `<tr><td class="keys">${k}</td><td>${v}</td></tr>`)
+						.join("")}</table>
 					<h2>Gamepad</h2>
 					<table>${PAD_CONTROLS.map(([k, v]) => `<tr><td class="keys">${k}</td><td>${v}</td></tr>`).join("")}</table>
 					<p class="menu-note">A strike beats a grab, a block beats a strike, a grab beats a block. Two or more hits in a row pay a combo bonus.</p>
-					<nav class="row">${btn("Back", "back", { first: true, row: "go" })}${btn("Full move list", "moves", { row: "go" })}</nav></div>`;
+					<nav class="row">${btn("Back", "back", { first: true, row: "go" })}${btn("Full move list", "moves", { row: "go" })}${btn("Change keys", "keys", { row: "go" })}</nav></div>`;
+			case "keys": {
+				const rows = ACTIONS.map((a) => {
+					const waiting = this.waiting === a.action;
+					return `<tr${waiting ? ' class="waiting"' : ""}><td>${a.name}</td><td class="keys">${waiting ? "press a key…" : keyFor(a.action)}</td><td>${btn(waiting ? "Not now" : "Change", "rebind", { arg: a.action, row: a.action })}</td></tr>`;
+				}).join("");
+				const note = this.keysNote ? `<p class="menu-note keys-note">${this.keysNote}</p>` : "";
+				return `<div class="menu-panel narrow"><h2>Keys</h2>
+					<table class="keys-table">${rows}</table>${note}
+					<p class="menu-note">Choose one, then press the key you want for it. A key that something else had swaps with it. Esc pauses and M shows the move list, whatever else changes; the menus answer to the arrow keys and Enter as well. A gamepad's buttons stay as they are.</p>
+					<nav class="row">${btn("Back", "controls", { first: true, row: "go" })}${btn("Usual keys", "resetKeys", { row: "go" })}</nav></div>`;
+			}
+			case "moves":
+				return `<div class="menu-panel"><div class="levels">${app.fighterDefs
+					.map((d, i) =>
+						btn(d.name, "movesHero", {
+							arg: String(i),
+							on: i === this.movesHero,
+							row: "hero",
+							first: i === this.movesHero,
+						}),
+					)
+					.join("")}</div>
+					<div class="menu-moves">${moveListHtml(app.fighterDefs[this.movesHero], false)}</div>
+					<nav class="row">${btn("Back", "controls", { row: "go" })}</nav></div>`;
 			case "options": {
 				const q = app.settings.quality;
 				const graphics = q === "auto" ? `auto (${app.view.quality.name})` : q;
@@ -548,28 +734,33 @@ export class Menu {
 					)}${btn(`Brickwork: ${app.settings.brickwork ? "on" : "off"}`, "bricks")}${btn(
 						`Camera: ${app.settings.camera === "chase" ? "behind you" : "side on"}`,
 						"camera",
-					)}${btn(`Impact flashes: ${app.settings.flashes ? "on" : "off"}`, "flashes")}${btn(
-						`Sound: ${app.settings.sound ? "on" : "off"}`,
-						"sound",
-					)}${btn(`Music: ${app.settings.music ? "on" : "off"}`, "music")}${btn("Back", "back")}</nav>
+					)}${btn(`Impact flashes: ${app.settings.flashes ? "on" : "off"}`, "flashes")}</nav>
+					${volume("Sound", "sound", app.settings.soundVolume)}${volume("Music", "music", app.settings.musicVolume)}
+					<nav>${btn("Back", "back")}</nav>
 					<p class="menu-note">Graphics on auto starts high and steps down if this machine can't keep up. Lower settings draw fewer pixels, then drop shadows and outlines; the fight itself is the same. Changing the look restarts the game. Brickwork lays brick walls brick by brick, to break a brick at a time and leave loose bricks about: it asks more of the machine, and changing it restarts the game too. The camera behind you keeps your fighter in view and forward is toward your opponent; side on frames both fighters. Impact flashes are the picture turning black and white (or the speed lines) on the heaviest blows, and its negative in a movie's duel, and the light blows throw on the ground late in a fight: turn them off if flashing pictures trouble you.</p></div>`;
 			}
 			case "pause": {
 				const restart =
-					app.mode === "trial"
-						? btn("Next trial", "nextTrial")
-						: app.mode === "movie"
-							? btn("Watch from the start", "rematch")
-							: app.mode === "cinematic" || (app.mode === "match" && app.kind === "match")
-								? btn("Restart match", "rematch")
-								: app.mode === "match"
-									? btn("Restart fight", "rematch")
-									: "";
+					app.mode === "lesson"
+						? `${btn("Skip this lesson", "skipLesson")}${btn("Start the lessons again", "lesson")}`
+						: app.mode === "trial"
+							? btn("Next trial", "nextTrial")
+							: app.mode === "movie"
+								? btn("Watch from the start", "rematch")
+								: app.mode === "cinematic" || (app.mode === "match" && app.kind === "match")
+									? btn("Restart match", "rematch")
+									: app.mode === "match"
+										? btn("Restart fight", "rematch")
+										: "";
 				return `<div class="menu-panel narrow"><h2>Paused</h2>
 					<nav>${btn("Resume", "resume", { first: true })}${restart}${btn("Controls", "controls")}${btn("Options", "options")}${btn("Quit to title", "title")}</nav></div>`;
 			}
 			case "movie":
 				return this.movieScreen(btn);
+			case "learned":
+				return `<div class="menu-panel narrow result won"><h1>${look().hud === "plain" ? "Ready" : "READY!"}</h1>
+					<p class="menu-note">That's every button. There's far more to find in the move list (M in a fight, or Controls here): strings of each hero's own, strikes in the air, off a run, off a wall, and against someone down.</p>
+					<nav>${btn("Fight the AI, easy", "learnedFight", { first: true })}${btn("Training", "training")}${btn("Title", "title")}</nav></div>`;
 			case "filming":
 				return `<div class="menu-panel narrow"><h2>Making a film</h2>
 					<p class="menu-note">${this.filmingScene?.title ?? ""}: every frame drawn in turn and encoded. <span class="menu-progress-n">0%</span></p>

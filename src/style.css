@@ -687,6 +687,12 @@ body {
 	margin: 14px 0 0;
 }
 
+/* Said instead of the hint where nothing can play: a touch screen alone. */
+.menu-hint.warn,
+body.look-plain .menu-hint.warn {
+	color: #ffd34d;
+}
+
 .menu .heroes {
 	display: flex;
 	gap: 14px;
@@ -782,6 +788,83 @@ body {
 	white-space: nowrap;
 	font-family: ui-monospace, Menlo, monospace;
 	color: #ffd34d;
+}
+
+/* Options' levels: the sound's and the music's, a tenth at a time. */
+.menu .volume {
+	display: grid;
+	grid-template-columns: 5.5em auto 1fr auto 3.2em;
+	align-items: center;
+	gap: 12px;
+	margin-top: 12px;
+	font-family: ui-sans-serif, system-ui, sans-serif;
+	font-size: 16px;
+}
+
+.menu .volume button {
+	font-size: 20px;
+	padding: 2px 14px;
+}
+
+.menu .volume .meter {
+	height: 8px;
+	border-radius: 4px;
+	background: rgb(255 255 255 / 16%);
+	overflow: hidden;
+}
+
+.menu .volume .meter b {
+	display: block;
+	height: 100%;
+	background: #ffd34d;
+}
+
+.menu .volume .num {
+	text-align: right;
+	font-variant-numeric: tabular-nums;
+}
+
+body.look-plain .menu .volume {
+	font-family: var(--text);
+}
+
+/* Changing keys: the one waiting for its key stands out, and so does what was just changed. */
+.menu .keys-table tr.waiting td {
+	color: #ffd34d;
+}
+
+.menu .keys-table button {
+	font-size: 16px;
+	padding: 4px 14px;
+}
+
+.menu .keys-note,
+body.look-plain .menu .keys-note {
+	color: #ffd34d;
+}
+
+/* The move list, as a menu screen of its own (the same list as the one over a fight: see ui/hud.ts). */
+.menu-moves h2 {
+	font-size: 22px;
+	margin: 18px 0 8px;
+}
+
+#menu .menu-moves h2 small {
+	font-size: 13px;
+	font-weight: normal;
+	opacity: 0.7;
+}
+
+.menu-moves p {
+	font-family: ui-sans-serif, system-ui, sans-serif;
+	font-size: 14px;
+	color: #c9d1d9;
+	margin: 0 0 10px;
+}
+
+body.look-plain .menu-moves p {
+	font-family: var(--text);
+	color: var(--dim);
 }
 
 .menu .result h1 {
@@ -1018,6 +1101,45 @@ body.look-plain .hud-power kbd {
 	background: var(--ink);
 	border: 0;
 	border-radius: 1px;
+}
+
+/* What to press for the super hurl, when it's there to use (see Hud.superPrompt). */
+.hud-prompt {
+	position: absolute;
+	bottom: 15%;
+	width: 100%;
+	text-align: center;
+	font-size: 26px;
+	letter-spacing: 1px;
+	color: #ffd34d;
+	text-shadow:
+		2px 2px 0 #000,
+		-1px -1px 0 #000;
+}
+
+.hud-prompt kbd {
+	display: inline-block;
+	min-width: 1.4em;
+	padding: 0 8px;
+	margin: 0 2px;
+	font: inherit;
+	color: #111;
+	background: #ffd34d;
+	border-radius: 4px;
+	text-shadow: none;
+}
+
+body.look-plain .hud-prompt {
+	font-family: var(--text);
+	font-size: 20px;
+	font-weight: 500;
+	letter-spacing: 0.06em;
+	color: var(--ink);
+}
+
+body.look-plain .hud-prompt kbd {
+	color: #111;
+	background: var(--accent);
 }
 
 body.look-plain .hud-power-name {
@@ -1567,7 +1689,8 @@ body.look-plain .impact {
 }
 
 .hud-card,
-.hud-trial {
+.hud-trial,
+.hud-lesson {
 	position: absolute;
 	padding: 14px 20px;
 	background: rgb(10 12 18 / 82%);
@@ -1580,7 +1703,8 @@ body.look-plain .impact {
 }
 
 .hud-card[hidden],
-.hud-trial[hidden] {
+.hud-trial[hidden],
+.hud-lesson[hidden] {
 	display: none;
 }
 
@@ -1591,7 +1715,8 @@ body.look-plain .impact {
 }
 
 .hud-card h3,
-.hud-trial h3 {
+.hud-trial h3,
+.hud-lesson h3 {
 	margin: 0 0 6px;
 	font-family: "Arial Black", Impact, system-ui, sans-serif;
 	font-size: 15px;
@@ -1625,6 +1750,80 @@ body.look-plain .impact {
 	width: min(330px, 40vw);
 }
 
+/* The guided first fight's panel (see ProgressHud.lessonPanel): over on the left, as a trial's is. */
+.hud-lesson {
+	left: 3vw;
+	top: 150px;
+	width: min(380px, 42vw);
+}
+
+.hud-lesson .lesson-title {
+	margin: 0 0 6px;
+	font-family: "Arial Black", Impact, system-ui, sans-serif;
+	font-size: 26px;
+	letter-spacing: 1px;
+	color: #fff;
+}
+
+.hud-lesson .lesson-say {
+	margin: 0 0 8px;
+	font-size: 16px;
+	line-height: 1.45;
+	color: #e6e6e0;
+}
+
+.hud-lesson kbd {
+	display: inline-block;
+	min-width: 1.3em;
+	padding: 0 6px;
+	font:
+		600 15px ui-monospace,
+		Menlo,
+		monospace;
+	text-align: center;
+	color: #111;
+	background: #ffd34d;
+	border-radius: 3px;
+}
+
+.hud-lesson .lesson-count {
+	margin: 0 0 6px;
+	font-size: 22px;
+	letter-spacing: 4px;
+	color: #9aa3ad;
+}
+
+.hud-lesson .lesson-count b {
+	color: #ffd34d;
+	font-weight: normal;
+}
+
+.hud-lesson.done .lesson-title {
+	color: #8fe28f;
+}
+
+.hud-lesson.pop {
+	animation: hud-lesson-pop 0.35s ease-out;
+}
+
+@keyframes hud-lesson-pop {
+	from {
+		transform: scale(1.06);
+	}
+	to {
+		transform: scale(1);
+	}
+}
+
+body.look-plain .hud-lesson .lesson-title {
+	font-family: var(--text);
+	font-weight: 600;
+}
+
+body.look-plain .hud-lesson kbd {
+	background: var(--accent);
+}
+
 .hud-trial .keys {
 	margin: 0 0 6px;
 	font:
@@ -1656,7 +1855,8 @@ body.look-plain .impact {
 	color: #fff;
 }
 
-.hud-trial .hint {
+.hud-trial .hint,
+.hud-lesson .hint {
 	margin: 8px 0 0;
 	color: #c9d1d9;
 	font-size: 13px;
@@ -1898,7 +2098,8 @@ body.look-plain .hud-toast {
 }
 
 body.look-plain .hud-card,
-body.look-plain .hud-trial {
+body.look-plain .hud-trial,
+body.look-plain .hud-lesson {
 	background: var(--panel);
 	border: 1px solid var(--line);
 	border-left: 2px solid var(--accent);
@@ -1908,7 +2109,8 @@ body.look-plain .hud-trial {
 }
 
 body.look-plain .hud-card h3,
-body.look-plain .hud-trial h3 {
+body.look-plain .hud-trial h3,
+body.look-plain .hud-lesson h3 {
 	font-family: var(--head);
 	font-weight: 400;
 	letter-spacing: 0.18em;

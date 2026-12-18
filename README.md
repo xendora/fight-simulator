@@ -6,6 +6,8 @@ Built with Three.js (WebGPU, falling back to WebGL 2), Rapier physics, TypeScrip
 
 ## Playing
 
+New to it? **Learn to fight**, first on the title screen until you've been through it, is a guided first fight: twelve short lessons against a practice dummy, one button at a time, from walking and punching to a parry, a throw and the super hurl. Any lesson can be skipped from the pause menu, and it ends with a first fight against the AI on easy.
+
 Pick **Fight** on the title screen, choose a fighter and how good the AI should be, and win two rounds out of three. Each round starts in a different part of the block, with a different building to put them through. **Training** puts you in front of a practice dummy instead. **Cinematic mode** is to watch: the AI plays both fighters, and they show everything they can do.
 
 | Keyboard  | Gamepad        |                                                                                                                      |
@@ -50,7 +52,7 @@ A fight builds as it goes. Its first blows are only blows. As health runs down o
 
 The heaviest blows and the last move of a string slow time for a beat too. A super hurl slows it twice, as you let go and as they hit the far wall.
 
-Under each health bar is a SUPER bar, which fills as you deal damage and as you take it. Full, it pays for the super hurl: grab, then Space. You swing them round and let go at the far wall of the block, and nothing between stops them: they go through every building, car and crate on the way, each one hurting, and hit the wall hardest of all. In training the bar is always full.
+Under each health bar is a SUPER bar, which fills as you deal damage and as you take it. Full, it pays for the super hurl: grab, then Space. You swing them round and let go at the far wall of the block, and nothing between stops them: they go through every building, car and crate on the way, each one hurting, and hit the wall hardest of all. In training the bar is always full. When it fills, the game tells you what to press, and tells you again while you're holding someone with it full.
 
 Anyone sent flying into a wall that holds is left dazed: back on their feet, they stand stunned for a moment. The walls round the block always hold.
 
@@ -71,7 +73,7 @@ The street is full of people. Most of them stop to watch a fight, in a loose rin
 
 It's all kept in the browser (local storage); Records can copy it out as a code to load into another.
 
-**Options** (on the title screen and the pause menu) has the camera, the impact flashes and the graphics setting. Left on auto, it starts high and steps down if the machine can't keep up. Lower settings draw fewer pixels, then drop shadows and ink outlines. The fight itself is identical on every setting.
+**Options** (on the title screen and the pause menu) has the camera, the impact flashes, the graphics setting, and how loud the sound and the music are, each on its own. **Controls** has the move list for either hero, and **Change keys**: any action can have any key (one another action had swaps over), except Esc, which pauses, and M, which shows the move list. Every key the game names is the one you set. Left on auto, it starts high and steps down if the machine can't keep up. Lower settings draw fewer pixels, then drop shadows and ink outlines. The fight itself is identical on every setting.
 
 ## Running it
 

@@ -11,6 +11,7 @@ import { Heat } from "./heat";
 import { HumanController } from "./input/humanController";
 import { CINEMATIC, MATCH, Match } from "./match";
 import type { Daily } from "./progress/daily";
+import { LessonRun } from "./progress/lesson";
 import { FightTally } from "./progress/tally";
 import { TrialRun } from "./progress/trial";
 import { CUTTING } from "./render/director";
@@ -37,7 +38,7 @@ export type ReplayState = "none" | "running" | "match" | "mismatch";
  * (see CINEMATIC); or a movie: a fight played to a script and shot by the
  * director (see `src/content/scenes.ts`).
  */
-export type Mode = "attract" | "match" | "training" | "cinematic" | "trial" | "movie";
+export type Mode = "attract" | "match" | "training" | "cinematic" | "trial" | "lesson" | "movie";
 
 /** A movie being played (mode "movie"). Times are real seconds, not the fight's (slow motion doesn't slow them). */
 export interface MovieRun {
@@ -120,6 +121,7 @@ export interface DevSettings {
 	timeScale: number;
 	showPhysics: boolean;
 	showHitboxes: boolean;
+	/** The developer's readouts in training: frame times, and a reminder of the debug keys (`?debug`, or the dev panel). */
 	showStats: boolean;
 	opponent: Opponent;
 	/** How good the AI opponent is. */
@@ -128,9 +130,9 @@ export interface DevSettings {
 	watch: boolean;
 	/** Training: health refills a moment after a combo. */
 	refillHealth: boolean;
-	/** Sound effects, and the fight's music. */
-	sound: boolean;
-	music: boolean;
+	/** How loud the sound effects and the music are, 0 (off) to 1 (Options' sliders). */
+	soundVolume: number;
+	musicVolume: number;
 	/** How much drawing work to spend, or "auto" to let the game find what this machine manages. */
 	quality: QualityChoice;
 	/** The view of a fight: from behind the player ("chase"), or from the side with both fighters framed. */
@@ -176,13 +178,13 @@ export class App {
 		timeScale: 1,
 		showPhysics: false,
 		showHitboxes: false,
-		showStats: true,
+		showStats: false,
 		opponent: "ai",
 		difficulty: "normal",
 		watch: false,
 		refillHealth: false,
-		sound: true,
-		music: true,
+		soundVolume: 1,
+		musicVolume: 1,
 		quality: "auto",
 		camera: "chase",
 		look: look().name,
@@ -204,6 +206,8 @@ export class App {
 	daily: Daily | null = null;
 	/** The ladder run (kind "ladder"). */
 	ladder: LadderRun | null = null;
+	/** The guided first fight being played (mode "lesson"). */
+	lesson: LessonRun | null = null;
 	/** The combo trial being played (mode "trial"). */
 	trial: TrialRun | null = null;
 	/** The movie being played (mode "movie"). */
@@ -270,9 +274,10 @@ export class App {
 	/** The two fighters in play order: the player's hero (in their suit) first, then the opponent. */
 	private lineup(): [FighterDef, FighterDef] {
 		const [a, b] = this.fighterDefs;
-		const playing = this.mode === "match" || this.mode === "trial" || this.mode === "training";
-		// (A trial is played as the hero whose trials were chosen.)
-		const swap = (this.mode === "match" || this.mode === "trial") && this.playerHero === 1;
+		const playing =
+			this.mode === "match" || this.mode === "trial" || this.mode === "training" || this.mode === "lesson";
+		// (A trial is played as the hero whose trials were chosen; the lessons as the hero last chosen.)
+		const swap = (this.mode === "match" || this.mode === "trial" || this.mode === "lesson") && this.playerHero === 1;
 		const [mine, theirs] = swap ? [b, a] : [a, b];
 		const me = playing ? wearing(mine, this.suits.get(mine.name)) : mine;
 		return [me, this.mode === "match" && this.foe ? opponentDef(this.foe) : theirs];
@@ -360,6 +365,34 @@ export class App {
 		else await this.startMatch(this.playerHero, this.settings.difficulty);
 	}
 
+	/** The guided first fight: one button at a time, against the practice dummy (see LESSONS). */
+	async startLesson(): Promise<void> {
+		this.leaveMatch();
+		this.mode = "lesson";
+		this.lesson = new LessonRun();
+		this.settings.opponent = this.lesson.lesson?.dummy ?? "stand";
+		this.settings.watch = false;
+		this.settings.refillHealth = true;
+		this.settings.paused = false;
+		await this.restart(this.seed);
+	}
+
+	/** Skip the lesson the player is on (from the pause menu). */
+	skipLesson(): void {
+		const run = this.lesson;
+		if (!run) return;
+		run.next();
+		this.settings.opponent = run.lesson?.dummy ?? "stand";
+	}
+
+	/** The guided first fight, each frame: what the player did, and on to the next lesson (with the dummy's part in it). */
+	private lessonFrame(events: readonly SimEvent[], dt: number): void {
+		const run = this.lesson;
+		if (!run || this.mode !== "lesson" || this.settings.paused) return;
+		run.watch(events, this.sim.fighters[0]);
+		if (run.update(dt)) this.settings.opponent = run.lesson?.dummy ?? "stand";
+	}
+
 	/** A combo trial: the practice dummy stands still, and the string is to be landed on it. */
 	async startTrial(path: ComboPath): Promise<void> {
 		this.leaveMatch();
@@ -392,6 +425,7 @@ export class App {
 		this.daily = null;
 		this.ladder = null;
 		this.trial = null;
+		this.lesson = null;
 		this.match = null;
 	}
 
@@ -469,7 +503,12 @@ export class App {
 			// is there whenever the script wants it.)
 			const rules = {
 				timeLimit,
-				freeSuper: this.mode === "training" || this.mode === "trial" || movie !== null || Boolean(twisted?.freeSuper),
+				freeSuper:
+					this.mode === "training" ||
+					this.mode === "trial" ||
+					this.mode === "lesson" ||
+					movie !== null ||
+					Boolean(twisted?.freeSuper),
 				damageScale: movie
 					? movie.scene.damage
 					: cinematic
@@ -480,7 +519,7 @@ export class App {
 			const { brickwork } = this.settings;
 			// (A round is fought somewhere new each time; training and the trials stay in one place. A scene says
 			// where it is, where its fighters start and what they wear.)
-			const settled = this.mode === "training" || this.mode === "trial";
+			const settled = this.mode === "training" || this.mode === "trial" || this.mode === "lesson";
 			const start = settled ? 0 : startFor(seed);
 			const arena = movie ? stageFor(movie.scene, { brickwork }) : cityArena({ brickwork, start });
 			const fighters = movie ? castFor(movie.scene, this.fighterDefs) : this.lineup();
@@ -612,6 +651,7 @@ export class App {
 		this.slow.watch(events);
 		this.tally.watch(events, this.sim.tick, this.sim.fighters[1]?.pos);
 		this.roundEvents(events);
+		this.lessonFrame(events, dt);
 		for (const l of this.eventListeners) l(events, this);
 		if (this.restartIn > 0) {
 			this.restartIn -= dt;
@@ -774,7 +814,8 @@ export class App {
 		const ai = this.ai.think(them, me, props);
 		const watched = s.watch || this.mode === "attract" || this.mode === "cinematic";
 		const p1 = watched ? this.stand.think(me, them, props) : human;
-		if (s.opponent === "ai" || (this.mode !== "training" && this.mode !== "trial")) return [p1, ai];
+		if (s.opponent === "ai" || (this.mode !== "training" && this.mode !== "trial" && this.mode !== "lesson"))
+			return [p1, ai];
 		this.dummy.mode = s.opponent;
 		return [p1, this.dummy.think(them, me, props)];
 	}
