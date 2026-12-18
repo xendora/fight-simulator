@@ -2,6 +2,7 @@ import { App } from "./app";
 import { Sfx } from "./audio/sfx";
 import { MUSIC_LEVELS } from "./audio/tracks";
 import { DIFFICULTIES } from "./content/ai";
+import { lightChoice } from "./content/lights";
 import { SCENES, type Scene, sceneById } from "./content/scenes";
 import type { BenchOptions } from "./dev/bench";
 import { StatsOverlay } from "./dev/statsOverlay";
@@ -9,7 +10,7 @@ import { boundTo, loadKeys } from "./input/keyboard";
 import { Keeper } from "./progress/keeper";
 import { browserStore, readSetting } from "./progress/profile";
 import { GameView } from "./render/gameView";
-import { look, lookNamed, useLook } from "./render/look";
+import { lightName, look, lookNamed, useLook } from "./render/look";
 import { AutoQuality, QUALITIES, QUALITY_CHOICES, type QualityChoice, type QualityName } from "./render/quality";
 import { DUMMY_MODES } from "./sim/ai/trainingDummy";
 import { showFatal } from "./ui/fatal";
@@ -72,6 +73,7 @@ export async function startGame(progress: (done: number, doing: string) => void)
 	// Brickwork: ?bricks=1 or 0, otherwise the player's choice, otherwise off. Fixed for the page.
 	const bricks = params.get("bricks") ?? readSetting(store, "fight.bricks");
 	const app = await App.create(view, Number(params.get("seed") ?? 1) || 1, bricks === "1" || bricks === "on");
+	app.light = lightName(params.get("light"));
 	app.settings.quality = choice;
 	new StatsOverlay(element("stats"), app);
 	const hud = new Hud(element("hud"), app);
@@ -157,6 +159,7 @@ export async function startGame(progress: (done: number, doing: string) => void)
 	// The developer's readouts in training, if asked for.
 	app.settings.showStats = params.has("debug");
 	app.settings.camera = readSetting(store, "fight.camera") === "side" ? "side" : "chase";
+	app.settings.light = lightChoice(readSetting(store, "fight.light")) ?? "changes";
 	// Impact flashes: the player's choice, otherwise on unless their system asks for less motion.
 	const flashes = readSetting(store, "fight.flashes");
 	app.settings.flashes = flashes ? flashes === "on" : !matchMedia("(prefers-reduced-motion: reduce)").matches;

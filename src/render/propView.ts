@@ -8,6 +8,7 @@ import { CarModel, cutaway, fromMaterial, inThing } from "./carModel";
 import { look, muted } from "./look";
 import { outline } from "./outline";
 import { applySurface, surfaceNodes } from "./surfaces";
+import { LAMP, LAMPS_AT } from "./weather";
 
 /**
  * Planks for crates, drawn once. In the gritty look they're weathered
@@ -155,6 +156,9 @@ function painted(
 	return m;
 }
 
+/** How bright a street lamp's head is by day. */
+const LAMP_DAY = 1.2;
+
 interface PropMesh {
 	kind: PropKind;
 	root: THREE.Group;
@@ -162,6 +166,8 @@ interface PropMesh {
 	car?: CarModel;
 	/** Hydrants: the water that sprays from where it stood once it's broken off. */
 	jet?: THREE.Group;
+	/** Lamp posts: the lamp at the top. */
+	head?: THREE.Mesh;
 	maxHealth: number;
 }
 
@@ -176,6 +182,13 @@ export class PropView {
 	private readonly q = new THREE.Quaternion();
 	private readonly qb = new THREE.Quaternion();
 	private time = 0;
+	/** The street lamps' heads (lit brighter at night: see `lamps`). */
+	private readonly lampHead = new THREE.MeshStandardMaterial({
+		color: 0xfff4c2,
+		emissive: 0xffe9a0,
+		emissiveIntensity: LAMP_DAY,
+	});
+	private readonly at = new THREE.Vector3();
 
 	constructor(private props: Props) {
 		this.group.name = "props";
@@ -257,8 +270,9 @@ export class PropView {
 				pole.position.y = 0;
 				const arm = add(new THREE.Mesh(new THREE.BoxGeometry(0.06, 0.06, 0.9), metal));
 				arm.position.set(0, h.y - 0.1, 0.42);
-				const head = add(new THREE.Mesh(new THREE.BoxGeometry(0.28, 0.12, 0.4), light));
+				const head = add(new THREE.Mesh(new THREE.BoxGeometry(0.28, 0.12, 0.4), this.lampHead));
 				head.position.set(0, h.y - 0.18, 0.82);
+				mesh.head = head;
 			} else if (def.kind === "barrier") {
 				// The sloped profile of a concrete road barrier.
 				const shape = new THREE.Shape();
@@ -373,6 +387,30 @@ export class PropView {
 	}
 
 	/** A new fight with the same props: follow it, everything mended. */
+	/** How lit the street lamps are (0: as by day, 1: as at night). */
+	lamps(level: number): void {
+		this.lampHead.emissiveIntensity = LAMP_DAY * (1 + (LAMP.head - 1) * level);
+	}
+
+	/**
+	 * Where each street lamp's head is now, and whether it's lit (standing: snapped, it's out), for the light it
+	 * pools on the street (`LAMPS_AT`); and the lit ones' heads into `heads`, for whatever else they light. How many
+	 * of those there are.
+	 */
+	lampsAt(heads: readonly THREE.Vector3[]): number {
+		let k = 0;
+		let lit = 0;
+		for (const [i, m] of this.meshes.entries()) {
+			if (!m.head || k >= LAMPS_AT.length) continue;
+			const on = m.root.visible && !this.props.broken(i);
+			m.head.getWorldPosition(this.at);
+			(LAMPS_AT[k] as (typeof LAMPS_AT)[number]).value.set(this.at.x, on ? 1 : 0, this.at.z);
+			if (on && lit < heads.length) (heads[lit++] as THREE.Vector3).copy(this.at);
+			k++;
+		}
+		return lit;
+	}
+
 	rebind(props: Props): void {
 		this.props = props;
 		for (const m of this.meshes) {

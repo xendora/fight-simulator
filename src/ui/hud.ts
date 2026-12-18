@@ -483,6 +483,9 @@ function bannerFor(app: App, sim: Sim): { text: string; sub?: string; calm?: boo
 	if (!m) return null;
 	if (m.phase === "intro") {
 		if (m.call === "fight") return { text: "FIGHT!" };
+		// (Survival: the wave, and who it is.)
+		const wave = app.kind === "survival" ? app.survival?.wave : undefined;
+		if (wave) return { text: `WAVE ${wave.n}`, sub: wave.opponent.name, calm: true };
 		const deciding = m.roundsToWin > 1 && m.wins[0] === m.roundsToWin - 1 && m.wins[1] === m.roundsToWin - 1;
 		return { text: deciding ? "FINAL ROUND" : `ROUND ${m.round}`, calm: true };
 	}

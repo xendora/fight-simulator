@@ -1,14 +1,16 @@
 import type { App } from "../app";
 import type { Difficulty } from "../content/ai";
 import { rankName } from "../content/score";
-import { SUITS, type Suit, suitById, suitsFor } from "../content/suits";
+import { type Suit, suitById, suitsFor } from "../content/suits";
 import { type Daily, dailyFor, shareLine } from "./daily";
 import {
 	dayKey,
+	earnedSuits,
 	type FightNews,
 	type FightRecord,
 	loadProfile,
 	meets,
+	newFeats,
 	type Profile,
 	recordDay,
 	recordFight,
@@ -117,6 +119,7 @@ export class Keeper {
 		const rounds = m.results.flatMap((r) => (r.stats ? [r.stats] : []));
 		const score = rounds.reduce((sum, r) => sum + r.score, 0);
 		const level: Difficulty = app.foe?.rating ?? app.settings.difficulty;
+		const suited = earnedSuits(this.profile);
 		const hero = app.sim.fighters[0].def.name;
 		const won = m.winner === 0;
 		const record: FightRecord = { kind: app.kind, hero, level, rounds, won, score };
@@ -133,18 +136,27 @@ export class Keeper {
 		const run = app.ladder;
 		if (app.kind === "ladder" && run) {
 			if (run.rung === 0 && run.results.length === 1) p.ladder.runs++;
-			const had = p.ladder.best;
 			const climbed = run.results.filter((x) => x.won).length;
 			p.ladder.best = Math.max(p.ladder.best, climbed);
 			if (run.over) {
 				p.ladder.bestScore = Math.max(p.ladder.bestScore, run.score);
 				if (climbed >= run.results.length && won) p.ladder.cleared++;
 			}
-			// (Reaching a rung can earn a suit too.)
-			for (const s of SUITS) {
-				if (s.unlock.kind === "ladder" && had < s.unlock.rung && p.ladder.best >= s.unlock.rung) news.suits.push(s);
+		}
+		const lasting = app.survival;
+		if (app.kind === "survival" && lasting) {
+			const s = p.survival;
+			if (won) s.waves++;
+			s.best = Math.max(s.best, lasting.cleared);
+			if (lasting.over) {
+				s.runs++;
+				s.bestScore = Math.max(s.bestScore, lasting.score);
+				s.felled += lasting.felled;
 			}
 		}
+		// (Reaching a rung, lasting a wave, can earn a suit and a feat too.)
+		for (const s of earnedSuits(p)) if (!suited.includes(s) && !news.suits.includes(s)) news.suits.push(s);
+		news.feats.push(...newFeats(p));
 		if (app.foe?.rival) {
 			p.rival.habits = app.learnedHabits();
 			p.rival.met++;

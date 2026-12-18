@@ -203,6 +203,11 @@ export class FightCamera {
 	private tight = 0;
 	/** How much it is under a ceiling: 0 out in the open, 1 indoors (see CHASE.roofProbe). */
 	private indoors = 0;
+
+	/** How much it is under a ceiling (0 out in the open, 1 indoors). */
+	get under(): number {
+		return this.indoors;
+	}
 	/** How far over the player's chest the ceiling is (metres; the probe's length with none). */
 	private headroom: number = CHASE.roofProbe;
 	/** The turn that is straight behind the player (it holds the last one while the fighters are on top of each other). */

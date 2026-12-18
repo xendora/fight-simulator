@@ -1,0 +1,283 @@
+import {
+	attribute,
+	cameraPosition,
+	color,
+	cross,
+	float,
+	normalize,
+	normalView,
+	positionWorld,
+	smoothstep,
+	uniform,
+	vec3,
+} from "three/tsl";
+import * as THREE from "three/webgpu";
+import { OVER_FIGHTERS } from "./heroRig";
+import type { Light } from "./look";
+
+/**
+ * What a place's light does beyond its sky and sun: the street lamps and the windows lit, the street wet, rain
+ * falling. Each is a uniform shared by every material that shows it, so another light builds nothing (see
+ * `GameView.setLight`).
+ */
+export const WEATHER = {
+	/** Street lamps and windows lit: 0 as by day (a few left on), 1 all of them, as at night. */
+	lamps: uniform(0),
+	/** The street wet: 0 dry but for its puddles, 1 soaked, and standing water wherever it lies low. */
+	wet: uniform(0),
+};
+
+/** A street lamp's light on the ground under it. */
+export const LAMP = {
+	/** The lamps whose light pools on the street (the city has seven). */
+	most: 8,
+	/** How far out the pool of light reaches (metres), and how bright it is at its middle, lit. */
+	pool: 7.5,
+	strength: 1.6,
+	/** Sodium-warm. */
+	color: 0xffb46a,
+	/** A lamp's head, lit, is this many times as bright as by day (into the bloom). */
+	head: 5,
+	/**
+	 * The two lamps nearest the fight light whoever and whatever is near them too: this bright, out to this far,
+	 * and none from a lamp further than `heard` from the middle of the fight (so one can take another's place
+	 * unseen).
+	 */
+	bright: 9,
+	reach: 10,
+	heard: 13,
+};
+
+/**
+ * Where each street lamp's head is, and whether it's lit (the y of each: 1 standing, 0 snapped or gone). The
+ * street's material reads them; `GameView` sets them from the props each frame.
+ */
+export const LAMPS_AT = Array.from({ length: LAMP.most }, () => uniform(new THREE.Vector3(0, 0, -1e4)));
+
+/** The light pooled on the ground under the street lamps, at the point being drawn (0..1 and over, by the lamps). */
+export function lampPools(): THREE.Node<"float"> {
+	let pool: THREE.Node<"float"> = float(0);
+	for (const at of LAMPS_AT) {
+		const d = positionWorld.xz.sub(at.xz).length();
+		const near = float(1).sub(smoothstep(0, LAMP.pool, d));
+		pool = pool.add(near.mul(near).mul(at.y));
+	}
+	return pool.mul(WEATHER.lamps);
+}
+
+/**
+ * A street lamp's light, as it falls on what's near: scattered, with no shine (like a blow's: a point light is a
+ * white dot in every puddle).
+ */
+class LampLight extends THREE.PointLight {}
+
+class LampLightNode extends THREE.AnalyticLightNode<LampLight> {
+	static get type(): string {
+		return "LampLightNode";
+	}
+
+	override setup(builder: THREE.NodeBuilder): undefined {
+		const toLight = this.getLightVector(builder) as THREE.Node<"vec3">;
+		const far = toLight.length();
+		const facing = normalView
+			.dot(toLight.div(far.max(0.05)))
+			.mul(0.8)
+			.add(0.2)
+			.clamp();
+		const window = far.div(LAMP.reach).pow(4).oneMinus().clamp();
+		const falls = far.max(0.8).pow(2).reciprocal().mul(window.mul(window));
+		const { colorNode } = this as unknown as { colorNode: THREE.Node<"vec3"> };
+		const { irradiance } = builder.context as { irradiance: THREE.Node<"vec3"> & { addAssign(n: THREE.Node): void } };
+		irradiance.addAssign(colorNode.mul(falls).mul(facing));
+		return undefined;
+	}
+}
+LampLight.registerNode(LampLightNode);
+
+/**
+ * The light the street lamps nearest the fight throw on it: two lights, in the scene from the start and dark until
+ * it's night (one added mid-fight would have every material's shader built again), each moved to a lamp near the
+ * fight every frame.
+ */
+export class StreetLamps {
+	readonly lights = [new LampLight(LAMP.color, 0), new LampLight(LAMP.color, 0)];
+	/** Where the lamps' heads are (written by `PropView.lampsAt`). */
+	readonly heads = Array.from({ length: LAMP.most }, () => new THREE.Vector3());
+	private level = 0;
+
+	constructor() {
+		for (const l of this.lights) l.name = "street lamp";
+	}
+
+	/** How lit the lamps are (0: by day, 1: at night). */
+	set(level: number): void {
+		this.level = level;
+	}
+
+	/** The `lit` heads in `heads`, and the middle of the fight: the two nearest light it. */
+	update(lit: number, x: number, z: number): void {
+		const near = [-1, -1];
+		const far = [Number.POSITIVE_INFINITY, Number.POSITIVE_INFINITY];
+		for (let k = 0; k < lit; k++) {
+			const h = this.heads[k] as THREE.Vector3;
+			const d = Math.hypot(h.x - x, h.z - z);
+			if (d < (far[0] as number)) {
+				near[1] = near[0] as number;
+				far[1] = far[0] as number;
+				near[0] = k;
+				far[0] = d;
+			} else if (d < (far[1] as number)) {
+				near[1] = k;
+				far[1] = d;
+			}
+		}
+		for (const [i, light] of this.lights.entries()) {
+			const k = near[i] as number;
+			const d = far[i] as number;
+			const by = k < 0 ? 0 : 1 - Math.min(1, Math.max(0, (d - LAMP.heard * 0.6) / (LAMP.heard * 0.4)));
+			light.intensity = LAMP.bright * this.level * by;
+			if (k >= 0) light.position.copy(this.heads[k] as THREE.Vector3);
+		}
+	}
+}
+
+/** Falling rain. Distances in metres, speeds in m/s. */
+export const RAIN = {
+	/** Streaks drawn, in a box this big round the camera (each falls through it and comes round again at the top). */
+	count: 14000,
+	box: [36, 18, 36] as const,
+	/** How fast it comes down, and which way the wind takes it. */
+	speed: 11,
+	wind: [1.4, 0.6] as const,
+	/** A streak (the way a drop is smeared by a film's shutter): so long, and so wide for each metre off (a pixel or so). */
+	length: 0.6,
+	width: 0.0012,
+	color: 0xc4cfd8,
+	/** How much of what's behind it a streak covers, at its strongest. */
+	opacity: 0.2,
+	/** None nearer the camera than this, fading in to twice it (close to, a drop is a stick across the picture). */
+	near: 2.5,
+};
+
+/**
+ * Rain: streaks falling through a box that goes everywhere with the camera, moved in the shader by a clock of
+ * its own (the game's, so it slows with slow motion and stops when the fight is paused). Built once, shown only
+ * when it rains; see-through as dust is, so it leaves the fighters as they are to the grade.
+ */
+export class Rain {
+	readonly mesh: THREE.Mesh;
+	private readonly clock = uniform(0);
+	private readonly level = uniform(0);
+	/** How lit it is by what's about (at night, far less: it shows white only where a lamp is). */
+	private readonly lit = uniform(1);
+	/** How much stronger each streak is drawn, with fewer of them (see `setShare`). */
+	private readonly boost = uniform(1);
+	/** Under a roof: none falls where the camera is (it still does outside, beyond the walls). */
+	private readonly under = uniform(0);
+
+	constructor(count = RAIN.count) {
+		const corners = [
+			[-1, 0],
+			[1, 0],
+			[1, 1],
+			[-1, 1],
+		] as const;
+		const seed = new Float32Array(count * 4 * 3);
+		const corner = new Float32Array(count * 4 * 2);
+		const index = new Uint32Array(count * 6);
+		// (Its own seeded numbers: the same rain every time, and nothing taken from the fight's.)
+		let s = 1234567;
+		const next = () => {
+			s = (Math.imul(s, 1664525) + 1013904223) >>> 0;
+			return s / 4294967296;
+		};
+		for (let i = 0; i < count; i++) {
+			const a = next();
+			const b = next();
+			const c = next();
+			for (let k = 0; k < 4; k++) {
+				const v = i * 4 + k;
+				seed.set([a, b, c], v * 3);
+				corner.set(corners[k] as readonly [number, number], v * 2);
+			}
+			index.set([i * 4, i * 4 + 1, i * 4 + 2, i * 4, i * 4 + 2, i * 4 + 3], i * 6);
+		}
+		const geometry = new THREE.BufferGeometry();
+		geometry.setAttribute("position", new THREE.BufferAttribute(new Float32Array(count * 4 * 3), 3));
+		geometry.setAttribute("seed", new THREE.BufferAttribute(seed, 3));
+		geometry.setAttribute("corner", new THREE.BufferAttribute(corner, 2));
+		geometry.setIndex(new THREE.BufferAttribute(index, 1));
+
+		const material = new THREE.MeshBasicNodeMaterial({ transparent: true, depthWrite: false, ...OVER_FIGHTERS });
+		const r = attribute<"vec3">("seed", "vec3");
+		const k = attribute<"vec2">("corner", "vec2");
+		const box = vec3(...RAIN.box);
+		const fall = vec3(RAIN.wind[0], -RAIN.speed, RAIN.wind[1]);
+		// (Each drop a little faster or slower than the next.)
+		const fallen = fall.mul(this.clock.mul(r.x.mul(0.3).add(0.85)));
+		// Where it is in the box round the camera: wrapped, so it comes round at the top as it goes out at the bottom.
+		const inBox = r.mul(box).add(fallen).sub(cameraPosition).mod(box).sub(box.mul(0.5));
+		const middle = cameraPosition.add(inBox);
+		const along = normalize(fall);
+		const toCamera = normalize(cameraPosition.sub(middle));
+		const across = normalize(cross(along, toCamera));
+		const long = r.z.mul(0.6).add(0.7).mul(RAIN.length);
+		const away = inBox.length();
+		const wide = away.mul(RAIN.width).max(0.003);
+		material.positionNode = middle.add(along.mul(k.y.sub(0.5).mul(long))).add(across.mul(k.x.mul(wide)));
+		const fade = smoothstep(RAIN.near, RAIN.near * 2, away).mul(
+			float(1).sub(smoothstep(RAIN.box[0] * 0.32, RAIN.box[0] * 0.5, away)),
+		);
+		// (Brightest at its leading end, the lower, fading up its tail.)
+		const ends = k.y.mul(0.7).add(0.3);
+		material.colorNode = color(RAIN.color).mul(this.lit);
+		material.opacityNode = fade
+			.mul(ends)
+			.mul(this.level)
+			.mul(float(1).sub(this.under))
+			.mul(this.boost)
+			.mul(RAIN.opacity)
+			.min(1);
+		this.mesh = new THREE.Mesh(geometry, material);
+		this.mesh.name = "rain";
+		this.mesh.frustumCulled = false;
+		this.mesh.renderOrder = 8;
+		this.mesh.visible = false;
+	}
+
+	/** How hard it's raining (0: it isn't), and how lit it is by the light it's in (0..1). */
+	set(level: number, lit = 1): void {
+		this.level.value = level;
+		this.lit.value = lit;
+		this.mesh.visible = level > 0;
+	}
+
+	/**
+	 * Draw only this share of the streaks (a lower graphics setting): the first so many, which are spread through
+	 * the box like the rest, each a little stronger, so it rains as hard to look at for less drawing.
+	 */
+	setShare(share: number): void {
+		const s = Math.min(1, Math.max(0.05, share));
+		const count = (this.mesh.geometry.index?.count ?? 0) / 6;
+		this.mesh.geometry.setDrawRange(0, Math.round(count * s) * 6);
+		this.boost.value = Math.min(2, 1 / Math.sqrt(s));
+	}
+
+	/** On by the game's clock; and how far the camera is under a roof (0..1). */
+	update(dt: number, under: number): void {
+		this.clock.value += dt;
+		// (Kept small, so the numbers in the shader stay exact.)
+		if (this.clock.value > 600) this.clock.value -= 600;
+		this.under.value = under;
+	}
+
+	/** Seen once by the warm-up, whatever the weather, so its shader is built before any fight. */
+	warm(on: boolean): void {
+		this.mesh.visible = on || (this.level.value as number) > 0;
+	}
+}
+
+/** Everything about a light that isn't the sky, the fog and the lights themselves: the lamps, the wet, the rain. */
+export function weatherOf(l: Light): { lamps: number; wet: number; rain: number } {
+	return { lamps: l.lamps ?? 0, wet: l.wet ?? 0, rain: l.rain ?? 0 };
+}

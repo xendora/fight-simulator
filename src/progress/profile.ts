@@ -1,5 +1,6 @@
 import type { Difficulty } from "../content/ai";
 import { better, CHALLENGES, medalFor } from "../content/challenges";
+import { FEATS, featTier, masteryLevel, masteryTitle } from "../content/mastery";
 import { SUITS, type Suit, type SuitUnlock } from "../content/suits";
 import type { HabitsSnapshot } from "../sim/ai/fighterAI";
 import type { RoundStats } from "./tally";
@@ -96,8 +97,14 @@ export interface Profile {
 	/** The suit each hero wears (by id). */
 	suits: Record<string, string>;
 	ladder: { runs: number; best: number; bestScore: number; cleared: number };
+	/** Survival: runs, the most waves won in one, its best score, and all the waves won and shades put down. */
+	survival: { runs: number; best: number; bestScore: number; waves: number; felled: number };
 	/** The rival's file on the player: their habits as last seen, and how often they've met and the player won. */
 	rival: { habits: HabitsSnapshot | null; met: number; beaten: number };
+	/** Each hero's mastery: all they've scored against the AI (see `MASTERY`). */
+	mastery: Record<string, number>;
+	/** The tier of each feat reached so far (see `FEATS`). */
+	feats: Record<string, number>;
 	totals: {
 		rounds: number;
 		hits: number;
@@ -107,6 +114,7 @@ export interface Profile {
 		chunks: number;
 		superHurls: number;
 		bystanders: number;
+		parries: number;
 	};
 }
 
@@ -136,8 +144,21 @@ export function blankProfile(): Profile {
 		trials: [],
 		suits: {},
 		ladder: { runs: 0, best: 0, bestScore: 0, cleared: 0 },
+		survival: { runs: 0, best: 0, bestScore: 0, waves: 0, felled: 0 },
 		rival: { habits: null, met: 0, beaten: 0 },
-		totals: { rounds: 0, hits: 0, damage: 0, knockouts: 0, buildings: 0, chunks: 0, superHurls: 0, bystanders: 0 },
+		mastery: {},
+		feats: {},
+		totals: {
+			rounds: 0,
+			hits: 0,
+			damage: 0,
+			knockouts: 0,
+			buildings: 0,
+			chunks: 0,
+			superHurls: 0,
+			bystanders: 0,
+			parries: 0,
+		},
 	};
 }
 
@@ -245,7 +266,7 @@ export function streak(played: readonly string[], today: string): { days: number
 
 /** A fight against the AI, finished: who played it, against what, and every round. */
 export interface FightRecord {
-	kind: "match" | "daily" | "ladder";
+	kind: "match" | "daily" | "ladder" | "survival";
 	hero: string;
 	/** The level the opponent counts as. */
 	level: Difficulty;
@@ -265,6 +286,10 @@ export interface FightNews {
 	suits: Suit[];
 	/** Moves, techniques and strings landed for the first time ever. */
 	firsts: string[];
+	/** The hero's mastery, gone up a level (or more) in this fight. */
+	mastery?: { hero: string; level: number; title: string };
+	/** Feats that have reached a new tier (see `newFeats`). */
+	feats: { id: string; tier: number }[];
 }
 
 const addAll = (to: string[], from: readonly string[], firsts?: string[], label?: (s: string) => string) => {
@@ -278,7 +303,7 @@ const addAll = (to: string[], from: readonly string[], firsts?: string[], label?
 /** Fold a finished fight into the profile (in place) and say what it changed. */
 export function recordFight(p: Profile, f: FightRecord, today: string): FightNews {
 	const before = earnedSuits(p);
-	const news: FightNews = { records: [], medals: [], suits: [], firsts: [] };
+	const news: FightNews = { records: [], medals: [], suits: [], firsts: [], feats: [] };
 	const r = p.records;
 	const brokeOnce = new Set<string>();
 	const broke = (label: string) => {
@@ -313,6 +338,7 @@ export function recordFight(p: Profile, f: FightRecord, today: string): FightNew
 		p.totals.chunks += s.chunks;
 		p.totals.superHurls += s.superHurls;
 		p.totals.bystanders += s.bystanders;
+		p.totals.parries += s.parries;
 		if (s.ko) p.totals.knockouts++;
 		if (s.score > r.bestRound) {
 			if (!fresh) broke(`Best round score: ${s.score.toLocaleString("en")}`);
@@ -356,8 +382,31 @@ export function recordFight(p: Profile, f: FightRecord, today: string): FightNew
 			p.medals[c.id] = next;
 		}
 	}
+	// The hero's mastery: what this fight scored, on top of all before it.
+	const had = p.mastery[f.hero] ?? 0;
+	const was = masteryLevel(had);
+	p.mastery[f.hero] = had + Math.max(0, f.score);
+	const level = masteryLevel(p.mastery[f.hero] ?? 0);
+	if (level > was) news.mastery = { hero: f.hero, level, title: masteryTitle(level) };
 	news.suits = earnedSuits(p).filter((s) => !before.includes(s));
+	news.feats = newFeats(p);
 	return news;
+}
+
+/**
+ * Feats that have reached a tier they hadn't (each kept as reached, so it's told once). Call after anything that
+ * feeds them has been kept.
+ */
+export function newFeats(p: Profile): { id: string; tier: number }[] {
+	const out: { id: string; tier: number }[] = [];
+	for (const f of FEATS) {
+		const tier = featTier(f, f.count(p));
+		if (tier > (p.feats[f.id] ?? 0)) {
+			out.push({ id: f.id, tier });
+			p.feats[f.id] = tier;
+		}
+	}
+	return out;
 }
 
 /** Today's fight, finished: kept as the day's first try (if it was) and its best. */
@@ -401,6 +450,10 @@ export function meets(p: Profile, u: SuitUnlock): boolean {
 			return c.trials >= u.n;
 		case "ladder":
 			return p.ladder.best >= u.rung;
+		case "mastery":
+			return masteryLevel(p.mastery[u.hero] ?? 0) >= u.level;
+		case "survival":
+			return p.survival.best >= u.waves;
 		case "win": {
 			const levels: Difficulty[] = u.level === "hard" ? ["hard"] : ["normal", "hard"];
 			return levels.some((l) => (p.byHero[`${u.hero}:${l}`]?.won ?? 0) > 0);
@@ -424,6 +477,10 @@ export function progressToward(p: Profile, u: SuitUnlock): string {
 			return `${Math.min(c.trials, u.n)} of ${u.n} combo trials`;
 		case "ladder":
 			return `reach rung ${u.rung} of the ladder (best so far: ${p.ladder.best})`;
+		case "mastery":
+			return `${u.hero} to mastery ${u.level} (now ${masteryLevel(p.mastery[u.hero] ?? 0)})`;
+		case "survival":
+			return `last ${u.waves} waves in survival (best so far: ${p.survival.best})`;
 		case "win":
 			return `win a match as ${u.hero} on ${u.level}${u.level === "normal" ? " or hard" : ""}`;
 	}
@@ -449,6 +506,10 @@ export function nextSuit(p: Profile): Suit | null {
 				return c.trials / u.n;
 			case "ladder":
 				return p.ladder.best / u.rung;
+			case "mastery":
+				return masteryLevel(p.mastery[u.hero] ?? 0) / u.level;
+			case "survival":
+				return p.survival.best / u.waves;
 			default:
 				return 0.3;
 		}

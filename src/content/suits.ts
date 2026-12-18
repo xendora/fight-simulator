@@ -21,7 +21,11 @@ export type SuitUnlock =
 	/** Combo trials passed. */
 	| { kind: "trials"; n: number }
 	/** The ladder: this far up it (7 is the top). */
-	| { kind: "ladder"; rung: number };
+	| { kind: "ladder"; rung: number }
+	/** A hero's mastery: this level, as that hero (see `MASTERY`). */
+	| { kind: "mastery"; hero: string; level: number }
+	/** Survival: this many waves lasted in one run. */
+	| { kind: "survival"; waves: number };
 
 export interface Suit {
 	id: string;
@@ -99,6 +103,44 @@ export const SUITS: readonly Suit[] = [
 			smear: { on: 0xffd34a, back: 0xe85a8a, into: 0xffa07a },
 		},
 	},
+	{
+		id: "kestrel-halo",
+		hero: "Kestrel",
+		name: "Halo",
+		unlock: { kind: "mastery", hero: "Kestrel", level: 15 },
+		colors: {
+			primary: 0xf0e6c8,
+			secondary: 0x2a2418,
+			accent: 0xffc84a,
+			cape: { color: 0xe8b23a, lining: 0x7a4e12 },
+			gritty: {
+				primary: 0xa89e86,
+				secondary: 0x221e16,
+				accent: 0xb08a3c,
+				cape: { color: 0x8e6e2c, lining: 0x3a2810 },
+			},
+			smear: { on: 0xfff2b0, back: 0xff5a6a, into: 0xffc84a },
+		},
+	},
+	{
+		id: "kestrel-wraith",
+		hero: "Kestrel",
+		name: "Wraith",
+		unlock: { kind: "survival", waves: 7 },
+		colors: {
+			primary: 0x3a3f48,
+			secondary: 0x16181c,
+			accent: 0x5ad8ff,
+			cape: { color: 0x22262c, lining: 0x2a8aa8 },
+			gritty: {
+				primary: 0x30343a,
+				secondary: 0x131416,
+				accent: 0x4a90a4,
+				cape: { color: 0x1e2126, lining: 0x22505e },
+			},
+			smear: { on: 0x5ad8ff, back: 0xff6a3a, into: 0xbaf0ff },
+		},
+	},
 	{ id: "basalt", hero: "Basalt", name: "Standard", unlock: { kind: "start" } },
 	{
 		id: "basalt-ember",
@@ -174,6 +216,44 @@ export const SUITS: readonly Suit[] = [
 				cape: { color: 0x7e6630, lining: 0x302610 },
 			},
 			smear: { on: 0xffc93a, back: 0x8a3fa0, into: 0xfff0a8 },
+		},
+	},
+	{
+		id: "basalt-monolith",
+		hero: "Basalt",
+		name: "Monolith",
+		unlock: { kind: "mastery", hero: "Basalt", level: 15 },
+		colors: {
+			primary: 0x1c1a20,
+			secondary: 0x0c0b0e,
+			accent: 0xff4ab0,
+			cape: { color: 0x1c1a20, lining: 0xc02a80 },
+			gritty: {
+				primary: 0x1e1c22,
+				secondary: 0x0e0d10,
+				accent: 0x9a3a70,
+				cape: { color: 0x1e1c22, lining: 0x5a1e40 },
+			},
+			smear: { on: 0xff4ab0, back: 0xe8f0ff, into: 0xff9ad8 },
+		},
+	},
+	{
+		id: "basalt-revenant",
+		hero: "Basalt",
+		name: "Revenant",
+		unlock: { kind: "survival", waves: 14 },
+		colors: {
+			primary: 0xd8ccb0,
+			secondary: 0x3a2a20,
+			accent: 0xc0502a,
+			cape: { color: 0x5a2a18, lining: 0xc0502a },
+			gritty: {
+				primary: 0x9a907c,
+				secondary: 0x2a2018,
+				accent: 0x8a4428,
+				cape: { color: 0x44241a, lining: 0x7a3a22 },
+			},
+			smear: { on: 0xffb07a, back: 0x7ab0ff, into: 0xffe0c0 },
 		},
 	},
 ];

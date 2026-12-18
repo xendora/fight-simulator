@@ -2,6 +2,7 @@ import type { App } from "../app";
 import { DIFFICULTIES, type Difficulty } from "../content/ai";
 import type { FighterDef } from "../content/fighters";
 import { ROSTER } from "../content/ladder";
+import { CHOICE_NAMES, LIGHT_CHOICES } from "../content/lights";
 import { SCENES, type Scene, sceneById } from "../content/scenes";
 import { wearing } from "../content/suits";
 import {
@@ -31,6 +32,7 @@ import {
 	recordsScreen,
 	resultExtras,
 	suitPicker,
+	survivalScreen,
 	titleGreeting,
 } from "./progressScreens";
 
@@ -47,6 +49,7 @@ type Screen =
 	| "learned"
 	| "daily"
 	| "ladder"
+	| "survival"
 	| "challenges"
 	| "records"
 	| "movie"
@@ -276,7 +279,9 @@ export class Menu {
 			if (this.waiting) this.act("rebind");
 			else this.act("controls");
 		} else if (this.screen === "controls" || this.screen === "options") this.act("back");
-		else if (["select", "daily", "ladder", "challenges", "records", "movie", "learned"].includes(this.screen))
+		else if (
+			["select", "daily", "ladder", "survival", "challenges", "records", "movie", "learned"].includes(this.screen)
+		)
 			this.act("title");
 	}
 
@@ -417,6 +422,7 @@ export class Menu {
 			}
 			case "daily":
 			case "ladder":
+			case "survival":
 			case "challenges":
 			case "records":
 				this.note = "";
@@ -447,6 +453,21 @@ export class Menu {
 			case "nextRung":
 				this.show("none");
 				void app.nextRung();
+				break;
+			case "survivalHero":
+				this.ladderHero = Number(arg) === 1 ? 1 : 0;
+				this.show("survival");
+				this.el
+					.querySelector<HTMLButtonElement>(`button[data-do="survivalHero"][data-arg="${this.ladderHero}"]`)
+					?.focus();
+				break;
+			case "startSurvival":
+				this.show("none");
+				void app.startSurvival(this.ladderHero);
+				break;
+			case "nextWave":
+				this.show("none");
+				void app.nextWave();
 				break;
 			case "trial": {
 				const path = TRIALS[Number(arg)];
@@ -547,6 +568,15 @@ export class Menu {
 				const url = new URL(location.href);
 				url.searchParams.delete("look");
 				location.replace(url.toString());
+				break;
+			}
+			case "light": {
+				// (For plain matches and cinematic mode, from the next one on: a named opponent keeps their own.)
+				const at = LIGHT_CHOICES.indexOf(app.settings.light);
+				app.settings.light = LIGHT_CHOICES[(at + 1) % LIGHT_CHOICES.length] ?? "changes";
+				remember("fight.light", app.settings.light);
+				this.show(this.screen);
+				this.el.querySelector<HTMLButtonElement>('button[data-do="light"]')?.focus();
 				break;
 			}
 			case "bricks": {
@@ -668,7 +698,7 @@ export class Menu {
 				return `<div class="menu-title"><h1>FIGHT<br><span>SIMULATOR</span></h1>
 					${keeper ? titleGreeting(keeper) : ""}
 					<nav>${learned ? "" : learn}${keeper ? btn("Today's fight", "daily", { first: learned }) : ""}${btn("Fight", "select", { first: learned && !keeper })}${
-						keeper ? `${btn("Ladder", "ladder")}${btn("Challenges", "challenges")}` : ""
+						keeper ? `${btn("Ladder", "ladder")}${btn("Survival", "survival")}${btn("Challenges", "challenges")}` : ""
 					}${btn("Training", "training")}${learned ? learn : ""}${btn("Cinematic mode", "cinematic")}${btn("Movies", "movie")}${keeper ? btn("Records", "records") : ""}${btn("Controls", "controls")}${btn("Options", "options")}</nav>
 					${touchOnly() ? '<p class="menu-hint warn">This game is played with a keyboard or a gamepad. With only a touch screen you can watch it: cinematic mode and the movies.</p>' : '<p class="menu-hint">W S or ↑ ↓ to choose · Enter or J to pick · or use a gamepad</p>'}</div>`;
 			}
@@ -731,13 +761,13 @@ export class Menu {
 					<nav>${btn(`Graphics: ${graphics}`, "quality", { first: true })}${btn(
 						`Look: ${app.settings.look === "gritty" ? "gritty" : "comic book"}`,
 						"look",
-					)}${btn(`Brickwork: ${app.settings.brickwork ? "on" : "off"}`, "bricks")}${btn(
+					)}${btn(`City light: ${CHOICE_NAMES[app.settings.light]}`, "light")}${btn(`Brickwork: ${app.settings.brickwork ? "on" : "off"}`, "bricks")}${btn(
 						`Camera: ${app.settings.camera === "chase" ? "behind you" : "side on"}`,
 						"camera",
 					)}${btn(`Impact flashes: ${app.settings.flashes ? "on" : "off"}`, "flashes")}</nav>
 					${volume("Sound", "sound", app.settings.soundVolume)}${volume("Music", "music", app.settings.musicVolume)}
 					<nav>${btn("Back", "back")}</nav>
-					<p class="menu-note">Graphics on auto starts high and steps down if this machine can't keep up. Lower settings draw fewer pixels, then drop shadows and outlines; the fight itself is the same. Changing the look restarts the game. Brickwork lays brick walls brick by brick, to break a brick at a time and leave loose bricks about: it asks more of the machine, and changing it restarts the game too. The camera behind you keeps your fighter in view and forward is toward your opponent; side on frames both fighters. Impact flashes are the picture turning black and white (or the speed lines) on the heaviest blows, and its negative in a movie's duel, and the light blows throw on the ground late in a fight: turn them off if flashing pictures trouble you.</p></div>`;
+					<p class="menu-note">Graphics on auto starts high and steps down if this machine can't keep up. Lower settings draw fewer pixels, then drop shadows and outlines; the fight itself is the same. Changing the look restarts the game. The city light is the light your matches are fought in, by day, at sundown, at night or in the rain, from the next match on (each opponent on the ladder, in survival and in today's fight has their own). Brickwork lays brick walls brick by brick, to break a brick at a time and leave loose bricks about: it asks more of the machine, and changing it restarts the game too. The camera behind you keeps your fighter in view and forward is toward your opponent; side on frames both fighters. Impact flashes are the picture turning black and white (or the speed lines) on the heaviest blows, and its negative in a movie's duel, and the light blows throw on the ground late in a fight: turn them off if flashing pictures trouble you.</p></div>`;
 			}
 			case "pause": {
 				const restart =
@@ -770,6 +800,8 @@ export class Menu {
 				return keeper ? dailyScreen(keeper, btn) : "";
 			case "ladder":
 				return keeper ? ladderScreen(app, keeper, this.ladderHero, btn) : "";
+			case "survival":
+				return keeper ? survivalScreen(app, keeper, this.ladderHero, btn) : "";
 			case "challenges":
 				return keeper ? challengesScreen(app, keeper, btn) : "";
 			case "records":
@@ -802,8 +834,11 @@ export class Menu {
 						? `today's fight · ${app.twist.name}`
 						: app.kind === "ladder" && app.ladder
 							? `ladder, rung ${app.ladder.rung + 1}`
-							: `AI on ${app.settings.difficulty}`;
+							: app.kind === "survival" && app.survival
+								? `survival, wave ${app.survival.wave.n}`
+								: `AI on ${app.settings.difficulty}`;
 				const run = app.ladder;
+				const lasting = app.survival;
 				const go = watching
 					? btn("Watch again", "rematch", { first: true })
 					: app.kind === "daily"
@@ -812,7 +847,11 @@ export class Menu {
 							? !run.over
 								? btn(`Next: ${ROSTER[run.rung + 1]?.name ?? ""}`, "nextRung", { first: true })
 								: btn("New run", "rematch", { first: true })
-							: btn("Rematch", "rematch", { first: true });
+							: app.kind === "survival" && lasting
+								? !lasting.over
+									? btn(`Wave ${lasting.wave.n + 1}`, "nextWave", { first: true })
+									: btn("New run", "rematch", { first: true })
+								: btn("Rematch", "rematch", { first: true });
 				const change = watching || app.kind !== "match" ? "" : btn("Change fighter", "select");
 				return `<div class="menu-panel narrow result ${watching || m.winner === 0 ? "won" : m.winner === 1 ? "lost" : ""}"><h1>${head}</h1>
 					<p class="menu-note">${names[0]} ${m.wins[0]} – ${m.wins[1]} ${names[1]} · ${watching ? "cinematic mode" : against}</p>

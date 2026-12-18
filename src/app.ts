@@ -2,10 +2,12 @@ import type { AiLevel, Difficulty } from "./content/ai";
 import { cityArena, isCity, startFor } from "./content/city";
 import { type FighterDef, heroes } from "./content/fighters";
 import { type Opponent as Named, opponentDef, ROSTER } from "./content/ladder";
+import { type LightChoice, MATCH_LIGHTS } from "./content/lights";
 import type { ComboPath } from "./content/moves";
 import { MOVIE, SCENES, type Scene, type Shot, type Show } from "./content/scenes";
 import { castFor, stageFor } from "./content/stage";
 import { type Suit, wearing } from "./content/suits";
+import { SURVIVAL, type Wave, waveOf } from "./content/survival";
 import { type Twist, twistById } from "./content/twists";
 import { Heat } from "./heat";
 import { HumanController } from "./input/humanController";
@@ -16,7 +18,7 @@ import { FightTally } from "./progress/tally";
 import { TrialRun } from "./progress/trial";
 import { CUTTING } from "./render/director";
 import type { GameView } from "./render/gameView";
-import { type LookName, look } from "./render/look";
+import { type LightName, type LookName, look } from "./render/look";
 import type { QualityChoice } from "./render/quality";
 import { Choreography } from "./sim/ai/choreographer";
 import type { HabitsSnapshot } from "./sim/ai/fighterAI";
@@ -92,9 +94,29 @@ function unplayed(): Omit<MovieRun, "scene" | "play"> {
 
 /**
  * What a match is for: a plain match against the AI at a level, today's
- * fight (one round, the same for everyone), or a rung of the ladder.
+ * fight (one round, the same for everyone), a rung of the ladder, or a wave
+ * of survival.
  */
-export type FightKind = "match" | "daily" | "ladder";
+export type FightKind = "match" | "daily" | "ladder" | "survival";
+
+/** A survival run: who's lasting it, the wave they're on, and how it's gone so far. */
+export interface SurvivalRun {
+	hero: 0 | 1;
+	/** The wave being fought (from 1), and what it is. */
+	wave: Wave;
+	score: number;
+	/** The player's health going into this wave (a share of the whole). */
+	health: number;
+	/** Shades put down, all told. */
+	felled: number;
+	/** Waves won. */
+	cleared: number;
+	/** Over: they've been beaten. */
+	over: boolean;
+}
+
+/** Seeds of survival's waves: the same for every run, so runs compare. */
+const SURVIVAL_SEED = 90_000;
 
 /** A run up the ladder: who's climbing it, how far they've got, and the score so far. */
 export interface LadderRun {
@@ -143,6 +165,8 @@ export interface DevSettings {
 	 * look's speed lines and inverted frame. Off for anyone they're a danger or a bother to.
 	 */
 	flashes: boolean;
+	/** The light plain matches and cinematic mode are fought in: changing from match to match, or one (see content/lights.ts). */
+	light: LightChoice;
 	/** How the game looks (see render/look.ts): fixed for the page, changed by reloading it. */
 	look: LookName;
 	/**
@@ -190,8 +214,14 @@ export class App {
 		look: look().name,
 		brickwork: false,
 		flashes: true,
+		light: "changes",
 	};
 	mode: Mode = "attract";
+	/** The light every fight is seen in, outside a movie, whatever it is (from the address, `?light=`; null: as each fight has it). */
+	light: LightName | null = null;
+	/** This plain match's light (or cinematic mode's), and how many such matches there have been (see `nextLight`). */
+	private matchLight: LightName | null = null;
+	private matches = 0;
 	/** The match being played (match mode only). */
 	match: Match | null = null;
 	/** Which hero the player plays in a match (index into the heroes), the AI taking the other. */
@@ -206,6 +236,8 @@ export class App {
 	daily: Daily | null = null;
 	/** The ladder run (kind "ladder"). */
 	ladder: LadderRun | null = null;
+	/** The survival run (kind "survival"). */
+	survival: SurvivalRun | null = null;
 	/** The guided first fight being played (mode "lesson"). */
 	lesson: LessonRun | null = null;
 	/** The combo trial being played (mode "trial"). */
@@ -289,6 +321,27 @@ export class App {
 		return (this.mode === "match" ? this.twist.roundSeconds : undefined) ?? MATCH.roundSeconds;
 	}
 
+	/**
+	 * The light this fight is seen in: a movie's own; a named opponent's own (on the ladder, today's fight, in
+	 * survival); a plain match's or cinematic mode's (`nextLight`); otherwise (the title screen's fight, training,
+	 * the trials and lessons) the look's own. One from the address over all but a movie's.
+	 */
+	private lightFor(): LightName | null {
+		if (this.mode === "movie" && this.movie) return this.movie.scene.light ?? null;
+		if (this.light) return this.light;
+		if (this.mode === "match" && this.foe) return this.foe.light;
+		if (this.mode === "match" || this.mode === "cinematic") return this.matchLight;
+		return null;
+	}
+
+	/** A new plain match's light: as the player has chosen it, or, left to change, the next round `MATCH_LIGHTS`. */
+	private nextLight(): LightName | null {
+		const s = this.settings.light;
+		if (s === "afternoon") return null;
+		if (s !== "changes") return s;
+		return MATCH_LIGHTS[this.matches++ % MATCH_LIGHTS.length] ?? null;
+	}
+
 	/** How good the AI opponent is: a named opponent's own level, or the chosen difficulty. */
 	private get foeLevel(): Difficulty | AiLevel {
 		if (this.mode === "cinematic") return CINEMATIC.level;
@@ -306,6 +359,7 @@ export class App {
 	async startMatch(hero: 0 | 1, difficulty: Difficulty): Promise<void> {
 		this.forMatch("match", hero);
 		this.settings.difficulty = difficulty;
+		this.matchLight = this.nextLight();
 		this.match = new Match();
 		await this.restart(this.seed + 1);
 	}
@@ -356,12 +410,38 @@ export class App {
 		await this.restart(LADDER_SEED + run.rung * 97);
 	}
 
-	/** The same match again: a rematch, today's fight again, or (on the ladder) the run from the bottom. */
+	/** Survival, from the first wave, as this hero. */
+	async startSurvival(hero: 0 | 1): Promise<void> {
+		this.forMatch("survival", hero);
+		this.survival = { hero, wave: waveOf(1), score: 0, health: 1, felled: 0, cleared: 0, over: false };
+		await this.survivalWave();
+	}
+
+	/** The next wave of survival (after winning the last one). */
+	async nextWave(): Promise<void> {
+		const run = this.survival;
+		if (!run || run.over) return;
+		run.wave = waveOf(run.wave.n + 1);
+		this.forMatch("survival", run.hero);
+		this.survival = run;
+		await this.survivalWave();
+	}
+
+	private async survivalWave(): Promise<void> {
+		const run = this.survival as SurvivalRun;
+		this.foe = run.wave.opponent;
+		this.settings.difficulty = run.wave.opponent.rating;
+		this.match = new Match(1);
+		await this.restart(SURVIVAL_SEED + run.wave.n * 131);
+	}
+
+	/** The same match again: a rematch, today's fight again, or (on the ladder, in survival) the run from the bottom. */
 	async rematch(): Promise<void> {
 		if (this.mode === "movie" && this.movie) await this.startMovie(this.movie.scene);
 		else if (this.mode === "cinematic") await this.startCinematic();
 		else if (this.kind === "daily" && this.daily) await this.startDaily(this.daily);
 		else if (this.kind === "ladder" && this.ladder) await this.startLadder(this.ladder.hero);
+		else if (this.kind === "survival" && this.survival) await this.startSurvival(this.survival.hero);
 		else await this.startMatch(this.playerHero, this.settings.difficulty);
 	}
 
@@ -424,6 +504,7 @@ export class App {
 		this.twist = twistById("straight");
 		this.daily = null;
 		this.ladder = null;
+		this.survival = null;
 		this.trial = null;
 		this.lesson = null;
 		this.match = null;
@@ -433,6 +514,7 @@ export class App {
 	async startCinematic(): Promise<void> {
 		this.leaveMatch();
 		this.mode = "cinematic";
+		this.matchLight = this.nextLight();
 		this.settings.opponent = "ai";
 		this.settings.watch = false;
 		this.settings.refillHealth = false;
@@ -515,17 +597,38 @@ export class App {
 						? CINEMATIC.damage
 						: MATCH.damage * (twisted?.damageScale ?? 1),
 				noKoBefore: movie ? Number.MAX_SAFE_INTEGER : cinematic ? INTRO_TICKS + CINEMATIC.minSeconds * 60 : 0,
+				// Survival's shades, coming for the player, and hurting.
+				...(this.survival && this.kind === "survival"
+					? {
+							shades: {
+								caller: 1 as const,
+								count: this.survival.wave.shades,
+								first: INTRO_TICKS + Math.round(SURVIVAL.call.first * 60),
+								every: Math.round(SURVIVAL.call.every * 60),
+								blow: this.survival.wave.blow,
+								stun: SURVIVAL.blow.stun,
+							},
+						}
+					: {}),
 			};
 			const { brickwork } = this.settings;
-			// (A round is fought somewhere new each time; training and the trials stay in one place. A scene says
-			// where it is, where its fighters start and what they wear.)
+			// (A round is fought somewhere new each time; training and the trials stay in one place. A named
+			// opponent's fight starts in their own corner. A scene says where it is, where its fighters start and
+			// what they wear.)
 			const settled = this.mode === "training" || this.mode === "trial" || this.mode === "lesson";
-			const start = settled ? 0 : startFor(seed);
+			const theirs = this.mode === "match" && this.foe && (this.match?.round ?? 1) === 1 ? this.foe.corner : null;
+			const start = settled ? 0 : (theirs ?? startFor(seed));
 			const arena = movie ? stageFor(movie.scene, { brickwork }) : cityArena({ brickwork, start });
+			if (rules.shades && isCity(arena)) arena.shades = rules.shades.count;
 			const fighters = movie ? castFor(movie.scene, this.fighterDefs) : this.lineup();
 			const next = await Sim.create({ seed, fighters, arena, rules });
 			this.sim.dispose();
 			this.sim = next;
+			// (Survival: what the player has left from the waves before.)
+			if (this.survival && this.kind === "survival") {
+				const me = next.fighters[0];
+				me.hp = Math.max(1, Math.round(me.def.maxHp * this.survival.health));
+			}
 			// (Given the world, it can find a wall to run up.)
 			this.dummy = new TrainingDummy(seed, next);
 			// (In a cinematic match each carries on down its list from where it had got to the round before.)
@@ -574,7 +677,7 @@ export class App {
 			this.loop.reset();
 			// (Somewhere that hasn't been drawn before is made ready now, behind the title, not as it's first seen.)
 			const fresh = !this.view.knows(arena.name);
-			this.view.setLight(movie?.scene.light ?? null);
+			this.view.setLight(this.lightFor());
 			this.view.setSim(next);
 			if (movie) Object.assign(movie.show, movie.scene.beats[0]?.show);
 			this.view.show(movie?.show ?? null);
@@ -650,6 +753,8 @@ export class App {
 		if (this.movie && !this.settings.paused) this.movieFrame(dt);
 		this.slow.watch(events);
 		this.tally.watch(events, this.sim.tick, this.sim.fighters[1]?.pos);
+		if (this.survival && this.kind === "survival")
+			for (const e of events) if (e.type === "shade" && e.how === "hit") this.survival.felled++;
 		this.roundEvents(events);
 		this.lessonFrame(events, dt);
 		for (const l of this.eventListeners) l(events, this);
@@ -772,6 +877,15 @@ export class App {
 			run.score += score;
 			run.results.push({ opponent: this.foe?.name ?? "", won, score });
 			if (!won || run.rung + 1 >= ROSTER.length) run.over = true;
+		}
+		const lasting = this.survival;
+		if (m && lasting && this.kind === "survival") {
+			lasting.score += m.results.reduce((sum, r) => sum + (r.stats?.score ?? 0), 0);
+			const me = this.sim.fighters[0];
+			if (m.winner === 0) {
+				lasting.cleared++;
+				lasting.health = Math.min(1, me.hp / me.def.maxHp + SURVIVAL.heal);
+			} else lasting.over = true;
 		}
 		for (const l of this.matchOverListeners) l(this);
 	}

@@ -2,9 +2,12 @@ import type { App } from "../app";
 import { CHALLENGES, goalText, MEDALS } from "../content/challenges";
 import { type FighterDef, heroes } from "../content/fighters";
 import { RIVAL, ROSTER } from "../content/ladder";
+import { lightWords } from "../content/lights";
+import { FEATS, featTier, masteryLevel, masteryPoints, masteryTitle, TIER_NAMES } from "../content/mastery";
 import { type ComboPath, MOVES, type MoveId } from "../content/moves";
 import { rankName } from "../content/score";
 import { suitsFor, wearing } from "../content/suits";
+import { waveOf } from "../content/survival";
 import { recentDays } from "../progress/daily";
 import type { Keeper } from "../progress/keeper";
 import { earnedSuits, meets, nextSuit, progressToward, streak } from "../progress/profile";
@@ -100,7 +103,7 @@ export function ladderScreen(app: App, keeper: Keeper, hero: 0 | 1, btn: Btn): s
 		const beaten = i < p.ladder.best;
 		return `<tr class="${beaten ? "beaten" : ""}"><td class="keys">${i + 1}</td><td><b>${o.name}</b> <small>${o.rating}${
 			o.rounds > 1 ? " · best of three" : ""
-		}</small><br><span>${esc(o.line)}</span></td></tr>`;
+		} · ${lightWords(o.light)}</small><br><span>${esc(o.line)}</span></td></tr>`;
 	}).join("");
 	const file = rivalFile(p.rival.habits);
 	const met = p.rival.met;
@@ -117,6 +120,25 @@ export function ladderScreen(app: App, keeper: Keeper, hero: 0 | 1, btn: Btn): s
 		<p class="menu-note">${p.ladder.runs > 0 ? `Best: ${p.ladder.best} of ${ROSTER.length} beaten · best run ${points(p.ladder.bestScore)} · ${p.ladder.cleared} cleared` : "Not climbed yet."}</p>
 		<div class="levels">${app.fighterDefs.map(card).join("")}</div>
 		<nav class="row">${btn("Start the climb", "startLadder", { first: true, row: "go" })}${btn("Back", "title", { row: "go" })}</nav></div>`;
+}
+
+/** Survival: what it is, the best the player has lasted, and the first few waves. */
+export function survivalScreen(app: App, keeper: Keeper, hero: 0 | 1, btn: Btn): string {
+	const s = keeper.profile.survival;
+	const rows = [1, 2, 3, 4, 5, 6, 7]
+		.map((n) => {
+			const w = waveOf(n);
+			return `<tr class="${n <= s.best ? "beaten" : ""}"><td class="keys">${n}</td><td><b>${w.opponent.name}</b> <small>${w.shades} shades at a time · ${lightWords(w.opponent.light)}</small></td></tr>`;
+		})
+		.join("");
+	const card = (def: FighterDef, i: number) =>
+		btn(def.name, "survivalHero", { arg: String(i), on: hero === i, row: "hero" });
+	return `<div class="menu-panel"><h2>Survival</h2>
+		<p class="menu-note">One fight after another, for as long as you last. Each wave is one of the seven, and they bring their shades: shadows that rise behind them and run at you, and land blows of their own. Your health carries over, with a little given back after each wave. After the seventh they come round again, harder.</p>
+		<table class="ladder">${rows}</table>
+		<p class="menu-note">${s.runs > 0 ? `Best: ${s.best} ${s.best === 1 ? "wave" : "waves"} · best run ${points(s.bestScore)} · ${s.felled.toLocaleString("en")} shades put down` : "Not tried yet."}</p>
+		<div class="levels">${app.fighterDefs.map(card).join("")}</div>
+		<nav class="row">${btn("Start", "startSurvival", { first: true, row: "go" })}${btn("Back", "title", { row: "go" })}</nav></div>`;
 }
 
 /**
@@ -209,7 +231,26 @@ export function recordsScreen(app: App, keeper: Keeper, btn: Btn, note = ""): st
 			),
 		)
 		.join("");
+	const mastery = app.fighterDefs
+		.map((def) => {
+			const pts = p.mastery[def.name] ?? 0;
+			const level = masteryLevel(pts);
+			const next = masteryPoints(level + 1);
+			return row(
+				def.name,
+				`${level > 0 ? `<b>${masteryTitle(level)}</b> · mastery ${level}` : "Not yet"} · ${points(pts)} of ${points(next)} for the next`,
+			);
+		})
+		.join("");
+	const feats = FEATS.map((f) => {
+		const n = f.count(p);
+		const tier = featTier(f, n);
+		const goal = tier < f.tiers.length ? f.goal.replace("{n}", String(f.tiers[tier])) : "all four done";
+		return `<tr class="${tier > 0 ? "beaten" : ""}"><td class="keys">${tier > 0 ? TIER_NAMES[tier] : "–"}</td><td><b>${f.name}</b> <small>${n.toLocaleString("en")} so far</small><br><span>${goal}</span></td></tr>`;
+	}).join("");
 	return `<div class="menu-panel"><h2>Records</h2><table>${records}</table>
+		<h2>Mastery</h2><table>${mastery}</table>
+		<h2>Feats</h2><table class="ladder">${feats}</table>
 		<h2>Matches won</h2><table>${wins}</table>
 		<h2>All told</h2><table>${totals}</table>
 		<h2>Suits</h2><table>${suits}</table>
@@ -256,6 +297,12 @@ export function resultExtras(app: App, keeper: Keeper, btn: Btn): { body: string
 		if (c) lines.push(`<li class="medal m${md.medal}">${MEDALS[md.medal]} · ${c.name}</li>`);
 	}
 	for (const s of last.news.suits) lines.push(`<li class="new">New suit · ${s.name} for ${s.hero}</li>`);
+	const m2 = last.news.mastery;
+	if (m2) lines.push(`<li class="new">${m2.hero} · mastery ${m2.level} · ${m2.title}</li>`);
+	for (const f of last.news.feats) {
+		const feat = FEATS.find((x) => x.id === f.id);
+		if (feat) lines.push(`<li class="medal m${Math.min(3, f.tier)}">Feat · ${feat.name} ${TIER_NAMES[f.tier]}</li>`);
+	}
 	for (const f of last.news.firsts.slice(0, 3)) {
 		const [kind, what] = f.split(":");
 		if (kind === "technique") lines.push(`<li>First time · ${MOVES[what as MoveId]?.name ?? what}</li>`);
@@ -279,6 +326,14 @@ export function resultExtras(app: App, keeper: Keeper, btn: Btn): { body: string
 				if (keeper.profile.rival.met > 0) extra += `<ul class="file">${file.map((l) => `<li>${l}</li>`).join("")}</ul>`;
 			}
 		} else if (run.over && m.winner === 0) extra += `<p class="menu-note"><b>The ladder is yours.</b></p>`;
+	}
+	const lasting = app.survival;
+	if (lasting && app.kind === "survival") {
+		extra += `<p class="menu-note">Survival: ${lasting.cleared} ${lasting.cleared === 1 ? "wave" : "waves"} · run score ${points(lasting.score)} · ${lasting.felled} shades put down</p>`;
+		if (!lasting.over) {
+			const next = waveOf(lasting.wave.n + 1);
+			extra += `<p class="menu-note">Next: <b>${next.opponent.name}</b>, with ${next.shades} shades. You go in with ${Math.round(lasting.health * 100)}% of your health.</p>`;
+		}
 	}
 	if (last.rival) extra += `<p class="menu-note">${RIVAL.name} has met you ${last.rival.met} times. She remembers.</p>`;
 	const body = `<p class="score">${points(rec.score)}<small>${best > 0 ? rankName(best) : ""}</small></p>${

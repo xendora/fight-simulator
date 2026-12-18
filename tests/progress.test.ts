@@ -5,6 +5,7 @@ import { CHALLENGES, goalText, medalFor } from "../src/content/challenges";
 import { cityArena } from "../src/content/city";
 import { heroes } from "../src/content/fighters";
 import { opponentDef, ROSTER } from "../src/content/ladder";
+import { FEATS, featTier, masteryLevel, masteryPoints, masteryTitle } from "../src/content/mastery";
 import { MOVES, type MoveId } from "../src/content/moves";
 import { RANKS, rankOf, STYLE } from "../src/content/score";
 import { SUITS, suitsFor, wearing } from "../src/content/suits";
@@ -18,6 +19,7 @@ import {
 	importCode,
 	keyOfDay,
 	loadProfile,
+	newFeats,
 	readProfile,
 	recordDay,
 	recordFight,
@@ -431,6 +433,65 @@ describe("the ladder", () => {
 		expect(next.habits.heavy).toBe(0.4);
 		// (Not a share: left alone.)
 		expect(next.habits.grab).toBe(0.1);
+	});
+});
+
+describe("what lasts: mastery and feats", () => {
+	const fight = (rounds: RoundStats[]): FightRecord => ({
+		kind: "match",
+		hero: "Kestrel",
+		level: "normal",
+		rounds,
+		won: true,
+		score: rounds.reduce((s, r) => s + r.score, 0),
+	});
+
+	it("mastery climbs by what's scored, each level needing more than the last, with titles along the way", () => {
+		for (let k = 1; k < 40; k++)
+			expect(masteryPoints(k + 1) - masteryPoints(k)).toBeGreaterThan(masteryPoints(k) - masteryPoints(k - 1));
+		expect(masteryLevel(0)).toBe(0);
+		expect(masteryLevel(masteryPoints(7))).toBe(7);
+		expect(masteryLevel(masteryPoints(7) - 1)).toBe(6);
+		expect(masteryTitle(0)).toBe("");
+		expect(masteryTitle(1)).not.toBe("");
+		expect(masteryTitle(30)).not.toBe(masteryTitle(1));
+		const p = blankProfile();
+		const first = recordFight(p, fight([round({ score: masteryPoints(2) })]), "2026-12-14");
+		expect(first.mastery?.level).toBe(2);
+		expect(first.mastery?.hero).toBe("Kestrel");
+		// (Each hero's own.)
+		expect(p.mastery.Basalt ?? 0).toBe(0);
+		const again = recordFight(p, fight([round({ score: 1 })]), "2026-12-14");
+		expect(again.mastery).toBeUndefined();
+	});
+
+	it("feats come in four tiers, each told once, and the last a long way off", () => {
+		for (const f of FEATS) {
+			expect(f.tiers.length).toBe(4);
+			for (let i = 1; i < 4; i++) expect(f.tiers[i]).toBeGreaterThan(f.tiers[i - 1] ?? 0);
+			expect(featTier(f, 0)).toBe(0);
+			expect(featTier(f, f.tiers[3])).toBe(4);
+		}
+		const p = blankProfile();
+		p.totals.knockouts = 12;
+		const news = newFeats(p);
+		expect(news).toContainEqual({ id: "knockouts", tier: 1 });
+		expect(newFeats(p)).toEqual([]);
+		p.totals.knockouts = 400;
+		expect(newFeats(p)).toContainEqual({ id: "knockouts", tier: 4 });
+	});
+
+	it("a profile kept before any of this reads back with none of it, and earns it from there", () => {
+		const old = JSON.parse(JSON.stringify(blankProfile()));
+		delete old.mastery;
+		delete old.feats;
+		delete old.survival;
+		delete old.totals.parries;
+		const p = readProfile(JSON.stringify(old));
+		expect(p.mastery).toEqual({});
+		expect(p.feats).toEqual({});
+		expect(p.survival.best).toBe(0);
+		expect(p.totals.parries).toBe(0);
 	});
 });
 

@@ -11,12 +11,14 @@ export interface Quality {
 	shadowMap: number;
 	/** Ink outlines round heroes, cars and props. */
 	outlines: boolean;
+	/** The share of rain's streaks drawn, when it rains (fewer, each a little stronger: see `Rain.setShare`). */
+	rain: number;
 }
 
 export const QUALITIES: Record<QualityName, Quality> = {
-	low: { name: "low", pixelRatio: 1, shadowMap: 0, outlines: false },
-	medium: { name: "medium", pixelRatio: 1.5, shadowMap: 1024, outlines: true },
-	high: { name: "high", pixelRatio: 2, shadowMap: 2048, outlines: true },
+	low: { name: "low", pixelRatio: 1, shadowMap: 0, outlines: false, rain: 0.35 },
+	medium: { name: "medium", pixelRatio: 1.5, shadowMap: 1024, outlines: true, rain: 0.65 },
+	high: { name: "high", pixelRatio: 2, shadowMap: 2048, outlines: true, rain: 1 },
 };
 
 /** What the player picked: one of the settings, or leave it to the game. */

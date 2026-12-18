@@ -7,6 +7,7 @@ import {
 	fract,
 	fwidth,
 	materialColor,
+	max,
 	min,
 	mix,
 	normalWorld,
@@ -23,6 +24,7 @@ import type { CityDef } from "../content/city";
 import { muted } from "./look";
 import { PLAZA, SLAB, SLAB_ORIGIN, streetColours, streetMask } from "./streetPaint";
 import { surface, surfaceNodes } from "./surfaces";
+import { LAMP, lampPools, WEATHER } from "./weather";
 
 /**
  * The materials of the street in the gritty look (physically based): the
@@ -109,8 +111,10 @@ export function streetMaterial(city: CityDef, dirt: THREE.Color | null): THREE.M
 	// Water stands in the low places: the mask's wet patches and gutters, its edge following the grain, and in joints.
 	const height = mix(asphalt.detail.w, concrete.detail.w, paved);
 	const level = zone.y.add(height.sub(0.5).mul(0.4)).add(joint.mul(0.08));
-	let puddle = smoothstep(0.5, 0.57, level).mul(outdoor);
-	let damp = smoothstep(0.12, 0.5, level).mul(outdoor);
+	// (Rained on, the water stands in far more of the low places, and the rest of it is dark with the wet.)
+	const sink = WEATHER.wet.mul(0.16);
+	let puddle = smoothstep(float(0.5).sub(sink), float(0.57).sub(sink), level).mul(outdoor);
+	let damp = max(smoothstep(0.12, 0.5, level), WEATHER.wet.mul(0.9)).mul(outdoor);
 
 	if (dirt) {
 		// Broken ground: bare earth with lumps of broken concrete through it, dry and rough.
@@ -125,13 +129,18 @@ export function streetMaterial(city: CityDef, dirt: THREE.Color | null): THREE.M
 		damp = damp.mul(float(1).sub(broken));
 	}
 
-	colour = colour.mul(mix(float(1), float(0.82), damp)).mul(mix(float(1), float(0.6), puddle));
-	rough = mix(rough, rough.mul(0.8), damp);
+	colour = colour
+		.mul(mix(float(1), mix(float(0.82), float(0.66), WEATHER.wet), damp))
+		.mul(mix(float(1), float(0.6), puddle));
+	// (Rained on, all of it is glossy with the water on it, and shows the sky.)
+	rough = mix(rough, rough.mul(mix(float(0.8), float(0.3), WEATHER.wet)), damp);
 	rough = mix(rough, float(0.06), puddle);
 	normal = mix(normal, flat, puddle).normalize();
 	m.colorNode = vec4(colour, 1);
 	m.roughnessNode = rough;
 	m.normalNode = normal;
+	// Lit, a street lamp's light lies in a pool on the ground under it (out of doors: none in through the walls).
+	m.emissiveNode = colour.mul(color(LAMP.color)).mul(lampPools().mul(outdoor).mul(LAMP.strength));
 	return m;
 }
 

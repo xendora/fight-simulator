@@ -95,7 +95,7 @@ export function heft(strength: number): number {
 }
 
 /** What hurts someone without either of them striking a blow: these do nothing to the picture. */
-export const NOT_BLOWS: ReadonlySet<string> = new Set(["explosion", "thrownProp", "debris", "collapse"]);
+export const NOT_BLOWS: ReadonlySet<string> = new Set(["explosion", "thrownProp", "debris", "collapse", "shade"]);
 
 /** A blow that landed. */
 export interface Blow {

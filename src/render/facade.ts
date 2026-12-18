@@ -25,6 +25,7 @@ import * as THREE from "three/webgpu";
 import { BRICK, type BuildingUse, INTERIOR, type StructureDef } from "../content/city";
 import { look, muted } from "./look";
 import { type SurfaceKind, surface } from "./surfaces";
+import { WEATHER } from "./weather";
 
 /**
  * What a building's walls look like: brick in courses, cast concrete, stucco
@@ -1045,9 +1046,15 @@ export function facade(structure: StructureDef): Facade {
 	const column = floor(along);
 	const storey = floor(up.div(perStorey));
 	const roll = fract(sin(column.mul(12.9898).add(storey.mul(78.233)).add(sideways.mul(37.719))).mul(43758.5453));
-	// (Worn, lit windows are few: a warm lamp in one in sixteen, a cold light in one in eighteen.)
+	// (Worn, lit windows are few by day: a warm lamp in one in sixteen, a cold light in one in eighteen. At night
+	// nearly half are lit, in the same proportions.)
+	const litShare = mix(float(0.12), float(0.46), WEATHER.lamps);
 	const kind = worn
-		? mix(floor(roll.sub(0.12).div(0.88).mul(3)).max(0), mix(float(4), float(3), step(roll, 0.065)), step(roll, 0.12))
+		? mix(
+				floor(roll.sub(litShare).div(float(1).sub(litShare)).mul(3)).max(0),
+				mix(float(4), float(3), step(roll, litShare.mul(0.065 / 0.12))),
+				step(roll, litShare),
+			)
 		: floor(roll.mul(KINDS));
 	const nKinds = kinds();
 	// How far up the window: it starts a row above the storey's floor, and is `band` rows tall.
@@ -1148,7 +1155,8 @@ export function facade(structure: StructureDef): Facade {
 		.mul(outside);
 	const weathered = (c: THREE.Node<"vec3">) =>
 		mix(c.mul(float(1).sub(dirt)), uniform(new THREE.Color(GRIME.mossColor)), moss);
-	const roomLight = uniform(GRIME.room);
+	// (At night the rooms' own light is all there is to them, and stronger.)
+	const roomLight = uniform(GRIME.room).mul(WEATHER.lamps.mul(1.2).add(1));
 
 	// Rough by the painted sheet outside (and a little by the fine surface); indoors and on the broken tops, matt.
 	const fineRough = detail.y.sub(0.5).mul(0.18);
@@ -1173,7 +1181,7 @@ export function facade(structure: StructureDef): Facade {
 		.mul(float(1).sub(pane.a))
 		.add(pane.rgb);
 	windows.colorNode = mix(mix(core, flatIndoors, flatIn).mul(grain), front, upright);
-	const lampLit = uniform(GRIME.lamp);
+	const lampLit = uniform(GRIME.lamp).mul(WEATHER.lamps.mul(1.6).add(1));
 	windows.emissiveNode = lamp.mul(roomLight).add(pane.rgb.mul(paneRelief.w).mul(inPane).mul(lampLit));
 	const paneSlope = paneRelief.xy.mul(2).sub(1).mul(reliefStrength).mul(upright);
 	// (The glass is smooth: the fine surface only shows round it.)

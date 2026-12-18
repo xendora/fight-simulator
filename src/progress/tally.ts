@@ -77,6 +77,7 @@ export function blowKind(move: string): BlowKind {
 			return "tear";
 		case "explosion":
 		case "debris":
+		case "shade":
 			return "place";
 		default:
 			// Grab finishes, the leg smash, the wall slam, the super hurl.

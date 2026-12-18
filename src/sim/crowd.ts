@@ -113,6 +113,14 @@ export interface ShadeNews {
 	how: "rise" | "hit" | "gone";
 }
 
+/** A shade's blow coming home, on whoever it's after (whether it hurts is the fight's to say: see `Rules.shades`). */
+export interface ShadeBlow {
+	k: number;
+	foe: 0 | 1;
+	x: number;
+	z: number;
+}
+
 /**
  * Shades (see `Crowd.summon`). Distances in metres, speeds in m/s, times in
  * seconds.
@@ -140,6 +148,8 @@ export const SHADE = {
 	least: 0.85,
 	swing: 0.42,
 	rest: 0.5,
+	/** How far through its swing the blow comes home (a share of it: as `CrowdView` draws the arm coming round). */
+	land: 0.65,
 	/** Put down, it lies this long and then it's dust. */
 	lies: 0.55,
 	/** A fighter turns to one this near that's coming at them. */
@@ -247,6 +257,7 @@ export class Crowd {
 	/** Those who have just died (their places in `people`), until whoever reports it takes them (see `takeFallen`). */
 	private readonly fallen: number[] = [];
 	private readonly news: ShadeNews[] = [];
+	private readonly blows: ShadeBlow[] = [];
 
 	/**
 	 * @param halfSize half the width of the block (it's square, walled in)
@@ -406,6 +417,13 @@ export class Crowd {
 		return n;
 	}
 
+	/** How many shades are up (or about to be) and after fighter `foe`. */
+	shadesAfter(foe: 0 | 1): number {
+		let n = 0;
+		for (const p of this.people) if ((p.mood === "rank" || p.mood === "rush") && p.shade === foe) n++;
+		return n;
+	}
+
 	/** The nearest shade running at fighter `foe` within `range` of a point. */
 	nearestShade(foe: 0 | 1, at: Readonly<V>, range: number): Readonly<Person> | null {
 		let best: Person | null = null;
@@ -419,6 +437,14 @@ export class Crowd {
 			}
 		}
 		return best;
+	}
+
+	/** The shades' blows that have come home since this was last asked, into `out`. */
+	takeBlows(out: ShadeBlow[]): ShadeBlow[] {
+		out.length = 0;
+		out.push(...this.blows);
+		this.blows.length = 0;
+		return out;
 	}
 
 	/** What has become of the shades since this was last asked, into `out`. */
@@ -476,7 +502,11 @@ export class Crowd {
 			this.throwOff(p, -nx * 6, 4.5, -nz * 6, true);
 			return;
 		}
+		const was = p.swing;
 		p.swing = Math.max(-SHADE.rest, p.swing - dt);
+		// (The arm coming round: the blow is home.)
+		const home = SHADE.swing * (1 - SHADE.land);
+		if (was > home && p.swing <= home) this.blows.push({ k, foe: p.shade as 0 | 1, x: p.x, z: p.z });
 		let vx = 0;
 		let vz = 0;
 		// Up against them already, or one of the few whose turn it is: in, and a blow. The rest wait, going round.
@@ -602,12 +632,15 @@ export class Crowd {
 	/**
 	 * Something hit whoever is within `radius` of a point (a strike, a thing
 	 * thrown, a body flying past): they're knocked the way it was going
-	 * (dirX, dirZ) at `speed`, and killed. Returns how many it hit.
+	 * (dirX, dirZ) at `speed`, and killed. Returns how many it hit. A fighter's
+	 * own doing (`by`) passes their own shades by.
 	 */
-	strike(point: Readonly<V>, radius: number, dirX: number, dirZ: number, speed: number): number {
+	strike(point: Readonly<V>, radius: number, dirX: number, dirZ: number, speed: number, by?: 0 | 1): number {
 		let hit = 0;
 		for (const p of this.people) {
 			if (beyondHarm(p)) continue;
+			// (A fighter's own shades are never in the way of their blows.)
+			if (by !== undefined && p.shade >= 0 && p.shade !== by) continue;
 			// (Standing, they're 1.7 m of person; lying down, they're on the ground.)
 			const height = p.mood === "down" ? 0.4 : 1.7 * p.scale;
 			if (point.y < p.y - radius || point.y > p.y + height + radius) continue;

@@ -10,6 +10,8 @@ import {
 	DASH_IN,
 	type Difficulty,
 	EXCHANGE,
+	SHADES_HOLD,
+	SIGNATURE,
 	VARIETY,
 } from "../../content/ai";
 import type { Moveset } from "../../content/fighters";
@@ -330,6 +332,22 @@ const THROW_REST: readonly [number, number] = [360, 840];
  * - It uses the place: it drives the opponent into walls and cars, and
  *   gets out of corners.
  */
+/** What it holds off from while its shades do the work (see `SHADES_HOLD`). */
+const HOLD_OFF = [
+	"string",
+	"rush",
+	"dash",
+	"approach",
+	"grab",
+	"charge",
+	"pounce",
+	"runUp",
+	"tear",
+	"jumpIn",
+	"aerial",
+	"stomp",
+] as const;
+
 export class FighterAI {
 	level: AiLevel;
 	readonly habits: Habits;
@@ -350,6 +368,10 @@ export class FighterAI {
 	private downSeen: Readonly<ActionState> | null = null;
 	/** When it last threw something (it doesn't go straight for the next thing to throw). */
 	private threwAt = -THROW_REST[1];
+	/** When it last went for its own thing (a named opponent's: see `AiLevel.signature`). */
+	private sigAt = 0;
+	/** Backing off to make room for its own thing (a hop back, not a walk). */
+	private roomFor = false;
 	/** The fire it's near: which prop, when it first was, and whether it runs from this one. */
 	private fire: { prop: number; since: number; runs: boolean } | null = null;
 	/** Its own knockdown: the one it has decided about, and the frame it gets up on (-1: it lies there). */
@@ -1498,7 +1520,12 @@ export class FighterAI {
 			w.pounce = 0.25 * (1 + 2 * h.guard) * (1 - 0.5 * h.strike) * (1 - h.dodge);
 		}
 		// (Feet on the ground: nothing's picked up in mid-air, and walking to it isn't getting down to them.)
-		if (props && self.grounded && dist > THROW.clearOf + 1.5 && this.hands.nearestLiftable(self, props, 9) >= 0) {
+		if (
+			props &&
+			self.grounded &&
+			dist > THROW.clearOf + 1.5 &&
+			this.hands.nearestLiftable(self, props, this.fetchReach) >= 0
+		) {
 			// (The street is full of things to throw: having just thrown one, it comes in and fights for a while.)
 			const rested = Math.min(
 				1,
@@ -1622,7 +1649,43 @@ export class FighterAI {
 		if (style) {
 			for (const [o, x] of Object.entries(w) as [Option, number][]) w[o] = x * (style[o] ?? 1);
 		}
+		// Its shades at them (survival): they do the work, and it comes in once they're down.
+		const minions = this.showcase ? 0 : (this.world?.crowd?.shadesAfter((1 - self.index) as 0 | 1) ?? 0);
+		if (minions >= SHADES_HOLD.from) {
+			for (const o of HOLD_OFF) if (w[o] !== undefined) w[o] *= SHADES_HOLD.attack;
+			for (const o of ["hover", "back"] as const) if (w[o] !== undefined) w[o] *= SHADES_HOLD.wait;
+		} else this.signatureDue(w, dist);
 		return this.weighted(Object.entries(w) as [Option, number][]);
+	}
+
+	/** How far off it looks for something to throw. */
+	private get fetchReach(): number {
+		return this.level.signature?.reach ?? 9;
+	}
+
+	/**
+	 * A named opponent's own thing, gone too long without: that, if it can from here; if not, room for it (or in
+	 * closer for it). Not while showing off.
+	 */
+	private signatureDue(w: Partial<Record<Option, number>>, dist: number): void {
+		this.roomFor = false;
+		const sig = this.level.signature;
+		if (!sig || this.showcase || this.tick - this.sigAt < sig.every * 60) return;
+		// (Ahead of whatever else it would have done.)
+		const top = Math.max(SIGNATURE.least, ...Object.values(w));
+		let can = false;
+		for (const o of sig.options) {
+			const x = w[o];
+			if (x === undefined) continue;
+			w[o] = Math.max(x, top) * SIGNATURE.push;
+			can = true;
+		}
+		if (can) return;
+		// Too near for it: a hop back, to where it can be done. Otherwise, in at them.
+		this.roomFor = sig.options.some((o) => dist < (SIGNATURE.room[o] ?? 0));
+		for (const o of this.roomFor ? (["back"] as const) : (["approach", "dash"] as const)) {
+			w[o] = Math.max(w[o] ?? 0, top) * SIGNATURE.push;
+		}
 	}
 
 	/**
@@ -1655,6 +1718,15 @@ export class FighterAI {
 	): InputFrame {
 		const lv = this.level;
 		this.intent = null;
+		if (lv.signature?.options.includes(o)) this.sigAt = this.tick;
+		if (o === "back" && this.roomFor) {
+			// Room for its own thing (a run, a dash through, the air, a wave): a hop back, quicker than walking.
+			this.roomFor = false;
+			const dx = seen.pos.x - self.pos.x;
+			const dz = seen.pos.z - self.pos.z;
+			this.defence = this.press("dodge", this.tick, this.tick + 1, -dx / dist, -dz / dist);
+			return this.defend(self, other, seen);
+		}
 		if (ATTACKS.has(o)) {
 			this.lastAttacks.push(o);
 			if (this.lastAttacks.length > VARIETY.attacks) this.lastAttacks.shift();
@@ -1725,7 +1797,7 @@ export class FighterAI {
 				return this.hands.play(self, other, props) ?? NEUTRAL;
 			}
 			case "fetch":
-				if (props) this.hands.fetching = this.hands.nearestLiftable(self, props, 9);
+				if (props) this.hands.fetching = this.hands.nearestLiftable(self, props, this.fetchReach);
 				return this.hands.play(self, other, props) ?? NEUTRAL;
 			case "jumpIn": {
 				// A hop their way, and an air string as they come into reach: from further off, a higher hop, for

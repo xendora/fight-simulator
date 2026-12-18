@@ -44,6 +44,7 @@ import { QUALITIES, type Quality } from "./quality";
 import { Shockwaves } from "./shockwave";
 import { fogNode, Sky } from "./sky";
 import { Trails } from "./trails";
+import { Rain, StreetLamps, WEATHER, weatherOf } from "./weather";
 
 export interface GameViewOptions {
 	/** Use the WebGL2 backend even where WebGPU is available. */
@@ -120,6 +121,12 @@ export class GameView {
 	heat = 0;
 	/** The light a blow throws on the ground late in a fight (in a look that has it). */
 	private readonly blowLight = look().blowLight ? new BlowLight() : null;
+	/** Falling rain, shown when the light has it. */
+	private readonly rain = new Rain();
+	/** The light the street lamps nearest the fight throw on it (in a look with a blow's light: by night). */
+	private readonly streetLamps = look().blowLight ? new StreetLamps() : null;
+	/** The light's lamps, wet and rain (see `setLight`). */
+	private weather = weatherOf(look());
 	private readonly debrisColor = new THREE.Color();
 	/** The height of what each fighter last stood on (blood from a blow in mid-air falls to it). */
 	private readonly stoodOn = [0, 0];
@@ -191,6 +198,8 @@ export class GameView {
 		this.sun = sun;
 		setRim(lk.rim.strength);
 		if (this.blowLight) this.scene.add(this.blowLight.light);
+		if (this.streetLamps) this.scene.add(...this.streetLamps.lights);
+		this.scene.add(this.rain.mesh);
 		this.scene.add(this.physicsDebug.lines);
 		this.scene.add(this.effects.group, this.shockwaves.group, this.trails.group, this.blades.group);
 		this.scene.add(this.crowdView.group);
@@ -270,6 +279,7 @@ export class GameView {
 		this.city?.ground?.showExtras(true);
 		this.city?.wallView?.showExtras(true);
 		this.crowdView.showExtras(true);
+		this.rain.warm(true);
 		for (const m of this.hitboxes) m.visible = true;
 		this.marker.visible = true;
 		const culled: THREE.Object3D[] = [];
@@ -304,6 +314,7 @@ export class GameView {
 		this.city?.ground?.showExtras(false);
 		this.city?.wallView?.showExtras(false);
 		this.crowdView.showExtras(false);
+		this.rain.warm(false);
 		for (const m of this.hitboxes) m.visible = false;
 		this.marker.visible = false;
 	}
@@ -1019,6 +1030,16 @@ export class GameView {
 		this.sun.intensity = l.sun.intensity;
 		this.sun.position.set(...l.sun.from);
 		setRim(l.edge ?? look().rim.strength);
+		this.renderer.toneMappingExposure = look().exposure * (l.exposure ?? 1);
+		// The lamps lit, the street wet, rain: uniforms every material that shows them shares.
+		this.weather = weatherOf(l);
+		WEATHER.lamps.value = this.weather.lamps;
+		WEATHER.wet.value = this.weather.wet;
+		// (Rain shows as light catches it: dimmer by night.)
+		this.rain.set(this.weather.rain, Math.min(1, (l.fill.intensity + 0.3 * l.sun.intensity) / 1.8));
+		this.streetLamps?.set(this.weather.lamps);
+		for (const place of this.places.values()) place.props?.lamps(this.weather.lamps);
+		this.props?.lamps(this.weather.lamps);
 		if (this.sky) {
 			this.sky.relight(l);
 			this.scene.environment = this.sky.environment(this.renderer);
@@ -1052,6 +1073,7 @@ export class GameView {
 			disposeTree(this.props.group);
 		}
 		this.props = sim.props ? new PropView(sim.props) : null;
+		this.props?.lamps(this.weather.lamps);
 		if (this.props) this.arena?.add(this.props.group);
 	}
 
@@ -1067,6 +1089,7 @@ export class GameView {
 			sun.shadow.map?.setSize(q.shadowMap, q.shadowMap);
 		}
 		for (const ink of INKS) ink.visible = q.outlines;
+		this.rain.setShare(q.rain);
 		const grading = look().grade;
 		if (grading) this.grade?.setQuality(q.name !== "low", grading.grain);
 	}
@@ -1188,6 +1211,13 @@ export class GameView {
 		this.city?.update(alpha, this.camera, chase ? NOBODY : chests, realDt);
 		this.mark(chase && !this.directing ? chests[1 - this.follow] : undefined, realDt);
 		this.props?.update(alpha, dt, this.terrain);
+		// The street lamps' light, where they stand now, on the fight (by night).
+		const lit = this.props && this.streetLamps ? this.props.lampsAt(this.streetLamps.heads) : 0;
+		if (this.streetLamps && this.fighters.length >= 2) {
+			const [p, q] = this.fighters.map((f) => f.root.position) as [THREE.Vector3, THREE.Vector3];
+			this.streetLamps.update(lit, (p.x + q.x) / 2, (p.z + q.z) / 2);
+		}
+		this.rain.update(dt, this.directing ? 0 : this.fightCamera.under);
 		// (A movie's camera is wherever the shot wants it, and shaken as it comes.)
 		this.effects.near = this.directing ? 1 : Math.min(1, Math.max(0.5, this.fightCamera.distance / CHASE.minDistance));
 		this.effects.update(dt, this.camera);

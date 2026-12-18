@@ -1,4 +1,5 @@
 import * as THREE from "three/webgpu";
+import type { CityLight } from "../content/lights";
 
 /**
  * How the game looks, as data. There are two: the comic-book look the game
@@ -172,14 +173,131 @@ export type Light = Pick<Look, "sky" | "fog" | "fill" | "sun"> & {
 	glow?: number;
 	/** How strong the light round a hero's edge is (left out: the look's own). */
 	edge?: number;
+	/** The picture's exposure, as a share of the look's own (left out: as it is). */
+	exposure?: number;
+	/** The street lamps and the windows lit: 0 as by day, 1 all of them, as at night (left out: 0). */
+	lamps?: number;
+	/** How wet the street is: 0 dry but for its puddles, 1 rained on (left out: 0). */
+	wet?: number;
+	/** How hard it's raining (left out: not at all). */
+	rain?: number;
 };
-export type LightName = "dusk";
+/** A place's light: the plain's dusk (a movie's), or one of the city's (see content/lights.ts). */
+export type LightName = "dusk" | CityLight;
+
+/** A light's name from a string (a URL option), or null if it isn't one. */
+export function lightName(s: string | null | undefined): LightName | null {
+	return s && Object.hasOwn(LIGHTS, s) ? (s as LightName) : null;
+}
+
+/** The night's sky and lamps, wet or dry. */
+const night = (wet: boolean): Record<LookName, Light> => ({
+	gritty: {
+		// No moon to speak of over a city: a sky just off black, lighter at the horizon with the city's own glow,
+		// and what light there is from the lamps, the windows and that glow.
+		sky: wet
+			? { zenith: 0x080a10, horizon: 0x2a2a30, ground: 0x0e0d0c, haze: 0x34302e }
+			: { zenith: 0x05070e, horizon: 0x1e2434, ground: 0x0c0b0a, haze: 0x2c2c38 },
+		fog: wet ? { near: 16, far: 110 } : { near: 30, far: 150 },
+		fill: { sky: 0x7280a4, ground: 0x2e2218, intensity: wet ? 1.5 : 1.2 },
+		sun: { color: 0xaabcff, intensity: wet ? 0.5 : 1.1, from: [-14, 26, 10] },
+		environment: wet ? 1.0 : 0.8,
+		glow: 0.2,
+		edge: 1.1,
+		exposure: wet ? 1.75 : 1.6,
+		lamps: 1,
+		wet: wet ? 1 : 0,
+		rain: wet ? 1 : 0,
+	},
+	comic: {
+		sky: { zenith: 0x0c1020, horizon: 0x2a3048, ground: 0x2a2620, haze: 0x2a3048 },
+		fog: { near: 50, far: 150 },
+		fill: { sky: 0x8090c0, ground: 0x2a2620, intensity: 1.1 },
+		sun: { color: 0xb8c8ff, intensity: 1.2, from: [-14, 26, 10] },
+		environment: 0,
+		glow: 0,
+		lamps: 1,
+		wet: wet ? 1 : 0,
+		rain: wet ? 1 : 0,
+	},
+});
 
 /**
  * Dusk on the plain, the sun just gone: a dark violet-grey sky over a band of dull haze, brown ground, and what
  * light there is coming low and soft from one side, so the two of them stand out by their colours.
  */
 export const LIGHTS: Record<LightName, Record<LookName, Light>> = {
+	/** Clear and high, a little haze: the city as plain as it ever is, short shadows under everyone. */
+	day: {
+		gritty: {
+			sky: { zenith: 0x285896, horizon: 0xa8bed2, ground: 0x3e3830, haze: 0x9cb0c2 },
+			fog: { near: 55, far: 240 },
+			fill: { sky: 0xa8c0e4, ground: 0x4e4234, intensity: 1.0 },
+			sun: { color: 0xfff0d6, intensity: 4.4, from: [10, 30, 14] },
+			environment: 1.15,
+			glow: 0.55,
+			edge: 0.45,
+			exposure: 0.88,
+		},
+		comic: {
+			sky: { zenith: 0x8ab8f0, horizon: 0xc4dcf4, ground: 0x6b5a48, haze: 0xc4dcf4 },
+			fog: { near: 70, far: 180 },
+			fill: { sky: 0xeaf4ff, ground: 0x6b5a48, intensity: 1.5 },
+			sun: { color: 0xffffff, intensity: 2.6, from: [10, 30, 14] },
+			environment: 0,
+		},
+	},
+	/** The sun going down at the end of the street: everything lit gold from one side, long shadows, lamps coming on. */
+	evening: {
+		gritty: {
+			// (Warm only where the sun reaches: the shadows stay blue, so it isn't all one colour.)
+			sky: { zenith: 0x22305e, horizon: 0xd49a74, ground: 0x2a2420, haze: 0xb88a72 },
+			fog: { near: 40, far: 190 },
+			fill: { sky: 0x6c80b8, ground: 0x3a2c24, intensity: 1.35 },
+			sun: { color: 0xffb46e, intensity: 3.6, from: [30, 6, 8] },
+			environment: 1.0,
+			glow: 0.9,
+			edge: 0.85,
+			exposure: 1.12,
+			lamps: 0.55,
+		},
+		comic: {
+			sky: { zenith: 0x4a4a80, horizon: 0xf0a070, ground: 0x6b5048, haze: 0xf0a070 },
+			fog: { near: 60, far: 170 },
+			fill: { sky: 0xc0a8d8, ground: 0x6b5048, intensity: 1.3 },
+			sun: { color: 0xffb070, intensity: 2.4, from: [30, 6, 8] },
+			environment: 0,
+			lamps: 0.55,
+		},
+	},
+	night: night(false),
+	/** Grey and close, the light coming from everywhere at once, the street running with water. */
+	rain: {
+		gritty: {
+			sky: { zenith: 0x48505a, horizon: 0x7c848a, ground: 0x26241f, haze: 0x727a80 },
+			fog: { near: 16, far: 115 },
+			fill: { sky: 0xa8b4c0, ground: 0x3a3630, intensity: 1.55 },
+			sun: { color: 0xd6dee6, intensity: 0.9, from: [6, 30, 10] },
+			environment: 1.45,
+			glow: 0.12,
+			edge: 0.6,
+			exposure: 1.05,
+			lamps: 0.3,
+			wet: 1,
+			rain: 1,
+		},
+		comic: {
+			sky: { zenith: 0x6a7480, horizon: 0x98a2aa, ground: 0x4a4640, haze: 0x98a2aa },
+			fog: { near: 30, far: 130 },
+			fill: { sky: 0xc8d2dc, ground: 0x4a4640, intensity: 1.6 },
+			sun: { color: 0xe0e8f0, intensity: 1.2, from: [6, 30, 10] },
+			environment: 0,
+			lamps: 0.3,
+			wet: 1,
+			rain: 1,
+		},
+	},
+	nightRain: night(true),
 	dusk: {
 		gritty: {
 			sky: { zenith: 0x1b1922, horizon: 0x51484b, ground: 0x3a302b, haze: 0x5f5553 },

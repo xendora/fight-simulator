@@ -29,7 +29,8 @@ export type SimEvent =
 				| "tear"
 				| "clap"
 				| "debris"
-				| "collapse";
+				| "collapse"
+				| "shade";
 			damage: number;
 			counter: boolean;
 			launch: boolean;
@@ -53,7 +54,7 @@ export type SimEvent =
 			tick: number;
 			attacker: 0 | 1;
 			victim: 0 | 1;
-			move: MoveId | "stomp" | "thrownProp" | "explosion" | "tear" | "clap" | "debris" | "collapse";
+			move: MoveId | "stomp" | "thrownProp" | "explosion" | "tear" | "clap" | "debris" | "collapse" | "shade";
 			point: Vec3;
 			strength: number;
 	  }
