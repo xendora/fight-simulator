@@ -149,6 +149,9 @@ export const MOVE_ANIMS: Readonly<Record<MoveId, readonly Key[]>> = {
 	scissorKnee: rising(M.scissorKnee, "scissorWind", "scissorHit", "scissorEnd", "risingKneeEnd"),
 	ramsHead: strikeBack(M.ramsHead, "ramsHeadWind", "ramsHeadHit", "ramsHeadHit", 4, "guard", 1),
 	stoneBrow: strikeBack(M.stoneBrow, "stoneBrowWind", "stoneBrowHit", "stoneBrowEnd", 5, "frontKickHit", 1),
+	// (Off the headbutt, the leg swung up the whole of the wind-up; off the shoulder, the turn away.)
+	nightfall: strikeBack(M.nightfall, "nightfallWind", "nightfallHit", "nightfallEnd", 8, "ramsHeadHit"),
+	longShadow: strikeBack(M.longShadow, "longShadowWind", "longShadowHit", "longShadowEnd", 7, "ramHit"),
 	turningElbow: strikeBack(M.turningElbow, "turningElbowWind", "turningElbowHit", "turningElbowEnd", 6),
 	anvilElbow: strikeBack(M.anvilElbow, "anvilWind", "anvilHit", "anvilEnd", 5, "sweepEnd"),
 	// From under them: curled, then up through them elbow first, rising with it (to the top of its

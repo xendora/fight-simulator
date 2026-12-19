@@ -5,7 +5,7 @@ import type { Difficulty } from "../src/content/ai";
 import type { ArenaDef } from "../src/content/arena";
 import { testArena } from "../src/content/arena";
 import { cityArena, startFor } from "../src/content/city";
-import { bodyScale, type FighterDef, heroes } from "../src/content/fighters";
+import { bodyScale, defaultPair, type FighterDef } from "../src/content/fighters";
 import { MOVES, type MoveId, STARTERS, type StrikePart } from "../src/content/moves";
 import { MATCH } from "../src/match";
 import { FighterAI } from "../src/sim/ai/fighterAI";
@@ -197,7 +197,7 @@ function placeFor(where: "open" | "city", bricks: boolean, seed: number): ArenaD
 
 export async function spar(o: SparOptions): Promise<MatchResult> {
 	const levels = o.levels ?? ["normal", "normal"];
-	const defs = o.fighters ?? heroes();
+	const defs = o.fighters ?? defaultPair();
 	const place = o.place ?? "city";
 	const arena = placeFor(place, o.bricks ?? false, o.seed);
 	if (o.swapSides) arena.spawns = [arena.spawns[1], arena.spawns[0]] as typeof arena.spawns;

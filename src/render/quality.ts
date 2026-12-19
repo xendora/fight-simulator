@@ -5,7 +5,11 @@ export const QUALITY_NAMES: readonly QualityName[] = ["low", "medium", "high"];
 
 export interface Quality {
 	name: QualityName;
-	/** The most screen pixels drawn per CSS pixel (sharp screens have 2 or 3). */
+	/**
+	 * The most screen pixels drawn per CSS pixel (sharp screens have 2 or 3). Under 1, the picture is drawn
+	 * smaller than the page and scaled up to it: blurrier, and far less for the graphics card to do. (The HUD and
+	 * menus are the page's own, and stay sharp.)
+	 */
 	pixelRatio: number;
 	/** Width of the sun's shadow map in pixels; 0 for no shadows. */
 	shadowMap: number;
@@ -16,7 +20,9 @@ export interface Quality {
 }
 
 export const QUALITIES: Record<QualityName, Quality> = {
-	low: { name: "low", pixelRatio: 1, shadowMap: 0, outlines: false, rain: 0.35 },
+	// (Low was once drawn at the page's own size, as High is on most laptop screens, and saved a tenth of the
+	// graphics card's time: three-quarters across and down is some 56% of the pixels.)
+	low: { name: "low", pixelRatio: 0.75, shadowMap: 0, outlines: false, rain: 0.35 },
 	medium: { name: "medium", pixelRatio: 1.5, shadowMap: 1024, outlines: true, rain: 0.65 },
 	high: { name: "high", pixelRatio: 2, shadowMap: 2048, outlines: true, rain: 1 },
 };

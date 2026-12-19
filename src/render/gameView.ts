@@ -845,8 +845,12 @@ export class GameView {
 	 * Draw a (new) fight. The city, its props and the heroes are built once
 	 * and kept: a new round in the same place only puts them back as they
 	 * were, which is far quicker than making them again.
+	 *
+	 * @param sameFight the fight that was in view goes on, played again (a
+	 * knockout's clip: see movie/clip.ts): the camera behind the player is
+	 * left as it was, to carry on from there once it's back.
 	 */
-	setSim(sim: Sim): void {
+	setSim(sim: Sim, sameFight = false): void {
 		this.debris.reset();
 		const city = isCity(sim.arena) && sim.destruction ? sim.arena : null;
 		if (city) this.goTo(city);
@@ -962,7 +966,7 @@ export class GameView {
 		this.fightCamera.sight = walls ? (from, to) => walls.clearTo(from, to) : null;
 		this.director.sight = this.fightCamera.sight;
 		this.director.blocked = (from, to) => blockedAlong(from, to, this.blockers, this.blockerCount);
-		this.fightCamera.snap();
+		if (!sameFight) this.fightCamera.snap();
 		const opponent = sim.fighters[1 - this.follow];
 		if (opponent) (this.marker.material as THREE.MeshBasicMaterial).color.setHex(opponent.def.look.accent);
 		this.marker.visible = false;
@@ -1134,8 +1138,18 @@ export class GameView {
 	/**
 	 * @param dt game seconds this frame (0 while paused): drives animation and effects
 	 * @param realDt wall-clock seconds: drives the camera, so it still settles while paused
+	 * @param draw send the picture to the graphics card. Without it everything moves on as drawn, and nothing is
+	 * drawn: a clip's frames before it starts (see movie/clip.ts).
 	 */
-	render(sim: Sim, alpha: number, dt: number, realDt: number, showPhysics: boolean, showHitboxes = false): void {
+	render(
+		sim: Sim,
+		alpha: number,
+		dt: number,
+		realDt: number,
+		showPhysics: boolean,
+		showHitboxes = false,
+		draw = true,
+	): void {
 		const t0 = performance.now();
 		this.letGo(sim, realDt);
 		// (The biggest blows are held still to be seen: the shake waits. And no numbers over any of them till the colour's back.)
@@ -1254,8 +1268,8 @@ export class GameView {
 		const t3 = performance.now();
 		this.sky?.follow(this.camera);
 		this.grade?.step(dt);
-		if (this.grade) this.grade.render();
-		else this.renderer.render(this.scene, this.camera);
+		if (draw && this.grade) this.grade.render();
+		else if (draw) this.renderer.render(this.scene, this.camera);
 		const t = this.times;
 		t.pose = t1 - t0;
 		t.clear = t2 - t1;

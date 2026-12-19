@@ -26,16 +26,16 @@ const apart = (a: number, b: number) => {
 	return Math.hypot(p[0] - q[0], p[1] - q[1], p[2] - q[2]);
 };
 
-const [kestrel, basalt] = heroes();
+const all = heroes();
+const heroNamed = (name: string) => all.find((h) => h.name === name) ?? all[0];
 const dressed = SUITS.filter((s) => s.colors).map((s) => ({
 	name: `${s.hero}, ${s.name}`,
 	hero: s.hero,
-	smear: wearing(s.hero === "Kestrel" ? kestrel : basalt, s).look.smear,
+	smear: wearing(heroNamed(s.hero), s).look.smear,
 }));
 const foes = ROSTER.map((o) => ({ name: o.name, smear: opponentDef(o).look.smear }));
 const everyone: { name: string; smear: Smear }[] = [
-	{ name: "Kestrel", smear: kestrel.look.smear },
-	{ name: "Basalt", smear: basalt.look.smear },
+	...all.map((h) => ({ name: h.name, smear: h.look.smear })),
 	...foes,
 	...dressed,
 	{ name: "a knockout", smear: KNOCKOUT_SMEAR },
@@ -63,10 +63,15 @@ describe("the colours that smear off a heavy blow", () => {
 			for (const b of everyone.slice(i + 1)) expect(alike(a.smear, b.smear), `${a.name} and ${b.name}`).toBe(false);
 	});
 
-	it("a suit's are never taken for the other hero's, who may be the one it's fighting", () => {
-		for (const s of dressed) {
-			const other = s.hero === "Kestrel" ? basalt : kestrel;
-			expect(apart(s.smear.on, other.look.smear.on), s.name).toBeGreaterThan(0.35);
-		}
+	it("a suit's are never taken for another hero's, who may be the one it's fighting", () => {
+		for (const s of dressed)
+			for (const other of all.filter((h) => h.name !== s.hero))
+				expect(apart(s.smear.on, other.look.smear.on), `${s.name} and ${other.name}`).toBeGreaterThan(0.35);
+	});
+
+	it("nor is one hero's taken for another's", () => {
+		for (const [i, a] of all.entries())
+			for (const b of all.slice(i + 1))
+				expect(apart(a.look.smear.on, b.look.smear.on), `${a.name} and ${b.name}`).toBeGreaterThan(0.35);
 	});
 });

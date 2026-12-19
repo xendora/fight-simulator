@@ -3,9 +3,13 @@ import {
 	float,
 	materialColor,
 	mix,
+	normalGeometry,
 	normalLocal,
+	normalView,
 	normalWorld,
+	positionGeometry,
 	positionLocal,
+	positionView,
 	positionWorld,
 	step,
 	texture,
@@ -452,10 +456,13 @@ export interface SurfaceOptions {
 	 * How the tile is laid: `world` by where each point is in the world (so
 	 * it runs on unbroken across neighbouring objects: walls, the ground),
 	 * `local` by where it is on the object (so it moves and turns with it:
-	 * cars, props), or `uv` by the mesh's own texture coordinates (rounded
-	 * bodies: heroes, capes).
+	 * cars), `object` the same for things drawn many to a mesh (street props:
+	 * by where the point is on the shape as made, which three.js has already
+	 * moved to each one's place by the time the material sees `local`), or
+	 * `uv` by the mesh's own texture coordinates (rounded bodies: heroes,
+	 * capes).
 	 */
-	mapping: "world" | "local" | "uv";
+	mapping: "world" | "local" | "object" | "uv";
 	/** Metres a tile covers (for `uv`: tiles across the mesh's 0..1). */
 	tile: number;
 	/** How strong the relief is (1: as baked). */
@@ -488,9 +495,9 @@ export interface SurfaceNodes {
  * space), with the tangent frame that goes with it: right-handed, so the
  * relief is lit from the side the light is on.
  */
-function projected(space: "world" | "local", tile: THREE.Node<"float">) {
-	const p = space === "world" ? positionWorld : positionLocal;
-	const n = space === "world" ? normalWorld : normalLocal;
+function projected(space: "world" | "local" | "object", tile: THREE.Node<"float">) {
+	const p = space === "world" ? positionWorld : space === "object" ? positionGeometry : positionLocal;
+	const n = space === "world" ? normalWorld : space === "object" ? normalGeometry : normalLocal;
 	const a = n.abs();
 	const sign = (v: typeof a.x) => step(0, v).mul(2).sub(1);
 	const onX = step(a.y, a.x).mul(step(a.z, a.x));
@@ -532,6 +539,11 @@ export function surfaceNodes(kind: SurfaceKind, o: SurfaceOptions): SurfaceNodes
 		tangentNormal = sampled(coord);
 		// (The mesh's own frame, from its texture coordinates: three.js's normal map node does that.)
 		viewNormal = vec3(normalMapFromUV(s.normal, coord, relief));
+	} else if (o.mapping === "object") {
+		const pr = projected("object", tile);
+		coord = pr.uv;
+		tangentNormal = sampled(coord);
+		viewNormal = acrossScreen(coord, vec3(tangentNormal.xy.mul(relief), tangentNormal.z));
 	} else {
 		const pr = projected(o.mapping, tile);
 		coord = pr.uv;
@@ -551,6 +563,33 @@ export function surfaceNodes(kind: SurfaceKind, o: SurfaceOptions): SurfaceNodes
 		.mul(mix(float(1).sub(cavities), float(1), detail.x));
 	const roughness = mix(rough0, rough1, detail.y);
 	return { color, roughness, normal: viewNormal, detail };
+}
+
+/**
+ * A normal bent by `bent` (in the tile's own frame) where the tile is laid by
+ * `coord`, its frame worked out from how `coord` and the point run across the
+ * screen (Schüler's "normal mapping without precomputed tangents", as three.js
+ * does for a mesh's UVs). So it's right wherever the thing has been moved to,
+ * which is why `object` mapping needs it: the shape's own frame isn't in reach
+ * of the material once it's one of many in a mesh.
+ */
+function acrossScreen(coord: V2, bent: V3): V3 {
+	const n = normalView;
+	const q0 = positionView.dFdx();
+	const q1 = positionView.dFdy();
+	const st0 = coord.dFdx();
+	const st1 = coord.dFdy();
+	const q1perp = q1.cross(n);
+	const q0perp = n.cross(q0);
+	const t = q1perp.mul(st0.x).add(q0perp.mul(st1.x));
+	const b = q1perp.mul(st0.y).add(q0perp.mul(st1.y));
+	const det = t.dot(t).max(b.dot(b));
+	const scale = det.equal(0).select(float(0), det.inverseSqrt());
+	return t
+		.mul(scale.mul(bent.x))
+		.add(b.mul(scale.mul(bent.y)))
+		.add(n.mul(bent.z))
+		.normalize();
 }
 
 /** Three.js's own tangent-space normal mapping (frame from the mesh's UVs), for `uv` mapping. */

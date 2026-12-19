@@ -1,7 +1,7 @@
 import { type ArenaBlock, type ArenaDef, testArena } from "../content/arena";
 import { footprints, isCity, SMASH, STRUCTURE, type StructureDef } from "../content/city";
 import { DAMAGE, strengthOf, units } from "../content/damage";
-import { bodyScale, type FighterDef, heroes } from "../content/fighters";
+import { bodyScale, defaultPair, type FighterDef, fighterHeight } from "../content/fighters";
 import { MOBILITY } from "../content/flow";
 import { SUPER, SUPER_HURL, WALL_HIT } from "../content/grabs";
 import { MOVES, type MoveId } from "../content/moves";
@@ -113,6 +113,14 @@ const LOOK = [
 	[1, 0],
 	[1.12, 0.06],
 ] as const;
+/** The lines `headroom` looks up along: through the middle of the top of a fighter, and four round it. */
+const UP = [
+	[0, 0],
+	[1, 0],
+	[-1, 0],
+	[0, 1],
+	[0, -1],
+] as const;
 
 /** Below this height a fighter is put back at their spawn point. */
 const FALL_LIMIT = -30;
@@ -202,7 +210,7 @@ export class Sim {
 		this.seed = options.seed ?? 1;
 		this.rng = new Rng(this.seed);
 		this.arena = options.arena ?? testArena();
-		const defs = options.fighters ?? heroes();
+		const defs = options.fighters ?? defaultPair();
 		this.rules = {
 			refillHealth: false,
 			timeLimit: 0,
@@ -281,6 +289,7 @@ export class Sim {
 			tick: this.tick,
 			events: this.events,
 			room: (p, x, z, max) => this.solidAlong(p, x, z, max),
+			headroom: (f, max) => this.headroom(f, max),
 			arenaHalf: this.arena.halfSize,
 			wallTop: this.wallTop,
 			freeSuper: this.rules.freeSuper,
@@ -2357,6 +2366,32 @@ export class Sim {
 	 */
 	solidAlong(from: Readonly<Vec3>, dirX: number, dirZ: number, max: number): number {
 		return this.firstAlong(from, dirX, dirZ, max, (handle) => this.blocksFighters(handle));
+	}
+
+	/**
+	 * How far a fighter could rise straight up from where they are before the top of them met anything solid to
+	 * fighters (a ceiling, a roof, a car's underside), up to `max`: along five lines up from the top of them, its
+	 * middle and round it. For setting someone's height directly (a throw letting go): never into a roof.
+	 */
+	headroom(f: Readonly<FighterState>, max: number): number {
+		const top = f.pos.y + fighterHeight(f.def);
+		const r = f.def.radius * 0.85;
+		let first = max;
+		for (const [x, z] of UP) {
+			const ray = new RAPIER.Ray({ x: f.pos.x + x * r, y: top, z: f.pos.z + z * r }, { x: 0, y: 1, z: 0 });
+			const hit = this.world.castRay(
+				ray,
+				first,
+				true,
+				RAPIER.QueryFilterFlags.EXCLUDE_KINEMATIC | RAPIER.QueryFilterFlags.EXCLUDE_SENSORS,
+				undefined,
+				undefined,
+				undefined,
+				(c) => this.blocksFighters(c.handle),
+			);
+			if (hit) first = Math.min(first, hit.timeOfImpact);
+		}
+		return first;
 	}
 
 	/**

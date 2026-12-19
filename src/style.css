@@ -770,6 +770,11 @@ body.look-plain .menu-hint.warn {
 	gap: 10px;
 }
 
+/* Whom they fight, with more than two heroes: room before the choice of how good the AI is. */
+.menu .levels.against {
+	margin-bottom: 18px;
+}
+
 .menu table {
 	font:
 		14px ui-sans-serif,

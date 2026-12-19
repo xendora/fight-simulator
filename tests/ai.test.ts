@@ -3,7 +3,7 @@ import { type MatchResult, spar } from "../spar/sparring";
 import { AI_LEVELS, DIFFICULTIES } from "../src/content/ai";
 import { testArena } from "../src/content/arena";
 import { cityArena, startFor } from "../src/content/city";
-import { heroes } from "../src/content/fighters";
+import { type FighterDef, heroes } from "../src/content/fighters";
 import { MOVES, type MoveId } from "../src/content/moves";
 import { MATCH } from "../src/match";
 import { FighterAI } from "../src/sim/ai/fighterAI";
@@ -269,11 +269,14 @@ describe("the AI opponent", () => {
 			let played = 0;
 			for (const play of Object.values(players)) {
 				for (let seed = 1; seed <= rounds; seed++) {
-					const [kestrel, basalt] = heroes();
+					// (The AI as each hero in turn, and whoever presses Punch as the next.)
+					const all = heroes();
+					const playing = all[seed % all.length] as FighterDef;
+					const presser = all[(seed + 1) % all.length] as FighterDef;
 					const sim = await Sim.create({
 						seed,
 						arena: cityArena({ start: startFor(seed) }),
-						fighters: seed % 2 ? [basalt, kestrel] : [kestrel, basalt],
+						fighters: [presser, playing],
 						rules: { timeLimit: MATCH.roundSeconds * 60, damageScale: MATCH.damage },
 					});
 					const ai = new FighterAI(seed * 13 + 5, level, sim);

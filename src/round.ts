@@ -1,0 +1,95 @@
+import { cityArena, isCity } from "./content/city";
+import type { FighterDef } from "./content/fighters";
+import type { Scene } from "./content/scenes";
+import { stageFor } from "./content/stage";
+import type { SimEvent } from "./sim/events";
+import { NEUTRAL } from "./sim/input";
+import { type InputPair, type Rules, Sim } from "./sim/sim";
+
+/**
+ * What a round is built from: its seed, who fights, its rules, where it
+ * starts, and what the player has left going into it. Every round is built
+ * from one (`buildRound`), and the app keeps the one it's playing, so the
+ * same round can be built again on the side and played from its log to the
+ * same end, tick for tick (a knockout's clip: see movie/clip.ts).
+ */
+export interface RoundStart {
+	seed: number;
+	/** In play order: the player's hero (in their suit) first. */
+	fighters: [FighterDef, FighterDef];
+	/** The clock, the share of damage blows do, survival's shades (see `Rules`). */
+	rules: Partial<Rules>;
+	/** Which of the city's starts it's fought from (see `STARTS`), and with brickwork or without. */
+	start: number;
+	brickwork: boolean;
+	/** A movie's scene, which says where it is instead (null: the city). */
+	scene: Scene | null;
+	/** The share of their health player 1 starts with (survival carries it from wave to wave; null: all of it). */
+	health: number | null;
+	/** Which round of the match it is (1 outside a match). */
+	round: number;
+}
+
+/** Build a round from where it starts. */
+export async function buildRound(r: Readonly<RoundStart>): Promise<Sim> {
+	const arena = r.scene
+		? stageFor(r.scene, { brickwork: r.brickwork })
+		: cityArena({ brickwork: r.brickwork, start: r.start });
+	if (r.rules.shades && isCity(arena)) arena.shades = r.rules.shades.count;
+	// (A copy of the rules each: a round's own can change as it's played.)
+	const rules = { ...r.rules, ...(r.rules.shades ? { shades: { ...r.rules.shades } } : {}) };
+	const sim = await Sim.create({ seed: r.seed, fighters: r.fighters, arena, rules });
+	if (r.health !== null) {
+		const me = sim.fighters[0];
+		me.hp = Math.max(1, Math.round(me.def.maxHp * r.health));
+	}
+	return sim;
+}
+
+/** Where a round's knockout came: its tick, and the fight's fingerprint just after it (`Sim.hash`). */
+export interface Knockout {
+	tick: number;
+	hash: string;
+}
+
+/** The first knockout among some events, if there is one. */
+export function knockoutIn(events: readonly SimEvent[]): Extract<SimEvent, { type: "ko" }> | null {
+	for (const e of events) if (e.type === "ko") return e;
+	return null;
+}
+
+/** Both held still: how a match has them once it's decided, and so what follows a log that has run out. */
+const STILL: InputPair = [NEUTRAL, NEUTRAL];
+
+/** A replay that doesn't come to its knockout as it was played. */
+export const UNREPLAYED = "The knockout couldn't be replayed";
+
+/**
+ * A round played again from its log, on a twin of it built from where it
+ * started. Each tick is as it was played; past the end of the log both
+ * stand still, as they do once a match is decided. Its knockout is checked
+ * against the one played: on the same tick, and the same fight there to the
+ * last bit. If it isn't, it stops (an `UNREPLAYED` error).
+ */
+export class Replay {
+	/** The knockout has come, as it did when it was played. */
+	knockedOut = false;
+
+	constructor(
+		readonly sim: Sim,
+		private readonly log: readonly InputPair[],
+		private readonly ko: Readonly<Knockout>,
+	) {}
+
+	/** One tick on. */
+	step(): void {
+		const sim = this.sim;
+		sim.step(this.log[sim.tick] ?? STILL);
+		if (this.knockedOut) return;
+		const ko = knockoutIn(sim.peekEvents());
+		if (ko) {
+			if (ko.tick !== this.ko.tick || sim.hash() !== this.ko.hash) throw new Error(UNREPLAYED);
+			this.knockedOut = true;
+		} else if (sim.tick > this.ko.tick) throw new Error(UNREPLAYED);
+	}
+}

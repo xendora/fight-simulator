@@ -82,6 +82,8 @@ export interface CombatContext {
 	world?: WorldHooks;
 	/** How far along a level line from a point the first solid thing is (up to max), if known. */
 	room?: (from: Vec3, dirX: number, dirZ: number, max: number) => number;
+	/** How far a fighter could rise straight up before the top of them met anything solid (up to max), if known. */
+	headroom?: (f: Readonly<FighterState>, max: number) => number;
 	/** Half the width of the (square) arena, for moves that aim at its walls. */
 	arenaHalf?: number;
 	/** The height of the top of the arena's boundary walls. */

@@ -54,6 +54,29 @@ export const SLOGANS: Readonly<Record<string, readonly string[]>> = {
 		"HEAVY IS GOOD",
 		"I ♥ BASALT",
 	],
+	// The tall one, hooded, in deep teal with a long bone scarf: dusk, the evening star, reach.
+	Vesper: [
+		"VESPER RISES!",
+		"OUT OF YOUR REACH",
+		"NIGHT FALLS ON YOU",
+		"THE EVENING STAR",
+		"LONG LEGS, SHORT FIGHT",
+		"SEE YOU AT DUSK",
+		"VESPER 1 · DAYLIGHT 0",
+		"TALL ORDER",
+		"REACH FOR THE STARS",
+		"LIGHTS OUT!",
+		"LONG SHADOWS",
+		"HOODS UP!",
+		"A LEG AND A HALF",
+		"SHE KICKED THE SUN DOWN",
+		"KEEP YOUR DISTANCE",
+		"TOO TALL TO TOPPLE",
+		"STAR LIGHT, STAR BRIGHT",
+		"FIRST STAR TONIGHT",
+		"VESPER SEES YOU",
+		"I ♥ VESPER",
+	],
 };
 
 /** A hero's slogans (or, for anyone without their own, something that goes on any banner). */

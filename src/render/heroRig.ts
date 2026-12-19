@@ -32,6 +32,7 @@ import {
 	gloveShape,
 	headShape,
 	hipsShape,
+	hoodOpening,
 	jointPad,
 	neckShape,
 	shinShape,
@@ -218,6 +219,23 @@ export const OVER_FIGHTERS = {
 	blendDstAlpha: THREE.OneFactor,
 } as const;
 
+/** The comic look's hood: a ball round the head with the face's opening left out of it (see `hoodOpening`). */
+function hoodShell(radius: number): THREE.BufferGeometry {
+	const ball = new THREE.SphereGeometry(radius, 24, 18);
+	const pos = ball.getAttribute("position") as THREE.BufferAttribute;
+	const index = ball.getIndex() as THREE.BufferAttribute;
+	const kept: number[] = [];
+	for (let i = 0; i < index.count; i += 3) {
+		const [a, b, c] = [index.getX(i), index.getX(i + 1), index.getX(i + 2)];
+		const x = pos.getX(a) + pos.getX(b) + pos.getX(c);
+		const y = pos.getY(a) + pos.getY(b) + pos.getY(c);
+		const z = pos.getZ(a) + pos.getZ(b) + pos.getZ(c);
+		if (hoodOpening(x, y, z) < 0.5) kept.push(a, b, c);
+	}
+	ball.setIndex(kept);
+	return ball;
+}
+
 /** The chest emblem, drawn with canvas paths. */
 function emblemTexture(shape: Emblem, color: number, edge: number): THREE.CanvasTexture {
 	const size = 128;
@@ -234,6 +252,16 @@ function emblemTexture(shape: Emblem, color: number, edge: number): THREE.Canvas
 		g.lineTo(114, 64);
 		g.lineTo(64, 104);
 		g.lineTo(14, 64);
+	} else if (shape === "star") {
+		// The evening star: four points, the upright two the longer.
+		g.moveTo(64, 6);
+		g.lineTo(76, 52);
+		g.lineTo(112, 64);
+		g.lineTo(76, 76);
+		g.lineTo(64, 122);
+		g.lineTo(52, 76);
+		g.lineTo(16, 64);
+		g.lineTo(52, 52);
 	} else {
 		g.moveTo(64, 10);
 		g.lineTo(112, 64);
@@ -454,11 +482,14 @@ export class HeroRig {
 		this.parts.chest?.add(emblem);
 
 		capsule("neck", 0.05 * b, 0.08, skin);
-		sphere("head", BODY.headRadius, skin);
-		// Mask over the top of the head, with eye slits.
+		// (In a hood, the face is in its shadow.)
+		sphere("head", BODY.headRadius, hero.hood ? secondary : skin);
+		// Mask over the top of the head, with eye slits; or a hood over all of it but the face, in the scarf's cloth.
 		const mask = new THREE.Mesh(
-			new THREE.SphereGeometry(BODY.headRadius * 1.04, 16, 10, 0, Math.PI * 2, 0, Math.PI * 0.56),
-			secondary,
+			hero.hood
+				? hoodShell(BODY.headRadius * 1.04)
+				: new THREE.SphereGeometry(BODY.headRadius * 1.04, 16, 10, 0, Math.PI * 2, 0, Math.PI * 0.56),
+			hero.hood ? mat(hero.cape?.color ?? hero.secondary) : secondary,
 		);
 		this.parts.head?.add(mask);
 		outline(mask, 0.006);
@@ -596,7 +627,23 @@ export class HeroRig {
 				roughness: 0.2,
 			}),
 		);
-		this.add("head", headShape(), [secondary, skin, this.lens]);
+		// (A hood is the scarf's cloth: see `HeroLook.hood`.)
+		const hood = hero.hood
+			? this.mat((g ? g.cape?.color : hero.cape?.color) ?? tone.secondary, {
+					authored,
+					rim: true,
+					surface: {
+						kind: "cloth",
+						tile: TILES.cloth,
+						roughness: [0.7, 0.95],
+						relief: 0.35,
+						variation: 0.35,
+						cavity: 0.4,
+					},
+					grime: grime(1),
+				})
+			: null;
+		this.add("head", headShape(hero.hood), hood ? [secondary, skin, this.lens, hood] : [secondary, skin, this.lens]);
 
 		for (const [s, side] of [
 			["L", 1],

@@ -1,11 +1,11 @@
 import type { AiLevel, Difficulty } from "./content/ai";
 import { cityArena, isCity, startFor } from "./content/city";
-import { type FighterDef, heroes } from "./content/fighters";
+import { type FighterDef, heroes, type Roster } from "./content/fighters";
 import { type Opponent as Named, opponentDef, ROSTER } from "./content/ladder";
 import { type LightChoice, MATCH_LIGHTS } from "./content/lights";
 import type { ComboPath } from "./content/moves";
 import { MOVIE, SCENES, type Scene, type Shot, type Show } from "./content/scenes";
-import { castFor, stageFor } from "./content/stage";
+import { castFor } from "./content/stage";
 import { type Suit, wearing } from "./content/suits";
 import { SURVIVAL, type Wave, waveOf } from "./content/survival";
 import { type Twist, twistById } from "./content/twists";
@@ -20,6 +20,7 @@ import { CUTTING } from "./render/director";
 import type { GameView } from "./render/gameView";
 import { type LightName, type LookName, look } from "./render/look";
 import type { QualityChoice } from "./render/quality";
+import { buildRound, type Knockout, knockoutIn, type RoundStart } from "./round";
 import { Choreography } from "./sim/ai/choreographer";
 import type { HabitsSnapshot } from "./sim/ai/fighterAI";
 import { FighterAI } from "./sim/ai/fighterAI";
@@ -27,7 +28,7 @@ import { DUMMY_MODES, type DummyMode, TrainingDummy } from "./sim/ai/trainingDum
 import type { SimEvent } from "./sim/events";
 import { type InputFrame, NEUTRAL } from "./sim/input";
 import { FixedStepLoop } from "./sim/loop";
-import { type InputPair, Sim } from "./sim/sim";
+import type { InputPair, Sim } from "./sim/sim";
 import { SlowMotion } from "./slowmo";
 
 export type ReplayState = "none" | "running" | "match" | "mismatch";
@@ -101,7 +102,7 @@ export type FightKind = "match" | "daily" | "ladder" | "survival";
 
 /** A survival run: who's lasting it, the wave they're on, and how it's gone so far. */
 export interface SurvivalRun {
-	hero: 0 | 1;
+	hero: number;
 	/** The wave being fought (from 1), and what it is. */
 	wave: Wave;
 	score: number;
@@ -115,12 +116,19 @@ export interface SurvivalRun {
 	over: boolean;
 }
 
+/** Every pair of `n` heroes, each once, the first two first (by their places in the list). */
+export function everyPair(n: number): [number, number][] {
+	const out: [number, number][] = [];
+	for (let a = 0; a < n; a++) for (let b = a + 1; b < n; b++) out.push([a, b]);
+	return out;
+}
+
 /** Seeds of survival's waves: the same for every run, so runs compare. */
 const SURVIVAL_SEED = 90_000;
 
 /** A run up the ladder: who's climbing it, how far they've got, and the score so far. */
 export interface LadderRun {
-	hero: 0 | 1;
+	hero: number;
 	/** The rung being fought (0 is the first opponent). */
 	rung: number;
 	score: number;
@@ -225,7 +233,12 @@ export class App {
 	/** The match being played (match mode only). */
 	match: Match | null = null;
 	/** Which hero the player plays in a match (index into the heroes), the AI taking the other. */
-	playerHero: 0 | 1 = 0;
+	playerHero = 0;
+	/**
+	 * The hero the player meets in a plain match (null: the one after theirs in the list). The title's fight and
+	 * cinematic mode go round the pairs instead (see `lineup`).
+	 */
+	foeHero: number | null = null;
 	/** What the match is for (see FightKind). */
 	kind: FightKind = "match";
 	/** A named opponent (today's fight, the ladder), or null for the other hero at the chosen level. */
@@ -261,6 +274,13 @@ export class App {
 	readonly eventListeners: ((events: readonly SimEvent[], app: App) => void)[] = [];
 	/** Called after a restart with the new simulation. */
 	readonly restartListeners: ((sim: Sim) => void)[] = [];
+	/** The round being fought, as it was built: enough to build it again on the side (see `buildRound`). */
+	roundStart: RoundStart;
+	/**
+	 * Where this round's knockout came (null: none yet), in the player's own matches: a clip of it plays the round
+	 * again, and checks it comes to the same (see movie/clip.ts).
+	 */
+	knockout: Knockout | null = null;
 
 	private dummy: TrainingDummy;
 	private ai: FighterAI;
@@ -278,15 +298,19 @@ export class App {
 	/** How hot the fight is, which how much its blows do to the street (and how heavy they sound) grows with (see heat.ts). */
 	readonly heat = new Heat();
 	private restartIn = -1;
+	/** Cinematic matches shown on this page (each the next pair of heroes: see `lineup`). */
+	private shows = -1;
 
 	private constructor(
 		readonly view: GameView,
 		sim: Sim,
-		/** The defs the running match uses, shared so tuning sliders change it live. */
-		readonly fighterDefs: [FighterDef, FighterDef],
+		start: RoundStart,
+		/** Every hero, in the order offered: the defs the running match uses, shared so tuning sliders change it live. */
+		readonly fighterDefs: Roster,
 		private seed: number,
 	) {
 		this.sim = sim;
+		this.roundStart = start;
 		this.human = new HumanController(window);
 		this.dummy = new TrainingDummy(seed, sim);
 		this.ai = new FighterAI(seed, this.settings.difficulty, sim);
@@ -299,18 +323,43 @@ export class App {
 	/** @param brickwork brick walls laid brick by brick, for every fight on this page */
 	static async create(view: GameView, seed = 1, brickwork = false): Promise<App> {
 		const defs = heroes();
-		const sim = await Sim.create({ seed, fighters: defs, arena: cityArena({ brickwork }) });
-		return new App(view, sim, defs, seed);
+		const start: RoundStart = {
+			seed,
+			fighters: [defs[0], defs[1]],
+			rules: {},
+			start: 0,
+			brickwork,
+			scene: null,
+			health: null,
+			round: 1,
+		};
+		return new App(view, await buildRound(start), start, defs, seed);
+	}
+
+	/** The hero at this place in the list (the first, for one that isn't there: a choice kept from a page with more). */
+	heroDef(i: number): FighterDef {
+		return this.fighterDefs[i] ?? this.fighterDefs[0];
 	}
 
 	/** The two fighters in play order: the player's hero (in their suit) first, then the opponent. */
 	private lineup(): [FighterDef, FighterDef] {
-		const [a, b] = this.fighterDefs;
+		const defs = this.fighterDefs;
 		const playing =
 			this.mode === "match" || this.mode === "trial" || this.mode === "training" || this.mode === "lesson";
-		// (A trial is played as the hero whose trials were chosen; the lessons as the hero last chosen.)
-		const swap = (this.mode === "match" || this.mode === "trial" || this.mode === "lesson") && this.playerHero === 1;
-		const [mine, theirs] = swap ? [b, a] : [a, b];
+		// A match is played as the hero chosen, against the one chosen for them or else the next in the list; a trial
+		// as the hero whose trials were chosen, and the lessons and training as the hero last chosen (the first, to
+		// begin with: so training is the first two until another is chosen). The title's fight goes round every pair,
+		// a fight at a time, and cinematic mode a match at a time.
+		const chosen = playing;
+		const them =
+			this.foeHero !== null && this.foeHero !== this.playerHero && this.foeHero < defs.length
+				? this.foeHero
+				: (this.playerHero + 1) % defs.length;
+		const pairs = everyPair(defs.length);
+		const turn = this.mode === "attract" ? this.seed : this.mode === "cinematic" ? this.shows : 0;
+		const [i, j] = chosen ? [this.playerHero, them] : (pairs[turn % pairs.length] as [number, number]);
+		const mine = this.heroDef(i);
+		const theirs = this.heroDef(j);
 		const me = playing ? wearing(mine, this.suits.get(mine.name)) : mine;
 		return [me, this.mode === "match" && this.foe ? opponentDef(this.foe) : theirs];
 	}
@@ -356,8 +405,9 @@ export class App {
 	}
 
 	/** Start a match against the AI: best of three rounds. */
-	async startMatch(hero: 0 | 1, difficulty: Difficulty): Promise<void> {
+	async startMatch(hero: number, difficulty: Difficulty, against: number | null = null): Promise<void> {
 		this.forMatch("match", hero);
+		this.foeHero = against;
 		this.settings.difficulty = difficulty;
 		this.matchLight = this.nextLight();
 		this.match = new Match();
@@ -376,7 +426,7 @@ export class App {
 	}
 
 	/** Start up the ladder from the bottom, as this hero. */
-	async startLadder(hero: 0 | 1): Promise<void> {
+	async startLadder(hero: number): Promise<void> {
 		this.forMatch("ladder", hero);
 		this.ladder = { hero, rung: 0, score: 0, results: [], over: false };
 		await this.ladderRung();
@@ -411,7 +461,7 @@ export class App {
 	}
 
 	/** Survival, from the first wave, as this hero. */
-	async startSurvival(hero: 0 | 1): Promise<void> {
+	async startSurvival(hero: number): Promise<void> {
 		this.forMatch("survival", hero);
 		this.survival = { hero, wave: waveOf(1), score: 0, health: 1, felled: 0, cleared: 0, over: false };
 		await this.survivalWave();
@@ -442,7 +492,7 @@ export class App {
 		else if (this.kind === "daily" && this.daily) await this.startDaily(this.daily);
 		else if (this.kind === "ladder" && this.ladder) await this.startLadder(this.ladder.hero);
 		else if (this.kind === "survival" && this.survival) await this.startSurvival(this.survival.hero);
-		else await this.startMatch(this.playerHero, this.settings.difficulty);
+		else await this.startMatch(this.playerHero, this.settings.difficulty, this.foeHero);
 	}
 
 	/** The guided first fight: one button at a time, against the practice dummy (see LESSONS). */
@@ -484,7 +534,7 @@ export class App {
 	}
 
 	/** Set up for a match of this kind, as this hero, against the other hero unless told otherwise. */
-	private forMatch(kind: FightKind, hero: 0 | 1): void {
+	private forMatch(kind: FightKind, hero: number): void {
 		this.leaveMatch();
 		this.mode = "match";
 		this.kind = kind;
@@ -514,6 +564,8 @@ export class App {
 	async startCinematic(): Promise<void> {
 		this.leaveMatch();
 		this.mode = "cinematic";
+		// (The next pair of heroes, for the whole match: each carries on down its list from round to round.)
+		this.shows++;
 		this.matchLight = this.nextLight();
 		this.settings.opponent = "ai";
 		this.settings.watch = false;
@@ -611,24 +663,28 @@ export class App {
 						}
 					: {}),
 			};
-			const { brickwork } = this.settings;
 			// (A round is fought somewhere new each time; training and the trials stay in one place. A named
 			// opponent's fight starts in their own corner. A scene says where it is, where its fighters start and
 			// what they wear.)
 			const settled = this.mode === "training" || this.mode === "trial" || this.mode === "lesson";
 			const theirs = this.mode === "match" && this.foe && (this.match?.round ?? 1) === 1 ? this.foe.corner : null;
-			const start = settled ? 0 : (theirs ?? startFor(seed));
-			const arena = movie ? stageFor(movie.scene, { brickwork }) : cityArena({ brickwork, start });
-			if (rules.shades && isCity(arena)) arena.shades = rules.shades.count;
-			const fighters = movie ? castFor(movie.scene, this.fighterDefs) : this.lineup();
-			const next = await Sim.create({ seed, fighters, arena, rules });
+			// Everything the round is built from, kept: the same round can be built again from it.
+			const plan: RoundStart = {
+				seed,
+				fighters: movie ? castFor(movie.scene, this.fighterDefs) : this.lineup(),
+				rules,
+				start: settled ? 0 : (theirs ?? startFor(seed)),
+				brickwork: this.settings.brickwork,
+				scene: movie?.scene ?? null,
+				// (Survival: what the player has left from the waves before. It changes as a wave ends, so it's kept here.)
+				health: this.survival && this.kind === "survival" ? this.survival.health : null,
+				round: this.match?.round ?? 1,
+			};
+			const next = await buildRound(plan);
 			this.sim.dispose();
 			this.sim = next;
-			// (Survival: what the player has left from the waves before.)
-			if (this.survival && this.kind === "survival") {
-				const me = next.fighters[0];
-				me.hp = Math.max(1, Math.round(me.def.maxHp * this.survival.health));
-			}
+			this.roundStart = plan;
+			this.knockout = null;
 			// (Given the world, it can find a wall to run up.)
 			this.dummy = new TrainingDummy(seed, next);
 			// (In a cinematic match each carries on down its list from where it had got to the round before.)
@@ -676,7 +732,7 @@ export class App {
 			this.restartIn = -1;
 			this.loop.reset();
 			// (Somewhere that hasn't been drawn before is made ready now, behind the title, not as it's first seen.)
-			const fresh = !this.view.knows(arena.name);
+			const fresh = !this.view.knows(next.arena.name);
 			this.view.setLight(this.lightFor());
 			this.view.setSim(next);
 			if (movie) Object.assign(movie.show, movie.scene.beats[0]?.show);
@@ -738,6 +794,7 @@ export class App {
 				this.sim.step(inputs);
 				simMs += performance.now() - t0;
 				this.checkReplay();
+				this.noteKnockout();
 			}
 		}
 
@@ -938,5 +995,40 @@ export class App {
 		if (!this.replay || this.sim.tick < this.replay.endTick) return;
 		this.replayState = this.sim.hash() === this.replay.hash ? "match" : "mismatch";
 		this.replay = null;
+	}
+
+	/** A knockout in the player's own match, just now: the tick it came on, and the fight then (to know a clip of it by). */
+	private noteKnockout(): void {
+		if (this.knockout || this.mode !== "match") return;
+		const ko = knockoutIn(this.sim.peekEvents());
+		if (ko) this.knockout = { tick: ko.tick, hash: this.sim.hash() };
+	}
+
+	/**
+	 * The knockout that ended the match just played, if one did: how its round was built, and where the knockout came.
+	 * A clip can be made of it (see movie/clip.ts). Only in the player's own matches (not cinematic mode, a movie or
+	 * the title screen's fight), once the result is up.
+	 */
+	get finalKnockout(): { start: RoundStart; ko: Knockout } | null {
+		const m = this.match;
+		if (this.mode !== "match" || m?.phase !== "matchOver" || m.last?.how !== "ko" || !this.knockout) return null;
+		return { start: this.roundStart, ko: this.knockout };
+	}
+
+	/**
+	 * Carry on with a twin of this fight: the same round built again from where it started and played on to the same
+	 * tick from the same inputs, so the same to the last bit (`Sim.hash`). A knockout's clip plays one through the
+	 * view, which has so seen all of it (the craters, the blood, the body where it fell): taken in, the picture goes
+	 * on from it as it is. Only once a match is over (the AI looks about the world it was given, and doesn't again
+	 * till the next fight, which is built anew), and only a true twin.
+	 */
+	adopt(twin: Sim): boolean {
+		if (this.match?.phase !== "matchOver" || twin === this.sim) return false;
+		// (A twin that has gone further: this one goes on to meet it, as it would have, both held still now it's over.)
+		while (this.sim.tick < twin.tick) this.sim.step([NEUTRAL, NEUTRAL]);
+		if (twin.tick !== this.sim.tick || twin.hash() !== this.sim.hash()) return false;
+		this.sim.dispose();
+		this.sim = twin;
+		return true;
 	}
 }

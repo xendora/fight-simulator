@@ -53,7 +53,8 @@ type Screen =
 	| "challenges"
 	| "records"
 	| "movie"
-	| "filming";
+	| "filming"
+	| "clip";
 
 /** Remember a setting, if this browser keeps anything. */
 const remember = (key: string, value: string) => writeSetting(browserStore(), key, value);
@@ -85,6 +86,7 @@ function touchOnly(): boolean {
 const BLURB: Record<string, { line: string; speed: number; power: number; health: number }> = {
 	Kestrel: { line: "Fast and light. Gets in first, and gets out again.", speed: 5, power: 3, health: 3 },
 	Basalt: { line: "Hits harder, takes more, and can pick up a van.", speed: 3, power: 4, health: 4 },
+	Vesper: { line: "The longest reach: hits you from where you can't hit back.", speed: 4, power: 3, health: 3 },
 };
 
 const LEVEL_NOTE: Record<Difficulty, string> = {
@@ -169,7 +171,9 @@ const PAD_CONTROLS: [string, string][] = [
 export class Menu {
 	screen: Screen = "none";
 	private readonly el: HTMLElement;
-	private hero: 0 | 1 = 0;
+	private hero = 0;
+	/** The hero to meet in a plain match (null: the one after the player's in the list). */
+	private against: number | null = null;
 	private level: Difficulty = "normal";
 	/** Where "back" from the controls or the options goes. */
 	private backTo: Screen = "title";
@@ -181,14 +185,14 @@ export class Menu {
 	/** Called when the graphics setting is changed. */
 	onQuality: (() => void) | null = null;
 	/** Whose move list the move list screen shows. */
-	private movesHero: 0 | 1 = 0;
+	private movesHero = 0;
 	/** Changing a key: what for (waiting for the key), and a word on the last change. */
 	private waiting: Action | null = null;
 	private keysNote = "";
 	/** The player's progress (records, suits, today's fight, the ladder), once it's loaded. */
 	keeper: Keeper | null = null;
 	/** The hero chosen for a climb up the ladder. */
-	private ladderHero: 0 | 1 = 0;
+	private ladderHero = 0;
 	/** A word for the records screen (the save code copied, or not). */
 	private note = "";
 	/** Called to make a film of a scene (null: this browser can't), and to stop one being made. */
@@ -198,6 +202,20 @@ export class Menu {
 	movieNote = "";
 	private filmingScene: Scene | null = null;
 	private shownMovieEnd = false;
+	/**
+	 * Called to make a clip of the knockout that ended a match (null: this browser can't), and to share or save one
+	 * that's been made (a share has to come straight from a press of a button, and making one takes longer than that).
+	 */
+	onClip: ((how: "make" | "share" | "save") => void) | null = null;
+	/** A word on the clip for the result screen (saved, shared, or what went wrong), and whether one waits to be shared. */
+	clipNote = "";
+	clipWaiting = false;
+
+	/** A hero's place in the list, from a button's argument (the first, for anything else). */
+	private heroAt(arg: string | undefined): number {
+		const n = Number(arg);
+		return Number.isInteger(n) && n >= 0 && n < this.app.fighterDefs.length ? n : 0;
+	}
 
 	constructor(
 		el: HTMLElement,
@@ -237,6 +255,9 @@ export class Menu {
 		const m = this.app.match;
 		if (m?.phase === "matchOver" && !this.shownResult) {
 			this.shownResult = true;
+			// (A new result: nothing said yet of a clip of it.)
+			this.clipNote = "";
+			this.clipWaiting = false;
 			this.show("result");
 		}
 		if (m?.phase !== "matchOver") this.shownResult = false;
@@ -257,7 +278,13 @@ export class Menu {
 		this.show(scene ? "filming" : "movie");
 	}
 
-	/** How far along the film is, 0 to 1 (just the bar, so the Stop button keeps its focus). */
+	/** A clip of the knockout is being made (or it's done, or stopped: back to the result, with the clip's button chosen). */
+	clipping(on: boolean): void {
+		this.show(on ? "clip" : "result");
+		if (!on) this.el.querySelector<HTMLButtonElement>('button[data-do="clip"]')?.focus();
+	}
+
+	/** How far along the film (or the clip) is, 0 to 1 (just the bar, so the Stop button keeps its focus). */
 	filmProgress(done: number): void {
 		const bar = this.el.querySelector<HTMLElement>(".menu-progress i");
 		if (bar) bar.style.width = `${Math.round(done * 100)}%`;
@@ -399,7 +426,8 @@ export class Menu {
 				this.show("select");
 				break;
 			case "hero":
-				this.hero = Number(arg) === 1 ? 1 : 0;
+				this.hero = this.heroAt(arg);
+				if (this.against === this.hero) this.against = null;
 				this.show("select");
 				this.el.querySelector<HTMLButtonElement>(`button[data-do="hero"][data-arg="${this.hero}"]`)?.focus();
 				break;
@@ -408,9 +436,14 @@ export class Menu {
 				this.show("select");
 				this.el.querySelector<HTMLButtonElement>(`button[data-do="level"][data-arg="${this.level}"]`)?.focus();
 				break;
+			case "against":
+				this.against = this.heroAt(arg);
+				this.show("select");
+				this.el.querySelector<HTMLButtonElement>(`button[data-do="against"][data-arg="${this.against}"]`)?.focus();
+				break;
 			case "fight":
 				this.show("none");
-				void app.startMatch(this.hero, this.level);
+				void app.startMatch(this.hero, this.level, this.against);
 				break;
 			case "rematch": {
 				const from = this.screen;
@@ -434,7 +467,7 @@ export class Menu {
 				void app.startDaily(this.keeper.daily);
 				break;
 			case "ladderHero":
-				this.ladderHero = Number(arg) === 1 ? 1 : 0;
+				this.ladderHero = this.heroAt(arg);
 				this.show("ladder");
 				this.el
 					.querySelector<HTMLButtonElement>(`button[data-do="ladderHero"][data-arg="${this.ladderHero}"]`)
@@ -442,7 +475,7 @@ export class Menu {
 				break;
 			case "trialHero":
 				// (Whose trials: they're played as that hero.)
-				app.playerHero = Number(arg) === 1 ? 1 : 0;
+				app.playerHero = this.heroAt(arg);
 				this.show("challenges");
 				this.el.querySelector<HTMLButtonElement>(`button[data-do="trialHero"][data-arg="${app.playerHero}"]`)?.focus();
 				break;
@@ -455,7 +488,7 @@ export class Menu {
 				void app.nextRung();
 				break;
 			case "survivalHero":
-				this.ladderHero = Number(arg) === 1 ? 1 : 0;
+				this.ladderHero = this.heroAt(arg);
 				this.show("survival");
 				this.el
 					.querySelector<HTMLButtonElement>(`button[data-do="survivalHero"][data-arg="${this.ladderHero}"]`)
@@ -541,6 +574,9 @@ export class Menu {
 			case "stopFilm":
 				this.onStopFilm?.();
 				break;
+			case "clip":
+				this.onClip?.(arg === "share" || arg === "save" ? arg : "make");
+				break;
 			case "training":
 				this.show("none");
 				void app.startTraining();
@@ -614,7 +650,7 @@ export class Menu {
 				this.show("moves");
 				break;
 			case "movesHero":
-				this.movesHero = Number(arg) === 1 ? 1 : 0;
+				this.movesHero = this.heroAt(arg);
 				this.show("moves");
 				this.el.querySelector<HTMLButtonElement>(`button[data-do="movesHero"][data-arg="${this.movesHero}"]`)?.focus();
 				break;
@@ -713,9 +749,21 @@ export class Menu {
 						<strong>${def.name}</strong><em>${info.line}</em>
 						${bar("Speed", info.speed)}${bar("Power", info.power)}${bar("Health", info.health)}</button>`;
 				};
+				// Whom they meet: with more than two heroes, any of the others (the next in the list unless they choose).
+				const against = () => {
+					const n = app.fighterDefs.length;
+					if (n <= 2) return "";
+					const foe = this.against ?? (this.hero + 1) % n;
+					const others = app.fighterDefs
+						.map((def, i) => ({ def, i }))
+						.filter(({ i }) => i !== this.hero)
+						.map(({ def, i }) => btn(def.name, "against", { arg: String(i), on: i === foe, row: "against" }));
+					return `<h2>Against</h2><div class="levels against">${others.join("")}</div>`;
+				};
 				return `<div class="menu-panel"><h2>Choose your fighter</h2>
 					<div class="heroes">${app.fighterDefs.map(card).join("")}</div>
-					${keeper ? suitPicker(keeper, app.fighterDefs[this.hero], btn) : ""}
+					${keeper ? suitPicker(keeper, app.heroDef(this.hero), btn) : ""}
+					${against()}
 					<h2>Opponent</h2>
 					<div class="levels">${DIFFICULTIES.map((d) => btn(d, "level", { arg: d, on: d === this.level, row: "level" })).join("")}</div>
 					<p class="menu-note">${LEVEL_NOTE[this.level]} Best of ${MATCH.roundsToWin * 2 - 1} rounds, ${MATCH.roundSeconds} seconds each.</p>
@@ -752,7 +800,7 @@ export class Menu {
 						}),
 					)
 					.join("")}</div>
-					<div class="menu-moves">${moveListHtml(app.fighterDefs[this.movesHero], false)}</div>
+					<div class="menu-moves">${moveListHtml(app.heroDef(this.movesHero), false)}</div>
 					<nav class="row">${btn("Back", "controls", { row: "go" })}</nav></div>`;
 			case "options": {
 				const q = app.settings.quality;
@@ -796,6 +844,13 @@ export class Menu {
 					<p class="menu-note">${this.filmingScene?.title ?? ""}: every frame drawn in turn and encoded. <span class="menu-progress-n">0%</span></p>
 					<div class="menu-progress"><i style="width:0%"></i></div>
 					<nav>${btn("Stop", "stopFilm", { first: true })}</nav></div>`;
+			case "clip": {
+				const [one, other] = app.sim.fighters.map((f) => f.def.name);
+				return `<div class="menu-panel narrow"><h2>Saving the knockout</h2>
+					<p class="menu-note">${one} v ${other}: the round played again, and its end filmed. <span class="menu-progress-n">0%</span></p>
+					<div class="menu-progress"><i style="width:0%"></i></div>
+					<nav>${btn("Stop", "stopFilm", { first: true })}</nav></div>`;
+			}
 			case "daily":
 				return keeper ? dailyScreen(keeper, btn) : "";
 			case "ladder":
@@ -853,11 +908,19 @@ export class Menu {
 									: btn("New run", "rematch", { first: true })
 								: btn("Rematch", "rematch", { first: true });
 				const change = watching || app.kind !== "match" ? "" : btn("Change fighter", "select");
+				// (Ended by a knockout, in a fight of the player's own: a clip of it, to keep or to share.)
+				const clip =
+					this.onClip && app.finalKnockout
+						? this.clipWaiting
+							? `${btn("Share the clip", "clip", { arg: "share" })}${btn("Download it", "clip", { arg: "save" })}`
+							: btn("Save the knockout", "clip", { arg: "make" })
+						: "";
+				const said = this.clipNote ? `<p class="menu-note">${this.clipNote}</p>` : "";
 				return `<div class="menu-panel narrow result ${watching || m.winner === 0 ? "won" : m.winner === 1 ? "lost" : ""}"><h1>${head}</h1>
 					<p class="menu-note">${names[0]} ${m.wins[0]} – ${m.wins[1]} ${names[1]} · ${watching ? "cinematic mode" : against}</p>
 					${extras.body}
-					<table>${rounds}</table>
-					<nav>${go}${extras.nav}${change}${btn("Title", "title")}</nav></div>`;
+					<table>${rounds}</table>${said}
+					<nav>${go}${clip}${extras.nav}${change}${btn("Title", "title")}</nav></div>`;
 			}
 			default:
 				return "";

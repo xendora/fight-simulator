@@ -36,7 +36,7 @@ const esc = (s: string) =>
 export function titleGreeting(keeper: Keeper): string {
 	const p = keeper.profile;
 	const d = keeper.daily;
-	const hero = heroes()[d.hero].name;
+	const hero = (heroes()[d.hero] ?? heroes()[0]).name;
 	const today = p.days[d.day];
 	const s = streak(p.played, keeper.today);
 	const lines = [
@@ -55,7 +55,7 @@ export function titleGreeting(keeper: Keeper): string {
 export function dailyScreen(keeper: Keeper, btn: Btn): string {
 	const p = keeper.profile;
 	const d = keeper.daily;
-	const hero = heroes()[d.hero].name;
+	const hero = (heroes()[d.hero] ?? heroes()[0]).name;
 	const today = p.days[d.day];
 	const s = streak(p.played, keeper.today);
 	const cells = recentDays(keeper.today, 14)
@@ -97,7 +97,7 @@ export function rivalFile(h: HabitsSnapshot | null): string[] {
 }
 
 /** The ladder: the seven, how far up the player has been, and the rival's file. */
-export function ladderScreen(app: App, keeper: Keeper, hero: 0 | 1, btn: Btn): string {
+export function ladderScreen(app: App, keeper: Keeper, hero: number, btn: Btn): string {
 	const p = keeper.profile;
 	const rows = ROSTER.map((o, i) => {
 		const beaten = i < p.ladder.best;
@@ -123,7 +123,7 @@ export function ladderScreen(app: App, keeper: Keeper, hero: 0 | 1, btn: Btn): s
 }
 
 /** Survival: what it is, the best the player has lasted, and the first few waves. */
-export function survivalScreen(app: App, keeper: Keeper, hero: 0 | 1, btn: Btn): string {
+export function survivalScreen(app: App, keeper: Keeper, hero: number, btn: Btn): string {
 	const s = keeper.profile.survival;
 	const rows = [1, 2, 3, 4, 5, 6, 7]
 		.map((n) => {
@@ -147,7 +147,7 @@ export function survivalScreen(app: App, keeper: Keeper, hero: 0 | 1, btn: Btn):
  * played as that hero (see `App.lineup`).
  */
 export function offeredTrials(app: App): ComboPath[] {
-	return trialsFor(app.fighterDefs[app.playerHero].moveset);
+	return trialsFor(app.heroDef(app.playerHero).moveset);
 }
 
 /** Challenges, with their medals and what the next one takes, and the combo trials. */
@@ -174,7 +174,7 @@ export function challengesScreen(app: App, keeper: Keeper, btn: Btn): string {
 		<p class="menu-note">Done in any round against the AI: a match, today's fight or the ladder. Some need a harder opponent for the better medals.</p>
 		<table class="challenges">${rows}</table>
 		<h2>Combo trials <small>${passed} of ${offered.length}</small></h2>
-		<p class="menu-note">Land each string of ${esc(app.fighterDefs[app.playerHero].name)}'s move list on the practice dummy, whole, in one combo.</p>
+		<p class="menu-note">Land each string of ${esc(app.heroDef(app.playerHero).name)}'s move list on the practice dummy, whole, in one combo.</p>
 		<div class="levels">${app.fighterDefs
 			.map((def, i) => btn(def.name, "trialHero", { arg: String(i), on: app.playerHero === i, row: "hero" }))
 			.join("")}</div>

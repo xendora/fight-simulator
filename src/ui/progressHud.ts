@@ -204,7 +204,7 @@ export class ProgressHud {
 		if (key === this.trialKey) return;
 		this.trialKey = key;
 		// (Counted among the trials of the hero being played.)
-		const offered = trialsFor(this.app.fighterDefs[this.app.playerHero].moveset);
+		const offered = trialsFor(this.app.heroDef(this.app.playerHero).moveset);
 		const at = offered.indexOf(t.path) + 1;
 		const passed = this.keeper.profile.trials.includes(trialId(t.path));
 		const moves = t.path.moves

@@ -8,7 +8,7 @@ import {
 	materialMetalness,
 	materialRoughness,
 	mix,
-	positionLocal,
+	positionGeometry,
 	positionWorld,
 	smoothstep,
 	uniform,
@@ -91,11 +91,14 @@ const NOWHERE = new THREE.Vector3();
  * where that mesh sits in the thing (`userData.offset`, set as it's built).
  * So a shader can lay grime by height on any part, wherever it sits, and
  * the panels' dents move it. One node, shared by every material that asks.
+ * (The point as the shape was made, not as three.js has placed it: street
+ * props are many to a mesh, and each is moved to its place before the
+ * material sees `positionLocal`.)
  */
 const offset = uniform(new THREE.Vector3()).onObjectUpdate(
 	({ object }) => (object?.userData.offset as THREE.Vector3 | undefined) ?? NOWHERE,
 );
-export const inThing = positionLocal.add(offset);
+export const inThing = positionGeometry.add(offset);
 
 /**
  * A value kept in the drawn mesh's material (`material.userData[key]`), as
@@ -417,8 +420,10 @@ export class CarModel {
 		// The body and the cabin, each dented as one piece (the glass and the lights with them).
 		this.panel(shapes.lower, [this.paint, this.trim, this.lights], false);
 		this.panel(shapes.cabin, [this.paint, this.glass, this.lights], true);
-		// The wheels, all four as one.
+		// The wheels, all four as one. (They cast no shadow: under the body's, theirs hardly shows, and it was two
+		// more draws a car, sixteen cars, every frame.)
 		this.wheels = this.add(new THREE.Mesh(shapes.wheels, [tyre, this.trim]));
+		this.wheels.castShadow = false;
 		this.wheelBase = Float32Array.from((shapes.wheels.getAttribute("position") as THREE.BufferAttribute).array);
 		this.wheelOf = shapes.wheelOf;
 		this.wheelAt = shapes.wheelAt;

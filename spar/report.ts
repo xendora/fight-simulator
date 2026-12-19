@@ -1,5 +1,5 @@
 import type { Difficulty } from "../src/content/ai";
-import { heroes } from "../src/content/fighters";
+import { type FighterDef, heroes } from "../src/content/fighters";
 import { type MatchResult, type Moment, spar } from "./sparring";
 
 /** Group moments by what happened (numbers stripped), worst first. */
@@ -32,18 +32,31 @@ export interface ReportOptions {
 	endless?: boolean;
 	swap?: boolean;
 	bricks?: boolean;
+	/** The two heroes, by name (as in `heroes()`); the first two if not given. */
+	heroes?: readonly [string, string];
+	/** Numbers to try in place of a hero's own, by name: `{ Vesper: { runSpeed: 8.5 } }` (for balancing). */
+	tweak?: Readonly<Record<string, Partial<FighterDef>>>;
 }
 
 export async function run(o: ReportOptions): Promise<{ results: MatchResult[]; text: string }> {
 	const results: MatchResult[] = [];
-	const defs = heroes();
+	const roster = heroes();
+	const named = (n: string) => {
+		const def = roster.find((d) => d.name.toLowerCase() === n.toLowerCase());
+		if (!def) throw new Error(`No hero called ${n}`);
+		return def;
+	};
+	const tried = (d: FighterDef): FighterDef => ({ ...d, ...(o.tweak?.[d.name] ?? {}) });
+	const defs = (o.heroes ? [named(o.heroes[0]), named(o.heroes[1])] : roster).map(tried);
 	for (let s = 1; s <= o.seeds; s++) {
 		const swap = o.swap && s % 2 === 0;
 		results.push(
 			await spar({
 				seed: s,
 				levels: o.levels,
-				fighters: swap ? [defs[1], defs[0]] : [defs[0], defs[1]],
+				fighters: swap
+					? [defs[1] as FighterDef, defs[0] as FighterDef]
+					: [defs[0] as FighterDef, defs[1] as FighterDef],
 				place: o.place,
 				bricks: o.bricks,
 				feel: o.feel,

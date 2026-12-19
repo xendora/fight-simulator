@@ -376,7 +376,7 @@ describe("the close strikes", () => {
 });
 
 describe("each hero's own", () => {
-	const own: Record<"kestrel" | "basalt", { inputs: string; move: MoveId }[]> = {
+	const own: Record<Moveset, { inputs: string; move: MoveId }[]> = {
 		basalt: [
 			{ inputs: "run P P K", move: "avalanche" },
 			{ inputs: "→P P P K", move: "avalanche" },
@@ -388,7 +388,13 @@ describe("each hero's own", () => {
 			{ inputs: "→P P P K", move: "scissorKnee" },
 			{ inputs: "←P K K", move: "scissorKnee" },
 		],
+		vesper: [
+			{ inputs: "run P P K", move: "nightfall" },
+			{ inputs: "→P P P K", move: "nightfall" },
+			{ inputs: "run P K", move: "longShadow" },
+		],
 	};
+	const named: Record<Moveset, Attacker> = { kestrel: "Kestrel", basalt: "Basalt", vesper: "Vesper" };
 
 	it("are the hardest single blows there are, and only theirs", () => {
 		for (const [set, list] of Object.entries(own)) {
@@ -397,9 +403,7 @@ describe("each hero's own", () => {
 				expect(MOVES[move].damage).toBe(DAMAGE.heaviest);
 			}
 		}
-		const [kestrel, basalt] = heroes();
-		expect(kestrel.moveset).toBe("kestrel");
-		expect(basalt.moveset).toBe("basalt");
+		expect(heroes().map((h) => h.moveset)).toEqual(["kestrel", "basalt", "vesper"]);
 		expect(hasMove("basalt", "avalanche")).toBe(true);
 		expect(hasMove("kestrel", "avalanche")).toBe(false);
 		expect(hasMove(undefined, "avalanche")).toBe(false);
@@ -409,6 +413,7 @@ describe("each hero's own", () => {
 	it.each([
 		["Basalt", "basalt"],
 		["Kestrel", "kestrel"],
+		["Vesper", "vesper"],
 	] as const)("%s gets theirs", async (attacker, set) => {
 		for (const { inputs, move } of own[set]) {
 			const { moves } = await perform(attacker, inputs, 2);
@@ -419,7 +424,7 @@ describe("each hero's own", () => {
 
 	it("come on the end of the same string for each of them, and from standing never on one button alone", () => {
 		const ends = (set: Moveset) => path("→P P P K", set).moves.at(-1);
-		expect([ends("basalt"), ends("kestrel")]).toEqual(["avalanche", "scissorKnee"]);
+		expect([ends("basalt"), ends("kestrel"), ends("vesper")]).toEqual(["avalanche", "scissorKnee", "nightfall"]);
 		// (Whoever only ever presses Punch, or only Kick, gets everyone's strikes and not these.)
 		for (const p of comboPaths()) {
 			if (!p.only || p.context !== "ground") continue;
@@ -429,8 +434,12 @@ describe("each hero's own", () => {
 
 	it.each([
 		["Kestrel", "basalt"],
+		["Kestrel", "vesper"],
 		["Basalt", "kestrel"],
-	] as const)("%s pressing the other's gets nothing of them", async (attacker, theirs) => {
+		["Basalt", "vesper"],
+		["Vesper", "kestrel"],
+		["Vesper", "basalt"],
+	] as const)("%s pressing %s's gets nothing of them", async (attacker, theirs) => {
 		for (const { inputs, move } of own[theirs]) {
 			const { moves, events } = await perform(attacker, inputs, 2);
 			const why = `${attacker} ${inputs}`;
@@ -442,7 +451,8 @@ describe("each hero's own", () => {
 			const next = moves[before.length];
 			if (next !== undefined) {
 				const starters: MoveId[] = [...Object.values(STARTERS.ground.Punch), ...Object.values(STARTERS.ground.Kick)];
-				const mine = own[theirs === "basalt" ? "kestrel" : "basalt"].find((o) => o.inputs === inputs)?.move;
+				const set = (Object.keys(named) as Moveset[]).find((k) => named[k] === attacker) as Moveset;
+				const mine = own[set].find((o) => o.inputs === inputs)?.move;
 				expect(mine ? [mine] : starters, why).toContain(next);
 			}
 			expect(
@@ -459,7 +469,7 @@ describe("each hero's own", () => {
 		const onKestrel = opponentDef({ ...base, body: 0 });
 		expect(onBasalt.moveset).toBe("basalt");
 		expect(onKestrel.moveset).toBe("kestrel");
-		for (const o of ROSTER) expect(opponentDef(o).moveset).toBe(heroes()[o.body].moveset);
+		for (const o of ROSTER) expect(opponentDef(o).moveset).toBe(heroes()[o.body]?.moveset);
 		// And in a fight: Stone Brow after a front kick.
 		const sim = await apart(1.3, onBasalt);
 		const events: SimEvent[] = [];

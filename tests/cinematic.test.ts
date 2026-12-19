@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it } from "vitest";
 import { testArena } from "../src/content/arena";
 import { cityArena } from "../src/content/city";
-import type { Moveset } from "../src/content/fighters";
+import { type FighterDef, heroes, type Moveset } from "../src/content/fighters";
 import { comboPaths, hasMove, MOVES, type MoveId } from "../src/content/moves";
 import { CINEMATIC } from "../src/match";
 import { FighterAI } from "../src/sim/ai/fighterAI";
@@ -99,6 +99,14 @@ describe("cinematic mode: the AIs show what they can do", () => {
 		timeLimit: CINEMATIC.roundSeconds * 60,
 	};
 
+	/** Two heroes, by their places in the list: the first two, as cinematic mode's first match has them. */
+	type Pair = readonly [number, number];
+	const FIRST_TWO: Pair = [0, 1];
+	const pairOf = (who: Pair): [FighterDef, FighterDef] => {
+		const all = heroes();
+		return [all[who[0]] as FighterDef, all[who[1]] as FighterDef];
+	};
+
 	interface Shown {
 		ticks: number;
 		ko: number;
@@ -111,8 +119,8 @@ describe("cinematic mode: the AIs show what they can do", () => {
 	}
 
 	/** A round as the game runs it in cinematic mode: both AIs showing off, each carrying on from the round before. */
-	async function round(seed: number, before?: Shown, deciding = false): Promise<Shown> {
-		const sim = await Sim.create({ arena: cityArena(), seed, rules });
+	async function round(seed: number, before?: Shown, deciding = false, who: Pair = FIRST_TWO): Promise<Shown> {
+		const sim = await Sim.create({ arena: cityArena(), seed, rules, fighters: pairOf(who) });
 		sims.push(sim);
 		const ais = [new FighterAI(seed, CINEMATIC.level, sim), new FighterAI(seed + 101, CINEMATIC.level, sim)] as const;
 		for (const [i, ai] of ais.entries()) {
@@ -174,11 +182,11 @@ describe("cinematic mode: the AIs show what they can do", () => {
 	}
 
 	/** A whole match: rounds until one of them has won two (or three have been fought). */
-	async function match(seed: number): Promise<Shown[]> {
+	async function match(seed: number, who: Pair = FIRST_TWO): Promise<Shown[]> {
 		const rounds: Shown[] = [];
 		const wins = [0, 0];
 		for (let n = 0; n < 3 && Math.max(...wins) < 2; n++) {
-			const r = await round(seed + n, rounds[rounds.length - 1], Math.max(...wins) >= 1);
+			const r = await round(seed + n, rounds[rounds.length - 1], Math.max(...wins) >= 1, who);
 			rounds.push(r);
 			if (r.winner !== null) wins[r.winner] = (wins[r.winner] ?? 0) + 1;
 		}
@@ -231,10 +239,16 @@ describe("cinematic mode: the AIs show what they can do", () => {
 	// (Matches whose deciding round isn't cut short by the clock with more than a few things still to show: of the
 	// first thirty-six seeds, six are, as many as before rounds were made longer, and 37, which this used to play,
 	// is another. Getting up sooner after a knockdown has left far more time for it.)
-	it.each([23, 38, 101])(
-		"over a match (seed %i), each of them shows every move, every string and everything else there is",
-		async (seed) => {
-			const rounds = await match(seed);
+	it.each([
+		[23, FIRST_TWO],
+		[38, FIRST_TWO],
+		[101, FIRST_TWO],
+		// (And one with the third hero in it. Of the first sixteen seeds, five play out with time for everything.)
+		[3, [2, 0] as Pair],
+	])(
+		"over a match (seed %i, heroes %j), each of them shows every move, every string and everything else there is",
+		async (seed, pair) => {
+			const rounds = await match(seed, pair);
 			const last = rounds[rounds.length - 1] as Shown;
 			// (Unless the deciding round ran out its clock first: then it's whatever there was time for.)
 			const ranOut = last.ko < 0;
@@ -249,10 +263,11 @@ describe("cinematic mode: the AIs show what they can do", () => {
 				// And what it says it has left is the same story.
 				if (!ranOut) expect(last.ais[who].showcaseLeft).toEqual([]);
 			}
-			// Between the two of them: all of it, and every move there is.
+			// Between the two of them: all of it, and every move either of them has.
 			const between = new Set([...last.did[0], ...last.did[1]]);
 			const everything = new Set([...everythingFor(last.sets[0]), ...everythingFor(last.sets[1])]);
-			for (const m of Object.keys(MOVES)) everything.add(`move ${m}`);
+			for (const m of Object.keys(MOVES) as MoveId[])
+				if (hasMove(last.sets[0], m) || hasMove(last.sets[1], m)) everything.add(`move ${m}`);
 			if (!ranOut) expect([...everything].filter((k) => !between.has(k))).toEqual([]);
 		},
 		300_000,

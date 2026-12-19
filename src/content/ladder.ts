@@ -15,7 +15,7 @@ export interface Opponent {
 	id: string;
 	name: string;
 	/** Whose body they fight in: 0 Kestrel's, 1 Basalt's. */
-	body: 0 | 1;
+	body: number;
 	/** One line on how they fight, and what beats it. */
 	line: string;
 	/** How they rate, for challenges and records (the level they're nearest). */
@@ -288,7 +288,7 @@ export const RIVAL = ROSTER.find((o) => o.rival) as Opponent;
 
 /** The fighter an opponent is: a hero's body and build, under their own name and colours. */
 export function opponentDef(o: Opponent): FighterDef {
-	const base = heroes()[o.body];
+	const base = heroes()[o.body] as FighterDef;
 	const c = o.colors;
 	const look: HeroLook = {
 		...base.look,

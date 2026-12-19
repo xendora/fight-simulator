@@ -363,12 +363,52 @@ function faceAt(dx: number, dy: number, dz: number): "eye" | "bare" | "mask" {
 	return "mask";
 }
 
+/** A hood's own surface, from the head's middle (across, up, front to back): fuller than the skull, inside what clearance checks. */
+const HOOD = [0.117, 0.123, 0.121] as const;
+/** The face in a hood's opening, set back by this share of itself. */
+const HOOD_FACE = 0.92;
+
+/** A hood's opening, in degrees: how far either side of straight ahead, and how far above and below level. */
+const OPENING = { across: 45, top: 30, bottom: -60 } as const;
+
+/**
+ * How far into a hood's opening a direction from the head's middle is: 1 well inside (the face shows), 0 on the
+ * hood, between at its edge. The opening runs along lines of the head's own grid (every 7.5° round it and 5° up it;
+ * the comic look's ball, 15° and 10°), so its edge is clean: an oval cut across them was a staircase.
+ */
+export function hoodOpening(dx: number, dy: number, dz: number): number {
+	const l = Math.hypot(dx, dy, dz) || 1;
+	const across = (Math.atan2(dx, dz) * 180) / Math.PI;
+	const up = (Math.asin(Math.max(-1, Math.min(1, dy / l))) * 180) / Math.PI;
+	const inside = Math.min(OPENING.across - Math.abs(across), OPENING.top - up, up - OPENING.bottom);
+	return smoothstep(-4, 4, inside);
+}
+
+/**
+ * A point on a hooded head (Vesper's): the hood over the top, back and sides and down round the neck, a seam
+ * raised along it from the brow to the nape, and the masked face (as `headPoint` has it) set back in the opening.
+ */
+function hoodPoint(dx: number, dy: number, dz: number, out: THREE.Vector3): THREE.Vector3 {
+	const open = hoodOpening(dx, dy, dz);
+	const l = Math.hypot(dx, dy, dz) || 1;
+	const seam = 1 + 0.03 * bump(dx / l, 0, 0.07) * smoothstep(-0.35, 0.25, dy / l) * smoothstep(0.95, 0.6, dz / l);
+	headPoint(dx, dy, dz, out).multiplyScalar(HOOD_FACE);
+	out.set(
+		(dx / l) * HOOD[0] * seam * (1 - open) + out.x * open,
+		(dy / l) * HOOD[1] * seam * (1 - open) + out.y * open,
+		(dz / l) * HOOD[2] * seam * (1 - open) + out.z * open,
+	);
+	const most = out.length();
+	if (most > HEAD_MOST) out.multiplyScalar(HEAD_MOST / most);
+	return out;
+}
+
 /**
  * A head under a cowl: the mask over the skull, brow and eyes, its eyes lit white, the jaw and mouth bare.
  * Three groups: 0 the mask, 1 the skin, 2 the eyes (chosen a quad at a time by its middle's direction, so each
- * edge runs along the mesh's own lines).
+ * edge runs along the mesh's own lines). Hooded, a fourth, 3, is the hood, and the rest is what shows in its opening.
  */
-export function headShape(): THREE.BufferGeometry {
+export function headShape(hooded = false): THREE.BufferGeometry {
 	const segs = 48;
 	const rows = 36;
 	const pos: number[] = [];
@@ -378,29 +418,33 @@ export function headShape(): THREE.BufferGeometry {
 		const phi = (r / rows) * Math.PI;
 		for (let c = 0; c <= segs; c++) {
 			const t = (c / segs) * Math.PI * 2;
-			headPoint(Math.sin(phi) * Math.cos(t), Math.cos(phi), Math.sin(phi) * Math.sin(t), p);
+			(hooded ? hoodPoint : headPoint)(Math.sin(phi) * Math.cos(t), Math.cos(phi), Math.sin(phi) * Math.sin(t), p);
 			pos.push(p.x, p.y, p.z);
 			uvs.push((c / segs) * 0.72, (1 - r / rows) * 0.36);
 		}
 	}
-	const groups: Record<"mask" | "bare" | "eye", number[]> = { mask: [], bare: [], eye: [] };
+	const groups: Record<"mask" | "bare" | "eye" | "hood", number[]> = { mask: [], bare: [], eye: [], hood: [] };
 	for (let r = 0; r < rows; r++) {
 		for (let c = 0; c < segs; c++) {
 			const a = r * (segs + 1) + c;
 			const d = a + segs + 1;
 			const phi = ((r + 0.5) / rows) * Math.PI;
 			const t = ((c + 0.5) / segs) * Math.PI * 2;
-			const which = faceAt(Math.sin(phi) * Math.cos(t), Math.cos(phi), Math.sin(phi) * Math.sin(t));
+			const [dx, dy, dz] = [Math.sin(phi) * Math.cos(t), Math.cos(phi), Math.sin(phi) * Math.sin(t)];
+			// (Hooded, the face is in the hood's shadow: the mask all over it, and only the eyes lit.)
+			const face = faceAt(dx, dy, dz);
+			const which = !hooded ? face : hoodOpening(dx, dy, dz) < 0.5 ? "hood" : face === "eye" ? "eye" : "mask";
 			groups[which].push(a, a + 1, d, a + 1, d + 1, d);
 		}
 	}
 	const geo = new THREE.BufferGeometry();
 	geo.setAttribute("position", new THREE.Float32BufferAttribute(pos, 3));
 	geo.setAttribute("uv", new THREE.Float32BufferAttribute(uvs, 2));
-	geo.setIndex([...groups.mask, ...groups.bare, ...groups.eye]);
+	geo.setIndex([...groups.mask, ...groups.bare, ...groups.eye, ...groups.hood]);
 	geo.addGroup(0, groups.mask.length, 0);
 	geo.addGroup(groups.mask.length, groups.bare.length, 1);
 	geo.addGroup(groups.mask.length + groups.bare.length, groups.eye.length, 2);
+	if (hooded) geo.addGroup(groups.mask.length + groups.bare.length + groups.eye.length, groups.hood.length, 3);
 	geo.computeVertexNormals();
 	// (The seam, and the poles: one normal for every copy of a point.)
 	const nor = geo.getAttribute("normal") as THREE.BufferAttribute;

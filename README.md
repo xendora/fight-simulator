@@ -8,7 +8,9 @@ Built with Three.js (WebGPU, falling back to WebGL 2), Rapier physics, TypeScrip
 
 New to it? **Learn to fight**, first on the title screen until you've been through it, is a guided first fight: twelve short lessons against a practice dummy, one button at a time, from walking and punching to a parry, a throw and the super hurl. Any lesson can be skipped from the pause menu, and it ends with a first fight against the AI on easy.
 
-Pick **Fight** on the title screen, choose a fighter and how good the AI should be, and win two rounds out of three. Each round starts in a different part of the block, with a different building to put them through. **Training** puts you in front of a practice dummy instead. **Cinematic mode** is to watch: the AI plays both fighters, and they show everything they can do.
+Pick **Fight** on the title screen, choose a fighter, whom they fight and how good the AI should be, and win two rounds out of three. Each round starts in a different part of the block, with a different building to put them through. **Training** puts you in front of a practice dummy instead, as the hero you last chose.
+
+There are three heroes. **Kestrel** is fast and light: in first, and out again. **Basalt** hits harder, takes more, and can pick up a van. **Vesper**, hooded with a long bone scarf, is the tallest of them, and every blow of hers reaches that little further: hers are Nightfall, an axe kick dropped from as high as she reaches that drives them into the ground, and Long Shadow, a spinning back kick off a run (Shift held, then J and K) that reaches further than anything else in the game. **Cinematic mode** is to watch: the AI plays both fighters, and they show everything they can do.
 
 | Keyboard  | Gamepad        |                                                                                                                      |
 | --------- | -------------- | -------------------------------------------------------------------------------------------------------------------- |
@@ -73,13 +75,14 @@ The street is full of people. Most of them stop to watch a fight, in a loose rin
 - **Survival** is one fight after another for as long as you last: the seven in turn, and round again, each harder than the last. Every one of them calls up their shades, shadows that rise behind them and run at you and land blows of their own, and holds back while the shades are at you. Your health carries over, with half of it given back after each wave.
 - **Challenges** are twenty goals for any round against the AI, each with a bronze, silver and gold mark (through five buildings in one round, a knockout inside 18 seconds, a round won without a bystander hurt). **Combo trials** ask for each string of the move list, whole, on the practice dummy.
 - **Suits**, new colours for each hero, are earned by medals, trials, days played, a win on hard, the ladder, mastery and survival. **Records** shows everything kept.
+- **Save the knockout**: a match that ends in a knockout can be kept as a clip of it, from the result. The round is played again and its last ten seconds filmed as the movies are, with its sound, the slow motion and all: an MP4 to share where the browser can share one, or saved to your downloads.
 - **Mastery** and **feats** go on long after the medals stop. Every point you score with a hero takes them up their mastery levels, each further off than the last, with a title every five levels (Rookie, Brawler, Bruiser, Wrecker, Headliner, Legend, Myth) and a suit at fifteen. Feats count a whole career, in four tiers each: fights won, knockouts, buildings, super hurls, parries, perfect rounds, strings landed whole, days played, ladders cleared, waves lasted and shades put down.
 
 It's all kept in the browser (local storage); Records can copy it out as a code to load into another.
 
 The city is fought in more than one light: an afternoon under broken cloud, a bright day, sundown, night (street lamps lit, windows lit, light pooling on the street) and rain (the street running with water), by day or by night. Each opponent on the ladder has theirs; plain matches change from one to the next, unless you choose one in Options.
 
-**Options** (on the title screen and the pause menu) has the camera, the city light, the impact flashes, the graphics setting, and how loud the sound and the music are, each on its own. **Controls** has the move list for either hero, and **Change keys**: any action can have any key (one another action had swaps over), except Esc, which pauses, and M, which shows the move list. Every key the game names is the one you set. Left on auto, it starts high and steps down if the machine can't keep up. Lower settings draw fewer pixels, then drop shadows and ink outlines. The fight itself is identical on every setting.
+**Options** (on the title screen and the pause menu) has the camera, the city light, the impact flashes, the graphics setting, and how loud the sound and the music are, each on its own. **Controls** has the move list for every hero, and **Change keys**: any action can have any key (one another action had swaps over), except Esc, which pauses, and M, which shows the move list. Every key the game names is the one you set. Left on auto, it starts high and steps down if the machine can't keep up. Lower settings draw fewer pixels, then drop shadows and ink outlines. The fight itself is identical on every setting.
 
 ## Running it
 
@@ -102,6 +105,8 @@ npm run build
 ```
 
 This writes the whole game to `dist/`: an HTML page and a handful of scripts, about 2 MB to download. It's a static site with relative paths, so the folder can be put on any web host, at any address, as it is. `npm run preview` serves it locally on port 5181 to try it.
+
+On GitHub, `.github/workflows/pages.yml` builds it and publishes it to GitHub Pages on every push to `main` (or by hand, from the Actions tab). Pages has to be switched on once, with GitHub Actions as its source, in the repository's settings.
 
 The physics engine and the renderer are in files of their own. They make up most of the download and only change when those libraries are updated, so a returning player's browser keeps them.
 

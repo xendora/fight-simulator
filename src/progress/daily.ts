@@ -1,4 +1,5 @@
 import type { Difficulty } from "../content/ai";
+import { heroes } from "../content/fighters";
 import { type Opponent, ROSTER } from "../content/ladder";
 import { TWISTS, type Twist } from "../content/twists";
 import { Rng } from "../sim/rng";
@@ -15,8 +16,8 @@ export interface Daily {
 	/** Days since the first one (for the share line). */
 	number: number;
 	seed: number;
-	/** The hero you play (0 Kestrel, 1 Basalt). */
-	hero: 0 | 1;
+	/** The hero you play: their place in the list (0 Kestrel, 1 Basalt, and on). */
+	hero: number;
 	opponent: Opponent;
 	twist: Twist;
 }
@@ -36,7 +37,8 @@ export function dailyFor(day: string): Daily {
 		day,
 		number: n - FIRST + 1,
 		seed: 1_000_000 + n,
-		hero: rng.chance(0.5) ? 0 : 1,
+		// (One draw: with two heroes, the same one either way as when it was a toss of a coin.)
+		hero: rng.int(0, heroes().length - 1),
 		opponent,
 		twist,
 	};

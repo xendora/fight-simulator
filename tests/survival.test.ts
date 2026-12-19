@@ -1,6 +1,6 @@
 import { afterAll, describe, expect, it } from "vitest";
 import { cityArena } from "../src/content/city";
-import { heroes } from "../src/content/fighters";
+import { defaultPair } from "../src/content/fighters";
 import { ROSTER } from "../src/content/ladder";
 import { SURVIVAL, waveOf } from "../src/content/survival";
 import type { SimEvent } from "../src/sim/events";
@@ -21,7 +21,7 @@ async function shaded(rule: ShadeRule | undefined, p1 = NEUTRAL, ticks = 600) {
 	arena.shades = 8;
 	const sim = await Sim.create({
 		seed: 3,
-		fighters: heroes(),
+		fighters: defaultPair(),
 		arena,
 		rules: rule ? { shades: rule } : {},
 	});

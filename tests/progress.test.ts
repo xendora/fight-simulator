@@ -3,7 +3,7 @@ import { AI_LEVELS } from "../src/content/ai";
 import { testArena } from "../src/content/arena";
 import { CHALLENGES, goalText, medalFor } from "../src/content/challenges";
 import { cityArena } from "../src/content/city";
-import { heroes } from "../src/content/fighters";
+import { type FighterDef, heroes } from "../src/content/fighters";
 import { opponentDef, ROSTER } from "../src/content/ladder";
 import { FEATS, featTier, masteryLevel, masteryPoints, masteryTitle } from "../src/content/mastery";
 import { MOVES, type MoveId } from "../src/content/moves";
@@ -389,7 +389,7 @@ describe("the ladder", () => {
 		expect(ROSTER.filter((o) => o.rival).length).toBe(1);
 		for (const o of ROSTER) {
 			const def = opponentDef(o);
-			const body = heroes()[o.body];
+			const body = heroes()[o.body] as FighterDef;
 			expect(def.name).toBe(o.name);
 			expect(def.maxHp).toBe(body.maxHp);
 			expect(def.radius).toBe(body.radius);

@@ -12,7 +12,10 @@ import { browserStore, readSetting } from "./progress/profile";
 import { GameView } from "./render/gameView";
 import { lightName, look, lookNamed, useLook } from "./render/look";
 import { AutoQuality, QUALITIES, QUALITY_CHOICES, type QualityChoice, type QualityName } from "./render/quality";
+import { UNREPLAYED } from "./round";
 import { DUMMY_MODES } from "./sim/ai/trainingDummy";
+import type { SimEvent } from "./sim/events";
+import type { Sim } from "./sim/sim";
 import { showFatal } from "./ui/fatal";
 import { Hud } from "./ui/hud";
 import { ImpactFrame } from "./ui/impactFrame";
@@ -32,6 +35,8 @@ declare global {
 			bench: (options?: BenchOptions) => Promise<string>;
 			/** Make a film of a scene (the first, unless named): an MP4, and its size in bytes. */
 			film: (scene?: string, options?: import("./movie/film").FilmOptions) => Promise<Blob>;
+			/** Make a clip of the knockout that ended the match just played: an MP4, named for the two of them. */
+			clip: (options?: Partial<import("./movie/clip").ClipOptions>) => Promise<File>;
 		};
 	}
 }
@@ -80,21 +85,24 @@ export async function startGame(progress: (done: number, doing: string) => void)
 	const sfx = new Sfx(window);
 	const locate = (p: { x: number; y: number; z: number }) => view.locate(p);
 	const impact = new ImpactFrame(element("impact"));
+	/** A film, or a knockout's clip, being made: one at a time (the quality isn't stepped down meanwhile, and there's no sound). */
+	let filming: AbortController | null = null;
 	view.effects.onImpact = (at, strength) => {
-		if (!app.settings.flashes) return;
+		// (Over the page, not in the picture: none while a film's made.)
+		if (!app.settings.flashes || filming) return;
 		const p = view.toScreen(at);
 		impact.show(p.x, p.y, strength);
 	};
-	app.eventListeners.push((events, a) => {
-		view.effects.handle(events, a.sim);
-		view.handleWorld(events, a.sim);
-		sfx.handle(events, a.sim, locate);
-	});
+	/** What the fight's events do to the picture and the sound (a clip's replay of it too; the HUD hears only the fight's own). */
+	const hear = (events: readonly SimEvent[], sim: Sim) => {
+		view.effects.handle(events, sim);
+		view.handleWorld(events, sim);
+		sfx.handle(events, sim, locate);
+	};
+	app.eventListeners.push((events, a) => hear(events, a.sim));
 	app.restartListeners.push(() => sfx.reset());
 	const menu = new Menu(element("menu"), app);
 	const movieFrame = new MovieFrame(document.body);
-	/** A film being made (the quality isn't stepped down meanwhile, and there's no sound). */
-	let filming: AbortController | null = null;
 	const makeFilm = async (scene: Scene, options: import("./movie/film").FilmOptions = {}): Promise<Blob> => {
 		if (filming) throw new Error("a film is already being made");
 		const { film } = await import("./movie/film");
@@ -108,18 +116,101 @@ export async function startGame(progress: (done: number, doing: string) => void)
 			sfx.hush(document.hidden);
 		}
 	};
-	if (typeof VideoEncoder !== "undefined") {
+	/** A clip of the knockout that ended the match just played (see movie/clip.ts), as a file to save or share. */
+	const makeClip = async (options: Partial<import("./movie/clip").ClipOptions> = {}): Promise<File> => {
+		if (filming) throw new Error("a film is already being made");
+		const { clip, clipFile } = await import("./movie/clip");
+		const made = app.finalKnockout;
+		if (!made) throw new Error("There's no knockout to keep.");
+		filming = new AbortController();
+		sfx.hush(true);
+		sfx.reset();
+		try {
+			const sound = {
+				begin: (clock: () => number) => {
+					sfx.record(clock);
+					// (The game's music under it, as a movie in the action style has it.)
+					sfx.setMovie("action");
+				},
+				end: (s: number) => sfx.stopRecording(s),
+				// (What isn't events: footsteps, the crowd, car alarms; and the music, to the end.)
+				frame: (sim: Sim, m: import("./movie/clip").ClipMoment) => {
+					sfx.heat = m.heat;
+					sfx.update(sim, m.gameDt, locate);
+					sfx.movieFrame({ dt: m.dt, slow: m.slow, finishing: false, over: false });
+				},
+			};
+			const blob = await clip(app, { ...options, signal: filming.signal, hear, sound });
+			const [one, other] = made.start.fighters.map((f) => f.name) as [string, string];
+			return new File([blob], clipFile(one, other), { type: "video/mp4" });
+		} finally {
+			filming = null;
+			sfx.hush(document.hidden);
+		}
+	};
+	/** A file saved where the browser saves downloads: what to say of it. */
+	const download = (file: Blob, name: string): string => {
+		const a = document.createElement("a");
+		a.href = URL.createObjectURL(file);
+		a.download = name;
+		a.click();
+		setTimeout(() => URL.revokeObjectURL(a.href), 60_000);
+		return `Saved ${name} (${(file.size / 1e6).toFixed(1)} MB) to your downloads.`;
+	};
+	/** A clip made and waiting to be shared, and the match it's of (see `Menu.onClip`). */
+	let waiting: File | null = null;
+	let clipOf: unknown = null;
+	app.restartListeners.push(() => {
+		waiting = null;
+	});
+	/** What to say of the clip on the result screen (if it's still the result of the match it's of), and back to it. */
+	const clipSaid = (said: string) => {
+		if (app.match !== clipOf) return;
+		menu.clipNote = said;
+		menu.clipWaiting = waiting !== null;
+		if (menu.screen === "clip" || menu.screen === "result") menu.clipping(false);
+	};
+	/**
+	 * Share a clip. The menu doesn't wait on it: a share sheet can be left open, and the clip stays there to share or
+	 * save until it's been shared.
+	 */
+	const share = (file: File) => {
+		navigator.share({ files: [file] }).then(
+			() => {
+				if (waiting === file) waiting = null;
+				clipSaid("Shared.");
+			},
+			(e: unknown) => {
+				const why = e instanceof DOMException ? e.name : "";
+				// (Closed without sharing it, or too long since a button was pressed, or a share already open: still there.)
+				if (why === "AbortError") clipSaid("Not shared.");
+				else if (why !== "NotAllowedError" && why !== "InvalidStateError") {
+					if (waiting === file) waiting = null;
+					clipSaid(download(file, file.name));
+				}
+			},
+		);
+	};
+	/**
+	 * A clip made: shared where the browser can share a file, otherwise saved. A share has to come straight from a
+	 * press of a button, and making a clip takes longer than that's allowed: so unless it's still that moment, it waits
+	 * for a press of "Share the clip".
+	 */
+	const madeClip = (file: File) => {
+		if (!navigator.canShare?.({ files: [file] })) {
+			clipSaid(download(file, file.name));
+			return;
+		}
+		waiting = file;
+		clipSaid("Your clip is ready.");
+		if (navigator.userActivation?.isActive) share(file);
+	};
+	if (typeof VideoEncoder !== "undefined" && typeof VideoFrame !== "undefined") {
 		menu.onFilm = (scene) => {
 			menu.filming(scene);
 			makeFilm(scene, { onProgress: (done) => menu.filmProgress(done) })
 				.then((blob) => {
-					// Saved where the browser saves downloads.
-					const a = document.createElement("a");
-					a.href = URL.createObjectURL(blob);
-					a.download = `${scene.id}.mp4`;
-					a.click();
-					setTimeout(() => URL.revokeObjectURL(a.href), 60_000);
-					menu.movieNote = `Saved ${scene.id}.mp4 (${(blob.size / 1e6).toFixed(1)} MB) to your downloads.`;
+					menu.movieNote = download(blob, `${scene.id}.mp4`);
 				})
 				.catch((e: unknown) => {
 					const stopped = e instanceof DOMException && e.name === "AbortError";
@@ -131,6 +222,26 @@ export async function startGame(progress: (done: number, doing: string) => void)
 				.finally(() => menu.filming(null));
 		};
 		menu.onStopFilm = () => filming?.abort();
+		menu.onClip = (how) => {
+			// One made already, waiting: shared (from this press of a button), or saved.
+			const made = waiting;
+			if (made && how === "share") share(made);
+			else if (made && how === "save") {
+				waiting = null;
+				clipSaid(download(made, made.name));
+			}
+			if (how !== "make") return;
+			clipOf = app.match;
+			menu.clipping(true);
+			makeClip({ onProgress: (done) => menu.filmProgress(done) })
+				.then(madeClip)
+				.catch((e: unknown) => {
+					const stopped = e instanceof DOMException && e.name === "AbortError";
+					const why = e instanceof Error ? e.message : String(e);
+					if (!stopped) console.error(e);
+					clipSaid(stopped ? "Stopped." : why === UNREPLAYED ? `${why}.` : `The clip couldn't be made: ${why}`);
+				});
+		};
 	}
 	// The player's progress: records, suits, today's fight, the ladder (?day=2026-12-14 pretends it's that day).
 	const day = params.get("day");
@@ -280,9 +391,9 @@ export async function startGame(progress: (done: number, doing: string) => void)
 		} else if (e.code === "Digit0") s.watch = !s.watch;
 	});
 
-	// A tab nobody is looking at: the fight waits (paused), and so does the sound.
+	// A tab nobody is looking at: the fight waits (paused), and so does the sound. (While a film's made, there's none.)
 	document.addEventListener("visibilitychange", () => {
-		sfx.hush(document.hidden);
+		sfx.hush(document.hidden || filming !== null);
 		if (document.hidden && !menu.open) menu.escape();
 	});
 
@@ -314,6 +425,7 @@ export async function startGame(progress: (done: number, doing: string) => void)
 		sfx,
 		keeper,
 		film: (scene, options) => makeFilm(sceneById(scene) ?? (SCENES[0] as Scene), options),
+		clip: (options) => makeClip(options),
 		bench: async (options) => {
 			const { benchText, runBench } = await import("./dev/bench");
 			return benchText(await runBench(app, options));
