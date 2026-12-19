@@ -1,9 +1,10 @@
 import * as THREE from "three/webgpu";
+import { fractured } from "./fracture";
 import { look, muted } from "./look";
 import { rubbleMaterial } from "./street";
 
-/** Bits of debris about at once: the oldest are taken up for the next. */
-const MAX_BITS = 1400;
+/** Bits of debris about at once: the oldest are taken up for the next. (A wall coming down leaves a good many: see `CityView.onDust`.) */
+const MAX_BITS = 2400;
 const GRAVITY = 22;
 /** How much of its fall a bit keeps when it hits the ground (it comes back up at this share), and below what it just stops bouncing (m/s). */
 const BOUNCE = 0.28;
@@ -58,25 +59,6 @@ interface Bit {
 	rest: THREE.Quaternion | null;
 }
 
-/** A knocked-about lump: a small block with its corners pushed in unevenly. */
-function lump(): THREE.BufferGeometry {
-	const box = new THREE.BoxGeometry(1, 1, 1);
-	const pos = box.getAttribute("position") as THREE.BufferAttribute;
-	// (Each corner is on three faces: every copy of it moves the same way.)
-	const pull = [0.72, 1, 0.8, 0.62, 0.9, 0.68, 1, 0.76];
-	for (let i = 0; i < pos.count; i++) {
-		const x = pos.getX(i);
-		const y = pos.getY(i);
-		const z = pos.getZ(i);
-		const k = pull[(x > 0 ? 1 : 0) + (y > 0 ? 2 : 0) + (z > 0 ? 4 : 0)] as number;
-		pos.setXYZ(i, x * k, y * (1.5 - k * 0.6), z * k);
-	}
-	const shape = box.toNonIndexed();
-	shape.computeVertexNormals();
-	box.dispose();
-	return shape;
-}
-
 const UP = new THREE.Vector3(0, 1, 0);
 const rnd = (a: number, b: number) => a + Math.random() * (b - a);
 
@@ -114,7 +96,8 @@ export class Debris {
 			look().shading === "pbr"
 				? rubbleMaterial(0xffffff)
 				: new THREE.MeshStandardMaterial({ roughness: 0.95, metalness: 0, flatShading: true });
-		this.mesh = new THREE.InstancedMesh(lump(), material, MAX_BITS);
+		// (A chip of broken stone, sharp-edged: each scaled and turned its own way, no two bits look alike.)
+		this.mesh = new THREE.InstancedMesh(fractured(11, 4), material, MAX_BITS);
 		this.m.makeScale(0, 0, 0);
 		const white = new THREE.Color(1, 1, 1);
 		for (let i = 0; i < MAX_BITS; i++) {

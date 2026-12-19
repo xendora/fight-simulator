@@ -1,7 +1,7 @@
 import { type ArenaBlock, type ArenaDef, testArena } from "../content/arena";
 import { footprints, isCity, SMASH, STRUCTURE, type StructureDef } from "../content/city";
 import { DAMAGE, strengthOf, units } from "../content/damage";
-import { bodyScale, type FighterDef, heroes } from "../content/fighters";
+import { bodyScale, defaultPair, type FighterDef, fighterHeight } from "../content/fighters";
 import { MOBILITY } from "../content/flow";
 import { SUPER, SUPER_HURL, WALL_HIT } from "../content/grabs";
 import { MOVES, type MoveId } from "../content/moves";
@@ -15,13 +15,14 @@ import {
 	type CombatContext,
 	decide,
 	endTick,
+	GETUP,
 	hurt,
 	landFromFall,
 	outOfTheWay,
 	resolveHits,
 	tracksOpponent,
 } from "./combat";
-import { CROWD, Crowd, type WindowSpot } from "./crowd";
+import { CROWD, Crowd, SHADE, type ShadeBlow, type ShadeNews, type WindowSpot } from "./crowd";
 import { Destruction, INTACT, LOOSE, type Section } from "./destruction";
 import type { SimEvent } from "./events";
 import {
@@ -72,7 +73,29 @@ export interface Rules {
 	damageScale: number;
 	/** Nobody can be knocked out before this tick (0: no such rule): until then, a blow leaves them at least a sliver. */
 	noKoBefore: number;
+	/** A strike that knocks someone out sends them off at least this fast (m/s: along, up), for a movie's last blow. */
+	sentOff?: readonly [number, number];
+	/** With the other one knocked out, the winner turns the way they walk (a movie's ending), not to whoever is down. */
+	atEase?: boolean;
+	/** Survival: one fighter's shades come for the other, and their blows land (left out: they hurt nobody). */
+	shades?: ShadeRule;
 }
+
+/** Shades called up by the fight itself, and what their blows do (see `Sim.shadesCome`). Times in ticks. */
+export interface ShadeRule {
+	/** Whose they are: they go for the other one. */
+	caller: 0 | 1;
+	/** So many to a call; the first call, and a call every so often after it, while fewer than half of that are up. */
+	count: number;
+	first: number;
+	every: number;
+	/** A blow of one: its damage (units of X), and how long it holds them up (not out of a strike of their own). */
+	blow: number;
+	stun: number;
+}
+
+/** Ticks from a call to the shades being let go (they rise out of the ground in that time). */
+const SHADES_RISE = 45;
 
 /** Ticks without being hit before training refills health. */
 const REFILL_DELAY = 90;
@@ -84,6 +107,20 @@ const REFILL_DELAY = 90;
  */
 const SPAWN_LIFT = 0.05;
 const lifted = (p: Vec3): Vec3 => ({ x: p.x, y: p.y + SPAWN_LIFT, z: p.z });
+
+/** The two lines `firstAlong` looks along: how far up from the point it's given, and how far to the side (metres). */
+const LOOK = [
+	[1, 0],
+	[1.12, 0.06],
+] as const;
+/** The lines `headroom` looks up along: through the middle of the top of a fighter, and four round it. */
+const UP = [
+	[0, 0],
+	[1, 0],
+	[-1, 0],
+	[0, 1],
+	[0, -1],
+] as const;
 
 /** Below this height a fighter is put back at their spawn point. */
 const FALL_LIMIT = -30;
@@ -139,6 +176,10 @@ export class Sim {
 	/** How many of them have hit the opponent from each fighter's latest dash, and when the last did. */
 	private readonly struckByDebris: ({ tick: number; hits: number } | undefined)[] = [undefined, undefined];
 	private readonly fallen: number[] = [];
+	private readonly shadeNews: ShadeNews[] = [];
+	private readonly shadeBlows: ShadeBlow[] = [];
+	/** The tick the shades last called up are let go (-1: none waiting). */
+	private shadesGo = -1;
 	/** Until which tick each fighter has had enough of a building coming down on them. */
 	private readonly crushRest: [number, number] = [0, 0];
 	/** Scratch, for `offFighters`. */
@@ -169,7 +210,7 @@ export class Sim {
 		this.seed = options.seed ?? 1;
 		this.rng = new Rng(this.seed);
 		this.arena = options.arena ?? testArena();
-		const defs = options.fighters ?? heroes();
+		const defs = options.fighters ?? defaultPair();
 		this.rules = {
 			refillHealth: false,
 			timeLimit: 0,
@@ -209,6 +250,7 @@ export class Sim {
 				this.seed,
 				this.arena.spawns,
 				windowSpots(this.arena.structures),
+				this.arena.shades,
 			);
 			this.props = new Props(this.world, this.arena.props, this.crowd);
 		}
@@ -247,11 +289,13 @@ export class Sim {
 			tick: this.tick,
 			events: this.events,
 			room: (p, x, z, max) => this.solidAlong(p, x, z, max),
+			headroom: (f, max) => this.headroom(f, max),
 			arenaHalf: this.arena.halfSize,
 			wallTop: this.wallTop,
 			freeSuper: this.rules.freeSuper,
 			damageScale: this.rules.damageScale,
 			noKoBefore: this.rules.noKoBefore,
+			sentOff: this.rules.sentOff,
 			world: destruction
 				? {
 						smash: (p, d, s) => this.smashAt(p, d, s),
@@ -330,7 +374,22 @@ export class Sim {
 				landStomp(f, other, ctx);
 				landPounce(f);
 				afterMove(f, ctx, inputs[i]);
-				if (tracksOpponent(f) && !(wasOnWall && f.action.kind === "free")) faceToward(f, other.pos);
+				if (tracksOpponent(f) && !(wasOnWall && f.action.kind === "free")) {
+					// (With shades at them, the nearest of those is who they mind; in survival, only one nearer than
+					// the opponent, who is still at them too.)
+					let shade = this.crowd?.nearestShade(f.index, f.pos, SHADE.minds) ?? null;
+					if (
+						shade &&
+						this.rules.shades &&
+						Math.hypot(shade.x - f.pos.x, shade.z - f.pos.z) >
+							Math.hypot(other.pos.x - f.pos.x, other.pos.z - f.pos.z) - 0.3
+					)
+						shade = null;
+					const away = this.rules.atEase && other.koed ? inputs[i] : null;
+					if (away && Math.hypot(away.moveX, away.moveZ) > 0.1)
+						faceToward(f, { x: f.pos.x + away.moveX, y: f.pos.y, z: f.pos.z + away.moveZ });
+					else if (!away) faceToward(f, shade ?? other.pos);
+				}
 			}
 			if (f.pos.y < FALL_LIMIT) this.respawn(f);
 			const body = this.bodies[i] as InstanceType<typeof RAPIER.RigidBody>;
@@ -394,8 +453,23 @@ export class Sim {
 		this.props?.afterStep();
 		this.settleHalves();
 		this.stepCrowd();
+		this.shadesCome(ctx);
 		this.inputLog.push([inputs[0], inputs[1]]);
 		this.tick++;
+	}
+
+	/**
+	 * Someone knocked out gets up again: the fight stays lost, but they're on
+	 * their feet after it. Only a movie's script asks for this, after the end.
+	 */
+	revive(who: 0 | 1): void {
+		const f = this.fighters[who];
+		if (!f.koed) return;
+		f.koed = false;
+		f.hp = Math.max(1, f.hp);
+		f.vel.x = 0;
+		f.vel.z = 0;
+		setAction(f, "getup", GETUP);
 	}
 
 	/**
@@ -1464,7 +1538,8 @@ export class Sim {
 			if (Math.hypot(vx, vy, vz) < CROWD.debrisSpeed) continue;
 			// (Knocked the way it's going across the ground; straight down, away from under it.)
 			const across = Math.hypot(vx, vz);
-			const reach = Math.max(d.def(piece.chunk).half.x, d.def(piece.chunk).half.z) + 0.1;
+			const size = d.size(piece.chunk);
+			const reach = Math.max(size.x, size.z) + 0.1;
 			crowd.strike(
 				{ x, y, z },
 				reach,
@@ -1498,11 +1573,19 @@ export class Sim {
 		// Whoever is in the way of the fight is killed by it: by a strike...
 		for (const f of this.fighters) {
 			const hb = f.action.kind === "attack" ? activeHitbox(f) : null;
-			if (hb) crowd.strike(hb.center, hb.radius + 0.15, Math.sin(f.facing), Math.cos(f.facing), 5 + 4 * hb.move.damage);
+			if (hb)
+				crowd.strike(
+					hb.center,
+					hb.radius + 0.15,
+					Math.sin(f.facing),
+					Math.cos(f.facing),
+					5 + 4 * hb.move.damage,
+					f.index,
+				);
 			// ...by someone tearing through...
 			if (tearing(f)) {
 				const mid = { x: f.pos.x, y: f.pos.y + centreOffset(f.def), z: f.pos.z };
-				crowd.strike(mid, TEAR.hole * 0.8, f.action.dirX ?? 0, f.action.dirZ ?? 0, 8);
+				crowd.strike(mid, TEAR.hole * 0.8, f.action.dirX ?? 0, f.action.dirZ ?? 0, 8, f.index);
 			}
 			// ...by a body flung the length of the block (everyone along the line of a super hurl)...
 			if (f.action.kind === "launched" && f.action.rocket) {
@@ -1580,6 +1663,102 @@ export class Sim {
 			// (Where the middle of them lies.)
 			const point = { x: p.x, y: p.y, z: p.z };
 			this.events.push({ type: "bystanderDown", tick: this.tick, who: k, point });
+		}
+		for (const { k, how } of crowd.takeNews(this.shadeNews)) {
+			const p = crowd.people[k] as (typeof crowd.people)[number];
+			this.events.push({ type: "shade", tick: this.tick, who: k, how, point: { x: p.x, y: p.y, z: p.z } });
+		}
+	}
+
+	/**
+	 * Survival's shades (see `Rules.shades`): called up in ranks behind whoever's they are, let go once they've
+	 * risen, and every blow of theirs that comes home landing on the one they're after. A guard facing it takes it
+	 * (and a little of it); out of the way (a dodge), it misses; otherwise it does a little damage and holds them up
+	 * a moment, but never out of a strike of their own: they're only shades.
+	 */
+	private shadesCome(ctx: CombatContext): void {
+		const crowd = this.crowd;
+		if (!crowd) return;
+		const blows = crowd.takeBlows(this.shadeBlows);
+		const rule = this.rules.shades;
+		if (!rule) return;
+		const caller = this.fighters[rule.caller];
+		const foe = this.fighters[1 - rule.caller] as FighterState;
+		const t = this.tick;
+		const fighting = this.winner === null && !caller.koed && !foe.koed;
+		if (fighting && t >= rule.first && (t - rule.first) % rule.every === 0 && crowd.shadesUp * 2 < rule.count) {
+			crowd.summon(
+				rule.count - crowd.shadesUp,
+				caller.pos,
+				foe.pos.x - caller.pos.x,
+				foe.pos.z - caller.pos.z,
+				foe.index,
+			);
+			this.shadesGo = t + SHADES_RISE;
+		}
+		if (t === this.shadesGo) crowd.charge();
+		for (const b of blows) {
+			const f = this.fighters[b.foe];
+			if (!fighting || f !== foe) continue;
+			const dx = f.pos.x - b.x;
+			const dz = f.pos.z - b.z;
+			const d = Math.hypot(dx, dz) || 1;
+			if (d > SHADE.reach + f.def.radius || f.pos.y > 1.2 || outOfTheWay(f) || tearing(f)) continue;
+			const dir = { x: dx / d, z: dz / d };
+			const point = { x: b.x + dir.x * 0.6, y: f.pos.y + centreOffset(f.def) * 1.3, z: b.z + dir.z * 0.6 };
+			const strength = strengthOf(rule.blow);
+			const facing = forwardOf(f);
+			const front = -(dir.x * facing.x + dir.z * facing.z) > 0.17;
+			const scale = ctx.damageScale ?? 1;
+			if (front && f.grounded && (f.action.kind === "guard" || f.action.kind === "blockstun")) {
+				f.hp = Math.max(1, f.hp - Math.round(units(rule.blow) * DAMAGE.chip * scale));
+				if (f.action.kind === "guard") setAction(f, "blockstun", 6);
+				ctx.events.push({
+					type: "block",
+					tick: t,
+					attacker: rule.caller,
+					victim: f.index,
+					move: "shade",
+					point,
+					strength,
+				});
+				continue;
+			}
+			// (Not a combo of the other's: a shade's blow is its own, and counts for nothing in one.)
+			let dealt = Math.round(units(rule.blow) * scale);
+			if (t < (ctx.noKoBefore ?? 0)) dealt = Math.min(dealt, Math.max(0, f.hp - 1));
+			f.hp = Math.max(0, f.hp - dealt);
+			f.lastHitTick = t;
+			const k = f.action.kind;
+			if (f.hp <= 0) {
+				f.koed = true;
+				setAction(f, "launched");
+				f.vel.x = (dir.x * 4) / f.def.weight;
+				f.vel.z = (dir.z * 4) / f.def.weight;
+				f.vel.y = 3.5 / f.def.weight;
+				f.grounded = false;
+				ctx.events.push({ type: "ko", tick: t, victim: f.index, winner: rule.caller });
+			} else if (f.grounded && (k === "free" || k === "guard" || k === "hitstun")) {
+				setAction(f, "hitstun", rule.stun);
+				f.vel.x = (dir.x * 1.5) / f.def.weight;
+				f.vel.z = (dir.z * 1.5) / f.def.weight;
+			}
+			f.hitStop = Math.max(f.hitStop, 3);
+			f.lastHit = { tick: t, dirX: dir.x, dirZ: dir.z, strength, height: point.y - f.pos.y, blocked: false };
+			ctx.events.push({
+				type: "hit",
+				tick: t,
+				attacker: rule.caller,
+				victim: f.index,
+				move: "shade",
+				damage: dealt,
+				counter: false,
+				launch: f.koed,
+				combo: f.comboHits,
+				comboDamage: f.comboDamage,
+				point,
+				strength,
+			});
 		}
 	}
 
@@ -2186,20 +2365,33 @@ export class Sim {
 	 * to `max`. For the AI, between ticks.
 	 */
 	solidAlong(from: Readonly<Vec3>, dirX: number, dirZ: number, max: number): number {
-		const len = Math.hypot(dirX, dirZ);
-		if (len < 1e-6) return max;
-		const ray = new RAPIER.Ray({ x: from.x, y: from.y + 1, z: from.z }, { x: dirX / len, y: 0, z: dirZ / len });
-		const hit = this.world.castRay(
-			ray,
-			max,
-			true,
-			RAPIER.QueryFilterFlags.EXCLUDE_KINEMATIC | RAPIER.QueryFilterFlags.EXCLUDE_SENSORS,
-			undefined,
-			undefined,
-			undefined,
-			(c) => this.blocksFighters(c.handle),
-		);
-		return hit ? hit.timeOfImpact : max;
+		return this.firstAlong(from, dirX, dirZ, max, (handle) => this.blocksFighters(handle));
+	}
+
+	/**
+	 * How far a fighter could rise straight up from where they are before the top of them met anything solid to
+	 * fighters (a ceiling, a roof, a car's underside), up to `max`: along five lines up from the top of them, its
+	 * middle and round it. For setting someone's height directly (a throw letting go): never into a roof.
+	 */
+	headroom(f: Readonly<FighterState>, max: number): number {
+		const top = f.pos.y + fighterHeight(f.def);
+		const r = f.def.radius * 0.85;
+		let first = max;
+		for (const [x, z] of UP) {
+			const ray = new RAPIER.Ray({ x: f.pos.x + x * r, y: top, z: f.pos.z + z * r }, { x: 0, y: 1, z: 0 });
+			const hit = this.world.castRay(
+				ray,
+				first,
+				true,
+				RAPIER.QueryFilterFlags.EXCLUDE_KINEMATIC | RAPIER.QueryFilterFlags.EXCLUDE_SENSORS,
+				undefined,
+				undefined,
+				undefined,
+				(c) => this.blocksFighters(c.handle),
+			);
+			if (hit) first = Math.min(first, hit.timeOfImpact);
+		}
+		return first;
 	}
 
 	/**
@@ -2209,23 +2401,46 @@ export class Sim {
 	 */
 	buildingAlong(from: Readonly<Vec3>, dirX: number, dirZ: number, max: number): number {
 		const d = this.destruction;
+		if (!d) return max;
+		return this.firstAlong(from, dirX, dirZ, max, (handle) => {
+			const chunk = d.chunkOf(handle);
+			return chunk !== undefined && d.state(chunk) === INTACT;
+		});
+	}
+
+	/**
+	 * Looking along a level line a metre up from a point: how far off the first collider that `stops` it is.
+	 * Along two lines a hand's breadth apart, whichever is stopped sooner. There's a gap between any two of a
+	 * building's chunks, if only of a few centimetres (`SMASH.inset`), and one line alone can run along it: where
+	 * a building's rows are a metre tall it did so every time, and the AI saw straight through the walls.
+	 */
+	private firstAlong(
+		from: Readonly<Vec3>,
+		dirX: number,
+		dirZ: number,
+		max: number,
+		stops: (handle: number) => boolean,
+	): number {
 		const len = Math.hypot(dirX, dirZ);
-		if (!d || len < 1e-6) return max;
-		const ray = new RAPIER.Ray({ x: from.x, y: from.y + 1, z: from.z }, { x: dirX / len, y: 0, z: dirZ / len });
-		const hit = this.world.castRay(
-			ray,
-			max,
-			true,
-			RAPIER.QueryFilterFlags.EXCLUDE_KINEMATIC | RAPIER.QueryFilterFlags.EXCLUDE_SENSORS,
-			undefined,
-			undefined,
-			undefined,
-			(c) => {
-				const chunk = d.chunkOf(c.handle);
-				return chunk !== undefined && d.state(chunk) === INTACT;
-			},
-		);
-		return hit ? hit.timeOfImpact : max;
+		if (len < 1e-6) return max;
+		const x = dirX / len;
+		const z = dirZ / len;
+		let first = max;
+		for (const [up, aside] of LOOK) {
+			const ray = new RAPIER.Ray({ x: from.x - z * aside, y: from.y + up, z: from.z + x * aside }, { x, y: 0, z });
+			const hit = this.world.castRay(
+				ray,
+				first,
+				true,
+				RAPIER.QueryFilterFlags.EXCLUDE_KINEMATIC | RAPIER.QueryFilterFlags.EXCLUDE_SENSORS,
+				undefined,
+				undefined,
+				undefined,
+				(c) => stops(c.handle),
+			);
+			if (hit) first = Math.min(first, hit.timeOfImpact);
+		}
+		return first;
 	}
 
 	private respawn(f: FighterState): void {
@@ -2268,8 +2483,9 @@ export class Sim {
 				f.jumps,
 				f.jumpCharge,
 			);
-			nums.push(f.hp, f.hitStop, f.action.frame, ACTION_CODES.indexOf(f.action.kind), f.comboHits, f.juggles);
-			nums.push(f.stoodAt, f.turnTried ? 1 : 0, f.stompRest);
+			nums.push(f.hp, f.hitStop, f.action.frame, ACTION_CODES.indexOf(f.action.kind), f.comboHits, f.worn, f.juggles);
+			nums.push(f.stoodAt, f.turnTried ? 1 : 0, f.stompRest, f.comboBy.length);
+			for (let i = 0; i < DAMAGE.stale.memory; i++) nums.push(MOVE_CODES.indexOf(f.lately[i] as MoveId));
 			nums.push(f.super, f.dazed, f.wallRest, f.sprint, f.sprintKeep, f.tearRest, f.clapRest, f.superRest);
 		}
 		mix(new Uint8Array(new Float64Array(nums).buffer));
@@ -2315,6 +2531,7 @@ function windowSpots(structures: readonly StructureDef[]): WindowSpot[] {
 	return spots;
 }
 
+const MOVE_CODES = Object.keys(MOVES) as MoveId[];
 const ACTION_CODES: ActionKind[] = [
 	"free",
 	"attack",

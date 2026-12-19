@@ -329,7 +329,7 @@ describe("strikes that meet", () => {
 	});
 
 	it("everyone has something to duck and something to catch a ducker with", () => {
-		for (const set of ["kestrel", "basalt"] as const) {
+		for (const set of ["kestrel", "basalt", "vesper"] as const) {
 			const mine = Object.values(MOVES).filter((m) => hasMove(set, m.id) && !m.air && !m.downed);
 			const high = mine.filter((m) => Math.min(m.hitbox.at[1], (m.hitbox.to ?? m.hitbox.at)[1]) >= DUCK.under);
 			expect(high.length).toBeGreaterThan(5);

@@ -3,8 +3,9 @@ import { AI_LEVELS } from "../src/content/ai";
 import { testArena } from "../src/content/arena";
 import { CHALLENGES, goalText, medalFor } from "../src/content/challenges";
 import { cityArena } from "../src/content/city";
-import { heroes } from "../src/content/fighters";
+import { type FighterDef, heroes } from "../src/content/fighters";
 import { opponentDef, ROSTER } from "../src/content/ladder";
+import { FEATS, featTier, masteryLevel, masteryPoints, masteryTitle } from "../src/content/mastery";
 import { MOVES, type MoveId } from "../src/content/moves";
 import { RANKS, rankOf, STYLE } from "../src/content/score";
 import { SUITS, suitsFor, wearing } from "../src/content/suits";
@@ -18,6 +19,7 @@ import {
 	importCode,
 	keyOfDay,
 	loadProfile,
+	newFeats,
 	readProfile,
 	recordDay,
 	recordFight,
@@ -78,6 +80,38 @@ describe("the tally", () => {
 		expect(mixed.rank).toBeGreaterThan(same.rank);
 		expect(mixed.score).toBeGreaterThan(same.score);
 		expect(mixed.stats.moves.length).toBe(moves.length);
+	});
+
+	it("the same string over and over stays in the low ranks, however well it lands; a mixed fight goes to the top", () => {
+		const best = (strings: readonly (readonly MoveId[])[]) => {
+			const t = new FightTally();
+			t.reset(0);
+			let at = 100;
+			for (const moves of strings) {
+				// (Caught them swinging every time, and every blow of it landed.)
+				for (const [i, m] of moves.entries()) {
+					at += 12;
+					t.watch([{ ...hit(m, { combo: i + 1, counter: i === 0 }), tick: at }], at);
+				}
+				at += 30;
+				t.watch(
+					[{ type: "comboEnd", tick: at, attacker: 0, victim: 1, hits: moves.length, damage: 200, bonus: 100 }],
+					at,
+				);
+			}
+			return t.finish({ winner: 0, how: "ko", perfect: false }, at).bestRank;
+		};
+		const string = ["jab", "cross", "hook", "uppercut"] as const;
+		expect(best(Array(12).fill(string))).toBeLessThanOrEqual(2);
+		const mixed = [
+			string,
+			["frontKick", "roundhouse", "risingDragon"],
+			["rushElbow", "mantisFlurry", "ramsHead", "scissorKnee"],
+			["spinBackfist", "risingKnee"],
+			["sweep", "dragonTail"],
+			["airPunch", "meteorFist"],
+		] as const;
+		expect(best([...mixed, ...mixed])).toBe(RANKS.length);
 	});
 
 	it("loses style when hit, and when it stands about", () => {
@@ -215,7 +249,7 @@ describe("the profile", () => {
 		const p = blankProfile();
 		const news = recordFight(
 			p,
-			fight([round({ buildings: ["Bank", "Diner"], counters: 6, parries: 2, bestCombo: 8, bestRank: 4 })], {
+			fight([round({ buildings: ["Bank", "Diner", "Hotel"], counters: 7, parries: 3, bestCombo: 10, bestRank: 4 })], {
 				level: "hard",
 			}),
 			"2026-12-14",
@@ -294,9 +328,9 @@ describe("challenges", () => {
 		const walls = CHALLENGES.find((c) => c.id === "throughWalls");
 		const quick = CHALLENGES.find((c) => c.id === "quickKo");
 		if (!walls || !quick) throw new Error("missing");
-		expect([0, 1, 2, 3, 4, 9].map((v) => medalFor(walls, v))).toEqual([0, 1, 2, 2, 3, 3]);
-		expect([0, 70, 50, 30, 10].map((v) => medalFor(quick, v))).toEqual([0, 0, 1, 2, 3]);
-		expect(goalText(walls, 3)).toBe("Put them through 4 buildings in one round");
+		expect([0, 1, 2, 3, 5, 9].map((v) => medalFor(walls, v))).toEqual([0, 1, 1, 2, 3, 3]);
+		expect([0, 70, 40, 25, 10].map((v) => medalFor(quick, v))).toEqual([0, 0, 1, 2, 3]);
+		expect(goalText(walls, 3)).toBe("Put them through 5 buildings in one round");
 		for (const c of CHALLENGES) {
 			expect(c.goal.length).toBeGreaterThan(0);
 			expect(Number.isFinite(c.measure(round(), "normal"))).toBe(true);
@@ -355,7 +389,7 @@ describe("the ladder", () => {
 		expect(ROSTER.filter((o) => o.rival).length).toBe(1);
 		for (const o of ROSTER) {
 			const def = opponentDef(o);
-			const body = heroes()[o.body];
+			const body = heroes()[o.body] as FighterDef;
 			expect(def.name).toBe(o.name);
 			expect(def.maxHp).toBe(body.maxHp);
 			expect(def.radius).toBe(body.radius);
@@ -399,6 +433,65 @@ describe("the ladder", () => {
 		expect(next.habits.heavy).toBe(0.4);
 		// (Not a share: left alone.)
 		expect(next.habits.grab).toBe(0.1);
+	});
+});
+
+describe("what lasts: mastery and feats", () => {
+	const fight = (rounds: RoundStats[]): FightRecord => ({
+		kind: "match",
+		hero: "Kestrel",
+		level: "normal",
+		rounds,
+		won: true,
+		score: rounds.reduce((s, r) => s + r.score, 0),
+	});
+
+	it("mastery climbs by what's scored, each level needing more than the last, with titles along the way", () => {
+		for (let k = 1; k < 40; k++)
+			expect(masteryPoints(k + 1) - masteryPoints(k)).toBeGreaterThan(masteryPoints(k) - masteryPoints(k - 1));
+		expect(masteryLevel(0)).toBe(0);
+		expect(masteryLevel(masteryPoints(7))).toBe(7);
+		expect(masteryLevel(masteryPoints(7) - 1)).toBe(6);
+		expect(masteryTitle(0)).toBe("");
+		expect(masteryTitle(1)).not.toBe("");
+		expect(masteryTitle(30)).not.toBe(masteryTitle(1));
+		const p = blankProfile();
+		const first = recordFight(p, fight([round({ score: masteryPoints(2) })]), "2026-12-14");
+		expect(first.mastery?.level).toBe(2);
+		expect(first.mastery?.hero).toBe("Kestrel");
+		// (Each hero's own.)
+		expect(p.mastery.Basalt ?? 0).toBe(0);
+		const again = recordFight(p, fight([round({ score: 1 })]), "2026-12-14");
+		expect(again.mastery).toBeUndefined();
+	});
+
+	it("feats come in four tiers, each told once, and the last a long way off", () => {
+		for (const f of FEATS) {
+			expect(f.tiers.length).toBe(4);
+			for (let i = 1; i < 4; i++) expect(f.tiers[i]).toBeGreaterThan(f.tiers[i - 1] ?? 0);
+			expect(featTier(f, 0)).toBe(0);
+			expect(featTier(f, f.tiers[3])).toBe(4);
+		}
+		const p = blankProfile();
+		p.totals.knockouts = 12;
+		const news = newFeats(p);
+		expect(news).toContainEqual({ id: "knockouts", tier: 1 });
+		expect(newFeats(p)).toEqual([]);
+		p.totals.knockouts = 400;
+		expect(newFeats(p)).toContainEqual({ id: "knockouts", tier: 4 });
+	});
+
+	it("a profile kept before any of this reads back with none of it, and earns it from there", () => {
+		const old = JSON.parse(JSON.stringify(blankProfile()));
+		delete old.mastery;
+		delete old.feats;
+		delete old.survival;
+		delete old.totals.parries;
+		const p = readProfile(JSON.stringify(old));
+		expect(p.mastery).toEqual({});
+		expect(p.feats).toEqual({});
+		expect(p.survival.best).toBe(0);
+		expect(p.totals.parries).toBe(0);
 	});
 });
 

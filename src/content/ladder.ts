@@ -1,18 +1,21 @@
-import { AI_LEVELS, type AiLevel, type AiStyle, type Difficulty } from "./ai";
+import { AI_LEVELS, type AiLevel, type AiStyle, type Difficulty, type Signature } from "./ai";
 import { type FighterDef, type HeroLook, heroes, type Smear } from "./fighters";
+import type { CityLight } from "./lights";
 
 /**
  * The ladder: a run of named opponents, each fighting their own way, from a
  * reckless beginner to a rival who keeps a file on the player. Every one is
  * one of the two heroes' bodies (the same moves, build and reach) in colours
- * of their own, with an AI level and a style (see `AiStyle`).
+ * of their own, with an AI level, a style (see `AiStyle`) and a signature
+ * they go for every round (see `Signature`), and a corner of the city of
+ * their own, where their first round is fought.
  */
 
 export interface Opponent {
 	id: string;
 	name: string;
 	/** Whose body they fight in: 0 Kestrel's, 1 Basalt's. */
-	body: 0 | 1;
+	body: number;
 	/** One line on how they fight, and what beats it. */
 	line: string;
 	/** How they rate, for challenges and records (the level they're nearest). */
@@ -30,14 +33,19 @@ export interface Opponent {
 	};
 	/** Rounds to win against them (the last of the ladder is best of three). */
 	rounds: number;
+	/** Where their fight starts (one of `STARTS`): their first round is there, the rest wherever the round falls. */
+	corner: number;
+	/** The light they're fought in, wherever it is (null: the look's own, an afternoon). */
+	light: CityLight | null;
 	/** Remembers the player from one fight to the next (see `Profile.rival`). */
 	rival?: boolean;
 }
 
-const with_ = (base: Difficulty, more: Partial<AiLevel>, style: AiStyle): AiLevel => ({
+const with_ = (base: Difficulty, more: Partial<AiLevel>, style: AiStyle, signature?: Signature): AiLevel => ({
 	...AI_LEVELS[base],
 	...more,
 	style,
+	...(signature ? { signature } : {}),
 });
 
 export const ROSTER: readonly Opponent[] = [
@@ -47,7 +55,13 @@ export const ROSTER: readonly Opponent[] = [
 		body: 0,
 		line: "All gas. Comes straight at you and forgets to block: let them run onto a strike.",
 		rating: "easy",
-		level: with_("easy", { aggression: 0.8 }, { approach: 1.6, string: 1.3, rush: 1.4, guard: 0.4, hover: 0.4 }),
+		// (Off a run, every time: backs off to get one, if need be.)
+		level: with_(
+			"easy",
+			{ aggression: 0.8 },
+			{ approach: 1.6, string: 1.3, rush: 1.4, guard: 0.4, hover: 0.4, runUp: 2.5, fetch: 0.3 },
+			{ options: ["runUp"], every: 3 },
+		),
 		colors: {
 			primary: 0xe0582a,
 			secondary: 0x2a1a14,
@@ -62,6 +76,8 @@ export const ROSTER: readonly Opponent[] = [
 			smear: { on: 0xff5a1c, back: 0xb3123a, into: 0xffe04a },
 		},
 		rounds: 1,
+		corner: 1,
+		light: "day",
 	},
 	{
 		id: "magpie",
@@ -69,7 +85,13 @@ export const ROSTER: readonly Opponent[] = [
 		body: 0,
 		line: "Throws whatever is lying about, and keeps their distance to do it. Close in.",
 		rating: "easy",
-		level: with_("easy", { defend: 0.45, punish: 0.4 }, { fetch: 4, back: 1.5, hover: 1.3, approach: 0.7, dash: 0.4 }),
+		// (Looks across the street for the next thing to throw.)
+		level: with_(
+			"easy",
+			{ defend: 0.45, punish: 0.4 },
+			{ fetch: 4, back: 1.5, hover: 1.3, approach: 0.7, dash: 0.4 },
+			{ options: ["fetch"], every: 5, reach: 22 },
+		),
 		colors: {
 			primary: 0x1e2230,
 			secondary: 0xe8e8ee,
@@ -84,6 +106,8 @@ export const ROSTER: readonly Opponent[] = [
 			smear: { on: 0x2fd0f0, back: 0xe6ebf5, into: 0x6a6cff },
 		},
 		rounds: 1,
+		corner: 6,
+		light: "rain",
 	},
 	{
 		id: "bulwark",
@@ -93,8 +117,9 @@ export const ROSTER: readonly Opponent[] = [
 		rating: "normal",
 		level: with_(
 			"normal",
-			{ aggression: 0.35, parry: 0.5 },
-			{ guard: 2.4, weave: 0.3, back: 1.3, hover: 1.4, grab: 0.6, dash: 0.4 },
+			{ aggression: 0.35, defend: 0.85, parry: 0.8, punish: 0.85 },
+			{ guard: 2.4, weave: 0.3, back: 1.3, hover: 1.4, grab: 0.6, dash: 0.4, fetch: 0.3 },
+			{ options: ["guard"], every: 3 },
 		),
 		colors: {
 			primary: 0x5a6a3a,
@@ -110,6 +135,8 @@ export const ROSTER: readonly Opponent[] = [
 			smear: { on: 0x5fb33a, back: 0xd8934a, into: 0xcfe23c },
 		},
 		rounds: 1,
+		corner: 2,
+		light: null,
 	},
 	{
 		id: "clamp",
@@ -120,7 +147,8 @@ export const ROSTER: readonly Opponent[] = [
 		level: with_(
 			"normal",
 			{ breakGrab: 0.6 },
-			{ grab: 2.8, pounce: 3, approach: 1.3, string: 0.7, drive: 2.2, dash: 1.2 },
+			{ grab: 2.8, pounce: 3, approach: 1.3, string: 0.7, drive: 2.2, dash: 1.2, fetch: 0.4 },
+			{ options: ["grab", "pounce"], every: 5 },
 		),
 		colors: {
 			primary: 0x6a2a6a,
@@ -136,6 +164,8 @@ export const ROSTER: readonly Opponent[] = [
 			smear: { on: 0xa62fb4, back: 0xd8e02c, into: 0xff5fa2 },
 		},
 		rounds: 1,
+		corner: 3,
+		light: "evening",
 	},
 	{
 		id: "comet",
@@ -146,7 +176,19 @@ export const ROSTER: readonly Opponent[] = [
 		level: with_(
 			"normal",
 			{ reaction: [10, 13], aggression: 0.75, recover: 0.85 },
-			{ dash: 1.7, tear: 3, weave: 1.8, jumpIn: 2.2, stomp: 2.2, aerial: 2.2, rush: 1.5, approach: 1.4, hover: 0.6 },
+			{
+				dash: 1.7,
+				tear: 3,
+				weave: 1.8,
+				jumpIn: 2.2,
+				stomp: 2.2,
+				aerial: 2.2,
+				rush: 1.5,
+				approach: 1.4,
+				hover: 0.6,
+				fetch: 0.4,
+			},
+			{ options: ["tear", "aerial"], every: 5 },
 		),
 		colors: {
 			primary: 0xe8e8f0,
@@ -162,6 +204,8 @@ export const ROSTER: readonly Opponent[] = [
 			smear: { on: 0x3f9bff, back: 0x6a3df0, into: 0xc4ecff },
 		},
 		rounds: 1,
+		corner: 7,
+		light: "night",
 	},
 	{
 		id: "rampart",
@@ -169,7 +213,12 @@ export const ROSTER: readonly Opponent[] = [
 		body: 1,
 		line: "Hits like a falling wall, and knows where the walls are. Don't stand with your back to one.",
 		rating: "hard",
-		level: with_("hard", { parry: 0.45 }, { charge: 2.6, rush: 1.6, string: 1.3, hover: 0.7 }),
+		level: with_(
+			"hard",
+			{ parry: 0.45 },
+			{ charge: 2.6, clap: 2, rush: 1.6, string: 1.3, hover: 0.7, fetch: 0.4 },
+			{ options: ["charge", "clap"], every: 3 },
+		),
 		colors: {
 			primary: 0x8a8a80,
 			secondary: 0x2a2a28,
@@ -184,6 +233,8 @@ export const ROSTER: readonly Opponent[] = [
 			smear: { on: 0xff3350, back: 0x7f95ad, into: 0xffa6b4 },
 		},
 		rounds: 1,
+		corner: 5,
+		light: "nightRain",
 	},
 	{
 		id: "nightjar",
@@ -203,8 +254,10 @@ export const ROSTER: readonly Opponent[] = [
 				breakGrab: 0.8,
 				whim: 0.15,
 				learn: 0.16,
+				duck: 0.6,
 			},
-			{ hover: 1.2, guard: 1.1 },
+			{ hover: 1.2, guard: 1.1, weave: 1.6, fetch: 0.5 },
+			{ options: ["weave"], every: 6 },
 		),
 		colors: {
 			primary: 0x2a2236,
@@ -220,6 +273,8 @@ export const ROSTER: readonly Opponent[] = [
 			smear: { on: 0x7a5cff, back: 0x2fe0a8, into: 0xc9b4ff },
 		},
 		rounds: 2,
+		corner: 4,
+		light: "night",
 		rival: true,
 	},
 ];
@@ -233,7 +288,7 @@ export const RIVAL = ROSTER.find((o) => o.rival) as Opponent;
 
 /** The fighter an opponent is: a hero's body and build, under their own name and colours. */
 export function opponentDef(o: Opponent): FighterDef {
-	const base = heroes()[o.body];
+	const base = heroes()[o.body] as FighterDef;
 	const c = o.colors;
 	const look: HeroLook = {
 		...base.look,

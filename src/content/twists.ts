@@ -9,7 +9,7 @@ export interface Twist {
 	line: string;
 	/** The super hurl is always ready, for both of them. */
 	freeSuper?: boolean;
-	/** Every blow does this share of its usual damage. */
+	/** Every blow does this share of its usual damage (in a match: `MATCH.damage`). */
 	damageScale?: number;
 	/** Seconds in the round. */
 	roundSeconds?: number;
@@ -18,7 +18,8 @@ export interface Twist {
 export const TWISTS: readonly Twist[] = [
 	{ id: "straight", name: "Straight fight", line: "No tricks: the usual rules." },
 	{ id: "fullMeter", name: "Full meter", line: "The super hurl is always ready, for both of you.", freeSuper: true },
-	{ id: "shortFuse", name: "Short fuse", line: "Forty-five seconds on the clock.", roundSeconds: 45 },
+	// (About as long as a round is anyway: half of them go to the clock.)
+	{ id: "shortFuse", name: "Short fuse", line: "Twenty-five seconds on the clock.", roundSeconds: 25 },
 	{ id: "glassJaw", name: "Glass jaw", line: "Every blow does half as much again.", damageScale: 1.5 },
 	{
 		id: "longHaul",

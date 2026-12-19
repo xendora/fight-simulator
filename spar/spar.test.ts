@@ -6,7 +6,9 @@ import { run } from "./report";
  * Combat repetitions: `npm run spar` plays AI-vs-AI fights headless and
  * prints how the combat feels. Settings come from the environment:
  * SPAR_SEEDS, SPAR_LEVELS (e.g. "hard,normal"), SPAR_PLACE (open|city),
- * SPAR_FEEL (1 to measure poses), SPAR_TICKS, SPAR_ENDLESS, SPAR_SWAP, SPAR_BRICKS (1: brickwork on).
+ * SPAR_FEEL (1 to measure poses), SPAR_TICKS, SPAR_ENDLESS, SPAR_SWAP, SPAR_BRICKS (1: brickwork on),
+ * SPAR_HEROES (the two heroes by name, e.g. "kestrel,basalt": the first two if not given),
+ * SPAR_TWEAK (numbers to try in place of a hero's own, as JSON: '{"Vesper":{"runSpeed":8.5}}').
  */
 it("spar", async () => {
 	const env = process.env;
@@ -20,6 +22,8 @@ it("spar", async () => {
 		endless: env.SPAR_ENDLESS === "1",
 		swap: env.SPAR_SWAP !== "0",
 		bricks: env.SPAR_BRICKS === "1",
+		...(env.SPAR_HEROES ? { heroes: env.SPAR_HEROES.split(",") as [string, string] } : {}),
+		...(env.SPAR_TWEAK ? { tweak: JSON.parse(env.SPAR_TWEAK) } : {}),
 	});
 	console.log(`\n${text}\n`);
 }, 3_600_000);

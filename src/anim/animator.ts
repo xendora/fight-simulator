@@ -6,7 +6,7 @@ import { CHARGE, CLAP, POUNCE, STOMP, TEAR } from "../content/power";
 import { THROW } from "../content/props";
 import { type ActionKind, type FighterState, fullJumpTicks } from "../sim/fighter";
 import { DT } from "../sim/time";
-import { ALONG_DIVE, GRAB_ANIMS, type Key, type Limb, MOVE_ANIMS, sampleKeys, strikingLimb } from "./moveAnims";
+import { ALONG_DIVE, GRAB_ANIMS, type Key, keysFor, type Limb, sampleKeys, strikingLimb } from "./moveAnims";
 import { clonePose, copyPose, lerpPose, type P3, type Pose } from "./pose";
 import { mirror, POSES } from "./poses";
 import { BODY, type Joints, newJoints, solveSkeleton } from "./skeleton";
@@ -295,6 +295,8 @@ export class Animator {
 	private landEase = LAND_EASE;
 	/** Landing out of a strike in the air. */
 	private struckDown = false;
+	/** The strike this one was started out of, in a string (null: on its own). */
+	private outOf: MoveId | null = null;
 	/** The strike being eased into, and how long it has been going (seconds, up to STRIKE_EASE). */
 	private easedFor: FighterState["action"] | null = null;
 	private easeIn = STRIKE_EASE;
@@ -432,6 +434,7 @@ export class Animator {
 			this.landFrom = down ? [this.out.bodyPitch, this.out.lift] : null;
 			this.landEase = was?.kind === "launched" ? LAND_EASE : FALL_EASE;
 			this.struckDown = a.kind === "landing" && was?.kind === "attack";
+			this.outOf = a.kind === "attack" && was?.kind === "attack" ? was.move : null;
 			this.landFor = 0;
 			this.contactHeld = 0;
 			this.blows = 0;
@@ -445,7 +448,7 @@ export class Animator {
 				else this.airborne(f);
 				break;
 			case "attack": {
-				const keys = MOVE_ANIMS[a.move as MoveId];
+				const keys = keysFor(a.move as MoveId, this.outOf);
 				let at = frame;
 				if (a.charging || a.power !== undefined) {
 					// A charged strike holds its wind-up (the last key before the strike) until it's let go.

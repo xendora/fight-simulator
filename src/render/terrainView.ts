@@ -4,6 +4,7 @@ import type { CityDef } from "../content/city";
 import { craterTexture } from "./effects";
 import { groundTexture } from "./ground";
 import { look } from "./look";
+import { plainMaterial, plainSheet } from "./plain";
 import { crackMaterial, groundCracks, streetMaterial } from "./street";
 import { streetColours } from "./streetPaint";
 
@@ -68,11 +69,14 @@ export class TerrainView {
 		geo.setAttribute("color", this.color);
 		for (const a of [this.position, this.normal, this.color]) a.setUsage(THREE.DynamicDrawUsage);
 		// (In the gritty look the street's material reads the vertex colours itself, for how broken the ground is.)
-		const sheet = this.lit ? streetColours(city) : groundTexture(city);
-		const material = this.lit
-			? streetMaterial(city, DIRT)
-			: new THREE.MeshStandardMaterial({ map: sheet, roughness: 0.95, vertexColors: true });
-		this.half = city.halfSize;
+		const sheet = city.open ? plainSheet(city) : this.lit ? streetColours(city) : groundTexture(city);
+		const material = city.open
+			? plainMaterial(sheet, DIRT)
+			: this.lit
+				? streetMaterial(city, DIRT)
+				: new THREE.MeshStandardMaterial({ map: sheet, roughness: 0.95, vertexColors: true });
+		// (What's painted covers the whole block, or out on the plain, the ground that can be dug.)
+		this.half = city.open ? terrain.half : city.halfSize;
 		this.colours = sampled(sheet.image as CanvasImageSource);
 		this.ground = new THREE.Mesh(geo, material);
 		this.ground.position.y = 0.002;

@@ -120,6 +120,13 @@ export interface CityDef extends ArenaDef {
 	brickwork: boolean;
 	/** How many people are about in the street (left out: `CROWD.count`). A movie's duel empties it. */
 	crowd?: number;
+	/**
+	 * Open country, not a city block (see content/plain.ts): nothing stands on it, what holds the fight in
+	 * isn't drawn, and the ground can be dug within so far of the middle (metres), this finely.
+	 */
+	open?: { dug: number; cell: number };
+	/** How many of one fighter's shades there are to be called up (see `Crowd.summon`): they are the whole of the crowd. */
+	shades?: number;
 }
 
 const HALF = 30;
@@ -718,8 +725,85 @@ function furnish(
  */
 const FORECOURT_POSTS = [-3, 0, 3].flatMap((x) => [17, 20].map((z) => ({ x, z })));
 
-/** The city block the fights happen in (`brickwork`: brick walls laid brick by brick). */
-export function cityArena(options: { brickwork?: boolean } = {}): CityDef {
+/**
+ * Where a round can start. Each is on clear ground, the two of them seven
+ * metres apart with nothing between, and near a building the others aren't:
+ * over a few rounds a fight gets to all of the block. The first named stands
+ * where there's room behind them for the camera, the second with the building
+ * a few steps behind (by the kiosk, it's beside them both), so there's
+ * something to be sent through from the first good blow.
+ *
+ * The first is where everything that isn't a round starts (training, trials,
+ * most tests). A round's is `startFor` its seed.
+ */
+export const STARTS: readonly { by: string; at: readonly [{ x: number; z: number }, { x: number; z: number }] }[] = [
+	{
+		by: "Kiosk",
+		at: [
+			{ x: -3.5, z: -16 },
+			{ x: 3.5, z: -16 },
+		],
+	},
+	{
+		by: "Newsstand",
+		at: [
+			{ x: 2.6, z: -2.2 },
+			{ x: -3, z: 2 },
+		],
+	},
+	{
+		by: "Apartments",
+		at: [
+			{ x: 24.8, z: -8.7 },
+			{ x: 19, z: -12.6 },
+		],
+	},
+	{
+		by: "Corner shop",
+		at: [
+			{ x: -24.9, z: -8.4 },
+			{ x: -20.2, z: -13.6 },
+		],
+	},
+	{
+		by: "Bank",
+		at: [
+			{ x: -24.7, z: 10.6 },
+			{ x: -19.1, z: 6.4 },
+		],
+	},
+	{
+		by: "Diner",
+		at: [
+			{ x: 24.6, z: 10.3 },
+			{ x: 19, z: 6 },
+		],
+	},
+	{
+		by: "Warehouse",
+		at: [
+			{ x: 7.2, z: 14.9 },
+			{ x: 11.5, z: 20.5 },
+		],
+	},
+	{
+		by: "Offices",
+		at: [
+			{ x: -7.6, z: 15.3 },
+			{ x: -12.5, z: 20.2 },
+		],
+	},
+];
+
+/**
+ * Which of the STARTS a round with this seed has. Rounds one after another
+ * (whose seeds run on) are never in the same place until all have been had,
+ * nor next door: each is five places along the list from the last.
+ */
+export const startFor = (seed: number): number => (Math.abs(Math.trunc(seed)) * 5) % STARTS.length;
+
+/** The city block the fights happen in (`brickwork`: brick walls laid brick by brick; `start`: which of the STARTS). */
+export function cityArena(options: { brickwork?: boolean; start?: number } = {}): CityDef {
 	const blocks: ArenaBlock[] = [
 		{
 			kind: "ground",
@@ -754,6 +838,7 @@ export function cityArena(options: { brickwork?: boolean } = {}): CityDef {
 		// The petrol station's canopy, on posts down its two islands of pumps.
 		canopy("Forecourt", 0, 18.5, 9, 6, 4.6, "stucco", FORECOURT_POSTS),
 	];
+	const [first, second] = (STARTS[options.start ?? 0] ?? (STARTS[0] as (typeof STARTS)[number])).at;
 	return {
 		name: "City block",
 		halfSize: HALF,
@@ -761,11 +846,9 @@ export function cityArena(options: { brickwork?: boolean } = {}): CityDef {
 		structures,
 		props: cityProps(),
 		brickwork: options.brickwork ?? false,
-		// On the south side of the plaza, each with a building at their back (the corner shop
-		// and the apartments) and the kiosk beside them: there's something to be smashed into.
 		spawns: [
-			{ x: -3.5, y: 0, z: -16 },
-			{ x: 3.5, y: 0, z: -16 },
+			{ x: first.x, y: 0, z: first.z },
+			{ x: second.x, y: 0, z: second.z },
 		],
 	};
 }
@@ -799,6 +882,16 @@ export const SMASH = {
 	slamDamage: [0.5, 1.5] as const,
 	/** Loose debris kept at once; the oldest go first. */
 	maxLoose: 600,
+	/**
+	 * What a chunk leaves when it breaks loose: a lump of rubble from the least to the most of its size each
+	 * way (most of them small, the odd one big, as broken stone is), and only `kept` of them leave one at all
+	 * (the rest is dust, and grit and chips where it was). A wall's chunk, a metre square and half a metre
+	 * thick, leaves one from 35 by 35 by 18 cm to 80 by 80 by 40 cm. Whole blocks hid whoever was among them:
+	 * the project owner found the player lost behind heaps of it. Its spin dies away (1/s), so it comes to
+	 * rest near where it fell, and doesn't roll off down the street like a die. Furniture keeps its size, and
+	 * a loose brick is a brick.
+	 */
+	rubble: { size: [0.35, 0.8] as const, kept: 0.5, damping: 0.2, spinDamping: 1.2 },
 	/**
 	 * A strike worth at least this much (units of X, charge included) that
 	 * lands on a wall knocks a hole in it; at fullStrike or more the hole is

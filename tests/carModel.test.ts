@@ -52,14 +52,16 @@ describe("car damage looks", () => {
 		const car = new CarModel(0xaa2222, half, new THREE.MeshStandardMaterial());
 		car.setDamage(0);
 		const fresh = bodyShape(car);
-		// (The front half's pieces, in the order they're built: body, cabin, roof.)
-		const roof = (car.root.children[0] as THREE.Object3D).children[2] as THREE.Mesh;
+		// (Its pieces, in the order they're built: the body, the cabin (its roof), the wheels.)
+		const roof = (car.root.children[0] as THREE.Object3D).children[1] as THREE.Mesh;
+		const paintOf = (m: THREE.Mesh) =>
+			(Array.isArray(m.material) ? m.material[0] : m.material) as THREE.MeshStandardMaterial;
 		const roofTop = () => {
 			roof.geometry.computeBoundingBox();
 			return (roof.geometry.boundingBox as THREE.Box3).max.y;
 		};
 		const freshRoof = roofTop();
-		const paint = (roof.material as THREE.MeshStandardMaterial).color.clone();
+		const paint = paintOf(roof).color.clone();
 
 		car.setDamage(0.5);
 		const half_ = bodyShape(car);
@@ -69,7 +71,7 @@ describe("car damage looks", () => {
 		expect(moved(fresh, bodyShape(car))).toBeGreaterThan(moved(fresh, half_));
 		// The roof is pushed down, the paint is charred.
 		expect(roofTop()).toBeLessThan(freshRoof - 0.1);
-		const charred = (roof.material as THREE.MeshStandardMaterial).color;
+		const charred = paintOf(roof).color;
 		expect(charred.r + charred.g + charred.b).toBeLessThan((paint.r + paint.g + paint.b) * 0.5);
 		expect(car.damage).toBe(1);
 	});

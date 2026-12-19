@@ -203,6 +203,11 @@ export class FightCamera {
 	private tight = 0;
 	/** How much it is under a ceiling: 0 out in the open, 1 indoors (see CHASE.roofProbe). */
 	private indoors = 0;
+
+	/** How much it is under a ceiling (0 out in the open, 1 indoors). */
+	get under(): number {
+		return this.indoors;
+	}
 	/** How far over the player's chest the ceiling is (metres; the probe's length with none). */
 	private headroom: number = CHASE.roofProbe;
 	/** The turn that is straight behind the player (it holds the last one while the fighters are on top of each other). */
@@ -464,16 +469,33 @@ export class FightCamera {
 		if (this.pushed > 1e-3) far = Math.max(far * (1 - PUSH.in * this.pushed), Math.min(far, everyone));
 		const view = from + this.turn;
 		// The way from what it looks at back to where it sits.
-		const bx = Math.sin(view) * Math.cos(pitch);
-		const by = Math.sin(pitch);
-		const bz = Math.cos(view) * Math.cos(pitch);
+		let bx = Math.sin(view) * Math.cos(pitch);
+		let by = Math.sin(pitch);
+		let bz = Math.cos(view) * Math.cos(pitch);
 		// What it looks at: a point a little past the player; but brought in close by a wall, the player
 		// (looking past them from right behind their head would lose them off the bottom of the picture).
 		let lx = this.target.x;
 		let ly = this.target.y;
 		let lz = this.target.z;
 		if (this.chase && this.sight) {
+			const wanted = far;
 			far = this.within(a, far, bx, by, bz, dt);
+			// Brought in by a wall all at once (swung round into one), it's up over its fighter and seeing wide in
+			// the same frame: come in at the old, low tilt, it lost them off the top and bottom of the picture
+			// until the tilt caught up. (Its tilt and width were worked out before it found the wall.)
+			const up = this.cramped(this.pitch);
+			if (up > this.pitch + 0.01) {
+				this.pitch = up;
+				bx = Math.sin(view) * Math.cos(up);
+				by = Math.sin(up);
+				bz = Math.cos(view) * Math.cos(up);
+				far = this.within(a, wanted, bx, by, bz, 0);
+				const wide = this.fov + (CHASE.wideFov - this.fov) * (1 - this.roomy);
+				if (Math.abs(wide - camera.fov) > 0.01) {
+					camera.fov = wide;
+					camera.updateProjectionMatrix();
+				}
+			}
 			// (Indoors it is low, behind their shoulder, not over their head: it can look on past them.)
 			const share = Math.max(
 				clamp((this.arm - CHASE.closest) / (this.least - CHASE.closest), 0, 1),
@@ -591,9 +613,22 @@ export class FightCamera {
 	}
 
 	/**
+	 * The least tilt for how cramped it is (out of doors: under a ceiling there's no above to look down from).
+	 * The same as `update` asks of it, from `pitch` up.
+	 */
+	private cramped(pitch: number): number {
+		const open = 1 - this.indoors;
+		const up =
+			((CHASE.crampedPitch - pitch) * (1 - this.roomy) + (CHASE.overheadPitch - CHASE.crampedPitch) * this.tight) *
+			open;
+		return Math.min(CHASE.maxPitch + (CHASE.overheadPitch - CHASE.maxPitch) * this.tight, pitch + Math.max(0, up));
+	}
+
+	/**
 	 * Walls are solid to the chase view: how far back it may sit (no more
 	 * than `far`) with nothing standing between it and its fighter. It comes
-	 * in at once and draws back out gently; `roomy` follows how cramped it is.
+	 * in at once and draws back out gently; `roomy` follows how cramped it is,
+	 * at once too when a wall has cut its room short all of a sudden (`sudden`).
 	 */
 	private within(a: Vec3, far: number, bx: number, by: number, bz: number, dt: number): number {
 		const sight = this.sight as Sight;
@@ -630,15 +665,19 @@ export class FightCamera {
 			this.target.z + bz * far - chest.z,
 		);
 		const room = clear >= 1 ? Number.POSITIVE_INFINITY : Math.max(CHASE.closest, whole * clear - CHASE.margin);
+		// (Less than two thirds of the room it had a moment ago: swung round into a wall, say.)
+		const sudden = room < Math.min(this.arm, far) * 0.66;
 		if (room < this.arm) this.arm = room;
 		else if (room === Number.POSITIVE_INFINITY && this.arm >= far) this.arm = room;
 		else this.arm += (Math.min(room, far) - this.arm) * ease(CHASE.backOut, dt);
 		const reach = Math.min(far, this.arm);
 		// (Cramped is with less than it wants: coming in for an exchange or a knockout isn't.)
 		const want = clamp((reach - CHASE.nearest) / Math.max(0.1, Math.min(this.least, far) - CHASE.nearest), 0, 1);
-		this.roomy += (want - this.roomy) * ease(want < this.roomy ? 10 : 2.5, dt);
+		if (sudden && want < this.roomy) this.roomy = want;
+		else this.roomy += (want - this.roomy) * ease(want < this.roomy ? 10 : 2.5, dt);
 		const tight = clamp((CHASE.nearest - reach) / (CHASE.nearest - CHASE.closest), 0, 1);
-		this.tight += (tight - this.tight) * ease(tight > this.tight ? 10 : 2.5, dt);
+		if (sudden && tight > this.tight) this.tight = tight;
+		else this.tight += (tight - this.tight) * ease(tight > this.tight ? 10 : 2.5, dt);
 		return reach;
 	}
 

@@ -4,9 +4,10 @@ import { type Joints, newJoints } from "../src/anim/skeleton";
 import type { Difficulty } from "../src/content/ai";
 import type { ArenaDef } from "../src/content/arena";
 import { testArena } from "../src/content/arena";
-import { cityArena } from "../src/content/city";
-import { bodyScale, type FighterDef, heroes } from "../src/content/fighters";
+import { cityArena, startFor } from "../src/content/city";
+import { bodyScale, defaultPair, type FighterDef } from "../src/content/fighters";
 import { MOVES, type MoveId, STARTERS, type StrikePart } from "../src/content/moves";
+import { MATCH } from "../src/match";
 import { FighterAI } from "../src/sim/ai/fighterAI";
 import type { SimEvent } from "../src/sim/events";
 import { ACTION_BUFFER_TICKS, type FighterState } from "../src/sim/fighter";
@@ -183,8 +184,9 @@ function toWorld(j: P, f: Readonly<FighterState>, shift: P): P {
 
 const dist3 = (a: P, b: P) => Math.hypot(a.x - b.x, a.y - b.y, a.z - b.z);
 
-function placeFor(where: "open" | "city", bricks = false): ArenaDef {
-	if (where === "city") return cityArena({ brickwork: bricks });
+/** (In the city, where a match's round with this seed would start.) */
+function placeFor(where: "open" | "city", bricks: boolean, seed: number): ArenaDef {
+	if (where === "city") return cityArena({ brickwork: bricks, start: startFor(seed) });
 	const arena = testArena();
 	arena.spawns = [
 		{ x: -3, y: 0, z: 6 },
@@ -195,11 +197,12 @@ function placeFor(where: "open" | "city", bricks = false): ArenaDef {
 
 export async function spar(o: SparOptions): Promise<MatchResult> {
 	const levels = o.levels ?? ["normal", "normal"];
-	const defs = o.fighters ?? heroes();
+	const defs = o.fighters ?? defaultPair();
 	const place = o.place ?? "city";
-	const arena = placeFor(place, o.bricks);
+	const arena = placeFor(place, o.bricks ?? false, o.seed);
 	if (o.swapSides) arena.spawns = [arena.spawns[1], arena.spawns[0]] as typeof arena.spawns;
-	const sim = await Sim.create({ seed: o.seed, arena, fighters: defs });
+	// (Blows do what they do in a match.)
+	const sim = await Sim.create({ seed: o.seed, arena, fighters: defs, rules: { damageScale: MATCH.damage } });
 	const ais = [new FighterAI(o.seed * 7 + 1, levels[0], sim), new FighterAI(o.seed * 13 + 5, levels[1], sim)] as const;
 	const maxTicks = o.maxTicks ?? 60 * 120;
 	const feel = o.feel ?? false;
@@ -255,8 +258,8 @@ export async function spar(o: SparOptions): Promise<MatchResult> {
 		{ moveX: 0, moveZ: 0, buttons: 0 },
 		{ moveX: 0, moveZ: 0, buttons: 0 },
 	];
-	/** Presses waiting to turn into an action: tick pressed, action then, what. */
-	const pending: { tick: number; action: FighterState["action"]; what: string; state: string }[][] = [[], []];
+	/** Presses waiting to turn into an action: the action then, what, and ticks it has had to (frozen ones don't count). */
+	const pending: { waited: number; action: FighterState["action"]; what: string; state: string }[][] = [[], []];
 	const pushing = [
 		{ ticks: 0, x: 0, z: 0 },
 		{ ticks: 0, x: 0, z: 0 },
@@ -283,7 +286,7 @@ export async function spar(o: SparOptions): Promise<MatchResult> {
 				// (A press while held is an escape attempt: a late one fails, on purpose.)
 				if (fresh & bit && f.grounded && f.action.kind !== "held") {
 					(pending[f.index] as (typeof pending)[number]).push({
-						tick: sim.tick,
+						waited: 0,
 						action: f.action,
 						what: name,
 						state: describe(f),
@@ -356,11 +359,11 @@ export async function spar(o: SparOptions): Promise<MatchResult> {
 			for (let i = list.length - 1; i >= 0; i--) {
 				const p = list[i] as (typeof list)[number];
 				if (f.action !== p.action) list.splice(i, 1);
-				else if (sim.tick - p.tick > ACTION_BUFFER_TICKS + 2 + f.hitStop) {
+				else if (f.hitStop === 0 && ++p.waited > ACTION_BUFFER_TICKS + 2) {
 					// (A press while knocked down and still sliding is remembered: they get up when they've stopped. And one
 					// on the way in on a dash keeps until they're there.)
 					if (f.action.kind === "dash") continue;
-					if (f.hitStop === 0 && !f.action.riseAsked) {
+					if (!f.action.riseAsked) {
 						note(r.drops, f, `${p.what} pressed during ${p.state}, nothing happened`, 1);
 					}
 					list.splice(i, 1);

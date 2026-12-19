@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it } from "vitest";
 import { cityArena } from "../src/content/city";
+import { heroes } from "../src/content/fighters";
 import { SLOGANS, slogansFor } from "../src/content/slogans";
 import { CROWD, Crowd, type Footprint, type Threat, type WindowSpot } from "../src/sim/crowd";
 import { INTACT } from "../src/sim/destruction";
@@ -158,7 +159,7 @@ describe("people watching a fight", () => {
 describe("supporters", () => {
 	it("each fighter has twenty slogans, all different, none too long for a banner", () => {
 		const names = Object.keys(SLOGANS);
-		expect(names).toEqual(["Kestrel", "Basalt"]);
+		expect(names).toEqual(heroes().map((h) => h.name));
 		const all: string[] = [];
 		for (const name of names) {
 			const list = slogansFor(name);
@@ -170,7 +171,7 @@ describe("supporters", () => {
 			}
 			all.push(...list);
 		}
-		expect(new Set(all).size).toBe(40);
+		expect(new Set(all).size).toBe(CROWD.slogans * names.length);
 		// (Someone without their own still gets something to wave.)
 		expect(slogansFor("Nobody").length).toBeGreaterThan(0);
 	});

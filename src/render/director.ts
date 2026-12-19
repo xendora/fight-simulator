@@ -21,6 +21,9 @@ export interface Subjects {
 	height: readonly [number, number];
 	/** Where each one's head is, as drawn (if known: else it's worked out from their height). */
 	heads?: readonly [Readonly<Vec3>, Readonly<Vec3>];
+	/** The nearer fist of each, as drawn; and for one lying knocked out, the way their face looks. */
+	fists?: readonly [Readonly<Vec3>, Readonly<Vec3>];
+	gaze?: readonly [Readonly<Vec3> | null, Readonly<Vec3> | null];
 	/** A fighter flying from a super hurl: the way they're going (null: nobody). */
 	flying: readonly [{ x: number; z: number } | null, { x: number; z: number } | null];
 }
@@ -84,6 +87,12 @@ export interface Cutting {
 	/** A blow this heavy (0..1), a counter, an ender (or with `launch`, one that sends them flying) is cut in on. */
 	impactStrength: number;
 	launch: boolean;
+	/** Nothing short of that is: no counter, and no string's last blow, for being one. */
+	weightOnly?: boolean;
+	/** A shot of the script's is kept this much longer than it asks, if the next isn't there yet (seconds). */
+	linger?: number;
+	/** The knockout: this shot of whoever's been sent flying. */
+	koShot?: ShotKind;
 	impactFor: number;
 	impactEvery: number;
 	/** And from how near (metres), through how tight a lens (degrees). */
@@ -102,7 +111,7 @@ export interface Cutting {
 	shake: number;
 }
 
-export const CUTTING: Record<"action" | "duel", Cutting> = {
+export const CUTTING: Record<"action" | "duel" | "exchange", Cutting> = {
 	action: {
 		lengths: DIRECTING.lengths,
 		rotation: DIRECTING.rotation,
@@ -152,6 +161,36 @@ export const CUTTING: Record<"action" | "duel", Cutting> = {
 		impacts: IMPACTS.duel,
 		shake: 0.12,
 	},
+	/**
+	 * Blow for blow, as hand-drawn ones are when the two of them are at it
+	 * together: side-on throughout and a good way back, so the exchange runs
+	 * without a cut, and now and then waist-up on the hands. Only the hardest
+	 * blows are cut in on; the rest of the cuts are the script's.
+	 */
+	exchange: {
+		lengths: [6, 5, 7, 5],
+		rotation: ["profile"],
+		fighting: ["profile"],
+		calmAfter: 3,
+		onSwing: "profile",
+		blockStrength: Number.POSITIVE_INFINITY,
+		impactStrength: 0.97,
+		launch: false,
+		weightOnly: true,
+		koShot: "alone",
+		linger: 1.5,
+		impactFor: 0.5,
+		impactEvery: 4,
+		impactReach: 2.4,
+		impactLens: 32,
+		downShot: "profile",
+		downFor: 1.2,
+		wideShot: "profile",
+		wideFor: 1.5,
+		minShot: 0.3,
+		impacts: IMPACTS.exchange,
+		shake: 0.1,
+	},
 };
 
 const DEG = Math.PI / 180;
@@ -159,7 +198,10 @@ const ease = (k: number, dt: number) => 1 - Math.exp(-k * dt);
 const smooth = (t: number) => t * t * (3 - 2 * t);
 
 /** The shots a fight is followed in (a swing doesn't cut away from these). */
-const FIGHTING_SHOTS = new Set<ShotKind>(["profile", "overShoulder", "wide", "tracking", "orbit"]);
+const FIGHTING_SHOTS = new Set<ShotKind>(["profile", "overShoulder", "wide", "tracking", "orbit", "twoShot", "top"]);
+
+/** The shots that are side-on to the two of them: kept to one side of the line, so nobody swaps places on screen. */
+const SIDE_ON = new Set<ShotKind>(["profile", "twoShot", "wide", "vista", "alone"]);
 
 /** The shots of the two of them (they must see both). */
 const TWO_SHOTS = new Set<ShotKind>([
@@ -171,10 +213,12 @@ const TWO_SHOTS = new Set<ShotKind>([
 	"overShoulder",
 	"profile",
 	"vista",
+	"twoShot",
+	"top",
 ]);
 
 /** The shots that look down from high up: no good under a ceiling. */
-const FROM_ABOVE = new Set<ShotKind>(["establishing", "overhead"]);
+const FROM_ABOVE = new Set<ShotKind>(["establishing", "overhead", "top"]);
 
 /** What a shot is, while it's on. */
 interface Take {
@@ -344,7 +388,68 @@ export function frameShot(take: Readonly<Take>, s: Readonly<Subjects>): Framing 
 				roll: 0,
 			};
 		}
+		case "twoShot": {
+			const back = Math.max(2.9, sep * 0.8 + 1.8);
+			return {
+				eye: { x: mid.x + px * back, y: mid.y + 1.35, z: mid.z + pz * back },
+				look: { x: mid.x, y: mid.y + 1.27, z: mid.z },
+				fov: 30,
+				roll: 0,
+			};
+		}
+		case "back": {
+			// Low behind them and creeping in, a little to one side: their back, and where they're looking.
+			const r = 3.6 - 0.5 * smooth(Math.min(1, t / 4));
+			return {
+				eye: { x: a.x - fx * r + px * 0.5, y: a.y + 0.45, z: a.z - fz * r + pz * 0.5 },
+				look: { x: a.x, y: a.y + ah * 0.62, z: a.z },
+				fov: 40,
+				roll: 0,
+			};
+		}
+		case "fist": {
+			const f = s.fists?.[take.on] ?? { x: a.x, y: a.y + ah * 0.48, z: a.z };
+			return {
+				eye: { x: f.x + px * 0.95 + fx * 0.25, y: f.y + 0.02, z: f.z + pz * 0.95 + fz * 0.25 },
+				look: { x: f.x, y: f.y + 0.03, z: f.z },
+				fov: 30,
+				roll: 0,
+			};
+		}
+		case "top": {
+			const up = Math.max(13, sep * 1.1 + 6);
+			return {
+				eye: { x: mid.x + px * 0.6, y: mid.y + up, z: mid.z + pz * 0.6 },
+				look: { x: mid.x, y: mid.y, z: mid.z },
+				fov: 40,
+				roll: 0,
+			};
+		}
+		case "alone": {
+			return {
+				eye: { x: a.x + px * 8.5, y: Math.max(0.5, a.y * 0.6 + 1.1), z: a.z + pz * 8.5 },
+				look: { x: a.x, y: a.y + 0.95, z: a.z },
+				fov: 26,
+				roll: 0,
+			};
+		}
 		case "eyes": {
+			const down = s.gaze?.[take.on];
+			if (down && s.heads) {
+				// Lying there: from over their face, as near as that, a little down the body.
+				const h = s.heads[take.on];
+				const r = 0.95 - 0.2 * smooth(Math.min(1, t / 3));
+				return {
+					eye: {
+						x: h.x + down.x * r + px * 0.25,
+						y: h.y + Math.max(0.35, down.y * r),
+						z: h.z + down.z * r + pz * 0.25,
+					},
+					look: { x: h.x, y: h.y, z: h.z },
+					fov: 28,
+					roll: 0,
+				};
+			}
 			// A face filling the frame, from a little off the line to the other one, creeping in. (The eyes are
 			// a hand's width under the top of the head.)
 			const w = turn(22 * DEG);
@@ -591,8 +696,13 @@ export class Director {
 
 	/** The script's shot, as a beat starts (`who`: the beat's fighter). */
 	cue(shot: Readonly<Shot>, who: 0 | 1): void {
-		if (this.ended) return;
-		this.cut({ kind: shot.kind, on: shot.on ?? who, hold: shot.hold ?? MOVIE.hold, scripted: true });
+		// (After a knockout nothing else cuts: only a script that goes on past it.)
+		this.cut({
+			kind: shot.kind,
+			on: shot.on ?? who,
+			hold: (shot.hold ?? MOVIE.hold) + (this.cutting.linger ?? 0),
+			scripted: true,
+		});
 	}
 
 	/** What happened this frame, for the director's own cuts. */
@@ -622,7 +732,8 @@ export class Director {
 			if (e.type === "hit" && e.damage > 0) this.shaking = Math.max(this.shaking, this.cutting.shake * e.strength);
 			if (e.type === "ko") {
 				this.ended = true;
-				this.cut({ kind: "orbit", on: e.victim, hold: Number.POSITIVE_INFINITY, scripted: false });
+				const kind = this.cutting.koShot ?? "orbit";
+				this.cut({ kind, on: e.victim, hold: Number.POSITIVE_INFINITY, scripted: false });
 				return;
 			}
 			if (this.ended) continue;
@@ -631,7 +742,8 @@ export class Director {
 				if (!this.holding())
 					this.cut({ kind: "flight", on: e.victim, hold: 0.6, scripted: false, dirX: e.dirX, dirZ: e.dirZ });
 			} else if (e.type === "hit" && free && this.sinceImpact >= this.cutting.impactEvery && e.damage > 0) {
-				if (e.strength >= this.cutting.impactStrength || e.counter || e.ender || (this.cutting.launch && e.launch)) {
+				const told = !this.cutting.weightOnly && (e.counter || e.ender);
+				if (e.strength >= this.cutting.impactStrength || told || (this.cutting.launch && e.launch)) {
 					this.sinceImpact = 0;
 					const v = e.point;
 					this.cut({
@@ -713,9 +825,10 @@ export class Director {
 			this.snap = false;
 		} else {
 			// (A flight is fast: it keeps right up with it.)
-			const k = now.kind === "flight" ? 14 : DIRECTING.follow;
+			const fast = now.kind === "flight" || now.kind === "alone" || now.kind === "fist" || now.kind === "eyes";
+			const k = fast ? 14 : DIRECTING.follow;
 			const e = ease(k, dt);
-			const l = ease(now.kind === "flight" ? 20 : DIRECTING.aim, dt);
+			const l = ease(fast ? 20 : DIRECTING.aim, dt);
 			this.eye.x += (want.eye.x - this.eye.x) * e;
 			this.eye.y += (want.eye.y - this.eye.y) * e;
 			this.eye.z += (want.eye.z - this.eye.z) * e;
@@ -786,7 +899,9 @@ export class Director {
 		};
 		// (Alternate which side is tried first, so the cuts don't all come from one side of the street.)
 		// (A profile keeps to the side the last was shot from: crossing the line would swap them on screen.)
-		const first: 1 | -1 = p.kind === "profile" ? this.axis : this.cuts % 2 === 0 ? 1 : -1;
+		// (Which side that is, is told from the first fighter: seen from the other, it's the other way round.)
+		const turned = p.on === 0 ? this.axis : (-this.axis as 1 | -1);
+		const first: 1 | -1 = SIDE_ON.has(p.kind) ? turned : this.cuts % 2 === 0 ? 1 : -1;
 		const sides = [first, (first === 1 ? -1 : 1) as 1 | -1];
 		const other = (1 - p.on) as 0 | 1;
 		const choices: [ShotKind, 0 | 1][] = [
@@ -811,7 +926,7 @@ export class Director {
 			break;
 		}
 		this.take = ((pick ?? fallback) as Choice).take;
-		if (this.take.kind === "profile") this.axis = this.take.side;
+		if (this.take.kind === "profile") this.axis = this.take.on === 0 ? this.take.side : (-this.take.side as 1 | -1);
 		this.hidden = 0;
 		this.since = 0;
 		this.snap = true;

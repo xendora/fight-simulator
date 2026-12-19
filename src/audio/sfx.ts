@@ -1,8 +1,10 @@
-import { bodyScale } from "../content/fighters";
+import { bodyScale, type FighterDef } from "../content/fighters";
 import { HEAT } from "../content/heat";
-import { KICKING_PARTS, MOVES, type MoveId } from "../content/moves";
+import { MOVES, type MoveId } from "../content/moves";
 import { PROP_SPECS } from "../content/props";
 import { heatOver } from "../heat";
+import { showWeight } from "../render/effects";
+import { IMPACTS } from "../render/impact";
 import type { SimEvent } from "../sim/events";
 import type { Sim } from "../sim/sim";
 import type { Vec3 } from "../sim/vec";
@@ -17,6 +19,7 @@ import {
 } from "./movieSound";
 import { Music } from "./music";
 import { CENTRE, Synth, type Voice } from "./synth";
+import { TRACKS, type Track } from "./tracks";
 
 /** Where on screen (and how far off) a point in the world is, for placing its sound. */
 export type Locate = (p: Readonly<Vec3>) => Voice;
@@ -26,6 +29,30 @@ const STEP_LENGTH = 0.85;
 /** How long a car's alarm goes after it's hit hard (s), and the gap between beeps. */
 const ALARM = { seconds: 5, beat: 0.26 };
 
+/** The music, under the sound effects, at full volume. */
+const MUSIC_LEVEL = 0.32;
+/** A heavy blow's film impact, against the blow itself. */
+const HEAVY_IMPACT = 0.5;
+
+/**
+ * The crowd, heard: those watching within `near` metres of the fight count (`full` of them is a
+ * crowd at its loudest); the murmur's level at its loudest; how many cheering at once is a full
+ * cheer; and the chance someone just scared screams, and the seconds before the next one can.
+ */
+const CROWD_HEARD = {
+	near: 32,
+	full: 18,
+	murmur: 0.07,
+	cheering: 8,
+	/** Seconds between one cheer and the next, at the least. */
+	cheerRest: 0.6,
+	screams: 0.6,
+	screamRest: 0.35,
+};
+
+/** How heavy a fighter is, for the sound of blows: 0 (Kestrel's weight) to 1 (more than Basalt's). */
+const heft = (def: FighterDef | undefined) => Math.max(0, Math.min(1, ((def?.weight ?? 1) - 1) / 0.3));
+
 /**
  * The game's sound: turns what happens in the fight into the synth's sounds,
  * placed left to right by where they happen on screen, with footsteps, a
@@ -33,17 +60,24 @@ const ALARM = { seconds: 5, beat: 0.26 };
  */
 export class Sfx {
 	volume = 0.7;
-	/** Sound effects and music can each be turned off. */
+	/** Sound effects and music can each be turned off, and each has a level of its own, 0 to 1 (Options' sliders). */
 	soundOn = true;
 	musicOn = true;
+	soundLevel = 1;
+	musicLevel = 1;
 	/** How many of each sound have played (the browser tests and debugging read this). */
 	readonly played: Record<string, number> = {};
 	private ctx: AudioContext | null = null;
 	private master: GainNode | null = null;
+	/** The sound effects (the city's hum and a movie's sound with them), on their way to the master. */
+	private fx: GainNode | null = null;
 	private synth: Synth | null = null;
 	private music: Music | null = null;
 	private musicGain: GainNode | null = null;
 	private wantMusic = false;
+	/** Which piece of music this is (see `setMusic`), and whether it's to be begun once there's music to begin. */
+	private piece = 0;
+	private pieceDue = true;
 	/** How hot the fight is (0..1, see HEAT): its blows sound the heavier for it. */
 	heat = 0;
 	/** Distance each fighter has run since their last footstep, and whether they were on the ground. */
@@ -53,6 +87,15 @@ export class Sfx {
 	private readonly alarms: { prop: number; left: number; wait: number; high: boolean }[] = [];
 	private hornIn = 6;
 	private ambience: { gain: GainNode } | null = null;
+	/** The crowd's murmur (see `startMurmur`), each person as last heard, and what's due from them. */
+	private murmur: { level: GainNode; pan: StereoPannerNode } | null = null;
+	private readonly heard: { mood: string; cheer: number }[] = [];
+	private screamRest = 0;
+	private cheerRest = 0;
+	private cheering = 0;
+	private readonly cheerAt = { x: 0, z: 0 };
+	private gaspIn = -1;
+	private roarIn = -1;
 	/** A movie's sound, while one plays (and the style it asked for, until there's an audio context to make it on). */
 	private movie: MovieSound | null = null;
 	private movieStyle: SoundStyle | null = null;
@@ -91,14 +134,158 @@ export class Sfx {
 		limiter.connect(ctx.destination);
 		this.master = ctx.createGain();
 		this.master.connect(limiter);
+		this.fx = ctx.createGain();
+		this.fx.connect(this.master);
 		this.musicGain = ctx.createGain();
-		this.musicGain.gain.value = 0.32;
+		this.musicGain.gain.value = MUSIC_LEVEL;
 		this.musicGain.connect(this.master);
 		this.music = new Music(ctx, this.musicGain);
-		this.synth = new Synth(ctx, this.master);
+		this.synth = new Synth(ctx, this.fx);
 		this.ctx = ctx;
 		this.startAmbience(ctx);
+		this.startMurmur(ctx);
 		return this.synth;
+	}
+
+	/**
+	 * A crowd's murmur: noise through three resonances that wander, chattering
+	 * at the pace of speech. It runs from the start, silent until there's a
+	 * crowd watching (see `crowdSound`).
+	 */
+	private startMurmur(ctx: AudioContext): void {
+		const len = ctx.sampleRate * 3;
+		const buf = ctx.createBuffer(1, len, ctx.sampleRate);
+		const data = buf.getChannelData(0);
+		for (let i = 0; i < len; i++) data[i] = Math.random() * 2 - 1;
+		const src = ctx.createBufferSource();
+		src.buffer = buf;
+		src.loop = true;
+		const level = ctx.createGain();
+		level.gain.value = 0;
+		const pan = ctx.createStereoPanner();
+		// (The chatter: the level shaken a little, at two paces that never line up.)
+		const chatter = ctx.createGain();
+		chatter.gain.value = 0.8;
+		for (const [rate, depth] of [
+			[3.1, 0.12],
+			[4.7, 0.09],
+		] as const) {
+			const lfo = ctx.createOscillator();
+			lfo.frequency.value = rate;
+			const d = ctx.createGain();
+			d.gain.value = depth;
+			lfo.connect(d).connect(chatter.gain);
+			lfo.start();
+		}
+		for (const [f, q, share, drift] of [
+			[520, 2.5, 1, 0.21],
+			[1150, 3, 0.7, 0.33],
+			[2450, 4, 0.35, 0.47],
+		] as const) {
+			const bp = ctx.createBiquadFilter();
+			bp.type = "bandpass";
+			bp.frequency.value = f;
+			bp.Q.value = q;
+			const wander = ctx.createOscillator();
+			wander.frequency.value = drift;
+			const by = ctx.createGain();
+			by.gain.value = f * 0.08;
+			wander.connect(by).connect(bp.frequency);
+			wander.start();
+			const g = ctx.createGain();
+			g.gain.value = share;
+			src.connect(bp).connect(g).connect(chatter);
+		}
+		chatter
+			.connect(level)
+			.connect(pan)
+			.connect(this.fx as GainNode);
+		src.start();
+		this.murmur = { level, pan };
+	}
+
+	/**
+	 * The crowd, heard (they're in the simulation; this only listens): a
+	 * murmur as loud as how many are watching near the fight, and from where
+	 * they stand; a cheer from those on a side when a blow lands for it (the
+	 * crowd's own `cheer`, freshly started); an "ooh" a beat after a heavy
+	 * blow and a roar at a knockout (`gaspIn`, `roarIn`); and a scream from
+	 * anyone who's just been scared off, flung or grabbed (a few at a time).
+	 */
+	private crowdSound(sim: Sim, dt: number, locate: Locate, synth: Synth | null): void {
+		const crowd = sim.crowd;
+		const [a, b] = sim.fighters;
+		// (A movie with a sound of its own has none of it; nor does a crowd of shades.)
+		const quiet = this.movie?.styled === true;
+		let watching = 0;
+		let pan = 0;
+		let loud = 0;
+		let cheered = 0;
+		const at = { x: 0, y: 1.6, z: 0 };
+		this.screamRest = Math.max(0, this.screamRest - dt);
+		if (crowd && a && b && !quiet) {
+			const mx = (a.pos.x + b.pos.x) / 2;
+			const mz = (a.pos.z + b.pos.z) / 2;
+			for (const [k, p] of crowd.people.entries()) {
+				const was = this.heard[k];
+				const looking = p.mood === "watch" || (p.mood === "peep" && p.lean > 0.5);
+				if (looking && Math.hypot(p.x - mx, p.z - mz) < CROWD_HEARD.near) {
+					const v = locate(p);
+					watching++;
+					pan += v.pan;
+					loud += v.level;
+					if (was && p.cheer > was.cheer + 0.3) {
+						cheered++;
+						at.x += p.x;
+						at.z += p.z;
+					}
+				}
+				const calm = was !== undefined && (was.mood === "walk" || was.mood === "watch" || was.mood === "peep");
+				const scared = p.mood === "flee" || p.mood === "fly" || p.mood === "held";
+				if (calm && scared && this.screamRest <= 0 && Math.random() < CROWD_HEARD.screams) {
+					this.screamRest = CROWD_HEARD.screamRest;
+					this.count("crowd:scream");
+					synth?.scream(locate(p));
+				}
+				if (was) {
+					was.mood = p.mood;
+					was.cheer = p.cheer;
+				} else this.heard[k] = { mood: p.mood, cheer: p.cheer };
+			}
+		}
+		const size = Math.min(1, watching / CROWD_HEARD.full);
+		const spot = watching > 0 ? { pan: pan / watching, level: loud / watching } : { pan: 0, level: 0 };
+		if (this.murmur && this.ctx) {
+			const t = this.ctx.currentTime;
+			this.murmur.level.gain.setTargetAtTime(CROWD_HEARD.murmur * size * spot.level, t, 0.6);
+			this.murmur.pan.pan.setTargetAtTime(Math.max(-1, Math.min(1, spot.pan)), t, 0.6);
+		}
+		// (No more than one cheer every so often: those who start up meanwhile are in the next.)
+		this.cheerRest = Math.max(0, this.cheerRest - dt);
+		this.cheering += cheered;
+		this.cheerAt.x += at.x;
+		this.cheerAt.z += at.z;
+		if (this.cheering > 0 && this.cheerRest <= 0) {
+			const n = this.cheering;
+			const where = { x: this.cheerAt.x / n, y: 1.6, z: this.cheerAt.z / n };
+			this.cheering = 0;
+			this.cheerAt.x = 0;
+			this.cheerAt.z = 0;
+			this.cheerRest = CROWD_HEARD.cheerRest;
+			this.count("crowd:cheer");
+			synth?.cheer(locate(where), Math.min(1, n / CROWD_HEARD.cheering));
+		}
+		for (const which of ["gasp", "roar"] as const) {
+			const left = which === "gasp" ? this.gaspIn : this.roarIn;
+			if (left < 0) continue;
+			const now = left - dt;
+			if (which === "gasp") this.gaspIn = now < 0 ? -1 : now;
+			else this.roarIn = now < 0 ? -1 : now;
+			if (now >= 0 || watching === 0) continue;
+			this.count(`crowd:${which}`);
+			if (which === "gasp") synth?.gasp(spot, size);
+			else synth?.cheer({ pan: spot.pan, level: Math.min(1, spot.level * 1.4) }, 1);
+		}
 	}
 
 	/** The city in the background: a low wash of far-off traffic. */
@@ -123,7 +310,7 @@ export class Sfx {
 		src
 			.connect(f)
 			.connect(gain)
-			.connect(this.master as GainNode);
+			.connect(this.fx as GainNode);
 		src.start();
 		this.ambience = { gain };
 	}
@@ -151,10 +338,28 @@ export class Sfx {
 		this.ready()?.sting(what);
 	}
 
-	/** Play the fight's music, or stop it (it fades). `intensity` 0..1 picks it up for the tense moments. */
-	setMusic(on: boolean, intensity = 0): void {
+	/**
+	 * Play the fight's music, or stop it (it fades, and keeps its place: a pause doesn't send it back to the
+	 * top). `intensity` 0..1 brings its parts in (see LAYERS). `piece` says which piece it is: a new one (a new
+	 * match) starts from its first bar, on the next of the tracks, going its own way.
+	 */
+	setMusic(on: boolean, intensity = 0, piece = this.piece): void {
 		this.wantMusic = on;
-		if (this.music) this.music.intensity = intensity;
+		if (piece !== this.piece) {
+			this.piece = piece;
+			this.pieceDue = true;
+		}
+		if (!this.music) return;
+		this.music.intensity = intensity;
+		if (this.pieceDue) {
+			this.music.begin(TRACKS[piece % TRACKS.length] as Track, piece);
+			this.pieceDue = false;
+		}
+	}
+
+	/** The track playing (the browser tests and debugging read this). */
+	get track(): string {
+		return this.music?.trackName ?? "";
 	}
 
 	/** The weight under a blow, the more the hotter the fight. */
@@ -179,8 +384,8 @@ export class Sfx {
 			this.movie = new MovieSound(style, recordingSynth(film.calls, "movie", rec.clock), bed);
 			return;
 		}
-		if (!this.ctx || !this.master) return;
-		const chain = movieChain(this.ctx, this.master);
+		if (!this.ctx || !this.fx) return;
+		const chain = movieChain(this.ctx, this.fx, style);
 		this.movieChain = chain;
 		const ctx = this.ctx;
 		this.movie = new MovieSound(style, chain.synth, (b) => chain.set(b, ctx.currentTime));
@@ -223,6 +428,8 @@ export class Sfx {
 	/** Called every frame: footsteps, landings, alarms, the far-off city, and the music's next notes. */
 	update(sim: Sim, dt: number, locate: Locate): void {
 		if (this.master) this.master.gain.value = this.soundOn || this.musicOn ? this.volume : 0;
+		if (this.fx) this.fx.gain.value = this.soundLevel;
+		if (this.musicGain) this.musicGain.gain.value = MUSIC_LEVEL * this.musicLevel;
 		// (A duel has its own wind, not the city's traffic.)
 		const quiet = this.movie?.styled === true;
 		if (this.ambience) this.ambience.gain.gain.value = this.soundOn && !quiet ? 0.05 : 0;
@@ -237,6 +444,7 @@ export class Sfx {
 		}
 		const synth = this.ready();
 		if (dt <= 0) return;
+		this.crowdSound(sim, dt, locate, synth);
 		for (const f of sim.fighters) {
 			const i = f.index;
 			const scale = bodyScale(f.def);
@@ -296,6 +504,10 @@ export class Sfx {
 		};
 		for (const e of events) {
 			this.count(e.type);
+			// (Those watching react whether there's a sound to make or not: see `crowdSound`. A heavy blow, they
+			// draw breath a beat after it; a knockout, they roar as it sinks in.)
+			if (e.type === "hit" && showWeight(e.move, e.strength) >= IMPACTS.fight.from) this.gaspIn = 0.12;
+			else if (e.type === "ko") this.roarIn = 0.35;
 			if (!synth) continue;
 			switch (e.type) {
 				case "attack": {
@@ -306,24 +518,36 @@ export class Sfx {
 				}
 				case "hit": {
 					const part = e.move in MOVES ? MOVES[e.move as MoveId].part : undefined;
+					// (Who threw it and who took it: a heavier body sounds lower.)
+					const how = {
+						counter: e.counter,
+						weight: heft(sim.fighters[e.attacker]?.def),
+						body: heft(sim.fighters[e.victim]?.def),
+					};
 					if (e.move === "thrownProp" || e.move === "wallSlam") synth.thud(locate(e.point), e.strength);
 					else if (e.move === "headbutt") {
 						// Skull on skull: a heavy, dull crack (no ring of a fist), and the thud of the weight behind it.
-						synth.hit(locate(e.point), Math.max(0.75, e.strength), e.counter, true);
+						synth.hit(locate(e.point), Math.max(0.75, e.strength), { ...how, part: "head" });
 						synth.thud(locate(e.point), 0.6);
 					} else if (e.move === "knees") {
 						// A knee into the body: a short smack, mostly thud.
-						synth.hit(locate(e.point), e.strength, false, true);
+						synth.hit(locate(e.point), e.strength, { ...how, counter: false, part: "knee" });
 						synth.thud(locate(e.point), 0.35 + e.strength);
 					} else if (e.move === "drive") {
 						// The run's end: let go into whatever was there (that has its own sound too), or bowled over.
-						synth.hit(locate(e.point), Math.max(0.7, e.strength), false, true);
+						synth.hit(locate(e.point), Math.max(0.7, e.strength), { ...how, counter: false, part: "shoulder" });
 						synth.thud(locate(e.point), 0.8);
 					} else if (part === "head" || part === "shoulder") {
-						// A head or a shoulder: the whole weight behind it, so a low smack and a dull thud under it, no crack.
-						synth.hit(locate(e.point), e.strength * 0.85, e.counter, true);
+						// A head or a shoulder: the whole weight behind it, so a low smack and a dull thud under it.
+						synth.hit(locate(e.point), e.strength * 0.85, { ...how, part });
 						synth.thud(locate(e.point), e.strength);
-					} else synth.hit(locate(e.point), e.strength, e.counter, part !== undefined && KICKING_PARTS.has(part));
+					} else synth.hit(locate(e.point), e.strength, { ...how, part: part ?? "fist" });
+					// A heavy blow (heavy as the picture has it: see IMPACTS) lands as one does in a film too: the drop
+					// into the sub, the punch of the body, the crack, and the rush of air off it.
+					if (showWeight(e.move, e.strength) >= IMPACTS.fight.from) {
+						const at = locate(e.point);
+						synth.impact({ pan: at.pan, level: at.level * HEAVY_IMPACT }, e.strength);
+					}
 					this.weigh(locate(e.point), e.strength);
 					if (e.move === "plummet") {
 						// Driven into the ground from the air: the whole body landing, and the ground giving under it.
@@ -342,7 +566,7 @@ export class Sfx {
 					break;
 				case "clash":
 					// Strike on strike: the smack of it, with a ring over it.
-					synth.hit(locate(e.point), e.strength, false, true);
+					synth.hit(locate(e.point), e.strength, { part: "foot" });
 					synth.parry(locate(e.point), 0.3 + 0.4 * e.strength);
 					if (e.strength >= 0.7) synth.thud(locate(e.point), e.strength);
 					break;

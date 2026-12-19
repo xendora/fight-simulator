@@ -20,9 +20,11 @@ import { type Destruction, FITTED, GONE, INTACT, LOOSE } from "../sim/destructio
 import type { Rect } from "../sim/masonry";
 import type { Vec3 } from "../sim/vec";
 import { FLOORS, facade, indoor, PLASTER, paletteOf, SLAB } from "./facade";
+import { fractured } from "./fracture";
 import { FITTING_TINTS, type FittingPart, fittingTint, furnitureParts, TINTED } from "./furniture";
 import { flatGround, surrounds } from "./ground";
 import { look } from "./look";
+import { plainBeyond, plainSkyline } from "./plain";
 import { applySurface } from "./surfaces";
 import { TerrainView } from "./terrainView";
 import { WALL_RECESS, WallView } from "./wallView";
@@ -113,8 +115,8 @@ const SPARES_EACH = 4;
 
 /** A chunk that breaks loose is drawn in this many pieces, which come apart as it tumbles. */
 const FRAGMENTS = 3;
-/** How many shapes of broken piece there are (each piece of a chunk is a different one, and keeps it). */
-const SHAPES = 5;
+/** How many shapes of broken piece there are (each piece of a chunk is a different one, and keeps it: see `fractured`). */
+const SHAPES = 8;
 /** And one more mesh: whole blocks, for chunks coming down together as a section of wall or slab of floor. */
 const WHOLE = SHAPES;
 /** How far the pieces of a chunk have drifted apart once they've settled, as a share of how far each is from its middle. */
@@ -128,38 +130,6 @@ function steady(n: number): number {
 	h = Math.imul(h ^ (h >>> 13), 1274126177);
 	h ^= h >>> 16;
 	return (h >>> 0) / 4294967295;
-}
-
-/**
- * A broken piece of wall: a unit block with its corners knocked off, its
- * edges chipped and its faces uneven, so that what falls out of a building
- * is rubble and not a neat box. (Never bigger than the block it came from.)
- */
-function brokenShape(seed: number): THREE.BufferGeometry {
-	const box = new THREE.BoxGeometry(1, 1, 1, 2, 2, 2);
-	const pos = box.getAttribute("position") as THREE.BufferAttribute;
-	for (let i = 0; i < pos.count; i++) {
-		const at = [pos.getX(i), pos.getY(i), pos.getZ(i)] as [number, number, number];
-		// The same point is on up to three faces: every copy of it must move the same way.
-		const key = Math.round(at[0] * 2) * 9 + Math.round(at[1] * 2) * 3 + Math.round(at[2] * 2) + seed * 131;
-		// How many of its coordinates are on the outside of the block: 3 at a corner, 2 on an edge, 1 in a face.
-		const outer = at.filter((v) => Math.abs(v) > 0.49).length;
-		const bite =
-			outer === 3 ? 0.1 + 0.26 * steady(key) : outer === 2 ? 0.02 + 0.14 * steady(key + 1) : 0.07 * steady(key + 2);
-		for (let k = 0; k < 3; k++) {
-			const v = at[k] as number;
-			// Outside coordinates are pulled in; the others slide about a little.
-			at[k] =
-				Math.abs(v) > 0.49
-					? v * (1 - bite * (0.6 + 0.8 * steady(key + 7 + k)))
-					: v + (steady(key + 11 + k) - 0.5) * 0.16;
-		}
-		pos.setXYZ(i, at[0], at[1], at[2]);
-	}
-	const shape = box.toNonIndexed();
-	shape.computeVertexNormals();
-	box.dispose();
-	return shape;
 }
 
 /**
@@ -273,6 +243,16 @@ export class CityView {
 	 * of the wall, away from it). For throwing its glass.
 	 */
 	onGlass: ((at: Readonly<Vec3>, alongX: boolean, building: Readonly<{ x: number; z: number }>) => void) | null = null;
+	/**
+	 * Told when a chunk goes to dust (see SMASH.rubble): where, and how big it was. Straight out of its
+	 * wall, or as the section it came down in lands. For the grit and chips of it.
+	 */
+	onDust: ((at: Readonly<Vec3>, half: Readonly<Vec3>) => void) | null = null;
+	/** Chunks drawn last frame as part of a section on its way down (one gone the next has gone to dust as it landed). */
+	private falling = new Uint8Array(0);
+	private readonly dustAt = { x: 0, y: 0, z: 0 };
+	/** A rubble piece's own shade. */
+	private readonly shade = new THREE.Color();
 	/** Loose bricks (none, without brickwork), each its own colour; and how many were drawn last frame. */
 	private readonly bricks: THREE.InstancedMesh | null = null;
 	private bricksDrawn = 0;
@@ -457,12 +437,13 @@ export class CityView {
 		}
 		this.shut();
 		this.whole = new Uint8Array(first).fill(1);
+		this.falling = new Uint8Array(first);
 		this.brokeAt = new Float32Array(first);
 		// Rubble: the pieces of every loose chunk, whichever building it fell from, in a few shapes.
 		// (No two pieces of a chunk are the same shape, so no shape is ever needed more often than there are loose chunks.)
 		const white = new THREE.Color(1, 1, 1);
 		for (let shape = 0; shape <= SHAPES; shape++) {
-			const geometry = shape === WHOLE ? unit.toNonIndexed() : brokenShape(shape + 1);
+			const geometry = shape === WHOLE ? unit.toNonIndexed() : fractured(shape + 1);
 			// (Whole blocks: a wall with bricks out of it falls as a few.)
 			const room = Math.min(first, SMASH.maxLoose) + 1;
 			const mesh = new THREE.InstancedMesh(geometry, rubbleMat, shape === WHOLE ? room * 3 : room);
@@ -847,6 +828,7 @@ export class CityView {
 		const a = this.city.structures;
 		const b = city.structures;
 		return (
+			city.name === this.city.name &&
 			city.halfSize === this.city.halfSize &&
 			city.brickwork === this.city.brickwork &&
 			a.length === b.length &&
@@ -901,6 +883,7 @@ export class CityView {
 			}
 		}
 		this.whole.fill(1);
+		this.falling.fill(0);
 		this.brokeAt.fill(0);
 		this.seen = -1;
 		if (this.bricks) {
@@ -955,19 +938,36 @@ export class CityView {
 					this.whole[slot.chunk] = 0;
 					this.brokeAt[slot.chunk] = this.clock;
 					this.scarRound(b, slot);
+					// (Gone to dust as it broke: its grit and chips, where it was.)
+					if (state === GONE) this.onDust?.(d.def(slot.chunk).center, d.def(slot.chunk).half);
 				}
 				touched = true;
 				// Out of the wall it isn't a neat block any more: it's drawn as rubble (below), or not at all.
 				slot.mesh.setMatrixAt(slot.index, this.hidden);
-				if (state === GONE) continue;
+				if (state === GONE) {
+					if (this.falling[slot.chunk]) {
+						// (Part of a section, gone to dust as it landed: its grit and chips, where it landed.)
+						this.falling[slot.chunk] = 0;
+						const o = slot.chunk * 7;
+						this.dustAt.x = d.now[o] as number;
+						this.dustAt.y = d.now[o + 1] as number;
+						this.dustAt.z = d.now[o + 2] as number;
+						this.onDust?.(this.dustAt, d.def(slot.chunk).half);
+					}
+					continue;
+				}
 				const o = slot.chunk * 7;
 				const now = d.now;
 				const was = d.before;
 				const def = d.def(slot.chunk);
+				// (Whole, while it's part of a section; once loose, the lump of rubble it left.)
+				const size = d.size(slot.chunk);
 				const lerp = (k: number) => (was[o + k] as number) + ((now[o + k] as number) - (was[o + k] as number)) * alpha;
 				this.p.set(lerp(0), lerp(1), lerp(2));
-				// (Rubble lies on the ground as it is: down in a crater, if that's where it fell.)
-				if (this.terrain) this.p.y += this.terrain.settle(this.p.x, this.p.z, this.p.y - 0.45);
+				// (Rubble lies on the ground as it is: down in a crater, if that's where it fell. However it lies, its
+				// underside is about this far below its middle.)
+				const under = 0.9 * Math.max(size.x, size.y, size.z);
+				if (this.terrain) this.p.y += this.terrain.settle(this.p.x, this.p.z, this.p.y - under);
 				this.q.set(was[o + 3] as number, was[o + 4] as number, was[o + 5] as number, was[o + 6] as number);
 				this.qb.set(now[o + 3] as number, now[o + 4] as number, now[o + 5] as number, now[o + 6] as number);
 				this.q.slerp(this.qb, alpha);
@@ -975,6 +975,7 @@ export class CityView {
 					// Still part of the section it came away as: a whole block of it (or, a wall with bricks out of it,
 					// what's left of it), until that lands and breaks up.
 					this.brokeAt[slot.chunk] = this.clock;
+					this.falling[slot.chunk] = 1;
 					const mesh = this.rubble[WHOLE] as THREE.InstancedMesh;
 					for (const box of (slot.laid && d.parts(slot.chunk)) || [def]) {
 						const n = loose[WHOLE] as number;
@@ -991,7 +992,8 @@ export class CityView {
 					}
 					continue;
 				}
-				this.shatter(slot, def.half, 1 - Math.exp(-4 * (this.clock - (this.brokeAt[slot.chunk] as number))));
+				this.falling[slot.chunk] = 0;
+				this.shatter(slot, size, 1 - Math.exp(-4 * (this.clock - (this.brokeAt[slot.chunk] as number))));
 			}
 			if (touched) {
 				b.solid.instanceMatrix.needsUpdate = true;
@@ -1050,7 +1052,10 @@ export class CityView {
 			const n = this.loose[shape] as number;
 			this.loose[shape] = n + 1;
 			mesh.setMatrixAt(n, this.m);
-			mesh.setColorAt(n, slot.broken);
+			// (Each piece a shade of its own, and some dustier than others: broken stone is never one even grey.)
+			this.shade.copy(slot.broken).multiplyScalar(0.8 + 0.4 * r(50 + j));
+			if (broken().dust > 0) this.shade.lerp(DUST, 0.35 * r(60 + j) ** 2);
+			mesh.setColorAt(n, this.shade);
 		}
 	}
 
@@ -1115,12 +1120,20 @@ export class CityView {
 
 	/** The ground (when it isn't a terrain that craters), what lies beyond the block, and the boundary walls. */
 	private buildGround(city: CityDef): void {
+		if (city.open) {
+			for (const o of plainBeyond(this.terrain?.half ?? 0)) this.group.add(o);
+			return;
+		}
 		if (!this.ground) this.group.add(flatGround(city));
 		for (const o of surrounds(city, this.walls ? WALL_RECESS / 2 : 0)) this.group.add(o);
 	}
 
 	/** Tall blocks out past the barriers, fading into the haze. */
 	private buildSkyline(city: CityDef): void {
+		if (city.open) {
+			this.group.add(plainSkyline());
+			return;
+		}
 		if (look().shading === "pbr") {
 			this.buildDarkSkyline(city);
 			return;

@@ -57,7 +57,7 @@ export const SEEN = 2 * FRAME;
 
 const HEAVY: Moment = { gone: 3 * FRAME, back: 0.16, whole: false, negative: 0 };
 
-export const IMPACTS: Record<"fight" | "duel", ImpactStyle> = {
+export const IMPACTS: Record<"fight" | "duel" | "exchange", ImpactStyle> = {
 	fight: {
 		from: 0.85,
 		counters: false,
@@ -71,6 +71,14 @@ export const IMPACTS: Record<"fight" | "duel", ImpactStyle> = {
 		heavy: HEAVY,
 		last: { gone: 0.16, back: 0.25, whole: true, negative: FRAME },
 		ko: { gone: 0.28, back: 0.4, whole: true, negative: 2 * FRAME },
+	},
+	/** An exchange shot as it runs: a fight's, the last blow of a string the whole picture's, and a knockout held long. */
+	exchange: {
+		from: 0.85,
+		counters: false,
+		heavy: HEAVY,
+		last: { gone: 0.16, back: 0.25, whole: true, negative: FRAME },
+		ko: { gone: 0.7, back: 0.6, whole: true, negative: 2 * FRAME },
 	},
 };
 
@@ -87,7 +95,7 @@ export function heft(strength: number): number {
 }
 
 /** What hurts someone without either of them striking a blow: these do nothing to the picture. */
-export const NOT_BLOWS: ReadonlySet<string> = new Set(["explosion", "thrownProp", "debris", "collapse"]);
+export const NOT_BLOWS: ReadonlySet<string> = new Set(["explosion", "thrownProp", "debris", "collapse", "shade"]);
 
 /** A blow that landed. */
 export interface Blow {

@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it } from "vitest";
 import { cityArena, SMASH } from "../src/content/city";
-import { FITTED, INTACT, LOOSE } from "../src/sim/destruction";
+import { FITTED, GONE, INTACT, LOOSE } from "../src/sim/destruction";
 import type { SimEvent } from "../src/sim/events";
 import { type FighterState, setAction } from "../src/sim/fighter";
 import { Button, makeInput, NEUTRAL } from "../src/sim/input";
@@ -195,5 +195,61 @@ describe("smashing through buildings", () => {
 		const perTick = (performance.now() - t0) / 120;
 		expect(count(sim, LOOSE)).toBeGreaterThan(100);
 		expect(perTick).toBeLessThan(8);
+	});
+});
+
+describe("rubble", () => {
+	it("a chunk that breaks loose leaves a lump of rubble smaller than it was, or only dust, and so does each chunk of a section that lands", async () => {
+		// (Whole blocks a metre across, half a fighter's height, hid whoever was among them.)
+		const sim = await city([-4, 0], [4, 0]);
+		const d = sim.destruction;
+		if (!d) throw new Error("no city");
+		// The kiosk's bottom row knocked out: those chunks break loose at once, and everything above comes down after.
+		const kiosk = 4;
+		for (let i = 0; i < d.count; i++) {
+			const def = d.def(i);
+			if (d.structureOf(i) === kiosk && def.center.y - def.half.y < 0.05)
+				d.smash(def.center, { x: 0, y: 0, z: 1 }, SMASH.breakSpeed + 0.5, sim.rng);
+		}
+		run(sim, 60 * 5);
+		let lumps = 0;
+		let dust = 0;
+		let lowest = Number.POSITIVE_INFINITY;
+		const [least, most] = SMASH.rubble.size;
+		const scales: number[] = [];
+		for (let i = 0; i < d.count; i++) {
+			if (d.structureOf(i) !== kiosk || d.state(i) === INTACT) continue;
+			const def = d.def(i);
+			if (def.kind === "fitting") {
+				// (Furniture keeps its size.)
+				expect(d.size(i)).toEqual(def.half);
+				continue;
+			}
+			if (d.state(i) === GONE) {
+				dust++;
+				continue;
+			}
+			expect(d.state(i)).toBe(LOOSE);
+			lumps++;
+			// (Its own shape, smaller.)
+			const size = d.size(i);
+			const k = size.x / def.half.x;
+			expect(k).toBeGreaterThanOrEqual(least - 1e-9);
+			expect(k).toBeLessThanOrEqual(most + 1e-9);
+			expect(size.y / def.half.y).toBeCloseTo(k, 6);
+			expect(size.z / def.half.z).toBeCloseTo(k, 6);
+			scales.push(k);
+			if (def.kind === "wall" || def.kind === "window") lowest = Math.min(lowest, d.now[i * 7 + 1] as number);
+		}
+		expect(lumps + dust).toBeGreaterThan(30);
+		expect(lumps / (lumps + dust)).toBeGreaterThan(SMASH.rubble.kept - 0.1);
+		expect(lumps / (lumps + dust)).toBeLessThan(SMASH.rubble.kept + 0.1);
+		// Most of them small, the odd one big, as broken stone is: not all one size.
+		scales.sort((a, b) => a - b);
+		expect(scales[Math.floor(scales.length / 2)]).toBeLessThan((least + most) / 2);
+		expect(scales.at(-1)).toBeGreaterThan(least + 0.75 * (most - least));
+		// And what lies there is the lump, not the chunk: a whole piece of wall is half a metre thick, so lying flat
+		// its middle is 23 cm up at the least.
+		expect(lowest).toBeLessThan(0.2);
 	});
 });

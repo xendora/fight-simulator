@@ -42,6 +42,36 @@ export type AiFinish = "throw" | "takedown" | "hurl" | "headbutt" | "knees" | "d
  */
 export type AiStyle = Readonly<Partial<Record<AiOption | AiFinish, number>>>;
 
+/**
+ * A named opponent's own thing, seen every round: what it goes for (any of these), and how long at most it goes
+ * without (seconds). Once that long has gone by, it's far the likeliest thing it does next; and if it can't from
+ * where it is, it makes room for it, or closes in for it (see `SIGNATURE`).
+ */
+export interface Signature {
+	options: readonly AiOption[];
+	every: number;
+	/** How far off it looks for something to throw, going for that (metres; left out: as anyone does). */
+	reach?: number;
+}
+
+/**
+ * With shades of its own up and at them (survival), it lets them do the work: from so many up, its attacks are
+ * this much less likely and waiting about this much likelier, and it comes in once they're down.
+ */
+export const SHADES_HOLD = { from: 2, attack: 0.15, wait: 2 };
+
+/** How a signature is gone for. */
+export const SIGNATURE = {
+	/** Due, it's this much likelier than the likeliest thing it would have done (and at least a fair chance). */
+	push: 3,
+	least: 0.6,
+	/**
+	 * What needs room, and how much (metres): a run, a dash through, the air, a thunderclap's wave, the time to
+	 * pick something up. Nearer than that, due, it hops back first.
+	 */
+	room: { runUp: 5.2, tear: 3.4, aerial: 6, clap: 3.2, fetch: 4 } as Readonly<Partial<Record<AiOption, number>>>,
+};
+
 export interface AiLevel {
 	/** How late it sees what the opponent does, ticks (re-rolled now and then within this range). */
 	reaction: readonly [number, number];
@@ -76,6 +106,8 @@ export interface AiLevel {
 	learn: number;
 	/** Its way of fighting, if it has one of its own (none: it weighs everything as it comes). */
 	style?: AiStyle;
+	/** What it does every round, come what may (a named opponent's: see `Signature`). */
+	signature?: Signature;
 }
 
 export const AI_LEVELS: Readonly<Record<Difficulty, AiLevel>> = {
@@ -103,7 +135,7 @@ export const AI_LEVELS: Readonly<Record<Difficulty, AiLevel>> = {
 		duck: 0.3,
 		turn: 0.45,
 		recover: 0.7,
-		comboFinish: 0.8,
+		comboFinish: 0.75,
 		hitConfirm: false,
 		punish: 0.65,
 		breakGrab: 0.45,
@@ -193,6 +225,18 @@ export const EXCHANGE = {
 	 */
 	press: 1.1,
 	stand: 1,
+} as const;
+
+/**
+ * Coming out of being hit with them still on top of it: their next blow is very likely on its way, and
+ * whatever it throws now runs into that. So before anything else it covers up, as often as it defends itself
+ * (`AiLevel.defend`, and more or less with its style's `guard`): a guard, or a try at a parry.
+ */
+export const COVER = {
+	/** They're on top of it within this (metres, as it sees them). */
+	within: 2.6,
+	/** What it reckons is coming: the quick strikes there are, and it goes by how long each takes to land. */
+	from: ["jab", "rushElbow", "frontKick"] as const,
 } as const;
 
 /** Dashing in at them from out of reach (see DASH), when there's a clear way to. */

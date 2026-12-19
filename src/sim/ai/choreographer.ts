@@ -1,14 +1,15 @@
 import type { Moveset } from "../../content/fighters";
-import { type ComboPath, comboPaths, hasMove, MOVES, STARTERS } from "../../content/moves";
+import { MOVES, STARTERS } from "../../content/moves";
 import { CHARGE, CLAP } from "../../content/power";
-import { type Act, type Beat, type Finish, MOVIE, type Scene } from "../../content/scenes";
+import { type Act, type Beat, type Finish, MOVIE, type Scene, type Shot } from "../../content/scenes";
 import { lyingOpen } from "../combat";
 import type { FighterState } from "../fighter";
 import { Button, type InputFrame, makeInput, NEUTRAL } from "../input";
 import type { Props } from "../props";
 import { Rng } from "../rng";
 import type { Rules } from "../sim";
-import { DRIVE_REACH, Hands, RUN_FROM, type SpringThen, type Surroundings } from "./hands";
+import { DRIVE_REACH, Hands, RUN_FROM, type SpringThen, type Surroundings, stringNamed } from "./hands";
+import { Trade, type TradeNote } from "./trade";
 
 const TICKS = 60;
 
@@ -47,20 +48,33 @@ const FLIGHT_END = 3;
 /** Near enough to where it was walking to. */
 const THERE = 0.3;
 
+/** Both dash in at each other from further off than this (metres). */
+const MEET_DASH = 4;
+
+/** Among the shades: near enough one to strike it, and how far off one is gone after. */
+const FELL = { reach: 1.6, after: 9 } as const;
+/** What can be done to the shades besides a string. */
+const FELLING = new Set(["clap", "stomp", "tear"]);
+
+/** This long an act may take, for those that take longer than most (seconds). */
+function runsFor(a: Act): number {
+	if (a.do === "wait" || a.do === "leave") return a.seconds;
+	return a.do === "trade" || a.do === "fell" ? MOVIE.tradeLimit : 0;
+}
+
 /** The other one is on their feet and can be struck as someone standing. */
 function standing(f: Readonly<FighterState>): boolean {
 	const k = f.action.kind;
 	return f.grounded && k !== "knockdown" && k !== "getup" && k !== "launched" && k !== "ko" && k !== "held";
 }
 
-/** Find a string by its inputs among those this set of moves can play. */
-export function stringNamed(set: Moveset | undefined, inputs: string): ComboPath | undefined {
-	return comboPaths(set).find((p) => p.inputs === inputs && p.moves.every((id) => hasMove(set, id)));
-}
-
-/** The strings an act names (to check a scene before it's played). */
-function stringsIn(act: Act): string[] {
-	if (act.do === "string") return [act.inputs];
+/** The strings an act by one of them (`by`) names for one of them (`who`) (to check a scene before it's played). */
+function stringsIn(act: Act, by: 0 | 1, who: 0 | 1): string[] {
+	if (act.do === "string") return who === by ? [act.inputs] : [];
+	if (act.do === "trade") return act.goes.flatMap((g) => (g.who === who ? [g.inputs] : []));
+	if (act.do === "meet") return [act.inputs[who === by ? 0 : 1]];
+	if (act.do === "fell") return who === by ? act.strings.filter((s) => !FELLING.has(s)) : [];
+	if (who !== by) return [];
 	if (act.do === "air") return act.spring && act.spring !== "grab" ? [act.inputs, act.spring] : [act.inputs];
 	return [];
 }
@@ -72,9 +86,10 @@ function stringsIn(act: Act): string[] {
 export function checkScene(scene: Scene, sets: readonly [Moveset | undefined, Moveset | undefined]): string[] {
 	const wrong: string[] = [];
 	for (const [i, beat] of scene.beats.entries()) {
-		for (const inputs of stringsIn(beat.act)) {
-			if (!stringNamed(sets[beat.who], inputs))
-				wrong.push(`beat ${i + 1}: fighter ${beat.who} has no string "${inputs}"`);
+		for (const who of [0, 1] as const) {
+			for (const inputs of stringsIn(beat.act, beat.who, who)) {
+				if (!stringNamed(sets[who], inputs)) wrong.push(`beat ${i + 1}: fighter ${who} has no string "${inputs}"`);
+			}
 		}
 	}
 	if (!scene.beats.some((b) => b.finish)) wrong.push("no beat finishes the fight");
@@ -113,6 +128,11 @@ export class Choreography {
 	/** The last tick seen, and the one the current beat was come to on (its pause included). */
 	private tick = 0;
 	private entered = 0;
+	/** The trade under way, and what became of each blow of all of them so far. */
+	private trade: Trade | null = null;
+	readonly notes: (TradeNote & { beat: number })[] = [];
+	/** Among the shades: which string is next. */
+	private felling = 0;
 
 	constructor(
 		readonly scene: Scene,
@@ -167,11 +187,13 @@ export class Choreography {
 	 * then the finish's blows do all a combo can.
 	 */
 	setRules(
-		rules: Pick<Rules, "damageScale" | "noKoBefore">,
+		rules: Pick<Rules, "damageScale" | "noKoBefore" | "sentOff" | "atEase">,
 		fighters: readonly Readonly<FighterState>[],
 		half: number,
 	): void {
 		const may = this.mayKnockOut(fighters, half);
+		rules.sentOff = this.scene.sentOff;
+		rules.atEase = true;
 		rules.damageScale = may ? MOVIE.finishDamage : this.scene.damage;
 		rules.noKoBefore = may ? 0 : Number.MAX_SAFE_INTEGER;
 	}
@@ -192,16 +214,37 @@ export class Choreography {
 		const self = both[beat.who];
 		const other = both[1 - beat.who] as Readonly<FighterState>;
 		const out: [InputFrame, InputFrame] = [NEUTRAL, NEUTRAL];
-		out[beat.who] = this.act(beat, self, other, props);
-		out[1 - beat.who] = this.react(beat, other, self);
+		const trading = this.trade?.think(both);
+		if (this.trade && !trading) {
+			this.noted();
+			this.end(true);
+		} else if (trading) {
+			out[0] = trading[0];
+			out[1] = trading[1];
+		} else {
+			out[beat.who] = this.act(beat, self, other, props);
+			out[1 - beat.who] = this.react(beat, other, self);
+		}
 		// Given up on: too long about it (the scene goes on regardless).
-		const limit = (beat.act.do === "wait" ? beat.act.seconds : 0) + (beat.pause ?? 0) + MOVIE.beatLimit;
+		const limit = runsFor(beat.act) + (beat.pause ?? 0) + MOVIE.beatLimit;
 		if (tick - this.entered > limit * TICKS) this.end(false);
 		return out;
 	}
 
+	/** The go of a trade being played, if any: which, and how it's to be shot. */
+	get go(): { at: number; shot?: Shot } | null {
+		const t = this.trade;
+		return t ? { at: t.at, shot: t.go?.shot } : null;
+	}
+
+	private noted(): void {
+		if (this.trade) for (const n of this.trade.notes) this.notes.push({ ...n, beat: this.beat });
+		this.trade = null;
+	}
+
 	/** On to the next beat. */
 	private next(): void {
+		this.noted();
 		this.beat++;
 		this.phase = "pause";
 		this.t = 0;
@@ -227,6 +270,11 @@ export class Choreography {
 	): InputFrame {
 		const hands = this.hands[beat.who];
 		const a = beat.act;
+		if (a.do === "rise") {
+			if (this.t === 1) this.world?.revive?.(beat.who);
+			if (this.t > 1 && self.action.kind === "free") this.end(true);
+			return NEUTRAL;
+		}
 		if (this.phase === "pause") {
 			// The breath before it, once whoever was busy is back on their feet (or lying where a beat wants them).
 			const settled = self.action.kind === "free" && self.grounded;
@@ -245,6 +293,7 @@ export class Choreography {
 			if (first) return first;
 		}
 		if (self.action.kind !== "free" || !self.grounded) this.left = true;
+		if (a.do === "fell") return this.fell(a, self, other);
 		const playing = hands.play(self, other, props);
 		if (playing) return playing;
 		const frame = this.during(a, self, other);
@@ -252,9 +301,9 @@ export class Choreography {
 		// Over once its fighter is back on its feet with nothing left to press (and was doing something).
 		const busy = hands.busy || hands.fetching >= 0 || self.holding >= 0;
 		const still = self.action.kind === "free" && self.grounded;
-		const long = this.t > (a.do === "wait" ? a.seconds * TICKS : a.do === "circle" ? a.seconds * TICKS : 0);
-		if (!busy && still && long && (this.left || this.t > 45 || a.do === "wait" || a.do === "circle" || a.do === "walk"))
-			this.end(true);
+		const lasts = a.do === "wait" || a.do === "circle" || a.do === "leave";
+		const long = this.t > (lasts ? a.seconds * TICKS : 0);
+		if (!busy && still && long && (this.left || this.t > 45 || lasts || a.do === "walk")) this.end(true);
 		return NEUTRAL;
 	}
 
@@ -270,12 +319,24 @@ export class Choreography {
 			if (!lyingOpen(other) && !(other.action.kind === "launched" && !other.koed)) return NEUTRAL;
 			return a.do === "drop" ? this.walkTo(self, other, START_AT.drop, 1) : true;
 		}
-		if (a.do === "wait" || a.do === "circle" || a.do === "lift") return true;
+		if (a.do === "wait" || a.do === "circle" || a.do === "lift" || a.do === "leave") return true;
+		if (a.do === "call" || a.do === "fell") return true;
 		if (a.do === "walk") return this.walkTo(self, other, a.to, 0);
 		// Everything else is done to someone standing.
 		if (!standing(other)) return NEUTRAL;
 		switch (a.do) {
+			case "trade":
+			case "rise":
+				// (Each go of a trade sees to its own distance.)
+				return true;
+			case "meet": {
+				if (other.action.kind !== "free") return NEUTRAL;
+				if (a.inputs[0].startsWith("run")) return true;
+				const d = Math.hypot(other.pos.x - self.pos.x, other.pos.z - self.pos.z);
+				return a.dash && d > MEET_DASH ? true : this.walkTo(self, other, START_AT.close, 1);
+			}
 			case "string": {
+				if (a.dash) return true;
 				if (a.inputs.startsWith("run")) return this.walkTo(self, other, START_AT.run, -1);
 				return this.walkTo(self, other, a.inputs.startsWith("→") ? START_AT.rush : START_AT.close, 1);
 			}
@@ -337,8 +398,33 @@ export class Choreography {
 			case "string": {
 				const path = stringNamed(set, a.inputs);
 				if (path) hands.string(path);
+				if (path && a.dash) hands.dashIn();
 				return null;
 			}
+			case "trade": {
+				this.trade = new Trade(a.goes, this.hands);
+				return null;
+			}
+			case "meet": {
+				for (const [who, f] of [
+					[0, self],
+					[1, other],
+				] as const) {
+					const path = stringNamed(f.def.moveset, a.inputs[who]);
+					const theirs = this.hands[f.index];
+					if (!path) continue;
+					theirs.string(path);
+					if (a.dash && d > MEET_DASH) theirs.dashIn();
+				}
+				return null;
+			}
+			case "call":
+				hands.chargeUp(Button.Clap, CLAP.startup + 1);
+				return null;
+			case "fell":
+				this.world?.crowd?.charge();
+				this.felling = 0;
+				return null;
 			case "air": {
 				const path = stringNamed(set, a.inputs);
 				const spring: SpringThen | null =
@@ -393,8 +479,59 @@ export class Choreography {
 		}
 	}
 
-	/** While it's going on, what the hands don't do: circling, and the elbows down off a pounce. */
+	/** In among the shades: at the nearest, with each string in turn, till there are as few left as the script wants. */
+	private fell(a: Act & { do: "fell" }, self: Readonly<FighterState>, other: Readonly<FighterState>): InputFrame {
+		const hands = this.hands[self.index];
+		const crowd = this.world?.crowd;
+		const free = self.action.kind === "free" && self.grounded;
+		if (!crowd || (crowd.shadesUp <= a.left && free)) {
+			hands.cancel();
+			this.end(true);
+			return NEUTRAL;
+		}
+		const playing = hands.play(self, other);
+		if (playing) return playing;
+		if (!free) return NEUTRAL;
+		const near = crowd.nearestShade(self.index, self.pos, FELL.after);
+		if (!near) return NEUTRAL;
+		const dx = near.x - self.pos.x;
+		const dz = near.z - self.pos.z;
+		const d = Math.hypot(dx, dz) || 1;
+		const next = a.strings[this.felling % a.strings.length] as string;
+		// (Facing it first: a strike goes the way they face.)
+		const facing = (Math.sin(self.facing) * dx + Math.cos(self.facing) * dz) / d;
+		if (d > (next === "tear" ? FELL.after : next === "clap" ? 4 : FELL.reach)) return makeInput(dx / d, dz / d, 0);
+		if (facing < 0.8) return NEUTRAL;
+		this.felling++;
+		if (next === "tear") return makeInput(dx / d, dz / d, Button.Tear);
+		if (next === "clap") hands.chargeUp(Button.Clap, CLAP.startup + Math.round(CLAP.max * 0.7));
+		else if (next === "stomp") hands.stomp(16, 10, Number.POSITIVE_INFINITY);
+		else {
+			const path = stringNamed(self.def.moveset, next);
+			if (path) hands.string(path);
+		}
+		return hands.play(self, other) ?? NEUTRAL;
+	}
+
+	/** While it's going on, what the hands don't do: circling, walking off, and the elbows down off a pounce. */
 	private during(a: Act, self: Readonly<FighterState>, other: Readonly<FighterState>): InputFrame | null {
+		if (a.do === "leave" && this.t <= a.seconds * TICKS) {
+			const dx = self.pos.x - other.pos.x;
+			const dz = self.pos.z - other.pos.z;
+			const d = Math.hypot(dx, dz) || 1;
+			return makeInput((dx / d) * 0.28, (dz / d) * 0.28, 0);
+		}
+		if (a.do === "call" && self.action.kind === "clap" && self.action.connected && !this.pressed) {
+			// The hands have met: there they are.
+			this.pressed = true;
+			this.world?.crowd?.summon(
+				a.shades,
+				self.pos,
+				other.pos.x - self.pos.x,
+				other.pos.z - self.pos.z,
+				other.index as 0 | 1,
+			);
+		}
 		if (a.do === "circle" && this.t <= a.seconds * TICKS) {
 			const dx = other.pos.x - self.pos.x;
 			const dz = other.pos.z - self.pos.z;
@@ -417,6 +554,8 @@ export class Choreography {
 	/** The other one: on guard, slipping the blow, or just standing there taking it. */
 	private react(beat: Beat, self: Readonly<FighterState>, them: Readonly<FighterState>): InputFrame {
 		const how = beat.other ?? "ready";
+		// (Both strike together: the other one's own hands.)
+		if (beat.act.do === "meet" && this.phase === "acting") return this.hands[self.index].play(self, them) ?? NEUTRAL;
 		if (this.phase === "pause" || self.action.kind === "ko") return NEUTRAL;
 		// (On guard from before it comes: a guard put up just as a blow lands is a parry.)
 		if (

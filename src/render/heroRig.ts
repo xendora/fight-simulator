@@ -32,8 +32,8 @@ import {
 	gloveShape,
 	headShape,
 	hipsShape,
+	hoodOpening,
 	jointPad,
-	lensShape,
 	neckShape,
 	shinShape,
 	shoulderPad,
@@ -74,7 +74,15 @@ function rimLight() {
 	const rim = look().rim;
 	const edge = float(1).sub(dot(normalView, positionViewDirection).abs()).pow(3);
 	const up = normalWorld.y.mul(0.4).add(0.6).max(0);
-	return uniform(new THREE.Color(rim.color)).mul(edge.mul(up).mul(rim.strength));
+	return uniform(new THREE.Color(rim.color)).mul(edge.mul(up).mul(rimLevel));
+}
+
+/** How strong that light is (a uniform: a place's own light can have less of it). */
+const rimLevel = uniform(0);
+
+/** Set how strong the light round a body's edge is (the look's own: `Look.rim`). */
+export function setRim(strength: number): void {
+	rimLevel.value = strength;
 }
 
 /** How a surface is laid on a body (gritty look): by the mesh's texture coordinates, which are in metres on a hero. */
@@ -211,6 +219,23 @@ export const OVER_FIGHTERS = {
 	blendDstAlpha: THREE.OneFactor,
 } as const;
 
+/** The comic look's hood: a ball round the head with the face's opening left out of it (see `hoodOpening`). */
+function hoodShell(radius: number): THREE.BufferGeometry {
+	const ball = new THREE.SphereGeometry(radius, 24, 18);
+	const pos = ball.getAttribute("position") as THREE.BufferAttribute;
+	const index = ball.getIndex() as THREE.BufferAttribute;
+	const kept: number[] = [];
+	for (let i = 0; i < index.count; i += 3) {
+		const [a, b, c] = [index.getX(i), index.getX(i + 1), index.getX(i + 2)];
+		const x = pos.getX(a) + pos.getX(b) + pos.getX(c);
+		const y = pos.getY(a) + pos.getY(b) + pos.getY(c);
+		const z = pos.getZ(a) + pos.getZ(b) + pos.getZ(c);
+		if (hoodOpening(x, y, z) < 0.5) kept.push(a, b, c);
+	}
+	ball.setIndex(kept);
+	return ball;
+}
+
 /** The chest emblem, drawn with canvas paths. */
 function emblemTexture(shape: Emblem, color: number, edge: number): THREE.CanvasTexture {
 	const size = 128;
@@ -227,6 +252,16 @@ function emblemTexture(shape: Emblem, color: number, edge: number): THREE.Canvas
 		g.lineTo(114, 64);
 		g.lineTo(64, 104);
 		g.lineTo(14, 64);
+	} else if (shape === "star") {
+		// The evening star: four points, the upright two the longer.
+		g.moveTo(64, 6);
+		g.lineTo(76, 52);
+		g.lineTo(112, 64);
+		g.lineTo(76, 76);
+		g.lineTo(64, 122);
+		g.lineTo(52, 76);
+		g.lineTo(16, 64);
+		g.lineTo(52, 52);
 	} else {
 		g.moveTo(64, 10);
 		g.lineTo(112, 64);
@@ -246,6 +281,14 @@ function emblemTexture(shape: Emblem, color: number, edge: number): THREE.Canvas
 
 const OUT = new THREE.Vector3(0, 0, 1);
 
+/** How bright lit eyes are, at the most (well into the bloom). */
+const EYES = 7;
+/** The eyes as they always are, lit white through the cowl (a little into the bloom). */
+const EYE_WHITE = 0xeef3ff;
+const EYES_LIT = 1.2;
+
+/** A wound spreads no wider than this (metres from its middle). */
+const WOUND_MOST = 0.1;
 /** Wounds a body can show at once (after that, the ones it has get bigger). */
 const MAX_WOUNDS = 16;
 /**
@@ -305,6 +348,42 @@ export class HeroRig {
 		const head = this.parts.head;
 		return head ? head.getWorldPosition(out) : out;
 	}
+
+	/** The way the face looks, in the world. */
+	gazeAt(out: THREE.Vector3): THREE.Vector3 {
+		const head = this.parts.head;
+		return out.set(0, 0, 1).applyQuaternion(head ? head.getWorldQuaternion(this.qWorld) : this.qWorld.identity());
+	}
+
+	/**
+	 * Where something held in the right hand is held (world), and the way it
+	 * points: along the forearm, leaning off it by `lean` (radians), up and
+	 * ahead of them and a little out to the side: so with the arm up it stands
+	 * out in front, not back through the head, and with the arm out it's raised.
+	 */
+	hold(at: THREE.Vector3, dir: THREE.Vector3, lean: number): void {
+		const fist = this.part("fistR");
+		fist.getWorldPosition(at);
+		dir.set(0, 1, 0).applyQuaternion(fist.getWorldQuaternion(this.qWorld)).normalize();
+		const off = this.chestForward(this.v).multiplyScalar(0.8);
+		const out = this.w.set(-0.45, 0, 0).applyQuaternion(this.qWorld);
+		off.add(out).setY(off.y + 0.75);
+		off.addScaledVector(dir, -off.dot(dir));
+		if (off.lengthSq() < 1e-6) return;
+		dir.multiplyScalar(Math.cos(lean)).addScaledVector(off.normalize(), Math.sin(lean)).normalize();
+	}
+
+	/** The lenses over the eyes (gritty look), which a movie can light from behind. */
+	private lens: THREE.MeshStandardNodeMaterial | null = null;
+
+	/** Light in the eyes: how bright (0: none), and of what colour. (Only uniforms change.) */
+	light(level: number, hex: number): void {
+		if (!this.lens) return;
+		// (Lit white as ever; a movie lights them in a colour of its own, brighter.)
+		this.lens.emissive.setHex(level > 0 ? hex : EYE_WHITE);
+		this.lens.emissiveIntensity = EYES_LIT + level * EYES;
+	}
+
 	private readonly wounds: THREE.Mesh[] = [];
 	private woundsShown = 0;
 	private readonly bulk: number;
@@ -403,11 +482,14 @@ export class HeroRig {
 		this.parts.chest?.add(emblem);
 
 		capsule("neck", 0.05 * b, 0.08, skin);
-		sphere("head", BODY.headRadius, skin);
-		// Mask over the top of the head, with eye slits.
+		// (In a hood, the face is in its shadow.)
+		sphere("head", BODY.headRadius, hero.hood ? secondary : skin);
+		// Mask over the top of the head, with eye slits; or a hood over all of it but the face, in the scarf's cloth.
 		const mask = new THREE.Mesh(
-			new THREE.SphereGeometry(BODY.headRadius * 1.04, 16, 10, 0, Math.PI * 2, 0, Math.PI * 0.56),
-			secondary,
+			hero.hood
+				? hoodShell(BODY.headRadius * 1.04)
+				: new THREE.SphereGeometry(BODY.headRadius * 1.04, 16, 10, 0, Math.PI * 2, 0, Math.PI * 0.56),
+			hero.hood ? mat(hero.cape?.color ?? hero.secondary) : secondary,
 		);
 		this.parts.head?.add(mask);
 		outline(mask, 0.006);
@@ -536,14 +618,32 @@ export class HeroRig {
 		this.parts.chest?.add(emblem);
 
 		this.add("neck", neckShape(b), trunks);
-		// The head: a cowl over the skull, brow and eyes; the jaw bare. Dark lenses over the eyes.
-		this.add("head", headShape(), [secondary, skin]);
-		const lenses = new THREE.Mesh(
-			lensShape(),
-			// (Smoked glass: dark, but it catches the sky.)
-			asFighter(new THREE.MeshStandardNodeMaterial({ color: 0x46524f, roughness: 0.08, metalness: 0.85 })),
+		// The head: a cowl over the skull, brow and eyes, the eyes lit white; the jaw bare.
+		this.lens = asFighter(
+			new THREE.MeshStandardNodeMaterial({
+				color: EYE_WHITE,
+				emissive: EYE_WHITE,
+				emissiveIntensity: EYES_LIT,
+				roughness: 0.2,
+			}),
 		);
-		this.parts.head?.add(lenses);
+		// (A hood is the scarf's cloth: see `HeroLook.hood`.)
+		const hood = hero.hood
+			? this.mat((g ? g.cape?.color : hero.cape?.color) ?? tone.secondary, {
+					authored,
+					rim: true,
+					surface: {
+						kind: "cloth",
+						tile: TILES.cloth,
+						roughness: [0.7, 0.95],
+						relief: 0.35,
+						variation: 0.35,
+						cavity: 0.4,
+					},
+					grime: grime(1),
+				})
+			: null;
+		this.add("head", headShape(hero.hood), hood ? [secondary, skin, this.lens, hood] : [secondary, skin, this.lens]);
 
 		for (const [s, side] of [
 			["L", 1],
@@ -610,7 +710,8 @@ export class HeroRig {
 		const size = 0.022 + Math.min(0.07, damage / 2200);
 		if (this.woundsShown >= MAX_WOUNDS) {
 			const old = this.wounds[Math.floor(random() * MAX_WOUNDS)] as THREE.Mesh;
-			old.scale.multiplyScalar(1.12);
+			// (Not for ever: a long fight would have them all over the face.)
+			if (Math.max(old.scale.x, old.scale.y) < WOUND_MOST) old.scale.multiplyScalar(1.12);
 			return;
 		}
 		const spot = this.woundParts[name] as (typeof WOUND_PARTS)[string];

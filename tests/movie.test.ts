@@ -1,8 +1,8 @@
 import { PerspectiveCamera, type Vector3 } from "three/webgpu";
 import { afterEach, describe, expect, it } from "vitest";
-import { cityArena } from "../src/content/city";
 import { heroes } from "../src/content/fighters";
 import { MOVIE, SCENES, type Scene, SHOT_KINDS } from "../src/content/scenes";
+import { castFor, stageFor } from "../src/content/stage";
 import { muxMp4, readBoxes } from "../src/movie/mp4";
 import { type Blocker, blockedAlong, CUTTING, Director, frameShot, placeClear } from "../src/render/director";
 import { IMPACTS, Impact } from "../src/render/impact";
@@ -18,19 +18,11 @@ afterEach(() => {
 
 /** Play a scene as the app does (its rules set each tick by the script); what happened, and how it ended. */
 async function play(scene: Scene) {
-	const defs = heroes();
-	// (As the app sets it up: the scene's crowd and where its fighters start.)
-	const arena = cityArena();
-	if (scene.crowd !== undefined) arena.crowd = scene.crowd;
-	if (scene.spawns)
-		arena.spawns = [
-			{ x: scene.spawns[0].x, y: 0, z: scene.spawns[0].z },
-			{ x: scene.spawns[1].x, y: 0, z: scene.spawns[1].z },
-		];
+	// (As the app sets it up: where the scene is, and who's in it.)
 	const sim = await Sim.create({
 		seed: scene.seed,
-		fighters: defs,
-		arena,
+		fighters: castFor(scene, heroes()),
+		arena: stageFor(scene),
 		rules: { damageScale: scene.damage, noKoBefore: Number.MAX_SAFE_INTEGER, freeSuper: true },
 	});
 	sims.push(sim);
@@ -48,7 +40,9 @@ async function play(scene: Scene) {
 				koBeat = script.beat;
 			}
 		}
-		if (koTick >= 0 && sim.tick > koTick + 60) break;
+		// (A script can go on past the knockout: it's played to its end.)
+		const more = scene.beats.slice(scene.beats.findIndex((b) => b.finish) + 1).length > 0;
+		if (koTick >= 0 && sim.tick > koTick + 60 && (!more || script.over)) break;
 	}
 	return { sim, script, events, koTick, koBeat };
 }
@@ -75,6 +69,62 @@ describe("movies", () => {
 			expect(hits).toBeGreaterThan(scene.beats.length);
 		}, 120_000);
 	}
+
+	it("a trade is both of them at it: several blows a second, met in every way there is, the lead going back and forth", async () => {
+		const scene = SCENES.find((s) => s.beats.some((b) => b.act.do === "trade")) as Scene;
+		const { script, events } = await play(scene);
+		const trades = script.log.filter((l) => scene.beats[l.beat]?.act.do === "trade");
+		expect(trades.length).toBeGreaterThan(5);
+		const within = (e: SimEvent) => trades.some((l) => e.tick >= l.started && e.tick <= l.ended);
+		const blows = events.filter((e) => e.type === "attack" && within(e));
+		const seconds = trades.reduce((sum, l) => sum + (l.ended - l.started) / 60, 0);
+		expect(blows.length / seconds).toBeGreaterThan(3);
+		for (const how of ["hit", "block", "parry", "slip"]) {
+			expect(events.filter((e) => e.type === how && within(e)).length, how).toBeGreaterThan(5);
+		}
+		// Every go was played, and one after another they're as often as not the other one's.
+		for (const l of trades) {
+			const act = (scene.beats[l.beat] as Scene["beats"][number]).act;
+			if (act.do !== "trade") continue;
+			const played = new Set(script.notes.filter((n) => n.beat === l.beat).map((n) => n.go));
+			expect(played.size, `beat ${l.beat + 1}`).toBe(act.goes.length);
+		}
+		const who = script.notes.map((n) => n.who);
+		expect(who.filter((w, i) => i > 0 && w !== who[i - 1]).length).toBeGreaterThan(30);
+	}, 120_000);
+
+	it("shades come when they're called, are fought through to the last, and go back to dust; they hurt nobody", async () => {
+		const scene = SCENES.find((s) => s.shades) as Scene;
+		const { sim, events } = await play(scene);
+		const of = (how: string) => events.filter((e) => e.type === "shade" && e.how === how).length;
+		const called = scene.beats.reduce((n, b) => n + (b.act.do === "call" ? b.act.shades : 0), 0);
+		expect(called).toBeGreaterThanOrEqual(40);
+		expect(of("rise")).toBe(called);
+		expect(of("hit")).toBe(called);
+		expect(of("gone")).toBe(called);
+		expect(sim.crowd?.shadesUp).toBe(0);
+		// (They aren't people: nobody's death is reported, and no blow of theirs is.)
+		expect(events.some((e) => e.type === "bystanderDown")).toBe(false);
+	}, 120_000);
+
+	it("a scene can go on past the knockout: the winner walks off, and the one who lost is on his feet again", async () => {
+		const scene = SCENES.find((s) => s.beats.some((b) => b.act.do === "rise")) as Scene;
+		const { sim, script, koTick } = await play(scene);
+		expect(script.over).toBe(true);
+		expect(script.log.filter((l) => !l.done)).toEqual([]);
+		expect(sim.tick).toBeGreaterThan(koTick + 300);
+		expect(sim.winner).toBe(0);
+		expect(sim.fighters[1].koed).toBe(false);
+		expect(sim.fighters[1].action.kind).toBe("free");
+	}, 120_000);
+
+	it("nobody goes anywhere near what holds the plain in (it isn't drawn)", async () => {
+		const scene = SCENES.find((s) => s.place === "plain") as Scene;
+		const { sim, events } = await play(scene);
+		expect(events.some((e) => e.type === "wallCrack")).toBe(false);
+		for (const f of sim.fighters)
+			expect(Math.max(Math.abs(f.pos.x), Math.abs(f.pos.z))).toBeLessThan(sim.arena.halfSize - 20);
+	}, 120_000);
 
 	it("the same scene plays out the same way every time", async () => {
 		const scene = SCENES[0] as Scene;
@@ -132,6 +182,33 @@ describe("the director", () => {
 		placeClear(f, sight);
 		expect(f.eye.x).toBeLessThan(3);
 		expect(f.eye.x).toBeGreaterThan(2);
+	});
+
+	it("shoots the two of them from one side of the line, whichever of them the shot is on", () => {
+		const director = new Director();
+		director.reset();
+		director.cutting = CUTTING.exchange;
+		const camera = new PerspectiveCamera(50, 16 / 9, 0.1, 500);
+		const sides = new Set<number>();
+		for (const on of [0, 1, 0, 1] as const) {
+			for (const kind of ["profile", "twoShot"] as const) {
+				director.cue({ kind, hold: 1 }, on);
+				for (let f = 0; f < 40; f++) director.update(camera, { ...subjects, flying: [null, null] }, 1 / 60);
+				expect(director.shot?.kind).toBe(kind);
+				sides.add(Math.sign(camera.position.z));
+			}
+		}
+		expect(sides.size).toBe(1);
+	});
+
+	it("keeps a script's shot on till the next comes, in an exchange, rather than cut away for a moment", () => {
+		const director = new Director();
+		director.reset();
+		director.cutting = CUTTING.exchange;
+		const camera = new PerspectiveCamera(50, 16 / 9, 0.1, 500);
+		director.cue({ kind: "alone", hold: 1 }, 1);
+		for (let f = 0; f < 90; f++) director.update(camera, { ...subjects, flying: [null, null] }, 1 / 60);
+		expect(director.shot?.kind).toBe("alone");
 	});
 
 	it("comes in front of a car in the way, or rises to look over it", () => {

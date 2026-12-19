@@ -245,7 +245,7 @@ export function decideGrab(f: FighterState, opp: FighterState, ctx: CombatContex
 				a.hits = which + 1;
 				smash(f, opp, ctx);
 			}
-			if (holding && a.frame === LEG_SMASH.release) toss(f, opp);
+			if (holding && a.frame === LEG_SMASH.release) toss(f, opp, ctx);
 			if (a.frame >= LEG_SMASH.duration || (!holding && a.frame < LEG_SMASH.release)) f.action = freeAction();
 			return;
 		}
@@ -389,7 +389,7 @@ function finishDamage(g: FighterState, fin: FinishDef): number {
 /** The throw lets go (they fly on), or the takedown hits the floor. */
 function impact(g: FighterState, v: FighterState, fin: FinishDef, ctx: CombatContext): void {
 	if (fin.id === "throw") {
-		release(g, v);
+		release(g, v, ctx);
 		return;
 	}
 	v.vel.x = 0;
@@ -403,7 +403,7 @@ function impact(g: FighterState, v: FighterState, fin: FinishDef, ctx: CombatCon
  * Let go at the top of the hip: the victim leaves from where the throw has
  * them, at the speed they were already moving, and flies on spinning.
  */
-function release(g: FighterState, v: FighterState): void {
+function release(g: FighterState, v: FighterState, ctx: CombatContext): void {
 	const h = HIP_THROW;
 	const a = g.action;
 	const dx = a.dirX ?? 0;
@@ -417,8 +417,7 @@ function release(g: FighterState, v: FighterState): void {
 	const damage = hurl ? units(HURL.damage) * g.def.power : finishDamage(g, FINISHES.throw);
 	const fwd = hurl ? HURL.speed.fwd : h.speed.fwd;
 	const up = hurl ? HURL.speed.up : h.speed.up;
-	v.pos.y += rise;
-	v.prevPos.y += rise;
+	lift(v, rise, ctx);
 	setAction(v, "launched");
 	v.action.finish = "throw";
 	v.action.dirX = dx;
@@ -643,7 +642,21 @@ function smash(g: FighterState, v: FighterState, ctx: CombatContext): void {
 }
 
 /** Let go at the top of the last swing: they fly off the way the grabber faces and land on their back. */
-function toss(g: FighterState, v: FighterState): void {
+/**
+ * Up to where a throw has them as it lets go: as far as that, or as far as there's room over them (less a hand's
+ * breadth), whichever is less. A height set directly has to leave the body somewhere it fits: let go under a roof
+ * as high as in the open, they were inside it, and stuck there.
+ */
+function lift(v: FighterState, rise: number, ctx: CombatContext): void {
+	const room = ctx.headroom ? ctx.headroom(v, rise + LIFT_SPARE) - LIFT_SPARE : rise;
+	const up = Math.max(0, Math.min(rise, room));
+	v.pos.y += up;
+	v.prevPos.y += up;
+}
+/** What a lift leaves between the top of them and a ceiling. */
+const LIFT_SPARE = 0.05;
+
+function toss(g: FighterState, v: FighterState, ctx: CombatContext): void {
 	const a = g.action;
 	const dx = a.dirX ?? 0;
 	const dz = a.dirZ ?? 0;
@@ -651,8 +664,7 @@ function toss(g: FighterState, v: FighterState): void {
 	const sv = bodyScale(v.def);
 	const s = pairScale(g, v);
 	const rise = (p.pelvis.up - HIP_THROW.start.up) * sv;
-	v.pos.y += rise;
-	v.prevPos.y += rise;
+	lift(v, rise, ctx);
 	setAction(v, "launched");
 	v.action.dirX = dx;
 	v.action.dirZ = dz;

@@ -1,5 +1,5 @@
 /** Shapes for the generated chest emblem. */
-export type Emblem = "chevron" | "diamond";
+export type Emblem = "chevron" | "diamond" | "star";
 
 /**
  * The three colours that smear off the two of them when someone lands a
@@ -30,6 +30,15 @@ export interface HeroLook {
 	/** A cape, if they wear one: its colour and lining, how far it hangs (metres) and how wide it flares. */
 	cape?: { color: number; lining: number; length: number; flare: number };
 	/**
+	 * A hood over the cowl, in the cloth and colour of their cape (a scarf, for whoever wears one): fuller than the
+	 * head and down round the neck, the masked face set back in it. It's the head's own shape, inside what clearance
+	 * checks of a head.
+	 */
+	hood?: boolean;
+	/** The light in their eyes and round them when a movie lights either (see `Show` in scenes.ts); else their accent's. */
+	eyes?: number;
+	aura?: number;
+	/**
 	 * The gritty look's colours: muted, worn versions of the hero's own (so
 	 * the two are still told apart at a glance), used as they are.
 	 */
@@ -43,7 +52,7 @@ export interface HeroLook {
 }
 
 /** Whose special moves a fighter has (see `MoveDef.only`): a named opponent keeps the set of the hero they're built on. */
-export type Moveset = "kestrel" | "basalt";
+export type Moveset = "kestrel" | "basalt" | "vesper";
 
 export interface FighterDef {
 	name: string;
@@ -77,8 +86,11 @@ export interface FighterDef {
 /** Height every pose and hitbox is authored for; bigger heroes are scaled up from it. */
 export const STANDARD_HEIGHT = 1.8;
 
-/** Two original heroes: the same moves, a few of their own each, and different builds. */
-export function heroes(): [FighterDef, FighterDef] {
+/**
+ * The heroes, in the order they're offered: the same moves, a few of their own each, and different builds. The
+ * first two are the pair a fight has when nothing says otherwise (`defaultPair`); the movies cast them by place.
+ */
+export function heroes(): Roster {
 	return [
 		{
 			name: "Kestrel",
@@ -148,11 +160,65 @@ export function heroes(): [FighterDef, FighterDef] {
 			jumpCharge: 2,
 			gravity: 32,
 			turnRate: 12,
-			maxHp: 1150,
-			power: 1.12,
+			// (A little more of each than Kestrel, and no more: his weight, his reach and his own blows are worth a
+			// good deal already. At 1150 and 1.12 he won more than six fights in ten between two of the AI.)
+			maxHp: 1030,
+			power: 1.04,
 			weight: 1.25,
 		},
+		{
+			name: "Vesper",
+			moveset: "vesper",
+			look: {
+				primary: 0x1f6a84,
+				secondary: 0x1b2a30,
+				accent: 0x58e1ff,
+				skin: 0xc99a78,
+				// The green flash as the sun goes, into the pale of it, and bone behind. (Every teal and cyan is
+				// somebody's already: Kestrel's, his Wraith suit's, Magpie's.)
+				smear: { on: 0x52ff7c, back: 0xe9e2cf, into: 0xd4ffe2 },
+				emblem: "star",
+				bulk: 0.86,
+				hood: true,
+				// Long and narrow: a scarf down to the backs of the knees.
+				cape: { color: 0xd8d0bd, lining: 0x1d5b63, length: 1.15, flare: 0.55 },
+				eyes: 0x6ff3ff,
+				// Petrol teal, a bluer and darker one than Kestrel's; slate, verdigris, a bone scarf lined in teal.
+				gritty: {
+					primary: 0x22414e,
+					secondary: 0x1e272b,
+					accent: 0x4fb6c6,
+					skin: 0xa77b5c,
+					cape: { color: 0xb3aa95, lining: 0x22444a },
+				},
+			},
+			// The tallest, and the leanest: every blow reaches a little further (hitboxes grow with height). (No
+			// taller: a street door is 2 m, and anyone has to get through one with a little to spare.)
+			radius: 0.39,
+			halfHeight: 0.58,
+			runSpeed: 8.3,
+			groundAccel: 72,
+			airAccel: 20,
+			jumpHeight: 8,
+			jumpCharge: 2,
+			gravity: 32,
+			turnRate: 14,
+			// (At 8 m/s, 990 and 1, she won four fights in ten from Kestrel between two of the AI, and half from Basalt:
+			// against the quick one a longer reach is only worth something to someone who can keep up.)
+			maxHp: 1000,
+			power: 1.03,
+			weight: 1.1,
+		},
 	];
+}
+
+/** Every hero, in the order offered: always at least the two a fight has when nothing says otherwise. */
+export type Roster = [FighterDef, FighterDef, ...FighterDef[]];
+
+/** The pair a fight has when nothing says otherwise: the first two heroes. */
+export function defaultPair(): [FighterDef, FighterDef] {
+	const [a, b] = heroes();
+	return [a, b];
 }
 
 export function fighterHeight(def: FighterDef): number {

@@ -1,0 +1,119 @@
+import type { DummyMode } from "../sim/ai/trainingDummy";
+
+/** What counts toward a lesson: something the player does, seen in the fight's events (see `LessonRun`). */
+export type LessonCheck =
+	| "move"
+	| "punch"
+	| "kick"
+	| "string"
+	| "block"
+	| "parry"
+	| "dodge"
+	| "jump"
+	| "throw"
+	| "tear"
+	| "clap"
+	| "superHurl";
+
+/**
+ * One step of the guided first fight: one button at a time, against the
+ * practice dummy. What it's called, what to do (a key written as its
+ * action's name in braces, {Punch}, and {Move} for the four that move: each
+ * shown as it's set), what counts and how many of it, and what the dummy does
+ * meanwhile.
+ */
+export interface Lesson {
+	title: string;
+	say: string;
+	check: LessonCheck;
+	need: number;
+	dummy: DummyMode;
+}
+
+/**
+ * The guided first fight, in order: moving, the two strikes and a string, then
+ * keeping the dummy's punches off (it throws one every two seconds: `jab`),
+ * getting about, the grab and a throw, and the three big moves, the super hurl
+ * last. A new player who finishes it has landed a parry, a throw and a super
+ * hurl. (Movement is metres walked.)
+ */
+export const LESSONS: readonly Lesson[] = [
+	{
+		title: "Move",
+		say: "{Move} to walk. Forward is always toward the dummy, wherever the camera is. Walk up to it.",
+		check: "move",
+		need: 4,
+		dummy: "stand",
+	},
+	{ title: "Punch", say: "{Punch} punches. Land three on the dummy.", check: "punch", need: 3, dummy: "stand" },
+	{
+		title: "Kick",
+		say: "{Kick} kicks: slower than a punch, and it reaches further. Land two.",
+		check: "kick",
+		need: 2,
+		dummy: "stand",
+	},
+	{
+		title: "A string",
+		say: "{Punch} {Punch} {Punch}: press each as the blow before it lands, and the three run on into one string. Land all three.",
+		check: "string",
+		need: 1,
+		dummy: "stand",
+	},
+	{
+		title: "Block",
+		say: "The dummy punches back now. Hold {Block} to block. Block two punches.",
+		check: "block",
+		need: 2,
+		dummy: "jab",
+	},
+	{
+		title: "Parry",
+		say: "Tap {Block} just as a punch is about to land, not before: it's turned aside, and the dummy is left open. Parry one, then hit it.",
+		check: "parry",
+		need: 1,
+		dummy: "jab",
+	},
+	{
+		title: "Dodge",
+		say: "{Dodge} dodges out of the way; with no direction pushed, you duck under it. Dodge twice.",
+		check: "dodge",
+		need: 2,
+		dummy: "jab",
+	},
+	{
+		title: "Jump",
+		say: "{Jump} jumps. Hold it longer to leap higher: up to the roofs. Jump twice.",
+		check: "jump",
+		need: 2,
+		dummy: "stand",
+	},
+	{
+		title: "Grab and throw",
+		say: "Up close, {Grab} grabs. A grab gets through a block. Then {Punch} throws them over your back. Throw the dummy.",
+		check: "throw",
+		need: 1,
+		dummy: "stand",
+	},
+	{
+		title: "Tear through",
+		say: "{Tear} is a dash straight through whatever is in the way: walls, cars, the dummy. Tear through it.",
+		check: "tear",
+		need: 1,
+		dummy: "stand",
+	},
+	{
+		title: "Thunderclap",
+		say: "Hold {Clap}, then let go: a shockwave goes out the way you face, further the longer you held it. Hit the dummy with one.",
+		check: "clap",
+		need: 1,
+		dummy: "stand",
+	},
+	{
+		title: "Super hurl",
+		say: "When the SUPER bar under your health is full, grab them with {Grab} and press {Jump}: you swing them round and throw them through everything, to the far wall. It's full now.",
+		check: "superHurl",
+		need: 1,
+		dummy: "stand",
+	},
+];

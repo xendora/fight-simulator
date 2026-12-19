@@ -54,7 +54,11 @@ export const DODGE_INVULN: readonly [number, number] = [1, 12];
 export const DODGE_SPEED = 14;
 export const COUNTER_HITSTUN = 6;
 export const COUNTER_HITSTOP = 3;
-/** Each juggle hit keeps the victim up a little less. */
+/**
+ * Each juggle hit keeps the victim up a little less; and one by a strike that has already hit them in the
+ * same combo doesn't hold them up at all. (So keeping someone in the air takes different strikes, not the
+ * one button.)
+ */
 export const JUGGLE_DECAY = 0.85;
 export const MAX_AIR_MOVES = 2;
 
@@ -78,6 +82,8 @@ export interface CombatContext {
 	world?: WorldHooks;
 	/** How far along a level line from a point the first solid thing is (up to max), if known. */
 	room?: (from: Vec3, dirX: number, dirZ: number, max: number) => number;
+	/** How far a fighter could rise straight up before the top of them met anything solid (up to max), if known. */
+	headroom?: (f: Readonly<FighterState>, max: number) => number;
 	/** Half the width of the (square) arena, for moves that aim at its walls. */
 	arenaHalf?: number;
 	/** The height of the top of the arena's boundary walls. */
@@ -85,6 +91,8 @@ export interface CombatContext {
 	/** Every blow does this share of its damage, and nobody is knocked out before this tick (see Rules). */
 	damageScale?: number;
 	noKoBefore?: number;
+	/** How fast a knockout's strike sends them off, at the least (see Rules.sentOff). */
+	sentOff?: readonly [number, number];
 	/** The super hurl needs no meter (training). */
 	freeSuper?: boolean;
 }
@@ -1684,6 +1692,21 @@ function applyBlock({ attacker, victim, move, point }: Contact, ctx: CombatConte
 	});
 }
 
+/**
+ * The share of its damage a strike that's landing does: less for one its fighter keeps landing (see
+ * DAMAGE.stale). Worked out once, as it first lands: a flurry is one strike, however many times it hits.
+ */
+function forceOf(f: FighterState, id: MoveId): number {
+	const a = f.action;
+	if (a.force === undefined) {
+		const { memory, each, least } = DAMAGE.stale;
+		a.force = Math.max(least, 1 - each * f.lately.filter((m) => m === id).length);
+		f.lately.push(id);
+		if (f.lately.length > memory) f.lately.shift();
+	}
+	return a.force;
+}
+
 function applyHit({ attacker, victim, move, point }: Contact, counter: boolean, ctx: CombatContext): void {
 	attacker.action.connected = true;
 	attacker.action.landed = true;
@@ -1691,17 +1714,18 @@ function applyHit({ attacker, victim, move, point }: Contact, counter: boolean, 
 	attacker.action.strikeAt = strikeSpot(victim, point);
 	airContact(attacker);
 	attacker.action.hits++;
-	// The longer the combo, the sooner they recover from each hit.
-	const worn = Math.max(FLOW.comboFloor, 1 - FLOW.comboDecay * victim.comboHits);
+	// The longer they've been being hit, the sooner they recover from each one.
+	const worn = Math.max(FLOW.comboFloor, 1 - FLOW.comboDecay * victim.worn);
 	const boost = chargeBoost(attacker.action);
 	const power = attacker.action.power ?? 0;
 	// (One that hits harder for its fall: by the height it came down from.)
 	const from = attacker.action.fromY;
 	const fell =
 		move.fall && from !== undefined ? Math.min(move.fall.most, Math.max(0, from - attacker.pos.y) * move.fall.per) : 0;
+	const force = forceOf(attacker, move.id);
 	const damage = hurt(
 		victim,
-		units(move.damage + fell) * attacker.def.power * (counter ? DAMAGE.counter : 1) * boost.damage,
+		units(move.damage + fell) * attacker.def.power * (counter ? DAMAGE.counter : 1) * boost.damage * force,
 		ctx,
 	);
 	if (move.downed) {
@@ -1714,15 +1738,20 @@ function applyHit({ attacker, victim, move, point }: Contact, counter: boolean, 
 	// A full-power strike knocks them off their feet, so it always lifts them a little.
 	const kbU = (boost.full ? Math.max(move.knockback[1], 5) : move.knockback[1]) / victim.def.weight;
 	const airborne = !victim.grounded || victim.action.kind === "launched";
+	// (The later blows of one that lands several times are the same strike, still landing.)
+	const first = attacker.action.hits === 1;
+	const spent = first && victim.comboBy.includes(move.id);
+	if (first) victim.comboBy.push(move.id);
 	let launch = Boolean(move.launch || move.knockdown) || airborne || boost.full;
 
 	if (victim.hp <= 0) {
 		victim.koed = true;
 		launch = true;
 		setAction(victim, "launched");
-		victim.vel.x = fwd.x * Math.max(kbF, 7);
-		victim.vel.z = fwd.z * Math.max(kbF, 7);
-		victim.vel.y = Math.max(kbU, 7);
+		const [along, lift] = ctx.sentOff ?? [7, 7];
+		victim.vel.x = fwd.x * Math.max(kbF, along);
+		victim.vel.z = fwd.z * Math.max(kbF, along);
+		victim.vel.y = Math.max(kbU, lift);
 		ctx.events.push({ type: "ko", tick: ctx.tick, victim: victim.index, winner: attacker.index });
 	} else if (launch) {
 		setAction(victim, "launched");
@@ -1730,6 +1759,7 @@ function applyHit({ attacker, victim, move, point }: Contact, counter: boolean, 
 		victim.vel.z = fwd.z * kbF;
 		if (move.pins) victim.action.pinned = true;
 		if (move.spike) victim.vel.y = kbU;
+		else if (airborne && spent) victim.vel.y = Math.min(victim.vel.y, 0);
 		else victim.vel.y = airborne ? Math.max(kbU, 5) * JUGGLE_DECAY ** victim.juggles : kbU;
 		if (airborne) victim.juggles++;
 	} else {
@@ -1780,6 +1810,7 @@ function applyHit({ attacker, victim, move, point }: Contact, counter: boolean, 
 		point,
 		strength,
 		runUp: attacker.action.runUp,
+		force: force < 1 ? force : undefined,
 		ender: (move.cancels ?? []).every((c) => !hasMove(attacker.def.moveset, c.to)),
 	});
 }
@@ -1832,6 +1863,7 @@ function keepDown(
 		comboDamage: victim.comboDamage,
 		point,
 		strength,
+		force: attacker.action.force === 1 ? undefined : attacker.action.force,
 		ender: true,
 	});
 }
@@ -1852,6 +1884,7 @@ export function hurt(
 	if (tooSoon(ctx)) dealt = Math.min(dealt, Math.max(0, v.hp - 1));
 	v.hp = Math.max(0, v.hp - dealt);
 	v.comboHits++;
+	v.worn++;
 	v.comboDamage += dealt;
 	v.lastHitTick = ctx.tick;
 	return dealt;
@@ -1899,7 +1932,9 @@ export function endTick(f: FighterState, ctx: CombatContext): void {
 		f.comboHits = 0;
 		f.comboDamage = 0;
 		f.juggles = 0;
+		if (f.comboBy.length > 0) f.comboBy = [];
 		f.turnTried = false;
+		if (f.action.kind === "knockdown" || ctx.tick - f.lastHitTick >= FLOW.breath) f.worn = 0;
 	}
 }
 

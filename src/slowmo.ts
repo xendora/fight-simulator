@@ -90,9 +90,12 @@ export class SlowMotion {
 	beats = 0;
 	last: Beat | null = null;
 
+	/** How fast everything goes besides (a movie's beat can be slower than life: see `Beat.pace`). */
+	pace = 1;
+
 	/** How fast the game's clock runs right now: 1, or less in slow motion. */
 	get scale(): number {
-		return this.left > 0 ? this.slow : 1;
+		return (this.left > 0 ? this.slow : 1) * this.pace;
 	}
 
 	/** Real time passing. */
@@ -106,6 +109,7 @@ export class SlowMotion {
 		this.left = 0;
 		this.rest = 0;
 		this.weight = 0;
+		this.pace = 1;
 	}
 
 	/** A knockout: the long slow motion, which nothing interrupts. */

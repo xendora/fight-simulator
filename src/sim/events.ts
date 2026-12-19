@@ -29,7 +29,8 @@ export type SimEvent =
 				| "tear"
 				| "clap"
 				| "debris"
-				| "collapse";
+				| "collapse"
+				| "shade";
 			damage: number;
 			counter: boolean;
 			launch: boolean;
@@ -38,6 +39,8 @@ export type SimEvent =
 			comboDamage: number;
 			/** Struck off a sprint: how much of the longest run it had behind it, 0 to 1 (see SPRINT). */
 			runUp?: number;
+			/** A strike landed too often lately: the share of its damage it did (left out: all of it; see DAMAGE.stale). */
+			force?: number;
 			/** A strike that ends its string: nothing follows it that its fighter has (see MoveDef.only). */
 			ender?: boolean;
 			/** It left them dazed on their feet (a clinch headbutt: see CLINCH). */
@@ -51,7 +54,7 @@ export type SimEvent =
 			tick: number;
 			attacker: 0 | 1;
 			victim: 0 | 1;
-			move: MoveId | "stomp" | "thrownProp" | "explosion" | "tear" | "clap" | "debris" | "collapse";
+			move: MoveId | "stomp" | "thrownProp" | "explosion" | "tear" | "clap" | "debris" | "collapse" | "shade";
 			point: Vec3;
 			strength: number;
 	  }
@@ -158,6 +161,8 @@ export type SimEvent =
 	| { type: "guardBreak"; tick: number; attacker: 0 | 1; victim: 0 | 1; point: Vec3 }
 	/** A bystander killed by the fight: who (their place in the crowd), and where they lie (the middle of them). */
 	| { type: "bystanderDown"; tick: number; who: number; point: Vec3 }
+	/** A shade (see `Crowd.summon`) rose out of the dust, was struck down, or went back to it: which, and where. */
+	| { type: "shade"; tick: number; who: number; how: "rise" | "hit" | "gone"; point: Vec3 }
 	/** A combo of two or more hits ended; the bonus is extra damage it dealt for being a combo. */
 	| {
 			type: "comboEnd";

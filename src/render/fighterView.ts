@@ -2,12 +2,13 @@ import * as THREE from "three/webgpu";
 import { Animator } from "../anim/animator";
 import { Cape, capeInputs, newCapeInputs } from "../anim/cape";
 import type { Clearance } from "../anim/clearance";
+import { Ease } from "../anim/ease";
 import { strikingLimb } from "../anim/moveAnims";
 import type { Pose } from "../anim/pose";
 import { limpFrame, Ragdoll } from "../anim/ragdoll";
 import { newJoints } from "../anim/skeleton";
 import type { Terrain } from "../anim/terrain";
-import { bodyScale } from "../content/fighters";
+import { bodyScale, type HeroLook } from "../content/fighters";
 import type { MoveId } from "../content/moves";
 import { CHARGE, CLAP, STOMP } from "../content/power";
 import { type FighterState, fullJumpTicks } from "../sim/fighter";
@@ -31,7 +32,11 @@ const ATTACH_OUT = 10;
 /** A generated hero, posed each frame from the fighter's simulation state. */
 export class FighterView {
 	readonly rig: HeroRig;
+	/** Their colours. */
+	readonly look: HeroLook;
 	animator = new Animator();
+	/** Standing at ease, when a movie has them so. */
+	readonly ease = new Ease();
 	private readonly stars = new StunStars();
 	private readonly glow: ChargeGlow;
 	private readonly glowAt = new THREE.Vector3();
@@ -64,6 +69,7 @@ export class FighterView {
 	private readonly vc = new THREE.Vector3();
 
 	constructor(state: Readonly<FighterState>) {
+		this.look = state.def.look;
 		this.rig = new HeroRig(state.def.look);
 		this.bulk = state.def.look.bulk;
 		this.rig.root.name = state.def.name;
@@ -100,7 +106,7 @@ export class FighterView {
 	 * A blow landed on them: it shows. The wound is where the blow hit (by
 	 * its height) on the side it came from, bigger for a harder one.
 	 */
-	injure(state: Readonly<FighterState>, damage: number): void {
+	injure(state: Readonly<FighterState>, damage: number, marked = true): void {
 		const hit = state.lastHit;
 		if (!hit || damage <= 0) return;
 		// The way to whoever struck is back along the blow, turned into the body's own frame.
@@ -108,7 +114,7 @@ export class FighterView {
 		const s = Math.sin(state.facing);
 		const fromX = -hit.dirX * c + hit.dirZ * s;
 		const fromZ = -hit.dirX * s - hit.dirZ * c;
-		this.rig.wound(hit.height / bodyScale(state.def), fromX, fromZ, damage);
+		if (marked) this.rig.wound(hit.height / bodyScale(state.def), fromX, fromZ, damage);
 		// The suit wears it too: dust, scuffs and blood, more the more they've taken.
 		this.rig.grime += (damage / state.def.maxHp) * GRIME_PER_HEALTH;
 	}
@@ -119,6 +125,7 @@ export class FighterView {
 	 */
 	reset(state: Readonly<FighterState>): void {
 		this.animator = new Animator();
+		this.ease.set(0);
 		this.pose = null;
 		this.ragdoll = null;
 		this.tow = null;
@@ -129,6 +136,7 @@ export class FighterView {
 		this.rig.flash(0);
 		this.rig.clearWounds();
 		this.rig.grime = 0;
+		this.rig.light(0, 0);
 		this.joints.settled = false;
 		this.shift.x = 0;
 		this.shift.y = 0;
@@ -165,6 +173,12 @@ export class FighterView {
 
 		this.frameDt = dt;
 		if (state.koed && !this.ragdoll && this.pose) this.goLimp(state);
+		else if (!state.koed && this.ragdoll) {
+			// (Up again, as a movie can have him: see `Sim.revive`.)
+			this.ragdoll = null;
+			this.tow = null;
+			this.joints.settled = false;
+		}
 		if (this.ragdoll) {
 			// The limp body is worked out in keepClear(); the simulation only tows it while it's still on the move.
 			const moving = state.action.kind === "launched" || Math.hypot(state.vel.x, state.vel.z) > 0.6;
@@ -176,7 +190,9 @@ export class FighterView {
 			this.rig.flash(state.hitStop > 0 ? sting.bodyFlash : 0, sting.bodyFlashColor);
 			return;
 		}
-		const pose = this.animator.update(state, alpha, dt);
+		const able = state.action.kind === "free" && state.grounded && state.jumpCharge <= 0;
+		const speed = Math.hypot(state.vel.x, state.vel.z);
+		const pose = this.ease.apply(this.animator.update(state, alpha, dt), able, speed, dt);
 		this.pose = pose;
 		this.rig.apply(pose);
 		this.stars.update(state.action.kind === "stunned" && look().overlays.stunStars, pose.hip[1] + 0.78, dt);

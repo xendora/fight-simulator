@@ -1,15 +1,16 @@
 import * as THREE from "three/webgpu";
 import { Blood } from "../anim/blood";
 import { Clearance } from "../anim/clearance";
-import { Terrain } from "../anim/terrain";
+import { TERRAIN, Terrain } from "../anim/terrain";
 import { WallDents } from "../anim/wallDents";
-import { footprints, isCity } from "../content/city";
+import { type CityDef, footprints, isCity } from "../content/city";
 import { strengthOf } from "../content/damage";
 import { type FighterDef, fighterHeight, KNOCKOUT_SMEAR, type Smear } from "../content/fighters";
 import { PLUMMET } from "../content/grabs";
 import { BLOW_LIGHT, HEAT } from "../content/heat";
 import { MOVES, type MoveId } from "../content/moves";
 import { PROP_SPECS } from "../content/props";
+import type { Show } from "../content/scenes";
 import { heatOver } from "../heat";
 import { activeHitbox, dashing } from "../sim/combat";
 import type { Crowd } from "../sim/crowd";
@@ -20,6 +21,7 @@ import type { Sim } from "../sim/sim";
 import type { Vec3 } from "../sim/vec";
 import { HIT_SLOWMO } from "../slowmo";
 import { buildArena, disposeTree } from "./arenaView";
+import { Blades } from "./blades";
 import { BloodView } from "./bloodView";
 import { BlowLight } from "./blowLight";
 import { glassTextures } from "./carModel";
@@ -32,8 +34,9 @@ import { EJECTA, Ejecta } from "./ejecta";
 import { CHASE, FightCamera, type Obstacle } from "./fightCamera";
 import { FighterView } from "./fighterView";
 import { Grade } from "./grade";
+import { setRim } from "./heroRig";
 import { type Blow, driven, heft, IMPACTS, Impact, NOT_BLOWS } from "./impact";
-import { look, muted } from "./look";
+import { type LightName, lightNamed, look, muted } from "./look";
 import { INKS } from "./outline";
 import { PhysicsDebugView } from "./physicsDebugView";
 import { PropView } from "./propView";
@@ -41,6 +44,7 @@ import { QUALITIES, type Quality } from "./quality";
 import { Shockwaves } from "./shockwave";
 import { fogNode, Sky } from "./sky";
 import { Trails } from "./trails";
+import { Rain, StreetLamps, WEATHER, weatherOf } from "./weather";
 
 export interface GameViewOptions {
 	/** Use the WebGL2 backend even where WebGPU is available. */
@@ -69,6 +73,8 @@ export class GameView {
 	/** What in the street the director keeps in front of or looks over (cars, crates, bystanders), this frame. */
 	private readonly blockers: Blocker[] = [];
 	private readonly heads = [new THREE.Vector3(), new THREE.Vector3()];
+	private readonly fists = [new THREE.Vector3(), new THREE.Vector3()];
+	private readonly gazes = [new THREE.Vector3(), new THREE.Vector3()];
 	private blockerCount = 0;
 	/** Which fighter the camera behind the player stays with (the player's: the first, except in cinematic mode). */
 	follow: 0 | 1 = 0;
@@ -76,6 +82,13 @@ export class GameView {
 	readonly effects = new Effects();
 	/** The smear of a hard-thrown fist or foot. */
 	private readonly trails = new Trails(2);
+	/** The blades a movie puts in their hands, and what else it has seen on them (see `Show`). */
+	readonly blades = new Blades();
+	private shown: Required<Show> | null = null;
+	/** No wounds drawn on them (see `Scene.unmarked`). */
+	unmarked = false;
+	/** Stones jump round an aura: seconds till they next do. */
+	private hopIn = 0;
 	/** Thunderclaps' shockwaves (pooled, like the rest). */
 	private readonly shockwaves = new Shockwaves();
 	/** Wireframe spheres showing strikes' active hitboxes. */
@@ -89,6 +102,12 @@ export class GameView {
 	private readonly cameraObstacles: Obstacle[] = [];
 	private city: CityView | null = null;
 	private props: PropView | null = null;
+	/** Every city (or plain) drawn so far, by name: going back to one only puts it back as it was. */
+	private readonly places = new Map<string, Place>();
+	/** The light it's all seen in (null: the look's own), and what there is to change it by. */
+	private lit: LightName | null = null;
+	private readonly fill: THREE.HemisphereLight;
+	private fog: ReturnType<typeof fogNode> = null;
 	/** Blood spilled this fight: drops in the air, stains on the ground. */
 	private readonly blood = new Blood();
 	private readonly bloodView = new BloodView(this.blood);
@@ -102,6 +121,12 @@ export class GameView {
 	heat = 0;
 	/** The light a blow throws on the ground late in a fight (in a look that has it). */
 	private readonly blowLight = look().blowLight ? new BlowLight() : null;
+	/** Falling rain, shown when the light has it. */
+	private readonly rain = new Rain();
+	/** The light the street lamps nearest the fight throw on it (in a look with a blow's light: by night). */
+	private readonly streetLamps = look().blowLight ? new StreetLamps() : null;
+	/** The light's lamps, wet and rain (see `setLight`). */
+	private weather = weatherOf(look());
 	private readonly debrisColor = new THREE.Color();
 	/** The height of what each fighter last stood on (blood from a blow in mid-air falls to it). */
 	private readonly stoodOn = [0, 0];
@@ -155,7 +180,8 @@ export class GameView {
 		this.scene.background = new THREE.Color(lk.sky.horizon);
 		this.scene.fog = new THREE.Fog(lk.sky.horizon, lk.fog.near, lk.fog.far);
 
-		this.scene.add(new THREE.HemisphereLight(lk.fill.sky, lk.fill.ground, lk.fill.intensity));
+		this.fill = new THREE.HemisphereLight(lk.fill.sky, lk.fill.ground, lk.fill.intensity);
+		this.scene.add(this.fill);
 		const sun = new THREE.DirectionalLight(lk.sun.color, lk.sun.intensity);
 		sun.position.set(...lk.sun.from);
 		sun.castShadow = true;
@@ -170,9 +196,12 @@ export class GameView {
 		sun.shadow.bias = -0.0005;
 		this.scene.add(sun);
 		this.sun = sun;
+		setRim(lk.rim.strength);
 		if (this.blowLight) this.scene.add(this.blowLight.light);
+		if (this.streetLamps) this.scene.add(...this.streetLamps.lights);
+		this.scene.add(this.rain.mesh);
 		this.scene.add(this.physicsDebug.lines);
-		this.scene.add(this.effects.group, this.shockwaves.group, this.trails.group);
+		this.scene.add(this.effects.group, this.shockwaves.group, this.trails.group, this.blades.group);
 		this.scene.add(this.crowdView.group);
 		this.marker.name = "opponent marker";
 		this.marker.renderOrder = 999;
@@ -221,7 +250,8 @@ export class GameView {
 			view.scene.environmentIntensity = lk.environment;
 		}
 		const haze = fogNode(lk);
-		if (haze) view.scene.fogNode = haze;
+		view.fog = haze;
+		if (haze) view.scene.fogNode = haze.node;
 		if (lk.grade) view.grade = new Grade(renderer, view.scene, view.camera, lk.grade);
 		view.setQuality(options.quality ?? QUALITIES.high);
 		view.resize(container.clientWidth, container.clientHeight);
@@ -239,6 +269,7 @@ export class GameView {
 		this.effects.warmUp(this.fightCamera.target);
 		this.effects.update(0, this.camera);
 		this.shockwaves.showExtras(true);
+		this.blades.showExtras(true);
 		this.trails.showExtras(
 			true,
 			new THREE.Vector3(this.fightCamera.target.x, this.fightCamera.target.y, this.fightCamera.target.z),
@@ -248,6 +279,7 @@ export class GameView {
 		this.city?.ground?.showExtras(true);
 		this.city?.wallView?.showExtras(true);
 		this.crowdView.showExtras(true);
+		this.rain.warm(true);
 		for (const m of this.hitboxes) m.visible = true;
 		this.marker.visible = true;
 		const culled: THREE.Object3D[] = [];
@@ -275,12 +307,14 @@ export class GameView {
 		this.effects.clear();
 		this.trails.clear();
 		this.shockwaves.showExtras(false);
+		this.blades.showExtras(false);
 		this.trails.showExtras(false);
 		for (const f of this.fighters) f.showExtras(false);
 		this.props?.showExtras(false);
 		this.city?.ground?.showExtras(false);
 		this.city?.wallView?.showExtras(false);
 		this.crowdView.showExtras(false);
+		this.rain.warm(false);
 		for (const m of this.hitboxes) m.visible = false;
 		this.marker.visible = false;
 	}
@@ -344,13 +378,17 @@ export class GameView {
 		this.stir(events, sim);
 		this.scatter(events, sim);
 		this.shockwaves.handle(events);
+		const steel = this.blades.crossed;
 		for (const e of events) {
+			// (Blades out, what meets is steel.)
+			if (steel && (e.type === "clash" || e.type === "parry" || e.type === "block"))
+				this.effects.steel(e.point, e.strength);
 			// Every blow that hurts draws blood, by how much it hurt, and leaves its mark on them.
 			if (e.type === "hit" && e.damage > 0) {
 				const victim = sim.fighters[e.victim];
 				const hit = victim.lastHit;
 				this.blood.spill(e.point, hit?.dirX ?? 0, hit?.dirZ ?? 0, e.damage, this.stoodOn[e.victim] ?? 0);
-				this.fighters[e.victim]?.injure(victim, e.damage);
+				this.fighters[e.victim]?.injure(victim, e.damage, !this.unmarked);
 			}
 			// A bystander killed: blood thrown up as they land, and the pool they lie in.
 			if (e.type === "bystanderDown") {
@@ -807,10 +845,15 @@ export class GameView {
 	 * Draw a (new) fight. The city, its props and the heroes are built once
 	 * and kept: a new round in the same place only puts them back as they
 	 * were, which is far quicker than making them again.
+	 *
+	 * @param sameFight the fight that was in view goes on, played again (a
+	 * knockout's clip: see movie/clip.ts): the camera behind the player is
+	 * left as it was, to carry on from there once it's back.
 	 */
-	setSim(sim: Sim): void {
+	setSim(sim: Sim, sameFight = false): void {
 		this.debris.reset();
 		const city = isCity(sim.arena) && sim.destruction ? sim.arena : null;
+		if (city) this.goTo(city);
 		if (city && sim.destruction && this.city?.fits(city)) {
 			this.city.rebind(sim.destruction);
 			this.terrain?.reset();
@@ -818,18 +861,24 @@ export class GameView {
 			if (sim.props && this.props?.fits(sim.props)) this.props.rebind(sim.props);
 			else this.setProps(sim);
 		} else {
+			// (Another city of the same name, so not one to go back to: this one is in its place.)
 			if (this.arena) {
 				this.scene.remove(this.arena);
 				disposeTree(this.arena);
 			}
 			this.props = null;
-			this.terrain = city ? new Terrain(city.halfSize, footprints(city.structures)) : null;
-			this.walls = city
-				? new WallDents(
-						city.blocks.filter((b) => b.kind === "wall"),
-						city.halfSize,
-					)
+			const open = city?.open;
+			this.terrain = city
+				? new Terrain(open?.dug ?? city.halfSize, footprints(city.structures), open?.cell ?? TERRAIN.cell)
 				: null;
+			// (Out on the plain, what holds the fight in isn't there to be seen, or dented.)
+			this.walls =
+				city && !open
+					? new WallDents(
+							city.blocks.filter((b) => b.kind === "wall"),
+							city.halfSize,
+						)
+					: null;
 			this.city = city && sim.destruction ? new CityView(city, sim.destruction, this.terrain, this.walls) : null;
 			if (this.city) {
 				// A window in brickwork broken: its glass, out of the wall away from the building, falling to the street.
@@ -840,10 +889,22 @@ export class GameView {
 					glass.setHex(look().shading === "pbr" ? 0x7c8f92 : 0x9fd0e0);
 					this.debris.burst(at, dir, 12, 3.5, 0.06, glass, 1);
 				};
+				// A chunk gone to dust (see SMASH.rubble): its grit and a few chips fall where it was, the colour of
+				// its wall. (So a wall coming down leaves a spread of fine stuff about its rubble, as one does.)
+				const dust = new THREE.Color();
+				const still = { x: 0, y: 0, z: 0 };
+				this.city.onDust = (at, half) => {
+					// (By how much there was of it: a piece of wall, a metre square and half a metre thick, is half a cubic metre.)
+					const much = Math.min(1.6, (8 * half.x * half.y * half.z) / 0.5);
+					const color = this.city?.colorAt(at, dust) ?? dust.setHex(muted(0x9a968f));
+					this.debris.burst(at, still, Math.round(2 + 7 * much), 1.4, 0.12, color);
+					this.debris.burst(at, still, Math.round(2 + 6 * much), 1.1, 0.05, color.multiplyScalar(1.15));
+				};
 			}
 			this.arena = this.city ? this.city.group : buildArena(sim.arena);
 			this.setProps(sim);
 			this.scene.add(this.arena);
+			if (city) this.places.set(city.name, this.place(city.name));
 		}
 
 		// Heroes are kept by name and colours (a suit, a named opponent), so a rematch (or the other side of the
@@ -891,6 +952,9 @@ export class GameView {
 		}
 		// The street's people are the simulation's: this only draws them.
 		this.crowd = sim.crowd;
+		// (Shades are called up by the second of the two: they take after them.)
+		const dark = sim.fighters[1].def.look;
+		this.crowdView.shadeOf = look().shading === "pbr" ? (dark.gritty?.primary ?? dark.primary) : dark.primary;
 		this.crowdView.bind(
 			this.crowd,
 			sim.fighters.map((f) => ({ name: f.def.name, primary: f.def.look.primary, accent: f.def.look.accent })),
@@ -902,15 +966,89 @@ export class GameView {
 		this.fightCamera.sight = walls ? (from, to) => walls.clearTo(from, to) : null;
 		this.director.sight = this.fightCamera.sight;
 		this.director.blocked = (from, to) => blockedAlong(from, to, this.blockers, this.blockerCount);
-		this.fightCamera.snap();
+		if (!sameFight) this.fightCamera.snap();
 		const opponent = sim.fighters[1 - this.follow];
 		if (opponent) (this.marker.material as THREE.MeshBasicMaterial).color.setHex(opponent.def.look.accent);
 		this.marker.visible = false;
 		this.effects.clear();
 		this.trails.clear();
 		this.shockwaves.clear();
+		this.shown = null;
+		this.blades.clear();
 		this.impact.reset();
 		this.grade?.struck(null);
+	}
+
+	/** What is drawn of the place the fight is in now. */
+	private place(name: string): Place {
+		const { arena, city, props, terrain, walls } = this;
+		return { name, arena, city, props, terrain, walls };
+	}
+
+	/**
+	 * Somewhere else than the last fight was: that is put away as it is, and
+	 * the one wanted got out again, if it has been drawn before.
+	 */
+	private goTo(city: CityDef): void {
+		const here = [...this.places.values()].find((p) => p.city !== null && p.city === this.city);
+		if (here?.name === city.name) return;
+		if (here) {
+			// (The props are made again now and then: as they are.)
+			here.props = this.props;
+			if (this.arena) this.scene.remove(this.arena);
+		}
+		const there = this.places.get(city.name);
+		if (!here && !there) return;
+		this.arena = there?.arena ?? null;
+		this.city = there?.city ?? null;
+		this.props = there?.props ?? null;
+		this.terrain = there?.terrain ?? null;
+		this.walls = there?.walls ?? null;
+		if (this.arena) this.scene.add(this.arena);
+	}
+
+	/** Has this place been drawn before (so there's nothing to warm up for it)? */
+	knows(place: string): boolean {
+		return this.places.has(place);
+	}
+
+	/**
+	 * See it all in another light (null: the look's own). Only numbers change,
+	 * and the sky's light is rendered again where it was, so nothing is built
+	 * for it; but it takes tens of milliseconds, so never in a fight.
+	 */
+	setLight(name: LightName | null): void {
+		if (name === this.lit) return;
+		this.lit = name;
+		const l = lightNamed(name);
+		(this.scene.background as THREE.Color).setHex(l.sky.horizon);
+		const fog = this.scene.fog as THREE.Fog;
+		fog.color.setHex(l.sky.horizon);
+		fog.near = l.fog.near;
+		fog.far = l.fog.far;
+		this.fog?.relight(l);
+		this.fill.color.setHex(l.fill.sky);
+		this.fill.groundColor.setHex(l.fill.ground);
+		this.fill.intensity = l.fill.intensity;
+		this.sun.color.setHex(l.sun.color);
+		this.sun.intensity = l.sun.intensity;
+		this.sun.position.set(...l.sun.from);
+		setRim(l.edge ?? look().rim.strength);
+		this.renderer.toneMappingExposure = look().exposure * (l.exposure ?? 1);
+		// The lamps lit, the street wet, rain: uniforms every material that shows them shares.
+		this.weather = weatherOf(l);
+		WEATHER.lamps.value = this.weather.lamps;
+		WEATHER.wet.value = this.weather.wet;
+		// (Rain shows as light catches it: dimmer by night.)
+		this.rain.set(this.weather.rain, Math.min(1, (l.fill.intensity + 0.3 * l.sun.intensity) / 1.8));
+		this.streetLamps?.set(this.weather.lamps);
+		for (const place of this.places.values()) place.props?.lamps(this.weather.lamps);
+		this.props?.lamps(this.weather.lamps);
+		if (this.sky) {
+			this.sky.relight(l);
+			this.scene.environment = this.sky.environment(this.renderer);
+			this.scene.environmentIntensity = l.environment;
+		}
 	}
 
 	/**
@@ -939,6 +1077,7 @@ export class GameView {
 			disposeTree(this.props.group);
 		}
 		this.props = sim.props ? new PropView(sim.props) : null;
+		this.props?.lamps(this.weather.lamps);
 		if (this.props) this.arena?.add(this.props.group);
 	}
 
@@ -954,6 +1093,7 @@ export class GameView {
 			sun.shadow.map?.setSize(q.shadowMap, q.shadowMap);
 		}
 		for (const ink of INKS) ink.visible = q.outlines;
+		this.rain.setShare(q.rain);
 		const grading = look().grade;
 		if (grading) this.grade?.setQuality(q.name !== "low", grading.grain);
 	}
@@ -998,12 +1138,23 @@ export class GameView {
 	/**
 	 * @param dt game seconds this frame (0 while paused): drives animation and effects
 	 * @param realDt wall-clock seconds: drives the camera, so it still settles while paused
+	 * @param draw send the picture to the graphics card. Without it everything moves on as drawn, and nothing is
+	 * drawn: a clip's frames before it starts (see movie/clip.ts).
 	 */
-	render(sim: Sim, alpha: number, dt: number, realDt: number, showPhysics: boolean, showHitboxes = false): void {
+	render(
+		sim: Sim,
+		alpha: number,
+		dt: number,
+		realDt: number,
+		showPhysics: boolean,
+		showHitboxes = false,
+		draw = true,
+	): void {
 		const t0 = performance.now();
 		this.letGo(sim, realDt);
 		// (The biggest blows are held still to be seen: the shake waits. And no numbers over any of them till the colour's back.)
 		const { still, drained } = this.impact;
+		this.radiate(sim, dt);
 		this.effects.clearView(drained >= 1, still);
 		this.effects.heat = this.heat;
 		this.blowLight?.update(realDt);
@@ -1074,6 +1225,13 @@ export class GameView {
 		this.city?.update(alpha, this.camera, chase ? NOBODY : chests, realDt);
 		this.mark(chase && !this.directing ? chests[1 - this.follow] : undefined, realDt);
 		this.props?.update(alpha, dt, this.terrain);
+		// The street lamps' light, where they stand now, on the fight (by night).
+		const lit = this.props && this.streetLamps ? this.props.lampsAt(this.streetLamps.heads) : 0;
+		if (this.streetLamps && this.fighters.length >= 2) {
+			const [p, q] = this.fighters.map((f) => f.root.position) as [THREE.Vector3, THREE.Vector3];
+			this.streetLamps.update(lit, (p.x + q.x) / 2, (p.z + q.z) / 2);
+		}
+		this.rain.update(dt, this.directing ? 0 : this.fightCamera.under);
 		// (A movie's camera is wherever the shot wants it, and shaken as it comes.)
 		this.effects.near = this.directing ? 1 : Math.min(1, Math.max(0.5, this.fightCamera.distance / CHASE.minDistance));
 		this.effects.update(dt, this.camera);
@@ -1085,6 +1243,13 @@ export class GameView {
 			sim.fighters,
 			this.camera,
 			this.heat,
+		);
+		this.blades.update(
+			dt,
+			this.fighters.map((f) => f.rig),
+			sim.fighters,
+			this.clearance,
+			terrain ? (x, z) => terrain.heightAt(x, z) : () => 0,
 		);
 		for (const [i, f] of sim.fighters.entries()) {
 			const mesh = this.hitboxes[i] as THREE.Mesh;
@@ -1103,13 +1268,46 @@ export class GameView {
 		const t3 = performance.now();
 		this.sky?.follow(this.camera);
 		this.grade?.step(dt);
-		if (this.grade) this.grade.render();
-		else this.renderer.render(this.scene, this.camera);
+		if (draw && this.grade) this.grade.render();
+		else if (draw) this.renderer.render(this.scene, this.camera);
 		const t = this.times;
 		t.pose = t1 - t0;
 		t.clear = t2 - t1;
 		t.world = t3 - t2;
 		t.draw = performance.now() - t3;
+	}
+
+	/** What a movie has seen on the two of them from here on (null: nothing). */
+	show(s: Readonly<Required<Show>> | null): void {
+		const was = this.shown;
+		this.shown = s ? { aura: [...s.aura], eyes: [...s.eyes], ease: [...s.ease], blade: [...s.blade] } : null;
+		for (const who of [0, 1] as const) {
+			const held = (s?.blade[who] ?? 0) > 0;
+			if (held !== (was?.blade[who] ?? 0) > 0)
+				this.blades.hold(who, held, this.fighters[1 - who]?.root.position ?? null);
+			const ease = this.fighters[who]?.ease;
+			// (Before the first blow they're found standing so.)
+			if (ease && was === null) ease.set(s?.ease[who] ?? 0);
+			else if (ease) ease.want = s?.ease[who] ?? 0;
+			const l = this.fighters[who]?.look;
+			if (l) this.fighters[who]?.rig.light(s?.eyes[who] ?? 0, l.eyes ?? l.accent);
+		}
+	}
+
+	/** The light round them, given off this frame, and the stones it lifts. */
+	private radiate(sim: Sim, dt: number): void {
+		const aura = this.shown?.aura;
+		if (!aura || dt <= 0) return;
+		this.hopIn -= dt;
+		for (const who of [0, 1] as const) {
+			const f = sim.fighters[who];
+			const root = this.fighters[who]?.root.position;
+			// (Not while a blow's held: what lands is the thing to see.)
+			if (!root || f.koed || f.hitStop > 0 || aura[who] <= 0) continue;
+			this.effects.aura(who, root, fighterHeight(f.def), f.def.look.aura ?? f.def.look.accent, aura[who], dt);
+			if (this.hopIn <= 0 && f.grounded && f.pos.y < 0.4) this.ejecta.hop(f.pos.x, f.pos.z, 1.1, 0.35 * aura[who]);
+		}
+		if (this.hopIn <= 0) this.hopIn = 0.22;
 	}
 
 	/** A movie's shot: the director frames the fighters as they're drawn, and anyone flying from a super hurl. */
@@ -1132,6 +1330,7 @@ export class GameView {
 			Object.assign(next(), { x: o.x, z: o.z, yaw: o.yaw, halfX: o.halfX, halfZ: o.halfZ, bottom: -1, top: o.top });
 		}
 		for (const p of sim.crowd?.people ?? []) {
+			// (Shades aren't got out of the way of: the camera's in among them.)
 			if (p.mood !== "walk" && p.mood !== "watch" && p.mood !== "flee") continue;
 			Object.assign(next(), { x: p.x, z: p.z, yaw: 0, halfX: 0.35, halfZ: 0.35, bottom: p.y - 0.2, top: p.y + 1.85 });
 		}
@@ -1147,12 +1346,18 @@ export class GameView {
 		const heads = this.heads;
 		f0.rig.headAt(heads[0] as THREE.Vector3);
 		f1.rig.headAt(heads[1] as THREE.Vector3);
+		f0.rig.worldPosition("fistR", this.fists[0] as THREE.Vector3);
+		f1.rig.worldPosition("fistR", this.fists[1] as THREE.Vector3);
+		const gaze = (i: 0 | 1) =>
+			sim.fighters[i].koed ? (this.fighters[i] as FighterView).rig.gazeAt(this.gazes[i] as THREE.Vector3) : null;
 		this.director.update(
 			this.camera,
 			{
 				feet: [f0.root.position, f1.root.position],
 				height: [height(0), height(1)],
 				heads: [heads[0] as THREE.Vector3, heads[1] as THREE.Vector3],
+				fists: [this.fists[0] as THREE.Vector3, this.fists[1] as THREE.Vector3],
+				gaze: [gaze(0), gaze(1)],
 				flying: [flying(0), flying(1)],
 			},
 			dt,
@@ -1212,25 +1417,39 @@ export class GameView {
 
 	/** Is every fighter's head and feet inside the frame? Used by tests and the debug readout. */
 	fightersOnScreen(sim: Sim): boolean {
+		return this.fighters.every((_, i) => this.onScreen(sim, i));
+	}
+
+	/** Is this fighter in the picture, feet and head? */
+	onScreen(sim: Sim, i: number): boolean {
+		const view = this.fighters[i];
+		const def = sim.fighters[i]?.def;
+		if (!view || !def) return false;
 		this.camera.updateMatrixWorld();
-		return this.fighters.every((view, i) => {
-			const def = sim.fighters[i]?.def;
-			if (!def) return false;
-			return [0, 2 * centreOffset(def)].every((dy) => {
-				const p = this.scratch
-					.copy(view.root.position)
-					.setY(view.root.position.y + dy)
-					.project(this.camera);
-				return Math.abs(p.x) <= 1 && Math.abs(p.y) <= 1 && p.z < 1;
-			});
+		return [0, 2 * centreOffset(def)].every((dy) => {
+			const p = this.scratch
+				.copy(view.root.position)
+				.setY(view.root.position.y + dy)
+				.project(this.camera);
+			return Math.abs(p.x) <= 1 && Math.abs(p.y) <= 1 && p.z < 1;
 		});
 	}
+}
+
+/** A place the fight has been in, as drawn. */
+interface Place {
+	name: string;
+	arena: THREE.Group | null;
+	city: CityView | null;
+	props: PropView | null;
+	terrain: Terrain | null;
+	walls: WallDents | null;
 }
 
 /** What a hero's view is kept under: their name and their colours (the same hero in another suit is another view). */
 function heroKey(def: Readonly<FighterDef>): string {
 	const l = def.look;
-	return `${def.name}:${l.primary}:${l.secondary}:${l.accent}:${l.cape?.color ?? ""}:${l.cape?.lining ?? ""}`;
+	return `${def.name}:${l.primary}:${l.secondary}:${l.accent}:${l.cape?.color ?? ""}:${l.cape?.lining ?? ""}:${l.eyes ?? ""}`;
 }
 
 /** How much of a slam's crater a strike from the ground on someone lying there digs (see `floorStrike`). */

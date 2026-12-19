@@ -23,6 +23,19 @@ const guard = pose({
 
 const tucked = { footL: [0.15, 0.45, 0.18] as P3, footR: [-0.15, 0.55, -0.08] as P3 };
 
+/**
+ * A point in the fighter's own frame (where a hitbox is) as a hand or foot target in a body turned `spin` degrees
+ * about its hips (`hip`, on the middle line, not tilted and not lifted): the skeleton turns targets with the body.
+ */
+const spun = (v: V3, spin: number, hip: P3): P3 => {
+	const t = (-spin * Math.PI) / 180;
+	const z = v[2] - hip[2];
+	return [v[0] * Math.cos(t) + z * Math.sin(t), v[1], -v[0] * Math.sin(t) + z * Math.cos(t) + hip[2]];
+};
+/** Where Long Shadow's hips are as it lands, and how far round she's turned (her back to them). */
+const SHADOW_HIP: P3 = [0, 0.9, 0.06];
+const SHADOW_SPIN = -180;
+
 /** The same pose the other way round: left for right. */
 export function mirror(p: Readonly<Pose>): Pose {
 	const flip = (v: Readonly<P3>): P3 => [-v[0], v[1], v[2]];
@@ -1101,6 +1114,115 @@ export const POSES = {
 			footR: [-0.04, 0.87, 0.5],
 			kneeL: [0, 0.5, 1],
 			kneeR: [0, 0.5, 1],
+		},
+		guard,
+	),
+	// Vesper's: let go of them, reared back with the right leg swung up straight past her head, then the heel
+	// brought down through them and into the ground, the whole of her folded over it.
+	nightfallWind: pose(
+		{
+			hip: [0, 0.94, -0.1],
+			lean: -22,
+			headPitch: 16,
+			handL: [0.36, 1.3, 0.14],
+			handR: [-0.38, 1.2, -0.14],
+			elbowL: [0.7, -0.6, -0.2],
+			elbowR: [-0.7, -0.6, -0.2],
+			footL: [0.14, 0.08, -0.04],
+			footR: [-0.06, 1.66, 0.48],
+			kneeL: [0.3, 0, 1],
+			kneeR: [0, 0.3, 1],
+		},
+		guard,
+	),
+	nightfallHit: pose(
+		{
+			hip: [0, 0.96, -0.06],
+			lift: 0.04,
+			lean: -14,
+			headPitch: 12,
+			handL: [0.36, 1.28, 0.2],
+			handR: [-0.36, 1.18, -0.08],
+			elbowL: [0.7, -0.6, -0.2],
+			elbowR: [-0.7, -0.6, -0.2],
+			footL: [0.14, 0.08, 0],
+			footR: at(hb.nightfall.hitbox.at),
+			kneeL: [0.3, 0, 1],
+			kneeR: [0, 0.4, 1],
+		},
+		guard,
+	),
+	nightfallEnd: pose(
+		{
+			hip: [0, 0.84, 0.1],
+			lean: 26,
+			headPitch: -4,
+			handL: [0.3, 1.14, 0.3],
+			handR: [-0.3, 1.06, 0.02],
+			elbowL: [0.7, -0.8, 0],
+			elbowR: [-0.7, -0.8, 0],
+			footL: [0.14, 0.08, -0.14],
+			footR: at(hb.nightfall.hitbox.to ?? hb.nightfall.hitbox.at),
+			kneeL: [0.3, 0, 1],
+			kneeR: [0, 0.2, 1],
+		},
+		guard,
+	),
+	// Off the shoulder: turned away to the right with the right knee drawn up, looking back over her shoulder at
+	// them, then the heel driven straight back into them with her body laid out the other way, and on round.
+	longShadowWind: pose(
+		{
+			spin: -150,
+			hip: [0, 0.9, 0.02],
+			lean: 18,
+			headYaw: -70,
+			headPitch: 6,
+			handL: [0.22, 1.36, 0.3],
+			handR: [-0.24, 1.3, 0.16],
+			elbowL: [0.6, -1, -0.2],
+			elbowR: [-0.6, -1, -0.2],
+			footL: [0.13, 0.08, 0.02],
+			footR: [-0.1, 0.62, 0.12],
+			kneeL: [0.3, 0, 1],
+			kneeR: [-0.1, 0.4, 1],
+		},
+		guard,
+	),
+	longShadowHit: pose(
+		{
+			spin: SHADOW_SPIN,
+			hip: SHADOW_HIP,
+			lean: 46,
+			side: 6,
+			headYaw: -60,
+			headPitch: -24,
+			handL: [0.24, 1.12, 0.42],
+			handR: [-0.28, 1.06, 0.3],
+			elbowL: [0.6, -1, 0],
+			elbowR: [-0.6, -1, 0],
+			footL: [0.13, 0.08, 0.16],
+			footR: spun(hb.longShadow.hitbox.at, SHADOW_SPIN, SHADOW_HIP),
+			kneeL: [0.3, 0, 1],
+			kneeR: [-0.2, -1, 0],
+		},
+		guard,
+	),
+	longShadowEnd: pose(
+		{
+			spin: SHADOW_SPIN - 16,
+			hip: SHADOW_HIP,
+			lean: 48,
+			side: 6,
+			headYaw: -56,
+			headPitch: -24,
+			handL: [0.24, 1.1, 0.44],
+			handR: [-0.28, 1.04, 0.32],
+			elbowL: [0.6, -1, 0],
+			elbowR: [-0.6, -1, 0],
+			footL: [0.13, 0.08, 0.18],
+			footR: spun(hb.longShadow.hitbox.to ?? hb.longShadow.hitbox.at, SHADOW_SPIN - 16, SHADOW_HIP),
+			kneeL: [0.3, 0, 1],
+			kneeR: [-0.2, -1, 0],
 		},
 		guard,
 	),

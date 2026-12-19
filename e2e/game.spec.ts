@@ -88,20 +88,37 @@ test("the keyboard moves and jumps player 1", async ({ page }) => {
 	expect(rising.p1.y).toBeGreaterThan(1);
 });
 
-test("the opponent moves and both stay in view while fighting", async ({ page }) => {
-	// Dummy mode 5: wander.
+test("the opponent moves; the camera never loses the player, and the opponent only for a moment", async ({ page }) => {
+	// Dummy mode 5: wander. Walking at it, the player pushes past it, and it gets behind them: the camera waits a
+	// beat before swinging round (CHASE.delay), and swung round against something solid (the bus shelter, here) it
+	// comes in close and looks down on the player, the opponent out of the picture for a moment. (Asking for both
+	// in view at every instant, as this once did, failed one run in six or so on just that.)
 	await page.keyboard.press("Digit5");
 	const start = await state(page);
-	let alwaysOnScreen = true;
+	const seen = () =>
+		page.evaluate(() => {
+			const app = window.__fight?.app;
+			if (!app) throw new Error("game not ready");
+			return { tick: app.sim.tick, mine: app.view.onScreen(app.sim, 0), theirs: app.view.onScreen(app.sim, 1) };
+		});
+	let lostMine = 0;
+	let away = 0;
+	let longestAway = 0;
+	let last = start.tick;
 	await page.keyboard.down("KeyW");
-	for (let i = 0; i < 6; i++) {
-		await waitTicks(page, 30);
-		alwaysOnScreen &&= (await state(page)).onScreen;
+	// (Every frame, not now and then: the player is never out of the picture at all.)
+	for (let s = await seen(); s.tick < start.tick + 180; s = await seen()) {
+		if (!s.mine) lostMine++;
+		away = s.theirs ? 0 : away + (s.tick - last);
+		longestAway = Math.max(longestAway, away);
+		last = s.tick;
 	}
 	await page.keyboard.up("KeyW");
 	const end = await state(page);
 	expect(Math.hypot(end.p2.x - start.p2.x, end.p2.z - start.p2.z)).toBeGreaterThan(0.5);
-	expect(alwaysOnScreen).toBe(true);
+	expect(lostMine).toBe(0);
+	// (Half a second at the most: the beat before it swings round, and a little.)
+	expect(longestAway).toBeLessThanOrEqual(30);
 });
 
 test("replaying the match from the start reproduces it exactly", async ({ page }) => {
@@ -181,8 +198,8 @@ test("the title screen leads into a match of rounds", async ({ page }) => {
 	await expect(page.locator("#menu").getByRole("heading", { name: /FIGHT/ })).toBeVisible();
 	expect(await page.evaluate(() => window.__fight?.app.mode)).toBe("attract");
 	await page.getByRole("button", { name: "Fight", exact: true }).click();
-	// Choose Basalt, and an easy opponent.
-	await page.getByRole("button", { name: /Basalt/ }).click();
+	// Choose Basalt (his card: with three heroes there's a row of whom to fight too), and an easy opponent.
+	await page.locator("#menu button.hero", { hasText: "Basalt" }).click();
 	await page.getByRole("button", { name: "easy" }).click();
 	await page.getByRole("button", { name: "Fight!" }).click();
 	await page.waitForFunction(() => window.__fight?.app.mode === "match" && window.__fight.app.match?.phase === "intro");
@@ -576,6 +593,9 @@ test("the camera stays behind the player, and pushing forward goes at the oppone
 });
 
 test("a super hurl sends them through the city to the far wall, cracks it, and leaves them dazed", async ({ page }) => {
+	// (Across the city, up again and a new fight: some 25 seconds on the software renderer with nothing else running,
+	// so the default 30 was lost to anything else the machine was doing.)
+	test.setTimeout(90_000);
 	// In training the meter is always full.
 	await expect(page.locator(".hud-side.p1 .hud-super")).toHaveClass(/full/);
 	await closeIn(page);
@@ -616,7 +636,10 @@ test("a super hurl sends them through the city to the far wall, cracks it, and l
 	const hit = await read();
 	expect(hit.mess.wallDents).toBeGreaterThan(0);
 	expect(hit.mess.debris).toBeGreaterThan(10);
-	expect(hit.hp).toBeLessThan(0.9);
+	// (It always costs the let-go and the wall at the end, 3 units, at the 60% of damage a fight's blows do: 7% of
+	// Basalt's health. What it goes through on the way adds more, but that's where it happens to go: once, it was
+	// 9.9% in all, and under the 10% once asked for here.)
+	expect(hit.hp).toBeLessThan(0.94);
 	// The blow that mattered slowed time for a beat.
 	expect(hit.slowed).toBeGreaterThan(0);
 	// Up again, they're dazed.
@@ -1061,6 +1084,7 @@ test("movies: the Movies menu lists the scenes, and one plays to its script with
 	await page.getByRole("button", { name: "Movies" }).click();
 	await expect(page.locator("#menu")).toContainText("Street Justice");
 	await expect(page.locator("#menu")).toContainText("Dust and Thunder");
+	await expect(page.locator("#menu")).toContainText("Ash and Gold");
 	await page.getByRole("button", { name: "Watch" }).first().click();
 	await page.waitForFunction(() => window.__fight?.app.mode === "movie" && window.__fight.app.movie !== null);
 	const read = () =>

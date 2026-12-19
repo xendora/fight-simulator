@@ -4,7 +4,7 @@ import { DAMAGE } from "../src/content/damage";
 import { heroes } from "../src/content/fighters";
 import { type ComboPath, comboPaths, MOVES, type MoveId, STARTERS } from "../src/content/moves";
 import type { SimEvent } from "../src/sim/events";
-import { type FighterState, runUp } from "../src/sim/fighter";
+import { type FighterState, runUp, setAction } from "../src/sim/fighter";
 import { Button, type InputFrame, makeInput, NEUTRAL } from "../src/sim/input";
 import { Sim } from "../src/sim/sim";
 import { cases, play, stage, tokensOf } from "./support/strings";
@@ -15,14 +15,16 @@ afterEach(() => {
 });
 
 /** Player 1 (Kestrel, unless Basalt is asked for) and the other hero, `gap` metres apart. */
-async function duel(gap = 1.2, first: "Kestrel" | "Basalt" = "Kestrel"): Promise<Sim> {
+async function duel(gap = 1.2, first: "Kestrel" | "Basalt" | "Vesper" = "Kestrel"): Promise<Sim> {
 	const arena = testArena();
 	arena.spawns = [
 		{ x: -gap / 2, y: 0, z: 0 },
 		{ x: gap / 2, y: 0, z: 0 },
 	];
-	const [kestrel, basalt] = heroes();
-	const sim = await Sim.create({ arena, fighters: first === "Kestrel" ? [kestrel, basalt] : [basalt, kestrel] });
+	// (Kestrel strikes Basalt; anyone else strikes Kestrel.)
+	const all = heroes();
+	const me = all.find((h) => h.name === first) ?? all[0];
+	const sim = await Sim.create({ arena, fighters: [me, me === all[0] ? all[1] : all[0]] });
 	sims.push(sim);
 	for (let i = 0; i < 10; i++) sim.step([NEUTRAL, NEUTRAL]);
 	sim.drainEvents();
@@ -83,7 +85,7 @@ function perform(sim: Sim, path: ComboPath, p2: () => InputFrame = () => NEUTRAL
 const of = <T extends SimEvent["type"]>(events: SimEvent[], type: T) =>
 	events.filter((e): e is Extract<SimEvent, { type: T }> => e.type === type);
 
-const HEROES = ["Kestrel", "Basalt"] as const;
+const HEROES = ["Kestrel", "Basalt", "Vesper"] as const;
 /** Each hero's strings, started standing, in the air or running: [hero, inputs, path]. */
 const strings = (context: ComboPath["context"]) =>
 	HEROES.flatMap((hero) =>
@@ -109,15 +111,13 @@ describe("move list", () => {
 		expect([...reachable].sort()).toEqual((Object.keys(MOVES) as MoveId[]).sort());
 	});
 
-	it("every move is in the list of one hero or the other, and a hero's own only in theirs", () => {
-		const [kestrel, basalt] = heroes();
-		const has = (set: typeof kestrel.moveset) => new Set(comboPaths(set).flatMap((p) => p.moves));
-		const k = has(kestrel.moveset);
-		const b = has(basalt.moveset);
-		for (const id of Object.keys(MOVES) as MoveId[]) {
-			const only = MOVES[id].only;
-			expect(k.has(id), `${id} for Kestrel`).toBe(only === undefined || only === kestrel.moveset);
-			expect(b.has(id), `${id} for Basalt`).toBe(only === undefined || only === basalt.moveset);
+	it("every move is in the list of one hero or another, and a hero's own only in theirs", () => {
+		for (const hero of heroes()) {
+			const has = new Set(comboPaths(hero.moveset).flatMap((p) => p.moves));
+			for (const id of Object.keys(MOVES) as MoveId[]) {
+				const only = MOVES[id].only;
+				expect(has.has(id), `${id} for ${hero.name}`).toBe(only === undefined || only === hero.moveset);
+			}
 		}
 		// (And no string mixes the two.)
 		for (const p of comboPaths()) {
@@ -306,6 +306,48 @@ describe("strings in detail", () => {
 		// Six hits worth 8.5 X, plus half again, is more than a combo may take: it stops at the cap.
 		expect(b.def.maxHp - b.hp).toBe(Math.round(DAMAGE.comboCap * b.def.maxHp));
 		expect(of(events, "comboEnd")[0]?.hits).toBe(6);
+	});
+});
+
+describe("keeping someone in the air", () => {
+	/** A jab at someone falling past it: how fast they're going up or down once it's landed. */
+	async function jabbed(already: readonly MoveId[]): Promise<number> {
+		const sim = await duel(1);
+		const [, them] = sim.fighters;
+		them.pos.y = 0.9;
+		them.grounded = false;
+		setAction(them, "launched");
+		them.comboHits = already.length;
+		them.comboBy = [...already];
+		for (let t = 0; t < 20; t++) {
+			sim.step([t === 0 ? makeInput(0, 0, Button.Punch) : NEUTRAL, NEUTRAL]);
+			if (of(sim.drainEvents(), "hit").some((h) => h.move === "jab")) return them.vel.y;
+		}
+		throw new Error("the jab missed");
+	}
+
+	it("takes different strikes: one that has already hit them in this combo doesn't hold them up again", async () => {
+		expect(await jabbed([])).toBeGreaterThan(3);
+		expect(await jabbed(["uppercut"])).toBeGreaterThan(3);
+		expect(await jabbed(["jab", "uppercut"])).toBeLessThanOrEqual(0);
+	});
+
+	it("and the one button can't do it: Punch, over and over, is a string and a blow or two more", async () => {
+		const sim = await duel();
+		const [me, them] = sim.fighters;
+		let most = 0;
+		for (let t = 0; t < 600; t++) {
+			const x = them.pos.x - me.pos.x;
+			const z = them.pos.z - me.pos.z;
+			const d = Math.hypot(x, z) || 1;
+			const near = d < 1.6;
+			sim.step([makeInput(near ? 0 : x / d, near ? 0 : z / d, t % 9 < 3 ? Button.Punch : 0), NEUTRAL]);
+			for (const e of of(sim.drainEvents(), "comboEnd")) most = Math.max(most, e.hits);
+			them.hp = them.def.maxHp;
+		}
+		// (Jab, cross, hook, uppercut; or rushing in, an elbow, a flurry of five and the head. It was nine and more.)
+		expect(most).toBeGreaterThan(3);
+		expect(most).toBeLessThanOrEqual(8);
 	});
 });
 

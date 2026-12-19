@@ -17,7 +17,7 @@ import { type Attacker, cases, play, stage } from "./support/strings";
 const expected = (path: ComboPath) => path.moves.flatMap((m) => Array<MoveId>(MOVES[m].hits ?? 1).fill(m));
 const label = (p: ComboPath) => p.inputs.replace(/P/g, "J");
 
-const attackers: Attacker[] = ["Kestrel", "Basalt"];
+const attackers: Attacker[] = ["Kestrel", "Basalt", "Vesper"];
 const contexts: StringContext[] = ["ground", "air", "run", "glide", "wall", "downed", "floor", "mount"];
 /** The strings this hero can play, started in this context. */
 const strings = (attacker: Attacker, context: StringContext) => {

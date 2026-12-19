@@ -40,6 +40,8 @@ export type MoveId =
 	| "stoneBrow"
 	| "twinComet"
 	| "scissorKnee"
+	| "nightfall"
+	| "longShadow"
 	| "skywardElbow"
 	| "stoop"
 	| "ricochet"
@@ -612,7 +614,10 @@ export const MOVES: Readonly<Record<MoveId, MoveDef>> = {
 		hitbox: { at: [0, 1.22, 0.55], radius: 0.36 },
 		// Still running: the shoulder carries on at a sprint through its whole active time.
 		lunge: { speed: 12, from: 0, to: 16 },
-		cancels: [{ button: "Punch", to: "ramsHead" }],
+		cancels: [
+			{ button: "Punch", to: "ramsHead" },
+			{ button: "Kick", to: "longShadow" },
+		],
 	}),
 	cometKnee: m({
 		id: "cometKnee",
@@ -653,7 +658,13 @@ export const MOVES: Readonly<Record<MoveId, MoveDef>> = {
 		knockback: [1.5, 0],
 		hitbox: { at: [0, 1.48, 0.5], radius: 0.3 },
 		lunge: { speed: 8, from: 0, to: 9 },
-		cancels: [{ button: "Punch", to: "avalanche" }],
+		// Into the hero's own, and on the other button: the hardest blows there are don't come to someone who
+		// only ever presses the one.
+		cancels: [
+			{ button: "Kick", to: "avalanche" },
+			{ button: "Kick", to: "scissorKnee" },
+			{ button: "Kick", to: "nightfall" },
+		],
 	}),
 	turningElbow: m({
 		id: "turningElbow",
@@ -786,6 +797,47 @@ export const MOVES: Readonly<Record<MoveId, MoveDef>> = {
 		hitbox: { at: [0.08, 1.3, 0.6], to: [0.08, 1.46, 0.58], radius: 0.38 },
 		lunge: { speed: 5, from: 0, to: 8 },
 		rise: { speed: 7, from: 4, to: 10 },
+	}),
+	// Vesper's: an axe kick from as high as she reaches, dropped through them into the ground.
+	nightfall: m({
+		id: "nightfall",
+		name: "Nightfall",
+		technique: "Nightfall",
+		part: "foot",
+		only: "vesper",
+		startup: 12,
+		active: 5,
+		recovery: 24,
+		damage: 2.5,
+		hitstun: 30,
+		blockstun: 18,
+		hitStop: 13,
+		knockback: [2, -6],
+		knockdown: true,
+		pins: true,
+		spike: true,
+		hitbox: { at: [0.06, 2.12, 0.84], to: [0.06, 0.86, 0.96], radius: 0.38 },
+		lunge: { speed: 3, from: 0, to: 10 },
+	}),
+	// And off a run, a spinning back kick: turned away, then the heel driven straight out at them as far as
+	// any blow there is reaches.
+	longShadow: m({
+		id: "longShadow",
+		name: "Long Shadow",
+		technique: "Long Shadow",
+		part: "foot",
+		only: "vesper",
+		startup: 11,
+		active: 5,
+		recovery: 24,
+		damage: 2.5,
+		hitstun: 30,
+		blockstun: 18,
+		hitStop: 13,
+		knockback: [16, 5],
+		launch: true,
+		hitbox: { at: [0.02, 1.18, 0.92], to: [0.02, 1.22, 1.08], radius: 0.36 },
+		lunge: { speed: 4, from: 0, to: 11 },
 	}),
 	// Off the ground: back + Punch in the air, Punch in a glide, Kick on a wall, Kick over someone lying down.
 	skywardElbow: m({

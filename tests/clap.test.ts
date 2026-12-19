@@ -369,6 +369,8 @@ describe("the shockwave and the street", () => {
 		for (let i = 0; i < d.count; i++) {
 			if (d.state(i) !== LOOSE) continue;
 			const x = d.now[i * 7] as number;
+			// (In the street in front of the hole. Some of it rolls on a long way, to where the wave is weak and a crate stands in it.)
+			if (x > -8) continue;
 			if (inFront(path, x, d.now[i * 7 + 1] as number, d.now[i * 7 + 2] as number) > 0.5) lying.push({ i, x });
 		}
 		expect(lying.length).toBeGreaterThanOrEqual(3);

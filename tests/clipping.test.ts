@@ -7,7 +7,7 @@ import { limpFrame, Ragdoll } from "../src/anim/ragdoll";
 import { newJoints, solveSkeleton } from "../src/anim/skeleton";
 import { type ArenaDef, testArena } from "../src/content/arena";
 import { cityArena } from "../src/content/city";
-import { bodyScale, heroes } from "../src/content/fighters";
+import { bodyScale, type FighterDef, heroes } from "../src/content/fighters";
 import { MOVES, totalFrames } from "../src/content/moves";
 import { TrainingDummy } from "../src/sim/ai/trainingDummy";
 import { setAction } from "../src/sim/fighter";
@@ -24,9 +24,21 @@ import type { Vec3 } from "../src/sim/vec";
  * New moves and poses are covered automatically: the fights below are two
  * attack-mode dummies using the whole move list (strings, charges, grabs,
  * throws, pounces, leg smashes, stomps, jumps, knockdowns, get-ups) in the
- * open, against a wall, in a corner and beside a block. If something isn't
- * reached by the dummies, add a scripted case here.
+ * open, against a wall, in a corner and beside a block, every hero in turn
+ * (`lineup`). If something isn't reached by the dummies, add a scripted case
+ * here.
  */
+
+/**
+ * Who fights in a scene's fight with this seed: the first two heroes with the first seed, and after that the third
+ * against one or the other of them (by the scene, `at`, as well), so that each hero's own moves and build are seen
+ * in every kind of place.
+ */
+function lineup(seed: number, at: number): [FighterDef, FighterDef] {
+	const [kestrel, basalt, vesper] = heroes() as [FighterDef, FighterDef, FighterDef];
+	if (seed === 1) return [kestrel, basalt];
+	return (seed + at) % 2 === 0 ? [vesper, kestrel] : [basalt, vesper];
+}
 
 /** The drawing lifts the body by the character controller's skin; keep in step with render/fighterView.ts. */
 const SKIN = 0.02;
@@ -174,8 +186,9 @@ describe("no clipping", () => {
 			// street it is one of the fights above): more of them, so there's enough of it.
 			const home = where.includes("the apartments") ? (cityArena().structures[1]?.inside?.space ?? null) : null;
 			let indoors = 0;
+			const at = places.findIndex((p) => p[0] === where);
 			for (const seed of home ? [1, 2, 3, 4, 5, 6] : [1, 2]) {
-				const sim = await Sim.create({ arena, seed, rules: { freeSuper: true } });
+				const sim = await Sim.create({ arena, seed, rules: { freeSuper: true }, fighters: lineup(seed, at) });
 				prepare(where, sim);
 				// Buildings count as solid while intact, and stop counting as they break.
 				const clearance = new Clearance(arena, sim.destruction ?? undefined, sim.props ?? undefined);
@@ -284,8 +297,9 @@ describe("no clipping", () => {
 			];
 			const problems: string[] = [];
 			let knockouts = 0;
+			const at = places.findIndex((p) => p[0] === where);
 			for (const seed of [1, 2, 3]) {
-				const sim = await Sim.create({ arena, seed, rules: { freeSuper: true } });
+				const sim = await Sim.create({ arena, seed, rules: { freeSuper: true }, fighters: lineup(seed, at) });
 				prepare(where, sim);
 				const clearance = new Clearance(arena, sim.destruction ?? undefined, sim.props ?? undefined);
 				const dummies = [new TrainingDummy(seed * 7, sim), new TrainingDummy(seed * 13, sim)];

@@ -37,9 +37,9 @@ const MOVESETS: readonly (Moveset | undefined)[] = [
 ];
 
 /**
- * Every string that is full for some hero, in the move list's order. (A
- * string one hero ends where the other goes on, like Ram's Head before
- * Basalt's Avalanche, is in it as well as the longer one.)
+ * Every string that is full for some hero, in the move list's order. (Two
+ * heroes' own can be on the same presses: Ram's Head, then Kick, is Basalt's
+ * Avalanche and Kestrel's Scissor Knee. Both are in it.)
  */
 export const FULL_STRINGS: readonly ComboPath[] = (() => {
 	const full = new Set(MOVESETS.flatMap((set) => fullStrings(set).map((p) => p.inputs)));
@@ -54,7 +54,7 @@ export function fullStringsFor(set?: Moveset): readonly ComboPath[] {
 	let out = FULL_FOR.get(set);
 	if (!out) {
 		const full = new Set(fullStrings(set).map((p) => p.inputs));
-		out = FULL_STRINGS.filter((p) => full.has(p.inputs));
+		out = FULL_STRINGS.filter((p) => full.has(p.inputs) && (p.only === undefined || p.only === set));
 		FULL_FOR.set(set, out);
 	}
 	return out;
@@ -77,12 +77,16 @@ export function blowKind(move: string): BlowKind {
 			return "tear";
 		case "explosion":
 		case "debris":
+		case "shade":
 			return "place";
 		default:
 			// Grab finishes, the leg smash, the wall slam, the super hurl.
 			return "grab";
 	}
 }
+
+/** Done by the place (a wall they were flung into, a blast, masonry), not a blow of the side's own. */
+const byThePlace = (move: string) => move === "wallSlam" || move === "collapse" || blowKind(move) === "place";
 
 /** One round, as one side played it. */
 export interface RoundStats {
@@ -156,8 +160,11 @@ export class FightTally {
 	moveset: Moveset | undefined = undefined;
 	private best = 0;
 	private s: RoundStats = blank();
+	/** The blows it last landed, latest last (a flurry is one). */
 	private readonly lastMoves: string[] = [];
 	private lastMove = "";
+	/** The fresh blows of the combo under way (not landed lately when they landed). */
+	private readonly comboBlows = new Set<string>();
 	private lastGain = 0;
 	/** The tick style has drained up to. */
 	private drainedTo = 0;
@@ -198,6 +205,7 @@ export class FightTally {
 		this.s = blank();
 		this.lastMoves.length = 0;
 		this.lastMove = "";
+		this.comboBlows.clear();
 		this.lastGain = startTick;
 		this.drainedTo = startTick;
 		this.comboMoves = [];
@@ -248,10 +256,9 @@ export class FightTally {
 					break;
 				case "comboEnd":
 					if (e.attacker !== me) break;
-					if (e.hits >= 3) {
-						this.points(SCORE.comboHit * e.hits + 2 * e.bonus);
-						this.gain(STYLE.comboHit * e.hits, e.tick);
-					}
+					if (e.hits >= 3) this.points(SCORE.comboHit * e.hits + 2 * e.bonus);
+					if (this.comboBlows.size >= 3) this.gain(STYLE.comboBlow * this.comboBlows.size, e.tick);
+					this.comboBlows.clear();
 					break;
 				case "parry":
 					if (e.victim !== me) break;
@@ -379,13 +386,15 @@ export class FightTally {
 			s.counters++;
 			this.points(SCORE.counter);
 		}
-		// Style: a hit, more for a move not used lately, less for the same again (a multi-hit move's later hits
-		// are the same blow: they count once).
-		const again = move === this.lastMove && e.combo > 1;
-		let style = STYLE.hit;
-		if (!again && !this.lastMoves.includes(move)) style += STYLE.fresh;
-		if (again && !(def?.hits && def.hits > 1)) style += STYLE.repeat;
-		if (e.counter) style += STYLE.counter;
+		// Style: by how often it has landed this one lately (a flurry's later hits are the same blow: they count for
+		// nothing more).
+		const again = move === this.lastMove && e.combo > 1 && (def?.hits ?? 1) > 1;
+		const own = !byThePlace(move);
+		const lately = this.lastMoves.filter((m) => m === move).length;
+		let style = again ? 0 : own ? (STYLE.blow[Math.min(lately, STYLE.blow.length - 1)] ?? 0) : STYLE.place;
+		// (The same old blow earns nothing extra, however well it's timed.)
+		const stale = own && lately >= 2;
+		if (e.counter && !stale) style += STYLE.counter;
 		if (move === "thrownProp") style += STYLE.thrown;
 		if (move === "stomp") {
 			style += STYLE.stomp;
@@ -394,10 +403,12 @@ export class FightTally {
 		if (def?.technique && !again) {
 			if (!s.techniques.includes(move)) s.techniques.push(move);
 			this.points(SCORE.technique);
-			style += STYLE.technique;
+			if (lately === 0) style += STYLE.technique;
 		}
 		this.gain(style, e.tick);
-		if (!again) {
+		if (e.combo <= 1) this.comboBlows.clear();
+		if (own && lately === 0) this.comboBlows.add(move);
+		if (!again && own) {
 			this.lastMoves.push(move);
 			if (this.lastMoves.length > STYLE.window) this.lastMoves.shift();
 		}

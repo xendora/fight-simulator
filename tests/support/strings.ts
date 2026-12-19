@@ -16,7 +16,7 @@ afterEach(() => {
 	for (const s of sims.splice(0)) s.dispose();
 });
 
-export type Attacker = "Kestrel" | "Basalt";
+export type Attacker = "Kestrel" | "Basalt" | "Vesper";
 
 async function settle(sim: Sim): Promise<Sim> {
 	sims.push(sim);
@@ -25,9 +25,12 @@ async function settle(sim: Sim): Promise<Sim> {
 	return sim;
 }
 
+/** The attacker, and the next hero as who they strike (Kestrel strikes Basalt, Basalt and Vesper strike Kestrel). */
 const pair = (attacker: Attacker): [FighterDef, FighterDef] => {
-	const [kestrel, basalt] = heroes() as [FighterDef, FighterDef];
-	return attacker === "Kestrel" ? [kestrel, basalt] : [basalt, kestrel];
+	const all = heroes();
+	const me = all.find((h) => h.name === attacker) ?? all[0];
+	const them = me === all[0] ? all[1] : all[0];
+	return [me, them];
 };
 
 /** The two heroes `gap` metres apart in the plain test arena, player 1 at −x. */

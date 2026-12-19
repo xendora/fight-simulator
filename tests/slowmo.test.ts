@@ -155,7 +155,7 @@ const shown = (attacker: Attacker, context: ComboPath["context"], part = false) 
 		.filter((p) => p.context === context && p.moves.length >= 2 && whole(p, set) !== part)
 		.map((p) => [p.inputs.replace(/P/g, "J"), p] as const);
 };
-const attackers: Attacker[] = ["Kestrel", "Basalt"];
+const attackers: Attacker[] = ["Kestrel", "Basalt", "Vesper"];
 
 describe.each(attackers)("%s: every string played to its end slows time", (attacker) => {
 	it.each(shown(attacker, "ground"))("%s", async (_name, path) => {

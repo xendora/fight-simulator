@@ -69,6 +69,67 @@ describe("damage in units of X", () => {
 		expect(b.def.maxHp - b.hp).toBe(units(MOVES.jab.damage));
 	});
 
+	/** Player 1 plays each of these strings (by its buttons) with a breath between; the damage each blow does. */
+	async function landed(strings: readonly (readonly number[])[]): Promise<{ move: string; damage: number }[]> {
+		const sim = await duel();
+		const [me, them] = sim.fighters;
+		const out: { move: string; damage: number }[] = [];
+		for (const buttons of strings) {
+			them.pos.x = me.pos.x + 1.2;
+			them.hp = them.def.maxHp;
+			const events = run(sim, 100, (t) => (t % 12 === 0 ? (buttons[t / 12] ?? 0) : 0));
+			for (const h of of(events, "hit")) out.push({ move: h.move, damage: h.damage });
+		}
+		return out;
+	}
+
+	it("the same strike over and over loses its force, down to a floor; any other does all of its own", async () => {
+		const { memory, each, least } = DAMAGE.stale;
+		const P = Button.Punch;
+		const K = Button.Kick;
+		const same = await landed([[P], [P], [P], [P], [P], [P], [K], [P]]);
+		expect(same.map((h) => h.move)).toEqual(["jab", "jab", "jab", "jab", "jab", "jab", "frontKick", "jab"]);
+		const jab = (before: number) => Math.round(units(MOVES.jab.damage) * Math.max(least, 1 - each * before));
+		expect(same.map((h) => h.damage)).toEqual([
+			...[0, 1, 2, 3, 4, 5].map(jab),
+			units(MOVES.frontKick.damage),
+			// (A change of strike in between doesn't make it new.)
+			jab(6),
+		]);
+		expect(jab(5)).toBe(units(MOVES.jab.damage) * least);
+		// Once it's out of the last few, it's as good as new.
+		const others = Array.from({ length: memory }, () => [K]);
+		const forgotten = await landed([[P], ...others, [P]]);
+		expect(forgotten.at(-1)).toEqual({ move: "jab", damage: units(MOVES.jab.damage) });
+	});
+
+	it("a strike that lands several times is one strike for that", async () => {
+		const rush = async () => {
+			const sim = await duel();
+			const [me, them] = sim.fighters;
+			const hits: number[][] = [];
+			for (let n = 0; n < 2; n++) {
+				them.pos.x = me.pos.x + 1.2;
+				them.hp = them.def.maxHp;
+				const events: SimEvent[] = [];
+				for (let t = 0; t < 110; t++) {
+					sim.step([makeInput(1, 0, t === 0 || t === 12 ? Button.Punch : 0), NEUTRAL]);
+					events.push(...sim.drainEvents());
+				}
+				hits.push(
+					of(events, "hit")
+						.filter((h) => h.move === "mantisFlurry")
+						.map((h) => h.damage),
+				);
+			}
+			return hits;
+		};
+		const [first, second] = await rush();
+		const once = units(MOVES.mantisFlurry.damage);
+		expect(first).toEqual(Array(MOVES.mantisFlurry.hits).fill(once));
+		expect(second).toEqual(Array(MOVES.mantisFlurry.hits).fill(Math.round(once * (1 - DAMAGE.stale.each))));
+	});
+
 	it("a two-hit combo pays its bonus when it ends", async () => {
 		const sim = await duel();
 		const [, b] = sim.fighters;

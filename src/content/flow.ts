@@ -29,12 +29,19 @@ export const FLOW = {
 	/** How much of the hitbox's radius counts as reach when stepping in (the rest is margin). */
 	stepInOverlap: 0.6,
 	/**
-	 * The longer a combo runs, the sooner its victim recovers: each hit
-	 * already in the combo takes this share off the next one's hitstun, down
-	 * to a floor. Strings still combo; endless loops of single strikes don't.
+	 * The longer they're hit, the sooner they recover: each hit already taken
+	 * takes this share off the next one's hitstun, down to a floor. Strings
+	 * still combo; endless loops of single strikes don't.
 	 */
 	comboDecay: 0.05,
 	comboFloor: 0.5,
+	/**
+	 * And that starts again only once they've had a breath: this many frames
+	 * without being hit, or a knockdown. Out of one combo and straight into the
+	 * next, they're no less shaken off than if it had never stopped; so the
+	 * same string over and over, however fast it's pressed, has a way out of it.
+	 */
+	breath: 40,
 	/**
 	 * Lying knocked down (and no longer sliding): pressing anything after this many frames springs them up
 	 * off their back at once (see RECOVER.spring).

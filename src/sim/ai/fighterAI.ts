@@ -6,23 +6,18 @@ import {
 	type AiFinish,
 	type AiLevel,
 	type AiOption,
+	COVER,
 	DASH_IN,
 	type Difficulty,
 	EXCHANGE,
+	SHADES_HOLD,
+	SIGNATURE,
 	VARIETY,
 } from "../../content/ai";
 import type { Moveset } from "../../content/fighters";
 import { DASH, DUCK, PARRY } from "../../content/flow";
 import { CLINCH, FINISHES, HURL, LEG_SMASH } from "../../content/grabs";
-import {
-	type ComboPath,
-	comboPaths,
-	MOVES,
-	type MoveDef,
-	type MoveId,
-	STARTERS,
-	totalFrames,
-} from "../../content/moves";
+import { type ComboPath, hasMove, MOVES, type MoveDef, type MoveId, STARTERS, totalFrames } from "../../content/moves";
 import { CHARGE, CLAP, POUNCE } from "../../content/power";
 import { PROP_SPECS, THROW } from "../../content/props";
 import { dashSpeed, KNOCKDOWN, MAX_AIR_MOVES, PARRY_TAP, PARRY_WINDOW } from "../combat";
@@ -275,7 +270,6 @@ const ATTACKS: ReadonlySet<Option> = new Set<Option>([
 	"runUp",
 ]);
 
-const STRING_BY_INPUTS = new Map(comboPaths().map((p) => [p.inputs, p] as const));
 const knocksAway = (m: MoveDef) => Boolean(m.launch || m.knockdown) || m.knockback[0] >= 5;
 /** Sends them flying fast enough to go through a wall. */
 const flings = (m: MoveDef) => Boolean(m.launch) && m.knockback[0] >= 7;
@@ -316,6 +310,11 @@ const QUICK = 9;
 
 /** An opponent this much higher or lower (metres) is on another level: something to climb to, or come down from. */
 const LEVEL_GAP = 2.2;
+/**
+ * Not as far as that, but one of them up on something (a van's roof) and the other right at the foot of it: at
+ * least this much between their feet, and no more than this across, nothing either throws reaches the other.
+ */
+const STACKED = { up: 1.2, across: 1.3 } as const;
 /** Ticks after a throw before it thinks of throwing again, and before it's as keen on it as ever. */
 const THROW_REST: readonly [number, number] = [360, 840];
 
@@ -333,6 +332,22 @@ const THROW_REST: readonly [number, number] = [360, 840];
  * - It uses the place: it drives the opponent into walls and cars, and
  *   gets out of corners.
  */
+/** What it holds off from while its shades do the work (see `SHADES_HOLD`). */
+const HOLD_OFF = [
+	"string",
+	"rush",
+	"dash",
+	"approach",
+	"grab",
+	"charge",
+	"pounce",
+	"runUp",
+	"tear",
+	"jumpIn",
+	"aerial",
+	"stomp",
+] as const;
+
 export class FighterAI {
 	level: AiLevel;
 	readonly habits: Habits;
@@ -353,6 +368,10 @@ export class FighterAI {
 	private downSeen: Readonly<ActionState> | null = null;
 	/** When it last threw something (it doesn't go straight for the next thing to throw). */
 	private threwAt = -THROW_REST[1];
+	/** When it last went for its own thing (a named opponent's: see `AiLevel.signature`). */
+	private sigAt = 0;
+	/** Backing off to make room for its own thing (a hop back, not a walk). */
+	private roomFor = false;
 	/** The fire it's near: which prop, when it first was, and whether it runs from this one. */
 	private fire: { prop: number; since: number; runs: boolean } | null = null;
 	/** Its own knockdown: the one it has decided about, and the frame it gets up on (-1: it lies there). */
@@ -422,10 +441,10 @@ export class FighterAI {
 	} | null = null;
 	private aerialsShown = 0;
 	/**
-	 * What it has done lately, so as not to do the same again and again: the strings it last started
-	 * (their inputs), and the last attacks it chose. A person mixes it up; so does it (see `VARIETY`).
+	 * What it has done lately, so as not to do the same again and again: the strings it last started,
+	 * and the last attacks it chose. A person mixes it up; so does it (see `VARIETY`).
 	 */
-	private readonly lately: string[] = [];
+	private readonly lately: ComboPath[] = [];
 	/** Every move it has thrown this fight. */
 	private readonly thrown = new Set<MoveId>();
 	private readonly lastAttacks: Option[] = [];
@@ -444,8 +463,15 @@ export class FighterAI {
 	/** Its own strike turned aside: the one it has decided about, and the frame it gets a guard up on (-1: it doesn't). */
 	private asideFor: Readonly<ActionState> | null = null;
 	private guardAt = -1;
-	/** When it last turned a strike aside (one thrown before that is nothing to react to any more). */
+	/** The blow it last felt on its guard, till when it keeps that up for the next of the string, and how long they're open after the last of one (0: no answer to it). */
+	private blockedFor: Readonly<ActionState> | null = null;
+	private guardTill = -1;
+	private answerIn = 0;
+	/** Its own strike that last met one of theirs. */
+	private clashedFor: Readonly<ActionState> | null = null;
+	/** When it last turned a strike aside (one thrown before that is nothing to react to any more), and the parry it last decided what to do about. */
 	private parriedAt = -100;
+	private parriedFor: Readonly<ActionState> | null = null;
 	/** What it was doing last tick, and when it last came out of being knocked about. */
 	private wasDoing: ActionKind = "free";
 	private freedAt = -100;
@@ -583,6 +609,14 @@ export class FighterAI {
 		// Knocked about: what it can do about that.
 		const back = this.getBack(self, other);
 		if (back) return back;
+		// The last of their string blocked, and they've still to get over it: into them.
+		if (kind === "blockstun") this.feelOnGuard(self, other);
+		else if (this.answerIn > 0) {
+			const answer = this.answerBlocked(self, other, seen);
+			if (answer) return answer;
+		}
+
+		if (self.action.clashed) this.afterClash(self, seen);
 
 		// Something coming at us? Reacting to it comes first.
 		this.spotThreat(self, other, seen, props);
@@ -613,7 +647,7 @@ export class FighterAI {
 		if (playing) return playing;
 
 		// They're well above or below: go up after them, or glide down to them.
-		const level = this.changeLevel(self, seen);
+		const level = this.changeLevel(self, other, seen);
 		if (level) return level;
 
 		if (self.action.kind === "getup") return this.wakeUp(self, other, seen);
@@ -625,7 +659,7 @@ export class FighterAI {
 			if (self.action.connected) return this.punishParry(self, other);
 			if (this.intent?.kind !== "guard") {
 				this.note = "unguard";
-				return NEUTRAL;
+				return this.tick < this.guardTill ? makeInput(0, 0, Button.Block) : NEUTRAL;
 			}
 		}
 		if (self.action.kind === "knockdown") return this.quickRise(self);
@@ -669,6 +703,8 @@ export class FighterAI {
 		this.defence = null;
 		this.intent = null;
 		this.aerial = null;
+		this.guardTill = -1;
+		this.answerIn = 0;
 	}
 
 	/**
@@ -691,7 +727,9 @@ export class FighterAI {
 				// flip or a roll is still to be seen.)
 				const keen = this.unseen("flip", "roll") ? 1 : lv.recover;
 				this.flipAt = this.rng.chance(keen) ? this.tick + this.rng.int(lv.reaction[0], lv.reaction[1] + 4) : -1;
-				this.flipWay = this.rng.chance(lv.aggression) ? 1 : -1;
+				// (With them right underneath, away: turning over only to come down on their fists is no way out.)
+				const under = Math.hypot(other.pos.x - self.pos.x, other.pos.z - self.pos.z) < AI_RANGE.rush;
+				this.flipWay = this.rng.chance(lv.aggression * (under ? 0.25 : 1)) ? 1 : -1;
 			}
 			this.note = "flying";
 			if (this.flipAt < 0 || this.tick < this.flipAt) return NEUTRAL;
@@ -732,9 +770,10 @@ export class FighterAI {
 	}
 
 	/**
-	 * Just out of being knocked about: straight back at them, with something
-	 * quick if they're still in reach, or on a dash if they aren't, as often as
-	 * it's aggressive. Null if not.
+	 * Just out of being knocked about: covered up, if they're on top of it
+	 * (see `coverUp`); or straight back at them, with something quick if
+	 * they're still in reach, or on a dash if they aren't, as often as it's
+	 * aggressive. Null if neither.
 	 */
 	private strikeBack(
 		self: Readonly<FighterState>,
@@ -745,6 +784,8 @@ export class FighterAI {
 	): InputFrame | null {
 		if (this.tick - this.freedAt > 3 || !self.grounded || this.hands.busy) return null;
 		this.freedAt = -100;
+		const covered = this.coverUp(dist);
+		if (covered) return covered;
 		const far = dist > AI_RANGE.rush;
 		if ((far && !dashTo(self, seen.pos, this.world)) || !this.rng.chance(this.level.aggression)) return null;
 		this.intent = null;
@@ -756,6 +797,27 @@ export class FighterAI {
 			this.strings.ground.filter((p) => (near ? this.quick(p) : p.inputs.startsWith("→"))),
 		);
 		return this.hands.play(self, other, props) ?? NEUTRAL;
+	}
+
+	/**
+	 * Just out of being hit, and they're still on top of it: cover up before doing anything else (see COVER).
+	 * It can't have seen the next blow start, so what's coming, and when, is a guess. Null if it doesn't.
+	 * (Showing off, it never does: this is what keeps one button from beating it, and in a show it only gets
+	 * in the way of what there is to see.)
+	 */
+	private coverUp(dist: number): InputFrame | null {
+		const lv = this.level;
+		if (this.showcase || dist > COVER.within || !this.rng.chance(lv.defend * (lv.style?.guard ?? 1))) return null;
+		this.intent = null;
+		this.note = "cover";
+		const next = MOVES[this.rng.pick(COVER.from)];
+		if (this.rng.chance(lv.parry)) {
+			const at = this.tick + Math.max(0, next.startup - this.rng.int(1, PARRY_WINDOW - 3));
+			this.defence = this.press("parry", at, at + PARRY_TAP + 4, 0, 0);
+			return NEUTRAL;
+		}
+		this.blockFor(next, next.startup);
+		return makeInput(0, 0, Button.Block);
 	}
 
 	/**
@@ -771,6 +833,79 @@ export class FighterAI {
 			this.turnAt = lands === null ? -1 : this.tick + Math.max(2, lands - this.rng.int(1, PARRY_WINDOW - 2));
 		}
 		return makeInput(0, 0, this.tick === this.turnAt - 1 ? 0 : Button.Block);
+	}
+
+	/**
+	 * A blow of theirs on its guard. It knows which it was, having felt it, and so what there is to come: if the
+	 * string can go on from there, the guard stays up for that, as often as it defends itself; and if that was
+	 * the end of one, it knows how long they're left getting over it, and means to use it, as often as it
+	 * punishes anything.
+	 */
+	private feelOnGuard(self: Readonly<FighterState>, other: Readonly<FighterState>): void {
+		const a = self.action;
+		// (Showing off, it lets a string run on: as for `coverUp`.)
+		if (a === this.blockedFor || this.showcase) return;
+		this.blockedFor = a;
+		this.guardTill = -1;
+		this.answerIn = 0;
+		const by = other.action.kind === "attack" && other.action.move ? MOVES[other.action.move] : null;
+		if (!by) return;
+		const lv = this.level;
+		const next = (by.cancels ?? []).filter((c) => hasMove(other.def.moveset, c.to)).map((c) => MOVES[c.to].startup);
+		if (next.length > 0) {
+			// (As late as they're likely to press it.)
+			if (this.rng.chance(lv.defend)) this.guardTill = this.tick + self.hitStop + 1 + Math.max(...next) + 2 * GUESS;
+		} else if (this.rng.chance(lv.punish)) {
+			this.answerIn = Math.max(0, by.active + by.recovery - a.duration);
+		}
+	}
+
+	/** Out of that: the quickest thing that will catch them still getting over it, if anything will. Null if not. */
+	private answerBlocked(self: Readonly<FighterState>, other: Readonly<FighterState>, seen: Seen): InputFrame | null {
+		const open = this.answerIn - 2;
+		this.answerIn = 0;
+		const k = self.action.kind;
+		if ((k !== "free" && k !== "guard") || !self.grounded) return null;
+		const dist = Math.hypot(seen.pos.x - self.pos.x, seen.pos.z - self.pos.z);
+		const near = dist < AI_RANGE.close * 1.2;
+		const pool = this.strings.ground.filter(
+			(p) =>
+				p.moves.length >= 2 &&
+				MOVES[p.moves[0] as MoveId].startup <= open &&
+				(near ? !p.inputs.startsWith("←") : dist < AI_RANGE.rush && p.inputs.startsWith("→")),
+		);
+		if (pool.length === 0) return null;
+		this.defence = null;
+		this.intent = null;
+		this.note = "answer";
+		this.startFrom(self, pool);
+		return this.hands.play(self, other);
+	}
+
+	/**
+	 * Its strike has met one of theirs, and whoever is quicker to carry on has it: so on with the quickest thing
+	 * that can follow the one it threw, whatever it was going to do, and more of the string after that (as far as
+	 * it gets with any: see `keepOf`). Nothing quick to follow it, and it's out of there: a dodge comes out of a
+	 * strike that has met something at once, where a guard would be too late.
+	 */
+	private afterClash(self: Readonly<FighterState>, seen: Seen): void {
+		const a = self.action;
+		if (a === this.clashedFor) return;
+		this.clashedFor = a;
+		// (Showing off, a string is played as it was meant to be, or it isn't seen.)
+		if (this.showcase && this.hands.busy) return;
+		const lv = this.level;
+		const follows = (id: MoveId) => (MOVES[id].cancels ?? []).filter((c) => hasMove(self.def.moveset, c.to));
+		const quickest = follows(a.move as MoveId).sort((p, q) => MOVES[p.to].startup - MOVES[q.to].startup)[0];
+		if (quickest && MOVES[quickest.to].startup <= QUICK && this.rng.chance(lv.comboFinish)) {
+			const buttons: number[] = [];
+			for (let c: typeof quickest | undefined = quickest; c; ) {
+				buttons.push(c.button === "Punch" ? Button.Punch : Button.Kick);
+				const more = follows(c.to);
+				c = more.length > 0 && this.rng.chance(lv.comboFinish) ? this.rng.pick(more) : undefined;
+			}
+			this.hands.carryOn(buttons, lv.hitConfirm);
+		} else if (this.rng.chance(lv.defend)) this.dodgeAt(self, seen, this.tick, true);
 	}
 
 	/**
@@ -993,9 +1128,11 @@ export class FighterAI {
 	 * An opponent up on a roof, or down in the street from one: get to them.
 	 * Going up, it walks to the wall, hops, and pushes into it (which runs up
 	 * it, and over the top). Coming down, it walks off the edge toward them
-	 * and glides in. Null when they're near enough its own height.
+	 * and glides in. One of them on top of something and the other right under
+	 * it, they come apart (see STACKED). Null when they're near enough its own
+	 * height.
 	 */
-	private changeLevel(self: Readonly<FighterState>, seen: Seen): InputFrame | null {
+	private changeLevel(self: Readonly<FighterState>, other: Readonly<FighterState>, seen: Seen): InputFrame | null {
 		if (self.action.kind !== "free") return null;
 		const up = seen.pos.y - self.pos.y;
 		const dx = seen.pos.x - self.pos.x;
@@ -1016,6 +1153,17 @@ export class FighterAI {
 			}
 			return null;
 		}
+		if (Math.abs(up) > STACKED.up && Math.abs(up) < LEVEL_GAP && d < STACKED.across && seen.grounded) {
+			// Up there, it comes down on them; down here, it gives them the room to come down.
+			this.note = "stacked";
+			if (up < 0) {
+				this.airString(this.strings.air, this.rng.int(4, 12));
+				return this.hands.play(self, other);
+			}
+			if (this.intent?.kind !== "back" && this.intent?.kind !== "circle") this.intent = { kind: "back", ticks: 40 };
+			this.nextThink = this.tick + 40;
+			return this.moveFor(self, other, seen, d);
+		}
 		const stuck = (up > LEVEL_GAP || (up < -LEVEL_GAP && d > 1)) && this.stuckChangingLevel(self);
 		if (stuck) {
 			// Got nowhere for a while (a wall in the way it can't get up or round, a floor it can't find the way off):
@@ -1030,6 +1178,14 @@ export class FighterAI {
 			// At the wall (or under them): a hop, two ticks of Jump and let go, and keep pushing.
 			const atWall = this.world ? this.world.solidAlong(self.pos, x, z, 2) < 1.1 : d < 2;
 			return makeInput(x, z, (atWall || d < 1.5) && this.tick % 30 < 2 ? Button.Jump : 0);
+		}
+		if (up < -LEVEL_GAP && d <= 1 && seen.grounded) {
+			// Right over them, with a floor between, there's no way down to them from here: out through the wall,
+			// and down into the street.
+			this.hands.cancel();
+			this.intent = null;
+			this.note = "descend";
+			return makeInput(Math.sin(self.facing), Math.cos(self.facing), this.canTear(self) ? Button.Tear : 0);
 		}
 		if (up < -LEVEL_GAP && d > 1) {
 			this.hands.cancel();
@@ -1152,7 +1308,7 @@ export class FighterAI {
 				}
 				// (A thunderclap being gathered is still coming for as long as it's held.)
 				const stillComing = (seen.kind === "attack" || seen.kind === "clap") && !seen.connected;
-				if (this.tick >= d.until && (!stillComing || d.kind === "parry")) {
+				if (this.tick >= d.until && this.tick >= this.guardTill && (!stillComing || d.kind === "parry")) {
 					this.defence = null;
 					return NEUTRAL;
 				}
@@ -1190,6 +1346,9 @@ export class FighterAI {
 
 	/** The opponent's strike turned aside, and they're open for a moment: into them with something quick enough to catch it. */
 	private punishParry(self: Readonly<FighterState>, other: Readonly<FighterState>): InputFrame {
+		// (Once a parry: it's some ticks of the freeze before anything it presses comes out.)
+		if (self.action === this.parriedFor) return NEUTRAL;
+		this.parriedFor = self.action;
 		if (!this.rng.chance(this.level.punish)) return NEUTRAL;
 		const pool = this.strings.ground.filter((p) => p.moves.length >= 2 && this.quick(p));
 		this.startFrom(self, pool);
@@ -1327,8 +1486,9 @@ export class FighterAI {
 				0.6 * (1.4 - agg) * (1 + 1.5 * h.strike) * (closing ? 1.6 : 1) * (theyGuard ? 0.3 : 1) * (theyCarry ? 0 : 1);
 			w.back = 0.35 * (1.3 - agg) * (1 + h.grab) * (cornered ? 0.1 : 1);
 			w.charge = 0.15 * (1 + 2 * h.guard) * (1 - 0.6 * h.strike) * (wallBehindThem < AI_RANGE.wall ? 1.4 : 1);
-			// Under whatever they throw next, on a hunch, and up out of it at them: more against someone who strikes a lot.
-			w.weave = 1.8 * lv.duck * (1 + 1.5 * h.strike) * (theyGuard ? 0.2 : 1) * (theyCarry ? 0 : 1);
+			// Under whatever they throw next, on a hunch, and up out of it at them. (Not more against someone who never
+			// stops: what it comes up into is the next blow of their string.)
+			w.weave = 2.6 * lv.duck * (theyGuard ? 0.2 : 1) * (theyCarry ? 0 : 1);
 		} else if (dist < AI_RANGE.rush) {
 			w.rush = 0.7 * (0.5 + agg) * (theyGuard ? 0.5 : 1) * (theyCarry ? 2 : 1);
 			w.approach = 0.5 * (0.4 + agg) * (theyCarry ? 2 : 1);
@@ -1360,7 +1520,12 @@ export class FighterAI {
 			w.pounce = 0.25 * (1 + 2 * h.guard) * (1 - 0.5 * h.strike) * (1 - h.dodge);
 		}
 		// (Feet on the ground: nothing's picked up in mid-air, and walking to it isn't getting down to them.)
-		if (props && self.grounded && dist > THROW.clearOf + 1.5 && this.hands.nearestLiftable(self, props, 9) >= 0) {
+		if (
+			props &&
+			self.grounded &&
+			dist > THROW.clearOf + 1.5 &&
+			this.hands.nearestLiftable(self, props, this.fetchReach) >= 0
+		) {
 			// (The street is full of things to throw: having just thrown one, it comes in and fights for a while.)
 			const rested = Math.min(
 				1,
@@ -1484,7 +1649,43 @@ export class FighterAI {
 		if (style) {
 			for (const [o, x] of Object.entries(w) as [Option, number][]) w[o] = x * (style[o] ?? 1);
 		}
+		// Its shades at them (survival): they do the work, and it comes in once they're down.
+		const minions = this.showcase ? 0 : (this.world?.crowd?.shadesAfter((1 - self.index) as 0 | 1) ?? 0);
+		if (minions >= SHADES_HOLD.from) {
+			for (const o of HOLD_OFF) if (w[o] !== undefined) w[o] *= SHADES_HOLD.attack;
+			for (const o of ["hover", "back"] as const) if (w[o] !== undefined) w[o] *= SHADES_HOLD.wait;
+		} else this.signatureDue(w, dist);
 		return this.weighted(Object.entries(w) as [Option, number][]);
+	}
+
+	/** How far off it looks for something to throw. */
+	private get fetchReach(): number {
+		return this.level.signature?.reach ?? 9;
+	}
+
+	/**
+	 * A named opponent's own thing, gone too long without: that, if it can from here; if not, room for it (or in
+	 * closer for it). Not while showing off.
+	 */
+	private signatureDue(w: Partial<Record<Option, number>>, dist: number): void {
+		this.roomFor = false;
+		const sig = this.level.signature;
+		if (!sig || this.showcase || this.tick - this.sigAt < sig.every * 60) return;
+		// (Ahead of whatever else it would have done.)
+		const top = Math.max(SIGNATURE.least, ...Object.values(w));
+		let can = false;
+		for (const o of sig.options) {
+			const x = w[o];
+			if (x === undefined) continue;
+			w[o] = Math.max(x, top) * SIGNATURE.push;
+			can = true;
+		}
+		if (can) return;
+		// Too near for it: a hop back, to where it can be done. Otherwise, in at them.
+		this.roomFor = sig.options.some((o) => dist < (SIGNATURE.room[o] ?? 0));
+		for (const o of this.roomFor ? (["back"] as const) : (["approach", "dash"] as const)) {
+			w[o] = Math.max(w[o] ?? 0, top) * SIGNATURE.push;
+		}
 	}
 
 	/**
@@ -1517,6 +1718,15 @@ export class FighterAI {
 	): InputFrame {
 		const lv = this.level;
 		this.intent = null;
+		if (lv.signature?.options.includes(o)) this.sigAt = this.tick;
+		if (o === "back" && this.roomFor) {
+			// Room for its own thing (a run, a dash through, the air, a wave): a hop back, quicker than walking.
+			this.roomFor = false;
+			const dx = seen.pos.x - self.pos.x;
+			const dz = seen.pos.z - self.pos.z;
+			this.defence = this.press("dodge", this.tick, this.tick + 1, -dx / dist, -dz / dist);
+			return this.defend(self, other, seen);
+		}
 		if (ATTACKS.has(o)) {
 			this.lastAttacks.push(o);
 			if (this.lastAttacks.length > VARIETY.attacks) this.lastAttacks.shift();
@@ -1587,7 +1797,7 @@ export class FighterAI {
 				return this.hands.play(self, other, props) ?? NEUTRAL;
 			}
 			case "fetch":
-				if (props) this.hands.fetching = this.hands.nearestLiftable(self, props, 9);
+				if (props) this.hands.fetching = this.hands.nearestLiftable(self, props, this.fetchReach);
 				return this.hands.play(self, other, props) ?? NEUTRAL;
 			case "jumpIn": {
 				// A hop their way, and an air string as they come into reach: from further off, a higher hop, for
@@ -1663,13 +1873,11 @@ export class FighterAI {
 	/** How much less it fancies a string for having played it, or one like it, lately (1: not at all). */
 	private staleness(p: ComboPath): number {
 		let x = 1;
-		for (const inputs of this.lately) {
-			if (inputs === p.inputs) {
+		for (const was of this.lately) {
+			if (was.inputs === p.inputs) {
 				x *= VARIETY.again;
 				continue;
 			}
-			const was = STRING_BY_INPUTS.get(inputs);
-			if (!was) continue;
 			if (was.moves[0] === p.moves[0]) x *= VARIETY.sameStart;
 			if (ends(was) === ends(p)) x *= VARIETY.sameEnd;
 		}
@@ -1898,7 +2106,7 @@ export class FighterAI {
 	/** A string started: the one it's showing, and one of those it has played lately. */
 	private noteString(path: ComboPath): void {
 		this.showingString = this.showcase ? path : null;
-		this.lately.push(path.inputs);
+		this.lately.push(path);
 		if (this.lately.length > VARIETY.strings) this.lately.shift();
 	}
 

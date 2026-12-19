@@ -18,6 +18,8 @@ type World = InstanceType<typeof RAPIER.World>;
 
 interface Chunk {
 	def: ChunkDef;
+	/** Broken loose: the lump of rubble it left, half its size each way (see `lumpOf`). Null while it stands, and for furniture. */
+	lump: Vec3 | null;
 	structure: number;
 	body: Body | null;
 	collider: Collider | null;
@@ -75,6 +77,26 @@ const FALLING = 0x0001fff9;
 const SECTION_INSET = 0.08;
 /** A section that has lain still this many ticks breaks up where it is. */
 const STILL = 12;
+
+/**
+ * Does this chunk leave a lump of rubble when it breaks loose, or only dust (see SMASH.rubble)? The same
+ * every fight, and spread evenly: of any few chunks side by side, about `kept` of them leave one.
+ */
+function leavesLump(i: number): boolean {
+	return ((i + 1) * 0.6180339887498949) % 1 < SMASH.rubble.kept;
+}
+
+/**
+ * The lump of rubble a chunk leaves, half its size each way (see SMASH.rubble): most of them small, the odd
+ * one big, and the same every fight. Furniture stays as it was: none.
+ */
+function lumpOf(def: ChunkDef, i: number): Vec3 | null {
+	if (def.kind === "fitting") return null;
+	const [least, most] = SMASH.rubble.size;
+	const u = ((i + 1) * 0.7548776662466927) % 1;
+	const k = least + (most - least) * u * u;
+	return { x: def.half.x * k, y: def.half.y * k, z: def.half.z * k };
+}
 
 /** Further from support than anything can be: not held up at all. */
 const ADRIFT = 255;
@@ -528,6 +550,7 @@ export class Destruction {
 				this.byCollider.set(collider.handle, this.chunks.length);
 				this.chunks.push({
 					def,
+					lump: null,
 					structure: s,
 					body: null,
 					collider,
@@ -547,6 +570,7 @@ export class Destruction {
 		for (let k = 0; k < this.brickCount; k++) {
 			this.chunks.push({
 				def: { center: { x: 0, y: -50, z: 0 }, half: { x: 0.1, y: 0.04, z: 0.05 }, kind: "brick" },
+				lump: null,
 				structure: -1,
 				body: null,
 				collider: null,
@@ -581,6 +605,20 @@ export class Destruction {
 
 	get count(): number {
 		return this.chunks.length;
+	}
+
+	/**
+	 * How big a chunk is now, half each way: as built while it stands (furniture always), and once it has
+	 * broken loose, the lump of rubble it left (see SMASH.rubble). `def` is always the chunk as built.
+	 */
+	size(i: number): Readonly<Vec3> {
+		const c = this.chunks[i] as Chunk;
+		return c.lump ?? c.def.half;
+	}
+
+	/** A chunk as it is now, for its collider: the lump it left, once it has broken loose. */
+	private asIs(c: Chunk): ChunkDef {
+		return c.lump ? { center: c.def.center, half: c.lump, kind: c.def.kind } : c.def;
 	}
 
 	/** How many chunks are loose debris right now. */
@@ -1357,8 +1395,20 @@ export class Destruction {
 			const py = (this.now[o + 1] as number) - t.y;
 			const pz = (this.now[o + 2] as number) - t.z;
 			if (c.collider) this.byCollider.delete(c.collider.handle);
+			// Each a lump of rubble, or only dust, as a chunk broken loose on its own is (see `loosen`).
+			if (c.def.kind !== "fitting" && !leavesLump(i)) {
+				c.collider = null;
+				c.section = -1;
+				c.state = GONE;
+				const k = this.loose.indexOf(i);
+				if (k >= 0) this.loose.splice(k, 1);
+				continue;
+			}
+			c.lump = lumpOf(c.def, i);
 			c.body = this.world.createRigidBody(
 				RAPIER.RigidBodyDesc.dynamic()
+					.setLinearDamping(c.lump ? SMASH.rubble.damping : 0)
+					.setAngularDamping(c.lump ? SMASH.rubble.spinDamping : 0)
 					.setTranslation(this.now[o] as number, this.now[o + 1] as number, this.now[o + 2] as number)
 					.setRotation(r)
 					.setLinvel(
@@ -1368,7 +1418,7 @@ export class Destruction {
 					)
 					.setAngvel({ x: w.x + rng.range(-1.5, 1.5), y: w.y, z: w.z + rng.range(-1.5, 1.5) }),
 			);
-			c.collider = this.world.createCollider(this.shape(c.def).setCollisionGroups(RUBBLE), c.body);
+			c.collider = this.world.createCollider(this.shape(this.asIs(c)).setCollisionGroups(RUBBLE), c.body);
 			this.byCollider.set(c.collider.handle, i);
 			c.section = -1;
 		}
@@ -1408,17 +1458,25 @@ export class Destruction {
 		if (c.state === INTACT && (c.def.kind === "wall" || c.def.kind === "window")) this.outer++;
 		// (What it held up of the brickwork beside it is looked at again.)
 		this.masonry?.touch(i);
-		// Out of the building, and a body of its own from here on.
+		// Out of the building, and a body of its own from here on: a lump of what it was, or only dust.
 		this.unhook(c);
+		if (c.def.kind !== "fitting" && !leavesLump(i)) {
+			c.state = GONE;
+			this.version++;
+			return;
+		}
+		c.lump = lumpOf(c.def, i);
 		c.state = LOOSE;
 		const at = c.def.center;
 		c.body = this.world.createRigidBody(
 			RAPIER.RigidBodyDesc.dynamic()
+				.setLinearDamping(c.lump ? SMASH.rubble.damping : 0)
+				.setAngularDamping(c.lump ? SMASH.rubble.spinDamping : 0)
 				.setTranslation(at.x, at.y, at.z)
 				.setLinvel(vel.x, vel.y, vel.z)
 				.setAngvel({ x: vel.z * 0.6, y: 0, z: -vel.x * 0.6 }),
 		);
-		c.collider = this.world.createCollider(this.shape(c.def).setCollisionGroups(RUBBLE), c.body);
+		c.collider = this.world.createCollider(this.shape(this.asIs(c)).setCollisionGroups(RUBBLE), c.body);
 		this.byCollider.set(c.collider.handle, i);
 		this.loose.push(i);
 		this.loosened.push(i);
