@@ -44,6 +44,7 @@ import { QUALITIES, type Quality } from "./quality";
 import { Shockwaves } from "./shockwave";
 import { fogNode, Sky } from "./sky";
 import { Trails } from "./trails";
+import { spall } from "./wallView";
 import { Rain, StreetLamps, WEATHER, weatherOf } from "./weather";
 
 export interface GameViewOptions {
@@ -579,14 +580,18 @@ export class GameView {
 					);
 				}
 			} else if (e.type === "wallCrack") {
-				this.debris.burst(
-					e.point,
-					e.normal,
-					Math.round(5 + 22 * e.strength),
-					2 + 6 * e.strength,
-					0.13,
-					c.setHex(muted(0xa39f97)),
-				);
+				// Off a boundary wall: its face spalls, flakes and lumps of it dropping away; off a building's, masonry.
+				const face = this.walls?.faces[this.walls.nearest(e.point, 1, 0.5)];
+				if (face) spall(this.debris, e.point, { x: face.nx, z: face.nz }, e.strength);
+				else
+					this.debris.burst(
+						e.point,
+						e.normal,
+						Math.round(5 + 22 * e.strength),
+						2 + 6 * e.strength,
+						0.13,
+						c.setHex(muted(0xa39f97)),
+					);
 			} else if (e.type === "propHit" && (e.broke || e.strength >= 0.5)) {
 				const kind = sim.props?.kind(e.prop);
 				if (!kind) continue;
@@ -772,7 +777,8 @@ export class GameView {
 		for (const e of events) {
 			if (e.type === "wallCrack") {
 				const s = e.strength;
-				if (!w.dent(e.point, 0.55 + 1.15 * s, 0.07 + 0.3 * s, 0.4 + 0.6 * s)) continue;
+				// (A body or a blow leaves the concrete broken and dusty, hardly blackened: that's a blast's.)
+				if (!w.dent(e.point, 0.55 + 1.15 * s, 0.07 + 0.3 * s, 0.1 * s)) continue;
 				// What came off the wall lies at its foot.
 				this.terrain?.crater(
 					e.point.x + e.normal.x * 1.2,
