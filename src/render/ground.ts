@@ -1,4 +1,5 @@
 import * as THREE from "three/webgpu";
+import { hash, PAVING, pavements, stoneOf } from "../anim/paving";
 import type { CityDef } from "../content/city";
 import { canvasTexture, FLOORS } from "./facade";
 import { look } from "./look";
@@ -6,8 +7,8 @@ import { beyondMaterial, streetMaterial } from "./street";
 import { wallMaterial } from "./wallMaterial";
 
 /**
- * The street, as painted: where the asphalt, pavements, plaza, lane
- * markings and the floors of the buildings' ground storeys are (one canvas
+ * The street, as painted: where the cobbled roads, pavements, kerbs, plaza
+ * and the floors of the buildings' ground storeys are (one canvas
  * over the whole block), and what lies round the block (the world beyond,
  * and the boundary walls). The ground itself, which craters, is
  * `TerrainView`.
@@ -21,34 +22,83 @@ function steady(n: number): number {
 	return (h >>> 0) / 4294967295;
 }
 
-/** Streets, pavements and a paved plaza, 60 m square. */
+/** Streets cobbled, pavements of flags with their kerbs, and a paved plaza, 60 m square (as `src/anim/paving.ts` lays them). */
 export function groundTexture(city: CityDef): THREE.CanvasTexture {
 	const size = 2048;
 	const half = city.halfSize;
 	const px = (m: number) => ((m + half) / (2 * half)) * size;
+	const per = size / (2 * half);
 	return canvasTexture(size, size, (g) => {
-		// Asphalt with a little grain.
-		g.fillStyle = "#3d3f43";
+		// Setts: course by course, each its own length and offset, a few lighter or darker, and the joints between.
+		const S = PAVING.sett;
+		g.fillStyle = "#4a4c51";
 		g.fillRect(0, 0, size, size);
-		let seed = 3;
-		const rand = () => {
-			seed = (seed * 16807) % 2147483647;
-			return seed / 2147483647;
-		};
-		for (let i = 0; i < 9000; i++) {
-			g.fillStyle = rand() > 0.5 ? "rgba(255,255,255,0.035)" : "rgba(0,0,0,0.06)";
-			g.fillRect(rand() * size, rand() * size, 3, 3);
+		g.strokeStyle = "rgba(18,18,20,0.6)";
+		g.lineWidth = 1;
+		for (let j = Math.floor(-half / S.course); j * S.course < half; j++) {
+			const z = j * S.course;
+			const first = stoneOf("sett", -half, z + S.course / 2);
+			const len = first.hx * 2;
+			g.beginPath();
+			g.moveTo(0, px(z));
+			g.lineTo(size, px(z));
+			for (let x = first.cx - first.hx, i = 0; x < half; x += len, i++) {
+				const tone = hash(i * 7.13 + j * 157.31);
+				if (tone > 0.75 || tone < 0.12) {
+					g.fillStyle = tone > 0.75 ? "rgba(255,255,255,0.07)" : "rgba(0,0,0,0.12)";
+					g.fillRect(px(x), px(z), len * per, S.course * per);
+				}
+				g.moveTo(px(x), px(z));
+				g.lineTo(px(x), px(z + S.course));
+			}
+			g.stroke();
 		}
-		// Pavements round each building.
-		g.fillStyle = "#8d8a84";
-		for (const s of city.structures) {
-			const pad = 2.5;
-			g.fillRect(
-				px(s.center.x - s.size.x / 2 - pad),
-				px(s.center.z - s.size.z / 2 - pad),
-				((s.size.x + 2 * pad) / (2 * half)) * size,
-				((s.size.z + 2 * pad) / (2 * half)) * size,
-			);
+		// Pavements round each building: kerb stones round the edge, then flags in a stretcher bond.
+		const paved = pavements(city);
+		const K = PAVING.kerb;
+		g.fillStyle = "#9b978f";
+		for (const r of paved) g.fillRect(px(r.x0), px(r.z0), (r.x1 - r.x0) * per, (r.z1 - r.z0) * per);
+		g.strokeStyle = "rgba(50,48,44,0.5)";
+		for (const r of paved) {
+			g.beginPath();
+			for (let x = Math.ceil(r.x0 / K.length) * K.length; x < r.x1; x += K.length) {
+				for (const z of [r.z0, r.z1 - K.width]) {
+					g.moveTo(px(x), px(z));
+					g.lineTo(px(x), px(z + K.width));
+				}
+			}
+			for (let z = Math.ceil(r.z0 / K.length) * K.length; z < r.z1; z += K.length) {
+				for (const x of [r.x0, r.x1 - K.width]) {
+					g.moveTo(px(x), px(z));
+					g.lineTo(px(x + K.width), px(z));
+				}
+			}
+			g.stroke();
+		}
+		const F = PAVING.flag;
+		for (const r of paved) {
+			const [x0, z0, x1, z1] = [r.x0 + K.width, r.z0 + K.width, r.x1 - K.width, r.z1 - K.width];
+			g.fillStyle = "#8d8a84";
+			g.fillRect(px(x0), px(z0), (x1 - x0) * per, (z1 - z0) * per);
+			g.save();
+			g.beginPath();
+			g.rect(px(x0), px(z0), (x1 - x0) * per, (z1 - z0) * per);
+			g.clip();
+			g.strokeStyle = "rgba(60,57,52,0.4)";
+			g.beginPath();
+			const j0 = Math.floor((z0 - PAVING.origin) / F.d);
+			for (let j = j0; PAVING.origin + j * F.d < z1; j++) {
+				const z = PAVING.origin + j * F.d;
+				g.moveTo(px(x0), px(z));
+				g.lineTo(px(x1), px(z));
+				const off = (((j % 2) + 2) % 2) * 0.5 * F.w;
+				for (let x = PAVING.origin - off + Math.floor((x0 - PAVING.origin + off) / F.w) * F.w; x < x1; x += F.w) {
+					g.moveTo(px(x), px(z));
+					g.lineTo(px(x), px(z + F.d));
+				}
+			}
+			g.stroke();
+			g.restore();
 		}
 		// The ground floor of everything that can be gone into: what its upstairs floors are laid with.
 		for (const s of city.structures) {
@@ -91,14 +141,15 @@ export function groundTexture(city: CityDef): THREE.CanvasTexture {
 			}
 			g.restore();
 		}
-		// Paved plaza in the middle.
-		const p0 = px(-11);
-		const p1 = px(11);
+		// Paved plaza in the middle: big square slabs.
+		const P = PAVING.plazaHalf;
+		const p0 = px(-P);
+		const p1 = px(P);
 		g.fillStyle = "#a59d8f";
 		g.fillRect(p0, p0, p1 - p0, p1 - p0);
 		g.strokeStyle = "rgba(60,55,50,0.35)";
 		g.lineWidth = 2;
-		for (let m = -11; m <= 11; m += 1.5) {
+		for (let m = PAVING.origin; m <= P; m += PAVING.plaza.size) {
 			g.beginPath();
 			g.moveTo(px(m), p0);
 			g.lineTo(px(m), p1);
@@ -106,19 +157,6 @@ export function groundTexture(city: CityDef): THREE.CanvasTexture {
 			g.lineTo(p1, px(m));
 			g.stroke();
 		}
-		// Lane markings along the streets that cross the block.
-		g.strokeStyle = "#e8d56a";
-		g.lineWidth = 6;
-		g.setLineDash([40, 30]);
-		for (const m of [-12.5, 12.5]) {
-			g.beginPath();
-			g.moveTo(px(m), 0);
-			g.lineTo(px(m), size);
-			g.moveTo(0, px(m));
-			g.lineTo(size, px(m));
-			g.stroke();
-		}
-		g.setLineDash([]);
 	});
 }
 

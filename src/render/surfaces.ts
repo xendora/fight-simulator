@@ -49,7 +49,8 @@ export type SurfaceKind =
 	| "cloth"
 	| "leather"
 	| "plate"
-	| "wood";
+	| "wood"
+	| "granite";
 
 export const SURFACE_KINDS: readonly SurfaceKind[] = [
 	"asphalt",
@@ -63,6 +64,7 @@ export const SURFACE_KINDS: readonly SurfaceKind[] = [
 	"leather",
 	"plate",
 	"wood",
+	"granite",
 ];
 
 /** The side of a tile, in texels. */
@@ -373,6 +375,24 @@ export function bakeSurface(kind: SurfaceKind, size = TILE): SurfaceFields {
 					0.5 + 0.05 * lines - 0.18 * at(knots, i) + 0.14 * (at(fibre, i) - 0.5),
 				];
 			});
+			break;
+		}
+		case "granite": {
+			// Dressed granite (setts, kerbs): a salt and pepper of crystals, dark mica and pale feldspar and quartz
+			// in a grey ground, a little proud or pitted, the quartz glinting; over a hewn, uneven face.
+			const hewn = fractal(size, 6, 4, rand, 0.55);
+			const grain = fractal(size, 80, 2, rand);
+			const dark = speckle(size, 5200, [0.9, 2.4], rand);
+			const pale = speckle(size, 3800, [1.1, 3], rand);
+			const glint = speckle(size, 1600, [0.6, 1.4], rand);
+			const pits = speckle(size, 260, [1, 2.6], rand);
+			relief = 3.2;
+			fill((i) => [
+				0.5 + 0.32 * (at(hewn, i) - 0.5) + 0.08 * (at(grain, i) - 0.5) + 0.12 * at(pale, i) - 0.35 * at(pits, i),
+				1 - 0.7 * at(pits, i) - 0.25 * at(dark, i),
+				0.72 + 0.2 * (at(grain, i) - 0.5) - 0.45 * at(glint, i) + 0.2 * at(pits, i),
+				0.5 + 0.42 * at(pale, i) - 0.48 * at(dark, i) + 0.12 * (at(grain, i) - 0.5) + 0.08 * (at(hewn, i) - 0.5),
+			]);
 			break;
 		}
 	}
