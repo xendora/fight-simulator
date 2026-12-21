@@ -2,7 +2,8 @@ import * as THREE from "three/webgpu";
 import type { CityDef } from "../content/city";
 import { canvasTexture, FLOORS } from "./facade";
 import { look } from "./look";
-import { beyondMaterial, streetMaterial, wallMaterial } from "./street";
+import { beyondMaterial, streetMaterial } from "./street";
+import { wallMaterial } from "./wallMaterial";
 
 /**
  * The street, as painted: where the asphalt, pavements, plaza, lane
