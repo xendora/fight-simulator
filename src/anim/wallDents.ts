@@ -4,9 +4,9 @@
  * keeps the fight in), but a body flung into it, a heavy strike or a blast
  * leaves a hollow that stays for the fight.
  *
- * Concrete that's hit spalls: the hollow is broken out in layers, a ragged
- * cliff at its rim and shelves stepping down to the deepest part, each
- * dent's outline its own. Round it, the face is left dusty (and a blast
+ * Concrete that's hit spalls: the hollow is broken out in pieces, each a flat
+ * fracture plane at its own slant, stepping down in layers to the deepest
+ * part, with a sharp, angular cliff at its rim. Round it, the face is left dusty (and a blast
  * blackens it).
  *
  * Purely visual and headless, like the ground's craters (terrain.ts): the
@@ -15,8 +15,8 @@
  */
 
 export const WALL_DENTS = {
-	/** Size of a grid square (metres). */
-	cell: 0.125,
+	/** Size of a grid square (metres): fine enough for a broken edge to be sharp. */
+	cell: 0.0625,
 	/** The deepest a wall can be dented, however many times it's hit (metres). The walls are a metre thick. */
 	maxDepth: 0.42,
 	/** The most scars remembered (for whoever draws cracks over them). */
@@ -25,6 +25,10 @@ export const WALL_DENTS = {
 	layer: 0.09,
 	/** The most layers a dent steps down in. */
 	layers: 3,
+	/** The most pieces a dent breaks out in. */
+	pieces: 48,
+	/** How wide the step from one broken piece down to the next is drawn (metres): over a few grid squares, so the grid draws it as one slope, not a staircase. */
+	cliff: 0.08,
 	/** How far round a dent the face is left dusty, as a share of its radius. */
 	dust: 1.6,
 } as const;
@@ -42,6 +46,16 @@ export interface Scar {
 	v: number;
 	radius: number;
 	depth: number;
+}
+
+/** A piece broken out of a dent: where its middle is (from the dent's), whether it came out, how deep, and its slant. */
+interface Piece {
+	u: number;
+	v: number;
+	broken: boolean;
+	level: number;
+	gu: number;
+	gv: number;
 }
 
 /** One wall's inner face. */
@@ -205,10 +219,49 @@ export class WallDents {
 		const i1 = Math.min(f.nu, Math.ceil((u + out + f.length / 2) / du));
 		const j0 = Math.max(0, Math.floor((v - out) / dv));
 		const j1 = Math.min(f.nv, Math.ceil((v + out) / dv));
-		// Each dent's own outline and shelves (the same for the same dent: nothing here is random).
+		// Each dent's own pieces (the same for the same dent: nothing here is random). Concrete breaks out in pieces
+		// along fracture planes: points scattered over the hollow are each the middle of a piece (a point is in the
+		// piece whose middle is nearest), and each piece broke out flat, at a slant of its own, to a depth that steps
+		// down toward the middle. So the hollow's outline is angular, and inside it the face is flat planes.
 		const seed = (Math.round(u * 8) * 31 + Math.round(v * 8) * 17 + best * 97 + this.made * 13) | 0;
-		const phase = [0, 1, 2, 3].map((k) => Math.PI * (1 + jitter(seed, k + 7)));
+		const rand = (k: number) => (jitter(seed, k) + 1) / 2;
+		const phase = [0, 1, 2].map((k) => Math.PI * 2 * rand(k + 7));
+		// A ragged outline: broad lobes, never past the radius.
+		const edgeAt = (a: number) =>
+			radius *
+			Math.min(
+				1,
+				0.78 +
+					0.1 * Math.sin(2 * a + (phase[0] as number)) +
+					0.07 * Math.sin(3 * a + (phase[1] as number)) +
+					0.05 * Math.sin(5 * a + (phase[2] as number)),
+			);
 		const layers = Math.max(1, Math.min(WALL_DENTS.layers, Math.round(depth / WALL_DENTS.layer)));
+		const count = Math.min(WALL_DENTS.pieces, Math.max(8, Math.round(5 + radius * radius * 10)));
+		const pieces: Piece[] = [];
+		for (let n = 0; n < count; n++) {
+			const a = n === 0 ? 0 : Math.PI * 2 * rand(n * 5 + 11);
+			const d = n === 0 ? 0 : radius * 1.05 * Math.sqrt(rand(n * 5 + 12));
+			const su = Math.cos(a) * d;
+			const sv = Math.sin(a) * d;
+			const ts = d / edgeAt(a);
+			// How many layers down it broke: the further in, the more, give or take.
+			const lv = Math.max(1, Math.min(layers, Math.ceil((1 - ts) * layers * 1.3 + 0.6 * (rand(n * 5 + 13) - 0.5))));
+			const level = (depth * lv) / layers;
+			// Slanted up toward the rim mostly, a little across.
+			const slope = ((level * (0.35 + 0.5 * rand(n * 5 + 14))) / Math.max(0.2, radius * 0.45)) * (n === 0 ? 0.3 : 1);
+			const across = slope * (rand(n * 5 + 15) - 0.5) * 1.2;
+			const ca = n === 0 ? Math.cos(phase[0] as number) : Math.cos(a);
+			const sa = n === 0 ? Math.sin(phase[0] as number) : Math.sin(a);
+			pieces.push({
+				u: su,
+				v: sv,
+				broken: ts < 1,
+				level,
+				gu: -ca * slope - sa * across,
+				gv: -sa * slope + ca * across,
+			});
+		}
 		const dusty = 0.45 + 0.55 * Math.min(1, depth / 0.3);
 		let changed = false;
 		for (let j = j0; j <= j1; j++) {
@@ -218,31 +271,48 @@ export class WallDents {
 				const r = Math.hypot(pu, pv);
 				if (r >= out) continue;
 				const k = j * (f.nu + 1) + i;
-				const a = Math.atan2(pv, pu);
-				// A ragged outline: broad lobes, and finer teeth from point to point.
-				const edge =
-					radius *
-					Math.min(
-						1,
-						0.8 +
-							0.1 * Math.sin(2 * a + (phase[0] as number)) +
-							0.07 * Math.sin(3 * a + (phase[1] as number)) +
-							0.04 * Math.sin(5 * a + (phase[2] as number)),
-					);
-				const t = r / edge + 0.07 * jitter(i + seed, j);
+				const t = r / edgeAt(Math.atan2(pv, pu));
 				const dust = dusty * (1 - smooth(0.45, WALL_DENTS.dust, r / radius)) * (0.75 + 0.25 * jitter(i, j + seed));
 				if (dust > (f.dust[k] as number)) f.dust[k] = Math.min(1, dust);
 				changed = true;
 				// The top edge and the two ends stay put: that's where the wall meets its cap and its neighbours.
-				if (t >= 1 || j === f.nv || i === 0 || i === f.nu) continue;
-				// Broken out in layers: a cliff at the rim, then shelves, each stepping down at its own ragged line.
-				const shape = smooth(0, 0.8, 1 - t);
-				const q = Math.min(layers, shape * layers + 0.25 * blob(pu, pv, seed));
-				if (q >= 1) {
-					const shelf = Math.floor(q);
-					const step = (shelf + 0.3 * (q - shelf)) / layers;
-					const d = (f.depths[k] as number) + depth * Math.min(1, step) * (1 + 0.12 * jitter(i, j + seed * 3));
-					f.depths[k] = Math.min(WALL_DENTS.maxDepth, d);
+				if (r >= radius || j === f.nv || i === 0 || i === f.nu) continue;
+				// (Coming to the radius, it slopes up to the face as it does to a piece that held.)
+				const inside = Math.min(1, (radius - r) / WALL_DENTS.cliff);
+				// The piece it's in, and the next nearest: between the two, the face steps from one's plane to the
+				// other's across a narrow slope (a cliff, but one the grid can draw without a staircase).
+				let near: Piece | null = null;
+				let next: Piece | null = null;
+				let held: Piece | null = null;
+				let e1 = Number.POSITIVE_INFINITY;
+				let e2 = Number.POSITIVE_INFINITY;
+				let eh = Number.POSITIVE_INFINITY;
+				for (const p of pieces) {
+					const e = (pu - p.u) ** 2 + (pv - p.v) ** 2;
+					if (!p.broken && e < eh) {
+						eh = e;
+						held = p;
+					}
+					if (e < e1) {
+						e2 = e1;
+						next = near;
+						e1 = e;
+						near = p;
+					} else if (e < e2) {
+						e2 = e;
+						next = p;
+					}
+				}
+				if (near && next) {
+					// How far in it is from the line halfway between its piece's middle and another's.
+					const gapTo = (o: Piece, e: number) => (e - e1) / (2 * Math.hypot(near.u - o.u, near.v - o.v) || 1);
+					const own = planeAt(near, pu, pv);
+					const other = planeAt(next, pu, pv);
+					let d = other + (own - other) * Math.min(1, 0.5 + gapTo(next, e2) / WALL_DENTS.cliff);
+					// (And up to the face toward the nearest piece that held, wherever that is.)
+					if (near.broken && held) d *= Math.min(1, 0.5 + gapTo(held, eh) / WALL_DENTS.cliff);
+					d *= inside;
+					if (d > 0) f.depths[k] = Math.min(WALL_DENTS.maxDepth, (f.depths[k] as number) + d);
 				}
 				const dark = scorch * Math.max(0, 1 - t * t * 0.7);
 				if (dark > (f.scorch[k] as number)) f.scorch[k] = Math.min(1, dark);
@@ -266,24 +336,17 @@ export class WallDents {
 	}
 }
 
+/** How deep a piece is broken out at a point (from the dent's middle), or 0 for one that held (or past the rim). */
+function planeAt(p: Piece, u: number, v: number): number {
+	if (!p.broken) return 0;
+	const flat = p.level + p.gu * (u - p.u) + p.gv * (v - p.v);
+	return Math.max(p.level * 0.4, Math.min(p.level * 1.35, flat));
+}
+
 /** Hermite step from 0 at `a` to 1 at `b`. */
 function smooth(a: number, b: number, x: number): number {
 	const t = Math.max(0, Math.min(1, (x - a) / (b - a)));
 	return t * t * (3 - 2 * t);
-}
-
-/** Smooth noise in −1..1 over the face, in blobs about a third of a metre across (for where the shelves step down). */
-function blob(u: number, v: number, seed: number): number {
-	const x = u / 0.3;
-	const y = v / 0.3;
-	const i = Math.floor(x);
-	const j = Math.floor(y);
-	const s = smooth(0, 1, x - i);
-	const t = smooth(0, 1, y - j);
-	const at = (a: number, b: number) => jitter(a + seed * 5, b - seed);
-	const top = at(i, j) + (at(i + 1, j) - at(i, j)) * s;
-	const bottom = at(i, j + 1) + (at(i + 1, j + 1) - at(i, j + 1)) * s;
-	return top + (bottom - top) * t;
 }
 
 /** A steady pseudo-random number in −1..1 for a grid point. */

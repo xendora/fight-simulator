@@ -77,31 +77,34 @@ export function wallDetail(): THREE.DataTexture {
 		height[i] = 0.12 * (sand[i] as number);
 		shade[i] = sand[i] as number;
 	}
-	const stones = 900;
+	// Crushed stone: angular pieces, each a convex polygon of a few sides, about half the area between them.
+	const stones = 480;
 	for (let s = 0; s < stones; s++) {
 		const cx = rand() * size;
 		const cy = rand() * size;
 		// (Most small, a few big.)
-		const radius = 1.5 + 11 * rand() ** 2.4;
-		const squash = 0.6 + 0.4 * rand();
-		const turn = rand() * Math.PI;
+		const radius = 2 + 9 * rand() ** 2;
 		const tone = rand();
-		const c = Math.cos(turn);
-		const sn = Math.sin(turn);
-		const reach = Math.ceil(radius) + 1;
+		const sides = 4 + Math.floor(rand() * 4);
+		const turn = rand() * Math.PI * 2;
+		const faces: [number, number, number][] = [];
+		for (let k = 0; k < sides; k++) {
+			const a = turn + ((k + (rand() - 0.5) * 0.6) / sides) * Math.PI * 2;
+			faces.push([Math.cos(a), Math.sin(a), radius * (0.65 + 0.5 * rand())]);
+		}
+		const reach = Math.ceil(radius * 1.2) + 1;
 		for (let dy = -reach; dy <= reach; dy++) {
 			for (let dx = -reach; dx <= reach; dx++) {
-				const x = (((Math.floor(cx) + dx) % size) + size) % size;
-				const y = (((Math.floor(cy) + dy) % size) + size) % size;
 				const px = Math.floor(cx) + dx - cx;
 				const py = Math.floor(cy) + dy - cy;
-				const u = (px * c + py * sn) / radius;
-				const v = (-px * sn + py * c) / (radius * squash);
-				// (Broken stone, not pebbles: a few flat sides to each.)
-				const angle = Math.atan2(v, u);
-				const d = (u * u + v * v) * (1 + 0.14 * Math.cos(3 * angle + tone * 9) + 0.05 * Math.cos(5 * angle + tone * 4));
+				// How far out toward its nearest side (1 on the edge).
+				let d = 0;
+				for (const [nx, ny, r] of faces) d = Math.max(d, (px * nx + py * ny) / r);
 				if (d >= 1) continue;
-				const h = 0.45 + 0.55 * Math.sqrt(1 - d);
+				// (Broken through, its face is flat, with a narrow bevel to its edge.)
+				const h = 0.5 + 0.5 * Math.min(1, (1 - d) * 4);
+				const x = (((Math.floor(cx) + dx) % size) + size) % size;
+				const y = (((Math.floor(cy) + dy) % size) + size) % size;
 				const k = y * size + x;
 				if (h > (height[k] as number)) {
 					height[k] = h;

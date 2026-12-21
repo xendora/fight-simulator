@@ -20,7 +20,7 @@ export const WALL_RECESS = 0.5;
  * A face is drawn in strips this many grid squares wide, each flat (two triangles) until something
  * dents it and from then on the whole grid: the walls are 240 m of them, and most of it is never hit.
  */
-const STRIP = 12;
+const STRIP = 24;
 const CONCRETE = new THREE.Color(0xb8b4ab);
 /** What broken concrete looks like against the wall round it, in the comic look (its colour is multiplied by this). */
 const BROKEN = new THREE.Color(0x6a6560);
@@ -250,9 +250,12 @@ export class WallView {
 				const depth = d[k] as number;
 				pos[k * 3] = face.x + face.tx * u - face.nx * depth;
 				pos[k * 3 + 2] = face.z + face.tz * u - face.nz * depth;
-				// The slope, from the neighbours either side: the face leans toward where it's deeper.
-				const su = (at(i + 1, j) - at(i - 1, j)) / (2 * du);
-				const sv = (at(i, j + 1) - at(i, j - 1)) / (2 * dv);
+				// The slope, from the neighbours either side: the face leans toward where it's deeper. (Not where it's
+				// whole: that's the face as it was, flat up to the very edge of a break, not leaning into the hole as
+				// if the edge had been rounded off, which drew a dark smudge over a dent and a glow under it.)
+				const whole = depth === 0;
+				const su = whole ? 0 : (at(i + 1, j) - at(i - 1, j)) / (2 * du);
+				const sv = whole ? 0 : (at(i, j + 1) - at(i, j - 1)) / (2 * dv);
 				const l = Math.hypot(1, su, sv);
 				nor[k * 3] = (face.nx + face.tx * su) / l;
 				nor[k * 3 + 1] = sv / l;
@@ -280,10 +283,16 @@ export class WallView {
 				}
 			}
 		}
-		position.needsUpdate = true;
-		normal.needsUpdate = true;
-		color.needsUpdate = true;
-		if (restitch) this.stitch(sheet);
+		// (Only the rows that changed go up to the graphics card: a face is some 47,000 points. The ranges pile up
+		// until it's next drawn, which clears them.)
+		const from = Math.max(0, j0 - 1) * row * 3;
+		const rows = Math.min(face.nv, j1 + 1) - Math.max(0, j0 - 1) + 1;
+		for (const a of [position, normal, color]) {
+			a.addUpdateRange(from, rows * row * 3);
+			a.needsUpdate = true;
+		}
+		// (Its triangles are laid to follow the breaks, so they're laid again whenever any of it is broken.)
+		if (restitch || sheet.fine.some((f) => f)) this.stitch(sheet);
 	}
 
 	/** Lay out a face's triangles: two to each strip, or the whole grid in a strip something has touched. */
@@ -292,8 +301,22 @@ export class WallView {
 		const row = face.nu + 1;
 		const ix = index.array as Uint16Array | Uint32Array;
 		let n = 0;
+		const depth = face.depths;
 		const quad = (a: number, b: number, c: number, d: number) => {
-			// (Wound so the front is the side the face looks from: t × up = its normal.)
+			// (Wound so the front is the side the face looks from: t × up = its normal. Split along whichever diagonal
+			// joins the more nearly equal depths, so the triangles run along the edges where broken concrete steps
+			// down rather than across them, which would draw each edge as a zigzag.)
+			if (
+				Math.abs((depth[a] as number) - (depth[d] as number)) < Math.abs((depth[b] as number) - (depth[c] as number))
+			) {
+				ix[n++] = a;
+				ix[n++] = b;
+				ix[n++] = d;
+				ix[n++] = a;
+				ix[n++] = d;
+				ix[n++] = c;
+				return;
+			}
 			ix[n++] = a;
 			ix[n++] = b;
 			ix[n++] = c;
