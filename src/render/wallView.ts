@@ -2,7 +2,8 @@ import * as THREE from "three/webgpu";
 import type { Scar, WallDents, WallFace } from "../anim/wallDents";
 import { craterTexture } from "./effects";
 import { look } from "./look";
-import { crackMaterial, wallMaterial } from "./street";
+import { crackMaterial } from "./street";
+import { wallMaterial } from "./wallMaterial";
 
 /** Cracked patches laid over dents at once (the oldest is taken up for the next; the dent itself stays). */
 const MAX_CRACKS = 28;
