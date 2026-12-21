@@ -1,34 +1,48 @@
 import * as THREE from "three/webgpu";
+import { type GroundRect, indoors, PAVING, pavements } from "../anim/paving";
 import type { CityDef } from "../content/city";
 import { FLOORS } from "./facade";
 import { muted } from "./look";
 
 /**
- * The street of the gritty look, painted once: two canvases over the whole
- * block, laid onto the ground by where each point is in the world.
+ * The street of the gritty look, painted once: two sheets over the whole
+ * block, laid onto the ground by where each point is in the world. Where
+ * each stone is, and its relief, is the shader's (`street.ts`, by the sums
+ * of `src/anim/paving.ts`); these say what colour each place is and what it's
+ * made of, worn.
  *
- * - `streetColours`: what colour each place is, worn: dark grey-brown
- *   asphalt with patches, cracks, tyre-darkened lanes and oil, faded broken
- *   lane markings, grey pavements and plaza slabs a little different each,
- *   kerbs, grime along them and at the foot of every wall, and the floors of
- *   the buildings' ground storeys as their upstairs floors are laid.
- * - `streetMask`: what each place is made of, and how wet it is: R
- *   concrete paving (0 is asphalt), G wetness (puddles where it is high, in
- *   low patches and along the kerbs), B a floor indoors.
+ * - `streetColours`: what colour each place is: the roads' granite setts,
+ *   darker where oil has dripped and in the gutters, here and there a patch
+ *   relaid; the pale concrete flags of the pavements, the lighter granite of
+ *   the kerbs, the plaza's warm stone; grime at the foot of every wall; and
+ *   the floors of the buildings' ground storeys as their upstairs floors are
+ *   laid.
+ * - `streetMask`: what each place is made of, and how wet and worn: R the
+ *   kind (`MASK`: road, kerb, pavement, indoors; the plaza is the shader's
+ *   own sum), G wetness (puddles where it is high, in low patches and along
+ *   the kerbs), B which way the kerb runs and which side of it the road is
+ *   (`kerbCode`), A how polished the setts are where the traffic ran.
  *
- * The material (`street.ts`) lays tiling surfaces under these, so close up
- * the ground is sharp, and from far off the layout and the wear read.
+ * The material lays tiling surfaces under these, so close up the ground is
+ * sharp, and from far off the layout and the wear read.
  */
 
-/** Where paving slab joints fall: lines every `SLAB` metres from −11 (the plaza's edge), twice as close on pavements. */
-export const SLAB = 1.5;
-export const SLAB_ORIGIN = -11;
-/** The plaza: paved slabs, half this either way of the middle. */
-export const PLAZA = 11;
-/** How far a pavement reaches out round a building, and its kerb. */
-const PAD = 2.5;
-const KERB = 0.16;
-/** The streets that cross the block: their middle lines. */
+/** The mask's R for each kind (the plaza is worked out from where it is: `PAVING.plazaHalf`). */
+export const MASK = { road: 0, kerb: 1 / 3, flag: 2 / 3, indoor: 1 } as const;
+
+/** The colours of the paving (sRGB), before wear. */
+export const PAVING_COLOURS = {
+	/** Granite setts: dark blue-grey. */
+	sett: 0x363a42,
+	/** Concrete flags: pale, cool grey. */
+	flag: 0x83868a,
+	/** Kerb stones: a lighter granite than the setts', darker than the flags. */
+	kerb: 0x69696a,
+	/** The plaza: warm, pale limestone. */
+	plaza: 0x988e7c,
+} as const;
+
+/** The streets that cross the block: their middle lines (where the traffic runs). */
 const LANES = [-12.5, 12.5];
 
 /** Seeded numbers (the same street every visit). */
@@ -53,32 +67,22 @@ const css = (hex: number, k = 1, a = 1) => {
 	return `rgba(${c(16)},${c(8)},${c(0)},${a})`;
 };
 
-interface Rect {
-	x0: number;
-	z0: number;
-	x1: number;
-	z1: number;
-}
-
-/** The pavement round each building (metres). */
-function pavements(city: CityDef): Rect[] {
-	return city.structures.map((s) => ({
-		x0: s.center.x - s.size.x / 2 - PAD,
-		z0: s.center.z - s.size.z / 2 - PAD,
-		x1: s.center.x + s.size.x / 2 + PAD,
-		z1: s.center.z + s.size.z / 2 + PAD,
-	}));
-}
+const inset = (r: GroundRect, by: number): GroundRect => ({
+	x0: r.x0 + by,
+	z0: r.z0 + by,
+	x1: r.x1 - by,
+	z1: r.z1 - by,
+});
 
 /** A canvas over the block, with `px` from metres to its pixels. */
 function sheet(city: CityDef, size: number) {
 	const canvas = document.createElement("canvas");
 	canvas.width = size;
 	canvas.height = size;
-	const g = canvas.getContext("2d") as CanvasRenderingContext2D;
+	const g = canvas.getContext("2d", { willReadFrequently: true }) as CanvasRenderingContext2D;
 	const half = city.halfSize;
 	const px = (m: number) => ((m + half) / (2 * half)) * size;
-	const rect = (r: Rect, grow = 0) =>
+	const rect = (r: GroundRect, grow = 0) =>
 		g.fillRect(px(r.x0 - grow), px(r.z0 - grow), px(r.x1 + grow) - px(r.x0 - grow), px(r.z1 + grow) - px(r.z0 - grow));
 	return { canvas, g, px, rect, per: size / (2 * half) };
 }
@@ -95,135 +99,83 @@ export function streetColours(city: CityDef): THREE.CanvasTexture {
 	return sheet;
 }
 
+/** A soft round stain (pixels), squashed `sx`, `sy`. */
+function stain(g: CanvasRenderingContext2D, x: number, y: number, r: number, inner: string, sx = 1, sy = 1) {
+	g.save();
+	g.translate(x, y);
+	g.scale(sx, sy);
+	const s = g.createRadialGradient(0, 0, 0, 0, 0, r);
+	s.addColorStop(0, inner);
+	s.addColorStop(1, "rgba(0,0,0,0)");
+	g.fillStyle = s;
+	g.fillRect(-r, -r, r * 2, r * 2);
+	g.restore();
+}
+
 function paintStreet(city: CityDef): THREE.CanvasTexture {
 	const size = 2048;
 	const half = city.halfSize;
 	const { canvas, g, px, rect, per } = sheet(city, size);
 	const rand = dice(11);
-	const ASPHALT = 0x36342f;
+	const C = PAVING_COLOURS;
 
-	// Asphalt, its tone wandering in broad soft patches.
-	g.fillStyle = css(ASPHALT);
+	// The setts, their tone wandering in broad soft patches: dustier and paler, or darker with grime.
+	g.fillStyle = css(C.sett);
 	g.fillRect(0, 0, size, size);
-	for (let i = 0; i < 260; i++) {
-		const x = rand() * size;
-		const y = rand() * size;
+	for (let i = 0; i < 220; i++) {
 		const r = (1 + rand() * 5) * per;
-		const blob = g.createRadialGradient(x, y, 0, x, y, r);
-		const dark = rand() > 0.45;
-		blob.addColorStop(0, dark ? "rgba(10,9,8,0.16)" : "rgba(120,114,104,0.07)");
-		blob.addColorStop(1, "rgba(0,0,0,0)");
-		g.fillStyle = blob;
-		g.fillRect(x - r, y - r, r * 2, r * 2);
+		const dark = rand() > 0.5;
+		stain(g, rand() * size, rand() * size, r, dark ? "rgba(12,12,12,0.16)" : "rgba(128,120,106,0.09)");
 	}
-	// Patches: newer tar (darker) or older (paler), each with its sealed seam.
-	for (let i = 0; i < 46; i++) {
-		const w = (0.8 + rand() * 3.2) * per;
-		const d = (0.6 + rand() * 2.4) * per;
+	// Patches relaid: setts newer and cleaner (paler, bluer), or older and grimier, in rough oblongs.
+	for (let i = 0; i < 26; i++) {
+		const w = (0.8 + rand() * 2.6) * per;
+		const d = (0.6 + rand() * 2) * per;
 		const x = rand() * size;
 		const y = rand() * size;
-		g.fillStyle = rand() > 0.35 ? "rgba(18,17,16,0.42)" : "rgba(92,88,80,0.22)";
+		g.fillStyle = rand() > 0.4 ? "rgba(118,124,134,0.16)" : "rgba(20,18,16,0.16)";
 		g.fillRect(x, y, w, d);
-		g.strokeStyle = "rgba(12,11,10,0.55)";
-		g.lineWidth = 1.5;
-		g.strokeRect(x, y, w, d);
 	}
-	// Cracks, wandering and forking.
-	g.lineCap = "round";
-	for (let i = 0; i < 90; i++) {
-		let x = rand() * size;
-		let y = rand() * size;
-		let a = rand() * Math.PI * 2;
-		g.strokeStyle = `rgba(10,9,8,${0.35 + rand() * 0.3})`;
-		g.lineWidth = 1 + rand() * 1.2;
-		g.beginPath();
-		g.moveTo(x, y);
-		const steps = 4 + Math.floor(rand() * 10);
-		for (let k = 0; k < steps; k++) {
-			a += (rand() - 0.5) * 1.1;
-			const len = (0.15 + rand() * 0.5) * per;
-			x += Math.cos(a) * len;
-			y += Math.sin(a) * len;
-			g.lineTo(x, y);
-		}
-		g.stroke();
-	}
-	// Each street: its lanes darkened where the wheels run, and oil between them.
-	const along = (m: number, w: number, fill: () => string, alongX: boolean, step: number) => {
-		for (let t = -half; t < half; t += step) {
-			g.fillStyle = fill();
-			if (alongX) g.fillRect(px(t), px(m - w / 2), step * per + 1, w * per);
-			else g.fillRect(px(m - w / 2), px(t), w * per, step * per + 1);
-		}
-	};
+	// Each street: darker where the wheels have run, oil between them.
 	for (const line of LANES) {
 		for (const alongX of [true, false]) {
 			for (const off of [-2.55, -0.95, 0.95, 2.55]) {
-				along(line + off, 0.5, () => `rgba(8,8,7,${0.08 + rand() * 0.1})`, alongX, 1.5);
-				along(line + off, 0.22, () => `rgba(8,8,7,${0.05 + rand() * 0.08})`, alongX, 2.5);
+				for (let t = -half; t < half; t += 1.5) {
+					const m = line + off;
+					g.fillStyle = `rgba(10,10,12,${0.04 + rand() * 0.06})`;
+					if (alongX) g.fillRect(px(t), px(m - 0.35), 1.5 * per + 1, 0.7 * per);
+					else g.fillRect(px(m - 0.35), px(t), 0.7 * per, 1.5 * per + 1);
+				}
 			}
 			for (let k = 0; k < 34; k++) {
 				const t = -half + rand() * 2 * half;
 				const m = line + (rand() > 0.5 ? 1 : -1) * (1.75 + (rand() - 0.5) * 0.8);
 				const [x, y] = alongX ? [px(t), px(m)] : [px(m), px(t)];
 				const r = (0.15 + rand() * 0.45) * per;
-				g.save();
-				g.translate(x, y);
-				g.scale(alongX ? 1.8 : 1, alongX ? 1 : 1.8);
-				const stain = g.createRadialGradient(0, 0, 0, 0, 0, r);
-				stain.addColorStop(0, `rgba(6,6,5,${0.3 + rand() * 0.3})`);
-				stain.addColorStop(0.6, "rgba(10,9,8,0.15)");
-				stain.addColorStop(1, "rgba(10,9,8,0)");
-				g.fillStyle = stain;
-				g.fillRect(-r, -r, r * 2, r * 2);
-				g.restore();
-			}
-		}
-	}
-	// Lane markings: dashes of faded off-white paint, worn through and grimed.
-	const DASH = 1.2;
-	const GAP = 0.9;
-	const WIDTH = 0.14;
-	for (const line of LANES) {
-		for (const alongX of [true, false]) {
-			for (let t = -half; t < half; t += DASH + GAP) {
-				// Some barely there, some cut short.
-				const worn = rand();
-				const a = 0.3 + 0.45 * worn;
-				const t0 = t + (rand() < 0.25 ? rand() * 0.5 : 0);
-				const t1 = t + DASH - (rand() < 0.25 ? rand() * 0.5 : 0);
-				g.fillStyle = css(0xc8c1a2, 1, a);
-				const [x, y, w, d] = alongX
-					? [px(t0), px(line - WIDTH / 2), (t1 - t0) * per, WIDTH * per]
-					: [px(line - WIDTH / 2), px(t0), WIDTH * per, (t1 - t0) * per];
-				g.fillRect(x, y, w, d);
-				// Worn through in specks, back to the asphalt.
-				for (let k = 0; k < 30; k++) {
-					g.fillStyle = css(ASPHALT, 0.9 + rand() * 0.3, 0.3 + rand() * 0.5);
-					const s = 1 + rand() * 3;
-					g.fillRect(x + rand() * w - s / 2, y + rand() * d - s / 2, s, s);
-				}
+				stain(g, x, y, r, `rgba(6,6,5,${0.3 + rand() * 0.3})`, alongX ? 1.8 : 1, alongX ? 1 : 1.8);
 			}
 		}
 	}
 
 	const paved = pavements(city);
 	// Grime gathered in the gutter along every kerb.
-	g.fillStyle = "rgba(14,12,10,0.32)";
-	for (const r of paved) rect(r, 0.35);
-	g.fillStyle = "rgba(14,12,10,0.25)";
-	for (const r of paved) rect(r, 0.15);
-	// Kerb stones, then the slabs inside them, each a shade of its own.
-	g.fillStyle = css(0x7f7c75);
+	g.fillStyle = "rgba(16,13,10,0.3)";
+	for (const r of paved) rect(r, 0.4);
+	g.fillStyle = "rgba(16,13,10,0.26)";
+	for (const r of paved) rect(r, 0.16);
+	// Kerb stones, then the flags inside them.
+	g.fillStyle = css(C.kerb);
 	for (const r of paved) rect(r);
-	const small = SLAB / 2;
+	g.fillStyle = css(C.flag);
+	for (const r of paved) rect(inset(r, PAVING.kerb.width));
+	// Old stains on the flags: gum, drips, the odd spill.
 	for (const r of paved) {
-		g.save();
-		g.beginPath();
-		g.rect(px(r.x0 + KERB), px(r.z0 + KERB), (r.x1 - r.x0 - 2 * KERB) * per, (r.z1 - r.z0 - 2 * KERB) * per);
-		g.clip();
-		slabs(r.x0, r.z0, r.x1, r.z1, small, 0x6f6d68, 0.045);
-		g.restore();
+		const area = (r.x1 - r.x0) * (r.z1 - r.z0);
+		for (let k = 0; k < area / 6; k++) {
+			const x = r.x0 + 0.3 + rand() * (r.x1 - r.x0 - 0.6);
+			const z = r.z0 + 0.3 + rand() * (r.z1 - r.z0 - 0.6);
+			stain(g, px(x), px(z), (0.08 + rand() * 0.5) * per, `rgba(30,28,24,${0.06 + rand() * 0.12})`);
+		}
 	}
 	// Grime at the foot of each building.
 	for (const s of city.structures) {
@@ -278,40 +230,32 @@ function paintStreet(city: CityDef): THREE.CanvasTexture {
 		}
 		// Dust and scuffs: nobody has swept in a while.
 		for (let k = 0; k < 30; k++) {
-			const bx = x + rand() * w;
-			const bz = z + rand() * d;
 			const r = (0.3 + rand() * 1.2) * per;
-			const dust = g.createRadialGradient(bx, bz, 0, bx, bz, r);
-			dust.addColorStop(0, "rgba(40,36,30,0.14)");
-			dust.addColorStop(1, "rgba(40,36,30,0)");
-			g.fillStyle = dust;
-			g.fillRect(bx - r, bz - r, r * 2, r * 2);
+			stain(g, x + rand() * w, z + rand() * d, r, "rgba(40,36,30,0.14)");
 		}
 		g.restore();
 	}
 
-	// The plaza: big slabs, a few cracked or stained.
-	slabs(-PLAZA, -PLAZA, PLAZA, PLAZA, SLAB, 0x68665f, 0.05);
+	// The plaza: big slabs of warm stone, a few stained or cracked.
+	const P = PAVING.plazaHalf;
+	g.fillStyle = css(C.plaza);
+	g.fillRect(px(-P), px(-P), 2 * P * per, 2 * P * per);
 	for (let k = 0; k < 60; k++) {
-		const x = -PLAZA + rand() * 2 * PLAZA;
-		const z = -PLAZA + rand() * 2 * PLAZA;
-		const r = (0.2 + rand() * 0.9) * per;
-		const stain = g.createRadialGradient(px(x), px(z), 0, px(x), px(z), r);
-		stain.addColorStop(0, `rgba(20,18,14,${0.12 + rand() * 0.18})`);
-		stain.addColorStop(1, "rgba(20,18,14,0)");
-		g.fillStyle = stain;
-		g.fillRect(px(x) - r, px(z) - r, r * 2, r * 2);
+		const x = -P + rand() * 2 * P;
+		const z = -P + rand() * 2 * P;
+		stain(g, px(x), px(z), (0.2 + rand() * 0.9) * per, `rgba(26,22,16,${0.1 + rand() * 0.16})`);
 	}
-	g.strokeStyle = "rgba(14,13,11,0.4)";
+	const S = PAVING.plaza.size;
+	g.strokeStyle = "rgba(24,20,16,0.45)";
 	g.lineWidth = 0.8;
 	for (let k = 0; k < 18; k++) {
-		// A crack across one slab, corner to corner-ish.
-		const sx = SLAB_ORIGIN + Math.floor(rand() * ((2 * PLAZA) / SLAB)) * SLAB;
-		const sz = SLAB_ORIGIN + Math.floor(rand() * ((2 * PLAZA) / SLAB)) * SLAB;
+		// A crack across one slab, edge to edge.
+		const sx = PAVING.origin + Math.floor(rand() * ((2 * P) / S)) * S;
+		const sz = PAVING.origin + Math.floor(rand() * ((2 * P) / S)) * S;
 		g.beginPath();
-		g.moveTo(px(sx + rand() * SLAB), px(sz));
-		g.lineTo(px(sx + rand() * SLAB), px(sz + SLAB * (0.4 + rand() * 0.3)));
-		g.lineTo(px(sx + rand() * SLAB), px(sz + SLAB));
+		g.moveTo(px(sx + 0.05 + rand() * (S - 0.1)), px(sz + 0.01));
+		g.lineTo(px(sx + rand() * S), px(sz + S * (0.4 + rand() * 0.3)));
+		g.lineTo(px(sx + 0.05 + rand() * (S - 0.1)), px(sz + S - 0.01));
 		g.stroke();
 	}
 
@@ -331,26 +275,6 @@ function paintStreet(city: CityDef): THREE.CanvasTexture {
 	tex.colorSpace = THREE.SRGBColorSpace;
 	tex.anisotropy = 8;
 	return tex;
-
-	/** Slabs over a rectangle (metres), on the joint grid, each a shade of its own. */
-	function slabs(x0: number, z0: number, x1: number, z1: number, step: number, base: number, spread: number) {
-		const i0 = Math.floor((x0 - SLAB_ORIGIN) / step);
-		const i1 = Math.ceil((x1 - SLAB_ORIGIN) / step);
-		const j0 = Math.floor((z0 - SLAB_ORIGIN) / step);
-		const j1 = Math.ceil((z1 - SLAB_ORIGIN) / step);
-		for (let i = i0; i < i1; i++) {
-			for (let j = j0; j < j1; j++) {
-				const sx = Math.max(x0, SLAB_ORIGIN + i * step);
-				const sz = Math.max(z0, SLAB_ORIGIN + j * step);
-				const ex = Math.min(x1, SLAB_ORIGIN + (i + 1) * step);
-				const ez = Math.min(z1, SLAB_ORIGIN + (j + 1) * step);
-				if (ex <= sx || ez <= sz) continue;
-				const k = 1 + (steady(i * 7919 + j * 104729 + Math.round(step * 100)) - 0.5) * 2 * spread;
-				g.fillStyle = css(base, k);
-				g.fillRect(px(sx), px(sz), (ex - sx) * per + 0.5, (ez - sz) * per + 0.5);
-			}
-		}
-	}
 }
 
 /** Smooth value noise over the block, `cells` lattice cells across (0..1). */
@@ -402,55 +326,145 @@ function boxBlur(src: Float32Array, size: number, r: number): Float32Array {
 	return out;
 }
 
-/** What the street is made of and how wet it is (linear, 1024 px over the block). */
-export function streetMask(city: CityDef): THREE.CanvasTexture {
-	const size = 1024;
-	const { canvas, g, rect, px, per } = sheet(city, size);
-	g.fillStyle = "#000";
-	g.fillRect(0, 0, size, size);
-	// Paving: pavements and the plaza.
-	g.fillStyle = "#f00";
-	for (const r of pavements(city)) rect(r);
-	g.fillRect(px(-PLAZA), px(-PLAZA), 2 * PLAZA * per, 2 * PLAZA * per);
-	// Indoors: the ground storeys' floors (over the pavement they stand in).
-	g.fillStyle = "#00f";
-	for (const s of city.structures) {
-		const space = s.inside?.space;
-		if (!space) continue;
-		g.fillRect(
-			px(space.min.x) - 1,
-			px(space.min.z) - 1,
-			(space.max.x - space.min.x) * per + 2,
-			(space.max.z - space.min.z) * per + 2,
-		);
+/**
+ * Which way the kerb nearest a point runs and which side of it the road is, as the mask's B keeps it (0..3):
+ * 0 along x with the road toward −z, 1 along x toward +z, 2 along z toward −x, 3 along z toward +x. On a
+ * pavement it goes by the nearest edge of one it's on (as `Paving.kerbAlongX`); off one, by the nearest edge.
+ */
+export function kerbCode(rects: readonly GroundRect[], x: number, z: number): number {
+	let best = Number.POSITIVE_INFINITY;
+	let code = 0;
+	let on = false;
+	for (const r of rects) {
+		if (!(x >= r.x0 && x < r.x1 && z >= r.z0 && z < r.z1)) continue;
+		on = true;
+		for (const [d, c] of [
+			[z - r.z0, 0],
+			[r.z1 - z, 1],
+			[x - r.x0, 2],
+			[r.x1 - x, 3],
+		] as const) {
+			if (d < best) {
+				best = d;
+				code = c;
+			}
+		}
 	}
-	const img = g.getImageData(0, 0, size, size);
-	const d = img.data;
-	const paved = new Float32Array(size * size);
-	for (let i = 0; i < paved.length; i++) paved[i] = (d[i * 4] as number) / 255;
-	// The gutters: asphalt just off a kerb (paving close by, blurred out over half a metre).
-	const near = boxBlur(paved, size, Math.round(0.5 * per));
-	// Puddles in the low patches, at three sizes.
+	if (on) return code;
+	for (const r of rects) {
+		const dx = Math.max(r.x0 - x, 0, x - r.x1);
+		const dz = Math.max(r.z0 - z, 0, z - r.z1);
+		const d = Math.hypot(dx, dz);
+		if (d < best) {
+			best = d;
+			code = dz >= dx ? (z < r.z0 ? 0 : 1) : x < r.x0 ? 2 : 3;
+		}
+	}
+	return code;
+}
+
+/** What the street is made of, how wet and how worn (linear, 1024 px over the block: see `streetColours`' note). */
+export function streetMask(city: CityDef): THREE.DataTexture {
+	const size = 1024;
+	const half = city.halfSize;
+	const { g, rect, px, per } = sheet(city, size);
+	const paved = pavements(city);
+	// The kind: kerb bands first (the whole of each pavement), then the flags inside them, then indoors.
+	const level = (v: number) => {
+		const b = Math.round(v * 255);
+		return `rgb(${b},${b},${b})`;
+	};
+	g.fillStyle = level(MASK.road);
+	g.fillRect(0, 0, size, size);
+	g.fillStyle = level(MASK.kerb);
+	for (const r of paved) rect(r);
+	g.fillStyle = level(MASK.flag);
+	for (const r of paved) rect(inset(r, PAVING.kerb.width));
+	g.fillStyle = level(MASK.indoor);
+	// (A pixel over, under the walls, so the floor's edge never shows the street.)
+	for (const r of indoors(city)) rect(r, 1 / per);
+	const d = g.getImageData(0, 0, size, size).data;
+	const out = new Uint8Array(size * size * 4);
+	const at = (i: number) => (i + 0.5) / per - half;
+	const P = PAVING.plazaHalf;
+	const paving = new Float32Array(size * size);
+	for (let y = 0; y < size; y++) {
+		for (let x = 0; x < size; x++) {
+			const i = y * size + x;
+			const r = (d[i * 4] as number) / 255;
+			out[i * 4] = d[i * 4] as number;
+			paving[i] = Math.abs(at(x)) < P && Math.abs(at(y)) < P ? 1 : Math.min(1, r * 3);
+		}
+	}
+	// Which way each kerb runs, and where its road is: on the kerbs, and a little either side (so the texture's
+	// filtering between texels never mixes in another).
+	const reach = Math.ceil(0.45 * per);
+	for (const r of paved) {
+		const x0 = Math.max(0, Math.floor(px(r.x0)) - reach);
+		const x1 = Math.min(size - 1, Math.ceil(px(r.x1)) + reach);
+		const y0 = Math.max(0, Math.floor(px(r.z0)) - reach);
+		const y1 = Math.min(size - 1, Math.ceil(px(r.z1)) + reach);
+		const band = Math.ceil(PAVING.kerb.width * per) + reach;
+		for (let y = y0; y <= y1; y++) {
+			for (let x = x0; x <= x1; x++) {
+				const edge = Math.min(x - x0, x1 - x, y - y0, y1 - y);
+				if (edge > band * 2) continue;
+				out[(y * size + x) * 4 + 2] = kerbCode(paved, at(x), at(y)) * 64 + 32;
+			}
+		}
+	}
+	// Polish: the setts worn smooth where the wheels run, along each street's lanes, and a little everywhere.
 	const rand = dice(23);
+	const wobble = noise(size, 31, rand);
+	const track = (t: number) => {
+		let most = 0;
+		for (const line of LANES) {
+			for (const off of [-2.55, -0.95, 0.95, 2.55]) {
+				const k = Math.abs(t - line - off) / 0.55;
+				if (k < 1) most = Math.max(most, (1 - k * k) ** 2);
+			}
+		}
+		return most;
+	};
+	for (let y = 0; y < size; y++) {
+		const tz = track(at(y));
+		for (let x = 0; x < size; x++) {
+			const i = y * size + x;
+			const polish = Math.min(1, 0.12 + Math.max(tz, track(at(x))) * (0.55 + 0.45 * (wobble[i] as number)));
+			out[i * 4 + 3] = Math.round(polish * (1 - (paving[i] as number)) * 255);
+		}
+	}
+	// The gutters: the road just off a kerb (paving close by, blurred out over half a metre).
+	const near = boxBlur(paving, size, Math.round(0.5 * per));
+	// Puddles in the low patches, at three sizes.
 	const big = noise(size, 9, rand);
 	const mid = noise(size, 23, rand);
 	const fine = noise(size, 61, rand);
-	for (let i = 0; i < paved.length; i++) {
+	for (let i = 0; i < paving.length; i++) {
 		const n = 0.4 * (big[i] as number) + 0.35 * (mid[i] as number) + 0.25 * (fine[i] as number);
-		const p = paved[i] as number;
+		const p = paving[i] as number;
 		const gutter = Math.min(1, (near[i] as number) * 2.2) * (1 - p);
 		let wet = (n - 0.5) * 2.6 - 0.08 + gutter * 0.5 * Math.max(0, 1.6 * (fine[i] as number) - 0.35);
 		// Paving drains: less stands on it.
 		wet = wet * (1 - 0.2 * p) + 0.02 * p;
-		if ((d[i * 4 + 2] as number) > 127) wet = 0;
-		d[i * 4 + 1] = Math.round(Math.max(0, Math.min(1, wet)) * 255);
-		d[i * 4 + 3] = 255;
+		if ((out[i * 4] as number) > 212) wet = 0;
+		out[i * 4 + 1] = Math.round(Math.max(0, Math.min(1, wet)) * 255);
 	}
-	g.putImageData(img, 0, 0);
-	const tex = new THREE.CanvasTexture(canvas);
+	// (Rows from −z, as the canvases' are, and flipped as they are: v is 1 at −z.)
+	const tex = new THREE.DataTexture(flipRows(out, size), size, size, THREE.RGBAFormat);
 	tex.colorSpace = THREE.NoColorSpace;
 	tex.generateMipmaps = true;
+	tex.magFilter = THREE.LinearFilter;
 	tex.minFilter = THREE.LinearMipmapLinearFilter;
 	tex.anisotropy = 4;
+	tex.needsUpdate = true;
 	return tex;
+}
+
+/** The rows of an RGBA image the other way up. */
+function flipRows(src: Uint8Array, size: number): Uint8Array {
+	const out = new Uint8Array(src.length);
+	const row = size * 4;
+	for (let y = 0; y < size; y++) out.set(src.subarray(y * row, (y + 1) * row), (size - 1 - y) * row);
+	return out;
 }
