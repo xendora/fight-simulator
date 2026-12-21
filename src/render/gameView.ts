@@ -630,8 +630,16 @@ export class GameView {
 				// Pushing off into a dash: the ground gives under the foot.
 				const give = heatOver(h, HEAT.from.cracks);
 				if (give <= 0) continue;
-				this.terrain.crater(e.point.x, e.point.z, 0.4 + 0.2 * give, 0.015 + 0.03 * give, 0.25);
-				this.ejecta.crater(e.point.x, e.point.z, 0.45, 0.04, -5 * e.dirX, -5 * e.dirZ, 0.25 * give);
+				this.breakGround(
+					e.point.x,
+					e.point.z,
+					0.4 + 0.2 * give,
+					0.015 + 0.03 * give,
+					0.25,
+					-5 * e.dirX,
+					-5 * e.dirZ,
+					0.25 * give,
+				);
 			}
 			if (e.type !== "hit" && e.type !== "block" && e.type !== "clash") continue;
 			if (e.type === "hit" && (NOT_BLOWS.has(e.move) || e.damage <= 0)) continue;
@@ -665,10 +673,36 @@ export class GameView {
 			if (stones > 0 && stood < 0.4) this.ejecta.hop(at.x, at.z, 1.6, stones);
 			const cracks = heatOver(h, from.cracks) * power;
 			if (cracks > 0 && e.type !== "block" && weight >= HEAT.heavy && stood < 0.4 && this.terrain) {
-				this.terrain.crater(at.x, at.z, 0.5 + 0.6 * cracks, 0.02 + 0.06 * cracks, 0.3);
-				this.ejecta.crater(at.x, at.z, 0.5 + 0.6 * cracks, 0.04, 0, 0, 0.3 * cracks);
+				this.breakGround(at.x, at.z, 0.5 + 0.6 * cracks, 0.02 + 0.06 * cracks, 0.3, 0, 0, 0.3 * cracks);
 			}
 		}
+	}
+
+	/**
+	 * The ground breaks under an impact at (x, z): a hole `radius` across and
+	 * `depth` deep dug (`scorch`: how broken and blackened), the stones of a
+	 * paved street it reaches cracked, tipped, heaved up or knocked out (see
+	 * `PavingDamage.hit`), and what it throws out, by something going (vx, vz)
+	 * as hard as `power` (0 to 1).
+	 */
+	private breakGround(
+		x: number,
+		z: number,
+		radius: number,
+		depth: number,
+		scorch: number,
+		vx: number,
+		vz: number,
+		power: number,
+	): void {
+		const t = this.terrain;
+		if (!t) return;
+		t.crater(x, z, radius, depth, scorch);
+		// (The hole first: a slab heaved up out of its bed lies on the ground as it's now dug.)
+		const ground = this.city?.ground;
+		const broke = ground ? ground.hit(x, z, radius, power, vx, vz) : [];
+		this.ejecta.crater(x, z, radius, depth, vx, vz, power, ground?.kindAt(x, z) ?? null);
+		this.ejecta.stones(broke, x, z, power);
 	}
 
 	/**
@@ -691,10 +725,7 @@ export class GameView {
 			vx: number,
 			vz: number,
 			power: number,
-		) => {
-			t.crater(x, z, radius, depth, scorch);
-			this.ejecta.crater(x, z, radius, depth, vx, vz, power);
-		};
+		) => this.breakGround(x, z, radius, depth, scorch, vx, vz, power);
 		const going = (who: 0 | 1) => sim.fighters[who].vel;
 		// A strike from the ground on someone lying there (an elbow, a heel: see MoveDef.downed) presses them into
 		// the ground less than a body coming down on it does, and some land again and again in one place.
@@ -808,6 +839,8 @@ export class GameView {
 			}
 			if (!last || Math.hypot(f.pos.x - last.x, f.pos.z - last.z) > 0.35) {
 				t.crater(f.pos.x, f.pos.z, 0.5, 0.045, 0.35);
+				// (A line of stones chipped, cracked and knocked loose along the way.)
+				this.city?.ground?.hit(f.pos.x, f.pos.z, 0.3, 0.22, f.vel.x, f.vel.z);
 				this.scraped[f.index] = { x: f.pos.x, z: f.pos.z };
 				this.effects.scuff({ x: f.pos.x, y: t.heightAt(f.pos.x, f.pos.z), z: f.pos.z }, f.vel.x, f.vel.z);
 			}
@@ -906,6 +939,9 @@ export class GameView {
 			this.scene.add(this.arena);
 			if (city) this.places.set(city.name, this.place(city.name));
 		}
+
+		// (Every stone of the street back in its place: a new fight, or the city's first.)
+		this.city?.ground?.reset();
 
 		// Heroes are kept by name and colours (a suit, a named opponent), so a rematch (or the other side of the
 		// same pairing) reuses them.

@@ -30,6 +30,24 @@ export const TERRAIN = {
 	settleBelow: 1.2,
 } as const;
 
+/**
+ * Something lying on the ground that is part of it now (a paving slab heaved
+ * up out of its bed): its top is a tipped plane over a rectangle. The middle
+ * of its top, half its size each way (its own x and z), turned `yaw` about
+ * the vertical (as three.js turns things), how high its top is at its middle
+ * and how that slopes (rise per metre, world x and z).
+ */
+export interface Lift {
+	x: number;
+	z: number;
+	hx: number;
+	hz: number;
+	yaw: number;
+	top: number;
+	gx: number;
+	gz: number;
+}
+
 /** A crater: where, how wide, how deep (all metres), for whoever draws them. */
 export interface Crater {
 	x: number;
@@ -46,6 +64,14 @@ export class Terrain {
 	readonly heights: Float32Array;
 	/** How broken up and scorched each point is, 0 (clean) to 1. */
 	readonly scorch: Float32Array;
+	/**
+	 * How high whatever lies on the ground at each point stands (a slab heaved
+	 * up: see `raise`), or −∞ where nothing does. The ground is the higher of
+	 * this and `heights` (`heightAt`); the ground itself (`groundAt`) is only
+	 * `heights`.
+	 */
+	readonly raised: Float32Array;
+	private anyRaised = false;
 	/** Points that can't be dug (under buildings, at the edge). */
 	private readonly fixed: Uint8Array;
 	/** Counts every change, for whoever draws it. */
@@ -69,6 +95,7 @@ export class Terrain {
 		const points = (this.n + 1) * (this.n + 1);
 		this.heights = new Float32Array(points);
 		this.scorch = new Float32Array(points);
+		this.raised = new Float32Array(points).fill(Number.NEGATIVE_INFINITY);
 		this.fixed = new Uint8Array(points);
 		const margin = 0.35;
 		for (let j = 0; j <= this.n; j++) {
@@ -86,8 +113,25 @@ export class Terrain {
 	reset(): void {
 		this.heights.fill(0);
 		this.scorch.fill(0);
+		this.raised.fill(Number.NEGATIVE_INFINITY);
+		this.anyRaised = false;
 		this.craters.length = 0;
 		this.dirty = [0, this.n, 0, this.n];
+		this.version++;
+	}
+
+	/** Whoever draws it should look again at the ground within `r` of a point (what's on it has changed, if not its shape). */
+	touch(x: number, z: number, r: number): void {
+		const cell = this.cell;
+		const i0 = Math.max(0, Math.floor((x - r + this.half) / cell));
+		const i1 = Math.min(this.n, Math.ceil((x + r + this.half) / cell));
+		const j0 = Math.max(0, Math.floor((z - r + this.half) / cell));
+		const j1 = Math.min(this.n, Math.ceil((z + r + this.half) / cell));
+		if (i0 > i1 || j0 > j1) return;
+		const d = this.dirty;
+		this.dirty = d
+			? [Math.min(d[0], i0), Math.max(d[1], i1), Math.min(d[2], j0), Math.max(d[3], j1)]
+			: [i0, i1, j0, j1];
 		this.version++;
 	}
 
@@ -142,8 +186,17 @@ export class Terrain {
 		this.version++;
 	}
 
-	/** How high the ground is at a point (0 where it's untouched, or off the grid). */
+	/** How high the ground is at a point, with whatever lies on it (0 where it's untouched, or off the grid). */
 	heightAt(x: number, z: number): number {
+		return this.sample(x, z, this.anyRaised);
+	}
+
+	/** How high the ground itself is at a point (as dug: not what lies on it). */
+	groundAt(x: number, z: number): number {
+		return this.sample(x, z, false);
+	}
+
+	private sample(x: number, z: number, raised: boolean): number {
 		const fx = (x + this.half) / this.cell;
 		const fz = (z + this.half) / this.cell;
 		if (fx < 0 || fz < 0 || fx >= this.n || fz >= this.n) return 0;
@@ -152,11 +205,74 @@ export class Terrain {
 		const tx = fx - i;
 		const tz = fz - j;
 		const row = this.n + 1;
-		const a = this.heights[j * row + i] as number;
-		const b = this.heights[j * row + i + 1] as number;
-		const c = this.heights[(j + 1) * row + i] as number;
-		const d = this.heights[(j + 1) * row + i + 1] as number;
+		const h = this.heights;
+		const k = j * row + i;
+		let a = h[k] as number;
+		let b = h[k + 1] as number;
+		let c = h[k + row] as number;
+		let d = h[k + row + 1] as number;
+		if (raised) {
+			const r = this.raised;
+			a = Math.max(a, r[k] as number);
+			b = Math.max(b, r[k + 1] as number);
+			c = Math.max(c, r[k + row] as number);
+			d = Math.max(d, r[k + row + 1] as number);
+		}
 		return a + (b - a) * tx + (c - a) * tz + (a - b - c + d) * tx * tz;
+	}
+
+	/** Nothing lies on the ground any more. */
+	clearRaised(): void {
+		if (!this.anyRaised) return;
+		this.raised.fill(Number.NEGATIVE_INFINITY);
+		this.anyRaised = false;
+		this.version++;
+	}
+
+	/**
+	 * Something lies on the ground (see `Lift`): the ground is raised to its
+	 * top under it, so whatever is set down onto the ground is set down onto
+	 * it, and nothing is drawn inside it. Written a grid square past its
+	 * edges, a little over the top (by its slope over a square), so that
+	 * between the grid's points the surface never dips under it. No higher
+	 * than `TERRAIN.maxRim` over the ground.
+	 */
+	raise(l: Lift): void {
+		const cell = this.cell;
+		const c = Math.cos(l.yaw);
+		const s = Math.sin(l.yaw);
+		const ex = Math.abs(c) * l.hx + Math.abs(s) * l.hz + cell;
+		const ez = Math.abs(s) * l.hx + Math.abs(c) * l.hz + cell;
+		const i0 = Math.max(0, Math.floor((l.x - ex + this.half) / cell));
+		const i1 = Math.min(this.n, Math.ceil((l.x + ex + this.half) / cell));
+		const j0 = Math.max(0, Math.floor((l.z - ez + this.half) / cell));
+		const j1 = Math.min(this.n, Math.ceil((l.z + ez + this.half) / cell));
+		const slack = Math.hypot(l.gx, l.gz) * cell;
+		const row = this.n + 1;
+		let changed = false;
+		for (let j = j0; j <= j1; j++) {
+			for (let i = i0; i <= i1; i++) {
+				const dx = -this.half + i * cell - l.x;
+				const dz = -this.half + j * cell - l.z;
+				// Into its own frame, and onto it (the nearest point of it).
+				const lx = dx * c - dz * s;
+				const lz = dx * s + dz * c;
+				if (Math.abs(lx) > l.hx + cell || Math.abs(lz) > l.hz + cell) continue;
+				const qx = Math.max(-l.hx, Math.min(l.hx, lx));
+				const qz = Math.max(-l.hz, Math.min(l.hz, lz));
+				const wx = qx * c + qz * s;
+				const wz = -qx * s + qz * c;
+				const k = j * row + i;
+				const v = Math.min(l.top + l.gx * wx + l.gz * wz + slack, (this.heights[k] as number) + TERRAIN.maxRim);
+				if (v > (this.raised[k] as number)) {
+					this.raised[k] = v;
+					changed = true;
+				}
+			}
+		}
+		if (!changed) return;
+		this.anyRaised = true;
+		this.version++;
 	}
 
 	/**

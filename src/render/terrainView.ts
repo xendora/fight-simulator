@@ -1,12 +1,16 @@
 import * as THREE from "three/webgpu";
+import { Paving, type StoneKind } from "../anim/paving";
+import { type Change, DAMAGE_GRID, PavingDamage, STAGE } from "../anim/pavingDamage";
 import type { Terrain } from "../anim/terrain";
-import type { CityDef } from "../content/city";
+import { type CityDef, footprints } from "../content/city";
 import { craterTexture } from "./effects";
 import { groundTexture } from "./ground";
 import { look } from "./look";
+import { PavingPieces } from "./pavingPieces";
 import { plainMaterial, plainSheet } from "./plain";
 import { crackMaterial, groundCracks, streetMaterial } from "./street";
 import { streetColours } from "./streetPaint";
+import { damageTexture } from "./tileDamage";
 
 /** Cracked patches laid over craters at once (the oldest is taken up for the next; the hole itself stays). */
 const MAX_CRACKS = 56;
@@ -37,6 +41,12 @@ interface Crack {
  * patch of cracks that follows its shape. (What is thrown out of it is
  * debris: see `GameView.eject`.) All of it is built once and reused: nothing
  * is made when a crater is.
+ *
+ * The city's paved street in the gritty look breaks stone by stone instead
+ * (`paving`: see src/anim/pavingDamage.ts): the street's shader cracks, tips
+ * and breaks out each stone from the sheet it keeps, the slabs heaved up out
+ * of their beds are real pieces (`pieces`), and there's no patch of cracks
+ * over a crater, nor bare earth but where the stones are gone.
  */
 export class TerrainView {
 	readonly group = new THREE.Group();
@@ -53,6 +63,11 @@ export class TerrainView {
 	/** The street's colours, a little coarser (sRGB bytes, rows from −z), for asking what a spot is. */
 	private readonly colours: Uint8ClampedArray;
 	private readonly half: number;
+	/** What each stone of the street has been through (the city's paved street, in the gritty look; otherwise null). */
+	readonly paving: PavingDamage | null = null;
+	/** The paving lying out of its bed. */
+	private readonly pieces: PavingPieces | null = null;
+	private sheetSeen = -1;
 
 	constructor(
 		private readonly terrain: Terrain,
@@ -83,6 +98,12 @@ export class TerrainView {
 		this.ground.receiveShadow = true;
 		this.ground.frustumCulled = false;
 		this.group.add(this.ground);
+		if (this.lit && !city.open) {
+			const data = (damageTexture().image as { data: Uint8Array }).data;
+			this.paving = new PavingDamage(new Paving(city), terrain, data, footprints(city.structures));
+			this.pieces = new PavingPieces(this.paving, (x, z, out) => this.colorAt(x, z, out));
+			this.group.add(this.pieces.group);
+		}
 
 		// Cracked patches: flat discs whose points are set down onto the ground wherever they're laid.
 		const crackMat = this.lit
@@ -155,10 +176,41 @@ export class TerrainView {
 	/** Show the cracked patches (or put them away): for warming up. */
 	showExtras(on: boolean): void {
 		for (const c of this.cracks) c.mesh.visible = on || c.used;
+		this.pieces?.showExtras(on);
+	}
+
+	/** What the street is made of at a point (null: it isn't laid stone by stone). */
+	kindAt(x: number, z: number): StoneKind | null {
+		return this.paving ? this.paving.paving.kindAt(x, z) : null;
+	}
+
+	/**
+	 * An impact on the street (see `PavingDamage.hit`): the stones it reaches
+	 * broken, cracked, heaved or knocked out. Says which changed.
+	 */
+	hit(x: number, z: number, radius: number, power: number, vx = 0, vz = 0): Change[] {
+		if (!this.paving) return [];
+		const changes = this.paving.hit(x, z, radius, power, vx, vz);
+		// (Bare earth shows where stones are gone: the ground's colours there are looked at again.)
+		if (changes.length > 0) this.terrain.touch(x, z, radius * 1.8);
+		return changes;
+	}
+
+	/** A new fight: the stones back in their places. */
+	reset(): void {
+		this.paving?.reset();
+		this.sheetSeen = -1;
 	}
 
 	/** Catch up with the terrain: reshape what changed, and dress any new craters. */
 	update(): void {
+		const paving = this.paving;
+		if (paving && paving.version !== this.sheetSeen) {
+			// (The sheet is written in place; it's sent to the graphics card again, never made again.)
+			this.sheetSeen = paving.version;
+			damageTexture().needsUpdate = true;
+		}
+		this.pieces?.update();
 		const t = this.terrain;
 		if (t.version === this.seen) return;
 		this.seen = t.version;
@@ -177,8 +229,9 @@ export class TerrainView {
 		}
 		for (; this.cratersSeen < t.craters.length; this.cratersSeen++) {
 			const c = t.craters[this.cratersSeen] as (typeof t.craters)[number];
-			// (The little scrapes of a body sliding get no patch of their own: there'd be dozens.)
-			if (c.radius >= 0.7) this.crack(c.x, c.z, c.radius * 1.25);
+			// (The little scrapes of a body sliding get no patch of their own: there'd be dozens. Nor does paving that
+			// breaks stone by stone.)
+			if (c.radius >= 0.7 && !this.paving) this.crack(c.x, c.z, c.radius * 1.25);
 		}
 		// Whatever lies on ground that has just moved goes with it.
 		for (const c of this.cracks) if (c.used) this.lay(c);
@@ -205,7 +258,9 @@ export class TerrainView {
 				nor[k * 3] = -sx / l;
 				nor[k * 3 + 1] = 1 / l;
 				nor[k * 3 + 2] = -sz / l;
-				const dark = t.scorch[k] as number;
+				// (Where the street breaks stone by stone, bare earth only shows where they're gone.)
+				const dark =
+					(t.scorch[k] as number) * (this.paving ? this.bare(-t.half + i * t.cell, -t.half + j * t.cell) : 1);
 				col[k * 3] = 1 + (DIRT.r - 1) * dark;
 				col[k * 3 + 1] = 1 + (DIRT.g - 1) * dark;
 				col[k * 3 + 2] = 1 + (DIRT.b - 1) * dark;
@@ -214,6 +269,28 @@ export class TerrainView {
 		this.position.needsUpdate = true;
 		this.normal.needsUpdate = true;
 		this.color.needsUpdate = true;
+	}
+
+	/**
+	 * How bare the ground is round a point: 1 where every stone about it is
+	 * gone (or lifted off), a share where it's shattered, none where a stone
+	 * is in its place.
+	 */
+	private bare(x: number, z: number): number {
+		const paving = this.paving as PavingDamage;
+		const G = DAMAGE_GRID;
+		const ti = Math.round((x + G.half) / G.texel);
+		const tj = Math.round((z + G.half) / G.texel);
+		let least = 1;
+		for (let b = -2; b < 2; b++) {
+			for (let a = -2; a < 2; a++) {
+				const stage = paving.stageAtTexel(ti + a, tj + b);
+				const v = stage >= STAGE.lifted ? 1 : stage === STAGE.shattered ? 0.45 : 0;
+				if (v < least) least = v;
+				if (least === 0) return 0;
+			}
+		}
+		return least;
 	}
 
 	/** Lay a cracked patch over a crater. */
