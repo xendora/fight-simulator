@@ -2,6 +2,7 @@ import * as THREE from "three/webgpu";
 import { PAVING_DAMAGE, type PavingDamage, type Piece } from "../anim/pavingDamage";
 import { fractured } from "./fracture";
 import { rubbleMaterial } from "./street";
+import { stoneColour } from "./streetPaint";
 
 /**
  * The paving lying out of its bed, drawn (see `PavingDamage.pieces`): whole
@@ -27,11 +28,7 @@ export class PavingPieces {
 	private static readonly UP = new THREE.Vector3(0, 1, 0);
 	private static readonly NONE = new THREE.Matrix4().makeScale(0, 0, 0);
 
-	constructor(
-		private readonly damage: PavingDamage,
-		/** What colour the street is at a spot (the stone's own). */
-		private readonly colorAt: (x: number, z: number, out: THREE.Color) => THREE.Color,
-	) {
+	constructor(private readonly damage: PavingDamage) {
 		this.group.name = "paving pieces";
 		// (The rubble's material, the same as the debris': broken concrete, tinted by each instance's colour.)
 		const material = rubbleMaterial(0xffffff);
@@ -102,7 +99,7 @@ export class PavingPieces {
 		this.m.compose(this.p, this.q, this.s.set(p.hx * 2, p.thick, p.hz * 2));
 		mesh.setMatrixAt(i, this.m);
 		// The stone's own colour, a shade of its own; a broken piece dirtier.
-		this.colorAt(p.state.stone.cx, p.state.stone.cz, this.tint);
+		stoneColour(p.state.stone, this.tint);
 		this.tint.multiplyScalar((p.whole ? 0.86 : 0.76) + 0.14 * p.id);
 		mesh.setColorAt(i, this.tint);
 	}

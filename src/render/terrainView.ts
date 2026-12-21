@@ -101,7 +101,7 @@ export class TerrainView {
 		if (this.lit && !city.open) {
 			const data = (damageTexture().image as { data: Uint8Array }).data;
 			this.paving = new PavingDamage(new Paving(city), terrain, data, footprints(city.structures));
-			this.pieces = new PavingPieces(this.paving, (x, z, out) => this.colorAt(x, z, out));
+			this.pieces = new PavingPieces(this.paving);
 			this.group.add(this.pieces.group);
 		}
 
