@@ -191,6 +191,8 @@ export class Menu {
 	private keysNote = "";
 	/** The player's progress (records, suits, today's fight, the ladder), once it's loaded. */
 	keeper: Keeper | null = null;
+	/** Whether figures of how the game is played are sent, and the switch for it (null: this build sends none). */
+	usage: { on: boolean; set(on: boolean): void } | null = null;
 	/** The hero chosen for a climb up the ladder. */
 	private ladderHero = 0;
 	/** A word for the records screen (the save code copied, or not). */
@@ -685,6 +687,12 @@ export class Menu {
 				this.el.querySelector<HTMLButtonElement>(`button[data-do="${what}"]`)?.focus();
 				break;
 			}
+			case "usage": {
+				this.usage?.set(!this.usage.on);
+				this.show(this.screen);
+				this.el.querySelector<HTMLButtonElement>(`button[data-do="${what}"]`)?.focus();
+				break;
+			}
 			case "lesson":
 				this.show("none");
 				void app.startLesson();
@@ -812,10 +820,16 @@ export class Menu {
 					)}${btn(`City light: ${CHOICE_NAMES[app.settings.light]}`, "light")}${btn(`Brickwork: ${app.settings.brickwork ? "on" : "off"}`, "bricks")}${btn(
 						`Camera: ${app.settings.camera === "chase" ? "behind you" : "side on"}`,
 						"camera",
-					)}${btn(`Impact flashes: ${app.settings.flashes ? "on" : "off"}`, "flashes")}</nav>
+					)}${btn(`Impact flashes: ${app.settings.flashes ? "on" : "off"}`, "flashes")}${
+						this.usage ? btn(`Usage statistics: ${this.usage.on ? "on" : "off"}`, "usage") : ""
+					}</nav>
 					${volume("Sound", "sound", app.settings.soundVolume)}${volume("Music", "music", app.settings.musicVolume)}
 					<nav>${btn("Back", "back")}</nav>
-					<p class="menu-note">Graphics on auto starts high and steps down if this machine can't keep up. Lower settings draw fewer pixels, then drop shadows and outlines; the fight itself is the same. Changing the look restarts the game. The city light is the light your matches are fought in, by day, at sundown, at night or in the rain, from the next match on (each opponent on the ladder, in survival and in today's fight has their own). Brickwork lays brick walls brick by brick, to break a brick at a time and leave loose bricks about: it asks more of the machine, and changing it restarts the game too. The camera behind you keeps your fighter in view and forward is toward your opponent; side on frames both fighters. Impact flashes are the picture turning black and white (or the speed lines) on the heaviest blows, and its negative in a movie's duel, and the light blows throw on the ground late in a fight: turn them off if flashing pictures trouble you.</p></div>`;
+					<p class="menu-note">Graphics on auto starts high and steps down if this machine can't keep up. Lower settings draw fewer pixels, then drop shadows and outlines; the fight itself is the same. Changing the look restarts the game. The city light is the light your matches are fought in, by day, at sundown, at night or in the rain, from the next match on (each opponent on the ladder, in survival and in today's fight has their own). Brickwork lays brick walls brick by brick, to break a brick at a time and leave loose bricks about: it asks more of the machine, and changing it restarts the game too. The camera behind you keeps your fighter in view and forward is toward your opponent; side on frames both fighters. Impact flashes are the picture turning black and white (or the speed lines) on the heaviest blows, and its negative in a movie's duel, and the light blows throw on the ground late in a fight: turn them off if flashing pictures trouble you.${
+						this.usage
+							? " Usage statistics counts, with Google Analytics, which modes are played, for how long and how the fights end, to see what's worth building next: never who you are or what you press, and nothing for advertising."
+							: ""
+					}</p></div>`;
 			}
 			case "pause": {
 				const restart =

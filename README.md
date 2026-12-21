@@ -108,6 +108,35 @@ This writes the whole game to `dist/`: an HTML page and a handful of scripts, ab
 
 On GitHub, `.github/workflows/pages.yml` builds it and publishes it to GitHub Pages on every push to `main` (or by hand, from the Actions tab). Pages has to be switched on once, with GitHub Actions as its source, in the repository's settings.
 
+### Usage statistics (Google Analytics 4)
+
+The published game can count how it's played: how many people play, how many games are started, how long is spent in each mode, and how the fights end. It sends nothing until it's built with a GA4 measurement ID, so running it from source, the tests and a fork are all silent.
+
+To switch it on:
+
+1. In Google Analytics, create a GA4 property with a web data stream for the site's address, and copy its measurement ID (`G-…`).
+2. In the repository's settings, under Secrets and variables, Actions, Variables, add `GA_MEASUREMENT_ID` with that ID. The Pages workflow passes it to the build as `VITE_GA_ID` (to build by hand: `VITE_GA_ID=G-… npm run build`). It's live from the next publish.
+3. In Analytics, under Admin, Custom definitions, register the parameters to report on. Event-scoped dimensions: `mode`, `hero`, `opponent`, `difficulty`, `result`, `scene`. Custom metrics: `seconds` (unit: seconds), `won`, `stage`, `rounds_won`, `rounds_lost`, `score`. They fill in from when they're registered, not before.
+
+Three events are sent:
+
+| Event        | When                                                                                  | With                                                                                                                   |
+| ------------ | ------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------- |
+| `game_start` | Something to play begins: a match, a ladder rung, a survival wave, training, a movie… | `mode`, and for a fight of the player's own `hero`, `opponent`, `difficulty`, `stage` (the rung or wave)               |
+| `game_end`   | One of the player's own matches is over                                               | the same, and `result` (`win`, `loss`, `draw`), `won` (1 or 0), `rounds_won`, `rounds_lost`, `score`, `seconds` played |
+| `play_time`  | Every minute of play in a mode, when the mode changes, and when the page is left      | `mode`, `seconds` since the last one                                                                                   |
+
+`mode` is one of `title` (the title screen and its menus), `match`, `daily`, `ladder`, `survival`, `training`, `trial`, `lesson`, `cinematic` or `movie`. Time counts only while the page is in view and the game isn't paused or showing a result.
+
+Where to read each figure:
+
+- **Active players**: Analytics' own active users (Realtime for right now). For people who actually played, count users with a `game_start`.
+- **Games being played**: the event count of `game_start`, by `mode` (leave out `training`, `trial`, `lesson`, `cinematic` and `movie` for fights against the AI only). Realtime shows the last half hour.
+- **Hours in training, and in each mode**: the sum of `seconds` on `play_time`, by `mode`, divided by 3,600.
+- **Win ratio**: on `game_end`, the sum of `won` over the event count (or the count with `result` = `win` over all), broken down by `mode`, `hero`, `opponent` and `difficulty` in an exploration.
+
+Nothing identifies a player: no name, no keys pressed, nothing kept for advertising (consent for it is set to denied). A browser that asks not to be tracked (Global Privacy Control, Do Not Track) starts with it off, and anyone can turn it off, or on, with **Usage statistics** in Options. Depending on where your players are, the law may ask for their consent before Analytics sets its cookie: that's for whoever publishes it to settle.
+
 The physics engine and the renderer are in files of their own. They make up most of the download and only change when those libraries are updated, so a returning player's browser keeps them.
 
 ## What it needs
