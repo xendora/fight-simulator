@@ -68,6 +68,46 @@ describe("dents in the boundary walls", () => {
 		expect(w.made).toBe(122);
 	});
 
+	it("breaks out in layers: a cliff at its rim, shelves inside, a ragged outline, and dust round it", () => {
+		const w = walls();
+		const hit = { x: 29.7, y: 1.4, z: -6 };
+		w.dent(hit, 1.4, 0.3);
+		const face = w.faces.find((f) => f.nx === -1);
+		if (!face) throw new Error("no wall at +x");
+		const at = face.locate(hit);
+		// Out from the middle, grid point by grid point: the depth steps. The shelves are flat-ish and the steps
+		// between them steep (most of the change in a few of the stretches), and the rim is a cliff: the last broken
+		// point is well down from the face, not feathered out to nothing.
+		const cell = face.length / face.nu;
+		const depths: number[] = [];
+		for (let r = 0; r <= 1.5; r += cell) depths.push(face.depthAt(at.u + r, at.v));
+		const rises = depths.slice(1).map((d, i) => Math.max(0, (depths[i] as number) - d));
+		const total = rises.reduce((a, b) => a + b, 0);
+		const steep = [...rises].sort((a, b) => b - a).slice(0, 4);
+		expect(steep.reduce((a, b) => a + b, 0)).toBeGreaterThan(total * 0.6);
+		let rim = depths.length - 1;
+		while (rim > 0 && (depths[rim] as number) <= 0) rim--;
+		expect(depths[rim] as number).toBeGreaterThan(0.04);
+		// Ragged: how far out it's broken differs from one direction to another.
+		const reach = (a: number) => {
+			let r = 0;
+			while (r < 1.5 && face.depthAt(at.u + Math.cos(a) * r, at.v + Math.sin(a) * r) > 0) r += 0.02;
+			return r;
+		};
+		const reaches = [0, 1, 2, 3, 4, 5, 6, 7].map((k) => reach((k / 8) * Math.PI * 2));
+		expect(Math.max(...reaches) - Math.min(...reaches)).toBeGreaterThan(0.1);
+		// Never past its radius; dust beyond the hollow, and none on the face far off.
+		expect(Math.max(...reaches)).toBeLessThanOrEqual(1.4 + face.length / face.nu);
+		const row = face.nu + 1;
+		const k = (u: number, v: number) =>
+			Math.round(v / (face.height / face.nv)) * row + Math.round((u + face.length / 2) / (face.length / face.nu));
+		expect(face.dust[k(at.u + 1.6, at.v)]).toBeGreaterThan(0);
+		expect(face.depths[k(at.u + 1.6, at.v)]).toBe(0);
+		expect(face.dust[k(at.u + 3, at.v)]).toBe(0);
+		// A body leaves it hardly blackened; a blast blackens it.
+		expect(Math.max(...face.scorch)).toBeLessThan(0.6);
+	});
+
 	it("keeps the top edge and the ends where they are, so the wall still meets its cap and its neighbours", () => {
 		const w = walls();
 		w.dent({ x: 30, y: 3, z: 0 }, 1.5, 0.4);
@@ -91,6 +131,8 @@ describe("dents in the boundary walls", () => {
 		expect(w.deepest).toBe(0);
 		expect(w.scars.length).toBe(0);
 		expect(w.made).toBe(0);
+		expect(w.fights).toBe(1);
+		expect(Math.max(...w.faces.flatMap((f) => [...f.dust, ...f.scorch]))).toBe(0);
 		expect(w.version).toBeGreaterThan(before);
 		expect(w.faces.every((f) => f.dirty !== null)).toBe(true);
 	});
