@@ -1,5 +1,5 @@
 import * as THREE from "three/webgpu";
-import { hash, PAVING, pavements, stoneOf } from "../anim/paving";
+import { PAVING, Paving, pavements, stoneOf } from "../anim/paving";
 import type { CityDef } from "../content/city";
 import { canvasTexture, FLOORS } from "./facade";
 import { look } from "./look";
@@ -29,29 +29,60 @@ export function groundTexture(city: CityDef): THREE.CanvasTexture {
 	const px = (m: number) => ((m + half) / (2 * half)) * size;
 	const per = size / (2 * half);
 	return canvasTexture(size, size, (g) => {
-		// Setts: course by course, each its own length and offset, a few lighter or darker, and the joints between.
-		const S = PAVING.sett;
+		// Setts: course by course, each its own length and offset, a few lighter or darker, and the joints between;
+		// laid along x, then over the blocks where they're laid along z, those.
+		const paving = new Paving(city);
 		g.fillStyle = "#4a4c51";
 		g.fillRect(0, 0, size, size);
-		g.strokeStyle = "rgba(18,18,20,0.6)";
 		g.lineWidth = 1;
-		for (let j = Math.floor(-half / S.course); j * S.course < half; j++) {
-			const z = j * S.course;
-			const first = stoneOf("sett", -half, z + S.course / 2);
-			const len = first.hx * 2;
-			g.beginPath();
-			g.moveTo(0, px(z));
-			g.lineTo(size, px(z));
-			for (let x = first.cx - first.hx, i = 0; x < half; x += len, i++) {
-				const tone = hash(i * 7.13 + j * 157.31);
-				if (tone > 0.75 || tone < 0.12) {
-					g.fillStyle = tone > 0.75 ? "rgba(255,255,255,0.07)" : "rgba(0,0,0,0.12)";
-					g.fillRect(px(x), px(z), len * per, S.course * per);
-				}
-				g.moveTo(px(x), px(z));
-				g.lineTo(px(x), px(z + S.course));
+		setts(true);
+		g.save();
+		g.beginPath();
+		const n = PAVING.blocks;
+		for (let j = 0; j < n; j++) {
+			for (let i = 0; i < n; i++) {
+				if (paving.settLay[j * n + i] === 1) continue;
+				g.rect(px(-half + i * paving.block), px(-half + j * paving.block), paving.block * per, paving.block * per);
 			}
-			g.stroke();
+		}
+		g.clip();
+		g.fillStyle = "#4a4c51";
+		g.fillRect(0, 0, size, size);
+		setts(false);
+		g.restore();
+		/** Every sett over the sheet, laid one way: `alongX`, or along z (drawn with x and z swapped). */
+		function setts(alongX: boolean) {
+			const S = PAVING.sett;
+			// (Across: courses; along: setts.)
+			const at = (along: number, across: number, w: number, d: number) =>
+				alongX
+					? ([px(along), px(across), w * per, d * per] as const)
+					: ([px(across), px(along), d * per, w * per] as const);
+			g.strokeStyle = "rgba(18,18,20,0.6)";
+			for (let j = Math.floor(-half / S.course); j * S.course < half; j++) {
+				const b = j * S.course;
+				const mid = b + S.course / 2;
+				const first = alongX ? stoneOf("sett", -half, mid, true) : stoneOf("sett", mid, -half, false);
+				const len = 2 * (alongX ? first.hx : first.hz);
+				const start = (alongX ? first.cx : first.cz) - len / 2;
+				g.beginPath();
+				const [x0, y0] = at(-half, b, 0, 0);
+				const [x1, y1] = at(half, b, 0, 0);
+				g.moveTo(x0, y0);
+				g.lineTo(x1, y1);
+				for (let a = start; a < half; a += len) {
+					const s = alongX ? stoneOf("sett", a + len / 2, mid, true) : stoneOf("sett", mid, a + len / 2, false);
+					if (s.id > 0.75 || s.id < 0.12) {
+						g.fillStyle = s.id > 0.75 ? "rgba(255,255,255,0.07)" : "rgba(0,0,0,0.12)";
+						g.fillRect(...at(a, b, len, S.course));
+					}
+					const [sx, sy] = at(a, b, 0, 0);
+					const [ex, ey] = at(a, b + S.course, 0, 0);
+					g.moveTo(sx, sy);
+					g.lineTo(ex, ey);
+				}
+				g.stroke();
+			}
 		}
 		// Pavements round each building: kerb stones round the edge, then flags in a stretcher bond.
 		const paved = pavements(city);

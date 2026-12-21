@@ -6,17 +6,20 @@ import type { CityDef } from "../content/city";
  * simulation's floor is flat), and headless, so the ground's shader and
  * whatever breaks the stones (`pavingDamage.ts`) agree on where each is.
  *
- * - `sett`: the roads, cobbled with small granite setts in courses across
- *   z, each course its own length of sett and its own offset (a random
- *   bond, as setts are laid).
+ * - `sett`: the roads, cobbled with small granite setts in courses laid
+ *   across the traffic (on a road that runs along x the courses run along z,
+ *   and the other way about: `Paving.settAlongX`, decided a block at a time),
+ *   each course its own length of sett and its own offset (a random bond, as
+ *   setts are laid).
  * - `flag`: the pavements round the buildings, concrete flags laid in a
  *   stretcher bond.
  * - `plaza`: the square in the middle, big square stone slabs.
  * - `kerb`: the band of long kerb stones round the edge of a pavement.
  * - `none`: indoors (the floor of a building's ground storey).
  *
- * The shader mirrors these sums exactly (`hash` is written so it gives the
- * same answers in 32-bit floats on the graphics card as here: see `f32`).
+ * The shader mirrors these sums exactly. A stone's numbers (its id, a
+ * course's length and offset) come from whole numbers by integer arithmetic
+ * (`stoneHash`), so the graphics card gets the very same bits.
  */
 
 export type StoneKind = "sett" | "flag" | "plaza" | "kerb" | "none";
@@ -36,6 +39,23 @@ export const PAVING = {
 	plaza: { size: 1.5, joint: 0.005 },
 	/** Kerb stones: the band's width, and each stone's length along it (from 0, every `length`). */
 	kerb: { width: 0.25, length: 1, joint: 0.004 },
+	/**
+	 * Which way the setts are laid is decided in square blocks, this many across the block (so a block is 16 of
+	 * the street mask's texels, and where two blocks are laid differently the seam is straight).
+	 */
+	blocks: 64,
+} as const;
+
+/** The salts `stoneHash` is given for each kind of stone and each thing about it. */
+export const SALT = {
+	sett: 0,
+	settTurned: 1,
+	flag: 2,
+	plaza: 3,
+	kerb: 4,
+	kerbAlongZ: 5,
+	course: 6,
+	courseTurned: 7,
 } as const;
 
 /** A rectangle of ground (metres). */
@@ -75,6 +95,19 @@ export function hash(n: number): number {
 	return fract(p);
 }
 
+/**
+ * A steady number in 0..1 for two whole numbers (each within ±4000) and a
+ * salt, by integer arithmetic only (a PCG hash), so the shader's copy
+ * (`stoneHashNode` in src/render/street.ts) gives the very same number:
+ * floating-point sums can be rounded differently on a graphics card.
+ */
+export function stoneHash(a: number, b: number, salt: number): number {
+	const n = (a + 4096 + Math.imul(b + 4096, 8192) + Math.imul(salt, 67108864)) >>> 0;
+	const state = (Math.imul(n, 747796405) + 2891336453) >>> 0;
+	const word = Math.imul(((state >>> ((state >>> 28) + 4)) ^ state) >>> 0, 277803737) >>> 0;
+	return (((word >>> 22) ^ word) >>> 8) / 16777216;
+}
+
 /** The pavement round each building (its outer edge is the kerb's). */
 export function pavements(city: CityDef): GroundRect[] {
 	const pad = PAVING.pad;
@@ -105,10 +138,85 @@ export class Paving {
 	readonly indoors: GroundRect[];
 	readonly half: number;
 
+	/** Each block of the layout (`PAVING.blocks` square, rows along z from −half): 1 where the setts are laid along x. */
+	readonly settLay: Uint8Array;
+
 	constructor(city: CityDef) {
 		this.pavements = pavements(city);
 		this.indoors = indoors(city);
 		this.half = city.halfSize;
+		this.settLay = this.laySetts();
+	}
+
+	/** The side of a block of the setts' layout (metres). */
+	get block(): number {
+		return (2 * this.half) / PAVING.blocks;
+	}
+
+	/**
+	 * Which way the setts at a point are laid: along x (their long side, and
+	 * the courses, along x: across a road that runs along z) or along z.
+	 */
+	settAlongX(x: number, z: number): boolean {
+		const n = PAVING.blocks;
+		const i = Math.max(0, Math.min(n - 1, Math.floor((x + this.half) / this.block)));
+		const j = Math.max(0, Math.min(n - 1, Math.floor((z + this.half) / this.block)));
+		return this.settLay[j * n + i] === 1;
+	}
+
+	/**
+	 * Lay the setts across the traffic: each block of road is looked along
+	 * both ways, and the setts are laid across the way it runs further (at a
+	 * junction, the longer road's way); then each block goes the way most of
+	 * those round it go, twice, so a stray block doesn't stand out.
+	 */
+	private laySetts(): Uint8Array {
+		const n = PAVING.blocks;
+		const b = this.block;
+		const road = new Uint8Array(n * n);
+		for (let j = 0; j < n; j++) {
+			for (let i = 0; i < n; i++) {
+				road[j * n + i] = this.kindAt(-this.half + (i + 0.5) * b, -this.half + (j + 0.5) * b) === "sett" ? 1 : 0;
+			}
+		}
+		const on = (i: number, j: number) => i >= 0 && j >= 0 && i < n && j < n && road[j * n + i] === 1;
+		let lay = new Uint8Array(n * n).fill(1);
+		for (let j = 0; j < n; j++) {
+			for (let i = 0; i < n; i++) {
+				if (!on(i, j)) continue;
+				let a = i;
+				while (on(a - 1, j)) a--;
+				let c = i;
+				while (on(c + 1, j)) c++;
+				let d = j;
+				while (on(i, d - 1)) d--;
+				let e = j;
+				while (on(i, e + 1)) e++;
+				// (A road running along x has its setts laid along z.)
+				lay[j * n + i] = c - a >= e - d ? 0 : 1;
+			}
+		}
+		for (let pass = 0; pass < 2; pass++) {
+			const next = lay.slice();
+			for (let j = 0; j < n; j++) {
+				for (let i = 0; i < n; i++) {
+					if (!on(i, j)) continue;
+					let votes = 0;
+					let count = 0;
+					for (let dj = -1; dj <= 1; dj++) {
+						for (let di = -1; di <= 1; di++) {
+							if (!on(i + di, j + dj)) continue;
+							count++;
+							votes += lay[(j + dj) * n + i + di] as number;
+						}
+					}
+					if (votes * 2 > count) next[j * n + i] = 1;
+					else if (votes * 2 < count) next[j * n + i] = 0;
+				}
+			}
+			lay = next;
+		}
+		return lay;
 	}
 
 	/** What the ground is made of at a point. */
@@ -147,7 +255,8 @@ export class Paving {
 	/** The stone a point lies on (`none` indoors). */
 	stoneAt(x: number, z: number): Stone {
 		const kind = this.kindAt(x, z);
-		return stoneOf(kind, x, z, kind === "kerb" ? this.kerbAlongX(x, z) : true, this.kerbBand(x, z));
+		const alongX = kind === "kerb" ? this.kerbAlongX(x, z) : kind === "sett" ? this.settAlongX(x, z) : true;
+		return stoneOf(kind, x, z, alongX, kind === "kerb" ? this.kerbBand(x, z) : 0);
 	}
 
 	/** Every stone of a kind... of any kind, that a circle touches (by their middles within `r` + their size). */
@@ -198,29 +307,37 @@ export class Paving {
 
 /**
  * The stone of a kind a point lies on, by the sums the shader does too.
- * For a kerb: which way it runs, and the middle of its band across.
+ * `alongX`: for a sett, which way it's laid (its long side, and its course,
+ * along x, or along z); for a kerb, which way it runs. For a kerb, the middle
+ * of its band across.
  */
-export function stoneOf(kind: StoneKind, x: number, z: number, kerbAlongX = true, kerbMid = 0): Stone {
+export function stoneOf(kind: StoneKind, x: number, z: number, alongX = true, kerbMid = 0): Stone {
 	switch (kind) {
 		case "sett": {
 			const S = PAVING.sett;
-			const fz = z / S.course;
-			const j = Math.floor(fz);
-			const pick = Math.min(S.lengths.length - 1, Math.floor(hash(j) * S.lengths.length));
+			// (Along the course, and across it.)
+			const a = alongX ? x : z;
+			const b = alongX ? z : x;
+			const fb = b / S.course;
+			const j = Math.floor(fb);
+			const salt = alongX ? SALT.course : SALT.courseTurned;
+			const pick = Math.min(S.lengths.length - 1, Math.floor(stoneHash(j, 0, salt) * S.lengths.length));
 			const len = S.lengths[pick] as number;
 			// (Each course moved along by a quarter of a sett or more, so no joint runs on into the next course's.)
-			const off = len * (0.25 + 0.5 * hash(j + 0.5));
-			const fx = (x + off) / len;
-			const i = Math.floor(fx);
+			const off = len * (0.25 + 0.5 * stoneHash(j, 1, salt));
+			const fa = (a + off) / len;
+			const i = Math.floor(fa);
+			const ca = (i + 0.5) * len - off;
+			const cb = (j + 0.5) * S.course;
 			return {
 				kind,
-				cx: (i + 0.5) * len - off,
-				cz: (j + 0.5) * S.course,
-				hx: len / 2,
-				hz: S.course / 2,
-				u: fx - i,
-				v: fz - j,
-				id: hash(i * 7.13 + j * 157.31),
+				cx: alongX ? ca : cb,
+				cz: alongX ? cb : ca,
+				hx: (alongX ? len : S.course) / 2,
+				hz: (alongX ? S.course : len) / 2,
+				u: alongX ? fa - i : fb - j,
+				v: alongX ? fb - j : fa - i,
+				id: stoneHash(i, j, alongX ? SALT.sett : SALT.settTurned),
 			};
 		}
 		case "flag": {
@@ -238,7 +355,7 @@ export function stoneOf(kind: StoneKind, x: number, z: number, kerbAlongX = true
 				hz: F.d / 2,
 				u: fx - i,
 				v: fz - j,
-				id: hash(i * 7.13 + j * 157.31 + 0.25),
+				id: stoneHash(i, j, SALT.flag),
 			};
 		}
 		case "plaza": {
@@ -255,11 +372,12 @@ export function stoneOf(kind: StoneKind, x: number, z: number, kerbAlongX = true
 				hz: P / 2,
 				u: fx - i,
 				v: fz - j,
-				id: hash(i * 7.13 + j * 157.31 + 0.5),
+				id: stoneHash(i, j, SALT.plaza),
 			};
 		}
 		case "kerb": {
 			const K = PAVING.kerb;
+			const kerbAlongX = alongX;
 			const along = kerbAlongX ? x : z;
 			const f = along / K.length;
 			const i = Math.floor(f);
@@ -273,7 +391,8 @@ export function stoneOf(kind: StoneKind, x: number, z: number, kerbAlongX = true
 				hz: kerbAlongX ? K.width / 2 : K.length / 2,
 				u: kerbAlongX ? f - i : across / K.width + 0.5,
 				v: kerbAlongX ? across / K.width + 0.5 : f - i,
-				id: hash(i * 7.13 + kerbMid * 3.7 + 0.75),
+				// (The band by its middle, in fortieths of a metre: kerbs' edges are on a 5 cm grid.)
+				id: stoneHash(i, Math.round(kerbMid * 40), kerbAlongX ? SALT.kerb : SALT.kerbAlongZ),
 			};
 		}
 		default:

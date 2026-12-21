@@ -191,7 +191,9 @@ export const goneShare = (amount: number) => Math.max(0, Math.min(0.55, amount *
 
 /** Is this piece of a shattered stone broken out? (The shader asks the same.) */
 export function pieceGone(region: number, id: number, amount: number): boolean {
-	return hash(region * 0.37 + id * 41.3) < goneShare(amount);
+	// (Each step rounded to 32 bits, as the shader takes it.)
+	const f = Math.fround;
+	return hash(f(f(region * f(0.37)) + f(id * f(41.3)))) < goneShare(amount);
 }
 
 /** A steady number in 0..1 for an impact (where it was, how big). */

@@ -3,6 +3,7 @@ import type { StoneKind } from "../anim/paving";
 import { type Change, PAVING_DAMAGE, STAGE } from "../anim/pavingDamage";
 import type { Debris, Throw } from "./debris";
 import { look, muted } from "./look";
+import { PAVING_COLOURS, stoneColour } from "./streetPaint";
 
 /**
  * What broken ground throws out, as data (metres, m/s). Real ground that
@@ -81,10 +82,12 @@ export class Ejecta {
 	) {}
 
 	/** The ground's colours about a spot: its surface, crushed, and the earth under it. */
-	private tones(x: number, z: number): void {
-		if (this.colorAt) this.colorAt(x, z, this.surface);
-		else this.surface.setHex(muted(0x8a8580));
+	private tones(x: number, z: number, ground: StoneKind | null = null): void {
 		const pbr = look().shading === "pbr";
+		// (On paving, its stone's colour: the ground's, read once the hole is dug, is blackened there.)
+		if (pbr && ground && ground !== "none") this.surface.setHex(PAVING_COLOURS[ground]);
+		else if (this.colorAt) this.colorAt(x, z, this.surface);
+		else this.surface.setHex(muted(0x8a8580));
 		this.crushed.setHex(pbr ? muted(EJECTA.crushed, 0.8) : EJECTA.crushed).lerp(this.surface, 0.5);
 		this.earth.setHex(pbr ? muted(EJECTA.earth, 0.8) : EJECTA.earth);
 		this.slab.copy(this.surface).lerp(this.earth, 0.18).multiplyScalar(0.82);
@@ -107,7 +110,7 @@ export class Ejecta {
 		ground: StoneKind | null = null,
 	): void {
 		const p = Math.max(0, Math.min(1, power));
-		this.tones(x, z);
+		this.tones(x, z, ground);
 		const E = EJECTA;
 		this.kind(x, z, radius, vx, vz, p, E.grit, 0.8, 1.4, 0.5, 0.9, this.crushed, 0.4);
 		if (ground === "sett") {
@@ -233,7 +236,9 @@ export class Ejecta {
 			t.vz = az * out;
 			t.vy = range(O.up, p) * rnd(0.6, 1.1);
 			t.spin = rnd(3, 9);
-			if (this.colorAt) this.colorAt(s.cx, s.cz, t.color);
+			// (The stone's own colour: the ground there, read as the hole was dug, is blackened.)
+			if (pbr) stoneColour(s, t.color);
+			else if (this.colorAt) this.colorAt(s.cx, s.cz, t.color);
 			else t.color.setHex(muted(0x8a8580));
 			t.color.multiplyScalar(pbr ? rnd(0.82, 1.06) : rnd(0.9, 1.08));
 			this.debris.fling(t);

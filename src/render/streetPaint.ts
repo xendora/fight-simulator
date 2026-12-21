@@ -1,5 +1,5 @@
 import * as THREE from "three/webgpu";
-import { type GroundRect, indoors, PAVING, pavements } from "../anim/paving";
+import { type GroundRect, hash, indoors, PAVING, type Paving, pavements, type Stone } from "../anim/paving";
 import type { CityDef } from "../content/city";
 import { FLOORS } from "./facade";
 import { muted } from "./look";
@@ -20,8 +20,9 @@ import { muted } from "./look";
  * - `streetMask`: what each place is made of, and how wet and worn: R the
  *   kind (`MASK`: road, kerb, pavement, indoors; the plaza is the shader's
  *   own sum), G wetness (puddles where it is high, in low patches and along
- *   the kerbs), B which way the kerb runs and which side of it the road is
- *   (`kerbCode`), A how polished the setts are where the traffic ran.
+ *   the kerbs), B the kerb nearby: which way it runs, which side of it the
+ *   road is and where its edge is (`kerbByte`), A how polished the setts are
+ *   where the traffic ran.
  *
  * The material lays tiling surfaces under these, so close up the ground is
  * sharp, and from far off the layout and the wear read.
@@ -35,12 +36,35 @@ export const PAVING_COLOURS = {
 	/** Granite setts: dark blue-grey. */
 	sett: 0x363a42,
 	/** Concrete flags: pale, cool grey. */
-	flag: 0x83868a,
+	flag: 0x717477,
 	/** Kerb stones: a lighter granite than the setts', darker than the flags. */
-	kerb: 0x69696a,
+	kerb: 0x5f6061,
 	/** The plaza: warm, pale limestone. */
-	plaza: 0x988e7c,
+	plaza: 0x7d7465,
 } as const;
+
+/** How far each kind of stone's tone varies from stone to stone (the street's shader, and `stoneShade`). */
+export const STONE_TONE = { sett: 0.6, flag: 0.16, plaza: 0.24, kerb: 0.16 } as const;
+/** A sett one in so many is paler, or darker (by `hash(id + 0.13)`: from `pale` up, or under `dark`), by these. */
+export const ODD_SETTS = { pale: 0.88, dark: 0.11, paler: 0.3, darker: 0.32 } as const;
+
+/** How light or dark a stone is against its kind's colour, as the street's shader draws it. */
+export function stoneShade(s: Stone): number {
+	if (s.kind === "none") return 1;
+	let t = 1 + (hash(s.id + 0.31) - 0.5) * STONE_TONE[s.kind];
+	if (s.kind === "sett") {
+		const other = hash(s.id + 0.13);
+		if (other >= ODD_SETTS.pale) t *= 1 + ODD_SETTS.paler;
+		else if (other < ODD_SETTS.dark) t *= 1 - ODD_SETTS.darker;
+	}
+	return t;
+}
+
+/** A stone's own colour, as the street draws it (for what's thrown out of it, or lifted up). */
+export function stoneColour(s: Stone, out: THREE.Color): THREE.Color {
+	if (s.kind === "none") return out.setHex(PAVING_COLOURS.flag);
+	return out.setHex(PAVING_COLOURS[s.kind]).multiplyScalar(stoneShade(s));
+}
 
 /** The streets that cross the block: their middle lines (where the traffic runs). */
 const LANES = [-12.5, 12.5];
@@ -128,12 +152,14 @@ function paintStreet(city: CityDef): THREE.CanvasTexture {
 		stain(g, rand() * size, rand() * size, r, dark ? "rgba(12,12,12,0.16)" : "rgba(128,120,106,0.09)");
 	}
 	// Patches relaid: setts newer and cleaner (paler, bluer), or older and grimier, in rough oblongs.
-	for (let i = 0; i < 26; i++) {
+	for (let i = 0; i < 40; i++) {
 		const w = (0.8 + rand() * 2.6) * per;
 		const d = (0.6 + rand() * 2) * per;
 		const x = rand() * size;
 		const y = rand() * size;
-		g.fillStyle = rand() > 0.4 ? "rgba(118,124,134,0.16)" : "rgba(20,18,16,0.16)";
+		const k = rand();
+		// (Relaid in another stone: paler and bluer, browner, or older and grimier.)
+		g.fillStyle = k > 0.6 ? "rgba(122,128,138,0.3)" : k > 0.3 ? "rgba(112,92,72,0.28)" : "rgba(20,18,16,0.26)";
 		g.fillRect(x, y, w, d);
 	}
 	// Each street: darker where the wheels have run, oil between them.
@@ -326,41 +352,106 @@ function boxBlur(src: Float32Array, size: number, r: number): Float32Array {
 	return out;
 }
 
+/** The kerb nearest a point: which way it runs and which side of it the road is (`kerbCode`), and the edge it's on (metres along z for 0 and 1, along x for 2 and 3). */
+export interface KerbNear {
+	code: number;
+	edge: number;
+}
+
 /**
- * Which way the kerb nearest a point runs and which side of it the road is, as the mask's B keeps it (0..3):
- * 0 along x with the road toward −z, 1 along x toward +z, 2 along z toward −x, 3 along z toward +x. On a
- * pavement it goes by the nearest edge of one it's on (as `Paving.kerbAlongX`); off one, by the nearest edge.
+ * The kerb nearest a point. Its code: 0 along x with the road toward −z, 1
+ * along x toward +z, 2 along z toward −x, 3 along z toward +x. On a pavement
+ * it goes by the nearest edge of one it's on (as `Paving.kerbAlongX`); off
+ * one, by the nearest edge.
  */
-export function kerbCode(rects: readonly GroundRect[], x: number, z: number): number {
+export function kerbNear(rects: readonly GroundRect[], x: number, z: number): KerbNear {
 	let best = Number.POSITIVE_INFINITY;
 	let code = 0;
+	let edge = 0;
 	let on = false;
 	for (const r of rects) {
 		if (!(x >= r.x0 && x < r.x1 && z >= r.z0 && z < r.z1)) continue;
 		on = true;
-		for (const [d, c] of [
-			[z - r.z0, 0],
-			[r.z1 - z, 1],
-			[x - r.x0, 2],
-			[r.x1 - x, 3],
+		for (const [d, c, e] of [
+			[z - r.z0, 0, r.z0],
+			[r.z1 - z, 1, r.z1],
+			[x - r.x0, 2, r.x0],
+			[r.x1 - x, 3, r.x1],
 		] as const) {
 			if (d < best) {
 				best = d;
 				code = c;
+				edge = e;
 			}
 		}
 	}
-	if (on) return code;
+	if (on) return { code, edge };
 	for (const r of rects) {
 		const dx = Math.max(r.x0 - x, 0, x - r.x1);
 		const dz = Math.max(r.z0 - z, 0, z - r.z1);
 		const d = Math.hypot(dx, dz);
 		if (d < best) {
 			best = d;
-			code = dz >= dx ? (z < r.z0 ? 0 : 1) : x < r.x0 ? 2 : 3;
+			if (dz >= dx) [code, edge] = z < r.z0 ? [0, r.z0] : [1, r.z1];
+			else [code, edge] = x < r.x0 ? [2, r.x0] : [3, r.x1];
 		}
 	}
-	return code;
+	return { code, edge };
+}
+
+/** Which way the kerb nearest a point runs and where its road is (see `kerbNear`). */
+export const kerbCode = (rects: readonly GroundRect[], x: number, z: number) => kerbNear(rects, x, z).code;
+
+/** Kerbs' edges lie on a grid this fine (metres): the mask keeps where on it, within a metre, an edge is. */
+export const KERB_GRID = 0.05;
+
+/**
+ * The mask's B for a kerb: its code and where its edge is within the metre
+ * (in `KERB_GRID` steps), as one byte (each value three apart, so filtering
+ * between texels of the same kerb can't blur it into another).
+ */
+export function kerbByte(k: KerbNear): number {
+	const steps = Math.round(1 / KERB_GRID);
+	const m = ((Math.round(k.edge / KERB_GRID) % steps) + steps) % steps;
+	return (k.code * steps + m) * 3 + 1;
+}
+
+const lays = new WeakMap<CityDef, THREE.DataTexture>();
+
+/**
+ * Which way the setts are laid, block by block (`Paving.settLay`), for the
+ * shader to read texel by texel: R 1 where they're laid along x, G which of
+ * its neighbours (−x 1, +x 2, −z 4, +z 8) are laid the other way (the seam).
+ */
+export function settLayTexture(city: CityDef, paving: Paving): THREE.DataTexture {
+	let tex = lays.get(city);
+	if (tex) return tex;
+	const n = PAVING.blocks;
+	const lay = paving.settLay;
+	const out = new Uint8Array(n * n * 4);
+	for (let j = 0; j < n; j++) {
+		for (let i = 0; i < n; i++) {
+			const own = lay[j * n + i] as number;
+			const differs = (di: number, dj: number) => {
+				const a = i + di;
+				const b = j + dj;
+				return a >= 0 && b >= 0 && a < n && b < n && lay[b * n + a] !== own;
+			};
+			const k = (j * n + i) * 4;
+			out[k] = own * 255;
+			out[k + 1] =
+				(differs(-1, 0) ? 1 : 0) + (differs(1, 0) ? 2 : 0) + (differs(0, -1) ? 4 : 0) + (differs(0, 1) ? 8 : 0);
+			out[k + 3] = 255;
+		}
+	}
+	tex = new THREE.DataTexture(out, n, n, THREE.RGBAFormat);
+	tex.magFilter = THREE.NearestFilter;
+	tex.minFilter = THREE.NearestFilter;
+	tex.generateMipmaps = false;
+	tex.colorSpace = THREE.NoColorSpace;
+	tex.needsUpdate = true;
+	lays.set(city, tex);
+	return tex;
 }
 
 /** What the street is made of, how wet and how worn (linear, 1024 px over the block: see `streetColours`' note). */
@@ -409,7 +500,7 @@ export function streetMask(city: CityDef): THREE.DataTexture {
 			for (let x = x0; x <= x1; x++) {
 				const edge = Math.min(x - x0, x1 - x, y - y0, y1 - y);
 				if (edge > band * 2) continue;
-				out[(y * size + x) * 4 + 2] = kerbCode(paved, at(x), at(y)) * 64 + 32;
+				out[(y * size + x) * 4 + 2] = kerbByte(kerbNear(paved, at(x), at(y)));
 			}
 		}
 	}
