@@ -1,7 +1,7 @@
 import * as THREE from "three/webgpu";
 import { fractured } from "./fracture";
 import { look, muted } from "./look";
-import { rubbleMaterial } from "./street";
+import { Dress, rubbleMaterial, type Stuff } from "./rubble";
 
 /** Bits of debris about at once: the oldest are taken up for the next. (A wall coming down leaves a good many: see `CityView.onDust`.) */
 const MAX_BITS = 2400;
@@ -34,6 +34,8 @@ export interface Throw {
 	/** How fast it tumbles (rad/s). */
 	spin: number;
 	color: THREE.Color;
+	/** What it is (see `rubble.ts`): broken concrete if it doesn't say. */
+	stuff?: Stuff;
 }
 
 interface Bit {
@@ -88,22 +90,17 @@ export class Debris {
 	private readonly turn = new THREE.Quaternion();
 	private readonly tint = new THREE.Color();
 	private readonly base = new THREE.Color();
+	/** What each bit is made of, how big it is, and its colour (see `rubble.ts`). */
+	private readonly dress: Dress;
 
 	constructor() {
-		// (In a physically based look, broken concrete's grain and pits, each bit's colour its own: an instance's
-		// colour tints it. One shader program, whatever the bits are.)
-		const material =
-			look().shading === "pbr"
-				? rubbleMaterial(0xffffff)
-				: new THREE.MeshStandardMaterial({ roughness: 0.95, metalness: 0, flatShading: true });
+		// (Each bit drawn as what it is (`rubble.ts`: the material rubble and furniture are drawn in, so its shader
+		// program), its colour its own: an instance's colour tints it.)
 		// (A chip of broken stone, sharp-edged: each scaled and turned its own way, no two bits look alike.)
-		this.mesh = new THREE.InstancedMesh(fractured(11, 4), material, MAX_BITS);
+		this.mesh = new THREE.InstancedMesh(fractured(11, 4), rubbleMaterial(), MAX_BITS);
+		this.dress = new Dress(this.mesh);
 		this.m.makeScale(0, 0, 0);
-		const white = new THREE.Color(1, 1, 1);
-		for (let i = 0; i < MAX_BITS; i++) {
-			this.mesh.setMatrixAt(i, this.m);
-			this.mesh.setColorAt(i, white);
-		}
+		for (let i = 0; i < MAX_BITS; i++) this.mesh.setMatrixAt(i, this.m);
 		// (Always at least one drawn, of no size, so its shader is ready before anything breaks.)
 		this.mesh.count = 1;
 		this.mesh.castShadow = true;
@@ -139,6 +136,7 @@ export class Debris {
 	 * @param speed how fast, m/s (each a bit different)
 	 * @param size how big across, metres (each a bit different)
 	 * @param shape 0 for lumps, 1 for splinters and shards: long and thin
+	 * @param stuff what they are (see `rubble.ts`): glass comes as thin shards, wood as splinters, cloth as scraps
 	 */
 	burst(
 		at: Readonly<{ x: number; y: number; z: number }>,
@@ -148,11 +146,29 @@ export class Debris {
 		size: number,
 		color: THREE.Color,
 		shape = 0,
+		stuff: Stuff = "concrete",
 	): void {
 		// (Colours come as the comic look has them: in the gritty one, worn down to its muted palette.)
 		const pbr = look().shading === "pbr";
 		const base = pbr ? this.base.setHex(muted(color.getHex(), 0.8)) : this.base.copy(color);
-		const t: Throw = { x: 0, y: 0, z: 0, vx: 0, vy: 0, vz: 0, size: 0, long: 1, flat: 1, spin: 0, color: this.tint };
+		const t: Throw = {
+			x: 0,
+			y: 0,
+			z: 0,
+			vx: 0,
+			vy: 0,
+			vz: 0,
+			size: 0,
+			long: 1,
+			flat: 1,
+			spin: 0,
+			color: this.tint,
+			stuff,
+		};
+		// (Glass breaks into thin shards, wood splinters, cloth tears into scraps; the rest are lumps, or as asked.)
+		const shard = stuff === "glass";
+		const scrap = stuff === "cloth";
+		const long = shape === 1 || stuff === "wood";
 		for (let n = 0; n < count; n++) {
 			// Mostly the way it was knocked, spread into a wide cone; always a little up.
 			const a = Math.random() * Math.PI * 2;
@@ -165,8 +181,14 @@ export class Debris {
 			t.vy = (dir.y + 0.25 + Math.random() * 0.7) * v;
 			t.vz = (dir.z + Math.sin(a) * out) * v;
 			t.size = size * (0.45 + Math.random() * 1.1);
-			t.long = shape === 1 ? 2.2 + Math.random() * 2.5 : 0.8 + Math.random() * 0.9;
-			t.flat = shape === 1 ? 0.25 + Math.random() * 0.3 : 0.5 + Math.random() * 0.6;
+			t.long = long ? 2.2 + Math.random() * 2.5 : shard ? 1 + Math.random() * 1.4 : 0.8 + Math.random() * 0.9;
+			t.flat = shard
+				? 0.05 + Math.random() * 0.06
+				: scrap
+					? 0.08 + Math.random() * 0.08
+					: long
+						? 0.25 + Math.random() * 0.3
+						: 0.5 + Math.random() * 0.6;
 			t.spin = 4 + Math.random() * 14;
 			// Each a little lighter or darker than the rest.
 			t.color = this.tint.copy(base).multiplyScalar(pbr ? 0.6 + Math.random() * 0.55 : 0.75 + Math.random() * 0.4);
@@ -210,9 +232,9 @@ export class Debris {
 			this.bits[i] = bit;
 		}
 		this.moving++;
-		this.mesh.setColorAt(i, t.color);
+		this.dress.paint(i, t.color);
+		this.dress.set(i, t.stuff ?? "concrete", bit.hx * 2, bit.hy * 2, bit.hz * 2);
 		this.mesh.count = Math.max(1, this.bits.length);
-		if (this.mesh.instanceColor) this.mesh.instanceColor.needsUpdate = true;
 	}
 
 	/**
