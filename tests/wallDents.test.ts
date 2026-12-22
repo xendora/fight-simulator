@@ -178,7 +178,7 @@ describe("dents in the boundary walls", () => {
 		expect(rebarRuns(face).length).toBe(0);
 		// A body flung in hard does: bars both ways, where the plans have them, and some concrete still on them.
 		w.dent({ x: -30, y: 1.3, z: 8 }, 1.7, 0.37);
-		const runs = rebarRuns(face);
+		const runs = rebarRuns(face).flatMap((p) => p.runs);
 		const bars = runs.filter((r) => r.kind === "bar");
 		expect(bars.length).toBeGreaterThan(4);
 		const across = (r: (typeof runs)[number]) =>
@@ -207,6 +207,10 @@ describe("dents in the boundary walls", () => {
 			expect(Math.min(...rows)).toBeLessThan(0.02);
 		}
 		// The same however often it's asked.
-		expect(rebarRuns(face)).toEqual(runs);
+		expect(rebarRuns(face).flatMap((p) => p.runs)).toEqual(runs);
+		// In stretches: asked for just the one round the dent, it's all of it, and somewhere else on the face, none.
+		const at8 = face.locate({ x: -30, y: 1.3, z: 8 }).u + face.length / 2;
+		expect(rebarRuns(face, [at8 - 0.1, at8 + 0.1]).flatMap((p) => p.runs)).toEqual(runs);
+		expect(rebarRuns(face, [at8 + 5, at8 + 6]).length).toBe(0);
 	});
 });

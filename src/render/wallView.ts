@@ -1,5 +1,5 @@
 import * as THREE from "three/webgpu";
-import { type BarRun, rebarRuns, type Scar, WALL_DENTS, type WallDents, type WallFace } from "../anim/wallDents";
+import { type RebarPatch, rebarRuns, type Scar, WALL_DENTS, type WallDents, type WallFace } from "../anim/wallDents";
 import type { Debris, Throw } from "./debris";
 import { craterTexture } from "./effects";
 import { look } from "./look";
@@ -45,6 +45,11 @@ interface Sheet {
 	fine: boolean[];
 }
 
+/** A stretch of bared reinforcement, and on which face. */
+interface Patch extends RebarPatch {
+	face: number;
+}
+
 interface Crack {
 	mesh: THREE.Mesh;
 	position: THREE.BufferAttribute;
@@ -78,8 +83,11 @@ export class WallView {
 	private readonly sheets: Sheet[] = [];
 	private readonly cracks: Crack[] = [];
 	private readonly lit: boolean;
-	/** What each face has bared of its reinforcement (worked out again when it's dented). */
-	private readonly runs: BarRun[][];
+	/**
+	 * What the faces have bared of their reinforcement, a patch to each stretch broken back that far, newest
+	 * last (a stretch is worked out again only when a dent changes it).
+	 */
+	private readonly patches: Patch[] = [];
 	private readonly bars: Bars;
 	private nextCrack = 0;
 	private seen = -1;
@@ -90,7 +98,6 @@ export class WallView {
 		this.group.name = "walls";
 		const lit = look().shading === "pbr";
 		this.lit = lit;
-		this.runs = walls.faces.map(() => []);
 		this.bars = new Bars(lit);
 		this.group.add(this.bars.mesh);
 		const mat = lit
@@ -223,6 +230,7 @@ export class WallView {
 			// A new fight: the cracks come off, and the faces are flat again.
 			this.made = 0;
 			this.flatten();
+			this.patches.length = 0;
 			for (const c of this.cracks) {
 				c.scar = null;
 				c.mesh.visible = false;
@@ -234,10 +242,21 @@ export class WallView {
 			if (!dirty) continue;
 			this.reshape(sheet, dirty);
 			sheet.face.clean();
-			this.runs[n] = rebarRuns(sheet.face);
+			// The stretches the dent reached are worked out again (with any they've grown into); the rest are kept.
+			const face = sheet.face;
+			const cell = face.length / face.nu;
+			const reach: [number, number] = [dirty[0] * cell, dirty[1] * cell];
+			const fresh = rebarRuns(face, reach);
+			const over = (p: { from: number; to: number }, a: number, b: number) => p.to >= a && p.from <= b;
+			for (let k = this.patches.length - 1; k >= 0; k--) {
+				const old = this.patches[k] as Patch;
+				if (old.face !== n) continue;
+				if (over(old, reach[0], reach[1]) || fresh.some((p) => over(old, p.from, p.to))) this.patches.splice(k, 1);
+			}
+			for (const p of fresh) this.patches.push({ ...p, face: n });
 			bared = true;
 		}
-		if (bared) this.bars.lay(this.walls.faces, this.runs);
+		if (bared) this.bars.lay(this.walls.faces, this.patches);
 		// The newest dents each get a patch of cracks (as many as were made since last time, and are still remembered).
 		const fresh = Math.min(w.made - this.made, w.scars.length);
 		this.made = w.made;
@@ -464,8 +483,8 @@ class Bars {
 		this.geometry.setDrawRange(0, on ? Math.max(this.drawn, SIDES * 6) : this.drawn);
 	}
 
-	/** Lay every face's bars as they are now. */
-	lay(faces: readonly WallFace[], runs: readonly BarRun[][]): void {
+	/** Lay the bars as they are now: the newest patches first, so if there's no room for them all it's the oldest that go. */
+	lay(faces: readonly WallFace[], patches: readonly Patch[]): void {
 		const pos = this.position.array as Float32Array;
 		const nor = this.normal.array as Float32Array;
 		const col = this.color.array as Float32Array;
@@ -480,9 +499,13 @@ class Bars {
 		const bb = new THREE.Vector3();
 		const tint = new THREE.Color();
 		const at: THREE.Vector3[] = [];
-		all: for (const [f, face] of faces.entries()) {
-			const out = new THREE.Vector3(face.nx, 0, face.nz);
-			for (const run of runs[f] ?? []) {
+		const out = new THREE.Vector3();
+		all: for (let k = patches.length - 1; k >= 0; k--) {
+			const patch = patches[k] as Patch;
+			const face = faces[patch.face];
+			if (!face) continue;
+			out.set(face.nx, 0, face.nz);
+			for (const run of patch.runs) {
 				const count = run.u.length;
 				if (count < 2) continue;
 				if (ring + count > MOST_RINGS) break all;

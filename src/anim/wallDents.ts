@@ -521,6 +521,13 @@ export interface BarRun {
 	torn: boolean[];
 }
 
+/** What one stretch of a face broken back past its reinforcement has bared, and how far along the face it runs (metres from its left end). */
+export interface RebarPatch {
+	from: number;
+	to: number;
+	runs: BarRun[];
+}
+
 /** Space between the points of a bar drawn (metres): finer at a torn end. */
 const STEP = 0.03;
 /** How finely a bar is looked along for where it's bared. */
@@ -534,10 +541,14 @@ const LOOK = 0.02;
  * and then snapped, the two ends bent out and necked to a point. Concrete
  * clings to it here and there, and some of the crossings bared still have
  * their tie wire. Worked out only from the face's depths (nothing random),
- * so it's the same however often it's asked.
+ * so it's the same however often it's asked. In patches, one to each stretch
+ * of the face broken back that far (and only those reaching into `within`,
+ * metres along from its left end, if that's given), so whoever draws them
+ * need only work out again the stretch a dent has changed.
  */
-export function rebarRuns(face: WallFace): BarRun[] {
-	const runs: BarRun[] = [];
+export function rebarRuns(face: WallFace, within?: readonly [number, number]): RebarPatch[] {
+	const patches: RebarPatch[] = [];
+	let runs: BarRun[] = [];
 	const row = face.nu + 1;
 	const cell = face.length / face.nu;
 	const dv = face.height / face.nv;
@@ -564,11 +575,11 @@ export function rebarRuns(face: WallFace): BarRun[] {
 			last[3] = Math.max(last[3], high * dv);
 		} else spans.push([a, a, low * dv, high * dv]);
 	}
-	if (spans.length === 0) return runs;
+	if (spans.length === 0) return patches;
 	const depth = (along: number, up: number) => face.depthAt(along - half, up);
 	/** Where a horizontal or upright bar is, `s` along it. */
 	type Line = { at: (s: number) => [number, number, number]; radius: number; id: number; upright: boolean };
-	const bars: { line: Line; from: number; to: number; out: (s: number) => [number, number] }[] = [];
+	let bars: { line: Line; from: number; to: number; out: (s: number) => [number, number] }[] = [];
 	const lay = (line: Line, from: number, to: number) => {
 		// Where along it the face is broken back past its front (bared), and past its back (free).
 		const bared: [number, number][] = [];
@@ -654,6 +665,9 @@ export function rebarRuns(face: WallFace): BarRun[] {
 	for (const [a0, a1, v0, v1] of spans) {
 		const from = Math.max(0, a0 - 0.15);
 		const to = Math.min(face.length, a1 + 0.15);
+		if (within && (to < within[0] || from > within[1])) continue;
+		runs = [];
+		bars = [];
 		const low = Math.max(0.04, v0 - 0.15);
 		const high = Math.min(REBAR.top, v1 + 0.15);
 		for (let k = 0; k < REBAR.rows; k++) {
@@ -685,31 +699,36 @@ export function rebarRuns(face: WallFace): BarRun[] {
 				high,
 			);
 		}
+		tieUp();
+		patches.push({ from, to, runs });
 	}
-	// Tie wire where a horizontal bar crosses an upright, both bared there and neither bent away.
-	for (const h of bars) {
-		if (h.line.upright) continue;
-		for (const c of bars) {
-			if (!c.line.upright) continue;
-			// (Nowhere near each other: the upright isn't within the horizontal's length, or the other way round.)
-			const near = c.line.at(1)[0];
-			if (near < h.from || near > h.to) continue;
-			const high = h.line.at(near)[1];
-			if (high < c.from || high > c.to) continue;
-			// Where they cross (two goes at it: each is nearly straight).
-			let a = c.line.at(high)[0];
-			let b = h.line.at(a)[1];
-			a = c.line.at(b)[0];
-			b = h.line.at(a)[1];
-			if (a < h.from + 0.06 || a > h.to - 0.06 || b < c.from + 0.06 || b > c.to - 0.06) continue;
-			if (h.out(a)[0] > 0.004 || c.out(b)[0] > 0.004) continue;
-			const zh = h.line.at(a)[2];
-			if (depth(a, b) < zh + 0.01) continue;
-			if ((jitter(h.line.id * 31 + c.line.id, w + 5) + 1) / 2 > REBAR.tied) continue;
-			runs.push(...tie(face, a, b, zh - h.line.radius - REBAR.wire, c.line.at(b)[2], h.line.id + c.line.id));
+	return patches;
+
+	/** Tie wire where a horizontal bar crosses an upright, both bared there and neither bent away. */
+	function tieUp(): void {
+		for (const h of bars) {
+			if (h.line.upright) continue;
+			for (const c of bars) {
+				if (!c.line.upright) continue;
+				// (Nowhere near each other: the upright isn't within the horizontal's length, or the other way round.)
+				const near = c.line.at(1)[0];
+				if (near < h.from || near > h.to) continue;
+				const high = h.line.at(near)[1];
+				if (high < c.from || high > c.to) continue;
+				// Where they cross (two goes at it: each is nearly straight).
+				let a = c.line.at(high)[0];
+				let b = h.line.at(a)[1];
+				a = c.line.at(b)[0];
+				b = h.line.at(a)[1];
+				if (a < h.from + 0.06 || a > h.to - 0.06 || b < c.from + 0.06 || b > c.to - 0.06) continue;
+				if (h.out(a)[0] > 0.004 || c.out(b)[0] > 0.004) continue;
+				const zh = h.line.at(a)[2];
+				if (depth(a, b) < zh + 0.01) continue;
+				if ((jitter(h.line.id * 31 + c.line.id, w + 5) + 1) / 2 > REBAR.tied) continue;
+				runs.push(...tie(face, a, b, zh - h.line.radius - REBAR.wire, c.line.at(b)[2], h.line.id + c.line.id));
+			}
 		}
 	}
-	return runs;
 }
 
 /** A bar's tube from `from` to `to` along it, moved out (toward the face) and aside by `out`, closed at either end; `torn` is the end that snapped, if one did. */
