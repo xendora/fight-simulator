@@ -2,7 +2,7 @@ import * as THREE from "three/webgpu";
 import { FIGURE, type KeepOut, LimpBodies, POINT } from "../anim/limp";
 import type { Terrain } from "../anim/terrain";
 import { slogansFor } from "../content/slogans";
-import { CROWD, type Crowd, type Person, SHADE } from "../sim/crowd";
+import { CROWD, type Crowd, type Person } from "../sim/crowd";
 import {
 	BODY,
 	forearm,
@@ -21,6 +21,7 @@ import {
 } from "./crowdBodies";
 import { bodyMaterial } from "./heroRig";
 import { look, muted } from "./look";
+import { ShadeView, shadePose } from "./shadeView";
 import { applySurface } from "./surfaces";
 
 /**
@@ -156,6 +157,8 @@ export class CrowdView {
 	private readonly sheet: THREE.CanvasTexture;
 	/** The colour of any shades (see `Crowd.summon`). */
 	shadeOf = 0x2a0a0c;
+	/** Shades are drawn by a view of their own (`ShadeView`); the crowd's own parts of them are at no size. */
+	private readonly shades = new ShadeView(MAX_CROWD);
 	/** The heroes the sheet is painted for (it's painted again only when they change). */
 	private painted = "";
 	private time = 0;
@@ -285,6 +288,7 @@ export class CrowdView {
 		this.poles.frustumCulled = false;
 		this.poles.castShadow = true;
 		this.group.add(this.poles);
+		this.group.add(this.shades.group);
 	}
 
 	/** Paint every slogan of both heroes onto the sheet: each on cloth of its hero's colours. */
@@ -352,6 +356,7 @@ export class CrowdView {
 			b.owner = -1;
 			b.cloth.visible = false;
 		}
+		this.shades.bind(crowd, this.shadeOf);
 		if (!crowd) return;
 		this.paint(sides);
 		// What everybody's wearing (by their look: the same each time they're seen), and their places for it.
@@ -377,15 +382,8 @@ export class CrowdView {
 			const d = this.dressed[i] as Dressed;
 			const torsoOf = this.torsos.get(d.wear) as THREE.InstancedMesh;
 			if (p.shade >= 0) {
-				// A shade: all of it the colour of whoever calls it up, each a little lighter or darker.
-				const whose = this.shadeOf;
-				const tone = this.color.setHex(whose).multiplyScalar(0.75 + 0.3 * ((p.look % 17) / 17));
-				torsoOf.setColorAt(d.torso, tone);
-				this.heads.setColorAt(i, tone);
-				for (const limb of [this.uppers, this.fores, this.hands, this.thighs, this.shins, this.shoes]) {
-					limb.setColorAt(i * 2, tone);
-					limb.setColorAt(i * 2 + 1, tone);
-				}
+				// A shade: drawn by `ShadeView`, and nothing of it by the crowd's own parts.
+				this.vanish(i);
 				continue;
 			}
 			const pick = (from: number[], salt: number) => from[(p.look + salt * 7) % from.length] as number;
@@ -452,6 +450,7 @@ export class CrowdView {
 	showExtras(on: boolean): void {
 		for (const b of this.banners) if (on) b.cloth.visible = true;
 		if (!on) this.placeBanners(null);
+		this.shades.showExtras(on);
 	}
 
 	/** How many banners are up (for tests). */
@@ -501,6 +500,7 @@ export class CrowdView {
 		for (const limb of [this.uppers, this.fores, this.hands, this.thighs, this.shins, this.shoes]) limb.count = n * 2;
 		for (const mesh of this.meshes()) mesh.instanceMatrix.needsUpdate = true;
 		this.placeBanners(terrain);
+		this.shades.update(crowd, dt, terrain);
 	}
 
 	/** Nothing of them to be seen. */
@@ -516,6 +516,7 @@ export class CrowdView {
 			limb.setMatrixAt(i * 2, this.m);
 			limb.setMatrixAt(i * 2 + 1, this.m);
 		}
+		this.shades.hide(i);
 	}
 
 	/** Is somebody limp just now (for tests)? */
@@ -674,6 +675,10 @@ export class CrowdView {
 
 	/** Lay somebody's every part where their joints say (`s`: their size). */
 	private draw(i: number, j: Joints, s: number): void {
+		if (this.shades.has(i)) {
+			this.shades.draw(i, j, s);
+			return;
+		}
 		const d = this.dressed[i] as Dressed;
 		// The torso from the pelvis up the spine (as long as the spine is just now), the head on the neck.
 		this.basis(j.side, j.spine, j.forward, j.pelvis, s, j.neck.distanceTo(j.pelvis) / (FIGURE.spine * s));
@@ -878,46 +883,16 @@ export class CrowdView {
 		w.kneeR = 0.06 + Math.max(0, swing) * knee + (running ? 0.2 : 0);
 	}
 
-	/** A shade: stood ready in the ranks, running flat out, or throwing a blow. */
+	/** A shade: hunched in the ranks, running low, or raking with a claw (see `shadePose`). */
 	private poseShade(i: number, p: Person, ground: number): void {
-		const speed = Math.hypot(p.vx, p.vz);
-		const running = p.mood === "rush" && speed > 3;
-		const t = this.time + i * 1.7;
-		// (Run leaning into it; stood, a little sway.)
-		const lean = running ? 0.42 : 0.1;
-		this.e.set(lean + p.tumble, p.heading, running ? 0 : Math.sin(t * 1.4) * 0.03, "YXZ");
+		const how = shadePose(p, this.time + i * 1.7, this.swing);
+		this.e.set(how.lean + p.tumble, p.heading, how.roll, "YXZ");
 		this.q.setFromEuler(this.e);
-		const bob = running ? Math.abs(Math.cos(p.stride)) * 0.08 : 0;
 		this.root.compose(
-			this.v.set(p.x, p.y + ground + Math.sin(p.tumble) * 0.2 + bob, p.z),
+			this.v.set(p.x, p.y + ground + Math.sin(p.tumble) * 0.2 + how.bob, p.z),
 			this.q,
 			this.s.set(p.scale, p.scale, p.scale),
 		);
-		const stride = running ? Math.sin(p.stride) * 1.05 : 0.22;
-		const w = this.swing;
-		w.torso = 0;
-		w.legL = stride;
-		w.legR = -stride;
-		w.armL = running ? -stride * 1.1 + 0.3 : 0.9 + Math.sin(t * 2) * 0.06;
-		w.armR = running ? stride * 1.1 + 0.3 : 0.7 - Math.sin(t * 2) * 0.06;
-		w.out = 0.14;
-		// (Fists up, ready: elbows bent; running, as anyone's are.)
-		w.elbowL = w.elbowR = running ? 1.2 : 0.9;
-		w.kneeL = 0.08 + Math.max(0, -stride) * 1.3;
-		w.kneeR = 0.08 + Math.max(0, stride) * 1.3;
-		if (p.swing > 0) {
-			// A blow: the arm back, and round.
-			const u = 1 - p.swing / SHADE.swing;
-			const out = u < 0.45 ? -0.5 * (u / 0.45) : -0.5 + 2.2 * Math.min(1, (u - 0.45) / 0.2);
-			if (p.look % 2) {
-				w.armR = out;
-				w.elbowR = 0.3;
-			} else {
-				w.armL = out;
-				w.elbowL = 0.3;
-			}
-			w.out = 0.1;
-		}
 	}
 
 	/** Draw somebody as they were just posed. */
