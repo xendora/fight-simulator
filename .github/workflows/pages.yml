@@ -27,7 +27,10 @@ jobs:
           node-version-file: .nvmrc
           cache: npm
       - run: npm ci
+      # (The Google Analytics measurement ID, "G-…", from the repository's variables: without one the game sends nothing.)
       - run: npm run build
+        env:
+          VITE_GA_ID: ${{ vars.GA_MEASUREMENT_ID }}
       - uses: actions/upload-pages-artifact@v3
         with:
           path: dist

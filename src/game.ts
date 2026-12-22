@@ -1,3 +1,5 @@
+import { measurementId, Usage } from "./analytics/ga";
+import { type Playing, Tracker } from "./analytics/tracker";
 import { App } from "./app";
 import { Sfx } from "./audio/sfx";
 import { MUSIC_LEVELS } from "./audio/tracks";
@@ -251,6 +253,58 @@ export async function startGame(progress: (done: number, doing: string) => void)
 		day && /^\d{4}-\d{2}-\d{2}$/.test(day) ? () => new Date(`${day}T12:00:00Z`) : undefined,
 	);
 	menu.keeper = keeper;
+	// How the game is played, counted for the site's own figures (see analytics/): only in a build given a
+	// measurement ID, and only while the player lets it (Options).
+	const gaId = measurementId();
+	if (gaId) {
+		const usage = new Usage(gaId, store);
+		menu.usage = usage;
+		const tracker = new Tracker(usage.send);
+		/** What's being played, as the figures have it. */
+		const playing = (): Playing => {
+			const m = app.match;
+			const hero = app.sim.fighters[0].def.name;
+			const run = app.mode === "match";
+			const mode = app.mode === "attract" ? "title" : run ? app.kind : app.mode;
+			// (A game is told from the next by what's played being another: a match, a movie's run, a trial's string.)
+			const game = app.mode === "attract" ? null : (m ?? app.movie ?? app.trial?.path ?? app.lesson ?? app.mode);
+			const about: Playing["about"] = run
+				? {
+						hero,
+						opponent: app.sim.fighters[1].def.name,
+						difficulty: app.foe?.rating ?? app.settings.difficulty,
+						// (The rung of the ladder or the wave of survival, from 1.)
+						...(app.ladder ? { stage: app.ladder.rung + 1 } : app.survival ? { stage: app.survival.wave.n } : {}),
+					}
+				: app.mode === "movie" && app.movie
+					? { scene: app.movie.scene.id }
+					: app.mode === "cinematic" || app.mode === "attract"
+						? {}
+						: { hero };
+			const over = m?.phase === "matchOver" || app.movie?.over === true;
+			return { mode, game, active: !document.hidden && !app.settings.paused && !over, about };
+		};
+		let seen = performance.now();
+		app.onFrameListeners.push(() => {
+			// Real time, whatever clock the frames are on; a long gap is a stall or a tab left, not play.
+			const clock = performance.now();
+			const dt = Math.min(1, (clock - seen) / 1000);
+			seen = clock;
+			// (A film or a clip being made plays a fight of its own: nobody's playing it.)
+			if (!filming) tracker.frame(playing(), dt);
+		});
+		app.matchOverListeners.push((a) => {
+			const m = a.match;
+			if (!m || a.mode !== "match") return;
+			const score = m.results.reduce((sum, r) => sum + (r.stats?.score ?? 0), 0);
+			tracker.over(playing(), { won: m.winner === null ? null : m.winner === 0, rounds: m.wins, score });
+		});
+		// The page left or put away: what's counted so far goes now, while it still can.
+		document.addEventListener("visibilitychange", () => {
+			if (document.hidden) tracker.flush();
+		});
+		window.addEventListener("pagehide", () => tracker.flush());
+	}
 	const progressHud = new ProgressHud(element("hud"), app, keeper);
 	menu.onSound = (what) => sfx.ui(what);
 	menu.onQuality = () => {
