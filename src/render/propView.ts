@@ -247,7 +247,15 @@ export class PropView {
 	constructor(private props: Props) {
 		this.group.name = "props";
 		const gritty = look().shading === "pbr";
-		const tyre = cutaway(new THREE.MeshStandardNodeMaterial({ color: 0x18181a, roughness: 0.9 }));
+		// (Both sides, as a car's paint: a tyre cut through is solid rubber.)
+		const tyre = cutaway(
+			new THREE.MeshStandardNodeMaterial({
+				color: 0x18181a,
+				roughness: 0.9,
+				side: THREE.DoubleSide,
+				shadowSide: THREE.BackSide,
+			}),
+		);
 		const water = new THREE.MeshBasicMaterial({
 			color: gritty ? 0x93a6ad : 0xcfeaff,
 			transparent: true,
