@@ -477,13 +477,12 @@ export function decide(f: FighterState, opp: FighterState, input: InputFrame, ct
 		case "knockdown": {
 			// Up at once if they ask (once they've stopped sliding), otherwise when the time's up.
 			// (A press while still sliding is remembered: they're up the moment they can be.)
-			const still = f.grounded && Math.hypot(f.vel.x, f.vel.z) < 1;
 			if (b !== null || f.jumpBuffer > 0) {
 				a.riseAsked = true;
 				f.buffer = null;
 				f.jumpBuffer = 0;
 			}
-			if (a.riseAsked && still && a.frame >= FLOW.quickRise) {
+			if (a.riseAsked && canRise(f)) {
 				// (Off their back in one go: see RECOVER.spring.)
 				setAction(f, "getup", RECOVER.spring);
 				f.action.spring = true;
@@ -607,9 +606,14 @@ function recoverable(f: Readonly<FighterState>): boolean {
 }
 
 /** ...and now, in the air: long enough after the blow, and with room under them for it. */
-function canFlip(f: Readonly<FighterState>): boolean {
+export function canFlip(f: Readonly<FighterState>): boolean {
 	const off = f.pos.y - f.stoodAt;
 	return recoverable(f) && !f.grounded && f.action.frame >= RECOVER.after && (off > RECOVER.height || off < -1);
+}
+
+/** Flat on their back, can they spring up off it now (see FLOW.quickRise)? Not while they're still sliding. */
+export function canRise(f: Readonly<FighterState>): boolean {
+	return f.grounded && Math.hypot(f.vel.x, f.vel.z) < 1 && f.action.frame >= FLOW.quickRise;
 }
 
 /** Turning a tumble over in the air: most of the speed gone out of it, a little lift, and off the way the stick points. */
@@ -1558,9 +1562,14 @@ function outcome(victim: FighterState, attacker: FighterState): "parry" | "block
 	const front = isInFront(victim, attacker) && victim.grounded;
 	if (front && (a.kind === "guard" || a.kind === "blockstun" || a.kind === "hitstun") && a.parryOk) return "parry";
 	if (front && (a.kind === "guard" || a.kind === "blockstun")) {
-		return chargeBoost(attacker.action).full ? "guardBreak" : "block";
+		return breaksGuard(attacker) ? "guardBreak" : "block";
 	}
 	return "hit";
+}
+
+/** Does the strike this fighter is throwing go through a guard: charged all the way, or off a long run? */
+export function breaksGuard(f: Readonly<FighterState>): boolean {
+	return f.action.kind === "attack" && chargeBoost(f.action).full;
 }
 
 /** Turned aside: the one who threw it knocked open by how heavy it was, the one who parried it free at once (see PARRY). */

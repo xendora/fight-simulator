@@ -1,5 +1,6 @@
-import type { App } from "../app";
+import type { App, FightKind } from "../app";
 import { CHALLENGES, goalText, MEDALS } from "../content/challenges";
+import { adviceOn, CAUSES, mostly } from "../content/coach";
 import { type FighterDef, heroes } from "../content/fighters";
 import { RIVAL, ROSTER } from "../content/ladder";
 import { lightWords } from "../content/lights";
@@ -8,10 +9,13 @@ import { type ComboPath, MOVES, type MoveId } from "../content/moves";
 import { rankName } from "../content/score";
 import { suitsFor, wearing } from "../content/suits";
 import { waveOf } from "../content/survival";
+import { withKeys } from "../input/keyboard";
+import { beatenBy } from "../progress/coach";
 import { recentDays } from "../progress/daily";
 import type { Keeper } from "../progress/keeper";
 import { earnedSuits, meets, nextSuit, progressToward, streak } from "../progress/profile";
 import { TRIALS, trialId, trialsFor } from "../progress/trial";
+import { look } from "../render/look";
 import type { HabitsSnapshot } from "../sim/ai/fighterAI";
 import { keysOf, points } from "./progressHud";
 
@@ -360,6 +364,53 @@ export function sureScreen(app: App, keeper: Keeper | null, how: Leaving, btn: B
 		<p class="menu-note">${what}</p>`,
 		`<nav class="row">${btn("Back", "notSure", { first: true, row: "go" })}${btn(yes, "sure", { row: "go" })}</nav>`,
 		"narrow",
+	);
+}
+
+/**
+ * A match lost, for its result: the two things that cost the player the most over the rounds they lost, what to do
+ * about each, and the drill for the first of them. (Nothing for a match won or drawn, or one they gave up unhurt.)
+ */
+export function whatBeatThem(app: App, btn: Btn): { body: string; nav: string } {
+	const m = app.match;
+	const rounds = m?.winner === 1 ? m.results.map((r) => r.beaten ?? []) : [];
+	const [worst, next] = beatenBy(rounds);
+	if (!worst) return { body: "", nav: "" };
+	const lines = [worst, ...(next ? [next] : [])].map((o) => {
+		const { what, answer } = adviceOn(o);
+		const by = mostly(o);
+		return `<li><b>${what}</b> <small>${points(o.damage)} damage${by ? `, mostly off ${by}` : ""}</small><br>${withKeys(answer)}</li>`;
+	});
+	return {
+		body: `<p class="menu-note">What beat you:</p><ul class="beaten">${lines.join("")}</ul>`,
+		nav: btn("Practise it", "drill", { arg: worst.cause }),
+	};
+}
+
+/** The way back from a drill: to the kind of fight that led to it. */
+const BACK_TO: Readonly<Record<FightKind, string>> = {
+	match: "Back to the fight",
+	daily: "Back to today's fight",
+	ladder: "New run up the ladder",
+	survival: "New run in survival",
+};
+
+/** Out of a drill, done or paused: the fight again, or the drill. */
+export function outOfDrill(app: App, btn: Btn, first: boolean): string {
+	const drill = app.drill;
+	if (!drill) return "";
+	return `${btn(BACK_TO[drill.kind], "rematch", { first })}${btn("Start the drill again", "drill", { arg: drill.cause })}`;
+}
+
+/** A drill done. */
+export function drilledScreen(app: App, btn: Btn): string {
+	const drill = app.drill;
+	if (!drill) return "";
+	return panel(
+		`<h1>${look().hud === "plain" ? "Done" : "DONE!"}</h1>
+		<p class="menu-note">${withKeys(CAUSES[drill.cause].answer)} Now do it in a fight.</p>`,
+		`<nav>${outOfDrill(app, btn, true)}${btn("Title", "title")}</nav>`,
+		"narrow result won",
 	);
 }
 

@@ -7,15 +7,45 @@ import type { FighterState } from "../fighter";
 import { Button, type InputFrame, makeInput, NEUTRAL } from "../input";
 import type { Props } from "../props";
 import { Rng } from "../rng";
-import { DRIVE_REACH, dashTo, Hands, type SpringThen, type StringPools, type Surroundings, stringsFor } from "./hands";
+import {
+	DRIVE_REACH,
+	dashTo,
+	Hands,
+	type SpringThen,
+	type StringPools,
+	type Surroundings,
+	stringNamed,
+	stringsFor,
+} from "./hands";
 import { PlaceholderBot } from "./placeholderBot";
 
-export type DummyMode = "stand" | "block" | "parry" | "attack" | "wander" | "jab";
-/** The modes training's number keys choose between (`jab` is the guided first fight's own). */
+export type DummyMode =
+	| "stand"
+	| "block"
+	| "parry"
+	| "attack"
+	| "wander"
+	| "jab"
+	| "guard"
+	| "grab"
+	| "launch"
+	| "answer"
+	| "meet";
+/** The modes training's number keys choose between (the rest are the guided first fight's and the drills' own). */
 export const DUMMY_MODES: readonly DummyMode[] = ["stand", "block", "parry", "attack", "wander"];
 
-/** Jab mode: how near it walks up (metres between the two), and ticks between its punches. */
+/** The lessons' and drills' modes: how near it walks up (metres between the two), and ticks between its punches... */
 const JAB = { near: 1.3, every: 120 } as const;
+/** ...between its grabs, and between the kicks that send them flying (wound up all the way, so through a guard too). */
+const GRAB_EVERY = 150;
+const LAUNCH_EVERY = 90;
+/** Answer mode: from further than this it walks up to them (metres). */
+const ANSWER_FROM = 3;
+/** Meet mode: how far off someone dashing in is as it swings (metres). (That gives them a quarter of a second from the dash.) */
+const MEET_AT = 2;
+
+const PUNCH = makeInput(0, 0, Button.Punch);
+const GUARD = makeInput(0, 0, Button.Block);
 
 /** A running strike is started from further off than this (just outside any string's reach): see `Hands.runNear`. */
 const RUN_NEAR = 3.4;
@@ -66,6 +96,13 @@ export const GRAB_RANGE = 1.5;
  * - jab: walks up to arm's length and throws one punch every two seconds,
  *   and nothing else: something to learn to block, parry and dodge against
  *   (the guided first fight's: see LESSONS)
+ *
+ * And the drills' own (see CAUSES), each one thing over and over:
+ * - guard: as jab, holding its guard up in between
+ * - grab: walks up and grabs you, then throws you
+ * - launch: walks up and sends you flying
+ * - answer: guards your string, and hits straight back as it ends
+ * - meet: stands there till you dash in, and punches as you get to it
  *
  * Unlike the AI opponent it sees everything at once and follows simple
  * routines: it's for practising against, not for a fight.
@@ -119,8 +156,10 @@ export class TrainingDummy {
 	private chased: FighterState["action"] | null = null;
 	private chases = 0;
 
-	/** Jab mode: ticks before its next punch. */
-	private jabIn: number = JAB.every;
+	/** The lessons' and drills' modes: ticks before it next does its one thing. */
+	private nextIn: number = JAB.every;
+	/** Answer and meet modes: they've thrown something, or dashed in, and it hasn't hit back yet. */
+	private owes = false;
 
 	/** With the place to look round (`world`), it can find a building's wall to run up. */
 	constructor(
@@ -146,19 +185,86 @@ export class TrainingDummy {
 			case "wander":
 				return this.wanderer.think(self, other);
 			case "jab":
-				return this.jab(self, other);
+				return this.overAndOver(self, other, JAB.every, PUNCH);
+			case "guard":
+				return this.overAndOver(self, other, JAB.every, PUNCH, GUARD);
+			case "grab":
+				return this.overAndOver(self, other, GRAB_EVERY, () => this.hands.grab(Button.Punch));
+			case "launch":
+				return this.overAndOver(self, other, LAUNCH_EVERY, () =>
+					this.hands.chargeUp(Button.Kick, MOVES.frontKick.startup + CHARGE.max + 4),
+				);
+			case "answer":
+				return this.answerBack(self, other);
+			case "meet":
+				return this.meetDash(self, other);
 		}
 	}
 
-	private jab(self: Readonly<FighterState>, other: Readonly<FighterState>): InputFrame {
-		if (self.action.kind !== "free") return NEUTRAL;
+	/** One thing and nothing else: up to arm's length, and there, every so often, that (and `between` meanwhile). */
+	private overAndOver(
+		self: Readonly<FighterState>,
+		other: Readonly<FighterState>,
+		every: number,
+		what: InputFrame | (() => void),
+		between: InputFrame = NEUTRAL,
+	): InputFrame {
+		const playing = this.hands.play(self, other);
+		if (playing) return playing;
+		if (self.action.kind !== "free" && self.action.kind !== "guard") return between;
+		const closer = this.walkUp(self, other);
+		if (closer) return closer;
+		if (--this.nextIn > 0) return between;
+		this.nextIn = every;
+		if (typeof what !== "function") return what;
+		what();
+		return this.hands.play(self, other) ?? NEUTRAL;
+	}
+
+	/**
+	 * Answer mode: behind its guard till what they throw is over, then a punch straight back, from where it stands.
+	 * It never parries: the guard is up well before they're near enough to strike, or stays down till they've finished.
+	 */
+	private answerBack(self: Readonly<FighterState>, other: Readonly<FighterState>): InputFrame {
+		const guarding = self.action.kind === "guard" || self.action.kind === "blockstun";
+		if (other.action.kind === "attack") this.owes = true;
+		else if (self.action.kind === "free" || self.action.kind === "guard") {
+			if (!this.owes) return this.walkUp(self, other, ANSWER_FROM) ?? GUARD;
+			this.owes = false;
+			return PUNCH;
+		}
+		return guarding ? GUARD : NEUTRAL;
+	}
+
+	/**
+	 * Meet mode: two punches at someone dashing in, as they get there; or if they've stopped short of it (a guard
+	 * does that), as soon as it has walked up to them, so there's always something for that guard to stop.
+	 */
+	private meetDash(self: Readonly<FighterState>, other: Readonly<FighterState>): InputFrame {
+		const playing = this.hands.play(self, other);
+		if (playing) return playing;
+		const dashing = other.action.kind === "dash";
+		if (dashing) this.owes = true;
+		if (!this.owes || self.action.kind !== "free") return NEUTRAL;
+		if (dashing && Math.hypot(other.pos.x - self.pos.x, other.pos.z - self.pos.z) > MEET_AT) return NEUTRAL;
+		const closer = dashing ? null : this.walkUp(self, other);
+		if (closer) return closer;
+		this.owes = false;
+		const punches = stringNamed(self.def.moveset, "P P");
+		if (punches) this.hands.string(punches);
+		return this.hands.play(self, other) ?? NEUTRAL;
+	}
+
+	/** Toward them, till it's as near as that (null: it is). */
+	private walkUp(
+		self: Readonly<FighterState>,
+		other: Readonly<FighterState>,
+		near: number = JAB.near,
+	): InputFrame | null {
 		const dx = other.pos.x - self.pos.x;
 		const dz = other.pos.z - self.pos.z;
 		const d = Math.hypot(dx, dz);
-		if (d > JAB.near + 0.4) return makeInput(dx / d, dz / d, 0);
-		if (--this.jabIn > 0) return NEUTRAL;
-		this.jabIn = JAB.every;
-		return makeInput(0, 0, Button.Punch);
+		return d > near + 0.4 ? makeInput(dx / d, dz / d, 0) : null;
 	}
 
 	private parry(self: Readonly<FighterState>, other: Readonly<FighterState>): InputFrame {

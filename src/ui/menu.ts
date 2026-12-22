@@ -1,5 +1,6 @@
 import type { App } from "../app";
 import { DIFFICULTIES, type Difficulty } from "../content/ai";
+import { CAUSES, type CauseId } from "../content/coach";
 import type { FighterDef } from "../content/fighters";
 import { ROSTER } from "../content/ladder";
 import { CHOICE_NAMES, LIGHT_CHOICES } from "../content/lights";
@@ -33,9 +34,11 @@ import {
 	type Btn,
 	challengesScreen,
 	dailyScreen,
+	drilledScreen,
 	type Leaving,
 	ladderScreen,
 	offeredTrials,
+	outOfDrill,
 	panel,
 	recordsScreen,
 	resultExtras,
@@ -44,6 +47,7 @@ import {
 	sureScreen,
 	survivalScreen,
 	titleGreeting,
+	whatBeatThem,
 } from "./progressScreens";
 
 type Screen =
@@ -58,6 +62,7 @@ type Screen =
 	| "sure"
 	| "result"
 	| "learned"
+	| "drilled"
 	| "daily"
 	| "ladder"
 	| "survival"
@@ -407,10 +412,11 @@ export class Menu {
 		const over = this.app.match?.phase === "matchOver";
 		if (over && !this.shownResult) this.bringResult();
 		if (!over) this.shownResult = false;
-		// Every lesson done (or skipped): said so, and remembered, so the title stops putting the lessons first.
+		// Every lesson done (or skipped): said so, and remembered, so the title stops putting the lessons first. (A drill
+		// is only the one: that isn't remembered.)
 		if (this.app.mode === "lesson" && this.app.lesson?.over && this.screen === "none") {
-			remember("fight.learned", "1");
-			this.bringUp("learned");
+			if (!this.app.drill) remember("fight.learned", "1");
+			this.bringUp(this.app.drill ? "drilled" : "learned");
 		}
 		// A movie over: back to the list of them (over the end card's black).
 		const ended = this.app.mode === "movie" && this.app.movie?.over === true;
@@ -471,7 +477,9 @@ export class Menu {
 			else this.act("controls");
 		} else if (this.screen === "controls" || this.screen === "options") this.act("back");
 		else if (
-			["select", "daily", "ladder", "survival", "challenges", "records", "movie", "learned"].includes(this.screen)
+			["select", "daily", "ladder", "survival", "challenges", "records", "movie", "learned", "drilled"].includes(
+				this.screen,
+			)
 		)
 			this.act("title");
 	}
@@ -1013,6 +1021,11 @@ export class Menu {
 				this.show("none");
 				void app.startLesson();
 				break;
+			case "drill":
+				if (!arg || !(arg in CAUSES)) break;
+				this.show("none");
+				void app.startDrill(arg as CauseId);
+				break;
 			case "skipLesson":
 				app.skipLesson();
 				app.settings.paused = false;
@@ -1212,7 +1225,9 @@ export class Menu {
 			case "pause": {
 				const restart =
 					app.mode === "lesson"
-						? `${btn("Skip this lesson", "skipLesson")}${btn("Start the lessons again", "lesson")}`
+						? app.drill
+							? outOfDrill(app, btn, false)
+							: `${btn("Skip this lesson", "skipLesson")}${btn("Start the lessons again", "lesson")}`
 						: app.mode === "trial"
 							? btn("Next trial", "nextTrial")
 							: app.mode === "movie"
@@ -1244,6 +1259,8 @@ export class Menu {
 					`<nav>${btn("Fight the AI, easy", "learnedFight", { first: true })}${btn("Training", "training")}${btn("Title", "title")}</nav>`,
 					"narrow result won",
 				);
+			case "drilled":
+				return drilledScreen(app, btn);
 			case "filming":
 				return panel(
 					`<h2>Making a film</h2>
@@ -1296,6 +1313,7 @@ export class Menu {
 					.join("");
 				const noted = said(this.note, this.byHand);
 				const extras = keeper && !watching ? resultExtras(app, keeper, btn) : { body: "", nav: "" };
+				const beaten = watching ? { body: "", nav: "" } : whatBeatThem(app, btn);
 				const against =
 					app.kind === "daily"
 						? `today's fight · ${app.twist.name}`
@@ -1331,9 +1349,9 @@ export class Menu {
 				return panel(
 					`<h1>${head}</h1>
 					<p class="menu-note">${names[0]} ${m.wins[0]} – ${m.wins[1]} ${names[1]} · ${watching ? "cinematic mode" : against}</p>
-					${extras.body}
+					${beaten.body}${extras.body}
 					<table>${rounds}</table>`,
-					`${noted}${clipped}<nav>${go}${clip}${extras.nav}${change}${btn("Title", "title")}</nav>`,
+					`${noted}${clipped}<nav>${go}${beaten.nav}${clip}${extras.nav}${change}${btn("Title", "title")}</nav>`,
 					`narrow result ${watching || m.winner === 0 ? "won" : m.winner === 1 ? "lost" : ""}`,
 				);
 			}

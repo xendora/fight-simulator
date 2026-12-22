@@ -13,14 +13,24 @@ export type LessonCheck =
 	| "throw"
 	| "tear"
 	| "clap"
-	| "superHurl";
+	| "superHurl"
+	// The drills' own (see CAUSES): a blow blocked straight after striking, one landed straight after blocking, away
+	// straight after striking, or from a strike being wound up, one blocked on the way in on a dash, out of a grab,
+	// and out of being knocked flying.
+	| "stopAndBlock"
+	| "hitBack"
+	| "strikeAndGo"
+	| "getAway"
+	| "dashAndBlock"
+	| "breakFree"
+	| "recover";
 
 /**
  * One step of the guided first fight: one button at a time, against the
  * practice dummy. What it's called, what to do (a key written as its
  * action's name in braces, {Punch}, and {Move} for the four that move: each
  * shown as it's set), what counts and how many of it, and what the dummy does
- * meanwhile.
+ * meanwhile. (A drill is one of these on its own: see `src/content/coach.ts`.)
  */
 export interface Lesson {
 	title: string;

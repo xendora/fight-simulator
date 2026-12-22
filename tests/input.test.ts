@@ -1,6 +1,7 @@
 import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { CAUSES } from "../src/content/coach";
 import { heroes } from "../src/content/fighters";
 import { LESSONS } from "../src/content/lessons";
 import { HumanController } from "../src/input/humanController";
@@ -17,6 +18,7 @@ import {
 	moveKeys,
 	rebind,
 	resetKeys,
+	withKeys,
 } from "../src/input/keyboard";
 import { Button } from "../src/sim/input";
 import { moveListHtml } from "../src/ui/hud";
@@ -254,7 +256,8 @@ describe("changing the keys", () => {
 				for (const { action } of ACTIONS) expect(words(list)).toContain(keyFor(action));
 			}
 			for (const row of controls()) expect(row.flatMap(named), row[0]).toEqual([]);
-			for (const lesson of LESSONS) expect(named(lesson.say), lesson.title).toEqual([]);
+			const told = [...LESSONS.map((l) => l.say), ...Object.values(CAUSES).flatMap((c) => [c.answer, c.drill.say])];
+			for (const text of told) expect(named(withKeys(text)), text).toEqual([]);
 		} finally {
 			resetKeys();
 		}

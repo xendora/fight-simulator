@@ -21,3 +21,57 @@ export async function playString(page: Page, code: string, times: number): Promi
 	);
 	await page.keyboard.press(code, { delay: 40 });
 }
+
+/** What a test has to hand, as `window.lab`, once it runs the page's frames itself (see `byHand`). */
+export interface Frames {
+	/** Run so many frames, each a tick long; or till something's so (it stops the test if it never is). */
+	frames: (n: number) => Promise<void>;
+	till: (what: string, so: () => boolean, most?: number) => Promise<void>;
+	/** Press a key. */
+	key: (code: string) => Promise<void>;
+	/** Press a button of the menu's, by what it does. */
+	pick: (what: string, arg?: string) => Promise<void>;
+}
+
+/**
+ * From here on the test runs the page's frames itself, one by one, with nothing drawn: for what's all in the page, not
+ * in the picture. A whole round goes by in seconds that way, however slow the computer is.
+ */
+export async function byHand(page: Page): Promise<void> {
+	await page.waitForFunction(() => window.__fight?.ready === true);
+	await page.evaluate(() => {
+		const app = window.__fight?.app;
+		if (!app) throw new Error("game not ready");
+		app.view.renderer.setAnimationLoop(null);
+		app.view.render = () => {};
+		let now = performance.now();
+		const lab: Frames = {
+			frames: async (n) => {
+				for (let i = 0; i < n; i++) {
+					while (app.busy) await new Promise((r) => setTimeout(r, 10));
+					now += 1000 / 60;
+					app.frame(now);
+				}
+			},
+			till: async (what, so, most = 60 * 60) => {
+				for (let i = 0; !so(); i++) {
+					if (i > most) throw new Error(`never came to ${what}`);
+					await lab.frames(1);
+				}
+			},
+			key: async (code) => {
+				for (const type of ["keydown", "keyup"]) window.dispatchEvent(new KeyboardEvent(type, { code }));
+				await lab.frames(2);
+			},
+			pick: async (what, arg) => {
+				const all = [...document.querySelectorAll<HTMLButtonElement>(`#menu button[data-do="${what}"]`)];
+				const b = all.find((x) => arg === undefined || x.dataset.arg === arg);
+				if (!b) throw new Error(`no ${what} on ${document.getElementById("menu")?.dataset.screen}`);
+				b.click();
+				await lab.frames(1);
+			},
+		};
+		const w = window as unknown as { lab?: object };
+		w.lab = Object.assign(w.lab ?? {}, lab);
+	});
+}

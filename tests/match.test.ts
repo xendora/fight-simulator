@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { testArena } from "../src/content/arena";
 import { cityArena, STARTS, startFor } from "../src/content/city";
 import { DASH } from "../src/content/flow";
-import { MATCH, Match } from "../src/match";
+import { MATCH, Match, type RoundResult } from "../src/match";
 import { canDash } from "../src/sim/combat";
 import type { SimEvent } from "../src/sim/events";
 import { NEUTRAL } from "../src/sim/input";
@@ -90,6 +90,29 @@ describe("a match", () => {
 		expect(m.update(1 / 60)).toBe("showResult");
 	});
 
+	it("a round lost with something to read on its card about it stays up longer, and a press still gets on with it", () => {
+		const lost: RoundResult = { winner: 1, how: "ko", perfect: false };
+		const line = { cause: "open", times: 2, damage: 90, punches: 0, kicks: 0, by: { jab: 2 } } as const;
+		/** Seconds from the end of a round to the next, with a press so long after it (or none). */
+		const rest = (result: RoundResult, pressAt = Number.POSITIVE_INFINITY) => {
+			const m = new Match();
+			wait(m, 3);
+			for (let t = 0; t < 60; t++) m.update(1 / 60);
+			m.endRound(result);
+			for (let t = 1; ; t++) {
+				if (t === Math.round(pressAt * 60)) m.press();
+				if (m.update(1 / 60) === "startRound") return t / 60;
+			}
+		};
+		expect(rest(lost)).toBeCloseTo(MATCH.afterRound, 1);
+		// (Nothing to say of it, and it's as it was.)
+		expect(rest({ ...lost, beaten: [] })).toBeCloseTo(MATCH.afterRound, 1);
+		const told = { ...lost, beaten: [line] };
+		expect(rest(told)).toBeCloseTo(MATCH.afterRound + MATCH.toRead, 1);
+		expect(rest(told, 2)).toBeCloseTo(2 + MATCH.skip.card, 1);
+		expect(rest(lost, 2)).toBeCloseTo(2 + MATCH.skip.card, 1);
+	});
+
 	it("is won by the first to two rounds", () => {
 		const m = new Match();
 		wait(m, 3);
@@ -152,8 +175,11 @@ describe("a match", () => {
 			const m = new Match();
 			wait(m, 3);
 			if (rounds > 0) m.endRound({ winner: 0, how: "ko", perfect: true });
-			m.giveUp();
+			const soFar = { beaten: [] };
+			m.giveUp(soFar);
 			expect([m.decided, m.winner, m.phase]).toEqual([true, 1, "matchOver"]);
+			// (What they'd done in it, and what had opened them up, is kept.)
+			expect(m.last?.beaten).toBe(soFar.beaten);
 			expect(m.results.map((r) => r.how)).toEqual(rounds > 0 ? ["ko", "given"] : ["given"]);
 		}
 		const won = new Match(1);

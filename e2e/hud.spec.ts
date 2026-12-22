@@ -159,27 +159,42 @@ test("every word of the HUD can be read, and none is on top of another, whatever
 		app.settings.paused = true;
 	});
 	await check("a fight", ["Counter", "Parry", "Countered you", "Broke your guard", "Super hurl ready", "Punch"]);
-	// The card between rounds, a lesson and training, whose panels and line are laid out with the rest.
+	// The card between rounds (with the longest it has to say of what beat them), a lesson, the longest of the drills and
+	// training, whose panels and line are laid out with the rest.
 	await page.evaluate(async () => {
 		const { app } = window.__fight as Handle;
 		const { lab } = window as unknown as { lab: Lab };
 		app.settings.paused = false;
 		const end = { winner: 1, how: "time", perfect: false } as const;
-		app.match?.endRound({ ...end, stats: app.tally.finish(end, app.sim.tick) });
+		const beaten = [{ cause: "through", damage: 300, times: 4, punches: 0, kicks: 4, by: {} } as const];
+		app.match?.endRound({ ...end, stats: app.tally.finish(end, app.sim.tick), beaten });
 		for (let i = 0; i < 300 && !document.querySelector(".hud-card:not([hidden])"); i++) await lab.frames(1);
 		app.settings.paused = true;
 	});
-	await check("the round's card", ["Basalt", "takes the round", "Round 1", "Next round"]);
-	await page.evaluate(async () => {
-		const { app } = window.__fight as Handle;
-		const { lab } = window as unknown as { lab: Lab };
-		await app.startLesson();
-		await lab.frames(20);
-		// (As it is while they hold the dummy, with what to press then.)
-		app.settings.paused = true;
-		app.sim.fighters[0].action.kind = "hold";
-	});
-	await check("a lesson", ["super hurl", "Lesson 1 of"]);
+	await check("the round's card", [
+		"Basalt",
+		"takes the round",
+		"Round 1",
+		"no guard stops",
+		"push away",
+		"Next round",
+	]);
+	for (const [where, there] of [
+		["a lesson", "Lesson 1 of"],
+		["a drill", "Strike, and get away"],
+	] as const) {
+		await page.evaluate(async (drill) => {
+			const { app } = window.__fight as Handle;
+			const { lab } = window as unknown as { lab: Lab };
+			app.settings.paused = false;
+			await (drill ? app.startDrill("after") : app.startLesson());
+			await lab.frames(20);
+			// (As it is while they hold the dummy, with what to press then.)
+			app.settings.paused = true;
+			app.sim.fighters[0].action.kind = "hold";
+		}, where === "a drill");
+		await check(where, ["super hurl", there]);
+	}
 	await page.evaluate(async () => {
 		const { app } = window.__fight as Handle;
 		const { lab } = window as unknown as { lab: Lab };

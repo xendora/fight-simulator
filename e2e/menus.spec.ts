@@ -44,6 +44,7 @@ test("every screen leads back to where it was opened from: the title, or a fight
 			survival: () => app.startSurvival(0),
 			training: () => app.startTraining(),
 			lessons: () => app.startLesson(),
+			drill: () => app.startDrill("after"),
 			cinematic: () => app.startCinematic(),
 			movie: () => app.startMovie(),
 		};
@@ -192,13 +193,38 @@ test("every button can be reached by the keys, with the one chosen in view, what
 			check("sure");
 			press("notSure");
 			press("resume");
-			await app.startMatch(0, "normal", 1);
-			if (!app.match) throw new Error("no match");
-			app.match.phase = "matchOver";
-			app.match.winner = 0;
+			/** The match over, and its result up. */
+			const over = async (winner: 0 | 1) => {
+				await app.startMatch(0, "normal", 1);
+				if (!app.match) throw new Error("no match");
+				// (Lost, with the longest there is to say of what beat them.)
+				const once = { damage: 400, punches: 0, kicks: 0, by: { skywardElbow: 12 } };
+				const beaten = [
+					{ cause: "through", times: 12, ...once } as const,
+					{ cause: "down", times: 12, ...once } as const,
+				];
+				if (winner === 1) app.match.results.push({ winner, how: "ko", perfect: false, beaten });
+				app.match.phase = "matchOver";
+				app.match.winner = winner;
+				app.frame(performance.now());
+				await new Promise((r) => setTimeout(r, 700));
+				check("result");
+			};
+			await over(0);
+			press("title");
+			app.frame(performance.now());
+			press("training");
+			// The drill for what beat them: its pause menu, and what it says once it's done.
+			await over(1);
+			press("drill");
+			await new Promise((r) => setTimeout(r, 0));
+			key("Escape");
+			check("pause");
+			press("resume");
+			app.lesson?.next();
 			app.frame(performance.now());
 			await new Promise((r) => setTimeout(r, 700));
-			check("result");
+			check("drilled");
 			press("title");
 			app.frame(performance.now());
 			return wrong;

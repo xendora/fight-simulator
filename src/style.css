@@ -1017,6 +1017,26 @@ body.look-plain .menu .keys-note {
 	color: #ffd34d;
 }
 
+/* A key in the middle of what a menu says (a gamepad's button is a picture, with no box). */
+.menu kbd:has(.pad-pic) {
+	font: inherit;
+}
+
+.menu kbd:not(:has(.pad-pic)) {
+	padding: 0 6px;
+	font:
+		600 1em ui-monospace,
+		Menlo,
+		monospace;
+	color: #111;
+	background: #ffd34d;
+	border-radius: 3px;
+}
+
+body.look-plain .menu kbd:not(:has(.pad-pic)) {
+	background: var(--accent);
+}
+
 /*
  * A gamepad's buttons (see input/padPictures.ts), wherever a key's name would be: a little taller than the writing
  * they stand in. Each is a key by itself, so it goes without the box a key's name has (whatever the place's own is).
@@ -2076,6 +2096,22 @@ body.look-plain .impact {
 	padding: 2px 14px 2px 0;
 }
 
+/* A round lost: what cost them the most in it, and what to do about it. */
+.hud-card .coach {
+	max-width: 17em;
+	margin: 10px 0 0;
+	font-size: 15px;
+	line-height: 1.5;
+	color: #fff;
+}
+
+body.look-plain .hud-card .coach {
+	margin-top: calc(10 * var(--u));
+	font-size: max(13px, calc(16 * var(--u)));
+	line-height: 1.4;
+	color: var(--ink);
+}
+
 .hud-trial {
 	left: 3vw;
 	top: 190px;
@@ -2367,6 +2403,25 @@ body.look-plain .menu-note.warn {
 	color: #ffd34d;
 }
 
+/* What beat them, on a match's result (see `whatBeatThem`). */
+.menu ul.beaten {
+	margin: 4px 0 14px;
+	padding-left: 20px;
+	font:
+		15px / 1.5 ui-sans-serif,
+		system-ui,
+		sans-serif;
+}
+
+.menu ul.beaten li {
+	margin-bottom: 6px;
+}
+
+/* (How much it cost: all on one line, the next if there's no room on this one.) */
+.menu ul.beaten small {
+	display: inline-block;
+}
+
 .menu .result .score {
 	margin: 6px 0 0;
 	font-size: 40px;
@@ -2479,8 +2534,11 @@ body.look-plain
 	visibility: hidden;
 }
 
+/* (Clear of the middle of the picture, where how the round ended is said.) */
 body.look-plain .hud-card {
 	min-width: calc(250 * var(--u));
+	max-width: calc(50vw - max(6.25vw, calc(50vw - 560 * var(--u))) - 170 * var(--u));
+	box-sizing: border-box;
 }
 
 body.look-plain .hud-card h3,
@@ -2667,6 +2725,31 @@ body.look-plain .menu[data-screen="title"] .menu-hint {
 
 	.hud-card td {
 		padding: 0 14px 0 0;
+	}
+
+	/* (No room for both the numbers and what to learn from it.) */
+	.hud-card:has(.coach) table {
+		display: none;
+	}
+
+	.hud-card .coach {
+		max-width: 20em;
+	}
+
+	.hud-card .coach,
+	body.look-plain .hud-card .coach {
+		margin-top: 4px;
+		font-size: 13px;
+	}
+
+	/* (Tight enough for the longest of the drills to end above the window's foot.) */
+	.hud-lesson {
+		padding: 8px 20px;
+	}
+
+	.hud-lesson .lesson-say {
+		font-size: 15px;
+		line-height: 1.4;
 	}
 }
 

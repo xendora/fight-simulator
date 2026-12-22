@@ -1,8 +1,9 @@
 import type { App } from "../app";
+import { adviceOn } from "../content/coach";
 import { LESSONS } from "../content/lessons";
 import { MOVES, type MoveId } from "../content/moves";
 import { rankName } from "../content/score";
-import { type Action, keyFor, keysOf, keysVersion, moveKeys } from "../input/keyboard";
+import { type Action, keyFor, keysOf, keysVersion, withKeys } from "../input/keyboard";
 import type { Keeper } from "../progress/keeper";
 import { trialId, trialsFor } from "../progress/trial";
 import { look } from "../render/look";
@@ -151,7 +152,7 @@ export class ProgressHud {
 		this.lessonPanel();
 	}
 
-	/** Between rounds: what the round came to. */
+	/** Between rounds: what the round came to, and if it was lost, what cost them the most in it and what to do about that. */
 	private roundCard(): void {
 		const m = this.app.match;
 		const r = m?.last;
@@ -170,14 +171,16 @@ export class ProgressHud {
 			s.buildings.length > 0 ? line("Through buildings", String(s.buildings.length)) : "",
 			s.ko ? line("Knockout in", `${s.seconds.toFixed(1)} s`) : "",
 		].join("");
+		const worst = r?.beaten?.[0];
+		const advice = worst ? adviceOn(worst) : null;
 		this.card.innerHTML = `<h3>Round ${m.round}</h3><b>${points(s.score)}</b><em>${
 			s.bestRank > 0 ? rankName(s.bestRank) : "no style rank"
-		}</em><table>${rows}</table>${this.app.skips && !m.decided ? `<p class="hint"><kbd>${keyFor(NEXT_ROUND)}</kbd> Next round</p>` : ""}`;
+		}</em><table>${rows}</table>${advice ? `<p class="coach">${advice.what} ${withKeys(advice.answer)}</p>` : ""}${this.app.skips && !m.decided ? `<p class="hint"><kbd>${keyFor(NEXT_ROUND)}</kbd> Next round</p>` : ""}`;
 	}
 
 	/**
-	 * The guided first fight: which lesson, what to do (its keys as they're set), how much of it is done,
-	 * and a tick when it is.
+	 * The guided first fight, or a drill: which lesson, what to do (its keys as they're set), how much of it is
+	 * done, and a tick when it is.
 	 */
 	private lessonPanel(): void {
 		const run = this.app.lesson;
@@ -189,18 +192,20 @@ export class ProgressHud {
 		const key = `${run.step}:${run.count}:${done}:${keysVersion}`;
 		if (key === this.lessonKey) return;
 		this.lessonKey = key;
-		const say = lesson.say.replace(/\{(\w+)\}/g, (_, a: string) =>
-			a === "Move" ? `<kbd>${moveKeys()}</kbd>` : `<kbd>${keyFor(a as Action)}</kbd>`,
-		);
+		const drill = this.app.drill !== null;
 		const pips =
 			lesson.check === "move"
 				? `<p class="lesson-count">${run.count} of ${lesson.need} m</p>`
 				: `<p class="lesson-count">${"<b>●</b>".repeat(run.count)}${"○".repeat(lesson.need - run.count)}</p>`;
 		this.lesson.classList.toggle("done", done);
-		this.lesson.innerHTML = `<h3>Lesson ${run.step + 1} of ${LESSONS.length}</h3>
+		this.lesson.innerHTML = `<h3>${drill ? "Practice" : `Lesson ${run.step + 1} of ${LESSONS.length}`}</h3>
 			<p class="lesson-title">${done ? "✓ " : ""}${lesson.title}</p>
-			<p class="lesson-say">${say}</p>${pips}
-			<p class="hint">${done ? "Done." : `<kbd>${keyFor("pause")}</kbd> to pause, or to skip this one.`}</p>`;
+			<p class="lesson-say">${withKeys(lesson.say)}</p>${pips}
+			<p class="hint">${
+				done
+					? "Done."
+					: `<kbd>${keyFor("pause")}</kbd> to pause, or to ${drill ? "get back to a fight" : "skip this one"}.`
+			}</p>`;
 		if (done) {
 			this.lesson.classList.remove("pop");
 			void this.lesson.offsetWidth;

@@ -159,6 +159,14 @@ export function keysOf(inputs: string, keys?: KeyBindings): string {
 	return inputs.replace(/[PK]/g, (c) => keyFor(c === "P" ? "Punch" : "Kick", keys));
 }
 
+/** A text with the keys in it as they're set: {Punch} is what punches, {Move} the four that move. */
+export function withKeys(text: string): string {
+	return text.replace(
+		/\{(\w+)\}/g,
+		(_, a: string) => `<kbd>${a === "Move" ? moveKeys() : keyFor(a as Action | Kept)}</kbd>`,
+	);
+}
+
 /** What a key does in a fight, if anything. */
 export function boundTo(code: string, keys: KeyBindings = KEYS): Action | null {
 	return ACTIONS.find((a) => codesOf(keys, a.action).includes(code))?.action ?? null;

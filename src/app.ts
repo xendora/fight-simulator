@@ -1,5 +1,6 @@
 import type { AiLevel, Difficulty } from "./content/ai";
 import { cityArena, isCity, startFor } from "./content/city";
+import { CAUSES, type CauseId } from "./content/coach";
 import { type FighterDef, heroes, type Roster } from "./content/fighters";
 import { type Opponent as Named, opponentDef, ROSTER } from "./content/ladder";
 import { type LightChoice, MATCH_LIGHTS } from "./content/lights";
@@ -12,6 +13,7 @@ import { type Twist, twistById } from "./content/twists";
 import { Heat } from "./heat";
 import { HumanController } from "./input/humanController";
 import { CINEMATIC, MATCH, Match } from "./match";
+import { Coach } from "./progress/coach";
 import type { Daily } from "./progress/daily";
 import { LessonRun } from "./progress/lesson";
 import { FightTally } from "./progress/tally";
@@ -262,6 +264,11 @@ export class App {
 	survival: SurvivalRun | null = null;
 	/** The guided first fight being played (mode "lesson"). */
 	lesson: LessonRun | null = null;
+	/**
+	 * A drill, if that's what the lesson is: for what beat them (see CAUSES), and the kind of fight it did it in, to go
+	 * back to (see `rematch`).
+	 */
+	drill: { cause: CauseId; kind: FightKind; daily: Daily | null } | null = null;
 	/** The combo trial being played (mode "trial"). */
 	trial: TrialRun | null = null;
 	/** The movie being played (mode "movie"). */
@@ -272,6 +279,8 @@ export class App {
 	rivalFile: HabitsSnapshot | null = null;
 	/** What player 1 is doing this round: score, style and everything counted (see FightTally). */
 	readonly tally: FightTally;
+	/** What opens player 1 up in it (see Coach). */
+	private readonly coach = new Coach();
 	/**
 	 * Called the moment a match is decided (the progress is kept from here): at the knockout, not when its result comes
 	 * up, or there'd be a few seconds in which a loss could still be got out of.
@@ -510,13 +519,17 @@ export class App {
 		await this.restart(SURVIVAL_SEED + run.wave.n * 131);
 	}
 
-	/** The same match again: a rematch, today's fight again, or (on the ladder, in survival) the run from the bottom. */
+	/**
+	 * The same match again: a rematch, today's fight again, or (on the ladder, in survival) the run from the bottom. From
+	 * a drill, the one that led to it.
+	 */
 	async rematch(): Promise<void> {
+		const { kind, daily } = this.drill ?? this;
 		if (this.mode === "movie" && this.movie) await this.startMovie(this.movie.scene);
 		else if (this.mode === "cinematic") await this.startCinematic();
-		else if (this.kind === "daily" && this.daily) await this.startDaily(this.daily);
-		else if (this.kind === "ladder" && this.ladder) await this.startLadder(this.ladder.hero);
-		else if (this.kind === "survival" && this.survival) await this.startSurvival(this.survival.hero);
+		else if (kind === "daily" && daily) await this.startDaily(daily);
+		else if (kind === "ladder") await this.startLadder(this.playerHero);
+		else if (kind === "survival") await this.startSurvival(this.playerHero);
 		else await this.startMatch(this.playerHero, this.settings.difficulty, this.foeHero);
 	}
 
@@ -550,8 +563,9 @@ export class App {
 		const m = this.match;
 		if (!m || !this.atStake) return;
 		if (!m.decided) {
-			const beaten = { winner: 1, how: "given", perfect: false } as const;
-			m.giveUp(m.phase === "roundOver" ? undefined : this.tally.finish(beaten, this.sim.tick));
+			const given = { winner: 1, how: "given", perfect: false } as const;
+			const soFar = () => ({ stats: this.tally.finish(given, this.sim.tick), beaten: this.coach.report() });
+			m.giveUp(m.phase === "roundOver" ? {} : soFar());
 			this.matchOver();
 		}
 		if (this.ladder) this.ladder.over = true;
@@ -561,9 +575,22 @@ export class App {
 	/** The guided first fight: one button at a time, against the practice dummy (see LESSONS). */
 	async startLesson(): Promise<void> {
 		this.leaveMatch();
+		await this.learn(new LessonRun());
+	}
+
+	/** One lesson on its own: the drill for what beat them (see CAUSES). */
+	async startDrill(cause: CauseId): Promise<void> {
+		// (Started again, it still leads back to the fight it came from.)
+		const { kind, daily } = this.drill ?? this;
+		this.leaveMatch();
+		this.drill = { cause, kind, daily };
+		await this.learn(new LessonRun([CAUSES[cause].drill]));
+	}
+
+	private async learn(run: LessonRun): Promise<void> {
 		this.mode = "lesson";
-		this.lesson = new LessonRun();
-		this.settings.opponent = this.lesson.lesson?.dummy ?? "stand";
+		this.lesson = run;
+		this.settings.opponent = run.lesson?.dummy ?? "stand";
 		this.settings.watch = false;
 		this.settings.refillHealth = true;
 		this.settings.paused = false;
@@ -578,7 +605,7 @@ export class App {
 		this.settings.opponent = run.lesson?.dummy ?? "stand";
 	}
 
-	/** The guided first fight, each frame: what the player did, and on to the next lesson (with the dummy's part in it). */
+	/** The guided first fight, or a drill, each frame: what the player did, and on to the next lesson (with the dummy's part in it). */
 	private lessonFrame(events: readonly SimEvent[], dt: number): void {
 		const run = this.lesson;
 		if (!run || this.mode !== "lesson" || this.settings.paused) return;
@@ -625,6 +652,7 @@ export class App {
 		this.survival = null;
 		this.trial = null;
 		this.lesson = null;
+		this.drill = null;
 		this.match = null;
 	}
 
@@ -863,6 +891,7 @@ export class App {
 			this.tally.reset(this.match ? INTRO_TICKS : 0);
 			// (Only the player's own hero's strings count as played whole.)
 			this.tally.moveset = next.fighters[0].def.moveset;
+			this.coach.reset();
 			if (this.trial) this.trial = new TrialRun(this.trial.path);
 			this.restartIn = -1;
 			this.loop.reset();
@@ -929,6 +958,7 @@ export class App {
 			const held = ticks > 1 ? this.human.held(human) : human;
 			for (let i = 0; i < ticks; i++) {
 				const inputs = this.nextInputs(i === 0 ? human : held);
+				if (this.mode === "match") this.coach.look(this.sim.tick, this.sim.fighters);
 				const t0 = performance.now();
 				this.sim.step(inputs);
 				simMs += performance.now() - t0;
@@ -949,6 +979,7 @@ export class App {
 		if (this.movie && !this.settings.paused) this.movieFrame(dt);
 		this.slow.watch(events);
 		this.tally.watch(events, this.sim.tick);
+		this.coach.watch(events);
 		if (this.survival && this.kind === "survival" && !this.match?.decided)
 			for (const e of events)
 				if (e.type === "shade" && e.how === "hit") {
@@ -1061,7 +1092,9 @@ export class App {
 			// The round as the player played it, with what its end is worth (a knockout pays for the time left).
 			if (ko && winner === 0) this.tally.timeBonus(this.timeLeft ?? 0);
 			const stats = this.tally.finish({ winner, how, perfect }, this.sim.tick);
-			match.endRound({ winner, how, perfect, stats });
+			// (And lost, what it was that beat them.)
+			const beaten = winner === 1 && this.theirs ? { beaten: this.coach.report() } : {};
+			match.endRound({ winner, how, perfect, stats, ...beaten });
 			if (match.decided) this.matchOver();
 		}
 		if (ko) this.slow.knockout(match.decided);

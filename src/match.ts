@@ -1,3 +1,4 @@
+import type { Opened } from "./progress/coach";
 import type { RoundStats } from "./progress/tally";
 
 /**
@@ -21,8 +22,12 @@ export const MATCH = {
 	/** Seconds of "Round N" before "Fight!", and how long "Fight!" holds the fighters. */
 	announce: 1.5,
 	ready: 0.7,
-	/** Seconds after a round ends before the next one starts (the knockout plays out). */
+	/**
+	 * Seconds after a round ends before the next one starts (the knockout plays out), and how much longer after one
+	 * the player lost whose card says what beat them: there's a sentence to read.
+	 */
 	afterRound: 3.6,
+	toRead: 2,
 	/** Seconds after the deciding knockout before the result comes up (longer: it's the big one). */
 	afterMatch: 4.6,
 	/**
@@ -64,6 +69,8 @@ export interface RoundResult {
 	perfect: boolean;
 	/** What player 1 did in it, and their score (see `FightTally`). */
 	stats?: RoundStats;
+	/** Lost by player 1: what opened them up, the costliest first (see `Coach`). */
+	beaten?: readonly Opened[];
 }
 
 /** What the match wants the app to do next, once a pause has run its course. */
@@ -121,7 +128,7 @@ export class Match {
 			this.clock = 0;
 		} else if (this.phase === "roundOver") {
 			const over = this.isOver();
-			if (this.clock >= (over ? MATCH.afterMatch : MATCH.afterRound)) {
+			if (this.clock >= (over ? MATCH.afterMatch : this.betweenRounds)) {
 				if (over) {
 					this.phase = "matchOver";
 					this.clock = 0;
@@ -151,8 +158,13 @@ export class Match {
 		const meant = this.quiet >= MATCH.skip.gap;
 		this.quiet = 0;
 		if (!meant || this.phase !== "roundOver" || this.clock < MATCH.skip.from) return;
-		const card = MATCH.afterRound - MATCH.skip.card;
-		this.clock = this.isOver() ? MATCH.afterMatch : this.clock < card ? card : MATCH.afterRound;
+		const card = this.betweenRounds - MATCH.skip.card;
+		this.clock = this.isOver() ? MATCH.afterMatch : this.clock < card ? card : this.betweenRounds;
+	}
+
+	/** Seconds from the round just over to the next. */
+	private get betweenRounds(): number {
+		return MATCH.afterRound + (this.last?.beaten?.length ? MATCH.toRead : 0);
 	}
 
 	/** Decided, and seen enough of: its result next, without waiting for the knockout to play out. */
@@ -161,12 +173,12 @@ export class Match {
 	}
 
 	/**
-	 * Player 1 gives the match up before it's decided: it's lost, however it stood, and over at once. `stats` are what
-	 * they'd done in the round under way (none between two rounds).
+	 * Player 1 gives the match up before it's decided: it's lost, however it stood, and over at once. `soFar` is what
+	 * they'd done in the round under way, and what had opened them up in it (none between two rounds).
 	 */
-	giveUp(stats?: RoundStats): void {
+	giveUp(soFar: Pick<RoundResult, "stats" | "beaten"> = {}): void {
 		if (this.decided) return;
-		this.results.push({ winner: 1, how: "given", perfect: false, ...(stats ? { stats } : {}) });
+		this.results.push({ winner: 1, how: "given", perfect: false, ...soFar });
 		this.wins[1]++;
 		this.winner = 1;
 		this.phase = "matchOver";

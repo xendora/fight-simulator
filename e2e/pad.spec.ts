@@ -1,5 +1,6 @@
 import { expect, type Page, test } from "@playwright/test";
 import { Button } from "../src/sim/input";
+import { byHand, type Frames } from "./support";
 
 /**
  * Playing with a gamepad (a made-up one, an Xbox one by what it says it is): everything on screen names its buttons,
@@ -9,17 +10,13 @@ import { Button } from "../src/sim/input";
 
 type Handle = NonNullable<Window["__fight"]>;
 
-interface Lab {
+interface Lab extends Frames {
 	pad: { id: string; axes: number[]; buttons: { pressed: boolean }[] };
 	/** What it's been told to do. */
 	shakes: { strongMagnitude: number; weakMagnitude: number; duration: number }[];
-	/** Run so many frames, each a tick long. */
-	frames: (n: number) => Promise<void>;
-	/** Press one of its buttons, for so many frames; and a key. */
+	/** Press one of its buttons, for so many frames. */
 	press: (button: number, n?: number) => Promise<void>;
-	key: (code: string) => Promise<void>;
-	/** Press a button of the menu's, by what it does: straight off, or by going to it with the D-pad and pressing A. */
-	pick: (what: string, arg?: string) => Promise<void>;
+	/** Press a button of the menu's by going to it with the D-pad and pressing A. */
 	goTo: (what: string, arg?: string) => Promise<void>;
 }
 
@@ -48,20 +45,9 @@ async function begin(page: Page, query = ""): Promise<void> {
 
 /** The page is up: its frames are run from here on by the test. */
 async function ready(page: Page): Promise<void> {
-	await page.waitForFunction(() => window.__fight?.ready === true);
+	await byHand(page);
 	await page.evaluate(() => {
-		const { app } = window.__fight as Handle;
 		const { lab } = window as unknown as { lab: Lab };
-		app.view.renderer.setAnimationLoop(null);
-		app.view.render = () => {};
-		let now = performance.now();
-		lab.frames = async (n) => {
-			for (let i = 0; i < n; i++) {
-				while (app.busy) await new Promise((r) => setTimeout(r, 10));
-				now += 1000 / 60;
-				app.frame(now);
-			}
-		};
 		lab.press = async (button, n = 2) => {
 			const b = lab.pad.buttons[button];
 			if (!b) throw new Error(`no button ${button}`);
@@ -69,17 +55,6 @@ async function ready(page: Page): Promise<void> {
 			await lab.frames(n);
 			b.pressed = false;
 			await lab.frames(2);
-		};
-		lab.key = async (code) => {
-			for (const type of ["keydown", "keyup"]) window.dispatchEvent(new KeyboardEvent(type, { code }));
-			await lab.frames(2);
-		};
-		lab.pick = async (what, arg) => {
-			const all = [...document.querySelectorAll<HTMLButtonElement>(`#menu button[data-do="${what}"]`)];
-			const b = all.find((x) => arg === undefined || x.dataset.arg === arg);
-			if (!b) throw new Error(`no ${what} on ${document.getElementById("menu")?.dataset.screen}`);
-			b.click();
-			await lab.frames(1);
 		};
 		lab.goTo = async (what, arg) => {
 			const there = () => {
@@ -184,9 +159,7 @@ test("the lessons, the HUD and the menus name the buttons of whichever's in hand
 			close();
 			await lab.frames(2);
 			await grab();
-			for (let i = 0; i < 40 && me.action.kind !== "hold"; i++) await lab.frames(1);
-			// (Or the prompt looked at is one that was up already.)
-			if (me.action.kind !== "hold") throw new Error("never took hold of them");
+			await lab.till("holding them", () => me.action.kind === "hold", 40);
 			await lab.frames(1);
 			await look("holding them", ".hud-prompt");
 			await app.startTraining();
@@ -195,8 +168,7 @@ test("the lessons, the HUD and the menus name the buttons of whichever's in hand
 			dummy.think = () => ({ moveX: 0, moveZ: 0, buttons: app.sim.tick % 40 === 0 ? GRAB : 0 });
 			const [you] = app.sim.fighters;
 			you.pos = { ...app.sim.fighters[1].pos, z: app.sim.fighters[1].pos.z - 0.9 };
-			for (let i = 0; i < 90 && you.action.kind !== "held"; i++) await lab.frames(1);
-			if (you.action.kind !== "held") throw new Error("was never taken hold of");
+			await lab.till("being held", () => you.action.kind === "held", 90);
 			await lab.frames(1);
 			await look("being held", ".hud-break");
 			// A match: the super hurl ready, and the card between its rounds.
@@ -207,15 +179,36 @@ test("the lessons, the HUD and the menus name the buttons of whichever's in hand
 			const m = app.match;
 			if (!m) throw new Error("no match");
 			const end = { winner: 1, how: "time", perfect: false } as const;
-			m.endRound({ ...end, stats: app.tally.finish(end, app.sim.tick) });
-			for (let i = 0; i < 300 && !document.querySelector(".hud-card:not([hidden])"); i++) await lab.frames(1);
+			const once = { times: 1, punches: 0, kicks: 0, by: {} };
+			const beaten = [
+				{ cause: "grabbed", damage: 90, ...once } as const,
+				{ cause: "open", damage: 40, ...once } as const,
+			];
+			const lose = () => m.endRound({ ...end, stats: app.tally.finish(end, app.sim.tick), beaten });
+			lose();
+			await lab.till("the card", () => document.querySelector(".hud-card:not([hidden])") !== null);
 			await look("the round's card", ".hud-card");
-			await home();
+			await look("what beat them, on it", ".hud-card .coach");
+			// Lost: what beat them, the drill for it, and what's said once it's done.
+			await lab.till("the next round", () => m.phase === "fight");
+			lose();
+			const at = (screen: string) => () => document.getElementById("menu")?.dataset.screen === screen;
+			await lab.till("the result", at("result"));
+			await look("what beat them, on the result", "#menu .beaten");
+			await new Promise((r) => setTimeout(r, 600));
+			await lab.pick("drill");
+			await look("a drill", ".hud-lesson");
+			app.skipLesson();
+			await lab.till("the drill's end", at("drilled"));
+			await look("the drill done", "#menu .menu-note");
+			await new Promise((r) => setTimeout(r, 600));
+			await lab.pick("title");
+			await lab.frames(2);
 		}
 		return read;
 	}, Button.Grab);
 	const places = (r: Read[]) => [...new Set(r.map((x) => x.where))];
-	expect(places(read.gamepad ?? [])).toHaveLength(27);
+	expect(places(read.gamepad ?? [])).toHaveLength(31);
 	expect(places(read.keyboard ?? [])).toEqual(places(read.gamepad ?? []));
 	for (const { where, words, pictures } of read.gamepad ?? []) {
 		expect(words.match(KEYS) ?? [], `${where}, with a gamepad: ${words}`).toEqual([]);

@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { CAUSES } from "../src/content/coach";
 import { heroes } from "../src/content/fighters";
 import { LESSONS } from "../src/content/lessons";
 import {
@@ -16,7 +17,7 @@ import {
 } from "../src/input/gamepad";
 import { HumanController } from "../src/input/humanController";
 import { inHand, namesVersion, type PadMake, takeUp } from "../src/input/inHand";
-import { ACTIONS, keyFor, keysOf, moveKeys } from "../src/input/keyboard";
+import { ACTIONS, keyFor, keysOf, moveKeys, withKeys } from "../src/input/keyboard";
 import { BACK, DPAD, LEFT_STICK, padPicture, RIGHT_STICK, START } from "../src/input/padPictures";
 import { BUTTON_NAMES, Button } from "../src/sim/input";
 import { moveListHtml } from "../src/ui/hud";
@@ -262,6 +263,9 @@ describe("what a key is called, for the device in hand", () => {
 			...heroes().map((h) => moveListHtml(h)),
 			...controls().flat(),
 			...ACTIONS.map((a) => keyFor(a.action)),
+			// (What the lessons and the drills say to do, and what's said of a round that was lost.)
+			...LESSONS.map((l) => withKeys(l.say)),
+			...Object.values(CAUSES).flatMap((c) => [c.what, withKeys(c.answer), withKeys(c.drill.say)]),
 			keyFor("pause"),
 			keyFor("moves"),
 		];
@@ -275,8 +279,6 @@ describe("what a key is called, for the device in hand", () => {
 			for (const b of [...Object.values(PAD).flat(), START, BACK])
 				expect(seen, `${make} ${b}`).toContain(pictured(padPicture(b, make))[0]);
 		}
-		// (The lessons name an action, and never a key of either.)
-		for (const lesson of LESSONS) expect(named(lesson.say), lesson.title).toEqual([]);
 	});
 
 	it("changed, a button is named as it's set, everywhere", () => {
