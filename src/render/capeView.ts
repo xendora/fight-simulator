@@ -1,6 +1,10 @@
+import { uniform } from "three/tsl";
 import * as THREE from "three/webgpu";
 import { CAPE_COLS, CAPE_ROWS, type Cape } from "../anim/cape";
-import { asFighter, bodyMaterial } from "./heroRig";
+import type { Emblem } from "../content/fighters";
+import { asFighter, bodyMaterial, bodyRim } from "./heroRig";
+import { paintCape, plainSpec, SUIT_CUTS, type SuitSpec, shade, suitMaterial } from "./heroSuit";
+import { look, muted } from "./look";
 
 /**
  * A cape, drawn: one sheet of cloth whose corners follow the simulated
@@ -19,6 +23,8 @@ export class CapeView {
 		authored = false,
 		/** Roughly how wide and long it is (metres), for laying the cloth's weave. */
 		size = { width: 0.5, length: 1 },
+		/** Whose it is (gritty look): the cloth goes with the suit, and it wears with the fight (`HeroRig.wearNode`). */
+		suit: { emblem: Emblem; wear: THREE.Node<"float"> } | null = null,
 	) {
 		const geo = new THREE.BufferGeometry();
 		this.position = new THREE.BufferAttribute(new Float32Array(CAPE_COLS * CAPE_ROWS * 3), 3);
@@ -45,20 +51,33 @@ export class CapeView {
 		}
 		geo.setAttribute("uv", new THREE.BufferAttribute(uv, 2));
 		// The outside in the cape's colour, the lining darker: two sheets, one facing each way.
-		// (Gritty: heavy woven cloth, the lining a finer weave and darker still.)
-		const outer = bodyMaterial(color, {
-			side: THREE.FrontSide,
-			mute: 1.1,
-			authored,
-			rim: true,
-			surface: { kind: "cloth", tile: 3.2, roughness: [0.72, 0.95], relief: 0.35, variation: 0.35, cavity: 0.4 },
-		});
-		const inner = bodyMaterial(lining, {
-			side: THREE.BackSide,
-			mute: 1.2,
-			authored,
-			surface: { kind: "cloth", tile: 6, roughness: [0.6, 0.85], relief: 0.2, variation: 0.25, cavity: 0.3 },
-		});
+		let outer: THREE.Material;
+		let inner: THREE.Material;
+		if (look().shading === "pbr") {
+			// (Gritty: the suit's material, its cloth heavy and its hem turned and sewn round the free edges.)
+			paintCape(geo, size.width);
+			const cloth = SUIT_CUTS[suit?.emblem ?? "chevron"].cape;
+			const wear = suit?.wear ?? uniform(0);
+			const sheet = (hex: number, mute: number, back: boolean): SuitSpec => {
+				const c = authored ? hex : muted(hex, mute);
+				const fine = { ...cloth, tile: cloth.tile * 1.6, relief: cloth.relief * 0.6 };
+				return {
+					...plainSpec(c, back ? fine : cloth),
+					rim: back ? 0 : 1,
+					sheen: back ? 0.15 : 0.25,
+					panel: { width: 0.022, color: shade(c, 0.86), layer: back ? fine : cloth },
+					stitch: { color: shade(c, 0.62), strength: 0.75 },
+					worn: { roughness: 0.97, metalness: 0, amount: 0.8 },
+					dirt: back ? 0.6 : 1,
+					rips: 0.7,
+				};
+			};
+			outer = suitMaterial(sheet(color, 1.1, false), wear, bodyRim());
+			inner = suitMaterial(sheet(lining, 1.2, true), wear, bodyRim(), THREE.BackSide);
+		} else {
+			outer = bodyMaterial(color, { side: THREE.FrontSide });
+			inner = bodyMaterial(lining, { side: THREE.BackSide });
+		}
 		this.mesh = new THREE.Mesh(geo, asFighter(outer));
 		this.mesh.name = "cape";
 		this.mesh.castShadow = true;

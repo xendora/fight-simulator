@@ -1,18 +1,13 @@
 import {
-	color,
 	dot,
 	float,
 	materialColor,
 	materialEmissive,
-	mix,
 	normalView,
 	normalWorld,
 	output,
 	positionViewDirection,
-	smoothstep,
-	texture,
 	uniform,
-	uv,
 	vec4,
 } from "three/tsl";
 import * as THREE from "three/webgpu";
@@ -22,13 +17,11 @@ import type { Pose } from "../anim/pose";
 import { BODY, type Joints, newJoints, type Q, solveSkeleton } from "../anim/skeleton";
 import type { Emblem, HeroLook } from "../content/fighters";
 import {
-	bakeGrime,
 	beltShape,
 	bootShape,
 	chestShape,
 	emblemPatch,
 	forearmShape,
-	GRIME_TILE,
 	gloveShape,
 	headShape,
 	hipsShape,
@@ -42,9 +35,20 @@ import {
 	upperArmShape,
 	waistShape,
 } from "./heroShapes";
+import {
+	blend,
+	layer,
+	paintSuit,
+	plainSpec,
+	SUIT_CUTS,
+	type SuitPart,
+	type SuitSpec,
+	shade,
+	suitMaterial,
+} from "./heroSuit";
 import { look, muted } from "./look";
 import { outline } from "./outline";
-import { type SurfaceKind, surfaceNodes } from "./surfaces";
+import { normalsFromHeight, type SurfaceKind, surfaceNodes } from "./surfaces";
 
 /** Three-step toon shading ramp, generated rather than loaded. */
 export function toonRamp(): THREE.DataTexture {
@@ -77,6 +81,12 @@ function rimLight() {
 	return uniform(new THREE.Color(rim.color)).mul(edge.mul(up).mul(rimLevel));
 }
 
+/** The light round a body's edge (gritty look): one node, shared by every body. */
+export function bodyRim(): THREE.Node<"vec3"> {
+	rimNode ??= rimLight();
+	return rimNode;
+}
+
 /** How strong that light is (a uniform: a place's own light can have less of it). */
 const rimLevel = uniform(0);
 
@@ -96,12 +106,6 @@ export interface BodySurface {
 	cavity?: number;
 }
 
-/** What a fight leaves on a body: how far on it is (a uniform, 0..1), and how much this part shows it. */
-export interface BodyGrime {
-	amount: THREE.Node<"float">;
-	dirt: number;
-}
-
 export interface BodyOptions {
 	side?: THREE.Side;
 	roughness?: number;
@@ -113,54 +117,14 @@ export interface BodyOptions {
 	/** Light round the edge (gritty). */
 	rim?: boolean;
 	surface?: BodySurface;
-	grime?: BodyGrime;
-}
-
-let grimeMap: THREE.DataTexture | null = null;
-
-/** The grime tile (baked once, the first time a body asks for it). */
-function grimeTexture(): THREE.DataTexture {
-	if (grimeMap) return grimeMap;
-	const t = new THREE.DataTexture(bakeGrime(), GRIME_TILE, GRIME_TILE, THREE.RGBAFormat);
-	t.wrapS = THREE.RepeatWrapping;
-	t.wrapT = THREE.RepeatWrapping;
-	t.magFilter = THREE.LinearFilter;
-	t.minFilter = THREE.LinearMipmapLinearFilter;
-	t.generateMipmaps = true;
-	t.colorSpace = THREE.NoColorSpace;
-	t.needsUpdate = true;
-	grimeMap = t;
-	return t;
-}
-
-/** Metres one grime tile covers. */
-const GRIME_SPAN = 0.55;
-
-/**
- * Dust, scuffs and spatter over a body's colour and roughness, as far as
- * the fight has gone (`amount`, a uniform: nothing in the graph changes as
- * it rises). Dust gathers in blotches and dulls the surface; scuffs show
- * paler; dried blood darkens and, where thick, still shines a little.
- */
-function grimed(col: THREE.Node<"vec3">, rough: THREE.Node<"float">, g: BodyGrime) {
-	const t = texture(grimeTexture(), uv().div(GRIME_SPAN));
-	const amt = g.amount.mul(g.dirt);
-	// (Even at its worst, dust takes less than half the suit: the hero's colours still show.)
-	const dust = smoothstep(float(1).sub(amt.mul(0.42)), float(1.2).sub(amt.mul(0.42)), t.x);
-	const scuff = t.y.mul(smoothstep(0.15, 0.7, amt));
-	const blood = smoothstep(float(1).sub(amt.mul(0.6)), float(1.08).sub(amt.mul(0.6)), t.z);
-	const dusty = mix(col, color(0x4a443a), dust.mul(0.45)).mul(scuff.mul(0.3).add(1));
-	const bloody = mix(dusty, color(look().blood.stain), blood.mul(0.85));
-	const roughness = mix(mix(rough, float(0.96), dust.mul(0.7)), float(0.42), blood);
-	return { color: bloody, roughness };
 }
 
 /**
  * A body's material in a colour authored for the comic look. In the gritty
  * look the colour is muted by `mute` times the look's own (less for
  * something that must stay distinct, more for something that should recede)
- * unless it is `authored` for it, and a surface (cloth, leather, plate) and
- * the fight's grime can be laid on it.
+ * unless it is `authored` for it, and a surface (cloth, leather, plate) can
+ * be laid on it. (A hero's suit is `suitMaterial`'s.)
  */
 export function bodyMaterial(color: number, options: BodyOptions = {}): BodyMaterial {
 	const side = options.side ?? THREE.FrontSide;
@@ -184,11 +148,8 @@ export function bodyMaterial(color: number, options: BodyOptions = {}): BodyMate
 			variation: lay.variation,
 			cavity: lay.cavity,
 		});
-		let col: THREE.Node<"vec3"> = materialColor.rgb.mul(s.color);
-		let rough: THREE.Node<"float"> = s.roughness;
-		if (options.grime) ({ color: col, roughness: rough } = grimed(col, rough, options.grime));
-		m.colorNode = vec4(col, 1);
-		m.roughnessNode = rough;
+		m.colorNode = vec4(materialColor.rgb.mul(s.color), 1);
+		m.roughnessNode = s.roughness;
 		m.normalNode = s.normal;
 	}
 	if (options.rim && look().rim.strength > 0) {
@@ -236,6 +197,47 @@ function hoodShell(radius: number): THREE.BufferGeometry {
 	return ball;
 }
 
+/** The emblem's outline, as a canvas path on a square of `size` (drawn at 128). */
+function emblemPath(g: CanvasRenderingContext2D, shape: Emblem, size = 128): void {
+	const k = size / 128;
+	const pts =
+		shape === "chevron"
+			? [
+					[14, 30],
+					[64, 66],
+					[114, 30],
+					[114, 64],
+					[64, 104],
+					[14, 64],
+				]
+			: shape === "star"
+				? // The evening star: four points, the upright two the longer.
+					[
+						[64, 6],
+						[76, 52],
+						[112, 64],
+						[76, 76],
+						[64, 122],
+						[52, 76],
+						[16, 64],
+						[52, 52],
+					]
+				: [
+						[64, 10],
+						[112, 64],
+						[64, 118],
+						[16, 64],
+					];
+	g.beginPath();
+	for (const [i, [x, y]] of pts.entries()) {
+		if (i === 0) g.moveTo((x as number) * k, (y as number) * k);
+		else g.lineTo((x as number) * k, (y as number) * k);
+	}
+	g.closePath();
+}
+
+const hex = (c: number) => `#${c.toString(16).padStart(6, "0")}`;
+
 /** The chest emblem, drawn with canvas paths. */
 function emblemTexture(shape: Emblem, color: number, edge: number): THREE.CanvasTexture {
 	const size = 128;
@@ -243,32 +245,7 @@ function emblemTexture(shape: Emblem, color: number, edge: number): THREE.Canvas
 	canvas.width = size;
 	canvas.height = size;
 	const g = canvas.getContext("2d") as CanvasRenderingContext2D;
-	const hex = (c: number) => `#${c.toString(16).padStart(6, "0")}`;
-	g.beginPath();
-	if (shape === "chevron") {
-		g.moveTo(14, 30);
-		g.lineTo(64, 66);
-		g.lineTo(114, 30);
-		g.lineTo(114, 64);
-		g.lineTo(64, 104);
-		g.lineTo(14, 64);
-	} else if (shape === "star") {
-		// The evening star: four points, the upright two the longer.
-		g.moveTo(64, 6);
-		g.lineTo(76, 52);
-		g.lineTo(112, 64);
-		g.lineTo(76, 76);
-		g.lineTo(64, 122);
-		g.lineTo(52, 76);
-		g.lineTo(16, 64);
-		g.lineTo(52, 52);
-	} else {
-		g.moveTo(64, 10);
-		g.lineTo(112, 64);
-		g.lineTo(64, 118);
-		g.lineTo(16, 64);
-	}
-	g.closePath();
+	emblemPath(g, shape);
 	g.fillStyle = hex(color);
 	g.fill();
 	g.lineWidth = 8;
@@ -277,6 +254,110 @@ function emblemTexture(shape: Emblem, color: number, edge: number): THREE.Canvas
 	const tex = new THREE.CanvasTexture(canvas);
 	tex.colorSpace = THREE.SRGBColorSpace;
 	return tex;
+}
+
+/** A canvas of `size`, drawn on. */
+function sheet(size: number, draw: (g: CanvasRenderingContext2D) => void): HTMLCanvasElement {
+	const canvas = document.createElement("canvas");
+	canvas.width = size;
+	canvas.height = size;
+	draw(canvas.getContext("2d", { willReadFrequently: true }) as CanvasRenderingContext2D);
+	return canvas;
+}
+
+/** The size of the emblem's sheets (gritty look). */
+const BADGE = 256;
+
+/**
+ * The emblem in the gritty look: a badge with an edge. A field of enamel in
+ * the trim's colour, a rim of bare metal round it standing proud (its relief
+ * from a height drawn with the outline, blurred into a bevel), and the face
+ * of it rubbed and scratched.
+ */
+function emblemMaterial(shape: Emblem, color: number, edge: number): THREE.MeshStandardNodeMaterial {
+	const n = BADGE;
+	const rim = 16;
+	// The height: the rim highest, the field a step below it, both bevelled.
+	const height = sheet(n, (g) => {
+		g.fillStyle = "#000";
+		g.fillRect(0, 0, n, n);
+		g.filter = "blur(3px)";
+		emblemPath(g, shape, n);
+		g.lineJoin = "round";
+		g.lineWidth = rim;
+		g.strokeStyle = "#fff";
+		g.stroke();
+		g.fillStyle = "#9a9a9a";
+		g.fill();
+		g.filter = "none";
+	});
+	const h = (height.getContext("2d") as CanvasRenderingContext2D).getImageData(0, 0, n, n).data;
+	const field = new Float32Array(n * n);
+	for (let i = 0; i < n * n; i++) field[i] = (h[i * 4] as number) / 255;
+	const normal = new THREE.DataTexture(normalsFromHeight(field, n, 2.2), n, n, THREE.RGBAFormat);
+	normal.colorSpace = THREE.NoColorSpace;
+	normal.generateMipmaps = true;
+	normal.minFilter = THREE.LinearMipmapLinearFilter;
+	normal.magFilter = THREE.LinearFilter;
+	normal.needsUpdate = true;
+	// The colour: the enamel, its rim metal (the trim's colour, paler), a few scratches through to it.
+	const metal = blend(edge, 0xb8b2a4, 0.55);
+	const paint = sheet(n, (g) => {
+		emblemPath(g, shape, n);
+		g.fillStyle = hex(color);
+		g.fill();
+		g.lineJoin = "round";
+		g.lineWidth = rim;
+		g.strokeStyle = hex(metal);
+		g.stroke();
+		g.save();
+		g.clip();
+		let seed = 7;
+		const rand = () => {
+			seed = (seed * 16807) % 2147483647;
+			return seed / 2147483647;
+		};
+		g.strokeStyle = hex(blend(color, metal, 0.6));
+		g.lineWidth = 1;
+		for (let i = 0; i < 22; i++) {
+			const x = rand() * n;
+			const y = rand() * n;
+			const a = rand() * Math.PI;
+			const l = 6 + rand() * 30;
+			g.globalAlpha = 0.35 + rand() * 0.5;
+			g.beginPath();
+			g.moveTo(x, y);
+			g.lineTo(x + Math.cos(a) * l, y + Math.sin(a) * l);
+			g.stroke();
+		}
+		g.restore();
+	});
+	const map = new THREE.CanvasTexture(paint);
+	map.colorSpace = THREE.SRGBColorSpace;
+	// Roughness (green) and metalness (blue): the rim bare metal, the enamel satin.
+	const finish = sheet(n, (g) => {
+		g.fillStyle = "rgb(0, 150, 20)";
+		g.fillRect(0, 0, n, n);
+		emblemPath(g, shape, n);
+		g.lineJoin = "round";
+		g.lineWidth = rim;
+		g.strokeStyle = "rgb(0, 80, 235)";
+		g.stroke();
+	});
+	const orm = new THREE.CanvasTexture(finish);
+	orm.colorSpace = THREE.NoColorSpace;
+	return new THREE.MeshStandardNodeMaterial({
+		map,
+		normalMap: normal,
+		roughnessMap: orm,
+		metalnessMap: orm,
+		roughness: 1,
+		metalness: 1,
+		alphaTest: 0.5,
+		polygonOffset: true,
+		polygonOffsetFactor: -2,
+		polygonOffsetUnits: -2,
+	});
 }
 
 const OUT = new THREE.Vector3(0, 0, 1);
@@ -319,9 +400,6 @@ const SHAPED_WOUND_PARTS: typeof WOUND_PARTS = {
 	shinL: { rx: 0.06, rz: 0.06, span: 0.1, bulk: true },
 	shinR: { rx: 0.06, rz: 0.06, span: 0.1, bulk: true },
 };
-
-/** Texture tiles per metre on a hero (their texture coordinates are in metres). */
-const TILES = { cloth: 5, leather: 3, plate: 3, rubber: 6 };
 
 /** The materials a body is made of. */
 interface Suit {
@@ -523,101 +601,138 @@ export class HeroRig {
 	private shaped(hero: HeroLook): void {
 		const g = hero.gritty;
 		const tone = g ?? hero;
-		const authored = g !== undefined;
+		// (Colours authored for the comic look are muted for this one; the gritty look's own are used as they are.)
+		const own = (c: number, mute = 1) => (g !== undefined ? c : muted(c, mute));
 		const b = hero.bulk;
-		const grime = (dirt: number): BodyGrime => ({ amount: this.wear, dirt });
-		// The suit: heavy woven cloth.
-		const primary = this.mat(tone.primary, {
-			authored,
-			rim: true,
-			surface: {
-				kind: "cloth",
-				tile: TILES.cloth,
-				roughness: [0.62, 0.92],
-				relief: 0.35,
-				variation: 0.3,
-				cavity: 0.35,
+		const cut = SUIT_CUTS[hero.emblem];
+		const rim = bodyRim();
+		const primary = own(tone.primary);
+		const second = own(tone.secondary);
+		const trim = own(tone.accent, 0.6);
+		const skinTone = own(tone.skin, 0.25);
+		const suit = (spec: SuitSpec) => {
+			const m = asFighter(suitMaterial(spec, this.wear, rim));
+			this.materials.push(m);
+			return m;
+		};
+		const thread = cut.topstitch ? blend(trim, primary, 0.25) : blend(primary, 0xd8d4c8, 0.22);
+		const sewn = { color: thread, strength: cut.topstitch ? 0.9 : 0.6 };
+		const leatherLayer = layer("leather", 2.5, [0.36, 0.62], 0.14, 0.14, 0.12);
+		const gripLayer = layer("grip", 9, [0.75, 0.95], 0.7, 0.12, 0.45);
+		const plateLayer = layer(cut.pad, cut.pad === "scale" ? 14 : 3, [0.28, 0.6], 0.6, 0.3, 0.45);
+		// The suit: its cloth, panels down the sides, and plates where the hero has them.
+		const body = suit({
+			...plainSpec(primary, cut.cloth),
+			sheen: cut.sheen,
+			panel: { width: cut.panel, color: blend(second, primary, 0.18), layer: cut.panelLayer },
+			pipe: { width: cut.pipe, color: trim },
+			alt: {
+				on: cut.plates,
+				color: blend(shade(primary, 0.7), second, 0.25),
+				layer: layer("scale", 16, [0.3, 0.55], 0.75, 0.3, 0.45),
+				metalness: 0.12,
+				raised: 0.0022,
+				// (In rows to go with the stomach's blocks: see `absCarve`.)
+				rows: 0.062,
+				gap: 0.007,
 			},
-			grime: grime(1),
+			stitch: sewn,
+			worn: { roughness: 0.95, metalness: 0, amount: 1 },
+			rips: 1,
+			sweat: 1,
 		});
-		// Gloves, boots and cowl: leather. Trunks and the neck: the same colour, woven.
-		const secondary = this.mat(tone.secondary, {
-			authored,
-			rim: true,
+		// Trunks and the neck: the trim's colour, in the suit's cloth.
+		const trunks = suit({
+			...plainSpec(second, cut.cloth),
+			sheen: cut.sheen,
+			stitch: sewn,
+			worn: { roughness: 0.95, metalness: 0, amount: 1 },
+			dirt: 1.1,
+			rips: 0.8,
+			sweat: 0.6,
+		});
+		// Gloves, gauntlets and boots: leather, with rubber grips (palms, a guard down the forearm, toe cap, heel).
+		const leather = suit({
+			...plainSpec(second, leatherLayer),
 			metalness: 0.02,
-			surface: {
-				kind: "leather",
-				tile: TILES.leather,
-				roughness: [0.45, 0.75],
-				relief: 0.08,
-				variation: 0.22,
-				cavity: 0.15,
+			sheen: 0.06,
+			alt: {
+				on: true,
+				color: shade(blend(second, 0x141414, 0.6), 0.9),
+				layer: gripLayer,
+				metalness: 0,
+				raised: 0.0012,
+				rows: 0,
+				gap: 0,
 			},
-			grime: grime(1.15),
+			stitch: { color: blend(second, 0xbdb6a6, 0.3), strength: 0.7 },
+			worn: { roughness: 0.25, metalness: 0.02, amount: 1 },
+			dirt: 1.15,
+			rips: 0.3,
 		});
-		const trunks = this.mat(tone.secondary, {
-			authored,
-			rim: true,
-			surface: { kind: "cloth", tile: TILES.cloth, roughness: [0.6, 0.9], relief: 0.35, variation: 0.3, cavity: 0.35 },
-			grime: grime(1.1),
+		// The cowl: the same leather, a seam over the top.
+		const cowl = suit({
+			...plainSpec(second, leatherLayer),
+			metalness: 0.02,
+			sheen: 0.06,
+			panel: { width: 0.004, color: second, layer: leatherLayer },
+			stitch: { color: blend(second, 0xbdb6a6, 0.25), strength: 0.6 },
+			worn: { roughness: 0.25, metalness: 0.02, amount: 1 },
+			dirt: 1.1,
 		});
-		// Pads: plate in the trim's colour. Fittings (belt, buckle): a dull metal in the accent.
-		const armour = this.mat(tone.secondary, {
-			authored,
-			rim: true,
+		// Pads: plate (smooth or moulded) in the trim's colour, the paint rubbed through to metal.
+		const armour = suit({
+			...plainSpec(second, plateLayer),
 			metalness: 0.25,
-			surface: { kind: "plate", tile: TILES.plate, roughness: [0.3, 0.62], relief: 0.3, variation: 0.4, cavity: 0.5 },
-			grime: grime(0.9),
+			worn: { roughness: 0.3, metalness: 0.85, amount: 1 },
+			dirt: 0.9,
 		});
-		const accent = this.mat(tone.accent, {
-			authored,
-			mute: 0.6,
-			rim: true,
+		// Fittings (belt, buckle): a dull metal in the accent, scratched bright.
+		const accent = suit({
+			...plainSpec(trim, layer("plate", 4.8, [0.3, 0.6], 0.6, 0.3, 0.45)),
 			metalness: 0.55,
-			surface: {
-				kind: "plate",
-				tile: TILES.plate * 1.6,
-				roughness: [0.3, 0.6],
-				relief: 0.25,
-				variation: 0.35,
-				cavity: 0.5,
-			},
-			grime: grime(0.8),
+			worn: { roughness: 0.22, metalness: 0.95, amount: 0.8 },
+			dirt: 0.8,
 		});
-		const skin = this.mat(tone.skin, { authored, roughness: 0.55, mute: 0.25, rim: true });
-		const sole = this.mat(0x1c1c1b, {
-			authored: true,
-			surface: { kind: "rubber", tile: TILES.rubber, roughness: [0.7, 0.95], relief: 0.4, variation: 0.2, cavity: 0.4 },
+		const skin = suit({
+			...plainSpec(skinTone, layer("rubber", 9, [0.45, 0.62], 0.25, 0.12, 0.1)),
+			metalness: 0,
+			dirt: 0.7,
+			sweat: 1,
+		});
+		const sole = suit({
+			...plainSpec(0x1c1c1b, layer("rubber", 6, [0.7, 0.95], 0.6, 0.2, 0.4)),
+			rim: 0,
+			dirt: 1.2,
 		});
 
-		this.add("chest", chestShape(b), primary);
-		this.add("abs", waistShape(b), primary);
-		this.add("pelvis", hipsShape(b), trunks);
-		const belt = new THREE.Mesh(beltShape(b), accent);
-		belt.castShadow = true;
+		const add = (
+			name: string,
+			geo: THREE.BufferGeometry,
+			part: SuitPart,
+			m: THREE.Material | THREE.Material[],
+			side = 1,
+		) => this.add(name, paintSuit(geo, part, b, side), m);
+		const fitted = (geo: THREE.BufferGeometry, part: SuitPart, m: THREE.Material, side = 1) => {
+			const mesh = new THREE.Mesh(paintSuit(geo, part, b, side), m);
+			mesh.castShadow = true;
+			return mesh;
+		};
+
+		add("chest", chestShape(b), "chest", body);
+		add("abs", waistShape(b), "abs", body);
+		add("pelvis", hipsShape(b), "hips", trunks);
+		const belt = fitted(beltShape(b), "belt", accent);
 		belt.position.y = 0.06;
 		this.parts.pelvis?.add(belt);
 
-		// The emblem: printed on the chest, following its curve.
+		// The emblem: a badge on the chest, following its curve, its edge raised.
 		const size = 0.15 * b;
-		const emblem = new THREE.Mesh(
-			emblemPatch(b, size, 0.05),
-			asFighter(
-				new THREE.MeshStandardNodeMaterial({
-					map: emblemTexture(hero.emblem, tone.accent, tone.secondary),
-					alphaTest: 0.5,
-					roughness: 0.55,
-					metalness: 0.2,
-					polygonOffset: true,
-					polygonOffsetFactor: -2,
-					polygonOffsetUnits: -2,
-				}),
-			),
-		);
+		const emblem = new THREE.Mesh(emblemPatch(b, size, 0.05), asFighter(emblemMaterial(hero.emblem, trim, second)));
 		emblem.name = "emblem";
 		this.parts.chest?.add(emblem);
 
-		this.add("neck", neckShape(b), trunks);
+		add("neck", neckShape(b), "neck", trunks);
 		// The head: a cowl over the skull, brow and eyes, the eyes lit white; the jaw bare.
 		this.lens = asFighter(
 			new THREE.MeshStandardNodeMaterial({
@@ -627,48 +742,57 @@ export class HeroRig {
 				roughness: 0.2,
 			}),
 		);
-		// (A hood is the scarf's cloth: see `HeroLook.hood`.)
+		// (A hood is the scarf's cloth, hemmed round the face: see `HeroLook.hood`.)
+		const scarf = own((g ? g.cape?.color : hero.cape?.color) ?? tone.secondary, 1.1);
 		const hood = hero.hood
-			? this.mat((g ? g.cape?.color : hero.cape?.color) ?? tone.secondary, {
-					authored,
-					rim: true,
-					surface: {
-						kind: "cloth",
-						tile: TILES.cloth,
-						roughness: [0.7, 0.95],
-						relief: 0.35,
-						variation: 0.35,
-						cavity: 0.4,
+			? suit({
+					...plainSpec(scarf, cut.cape),
+					sheen: 0.2,
+					panel: { width: 0.004, color: scarf, layer: cut.cape },
+					alt: {
+						on: true,
+						color: shade(scarf, 0.82),
+						layer: cut.cape,
+						metalness: 0,
+						raised: 0.0015,
+						rows: 0,
+						gap: 0,
 					},
-					grime: grime(1),
+					stitch: { color: shade(scarf, 0.7), strength: 0.7 },
+					worn: { roughness: 0.95, metalness: 0, amount: 0.6 },
+					rips: 0.6,
 				})
 			: null;
-		this.add("head", headShape(hero.hood), hood ? [secondary, skin, this.lens, hood] : [secondary, skin, this.lens]);
+		add(
+			"head",
+			headShape(hero.hood),
+			hero.hood ? "hood" : "head",
+			hood ? [cowl, skin, this.lens, hood] : [cowl, skin, this.lens],
+		);
 
 		for (const [s, side] of [
 			["L", 1],
 			["R", -1],
 		] as const) {
-			const shoulder = this.add(`shoulder${s}`, shoulderShape(b), primary);
-			const pad = new THREE.Mesh(shoulderPad(b, side), armour);
-			pad.castShadow = true;
-			shoulder.add(pad);
-			this.add(`upperArm${s}`, upperArmShape(b), primary);
-			const forearm = this.add(`forearm${s}`, forearmShape(b), secondary);
+			const shoulder = add(`shoulder${s}`, shoulderShape(b), "shoulder", body, side);
+			shoulder.add(fitted(shoulderPad(b, side), "shoulderPad", armour, side));
+			add(`upperArm${s}`, upperArmShape(b), "upperArm", body, side);
+			const forearm = add(`forearm${s}`, forearmShape(b), "forearm", leather, side);
 			// (The elbow is (forearm − 0.05) / 2 behind the forearm's middle; its point faces +z.)
-			const elbowPad = new THREE.Mesh(jointPad(0.054 * b, -(BODY.forearm - 0.05) / 2, 1), armour);
-			elbowPad.castShadow = true;
-			forearm.add(elbowPad);
+			forearm.add(fitted(jointPad(0.054 * b, -(BODY.forearm - 0.05) / 2, 1), "elbowPad", armour, side));
 			// (The thumb on the inside: +x is the body's left, so the right hand's is at +x.)
-			this.add(`fist${s}`, gloveShape(b, -side), secondary);
-			this.add(`thigh${s}`, thighShape(b), primary);
-			const shin = this.add(`shin${s}`, shinShape(b), [primary, secondary]);
+			add(`fist${s}`, gloveShape(b, -side), "fist", leather, side);
+			add(`thigh${s}`, thighShape(b), "thigh", body, side);
+			const shin = add(`shin${s}`, shinShape(b), "shin", [body, leather], side);
 			// (The knee is half the shin above its middle; its front faces −z.)
-			const kneePad = new THREE.Mesh(jointPad(0.069 * b, -BODY.shin / 2, -1), armour);
-			kneePad.castShadow = true;
-			shin.add(kneePad);
-			this.add(`foot${s}`, bootShape(b), [secondary, sole]);
+			shin.add(fitted(jointPad(0.069 * b, -BODY.shin / 2, -1), "kneePad", armour, side));
+			add(`foot${s}`, bootShape(b), "foot", [leather, sole], side);
 		}
+	}
+
+	/** How worn the suit is, as a node (for what else they wear: the cape). */
+	get wearNode(): THREE.Node<"float"> {
+		return this.wear;
 	}
 
 	/** Wear on the suit (gritty look): 0 new, 1 as filthy and bloodied as it gets. Only a uniform changes. */
