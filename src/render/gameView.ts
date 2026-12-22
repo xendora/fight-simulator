@@ -558,7 +558,8 @@ export class GameView {
 		for (const e of events) {
 			if (e.type === "smash" && e.chunks > 0) {
 				const color = this.city ? this.city.colorAt(e.point, c) : c.setHex(muted(0x9a968f));
-				this.debris.burst(e.point, up, Math.min(46, 8 + e.chunks * 2), 3 + 6 * e.strength, 0.17, color);
+				const stuff = this.city?.stuffAt(e.point) ?? "concrete";
+				this.debris.burst(e.point, up, Math.min(46, 8 + e.chunks * 2), 3 + 6 * e.strength, 0.17, color, 0, stuff);
 				// (And finer stuff: grit and mortar.)
 				this.debris.burst(
 					e.point,
@@ -567,13 +568,16 @@ export class GameView {
 					2 + 5 * e.strength,
 					0.07,
 					color.multiplyScalar(1.15),
+					0,
+					stuff,
 				);
 			} else if (e.type === "collapse") {
 				// Part of a building coming away drops grit; where it lands, it throws masonry about.
 				const color = this.city ? this.city.colorAt(e.point, c) : c.setHex(muted(0x9a968f));
-				if (!e.landed) this.debris.burst(e.point, up, Math.min(14, 3 + e.chunks), 1.5, 0.07, color);
+				const stuff = this.city?.stuffAt(e.point) ?? "concrete";
+				if (!e.landed) this.debris.burst(e.point, up, Math.min(14, 3 + e.chunks), 1.5, 0.07, color, 0, stuff);
 				else if (e.strength > 0.05) {
-					this.debris.burst(e.point, up, Math.min(40, 6 + e.chunks * 3), 2 + 6 * e.strength, 0.16, color);
+					this.debris.burst(e.point, up, Math.min(40, 6 + e.chunks * 3), 2 + 6 * e.strength, 0.16, color, 0, stuff);
 					this.debris.burst(
 						e.point,
 						up,
@@ -581,6 +585,8 @@ export class GameView {
 						2 + 4 * e.strength,
 						0.07,
 						color.multiplyScalar(1.15),
+						0,
+						stuff,
 					);
 				}
 			} else if (e.type === "wallCrack") {
@@ -594,7 +600,9 @@ export class GameView {
 						Math.round(5 + 22 * e.strength),
 						2 + 6 * e.strength,
 						0.13,
-						c.setHex(muted(0xa39f97)),
+						this.city ? this.city.colorAt(e.point, c) : c.setHex(muted(0xa39f97)),
+						0,
+						this.city?.stuffAt(e.point) ?? "concrete",
 					);
 			} else if (e.type === "propHit" && (e.broke || e.strength >= 0.5)) {
 				const kind = sim.props?.kind(e.prop);
@@ -603,23 +611,41 @@ export class GameView {
 				if (made === "soft") continue;
 				const n = Math.round((e.broke ? 14 : 4) + 8 * e.strength);
 				if (made === "wood")
-					this.debris.burst(e.point, up, n + 6, 3 + 4 * e.strength, 0.11, c.setHex(muted(0x9a6a3a)), 1);
+					this.debris.burst(e.point, up, n + 6, 3 + 4 * e.strength, 0.11, c.setHex(muted(0x9a6a3a)), 1, "wood");
 				else if (made === "concrete")
 					this.debris.burst(e.point, up, n, 3 + 4 * e.strength, 0.13, c.setHex(muted(0xa39f97)));
 				else {
 					// Metal: bits of trim and, off a car or van, glass.
-					this.debris.burst(e.point, up, Math.round(n * 0.6), 4 + 4 * e.strength, 0.09, c.setHex(muted(0x4a4f57)), 1);
+					this.debris.burst(
+						e.point,
+						up,
+						Math.round(n * 0.6),
+						4 + 4 * e.strength,
+						0.09,
+						c.setHex(muted(0x4a4f57)),
+						1,
+						"metal",
+					);
 					if (kind === "car" || kind === "van") {
 						// (Glass: pale blue in the comic look, a dull grey-green sliver in the gritty one.)
 						const glass = look().shading === "pbr" ? 0x7c8f92 : 0x9fd0e0;
-						this.debris.burst(e.point, up, n, 4 + 5 * e.strength, 0.05, c.setHex(glass), 1);
+						this.debris.burst(e.point, up, n, 4 + 5 * e.strength, 0.05, c.setHex(glass), 1, "glass");
 					}
 				}
 			} else if (e.type === "explosion") {
 				// (More of it from a bigger blast: a petrol pump's throws half as much again as a car's.)
 				const more = Math.min(1.6, e.radius / 5.5);
 				this.debris.burst(e.point, up, Math.round(40 * more), 6 + 5 * e.power, 0.12, c.setHex(muted(0x2a2826)));
-				this.debris.burst(e.point, up, Math.round(24 * more), 8 + 5 * e.power, 0.07, c.setHex(muted(0x5a5550)), 1);
+				this.debris.burst(
+					e.point,
+					up,
+					Math.round(24 * more),
+					8 + 5 * e.power,
+					0.07,
+					c.setHex(muted(0x5a5550)),
+					1,
+					"metal",
+				);
 			}
 		}
 	}
@@ -860,25 +886,9 @@ export class GameView {
 					: null;
 			this.city = city && sim.destruction ? new CityView(city, sim.destruction, this.terrain, this.walls) : null;
 			if (this.city) {
-				// A window in brickwork broken: its glass, out of the wall away from the building, falling to the street.
-				const glass = new THREE.Color();
-				this.city.onGlass = (at, alongX, building) => {
-					const out = alongX ? Math.sign(at.z - building.z) || 1 : Math.sign(at.x - building.x) || 1;
-					const dir = { x: alongX ? 0 : out * 0.7, y: 0.1, z: alongX ? out * 0.7 : 0 };
-					glass.setHex(look().shading === "pbr" ? 0x7c8f92 : 0x9fd0e0);
-					this.debris.burst(at, dir, 12, 3.5, 0.06, glass, 1);
-				};
-				// A chunk gone to dust (see SMASH.rubble): its grit and a few chips fall where it was, the colour of
-				// its wall. (So a wall coming down leaves a spread of fine stuff about its rubble, as one does.)
-				const dust = new THREE.Color();
-				const still = { x: 0, y: 0, z: 0 };
-				this.city.onDust = (at, half) => {
-					// (By how much there was of it: a piece of wall, a metre square and half a metre thick, is half a cubic metre.)
-					const much = Math.min(1.6, (8 * half.x * half.y * half.z) / 0.5);
-					const color = this.city?.colorAt(at, dust) ?? dust.setHex(muted(0x9a968f));
-					this.debris.burst(at, still, Math.round(2 + 7 * much), 1.4, 0.12, color);
-					this.debris.burst(at, still, Math.round(2 + 6 * much), 1.1, 0.05, color.multiplyScalar(1.15));
-				};
+				// What breaks in the city throws its own bits, each in what it's made of: a chunk gone to dust, a
+				// window's glass, furniture knocked loose.
+				this.city.debris = this.debris;
 			}
 			this.arena = this.city ? this.city.group : buildArena(sim.arena);
 			this.setProps(sim);
