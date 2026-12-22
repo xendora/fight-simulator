@@ -375,6 +375,11 @@ export class Reactions {
 		}
 	}
 
+	/** What of them is on the body as drawn. */
+	get on(): Readonly<Rock> {
+		return this.drawn;
+	}
+
 	/** Take what they've put on it off the body as drawn: how it would be if nothing had hit it. */
 	off(t: Pose): void {
 		add(t, this.drawn, -1);

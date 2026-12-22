@@ -341,8 +341,9 @@ test("a result that has just come up takes no key for a moment, so the last punc
 		const till = async (screen: string) => {
 			while (menu.dataset.screen !== screen) await wait(20);
 		};
+		// (To the page, as a real key goes: sent to the window itself, whatever listens there hears it in no special order.)
 		const press = (type: string, repeat = false) =>
-			window.dispatchEvent(new KeyboardEvent(type, { code: "KeyJ", repeat, cancelable: true }));
+			document.body.dispatchEvent(new KeyboardEvent(type, { code: "KeyJ", repeat, cancelable: true, bubbles: true }));
 		await till("none");
 		press("keyup");
 		press("keydown");

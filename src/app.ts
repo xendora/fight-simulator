@@ -176,6 +176,8 @@ export interface DevSettings {
 	flashes: boolean;
 	/** How much blows shake the camera, 0 (they leave it alone) to 1 (Options' slider). */
 	shake: number;
+	/** Does a gamepad shake as blows land (see content/rumble.ts)? */
+	rumble: boolean;
 	/** The light plain matches and cinematic mode are fought in: changing from match to match, or one (see content/lights.ts). */
 	light: LightChoice;
 	/** How the game looks (see render/look.ts): fixed for the page, changed by reloading it. */
@@ -227,6 +229,7 @@ export class App {
 		look: look().name,
 		brickwork: false,
 		flashes: true,
+		rumble: true,
 		shake: 1,
 		light: "changes",
 	};
@@ -708,10 +711,15 @@ export class App {
 		}
 	};
 
-	/** Is somebody at the controls: a fight of their own, not decided yet (not one between two of the AI, nor a movie)? */
-	get played(): boolean {
+	/** Is this a fight of the player's own, decided or not (not one between two of the AI, nor a movie)? */
+	get theirs(): boolean {
 		const theirs = this.mode === "match" || this.mode === "training" || this.mode === "trial" || this.mode === "lesson";
-		return theirs && !this.settings.watch && !this.match?.decided;
+		return theirs && !this.settings.watch;
+	}
+
+	/** Is somebody at the controls: a fight of their own, not decided yet? */
+	get played(): boolean {
+		return this.theirs && !this.match?.decided;
 	}
 
 	/** Can a press get on to the next round, or the result? (In a fight of the player's own, not one they're watching.) */

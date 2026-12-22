@@ -7,6 +7,7 @@ import { THROW } from "../content/props";
 import { type ActionKind, type FighterState, fullJumpTicks } from "../sim/fighter";
 import { DT } from "../sim/time";
 import { Contact, type Drawn, type Place } from "./contact";
+import { Gaze } from "./gaze";
 import { ALONG_DIVE, GRAB_ANIMS, type Key, keysFor, type Limb, sampleKeys, strikingLimb } from "./moveAnims";
 import { SKIN } from "./pair";
 import { clonePose, copyPose, lerpPose, type P3, type Pose } from "./pose";
@@ -18,6 +19,16 @@ import { BODY, type Joints, newJoints, solveSkeleton } from "./skeleton";
 const STRIDE = 1.7;
 /** Speed (standard body, m/s) at which the run cycle is fully in. */
 const FULL_RUN = 7;
+/**
+ * How they stand when they're standing (see `alive`; standard body, metres and degrees; how often is times a second): the
+ * bounce, the weight going from foot to foot, the hands, each round a circle of its own, and the breath.
+ */
+const ALIVE = {
+	bounce: { often: 1.3, high: 0.03 },
+	sway: { often: 0.42, far: 0.03, shoulders: 5, hips: 3, lean: 1.5 },
+	hands: { left: 0.83, right: 0.67, round: 0.022, reach: 0.03 },
+	breath: { often: 0.29, lean: 1.2, high: 0.008 },
+} as const;
 
 /** How quickly the shown pose catches up with the target, per action (1/s). */
 const FOLLOW: Partial<Record<ActionKind, number>> = {
@@ -300,6 +311,10 @@ export class Animator {
 	private readonly scratch: Pose = clonePose(POSES.guard);
 	private phase = 0;
 	private time = 0;
+	/** Turns the head to the other of them, last of all; and the head as posed, which it's laid over. */
+	private readonly gaze = new Gaze();
+	private headPitch = 0;
+	private headYaw = 0;
 	/** What's left of the blows that have hit them, and the tick of the last one seen. */
 	private readonly reactions = new Reactions();
 	private seenHit = -1;
@@ -440,6 +455,8 @@ export class Animator {
 			was[1] = o[1];
 			was[2] = o[2];
 		}
+		this.out.headPitch = this.headPitch;
+		this.out.headYaw = this.headYaw;
 		lerpPose(this.out, this.out, this.target, share);
 		this.reactions.follow(share);
 		// However far the target jumps (a strike cancelled into the next, a take-off), hands,
@@ -482,6 +499,9 @@ export class Animator {
 		this.pitchNow -= flips;
 		this.out.spin = this.spinNow;
 		this.out.bodyPitch = this.pitchNow;
+		this.headPitch = this.out.headPitch;
+		this.headYaw = this.out.headYaw;
+		this.gaze.turn(this.out, f, at, bodyScale(f.def), foe, this.reactions.on, dt);
 		return this.out;
 	}
 
@@ -1420,11 +1440,7 @@ export class Animator {
 		const sprint = Math.max(0, Math.min(1, ((speed * scale) / f.def.runSpeed - 1) / (SPRINT.speed - 1)));
 		this.phase = (this.phase + (speed * dt * 2 * Math.PI) / (STRIDE * (1 + 0.8 * sprint))) % (2 * Math.PI);
 
-		// Breathing when still.
-		const breath = Math.sin(this.time * 2.4) * 0.008 * (1 - w);
-		t.hip[1] += breath;
-		t.handL[1] += breath;
-		t.handR[1] += breath;
+		this.alive(f, (1 - w) ** 2 * (f.jumpCharge > 0 ? 0.25 : 1));
 		this.jumpCrouch(f);
 		if (w < 0.02) return;
 
@@ -1444,6 +1460,38 @@ export class Animator {
 		t.side += 10 * w * left;
 		t.twist *= 1 - w;
 		t.hip[1] += -0.05 * w + 0.035 * w * Math.abs(Math.cos(this.phase)) - 0.04 * sprint;
+	}
+
+	/**
+	 * Nobody ready for a fight stands still: up and down on the balls of their feet, their weight going from one foot to
+	 * the other with the shoulders turning after it, their hands circling, and their breath; each in a time of its own,
+	 * so no two ever line up. A heavier body is slower about it. `k` is how much of it.
+	 */
+	private alive(f: Readonly<FighterState>, k: number): void {
+		if (k <= 0) return;
+		const t = this.target;
+		// (And never the two of them in step, whoever they are: the second is a little slower about it than the first.)
+		const beat = ((this.time + 5.3 * f.index) * (1 - 0.12 * f.index) * 2 * Math.PI) / f.def.look.bulk;
+		const at = (often: number, late = 0) => Math.sin(beat * often - late);
+		const { bounce, sway, hands, breath } = ALIVE;
+		// (Down, and up again: never higher than they stand, or their legs would be straight.)
+		const down = (late: number) => (-bounce.high * (1 - at(bounce.often, late)) * k) / 2;
+		const across = sway.far * k;
+		t.hip[1] += down(0);
+		t.hip[0] += across * at(sway.often);
+		t.twist += sway.shoulders * k * at(sway.often, 0.5);
+		t.pelvisYaw -= sway.hips * k * at(sway.often);
+		t.side += sway.lean * k * at(sway.often, 0.9);
+		t.lean += breath.lean * k * at(breath.often);
+		// (They're carried by the shoulders, so they come after them.)
+		for (const [hand, often, way] of [
+			[t.handL, hands.left, 1],
+			[t.handR, hands.right, -1],
+		] as const) {
+			hand[0] += across * 0.7 * at(sway.often, 0.7) + way * hands.round * k * at(often);
+			hand[1] += down(0.8) * 0.8 + breath.high * k * at(breath.often, 0.4) + hands.round * k * at(often, 1.7);
+			hand[2] += hands.reach * k * at(often, 2.6);
+		}
 	}
 
 	/** Feet cycling through steps, blended in by w (0..1), moving along (fwd, left); `reach` lengthens the step. */

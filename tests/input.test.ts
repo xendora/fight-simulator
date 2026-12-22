@@ -258,12 +258,16 @@ describe("changing the keys", () => {
 		} finally {
 			resetKeys();
 		}
-		// Nor in what's written out as it's drawn (Esc and M are always themselves; the menus have keys of their own).
+		// Nor in what's written out as it's drawn: a key in a box of its own, Esc anywhere, or a gamepad's button (only
+		// `src/input` knows what those are called).
 		const src = join(import.meta.dirname, "../src");
 		const files = readdirSync(src, { recursive: true, encoding: "utf8" }).filter((f) => f.endsWith(".ts"));
-		const byHand = files.flatMap(
-			(f) => readFileSync(join(src, f), "utf8").match(/<kbd>(?!\$\{|<|Esc<|M<)[^<]*/g) ?? [],
-		);
+		const byHand = files
+			.filter((f) => !f.startsWith("input"))
+			.flatMap((f) => {
+				const code = readFileSync(join(src, f), "utf8").replace(/\/\*[\s\S]*?\*\/|(?<!:)\/\/.*/g, "");
+				return (code.match(/<kbd>(?!\$\{|<)[^<]*|\bEsc\b|\b[LR][BT3]\b/g) ?? []).map((what) => `${f}: ${what}`);
+			});
 		expect(files.length).toBeGreaterThan(100);
 		expect(byHand).toEqual([]);
 	});

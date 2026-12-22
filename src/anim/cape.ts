@@ -47,6 +47,12 @@ const WIND = 0.9;
  * the hips, and the most it's moved at a time.
  */
 const BEHIND = { depth: 0.04, side: 0.05, swing: 0.5, most: 0.05 } as const;
+/**
+ * A light wind, the same for everyone out there and the way it takes the rain (see `RAIN.wind`), so that a cape is never a
+ * board: how hard it pushes (m/s², next to gravity's), coming and going, and the ripples it sends down the cloth, in and
+ * out from the back, more the nearer the hem. How often is in radians a second.
+ */
+const BREEZE = { x: 0.92, z: 0.39, push: 1.2, gust: 0.8, ripple: 1.1, often: 4.3, along: 0.75, across: 0.35 } as const;
 const SUBSTEP = 1 / 120;
 const MAX_SUBSTEPS = 5;
 const ROUNDS = 5;
@@ -143,6 +149,8 @@ export class Cape {
 	private readonly before = new Float32Array(CAPE_COLS * CAPE_ROWS * 3);
 	private started = false;
 	private carry = 0;
+	/** How long the wind has been blowing (seconds). */
+	private blown = 0;
 	private readonly p: V = v();
 	private readonly push: V = v();
 	private readonly open: V = v();
@@ -189,6 +197,10 @@ export class Cape {
 		this.open.z = (inp.left.z + inp.right.z) / 2;
 		while (this.carry >= SUBSTEP) {
 			this.carry -= SUBSTEP;
+			this.blown += SUBSTEP;
+			// (Where the wearer stands is when a gust gets to them: the two of them don't blow about together.)
+			const gust =
+				0.55 + 0.45 * Math.sin(this.blown * BREEZE.gust - (inp.left.x * BREEZE.x + inp.left.z * BREEZE.z) * 0.4);
 			// Carry on moving, drift down.
 			for (let i = CAPE_COLS * 3; i < pts.length; i += 3) {
 				const speed =
@@ -198,11 +210,21 @@ export class Cape {
 						(pts[i + 2] as number) - (was[i + 2] as number),
 					) / SUBSTEP;
 				const keep = speed > FAST ? DRAG / (1 + (speed - FAST) * WIND * SUBSTEP) : DRAG;
+				const row = Math.floor(i / 3 / CAPE_COLS);
+				const col = (i / 3) % CAPE_COLS;
+				const wave = Math.sin(this.blown * BREEZE.often - row * BREEZE.along + col * BREEZE.across);
+				const ripple = (BREEZE.ripple * gust * wave * row) / (CAPE_ROWS - 1);
 				for (let a = 0; a < 3; a++) {
 					const now = pts[i + a] as number;
 					const vel = (now - (was[i + a] as number)) * keep;
+					const pull =
+						a === 0
+							? BREEZE.x * BREEZE.push * gust + inp.back.x * ripple
+							: a === 1
+								? inp.back.y * ripple - GRAVITY
+								: BREEZE.z * BREEZE.push * gust + inp.back.z * ripple;
 					was[i + a] = now;
-					pts[i + a] = now + vel - (a === 1 ? GRAVITY * SUBSTEP * SUBSTEP : 0);
+					pts[i + a] = now + vel + pull * SUBSTEP * SUBSTEP;
 				}
 			}
 			for (let round = 0; round < ROUNDS; round++) {

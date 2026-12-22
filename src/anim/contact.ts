@@ -93,6 +93,8 @@ export class Contact {
 	private bone: Bone | null = null;
 	/** How far along it, from its first joint to its second. */
 	private along = 0;
+	private nearest = 0;
+	private readonly spot: V = { x: 0, y: 0, z: 0 };
 
 	/**
 	 * Where the joint of what struck them goes (world) for the last blow that landed, or null where it met no
@@ -204,23 +206,45 @@ export class Contact {
 		let near = Number.POSITIVE_INFINITY;
 		const over = tipped(on);
 		for (const b of of) {
-			const from = this.world(on, this.joints[b.from] as V, this.p);
-			const to = this.world(on, this.joints[b.to] as V, this.q);
-			const k = over ? between(by, on, id, b) : 0;
-			const ax = at.x + this.way.x * k - from.x;
-			const ay = at.y + this.way.y * k - from.y;
-			const az = at.z + this.way.z * k - from.z;
-			const x = to.x - from.x;
-			const y = to.y - from.y;
-			const z = to.z - from.z;
-			const l = x * x + y * y + z * z;
-			const along = l > 0 ? Math.max(0, Math.min(1, (ax * x + ay * y + az * z) / l)) : 0;
-			const d = Math.hypot(ax - x * along, ay - y * along, az - z * along) - (over ? 0 : b.round);
+			const d = this.miss(on, b, at, over ? between(by, on, id, b) : 0) - (over ? 0 : b.round);
 			if (d >= near) continue;
 			near = d;
 			this.bone = b;
-			this.along = along;
+			this.along = this.nearest;
 		}
+		// (Of the two legs of somebody standing there, a foot gets to the one in front first, wherever its spot is.)
+		const leg = over ? -1 : LEGS.indexOf(this.bone as Bone);
+		if (leg < 0) return;
+		const other = LEGS[(leg + 2) % LEGS.length] as Bone;
+		const off = (b: Bone) => {
+			this.miss(on, b, at, 0);
+			return Math.hypot(this.spot.x - by.pos.x, this.spot.z - by.pos.z);
+		};
+		if (off(this.bone as Bone) <= off(other)) return;
+		this.bone = other;
+		this.along = this.nearest;
+	}
+
+	/**
+	 * How far a spot, taken `k` along the way the blow goes, is from the middle of a part of them. (And what of it is
+	 * nearest: `spot`, and how far along it: `nearest`.)
+	 */
+	private miss(on: Drawn, b: Bone, at: Readonly<V>, k: number): number {
+		const from = this.world(on, this.joints[b.from] as V, this.p);
+		const to = this.world(on, this.joints[b.to] as V, this.q);
+		const ax = at.x + this.way.x * k;
+		const ay = at.y + this.way.y * k;
+		const az = at.z + this.way.z * k;
+		const x = to.x - from.x;
+		const y = to.y - from.y;
+		const z = to.z - from.z;
+		const l = x * x + y * y + z * z;
+		const along = l > 0 ? ((ax - from.x) * x + (ay - from.y) * y + (az - from.z) * z) / l : 0;
+		this.nearest = Math.max(0, Math.min(1, along));
+		this.spot.x = from.x + x * this.nearest;
+		this.spot.y = from.y + y * this.nearest;
+		this.spot.z = from.z + z * this.nearest;
+		return Math.hypot(ax - this.spot.x, ay - this.spot.y, az - this.spot.z);
 	}
 
 	/** On the outside of that part, on the side the blow comes from: where the joint of what strikes goes. */

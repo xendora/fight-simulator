@@ -25,7 +25,8 @@ export class DrawnPair {
 		{ x: 0, y: 0, z: 0 },
 	] as const;
 	readonly bodies: readonly [Body, Body] = [{} as Body, {} as Body];
-	private readonly joints = [newJoints(), newJoints()] as const;
+	/** Their joints, each in their own frame. */
+	readonly joints = [newJoints(), newJoints()] as const;
 	private readonly clearance: Clearance;
 
 	constructor(

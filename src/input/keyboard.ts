@@ -1,4 +1,8 @@
 import { BUTTON_NAMES, Button, type ButtonName } from "../sim/input";
+import { type Bindings, copyTo, give, readInto, written } from "./bindings";
+import { buttonsFor } from "./gamepad";
+import { inHand, renamed } from "./inHand";
+import { BACK, padPicture, START, STICK } from "./padPictures";
 
 export interface KeyBindings {
 	forward: string[];
@@ -39,12 +43,15 @@ function copyOf(k: KeyBindings): KeyBindings {
 /**
  * The keys in use: the usual ones, unless the player has changed them (Controls, then Change keys). One
  * table, changed in place: the keyboard reads it as it plays, and everything that names a key names it from
- * here (`keyFor`, `keysOf`), so a key changed is changed everywhere at once.
+ * here (`keyFor`, `keysOf`), so a key changed is changed everywhere at once. (A gamepad has its own: `PAD`.)
  */
 export const KEYS: KeyBindings = copyOf(DEFAULT_KEYS);
 
-/** Bumped whenever `KEYS` changes, for anything that writes the keys out once and keeps it. */
-export let keysVersion = 0;
+/**
+ * Bumped whenever a key would be named another way (`KEYS` changed, or `PAD`, or the player picked up the other of the
+ * two), for anything that writes the names out once and keeps it.
+ */
+export { namesVersion as keysVersion } from "./inHand";
 
 /** What can be given a key of its own, and what it's called. */
 export type Action = "forward" | "back" | "left" | "right" | ButtonName;
@@ -63,14 +70,25 @@ export const ACTIONS: readonly { action: Action; name: string }[] = [
 	{ action: "Clap", name: "Thunderclap" },
 ];
 
-/** Keys that are always what they are, and can't be given to anything: Esc pauses, M shows the move list. */
-export const KEPT_KEYS: ReadonlySet<string> = new Set(["Escape", "KeyM"]);
+/** What a key that's always the same does: pause the fight, or show the move list while it waits. */
+export type Kept = "pause" | "moves";
+/** On the keyboard and on a gamepad (Esc and Start, M and View): they can't be given to anything (`KEPT_BUTTONS`). */
+const KEPT: Record<Kept, { key: string; button: number }> = {
+	pause: { key: "Escape", button: START },
+	moves: { key: "KeyM", button: BACK },
+};
+export const KEPT_KEYS: ReadonlySet<string> = new Set(Object.values(KEPT).map((k) => k.key));
 
-const MOVES_WAY: ReadonlySet<Action> = new Set(["forward", "back", "left", "right"]);
+const MOVES_WAY: ReadonlySet<string> = new Set(["forward", "back", "left", "right"]);
 const codesOf = (keys: KeyBindings, action: Action): string[] =>
 	MOVES_WAY.has(action) ? keys[action as "forward"] : keys.buttons[action as ButtonName];
+const bindings = (keys: KeyBindings): Bindings<Action, string> => ({
+	actions: ACTIONS.map((a) => a.action),
+	of: (a) => codesOf(keys, a),
+});
 
 const NAMED: Record<string, string> = {
+	Escape: "Esc",
 	Space: "Space",
 	ShiftLeft: "Shift",
 	ShiftRight: "Shift",
@@ -105,18 +123,39 @@ export function keyName(code: string): string {
 	return code;
 }
 
-/** The key for something, as it's written (two that read the same, as the two Shifts do, once). */
-export function keyFor(action: Action, keys: KeyBindings = KEYS): string {
-	return [...new Set(codesOf(keys, action).map(keyName))].join(" / ");
+/**
+ * Everything that does something, one by one: the keys as they're written (two that read the same, as the two Shifts
+ * do, once), or with a gamepad in hand, pictures of its buttons (HTML). A table given is a keyboard's.
+ */
+function namesOf(action: Action | Kept, keys?: KeyBindings): string[] {
+	const kept = action === "pause" || action === "moves" ? KEPT[action] : null;
+	const device = keys ? "keyboard" : inHand();
+	if (device === "keyboard") {
+		const codes = kept ? [kept.key] : codesOf(keys ?? KEYS, action as Action);
+		return [...new Set(codes.map(keyName))];
+	}
+	if (kept) return [padPicture(kept.button, device)];
+	return MOVES_WAY.has(action) ? [STICK] : buttonsFor(action as ButtonName, device);
 }
 
-/** The four keys that move, in the usual order: "W A S D". */
-export function moveKeys(keys: KeyBindings = KEYS): string {
+/** The key for something, for the device in hand: "J", "Shift", or the picture of a button ("RB / RT", if two do it). */
+export function keyFor(action: Action | Kept, keys?: KeyBindings): string {
+	return namesOf(action, keys).join(" / ");
+}
+
+/** The first of them alone, where there's room for no more (the power icons). */
+export function oneKeyFor(action: Action | Kept): string {
+	return namesOf(action)[0] ?? "";
+}
+
+/** What moves, in the usual order: "W A S D", or the stick. */
+export function moveKeys(keys?: KeyBindings): string {
+	if (!keys && inHand() !== "keyboard") return STICK;
 	return (["forward", "left", "back", "right"] as const).map((a) => keyFor(a, keys)).join(" ");
 }
 
 /** A string's presses, written as the move list has them (P a punch, K a kick), as the keys that make them. */
-export function keysOf(inputs: string, keys: KeyBindings = KEYS): string {
+export function keysOf(inputs: string, keys?: KeyBindings): string {
 	return inputs.replace(/[PK]/g, (c) => keyFor(c === "P" ? "Punch" : "Kick", keys));
 }
 
@@ -131,36 +170,20 @@ export function boundTo(code: string, keys: KeyBindings = KEYS): Action | null {
  */
 export function rebind(action: Action, code: string, keys: KeyBindings = KEYS): boolean {
 	if (KEPT_KEYS.has(code)) return false;
-	const mine = codesOf(keys, action);
-	const old = mine.filter((c) => c !== code);
-	for (const a of ACTIONS) {
-		if (a.action === action) continue;
-		const theirs = codesOf(keys, a.action);
-		const at = theirs.indexOf(code);
-		if (at < 0) continue;
-		theirs.splice(at, 1);
-		if (theirs.length === 0) theirs.push(...old);
-	}
-	mine.length = 0;
-	mine.push(code);
-	keysVersion++;
+	give(bindings(keys), action, code);
+	renamed();
 	return true;
 }
 
 /** Back to the usual keys. */
 export function resetKeys(keys: KeyBindings = KEYS): void {
-	const usual = copyOf(DEFAULT_KEYS);
-	for (const a of ACTIONS) {
-		const mine = codesOf(keys, a.action);
-		mine.length = 0;
-		mine.push(...codesOf(usual, a.action));
-	}
-	keysVersion++;
+	copyTo(bindings(keys), bindings(DEFAULT_KEYS));
+	renamed();
 }
 
 /** The keys as they're kept between visits (JSON). */
 export function keysToSave(keys: KeyBindings = KEYS): string {
-	return JSON.stringify(Object.fromEntries(ACTIONS.map((a) => [a.action, codesOf(keys, a.action)])));
+	return written(bindings(keys));
 }
 
 /**
@@ -168,34 +191,10 @@ export function keysToSave(keys: KeyBindings = KEYS): string {
  * leaves a key doing two things, it's the usual keys altogether. False if there were none to read.
  */
 export function loadKeys(saved: string | null, keys: KeyBindings = KEYS): boolean {
-	if (!saved) return false;
-	let read: unknown;
-	try {
-		read = JSON.parse(saved);
-	} catch {
-		return false;
-	}
-	if (!read || typeof read !== "object") return false;
-	const usual = copyOf(DEFAULT_KEYS);
-	const seen = new Set<string>();
-	let clash = false;
-	for (const a of ACTIONS) {
-		const got = (read as Record<string, unknown>)[a.action];
-		const codes =
-			Array.isArray(got) && got.length > 0 && got.every((c) => typeof c === "string" && !KEPT_KEYS.has(c))
-				? (got as string[])
-				: codesOf(usual, a.action);
-		for (const c of codes) {
-			if (seen.has(c)) clash = true;
-			seen.add(c);
-		}
-		const mine = codesOf(keys, a.action);
-		mine.length = 0;
-		mine.push(...codes);
-	}
-	if (clash) resetKeys(keys);
-	keysVersion++;
-	return true;
+	const fits = (c: unknown): c is string => typeof c === "string" && !KEPT_KEYS.has(c);
+	const read = readInto(bindings(keys), saved, bindings(DEFAULT_KEYS), fits);
+	if (read) renamed();
+	return read;
 }
 
 export interface PadSample {

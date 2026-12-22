@@ -1,6 +1,12 @@
 import { type InputFrame, makeInput, NEUTRAL } from "../sim/input";
-import { GamepadSource } from "./gamepad";
-import { KeyboardSource, type PadSample } from "./keyboard";
+import { GamepadSource, makeOf } from "./gamepad";
+import { takeUp } from "./inHand";
+import { boundTo, KEPT_KEYS, KeyboardSource, type PadSample } from "./keyboard";
+
+/** What a menu is worked with on a keyboard, besides the keys that write something. */
+const MENU_KEYS: ReadonlySet<string> = new Set(
+	"ArrowUp ArrowDown ArrowLeft ArrowRight Enter NumpadEnter Tab".split(" "),
+);
 
 /**
  * Turn a stick direction on screen into a direction on the ground. viewYaw
@@ -29,11 +35,16 @@ export class HumanController {
 	pressed = false;
 	/** The gamepad last played with (its index), or -1 if the last thing pressed was on the keyboard. */
 	onPad = -1;
+	/** Has one been played with at all, this visit? */
+	usedPad = false;
 	/** Called as a button of the gamepad goes down (the browser says nothing when one does). */
 	onPadPress: (() => void) | null = null;
+	/** Has a key the game answers to gone down since the last sample? */
+	keyed = false;
 
-	constructor(target: Window) {
+	constructor(private readonly target: Window) {
 		this.keyboard = new KeyboardSource(target);
+		target.addEventListener("keydown", this.onKey);
 	}
 
 	/**
@@ -68,13 +79,36 @@ export class HumanController {
 		this.pressed = !this.menu && fresh !== 0;
 		// (Let go of, or pressed again for the fight, a button is the fight's again.)
 		this.spent = this.menu ? (this.spent | fresh) & all : this.spent & all & ~fresh;
-		if (k.x !== 0 || k.y !== 0 || k.buttons !== 0) this.onPad = -1;
-		else if (p && (p.x !== 0 || p.y !== 0 || p.buttons !== 0)) this.onPad = this.gamepad.index;
-		if (p?.fresh) this.onPadPress?.();
+		this.pickUp();
 		// (A button the gamepad still holds is held, whatever the keyboard did.)
 		this.taps = this.menu ? 0 : (k.taps ?? 0) & ~(p?.buttons ?? 0);
 		return { x: k.x + (p?.x ?? 0), y: k.y + (p?.y ?? 0), buttons: all & ~this.spent };
 	}
+
+	/**
+	 * Which of the two is in their hands: the one touched last, so what's held on one doesn't take it back from the
+	 * other. Everything on screen that names a key goes by it (see inHand.ts).
+	 */
+	private pickUp(): void {
+		const pad = this.gamepad.touched ? this.gamepad.pad : null;
+		if (this.gamepad.pressed) this.onPadPress?.();
+		if (this.keyed) {
+			this.onPad = -1;
+			takeUp("keyboard");
+		} else if (pad) {
+			this.onPad = pad.index;
+			this.usedPad = true;
+			takeUp(makeOf(pad.id));
+		}
+		this.keyed = false;
+	}
+
+	/** (A key that's nothing to the game, one that turns the sound up, say, isn't playing with the keyboard.) */
+	private readonly onKey = (e: KeyboardEvent) => {
+		if (e.repeat || e.ctrlKey || e.metaKey || e.altKey) return;
+		const menus = this.menu && (e.key?.length === 1 || MENU_KEYS.has(e.code));
+		if (menus || boundTo(e.code) !== null || KEPT_KEYS.has(e.code)) this.keyed = true;
+	};
 
 	/**
 	 * The last sample as it stands after its first tick: without the buttons that were only tapped. A frame
@@ -89,5 +123,6 @@ export class HumanController {
 
 	dispose(): void {
 		this.keyboard.dispose();
+		this.target.removeEventListener("keydown", this.onKey);
 	}
 }

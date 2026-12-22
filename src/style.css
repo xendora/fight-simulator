@@ -906,6 +906,31 @@ body.look-plain .menu .keys-note {
 	color: #ffd34d;
 }
 
+/*
+ * A gamepad's buttons (see input/padPictures.ts), wherever a key's name would be: a little taller than the writing
+ * they stand in. Each is a key by itself, so it goes without the box a key's name has (whatever the place's own is).
+ */
+.pad-pic,
+#hud .pad-pic {
+	width: auto;
+	height: 1.45em;
+	margin: -0.1em 0.07em;
+	vertical-align: -0.26em;
+	opacity: 1;
+}
+
+#hud kbd:has(.pad-pic) {
+	min-width: 0;
+	padding: 0;
+	color: inherit;
+	background: none;
+	border: 0;
+}
+
+#hud .hud-power .pad-pic {
+	height: 17px;
+}
+
 /* The move list (see `moveListHtml` in ui/hud.ts). */
 .menu-moves h2 {
 	font-size: 22px;
@@ -1823,6 +1848,7 @@ body.look-plain .impact {
 }
 
 .hud-card kbd,
+.hud-trial kbd,
 .hud-lesson kbd {
 	display: inline-block;
 	min-width: 1.3em;
@@ -1872,6 +1898,7 @@ body.look-plain .hud-lesson .lesson-title {
 }
 
 body.look-plain .hud-card kbd,
+body.look-plain .hud-trial kbd,
 body.look-plain .hud-lesson kbd {
 	background: var(--accent);
 }

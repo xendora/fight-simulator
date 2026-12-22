@@ -260,6 +260,36 @@ const pole = v();
 const steady = v();
 const target = v();
 
+/** Body-frame point → rig space, after whole-body pitch, spin and lift (`out.qBody` first). */
+function placeBody(p: Readonly<Pose>, out: Joints, pt: Readonly<P3>, o: V): V {
+	const pivotY = p.hip[1];
+	const pivotZ = p.hip[2];
+	rotate(o, out.qBody, pt[0], pt[1] - pivotY, pt[2] - pivotZ);
+	o.y += pivotY + p.lift;
+	o.z += pivotZ;
+	return o;
+}
+
+/** A pose's hips, spine, chest, neck and head, which the arms and legs hang from (all that's wanted, sometimes: see gaze.ts). */
+export function solveTrunk(p: Readonly<Pose>, out: Joints): Joints {
+	// Whole body: spin about the vertical, then pitch (three.js Euler order "YXZ").
+	mul(out.qBody, axis(tmpA, 0, 1, 0, p.spin * D), axis(tmpB, 1, 0, 0, p.bodyPitch * D));
+	mul(out.qPelvis, out.qBody, axis(tmpA, 0, 1, 0, p.pelvisYaw * D));
+	// Spine: lean then side bend (Euler order "XYZ" with no y).
+	mul(tmpB, axis(tmpA, 1, 0, 0, p.lean * D), axis(tmpB, 0, 0, 1, -p.side * D));
+	mul(out.qSpine, out.qPelvis, tmpB);
+	mul(out.qChest, out.qSpine, axis(tmpA, 0, 1, 0, p.twist * D));
+	mul(tmpB, axis(tmpA, 0, 1, 0, p.headYaw * D), axis(tmpB, 1, 0, 0, p.headPitch * D));
+	mul(out.qHead, out.qChest, tmpB);
+
+	placeBody(p, out, p.hip, out.pelvis);
+	rotate(out.abs, out.qSpine, 0, 0.12, 0, out.pelvis);
+	rotate(out.chest, out.qSpine, 0, BODY.chest, 0, out.pelvis);
+	rotate(out.neck, out.qChest, 0, BODY.neck + 0.03, 0, out.chest);
+	rotate(out.head, out.qChest, 0, BODY.head, 0, out.chest);
+	return out;
+}
+
 /**
  * Pose → joints. `fixLimb` may move a hand or foot target (in rig space)
  * before the arm or leg is solved: that's how hands and feet are kept out of
@@ -273,31 +303,9 @@ export function solveSkeleton(
 	out: Joints,
 	fixLimb?: (limb: Limb, at: V) => void,
 ): Joints {
-	const pivotY = p.hip[1];
-	const pivotZ = p.hip[2];
-	// Whole body: spin about the vertical, then pitch (three.js Euler order "YXZ").
-	mul(out.qBody, axis(tmpA, 0, 1, 0, p.spin * D), axis(tmpB, 1, 0, 0, p.bodyPitch * D));
-	mul(out.qPelvis, out.qBody, axis(tmpA, 0, 1, 0, p.pelvisYaw * D));
-	// Spine: lean then side bend (Euler order "XYZ" with no y).
-	mul(tmpB, axis(tmpA, 1, 0, 0, p.lean * D), axis(tmpB, 0, 0, 1, -p.side * D));
-	mul(out.qSpine, out.qPelvis, tmpB);
-	mul(out.qChest, out.qSpine, axis(tmpA, 0, 1, 0, p.twist * D));
-	mul(tmpB, axis(tmpA, 0, 1, 0, p.headYaw * D), axis(tmpB, 1, 0, 0, p.headPitch * D));
-	mul(out.qHead, out.qChest, tmpB);
-
+	solveTrunk(p, out);
 	/** Body-frame point → rig space (after whole-body pitch, spin and lift). */
-	const place = (pt: Readonly<P3>, o: V): V => {
-		rotate(o, out.qBody, pt[0], pt[1] - pivotY, pt[2] - pivotZ);
-		o.y += pivotY + p.lift;
-		o.z += pivotZ;
-		return o;
-	};
-
-	place(p.hip, out.pelvis);
-	rotate(out.abs, out.qSpine, 0, 0.12, 0, out.pelvis);
-	rotate(out.chest, out.qSpine, 0, BODY.chest, 0, out.pelvis);
-	rotate(out.neck, out.qChest, 0, BODY.neck + 0.03, 0, out.chest);
-	rotate(out.head, out.qChest, 0, BODY.head, 0, out.chest);
+	const place = (pt: Readonly<P3>, o: V): V => placeBody(p, out, pt, o);
 
 	for (const side of [1, -1] as const) {
 		const L = side === 1;

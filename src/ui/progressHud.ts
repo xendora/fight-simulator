@@ -18,7 +18,6 @@ const NEXT_ROUND: Action = "Punch";
 /** A number as the HUD shows it: 12,340. */
 export const points = (n: number) => Math.round(n).toLocaleString("en");
 
-/** A string's buttons as the keyboard has them (P is J). */
 /** A string's presses as the keys that make them (the keys in use: see `KEYS`). */
 export { keysOf };
 
@@ -151,7 +150,7 @@ export class ProgressHud {
 		const r = m?.last;
 		const show =
 			this.app.mode === "match" && m !== null && m.phase === "roundOver" && m.clock >= CARD_AFTER && r?.stats;
-		const key = show && m ? `${m.round}` : "";
+		const key = show && m ? `${m.round}:${keysVersion}` : "";
 		if (key === this.cardKey) return;
 		this.cardKey = key;
 		this.card.hidden = !show;
@@ -194,7 +193,7 @@ export class ProgressHud {
 		this.lesson.innerHTML = `<h3>Lesson ${run.step + 1} of ${LESSONS.length}</h3>
 			<p class="lesson-title">${done ? "✓ " : ""}${lesson.title}</p>
 			<p class="lesson-say">${say}</p>${pips}
-			<p class="hint">${done ? "Done." : "Esc to pause, or to skip this one."}</p>`;
+			<p class="hint">${done ? "Done." : `<kbd>${keyFor("pause")}</kbd> to pause, or to skip this one.`}</p>`;
 		if (done) {
 			this.lesson.classList.remove("pop");
 			void this.lesson.offsetWidth;
@@ -208,7 +207,7 @@ export class ProgressHud {
 		const on = this.app.mode === "trial" && t !== null;
 		if (this.trial.hidden === on) this.trial.hidden = !on;
 		if (!on || !t) return;
-		const key = `${t.path.inputs}:${t.landed}:${t.done}`;
+		const key = `${t.path.inputs}:${t.landed}:${t.done}:${keysVersion}`;
 		if (key === this.trialKey) return;
 		this.trialKey = key;
 		// (Counted among the trials of the hero being played.)
@@ -226,7 +225,7 @@ export class ProgressHud {
 			<p class="keys">${keysOf(t.path.inputs)}</p><ol>${moves}</ol>
 			<p class="hint">${
 				t.done
-					? "Done. Esc, then Next trial."
+					? `Done. <kbd>${keyFor("pause")}</kbd>, then Next trial.`
 					: "Land the whole string on the dummy in one combo: press the next button as each blow lands."
 			}</p>`;
 	}

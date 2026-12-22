@@ -3,10 +3,14 @@ import { resultCall, Sfx } from "./audio/sfx";
 import { MUSIC_LEVELS } from "./audio/tracks";
 import { DIFFICULTIES } from "./content/ai";
 import { lightChoice } from "./content/lights";
+import { RUMBLE } from "./content/rumble";
 import { SCENES, type Scene, sceneById } from "./content/scenes";
 import type { BenchOptions } from "./dev/bench";
 import { StatsOverlay } from "./dev/statsOverlay";
-import { boundTo, loadKeys } from "./input/keyboard";
+import { loadPad } from "./input/gamepad";
+import { inHand } from "./input/inHand";
+import { boundTo, keyFor, keysVersion, loadKeys } from "./input/keyboard";
+import { PadRumble, shakeOf } from "./input/rumble";
 import { Keeper } from "./progress/keeper";
 import { browserStore, loadProfile, readSetting, visitSeed, writeSetting } from "./progress/profile";
 import { GameView } from "./render/gameView";
@@ -118,6 +122,11 @@ export async function startGame(progress: (done: number, doing: string) => void)
 	};
 	app.eventListeners.push((events, a) => hear(events, a.sim));
 	app.restartListeners.push(() => sfx.reset());
+	// The gamepad shakes by them too, in the hands of whoever's fighting this one with it.
+	const rumble = new PadRumble();
+	app.eventListeners.push((events, a) => {
+		if (a.settings.rumble && a.theirs && a.human.onPad >= 0) rumble.shake(a.human.gamepad.pad, shakeOf(events));
+	});
 	const menu = new Menu(element("menu"), app);
 	const movieFrame = new MovieFrame(document.body);
 	const makeFilm = async (scene: Scene, options: import("./movie/film").FilmOptions = {}): Promise<Blob> => {
@@ -274,6 +283,10 @@ export async function startGame(progress: (done: number, doing: string) => void)
 		const q = app.settings.quality;
 		view.setQuality(QUALITIES[q === "auto" ? auto.level : q]);
 	};
+	// (Turned on, it shakes once: that's what it's like, or this one can't.)
+	menu.onRumble = () => {
+		if (app.settings.rumble) rumble.shake(app.human.gamepad.pad, RUMBLE.given.heavy);
+	};
 	// How loud the sound and the music are, remembered between visits. (They were once only on or off.)
 	const level = (key: string): number | null => {
 		const v = Number(readSetting(store, key) ?? Number.NaN);
@@ -282,8 +295,10 @@ export async function startGame(progress: (done: number, doing: string) => void)
 	const wasOn = (key: string) => (readSetting(store, key) === "off" ? 0 : 1);
 	app.settings.soundVolume = level("fight.soundVolume") ?? wasOn("fight.sound");
 	app.settings.musicVolume = level("fight.musicVolume") ?? wasOn("fight.music");
-	// The keys, as the player set them on a visit before (if they did).
+	// The keys, and a gamepad's buttons, as the player set them on a visit before (if they did).
 	loadKeys(readSetting(store, "fight.keys"));
+	loadPad(readSetting(store, "fight.pad"));
+	app.settings.rumble = readSetting(store, "fight.rumble") !== "off";
 	// The developer's readouts in training, if asked for.
 	app.settings.showStats = params.has("debug");
 	app.settings.camera = readSetting(store, "fight.camera") === "side" ? "side" : "chase";
@@ -301,6 +316,16 @@ export async function startGame(progress: (done: number, doing: string) => void)
 	let piece = -1;
 	const help = element("help");
 	const devHelp = help.querySelector<HTMLElement>(".help-dev") ?? help;
+	/** The line along the foot of training, for the device in hand (the dummy is told what to do on a keyboard only). */
+	let helpAt = -1;
+	const writeHelp = () => {
+		helpAt = keysVersion;
+		const part = (which: string) => help.querySelector<HTMLElement>(`.help-${which}`) ?? help;
+		const onPad = inHand() !== "keyboard";
+		part("keys").hidden = onPad;
+		part("pad").hidden = !onPad;
+		part("ways").innerHTML = `<b>${keyFor("moves")}</b> move list · <b>${keyFor("pause")}</b> pause`;
+	};
 	const stats = element("stats");
 	const quiet = element("quiet");
 	let lastFrame = 0;
@@ -376,6 +401,7 @@ export async function startGame(progress: (done: number, doing: string) => void)
 		// What the dummy can be told belongs to training; so do the developer's readouts, if asked for.
 		const training = app.mode === "training";
 		if (help.hidden === training) help.hidden = !training;
+		if (training && helpAt !== keysVersion) writeHelp();
 		const showStats = training && app.settings.showStats;
 		if (stats.hidden === showStats) stats.hidden = !showStats;
 		if (devHelp.hidden === app.settings.showStats) devHelp.hidden = !app.settings.showStats;

@@ -22,11 +22,13 @@ There are three heroes. **Kestrel** is fast and light: in first, and out again. 
 | I, then J | B, then X      | By a crate, a bench, a car or a bystander: pick it up (a bystander, by the neck), then throw it (a van takes Basalt) |
 | L         | RB / RT        | Block (tap just before a hit lands to parry, even in the middle of being hit)                                        |
 | Shift     | LB             | Dodge; with no direction, duck. Held with a direction: sprint. In the air: stomp. Knocked flying: flip or roll out   |
-| Tap Shift | LB             | Toward them from out of reach: dash in. J, K or I on the way lands as you get there                                  |
+| Tap Shift | Tap LB         | Toward them from out of reach: dash in. J, K or I on the way lands as you get there                                  |
 | U         | LT             | Tear through: a dash straight through walls and cars, on the ground or in the air                                    |
-| N         | R3             | Thunderclap: a shockwave that hurls everything in front of you. Hold to charge it                                    |
-| M         |                | Full move list                                                                                                       |
+| N         | R3 or L3       | Thunderclap: a shockwave that hurls everything in front of you. Hold to charge it                                    |
+| M         | View (Back)    | Full move list                                                                                                       |
 | Esc       | Start          | Pause                                                                                                                |
+
+(R3 and L3 are the sticks, pressed in.) Whichever of the two you touched last is the one the game talks about: with a gamepad in your hands, everything on screen shows its buttons, with the letters or the shapes your make has on them. It shakes as blows land, too.
 
 The camera sits behind your fighter's back, a little to one shoulder, and looks past them at your opponent, so pushing forward goes at them. It never lets your fighter out of the picture, and it lifts to look over a car that would hide them. Buildings are solid to it and are never cut open or faded: with a wall behind you it swings round to the side where there is room (the controls turn with the picture), and in a corner with no room anywhere it comes in close and looks down. If a building hides your opponent, a marker over their head shows where they are. When your opponent ends up behind you, it waits a beat and then swings round to your back again. In striking range it swings further round to your side, so you see your blows land (forward is still at them), and back as you part. The fight behind the title screen is watched the same way, from behind one of its fighters. (Options has the older side-on view for your own fights, which frames both fighters by cutting open the buildings in the way.)
 
@@ -82,7 +84,7 @@ It's all kept in the browser (local storage); Records can copy it out as a code 
 
 The city is fought in more than one light: an afternoon under broken cloud, a bright day, sundown, night (street lamps lit, windows lit, light pooling on the street) and rain (the street running with water), by day or by night. Each opponent on the ladder has theirs; plain matches change from one to the next, unless you choose one in Options.
 
-**Options** (on the title screen and the pause menu) has the camera, the city light, the impact flashes, the graphics setting, and how loud the sound and the music are, each on its own. **Controls** has the move list for every hero, and **Change keys**: any action can have any key (one another action had swaps over), except Esc, which pauses, and M, which shows the move list while the fight waits. Every key the game names is the one you set. The graphics setting, left on auto, steps down in the first few seconds if the machine can't keep up, and remembers where it ended for the next visit. Lower settings draw fewer pixels, then plainer shadows and no ink outlines. The fight itself is identical on every setting.
+**Options** (on the title screen and the pause menu) has the camera, the city light, the impact flashes, the graphics setting, how loud the sound and the music are, each on its own, and, once you've used one, whether a gamepad shakes. **Controls** has the move list for every hero, and **Change keys**: any action can have any key (one another action had swaps over), except Esc, which pauses, and M, which shows the move list while the fight waits. With a gamepad in hand it's **Change buttons**, and the same goes for those (Start and View are kept). Every key and button the game names is the one you set. The graphics setting, left on auto, steps down in the first few seconds if the machine can't keep up, and remembers where it ended for the next visit. Lower settings draw fewer pixels, then plainer shadows and no ink outlines. The fight itself is identical on every setting.
 
 ## Running it
 
