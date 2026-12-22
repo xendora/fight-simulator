@@ -1,10 +1,12 @@
 import { afterEach, describe, expect, it } from "vitest";
 import { cityArena } from "../src/content/city";
-import { CARRY, THROW } from "../src/content/props";
+import { heroes } from "../src/content/fighters";
+import { CARRY, PROP_SPECS, type PropKind, THROW } from "../src/content/props";
 import { LOOSE } from "../src/sim/destruction";
 import type { SimEvent } from "../src/sim/events";
 import { centreOffset } from "../src/sim/fighter";
 import { Button, type InputFrame, makeInput, NEUTRAL } from "../src/sim/input";
+import type { Props } from "../src/sim/props";
 import { Sim } from "../src/sim/sim";
 import { angleDelta } from "../src/sim/vec";
 
@@ -20,7 +22,6 @@ async function city(a: [number, number], b: [number, number], swap = false): Pro
 		{ x: a[0], y: 0, z: a[1] },
 		{ x: b[0], y: 0, z: b[1] },
 	];
-	const { heroes } = await import("../src/content/fighters");
 	const [k, bas] = heroes();
 	const sim = await Sim.create({ arena, fighters: swap ? [bas, k] : [k, bas] });
 	sims.push(sim);
@@ -164,6 +165,112 @@ describe("picking up and throwing", () => {
 		});
 		expect(flew).toBe(true);
 		expect(them.hp).toBeLessThan(them.def.maxHp - 100);
+	});
+
+	/** Basalt with one of these beside him, and someone standing this far off: thrown at them, in the open. */
+	async function thrown(kind: PropKind, far: number) {
+		const arena = cityArena();
+		const { half } = PROP_SPECS[kind];
+		arena.structures = [];
+		arena.crowd = 0;
+		arena.props = [{ kind, at: { x: half.x + 0.9, z: 0 }, yaw: 0 }];
+		arena.spawns = [
+			{ x: 0, y: 0, z: 0 },
+			{ x: -far, y: 0, z: 0 },
+		];
+		const [kestrel, basalt] = heroes();
+		const sim = await Sim.create({ arena, fighters: [basalt, kestrel] });
+		sims.push(sim);
+		for (let i = 0; i < 10; i++) sim.step([NEUTRAL, NEUTRAL]);
+		sim.drainEvents();
+		const props = sim.props as Props;
+		const them = sim.fighters[1];
+		/** The air between it and their body (less than nothing: it's inside them). */
+		const air = () => {
+			const r = them.def.radius;
+			let least = Number.POSITIVE_INFINITY;
+			for (let y = r; y <= 2 * centreOffset(them.def) - r; y += 0.05)
+				least = Math.min(least, props.distanceTo(0, { x: them.pos.x, y: them.pos.y + y, z: them.pos.z }) - r);
+			return least;
+		};
+		const script: Script = (t) =>
+			t === 0 ? makeInput(0, 0, Button.Grab) : t === THROW.lift + 6 ? makeInput(0, 0, Button.Punch) : NEUTRAL;
+		return { sim, props, them, air, script };
+	}
+
+	it("what's thrown hits them where it touches them, and is marked there", async () => {
+		for (const kind of ["crate", "barrier", "bench", "car", "van"] as const) {
+			for (const far of [4, 7, 11]) {
+				const { sim, them, air, script } = await thrown(kind, far);
+				let hit: Extract<SimEvent, { type: "hit" }> | undefined;
+				for (let t = 0; t < 160 && !hit; t++)
+					hit = of(
+						run(sim, 1, () => script(t)),
+						"hit",
+					)[0];
+				expect(hit?.move, `${kind} from ${far} m`).toBe("thrownProp");
+				expect(Math.abs(air()), `${kind} from ${far} m: air`).toBeLessThan(0.05);
+				const at = (hit as { point: { x: number; y: number; z: number } }).point;
+				const off = Math.hypot(at.x - them.pos.x, at.z - them.pos.z);
+				expect(off, `${kind} from ${far} m: marked`).toBeLessThan(them.def.radius + 0.25);
+				expect(at.y).toBeGreaterThan(them.pos.y + 0.6);
+			}
+		}
+	});
+
+	it("a crate springs back off them; a car goes on, sends them ahead of it, and doesn't end up on top of them", async () => {
+		const goesOn = async (kind: PropKind, far: number) => {
+			const { sim, props, them, air, script } = await thrown(kind, far);
+			let from: { x: number; them: number; tick: number } | null = null;
+			let least = Number.POSITIVE_INFINITY;
+			for (let t = 0; t < 330; t++) {
+				const hit = of(
+					run(sim, 1, () => script(t)),
+					"hit",
+				)[0];
+				if (hit && !from) from = { x: props.position(0).x, them: them.pos.x, tick: t };
+				if (!from) continue;
+				// (Held on the contact while they are.)
+				if (t < from.tick + 6) expect(props.position(0).x).toBeCloseTo(from.x, 5);
+				if (t > from.tick + 8) least = Math.min(least, air());
+			}
+			if (!from) throw new Error("missed");
+			// (It's thrown along -x.)
+			return { on: from.x - props.position(0).x, theirs: from.them - them.pos.x, least };
+		};
+		for (const far of [4, 7, 11]) {
+			expect((await goesOn("crate", far)).on).toBeLessThan(-1);
+			const car = await goesOn("car", far);
+			expect(car.on).toBeGreaterThan(1);
+			expect(car.theirs).toBeGreaterThan(car.on);
+			expect(car.least).toBeGreaterThan(-0.05);
+		}
+	});
+
+	it("what goes by them goes by", async () => {
+		const pass = async (off: number) => {
+			const { sim, props, them } = await thrown("barrier", 6);
+			// (Put in the air beside their path and let go of there, rather than aimed at them. It's end on.)
+			props.lift(0, 0);
+			props.carry(0, { x: them.pos.x + 3, y: 1.2, z: them.pos.z + off }, 0);
+			run(sim, 1);
+			props.release(0, { x: -14, y: 1.5, z: 0 }, 0, sim.tick, true);
+			let least = Number.POSITIVE_INFINITY;
+			let hits = 0;
+			for (let t = 0; t < 30; t++) {
+				hits += of(run(sim, 1), "hit").length;
+				least = Math.min(least, Math.hypot(props.position(0).x - them.pos.x, props.position(0).z - them.pos.z));
+			}
+			return { hits, least };
+		};
+		expect((await pass(0)).hits).toBe(1);
+		// (Its ends would reach them, if it were a ball.)
+		const { half } = PROP_SPECS.barrier;
+		for (const off of [1.25, -1.25]) {
+			const by = await pass(off);
+			expect(by.hits).toBe(0);
+			expect(by.least).toBeLessThan(Math.hypot(half.x, half.y, half.z) + 0.3);
+		}
 	});
 
 	it("a prop thrown into a building smashes through the wall", async () => {
@@ -487,5 +594,5 @@ describe("training dummy and props", () => {
 		}
 		expect(of(events, "propLift").filter((e) => e.who === 1).length).toBeGreaterThan(0);
 		expect(of(events, "propThrow").filter((e) => e.who === 1).length).toBeGreaterThan(0);
-	}, 60_000);
+	});
 });

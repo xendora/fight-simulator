@@ -12,7 +12,8 @@ import type { CityDef } from "../content/city";
  *   each course its own length of sett and its own offset (a random bond, as
  *   setts are laid).
  * - `flag`: the pavements round the buildings, concrete flags laid in a
- *   stretcher bond.
+ *   stretcher bond, each pavement's from its own kerbs (`flagLay`), so none
+ *   is cut to a sliver beside one.
  * - `plaza`: the square in the middle, big square stone slabs.
  * - `kerb`: the band of long kerb stones round the edge of a pavement.
  * - `none`: indoors (the floor of a building's ground storey).
@@ -29,11 +30,14 @@ export const PAVING = {
 	pad: 2.5,
 	/** The plaza: half this either way of the middle. */
 	plazaHalf: 11,
-	/** Where the flags' and the plaza's grid starts (the plaza's edge). */
+	/** Where the plaza's grid starts (its edge). */
 	origin: -11,
 	/** Setts: each course this deep (along z); its setts one of `lengths` long (along x), chosen by the course. */
 	sett: { course: 0.12, lengths: [0.16, 0.18, 0.2, 0.22, 0.24], joint: 0.011 },
-	/** Flags: so wide (along x) by so deep (along z), every other row moved along half a flag. */
+	/**
+	 * Flags: at least so wide (along x) by so deep (along z), every other row moved along half a flag. Each
+	 * pavement's are as much bigger as it takes for whole ones to fill it from kerb to kerb (`flagLay`).
+	 */
 	flag: { w: 0.9, d: 0.6, joint: 0.004 },
 	/** Plaza slabs: square. */
 	plaza: { size: 1.5, joint: 0.005 },
@@ -64,6 +68,16 @@ export interface GroundRect {
 	z0: number;
 	x1: number;
 	z1: number;
+}
+
+/** How a pavement's flags are laid: from the first corner inside its kerbs, each so wide (along x) by so deep (along z). */
+export interface FlagLay {
+	x0: number;
+	z0: number;
+	w: number;
+	d: number;
+	/** Added to the number of a flag along its row, so that no two pavements' flags are the same stones. */
+	first: number;
 }
 
 /** One stone: what it is, its middle, half its size each way, and where the point asked about lies on it (0..1 each way). */
@@ -119,6 +133,21 @@ export function pavements(city: CityDef): GroundRect[] {
 	}));
 }
 
+/** How the flags of a pavement are laid (`at`: its place among the pavements): whole ones from kerb to kerb, each way. */
+export function flagLay(r: GroundRect, at = 0): FlagLay {
+	const K = PAVING.kerb.width;
+	const F = PAVING.flag;
+	// (The nearest size up, never down: with its half-flag shift, a row of smaller ones leaves a sliver at the wall.)
+	const size = (across: number, least: number) => across / Math.max(1, Math.floor(across / least + 1e-6));
+	return {
+		x0: r.x0 + K,
+		z0: r.z0 + K,
+		w: size(r.x1 - r.x0 - 2 * K, F.w),
+		d: size(r.z1 - r.z0 - 2 * K, F.d),
+		first: at * 64,
+	};
+}
+
 /** The ground storeys' floors (indoors). */
 export function indoors(city: CityDef): GroundRect[] {
 	const out: GroundRect[] = [];
@@ -134,18 +163,25 @@ const inside = (r: GroundRect, x: number, z: number, inset = 0) =>
 
 /** How a city's ground is laid. */
 export class Paving {
+	/** The pavements, in the order they're laid: where two meet, the later one's flags lie over the earlier's. */
 	readonly pavements: GroundRect[];
+	/** How each pavement's flags are laid. */
+	readonly flags: FlagLay[];
 	readonly indoors: GroundRect[];
 	readonly half: number;
 
 	/** Each block of the layout (`PAVING.blocks` square, rows along z from −half): 1 where the setts are laid along x. */
 	readonly settLay: Uint8Array;
+	/** The pavements that reach each of those blocks, the last laid first: two to a block, by number from 1 (0: none). */
+	readonly reach: Uint8Array;
 
 	constructor(city: CityDef) {
 		this.pavements = pavements(city);
+		this.flags = this.pavements.map(flagLay);
 		this.indoors = indoors(city);
 		this.half = city.halfSize;
 		this.settLay = this.laySetts();
+		this.reach = this.reachOf();
 	}
 
 	/** The side of a block of the setts' layout (metres). */
@@ -219,44 +255,56 @@ export class Paving {
 		return lay;
 	}
 
+	/** Which pavements reach each block of the layout (`reach`). */
+	private reachOf(): Uint8Array {
+		const n = PAVING.blocks;
+		const out = new Uint8Array(n * n * 2);
+		for (let j = 0; j < n; j++) {
+			for (let i = 0; i < n; i++) {
+				const x = -this.half + i * this.block;
+				const z = -this.half + j * this.block;
+				let k = 0;
+				for (let p = this.pavements.length - 1; p >= 0 && k < 2; p--) {
+					const r = this.pavements[p] as GroundRect;
+					if (r.x0 >= x + this.block || r.x1 <= x || r.z0 >= z + this.block || r.z1 <= z) continue;
+					out[(j * n + i) * 2 + k++] = p + 1;
+				}
+			}
+		}
+		return out;
+	}
+
+	/** Whose flags a point is on: the last pavement laid that has it within its kerbs (-1: none). */
+	private flagsAt(x: number, z: number): number {
+		for (let p = this.pavements.length - 1; p >= 0; p--) {
+			if (inside(this.pavements[p] as GroundRect, x, z, PAVING.kerb.width)) return p;
+		}
+		return -1;
+	}
+
 	/** What the ground is made of at a point. */
 	kindAt(x: number, z: number): StoneKind {
 		for (const r of this.indoors) if (inside(r, x, z)) return "none";
 		const p = PAVING.plazaHalf;
 		if (Math.abs(x) < p && Math.abs(z) < p) return "plaza";
-		let edge = false;
-		for (const r of this.pavements) {
-			if (inside(r, x, z, PAVING.kerb.width)) return "flag";
-			if (inside(r, x, z)) edge = true;
-		}
-		return edge ? "kerb" : "sett";
+		if (this.flagsAt(x, z) >= 0) return "flag";
+		return this.pavements.some((r) => inside(r, x, z)) ? "kerb" : "sett";
 	}
 
-	/** Which way the kerb at a point runs: along x (true) or along z, by the nearest edge of a pavement it's on. */
+	/** Which way the kerb at a point runs: along x (true) or along z. A corner is the one's that runs along x. */
 	kerbAlongX(x: number, z: number): boolean {
-		let best = Number.POSITIVE_INFINITY;
-		let alongX = true;
-		for (const r of this.pavements) {
-			if (!inside(r, x, z)) continue;
-			const toZ = Math.min(z - r.z0, r.z1 - z);
-			const toX = Math.min(x - r.x0, r.x1 - x);
-			if (toZ < best) {
-				best = toZ;
-				alongX = true;
-			}
-			if (toX < best) {
-				best = toX;
-				alongX = false;
-			}
-		}
-		return alongX;
+		return this.kerbAt(x, z).alongX;
 	}
 
 	/** The stone a point lies on (`none` indoors). */
 	stoneAt(x: number, z: number): Stone {
 		const kind = this.kindAt(x, z);
-		const alongX = kind === "kerb" ? this.kerbAlongX(x, z) : kind === "sett" ? this.settAlongX(x, z) : true;
-		return stoneOf(kind, x, z, alongX, kind === "kerb" ? this.kerbBand(x, z) : 0);
+		if (kind === "kerb") {
+			const { alongX, mid } = this.kerbAt(x, z);
+			return stoneOf(kind, x, z, alongX, mid);
+		}
+		if (kind === "flag") return stoneOf(kind, x, z, true, 0, this.flags[this.flagsAt(x, z)]);
+		return stoneOf(kind, x, z, kind === "sett" ? this.settAlongX(x, z) : true);
 	}
 
 	/** Every stone of a kind... of any kind, that a circle touches (by their middles within `r` + their size). */
@@ -282,36 +330,51 @@ export class Paving {
 		return out;
 	}
 
-	/** The middle (across it) of the kerb band a point is on, if it's on one: for laying its stones. */
-	private kerbBand(x: number, z: number): number {
+	/**
+	 * The kerb a point is on: which way it runs, and the middle of its band (across it). The kerbs that run along x
+	 * go right to the corners, and those along z stop at them: split between the two, a corner stone was cut along
+	 * a diagonal.
+	 */
+	private kerbAt(x: number, z: number): { alongX: boolean; mid: number } {
 		const w = PAVING.kerb.width;
-		let best = Number.POSITIVE_INFINITY;
-		let mid = 0;
+		let toZ = Number.POSITIVE_INFINITY;
+		let toX = Number.POSITIVE_INFINITY;
+		let midZ = 0;
+		let midX = 0;
 		for (const r of this.pavements) {
 			if (!inside(r, x, z)) continue;
-			for (const [d, m] of [
-				[z - r.z0, r.z0 + w / 2],
-				[r.z1 - z, r.z1 - w / 2],
-				[x - r.x0, r.x0 + w / 2],
-				[r.x1 - x, r.x1 - w / 2],
-			] as const) {
-				if (d < best) {
-					best = d;
-					mid = m;
-				}
+			const dz = Math.min(z - r.z0, r.z1 - z);
+			const dx = Math.min(x - r.x0, r.x1 - x);
+			if (dz < toZ) {
+				toZ = dz;
+				midZ = z - r.z0 < r.z1 - z ? r.z0 + w / 2 : r.z1 - w / 2;
+			}
+			if (dx < toX) {
+				toX = dx;
+				midX = x - r.x0 < r.x1 - x ? r.x0 + w / 2 : r.x1 - w / 2;
 			}
 		}
-		return mid;
+		return toZ < w ? { alongX: true, mid: midZ } : { alongX: false, mid: midX };
 	}
 }
+
+/** Flags on no pavement in particular: from the plaza's edge, at their least size. */
+const PLAIN: FlagLay = { x0: PAVING.origin, z0: PAVING.origin, w: PAVING.flag.w, d: PAVING.flag.d, first: 0 };
 
 /**
  * The stone of a kind a point lies on, by the sums the shader does too.
  * `alongX`: for a sett, which way it's laid (its long side, and its course,
  * along x, or along z); for a kerb, which way it runs. For a kerb, the middle
- * of its band across.
+ * of its band across; for a flag, how its pavement's are laid.
  */
-export function stoneOf(kind: StoneKind, x: number, z: number, alongX = true, kerbMid = 0): Stone {
+export function stoneOf(
+	kind: StoneKind,
+	x: number,
+	z: number,
+	alongX = true,
+	kerbMid = 0,
+	lay: FlagLay = PLAIN,
+): Stone {
 	switch (kind) {
 		case "sett": {
 			const S = PAVING.sett;
@@ -341,21 +404,20 @@ export function stoneOf(kind: StoneKind, x: number, z: number, alongX = true, ke
 			};
 		}
 		case "flag": {
-			const F = PAVING.flag;
-			const fz = (z - PAVING.origin) / F.d;
+			const fz = (z - lay.z0) / lay.d;
 			const j = Math.floor(fz);
-			const off = (((j % 2) + 2) % 2) * 0.5 * F.w;
-			const fx = (x - PAVING.origin + off) / F.w;
+			const off = (((j % 2) + 2) % 2) * 0.5 * lay.w;
+			const fx = (x - lay.x0 + off) / lay.w;
 			const i = Math.floor(fx);
 			return {
 				kind,
-				cx: PAVING.origin + (i + 0.5) * F.w - off,
-				cz: PAVING.origin + (j + 0.5) * F.d,
-				hx: F.w / 2,
-				hz: F.d / 2,
+				cx: lay.x0 + (i + 0.5) * lay.w - off,
+				cz: lay.z0 + (j + 0.5) * lay.d,
+				hx: lay.w / 2,
+				hz: lay.d / 2,
 				u: fx - i,
 				v: fz - j,
-				id: stoneHash(i, j, SALT.flag),
+				id: stoneHash(i + lay.first, j, SALT.flag),
 			};
 		}
 		case "plaza": {

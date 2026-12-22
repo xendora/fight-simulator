@@ -7,11 +7,15 @@ import type { StrikePart } from "../content/moves";
  * offline to check them.
  */
 
-/** Where a sound plays from: left-right (-1..1) and how loud (0..1). */
+/** Where a sound plays from: left-right (-1..1), how loud (0..1), and whether it's behind whoever hears it. */
 export interface Voice {
 	pan: number;
 	level: number;
+	behind?: boolean;
 }
+
+/** A sound from behind loses its edge: nothing much over this (Hz). */
+const BEHIND = 5000;
 
 export const CENTRE: Voice = { pan: 0, level: 1 };
 
@@ -78,7 +82,12 @@ export class Synth {
 		g.gain.value = Number.isFinite(v.level) ? Math.max(0, Math.min(1, v.level)) : 1;
 		const p = this.ctx.createStereoPanner();
 		p.pan.value = Number.isFinite(v.pan) ? Math.max(-1, Math.min(1, v.pan)) : 0;
-		g.connect(p).connect(this.out);
+		if (v.behind) {
+			const lp = this.ctx.createBiquadFilter();
+			lp.type = "lowpass";
+			lp.frequency.value = BEHIND;
+			g.connect(lp).connect(p).connect(this.out);
+		} else g.connect(p).connect(this.out);
 		return g;
 	}
 
@@ -119,6 +128,16 @@ export class Synth {
 	/** A shade, gone to dust: a breath of it. */
 	puff(v: Voice): void {
 		this.burst(this.at(v), "lowpass", 900, 0.22, 0.28, { sweepTo: 200, attack: 0.02 });
+	}
+
+	/** A shade, come up out of the dust: the same breath, drawn in. */
+	breath(v: Voice): void {
+		this.burst(this.at(v), "bandpass", 260, 0.38, 0.55, { q: 1.1, sweepTo: 1100, attack: 0.4 });
+	}
+
+	/** A shade's blow on its way (it lands a quarter of a second on): a hiss, rising. */
+	hiss(v: Voice): void {
+		this.burst(this.at(v), "bandpass", 1900, 0.42, 0.24, { q: 1.6, sweepTo: 4600, attack: 0.15 });
 	}
 
 	/** A pitched tone sliding from one frequency to another, fading out. */
@@ -595,8 +614,8 @@ export class Synth {
 		} else this.tone(to, "triangle", 420, 300, 0.24, 0.1);
 	}
 
-	/** Short musical calls for the match: the round announced, "fight!", a round or the match won or lost. */
-	sting(what: "round" | "fight" | "win" | "lose" | "timeUp"): void {
+	/** Short musical calls for the match: the round announced, "fight!", the match won, lost or drawn. */
+	sting(what: "round" | "fight" | "win" | "lose" | "draw" | "timeUp"): void {
 		const to = this.at(CENTRE);
 		const note = (semis: number, delay: number, dur: number, peak = 0.14, type: OscillatorType = "square") => {
 			const f = 220 * 2 ** (semis / 12);
@@ -625,6 +644,12 @@ export class Synth {
 			case "lose":
 				[7, 3, 0, -5].forEach((s, i) => {
 					note(s, i * 0.2, i === 3 ? 0.8 : 0.28, 0.12, "triangle");
+				});
+				break;
+			case "draw":
+				// (Out to the fifth and back where it began: neither glad nor sorry, and nothing settled.)
+				[0, 7, 5, 0].forEach((s, i) => {
+					note(s, i * 0.17, i === 3 ? 0.75 : 0.22, 0.13, "triangle");
 				});
 				break;
 			case "timeUp":

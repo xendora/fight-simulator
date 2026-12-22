@@ -7,10 +7,16 @@ const built = Boolean(process.env.E2E_BUILD);
 
 export default defineConfig({
 	testDir: "e2e",
-	timeout: 30_000,
-	fullyParallel: false,
-	// One at a time: the software renderer can't run two fights at test speed at once.
+	// Generous, to stop a test that hangs, not to judge how fast the computer is: without a graphics card a frame can
+	// take a quarter of a second, and the fight runs several times slower than life.
+	timeout: 120_000,
+	expect: { timeout: 30_000 },
+	// (On GitHub's machines, shared with who knows what, one more go: a test that needed it is reported as flaky.)
+	retries: process.env.CI ? 1 : 0,
+	// One at a time: the software renderer can't run two fights at test speed at once. (Each test stands on its own,
+	// so that the suite can be split into parts of about the same length: `--shard`, on GitHub.)
 	workers: 1,
+	fullyParallel: true,
 	reporter: "list",
 	use: {
 		baseURL: `http://localhost:${port}`,
@@ -21,6 +27,8 @@ export default defineConfig({
 			name: "chromium",
 			use: {
 				...devices["Desktop Chrome"],
+				// A quarter of the pixels: the page is laid out the same, and is drawn in half the time or less.
+				deviceScaleFactor: 0.5,
 				launchOptions: {
 					args: ["--enable-unsafe-swiftshader", "--use-angle=swiftshader"],
 				},

@@ -366,6 +366,8 @@ export const THROW = {
 	/** Frames of the throw, and the one it leaves the hands on. */
 	throwFrames: 22,
 	release: 10,
+	/** It's thrown a little ahead of someone on the move: where they'd be by then, but no further than this (metres). */
+	lead: 0.9,
 	/** A throw stays dangerous until it slows to this, or this many frames pass. */
 	deadlySpeed: 4,
 	deadlyFrames: 150,
@@ -373,6 +375,24 @@ export const THROW = {
 	speedFactor: [0.6, 1.3] as const,
 	/** Light things stagger (frames); heavy ones knock down. */
 	stagger: 24,
+	/** It hits once it's this near their body (metres): touching. */
+	touch: 0.01,
+	/**
+	 * What it does after, by its weight against theirs: someone standing up to one counts as `stand` kg
+	 * (`braced` times that behind a guard). Something weightless would spring back off them with `bounce` of its
+	 * speed and a `hop` (m/s); something endlessly heavy would go on with `roll` of it. So a crate comes back, a
+	 * barrier stops dead, and a car rolls on after them, turning over at `spin` of what it was. They're sent off
+	 * ahead of it: at `off` times its speed, and `up` (m/s), by the same weight, and never more slowly than `least`.
+	 */
+	stand: 800,
+	braced: 4,
+	bounce: 0.25,
+	roll: 0.7,
+	hop: 2.5,
+	spin: 0.4,
+	off: 1.3,
+	up: [5, 7] as const,
+	least: 6,
 	/**
 	 * A bystander is held by the neck, in one hand: the hand is this far ahead of the fighter and this
 	 * high (metres, for a fighter of standard size), and `at` is how far up a bystander their neck is.

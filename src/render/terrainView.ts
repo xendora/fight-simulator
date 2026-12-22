@@ -11,6 +11,7 @@ import { plainMaterial, plainSheet } from "./plain";
 import { crackMaterial, groundCracks, streetMaterial } from "./street";
 import { streetColours } from "./streetPaint";
 import { damageTexture } from "./tileDamage";
+import { changed } from "./uploads";
 
 /** Cracked patches laid over craters at once (the oldest is taken up for the next; the hole itself stays). */
 const MAX_CRACKS = 56;
@@ -21,6 +22,8 @@ const SPOKES = 18;
 const SAMPLES = 192;
 /** What broken ground looks like against the paving round it (the paving's colour is multiplied by this). */
 const DIRT = new THREE.Color(0x5a4c40);
+/** How dark a blast's soot leaves the ground where the street's shader doesn't draw it (a share of its colour). */
+const SOOTY = 0.12;
 
 interface Crack {
 	mesh: THREE.Mesh;
@@ -82,7 +85,6 @@ export class TerrainView {
 		this.normal = geo.getAttribute("normal") as THREE.BufferAttribute;
 		this.color = new THREE.BufferAttribute(new Float32Array(this.position.count * 3).fill(1), 3);
 		geo.setAttribute("color", this.color);
-		for (const a of [this.position, this.normal, this.color]) a.setUsage(THREE.DynamicDrawUsage);
 		// (In the gritty look the street's material reads the vertex colours itself, for how broken the ground is.)
 		const sheet = city.open ? plainSheet(city) : this.lit ? streetColours(city) : groundTexture(city);
 		const material = city.open
@@ -101,7 +103,7 @@ export class TerrainView {
 		if (this.lit && !city.open) {
 			const data = (damageTexture().image as { data: Uint8Array }).data;
 			this.paving = new PavingDamage(new Paving(city), terrain, data, footprints(city.structures));
-			this.pieces = new PavingPieces(this.paving);
+			this.pieces = new PavingPieces(this.paving, terrain);
 			this.group.add(this.pieces.group);
 		}
 
@@ -132,12 +134,10 @@ export class TerrainView {
 		for (let i = 0; i < MAX_CRACKS; i++) {
 			const g = new THREE.BufferGeometry();
 			const position = new THREE.BufferAttribute(new Float32Array((1 + RINGS * SPOKES) * 3), 3);
-			position.setUsage(THREE.DynamicDrawUsage);
 			g.setAttribute("position", position);
 			let normal: THREE.BufferAttribute | null = null;
 			if (this.lit) {
 				normal = new THREE.BufferAttribute(new Float32Array((1 + RINGS * SPOKES) * 3), 3);
-				normal.setUsage(THREE.DynamicDrawUsage);
 				g.setAttribute("normal", normal);
 			}
 			g.setAttribute("uv", new THREE.BufferAttribute(new Float32Array(uv), 2));
@@ -153,7 +153,8 @@ export class TerrainView {
 
 	/**
 	 * What the ground at a spot is, as a colour: asphalt, paving or a
-	 * pavement, and darker toward bare earth where it's been broken.
+	 * pavement, darker toward bare earth where it's been broken, and black
+	 * where something has blown up.
 	 */
 	colorAt(x: number, z: number, out: THREE.Color): THREE.Color {
 		const at = (v: number) =>
@@ -170,7 +171,7 @@ export class TerrainView {
 		const i = Math.max(0, Math.min(n, Math.round(((x + t.half) / (2 * t.half)) * n)));
 		const j = Math.max(0, Math.min(n, Math.round(((z + t.half) / (2 * t.half)) * n)));
 		const dark = t.scorch[j * (n + 1) + i] as number;
-		return out.lerp(DIRT, dark * 0.6);
+		return out.lerp(DIRT, dark * 0.6).multiplyScalar(1 - (1 - SOOTY) * t.sootAt(x, z));
 	}
 
 	/** Show the cracked patches (or put them away): for warming up. */
@@ -259,7 +260,9 @@ export class TerrainView {
 		const h = t.heights;
 		const at = (i: number, j: number) =>
 			h[Math.max(0, Math.min(t.n, j)) * row + Math.max(0, Math.min(t.n, i))] as number;
-		for (let j = Math.max(0, j0 - 1); j <= Math.min(t.n, j1 + 1); j++) {
+		const from = Math.max(0, j0 - 1);
+		const to = Math.min(t.n, j1 + 1);
+		for (let j = from; j <= to; j++) {
 			for (let i = Math.max(0, i0 - 1); i <= Math.min(t.n, i1 + 1); i++) {
 				const k = j * row + i;
 				pos[k * 3 + 1] = h[k] as number;
@@ -273,14 +276,17 @@ export class TerrainView {
 				// (Where the street breaks stone by stone, bare earth only shows where they're gone.)
 				const dark =
 					(t.scorch[k] as number) * (this.paving ? this.bare(-t.half + i * t.cell, -t.half + j * t.cell) : 1);
-				col[k * 3] = 1 + (DIRT.r - 1) * dark;
-				col[k * 3 + 1] = 1 + (DIRT.g - 1) * dark;
-				col[k * 3 + 2] = 1 + (DIRT.b - 1) * dark;
+				const soot = t.soot[k] as number;
+				// (The paved street's shader reads how bare the ground is from the red, and how burnt from the green;
+				// anywhere else these are simply its colour.)
+				const left = this.paving ? 1 : 1 - (1 - SOOTY) * soot;
+				col[k * 3] = (1 + (DIRT.r - 1) * dark) * left;
+				col[k * 3 + 1] = this.paving ? 1 - soot : (1 + (DIRT.g - 1) * dark) * left;
+				col[k * 3 + 2] = (1 + (DIRT.b - 1) * dark) * left;
 			}
 		}
-		this.position.needsUpdate = true;
-		this.normal.needsUpdate = true;
-		this.color.needsUpdate = true;
+		// (Only the rows that changed are sent to the graphics card: whole, it's 2 MB.)
+		for (const a of [this.position, this.normal, this.color]) changed(a, from * row, (to - from + 1) * row);
 	}
 
 	/**

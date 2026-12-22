@@ -10,6 +10,7 @@ import type { SimEvent } from "../src/sim/events";
 import { farWall } from "../src/sim/grab";
 import { Button, type InputFrame, makeInput, NEUTRAL } from "../src/sim/input";
 import { type Rules, Sim } from "../src/sim/sim";
+import { WHOLE_ROUNDS } from "./support/limits";
 
 const sims: Sim[] = [];
 afterEach(() => {
@@ -207,28 +208,35 @@ describe("the super hurl", () => {
 });
 
 describe("who uses the super hurl", () => {
-	it("the practice dummy goes for it, wherever it's there to be had", async () => {
-		let hurls = 0;
-		for (const seed of [1, 2, 3, 4, 5, 6, 7, 8]) {
-			const sim = await Sim.create({ arena: cityArena(), seed, rules: { freeSuper: true } });
-			sims.push(sim);
-			const dummies = [new TrainingDummy(seed * 7), new TrainingDummy(seed * 13)];
-			for (const d of dummies) d.mode = "attack";
-			for (let t = 0; t < 60 * 40; t++) {
-				const [a, b] = sim.fighters;
-				const props = sim.props ?? undefined;
-				sim.step([(dummies[0] as TrainingDummy).think(a, b, props), (dummies[1] as TrainingDummy).think(b, a, props)]);
-				// (Its opponent, another dummy, often breaks free of the swing: the scripted cases in
-				// clipping.test.ts are what see the whole of the move through.)
-				hurls += of(sim.drainEvents(), "finish").filter((e) => e.finish === "superHurl").length;
-				for (const f of sim.fighters) {
-					if (f.koed) continue;
-					f.hp = f.def.maxHp;
+	it(
+		"the practice dummy goes for it, wherever it's there to be had",
+		async () => {
+			let hurls = 0;
+			for (const seed of [1, 2, 3, 4, 5, 6, 7, 8]) {
+				const sim = await Sim.create({ arena: cityArena(), seed, rules: { freeSuper: true } });
+				sims.push(sim);
+				const dummies = [new TrainingDummy(seed * 7), new TrainingDummy(seed * 13)];
+				for (const d of dummies) d.mode = "attack";
+				for (let t = 0; t < 60 * 40; t++) {
+					const [a, b] = sim.fighters;
+					const props = sim.props ?? undefined;
+					sim.step([
+						(dummies[0] as TrainingDummy).think(a, b, props),
+						(dummies[1] as TrainingDummy).think(b, a, props),
+					]);
+					// (Its opponent, another dummy, often breaks free of the swing: the scripted cases in
+					// clipping.moves.test.ts are what see the whole of the move through.)
+					hurls += of(sim.drainEvents(), "finish").filter((e) => e.finish === "superHurl").length;
+					for (const f of sim.fighters) {
+						if (f.koed) continue;
+						f.hp = f.def.maxHp;
+					}
 				}
 			}
-		}
-		expect(hurls).toBeGreaterThan(0);
-	}, 30_000);
+			expect(hurls).toBeGreaterThan(0);
+		},
+		WHOLE_ROUNDS,
+	);
 
 	it("the AI does, once its meter is full: its next grab is the one", async () => {
 		const arena = cityArena();

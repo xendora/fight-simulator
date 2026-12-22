@@ -271,8 +271,8 @@ export function beyondMaterial(): THREE.MeshStandardNodeMaterial {
 		const shapeWorld = vec2(mix(tA, tB, alongZ), mix(tB, tA, alongZ)).mul(float(1).sub(joint));
 		const tilt = grain.mul(float(1).sub(joint.mul(0.4)));
 		const N = normalWorld;
-		// (The grain's tile runs its v down z, as the street's does.)
-		const bent = vec3(N.x.add(tilt.x).add(shapeWorld.x), N.y, N.z.sub(tilt.y).add(shapeWorld.y));
+		// (The grain's tile runs its u along x and its v along z, as the street's does.)
+		const bent = vec3(N.x.add(tilt.x).add(shapeWorld.x), N.y, N.z.add(tilt.y).add(shapeWorld.y));
 		const normal = cameraViewMatrix.mul(vec4(bent, 0)).xyz.normalize();
 		return { colour, rough, normal, ao, wet: detail.w.sub(0.5).mul(0.08).add(joint.mul(0.12)) };
 	};

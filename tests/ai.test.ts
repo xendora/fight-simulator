@@ -1,16 +1,15 @@
 import { afterEach, describe, expect, it } from "vitest";
-import { type MatchResult, spar } from "../spar/sparring";
+import { spar } from "../spar/sparring";
 import { AI_LEVELS, DIFFICULTIES } from "../src/content/ai";
 import { testArena } from "../src/content/arena";
-import { cityArena, startFor } from "../src/content/city";
-import { type FighterDef, heroes } from "../src/content/fighters";
+import { cityArena } from "../src/content/city";
+import { heroes } from "../src/content/fighters";
 import { MOVES, type MoveId } from "../src/content/moves";
-import { MATCH } from "../src/match";
 import { FighterAI } from "../src/sim/ai/fighterAI";
 import { Hands } from "../src/sim/ai/hands";
 import { TrainingDummy } from "../src/sim/ai/trainingDummy";
-import { createFighter, type FighterState, setAction } from "../src/sim/fighter";
-import { Button, type InputFrame, makeInput, NEUTRAL } from "../src/sim/input";
+import { createFighter, setAction } from "../src/sim/fighter";
+import { Button, NEUTRAL } from "../src/sim/input";
 import type { Props } from "../src/sim/props";
 import { Rng } from "../src/sim/rng";
 import { Sim } from "../src/sim/sim";
@@ -20,6 +19,10 @@ afterEach(() => {
 	for (const s of sims.splice(0)) s.dispose();
 });
 
+/**
+ * The opponent, a moment at a time. The tests that need it to fight whole rounds take far longer, so each kind has a
+ * file of its own and they run side by side: `ai.buttons.test.ts`, `ai.dash.test.ts` and `ai.fights.test.ts`.
+ */
 describe("the AI opponent", () => {
 	it("can't react faster than its reaction time", () => {
 		const [kestrel, basalt] = heroes();
@@ -91,39 +94,6 @@ describe("the AI opponent", () => {
 			if (level === "hard") expect(answered).toBeGreaterThan(15);
 		}
 	});
-
-	it("dashes in at every level, with something that lands as it gets there, and still does everything else", async () => {
-		let everywhere = 0;
-		for (const level of DIFFICULTIES) {
-			const counts: Record<string, number> = {};
-			let ticks = 0;
-			let landed = 0;
-			for (let seed = 1; seed <= 8; seed++) {
-				const r = await spar({
-					seed,
-					levels: [level, level],
-					maxTicks: 60 * 60,
-					watch: (sim, events) => {
-						for (const e of events) {
-							if (e.type === "hit" && e.move in MOVES && sim.fighters[e.attacker].action.dashed) landed++;
-						}
-					},
-				});
-				ticks += r.ticks;
-				for (const [k, n] of Object.entries(r.counts)) counts[k] = (counts[k] ?? 0) + n;
-			}
-			// (Two to ten a minute: often, but it isn't the only way it comes in.)
-			const aMinute = (counts.dash ?? 0) / (ticks / 3600);
-			expect(aMinute, level).toBeGreaterThan(2);
-			expect(aMinute, level).toBeLessThan(13);
-			expect(landed, level).toBeGreaterThan(0);
-			everywhere += landed;
-			// (It once crowded out everything else it does from out of reach: nobody threw a thing in ten fights.)
-			expect(counts.propThrow ?? 0, level).toBeGreaterThan(0);
-		}
-		// (About one a fight, at any level; but eight fights at one of them can have as few as a couple.)
-		expect(everywhere).toBeGreaterThan(8);
-	}, 60_000);
 
 	it("tries to parry its way out of a string on a guess: it presses the same whatever really comes next", () => {
 		const [kestrel, basalt] = heroes();
@@ -239,109 +209,6 @@ describe("the AI opponent", () => {
 		expect(answered).toBeGreaterThan(40);
 	});
 
-	it("can't be beaten on normal by someone who only ever presses Punch; on easy it can", async () => {
-		// Not one of them looks at what it's doing, only where it is. (About as fast as people press: seven a second.)
-		const tap = (t: number) => t % 9 < 3;
-		const way = (me: Readonly<FighterState>, them: Readonly<FighterState>) => {
-			const x = them.pos.x - me.pos.x;
-			const z = them.pos.z - me.pos.z;
-			const d = Math.hypot(x, z) || 1;
-			return { x: x / d, z: z / d, d };
-		};
-		type Player = (me: Readonly<FighterState>, them: Readonly<FighterState>, t: number) => InputFrame;
-		const players: Record<string, Player> = {
-			"walks up and punches": (me, them, t) => {
-				const { x, z, d } = way(me, them);
-				return makeInput(d > 1.6 ? x : 0, d > 1.6 ? z : 0, d < 2.4 && tap(t) ? Button.Punch : 0);
-			},
-			"never lets go of forward": (me, them, t) => {
-				const { x, z, d } = way(me, them);
-				return makeInput(x, z, d < 3.2 && tap(t) ? Button.Punch : 0);
-			},
-			"dashes in and punches": (me, them, t) => {
-				const { x, z, d } = way(me, them);
-				if (d > 3.2) return makeInput(x, z, t % 24 < 4 ? Button.Dodge : tap(t) ? Button.Punch : 0);
-				return makeInput(0, 0, tap(t) ? Button.Punch : 0);
-			},
-		};
-		const wins = async (level: "easy" | "normal", rounds: number) => {
-			let won = 0;
-			let played = 0;
-			for (const play of Object.values(players)) {
-				for (let seed = 1; seed <= rounds; seed++) {
-					// (The AI as each hero in turn, and whoever presses Punch as the next.)
-					const all = heroes();
-					const playing = all[seed % all.length] as FighterDef;
-					const presser = all[(seed + 1) % all.length] as FighterDef;
-					const sim = await Sim.create({
-						seed,
-						arena: cityArena({ start: startFor(seed) }),
-						fighters: [presser, playing],
-						rules: { timeLimit: MATCH.roundSeconds * 60, damageScale: MATCH.damage },
-					});
-					const ai = new FighterAI(seed * 13 + 5, level, sim);
-					const [me, them] = sim.fighters;
-					while (sim.winner === null && !sim.timeUp) {
-						sim.step([play(me, them, sim.tick), ai.think(them, me, sim.props ?? undefined)]);
-						sim.drainEvents();
-					}
-					if (sim.winner === 0) won++;
-					played++;
-					sim.dispose();
-				}
-			}
-			return won / played;
-		};
-		// (Over hundreds of rounds each, between them it's 29% on normal, where it was once 80% and more, and 85% on easy.)
-		expect(await wins("normal", 16)).toBeLessThan(0.45);
-		expect(await wins("easy", 6)).toBeGreaterThan(0.6);
-	}, 120_000);
-
-	it("gets back into it: recovers from being knocked flying, the more often the better it is", async () => {
-		const share = async (level: "easy" | "hard") => {
-			let out = 0;
-			let down = 0;
-			for (let seed = 1; seed <= 6; seed++) {
-				const r = await spar({ seed, levels: [level, level], maxTicks: 60 * 60 });
-				out += r.counts.recover ?? 0;
-				down += r.counts.knockdown ?? 0;
-			}
-			return out / (out + down);
-		};
-		const easy = await share("easy");
-		const hard = await share("hard");
-		expect(easy).toBeGreaterThan(0.05);
-		expect(hard).toBeGreaterThan(easy + 0.2);
-	}, 60_000);
-
-	it("trades blows: parries, ducks and strikes that meet all come up, and the lead changes hands", async () => {
-		const counts: Record<string, number> = {};
-		let changes = 0;
-		let ticks = 0;
-		for (let seed = 1; seed <= 8; seed++) {
-			let last = -1;
-			const r = await spar({
-				seed,
-				levels: ["hard", "hard"],
-				maxTicks: 60 * 60,
-				watch: (_sim, events) => {
-					for (const e of events) {
-						if (e.type === "dodge" && e.duck) counts.duck = (counts.duck ?? 0) + 1;
-						if (e.type === "parry" && e.reeling) counts.turned = (counts.turned ?? 0) + 1;
-						if (e.type !== "hit" || e.damage <= 0) continue;
-						if (last >= 0 && last !== e.attacker) changes++;
-						last = e.attacker;
-					}
-				},
-			});
-			ticks += r.ticks;
-			for (const [k, n] of Object.entries(r.counts)) counts[k] = (counts[k] ?? 0) + n;
-		}
-		for (const k of ["parry", "turned", "duck", "clash"]) expect(counts[k] ?? 0, k).toBeGreaterThan(0);
-		// (Before any of this, it changed hands every six seconds or so.)
-		expect(ticks / 60 / changes).toBeLessThan(4.5);
-	}, 60_000);
-
 	it("learns that you block and grabs you more", async () => {
 		const arena = testArena();
 		arena.spawns = [
@@ -374,16 +241,6 @@ describe("the AI opponent", () => {
 		expect(grabs / (grabs + strikes)).toBeGreaterThan(0.15);
 	});
 
-	it("gets better with difficulty", async () => {
-		let hardWins = 0;
-		// (Hard beats easy about seven fights in eight: a dozen fights, so one unlucky seed doesn't decide it.)
-		for (let seed = 1; seed <= 12; seed++) {
-			const r = await spar({ seed, levels: ["hard", "easy"], maxTicks: 60 * 90 });
-			if (r.winner === 0) hardWins++;
-		}
-		expect(hardWins).toBeGreaterThanOrEqual(9);
-	}, 60_000);
-
 	it("gives up on something it can't get to (a fight never stalls against a wall)", async () => {
 		// In this fight the hard one once set off for a crate the far side of the hotel, through a
 		// hole in its wall, and stood pressed against the inside of it until the clock ran out.
@@ -399,19 +256,6 @@ describe("the AI opponent", () => {
 		expect(b.hpLeft).toEqual(a.hpLeft);
 		expect(b.counts).toEqual(a.counts);
 	});
-
-	it("uses the city: throws things, knocks you into them and through buildings", async () => {
-		const results: MatchResult[] = [];
-		for (let seed = 1; seed <= 10; seed++) results.push(await spar({ seed, maxTicks: 60 * 90 }));
-		const count = (k: string) => results.reduce((s, r) => s + (r.counts[k] ?? 0), 0);
-		expect(count("propThrow")).toBeGreaterThan(0);
-		// Bodies knocked into the boundary walls hard enough to crack them.
-		expect(count("wallCrack")).toBeGreaterThan(0);
-		// Bodies sent through building walls, most fights.
-		expect(count("smashThrough")).toBeGreaterThanOrEqual(5);
-		// And all the rest: strings, grabs, stomps, blocks and parries.
-		for (const k of ["attack", "grabbed", "stomp", "block", "parry"]) expect(count(k), k).toBeGreaterThan(0);
-	}, 60_000);
 });
 
 describe("the AI gets about", () => {
@@ -492,6 +336,80 @@ describe("the AI gets about", () => {
 	});
 });
 
+describe("the AI watches who it's fighting", () => {
+	it("doesn't punch on at someone who has gone: not once it can have seen that", async () => {
+		/** Blows thrown at nobody: from the moment it can have seen that they've gone, half-way through a string. */
+		const atNobody = async (letGo: number) => {
+			let blows = 0;
+			let strings = 0;
+			for (let seed = 1; seed <= 12; seed++) {
+				const arena = testArena();
+				arena.spawns = [
+					{ x: 0, y: 0, z: 1.3 },
+					{ x: 0, y: 0, z: 0 },
+				];
+				const sim = await Sim.create({ arena, seed });
+				sims.push(sim);
+				const [them, self] = sim.fighters;
+				const level = { ...AI_LEVELS.normal, comboFinish: 1, letGo };
+				const ai = new FighterAI(seed, level, sim);
+				let left = -1;
+				for (let t = 0; t < 60 * 5 && (left < 0 || t < left + 50); t++) {
+					sim.step([NEUTRAL, ai.think(self, them)]);
+					const threw = sim.drainEvents().some((e) => e.type === "attack" && e.who === 1);
+					// It's off on a string: they're away, all at once, to where only a dash would reach them.
+					if (left < 0 && threw && ai.doing === "plan" && self.action.runUp === undefined) {
+						left = t;
+						strings++;
+						them.pos.z = self.pos.z + (self.pos.z > 0 ? -9 : 9);
+						them.vel.x = them.vel.z = 0;
+						continue;
+					}
+					const far = Math.hypot(them.pos.x - self.pos.x, them.pos.z - self.pos.z) > 5;
+					if (left >= 0 && t > left + level.reaction[1] && threw && far && !self.action.dashed) blows++;
+				}
+			}
+			expect(strings).toBeGreaterThan(8);
+			return blows;
+		};
+		expect(await atNobody(1)).toBe(0);
+		// (And one that never lets go of a string does.)
+		expect(await atNobody(0)).toBeGreaterThan(8);
+	});
+
+	it("doesn't open by going for something to throw, more often than not, unless it's right there", async () => {
+		/** Out of so many fights, the ones it starts by picking up what's lying this far from it. */
+		const fetches = async (off: number) => {
+			let n = 0;
+			for (let seed = 1; seed <= 40; seed++) {
+				const arena = cityArena();
+				arena.structures = [];
+				arena.crowd = 0;
+				arena.spawns = [
+					{ x: 0, y: 0, z: 0 },
+					{ x: 0, y: 0, z: 8 },
+				];
+				arena.props = [{ kind: "crate", at: { x: off, z: 8 }, yaw: 0 }];
+				const sim = await Sim.create({ arena, seed });
+				sims.push(sim);
+				const [them, self] = sim.fighters;
+				const ai = new FighterAI(seed, "normal", sim);
+				for (let t = 0; t < 60 * 4; t++) {
+					sim.step([NEUTRAL, ai.think(self, them, sim.props ?? undefined)]);
+					const events = sim.drainEvents();
+					if (events.some((e) => e.type === "propLift")) n++;
+					if (events.some((e) => e.type === "propLift" || e.type === "attack" || e.type === "dash")) break;
+				}
+			}
+			return n;
+		};
+		const near = await fetches(1.6);
+		const far = await fetches(5);
+		expect(far).toBeLessThan(16);
+		expect(near).toBeGreaterThan(far * 1.5);
+	});
+});
+
 describe("the AI doesn't stand there", () => {
 	it("holding something with them on top of it: it's thrown at them, or if it would blow up, put down", () => {
 		const [kestrel, basalt] = heroes();
@@ -537,36 +455,4 @@ describe("the AI doesn't stand there", () => {
 			expect(done, `seed ${seed}`).toBeGreaterThanOrEqual(0);
 		}
 	});
-});
-
-describe("combat repetitions: how fights feel", () => {
-	it("nothing teleports, every hit lands visibly, and bodies stay out of each other", async () => {
-		const results: MatchResult[] = [];
-		// (Six fights: fewer, and one scrap up against a wall is too much of the sample. With four, any change
-		// to the city that sends a fight somewhere else could swing the rate of pops by a quarter.)
-		for (const seed of [1, 2, 3, 4, 5, 6]) {
-			results.push(await spar({ seed, maxTicks: 60 * 40, feel: true, endless: true }));
-		}
-		const minutes = results.reduce((s, r) => s + r.ticks, 0) / 3600;
-		const all = (k: "snaps" | "flatHits" | "overlaps" | "gaps" | "drops" | "pops") => results.flatMap((r) => r[k]);
-		const hits = results.reduce((s, r) => s + (r.counts.hit ?? 0) + (r.counts.block ?? 0), 0);
-		const show = (k: Parameters<typeof all>[0]) =>
-			all(k)
-				.slice(0, 5)
-				.map((m) => `${m.who}: ${m.what} (seed ${m.seed} tick ${m.tick})`);
-		// No teleports or instant turns.
-		expect(show("snaps")).toEqual([]);
-		// Every hit visibly rocks whoever it hits (a flurry's later blows, landing on someone
-		// already reeling from the first, can come close to the line).
-		expect(all("flatHits").length / hits, show("flatHits").join("\n")).toBeLessThan(0.03);
-		// Presses always turn into something (or are buffered until they can).
-		expect(show("drops").length, show("drops").join("\n")).toBeLessThan(4);
-		// Rarely, and only briefly, are two bodies drawn inside each other.
-		expect(all("overlaps").length / minutes).toBeLessThan(15);
-		// The striking hand or foot touches what it hits, nearly always. (The misses left are mostly
-		// on someone flying and tilted, whose drawn body is away from where an upright one would be.)
-		expect(all("gaps").length / hits).toBeLessThan(0.15);
-		// Body parts move smoothly; the few jumps left are fast swings (being swung by a leg).
-		expect(all("pops").filter((m) => !m.what.includes("legSmash")).length / minutes).toBeLessThan(40);
-	}, 60_000);
 });

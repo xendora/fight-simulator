@@ -175,9 +175,20 @@ export class DamageNumbers {
 		for (let i = 0; i < 2; i++) this.word("POW!", at, "#e8312b");
 	}
 
+	/** How many numbers are up (not counting the comic look's words). */
+	get count(): number {
+		return this.items.filter((n) => !n.card.word).length;
+	}
+
 	clear(): void {
 		for (const n of this.items) this.remove(n);
 		this.items = [];
+	}
+
+	/** Put away whatever numbers are up, but not the comic look's words. */
+	clearNumbers(): void {
+		for (const n of this.items) if (!n.card.word) this.remove(n);
+		this.items = this.items.filter((n) => n.card.word);
 	}
 
 	private remove(n: Floating): void {

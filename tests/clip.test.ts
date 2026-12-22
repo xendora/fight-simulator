@@ -117,7 +117,7 @@ describe("a round built again from where it started", () => {
 		const twin = await replayed(start, log, ko);
 		expect(twin.tick).toBe(ko.tick + 1);
 		expect(twin.hash()).toBe(ko.hash);
-	}, 60_000);
+	});
 
 	it("does in survival too, with the player going in hurt and the shades about", async () => {
 		const start = survivalRound(6, 0.45);
@@ -134,7 +134,7 @@ describe("a round built again from where it started", () => {
 		expect(twin.hash()).toBe(ko.hash);
 		// (What they went in with is part of it: all of it, and it isn't the same fight.)
 		await expect(replayed({ ...start, health: null }, log, ko)).rejects.toThrow(UNREPLAYED);
-	}, 60_000);
+	});
 
 	it("stops if the knockout doesn't come as it was played", async () => {
 		const start = matchRound(12, 2);
@@ -146,7 +146,7 @@ describe("a round built again from where it started", () => {
 		// Not from there: the round started somewhere else.
 		const elsewhere = { ...start, start: (start.start + 1) % STARTS.length };
 		await expect(replayed(elsewhere, log, ko)).rejects.toThrow(UNREPLAYED);
-	}, 60_000);
+	});
 });
 
 /** A clip's clock fed a fight that's knocked out on tick `ko` (and, with `heavy`, has a heavy blow land on that tick): each frame, and its last tick. */

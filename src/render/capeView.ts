@@ -5,6 +5,7 @@ import type { Emblem } from "../content/fighters";
 import { asFighter, bodyMaterial, bodyRim } from "./heroRig";
 import { paintCape, plainSpec, SUIT_CUTS, type SuitSpec, shade, suitMaterial } from "./heroSuit";
 import { look, muted } from "./look";
+import { big } from "./shadows";
 
 /**
  * A cape, drawn: one sheet of cloth whose corners follow the simulated
@@ -78,7 +79,7 @@ export class CapeView {
 			outer = bodyMaterial(color, { side: THREE.FrontSide });
 			inner = bodyMaterial(lining, { side: THREE.BackSide });
 		}
-		this.mesh = new THREE.Mesh(geo, asFighter(outer));
+		this.mesh = big(new THREE.Mesh(geo, asFighter(outer)));
 		this.mesh.name = "cape";
 		this.mesh.castShadow = true;
 		this.mesh.frustumCulled = false;

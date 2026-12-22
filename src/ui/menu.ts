@@ -29,8 +29,10 @@ import {
 	dailyScreen,
 	ladderScreen,
 	offeredTrials,
+	panel,
 	recordsScreen,
 	resultExtras,
+	said,
 	suitPicker,
 	survivalScreen,
 	titleGreeting,
@@ -62,14 +64,28 @@ const remember = (key: string, value: string) => writeSetting(browserStore(), ke
 /** Seconds a held direction on a gamepad waits before it repeats, and between repeats. */
 const PAD_REPEAT = { first: 0.4, next: 0.14 };
 
+/** How long a screen that comes up by itself, over a fight, answers to nothing but the mouse (ms). */
+const SETTLE = 500;
+
+/** Reading a long screen with up and down: how much of what's in view goes by at a press, and how little (px) is no more. */
+const READ = { step: 1 / 3, end: 12 };
+
 const hex = (c: number) => `#${c.toString(16).padStart(6, "0")}`;
 
-/** A level to set (the sound's, the music's): quieter, how loud now, louder. */
-function volume(label: string, which: string, level: number): string {
+/** The settings that are a level (0 to 1), each with a slider in Options, and what less and more of it are called. */
+const LEVELS = {
+	sound: { label: "Sound", key: "soundVolume", less: "quieter", more: "louder" },
+	music: { label: "Music", key: "musicVolume", less: "quieter", more: "louder" },
+	shake: { label: "Camera shake", key: "shake", less: "less", more: "more" },
+} as const;
+
+/** One of them: less, how much there is now, more. */
+function slider(which: keyof typeof LEVELS, level: number): string {
+	const { label, less, more } = LEVELS[which];
 	const pct = Math.round(level * 100);
 	const step = (way: number, sign: string, word: string) =>
-		`<button data-do="vol" data-arg="${which}:${way}" data-row="${which}" aria-label="${label} ${word}">${sign}</button>`;
-	return `<div class="volume"><span>${label}</span>${step(-1, "−", "quieter")}<i class="meter" role="meter" aria-label="${label}" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${pct}"><b style="width:${pct}%"></b></i>${step(1, "+", "louder")}<span class="num">${pct === 0 ? "off" : `${pct}%`}</span></div>`;
+		`<button data-do="slide" data-arg="${which}:${way}" data-row="${which}" aria-label="${label} ${word}">${sign}</button>`;
+	return `<div class="volume"><span>${label}</span>${step(-1, "−", less)}<i class="meter" role="meter" aria-label="${label}" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${pct}"><b style="width:${pct}%"></b></i>${step(1, "+", more)}<span class="num">${pct === 0 ? "off" : `${pct}%`}</span></div>`;
 }
 
 /** A touch screen and nothing else to play with: no keyboard (no fine pointer to go with one) and no gamepad. */
@@ -86,7 +102,7 @@ function touchOnly(): boolean {
 const BLURB: Record<string, { line: string; speed: number; power: number; health: number }> = {
 	Kestrel: { line: "Fast and light. Gets in first, and gets out again.", speed: 5, power: 3, health: 3 },
 	Basalt: { line: "Hits harder, takes more, and can pick up a van.", speed: 3, power: 4, health: 4 },
-	Vesper: { line: "The longest reach: hits you from where you can't hit back.", speed: 4, power: 3, health: 3 },
+	Vesper: { line: "The tallest: a little more reach on every blow.", speed: 4, power: 3, health: 3 },
 };
 
 const LEVEL_NOTE: Record<Difficulty, string> = {
@@ -96,7 +112,7 @@ const LEVEL_NOTE: Record<Difficulty, string> = {
 };
 
 /** The keyboard's controls, with the keys as they're set now (see `KEYS`). */
-function controls(): [string, string][] {
+export function controls(): [string, string][] {
 	const [P, K, G, L, J, D, T, C, MV] = [
 		keyFor("Punch"),
 		keyFor("Kick"),
@@ -175,8 +191,15 @@ export class Menu {
 	/** The hero to meet in a plain match (null: the one after the player's in the list). */
 	private against: number | null = null;
 	private level: Difficulty = "normal";
-	/** Where "back" from the controls or the options goes. */
+	/** Where "back" from the controls or the options goes: the title, or a fight's pause menu. */
 	private backTo: Screen = "title";
+	/** Where the move list was opened from, to go back there ("none": over a fight, which waits for it, or was waiting). */
+	private movesFrom: Screen = "controls";
+	private wasPaused = false;
+	/** Until when a screen that came up by itself takes no key or gamepad button (`performance.now()`): see `SETTLE`. */
+	private deafUntil = 0;
+	/** With nothing but a touch screen, the way out of a fight: up whenever no menu is. */
+	private readonly pauseButton: HTMLElement | null;
 	/** The gamepad as last read: which way it was pushed, what was held, and when a held direction next repeats. */
 	private pad = { dir: "", buttons: 0, repeatAt: 0 };
 	private shownResult = false;
@@ -193,8 +216,11 @@ export class Menu {
 	keeper: Keeper | null = null;
 	/** The hero chosen for a climb up the ladder. */
 	private ladderHero = 0;
-	/** A word for the records screen (the save code copied, or not). */
+	/** A word on what a button on the records or the result did (copied, or not), and what's to be copied by hand. */
 	private note = "";
+	private byHand = "";
+	/** A word for the title screen: that the fight asked for couldn't be started. */
+	private titleNote = "";
 	/** Called to make a film of a scene (null: this browser can't), and to stop one being made. */
 	onFilm: ((scene: Scene) => void) | null = null;
 	onStopFilm: (() => void) | null = null;
@@ -217,6 +243,14 @@ export class Menu {
 		return Number.isInteger(n) && n >= 0 && n < this.app.fighterDefs.length ? n : 0;
 	}
 
+	/** Where a hero of this name is in the list. */
+	private placeOf(name: string): number {
+		return Math.max(
+			0,
+			this.app.fighterDefs.findIndex((d) => d.name === name),
+		);
+	}
+
 	constructor(
 		el: HTMLElement,
 		private readonly app: App,
@@ -224,10 +258,23 @@ export class Menu {
 		this.el = el;
 		this.level = app.settings.difficulty;
 		el.addEventListener("click", (e) => {
+			// (A button pressed by a key or the gamepad is a click with no count to it; the mouse's always has one.)
+			if (e.detail === 0 && this.settling) return;
 			const b = (e.target as HTMLElement).closest("button");
 			if (b?.dataset.do) this.act(b.dataset.do, b.dataset.arg);
 		});
 		window.addEventListener("keydown", (e) => this.key(e));
+		this.pauseButton = document.getElementById("touch-pause");
+		this.pauseButton?.addEventListener("click", () => this.escape());
+	}
+
+	/** The player's progress, now it's loaded: a match is chosen starting from the last one's hero, opponent and level. */
+	meet(keeper: Keeper): void {
+		this.keeper = keeper;
+		this.hero = this.app.playerHero;
+		this.ladderHero = this.hero;
+		this.against = this.app.foeHero;
+		this.level = keeper.level;
 	}
 
 	/** Is a menu up (so game keys should be left alone)? */
@@ -236,9 +283,16 @@ export class Menu {
 	}
 
 	show(screen: Screen): void {
+		// (The same screen again, with something on it changed: as far down it as it was. The move list has a new hero's.)
+		const kept = screen === this.screen && screen !== "moves" ? (this.body?.scrollTop ?? 0) : 0;
 		// (Gone from the keys, a key pressed isn't one being set.)
 		if (screen !== "keys") this.waiting = null;
+		if (screen !== "title") this.titleNote = "";
 		this.screen = screen;
+		this.deafUntil = 0;
+		// (What's pressed from here on is the menu's, or the fight's again.)
+		this.app.human.inMenu = screen !== "none";
+		if (this.pauseButton) this.pauseButton.hidden = screen !== "none" || !touchOnly();
 		this.el.hidden = screen === "none";
 		this.el.dataset.screen = screen;
 		this.el.innerHTML = this.html(screen);
@@ -246,7 +300,44 @@ export class Menu {
 		// (Opened at the top, whichever button has the focus: Back, at the foot of a long screen, had it scrolled
 		// to the bottom.)
 		first?.focus({ preventScroll: true });
-		for (const panel of this.el.querySelectorAll<HTMLElement>(".menu-panel")) panel.scrollTop = 0;
+		this.el.scrollTop = 0;
+		// (Its end fades out while there's more of it: how else would anyone know?)
+		const body = this.body;
+		if (!body) return;
+		body.scrollTop = kept;
+		const more = () => body.classList.toggle("more", this.unread(body, 1) > READ.end);
+		body.addEventListener("scroll", more, { passive: true });
+		more();
+	}
+
+	/** What the screen says, over the buttons at its foot: the part that scrolls (null: the title, which has no panel). */
+	private get body(): HTMLElement | null {
+		return this.el.querySelector(".menu-body");
+	}
+
+	/** How much more of it there is, up (-1) or down (1) from what's in view (px). */
+	private unread(body: HTMLElement, way: 1 | -1): number {
+		return way > 0 ? body.scrollHeight - body.clientHeight - body.scrollTop : body.scrollTop;
+	}
+
+	/**
+	 * A screen nobody asked for, over a fight they may still be pressing buttons in: for a moment it answers only to
+	 * the mouse, so a punch thrown as it comes up doesn't pick whatever is on it.
+	 */
+	private bringUp(screen: Screen): void {
+		this.show(screen);
+		this.deafUntil = performance.now() + SETTLE;
+	}
+
+	private get settling(): boolean {
+		return performance.now() < this.deafUntil;
+	}
+
+	/** The fight asked for couldn't be started: the title again, saying so. */
+	noStart(): void {
+		this.titleNote =
+			"That fight couldn't be started, so here's the title again. If it won't start next time, reload the page.";
+		this.show("title");
 	}
 
 	/** Called every frame: brings up the result when a match ends. */
@@ -255,16 +346,18 @@ export class Menu {
 		const m = this.app.match;
 		if (m?.phase === "matchOver" && !this.shownResult) {
 			this.shownResult = true;
-			// (A new result: nothing said yet of a clip of it.)
+			// (A new result: nothing said yet of a clip of it, or copied.)
+			this.note = "";
+			this.byHand = "";
 			this.clipNote = "";
 			this.clipWaiting = false;
-			this.show("result");
+			this.bringUp("result");
 		}
 		if (m?.phase !== "matchOver") this.shownResult = false;
 		// Every lesson done (or skipped): said so, and remembered, so the title stops putting the lessons first.
 		if (this.app.mode === "lesson" && this.app.lesson?.over && this.screen === "none") {
 			remember("fight.learned", "1");
-			this.show("learned");
+			this.bringUp("learned");
 		}
 		// A movie over: back to the list of them (over the end card's black).
 		const over = this.app.mode === "movie" && this.app.movie?.over === true;
@@ -299,8 +392,9 @@ export class Menu {
 			if (this.app.match?.phase === "matchOver") return;
 			this.app.settings.paused = true;
 			this.show("pause");
-		} else if (this.screen === "pause") this.act("resume");
-		else if (this.screen === "moves") this.act("controls");
+		} else if (this.settling) return;
+		else if (this.screen === "pause") this.act("resume");
+		else if (this.screen === "moves") this.act("closeMoves");
 		else if (this.screen === "keys") {
 			// (Waiting for a key: that's off, and nothing changes.)
 			if (this.waiting) this.act("rebind");
@@ -312,35 +406,114 @@ export class Menu {
 			this.act("title");
 	}
 
+	/** Whoever was playing isn't there (another window has the keyboard, or the gamepad has gone): the fight waits. */
+	away(): void {
+		if (!this.open && this.app.played) this.escape();
+	}
+
+	/**
+	 * M: the move list, from a fight (which waits meanwhile: it's a long read, and the opponent didn't stop for it),
+	 * the pause menu or the controls. Again, and it's away. Not in a movie, which has nobody playing.
+	 */
+	moveList(): void {
+		if (this.screen === "moves") this.act("closeMoves");
+		else if (this.screen === "pause" || this.screen === "controls") this.act("moves");
+		else if (!this.open && !["attract", "movie"].includes(this.app.mode) && this.app.match?.phase !== "matchOver")
+			this.act("moves");
+	}
+
 	private buttons(): HTMLButtonElement[] {
 		return [...this.el.querySelectorAll<HTMLButtonElement>("button:not([disabled])")];
 	}
 
 	/**
 	 * Move the choice: to the next row of buttons (up and down), or along this row (left and right). Buttons
-	 * side by side share a `data-row`; one with none is a row of its own. (Treating every such button as one
-	 * row, up and down went nowhere in a plain list: the title's own.)
+	 * side by side share a `data-row`; ones with none are a row where they've been laid out side by side (on a
+	 * short screen), and otherwise each a row of its own. Up and down also read a long screen: see `onward`.
 	 */
-	private step(by: number, sameRow: boolean): void {
+	private step(by: 1 | -1, sameRow: boolean): void {
 		const buttons = this.buttons();
-		if (buttons.length === 0) return;
 		const at = buttons.indexOf(document.activeElement as HTMLButtonElement);
-		if (at < 0) {
-			buttons[by > 0 ? 0 : buttons.length - 1]?.focus();
-			this.onSound?.("move");
+		if (at >= 0 && !sameRow && this.body) {
+			this.onward(buttons, at, by, this.body);
 			return;
 		}
-		const here = buttons[at]?.dataset.row ?? "";
-		const inRow = (b: HTMLButtonElement | undefined) => here !== "" && b?.dataset.row === here;
-		let i = at;
-		for (let n = 0; n < buttons.length; n++) {
-			i = (i + by + buttons.length) % buttons.length;
-			if (inRow(buttons[i]) === sameRow) break;
-		}
-		// (Along a row that has nothing else in it: nowhere to go.)
-		if (i === at || inRow(buttons[i]) !== sameRow) return;
-		buttons[i]?.focus();
+		this.choose(at < 0 ? buttons[by > 0 ? 0 : buttons.length - 1] : this.nextTo(buttons, at, by, sameRow, true));
+	}
+
+	/** Choose this one (if there is one): it's brought into view. */
+	private choose(b: HTMLButtonElement | undefined): void {
+		if (!b) return;
+		b.focus();
 		this.onSound?.("move");
+	}
+
+	/** The next button that way in the same row as the one at `at`, or else in another; `round`: past the end, from the start. */
+	private nextTo(
+		buttons: readonly HTMLButtonElement[],
+		at: number,
+		by: 1 | -1,
+		sameRow: boolean,
+		round: boolean,
+	): HTMLButtonElement | undefined {
+		const here = buttons[at] as HTMLButtonElement;
+		const inRow = (b: HTMLButtonElement) => {
+			if (here.dataset.row || b.dataset.row) return here.dataset.row === b.dataset.row;
+			const [p, q] = [here.getBoundingClientRect(), b.getBoundingClientRect()];
+			return Math.abs(p.top - q.top) < p.height / 2;
+		};
+		for (let n = 1; n < buttons.length; n++) {
+			const i = at + by * n;
+			if (!round && (i < 0 || i >= buttons.length)) return undefined;
+			const b = buttons[(i + buttons.length) % buttons.length];
+			if (b && inRow(b) === sameRow) return b;
+		}
+		return undefined;
+	}
+
+	/**
+	 * Up or down on a screen with a panel. To the next row of buttons, if that's in view or nearly; but where it's
+	 * further on, or there's only the rest of the text that way, a step of reading instead, till there's no more to
+	 * read. So all of a long screen can be read and every button got to with keys or a gamepad, and whatever is chosen
+	 * is always in view: read away from it, and the choice goes to the foot, which never moves. (Controls once opened
+	 * with Back chosen, out of sight below, and nothing could bring it or the middle of the list into view.)
+	 */
+	private onward(buttons: readonly HTMLButtonElement[], at: number, by: 1 | -1, body: HTMLElement): void {
+		const here = buttons[at] as HTMLButtonElement;
+		const view = body.getBoundingClientRect();
+		const page = view.height * READ.step;
+		const foot = buttons.find((b) => !body.contains(b));
+		const more = this.unread(body, by) > READ.end;
+		/** How far out of view a button is, that way (px; not at all if it's 0 or less). */
+		const beyond = (b: HTMLButtonElement) => {
+			const r = b.getBoundingClientRect();
+			return by > 0 ? r.bottom - view.bottom : view.top - r.top;
+		};
+		const read = (then = here) => {
+			body.scrollTop += by * page;
+			const r = then.getBoundingClientRect();
+			const seen = !body.contains(then) || (r.top >= view.top && r.bottom <= view.bottom);
+			if (seen && then === here) this.onSound?.("move");
+			else this.choose(seen ? then : foot);
+		};
+		const next = this.nextTo(buttons, at, by, false, false);
+		if (next && body.contains(next)) {
+			if (beyond(next) <= page) this.choose(next);
+			else read();
+			return;
+		}
+		if (next && !body.contains(here)) this.choose(next);
+		else if (next) {
+			// (Off the last of the screen's own buttons, to the foot: with what's written under them.)
+			if (more) read(next);
+			else this.choose(next);
+		} else {
+			// Nothing further that way but what's left to read, or, down from the foot, buttons not yet come to.
+			const coming = by > 0 && buttons.find((b) => body.contains(b) && beyond(b) > 0);
+			if (coming && beyond(coming) <= page) this.choose(coming);
+			else if (more) read();
+			else this.choose(this.nextTo(buttons, at, by, false, true));
+		}
 	}
 
 	/** Press the chosen button. */
@@ -350,7 +523,7 @@ export class Menu {
 	}
 
 	private key(e: KeyboardEvent): void {
-		if (!this.open || e.ctrlKey || e.metaKey || e.altKey) return;
+		if (!this.open || this.settling || e.ctrlKey || e.metaKey || e.altKey) return;
 		if (this.waiting && e.code !== "Escape") {
 			e.preventDefault();
 			this.takeKey(this.waiting, e.code);
@@ -412,15 +585,37 @@ export class Menu {
 			this.escape();
 			return;
 		}
-		if (!this.open) return;
+		if (!this.open || this.settling) return;
 		if (move) this.step(dir === "down" || dir === "right" ? 1 : -1, dir === "left" || dir === "right");
 		if (fresh & 1) this.press();
 		else if (fresh & 2) this.escape();
 	}
 
+	/**
+	 * Copy something, and say so once the browser has (it can refuse, and takes a moment to say). If it won't, the
+	 * thing itself is shown, to be copied by hand. `button` is the one that was pressed, which keeps the focus.
+	 */
+	private copy(text: string | null | undefined, button: string): void {
+		if (!text) return;
+		const screen = this.screen;
+		const say = (note: string, byHand = "") => {
+			if (this.screen !== screen) return;
+			this.note = note;
+			this.byHand = byHand;
+			this.show(screen);
+			const at = byHand ? "textarea" : `button[data-do="${button}"]`;
+			this.el.querySelector<HTMLElement>(at)?.focus();
+			this.el.querySelector("textarea")?.select();
+		};
+		const copied = navigator.clipboard?.writeText(text);
+		const wont = () => say("This browser won't copy it for you. Here it is, to copy by hand:", text);
+		if (copied) copied.then(() => say("Copied."), wont);
+		else wont();
+	}
+
 	private act(what: string, arg?: string): void {
 		const app = this.app;
-		this.onSound?.(what === "back" || what === "title" ? "back" : "pick");
+		this.onSound?.(what === "back" || what === "title" || what === "closeMoves" ? "back" : "pick");
 		switch (what) {
 			case "select":
 				this.show("select");
@@ -459,6 +654,7 @@ export class Menu {
 			case "challenges":
 			case "records":
 				this.note = "";
+				this.byHand = "";
 				this.show(what);
 				break;
 			case "playDaily":
@@ -526,21 +722,15 @@ export class Menu {
 					this.el.querySelector<HTMLButtonElement>(`button[data-do="suit"][data-arg="${arg}"]`)?.focus();
 				}
 				break;
-			case "share": {
-				const line = this.keeper?.last?.day?.share;
-				if (line) void navigator.clipboard?.writeText(line).catch(() => undefined);
+			case "share":
+				this.copy(this.keeper?.last?.day?.share, what);
 				break;
-			}
-			case "copyCode": {
-				if (!this.keeper) break;
-				const code = exportCode(this.keeper.profile);
-				const copied = navigator.clipboard?.writeText(code);
-				this.note = "Copied.";
-				if (!copied) this.note = "Couldn't copy it here.";
-				void copied?.catch(() => undefined);
-				this.show("records");
+			case "copyCode":
+				if (this.keeper) this.copy(exportCode(this.keeper.profile), what);
 				break;
-			}
+			case "copyUnread":
+				this.copy(this.keeper?.unreadText, what);
+				break;
 			case "loadCode": {
 				if (!this.keeper) break;
 				const code = window.prompt("Paste a save code:");
@@ -548,6 +738,7 @@ export class Menu {
 				const p = importCode(code);
 				if (p) this.keeper.replace(p);
 				this.note = p ? "Loaded." : "That isn't a save code.";
+				this.byHand = "";
 				this.show("records");
 				break;
 			}
@@ -583,8 +774,9 @@ export class Menu {
 				break;
 			case "controls":
 			case "options":
-				// (Back from the move list is to the controls, which keep where they came from.)
-				if (this.screen !== "moves") this.backTo = this.screen;
+				// (Only the title and the pause menu lead here. Back to these from a screen further on, the keys or the
+				// move list, they keep where they came from: it once became that screen, and there was no way out.)
+				if (this.screen === "title" || this.screen === "pause") this.backTo = this.screen;
 				this.show(what);
 				break;
 			case "quality": {
@@ -646,8 +838,16 @@ export class Menu {
 				this.el.querySelector<HTMLButtonElement>('button[data-do="resetKeys"]')?.focus();
 				break;
 			case "moves":
-				this.movesHero = app.playerHero;
+				// (Over a fight or its pause menu, the list of whoever player 1 is there; from the title, the hero last chosen.)
+				this.movesHero = app.mode === "attract" ? app.playerHero : this.placeOf(app.sim.fighters[0].def.name);
+				this.movesFrom = this.screen;
+				if (this.screen === "none") this.wasPaused = app.settings.paused;
+				app.settings.paused ||= this.screen === "none";
 				this.show("moves");
+				break;
+			case "closeMoves":
+				this.show(this.movesFrom);
+				if (this.movesFrom === "none") app.settings.paused = this.wasPaused;
 				break;
 			case "movesHero":
 				this.movesHero = this.heroAt(arg);
@@ -667,15 +867,15 @@ export class Menu {
 				this.show(this.screen);
 				this.el.querySelector<HTMLButtonElement>('button[data-do="camera"]')?.focus();
 				break;
-			case "vol": {
-				// A step of a tenth up or down, of the sound or the music.
+			case "slide": {
+				// A step of a tenth up or down.
 				const [which, way] = (arg ?? "").split(":");
-				const key = which === "music" ? "musicVolume" : "soundVolume";
+				const { key } = LEVELS[which as keyof typeof LEVELS];
 				const next = Math.round(Math.min(1, Math.max(0, app.settings[key] + Number(way) * 0.1)) * 10) / 10;
 				app.settings[key] = next;
 				remember(`fight.${key}`, String(next));
 				this.show(this.screen);
-				this.el.querySelector<HTMLButtonElement>(`button[data-do="vol"][data-arg="${arg}"]`)?.focus();
+				this.el.querySelector<HTMLButtonElement>(`button[data-do="slide"][data-arg="${arg}"]`)?.focus();
 				break;
 			}
 			case "flashes": {
@@ -714,11 +914,12 @@ export class Menu {
 			return `<tr><td class="keys">${scene.title}</td><td>${scene.tagline} · ${scene.beats.length} beats</td><td>${btn("Watch", "watch", { arg: scene.id, row: scene.id, first: i === 0 })}${film}</td></tr>`;
 		}).join("");
 		const note = this.movieNote ? `<p class="menu-note">${this.movieNote}</p>` : "";
-		return `<div class="menu-panel"><h2>Movies</h2>
+		return panel(
+			`<h2>Movies</h2>
 			<table>${rows}</table>
-			${note}
-			<p class="menu-note">A fight played to a script, shot by a director: the script's own shots where it gives them, the director's where it doesn't. Making a film plays it again frame by frame and saves it as an MP4 (1920 × 800, 30 frames a second, with its sound); it takes a few minutes.</p>
-			<nav class="row">${btn("Back", "title", { row: "go" })}</nav></div>`;
+			<p class="menu-note">A fight played to a script, shot by a director: the script's own shots where it gives them, the director's where it doesn't. Making a film plays it again frame by frame and saves it as an MP4 (1920 × 800, 30 frames a second, with its sound); it takes a few minutes.</p>`,
+			`${note}<nav class="row">${btn("Back", "title", { row: "go" })}</nav>`,
+		);
 	}
 
 	private html(screen: Screen): string {
@@ -730,13 +931,19 @@ export class Menu {
 			case "title": {
 				// (The lessons first for someone who hasn't been through them; after Training once they have.)
 				const learned = readSetting(browserStore(), "fight.learned") === "1";
-				const learn = btn("Learn to fight", "lesson", { first: !learned });
+				// (With only a touch screen, what there is to do is watch: that first, and why said over it.)
+				const touch = touchOnly();
+				const learn = btn("Learn to fight", "lesson", { first: !learned && !touch });
+				const films = btn("Movies", "movie", { first: touch });
+				const show = btn("Cinematic mode", "cinematic");
 				return `<div class="menu-title"><h1>FIGHT<br><span>SIMULATOR</span></h1>
+					${this.titleNote ? `<p class="menu-hint warn" role="alert">${this.titleNote}</p>` : ""}
+					${touch ? '<p class="menu-hint warn needs">This game is played with a keyboard or a gamepad. With only a touch screen you can watch it: the movies and cinematic mode.</p>' : ""}
 					${keeper ? titleGreeting(keeper) : ""}
-					<nav>${learned ? "" : learn}${keeper ? btn("Today's fight", "daily", { first: learned }) : ""}${btn("Fight", "select", { first: learned && !keeper })}${
+					<nav>${touch ? films + show : ""}${learned ? "" : learn}${keeper ? btn("Today's fight", "daily", { first: learned && !touch }) : ""}${btn("Fight", "select", { first: learned && !keeper && !touch })}${
 						keeper ? `${btn("Ladder", "ladder")}${btn("Survival", "survival")}${btn("Challenges", "challenges")}` : ""
-					}${btn("Training", "training")}${learned ? learn : ""}${btn("Cinematic mode", "cinematic")}${btn("Movies", "movie")}${keeper ? btn("Records", "records") : ""}${btn("Controls", "controls")}${btn("Options", "options")}</nav>
-					${touchOnly() ? '<p class="menu-hint warn">This game is played with a keyboard or a gamepad. With only a touch screen you can watch it: cinematic mode and the movies.</p>' : '<p class="menu-hint">W S or ↑ ↓ to choose · Enter or J to pick · or use a gamepad</p>'}</div>`;
+					}${btn("Training", "training")}${learned ? learn : ""}${touch ? "" : show + films}${keeper ? btn("Records", "records") : ""}${btn("Controls", "controls")}${btn("Options", "options")}</nav>
+					${touch ? "" : '<p class="menu-hint">W S or ↑ ↓ to choose · Enter or J to pick · or use a gamepad</p>'}</div>`;
 			}
 			case "select": {
 				const bar = (label: string, n: number) =>
@@ -760,52 +967,64 @@ export class Menu {
 						.map(({ def, i }) => btn(def.name, "against", { arg: String(i), on: i === foe, row: "against" }));
 					return `<h2>Against</h2><div class="levels against">${others.join("")}</div>`;
 				};
-				return `<div class="menu-panel"><h2>Choose your fighter</h2>
+				return panel(
+					`<h2>Choose your fighter</h2>
 					<div class="heroes">${app.fighterDefs.map(card).join("")}</div>
 					${keeper ? suitPicker(keeper, app.heroDef(this.hero), btn) : ""}
 					${against()}
 					<h2>Opponent</h2>
 					<div class="levels">${DIFFICULTIES.map((d) => btn(d, "level", { arg: d, on: d === this.level, row: "level" })).join("")}</div>
-					<p class="menu-note">${LEVEL_NOTE[this.level]} Best of ${MATCH.roundsToWin * 2 - 1} rounds, ${MATCH.roundSeconds} seconds each.</p>
-					<nav class="row">${btn("Fight!", "fight", { row: "go" })}${btn("Back", "title", { row: "go" })}</nav></div>`;
+					<p class="menu-note">${LEVEL_NOTE[this.level]} Best of ${MATCH.roundsToWin * 2 - 1} rounds, ${MATCH.roundSeconds} seconds each.</p>`,
+					`<nav class="row">${btn("Fight!", "fight", { row: "go" })}${btn("Back", "title", { row: "go" })}</nav>`,
+				);
 			}
 			case "controls":
-				return `<div class="menu-panel"><h2>Controls</h2>
+				return panel(
+					`<h2>Controls</h2>
 					<table>${controls()
 						.map(([k, v]) => `<tr><td class="keys">${k}</td><td>${v}</td></tr>`)
 						.join("")}</table>
 					<h2>Gamepad</h2>
 					<table>${PAD_CONTROLS.map(([k, v]) => `<tr><td class="keys">${k}</td><td>${v}</td></tr>`).join("")}</table>
-					<p class="menu-note">A strike beats a grab, a block beats a strike, a grab beats a block. Two or more hits in a row pay a combo bonus.</p>
-					<nav class="row">${btn("Back", "back", { first: true, row: "go" })}${btn("Full move list", "moves", { row: "go" })}${btn("Change keys", "keys", { row: "go" })}</nav></div>`;
+					<p class="menu-note">A block beats a strike. A grab beats a block, and a slower strike close up. A quick punch beats a grab. Two or more hits in a row pay a combo bonus.</p>`,
+					`<nav class="row">${btn("Back", "back", { first: true, row: "go" })}${btn("Full move list", "moves", { row: "go" })}${btn("Change keys", "keys", { row: "go" })}</nav>`,
+				);
 			case "keys": {
 				const rows = ACTIONS.map((a) => {
 					const waiting = this.waiting === a.action;
 					return `<tr${waiting ? ' class="waiting"' : ""}><td>${a.name}</td><td class="keys">${waiting ? "press a key…" : keyFor(a.action)}</td><td>${btn(waiting ? "Not now" : "Change", "rebind", { arg: a.action, row: a.action })}</td></tr>`;
 				}).join("");
 				const note = this.keysNote ? `<p class="menu-note keys-note">${this.keysNote}</p>` : "";
-				return `<div class="menu-panel narrow"><h2>Keys</h2>
-					<table class="keys-table">${rows}</table>${note}
-					<p class="menu-note">Choose one, then press the key you want for it. A key that something else had swaps with it. Esc pauses and M shows the move list, whatever else changes; the menus answer to the arrow keys and Enter as well. A gamepad's buttons stay as they are.</p>
-					<nav class="row">${btn("Back", "controls", { first: true, row: "go" })}${btn("Usual keys", "resetKeys", { row: "go" })}</nav></div>`;
+				return panel(
+					`<h2>Keys</h2>
+					<table class="keys-table">${rows}</table>
+					<p class="menu-note">Choose one, then press the key you want for it. A key that something else had swaps with it. Esc pauses and M shows the move list, whatever else changes; the menus answer to the arrow keys and Enter as well. A gamepad's buttons stay as they are.</p>`,
+					`${note}<nav class="row">${btn("Back", "controls", { first: true, row: "go" })}${btn("Usual keys", "resetKeys", { row: "go" })}</nav>`,
+					"narrow",
+				);
 			}
 			case "moves":
-				return `<div class="menu-panel"><div class="levels">${app.fighterDefs
-					.map((d, i) =>
-						btn(d.name, "movesHero", {
-							arg: String(i),
-							on: i === this.movesHero,
-							row: "hero",
-							first: i === this.movesHero,
-						}),
-					)
-					.join("")}</div>
-					<div class="menu-moves">${moveListHtml(app.heroDef(this.movesHero), false)}</div>
-					<nav class="row">${btn("Back", "controls", { row: "go" })}</nav></div>`;
+				// (All its buttons in the one row, so up and down are for reading.)
+				return panel(
+					`<div class="menu-moves">${moveListHtml(app.heroDef(this.movesHero))}</div>`,
+					`<nav class="row">${app.fighterDefs
+						.map((d, i) =>
+							btn(d.name, "movesHero", {
+								arg: String(i),
+								on: i === this.movesHero,
+								row: "go",
+								first: i === this.movesHero,
+							}),
+						)
+						.join(
+							"",
+						)}${btn(this.movesFrom === "none" ? "Back to the fight" : "Back", "closeMoves", { row: "go" })}</nav>`,
+				);
 			case "options": {
 				const q = app.settings.quality;
 				const graphics = q === "auto" ? `auto (${app.view.quality.name})` : q;
-				return `<div class="menu-panel narrow"><h2>Options</h2>
+				return panel(
+					`<h2>Options</h2>
 					<nav>${btn(`Graphics: ${graphics}`, "quality", { first: true })}${btn(
 						`Look: ${app.settings.look === "gritty" ? "gritty" : "comic book"}`,
 						"look",
@@ -813,9 +1032,11 @@ export class Menu {
 						`Camera: ${app.settings.camera === "chase" ? "behind you" : "side on"}`,
 						"camera",
 					)}${btn(`Impact flashes: ${app.settings.flashes ? "on" : "off"}`, "flashes")}</nav>
-					${volume("Sound", "sound", app.settings.soundVolume)}${volume("Music", "music", app.settings.musicVolume)}
-					<nav>${btn("Back", "back")}</nav>
-					<p class="menu-note">Graphics on auto starts high and steps down if this machine can't keep up. Lower settings draw fewer pixels, then drop shadows and outlines; the fight itself is the same. Changing the look restarts the game. The city light is the light your matches are fought in, by day, at sundown, at night or in the rain, from the next match on (each opponent on the ladder, in survival and in today's fight has their own). Brickwork lays brick walls brick by brick, to break a brick at a time and leave loose bricks about: it asks more of the machine, and changing it restarts the game too. The camera behind you keeps your fighter in view and forward is toward your opponent; side on frames both fighters. Impact flashes are the picture turning black and white (or the speed lines) on the heaviest blows, and its negative in a movie's duel, and the light blows throw on the ground late in a fight: turn them off if flashing pictures trouble you.</p></div>`;
+					${slider("shake", app.settings.shake)}${slider("sound", app.settings.soundVolume)}${slider("music", app.settings.musicVolume)}
+					<p class="menu-note">Graphics on auto finds, in the first few seconds, what this machine can keep up with, and remembers it. Lower settings draw fewer pixels, then plainer shadows and no outlines; the fight itself is the same. Changing the look restarts the game. The city light is the light your matches are fought in, by day, at sundown, at night or in the rain, from the next match on (each opponent on the ladder, in survival and in today's fight has their own). Brickwork lays brick walls brick by brick, to break a brick at a time and leave loose bricks about: it asks more of the machine, and changing it restarts the game too. The camera behind you keeps your fighter in view and forward is toward your opponent; side on frames both fighters. Impact flashes are the picture turning black and white (or the speed lines) on the heaviest blows, and its negative in a movie's duel, the light blows throw on the ground late in a fight, and the colours parting at the edges for the hardest: turn them off if flashing pictures trouble you. Camera shake is how much blows shake the camera and push it in: none at all, turned right down.</p>`,
+					`<nav class="row">${btn("Back", "back", { row: "go" })}</nav>`,
+					"narrow",
+				);
 			}
 			case "pause": {
 				const restart =
@@ -830,26 +1051,39 @@ export class Menu {
 									: app.mode === "match"
 										? btn("Restart fight", "rematch")
 										: "";
-				return `<div class="menu-panel narrow"><h2>Paused</h2>
-					<nav>${btn("Resume", "resume", { first: true })}${restart}${btn("Controls", "controls")}${btn("Options", "options")}${btn("Quit to title", "title")}</nav></div>`;
+				return panel(
+					`<h2>Paused</h2>
+					<nav>${btn("Resume", "resume", { first: true })}${restart}${app.mode === "movie" ? "" : btn("Move list", "moves")}${btn("Controls", "controls")}${btn("Options", "options")}${btn("Quit to title", "title")}</nav>`,
+					"",
+					"narrow",
+				);
 			}
 			case "movie":
 				return this.movieScreen(btn);
 			case "learned":
-				return `<div class="menu-panel narrow result won"><h1>${look().hud === "plain" ? "Ready" : "READY!"}</h1>
-					<p class="menu-note">That's every button. There's far more to find in the move list (M in a fight, or Controls here): strings of each hero's own, strikes in the air, off a run, off a wall, and against someone down.</p>
-					<nav>${btn("Fight the AI, easy", "learnedFight", { first: true })}${btn("Training", "training")}${btn("Title", "title")}</nav></div>`;
+				return panel(
+					`<h1>${look().hud === "plain" ? "Ready" : "READY!"}</h1>
+					<p class="menu-note">That's every button. There's far more to find in the move list (M in a fight, or Controls here): strings of each hero's own, strikes in the air, off a run, off a wall, and against someone down.</p>`,
+					`<nav>${btn("Fight the AI, easy", "learnedFight", { first: true })}${btn("Training", "training")}${btn("Title", "title")}</nav>`,
+					"narrow result won",
+				);
 			case "filming":
-				return `<div class="menu-panel narrow"><h2>Making a film</h2>
+				return panel(
+					`<h2>Making a film</h2>
 					<p class="menu-note">${this.filmingScene?.title ?? ""}: every frame drawn in turn and encoded. <span class="menu-progress-n">0%</span></p>
-					<div class="menu-progress"><i style="width:0%"></i></div>
-					<nav>${btn("Stop", "stopFilm", { first: true })}</nav></div>`;
+					<div class="menu-progress"><i style="width:0%"></i></div>`,
+					`<nav>${btn("Stop", "stopFilm", { first: true })}</nav>`,
+					"narrow",
+				);
 			case "clip": {
 				const [one, other] = app.sim.fighters.map((f) => f.def.name);
-				return `<div class="menu-panel narrow"><h2>Saving the knockout</h2>
+				return panel(
+					`<h2>Saving the knockout</h2>
 					<p class="menu-note">${one} v ${other}: the round played again, and its end filmed. <span class="menu-progress-n">0%</span></p>
-					<div class="menu-progress"><i style="width:0%"></i></div>
-					<nav>${btn("Stop", "stopFilm", { first: true })}</nav></div>`;
+					<div class="menu-progress"><i style="width:0%"></i></div>`,
+					`<nav>${btn("Stop", "stopFilm", { first: true })}</nav>`,
+					"narrow",
+				);
 			}
 			case "daily":
 				return keeper ? dailyScreen(keeper, btn) : "";
@@ -860,7 +1094,7 @@ export class Menu {
 			case "challenges":
 				return keeper ? challengesScreen(app, keeper, btn) : "";
 			case "records":
-				return keeper ? recordsScreen(app, keeper, btn, this.note) : "";
+				return keeper ? recordsScreen(app, keeper, btn, said(this.note, this.byHand)) : "";
 			case "result": {
 				const m = app.match;
 				if (!m) return "";
@@ -883,6 +1117,7 @@ export class Menu {
 						return `<tr><td class="keys">Round ${i + 1}</td><td>${who}${r.winner === null ? "" : ` · ${how}`}${r.perfect ? " · <b>perfect</b>" : ""}</td>${score}</tr>`;
 					})
 					.join("");
+				const noted = said(this.note, this.byHand);
 				const extras = keeper && !watching ? resultExtras(app, keeper, btn) : { body: "", nav: "" };
 				const against =
 					app.kind === "daily"
@@ -915,12 +1150,15 @@ export class Menu {
 							? `${btn("Share the clip", "clip", { arg: "share" })}${btn("Download it", "clip", { arg: "save" })}`
 							: btn("Save the knockout", "clip", { arg: "make" })
 						: "";
-				const said = this.clipNote ? `<p class="menu-note">${this.clipNote}</p>` : "";
-				return `<div class="menu-panel narrow result ${watching || m.winner === 0 ? "won" : m.winner === 1 ? "lost" : ""}"><h1>${head}</h1>
+				const clipped = this.clipNote ? `<p class="menu-note" role="status">${this.clipNote}</p>` : "";
+				return panel(
+					`<h1>${head}</h1>
 					<p class="menu-note">${names[0]} ${m.wins[0]} – ${m.wins[1]} ${names[1]} · ${watching ? "cinematic mode" : against}</p>
 					${extras.body}
-					<table>${rounds}</table>${said}
-					<nav>${go}${clip}${extras.nav}${change}${btn("Title", "title")}</nav></div>`;
+					<table>${rounds}</table>`,
+					`${noted}${clipped}<nav>${go}${clip}${extras.nav}${change}${btn("Title", "title")}</nav>`,
+					`narrow result ${watching || m.winner === 0 ? "won" : m.winner === 1 ? "lost" : ""}`,
+				);
 			}
 			default:
 				return "";

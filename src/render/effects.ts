@@ -9,8 +9,9 @@ import type { Vec3 } from "../sim/vec";
 import { DamageNumbers } from "./damageNumbers";
 import { markSize } from "./fightCamera";
 import { OVER_FIGHTERS } from "./heroRig";
-import { heft } from "./impact";
+import { heft, showWeight } from "./impact";
 import { look } from "./look";
+import { feltFrom, Shake } from "./shake";
 
 interface Burst {
 	root: THREE.Group;
@@ -960,16 +961,6 @@ const DRIVES = ["WHUMP!", "KA-THUD!", "SLAM!"];
 const CLASHES = ["CLASH!", "KRANG!", "KRAK!"];
 
 /**
- * How big a hit looks: its strength, but a clinch headbutt (it dazes) and a
- * Wall Drive (the run ending) are moments bigger than their damage says.
- */
-export function showWeight(move: string, strength: number): number {
-	if (move === "headbutt") return Math.max(strength, 0.8);
-	if (move === "drive") return Math.max(strength, 0.75);
-	return strength;
-}
-
-/**
  * Impacts and camera shake, driven by simulation events: comic star bursts,
  * or in the gritty look sparks, flashes, dust, fire and smoke.
  */
@@ -993,10 +984,11 @@ export class Effects {
 	 */
 	private readonly spareBursts = new Map<BurstStyle, Burst[]>();
 	private readonly spareMarks: Record<GroundMark["kind"], GroundMark[]> = { wave: [], crater: [] };
-	private shake = 0;
+	/** The camera shaken by it all (see shake.ts). */
+	readonly shake = new Shake();
 	private still = false;
-	/** How near the camera is to the fight, as a share of its usual distance: from close in it's shaken less, to look the same. */
-	near = 1;
+	/** Where the camera was last drawn from: something going off far away shakes it less. */
+	private readonly eye = new THREE.Vector3();
 	/**
 	 * The camera rolling with a heavy blow, as a hand-held one would: how far (radians, signed, at its
 	 * strongest) and how long ago it started (seconds). It swings back and settles (`update`).
@@ -1051,6 +1043,11 @@ export class Effects {
 		return this.blow;
 	}
 
+	/** How many damage numbers are up (for tests). */
+	get numbersUp(): number {
+		return this.numbers.count;
+	}
+
 	/** A blow to be seen (see impact.ts): no numbers over it (`clear`), and the picture not shaken (`still`). */
 	clearView(clear: boolean, still: boolean): void {
 		this.numbers.group.visible = !clear;
@@ -1058,15 +1055,18 @@ export class Effects {
 	}
 
 	handle(events: readonly SimEvent[], sim: Sim): void {
+		// (No numbers on a knockout's blow, nor after it: it's the body going down that's the thing to see.)
+		const down = sim.fighters.some((f) => f.koed);
 		for (const e of events) {
 			switch (e.type) {
 				case "shade":
+					if (e.how === "swing") break;
 					if (e.how === "hit") this.spawn({ x: e.point.x, y: e.point.y + 1.1, z: e.point.z }, STYLES.hit, 0.7);
 					else if (this.grit) this.grit.shade(e.point, e.how === "rise");
 					else this.spawn({ x: e.point.x, y: e.point.y + 0.5, z: e.point.z }, STYLES.dust, 0.7);
 					break;
 				case "hit": {
-					if (e.damage > 0 && look().overlays.numbers !== "off" && this.showNumbers)
+					if (e.damage > 0 && look().overlays.numbers !== "off" && this.showNumbers && !down)
 						this.numbers.show(
 							String(e.damage),
 							e.point,
@@ -1158,6 +1158,7 @@ export class Effects {
 					this.kick(0.1);
 					break;
 				case "ko": {
+					this.numbers.clearNumbers();
 					const v = sim.fighters[e.victim];
 					this.spawn({ x: v.pos.x, y: v.pos.y + 1.2, z: v.pos.z }, STYLES.ko, 1.2);
 					this.kick(0.55);
@@ -1171,17 +1172,17 @@ export class Effects {
 						this.say(e.point, ["CRASH!", "KRASH!", "SMASH!"], "#8a5a2b", 0.9);
 						this.impact(e.point, 0.9);
 					}
-					this.kick(0.12 + 0.3 * e.strength + Math.min(0.2, e.chunks * 0.02));
+					this.kick(0.12 + 0.3 * e.strength + Math.min(0.2, e.chunks * 0.02), e.point);
 					break;
 				case "collapse":
 					// Part of a building coming down: dust as it goes, and a cloud and a jolt where it lands.
 					if (!e.landed) {
 						this.spawn(e.point, STYLES.dust, 0.7 + Math.min(1, e.chunks / 12));
-						this.kick(0.04);
+						this.kick(0.04, e.point);
 					} else if (e.strength > 0.05) {
 						this.spawn(e.point, STYLES.dust, 1 + 2 * e.strength);
 						if (e.strength >= 0.45) this.say(e.point, ["KRUMBLE!", "CRASH!", "WHUMP!"], "#8a5a2b", 0.9);
-						this.kick(0.08 + 0.35 * e.strength);
+						this.kick(0.08 + 0.35 * e.strength, e.point);
 					}
 					break;
 				case "propHit": {
@@ -1196,7 +1197,7 @@ export class Effects {
 					else if (e.broke && kind === "hydrant") this.say(e.point, ["SPLOOSH!", "FWOOSH!"], "#3f8fd0", 0.8);
 					else if (e.broke && what === "metal" && kind !== "barrel")
 						this.say(e.point, ["CLANG!", "KRANG!"], "#6b7280", 0.6);
-					this.kick(0.04 + 0.12 * e.strength + (e.broke ? 0.1 : 0));
+					this.kick(0.04 + 0.12 * e.strength + (e.broke ? 0.1 : 0), e.point);
 					break;
 				}
 				case "ignite": {
@@ -1221,7 +1222,7 @@ export class Effects {
 					this.wordWait = 0;
 					this.say({ x: up.x, y: up.y + 0.4, z: up.z }, ["KABOOM!", "KA-BLAM!", "BOOM!"], "#ff7a1a", 1);
 					this.impact(up, 1);
-					this.kick(0.7);
+					this.kick(0.7, e.point);
 					break;
 				}
 				case "land":
@@ -1237,7 +1238,7 @@ export class Effects {
 					this.kick(0.12 + 0.2 * e.strength);
 					break;
 				case "comboEnd":
-					if (e.bonus > 0 && look().overlays.numbers !== "off" && this.showNumbers) {
+					if (e.bonus > 0 && look().overlays.numbers !== "off" && this.showNumbers && !down) {
 						const v = sim.fighters[e.victim];
 						this.numbers.show(`+${e.bonus}`, { x: v.pos.x, y: v.pos.y + 1.7, z: v.pos.z }, "bonus", 1);
 					}
@@ -1350,8 +1351,10 @@ export class Effects {
 		if (look().overlays.impactFrame) this.onImpact?.(at, strength);
 	}
 
-	private kick(amount: number): void {
-		this.shake = Math.min(0.7, Math.max(this.shake, amount));
+	/** Shake the camera (0.7: as hard as anything does), the less the further off it was, if it was somewhere (`at`). */
+	private kick(amount: number, at?: Vec3): void {
+		const felt = at ? feltFrom(this.eye.distanceTo(at)) : 1;
+		this.shake.hit((amount / 0.7) * felt);
 	}
 
 	/** Roll the camera with a heavy blow (strength 0..1), one way or the other. A bigger one takes over. */
@@ -1594,8 +1597,11 @@ export class Effects {
 		this.marks = this.marks.filter((m) => m.age < m.life);
 	}
 
-	/** Animate bursts toward the camera and shake it. Call after the camera has been placed. */
-	update(dt: number, camera: THREE.PerspectiveCamera): void {
+	/**
+	 * Animate bursts toward the camera and shake it. Call after the camera has been placed. (`dt`: the game's
+	 * seconds. `realDt`: the player's, which is what the shake goes by.)
+	 */
+	update(dt: number, realDt: number, camera: THREE.PerspectiveCamera): void {
 		this.wordWait -= dt;
 		this.updateMarks(dt);
 		this.numbers.update(dt, camera.position);
@@ -1613,18 +1619,16 @@ export class Effects {
 
 		// The roll: over to one side, a little back past level, and settled, in a fraction of a second.
 		if (this.roll !== 0) {
-			this.rolled += dt;
+			this.rolled += realDt;
 			const left = Math.exp(-ROLL.settle * this.rolled);
 			if (left < 0.01) this.roll = 0;
-			else camera.rotateZ(this.roll * left * Math.cos(ROLL.swing * this.rolled));
+			else camera.rotateZ(this.shake.amount * this.roll * left * Math.cos(ROLL.swing * this.rolled));
 		}
-		if (this.shake > 0.001 && dt > 0 && !this.still) {
-			const s = this.shake * this.near;
-			camera.position.x += (Math.random() - 0.5) * s;
-			camera.position.y += (Math.random() - 0.5) * s;
-			camera.position.z += (Math.random() - 0.5) * s * 0.5;
-			this.shake *= Math.exp(-14 * dt);
-		}
+		// (Only which way it looks is shaken, never where it is: that could put it in a wall.)
+		this.eye.copy(camera.position);
+		this.shake.update(realDt, this.still);
+		if (this.shake.pitch !== 0) camera.rotateX(this.shake.pitch);
+		if (this.shake.yaw !== 0) camera.rotateY(this.shake.yaw);
 	}
 
 	/**
@@ -1649,7 +1653,7 @@ export class Effects {
 		this.marks = [];
 		this.numbers.clear();
 		this.grit?.clear();
-		this.shake = 0;
+		this.shake.reset();
 		this.roll = 0;
 	}
 }

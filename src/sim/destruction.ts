@@ -165,10 +165,13 @@ export function frameOf(structure: StructureDef): Frame {
 				const oz = a.half.z + b.half.z - Math.abs(a.center.z - b.center.z);
 				if (ox < -gap || oy < -gap || oz < -gap) continue;
 				if (Math.abs(oy) <= gap && ox > lap && oz > lap) {
-					// One on top of the other: the lower holds the upper up. (Nothing rests on furniture.)
+					// One on top of the other: the lower holds the upper up. (Nothing rests on furniture. The window
+					// over a street door hangs from what's over it.)
 					const lower = a.center.y < b.center.y ? i : j;
 					const upper = lower === i ? j : i;
-					if ((chunks[lower] as ChunkDef).kind !== "fitting") (over[lower] as number[]).push(upper);
+					const low = chunks[lower] as ChunkDef;
+					if (low.kind !== "fitting") (over[lower] as number[]).push(upper);
+					else if (low.fitting === "transom") (over[upper] as number[]).push(lower);
 					continue;
 				}
 				const alongX = Math.abs(ox) <= gap && oz > lap;
@@ -427,6 +430,8 @@ interface Pending {
 /** Part of a building coming down in one piece: a section of wall, a slab of floor. */
 export interface Section {
 	body: Body;
+	/** The building it's from. */
+	structure: number;
 	/** The chunks in it (-1 where one has since been cleared away), and where each is in it. */
 	members: number[];
 	offsets: number[];
@@ -445,6 +450,8 @@ export interface Section {
 
 /** Where a section came down, for whatever it landed on. */
 export interface Landing {
+	/** The building it's from. */
+	structure: number;
 	x: number;
 	/** Its underside. */
 	y: number;
@@ -1276,7 +1283,18 @@ export class Destruction {
 		const body = this.world.createRigidBody(
 			RAPIER.RigidBodyDesc.dynamic().setTranslation(x, y, z).setLinvel(push.x, push.y, push.z).setAngvel(spin),
 		);
-		const sec: Section = { body, members, offsets: [], count: n, vy: 0, peak: 0, hit: 0, landed: 0, still: 0 };
+		const sec: Section = {
+			body,
+			structure: lead.structure,
+			members,
+			offsets: [],
+			count: n,
+			vy: 0,
+			peak: 0,
+			hit: 0,
+			landed: 0,
+			still: 0,
+		};
 		let index = this.sections.indexOf(null);
 		if (index < 0) index = this.sections.length;
 		this.sections[index] = sec;
@@ -1360,7 +1378,16 @@ export class Destruction {
 				if (any) this.assess(s, at, rng);
 			}
 		}
-		this.landings.push({ x: at.x, y: at.y, z: at.z, radius: at.radius, speed, chunks: live.length, broke });
+		this.landings.push({
+			structure: sec.structure,
+			x: at.x,
+			y: at.y,
+			z: at.z,
+			radius: at.radius,
+			speed,
+			chunks: live.length,
+			broke,
+		});
 		// Into its chunks: each goes on from where it is, the way that part of the section was going.
 		const v = sec.body.linvel();
 		const w = sec.body.angvel();

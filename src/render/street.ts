@@ -7,6 +7,7 @@ import {
 	dot,
 	float,
 	fwidth,
+	int,
 	ivec2,
 	materialColor,
 	max,
@@ -20,6 +21,7 @@ import {
 	texture,
 	textureLoad,
 	uint,
+	uniformArray,
 	vec2,
 	vec3,
 	vec4,
@@ -29,7 +31,7 @@ import { PAVING, Paving, SALT } from "../anim/paving";
 import type { CityDef } from "../content/city";
 import { floorCellNodes, floorDrawn, onFloor } from "./floorDamageNodes";
 import { muted } from "./look";
-import { KERB_GRID, ODD_SETTS, STONE_TONE, settLayTexture, streetColours, streetMask } from "./streetPaint";
+import { layTexture, ODD_SETTS, pavementRows, STONE_TONE, streetColours, streetMask } from "./streetPaint";
 import { surface, surfaceNodes } from "./surfaces";
 import { stoneDamage } from "./tileDamage";
 import { LAMP, lampLight, WEATHER } from "./weather";
@@ -80,6 +82,10 @@ const NIGHT = { setts: 1.35, earth: 0.7, glint: 0.9, wetGlint: 1.6, sheen: 0.6 }
  * mirrors it: the sky's own picture of it (the environment) is only the sky, near black.
  */
 const CITY_GLOW = new THREE.Color(0x7a6e62);
+/** How much sooner water stands in the joints (and cracks) than on the stones, as a share of the mask's wetness. */
+const WATER = { joints: 0.09 };
+/** The soot of a blast on the ground: its colour, and how much of the stone under it the thickest hides. */
+const SOOT = { color: new THREE.Color(0x15130f), most: 0.9 };
 /** Granite's grain: metres a tile covers. Concrete's for the flags, and for the plaza's stone. */
 const GRANITE_TILE = 0.5;
 const FLAG_TILE = 1.2;
@@ -155,33 +161,62 @@ export function streetMaterial(city: CityDef, dirt: THREE.Color | null): THREE.M
 	const wetness = zone.y;
 	const polish = zone.w;
 
-	// What the ground is here: the mask's kind (0 road, 1 kerb, 2 pavement, 3 indoors), the plaza by its own sum.
-	const R = zone.x.mul(3);
-	const none = step(2.5, R);
-	const ph = PAVING.plazaHalf;
-	const plaza = step(P.x.abs(), ph).mul(step(P.y.abs(), ph)).mul(float(1).sub(none));
-	const open = float(1).sub(none).sub(plaza);
-	const flag = step(1.5, R).mul(open);
-	const kerb = step(0.5, R).sub(step(1.5, R)).mul(open);
-	const sett = float(1).sub(step(0.5, R)).mul(open);
-	const k: Kinds = { sett, flag, plaza, kerb, none };
-	const outdoor = float(1).sub(none);
-
-	// A kerb: which way it runs, which side the road is, and where its edge is within the metre (`kerbByte`).
-	const kerbValue = zone.z.mul(255).sub(1).div(3).round();
-	const steps = Math.round(1 / KERB_GRID);
-	const code = kerbValue.div(steps).floor().clamp(0, 3);
-	const edgeIn = kerbValue.sub(code.mul(steps)).mul(KERB_GRID);
-	const kerbZ = step(1.5, code);
-	const toward = code.sub(code.div(2).floor().mul(2)).mul(2).sub(1);
-	// Setts: which way they're laid here, the block's own way (`Paving.settLay`, read exactly).
+	// The block of the layout this is in: which way its setts are laid, and the pavements there (`layTexture`).
 	const paving = new Paving(city);
 	const blocks = PAVING.blocks;
 	const blockSize = (2 * half) / blocks;
 	const blockAt = P.add(half).div(blockSize);
 	const cell = blockAt.floor().clamp(0, blocks - 1);
-	const lay = textureLoad(settLayTexture(city, paving), ivec2(cell));
+	const lay = textureLoad(layTexture(city, paving), ivec2(cell));
 	const settZ = float(1).sub(lay.x.round());
+	// Of each pavement (`Paving.kindAt`, `kerbAt`): whether the point is on it, how far in from its nearer edge each
+	// way (x, z), where that edge is, and which way from it the road lies. (Worked out, not painted: a sheet's
+	// texels, blended where two kerbs met, stood for other kerbs, and drew teeth across every corner.)
+	const K = PAVING.kerb.width;
+	const rows = uniformArray<"vec4">(pavementRows(paving), "vec4");
+	const pavement = (number: F) => {
+		const row = int(number.mul(255).add(0.5)).mul(2);
+		const edges = rows.element(row);
+		const low = P.sub(edges.xy);
+		const high = edges.zw.sub(P);
+		const inTo = min(low, high);
+		const nearLow = step(low, high);
+		const on = step(0, min(inTo.x, inTo.y));
+		return {
+			corner: edges.xy,
+			flags: rows.element(row.add(1)),
+			on,
+			within: step(K, min(inTo.x, inTo.y)),
+			inTo: mix(vec2(9, 9), inTo, on),
+			edge: mix(edges.zw, edges.xy, nearLow),
+			toward: nearLow.mul(-2).add(1),
+		};
+	};
+	const last = pavement(lay.z);
+	const other = pavement(lay.w);
+
+	// What the ground is here: indoors by the mask, the plaza and the pavements by their own sums.
+	const none = step(2.5, zone.x.mul(3));
+	const ph = PAVING.plazaHalf;
+	const plaza = step(P.x.abs(), ph).mul(step(P.y.abs(), ph)).mul(float(1).sub(none));
+	const open = float(1).sub(none).sub(plaza);
+	const flagged = max(last.within, other.within);
+	const flag = flagged.mul(open);
+	const kerb = max(last.on, other.on).sub(flagged).mul(open);
+	const sett = float(1).sub(max(last.on, other.on)).mul(open);
+	const k: Kinds = { sett, flag, plaza, kerb, none };
+	const outdoor = float(1).sub(none);
+
+	// A kerb: the nearer pavement's each way; it runs along x where it's within a kerb's width of an edge that does.
+	const byOther = step(other.inTo, last.inTo);
+	const kerbZ = step(K, min(last.inTo.y, other.inTo.y));
+	const alongKerb = (v: V2) => mix(v.y, v.x, kerbZ);
+	const roadEdge = alongKerb(mix(last.edge, other.edge, byOther));
+	const toward = alongKerb(mix(last.toward, other.toward, byOther));
+	const kerbMid = roadEdge.sub(toward.mul(K / 2));
+	// The flags: the last pavement laid's that has the point within its kerbs, from its first corner (`flagLay`).
+	const flagLay = mix(other.flags, last.flags, last.within);
+	const flagFrom = mix(other.corner, last.corner, last.within).add(K);
 	// One axis or the other: a sett laid along z, or a kerb running along z, has its sums along z.
 	const swap = kerb.mul(kerbZ).add(sett.mul(settZ));
 
@@ -190,9 +225,13 @@ export function streetMaterial(city: CityDef, dirt: THREE.Color | null): THREE.M
 	const b = mix(P.y, P.x, swap);
 	const S = PAVING.sett;
 	const FLAG = PAVING.flag;
-	const depth = per(k, { sett: S.course, flag: FLAG.d, plaza: PAVING.plaza.size, kerb: 1000 });
-	const origin = per(k, { sett: 0, flag: PAVING.origin, plaza: PAVING.origin, kerb: 0 });
-	const fb = b.sub(origin).div(depth);
+	const depth = per(k, { sett: S.course, flag: 0, plaza: PAVING.plaza.size, kerb: 1000, none: 1 }).add(
+		flag.mul(flagLay.y),
+	);
+	const origin = plaza.mul(PAVING.origin);
+	const originA = origin.add(flag.mul(flagFrom.x));
+	const originB = origin.add(flag.mul(flagFrom.y));
+	const fb = b.sub(originB).div(depth);
 	const j = fb.floor();
 	const courseSalt = settZ.mul(SALT.courseTurned - SALT.course).add(SALT.course);
 	const course = (n: number) => stoneHashNode(j.mul(sett), float(n), courseSalt);
@@ -201,28 +240,24 @@ export function streetMaterial(city: CityDef, dirt: THREE.Color | null): THREE.M
 		.floor()
 		.min(S.lengths.length - 1);
 	const settLen = pick.mul(S.lengths[1] - S.lengths[0]).add(S.lengths[0]);
-	const len = per(k, { sett: 0, flag: FLAG.w, plaza: PAVING.plaza.size, kerb: PAVING.kerb.length }).add(
-		sett.mul(settLen),
-	);
+	const len = per(k, { sett: 0, flag: 0, plaza: PAVING.plaza.size, kerb: PAVING.kerb.length, none: 1 })
+		.add(sett.mul(settLen))
+		.add(flag.mul(flagLay.x));
 	const oddRow = j.sub(j.div(2).floor().mul(2));
-	const shift = sett.mul(settLen.mul(course(1).mul(0.5).add(0.25))).add(flag.mul(oddRow).mul(FLAG.w * 0.5));
-	const fa = a.sub(origin).add(shift).div(len);
+	const shift = sett.mul(settLen.mul(course(1).mul(0.5).add(0.25))).add(flag.mul(oddRow).mul(flagLay.x).mul(0.5));
+	const fa = a.sub(originA).add(shift).div(len);
 	const i = fa.floor();
 	const u = fa.sub(i);
-	// A kerb across its band: its road-side edge is the nearest whole metre plus `edgeIn` on the road's side of
-	// the point, and its middle a half-width in from that.
-	const c = b;
-	const roadEdge = toward.greaterThan(0).select(c.sub(edgeIn).ceil().add(edgeIn), c.sub(edgeIn).floor().add(edgeIn));
-	const kerbMid = roadEdge.sub(toward.mul(PAVING.kerb.width / 2));
-	const v = mix(fb.sub(j), c.sub(kerbMid).div(PAVING.kerb.width).add(0.5), kerb);
-	const ca = i.add(0.5).mul(len).add(origin).sub(shift);
-	const cb = mix(j.add(0.5).mul(depth).add(origin), kerbMid, kerb);
+	// (A kerb across its band.)
+	const v = mix(fb.sub(j), b.sub(kerbMid).div(K).add(0.5), kerb);
+	const ca = i.add(0.5).mul(len).add(originA).sub(shift);
+	const cb = mix(j.add(0.5).mul(depth).add(originB), kerbMid, kerb);
 	const ha = len.mul(0.5);
-	const hb = mix(depth.mul(0.5), float(PAVING.kerb.width / 2), kerb);
+	const hb = mix(depth.mul(0.5), float(K / 2), kerb);
 	const idSalt = per(k, { sett: SALT.sett, flag: SALT.flag, plaza: SALT.plaza, kerb: SALT.kerb })
 		.add(sett.mul(settZ).mul(SALT.settTurned - SALT.sett))
 		.add(kerb.mul(kerbZ).mul(SALT.kerbAlongZ - SALT.kerb));
-	const id = stoneHashNode(i, mix(j, kerbMid.mul(40).round(), kerb), idSalt);
+	const id = stoneHashNode(i.add(flag.mul(flagLay.z)), mix(j, kerbMid.mul(40).round(), kerb), idSalt);
 	// How far from the stone's edge (metres).
 	const eA = min(u, float(1).sub(u)).mul(len);
 	const eB = min(v, float(1).sub(v)).mul(hb.mul(2));
@@ -252,8 +287,9 @@ export function streetMaterial(city: CityDef, dirt: THREE.Color | null): THREE.M
 	// own (along the courses and across them), as at a glancing look one goes long before the other.
 	const fw = fwidth(P);
 	const pw = max(fw.x, fw.y).max(0.0001);
-	const pwA = fwidth(a).max(0.0001);
-	const pwB = fwidth(b).max(0.0001);
+	// (From the ground's own slopes, not `a` and `b`'s, which jump where the stones turn: it dotted the kerbs' lines.)
+	const pwA = mix(fw.x, fw.y, swap).max(0.0001);
+	const pwB = mix(fw.y, fw.x, swap).max(0.0001);
 	const footprint = pwA.mul(pwB).div(ha.mul(hb).mul(4));
 
 	// The grain of each kind, each stone its own part of the tile (moved by its number). (Sampled plainly: where
@@ -302,7 +338,7 @@ export function streetMaterial(city: CityDef, dirt: THREE.Color | null): THREE.M
 	const sharpJoint = max(float(1).sub(float(1).sub(jA).mul(float(1).sub(jB))), rounded);
 	// Where one kind meets another: the gutter between setts and kerb, the kerb and the flags, the plaza's edge.
 	const plazaEdge = max(P.x.abs(), P.y.abs()).sub(ph).abs();
-	// (And where setts laid one way meet setts laid the other: the seam is on a block's side, `settLayTexture`.)
+	// (And where setts laid one way meet setts laid the other: the seam is on a block's side, `layTexture`.)
 	const bits = lay.y.mul(255).round();
 	const bit = (k: number) => bits.div(k).floor().mod(2);
 	const inBlock = blockAt.fract().mul(blockSize);
@@ -345,7 +381,7 @@ export function streetMaterial(city: CityDef, dirt: THREE.Color | null): THREE.M
 		.add(hashNode(id.mul(53.3).add(0.1)).sub(0.5).mul(lean));
 	// A kerb's edge on the road side is bevelled: the first few centimetres lean down to the gutter.
 	const bevel = float(1)
-		.sub(smoothstep(0.004, 0.035, c.sub(roadEdge).abs()))
+		.sub(smoothstep(0.004, 0.035, b.sub(roadEdge).abs()))
 		.mul(kerb)
 		.mul(float(1).sub(smoothstep(0.03, 0.08, pw)))
 		.mul(0.8);
@@ -362,10 +398,10 @@ export function streetMaterial(city: CityDef, dirt: THREE.Color | null): THREE.M
 	const tone = hashNode(id.add(0.31)).sub(0.5).mul(per(k, STONE_TONE)).mul(tones).add(1);
 	// (A few setts are another granite: warmer, pinker; a few darker.)
 	// (Setts aren't all of one quarry: here and there a paler one, a warmer one, a darker one.)
-	const other = hashNode(id.add(0.13));
-	const pale = sett.mul(step(ODD_SETTS.pale, other));
-	const odd = sett.mul(step(0.74, other)).mul(float(1).sub(pale));
-	const dark = sett.mul(float(1).sub(step(ODD_SETTS.dark, other)));
+	const quarry = hashNode(id.add(0.13));
+	const pale = sett.mul(step(ODD_SETTS.pale, quarry));
+	const odd = sett.mul(step(0.74, quarry)).mul(float(1).sub(pale));
+	const dark = sett.mul(float(1).sub(step(ODD_SETTS.dark, quarry)));
 	const hue = hashNode(id.add(0.77))
 		.sub(0.5)
 		.mul(per(k, { sett: 0.16, flag: 0.03, plaza: 0.14, kerb: 0.06 }))
@@ -441,19 +477,27 @@ export function streetMaterial(city: CityDef, dirt: THREE.Color | null): THREE.M
 	const bent = vec3(
 		N.x.add(surfaceTilt.x).add(shapeWorld.x.mul(outdoor)).add(floor.tilt.x.mul(none)),
 		N.y,
-		N.z.sub(surfaceTilt.y).add(shapeWorld.y.mul(outdoor)).add(floor.tilt.y.mul(none)),
+		N.z.add(surfaceTilt.y).add(shapeWorld.y.mul(outdoor)).add(floor.tilt.y.mul(none)),
 	).normalize();
 	// (Worked out in the world, and turned to the view once at the end: the lamps' light needs it in the world.)
 	let normal: V3 = bent;
 
-	// Water stands in the low places: the mask's wet patches and gutters, in the joints and cracks first, round
-	// the setts' domes before over them, its edge following the grain.
-	// (Far off, where the domes fade, by their average: sampled sett by sett, a puddle's edge went in steps.)
+	// Water stands in the low places: the mask's wet patches and gutters, in the joints and cracks a little before
+	// it's over the stones, round the setts' domes before over them, its edge following the grain.
+	// (Only a little before: with a long head start, joints ran black round dry setts for a metre about each puddle,
+	// and it read as torn-up road, not water. Nor joint by joint where they're only sharp one way, at a glancing
+	// look, which made stripes of it; and far off, where the domes fade, by their average.)
 	const dome = mix(float(0.4), max(dA, dB), shaped).mul(sett);
+	const coverage = float(1).sub(
+		float(1)
+			.sub(jw.div(ha))
+			.mul(float(1).sub(jw.div(hb))),
+	);
+	const lowJoint = mix(joint, mix(coverage, joint, min(crispA, crispB)), sett);
 	const level = wetness
 		.add(detail.w.sub(0.5).mul(per(k, { sett: 0.05, flag: 0.3, plaza: 0.3, kerb: 0.2 })))
-		.add(joint.mul(0.24))
-		.add(open_.mul(0.2))
+		.add(lowJoint.mul(WATER.joints))
+		.add(open_.mul(WATER.joints))
 		.add(dome.mul(0.1))
 		.sub(sett.mul(0.03));
 	// (Rained on, the water stands in far more of the low places, and the rest of it is dark with the wet.)
@@ -475,20 +519,33 @@ export function streetMaterial(city: CityDef, dirt: THREE.Color | null): THREE.M
 		);
 		colour = mix(colour, earth, broken);
 		rough = mix(rough, float(0.97), broken);
-		normal = mix(normal, vec3(N.x.add(cNormal.x), N.y, N.z.sub(cNormal.y)), broken).normalize();
+		normal = mix(normal, vec3(N.x.add(cNormal.x), N.y, N.z.add(cNormal.y)), broken).normalize();
 		ao = mix(ao, float(1), broken);
 		still = still.mul(float(1).sub(broken));
 		puddle = puddle.mul(float(1).sub(broken));
 		damp = damp.mul(float(1).sub(broken));
+
+		// Soot, where something blew up (see `Terrain.burn`): black and matt, ragged where it thins, more of it in
+		// the grain and the joints than on top of the stones, so the paving still shows through it.
+		const burnt = float(1).sub(attribute<"vec3">("color", "vec3").y);
+		const caught = cDetail.w.sub(0.5).mul(0.5).add(gDetail.z.sub(0.5).mul(0.35)).add(joint.mul(0.12));
+		const soot = smoothstep(0.1, 0.72, burnt.add(caught))
+			.mul(smoothstep(0.01, 0.12, burnt))
+			.mul(SOOT.most);
+		colour = mix(colour, color(SOOT.color).mul(night.mul(NIGHT.earth).add(1)), soot);
+		rough = mix(rough, float(0.96), soot);
+		puddle = puddle.mul(float(1).sub(soot));
 	}
 
 	// Wet: darker, and glossy with the water on it. A puddle: darker still, a darker band of wet at its edge, and
 	// its sky only what the water's angle gives it (held down, so in shade it doesn't read as a pale patch).
+	// (The setts' joints are dark as it is: no darker under it, so they don't show through as a grid.)
 	const rim = still.mul(float(1).sub(puddle));
+	const under = joint.mul(sett).mul(0.4).add(0.45);
 	colour = colour
 		.mul(mix(float(1), mix(float(0.8), float(0.62), WEATHER.wet), damp))
 		.mul(float(1).sub(rim.mul(0.3)))
-		.mul(mix(float(1), float(0.45), puddle));
+		.mul(mix(float(1), under, puddle));
 	rough = mix(rough, rough.mul(mix(float(0.75), float(0.28), WEATHER.wet)), damp);
 	rough = mix(rough, float(0.05), puddle);
 	normal = mix(normal, N, still).normalize();

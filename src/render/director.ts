@@ -648,6 +648,8 @@ export class Director {
 	/** How hard the picture is shaking (metres), and the time it shakes by. */
 	private shaking = 0;
 	private clock = 0;
+	/** How much of it the player wants, 0 to 1 (Options: "Camera shake"). */
+	shake = 1;
 	/** The side a profile is shot from, kept from one to the next (so they don't swap sides on screen). */
 	private axis: 1 | -1 = 1;
 	private take: Take | null = null;
@@ -843,7 +845,7 @@ export class Director {
 		placeClear(placed, this.sight);
 		Object.assign(this.eye, placed.eye);
 		// A blow shakes the picture (a few centimetres, gone in a moment).
-		const a = still ? 0 : this.shaking;
+		const a = still ? 0 : this.shaking * this.shake;
 		const c = this.clock;
 		const jx = a * (Math.sin(c * 71) + 0.6 * Math.sin(c * 43 + 1)) * 0.6;
 		const jy = a * (Math.sin(c * 59 + 2) + 0.6 * Math.sin(c * 37)) * 0.6;

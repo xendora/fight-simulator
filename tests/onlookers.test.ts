@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it } from "vitest";
 import { cityArena } from "../src/content/city";
 import { heroes } from "../src/content/fighters";
-import { SLOGANS, slogansFor } from "../src/content/slogans";
+import { ABOUT, SLOGANS, slogansFor } from "../src/content/slogans";
 import { CROWD, Crowd, type Footprint, type Threat, type WindowSpot } from "../src/sim/crowd";
 import { INTACT } from "../src/sim/destruction";
 import { NEUTRAL } from "../src/sim/input";
@@ -174,6 +174,22 @@ describe("supporters", () => {
 		expect(new Set(all).size).toBe(CROWD.slogans * names.length);
 		// (Someone without their own still gets something to wave.)
 		expect(slogansFor("Nobody").length).toBeGreaterThan(0);
+	});
+
+	it("only wave a line about one opponent at that opponent", () => {
+		for (const [line, { rival, otherwise }] of Object.entries(ABOUT)) {
+			const hero = Object.keys(SLOGANS).find((name) => SLOGANS[name]?.includes(line)) as string;
+			expect(hero).toBeDefined();
+			expect(Object.keys(SLOGANS)).toContain(rival);
+			for (const other of [...Object.keys(SLOGANS), "Rampart", undefined]) {
+				const list = slogansFor(hero, other);
+				expect(list.includes(line)).toBe(other === rival);
+				expect(list.includes(otherwise)).toBe(other !== rival);
+				expect(new Set(list).size).toBe(CROWD.slogans);
+			}
+			expect(otherwise.length).toBeLessThanOrEqual(24);
+			expect(otherwise).toBe(otherwise.toUpperCase());
+		}
 	});
 
 	it("are on one side or the other, with a slogan of their own picked at random", () => {

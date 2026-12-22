@@ -5,11 +5,13 @@ import { TERRAIN, type Terrain } from "../anim/terrain";
 import { PROP_SPECS, type PropKind } from "../content/props";
 import type { Props } from "../sim/props";
 import type { Vec3 } from "../sim/vec";
+import { CarBits } from "./carBits";
 import { CarModel, cutaway, fromMaterial, inThing } from "./carModel";
 import { look } from "./look";
 import { INK, inflated, inked } from "./outline";
 import { propAtlas } from "./propPaint";
 import { lampHead, type Piece, type PropMaterials, piecesOf } from "./propShapes";
+import { big } from "./shadows";
 import { applySurface, surfaceNodes } from "./surfaces";
 import { LAMP, LAMPS_AT } from "./weather";
 
@@ -232,6 +234,8 @@ export class PropView {
 	readonly group = new THREE.Group();
 	private readonly meshes: PropMesh[] = [];
 	private readonly batches: Batch[] = [];
+	/** What's come off the cars, and their smoke (null where there isn't a car). */
+	private readonly carBits: CarBits | null = null;
 	private readonly q = new THREE.Quaternion();
 	private readonly qb = new THREE.Quaternion();
 	private readonly p = new THREE.Vector3();
@@ -284,6 +288,7 @@ export class PropView {
 				const mesh = new THREE.InstancedMesh(geo, material, count);
 				mesh.instanceMatrix = matrices;
 				mesh.castShadow = shadow;
+				big(mesh);
 				mesh.receiveShadow = material !== INK;
 				// (They're all over the street, and move: a bounding sphere would have to be worked out every frame.)
 				mesh.frustumCulled = false;
@@ -299,6 +304,13 @@ export class PropView {
 			}
 			batches.set(kind, batch);
 			this.batches.push(batch);
+		}
+		const cars = Array.from({ length: props.count }, (_, i) => props.def(i).kind).some(
+			(k) => k === "car" || k === "van",
+		);
+		if (cars) {
+			this.carBits = new CarBits();
+			this.group.add(this.carBits.group);
 		}
 		const taken = new Map<PropKind, number>();
 		for (let i = 0; i < props.count; i++) {
@@ -318,7 +330,7 @@ export class PropView {
 			// (A bystander in hand or in the air: the crowd draws them, there's nothing to add here.)
 			if (def.kind === "car" || def.kind === "van") {
 				const car = new CarModel(def.color ?? 0x999999, h, tyre, def.kind === "van");
-				car.attachLoose(this.group);
+				if (this.carBits) car.attachLoose(this.carBits);
 				mesh.car = car;
 				this.group.add(car.root);
 			} else if (def.kind === "hydrant") {
@@ -344,9 +356,11 @@ export class PropView {
 
 	/**
 	 * Show (or put away) what's only seen once something breaks: the hydrants'
-	 * spray, and the other halves of cars cut in two. For warming up.
+	 * spray, the other halves of cars cut in two, and what comes off cars. For
+	 * warming up.
 	 */
 	showExtras(on: boolean): void {
+		this.carBits?.showExtras(on);
 		for (const [i, m] of this.meshes.entries()) {
 			if (m.jet) m.jet.visible = on;
 			if (m.car && !this.props.present(i)) m.car.root.visible = on;
@@ -389,6 +403,7 @@ export class PropView {
 			m.car?.reset();
 			if (m.jet) m.jet.visible = false;
 		}
+		this.carBits?.reset();
 		this.time = 0;
 	}
 
@@ -451,6 +466,7 @@ export class PropView {
 			// (Cut in two it's battered, not burnt out, unless it had burnt out already: it was sliced, not smashed.)
 			car.setDamage(cut && !s.exploded(i) ? 0.5 : s.broken(i) ? 1 : 1 - s.health(i) / m.maxHealth);
 		}
+		this.carBits?.update(dt, terrain);
 		for (const b of this.batches) b.matrices.needsUpdate = true;
 	}
 

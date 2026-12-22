@@ -99,9 +99,10 @@ export const RECOVER = {
  * once, to strike into it. Late in it the one turned aside can get a guard
  * up, and so parry what comes back.
  *
- * Behind a guard, a fresh press of Block parries the next blow if it comes in
- * time. Someone being hit can do it too, but once a combo: Block, timed to
- * meet the next blow of the string, turns that one aside.
+ * Behind a guard, a fresh press of Block, held on, parries the next blow if it
+ * comes in time: one try for each blow blocked. Someone being hit can do it
+ * too, but once a combo: Block, timed to meet the next blow of the string,
+ * turns that one aside.
  */
 export const PARRY = {
 	/** Frames left open, from the lightest blow there is to the heaviest. */

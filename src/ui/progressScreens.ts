@@ -28,9 +28,34 @@ export type Btn = (
 	opts?: { arg?: string; first?: boolean; on?: boolean; row?: string; disabled?: boolean },
 ) => string;
 
+/**
+ * A screen's panel: what it says, which scrolls if there's too much of it for the window, and (`foot`) the buttons that
+ * leave it or get on with it, with any word on what one of them just did, in a bar at the bottom that's always in view.
+ */
+export const panel = (body: string, foot = "", kind = ""): string =>
+	`<div class="menu-panel${kind ? ` ${kind}` : ""}"><div class="menu-body">${body}</div>${foot ? `<div class="menu-foot">${foot}</div>` : ""}</div>`;
+
 export const hex = (c: number) => `#${c.toString(16).padStart(6, "0")}`;
 const esc = (s: string) =>
 	s.replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c] ?? c);
+
+/** What to say when the last save didn't work. */
+function unkept(keeper: Keeper): string {
+	return keeper.keeping
+		? "Your last fight couldn't be kept: this browser's storage may be full."
+		: "This browser won't keep your progress between visits.";
+}
+
+/**
+ * A word on what a button did (copied, loaded, or not), and, where the browser wouldn't copy something, the thing
+ * itself, to be copied by hand.
+ */
+export function said(note: string, byHand = ""): string {
+	const text = byHand
+		? `<textarea class="by-hand" readonly rows="3" aria-label="To copy by hand">${esc(byHand)}</textarea>`
+		: "";
+	return note ? `<p class="menu-note" role="status"><b>${esc(note)}</b></p>${text}` : "";
+}
 
 /** What the title screen says to someone coming back: today's fight, the run of days, the next suit. */
 export function titleGreeting(keeper: Keeper): string {
@@ -48,6 +73,11 @@ export function titleGreeting(keeper: Keeper): string {
 	const next = nextSuit(p);
 	if (next) lines.push(`<p>Next suit: ${next.name} for ${next.hero} · ${progressToward(p, next.unlock)}</p>`);
 	if (!keeper.keeping) lines.push(`<p class="warn">This browser won't keep your progress between visits.</p>`);
+	else if (!keeper.saved) lines.push(`<p class="warn">${unkept(keeper)} See Records.</p>`);
+	else if (keeper.unread)
+		lines.push(
+			`<p class="warn">What this browser had kept of your progress couldn't be read, so it starts again here. A copy is in Records.</p>`,
+		);
 	return `<div class="menu-greet">${lines.join("")}</div>`;
 }
 
@@ -68,7 +98,8 @@ export function dailyScreen(keeper: Keeper, btn: Btn): string {
 			return `<i class="${cls}" title="${day}${r ? ` · best ${points(r.best)}` : ""}">${Number(day.slice(8))}</i>`;
 		})
 		.join("");
-	return `<div class="menu-panel"><h2>Today's fight · day ${d.number}</h2>
+	return panel(
+		`<h2>Today's fight · day ${d.number}</h2>
 		<p class="menu-note">You play <b>${hero}</b> against <b>${d.opponent.name}</b>. ${esc(d.opponent.line)}</p>
 		<p class="menu-note"><b>${d.twist.name}.</b> ${d.twist.line} One round, the same fight for everyone today. Play it as often as you like: your first try is kept, and your best.</p>
 		<p class="menu-note">${
@@ -77,8 +108,9 @@ export function dailyScreen(keeper: Keeper, btn: Btn): string {
 				: "Not played yet today."
 		}</p>
 		<div class="calendar">${cells}</div>
-		<p class="menu-note">${s.days > 0 ? `${s.days} ${s.days === 1 ? "day" : "days"} in a row (one day missed is forgiven).` : "Play on a few days running for a suit."}</p>
-		<nav class="row">${btn("Fight it", "playDaily", { first: true, row: "go" })}${btn("Back", "title", { row: "go" })}</nav></div>`;
+		<p class="menu-note">${s.days > 0 ? `${s.days} ${s.days === 1 ? "day" : "days"} in a row (one day missed is forgiven).` : "Play on a few days running for a suit."}</p>`,
+		`<nav class="row">${btn("Fight it", "playDaily", { first: true, row: "go" })}${btn("Back", "title", { row: "go" })}</nav>`,
+	);
 }
 
 /** What the rival's file says about the player, from their habits as she last saw them. */
@@ -113,13 +145,15 @@ export function ladderScreen(app: App, keeper: Keeper, hero: number, btn: Btn): 
 			: "";
 	const card = (def: FighterDef, i: number) =>
 		btn(def.name, "ladderHero", { arg: String(i), on: hero === i, row: "hero" });
-	return `<div class="menu-panel"><h2>The ladder</h2>
+	return panel(
+		`<h2>The ladder</h2>
 		<p class="menu-note">Seven opponents, each with a way of fighting all their own. One round each, and the last is best of three. Lose one and the run is over; the score runs on from fight to fight.</p>
 		<table class="ladder">${rows}</table>
 		${rival}
-		<p class="menu-note">${p.ladder.runs > 0 ? `Best: ${p.ladder.best} of ${ROSTER.length} beaten · best run ${points(p.ladder.bestScore)} · ${p.ladder.cleared} cleared` : "Not climbed yet."}</p>
-		<div class="levels">${app.fighterDefs.map(card).join("")}</div>
-		<nav class="row">${btn("Start the climb", "startLadder", { first: true, row: "go" })}${btn("Back", "title", { row: "go" })}</nav></div>`;
+		<p class="menu-note">${p.ladder.runs > 0 ? `Best: ${p.ladder.best} of ${ROSTER.length} beaten · best run ${points(p.ladder.bestScore)} · ${p.ladder.cleared} cleared` : "Not climbed yet."}</p>`,
+		`<div class="levels">${app.fighterDefs.map(card).join("")}</div>
+		<nav class="row">${btn("Start the climb", "startLadder", { first: true, row: "go" })}${btn("Back", "title", { row: "go" })}</nav>`,
+	);
 }
 
 /** Survival: what it is, the best the player has lasted, and the first few waves. */
@@ -133,12 +167,14 @@ export function survivalScreen(app: App, keeper: Keeper, hero: number, btn: Btn)
 		.join("");
 	const card = (def: FighterDef, i: number) =>
 		btn(def.name, "survivalHero", { arg: String(i), on: hero === i, row: "hero" });
-	return `<div class="menu-panel"><h2>Survival</h2>
+	return panel(
+		`<h2>Survival</h2>
 		<p class="menu-note">One fight after another, for as long as you last. Each wave is one of the seven, and they bring their shades: shadows that rise behind them and run at you, and land blows of their own. Your health carries over, with a little given back after each wave. After the seventh they come round again, harder.</p>
 		<table class="ladder">${rows}</table>
-		<p class="menu-note">${s.runs > 0 ? `Best: ${s.best} ${s.best === 1 ? "wave" : "waves"} · best run ${points(s.bestScore)} · ${s.felled.toLocaleString("en")} shades put down` : "Not tried yet."}</p>
-		<div class="levels">${app.fighterDefs.map(card).join("")}</div>
-		<nav class="row">${btn("Start", "startSurvival", { first: true, row: "go" })}${btn("Back", "title", { row: "go" })}</nav></div>`;
+		<p class="menu-note">${s.runs > 0 ? `Best: ${s.best} ${s.best === 1 ? "wave" : "waves"} · best run ${points(s.bestScore)} · ${s.felled.toLocaleString("en")} shades put down` : "Not tried yet."}</p>`,
+		`<div class="levels">${app.fighterDefs.map(card).join("")}</div>
+		<nav class="row">${btn("Start", "startSurvival", { first: true, row: "go" })}${btn("Back", "title", { row: "go" })}</nav>`,
+	);
 }
 
 /**
@@ -170,7 +206,8 @@ export function challengesScreen(app: App, keeper: Keeper, btn: Btn): string {
 		)
 		.join("");
 	const passed = offered.filter((t) => p.trials.includes(trialId(t))).length;
-	return `<div class="menu-panel"><h2>Challenges <small>${medals} of ${CHALLENGES.length} with a medal</small></h2>
+	return panel(
+		`<h2>Challenges <small>${medals} of ${CHALLENGES.length} with a medal</small></h2>
 		<p class="menu-note">Done in any round against the AI: a match, today's fight or the ladder. Some need a harder opponent for the better medals.</p>
 		<table class="challenges">${rows}</table>
 		<h2>Combo trials <small>${passed} of ${offered.length}</small></h2>
@@ -178,12 +215,13 @@ export function challengesScreen(app: App, keeper: Keeper, btn: Btn): string {
 		<div class="levels">${app.fighterDefs
 			.map((def, i) => btn(def.name, "trialHero", { arg: String(i), on: app.playerHero === i, row: "hero" }))
 			.join("")}</div>
-		<div class="trials">${trials}</div>
-		<nav class="row">${btn("Back", "title", { first: true, row: "go" })}</nav></div>`;
+		<div class="trials">${trials}</div>`,
+		`<nav class="row">${btn("Back", "title", { first: true, row: "go" })}</nav>`,
+	);
 }
 
-/** Records, totals, suits and the save code. */
-export function recordsScreen(app: App, keeper: Keeper, btn: Btn, note = ""): string {
+/** Records, totals, suits and the save code. (`noted` is a word on what a button did: see `said`.) */
+export function recordsScreen(app: App, keeper: Keeper, btn: Btn, noted = ""): string {
 	const p = keeper.profile;
 	const r = p.records;
 	const row = (k: string, v: string) => `<tr><td class="keys">${k}</td><td>${v}</td></tr>`;
@@ -248,18 +286,25 @@ export function recordsScreen(app: App, keeper: Keeper, btn: Btn, note = ""): st
 		const goal = tier < f.tiers.length ? f.goal.replace("{n}", String(f.tiers[tier])) : "all four done";
 		return `<tr class="${tier > 0 ? "beaten" : ""}"><td class="keys">${tier > 0 ? TIER_NAMES[tier] : "–"}</td><td><b>${f.name}</b> <small>${n.toLocaleString("en")} so far</small><br><span>${goal}</span></td></tr>`;
 	}).join("");
-	return `<div class="menu-panel"><h2>Records</h2><table>${records}</table>
+	return panel(
+		`<h2>Records</h2><table>${records}</table>
 		<h2>Mastery</h2><table>${mastery}</table>
 		<h2>Feats</h2><table class="ladder">${feats}</table>
 		<h2>Matches won</h2><table>${wins}</table>
 		<h2>All told</h2><table>${totals}</table>
 		<h2>Suits</h2><table>${suits}</table>
-		<p class="menu-note">${
-			keeper.keeping
-				? "Kept in this browser. To carry it to another, copy the save code and load it there."
-				: "This browser won't keep your progress between visits: copy the save code to keep it."
-		}${note ? ` <b>${esc(note)}</b>` : ""}</p>
-		<nav class="row">${btn("Back", "title", { first: true, row: "go" })}${btn("Copy save code", "copyCode", { row: "go" })}${btn("Load save code", "loadCode", { row: "go" })}</nav></div>`;
+		${
+			keeper.saved && keeper.keeping
+				? `<p class="menu-note">Kept in this browser. To carry it to another, copy the save code and load it there.</p>`
+				: `<p class="menu-note warn">${unkept(keeper)} Copy the save code, and it can be loaded here or in another browser later.</p>`
+		}
+		${
+			keeper.unreadText
+				? `<p class="menu-note">What this browser had kept before couldn't be read. It's been put by as it was, in case it can be mended.</p><nav class="row">${btn("Copy what was there", "copyUnread", { row: "unread" })}</nav>`
+				: ""
+		}`,
+		`${noted}<nav class="row">${btn("Back", "title", { first: true, row: "go" })}${btn("Copy save code", "copyCode", { row: "go" })}${btn("Load save code", "loadCode", { row: "go" })}</nav>`,
+	);
 }
 
 /** The suits of the hero being chosen: earned ones to pick from, the rest with what earns them. */
@@ -336,6 +381,10 @@ export function resultExtras(app: App, keeper: Keeper, btn: Btn): { body: string
 		}
 	}
 	if (last.rival) extra += `<p class="menu-note">${RIVAL.name} has met you ${last.rival.met} times. She remembers.</p>`;
+	if (!keeper.saved) {
+		extra += `<p class="menu-note warn">${unkept(keeper)} The save code has all of it: copy it, and it can be loaded again from Records.</p>`;
+		nav += btn("Copy save code", "copyCode", { row: "go" });
+	}
 	const body = `<p class="score">${points(rec.score)}<small>${best > 0 ? rankName(best) : ""}</small></p>${
 		lines.length ? `<ul class="news">${lines.join("")}</ul>` : ""
 	}${extra}`;

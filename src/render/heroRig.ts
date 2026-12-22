@@ -48,6 +48,7 @@ import {
 } from "./heroSuit";
 import { look, muted } from "./look";
 import { outline } from "./outline";
+import { plainShadow } from "./shadows";
 import { normalsFromHeight, type SurfaceKind, surfaceNodes } from "./surfaces";
 
 /** Three-step toon shading ramp, generated rather than loaded. */
@@ -293,8 +294,10 @@ function emblemMaterial(shape: Emblem, color: number, edge: number): THREE.MeshS
 		g.filter = "none";
 	});
 	const h = (height.getContext("2d") as CanvasRenderingContext2D).getImageData(0, 0, n, n).data;
+	// (Turned over: the picture's first row is its top, the relief's is its foot.)
 	const field = new Float32Array(n * n);
-	for (let i = 0; i < n * n; i++) field[i] = (h[i * 4] as number) / 255;
+	for (let y = 0; y < n; y++)
+		for (let x = 0; x < n; x++) field[(n - 1 - y) * n + x] = (h[(y * n + x) * 4] as number) / 255;
 	const normal = new THREE.DataTexture(normalsFromHeight(field, n, 2.2), n, n, THREE.RGBAFormat);
 	normal.colorSpace = THREE.NoColorSpace;
 	normal.generateMipmaps = true;
@@ -373,6 +376,8 @@ const EYES_LIT = 1.2;
 const WOUND_MOST = 0.1;
 /** Wounds a body can show at once (after that, the ones it has get bigger). */
 const MAX_WOUNDS = 16;
+/** The parts of a body with a shadow on Low: enough to make a whole one (see src/render/shadows.ts). */
+const SHADOWED = /^(chest|abs|pelvis|head|upperArm|forearm|thigh|shin|foot)/;
 /**
  * Where a wound can sit: the body part, how far its surface is from its
  * middle (sideways and front to back, as shares of the build's bulk where
@@ -866,6 +871,7 @@ export class HeroRig {
 	private add(name: string, geo: THREE.BufferGeometry, m: THREE.Material | THREE.Material[]): THREE.Mesh {
 		const mesh = new THREE.Mesh(geo, m);
 		mesh.castShadow = true;
+		if (SHADOWED.test(name)) plainShadow(mesh);
 		mesh.name = name;
 		this.parts[name] = mesh;
 		this.root.add(mesh);

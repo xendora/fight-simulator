@@ -35,10 +35,12 @@ import {
 	finishMove,
 	forwardOf,
 	freeAction,
+	movedBy,
 	readInput,
+	sentBy,
 	setAction,
 } from "./fighter";
-import { actGrab, decideGrab, landThrow, resolveGrabs, rocketHit } from "./grab";
+import { actGrab, breakOut, decideGrab, landThrow, resolveGrabs, rocketHit } from "./grab";
 import type { InputFrame } from "./input";
 import { initPhysics, RAPIER, tiltXQuat, WORLD_GRAVITY } from "./physics";
 import { landPounce, resolvePounce } from "./pounce";
@@ -171,8 +173,10 @@ export class Sim {
 	};
 	/** Pieces of wall a tear-through or a thunderclap broke loose, while they're still dangerous: which chunk, whose doing, until which tick. */
 	private readonly shrapnel: { chunk: number; by: 0 | 1; until: number }[] = [];
-	/** Pieces of building lately broken loose (by anything), which kill the bystanders they land on: see `debrisOnCrowd`. */
-	private readonly falling: { chunk: number; until: number }[] = [];
+	/** Pieces of building lately broken loose, and whose doing that was, which kill the bystanders they land on: see `debrisOnCrowd`. */
+	private readonly falling: { chunk: number; until: number; by: 0 | 1 | null }[] = [];
+	/** Who last broke a piece off each building (null: nobody), and so whatever comes down after it. */
+	private readonly wreckedBy: (0 | 1 | null)[] = [];
 	/** How many of them have hit the opponent from each fighter's latest dash, and when the last did. */
 	private readonly struckByDebris: ({ tick: number; hits: number } | undefined)[] = [undefined, undefined];
 	private readonly fallen: number[] = [];
@@ -298,7 +302,7 @@ export class Sim {
 			sentOff: this.rules.sentOff,
 			world: destruction
 				? {
-						smash: (p, d, s) => this.smashAt(p, d, s),
+						smash: (p, d, s, by) => this.smashAt(p, d, s, by, by),
 						blast: (p, r, power, by) => this.stompBlast(p, r, power, by),
 						pickUp: (f, opp) => this.pickUp(f, opp),
 						throwAt: (f, opp) => this.throwAt(f, opp),
@@ -321,6 +325,7 @@ export class Sim {
 			return isFrozen;
 		});
 		for (const f of fighters) readInput(f, inputs[f.index]);
+		if (!frozen[0] && !frozen[1]) breakOut(fighters, ctx);
 		for (const f of fighters) {
 			if (frozen[f.index]) continue;
 			const other = fighters[1 - f.index] as FighterState;
@@ -523,7 +528,9 @@ export class Sim {
 				f.vel.y = vel.y * SMASH.throughKeeps;
 				f.vel.z = vel.z * SMASH.throughKeeps;
 			}
-		} else if (flying && into >= SMASH.breakSpeed) broke = this.smashAt(best.point, vel, into);
+		} else if (flying && into >= SMASH.breakSpeed) {
+			broke = this.smashAt(best.point, vel, into, movedBy(f), f.index);
+		}
 		if (broke > 0) {
 			// Through the wall: carry on, a little slower. (Through a floor: a good deal slower.)
 			const keeps = best.floor ? SMASH.floorKeeps : SMASH.throughKeeps;
@@ -545,6 +552,7 @@ export class Sim {
 				tick: ctx.tick,
 				attacker: (1 - f.index) as 0 | 1,
 				victim: f.index,
+				by: sentBy(f),
 				move: "wallSlam",
 				damage,
 				counter: false,
@@ -559,7 +567,15 @@ export class Sim {
 		}
 		if (broke === 0 && thrown && into >= SMASH.slamSpeed && best.prop === undefined) {
 			const strength = Math.min(1, into / SMASH.fullSpeed);
-			ctx.events.push({ type: "smash", tick: ctx.tick, point: { ...best.point }, strength, chunks: 0 });
+			ctx.events.push({
+				type: "smash",
+				tick: ctx.tick,
+				point: { ...best.point },
+				strength,
+				chunks: 0,
+				by: sentBy(f),
+				through: f.index,
+			});
 		}
 	}
 
@@ -613,6 +629,7 @@ export class Sim {
 			tick: ctx.tick,
 			attacker: other.index,
 			victim: f.index,
+			by: sentBy(f),
 			move: "wallSlam",
 			damage,
 			counter: false,
@@ -657,7 +674,7 @@ export class Sim {
 		let broke = 0;
 		for (const ahead of [0, SUPER_HURL.ahead]) {
 			const point = { x: f.pos.x + dir.x * ahead, y: mid, z: f.pos.z + dir.z * ahead };
-			if (this.smashAt(point, dir, SUPER_HURL.speed) > 0) broke += this.destruction?.outer ?? 0;
+			if (this.smashAt(point, dir, SUPER_HURL.speed, sentBy(f), f.index) > 0) broke += this.destruction?.outer ?? 0;
 		}
 		if (broke > 0) {
 			// One wall, however many frames it takes to get through all of it.
@@ -689,7 +706,7 @@ export class Sim {
 				z: (dir.z * fling.along - dir.x * side * fling.side) * mass,
 			};
 			const hit = props.hit(i, p, impulse, props.health(i));
-			this.propWasHit(i, p, 1, hit);
+			this.propWasHit(i, p, 1, hit, sentBy(f));
 			const counted = a.rocketProps ?? 0;
 			if (counted < SUPER_HURL.damage.maxProps) {
 				a.rocketProps = counted + 1;
@@ -715,7 +732,7 @@ export class Sim {
 		// Walls: a hole where they are, and one ahead, so the way is open before they get there.
 		for (const ahead of [0, TEAR.ahead]) {
 			const point = { x: f.pos.x + dir.x * ahead, y: mid, z: f.pos.z + dir.z * ahead };
-			if (this.smashAt(point, dir, TEAR.speed, TEAR.hole) === 0 || !this.destruction) continue;
+			if (this.smashAt(point, dir, TEAR.speed, f.index, f.index, TEAR.hole) === 0 || !this.destruction) continue;
 			for (const chunk of this.destruction.loosened) {
 				this.shrapnel.push({ chunk, by: f.index, until: ctx.tick + TEAR.frames + TEAR.debris.frames });
 			}
@@ -743,8 +760,16 @@ export class Sim {
 				const other = props.slice(i, f.pos, dir.x, dir.z);
 				if (other >= 0) {
 					torn.add(other);
-					this.events.push({ type: "propSliced", tick: this.tick, prop: i, point: { ...p }, dirX: dir.x, dirZ: dir.z });
-					this.propWasHit(i, p, 1, { broke: true, damage: 0 });
+					this.events.push({
+						type: "propSliced",
+						tick: this.tick,
+						prop: i,
+						by: f.index,
+						point: { ...p },
+						dirX: dir.x,
+						dirZ: dir.z,
+					});
+					this.propWasHit(i, p, 1, { broke: true, damage: 0 }, f.index);
 				} else if (props.sliced(i) && props.distanceTo(i, { x: f.pos.x, y: mid, z: f.pos.z }) < f.def.radius + 0.5) {
 					// What's left of one, torn through again: shoved out of the way.
 					const shove = CUT.shove;
@@ -762,7 +787,7 @@ export class Sim {
 					y: fling.up * mass,
 					z: (dir.z * fling.along - dir.x * side * fling.side) * mass,
 				};
-				this.propWasHit(i, p, 1, props.hit(i, p, impulse, props.health(i)));
+				this.propWasHit(i, p, 1, props.hit(i, p, impulse, props.health(i)), f.index);
 			} else {
 				// Anything loose: sent flying ahead and aside, and as dangerous as if it had been thrown.
 				props.release(
@@ -838,13 +863,14 @@ export class Sim {
 				for (const chunk of d.loosened) this.shrapnel.push({ chunk, by: w.by, until });
 				for (const chunk of d.swept) {
 					this.shrapnel.push({ chunk, by: w.by, until });
-					if (this.crowd) this.falling.push({ chunk, until: this.tick + CROWD.debrisFor });
+					if (this.crowd) this.falling.push({ chunk, until: this.tick + CROWD.debrisFor, by: w.by });
 				}
-				this.noteDebris();
+				this.noteDebris(w.by);
 			}
 			if (broke > 0) {
 				const point = { x: w.x + w.dirX * out, y: w.y, z: w.z + w.dirZ * out };
-				this.events.push({ type: "smash", tick: this.tick, point, strength: 0.4 + 0.6 * p * left, chunks: broke });
+				const strength = 0.4 + 0.6 * p * left;
+				this.events.push({ type: "smash", tick: this.tick, point, strength, chunks: broke, by: w.by });
 			}
 		}
 		// The opponent, once: as the front gets to them (not someone who steps into its path behind it).
@@ -888,15 +914,15 @@ export class Sim {
 						{ x: vel.x * m, y: vel.y * m, z: vel.z * m },
 						units(range(P.damage, p)) * left * by.def.power,
 					);
-					this.propWasHit(i, at, strength, hit);
+					this.propWasHit(i, at, strength, hit, w.by);
 				} else {
 					// Anything loose: thrown ahead of it, and as dangerous as if it had been thrown by hand.
 					props.release(i, vel, w.by, this.tick, true);
-					this.propWasHit(i, at, strength, { damage: 0, broke: false });
+					this.propWasHit(i, at, strength, { damage: 0, broke: false }, w.by);
 				}
 			}
 		}
-		this.crowd?.blow(front, range(CLAP.crowd, p) * left);
+		this.crowd?.blow(front, range(CLAP.crowd, p) * left, w.by);
 		// The boundary wall ahead of it holds, as ever: a strong one cracks it.
 		if (!w.cracked && this.wallBlocks.length > 0) {
 			const half = this.arena.halfSize;
@@ -1121,7 +1147,7 @@ export class Sim {
 			{ x: vel.x * momentum, y: Math.max(0, vel.y) * momentum, z: vel.z * momentum },
 			units(1 + 2 * k),
 		);
-		this.propWasHit(i, point, 0.3 + 0.7 * k, hit);
+		this.propWasHit(i, point, 0.3 + 0.7 * k, hit, movedBy(f));
 		return hit.broke && PROP_SPECS[props.kind(i)].breaks !== "wreck";
 	}
 
@@ -1149,7 +1175,7 @@ export class Sim {
 			a.connected = true;
 			a.hits++;
 			f.hitStop = PROP_HITSTOP;
-			this.propWasHit(i, hb.center, Math.min(1, (move.damage * boost) / 2.5), hit);
+			this.propWasHit(i, hb.center, Math.min(1, (move.damage * boost) / 2.5), hit, f.index);
 		}
 	}
 
@@ -1162,16 +1188,26 @@ export class Sim {
 			1.5 + 4.5 * power,
 			units(range(STOMP.damage, power)) * by.def.power,
 			-1,
+			by.index,
 		);
-		if (power >= SMASH.stompBreaks) this.blastWalls(point, radius * SMASH.stompShare, 6 + 8 * power);
+		if (power >= SMASH.stompBreaks) this.blastWalls(point, radius * SMASH.stompShare, 6 + 8 * power, by.index);
 	}
 
 	/**
 	 * A blast at a point: props within `radius` are thrown outward and upward
 	 * (at these speeds, m/s, at its heart) and damaged, less the further off.
-	 * `skip` is a prop to leave out (the one that blew up).
+	 * `skip` is a prop to leave out (the one that blew up); `by`, whose doing
+	 * it is.
 	 */
-	private blastProps(point: Vec3, radius: number, out: number, up: number, damage: number, skip: number): void {
+	private blastProps(
+		point: Vec3,
+		radius: number,
+		out: number,
+		up: number,
+		damage: number,
+		skip: number,
+		by: 0 | 1 | null,
+	): void {
 		const props = this.props;
 		if (!props) return;
 		for (let i = 0; i < props.count; i++) {
@@ -1191,12 +1227,18 @@ export class Sim {
 				{ x: nx * m * out * falloff, y: m * up * falloff, z: nz * m * out * falloff },
 				damage * falloff,
 			);
-			this.propWasHit(i, p, Math.min(1, 0.3 + 0.7 * falloff), hit);
+			this.propWasHit(i, p, Math.min(1, 0.3 + 0.7 * falloff), hit, by);
 		}
 	}
 
-	/** Tell the world a prop was hit; and if that set it alight, that too. */
-	private propWasHit(i: number, point: Vec3, strength: number, hit: { damage: number; broke: boolean }): void {
+	/** Tell the world a prop was hit, and by whose doing; and if that set it alight, that too. */
+	private propWasHit(
+		i: number,
+		point: Vec3,
+		strength: number,
+		hit: { damage: number; broke: boolean },
+		by: 0 | 1 | null,
+	): void {
 		this.events.push({
 			type: "propHit",
 			tick: this.tick,
@@ -1205,7 +1247,10 @@ export class Sim {
 			strength,
 			damage: hit.damage,
 			broke: hit.broke,
+			by,
 		});
+		// (Whatever comes of its breaking is theirs too: see `explosions`.)
+		if (hit.broke) this.props?.blame(i, by);
 		const fuse = PROP_SPECS[(this.props as Props).kind(i)].explodes?.fuse;
 		if (hit.broke && fuse !== undefined) this.events.push({ type: "ignite", tick: this.tick, prop: i, fuse });
 	}
@@ -1234,7 +1279,7 @@ export class Sim {
 			const strength = Math.min(1, (l.speed / 12) * Math.min(1, l.chunks / 6));
 			ctx.events.push({ type: "collapse", tick: ctx.tick, point, chunks: l.chunks + l.broke, landed: true, strength });
 			// (Set down gently, it only frightens them.)
-			crowd?.scare(point, 8, l.speed >= C.speed ? l.radius + 0.4 : 0);
+			crowd?.scare(point, 8, l.speed >= C.speed ? l.radius + 0.4 : 0, this.wreckedBy[l.structure] ?? null);
 		}
 		for (const sec of d.sections) {
 			if (!sec || sec.vy > -C.speed) continue;
@@ -1249,7 +1294,7 @@ export class Sim {
 		for (const f of this.fighters) {
 			if (d.knock(f.pos, 2 * centreOffset(f.def), f.def.radius + 0.08, f.vel, this.rng) === 0) continue;
 			const point = { x: f.pos.x, y: f.pos.y + centreOffset(f.def), z: f.pos.z };
-			ctx.events.push({ type: "smash", tick: ctx.tick, point, strength: 0.15, chunks: 0 });
+			ctx.events.push({ type: "smash", tick: ctx.tick, point, strength: 0.15, chunks: 0, by: f.index });
 		}
 	}
 
@@ -1260,6 +1305,7 @@ export class Sim {
 		this.crushRest[f.index] = ctx.tick + 40;
 		const worth = range(C.damage, Math.min(1, (sec.count - 2) / (C.full - 2)));
 		const other = (1 - f.index) as 0 | 1;
+		const by = this.wreckedBy[sec.structure] ?? null;
 		const mid = f.pos.y + centreOffset(f.def);
 		const hitAt = { x: f.pos.x, y: mid + centreOffset(f.def) * 0.8, z: f.pos.z };
 		const strength = strengthOf(worth);
@@ -1303,12 +1349,13 @@ export class Sim {
 			f.koed = true;
 			ctx.events.push({ type: "ko", tick: ctx.tick, victim: f.index, winner: other });
 		}
-		f.lastHit = { tick: ctx.tick, dirX: dx, dirZ: dz, strength, height: mid - f.pos.y, blocked: false };
+		f.lastHit = { tick: ctx.tick, dirX: dx, dirZ: dz, strength, height: mid - f.pos.y, blocked: false, by };
 		ctx.events.push({
 			type: "hit",
 			tick: ctx.tick,
 			attacker: other,
 			victim: f.index,
+			by,
 			move: "collapse",
 			damage: dealt,
 			counter: false,
@@ -1320,13 +1367,13 @@ export class Sim {
 		});
 	}
 
-	/** Blow out the building chunks round a point; tells the renderer and sound. */
-	private blastWalls(point: Vec3, radius: number, speed: number): number {
+	/** Blow out the building chunks round a point, by whose doing; tells the renderer and sound. */
+	private blastWalls(point: Vec3, radius: number, speed: number, by: 0 | 1 | null): number {
 		if (!this.destruction) return 0;
 		const broke = this.destruction.blast(point, radius, speed, this.rng);
 		if (broke > 0) {
-			this.noteDebris();
-			this.events.push({ type: "smash", tick: this.tick, point: { ...point }, strength: 1, chunks: broke });
+			this.noteDebris(by);
+			this.events.push({ type: "smash", tick: this.tick, point: { ...point }, strength: 1, chunks: broke, by });
 		}
 		return broke;
 	}
@@ -1355,7 +1402,7 @@ export class Sim {
 				this.rng,
 			);
 			if (broke === 0) continue;
-			this.noteDebris();
+			this.noteDebris(f.index);
 			f.hitStop = Math.max(f.hitStop, PROP_HITSTOP);
 			ctx.events.push({
 				type: "smash",
@@ -1363,6 +1410,7 @@ export class Sim {
 				point: { ...hb.center },
 				strength: 0.4 + 0.6 * k,
 				chunks: broke,
+				by: f.index,
 			});
 		}
 	}
@@ -1509,10 +1557,18 @@ export class Sim {
 		return null;
 	}
 
-	/** Whatever a smash or a blast has just broken loose is dangerous to the street's people while it falls. */
-	private noteDebris(): void {
-		if (!this.destruction || !this.crowd) return;
-		for (const chunk of this.destruction.loosened) this.falling.push({ chunk, until: this.tick + CROWD.debrisFor });
+	/**
+	 * Whatever a smash or a blast has just broken loose is dangerous to the street's people while it falls; and that,
+	 * with whatever comes down for want of it, is `by`'s doing (null: nobody's).
+	 */
+	private noteDebris(by: 0 | 1 | null): void {
+		const d = this.destruction;
+		if (!d) return;
+		for (const chunk of d.loosened) {
+			const home = d.structureOf(chunk);
+			if (home >= 0) this.wreckedBy[home] = by;
+			if (this.crowd) this.falling.push({ chunk, until: this.tick + CROWD.debrisFor, by });
+		}
 	}
 
 	/**
@@ -1546,6 +1602,8 @@ export class Sim {
 				across > 0.5 ? vx / across : 0,
 				across > 0.5 ? vz / across : 0,
 				Math.min(7, 2 + across * 0.6),
+				undefined,
+				piece.by,
 			);
 		}
 	}
@@ -1561,11 +1619,11 @@ export class Sim {
 			const e = this.events[k] as SimEvent;
 			if (e.tick !== this.tick) break;
 			// People run from anything loud, and are thrown down by a blast.
-			if (e.type === "explosion") crowd.scare(e.point, e.radius * 3.5, e.radius * 0.9);
-			else if (e.type === "stompImpact") crowd.scare(e.point, e.radius * 2.2, e.radius * 0.75);
+			if (e.type === "explosion") crowd.scare(e.point, e.radius * 3.5, e.radius * 0.9, e.by);
+			else if (e.type === "stompImpact") crowd.scare(e.point, e.radius * 2.2, e.radius * 0.75, e.who);
 			// (A thunderclap: everyone near runs. Whoever is in the wave's way is its own business: see `waveOn`.)
 			else if (e.type === "clap") crowd.scare(e.point, e.reach * 1.4);
-			else if (e.type === "smash" && e.chunks > 0) crowd.scare(e.point, 8, 1.6);
+			else if (e.type === "smash" && e.chunks > 0) crowd.scare(e.point, 8, 1.6, e.by);
 			else if ((e.type === "hit" && e.strength >= 0.6) || (e.type === "propHit" && e.broke)) crowd.scare(e.point, 6);
 			// A good blow gets a cheer from whoever landed it has on their side.
 			if (e.type === "hit" && e.strength >= 0.45 && e.damage > 0) crowd.cheerFor(e.attacker);
@@ -1590,18 +1648,31 @@ export class Sim {
 			// ...by a body flung the length of the block (everyone along the line of a super hurl)...
 			if (f.action.kind === "launched" && f.action.rocket) {
 				const mid = { x: f.pos.x, y: f.pos.y + centreOffset(f.def), z: f.pos.z };
-				crowd.strike(mid, SUPER_HURL.bore, f.action.dirX ?? 0, f.action.dirZ ?? 0, 9);
+				crowd.strike(mid, SUPER_HURL.bore, f.action.dirX ?? 0, f.action.dirZ ?? 0, 9, undefined, sentBy(f));
 			}
 		}
-		// ...and by anything thrown.
+		// ...and by anything thrown, for as long as it's still going (a car goes on after it has hit someone).
 		const flying = this.props;
 		for (let i = 0; flying && i < flying.count; i++) {
-			if (flying.thrownBy(i) < 0 || !flying.present(i)) continue;
+			const by = flying.threw(i);
+			if (by < 0 || !flying.present(i)) continue;
 			const v = flying.velocity(i);
 			const speed = Math.hypot(v.x, v.z);
-			if (speed < CROWD.bowlSpeed) continue;
+			if (speed < CROWD.bowlSpeed) {
+				flying.settled(i);
+				continue;
+			}
 			const half = flying.half(i);
-			crowd.strike(flying.position(i), Math.max(half.x, half.z), v.x / speed, v.z / speed, Math.min(9, speed * 0.6));
+			const hard = Math.min(9, speed * 0.6);
+			crowd.strike(
+				flying.position(i),
+				Math.max(half.x, half.z),
+				v.x / speed,
+				v.z / speed,
+				hard,
+				undefined,
+				by === 0 ? 0 : 1,
+			);
 		}
 		// ...and by falling masonry.
 		this.debrisOnCrowd(crowd);
@@ -1610,14 +1681,20 @@ export class Sim {
 		if (d) {
 			for (let k = crowd.street; k < crowd.people.length; k++) {
 				const perch = (crowd.people[k] as (typeof crowd.people)[number]).perch;
-				if (perch >= 0 && d.state(perch) !== INTACT) crowd.fall(k);
+				if (perch >= 0 && d.state(perch) !== INTACT) crowd.fall(k, this.wreckedBy[d.structureOf(perch)]);
 			}
 		}
 		const props = this.props;
 		const boxes = props ? props.solidBoxes(this.crowdBoxes) : 0;
 		crowd.step(
 			DT,
-			this.fighters.map((f) => ({ x: f.pos.x, y: f.pos.y, z: f.pos.z, speed: Math.hypot(f.vel.x, f.vel.z) })),
+			this.fighters.map((f) => ({
+				x: f.pos.x,
+				y: f.pos.y,
+				z: f.pos.z,
+				speed: Math.hypot(f.vel.x, f.vel.z),
+				by: movedBy(f),
+			})),
 			(p, r, out) => {
 				out.x = 0;
 				out.y = 0;
@@ -1662,7 +1739,7 @@ export class Sim {
 			const p = crowd.people[k] as (typeof crowd.people)[number];
 			// (Where the middle of them lies.)
 			const point = { x: p.x, y: p.y, z: p.z };
-			this.events.push({ type: "bystanderDown", tick: this.tick, who: k, point });
+			this.events.push({ type: "bystanderDown", tick: this.tick, who: k, point, by: p.doomedBy });
 		}
 		for (const { k, how } of crowd.takeNews(this.shadeNews)) {
 			const p = crowd.people[k] as (typeof crowd.people)[number];
@@ -1771,6 +1848,8 @@ export class Sim {
 			const boom = spec.explodes;
 			if (!boom || !props.present(i)) continue;
 			const point = props.position(i);
+			// (Whoever broke it did this, and whatever it sets off in its turn.)
+			const by = props.brokenBy(i);
 			// Whoever was carrying it has it go off in their hands.
 			for (const f of this.fighters) if (f.holding === i) f.holding = -1;
 			props.blownUp(i);
@@ -1781,15 +1860,23 @@ export class Sim {
 				point,
 				radius: boom.radius,
 				power: boom.damage / 3,
+				by,
 			});
-			for (const f of this.fighters) this.blastFighter(f, point, boom.radius, boom.damage, ctx);
-			this.blastProps(point, boom.radius, BLAST.propFling, BLAST.propFling * 0.8, units(boom.damage), i);
-			this.blastWalls(point, boom.radius * BLAST.wreckShare, BLAST.debrisSpeed);
+			for (const f of this.fighters) this.blastFighter(f, point, boom.radius, boom.damage, by, ctx);
+			this.blastProps(point, boom.radius, BLAST.propFling, BLAST.propFling * 0.8, units(boom.damage), i, by);
+			this.blastWalls(point, boom.radius * BLAST.wreckShare, BLAST.debrisSpeed, by);
 		}
 	}
 
-	/** A fighter caught in a blast: hurt and thrown clear, less the further from it (blocked, they keep their feet). */
-	private blastFighter(f: FighterState, point: Vec3, radius: number, worth: number, ctx: CombatContext): void {
+	/** A fighter caught in a blast (`by` whose doing): hurt and thrown clear, less the further from it (blocked, they keep their feet). */
+	private blastFighter(
+		f: FighterState,
+		point: Vec3,
+		radius: number,
+		worth: number,
+		by: 0 | 1 | null,
+		ctx: CombatContext,
+	): void {
 		if (outOfTheWay(f)) return;
 		const mid = f.pos.y + centreOffset(f.def);
 		let dx = f.pos.x - point.x;
@@ -1840,12 +1927,13 @@ export class Sim {
 			f.koed = true;
 			ctx.events.push({ type: "ko", tick: ctx.tick, victim: f.index, winner: other });
 		}
-		f.lastHit = { tick: ctx.tick, dirX: dx, dirZ: dz, strength, height: mid - f.pos.y, blocked: false };
+		f.lastHit = { tick: ctx.tick, dirX: dx, dirZ: dz, strength, height: mid - f.pos.y, blocked: false, by };
 		ctx.events.push({
 			type: "hit",
 			tick: ctx.tick,
 			attacker: other,
 			victim: f.index,
+			by,
 			move: "explosion",
 			damage: dealt,
 			counter: false,
@@ -2067,13 +2155,20 @@ export class Sim {
 		return { x: want.x - (lx / off) * further, y: want.y, z: want.z - (lz / off) * further };
 	}
 
-	/** Throw the held prop in an arc that comes down on the opponent's chest. */
+	/** Throw the held prop in an arc that comes down on the opponent's chest, or a little ahead of them on the move. */
 	private throwAt(f: FighterState, opp: FighterState): void {
 		const props = this.props;
 		const i = f.holding;
 		if (!props || i < 0) return;
 		const from = props.position(i);
 		const to = { x: opp.pos.x, y: opp.pos.y + centreOffset(opp.def) * 1.1, z: opp.pos.z };
+		const pace = Math.hypot(opp.vel.x, opp.vel.z);
+		if (pace > 0.5) {
+			const there = Math.hypot(to.x - from.x, to.z - from.z) / PROP_SPECS[props.kind(i)].throwSpeed;
+			const lead = Math.min(THROW.lead, pace * there) / pace;
+			to.x += opp.vel.x * lead;
+			to.z += opp.vel.z * lead;
+		}
 		let dx = to.x - from.x;
 		let dz = to.z - from.z;
 		const d = Math.hypot(dx, dz);
@@ -2109,6 +2204,7 @@ export class Sim {
 	private missiles(ctx: CombatContext): void {
 		const props = this.props;
 		if (!props) return;
+		props.goOn(this.tick);
 		for (let i = 0; i < props.count; i++) {
 			const by = props.thrownBy(i);
 			if (by < 0 || !props.present(i)) continue;
@@ -2116,35 +2212,90 @@ export class Sim {
 			const speed = Math.hypot(v.x, v.y, v.z);
 			const age = this.tick - props.thrownAt(i);
 			if (age > THROW.deadlyFrames || (age > 6 && speed < THROW.deadlySpeed)) {
-				props.spent(i, false);
+				props.spent(i);
 				continue;
 			}
-			const half = props.half(i);
-			// Where it will be by next tick (it would bounce off them before then), and how far its corners reach.
-			const now = props.position(i);
-			const p = { x: now.x + v.x * DT, y: now.y + v.y * DT, z: now.z + v.z * DT };
-			const reach = Math.hypot(half.x, half.y, half.z);
 			// Into a building: it smashes through, a little slower.
 			if (speed >= SMASH.breakSpeed) {
-				const ahead = { x: p.x + v.x * DT * 2, y: p.y + v.y * DT * 2, z: p.z + v.z * DT * 2 };
-				this.smashAt(ahead, v, speed * Math.min(1, props.mass(i) / 300 + 0.6));
+				const now = props.position(i);
+				const ahead = { x: now.x + v.x * DT * 3, y: now.y + v.y * DT * 3, z: now.z + v.z * DT * 3 };
+				this.smashAt(ahead, v, speed * Math.min(1, props.mass(i) / 300 + 0.6), by === 0 ? 0 : 1);
 			}
 			const victim = this.fighters[1 - by] as FighterState;
 			const thrower = this.fighters[by] as FighterState;
 			if (outOfTheWay(victim)) continue;
-			const top = victim.pos.y + 2 * centreOffset(victim.def) - victim.def.radius;
-			const y = Math.max(victim.pos.y + victim.def.radius, Math.min(top, p.y));
-			const gap = Math.hypot(p.x - victim.pos.x, p.y - y, p.z - victim.pos.z);
-			if (gap > reach + victim.def.radius) continue;
-			this.missileHit(i, victim, thrower, v, speed, ctx);
+			const on = this.comesOnto(i, victim, v);
+			if (on !== null) this.missileHit(i, victim, thrower, v, on * DT, speed, ctx);
 		}
 	}
 
+	/**
+	 * Does a prop in flight come up against a fighter this tick? Its own shape, going and turning as it is, against
+	 * their body where the tick leaves them: found before the physics step, which would have it bounce off them first.
+	 * Answers how far it has gone from where it began the tick when it touches them (0 to 1 ticks' travel; less than 0
+	 * if they've run onto it), or null if it doesn't.
+	 */
+	private comesOnto(i: number, f: FighterState, v: Readonly<Vec3>): number | null {
+		const props = this.props as Props;
+		const r = f.def.radius + THROW.touch;
+		const low = f.pos.y + f.def.radius;
+		const high = f.pos.y + 2 * centreOffset(f.def) - f.def.radius;
+		const half = props.half(i);
+		const p = props.position(i);
+		const most = Math.hypot(half.x, half.y, half.z) + (high - low) / 2 + r + Math.hypot(v.x, v.y, v.z) * DT;
+		if (Math.hypot(p.x - f.pos.x, p.y - (low + high) / 2, p.z - f.pos.z) > most) return null;
+		const w = props.spin(i);
+		const turned = this.probe;
+		const touching = (k: number): boolean => {
+			// (Its shape is known as it was at the start of the tick: rather than move and turn it on, a place on them is
+			// moved and turned back.)
+			const away = (y: number): number => {
+				const x = f.pos.x - v.x * DT * k - p.x;
+				const up = y - v.y * DT * k - p.y;
+				const z = f.pos.z - v.z * DT * k - p.z;
+				turned.x = p.x + x - (w.y * z - w.z * up) * DT * k;
+				turned.y = p.y + up - (w.z * x - w.x * z) * DT * k;
+				turned.z = p.z + z - (w.x * up - w.y * x) * DT * k;
+				return props.distanceTo(i, turned);
+			};
+			// The nearest it comes to the line up the middle of them. (It's convex: one place is nearest, found by thirds.)
+			let from = low;
+			let to = high;
+			for (let n = 0; n < 10; n++) {
+				const third = (to - from) / 3;
+				const a = away(from + third);
+				const b = away(to - third);
+				if (Math.min(a, b) <= r) return true;
+				if (a < b) to -= third;
+				else from += third;
+			}
+			return false;
+		};
+		let clear = -1;
+		let on = 0;
+		if (touching(0)) {
+			// (Well inside it already, whichever way it came: it's left where it is.)
+			if (touching(clear)) return 0;
+		} else {
+			for (on = 0.25; on <= 1 && !touching(on); on += 0.25);
+			if (on > 1) return null;
+			clear = on - 0.25;
+		}
+		for (let n = 0; n < 6; n++) {
+			const mid = (clear + on) / 2;
+			if (touching(mid)) on = mid;
+			else clear = mid;
+		}
+		return clear;
+	}
+
+	/** Something thrown hits a fighter, `on` seconds' travel from where it began the tick. */
 	private missileHit(
 		i: number,
 		victim: FighterState,
 		thrower: FighterState,
 		v: Vec3,
+		on: number,
 		speed: number,
 		ctx: CombatContext,
 	): void {
@@ -2155,13 +2306,35 @@ export class Sim {
 		const damage = units(spec.weight) * range(THROW.speedFactor, k) * thrower.def.power;
 		const len = Math.hypot(v.x, v.z) || 1;
 		const dir = { x: v.x / len, z: v.z / len };
-		const point = props.position(i);
+		// Where it touches them: its nearest point to their chest.
+		const moved = { x: v.x * on, y: v.y * on, z: v.z * on };
+		// They go the way it's going. (Past them already, it has caught them from above as it went over: they're knocked
+		// back off it, not on after it.)
+		const at = props.position(i);
+		const backX = victim.pos.x - at.x - moved.x;
+		const backZ = victim.pos.z - at.z - moved.z;
+		const back = Math.hypot(backX, backZ);
+		if (back > 0.1 && backX * dir.x + backZ * dir.z < 0) {
+			dir.x = backX / back;
+			dir.z = backZ / back;
+		}
+		const chest = victim.pos.y + 1.4 * centreOffset(victim.def);
+		const point = props.nearest(i, { x: victim.pos.x - moved.x, y: chest - moved.y, z: victim.pos.z - moved.z });
+		point.x += moved.x;
+		point.y += moved.y;
+		point.z += moved.z;
 		const strength = Math.min(1, spec.weight / 2.5);
 		const facing = forwardOf(victim);
 		const front = -(dir.x * facing.x + dir.z * facing.z) > 0.17;
-		props.spent(i, true);
+		const guarded = front && victim.grounded && (victim.action.kind === "guard" || victim.action.kind === "blockstun");
 		victim.hitStop = 7;
-		if (front && victim.grounded && (victim.action.kind === "guard" || victim.action.kind === "blockstun")) {
+		// Both are held on the contact. Then something light springs back off them, and something heavy goes on through.
+		const mass = props.mass(i);
+		const weighs = mass / (mass + THROW.stand * (guarded ? THROW.braced : 1));
+		const keeps = weighs * (THROW.roll + THROW.bounce) - THROW.bounce;
+		const after = { x: v.x * keeps, y: THROW.hop * (1 - weighs), z: v.z * keeps };
+		props.struck(i, on, after, ctx.tick + victim.hitStop + 1);
+		if (guarded) {
 			// Blocked: some gets through, and a shove.
 			victim.hp = Math.max(1, victim.hp - Math.round(damage * DAMAGE.chip * (ctx.damageScale ?? 1)));
 			setAction(victim, "blockstun", 16);
@@ -2186,10 +2359,12 @@ export class Sim {
 			victim.vel.x = (dir.x * 2) / victim.def.weight;
 			victim.vel.z = (dir.z * 2) / victim.def.weight;
 		} else if (victim.hp <= 0 || heavy || spec.stuns !== undefined) {
+			// (Sent off ahead of it: the heavier it is, the faster.)
+			const away = Math.max(THROW.least, len * weighs * THROW.off) / victim.def.weight;
 			setAction(victim, "launched");
-			victim.vel.x = (dir.x * 6) / victim.def.weight;
-			victim.vel.z = (dir.z * 6) / victim.def.weight;
-			victim.vel.y = 5 / victim.def.weight;
+			victim.vel.x = dir.x * away;
+			victim.vel.z = dir.z * away;
+			victim.vel.y = range(THROW.up, weighs) / victim.def.weight;
 			victim.grounded = false;
 		} else {
 			setAction(victim, "hitstun", THROW.stagger);
@@ -2224,21 +2399,26 @@ export class Sim {
 		});
 		// Light things break on the hit; heavy ones dent.
 		const hit = props.hit(i, point, { x: 0, y: 0, z: 0 }, units(spec.breaks === "smash" ? 1.5 : 0.75));
-		this.propWasHit(i, point, strength, hit);
+		this.propWasHit(i, point, strength, hit, thrower.index);
 	}
 
-	/** Break building chunks round a point; tells the renderer and sound. */
-	private smashAt(point: Vec3, dir: Vec3, speed: number, hole?: number): number {
+	/**
+	 * Break building chunks round a point; tells the renderer and sound. `by` is whose doing it is, and `through`
+	 * whose body went through (if it was one).
+	 */
+	private smashAt(point: Vec3, dir: Vec3, speed: number, by: 0 | 1 | null, through?: 0 | 1, hole?: number): number {
 		if (!this.destruction) return 0;
 		const broke = this.destruction.smash(point, dir, speed, this.rng, hole);
 		if (broke > 0) {
-			this.noteDebris();
+			this.noteDebris(by);
 			this.events.push({
 				type: "smash",
 				tick: this.tick,
 				point: { ...point },
 				strength: Math.min(1, speed / SMASH.fullSpeed),
 				chunks: broke,
+				by,
+				...(through === undefined ? {} : { through }),
 			});
 		}
 		return broke;
@@ -2314,7 +2494,8 @@ export class Sim {
 			else if (post !== undefined && props.standing(post)) {
 				// Nothing thin holds a fighter up: come down on a hydrant or a post, and it breaks under them.
 				const at = props.position(post);
-				this.propWasHit(post, at, 0.6, props.hit(post, at, { x: 0, y: 0, z: 0 }, props.health(post)));
+				const hit = props.hit(post, at, { x: 0, y: 0, z: 0 }, props.health(post));
+				this.propWasHit(post, at, 0.6, hit, movedBy(f));
 				grounded = false;
 			}
 		}

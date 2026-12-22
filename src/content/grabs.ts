@@ -10,7 +10,8 @@
  * at the far wall, through everything on the way (see SUPER_HURL). Tear is
  * a headbutt that lets them go dazed on their feet, Clap three knees and a
  * shove (see CLINCH), and Dodge runs them into whatever is ahead (see DRIVE).
- * The one being held can break free by pressing Grab quickly.
+ * The one being held can break free by pressing Grab quickly, out of any of
+ * them, till its first blow lands.
  */
 
 export type GrabFinish = "throw" | "takedown" | "headbutt" | "knees";
@@ -37,7 +38,7 @@ export const GRAB = {
 	holdMax: 36,
 	/** How quickly the grabber can turn while holding (fraction of their turn rate), to aim the finish. */
 	holdTurn: 0.6,
-	/** Frames after being caught in which pressing Grab breaks free. */
+	/** Frames after being caught (once the catch's freeze is over) in which pressing Grab breaks free, if nothing has landed yet. */
 	breakWindow: 12,
 	/** Both fighters stagger back this long after a break. */
 	breakStagger: 16,

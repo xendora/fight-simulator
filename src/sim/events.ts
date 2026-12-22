@@ -5,6 +5,10 @@ import type { Vec3 } from "./vec";
 /**
  * Things that happened in a tick. Graphics, audio and the HUD react to these;
  * the simulation never reads them back.
+ *
+ * What broke, blew up or died says whose doing it was (`by`; null: nobody's):
+ * whoever struck it, tore through it, threw what hit it, set off what blew
+ * up, or sent flying the body that went into it. The score goes by that.
  */
 export type SimEvent =
 	| { type: "attack"; tick: number; who: 0 | 1; move: MoveId; technique?: string }
@@ -45,6 +49,8 @@ export type SimEvent =
 			ender?: boolean;
 			/** It left them dazed on their feet (a clinch headbutt: see CLINCH). */
 			dazed?: boolean;
+			/** The place did it (a blast, masonry, a wall they were flung into): whose doing that was. Left out: the attacker's. */
+			by?: 0 | 1 | null;
 			point: Vec3;
 			/** 0..1, how heavy the blow was. */
 			strength: number;
@@ -83,7 +89,8 @@ export type SimEvent =
 	| { type: "clash"; tick: number; moves: readonly [MoveId, MoveId]; point: Vec3; strength: number }
 	/** Knocked flying, and back into it: turned over in the air, or rolled up off the ground (see RECOVER). */
 	| { type: "recover"; tick: number; who: 0 | 1; how: "flip" | "roll"; point: Vec3 }
-	| { type: "knockdown"; tick: number; who: 0 | 1 }
+	/** Put on their back: `by` as for a hit (left out: the other fighter's doing). */
+	| { type: "knockdown"; tick: number; who: 0 | 1; by?: 0 | 1 | null }
 	| { type: "ko"; tick: number; victim: 0 | 1; winner: 0 | 1 }
 	/** The round's time ran out: the winner is whoever has more of their health left (null: a draw). */
 	| { type: "timeUp"; tick: number; winner: 0 | 1 | null }
@@ -129,24 +136,44 @@ export type SimEvent =
 			speed: number;
 			height: number;
 	  }
-	/** A car or van cut in two by one: which, and the way the cut ran. */
-	| { type: "propSliced"; tick: number; prop: number; point: Vec3; dirX: number; dirZ: number }
+	/** A car or van cut in two by one: which, whose, and the way the cut ran. */
+	| { type: "propSliced"; tick: number; prop: number; by: 0 | 1; point: Vec3; dirX: number; dirZ: number }
 	/** Came down hard from a jump or fall: strength 0..1. */
 	| { type: "land"; tick: number; who: 0 | 1; point: Vec3; strength: number }
-	/** Something smashed through a building (chunks broke loose) or slammed into a wall. */
-	| { type: "smash"; tick: number; point: Vec3; strength: number; chunks: number }
+	/**
+	 * Something smashed through a building (chunks broke loose) or slammed into a wall. Where a body did
+	 * it, `through` is whose: thrown or torn through, leapt or dropped.
+	 */
+	| {
+			type: "smash";
+			tick: number;
+			point: Vec3;
+			strength: number;
+			chunks: number;
+			by: 0 | 1 | null;
+			through?: 0 | 1;
+	  }
 	/**
 	 * Part of a building with nothing left to hold it up: it came away (so many chunks, about there),
 	 * or, `landed`, a section of it came down there (strength 0..1 by how much and how fast).
 	 */
 	| { type: "collapse"; tick: number; point: Vec3; chunks: number; landed: boolean; strength: number }
 	/** A street prop was hit (by a body, a strike or a blast); broke: it snapped, smashed or was wrecked. */
-	| { type: "propHit"; tick: number; prop: number; point: Vec3; strength: number; damage: number; broke: boolean }
+	| {
+			type: "propHit";
+			tick: number;
+			prop: number;
+			point: Vec3;
+			strength: number;
+			damage: number;
+			broke: boolean;
+			by: 0 | 1 | null;
+	  }
 	/** Picked a prop up, or threw it. */
 	| { type: "propLift"; tick: number; who: 0 | 1; prop: number }
 	| { type: "propThrow"; tick: number; who: 0 | 1; prop: number }
-	/** Something blew up (a wrecked car, a fuel drum): where, and how far the blast reached. */
-	| { type: "explosion"; tick: number; prop: number; point: Vec3; radius: number; power: number }
+	/** Something blew up (a wrecked car, a fuel drum): where, how far the blast reached, and whose doing (whoever broke it). */
+	| { type: "explosion"; tick: number; prop: number; point: Vec3; radius: number; power: number; by: 0 | 1 | null }
 	/** A broken prop caught fire: it blows up when its fuse runs out. */
 	| { type: "ignite"; tick: number; prop: number; fuse: number }
 	/** A body smashed into the floor. */
@@ -159,10 +186,10 @@ export type SimEvent =
 	| { type: "chargeRelease"; tick: number; who: 0 | 1; move: MoveId; power: number }
 	/** A strike or stomp went through a guard. */
 	| { type: "guardBreak"; tick: number; attacker: 0 | 1; victim: 0 | 1; point: Vec3 }
-	/** A bystander killed by the fight: who (their place in the crowd), and where they lie (the middle of them). */
-	| { type: "bystanderDown"; tick: number; who: number; point: Vec3 }
-	/** A shade (see `Crowd.summon`) rose out of the dust, was struck down, or went back to it: which, and where. */
-	| { type: "shade"; tick: number; who: number; how: "rise" | "hit" | "gone"; point: Vec3 }
+	/** A bystander killed by the fight: who (their place in the crowd), where they lie (the middle of them), and whose doing. */
+	| { type: "bystanderDown"; tick: number; who: number; point: Vec3; by: 0 | 1 | null }
+	/** A shade (see `Crowd.summon`) rose out of the dust, swung, was struck down, or went back to it: which, and where. */
+	| { type: "shade"; tick: number; who: number; how: "rise" | "swing" | "hit" | "gone"; point: Vec3 }
 	/** A combo of two or more hits ended; the bonus is extra damage it dealt for being a combo. */
 	| {
 			type: "comboEnd";

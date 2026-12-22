@@ -97,8 +97,9 @@ export interface Person {
 	/** At a window: how far out they're leaning, 0 (inside, out of sight) to 1; and seconds left ducked back inside. */
 	lean: number;
 	duck: number;
-	/** Hurt past getting up: when they land, they stay down. */
+	/** Hurt past getting up: when they land, they stay down. And whose doing that was (null: nobody's). */
 	doomed: boolean;
+	doomedBy: 0 | 1 | null;
 	/** While `held`: in a fighter's hand, by the neck (false once they've been thrown, and are in the air). */
 	gripped: boolean;
 	/** Not a person but a fighter's shade, called up to fight for them: who it's after (-1: a person). */
@@ -107,10 +108,10 @@ export interface Person {
 	swing: number;
 }
 
-/** What became of a shade: it rose out of the dust, was struck down, or went back to it. */
+/** What became of a shade: it rose out of the dust, swung (the blow lands a moment on), was struck down, or went back to it. */
 export interface ShadeNews {
 	k: number;
-	how: "rise" | "hit" | "gone";
+	how: "rise" | "swing" | "hit" | "gone";
 }
 
 /** A shade's blow coming home, on whoever it's after (whether it hurts is the fight's to say: see `Rules.shades`). */
@@ -180,6 +181,8 @@ export interface Threat {
 	y: number;
 	z: number;
 	speed: number;
+	/** Whose doing it is if this one runs somebody down: their own, or whoever sent them flying (left out: nobody's). */
+	by?: 0 | 1 | null;
 }
 
 /** Moves a sphere's centre out of anything solid (cars, crates and the rest): returns whether it moved, and by how much. */
@@ -392,6 +395,7 @@ export class Crowd {
 			p.heading = Math.atan2(fx, fz);
 			p.shade = foe;
 			p.doomed = false;
+			p.doomedBy = null;
 			p.swing = 0;
 			p.mood = "rank";
 			// (Not all at once: a wave of them, front to back. Below nothing, it's not out of the ground yet.)
@@ -499,7 +503,7 @@ export class Crowd {
 		const nx = dx / d;
 		const nz = dz / d;
 		if (d < CROWD.bowlRange && foe.speed > CROWD.killSpeed) {
-			this.throwOff(p, -nx * 6, 4.5, -nz * 6, true);
+			this.throwOff(p, -nx * 6, 4.5, -nz * 6, true, foe.by);
 			return;
 		}
 		const was = p.swing;
@@ -519,7 +523,10 @@ export class Crowd {
 		const across = along * p.side < 0.4;
 		const off = near || crowding < SHADE.most ? SHADE.reach - 0.1 : SHADE.wait + Math.abs(p.ring) * 1.6;
 		if (near && d <= SHADE.reach + 0.1) {
-			if (p.swing <= -SHADE.rest) p.swing = SHADE.swing;
+			if (p.swing <= -SHADE.rest) {
+				p.swing = SHADE.swing;
+				this.news.push({ k, how: "swing" });
+			}
 		} else {
 			const wide = across && Math.abs(along) < SHADE.round ? SHADE.round * (aside < 0 ? -1 : 1) : p.ring;
 			const ga =
@@ -571,6 +578,7 @@ export class Crowd {
 		| "lean"
 		| "duck"
 		| "doomed"
+		| "doomedBy"
 		| "gripped"
 		| "shade"
 		| "swing"
@@ -592,6 +600,7 @@ export class Crowd {
 			lean: 0,
 			duck: 0,
 			doomed: false,
+			doomedBy: null,
 			gripped: false,
 			shade: -1,
 			swing: 0,
@@ -615,9 +624,10 @@ export class Crowd {
 
 	/**
 	 * The wall someone was leaning out of has gone: they go with it, out
-	 * into the street (and from then on are one of the people in it).
+	 * into the street (and from then on are one of the people in it). `by`:
+	 * whose doing it was that the wall went.
 	 */
-	fall(k: number): void {
+	fall(k: number, by: 0 | 1 | null = null): void {
 		const p = this.people[k];
 		if (p?.mood !== "peep") return;
 		const out = { x: Math.sin(p.heading), z: Math.cos(p.heading) };
@@ -626,16 +636,25 @@ export class Crowd {
 		// (Whatever broke the wall is coming through it: clear of the wall, and down. Nobody walks away from that.)
 		p.x += out.x * 0.9;
 		p.z += out.z * 0.9;
-		this.throwOff(p, out.x * this.rng.range(2, 4.5), this.rng.range(1, 3), out.z * this.rng.range(2, 4.5), true);
+		this.throwOff(p, out.x * this.rng.range(2, 4.5), this.rng.range(1, 3), out.z * this.rng.range(2, 4.5), true, by);
 	}
 
 	/**
 	 * Something hit whoever is within `radius` of a point (a strike, a thing
 	 * thrown, a body flying past): they're knocked the way it was going
 	 * (dirX, dirZ) at `speed`, and killed. Returns how many it hit. A fighter's
-	 * own doing (`by`) passes their own shades by.
+	 * own blow (`by`) passes their own shades by. `whose` doing it was, if it
+	 * wasn't a blow of theirs: something they threw, or broke (null: nobody's).
 	 */
-	strike(point: Readonly<V>, radius: number, dirX: number, dirZ: number, speed: number, by?: 0 | 1): number {
+	strike(
+		point: Readonly<V>,
+		radius: number,
+		dirX: number,
+		dirZ: number,
+		speed: number,
+		by?: 0 | 1,
+		whose: 0 | 1 | null = by ?? null,
+	): number {
 		let hit = 0;
 		for (const p of this.people) {
 			if (beyondHarm(p)) continue;
@@ -651,7 +670,7 @@ export class Crowd {
 			// Mostly the way it was going, and a little away from where it hit.
 			const ax = d > 1e-3 ? dx / d : 0;
 			const az = d > 1e-3 ? dz / d : 0;
-			this.throwOff(p, (dirX + ax * 0.4) * speed, 2.5 + speed * 0.35, (dirZ + az * 0.4) * speed, true);
+			this.throwOff(p, (dirX + ax * 0.4) * speed, 2.5 + speed * 0.35, (dirZ + az * 0.4) * speed, true, whose);
 			hit++;
 		}
 		return hit;
@@ -659,9 +678,10 @@ export class Crowd {
 
 	/**
 	 * A shockwave's front going by (see `Front`): whoever it crosses is thrown
-	 * the way it's going at `speed`, and killed. Returns how many.
+	 * the way it's going at `speed`, and killed (`by` whoever's it is). Returns
+	 * how many.
 	 */
-	blow(w: Readonly<Front>, speed: number): number {
+	blow(w: Readonly<Front>, speed: number, by: 0 | 1 | null = null): number {
 		let hit = 0;
 		for (const p of this.people) {
 			if (beyondHarm(p)) continue;
@@ -670,7 +690,7 @@ export class Crowd {
 			const dx = p.x - w.x;
 			const dz = p.z - w.z;
 			const d = Math.hypot(dx, dz) || 1;
-			this.throwOff(p, (dx / d) * speed, 3 + speed * 0.3, (dz / d) * speed, true);
+			this.throwOff(p, (dx / d) * speed, 3 + speed * 0.3, (dz / d) * speed, true, by);
 			hit++;
 		}
 		return hit;
@@ -720,12 +740,12 @@ export class Crowd {
 
 	/**
 	 * Let go of: they fall from where they are at that speed. Set down, they
-	 * get up and run; `thrown`, they don't get up.
+	 * get up and run; thrown, by fighter `threw` (-1: set down), they don't get up.
 	 */
-	release(k: number, vel: Readonly<V>, thrown = false): void {
+	release(k: number, vel: Readonly<V>, threw = -1): void {
 		const p = this.people[k];
 		if (p?.mood !== "held") return;
-		this.throwOff(p, vel.x, vel.y, vel.z, thrown);
+		this.throwOff(p, vel.x, vel.y, vel.z, threw >= 0, threw === 0 || threw === 1 ? threw : null);
 	}
 
 	/** Is this spot inside a building (with a margin round it)? */
@@ -747,9 +767,14 @@ export class Crowd {
 	/**
 	 * Something happened at a point (a blast, a stomp, a wall coming down):
 	 * anyone within `knock` metres is thrown off their feet by it, anyone
-	 * within `radius` runs from it.
+	 * within `radius` runs from it. `by`: whose doing it was (null: nobody's).
 	 */
-	scare(point: Readonly<{ x: number; y: number; z: number }>, radius: number, knock = 0): void {
+	scare(
+		point: Readonly<{ x: number; y: number; z: number }>,
+		radius: number,
+		knock = 0,
+		by: 0 | 1 | null = null,
+	): void {
 		for (const p of this.people) {
 			const dx = p.x - point.x;
 			const dz = p.z - point.z;
@@ -766,7 +791,7 @@ export class Crowd {
 			if (d <= knock && p.mood !== "fly" && p.mood !== "held") {
 				// Inside the blast: thrown off their feet, and killed.
 				const power = 1 - 0.5 * (d / Math.max(knock, 1e-3));
-				this.throwOff(p, nx * 7 * power, 4 + 4 * power, nz * 7 * power, true);
+				this.throwOff(p, nx * 7 * power, 4 + 4 * power, nz * 7 * power, true, by);
 			} else if (p.mood === "watch" && d > radius * 0.6) {
 				// Watching from a fair way off: that was a bit close. They give it more room.
 				p.ring = Math.min(CROWD.ring[1] + 3, p.ring + 1.2);
@@ -820,8 +845,8 @@ export class Crowd {
 		return best;
 	}
 
-	/** Off their feet and through the air. `fatal`: they won't be getting up from where they land. */
-	private throwOff(p: Person, vx: number, vy: number, vz: number, fatal: boolean): void {
+	/** Off their feet and through the air. `fatal`: they won't be getting up from where they land, by whoever's doing. */
+	private throwOff(p: Person, vx: number, vy: number, vz: number, fatal: boolean, by: 0 | 1 | null = null): void {
 		p.mood = "fly";
 		p.vx = vx;
 		p.vy = vy;
@@ -830,6 +855,8 @@ export class Crowd {
 		p.settled = false;
 		p.banner = 0;
 		p.cheer = 0;
+		// (Whoever did for them first: they're past being hurt by whatever hits them after that.)
+		if (fatal && !p.doomed) p.doomedBy = by;
 		if (fatal) p.doomed = true;
 		if (p.shade >= 0) this.news.push({ k: this.people.indexOf(p), how: "hit" });
 	}
@@ -887,7 +914,7 @@ export class Crowd {
 					// Run into: knocked down. By anything faster than a run (a sprint, a body flung), killed.
 					const nx = (p.x - near.x) / (nearD || 1);
 					const nz = (p.z - near.z) / (nearD || 1);
-					this.throwOff(p, nx * 5, 4.5, nz * 5, near.speed >= CROWD.killSpeed);
+					this.throwOff(p, nx * 5, 4.5, nz * 5, near.speed >= CROWD.killSpeed, near.by);
 				} else if (nearD < this.nerve(p) || (near.speed > CROWD.bowlSpeed && nearD < CROWD.tooClose + 1.5)) {
 					p.mood = "flee";
 					p.left = CROWD.fleeFor;

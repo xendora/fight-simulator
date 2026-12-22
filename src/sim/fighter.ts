@@ -213,6 +213,32 @@ export interface LastHit {
 	/** Height of the contact above the feet, metres. */
 	height: number;
 	blocked: boolean;
+	/** Whose doing it was, where the place did it (a blast, masonry): null, nobody's. Left out: the other fighter's. */
+	by?: 0 | 1 | null;
+}
+
+/** Who was behind the last thing to hit a fighter (null: nobody). */
+export function sentBy(f: Readonly<FighterState>): 0 | 1 | null {
+	const by = f.lastHit?.by;
+	return by === undefined ? ((1 - f.index) as 0 | 1) : by;
+}
+
+/**
+ * Whose doing it is that a fighter is going where they're going: their own, unless they've been knocked about
+ * (then it's whoever was behind that; null, nobody) or are in the other one's hands.
+ */
+export function movedBy(f: Readonly<FighterState>): 0 | 1 | null {
+	switch (f.action.kind) {
+		case "held":
+			return (1 - f.index) as 0 | 1;
+		case "launched":
+		case "knockdown":
+		case "ko":
+		case "hitstun":
+			return sentBy(f);
+		default:
+			return f.index;
+	}
 }
 
 export interface BufferedPress {

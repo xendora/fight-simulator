@@ -397,7 +397,7 @@ describe("nothing is drawn over a blow that lands", () => {
 				const sparks = effects.group.getObjectByName("sparks") as InstancedMesh;
 				// (A hundredth of a second at a time: slow motion can hold it there.)
 				for (let f = 0; f < 8; f++) {
-					effects.update(f === 0 ? 0 : 0.01, camera);
+					effects.update(f === 0 ? 0 : 0.01, f === 0 ? 0 : 0.01, camera);
 					for (let i = 0; i < sparks.count; i++) {
 						// Each as it's drawn: so wide, and so long. (A spark's a streak, as thin as a wire.)
 						const m = sparks.instanceMatrix.array.slice(i * 16, i * 16 + 8);

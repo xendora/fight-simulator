@@ -209,6 +209,8 @@ export interface PadSample {
 	 * (A sample is used for every tick of its frame, and on a slow machine that is many: see `HumanController.held`.)
 	 */
 	taps?: number;
+	/** Those that have gone down since the last sample, held or not (a key repeating while it's held isn't down again). */
+	fresh?: number;
 }
 
 /**
@@ -234,17 +236,20 @@ export class KeyboardSource {
 		const axis = (neg: string[], pos: string[]) => (held(pos) ? 1 : 0) - (held(neg) ? 1 : 0);
 		let buttons = 0;
 		let taps = 0;
+		let fresh = 0;
 		for (const name of BUTTON_NAMES) {
 			const codes = this.keys.buttons[name];
 			if (!held(codes)) continue;
 			buttons |= Button[name];
 			if (!codes.some((c) => this.down.has(c))) taps |= Button[name];
+			if (codes.some((c) => this.tapped.has(c))) fresh |= Button[name];
 		}
 		const out = {
 			x: axis(this.keys.left, this.keys.right),
 			y: axis(this.keys.back, this.keys.forward),
 			buttons,
 			taps,
+			fresh,
 		};
 		this.tapped.clear();
 		return out;

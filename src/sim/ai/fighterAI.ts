@@ -10,6 +10,8 @@ import {
 	DASH_IN,
 	type Difficulty,
 	EXCHANGE,
+	FETCH_FIRST,
+	GONE,
 	SHADES_HOLD,
 	SIGNATURE,
 	VARIETY,
@@ -62,6 +64,8 @@ interface Seen {
 	dashed: boolean;
 	floorPunished: boolean;
 	holding: number;
+	/** Ticks still to be held on a blow that has just landed. */
+	still: number;
 	/** Jumps they've made (to tell one jump from the next). */
 	jumps: number;
 	hp: number;
@@ -99,6 +103,7 @@ class Sight {
 			dashed: Boolean(a.dashed),
 			floorPunished: Boolean(a.floorPunished),
 			holding: o.holding,
+			still: o.hitStop,
 			jumps: o.jumps,
 			hp: o.hp,
 			maxHp: o.def.maxHp,
@@ -354,6 +359,8 @@ export class FighterAI {
 	private readonly rng: Rng;
 	private readonly hands: Hands;
 	private readonly sight = new Sight();
+	/** How they look to it this tick (late). */
+	private lastSeen: Seen | null = null;
 	private tick = 0;
 	private delay: number;
 	private nextThink = 0;
@@ -499,6 +506,7 @@ export class FighterAI {
 		this.level = typeof difficulty === "string" ? AI_LEVELS[difficulty] : difficulty;
 		this.rng = new Rng(seed ^ 0x5bd1e995);
 		this.hands = new Hands(this.rng, world);
+		this.hands.gone = (self, move) => this.gone(self, MOVES[move]);
 		this.habits = new Habits(this.level.learn);
 		this.delay = this.rng.int(this.level.reaction[0], this.level.reaction[1]);
 	}
@@ -580,6 +588,7 @@ export class FighterAI {
 		this.sight.record(this.tick, other);
 		if (this.tick % 90 === 0) this.delay = this.rng.int(this.level.reaction[0], this.level.reaction[1]);
 		const seen = this.sight.ago(this.delay);
+		this.lastSeen = seen;
 		this.habits.observe(seen);
 		this.hands.throwChance = 0.04 + 0.06 * this.level.aggression;
 
@@ -898,13 +907,13 @@ export class FighterAI {
 		const follows = (id: MoveId) => (MOVES[id].cancels ?? []).filter((c) => hasMove(self.def.moveset, c.to));
 		const quickest = follows(a.move as MoveId).sort((p, q) => MOVES[p.to].startup - MOVES[q.to].startup)[0];
 		if (quickest && MOVES[quickest.to].startup <= QUICK && this.rng.chance(lv.comboFinish)) {
-			const buttons: number[] = [];
+			const steps: { button: number; move: MoveId }[] = [];
 			for (let c: typeof quickest | undefined = quickest; c; ) {
-				buttons.push(c.button === "Punch" ? Button.Punch : Button.Kick);
+				steps.push({ button: c.button === "Punch" ? Button.Punch : Button.Kick, move: c.to });
 				const more = follows(c.to);
 				c = more.length > 0 && this.rng.chance(lv.comboFinish) ? this.rng.pick(more) : undefined;
 			}
-			this.hands.carryOn(buttons, lv.hitConfirm);
+			this.hands.carryOn(steps, lv.hitConfirm);
 		} else if (this.rng.chance(lv.defend)) this.dodgeAt(self, seen, this.tick, true);
 	}
 
@@ -919,6 +928,22 @@ export class FighterAI {
 		if (!by?.cancels?.length) return null;
 		const next = MOVES[this.rng.pick(by.cancels).to];
 		return self.hitStop + 1 + next.startup + this.rng.int(-GUESS, GUESS);
+	}
+
+	/**
+	 * About to throw this as part of a string: have they gone, well out of its reach (see GONE)? It can only go by
+	 * how they were when it last saw them and the way they were going. (Someone sent flying goes on that way until
+	 * it lands, too.) And it doesn't always notice (`AiLevel.letGo`).
+	 */
+	private gone(self: Readonly<FighterState>, move: MoveDef): boolean {
+		const seen = this.lastSeen;
+		if (!seen) return false;
+		// (Held on a blow that has just landed, they haven't gone anywhere yet.)
+		const since = (Math.max(0, this.tick - seen.tick - seen.still) + (seen.grounded ? 0 : move.startup)) / 60;
+		const x = seen.pos.x + seen.vel.x * since - self.pos.x;
+		const z = seen.pos.z + seen.vel.z * since - self.pos.z;
+		const reach = move.dive ? GONE.dive : reachOf(move);
+		return Math.hypot(x, z) > reach + GONE.past && this.rng.chance(this.level.letGo);
 	}
 
 	/** A string that starts with something quick, from where it stands. */
@@ -1532,6 +1557,12 @@ export class FighterAI {
 				Math.max(0, (this.tick - this.threwAt - THROW_REST[0]) / (THROW_REST[1] - THROW_REST[0])),
 			);
 			w.fetch = (0.3 + (dist > 6 ? 0.5 : 0)) * rested;
+			// (Nor is it the first thing it thinks of, unless there's something right by it.)
+			const first = !this.showcase && this.tick < FETCH_FIRST.ticks && !lv.signature?.options.includes("fetch");
+			if (first && this.hands.nearestLiftable(self, props, FETCH_FIRST.near) < 0) {
+				w.hover = (w.hover ?? 0) + w.fetch * (1 - FETCH_FIRST.fancy);
+				w.fetch *= FETCH_FIRST.fancy;
+			}
 		}
 		if (cornered && dist < 2.6) w.circle = 1.5;
 		// A building's wall a few steps off with them not far: up it, and off it down on them (a Ricochet). The
@@ -1923,7 +1954,8 @@ export class FighterAI {
 		else if (a.kind === "knees") shown.add("finish:knees");
 		else if (a.kind === "drive") shown.add("finish:drive");
 		else if (a.kind === "superHurl") shown.add("finish:superHurl");
-		else if (a.kind === "stomp") shown.add("stomp");
+		// (Once it has come down: it can be knocked out of the air on the way.)
+		else if (a.kind === "stompLand") shown.add("stomp");
 		else if (a.kind === "pounce") shown.add("pounce");
 		else if (a.kind === "throwProp") shown.add("fetch");
 		else if (a.kind === "tear" && a !== this.tearSeen) {

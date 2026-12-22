@@ -82,8 +82,14 @@ export class ProgressHud {
 
 	private handle(events: readonly SimEvent[]): void {
 		const app = this.app;
+		// (Nothing's called over a knockout, or after it: the round's card has it all.)
+		const over = app.sim.fighters.some((f) => f.koed);
+		if (over) {
+			this.toastTimer = 0;
+			this.toast.classList.remove("show");
+		}
 		for (const n of app.tally.takeNews()) {
-			if (n.kind === "building" && app.mode === "match") {
+			if (n.kind === "building" && app.mode === "match" && !over) {
 				this.say(this.plain ? `Through the ${n.name.toLowerCase()}` : `THROUGH THE ${n.name.toUpperCase()}!`);
 			}
 		}

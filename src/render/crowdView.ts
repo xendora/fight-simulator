@@ -20,10 +20,11 @@ import {
 	type Wear,
 } from "./crowdBodies";
 import { addFabricAttributes, fabricMaterial, type Look, setFabric } from "./crowdMaterial";
-import { type Outfit, outfit } from "./crowdWardrobe";
+import { type Outfit, outfit, type TeamColours, type TeamDress, toldApart } from "./crowdWardrobe";
 import { bodyMaterial } from "./heroRig";
-import { look, muted } from "./look";
+import { look, luminance, muted } from "./look";
 import { ShadeView, shadePose } from "./shadeView";
+import { plainShadow } from "./shadows";
 import { applySurface } from "./surfaces";
 
 /**
@@ -33,8 +34,11 @@ import { applySurface } from "./surfaces";
 const MAX_CROWD = CROWD.count + CROWD.peepers + 16;
 /** Banners held up at once (there are rarely more people with one than this). */
 const MAX_BANNERS = 30;
-/** A banner's cloth, metres; and the size of one slogan on the sheet they're all painted on, pixels. */
-const BANNER = { width: 1.34, height: 0.5, cellW: 512, cellH: 192, columns: 4, sheet: 2048 };
+/**
+ * A banner's cloth, metres; the size of one slogan on the sheet they're all painted on, pixels; and how light a
+ * cloth is (`luminance`) that has dark words on it.
+ */
+const BANNER = { width: 1.34, height: 0.5, cellW: 512, cellH: 192, columns: 4, sheet: 2048, pale: 0.3 };
 
 const SHIRTS = [0xd9534f, 0x3f7fbf, 0xe0a030, 0x4f9d69, 0x8e6bbf, 0xe8e4da, 0x2f3640, 0xd27d9b, 0x3aa6a0, 0xb5651d];
 const TROUSERS = [0x2c3e50, 0x3b3b45, 0x5d4a3a, 0x1f2a44, 0x6b7280, 0x40513b];
@@ -91,10 +95,8 @@ const newJoints = (): Joints => ({
 });
 
 /** A hero, as far as a banner is concerned: their name and colours. */
-export interface Side {
+export interface Side extends TeamColours {
 	name: string;
-	primary: number;
-	accent: number;
 }
 
 interface Banner {
@@ -219,6 +221,7 @@ export class CrowdView {
 		this.thighs = part(thigh(), MAX_CROWD * 2);
 		this.shins = part(shin(), MAX_CROWD * 2);
 		this.shoes = part(shoe(), MAX_CROWD * 2);
+		for (const mesh of [...this.torsos.values(), this.thighs, this.shins]) plainShadow(mesh);
 
 		// Banners: every slogan on one sheet, and a strip of cloth for each banner that shows its part of it.
 		const canvas = document.createElement("canvas");
@@ -288,9 +291,9 @@ export class CrowdView {
 		this.group.add(this.shades.group);
 	}
 
-	/** Paint every slogan of both heroes onto the sheet: each on cloth of its hero's colours. */
-	private paint(sides: readonly Side[]): void {
-		const key = sides.map((s) => `${s.name}:${s.primary}:${s.accent}`).join("|");
+	/** Paint every slogan of both heroes onto the sheet: each on cloth of its side's colours. */
+	private paint(sides: readonly TeamDress<Side>[]): void {
+		const key = sides.map((s) => `${s.name}:${s.primary}:${s.accent}:${s.turned}`).join("|");
 		if (key === this.painted) return;
 		this.painted = key;
 		const g = (this.sheet.image as HTMLCanvasElement).getContext("2d") as CanvasRenderingContext2D;
@@ -303,19 +306,21 @@ export class CrowdView {
 		const dark = gritty ? GRITTY_BANNER.dark : "#14161b";
 		g.lineJoin = "round";
 		for (const [side, hero] of sides.entries()) {
-			const slogans = slogansFor(hero.name);
+			const slogans = slogansFor(hero.name, sides[1 - side]?.name);
 			for (let n = 0; n < CROWD.slogans; n++) {
 				const cell = side * CROWD.slogans + n;
 				const x = (cell % BANNER.columns) * BANNER.cellW;
 				const y = Math.floor(cell / BANNER.columns) * BANNER.cellH;
-				// The cloth: the hero's colour (every other one the other way about), a stitched edge.
-				const flip = n % 3 === 1;
-				g.fillStyle = hex(tint(flip ? hero.accent : hero.primary));
+				// The cloth: the side's colour (every third the other way about, if that's still plainly theirs), a stitched edge.
+				const flip = hero.turned && n % 3 === 1;
+				const cloth = tint(flip ? hero.accent : hero.primary);
+				g.fillStyle = hex(cloth);
 				g.fillRect(x, y, BANNER.cellW, BANNER.cellH);
 				g.strokeStyle = hex(tint(flip ? hero.primary : hero.accent));
 				g.lineWidth = 10;
 				g.strokeRect(x + 9, y + 9, BANNER.cellW - 18, BANNER.cellH - 18);
-				// The words: as big as fits, hand-painted and not quite straight.
+				// The words: as big as fits, hand-painted and not quite straight; dark on a pale cloth, pale on a dark one.
+				const pale = luminance(cloth) > BANNER.pale;
 				const text = slogans[n % slogans.length] as string;
 				let size = 92;
 				g.font = `900 ${size}px Impact, "Arial Black", sans-serif`;
@@ -326,13 +331,9 @@ export class CrowdView {
 				g.translate(x + BANNER.cellW / 2, y + BANNER.cellH / 2 + 4);
 				g.rotate(((n % 5) - 2) * 0.012);
 				g.lineWidth = Math.max(5, size * 0.12);
-				g.strokeStyle = dark;
+				g.strokeStyle = pale ? light : dark;
 				g.strokeText(text, 0, 0);
-				g.fillStyle = flip ? dark : light;
-				if (flip) {
-					g.strokeStyle = light;
-					g.strokeText(text, 0, 0);
-				}
+				g.fillStyle = pale ? dark : light;
 				g.fillText(text, 0, 0);
 				g.restore();
 			}
@@ -342,10 +343,10 @@ export class CrowdView {
 
 	/**
 	 * Draw this crowd from now on (a new fight's). Their clothes are theirs
-	 * for the fight, and so are their banners: `sides` are the two heroes
-	 * they might be for.
+	 * for the fight, and so are their banners: `heroes` are the two they
+	 * might be for, in whichever of their colours tell the two sides apart.
 	 */
-	bind(crowd: Crowd | null, sides: readonly Side[] = []): void {
+	bind(crowd: Crowd | null, heroes: readonly Side[] = []): void {
 		this.crowd = crowd;
 		this.group.visible = crowd !== null;
 		this.limp.reset();
@@ -355,6 +356,7 @@ export class CrowdView {
 		}
 		this.shades.bind(crowd, this.shadeOf);
 		if (!crowd) return;
+		const sides = toldApart(heroes);
 		this.paint(sides);
 		// What everybody's wearing (by their look: the same each time they're seen), and their places for it.
 		const wearing = new Map<Wear, number>(WEARS.map((w) => [w, 0]));

@@ -1,18 +1,18 @@
 import * as THREE from "three/webgpu";
-import type { FittingKind } from "../content/city";
+import { type FittingKind, STREET_DOOR } from "../content/city";
 import { look, muted } from "./look";
 import type { Stuff } from "./rubble";
 
 /**
  * What is in a building's rooms, to look at: a sofa, a bed, a table, shelves
- * of books, a fridge, a counter, a chair, a door. Each is a handful of boxes,
- * each box a colour, and fills a unit box (so the same shape is drawn at
- * whatever size its fitting is): its width along x, its back at −z (against
- * the wall) and its front at +z.
+ * of books, a fridge, a counter, a chair, a door (and the window over a tall
+ * street door). Each is a handful of boxes, each box a colour, and fills a
+ * unit box (so the same shape is drawn at whatever size its fitting is): its
+ * width along x, its back at −z (against the wall) and its front at +z.
  *
  * Parts in a pale colour take the tint of the one drawn (the cloth of a
- * sofa, the paint on a door); wood, steel and the like are dark enough that
- * it hardly shows on them.
+ * sofa, the paint on a door); wood is dark enough that it hardly shows on it,
+ * and metal and glass take none (`partColour`).
  *
  * In the gritty look every colour is muted (`muted`), a little more than
  * most: worn rooms, not a catalogue.
@@ -33,6 +33,8 @@ const WOOD_PALE = 0xb98f5f;
 const WHITE = 0xecebe6;
 const STEEL = 0x4a4d52;
 const BRASS = 0xc9a24a;
+/** A pane with a room behind it: dark, and what's in front of it reflected. */
+const PANE = 0x2a363b;
 const BOOKS = [0xa8433a, 0x3f6a8f, 0xd9b44a, 0x4f7d55, 0x7a4f8a, 0xd8d2c2, 0x2f3a4a, 0xb8703a];
 
 /** The same numbers every time. */
@@ -149,6 +151,16 @@ function parts(kind: FittingKind): Part[] {
 				[0.12, 0.88, 0.07, 0.48, -0.12, 1.12, CLOTH_DARK],
 				[0.86, 0.93, 0.49, 0.53, -0.7, 1.7, BRASS],
 			];
+		case "transom":
+			// (A frame, a bar down the middle over where the two leaves meet, and the glass set back in it.)
+			return [
+				[0, 1, 0, 0.12, 0, 1, CLOTH],
+				[0, 1, 0.9, 1, 0, 1, CLOTH],
+				[0, 0.045, 0.12, 0.9, 0, 1, CLOTH],
+				[0.955, 1, 0.12, 0.9, 0, 1, CLOTH],
+				[0.48, 0.52, 0.12, 0.9, 0.05, 0.95, CLOTH],
+				[0.045, 0.955, 0.12, 0.9, 0.35, 0.65, PANE],
+			];
 	}
 }
 
@@ -159,11 +171,12 @@ export interface FittingPart {
 	made: Stuff;
 }
 
-/** What a box of a fitting is made of, by its colour: wood, cloth (a door's panels are painted wood), steel and brass, enamel. */
+/** What a box of a fitting is made of, by its colour: wood, cloth (a door's panels are painted wood), steel and brass, glass, enamel. */
 function madeOf(kind: FittingKind, hex: number): Stuff {
 	if (hex === WOOD || hex === WOOD_DARK || hex === WOOD_PALE) return "wood";
 	if (hex === STEEL || hex === BRASS) return "metal";
-	if (kind === "door") return "wood";
+	if (hex === PANE) return "glass";
+	if (kind === "door" || kind === "transom") return "wood";
 	if (kind === "fridge" || kind === "counter") return "paint";
 	return "cloth";
 }
@@ -193,11 +206,31 @@ export function furnitureParts(kind: FittingKind): readonly FittingPart[] {
 	return list;
 }
 
-/** The colours a fitting comes in (`ChunkDef.tint`): four for what's in a room, and the last for a street door. */
-export const FITTING_TINTS = [0xcbb89c, 0x8ea3b6, 0xb5665a, 0x7f9a7a, 0x33503f] as const;
-/** The colour of a fitting's tint (`ChunkDef.tint`), as the look in use has it. */
-export function fittingTint(i: number): number {
+/** The colours what's in a room comes in (`ChunkDef.tint`). */
+const FITTING_TINTS = [0xcbb89c, 0x8ea3b6, 0xb5665a, 0x7f9a7a] as const;
+/** The paint on each building's street door (and on the frame of the window over it), by its name: no two alike. */
+export const STREET_DOORS: Readonly<Record<string, number>> = {
+	"Corner shop": 0x35455c,
+	Apartments: 0x33503f,
+	Offices: 0x4a5157,
+	Warehouse: 0x8a6a2f,
+	Kiosk: 0x2f6a5a,
+	Bank: 0x5a3f2a,
+	Diner: 0x9a3434,
+	"Petrol station": 0x37597f,
+	Hotel: 0x5c2436,
+	Bookshop: 0xa89a78,
+};
+/** The colour of a fitting's tint (`ChunkDef.tint`), as the look in use has it: a street door's is its building's own. */
+export function fittingTint(i: number, building: string): number {
+	if (i === STREET_DOOR.tint) return tone(STREET_DOORS[building] ?? 0x33503f);
 	return tone(FITTING_TINTS[i] ?? (FITTING_TINTS[0] as number));
+}
+
+/** The colour a part is drawn in (into `out`), on a fitting of this tint: metal and glass are as they are. */
+export function partColour(part: FittingPart, tint: number, out: THREE.Color): THREE.Color {
+	if (part.made === "metal" || part.made === "glass") return out.copy(part.color);
+	return out.setHex(tint).multiply(part.color);
 }
 
 /** Which fittings take a tint: the rest are as they're made. */
@@ -206,6 +239,7 @@ export const TINTED: Record<FittingKind, boolean> = {
 	bed: true,
 	chair: true,
 	door: true,
+	transom: true,
 	table: false,
 	shelf: false,
 	fridge: false,

@@ -1,9 +1,10 @@
 import * as THREE from "three/webgpu";
-import { PAVING, Paving, pavements, stoneOf } from "../anim/paving";
+import { flagLay, PAVING, Paving, pavements, stoneOf } from "../anim/paving";
 import type { CityDef } from "../content/city";
 import { beyondMaterial, OUTSKIRTS } from "./beyond";
 import { canvasTexture, FLOORS } from "./facade";
 import { look } from "./look";
+import { big } from "./shadows";
 import { streetMaterial } from "./street";
 import { wallMaterial } from "./wallMaterial";
 
@@ -107,9 +108,9 @@ export function groundTexture(city: CityDef): THREE.CanvasTexture {
 			}
 			g.stroke();
 		}
-		const F = PAVING.flag;
-		for (const r of paved) {
+		for (const [at, r] of paved.entries()) {
 			const [x0, z0, x1, z1] = [r.x0 + K.width, r.z0 + K.width, r.x1 - K.width, r.z1 - K.width];
+			const F = flagLay(r, at);
 			g.fillStyle = "#8d8a84";
 			g.fillRect(px(x0), px(z0), (x1 - x0) * per, (z1 - z0) * per);
 			g.save();
@@ -118,13 +119,11 @@ export function groundTexture(city: CityDef): THREE.CanvasTexture {
 			g.clip();
 			g.strokeStyle = "rgba(60,57,52,0.4)";
 			g.beginPath();
-			const j0 = Math.floor((z0 - PAVING.origin) / F.d);
-			for (let j = j0; PAVING.origin + j * F.d < z1; j++) {
-				const z = PAVING.origin + j * F.d;
+			for (let j = 0; z0 + j * F.d < z1; j++) {
+				const z = z0 + j * F.d;
 				g.moveTo(px(x0), px(z));
 				g.lineTo(px(x1), px(z));
-				const off = (((j % 2) + 2) % 2) * 0.5 * F.w;
-				for (let x = PAVING.origin - off + Math.floor((x0 - PAVING.origin + off) / F.w) * F.w; x < x1; x += F.w) {
+				for (let x = x0 - (j % 2) * 0.5 * F.w; x < x1; x += F.w) {
 					g.moveTo(px(x), px(z));
 					g.lineTo(px(x), px(z + F.d));
 				}
@@ -247,7 +246,7 @@ export function surrounds(city: CityDef, back: number): THREE.Object3D[] {
 			const count = geo.getAttribute("position").count;
 			geo.setAttribute("color", new THREE.BufferAttribute(new Float32Array(count * 4).fill(1), 4));
 		}
-		const mesh = new THREE.Mesh(geo, barrier);
+		const mesh = big(new THREE.Mesh(geo, barrier));
 		mesh.position.set(
 			block.center.x + (alongX ? 0 : side * back),
 			block.center.y,

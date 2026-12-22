@@ -79,7 +79,18 @@ export const SLOGANS: Readonly<Record<string, readonly string[]>> = {
 	],
 };
 
-/** A hero's slogans (or, for anyone without their own, something that goes on any banner). */
-export function slogansFor(hero: string): readonly string[] {
-	return SLOGANS[hero] ?? [`GO ${hero.toUpperCase()}!`, `${hero.toUpperCase()} WINS!`, `I ♥ ${hero.toUpperCase()}`];
+/** Slogans about one opponent: whom, and what that banner says against anybody else. */
+export const ABOUT: Readonly<Record<string, { rival: string; otherwise: string }>> = {
+	"ROCKS DON'T FLY": { rival: "Basalt", otherwise: "WHO NEEDS STAIRS?" },
+	"ROCK BEATS BIRD": { rival: "Kestrel", otherwise: "ROCK BEATS EVERYTHING" },
+};
+
+/** A hero's slogans against `rival` (or, for anyone without their own, something that goes on any banner). */
+export function slogansFor(hero: string, rival?: string): readonly string[] {
+	const own = SLOGANS[hero];
+	if (!own) return [`GO ${hero.toUpperCase()}!`, `${hero.toUpperCase()} WINS!`, `I ♥ ${hero.toUpperCase()}`];
+	return own.map((s) => {
+		const about = ABOUT[s];
+		return about && about.rival !== rival ? about.otherwise : s;
+	});
 }

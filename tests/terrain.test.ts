@@ -44,6 +44,69 @@ describe("the ground", () => {
 		expect(Math.max(...t.heights)).toBeLessThanOrEqual(TERRAIN.maxRim);
 	});
 
+	it("is burnt by a blast: black in the middle, in streaks out from it, the same every time, and clean again after", () => {
+		const t = new Terrain(30);
+		const at = (from: Terrain, x: number, z: number) =>
+			from.soot[
+				Math.round((z + from.half) / from.cell) * (from.n + 1) + Math.round((x + from.half) / from.cell)
+			] as number;
+		const [x, z, reach] = [4, -3, 5];
+		t.burn(x, z, reach);
+		expect(at(t, x, z)).toBe(1);
+		// How far out it goes each way: never past its reach, never short of the middle, and not a round blot.
+		const ends = Array.from({ length: 48 }, (_, k) => {
+			const a = (k / 48) * Math.PI * 2;
+			let far = 0;
+			for (let d = 0; d < reach + 1; d += 0.1) if (at(t, x + Math.cos(a) * d, z + Math.sin(a) * d) > 0.05) far = d;
+			return far;
+		});
+		expect(Math.max(...ends)).toBeLessThanOrEqual(reach + t.cell);
+		expect(Math.max(...ends)).toBeGreaterThan(reach * 0.75);
+		expect(Math.min(...ends)).toBeGreaterThan(reach * 0.2);
+		expect(Math.min(...ends)).toBeLessThan(reach * 0.55);
+		expect(at(t, x + 9, z)).toBe(0);
+		// (Nothing is dug by it, and whoever draws the ground is told.)
+		expect(t.heightAt(x, z)).toBe(0);
+		expect(t.dirty).not.toBeNull();
+		// The same blast burns the same ground; one somewhere else, its own way.
+		const again = new Terrain(30);
+		again.burn(x, z, reach);
+		expect(again.soot).toEqual(t.soot);
+		const other = new Terrain(30);
+		other.burn(x + 10, z, reach);
+		let same = true;
+		for (let j = -4; j <= 4; j++)
+			for (let i = -4; i <= 4; i++)
+				if (Math.abs(at(other, x + 10 + i, z + j) - at(t, x + i, z + j)) > 0.05) same = false;
+		expect(same).toBe(false);
+		t.reset();
+		expect(Math.max(...t.soot)).toBe(0);
+	});
+
+	it("isn't burnt through a building's walls: a blast in the street leaves the floor indoors clean, and the other way", () => {
+		const room = { x: 10, z: 0, hx: 4, hz: 4 };
+		const soots = (x: number) => {
+			const t = new Terrain(30, [], undefined, [{ ...room, give: 0.4 }]);
+			t.burn(x, 0, 5);
+			const out = { inside: 0, outside: 0 };
+			for (let j = 0; j <= t.n; j++) {
+				for (let i = 0; i <= t.n; i++) {
+					const px = -t.half + i * t.cell;
+					const pz = -t.half + j * t.cell;
+					const within = Math.abs(px - room.x) < room.hx && Math.abs(pz - room.z) < room.hz;
+					out[within ? "inside" : "outside"] += t.soot[j * (t.n + 1) + i] as number;
+				}
+			}
+			return out;
+		};
+		const street = soots(5);
+		expect(street.outside).toBeGreaterThan(20);
+		expect(street.inside).toBe(0);
+		const indoors = soots(7);
+		expect(indoors.inside).toBeGreaterThan(20);
+		expect(indoors.outside).toBe(0);
+	});
+
 	it("can't be dug under a building or at the edge of the block", () => {
 		const t = new Terrain(30, [{ x: 10, z: 10, hx: 4, hz: 3 }]);
 		t.crater(10, 10, 2, 0.5);
@@ -177,5 +240,5 @@ describe("the ground", () => {
 			}
 		}
 		expect(problems.slice(0, 10)).toEqual([]);
-	}, 60_000);
+	});
 });

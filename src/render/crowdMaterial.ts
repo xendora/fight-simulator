@@ -437,7 +437,7 @@ export function fabricMaterial(): THREE.MeshStandardNodeMaterial {
 		.mul(smoothstep(0.75, 0.95, sin(fv.mul(1.3).add(seed.mul(9)))));
 	const foldSlope = vec2(slopeU, slopeV).mul(fold);
 	// (Folds shade the hollows a little, too.)
-	const hollow = sin(fu.mul(6.283)).mul(0.04).mul(fold);
+	const hollow = sin(fu.mul(6.283)).mul(-0.04).mul(fold);
 
 	// The fabric's own colour, roughness and relief.
 	const shade: F = detail.z.sub(0.5).mul(varies).mul(2).mul(weave);

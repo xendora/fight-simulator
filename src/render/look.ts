@@ -355,9 +355,15 @@ const c = new THREE.Color();
 export function muted(hex: number, extra = 1): number {
 	const m = Math.min(1, active.mute * extra);
 	if (m <= 0 && active.darken <= 0) return hex;
+	const l = luminance(hex);
 	c.setHex(hex);
-	const l = 0.2126 * c.r + 0.7152 * c.g + 0.0722 * c.b;
 	grey.setRGB(l, l, l);
 	c.lerp(grey, m).multiplyScalar(1 - active.darken);
 	return c.getHex();
+}
+
+/** How light a colour is to look at: 0 for black, 1 for white. */
+export function luminance(hex: number): number {
+	c.setHex(hex);
+	return 0.2126 * c.r + 0.7152 * c.g + 0.0722 * c.b;
 }

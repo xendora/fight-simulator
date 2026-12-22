@@ -7,6 +7,7 @@ import {
 	type ChunkKind,
 	type CityDef,
 	SMASH,
+	STREET_DOOR,
 	type StructureDef,
 } from "../content/city";
 import { type Destruction, FITTED, GONE, INTACT, LOOSE } from "../sim/destruction";
@@ -15,11 +16,12 @@ import type { Vec3 } from "../sim/vec";
 import type { Debris } from "./debris";
 import { FLOORS, facade, indoor, PLASTER, paletteOf, SLAB } from "./facade";
 import { fractured } from "./fracture";
-import { FITTING_TINTS, type FittingPart, fittingTint, furnitureParts, TINTED } from "./furniture";
+import { type FittingPart, fittingTint, furnitureParts, partColour, TINTED } from "./furniture";
 import { flatGround, surrounds } from "./ground";
 import { look } from "./look";
 import { plainBeyond, plainSkyline } from "./plain";
 import { Dress, rubbleMaterial, type Stuff } from "./rubble";
+import { big } from "./shadows";
 import { FAR_CITY } from "./sky";
 import { skyline } from "./skyline";
 import { TerrainView } from "./terrainView";
@@ -115,7 +117,7 @@ interface Fitting {
 	/** The building it's in (an index into `buildings`), and its own colour. */
 	home: number;
 	tint: number;
-	/** A street door: seen from outside, so drawn whether the building has been opened or not. */
+	/** A street door (or the window over one): seen from outside, so drawn whether the building has been opened or not. */
 	street: boolean;
 	chunk: number;
 	def: ChunkDef;
@@ -206,7 +208,6 @@ function enters(
 	if (t1 < t0 || t1 <= 0 || t0 >= 1) return 1;
 	return t0 <= 0 ? (inside ? 0 : 1) : t0;
 }
-
 
 /** Chunks this close to the line from the camera to a fighter are cut away (metres). */
 const CUT_RADIUS = 2.3;
@@ -341,7 +342,7 @@ export class CityView {
 			);
 			const windows = new THREE.InstancedMesh(unit, look.windows, Math.max(1, nWindows + laid("window") * SPARES_EACH));
 			windows.count = nWindows;
-			for (const mesh of [solid, windows]) {
+			for (const mesh of [big(solid), big(windows)]) {
 				mesh.castShadow = true;
 				mesh.receiveShadow = true;
 				mesh.frustumCulled = false;
@@ -364,8 +365,8 @@ export class CityView {
 						parts: furnitureParts(def.fitting),
 						index: -1,
 						home: this.buildings.length,
-						tint: TINTED[def.fitting] ? fittingTint(def.tint ?? 0) : 0xffffff,
-						street: def.fitting === "door" && def.tint === FITTING_TINTS.length - 1,
+						tint: TINTED[def.fitting] ? fittingTint(def.tint ?? 0, structure.name) : 0xffffff,
+						street: def.tint === STREET_DOOR.tint,
 						chunk: first + k,
 						def,
 						grounded: def.center.y - def.half.y < 0.2,
@@ -726,7 +727,7 @@ export class CityView {
 		const h = f.def.half;
 		const along = (f.def.turn ?? 0) % 2 === 0;
 		for (const [k, part] of f.parts.entries()) {
-			this.furnitureDress.paint(f.index + k, this.tint.setHex(f.tint).multiply(part.color));
+			this.furnitureDress.paint(f.index + k, partColour(part, f.tint, this.tint));
 			// (What it's made of, at its size: the fitting's, times the part's share of it.)
 			this.s.setFromMatrixScale(part.place);
 			const sx = this.s.x * (along ? h.x : h.z) * 2;
@@ -872,7 +873,7 @@ export class CityView {
 		for (const part of f.parts) {
 			if (seen.includes(part.made)) continue;
 			seen.push(part.made);
-			this.bits.setHex(f.tint).multiply(part.color);
+			partColour(part, f.tint, this.bits);
 			const long = part.made === "wood" || part.made === "metal" ? 1 : 0;
 			this.debris.burst(
 				f.def.center,
@@ -1039,12 +1040,14 @@ export class CityView {
 				this.relay(b);
 				this.hang(b);
 			}
-			let touched = false;
 			for (const slot of b.slots) {
 				const state = d.state(slot.chunk);
 				if (state === INTACT) continue;
 				if (this.whole[slot.chunk]) {
 					this.whole[slot.chunk] = 0;
+					// Out of the wall it isn't a neat block any more: it's drawn as rubble (below), or not at all.
+					slot.mesh.setMatrixAt(slot.index, this.hidden);
+					slot.mesh.instanceMatrix.needsUpdate = true;
 					this.brokeAt[slot.chunk] = this.clock;
 					this.scarRound(b, slot);
 					const def = d.def(slot.chunk);
@@ -1053,9 +1056,6 @@ export class CityView {
 					// (Gone to dust as it broke: its grit and chips, where it was.)
 					if (state === GONE) this.dust(slot, def.center, def.half);
 				}
-				touched = true;
-				// Out of the wall it isn't a neat block any more: it's drawn as rubble (below), or not at all.
-				slot.mesh.setMatrixAt(slot.index, this.hidden);
 				if (state === GONE) {
 					if (this.falling[slot.chunk]) {
 						// (Part of a section, gone to dust as it landed: its grit and chips, where it landed.)
@@ -1108,10 +1108,6 @@ export class CityView {
 				}
 				this.falling[slot.chunk] = 0;
 				this.shatter(slot, size, 1 - Math.exp(-4 * (this.clock - (this.brokeAt[slot.chunk] as number))));
-			}
-			if (touched) {
-				b.solid.instanceMatrix.needsUpdate = true;
-				b.windows.instanceMatrix.needsUpdate = true;
 			}
 			this.cutAway(b, camera, fighters, dt);
 		}

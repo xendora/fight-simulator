@@ -1,25 +1,80 @@
-# The game on GitHub Pages: built as a static site (relative paths, so it runs from the repository's own folder
-# on Pages) and published from main, or by hand from the Actions tab.
+# The game on GitHub Pages. Every push to main and every pull request is checked: the types and the lint, the unit
+# tests, and the browser tests against the built game. What's on main is then published (built as a static site, with
+# relative paths, so it runs from the repository's own folder on Pages), and only if all of that passed. It can be
+# run by hand too, from the Actions tab.
 name: Pages
 
 on:
   push:
     branches: [main]
+  pull_request:
   workflow_dispatch:
 
 permissions:
   contents: read
-  pages: write
-  id-token: write
 
-# One publish at a time; a newer push replaces one still waiting.
+# One run at a time for a branch. On main a newer push waits for the one before it, so that no publish is cut short;
+# on a pull request it takes its place.
 concurrency:
-  group: pages
-  cancel-in-progress: false
+  group: pages-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  build:
+  checks:
+    name: Types and lint
     runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm run lint
+
+  # The tests are split into parts that run side by side, each on a machine of its own: on one, they'd take the best
+  # part of half an hour.
+  unit:
+    name: Unit tests (${{ matrix.part }} of 4)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [1, 2, 3, 4]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+      - run: npm ci
+      - run: npm test -- --shard=${{ matrix.part }}/4
+
+  browser:
+    name: Browser tests (${{ matrix.part }} of 3)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [1, 2, 3]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+      - run: npm ci
+      - run: npx playwright install --with-deps --only-shell chromium
+      - run: npm run test:release -- --shard=${{ matrix.part }}/3
+
+  build:
+    name: Build
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -33,8 +88,14 @@ jobs:
           path: dist
 
   deploy:
-    needs: build
+    name: Publish
+    needs: [checks, unit, browser, build]
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      pages: write
+      id-token: write
     environment:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}

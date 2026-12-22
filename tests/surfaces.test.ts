@@ -62,6 +62,33 @@ describe("surfaces", () => {
 		expect(Array.from(detailBytes(a))).toEqual(Array.from(detailBytes(b)));
 	});
 
+	it("leans in all round a pit, so what's worn into a surface isn't lit as if it stood out of it", () => {
+		const n = 64;
+		const height = new Float32Array(n * n);
+		for (let y = 0; y < n; y++)
+			for (let x = 0; x < n; x++) height[y * n + x] = 0.5 - 0.4 * Math.exp(-((x - 32) ** 2 + (y - 32) ** 2) / 20);
+		const bytes = normalsFromHeight(height, n, 1.5);
+		// (Which way it leans at u and v from the pit's middle: a data texture's first row is the foot of it.)
+		const lean = (u: number, v: number) => {
+			const i = ((32 + v) * n + 32 + u) * 4;
+			return [(bytes[i] as number) - 127.5, (bytes[i + 1] as number) - 127.5] as const;
+		};
+		for (const [u, v] of [
+			[4, 0],
+			[-4, 0],
+			[0, 4],
+			[0, -4],
+			[3, 3],
+			[3, -3],
+			[-3, 3],
+			[-3, -3],
+		] as const) {
+			const [x, y] = lean(u, v);
+			// Toward the middle, from whichever side.
+			expect((x * -u + y * -v) / Math.hypot(u, v) / Math.hypot(x, y), `from ${u}, ${v}`).toBeGreaterThan(0.95);
+		}
+	});
+
 	it("makes unit normals pointing out of the surface", () => {
 		const f = bakeSurface("brick", 64);
 		const n = normalsFromHeight(f.height, 64, f.relief);

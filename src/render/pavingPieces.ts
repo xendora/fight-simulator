@@ -1,8 +1,12 @@
 import * as THREE from "three/webgpu";
 import { PAVING_DAMAGE, type PavingDamage, type Piece } from "../anim/pavingDamage";
+import type { Terrain } from "../anim/terrain";
 import { fractured } from "./fracture";
 import { rubbleMaterial } from "./street";
 import { stoneColour } from "./streetPaint";
+
+/** How much of its colour a piece of paving loses under a blast's thickest soot. */
+const BURNT = 0.86;
 
 /**
  * The paving lying out of its bed, drawn (see `PavingDamage.pieces`): whole
@@ -18,6 +22,7 @@ export class PavingPieces {
 	private readonly whole: THREE.InstancedMesh;
 	private readonly broken: THREE.InstancedMesh;
 	private seen = -1;
+	private burnsSeen = -1;
 	private readonly m = new THREE.Matrix4();
 	private readonly q = new THREE.Quaternion();
 	private readonly turn = new THREE.Quaternion();
@@ -28,7 +33,10 @@ export class PavingPieces {
 	private static readonly UP = new THREE.Vector3(0, 1, 0);
 	private static readonly NONE = new THREE.Matrix4().makeScale(0, 0, 0);
 
-	constructor(private readonly damage: PavingDamage) {
+	constructor(
+		private readonly damage: PavingDamage,
+		private readonly terrain: Terrain,
+	) {
 		this.group.name = "paving pieces";
 		// (The rubble's material, the same as the debris': broken concrete, tinted by each instance's colour.)
 		const material = rubbleMaterial(0xffffff);
@@ -67,8 +75,9 @@ export class PavingPieces {
 	/** Catch up with what's lying about. */
 	update(): void {
 		const d = this.damage;
-		if (d.piecesVersion === this.seen) return;
+		if (d.piecesVersion === this.seen && this.terrain.burns === this.burnsSeen) return;
 		this.seen = d.piecesVersion;
+		this.burnsSeen = this.terrain.burns;
 		let w = 0;
 		let b = 0;
 		for (const piece of d.pieces) {
@@ -98,9 +107,9 @@ export class PavingPieces {
 		this.p.set(p.x, p.top, p.z).addScaledVector(this.n, -p.thick / 2);
 		this.m.compose(this.p, this.q, this.s.set(p.hx * 2, p.thick, p.hz * 2));
 		mesh.setMatrixAt(i, this.m);
-		// The stone's own colour, a shade of its own; a broken piece dirtier.
+		// The stone's own colour, a shade of its own; a broken piece dirtier, and one a blast has burnt black.
 		stoneColour(p.state.stone, this.tint);
-		this.tint.multiplyScalar((p.whole ? 0.86 : 0.76) + 0.14 * p.id);
+		this.tint.multiplyScalar(((p.whole ? 0.86 : 0.76) + 0.14 * p.id) * (1 - BURNT * this.terrain.sootAt(p.x, p.z)));
 		mesh.setColorAt(i, this.tint);
 	}
 }

@@ -1,7 +1,22 @@
 import { PerspectiveCamera, Vector3 } from "three";
-import { describe, expect, it } from "vitest";
-import { CHASE, FightCamera, type Obstacle, type Sight } from "../src/render/fightCamera";
+import { afterEach, describe, expect, it } from "vitest";
+import { cityArena } from "../src/content/city";
+import { heroes } from "../src/content/fighters";
+import { THROW } from "../src/content/props";
+import {
+	CHASE,
+	FightCamera,
+	heldOver,
+	type Obstacle,
+	type Sight,
+	SWEEP,
+	streetObstacles,
+} from "../src/render/fightCamera";
+import { Button, makeInput, NEUTRAL } from "../src/sim/input";
+import type { PropBox, Props } from "../src/sim/props";
+import { Sim } from "../src/sim/sim";
 import type { Vec3 } from "../src/sim/vec";
+import { ChaseShot, hides } from "./support/camera";
 
 function bodyPoints(a: Vec3, b: Vec3): Vec3[] {
 	return [a, b].flatMap((p) => [p, { x: p.x, y: p.y + 1.8, z: p.z }]);
@@ -164,6 +179,84 @@ describe("fight camera", () => {
 
 		it("shows a knockout from as near as it would from the usual view, and no nearer", () => {
 			expect(settled(1.2, { ko: true }).cam.distance).toBeGreaterThanOrEqual(CHASE.minDistance * 0.7 - 1e-6);
+		});
+
+		describe("the player's own back in close", () => {
+			/** How far the opponent stands to the side of the player in the picture (metres, right of them positive). */
+			const beside = (camera: PerspectiveCamera, a: Vec3, b: Vec3) => {
+				const x = a.x - camera.position.x;
+				const z = a.z - camera.position.z;
+				const far = Math.hypot(x, z);
+				const across = ((b.x - a.x) * -z + (b.z - a.z) * x) / far;
+				return across;
+			};
+			/** Settled toe to toe, and then the opponent goes round the player by `turn` in a quarter of a second. */
+			const roundThem = (turn: number, gap: number) => {
+				const camera = new PerspectiveCamera(50, 16 / 9, 0.1, 500);
+				const cam = chaseCamera();
+				const a = { x: 0, y: 0, z: 0 };
+				const at = (angle: number) => ({ x: Math.sin(angle) * gap, y: 0, z: -Math.cos(angle) * gap });
+				let covered = 0;
+				let changes = 0;
+				let was = 0;
+				for (let t = 0; t < 480; t++) {
+					const b = at(turn * Math.min(1, Math.max(0, (t - 240) / 15)));
+					cam.update(camera, a, b, bodyPoints(a, b), 1 / 60);
+					if (t < 240) continue;
+					const off = beside(camera, a, b);
+					if (Math.abs(off) < 0.3) covered++;
+					if (Math.sign(off) !== was && was !== 0) changes++;
+					was = Math.sign(off);
+				}
+				return { covered, changes };
+			};
+
+			it("doesn't stay over the opponent, whichever way they've gone round each other", () => {
+				for (const gap of [1.1, 1.5])
+					for (let turn = -3; turn <= 3; turn += 0.25) {
+						const { covered, changes } = roundThem(turn, gap);
+						// Half a second of the four that follow at most (it was well over that, toe to toe), and once over
+						// their back and on: never back and forth across it.
+						expect(covered, `${turn} round, ${gap} m apart`).toBeLessThanOrEqual(30);
+						expect(changes, `${turn} round, ${gap} m apart`).toBeLessThanOrEqual(2);
+					}
+			});
+
+			it("goes a little further round, and no more than that", () => {
+				// The opponent straight past the player's shoulder: as it was, in front of the camera and behind their back.
+				const seenAt = (turn: number) => {
+					const camera = new PerspectiveCamera(50, 16 / 9, 0.1, 500);
+					const cam = chaseCamera();
+					const a = { x: 0, y: 0, z: 0 };
+					const b = { x: Math.sin(turn) * 0.9, y: 0, z: -Math.cos(turn) * 0.9 };
+					const from = { x: 0, y: 0, z: -0.95 };
+					// (Within arm's length it holds its side, so an opponent stepping round there stays where they are to it.)
+					for (let t = 0; t < 240; t++) cam.update(camera, a, from, bodyPoints(a, from), 1 / 60);
+					const before = Math.atan2(camera.position.x, camera.position.z);
+					for (let t = 0; t < 240; t++) cam.update(camera, a, b, bodyPoints(a, b), 1 / 60);
+					return Math.atan2(camera.position.x, camera.position.z) - before;
+				};
+				for (const turn of [-1.1, -0.9, -0.6]) {
+					expect(Math.abs(seenAt(turn))).toBeGreaterThan(0.05);
+					expect(Math.abs(seenAt(turn))).toBeLessThanOrEqual(CHASE.close.past + 0.01);
+				}
+			});
+
+			it("goes round to the left of them over their left shoulder, when that's where there's room", () => {
+				// A wall along the right of the two of them, toe to toe: it goes round to the left.
+				const camera = new PerspectiveCamera(50, 16 / 9, 0.1, 500);
+				const cam = chaseCamera();
+				cam.sight = (from, to) => {
+					const wall = 0.9;
+					return to.x <= wall || from.x > wall ? 1 : (wall - from.x) / (to.x - from.x);
+				};
+				const a = { x: 0, y: 0, z: 0 };
+				const b = { x: 0, y: 0, z: -1.3 };
+				for (let t = 0; t < 360; t++) cam.update(camera, a, b, bodyPoints(a, b), 1 / 60);
+				expect(camera.position.x).toBeLessThan(0);
+				// (Over the left shoulder, so the opponent is to the left of them in the picture, well clear.)
+				expect(beside(camera, a, b)).toBeLessThan(-0.6);
+			});
 		});
 
 		it("draws back out as they part, without a jolt", () => {
@@ -352,6 +445,63 @@ describe("fight camera", () => {
 				expect(onScreen(walled.camera, bodyPoints(a, b))).toBeLessThan(1);
 			});
 
+			describe("sweeping in as a round starts", () => {
+				/** Where it starts from, against the plain view of the same two: how far round (signed), and how far down it ever looks. */
+				const sweep = (side: number, boxes: Box[], obstacles: Obstacle[] = []) => {
+					const plain = new PerspectiveCamera(50, 16 / 9, 0.1, 500);
+					const still = chaseCamera();
+					still.sight = sightOf(boxes);
+					still.update(plain, a, b, bodyPoints(a, b), 1 / 60, obstacles);
+					const camera = new PerspectiveCamera(50, 16 / 9, 0.1, 500);
+					const cam = chaseCamera();
+					cam.sight = sightOf(boxes);
+					cam.sweepIn(side);
+					const about = (c: PerspectiveCamera) => Math.atan2(c.position.x - cam.target.x, c.position.z - cam.target.z);
+					let round = 0;
+					let steepest = 0;
+					for (let t = 0; t < 150; t++) {
+						cam.update(camera, a, b, bodyPoints(a, b), 1 / 60, obstacles);
+						if (t === 0) round = about(camera) - about(plain);
+						steepest = Math.max(steepest, cam.pitch);
+					}
+					return { round, steepest, settled: Math.abs(about(camera) - about(plain)) };
+				};
+
+				it("comes from the side asked for, all the way, with room for it", () => {
+					for (const side of [-1, 1]) {
+						const open = sweep(side, []);
+						expect(open.round * side).toBeCloseTo(SWEEP.turn, 2);
+						expect(open.settled).toBeLessThan(0.01);
+					}
+				});
+
+				it("comes from the other side when there's a wall on that one, and takes less of a sweep between two", () => {
+					/** A long wall down one side of the street behind the player. */
+					const beside = (side: number, gap: number): Box => ({
+						min: { x: side > 0 ? gap : -gap - 10, y: 0, z: 0.5 },
+						max: { x: side > 0 ? gap + 10 : -gap, y: 30, z: 30 },
+					});
+					const level = sweep(1, []).steepest;
+					const [right, left] = [beside(1, 4), beside(-1, 1.2)];
+					for (const [side, wall] of [[1, right] as const, [-1, left] as const]) {
+						const other = sweep(side, [wall]);
+						expect(other.round * -side).toBeGreaterThan(SWEEP.turn * 0.7);
+						expect(other.steepest).toBeCloseTo(level, 6);
+						const between = sweep(side, [left, right]);
+						expect(Math.abs(between.round)).toBeGreaterThan(0.1);
+						expect(Math.abs(between.round)).toBeLessThan(SWEEP.turn * 0.7);
+						expect(between.steepest).toBeCloseTo(level, 6);
+					}
+				});
+
+				it("keeps off a parked car it would have to look down over", () => {
+					const car: Obstacle = { x: 3.4, z: 1.6, yaw: 0, halfX: 1, halfZ: 2.2, top: 1.5 };
+					const round = sweep(1, [], [car]);
+					expect(round.round).toBeLessThan(0);
+					expect(round.steepest).toBeCloseTo(sweep(1, []).steepest, 6);
+				});
+			});
+
 			it("takes the side it can see the opponent from", () => {
 				// Walls behind the player; and a tower that hides the opponent from one side.
 				for (const side of [-1, 1]) {
@@ -450,5 +600,116 @@ describe("fight camera", () => {
 			const under = settle([{ x: 0, z: 0, yaw: 0, halfX: 2, halfZ: 1, top: 0 }]);
 			expect(under.cam.pitch).toBeCloseTo(open.cam.pitch, 6);
 		});
+	});
+});
+
+describe("behind a fighter with a car over their head", () => {
+	const sims: Sim[] = [];
+	afterEach(() => {
+		for (const sim of sims.splice(0)) sim.dispose();
+	});
+
+	/** Beside something to lift, facing it, with the opponent off down the street; and the camera settled behind them. */
+	const beside = async (at: [number, number], foe: [number, number], strong = false) => {
+		const arena = cityArena();
+		arena.spawns = [
+			{ x: at[0], y: 0, z: at[1] },
+			{ x: foe[0], y: 0, z: foe[1] },
+		];
+		const [quick, heavy] = heroes();
+		const sim = await Sim.create({ arena, fighters: strong ? [heavy, quick] : [quick, heavy] });
+		sims.push(sim);
+		const shot = new ChaseShot(sim, arena);
+		for (let t = 0; t < 60; t++) {
+			sim.step([NEUTRAL, NEUTRAL]);
+			shot.frame();
+		}
+		return { sim, shot, props: sim.props as Props, me: sim.fighters[0] };
+	};
+	/** How much of player 1 the camera sees past prop `i`: the share of points up their middle that it doesn't hide. */
+	const seen = (sim: Sim, shot: ChaseShot, i: number) => {
+		const boxes: PropBox[] = [];
+		(sim.props as Props).box(i, boxes, 0);
+		const { x, y, z } = sim.fighters[0].pos;
+		const points = [0.1, 0.4, 0.7, 1, 1.3, 1.55, 1.75].map((up) => ({ x, y: y + up, z }));
+		return points.filter((p) => !hides(boxes[0] as PropBox, shot.camera.position, p)).length / points.length;
+	};
+	/** The first saloon in the street, and the way each side of it is. */
+	const car: [number, number] = [12.5, -5.5];
+
+	for (const [what, at, foe, strong] of [
+		["a car", [car[0] - 1.7, car[1]], [2, car[1]], false],
+		["a car, back to a wall", [27.2 - 1.7, -8], [18, -8], false],
+		["a van", [12.6 - 1.8, 7.6], [2, 7.6], true],
+	] as const) {
+		it(`${what}: comes down to see them under it, all the while they hold it`, async () => {
+			const { sim, shot, props, me } = await beside([...at], [...foe], strong);
+			let hidden = 0;
+			let steepest = 0;
+			for (let t = 0; t < 180; t++) {
+				// (Lifted, and then walked across the street and back.)
+				const walk = t > 60 && t < 100 ? 1 : t >= 110 && t < 150 ? -1 : 0;
+				sim.step([t === 0 ? makeInput(0, 0, Button.Grab) : makeInput(0, walk, 0), NEUTRAL]);
+				shot.frame();
+				expect(me.holding).toBeGreaterThanOrEqual(0);
+				const share = seen(sim, shot, me.holding);
+				// (As it's lifted it goes up past them: from behind, that hides them wherever the camera is.)
+				if (t < THROW.lift + 10) hidden += share < 1 / 3 ? 1 : 0;
+				else expect(share, `after ${t} frames`).toBeGreaterThan(0.5);
+				if (t > 60) steepest = Math.max(steepest, shot.tilt);
+			}
+			expect(hidden).toBeLessThanOrEqual(THROW.lift);
+			expect(steepest).toBeLessThan(12);
+			// Thrown, there's nothing over them: it goes back up to where it was.
+			sim.step([makeInput(0, 0, Button.Punch), NEUTRAL]);
+			for (let t = 0; t < 180; t++) {
+				sim.step([NEUTRAL, NEUTRAL]);
+				shot.frame();
+			}
+			expect(heldOver(me, props)).toBeNull();
+			expect(shot.tilt).toBeGreaterThan(steepest);
+		});
+	}
+
+	it("a crate is no lid, nor is a bystander", async () => {
+		const { sim, props, me } = await beside([8.5 - 0.95, -8.5], [1.5, -8.5]);
+		sim.step([makeInput(0, 0, Button.Grab), NEUTRAL]);
+		for (let t = 0; t < 40; t++) sim.step([NEUTRAL, NEUTRAL]);
+		expect(me.holding).toBeGreaterThanOrEqual(0);
+		expect(props.kind(me.holding)).toBe("crate");
+		expect(heldOver(me, props)).toBeNull();
+	});
+
+	it("a car let go of is something to look over as soon as it's down, solid or not; one in the air isn't", async () => {
+		const { sim, props, me } = await beside([car[0] - 1.7, car[1]], [2, car[1]]);
+		const obstacles: Obstacle[] = [];
+		const boxes: PropBox[] = [];
+		const inTheWay = () => {
+			const n = streetObstacles(props, me.pos, boxes, obstacles);
+			const c = props.position(held);
+			return obstacles.slice(0, n).some((o) => Math.hypot(o.x - c.x, o.z - c.z) < 0.01);
+		};
+		let held = -1;
+		sim.step([makeInput(0, 0, Button.Grab), NEUTRAL]);
+		for (let t = 0; t < 40; t++) sim.step([NEUTRAL, NEUTRAL]);
+		held = me.holding;
+		expect(held).toBeGreaterThanOrEqual(0);
+		// In their hands it's overhead, not in the way; nor as it leaves them.
+		expect(inTheWay()).toBe(false);
+		sim.step([makeInput(0, 0, Button.Punch), NEUTRAL]);
+		let landed = false;
+		for (let t = 0; t < 240; t++) {
+			sim.step([NEUTRAL, NEUTRAL]);
+			const v = props.velocity(held);
+			const speed = Math.hypot(v.x, v.y, v.z);
+			const near = Math.hypot(props.position(held).x - me.pos.x, props.position(held).z - me.pos.z) <= CHASE.letGo.near;
+			if (props.heldBy(held) >= 0) continue;
+			if (speed > CHASE.letGo.speed && !props.solid(held)) expect(inTheWay()).toBe(false);
+			else if (near || props.solid(held)) {
+				expect(inTheWay()).toBe(true);
+				landed = true;
+			}
+		}
+		expect(landed).toBe(true);
 	});
 });

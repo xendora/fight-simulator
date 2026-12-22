@@ -1,0 +1,278 @@
+import { describe, expect, it } from "vitest";
+import { Animator } from "../src/anim/animator";
+import { Cape, capeInputs, newCapeInputs } from "../src/anim/cape";
+import { CLEAR_TOLERANCE, Clearance } from "../src/anim/clearance";
+import { newJoints } from "../src/anim/skeleton";
+import { type ArenaDef, testArena } from "../src/content/arena";
+import { cityArena } from "../src/content/city";
+import { bodyScale } from "../src/content/fighters";
+import { MOVES, totalFrames } from "../src/content/moves";
+import { setAction } from "../src/sim/fighter";
+import { Button, type InputFrame, makeInput, NEUTRAL } from "../src/sim/input";
+import { Sim } from "../src/sim/sim";
+import { DT } from "../src/sim/time";
+import { SKIN } from "./support/clipping";
+import { WHOLE_ROUNDS } from "./support/limits";
+
+/**
+ * Getting back into it, scripted (see RECOVER): the dummies flip, roll and
+ * spring up too, but where they happen to be. Here it's done hard up against
+ * things: flung at a wall, a block, a car or a room's furniture, and turned
+ * over or rolled out of it there; and springing up, ducking and being parried
+ * beside them.
+ */
+describe("getting back into it never draws anyone inside anything", () => {
+	// (Player 1 first, then player 2, who is knocked away from them: toward whatever is behind.)
+	const spots: [string, boolean, [number, number], [number, number], number?][] = [
+		["in the open", false, [-1, 0], [0.1, 0]],
+		["with a boundary wall behind", false, [26.6, 0], [27.7, 0]],
+		["with a corner behind", false, [27.2, 27.2], [28, 28]],
+		["with a block behind", false, [-10, -3.2], [-10, -4.3]],
+		["in the street, with a parked car behind", true, [12.5, -1.6], [12.5, -2.7]],
+		["with the apartments' wall behind", true, [11.8, -19], [12.9, -19]],
+		["in a ground-floor room", true, [16.2, -17.4], [17.2, -16.8]],
+		["upstairs on a floor slab", true, [16.2, -17.4], [17.2, -16.8], 3.4],
+	];
+	const launchers = ["uppercut", "craneKick", "whirlwindKick", "sideKick", "sweep", "axeKick", "cross"] as const;
+
+	it.each(spots)(
+		"%s",
+		async (where, city, a, b, up = 0) => {
+			const problems: string[] = [];
+			const seen = new Set<string>();
+			for (const move of launchers) {
+				for (const [press, stick] of [
+					[3, 0],
+					[14, 1],
+					[14, -1],
+				] as const) {
+					const arena: ArenaDef = city ? cityArena() : testArena();
+					arena.spawns = [
+						{ x: a[0], y: up, z: a[1] },
+						{ x: b[0], y: up, z: b[1] },
+					];
+					const sim = await Sim.create({ arena, seed: 1 });
+					const clearance = new Clearance(arena, sim.destruction ?? undefined, sim.props ?? undefined);
+					const animators = [new Animator(), new Animator()];
+					const bothJoints = [newJoints(), newJoints()];
+					const shifts = [
+						{ x: 0, y: 0, z: 0 },
+						{ x: 0, y: 0, z: 0 },
+					];
+					const [me] = sim.fighters;
+					const away = Math.atan2(b[0] - a[0], b[1] - a[1]);
+					let hit = -1;
+					for (let t = 0; t < 150; t++) {
+						if (t === 12) setAction(me, "attack", totalFrames(MOVES[move]), move);
+						const since = hit < 0 ? -1 : t - hit;
+						// (Standing there for it; then the stick away from them, or toward them, or let go.)
+						const push = hit < 0 ? 0 : stick;
+						const x = Math.sin(away) * push;
+						const z = Math.cos(away) * push;
+						// A press of Dodge on the way (and again lying there, to spring up); parrying the cross; then a duck.
+						const parry = move === "cross" && t >= 12 + MOVES.cross.startup - 3 && t < 24;
+						const button = parry
+							? Button.Block
+							: since === press || (since > 30 && since % 12 === 0) || t === 140
+								? Button.Dodge
+								: 0;
+						sim.step([NEUTRAL, makeInput(x, z, button)]);
+						if (hit < 0 && sim.drainEvents().some((e) => e.type === "hit" || e.type === "parry")) hit = t;
+						for (const f of sim.fighters) {
+							seen.add(f.action.kind === "getup" && f.action.spring ? "spring" : f.action.kind);
+							const pose = (animators[f.index] as Animator).update(f, 1, DT);
+							const at = { x: f.pos.x, y: f.pos.y - SKIN, z: f.pos.z, yaw: f.facing, scale: bodyScale(f.def) };
+							const joints = bothJoints[f.index] as ReturnType<typeof newJoints>;
+							const shift = shifts[f.index] as { x: number; y: number; z: number };
+							const depth = clearance.fit(pose, f.def.look.bulk, at, joints, shift);
+							if (depth > CLEAR_TOLERANCE) {
+								problems.push(
+									`${move}, pressed ${press} ticks after, stick ${stick}, tick ${t}: ${f.def.name} ${f.action.kind} frame ${f.action.frame}: ${clearance.deepestPart} ${(depth * 100).toFixed(1)} cm inside`,
+								);
+							}
+						}
+					}
+					expect(hit, `${move} landed`).toBeGreaterThan(0);
+					sim.dispose();
+				}
+			}
+			// (Under a ceiling there isn't the height to turn over: it brings them down first, and they roll.)
+			const under = where.includes("room") || where.includes("floor slab");
+			for (const k of ["roll", "spring", "duck", "deflected", ...(under ? [] : ["recover"])]) {
+				expect([...seen], k).toContain(k);
+			}
+			expect(problems.slice(0, 10)).toEqual([]);
+		},
+		WHOLE_ROUNDS,
+	);
+});
+
+/**
+ * Dashing in, scripted (see DASH): flat out along the ground at three times
+ * a run, past the corner of a block or a car, at someone with their back to
+ * a wall, down the length of a room; and what comes out of it there, or
+ * nothing, or a step aside that leaves the wall to run into.
+ */
+describe("a dash never draws anyone inside anything", () => {
+	const ways: [string, boolean, [number, number], [number, number], number?][] = [
+		["in the open", false, [-6, 0], [2, 0]],
+		["at someone against a boundary wall", false, [20, 0], [28.9, 0]],
+		["along a boundary wall", false, [18, 28.9], [27, 28.9]],
+		["into a corner", false, [21, 21], [28.8, 28.8]],
+		["past the corner of a block", false, [-14, -6.45], [-5, -6.45]],
+		["past a parked car", true, [8.5, -2.4], [17, -2.4]],
+		["at someone against the apartments", true, [4, -19], [12.9, -19]],
+		["down a ground-floor room", true, [14, -23], [14, -18.6]],
+		["upstairs, along a floor slab", true, [16, -20], [16, -16], 3.4],
+	];
+
+	it.each(ways)(
+		"%s",
+		async (where, city, a, b, up = 0) => {
+			const problems: string[] = [];
+			let dashes = 0;
+			for (const [what, press, toward] of [
+				["nothing", 0, 0],
+				["a jab", Button.Punch, 0],
+				["a side kick", Button.Kick, 1],
+				["a grab", Button.Grab, 0],
+				["a duck", Button.Dodge, 0],
+			] as const) {
+				for (const aside of [false, true]) {
+					const arena: ArenaDef = city ? cityArena() : testArena();
+					arena.spawns = [
+						{ x: a[0], y: up, z: a[1] },
+						{ x: b[0], y: up, z: b[1] },
+					];
+					const sim = await Sim.create({ arena, seed: 1 });
+					const clearance = new Clearance(arena, sim.destruction ?? undefined, sim.props ?? undefined);
+					const animators = [new Animator(), new Animator()];
+					const bothJoints = [newJoints(), newJoints()];
+					const shifts = [
+						{ x: 0, y: 0, z: 0 },
+						{ x: 0, y: 0, z: 0 },
+					];
+					const far = Math.hypot(b[0] - a[0], b[1] - a[1]);
+					const x = (b[0] - a[0]) / far;
+					const z = (b[1] - a[1]) / far;
+					for (let t = 0; t < 80; t++) {
+						const on = t === 17 || t === 18;
+						const mine =
+							t < 12
+								? NEUTRAL
+								: t < 15
+									? makeInput(x, z, Button.Dodge)
+									: on
+										? makeInput(x * toward, z * toward, press)
+										: t === 15
+											? makeInput(x, z, 0)
+											: NEUTRAL;
+						// (Stepping out of the way as they come, or standing there for it.)
+						const theirs = aside && t === 20 ? makeInput(-z, x, Button.Dodge) : NEUTRAL;
+						sim.step([mine, theirs]);
+						dashes += sim.drainEvents().filter((e) => e.type === "dash").length;
+						for (const f of sim.fighters) {
+							const pose = (animators[f.index] as Animator).update(f, 1, DT);
+							const at = { x: f.pos.x, y: f.pos.y - SKIN, z: f.pos.z, yaw: f.facing, scale: bodyScale(f.def) };
+							const joints = bothJoints[f.index] as ReturnType<typeof newJoints>;
+							const shift = shifts[f.index] as { x: number; y: number; z: number };
+							const depth = clearance.fit(pose, f.def.look.bulk, at, joints, shift);
+							if (depth > CLEAR_TOLERANCE) {
+								problems.push(
+									`${what}${aside ? ", stepped round" : ""}, tick ${t}: ${f.def.name} ${f.action.kind} frame ${f.action.frame}: ${clearance.deepestPart} ${(depth * 100).toFixed(1)} cm inside`,
+								);
+							}
+						}
+					}
+					sim.dispose();
+				}
+			}
+			expect(dashes, `${where}: dashes`).toBeGreaterThan(0);
+			expect(problems.slice(0, 10)).toEqual([]);
+		},
+		WHOLE_ROUNDS,
+	);
+});
+
+/**
+ * The super hurl, scripted: the dummies only use it now and then, and it
+ * goes through more of the city than anything else does. The one swung, the
+ * swing, the flight through walls and cars, the wall at the end and the
+ * getting up after are all watched, for both fighters and their capes.
+ */
+describe("the super hurl never draws anyone inside anything", () => {
+	const starts: [string, boolean, [number, number], [number, number]][] = [
+		["across the plaza and through the diner", true, [-10.6, 0], [-9.4, 0]],
+		["down the street past the fuel drums", true, [5, -12], [6.2, -12]],
+		["from the plaza through the petrol station", true, [0, 10], [1.2, 10]],
+		["out of a corner of the test arena, past its blocks", false, [-26, -26], [-24.8, -26]],
+		["along the test arena's wall", false, [-28.8, 6], [-28.8, 7.2]],
+	];
+
+	it.each(starts)(
+		"%s",
+		async (_where, city, a, b) => {
+			const arena: ArenaDef = city ? cityArena() : testArena();
+			arena.spawns = [
+				{ x: a[0], y: 0, z: a[1] },
+				{ x: b[0], y: 0, z: b[1] },
+			];
+			const problems: string[] = [];
+			const sim = await Sim.create({ arena, seed: 1, rules: { freeSuper: true } });
+			const clearance = new Clearance(arena, sim.destruction ?? undefined, sim.props ?? undefined);
+			const animators = [new Animator(), new Animator()];
+			const bothJoints = [newJoints(), newJoints()];
+			const shifts = [
+				{ x: 0, y: 0, z: 0 },
+				{ x: 0, y: 0, z: 0 },
+			];
+			const capes = sim.fighters.map((f) => {
+				const c = f.def.look.cape;
+				return c ? new Cape({ length: c.length, width: 0.9, flare: c.flare }) : null;
+			});
+			const capeIn = newCapeInputs();
+			const push = { x: 0, y: 0, z: 0 };
+			let caught = -1;
+			let hurled = false;
+			for (let t = 0; t < 460; t++) {
+				let input: InputFrame = NEUTRAL;
+				if (t === 12) input = makeInput(0, 0, Button.Grab);
+				if (caught >= 0 && t === caught + 14) input = makeInput(0, 0, Button.Jump);
+				sim.step([input, NEUTRAL]);
+				for (const e of sim.drainEvents()) {
+					if (e.type === "grabbed") caught = t;
+					if (e.type === "superHurl") hurled = true;
+				}
+				for (const f of sim.fighters) {
+					const pose = (animators[f.index] as Animator).update(f, 1, DT);
+					const at = { x: f.pos.x, y: f.pos.y - SKIN, z: f.pos.z, yaw: f.facing, scale: bodyScale(f.def) };
+					const joints = bothJoints[f.index] as ReturnType<typeof newJoints>;
+					const shift = shifts[f.index] as { x: number; y: number; z: number };
+					const depth = clearance.fit(pose, f.def.look.bulk, at, joints, shift);
+					const what = `${f.def.name} ${f.action.kind}${f.action.finish ? `:${f.action.finish}` : ""} frame ${f.action.frame}`;
+					if (depth > CLEAR_TOLERANCE) {
+						problems.push(`tick ${t}: ${what}: ${clearance.deepestPart} ${(depth * 100).toFixed(1)} cm inside`);
+					}
+					const cape = capes[f.index];
+					if (!cape) continue;
+					const placed = { ...at, x: at.x + shift.x, y: at.y + shift.y, z: at.z + shift.z };
+					capeInputs(joints, placed, f.def.look.bulk, capeIn);
+					cape.step(DT, capeIn, at.scale, (p, r, out, toward) => clearance.pushOut(p, r, out, toward));
+					for (let i = 0; i < cape.points.length; i += 3) {
+						const p = { x: cape.points[i] as number, y: cape.points[i + 1] as number, z: cape.points[i + 2] as number };
+						if (!clearance.pushOut(p, 0, push)) continue;
+						const deep = Math.hypot(push.x, push.y, push.z);
+						if (deep > CLEAR_TOLERANCE) {
+							problems.push(`tick ${t}: ${what}: cape ${(deep * 100).toFixed(1)} cm inside`);
+							break;
+						}
+					}
+				}
+			}
+			sim.dispose();
+			expect(hurled).toBe(true);
+			expect(problems.slice(0, 10)).toEqual([]);
+		},
+		WHOLE_ROUNDS,
+	);
+});

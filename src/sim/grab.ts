@@ -32,9 +32,28 @@ const PULL = 0.12;
  * the reach is here.
  */
 
-/** A finish that can't be broken out of once it has started (a throw's is over too soon to matter). */
-const committed = (finish: FighterState["action"]["finish"]): boolean =>
-	finish === "legSmash" || finish === "headbutt" || finish === "knees" || finish === "drive";
+/**
+ * Can this fighter still break out of the other's hands? Caught standing, for GRAB.breakWindow from the catch, whatever
+ * the one holding them does with it, till a blow of it has landed. (Taken by the ankle off the floor, there's no
+ * getting out of it.)
+ */
+export function canBreak(v: Readonly<FighterState>, g: Readonly<FighterState>): boolean {
+	const a = v.action;
+	const struck = g.action.kind === "knees" && g.action.hits > 0;
+	return a.kind === "held" && a.finish !== "legSmash" && a.frame < GRAB.breakWindow && !struck;
+}
+
+/**
+ * Whoever is held and has pressed Grab in time breaks free. Asked of both fighters before either of them decides
+ * anything this tick, so it comes to the same from either side: a break pressed on the very tick a finish starts, or
+ * lands, is in time.
+ */
+export function breakOut(fighters: readonly [FighterState, FighterState], ctx: CombatContext): void {
+	for (const f of fighters) {
+		const other = fighters[1 - f.index] as FighterState;
+		if (f.buffer?.button === "Grab" && canBreak(f, other)) breakFree(f, other, ctx);
+	}
+}
 
 /** Is this fighter in a state a grab can catch? Strikes and stagger protect; so does being off the ground. */
 function catchable(v: FighterState): boolean {
@@ -260,14 +279,8 @@ export function decideGrab(f: FighterState, opp: FighterState, ctx: CombatContex
 				k === "drive" ||
 				k === "legSmash" ||
 				k === "superHurl";
-			if (!holding) {
-				f.action = freeAction();
-			}
-			// Grabbed standing, a quick press breaks free; taken by the ankle off the floor, or once a
-			// blow in the clinch or a drive has started, there's no escape.
-			else if (!committed(a.finish) && a.frame < GRAB.breakWindow && f.buffer?.button === "Grab") {
-				breakFree(f, opp, ctx);
-			}
+			// (Breaking free is worked out for both before this: see breakOut.)
+			if (!holding) f.action = freeAction();
 			return;
 		}
 	}

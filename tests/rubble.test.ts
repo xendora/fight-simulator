@@ -1,6 +1,7 @@
+import { Color } from "three/webgpu";
 import { describe, expect, it } from "vitest";
-import type { FittingKind } from "../src/content/city";
-import { furnitureParts } from "../src/render/furniture";
+import { cityArena, type FittingKind, STREET_DOOR } from "../src/content/city";
+import { type FittingPart, fittingTint, furnitureParts, partColour, STREET_DOORS } from "../src/render/furniture";
 import { CELL, rubbleCells, STUFFS, type Stuff, stuffIndex } from "../src/render/rubble";
 
 /** How much a field changes across the tile's edge and from one texel to the next inside it, both ways, on average. */
@@ -18,7 +19,7 @@ function seams(field: Float32Array, size: number): { edge: number; inside: numbe
 	return { edge: edge / (2 * size), inside: inside / (2 * size * (size - 1)) };
 }
 
-const FITTINGS: FittingKind[] = ["sofa", "bed", "table", "shelf", "fridge", "counter", "chair", "door"];
+const FITTINGS: FittingKind[] = ["sofa", "bed", "table", "shelf", "fridge", "counter", "chair", "door", "transom"];
 
 describe("what rubble is made of", () => {
 	const cells = rubbleCells();
@@ -67,5 +68,16 @@ describe("what rubble is made of", () => {
 		// (A bed's frame is wood and its bedding cloth; a fridge is enamel with a steel handle.)
 		expect(new Set(furnitureParts("bed").map((p) => p.made))).toEqual(new Set(["wood", "cloth"]));
 		expect(new Set(furnitureParts("fridge").map((p) => p.made))).toEqual(new Set(["paint", "metal"]));
+		// (The window over a street door is a painted frame and its glass, which the paint doesn't colour.)
+		expect(new Set(furnitureParts("transom").map((p) => p.made))).toEqual(new Set(["wood", "glass"]));
+		const glass = furnitureParts("transom").find((p) => p.made === "glass") as FittingPart;
+		expect(partColour(glass, 0xff0000, new Color())).toEqual(glass.color);
+	});
+
+	it("paints every building's street door a colour of its own", () => {
+		const doors = cityArena().structures.filter((s) => s.inside?.door);
+		const colours = doors.map((s) => fittingTint(STREET_DOOR.tint, s.name));
+		expect(doors.map((s) => s.name).sort()).toEqual(Object.keys(STREET_DOORS).sort());
+		expect(new Set(colours).size).toBe(doors.length);
 	});
 });

@@ -94,6 +94,8 @@ export interface AiLevel {
 	comboFinish: number;
 	/** Only carries on a combo if the last hit landed (not blocked). */
 	hitConfirm: boolean;
+	/** About to throw a strike of a string at someone who has gone (see `GONE`), the chance it lets the rest of it go. */
+	letGo: number;
 	/** Chance it punishes an opening: a whiff, a parried strike, a missed pounce or stomp. */
 	punish: number;
 	/** Chance of breaking a grab. */
@@ -121,6 +123,7 @@ export const AI_LEVELS: Readonly<Record<Difficulty, AiLevel>> = {
 		recover: 0.35,
 		comboFinish: 0.55,
 		hitConfirm: false,
+		letGo: 0.5,
 		punish: 0.3,
 		breakGrab: 0.2,
 		aggression: 0.4,
@@ -137,6 +140,7 @@ export const AI_LEVELS: Readonly<Record<Difficulty, AiLevel>> = {
 		recover: 0.7,
 		comboFinish: 0.75,
 		hitConfirm: false,
+		letGo: 0.9,
 		punish: 0.65,
 		breakGrab: 0.45,
 		aggression: 0.6,
@@ -153,6 +157,7 @@ export const AI_LEVELS: Readonly<Record<Difficulty, AiLevel>> = {
 		recover: 0.9,
 		comboFinish: 0.95,
 		hitConfirm: true,
+		letGo: 1,
 		punish: 0.9,
 		breakGrab: 0.7,
 		aggression: 0.7,
@@ -176,6 +181,7 @@ export const AI_SHOWCASE: AiLevel = {
 	recover: 0.4,
 	comboFinish: 1,
 	hitConfirm: false,
+	letGo: 0,
 	breakGrab: 0,
 	whim: 0.45,
 };
@@ -238,6 +244,25 @@ export const COVER = {
 	/** What it reckons is coming: the quick strikes there are, and it goes by how long each takes to land. */
 	from: ["jab", "rushElbow", "frontKick"] as const,
 } as const;
+
+/**
+ * In the middle of a string with them gone (knocked away by the last blow of it, or out of there), it doesn't
+ * punch on at nobody. It goes by where they were as it last saw them, and the way they were going.
+ */
+export const GONE = {
+	/** They're gone once they're this far out of what it's about to throw at them (metres). */
+	past: 0.9,
+	/** How far a dive goes: a kick off a wall, a swoop, a stamp down on them (metres across). */
+	dive: 6.5,
+} as const;
+
+/**
+ * Starting a fight by going for something to throw: now and then, not nearly every other time. For its first
+ * few seconds it fancies it this much as much, unless there's something right by it, and is that much keener to
+ * stand off and take their measure (or the two of them only ran at each other more). (Not whoever throws things as
+ * a way of life: see `AiLevel.signature`.)
+ */
+export const FETCH_FIRST = { ticks: 300, fancy: 0.25, near: 2.5 } as const;
 
 /** Dashing in at them from out of reach (see DASH), when there's a clear way to. */
 export const DASH_IN = {

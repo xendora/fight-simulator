@@ -45,6 +45,68 @@ const SNEAKERS = [0xe8e4da, 0x9aa0a6, 0x24324a, 0x8a2a28, 0x2a2c2e, 0xd8cfb8];
 const SHOES = [0x161412, 0x2a1c14, 0x4a2c1a, 0x3a2a20];
 const SOLES = { white: 0xe8e4da, gum: 0xa8784a, dark: 0x1a1714, black: 0x101010 };
 
+/** The colours a side's supporters wear, and wave. */
+export interface TeamColours {
+	primary: number;
+	accent: number;
+}
+
+/** How a side's colours are used: some of their banners have the two the other way about (`turned`), if that can't be mistaken for the other side's. */
+export type TeamDress<T extends TeamColours> = T & { turned: boolean };
+
+/** Two colours nearer than this (see `apart`) can't be told apart across a street: Kestrel's teal and Vesper's petrol are 0.11, and teal and brick red 0.22. */
+export const TOLD_APART = 0.18;
+
+/** How much of its colour a supporter's clothing loses in the gritty look (see `muted`). */
+const WORN = 1.2;
+
+/**
+ * How different two colours look, as they're worn: the distance between them in a space where equal steps look equal
+ * (OKLab). By hue alone, two near blacks are as far apart as red and green.
+ */
+export function apart(a: number, b: number): number {
+	const of = (hex: number) => {
+		const c = linear(muted(hex, WORN));
+		const l = Math.cbrt(0.4122214708 * c.r + 0.5363325363 * c.g + 0.0514459929 * c.b);
+		const m = Math.cbrt(0.2119034982 * c.r + 0.6806995451 * c.g + 0.1073969566 * c.b);
+		const s = Math.cbrt(0.0883024619 * c.r + 0.2817188376 * c.g + 0.6299787005 * c.b);
+		return [
+			0.2104542553 * l + 0.793617785 * m - 0.0040720468 * s,
+			1.9779984951 * l - 2.428592205 * m + 0.4505937099 * s,
+			0.0259040371 * l + 0.7827717662 * m - 0.808675766 * s,
+		] as const;
+	};
+	const [x, y] = [of(a), of(b)];
+	return Math.hypot(x[0] - y[0], x[1] - y[1], x[2] - y[2]);
+}
+
+/**
+ * The two sides' colours, so that anyone can see who's for whom: their heroes' own first colours, unless those look
+ * too alike, and then whichever pairing of the two heroes' colours is furthest apart (a hero's second colour on a
+ * shirt trimmed with the first).
+ */
+export function toldApart<T extends TeamColours>(sides: readonly T[]): TeamDress<T>[] {
+	const swapped = (s: T): T => ({ ...s, primary: s.accent, accent: s.primary });
+	let [a, b] = sides;
+	if (!a || !b) return sides.map((s) => ({ ...s, turned: true }));
+	if (apart(a.primary, b.primary) < TOLD_APART) {
+		const pairs: [T, T][] = [
+			[a, b],
+			[swapped(a), b],
+			[a, swapped(b)],
+			[swapped(a), swapped(b)],
+		];
+		const between = ([x, y]: [T, T]) => apart(x.primary, y.primary);
+		[a, b] = pairs.reduce((best, pair) => (between(pair) > between(best) ? pair : best));
+	}
+	const turned = (mine: T, theirs: T) =>
+		Math.min(apart(mine.accent, theirs.primary), apart(mine.accent, theirs.accent)) >= TOLD_APART;
+	return [
+		{ ...a, turned: turned(a, b) },
+		{ ...b, turned: turned(b, a) },
+	];
+}
+
 /** A person's own numbers, 0..1, from their look (never the fight's: it's only what they wear). */
 function dice(look: number): () => number {
 	let s = (look * 2654435761 + 0x9e3779b9) >>> 0;
@@ -86,18 +148,13 @@ function shade(hex: number, by: number): number {
  * What somebody wears: `wear` and `hair` are the shapes they're drawn in, `side` the colours of the hero they're
  * for (if any).
  */
-export function outfit(
-	personLook: number,
-	wear: Wear,
-	hair: Hair | null,
-	side: { primary: number; accent: number } | undefined,
-): Outfit {
+export function outfit(personLook: number, wear: Wear, hair: Hair | null, side: TeamColours | undefined): Outfit {
 	const r = dice(personLook);
 	const pick = <T>(from: readonly T[]) => from[Math.floor(r() * from.length) % from.length] as T;
 	const seed = r();
 	const fan = side !== undefined && personLook % 3 !== 0;
-	const teamColour = side ? muted(side.primary, 1.2) : 0;
-	const teamTrim = side ? muted(side.accent, 1.2) : 0;
+	const teamColour = side ? muted(side.primary, WORN) : 0;
+	const teamTrim = side ? muted(side.accent, WORN) : 0;
 
 	const skinHex = muted(pick(SKINS), 0.25);
 	const hairHex = muted(pick(HAIR), 0.2);

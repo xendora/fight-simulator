@@ -420,6 +420,24 @@ body {
 	opacity: 1;
 }
 
+/* How a round ended: under the two of them, who are the thing to see. */
+.hud-banner.low {
+	top: auto;
+	bottom: 9%;
+	font-size: 96px;
+}
+
+.hud-banner.low.calm {
+	font-size: 72px;
+}
+
+/* A knockout has the picture to itself for a moment (see KO_CLEAR). */
+#hud.hush .hud-callout,
+#hud.hush .hud-toast,
+#hud.hush .hud-prompt {
+	display: none;
+}
+
 .pop {
 	animation: pop 0.22s ease-out;
 }
@@ -442,54 +460,6 @@ body {
 	font-size: 20px;
 	color: #fff;
 	letter-spacing: 0;
-}
-
-.hud-moves {
-	position: absolute;
-	z-index: 10;
-	top: 70px;
-	right: 12px;
-	max-height: calc(100% - 170px);
-	overflow-y: auto;
-	padding: 10px 14px;
-	background: rgb(10 12 18 / 85%);
-	border: 2px solid #000;
-	border-radius: 6px;
-	font-family: ui-sans-serif, system-ui, sans-serif;
-	font-size: 13px;
-	pointer-events: auto;
-	max-width: 560px;
-}
-
-.hud-moves h2 {
-	margin: 0 0 6px;
-	font-size: 18px;
-}
-
-.hud-moves h2 small {
-	font-size: 12px;
-	color: #9aa4b2;
-	font-weight: normal;
-}
-
-.hud-moves p {
-	margin: 0 0 8px;
-	color: #c9d1d9;
-}
-
-.hud-moves td {
-	padding: 2px 10px 2px 0;
-	vertical-align: top;
-}
-
-.hud-moves td.keys {
-	white-space: nowrap;
-	font-family: ui-monospace, Menlo, monospace;
-	color: #ffd34d;
-}
-
-.hud-moves b {
-	color: #4ff3ff;
 }
 
 .hud-combo small em {
@@ -575,6 +545,7 @@ body {
 	inset: 0;
 	z-index: 20;
 	display: grid;
+	grid-template: minmax(0, 1fr) / minmax(0, 1fr);
 	place-items: center;
 	font-family: "Arial Black", Impact, system-ui, sans-serif;
 	color: #fff;
@@ -587,11 +558,13 @@ body {
 
 .menu[data-screen="title"] {
 	background: linear-gradient(90deg, rgb(8 10 16 / 82%) 0%, rgb(8 10 16 / 45%) 42%, rgb(8 10 16 / 0%) 70%);
-	place-items: center start;
+	place-items: start;
 }
 
+/* (In the middle by its margins: taller than the window, it then starts at the top, where centring cut both ends off.) */
 .menu-title {
-	padding-left: 8vw;
+	margin: auto 0;
+	padding: 8px 0 8px 8vw;
 }
 
 .menu h1 {
@@ -661,22 +634,94 @@ body {
 	box-shadow: 0 0 0 2px #ffd34d;
 }
 
+/* What a screen says scrolls, over its buttons at the foot, which don't (see `panel` in ui/progressScreens.ts). */
 .menu-panel {
-	width: min(760px, 92vw);
-	max-height: 92vh;
-	overflow-y: auto;
-	padding: 22px 28px;
+	--pad: 28px;
+	display: flex;
+	flex-direction: column;
+	box-sizing: border-box;
+	width: min(820px, 96vw);
+	max-height: 96%;
+	padding: 22px var(--pad);
 	background: rgb(10 12 18 / 88%);
 	border: 3px solid #000;
 	border-radius: 8px;
 }
 
 .menu-panel.narrow {
-	width: min(460px, 92vw);
+	width: min(520px, 96vw);
 }
 
 .menu-panel nav {
 	align-items: stretch;
+}
+
+.menu-body {
+	min-height: 0;
+	margin: 0 calc(-1 * var(--pad));
+	padding: 0 var(--pad);
+	overflow: hidden auto;
+}
+
+/* (More of it below: it fades out, and doesn't just stop.) */
+.menu-body.more {
+	mask-image: linear-gradient(#000 calc(100% - 36px), transparent);
+}
+
+.menu-foot {
+	flex: none;
+	padding-top: 16px;
+}
+
+.menu .menu-foot nav {
+	margin-top: 0;
+}
+
+.menu .menu-foot nav.row {
+	flex-wrap: wrap;
+}
+
+/* With nothing but a touch screen: the way out of a fight, or of anything there is to watch. */
+.touch-pause {
+	position: fixed;
+	right: 12px;
+	bottom: 12px;
+	z-index: 6;
+	width: 52px;
+	height: 52px;
+	padding: 0;
+	border: 1px solid rgb(255 255 255 / 45%);
+	border-radius: 50%;
+	background:
+		linear-gradient(#fff, #fff) 19px 50% / 4px 18px no-repeat,
+		linear-gradient(#fff, #fff) 29px 50% / 4px 18px no-repeat,
+		rgb(8 10 16 / 55%);
+	cursor: pointer;
+}
+
+.touch-pause[hidden] {
+	display: none;
+}
+
+/* What will start the sound, where the browser wouldn't let a gamepad's button (see `Sfx.refused`). */
+.quiet {
+	position: fixed;
+	right: 20px;
+	bottom: 16px;
+	z-index: 21;
+	margin: 0;
+	padding: 6px 14px;
+	font:
+		15px ui-sans-serif,
+		system-ui,
+		sans-serif;
+	color: #fff;
+	background: rgb(8 10 16 / 70%);
+	pointer-events: none;
+}
+
+.quiet[hidden] {
+	display: none;
 }
 
 .menu-hint,
@@ -695,12 +740,14 @@ body.look-plain .menu-hint.warn {
 
 .menu .heroes {
 	display: flex;
+	flex-wrap: wrap;
 	gap: 14px;
 	margin-bottom: 20px;
 }
 
 .menu button.hero {
-	flex: 1;
+	flex: 1 1 150px;
+	min-width: 0;
 	display: flex;
 	flex-direction: column;
 	gap: 6px;
@@ -749,12 +796,15 @@ body.look-plain .menu-hint.warn {
 
 .menu .stat i {
 	display: flex;
+	flex: 0 1 auto;
 	gap: 3px;
+	min-width: 0;
 }
 
 .menu .stat b,
 .menu .stat s {
 	display: block;
+	flex: 0 1 auto;
 	width: 22px;
 	height: 9px;
 	background: var(--c);
@@ -773,6 +823,14 @@ body.look-plain .menu-hint.warn {
 /* Whom they fight, with more than two heroes: room before the choice of how good the AI is. */
 .menu .levels.against {
 	margin-bottom: 18px;
+}
+
+.menu .menu-foot .levels {
+	margin-bottom: 10px;
+}
+
+.menu .menu-foot .menu-note {
+	margin: 0 0 10px;
 }
 
 .menu table {
@@ -795,10 +853,10 @@ body.look-plain .menu-hint.warn {
 	color: #ffd34d;
 }
 
-/* Options' levels: the sound's and the music's, a tenth at a time. */
+/* Options' levels (the camera's shake, the sound, the music), a tenth at a time. */
 .menu .volume {
 	display: grid;
-	grid-template-columns: 5.5em auto 1fr auto 3.2em;
+	grid-template-columns: 7em auto 1fr auto 3.2em;
 	align-items: center;
 	gap: 12px;
 	margin-top: 12px;
@@ -848,16 +906,10 @@ body.look-plain .menu .keys-note {
 	color: #ffd34d;
 }
 
-/* The move list, as a menu screen of its own (the same list as the one over a fight: see ui/hud.ts). */
+/* The move list (see `moveListHtml` in ui/hud.ts). */
 .menu-moves h2 {
 	font-size: 22px;
 	margin: 18px 0 8px;
-}
-
-#menu .menu-moves h2 small {
-	font-size: 13px;
-	font-weight: normal;
-	opacity: 0.7;
 }
 
 .menu-moves p {
@@ -879,10 +931,6 @@ body.look-plain .menu-moves p {
 
 .menu .result.lost h1 {
 	color: #ff5a3c;
-}
-
-.menu .result nav {
-	margin-top: 16px;
 }
 
 /* Impact frames: speed lines bursting from a big blow. */
@@ -1122,6 +1170,20 @@ body.look-plain .hud-power kbd {
 		-1px -1px 0 #000;
 }
 
+/* Caught: the key that breaks out of it, over the player's head (see Hud.breakPrompt). */
+.hud-break {
+	position: absolute;
+	transform: translate(-50%, -100%);
+	white-space: nowrap;
+	font-size: 22px;
+	letter-spacing: 1px;
+	color: #fff;
+	text-shadow:
+		2px 2px 0 #000,
+		-1px -1px 0 #000;
+}
+
+.hud-break kbd,
 .hud-prompt kbd {
 	display: inline-block;
 	min-width: 1.4em;
@@ -1134,6 +1196,7 @@ body.look-plain .hud-power kbd {
 	text-shadow: none;
 }
 
+body.look-plain .hud-break,
 body.look-plain .hud-prompt {
 	font-family: var(--text);
 	font-size: 20px;
@@ -1142,6 +1205,7 @@ body.look-plain .hud-prompt {
 	color: var(--ink);
 }
 
+body.look-plain .hud-break kbd,
 body.look-plain .hud-prompt kbd {
 	color: #111;
 	background: var(--accent);
@@ -1291,6 +1355,12 @@ body.look-plain .hud-banner {
 	transition: opacity 0.6s ease-out;
 }
 
+body.look-plain .hud-banner.low {
+	top: auto;
+	bottom: 11%;
+	transition-duration: 0.3s;
+}
+
 body.look-plain .hud-banner.calm {
 	font-size: 40px;
 	color: var(--ink);
@@ -1347,33 +1417,8 @@ body.look-plain .hud-banner.pop {
 	}
 }
 
-body.look-plain .hud-moves {
-	background: rgb(12 14 15 / 88%);
-	border: 1px solid var(--line);
-	border-radius: 0;
-	font-family: var(--text);
-	color: var(--ink);
-}
-
-body.look-plain .hud-moves h2 {
-	font-family: var(--head);
-	font-weight: 400;
-	letter-spacing: 0.14em;
-	text-transform: uppercase;
-}
-
-body.look-plain .hud-moves h2 small,
-body.look-plain .hud-moves p {
-	color: var(--dim);
-}
-
-body.look-plain .hud-moves td.keys,
 body.look-plain .menu td.keys {
 	color: var(--accent);
-}
-
-body.look-plain .hud-moves b {
-	color: var(--ink);
 }
 
 /* Menus: flat dark panels, thin lines, the chosen button marked by a bar at its left. */
@@ -1888,8 +1933,26 @@ body.look-plain .hud-lesson kbd {
 	margin-right: 6px;
 }
 
-.menu-greet .warn {
+.menu-greet .warn,
+.menu-note.warn,
+body.look-plain .menu-note.warn {
 	color: #ff9a7a;
+}
+
+/* What the browser wouldn't copy, to be copied by hand. */
+.menu .by-hand {
+	display: block;
+	width: 100%;
+	margin: 8px 0 0;
+	padding: 8px;
+	border: 1px solid #4a5468;
+	background: #0b0d14;
+	color: #c9d1d9;
+	font:
+		12px / 1.4 ui-monospace,
+		monospace;
+	word-break: break-all;
+	resize: none;
 }
 
 .menu h2 small {
@@ -2179,7 +2242,10 @@ body.look-plain .menu .share {
 	background: rgb(230 230 224 / 5%);
 	border: 1px solid var(--line);
 }
-/* The title's list is long: on a short screen it closes up rather than run off the bottom. */
+/*
+ * Short windows. The title's list is long: it closes up rather than run off the bottom, and on a shorter one still
+ * (a phone on its side) goes into three columns, as a panel's list of buttons does into rows.
+ */
 .menu[data-screen="title"] {
 	overflow-y: auto;
 }
@@ -2196,6 +2262,118 @@ body.look-comic .menu[data-screen="title"] nav {
 body.look-comic .menu[data-screen="title"] nav button {
 	font-size: clamp(16px, 2.7vh, 24px);
 	padding: clamp(3px, 0.7vh, 8px) 22px;
+}
+
+body.look-plain .menu[data-screen="title"] h1 {
+	margin-bottom: clamp(8px, 3.4vh, 36px);
+	font-size: clamp(40px, min(7vw, 10vh), 92px);
+}
+
+body.look-plain .menu[data-screen="title"] nav button {
+	font-size: clamp(15px, 2.4vh, 19px);
+	padding-block: clamp(3px, 0.75vh, 7px);
+}
+
+body.look-plain .menu[data-screen="title"] .menu-hint {
+	margin-top: clamp(8px, 3vh, 28px);
+}
+
+/* (The round's card, over what's said low in the picture of how it ended.) */
+@media (max-height: 680px) {
+	.hud-card {
+		top: auto;
+		bottom: calc(14% + 90px);
+	}
+}
+
+@media (max-height: 500px) {
+	.hud-card {
+		padding: 8px 14px;
+		font-size: 12px;
+	}
+
+	.hud-card b,
+	body.look-plain .hud-card b {
+		font-size: 22px;
+	}
+
+	.hud-card em {
+		margin-bottom: 2px;
+	}
+
+	.hud-card td {
+		padding: 0 14px 0 0;
+	}
+}
+
+/* (Why there's nothing to play, on a touch screen: said first, over what there is to watch.) */
+body .menu[data-screen="title"] .menu-hint.needs {
+	max-width: 46em;
+	margin: 0 0 14px;
+	letter-spacing: 0.02em;
+}
+
+.menu-hint.needs + .menu-greet {
+	margin-top: 0;
+}
+
+@media (pointer: coarse) {
+	.menu button {
+		min-height: 44px;
+	}
+
+	/* (Clear of the pause button.) */
+	.help {
+		right: 76px;
+	}
+}
+
+@media (max-height: 590px) {
+	body .menu[data-screen="title"] nav {
+		display: grid;
+		grid-auto-flow: column;
+		grid-template-rows: repeat(4, auto);
+		gap: 2px 14px;
+		justify-content: start;
+		align-items: stretch;
+	}
+
+	/* (Today's fight and any trouble; the rest is on its own screens.) */
+	.menu-greet p:not(.today, .warn) {
+		display: none;
+	}
+
+	body .menu[data-screen="title"] nav button {
+		text-align: left;
+	}
+
+	body .menu-panel {
+		--pad: 18px;
+		padding-block: 12px;
+	}
+
+	body .menu-panel.narrow {
+		width: min(680px, 96vw);
+	}
+
+	body .menu-panel nav {
+		flex-flow: row wrap;
+		gap: 8px;
+	}
+
+	body .menu button {
+		font-size: 16px;
+		padding-block: 5px;
+	}
+
+	body .menu .result h1 {
+		margin-bottom: 8px;
+		font-size: 32px;
+	}
+
+	body .menu-foot {
+		padding-top: 10px;
+	}
 }
 
 /* biome-ignore-end lint/style/noDescendingSpecificity: (end of the plain look's progress overrides) */

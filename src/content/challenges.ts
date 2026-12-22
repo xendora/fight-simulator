@@ -35,7 +35,7 @@ export const CHALLENGES: readonly Challenge[] = [
 		name: "Urban renewal",
 		goal: "Put them through {n} building{s} in one round",
 		measure: (r) => r.buildings.length,
-		tiers: [1, 3, 5],
+		tiers: [1, 2, 4],
 	},
 	{
 		id: "kicksOnly",
@@ -52,7 +52,7 @@ export const CHALLENGES: readonly Challenge[] = [
 	{
 		id: "cleanHands",
 		name: "Clean hands",
-		goal: "Win a round without a single bystander hurt",
+		goal: "Win a round without hurting a single bystander",
 		measure: (r, level) => onLevel(r.won && r.bystanders === 0, level),
 		tiers: [1, 2, 3],
 		byLevel: true,
@@ -164,7 +164,7 @@ export const CHALLENGES: readonly Challenge[] = [
 		name: "Demolition",
 		goal: "Break {n} pieces of the city in one round",
 		measure: (r) => r.chunks,
-		tiers: [80, 200, 400],
+		tiers: [30, 150, 300],
 	},
 	{
 		id: "style",

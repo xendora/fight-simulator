@@ -10,6 +10,9 @@ import type { SimEvent } from "../sim/events";
  *
  * A plain state machine like `SlowMotion`: fed each frame's events, never
  * touching the simulation, so the same fight always tallies the same.
+ *
+ * It counts only what the side did: what broke, blew up or died, and what the
+ * place did to the opponent, say whose doing they were (`by`: see events.ts).
  */
 
 type Side = 0 | 1;
@@ -124,7 +127,7 @@ export interface RoundStats {
 	thrown: number;
 	/** Buildings the opponent was put through, by name (each once a moment). */
 	buildings: string[];
-	/** The fight's toll on the place (whoever caused it). */
+	/** Its toll on the place (its own doing: what the other side broke is theirs). */
 	chunks: number;
 	props: number;
 	explosions: number;
@@ -146,8 +149,6 @@ export type TallyNews = { kind: "building"; name: string } | { kind: "rank"; ran
 
 /** Ticks within which another smash of the same building is the same trip through it. */
 const SAME_TRIP = 45;
-/** How far from the opponent (metres) a smash counts as theirs. */
-const NEAR = 2.6;
 
 export class FightTally {
 	score = 0;
@@ -165,12 +166,13 @@ export class FightTally {
 	private lastMove = "";
 	/** The fresh blows of the combo under way (not landed lately when they landed). */
 	private readonly comboBlows = new Set<string>();
+	/** How many hits of the combo on the opponent were its own doing. */
+	private comboHits = 0;
 	private lastGain = 0;
 	/** The tick style has drained up to. */
 	private drainedTo = 0;
 	private comboMoves: string[] = [];
 	private readonly lastTrip = new Map<string, number>();
-	private tearAt = -1000;
 	private finisher = "";
 	private readonly news: TallyNews[] = [];
 	/** The tick the round's fight starts on (after its announcement), once it has. */
@@ -206,11 +208,11 @@ export class FightTally {
 		this.lastMoves.length = 0;
 		this.lastMove = "";
 		this.comboBlows.clear();
+		this.comboHits = 0;
 		this.lastGain = startTick;
 		this.drainedTo = startTick;
 		this.comboMoves = [];
 		this.lastTrip.clear();
-		this.tearAt = -1000;
 		this.finisher = "";
 		this.news.length = 0;
 		this.start = startTick;
@@ -238,25 +240,28 @@ export class FightTally {
 		return this.s;
 	}
 
-	/**
-	 * A frame's events. `tick` is the simulation's tick now; `foe` where the
-	 * opponent is (smashes near them are theirs to have gone through).
-	 */
-	watch(events: readonly SimEvent[], tick: number, foe?: Point): void {
+	/** A frame's events. `tick` is the simulation's tick now. */
+	watch(events: readonly SimEvent[], tick: number): void {
 		const me = this.me;
+		// (What was done to the opponent, or knocked them down: this side's doing unless it says it was somebody else's.)
+		const mine = (e: { by?: Side | null }) => e.by === undefined || e.by === me;
 		const s = this.s;
 		for (const e of events) {
 			switch (e.type) {
 				case "hit":
-					if (e.attacker === me) this.landed(e);
-					else if (e.damage > 0) {
+					if (e.attacker === me) {
+						this.finisher = e.move;
+						if (e.combo <= 1) this.comboHits = 0;
+						if (mine(e)) this.landed(e);
+					} else if (e.damage > 0) {
 						s.taken += e.damage;
 						this.gain(e.strength >= 0.8 ? STYLE.hurtHeavy : STYLE.hurt, e.tick, false);
 					}
 					break;
 				case "comboEnd":
 					if (e.attacker !== me) break;
-					if (e.hits >= 3) this.points(SCORE.comboHit * e.hits + 2 * e.bonus);
+					if (Math.min(e.hits, this.comboHits) >= 3) this.points(SCORE.comboHit * e.hits + 2 * e.bonus);
+					this.comboHits = 0;
 					if (this.comboBlows.size >= 3) this.gain(STYLE.comboBlow * this.comboBlows.size, e.tick);
 					this.comboBlows.clear();
 					break;
@@ -285,7 +290,7 @@ export class FightTally {
 					if (e.who === me) s.dodges++;
 					break;
 				case "knockdown":
-					if (e.who === me) break;
+					if (e.who === me || !mine(e)) break;
 					s.knockdowns++;
 					this.points(SCORE.knockdown);
 					break;
@@ -299,12 +304,10 @@ export class FightTally {
 					this.gain(STYLE.superHurl, e.tick);
 					break;
 				case "tear":
-					if (e.who !== me) break;
-					s.tears++;
-					this.tearAt = e.tick;
+					if (e.who === me) s.tears++;
 					break;
 				case "propSliced":
-					if (e.tick - this.tearAt > 90) break;
+					if (e.by !== me) break;
 					s.sliced++;
 					this.points(SCORE.slice);
 					this.gain(STYLE.slice, e.tick);
@@ -318,17 +321,18 @@ export class FightTally {
 					if (e.power >= 0.8) s.bigStomps++;
 					break;
 				case "smash":
+					if (e.by !== me) break;
 					s.chunks += e.chunks;
-					if (foe && e.chunks > 0) this.smashed(e.point, e.tick, foe);
+					if (e.chunks > 0 && e.through !== undefined && e.through !== me) this.sentThrough(e.point, e.tick);
 					break;
 				case "propHit":
-					if (e.broke) s.props++;
+					if (e.broke && e.by === me) s.props++;
 					break;
 				case "explosion":
-					s.explosions++;
+					if (e.by === me) s.explosions++;
 					break;
 				case "bystanderDown":
-					s.bystanders++;
+					if (e.by === me) s.bystanders++;
 					break;
 			}
 		}
@@ -376,7 +380,7 @@ export class FightTally {
 		s.bestComboDamage = Math.max(s.bestComboDamage, e.comboDamage);
 		s.blows[blowKind(move)]++;
 		if (e.runUp !== undefined) s.runUp = Math.max(s.runUp, e.runUp);
-		this.finisher = move;
+		this.comboHits++;
 		const def = move in MOVES ? MOVES[move as MoveId] : null;
 		// (A plummet is done in the air too.)
 		if (def?.air || e.move === "plummet") s.airHits++;
@@ -423,9 +427,8 @@ export class FightTally {
 		}
 	}
 
-	/** A building broke near the opponent: they went through it (once a trip, and paid up to a point). */
-	private smashed(at: Point, tick: number, foe: Point): void {
-		if (Math.hypot(at.x - foe.x, at.y - foe.y, at.z - foe.z) > NEAR) return;
+	/** The opponent was sent through a building: which, once a trip, and paid up to a point. */
+	private sentThrough(at: Point, tick: number): void {
 		const b = this.structures.find(
 			(b) =>
 				Math.abs(at.x - b.center.x) <= b.size.x / 2 + 1 &&

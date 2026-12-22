@@ -3,8 +3,7 @@ import { HEAT } from "../content/heat";
 import { MOVES, type MoveId } from "../content/moves";
 import { PROP_SPECS } from "../content/props";
 import { heatOver } from "../heat";
-import { showWeight } from "../render/effects";
-import { IMPACTS } from "../render/impact";
+import { IMPACTS, showWeight } from "../render/impact";
 import type { SimEvent } from "../sim/events";
 import type { Sim } from "../sim/sim";
 import type { Vec3 } from "../sim/vec";
@@ -51,6 +50,18 @@ const CROWD_HEARD = {
 };
 
 /** How heavy a fighter is, for the sound of blows: 0 (Kestrel's weight) to 1 (more than Basalt's). */
+/**
+ * A shade's blow is heard coming, from where it stands: they're mostly behind whoever they're after. No more than one
+ * hiss in this many seconds, however many swing at once.
+ */
+const SHADE_HISS = 0.12;
+
+/** The call for how a match ended, by who won it (null: nobody). With nobody playing, whoever won, it was won. */
+export function resultCall(winner: 0 | 1 | null, watching: boolean): "win" | "lose" | "draw" {
+	if (winner === null) return "draw";
+	return winner === 0 || watching ? "win" : "lose";
+}
+
 const heft = (def: FighterDef | undefined) => Math.max(0, Math.min(1, ((def?.weight ?? 1) - 1) / 0.3));
 
 /**
@@ -90,7 +101,12 @@ export class Sfx {
 	/** The crowd's murmur (see `startMurmur`), each person as last heard, and what's due from them. */
 	private murmur: { level: GainNode; pan: StereoPannerNode } | null = null;
 	private readonly heard: { mood: string; cheer: number }[] = [];
+	private hushed = false;
+	/** When it was asked to start (`performance.now()`). */
+	private wokenAt = 0;
 	private screamRest = 0;
+	/** Seconds before another shade's blow is heard coming (see `SHADE_HISS`). */
+	private hissRest = 0;
 	private cheerRest = 0;
 	private cheering = 0;
 	private readonly cheerAt = { x: 0, z: 0 };
@@ -104,17 +120,30 @@ export class Sfx {
 	private recording: { sound: FilmSound; game: Synth; clock: () => number } | null = null;
 
 	constructor(target: Window) {
-		// Browsers only allow audio after the player has pressed something.
-		const unlock = () => {
-			this.ensure();
-			void this.ctx?.resume();
-		};
-		target.addEventListener("keydown", unlock);
-		target.addEventListener("pointerdown", unlock);
+		target.addEventListener("keydown", this.wake);
+		target.addEventListener("pointerdown", this.wake);
+	}
+
+	/**
+	 * The player has pressed something: browsers allow no sound till then. (A gamepad's buttons make no event, so
+	 * whoever reads it calls this: played with nothing else, the game was once silent from start to finish.)
+	 */
+	readonly wake = (): void => {
+		if (this.ctx?.state !== "suspended") this.wokenAt = performance.now();
+		this.ensure();
+		void this.ctx?.resume();
+	};
+
+	/** Asked to start, and not allowed to: a gamepad's button isn't enough for some browsers, and a key or a click is. */
+	get refused(): boolean {
+		// (Allowed, it still takes a moment to start.)
+		return this.ctx?.state === "suspended" && !this.hushed && performance.now() - this.wokenAt > 500;
 	}
 
 	/** Stop everything while nobody can see the game (and start again after). */
 	hush(quiet: boolean): void {
+		this.hushed = quiet;
+		if (!quiet) this.wokenAt = performance.now();
 		if (!this.ctx) return;
 		if (quiet) void this.ctx.suspend();
 		else void this.ctx.resume();
@@ -332,8 +361,8 @@ export class Sfx {
 		this.ready()?.ui(what);
 	}
 
-	/** The match's calls: a round announced, "fight!", time up, the match won or lost. */
-	sting(what: "round" | "fight" | "win" | "lose" | "timeUp"): void {
+	/** The match's calls: a round announced, "fight!", time up, the match won, lost or drawn (see `resultCall`). */
+	sting(what: "round" | "fight" | "win" | "lose" | "draw" | "timeUp"): void {
 		this.count(`sting:${what}`);
 		this.ready()?.sting(what);
 	}
@@ -430,6 +459,7 @@ export class Sfx {
 		if (this.master) this.master.gain.value = this.soundOn || this.musicOn ? this.volume : 0;
 		if (this.fx) this.fx.gain.value = this.soundLevel;
 		if (this.musicGain) this.musicGain.gain.value = MUSIC_LEVEL * this.musicLevel;
+		this.hissRest = Math.max(0, this.hissRest - dt);
 		// (A duel has its own wind, not the city's traffic.)
 		const quiet = this.movie?.styled === true;
 		if (this.ambience) this.ambience.gain.gain.value = this.soundOn && !quiet ? 0.05 : 0;
@@ -570,6 +600,18 @@ export class Sfx {
 					synth.parry(locate(e.point), 0.3 + 0.4 * e.strength);
 					if (e.strength >= 0.7) synth.thud(locate(e.point), e.strength);
 					break;
+				case "shade": {
+					// (Up out of the dust, a blow on its way, struck down, and back to dust: the last two as in the movies.)
+					const at = locate(e.point);
+					if (e.how === "rise") synth.breath(at);
+					else if (e.how === "hit") synth.hit(at, 0.5);
+					else if (e.how === "gone") synth.puff(at);
+					else if (this.hissRest <= 0) {
+						this.hissRest = SHADE_HISS;
+						synth.hiss(at);
+					}
+					break;
+				}
 				case "slip":
 					// The air of it going over.
 					synth.whoosh(locate(e.point), 0.35);

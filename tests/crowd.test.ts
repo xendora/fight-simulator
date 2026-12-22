@@ -189,7 +189,7 @@ describe("the crowd", () => {
 		] as const) {
 			c.take(k);
 			c.carried(k, { x: k * 6, y: 2.2, z: 0 }, 0);
-			c.release(k, { x: fatal ? 9 : 0, y: 1, z: 0 }, fatal);
+			c.release(k, { x: fatal ? 9 : 0, y: 1, z: 0 }, fatal ? 0 : -1);
 		}
 		const moods = new Set<string>();
 		for (let i = 0; i < 60 * 6; i++) {

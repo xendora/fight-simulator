@@ -1,9 +1,9 @@
 import type { App } from "../app";
 import type { FilmSound } from "../audio/movieSound";
 import { CLIP } from "../content/clip";
-import { nextFrame } from "../dev/bench";
 import { Heat } from "../heat";
 import { CUTTING } from "../render/director";
+import { nextFrame } from "../render/nextFrame";
 import { buildRound, knockoutIn, Replay } from "../round";
 import type { SimEvent } from "../sim/events";
 import { FixedStepLoop } from "../sim/loop";

@@ -148,8 +148,18 @@ export class FloorImpacts {
 		if (!this.damage) return;
 		const impacts = groundImpacts(events, fighters, stoodOn, heat, this.impacts, true);
 		for (const g of impacts) {
-			if (g.kind === "dig") this.hit(g.x, g.y, g.z, g.radius, g.power, g.vx, g.vz);
-			else this.mark(g.x, g.y, g.z, g.size, g.vx, g.vz);
+			if (g.kind === "crack") {
+				this.mark(g.x, g.y, g.z, g.size, g.vx, g.vz);
+				continue;
+			}
+			// (A blast is over the floor it breaks, not on it.)
+			let y = g.y;
+			if (g.burn > 0) {
+				const top = this.floorUnder(g.x, g.y, g.z);
+				if (top === null || g.y - top > GROUND_MARKS.blast.up) continue;
+				y = top;
+			}
+			this.hit(g.x, y, g.z, g.radius, g.power, g.vx, g.vz);
 		}
 		impacts.length = 0;
 	}

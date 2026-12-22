@@ -636,17 +636,20 @@ export function bakeSurface(kind: SurfaceKind, size = TILE): SurfaceFields {
 	return { size, height, cavity, roughness, variation, relief };
 }
 
-/** A tangent-space normal map (RGBA bytes) from a height field that wraps. */
+/**
+ * A tangent-space normal map (RGBA bytes) from a height field that wraps. The field's first row is the bottom of
+ * the texture (v = 0), as a data texture's is: x leans along +u, y along +v, each away from where it's higher.
+ */
 export function normalsFromHeight(height: Float32Array, size: number, relief: number): Uint8Array {
 	const out = new Uint8Array(size * size * 4);
 	const h = (x: number, y: number) => height[((y + size) % size) * size + ((x + size) % size)] as number;
 	for (let y = 0; y < size; y++) {
 		for (let x = 0; x < size; x++) {
-			// (Sobel, so it's smooth; up in the texture is +v.)
+			// (Sobel, so it's smooth: how much higher the next column is than the last, and the next row than the last.)
 			const dx =
 				h(x + 1, y - 1) + 2 * h(x + 1, y) + h(x + 1, y + 1) - h(x - 1, y - 1) - 2 * h(x - 1, y) - h(x - 1, y + 1);
 			const dy =
-				h(x - 1, y - 1) + 2 * h(x, y - 1) + h(x + 1, y - 1) - h(x - 1, y + 1) - 2 * h(x, y + 1) - h(x + 1, y + 1);
+				h(x - 1, y + 1) + 2 * h(x, y + 1) + h(x + 1, y + 1) - h(x - 1, y - 1) - 2 * h(x, y - 1) - h(x + 1, y - 1);
 			// (Sobel's weights sum to 8: per texel, the slope is an eighth of it.)
 			const nx = (-dx / 8) * relief * (size / 64);
 			const ny = (-dy / 8) * relief * (size / 64);
@@ -722,8 +725,8 @@ export interface SurfaceOptions {
 	mapping: "world" | "local" | "object" | "uv";
 	/** Metres a tile covers (for `uv`: tiles across the mesh's 0..1). */
 	tile: number;
-	/** How strong the relief is (1: as baked). */
-	relief?: number;
+	/** How strong the relief is (1: as baked). A number, or a node where it changes as the fight goes. */
+	relief?: number | THREE.Node<"float">;
 	/** The material's roughness at the map's smoothest and roughest. */
 	roughness: [number, number];
 	/** How far the colour varies over the tile (0: not at all), and how dark cracks and pits are (0: not at all). */
@@ -779,7 +782,7 @@ function projected(space: "world" | "local" | "object", tile: THREE.Node<"float"
 /** The nodes for laying `kind` onto a material (see `applySurface`). */
 export function surfaceNodes(kind: SurfaceKind, o: SurfaceOptions): SurfaceNodes {
 	const s = surface(kind);
-	const relief = uniform(o.relief ?? 1);
+	const relief = typeof o.relief === "object" ? o.relief : uniform(o.relief ?? 1);
 	const varies = uniform(o.variation ?? 0.35);
 	const cavities = uniform(o.cavity ?? 0.5);
 	// (Sizes and ranges are uniforms, not numbers in the code: materials that differ only in them, or only in

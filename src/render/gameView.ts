@@ -4,6 +4,7 @@ import { Clearance } from "../anim/clearance";
 import { groundKeeps, indoorGround } from "../anim/floorDamage";
 import { TERRAIN, Terrain } from "../anim/terrain";
 import { WallDents } from "../anim/wallDents";
+import type { Voice } from "../audio/synth";
 import { type CityDef, isCity } from "../content/city";
 import { type FighterDef, fighterHeight, KNOCKOUT_SMEAR, type Smear } from "../content/fighters";
 import { BLOW_LIGHT, HEAT } from "../content/heat";
@@ -17,7 +18,6 @@ import { centreOffset, forwardOf } from "../sim/fighter";
 import type { PropBox } from "../sim/props";
 import type { Sim } from "../sim/sim";
 import type { Vec3 } from "../sim/vec";
-import { HIT_SLOWMO } from "../slowmo";
 import { buildArena, disposeTree } from "./arenaView";
 import { Blades } from "./blades";
 import { BloodView } from "./bloodView";
@@ -27,20 +27,24 @@ import { CityView } from "./cityView";
 import { type CrowdFrame, CrowdView } from "./crowdView";
 import { Debris } from "./debris";
 import { type Blocker, blockedAlong, Director } from "./director";
-import { Effects, showWeight } from "./effects";
+import { heardAt } from "./ear";
+import { Effects } from "./effects";
 import { EJECTA, Ejecta } from "./ejecta";
-import { CHASE, FightCamera, type Obstacle } from "./fightCamera";
+import { FightCamera, heldOver, type Obstacle, streetObstacles } from "./fightCamera";
 import { FighterView } from "./fighterView";
 import { FloorImpacts } from "./floorImpacts";
 import { Grade } from "./grade";
-import { blowUnder, GROUND_MARKS, type GroundImpact, groundImpacts } from "./groundImpacts";
+import { blowUnder, type Dig, GROUND_MARKS, type GroundImpact, groundImpacts } from "./groundImpacts";
 import { setRim } from "./heroRig";
-import { type Blow, driven, heft, IMPACTS, Impact } from "./impact";
+import { type Blow, driven, heft, IMPACTS, Impact, showWeight, weighHit } from "./impact";
 import { type LightName, lightNamed, look, muted } from "./look";
+import { nextFrame } from "./nextFrame";
 import { INKS } from "./outline";
 import { PhysicsDebugView } from "./physicsDebugView";
 import { PropView } from "./propView";
-import { QUALITIES, type Quality } from "./quality";
+import { pixelRatioFor, QUALITIES, type Quality } from "./quality";
+import { BIG } from "./shadows";
+import { Jolt, joltOf } from "./shake";
 import { Shockwaves } from "./shockwave";
 import { fogNode, Sky } from "./sky";
 import { Trails } from "./trails";
@@ -120,6 +124,8 @@ export class GameView {
 	flashes = true;
 	/** How hot the fight is (0..1): what a blow does to the street under it grows with it (see HEAT, and `stir`). */
 	heat = 0;
+	/** The lens jolted by the biggest moments (see shake.ts). */
+	readonly jolt = new Jolt();
 	/** The light a blow throws on the ground late in a fight (in a look that has it). */
 	private readonly blowLight = look().blowLight ? new BlowLight() : null;
 	/** Falling rain, shown when the light has it. */
@@ -230,12 +236,15 @@ export class GameView {
 	}
 
 	static async create(container: HTMLElement, options: GameViewOptions = {}): Promise<GameView> {
+		const lk = look();
 		const renderer = new THREE.WebGPURenderer({
-			antialias: true,
+			// (With a grade, it's the grade's own drawing of the scene that has its edges smoothed (`SMOOTHED`), and what
+			// goes to the screen after it is one flat picture. Asked for here as well, the graphics card kept another whole
+			// set of the buffers it takes, for nothing: 44 MB at 1280 by 720, and some 400 MB at four times that across.)
+			antialias: !lk.grade,
 			forceWebGL: options.forceWebGL ?? false,
 		});
 		renderer.shadowMap.enabled = true;
-		const lk = look();
 		renderer.toneMapping =
 			lk.toneMapping === "aces"
 				? THREE.ACESFilmicToneMapping
@@ -267,12 +276,13 @@ export class GameView {
 	 * Draw everything a fight can show once, off the clock, so its shaders
 	 * are compiled before the fight and not at the first punch (or the first
 	 * time the camera turns to a car). Normally whatever is out of the
-	 * camera's sight is skipped, so for this one frame nothing is.
+	 * camera's sight is skipped, so for this one frame nothing is. Nor is
+	 * what this graphics setting leaves out: it can change in a fight.
 	 */
 	async warmUp(sim: Sim): Promise<void> {
 		this.render(sim, 1, 0, 0, false);
 		this.effects.warmUp(this.fightCamera.target);
-		this.effects.update(0, this.camera);
+		this.effects.update(0, 0, this.camera);
 		this.shockwaves.showExtras(true);
 		this.blades.showExtras(true);
 		this.trails.showExtras(
@@ -287,18 +297,25 @@ export class GameView {
 		this.rain.warm(true);
 		for (const m of this.hitboxes) m.visible = true;
 		this.marker.visible = true;
+		for (const ink of INKS) ink.visible = true;
+		this.sun.shadow.camera.layers.enableAll();
 		const culled: THREE.Object3D[] = [];
 		this.scene.traverse((o) => {
 			if (!o.frustumCulled) return;
 			o.frustumCulled = false;
 			culled.push(o);
 		});
-		await this.renderer.compileAsync(this.scene, this.camera);
+		// (As it's drawn in play, and no other way: through the grade, both ways, where there is one. Drawn straight to
+		// the screen as well, the scene had smoothing buffers of its own made for that one frame, and kept for good.)
+		if (this.grade) await this.grade.compile();
+		else await this.renderer.compileAsync(this.scene, this.camera);
 		// (Cracked and shattered car glass: on the card now, not at the first car hit.)
 		for (const t of glassTextures()) this.renderer.initTexture(t);
-		// (Through the grade too, both ways: the scene drawn into its own target needs its own pipelines.)
-		this.renderer.render(this.scene, this.camera);
-		this.grade?.warm();
+		// (As a frame of its own: the sun's shadows are drawn once a frame, and for the one this is in they may have been
+		// already, before any of this was there to cast one.)
+		nextFrame(this.renderer);
+		if (this.grade) this.grade.warm();
+		else this.renderer.render(this.scene, this.camera);
 		// The graphics card works through all of that in its own time: shaders are compiled and linked as
 		// it gets to them. Wait until it has, so the fight's first frame doesn't (several seconds on a slow
 		// renderer). Reading a pixel back comes after everything sent before it.
@@ -322,6 +339,7 @@ export class GameView {
 		this.rain.warm(false);
 		for (const m of this.hitboxes) m.visible = false;
 		this.marker.visible = false;
+		this.showDetail(this.quality);
 	}
 
 	/**
@@ -339,8 +357,12 @@ export class GameView {
 		return moods;
 	}
 
-	/** How much blood is about, how deep the ground has been dug, and how often a blow has lit it up (for tests). */
+	/**
+	 * How much blood is about, how deep the ground has been dug, how often a blow has lit it up, and how many damage
+	 * numbers are up (for tests).
+	 */
 	get mess(): {
+		numbers: number;
 		drops: number;
 		stains: number;
 		craters: number;
@@ -354,6 +376,7 @@ export class GameView {
 		let deepest = 0;
 		for (const h of this.terrain?.heights ?? []) if (h < deepest) deepest = h;
 		return {
+			numbers: this.effects.numbersUp,
 			drops: this.blood.dropCount,
 			stains: this.blood.stainCount,
 			craters: this.terrain?.craters.length ?? 0,
@@ -383,6 +406,7 @@ export class GameView {
 		this.stir(events, sim);
 		this.scatter(events, sim);
 		this.shockwaves.handle(events);
+		this.joltLens(events);
 		const steel = this.blades.crossed;
 		for (const e of events) {
 			// (Blades out, what meets is steel.)
@@ -404,13 +428,11 @@ export class GameView {
 			else if (e.type === "hit" && (e.damage > 0 || e.move === "superHurl")) {
 				// In at them by how heavy it was (an ordinary blow not at all), and held there with them until it
 				// lets them go (see `letGo`).
-				const weight = showWeight(e.move, e.strength);
-				// (The last blow of a string is one of the big ones, if there's any weight in it: see `HIT_SLOWMO`.)
-				const last = e.ender === true && e.combo >= HIT_SLOWMO.finisherFrom && weight >= 0.7;
+				const { weight, last } = weighHit(e);
 				const { vel, lastHit } = sim.fighters[e.victim];
 				this.impact.landed({
 					victim: e.victim,
-					weight: last ? Math.max(weight, IMPACTS.fight.from) : weight,
+					weight,
 					move: e.move,
 					by: e.attacker,
 					at: e.point,
@@ -418,45 +440,70 @@ export class GameView {
 					last,
 					counter: e.counter,
 				});
-				const heavy = heft(weight);
-				if (heavy <= 0) continue;
-				this.fightCamera.punch(heavy);
-				if (weight >= 0.7) this.grade?.blowLanded(weight);
-				// (The lens jolts with it: harder for a counter.)
-				this.grade?.jolted(heavy * (e.counter ? 0.9 : 0.7));
+				const shown = showWeight(e.move, e.strength);
+				if (heft(shown) <= 0) continue;
+				this.push(heft(shown));
+				if (shown >= 0.7 && this.flashes) this.grade?.blowLanded(shown);
 			} else if (e.type === "ko") {
 				this.impact.landed({ victim: e.victim, weight: 1, move: "ko", ko: true });
 			} else if (e.type === "guardBreak") {
-				this.fightCamera.punch(0.5);
-				this.grade?.jolted(0.5);
+				this.push(0.5);
 			} else if (e.type === "parry") {
 				// (A light one turned aside is part of the exchange. A heavy one stops it.)
-				const turned = 0.5 * heft(e.strength);
-				this.fightCamera.punch(0.1 + turned);
-				this.grade?.jolted(0.1 + turned);
+				this.push(0.1 + 0.5 * heft(e.strength));
 			} else if (e.type === "clash") {
 				// Two heavy ones meeting are held, and let go of, as a heavy blow landing is.
 				const [a, b] = sim.fighters;
 				const apart = Math.hypot(b.pos.x - a.pos.x, b.pos.z - a.pos.z) || 1;
 				const way = { x: (b.pos.x - a.pos.x) / apart, y: 0, z: (b.pos.z - a.pos.z) / apart };
 				this.impact.landed({ victim: 0, weight: e.strength, move: "clash", by: 0, at: e.point, way });
-				const heavy = heft(e.strength);
-				if (heavy <= 0) continue;
-				this.fightCamera.punch(heavy);
-				this.grade?.jolted(heavy * 0.7);
+				if (heft(e.strength) > 0) this.push(heft(e.strength));
 			} else if (e.type === "smash" && e.chunks > 0) {
-				this.fightCamera.punch(0.15 + 0.25 * e.strength);
-				this.grade?.jolted(0.25 + Math.min(0.5, e.chunks * 0.05));
+				this.push(0.15 + 0.25 * e.strength);
 			} else if (e.type === "collapse" && e.landed && e.strength >= 0.3) {
-				this.fightCamera.punch(0.3 * e.strength);
-				this.grade?.jolted(0.5 * e.strength);
+				this.push(0.3 * e.strength);
 			} else if (e.type === "stompImpact") {
-				this.fightCamera.punch(0.5 + 0.5 * e.power);
-				this.grade?.jolted(0.3 + 0.5 * e.power);
+				this.push(0.5 + 0.5 * e.power);
 			} else if (e.type === "clap") {
-				this.fightCamera.punch(0.4 + 0.6 * e.power);
-				this.grade?.jolted(0.4 + 0.6 * e.power);
-			} else if (e.type === "explosion") this.grade?.jolted(0.9);
+				this.push(0.4 + 0.6 * e.power);
+			}
+		}
+	}
+
+	/** The camera pushed in for a moment by something this big (0..1), as much as the player wants shaken. */
+	private push(strength: number): void {
+		this.fightCamera.punch(strength * this.shake);
+	}
+
+	/**
+	 * How much blows shake the camera, 0 (they leave it alone) to 1 (the player's: see `DevSettings.shake`): the shake
+	 * itself, the push in at a heavy one and the knock along with it, a movie's shake.
+	 */
+	set shake(amount: number) {
+		this.effects.shake.amount = amount;
+		this.director.shake = amount;
+	}
+	get shake(): number {
+		return this.effects.shake.amount;
+	}
+
+	/** The lens jolted by the biggest moments, if they're in the picture and near enough (see shake.ts). */
+	private joltLens(events: readonly SimEvent[]): void {
+		for (const e of events) {
+			const big = joltOf(e);
+			if (!big) continue;
+			const camera = this.camera;
+			const at = this.scratch.set(big.at.x, big.at.y, big.at.z);
+			const far = at.distanceTo(camera.position);
+			at.project(camera);
+			// (A blast is seen a little past the edge of it. Not one behind a building, or behind the camera.)
+			const seen =
+				Math.abs(at.x) < 1.15 &&
+				Math.abs(at.y) < 1.15 &&
+				at.z < 1 &&
+				(this.city?.clearTo(camera.position, big.at) ?? 1) > 0.9;
+			const flare = this.blowLight?.flare;
+			if (this.jolt.strike(big.strength, far, seen, flare?.free ?? true) && this.jolt.lift > 0) flare?.flashed();
 		}
 	}
 
@@ -479,7 +526,7 @@ export class GameView {
 		way.x = vel.x * k || (lastHit?.dirX ?? 0) * 0.35;
 		way.y = vel.y * k;
 		way.z = vel.z * k || (lastHit?.dirZ ?? 0) * 0.35;
-		this.fightCamera.knock(heft(blow.weight), way);
+		this.fightCamera.knock(heft(blow.weight) * this.shake, way);
 	}
 
 	/** The comic look, which has no grade, in a movie's duel: the picture inverted for a moment (`drawMovieCard` does it). */
@@ -690,33 +737,25 @@ export class GameView {
 	}
 
 	/**
-	 * The ground breaks under an impact at (x, z): a hole `radius` across and
-	 * `depth` deep dug (`scorch`: how broken and blackened), the stones of a
-	 * paved street it reaches cracked, tipped, heaved up or knocked out (see
-	 * `PavingDamage.hit`), and what it throws out, by something going (vx, vz)
-	 * as hard as `power` (0 to 1).
+	 * The ground breaks under an impact (see `Dig`): a hole dug (and burnt, by
+	 * a blast), the stones of a paved street it reaches cracked, tipped, heaved
+	 * up or knocked out (see `PavingDamage.hit`), and what it throws out.
 	 */
-	private breakGround(
-		x: number,
-		z: number,
-		radius: number,
-		depth: number,
-		scorch: number,
-		vx: number,
-		vz: number,
-		power: number,
-	): void {
+	private breakGround({ x, z, radius, depth, scorch, vx, vz, power, burn }: Dig): void {
 		const t = this.terrain;
 		if (!t) return;
 		t.crater(x, z, radius, depth, scorch);
 		// (Indoors, the floor breaks instead of the street: see floorImpacts.ts.)
-		if (this.floors.hit(x, 0, z, radius, power, vx, vz)) return;
-		// (The hole first: a slab heaved up out of its bed lies on the ground as it's now dug. And the stone it's dug
-		// into is cracked at least as much as by a small impact as hard.)
-		const ground = this.city?.ground;
-		const broke = ground ? ground.hit(x, z, radius, power, vx, vz, power) : [];
-		this.ejecta.crater(x, z, radius, depth, vx, vz, power, ground?.kindAt(x, z) ?? null);
-		this.ejecta.stones(broke, x, z, power);
+		if (!this.floors.hit(x, 0, z, radius, power, vx, vz)) {
+			// (The hole first: a slab heaved up out of its bed lies on the ground as it's now dug. And the stone it's
+			// dug into is cracked at least as much as by a small impact as hard.)
+			const ground = this.city?.ground;
+			const broke = ground ? ground.hit(x, z, radius, power, vx, vz, power) : [];
+			this.ejecta.crater(x, z, radius, depth, vx, vz, power, ground?.kindAt(x, z) ?? null);
+			this.ejecta.stones(broke, x, z, power);
+		}
+		// (The burn last: what the blast itself throws out comes from under it.)
+		if (burn > 0) t.burn(x, z, burn);
 	}
 
 	/**
@@ -749,7 +788,7 @@ export class GameView {
 		if (!this.terrain) return;
 		const impacts = groundImpacts(events, sim.fighters, this.stoodOn, this.heat, this.impacts);
 		for (const g of impacts) {
-			if (g.kind === "dig") this.breakGround(g.x, g.z, g.radius, g.depth, g.scorch, g.vx, g.vz, g.power);
+			if (g.kind === "dig") this.breakGround(g);
 			else this.crack(g.x, g.z, g.size, g.vx, g.vz);
 		}
 		impacts.length = 0;
@@ -969,6 +1008,7 @@ export class GameView {
 		this.shown = null;
 		this.blades.clear();
 		this.impact.reset();
+		this.jolt.reset();
 		this.grade?.struck(null);
 	}
 
@@ -1077,18 +1117,34 @@ export class GameView {
 	/** How much drawing work to spend: resolution, shadows and outlines. Changes nothing about the fight. */
 	setQuality(q: Quality): void {
 		this.quality = q;
-		this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, q.pixelRatio));
+		this.sharpen();
 		if (this.width > 0) this.renderer.setSize(this.width, this.height, false);
-		const sun = this.sun;
-		sun.castShadow = q.shadowMap > 0;
-		if (q.shadowMap > 0 && sun.shadow.mapSize.x !== q.shadowMap) {
-			sun.shadow.mapSize.set(q.shadowMap, q.shadowMap);
-			sun.shadow.map?.setSize(q.shadowMap, q.shadowMap);
+		const shadow = this.sun.shadow;
+		if (shadow.mapSize.x !== q.shadowMap) {
+			shadow.mapSize.set(q.shadowMap, q.shadowMap);
+			shadow.map?.setSize(q.shadowMap, q.shadowMap);
 		}
-		for (const ink of INKS) ink.visible = q.outlines;
+		this.showDetail(q);
 		this.rain.setShare(q.rain);
 		const grading = look().grade;
 		if (grading) this.grade?.setQuality(q.name !== "low", grading.grain);
+	}
+
+	/**
+	 * What a graphics setting has drawn at all. Whatever it is, the warm-up has drawn everything once, so that a change
+	 * of setting in a fight builds nothing. (And so the sun always casts a shadow: whether it does is written into the
+	 * shader of everything lit, and turned off, three.js built them all again, in the middle of the very fight that had
+	 * just been found too slow.)
+	 */
+	private showDetail(q: Quality): void {
+		for (const ink of INKS) ink.visible = q.outlines;
+		this.sun.shadow.camera.layers.set(q.shadows === "all" ? 0 : BIG);
+	}
+
+	/** As many pixels to the page's own as the graphics setting draws in a window this size (a film's: one). */
+	private sharpen(): void {
+		if (this.heldSize || this.width <= 0) return;
+		this.renderer.setPixelRatio(pixelRatioFor(this.quality, this.width, this.height, window.devicePixelRatio || 1));
 	}
 
 	/** Held at a size of its own (a film being made): the page's size is ignored until let go. */
@@ -1099,6 +1155,7 @@ export class GameView {
 		if (width <= 0 || height <= 0 || (this.heldSize && !force)) return;
 		this.width = width;
 		this.height = height;
+		this.sharpen();
 		this.renderer.setSize(width, height, false);
 		this.camera.aspect = width / Math.max(height, 1);
 		this.camera.updateProjectionMatrix();
@@ -1201,6 +1258,7 @@ export class GameView {
 			});
 			this.fightCamera.knockout(sim.fighters.some((f) => f.koed));
 			const inTheWay = this.fightCamera.chase ? this.obstacles(sim) : 0;
+			this.fightCamera.held = heldOver(sim.fighters[this.follow], sim.props);
 			this.fightCamera.update(
 				this.camera,
 				a.root.position,
@@ -1231,9 +1289,7 @@ export class GameView {
 			this.streetLamps.update(lit, (p.x + q.x) / 2, (p.z + q.z) / 2);
 		}
 		this.rain.update(dt, this.directing ? 0 : this.fightCamera.under);
-		// (A movie's camera is wherever the shot wants it, and shaken as it comes.)
-		this.effects.near = this.directing ? 1 : Math.min(1, Math.max(0.5, this.fightCamera.distance / CHASE.minDistance));
-		this.effects.update(dt, this.camera);
+		this.effects.update(dt, realDt, this.camera);
 		this.struck(sim);
 		this.shockwaves.update(dt);
 		this.trails.update(
@@ -1266,7 +1322,10 @@ export class GameView {
 		}
 		const t3 = performance.now();
 		this.sky?.follow(this.camera);
-		this.grade?.step(dt);
+		this.grade?.step(realDt);
+		this.grade?.jolted(this.jolt.fringe, this.jolt.lift);
+		this.jolt.flashes = this.flashes;
+		this.jolt.update(realDt);
 		if (draw && this.grade) this.grade.render();
 		else if (draw) this.renderer.render(this.scene, this.camera);
 		const t = this.times;
@@ -1364,31 +1423,9 @@ export class GameView {
 		);
 	}
 
-	/**
-	 * The solid props big enough to hide a fighter (cars, vans, crates, not
-	 * posts), for the camera to look over. Fills `cameraObstacles`; returns how many.
-	 */
+	/** What might stand between the camera and its fighter (see `streetObstacles`). Fills `cameraObstacles`; returns how many. */
 	private obstacles(sim: Sim): number {
-		const count = sim.props?.solidBoxes(this.propBoxes) ?? 0;
-		let n = 0;
-		for (let i = 0; i < count; i++) {
-			const box = this.propBoxes[i];
-			if (!box || Math.min(box.half.x, box.half.z) < 0.25) continue;
-			let o = this.cameraObstacles[n];
-			if (!o) {
-				o = { x: 0, z: 0, yaw: 0, halfX: 0, halfZ: 0, top: 0 };
-				this.cameraObstacles[n] = o;
-			}
-			const q = box.q;
-			o.x = box.center.x;
-			o.z = box.center.z;
-			o.yaw = Math.atan2(2 * (q.w * q.y + q.x * q.z), 1 - 2 * (q.y * q.y + q.x * q.x));
-			o.halfX = box.half.x;
-			o.halfZ = box.half.z;
-			o.top = box.center.y + box.half.y;
-			n++;
-		}
-		return n;
+		return streetObstacles(sim.props, sim.fighters[this.follow].pos, this.propBoxes, this.cameraObstacles);
 	}
 
 	/** Where a point in the world is on screen: 0..1 from the top left (clamped to the screen). */
@@ -1398,20 +1435,9 @@ export class GameView {
 		return { x: Math.max(0, Math.min(1, (v.x + 1) / 2)), y: Math.max(0, Math.min(1, (1 - v.y) / 2)) };
 	}
 
-	/**
-	 * Where a point in the world sits for the ear: left to right as it is on
-	 * screen, and quieter the further it is from the camera.
-	 */
-	locate(p: Readonly<{ x: number; y: number; z: number }>): { pan: number; level: number } {
-		const v = this.scratch.set(p.x, p.y, p.z);
-		const dist = v.distanceTo(this.camera.position);
-		v.project(this.camera);
-		// (A point on the camera's own plane has no place on screen: dead centre will do.)
-		const x = Number.isFinite(v.x) ? v.x : 0;
-		return {
-			pan: Math.max(-0.85, Math.min(0.85, x * 0.8)),
-			level: Number.isFinite(dist) ? Math.max(0.35, Math.min(1, 1.25 - dist / 55)) : 1,
-		};
+	/** Where a point in the world sits for the ear (see `heardAt`). */
+	locate(p: Readonly<{ x: number; y: number; z: number }>): Voice {
+		return heardAt(p, this.camera);
 	}
 
 	/** Is every fighter's head and feet inside the frame? Used by tests and the debug readout. */

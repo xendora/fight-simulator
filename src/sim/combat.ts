@@ -29,6 +29,7 @@ import {
 	locomotion,
 	restSprint,
 	runUp,
+	sentBy,
 	setAction,
 } from "./fighter";
 import { Button, type InputFrame, isHeld } from "./input";
@@ -64,8 +65,8 @@ export const MAX_AIR_MOVES = 2;
 
 /** What the rules can do to the world around the fighters (buildings), where there is one. */
 export interface WorldHooks {
-	/** Break building chunks round a point (see sim/destruction.ts); returns how many broke. */
-	smash(point: Vec3, dir: Vec3, speed: number): number;
+	/** Break building chunks round a point (see sim/destruction.ts), by whose doing; returns how many broke. */
+	smash(point: Vec3, dir: Vec3, speed: number, by: 0 | 1): number;
 	/** A stomp's blast through the street props round it: power 0..1, radius in metres. */
 	blast(point: Vec3, radius: number, power: number, by: FighterState): void;
 	/** Pick up the nearest prop the fighter can lift, if any (and the opponent isn't close); true if they did. */
@@ -408,11 +409,14 @@ export function decide(f: FighterState, opp: FighterState, input: InputFrame, ct
 			break;
 		}
 		case "blockstun":
-			// Behind a guard, a fresh press of Block is for the next blow: it's parried if it comes in time.
+			// Behind a guard, a fresh press of Block is for the next blow: it's parried if it comes in time. One try
+			// for each blow, and as with a parry standing free, it's missed if they let go before the blow comes (or
+			// tapping away at Block would parry any string there is).
 			if (b?.button === "Block" && b.ticks === ACTION_BUFFER_TICKS) {
-				a.parryUntil = a.frame + PARRY_WINDOW;
+				a.parryUntil ??= a.frame + PARRY_WINDOW;
 				f.buffer = null;
 			}
+			if (!blockHeld && a.parryUntil !== undefined) a.parryUntil = 0;
 			a.parryOk = a.parryUntil !== undefined && a.frame < a.parryUntil;
 			if (a.frame >= a.duration) {
 				const left = (a.parryUntil ?? 0) - a.frame;
@@ -519,7 +523,12 @@ export function decide(f: FighterState, opp: FighterState, input: InputFrame, ct
 				// Up, but not all there: a wall left them dazed (see WALL_HIT).
 				setAction(f, "stunned", f.dazed);
 				f.dazed = 0;
-			} else f.action = freeAction();
+				break;
+			}
+			f.action = freeAction();
+			// (On their feet and in charge of them in the same tick: a guard held as they rise is up, or a blow timed
+			// for that very tick would go through it.)
+			if (a.kind === "getup") decide(f, opp, input, ctx);
 			break;
 		case "pounceMount": {
 			// On top of them: Punch rains elbows down on them.
@@ -1291,7 +1300,7 @@ export function afterMove(f: FighterState, ctx: CombatContext, input?: InputFram
 			setAction(f, "ko");
 		} else {
 			setAction(f, "knockdown", KNOCKDOWN);
-			ctx.events.push({ type: "knockdown", tick: ctx.tick, who: f.index });
+			ctx.events.push({ type: "knockdown", tick: ctx.tick, who: f.index, by: sentBy(f) });
 		}
 	} else if (a.kind === "attack" && f.grounded && a.frame > 0) {
 		const move = MOVES[a.move as MoveId];

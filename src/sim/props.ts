@@ -1,5 +1,5 @@
 import { CUT } from "../content/power";
-import { PROP_SPECS, type PropDef, type PropSpec } from "../content/props";
+import { PROP_SPECS, type PropDef, type PropSpec, THROW } from "../content/props";
 import type { Crowd } from "./crowd";
 import { RAPIER } from "./physics";
 import type { Vec3 } from "./vec";
@@ -18,8 +18,10 @@ interface Prop {
 	heldBy: number;
 	/** Thrown: by whom (-1 when not flying dangerously), and the tick it left their hands. */
 	thrownBy: number;
-	/** Thrown (not set down) since it was last picked up. */
-	wasThrown: boolean;
+	/** Thrown (not set down) since it was last picked up: by whom (-1: not thrown). */
+	threw: number;
+	/** Whose doing it was that it broke (null: nobody's), and so whatever comes of it: the blast, if it blows up. */
+	brokenBy: 0 | 1 | null;
 	/**
 	 * Cut in two by a tear-through dash: which part of its box is left of it
 	 * (see `Cut`). The other part is a prop of its own from then on (`spare`).
@@ -34,6 +36,8 @@ interface Prop {
 	thrownAt: number;
 	/** Where it was picked up from, for the lift. */
 	liftFrom: Vec3;
+	/** It has just hit someone, and is held on the contact as they are: how it goes on, from this tick (null: it isn't). */
+	stopped: { until: number; vel: Vec3; spin: Vec3 } | null;
 	/** Broken and about to blow up: ticks left (-1: not burning). */
 	fuse: number;
 	/** It has blown up (it only does once). */
@@ -128,13 +132,15 @@ export class Props {
 				broken: false,
 				heldBy: -1,
 				thrownBy: -1,
-				wasThrown: false,
+				threw: -1,
+				brokenBy: null,
 				cut: null,
 				parted: false,
 				spare: -1,
 				cutFrom: -1,
 				thrownAt: 0,
 				liftFrom: { x: 0, y: 0, z: 0 },
+				stopped: null,
 				fuse: -1,
 				exploded: false,
 			});
@@ -150,13 +156,15 @@ export class Props {
 				broken: false,
 				heldBy: -1,
 				thrownBy: -1,
-				wasThrown: false,
+				threw: -1,
+				brokenBy: null,
 				cut: null,
 				parted: false,
 				spare: -1,
 				cutFrom: -1,
 				thrownAt: 0,
 				liftFrom: { x: 0, y: 0, z: 0 },
+				stopped: null,
 				fuse: -1,
 				exploded: false,
 			});
@@ -176,13 +184,15 @@ export class Props {
 				broken: true,
 				heldBy: -1,
 				thrownBy: -1,
-				wasThrown: false,
+				threw: -1,
+				brokenBy: null,
 				cut: null,
 				parted: false,
 				spare: -1,
 				cutFrom: i,
 				thrownAt: 0,
 				liftFrom: { x: 0, y: 0, z: 0 },
+				stopped: null,
 				fuse: -1,
 				exploded: false,
 			});
@@ -246,8 +256,8 @@ export class Props {
 			if (!p.body || p.heldBy >= 0 || p.thrownBy >= 0) continue;
 			const v = p.body.linvel();
 			// (Thrown, they don't get up from it; set down, they do.)
-			this.crowd.release(i - this.firstPerson, { x: v.x, y: v.y, z: v.z }, p.wasThrown);
-			p.wasThrown = false;
+			this.crowd.release(i - this.firstPerson, { x: v.x, y: v.y, z: v.z }, p.threw);
+			p.threw = -1;
 			this.byCollider.delete(p.collider);
 			this.world.removeRigidBody(p.body);
 			p.body = null;
@@ -291,6 +301,11 @@ export class Props {
 		if (i === undefined) return false;
 		const p = this.list[i] as Prop;
 		return p.body !== null && !(p.spec.breaks === "snap" && p.broken) && !p.parted && p.heldBy < 0 && p.thrownBy < 0;
+	}
+
+	/** Does this one block fighters, as it is now? */
+	solid(i: number): boolean {
+		return this.blocks((this.list[i] as Prop).collider);
 	}
 
 	/** Has it been cut in two (see `slice`)? True of both halves. */
@@ -432,12 +447,13 @@ export class Props {
 		p.cut = { x: n.x, y: n.y, z: n.z, d };
 		other.cut = { x: -n.x, y: -n.y, z: -n.z, d: -d };
 		for (const half of [p, other]) {
+			half.stopped = null;
 			half.broken = true;
 			half.health = 0;
 			half.fuse = -1;
 			half.heldBy = -1;
 			half.thrownBy = -1;
-			half.wasThrown = false;
+			half.threw = -1;
 			half.parted = true;
 			half.exploded = p.exploded;
 		}
@@ -536,10 +552,24 @@ export class Props {
 		return boxDistance(this.now, i * 7, prop.spec.half, p, prop.cut);
 	}
 
+	/** The nearest point of its box to a point outside it. */
+	nearest(i: number, p: Vec3): Vec3 {
+		const { half } = (this.list[i] as Prop).spec;
+		const [x, y, z, qx, qy, qz, qw] = this.now.subarray(i * 7, i * 7 + 7) as unknown as Seven;
+		const l = unrotate({ x: qx, y: qy, z: qz, w: qw }, { x: p.x - x, y: p.y - y, z: p.z - z });
+		l.x = Math.max(-half.x, Math.min(half.x, l.x));
+		l.y = Math.max(-half.y, Math.min(half.y, l.y));
+		l.z = Math.max(-half.z, Math.min(half.z, l.z));
+		// (Turned the other way: by the rotation itself.)
+		const at = unrotate({ x: -qx, y: -qy, z: -qz, w: qw }, l);
+		return { x: x + at.x, y: y + at.y, z: z + at.z };
+	}
+
 	/** A fighter takes hold of it: it's moved by hand from now on (see carry). */
 	lift(i: number, by: number): void {
 		const p = this.list[i] as Prop;
 		if (!p.body) return;
+		p.stopped = null;
 		p.heldBy = by;
 		p.liftFrom = this.position(i);
 		p.body.setBodyType(RAPIER.RigidBodyType.KinematicPositionBased, true);
@@ -571,26 +601,81 @@ export class Props {
 	release(i: number, vel: Vec3, by: number, tick: number, thrown: boolean): void {
 		const p = this.list[i] as Prop;
 		p.heldBy = -1;
+		p.stopped = null;
 		if (!p.body) return;
 		p.body.setBodyType(RAPIER.RigidBodyType.Dynamic, true);
 		p.body.enableCcd(thrown);
 		p.body.setLinvel(vel, true);
-		p.body.setAngvel({ x: thrown ? vel.z * 0.3 : 0, y: thrown ? 2 : 0, z: thrown ? -vel.x * 0.3 : 0 }, true);
+		// (Something long turns end over end more slowly: a car that spun like a crate put its nose in the road on the
+		// way, and bounced over whoever it was thrown at.)
+		const { half } = p.spec;
+		const over = thrown ? Math.min(0.3, 0.2 / Math.hypot(half.x, half.y, half.z)) : 0;
+		p.body.setAngvel({ x: vel.z * over, y: thrown ? 2 : 0, z: -vel.x * over }, true);
 		p.thrownBy = thrown ? by : -1;
-		p.wasThrown = thrown;
+		p.threw = thrown ? by : -1;
 		p.thrownAt = tick;
 	}
 
-	/** It hit someone (or stopped being dangerous): it bounces off, and is harmless from now. */
-	spent(i: number, bounce: boolean): void {
+	/** It has slowed down (or been in the air too long): harmless from now. */
+	spent(i: number): void {
+		const p = this.list[i] as Prop;
+		p.thrownBy = -1;
+		p.body?.enableCcd(false);
+	}
+
+	/** How fast it's turning over (radians a second about each axis of the world). */
+	spin(i: number): Vec3 {
+		const w = (this.list[i] as Prop).body?.angvel();
+		return w ? { x: w.x, y: w.y, z: w.z } : { x: 0, y: 0, z: 0 };
+	}
+
+	/**
+	 * It has hit someone, this long after the start of the tick (seconds): put where it touches them. It's harmless
+	 * from now. It's held there until this tick, as they are, and then goes on at `vel`, still turning over a little.
+	 * (A bystander goes straight back to the street: see `returnPeople`.)
+	 */
+	struck(i: number, on: number, vel: Vec3, until: number): void {
 		const p = this.list[i] as Prop;
 		p.thrownBy = -1;
 		if (!p.body) return;
 		p.body.enableCcd(false);
-		if (bounce) {
-			const v = p.body.linvel();
-			p.body.setLinvel({ x: -v.x * 0.25, y: 2.5, z: -v.z * 0.25 }, true);
+		const at = p.body.translation();
+		const v = p.body.linvel();
+		const w = p.body.angvel();
+		const q = p.body.rotation();
+		p.body.setTranslation({ x: at.x + v.x * on, y: at.y + v.y * on, z: at.z + v.z * on }, true);
+		p.body.setRotation(turnedOn(q, w, on), true);
+		if (this.personOf(i) >= 0) {
+			p.body.setLinvel(vel, true);
+			return;
 		}
+		const left = THROW.spin;
+		p.stopped = { until, vel, spin: { x: w.x * left, y: w.y * left, z: w.z * left } };
+		p.body.setBodyType(RAPIER.RigidBodyType.Fixed, true);
+	}
+
+	/** Whatever was held on a contact until this tick goes on. */
+	goOn(tick: number): void {
+		for (const p of this.list) {
+			const s = p.stopped;
+			if (!s || tick < s.until) continue;
+			p.stopped = null;
+			if (!p.body) continue;
+			p.body.setBodyType(RAPIER.RigidBodyType.Dynamic, true);
+			p.body.setLinvel(s.vel, true);
+			p.body.setAngvel(s.spin, true);
+		}
+	}
+
+	/** Whose throw it is still going from, dangerous or not (-1: nobody's). */
+	threw(i: number): number {
+		return (this.list[i] as Prop).threw;
+	}
+
+	/** It has slowed right down: nobody's throw any more. */
+	settled(i: number): void {
+		const p = this.list[i] as Prop;
+		if (p.thrownBy < 0 && !p.stopped && this.personOf(i) < 0) p.threw = -1;
 	}
 
 	mass(i: number): number {
@@ -624,6 +709,16 @@ export class Props {
 		}
 		if (p.body.isDynamic()) p.body.applyImpulseAtPoint(impulse, point, true);
 		return { broke, damage: dealt };
+	}
+
+	/** Whose doing it was that it broke (null: nobody's). */
+	brokenBy(i: number): 0 | 1 | null {
+		return (this.list[i] as Prop).brokenBy;
+	}
+
+	/** It has just been broken, by someone's doing (null: nobody's). */
+	blame(i: number, by: 0 | 1 | null): void {
+		(this.list[i] as Prop).brokenBy = by;
 	}
 
 	/** A post (or hydrant) still standing where it was planted. */
@@ -679,6 +774,7 @@ export class Props {
 		const p = this.list[i] as Prop;
 		p.heldBy = -1;
 		p.thrownBy = -1;
+		p.stopped = null;
 		if (!p.body) return;
 		if (p.spec.breaks === "wreck") {
 			if (!p.body.isDynamic()) p.body.setBodyType(RAPIER.RigidBodyType.Dynamic, true);
@@ -696,25 +792,30 @@ export class Props {
 		for (const [i, p] of this.list.entries()) {
 			if (!p.body || !this.blocks(p.collider)) continue;
 			// (A carried or flying prop isn't solid to bodies; it's handled as a missile.)
-			const o = i * 7;
-			if (!out[n]) {
-				out[n] = { center: { x: 0, y: 0, z: 0 }, half: { x: 0, y: 0, z: 0 }, q: { x: 0, y: 0, z: 0, w: 1 }, cut: null };
-			}
-			const b = out[n] as PropBox;
-			b.center.x = this.now[o] as number;
-			b.center.y = this.now[o + 1] as number;
-			b.center.z = this.now[o + 2] as number;
-			b.q.x = this.now[o + 3] as number;
-			b.q.y = this.now[o + 4] as number;
-			b.q.z = this.now[o + 5] as number;
-			b.q.w = this.now[o + 6] as number;
-			b.half.x = p.spec.half.x;
-			b.half.y = p.spec.half.y;
-			b.half.z = p.spec.half.z;
-			b.cut = p.cut;
-			n++;
+			this.box(i, out, n++);
 		}
 		return n;
+	}
+
+	/** One prop (that's there), as it lies now, as an oriented box: written to place `n` of `out`. */
+	box(i: number, out: PropBox[], n: number): void {
+		const p = this.list[i] as Prop;
+		const o = i * 7;
+		if (!out[n]) {
+			out[n] = { center: { x: 0, y: 0, z: 0 }, half: { x: 0, y: 0, z: 0 }, q: { x: 0, y: 0, z: 0, w: 1 }, cut: null };
+		}
+		const b = out[n] as PropBox;
+		b.center.x = this.now[o] as number;
+		b.center.y = this.now[o + 1] as number;
+		b.center.z = this.now[o + 2] as number;
+		b.q.x = this.now[o + 3] as number;
+		b.q.y = this.now[o + 4] as number;
+		b.q.z = this.now[o + 5] as number;
+		b.q.w = this.now[o + 6] as number;
+		b.half.x = p.spec.half.x;
+		b.half.y = p.spec.half.y;
+		b.half.z = p.spec.half.z;
+		b.cut = p.cut;
 	}
 
 	/** The first present prop a sphere touches (for strikes), or -1. */
@@ -753,8 +854,21 @@ export class Props {
 	}
 }
 
+type Seven = [number, number, number, number, number, number, number];
+
 /** The heaviest thing a body knocks aside as it goes down (kg): a bench, not a barrier. */
 const LIGHT_MASS = 100;
+
+/** A rotation, a moment (seconds) on, for something turning at `w` (radians a second). */
+function turnedOn(q: { x: number; y: number; z: number; w: number }, w: Readonly<Vec3>, on: number) {
+	const h = on / 2;
+	const x = q.x + (w.x * q.w + w.y * q.z - w.z * q.y) * h;
+	const y = q.y + (w.y * q.w + w.z * q.x - w.x * q.z) * h;
+	const z = q.z + (w.z * q.w + w.x * q.y - w.y * q.x) * h;
+	const u = q.w - (w.x * q.x + w.y * q.y + w.z * q.z) * h;
+	const len = Math.hypot(x, y, z, u);
+	return { x: x / len, y: y / len, z: z / len, w: u / len };
+}
 
 /** A vector turned into a body's own frame (by the inverse of its rotation). */
 function unrotate(q: { x: number; y: number; z: number; w: number }, v: Readonly<Vec3>): Vec3 {

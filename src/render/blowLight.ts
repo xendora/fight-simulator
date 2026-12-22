@@ -16,6 +16,8 @@ export class Flare {
 	private glow = 0;
 	private keep = 0;
 	private rest = 0;
+	/** It has flared up this very frame. */
+	private fresh = false;
 
 	/** A blow, this strong (0..1). True if it flares up (otherwise it only keeps the ground lit). */
 	strike(strength: number): boolean {
@@ -26,8 +28,19 @@ export class Flare {
 		if (this.rest > 0 || s <= this.level) return false;
 		this.level = s;
 		this.rest = BLOW_LIGHT.rest;
+		this.fresh = true;
 		this.count++;
 		return true;
+	}
+
+	/** May something else brighten the picture now? Not till this has rested; but with it, for the same blow, it's one flash. */
+	get free(): boolean {
+		return this.rest <= 0 || this.fresh;
+	}
+
+	/** Something else has brightened it (the lens's jolt: see shake.ts): this waits as if it had flared itself. */
+	flashed(): void {
+		this.rest = Math.max(this.rest, BLOW_LIGHT.rest);
 	}
 
 	/** The picture's turned to its negative for a blow (see impact.ts): that's a flash too. */
@@ -36,6 +49,7 @@ export class Flare {
 	}
 
 	update(dt: number): void {
+		this.fresh = false;
 		this.rest = Math.max(0, this.rest - dt);
 		this.keep = Math.max(0, this.keep - dt);
 		const k = Math.exp(-BLOW_LIGHT.fade * dt);
@@ -52,6 +66,7 @@ export class Flare {
 		this.glow = 0;
 		this.keep = 0;
 		this.rest = 0;
+		this.fresh = false;
 	}
 }
 

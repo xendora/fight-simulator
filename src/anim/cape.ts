@@ -41,6 +41,12 @@ const DRAG = 0.975;
 /** Faster than this (m/s) the air takes hold of it, more the faster it goes (1/s for each m/s over): it streams out behind. */
 const FAST = 8;
 const WIND = 0.9;
+/**
+ * Keeping it down the back (see `Cape.behind`; metres, for a body of ordinary size): how far behind the shoulders
+ * it's kept at least, how far past them to either side that goes, how much forward it may come for each metre past
+ * the hips, and the most it's moved at a time.
+ */
+const BEHIND = { depth: 0.04, side: 0.05, swing: 0.5, most: 0.05 } as const;
 const SUBSTEP = 1 / 120;
 const MAX_SUBSTEPS = 5;
 const ROUNDS = 5;
@@ -57,7 +63,7 @@ export interface CapeInputs {
 const v = (): V => ({ x: 0, y: 0, z: 0 });
 
 export function newCapeInputs(): CapeInputs {
-	return { left: v(), right: v(), back: v(), balls: Array.from({ length: 12 }, () => ({ x: 0, y: 0, z: 0, r: 0 })) };
+	return { left: v(), right: v(), back: v(), balls: Array.from({ length: 22 }, () => ({ x: 0, y: 0, z: 0, r: 0 })) };
 }
 
 /**
@@ -107,6 +113,24 @@ export function capeInputs(j: Readonly<Joints>, place: Readonly<CapePlace>, bulk
 	mid.y = ((out.balls[2] as Ball).y + (out.balls[4] as Ball).y) / 2;
 	mid.z = ((out.balls[2] as Ball).z + (out.balls[4] as Ball).z) / 2;
 	mid.r = 0.17 * bulk * k;
+	// The arms: the middle of each upper arm, the elbow, two along the forearm, the fist.
+	const part = v();
+	const along = (i: number, a: Readonly<V>, b: Readonly<V>, t: number, r: number) => {
+		part.x = a.x + (b.x - a.x) * t;
+		part.y = a.y + (b.y - a.y) * t;
+		part.z = a.z + (b.z - a.z) * t;
+		ball(i, part, r * bulk);
+	};
+	for (const [i, shoulder, elbow, fist] of [
+		[12, j.shoulderL, j.elbowL, j.fistL],
+		[17, j.shoulderR, j.elbowR, j.fistR],
+	] as const) {
+		along(i, shoulder, elbow, 0.5, 0.06);
+		along(i + 1, elbow, fist, 0, 0.06);
+		along(i + 2, elbow, fist, 0.4, 0.055);
+		along(i + 3, elbow, fist, 0.75, 0.055);
+		along(i + 4, elbow, fist, 1, 0.062);
+	}
 	return out;
 }
 
@@ -185,6 +209,7 @@ export class Cape {
 				this.pin(inp, scale);
 				this.spacing(scale);
 				this.offBody(inp);
+				this.behind(inp, scale);
 			}
 			if (keepOut) this.offSolids(keepOut);
 		}
@@ -290,6 +315,48 @@ export class Cape {
 				pts[i + 1] = b.y + dy * k;
 				pts[i + 2] = b.z + dz * k;
 			}
+		}
+	}
+
+	/**
+	 * Behind the line of the shoulders, all the way down the back. Thrown forward (a dodge backward, a hard stop), a
+	 * cape comes over a shoulder or round a side; it doesn't go in at the neck and hang down the chest. Past the hips
+	 * it may swing forward again, further the lower it is.
+	 */
+	private behind(inp: Readonly<CapeInputs>, scale: number): void {
+		const pts = this.points;
+		const { left, right, back } = inp;
+		const cx = (left.x + right.x) / 2;
+		const cy = (left.y + right.y) / 2;
+		const cz = (left.z + right.z) / 2;
+		let sx = left.x - right.x;
+		let sy = left.y - right.y;
+		let sz = left.z - right.z;
+		const wide = Math.hypot(sx, sy, sz) || 1;
+		sx /= wide;
+		sy /= wide;
+		sz /= wide;
+		// Down the back, from between the shoulders to the hips.
+		const hips = inp.balls[4] as Ball;
+		let dx = hips.x - cx;
+		let dy = hips.y - cy;
+		let dz = hips.z - cz;
+		const long = Math.hypot(dx, dy, dz) || 1;
+		dx /= long;
+		dy /= long;
+		dz /= long;
+		for (let i = CAPE_COLS * 3; i < pts.length; i += 3) {
+			const x = (pts[i] as number) - cx;
+			const y = (pts[i + 1] as number) - cy;
+			const z = (pts[i + 2] as number) - cz;
+			if (Math.abs(x * sx + y * sy + z * sz) > wide / 2 + BEHIND.side * scale) continue;
+			const past = Math.max(0, x * dx + y * dy + z * dz - long);
+			const short = BEHIND.depth * scale - past * BEHIND.swing - (x * back.x + y * back.y + z * back.z);
+			if (short <= 0) continue;
+			const k = Math.min(BEHIND.most * scale, short);
+			pts[i] = (pts[i] as number) + back.x * k;
+			pts[i + 1] = (pts[i + 1] as number) + back.y * k;
+			pts[i + 2] = (pts[i + 2] as number) + back.z * k;
 		}
 	}
 

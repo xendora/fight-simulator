@@ -7,6 +7,7 @@ import { canDash } from "../src/sim/combat";
 import type { SimEvent } from "../src/sim/events";
 import { NEUTRAL } from "../src/sim/input";
 import { Sim } from "../src/sim/sim";
+import { ChaseShot } from "./support/camera";
 
 const sims: Sim[] = [];
 afterEach(() => {
@@ -126,6 +127,30 @@ describe("where a round starts", () => {
 			const behind = sim.buildingAlong(them.pos, x, z, 6);
 			expect(behind).toBeLessThan(5);
 			expect(off(them.pos.x + x * (behind + 0.3), them.pos.z + z * (behind + 0.3))).toBeLessThan(0.5);
+		},
+	);
+
+	// (Six of the eight opened looking down on the tops of their heads: the camera's sweep in ran into the wall
+	// behind them, or there was a parked car it had to see over.)
+	it.each(STARTS.map((s, i) => [s.by, i] as const))(
+		"by the %s: opens at eye level, whoever the camera is behind and whichever side it sweeps in from",
+		async (_, start) => {
+			const arena = cityArena({ start });
+			const sim = await Sim.create({ arena, seed: 3 });
+			sims.push(sim);
+			for (const who of [0, 1] as const) {
+				for (const side of [-1, 1]) {
+					const shot = new ChaseShot(sim, arena, who);
+					shot.cam.sweepIn(side);
+					let steepest = 0;
+					for (let t = 0; t < (MATCH.announce + MATCH.ready) * 60; t++) {
+						shot.frame();
+						steepest = Math.max(steepest, shot.tilt);
+					}
+					const from = `behind the ${who === 0 ? "first" : "second"}, from the ${side < 0 ? "left" : "right"}`;
+					expect(steepest, from).toBeLessThan(25);
+				}
+			}
 		},
 	);
 

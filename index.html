@@ -6,6 +6,8 @@
 		<title>Fight Simulator</title>
 		<meta name="description" content="A superhero fighting game in the browser: smash through a city, one on one against the AI." />
 		<meta name="theme-color" content="#0b0d14" />
+		<!-- (Filled in as the game is built: see vite.config.ts.) -->
+		<meta name="game-size" content="0" />
 		<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='12' fill='%230b0d14'/%3E%3Cpath d='M32 6l7 17 18-5-11 15 14 12-18 1 2 14-12-10-12 10 2-14-18-1 14-12L7 18l18 5z' fill='%23ffd34d' stroke='%23e8312b' stroke-width='3' stroke-linejoin='round'/%3E%3C/svg%3E" />
 		<style>
 			/* The loading screen: here, not in the stylesheet, so it's up before anything else has arrived. */
@@ -60,6 +62,28 @@
 				transform: scaleX(0.05);
 				transition: transform 0.3s;
 			}
+			/* Something moving all the while, so that a long wait doesn't look like a stuck one. */
+			#loading .track {
+				position: relative;
+			}
+			#loading .track::after {
+				content: "";
+				position: absolute;
+				inset: 0;
+				background: linear-gradient(90deg, transparent, rgb(255 255 255 / 45%), transparent);
+				transform: translateX(-100%);
+				animation: loading 1.6s ease-in-out infinite;
+			}
+			@keyframes loading {
+				to {
+					transform: translateX(100%);
+				}
+			}
+			@media (prefers-reduced-motion: reduce) {
+				#loading .track::after {
+					animation-duration: 6s;
+				}
+			}
 			#loading-doing {
 				margin: 0;
 				font: 600 14px system-ui, sans-serif;
@@ -107,6 +131,16 @@
 			body.look-plain #loading-bar {
 				background: #c4a15e;
 			}
+			#loading-doing button {
+				padding: 2px 10px;
+				border: 1px solid currentcolor;
+				background: none;
+				color: inherit;
+				font: inherit;
+				letter-spacing: inherit;
+				text-transform: inherit;
+				cursor: pointer;
+			}
 			body.look-plain #loading-doing {
 				font: 500 12px "Avenir Next Condensed", "Arial Narrow", system-ui, sans-serif;
 				letter-spacing: 0.2em;
@@ -114,6 +148,28 @@
 				color: #9a9c96;
 			}
 		</style>
+		<script>
+			// The game's own script might not arrive: no connection, or a page kept from before the game was last
+			// updated, asking for a file that has gone. Nothing else is here yet to say so, so the loading screen does.
+			addEventListener(
+				"error",
+				(e) => {
+					if (!(e.target instanceof HTMLScriptElement)) return;
+					const say = () => {
+						const doing = document.getElementById("loading-doing");
+						if (!doing) return;
+						const again = document.createElement("button");
+						again.textContent = "Reload";
+						again.onclick = () => location.reload();
+						doing.textContent = "The game couldn't be fetched. ";
+						doing.append(again);
+					};
+					if (document.readyState === "loading") addEventListener("DOMContentLoaded", say);
+					else say();
+				},
+				true,
+			);
+		</script>
 	</head>
 	<body>
 		<script>
@@ -139,7 +195,9 @@
 		<div id="game"></div>
 		<div id="impact" class="impact"></div>
 		<div id="hud"></div>
+		<button id="touch-pause" class="touch-pause" type="button" aria-label="Pause" hidden></button>
 		<div id="menu" class="menu" hidden></div>
+		<p id="quiet" class="quiet" role="status" hidden>Press any key for sound</p>
 		<pre id="stats" class="stats"></pre>
 		<div class="help" id="help" hidden>
 			Training · the practice dummy: <b>1</b> stands still · <b>2</b> blocks · <b>3</b> parries · <b>4</b> attacks ·

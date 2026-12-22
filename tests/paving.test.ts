@@ -112,6 +112,74 @@ describe("paving", () => {
 		}
 	});
 
+	it("lays each pavement's flags whole from kerb to kerb, so no sliver of one is squeezed in beside a kerb or a wall", () => {
+		// (What of its flag shows at a spot: how far it runs each way before something else is there.)
+		const shows = (x: number, z: number, dx: number, dz: number) => {
+			const s = paving.stoneAt(x, z);
+			const same = (px: number, pz: number) => {
+				if (paving.kindAt(px, pz) !== "flag") return false;
+				const q = paving.stoneAt(px, pz);
+				return Math.abs(q.cx - s.cx) + Math.abs(q.cz - s.cz) < 1e-6;
+			};
+			let run = 0.01;
+			for (const way of [1, -1]) {
+				for (let d = 0.01; same(x + dx * d * way, z + dz * d * way); d += 0.01) run += 0.01;
+			}
+			return run;
+		};
+		let beside = 0;
+		let least = 1;
+		for (const [n, r] of paving.pavements.entries()) {
+			const K = PAVING.kerb.width;
+			for (let t = 0.013; t < 1; t += 0.017) {
+				const x = r.x0 + t * (r.x1 - r.x0);
+				const z = r.z0 + t * (r.z1 - r.z0);
+				for (const [px, pz, dx, dz] of [
+					[x, r.z0 + K + 0.011, 0, 1],
+					[x, r.z1 - K - 0.011, 0, 1],
+					[r.x0 + K + 0.011, z, 1, 0],
+					[r.x1 - K - 0.011, z, 1, 0],
+				] as const) {
+					// (Beside its own kerb, not the seam with another pavement laid over it, or the plaza's edge.)
+					const out = dx ? [px + (px < x ? -0.1 : 0.1), pz] : [px, pz + (pz < z ? -0.1 : 0.1)];
+					if (paving.kindAt(px, pz) !== "flag" || paving.kindAt(out[0] as number, out[1] as number) !== "kerb")
+						continue;
+					const run = shows(px, pz, dx, dz);
+					least = Math.min(least, run);
+					expect(run, `pavement ${n} at ${px.toFixed(2)}, ${pz.toFixed(2)}`).toBeGreaterThan(0.2);
+					beside++;
+				}
+			}
+		}
+		expect(beside).toBeGreaterThan(1500);
+	});
+
+	it("gives a corner to one kerb, not half to each", () => {
+		let corners = 0;
+		for (const r of paving.pavements) {
+			for (const [x, sx] of [
+				[r.x0, 1],
+				[r.x1, -1],
+			] as const) {
+				for (const [z, sz] of [
+					[r.z0, 1],
+					[r.z1, -1],
+				] as const) {
+					const on = (a: number, b: number) => paving.stoneAt(x + sx * a, z + sz * b);
+					if (on(0.02, 0.02).kind !== "kerb" || on(0.24, 0.24).kind !== "kerb") continue;
+					// (Unless another pavement's kerb crosses it.)
+					if (paving.pavements.filter((q) => x >= q.x0 && x <= q.x1 && z >= q.z0 && z <= q.z1).length > 1) continue;
+					const ids = [on(0.02, 0.02), on(0.24, 0.02), on(0.02, 0.24), on(0.24, 0.24), on(0.12, 0.13)].map((s) => s.id);
+					expect(new Set(ids).size, `corner at ${x}, ${z}`).toBe(1);
+					// The kerb round the corner is another stone.
+					expect(on(0.12, 0.27).id).not.toBe(ids[0]);
+					corners++;
+				}
+			}
+		}
+		expect(corners).toBeGreaterThan(25);
+	});
+
 	it("numbers a kerb stone the same from anywhere on it", () => {
 		let checked = 0;
 		for (let x = -29; x < 29; x += 0.37) {

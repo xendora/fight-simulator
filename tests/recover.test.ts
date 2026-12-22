@@ -1,10 +1,11 @@
 import { afterEach, describe, expect, it } from "vitest";
 import { testArena } from "../src/content/arena";
 import { FLOW, RECOVER } from "../src/content/flow";
-import { MOVES, type MoveId } from "../src/content/moves";
+import { GRAB } from "../src/content/grabs";
+import { MOVES, type MoveId, STARTERS, totalFrames } from "../src/content/moves";
 import { GETUP, isInvulnerable, KNOCKDOWN } from "../src/sim/combat";
 import type { SimEvent } from "../src/sim/events";
-import { type ActionKind, setAction } from "../src/sim/fighter";
+import { type ActionKind, type FighterState, setAction } from "../src/sim/fighter";
 import { Button, type InputFrame, makeInput, NEUTRAL } from "../src/sim/input";
 import { Sim } from "../src/sim/sim";
 
@@ -240,6 +241,50 @@ describe("flat on their back", () => {
 		expect(asked.ticks).toBeLessThanOrEqual(FLOW.quickRise + RECOVER.spring + 2);
 		expect(left.ticks).toBeGreaterThanOrEqual(KNOCKDOWN + GETUP - 2);
 		expect(asked.ticks).toBeLessThan(left.ticks / 2);
+	});
+
+	it("Block held as they come up is a guard on the very tick they're up: no opening strike gets through, only a grab", async () => {
+		/** Down, and springing up with Block held; the other doing something that's out on tick `out`. When they're up, and what happened. */
+		const rise = async (start?: (me: FighterState) => InputFrame | null, at = 0) => {
+			const sim = await duel(1.1);
+			const [me, them] = sim.fighters;
+			setAction(them, "knockdown", KNOCKDOWN);
+			const events: SimEvent[] = [];
+			let up = -1;
+			for (let t = 0; t < 80; t++) {
+				const mine = (t === at && start?.(me)) || NEUTRAL;
+				const down = them.action.kind === "knockdown";
+				sim.step([mine, makeInput(0, 0, t === 2 ? Button.Dodge : down ? 0 : Button.Block)]);
+				events.push(...sim.drainEvents());
+				if (up < 0 && them.action.kind !== "knockdown" && them.action.kind !== "getup") up = t;
+			}
+			return { up, events };
+		};
+		const { up } = await rise();
+		expect(up).toBeGreaterThan(RECOVER.spring);
+		const { Punch, Kick } = STARTERS.ground;
+		for (const id of [...Object.values(Punch), ...Object.values(Kick)]) {
+			const move = MOVES[id];
+			let blocked = 0;
+			// From out a good while before they're up to out just after.
+			for (let off = -12; off <= 6; off++) {
+				const { events } = await rise(
+					(me) => {
+						setAction(me, "attack", totalFrames(move), id);
+						return null;
+					},
+					up + off - move.startup,
+				);
+				expect(of(events, "hit"), `${id}, out ${off} ticks from when they're up`).toHaveLength(0);
+				blocked += of(events, "block").length;
+			}
+			expect(blocked, id).toBeGreaterThan(5);
+		}
+		// (So there's still something to do to someone who only ever holds Block.)
+		for (const off of [0, 2, 4]) {
+			const { events } = await rise(() => makeInput(0, 0, Button.Grab), up + off - GRAB.startup);
+			expect(of(events, "grabbed"), `a grab, out ${off} ticks from when they're up`).toHaveLength(1);
+		}
 	});
 
 	it("there's still time to strike them where they lie before the quickest of them is up", () => {

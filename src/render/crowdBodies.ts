@@ -167,7 +167,10 @@ export function head(): THREE.BufferGeometry {
 export function hair(kind: Hair): THREE.BufferGeometry {
 	const long = kind === "long";
 	const down = long ? Math.PI * 0.62 : Math.PI * 0.5;
-	const cap = metres(new THREE.SphereGeometry(0.118, 8, 4, 0, Math.PI * 2, 0, down), Math.PI * 0.2, down * 0.118);
+	// (Clear of the skull by more than looks needed: its flat faces cut in between its points. A cap's stiffer, and
+	// stands off a little more.)
+	const r = kind === "cap" ? 0.129 : 0.127;
+	const cap = metres(new THREE.SphereGeometry(r, 8, 4, 0, Math.PI * 2, 0, down), Math.PI * 0.2, down * r);
 	cap.scale(0.82, kind === "beanie" ? 1.15 : 1.0, 0.96);
 	// (Low at the back of the head, up off the brow at the front.)
 	cap.rotateX(-0.42);
@@ -181,8 +184,10 @@ export function hair(kind: Hair): THREE.BufferGeometry {
 	}
 	if (kind === "cap") {
 		const peak = metres(new THREE.CylinderGeometry(0.09, 0.09, 0.012, 6, 1, false, 0, Math.PI), 0.28, 0.09);
+		// (Off the crown's front edge, dipping a little: any lower, the brow shows between the two.)
 		peak.rotateY(-Math.PI / 2);
-		peak.translate(0, FIGURE.neck + 0.05, 0.08);
+		peak.rotateX(0.15);
+		peak.translate(0, FIGURE.neck + 0.084, 0.076);
 		parts.push(peak);
 	}
 	return merged(parts);

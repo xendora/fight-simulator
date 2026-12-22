@@ -1,5 +1,5 @@
 import "./style.css";
-import { showFatal } from "./ui/fatal";
+import { hideFatal, showFatal } from "./ui/fatal";
 
 /**
  * The first thing to run, and small: it puts the loading screen to work,
@@ -46,18 +46,64 @@ function missing(): string | null {
 	return null;
 }
 
+/** The game is up, or has said why it can't be. (Once it's up, an error is the game's own to deal with: see game.ts.) */
+let settled = false;
+/** Seconds the loading screen is given to get over an error before it's taken to be stuck. */
+const STUCK_AFTER = 12;
+
+/**
+ * Something failed while the game was loading, outside of what `boot` waits for. It may be nothing. But if the game
+ * still isn't up a while later it isn't going to be, and the loading screen would just stand there.
+ */
+function failedLoading(): void {
+	if (settled) return;
+	setTimeout(() => {
+		if (!settled)
+			showFatal("The game couldn't start", "Something went wrong while it was loading. Reloading may help.");
+	}, STUCK_AFTER * 1000);
+}
+window.addEventListener("error", failedLoading);
+window.addEventListener("unhandledrejection", failedLoading);
+
+/**
+ * The game being fetched: how much there is of it is said (known only once it's built: see vite.config.ts), and the
+ * bar goes on, up to `to`, as its files arrive. Gives back what to do once they all have.
+ */
+function fetching(from: number, to: number): () => void {
+	const size = Number(document.querySelector<HTMLMetaElement>('meta[name="game-size"]')?.content);
+	const what = size > 0 ? `Fetching the game: ${(size / 1e6).toFixed(1)} MB` : "Loading the game";
+	progress(from, what);
+	if (!(size > 0) || !("PerformanceObserver" in window)) return () => {};
+	const arrived = () => {
+		let bytes = 0;
+		for (const e of performance.getEntriesByType("resource") as PerformanceResourceTiming[]) {
+			if (e.name.endsWith(".js")) bytes += e.encodedBodySize;
+		}
+		progress(from + (to - from) * Math.min(1, bytes / size), what);
+	};
+	const watch = new PerformanceObserver(arrived);
+	watch.observe({ type: "resource", buffered: true });
+	return () => watch.disconnect();
+}
+
 async function boot(): Promise<void> {
 	const problem = missing();
 	if (problem) {
+		settled = true;
 		showFatal("The game can't run here", problem, false);
 		return;
 	}
-	progress(0.15, "Loading the game");
+	const fetched = fetching(0.05, 0.5);
 	const { startGame } = await import("./game");
+	fetched();
 	await startGame(progress);
+	settled = true;
+	// (Up after all, only slower than was allowed for.)
+	hideFatal();
 }
 
 boot().catch((err: unknown) => {
+	settled = true;
 	console.error(err);
 	const why = err instanceof Error ? err.message : String(err);
 	showFatal("The game couldn't start", `${why}. Reloading sometimes helps; if it doesn't, try another browser.`);

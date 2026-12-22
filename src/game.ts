@@ -1,5 +1,5 @@
 import { App } from "./app";
-import { Sfx } from "./audio/sfx";
+import { resultCall, Sfx } from "./audio/sfx";
 import { MUSIC_LEVELS } from "./audio/tracks";
 import { DIFFICULTIES } from "./content/ai";
 import { lightChoice } from "./content/lights";
@@ -8,10 +8,17 @@ import type { BenchOptions } from "./dev/bench";
 import { StatsOverlay } from "./dev/statsOverlay";
 import { boundTo, loadKeys } from "./input/keyboard";
 import { Keeper } from "./progress/keeper";
-import { browserStore, readSetting } from "./progress/profile";
+import { browserStore, loadProfile, readSetting, visitSeed, writeSetting } from "./progress/profile";
 import { GameView } from "./render/gameView";
 import { lightName, look, lookNamed, useLook } from "./render/look";
-import { AutoQuality, QUALITIES, QUALITY_CHOICES, type QualityChoice, type QualityName } from "./render/quality";
+import {
+	AutoQuality,
+	QUALITIES,
+	QUALITY_CHOICES,
+	type QualityChoice,
+	type QualityName,
+	startAt,
+} from "./render/quality";
 import { UNREPLAYED } from "./round";
 import { DUMMY_MODES } from "./sim/ai/trainingDummy";
 import type { SimEvent } from "./sim/events";
@@ -47,7 +54,7 @@ function element(id: string): HTMLElement {
 	return el;
 }
 
-/** A setting to start on when it's left to the game: high, or medium where the machine is clearly a small one. */
+/** The best setting to start on when it's left to the game: high, or medium where the machine is clearly a small one. */
 function startingQuality(): QualityName {
 	const small = (navigator.hardwareConcurrency ?? 8) <= 4 || matchMedia("(pointer: coarse)").matches;
 	return small ? "medium" : "high";
@@ -65,7 +72,9 @@ export async function startGame(progress: (done: number, doing: string) => void)
 	// The graphics setting: the player's choice if they made one (or ?quality=low), otherwise found as it plays.
 	const asked = params.get("quality") ?? readSetting(store, "fight.quality");
 	const choice: QualityChoice = QUALITY_CHOICES.find((q) => q === asked) ?? "auto";
-	const auto = new AutoQuality(startingQuality());
+	const auto = new AutoQuality(startAt(readSetting(store, "fight.auto"), startingQuality()), (level) => {
+		writeSetting(store, "fight.auto", level);
+	});
 	// The look: ?look=comic or gritty, otherwise the player's choice, otherwise gritty. Fixed for the page.
 	useLook(lookNamed(params.get("look")) ?? lookNamed(readSetting(store, "fight.look")) ?? "gritty");
 	document.body.classList.add(`look-${look().hud}`);
@@ -77,7 +86,15 @@ export async function startGame(progress: (done: number, doing: string) => void)
 	progress(0.65, "Building the city");
 	// Brickwork: ?bricks=1 or 0, otherwise the player's choice, otherwise off. Fixed for the page.
 	const bricks = params.get("bricks") ?? readSetting(store, "fight.bricks");
-	const app = await App.create(view, Number(params.get("seed") ?? 1) || 1, bricks === "1" || bricks === "on");
+	// Each visit starts somewhere new, by how many fights have been begun on this browser (or from ?seed=7).
+	const last = loadProfile(store).last;
+	const given = Number(params.get("seed"));
+	const app = await App.create(
+		view,
+		given || visitSeed(last),
+		bricks === "1" || bricks === "on",
+		given ? 0 : last.begun,
+	);
 	app.light = lightName(params.get("light"));
 	app.settings.quality = choice;
 	new StatsOverlay(element("stats"), app);
@@ -250,7 +267,7 @@ export async function startGame(progress: (done: number, doing: string) => void)
 		store,
 		day && /^\d{4}-\d{2}-\d{2}$/.test(day) ? () => new Date(`${day}T12:00:00Z`) : undefined,
 	);
-	menu.keeper = keeper;
+	menu.meet(keeper);
 	const progressHud = new ProgressHud(element("hud"), app, keeper);
 	menu.onSound = (what) => sfx.ui(what);
 	menu.onQuality = () => {
@@ -258,22 +275,25 @@ export async function startGame(progress: (done: number, doing: string) => void)
 		view.setQuality(QUALITIES[q === "auto" ? auto.level : q]);
 	};
 	// How loud the sound and the music are, remembered between visits. (They were once only on or off.)
-	const level = (key: string, was: string): number => {
+	const level = (key: string): number | null => {
 		const v = Number(readSetting(store, key) ?? Number.NaN);
-		if (Number.isFinite(v)) return Math.min(1, Math.max(0, v));
-		return readSetting(store, was) === "off" ? 0 : 1;
+		return Number.isFinite(v) ? Math.min(1, Math.max(0, v)) : null;
 	};
-	app.settings.soundVolume = level("fight.soundVolume", "fight.sound");
-	app.settings.musicVolume = level("fight.musicVolume", "fight.music");
+	const wasOn = (key: string) => (readSetting(store, key) === "off" ? 0 : 1);
+	app.settings.soundVolume = level("fight.soundVolume") ?? wasOn("fight.sound");
+	app.settings.musicVolume = level("fight.musicVolume") ?? wasOn("fight.music");
 	// The keys, as the player set them on a visit before (if they did).
 	loadKeys(readSetting(store, "fight.keys"));
 	// The developer's readouts in training, if asked for.
 	app.settings.showStats = params.has("debug");
 	app.settings.camera = readSetting(store, "fight.camera") === "side" ? "side" : "chase";
 	app.settings.light = lightChoice(readSetting(store, "fight.light")) ?? "changes";
-	// Impact flashes: the player's choice, otherwise on unless their system asks for less motion.
+	// Impact flashes, and the camera shaken by blows: the player's choice, otherwise on unless their system asks for
+	// less motion.
+	const calm = matchMedia("(prefers-reduced-motion: reduce)").matches;
 	const flashes = readSetting(store, "fight.flashes");
-	app.settings.flashes = flashes ? flashes === "on" : !matchMedia("(prefers-reduced-motion: reduce)").matches;
+	app.settings.flashes = flashes ? flashes === "on" : !calm;
+	app.settings.shake = level("fight.shake") ?? (calm ? 0 : 1);
 	/** What the match was last heard doing, so each call sounds once. */
 	let heard = "";
 	/** The match (or movie) the music is playing for, and which piece of music that is. */
@@ -282,6 +302,7 @@ export async function startGame(progress: (done: number, doing: string) => void)
 	const help = element("help");
 	const devHelp = help.querySelector<HTMLElement>(".help-dev") ?? help;
 	const stats = element("stats");
+	const quiet = element("quiet");
 	let lastFrame = 0;
 	/** Real seconds the last frame took (a film's own, while one's made). */
 	let lastDt = 0;
@@ -305,7 +326,7 @@ export async function startGame(progress: (done: number, doing: string) => void)
 			heard = now;
 			if (m?.call === "round") sfx.sting("round");
 			else if (m?.call === "fight") sfx.sting("fight");
-			else if (m?.phase === "matchOver") sfx.sting(m.winner === 1 ? "lose" : "win");
+			else if (m?.phase === "matchOver") sfx.sting(resultCall(m.winner, app.mode === "cinematic"));
 		}
 		const tense =
 			m !== null &&
@@ -316,6 +337,9 @@ export async function startGame(progress: (done: number, doing: string) => void)
 		sfx.musicOn = app.settings.musicVolume > 0;
 		sfx.soundLevel = app.settings.soundVolume;
 		sfx.musicLevel = app.settings.musicVolume;
+		// (Played with a gamepad alone, the browser may not have let the sound start: the menus say what will.)
+		const silent = menu.open && sfx.refused && (sfx.soundOn || sfx.musicOn);
+		if (quiet.hidden === silent) quiet.hidden = !silent;
 		const movie = app.movie;
 		const playing = m !== null && m.phase === "fight";
 		// The music carries on through a match: quieter between rounds, then building again with the fight. A new
@@ -373,8 +397,8 @@ export async function startGame(progress: (done: number, doing: string) => void)
 			menu.escape();
 			return;
 		}
+		if (e.code === "KeyM") menu.moveList();
 		if (menu.open) return;
-		if (e.code === "KeyM") hud.toggleMoveList();
 		// Everything else here is a debug key, for training only, and only if the player hasn't given it to a move.
 		if (app.mode !== "training" || boundTo(e.code) !== null) return;
 		if (e.code === "Backquote") void togglePanel();
@@ -396,13 +420,32 @@ export async function startGame(progress: (done: number, doing: string) => void)
 		sfx.hush(document.hidden || filming !== null);
 		if (document.hidden && !menu.open) menu.escape();
 	});
+	// Still to be seen, but nobody's at the controls: another window has the keyboard, or the gamepad they were playing
+	// with has gone. The fight waits, if it's one somebody was playing (not one to watch).
+	window.addEventListener("blur", () => menu.away());
+	window.addEventListener("gamepaddisconnected", (e) => {
+		if (e.gamepad.index === app.human.onPad) menu.away();
+	});
+	app.human.onPadPress = sfx.wake;
 
+	// Something in the game itself has gone wrong for good (the app has the details in the console, and has stopped).
+	app.onStopped = () => {
+		sfx.hush(true);
+		showFatal("The game has stopped", "Something went wrong, and it can't go on. Reloading the page brings it back.");
+	};
+	app.onNoStart = () => menu.noStart();
+	// Anything else that fails is most likely nothing to the player (a clipboard or a sound the browser won't allow),
+	// and the console has it. What it mustn't do is leave them at the title's fight with no menu over it.
+	const adrift = () => {
+		if (app.mode === "attract" && !menu.open && !app.busy) menu.noStart();
+	};
+	window.addEventListener("error", adrift);
+	window.addEventListener("unhandledrejection", adrift);
 	// The graphics device can be taken away (a driver restart, the laptop switching cards). Nothing
 	// can be drawn after that, so stop and say so.
 	view.renderer.onDeviceLost = (info) => {
 		console.error("Graphics device lost", info);
-		view.renderer.setAnimationLoop(null);
-		app.settings.paused = true;
+		app.halt();
 		sfx.hush(true);
 		showFatal(
 			"The graphics stopped",

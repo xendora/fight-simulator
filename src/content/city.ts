@@ -24,8 +24,8 @@ import { cityProps, type PropDef } from "./props";
  */
 export type ChunkKind = "wall" | "window" | "roof" | "trim" | "floor" | "partition" | "column" | "fitting" | "brick";
 
-/** The things a home, an office or a shop has in it. */
-export type FittingKind = "sofa" | "bed" | "table" | "shelf" | "fridge" | "counter" | "chair" | "door";
+/** The things a home, an office or a shop has in it. (A transom is the window over a street door: see `STREET_DOOR`.) */
+export type FittingKind = "sofa" | "bed" | "table" | "shelf" | "fridge" | "counter" | "chair" | "door" | "transom";
 
 export interface ChunkDef {
 	center: { x: number; y: number; z: number };
@@ -33,7 +33,10 @@ export interface ChunkDef {
 	kind: ChunkKind;
 	/** A window's bottom row: where someone looking out of it leans. */
 	sill?: boolean;
-	/** A fitting: what it is, which way it faces (quarter turns about up; 0 faces +z, 1 faces +x) and which of its colours. */
+	/**
+	 * A fitting: what it is, which way it faces (quarter turns about up; 0 faces +z, 1 faces +x) and which of its
+	 * colours (`STREET_DOOR.tint`: its building's own, for the door on the street and the window over it).
+	 */
 	fitting?: FittingKind;
 	turn?: number;
 	tint?: number;
@@ -173,7 +176,18 @@ export const FITTINGS: Record<FittingKind, { w: number; h: number; d: number }> 
 	counter: { w: 1.7, h: 0.92, d: 0.6 },
 	chair: { w: 0.5, h: 0.9, d: 0.5 },
 	door: { w: 1, h: 2.05, d: 0.08 },
+	transom: { w: 1, h: 0.8, d: 0.08 },
 };
+
+/**
+ * The street door fills its opening, which is cut out of the wall in whole
+ * rows of chunks: a little over 2 m of it, or nearly 3. Its leaves come to
+ * within `gap` of the opening's sides (and of each other) and of its top. Over
+ * a door that would have to be taller than `tallest` for that, the leaves are
+ * `FITTINGS.door` tall and a window (a transom) fills the rest: it hangs from
+ * the wall over it, and goes when that does or when something reaches it.
+ */
+export const STREET_DOOR = { gap: 0.003, tallest: 2.3, tint: 4 } as const;
 
 /** What goes in a room, by what the room is for. (What doesn't fit is left out.) */
 const ROOMS: Record<string, readonly FittingKind[]> = {
@@ -240,6 +254,17 @@ export function building(
 		const inStorey = row % perStorey;
 		return inStorey >= 1 && inStorey <= band && row - inStorey + band < ny ? "window" : "wall";
 	};
+	/** The same, on the wall with the street door in it: over the door it's plain wall, not half a window. */
+	const besideDoor = (row: number, col: number, cols: number, side: number, sideWall: boolean): ChunkKind => {
+		const over =
+			hasDoor &&
+			sideWall === onSide &&
+			side === doorSide &&
+			row < perStorey &&
+			col >= doorFrom &&
+			col < doorFrom + doorWide;
+		return over && palette !== "glass" ? "wall" : kindAt(row, col, cols);
+	};
 	const inner = sz - 2 * WALL_THICK;
 	const nzi = Math.max(1, Math.round(inner / CHUNK));
 	const cdi = inner / nzi;
@@ -273,7 +298,7 @@ export function building(
 				chunks.push({
 					center: { x, y, z: cz + side * (sz / 2 - WALL_THICK / 2) },
 					half: { x: cw / 2, y: ch / 2, z: WALL_THICK / 2 },
-					kind: kindAt(row, i, nx),
+					kind: besideDoor(row, i, nx, side, false),
 					sill: sillAt(row, i, nx),
 				});
 			}
@@ -286,7 +311,7 @@ export function building(
 				chunks.push({
 					center: { x: cx + side * (sx / 2 - WALL_THICK / 2), y, z },
 					half: { x: WALL_THICK / 2, y: ch / 2, z: cdi / 2 },
-					kind: kindAt(row, k + 1, nzi + 2),
+					kind: besideDoor(row, k + 1, nzi + 2, side, true),
 					sill: sillAt(row, k + 1, nzi + 2),
 				});
 			}
@@ -628,28 +653,36 @@ function furnish(
 		}
 	}
 
-	// The street door: a leaf in each column of the doorway, and the way in kept clear.
+	// The street door: a leaf in each column of the doorway, a window over it if it's too tall for one, and the way
+	// in kept clear.
 	if (door) {
 		const leaf = FITTINGS.door;
+		const { gap, tallest, tint } = STREET_DOOR;
 		const wide = Math.max(1, Math.round(door.width / CHUNK));
-		const w = door.width / wide;
-		for (let c = 0; c < wide; c++) {
-			const u = -door.width / 2 + (c + 0.5) * w;
-			const alongX = door.nz !== 0;
-			const h = Math.min(leaf.h, door.height - 0.04);
+		const alongX = door.nz !== 0;
+		const hang = (fitting: FittingKind, u: number, w: number, from: number, to: number, turn: number) => {
+			const [across, thick] = [w / 2 - gap, leaf.d / 2];
 			chunks.push({
 				center: {
 					x: door.x + (alongX ? u : -door.nx * (WALL_THICK / 2)),
-					y: h / 2,
+					y: (from + to) / 2,
 					z: door.z + (alongX ? -door.nz * (WALL_THICK / 2) : u),
 				},
-				half: { x: alongX ? w / 2 - 0.04 : leaf.d / 2, y: h / 2, z: alongX ? leaf.d / 2 : w / 2 - 0.04 },
+				half: { x: alongX ? across : thick, y: (to - from) / 2, z: alongX ? thick : across },
 				kind: "fitting",
-				fitting: "door",
-				turn: alongX ? (door.nz > 0 ? 0 : 2) : door.nx > 0 ? 1 : 3,
-				tint: 4,
+				fitting,
+				turn,
+				tint,
 			});
+		};
+		const h = door.height - gap <= tallest ? door.height - gap : leaf.h;
+		for (let c = 0; c < wide; c++) {
+			// (Its handle toward the middle of the opening: the two of a pair are turned opposite ways.)
+			const turn = ((alongX ? 0 : 3) + (c >= 1 ? 2 : 0)) % 4;
+			hang("door", ((c + 0.5) / wide - 0.5) * door.width, door.width / wide, 0, h, turn);
 		}
+		// (The window sits on the leaves: at night, a gap between them is a bright line across the front.)
+		if (h < door.height - gap) hang("transom", 0, door.width, h, door.height - gap, alongX ? 0 : 1);
 		const inX = -door.nx * (WALL_THICK + 1.2);
 		const inZ = -door.nz * (WALL_THICK + 1.2);
 		const hx = door.nz !== 0 ? door.width / 2 + 0.1 : 0;
@@ -729,7 +762,9 @@ const FORECOURT_POSTS = [-3, 0, 3].flatMap((x) => [17, 20].map((z) => ({ x, z })
  * Where a round can start. Each is on clear ground, the two of them seven
  * metres apart with nothing between, and near a building the others aren't:
  * over a few rounds a fight gets to all of the block. The first named stands
- * where there's room behind them for the camera, the second with the building
+ * where there's room behind them for the camera (no wall, and no parked car it
+ * would have to look down over: `tests/match.test.ts` holds every start to
+ * opening at eye level), the second with the building
  * a few steps behind (by the kiosk, it's beside them both), so there's
  * something to be sent through from the first good blow.
  *
@@ -754,8 +789,8 @@ export const STARTS: readonly { by: string; at: readonly [{ x: number; z: number
 	{
 		by: "Apartments",
 		at: [
-			{ x: 24.8, z: -8.7 },
-			{ x: 19, z: -12.6 },
+			{ x: 23.3, z: -8.7 },
+			{ x: 17.5, z: -12.6 },
 		],
 	},
 	{
@@ -782,15 +817,15 @@ export const STARTS: readonly { by: string; at: readonly [{ x: number; z: number
 	{
 		by: "Warehouse",
 		at: [
-			{ x: 7.2, z: 14.9 },
-			{ x: 11.5, z: 20.5 },
+			{ x: 7, z: 15.4 },
+			{ x: 11.6, z: 20.8 },
 		],
 	},
 	{
 		by: "Offices",
 		at: [
-			{ x: -7.6, z: 15.3 },
-			{ x: -12.5, z: 20.2 },
+			{ x: -7.1, z: 16.3 },
+			{ x: -12.5, z: 20.7 },
 		],
 	},
 ];

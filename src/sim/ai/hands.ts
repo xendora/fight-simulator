@@ -1,6 +1,6 @@
 import { AI_RANGE } from "../../content/ai";
 import { bodyScale, type Moveset } from "../../content/fighters";
-import { DUCK, MOBILITY, SPRINGBOARD, SPRINT } from "../../content/flow";
+import { DASH, DUCK, MOBILITY, SPRINGBOARD, SPRINT } from "../../content/flow";
 import { DRIVE, GRAB, LEG_SMASH, PLUMMET } from "../../content/grabs";
 import { type ComboPath, comboPaths, hasMove, MOVES, type MoveDef, type MoveId, STARTERS } from "../../content/moves";
 import { canLift, PROP_SPECS, THROW } from "../../content/props";
@@ -213,8 +213,9 @@ export function overDowned(self: Readonly<FighterState>, other: Readonly<Fighter
 	return lyingOpen(other) && !self.grounded && -up > 0.85 && across < 2.3;
 }
 
-/** Is there a dash to be had from here at someone standing there (see `canDash`)? */
+/** Is there a dash to be had from here that gets to someone standing there (see `canDash`; it only carries so far)? */
 export function dashTo(self: Readonly<FighterState>, at: Readonly<Vec3>, world?: Surroundings): boolean {
+	if (Math.hypot(at.x - self.pos.x, at.z - self.pos.z) > DASH.most) return false;
 	return canDash(self, at, world && ((from, x, z, max) => world.solidAlong(from, x, z, max)));
 }
 
@@ -313,6 +314,11 @@ export class Hands {
 	runNear = RUN_NEAR;
 	/** Throwing what's held: chance per tick of letting fly once in range. */
 	throwChance = 0.06;
+	/**
+	 * Asked as each strike of a string is about to be thrown: have they gone, so that it would be thrown at nobody?
+	 * Then the rest of the string is let go of. (Whoever has the hands says, by what they have seen. None: never.)
+	 */
+	gone: ((self: Readonly<FighterState>, move: MoveId) => boolean) | null = null;
 	/** Getting off the ground for something done there (see `takeOff`). */
 	private sky: Sky | null = null;
 
@@ -396,11 +402,11 @@ export class Hands {
 	}
 
 	/**
-	 * In the middle of a string: on with it, by these buttons (whatever was still to come of it is off). With
-	 * `confirm`, each after the first only if the one before it hit.
+	 * In the middle of a string: on with it, by these buttons for these moves (whatever was still to come of it is
+	 * off). With `confirm`, each after the first only if the one before it hit.
 	 */
-	carryOn(buttons: readonly number[], confirm = false): void {
-		this.queue = buttons.map((button, i) => ({ button, stick: "neutral", confirm: confirm && i > 0 }));
+	carryOn(steps: readonly { button: number; move: MoveId }[], confirm = false): void {
+		this.queue = steps.map(({ button, move }, i) => ({ button, move, stick: "neutral", confirm: confirm && i > 0 }));
 		this.meant = null;
 		this.starting = 0;
 	}
@@ -886,6 +892,10 @@ export class Hands {
 			const own = a.kind === "headbutt" || a.kind === "knees";
 			if (a.kind !== "attack" && a.kind !== "grab" && a.kind !== "hold" && !own) this.queue = [];
 			if (next.finish && a.kind === "free") this.queue = [];
+			return NEUTRAL;
+		}
+		if (next.move && this.gone?.(self, next.move)) {
+			this.queue = [];
 			return NEUTRAL;
 		}
 		this.queue.shift();

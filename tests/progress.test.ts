@@ -1,15 +1,18 @@
 import { afterEach, describe, expect, it } from "vitest";
+import type { App } from "../src/app";
 import { AI_LEVELS } from "../src/content/ai";
 import { testArena } from "../src/content/arena";
 import { CHALLENGES, goalText, medalFor } from "../src/content/challenges";
-import { cityArena } from "../src/content/city";
+import { cityArena, startFor } from "../src/content/city";
 import { type FighterDef, heroes } from "../src/content/fighters";
 import { opponentDef, ROSTER } from "../src/content/ladder";
 import { FEATS, featTier, masteryLevel, masteryPoints, masteryTitle } from "../src/content/mastery";
 import { MOVES, type MoveId } from "../src/content/moves";
 import { RANKS, rankOf, STYLE } from "../src/content/score";
 import { SUITS, suitsFor, wearing } from "../src/content/suits";
+import { MATCH } from "../src/match";
 import { dailyFor, recentDays, shareLine } from "../src/progress/daily";
+import { Keeper } from "../src/progress/keeper";
 import {
 	blankProfile,
 	dayNumber,
@@ -20,17 +23,22 @@ import {
 	keyOfDay,
 	loadProfile,
 	newFeats,
+	PROFILE_KEY,
 	readProfile,
 	recordDay,
 	recordFight,
 	type Store,
 	saveProfile,
 	streak,
+	UNREAD_KEY,
+	visitSeed,
 } from "../src/progress/profile";
 import { blowKind, FightTally, FULL_STRINGS, type RoundStats } from "../src/progress/tally";
 import { TRIALS, TrialRun } from "../src/progress/trial";
 import { FighterAI } from "../src/sim/ai/fighterAI";
 import type { SimEvent } from "../src/sim/events";
+import { setAction } from "../src/sim/fighter";
+import { NEUTRAL } from "../src/sim/input";
 import { Sim } from "../src/sim/sim";
 
 const sims: Sim[] = [];
@@ -133,14 +141,26 @@ describe("the tally", () => {
 		const at = { x: bank.center.x + bank.size.x / 2, y: 2, z: bank.center.z };
 		const t = new FightTally(0, city.structures);
 		t.reset(0);
-		const smash = (k: number): SimEvent => ({ type: "smash", tick: k, point: at, strength: 1, chunks: 4 });
-		t.watch([smash(200)], 200, at);
-		t.watch([smash(205)], 205, at);
-		// (Far from the opponent: not theirs.)
-		t.watch([smash(400)], 400, { x: at.x + 20, y: 2, z: at.z });
+		const smash = (k: number, by: 0 | 1 | null, through?: 0 | 1) =>
+			t.watch([{ type: "smash", tick: k, point: at, strength: 1, chunks: 4, by, through }], k);
+		smash(200, 0, 1);
+		smash(205, 0, 1);
 		expect(t.stats.buildings).toEqual(["Bank"]);
-		expect(t.stats.chunks).toBe(12);
+		expect(t.stats.chunks).toBe(8);
 		expect(t.takeNews()).toContainEqual({ kind: "building", name: "Bank" });
+		// (Broken by the player, but nobody went through it: it counts as broken, and that's all.)
+		smash(400, 0);
+		smash(500, 0, 0);
+		expect(t.stats.buildings).toEqual(["Bank"]);
+		expect(t.stats.chunks).toBe(16);
+		// (The opponent's own way through, the player thrown through it, or nobody's doing: none of it is the player's.)
+		const before = t.score;
+		smash(600, 1, 1);
+		smash(700, 1, 0);
+		smash(800, null, 1);
+		expect(t.stats.buildings).toEqual(["Bank"]);
+		expect(t.stats.chunks).toBe(16);
+		expect(t.score).toBe(before);
 	});
 
 	it("knows a string landed whole, and what kind of blow each was", () => {
@@ -206,7 +226,7 @@ describe("the tally", () => {
 		for (let i = 0; i < 1800; i++) {
 			const [p, q] = sim.fighters;
 			sim.step([one.think(p, q), two.think(q, p)]);
-			t.watch(sim.drainEvents(), sim.tick, sim.fighters[1].pos);
+			t.watch(sim.drainEvents(), sim.tick);
 			// (Kept going: a quick knockout would leave too little to count.)
 			for (const f of sim.fighters) {
 				f.hp = f.def.maxHp;
@@ -217,6 +237,78 @@ describe("the tally", () => {
 		expect(t.stats.hits).toBeGreaterThan(0);
 		expect(t.score).toBeGreaterThan(0);
 		expect(t.stats.moves.length).toBeGreaterThan(1);
+	});
+});
+
+describe("what the player did, and what they didn't", () => {
+	const street = () => {
+		const arena = cityArena();
+		return { arena, tally: new FightTally(0, arena.structures) };
+	};
+
+	it("somebody who never touches a button scores nothing and earns no medal", async () => {
+		// (What the AI broke by itself once paid them: up to 2,120 points a round, and a gold medal. So: rounds until it
+		// has broken plenty, however it plays.)
+		let broken = 0;
+		for (let seed = 15000; broken < 300 && seed < 15020; seed++) {
+			const [me, foe] = [heroes()[seed % 3], heroes()[(seed + 1) % 3]] as [FighterDef, FighterDef];
+			const arena = cityArena({ start: startFor(seed) });
+			const rules = { timeLimit: MATCH.roundSeconds * 60, damageScale: MATCH.damage };
+			const sim = await Sim.create({ seed, fighters: [me, foe], arena, rules });
+			sims.push(sim);
+			const ai = new FighterAI(seed * 13 + 5, "easy", sim);
+			const t = new FightTally(0, arena.structures);
+			t.moveset = me.moveset;
+			while (sim.winner === null && !sim.timeUp) {
+				const [p, q] = sim.fighters;
+				sim.step([NEUTRAL, ai.think(q, p, sim.props ?? undefined)]);
+				const events = sim.drainEvents();
+				for (const e of events) if (e.type === "smash") broken += e.chunks;
+				t.watch(events, sim.tick);
+			}
+			const done = t.finish({ winner: sim.winner, how: "ko", perfect: false }, sim.tick);
+			expect(done.score).toBe(0);
+			expect(CHALLENGES.filter((c) => medalFor(c, c.measure(done, "easy")) > 0).map((c) => c.id)).toEqual([]);
+		}
+		expect(broken).toBeGreaterThanOrEqual(300);
+	}, 60_000);
+
+	/** Player 2 flung at the bank's wall, by player 1's blow or by nobody's: what the tally makes of it. */
+	async function flung(by: 0 | null) {
+		const { arena, tally } = street();
+		const bank = arena.structures.find((b) => b.name === "Bank");
+		if (!bank) throw new Error("no bank");
+		const x = bank.center.x;
+		const z = bank.center.z - bank.size.z / 2 - 2.5;
+		arena.spawns = [
+			{ x, y: 0, z: z - 6 },
+			{ x, y: 0, z },
+		];
+		arena.props = [];
+		const sim = await Sim.create({ arena });
+		sims.push(sim);
+		for (let i = 0; i < 10; i++) sim.step([NEUTRAL, NEUTRAL]);
+		sim.drainEvents();
+		const them = sim.fighters[1];
+		them.lastHit = { tick: sim.tick, dirX: 0, dirZ: 1, strength: 1, height: 1, blocked: false, by };
+		setAction(them, "launched");
+		them.vel.z = 22;
+		them.vel.y = 3;
+		them.grounded = false;
+		for (let i = 0; i < 40; i++) {
+			sim.step([NEUTRAL, NEUTRAL]);
+			tally.watch(sim.drainEvents(), sim.tick);
+		}
+		return tally.stats;
+	}
+
+	it("putting them through a wall pays, and only for whoever put them through it", async () => {
+		const mine = await flung(0);
+		expect(mine.buildings).toEqual(["Bank"]);
+		expect(mine.chunks).toBeGreaterThan(0);
+		const nobodys = await flung(null);
+		expect(nobodys.buildings).toEqual([]);
+		expect(nobodys.chunks).toBe(0);
 	});
 });
 
@@ -249,7 +341,7 @@ describe("the profile", () => {
 		const p = blankProfile();
 		const news = recordFight(
 			p,
-			fight([round({ buildings: ["Bank", "Diner", "Hotel"], counters: 7, parries: 3, bestCombo: 10, bestRank: 4 })], {
+			fight([round({ buildings: ["Bank", "Diner"], counters: 7, parries: 3, bestCombo: 10, bestRank: 4 })], {
 				level: "hard",
 			}),
 			"2026-12-14",
@@ -323,14 +415,217 @@ describe("the profile", () => {
 	});
 });
 
+describe("the keeper", () => {
+	/** A browser's storage, which can be full (nothing more goes in). Every tab open shares what's in it. */
+	class Shelf implements Store {
+		full = false;
+		constructor(readonly kept = new Map<string, string>()) {}
+		getItem(key: string) {
+			return this.kept.get(key) ?? null;
+		}
+		setItem(key: string, value: string) {
+			if (this.full) throw new Error("QuotaExceededError");
+			this.kept.set(key, value);
+		}
+		get profile() {
+			return readProfile(this.getItem(PROFILE_KEY));
+		}
+	}
+
+	/** A tab with the game open on this storage: a keeper, and matches for it to hear the end of. */
+	function tab(store: Store) {
+		const app = {
+			mode: "match",
+			kind: "match",
+			match: null as unknown,
+			foe: null,
+			daily: null,
+			ladder: null,
+			survival: null,
+			settings: { difficulty: "normal" },
+			sim: { fighters: [{ def: { name: "Kestrel" } }] },
+			fighterDefs: heroes(),
+			heroDef: (i: number) => heroes()[i],
+			playerHero: 0,
+			foeHero: null as number | null,
+			lightTurn: 0,
+			suits: new Map(),
+			rivalFile: null,
+			beginListeners: [] as (() => void)[],
+			matchOverListeners: [] as (() => void)[],
+		};
+		const keeper = new Keeper(app as unknown as App, store, () => new Date("2026-12-14T12:00:00Z"));
+		return {
+			app,
+			keeper,
+			begin: (
+				o: Partial<Pick<typeof app, "mode" | "kind" | "playerHero" | "foeHero" | "lightTurn">>,
+				level = "normal",
+			) => {
+				Object.assign(app, o);
+				app.settings.difficulty = level;
+				for (const l of app.beginListeners) l();
+			},
+			fight: (over: Partial<RoundStats>, won = true) => {
+				app.match = { winner: won ? 0 : 1, results: [{ stats: round(over) }] };
+				for (const l of app.matchOverListeners) l();
+			},
+		};
+	}
+
+	it("says when a fight couldn't be kept, and keeps it once there's room", () => {
+		const shelf = new Shelf();
+		const { keeper, fight } = tab(shelf);
+		fight({ score: 100 });
+		expect(keeper.saved).toBe(true);
+		shelf.full = true;
+		fight({ score: 900 });
+		expect(keeper.saved).toBe(false);
+		expect(shelf.profile.fights).toBe(1);
+		// (It's still counted here meanwhile, and in the save code.)
+		expect(keeper.profile.fights).toBe(2);
+		shelf.full = false;
+		fight({ score: 200 });
+		expect(keeper.saved).toBe(true);
+		expect(shelf.profile.fights).toBe(3);
+		expect(shelf.profile.records.bestFight).toBe(900);
+	});
+
+	it("puts by a profile it can't read before writing over it, and won't write over it if it can't", () => {
+		const shelf = new Shelf();
+		tab(shelf).fight({ score: 100 });
+		const whole = shelf.getItem(PROFILE_KEY) as string;
+		const cut = whole.slice(0, -5);
+		shelf.kept.set(PROFILE_KEY, cut);
+
+		const { keeper, fight } = tab(shelf);
+		expect(keeper.unread).toBe(true);
+		expect(keeper.unreadText).toBe(cut);
+		// No room for a copy of it: it stays as it is, and the player is told the fight wasn't kept.
+		shelf.full = true;
+		fight({ score: 50 });
+		expect(keeper.saved).toBe(false);
+		expect(shelf.getItem(PROFILE_KEY)).toBe(cut);
+		shelf.full = false;
+		fight({ score: 60 });
+		expect(keeper.saved).toBe(true);
+		expect(shelf.getItem(UNREAD_KEY)).toBe(cut);
+		expect(keeper.unreadText).toBe(cut);
+		expect(shelf.profile.fights).toBe(2);
+
+		// Another one gone wrong later, with less in it, doesn't push out the first.
+		shelf.kept.set(PROFILE_KEY, "{");
+		tab(shelf).fight({ score: 70 });
+		expect(shelf.getItem(UNREAD_KEY)).toBe(cut);
+	});
+
+	it("two tabs open: what's done in each is kept, and nothing is counted twice", () => {
+		const shelf = new Shelf();
+		const one = tab(shelf);
+		const two = tab(shelf);
+		one.fight({ score: 500, bestCombo: 9, hits: 10 });
+		one.keeper.passTrial("P P P P");
+		two.fight({ score: 800, bestCombo: 4, hits: 7 }, false);
+		two.keeper.passTrial("K K");
+		one.fight({ score: 100, hits: 1 });
+		const p = shelf.profile;
+		expect([p.fights, p.wins]).toEqual([3, 2]);
+		expect(p.totals.hits).toBe(18);
+		expect(p.mastery.Kestrel).toBe(1400);
+		expect(p.records.bestFight).toBe(800);
+		expect(p.records.bestCombo).toBe(9);
+		expect(p.trials).toEqual(["P P P P", "K K"]);
+		expect(p.played).toEqual(["2026-12-14"]);
+	});
+
+	it("two tabs, and a save that failed in one of them: its fight goes in on top of the other's", () => {
+		const kept = new Map<string, string>();
+		const mine = new Shelf(kept);
+		const one = tab(mine);
+		const two = tab(new Shelf(kept));
+		mine.full = true;
+		one.fight({ score: 500, hits: 10 });
+		expect(one.keeper.saved).toBe(false);
+		two.fight({ score: 800, hits: 7 });
+		mine.full = false;
+		one.fight({ score: 100, hits: 1 });
+		expect(one.keeper.saved).toBe(true);
+		expect(mine.profile.fights).toBe(3);
+		expect(mine.profile.totals.hits).toBe(18);
+		expect(mine.profile.records.bestFight).toBe(800);
+	});
+
+	it("each visit goes on from the last: somewhere else, the next light, and as whoever they were", () => {
+		const shelf = new Shelf();
+		const first = tab(shelf);
+		expect(visitSeed(shelf.profile.last)).toBe(1);
+		expect([first.app.playerHero, first.app.foeHero, first.app.lightTurn, first.keeper.level]).toEqual([
+			0,
+			null,
+			0,
+			"normal",
+		]);
+		// As Vesper, against Basalt, on hard.
+		first.begin({ playerHero: 2, foeHero: 1, lightTurn: 1 }, "hard");
+		const second = tab(shelf);
+		expect([second.app.playerHero, second.app.foeHero, second.app.lightTurn, second.keeper.level]).toEqual([
+			2,
+			1,
+			1,
+			"hard",
+		]);
+		// (A fight whose hero and opponent the day, the ladder or survival gives is counted, but isn't their choice.)
+		second.begin({ kind: "daily", playerHero: 0, foeHero: null }, "easy");
+		second.begin({ mode: "cinematic", kind: "match", playerHero: 1, lightTurn: 2 }, "easy");
+		const third = tab(shelf);
+		expect([third.app.playerHero, third.app.foeHero, third.app.lightTurn, third.keeper.level]).toEqual([
+			2,
+			1,
+			2,
+			"hard",
+		]);
+		expect(shelf.profile.last.begun).toBe(3);
+		// (The next in the list, chosen as whoever that is.)
+		third.begin({ mode: "match", kind: "match", playerHero: 1, foeHero: null });
+		expect(tab(shelf).app.foeHero).toBe(null);
+		// One match a visit, the first round of it is fought in all eight places before any again.
+		const places = Array.from({ length: 8 }, (_, begun) => startFor(visitSeed({ ...shelf.profile.last, begun }) + 1));
+		expect(new Set(places).size).toBe(8);
+	});
+
+	it("a hero, a level or an opponent that isn't there any more is let go of", () => {
+		const shelf = new Shelf();
+		const p = blankProfile();
+		p.last = { begun: 2, lights: 9, hero: "Nobody", foe: "Kestrel", level: "brutal" };
+		shelf.setItem(PROFILE_KEY, JSON.stringify(p));
+		const { app, keeper } = tab(shelf);
+		expect([app.playerHero, app.foeHero, keeper.level]).toEqual([0, null, "normal"]);
+		// (And a profile from before any of this was kept.)
+		const { last: _, ...old } = p;
+		expect(readProfile(JSON.stringify(old)).last).toEqual(blankProfile().last);
+	});
+
+	it("a save code loaded takes the place of what was there, and is what the next fight is added to", () => {
+		const shelf = new Shelf();
+		const { keeper, fight } = tab(shelf);
+		fight({ score: 500 });
+		const other = blankProfile();
+		other.fights = 40;
+		keeper.replace(other);
+		fight({ score: 10 });
+		expect(shelf.profile.fights).toBe(41);
+		expect(shelf.profile.records.bestFight).toBe(10);
+	});
+});
+
 describe("challenges", () => {
 	it("give medals by tier, and read with their numbers", () => {
 		const walls = CHALLENGES.find((c) => c.id === "throughWalls");
 		const quick = CHALLENGES.find((c) => c.id === "quickKo");
 		if (!walls || !quick) throw new Error("missing");
-		expect([0, 1, 2, 3, 5, 9].map((v) => medalFor(walls, v))).toEqual([0, 1, 1, 2, 3, 3]);
+		expect([0, 1, 2, 3, 4, 9].map((v) => medalFor(walls, v))).toEqual([0, 1, 2, 2, 3, 3]);
 		expect([0, 70, 40, 25, 10].map((v) => medalFor(quick, v))).toEqual([0, 0, 1, 2, 3]);
-		expect(goalText(walls, 3)).toBe("Put them through 5 buildings in one round");
+		expect(goalText(walls, 3)).toBe("Put them through 4 buildings in one round");
 		for (const c of CHALLENGES) {
 			expect(c.goal.length).toBeGreaterThan(0);
 			expect(Number.isFinite(c.measure(round(), "normal"))).toBe(true);
@@ -350,6 +645,47 @@ describe("today's fight", () => {
 		const line = shareLine(a, "Kestrel", { score: 12345, won: true, seconds: 65, rank: "Menace" });
 		expect(line).toContain("12,345");
 		expect(line).toContain("1:05");
+	});
+
+	it("deals everyone out each week, and nobody twice running", () => {
+		const FIELD = 6;
+		// (Dealt from Monday 4 January 2027. A year from there.)
+		const year = recentDays("2028-01-09", 371).map(dailyFor);
+		expect(year[0]?.day).toBe("2027-01-04");
+		for (const [i, d] of year.entries()) {
+			expect(d.opponent.rival).toBeFalsy();
+			const before = year[i - 1];
+			if (!before) continue;
+			expect(d.opponent.id, `${d.day}, the opponent`).not.toBe(before.opponent.id);
+			expect(d.hero, `${d.day}, the hero`).not.toBe(before.hero);
+			expect(d.twist.id, `${d.day}, the twist`).not.toBe(before.twist.id);
+			expect(d.number).toBe(before.number + 1);
+		}
+		for (let w = 0; w + 7 <= year.length; w += 7)
+			expect(new Set(year.slice(w, w + 7).map((d) => d.opponent.id)).size).toBe(FIELD);
+		// (And not the same week over and over.)
+		const weeks = new Set<string>();
+		for (let w = 0; w + 7 <= year.length; w += 7)
+			weeks.add(
+				year
+					.slice(w, w + 7)
+					.map((d) => d.opponent.id)
+					.join(),
+			);
+		expect(weeks.size).toBeGreaterThan(45);
+	});
+
+	it("leaves the days already played as they were", () => {
+		const was = (day: string) => {
+			const d = dailyFor(day);
+			return `${d.hero} ${d.opponent.id} ${d.twist.id}`;
+		};
+		expect(["2026-12-01", "2026-12-14", "2026-12-22", "2027-01-03"].map(was)).toEqual([
+			"2 rampart shortFuse",
+			"0 magpie glassJaw",
+			"0 tinder glassJaw",
+			"1 clamp fullMeter",
+		]);
 	});
 });
 

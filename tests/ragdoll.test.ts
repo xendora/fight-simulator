@@ -1,8 +1,12 @@
 import { describe, expect, it } from "vitest";
+import { Clearance } from "../src/anim/clearance";
 import type { V } from "../src/anim/ik";
 import { POSES } from "../src/anim/poses";
-import { Ragdoll } from "../src/anim/ragdoll";
+import { limpFrame, Ragdoll } from "../src/anim/ragdoll";
 import { newJoints, solveSkeleton } from "../src/anim/skeleton";
+import { testArena } from "../src/content/arena";
+import { bodyScale, type FighterDef, heroes } from "../src/content/fighters";
+import { Rng } from "../src/sim/rng";
 
 /** A flat floor: anything below it is pushed straight up. */
 function floor(p: V, radius: number, out: V): boolean {
@@ -41,4 +45,46 @@ describe("a knocked-out body", () => {
 			expect(atRest).toBeLessThan(0.05);
 		});
 	}
+
+	it("lies still once it's down, on its face or its back", () => {
+		// Sixty knockouts on open ground, from all sides, drawn as the game draws them.
+		const rng = new Rng(4);
+		const from = [POSES.guard, POSES.hitHigh, POSES.hitBody, POSES.launched];
+		const rose: string[] = [];
+		for (let n = 0; n < 60; n++) {
+			const def = heroes()[n % heroes().length] as FighterDef;
+			const { bulk } = def.look;
+			const pose = from[n % from.length] as (typeof from)[number];
+			const place = { x: 0, y: 0.02, z: 0, yaw: rng.range(0, 6.28), scale: bodyScale(def) };
+			const joints = solveSkeleton(pose, bulk, newJoints());
+			const way = rng.range(0, 6.28);
+			const fast = rng.range(1, 9);
+			const power = rng.range(3, 7);
+			const [x, z] = [Math.sin(way), Math.cos(way)];
+			const body = new Ragdoll(
+				joints,
+				place,
+				bulk,
+				{ x: x * fast, y: rng.range(0, 8), z: z * fast },
+				{ x: x * power, y: 1.5, z: z * power },
+				def.gravity,
+			);
+			const guard = new Clearance(testArena());
+			const shift = { x: 0, y: 0, z: 0 };
+			let downAt = -1;
+			let low = Number.POSITIVE_INFINITY;
+			let up = 0;
+			for (let t = 0; t < 300; t++) {
+				limpFrame(body, 1 / 60, null, guard, bulk, place, joints, shift);
+				// (How high its hips or its chest are, whichever is higher.)
+				const high = place.y + Math.max(joints.pelvis.y, joints.chest.y) * place.scale;
+				if (downAt < 0 && high < 0.45) downAt = t;
+				if (downAt < 0 || t < downAt + 45) continue;
+				low = Math.min(low, high);
+				up = Math.max(up, high - low);
+			}
+			if (up > 0.1) rose.push(`${n}: ${(up * 100).toFixed(0)} cm`);
+		}
+		expect(rose.length, rose.join(", ")).toBeLessThanOrEqual(2);
+	});
 });

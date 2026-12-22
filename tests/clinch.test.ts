@@ -3,7 +3,7 @@ import { testArena } from "../src/content/arena";
 import { cityArena } from "../src/content/city";
 import { units } from "../src/content/damage";
 import { type FighterDef, heroes } from "../src/content/fighters";
-import { CLINCH, DRIVE, FINISHES } from "../src/content/grabs";
+import { CLINCH, DRIVE, FINISHES, GRAB } from "../src/content/grabs";
 import { MOVES } from "../src/content/moves";
 import { POUNCE } from "../src/content/power";
 import { KNOCKDOWN, lyingOpen, starterFor } from "../src/sim/combat";
@@ -770,24 +770,63 @@ describe("Wall Drive (Dodge while holding)", () => {
 		expect(props.health(car)).toBeLessThan(health);
 		expect(props.position(car).x).toBeGreaterThan(from.x + 0.02);
 	});
+});
 
-	it("can't be broken free of once it has started, as with a leg smash", async () => {
+describe("breaking free", () => {
+	const FINISHED_WITH = {
+		throw: Button.Punch,
+		takedown: Button.Kick,
+		hurl: Button.Grab,
+		"super hurl": Button.Jump,
+		headbutt: Button.Tear,
+		knees: Button.Clap,
+		drive: Button.Dodge,
+	};
+
+	/**
+	 * One grabs the other and presses `finish` so many ticks after the catch, and the one held presses Grab so many
+	 * ticks after it. Did they break free, and before anything had landed on them?
+	 */
+	async function held(by: 0 | 1, finish: number, finishAt: number, breakAt: number): Promise<boolean> {
 		const sim = await place([-0.6, 0], [0.6, 0]);
-		const [me, them] = sim.fighters;
-		let pressed = false;
-		const events = run(sim, 100, clinch(Button.Dodge), () => {
-			// (Basalt presses Grab early in being held, well inside the usual window.)
-			if (!pressed && them.action.kind === "held" && them.action.finish === "drive") {
-				pressed = true;
-				return makeInput(0, 0, Button.Grab);
+		const grabber = sim.fighters[by];
+		const other = sim.fighters[1 - by] as FighterState;
+		grabber.super = 1;
+		let caught = -1;
+		let struck = false;
+		let broke = false;
+		for (let t = 0; t < 60 && !broke; t++) {
+			const since = caught < 0 ? -1 : t - caught;
+			const grabs = t === 0 ? makeInput(0, 0, Button.Grab) : since === finishAt ? makeInput(0, 0, finish) : NEUTRAL;
+			const breaks = since === breakAt ? makeInput(0, 0, Button.Grab) : NEUTRAL;
+			sim.step(by === 0 ? [grabs, breaks] : [breaks, grabs]);
+			for (const e of sim.drainEvents()) {
+				if (e.type === "hit") struck = true;
+				if (e.type === "grabBreak") broke = true;
 			}
-			return NEUTRAL;
-		});
-		expect(pressed).toBe(true);
-		expect(them.action.frame).toBeGreaterThan(0);
-		expect(of(events, "grabBreak")).toEqual([]);
-		expect(of(events, "hit").map((h) => h.move)).toEqual(["drive"]);
-		void me;
+			if (caught < 0 && other.action.kind === "held") caught = t + 1;
+		}
+		expect(caught).toBeGreaterThan(0);
+		if (broke) expect(struck).toBe(false);
+		return broke;
+	}
+
+	it("works out of every finish till its first blow lands, or the time's up; the same whoever is holding whom", async () => {
+		const window = GRAB.catchStop + GRAB.breakWindow;
+		for (const [name, button] of Object.entries(FINISHED_WITH)) {
+			for (const finishAt of [0, 4, 8, 14]) {
+				// (A finish pressed in the catch's freeze starts as that ends.)
+				const starts = Math.max(finishAt, GRAB.catchStop);
+				// The first knee and the headbutt land before the time's up, if they're started soon enough.
+				const lands = name === "headbutt" || name === "knees" ? starts + FINISHES[name].impact : 99;
+				const till = Math.min(window, lands + 1);
+				for (let breakAt = 0; breakAt < window + 4; breakAt++) {
+					const what = `${name} pressed ${finishAt} ticks after the catch, Grab ${breakAt} after it`;
+					expect(await held(0, button, finishAt, breakAt), `${what} (player 1 holding)`).toBe(breakAt < till);
+					expect(await held(1, button, finishAt, breakAt), `${what} (player 2 holding)`).toBe(breakAt < till);
+				}
+			}
+		}
 	});
 });
 

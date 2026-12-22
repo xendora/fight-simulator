@@ -31,6 +31,7 @@ import { SIGN_GLOW, SIGNS, type SignDef } from "../content/signs";
 import { boardShiftNode, upperFloorMarks } from "./floorDamageNodes";
 import { look, muted } from "./look";
 import { ROOF, type RoofUniforms, roofNodes } from "./roofCover";
+import { signPlans } from "./signPlans";
 import { type SurfaceKind, surface } from "./surfaces";
 import { WEATHER } from "./weather";
 import { ROOMS, type RoomUniforms, roomNodes } from "./windowRooms";
@@ -1370,27 +1371,17 @@ export const SKIRTING = 0x5b4a3c;
 export const CEILING = 0xecebe4;
 export const SLAB = 0x8c8a85;
 
-/** Where a sign is on its wall: its bottom left corner (seen from outside), the way along it, out of it, and its size. */
-interface SignPlan {
-	corner: [number, number, number];
-	right: [number, number];
-	out: [number, number];
-	size: [number, number];
-	/** Its cell on the sheet every sign is painted on (u0, v0, u1, v1). */
-	cell: [number, number, number, number];
-}
-
-/** The sheet: every sign painted once, the board and its letters in its cell. Its alpha says which is which. */
+/** The sheet: every sign painted once, the board and its letters in its cell. Its alpha says which of them lights. */
 const SIGN_SHEET = { width: 2048, height: 1024, board: [1024, 112] as const, down: [128, 512] as const };
-/** Alpha on the sheet: the board, and its letters (which light). */
-const BOARD_ALPHA = 128;
+/** Alpha on the sheet, of what doesn't light: the board (or, on a lit box, the letters). What does is opaque. */
+const UNLIT = 0.5;
 
 let signSheet: { texture: THREE.CanvasTexture; cells: Map<string, [number, number, number, number]> } | null = null;
 
 /**
  * Every sign, painted once on one sheet (each board in a cell of its own, each sign down a front in a column), as
- * the look has them (muted in the gritty one). The letters are opaque and the board half so: that's how the shader
- * knows which lights.
+ * the look has them (muted in the gritty one). The letters are opaque and the board half so (the other way round on
+ * a lit box: `SignDef.box`): that's how the shader knows which lights.
  */
 function signs(): NonNullable<typeof signSheet> {
 	if (signSheet) return signSheet;
@@ -1406,53 +1397,64 @@ function signs(): NonNullable<typeof signSheet> {
 	let down = 0;
 	const fontOf = (sign: SignDef, size: number) =>
 		sign.serif ? `bold ${size}px Georgia, "Times New Roman", serif` : `900 ${size}px Impact, "Arial Black", sans-serif`;
+	g.textAlign = "center";
+	g.textBaseline = "middle";
+	g.lineWidth = 4;
+	/** One sign in the cell at (x, y), `w` by `h`: its board, then a frame `inset` from its edge and what `letter` draws, in its ink. */
+	const paint = (
+		key: string,
+		sign: SignDef,
+		[x, y, w, h]: [number, number, number, number],
+		inset: number,
+		letter: () => void,
+	) => {
+		const inked = () => {
+			g.strokeRect(x + inset, y + inset, w - 2 * inset, h - 2 * inset);
+			letter();
+		};
+		g.globalAlpha = sign.box ? 1 : UNLIT;
+		g.fillStyle = tint(sign.board);
+		g.fillRect(x + 2, y + 2, w - 4, h - 4);
+		g.globalAlpha = 1;
+		g.fillStyle = tint(sign.ink);
+		g.strokeStyle = tint(sign.ink);
+		inked();
+		if (sign.box) {
+			// (Dark letters on a board that lights: they're the part that doesn't.)
+			g.globalCompositeOperation = "destination-out";
+			g.globalAlpha = 1 - UNLIT;
+			inked();
+			g.globalCompositeOperation = "source-over";
+			g.globalAlpha = 1;
+		}
+		cells.set(key, [
+			x / SIGN_SHEET.width,
+			1 - (y + h) / SIGN_SHEET.height,
+			(x + w) / SIGN_SHEET.width,
+			1 - y / SIGN_SHEET.height,
+		]);
+	};
 	for (const [name, sign] of Object.entries(SIGNS)) {
-		// The board: its paint (half opaque), a frame of its letters' colour, and the words (opaque).
 		const x = (board % 2) * bw;
 		const y = Math.floor(board / 2) * bh;
 		board++;
-		g.globalAlpha = BOARD_ALPHA / 255;
-		g.fillStyle = tint(sign.board);
-		g.fillRect(x + 2, y + 2, bw - 4, bh - 4);
-		g.globalAlpha = 1;
-		g.strokeStyle = tint(sign.ink);
-		g.lineWidth = 4;
-		g.strokeRect(x + 7, y + 7, bw - 14, bh - 14);
-		g.fillStyle = tint(sign.ink);
-		g.textAlign = "center";
-		g.textBaseline = "middle";
 		let size = bh * 0.8;
 		g.font = fontOf(sign, size);
 		const fit = (bw * 0.9) / g.measureText(sign.text).width;
 		if (fit < 1) size *= fit;
 		g.font = fontOf(sign, size);
-		g.fillText(sign.text, x + bw / 2, y + bh * 0.53);
-		cells.set(name, [
-			x / SIGN_SHEET.width,
-			1 - (y + bh) / SIGN_SHEET.height,
-			(x + bw) / SIGN_SHEET.width,
-			1 - y / SIGN_SHEET.height,
-		]);
+		paint(name, sign, [x, y, bw, bh], 7, () => g.fillText(sign.text, x + bw / 2, y + bh * 0.53));
 		if (!sign.down) continue;
 		// Down the front: the letters one over another, on a board of its own.
 		const dx = SIGN_SHEET.width - (down + 1) * dw;
 		const dy = SIGN_SHEET.height - dh;
 		down++;
-		g.globalAlpha = BOARD_ALPHA / 255;
-		g.fillStyle = tint(sign.board);
-		g.fillRect(dx + 2, dy + 2, dw - 4, dh - 4);
-		g.globalAlpha = 1;
-		g.strokeRect(dx + 8, dy + 8, dw - 16, dh - 16);
 		const letters = sign.down.split("");
 		const step = (dh - 24) / letters.length;
 		g.font = fontOf(sign, Math.floor(Math.min(step * 0.82, dw * 0.7)));
-		for (const [i, ch] of letters.entries()) g.fillText(ch, dx + dw / 2, dy + 12 + step * (i + 0.55));
-		cells.set(`${name}:down`, [
-			dx / SIGN_SHEET.width,
-			1 - (dy + dh) / SIGN_SHEET.height,
-			(dx + dw) / SIGN_SHEET.width,
-			1 - dy / SIGN_SHEET.height,
-		]);
+		paint(`${name}:down`, sign, [dx, dy, dw, dh], 8, () => {
+			for (const [i, ch] of letters.entries()) g.fillText(ch, dx + dw / 2, dy + 12 + step * (i + 0.55));
+		});
 	}
 	const texture = new THREE.CanvasTexture(canvas);
 	texture.colorSpace = THREE.SRGBColorSpace;
@@ -1462,58 +1464,13 @@ function signs(): NonNullable<typeof signSheet> {
 }
 
 /**
- * Where a building's signs go: over its door, on the wall it's in (the one looking toward the middle of the block:
- * see `building`), and if it's tall enough one down that wall's far end, over the ground floor.
- */
-export function signsOf(structure: StructureDef): SignPlan[] {
-	const sign = SIGNS[structure.name];
-	if (!sign) return [];
-	const { center: c, size, height } = structure;
-	const onSide = Math.abs(c.x) > Math.abs(c.z);
-	const toward = onSide ? (c.x > 0 ? -1 : 1) : c.z > 0 ? -1 : 1;
-	const out: [number, number] = onSide ? [toward, 0] : [0, toward];
-	// (Seen from outside, along the wall to the right.)
-	const right: [number, number] = [out[1], -out[0]];
-	const wide = onSide ? size.z : size.x;
-	const face = onSide ? c.x + toward * (size.x / 2) : c.z + toward * (size.z / 2);
-	const { cells } = signs();
-	const plans: SignPlan[] = [];
-	const at = (along: number, y: number): [number, number, number] =>
-		onSide ? [face, y, (onSide ? c.z : c.x) + along * right[1]] : [c.x + along * right[0], y, face];
-	const width = Math.min(wide - 0.8, Math.max(2.2, 0.36 * sign.text.length + 1));
-	const high = Math.min(0.62, Math.max(0.45, height * 0.12));
-	const bottom = Math.min(2.25, height - high - 0.25);
-	plans.push({
-		corner: at(-width / 2, bottom),
-		right,
-		out,
-		size: [width, high],
-		cell: cells.get(structure.name) as [number, number, number, number],
-	});
-	const down = sign.down;
-	const room = height - 0.6 - (bottom + high + 0.5);
-	if (down && room >= 1.2) {
-		const tall = Math.min(room, 0.55 * down.length + 0.3);
-		const w = tall / 4;
-		plans.push({
-			corner: at(wide / 2 - 0.45 - w, bottom + high + 0.5),
-			right,
-			out,
-			size: [w, tall],
-			cell: cells.get(`${structure.name}:down`) as [number, number, number, number],
-		});
-	}
-	return plans;
-}
-
-/**
- * A building's signs, as nodes: where on its walls a sign is (`mask`), and where its letters are (`lit`), and the
- * colour there. Per building in uniforms (two signs at the most; one it hasn't is nowhere), so every building's
- * walls stay one program.
+ * A building's signs, as nodes: how far a point is on a sign (`mask`: 0 or 1, and between the two along its edge) and
+ * on what lights of it (`lit`), and the colour there. Per building in uniforms (two signs at the most; one it hasn't
+ * is nowhere), so every building's walls stay one program. Where each goes is `signPlans`.
  */
 function signNodes(structure: StructureDef, face: THREE.Node<"vec3">) {
-	const plans = signsOf(structure);
-	const { texture: sheet } = signs();
+	const plans = signPlans(structure);
+	const { texture: sheet, cells } = signs();
 	let mask: THREE.Node<"float"> = float(0);
 	let lit: THREE.Node<"float"> = float(0);
 	let colour: THREE.Node<"vec3"> = vec3(0, 0, 0);
@@ -1523,7 +1480,7 @@ function signNodes(structure: StructureDef, face: THREE.Node<"vec3">) {
 		const right = uniform(new THREE.Vector2(...(plan?.right ?? [1, 0])));
 		const out = uniform(new THREE.Vector2(...(plan?.out ?? [0, 1])));
 		const size = uniform(new THREE.Vector2(...(plan?.size ?? [1, 1])));
-		const cell = uniform(new THREE.Vector4(...(plan?.cell ?? [0, 0, 0, 0])));
+		const cell = uniform(new THREE.Vector4(...((plan && cells.get(plan.key)) ?? [0, 0, 0, 0])));
 		const rel = positionWorld.sub(corner);
 		const u = rel.x.mul(right.x).add(rel.z.mul(right.y)).div(size.x);
 		const v = rel.y.div(size.y);
@@ -1531,30 +1488,40 @@ function signNodes(structure: StructureDef, face: THREE.Node<"vec3">) {
 		const depth = abs(rel.x.mul(out.x).add(rel.z.mul(out.y)));
 		const looking = step(0.9, face.x.mul(out.x).add(face.z.mul(out.y)));
 		const on = step(0, u).mul(step(u, 1)).mul(step(0, v)).mul(step(v, 1)).mul(step(depth, 0.03)).mul(looking);
-		// (Read off the sheet only where there's a sign: almost all of a wall has none, and the reading is what costs.)
+		// (Read off the sheet only where there's a sign: almost all of a wall has none, and the reading is what costs.
+		// Its slopes are taken outside that, so from far off it's read as small as it's drawn: read at its full size,
+		// a sign's frame broke up into dots.)
 		const t = Fn(() => {
 			const read = vec4(0, 0, 0, 0).toVar();
+			const at = vec2(mix(cell.x, cell.z, u), mix(cell.y, cell.w, v)).toVar();
+			const gx = dFdx(at).toVar();
+			const gy = dFdy(at).toVar();
 			If(on.greaterThan(0.5), () => {
-				read.assign(texture(sheet, vec2(mix(cell.x, cell.z, u), mix(cell.y, cell.w, v))).level(float(0)));
+				read.assign(texture(sheet, at).grad(gx, gy));
 			});
 			return read;
 		})();
-		const here = on.mul(step(0.25, t.a));
+		const here = on.mul(clamp(t.a.div(UNLIT), 0, 1));
 		colour = mix(colour, t.rgb, here);
 		mask = max(mask, here);
-		lit = max(lit, on.mul(step(0.75, t.a)));
+		lit = max(lit, on.mul(clamp(t.a.sub(UNLIT).div(1 - UNLIT), 0, 1)));
 	}
 	// (Lit a little by day; as the lamps are by night.)
 	const glow = WEATHER.lamps.mul(SIGN_GLOW.night - SIGN_GLOW.day).add(SIGN_GLOW.day);
-	return { mask, lit, colour, glow };
+	return { mask, lit, colour, glow, bare: float(1).sub(mask) };
 }
 
-/** Paint a building's signs over what a material draws there, their letters lit. */
+/**
+ * Paint a building's signs over what a material draws there, their letters lit. A sign is a board: nothing of the
+ * wall behind it shows, not its light (a lit room's) nor, in the gritty look, its relief (which goes by `bare` in
+ * `facade`: how far a point isn't on a sign).
+ */
 function signed(m: THREE.MeshStandardNodeMaterial, sign: ReturnType<typeof signNodes>, rough: number): void {
 	const col = m.colorNode as THREE.Node<"vec3"> | null;
 	if (col) m.colorNode = mix(col, sign.colour, sign.mask);
 	const glow = sign.colour.mul(sign.lit).mul(sign.glow);
-	m.emissiveNode = m.emissiveNode ? (m.emissiveNode as THREE.Node<"vec3">).add(glow) : glow;
+	const light = m.emissiveNode as THREE.Node<"vec3"> | null;
+	m.emissiveNode = light ? light.mul(sign.bare).add(glow) : glow;
 	const r = m.roughnessNode as THREE.Node<"float"> | null;
 	if (r) m.roughnessNode = mix(r, float(rough), sign.mask);
 }
@@ -1926,7 +1893,8 @@ export function facade(structure: StructureDef): Facade {
 		roofed,
 	);
 	solid.emissiveNode = lamp.mul(roomLight);
-	solid.normalNode = bend(mix(wallSlope.add(fineSlope), roofSlope, onTop));
+	const sign = signNodes(structure, face);
+	solid.normalNode = bend(mix(wallSlope.add(fineSlope), roofSlope, onTop).mul(sign.bare));
 	solid.roughnessNode = mix(mix(flatRough, wallRough, upright), mix(roofTop.w, wallRough, upright), roofed);
 
 	// The window's relief, sampled as its colours are: its slope, roughness, and where its glass can be seen through.
@@ -1970,9 +1938,8 @@ export function facade(structure: StructureDef): Facade {
 	windows.emissiveNode = lamp.mul(roomLight).add(behind);
 	const paneSlope = paneRelief.xy.mul(2).sub(1).mul(reliefStrength).mul(upright);
 	// (The glass is smooth: the fine surface only shows round it.)
-	windows.normalNode = bend(mix(wallSlope.add(fineSlope), paneSlope, pane.a.mul(upright)));
+	windows.normalNode = bend(mix(wallSlope.add(fineSlope), paneSlope, pane.a.mul(upright)).mul(sign.bare));
 	windows.roughnessNode = mix(mix(flatRough, wallRough, upright), paneRelief.z, inPane).clamp(0.03, 1);
-	const sign = signNodes(structure, face);
 	signed(solid, sign, 0.55);
 	signed(windows, sign, 0.55);
 	return { solid, windows };

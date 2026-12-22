@@ -15,6 +15,8 @@ import type { RoundStats } from "./tally";
 
 export const PROFILE_KEY = "fight.profile";
 export const PROFILE_VERSION = 1;
+/** Where a kept profile that couldn't be read is put by, as it was, before a new one is written over it. */
+export const UNREAD_KEY = "fight.profile.unread";
 
 /** The few calls of `localStorage` used, so tests can hand in their own. */
 export interface Store {
@@ -81,8 +83,22 @@ export interface DayResult {
 	tries: number;
 }
 
+/**
+ * Where the player left off, so that the next visit starts somewhere new, and as whoever they last were: how many
+ * fights they've begun (of any kind), how many have taken a turn of the lights, and what they last chose for a match
+ * (the heroes by name, "" being nobody yet; for the opponent, the next in the list).
+ */
+export interface LeftOff {
+	begun: number;
+	lights: number;
+	hero: string;
+	foe: string;
+	level: string;
+}
+
 export interface Profile {
 	v: number;
+	last: LeftOff;
 	/** Fights against the AI (a match, today's fight, a ladder rung), and won. */
 	fights: number;
 	wins: number;
@@ -121,6 +137,7 @@ export interface Profile {
 export function blankProfile(): Profile {
 	return {
 		v: PROFILE_VERSION,
+		last: { begun: 0, lights: 0, hero: "", foe: "", level: "" },
 		fights: 0,
 		wins: 0,
 		byHero: {},
@@ -179,6 +196,15 @@ function overlay<T>(base: T, raw: unknown): T {
 	return out as T;
 }
 
+/** Is there anything in what was stored to read a profile from? (Cut short, or not a profile at all, there isn't.) */
+export function canRead(text: string): boolean {
+	try {
+		return isObj(JSON.parse(text));
+	} catch {
+		return false;
+	}
+}
+
 /** A profile from whatever was stored (anything missing or malformed comes back as new). */
 export function readProfile(text: string | null): Profile {
 	if (!text) return blankProfile();
@@ -198,7 +224,23 @@ export function loadProfile(store: Store | null): Profile {
 	return readProfile(readSetting(store, PROFILE_KEY));
 }
 
+/**
+ * The seed a visit starts from: the first is 1, and every fight begun since moves it on. (Five at a time: a match's
+ * rounds have the seeds after it, so nothing comes round again next visit, and eight visits start in the eight places
+ * a round can: see `startFor`. By the fights and not the clock: only the keeper reads the date.)
+ */
+export const visitSeed = (last: Readonly<LeftOff>): number => 1 + 5 * Math.max(0, Math.floor(last.begun));
+
+/**
+ * Keep the profile: true if it was. One already there that can't be read is put by first (somebody may yet mend it):
+ * if there's no room even for that, nothing is written over it. (Of two, the longer is kept: there's more in it.)
+ */
 export function saveProfile(store: Store | null, p: Profile): boolean {
+	const was = readSetting(store, PROFILE_KEY);
+	if (was && !canRead(was)) {
+		const kept = readSetting(store, UNREAD_KEY);
+		if ((kept === null || kept.length < was.length) && !writeSetting(store, UNREAD_KEY, was)) return false;
+	}
 	return writeSetting(store, PROFILE_KEY, JSON.stringify(p));
 }
 

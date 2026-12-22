@@ -173,6 +173,8 @@ export interface DevSettings {
 	 * look's speed lines and inverted frame. Off for anyone they're a danger or a bother to.
 	 */
 	flashes: boolean;
+	/** How much blows shake the camera, 0 (they leave it alone) to 1 (Options' slider). */
+	shake: number;
 	/** The light plain matches and cinematic mode are fought in: changing from match to match, or one (see content/lights.ts). */
 	light: LightChoice;
 	/** How the game looks (see render/look.ts): fixed for the page, changed by reloading it. */
@@ -196,6 +198,8 @@ export interface FrameTimes {
 const INTRO_TICKS = Math.round((MATCH.announce + MATCH.ready) * 60);
 /** Seconds after a knockout before the next fight starts. */
 const KO_RESTART = 3.5;
+/** Frames that can fail, one after another, before the game stops and says so (see `App.live`). */
+const FRAMES_FAILED = 3;
 
 /**
  * Glue between the pieces: feeds input to the simulation at a fixed 60 ticks
@@ -222,14 +226,15 @@ export class App {
 		look: look().name,
 		brickwork: false,
 		flashes: true,
+		shake: 1,
 		light: "changes",
 	};
 	mode: Mode = "attract";
 	/** The light every fight is seen in, outside a movie, whatever it is (from the address, `?light=`; null: as each fight has it). */
 	light: LightName | null = null;
-	/** This plain match's light (or cinematic mode's), and how many such matches there have been (see `nextLight`). */
+	/** This plain match's light (or cinematic mode's), and how many such matches there have been, in this visit and those before it (see `nextLight`). */
 	private matchLight: LightName | null = null;
-	private matches = 0;
+	lightTurn = 0;
 	/** The match being played (match mode only). */
 	match: Match | null = null;
 	/** Which hero the player plays in a match (index into the heroes), the AI taking the other. */
@@ -274,6 +279,12 @@ export class App {
 	readonly eventListeners: ((events: readonly SimEvent[], app: App) => void)[] = [];
 	/** Called after a restart with the new simulation. */
 	readonly restartListeners: ((sim: Sim) => void)[] = [];
+	/** Called as a fight is begun (a match of any kind, or a cinematic one), before its first round is built. */
+	readonly beginListeners: ((app: App) => void)[] = [];
+	/** Called when a fight couldn't be started, and the title's is up in its place. */
+	onNoStart: (() => void) | null = null;
+	/** Called when the game can't go on: frame after frame has failed, or not even the title's fight would start. */
+	onStopped: (() => void) | null = null;
 	/** The round being fought, as it was built: enough to build it again on the side (see `buildRound`). */
 	roundStart: RoundStart;
 	/**
@@ -298,7 +309,9 @@ export class App {
 	/** How hot the fight is, which how much its blows do to the street (and how heavy they sound) grows with (see heat.ts). */
 	readonly heat = new Heat();
 	private restartIn = -1;
-	/** Cinematic matches shown on this page (each the next pair of heroes: see `lineup`). */
+	/** How badly frames have been failing just lately (see `live`). */
+	private failing = 0;
+	/** Which cinematic match this is (each the next pair of heroes: see `lineup`), going on from the visit before. */
 	private shows = -1;
 
 	private constructor(
@@ -320,20 +333,28 @@ export class App {
 		view.setSim(sim);
 	}
 
-	/** @param brickwork brick walls laid brick by brick, for every fight on this page */
-	static async create(view: GameView, seed = 1, brickwork = false): Promise<App> {
+	/**
+	 * @param brickwork brick walls laid brick by brick, for every fight on this page
+	 * @param begun how many fights the player has begun before this visit: the title's first (and the first cinematic
+	 * match) goes on from there, with the next two heroes and somewhere else
+	 */
+	static async create(view: GameView, seed = 1, brickwork = false, begun = 0): Promise<App> {
 		const defs = heroes();
+		const pairs = everyPair(defs.length);
+		const [i, j] = pairs[begun % pairs.length] as [number, number];
 		const start: RoundStart = {
 			seed,
-			fighters: [defs[0], defs[1]],
+			fighters: [defs[i] ?? defs[0], defs[j] ?? defs[1]],
 			rules: {},
-			start: 0,
+			start: begun > 0 ? startFor(seed) : 0,
 			brickwork,
 			scene: null,
 			health: null,
 			round: 1,
 		};
-		return new App(view, await buildRound(start), start, defs, seed);
+		const app = new App(view, await buildRound(start), start, defs, seed);
+		app.shows = begun - 1;
+		return app;
 	}
 
 	/** The hero at this place in the list (the first, for one that isn't there: a choice kept from a page with more). */
@@ -388,7 +409,7 @@ export class App {
 		const s = this.settings.light;
 		if (s === "afternoon") return null;
 		if (s !== "changes") return s;
-		return MATCH_LIGHTS[this.matches++ % MATCH_LIGHTS.length] ?? null;
+		return MATCH_LIGHTS[this.lightTurn++ % MATCH_LIGHTS.length] ?? null;
 	}
 
 	/** How good the AI opponent is: a named opponent's own level, or the chosen difficulty. */
@@ -411,6 +432,7 @@ export class App {
 		this.settings.difficulty = difficulty;
 		this.matchLight = this.nextLight();
 		this.match = new Match();
+		this.begin();
 		await this.restart(this.seed + 1);
 	}
 
@@ -422,6 +444,7 @@ export class App {
 		this.twist = daily.twist;
 		this.settings.difficulty = daily.opponent.rating;
 		this.match = new Match(1);
+		this.begin();
 		await this.restart(daily.seed);
 	}
 
@@ -457,6 +480,7 @@ export class App {
 		this.foe = foe;
 		this.settings.difficulty = foe.rating;
 		this.match = new Match(foe.rounds);
+		this.begin();
 		await this.restart(LADDER_SEED + run.rung * 97);
 	}
 
@@ -482,6 +506,7 @@ export class App {
 		this.foe = run.wave.opponent;
 		this.settings.difficulty = run.wave.opponent.rating;
 		this.match = new Match(1);
+		this.begin();
 		await this.restart(SURVIVAL_SEED + run.wave.n * 131);
 	}
 
@@ -545,6 +570,11 @@ export class App {
 		this.settings.paused = false;
 	}
 
+	/** A fight is begun: whoever keeps count is told. */
+	private begin(): void {
+		for (const l of this.beginListeners) l(this);
+	}
+
 	/** Forget whatever the last match was for. */
 	private leaveMatch(): void {
 		this.movie = null;
@@ -572,6 +602,7 @@ export class App {
 		this.settings.refillHealth = false;
 		this.settings.paused = false;
 		this.match = new Match();
+		this.begin();
 		await this.restart(this.seed + 1);
 	}
 
@@ -604,19 +635,49 @@ export class App {
 		await this.restart(this.seed);
 	}
 
-	/** Back to the title screen, with the AI fighting itself behind it. */
-	async toTitle(seed = this.seed + 7): Promise<void> {
+	/** Back to the title screen, with the AI fighting itself behind it (true once it is). */
+	async toTitle(seed = this.seed + 7): Promise<boolean> {
 		this.leaveMatch();
 		this.mode = "attract";
 		this.settings.opponent = "ai";
 		this.settings.watch = false;
 		this.settings.refillHealth = false;
 		this.settings.paused = false;
-		await this.restart(seed);
+		return this.restart(seed);
 	}
 
 	start(): void {
-		this.view.renderer.setAnimationLoop(this.frame);
+		this.view.renderer.setAnimationLoop(this.live);
+	}
+
+	/** Nothing more is drawn or played: the game can't go on. */
+	halt(): void {
+		this.view.renderer.setAnimationLoop(null);
+		this.settings.paused = true;
+	}
+
+	/**
+	 * A frame as the browser runs it. One that fails is let go, since the next may well be fine; three running and
+	 * it isn't coming back, so everything stops and the player is told. (Three with hardly a good one among them, to
+	 * be exact: a fault in the fight itself shows only on frames with a tick in them, which on a fast screen is every
+	 * second or third.)
+	 */
+	private readonly live = (now: number) => {
+		try {
+			this.frame(now);
+			this.failing = Math.max(0, this.failing - 0.25);
+		} catch (e) {
+			console.error(e);
+			if (++this.failing < FRAMES_FAILED) return;
+			this.halt();
+			this.onStopped?.();
+		}
+	};
+
+	/** Is somebody at the controls: a fight of their own that isn't over (not one between two of the AI, nor a movie)? */
+	get played(): boolean {
+		const theirs = this.mode === "match" || this.mode === "training" || this.mode === "trial" || this.mode === "lesson";
+		return theirs && !this.settings.watch && this.match?.phase !== "matchOver";
 	}
 
 	/** Advance one tick while paused. */
@@ -624,7 +685,26 @@ export class App {
 		this.pendingSteps++;
 	}
 
-	async restart(seed = this.seed): Promise<void> {
+	/**
+	 * Build a round and start it: true once it's on. If it can't be, the title comes back up in its place and says so
+	 * (every way into a fight comes through here, and none of them waits to hear); and if the title's own fight won't
+	 * start either, there's nothing to go back to, and the game stops.
+	 */
+	async restart(seed = this.seed): Promise<boolean> {
+		try {
+			await this.build(seed);
+			return true;
+		} catch (e) {
+			console.error(e);
+		}
+		if (this.mode === "attract") {
+			this.halt();
+			this.onStopped?.();
+		} else if (await this.toTitle()) this.onNoStart?.();
+		return false;
+	}
+
+	private async build(seed: number): Promise<void> {
 		this.busy = true;
 		try {
 			this.seed = seed;
@@ -752,8 +832,7 @@ export class App {
 	 */
 	async replayFromStart(): Promise<void> {
 		const recording = { log: this.sim.inputLog.slice(), hash: this.sim.hash(), endTick: this.sim.tick };
-		await this.restart(this.seed);
-		if (recording.endTick === 0) return;
+		if (!(await this.restart(this.seed)) || recording.endTick === 0) return;
 		this.replay = recording;
 		this.replayState = "running";
 	}
@@ -783,7 +862,9 @@ export class App {
 		this.slow.advance(dt);
 
 		let simMs = 0;
-		if (ticks > 0) {
+		// (With a menu up the devices are read whether the fight runs or not: what's pressed there must go by, not
+		// come out as moves once it's gone. See `HumanController.inMenu`.)
+		if (ticks > 0 || this.human.inMenu) {
 			// One device sample per frame, reused for every tick in it.
 			const human = this.human.read(this.view.fightCamera.yaw);
 			// (But a key only tapped is a press for the first of them, not a hold through them all.)
@@ -809,7 +890,7 @@ export class App {
 		);
 		if (this.movie && !this.settings.paused) this.movieFrame(dt);
 		this.slow.watch(events);
-		this.tally.watch(events, this.sim.tick, this.sim.fighters[1]?.pos);
+		this.tally.watch(events, this.sim.tick);
 		if (this.survival && this.kind === "survival")
 			for (const e of events) if (e.type === "shade" && e.how === "hit") this.survival.felled++;
 		this.roundEvents(events);
@@ -831,6 +912,7 @@ export class App {
 		// side-on, with both framed, if that's what the player has asked for their own fights.
 		this.view.fightCamera.chase = this.mode === "attract" || this.settings.camera === "chase";
 		this.view.flashes = this.settings.flashes;
+		this.view.shake = this.settings.shake;
 		this.view.heat = this.heat.level;
 		this.view.render(this.sim, alpha, gameDt, dt, this.settings.showPhysics, this.settings.showHitboxes);
 		const renderMs = performance.now() - r0;

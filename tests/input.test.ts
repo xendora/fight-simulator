@@ -1,5 +1,11 @@
-import { describe, expect, it } from "vitest";
+import { readdirSync, readFileSync } from "node:fs";
+import { join } from "node:path";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { heroes } from "../src/content/fighters";
+import { LESSONS } from "../src/content/lessons";
+import { HumanController } from "../src/input/humanController";
 import {
+	ACTIONS,
 	DEFAULT_KEYS,
 	KEYS,
 	type KeyBindings,
@@ -13,6 +19,8 @@ import {
 	resetKeys,
 } from "../src/input/keyboard";
 import { Button } from "../src/sim/input";
+import { moveListHtml } from "../src/ui/hud";
+import { controls } from "../src/ui/menu";
 
 /** A stand-in for the window: only what the keyboard listens to. */
 function keys() {
@@ -61,6 +69,130 @@ describe("the keyboard, sampled once a frame", () => {
 	});
 });
 
+describe("the menus and the fight, and which of them a press is for", () => {
+	afterEach(() => {
+		vi.unstubAllGlobals();
+	});
+
+	/** Both devices, as the game reads them: once a frame, whether the fight is running or a menu is up. */
+	function player() {
+		const target = new EventTarget();
+		const pads: (Gamepad | null)[] = [null, null];
+		vi.stubGlobal("navigator", { getGamepads: () => pads });
+		const human = new HumanController(target as unknown as Window);
+		const send = (type: "keydown" | "keyup", code: string) =>
+			target.dispatchEvent(Object.assign(new Event(type), { code, repeat: false }));
+		return {
+			human,
+			down: (code: string) => send("keydown", code),
+			up: (code: string) => send("keyup", code),
+			tap(code: string) {
+				send("keydown", code);
+				send("keyup", code);
+			},
+			/** A gamepad (standard layout), with these of its buttons down; `null`, it's gone. */
+			pad(down: readonly number[] | null, index = 0, x = 0) {
+				const buttons = Array.from({ length: 17 }, (_, i) => ({ pressed: down?.includes(i) ?? false }));
+				pads[index] = down && ({ index, connected: true, axes: [x, 0], buttons } as unknown as Gamepad);
+			},
+			frame: () => human.read(0),
+		};
+	}
+
+	it("a key tapped in a menu is no move once it closes, whichever it was", () => {
+		const p = player();
+		p.human.inMenu = true;
+		p.frame();
+		for (const code of Object.values(KEYS.buttons).flat()) {
+			p.tap(code);
+			expect(p.frame().buttons, code).toBe(0);
+		}
+		// (The last of them on the very frame it closes, too: the press that closed it.)
+		p.tap("KeyJ");
+		p.human.inMenu = false;
+		for (let i = 0; i < 5; i++) {
+			const read = p.frame();
+			expect(read.buttons).toBe(0);
+			expect(p.human.held(read).buttons).toBe(0);
+		}
+		// And the first press after it is one.
+		p.tap("KeyK");
+		expect(p.frame().buttons).toBe(Button.Kick);
+	});
+
+	it("pressed in a menu and held on, a key does nothing till it's let go of and pressed again", () => {
+		const p = player();
+		p.human.inMenu = true;
+		p.frame();
+		p.down("KeyJ");
+		p.frame();
+		p.human.inMenu = false;
+		for (let i = 0; i < 40; i++) expect(p.frame().buttons).toBe(0);
+		p.up("KeyJ");
+		expect(p.frame().buttons).toBe(0);
+		p.down("KeyJ");
+		expect(p.frame().buttons).toBe(Button.Punch);
+	});
+
+	it("what was held before a pause, a guard or a direction, is still held after it", () => {
+		const p = player();
+		p.down("KeyL");
+		p.down("KeyD");
+		expect(p.frame().buttons).toBe(Button.Block);
+		p.human.inMenu = true;
+		expect(p.frame().buttons).toBe(0);
+		p.human.inMenu = false;
+		const after = p.frame();
+		expect(after.buttons).toBe(Button.Block);
+		expect(Math.hypot(after.moveX, after.moveZ)).toBeCloseTo(1);
+		// (Let go of while it was up, it isn't.)
+		p.human.inMenu = true;
+		p.up("KeyL");
+		p.frame();
+		p.human.inMenu = false;
+		expect(p.frame().buttons).toBe(0);
+	});
+
+	it("the gamepad's the same: B goes back from a menu, and grabs nobody", () => {
+		const p = player();
+		p.pad([]);
+		p.frame();
+		p.human.inMenu = true;
+		p.pad([1]);
+		// (Closed by it before it was read this frame.)
+		p.human.inMenu = false;
+		for (let i = 0; i < 10; i++) expect(p.frame().buttons).toBe(0);
+		p.pad([]);
+		p.frame();
+		p.pad([1]);
+		expect(p.frame().buttons).toBe(Button.Grab);
+	});
+
+	it("knows which gamepad is being played with, or that it's the keyboard, and says when a button of one goes down", () => {
+		const p = player();
+		const press = vi.fn();
+		p.human.onPadPress = press;
+		p.frame();
+		expect(p.human.onPad).toBe(-1);
+		// (There, and nothing done with it: the keyboard's still what's being played with.)
+		p.pad([], 1);
+		p.frame();
+		expect(p.human.onPad).toBe(-1);
+		p.pad([0], 1);
+		p.frame();
+		p.frame();
+		expect(p.human.onPad).toBe(1);
+		expect(press).toHaveBeenCalledTimes(1);
+		p.pad([], 1, 0.9);
+		p.frame();
+		expect(press).toHaveBeenCalledTimes(1);
+		p.tap("KeyJ");
+		p.pad([], 1);
+		p.frame();
+		expect(p.human.onPad).toBe(-1);
+	});
+});
+
 describe("changing the keys", () => {
 	/** A table of keys of the test's own, the usual ones to start with. */
 	const fresh = (): KeyBindings => structuredClone(DEFAULT_KEYS);
@@ -105,6 +237,35 @@ describe("changing the keys", () => {
 		expect(keysOf("→P P P K", keys)).toBe("→↑ ↑ ↑ ;");
 		resetKeys(keys);
 		expect(keyFor("Punch", keys)).toBe("J");
+	});
+
+	it("no key is written into anything by hand: with every one changed, none of the usual ones is named", () => {
+		// The usual keys, wherever they stand by themselves (with the "W A S D" that move, since "A" is a word too).
+		const usual = /(?<![\w'’.])(J|K|I|L|U|N|Space|Shift|W A S D)(?![\w'’])/g;
+		const words = (html: string) => html.replace(/<[^>]*>/g, " ");
+		const named = (html: string) => words(html).match(usual) ?? [];
+		const lists = () => heroes().map((h) => moveListHtml(h));
+		// (As they usually are, all of them are there to be found.)
+		expect(new Set(lists().flatMap(named)).size).toBe(9);
+		try {
+			for (const [i, { action }] of ACTIONS.entries()) rebind(action, i < 10 ? `Numpad${i}` : `F${i}`);
+			for (const list of lists()) {
+				expect(named(list)).toEqual([]);
+				for (const { action } of ACTIONS) expect(words(list)).toContain(keyFor(action));
+			}
+			for (const row of controls()) expect(row.flatMap(named), row[0]).toEqual([]);
+			for (const lesson of LESSONS) expect(named(lesson.say), lesson.title).toEqual([]);
+		} finally {
+			resetKeys();
+		}
+		// Nor in what's written out as it's drawn (Esc and M are always themselves; the menus have keys of their own).
+		const src = join(import.meta.dirname, "../src");
+		const files = readdirSync(src, { recursive: true, encoding: "utf8" }).filter((f) => f.endsWith(".ts"));
+		const byHand = files.flatMap(
+			(f) => readFileSync(join(src, f), "utf8").match(/<kbd>(?!\$\{|<|Esc<|M<)[^<]*/g) ?? [],
+		);
+		expect(files.length).toBeGreaterThan(100);
+		expect(byHand).toEqual([]);
 	});
 
 	it("kept between visits, and read leniently: what's odd is the usual key, and a clash is the usual keys", () => {

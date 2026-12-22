@@ -1,5 +1,7 @@
 import { MOVES, type MoveId } from "../content/moves";
+import type { SimEvent } from "../sim/events";
 import type { Vec3 } from "../sim/vec";
+import { HIT_SLOWMO } from "../slowmo";
 
 /**
  * How a heavy blow is shown: it knocks the colour out of the picture. On the
@@ -88,10 +90,37 @@ export const IMPACTS: Record<"fight" | "duel" | "exchange", ImpactStyle> = {
  */
 export const REST = { negative: 0.5, moment: 0.5 } as const;
 
+/**
+ * Real seconds a knockout's blow has the picture to itself: no number, no call-out, and "K.O." only once they're
+ * up and the colour is back (`IMPACTS.fight.ko`).
+ */
+export const KO_CLEAR = 0.7;
+
 /** How much heavier than an ordinary blow one is: nothing up to about a hook's weight (0.55), all of it for the heaviest. */
 export function heft(strength: number): number {
 	const t = Math.min(1, Math.max(0, (strength - 0.55) / 0.45));
 	return t * t * (3 - 2 * t);
+}
+
+/**
+ * How big a hit looks: its strength, but a clinch headbutt (it dazes) and a
+ * Wall Drive (the run ending) are moments bigger than their damage says.
+ */
+export function showWeight(move: string, strength: number): number {
+	if (move === "headbutt") return Math.max(strength, 0.8);
+	if (move === "drive") return Math.max(strength, 0.75);
+	return strength;
+}
+
+/**
+ * How big a moment a hit is: its weight, and whether it's the last blow of a
+ * string, which is one of the big ones if there's any weight in it (see
+ * `HIT_SLOWMO`).
+ */
+export function weighHit(e: Readonly<Extract<SimEvent, { type: "hit" }>>): { weight: number; last: boolean } {
+	const shown = showWeight(e.move, e.strength);
+	const last = e.ender === true && e.combo >= HIT_SLOWMO.finisherFrom && shown >= 0.7;
+	return { weight: last ? Math.max(shown, IMPACTS.fight.from) : shown, last };
 }
 
 /** What hurts someone without either of them striking a blow: these do nothing to the picture. */

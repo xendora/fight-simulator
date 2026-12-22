@@ -28,6 +28,11 @@ export const TERRAIN = {
 	maxRim: 0.22,
 	/** Things this far above the ground are no longer set down onto it (metres): a jump leaves the crater behind. */
 	settleBelow: 1.2,
+	/**
+	 * A blast's burn (see `burn`), as shares of how far out it goes: solid soot out to `solid`, then thrown out in
+	 * streaks, the shortest ending at `shortest`.
+	 */
+	burn: { solid: 0.2, shortest: 0.34 },
 } as const;
 
 /**
@@ -64,6 +69,10 @@ export class Terrain {
 	readonly heights: Float32Array;
 	/** How broken up and scorched each point is, 0 (clean) to 1. */
 	readonly scorch: Float32Array;
+	/** How burnt each point is: the soot of a blast lying on it, 0 (none) to 1 (black). */
+	readonly soot: Float32Array;
+	/** Goes up whenever the ground's burnt (or clean again), for whatever lies on it. */
+	burns = 0;
 	/**
 	 * How high whatever lies on the ground at each point stands (a slab heaved
 	 * up: see `raise`), or −∞ where nothing does. The ground is the higher of
@@ -99,6 +108,7 @@ export class Terrain {
 		const points = (this.n + 1) * (this.n + 1);
 		this.heights = new Float32Array(points);
 		this.scorch = new Float32Array(points);
+		this.soot = new Float32Array(points);
 		this.raised = new Float32Array(points).fill(Number.NEGATIVE_INFINITY);
 		this.fixed = new Uint8Array(points);
 		this.give = new Float32Array(points).fill(1);
@@ -120,6 +130,8 @@ export class Terrain {
 	reset(): void {
 		this.heights.fill(0);
 		this.scorch.fill(0);
+		this.soot.fill(0);
+		this.burns++;
 		this.raised.fill(Number.NEGATIVE_INFINITY);
 		this.anyRaised = false;
 		this.craters.length = 0;
@@ -192,6 +204,57 @@ export class Terrain {
 			? [Math.min(d[0], i0), Math.max(d[1], i1), Math.min(d[2], j0), Math.max(d[3], j1)]
 			: [i0, i1, j0, j1];
 		this.version++;
+	}
+
+	/**
+	 * A blast burns the ground: soot, black at the middle and thrown out in
+	 * streaks as far as `reach`. Which way the streaks go is worked out from
+	 * where it was, so the same blast burns the same ground every time. It
+	 * keeps to the side of a building's walls it went off on.
+	 */
+	burn(x: number, z: number, reach: number): void {
+		if (reach <= 0 || Math.abs(x) > this.half || Math.abs(z) > this.half) return;
+		const B = TERRAIN.burn;
+		const cell = this.cell;
+		const row = this.n + 1;
+		const column = (v: number) => Math.max(0, Math.min(this.n, Math.round((v + this.half) / cell)));
+		const indoors = (k: number) => (this.give[k] as number) < 1;
+		const inside = indoors(column(z) * row + column(x));
+		// (Where each of the waves that make the streaks starts: a number of the spot's own.)
+		const turn = (k: number) => Math.PI * jitter(Math.round(x * 100) + k * 7919, Math.round(z * 100));
+		const waves = [
+			{ n: 5, much: 0.4, from: turn(1) },
+			{ n: 9, much: 0.34, from: turn(2) },
+			{ n: 16, much: 0.26, from: turn(3) },
+		];
+		let changed = false;
+		for (let j = column(z - reach); j <= column(z + reach); j++) {
+			for (let i = column(x - reach); i <= column(x + reach); i++) {
+				const k = j * row + i;
+				const dx = -this.half + i * cell - x;
+				const dz = -this.half + j * cell - z;
+				const d = Math.hypot(dx, dz) / reach;
+				if (d >= 1 || indoors(k) !== inside) continue;
+				const a = Math.atan2(dz, dx);
+				const wave = waves.reduce((sum, w) => sum + w.much * Math.sin(w.n * a + w.from), 0);
+				const ends = B.shortest + (1 - B.shortest) * (0.5 + 0.5 * wave) ** 1.5;
+				const soot = d <= B.solid ? 1 : Math.max(0, 1 - (d - B.solid) / Math.max(1e-6, ends - B.solid));
+				if (soot <= (this.soot[k] as number)) continue;
+				this.soot[k] = soot;
+				changed = true;
+			}
+		}
+		if (!changed) return;
+		this.burns++;
+		this.touch(x, z, reach);
+	}
+
+	/** How burnt the ground is at a point (0 off the grid). */
+	sootAt(x: number, z: number): number {
+		if (Math.abs(x) > this.half || Math.abs(z) > this.half) return 0;
+		const i = Math.round((x + this.half) / this.cell);
+		const j = Math.round((z + this.half) / this.cell);
+		return this.soot[j * (this.n + 1) + i] as number;
 	}
 
 	/** How high the ground is at a point, with whatever lies on it (0 where it's untouched, or off the grid). */

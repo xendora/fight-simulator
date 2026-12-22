@@ -1,5 +1,14 @@
 import * as THREE from "three/webgpu";
-import { type GroundRect, hash, indoors, PAVING, type Paving, pavements, type Stone } from "../anim/paving";
+import {
+	type FlagLay,
+	type GroundRect,
+	hash,
+	indoors,
+	PAVING,
+	type Paving,
+	pavements,
+	type Stone,
+} from "../anim/paving";
 import type { CityDef } from "../content/city";
 import { FLOORS } from "./facade";
 import { muted } from "./look";
@@ -20,9 +29,10 @@ import { muted } from "./look";
  * - `streetMask`: what each place is made of, and how wet and worn: R the
  *   kind (`MASK`: road, kerb, pavement, indoors; the plaza is the shader's
  *   own sum), G wetness (puddles where it is high, in low patches and along
- *   the kerbs), B the kerb nearby: which way it runs, which side of it the
- *   road is and where its edge is (`kerbByte`), A how polished the setts are
- *   where the traffic ran.
+ *   the kerbs), A how polished the setts are where the traffic ran.
+ * - `layTexture`: what the shader has to be told of the layout, a block at a
+ *   time (`PAVING.blocks`): which way the setts are laid, and which pavements
+ *   there are.
  *
  * The material lays tiling surfaces under these, so close up the ground is
  * sharp, and from far off the layout and the wear read.
@@ -352,78 +362,16 @@ function boxBlur(src: Float32Array, size: number, r: number): Float32Array {
 	return out;
 }
 
-/** The kerb nearest a point: which way it runs and which side of it the road is (`kerbCode`), and the edge it's on (metres along z for 0 and 1, along x for 2 and 3). */
-export interface KerbNear {
-	code: number;
-	edge: number;
-}
-
-/**
- * The kerb nearest a point. Its code: 0 along x with the road toward −z, 1
- * along x toward +z, 2 along z toward −x, 3 along z toward +x. On a pavement
- * it goes by the nearest edge of one it's on (as `Paving.kerbAlongX`); off
- * one, by the nearest edge.
- */
-export function kerbNear(rects: readonly GroundRect[], x: number, z: number): KerbNear {
-	let best = Number.POSITIVE_INFINITY;
-	let code = 0;
-	let edge = 0;
-	let on = false;
-	for (const r of rects) {
-		if (!(x >= r.x0 && x < r.x1 && z >= r.z0 && z < r.z1)) continue;
-		on = true;
-		for (const [d, c, e] of [
-			[z - r.z0, 0, r.z0],
-			[r.z1 - z, 1, r.z1],
-			[x - r.x0, 2, r.x0],
-			[r.x1 - x, 3, r.x1],
-		] as const) {
-			if (d < best) {
-				best = d;
-				code = c;
-				edge = e;
-			}
-		}
-	}
-	if (on) return { code, edge };
-	for (const r of rects) {
-		const dx = Math.max(r.x0 - x, 0, x - r.x1);
-		const dz = Math.max(r.z0 - z, 0, z - r.z1);
-		const d = Math.hypot(dx, dz);
-		if (d < best) {
-			best = d;
-			if (dz >= dx) [code, edge] = z < r.z0 ? [0, r.z0] : [1, r.z1];
-			else [code, edge] = x < r.x0 ? [2, r.x0] : [3, r.x1];
-		}
-	}
-	return { code, edge };
-}
-
-/** Which way the kerb nearest a point runs and where its road is (see `kerbNear`). */
-export const kerbCode = (rects: readonly GroundRect[], x: number, z: number) => kerbNear(rects, x, z).code;
-
-/** Kerbs' edges lie on a grid this fine (metres): the mask keeps where on it, within a metre, an edge is. */
-export const KERB_GRID = 0.05;
-
-/**
- * The mask's B for a kerb: its code and where its edge is within the metre
- * (in `KERB_GRID` steps), as one byte (each value three apart, so filtering
- * between texels of the same kerb can't blur it into another).
- */
-export function kerbByte(k: KerbNear): number {
-	const steps = Math.round(1 / KERB_GRID);
-	const m = ((Math.round(k.edge / KERB_GRID) % steps) + steps) % steps;
-	return (k.code * steps + m) * 3 + 1;
-}
-
 const lays = new WeakMap<CityDef, THREE.DataTexture>();
 
 /**
- * Which way the setts are laid, block by block (`Paving.settLay`), for the
- * shader to read texel by texel: R 1 where they're laid along x, G which of
- * its neighbours (−x 1, +x 2, −z 4, +z 8) are laid the other way (the seam).
+ * How the street is laid, block by block, for the shader to read texel by
+ * texel: R 1 where the setts are laid along x (`Paving.settLay`), G which of
+ * its neighbours (−x 1, +x 2, −z 4, +z 8) are laid the other way (the seam),
+ * B and A the pavements that reach it (`Paving.reach`: rows of
+ * `pavementRows`, 0 none).
  */
-export function settLayTexture(city: CityDef, paving: Paving): THREE.DataTexture {
+export function layTexture(city: CityDef, paving: Paving): THREE.DataTexture {
 	let tex = lays.get(city);
 	if (tex) return tex;
 	const n = PAVING.blocks;
@@ -441,7 +389,8 @@ export function settLayTexture(city: CityDef, paving: Paving): THREE.DataTexture
 			out[k] = own * 255;
 			out[k + 1] =
 				(differs(-1, 0) ? 1 : 0) + (differs(1, 0) ? 2 : 0) + (differs(0, -1) ? 4 : 0) + (differs(0, 1) ? 8 : 0);
-			out[k + 3] = 255;
+			out[k + 2] = paving.reach[(j * n + i) * 2] as number;
+			out[k + 3] = paving.reach[(j * n + i) * 2 + 1] as number;
 		}
 	}
 	tex = new THREE.DataTexture(out, n, n, THREE.RGBAFormat);
@@ -454,11 +403,26 @@ export function settLayTexture(city: CityDef, paving: Paving): THREE.DataTexture
 	return tex;
 }
 
+/**
+ * The pavements for the shader, two rows each: where its outside edges are
+ * (x0, z0, x1, z1), and how its flags are laid (each so wide and so deep, and
+ * what's added to their numbers: `flagLay`). The first is no pavement.
+ */
+export function pavementRows(paving: Paving): THREE.Vector4[] {
+	const nowhere = 1e4;
+	const rows = [new THREE.Vector4(nowhere, nowhere, nowhere, nowhere), new THREE.Vector4(1, 1, 0, 0)];
+	for (const [i, r] of paving.pavements.entries()) {
+		const f = paving.flags[i] as FlagLay;
+		rows.push(new THREE.Vector4(r.x0, r.z0, r.x1, r.z1), new THREE.Vector4(f.w, f.d, f.first, 0));
+	}
+	return rows;
+}
+
 /** What the street is made of, how wet and how worn (linear, 1024 px over the block: see `streetColours`' note). */
 export function streetMask(city: CityDef): THREE.DataTexture {
 	const size = 1024;
 	const half = city.halfSize;
-	const { g, rect, px, per } = sheet(city, size);
+	const { g, rect, per } = sheet(city, size);
 	const paved = pavements(city);
 	// The kind: kerb bands first (the whole of each pavement), then the flags inside them, then indoors.
 	const level = (v: number) => {
@@ -485,23 +449,6 @@ export function streetMask(city: CityDef): THREE.DataTexture {
 			const r = (d[i * 4] as number) / 255;
 			out[i * 4] = d[i * 4] as number;
 			paving[i] = Math.abs(at(x)) < P && Math.abs(at(y)) < P ? 1 : Math.min(1, r * 3);
-		}
-	}
-	// Which way each kerb runs, and where its road is: on the kerbs, and a little either side (so the texture's
-	// filtering between texels never mixes in another).
-	const reach = Math.ceil(0.45 * per);
-	for (const r of paved) {
-		const x0 = Math.max(0, Math.floor(px(r.x0)) - reach);
-		const x1 = Math.min(size - 1, Math.ceil(px(r.x1)) + reach);
-		const y0 = Math.max(0, Math.floor(px(r.z0)) - reach);
-		const y1 = Math.min(size - 1, Math.ceil(px(r.z1)) + reach);
-		const band = Math.ceil(PAVING.kerb.width * per) + reach;
-		for (let y = y0; y <= y1; y++) {
-			for (let x = x0; x <= x1; x++) {
-				const edge = Math.min(x - x0, x1 - x, y - y0, y1 - y);
-				if (edge > band * 2) continue;
-				out[(y * size + x) * 4 + 2] = kerbByte(kerbNear(paved, at(x), at(y)));
-			}
 		}
 	}
 	// Polish: the setts worn smooth where the wheels run, along each street's lanes, and a little everywhere.
