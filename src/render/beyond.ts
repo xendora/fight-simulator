@@ -1,8 +1,10 @@
 import {
 	cameraViewMatrix,
 	color,
+	Fn,
 	float,
 	fwidth,
+	If,
 	max,
 	min,
 	mix,
@@ -102,6 +104,9 @@ export function outskirtsBlocks(inner: number): Plot[] {
 }
 
 /** The granite of the setts and kerbs, and the concrete of the flags: metres a tile covers. */
+/** Stone by stone only where a pixel covers less ground than this (metres): about where a stone's own tone has
+ * faded out (`tones`); further off, each place's average. */
+const DETAIL = 0.1;
 const GRANITE_TILE = 0.5;
 const FLAG_TILE = 1.2;
 /** The forecourts under and round the towers: big concrete slabs, a little warmer than the flags. */
@@ -132,135 +137,172 @@ export function beyondMaterial(): THREE.MeshStandardNodeMaterial {
 	const pwA = fwidth(a).max(0.0001);
 	const pwB = fwidth(b).max(0.0001);
 
-	// Setts: courses across the traffic (a course every `course` along the road), each sett its own length and
-	// moved along its course. Flags: a stretcher bond along the pavement. Kerbs: a metre each. Forecourts: slabs.
-	const S = PAVING.sett;
-	const FL = PAVING.flag;
-	const course = sett.mul(S.course).add(flag.mul(FL.d)).add(kerb.mul(1000)).add(court.mul(1.5));
-	// (Setts' courses run across the road: their rows are along `a`; the rest have rows across it, along `b`.)
-	const rowAt = mix(b, a, sett);
-	const alongAt = mix(a, b, sett);
-	const j = rowAt.div(course).floor();
-	const rowSeed = hashNode(j.mul(1.618).add(alongZ.mul(0.37)).add(0.11));
-	const settLen = rowSeed
-		.mul(S.lengths.length)
-		.floor()
-		.mul(0.02)
-		.add(S.lengths[0] as number);
-	const len = sett.mul(settLen).add(flag.mul(FL.w)).add(kerb.mul(PAVING.kerb.length)).add(court.mul(1.5));
-	const odd = j.sub(j.div(2).floor().mul(2));
-	const shift = sett.mul(settLen.mul(hashNode(j.add(0.5)).mul(0.5).add(0.25))).add(flag.mul(odd).mul(FL.w * 0.5));
-	const fa = alongAt.add(shift).div(len);
-	const i = fa.floor();
-	const u = fa.fract();
-	const v = rowAt.div(course).fract();
-	const id = hashNode(i.mul(12.9898).add(j.mul(78.233)).add(sett.mul(0.31)).add(kerb.mul(0.57)).add(court.mul(0.73)));
-	// How far from a stone's edge (metres), each way.
-	const eU = min(u, float(1).sub(u)).mul(len);
-	const eV = min(v, float(1).sub(v)).mul(course);
-	const pwU = mix(pwA, pwB, sett);
-	const pwV = mix(pwB, pwA, sett);
-	const joint0 = sett.mul(S.joint).add(flag.mul(FL.joint)).add(kerb.mul(PAVING.kerb.joint)).add(court.mul(0.006));
-	// (Joints sharp near, their average far: a sett's fade early, as a waffle of lines reads as a grid.)
-	const line = (edge: F, w: F, size: F) => {
-		const width = max(joint0, w.mul(0.5));
-		const sharp = float(1)
-			.sub(smoothstep(width.sub(w.mul(0.75)), width.add(w.mul(0.75)), edge))
-			.mul(joint0.mul(2.5).div(width).min(1));
-		const crisp = float(1).sub(smoothstep(size.mul(0.12), size.mul(0.45), w));
-		return mix(joint0.div(size), sharp, crisp);
-	};
-	const jU = line(eU, pwU, len);
-	const jV = line(eV, pwV, course);
-	// Where the kerb meets the road, and the pavement its forecourt: a seam.
-	const seam = float(1)
-		.sub(smoothstep(0.008, pw.mul(0.75).add(0.012), min(e.sub(R).abs(), e.sub(OUTSKIRTS.line).abs())))
-		.mul(float(1).sub(smoothstep(0.03, 0.08, pw)));
-	const joint = max(max(jU, jV), seam);
-
-	// Grain: granite for setts and kerbs, concrete for the rest, each stone its own part of the tile.
-	const moved = vec2(id.mul(17.31), id.mul(7.37).fract().mul(11.13));
-	const granite = surface("granite");
-	const concrete = surface("concrete");
-	const gC = P.div(GRANITE_TILE).add(moved);
-	const cC = P.div(FLAG_TILE).add(moved);
-	const gN = texture(granite.normal, gC).xyz.mul(2).sub(1);
-	const gD = texture(granite.detail, gC);
-	const cN = texture(concrete.normal, cC).xyz.mul(2).sub(1);
-	const cD = texture(concrete.detail, cC);
-	// (And a far larger sample, for the wear and the water: stains, and the low places puddles lie in.)
-	const macro = texture(concrete.detail, P.mul(0.031)).z;
-	const stony = sett.add(kerb);
-	const detail = mix(cD, gD, stony);
-	const grain = mix(cN.xy, gN.xy, stony).mul(sett.mul(1).add(kerb.mul(0.7)).add(flag.mul(0.45)).add(court.mul(0.35)));
-
-	// Each stone's tone (fading with the stone's size on screen), its grain and pits.
-	const footprint = pwA.mul(pwB).div(len.mul(course));
-	const tones = float(1).sub(smoothstep(0.15, 0.6, footprint));
-	const spread = sett.mul(0.6).add(kerb.mul(0.16)).add(flag.mul(0.16)).add(court.mul(0.22));
-	const tone = hashNode(id.add(0.31)).sub(0.5).mul(spread).mul(tones).add(1);
-	const other = hashNode(id.add(0.13));
-	const pale = sett.mul(step(0.88, other)).mul(0.3);
-	const darker = sett.mul(float(1).sub(step(0.11, other))).mul(0.32);
+	// (Read outside the branch below: the slopes the textures in it are read with, the whole sheet's grain of
+	// stains and puddles, each place's own paint, and the ground's own normal.)
+	const dPx = P.dFdx();
+	const dPy = P.dFdy();
+	const macro = texture(surface("concrete").detail, P.mul(0.031)).z;
 	const paint = color(PAVING_COLOURS.sett)
 		.mul(sett)
 		.add(color(PAVING_COLOURS.kerb).mul(kerb))
 		.add(color(PAVING_COLOURS.flag).mul(flag))
 		.add(color(FORECOURT).mul(court));
-	const varies = sett.mul(0.6).add(kerb.mul(0.5)).add(flag.mul(0.16)).add(court.mul(0.2));
-	const grainColour = float(1)
-		.add(detail.z.sub(0.5).mul(varies).mul(2))
-		.mul(mix(float(0.6), float(1), detail.x));
-	// Wear: the wheels' tracks down a road polished darker; stains here and there on all of it.
-	const tracks = smoothstep(0.5, 1.1, e)
-		.mul(float(1).sub(smoothstep(2.2, 3.0, e)))
-		.mul(sett);
 	const stain = macro.sub(0.5).mul(0.35).add(1);
-	const stone = paint
-		.mul(tone.mul(grainColour))
-		.mul(float(1).add(pale.mul(tones)).sub(darker.mul(tones)))
-		.mul(float(1).sub(tracks.mul(0.12)))
-		.mul(stain);
-	const gritColour = color(GRIT).mul(gD.z.mul(0.6).add(0.7));
-	let colour = mix(stone, mix(paint.mul(0.42), gritColour, sett), joint);
-	let rough: F = mix(float(0.62), float(0.94), detail.y)
-		.mul(float(1).sub(tracks.mul(0.18)))
-		.mul(float(1).sub(court.mul(0.05)));
-	rough = mix(rough, float(0.97), joint);
-	const ao = mix(float(1), mix(float(0.7), float(0.5), sett), joint);
+	const N0 = normalWorld;
+	const flat = cameraViewMatrix.mul(vec4(N0, 0)).xyz.normalize();
 
-	// Each stone's shape: a sett domed, the rest flat with a little chamfer, leaning its own way.
-	const shaped = float(1).sub(smoothstep(0.01, 0.03, pw));
-	const lean = sett
-		.mul(0.1)
-		.add(float(1).sub(sett).mul(0.03))
-		.mul(float(1).sub(smoothstep(0.15, 0.6, footprint)));
-	const dome = sett.mul(0.5);
-	const tU = u
-		.sub(0.5)
-		.mul(dome)
-		.add(hashNode(id.mul(91.7)).sub(0.5).mul(lean));
-	const tV = v
-		.sub(0.5)
-		.mul(dome)
-		.add(hashNode(id.mul(53.3).add(0.1)).sub(0.5).mul(lean));
-	// (In the road's frame: along `a` and across it, with the setts' rows along `a`.)
-	const tA = mix(tU, tV, sett).mul(shaped);
-	const tB = mix(tV, tU, sett).mul(shaped);
-	const shapeWorld = vec2(mix(tA, tB, alongZ), mix(tB, tA, alongZ)).mul(float(1).sub(joint));
-	const tilt = grain.mul(float(1).sub(joint.mul(0.4)));
-	const N = normalWorld;
-	// (The grain's tile runs its v down z, as the street's does.)
-	const bent = vec3(N.x.add(tilt.x).add(shapeWorld.x), N.y, N.z.sub(tilt.y).add(shapeWorld.y));
-	let normal = cameraViewMatrix.mul(vec4(bent, 0)).xyz.normalize();
-	const flat = cameraViewMatrix.mul(vec4(N, 0)).xyz.normalize();
+	// Stone by stone only where a pixel is a few centimetres of ground or less (`DETAIL`): further off (most of
+	// what's out here, seen from inside the walls), each stone has faded to its average anyway, so the average is
+	// all that's worked out. A branch on how big a pixel is, so whole stretches of it skip it together. (Each
+	// value is a branch of its own, `pick`: close to, the stones are worked out for each, but there are few of them.)
+	const detailed = () => {
+		// Setts: courses across the traffic (a course every `course` along the road), each sett its own length and
+		// moved along its course. Flags: a stretcher bond along the pavement. Kerbs: a metre each. Forecourts: slabs.
+		const S = PAVING.sett;
+		const FL = PAVING.flag;
+		const course = sett.mul(S.course).add(flag.mul(FL.d)).add(kerb.mul(1000)).add(court.mul(1.5));
+		// (Setts' courses run across the road: their rows are along `a`; the rest have rows across it, along `b`.)
+		const rowAt = mix(b, a, sett);
+		const alongAt = mix(a, b, sett);
+		const j = rowAt.div(course).floor();
+		const rowSeed = hashNode(j.mul(1.618).add(alongZ.mul(0.37)).add(0.11));
+		const settLen = rowSeed
+			.mul(S.lengths.length)
+			.floor()
+			.mul(0.02)
+			.add(S.lengths[0] as number);
+		const len = sett.mul(settLen).add(flag.mul(FL.w)).add(kerb.mul(PAVING.kerb.length)).add(court.mul(1.5));
+		const odd = j.sub(j.div(2).floor().mul(2));
+		const shift = sett.mul(settLen.mul(hashNode(j.add(0.5)).mul(0.5).add(0.25))).add(flag.mul(odd).mul(FL.w * 0.5));
+		const fa = alongAt.add(shift).div(len);
+		const i = fa.floor();
+		const u = fa.fract();
+		const v = rowAt.div(course).fract();
+		const id = hashNode(i.mul(12.9898).add(j.mul(78.233)).add(sett.mul(0.31)).add(kerb.mul(0.57)).add(court.mul(0.73)));
+		// How far from a stone's edge (metres), each way.
+		const eU = min(u, float(1).sub(u)).mul(len);
+		const eV = min(v, float(1).sub(v)).mul(course);
+		const pwU = mix(pwA, pwB, sett);
+		const pwV = mix(pwB, pwA, sett);
+		const joint0 = sett.mul(S.joint).add(flag.mul(FL.joint)).add(kerb.mul(PAVING.kerb.joint)).add(court.mul(0.006));
+		// (Joints sharp near, their average far: a sett's fade early, as a waffle of lines reads as a grid.)
+		const line = (edge: F, w: F, size: F) => {
+			const width = max(joint0, w.mul(0.5));
+			const sharp = float(1)
+				.sub(smoothstep(width.sub(w.mul(0.75)), width.add(w.mul(0.75)), edge))
+				.mul(joint0.mul(2.5).div(width).min(1));
+			const crisp = float(1).sub(smoothstep(size.mul(0.12), size.mul(0.45), w));
+			return mix(joint0.div(size), sharp, crisp);
+		};
+		const jU = line(eU, pwU, len);
+		const jV = line(eV, pwV, course);
+		// Where the kerb meets the road, and the pavement its forecourt: a seam.
+		const seam = float(1)
+			.sub(smoothstep(0.008, pw.mul(0.75).add(0.012), min(e.sub(R).abs(), e.sub(OUTSKIRTS.line).abs())))
+			.mul(float(1).sub(smoothstep(0.03, 0.08, pw)));
+		const joint = max(max(jU, jV), seam);
+
+		// Grain: granite for setts and kerbs, concrete for the rest, each stone its own part of the tile.
+		const moved = vec2(id.mul(17.31), id.mul(7.37).fract().mul(11.13));
+		const granite = surface("granite");
+		const concrete = surface("concrete");
+		const gC = P.div(GRANITE_TILE).add(moved);
+		const cC = P.div(FLAG_TILE).add(moved);
+		const gx = dPx.div(GRANITE_TILE);
+		const gy = dPy.div(GRANITE_TILE);
+		const cx = dPx.div(FLAG_TILE);
+		const cy = dPy.div(FLAG_TILE);
+		const gN = texture(granite.normal, gC).grad(gx, gy).xyz.mul(2).sub(1);
+		const gD = texture(granite.detail, gC).grad(gx, gy);
+		const cN = texture(concrete.normal, cC).grad(cx, cy).xyz.mul(2).sub(1);
+		const cD = texture(concrete.detail, cC).grad(cx, cy);
+		// (And a far larger sample, for the wear and the water: stains, and the low places puddles lie in.)
+		const stony = sett.add(kerb);
+		const detail = mix(cD, gD, stony);
+		const grain = mix(cN.xy, gN.xy, stony).mul(sett.mul(1).add(kerb.mul(0.7)).add(flag.mul(0.45)).add(court.mul(0.35)));
+
+		// Each stone's tone (fading with the stone's size on screen), its grain and pits.
+		const footprint = pwA.mul(pwB).div(len.mul(course));
+		const tones = float(1).sub(smoothstep(0.15, 0.6, footprint));
+		const spread = sett.mul(0.6).add(kerb.mul(0.16)).add(flag.mul(0.16)).add(court.mul(0.22));
+		const tone = hashNode(id.add(0.31)).sub(0.5).mul(spread).mul(tones).add(1);
+		const other = hashNode(id.add(0.13));
+		const pale = sett.mul(step(0.88, other)).mul(0.3);
+		const darker = sett.mul(float(1).sub(step(0.11, other))).mul(0.32);
+		const varies = sett.mul(0.6).add(kerb.mul(0.5)).add(flag.mul(0.16)).add(court.mul(0.2));
+		const grainColour = float(1)
+			.add(detail.z.sub(0.5).mul(varies).mul(2))
+			.mul(mix(float(0.6), float(1), detail.x));
+		// Wear: the wheels' tracks down a road polished darker; stains here and there on all of it.
+		const tracks = smoothstep(0.5, 1.1, e)
+			.mul(float(1).sub(smoothstep(2.2, 3.0, e)))
+			.mul(sett);
+		const stone = paint
+			.mul(tone.mul(grainColour))
+			.mul(float(1).add(pale.mul(tones)).sub(darker.mul(tones)))
+			.mul(float(1).sub(tracks.mul(0.12)))
+			.mul(stain);
+		const gritColour = color(GRIT).mul(gD.z.mul(0.6).add(0.7));
+		const colour = mix(stone, mix(paint.mul(0.42), gritColour, sett), joint);
+		let rough: F = mix(float(0.62), float(0.94), detail.y)
+			.mul(float(1).sub(tracks.mul(0.18)))
+			.mul(float(1).sub(court.mul(0.05)));
+		rough = mix(rough, float(0.97), joint);
+		const ao = mix(float(1), mix(float(0.7), float(0.5), sett), joint);
+
+		// Each stone's shape: a sett domed, the rest flat with a little chamfer, leaning its own way.
+		const shaped = float(1).sub(smoothstep(0.01, 0.03, pw));
+		const lean = sett
+			.mul(0.1)
+			.add(float(1).sub(sett).mul(0.03))
+			.mul(float(1).sub(smoothstep(0.15, 0.6, footprint)));
+		const dome = sett.mul(0.5);
+		const tU = u
+			.sub(0.5)
+			.mul(dome)
+			.add(hashNode(id.mul(91.7)).sub(0.5).mul(lean));
+		const tV = v
+			.sub(0.5)
+			.mul(dome)
+			.add(hashNode(id.mul(53.3).add(0.1)).sub(0.5).mul(lean));
+		// (In the road's frame: along `a` and across it, with the setts' rows along `a`.)
+		const tA = mix(tU, tV, sett).mul(shaped);
+		const tB = mix(tV, tU, sett).mul(shaped);
+		const shapeWorld = vec2(mix(tA, tB, alongZ), mix(tB, tA, alongZ)).mul(float(1).sub(joint));
+		const tilt = grain.mul(float(1).sub(joint.mul(0.4)));
+		const N = normalWorld;
+		// (The grain's tile runs its v down z, as the street's does.)
+		const bent = vec3(N.x.add(tilt.x).add(shapeWorld.x), N.y, N.z.sub(tilt.y).add(shapeWorld.y));
+		const normal = cameraViewMatrix.mul(vec4(bent, 0)).xyz.normalize();
+		return { colour, rough, normal, ao, wet: detail.w.sub(0.5).mul(0.08).add(joint.mul(0.12)) };
+	};
+	// The average of a stretch of stones and their joints: a little darker than a stone, rougher, flat.
+	const inReach = pw.lessThan(DETAIL);
+	const fade = smoothstep(DETAIL * 0.45, DETAIL, pw);
+	const pick = <N extends THREE.Node<"float"> | THREE.Node<"vec3">>(
+		far: N,
+		close: (d: ReturnType<typeof detailed>) => N,
+	): N =>
+		Fn(() => {
+			const out = (far as THREE.Node<"vec3">).toVar();
+			If(inReach, () => {
+				// (Easing into the average toward the far edge, so there's no line where the stones stop.)
+				out.assign(mix(close(detailed()) as THREE.Node<"vec3">, far as THREE.Node<"vec3">, fade));
+			});
+			return out;
+		})() as unknown as N;
+	const ao = pick(mix(float(0.95), float(0.85), sett), (d) => d.ao);
+	let colour = pick(paint.mul(stain).mul(mix(float(0.86), float(0.6), sett)), (d) => d.colour);
+	let rough = pick(mix(float(0.86), float(0.9), sett), (d) => d.rough);
+	let normal = pick(flat, (d) => d.normal);
+	const wetV = pick(float(0), (d) => d.wet);
 
 	// Water: in the gutters by the kerbs first, then the low places and the joints; rained on, far more of it, and
 	// everything dark and glossy with the wet.
 	const gutter = float(1)
 		.sub(smoothstep(0.15, 0.9, float(R).sub(e)))
 		.mul(sett);
-	const level = macro.add(detail.w.sub(0.5).mul(0.08)).add(joint.mul(0.12)).add(gutter.mul(0.22)).sub(court.mul(0.05));
+	const level = macro.add(wetV).add(gutter.mul(0.22)).sub(court.mul(0.05));
 	const lo = float(0.68).sub(WEATHER.wet.mul(0.2));
 	const still = smoothstep(lo.sub(0.05), lo.add(0.01), level);
 	const puddle = smoothstep(lo, lo.add(0.06), level);

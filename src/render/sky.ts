@@ -3,11 +3,13 @@ import {
 	cameraPosition,
 	dot,
 	exponentialHeightFogFactor,
+	Fn,
 	float,
 	floor,
 	fog,
 	fract,
 	fwidth,
+	If,
 	max,
 	mix,
 	normalize,
@@ -44,6 +46,11 @@ const FAR_ROWS = [
 ] as const;
 /** How far toward the zenith's colour the haze goes, looking straight up (0: the horizon's, whichever way). */
 const FOG_UP = 0.85;
+/** Where the dome comes among what's drawn: first, under everything, or after everything solid. */
+const SKY_FIRST = -10;
+const SKY_LAST = 1000;
+/** The highest any far block stands (the sine of how far over the horizon), with a little to spare. */
+const FAR_TOP = 0.14;
 const FAR_LIGHTS = { color: 0xffc58a, strength: 0.55, share: 0.22 };
 
 /**
@@ -65,15 +72,21 @@ export class Sky {
 		this.material = skyMaterial(this.colours);
 		this.mesh = new THREE.Mesh(new THREE.SphereGeometry(1, 32, 16), this.material);
 		this.mesh.name = "sky";
-		// (Inside the far plane, drawn behind everything, and always round the camera.)
+		// (Inside the far plane, behind everything, and always round the camera.)
 		this.mesh.scale.setScalar(420);
 		this.mesh.frustumCulled = false;
-		this.mesh.renderOrder = -10;
+		this.mesh.renderOrder = SKY_FIRST;
 	}
 
-	/** Keep the dome centred on the camera. */
+	/**
+	 * Keep the dome centred on the camera. Round a city it's drawn after what's solid, so it's worked out only where
+	 * it's seen (drawn first, it was worked out over the whole picture, and the buildings drawn over it): all of a
+	 * city is well inside the dome. The plain's ground runs on past it to the horizon, so there it's drawn first,
+	 * and the ground over it.
+	 */
 	follow(camera: THREE.Camera): void {
 		this.mesh.position.copy(camera.position);
+		this.mesh.renderOrder = FAR_CITY.value > 0 ? SKY_LAST : SKY_FIRST;
 	}
 
 	/** Another light (only uniforms change; `environment` has to be rendered again after it). */
@@ -139,12 +152,37 @@ function skyMaterial(colours: ReturnType<typeof skyColours>): THREE.MeshBasicNod
 	const glow = pow(toSun, float(8))
 		.mul(0.22)
 		.add(pow(toSun, float(96)).mul(0.9));
-	let color = hazed.add(sunColor.mul(glow).mul(smoothstep(-0.05, 0.05, y)));
+	const sky = hazed.add(sunColor.mul(glow).mul(smoothstep(-0.05, 0.05, y)));
+	const soft = fwidth(y).max(0.0004);
+	// (Worked out only in the band at the horizon it stands in, and only round a city: the most of the sky, above it,
+	// is a few colours mixed. A branch on where the pixel is, so whole stretches of the sky skip it together.)
+	const result = Fn(() => {
+		const out = vec3(sky).toVar();
+		If(y.lessThan(FAR_TOP).and(y.greaterThan(-0.01)).and(FAR_CITY.greaterThan(0)), () => {
+			out.assign(farCity(sky, dir, y, soft, horizon, zenith));
+		});
+		return out;
+	})();
+	const m = new THREE.MeshBasicNodeMaterial({ side: THREE.BackSide, depthWrite: false });
+	m.colorNode = result;
+	m.fog = false;
+	return m;
+}
+
+/** The far city drawn over the sky's colour `color`, in the band at the horizon. */
+function farCity(
+	sky: THREE.Node<"vec3">,
+	dir: THREE.Node<"vec3">,
+	y: THREE.Node<"float">,
+	soft: THREE.Node<"float">,
+	horizon: ReturnType<typeof skyColours>["horizon"],
+	zenith: ReturnType<typeof skyColours>["zenith"],
+): THREE.Node<"vec3"> {
+	let color = sky;
 	// The far city: each row of blocks drawn over the one behind, in the horizon's colour darkened by how near.
 	const round = atan(dir.z, dir.x)
 		.div(Math.PI * 2)
 		.add(0.5);
-	const soft = fwidth(y).max(0.0004);
 	const dark = horizon.mul(0.5).add(zenith.mul(0.08));
 	let front: THREE.Node<"float"> = float(0);
 	let frontAt: THREE.Node<"float"> = float(0);
@@ -182,10 +220,7 @@ function skyMaterial(colours: ReturnType<typeof skyColours>): THREE.MeshBasicNod
 			.mul(FAR_LIGHTS.strength),
 	);
 
-	const m = new THREE.MeshBasicNodeMaterial({ side: THREE.BackSide, depthWrite: false });
-	m.colorNode = color;
-	m.fog = false;
-	return m;
+	return color;
 }
 
 /**
