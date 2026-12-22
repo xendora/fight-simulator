@@ -207,7 +207,6 @@ function enters(
 	return t0 <= 0 ? (inside ? 0 : 1) : t0;
 }
 
-
 /** Chunks this close to the line from the camera to a fighter are cut away (metres). */
 const CUT_RADIUS = 2.3;
 /** How fast a chunk shrinks away or comes back (1/s). */
