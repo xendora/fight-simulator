@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { type MatchResult, spar } from "../spar/sparring";
+import { FEEL, type MatchResult, spar } from "../spar/sparring";
 import { WHOLE_ROUNDS } from "./support/limits";
 
 describe("the AI opponent", () => {
@@ -120,9 +120,12 @@ describe("combat repetitions: how fights feel", () => {
 			);
 			expect(overlaps.length / minutes, show("overlaps").join("\n")).toBeLessThan(5.5);
 			expect(all("overlaps").length / minutes).toBeLessThan(22);
-			// The striking hand or foot touches what it hits, nearly always. (The misses left are mostly
-			// on someone flying and tilted, whose drawn body is away from where an upright one would be.)
-			expect(all("gaps").length / hits).toBeLessThan(0.15);
+			// What strikes touches the body it hits, as the two are drawn, nearly always; and hardly ever does a blow
+			// land with anyone able to see it didn't. (Over eighteen fights, 95% and one in a hundred. The ones that
+			// don't are mostly on someone flying, whose drawn body is away from where an upright one would be.)
+			const touches = results.flatMap((r) => r.touches);
+			expect(touches.filter((t) => t.air < FEEL.touch).length / touches.length).toBeGreaterThan(0.85);
+			expect(all("gaps").length / hits, show("gaps").join("\n")).toBeLessThan(0.05);
 			// Body parts move smoothly; the few jumps left are fast swings (being swung by a leg).
 			expect(all("pops").filter((m) => !m.what.includes("legSmash")).length / minutes).toBeLessThan(40);
 		},

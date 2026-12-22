@@ -1339,7 +1339,7 @@ export function tracksOpponent(f: FighterState): boolean {
 	return false;
 }
 
-export function isInvulnerable(f: FighterState): boolean {
+export function isInvulnerable(f: Readonly<FighterState>): boolean {
 	const a = f.action;
 	if (f.koed) return true;
 	if (a.kind === "knockdown" || a.kind === "getup" || a.kind === "ko" || a.kind === "held") return true;
@@ -1389,7 +1389,7 @@ export function toWorld(f: Readonly<FighterState>, p: V3, scale = 1): Vec3 {
 }
 
 /** Closest point on the fighter's body (a vertical segment) to a point, plus the distance to it. */
-function bodyContact(f: Readonly<FighterState>, p: Vec3): { point: Vec3; dist: number } {
+export function bodyContact(f: Readonly<FighterState>, p: Vec3): { point: Vec3; dist: number } {
 	const r = f.def.radius;
 	const lo = f.pos.y + r;
 	const hi = f.pos.y + fighterHeight(f.def) - r;
@@ -1414,7 +1414,7 @@ function lyingContact(f: Readonly<FighterState>, p: Vec3): { point: Vec3; dist: 
 /** A body lying on its back, along the way it faces (standard body, metres): head end, feet end, and how high. */
 const LYING = { head: -0.95, feet: 0.8, up: 0.22 } as const;
 
-export function isInFront(victim: FighterState, attacker: FighterState): boolean {
+export function isInFront(victim: Readonly<FighterState>, attacker: Readonly<FighterState>): boolean {
 	const fwd = forwardOf(victim);
 	const dx = attacker.pos.x - victim.pos.x;
 	const dz = attacker.pos.z - victim.pos.z;
@@ -1689,6 +1689,8 @@ function applyBlock({ attacker, victim, move, point }: Contact, ctx: CombatConte
 		strength: strengthOf(move.damage),
 		height: point.y - victim.pos.y,
 		blocked: true,
+		move: move.id,
+		nth: attacker.action.hits,
 	};
 	ctx.events.push({
 		type: "block",
@@ -1804,6 +1806,8 @@ function applyHit({ attacker, victim, move, point }: Contact, counter: boolean, 
 		strength,
 		height: point.y - victim.pos.y,
 		blocked: false,
+		move: move.id,
+		nth: attacker.action.hits,
 	};
 	ctx.events.push({
 		type: "hit",

@@ -1,0 +1,278 @@
+import { bodyScale } from "../content/fighters";
+import { MOVES, type MoveDef, type MoveId } from "../content/moves";
+import { bodyContact, isInFront, isInvulnerable } from "../sim/combat";
+import type { FighterState } from "../sim/fighter";
+import { DT } from "../sim/time";
+import type { V } from "./ik";
+import { type Limb, strikingLimb } from "./moveAnims";
+import type { Pose } from "./pose";
+import { blowWay, wayOf, zoneOf } from "./reactions";
+import { type Joints, newJoints, solveSkeleton } from "./skeleton";
+
+/** Where somebody is drawn: their feet, and the way they're turned. */
+export interface Place {
+	x: number;
+	y: number;
+	z: number;
+	yaw: number;
+}
+
+/** Somebody as they're drawn this frame: how they're posed, and where. */
+export interface Drawn extends Place {
+	state: Readonly<FighterState>;
+	pose: Readonly<Pose>;
+	/** Their size against the standard body (`bodyScale`). */
+	scale: number;
+	/** Gone limp: their joints, in place of a pose. */
+	limp?: Readonly<Joints> | null;
+}
+
+/** A stretch of the body between two joints, this thick (standard body, m); `bulk` widens it, but not a head. */
+interface Bone {
+	from: keyof Joints;
+	to: keyof Joints;
+	round: number;
+}
+const HEAD: Bone = { from: "head", to: "head", round: 0.12 };
+const TRUNK: readonly Bone[] = [
+	{ from: "neck", to: "chest", round: 0.1 },
+	{ from: "chest", to: "abs", round: 0.125 },
+	{ from: "abs", to: "pelvis", round: 0.115 },
+];
+const LEGS: readonly Bone[] = [
+	{ from: "hipL", to: "kneeL", round: 0.08 },
+	{ from: "kneeL", to: "ankleL", round: 0.065 },
+	{ from: "hipR", to: "kneeR", round: 0.08 },
+	{ from: "kneeR", to: "ankleR", round: 0.065 },
+];
+const FOREARMS: readonly Bone[] = [
+	{ from: "elbowL", to: "fistL", round: 0.055 },
+	{ from: "elbowR", to: "fistR", round: 0.055 },
+];
+const GUARD = [...FOREARMS, ...LEGS];
+const ALL: readonly Bone[] = [HEAD, ...TRUNK];
+const LYING = [...ALL, ...LEGS];
+
+/** How much of what strikes there is round its own joint (standard body, m; as `Bone.round`). */
+const STRIKER = { fist: 0.062, foot: 0.06, elbow: 0.055, knee: 0.07, shoulder: 0.08, head: 0.12 } as const;
+const partOf = (limb: Limb) => (limb === "head" ? limb : limb.slice(0, -1)) as keyof typeof STRIKER;
+/** And how far it's pressed into them (m). */
+const GIVE = 0.012;
+/** A blow up at the head comes in no steeper than this (its rise against what it goes along): under the chin, not up through the neck. */
+const STEEPEST = 0.9;
+/** Tipped further over than this (degrees), nobody is standing: what a blow found of them is whatever's nearest. */
+const STANDING = 35;
+/** A strike is on its way to where it'll land over this many frames before it does, slowly at first and hardest as it lands... */
+const AIM = 5;
+const HARD = 1.6;
+/** ...if it's going to land: it falls off to nothing over this much out of its reach (m). */
+const SHORT = 0.12;
+
+/**
+ * Where on somebody, as they're drawn, whatever strikes them touches. The
+ * simulation decides a hit against a body padded out all round, standing
+ * where it stands; the one that's drawn leans, ducks its head and is thrown
+ * about by the blow. So which part of them a strike is for is worked out once
+ * a blow, from how high it comes in and which way, and what strikes is put on
+ * the surface of that, wherever it has got to.
+ */
+export class Contact {
+	/** How sure `next` is (0 to 1): how near its time a blow is, and whether it's going to land. */
+	sure = 0;
+	private readonly solved = newJoints();
+	private joints: Readonly<Joints> = this.solved;
+	private readonly out: V = { x: 0, y: 0, z: 0 };
+	private readonly way: V = { x: 0, y: 0, z: 0 };
+	private readonly at: V = { x: 0, y: 0, z: 0 };
+	private readonly p: V = { x: 0, y: 0, z: 0 };
+	private readonly q: V = { x: 0, y: 0, z: 0 };
+	private action: FighterState["action"] | null = null;
+	/** The blow the part of them has been picked for (whichever of a strike's), and whether it had landed by then. */
+	private blow = 0;
+	private landed = false;
+	private bone: Bone | null = null;
+	/** How far along it, from its first joint to its second. */
+	private along = 0;
+
+	/**
+	 * Where the joint of what struck them goes (world) for the last blow that landed, or null where it met no
+	 * body: a clash.
+	 */
+	last(by: Readonly<FighterState>, on: Drawn): V | null {
+		const a = by.action;
+		const move = MOVES[a.move as MoveId];
+		if (!a.strikeAt || a.clashed) return null;
+		const hit = on.state.lastHit;
+		if (!hit) return null;
+		this.solve(on);
+		if (move.downed || down(on.state)) {
+			// (Down on top of whatever of them it's over.)
+			this.way.x = 0;
+			this.way.y = -1;
+			this.way.z = 0;
+			if (this.fresh(a, a.hits, true)) this.pick(by, on, move.id, a.strikeAt, LYING);
+			return this.surface(by, on, a.move as MoveId);
+		}
+		blowWay(hit, this.way);
+		if (this.fresh(a, a.hits, true)) {
+			// (As high as it came in: `strikeAt` is never below the hips. Somebody in the air, tipped over, is
+			// nowhere near as tall as where they'd be standing: what it catches is whatever of them is nearest it.)
+			const { x, z } = a.strikeAt;
+			const over = tipped(on);
+			const at = over ? this.reach(by, move, 0) : { x, y: on.state.pos.y + hit.height, z };
+			this.pick(by, on, move.id, at, hit.blocked && !over ? GUARD : among(on, hit.height / on.scale));
+		}
+		return this.surface(by, on, a.move as MoveId);
+	}
+
+	/**
+	 * The same for the next blow of theirs, on its way (see `sure`): so what strikes is there as it lands, not
+	 * on its way to a spot in the air they aren't in.
+	 */
+	next(by: Readonly<FighterState>, on: Drawn, frame: number): V | null {
+		this.sure = 0;
+		const a = by.action;
+		const move = MOVES[a.move as MoveId];
+		const nth = a.hits + 1;
+		if (nth > (move.hits ?? 1) || a.charging || a.clashed || move.air || move.downed) return null;
+		const every = move.hitEvery ?? 0;
+		// (It's found to have landed a tick after its frame has come round, and isn't there before.)
+		const left = move.startup + a.hits * every + 1 - frame;
+		const lead = a.hits > 0 ? Math.min(AIM, every) : AIM;
+		if (left >= lead || frame > move.startup + move.active) return null;
+		const f = on.state;
+		if (down(f) || isInvulnerable(f)) return null;
+		// Where the two of them will be by then, the way they're going.
+		const ahead = Math.max(0, left) * DT;
+		const at = this.reach(by, move, ahead);
+		const { point, dist } = bodyContact(f, { x: at.x - f.vel.x * ahead, y: at.y, z: at.z - f.vel.z * ahead });
+		const over = dist - move.hitbox.radius * bodyScale(by.def) - f.def.radius;
+		const near = smooth(1 - over / SHORT);
+		if (near <= 0) return null;
+		this.solve(on);
+		const way = wayOf(move.id, nth);
+		const c = Math.cos(by.facing);
+		const s = Math.sin(by.facing);
+		this.way.x = s * way.fwd + c * way.left;
+		this.way.y = way.up;
+		this.way.z = c * way.fwd - s * way.left;
+		if (this.fresh(a, nth, false)) {
+			const guarding = (f.action.kind === "guard" || f.action.kind === "blockstun") && isInFront(f, by);
+			// (The height it's taken to have hit them at: halfway from its middle to theirs. See `resolveHits`.)
+			const height = ((at.y + point.y) / 2 - f.pos.y) / on.scale;
+			this.pick(by, on, move.id, at, guarding ? GUARD : among(on, height));
+		}
+		this.sure = near * Math.min(1, 1 - left / lead) ** HARD;
+		return this.surface(by, on, move.id);
+	}
+
+	private solve(on: Drawn): void {
+		this.joints = on.limp ?? this.solved;
+		if (on.limp) return;
+		this.solved.settled = false;
+		solveSkeleton(on.pose, on.state.def.look.bulk, this.solved);
+	}
+
+	/** Is this a blow nothing has been picked for yet? */
+	private fresh(a: FighterState["action"], blow: number, landed: boolean): boolean {
+		// (What it was on its way to is what it has landed on, if it's still what the simulation says.)
+		if (a === this.action && blow === this.blow && landed === this.landed) return false;
+		this.action = a;
+		this.blow = blow;
+		this.landed = landed;
+		return true;
+	}
+
+	/** The middle of a strike's hitbox as it comes out, `ahead` seconds from now. */
+	private reach(by: Readonly<FighterState>, move: MoveDef, ahead: number): V {
+		const [x, y, z] = move.hitbox.at;
+		const k = bodyScale(by.def);
+		const c = Math.cos(by.facing);
+		const s = Math.sin(by.facing);
+		const at = this.at;
+		at.x = by.pos.x + by.vel.x * ahead + (x * c + z * s) * k;
+		at.y = by.pos.y + y * k;
+		at.z = by.pos.z + by.vel.z * ahead + (-x * s + z * c) * k;
+		return at;
+	}
+
+	/**
+	 * Of these parts of them, the one nearest a spot, as they're drawn at this moment. (Somebody tipped over in the
+	 * air has some of them on every side of it: the one whose outside is nearest, on the side the blow comes from.)
+	 */
+	private pick(by: Readonly<FighterState>, on: Drawn, id: MoveId, at: Readonly<V>, of: readonly Bone[]): void {
+		let near = Number.POSITIVE_INFINITY;
+		const over = tipped(on);
+		for (const b of of) {
+			const from = this.world(on, this.joints[b.from] as V, this.p);
+			const to = this.world(on, this.joints[b.to] as V, this.q);
+			const k = over ? between(by, on, id, b) : 0;
+			const ax = at.x + this.way.x * k - from.x;
+			const ay = at.y + this.way.y * k - from.y;
+			const az = at.z + this.way.z * k - from.z;
+			const x = to.x - from.x;
+			const y = to.y - from.y;
+			const z = to.z - from.z;
+			const l = x * x + y * y + z * z;
+			const along = l > 0 ? Math.max(0, Math.min(1, (ax * x + ay * y + az * z) / l)) : 0;
+			const d = Math.hypot(ax - x * along, ay - y * along, az - z * along) - (over ? 0 : b.round);
+			if (d >= near) continue;
+			near = d;
+			this.bone = b;
+			this.along = along;
+		}
+	}
+
+	/** On the outside of that part, on the side the blow comes from: where the joint of what strikes goes. */
+	private surface(by: Readonly<FighterState>, on: Drawn, id: MoveId): V | null {
+		const b = this.bone;
+		if (!b) return null;
+		const { p, q, way, out, along } = this;
+		const flat = Math.hypot(way.x, way.z);
+		if (b === HEAD && flat > 0 && way.y > flat * STEEPEST) {
+			const l = Math.hypot(1, STEEPEST);
+			way.x /= flat * l;
+			way.z /= flat * l;
+			way.y = STEEPEST / l;
+		}
+		this.world(on, this.joints[b.from] as V, p);
+		this.world(on, this.joints[b.to] as V, q);
+		const k = between(by, on, id, b);
+		out.x = p.x + (q.x - p.x) * along - way.x * k;
+		out.y = p.y + (q.y - p.y) * along - way.y * k;
+		out.z = p.z + (q.z - p.z) * along - way.z * k;
+		return out;
+	}
+
+	private world(on: Drawn, j: Readonly<V>, out: V): V {
+		const c = Math.cos(on.yaw);
+		const s = Math.sin(on.yaw);
+		out.x = on.x + (j.x * c + j.z * s) * on.scale;
+		out.y = on.y + j.y * on.scale;
+		out.z = on.z + (-j.x * s + j.z * c) * on.scale;
+		return out;
+	}
+}
+
+/** How far the middle of what strikes is from the middle of the part of them it's on, touching. */
+function between(by: Readonly<FighterState>, on: Drawn, id: MoveId, b: Bone): number {
+	const part = partOf(strikingLimb(id));
+	const theirs = b.round * (b === HEAD ? 1 : on.state.def.look.bulk) * on.scale;
+	const own = STRIKER[part] * (part === "head" ? 1 : by.def.look.bulk) * bodyScale(by.def);
+	return theirs + own - GIVE;
+}
+
+const smooth = (t: number) => {
+	const c = Math.max(0, Math.min(1, t));
+	return c * c * (3 - 2 * c);
+};
+const down = (f: Readonly<FighterState>) => f.action.kind === "knockdown" || f.action.kind === "ko";
+
+const tipped = (on: Drawn) => Math.abs(on.pose.bodyPitch) >= STANDING;
+
+/** Which parts of them a blow at this height (standard body, m above the feet) can be on. */
+function among(on: Drawn, height: number): readonly Bone[] {
+	if (tipped(on)) return LYING;
+	const zone = zoneOf(height);
+	return zone === "head" ? [HEAD] : zone === "leg" ? LEGS : TRUNK;
+}

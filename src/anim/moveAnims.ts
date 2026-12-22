@@ -124,6 +124,7 @@ export const MOVE_ANIMS: Readonly<Record<MoveId, readonly Key[]>> = {
 		[0, "guard"],
 		[M.risingDragon.startup - 2, "dragonWind"],
 		[M.risingDragon.startup, "dragonHit"],
+		[M.risingDragon.startup + Math.floor(M.risingDragon.active / 2), "dragonRise"],
 		[M.risingDragon.startup + M.risingDragon.active - 1, "dragonEnd"],
 		[totalFrames(M.risingDragon) - 6, "jump"],
 		[totalFrames(M.risingDragon), "guard"],

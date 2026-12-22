@@ -2,16 +2,16 @@ import { describe, expect, it } from "vitest";
 import { Animator } from "../src/anim/animator";
 import { Cape, capeInputs, newCapeInputs } from "../src/anim/cape";
 import { CLEAR_TOLERANCE, Clearance } from "../src/anim/clearance";
+import { posePair, SKIN } from "../src/anim/pair";
 import { newJoints } from "../src/anim/skeleton";
 import { type ArenaDef, testArena } from "../src/content/arena";
 import { cityArena } from "../src/content/city";
-import { bodyScale } from "../src/content/fighters";
+import { bodyScale, type FighterDef, heroes } from "../src/content/fighters";
 import { MOVES, totalFrames } from "../src/content/moves";
 import { setAction } from "../src/sim/fighter";
 import { Button, type InputFrame, makeInput, NEUTRAL } from "../src/sim/input";
 import { Sim } from "../src/sim/sim";
 import { DT } from "../src/sim/time";
-import { SKIN } from "./support/clipping";
 import { WHOLE_ROUNDS } from "./support/limits";
 
 /**
@@ -53,12 +53,12 @@ describe("getting back into it never draws anyone inside anything", () => {
 					];
 					const sim = await Sim.create({ arena, seed: 1 });
 					const clearance = new Clearance(arena, sim.destruction ?? undefined, sim.props ?? undefined);
-					const animators = [new Animator(), new Animator()];
+					const animators = [new Animator(), new Animator()] as const;
 					const bothJoints = [newJoints(), newJoints()];
 					const shifts = [
 						{ x: 0, y: 0, z: 0 },
 						{ x: 0, y: 0, z: 0 },
-					];
+					] as const;
 					const [me] = sim.fighters;
 					const away = Math.atan2(b[0] - a[0], b[1] - a[1]);
 					let hit = -1;
@@ -78,12 +78,13 @@ describe("getting back into it never draws anyone inside anything", () => {
 								: 0;
 						sim.step([NEUTRAL, makeInput(x, z, button)]);
 						if (hit < 0 && sim.drainEvents().some((e) => e.type === "hit" || e.type === "parry")) hit = t;
+						const poses = posePair(sim.fighters, animators, DT, shifts);
 						for (const f of sim.fighters) {
 							seen.add(f.action.kind === "getup" && f.action.spring ? "spring" : f.action.kind);
-							const pose = (animators[f.index] as Animator).update(f, 1, DT);
+							const pose = poses[f.index];
 							const at = { x: f.pos.x, y: f.pos.y - SKIN, z: f.pos.z, yaw: f.facing, scale: bodyScale(f.def) };
 							const joints = bothJoints[f.index] as ReturnType<typeof newJoints>;
-							const shift = shifts[f.index] as { x: number; y: number; z: number };
+							const shift = shifts[f.index];
 							const depth = clearance.fit(pose, f.def.look.bulk, at, joints, shift);
 							if (depth > CLEAR_TOLERANCE) {
 								problems.push(
@@ -146,12 +147,12 @@ describe("a dash never draws anyone inside anything", () => {
 					];
 					const sim = await Sim.create({ arena, seed: 1 });
 					const clearance = new Clearance(arena, sim.destruction ?? undefined, sim.props ?? undefined);
-					const animators = [new Animator(), new Animator()];
+					const animators = [new Animator(), new Animator()] as const;
 					const bothJoints = [newJoints(), newJoints()];
 					const shifts = [
 						{ x: 0, y: 0, z: 0 },
 						{ x: 0, y: 0, z: 0 },
-					];
+					] as const;
 					const far = Math.hypot(b[0] - a[0], b[1] - a[1]);
 					const x = (b[0] - a[0]) / far;
 					const z = (b[1] - a[1]) / far;
@@ -171,11 +172,12 @@ describe("a dash never draws anyone inside anything", () => {
 						const theirs = aside && t === 20 ? makeInput(-z, x, Button.Dodge) : NEUTRAL;
 						sim.step([mine, theirs]);
 						dashes += sim.drainEvents().filter((e) => e.type === "dash").length;
+						const poses = posePair(sim.fighters, animators, DT, shifts);
 						for (const f of sim.fighters) {
-							const pose = (animators[f.index] as Animator).update(f, 1, DT);
+							const pose = poses[f.index];
 							const at = { x: f.pos.x, y: f.pos.y - SKIN, z: f.pos.z, yaw: f.facing, scale: bodyScale(f.def) };
 							const joints = bothJoints[f.index] as ReturnType<typeof newJoints>;
-							const shift = shifts[f.index] as { x: number; y: number; z: number };
+							const shift = shifts[f.index];
 							const depth = clearance.fit(pose, f.def.look.bulk, at, joints, shift);
 							if (depth > CLEAR_TOLERANCE) {
 								problems.push(
@@ -193,6 +195,51 @@ describe("a dash never draws anyone inside anything", () => {
 		WHOLE_ROUNDS,
 	);
 });
+
+/** Both fighters and their capes, posed as the game draws them each time it's called: whatever of them is inside anything is noted. */
+function watch(sim: Sim, arena: ArenaDef, problems: string[]): (t: number) => void {
+	const clearance = new Clearance(arena, sim.destruction ?? undefined, sim.props ?? undefined);
+	const animators = [new Animator(), new Animator()] as const;
+	const bothJoints = [newJoints(), newJoints()] as const;
+	const shifts = [
+		{ x: 0, y: 0, z: 0 },
+		{ x: 0, y: 0, z: 0 },
+	] as const;
+	const capes = sim.fighters.map((f) => {
+		const c = f.def.look.cape;
+		return c ? new Cape({ length: c.length, width: 0.9, flare: c.flare }) : null;
+	});
+	const capeIn = newCapeInputs();
+	const push = { x: 0, y: 0, z: 0 };
+	return (t) => {
+		const poses = posePair(sim.fighters, animators, DT, shifts);
+		for (const f of sim.fighters) {
+			const pose = poses[f.index];
+			const at = { x: f.pos.x, y: f.pos.y - SKIN, z: f.pos.z, yaw: f.facing, scale: bodyScale(f.def) };
+			const joints = bothJoints[f.index];
+			const shift = shifts[f.index];
+			const depth = clearance.fit(pose, f.def.look.bulk, at, joints, shift);
+			const what = `${f.def.name} ${f.action.kind}${f.action.finish ? `:${f.action.finish}` : ""} frame ${f.action.frame}`;
+			if (depth > CLEAR_TOLERANCE) {
+				problems.push(`tick ${t}: ${what}: ${clearance.deepestPart} ${(depth * 100).toFixed(1)} cm inside`);
+			}
+			const cape = capes[f.index];
+			if (!cape) continue;
+			const placed = { ...at, x: at.x + shift.x, y: at.y + shift.y, z: at.z + shift.z };
+			capeInputs(joints, placed, f.def.look.bulk, capeIn);
+			cape.step(DT, capeIn, at.scale, (p, r, out, toward) => clearance.pushOut(p, r, out, toward));
+			for (let i = 0; i < cape.points.length; i += 3) {
+				const p = { x: cape.points[i] as number, y: cape.points[i + 1] as number, z: cape.points[i + 2] as number };
+				if (!clearance.pushOut(p, 0, push)) continue;
+				const deep = Math.hypot(push.x, push.y, push.z);
+				if (deep > CLEAR_TOLERANCE) {
+					problems.push(`tick ${t}: ${what}: cape ${(deep * 100).toFixed(1)} cm inside`);
+					break;
+				}
+			}
+		}
+	};
+}
 
 /**
  * The super hurl, scripted: the dummies only use it now and then, and it
@@ -219,19 +266,7 @@ describe("the super hurl never draws anyone inside anything", () => {
 			];
 			const problems: string[] = [];
 			const sim = await Sim.create({ arena, seed: 1, rules: { freeSuper: true } });
-			const clearance = new Clearance(arena, sim.destruction ?? undefined, sim.props ?? undefined);
-			const animators = [new Animator(), new Animator()];
-			const bothJoints = [newJoints(), newJoints()];
-			const shifts = [
-				{ x: 0, y: 0, z: 0 },
-				{ x: 0, y: 0, z: 0 },
-			];
-			const capes = sim.fighters.map((f) => {
-				const c = f.def.look.cape;
-				return c ? new Cape({ length: c.length, width: 0.9, flare: c.flare }) : null;
-			});
-			const capeIn = newCapeInputs();
-			const push = { x: 0, y: 0, z: 0 };
+			const look = watch(sim, arena, problems);
 			let caught = -1;
 			let hurled = false;
 			for (let t = 0; t < 460; t++) {
@@ -243,35 +278,70 @@ describe("the super hurl never draws anyone inside anything", () => {
 					if (e.type === "grabbed") caught = t;
 					if (e.type === "superHurl") hurled = true;
 				}
-				for (const f of sim.fighters) {
-					const pose = (animators[f.index] as Animator).update(f, 1, DT);
-					const at = { x: f.pos.x, y: f.pos.y - SKIN, z: f.pos.z, yaw: f.facing, scale: bodyScale(f.def) };
-					const joints = bothJoints[f.index] as ReturnType<typeof newJoints>;
-					const shift = shifts[f.index] as { x: number; y: number; z: number };
-					const depth = clearance.fit(pose, f.def.look.bulk, at, joints, shift);
-					const what = `${f.def.name} ${f.action.kind}${f.action.finish ? `:${f.action.finish}` : ""} frame ${f.action.frame}`;
-					if (depth > CLEAR_TOLERANCE) {
-						problems.push(`tick ${t}: ${what}: ${clearance.deepestPart} ${(depth * 100).toFixed(1)} cm inside`);
-					}
-					const cape = capes[f.index];
-					if (!cape) continue;
-					const placed = { ...at, x: at.x + shift.x, y: at.y + shift.y, z: at.z + shift.z };
-					capeInputs(joints, placed, f.def.look.bulk, capeIn);
-					cape.step(DT, capeIn, at.scale, (p, r, out, toward) => clearance.pushOut(p, r, out, toward));
-					for (let i = 0; i < cape.points.length; i += 3) {
-						const p = { x: cape.points[i] as number, y: cape.points[i + 1] as number, z: cape.points[i + 2] as number };
-						if (!clearance.pushOut(p, 0, push)) continue;
-						const deep = Math.hypot(push.x, push.y, push.z);
-						if (deep > CLEAR_TOLERANCE) {
-							problems.push(`tick ${t}: ${what}: cape ${(deep * 100).toFixed(1)} cm inside`);
-							break;
-						}
-					}
-				}
+				look(t);
 			}
 			sim.dispose();
 			expect(hurled).toBe(true);
 			expect(problems.slice(0, 10)).toEqual([]);
+		},
+		WHOLE_ROUNDS,
+	);
+});
+
+/**
+ * Flung into a wall that holds, scripted: fights meet one now and then, mostly with their back to it. Every hero
+ * meets each of these every way round, and from a knock to flat out, and is watched until they're up again.
+ */
+describe("being flung into a wall never draws anyone inside anything", () => {
+	// (Where they're flung from, and which way.)
+	const walls: [string, boolean, [number, number], [number, number]][] = [
+		["a boundary wall", false, [26, 22], [1, 0]],
+		["a corner", false, [27, 27], [0.75, 0.66]],
+		["a block", false, [12, -8], [0, -1]],
+		["the apartments' wall", true, [13, -19], [1, 0]],
+	];
+
+	it.each(walls)(
+		"%s",
+		async (where, city, from, way) => {
+			const problems: string[] = [];
+			let flat = 0;
+			for (const def of heroes()) {
+				// (A building's wall holds only against the slowest there is that's hurt by it: any faster is through it.)
+				for (const speed of city ? [6.2, 6.8, 13] : [9, 13, 22]) {
+					// (Which way they face, against the way they're going: backward into it, forward, and side on.)
+					for (const turn of [0, 0.5, 1, 1.5]) {
+						const arena: ArenaDef = city ? cityArena() : testArena();
+						arena.spawns = [
+							{ x: from[0] - way[0] * 6, y: 0, z: from[1] - way[1] * 6 },
+							{ x: from[0], y: 0, z: from[1] },
+						];
+						const other = heroes().find((h) => h !== def) as FighterDef;
+						const sim = await Sim.create({ arena, seed: 1, fighters: [other, def] });
+						const look = watch(sim, arena, problems);
+						const them = sim.fighters[1];
+						let met = false;
+						for (let t = 0; t < 150; t++) {
+							if (t === 6) {
+								setAction(them, "launched");
+								them.vel.x = way[0] * speed;
+								them.vel.y = 4;
+								them.vel.z = way[1] * speed;
+								them.facing = Math.atan2(-way[0], -way[1]) + turn * Math.PI;
+								them.prevFacing = them.facing;
+							}
+							sim.step([NEUTRAL, NEUTRAL]);
+							sim.drainEvents();
+							if (them.action.wall) met = true;
+							look(t);
+						}
+						if (met) flat++;
+						sim.dispose();
+					}
+				}
+			}
+			expect(problems.slice(0, 10)).toEqual([]);
+			expect(flat, `times flat against ${where}`).toBeGreaterThan(city ? 8 : 20);
 		},
 		WHOLE_ROUNDS,
 	);

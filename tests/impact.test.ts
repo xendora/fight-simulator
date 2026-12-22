@@ -1,6 +1,7 @@
 import { type InstancedMesh, PerspectiveCamera } from "three/webgpu";
 import { afterEach, beforeAll, describe, expect, it } from "vitest";
 import { Animator } from "../src/anim/animator";
+import { poseOrder } from "../src/anim/pair";
 import { newJoints, solveSkeleton } from "../src/anim/skeleton";
 import { testArena } from "../src/content/arena";
 import { strengthOf } from "../src/content/damage";
@@ -422,7 +423,9 @@ describe("nothing is drawn over a blow that lands", () => {
 					sim.step([makeInput(0, 0, t < 60 ? button : 0), NEUTRAL]);
 					if (sim.drainEvents().some((e) => e.type === "hit") && landed < 0) landed = t;
 					// (Time as slow as a blow can make it: what fades by the clock hardly fades at all.)
-					for (const [i, f] of sim.fighters.entries()) views[i]?.update(f, 1, landed < 0 ? TICK : TICK / 10);
+					for (const [i, f] of sim.fighters.entries()) views[i]?.place(f, 1);
+					const dt = landed < 0 ? TICK : TICK / 10;
+					for (const i of poseOrder(sim.fighters)) views[i]?.update(sim.fighters[i], 1, dt, views[1 - i]?.drawn);
 					if (landed < 0) before = lit();
 					else expect(lit(), `${name}: ${t - landed} ticks after it landed`).toBe(false);
 				}

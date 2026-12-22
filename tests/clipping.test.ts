@@ -2,6 +2,7 @@ import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { Clearance } from "../src/anim/clearance";
 import { POSES } from "../src/anim/poses";
+import { ROCKED } from "../src/anim/reactions";
 import { newJoints, solveSkeleton } from "../src/anim/skeleton";
 import { testArena } from "../src/content/arena";
 import { bodyScale, heroes } from "../src/content/fighters";
@@ -62,7 +63,8 @@ describe("no clipping", () => {
 		const c = new Clearance(testArena());
 		const j = newJoints();
 		const bad: string[] = [];
-		for (const [name, p] of Object.entries(POSES)) {
+		// (And every way a blow rocks them, at its most.)
+		for (const [name, p] of Object.entries({ ...POSES, ...ROCKED })) {
 			for (const def of heroes()) {
 				// (Each pose by itself: nothing carried over from the last.)
 				j.settled = false;

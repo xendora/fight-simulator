@@ -2,6 +2,7 @@ import * as THREE from "three/webgpu";
 import { Blood } from "../anim/blood";
 import { Clearance } from "../anim/clearance";
 import { groundKeeps, indoorGround } from "../anim/floorDamage";
+import { poseOrder } from "../anim/pair";
 import { TERRAIN, Terrain } from "../anim/terrain";
 import { WallDents } from "../anim/wallDents";
 import type { Voice } from "../audio/synth";
@@ -1223,8 +1224,9 @@ export class GameView {
 			terrain ? (x, z, y) => floors.floorUnder(x, y, z) ?? terrain.heightAt(x, z) : undefined,
 			(terrain?.version ?? 0) + floors.version,
 		);
-		for (const [i, state] of sim.fighters.entries()) {
-			this.fighters[i]?.update(state, alpha, dt, still);
+		for (const [i, state] of sim.fighters.entries()) this.fighters[i]?.place(state, alpha);
+		for (const i of poseOrder(sim.fighters)) {
+			this.fighters[i]?.update(sim.fighters[i], alpha, dt, this.fighters[1 - i]?.drawn ?? null, still);
 		}
 		// A held fighter is drawn in the grabber's hands.
 		for (const [i, state] of sim.fighters.entries()) {

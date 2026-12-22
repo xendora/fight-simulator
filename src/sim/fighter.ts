@@ -180,6 +180,11 @@ export interface ActionState {
 	bounced?: boolean;
 	/** Flying: already slammed into something this flight (it only hurts once). */
 	slammed?: boolean;
+	/**
+	 * The same, against something upright that held, and as tall as they are: which way it faces (on the ground
+	 * plane), and how hard they met it, 0 to 1. Only the views read it: they're drawn flat against it.
+	 */
+	wall?: { x: number; z: number; hard: number };
 	/** Landing: how hard it was, 0 (a drop of about 2 m) to 1 (the highest jump). */
 	impact?: number;
 	/** Knocked down, or flying: they've pressed something, so they get up, or turn it over, as soon as they can (see FLOW.quickRise, RECOVER). */
@@ -215,6 +220,12 @@ export interface LastHit {
 	blocked: boolean;
 	/** Whose doing it was, where the place did it (a blast, masonry): null, nobody's. Left out: the other fighter's. */
 	by?: 0 | 1 | null;
+	/**
+	 * The strike it was, if it was one, and which of its blows (from 1), for one that lands several. Only the
+	 * views read it: how the body goes with it (see anim/reactions.ts).
+	 */
+	move?: MoveId;
+	nth?: number;
 }
 
 /** Who was behind the last thing to hit a fighter (null: nobody). */

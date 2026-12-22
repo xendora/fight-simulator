@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it } from "vitest";
 import { Animator } from "../src/anim/animator";
 import { Clearance } from "../src/anim/clearance";
+import { posePair, SKIN } from "../src/anim/pair";
 import { newJoints } from "../src/anim/skeleton";
 import { TERRAIN, Terrain } from "../src/anim/terrain";
 import { testArena } from "../src/content/arena";
@@ -188,12 +189,12 @@ describe("the ground", () => {
 			clearance.ground = (x, z) => terrain.heightAt(x, z);
 			const dummies = [new TrainingDummy(seed * 7), new TrainingDummy(seed * 13)];
 			for (const d of dummies) d.mode = "attack";
-			const animators = [new Animator(), new Animator()];
+			const animators = [new Animator(), new Animator()] as const;
 			const bothJoints = [newJoints(), newJoints()];
 			const shifts = [
 				{ x: 0, y: 0, z: 0 },
 				{ x: 0, y: 0, z: 0 },
-			];
+			] as const;
 			const rng = new Rng(seed);
 			for (let t = 0; t < 60 * 40; t++) {
 				const [f0, f1] = sim.fighters;
@@ -214,9 +215,10 @@ describe("the ground", () => {
 						rng.range(0.05, 0.6),
 					);
 				}
+				const poses = posePair(sim.fighters, animators, 1 / 60, shifts);
 				for (const f of sim.fighters) {
-					const pose = (animators[f.index] as Animator).update(f, 1, 1 / 60);
-					const y = f.pos.y - 0.02;
+					const pose = poses[f.index];
+					const y = f.pos.y - SKIN;
 					const at = {
 						x: f.pos.x,
 						y: y + terrain.settle(f.pos.x, f.pos.z, f.pos.y),
@@ -229,7 +231,7 @@ describe("the ground", () => {
 						f.def.look.bulk,
 						at,
 						bothJoints[f.index] as ReturnType<typeof newJoints>,
-						shifts[f.index] as { x: number; y: number; z: number },
+						shifts[f.index],
 					);
 					if (depth > 0.01) {
 						problems.push(

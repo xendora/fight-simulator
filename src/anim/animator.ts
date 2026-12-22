@@ -1,14 +1,17 @@
 import { bodyScale } from "../content/fighters";
 import { SPRINT } from "../content/flow";
 import { DRIVE, PLUMMET, SUPER_HURL, smashPath, throwArc } from "../content/grabs";
-import { LIGHT_STOP, MOVES, type MoveId } from "../content/moves";
+import { LIGHT_STOP, MOVES, type MoveDef, type MoveId } from "../content/moves";
 import { CHARGE, CLAP, POUNCE, STOMP, TEAR } from "../content/power";
 import { THROW } from "../content/props";
 import { type ActionKind, type FighterState, fullJumpTicks } from "../sim/fighter";
 import { DT } from "../sim/time";
+import { Contact, type Drawn, type Place } from "./contact";
 import { ALONG_DIVE, GRAB_ANIMS, type Key, keysFor, type Limb, sampleKeys, strikingLimb } from "./moveAnims";
+import { SKIN } from "./pair";
 import { clonePose, copyPose, lerpPose, type P3, type Pose } from "./pose";
 import { mirror, POSES } from "./poses";
+import { blowWay, Reactions, zoneOf } from "./reactions";
 import { BODY, type Joints, newJoints, solveSkeleton } from "./skeleton";
 
 /** Distance covered in one full running cycle (two steps), standard body. */
@@ -57,24 +60,31 @@ const FOLLOW: Partial<Record<ActionKind, number>> = {
 };
 
 const smooth = (t: number) => t * t * (3 - 2 * t);
+/** The same, held at 0 before it starts and at 1 once it's over. */
+const ramp = (t: number) => smooth(Math.max(0, Math.min(1, t)));
 const DEG = Math.PI / 180;
-/** The least a hit rocks the body (as a share of the biggest). */
-const MIN_REACTION = 0.42;
-/** Frames over which a strike's hand or foot leaves the spot it hit. */
+/** Frames after its freeze a heavy strike stays on them as they start to go, and over which it then leaves them. */
+const CONTACT_HELD = 3;
 const CONTACT_FADE = 8;
-/** The same for each blow of a strike that lands several times, after its freeze: soon, for the next. */
+/** The same for a light one, and for each blow of a strike that lands several times on someone lying down: soon, for the next. */
 const BLOW_FADE = 5;
+/** And for one of a flurry's, with the other hand on its way already. */
+const BLOW_NEXT = 2;
+/** How quickly what strikes gets to where it lands (1/s, as `FOLLOW`): there as the blow is, not a moment after. */
+const REACH = 100;
 /**
  * The most a strike's contact moves the whole body (standard body, m): to put a head or a
  * shoulder on the spot, or an elbow or knee that couldn't get there from where its shoulder
  * or hip is. Further than this and the strike is drawn a little short, rather than the body leaping.
  */
-const CONTACT_BODY = 0.3;
+const CONTACT_BODY = 0.5;
 /**
  * The same for a strike that dives onto them (see `MoveDef.dive`): the hit is decided a good way
  * short of the body, and a body flying in that fast carries on into it, so it may go this far.
  */
 const CONTACT_DIVE = 0.6;
+/** The most the body gives an elbow or a knee that's nearer its shoulder or hip than the bone between is long. */
+const CONTACT_ROOM = 0.16;
 /** The most of that which may be backward (the spot nearer than the strike reaches to). */
 const CONTACT_BACK = 0.1;
 /** The fastest a contact is let go of after the freeze (share of it a second): over six frames at the least. */
@@ -89,8 +99,9 @@ const CONTACT_EASE_OFF = 0.3;
  */
 const CONTACT_TOP = 0.06;
 const CONTACT_SOLE = 0.06;
-/** The most it moves a hand or foot to bring the elbow or knee before it onto the spot. */
+/** The most it moves a hand or foot to bring the elbow or knee before it onto the spot, and a fist or foot itself. */
 const CONTACT_LIMB = 0.35;
+const CONTACT_TIP = 0.8;
 type End = "handL" | "handR" | "footL" | "footR";
 interface Striker {
 	/** The joint of the skeleton that lands. */
@@ -108,10 +119,10 @@ interface Striker {
 }
 /** What lands, for each striking part. */
 const STRIKERS: Readonly<Record<Limb, Striker>> = {
-	fistL: { joint: "fistL", round: 0, end: "handL" },
-	fistR: { joint: "fistR", round: 0, end: "handR" },
-	footL: { joint: "ankleL", round: 0, end: "footL" },
-	footR: { joint: "ankleR", round: 0, end: "footR" },
+	fistL: { joint: "fistL", round: 0, end: "handL", root: "shoulderL", bone: BODY.upperArm + BODY.forearm },
+	fistR: { joint: "fistR", round: 0, end: "handR", root: "shoulderR", bone: BODY.upperArm + BODY.forearm },
+	footL: { joint: "ankleL", round: 0, end: "footL", root: "hipL", bone: BODY.thigh + BODY.shin },
+	footR: { joint: "ankleR", round: 0, end: "footR", root: "hipR", bone: BODY.thigh + BODY.shin },
 	elbowL: { joint: "elbowL", round: 0.05, end: "handL", root: "shoulderL", bone: BODY.upperArm },
 	elbowR: { joint: "elbowR", round: 0.05, end: "handR", root: "shoulderR", bone: BODY.upperArm },
 	kneeL: { joint: "kneeL", round: 0.06, end: "footL", root: "hipL", bone: BODY.thigh },
@@ -120,16 +131,13 @@ const STRIKERS: Readonly<Record<Limb, Striker>> = {
 	shoulderL: { joint: "shoulderL", round: 0.05 },
 	shoulderR: { joint: "shoulderR", round: 0.05 },
 };
-/**
- * A fist or foot diving onto them, as an elbow or knee is landed: put there by the hand or foot,
- * the body following as far as the spot is out of the arm's or leg's reach.
- */
-const DIVING: Readonly<Partial<Record<Limb, Striker>>> = {
-	fistL: { joint: "fistL", round: 0, end: "handL", root: "shoulderL", bone: BODY.upperArm + BODY.forearm },
-	fistR: { joint: "fistR", round: 0, end: "handR", root: "shoulderR", bone: BODY.upperArm + BODY.forearm },
-	footL: { joint: "ankleL", round: 0, end: "footL", root: "hipL", bone: BODY.thigh + BODY.shin },
-	footR: { joint: "ankleR", round: 0, end: "footR", root: "hipR", bone: BODY.thigh + BODY.shin },
-};
+/** The same part on their other side. */
+const otherSide = (limb: Limb): Limb =>
+	limb.endsWith("L")
+		? (`${limb.slice(0, -1)}R` as Limb)
+		: limb.endsWith("R")
+			? (`${limb.slice(0, -1)}L` as Limb)
+			: limb;
 /** The flattest and steepest a body is laid out along a dive (as `Pose.bodyPitch`: 90 is flat, more is head down). */
 const ALONG_DIVE_TILT: readonly [number, number] = [50, 140];
 /** Fastest a hand or foot moves in the body's own frame (m/s): a hard kick's foot is about this fast. */
@@ -200,6 +208,22 @@ function caughtStill(f: Readonly<FighterState>): boolean {
  */
 const BALL = { round: 0.45, up: 0.17, front: 0.27 } as const;
 const rollHips = (pitch: number) => BALL.round - BALL.up * Math.cos(pitch * DEG) + BALL.front * Math.sin(pitch * DEG);
+/** Frames for a body let go of by a blow to come out of the pose it was found in. */
+const COME_AWAY = 7;
+/**
+ * Flung into something that holds (see `onWall`), in frames by the clock, since the freeze holds the action's own:
+ * flat against it by the first of these; kept there till the second at least, and down it within so many more as
+ * they fall; and, knocked out by it, that long before they go limp.
+ */
+const FLATTENED = { by: 3, till: 5, slide: 9, limp: 7 } as const;
+/** They're down it (folded up) by the time they fall this fast (m/s). */
+const SLID = 5.5;
+/** At the foot of it: sat there by the first of these frames, and lying where the simulation has them by the second. */
+const SLUMPED = [5, 19] as const;
+/** How far off the wall the middle of the chest is with the back (or the chest) on it, standard body, before `bulk` (m). */
+const BACKED = 0.136;
+/** Clearance starts from this share of how far it moved them the frame before (its own KEEP_SHIFT). */
+const STILL_MOVED = 0.8;
 /** The shares of a roll by which it's over (the feet under it again), and by which they start to stand up out of the skid. */
 const ROLL_OVER = 0.6;
 const ROLL_STAND = 0.68;
@@ -208,6 +232,8 @@ const ROLL_FROM = -42;
 const ROLL_CATCH = 7;
 /** The fastest the body drops to the ground as a roll starts (m a frame). */
 const ROLL_DROP = 0.12;
+/** How far out to the side a hand goes on its way from the tuck of a roll to out behind them (m). */
+const ROLL_ROUND = 0.28;
 /** The poses of a right arm and a right leg knocked aside. */
 const ASIDE = {
 	armL: POSES.armAside,
@@ -274,12 +300,22 @@ export class Animator {
 	private readonly scratch: Pose = clonePose(POSES.guard);
 	private phase = 0;
 	private time = 0;
-	private reaction = 0;
-	private reactFwd = 0;
-	private reactLeft = 0;
-	private reactSide = 1;
-	private lastReactTick = 0;
+	/** What's left of the blows that have hit them, and the tick of the last one seen. */
+	private readonly reactions = new Reactions();
 	private seenHit = -1;
+	/** How they were as it landed: held so, only just rocked, through its freeze and a tick more (seconds held since). */
+	private readonly struckAs: Pose = clonePose(POSES.guard);
+	private holding = false;
+	/** Frames since a blow last let go of them. */
+	private loose = Number.POSITIVE_INFINITY;
+	private heldFor = 0;
+	/** Where on the other of them a strike of theirs is touching, and the other as drawn this frame. */
+	private readonly contact = new Contact();
+	private foe: Readonly<Drawn> | null = null;
+	private at: Readonly<Place> | null = null;
+	/** Where they'd be drawn with nothing in the way of them. */
+	private readonly root = { x: 0, z: 0 };
+	private readonly blow = { x: 0, y: 0, z: 0 };
 	/** Vertical speed when last in the air, and how deep the knees are still bent from the landing (0..1). */
 	private airVy = 0;
 	private wasAirborne = false;
@@ -287,14 +323,20 @@ export class Animator {
 	/** The action last seen, and the body's tilt when the current flight began (a juggle carries on from it). */
 	private seenAction: FighterState["action"] | null = null;
 	private flightFrom = 0;
-	/** And how far it was lifted (or lowered) as the action began. */
+	/** And how far it was lifted (or lowered) as the action began, and the whole of how it was drawn. */
 	private liftFrom = 0;
+	private readonly before: Pose = clonePose(POSES.guard);
 	/** Down from a throw: the body's tilt and lift as it met the floor. */
 	private landFrom: [number, number] | null = null;
 	private landFor = 0;
 	private landEase = LAND_EASE;
 	/** Landing out of a strike in the air. */
 	private struckDown = false;
+	/** What they've been flung flat against, for how long (frames), and how they were as they met it. */
+	private wall: FighterState["action"]["wall"] | null = null;
+	private wallFor = 0;
+	private readonly wallFrom = clonePose(POSES.guard);
+	private readonly walled = clonePose(POSES.guard);
 	/** The strike this one was started out of, in a string (null: on its own). */
 	private outOf: MoveId | null = null;
 	/** The strike being eased into, and how long it has been going (seconds, up to STRIKE_EASE). */
@@ -329,6 +371,8 @@ export class Animator {
 	};
 	private readonly turned: P3 = [0, 0, 0];
 	private readonly rig: P3 = [0, 0, 0];
+	/** How surely a strike is on its way to them, or on them, this frame (0 to 1). */
+	private reaching = 0;
 	/** How much of the way to the spot a strike's contact last moved the body and limb (see `landJoint`). */
 	private contactHeld = 0;
 	/** A strike that lands several times: the blows seen so far, the frame of the last and what landed it. */
@@ -336,14 +380,31 @@ export class Animator {
 	private blowAt = 0;
 	private blowLimb: Limb = "fistL";
 
-	update(f: Readonly<FighterState>, alpha: number, dt: number): Pose {
+	/**
+	 * @param at where they're drawn this frame, and `foe` the other of them as they are, so that what strikes is
+	 * put where it lands on them (left out: where the simulation says it did). Whoever has just been hit is posed
+	 * first: see `poseOrder`.
+	 */
+	update(
+		f: Readonly<FighterState>,
+		alpha: number,
+		dt: number,
+		at: Readonly<Place> | null = null,
+		foe: Readonly<Drawn> | null = null,
+	): Pose {
 		this.time += dt;
 		if (this.override) return copyPose(this.out, this.override);
+		this.at = at;
+		this.foe = foe;
+		this.reaching = 0;
+		this.root.x = f.prevPos.x + (f.pos.x - f.prevPos.x) * alpha;
+		this.root.z = f.prevPos.z + (f.pos.z - f.prevPos.z) * alpha;
 		const frozen = f.hitStop > 0;
 		const frame = f.action.frame + (frozen ? 0 : alpha);
+		this.takeBlow(f, dt);
 		this.buildTarget(f, frame, dt);
 		this.absorbLanding(f, dt);
-		this.addHitReaction(f, dt);
+		this.rocked(f, frame);
 
 		// Spins and tumbles: the target is tracked as one continuous angle (it never
 		// turns more than half a turn between frames), and the drawn body follows that.
@@ -359,7 +420,8 @@ export class Animator {
 		const exact = onPath(f.action) && !this.struckStill(f) && !caughtStill(f);
 		// (Turning over, in the air or along the ground, the turn is the path's; curling up for it isn't.)
 		const over = f.action.kind === "recover" || f.action.kind === "roll";
-		const k = exact && !over ? 60 : (FOLLOW[f.action.kind] ?? 20);
+		const rate = exact && !over ? 60 : (FOLLOW[f.action.kind] ?? 20);
+		const k = rate + Math.max(0, REACH - rate) * this.reaching;
 		// A strike started out of another (a string, a cancel) or from standing eases into its
 		// wind-up over its first frames: the whole body setting off at full rate in one frame is a jolt.
 		// (So does dropping into a duck or a dash, and coming up out of a dash into whatever it's for.)
@@ -379,6 +441,7 @@ export class Animator {
 			was[2] = o[2];
 		}
 		lerpPose(this.out, this.out, this.target, share);
+		this.reactions.follow(share);
 		// However far the target jumps (a strike cancelled into the next, a take-off), hands,
 		// feet and hips move at most this fast: quick, but never in one leap. A strike's own
 		// keys are well inside it, so strikes stay sharp.
@@ -439,8 +502,10 @@ export class Animator {
 			this.contactHeld = 0;
 			this.blows = 0;
 			this.seenAction = a;
+			copyPose(this.before, this.out);
 			this.flightFrom = this.out.bodyPitch;
 			this.liftFrom = this.out.lift;
+			if (!(a.kind === "knockdown" && was?.wall)) this.wall = null;
 		}
 		switch (a.kind) {
 			case "free":
@@ -467,7 +532,7 @@ export class Animator {
 				}
 				const along = ALONG_DIVE[a.move as MoveId];
 				if (along) this.alongDive(f, along.lead, along.pitch);
-				if (a.strikeAt && a.connected) this.reachContact(f, a, frame, dt);
+				this.reachContact(f, a, frame, dt);
 				if (a.charging) {
 					// Walking it into range: the legs step while the arms stay coiled.
 					this.stepFeet(f, dt);
@@ -715,11 +780,11 @@ export class Animator {
 			case "parryWhiff":
 				copyPose(t, POSES.parryWhiff);
 				break;
-			case "hitstun": {
-				const back = a.duration > 0 ? Math.max(0, (frame / a.duration - 0.6) / 0.4) : 0;
-				lerpPose(t, this.struck(f), POSES.guard, smooth(Math.min(1, back)));
+			case "hitstun":
+				// (Standing as they stand; what the blow does to that is laid over it: see `rocked`.)
+				copyPose(t, POSES.guard);
+				this.comeAway(t);
 				break;
-			}
 			case "stunned": {
 				// Dazed: sway in slow circles with the head lolling.
 				copyPose(t, POSES.stunned);
@@ -732,13 +797,18 @@ export class Animator {
 				break;
 			}
 			case "launched": {
+				if (a.wall) {
+					this.onWall(f, a.wall, dt);
+					break;
+				}
 				if (a.spinTo !== undefined) {
 					this.thrown(f, frame);
 					break;
 				}
 				if (this.struckStill(f)) {
 					// Frozen on the blow that sends them: rocked by it where they stood, so it's seen to land.
-					this.struck(f);
+					copyPose(t, POSES.guard);
+					this.comeAway(t);
 					break;
 				}
 				// Tip over backward through the flight, timed to land flat as they touch down; arms flailing.
@@ -763,10 +833,15 @@ export class Animator {
 				t.handL[1] += 0.14 * Math.sin(this.time * 9);
 				t.handR[1] += 0.14 * Math.sin(this.time * 9 + 2);
 				t.footL[1] += 0.1 * Math.sin(this.time * 7 + 1);
+				if (!hurled) this.comeAway(t);
 				break;
 			}
 			case "knockdown": {
 				copyPose(t, POSES.down);
+				if (this.wall) {
+					this.offWall(f, this.wall, dt);
+					break;
+				}
 				// Hitting the floor: the body bounces once, then settles.
 				const k = Math.min(1, frame / 14);
 				const bounce = Math.sin(Math.PI * k) * (1 - k);
@@ -807,26 +882,32 @@ export class Animator {
 			case "roll": {
 				// Down from a flight, and over backward along the ground curled up, as a ball; the feet come under
 				// them still sliding, low and wide with a hand down; and up into guard.
-				const p = a.duration > 0 ? Math.min(1, frame / a.duration) : 1;
+				// (From however they came down: still flailing, or off the foot of a wall. The tick it starts, they're
+				// still as they landed.)
+				const n = Math.max(0, frame - 1);
+				const p = a.duration > 1 ? Math.min(1, n / (a.duration - 1)) : 1;
 				const from = this.flightFrom > 0 ? this.flightFrom - 360 : this.flightFrom;
+				const k = smooth(Math.min(1, n / ROLL_CATCH));
 				if (from > ROLL_FROM) {
-					// Hardly off their feet: no going over, just the skid, from however they came down.
-					const k = smooth(Math.min(1, (frame + 1) / ROLL_CATCH));
+					// Hardly off their feet: no going over, just the skid.
 					copyPose(t, POSES.skid);
 					if (p > ROLL_STAND) lerpPose(t, t, POSES.guard, smooth((p - ROLL_STAND) / (1 - ROLL_STAND)));
+					this.outOfPose(this.before, t, k);
 					t.bodyPitch = from * (1 - k);
-					t.lift = this.liftFrom * (1 - k);
 					break;
 				}
 				const pitch = from + (-360 - from) * smooth(Math.min(1, p / ROLL_OVER));
 				lerpPose(t, POSES.down, POSES.flipTuck, smooth(Math.min(1, p / 0.28)));
+				this.outOfPose(this.before, t, k);
 				t.bodyPitch = pitch;
 				// (Down onto the ground no faster than a body drops.)
-				const drop = rollHips(pitch) - t.hip[1] - this.liftFrom;
-				const most = ROLL_DROP * (frame + 1);
-				t.lift = this.liftFrom + Math.max(-most, Math.min(most, drop));
+				const high = this.before.hip[1] + this.liftFrom;
+				const most = ROLL_DROP * n;
+				t.lift = high + Math.max(-most, Math.min(most, rollHips(pitch) - high)) - t.hip[1];
 				const feet = smooth(Math.max(0, Math.min(1, (p - ROLL_OVER * 0.66) / (ROLL_OVER * 0.5))));
 				lerpPose(t, t, POSES.skid, feet);
+				// (The hand flung out behind them goes round by the outside: straight there is through their own shoulder.)
+				t.handL[0] += ROLL_ROUND * Math.sin(Math.PI * feet);
 				t.bodyPitch = pitch + (-360 - pitch) * feet;
 				// (Right way up again: a whole turn is none.)
 				if (feet >= 1) t.bodyPitch = 0;
@@ -1042,54 +1123,85 @@ export class Animator {
 	}
 
 	/**
-	 * A strike that connected: put what struck (a fist or foot, an elbow, a knee, the head,
-	 * a shoulder) on the spot it hit, through the freeze, then let the move's own keys take it
-	 * back. (The hit itself is decided against a padded body; this makes it look like contact.)
+	 * A strike that lands: what strikes (a fist or foot, an elbow, a knee, the head, a shoulder) is on its way
+	 * to them over its last few frames, on them as it lands and through the freeze, and then the move's own keys
+	 * take it back. (The hit itself is decided against a padded body; this makes it look like contact.)
 	 */
 	private reachContact(f: Readonly<FighterState>, a: FighterState["action"], frame: number, dt: number): void {
-		const at = a.strikeAt;
-		if (!at) return;
 		const move = MOVES[a.move as MoveId];
+		const several = (move.hits ?? 1) > 1;
+		const limb = strikingLimb(a.move as MoveId);
+		if (a.strikeAt && a.connected) this.landed(f, a, move, limb, frame, dt);
+		// One that lands several times standing comes from either side in turn.
+		const next = this.foe && this.contact.next(f, this.foe, frame);
+		if (!next) return;
+		const [x, y, z] = this.toRig(f, next);
+		const striker = STRIKERS[several && a.hits % 2 === 1 ? otherSide(limb) : limb];
+		this.landJoint(striker, x, y, z, f.def.look.bulk, this.contact.sure, true);
+		this.reaching = Math.max(this.reaching, this.contact.sure);
+	}
+
+	/** The last blow of a strike to land (see `reachContact`). */
+	private landed(
+		f: Readonly<FighterState>,
+		a: FighterState["action"],
+		move: MoveDef,
+		usual: Limb,
+		frame: number,
+		dt: number,
+	): void {
+		// (On them as they're drawn; or, if there's no knowing that, where the simulation has it.)
+		const on = this.foe && this.contact.last(f, this.foe);
+		const at = on ?? a.strikeAt;
+		if (!at) return;
 		const [rx, ry, rz] = this.toRig(f, at);
-		let limb = strikingLimb(a.move as MoveId);
-		let w: number;
-		if ((move.hits ?? 1) > 1 && move.downed) {
-			// Elbows rained down on someone lying there: each blow with whichever side the move brings down on
-			// the spot (one, then the other), held through its own freeze and soon let go, so the next can come.
-			// (A flurry standing keeps the one fist on the spot through all of it, as it always has.)
-			if (a.hits !== this.blows) {
-				this.blows = a.hits;
-				this.blowAt = frame;
-				this.blowLimb = this.nearerSide(f, limb, rx, ry, rz);
-			}
-			limb = this.blowLimb;
-			w = f.hitStop > 0 ? 1 : Math.max(0, 1 - (frame - this.blowAt) / BLOW_FADE);
-		} else {
-			// (A light strike is on the spot only while it's out, and straight back.)
-			const light = move.hitStop <= LIGHT_STOP;
-			const end = move.startup + move.active + (light ? -1 : 2);
-			w = f.hitStop > 0 || frame <= end ? 1 : Math.max(0, 1 - (frame - end) / (light ? BLOW_FADE : CONTACT_FADE));
+		// Held on them through the freeze and as they start to go, and then let go of.
+		if (a.hits !== this.blows) {
+			this.blows = a.hits;
+			this.blowAt = frame;
+			// (Blows rained down on someone lying there are each with whichever side the move brings down on the
+			// spot; one that lands several times standing comes from one side and then the other.)
+			if ((move.hits ?? 1) === 1) this.blowLimb = usual;
+			else if (move.downed) this.blowLimb = this.nearerSide(f, usual, rx, ry, rz);
+			else this.blowLimb = a.hits % 2 === 0 ? otherSide(usual) : usual;
 		}
+		const limb = this.blowLimb;
+		const several = (move.hits ?? 1) > 1;
+		const held = several && move.downed ? 0 : move.hitStop <= LIGHT_STOP ? 1 : CONTACT_HELD;
+		const gone = several
+			? move.downed
+				? BLOW_FADE
+				: BLOW_NEXT
+			: move.hitStop <= LIGHT_STOP
+				? BLOW_FADE
+				: CONTACT_FADE;
+		const w = f.hitStop > 0 ? 1 : Math.min(1, Math.max(0, 1 - (frame - this.blowAt - held) / gone));
 		if (w <= 0) return;
+		this.reaching = w;
+		const frozen = f.hitStop > 0;
 		const dive = move.air === true && move.dive !== undefined;
-		const striker = (dive ? DIVING[limb] : undefined) ?? STRIKERS[limb];
-		if (striker.end && !striker.root) {
+		const striker = STRIKERS[limb];
+		const bulk = f.def.look.bulk;
+		if (on) {
+			this.landJoint(striker, rx, ry, rz, bulk, w, frozen, dive ? CONTACT_DIVE : CONTACT_BODY, dt);
+			return;
+		}
+		if ((limb.startsWith("fist") || limb.startsWith("foot")) && !dive) {
 			// A fist or foot is a target itself: put it there. (Down on someone lying down, on top of the
 			// body, its middle above that by as much as there is of it below: the sole or knuckles touch.)
-			this.placeEnd(striker.end, rx, ry + (move.downed ? CONTACT_TOP + CONTACT_SOLE : 0), rz, w);
+			this.placeEnd(striker.end as End, rx, ry + (move.downed ? CONTACT_TOP + CONTACT_SOLE : 0), rz, w);
 			return;
 		}
 		// (The joint is the middle of the elbow, knee, head or shoulder: it stops short of the spot by
 		// as much as there is of it, back the way it came, so its surface is what touches: from above,
 		// onto someone lying down, otherwise from their side.)
 		const most = dive ? CONTACT_DIVE : CONTACT_BODY;
-		const bulk = f.def.look.bulk;
 		if (move.downed) {
-			this.landJoint(striker, rx, ry + CONTACT_TOP + striker.round, rz, bulk, w, f.hitStop > 0, most, dt);
+			this.landJoint(striker, rx, ry + CONTACT_TOP + striker.round, rz, bulk, w, frozen, most, dt);
 			return;
 		}
 		const back = Math.min(0.5, striker.round / (Math.hypot(rx, rz) || 1));
-		this.landJoint(striker, rx - rx * back, ry, rz - rz * back, bulk, w, f.hitStop > 0, most, dt);
+		this.landJoint(striker, rx - rx * back, ry, rz - rz * back, bulk, w, frozen, most, dt);
 	}
 
 	/** Of a striking part's two sides (an elbow, a fist), the one the target pose has nearer a spot (rig space). */
@@ -1107,15 +1219,17 @@ export class Animator {
 	}
 
 	/** A point in the world, in the rig's frame (feet at the origin, facing +z, standard body size). */
-	private toRig(f: Readonly<FighterState>, at: Readonly<{ x: number; y: number; z: number }>): P3 {
+	private toRig(f: Readonly<FighterState>, p: Readonly<{ x: number; y: number; z: number }>): P3 {
 		const s = bodyScale(f.def);
-		const wx = at.x - f.pos.x;
-		const wz = at.z - f.pos.z;
-		const c = Math.cos(f.facing);
-		const sn = Math.sin(f.facing);
+		const at = this.at ?? f.pos;
+		const yaw = this.at?.yaw ?? f.facing;
+		const wx = p.x - at.x;
+		const wz = p.z - at.z;
+		const c = Math.cos(yaw);
+		const sn = Math.sin(yaw);
 		const o = this.rig;
 		o[0] = (wx * c - wz * sn) / s;
-		o[1] = (at.y - f.pos.y) / s;
+		o[1] = (p.y - at.y) / s;
 		o[2] = (wx * sn + wz * c) / s;
 		return o;
 	}
@@ -1192,7 +1306,8 @@ export class Animator {
 				const ez = cz - r.z;
 				const d = Math.hypot(ex, ey, ez);
 				const reach = striker.bone * 0.97;
-				const k = d > reach ? 1 - reach / d : 0;
+				// (The bone is as long as it is: too near the shoulder or the hip, the body has to give it room.)
+				const k = d > reach ? 1 - reach / d : d > 0.05 ? Math.max(1 - reach / d, -CONTACT_ROOM / d) : 0;
 				mx = ex * k;
 				my = ey * k;
 				mz = ez * k;
@@ -1238,7 +1353,8 @@ export class Animator {
 			// A hand or foot goes no further than the body did and CONTACT_LIMB besides.
 			const o = this.unmoved[striker.end];
 			const v = t[striker.end];
-			const most = Math.hypot(bx, by, bz) + CONTACT_LIMB;
+			const tip = striker.joint.startsWith("fist") || striker.joint.startsWith("ankle");
+			const most = Math.hypot(bx, by, bz) + (tip ? CONTACT_TIP : CONTACT_LIMB);
 			const d = Math.hypot(v[0] - o[0], v[1] - o[1], v[2] - o[2]);
 			if (d > most) {
 				for (let k = 0; k < 3; k++) v[k] = (o[k] as number) + ((v[k] as number) - (o[k] as number)) * (most / d);
@@ -1266,12 +1382,6 @@ export class Animator {
 		o[1] = y * Math.cos(pt) - z1 * Math.sin(pt);
 		o[2] = y * Math.sin(pt) + z1 * Math.cos(pt);
 		return o;
-	}
-
-	/** Rocked by a blow, high or to the body (into the target, and returned). */
-	private struck(f: Readonly<FighterState>): Pose {
-		const high = (f.lastHit?.height ?? 1.5) > 1.25 * bodyScale(f.def);
-		return copyPose(this.target, high ? POSES.hitHigh : POSES.hitBody);
 	}
 
 	/**
@@ -1402,32 +1512,119 @@ export class Animator {
 		if (level >= 1) t.hip[0] += 0.01 * Math.sin(this.time * 70);
 	}
 
-	/** Snap the body away from each new blow, then settle. */
-	private addHitReaction(f: Readonly<FighterState>, dt: number): void {
+	/** A new blow is taken in as it lands (and held on the contact a moment); the ones before it move on. */
+	private takeBlow(f: Readonly<FighterState>, dt: number): void {
 		const hit = f.lastHit;
 		if (hit && hit.tick !== this.seenHit) {
 			this.seenHit = hit.tick;
-			// Every hit visibly lands, however light (a flurry's quick blows included).
-			this.reaction = Math.max(MIN_REACTION, hit.strength) * (hit.blocked ? 0.45 : 1);
-			const l = this.local(f, hit.dirX, hit.dirZ);
-			this.reactFwd = l.fwd;
-			// Rapid blows rock the body one side then the other.
-			this.reactSide =
-				this.reaction > 0 && f.lastHit && this.lastReactTick > 0 && hit.tick - this.lastReactTick < 12
-					? -this.reactSide
-					: 1;
-			this.lastReactTick = hit.tick;
-			this.reactLeft = l.left + 0.7 * this.reactSide;
+			const lying = f.action.kind === "knockdown" || f.action.kind === "ko";
+			const way = blowWay(hit, this.blow);
+			const { fwd, left } = this.local(f, way.x, way.z);
+			const zone = lying ? "floor" : zoneOf(hit.height / bodyScale(f.def));
+			this.reactions.land(zone, { left, up: way.y, fwd }, hit.strength, hit.blocked);
+			this.reactions.off(copyPose(this.struckAs, this.out));
+			this.holding = true;
+			this.heldFor = 0;
+			this.loose = 0;
+			return;
 		}
-		if (this.reaction < 0.01) return;
-		const r = this.reaction;
+		// Held through the freeze, and for a tick more: a light blow has next to none, and what landed is to be seen there.
+		if (f.hitStop === 0) this.heldFor += dt;
+		if (this.holding && f.hitStop === 0 && this.heldFor > DT * 1.01) this.holding = false;
+		if (this.holding) return;
+		this.reactions.step(dt);
+		this.loose += dt * 60;
+	}
+
+	/**
+	 * Held on a blow, they're as it found them; let go of, they come out of that over a few frames. It's the blow
+	 * that throws them about (see `rocked`), not a change of pose.
+	 */
+	private comeAway(t: Pose): void {
+		if (this.loose < COME_AWAY) this.outOfPose(this.struckAs, t, smooth(this.loose / COME_AWAY));
+	}
+
+	/** This much of the way (0 to 1) out of one pose into another, which is left holding it: any turn the short way round. */
+	private outOfPose(from: Readonly<Pose>, t: Pose, k: number): void {
+		const spin = from.spin + shortestTurn(from.spin, t.spin) * k;
+		const pitch = from.bodyPitch + shortestTurn(from.bodyPitch, t.bodyPitch) * k;
+		lerpPose(t, from, t, k);
+		t.spin = spin;
+		t.bodyPitch = pitch;
+	}
+
+	/** Knocked out, and let go of by what did it (a blow's freeze, a wall): time for the body to go limp. */
+	limp(f: Readonly<FighterState>): boolean {
+		return f.koed && f.hitStop === 0 && !(this.wall && this.wallFor < FLATTENED.limp);
+	}
+
+	/**
+	 * Flung into something upright that held: flat against it within three frames, arms flung out, less of it for
+	 * a slower hit; held there through the freeze; and down it as they fall, folding up.
+	 */
+	private onWall(f: Readonly<FighterState>, wall: NonNullable<FighterState["action"]["wall"]>, dt: number): void {
+		if (this.wall !== wall) {
+			this.wall = wall;
+			this.wallFor = 0;
+			copyPose(this.wallFrom, this.out);
+		}
+		this.wallFor += dt * 60;
 		const t = this.target;
-		t.lean += 28 * r * this.reactFwd;
-		t.side += 22 * r * this.reactLeft;
-		t.headPitch += 34 * r * this.reactFwd;
-		t.twist += 18 * r * this.reactLeft;
-		// Freeze the reaction during hit-stop so the impact reads clearly.
-		if (f.hitStop === 0) this.reaction *= Math.exp(-9 * dt);
+		const down = Math.min(-f.vel.y / SLID, (this.wallFor - FLATTENED.till) / FLATTENED.slide);
+		if (this.facesWall(f, wall)) lerpPose(t, POSES.wallFace, POSES.wallKneel, ramp(down));
+		else {
+			lerpPose(t, POSES.wallSoft, POSES.wallFlat, wall.hard);
+			lerpPose(t, t, POSES.wallSlide, ramp(down));
+		}
+		this.setToWall(f, wall, t);
+		lerpPose(t, this.wallFrom, t, ramp(this.wallFor / FLATTENED.by));
+	}
+
+	/** At the foot of what they were flung into: sat against it, and over onto their back, where the simulation has them. */
+	private offWall(f: Readonly<FighterState>, wall: NonNullable<FighterState["action"]["wall"]>, dt: number): void {
+		this.landFor += dt * 60;
+		const [sat, lying] = SLUMPED;
+		if (this.landFor >= lying) return;
+		const w = this.walled;
+		if (this.facesWall(f, wall)) copyPose(w, POSES.wallKneel);
+		else lerpPose(w, POSES.wallSlide, POSES.wallSlump, ramp(this.landFor / sat));
+		this.setToWall(f, wall, w);
+		lerpPose(this.target, w, this.target, ramp((this.landFor - sat) / (lying - sat)));
+	}
+
+	/** Is it their front that's to the wall, not their back? */
+	private facesWall(f: Readonly<FighterState>, wall: { x: number; z: number }): boolean {
+		return this.local(f, wall.x, wall.z).fwd < 0;
+	}
+
+	/** Turn a pose written for a wall right behind (or in front of) them to the one that's there, and up against it. */
+	private setToWall(f: Readonly<FighterState>, wall: { x: number; z: number }, t: Pose): void {
+		const { fwd, left } = this.local(f, wall.x, wall.z);
+		const side = fwd < 0 ? -1 : 1;
+		t.spin = Math.atan2(left * side, fwd * side) / DEG;
+		const s = bodyScale(f.def);
+		// (Lying in the air they were held off it by clearance, which only lets them back a little at a time.)
+		const at = this.at;
+		const off = at ? (at.x - this.root.x) * wall.x + (at.z - this.root.z) * wall.z : 0;
+		const gap = f.def.radius + SKIN + STILL_MOVED * Math.max(0, off);
+		const z = side * (BACKED * f.def.look.bulk - gap / s);
+		for (const key of LIMITED) t[key][2] += z;
+	}
+
+	/** Rocked by whatever has hit them (see Reactions). */
+	private rocked(f: Readonly<FighterState>, frame: number): void {
+		if (this.reactions.still || this.wall) {
+			this.reactions.none();
+			return;
+		}
+		const a = f.action;
+		const lying = a.kind === "knockdown" || a.kind === "ko";
+		const reeling = a.kind === "hitstun" || this.struckStill(f);
+		const limbs = reeling || lying ? 1 : a.kind === "launched" ? 0.6 : 0;
+		// (Still not over the last of them till they're nearly able to move.)
+		const over =
+			a.kind === "hitstun" && a.duration > 0 ? smooth(Math.max(0, Math.min(1, (frame / a.duration - 0.6) / 0.4))) : 1;
+		this.reactions.apply(this.target, limbs, 1 - over, this.holding, lying);
 	}
 
 	/** A world direction in the fighter's own frame. */

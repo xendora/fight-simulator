@@ -2,6 +2,7 @@ import { expect, it } from "vitest";
 import { Animator } from "../../src/anim/animator";
 import { CAPE_COLS, CAPE_ROWS, Cape, type CapePlace, capeInputs, newCapeInputs } from "../../src/anim/cape";
 import { CLEAR_TOLERANCE, Clearance } from "../../src/anim/clearance";
+import { posePair, SKIN } from "../../src/anim/pair";
 import { limpFrame, Ragdoll } from "../../src/anim/ragdoll";
 import { type Joints, newJoints, rotateBy } from "../../src/anim/skeleton";
 import { type ArenaDef, testArena } from "../../src/content/arena";
@@ -15,8 +16,6 @@ import { DT } from "../../src/sim/time";
 import type { Vec3 } from "../../src/sim/vec";
 import { WHOLE_ROUNDS } from "./limits";
 
-/** The drawing lifts the body by the character controller's skin; keep in step with render/fighterView.ts. */
-export const SKIN = 0.02;
 /** On open ground, clearance should only ever need small corrections; a big one means a pose or move is badly made. */
 const OPEN_GROUND_MAX_SHIFT = 0.35;
 
@@ -151,7 +150,7 @@ export function neverClip(group: keyof typeof PLACES): void {
 			const shifts = [
 				{ x: 0, y: 0, z: 0 },
 				{ x: 0, y: 0, z: 0 },
-			];
+			] as const;
 			const open = where === "in the open";
 			const problems: string[] = [];
 			// Indoors, a fight is watched for as long as it stays in the building it started in (out in the
@@ -168,7 +167,7 @@ export function neverClip(group: keyof typeof PLACES): void {
 				const clearance = new Clearance(arena, sim.destruction ?? undefined, sim.props ?? undefined);
 				const dummies = [new TrainingDummy(seed * 7, sim), new TrainingDummy(seed * 13, sim)];
 				for (const d of dummies) d.mode = "attack";
-				const animators = [new Animator(), new Animator()];
+				const animators = [new Animator(), new Animator()] as const;
 				// Capes are part of the fighter: they're kept out of everything too.
 				const capes = sim.fighters.map((f) => {
 					const c = f.def.look.cape;
@@ -202,11 +201,12 @@ export function neverClip(group: keyof typeof PLACES): void {
 						if (left) break;
 						indoors++;
 					}
+					const poses = posePair(sim.fighters, animators, DT, shifts);
 					for (const f of sim.fighters) {
-						const pose = (animators[f.index] as Animator).update(f, 1, DT);
+						const pose = poses[f.index];
 						const at = { x: f.pos.x, y: f.pos.y - SKIN, z: f.pos.z, yaw: f.facing, scale: bodyScale(f.def) };
 						const joints = bothJoints[f.index] as ReturnType<typeof newJoints>;
-						const shift = shifts[f.index] as { x: number; y: number; z: number };
+						const shift = shifts[f.index];
 						const depth = clearance.fit(pose, f.def.look.bulk, at, joints, shift);
 						const what = `${f.def.name} ${f.action.kind}${f.action.move ? `:${f.action.move}` : ""}${f.action.finish ? `:${f.action.finish}` : ""} frame ${f.action.frame}`;
 						if (depth > CLEAR_TOLERANCE) {
@@ -281,12 +281,12 @@ export function neverClip(group: keyof typeof PLACES): void {
 				const clearance = new Clearance(arena, sim.destruction ?? undefined, sim.props ?? undefined);
 				const dummies = [new TrainingDummy(seed * 7, sim), new TrainingDummy(seed * 13, sim)];
 				for (const d of dummies) d.mode = "attack";
-				const animators = [new Animator(), new Animator()];
-				const joints = [newJoints(), newJoints()];
+				const animators = [new Animator(), new Animator()] as const;
+				const joints = [newJoints(), newJoints()] as const;
 				const limpShifts = [
 					{ x: 0, y: 0, z: 0 },
 					{ x: 0, y: 0, z: 0 },
-				];
+				] as const;
 				const place = { x: 0, y: 0, z: 0, yaw: 0, scale: 1 };
 				let limp: { who: 0 | 1; body: Ragdoll; ticks: number } | null = null;
 				// Fight a while, then the next hit on player 2 is the knockout; watch the body for five seconds.
@@ -303,10 +303,18 @@ export function neverClip(group: keyof typeof PLACES): void {
 						f0.hp = f0.def.maxHp;
 						f1.hp = t >= weakenAt ? Math.min(f1.hp, 1) : f1.def.maxHp;
 					}
+					const down: { who: 0 | 1; body: Ragdoll; ticks: number } | null = limp;
+					const poses = posePair(
+						sim.fighters,
+						animators,
+						DT,
+						limpShifts,
+						down && { ...down, joints: joints[down.who], place },
+					);
 					for (const f of sim.fighters) {
 						const at = { x: f.pos.x, y: f.pos.y - SKIN, z: f.pos.z, yaw: f.facing, scale: bodyScale(f.def) };
-						const j = joints[f.index] as ReturnType<typeof newJoints>;
-						const shift = limpShifts[f.index] as { x: number; y: number; z: number };
+						const j = joints[f.index];
+						const shift = limpShifts[f.index];
 						if (limp && limp.who === f.index) {
 							// As the game draws it (see FighterView): towed while the simulation still carries the body.
 							const moving = f.action.kind === "launched" || Math.hypot(f.vel.x, f.vel.z) > 0.6;
@@ -321,9 +329,9 @@ export function neverClip(group: keyof typeof PLACES): void {
 							}
 							continue;
 						}
-						const pose = (animators[f.index] as Animator).update(f, 1, DT);
-						clearance.fit(pose, f.def.look.bulk, at, j, shift);
-						if (f.koed && !limp) {
+						clearance.fit(poses[f.index], f.def.look.bulk, at, j, shift);
+						// (Held on the blow till it lets go of them, and then limp.)
+						if (!limp && animators[f.index].limp(f)) {
 							const hit = f.lastHit;
 							const power = hit ? 2 + 5 * hit.strength : 2;
 							const spin = hit ? { x: hit.dirX * power, y: 1.5, z: hit.dirZ * power } : { x: 0, y: 0, z: 0 };

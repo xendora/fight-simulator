@@ -542,6 +542,7 @@ export class Sim {
 		if (thrown && fresh && into >= SMASH.slamSpeed && !f.koed) {
 			f.action.slammed = true;
 			const k = Math.min(1, (into - SMASH.slamSpeed) / (SMASH.fullSpeed - SMASH.slamSpeed));
+			if (broke === 0) this.flatten(f, best, k);
 			const damage = hurt(f, units(SMASH.slamDamage[0] + (SMASH.slamDamage[1] - SMASH.slamDamage[0]) * k), ctx);
 			if (f.hp <= 0) {
 				f.koed = true;
@@ -597,6 +598,7 @@ export class Sim {
 			f.vel.z = 0;
 			rocketHit(f, SUPER_HURL.damage.end * other.def.power, { ...hit.point }, 1, ctx);
 			f.hitStop = SUPER_HURL.hitStop;
+			this.flatten(f, hit, 1);
 			ctx.events.push({
 				type: "wallCrack",
 				tick: ctx.tick,
@@ -613,6 +615,7 @@ export class Sim {
 		if (a.kind !== "launched" && !skidding) return;
 		a.slammed = true;
 		const k = Math.min(1, (into - SMASH.slamSpeed) / (SMASH.fullSpeed - SMASH.slamSpeed));
+		this.flatten(f, hit, k);
 		ctx.events.push({
 			type: "wallCrack",
 			tick: ctx.tick,
@@ -642,6 +645,22 @@ export class Sim {
 			strength: Math.min(1, 0.3 + k),
 		});
 		this.daze(f, k, ctx);
+	}
+
+	/**
+	 * Flung into something upright that held, this hard (0..1): noted for the views, who draw them flat against it.
+	 * Not over what's lower than they are (the bonnet of a car, a bench, what's left of a wall): there has to be
+	 * something there at chest height for their back to be on.
+	 */
+	private flatten(f: FighterState, hit: ChunkHit, hard: number): void {
+		const { x, y, z } = hit.normal;
+		const l = Math.hypot(x, z);
+		if (f.action.kind !== "launched" || Math.abs(y) > 0.5 || l === 0) return;
+		// (`solidAlong` looks along a line a metre up from where it's asked from.)
+		const chest = { x: f.pos.x, y: f.pos.y + 1.35 * bodyScale(f.def) - 1, z: f.pos.z };
+		const reach = f.def.radius + 0.15;
+		if (this.solidAlong(chest, -x / l, -z / l, reach) >= reach) return;
+		f.action.wall = { x: x / l, z: z / l, hard };
 	}
 
 	/** A wall that held leaves them dazed (by how hard they hit it, 0..1): they stand stunned once they're up. */

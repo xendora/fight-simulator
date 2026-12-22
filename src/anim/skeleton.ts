@@ -159,9 +159,13 @@ function undo(r: Readonly<Q>): Q {
  * After a limb is solved: if its middle joint has gone further from where
  * it was (against the body as it's turned now, so a spin isn't counted)
  * than it can in the time, bring it back to as far as it can have gone,
- * keeping both bones their length. The hand or foot then trails its target
- * for that frame and catches up over the next. Either way, remember where
- * the joint is for next time.
+ * keeping both bones their length. The hand or foot stays where it was put
+ * if there's any way it can: with it and the shoulder (or hip) where they
+ * are, the elbow (or knee) can be anywhere on a circle round the line
+ * between them, so it goes as far round that as there's time for, and the
+ * rest over the next frames. Only when it can't get onto the circle at all
+ * does the hand or foot trail. Either way, remember where the joint is for
+ * next time.
  */
 function steadyLimb(
 	out: Joints,
@@ -176,34 +180,78 @@ function steadyLimb(
 	const kept = out.bends[which] as V;
 	if (out.settled) {
 		rotate(was, out.qBody, kept.x, kept.y, kept.z);
-		let dx = mid.x - root.x - was.x;
-		let dy = mid.y - root.y - was.y;
-		let dz = mid.z - root.z - was.z;
-		const d = Math.hypot(dx, dy, dz);
 		const most = speed * out.step;
-		if (d > most) {
-			// As far toward the new place as there's time for, then back onto the upper bone's reach.
-			dx = was.x + (dx * most) / d;
-			dy = was.y + (dy * most) / d;
-			dz = was.z + (dz * most) / d;
-			const l = Math.hypot(dx, dy, dz) || 1;
-			mid.x = root.x + (dx * upper) / l;
-			mid.y = root.y + (dy * upper) / l;
-			mid.z = root.z + (dz * upper) / l;
-			// The lower bone still points at where the hand or foot was going.
-			let ex = end.x - mid.x;
-			let ey = end.y - mid.y;
-			let ez = end.z - mid.z;
-			const el = Math.hypot(ex, ey, ez) || 1;
-			ex /= el;
-			ey /= el;
-			ez /= el;
-			end.x = mid.x + ex * lower;
-			end.y = mid.y + ey * lower;
-			end.z = mid.z + ez * lower;
+		if (Math.hypot(mid.x - root.x - was.x, mid.y - root.y - was.y, mid.z - root.z - was.z) > most) {
+			round(root, mid, end, upper, lower, most);
 		}
 	}
 	rotate(kept, undo(out.qBody), mid.x - root.x, mid.y - root.y, mid.z - root.z);
+}
+
+const along = v();
+const nearest = v();
+const wanted = v();
+
+/** Bring a limb's middle joint back to within `most` of where it `was` (see `steadyLimb`). */
+function round(root: Readonly<V>, mid: V, end: V, upper: number, lower: number, most: number): void {
+	const reach = Math.hypot(end.x - root.x, end.y - root.y, end.z - root.z) || 1e-6;
+	along.x = (end.x - root.x) / reach;
+	along.y = (end.y - root.y) / reach;
+	along.z = (end.z - root.z) / reach;
+	// The circle it can be on: how far along the line its middle is, and how wide.
+	const middle = Math.max(-upper, Math.min(upper, (upper * upper - lower * lower + reach * reach) / (2 * reach)));
+	const wide = Math.sqrt(Math.max(0, upper * upper - middle * middle));
+	// The way out from the line to where it's wanted, and to where it was: how far out that is, and how far along.
+	outFrom(wanted, mid.x - root.x, mid.y - root.y, mid.z - root.z);
+	const off = outFrom(nearest, was.x, was.y, was.z);
+	if (off < 1e-4) Object.assign(nearest, wanted);
+	const past = was.x * along.x + was.y * along.y + was.z * along.z;
+	const between = Math.hypot(middle - past, wide - off);
+	if (between < most) {
+		// On round it from the nearest place on it, the way it's wanted.
+		const flat = (middle - past) ** 2 + wide * wide + off * off - most * most;
+		const turn = Math.acos(Math.max(-1, Math.min(1, flat / Math.max(1e-9, 2 * wide * off))));
+		const side =
+			along.x * (nearest.y * wanted.z - nearest.z * wanted.y) +
+			along.y * (nearest.z * wanted.x - nearest.x * wanted.z) +
+			along.z * (nearest.x * wanted.y - nearest.y * wanted.x);
+		const c = wide * Math.cos(turn);
+		const s = wide * Math.sin(turn) * (side < 0 ? -1 : 1);
+		mid.x = root.x + along.x * middle + nearest.x * c + (along.y * nearest.z - along.z * nearest.y) * s;
+		mid.y = root.y + along.y * middle + nearest.y * c + (along.z * nearest.x - along.x * nearest.z) * s;
+		mid.z = root.z + along.z * middle + nearest.z * c + (along.x * nearest.y - along.y * nearest.x) * s;
+		return;
+	}
+	// No time even to get onto it: straight for it, and the hand or foot as near where it's going as that leaves it.
+	const k = most / between;
+	let x = was.x + (along.x * middle + nearest.x * wide - was.x) * k;
+	let y = was.y + (along.y * middle + nearest.y * wide - was.y) * k;
+	let z = was.z + (along.z * middle + nearest.z * wide - was.z) * k;
+	let l = Math.hypot(x, y, z) || 1;
+	mid.x = root.x + (x * upper) / l;
+	mid.y = root.y + (y * upper) / l;
+	mid.z = root.z + (z * upper) / l;
+	x = end.x - mid.x;
+	y = end.y - mid.y;
+	z = end.z - mid.z;
+	l = Math.hypot(x, y, z) || 1;
+	end.x = mid.x + (x * lower) / l;
+	end.y = mid.y + (y * lower) / l;
+	end.z = mid.z + (z * lower) / l;
+}
+
+/** The way straight out from the line `along` to a point (both from the line's start), into `out`; how far out it is. */
+function outFrom(out: V, x: number, y: number, z: number): number {
+	const far = x * along.x + y * along.y + z * along.z;
+	out.x = x - along.x * far;
+	out.y = y - along.y * far;
+	out.z = z - along.z * far;
+	const off = Math.hypot(out.x, out.y, out.z);
+	const l = off || 1;
+	out.x /= l;
+	out.y /= l;
+	out.z /= l;
+	return off;
 }
 
 const tmpA: Q = [0, 0, 0, 1];

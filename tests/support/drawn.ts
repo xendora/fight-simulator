@@ -1,0 +1,57 @@
+import { Animator } from "../../src/anim/animator";
+import { Clearance } from "../../src/anim/clearance";
+import { posePair, SKIN } from "../../src/anim/pair";
+import { type Joints, newJoints } from "../../src/anim/skeleton";
+import type { ArenaDef } from "../../src/content/arena";
+import { bodyScale } from "../../src/content/fighters";
+import type { Sim } from "../../src/sim/sim";
+import { DT } from "../../src/sim/time";
+import type { Vec3 } from "../../src/sim/vec";
+
+/** Every joint of a body, in the world. */
+export type Body = Record<
+	Exclude<keyof Joints, "qBody" | "qPelvis" | "qSpine" | "qChest" | "qHead" | "settled" | "step">,
+	Vec3
+>;
+
+/**
+ * The two of them as the game draws them, with nothing drawn: posed together, each knowing how the other is, and
+ * kept clear of everything solid (see `FighterView`). Call `pose` after every tick.
+ */
+export class DrawnPair {
+	readonly animators = [new Animator(), new Animator()] as const;
+	readonly shifts = [
+		{ x: 0, y: 0, z: 0 },
+		{ x: 0, y: 0, z: 0 },
+	] as const;
+	readonly bodies: readonly [Body, Body] = [{} as Body, {} as Body];
+	private readonly joints = [newJoints(), newJoints()] as const;
+	private readonly clearance: Clearance;
+
+	constructor(
+		private readonly sim: Sim,
+		arena: ArenaDef,
+	) {
+		this.clearance = new Clearance(arena, sim.destruction ?? undefined, sim.props ?? undefined);
+	}
+
+	pose(dt = DT): void {
+		const poses = posePair(this.sim.fighters, this.animators, dt, this.shifts);
+		for (const f of this.sim.fighters) {
+			const at = { x: f.pos.x, y: f.pos.y - SKIN, z: f.pos.z, yaw: f.facing, scale: bodyScale(f.def) };
+			const j = this.joints[f.index];
+			const shift = this.shifts[f.index];
+			this.clearance.fit(poses[f.index], f.def.look.bulk, at, j, shift);
+			const c = Math.cos(at.yaw);
+			const s = Math.sin(at.yaw);
+			for (const [name, p] of Object.entries(j)) {
+				if (typeof p !== "object" || !("x" in p) || "w" in p) continue;
+				this.bodies[f.index][name as keyof Body] = {
+					x: at.x + shift.x + (p.x * c + p.z * s) * at.scale,
+					y: at.y + shift.y + p.y * at.scale,
+					z: at.z + shift.z + (-p.x * s + p.z * c) * at.scale,
+				};
+			}
+		}
+	}
+}

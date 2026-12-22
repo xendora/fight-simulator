@@ -2,9 +2,12 @@ import * as THREE from "three/webgpu";
 import { Animator } from "../anim/animator";
 import { Cape, capeInputs, newCapeInputs } from "../anim/cape";
 import type { Clearance } from "../anim/clearance";
+import type { Drawn } from "../anim/contact";
 import { Ease } from "../anim/ease";
 import { strikingLimb } from "../anim/moveAnims";
+import { SKIN } from "../anim/pair";
 import type { Pose } from "../anim/pose";
+import { POSES } from "../anim/poses";
 import { limpFrame, Ragdoll } from "../anim/ragdoll";
 import { newJoints } from "../anim/skeleton";
 import type { Terrain } from "../anim/terrain";
@@ -19,8 +22,7 @@ import { HeroRig } from "./heroRig";
 import { look } from "./look";
 import { StunStars } from "./stunStars";
 
-/** The character controller keeps bodies this far off the ground; drop the drawing by the same. */
-const SKIN = 0.02;
+const NOT = { x: 0, y: 0, z: 0 } as const;
 /** How far in front of the shoulders the chest surface is, standard body (a grip lands here). */
 const CHEST_DEPTH = 0.12;
 /** How much grime a suit gathers for each share of a fighter's health lost (gritty look: 1 is filthy). */
@@ -57,7 +59,9 @@ export class FighterView {
 	private ragdoll: Ragdoll | null = null;
 	/** Where the simulation has the knocked-out body while it's still carrying it along (null once at rest). */
 	private tow: { x: number; y: number; z: number } | null = null;
-	private readonly place = { x: 0, y: 0, z: 0, yaw: 0, scale: 1 };
+	private readonly limpAt = { x: 0, y: 0, z: 0, yaw: 0, scale: 1 };
+	/** The body as it's drawn, for what the other one does to it (see Contact). */
+	readonly drawn: Drawn;
 	/** The ground they're drawn on, where it can be dug into craters. */
 	terrain: Terrain | null = null;
 	/** Things of this fighter's that are drawn in the world, not on the body (the cape). */
@@ -70,6 +74,7 @@ export class FighterView {
 
 	constructor(state: Readonly<FighterState>) {
 		this.look = state.def.look;
+		this.drawn = { state, pose: POSES.guard, x: 0, y: 0, z: 0, yaw: 0, scale: bodyScale(state.def), limp: null };
 		this.rig = new HeroRig(state.def.look);
 		this.bulk = state.def.look.bulk;
 		this.rig.root.name = state.def.name;
@@ -154,11 +159,8 @@ export class FighterView {
 		this.cape?.reset();
 	}
 
-	/**
-	 * Place the body between the last two ticks; alpha 0 = previous tick, 1 = latest. `still`: the picture's held
-	 * still for a blow to be seen (see impact.ts), so it doesn't shudder.
-	 */
-	update(state: Readonly<FighterState>, alpha: number, dt: number, still = false): void {
+	/** Place the body between the last two ticks (alpha 0 = previous tick, 1 = latest): both of them, before either is posed. */
+	place(state: Readonly<FighterState>, alpha: number): void {
 		const p = state.prevPos;
 		const c = state.pos;
 		const root = this.rig.root;
@@ -168,7 +170,31 @@ export class FighterView {
 		if (this.terrain) {
 			root.position.y += this.terrain.settle(root.position.x, root.position.z, root.position.y + SKIN);
 		}
+		// (Where clearance had moved them to is about where it'll move them to again.)
+		const d = this.drawn;
+		d.state = state;
+		d.limp = this.ragdoll ? this.joints : null;
+		const at = d.limp ? this.limpAt : root.position;
+		const shift = d.limp ? NOT : this.shift;
+		d.x = at.x + shift.x;
+		d.y = at.y + shift.y;
+		d.z = at.z + shift.z;
+		d.yaw = root.rotation.y;
+		d.scale = root.scale.x;
+	}
 
+	/**
+	 * Pose the body, once both have been placed. `foe` is the other of them as drawn, so blows land where they
+	 * are. `still`: the picture's held still for a blow to be seen (see impact.ts), so it doesn't shudder.
+	 */
+	update(
+		state: Readonly<FighterState>,
+		alpha: number,
+		dt: number,
+		foe: Readonly<Drawn> | null = null,
+		still = false,
+	): void {
+		const root = this.rig.root;
 		// Shudder along the blow while frozen in hit-stop.
 		const hit = state.lastHit;
 		if (state.hitStop > 0 && hit && !still) {
@@ -179,7 +205,8 @@ export class FighterView {
 		}
 
 		this.frameDt = dt;
-		if (state.koed && !this.ragdoll && this.pose) this.goLimp(state);
+		// (Not till what did it lets go of them: held on the blow, they're only rocked by it, like anyone.)
+		if (!this.ragdoll && this.pose && this.animator.limp(state)) this.goLimp(state);
 		else if (!state.koed && this.ragdoll) {
 			// (Up again, as a movie can have him: see `Sim.revive`.)
 			this.ragdoll = null;
@@ -199,8 +226,9 @@ export class FighterView {
 		}
 		const able = state.action.kind === "free" && state.grounded && state.jumpCharge <= 0;
 		const speed = Math.hypot(state.vel.x, state.vel.z);
-		const pose = this.ease.apply(this.animator.update(state, alpha, dt), able, speed, dt);
+		const pose = this.ease.apply(this.animator.update(state, alpha, dt, this.drawn, foe), able, speed, dt);
 		this.pose = pose;
+		this.drawn.pose = pose;
 		this.rig.apply(pose);
 		this.stars.update(state.action.kind === "stunned" && look().overlays.stunStars, pose.hip[1] + 0.78, dt);
 		this.updateGlow(state, dt);
@@ -272,7 +300,7 @@ export class FighterView {
 	/** The limp body: move it on, keep it clear of everything, and draw the rig round it. */
 	private drawLimp(ragdoll: Ragdoll, clearance: Clearance): void {
 		const root = this.rig.root;
-		const place = this.place;
+		const place = this.limpAt;
 		place.yaw = root.rotation.y;
 		place.scale = root.scale.x;
 		// (The same last word as for a living body: nothing drawn inside anything.)

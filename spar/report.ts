@@ -1,6 +1,7 @@
 import type { Difficulty } from "../src/content/ai";
 import { type FighterDef, heroes } from "../src/content/fighters";
-import { type MatchResult, type Moment, spar } from "./sparring";
+import type { MoveId } from "../src/content/moves";
+import { FEEL, type MatchResult, type Moment, spar } from "./sparring";
 
 /** Group moments by what happened (numbers stripped), worst first. */
 function groups(list: readonly Moment[], top = 12): string[] {
@@ -149,6 +150,20 @@ export async function run(o: ReportOptions): Promise<{ results: MatchResult[]; t
 			out.push(`${title}: ${list.length}`);
 			out.push(...groups(list));
 		}
+		// Do strikes touch what they hit?
+		const touches = results.flatMap((r) => r.touches);
+		const touching = (list: typeof touches) =>
+			`${((100 * list.filter((t) => t.air < FEEL.touch).length) / Math.max(1, list.length)).toFixed(0)}% of ${list.length}`;
+		const least = new Map<MoveId, typeof touches>();
+		for (const t of touches) if (!t.blocked) least.set(t.move, [...(least.get(t.move) ?? []), t]);
+		const middle = (list: typeof touches) => [...list].sort((a, b) => a.air - b.air)[list.length >> 1]?.air ?? 0;
+		out.push(
+			`strikes touching the body they hit: ${touching(touches.filter((t) => !t.blocked))}; blocked: ${touching(touches.filter((t) => t.blocked))}`,
+			`  (each move, and the air at the middle one in cm; below zero, pressed in) ${[...least]
+				.sort((a, b) => b[1].length - a[1].length)
+				.map(([m, list]) => `${m} ${touching(list)} ${(100 * middle(list)).toFixed(0)}`)
+				.join(", ")}`,
+		);
 		// Impact: does a bigger hit look and feel bigger?
 		const impacts = results.flatMap((r) => r.impacts);
 		const byMove = new Map<string, { n: number; dmg: number; stop: number; kb: number; react: number }>();
