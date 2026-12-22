@@ -350,7 +350,15 @@ export class PropView {
 		let crate: THREE.Material = new THREE.MeshStandardMaterial({ map: crateTexture(false), roughness: 0.85 });
 		let concrete: THREE.Material = new THREE.MeshStandardMaterial({ color: 0xb9b5ac, roughness: 0.95 });
 		let metal: THREE.Material = new THREE.MeshStandardMaterial({ color: 0x3b4048, roughness: 0.5, metalness: 0.6 });
-		const tyre = cutaway(new THREE.MeshStandardNodeMaterial({ color: 0x18181a, roughness: 0.9 }));
+		// (Both sides, as a car's paint: a tyre cut through is solid rubber.)
+		const tyre = cutaway(
+			new THREE.MeshStandardNodeMaterial({
+				color: 0x18181a,
+				roughness: 0.9,
+				side: THREE.DoubleSide,
+				shadowSide: THREE.BackSide,
+			}),
+		);
 		const light = new THREE.MeshStandardMaterial({ color: 0xfff4c2, emissive: 0xffe9a0, emissiveIntensity: 1.2 });
 		let wood: THREE.Material = new THREE.MeshStandardMaterial({ color: 0x8a5a33, roughness: 0.8 });
 		let binGreen: THREE.Material = new THREE.MeshStandardMaterial({ color: 0x2f5d43, roughness: 0.6, metalness: 0.3 });
