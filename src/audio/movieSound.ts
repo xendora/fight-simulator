@@ -1,3 +1,4 @@
+import { MOVES } from "../content/moves";
 import type { SimEvent } from "../sim/events";
 import type { Sim } from "../sim/sim";
 import { Score } from "./score";
@@ -146,8 +147,8 @@ export class MovieSound {
 		for (const e of events) {
 			switch (e.type) {
 				case "attack":
-					if (this.blades[e.who]) s.swish(body(e.who), 0.5);
-					else s.whoosh(body(e.who), 0.6);
+					if (this.blades[e.who]) s.swish(body(e.who), 0.5, MOVES[e.move].startup / 60);
+					else s.whoosh(body(e.who), 0.6, MOVES[e.move].startup / 60);
 					break;
 				case "shade":
 					if (e.how === "hit") s.hit(locate(e.point), 0.5);
@@ -207,8 +208,10 @@ export class MovieSound {
 					this.rang = true;
 					break;
 				case "dodge":
-				case "grab":
 					s.whoosh(body(e.who), 0.25);
+					break;
+				case "grab":
+					s.reach(body(e.who));
 					break;
 				case "dash":
 					s.whoosh(locate(e.point), 0.8);

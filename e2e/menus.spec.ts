@@ -311,16 +311,57 @@ test("a result that has just come up takes no key for a moment, so the last punc
 			seen.picked = performance.now();
 			return rematch();
 		};
+		// (The very moment it comes up, not when somebody next looks: a frame can take a fifth of a second here.)
 		const menu = document.getElementById("menu") as HTMLElement;
+		const { dataset } = menu;
+		const watched = new Proxy(dataset, {
+			set(to, name, value) {
+				if (name === "screen" && value === "result") seen.up ||= performance.now();
+				return Reflect.set(to, name, value);
+			},
+		});
+		Object.defineProperty(menu, "dataset", { get: () => watched, configurable: true });
 		const punch = setInterval(() => {
-			if (seen.up === 0 && menu.dataset.screen === "result") seen.up = performance.now();
+			window.dispatchEvent(new KeyboardEvent("keydown", { code: "KeyJ" }));
+			// (Seen to at once: a busy page can be a while coming round to it again, and what's next is a key held.)
 			if (seen.picked > 0) clearInterval(punch);
-			else window.dispatchEvent(new KeyboardEvent("keydown", { code: "KeyJ" }));
 		}, 40);
 	});
 	await page.waitForFunction(() => (window as unknown as { seen: { picked: number } }).seen.picked > 0);
 	const { up, picked } = await page.evaluate(() => (window as unknown as { seen: Record<string, number> }).seen);
-	expect(Number(picked) - Number(up)).toBeGreaterThan(400);
+	expect(up).toBeGreaterThan(0);
+	expect(Number(picked) - Number(up)).toBeGreaterThan(490);
+
+	// And a button held since before it came up repeats for as long as it's held, and picks nothing by it.
+	const held = await page.evaluate(async () => {
+		const { app } = window.__fight as Handle;
+		const { seen } = window as unknown as { seen: { up: number; picked: number } };
+		const menu = document.getElementById("menu") as HTMLElement;
+		const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
+		const till = async (screen: string) => {
+			while (menu.dataset.screen !== screen) await wait(20);
+		};
+		const press = (type: string, repeat = false) =>
+			window.dispatchEvent(new KeyboardEvent(type, { code: "KeyJ", repeat, cancelable: true }));
+		await till("none");
+		press("keyup");
+		press("keydown");
+		if (!app.match) throw new Error("no match");
+		app.match.phase = "matchOver";
+		app.match.winner = 0;
+		seen.picked = 0;
+		await till("result");
+		for (let i = 0; i < 25; i++) {
+			await wait(40);
+			press("keydown", true);
+		}
+		const whileHeld = seen.picked;
+		press("keyup");
+		press("keydown");
+		return { whileHeld, after: seen.picked };
+	});
+	expect(held.whileHeld).toBe(0);
+	expect(held.after).toBeGreaterThan(0);
 });
 
 test("a gamepad alone starts the sound, or the menu says what will", async ({ page }) => {

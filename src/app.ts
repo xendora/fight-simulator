@@ -714,6 +714,11 @@ export class App {
 		return theirs && !this.settings.watch && !this.match?.decided;
 	}
 
+	/** Can a press get on to the next round, or the result? (In a fight of the player's own, not one they're watching.) */
+	get skips(): boolean {
+		return this.mode === "match" && !this.settings.watch;
+	}
+
 	/** Advance one tick while paused. */
 	stepOnce(): void {
 		this.pendingSteps++;
@@ -901,6 +906,8 @@ export class App {
 		if (ticks > 0 || this.human.inMenu) {
 			// One device sample per frame, reused for every tick in it.
 			const human = this.human.read(this.view.fightCamera.yaw);
+			// (Between rounds, a press is for the next one.)
+			if (this.human.pressed && this.skips) this.match?.press();
 			// (But a key only tapped is a press for the first of them, not a hold through them all.)
 			const held = ticks > 1 ? this.human.held(human) : human;
 			for (let i = 0; i < ticks; i++) {

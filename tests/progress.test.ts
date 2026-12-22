@@ -143,7 +143,10 @@ describe("the tally", () => {
 		const t = new FightTally(0, city.structures);
 		t.reset(0);
 		const smash = (k: number, by: 0 | 1 | null, through?: 0 | 1) =>
-			t.watch([{ type: "smash", tick: k, point: at, strength: 1, chunks: 4, by, through }], k);
+			t.watch(
+				[{ type: "smash", tick: k, point: at, strength: 1, chunks: 4, made: "brick", glass: false, by, through }],
+				k,
+			);
 		smash(200, 0, 1);
 		smash(205, 0, 1);
 		expect(t.stats.buildings).toEqual(["Bank"]);

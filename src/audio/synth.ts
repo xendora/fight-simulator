@@ -1,4 +1,6 @@
+import type { Made } from "../content/city";
 import type { StrikePart } from "../content/moves";
+import type { Cue } from "./cues";
 
 /**
  * Every sound in the game, generated: no sound files. Each recipe builds a
@@ -20,7 +22,17 @@ const BEHIND = 5000;
 export const CENTRE: Voice = { pan: 0, level: 1 };
 
 /** What something that gets hit is made of. */
-export type Material = "metal" | "wood" | "concrete" | "glass";
+export type Material = Made;
+
+/** The loudest a sound can be asked for: a little over full, for whoever hits harder than most. */
+const LOUDEST = 1.25;
+
+/**
+ * A strike's swing: how long before it can land it's at its loudest (s), how long it takes to be gone from
+ * there, how loud it is at the very start of its wind-up, against that, and how loud all of it is, against air
+ * cut by nothing in particular (a dodge, a throw).
+ */
+const SWING = { before: 0.014, cut: 0.03, from: 0.07, level: 0.37 };
 
 const rand = (lo: number, hi: number) => lo + Math.random() * (hi - lo);
 /** A number a little off what it is, by up to a share of it either way. */
@@ -79,7 +91,7 @@ export class Synth {
 	private at(v: Voice): AudioNode {
 		// (Never trust where it came from: a sound must not be able to throw.)
 		const g = this.ctx.createGain();
-		g.gain.value = Number.isFinite(v.level) ? Math.max(0, Math.min(1, v.level)) : 1;
+		g.gain.value = Number.isFinite(v.level) ? Math.max(0, Math.min(LOUDEST, v.level)) : 1;
 		const p = this.ctx.createStereoPanner();
 		p.pan.value = Number.isFinite(v.pan) ? Math.max(-1, Math.min(1, v.pan)) : 0;
 		if (v.behind) {
@@ -108,13 +120,15 @@ export class Synth {
 		this.burst(to, "bandpass", 2600, 0.2 * s, 0.09, { q: 2 });
 	}
 
-	/** A blade going through the air: thinner and higher than a fist. */
-	swish(v: Voice, weight: number): void {
-		const dur = 0.11 + 0.08 * weight;
+	/** A blade going through the air: thinner and higher than a fist. (`until`: as for a `whoosh`.) */
+	swish(v: Voice, weight: number, until?: number): void {
+		const crest = until === undefined ? 0 : Math.max(0.03, until - SWING.before);
+		const dur = until === undefined ? 0.11 + 0.08 * weight : crest + SWING.cut;
 		this.burst(this.at(v), "bandpass", 1500, 0.35 + 0.25 * weight, dur, {
 			q: 2.2,
 			sweepTo: 5200,
-			attack: dur * 0.4,
+			attack: until === undefined ? dur * 0.4 : crest,
+			from: until === undefined ? undefined : SWING.from,
 		});
 	}
 
@@ -166,14 +180,14 @@ export class Synth {
 		o.stop(t + duration + 0.03);
 	}
 
-	/** A burst of filtered noise, optionally sweeping the filter. */
+	/** A burst of filtered noise, optionally sweeping the filter. (`from`: how loud it is at once, against its peak.) */
 	private burst(
 		to: AudioNode,
 		filter: BiquadFilterType,
 		freq: number,
 		peak: number,
 		duration: number,
-		opts: { q?: number; sweepTo?: number; delay?: number; attack?: number } = {},
+		opts: { q?: number; sweepTo?: number; delay?: number; attack?: number; from?: number } = {},
 	): void {
 		const ctx = this.ctx;
 		const t = ctx.currentTime + this.when + (opts.delay ?? 0);
@@ -187,6 +201,7 @@ export class Synth {
 		const g = ctx.createGain();
 		const attack = opts.attack ?? 0.003;
 		g.gain.setValueAtTime(0.0001, t);
+		if (opts.from) g.gain.exponentialRampToValueAtTime(Math.max(0.0002, peak * opts.from), t + 0.004);
 		g.gain.exponentialRampToValueAtTime(Math.max(0.0002, peak), t + attack);
 		g.gain.exponentialRampToValueAtTime(0.0001, t + duration);
 		src.connect(f).connect(g).connect(to);
@@ -196,9 +211,24 @@ export class Synth {
 
 	// ── Fighting ───────────────────────────────────────────────────────
 
-	/** A limb cutting the air. `weight` 0 (a jab) to 1 (a big spinning kick): heavier is lower and longer. */
-	whoosh(v: Voice, weight: number): void {
+	/**
+	 * A limb cutting the air. `weight` 0 (a jab) to 1 (a big spinning kick): heavier is lower and longer. A strike's
+	 * says how long it is till it can land (`until`, seconds): it builds to that, rising, loudest a hair before, and is
+	 * cut there, so the swing leads into the blow. (They once began with the wind-up and were over a twentieth of a
+	 * second before the blow, a tenth on the heaviest: a hole just where it should build.)
+	 */
+	whoosh(v: Voice, weight: number, until?: number): void {
 		const to = this.at(v);
+		if (until !== undefined) {
+			const crest = Math.max(0.03, until - SWING.before);
+			this.burst(to, "bandpass", 420 - 120 * weight, (0.7 + 0.5 * weight) * SWING.level, crest + SWING.cut, {
+				q: 1.4,
+				sweepTo: 2100 - 900 * weight,
+				attack: crest,
+				from: SWING.from,
+			});
+			return;
+		}
 		const dur = 0.1 + 0.14 * weight;
 		this.burst(to, "bandpass", 420 - 120 * weight, 0.7 + 0.5 * weight, dur, {
 			q: 1.4,
@@ -217,7 +247,7 @@ export class Synth {
 	 */
 	hit(v: Voice, strength: number, how: HitHow = {}): void {
 		// (A heavier striker lands louder too.)
-		const to = this.at({ pan: v.pan, level: v.level * (1 + 0.15 * (how.weight ?? 0)) });
+		const to = this.at({ pan: v.pan, level: v.level * (1 + 0.25 * (how.weight ?? 0)) });
 		const s = Math.max(0.1, Math.min(1, strength));
 		const k = STRIKERS[how.part ?? "fist"];
 		const lower = 1 - 0.3 * (how.weight ?? 0) - 0.15 * (how.body ?? 0);
@@ -228,13 +258,27 @@ export class Synth {
 			"sine",
 			vary((k.thump - 70 * s) * lower, 0.1),
 			vary(42, 0.1),
-			vary(0.3 + 0.6 * s, 0.1),
+			vary(0.26 + 0.64 * s, 0.1),
 			(0.11 + 0.12 * s) * long,
+		);
+		// The same body, higher up: a laptop's own speakers play next to nothing of the thump (a jab landing was hardly
+		// louder on them than its swing).
+		this.tone(
+			to,
+			"triangle",
+			vary(k.thump * 2.3 * lower, 0.1),
+			vary(150, 0.1),
+			vary(0.2 - 0.12 * s * s, 0.1),
+			(0.06 + 0.03 * s) * long,
+			0,
+			0.002,
 		);
 		// The smack of the contact (a hair after the thump, or before it), and half the time a second, higher one.
 		const band = vary(k.band, 0.15) * (0.85 + 0.15 * lower);
 		const late = rand(0, 0.007);
-		const smack = vary(0.3 + 0.35 * s, 0.12);
+		// (Light blows are mostly this; the heaviest have the weight under it, which a harder smack would only push down
+		// in the limiter.)
+		const smack = vary(0.62 + 0.36 * s - 0.33 * s * s, 0.12);
 		this.burst(to, "bandpass", band, smack, (0.045 + 0.04 * s) * long, { q: vary(k.q, 0.25), delay: late });
 		if (Math.random() < 0.5)
 			this.burst(to, "bandpass", band * rand(1.7, 2.4), smack * rand(0.3, 0.55), (0.03 + 0.02 * s) * long, {
@@ -262,11 +306,68 @@ export class Synth {
 		this.burst(to, "lowpass", 420, 0.3 * p, 0.14 + 0.26 * p, { sweepTo: 80 });
 	}
 
-	/** A blow stopped by a guard: duller, with no ring to it. */
+	/** A blow stopped by a guard: duller, with no ring to it; a heavy one shakes the body behind the guard too. */
 	block(v: Voice, strength: number): void {
 		const to = this.at(v);
-		this.burst(to, "lowpass", 800, 0.28 + 0.2 * strength, 0.06);
-		this.tone(to, "triangle", 300, 190, 0.2 + 0.15 * strength, 0.07);
+		const s = Math.max(0, Math.min(1, strength));
+		// (A jab stopped is a pat of it, a full swing twice that and more: what it stopped can be heard.)
+		const loud = 0.18 + 0.34 * s * s;
+		this.burst(to, "lowpass", 900 - 200 * s, 1.5 * loud, 0.05 + 0.04 * s);
+		this.tone(to, "triangle", 310 - 50 * s, 190 - 40 * s, loud, 0.06 + 0.04 * s);
+		if (s > 0.5) {
+			const w = (s - 0.5) / 0.5;
+			this.tone(to, "sine", 120, 44, 0.36 * w, 0.12 + 0.08 * w);
+			this.burst(to, "bandpass", 460, 0.34 * w, 0.09, { q: 0.8 });
+		}
+	}
+
+	/** Reaching out to take hold of someone: hands and cloth, low and rough, a quarter of a second of it. */
+	reach(v: Voice): void {
+		const to = this.at(v);
+		// (Cloth dragging: noise in short tugs, not one sweep of air.)
+		for (let i = 0; i < 5; i++) {
+			const at = i * 0.045;
+			this.burst(to, "bandpass", rand(330, 460) + 45 * i, (0.62 + 0.14 * i) * rand(0.8, 1.15), 0.055, {
+				q: 2.2,
+				delay: at,
+				attack: 0.018,
+			});
+		}
+		this.tone(to, "triangle", 130, 205, 0.05, 0.24, 0, 0.12);
+	}
+
+	/** A blast reaching a body: no smack in it, only the air hitting all of them at once. */
+	blasted(v: Voice, strength: number): void {
+		const to = this.at(v);
+		const s = Math.max(0.2, Math.min(1, strength));
+		this.tone(to, "sine", 92, 30, 0.28 + 0.36 * s, 0.26 + 0.16 * s);
+		this.tone(to, "triangle", 210, 70, 0.14 + 0.12 * s, 0.16);
+		this.burst(to, "lowpass", 760, 0.5 + 0.4 * s, 0.24 + 0.16 * s, { sweepTo: 150, attack: 0.012 });
+	}
+
+	/** Masonry coming down on a body: the thud of it, and chips of it knocking off. */
+	masonry(v: Voice, strength: number): void {
+		const s = Math.max(0.2, Math.min(1, strength));
+		this.thud(v, 0.65 * s);
+		const to = this.at(v);
+		this.burst(to, "lowpass", 480, 0.3 + 0.3 * s, 0.45, { sweepTo: 170, attack: 0.02 });
+		const chips = 9 + Math.round(6 * s);
+		for (let i = 0; i < chips; i++) {
+			this.burst(to, "bandpass", rand(900, 2900), rand(0.3, 0.6) * (0.6 + 0.4 * s), rand(0.02, 0.05), {
+				q: 2.6,
+				delay: rand(0.01, 0.4),
+			});
+		}
+	}
+
+	/** A shade's claw getting there: the tear of it, and hardly any weight behind it. */
+	claw(v: Voice, strength: number): void {
+		const to = this.at(v);
+		const s = Math.max(0.2, Math.min(1, strength));
+		for (let i = 0; i < 3; i++) {
+			this.burst(to, "bandpass", 3600 - 500 * i, 0.34 + 0.2 * s, 0.075, { q: 1.8, sweepTo: 1300, delay: 0.022 * i });
+		}
+		this.tone(to, "triangle", 240, 120, 0.12 + 0.12 * s, 0.07);
 	}
 
 	/** A parry: a bright ring, like a blade turned aside (`level`: how loud, 0..1). */
@@ -298,11 +399,13 @@ export class Synth {
 		this.tone(to, "triangle", 420, 300, 0.16, 0.06);
 	}
 
-	/** Power building for a charged strike or jump: a rising whine. */
-	charge(v: Voice): void {
+	/** Power building for a charged strike or jump: a rising whine. `deep`: a thunderclap's, an octave down and rumbling. */
+	charge(v: Voice, deep = false): void {
 		const to = this.at(v);
-		this.tone(to, "sawtooth", 110, 440, 0.09, 0.65, 0, 0.3);
-		this.tone(to, "sine", 220, 880, 0.14, 0.65, 0, 0.3);
+		const k = deep ? 0.5 : 1;
+		this.tone(to, "sawtooth", 110 * k, 440 * k, 0.09, 0.65, 0, 0.3);
+		this.tone(to, "sine", 220 * k, 880 * k, 0.14, 0.65, 0, 0.3);
+		if (deep) this.burst(to, "bandpass", 160, 0.3, 0.7, { q: 1, sweepTo: 520, attack: 0.45 });
 	}
 
 	/**
@@ -328,6 +431,9 @@ export class Synth {
 		const s = Math.max(0.15, Math.min(1, strength));
 		this.tone(to, "sine", 120, 38, 0.25 + 0.55 * s, 0.14 + 0.1 * s);
 		this.burst(to, "lowpass", 340, 0.2 + 0.3 * s, 0.1 + 0.08 * s);
+		// (And where a laptop's own speakers can play it: a body landing was quieter there than a swing.)
+		this.burst(to, "bandpass", 520, 0.55 + 0.6 * s, 0.07 + 0.06 * s, { q: 0.8 });
+		this.tone(to, "triangle", 330, 140, 0.08 + 0.1 * s, 0.07 + 0.03 * s, 0, 0.002);
 	}
 
 	/** A footstep. */
@@ -565,6 +671,41 @@ export class Synth {
 				}
 				break;
 			}
+			case "brick": {
+				// Fired clay: a hard knock, and bricks clinking off each other as they go.
+				this.tone(to, "sine", 98, 38, 0.6 * s, 0.24);
+				this.burst(to, "lowpass", 620, 0.5 * s, breaking ? 0.55 : 0.24, { sweepTo: 240 });
+				this.burst(to, "bandpass", 1500, 0.55 * s, 0.05, { q: 1.2 });
+				const bits = breaking ? 13 : 3;
+				for (let i = 0; i < bits; i++) {
+					const f = rand(1400, 3000);
+					const delay = rand(0.03, breaking ? 0.8 : 0.25);
+					this.tone(to, "triangle", f, f * 0.96, rand(0.05, 0.13) * s, rand(0.02, 0.05), delay, 0.001);
+					this.burst(to, "bandpass", f * 1.2, rand(0.06, 0.14) * s, 0.02, { q: 3, delay });
+				}
+				break;
+			}
+			case "plaster": {
+				// Plaster on lath: a dry crack, and it crumbling down, with little weight in it and a lot of dust.
+				this.tone(to, "sine", 160, 62, 0.48 * s, 0.14);
+				this.burst(to, "bandpass", 850, 0.9 * s, 0.08, { q: 0.9 });
+				this.burst(to, "bandpass", 2700, 0.24 * s, breaking ? 0.7 : 0.2, { q: 0.6, attack: 0.03, sweepTo: 1300 });
+				const bits = breaking ? 9 : 3;
+				for (let i = 0; i < bits; i++) {
+					this.burst(to, "bandpass", rand(600, 1500), rand(0.08, 0.2) * s, rand(0.02, 0.05), {
+						q: 2,
+						delay: rand(0.03, breaking ? 0.6 : 0.2),
+					});
+				}
+				break;
+			}
+			case "soft": {
+				// A sofa or a bed, shoved: a dull whump, and its cloth.
+				this.tone(to, "sine", 118, 58, 0.3 * s, 0.13);
+				this.burst(to, "lowpass", 460, 0.6 * s, 0.15);
+				this.burst(to, "bandpass", 1300, 0.1 * s, 0.2, { q: 0.7, attack: 0.03 });
+				break;
+			}
 			case "concrete": {
 				// Masonry: a deep thud, a rumble, and rubble ticking down after it.
 				this.tone(to, "sine", 80, 30, 0.6 * s, 0.3);
@@ -601,6 +742,63 @@ export class Synth {
 		const dur = rand(0.35, 0.9);
 		this.tone(f, "sawtooth", 392, 388, 0.02, dur, 0, 0.05);
 		this.tone(f, "sawtooth", 494, 490, 0.016, dur, 0, 0.05);
+	}
+
+	// ── For the player alone ───────────────────────────────────────────
+
+	/** What the player needs to know, heard (see cues.ts): quiet, dry, and from nowhere in particular. */
+	cue(what: Cue): void {
+		const to = this.at(CENTRE);
+		/** A soft note, and its octave: nothing in the fight has a pitch like it. */
+		const note = (f: number, delay: number, dur: number, peak = 0.13) => {
+			this.tone(to, "triangle", f, f, peak, dur, delay, 0.006);
+			this.tone(to, "sine", f * 2, f * 2, peak * 0.45, dur * 0.7, delay, 0.006);
+		};
+		switch (what) {
+			// A power back: two notes up, each power its own; the super hurl's are three, higher.
+			case "tear":
+				note(392, 0, 0.12);
+				note(523, 0.08, 0.2);
+				break;
+			case "clap":
+				note(494, 0, 0.12);
+				note(659, 0.08, 0.2);
+				break;
+			case "super":
+				note(587, 0, 0.12, 0.15);
+				note(784, 0.08, 0.12, 0.15);
+				note(1175, 0.16, 0.34, 0.16);
+				break;
+			// The clock: wood on wood, higher over the last few.
+			case "tick":
+			case "last": {
+				const f = what === "last" ? 1750 : 1250;
+				this.tone(to, "sine", f, f * 0.9, 0.2, 0.05, 0, 0.001);
+				this.burst(to, "bandpass", f * 1.6, 0.16, 0.02, { q: 2 });
+				break;
+			}
+			// Dazed: two tones a few beats a second apart, sinking.
+			case "dazed":
+				for (const [f, end] of [
+					[318, 236],
+					[327, 244],
+				] as const) {
+					this.tone(to, "triangle", f, end, 0.09, 0.7, 0, 0.05);
+					this.tone(to, "sine", f / 2, end / 2, 0.07, 0.7, 0, 0.05);
+				}
+				break;
+			// A parry that caught nothing: a dull click.
+			case "missed":
+				this.tone(to, "triangle", 260, 170, 0.18, 0.045, 0, 0.001);
+				this.burst(to, "lowpass", 900, 0.3, 0.025);
+				break;
+			case "heart":
+				this.pulse(CENTRE, 0.5);
+				// (Where a laptop's own speakers can play it.)
+				this.burst(to, "bandpass", 340, 0.75, 0.08, { q: 0.9 });
+				this.burst(to, "bandpass", 310, 0.5, 0.07, { q: 0.9, delay: 0.24 });
+				break;
+		}
 	}
 
 	// ── Menus and the match ────────────────────────────────────────────

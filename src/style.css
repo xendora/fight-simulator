@@ -1822,6 +1822,7 @@ body.look-plain .impact {
 	color: #e6e6e0;
 }
 
+.hud-card kbd,
 .hud-lesson kbd {
 	display: inline-block;
 	min-width: 1.3em;
@@ -1870,6 +1871,7 @@ body.look-plain .hud-lesson .lesson-title {
 	font-weight: 600;
 }
 
+body.look-plain .hud-card kbd,
 body.look-plain .hud-lesson kbd {
 	background: var(--accent);
 }
@@ -1905,6 +1907,7 @@ body.look-plain .hud-lesson kbd {
 	color: #fff;
 }
 
+.hud-card .hint,
 .hud-trial .hint,
 .hud-lesson .hint {
 	margin: 8px 0 0;

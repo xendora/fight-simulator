@@ -1,4 +1,14 @@
-import { BRICK, type ChunkDef, type ChunkKind, SMASH, STRUCTURE, type StructureDef } from "../content/city";
+import {
+	BRICK,
+	type ChunkDef,
+	type ChunkKind,
+	type Made,
+	madeFrom,
+	SMASH,
+	STRUCTURE,
+	type StructureDef,
+	WALL_MADE,
+} from "../content/city";
 import { type Brick, Masonry, type Rect } from "./masonry";
 import { RAPIER } from "./physics";
 import type { Rng } from "./rng";
@@ -505,6 +515,8 @@ export class Destruction {
 	readonly swept: number[] = [];
 	/** How many of them were part of an outside wall. */
 	outer = 0;
+	/** How much of each thing the last smash, blast, wave or knock broke (see `went`). */
+	private readonly broken = new Map<Made, number>();
 	/** How many pieces of furniture have been flattened under falling sections, all told. */
 	crushed = 0;
 	/** What `step` did this tick: how much came away from its building (and about where), and what landed. */
@@ -689,6 +701,7 @@ export class Destruction {
 	smash(point: Vec3, dir: Vec3, speed: number, rng: Rng, hole?: number): number {
 		this.loosened.length = 0;
 		this.outer = 0;
+		this.broken.clear();
 		if (speed < SMASH.breakSpeed) return 0;
 		const k = Math.min(1, (speed - SMASH.breakSpeed) / (SMASH.fullSpeed - SMASH.breakSpeed));
 		const radius = hole ?? SMASH.radius[0] + (SMASH.radius[1] - SMASH.radius[0]) * k;
@@ -710,11 +723,13 @@ export class Destruction {
 					if (this.knockBricks(i, point, radius)) {
 						broke++;
 						any = true;
+						this.note(c.def, s);
 					}
 					continue;
 				}
 				if (boxDistance(c.def, point) > (flat(c.def.kind) ? level : radius)) continue;
 				if (c.state === INTACT) broke++;
+				this.note(c.def, s);
 				this.loosen(i, {
 					x: (dir.x / len) * fly + rng.range(-1, 1) * SMASH.scatter,
 					y: (dir.y / len) * fly + rng.range(0, 1) * SMASH.scatter,
@@ -742,6 +757,7 @@ export class Destruction {
 	blast(point: Vec3, radius: number, speed: number, rng: Rng): number {
 		this.loosened.length = 0;
 		this.outer = 0;
+		this.broken.clear();
 		this.flung.clear();
 		let broke = 0;
 		for (let s = 0; s < this.first.length; s++) {
@@ -756,6 +772,7 @@ export class Destruction {
 					if (this.knockBricks(i, point, radius)) {
 						broke++;
 						any = true;
+						this.note(c.def, s);
 					}
 					continue;
 				}
@@ -768,6 +785,7 @@ export class Destruction {
 				const len = Math.hypot(dx, dy, dz) || 1;
 				const fly = speed * (1 - 0.5 * (d / radius));
 				if (c.state === INTACT) broke++;
+				this.note(c.def, s);
 				this.loosen(i, {
 					x: (dx / len) * fly + rng.range(-1, 1) * SMASH.scatter,
 					y: (dy / len) * fly + rng.range(0.5, 1.5) * SMASH.scatter,
@@ -810,6 +828,7 @@ export class Destruction {
 		this.loosened.length = 0;
 		this.swept.length = 0;
 		this.outer = 0;
+		this.broken.clear();
 		this.flung.clear();
 		const fly = (x: number, z: number): Vec3 => {
 			const rx = x - w.x;
@@ -849,6 +868,7 @@ export class Destruction {
 					if (d > breakWithin || broke >= budget) continue;
 					broke++;
 				}
+				this.note(c.def, s);
 				if (c.state === INTACT && this.masonry?.laid(i)) {
 					// A wall of bricks the wave reaches comes out brick by brick, all of it.
 					this.clearBricks(i);
@@ -864,6 +884,30 @@ export class Destruction {
 			}
 		}
 		return broke;
+	}
+
+	/** One more of what the blow has broken, for `went`. */
+	private note(def: Readonly<ChunkDef>, structure: number): void {
+		const made = madeFrom(def, (this.structures[structure] as StructureDef).palette);
+		this.broken.set(made, (this.broken.get(made) ?? 0) + 1);
+	}
+
+	/** What the last smash, blast, wave or knock broke: what most of it was made of, and whether any glass went with it. */
+	went(): { made: Made; glass: boolean } {
+		let made: Made = "concrete";
+		let most = 0;
+		for (const [what, n] of this.broken) {
+			if (n <= most) continue;
+			most = n;
+			made = what;
+		}
+		return { made, glass: this.broken.has("glass") };
+	}
+
+	/** What the walls of the building at (or right by) a point are made of. */
+	madeAt(point: Readonly<Vec3>): Made {
+		const s = this.first.findIndex((_, k) => this.near(k, point, 0.6));
+		return s < 0 ? "concrete" : WALL_MADE[(this.structures[s] as StructureDef).palette];
 	}
 
 	/** Does any standing chunk lie across the straight line between two points? */
@@ -928,6 +972,7 @@ export class Destruction {
 	 */
 	knock(feet: Vec3, height: number, radius: number, vel: Vec3, rng: Rng): number {
 		let sent = 0;
+		this.broken.clear();
 		const K = STRUCTURE.knock;
 		for (let s = 0; s < this.first.length; s++) {
 			if (!this.near(s, feet, radius)) continue;
@@ -952,6 +997,7 @@ export class Destruction {
 					vz = uz * K.least;
 				}
 				this.loosen(i, { x: vx + rng.range(-0.6, 0.6), y: K.up + rng.range(0, 1), z: vz + rng.range(-0.6, 0.6) });
+				this.note(d, s);
 				sent++;
 			}
 		}

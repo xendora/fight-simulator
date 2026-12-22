@@ -25,6 +25,12 @@ export const MATCH = {
 	afterRound: 3.6,
 	/** Seconds after the deciding knockout before the result comes up (longer: it's the big one). */
 	afterMatch: 4.6,
+	/**
+	 * A press gets on with it: from this long after the round's last blow (seconds: the knockout has had its moment),
+	 * the round's card and `card` seconds of it, then the next round; pressed again, the next round at once. It has to
+	 * be a press after `gap` seconds of none: somebody still hitting what's down isn't asking for the next round.
+	 */
+	skip: { from: 1.5, card: 0.9, gap: 0.4 },
 	/** Most rounds a match can go (draws don't score), after which whoever is ahead wins. */
 	maxRounds: 5,
 } as const;
@@ -75,6 +81,8 @@ export class Match {
 	readonly results: RoundResult[] = [];
 	/** The match's winner, from the moment it's decided (null: drawn, or not yet). */
 	winner: 0 | 1 | null = null;
+	/** Seconds since the player last pressed anything (see `MATCH.skip`). */
+	private quiet = 0;
 
 	constructor(roundsToWin: number = MATCH.roundsToWin) {
 		this.roundsToWin = Math.max(1, roundsToWin);
@@ -107,6 +115,7 @@ export class Match {
 	 */
 	update(dt: number): MatchStep {
 		this.clock += dt;
+		this.quiet += dt;
 		if (this.phase === "intro" && this.clock >= MATCH.announce + MATCH.ready) {
 			this.phase = "fight";
 			this.clock = 0;
@@ -135,6 +144,15 @@ export class Match {
 		this.phase = "roundOver";
 		this.clock = 0;
 		if (this.isOver()) this.winner = this.wins[0] === this.wins[1] ? null : this.wins[0] > this.wins[1] ? 0 : 1;
+	}
+
+	/** The player pressed something: with a round over, and seen enough of, on to what's next (see `MATCH.skip`). */
+	press(): void {
+		const meant = this.quiet >= MATCH.skip.gap;
+		this.quiet = 0;
+		if (!meant || this.phase !== "roundOver" || this.clock < MATCH.skip.from) return;
+		const card = MATCH.afterRound - MATCH.skip.card;
+		this.clock = this.isOver() ? MATCH.afterMatch : this.clock < card ? card : MATCH.afterRound;
 	}
 
 	/** Decided, and seen enough of: its result next, without waiting for the knockout to play out. */

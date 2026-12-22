@@ -95,7 +95,7 @@ describe("the lens's jolt", () => {
 			hit(0.7),
 			hit(0.95, { move: "debris" }),
 			{ type: "parry", tick: 1, attacker: 1, victim: 0, move: "hook", point: at, strength: 1, reeling: false },
-			{ type: "smash", tick: 1, point: at, chunks: 12, strength: 1, by: 0, through: null },
+			{ type: "smash", tick: 1, point: at, chunks: 12, made: "brick", glass: true, strength: 1, by: 0, through: null },
 			{ type: "collapse", tick: 1, point: at, chunks: 30, landed: true, strength: 1 },
 			{ type: "stompImpact", tick: 1, who: 0, point: at, power: 0.2, radius: 2 },
 			{ type: "clap", tick: 1, who: 0, point: at, dirX: 1, dirZ: 0, power: 0.2, reach: 3, half: 0.6 },

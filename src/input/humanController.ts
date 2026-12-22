@@ -25,6 +25,8 @@ export class HumanController {
 	private menu = false;
 	/** Buttons pressed for a menu and still held: nothing to the fight until they're let go of. */
 	private spent = 0;
+	/** Did a button go down in the last sample (with no menu up)? */
+	pressed = false;
 	/** The gamepad last played with (its index), or -1 if the last thing pressed was on the keyboard. */
 	onPad = -1;
 	/** Called as a button of the gamepad goes down (the browser says nothing when one does). */
@@ -63,6 +65,7 @@ export class HumanController {
 		const p: PadSample | null = this.gamepad.sample();
 		const all = k.buttons | (p?.buttons ?? 0);
 		const fresh = (k.fresh ?? 0) | (p?.fresh ?? 0);
+		this.pressed = !this.menu && fresh !== 0;
 		// (Let go of, or pressed again for the fight, a button is the fight's again.)
 		this.spent = this.menu ? (this.spent | fresh) & all : this.spent & all & ~fresh;
 		if (k.x !== 0 || k.y !== 0 || k.buttons !== 0) this.onPad = -1;

@@ -1,12 +1,14 @@
 import { bodyScale, type FighterDef } from "../content/fighters";
 import { HEAT } from "../content/heat";
 import { MOVES, type MoveId } from "../content/moves";
+import { CHARGE } from "../content/power";
 import { PROP_SPECS } from "../content/props";
 import { heatOver } from "../heat";
 import { IMPACTS, showWeight } from "../render/impact";
 import type { SimEvent } from "../sim/events";
 import type { Sim } from "../sim/sim";
 import type { Vec3 } from "../sim/vec";
+import { Cues } from "./cues";
 import {
 	type Bed,
 	type FilmSound,
@@ -91,6 +93,9 @@ export class Sfx {
 	private pieceDue = true;
 	/** How hot the fight is (0..1, see HEAT): its blows sound the heavier for it. */
 	heat = 0;
+	/** Player 1's own fight, while there is one, and its clock (whole seconds left): they're told things (see Cues). */
+	mine: { timeLeft: number | null } | null = null;
+	private readonly cues = new Cues();
 	/** Distance each fighter has run since their last footstep, and whether they were on the ground. */
 	private readonly strode = [0, 0];
 	private readonly wasGrounded = [true, true];
@@ -475,6 +480,13 @@ export class Sfx {
 		const synth = this.ready();
 		if (dt <= 0) return;
 		this.crowdSound(sim, dt, locate, synth);
+		// (A film has none of these: they're the player's, not the fight's.)
+		const mine = this.recording ? null : this.mine;
+		const cue = this.cues.frame(mine ? sim : null, dt, mine?.timeLeft ?? null);
+		if (cue) {
+			this.count(`cue:${cue}`);
+			synth?.cue(cue);
+		}
 		for (const f of sim.fighters) {
 			const i = f.index;
 			const scale = bodyScale(f.def);
@@ -541,9 +553,10 @@ export class Sfx {
 			if (!synth) continue;
 			switch (e.type) {
 				case "attack": {
-					// Heavier, slower strikes cut the air lower and longer.
+					// Heavier, slower strikes cut the air lower and longer, and each builds to where it can land.
 					const move = MOVES[e.move as MoveId];
-					synth.whoosh(feet(e.who), Math.min(1, (move.startup - 5) / 9 + (move.damage - 1) / 3));
+					const weight = Math.max(0, Math.min(1, (move.startup - 5) / 9 + (move.damage - 1) / 3));
+					synth.whoosh(feet(e.who), weight, move.startup / 60);
 					break;
 				}
 				case "hit": {
@@ -555,6 +568,11 @@ export class Sfx {
 						body: heft(sim.fighters[e.victim]?.def),
 					};
 					if (e.move === "thrownProp" || e.move === "wallSlam") synth.thud(locate(e.point), e.strength);
+					// A blast, or a thunderclap's wave: air, all of it at once. Masonry: the weight of it, and chips
+					// off it. A shade's claw: the tear of it, and little behind it. None of them is a fist.
+					else if (e.move === "explosion" || e.move === "clap") synth.blasted(locate(e.point), e.strength);
+					else if (e.move === "collapse" || e.move === "debris") synth.masonry(locate(e.point), e.strength);
+					else if (e.move === "shade") synth.claw(locate(e.point), 0.3 + e.strength);
 					else if (e.move === "headbutt") {
 						// Skull on skull: a heavy, dull crack (no ring of a fist), and the thud of the weight behind it.
 						synth.hit(locate(e.point), Math.max(0.75, e.strength), { ...how, part: "head" });
@@ -634,7 +652,8 @@ export class Sfx {
 					synth.whoosh(feet(e.who), 0.15);
 					break;
 				case "grab":
-					synth.whoosh(feet(e.who), 0.1);
+					// (A sound of its own: heard, it can be answered, and it gets through a guard.)
+					synth.reach(feet(e.who));
 					break;
 				case "grabbed":
 					synth.grab(locate(e.point));
@@ -651,7 +670,8 @@ export class Sfx {
 					synth.charge(feet(e.who));
 					break;
 				case "chargeRelease":
-					synth.whoosh(feet(e.who), 0.5 + 0.5 * e.power);
+					// (Drawn back a little, and let go: see CHARGE.windBack.)
+					synth.whoosh(feet(e.who), 0.5 + 0.5 * e.power, (CHARGE.windBack + 1) / 60);
 					break;
 				case "stomp":
 					synth.whoosh(feet(e.who), 0.7);
@@ -670,9 +690,11 @@ export class Sfx {
 					synth.material(locate(e.point), "concrete", 0.4 + 0.6 * e.power, e.power > 0.5);
 					break;
 				case "smash":
-					// Through (or against) a building: masonry, and often a window with it.
-					synth.material(locate(e.point), "concrete", 0.5 + 0.5 * e.strength, e.chunks > 0);
-					if (e.chunks >= 3) synth.material(locate(e.point), "glass", 0.6);
+					// Through (or against) a building, or into what's in its rooms: each by what it's made of, and a
+					// window's glass if there was one.
+					// (A chair walked into is only knocked over.)
+					synth.material(locate(e.point), e.made, (e.strength > 0.2 ? 0.5 : 0.4) + 0.5 * e.strength, e.chunks > 0);
+					if (e.glass && e.made !== "glass") synth.material(locate(e.point), "glass", 0.6);
 					break;
 				case "collapse":
 					// Part of a building coming down: it cracks as it goes, and lands with a thud and a rumble of masonry.
@@ -708,8 +730,8 @@ export class Sfx {
 					synth.whoosh(feet(e.who), 0.5);
 					break;
 				case "clapCharge":
-					// Held: the power gathering in it.
-					synth.charge(feet(e.who));
+					// Held: the power gathering in it, an octave under a strike's.
+					synth.charge(feet(e.who), true);
 					break;
 				case "clap":
 					synth.thunderclap(locate(e.point), e.power);

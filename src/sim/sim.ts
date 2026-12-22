@@ -573,6 +573,8 @@ export class Sim {
 				point: { ...best.point },
 				strength,
 				chunks: 0,
+				made: this.destruction?.madeAt(best.point) ?? "concrete",
+				glass: false,
 				by: sentBy(f),
 				through: f.index,
 			});
@@ -870,7 +872,8 @@ export class Sim {
 			if (broke > 0) {
 				const point = { x: w.x + w.dirX * out, y: w.y, z: w.z + w.dirZ * out };
 				const strength = 0.4 + 0.6 * p * left;
-				this.events.push({ type: "smash", tick: this.tick, point, strength, chunks: broke, by: w.by });
+				const of = (d as Destruction).went();
+				this.events.push({ type: "smash", tick: this.tick, point, strength, chunks: broke, ...of, by: w.by });
 			}
 		}
 		// The opponent, once: as the front gets to them (not someone who steps into its path behind it).
@@ -1294,7 +1297,7 @@ export class Sim {
 		for (const f of this.fighters) {
 			if (d.knock(f.pos, 2 * centreOffset(f.def), f.def.radius + 0.08, f.vel, this.rng) === 0) continue;
 			const point = { x: f.pos.x, y: f.pos.y + centreOffset(f.def), z: f.pos.z };
-			ctx.events.push({ type: "smash", tick: ctx.tick, point, strength: 0.15, chunks: 0, by: f.index });
+			ctx.events.push({ type: "smash", tick: ctx.tick, point, strength: 0.15, chunks: 0, ...d.went(), by: f.index });
 		}
 	}
 
@@ -1373,7 +1376,8 @@ export class Sim {
 		const broke = this.destruction.blast(point, radius, speed, this.rng);
 		if (broke > 0) {
 			this.noteDebris(by);
-			this.events.push({ type: "smash", tick: this.tick, point: { ...point }, strength: 1, chunks: broke, by });
+			const of = this.destruction.went();
+			this.events.push({ type: "smash", tick: this.tick, point: { ...point }, strength: 1, chunks: broke, ...of, by });
 		}
 		return broke;
 	}
@@ -1410,6 +1414,7 @@ export class Sim {
 				point: { ...hb.center },
 				strength: 0.4 + 0.6 * k,
 				chunks: broke,
+				...d.went(),
 				by: f.index,
 			});
 		}
@@ -2417,6 +2422,7 @@ export class Sim {
 				point: { ...point },
 				strength: Math.min(1, speed / SMASH.fullSpeed),
 				chunks: broke,
+				...this.destruction.went(),
 				by,
 				...(through === undefined ? {} : { through }),
 			});

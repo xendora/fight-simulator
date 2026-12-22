@@ -42,6 +42,37 @@ export interface ChunkDef {
 	tint?: number;
 }
 
+/** What something that breaks is made of, for the sound it makes. */
+export type Made = "brick" | "concrete" | "plaster" | "glass" | "wood" | "metal" | "soft";
+
+/** What a building's walls are made of, by its look; and what each thing in its rooms is. */
+export const WALL_MADE: Record<StructureDef["palette"], Made> = {
+	brick: "brick",
+	concrete: "concrete",
+	stucco: "plaster",
+	glass: "glass",
+};
+const FITTING_MADE: Record<FittingKind, Made> = {
+	sofa: "soft",
+	bed: "soft",
+	table: "wood",
+	shelf: "wood",
+	fridge: "metal",
+	counter: "wood",
+	chair: "wood",
+	door: "wood",
+	transom: "glass",
+};
+
+/** What a chunk of a building is made of. */
+export function madeFrom(def: Readonly<ChunkDef>, palette: StructureDef["palette"]): Made {
+	if (def.kind === "window") return "glass";
+	if (def.kind === "wall") return WALL_MADE[palette];
+	if (def.kind === "partition") return "plaster";
+	if (def.kind === "fitting") return FITTING_MADE[def.fitting ?? "table"];
+	return def.kind === "brick" ? "brick" : "concrete";
+}
+
 /**
  * How a building's walls divide into chunks: where the columns of its front
  * and back walls start (x) and those of its side walls (z), how wide they are,

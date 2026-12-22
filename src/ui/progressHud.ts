@@ -12,6 +12,8 @@ import type { SimEvent } from "../sim/events";
 const TOAST = 1.6;
 /** Seconds after a round ends before its card comes up (the knockout banner has its moment first). */
 const CARD_AFTER = 1.7;
+/** What the card says to press for the next round (anything would do: see `MATCH.skip`). */
+const NEXT_ROUND: Action = "Punch";
 
 /** A number as the HUD shows it: 12,340. */
 export const points = (n: number) => Math.round(n).toLocaleString("en");
@@ -164,7 +166,7 @@ export class ProgressHud {
 		].join("");
 		this.card.innerHTML = `<h3>Round ${m.round}</h3><b>${points(s.score)}</b><em>${
 			s.bestRank > 0 ? rankName(s.bestRank) : "no style rank"
-		}</em><table>${rows}</table>`;
+		}</em><table>${rows}</table>${this.app.skips && !m.decided ? `<p class="hint"><kbd>${keyFor(NEXT_ROUND)}</kbd> Next round</p>` : ""}`;
 	}
 
 	/**

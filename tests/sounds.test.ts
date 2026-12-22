@@ -1,0 +1,287 @@
+import { afterAll, describe, expect, it } from "vitest";
+import { CUES, type Cue, Cues } from "../src/audio/cues";
+import { Sfx } from "../src/audio/sfx";
+import { Synth } from "../src/audio/synth";
+import { cityArena } from "../src/content/city";
+import { defaultPair } from "../src/content/fighters";
+import { MOVES } from "../src/content/moves";
+import { INTACT } from "../src/sim/destruction";
+import type { SimEvent } from "../src/sim/events";
+import { Sim } from "../src/sim/sim";
+
+const sims: Sim[] = [];
+afterAll(() => {
+	for (const s of sims) s.dispose();
+});
+
+const HERE = { x: 0, y: 1, z: 0 };
+const locate = () => ({ pan: 0, level: 1 });
+
+/** What the synth is asked for when these events happen, by name. */
+function heard(sim: Sim, events: SimEvent[]) {
+	const sfx = new Sfx(new EventTarget() as unknown as Window);
+	sfx.record(() => 0);
+	sfx.handle(events, sim, locate);
+	return sfx.stopRecording(1)?.calls ?? [];
+}
+
+async function fight() {
+	const sim = await Sim.create({ seed: 1, fighters: defaultPair(), arena: cityArena({ start: 0 }) });
+	sims.push(sim);
+	return sim;
+}
+
+/** The loudest moment (seconds in) of whatever a recipe plays, from how it's asked to rise and fall. */
+function crest(play: (synth: Synth) => void): number {
+	let loudest = 0;
+	let at = 0;
+	const param = (volume: boolean) => ({
+		value: 0,
+		setValueAtTime() {},
+		linearRampToValueAtTime() {},
+		exponentialRampToValueAtTime(v: number, t: number) {
+			if (!volume || v <= loudest) return;
+			loudest = v;
+			at = t;
+		},
+	});
+	const node = (volume = false) => {
+		const n = {
+			gain: param(volume),
+			frequency: param(false),
+			pan: param(false),
+			Q: param(false),
+			connect: (to: unknown) => to,
+			start() {},
+			stop() {},
+		};
+		return n;
+	};
+	const ctx = {
+		currentTime: 0,
+		sampleRate: 100,
+		createBuffer: () => ({ getChannelData: () => new Float32Array(150) }),
+		createGain: () => node(true),
+		createStereoPanner: () => node(),
+		createBiquadFilter: () => node(),
+		createOscillator: () => node(),
+		createBufferSource: () => node(),
+	} as unknown as BaseAudioContext;
+	play(new Synth(ctx, node() as unknown as AudioNode));
+	return at;
+}
+
+describe("a swing", () => {
+	it("is loudest just before it can land, for every strike there is", async () => {
+		const sim = await fight();
+		for (const move of Object.values(MOVES)) {
+			const [call] = heard(sim, [{ type: "attack", tick: 0, who: 0, move: move.id }]);
+			expect(call?.name, move.id).toBe("whoosh");
+			const [v, weight, until] = (call?.args ?? []) as [{ pan: number; level: number }, number, number];
+			const early = move.startup / 60 - crest((s) => s.whoosh(v, weight, until));
+			expect(early, move.id).toBeGreaterThan(0);
+			expect(early, move.id).toBeLessThan(0.025);
+		}
+	});
+});
+
+describe("what happened can be told by its sound", () => {
+	const hit = (move: string): SimEvent =>
+		({
+			type: "hit",
+			tick: 0,
+			attacker: 0,
+			victim: 1,
+			move,
+			damage: 40,
+			counter: false,
+			launch: false,
+			combo: 1,
+			comboDamage: 40,
+			point: HERE,
+			strength: 0.3,
+		}) as SimEvent;
+
+	it("a blast, falling masonry, a shade's claw and a fist are four sounds", async () => {
+		const sim = await fight();
+		const first = (move: string) => heard(sim, [hit(move)])[0]?.name;
+		expect(["explosion", "clap"].map(first)).toEqual(["blasted", "blasted"]);
+		expect(["collapse", "debris"].map(first)).toEqual(["masonry", "masonry"]);
+		expect(first("shade")).toBe("claw");
+		expect(first("jab")).toBe("hit");
+	});
+
+	it("reaching to grab is neither a jab's swing nor a dodge, and a thunderclap gathers lower than a strike", async () => {
+		const sim = await fight();
+		expect(heard(sim, [{ type: "grab", tick: 0, who: 1 }]).map((c) => c.name)).toEqual(["reach"]);
+		const strike = heard(sim, [{ type: "chargeStart", tick: 0, who: 0, move: "jab" }])[0];
+		const clap = heard(sim, [{ type: "clapCharge", tick: 0, who: 0 }])[0];
+		expect([strike?.name, strike?.args[1] ?? false]).toEqual(["charge", false]);
+		expect([clap?.name, clap?.args[1]]).toEqual(["charge", true]);
+	});
+
+	it("a building breaks in the sound of what it's made of, with glass only where there was some", async () => {
+		const sim = await fight();
+		const d = sim.destruction;
+		if (!d) throw new Error("no city");
+		const seen = new Map<string, boolean>();
+		const rng = { range: (a: number, b: number) => (a + b) / 2 } as never;
+		for (const [s, building] of d.structures.entries()) {
+			const first = d.structures.slice(0, s).reduce((n, b) => n + b.chunks.length, 0);
+			for (const kind of ["wall", "window", "partition", "roof"] as const) {
+				const k = building.chunks.findIndex((c, i) => c.kind === kind && d.state(first + i) === INTACT);
+				if (k < 0) continue;
+				const at = building.chunks[k]?.center as { x: number; y: number; z: number };
+				// (Just the one, from straight above or in front of it.)
+				if (d.smash(at, { x: 0, y: kind === "roof" ? -1 : 0, z: kind === "roof" ? 0 : 1 }, 30, rng, 0.05) === 0)
+					continue;
+				const { made, glass } = d.went();
+				seen.set(`${building.palette} ${kind}: ${made}`, glass);
+			}
+		}
+		const said = [...seen].map(([k, glass]) => `${k}${glass ? " with glass" : ""}`);
+		expect(said).toContain("brick wall: brick");
+		expect(said).toContain("concrete wall: concrete");
+		expect(said).toContain("stucco wall: plaster");
+		expect(said).toContain("glass wall: glass with glass");
+		expect(said).toContain("brick window: glass with glass");
+		expect(said).toContain("brick partition: plaster");
+		expect(said).toContain("brick roof: concrete");
+		// And the synth is asked for it: one sound for the wall, and glass with it only if some went.
+		const smash = (made: "brick" | "wood", glass: boolean, chunks: number): SimEvent => ({
+			type: "smash",
+			tick: 0,
+			point: HERE,
+			strength: chunks ? 0.8 : 0.15,
+			chunks,
+			made,
+			glass,
+			by: 0,
+		});
+		const materials = (e: SimEvent) => heard(sim, [e]).map((c) => `${c.name} ${c.args[1]} ${c.args[3]}`);
+		expect(materials(smash("brick", false, 5))).toEqual(["material brick true"]);
+		expect(materials(smash("brick", true, 5))).toEqual(["material brick true", "material glass undefined"]);
+		expect(materials(smash("wood", false, 0))).toEqual(["material wood false"]);
+	});
+
+	it("walking into a room's furniture is the furniture, not masonry", async () => {
+		const sim = await fight();
+		const d = sim.destruction;
+		if (!d) throw new Error("no city");
+		const rng = { range: (a: number, b: number) => (a + b) / 2 } as never;
+		const still = { x: 0, y: 0, z: 0 };
+		const found = new Map<string, string>();
+		for (const building of d.structures) {
+			for (const c of building.chunks) {
+				if (c.kind !== "fitting" || !c.fitting || found.has(c.fitting)) continue;
+				// (Stood right in the middle of it, and no wider than it.)
+				const feet = { x: c.center.x, y: c.center.y - c.half.y + 0.01, z: c.center.z };
+				if (d.knock(feet, c.half.y, 0.01, still, rng) === 1) found.set(c.fitting, d.went().made);
+			}
+		}
+		expect(Object.fromEntries(found)).toMatchObject({ chair: "wood", table: "wood", sofa: "soft", fridge: "metal" });
+	});
+});
+
+describe("what the player's told by ear", () => {
+	/** As much of a fight as the cues look at: player 1's own state, set by the test. */
+	function stage() {
+		const me = {
+			hp: 1000,
+			def: { maxHp: 1000 },
+			super: 0,
+			superRest: 0,
+			tearRest: 0,
+			clapRest: 0,
+			action: { kind: "free" },
+			koed: false,
+		};
+		const foe = { ...me, action: { kind: "free" } };
+		const sim = { tick: 0, rules: { freeSuper: false }, fighters: [me, foe] };
+		const cues = new Cues();
+		const got: { cue: Cue; at: number }[] = [];
+		/** So many seconds of it, the clock at so much (null: none). */
+		const run = (seconds: number, clock: (t: number) => number | null = () => null) => {
+			for (let i = 0; i < Math.round(seconds * 60); i++) {
+				sim.tick++;
+				const cue = cues.frame(sim as unknown as Sim, 1 / 60, clock(i / 60));
+				if (cue) got.push({ cue, at: sim.tick / 60 });
+			}
+		};
+		return { me, foe, sim, cues, got, run, names: () => got.map((g) => g.cue) };
+	}
+
+	it("a power back, the super there, dazed, and a parry that missed: once each, as it happens", () => {
+		const { me, foe, sim, got, run, names } = stage();
+		run(1);
+		expect(got).toEqual([]);
+		me.tearRest = sim.tick + 60;
+		run(3);
+		me.clapRest = sim.tick + 60;
+		run(3);
+		me.super = 1;
+		run(3);
+		// (Used, it's gone; and full again with it still resting is not there yet.)
+		me.super = 0;
+		me.superRest = sim.tick + 120;
+		run(1);
+		me.super = 1;
+		run(3);
+		me.action = { kind: "stunned" };
+		run(2);
+		me.action = { kind: "free" };
+		run(1);
+		me.action = { kind: "parryWhiff" };
+		run(0.3);
+		me.action = { kind: "free" };
+		run(1);
+		expect(names()).toEqual(["tear", "clap", "super", "super", "dazed", "missed"]);
+		// The other's are nothing to them.
+		foe.super = 1;
+		foe.action = { kind: "stunned" };
+		foe.hp = 10;
+		run(3);
+		expect(got.length).toBe(6);
+	});
+
+	it("never two within half a second, and those that wait too long are let go", () => {
+		const { me, sim, got, run, names } = stage();
+		run(0.1);
+		for (const rest of ["tearRest", "clapRest", "superRest"] as const) me[rest] = sim.tick + 30;
+		run(0.1);
+		me.super = 1;
+		run(5);
+		expect(names()).toEqual(["super", "tear", "clap"]);
+		for (const [i, g] of got.entries())
+			if (i > 0) expect(g.at - (got[i - 1]?.at ?? 0)).toBeGreaterThanOrEqual(CUES.apart - 1e-6);
+	});
+
+	it("the clock's last ten seconds, a tick each, higher over the last three", () => {
+		const { me, run, names, got } = stage();
+		me.hp = 100;
+		run(14, (t) => Math.max(0, Math.ceil(12 - t)));
+		const clock = got.filter((g) => g.cue === "tick" || g.cue === "last");
+		expect(clock.map((g) => g.cue)).toEqual([...Array(7).fill("tick"), ...Array(3).fill("last")]);
+		for (const [i, g] of clock.entries()) if (i > 0) expect(g.at - (clock[i - 1]?.at ?? 0)).toBeCloseTo(1);
+		expect(names()).toContain("heart");
+	});
+
+	it("their heart, once they've little left, quicker the less it is; and nothing once it's over", () => {
+		const { me, run, got } = stage();
+		me.hp = 310;
+		run(5);
+		expect(got).toEqual([]);
+		me.hp = 290;
+		run(12);
+		const slow = got.length;
+		me.hp = 20;
+		run(12);
+		const fast = got.length - slow;
+		expect(slow).toBeGreaterThan(8);
+		expect(fast).toBeGreaterThan(slow + 3);
+		expect(new Set(got.map((g) => g.cue))).toEqual(new Set(["heart"]));
+		me.koed = true;
+		run(5);
+		expect(got.length).toBe(slow + fast);
+	});
+});

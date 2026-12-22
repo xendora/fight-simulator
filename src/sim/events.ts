@@ -1,3 +1,4 @@
+import type { Made } from "../content/city";
 import type { GrabFinish } from "../content/grabs";
 import type { MoveId } from "../content/moves";
 import type { Vec3 } from "./vec";
@@ -141,8 +142,9 @@ export type SimEvent =
 	/** Came down hard from a jump or fall: strength 0..1. */
 	| { type: "land"; tick: number; who: 0 | 1; point: Vec3; strength: number }
 	/**
-	 * Something smashed through a building (chunks broke loose) or slammed into a wall. Where a body did
-	 * it, `through` is whose: thrown or torn through, leapt or dropped.
+	 * Something smashed through a building (chunks broke loose), slammed into a wall, or sent furniture flying
+	 * (no chunks). `made` is what most of it was made of, and `glass` whether any glass went with it. Where a body
+	 * did it, `through` is whose: thrown or torn through, leapt or dropped.
 	 */
 	| {
 			type: "smash";
@@ -150,6 +152,8 @@ export type SimEvent =
 			point: Vec3;
 			strength: number;
 			chunks: number;
+			made: Made;
+			glass: boolean;
 			by: 0 | 1 | null;
 			through?: 0 | 1;
 	  }

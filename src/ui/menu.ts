@@ -201,6 +201,9 @@ export class Menu {
 	private wasPaused = false;
 	/** Until when a screen that came up by itself takes no key or gamepad button (`performance.now()`): see `SETTLE`. */
 	private deafUntil = 0;
+	/** The key last pressed, while it's down; and one still down from before such a screen came up, which is nothing to it. */
+	private down = "";
+	private heldOver = "";
 	/** With nothing but a touch screen, the way out of a fight: up whenever no menu is. */
 	private readonly pauseButton: HTMLElement | null;
 	/** The gamepad as last read: which way it was pushed, what was held, and when a held direction next repeats. */
@@ -275,6 +278,25 @@ export class Menu {
 			const b = (e.target as HTMLElement).closest("button");
 			if (b?.dataset.do) this.act(b.dataset.do, b.dataset.arg);
 		});
+		// (Heard before anything else hears it, `key` included: a key still held from the fight repeats, and picks
+		// nothing by it.)
+		window.addEventListener(
+			"keydown",
+			(e) => {
+				if (!e.repeat) {
+					this.down = e.code;
+					this.heldOver = "";
+				} else if (e.code === this.heldOver) {
+					e.preventDefault();
+					e.stopImmediatePropagation();
+				}
+			},
+			true,
+		);
+		window.addEventListener("keyup", (e) => {
+			if (e.code === this.down) this.down = "";
+			if (e.code === this.heldOver) this.heldOver = "";
+		});
 		window.addEventListener("keydown", (e) => this.key(e));
 		this.pauseButton = document.getElementById("touch-pause");
 		this.pauseButton?.addEventListener("click", () => this.escape());
@@ -339,6 +361,7 @@ export class Menu {
 	private bringUp(screen: Screen): void {
 		this.show(screen);
 		this.deafUntil = performance.now() + SETTLE;
+		this.heldOver = this.down;
 	}
 
 	private get settling(): boolean {

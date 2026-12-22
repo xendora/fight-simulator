@@ -37,6 +37,59 @@ describe("a match", () => {
 		expect(m.fighting).toBe(true);
 	});
 
+	it("a press gets on to the next round once the knockout has been seen, and waiting does as it always did", () => {
+		const step = (m: Match, seconds: number) => {
+			let got: string | null = null;
+			for (let t = 0; t < Math.round(seconds * 60); t++) got = m.update(1 / 60) ?? got;
+			return got;
+		};
+		const over = () => {
+			const m = new Match();
+			wait(m, 3);
+			step(m, 1);
+			m.endRound({ winner: 0, how: "ko", perfect: false });
+			return m;
+		};
+		// Too soon: the knockout is still playing.
+		let m = over();
+		step(m, 1);
+		m.press();
+		expect(m.clock).toBeCloseTo(1);
+		// Then a press is the card and a moment of it, and the next round within a second of the press.
+		step(m, 0.6);
+		m.press();
+		expect(m.phase).toBe("roundOver");
+		expect(step(m, 0.95)).toBe("startRound");
+		expect(m.round).toBe(2);
+		// Pressed again, at once.
+		m = over();
+		step(m, 1.6);
+		m.press();
+		step(m, 0.45);
+		m.press();
+		expect(m.update(1 / 60)).toBe("startRound");
+		// Somebody still hitting what's down isn't asking for it.
+		m = over();
+		for (let t = 0; t < 3.4 * 60; t++) {
+			if (t % 12 === 0) m.press();
+			expect(m.update(1 / 60)).toBeNull();
+		}
+		expect(step(m, 0.3)).toBe("startRound");
+		// Nor is anyone in a fight, or while the next is announced.
+		m = new Match();
+		step(m, 1);
+		m.press();
+		expect(m.clock).toBeCloseTo(1);
+		// Once it's decided, the result is what's next.
+		m = over();
+		step(m, 3.7);
+		wait(m, 3);
+		m.endRound({ winner: 0, how: "ko", perfect: false });
+		step(m, 1.6);
+		m.press();
+		expect(m.update(1 / 60)).toBe("showResult");
+	});
+
 	it("is won by the first to two rounds", () => {
 		const m = new Match();
 		wait(m, 3);
