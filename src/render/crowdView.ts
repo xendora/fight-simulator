@@ -19,6 +19,8 @@ import {
 	WEARS,
 	type Wear,
 } from "./crowdBodies";
+import { addFabricAttributes, fabricMaterial, type Look, setFabric } from "./crowdMaterial";
+import { type Outfit, outfit } from "./crowdWardrobe";
 import { bodyMaterial } from "./heroRig";
 import { look, muted } from "./look";
 import { ShadeView, shadePose } from "./shadeView";
@@ -43,12 +45,6 @@ const WEAR_ODDS: readonly Wear[] = ["shirt", "shirt", "jacket", "jacket", "coat"
 /** And on their heads: hair, mostly; a cap or a beanie on some; nothing on a few. */
 const HAIR_ODDS: readonly (Hair | null)[] = ["short", "short", "long", "short", "cap", "long", "beanie", null, "short"];
 const SHOES = [0x1c1a18, 0x3a2a1c, 0x2a2c2e, 0xd8d4c8, 0x4a2a20];
-/** The gritty look's street clothes: dark jackets, denim, greys, olive, a few faded colours (used as they are). */
-const GRITTY_SHIRTS = [
-	0x2a2c2e, 0x3a4048, 0x4b5560, 0x55574f, 0x4a5038, 0x5d4a3a, 0x6e6a62, 0x7a3b33, 0x3d5566, 0x8a7a5a, 0x1f2326,
-	0x6b5c4b,
-];
-const GRITTY_TROUSERS = [0x2b3442, 0x34404f, 0x232527, 0x4a463c, 0x3b352d, 0x55524a];
 /** A banner's paint in the gritty look: the cloth's colours muted, the lettering off-white. */
 const GRITTY_BANNER = { mute: 0.9, light: "#cdc6b2", dark: "#18191b" };
 
@@ -161,6 +157,8 @@ export class CrowdView {
 	private readonly shades = new ShadeView(MAX_CROWD);
 	/** The heroes the sheet is painted for (it's painted again only when they change). */
 	private painted = "";
+	/** Whether they're drawn in what they're made of (the gritty look), or in flat colours. */
+	private readonly gritty: boolean;
 	private time = 0;
 	private readonly root = new THREE.Matrix4();
 	private readonly local = new THREE.Matrix4();
@@ -197,15 +195,14 @@ export class CrowdView {
 
 	constructor() {
 		this.group.name = "crowd";
-		// (White: each person's colours are instance colours, muted in the gritty look where they're picked.
-		// One material for every part: in the gritty look, woven cloth.)
-		const material = bodyMaterial(0xffffff, {
-			roughness: 0.8,
-			mute: 0,
-			surface: { kind: "cloth", tile: 7, roughness: [0.7, 0.95], relief: 0.3, variation: 0.3, cavity: 0.3 },
-		});
+		// One material for every part. In the comic look, white: each person's colours are instance colours. In the
+		// gritty look, what each part of each person is made of (cloth, leather, skin, hair...) and its colours are
+		// attributes of its instance (`crowdMaterial`).
 		const gritty = look().shading === "pbr";
+		this.gritty = gritty;
+		const material = gritty ? fabricMaterial() : bodyMaterial(0xffffff, { roughness: 0.8, mute: 0 });
 		const part = (geo: THREE.BufferGeometry, count: number): THREE.InstancedMesh => {
+			if (gritty) addFabricAttributes(geo, count);
 			const mesh = new THREE.InstancedMesh(geo, material, count);
 			mesh.castShadow = true;
 			mesh.frustumCulled = false;
@@ -380,39 +377,15 @@ export class CrowdView {
 		for (const [i, p] of crowd.people.entries()) {
 			if (i >= MAX_CROWD) break;
 			const d = this.dressed[i] as Dressed;
-			const torsoOf = this.torsos.get(d.wear) as THREE.InstancedMesh;
 			if (p.shade >= 0) {
 				// A shade: drawn by `ShadeView`, and nothing of it by the crowd's own parts.
 				this.vanish(i);
 				continue;
 			}
-			const pick = (from: number[], salt: number) => from[(p.look + salt * 7) % from.length] as number;
 			// (Those on a side wear its colour, more often than not.)
 			const side = sides[p.fan];
-			// (In the gritty look, street clothes of its own; a fan's shirt is their hero's colour, muted.)
-			const gritty = look().shading === "pbr";
-			const shirt =
-				side && p.look % 3 !== 0 ? muted(side.primary, 1.2) : gritty ? pick(GRITTY_SHIRTS, 0) : pick(SHIRTS, 0);
-			const trousers = gritty ? pick(GRITTY_TROUSERS, 2) : pick(TROUSERS, 2);
-			const skin = muted(pick(SKINS, 1), 0.25);
-			const hairColour = muted(pick(HAIR_COLOURS, 3), 0.2);
-			const shoeColour = muted(pick(SHOES, 4), 0.3);
-			torsoOf.setColorAt(d.torso, this.color.setHex(shirt));
-			this.heads.setColorAt(i, this.color.setHex(skin));
-			// (A cap or a beanie is cloth: their shirt's colour, darker, or the trousers'.)
-			const onHead = d.hair === "cap" || d.hair === "beanie" ? (p.look % 2 ? trousers : shirt) : hairColour;
-			if (d.hair) (this.hairs.get(d.hair) as THREE.InstancedMesh).setColorAt(d.hairAt, this.color.setHex(onHead));
-			// (Sleeves: half of those in a shirt wear short ones. Under a dress, bare legs.)
-			const long = d.wear !== "shirt" || p.look % 2 === 1;
-			const legs = d.wear === "dress" ? skin : trousers;
-			for (const k of [i * 2, i * 2 + 1]) {
-				this.uppers.setColorAt(k, this.color.setHex(shirt));
-				this.fores.setColorAt(k, this.color.setHex(long ? shirt : skin));
-				this.hands.setColorAt(k, this.color.setHex(skin));
-				this.thighs.setColorAt(k, this.color.setHex(legs));
-				this.shins.setColorAt(k, this.color.setHex(legs));
-				this.shoes.setColorAt(k, this.color.setHex(shoeColour));
-			}
+			if (this.gritty) this.dress(i, d, outfit(p.look, d.wear, d.hair, side));
+			else this.colour(i, p, d, side);
 			// Whoever's on a side has a banner (as far as the banners go round).
 			const banner = side ? this.banners[next] : undefined;
 			if (banner && p.perch < 0) {
@@ -429,6 +402,49 @@ export class CrowdView {
 			}
 		}
 		for (const mesh of this.meshes()) if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true;
+	}
+
+	/** Somebody's colours, in the comic look: flat. */
+	private colour(i: number, p: Person, d: Dressed, side: Side | undefined): void {
+		const pick = (from: number[], salt: number) => from[(p.look + salt * 7) % from.length] as number;
+		const shirt = side && p.look % 3 !== 0 ? muted(side.primary, 1.2) : pick(SHIRTS, 0);
+		const trousers = pick(TROUSERS, 2);
+		const skin = muted(pick(SKINS, 1), 0.25);
+		const hairColour = muted(pick(HAIR_COLOURS, 3), 0.2);
+		const shoeColour = muted(pick(SHOES, 4), 0.3);
+		(this.torsos.get(d.wear) as THREE.InstancedMesh).setColorAt(d.torso, this.color.setHex(shirt));
+		this.heads.setColorAt(i, this.color.setHex(skin));
+		// (A cap or a beanie is cloth: their shirt's colour, darker, or the trousers'.)
+		const onHead = d.hair === "cap" || d.hair === "beanie" ? (p.look % 2 ? trousers : shirt) : hairColour;
+		if (d.hair) (this.hairs.get(d.hair) as THREE.InstancedMesh).setColorAt(d.hairAt, this.color.setHex(onHead));
+		// (Sleeves: half of those in a shirt wear short ones. Under a dress, bare legs.)
+		const long = d.wear !== "shirt" || p.look % 2 === 1;
+		const legs = d.wear === "dress" ? skin : trousers;
+		for (const k of [i * 2, i * 2 + 1]) {
+			this.uppers.setColorAt(k, this.color.setHex(shirt));
+			this.fores.setColorAt(k, this.color.setHex(long ? shirt : skin));
+			this.hands.setColorAt(k, this.color.setHex(skin));
+			this.thighs.setColorAt(k, this.color.setHex(legs));
+			this.shins.setColorAt(k, this.color.setHex(legs));
+			this.shoes.setColorAt(k, this.color.setHex(shoeColour));
+		}
+	}
+
+	/** Somebody's every part made of what they're wearing (the gritty look). */
+	private dress(i: number, d: Dressed, o: Outfit): void {
+		setFabric(this.torsos.get(d.wear) as THREE.InstancedMesh, d.torso, o.top);
+		setFabric(this.heads, i, o.face);
+		if (d.hair && o.hair) setFabric(this.hairs.get(d.hair) as THREE.InstancedMesh, d.hairAt, o.hair);
+		const both = (mesh: THREE.InstancedMesh, l: Look) => {
+			setFabric(mesh, i * 2, l);
+			setFabric(mesh, i * 2 + 1, l);
+		};
+		both(this.uppers, o.sleeve);
+		both(this.fores, o.fore);
+		both(this.hands, o.hand);
+		both(this.thighs, o.legs);
+		both(this.shins, o.legs);
+		both(this.shoes, o.shoe);
 	}
 
 	/** Every mesh a person is drawn with. */
