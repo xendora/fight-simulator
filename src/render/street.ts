@@ -70,7 +70,7 @@ const CHIP = new THREE.Color(0x9a958c);
  * (the city's own light, its windows and signs and the glow over it, that the sky's light leaves out), so the
  * road reads as a road and a hole in it as a hole, not both as one void; how much the street lamps' light glints
  * off the stones' tops, dry and wet; and how much wet or polished stone mirrors the city's glow (`CITY_GLOW`).
- * Measured on the chase camera's picture, the road went from 9 to 16 of 255 by night (the flags beside it 54) and
+ * Measured on the chase camera's picture, the road went from 9 to 17 of 255 by night (the flags beside it 54) and
  * from 5 to 13 in the rain, with the night's share of near-black hardly moved.
  */
 const NIGHT = { setts: 1.35, earth: 0.7, glint: 0.9, wetGlint: 1.6, sheen: 0.6 };
