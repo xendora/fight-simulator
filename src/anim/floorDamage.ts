@@ -78,6 +78,23 @@ export const FLOOR_DAMAGE = {
 		carpet: [1.1, 2.3, 3.5],
 		slab: [1.5, 3.2, Number.POSITIVE_INFINITY],
 	} as Record<FloorKind, readonly [number, number, number]>,
+	/**
+	 * A small impact (`mark`: the dust under a blow, a foot pushing off, a
+	 * roll, a light landing, a scrape), by its size (0..1): how wide and how
+	 * hard, as the street's (`PAVING_DAMAGE.mark`). None shatters a cell at
+	 * once: it takes a few, one on another.
+	 */
+	mark: { radius: [0.28, 0.55], power: [0.3, 0.5] } as {
+		radius: readonly [number, number];
+		power: readonly [number, number];
+	},
+	/** The least the cell right under an impact takes (a share of the way to rocking it), by the impact's size, as the street's (`PAVING_DAMAGE.under`). */
+	under: {
+		tiles: [0.45, 0.75],
+		boards: [0.45, 0.75],
+		carpet: [0.35, 0.6],
+		slab: [0.3, 0.5],
+	} as Record<FloorKind, readonly [number, number]>,
 	/** How far off a floor (metres, below and above its top) an impact is still on it. */
 	below: 0.5,
 	above: 0.7,
@@ -170,6 +187,7 @@ export interface Sheet {
 
 const TAU = Math.PI * 2;
 const clamp01 = (v: number) => Math.max(0, Math.min(1, v));
+const range = (r: readonly [number, number], k: number) => r[0] + (r[1] - r[0]) * clamp01(k);
 
 /** A steady number in 0..1 for an impact (where it was, how big). */
 function impactSeed(x: number, z: number, radius: number): number {
@@ -349,7 +367,16 @@ export class FloorDamage {
 	 * on from where it was. Null if it wasn't on a floor; otherwise the cells
 	 * that changed stage.
 	 */
-	hit(x: number, y: number, z: number, radius: number, power: number, vx = 0, vz = 0): FloorChange[] | null {
+	hit(
+		x: number,
+		y: number,
+		z: number,
+		radius: number,
+		power: number,
+		vx = 0,
+		vz = 0,
+		under?: number,
+	): FloorChange[] | null {
 		const on = this.where(x, y, z);
 		if (!on) return null;
 		const changes: FloorChange[] = [];
@@ -365,6 +392,7 @@ export class FloorDamage {
 		const cz = z + vz * carry;
 		const reach = Math.min(radius * D.reach, D.farthest);
 		const seed = impactSeed(cx, cz, radius);
+		const least = under === undefined ? -1 : clamp01(under);
 		const most = D.scale * p ** D.curve;
 		let wrote = false;
 		for (const cell of this.near(s.use, space, cx, cz, reach)) {
@@ -374,7 +402,12 @@ export class FloorDamage {
 			const t = (Math.hypot(ex, ez) + 0.35 * Math.min(cell.hx, cell.hz)) / radius;
 			if (t * radius > reach) continue;
 			const f = Math.max(0, 1 - t / D.reach) ** D.falloff;
-			const add = most * f * (0.75 + 0.5 * mixed(cell.id, seed));
+			let add = most * f * (0.75 + 0.5 * mixed(cell.id, seed));
+			// (The cell it lands on takes at least so much, unless it's already in pieces.)
+			if (least >= 0 && ex === 0 && ez === 0) {
+				const had = this.cells.get(keyOf(on, cell))?.stage ?? STAGE.place;
+				if (had <= STAGE.rocked) add = Math.max(add, range(D.under[layout.kind], least) * D.stages[layout.kind][0]);
+			}
 			if (add < D.least) continue;
 			const key = keyOf(on, cell);
 			let state = this.cells.get(key);
@@ -413,6 +446,17 @@ export class FloorDamage {
 			this.sheet.version++;
 		}
 		return changes;
+	}
+
+	/**
+	 * A small impact on a floor at (x, y, z), `size` 0..1 (see
+	 * `FLOOR_DAMAGE.mark`): the cell it lands on cracked at least, none
+	 * shattered at once. Null if it wasn't on a floor.
+	 */
+	mark(x: number, y: number, z: number, size: number, vx = 0, vz = 0): FloorChange[] | null {
+		const s = clamp01(size);
+		const M = FLOOR_DAMAGE.mark;
+		return this.hit(x, y, z, range(M.radius, s), range(M.power, s), vx, vz, s);
 	}
 
 	/** Every floor slab cell whose slab has gone (broken out, fallen) is taken off the sheet. */

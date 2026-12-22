@@ -101,6 +101,28 @@ describe("floors indoors breaking", () => {
 		expect(floors.hit(0, 0, 0, 1, 1)).toBeNull();
 	});
 
+	it("is cracked by a small impact under it, but never shattered by one at once", () => {
+		for (const name of ["Corner shop", "Apartments", "Offices", "Warehouse"]) {
+			const { s } = named(name);
+			const r = (s.inside as NonNullable<StructureDef["inside"]>).rooms.find((q) => q.storey === 0) as NonNullable<
+				StructureDef["inside"]
+			>["rooms"][number];
+			const m = { x: (r.min.x + r.max.x) / 2, z: (r.min.z + r.max.z) / 2 };
+			const { floors } = fresh();
+			for (const size of [0, 1]) {
+				floors.reset();
+				expect(floors.mark(m.x, 0, m.z, size)).not.toBeNull();
+				const st = floors.stateAt(m.x, 0, m.z);
+				expect(st?.crack, name).toBeGreaterThan(0);
+				expect(st?.stage, name).toBeLessThan(STAGE.shattered);
+			}
+			// Over and over in one place, they add up.
+			for (let k = 0; k < 12; k++) floors.mark(m.x, 0, m.z, 0.6);
+			expect(floors.stateAt(m.x, 0, m.z)?.stage, name).toBeGreaterThanOrEqual(STAGE.rocked);
+		}
+		expect(fresh().floors.mark(0, 0, -12, 1)).toBeNull();
+	});
+
 	it("splits a board along its length", () => {
 		const { s } = named("Apartments");
 		const { floors } = fresh();

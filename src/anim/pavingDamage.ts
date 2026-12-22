@@ -18,7 +18,9 @@ import type { Keep, Terrain } from "./terrain";
  * showing). A big enough hit heaves the ring of slabs round its middle up out
  * of their beds (`lifted`: a real piece, its edge toward the hole raised).
  * Setts are laid loose and small, so they hardly crack: they're knocked
- * loose, tipped, sunk and popped out.
+ * loose, tipped, sunk and popped out. A small impact (`mark`: the dust
+ * under a blow, a foot pushing off) cracks the stone it lands on, or knocks a
+ * sett loose, and no more; one on another in a place, they add up.
  *
  * Everything comes from where the hit was and the stones' own numbers, never
  * from `Math.random`, so a fight played again (a knockout's clip) breaks the
@@ -68,6 +70,32 @@ export const PAVING_DAMAGE = {
 	settCracks: 0.12,
 	/** The most pieces lying about at once: whole stones heaved up, and pieces of a shattered slab sunk into the hole. The oldest goes first. */
 	pieces: { lifted: 64, shards: 48 },
+	/**
+	 * A small impact (`mark`: the dust under a blow, a foot pushing off, a
+	 * roll, a light landing), by its size (0..1): how wide and how hard, from
+	 * the smallest to the biggest. Never hard enough to heave anything up
+	 * (`heave.from`), and no bigger one shatters a stone in its place at once:
+	 * it takes a few, one on another.
+	 */
+	mark: {
+		radius: [0.28, 0.55],
+		power: [0.3, 0.5],
+		/** On a cobbled road, less: setts are small and come loose easily, and the same blow on slabs cracks one or two. */
+		sett: { radius: [0.2, 0.32], power: [0.16, 0.3] },
+	},
+	/**
+	 * The least the stone right under an impact takes (a share of the way to
+	 * rocking it), by the impact's size (0..1), from the smallest to the
+	 * biggest: so the smallest still cracks the slab it lands on across once
+	 * (a second, on the same slab, cracks it again and chips a corner), and
+	 * knocks a sett loose. Every impact on the street does this much at least.
+	 */
+	under: {
+		sett: [1, 1.6],
+		flag: [0.45, 0.75],
+		plaza: [0.45, 0.75],
+		kerb: [0.45, 0.75],
+	} as Record<Exclude<StoneKind, "none">, readonly [number, number]>,
 } as const;
 
 /**
@@ -143,6 +171,7 @@ export interface Change {
 const TAU = Math.PI * 2;
 const fract = (v: number) => v - Math.floor(v);
 const clamp01 = (v: number) => Math.max(0, Math.min(1, v));
+const range = (r: readonly [number, number], k: number) => r[0] + (r[1] - r[0]) * k;
 
 /** One of a crack line's own numbers (0..1), as the shader works it out. */
 function salt(id: number, k: number, j: number): number {
@@ -282,9 +311,10 @@ export class PavingDamage {
 	 * (0 to 1), by something going (vx, vz) along the ground. Every stone it
 	 * reaches is taken on from where it was. Says which stones changed stage.
 	 */
-	hit(x: number, z: number, radius: number, power: number, vx = 0, vz = 0): Change[] {
+	hit(x: number, z: number, radius: number, power: number, vx = 0, vz = 0, under?: number): Change[] {
 		const changes: Change[] = [];
 		if (!(radius > 0) || !(power > 0)) return changes;
+		const least = under === undefined ? -1 : clamp01(under);
 		const D = PAVING_DAMAGE;
 		const p = Math.min(1, power);
 		const speed = Math.hypot(vx, vz);
@@ -306,7 +336,14 @@ export class PavingDamage {
 			const f = Math.max(0, 1 - t / D.reach) ** D.falloff;
 			if (t * radius > reach) continue;
 			const key = keyOf(stone);
-			const add = most * f * (0.75 + 0.5 * mixed(stone.id, seed));
+			let add = most * f * (0.75 + 0.5 * mixed(stone.id, seed));
+			// (The stone it lands on takes at least so much, unless it's already out of its bed or in pieces.)
+			if (least >= 0 && ex === 0 && ez === 0) {
+				const had = this.stones.get(key)?.stage ?? STAGE.place;
+				const kind = stone.kind as Exclude<StoneKind, "none">;
+				const floor = range(D.under[kind], least) * (D.stages[kind][0] as number);
+				if (had <= STAGE.rocked) add = Math.max(add, floor);
+			}
 			if (add < D.least) continue;
 			let state = this.stones.get(key);
 			if (!state) {
@@ -346,14 +383,26 @@ export class PavingDamage {
 				if (to === STAGE.lifted) this.heave(state, lift);
 				else if (to === STAGE.shattered && heaving && room && stone.kind !== "sett") this.sink(state);
 			}
-			this.write(state);
-			sheet = true;
+			// (Only what the sheet shows differently has to go to the graphics card again.)
+			if (this.write(state)) sheet = true;
 		}
 		if (sheet) this.version++;
 		// The ground under what's lying about may have moved: each settles onto it again.
 		if (this.pieces.length > 0) this.refit(cx, cz, reach * 1.2);
 		if (this.moved) this.raise();
 		return changes;
+	}
+
+	/**
+	 * A small impact at (x, z), `size` 0..1 (see `PAVING_DAMAGE.mark`), by
+	 * something going (vx, vz): the stone it lands on cracked across (a sett
+	 * knocked loose), a bigger one cracking it more and those beside it, or
+	 * tipping it. Over and over in one place, they add up as any hits do.
+	 */
+	mark(x: number, z: number, size: number, vx = 0, vz = 0): Change[] {
+		const s = clamp01(size);
+		const M = this.paving.kindAt(x, z) === "sett" ? PAVING_DAMAGE.mark.sett : PAVING_DAMAGE.mark;
+		return this.hit(x, z, range(M.radius, s), range(M.power, s), vx, vz, s);
 	}
 
 	/** The stage a stone comes to, having taken `add` more (to `level`). */
@@ -410,20 +459,28 @@ export class PavingDamage {
 	 * Write a stone's state into every texel that is it: R how cracked, G its
 	 * stage (a quarter a stage), B the way to the hole (in 256ths of a turn),
 	 * A how far into its stage. Each byte as the shader reads it (0..1).
+	 * Says whether that's any different from what the sheet had.
 	 */
-	private write(s: StoneState): void {
+	private write(s: StoneState): boolean {
 		const r = Math.round(clamp01(s.crack) * 255);
 		const g = Math.round((s.stage / 4) * 255);
 		const b = Math.round((s.dir / TAU) * 256) % 256;
 		// (What's rocked or shattered at all shows it: an amount from a quarter up.)
 		const a = s.stage === STAGE.place ? 0 : Math.round((0.25 + 0.75 * clamp01(s.amount)) * 255);
 		const d = this.data;
+		const first = s.texels[0];
+		if (
+			first === undefined ||
+			(d[first * 4] === r && d[first * 4 + 1] === g && d[first * 4 + 2] === b && d[first * 4 + 3] === a)
+		)
+			return false;
 		for (const k of s.texels) {
 			d[k * 4] = r;
 			d[k * 4 + 1] = g;
 			d[k * 4 + 2] = b;
 			d[k * 4 + 3] = a;
 		}
+		return true;
 	}
 
 	/** How far into its stage the sheet has it (0..1, as the shader reads it). */

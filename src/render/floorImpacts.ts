@@ -3,25 +3,20 @@ import { type FloorChange, FloorDamage, type FloorKind, type Sheet } from "../an
 import { STAGE } from "../anim/pavingDamage";
 import type { Terrain } from "../anim/terrain";
 import type { CityDef } from "../content/city";
-import { PLUMMET } from "../content/grabs";
-import { HEAT } from "../content/heat";
-import { heatOver } from "../heat";
 import { type Destruction, INTACT } from "../sim/destruction";
 import type { SimEvent } from "../sim/events";
-import { forwardOf } from "../sim/fighter";
+import type { FighterState } from "../sim/fighter";
 import type { Sim } from "../sim/sim";
 import type { Debris, Throw } from "./debris";
-import { showWeight } from "./effects";
 import { FLOORS } from "./facade";
-import { FLOOR_STRIKE_DIG, floorStrike, plummetHardness } from "./gameView";
-import { NOT_BLOWS } from "./impact";
+import { GROUND_MARKS, type GroundImpact, groundImpacts } from "./groundImpacts";
 
 /**
  * What the fight does to the floors indoors (see src/anim/floorDamage.ts),
  * for the view: a hit on the ground storey's floor (handed on from
  * `GameView.breakGround`, which still digs the ground under it, shallowly:
  * `indoorGround`), the same impacts on a floor slab upstairs (`upstairs`,
- * as `GameView.dig` and `stir` find them in the street), a body sliding
+ * by the street's own rule: see `groundImpacts`), a body sliding
  * along one, and what each throws: grit, and a piece of every tile, board,
  * carpet tile or slab it breaks out. It tells the debris where the floors
  * upstairs are (`under`), so what's thrown up there lands on them, and takes
@@ -68,6 +63,8 @@ export class FloorImpacts {
 		color: new THREE.Color(),
 	};
 	private readonly under = new THREE.Color();
+	/** The impacts upstairs in a frame's events (kept, not made again). */
+	private readonly impacts: GroundImpact[] = [];
 
 	constructor(private readonly debris: Debris) {}
 
@@ -118,69 +115,39 @@ export class FloorImpacts {
 	}
 
 	/**
-	 * The fight's impacts on the floor slabs upstairs: each as `GameView.dig`
-	 * digs the street for it (a stomp, a slam, a hard landing, a throw, a
-	 * plummet, a knockdown, a blast, a section of the building coming down on
-	 * it), and as `GameView.stir` cracks the street under a heavy blow or a
-	 * dash's push-off late in a fight (`heat`).
+	 * A small impact on a floor indoors (see `FloorDamage.mark`: the dust
+	 * under a blow, a foot pushing off, a roll, a light landing, a body
+	 * sliding), and the grit off it. False if it wasn't on a floor.
 	 */
-	upstairs(events: readonly SimEvent[], sim: Sim, heat: number): void {
+	mark(x: number, y: number, z: number, size: number, vx = 0, vz = 0): boolean {
+		const changes = this.damage?.mark(x, y, z, size, vx, vz);
+		if (!changes) return false;
+		if (changes[0]?.state.storey === 0) this.terrain?.touch(x, z, 0.8);
+		this.throwOut(changes, x, y, z, 0.3, 0.25 * size, vx, vz);
+		return true;
+	}
+
+	/**
+	 * The fight's impacts on the floor slabs upstairs, by the street's own
+	 * rule (`groundImpacts`, asked for what's above street level): wherever
+	 * one raises dust off a floor up there, the floor takes it, a big one
+	 * broken round it (a stomp, a slam, a hard landing, a throw, a plummet, a
+	 * knockdown, a blast, a section of the building coming down on it) and a
+	 * small one cracking the cell it lands on.
+	 */
+	upstairs(
+		events: readonly SimEvent[],
+		fighters: readonly Readonly<FighterState>[],
+		stoodOn: readonly number[],
+		heat: number,
+	): void {
 		if (!this.damage) return;
-		const high = (p: Readonly<{ y: number }>) => p.y >= 0.6;
-		const pressed = events.some((e) => e.type === "hit" && floorStrike(e.move));
-		for (const e of events) {
-			if (e.type === "stompImpact" && high(e.point)) {
-				const p = e.point;
-				this.hit(p.x, p.y, p.z, e.radius * 0.5, 0.5 + 0.5 * e.power);
-			} else if (e.type === "slam" && high(e.point)) {
-				const less = pressed ? FLOOR_STRIKE_DIG : 1;
-				this.hit(e.point.x, e.point.y, e.point.z, 0.85 + 0.6 * e.strength, (0.35 + 0.65 * e.strength) * less);
-			} else if (e.type === "land" && e.strength >= 0.25 && high(e.point)) {
-				const v = sim.fighters[e.who].vel;
-				this.hit(e.point.x, e.point.y, e.point.z, 0.45 + 0.55 * e.strength, e.strength * 0.8, v.x, v.z);
-			} else if (e.type === "hit" && (e.move === "throw" || e.move === "takedown")) {
-				const f = sim.fighters[e.victim];
-				if (high(f.pos))
-					this.hit(
-						f.pos.x,
-						f.pos.y,
-						f.pos.z,
-						e.move === "takedown" ? 1.2 : 1,
-						0.4 + 0.6 * e.strength,
-						f.vel.x,
-						f.vel.z,
-					);
-			} else if (e.type === "hit" && e.move === "plummet") {
-				const f = sim.fighters[e.victim];
-				if (high(f.pos)) {
-					const hard = plummetHardness(e.strength);
-					const fwd = forwardOf(sim.fighters[e.attacker]);
-					const v = PLUMMET.along + 2 * hard;
-					this.hit(f.pos.x, f.pos.y, f.pos.z, 1.2 + 0.4 * hard, 0.7 + 0.3 * hard, fwd.x * v, fwd.z * v);
-				}
-			} else if (e.type === "knockdown") {
-				const f = sim.fighters[e.who];
-				const speed = Math.hypot(f.vel.x, f.vel.z);
-				if (high(f.pos)) this.hit(f.pos.x, f.pos.y, f.pos.z, 0.75, Math.min(0.7, 0.25 + speed / 25), f.vel.x, f.vel.z);
-			} else if (e.type === "explosion" && high(e.point)) {
-				this.hit(e.point.x, e.point.y, e.point.z, e.radius * 0.42, 1);
-			} else if (e.type === "collapse" && e.landed && e.strength >= 0.25 && high(e.point)) {
-				this.hit(e.point.x, e.point.y, e.point.z, 0.7 + 0.9 * e.strength, 0.3 * e.strength);
-			}
-			// Late in a fight (see HEAT), as in the street: the floor gives under a dash's push-off and a heavy blow.
-			const give = heatOver(heat, HEAT.from.cracks);
-			if (give <= 0) continue;
-			if (e.type === "dash" && high(e.point)) {
-				const p = e.point;
-				this.hit(p.x, p.y, p.z, 0.4 + 0.2 * give, 0.25 * give, -5 * e.dirX, -5 * e.dirZ);
-			} else if (e.type === "hit" && !NOT_BLOWS.has(e.move) && e.damage > 0) {
-				const f = sim.fighters[e.victim];
-				const weight = showWeight(e.move, e.strength);
-				if (!f.grounded || !high(f.pos) || weight < HEAT.heavy) continue;
-				const cracks = give * (HEAT.least + (1 - HEAT.least) * weight);
-				this.hit(f.pos.x, f.pos.y, f.pos.z, 0.5 + 0.6 * cracks, 0.3 * cracks);
-			}
+		const impacts = groundImpacts(events, fighters, stoodOn, heat, this.impacts, true);
+		for (const g of impacts) {
+			if (g.kind === "dig") this.hit(g.x, g.y, g.z, g.radius, g.power, g.vx, g.vz);
+			else this.mark(g.x, g.y, g.z, g.size, g.vx, g.vz);
 		}
+		impacts.length = 0;
 	}
 
 	/**
@@ -207,7 +174,7 @@ export class FloorImpacts {
 				continue;
 			}
 			if (last && Math.hypot(f.pos.x - last.x, f.pos.z - last.z) <= 0.35) continue;
-			this.hit(f.pos.x, f.pos.y, f.pos.z, 0.3, 0.22, f.vel.x, f.vel.z, true);
+			this.mark(f.pos.x, f.pos.y, f.pos.z, GROUND_MARKS.slide, f.vel.x, f.vel.z);
 			this.scraped[f.index] = { x: f.pos.x, z: f.pos.z };
 		}
 	}
