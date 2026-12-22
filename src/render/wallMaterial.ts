@@ -9,7 +9,6 @@ import {
 	fwidth,
 	max,
 	mix,
-	normalFlat,
 	normalView,
 	normalWorld,
 	positionView,
@@ -18,14 +17,15 @@ import {
 	smoothstep,
 	step,
 	texture,
+	uv,
 	vec2,
 	vec3,
 	vec4,
 } from "three/tsl";
 import * as THREE from "three/webgpu";
-import { WALL_DENTS } from "../anim/wallDents";
+import { REBAR, WALL_DENTS } from "../anim/wallDents";
 import { surfaceNodes } from "./surfaces";
-import { MARKS, wallDetail, wallMarks } from "./wallPaint";
+import { FRACTURE_SLOPE, MARKS, wallDetail, wallFracture, wallMarks } from "./wallPaint";
 import { WEATHER } from "./weather";
 
 type F = THREE.Node<"float">;
@@ -56,11 +56,6 @@ export const WALL_BUILD = {
 	/** The coping: from this high on the face to the top, in lengths this long. */
 	coping: 2.84,
 	copingJoint: 1,
-	/** The reinforcement: bars this far apart each way, this thick, and their cover (horizontal bars outermost). */
-	rebar: 0.25,
-	bar: 0.008,
-	cover: 0.24,
-	coverUpright: 0.27,
 	/** Of the walls' bays, this share has something on it (a tag, posters...). */
 	marked: 0.55,
 } as const;
@@ -108,16 +103,20 @@ const line = (d: F, half: number, px: F): F =>
  * it laid out by where each point is in the world, so it runs on across
  * faces, cap and blocks.
  *
- * Its meshes must have vertex colours, which it reads itself (they're not
- * a tint): red 1 − how blackened, green 1 − how deep it's dented (of
- * `WALL_DENTS.maxDepth`), blue 1 − how dusty (`WallView`); white is
- * untouched. Where it's dented it's broken concrete: paler, coarse, the
- * stones of its aggregate showing the deeper it goes, the reinforcement
- * bared and rusty past its cover, dust lying round the hollow.
+ * Its meshes must have vertex colours with alpha (RGBA), which it reads
+ * itself (they're not a tint): red 1 − how blackened, green 1 − how deep
+ * it's dented (of `WALL_DENTS.maxDepth`), blue 1 − how dusty, alpha how much
+ * of the sky it sees (`WallView`); white is untouched. Where it's dented it's
+ * broken concrete: paler, coarse, broken in chips (`wallFracture`), the
+ * stones of its aggregate showing the deeper it goes, the bed of each bar of
+ * the reinforcement bared past its cover (the bars themselves are
+ * `rebarMaterial`'s), dust lying round the hollow; and down in it, the sky's
+ * light shaded by how little of the sky it sees, so a hollow reads by its
+ * depth in the shade and at night as well as in the sun.
  *
  * Texture reads: the concrete's normal and detail maps (2), the walls' own
- * detail map three ways (streaks, blotches, aggregate), and the marks sheet:
- * six in all.
+ * detail map three ways (streaks, blotches, aggregate), the fracture map and
+ * the marks sheet: seven in all.
  */
 export function wallMaterial(): THREE.MeshStandardNodeMaterial {
 	if (wall) return wall;
@@ -357,12 +356,17 @@ export function wallMaterial(): THREE.MeshStandardNodeMaterial {
 		.mul(inMark);
 
 	// ---- Where it's been hit: broken concrete ----
-	const vc = attribute<"vec3">("color", "vec3");
+	const vc = attribute<"vec4">("color", "vec4");
 	const soot = float(1).sub(vc.x);
 	const depth = float(1).sub(vc.y).mul(WALL_DENTS.maxDepth);
 	const dust = float(1).sub(vc.z);
-	// Sharp-edged: broken or not, nothing feathered between.
-	const broken = smoothstep(0.002, 0.006, depth);
+	/** How much of the sky it sees: 1 on the face, less down in a hollow and least under its upper lip (`WallFace.shade`). */
+	const sky = vc.w;
+	// The relief of the break itself: chips, each flat at its own slant, and smaller ones off them (`wallFracture`).
+	const fr = texture(wallFracture(), vec2(a, mix(v, across, top)).div(0.3));
+	// Sharp-edged, broken or not, nothing feathered between; where the break starts wanders with the chips at its
+	// edge, so the rim is chipped, not drawn along the grid's triangles.
+	const broken = smoothstep(0.003, 0.007, depth.mul(fr.z.mul(0.5).add(0.75)));
 	// Mostly cement paste with sand in it, a little paler and cooler than the weathered face; here and there a stone
 	// of the aggregate broken through or bared (of the stones in the map, a share that grows a little with depth).
 	const sand = agg.w;
@@ -373,79 +377,71 @@ export function wallMaterial(): THREE.MeshStandardNodeMaterial {
 		grain.mul(0.3).add(0.85),
 	);
 	let fresh: V3 = mix(color(PASTE).mul(sand.mul(0.12).add(0.94)), stoneCol, bared);
-	// The reinforcement, bared past its cover: horizontal bars in front, upright ones behind.
-	// (Never quite straight, nor quite where they were drawn on the plans.)
-	const hb = fract(
-		v
-			.add(sin(ab.mul(1.1).add(floor(v.div(B.rebar)))).mul(0.012))
-			.add(sin(ab.mul(4.3)).mul(0.003))
-			.div(B.rebar),
-	)
-		.sub(0.5)
-		.mul(B.rebar);
-	const vb = fract(
-		ab
-			.add(sin(v.mul(1.6).add(floor(ab.div(B.rebar)))).mul(0.012))
-			.add(sin(v.mul(5.1)).mul(0.003))
-			.div(B.rebar),
-	)
-		.sub(0.5)
-		.mul(B.rebar);
-	// (Not all of a bar comes out at once: how much more breaking it takes to bare it wanders along it, so each
-	// comes out of the concrete and goes back into it in its own places, half buried on the way.)
-	const wander = (x: F, k: number): F =>
-		sin(x.mul(7.3).add(k))
-			.mul(0.5)
-			.add(sin(x.mul(17.9).add(k * 2.1)).mul(0.3))
-			.add(0.8)
-			.mul(0.07);
-	const hOut = smoothstep(
-		wander(ab.add(floor(v.div(B.rebar)).mul(3.7)), 1.3).add(B.cover),
-		wander(ab.add(floor(v.div(B.rebar)).mul(3.7)), 1.3).add(B.cover + 0.05),
-		depth,
+	// Each big chip a shade of its own, and the crevices between them dark.
+	fresh = fresh.mul(fr.w.sub(0.5).mul(0.05).add(1));
+	fresh = fresh.mul(
+		float(1).sub(
+			float(1)
+				.sub(smoothstep(0, 0.5, fr.z))
+				.mul(0.1),
+		),
 	);
-	const vOut = smoothstep(
-		wander(v.add(floor(ab.div(B.rebar)).mul(2.9)), 4.1).add(B.coverUpright),
-		wander(v.add(floor(ab.div(B.rebar)).mul(2.9)), 4.1).add(B.coverUpright + 0.05),
-		depth,
+	// The reinforcement itself is real (`WallView`'s bars, where `rebarRuns` has them); here, the bed each bar lay
+	// in, where the paste has broken back to it, a channel in shadow behind the bar, and rust bled out round it.
+	// Where each bar is, as `rowAt`, `rowDepthAt`, `colAt` and `colDepthAt` have it, the same sums.
+	const rowK = clamp(floor(v.sub(REBAR.rowFrom).div(REBAR.rowStep).add(0.5)), 0, REBAR.rows - 1);
+	const rowV = rowK
+		.mul(REBAR.rowStep)
+		.add(REBAR.rowFrom)
+		.add(sin(rowK.mul(2.41).add(wallId.mul(1.7))).mul(0.012))
+		.add(sin(ab.mul(1.1).add(rowK.mul(0.7))).mul(0.006))
+		.add(sin(ab.mul(4.3).add(rowK)).mul(0.002));
+	const rowZ = sin(rowK.mul(1.93).add(wallId.mul(0.9)))
+		.mul(0.006)
+		.add(sin(ab.mul(0.9).add(rowK)).mul(0.002))
+		.add(REBAR.rowDepth);
+	const colM = max(floor(ab.sub(REBAR.colFrom).div(REBAR.colStep).add(0.5)), 0);
+	const colA = colM
+		.mul(REBAR.colStep)
+		.add(REBAR.colFrom)
+		.add(sin(colM.mul(1.37).add(wallId.mul(2.3))).mul(0.015))
+		.add(sin(v.mul(1.6).add(colM.mul(0.9))).mul(0.006))
+		.add(sin(v.mul(5.1).add(colM)).mul(0.002));
+	const colZ = sin(colM.mul(2.9).add(wallId.mul(1.1)))
+		.mul(0.004)
+		.add(sin(v.mul(1.3).add(colM)).mul(0.002))
+		.add(REBAR.colDepth);
+	const hb = v.sub(rowV);
+	const vb = ab.sub(colA);
+	const hReach = smoothstep(rowZ.sub(REBAR.rowRadius * 2.5), rowZ.sub(REBAR.rowRadius * 0.5), depth);
+	const vReach = smoothstep(colZ.sub(REBAR.colRadius * 2.5), colZ.sub(REBAR.colRadius * 0.5), depth).mul(
+		step(v, REBAR.top),
 	);
-	// As much of each bar shows as is bared: narrow where it's still half in the concrete.
-	const hHalf = hOut.mul(B.bar);
-	const vHalf = vOut.mul(B.bar);
-	const hBar = float(1)
-		.sub(smoothstep(hHalf.sub(pv), hHalf.add(pv), hb.abs()))
-		.mul(step(0.08, hOut));
-	const vBar = float(1)
-		.sub(smoothstep(vHalf.sub(pa), vHalf.add(pa), vb.abs()))
-		.mul(step(0.08, vOut))
-		.mul(float(1).sub(hBar));
-	const bar = max(hBar, vBar).mul(face).mul(broken);
-	// The groove each lies in, broken out round it and in shadow.
-	const hGroove = float(1)
-		.sub(smoothstep(B.bar, B.bar * 3.4, hb.abs()))
-		.mul(hOut)
-		.mul(float(1).sub(hBar));
-	const vGroove = float(1)
-		.sub(smoothstep(B.bar, B.bar * 3.4, vb.abs()))
-		.mul(vOut)
-		.mul(float(1).sub(vBar));
-	const barGroove = max(hGroove, vGroove).mul(face).mul(broken);
-	// (Each round, lit across it as a cylinder; the groove's sides slope down to it.)
-	slopeV = slopeV.sub(hb.div(B.bar).mul(hBar).mul(1.3)).add(step(0, hb).mul(2).sub(1).mul(hGroove).mul(0.7));
-	slopeA = slopeA.sub(vb.div(B.bar).mul(vBar).mul(1.3)).add(step(0, vb).mul(2).sub(1).mul(vGroove).mul(0.7));
+	const hBed = float(1)
+		.sub(smoothstep(REBAR.rowRadius * 0.7, REBAR.rowRadius * 2.4, hb.abs()))
+		.mul(hReach)
+		.mul(clamp(pv.reciprocal().mul(REBAR.rowRadius), 0, 1));
+	const vBed = float(1)
+		.sub(smoothstep(REBAR.colRadius * 0.7, REBAR.colRadius * 2.4, vb.abs()))
+		.mul(vReach)
+		.mul(clamp(pa.reciprocal().mul(REBAR.colRadius), 0, 1));
+	const bed = max(hBed, vBed).mul(face).mul(broken);
+	// (Its sides slope down into it.)
+	slopeV = slopeV.add(step(0, hb).mul(2).sub(1).mul(hBed).mul(face).mul(broken).mul(0.8));
+	slopeA = slopeA.add(step(0, vb).mul(2).sub(1).mul(vBed).mul(face).mul(broken).mul(0.8));
 	const stain = max(
 		float(1)
-			.sub(smoothstep(B.bar, B.bar * 6, hb.abs()))
-			.mul(hOut),
+			.sub(smoothstep(REBAR.rowRadius, REBAR.rowRadius * 7, hb.abs()))
+			.mul(smoothstep(rowZ.sub(0.07), rowZ.sub(REBAR.rowRadius), depth)),
 		float(1)
-			.sub(smoothstep(B.bar, B.bar * 6, vb.abs()))
-			.mul(vOut),
-	);
-	fresh = mix(fresh, color(RUST_STAIN), stain.mul(0.3));
-	fresh = fresh.mul(float(1).sub(barGroove.mul(0.6)));
-	fresh = mix(fresh, color(RUST).mul(grain.mul(0.5).add(0.75)), bar);
-	// Deeper in, a little less of the sky reaches it (the planes' own slants, lit, do the rest).
-	fresh = fresh.mul(float(1).sub(smoothstep(0.05, 0.4, depth).mul(0.12)));
+			.sub(smoothstep(REBAR.colRadius, REBAR.colRadius * 7, vb.abs()))
+			.mul(smoothstep(colZ.sub(0.07), colZ.sub(REBAR.colRadius), depth))
+			.mul(step(v, REBAR.top)),
+	).mul(runs.x.mul(0.6).add(0.6));
+	fresh = mix(fresh, color(RUST_STAIN), stain.mul(0.35).min(0.45));
+	fresh = mix(fresh, color(RUST).mul(0.55), bed.mul(0.75));
+	// Deeper in, damper and darker than the dry face.
+	fresh = fresh.mul(float(1).sub(smoothstep(0.04, 0.38, depth).mul(0.2)));
 
 	// ---- All of it together ----
 	// The marks are paint (premultiplied): over the face, not into the broken concrete.
@@ -454,6 +450,10 @@ export function wallMaterial(): THREE.MeshStandardNodeMaterial {
 	col = mix(col, fresh, broken);
 	col = mix(col, color(DUST).mul(blot.y.mul(0.15).add(0.9)), dust.mul(float(1).sub(broken)).mul(0.08));
 	col = mix(col, color(SOOT), soot.mul(0.85));
+	// Down in a hollow less of the sky reaches it: the sky's light (and the city's round it) is shaded by how much
+	// it sees (`aoNode`), and so, by less, is all of it, so the hollow reads by night under the lamps too, and
+	// in the sun under its lip.
+	col = col.mul(sky.mul(0.4).add(0.6));
 	// Rain: darker and glossier, the streaks darker still.
 	const wet = WEATHER.wet;
 	col = col.mul(mix(float(1), mix(float(0.7), float(0.55), rain), wet));
@@ -462,9 +462,12 @@ export function wallMaterial(): THREE.MeshStandardNodeMaterial {
 	rough = mix(rough, float(0.55), damp.mul(0.5));
 	rough = mix(rough, float(0.72), paint.w.mul(painted));
 	rough = mix(rough, float(0.96), broken);
-	rough = mix(rough, float(0.55), bar);
 	rough = mix(rough, rough.mul(mix(float(0.55), float(0.35), rain)), wet);
 
+	// The fracture's chips, over broken concrete (laid as slopes of the face: a hollow's planes lean only a little).
+	const chip = broken.mul(face).mul(0.3 * 2 * FRACTURE_SLOPE);
+	slopeA = slopeA.add(fr.x.sub(0.5).mul(chip));
+	slopeV = slopeV.add(fr.y.sub(0.5).mul(chip));
 	// The normal: the concrete's own relief over the face as dented, then the slopes worked out above, and in
 	// broken concrete the stones' bumps (by how the aggregate's height changes from pixel to pixel).
 	const slopeFace = along3
@@ -473,15 +476,13 @@ export function wallMaterial(): THREE.MeshStandardNodeMaterial {
 		.mul(face)
 		.add(back3.mul(edge.mul(0.9)));
 	const tilt = cameraViewMatrix.mul(vec4(slopeFace.negate(), 0)).xyz;
-	// In broken concrete the faces are the flat planes it broke along: lit mostly by the mesh's own faces (whose
-	// triangles are laid along the breaks), sharp at each edge between them, a little of its smoothed normal taking
-	// the edge off any zigzag, and a little of the concrete's grain. (The flat normal is turned to face the same
-	// way as the smooth one, whichever way the screen runs.)
-	const flat = normalFlat.mul(step(0, normalFlat.dot(normalView)).mul(2).sub(1));
-	const surfaceNormal = mix(c.normal, mix(normalView, flat, 0.65), broken.mul(0.85)).normalize();
+	// In broken concrete the planes it broke along are lit by the mesh's own normals, smooth across each (they're
+	// flat to begin with) and turning sharply only where one plane steps down to the next: the grid's triangles
+	// never show. The chips and the grain do the small scale.
+	const surfaceNormal = mix(c.normal, normalView, broken.mul(0.85)).normalize();
 	const bentView = surfaceNormal.add(tilt).normalize();
-	// (And the bared stones a touch proud of the paste, by how their height changes from pixel to pixel.)
-	const bump = agg.z.mul(bared).mul(broken).mul(float(1).sub(bar)).mul(0.0008);
+	// (And the stones a touch proud of the paste, bared ones more, by how their height changes from pixel to pixel.)
+	const bump = agg.z.mul(bared.mul(0.5).add(0.5)).mul(broken).mul(0.0014);
 	const dpx = positionView.dFdx();
 	const dpy = positionView.dFdy();
 	const r1 = dpy.cross(bentView);
@@ -492,7 +493,7 @@ export function wallMaterial(): THREE.MeshStandardNodeMaterial {
 
 	m.colorNode = vec4(col, 1);
 	m.roughnessNode = rough;
-	m.metalnessNode = bar.mul(0.25);
+	m.aoNode = sky;
 	m.normalNode = mix(bentView, bumped, broken.mul(step(0.000001, det.abs())));
 	wall = m;
 	return m;
@@ -500,3 +501,42 @@ export function wallMaterial(): THREE.MeshStandardNodeMaterial {
 
 /** The colour of the boundary walls' broken concrete, for what's knocked off them. */
 export const WALL_FRESH = PASTE;
+
+let rebar: THREE.MeshStandardNodeMaterial | null = null;
+
+/**
+ * The bared reinforcement (`WallView`'s bars): rusted steel, its rust
+ * flaking and pitted along it, the ribs of a deformed bar round it, paste
+ * still grey on it where it came out of the concrete. Its meshes carry, in
+ * their vertex colour, the colour of each point (rust, wire or concrete) and,
+ * as alpha, how much of the sky it sees there; in their UVs, how far along
+ * the bar it is and round it.
+ */
+export function rebarMaterial(): THREE.MeshStandardNodeMaterial {
+	if (rebar) return rebar;
+	const m = new THREE.MeshStandardNodeMaterial({ roughness: 0.8, metalness: 0.1 });
+	m.name = "rebar";
+	const vc = attribute<"vec4">("color", "vec4");
+	const t = uv();
+	const rust = texture(wallDetail(), vec2(t.x.mul(1.7), t.y.mul(0.11)));
+	// (Rust is red; the concrete still stuck to it grey, and none of this is on that.)
+	const steel = clamp(vc.x.sub(vc.z).mul(6), 0, 1);
+	// Ribs round the bar every centimetre, fading out before they'd shimmer.
+	const along = t.x.div(0.011);
+	const rib = smoothstep(0.32, 0.5, fract(along).sub(0.5).abs())
+		.mul(clamp(fwidth(along).reciprocal().mul(0.35).sub(0.2), 0, 1))
+		.mul(steel);
+	// Flaking: darker scale, and brighter orange where it's flaked off fresh.
+	const scale = smoothstep(0.55, 0.75, rust.x).mul(steel);
+	const flake = smoothstep(0.62, 0.8, rust.y).mul(steel);
+	const tone = vc.xyz
+		.mul(rust.y.mul(0.35).add(0.8))
+		.mul(mix(float(1), float(0.62), scale))
+		.mul(float(1).sub(rib.mul(0.22)));
+	const col = mix(tone, tone.mul(vec3(1.35, 1.05, 0.8)), flake.mul(float(1).sub(scale)).mul(0.6));
+	m.colorNode = vec4(col, 1);
+	m.roughnessNode = mix(float(0.7), float(0.95), scale).sub(rib.mul(0.05));
+	m.aoNode = vc.w;
+	rebar = m;
+	return m;
+}
