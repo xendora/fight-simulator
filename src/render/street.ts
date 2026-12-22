@@ -24,6 +24,7 @@ import {
 import * as THREE from "three/webgpu";
 import { PAVING, Paving, SALT } from "../anim/paving";
 import type { CityDef } from "../content/city";
+import { floorCellNodes, floorDrawn, onFloor } from "./floorDamageNodes";
 import { muted } from "./look";
 import { KERB_GRID, ODD_SETTS, STONE_TONE, settLayTexture, streetColours, streetMask } from "./streetPaint";
 import { surface, surfaceNodes } from "./surfaces";
@@ -210,7 +211,7 @@ export function streetMaterial(city: CityDef, dirt: THREE.Color | null): THREE.M
 		.greaterThan(0)
 		.select(corner.sub(max(nearer, vec2(0, 0)).length()), min(eA, eB));
 
-	const damage = stoneDamage({
+	const paved = {
 		kind: per(k, { sett: 0, flag: 1, plaza: 2, kerb: 3, none: 4 }),
 		centre: vec2(mix(ca, cb, swap), mix(cb, ca, swap)),
 		half: vec2(mix(ha, hb, swap), mix(hb, ha, swap)),
@@ -218,7 +219,10 @@ export function streetMaterial(city: CityDef, dirt: THREE.Color | null): THREE.M
 		id,
 		edge,
 		at: P,
-	});
+	};
+	// (Indoors, the cell of the floor instead: see floorDamageNodes.ts.)
+	const floorCell = floorCellNodes(city, P);
+	const damage = stoneDamage(onFloor(paved, floorCell, none));
 	const gone = damage.gone.mul(outdoor);
 	const kept = float(1).sub(gone);
 
@@ -401,16 +405,17 @@ export function streetMaterial(city: CityDef, dirt: THREE.Color | null): THREE.M
 	rough = mix(rough, float(0.98), gone);
 	ao = mix(ao, bedEdge.mul(0.5).add(0.45), gone);
 
-	// (Indoors: the floor as painted, with only a little of the concrete's unevenness.)
-	colour = mix(colour, paint.mul(cDetail.z.sub(0.5).mul(0.12).add(1)), none);
-	rough = mix(rough, float(0.55), none);
-	ao = mix(ao, float(1), none);
+	// (Indoors: the floor as painted, with only a little of the concrete's unevenness, and broken as its cell is.)
+	const floor = floorDrawn(floorCell, damage, paint.mul(cDetail.z.sub(0.5).mul(0.12).add(1)), cDetail.w, P);
+	colour = mix(colour, floor.colour, none);
+	rough = mix(rough, floor.rough, none);
+	ao = mix(ao, floor.ao, none);
 	const N = normalWorld;
 	const surfaceTilt = grain.mul(outdoor).mul(float(1).sub(joint.mul(sett).mul(0.4)));
 	const bent = vec3(
-		N.x.add(surfaceTilt.x).add(shapeWorld.x.mul(outdoor)),
+		N.x.add(surfaceTilt.x).add(shapeWorld.x.mul(outdoor)).add(floor.tilt.x.mul(none)),
 		N.y,
-		N.z.sub(surfaceTilt.y).add(shapeWorld.y.mul(outdoor)),
+		N.z.sub(surfaceTilt.y).add(shapeWorld.y.mul(outdoor)).add(floor.tilt.y.mul(none)),
 	).normalize();
 	let normal = cameraViewMatrix.mul(vec4(bent, 0)).xyz.normalize();
 	const flat = cameraViewMatrix.mul(vec4(N, 0)).xyz.normalize();
