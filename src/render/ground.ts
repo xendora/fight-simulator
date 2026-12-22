@@ -243,7 +243,7 @@ export function surrounds(city: CityDef, back: number): THREE.Object3D[] {
 		// (The walls' material takes vertex colours, for the dented faces' broken concrete: these are whole.)
 		if (gritty) {
 			const count = geo.getAttribute("position").count;
-			geo.setAttribute("color", new THREE.BufferAttribute(new Float32Array(count * 3).fill(1), 3));
+			geo.setAttribute("color", new THREE.BufferAttribute(new Float32Array(count * 4).fill(1), 4));
 		}
 		const mesh = new THREE.Mesh(geo, barrier);
 		mesh.position.set(
