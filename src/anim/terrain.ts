@@ -74,6 +74,8 @@ export class Terrain {
 	private anyRaised = false;
 	/** Points that can't be dug (under buildings, at the edge). */
 	private readonly fixed: Uint8Array;
+	/** How much of a crater each point takes (1 out in the street; less on a building's ground floor: `soft`). */
+	private readonly give: Float32Array;
 	/** Counts every change, for whoever draws it. */
 	version = 0;
 	/** The grid points changed since `clean()`: [first column, last column, first row, last row], or null. */
@@ -84,11 +86,13 @@ export class Terrain {
 	/**
 	 * @param half half the width of the ground (it's square, centred on the origin)
 	 * @param keep where buildings stand
+	 * @param soft ground that takes only a share (`give`) of a crater's depth: a building's ground floor
 	 */
 	constructor(
 		readonly half: number,
 		keep: readonly Keep[] = [],
 		cell: number = TERRAIN.cell,
+		soft: readonly (Keep & { give: number })[] = [],
 	) {
 		this.cell = cell;
 		this.n = Math.round((half * 2) / cell);
@@ -97,6 +101,7 @@ export class Terrain {
 		this.scorch = new Float32Array(points);
 		this.raised = new Float32Array(points).fill(Number.NEGATIVE_INFINITY);
 		this.fixed = new Uint8Array(points);
+		this.give = new Float32Array(points).fill(1);
 		const margin = 0.35;
 		for (let j = 0; j <= this.n; j++) {
 			for (let i = 0; i <= this.n; i++) {
@@ -105,6 +110,8 @@ export class Terrain {
 				const edge = Math.abs(x) > half - 0.6 || Math.abs(z) > half - 0.6;
 				const built = keep.some((k) => Math.abs(x - k.x) < k.hx + margin && Math.abs(z - k.z) < k.hz + margin);
 				if (edge || built) this.fixed[j * (this.n + 1) + i] = 1;
+				for (const k of soft)
+					if (Math.abs(x - k.x) < k.hx && Math.abs(z - k.z) < k.hz) this.give[j * (this.n + 1) + i] = k.give;
 			}
 		}
 	}
@@ -164,15 +171,16 @@ export class Terrain {
 				const t = Math.hypot(dx, dz) / radius;
 				if (t >= 1 + TERRAIN.rimWidth) continue;
 				// Broken ground isn't smooth: each point is a little off the ideal bowl (the same every time).
-				const rough = 1 + 0.3 * jitter(i, j);
+				const rough = (1 + 0.3 * jitter(i, j)) * (this.give[k] as number);
 				let h = this.heights[k] as number;
 				if (t < 1) {
 					h -= depth * (0.5 + 0.5 * Math.cos(Math.PI * t)) * rough;
 				} else {
 					h += depth * TERRAIN.rim * Math.sin((Math.PI * (t - 1)) / TERRAIN.rimWidth) * rough;
 				}
-				this.heights[k] = Math.max(-TERRAIN.maxDepth, Math.min(TERRAIN.maxRim, h));
-				const dark = scorch * Math.max(0, 1 - t * t * 0.7);
+				const give = this.give[k] as number;
+				this.heights[k] = Math.max(-TERRAIN.maxDepth * give, Math.min(TERRAIN.maxRim * give, h));
+				const dark = scorch * give * Math.max(0, 1 - t * t * 0.7);
 				if (dark > (this.scorch[k] as number)) this.scorch[k] = Math.min(1, dark);
 				changed = true;
 			}

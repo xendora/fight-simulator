@@ -204,6 +204,46 @@ describe("the ground under the fight's dust", () => {
 		expect(impacts([land], 1, up, [3.2, 3.2])).toEqual([]);
 	});
 
+	it("asked about what's upstairs, finds the same impacts on a floor up there, each at its height, and none in the street", () => {
+		const up = pair();
+		for (const f of up) f.pos.y = 3.3;
+		const above = (events: SimEvent[], heat: number, fighters = up, stood = [3.3, 3.3]) =>
+			groundImpacts(events, fighters, stood, heat, [], true);
+		const at = { x: 1, y: 3.3, z: 2 };
+		const cases: [SimEvent, GroundImpact["kind"]][] = [
+			[{ type: "dash", tick: 1, who: 0, point: at, dirX: 0, dirZ: 1, far: 4 }, "crack"],
+			[{ type: "recover", tick: 1, who: 0, how: "roll", point: at }, "crack"],
+			[{ type: "land", tick: 1, who: 0, point: at, strength: 0.1 }, "crack"],
+			[{ type: "land", tick: 1, who: 0, point: at, strength: 0.6 }, "dig"],
+			[{ type: "slam", tick: 1, point: at, strength: 0.5 }, "dig"],
+			[{ type: "stompImpact", tick: 1, who: 0, point: at, power: 0.5, radius: 3 }, "dig"],
+			[{ type: "knockdown", tick: 1, who: 0 }, "dig"],
+			[{ type: "explosion", tick: 1, prop: 0, point: at, radius: 5, power: 1 }, "dig"],
+		];
+		for (const [e, kind] of cases) {
+			const got = above([e], 0);
+			expect(
+				got.map((g) => g.kind),
+				e.type,
+			).toEqual([kind]);
+			expect((got[0] as GroundImpact).y, e.type).toBeCloseTo(3.3, 6);
+			// (And the street's own, asked about the same, has none of it.)
+			expect(impacts([e], 0, up, [3.3, 3.3]), e.type).toEqual([]);
+		}
+		// A blow raises dust, and so cracks the floor, as on the street.
+		expect(above([hit(0.2)], 0.3).map((g) => g.kind)).toEqual(["crack"]);
+		expect(above([hit(0.8, "uppercut")], 1).map((g) => g.kind)).toEqual(["dig"]);
+		// Nothing upstairs from what happens in the street, nor from a boundary wall.
+		const wall: SimEvent = {
+			type: "wallCrack",
+			tick: 1,
+			point: { x: 1, y: 1.4, z: 2 },
+			normal: { x: 0, y: 0, z: 1 },
+			strength: 0.3,
+		};
+		expect(above([hit(0.8, "uppercut"), wall], 1, pair(), [0, 0])).toEqual([]);
+	});
+
 	it("every other dust off the street has its ground impact, small or big as the dust", () => {
 		const at = { x: 1, y: 0, z: 2 };
 		const cases: [SimEvent, GroundImpact["kind"], number?][] = [

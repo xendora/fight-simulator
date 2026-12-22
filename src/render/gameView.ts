@@ -1,9 +1,10 @@
 import * as THREE from "three/webgpu";
 import { Blood } from "../anim/blood";
 import { Clearance } from "../anim/clearance";
+import { groundKeeps, indoorGround } from "../anim/floorDamage";
 import { TERRAIN, Terrain } from "../anim/terrain";
 import { WallDents } from "../anim/wallDents";
-import { type CityDef, footprints, isCity } from "../content/city";
+import { type CityDef, isCity } from "../content/city";
 import { type FighterDef, fighterHeight, KNOCKOUT_SMEAR, type Smear } from "../content/fighters";
 import { BLOW_LIGHT, HEAT } from "../content/heat";
 import { PROP_SPECS } from "../content/props";
@@ -30,6 +31,7 @@ import { Effects, showWeight } from "./effects";
 import { EJECTA, Ejecta } from "./ejecta";
 import { CHASE, FightCamera, type Obstacle } from "./fightCamera";
 import { FighterView } from "./fighterView";
+import { FloorImpacts } from "./floorImpacts";
 import { Grade } from "./grade";
 import { blowUnder, GROUND_MARKS, type GroundImpact, groundImpacts } from "./groundImpacts";
 import { setRim } from "./heroRig";
@@ -146,6 +148,8 @@ export class GameView {
 		(x, z, out) => this.city?.ground?.colorAt(x, z, out) ?? out.setHex(muted(0x8a8580)),
 		(x, z) => this.terrain?.heightAt(x, z) ?? 0,
 	);
+	/** What the fight does to the floors indoors, on the ground storey and upstairs (see floorImpacts.ts). */
+	private readonly floors = new FloorImpacts(this.debris);
 	/** The people in the street (in the city), and their drawing. */
 	private crowd: Crowd | null = null;
 	private readonly crowdView = new CrowdView();
@@ -679,6 +683,8 @@ export class GameView {
 		const t = this.terrain;
 		if (!t) return;
 		t.crater(x, z, radius, depth, scorch);
+		// (Indoors, the floor breaks instead of the street: see floorImpacts.ts.)
+		if (this.floors.hit(x, 0, z, radius, power, vx, vz)) return;
 		// (The hole first: a slab heaved up out of its bed lies on the ground as it's now dug. And the stone it's dug
 		// into is cracked at least as much as by a small impact as hard.)
 		const ground = this.city?.ground;
@@ -694,6 +700,8 @@ export class GameView {
 	 * isn't laid stone by stone.
 	 */
 	private crack(x: number, z: number, size: number, vx: number, vz: number): void {
+		// (Indoors, the floor's cell instead: see floorImpacts.ts.)
+		if (this.floors.mark(x, 0, z, size, vx, vz)) return;
 		const ground = this.city?.ground;
 		if (!ground?.paving) return;
 		const broke = ground.mark(x, z, size, vx, vz);
@@ -711,6 +719,7 @@ export class GameView {
 	 */
 	private dig(events: readonly SimEvent[], sim: Sim): void {
 		this.dent(events);
+		this.floors.upstairs(events, sim.fighters, this.stoodOn, this.heat);
 		if (!this.terrain) return;
 		const impacts = groundImpacts(events, sim.fighters, this.stoodOn, this.heat, this.impacts);
 		for (const g of impacts) {
@@ -834,7 +843,12 @@ export class GameView {
 			this.props = null;
 			const open = city?.open;
 			this.terrain = city
-				? new Terrain(open?.dug ?? city.halfSize, footprints(city.structures), open?.cell ?? TERRAIN.cell)
+				? new Terrain(
+						open?.dug ?? city.halfSize,
+						groundKeeps(city.structures),
+						open?.cell ?? TERRAIN.cell,
+						indoorGround(city.structures),
+					)
 				: null;
 			// (Out on the plain, what holds the fight in isn't there to be seen, or dented.)
 			this.walls =
@@ -874,6 +888,7 @@ export class GameView {
 
 		// (Every stone of the street back in its place: a new fight, or the city's first.)
 		this.city?.ground?.reset();
+		this.floors.bind(city, this.city?.ground?.paving ?? null, sim.destruction ?? null, this.terrain);
 
 		// Heroes are kept by name and colours (a suit, a named opponent), so a rematch (or the other side of the
 		// same pairing) reuses them.
@@ -1129,12 +1144,18 @@ export class GameView {
 		if (dt > 0) {
 			this.furrows(sim);
 			this.rushes(sim);
+			this.floors.update(sim);
 		}
 		for (const f of sim.fighters) if (f.grounded) this.stoodOn[f.index] = f.pos.y;
 		const terrain = this.terrain;
 		this.blood.step(dt, terrain ? (x, z) => terrain.heightAt(x, z) : undefined);
 		this.bloodView.update(terrain);
-		this.debris.update(dt, terrain ? (x, z) => terrain.heightAt(x, z) : undefined, terrain?.version ?? 0);
+		const floors = this.floors;
+		this.debris.update(
+			dt,
+			terrain ? (x, z, y) => floors.floorUnder(x, y, z) ?? terrain.heightAt(x, z) : undefined,
+			(terrain?.version ?? 0) + floors.version,
+		);
 		for (const [i, state] of sim.fighters.entries()) {
 			this.fighters[i]?.update(state, alpha, dt, still);
 		}

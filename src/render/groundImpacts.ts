@@ -29,6 +29,8 @@ export interface Dig {
 	kind: "dig";
 	x: number;
 	z: number;
+	/** How high the ground it's on is (0 in the street; a floor's top, upstairs: see `upstairs`). */
+	y: number;
 	radius: number;
 	depth: number;
 	/** How broken and blackened. */
@@ -45,6 +47,7 @@ export interface Crack {
 	kind: "crack";
 	x: number;
 	z: number;
+	y: number;
 	size: number;
 	vx: number;
 	vz: number;
@@ -75,7 +78,7 @@ export const GROUND_MARKS = {
 } as const;
 
 /** Somewhere at street level, as a body or an impact stands (a floor upstairs, a roof, a car's top isn't). */
-const street = (y: number) => y < 0.6;
+const streetLevel = (y: number) => y < 0.6;
 const range = (r: readonly [number, number], k: number) => r[0] + (r[1] - r[0]) * Math.max(0, Math.min(1, k));
 
 /** How much of a slam's crater a strike from the ground on someone lying there digs (see `floorStrike`). */
@@ -138,7 +141,9 @@ export function blowUnder(
 /**
  * Every impact on the ground in a frame's events, into `out`: as hot as the
  * fight is (`heat`), with the fighters where they are and what each last
- * stood on (`stoodOn`).
+ * stood on (`stoodOn`). With `upstairs`, the same impacts on whatever is
+ * above street level instead (a floor slab, a roof: see `FloorImpacts`), by
+ * the same rules, each with the height it's at (`y`).
  */
 export function groundImpacts(
 	events: readonly SimEvent[],
@@ -146,12 +151,18 @@ export function groundImpacts(
 	stoodOn: readonly number[],
 	heat: number,
 	out: GroundImpact[] = [],
+	upstairs = false,
 ): GroundImpact[] {
 	const M = GROUND_MARKS;
+	// (Where it's at: the street, or above it. And what someone stood on: the street is under 0.4.)
+	const street = upstairs ? (y: number) => y >= 0.6 : streetLevel;
+	const low = (stood: number) => (upstairs ? stood >= 0.4 : stood < 0.4);
+	// How high the ground each impact is on (set for each event as it's looked at).
+	let y = 0;
 	const dig = (x: number, z: number, radius: number, depth: number, scorch: number, vx = 0, vz = 0, power = 0.5) =>
-		out.push({ kind: "dig", x, z, radius, depth, scorch, vx, vz, power });
+		out.push({ kind: "dig", x, z, y, radius, depth, scorch, vx, vz, power });
 	const crack = (x: number, z: number, size: number, vx = 0, vz = 0) =>
-		out.push({ kind: "crack", x, z, size: Math.max(0, Math.min(1, size)), vx, vz });
+		out.push({ kind: "crack", x, z, y, size: Math.max(0, Math.min(1, size)), vx, vz });
 	const f = (who: 0 | 1) => fighters[who] as Readonly<FighterState>;
 	// A strike from the ground on someone lying there (an elbow, a heel: see MoveDef.downed) presses them into
 	// the ground less than a body coming down on it does, and some land again and again in one place.
@@ -165,6 +176,7 @@ export function groundImpacts(
 				// raises round the feet of whoever it lands on: the stone under them cracked, or under a heavy one,
 				// hot enough, the paving broken.
 				const under = blowUnder(e, fighters, stoodOn);
+				y = under?.stood ?? 0;
 				const dust = under && heat > 0 ? heatOver(heat, HEAT.from.dust) * under.power : 0;
 				let ring = 0;
 				let x = under?.x ?? 0;
@@ -175,13 +187,13 @@ export function groundImpacts(
 					// (As Effects raises it: not for a knockout, which has a burst of its own, and only with their feet on
 					// the ground or only just off it.)
 					if (weight >= M.ring.from && !v.koed && (v.grounded || v.airTicks < 4) && street(v.pos.y)) {
-						if ((stoodOn[e.victim] ?? 0) < 0.4) {
+						if (low(stoodOn[e.victim] ?? 0)) {
 							ring = range(M.ring.size, (weight - M.ring.from) / (1 - M.ring.from));
 							x = v.pos.x;
 							z = v.pos.z;
 						}
 					}
-				} else if (e.type === "clash" && e.strength >= M.ring.from && (stoodOn[0] ?? 0) < 0.4) {
+				} else if (e.type === "clash" && e.strength >= M.ring.from && low(stoodOn[0] ?? 0)) {
 					const a = f(0);
 					const b = f(1);
 					if (street(a.pos.y) && street(b.pos.y)) {
@@ -190,19 +202,23 @@ export function groundImpacts(
 						z = (a.pos.z + b.pos.z) / 2;
 					}
 				}
-				const onStreet = under !== null && under.stood < 0.4;
+				const onStreet = under !== null && low(under.stood);
 				const breaks = under && onStreet ? heatOver(heat, HEAT.from.cracks) * under.power : 0;
 				if (under && breaks > 0 && e.type !== "block" && under.weight >= HEAT.heavy) {
 					dig(under.x, under.z, 0.5 + 0.6 * breaks, 0.02 + 0.06 * breaks, 0.3, 0, 0, 0.3 * breaks);
 				} else if (ring > 0 || (dust > 0 && onStreet)) {
 					crack(x, z, Math.max(ring, onStreet ? dust : 0));
 				}
-				if (e.type === "hit") hitGround(e, fighters, dig);
+				if (e.type === "hit") {
+					y = f(e.victim).pos.y;
+					hitGround(e, fighters, dig, street);
+				}
 				break;
 			}
 			case "dash": {
 				// Pushing off into a dash: the ground gives under the foot, more the hotter the fight.
-				if (e.point.y >= 0.4) break;
+				if (!low(e.point.y)) break;
+				y = e.point.y;
 				const give = heatOver(heat, HEAT.from.cracks);
 				if (give > 0)
 					dig(e.point.x, e.point.z, 0.4 + 0.2 * give, 0.015 + 0.03 * give, 0.25, -5 * e.dirX, -5 * e.dirZ, 0.25 * give);
@@ -211,12 +227,14 @@ export function groundImpacts(
 			}
 			case "recover":
 				// Rolling up out of a fall: the dust of it, and the stone they came down on.
+				y = e.point.y;
 				if (e.how === "roll" && street(e.point.y)) {
 					const v = f(e.who).vel;
 					crack(e.point.x, e.point.z, M.roll, v.x, v.z);
 				}
 				break;
 			case "stompImpact":
+				y = e.point.y;
 				if (street(e.point.y))
 					dig(
 						e.point.x,
@@ -232,7 +250,8 @@ export function groundImpacts(
 			case "clap":
 				// The street in front of a thunderclap is scoured: shallow, and longer the harder it was; what's
 				// scoured out goes with the wave.
-				if (e.point.y < 2.4) {
+				y = e.point.y;
+				if (upstairs ? e.point.y >= 0.6 : e.point.y < 2.4) {
 					const v = 4 + 8 * e.power;
 					for (let k = 1; k <= Math.round(1 + 3 * e.power); k++) {
 						const out = 0.7 + k * 1.1;
@@ -243,6 +262,7 @@ export function groundImpacts(
 				}
 				break;
 			case "slam":
+				y = e.point.y;
 				if (street(e.point.y)) {
 					const less = pressed ? FLOOR_STRIKE_DIG : 1;
 					const s = e.strength;
@@ -250,6 +270,7 @@ export function groundImpacts(
 				}
 				break;
 			case "land":
+				y = e.point.y;
 				if (street(e.point.y)) {
 					const v = f(e.who).vel;
 					const s = e.strength;
@@ -260,6 +281,7 @@ export function groundImpacts(
 			case "knockdown": {
 				// (Harder the faster they were going when they came down.)
 				const v = f(e.who);
+				y = v.pos.y;
 				if (street(v.pos.y)) {
 					const power = Math.min(0.7, 0.25 + Math.hypot(v.vel.x, v.vel.z) / 25);
 					dig(v.pos.x, v.pos.z, 0.75, 0.07, 0.3, v.vel.x, v.vel.z, power);
@@ -270,15 +292,18 @@ export function groundImpacts(
 				// A knockout's burst of dust off the ground under them.
 				const v = f(e.victim);
 				const K = M.knockout;
-				if (street(v.pos.y) && (stoodOn[e.victim] ?? 0) < 0.4)
+				y = v.pos.y;
+				if (street(v.pos.y) && low(stoodOn[e.victim] ?? 0))
 					dig(v.pos.x, v.pos.z, K.radius, K.depth, K.scorch, v.vel.x, v.vel.z, K.power);
 				break;
 			}
 			case "explosion":
+				y = e.point.y;
 				if (street(e.point.y)) dig(e.point.x, e.point.z, e.radius * 0.42, 0.42, 1, 0, 0, 1);
 				break;
 			case "collapse":
 				// A section of wall or floor coming down on the street dents it, or only cracks what it lands on.
+				y = e.point.y;
 				if (e.landed && street(e.point.y)) {
 					const s = e.strength;
 					if (s >= M.collapse.dig) dig(e.point.x, e.point.z, 0.7 + 0.9 * s, 0.03 + 0.1 * s, 0.3, 0, 0, 0.3 * s);
@@ -290,6 +315,9 @@ export function groundImpacts(
 				break;
 			case "wallCrack": {
 				// What comes off a wall a body was flung into falls to its foot (see `GameView.dent`).
+				// (The boundary walls stand in the street.)
+				if (upstairs) break;
+				y = 0;
 				const W = M.wall;
 				crack(e.point.x + e.normal.x * W.out, e.point.z + e.normal.z * W.out, range(W.size, e.strength));
 				break;
@@ -304,6 +332,7 @@ function hitGround(
 	e: Extract<SimEvent, { type: "hit" }>,
 	fighters: readonly Readonly<FighterState>[],
 	dig: (x: number, z: number, r: number, d: number, s: number, vx: number, vz: number, p: number) => void,
+	street: (y: number) => boolean,
 ): void {
 	const v = fighters[e.victim] as Readonly<FighterState>;
 	const p = v.pos;
