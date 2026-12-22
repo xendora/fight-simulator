@@ -1,17 +1,3 @@
-import {
-	abs,
-	float,
-	floor,
-	fract,
-	mix,
-	normalWorldGeometry,
-	positionWorld,
-	sin,
-	step,
-	uniform,
-	vec2,
-	vec3,
-} from "three/tsl";
 import * as THREE from "three/webgpu";
 import type { Terrain } from "../anim/terrain";
 import type { WallDents } from "../anim/wallDents";
@@ -25,6 +11,8 @@ import { FITTING_TINTS, type FittingPart, fittingTint, furnitureParts, TINTED } 
 import { flatGround, surrounds } from "./ground";
 import { look } from "./look";
 import { plainBeyond, plainSkyline } from "./plain";
+import { FAR_CITY } from "./sky";
+import { skyline } from "./skyline";
 import { applySurface } from "./surfaces";
 import { TerrainView } from "./terrainView";
 import { WALL_RECESS, WallView } from "./wallView";
@@ -206,9 +194,6 @@ function rubbleMaterials(): { rubble: THREE.Material; furniture: THREE.Material 
 	});
 	return { rubble, furniture };
 }
-
-/** The skyline's windows (the gritty look): a grid on every face of its towers, and the share of them lit. */
-const SKYLINE = { cell: [1.5, 3.2] as const, lit: 0.06, glow: 0.55, warm: 0x7a5e40, cold: 0x50626a };
 
 /** Chunks this close to the line from the camera to a fighter are cut away (metres). */
 const CUT_RADIUS = 2.3;
@@ -1128,108 +1113,19 @@ export class CityView {
 		for (const o of surrounds(city, this.walls ? WALL_RECESS / 2 : 0)) this.group.add(o);
 	}
 
-	/** Tall blocks out past the barriers, fading into the haze. */
+	/** The city beyond the barriers (see `skyline.ts`), and in the sky past it, a far city in the haze. */
 	private buildSkyline(city: CityDef): void {
 		if (city.open) {
 			this.group.add(plainSkyline());
 			return;
 		}
-		if (look().shading === "pbr") {
-			this.buildDarkSkyline(city);
-			return;
-		}
-		const geo = new THREE.BoxGeometry(1, 1, 1);
-		const mat = new THREE.MeshStandardMaterial({ color: 0x8b98a8, roughness: 0.9 });
-		const count = 64;
-		const mesh = new THREE.InstancedMesh(geo, mat, count);
-		let seed = 11;
-		const rand = () => {
-			seed = (seed * 16807) % 2147483647;
-			return seed / 2147483647;
-		};
-		const color = new THREE.Color();
-		for (let i = 0; i < count; i++) {
-			const angle = (i / count) * Math.PI * 2 + rand() * 0.05;
-			const r = city.halfSize + 14 + rand() * 40;
-			const w = 6 + rand() * 10;
-			const h = 14 + rand() * 50;
-			this.m.compose(
-				this.p.set(Math.cos(angle) * r, h / 2, Math.sin(angle) * r),
-				this.q.setFromAxisAngle(new THREE.Vector3(0, 1, 0), -angle),
-				this.s.set(w, h, 6 + rand() * 8),
-			);
-			mesh.setMatrixAt(i, this.m);
-			mesh.setColorAt(i, color.setHSL(0.58, 0.08, 0.45 + rand() * 0.2));
-		}
-		this.group.add(mesh);
-	}
-
-	/**
-	 * The skyline in the gritty look: dark towers in the haze, taller and more
-	 * varied (some stepped back toward the top), with a few windows lit. The
-	 * windows are worked out in the shader from where a point is on its face,
-	 * so it's one program and nothing painted.
-	 */
-	private buildDarkSkyline(city: CityDef): void {
-		const towers = 72;
-		const tops = 28;
-		const mat = new THREE.MeshStandardNodeMaterial({ roughness: 0.9, metalness: 0 });
-		const n = normalWorldGeometry;
-		const upright = float(1).sub(step(0.5, abs(n.y)));
-		// Along a face (whichever way it turns), and up it, in window cells.
-		const along = positionWorld.x.mul(n.z).sub(positionWorld.z.mul(n.x));
-		const cellSize = uniform(new THREE.Vector2(SKYLINE.cell[0], SKYLINE.cell[1]));
-		const at = vec2(along, positionWorld.y).div(cellSize);
-		const id = floor(at);
-		const inCell = fract(at);
-		const pane = step(0.3, inCell.x)
-			.mul(step(inCell.x, 0.7))
-			.mul(step(0.35, inCell.y))
-			.mul(step(inCell.y, 0.75))
-			.mul(upright)
-			.mul(step(4, positionWorld.y));
-		const roll = fract(
-			sin(id.x.mul(12.9898).add(id.y.mul(78.233)).add(n.x.mul(4.1)).add(n.z.mul(7.3))).mul(43758.5453),
-		);
-		const lit = step(float(1).sub(uniform(SKYLINE.lit)), roll).mul(pane);
-		const warmth = step(0.45, fract(roll.mul(97.31)));
-		const light = mix(uniform(new THREE.Color(SKYLINE.cold)), uniform(new THREE.Color(SKYLINE.warm)), warmth);
-		// (Unlit windows are a little darker and glossier than the wall round them.)
-		mat.colorNode = vec3(float(1).sub(pane.mul(0.3)));
-		mat.roughnessNode = mix(float(0.92), float(0.35), pane);
-		mat.emissiveNode = light.mul(lit).mul(uniform(SKYLINE.glow));
-		const mesh = new THREE.InstancedMesh(new THREE.BoxGeometry(1, 1, 1), mat, towers + tops);
-		let seed = 23;
-		const rand = () => {
-			seed = (seed * 16807) % 2147483647;
-			return seed / 2147483647;
-		};
-		const color = new THREE.Color();
-		const yAxis = new THREE.Vector3(0, 1, 0);
-		let k = 0;
-		const put = (x: number, y: number, z: number, angle: number, w: number, h: number, d: number) => {
-			this.m.compose(this.p.set(x, y, z), this.q.setFromAxisAngle(yAxis, angle), this.s.set(w, h, d));
-			mesh.setMatrixAt(k, this.m);
-			mesh.setColorAt(k, color.setHSL(0.5 + rand() * 0.08, 0.05 + rand() * 0.04, 0.1 + rand() * 0.07));
-			k++;
-		};
-		for (let i = 0; i < towers; i++) {
-			const angle = (i / towers) * Math.PI * 2 + rand() * 0.06;
-			// (Every third one further back, so the ring reads as a city rather than a fence.)
-			const r = city.halfSize + 14 + rand() * 30 + (i % 3 === 0 ? 22 : 0);
-			const w = 6 + rand() * 12;
-			const h = 18 + rand() * rand() * 70 + (i % 3 === 0 ? 14 : 0);
-			const d = 6 + rand() * 10;
-			const x = Math.cos(angle) * r;
-			const z = Math.sin(angle) * r;
-			put(x, h / 2, z, -angle, w, h, d);
-			if (k < towers + tops && i % 5 !== 1 && h > 34 && rand() > 0.35) {
-				// A narrower block stepped back on top.
-				const th = 6 + rand() * 18;
-				put(x, h + th / 2, z, -angle, w * (0.45 + rand() * 0.3), th, d * (0.5 + rand() * 0.3));
-			}
-		}
-		mesh.count = k;
-		this.group.add(mesh);
+		this.group.add(skyline(city));
+		// (The sky's far city stands round this city while it's the one in the scene; out on the plain, none.)
+		this.group.addEventListener("added", () => {
+			FAR_CITY.value = 1;
+		});
+		this.group.addEventListener("removed", () => {
+			FAR_CITY.value = 0;
+		});
 	}
 }
