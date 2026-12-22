@@ -20,7 +20,7 @@ import { PAVING } from "../anim/paving";
 import { hashNode } from "./street";
 import { PAVING_COLOURS } from "./streetPaint";
 import { surface } from "./surfaces";
-import { WEATHER } from "./weather";
+import { LAMP, WEATHER } from "./weather";
 
 /**
  * The streets beyond the walls (the gritty look): the city going on past the
@@ -46,6 +46,8 @@ export const OUTSKIRTS = {
 	kerb: PAVING.kerb.width,
 	/** From a road's middle to where the buildings stand (the rest is pavement). */
 	line: 7,
+	/** Street lamps along every road, at both kerbs, every so far (only their light on the street is drawn). */
+	lamps: 24,
 	/** How far out it all goes (the ground beyond stops there). */
 	far: 200,
 } as const;
@@ -273,5 +275,12 @@ export function beyondMaterial(): THREE.MeshStandardNodeMaterial {
 	m.roughnessNode = rough;
 	m.normalNode = normal;
 	m.aoNode = ao.mul(mix(float(1), float(0.6), puddle));
+	// Lit (by night), a pool of light on the street under each lamp, as inside the walls (`lampLight`), worked
+	// out from where the nearest one stands: a step in from the kerb, every `OUTSKIRTS.lamps` along the road.
+	const spacing = OUTSKIRTS.lamps;
+	const along = a.div(spacing).add(0.5).fract().sub(0.5).mul(spacing);
+	const across = e.sub(R + 0.6);
+	const near = float(1).sub(smoothstep(0, LAMP.pool, vec2(along, across).length()));
+	m.emissiveNode = colour.mul(color(LAMP.color)).mul(near.mul(near).mul(WEATHER.lamps).mul(LAMP.strength));
 	return m;
 }

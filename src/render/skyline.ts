@@ -553,7 +553,7 @@ function skylineMaterial(): THREE.MeshStandardNodeMaterial {
 		.mul(hashNode(wid.add(0.52)).mul(0.6).add(0.7));
 	const beam = mix(float(SKY_FACES.beacon.day), float(SKY_FACES.beacon.night), WEATHER.lamps);
 	const emissive = light
-		.mul(lit.mul(glow).add(shopLit.mul(0.9)))
+		.mul(lit.mul(glow).add(shopLit.mul(0.55)))
 		.mul(inPane.max(shop.mul(0.8)))
 		.add(color(0xff2a1a).mul(beacon).mul(beam));
 	m.colorNode = vec4(colour, 1);
@@ -582,7 +582,7 @@ export function skyline(city: CityDef): THREE.Mesh {
 			const far = Math.hypot(p[v * 3] as number, p[v * 3 + 2] as number);
 			const own = facade[v * 4 + 1] as number;
 			if (facade[v * 4] === CLAD.beacon) c.setHex(0xd83a2a);
-			else c.setHSL(0.58, 0.08, Math.min(0.75, 0.42 + own * 0.14 + (far / OUTSKIRTS.far) * 0.18));
+			else c.setHSL(0.58, 0.08, Math.min(0.78, 0.5 + own * 0.14 + (far / OUTSKIRTS.far) * 0.2));
 			shapes.color[v * 3] = c.r;
 			shapes.color[v * 3 + 1] = c.g;
 			shapes.color[v * 3 + 2] = c.b;
