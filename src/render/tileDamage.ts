@@ -66,7 +66,10 @@ export interface StoneNodes {
 
 /** What has happened to a stone, at a point of it. */
 export interface DamageNodes {
-	/** How much of a crack is at this point: 0 none, 1 an open crack (dark, with chipped pale edges drawn by the street). */
+	/**
+	 * How much of a crack is at this point: 0 none, 1 an open crack (dark), and under a half its chipped edges
+	 * either side (drawn pale by the street).
+	 */
 	crack: F;
 	/** 0: the stone is here; 1: it's gone from here (broken out, or lifted off), and the sand and earth it was laid on show. */
 	gone: F;
@@ -77,6 +80,9 @@ export interface DamageNodes {
 	/** How much wider its joints have opened (metres, added to the joint's half-width). */
 	gap: F;
 }
+
+/** How much of a crack its chipped lips are (under a half: the street draws that much as pale, fresh stone). */
+const LIP = 0.4;
 
 let sheet: THREE.DataTexture | null = null;
 
@@ -159,11 +165,20 @@ export function stoneDamage(s: StoneNodes): DamageNodes {
 			.add(open.mul(0.0028))
 			.add(rocked.mul(0.001))
 			.add(shattered.mul(amount.mul(0.006).add(0.003)));
+		const off = abs(side.add(jag));
 		const line = float(1)
-			.sub(smoothstep(w, w.add(pixel), abs(side.add(jag))))
+			.sub(smoothstep(w, w.add(pixel), off))
 			.mul(clamp(w.mul(3).div(pixel), 0, 1))
 			.mul(on);
-		crack = max(crack, line);
+		// Either side of it, a lip a few millimetres wide where the face has chipped away and fresh stone shows
+		// (under half, so the street draws it pale, not open), gone once it's under a pixel.
+		const lipWidth = w.mul(1.5).add(0.003);
+		const lip = float(1)
+			.sub(smoothstep(w, w.add(lipWidth).add(pixel), off))
+			.mul(clamp(lipWidth.div(pixel), 0, 1))
+			.mul(LIP)
+			.mul(on);
+		crack = max(crack, max(line, lip));
 		region = region.add(
 			step(0, side)
 				.mul(on)
