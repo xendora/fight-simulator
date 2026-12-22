@@ -50,7 +50,11 @@ export type SurfaceKind =
 	| "leather"
 	| "plate"
 	| "wood"
-	| "granite";
+	| "granite"
+	| "weave"
+	| "rib"
+	| "scale"
+	| "grip";
 
 export const SURFACE_KINDS: readonly SurfaceKind[] = [
 	"asphalt",
@@ -65,6 +69,10 @@ export const SURFACE_KINDS: readonly SurfaceKind[] = [
 	"plate",
 	"wood",
 	"granite",
+	"weave",
+	"rib",
+	"scale",
+	"grip",
 ];
 
 /** The side of a tile, in texels. */
@@ -393,6 +401,124 @@ export function bakeSurface(kind: SurfaceKind, size = TILE): SurfaceFields {
 				0.72 + 0.2 * (at(grain, i) - 0.5) - 0.45 * at(glint, i) + 0.2 * at(pits, i),
 				0.5 + 0.42 * at(pale, i) - 0.48 * at(dark, i) + 0.12 * (at(grain, i) - 0.5) + 0.08 * (at(hewn, i) - 0.5),
 			]);
+			break;
+		}
+		case "weave": {
+			// A technical suit fabric: a fine plain weave with a ripstop grid of heavier threads every sixth, the grid a
+			// little glossier (nylon), and the odd slub.
+			const threads = 96;
+			const slub = fractal(size, 12, 3, rand);
+			const fuzz = fractal(size, 128, 1, rand);
+			relief = 1.2;
+			fill((i) => {
+				const x = (i % size) / size;
+				const y = Math.floor(i / size) / size;
+				const wx = Math.abs(Math.sin(x * threads * Math.PI));
+				const wy = Math.abs(Math.sin(y * threads * Math.PI));
+				const over = (Math.floor(x * threads) + Math.floor(y * threads)) % 2 === 0;
+				const h = over ? wy : wx;
+				// (The grid: every sixth thread each way, doubled; none on the tile's edge.)
+				const gx = Math.max(0, 1 - Math.abs((((x * threads) / 6) % 1) - 0.5) * 12);
+				const gy = Math.max(0, 1 - Math.abs((((y * threads) / 6) % 1) - 0.5) * 12);
+				const grid = Math.max(gx, gy);
+				return [
+					0.42 + 0.3 * h + 0.1 * grid + 0.06 * (at(slub, i) - 0.5) + 0.04 * (at(fuzz, i) - 0.5),
+					0.78 + 0.22 * h,
+					0.78 + 0.12 * (at(fuzz, i) - 0.5) - 0.12 * grid,
+					0.5 + 0.06 * (h - 0.5) + 0.025 * grid + 0.1 * (at(slub, i) - 0.5),
+				];
+			});
+			break;
+		}
+		case "rib": {
+			// A ribbed stretch panel: ribs running up the tile (along a limb, laid by its texture coordinates), each a
+			// rounded cord with a fine knit on it.
+			const ribs = 32;
+			const knit = fractal(size, 128, 2, rand);
+			const slub = fractal(size, 8, 2, rand);
+			relief = 2.2;
+			fill((i) => {
+				const x = (i % size) / size;
+				const y = Math.floor(i / size) / size;
+				const cord = Math.abs(Math.sin(x * ribs * Math.PI));
+				const loops = Math.abs(Math.sin(y * 160 * Math.PI + x * ribs * Math.PI * 0.5));
+				const h = cord ** 0.6 * (0.85 + 0.15 * loops);
+				return [
+					0.25 + 0.6 * h + 0.06 * (at(knit, i) - 0.5),
+					0.55 + 0.45 * cord,
+					0.82 + 0.1 * (at(knit, i) - 0.5) - 0.12 * h,
+					0.5 + 0.12 * (h - 0.5) + 0.06 * (at(slub, i) - 0.5),
+				];
+			});
+			break;
+		}
+		case "scale": {
+			// Moulded armour: raised hexagonal cells with bevelled edges in a groove, each cell a touch domed and its own
+			// shade, scuffed. (The lattice is squashed a little up and down so a whole number of rows fits the tile.)
+			const cols = 8;
+			const rows = 10;
+			const shade = new Float32Array(cols * rows);
+			for (let k = 0; k < shade.length; k++) shade[k] = rand();
+			const scuffs = scratches(size, 60, [10, 40], 0, rand);
+			const grain = fractal(size, 64, 2, rand);
+			relief = 3;
+			fill((i) => {
+				const x = ((i % size) + 0.5) / size;
+				const y = (Math.floor(i / size) + 0.5) / size;
+				let d1 = 9;
+				let d2 = 9;
+				let near = 0;
+				const fy = y * rows;
+				const jy = Math.floor(fy);
+				for (let dj = -1; dj <= 1; dj++) {
+					const j = jy + dj;
+					const shift = (((j % rows) + rows) % rows) % 2 === 0 ? 0 : 0.5;
+					const fx = x * cols - shift;
+					const ix = Math.floor(fx);
+					for (let di = -1; di <= 1; di++) {
+						const k = ix + di;
+						const px = (k + 0.5 + shift) / cols;
+						const py = (j + 0.5) / rows;
+						// (Distances in the tile, cells about as wide as they're tall.)
+						const d = Math.hypot((x - px) * cols, ((y - py) * rows * 0.866 * cols) / rows / 0.866);
+						if (d < d1) {
+							d2 = d1;
+							d1 = d;
+							near = ((((j % rows) + rows) % rows) * cols + (((k % cols) + cols) % cols)) as number;
+						} else if (d < d2) d2 = d;
+					}
+				}
+				const edge = (d2 - d1) / 2;
+				const bevel = Math.min(1, edge / 0.09);
+				const dome = 1 - 0.25 * d1;
+				return [
+					0.15 + 0.6 * bevel * dome + 0.04 * (at(grain, i) - 0.5) - 0.12 * at(scuffs, i),
+					1 - 0.85 * (1 - Math.min(1, edge / 0.035)),
+					0.3 + 0.15 * at(grain, i) + 0.45 * at(scuffs, i) + 0.2 * (1 - bevel),
+					0.5 + 0.16 * ((shade[near] as number) - 0.5) + 0.1 * at(scuffs, i) - 0.15 * (1 - bevel),
+				];
+			});
+			break;
+		}
+		case "grip": {
+			// Rubberised grip: a knurl of raised diamonds (two sets of grooves crossing), matte, worn smoother on top.
+			const n = 28;
+			const grain = fractal(size, 96, 2, rand);
+			const wear = fractal(size, 5, 2, rand);
+			relief = 2.4;
+			fill((i) => {
+				const x = (i % size) / size;
+				const y = Math.floor(i / size) / size;
+				const a = Math.abs(Math.sin((x + y) * n * Math.PI));
+				const b = Math.abs(Math.sin((x - y) * n * Math.PI));
+				const h = Math.min(a, b) ** 0.5;
+				return [
+					0.2 + 0.65 * h + 0.06 * (at(grain, i) - 0.5),
+					0.45 + 0.55 * Math.min(1, h * 1.5),
+					0.85 + 0.1 * (at(grain, i) - 0.5) - 0.25 * h * at(wear, i),
+					0.5 + 0.06 * (at(wear, i) - 0.5) + 0.05 * h,
+				];
+			});
 			break;
 		}
 	}

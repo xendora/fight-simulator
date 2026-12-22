@@ -377,11 +377,15 @@ const OPENING = { across: 45, top: 30, bottom: -60 } as const;
  * the comic look's ball, 15° and 10°), so its edge is clean: an oval cut across them was a staircase.
  */
 export function hoodOpening(dx: number, dy: number, dz: number): number {
+	return smoothstep(-4, 4, intoOpening(dx, dy, dz));
+}
+
+/** How far into a hood's opening a direction from the head's middle is, in degrees (less than 0: on the hood). */
+export function intoOpening(dx: number, dy: number, dz: number): number {
 	const l = Math.hypot(dx, dy, dz) || 1;
 	const across = (Math.atan2(dx, dz) * 180) / Math.PI;
 	const up = (Math.asin(Math.max(-1, Math.min(1, dy / l))) * 180) / Math.PI;
-	const inside = Math.min(OPENING.across - Math.abs(across), OPENING.top - up, up - OPENING.bottom);
-	return smoothstep(-4, 4, inside);
+	return Math.min(OPENING.across - Math.abs(across), OPENING.top - up, up - OPENING.bottom);
 }
 
 /**
@@ -779,9 +783,9 @@ export const GRIME_TILE = 256;
 
 /**
  * What a fight leaves on a suit, as a tile that wraps: R where dust and
- * dirt gather (blotches), G scuffs and scratches, B spatter. Each is 0..1,
- * and a part shows more of it the higher its value is over a threshold the
- * fight lowers.
+ * dirt gather (blotches), G scuffs and scratches, B spatter, A where sweat
+ * soaks through (broad patches of its own). Each is 0..1, and a part shows
+ * more of it the higher its value is over a threshold the fight lowers.
  */
 export function bakeGrime(size = GRIME_TILE): Uint8Array {
 	const rand = dice(4243);
@@ -839,12 +843,23 @@ export function bakeGrime(size = GRIME_TILE): Uint8Array {
 			}
 		}
 	}
+	// Sweat: broad soft patches, not where the dust is.
+	const damp = new Float32Array(n);
+	for (const [cells, amp] of [
+		[2, 1],
+		[4, 0.6],
+		[8, 0.25],
+	] as const) {
+		const f = wrapNoise(size, cells, rand);
+		for (let i = 0; i < n; i++) damp[i] = (damp[i] as number) + (f[i] as number) * amp;
+	}
+	stretch(damp);
 	const out = new Uint8Array(n * 4);
 	for (let i = 0; i < n; i++) {
 		out[i * 4] = Math.round((blotch[i] as number) * 255);
 		out[i * 4 + 1] = Math.round((scuff[i] as number) * 255);
 		out[i * 4 + 2] = Math.round((spatter[i] as number) * 255);
-		out[i * 4 + 3] = 255;
+		out[i * 4 + 3] = Math.round((damp[i] as number) * (1 - 0.5 * (blotch[i] as number)) * 255);
 	}
 	return out;
 }

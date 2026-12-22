@@ -83,10 +83,17 @@ export class FighterView {
 			this.cape = new Cape({ length: cape.length, width: 0.9, flare: cape.flare });
 			// (The gritty look has its own colours for it.)
 			const tone = look().shading === "pbr" ? (state.def.look.gritty?.cape ?? null) : null;
-			this.capeView = new CapeView(this.cape, tone?.color ?? cape.color, tone?.lining ?? cape.lining, tone !== null, {
-				width: (0.9 * 0.38 * (1 + cape.flare)) / 2,
-				length: cape.length,
-			});
+			this.capeView = new CapeView(
+				this.cape,
+				tone?.color ?? cape.color,
+				tone?.lining ?? cape.lining,
+				tone !== null,
+				{
+					width: (0.9 * 0.38 * (1 + cape.flare)) / 2,
+					length: cape.length,
+				},
+				{ emblem: state.def.look.emblem, wear: this.rig.wearNode },
+			);
 			this.loose.push(this.capeView.mesh);
 		}
 	}
