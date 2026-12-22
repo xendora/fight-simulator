@@ -12,6 +12,9 @@ import { loft, type Ring } from "./heroShapes";
  * - a torso from the pelvis (its origin) up to the neck, `FIGURE.spine` above;
  * - a head (with its neck) from the neck up;
  * - a limb hanging down -y from the joint it turns on, its length along it.
+ *
+ * Their texture coordinates are in metres (round the part, and along it), so what they're made of (`crowdMaterial`)
+ * is laid on at its own size whatever the part.
  */
 
 export type Wear = "shirt" | "jacket" | "coat" | "dress" | "hoodie";
@@ -55,11 +58,18 @@ function limb(length: number, r0: number, r1: number, segments = 5): THREE.Buffe
 	return loft(rings, segments);
 }
 
+/** Texture coordinates made metres: `u` metres round, `v` along. */
+function metres(g: THREE.BufferGeometry, u: number, v: number): THREE.BufferGeometry {
+	const a = g.getAttribute("uv") as THREE.BufferAttribute;
+	for (let i = 0; i < a.count; i++) a.setXY(i, a.getX(i) * u, a.getY(i) * v);
+	return g;
+}
+
 /** A rounded box: half-sizes, centred. */
 function pebble(hx: number, hy: number, hz: number): THREE.BufferGeometry {
 	const g = new THREE.SphereGeometry(1, 7, 5);
 	g.scale(hx, hy, hz);
-	return g;
+	return metres(g, Math.PI * (hx + hz), Math.PI * hy);
 }
 
 export function upperArm(): THREE.BufferGeometry {
@@ -111,18 +121,18 @@ function torsoRings(wear: Wear): Ring[] {
 export function torso(wear: Wear): THREE.BufferGeometry {
 	const parts: THREE.BufferGeometry[] = [loft(torsoRings(wear), 8)];
 	if (wear === "dress") {
-		const skirt = new THREE.CylinderGeometry(0.15, 0.27, 0.46, 10, 1, true);
+		const skirt = metres(new THREE.CylinderGeometry(0.15, 0.27, 0.46, 10, 1, true), Math.PI * 0.42, 0.46);
 		skirt.translate(0, -0.25, 0);
 		parts.push(skirt);
 	}
 	if (wear === "hoodie") {
-		const hood = new THREE.TorusGeometry(0.085, 0.032, 4, 10);
+		const hood = metres(new THREE.TorusGeometry(0.085, 0.032, 4, 10), Math.PI * 0.17, Math.PI * 0.064);
 		hood.rotateX(Math.PI / 2 - 0.3);
 		hood.translate(0, FIGURE.spine - 0.02, -0.045);
 		parts.push(hood);
 	}
 	if (wear === "jacket" || wear === "coat") {
-		const collar = new THREE.TorusGeometry(0.072, 0.02, 3, 8, Math.PI * 1.4);
+		const collar = metres(new THREE.TorusGeometry(0.072, 0.02, 3, 8, Math.PI * 1.4), 0.32, Math.PI * 0.04);
 		collar.rotateX(Math.PI / 2);
 		collar.rotateY(Math.PI * 0.8);
 		collar.translate(0, FIGURE.spine - 0.03, 0);
@@ -133,7 +143,7 @@ export function torso(wear: Wear): THREE.BufferGeometry {
 
 /** The head on its neck: a skull a little longer than it's wide, a chin, a nose (the neck's foot at the origin). */
 export function head(): THREE.BufferGeometry {
-	const neck = new THREE.CylinderGeometry(0.044, 0.048, 0.12, 6, 1, true);
+	const neck = metres(new THREE.CylinderGeometry(0.044, 0.048, 0.12, 6, 1, true), Math.PI * 0.092, 0.12);
 	neck.translate(0, 0.03, 0.005);
 	const skull: Ring[] = [
 		{ y: -0.125, w: 0, f: 0, k: 0 },
@@ -147,7 +157,7 @@ export function head(): THREE.BufferGeometry {
 	];
 	const face = loft(skull, 8);
 	face.translate(0, FIGURE.neck, 0);
-	const nose = new THREE.ConeGeometry(0.017, 0.042, 5);
+	const nose = metres(new THREE.ConeGeometry(0.017, 0.042, 5), 0.1, 0.042);
 	nose.rotateX(Math.PI / 2);
 	nose.translate(0, FIGURE.neck - 0.01, 0.107);
 	return merged([neck, face, nose]);
@@ -156,20 +166,21 @@ export function head(): THREE.BufferGeometry {
 /** Hair, or what's on the head (in the head's frame). */
 export function hair(kind: Hair): THREE.BufferGeometry {
 	const long = kind === "long";
-	const cap = new THREE.SphereGeometry(0.118, 8, 4, 0, Math.PI * 2, 0, long ? Math.PI * 0.62 : Math.PI * 0.5);
+	const down = long ? Math.PI * 0.62 : Math.PI * 0.5;
+	const cap = metres(new THREE.SphereGeometry(0.118, 8, 4, 0, Math.PI * 2, 0, down), Math.PI * 0.2, down * 0.118);
 	cap.scale(0.82, kind === "beanie" ? 1.15 : 1.0, 0.96);
 	// (Low at the back of the head, up off the brow at the front.)
 	cap.rotateX(-0.42);
 	cap.translate(0, FIGURE.neck + 0.03, -0.012);
 	const parts: THREE.BufferGeometry[] = [cap];
 	if (long) {
-		const back = new THREE.CapsuleGeometry(0.095, 0.14, 2, 7);
+		const back = metres(new THREE.CapsuleGeometry(0.095, 0.14, 2, 7), Math.PI * 0.16, 0.33);
 		back.scale(1, 1, 0.55);
 		back.translate(0, FIGURE.neck - 0.1, -0.06);
 		parts.push(back);
 	}
 	if (kind === "cap") {
-		const peak = new THREE.CylinderGeometry(0.09, 0.09, 0.012, 6, 1, false, 0, Math.PI);
+		const peak = metres(new THREE.CylinderGeometry(0.09, 0.09, 0.012, 6, 1, false, 0, Math.PI), 0.28, 0.09);
 		peak.rotateY(-Math.PI / 2);
 		peak.translate(0, FIGURE.neck + 0.05, 0.08);
 		parts.push(peak);

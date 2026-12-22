@@ -1,9 +1,10 @@
 import * as THREE from "three/webgpu";
 import { PAVING, Paving, pavements, stoneOf } from "../anim/paving";
 import type { CityDef } from "../content/city";
+import { beyondMaterial, OUTSKIRTS } from "./beyond";
 import { canvasTexture, FLOORS } from "./facade";
 import { look } from "./look";
-import { beyondMaterial, streetMaterial } from "./street";
+import { streetMaterial } from "./street";
 import { wallMaterial } from "./wallMaterial";
 
 /**
@@ -214,10 +215,11 @@ export function flatGround(city: CityDef): THREE.Mesh {
  */
 export function surrounds(city: CityDef, back: number): THREE.Object3D[] {
 	const out: THREE.Object3D[] = [];
-	// (In the gritty look: dark wet asphalt, and the walls worn concrete as their faces are.)
+	// (In the gritty look: the city's streets going on, cobbled, with their pavements (`beyond.ts`); the walls worn
+	// concrete as their faces are.)
 	const gritty = look().shading === "pbr";
 	const beyond = gritty ? beyondMaterial() : new THREE.MeshStandardMaterial({ color: 0x45474b, roughness: 1 });
-	const far = 200;
+	const far = OUTSKIRTS.far;
 	const half = city.halfSize;
 	for (const [x, z, w, d] of [
 		[0, -(half + far) / 2, far * 2, far - half],
@@ -243,7 +245,7 @@ export function surrounds(city: CityDef, back: number): THREE.Object3D[] {
 		// (The walls' material takes vertex colours, for the dented faces' broken concrete: these are whole.)
 		if (gritty) {
 			const count = geo.getAttribute("position").count;
-			geo.setAttribute("color", new THREE.BufferAttribute(new Float32Array(count * 3).fill(1), 3));
+			geo.setAttribute("color", new THREE.BufferAttribute(new Float32Array(count * 4).fill(1), 4));
 		}
 		const mesh = new THREE.Mesh(geo, barrier);
 		mesh.position.set(

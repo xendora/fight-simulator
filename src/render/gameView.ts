@@ -1,14 +1,12 @@
 import * as THREE from "three/webgpu";
 import { Blood } from "../anim/blood";
 import { Clearance } from "../anim/clearance";
+import { groundKeeps, indoorGround } from "../anim/floorDamage";
 import { TERRAIN, Terrain } from "../anim/terrain";
 import { WallDents } from "../anim/wallDents";
-import { type CityDef, footprints, isCity } from "../content/city";
-import { strengthOf } from "../content/damage";
+import { type CityDef, isCity } from "../content/city";
 import { type FighterDef, fighterHeight, KNOCKOUT_SMEAR, type Smear } from "../content/fighters";
-import { PLUMMET } from "../content/grabs";
 import { BLOW_LIGHT, HEAT } from "../content/heat";
-import { MOVES, type MoveId } from "../content/moves";
 import { PROP_SPECS } from "../content/props";
 import type { Show } from "../content/scenes";
 import { heatOver } from "../heat";
@@ -33,9 +31,11 @@ import { Effects, showWeight } from "./effects";
 import { EJECTA, Ejecta } from "./ejecta";
 import { CHASE, FightCamera, type Obstacle } from "./fightCamera";
 import { FighterView } from "./fighterView";
+import { FloorImpacts } from "./floorImpacts";
 import { Grade } from "./grade";
+import { blowUnder, GROUND_MARKS, type GroundImpact, groundImpacts } from "./groundImpacts";
 import { setRim } from "./heroRig";
-import { type Blow, driven, heft, IMPACTS, Impact, NOT_BLOWS } from "./impact";
+import { type Blow, driven, heft, IMPACTS, Impact } from "./impact";
 import { type LightName, lightNamed, look, muted } from "./look";
 import { INKS } from "./outline";
 import { PhysicsDebugView } from "./physicsDebugView";
@@ -140,12 +140,16 @@ export class GameView {
 	private readonly sprayed: ({ x: number; z: number } | null)[] = [null, null];
 	/** Where each fighter dashing in last left dust and air behind them (null: not dashing). */
 	private readonly rushed: ({ x: number; z: number } | null)[] = [null, null];
+	/** A frame's impacts on the ground (kept, so none is made for it). */
+	private readonly impacts: GroundImpact[] = [];
 	/** What broken ground throws out (grit, stones, pieces of paving, earth), into `debris`. */
 	private readonly ejecta = new Ejecta(
 		this.debris,
 		(x, z, out) => this.city?.ground?.colorAt(x, z, out) ?? out.setHex(muted(0x8a8580)),
 		(x, z) => this.terrain?.heightAt(x, z) ?? 0,
 	);
+	/** What the fight does to the floors indoors, on the ground storey and upstairs (see floorImpacts.ts). */
+	private readonly floors = new FloorImpacts(this.debris);
 	/** The people in the street (in the city), and their drawing. */
 	private crowd: Crowd | null = null;
 	private readonly crowdView = new CrowdView();
@@ -554,7 +558,8 @@ export class GameView {
 		for (const e of events) {
 			if (e.type === "smash" && e.chunks > 0) {
 				const color = this.city ? this.city.colorAt(e.point, c) : c.setHex(muted(0x9a968f));
-				this.debris.burst(e.point, up, Math.min(46, 8 + e.chunks * 2), 3 + 6 * e.strength, 0.17, color);
+				const stuff = this.city?.stuffAt(e.point) ?? "concrete";
+				this.debris.burst(e.point, up, Math.min(46, 8 + e.chunks * 2), 3 + 6 * e.strength, 0.17, color, 0, stuff);
 				// (And finer stuff: grit and mortar.)
 				this.debris.burst(
 					e.point,
@@ -563,13 +568,16 @@ export class GameView {
 					2 + 5 * e.strength,
 					0.07,
 					color.multiplyScalar(1.15),
+					0,
+					stuff,
 				);
 			} else if (e.type === "collapse") {
 				// Part of a building coming away drops grit; where it lands, it throws masonry about.
 				const color = this.city ? this.city.colorAt(e.point, c) : c.setHex(muted(0x9a968f));
-				if (!e.landed) this.debris.burst(e.point, up, Math.min(14, 3 + e.chunks), 1.5, 0.07, color);
+				const stuff = this.city?.stuffAt(e.point) ?? "concrete";
+				if (!e.landed) this.debris.burst(e.point, up, Math.min(14, 3 + e.chunks), 1.5, 0.07, color, 0, stuff);
 				else if (e.strength > 0.05) {
-					this.debris.burst(e.point, up, Math.min(40, 6 + e.chunks * 3), 2 + 6 * e.strength, 0.16, color);
+					this.debris.burst(e.point, up, Math.min(40, 6 + e.chunks * 3), 2 + 6 * e.strength, 0.16, color, 0, stuff);
 					this.debris.burst(
 						e.point,
 						up,
@@ -577,6 +585,8 @@ export class GameView {
 						2 + 4 * e.strength,
 						0.07,
 						color.multiplyScalar(1.15),
+						0,
+						stuff,
 					);
 				}
 			} else if (e.type === "wallCrack") {
@@ -590,7 +600,9 @@ export class GameView {
 						Math.round(5 + 22 * e.strength),
 						2 + 6 * e.strength,
 						0.13,
-						c.setHex(muted(0xa39f97)),
+						this.city ? this.city.colorAt(e.point, c) : c.setHex(muted(0xa39f97)),
+						0,
+						this.city?.stuffAt(e.point) ?? "concrete",
 					);
 			} else if (e.type === "propHit" && (e.broke || e.strength >= 0.5)) {
 				const kind = sim.props?.kind(e.prop);
@@ -599,23 +611,41 @@ export class GameView {
 				if (made === "soft") continue;
 				const n = Math.round((e.broke ? 14 : 4) + 8 * e.strength);
 				if (made === "wood")
-					this.debris.burst(e.point, up, n + 6, 3 + 4 * e.strength, 0.11, c.setHex(muted(0x9a6a3a)), 1);
+					this.debris.burst(e.point, up, n + 6, 3 + 4 * e.strength, 0.11, c.setHex(muted(0x9a6a3a)), 1, "wood");
 				else if (made === "concrete")
 					this.debris.burst(e.point, up, n, 3 + 4 * e.strength, 0.13, c.setHex(muted(0xa39f97)));
 				else {
 					// Metal: bits of trim and, off a car or van, glass.
-					this.debris.burst(e.point, up, Math.round(n * 0.6), 4 + 4 * e.strength, 0.09, c.setHex(muted(0x4a4f57)), 1);
+					this.debris.burst(
+						e.point,
+						up,
+						Math.round(n * 0.6),
+						4 + 4 * e.strength,
+						0.09,
+						c.setHex(muted(0x4a4f57)),
+						1,
+						"metal",
+					);
 					if (kind === "car" || kind === "van") {
 						// (Glass: pale blue in the comic look, a dull grey-green sliver in the gritty one.)
 						const glass = look().shading === "pbr" ? 0x7c8f92 : 0x9fd0e0;
-						this.debris.burst(e.point, up, n, 4 + 5 * e.strength, 0.05, c.setHex(glass), 1);
+						this.debris.burst(e.point, up, n, 4 + 5 * e.strength, 0.05, c.setHex(glass), 1, "glass");
 					}
 				}
 			} else if (e.type === "explosion") {
 				// (More of it from a bigger blast: a petrol pump's throws half as much again as a car's.)
 				const more = Math.min(1.6, e.radius / 5.5);
 				this.debris.burst(e.point, up, Math.round(40 * more), 6 + 5 * e.power, 0.12, c.setHex(muted(0x2a2826)));
-				this.debris.burst(e.point, up, Math.round(24 * more), 8 + 5 * e.power, 0.07, c.setHex(muted(0x5a5550)), 1);
+				this.debris.burst(
+					e.point,
+					up,
+					Math.round(24 * more),
+					8 + 5 * e.power,
+					0.07,
+					c.setHex(muted(0x5a5550)),
+					1,
+					"metal",
+				);
 			}
 		}
 	}
@@ -623,42 +653,22 @@ export class GameView {
 	/**
 	 * What a blow does to the ground under it, the more the hotter the fight
 	 * (see HEAT): dust driven out from round their feet, the ground lit in the
-	 * colour of whoever struck it, stones jumping, and under a heavy one the
-	 * paving cracked. A blow on a guard does less of it, and one in the air the
-	 * less the higher up it is.
+	 * colour of whoever struck it, and stones jumping. (What it breaks is
+	 * `dig`'s: see `groundImpacts`.) A blow on a guard does less of it, and one
+	 * in the air the less the higher up it is.
 	 */
 	private stir(events: readonly SimEvent[], sim: Sim): void {
 		const h = this.heat;
 		if (h <= 0) return;
 		for (const e of events) {
-			if (e.type === "dash" && e.point.y < 0.4 && this.terrain) {
-				// Pushing off into a dash: the ground gives under the foot.
-				const give = heatOver(h, HEAT.from.cracks);
-				if (give <= 0) continue;
-				this.breakGround(
-					e.point.x,
-					e.point.z,
-					0.4 + 0.2 * give,
-					0.015 + 0.03 * give,
-					0.25,
-					-5 * e.dirX,
-					-5 * e.dirZ,
-					0.25 * give,
-				);
-			}
 			if (e.type !== "hit" && e.type !== "block" && e.type !== "clash") continue;
-			if (e.type === "hit" && (NOT_BLOWS.has(e.move) || e.damage <= 0)) continue;
-			const who = e.type === "clash" ? null : e.victim;
+			const under = blowUnder(e, sim.fighters, this.stoodOn);
+			if (!under) continue;
+			const { who, stood, power } = under;
+			const at = { x: under.x, z: under.z };
 			const [a, b] = sim.fighters;
-			const at = who === null ? { x: (a.pos.x + b.pos.x) / 2, z: (a.pos.z + b.pos.z) / 2 } : sim.fighters[who].pos;
 			// The ground there: what they last stood on (the street's dug surface, or a floor upstairs).
-			const stood = this.stoodOn[who ?? 0] as number;
 			const ground = stood < 0.4 && this.terrain ? this.terrain.heightAt(at.x, at.z) : stood;
-			const up = who === null ? 0 : sim.fighters[who].pos.y - stood;
-			const near = 1 - Math.max(0, up) / HEAT.above;
-			if (near <= 0) continue;
-			const weight = e.type === "hit" ? showWeight(e.move, e.strength) : e.strength;
-			const power = (HEAT.least + (1 - HEAT.least) * weight) * (e.type === "block" ? HEAT.blocked : 1) * near;
 			const from = HEAT.from;
 			// The light first (between the two of them, or over where one lies): the dust catches it.
 			const light = this.flashes && this.blowLight ? heatOver(h, from.light) * power : 0;
@@ -676,10 +686,6 @@ export class GameView {
 			this.effects.stir({ x: at.x, y: ground, z: at.z }, heatOver(h, from.dust) * power, glow, tint, flared);
 			const stones = heatOver(h, from.stones) * power;
 			if (stones > 0 && stood < 0.4) this.ejecta.hop(at.x, at.z, 1.6, stones);
-			const cracks = heatOver(h, from.cracks) * power;
-			if (cracks > 0 && e.type !== "block" && weight >= HEAT.heavy && stood < 0.4 && this.terrain) {
-				this.breakGround(at.x, at.z, 0.5 + 0.6 * cracks, 0.02 + 0.06 * cracks, 0.3, 0, 0, 0.3 * cracks);
-			}
 		}
 	}
 
@@ -703,98 +709,50 @@ export class GameView {
 		const t = this.terrain;
 		if (!t) return;
 		t.crater(x, z, radius, depth, scorch);
-		// (The hole first: a slab heaved up out of its bed lies on the ground as it's now dug.)
+		// (Indoors, the floor breaks instead of the street: see floorImpacts.ts.)
+		if (this.floors.hit(x, 0, z, radius, power, vx, vz)) return;
+		// (The hole first: a slab heaved up out of its bed lies on the ground as it's now dug. And the stone it's dug
+		// into is cracked at least as much as by a small impact as hard.)
 		const ground = this.city?.ground;
-		const broke = ground ? ground.hit(x, z, radius, power, vx, vz) : [];
+		const broke = ground ? ground.hit(x, z, radius, power, vx, vz, power) : [];
 		this.ejecta.crater(x, z, radius, depth, vx, vz, power, ground?.kindAt(x, z) ?? null);
 		this.ejecta.stones(broke, x, z, power);
 	}
 
 	/**
-	 * The ground takes the fight's impacts: a crater under every stomp, slam,
-	 * hard landing, knockdown and blast, deeper and wider for a harder one.
-	 * (Only at street level: what lands on a roof breaks the roof.)
+	 * A small impact on the street at (x, z), `size` 0..1, by something going
+	 * (vx, vz): the stone it lands on cracked (a sett knocked loose), and chips
+	 * off it; no hole dug (see `PavingDamage.mark`). Nothing where the street
+	 * isn't laid stone by stone.
+	 */
+	private crack(x: number, z: number, size: number, vx: number, vz: number): void {
+		// (Indoors, the floor's cell instead: see floorImpacts.ts.)
+		if (this.floors.mark(x, 0, z, size, vx, vz)) return;
+		const ground = this.city?.ground;
+		if (!ground?.paving) return;
+		const broke = ground.mark(x, z, size, vx, vz);
+		this.ejecta.chips(x, z, size, vx, vz, ground.kindAt(x, z));
+		this.ejecta.stones(broke, x, z, 0.3 * size);
+	}
+
+	/**
+	 * The ground takes the fight's impacts (see `groundImpacts`): wherever one
+	 * raises dust off the street, a crater under every stomp, slam, hard
+	 * landing, knockdown and blast, deeper and wider for a harder one, and
+	 * under the smaller ones (a blow, a foot pushing off, a roll, a light
+	 * landing) the stone it lands on cracked. (Only at street level: what
+	 * lands on a roof breaks the roof.)
 	 */
 	private dig(events: readonly SimEvent[], sim: Sim): void {
 		this.dent(events);
-		const t = this.terrain;
-		if (!t) return;
-		const street = (p: Readonly<{ y: number }>) => p.y < 0.6;
-		// A hole dug, and what it throws out: by something going (vx, vz), as hard as `power`.
-		const dug = (
-			x: number,
-			z: number,
-			radius: number,
-			depth: number,
-			scorch: number,
-			vx: number,
-			vz: number,
-			power: number,
-		) => this.breakGround(x, z, radius, depth, scorch, vx, vz, power);
-		const going = (who: 0 | 1) => sim.fighters[who].vel;
-		// A strike from the ground on someone lying there (an elbow, a heel: see MoveDef.downed) presses them into
-		// the ground less than a body coming down on it does, and some land again and again in one place.
-		const pressed = events.some((e) => e.type === "hit" && floorStrike(e.move));
-		for (const e of events) {
-			if (e.type === "stompImpact" && street(e.point)) {
-				dug(e.point.x, e.point.z, e.radius * 0.5, 0.14 + 0.5 * e.power, 0.5 + 0.5 * e.power, 0, 0, 0.5 + 0.5 * e.power);
-			} else if (e.type === "clap" && e.point.y < 2.4) {
-				// The street in front of a thunderclap is scoured: shallow, and longer the harder it was; what's
-				// scoured out goes with the wave.
-				const v = 4 + 8 * e.power;
-				for (let k = 1; k <= Math.round(1 + 3 * e.power); k++) {
-					const out = 0.7 + k * 1.1;
-					const x = e.point.x + e.dirX * out;
-					const z = e.point.z + e.dirZ * out;
-					dug(x, z, 0.7 + 0.25 * k, 0.03 + 0.06 * e.power, 0.3, e.dirX * v, e.dirZ * v, 0.3 + 0.3 * e.power);
-				}
-			} else if (e.type === "slam" && street(e.point)) {
-				const less = pressed ? FLOOR_STRIKE_DIG : 1;
-				dug(
-					e.point.x,
-					e.point.z,
-					0.85 + 0.6 * e.strength,
-					(0.1 + 0.22 * e.strength) * less,
-					0.45,
-					0,
-					0,
-					(0.35 + 0.65 * e.strength) * less,
-				);
-			} else if (e.type === "land" && e.strength >= 0.25 && street(e.point)) {
-				const v = going(e.who);
-				dug(e.point.x, e.point.z, 0.45 + 0.55 * e.strength, 0.04 + 0.14 * e.strength, 0.3, v.x, v.z, e.strength * 0.8);
-			} else if (e.type === "hit" && (e.move === "throw" || e.move === "takedown")) {
-				// A grab's finish puts them into the ground: a takedown hardest.
-				const f = sim.fighters[e.victim];
-				const p = f.pos;
-				if (street(p)) {
-					const deep = 0.1 + 0.18 * e.strength;
-					dug(p.x, p.z, e.move === "takedown" ? 1.2 : 1, deep, 0.45, f.vel.x, f.vel.z, 0.4 + 0.6 * e.strength);
-				}
-			} else if (e.type === "hit" && e.move === "plummet") {
-				// Driven down out of the air: a wider, deeper hole than a takedown's, more so the further they fell,
-				// and what it throws goes on the way they were driven.
-				const f = sim.fighters[e.victim];
-				const p = f.pos;
-				if (street(p)) {
-					const hard = plummetHardness(e.strength);
-					const fwd = forwardOf(sim.fighters[e.attacker]);
-					const v = PLUMMET.along + 2 * hard;
-					dug(p.x, p.z, 1.2 + 0.4 * hard, 0.18 + 0.16 * hard, 0.5, fwd.x * v, fwd.z * v, 0.7 + 0.3 * hard);
-				}
-			} else if (e.type === "knockdown") {
-				const f = sim.fighters[e.who];
-				const p = f.pos;
-				// (Harder the faster they were going when they came down.)
-				if (street(p))
-					dug(p.x, p.z, 0.75, 0.07, 0.3, f.vel.x, f.vel.z, Math.min(0.7, 0.25 + Math.hypot(f.vel.x, f.vel.z) / 25));
-			} else if (e.type === "explosion" && street(e.point)) {
-				dug(e.point.x, e.point.z, e.radius * 0.42, 0.42, 1, 0, 0, 1);
-			} else if (e.type === "collapse" && e.landed && e.strength >= 0.25 && street(e.point)) {
-				// A section of wall or floor coming down on the street dents it.
-				dug(e.point.x, e.point.z, 0.7 + 0.9 * e.strength, 0.03 + 0.1 * e.strength, 0.3, 0, 0, 0.3 * e.strength);
-			}
+		this.floors.upstairs(events, sim.fighters, this.stoodOn, this.heat);
+		if (!this.terrain) return;
+		const impacts = groundImpacts(events, sim.fighters, this.stoodOn, this.heat, this.impacts);
+		for (const g of impacts) {
+			if (g.kind === "dig") this.breakGround(g.x, g.z, g.radius, g.depth, g.scorch, g.vx, g.vz, g.power);
+			else this.crack(g.x, g.z, g.size, g.vx, g.vz);
 		}
+		impacts.length = 0;
 	}
 
 	/**
@@ -846,7 +804,7 @@ export class GameView {
 			if (!last || Math.hypot(f.pos.x - last.x, f.pos.z - last.z) > 0.35) {
 				t.crater(f.pos.x, f.pos.z, 0.5, 0.045, 0.35);
 				// (A line of stones chipped, cracked and knocked loose along the way.)
-				this.city?.ground?.hit(f.pos.x, f.pos.z, 0.3, 0.22, f.vel.x, f.vel.z);
+				this.crack(f.pos.x, f.pos.z, GROUND_MARKS.slide, f.vel.x, f.vel.z);
 				this.scraped[f.index] = { x: f.pos.x, z: f.pos.z };
 				this.effects.scuff({ x: f.pos.x, y: t.heightAt(f.pos.x, f.pos.z), z: f.pos.z }, f.vel.x, f.vel.z);
 			}
@@ -872,9 +830,12 @@ export class GameView {
 				this.effects.rush(at, f.vel.x, f.vel.z, fighterHeight(f.def));
 				this.rushed[f.index] = { x: at.x, z: at.z };
 			} else if (last) {
-				// Stopped: what they had been coming at goes into the ground under them.
+				// Stopped: what they had been coming at goes into the ground under them, and the stone they stop on.
 				const fwd = forwardOf(f);
-				if (f.grounded) this.effects.scuff(at, fwd.x * 9, fwd.z * 9);
+				if (f.grounded) {
+					this.effects.scuff(at, fwd.x * 9, fwd.z * 9);
+					if (f.pos.y < 0.4) this.crack(at.x, at.z, GROUND_MARKS.stop, fwd.x * 9, fwd.z * 9);
+				}
 				this.rushed[f.index] = null;
 			}
 		}
@@ -908,7 +869,12 @@ export class GameView {
 			this.props = null;
 			const open = city?.open;
 			this.terrain = city
-				? new Terrain(open?.dug ?? city.halfSize, footprints(city.structures), open?.cell ?? TERRAIN.cell)
+				? new Terrain(
+						open?.dug ?? city.halfSize,
+						groundKeeps(city.structures),
+						open?.cell ?? TERRAIN.cell,
+						indoorGround(city.structures),
+					)
 				: null;
 			// (Out on the plain, what holds the fight in isn't there to be seen, or dented.)
 			this.walls =
@@ -920,25 +886,9 @@ export class GameView {
 					: null;
 			this.city = city && sim.destruction ? new CityView(city, sim.destruction, this.terrain, this.walls) : null;
 			if (this.city) {
-				// A window in brickwork broken: its glass, out of the wall away from the building, falling to the street.
-				const glass = new THREE.Color();
-				this.city.onGlass = (at, alongX, building) => {
-					const out = alongX ? Math.sign(at.z - building.z) || 1 : Math.sign(at.x - building.x) || 1;
-					const dir = { x: alongX ? 0 : out * 0.7, y: 0.1, z: alongX ? out * 0.7 : 0 };
-					glass.setHex(look().shading === "pbr" ? 0x7c8f92 : 0x9fd0e0);
-					this.debris.burst(at, dir, 12, 3.5, 0.06, glass, 1);
-				};
-				// A chunk gone to dust (see SMASH.rubble): its grit and a few chips fall where it was, the colour of
-				// its wall. (So a wall coming down leaves a spread of fine stuff about its rubble, as one does.)
-				const dust = new THREE.Color();
-				const still = { x: 0, y: 0, z: 0 };
-				this.city.onDust = (at, half) => {
-					// (By how much there was of it: a piece of wall, a metre square and half a metre thick, is half a cubic metre.)
-					const much = Math.min(1.6, (8 * half.x * half.y * half.z) / 0.5);
-					const color = this.city?.colorAt(at, dust) ?? dust.setHex(muted(0x9a968f));
-					this.debris.burst(at, still, Math.round(2 + 7 * much), 1.4, 0.12, color);
-					this.debris.burst(at, still, Math.round(2 + 6 * much), 1.1, 0.05, color.multiplyScalar(1.15));
-				};
+				// What breaks in the city throws its own bits, each in what it's made of: a chunk gone to dust, a
+				// window's glass, furniture knocked loose.
+				this.city.debris = this.debris;
 			}
 			this.arena = this.city ? this.city.group : buildArena(sim.arena);
 			this.setProps(sim);
@@ -948,6 +898,7 @@ export class GameView {
 
 		// (Every stone of the street back in its place: a new fight, or the city's first.)
 		this.city?.ground?.reset();
+		this.floors.bind(city, this.city?.ground?.paving ?? null, sim.destruction ?? null, this.terrain);
 
 		// Heroes are kept by name and colours (a suit, a named opponent), so a rematch (or the other side of the
 		// same pairing) reuses them.
@@ -1203,12 +1154,18 @@ export class GameView {
 		if (dt > 0) {
 			this.furrows(sim);
 			this.rushes(sim);
+			this.floors.update(sim);
 		}
 		for (const f of sim.fighters) if (f.grounded) this.stoodOn[f.index] = f.pos.y;
 		const terrain = this.terrain;
 		this.blood.step(dt, terrain ? (x, z) => terrain.heightAt(x, z) : undefined);
 		this.bloodView.update(terrain);
-		this.debris.update(dt, terrain ? (x, z) => terrain.heightAt(x, z) : undefined, terrain?.version ?? 0);
+		const floors = this.floors;
+		this.debris.update(
+			dt,
+			terrain ? (x, z, y) => floors.floorUnder(x, y, z) ?? terrain.heightAt(x, z) : undefined,
+			(terrain?.version ?? 0) + floors.version,
+		);
 		for (const [i, state] of sim.fighters.entries()) {
 			this.fighters[i]?.update(state, alpha, dt, still);
 		}
@@ -1492,21 +1449,4 @@ interface Place {
 function heroKey(def: Readonly<FighterDef>): string {
 	const l = def.look;
 	return `${def.name}:${l.primary}:${l.secondary}:${l.accent}:${l.cape?.color ?? ""}:${l.cape?.lining ?? ""}:${l.eyes ?? ""}`;
-}
-
-/** How much of a slam's crater a strike from the ground on someone lying there digs (see `floorStrike`). */
-export const FLOOR_STRIKE_DIG = 0.5;
-
-/** A strike on someone lying down from the ground beside or on top of them (not one dropped from the air). */
-export function floorStrike(move: string): boolean {
-	if (!(move in MOVES)) return false;
-	const m = MOVES[move as MoveId];
-	return m.downed === true && m.fall === undefined;
-}
-
-/** How hard a plummet hit the floor, 0 to 1, from its hit's strength (which grows with the fall: see `landThrow`). */
-export function plummetHardness(strength: number): number {
-	const least = strengthOf(PLUMMET.damage);
-	const most = strengthOf(PLUMMET.damage + PLUMMET.most);
-	return Math.min(1, Math.max(0, (strength - least) / Math.max(1e-6, most - least)));
 }

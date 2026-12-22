@@ -188,11 +188,23 @@ export class TerrainView {
 	 * An impact on the street (see `PavingDamage.hit`): the stones it reaches
 	 * broken, cracked, heaved or knocked out. Says which changed.
 	 */
-	hit(x: number, z: number, radius: number, power: number, vx = 0, vz = 0): Change[] {
+	hit(x: number, z: number, radius: number, power: number, vx = 0, vz = 0, under?: number): Change[] {
 		if (!this.paving) return [];
-		const changes = this.paving.hit(x, z, radius, power, vx, vz);
+		const changes = this.paving.hit(x, z, radius, power, vx, vz, under);
 		// (Bare earth shows where stones are gone: the ground's colours there are looked at again.)
 		if (changes.length > 0) this.terrain.touch(x, z, radius * 1.8);
+		return changes;
+	}
+
+	/**
+	 * A small impact on the street (see `PavingDamage.mark`), `size` 0..1:
+	 * the stone it lands on cracked or knocked loose, and no hole dug. Says
+	 * which stones changed stage.
+	 */
+	mark(x: number, z: number, size: number, vx = 0, vz = 0): Change[] {
+		if (!this.paving) return [];
+		const changes = this.paving.mark(x, z, size, vx, vz);
+		if (changes.length > 0) this.terrain.touch(x, z, 1);
 		return changes;
 	}
 

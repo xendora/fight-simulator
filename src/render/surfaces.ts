@@ -50,7 +50,16 @@ export type SurfaceKind =
 	| "leather"
 	| "plate"
 	| "wood"
-	| "granite";
+	| "granite"
+	| "weave"
+	| "rib"
+	| "scale"
+	| "grip"
+	| "denim"
+	| "knit"
+	| "wool"
+	| "skin"
+	| "hair";
 
 export const SURFACE_KINDS: readonly SurfaceKind[] = [
 	"asphalt",
@@ -65,6 +74,15 @@ export const SURFACE_KINDS: readonly SurfaceKind[] = [
 	"plate",
 	"wood",
 	"granite",
+	"weave",
+	"rib",
+	"scale",
+	"grip",
+	"denim",
+	"knit",
+	"wool",
+	"skin",
+	"hair",
 ];
 
 /** The side of a tile, in texels. */
@@ -178,6 +196,11 @@ function scratches(size: number, count: number, length: [number, number], width:
 		}
 	}
 	return out;
+}
+
+/** Noise along one way only, wrapping: `cells` lattice cells across the tile, as many values as `size`. */
+function strand(size: number, cells: number, rand: () => number): Float32Array {
+	return tiledNoise(size, cells, rand).slice(0, size);
 }
 
 const clamp01 = (v: number) => Math.max(0, Math.min(1, v));
@@ -393,6 +416,220 @@ export function bakeSurface(kind: SurfaceKind, size = TILE): SurfaceFields {
 				0.72 + 0.2 * (at(grain, i) - 0.5) - 0.45 * at(glint, i) + 0.2 * at(pits, i),
 				0.5 + 0.42 * at(pale, i) - 0.48 * at(dark, i) + 0.12 * (at(grain, i) - 0.5) + 0.08 * (at(hewn, i) - 0.5),
 			]);
+			break;
+		}
+		case "weave": {
+			// A technical suit fabric: a fine plain weave with a ripstop grid of heavier threads every sixth, the grid a
+			// little glossier (nylon), and the odd slub.
+			const threads = 96;
+			const slub = fractal(size, 12, 3, rand);
+			const fuzz = fractal(size, 128, 1, rand);
+			relief = 1.2;
+			fill((i) => {
+				const x = (i % size) / size;
+				const y = Math.floor(i / size) / size;
+				const wx = Math.abs(Math.sin(x * threads * Math.PI));
+				const wy = Math.abs(Math.sin(y * threads * Math.PI));
+				const over = (Math.floor(x * threads) + Math.floor(y * threads)) % 2 === 0;
+				const h = over ? wy : wx;
+				// (The grid: every sixth thread each way, doubled; none on the tile's edge.)
+				const gx = Math.max(0, 1 - Math.abs((((x * threads) / 6) % 1) - 0.5) * 12);
+				const gy = Math.max(0, 1 - Math.abs((((y * threads) / 6) % 1) - 0.5) * 12);
+				const grid = Math.max(gx, gy);
+				return [
+					0.42 + 0.3 * h + 0.1 * grid + 0.06 * (at(slub, i) - 0.5) + 0.04 * (at(fuzz, i) - 0.5),
+					0.78 + 0.22 * h,
+					0.78 + 0.12 * (at(fuzz, i) - 0.5) - 0.12 * grid,
+					0.5 + 0.06 * (h - 0.5) + 0.025 * grid + 0.1 * (at(slub, i) - 0.5),
+				];
+			});
+			break;
+		}
+		case "rib": {
+			// A ribbed stretch panel: ribs running up the tile (along a limb, laid by its texture coordinates), each a
+			// rounded cord with a fine knit on it.
+			const ribs = 32;
+			const knit = fractal(size, 128, 2, rand);
+			const slub = fractal(size, 8, 2, rand);
+			relief = 2.2;
+			fill((i) => {
+				const x = (i % size) / size;
+				const y = Math.floor(i / size) / size;
+				const cord = Math.abs(Math.sin(x * ribs * Math.PI));
+				const loops = Math.abs(Math.sin(y * 160 * Math.PI + x * ribs * Math.PI * 0.5));
+				const h = cord ** 0.6 * (0.85 + 0.15 * loops);
+				return [
+					0.25 + 0.6 * h + 0.06 * (at(knit, i) - 0.5),
+					0.55 + 0.45 * cord,
+					0.82 + 0.1 * (at(knit, i) - 0.5) - 0.12 * h,
+					0.5 + 0.12 * (h - 0.5) + 0.06 * (at(slub, i) - 0.5),
+				];
+			});
+			break;
+		}
+		case "scale": {
+			// Moulded armour: raised hexagonal cells with bevelled edges in a groove, each cell a touch domed and its own
+			// shade, scuffed. (The lattice is squashed a little up and down so a whole number of rows fits the tile.)
+			const cols = 8;
+			const rows = 10;
+			const shade = new Float32Array(cols * rows);
+			for (let k = 0; k < shade.length; k++) shade[k] = rand();
+			const scuffs = scratches(size, 60, [10, 40], 0, rand);
+			const grain = fractal(size, 64, 2, rand);
+			relief = 3;
+			fill((i) => {
+				const x = ((i % size) + 0.5) / size;
+				const y = (Math.floor(i / size) + 0.5) / size;
+				let d1 = 9;
+				let d2 = 9;
+				let near = 0;
+				const fy = y * rows;
+				const jy = Math.floor(fy);
+				for (let dj = -1; dj <= 1; dj++) {
+					const j = jy + dj;
+					const shift = (((j % rows) + rows) % rows) % 2 === 0 ? 0 : 0.5;
+					const fx = x * cols - shift;
+					const ix = Math.floor(fx);
+					for (let di = -1; di <= 1; di++) {
+						const k = ix + di;
+						const px = (k + 0.5 + shift) / cols;
+						const py = (j + 0.5) / rows;
+						// (Distances in the tile, cells about as wide as they're tall.)
+						const d = Math.hypot((x - px) * cols, ((y - py) * rows * 0.866 * cols) / rows / 0.866);
+						if (d < d1) {
+							d2 = d1;
+							d1 = d;
+							near = ((((j % rows) + rows) % rows) * cols + (((k % cols) + cols) % cols)) as number;
+						} else if (d < d2) d2 = d;
+					}
+				}
+				const edge = (d2 - d1) / 2;
+				const bevel = Math.min(1, edge / 0.09);
+				const dome = 1 - 0.25 * d1;
+				return [
+					0.15 + 0.6 * bevel * dome + 0.04 * (at(grain, i) - 0.5) - 0.12 * at(scuffs, i),
+					1 - 0.85 * (1 - Math.min(1, edge / 0.035)),
+					0.3 + 0.15 * at(grain, i) + 0.45 * at(scuffs, i) + 0.2 * (1 - bevel),
+					0.5 + 0.16 * ((shade[near] as number) - 0.5) + 0.1 * at(scuffs, i) - 0.15 * (1 - bevel),
+				];
+			});
+			break;
+		}
+		case "grip": {
+			// Rubberised grip: a knurl of raised diamonds (two sets of grooves crossing), matte, worn smoother on top.
+			const n = 28;
+			const grain = fractal(size, 96, 2, rand);
+			const wear = fractal(size, 5, 2, rand);
+			relief = 2.4;
+			fill((i) => {
+				const x = (i % size) / size;
+				const y = Math.floor(i / size) / size;
+				const a = Math.abs(Math.sin((x + y) * n * Math.PI));
+				const b = Math.abs(Math.sin((x - y) * n * Math.PI));
+				const h = Math.min(a, b) ** 0.5;
+				return [
+					0.2 + 0.65 * h + 0.06 * (at(grain, i) - 0.5),
+					0.45 + 0.55 * Math.min(1, h * 1.5),
+					0.85 + 0.1 * (at(grain, i) - 0.5) - 0.25 * h * at(wear, i),
+					0.5 + 0.06 * (at(wear, i) - 0.5) + 0.05 * h,
+				];
+			});
+			break;
+		}
+		case "denim": {
+			// A 3/1 twill: ridges of indigo warp running up across the tile, the white weft showing in the grooves
+			// between them, and slubs: threads thicker or paler for a stretch, down the warp.
+			const threads = 56;
+			const slub = strand(size, 48, rand);
+			const pale = strand(size, 20, rand);
+			const nap = fractal(size, 24, 2, rand);
+			relief = 1.4;
+			fill((i) => {
+				const x = (i % size) / size;
+				const y = Math.floor(i / size) / size;
+				const t = (x + y) * threads;
+				const f = t - Math.floor(t);
+				// (Over three, under one: high for most of the repeat, a narrow groove.)
+				const ridge = f < 0.75 ? Math.sin((f / 0.75) * Math.PI) : 0;
+				const sx = i % size;
+				return [
+					0.3 + 0.55 * ridge + 0.1 * ((slub[sx] as number) - 0.5),
+					0.7 + 0.3 * ridge,
+					0.8 + 0.12 * (at(nap, i) - 0.5),
+					0.5 - 0.2 * (ridge - 0.5) + 0.25 * ((pale[sx] as number) - 0.5) + 0.08 * (at(nap, i) - 0.5),
+				];
+			});
+			break;
+		}
+		case "knit": {
+			// Stockinette: columns of V-shaped stitches, two leaning legs each, and a little fuzz.
+			const cols = 18;
+			const rows = 24;
+			const fuzz = fractal(size, 64, 2, rand);
+			const yarn = fractal(size, 8, 2, rand);
+			relief = 1.8;
+			const leg = (fx: number, fy: number, cx: number, lean: number) => {
+				const dx = (fx - cx - (fy - 0.5) * lean) / 0.17;
+				const dy = (fy - 0.5) / 0.5;
+				return Math.max(0, 1 - dx * dx - dy * dy);
+			};
+			fill((i) => {
+				const x = ((i % size) / size) * cols;
+				const y = (Math.floor(i / size) / size) * rows;
+				const fx = x - Math.floor(x);
+				const fy = y - Math.floor(y);
+				const h = Math.max(leg(fx, fy, 0.3, 0.3), leg(fx, fy, 0.7, -0.3));
+				return [
+					0.2 + 0.65 * Math.sqrt(h) + 0.08 * (at(fuzz, i) - 0.5),
+					0.45 + 0.55 * Math.sqrt(h),
+					0.85 + 0.1 * (at(fuzz, i) - 0.5),
+					0.5 + 0.2 * (Math.sqrt(h) - 0.5) + 0.1 * (at(yarn, i) - 0.5),
+				];
+			});
+			break;
+		}
+		case "wool": {
+			// Felted wool cloth: a fine fuzz of fibres over soft lumps, and flecks of other colours (a tweed's).
+			const fibre = fractal(size, 96, 2, rand);
+			const lumps = fractal(size, 12, 3, rand);
+			const flecks = speckle(size, 900, [0.6, 1.4], rand);
+			const dark = speckle(size, 700, [0.6, 1.3], rand);
+			relief = 1.3;
+			fill((i) => [
+				0.5 + 0.35 * (at(fibre, i) - 0.5) + 0.25 * (at(lumps, i) - 0.5),
+				0.85 + 0.15 * at(fibre, i),
+				0.9 + 0.1 * (at(fibre, i) - 0.5),
+				0.5 + 0.12 * (at(lumps, i) - 0.5) + 0.25 * at(flecks, i) - 0.22 * at(dark, i),
+			]);
+			break;
+		}
+		case "skin": {
+			// Skin: fine pores, the finest lines, and blotches of a little more or less colour.
+			const pores = speckle(size, 1800, [0.5, 1.1], rand);
+			const fine = fractal(size, 64, 2, rand);
+			const blotch = fractal(size, 5, 3, rand);
+			relief = 1;
+			fill((i) => [
+				0.55 + 0.2 * (at(fine, i) - 0.5) - 0.4 * at(pores, i),
+				1 - 0.5 * at(pores, i),
+				0.45 + 0.3 * (at(fine, i) - 0.5) + 0.25 * at(pores, i),
+				0.5 + 0.28 * (at(blotch, i) - 0.5) + 0.05 * (at(fine, i) - 0.5),
+			]);
+			break;
+		}
+		case "hair": {
+			// Hair: strands down the tile (up and down it), each its own shade, wandering a little sideways; the
+			// strands catch the light, between them it's dull.
+			const fine = strand(size, 128, rand);
+			const coarse = strand(size, 32, rand);
+			const wander = fractal(size, 4, 2, rand);
+			relief = 2;
+			fill((i) => {
+				const x = i % size;
+				const sx = (((x + Math.round((at(wander, i) - 0.5) * 24)) % size) + size) % size;
+				const s = 0.6 * (fine[sx] as number) + 0.4 * (coarse[sx] as number);
+				return [0.15 + 0.75 * s, 0.55 + 0.45 * s, 0.75 - 0.5 * s, 0.5 + 0.45 * (s - 0.5)];
+			});
 			break;
 		}
 	}

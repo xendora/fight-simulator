@@ -45,6 +45,12 @@ export const EJECTA = {
 		setts: { count: [1, 7], size: [0.07, 0.12], long: [1.3, 1.8], flat: [0.7, 0.9], speed: [1, 4], carry: 0.25 },
 		out: { most: 24, speed: [1, 3.5], up: [1.8, 4.6] },
 	},
+	/**
+	 * A small impact that only cracks the paving (see `PavingDamage.mark`): a
+	 * few chips and grit off the stone it lands on, low and not far, by its
+	 * size (0..1). No hole, so nothing bigger.
+	 */
+	chips: { count: [2, 9], size: [0.008, 0.022], speed: [0.6, 2.4], carry: 0.3 },
 	/** Stones lying about jump when a blow shakes the ground, late in a fight (see HEAT): how many, how big, how fast they go up and out. */
 	hop: { count: [3, 14], size: [0.02, 0.07], up: [1.2, 4.2], out: 0.9 },
 } as const;
@@ -243,6 +249,18 @@ export class Ejecta {
 			t.color.multiplyScalar(pbr ? rnd(0.82, 1.06) : rnd(0.9, 1.08));
 			this.debris.fling(t);
 		}
+	}
+
+	/**
+	 * A small impact at (x, z) that cracks the stone it lands on and digs no
+	 * hole (see `PavingDamage.mark`), `size` 0..1, by something going
+	 * (vx, vz): chips and grit off it, the colour of what it's laid with.
+	 */
+	chips(x: number, z: number, size: number, vx: number, vz: number, ground: StoneKind | null): void {
+		const s = Math.max(0, Math.min(1, size));
+		this.tones(x, z, ground);
+		// (Within the stone it landed on, and leaving low: it's only chipped.)
+		this.kind(x, z, 0.12 + 0.12 * s, vx, vz, s, EJECTA.chips, 0.8, 1.5, 0.5, 0.9, this.surface, 0.6);
 	}
 
 	/** The ground shaken by a blow over it: stones and grit jump, all round (x, z) out to `radius`, by `power` (0 to 1). */

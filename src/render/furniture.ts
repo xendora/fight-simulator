@@ -1,6 +1,7 @@
 import * as THREE from "three/webgpu";
 import type { FittingKind } from "../content/city";
 import { look, muted } from "./look";
+import type { Stuff } from "./rubble";
 
 /**
  * What is in a building's rooms, to look at: a sofa, a bed, a table, shelves
@@ -151,10 +152,20 @@ function parts(kind: FittingKind): Part[] {
 	}
 }
 
-/** One box of a fitting: where it goes in the fitting's unit box (about the origin), and its colour. */
+/** One box of a fitting: where it goes in the fitting's unit box (about the origin), its colour, and what it's made of. */
 export interface FittingPart {
 	place: THREE.Matrix4;
 	color: THREE.Color;
+	made: Stuff;
+}
+
+/** What a box of a fitting is made of, by its colour: wood, cloth (a door's panels are painted wood), steel and brass, enamel. */
+function madeOf(kind: FittingKind, hex: number): Stuff {
+	if (hex === WOOD || hex === WOOD_DARK || hex === WOOD_PALE) return "wood";
+	if (hex === STEEL || hex === BRASS) return "metal";
+	if (kind === "door") return "wood";
+	if (kind === "fridge" || kind === "counter") return "paint";
+	return "cloth";
 }
 
 const made = new Map<FittingKind, readonly FittingPart[]>();
@@ -175,6 +186,7 @@ export function furnitureParts(kind: FittingKind): readonly FittingPart[] {
 				new THREE.Vector3(x1 - x0, y1 - y0, z1 - z0),
 			),
 			color: new THREE.Color(tone(hex)),
+			made: madeOf(kind, hex),
 		}));
 		made.set(kind, list);
 	}

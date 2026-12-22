@@ -1,31 +1,27 @@
-import {
-	abs,
-	float,
-	floor,
-	fract,
-	mix,
-	normalWorldGeometry,
-	positionWorld,
-	sin,
-	step,
-	uniform,
-	vec2,
-	vec3,
-} from "three/tsl";
 import * as THREE from "three/webgpu";
 import type { Terrain } from "../anim/terrain";
 import type { WallDents } from "../anim/wallDents";
-import { type ChunkDef, type ChunkKind, type CityDef, SMASH, type StructureDef } from "../content/city";
+import {
+	type BuildingUse,
+	type ChunkDef,
+	type ChunkKind,
+	type CityDef,
+	SMASH,
+	type StructureDef,
+} from "../content/city";
 import { type Destruction, FITTED, GONE, INTACT, LOOSE } from "../sim/destruction";
 import type { Rect } from "../sim/masonry";
 import type { Vec3 } from "../sim/vec";
+import type { Debris } from "./debris";
 import { FLOORS, facade, indoor, PLASTER, paletteOf, SLAB } from "./facade";
 import { fractured } from "./fracture";
 import { FITTING_TINTS, type FittingPart, fittingTint, furnitureParts, TINTED } from "./furniture";
 import { flatGround, surrounds } from "./ground";
 import { look } from "./look";
 import { plainBeyond, plainSkyline } from "./plain";
-import { applySurface } from "./surfaces";
+import { Dress, rubbleMaterial, type Stuff } from "./rubble";
+import { FAR_CITY } from "./sky";
+import { skyline } from "./skyline";
 import { TerrainView } from "./terrainView";
 import { WALL_RECESS, WallView } from "./wallView";
 
@@ -36,6 +32,41 @@ import { WALL_RECESS, WallView } from "./wallView";
  */
 const broken = () => (look().shading === "pbr" ? { darker: 0.75, dust: 0.32 } : { darker: 0.78, dust: 0 });
 const DUST = new THREE.Color(0x8d887d);
+
+/** What a building's walls are, broken open (see `rubble.ts`), by its palette; and what they shed as grit and chips. */
+const WALL_STUFF: Record<StructureDef["palette"], Stuff> = {
+	brick: "brick",
+	concrete: "concrete",
+	stucco: "render",
+	glass: "glass",
+};
+const WALL_BITS: Record<StructureDef["palette"], Stuff> = {
+	brick: "clay",
+	concrete: "concrete",
+	stucco: "render",
+	glass: "glass",
+};
+/** What's laid on a building's floors, by what it's for: boards, carpet, tiles, bare concrete. */
+const FINISH: Record<BuildingUse, Stuff> = { home: "wood", office: "cloth", shop: "tiles", store: "screed" };
+/** A glass front's panes, broken (gritty, comic). */
+const GLASS = [0x5f7779, 0x9fd0e0] as const;
+
+/**
+ * What a chunk is made of, broken open: the stuff of most of it, and of its
+ * face (the first of its pieces: the boards or tiles on a floor, the frame of
+ * a glass front); and how thick each is beside the chunk (a floor's finish is
+ * a thin layer on its screed; glass comes down as panes).
+ */
+function madeOf(def: ChunkDef, structure: StructureDef): { stuff: Stuff; skin: Stuff; thin: [number, number] } {
+	if (def.kind === "floor") return { stuff: "screed", skin: FINISH[structure.use], thin: [0.3, 1] };
+	if (def.kind === "partition") return { stuff: "render", skin: "render", thin: [1, 1] };
+	if (def.kind === "column" || def.kind === "roof" || def.kind === "trim") {
+		return { stuff: "concrete", skin: "concrete", thin: [1, 1] };
+	}
+	if (structure.palette === "glass") return { stuff: "glass", skin: "metal", thin: [0.6, 0.15] };
+	const wall = WALL_STUFF[structure.palette];
+	return { stuff: wall, skin: wall, thin: [1, 1] };
+}
 
 /** Roof and trim chunks are told apart a little, like slabs. (Walls aren't: their look runs across the chunks.) */
 const RAND_SHADE = [0.96, 1, 1.03, 0.98, 1.01];
@@ -49,6 +80,11 @@ interface Slot {
 	/** Its colour whole (an instance colour: windows are white, tinted by their material), and as a broken piece. */
 	color: THREE.Color;
 	broken: THREE.Color;
+	/** What it is broken open (see `madeOf`): most of it, its face (the first piece) and that face's colour, and how thick each. */
+	stuff: Stuff;
+	skin: Stuff;
+	skinColor: THREE.Color;
+	thin: [number, number];
 	/** 0 while untouched; once something next to it has broken away, a number its cracks are drawn from. */
 	scar: number;
 	/** It has lost what held it up and is about to come down: it hangs a little out of true. */
@@ -171,44 +207,6 @@ function enters(
 	return t0 <= 0 ? (inside ? 0 : 1) : t0;
 }
 
-/** (The tile's size and the range of roughness are written into the shader's code: the same for both, or they'd be two programs.) */
-const RUBBLE_TILE = 0.8;
-const RUBBLE_ROUGH: [number, number] = [0.62, 0.98];
-
-/**
- * What rubble and furniture are drawn in: plain boxes, each coloured by its
- * instance. In a physically based look, broken concrete for the rubble and
- * a smoother, finer grain for the furniture: the same nodes, with different
- * maps and numbers (uniforms), so still the one shader program between them.
- */
-function rubbleMaterials(): { rubble: THREE.Material; furniture: THREE.Material } {
-	if (look().shading !== "pbr") {
-		const rubble = new THREE.MeshStandardMaterial({ roughness: 0.95, metalness: 0, flatShading: true });
-		return { rubble, furniture: rubble };
-	}
-	const rubble = new THREE.MeshStandardNodeMaterial({ roughness: 0.95, metalness: 0, flatShading: true });
-	applySurface(rubble, "concrete", {
-		mapping: "world",
-		tile: RUBBLE_TILE,
-		relief: 1.6,
-		roughness: RUBBLE_ROUGH,
-		variation: 0.4,
-		cavity: 0.4,
-	});
-	const furniture = new THREE.MeshStandardNodeMaterial({ roughness: 0.95, metalness: 0, flatShading: true });
-	applySurface(furniture, "plaster", {
-		mapping: "world",
-		tile: RUBBLE_TILE,
-		relief: 0.35,
-		roughness: RUBBLE_ROUGH,
-		variation: 0.18,
-		cavity: 0.3,
-	});
-	return { rubble, furniture };
-}
-
-/** The skyline's windows (the gritty look): a grid on every face of its towers, and the share of them lit. */
-const SKYLINE = { cell: [1.5, 3.2] as const, lit: 0.06, glow: 0.55, warm: 0x7a5e40, cold: 0x50626a };
 
 /** Chunks this close to the line from the camera to a fighter are cut away (metres). */
 const CUT_RADIUS = 2.3;
@@ -248,9 +246,21 @@ export class CityView {
 	 * wall, or as the section it came down in lands. For the grit and chips of it.
 	 */
 	onDust: ((at: Readonly<Vec3>, half: Readonly<Vec3>) => void) | null = null;
+	/**
+	 * Where the bits off what breaks are thrown. Given it, the city throws its own, each in what it's made of
+	 * (a chunk gone to dust, a window's glass, furniture knocked loose), and `onDust` and `onGlass` aren't told.
+	 */
+	debris: Debris | null = null;
+	/** What each instance of the rubble's meshes, the loose bricks and the furniture is made of, and its colour (see `rubble.ts`). */
+	private readonly rubbleDress: Dress[] = [];
+	private readonly brickDress: Dress | null = null;
+	private readonly furnitureDress: Dress;
 	/** Chunks drawn last frame as part of a section on its way down (one gone the next has gone to dust as it landed). */
 	private falling = new Uint8Array(0);
 	private readonly dustAt = { x: 0, y: 0, z: 0 };
+	/** Which way bits go, and their colour (see `dust`, `glass`, `splinter`). */
+	private readonly spray = new THREE.Vector3();
+	private readonly bits = new THREE.Color();
 	/** A rubble piece's own shade. */
 	private readonly shade = new THREE.Color();
 	/** Loose bricks (none, without brickwork), each its own colour; and how many were drawn last frame. */
@@ -295,18 +305,17 @@ export class CityView {
 		this.buildGround(city);
 		this.buildSkyline(city);
 		const unit = new THREE.BoxGeometry(1, 1, 1);
-		// Furniture first: one mesh of plain boxes for all of it, in the rubble's material (so, its shader program).
-		const { rubble: rubbleMat, furniture: furnitureMat } = rubbleMaterials();
+		// Furniture first: one mesh of plain boxes for all of it, in the rubble's material (so, its shader program),
+		// each box what it's made of: wood, cloth, steel.
+		const rubbleMat = rubbleMaterial();
 		let boxes = 0;
 		for (const structure of city.structures) {
 			for (const c of structure.chunks) if (c.fitting) boxes += furnitureParts(c.fitting).length;
 		}
 		// (One more than there are: the first is never anything, so the mesh is always drawn, whatever is shut.)
-		this.furniture = new THREE.InstancedMesh(unit.toNonIndexed(), furnitureMat, boxes + 1);
-		for (let i = 0; i <= boxes; i++) {
-			this.furniture.setMatrixAt(i, this.hidden);
-			this.furniture.setColorAt(i, this.tint.setHex(0xffffff));
-		}
+		this.furniture = new THREE.InstancedMesh(unit.toNonIndexed(), rubbleMat, boxes + 1);
+		this.furnitureDress = new Dress(this.furniture);
+		for (let i = 0; i <= boxes; i++) this.furniture.setMatrixAt(i, this.hidden);
 		this.furniture.count = 1;
 		// (Indoors, under a roof: they take shadow but needn't cast it.)
 		this.furniture.receiveShadow = true;
@@ -314,6 +323,8 @@ export class CityView {
 		this.group.add(this.furniture);
 		let first = 0;
 		const { darker, dust } = broken();
+		const glassy = GLASS[look().shading === "pbr" ? 0 : 1];
+		const roofsPainted = look().shading === "pbr";
 		for (const structure of city.structures) {
 			const colors = paletteOf(structure.palette);
 			const look = facade(structure);
@@ -370,8 +381,9 @@ export class CityView {
 				const base = def.kind === "roof" ? colors.roof : def.kind === "trim" ? colors.trim : colors.wall;
 				const shade = RAND_SHADE[k % RAND_SHADE.length] as number;
 				// (A wall's or a window's look comes from its material, and its instance colour only ever darkens
-				// it; the roof and its trim are plain, in a colour of their own.)
-				const plain = def.kind === "roof" || def.kind === "trim";
+				// it; the roof and its trim are plain, in a colour of their own: but for the gritty look's, which
+				// its material paints too.)
+				const plain = (def.kind === "roof" || def.kind === "trim") && !roofsPainted;
 				const color = plain ? new THREE.Color(base).multiplyScalar(shade) : new THREE.Color(1, 1, 1);
 				// Broken open, a piece shows what it's made of: a little darker and duller than its face.
 				// (Indoors: the boards of a floor, the plaster of a wall between rooms, the concrete of a column.)
@@ -385,7 +397,19 @@ export class CityView {
 								: isWindow
 									? colors.wall
 									: base;
-				const broken = new THREE.Color(made).lerp(DUST, dust).multiplyScalar(darker * shade);
+				const what = madeOf(def, structure);
+				// (Glass isn't dusty: it's what catches the light among the rubble.)
+				const broken =
+					what.stuff === "glass"
+						? new THREE.Color(glassy).multiplyScalar(shade)
+						: new THREE.Color(made).lerp(DUST, dust).multiplyScalar(darker * shade);
+				// (Its face: a floor's boards or tiles, a glass front's frame.)
+				const skinColor =
+					def.kind === "floor"
+						? new THREE.Color(FLOORS[structure.use].a).lerp(DUST, dust * 0.5).multiplyScalar(darker * shade)
+						: what.skin === "metal"
+							? new THREE.Color(colors.trim).multiplyScalar(darker * shade)
+							: broken;
 				const flat = def.kind === "floor" || def.kind === "roof";
 				const slot: Slot = {
 					mesh,
@@ -393,6 +417,10 @@ export class CityView {
 					chunk: first + k,
 					color,
 					broken,
+					stuff: what.stuff,
+					skin: what.skin,
+					skinColor,
+					thin: what.thin,
 					scar: 0,
 					sag: false,
 					flat,
@@ -441,16 +469,13 @@ export class CityView {
 		this.brokeAt = new Float32Array(first);
 		// Rubble: the pieces of every loose chunk, whichever building it fell from, in a few shapes.
 		// (No two pieces of a chunk are the same shape, so no shape is ever needed more often than there are loose chunks.)
-		const white = new THREE.Color(1, 1, 1);
 		for (let shape = 0; shape <= SHAPES; shape++) {
 			const geometry = shape === WHOLE ? unit.toNonIndexed() : fractured(shape + 1);
 			// (Whole blocks: a wall with bricks out of it falls as a few.)
 			const room = Math.min(first, SMASH.maxLoose) + 1;
 			const mesh = new THREE.InstancedMesh(geometry, rubbleMat, shape === WHOLE ? room * 3 : room);
-			for (let i = 0; i < mesh.count; i++) {
-				mesh.setMatrixAt(i, this.hidden);
-				mesh.setColorAt(i, white);
-			}
+			this.rubbleDress.push(new Dress(mesh));
+			for (let i = 0; i < mesh.count; i++) mesh.setMatrixAt(i, this.hidden);
 			// (Always at least one drawn, of no size, so its shader is ready before anything breaks.)
 			mesh.count = 1;
 			mesh.castShadow = true;
@@ -459,15 +484,17 @@ export class CityView {
 			this.rubble.push(mesh);
 			this.group.add(mesh);
 		}
-		// Loose bricks: plain boxes in the rubble's material (so its shader program), each a shade of the wall's brick.
+		// Loose bricks: plain boxes in the rubble's material (so its shader program), each a shade of the wall's brick,
+		// fired clay with crusts of mortar on it.
 		if (destruction.brickCount > 0) {
 			const bricks = new THREE.InstancedMesh(unit.toNonIndexed(), rubbleMat, destruction.brickCount + 1);
+			this.brickDress = new Dress(bricks);
 			const brick = paletteOf("brick").wall;
 			for (let k = 0; k <= destruction.brickCount; k++) {
 				bricks.setMatrixAt(k, this.hidden);
 				const roll = steady(k * 29 + 7);
 				const shade = roll < 0.1 ? 0.72 : roll > 0.92 ? 1.18 : 0.88 + 0.22 * steady(k * 13 + 1);
-				bricks.setColorAt(k, this.tint.setHex(brick).multiplyScalar(shade));
+				this.brickDress.paint(k, this.tint.setHex(brick).multiplyScalar(shade));
 			}
 			bricks.count = 1;
 			bricks.castShadow = true;
@@ -549,7 +576,7 @@ export class CityView {
 				// A window broken: its glass thrown, out of the wall the way the wall looks.
 				slot.glassGone = true;
 				const def = d.def(slot.chunk);
-				this.onGlass?.(def.center, def.half.x > def.half.z, b.structure.center);
+				this.glass(def, b.structure.center);
 			}
 			const rects = d.state(slot.chunk) === INTACT ? d.parts(slot.chunk) : null;
 			if (rects === slot.rects) continue;
@@ -585,6 +612,7 @@ export class CityView {
 			this.m.compose(this.p, this.q, this.s.set(h.x * 2, h.y * 2, h.z * 2));
 			// (Each slot keeps its colour: a brick is the same brick wherever it lies.)
 			mesh.setMatrixAt(k, this.m);
+			this.brickDress?.set(k, "clay", h.x * 2, h.y * 2, h.z * 2);
 			n = k + 1;
 		}
 		for (let k = 0; k < Math.max(n, this.bricksDrawn); k++) {
@@ -695,8 +723,14 @@ export class CityView {
 		if (f.index >= 0) return;
 		f.index = this.furniture.count;
 		this.furniture.count += f.parts.length;
+		const h = f.def.half;
+		const along = (f.def.turn ?? 0) % 2 === 0;
 		for (const [k, part] of f.parts.entries()) {
-			this.furniture.setColorAt(f.index + k, this.tint.setHex(f.tint).multiply(part.color));
+			this.furnitureDress.paint(f.index + k, this.tint.setHex(f.tint).multiply(part.color));
+			// (What it's made of, at its size: the fitting's, times the part's share of it.)
+			this.s.setFromMatrixScale(part.place);
+			const sx = this.s.x * (along ? h.x : h.z) * 2;
+			this.furnitureDress.set(f.index + k, part.made, sx, this.s.y * h.y * 2, this.s.z * (along ? h.z : h.x) * 2);
 		}
 		if (this.furniture.instanceColor) this.furniture.instanceColor.needsUpdate = true;
 		this.stand(f);
@@ -744,6 +778,8 @@ export class CityView {
 			if (f.index < 0 || !(this.buildings[f.home] as BuildingMeshes).open) {
 				this.open(this.buildings[f.home] as BuildingMeshes);
 			}
+			// (Just now: bits of it fly.)
+			if (f.shown === 0) this.splinter(f);
 			if (state === GONE) {
 				if (f.shown === 2) continue;
 				this.put(f, this.hidden);
@@ -777,6 +813,79 @@ export class CityView {
 			}
 		}
 		return out.setHex(0x9a968f);
+	}
+
+	/** What a building at (or by) a point is made of, for the bits that fly off it (see `rubble.ts`). */
+	stuffAt(point: Readonly<Vec3>): Stuff {
+		for (const b of this.buildings) {
+			if (b.box.distanceToPoint(this.p.set(point.x, Math.min(point.y, b.box.max.y), point.z)) < 2.5) {
+				return WALL_BITS[b.structure.palette];
+			}
+		}
+		return "concrete";
+	}
+
+	/** A window broken (`def`, one of its chunks): its glass, out of the wall away from the building, to the street. */
+	private glass(def: ChunkDef, building: Readonly<{ x: number; z: number }>): void {
+		const at = def.center;
+		const alongX = def.half.x > def.half.z;
+		if (!this.debris) {
+			this.onGlass?.(at, alongX, building);
+			return;
+		}
+		const out = alongX ? Math.sign(at.z - building.z) || 1 : Math.sign(at.x - building.x) || 1;
+		this.spray.set(alongX ? 0 : out * 0.7, 0.1, alongX ? out * 0.7 : 0);
+		this.bits.setHex(look().shading === "pbr" ? 0x7c8f92 : 0x9fd0e0);
+		this.debris.burst(at, this.spray, 12, 3.5, 0.06, this.bits, 1, "glass");
+	}
+
+	/**
+	 * A chunk gone to dust (see SMASH.rubble): its grit and a few chips fall
+	 * where it was, in what it's made of (so a wall coming down leaves a spread
+	 * of fine stuff about its rubble, as one does), and a little of its face.
+	 */
+	private dust(slot: Slot, at: Readonly<Vec3>, half: Readonly<Vec3>): void {
+		if (!this.debris) {
+			this.onDust?.(at, half);
+			return;
+		}
+		// (By how much there was of it: a piece of wall, a metre square and half a metre thick, is half a cubic metre.)
+		const much = Math.min(1.6, (8 * half.x * half.y * half.z) / 0.5);
+		const still = this.spray.set(0, 0, 0);
+		// (Brick breaks into pieces of brick, not into bits of wall.)
+		const stuff = slot.stuff === "brick" ? "clay" : slot.stuff;
+		this.bits.copy(slot.broken);
+		this.debris.burst(at, still, Math.round(2 + 7 * much), 1.4, 0.12, this.bits, 0, stuff);
+		this.debris.burst(at, still, Math.round(2 + 6 * much), 1.1, 0.05, this.bits.multiplyScalar(1.15), 0, stuff);
+		if (slot.skin !== slot.stuff) {
+			this.bits.copy(slot.skinColor);
+			this.debris.burst(at, still, Math.round(1 + 4 * much), 1.2, 0.1, this.bits, 0, slot.skin);
+		}
+	}
+
+	/** A piece of furniture knocked loose or flattened: bits of what it's made of (splinters, scraps of cloth) fly off it. */
+	private splinter(f: Fitting): void {
+		if (!this.debris) return;
+		const h = f.def.half;
+		const much = Math.min(1.5, (8 * h.x * h.y * h.z) / 0.4);
+		const seen: Stuff[] = [];
+		for (const part of f.parts) {
+			if (seen.includes(part.made)) continue;
+			seen.push(part.made);
+			this.bits.setHex(f.tint).multiply(part.color);
+			const long = part.made === "wood" || part.made === "metal" ? 1 : 0;
+			this.debris.burst(
+				f.def.center,
+				this.spray.set(0, 0.3, 0),
+				Math.round(3 + 8 * much),
+				2.5,
+				0.08,
+				this.bits,
+				long,
+				part.made,
+			);
+			if (seen.length === 2) break;
+		}
 	}
 
 	/**
@@ -938,8 +1047,11 @@ export class CityView {
 					this.whole[slot.chunk] = 0;
 					this.brokeAt[slot.chunk] = this.clock;
 					this.scarRound(b, slot);
+					const def = d.def(slot.chunk);
+					// (A window: its glass thrown, as it goes. Laid in brick, it was thrown as the pane broke.)
+					if (def.kind === "window" && !slot.laid) this.glass(def, b.structure.center);
 					// (Gone to dust as it broke: its grit and chips, where it was.)
-					if (state === GONE) this.onDust?.(d.def(slot.chunk).center, d.def(slot.chunk).half);
+					if (state === GONE) this.dust(slot, def.center, def.half);
 				}
 				touched = true;
 				// Out of the wall it isn't a neat block any more: it's drawn as rubble (below), or not at all.
@@ -952,7 +1064,7 @@ export class CityView {
 						this.dustAt.x = d.now[o] as number;
 						this.dustAt.y = d.now[o + 1] as number;
 						this.dustAt.z = d.now[o + 2] as number;
-						this.onDust?.(this.dustAt, d.def(slot.chunk).half);
+						this.dust(slot, this.dustAt, d.def(slot.chunk).half);
 					}
 					continue;
 				}
@@ -988,7 +1100,9 @@ export class CityView {
 							.add(this.p);
 						this.m.compose(this.o, this.q, this.s.set(box.half.x * 2, box.half.y * 2, box.half.z * 2));
 						mesh.setMatrixAt(n, this.m);
-						mesh.setColorAt(n, slot.broken);
+						const dress = this.rubbleDress[WHOLE] as Dress;
+						dress.paint(n, slot.broken);
+						dress.set(n, slot.stuff, this.s.x, this.s.y, this.s.z);
 					}
 					continue;
 				}
@@ -1045,17 +1159,22 @@ export class CityView {
 			const scale = [0, 0, 0];
 			scale[a] = (a1 - a0) * (size[a] as number);
 			scale[b] = (b1 - b0) * (size[b] as number);
-			scale[thin] = size[thin] as number;
+			// (Its face, the first piece, may be thinner than the rest: a floor's boards. Glass is a pane.)
+			scale[thin] = (size[thin] as number) * slot.thin[j === 0 ? 0 : 1];
 			this.m.compose(this.pf, this.qf, this.s.set(scale[0] as number, scale[1] as number, scale[2] as number));
 			const shape = (slot.chunk + j) % SHAPES;
 			const mesh = this.rubble[shape] as THREE.InstancedMesh;
 			const n = this.loose[shape] as number;
 			this.loose[shape] = n + 1;
 			mesh.setMatrixAt(n, this.m);
-			// (Each piece a shade of its own, and some dustier than others: broken stone is never one even grey.)
-			this.shade.copy(slot.broken).multiplyScalar(0.8 + 0.4 * r(50 + j));
-			if (broken().dust > 0) this.shade.lerp(DUST, 0.35 * r(60 + j) ** 2);
-			mesh.setColorAt(n, this.shade);
+			// (Each piece a shade of its own, and some dustier than others: broken stone is never one even grey.
+			// Glass isn't dusty.)
+			const stuff = j === 0 ? slot.skin : slot.stuff;
+			this.shade.copy(j === 0 ? slot.skinColor : slot.broken).multiplyScalar(0.8 + 0.4 * r(50 + j));
+			if (broken().dust > 0 && stuff !== "glass") this.shade.lerp(DUST, 0.35 * r(60 + j) ** 2);
+			const dress = this.rubbleDress[shape] as Dress;
+			dress.paint(n, this.shade);
+			dress.set(n, stuff, this.s.x, this.s.y, this.s.z);
 		}
 	}
 
@@ -1128,108 +1247,19 @@ export class CityView {
 		for (const o of surrounds(city, this.walls ? WALL_RECESS / 2 : 0)) this.group.add(o);
 	}
 
-	/** Tall blocks out past the barriers, fading into the haze. */
+	/** The city beyond the barriers (see `skyline.ts`), and in the sky past it, a far city in the haze. */
 	private buildSkyline(city: CityDef): void {
 		if (city.open) {
 			this.group.add(plainSkyline());
 			return;
 		}
-		if (look().shading === "pbr") {
-			this.buildDarkSkyline(city);
-			return;
-		}
-		const geo = new THREE.BoxGeometry(1, 1, 1);
-		const mat = new THREE.MeshStandardMaterial({ color: 0x8b98a8, roughness: 0.9 });
-		const count = 64;
-		const mesh = new THREE.InstancedMesh(geo, mat, count);
-		let seed = 11;
-		const rand = () => {
-			seed = (seed * 16807) % 2147483647;
-			return seed / 2147483647;
-		};
-		const color = new THREE.Color();
-		for (let i = 0; i < count; i++) {
-			const angle = (i / count) * Math.PI * 2 + rand() * 0.05;
-			const r = city.halfSize + 14 + rand() * 40;
-			const w = 6 + rand() * 10;
-			const h = 14 + rand() * 50;
-			this.m.compose(
-				this.p.set(Math.cos(angle) * r, h / 2, Math.sin(angle) * r),
-				this.q.setFromAxisAngle(new THREE.Vector3(0, 1, 0), -angle),
-				this.s.set(w, h, 6 + rand() * 8),
-			);
-			mesh.setMatrixAt(i, this.m);
-			mesh.setColorAt(i, color.setHSL(0.58, 0.08, 0.45 + rand() * 0.2));
-		}
-		this.group.add(mesh);
-	}
-
-	/**
-	 * The skyline in the gritty look: dark towers in the haze, taller and more
-	 * varied (some stepped back toward the top), with a few windows lit. The
-	 * windows are worked out in the shader from where a point is on its face,
-	 * so it's one program and nothing painted.
-	 */
-	private buildDarkSkyline(city: CityDef): void {
-		const towers = 72;
-		const tops = 28;
-		const mat = new THREE.MeshStandardNodeMaterial({ roughness: 0.9, metalness: 0 });
-		const n = normalWorldGeometry;
-		const upright = float(1).sub(step(0.5, abs(n.y)));
-		// Along a face (whichever way it turns), and up it, in window cells.
-		const along = positionWorld.x.mul(n.z).sub(positionWorld.z.mul(n.x));
-		const cellSize = uniform(new THREE.Vector2(SKYLINE.cell[0], SKYLINE.cell[1]));
-		const at = vec2(along, positionWorld.y).div(cellSize);
-		const id = floor(at);
-		const inCell = fract(at);
-		const pane = step(0.3, inCell.x)
-			.mul(step(inCell.x, 0.7))
-			.mul(step(0.35, inCell.y))
-			.mul(step(inCell.y, 0.75))
-			.mul(upright)
-			.mul(step(4, positionWorld.y));
-		const roll = fract(
-			sin(id.x.mul(12.9898).add(id.y.mul(78.233)).add(n.x.mul(4.1)).add(n.z.mul(7.3))).mul(43758.5453),
-		);
-		const lit = step(float(1).sub(uniform(SKYLINE.lit)), roll).mul(pane);
-		const warmth = step(0.45, fract(roll.mul(97.31)));
-		const light = mix(uniform(new THREE.Color(SKYLINE.cold)), uniform(new THREE.Color(SKYLINE.warm)), warmth);
-		// (Unlit windows are a little darker and glossier than the wall round them.)
-		mat.colorNode = vec3(float(1).sub(pane.mul(0.3)));
-		mat.roughnessNode = mix(float(0.92), float(0.35), pane);
-		mat.emissiveNode = light.mul(lit).mul(uniform(SKYLINE.glow));
-		const mesh = new THREE.InstancedMesh(new THREE.BoxGeometry(1, 1, 1), mat, towers + tops);
-		let seed = 23;
-		const rand = () => {
-			seed = (seed * 16807) % 2147483647;
-			return seed / 2147483647;
-		};
-		const color = new THREE.Color();
-		const yAxis = new THREE.Vector3(0, 1, 0);
-		let k = 0;
-		const put = (x: number, y: number, z: number, angle: number, w: number, h: number, d: number) => {
-			this.m.compose(this.p.set(x, y, z), this.q.setFromAxisAngle(yAxis, angle), this.s.set(w, h, d));
-			mesh.setMatrixAt(k, this.m);
-			mesh.setColorAt(k, color.setHSL(0.5 + rand() * 0.08, 0.05 + rand() * 0.04, 0.1 + rand() * 0.07));
-			k++;
-		};
-		for (let i = 0; i < towers; i++) {
-			const angle = (i / towers) * Math.PI * 2 + rand() * 0.06;
-			// (Every third one further back, so the ring reads as a city rather than a fence.)
-			const r = city.halfSize + 14 + rand() * 30 + (i % 3 === 0 ? 22 : 0);
-			const w = 6 + rand() * 12;
-			const h = 18 + rand() * rand() * 70 + (i % 3 === 0 ? 14 : 0);
-			const d = 6 + rand() * 10;
-			const x = Math.cos(angle) * r;
-			const z = Math.sin(angle) * r;
-			put(x, h / 2, z, -angle, w, h, d);
-			if (k < towers + tops && i % 5 !== 1 && h > 34 && rand() > 0.35) {
-				// A narrower block stepped back on top.
-				const th = 6 + rand() * 18;
-				put(x, h + th / 2, z, -angle, w * (0.45 + rand() * 0.3), th, d * (0.5 + rand() * 0.3));
-			}
-		}
-		mesh.count = k;
-		this.group.add(mesh);
+		this.group.add(skyline(city));
+		// (The sky's far city stands round this city while it's the one in the scene; out on the plain, none.)
+		this.group.addEventListener("added", () => {
+			FAR_CITY.value = 1;
+		});
+		this.group.addEventListener("removed", () => {
+			FAR_CITY.value = 0;
+		});
 	}
 }
