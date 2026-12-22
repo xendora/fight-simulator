@@ -226,7 +226,7 @@ function drawn(
 	const tileBed = mix(screed, c(UNDER.adhesive), ridges.mul(0.45));
 	const joists = step(0.78, fract(at.y.div(0.4)));
 	const boardBed = mix(c(UNDER.void), c(UNDER.joist), joists.mul(0.8));
-	const underlay = mix(screed, c(UNDER.underlay), smoothstep(0.45, 0.6, grain));
+	const underlay = mix(screed, c(UNDER.underlay), smoothstep(0.58, 0.68, grain));
 	const hardcore = c(UNDER.hardcore).mul(grain.mul(0.5).add(0.7));
 	const under = tileBed.mul(tiles).add(boardBed.mul(boards)).add(underlay.mul(carpet)).add(hardcore.mul(slab));
 	// A crack: its edges chipped (raw wood, frayed backing), and open in the middle (dark; through carpet, the screed).
@@ -237,11 +237,13 @@ function drawn(
 	// (Carpet only tears once it's been rucked up: before that it's scuffed.)
 	const torn = float(1)
 		.sub(carpet)
-		.add(carpet.mul(step(0.0002, d.gap)));
+		.add(carpet.mul(step(0.0002, d.gap)).mul(0.6));
 	const crack = d.crack.mul(crackFar).mul(torn);
 	const open = smoothstep(0.5, 0.92, crack);
 	const chipped = smoothstep(0.12, 0.5, crack).mul(float(1).sub(open));
-	const edgeColour = mix(base.mul(1.3).min(1), mix(c(UNDER.wood), c(UNDER.fibre), carpet), boards.add(carpet));
+	// (Carpet's backing frays a little paler than its pile; split wood is raw and pale.)
+	const fray = mix(base, c(UNDER.fibre), 0.35);
+	const edgeColour = mix(base.mul(1.3).min(1), mix(c(UNDER.wood), fray, carpet), boards.add(carpet));
 	let colour: V3 = mix(base, edgeColour, chipped.mul(float(0.55).sub(carpet.mul(0.3))));
 	const opened = mix(colour.mul(0.18), under, carpet);
 	colour = mix(colour, opened, open);
@@ -386,10 +388,23 @@ export function upperFloorMarks(o: {
 				// (A smooth mottle, from waves: no texture can be sampled in here, where the slope of a coordinate isn't known.)
 				const x = o.here.x;
 				const z = o.here.y;
-				const grain = sin(x.mul(23.1).add(z.mul(7.3)))
-					.mul(sin(z.mul(19.7).sub(x.mul(5.1))))
+				// (Three sets of waves at angles and sizes that don't line up, so no pattern shows.)
+				const grain = sin(
+					x
+						.mul(13.1)
+						.add(z.mul(5.3))
+						.add(sin(z.mul(7.7)).mul(1.9)),
+				)
+					.mul(
+						sin(
+							z
+								.mul(11.7)
+								.sub(x.mul(4.1))
+								.add(sin(x.mul(9.3)).mul(1.7)),
+						),
+					)
 					.mul(0.3)
-					.add(sin(x.mul(61.3).add(z.mul(47.9))).mul(0.12))
+					.add(sin(x.mul(37.3).add(z.mul(29.9))).mul(0.1))
 					.add(0.5);
 				const look = drawn(
 					useWeights(o.use),
