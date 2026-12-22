@@ -237,7 +237,7 @@ export function piecesOf(kind: PropKind, h: Vec3, m: PropMaterials): Piece[] {
 		// cobra head with the lamp's glass underneath.
 		const base = 0.55;
 		add(
-			mapped(placed(new THREE.CylinderGeometry(0.105, 0.12, base, 16), [0, foot + base / 2, 0]), [
+			mapped(placed(new THREE.CylinderGeometry(0.105, 0.12, base, 12), [0, foot + base / 2, 0]), [
 				C.lampBase,
 				swatch("darkPaint"),
 				swatch("darkPaint"),
@@ -245,7 +245,10 @@ export function piecesOf(kind: PropKind, h: Vec3, m: PropMaterials): Piece[] {
 			m.metal,
 		);
 		add(
-			plain(placed(new THREE.CylinderGeometry(0.08, 0.105, 0.06, 16), [0, foot + base + 0.03, 0]), "darkPaint"),
+			plain(
+				placed(new THREE.CylinderGeometry(0.08, 0.105, 0.06, 12, 1, true), [0, foot + base + 0.03, 0]),
+				"darkPaint",
+			),
 			m.metal,
 		);
 		const lower = 2.6 - base - 0.06;
@@ -256,19 +259,22 @@ export function piecesOf(kind: PropKind, h: Vec3, m: PropMaterials): Piece[] {
 				swatch("darkPaint"),
 				0,
 				2.6,
-			)(placed(new THREE.CylinderGeometry(0.075, 0.08, lower, 14, 1, true), [0, y0 + lower / 2, 0]), -foot),
+			)(placed(new THREE.CylinderGeometry(0.075, 0.08, lower, 12, 1, true), [0, y0 + lower / 2, 0]), -foot),
 			m.metal,
 		);
 		const top = h.y - 0.3;
 		const upper = top - (y0 + lower);
 		add(
-			plain(placed(new THREE.CylinderGeometry(0.06, 0.075, upper, 12, 1, true), [0, top - upper / 2, 0]), "darkPaint"),
+			plain(placed(new THREE.CylinderGeometry(0.06, 0.075, upper, 10, 1, true), [0, top - upper / 2, 0]), "darkPaint"),
 			m.metal,
 		);
 		// A band where the two lengths of post are joined, and a cap.
-		add(plain(placed(new THREE.CylinderGeometry(0.085, 0.085, 0.08, 14), [0, y0 + lower, 0]), "darkPaint"), m.metal);
 		add(
-			plain(placed(new THREE.SphereGeometry(0.065, 12, 6, 0, Math.PI * 2, 0, Math.PI / 2), [0, top, 0]), "darkPaint"),
+			plain(placed(new THREE.CylinderGeometry(0.085, 0.085, 0.08, 12, 1, true), [0, y0 + lower, 0]), "darkPaint"),
+			m.metal,
+		);
+		add(
+			plain(placed(new THREE.SphereGeometry(0.065, 10, 3, 0, Math.PI * 2, 0, Math.PI / 2), [0, top, 0]), "darkPaint"),
 			m.metal,
 		);
 		const arm = new THREE.CubicBezierCurve3(
@@ -277,16 +283,16 @@ export function piecesOf(kind: PropKind, h: Vec3, m: PropMaterials): Piece[] {
 			new THREE.Vector3(0, h.y - 0.04, 0.45),
 			new THREE.Vector3(0, h.y - 0.13, 0.7),
 		);
-		add(plain(new THREE.TubeGeometry(arm, 16, 0.032, 8, false), "darkPaint"), m.metal);
+		add(plain(new THREE.TubeGeometry(arm, 10, 0.032, 6, false), "darkPaint"), m.metal);
 		const head = lampHead(h);
-		const hood = new THREE.SphereGeometry(0.2, 16, 6, 0, Math.PI * 2, 0, Math.PI / 2);
+		const hood = new THREE.SphereGeometry(0.2, 14, 4, 0, Math.PI * 2, 0, Math.PI / 2);
 		hood.scale(0.78, 0.42, 1.35);
 		add(plain(placed(hood, [head.x, head.y + 0.01, head.z]), "darkPaint"), m.metal);
-		const under = new THREE.CircleGeometry(0.2, 16).rotateX(Math.PI / 2);
+		const under = new THREE.CircleGeometry(0.2, 14).rotateX(Math.PI / 2);
 		under.scale(0.78, 1, 1.35);
 		add(plain(placed(under, [head.x, head.y + 0.01, head.z]), "black"), m.metal);
 		// The glass bowl, set up into the hood: lit, it's all that's bright.
-		const glass = new THREE.SphereGeometry(0.13, 16, 4, 0, Math.PI * 2, Math.PI / 2, Math.PI / 2);
+		const glass = new THREE.SphereGeometry(0.13, 14, 3, 0, Math.PI * 2, Math.PI / 2, Math.PI / 2);
 		glass.scale(1, 0.28, 1.75);
 		add(placed(glass, [head.x, head.y + 0.012, head.z]), m.lampHead, false, false);
 	} else if (kind === "barrier") {
@@ -296,7 +302,7 @@ export function piecesOf(kind: PropKind, h: Vec3, m: PropMaterials): Piece[] {
 		// under their hoods (the red lit).
 		const base = 0.3;
 		add(
-			mapped(placed(new THREE.CylinderGeometry(0.09, 0.115, base, 16), [0, foot + base / 2, 0]), [
+			mapped(placed(new THREE.CylinderGeometry(0.09, 0.115, base, 12), [0, foot + base / 2, 0]), [
 				C.lampBase,
 				swatch("darkPaint"),
 				swatch("darkPaint"),
@@ -310,17 +316,17 @@ export function piecesOf(kind: PropKind, h: Vec3, m: PropMaterials): Piece[] {
 				swatch("darkPaint"),
 				0,
 				2.6,
-			)(placed(new THREE.CylinderGeometry(0.07, 0.08, lower, 14, 1, true), [0, foot + base + lower / 2, 0]), -foot),
+			)(placed(new THREE.CylinderGeometry(0.07, 0.08, lower, 12, 1, true), [0, foot + base + lower / 2, 0]), -foot),
 			m.metal,
 		);
 		const top = h.y - 0.04;
 		const upper = top - (foot + 2.6);
 		add(
-			plain(placed(new THREE.CylinderGeometry(0.065, 0.07, upper, 12, 1, true), [0, top - upper / 2, 0]), "darkPaint"),
+			plain(placed(new THREE.CylinderGeometry(0.065, 0.07, upper, 10, 1, true), [0, top - upper / 2, 0]), "darkPaint"),
 			m.metal,
 		);
 		add(
-			plain(placed(new THREE.SphereGeometry(0.065, 12, 6, 0, Math.PI * 2, 0, Math.PI / 2), [0, top, 0]), "darkPaint"),
+			plain(placed(new THREE.SphereGeometry(0.065, 10, 3, 0, Math.PI * 2, 0, Math.PI / 2), [0, top, 0]), "darkPaint"),
 			m.metal,
 		);
 		const mid = h.y - 0.5;
@@ -341,9 +347,9 @@ export function piecesOf(kind: PropKind, h: Vec3, m: PropMaterials): Piece[] {
 			add(plain(placed(new THREE.BoxGeometry(0.08, 0.06, 0.06), [0, y, 0.07]), "darkPaint"), m.metal);
 		for (let k = 0; k < 3; k++) {
 			const y = mid + 0.29 - k * 0.29;
-			const visor = new THREE.CylinderGeometry(0.11, 0.11, 0.12, 14, 1, true, Math.PI / 2, Math.PI);
+			const visor = new THREE.CylinderGeometry(0.11, 0.11, 0.12, 8, 1, true, Math.PI / 2, Math.PI);
 			add(plain(placed(bothSides(lying(visor, "z"), 0.006), [0, y, 0.37]), "housing"), m.metal);
-			const lens = lying(new THREE.CylinderGeometry(0.088, 0.088, 0.016, 18), "z");
+			const lens = lying(new THREE.CylinderGeometry(0.088, 0.088, 0.016, 14), "z");
 			add(mapped(placed(lens, [0, y, 0.318]), part(C.lit, k * 0.25, 0.5, k * 0.25 + 0.25, 1)), m.lit, false, false);
 		}
 		// The crossing's button box, at hand height.
@@ -362,55 +368,56 @@ export function piecesOf(kind: PropKind, h: Vec3, m: PropMaterials): Piece[] {
 	} else if (kind === "bin") {
 		// A litter bin: a fluted green body on a black foot, a rim with its openings, a domed lid with a knob.
 		const black = swatch("black");
-		add(plain(placed(new THREE.CylinderGeometry(0.255, 0.265, 0.06, 24), [0, foot + 0.03, 0]), "black"), m.bin);
+		add(
+			plain(placed(new THREE.CylinderGeometry(0.255, 0.265, 0.06, 20, 1, true), [0, foot + 0.03, 0]), "black"),
+			m.bin,
+		);
 		const body = 0.7;
 		add(
-			mapped(placed(new THREE.CylinderGeometry(0.272, 0.25, body, 28, 1, true), [0, foot + 0.06 + body / 2, 0]), [
+			mapped(placed(new THREE.CylinderGeometry(0.272, 0.25, body, 20, 1, true), [0, foot + 0.06 + body / 2, 0]), [
 				C.binBody,
 			]),
 			m.bin,
 		);
 		const rim = foot + 0.06 + body;
 		add(
-			mapped(placed(new THREE.CylinderGeometry(0.29, 0.285, 0.12, 28), [0, rim + 0.06, 0]), [C.binRing, black, black]),
+			mapped(placed(new THREE.CylinderGeometry(0.29, 0.285, 0.12, 20, 1, true), [0, rim + 0.06, 0]), [
+				C.binRing,
+				black,
+				black,
+			]),
 			m.bin,
 		);
-		const lid = new THREE.SphereGeometry(0.29, 28, 6, 0, Math.PI * 2, 0, Math.PI / 2);
+		const lid = new THREE.SphereGeometry(0.29, 20, 4, 0, Math.PI * 2, 0, Math.PI / 2);
 		lid.scale(1, 0.24, 1);
 		add(mapped(placed(lid, [0, rim + 0.12, 0]), C.binLid), m.bin);
-		add(plain(placed(new THREE.CylinderGeometry(0.03, 0.045, 0.02, 12), [0, rim + 0.12 + 0.066, 0]), "black"), m.bin);
+		add(plain(placed(new THREE.CylinderGeometry(0.03, 0.045, 0.02, 8), [0, rim + 0.12 + 0.066, 0]), "black"), m.bin);
 	} else if (kind === "barrel") {
-		// A steel drum: its side dented, two rolling hoops and the rolled rims, the lid a little below the top
-		// rim, with its two bungs.
+		// A steel drum: its side dented, two rolling hoops and the rolled rim at the top (the one at its foot hardly
+		// shows), the lid a little below the rim, with its two bungs.
 		const r = h.x - 0.02;
 		const top = h.y - 0.025;
 		const tall = top - foot;
-		const side = new THREE.CylinderGeometry(r, r, tall, 32, 8);
+		const side = new THREE.CylinderGeometry(r, r, tall, 24, 6);
 		add(
 			dented(mapped(side, [C.drumSide, C.drumTop, swatch("drumRed")]), r, tall / 2).translate(0, foot + tall / 2, 0),
 			m.drum,
 		);
 		for (const [y, ring, tube] of [
 			[top + 0.01, r - 0.003, 0.014],
-			[foot + 0.014, r - 0.003, 0.014],
 			[h.y * 0.32, r + 0.002, 0.012],
 			[-h.y * 0.32, r + 0.002, 0.012],
 		] as const)
-			add(plain(placed(new THREE.TorusGeometry(ring, tube, 6, 32).rotateX(Math.PI / 2), [0, y, 0]), "drumRed"), m.drum);
+			add(plain(placed(new THREE.TorusGeometry(ring, tube, 3, 20).rotateX(Math.PI / 2), [0, y, 0]), "drumRed"), m.drum);
 		for (const [x, z, s] of [
 			[0.17, 0.05, 0.036],
 			[-0.18, -0.04, 0.022],
 		] as const)
-			add(
-				plain(placed(new THREE.CylinderGeometry(s, s, 0.014, 10), [x, top + 0.007, z]), "steel"),
-				m.drum,
-				true,
-				false,
-			);
+			add(plain(placed(new THREE.CylinderGeometry(s, s, 0.014, 8), [x, top + 0.007, z]), "steel"), m.drum, true, false);
 	} else if (kind === "hydrant") {
 		// A pillar hydrant: a flange bolted down, the barrel, a top flange, the bonnet and its five-sided nut,
 		// two hose outlets and the big pumper outlet, capped.
-		add(plain(placed(new THREE.CylinderGeometry(0.155, 0.17, 0.06, 18), [0, foot + 0.03, 0]), "hydrantRed"), m.hydrant);
+		add(plain(placed(new THREE.CylinderGeometry(0.155, 0.17, 0.06, 12), [0, foot + 0.03, 0]), "hydrantRed"), m.hydrant);
 		for (let k = 0; k < 6; k++) {
 			const a = (k / 6) * Math.PI * 2 + 0.3;
 			add(
@@ -430,17 +437,17 @@ export function piecesOf(kind: PropKind, h: Vec3, m: PropMaterials): Piece[] {
 		const barrel = 0.52;
 		add(
 			mapped(
-				placed(new THREE.CylinderGeometry(0.12, 0.13, barrel, 18, 1, true), [0, foot + 0.06 + barrel / 2, 0]),
+				placed(new THREE.CylinderGeometry(0.12, 0.13, barrel, 14, 1, true), [0, foot + 0.06 + barrel / 2, 0]),
 				C.hydrant,
 			),
 			m.hydrant,
 		);
 		const neck = foot + 0.06 + barrel;
 		add(
-			plain(placed(new THREE.CylinderGeometry(0.145, 0.145, 0.035, 18), [0, neck + 0.0175, 0]), "hydrantRed"),
+			plain(placed(new THREE.CylinderGeometry(0.145, 0.145, 0.035, 14), [0, neck + 0.0175, 0]), "hydrantRed"),
 			m.hydrant,
 		);
-		const bonnet = new THREE.SphereGeometry(0.13, 18, 6, 0, Math.PI * 2, 0, Math.PI / 2);
+		const bonnet = new THREE.SphereGeometry(0.13, 14, 4, 0, Math.PI * 2, 0, Math.PI / 2);
 		bonnet.scale(1, 0.85, 1);
 		add(mapped(placed(bonnet, [0, neck + 0.035, 0]), C.hydrantCap), m.hydrant);
 		add(
@@ -451,14 +458,14 @@ export function piecesOf(kind: PropKind, h: Vec3, m: PropMaterials): Piece[] {
 		for (const s of [-1, 1]) {
 			add(
 				plain(
-					placed(lying(new THREE.CylinderGeometry(0.045, 0.05, 0.08, 14), "x"), [s * 0.155, outlet, 0]),
+					placed(lying(new THREE.CylinderGeometry(0.045, 0.05, 0.08, 10, 1, true), "x"), [s * 0.155, outlet, 0]),
 					"hydrantRed",
 				),
 				m.hydrant,
 			);
 			add(
 				mapped(
-					placed(lying(new THREE.CylinderGeometry(0.052, 0.052, 0.025, 14), "x"), [s * 0.1925, outlet, 0]),
+					placed(lying(new THREE.CylinderGeometry(0.052, 0.052, 0.025, 10), "x"), [s * 0.1925, outlet, 0]),
 					C.hydrantCap,
 				),
 				m.hydrant,
@@ -466,14 +473,14 @@ export function piecesOf(kind: PropKind, h: Vec3, m: PropMaterials): Piece[] {
 		}
 		add(
 			plain(
-				placed(lying(new THREE.CylinderGeometry(0.062, 0.068, 0.07, 14), "z"), [0, outlet - 0.03, 0.14]),
+				placed(lying(new THREE.CylinderGeometry(0.062, 0.068, 0.07, 10, 1, true), "z"), [0, outlet - 0.03, 0.14]),
 				"hydrantRed",
 			),
 			m.hydrant,
 		);
 		add(
 			mapped(
-				placed(lying(new THREE.CylinderGeometry(0.07, 0.07, 0.025, 14), "z"), [0, outlet - 0.03, 0.1875]),
+				placed(lying(new THREE.CylinderGeometry(0.07, 0.07, 0.025, 10), "z"), [0, outlet - 0.03, 0.1875]),
 				C.hydrantCap,
 			),
 			m.hydrant,
@@ -544,14 +551,14 @@ function barrier(h: Vec3, m: PropMaterials, add: Add): void {
 		);
 	}
 	for (const s of [-1, 1]) {
-		const loop = new THREE.TorusGeometry(0.045, 0.012, 6, 10, Math.PI);
+		const loop = new THREE.TorusGeometry(0.045, 0.012, 3, 6, Math.PI);
 		loop.rotateY(Math.PI / 2);
 		add(plain(placed(loop, [s * end, 0.05, 0]), "steel"), m.concrete, true, false);
 		add(plain(placed(loop.clone(), [s * end, -0.2, 0]), "steel"), m.concrete, true, false);
 	}
 	// The lifting eyes on top.
 	for (const x of [-0.45, 0.45]) {
-		const eye = new THREE.TorusGeometry(0.035, 0.009, 6, 10, Math.PI);
+		const eye = new THREE.TorusGeometry(0.035, 0.009, 3, 6, Math.PI);
 		add(plain(placed(eye, [x, h.y - 0.005, 0]), "steel"), m.concrete, true, false);
 	}
 }
@@ -626,7 +633,7 @@ function pump(h: Vec3, m: PropMaterials, add: Add): void {
 		add(
 			plain(
 				placed(
-					lying(new THREE.CylinderGeometry(0.012, 0.012, 0.12, 8), "z"),
+					lying(new THREE.CylinderGeometry(0.012, 0.012, 0.12, 6, 1, true), "z"),
 					[s * 0.403, 0.03, 0.1],
 					new THREE.Euler(0.5, 0, 0),
 				),
@@ -644,7 +651,7 @@ function pump(h: Vec3, m: PropMaterials, add: Add): void {
 			new THREE.Vector3(s * 0.4, -0.3, -0.16),
 			new THREE.Vector3(s * 0.39, 0.15, -0.18),
 		]);
-		add(plain(new THREE.TubeGeometry(hose, 28, 0.016, 6, false), "hose"), m.cabinet);
+		add(plain(new THREE.TubeGeometry(hose, 16, 0.016, 5, false), "hose"), m.cabinet);
 	}
 }
 

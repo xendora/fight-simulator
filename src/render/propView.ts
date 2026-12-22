@@ -203,7 +203,8 @@ function merged(pieces: readonly Piece[]): Piece[] {
 	const ids = new Map<THREE.Material, number>();
 	for (const p of pieces) {
 		if (!ids.has(p.material)) ids.set(p.material, ids.size);
-		const key = `${ids.get(p.material)}:${p.shadow}:${p.ink}`;
+		// (Whether it's inked only splits a material in a look that inks: otherwise it's a draw for nothing.)
+		const key = `${ids.get(p.material)}:${p.shadow}:${p.ink && inked()}`;
 		const list = groups.get(key) ?? [];
 		list.push(p);
 		groups.set(key, list);
