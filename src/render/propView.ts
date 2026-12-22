@@ -6,59 +6,12 @@ import { PROP_SPECS, type PropKind } from "../content/props";
 import type { Props } from "../sim/props";
 import type { Vec3 } from "../sim/vec";
 import { CarModel, cutaway, fromMaterial, inThing } from "./carModel";
-import { look, muted } from "./look";
+import { look } from "./look";
 import { INK, inflated, inked } from "./outline";
+import { propAtlas } from "./propPaint";
+import { lampHead, type Piece, type PropMaterials, piecesOf } from "./propShapes";
 import { applySurface, surfaceNodes } from "./surfaces";
 import { LAMP, LAMPS_AT } from "./weather";
-
-/**
- * Planks for crates, drawn once. In the gritty look they're weathered
- * grey-brown and stand upright, as the wood's grain does.
- */
-function crateTexture(gritty: boolean): THREE.CanvasTexture {
-	const canvas = document.createElement("canvas");
-	canvas.width = 128;
-	canvas.height = 128;
-	const g = canvas.getContext("2d") as CanvasRenderingContext2D;
-	g.fillStyle = gritty ? "#8a8070" : "#b5874f";
-	g.fillRect(0, 0, 128, 128);
-	g.strokeStyle = gritty ? "#4a4238" : "#7a5530";
-	g.lineWidth = 3;
-	for (let k = 0; k <= 128; k += 32) {
-		g.beginPath();
-		if (gritty) {
-			g.moveTo(k, 0);
-			g.lineTo(k, 128);
-		} else {
-			g.moveTo(0, k);
-			g.lineTo(128, k);
-		}
-		g.stroke();
-	}
-	if (gritty) g.strokeStyle = "#6b6153";
-	g.lineWidth = 10;
-	g.strokeRect(5, 5, 118, 118);
-	g.beginPath();
-	g.moveTo(10, 10);
-	g.lineTo(118, 118);
-	g.stroke();
-	const tex = new THREE.CanvasTexture(canvas);
-	tex.colorSpace = THREE.SRGBColorSpace;
-	return tex;
-}
-
-/** A tiny texture of one colour (so a plain wooden thing shares the crates' shader, which reads a map). */
-function plainTexture(color: string): THREE.CanvasTexture {
-	const canvas = document.createElement("canvas");
-	canvas.width = 4;
-	canvas.height = 4;
-	const g = canvas.getContext("2d") as CanvasRenderingContext2D;
-	g.fillStyle = color;
-	g.fillRect(0, 0, 4, 4);
-	const tex = new THREE.CanvasTexture(canvas);
-	tex.colorSpace = THREE.SRGBColorSpace;
-	return tex;
-}
 
 type F = THREE.Node<"float">;
 
@@ -129,8 +82,9 @@ function weatheredWood(): Finish {
 		tile: 2,
 		relief: 0.45,
 		roughness: [0.72, 0.95],
-		variation: 0.3,
-		cavity: 0.55,
+		// (Gently: the boards' own grain and wear are painted on the sheet.)
+		variation: 0.15,
+		cavity: 0.45,
 	});
 	woodNodes = { color: vec4(materialColor.rgb.mul(wood.color), 1), roughness: wood.roughness, normal: wood.normal };
 	return woodNodes;
@@ -145,16 +99,70 @@ function finished<T extends THREE.MeshStandardNodeMaterial>(m: T, f: Finish): T 
 	return m;
 }
 
-/** Painted metal, weathered (see `paintedMetal`). */
+/** Painted metal, weathered (see `paintedMetal`), its colours from the sheet. */
 function painted(
-	color: number,
+	sheet: THREE.Texture,
 	roughness: number,
 	metalness: number,
 	weather: [rust: number, grime: number, climbs: number, faded: number],
 ): THREE.MeshStandardNodeMaterial {
-	const m = finished(new THREE.MeshStandardNodeMaterial({ color, roughness, metalness }), paintedMetal());
+	const m = finished(new THREE.MeshStandardNodeMaterial({ map: sheet, roughness, metalness }), paintedMetal());
 	m.userData.weather = new THREE.Vector4(...weather);
 	return m;
+}
+
+/**
+ * The street furniture's materials, in the look's own kind. Every one reads
+ * the one sheet (`propAtlas`) through its map, which is where a thing's
+ * colours and markings come from: so the painted ones differ only in their
+ * values, and are one shader between them.
+ */
+function streetMaterials(gritty: boolean, lampHead: THREE.Material): PropMaterials {
+	const sheet = propAtlas(gritty);
+	// Lit from inside: the signals' lenses and a pump's display, their glow the sheet's own colours.
+	const lit = new THREE.MeshStandardMaterial({
+		map: sheet,
+		emissive: 0xffffff,
+		emissiveMap: sheet,
+		emissiveIntensity: gritty ? 0.85 : 1,
+		roughness: 0.25,
+	});
+	if (!gritty) {
+		const plain = (roughness: number, metalness = 0) =>
+			new THREE.MeshStandardMaterial({ map: sheet, roughness, metalness });
+		return {
+			wood: plain(0.85),
+			concrete: plain(0.95),
+			metal: plain(0.5, 0.5),
+			bin: plain(0.6, 0.3),
+			drum: plain(0.5, 0.4),
+			hydrant: plain(0.5, 0.3),
+			cabinet: plain(0.4, 0.2),
+			lit,
+			lampHead,
+		};
+	}
+	// Worn by the street: weathered wood, cast concrete, and painted metal going to rust.
+	// (Each finish's nodes are shared, so every painted thing is one shader, and every wooden one another.)
+	const concrete = new THREE.MeshStandardNodeMaterial({ map: sheet, metalness: 0 });
+	applySurface(concrete, "concrete", {
+		mapping: "object",
+		tile: 1.6,
+		roughness: [0.78, 1],
+		variation: 0.3,
+		cavity: 0.4,
+	});
+	return {
+		wood: finished(new THREE.MeshStandardNodeMaterial({ map: sheet }), weatheredWood()),
+		concrete,
+		metal: painted(sheet, 0.6, 0.3, [0.2, 0.6, 0.7, 0.1]),
+		bin: painted(sheet, 0.55, 0.15, [0.1, 0.9, 0.6, 0.15]),
+		drum: painted(sheet, 0.5, 0.25, [0.3, 0.75, 0.45, 0.2]),
+		hydrant: painted(sheet, 0.45, 0.2, [0.25, 0.85, 0.35, 0.15]),
+		cabinet: painted(sheet, 0.35, 0.15, [0.04, 0.55, 0.3, 0.05]),
+		lit,
+		lampHead,
+	};
 }
 
 /** How bright a street lamp's head is by day. */
@@ -184,115 +192,6 @@ interface PropMesh {
 interface Batch {
 	matrices: THREE.InstancedBufferAttribute;
 	meshes: THREE.InstancedMesh[];
-}
-
-/** One piece of a prop: its shape where it sits in the prop, what it's made of, and whether it casts a shadow and is inked. */
-interface Piece {
-	geo: THREE.BufferGeometry;
-	material: THREE.Material;
-	shadow: boolean;
-	ink: boolean;
-}
-
-/** The materials props are made of (the look's own: see the constructor). */
-interface PropMaterials {
-	crate: THREE.Material;
-	concrete: THREE.Material;
-	metal: THREE.Material;
-	light: THREE.Material;
-	wood: THREE.Material;
-	binGreen: THREE.Material;
-	drumRed: THREE.Material;
-	hazard: THREE.Material;
-	hydrantRed: THREE.Material;
-	lamps: THREE.Material[];
-	lampHead: THREE.Material;
-}
-
-/** Where a street lamp's head is in the lamp (`h`: its half-size). */
-function lampHead(h: Vec3): THREE.Vector3 {
-	return new THREE.Vector3(0, h.y - 0.18, 0.82);
-}
-
-/** A shape set into a prop: moved to `at`, turned by `turn` first. */
-function placed(geo: THREE.BufferGeometry, at: [number, number, number], turn?: THREE.Euler): THREE.BufferGeometry {
-	if (turn) geo.applyMatrix4(new THREE.Matrix4().makeRotationFromEuler(turn));
-	geo.translate(at[0], at[1], at[2]);
-	return geo;
-}
-
-/** The pieces of a prop of this kind (`h`: its half-size), each where it sits in the prop. */
-function piecesOf(kind: PropKind, h: Vec3, m: PropMaterials): Piece[] {
-	const out: Piece[] = [];
-	// (Most pieces cast a shadow and are inked; the lit ones and the drum's bands are neither, or only cast one.)
-	const add = (geo: THREE.BufferGeometry, material: THREE.Material, shadow = true, ink = true) =>
-		out.push({ geo, material, shadow, ink });
-	if (kind === "lamp") {
-		add(new THREE.CylinderGeometry(0.06, 0.1, h.y * 2, 10), m.metal);
-		add(placed(new THREE.BoxGeometry(0.06, 0.06, 0.9), [0, h.y - 0.1, 0.42]), m.metal);
-		const head = lampHead(h);
-		add(placed(new THREE.BoxGeometry(0.28, 0.12, 0.4), [head.x, head.y, head.z]), m.lampHead);
-	} else if (kind === "barrier") {
-		// The sloped profile of a concrete road barrier.
-		const shape = new THREE.Shape();
-		shape.moveTo(-h.z, -h.y);
-		shape.lineTo(h.z, -h.y);
-		shape.lineTo(h.z * 0.55, -h.y * 0.45);
-		shape.lineTo(h.z * 0.32, h.y);
-		shape.lineTo(-h.z * 0.32, h.y);
-		shape.lineTo(-h.z * 0.55, -h.y * 0.45);
-		shape.closePath();
-		const geo = new THREE.ExtrudeGeometry(shape, { depth: h.x * 2, bevelEnabled: false });
-		geo.translate(0, 0, -h.x);
-		geo.rotateY(Math.PI / 2);
-		add(geo, m.concrete);
-	} else if (kind === "light") {
-		// A traffic light: a post with its three lamps facing the street.
-		add(new THREE.CylinderGeometry(0.07, 0.11, h.y * 2, 10), m.metal);
-		add(placed(new THREE.BoxGeometry(0.34, 0.95, 0.26), [0, h.y - 0.5, 0.2]), m.metal);
-		for (const [k, lamp] of m.lamps.entries())
-			add(placed(new THREE.SphereGeometry(0.09, 10, 8), [0, h.y - 0.22 - k * 0.28, 0.34]), lamp, false, false);
-	} else if (kind === "bin") {
-		// (A shade short of the rim's top, so the two tops don't fight.)
-		add(placed(new THREE.CylinderGeometry(h.x, h.x * 0.85, h.y * 2 - 0.02, 12), [0, -0.01, 0]), m.binGreen);
-		add(placed(new THREE.CylinderGeometry(h.x * 1.08, h.x * 1.08, 0.08, 12), [0, h.y - 0.04, 0]), m.metal);
-	} else if (kind === "barrel") {
-		add(new THREE.CylinderGeometry(h.x, h.x, h.y * 2, 14), m.drumRed);
-		for (const y of [-0.5, 0.5])
-			add(placed(new THREE.CylinderGeometry(h.x * 1.04, h.x * 1.04, 0.1, 14), [0, y * h.y, 0]), m.hazard, true, false);
-	} else if (kind === "hydrant") {
-		add(placed(new THREE.CylinderGeometry(0.13, 0.17, h.y * 1.6, 10), [0, -h.y * 0.2, 0]), m.hydrantRed);
-		add(placed(new THREE.SphereGeometry(0.15, 10, 8), [0, h.y * 0.62, 0]), m.hydrantRed);
-		add(
-			placed(new THREE.CylinderGeometry(0.06, 0.06, 0.42, 8), [0, h.y * 0.15, 0], new THREE.Euler(0, 0, Math.PI / 2)),
-			m.metal,
-		);
-	} else if (kind === "pump") {
-		// A petrol pump: a red cabinet on a concrete plinth, a lit display on each face, a band of hazard
-		// yellow, a hose holstered on each side, and a cap on top. (In the materials the street has already.)
-		const plinth = 0.14;
-		add(placed(new THREE.BoxGeometry(h.x * 2, plinth, h.z * 2), [0, -h.y + plinth / 2, 0]), m.concrete);
-		const body = h.y * 2 - plinth - 0.16;
-		add(placed(new THREE.BoxGeometry(h.x * 1.8, body, h.z * 1.7), [0, -h.y + plinth + body / 2, 0]), m.drumRed);
-		add(placed(new THREE.BoxGeometry(h.x * 1.84, 0.12, h.z * 1.74), [0, -h.y + plinth + body * 0.32, 0]), m.hazard);
-		add(placed(new THREE.BoxGeometry(h.x * 2, 0.16, h.z * 2), [0, h.y - 0.08, 0]), m.metal);
-		for (const side of [-1, 1]) {
-			const screen = new THREE.BoxGeometry(h.x * 1.1, 0.3, 0.02);
-			add(placed(screen, [0, h.y * 0.42, side * (h.z * 0.85 + 0.01)]), m.light, false, false);
-			// The nozzle in its holster, and the hose hanging from it in a loop.
-			add(placed(new THREE.BoxGeometry(0.06, 0.2, 0.08), [side * h.x * 0.92, h.y * 0.1, 0]), m.metal);
-			const hose = new THREE.TorusGeometry(0.2, 0.025, 6, 14, Math.PI);
-			add(placed(hose, [side * h.x * 0.92, -h.y * 0.12, 0], new THREE.Euler(0, Math.PI / 2, Math.PI)), m.metal);
-		}
-	} else if (kind === "bench") {
-		add(placed(new THREE.BoxGeometry(h.x * 2, 0.08, h.z * 1.7), [0, 0.02, 0]), m.wood);
-		add(placed(new THREE.BoxGeometry(h.x * 2, 0.36, 0.07), [0, h.y - 0.2, -h.z + 0.04]), m.wood);
-		for (const x of [-0.7, 0.7])
-			add(placed(new THREE.BoxGeometry(0.08, h.y, h.z * 1.6), [x * h.x, -h.y / 2, 0]), m.metal);
-	} else {
-		add(new THREE.BoxGeometry(h.x * 2, h.y * 2, h.z * 2), m.crate);
-	}
-	return out;
 }
 
 /**
@@ -347,23 +246,7 @@ export class PropView {
 	constructor(private props: Props) {
 		this.group.name = "props";
 		const gritty = look().shading === "pbr";
-		let crate: THREE.Material = new THREE.MeshStandardMaterial({ map: crateTexture(false), roughness: 0.85 });
-		let concrete: THREE.Material = new THREE.MeshStandardMaterial({ color: 0xb9b5ac, roughness: 0.95 });
-		let metal: THREE.Material = new THREE.MeshStandardMaterial({ color: 0x3b4048, roughness: 0.5, metalness: 0.6 });
 		const tyre = cutaway(new THREE.MeshStandardNodeMaterial({ color: 0x18181a, roughness: 0.9 }));
-		const light = new THREE.MeshStandardMaterial({ color: 0xfff4c2, emissive: 0xffe9a0, emissiveIntensity: 1.2 });
-		let wood: THREE.Material = new THREE.MeshStandardMaterial({ color: 0x8a5a33, roughness: 0.8 });
-		let binGreen: THREE.Material = new THREE.MeshStandardMaterial({ color: 0x2f5d43, roughness: 0.6, metalness: 0.3 });
-		let drumRed: THREE.Material = new THREE.MeshStandardMaterial({ color: 0xc23a2b, roughness: 0.5, metalness: 0.4 });
-		let hazard: THREE.Material = new THREE.MeshStandardMaterial({ color: 0xf2c21a, roughness: 0.6 });
-		let hydrantRed: THREE.Material = new THREE.MeshStandardMaterial({
-			color: 0xd0342c,
-			roughness: 0.5,
-			metalness: 0.3,
-		});
-		let lamps = [0xff3b30, 0xffb02e, 0x34c759].map(
-			(c) => new THREE.MeshStandardMaterial({ color: c, emissive: c, emissiveIntensity: 0.9 }),
-		);
 		const water = new THREE.MeshBasicMaterial({
 			color: gritty ? 0x93a6ad : 0xcfeaff,
 			transparent: true,
@@ -372,45 +255,10 @@ export class PropView {
 			side: THREE.DoubleSide,
 		});
 		if (gritty) {
-			// Worn by the street: weathered wood, cast concrete, rubber, and painted metal going to rust.
-			// (Each finish's nodes are shared, so every painted thing is one shader, and every wooden one another.)
-			crate = finished(new THREE.MeshStandardNodeMaterial({ map: crateTexture(true) }), weatheredWood());
-			wood = finished(new THREE.MeshStandardNodeMaterial({ map: plainTexture("#6e6356") }), weatheredWood());
-			concrete = new THREE.MeshStandardNodeMaterial({ color: muted(0xb9b5ac, 1.2), metalness: 0 });
-			applySurface(concrete as THREE.MeshStandardNodeMaterial, "concrete", {
-				mapping: "object",
-				tile: 1.6,
-				roughness: [0.78, 1],
-				variation: 0.4,
-				cavity: 0.55,
-			});
 			applySurface(tyre, "rubber", { mapping: "local", tile: 0.5, roughness: [0.72, 0.95], variation: 0.25 });
 			tyre.color.setHex(0x161616);
-			metal = painted(0x2b2e31, 0.65, 0.25, [0.22, 0.6, 0.7, 0.15]);
-			binGreen = painted(0x3d5444, 0.62, 0.15, [0.12, 0.95, 0.6, 0.3]);
-			drumRed = painted(0x7e3326, 0.55, 0.2, [0.45, 0.75, 0.45, 0.4]);
-			hazard = painted(0x6f5f33, 0.65, 0.1, [0.3, 0.85, 0.45, 0.4]);
-			hydrantRed = painted(0x83302a, 0.5, 0.2, [0.35, 0.85, 0.35, 0.3]);
-			// The signals still glow into the bloom, the red the dimmest.
-			lamps = [
-				[0xd8382c, 0.6],
-				[0xe0a032, 0.75],
-				[0x3fae5e, 0.75],
-			].map(([c, k]) => new THREE.MeshStandardMaterial({ color: c, emissive: c, emissiveIntensity: k }));
 		}
-		const materials: PropMaterials = {
-			crate,
-			concrete,
-			metal,
-			light,
-			wood,
-			binGreen,
-			drumRed,
-			hazard,
-			hydrantRed,
-			lamps,
-			lampHead: this.lampHead,
-		};
+		const materials = streetMaterials(gritty, this.lampHead);
 		// How many of each kind there are (each kind is drawn together).
 		const counts = new Map<PropKind, number>();
 		for (let i = 0; i < props.count; i++) {
