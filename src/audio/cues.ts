@@ -2,16 +2,21 @@ import type { Sim } from "../sim/sim";
 
 /**
  * What the player needs to know and can't look away to see, heard: a power back, the super hurl there to use, the
- * clock's last seconds, standing dazed, a parry that caught nothing, and their own heart when there's little left of
- * them. Only for whoever is playing (player 1); the other's are theirs to notice.
+ * clock's last seconds, standing dazed, a parry that caught nothing, a press that came to nothing (see the `refused`
+ * event), and their own heart when there's little left of them. Only for whoever is playing (player 1); the other's
+ * are theirs to notice.
  */
-export type Cue = "tear" | "clap" | "super" | "tick" | "last" | "dazed" | "missed" | "heart";
+export type Cue = "tear" | "clap" | "super" | "tick" | "last" | "dazed" | "missed" | "refused" | "heart";
 
 export const CUES = {
 	/** There are never two within this long (s): any more, and it's a noise of its own over the fight. */
 	apart: 0.5,
-	/** One that comes too soon after another waits its turn for so long, and is then let go (s). */
+	/**
+	 * One that comes too soon after another waits its turn for so long, and is then let go (s). The answer to a press
+	 * hardly waits: any later, and it would seem to be for another.
+	 */
 	waits: 1.2,
+	answers: 0.3,
 	/** The clock is heard over its last so many seconds, higher over the last few. */
 	clock: 10,
 	last: 3,
@@ -21,7 +26,7 @@ export const CUES = {
 } as const;
 
 /** Of those waiting, which goes first. */
-const FIRST: readonly Cue[] = ["dazed", "super", "tear", "clap", "missed"];
+const FIRST: readonly Cue[] = ["refused", "dazed", "super", "tear", "clap", "missed"];
 
 /** A plain state machine: shown the fight every frame, it says what's to be heard, if anything. */
 export class Cues {
@@ -34,6 +39,11 @@ export class Cues {
 	private was: Partial<Record<Cue, boolean>> = {};
 	/** Asked for and not heard yet: how much longer each will wait. */
 	private readonly waiting = new Map<Cue, number>();
+
+	/** Something they pressed for came to nothing. */
+	refuse(): void {
+		this.waiting.set("refused", CUES.answers);
+	}
 
 	/** The fight as it is now (null: nobody's playing one), and what's left of its clock (whole seconds, null: none). */
 	frame(sim: Sim | null, dt: number, timeLeft: number | null): Cue | null {

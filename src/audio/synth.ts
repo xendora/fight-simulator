@@ -792,6 +792,16 @@ export class Synth {
 				this.tone(to, "triangle", 260, 170, 0.18, 0.045, 0, 0.001);
 				this.burst(to, "lowpass", 900, 0.3, 0.025);
 				break;
+			// A press that came to nothing: two dull knocks, the second lower. No.
+			case "refused":
+				for (const [f, delay] of [
+					[330, 0],
+					[247, 0.075],
+				] as const) {
+					this.tone(to, "triangle", f, f * 0.84, 0.17, 0.055, delay, 0.001);
+					this.burst(to, "lowpass", 800, 0.2, 0.02, { delay });
+				}
+				break;
 			case "heart":
 				this.pulse(CENTRE, 0.5);
 				// (Where a laptop's own speakers can play it.)

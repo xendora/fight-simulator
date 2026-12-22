@@ -256,6 +256,32 @@ describe("what the player's told by ear", () => {
 			if (i > 0) expect(g.at - (got[i - 1]?.at ?? 0)).toBeGreaterThanOrEqual(CUES.apart - 1e-6);
 	});
 
+	it("a press that comes to nothing, at once or not at all", () => {
+		const { me, cues, got, run, names } = stage();
+		run(1);
+		cues.refuse();
+		run(1 / 60);
+		expect(names()).toEqual(["refused"]);
+		run(2);
+		// Pressed again and again, it's no more often than any other two; and one that would be late isn't heard.
+		for (let i = 0; i < 12; i++) {
+			cues.refuse();
+			run(0.1);
+		}
+		run(3);
+		const at = got.map((g) => g.at);
+		for (const [i, t] of at.entries())
+			if (i > 0) expect(t - (at[i - 1] ?? 0)).toBeGreaterThanOrEqual(CUES.apart - 1e-6);
+		expect(new Set(names())).toEqual(new Set(["refused"]));
+		expect(got.length).toBeGreaterThanOrEqual(3);
+		const before = got.length;
+		me.action = { kind: "stunned" };
+		run(1 / 60);
+		cues.refuse();
+		run(3);
+		expect(names().slice(before)).toEqual(["dazed"]);
+	});
+
 	it("the clock's last ten seconds, a tick each, higher over the last three", () => {
 		const { me, run, names, got } = stage();
 		me.hp = 100;

@@ -30,6 +30,7 @@ import type { Sim } from "./sim/sim";
 import { showFatal } from "./ui/fatal";
 import { Hud } from "./ui/hud";
 import { ImpactFrame } from "./ui/impactFrame";
+import { KeyStrip } from "./ui/keyStrip";
 import { Menu } from "./ui/menu";
 import { MovieFrame, movieCard } from "./ui/movieFrame";
 import { ProgressHud } from "./ui/progressHud";
@@ -277,7 +278,8 @@ export async function startGame(progress: (done: number, doing: string) => void)
 		day && /^\d{4}-\d{2}-\d{2}$/.test(day) ? () => new Date(`${day}T12:00:00Z`) : undefined,
 	);
 	menu.meet(keeper);
-	const progressHud = new ProgressHud(element("hud"), app, keeper);
+	const progressHud = new ProgressHud(element("hud"), app, keeper, hud);
+	const keyStrip = new KeyStrip(element("hud"), app, keeper);
 	menu.onSound = (what) => sfx.ui(what);
 	menu.onQuality = () => {
 		const q = app.settings.quality;
@@ -341,6 +343,7 @@ export async function startGame(progress: (done: number, doing: string) => void)
 		if (stepped) view.setQuality(QUALITIES[stepped]);
 		hud.update(app.sim, gameDt);
 		progressHud.update(gameDt);
+		keyStrip.update();
 		// (While a film is made, its frames get the titles drawn in: none over the page.)
 		movieFrame.update(filming ? null : movieCard(app));
 		menu.update();

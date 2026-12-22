@@ -3,6 +3,7 @@ import { bodyScale } from "../content/fighters";
 import { CLAP, range } from "../content/power";
 import { type CombatContext, hurt, isInFront, outOfTheWay } from "./combat";
 import { centreOffset, type FighterState, forwardOf, freeAction, setAction } from "./fighter";
+import { refuse, tooSoon } from "./refused";
 import { tearing } from "./tear";
 import type { Vec3 } from "./vec";
 import { waveLeft } from "./wave";
@@ -40,11 +41,19 @@ export interface Wave {
 
 /**
  * Start one, on the ground: false (and nothing happens) if the last was too
- * recent. The arms go wide; what follows is `holdClap`.
+ * recent (see `tooSoon`). The arms go wide; what follows is `holdClap`.
  */
 export function startClap(f: FighterState, ctx: CombatContext): boolean {
+	if (ctx.tick < f.clapRest) {
+		tooSoon(f, "clap", f.clapRest - ctx.tick, ctx);
+		return false;
+	}
+	if (!f.grounded) {
+		// (Pressed in the air, it waits a moment for the landing.)
+		if (f.buffer && f.buffer.ticks <= 1) refuse(f, "clap", "air", ctx);
+		return false;
+	}
 	f.buffer = null;
-	if (!f.grounded || ctx.tick < f.clapRest) return false;
 	setAction(f, "clap", CLAP.startup + CLAP.swing + CLAP.recovery[0]);
 	f.action.charge = 0;
 	// (Knocked out of it before the hands meet, they still wait a while for the next.)

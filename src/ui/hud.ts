@@ -1,20 +1,33 @@
 import type { App } from "../app";
+import { CUES } from "../audio/cues";
 import { DAMAGE } from "../content/damage";
 import { type FighterDef, fighterHeight, type Moveset } from "../content/fighters";
 import { FINISHES, SUPER_HURL } from "../content/grabs";
 import { type ComboPath, comboPaths, hasMove, MOVES, type StringContext } from "../content/moves";
 import { CLAP, TEAR } from "../content/power";
 import { keyFor, keysOf, keysVersion, moveKeys, oneKeyFor } from "../input/keyboard";
+import type { ScreenBox } from "../render/damageNumbers";
 import { KO_CLEAR } from "../render/impact";
 import { look, muted } from "../render/look";
-import { runBoost } from "../sim/combat";
 import type { SimEvent } from "../sim/events";
 import { canBreak } from "../sim/grab";
 import type { Sim } from "../sim/sim";
+import { CALLS, type Call, Callouts, callsOf, staleCall } from "./callouts";
 
 const hex = (c: number) => `#${c.toString(16).padStart(6, "0")}`;
 
+/** Seconds before the player's told again that they're landing the same thing over and over. */
+const STALE_AGAIN = 5;
+/** Seconds before another press that comes to nothing is answered. */
+const REFUSE_AGAIN = 0.5;
+/**
+ * How far in from the edge of the picture the arrow to an opponent out of it is (in the HUD's own size: `--u` in
+ * style.css): at the sides, along the top (and how far in from the sides it stays there), and along the bottom.
+ */
+const EDGE = { side: 40, top: 168, bars: 330, foot: 118 } as const;
+
 interface Side {
+	root: HTMLElement;
 	name: HTMLElement;
 	/** Who's playing it: you, the AI (and how good), or the dummy (and its mode). */
 	who: HTMLElement;
@@ -29,6 +42,10 @@ interface Side {
 	/** The moves that rest between uses, an icon each (in the order of `POWERS`). */
 	powers: HTMLElement;
 	power: PowerIcon[];
+	/** The places for what's called out on this side, and which of them each last showed (the plain look's). */
+	calls: { el: HTMLElement; id: number }[];
+	/** How full each bar was last drawn (percent), so the page is only touched when that changes. */
+	drawn: { hp: number; ghost: number; meter: number };
 	ghostHp: number;
 	ghostHold: number;
 	comboTimer: number;
@@ -37,13 +54,15 @@ interface Side {
 /** Health bars, combo counter and call-outs, in plain HTML over the game. */
 export class Hud {
 	private readonly sides: [Side, Side];
+	/** What's called out, on the side of whoever did it (the plain look; the comic one shouts it all in the middle). */
+	private readonly calls = new Callouts();
 	private readonly callout: HTMLElement;
 	private readonly banner: HTMLElement;
 	private readonly timer: HTMLElement;
 	private readonly root: HTMLElement;
 	private calloutTimer = 0;
-	/** Seconds before it's said again that the player is landing the same thing over and over. */
 	private staleTimer = 0;
+	private refuseTimer = 0;
 	/** The gritty look's HUD: quieter words, no exclamation marks, off-white with a muted accent. */
 	private readonly plain = look().hud === "plain";
 	/** What the banner last said (so it pops once per message). */
@@ -59,26 +78,33 @@ export class Hud {
 	private wasReady = false;
 	/** The keys the power icons were last labelled with. */
 	private keysAt = -1;
+	/** Points to the opponent from the edge of the picture when they're out of it (see `GameView.pointer`). */
+	private readonly pointer: HTMLElement;
 
 	constructor(
 		el: HTMLElement,
 		private readonly app: App,
 	) {
+		// (In the plain look the hits and the call-outs are part of their side, under the rest of it.)
+		const combo = (cls: string) => `<div class="hud-combo ${cls}"></div>`;
+		const calls = `<div class="hud-calls">${`<div class="hud-call"></div>`.repeat(CALLS.rows)}</div>`;
+		const sideHtml = (cls: string) =>
+			`<div class="hud-side ${cls}"><span class="hud-name"></span><div class="hud-track"><div class="hud-ghost"></div><div class="hud-fill"></div></div><div class="hud-super"><div class="hud-super-fill"></div><span class="hud-super-label">SUPER</span></div><span class="hud-who"></span><span class="hud-pips"></span>${powersHtml()}${this.plain ? combo(cls) + calls : ""}</div>`;
 		el.innerHTML = `
 			<div class="hud-bars">
-				<div class="hud-side p1"><span class="hud-name"></span><div class="hud-track"><div class="hud-ghost"></div><div class="hud-fill"></div></div><div class="hud-super"><div class="hud-super-fill"></div><span class="hud-super-label">SUPER</span></div><span class="hud-who"></span><span class="hud-pips"></span>${powersHtml()}</div>
+				${sideHtml("p1")}
 				<div class="hud-timer"></div>
-				<div class="hud-side p2"><span class="hud-name"></span><div class="hud-track"><div class="hud-ghost"></div><div class="hud-fill"></div></div><div class="hud-super"><div class="hud-super-fill"></div><span class="hud-super-label">SUPER</span></div><span class="hud-who"></span><span class="hud-pips"></span>${powersHtml()}</div>
+				${sideHtml("p2")}
 			</div>
-			<div class="hud-combo p1"></div>
-			<div class="hud-combo p2"></div>
-			<div class="hud-callout"></div>
+			${this.plain ? "" : `${combo("p1")}${combo("p2")}<div class="hud-callout"></div>`}
 			<div class="hud-banner"></div>
 			<div class="hud-prompt" hidden></div>
-			<div class="hud-break" hidden></div>`;
+			<div class="hud-break" hidden></div>
+			<div class="hud-foe" hidden><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 3l11 9-11 9 3-9z"/></svg></div>`;
 		const side = (cls: string): Side => {
 			const root = el.querySelector(`.hud-side.${cls}`) as HTMLElement;
 			return {
+				root,
 				name: root.querySelector(".hud-name") as HTMLElement,
 				who: root.querySelector(".hud-who") as HTMLElement,
 				pips: root.querySelector(".hud-pips") as HTMLElement,
@@ -97,17 +123,20 @@ export class Hud {
 					seconds: "",
 					state: "",
 				})),
+				calls: [...root.querySelectorAll<HTMLElement>(".hud-call")].map((row) => ({ el: row, id: 0 })),
+				drawn: { hp: -1, ghost: -1, meter: -1 },
 				ghostHp: 1,
 				ghostHold: 0,
 				comboTimer: 0,
 			};
 		};
 		this.sides = [side("p1"), side("p2")];
-		this.callout = el.querySelector(".hud-callout") as HTMLElement;
+		this.callout = (el.querySelector(".hud-callout") ?? document.createElement("div")) as HTMLElement;
 		this.banner = el.querySelector(".hud-banner") as HTMLElement;
 		this.timer = el.querySelector(".hud-timer") as HTMLElement;
 		this.prompt = el.querySelector(".hud-prompt") as HTMLElement;
 		this.breaker = el.querySelector(".hud-break") as HTMLElement;
+		this.pointer = el.querySelector(".hud-foe") as HTMLElement;
 		this.root = el;
 		this.reset(app.sim);
 		app.restartListeners.push((sim) => this.reset(sim));
@@ -129,7 +158,13 @@ export class Hud {
 			s.ghostHp = 1;
 			s.combo.textContent = "";
 		}
+		const foe = sim.fighters[1].def.look.accent;
+		this.pointer.style.setProperty("--foe", hex(this.plain ? muted(foe, 0.6) : foe));
+		this.calls.clear();
 		this.staleTimer = 0;
+		this.refuseTimer = 0;
+		this.superFor = 0;
+		this.wasReady = false;
 		this.banner.textContent = "";
 		this.banner.classList.remove("show");
 		this.bannerKey = "";
@@ -144,39 +179,31 @@ export class Hud {
 			this.clearFor = KO_CLEAR + this.app.frameDt;
 			this.root.classList.add("hush");
 			this.callout.classList.remove("show");
+			this.calls.clear();
 		}
+		const mine = this.app.theirs;
 		for (const e of events) {
-			if (e.type === "hit") {
-				if (e.move === "pounce") this.say("POUNCE!", sim.fighters[e.attacker].def.look.accent);
-				if (e.move === "headbutt") {
-					const v = sim.fighters[e.victim];
-					const sub = v.koed ? undefined : `${v.def.name} is ${v.action.kind === "stunned" ? "dazed" : "staggered"}`;
-					this.say(`${finishLabel("headbutt")}!`, sim.fighters[e.attacker].def.look.accent, false, sub);
-				}
+			if (e.type === "refused") {
+				// A press that came to nothing: why, and the icon it was for shakes its head. (Not at every press of many.)
+				if (!mine || e.who !== 0 || this.refuseTimer > 0) continue;
+				this.refuseTimer = REFUSE_AGAIN;
+				const icon = this.sides[0].power[POWERS.findIndex((p) => p.id === e.what)];
+				if (icon) this.pop(icon.el, "refused");
+			}
+			for (const call of callsOf(e, sim, mine, !mine || !this.plain)) this.say(call);
+			// The player, landing the same thing over and over: what it's costing them, now and then.
+			const stale = mine && this.staleTimer <= 0 ? staleCall(e) : null;
+			if (stale) {
+				this.staleTimer = STALE_AGAIN;
+				this.say(stale);
+			}
+			if (e.type === "hit" && e.combo >= 2) {
 				const s = this.sides[e.attacker];
-				if (e.combo >= 2) {
-					s.combo.innerHTML = this.plain
-						? `<b>${e.combo}</b> HITS · ${e.comboDamage}`
-						: `<b>${e.combo}</b> HITS<small>${e.comboDamage} dmg</small>`;
-					this.pop(s.combo);
-					s.comboTimer = 1.4;
-				}
-				// Off a sprint: what the run added.
-				if (e.runUp !== undefined && e.runUp >= 0.2 && e.damage > 0) {
-					const more = Math.round((runBoost(e.runUp).damage - 1) * 100);
-					this.say("RUNNING START!", sim.fighters[e.attacker].def.look.accent, false, `+${more}% damage`);
-				}
-				if (e.counter) this.say("COUNTER!", 0xff7a2e);
-				// The player, landing the same thing over and over: what it's costing them, now and then.
-				else if (
-					e.attacker === 0 &&
-					(e.force ?? 1) < DAMAGE.stale.shown &&
-					this.staleTimer <= 0 &&
-					this.app.mode !== "cinematic"
-				) {
-					this.staleTimer = 5;
-					this.say("SAME AGAIN", 0xbbbbbb, true, `${Math.round((1 - (e.force ?? 1)) * 100)}% weaker: mix it up`);
-				}
+				s.combo.innerHTML = this.plain
+					? `<b>${e.combo}</b> HITS · ${e.comboDamage}`
+					: `<b>${e.combo}</b> HITS<small>${e.comboDamage} dmg</small>`;
+				this.pop(s.combo);
+				s.comboTimer = 1.4;
 			} else if (e.type === "comboEnd") {
 				// The combo's payoff: its hits' damage plus the bonus for being a combo.
 				const s = this.sides[e.attacker];
@@ -185,60 +212,87 @@ export class Hud {
 					: `<b>${e.hits}</b> HITS<small>${e.damage} + <em>${e.bonus} bonus</em> = ${e.damage + e.bonus}</small>`;
 				this.pop(s.combo);
 				s.comboTimer = 2.2;
-			} else if (e.type === "attack") {
-				const technique = MOVES[e.move].technique;
-				if (technique) this.say(`${technique.toUpperCase()}!`, sim.fighters[e.who].def.look.accent);
-			} else if (e.type === "parry") {
-				// (A light one is part of the exchange, and called as such. Out of the middle of being hit, or off a
-				// heavy blow, it's worth a line.)
-				const sub = e.reeling
-					? `${sim.fighters[e.victim].def.name} turns it around`
-					: e.strength >= 0.7
-						? `${sim.fighters[e.attacker].def.name} is wide open`
-						: undefined;
-				this.say("PARRY!", 0x4ff3ff, sub === undefined, sub);
-			} else if (e.type === "clash") {
-				this.say("CLASH!", 0xffe9b0, e.strength < 0.7);
-			} else if (e.type === "slip") {
-				this.say("DUCKED", 0xdfe6ea, true);
-			} else if (e.type === "finish") {
-				// (The headbutt is called as it lands, when it's known whether it dazed them.)
-				if (e.finish !== "headbutt") this.say(`${finishLabel(e.finish)}!`, sim.fighters[e.who].def.look.accent);
-			} else if (e.type === "springboard") {
-				this.say("SPRINGBOARD", sim.fighters[e.who].def.look.accent, true);
-			} else if (e.type === "tear") {
-				this.say("TEAR THROUGH!", sim.fighters[e.who].def.look.accent, true);
-			} else if (e.type === "propSliced") {
-				this.say("SLICED!", 0xe8e2d0);
-			} else if (e.type === "chargeRelease") {
-				if (e.power >= 1) this.say("FULL POWER!", sim.fighters[e.who].def.look.accent, true);
-			} else if (e.type === "guardBreak") {
-				this.say("GUARD BREAK!", 0xff7a2e);
-			} else if (e.type === "stompImpact") {
-				if (e.power >= 0.2) this.say(e.power >= 0.8 ? "MEGA STOMP!" : "STOMP!", sim.fighters[e.who].def.look.accent);
-			} else if (e.type === "grabBreak") {
-				this.say("BREAK!", 0xffffff, false, `${sim.fighters[e.who].def.name} escaped the grab`);
-			} else if (e.type === "parryWhiff") {
-				this.say("missed parry", 0xbbbbbb, true);
 			}
 		}
 	}
 
-	private say(text: string, color: number, small = false, sub?: string): void {
+	/** Something for the player that no event of the fight says ("Through the bank"), on their side. */
+	tell(text: string): void {
+		const color = this.app.sim.fighters[0].def.look.accent;
+		this.say({ side: 0, text, color, rank: 3 });
+	}
+
+	private say(call: Call): void {
 		if (this.clearFor > 0) return;
-		this.callout.textContent = this.terse(text);
-		if (sub) {
-			const line = document.createElement("small");
-			line.textContent = sub;
-			this.callout.append(line);
-		}
-		if (this.plain) this.callout.style.setProperty("--tint", hex(muted(color, 0.6)));
-		else this.callout.style.color = hex(color);
-		// (Plain call-outs are all small; the comic look's big ones are its own.)
-		this.callout.classList.toggle("small", small || (this.plain && Boolean(sub)));
+		if (this.plain) this.calls.say(call);
+		else this.shout(call);
+	}
+
+	/** The comic look's way: all of them in the middle, in capitals, each over the last. */
+	private shout({ text, sub, by, color, small, tone }: Call): void {
+		const caps = text.toUpperCase();
+		// ("missed parry": as it's written, but for the capital.)
+		const quiet = text.charAt(0).toLowerCase() + text.slice(1);
+		this.callout.textContent = tone === "mutter" ? quiet : tone === "shout" ? `${caps}!` : caps;
+		const under = sub ?? by;
+		if (under) this.under(this.callout, under);
+		this.callout.style.color = hex(color);
+		this.callout.classList.toggle("small", small === true);
 		this.pop(this.callout);
 		this.callout.classList.add("show");
-		this.calloutTimer = sub ? 1.4 : 0.9;
+		this.calloutTimer = under ? 1.4 : 0.9;
+	}
+
+	/** The plain look's: write whatever has changed of those that are up (see `Callouts`). */
+	private callRows(dt: number): void {
+		this.calls.update(dt);
+		let changed = false;
+		for (const [i, s] of this.sides.entries()) {
+			for (const [k, row] of s.calls.entries()) {
+				const up = this.calls.up[i as 0 | 1][k];
+				if (row.id === (up?.id ?? 0)) continue;
+				row.id = up?.id ?? 0;
+				changed = true;
+				row.el.classList.toggle("show", up !== null);
+				// (One that goes fades out as it was.)
+				if (!up) continue;
+				const { text, sub, color, small } = up.call;
+				row.el.textContent = text;
+				if (sub) this.under(row.el, sub);
+				row.el.style.setProperty("--tint", hex(muted(color, 0.6)));
+				row.el.classList.toggle("small", small === true);
+				this.pop(row.el);
+			}
+		}
+		if (changed) this.keepClear();
+	}
+
+	/** Have the damage numbers keep out from behind the call-outs that are up (see `DamageNumbers`). */
+	private keepClear(): void {
+		const all = this.root.getBoundingClientRect();
+		const boxes: ScreenBox[] = [];
+		for (const [i, s] of this.sides.entries()) {
+			for (const { el } of s.calls) {
+				if (!el.classList.contains("show") || !el.parentElement) continue;
+				// (Measured as laid out: one that has only just come up is still popping in.)
+				const side = el.parentElement.getBoundingClientRect();
+				const top = side.top + el.offsetTop - el.parentElement.offsetTop;
+				boxes.push({
+					left: (i === 0 ? side.left : side.right - el.offsetWidth) / all.width,
+					right: (i === 0 ? side.left + el.offsetWidth : side.right) / all.width,
+					top: top / all.height,
+					bottom: (top + el.offsetHeight) / all.height,
+				});
+			}
+		}
+		this.app.view.effects.written = boxes;
+	}
+
+	/** A line of smaller words under what an element says. */
+	private under(el: HTMLElement, text: string): void {
+		const line = document.createElement("small");
+		line.textContent = text;
+		el.append(line);
 	}
 
 	/** Keep the big banner in step with the match (each message pops in once). A knockout is seen before it's called. */
@@ -249,20 +303,12 @@ export class Hud {
 		this.bannerKey = key;
 		this.banner.classList.toggle("show", b !== null);
 		if (!b) return;
-		this.banner.textContent = this.terse(b.text);
-		if (b.sub) {
-			const line = document.createElement("small");
-			line.textContent = b.sub;
-			this.banner.append(line);
-		}
+		// (The plain look does without the comic one's exclamation marks.)
+		this.banner.textContent = this.plain ? b.text.replace(/!$/, "") : b.text;
+		if (b.sub) this.under(this.banner, b.sub);
 		this.banner.classList.toggle("calm", Boolean(b.calm));
 		this.banner.classList.toggle("low", Boolean(b.low));
 		this.pop(this.banner);
-	}
-
-	/** A call-out as the look says it: the plain HUD drops the comic exclamation marks. */
-	private terse(text: string): string {
-		return this.plain ? text.replace(/!$/, "") : text;
 	}
 
 	/**
@@ -360,11 +406,39 @@ export class Hud {
 		this.pop(this.breaker);
 	}
 
-	/** Restart an element's pop-in animation. */
-	private pop(el: HTMLElement): void {
-		el.classList.remove("pop");
+	/** Restart an element's pop-in animation (or another of its own). */
+	private pop(el: HTMLElement, how = "pop"): void {
+		el.classList.remove("pop", "refused");
 		void el.offsetWidth;
-		el.classList.add("pop");
+		el.classList.add(how);
+	}
+
+	/** Point to the opponent when they're out of the picture, from the edge of it that they're past. */
+	private pointOut(wanted: boolean): void {
+		const { shown, x, y } = this.app.view.pointer;
+		const on = wanted && shown;
+		if (this.pointer.hidden === on) this.pointer.hidden = !on;
+		if (!on) return;
+		const w = this.root.clientWidth / 2;
+		const h = this.root.clientHeight / 2;
+		const u = Math.max(0.72, Math.min(h / 360, w / 640, 3));
+		// (In from the edge; clear of the clock along the top, and of the keys along the bottom; and by the side of the
+		// bars, or in between what's under them.)
+		const aside = Math.abs(x) * h > Math.abs(y) * w;
+		const k = aside ? w / Math.abs(x) : h / Math.max(1e-6, Math.abs(y));
+		const most = w - (aside || y > 0 ? EDGE.side : EDGE.bars) * u;
+		const px = Math.max(-most, Math.min(most, x * k));
+		const py = Math.max(EDGE.top * u - h, Math.min(h - EDGE.foot * u, y * k));
+		const turn = Math.atan2(y, x);
+		this.pointer.style.transform = `translate(${px.toFixed(1)}px, ${py.toFixed(1)}px) rotate(${turn.toFixed(3)}rad)`;
+	}
+
+	/** Draw a bar this full, if it isn't already. */
+	private fill(s: Side, bar: keyof Side["drawn"], el: HTMLElement, share: number): void {
+		const at = Math.round(share * 1000) / 10;
+		if (s.drawn[bar] === at) return;
+		s.drawn[bar] = at;
+		el.style.width = `${at}%`;
 	}
 
 	/** Called every frame. */
@@ -395,7 +469,12 @@ export class Hud {
 			if (this.clearFor <= 0) this.root.classList.remove("hush");
 		}
 		this.callBanner(sim);
-		const over = sim.fighters.some((f) => f.koed);
+		// (Or out of time: nothing's to be pressed any more, and how it ended is written where the prompt would be.)
+		const over = sim.fighters.some((f) => f.koed) || match?.phase === "roundOver";
+		this.pointOut(who[0] === "You" && !over);
+		if (this.plain) this.callRows(dt);
+		// (What pulses holds still for those who'd have nothing flash.)
+		this.root.classList.toggle("steady", !set.flashes);
 		for (const [i, s] of this.sides.entries()) {
 			const label = who[i] as string;
 			if (s.who.textContent !== label) s.who.textContent = label;
@@ -406,7 +485,9 @@ export class Hud {
 			const f = sim.fighters[i];
 			if (!f) continue;
 			const hp = f.hp / f.def.maxHp;
-			s.fill.style.width = `${hp * 100}%`;
+			this.fill(s, "hp", s.fill, hp);
+			// The player, with little left: their bar pulses. (Their heart is heard then too: see `Cues`.)
+			s.root.classList.toggle("low", label === "You" && !over && hp < CUES.low);
 			// The red "ghost" lingers, then drains down to the real value.
 			if (hp < s.ghostHp) {
 				if (s.ghostHold <= 0) s.ghostHold = 0.5;
@@ -416,10 +497,10 @@ export class Hud {
 				s.ghostHp = hp;
 				s.ghostHold = 0;
 			}
-			s.ghost.style.width = `${s.ghostHp * 100}%`;
+			this.fill(s, "ghost", s.ghost, s.ghostHp);
 			// The super meter: full, it lights up (in training it always is).
 			const meter = sim.rules.freeSuper ? 1 : f.super;
-			s.meterFill.style.width = `${meter * 100}%`;
+			this.fill(s, "meter", s.meterFill, meter);
 			s.meter.classList.toggle("full", meter >= 1);
 			this.powers(s, sim, i, meter, label === "You");
 			if (i === 0) {
@@ -432,6 +513,7 @@ export class Hud {
 			}
 		}
 		if (this.staleTimer > 0) this.staleTimer -= dt;
+		if (this.refuseTimer > 0) this.refuseTimer -= dt;
 		if (this.calloutTimer > 0) {
 			this.calloutTimer -= dt;
 			if (this.calloutTimer <= 0) this.callout.classList.remove("show");
@@ -522,23 +604,6 @@ function bannerFor(app: App, sim: Sim): { text: string; sub?: string; calm?: boo
 		};
 	}
 	return null;
-}
-
-/** What the HUD calls a grab's finish ("legSmash": "LEG SMASH"). */
-export function finishLabel(finish: Extract<SimEvent, { type: "finish" }>["finish"]): string {
-	switch (finish) {
-		case "legSmash":
-			return "LEG SMASH";
-		case "superHurl":
-			return "SUPER HURL";
-		case "headbutt":
-		case "knees":
-			return FINISHES[finish].name.toUpperCase();
-		case "drive":
-			return "WALL DRIVE";
-		default:
-			return finish.toUpperCase();
-	}
 }
 
 /** Whose own a set of moves is, as the move list says it ("basalt": "Basalt"). */

@@ -550,6 +550,8 @@ export class Sfx {
 			// draw breath a beat after it; a knockout, they roar as it sinks in.)
 			if (e.type === "hit" && showWeight(e.move, e.strength) >= IMPACTS.fight.from) this.gaspIn = 0.12;
 			else if (e.type === "ko") this.roarIn = 0.35;
+			// (A press of the player's that came to nothing: see `Cues`, which says it if there's somebody playing.)
+			else if (e.type === "refused" && e.who === 0) this.cues.refuse();
 			if (!synth) continue;
 			switch (e.type) {
 				case "attack": {

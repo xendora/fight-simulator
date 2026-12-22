@@ -40,7 +40,7 @@ body {
 	padding: 4px 8px;
 	background: rgb(0 0 0 / 45%);
 	color: #e6edf3;
-	font-size: 12px;
+	font-size: 14px;
 	border-radius: 4px;
 	pointer-events: none;
 }
@@ -93,11 +93,21 @@ body {
 }
 
 #hud {
+	/* What sizes go by where they grow with the window: a pixel at 1280 × 720, and never so little it can't be read. */
+	--u: clamp(0.72px, min(100vh / 720, 100vw / 1280), 3px);
+	/* How far up from the foot of the picture what's along it starts. */
+	--foot: calc(44 * var(--u));
+
 	position: fixed;
 	inset: 0;
 	pointer-events: none;
 	font-family: "Arial Black", Impact, system-ui, sans-serif;
 	color: #fff;
+}
+
+/* (Training has a line of its own there.) */
+body:has(#help:not([hidden])) #hud {
+	--foot: max(76px, calc(44 * var(--u)));
 }
 
 .hud-bars {
@@ -212,6 +222,70 @@ body {
 
 .hud-super.full .hud-super-label {
 	display: block;
+}
+
+/* The opponent, out of the picture: which way they are, at the edge of it (see Hud.pointOut). */
+.hud-foe {
+	position: absolute;
+	left: 50%;
+	top: 50%;
+	width: calc(60 * var(--u));
+	height: calc(60 * var(--u));
+	margin: calc(-30 * var(--u));
+	color: var(--foe, #fff);
+	background: radial-gradient(closest-side, rgb(6 7 8 / 66%) 50%, rgb(6 7 8 / 0%));
+}
+
+.hud-foe svg {
+	display: block;
+	width: 100%;
+	height: 100%;
+	fill: currentcolor;
+	stroke: rgb(6 7 8 / 80%);
+	stroke-width: 1;
+	stroke-linejoin: round;
+}
+
+/* Which key is which, along the foot of a first few fights: each is there until it has been used (see KeyStrip). */
+.hud-keys {
+	position: absolute;
+	left: 50%;
+	bottom: var(--foot);
+	translate: -50% 0;
+	display: flex;
+	gap: calc(24 * var(--u));
+	width: max-content;
+	font-size: max(12px, calc(17 * var(--u)));
+	text-shadow:
+		2px 2px 0 #000,
+		-1px -1px 0 #000;
+}
+
+.hud-keys[hidden] {
+	display: none;
+}
+
+.hud-key {
+	transition: opacity 0.6s;
+}
+
+/* (It keeps its place, so the rest don't move about.) */
+.hud-key.used {
+	opacity: 0;
+}
+
+.hud-key kbd {
+	display: inline-block;
+	min-width: 1.5em;
+	padding: 0 0.45em;
+	margin-right: 0.2em;
+	font: inherit;
+	line-height: 1.5;
+	text-align: center;
+	color: #111;
+	text-shadow: none;
+	background: #ffd34d;
+	border-radius: 4px;
 }
 
 /* The moves that rest between uses (tear through, thunderclap, super hurl): an icon each, under the bars. */
@@ -355,6 +429,42 @@ body {
 	}
 }
 
+/* Pressed, and it can't be done yet (or at all): it shakes its head. Never a flash. */
+.hud-power.refused {
+	animation: power-refused 0.28s ease-in-out;
+}
+
+.hud-power.refused .hud-power-n {
+	color: #fff;
+}
+
+@keyframes power-refused {
+	20%,
+	60% {
+		transform: translateX(-3px);
+	}
+
+	40%,
+	80% {
+		transform: translateX(3px);
+	}
+}
+
+/* The player, with little left: their bar goes slowly to red and back (or, for those who'd have nothing pulse, stays red). */
+.hud-side.low .hud-fill {
+	animation: health-low 1.6s ease-in-out infinite;
+}
+
+#hud.steady .hud-side.low .hud-fill {
+	animation: health-low 1.6s ease-in-out -0.8s paused;
+}
+
+@keyframes health-low {
+	50% {
+		background-color: var(--low, #ff2d1a);
+	}
+}
+
 .hud-combo {
 	position: absolute;
 	top: 32%;
@@ -433,6 +543,7 @@ body {
 
 /* A knockout has the picture to itself for a moment (see KO_CLEAR). */
 #hud.hush .hud-callout,
+#hud.hush .hud-calls,
 #hud.hush .hud-toast,
 #hud.hush .hud-prompt {
 	display: none;
@@ -1009,49 +1120,98 @@ body.look-plain {
 }
 
 body.look-plain #hud {
+	/* Words over the street are lighter than those on a menu's panel, and have a dark edge of their own. */
+	--dim: #cfd1ca;
+	--gold: #e6c98c;
+	--shade: 9 11 12;
+	--low: #e0604a;
+
 	font-family: var(--text);
 	font-weight: 500;
 	color: var(--ink);
+	text-shadow:
+		0 0 calc(4 * var(--u)) rgb(var(--shade) / 75%),
+		0 0 2px rgb(var(--shade) / 90%);
 }
 
-/* A faint shade at the top, so the bars and names read against a bright sky. */
-body.look-plain #hud::before {
+/*
+ * The words and icons stand on soft dark plates, gone before their edges can be seen: one behind each side, one in the
+ * middle behind the clock and the score. A shop sign or a bright sky behind them can't take the words away.
+ */
+body.look-plain .hud-side {
+	position: relative;
+	isolation: isolate;
+	gap: calc(6 * var(--u));
+}
+
+body.look-plain .hud-side::before {
 	content: "";
 	position: absolute;
-	inset: 0 0 auto;
-	height: 96px;
-	background: linear-gradient(rgb(6 7 8 / 42%), rgb(6 7 8 / 0%));
+	z-index: -1;
+	top: calc(-20 * var(--u));
+	left: calc(-120 * var(--u));
+	width: calc(720 * var(--u));
+	height: calc(300 * var(--u));
+	background: linear-gradient(
+		90deg,
+		rgb(var(--shade) / 0%),
+		rgb(var(--shade) / 45%) 7%,
+		rgb(var(--shade) / 66%) 15%,
+		rgb(var(--shade) / 64%) 48%,
+		rgb(var(--shade) / 42%) 66%,
+		rgb(var(--shade) / 14%) 86%,
+		rgb(var(--shade) / 0%)
+	);
+	mask-image: linear-gradient(#000 66%, rgb(0 0 0 / 55%) 82%, transparent);
 }
 
-body.look-plain #hud.attract::before {
-	display: none;
+body.look-plain .hud-side.p2::before {
+	left: auto;
+	right: calc(-120 * var(--u));
+	transform: scaleX(-1);
+}
+
+body.look-plain .hud-timer:not(:empty)::before {
+	content: "";
+	position: absolute;
+	z-index: -1;
+	top: calc(-60 * var(--u));
+	left: 50%;
+	width: calc(340 * var(--u));
+	height: calc(260 * var(--u));
+	margin-left: calc(-170 * var(--u));
+	background: radial-gradient(
+		closest-side,
+		rgb(var(--shade) / 66%),
+		rgb(var(--shade) / 58%) 45%,
+		rgb(var(--shade) / 20%) 78%,
+		rgb(var(--shade) / 0%)
+	);
 }
 
 body.look-plain .hud-bars {
-	top: 18px;
-	gap: 28px;
-	width: min(820px, 76vw);
-}
-
-body.look-plain .hud-side {
-	gap: 5px;
+	isolation: isolate;
+	top: calc(18 * var(--u));
+	gap: calc(20 * var(--u));
+	width: min(calc(1120 * var(--u)), 87.5vw);
 }
 
 body.look-plain .hud-name {
 	display: flex;
 	align-items: center;
-	gap: 7px;
+	gap: calc(8 * var(--u));
 	font-family: var(--head);
-	font-size: 17px;
-	letter-spacing: 0.14em;
+	font-size: calc(22 * var(--u));
+	line-height: 1.2;
+	letter-spacing: 0.12em;
 	color: var(--ink);
-	text-shadow: 0 1px 2px rgb(0 0 0 / 60%);
+	text-shadow: inherit;
 }
 
 /* The hero's own colour, kept to a small mark by the name. */
 body.look-plain .hud-name::before {
 	content: "";
-	width: 3px;
+	width: calc(4 * var(--u));
 	height: 0.8em;
 	background: var(--hero, var(--accent));
 }
@@ -1061,19 +1221,20 @@ body.look-plain .hud-side.p2 .hud-name {
 }
 
 body.look-plain .hud-who {
-	font-size: 11px;
-	letter-spacing: 0.16em;
+	font-size: max(12px, calc(15 * var(--u)));
+	line-height: 1.2;
+	letter-spacing: 0.12em;
 	color: var(--dim);
 	opacity: 1;
-	text-shadow: none;
+	text-shadow: inherit;
 }
 
 body.look-plain .hud-track {
-	height: 6px;
-	background: rgb(230 230 224 / 10%);
+	height: calc(14 * var(--u));
+	background: rgb(var(--shade) / 62%);
 	border: none;
 	border-radius: 0;
-	box-shadow: 0 0 0 1px rgb(0 0 0 / 45%);
+	box-shadow: 0 0 0 1px rgb(230 230 224 / 34%);
 	transform: none;
 }
 
@@ -1087,64 +1248,67 @@ body.look-plain .hud-fill {
 }
 
 body.look-plain .hud-ghost {
-	background: var(--hurt);
+	background: #b5402f;
 }
 
 body.look-plain .hud-super {
-	width: 38%;
-	height: 2px;
-	margin-top: 1px;
-	background: rgb(230 230 224 / 10%);
+	width: 46%;
+	height: calc(6 * var(--u));
+	margin-top: calc(1 * var(--u));
+	background: rgb(var(--shade) / 62%);
 	border: none;
 	border-radius: 0;
+	box-shadow: 0 0 0 1px rgb(230 230 224 / 22%);
 	overflow: visible;
 	transform: none;
 }
 
 body.look-plain .hud-super-fill {
-	background: rgb(196 161 94 / 55%);
+	background: #9d8453;
 }
 
 body.look-plain .hud-super.full {
-	box-shadow: none;
+	box-shadow: 0 0 0 1px rgb(230 201 140 / 45%);
 }
 
 body.look-plain .hud-super.full .hud-super-fill {
-	background: var(--accent);
+	background: var(--gold);
 }
 
 /* "SUPER", beside the bar once it's full (outside it: the bar is too thin to hold a word). */
 body.look-plain .hud-super-label {
-	inset: auto auto auto calc(100% + 8px);
-	top: -5px;
+	inset: auto auto auto calc(100% + 9 * var(--u));
+	top: 50%;
+	translate: 0 -50%;
 	font-family: var(--text);
-	font-size: 10px;
+	font-size: max(12px, calc(15 * var(--u)));
 	font-weight: 600;
-	line-height: 12px;
-	letter-spacing: 0.24em;
-	color: var(--accent);
+	line-height: 1;
+	letter-spacing: 0.16em;
+	color: var(--gold);
 }
 
-/* The moves that rest: thin squares, off-white lines, the accent when one is being done. */
+/* The moves that rest: squares, off-white lines, the accent when one is being done. */
 body.look-plain .hud-powers {
-	gap: 18px;
-	margin-top: 10px;
+	gap: calc(24 * var(--u));
+	margin-top: calc(14 * var(--u));
+	padding-bottom: max(16px, calc(20 * var(--u)));
 }
 
 body.look-plain .hud-power {
-	width: 34px;
-	height: 34px;
+	width: calc(48 * var(--u));
+	height: calc(48 * var(--u));
 	color: var(--ink);
-	background: rgb(13 15 16 / 50%);
-	border: 1px solid var(--line);
+	background: rgb(var(--shade) / 62%);
+	border: 1px solid rgb(230 230 224 / 34%);
 	border-radius: 2px;
 	box-shadow: none;
 }
 
 body.look-plain .hud-power svg {
-	width: 21px;
-	height: 21px;
-	stroke-width: 1.5;
+	width: calc(29 * var(--u));
+	height: calc(29 * var(--u));
+	stroke-width: 1.7;
 }
 
 body.look-plain .hud-power-fill,
@@ -1153,7 +1317,7 @@ body.look-plain .hud-power-rest {
 }
 
 body.look-plain .hud-power.locked .hud-power-fill {
-	background: rgb(230 230 224 / 16%);
+	background: rgb(230 230 224 / 20%);
 }
 
 body.look-plain .hud-power-rest {
@@ -1162,23 +1326,59 @@ body.look-plain .hud-power-rest {
 
 body.look-plain .hud-power-n {
 	font-family: var(--head);
-	font-size: 17px;
-	font-weight: 400;
+	font-size: calc(26 * var(--u));
+	font-weight: 500;
 	color: var(--ink);
-	text-shadow: none;
+	text-shadow: inherit;
 }
 
 body.look-plain .hud-power kbd {
-	top: -7px;
+	top: max(-10px, calc(-10 * var(--u)));
+	padding: 0 calc(5 * var(--u));
 	font-family: var(--text);
-	font-size: 9px;
+	font-size: max(12px, calc(14 * var(--u)));
 	font-weight: 600;
-	line-height: 12px;
-	letter-spacing: 0.06em;
+	line-height: 1.25;
+	letter-spacing: 0.02em;
 	color: #0d0f10;
+	text-shadow: none;
 	background: var(--ink);
 	border: 0;
-	border-radius: 1px;
+	border-radius: 2px;
+}
+
+body.look-plain .hud-power-name {
+	top: calc(100% + 3 * var(--u));
+	font-size: max(12px, calc(14 * var(--u)));
+	font-weight: 600;
+	line-height: 1.2;
+	letter-spacing: 0.1em;
+	color: var(--ink);
+	text-shadow: inherit;
+	opacity: 1;
+}
+
+body.look-plain .hud-power.resting,
+body.look-plain .hud-power.locked {
+	color: #b4b6af;
+}
+
+body.look-plain .hud-power.doing {
+	color: #0d0f10;
+	background: var(--gold);
+	border-color: var(--gold);
+	box-shadow: none;
+}
+
+body.look-plain .hud-power.pop {
+	animation: power-ready-plain 0.5s ease-out;
+}
+
+@keyframes power-ready-plain {
+	0% {
+		background: var(--gold);
+		border-color: var(--gold);
+	}
 }
 
 /* What to press for the super hurl, when it's there to use (see Hud.superPrompt). */
@@ -1193,6 +1393,11 @@ body.look-plain .hud-power kbd {
 	text-shadow:
 		2px 2px 0 #000,
 		-1px -1px 0 #000;
+}
+
+/* (Over the main keys, while they're there.) */
+#hud:has(.hud-keys:not([hidden])) .hud-prompt {
+	bottom: max(15%, calc(var(--foot) + 46 * var(--u)));
 }
 
 /* Caught: the key that breaks out of it, over the player's head (see Hud.breakPrompt). */
@@ -1221,110 +1426,134 @@ body.look-plain .hud-power kbd {
 	text-shadow: none;
 }
 
+body.look-plain .help {
+	font-family: var(--text);
+	letter-spacing: 0.02em;
+}
+
 body.look-plain .hud-break,
 body.look-plain .hud-prompt {
 	font-family: var(--text);
-	font-size: 20px;
+	font-size: max(14px, calc(22 * var(--u)));
 	font-weight: 500;
-	letter-spacing: 0.06em;
+	letter-spacing: 0.04em;
 	color: var(--ink);
+	text-shadow: inherit;
+}
+
+/* (On a plate of its own: it's over the street.) */
+body.look-plain .hud-prompt {
+	width: max-content;
+	max-width: 92vw;
+	left: 50%;
+	margin-left: 0;
+	padding: calc(8 * var(--u)) calc(60 * var(--u));
+	translate: -50% 0;
+	background: linear-gradient(
+		90deg,
+		rgb(var(--shade) / 0%),
+		rgb(var(--shade) / 60%) 16%,
+		rgb(var(--shade) / 60%) 84%,
+		rgb(var(--shade) / 0%)
+	);
+}
+
+body.look-plain .hud-keys {
+	padding: calc(7 * var(--u)) calc(70 * var(--u));
+	font-family: var(--text);
+	font-weight: 500;
+	letter-spacing: 0.04em;
+	text-shadow: inherit;
+	background: linear-gradient(
+		90deg,
+		rgb(var(--shade) / 0%),
+		rgb(var(--shade) / 60%) 12%,
+		rgb(var(--shade) / 60%) 88%,
+		rgb(var(--shade) / 0%)
+	);
+}
+
+body.look-plain .hud-key kbd {
+	font-weight: 600;
+	background: var(--ink);
+	border-radius: 2px;
+}
+
+body.look-plain .hud-break {
+	padding: calc(4 * var(--u)) calc(10 * var(--u));
+	background: rgb(var(--shade) / 60%);
 }
 
 body.look-plain .hud-break kbd,
 body.look-plain .hud-prompt kbd {
 	color: #111;
-	background: var(--accent);
-}
-
-body.look-plain .hud-power-name {
-	font-size: 8px;
-	font-weight: 600;
-	letter-spacing: 0.2em;
-	color: var(--ink);
 	text-shadow: none;
-	opacity: 0.6;
-}
-
-body.look-plain .hud-power.resting,
-body.look-plain .hud-power.locked {
-	color: rgb(230 230 224 / 45%);
-}
-
-body.look-plain .hud-power.doing {
-	color: #0d0f10;
-	background: var(--accent);
-	border-color: var(--accent);
-	box-shadow: none;
-}
-
-body.look-plain .hud-power.pop {
-	animation: power-ready-plain 0.5s ease-out;
-}
-
-@keyframes power-ready-plain {
-	0% {
-		background: var(--accent);
-		border-color: var(--accent);
-	}
-
-	100% {
-		background: rgb(13 15 16 / 50%);
-	}
+	background: var(--gold);
 }
 
 body.look-plain .hud-timer {
-	min-width: 56px;
+	position: relative;
+	min-width: calc(86 * var(--u));
 	font-family: var(--head);
-	font-size: 30px;
+	font-size: calc(46 * var(--u));
 	line-height: 1;
-	letter-spacing: 0.04em;
-	text-shadow: 0 1px 3px rgb(0 0 0 / 60%);
+	letter-spacing: 0.02em;
+	text-shadow: inherit;
+}
+
+body.look-plain .hud-timer:empty {
+	min-width: 0;
 }
 
 body.look-plain .hud-timer.low {
-	color: #c8685a;
+	color: #f0897a;
 }
 
 body.look-plain .hud-pips {
-	font-size: 9px;
-	letter-spacing: 6px;
-	color: var(--accent);
-	text-shadow: none;
+	font-size: max(12px, calc(15 * var(--u)));
+	line-height: 1;
+	letter-spacing: 0.35em;
+	color: var(--gold);
+	text-shadow: inherit;
 }
 
-/* The combo: small and quiet, "7 HITS · 330". */
+/* The combo, under its side's icons: "7 HITS · 330". Its place is kept while there's none, so nothing under it moves. */
 body.look-plain .hud-combo {
-	top: 30%;
-	padding: 5px 10px;
+	position: static;
+	width: max-content;
+	min-height: calc(29 * var(--u));
+	padding: calc(5 * var(--u)) calc(44 * var(--u)) calc(5 * var(--u)) calc(11 * var(--u));
 	font-family: var(--head);
-	font-size: 18px;
-	letter-spacing: 0.12em;
+	font-size: calc(26 * var(--u));
+	line-height: 1.1;
+	letter-spacing: 0.08em;
 	color: var(--ink);
-	text-shadow: none;
-	background: linear-gradient(90deg, rgb(10 12 13 / 55%), rgb(10 12 13 / 0%));
-	border-left: 2px solid var(--accent);
+	text-shadow: inherit;
+	background: linear-gradient(90deg, rgb(var(--shade) / 62%) 45%, rgb(var(--shade) / 0%));
+	border-left: calc(3 * var(--u)) solid var(--gold);
 }
 
 body.look-plain .hud-combo:empty {
-	display: none;
+	visibility: hidden;
 }
 
 body.look-plain .hud-combo.p2 {
-	background: linear-gradient(270deg, rgb(10 12 13 / 55%), rgb(10 12 13 / 0%));
+	padding: calc(5 * var(--u)) calc(11 * var(--u)) calc(5 * var(--u)) calc(44 * var(--u));
+	background: linear-gradient(270deg, rgb(var(--shade) / 62%) 45%, rgb(var(--shade) / 0%));
 	border-left: none;
-	border-right: 2px solid var(--accent);
+	border-right: calc(3 * var(--u)) solid var(--gold);
 }
 
 body.look-plain .hud-combo b {
 	font-weight: inherit;
-	color: var(--accent);
+	color: var(--gold);
 }
 
 body.look-plain .hud-combo small {
-	margin-top: 2px;
+	margin-top: calc(2 * var(--u));
 	font-family: var(--text);
-	font-size: 11px;
-	letter-spacing: 0.1em;
+	font-size: max(12px, calc(15 * var(--u)));
+	letter-spacing: 0.06em;
 	color: var(--dim);
 }
 
@@ -1332,37 +1561,65 @@ body.look-plain .hud-combo small em {
 	color: var(--dim);
 }
 
-/* Call-outs: terse, spaced, with a short line in the colour of whoever made them. */
-body.look-plain .hud-callout {
-	top: 23%;
+/* Call-outs, on the side of whoever they're about: a place each, terse, over a short line in that fighter's colour. */
+body.look-plain .hud-calls {
+	display: grid;
+	grid-auto-rows: calc(68 * var(--u));
+	place-items: start;
+	margin-top: calc(4 * var(--u));
+}
+
+body.look-plain .hud-side.p2 .hud-calls {
+	place-items: start end;
+}
+
+body.look-plain .hud-call {
+	padding: calc(4 * var(--u)) calc(56 * var(--u)) calc(6 * var(--u)) calc(14 * var(--u));
 	font-family: var(--head);
-	font-size: 22px;
-	letter-spacing: 0.32em;
+	font-size: calc(26 * var(--u));
+	line-height: 1.15;
+	letter-spacing: 0.1em;
+	white-space: nowrap;
 	text-transform: uppercase;
 	color: var(--ink);
-	text-shadow: 0 1px 4px rgb(0 0 0 / 70%);
-	transition: opacity 0.35s;
+	background: linear-gradient(90deg, rgb(var(--shade) / 60%) 45%, rgb(var(--shade) / 0%));
+	opacity: 0;
+	transition: opacity 0.3s;
 }
 
-body.look-plain .hud-callout::after {
+body.look-plain .hud-side.p2 .hud-call {
+	padding: calc(4 * var(--u)) calc(14 * var(--u)) calc(6 * var(--u)) calc(56 * var(--u));
+	text-align: right;
+	background: linear-gradient(270deg, rgb(var(--shade) / 60%) 45%, rgb(var(--shade) / 0%));
+}
+
+body.look-plain .hud-call.show {
+	opacity: 1;
+	transition: none;
+}
+
+body.look-plain .hud-call::after {
 	content: "";
 	display: block;
-	width: 26px;
-	height: 2px;
-	margin: 7px auto 0;
-	background: var(--tint, var(--accent));
+	width: calc(28 * var(--u));
+	height: calc(3 * var(--u));
+	margin-top: calc(4 * var(--u));
+	background: var(--tint, var(--gold));
 }
 
-body.look-plain .hud-callout.small {
-	font-size: 15px;
-	letter-spacing: 0.26em;
+body.look-plain .hud-side.p2 .hud-call::after {
+	margin-left: auto;
 }
 
-body.look-plain .hud-callout small {
-	margin-top: 4px;
+body.look-plain .hud-call.small {
+	font-size: calc(20 * var(--u));
+}
+
+body.look-plain .hud-call small {
+	display: block;
 	font-family: var(--text);
-	font-size: 13px;
-	letter-spacing: 0.08em;
+	font-size: max(12px, calc(15 * var(--u)));
+	letter-spacing: 0.04em;
 	text-transform: none;
 	color: var(--dim);
 }
@@ -1371,7 +1628,7 @@ body.look-plain .hud-callout small {
 body.look-plain .hud-banner {
 	top: 38%;
 	font-family: var(--head);
-	font-size: 64px;
+	font-size: calc(64 * var(--u));
 	line-height: 1;
 	letter-spacing: 0.5em;
 	text-indent: 0.5em;
@@ -1387,26 +1644,26 @@ body.look-plain .hud-banner.low {
 }
 
 body.look-plain .hud-banner.calm {
-	font-size: 40px;
+	font-size: calc(40 * var(--u));
 	color: var(--ink);
 	letter-spacing: 0.42em;
 	text-indent: 0.42em;
 }
 
 body.look-plain #hud .hud-banner small {
-	margin-top: 14px;
+	margin-top: calc(12 * var(--u));
 	font-family: var(--text);
-	font-size: 14px;
-	letter-spacing: 0.4em;
-	color: var(--accent);
+	font-size: max(12px, calc(18 * var(--u)));
+	letter-spacing: 0.3em;
+	color: var(--gold);
 }
 
 body.look-plain .hud-banner::after {
 	content: "";
 	display: block;
-	width: 120px;
+	width: calc(120 * var(--u));
 	height: 1px;
-	margin: 18px auto 0;
+	margin: calc(16 * var(--u)) auto 0;
 	background: linear-gradient(90deg, transparent, rgb(230 230 224 / 55%), transparent);
 }
 
@@ -1892,17 +2149,6 @@ body.look-plain .impact {
 	}
 }
 
-body.look-plain .hud-lesson .lesson-title {
-	font-family: var(--text);
-	font-weight: 600;
-}
-
-body.look-plain .hud-card kbd,
-body.look-plain .hud-trial kbd,
-body.look-plain .hud-lesson kbd {
-	background: var(--accent);
-}
-
 .hud-trial .keys {
 	margin: 0 0 6px;
 	font:
@@ -2153,22 +2399,27 @@ body.look-plain .menu-note.warn {
 }
 
 body.look-plain .hud-score {
-	top: 74px;
-	text-shadow: none;
+	top: calc(76 * var(--u));
+	gap: calc(3 * var(--u));
+	text-shadow: inherit;
 }
 
 body.look-plain .hud-score-n {
 	font-family: var(--head);
-	font-weight: 400;
-	font-size: 22px;
-	letter-spacing: 0.08em;
+	font-weight: 500;
+	font-size: calc(26 * var(--u));
+	line-height: 1.1;
+	letter-spacing: 0.06em;
 }
 
 body.look-plain .hud-rank {
+	gap: calc(4 * var(--u));
 	font-family: var(--text);
-	font-size: 12px;
-	letter-spacing: 0.2em;
-	color: var(--accent);
+	font-size: max(12px, calc(17 * var(--u)));
+	font-weight: 600;
+	line-height: 1.1;
+	letter-spacing: 0.14em;
+	color: var(--gold);
 }
 
 body.look-plain .hud-rank[data-rank="0"] i {
@@ -2176,49 +2427,131 @@ body.look-plain .hud-rank[data-rank="0"] i {
 }
 
 body.look-plain .hud-rank-bar {
-	height: 2px;
+	width: calc(120 * var(--u));
+	height: calc(4 * var(--u));
 	border: 0;
-	background: var(--line);
+	background: rgb(230 230 224 / 26%);
 }
 
 body.look-plain .hud-rank-bar > span {
-	background: var(--accent);
-}
-
-body.look-plain .hud-toast {
-	font-family: var(--head);
-	font-weight: 400;
-	font-size: 22px;
-	letter-spacing: 0.2em;
-	text-transform: uppercase;
-	color: var(--ink);
-	text-shadow: 0 1px 3px rgb(0 0 0 / 60%);
+	background: var(--gold);
 }
 
 body.look-plain .hud-card,
 body.look-plain .hud-trial,
 body.look-plain .hud-lesson {
-	background: var(--panel);
+	--accent: var(--gold);
+
+	padding: calc(13 * var(--u)) calc(20 * var(--u));
+	background: rgb(var(--shade) / 84%);
 	border: 1px solid var(--line);
-	border-left: 2px solid var(--accent);
+	border-left: calc(3 * var(--u)) solid var(--accent);
 	border-radius: 0;
 	font-family: var(--text);
+	font-size: max(12px, calc(16 * var(--u)));
+	line-height: 1.4;
 	color: var(--ink);
+	text-shadow: none;
+}
+
+/*
+ * A lesson's panel, a trial's and the round's card are all over on the right in this look, under the other one's bars:
+ * the left is where what the player does is called out. And what the other does isn't, while one of them is up.
+ */
+body.look-plain .hud-card,
+body.look-plain .hud-trial,
+body.look-plain .hud-lesson {
+	left: auto;
+	right: max(6.25vw, calc(50vw - 560 * var(--u)));
+	top: calc(238 * var(--u));
+	bottom: auto;
+}
+
+body.look-plain .hud-trial,
+body.look-plain .hud-lesson {
+	width: min(calc(400 * var(--u)), 42vw);
+}
+
+body.look-plain
+	#hud:has(.hud-lesson:not([hidden]), .hud-trial:not([hidden]), .hud-card:not([hidden]))
+	.p2
+	:is(.hud-combo, .hud-calls) {
+	visibility: hidden;
+}
+
+body.look-plain .hud-card {
+	min-width: calc(250 * var(--u));
 }
 
 body.look-plain .hud-card h3,
 body.look-plain .hud-trial h3,
 body.look-plain .hud-lesson h3 {
 	font-family: var(--head);
-	font-weight: 400;
-	letter-spacing: 0.18em;
+	font-size: max(12px, calc(17 * var(--u)));
+	font-weight: 500;
+	letter-spacing: 0.12em;
 	color: var(--dim);
 }
 
 body.look-plain .hud-card b {
 	font-family: var(--head);
-	font-weight: 400;
+	font-weight: 500;
+	font-size: calc(36 * var(--u));
+	line-height: 1.15;
 	color: var(--ink);
+}
+
+body.look-plain .hud-card em {
+	letter-spacing: 0.12em;
+}
+
+body.look-plain .hud-lesson .lesson-title {
+	font-family: var(--text);
+	font-size: calc(28 * var(--u));
+	font-weight: 600;
+	line-height: 1.15;
+}
+
+body.look-plain .hud-lesson .lesson-say {
+	font-size: max(13px, calc(18 * var(--u)));
+	color: var(--ink);
+}
+
+body.look-plain .hud-lesson .lesson-count {
+	font-size: calc(23 * var(--u));
+	line-height: 1.2;
+	color: var(--dim);
+}
+
+body.look-plain .hud-lesson .lesson-count b {
+	color: var(--gold);
+}
+
+body.look-plain .hud-card kbd,
+body.look-plain .hud-trial kbd,
+body.look-plain .hud-lesson kbd {
+	font-size: max(12px, 0.95em);
+	background: var(--gold);
+}
+
+body.look-plain .hud-trial .keys {
+	font-size: calc(23 * var(--u));
+}
+
+body.look-plain .hud-trial li {
+	color: var(--dim);
+}
+
+body.look-plain .hud-trial li.next {
+	font-weight: 600;
+	color: var(--ink);
+}
+
+body.look-plain .hud-card .hint,
+body.look-plain .hud-trial .hint,
+body.look-plain .hud-lesson .hint {
+	font-size: max(12px, calc(15 * var(--u)));
+	color: var(--dim);
 }
 
 body.look-plain .hud-trial .keys,
@@ -2227,10 +2560,6 @@ body.look-plain .menu .result .score,
 body.look-plain .menu .medal.m3 {
 	color: var(--accent);
 	text-shadow: none;
-}
-
-body.look-plain .hud-trial li.done {
-	color: var(--ink);
 }
 
 body.look-plain .menu-greet {
@@ -2317,6 +2646,11 @@ body.look-plain .menu[data-screen="title"] .menu-hint {
 }
 
 @media (max-height: 500px) {
+	/* (Beside a lesson's panel, or a trial's, which comes down as far as where it is.) */
+	body.look-plain #hud:has(.hud-lesson:not([hidden]), .hud-trial:not([hidden])) .hud-prompt {
+		left: 28%;
+	}
+
 	.hud-card {
 		padding: 8px 14px;
 		font-size: 12px;

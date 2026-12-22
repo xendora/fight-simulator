@@ -1,0 +1,247 @@
+import { DAMAGE } from "../content/damage";
+import { FINISHES } from "../content/grabs";
+import { MOVES } from "../content/moves";
+import { runBoost } from "../sim/combat";
+import type { SimEvent } from "../sim/events";
+import type { Sim } from "../sim/sim";
+
+/**
+ * What the HUD calls out as a fight goes on ("Counter", "Parry", a technique's name), and which of it is up.
+ *
+ * It's worth nothing if it can't be read. So in the plain look each is on the side of whoever did it, where the player
+ * learns to look, is up for long enough, and only what matters most gets in when there's more than there's room for.
+ * (There was one line in the middle for the lot: over one a second, up for most of a fight, and nearly half of them gone
+ * inside half a second.) The comic look still shouts them all in the middle, as they come.
+ */
+export interface Call {
+	/** Whose side it's on: whoever did it (null: both of them did). */
+	side: 0 | 1 | null;
+	text: string;
+	/** A line under it. */
+	sub?: string;
+	/** Said under it where it's on nobody's side, in the middle: who it was. */
+	by?: string;
+	/** The colour it's marked with. */
+	color: number;
+	/** How much it matters, 1 to 3. */
+	rank: number;
+	/** Said smaller. */
+	small?: boolean;
+	/** In the comic look: shouted ("COUNTER!"), or hardly said ("missed parry"). In capitals otherwise. */
+	tone?: "shout" | "mutter";
+}
+
+const COLOURS = {
+	hard: 0xff7a2e,
+	parry: 0x4ff3ff,
+	clash: 0xffe9b0,
+	quiet: 0xbbbbbb,
+	plain: 0xdfe6ea,
+	steel: 0xe8e2d0,
+	white: 0xffffff,
+} as const;
+
+/** What the HUD calls a grab's finish ("legSmash": "Leg smash"). */
+function finishLabel(finish: Extract<SimEvent, { type: "finish" }>["finish"]): string {
+	switch (finish) {
+		case "legSmash":
+			return "Leg smash";
+		case "superHurl":
+			return "Super hurl";
+		case "headbutt":
+		case "knees":
+			return FINISHES[finish].name;
+		case "drive":
+			return "Wall drive";
+		default:
+			return finish.charAt(0).toUpperCase() + finish.slice(1);
+	}
+}
+
+/** Why a press came to nothing (see the `refused` event), in a few words; `name` is whoever pressed it. */
+export function refusal(e: Extract<SimEvent, { type: "refused" }>, name: string): string {
+	switch (e.why) {
+		case "heavy":
+			return `Too heavy for ${name}`;
+		case "meter":
+			return "Super isn't full";
+		case "air":
+			return "Clap from the ground";
+		default:
+			return `${{ tear: "Tear", clap: "Clap", hurl: "Hurl", lift: "Lift" }[e.what]} is resting`;
+	}
+}
+
+/**
+ * What an event is called, if it's called anything. With somebody playing (`mine`: they're the first fighter) it's
+ * said to them: what was done to them says so, and only their own moves are named, or the names of what's coming at
+ * them would crowd out what they need to know. (`every`: all of it, as the comic look has it.)
+ */
+export function callsOf(e: SimEvent, sim: Readonly<Sim>, mine: boolean, every = !mine): Call[] {
+	const accent = (who: 0 | 1) => sim.fighters[who].def.look.accent;
+	const name = (who: 0 | 1) => sim.fighters[who].def.name;
+	const named = (who: 0 | 1) => every || who === 0;
+	const shout = (side: 0 | 1 | null, text: string, color: number, rank: number, more: Partial<Call> = {}): Call[] => [
+		{ side, text, color, rank, tone: "shout", ...more },
+	];
+	switch (e.type) {
+		case "hit": {
+			const { attacker: by, victim } = e;
+			const out: Call[] = [];
+			if (e.move === "pounce") out.push(...shout(by, "Pounce", accent(by), 2));
+			if (e.move === "headbutt") {
+				const v = sim.fighters[victim];
+				const sub = v.koed ? undefined : `${name(victim)} is ${v.action.kind === "stunned" ? "dazed" : "staggered"}`;
+				out.push(...shout(by, finishLabel("headbutt"), accent(by), 3, { sub }));
+			}
+			// Off a sprint: what the run added.
+			if (e.runUp !== undefined && e.runUp >= 0.2 && e.damage > 0 && named(by)) {
+				const more = Math.round((runBoost(e.runUp).damage - 1) * 100);
+				out.push(...shout(by, "Running start", accent(by), 2, { sub: `+${more}% damage` }));
+			}
+			if (e.counter) out.push(...shout(by, named(by) ? "Counter" : "Countered you", COLOURS.hard, 3));
+			return out;
+		}
+		case "attack": {
+			const technique = MOVES[e.move].technique;
+			return technique && named(e.who) ? shout(e.who, technique, accent(e.who), 1) : [];
+		}
+		case "parry": {
+			// (A light one is part of the exchange, and called as such. Out of the middle of being hit, or off a
+			// heavy blow, it's worth a line.)
+			const sub = e.reeling
+				? `${name(e.victim)} turns it around`
+				: e.strength >= 0.7
+					? `${name(e.attacker)} is wide open`
+					: undefined;
+			const text = named(e.victim) ? "Parry" : "Parried you";
+			return shout(e.victim, text, COLOURS.parry, sub ? 3 : 2, { sub, small: sub === undefined });
+		}
+		case "clash":
+			return shout(null, "Clash", COLOURS.clash, e.strength < 0.7 ? 1 : 2, { small: e.strength < 0.7 });
+		case "slip":
+			return [{ side: e.who, text: "Ducked", color: COLOURS.plain, rank: 1, small: true }];
+		case "finish":
+			// (The headbutt is called as it lands, when it's known whether it dazed them.)
+			if (e.finish === "headbutt") return [];
+			return shout(e.who, finishLabel(e.finish), accent(e.who), e.finish === "superHurl" ? 3 : 2);
+		case "springboard":
+			if (!named(e.who)) return [];
+			return [{ side: e.who, text: "Springboard", color: accent(e.who), rank: 1, small: true }];
+		case "tear":
+			return named(e.who) ? shout(e.who, "Tear through", accent(e.who), 1, { small: true }) : [];
+		case "propSliced":
+			return shout(e.by, "Sliced", COLOURS.steel, 2);
+		case "chargeRelease":
+			return e.power >= 1 ? shout(e.who, "Full power", accent(e.who), 2, { small: true }) : [];
+		case "guardBreak":
+			return shout(e.attacker, named(e.attacker) ? "Guard break" : "Broke your guard", COLOURS.hard, 3);
+		case "stompImpact":
+			return e.power >= 0.2 ? shout(e.who, e.power >= 0.8 ? "Mega stomp" : "Stomp", accent(e.who), 2) : [];
+		case "grabBreak":
+			return shout(e.who, "Broke free", COLOURS.white, 3, { by: name(e.who) });
+		case "parryWhiff":
+			if (!named(e.who)) return [];
+			return [{ side: e.who, text: "Missed parry", color: COLOURS.quiet, rank: 1, small: true, tone: "mutter" }];
+		case "refused":
+			// (Only ever to whoever pressed it.)
+			if (!mine || e.who !== 0) return [];
+			return [{ side: 0, text: refusal(e, name(0)), color: COLOURS.quiet, rank: 2, small: true, tone: "mutter" }];
+		default:
+			return [];
+	}
+}
+
+/** The player, landing the same thing over and over: what it's costing them (see `DAMAGE.stale`). */
+export function staleCall(e: SimEvent): Call | null {
+	if (e.type !== "hit" || e.attacker !== 0 || e.counter) return null;
+	const force = e.force ?? 1;
+	if (force >= DAMAGE.stale.shown) return null;
+	const sub = `${Math.round((1 - force) * 100)}% weaker: mix it up`;
+	return { side: 0, text: "Same again", sub, color: COLOURS.quiet, rank: 1, small: true };
+}
+
+export const CALLS = {
+	/** So many at once on a side. */
+	rows: 2,
+	/** Each is up for at least so long (s); so long, if nothing else wants its place; and longer with a line under it to read. */
+	least: 0.8,
+	stays: 1.3,
+	read: 1.9,
+	/** One there's no room for waits so long (s) for some, and is then let go: any later, and it'd be about something else. */
+	waits: 0.6,
+} as const;
+
+/** One that's up: for how long it has been, and a number of its own each time it's said (so it's written afresh). */
+export interface Shown {
+	call: Call;
+	age: number;
+	id: number;
+}
+
+/** Which call-outs are up on each side: a plain state machine, told what's said and how time goes. */
+export class Callouts {
+	/** By their places on each side, top first (null: nothing there). One stays in its place till it goes. */
+	readonly up: readonly [(Shown | null)[], (Shown | null)[]] = [
+		Array(CALLS.rows).fill(null),
+		Array(CALLS.rows).fill(null),
+	];
+	private readonly next: [{ call: Call; left: number } | null, { call: Call; left: number } | null] = [null, null];
+	private said = 0;
+
+	say(call: Call): void {
+		if (call.side === null) {
+			this.say({ ...call, side: 0 });
+			this.say({ ...call, side: 1 });
+			return;
+		}
+		if (this.put(call, call.side)) return;
+		const waiting = this.next[call.side];
+		if (!waiting || waiting.call.rank <= call.rank) this.next[call.side] = { call, left: CALLS.waits };
+	}
+
+	/** Find it a place: false if there's none to be had. */
+	private put(call: Call, side: 0 | 1): boolean {
+		const rows = this.up[side];
+		// (The same again is up for longer, not twice.)
+		let at = rows.findIndex((r) => r?.call.text === call.text);
+		if (at < 0) at = rows.indexOf(null);
+		if (at < 0) {
+			// Whatever matters least, of those that have had their time, makes way for what matters as much.
+			let least: Shown | null = null;
+			for (const [i, r] of rows.entries()) {
+				if (!r || r.age < CALLS.least || r.call.rank > call.rank) continue;
+				if (least && (r.call.rank > least.call.rank || (r.call.rank === least.call.rank && r.age <= least.age)))
+					continue;
+				least = r;
+				at = i;
+			}
+		}
+		if (at < 0) return false;
+		rows[at] = { call, age: 0, id: ++this.said };
+		return true;
+	}
+
+	/** Time goes on (the game's own seconds: a pause or slow motion leaves them up). */
+	update(dt: number): void {
+		for (const side of [0, 1] as const) {
+			const rows = this.up[side];
+			for (const [i, r] of rows.entries()) {
+				if (!r) continue;
+				r.age += dt;
+				if (r.age >= (r.call.sub ? CALLS.read : CALLS.stays)) rows[i] = null;
+			}
+			const waiting = this.next[side];
+			if (!waiting) continue;
+			waiting.left -= dt;
+			if (this.put(waiting.call, side) || waiting.left <= 0) this.next[side] = null;
+		}
+	}
+
+	clear(): void {
+		for (const side of [0, 1] as const) {
+			this.up[side].fill(null);
+			this.next[side] = null;
+		}
+	}
+}

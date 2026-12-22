@@ -204,6 +204,20 @@ export type SimEvent =
 			damage: number;
 			bonus: number;
 	  }
+	/**
+	 * Asked for and not to be had, once a press: a tear, a thunderclap or a super hurl still resting (for `left` more
+	 * ticks) or without the meter for it, a thunderclap with no ground under them, or something they haven't the
+	 * strength to lift (`prop`: which).
+	 */
+	| {
+			type: "refused";
+			tick: number;
+			who: 0 | 1;
+			what: "tear" | "clap" | "hurl" | "lift";
+			why: "resting" | "meter" | "air" | "heavy";
+			left: number;
+			prop?: number;
+	  }
 	/** Started a stomp in the air. */
 	| { type: "stomp"; tick: number; who: 0 | 1 }
 	/** A stomp hit the ground: power 0..1, shockwave radius in metres. */

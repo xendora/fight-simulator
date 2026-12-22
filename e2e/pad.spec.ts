@@ -117,7 +117,7 @@ test("the lessons, the HUD and the menus name the buttons of whichever's in hand
 }) => {
 	await begin(page);
 	const read = await page.evaluate(async (GRAB) => {
-		const { app } = window.__fight as Handle;
+		const { app, keeper } = window.__fight as Handle;
 		const { lab } = window as unknown as { lab: Lab };
 		const read: Record<string, Read[]> = { gamepad: [], keyboard: [] };
 		for (const [device, seen] of Object.entries(read)) {
@@ -136,7 +136,7 @@ test("the lessons, the HUD and the menus name the buttons of whichever's in hand
 			const [touch, pause, grab] =
 				device === "gamepad"
 					? [() => lab.press(13), () => lab.press(9), () => lab.press(1, 1)]
-					: [() => lab.key("ArrowDown"), () => lab.key("Escape"), () => lab.key("KeyU")];
+					: [() => lab.key("ArrowDown"), () => lab.key("Escape"), () => lab.key("KeyI")];
 			const home = async () => {
 				await pause();
 				await lab.pick("title");
@@ -172,9 +172,11 @@ test("the lessons, the HUD and the menus name the buttons of whichever's in hand
 			await look("the power icons", ".hud-side.p1 .hud-powers");
 			// Holding them, with the super hurl there; and being held. (A screen that came up by itself takes a moment.)
 			await new Promise((r) => setTimeout(r, 600));
+			keeper.profile.last.begun = 0;
 			await lab.pick("training");
 			await lab.frames(2);
 			await look("training", "#help");
+			await look("the main keys", ".hud-keys");
 			const [me, them] = app.sim.fighters;
 			const close = () => {
 				me.pos = { ...them.pos, z: them.pos.z - 0.9 };
@@ -183,6 +185,9 @@ test("the lessons, the HUD and the menus name the buttons of whichever's in hand
 			await lab.frames(2);
 			await grab();
 			for (let i = 0; i < 40 && me.action.kind !== "hold"; i++) await lab.frames(1);
+			// (Or the prompt looked at is one that was up already.)
+			if (me.action.kind !== "hold") throw new Error("never took hold of them");
+			await lab.frames(1);
 			await look("holding them", ".hud-prompt");
 			await app.startTraining();
 			await lab.frames(2);
@@ -191,6 +196,8 @@ test("the lessons, the HUD and the menus name the buttons of whichever's in hand
 			const [you] = app.sim.fighters;
 			you.pos = { ...app.sim.fighters[1].pos, z: app.sim.fighters[1].pos.z - 0.9 };
 			for (let i = 0; i < 90 && you.action.kind !== "held"; i++) await lab.frames(1);
+			if (you.action.kind !== "held") throw new Error("was never taken hold of");
+			await lab.frames(1);
 			await look("being held", ".hud-break");
 			// A match: the super hurl ready, and the card between its rounds.
 			await app.startMatch(0, "easy", 1);
@@ -208,7 +215,7 @@ test("the lessons, the HUD and the menus name the buttons of whichever's in hand
 		return read;
 	}, Button.Grab);
 	const places = (r: Read[]) => [...new Set(r.map((x) => x.where))];
-	expect(places(read.gamepad ?? [])).toHaveLength(26);
+	expect(places(read.gamepad ?? [])).toHaveLength(27);
 	expect(places(read.keyboard ?? [])).toEqual(places(read.gamepad ?? []));
 	for (const { where, words, pictures } of read.gamepad ?? []) {
 		expect(words.match(KEYS) ?? [], `${where}, with a gamepad: ${words}`).toEqual([]);

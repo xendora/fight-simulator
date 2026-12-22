@@ -293,6 +293,16 @@ function strikeFromBuffer(f: FighterState, opp: FighterState, ctx: CombatContext
 }
 
 /**
+ * A buffered tear or thunderclap: true if it began. (Refused, or kept for a moment until it can be had, what they're
+ * doing goes on as if nothing had been pressed.)
+ */
+function bigFromBuffer(f: FighterState, ctx: CombatContext): boolean {
+	const b = f.buffer;
+	if (b?.button === "Tear") return startTear(f, b.moveX, b.moveZ, ctx);
+	return b?.button === "Clap" && startClap(f, ctx);
+}
+
+/**
  * Decide what the fighter is doing this tick: start moves, chain, block,
  * recover. Called once per tick, not during hit-stop.
  */
@@ -303,13 +313,8 @@ export function decide(f: FighterState, opp: FighterState, input: InputFrame, ct
 
 	switch (a.kind) {
 		case "free": {
-			if (b?.button === "Tear") {
-				// (On the ground or in the air alike.)
-				startTear(f, b.moveX, b.moveZ, ctx);
-			} else if (b?.button === "Clap") {
-				// (Feet on the ground: pressed in the air, it waits a moment for the landing.)
-				if (f.grounded) startClap(f, ctx);
-			} else if (b && (b.button === "Punch" || b.button === "Kick")) {
+			if (bigFromBuffer(f, ctx)) break;
+			if (b && (b.button === "Punch" || b.button === "Kick")) {
 				strikeFromBuffer(f, opp, ctx);
 			} else if (!f.grounded && b?.button === "Dodge") {
 				if (ctx.tick >= f.stompRest) startStomp(f, ctx);
@@ -329,11 +334,8 @@ export function decide(f: FighterState, opp: FighterState, input: InputFrame, ct
 			break;
 		}
 		case "guard": {
-			if (b?.button === "Tear") {
-				startTear(f, b.moveX, b.moveZ, ctx);
-			} else if (b?.button === "Clap" && f.grounded) {
-				startClap(f, ctx);
-			} else if (b && (b.button === "Punch" || b.button === "Kick")) {
+			if (bigFromBuffer(f, ctx)) break;
+			if (b && (b.button === "Punch" || b.button === "Kick")) {
 				strikeFromBuffer(f, opp, ctx);
 			} else if (b?.button === "Grab") {
 				if (wantsPounce(f, opp, b.moveX, b.moveZ)) startPounce(f, ctx);

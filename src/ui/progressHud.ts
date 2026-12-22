@@ -7,6 +7,7 @@ import type { Keeper } from "../progress/keeper";
 import { trialId, trialsFor } from "../progress/trial";
 import { look } from "../render/look";
 import type { SimEvent } from "../sim/events";
+import type { Hud } from "./hud";
 
 /** Seconds a toast ("THROUGH THE BANK") stays up. */
 const TOAST = 1.6;
@@ -49,6 +50,7 @@ export class ProgressHud {
 		root: HTMLElement,
 		private readonly app: App,
 		private readonly keeper: Keeper,
+		private readonly hud: Hud,
 	) {
 		const add = (html: string) => {
 			const t = document.createElement("template");
@@ -101,8 +103,13 @@ export class ProgressHud {
 		}
 	}
 
+	/** Say something for the player: among their call-outs in the plain look, across the middle in the comic one. */
 	private say(text: string): void {
-		this.toast.textContent = this.plain ? text.replace(/!$/, "") : text;
+		if (this.plain) {
+			this.hud.tell(text.replace(/!$/, ""));
+			return;
+		}
+		this.toast.textContent = text;
 		this.toast.classList.remove("pop");
 		void this.toast.offsetWidth;
 		this.toast.classList.add("pop", "show");

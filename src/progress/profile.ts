@@ -110,6 +110,8 @@ export interface Profile {
 	days: Record<string, DayResult>;
 	medals: Record<string, { medal: number; best: number }>;
 	trials: string[];
+	/** Which of the main keys they've used in a fight (by what they do: see `KeyStrip`). */
+	tried: string[];
 	/** The suit each hero wears (by id). */
 	suits: Record<string, string>;
 	ladder: { runs: number; best: number; bestScore: number; cleared: number };
@@ -159,6 +161,7 @@ export function blankProfile(): Profile {
 		days: {},
 		medals: {},
 		trials: [],
+		tried: [],
 		suits: {},
 		ladder: { runs: 0, best: 0, bestScore: 0, cleared: 0 },
 		survival: { runs: 0, best: 0, bestScore: 0, waves: 0, felled: 0 },

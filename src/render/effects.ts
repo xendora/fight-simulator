@@ -6,7 +6,7 @@ import { PROP_SPECS } from "../content/props";
 import type { SimEvent } from "../sim/events";
 import type { Sim } from "../sim/sim";
 import type { Vec3 } from "../sim/vec";
-import { DamageNumbers } from "./damageNumbers";
+import { DamageNumbers, type ScreenBox } from "./damageNumbers";
 import { markSize } from "./fightCamera";
 import { OVER_FIGHTERS } from "./heroRig";
 import { heft, showWeight } from "./impact";
@@ -1048,6 +1048,11 @@ export class Effects {
 		return this.numbers.count;
 	}
 
+	/** What's written over the picture that no damage number may be drawn behind. */
+	set written(boxes: readonly Readonly<ScreenBox>[]) {
+		this.numbers.written = boxes;
+	}
+
 	/** A blow to be seen (see impact.ts): no numbers over it (`clear`), and the picture not shaken (`still`). */
 	clearView(clear: boolean, still: boolean): void {
 		this.numbers.group.visible = !clear;
@@ -1067,11 +1072,12 @@ export class Effects {
 					break;
 				case "hit": {
 					if (e.damage > 0 && look().overlays.numbers !== "off" && this.showNumbers && !down)
-						this.numbers.show(
-							String(e.damage),
+						this.numbers.hit(
+							e.damage,
 							e.point,
 							e.counter ? "counter" : (e.force ?? 1) < DAMAGE.stale.shown ? "stale" : "hit",
 							e.strength,
+							(MOVES[e.move as MoveId]?.hits ?? 1) > 1 ? `${e.attacker} ${e.move}` : undefined,
 						);
 					const weight = showWeight(e.move, e.strength);
 					if (weight >= 0.7 && e.move !== "wallSlam") {
@@ -1604,7 +1610,7 @@ export class Effects {
 	update(dt: number, realDt: number, camera: THREE.PerspectiveCamera): void {
 		this.wordWait -= dt;
 		this.updateMarks(dt);
-		this.numbers.update(dt, camera.position);
+		this.numbers.update(dt, camera);
 		this.grit?.update(dt, camera);
 		for (const b of this.bursts) {
 			b.age += dt;

@@ -116,6 +116,14 @@ export class Keeper {
 		});
 	}
 
+	/** One of the main keys used in a fight: told once, it isn't told again (see `KeyStrip`). */
+	used(key: string): void {
+		if (this.profile.tried.includes(key)) return;
+		this.change((p) => {
+			if (!p.tried.includes(key)) p.tried.push(key);
+		});
+	}
+
 	/** Start over from a profile pasted in (or a blank one), whatever was there. */
 	replace(p: Profile): void {
 		this.profile = p;

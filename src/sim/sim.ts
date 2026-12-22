@@ -45,6 +45,7 @@ import type { InputFrame } from "./input";
 import { initPhysics, RAPIER, tiltXQuat, WORLD_GRAVITY } from "./physics";
 import { landPounce, resolvePounce } from "./pounce";
 import { FIGHTER_GROUPS, type PropBox, Props } from "./props";
+import { refuse } from "./refused";
 import { Rng } from "./rng";
 import { landStomp } from "./stomp";
 import { resolveTear, tearing } from "./tear";
@@ -1976,16 +1977,26 @@ export class Sim {
 		if (Math.hypot(opp.pos.x - f.pos.x, opp.pos.z - f.pos.z) < THROW.clearOf) return false;
 		let best = -1;
 		let bestD = Number.POSITIVE_INFINITY;
+		// (Something only a stronger one could lift, if that's all there is: they're told so.)
+		let heavy = -1;
 		const feet = { x: f.pos.x, y: f.pos.y + 0.4, z: f.pos.z };
 		for (let i = 0; i < props.count; i++) {
-			if (!props.loose(i) || !canLift(props.kind(i), f.def.power)) continue;
+			if (!props.loose(i)) continue;
+			const kind = props.kind(i);
+			const can = canLift(kind, f.def.power);
+			if (!can && PROP_SPECS[kind].lift === "no") continue;
 			const d = props.distanceTo(i, feet);
-			if (d <= f.def.radius + THROW.reach && d < bestD) {
+			if (d > f.def.radius + THROW.reach) continue;
+			if (!can) heavy = i;
+			else if (d < bestD) {
 				best = i;
 				bestD = d;
 			}
 		}
-		if (best < 0) return false;
+		if (best < 0) {
+			if (heavy >= 0) refuse(f, "lift", "heavy", { tick: this.tick, events: this.events }, 0, heavy);
+			return false;
+		}
 		// (A bystander becomes a prop the moment they're picked up.)
 		props.summon(best);
 		props.lift(best, f.index);

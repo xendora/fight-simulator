@@ -61,6 +61,9 @@ export interface GameViewOptions {
 /** No fighters: what the city is told to keep in view when it's to cut nothing open. */
 const NOBODY: readonly Vec3[] = [];
 
+/** The opponent isn't in sight till they've been hidden, or out of the picture, for so long (s): they're only passing. */
+const UNSEEN = 0.2;
+
 /** Someone dashing leaves air and dust behind them this often (metres). */
 const RUSH_EVERY = 0.5;
 
@@ -173,6 +176,13 @@ export class GameView {
 	);
 	private markerShown = 0;
 	private markerTime = 0;
+	/** How long (s) the opponent has been out of sight, however it is: behind something, or out of the picture. */
+	private lostFor = 0;
+	/**
+	 * Which way the opponent is, when they're out of the picture: from its middle, right and down (as long as you like:
+	 * only the way counts). The HUD puts an arrow at the picture's edge for it.
+	 */
+	readonly pointer = { shown: false, x: 0, y: 0 };
 	/** Every hero drawn so far, by name. */
 	private readonly heroes = new Map<string, FighterView>();
 	private readonly scratch = new THREE.Vector3();
@@ -1086,12 +1096,23 @@ export class GameView {
 	}
 
 	/**
-	 * The marker over the opponent's head, for when a building stands between
-	 * them and the camera: drawn over everything, so the player always knows
-	 * where they are. Hidden while they're in plain sight.
+	 * Where the opponent is (`foe`; none: nobody needs telling), whenever they can't be seen: a marker over their head,
+	 * drawn over everything, with a building between them and the camera, or something in the street that hides them
+	 * head and all (`cameraObstacles`, the first `obstacles` of them); and with them out of the picture altogether,
+	 * which way they are (`pointer`).
 	 */
-	private mark(chest: Readonly<Vec3> | undefined, dt: number): void {
-		const hidden = chest !== undefined && this.city !== null && this.city.clearTo(this.camera.position, chest) < 1;
+	private mark(foe: FighterView | undefined, dt: number, obstacles: number): void {
+		const eye = this.camera.position;
+		const at = foe?.root.position;
+		const chest = at && { x: at.x, y: at.y + 1.2, z: at.z };
+		const walled = chest !== undefined && this.city !== null && this.city.clearTo(eye, chest) < 1;
+		const cover = foe !== undefined && !walled && this.covered(foe, obstacles);
+		const out = foe !== undefined && this.outside(foe);
+		// (One wait for whichever way they're lost: from behind a car and on out of the picture is lost once, not twice.)
+		this.lostFor = walled || cover || out ? this.lostFor + dt : 0;
+		const lost = this.lostFor > UNSEEN;
+		this.pointer.shown = out && lost;
+		const hidden = walled || (cover && lost);
 		// (A moment's grace either way, so it doesn't flicker as they pass a corner.)
 		this.markerShown += ((hidden ? 1 : 0) - this.markerShown) * (1 - Math.exp(-10 * dt));
 		this.marker.visible = this.markerShown > 0.05 && chest !== undefined;
@@ -1103,6 +1124,57 @@ export class GameView {
 		// (The same size on screen however far off they are, within reason.)
 		const far = this.camera.position.distanceTo(this.marker.position);
 		this.marker.scale.setScalar(size * Math.max(1, far / 12));
+	}
+
+	/** Is something in the street between the camera and all there is of them, head and body? */
+	private covered(foe: FighterView, obstacles: number): boolean {
+		const eye = this.camera.position;
+		const body = foe.rig.worldPosition("chest", this.scratch);
+		// (Only what's near the line between them.)
+		const x = body.x - eye.x;
+		const z = body.z - eye.z;
+		const l = x * x + z * z || 1;
+		let n = 0;
+		for (let i = 0; i < obstacles; i++) {
+			const o = this.cameraObstacles[i] as Obstacle;
+			const k = Math.max(0, Math.min(1, ((o.x - eye.x) * x + (o.z - eye.z) * z) / l));
+			if (Math.hypot(eye.x + x * k - o.x, eye.z + z * k - o.z) < Math.hypot(o.halfX, o.halfZ)) this.block(n++, o);
+		}
+		if (n === 0 || blockedAlong(body, eye, this.blockers, n) === 1) return false;
+		return blockedAlong(foe.rig.headAt(this.scratch), eye, this.blockers, n) < 1;
+	}
+
+	/** Are they out of the picture? If so, `pointer` is told which way. */
+	private outside(foe: FighterView): boolean {
+		this.camera.updateMatrixWorld();
+		const at = foe.rig.worldPosition("chest", this.scratch).applyMatrix4(this.camera.matrixWorldInverse);
+		if (at.z > -this.camera.near) {
+			// (Behind the camera: down, and to whichever side they are.)
+			this.pointer.x = at.x;
+			this.pointer.y = Math.max(0.01, at.z);
+			return true;
+		}
+		at.applyMatrix4(this.camera.projectionMatrix);
+		if (Math.abs(at.x) <= 1 && Math.abs(at.y) <= 1) return false;
+		this.pointer.x = at.x * this.camera.aspect;
+		this.pointer.y = -at.y;
+		return true;
+	}
+
+	/** Something in the street, as the `i`th box in the way of the camera's sight (see `blockedAlong`). */
+	private block(i: number, o: Readonly<Obstacle>): void {
+		let b = this.blockers[i];
+		if (!b) {
+			b = { x: 0, z: 0, yaw: 0, halfX: 0, halfZ: 0, bottom: -1, top: 0 };
+			this.blockers[i] = b;
+		}
+		b.x = o.x;
+		b.z = o.z;
+		b.yaw = o.yaw;
+		b.halfX = o.halfX;
+		b.halfZ = o.halfZ;
+		b.bottom = -1;
+		b.top = o.top;
 	}
 
 	private setProps(sim: Sim): void {
@@ -1245,6 +1317,7 @@ export class GameView {
 		const order = this.follow === 1 ? [1, 0] : [0, 1];
 		const a = this.fighters[order[0] as number];
 		const b = this.fighters[order[1] as number];
+		let inTheWay = 0;
 		if (this.directing && this.fighters.length >= 2) this.direct(sim, realDt, still);
 		else if (a && b) {
 			// Feet and head of each fighter: the camera keeps all of them in frame.
@@ -1259,7 +1332,7 @@ export class GameView {
 				];
 			});
 			this.fightCamera.knockout(sim.fighters.some((f) => f.koed));
-			const inTheWay = this.fightCamera.chase ? this.obstacles(sim) : 0;
+			inTheWay = this.fightCamera.chase ? this.obstacles(sim) : 0;
 			this.fightCamera.held = heldOver(sim.fighters[this.follow], sim.props);
 			this.fightCamera.update(
 				this.camera,
@@ -1282,7 +1355,7 @@ export class GameView {
 		// (A movie's camera keeps out of buildings too, and nobody needs marking for it.)
 		const chase = this.fightCamera.chase || this.directing;
 		this.city?.update(alpha, this.camera, chase ? NOBODY : chests, realDt);
-		this.mark(chase && !this.directing ? chests[1 - this.follow] : undefined, realDt);
+		this.mark(chase && !this.directing ? b : undefined, realDt, inTheWay);
 		this.props?.update(alpha, dt, this.terrain);
 		// The street lamps' light, where they stand now, on the fight (by night).
 		const lit = this.props && this.streetLamps ? this.props.lampsAt(this.streetLamps.heads) : 0;
@@ -1374,8 +1447,8 @@ export class GameView {
 	private direct(sim: Sim, dt: number, still: boolean): void {
 		const [f0, f1] = this.fighters as [FighterView, FighterView];
 		// Cars and crates big enough to hide someone, and the people standing about.
-		const props = this.obstacles(sim);
-		let n = 0;
+		let n = this.obstacles(sim);
+		for (let i = 0; i < n; i++) this.block(i, this.cameraObstacles[i] as Obstacle);
 		const next = () => {
 			let b = this.blockers[n];
 			if (!b) {
@@ -1385,10 +1458,6 @@ export class GameView {
 			n++;
 			return b;
 		};
-		for (let i = 0; i < props; i++) {
-			const o = this.cameraObstacles[i] as Obstacle;
-			Object.assign(next(), { x: o.x, z: o.z, yaw: o.yaw, halfX: o.halfX, halfZ: o.halfZ, bottom: -1, top: o.top });
-		}
 		for (const p of sim.crowd?.people ?? []) {
 			// (Shades aren't got out of the way of: the camera's in among them.)
 			if (p.mood !== "walk" && p.mood !== "watch" && p.mood !== "flee") continue;

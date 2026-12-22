@@ -18,8 +18,9 @@ import {
 } from "../content/grabs";
 import { POUNCE } from "../content/power";
 import { type CombatContext, hurt, isInFront, isInvulnerable } from "./combat";
-import { type FighterState, fall, forwardOf, freeAction, setAction } from "./fighter";
+import { type FighterState, fall, forwardOf, freeAction, JUMP_BUFFER_TICKS, setAction } from "./fighter";
 import type { InputFrame } from "./input";
+import { refuse } from "./refused";
 import { DT } from "./time";
 import { angleDelta, type Vec3 } from "./vec";
 
@@ -210,6 +211,7 @@ export function decideGrab(f: FighterState, opp: FighterState, ctx: CombatContex
 			}
 			const b = f.buffer;
 			// Jump, with the meter full: the super hurl.
+			if (f.jumpBuffer === JUMP_BUFFER_TICKS) noSuper(f, ctx);
 			if (f.jumpBuffer > 0 && superReady(f, ctx)) startSuperHurl(f, opp, ctx);
 			// Striking in the clinch, or running them into something (see CLINCH, DRIVE).
 			else if (b?.button === "Tear") startFinish(f, opp, "headbutt", ctx);
@@ -694,6 +696,13 @@ function toss(g: FighterState, v: FighterState, ctx: CombatContext): void {
 /** Is the super hurl theirs to use? (The meter's full, or it's free.) */
 export function superReady(f: Readonly<FighterState>, ctx: Readonly<CombatContext>): boolean {
 	return (ctx.freeSuper === true || f.super >= 1) && ctx.tick >= f.superRest;
+}
+
+/** Asked for just now, and it isn't: what it wants. (A moment early, the press is kept and it comes: nothing's said.) */
+function noSuper(f: Readonly<FighterState>, ctx: CombatContext): void {
+	const left = f.superRest - ctx.tick;
+	if (ctx.freeSuper !== true && f.super < 1) refuse(f, "hurl", "meter", ctx);
+	else if (left >= f.jumpBuffer) refuse(f, "hurl", "resting", ctx, left);
 }
 
 /**

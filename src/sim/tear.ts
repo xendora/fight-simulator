@@ -2,6 +2,7 @@ import { DAMAGE, strengthOf, units } from "../content/damage";
 import { TEAR } from "../content/power";
 import { type CombatContext, hurt, isInvulnerable } from "./combat";
 import { coast, type FighterState, fall, forwardOf, setAction } from "./fighter";
+import { tooSoon } from "./refused";
 import { DT } from "./time";
 import type { Vec3 } from "./vec";
 
@@ -19,11 +20,15 @@ export function tearing(f: Readonly<FighterState>): boolean {
 
 /**
  * Start one, on the ground or in the air: along the stick, or the way they
- * face if it's let go. False (and nothing happens) if the last was too recent.
+ * face if it's let go. False (and nothing happens) if the last was too recent
+ * (see `tooSoon`).
  */
 export function startTear(f: FighterState, moveX: number, moveZ: number, ctx: CombatContext): boolean {
+	if (ctx.tick < f.tearRest) {
+		tooSoon(f, "tear", f.tearRest - ctx.tick, ctx);
+		return false;
+	}
 	f.buffer = null;
-	if (ctx.tick < f.tearRest) return false;
 	const len = Math.hypot(moveX, moveZ);
 	const dx = len < 0.3 ? Math.sin(f.facing) : moveX / len;
 	const dz = len < 0.3 ? Math.cos(f.facing) : moveZ / len;

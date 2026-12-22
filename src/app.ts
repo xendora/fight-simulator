@@ -307,6 +307,7 @@ export class App {
 	private replay: { log: InputPair[]; hash: string; endTick: number } | null = null;
 	private pendingSteps = 0;
 	private lastTime = 0;
+	private presses = 0;
 	/** Building the next fight: frames wait until it's ready. */
 	busy = false;
 	/** Real seconds the last frame covered. */
@@ -722,6 +723,13 @@ export class App {
 		return this.theirs && !this.match?.decided;
 	}
 
+	/** The buttons the player has had down in a fight of their own since this was last asked. */
+	takePresses(): number {
+		const { presses } = this;
+		this.presses = 0;
+		return presses;
+	}
+
 	/** Can a press get on to the next round, or the result? (In a fight of the player's own, not one they're watching.) */
 	get skips(): boolean {
 		return this.mode === "match" && !this.settings.watch;
@@ -914,6 +922,7 @@ export class App {
 		if (ticks > 0 || this.human.inMenu) {
 			// One device sample per frame, reused for every tick in it.
 			const human = this.human.read(this.view.fightCamera.yaw);
+			if (this.theirs) this.presses |= human.buttons;
 			// (Between rounds, a press is for the next one.)
 			if (this.human.pressed && this.skips) this.match?.press();
 			// (But a key only tapped is a press for the first of them, not a hold through them all.)
