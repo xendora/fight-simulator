@@ -4,6 +4,7 @@ import { rankName } from "../content/score";
 import { type Suit, suitById, suitsFor } from "../content/suits";
 import { type Daily, dailyFor, shareLine } from "./daily";
 import {
+	bothNews,
 	canRead,
 	dayKey,
 	earnedSuits,
@@ -25,6 +26,7 @@ import {
 /** What the last match came to, for the result screen. */
 export interface LastFight {
 	record: FightRecord;
+	/** What it changed (and what one before it did, if its result was never seen: one given up, to start again or leave). */
 	news: FightNews;
 	/** Today's fight: whether this was the day's first try, and whether it beat the day's best. */
 	day?: { first: boolean; best: boolean; share: string };
@@ -41,6 +43,8 @@ export interface LastFight {
 export class Keeper {
 	profile: Profile;
 	last: LastFight | null = null;
+	/** Has the last fight's news been shown? (See `told`.) */
+	private heard = true;
 	/** Did the last save work? (No: the browser's storage is full, or it won't have any.) */
 	saved = true;
 	/** What this browser had kept couldn't be read, so the player has had to start again (it's put by: `UNREAD_KEY`). */
@@ -191,6 +195,11 @@ export class Keeper {
 		});
 	}
 
+	/** The last fight's result is up, with its news. */
+	told(): void {
+		this.heard = true;
+	}
+
 	private matchOver(): void {
 		const app = this.app;
 		const m = app.match;
@@ -207,6 +216,8 @@ export class Keeper {
 		const run = app.kind === "ladder" && app.ladder ? { ...app.ladder, results: [...app.ladder.results] } : null;
 		const lasting = app.kind === "survival" && app.survival ? { ...app.survival } : null;
 		const habits = app.foe?.rival ? app.learnedHabits() : null;
+		const untold = this.heard ? null : (this.last?.news ?? null);
+		this.heard = false;
 		this.last = this.change((p) => {
 			const suited = earnedSuits(p);
 			const news = recordFight(p, record, today);
@@ -220,21 +231,19 @@ export class Keeper {
 			if (run) {
 				if (run.rung === 0 && run.results.length === 1) p.ladder.runs++;
 				const climbed = run.results.filter((x) => x.won).length;
+				// (A run is kept as far as it's got at the end of every fight, so that leaving it, or closing the page,
+				// loses nothing of it.)
 				p.ladder.best = Math.max(p.ladder.best, climbed);
-				if (run.over) {
-					p.ladder.bestScore = Math.max(p.ladder.bestScore, run.score);
-					if (climbed >= run.results.length && won) p.ladder.cleared++;
-				}
+				p.ladder.bestScore = Math.max(p.ladder.bestScore, run.score);
+				if (run.over && climbed >= run.results.length && won) p.ladder.cleared++;
 			}
 			if (lasting) {
 				const s = p.survival;
+				if (lasting.wave.n === 1) s.runs++;
 				if (won) s.waves++;
 				s.best = Math.max(s.best, lasting.cleared);
-				if (lasting.over) {
-					s.runs++;
-					s.bestScore = Math.max(s.bestScore, lasting.score);
-					s.felled += lasting.felled;
-				}
+				s.bestScore = Math.max(s.bestScore, lasting.score);
+				s.felled += lasting.felledNow;
 			}
 			// (Reaching a rung, lasting a wave, can earn a suit and a feat too.)
 			for (const s of earnedSuits(p)) if (!suited.includes(s) && !news.suits.includes(s)) news.suits.push(s);
@@ -245,6 +254,7 @@ export class Keeper {
 				if (won) p.rival.beaten++;
 				last.rival = { met: p.rival.met, beaten: p.rival.beaten };
 			}
+			if (untold) last.news = bothNews(untold, news);
 			return last;
 		});
 	}

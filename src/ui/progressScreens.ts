@@ -169,7 +169,7 @@ export function survivalScreen(app: App, keeper: Keeper, hero: number, btn: Btn)
 		btn(def.name, "survivalHero", { arg: String(i), on: hero === i, row: "hero" });
 	return panel(
 		`<h2>Survival</h2>
-		<p class="menu-note">One fight after another, for as long as you last. Each wave is one of the seven, and they bring their shades: shadows that rise behind them and run at you, and land blows of their own. Your health carries over, with a little given back after each wave. After the seventh they come round again, harder.</p>
+		<p class="menu-note">One fight after another, for as long as you last. Each wave is one of the seven, and they bring their shades: shadows that rise behind them and run at you, and land blows of their own. Your health carries over, with half a bar given back after each wave. After the seventh they come round again, harder.</p>
 		<table class="ladder">${rows}</table>
 		<p class="menu-note">${s.runs > 0 ? `Best: ${s.best} ${s.best === 1 ? "wave" : "waves"} · best run ${points(s.bestScore)} · ${s.felled.toLocaleString("en")} shades put down` : "Not tried yet."}</p>`,
 		`<div class="levels">${app.fighterDefs.map(card).join("")}</div>
@@ -326,6 +326,41 @@ export function suitPicker(keeper: Keeper, def: FighterDef, btn: Btn): string {
 	const locked = suits.filter((s) => !meets(p, s.unlock));
 	const how = locked.map((s) => `${s.name}: ${progressToward(p, s.unlock)}`).join(" · ");
 	return `<h2>Suit</h2><div class="levels suits">${buttons}</div>${how ? `<p class="menu-note">${how}</p>` : ""}`;
+}
+
+/** How a fight that counts, or a run, is being left: today's fight from the start again, given up, or for the title. */
+export type Leaving = "again" | "giveUp" | "title";
+
+/** Leaving a fight that counts, or a run: what it comes to if they do, and whether they're sure. */
+export function sureScreen(app: App, keeper: Keeper | null, how: Leaving, btn: Btn): string {
+	const at = app.atStake;
+	const m = app.match;
+	if (!at || !m) return "";
+	const so = points(app.scoreSoFar);
+	const run = app.ladder;
+	const lasting = app.survival;
+	const kept = "Its score is kept.";
+	let ask = "Restart this fight?";
+	let what = "";
+	if (at === "daily") {
+		const first = !keeper?.profile.days[keeper.daily.day];
+		what = `${first ? "This is your first try today, the one that's kept. It" : "This try"} counts as a loss, with the ${so} points you have.`;
+	} else if (at === "ladder" && run) {
+		ask = "Give up this climb?";
+		const beaten = `${run.results.filter((r) => r.won).length} of ${ROSTER.length} beaten, ${so} points. ${kept}`;
+		what = m.decided ? `It ends here: ${beaten}` : `This fight counts as a loss, and a loss ends the climb: ${beaten}`;
+	} else if (at === "survival" && lasting) {
+		ask = "Give up this run?";
+		const n = lasting.wave.n;
+		what = `It ends ${m.decided ? `after ${n} ${n === 1 ? "wave" : "waves"}` : `in wave ${n}`}, with ${so} points. ${kept}`;
+	}
+	const yes = { again: "Restart it", giveUp: "Give up", title: "Quit to title" }[how];
+	return panel(
+		`<h2>${how === "title" ? "Quit to the title?" : ask}</h2>
+		<p class="menu-note">${what}</p>`,
+		`<nav class="row">${btn("Back", "notSure", { first: true, row: "go" })}${btn(yes, "sure", { row: "go" })}</nav>`,
+		"narrow",
+	);
 }
 
 /** What the match earned, for the result screen (score, records, medals, suits, today's fight, the ladder). */

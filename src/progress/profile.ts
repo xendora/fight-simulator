@@ -334,6 +334,21 @@ export interface FightNews {
 	feats: { id: string; tier: number }[];
 }
 
+/** What one fight changed and the next one after it, told together (of a thing bettered in both, the later). */
+export function bothNews(first: FightNews, then: FightNews): FightNews {
+	const what = (record: string) => record.split(":")[0];
+	const again = new Set(then.records.map(what));
+	const mastery = then.mastery ?? first.mastery;
+	return {
+		records: [...first.records.filter((r) => !again.has(what(r))), ...then.records],
+		medals: [...first.medals.filter((m) => !then.medals.some((x) => x.id === m.id)), ...then.medals],
+		suits: [...first.suits, ...then.suits],
+		firsts: [...first.firsts, ...then.firsts],
+		...(mastery ? { mastery } : {}),
+		feats: [...first.feats.filter((f) => !then.feats.some((x) => x.id === f.id)), ...then.feats],
+	};
+}
+
 const addAll = (to: string[], from: readonly string[], firsts?: string[], label?: (s: string) => string) => {
 	for (const x of from) {
 		if (to.includes(x)) continue;

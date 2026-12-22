@@ -20,13 +20,14 @@ import { MATCH } from "../match";
 import type { Keeper } from "../progress/keeper";
 import { browserStore, exportCode, importCode, readSetting, writeSetting } from "../progress/profile";
 import { TRIALS } from "../progress/trial";
-import { LOOK_NAMES, look } from "../render/look";
+import { LOOK_NAMES, type LookName, look } from "../render/look";
 import { QUALITY_CHOICES } from "../render/quality";
 import { moveListHtml } from "./hud";
 import {
 	type Btn,
 	challengesScreen,
 	dailyScreen,
+	type Leaving,
 	ladderScreen,
 	offeredTrials,
 	panel,
@@ -34,6 +35,7 @@ import {
 	resultExtras,
 	said,
 	suitPicker,
+	sureScreen,
 	survivalScreen,
 	titleGreeting,
 } from "./progressScreens";
@@ -47,6 +49,7 @@ type Screen =
 	| "keys"
 	| "options"
 	| "pause"
+	| "sure"
 	| "result"
 	| "learned"
 	| "daily"
@@ -203,6 +206,14 @@ export class Menu {
 	/** The gamepad as last read: which way it was pushed, what was held, and when a held direction next repeats. */
 	private pad = { dir: "", buttons: 0, repeatAt: 0 };
 	private shownResult = false;
+	/** Leaving a fight that counts, or a run: how, and the screen it was asked from (the pause menu, or a result). */
+	private leaving: { how: Leaving; from: Screen } = { how: "title", from: "pause" };
+	/**
+	 * The look and brickwork as last chosen, which are the game's as it's running unless they were chosen in the middle
+	 * of one of those: then the page is loaded again for them once the player's back at the title.
+	 */
+	private readonly chosen: { look: LookName; bricks: boolean };
+	private reloadDue = false;
 	/** Called when a button is pressed or the choice moves (for sounds). */
 	onSound: ((what: "move" | "pick" | "back") => void) | null = null;
 	/** Called when the graphics setting is changed. */
@@ -257,6 +268,7 @@ export class Menu {
 	) {
 		this.el = el;
 		this.level = app.settings.difficulty;
+		this.chosen = { look: app.settings.look, bricks: app.settings.brickwork };
 		el.addEventListener("click", (e) => {
 			// (A button pressed by a key or the gamepad is a click with no count to it; the mouse's always has one.)
 			if (e.detail === 0 && this.settling) return;
@@ -343,26 +355,29 @@ export class Menu {
 	/** Called every frame: brings up the result when a match ends. */
 	update(): void {
 		this.readPad();
-		const m = this.app.match;
-		if (m?.phase === "matchOver" && !this.shownResult) {
-			this.shownResult = true;
-			// (A new result: nothing said yet of a clip of it, or copied.)
-			this.note = "";
-			this.byHand = "";
-			this.clipNote = "";
-			this.clipWaiting = false;
-			this.bringUp("result");
-		}
-		if (m?.phase !== "matchOver") this.shownResult = false;
+		const over = this.app.match?.phase === "matchOver";
+		if (over && !this.shownResult) this.bringResult();
+		if (!over) this.shownResult = false;
 		// Every lesson done (or skipped): said so, and remembered, so the title stops putting the lessons first.
 		if (this.app.mode === "lesson" && this.app.lesson?.over && this.screen === "none") {
 			remember("fight.learned", "1");
 			this.bringUp("learned");
 		}
 		// A movie over: back to the list of them (over the end card's black).
-		const over = this.app.mode === "movie" && this.app.movie?.over === true;
-		if (over && !this.shownMovieEnd && this.screen === "none") this.show("movie");
-		this.shownMovieEnd = over;
+		const ended = this.app.mode === "movie" && this.app.movie?.over === true;
+		if (ended && !this.shownMovieEnd && this.screen === "none") this.show("movie");
+		this.shownMovieEnd = ended;
+	}
+
+	/** The match is over: its result (a new one, with nothing said yet of a clip of it, or copied). */
+	private bringResult(): void {
+		this.shownResult = true;
+		this.note = "";
+		this.byHand = "";
+		this.clipNote = "";
+		this.clipWaiting = false;
+		this.bringUp("result");
+		if (this.app.mode === "match") this.keeper?.told();
 	}
 
 	/** A film is being made of this scene (null: it's done, or stopped). */
@@ -388,12 +403,18 @@ export class Menu {
 	/** Esc: pause a fight, or go back a screen. */
 	escape(): void {
 		const mode = this.app.mode;
+		const m = this.app.match;
 		if (this.screen === "none" && mode !== "attract") {
-			if (this.app.match?.phase === "matchOver") return;
+			// (Once it's decided there's nothing left to wait for, or to take back: on to the result.)
+			if (m?.decided) {
+				m.hurry();
+				return;
+			}
 			this.app.settings.paused = true;
 			this.show("pause");
 		} else if (this.settling) return;
 		else if (this.screen === "pause") this.act("resume");
+		else if (this.screen === "sure") this.act("notSure");
 		else if (this.screen === "moves") this.act("closeMoves");
 		else if (this.screen === "keys") {
 			// (Waiting for a key: that's off, and nothing changes.)
@@ -640,14 +661,26 @@ export class Menu {
 				this.show("none");
 				void app.startMatch(this.hero, this.level, this.against);
 				break;
-			case "rematch": {
-				const from = this.screen;
+			case "rematch":
 				this.show("none");
-				// (From the pause menu on the ladder: this rung again, not the whole climb.)
-				if (from === "pause" && app.kind === "ladder") void app.retryRung();
-				else void app.rematch();
+				void app.rematch();
 				break;
-			}
+			case "leave":
+				// (Today's fight again, or a climb or a run given up: asked first, since it counts.)
+				this.leaving = { how: arg === "again" ? "again" : "giveUp", from: this.screen };
+				this.show("sure");
+				break;
+			case "notSure":
+				this.show(this.leaving.from);
+				break;
+			case "sure":
+				app.giveUp();
+				if (this.leaving.how === "again") {
+					this.show("none");
+					void app.rematch();
+				} else if (this.leaving.how === "title") this.toTitle();
+				else this.bringResult();
+				break;
 			case "daily":
 			case "ladder":
 			case "survival":
@@ -790,12 +823,10 @@ export class Menu {
 			}
 			case "look": {
 				// The look is fixed for the page: a new one is a reload (and it's remembered).
-				const at = LOOK_NAMES.indexOf(app.settings.look);
-				const next = LOOK_NAMES[(at + 1) % LOOK_NAMES.length] ?? "gritty";
-				remember("fight.look", next);
-				const url = new URL(location.href);
-				url.searchParams.delete("look");
-				location.replace(url.toString());
+				const at = LOOK_NAMES.indexOf(this.chosen.look);
+				this.chosen.look = LOOK_NAMES[(at + 1) % LOOK_NAMES.length] ?? "gritty";
+				remember("fight.look", this.chosen.look);
+				this.reload(what);
 				break;
 			}
 			case "light": {
@@ -807,14 +838,12 @@ export class Menu {
 				this.el.querySelector<HTMLButtonElement>('button[data-do="light"]')?.focus();
 				break;
 			}
-			case "bricks": {
+			case "bricks":
 				// Brickwork is part of every fight's city: a change is a reload (and it's remembered).
-				remember("fight.bricks", app.settings.brickwork ? "off" : "on");
-				const url = new URL(location.href);
-				url.searchParams.delete("bricks");
-				location.replace(url.toString());
+				this.chosen.bricks = !this.chosen.bricks;
+				remember("fight.bricks", this.chosen.bricks ? "on" : "off");
+				this.reload(what);
 				break;
-			}
 			case "keys":
 				this.waiting = null;
 				this.keysNote = "";
@@ -901,10 +930,40 @@ export class Menu {
 				void app.startMatch(app.playerHero, "easy");
 				break;
 			case "title":
-				this.show("title");
-				void app.toTitle();
+				if (app.atStake) {
+					this.leaving = { how: "title", from: this.screen };
+					this.show("sure");
+				} else this.toTitle();
 				break;
 		}
+	}
+
+	/** Back to the title (the page loaded again, if a look or brickwork chosen in the middle of a fight is waiting for it). */
+	private toTitle(): void {
+		if (this.reloadDue) {
+			location.reload();
+			return;
+		}
+		this.show("title");
+		void this.app.toTitle();
+	}
+
+	/**
+	 * A look or brickwork has been chosen: the page is loaded again to have it (without the one in the address, if there
+	 * is one). In a fight that counts, or a run, that waits for the title: it would be the end of it.
+	 */
+	private reload(what: "look" | "bricks"): void {
+		const url = new URL(location.href);
+		url.searchParams.delete(what);
+		if (!this.app.atStake) {
+			location.replace(url.toString());
+			return;
+		}
+		history.replaceState(null, "", url);
+		const { look, brickwork } = this.app.settings;
+		this.reloadDue = this.chosen.look !== look || this.chosen.bricks !== brickwork;
+		this.show(this.screen);
+		this.el.querySelector<HTMLButtonElement>(`button[data-do="${what}"]`)?.focus();
 	}
 
 	/** The movies there are: watch one, or make a film of it. */
@@ -1026,12 +1085,13 @@ export class Menu {
 				return panel(
 					`<h2>Options</h2>
 					<nav>${btn(`Graphics: ${graphics}`, "quality", { first: true })}${btn(
-						`Look: ${app.settings.look === "gritty" ? "gritty" : "comic book"}`,
+						`Look: ${this.chosen.look === "gritty" ? "gritty" : "comic book"}`,
 						"look",
-					)}${btn(`City light: ${CHOICE_NAMES[app.settings.light]}`, "light")}${btn(`Brickwork: ${app.settings.brickwork ? "on" : "off"}`, "bricks")}${btn(
+					)}${btn(`City light: ${CHOICE_NAMES[app.settings.light]}`, "light")}${btn(`Brickwork: ${this.chosen.bricks ? "on" : "off"}`, "bricks")}${btn(
 						`Camera: ${app.settings.camera === "chase" ? "behind you" : "side on"}`,
 						"camera",
 					)}${btn(`Impact flashes: ${app.settings.flashes ? "on" : "off"}`, "flashes")}</nav>
+					${this.reloadDue ? `<p class="menu-note" role="status"><b>That changes once you're back at the title:</b> it restarts the game, and this fight counts.</p>` : ""}
 					${slider("shake", app.settings.shake)}${slider("sound", app.settings.soundVolume)}${slider("music", app.settings.musicVolume)}
 					<p class="menu-note">Graphics on auto finds, in the first few seconds, what this machine can keep up with, and remembers it. Lower settings draw fewer pixels, then plainer shadows and no outlines; the fight itself is the same. Changing the look restarts the game. The city light is the light your matches are fought in, by day, at sundown, at night or in the rain, from the next match on (each opponent on the ladder, in survival and in today's fight has their own). Brickwork lays brick walls brick by brick, to break a brick at a time and leave loose bricks about: it asks more of the machine, and changing it restarts the game too. The camera behind you keeps your fighter in view and forward is toward your opponent; side on frames both fighters. Impact flashes are the picture turning black and white (or the speed lines) on the heaviest blows, and its negative in a movie's duel, the light blows throw on the ground late in a fight, and the colours parting at the edges for the hardest: turn them off if flashing pictures trouble you. Camera shake is how much blows shake the camera and push it in: none at all, turned right down.</p>`,
 					`<nav class="row">${btn("Back", "back", { row: "go" })}</nav>`,
@@ -1048,8 +1108,12 @@ export class Menu {
 								? btn("Watch from the start", "rematch")
 								: app.mode === "cinematic" || (app.mode === "match" && app.kind === "match")
 									? btn("Restart match", "rematch")
-									: app.mode === "match"
-										? btn("Restart fight", "rematch")
+									: app.atStake
+										? {
+												daily: btn("Restart fight", "leave", { arg: "again" }),
+												ladder: btn("Give up this climb", "leave"),
+												survival: btn("Give up this run", "leave"),
+											}[app.atStake]
 										: "";
 				return panel(
 					`<h2>Paused</h2>
@@ -1058,6 +1122,8 @@ export class Menu {
 					"narrow",
 				);
 			}
+			case "sure":
+				return sureScreen(app, keeper, this.leaving.how, btn);
 			case "movie":
 				return this.movieScreen(btn);
 			case "learned":
@@ -1112,7 +1178,7 @@ export class Menu {
 				const rounds = m.results
 					.map((r, i) => {
 						const who = r.winner === null ? "Draw" : names[r.winner];
-						const how = r.how === "ko" ? "knockout" : r.how === "time" ? "on time" : "time ran out";
+						const how = { ko: "knockout", time: "on time", draw: "time ran out", given: "given up" }[r.how];
 						const score = !watching && r.stats ? `<td class="num">${r.stats.score.toLocaleString("en")}</td>` : "";
 						return `<tr><td class="keys">Round ${i + 1}</td><td>${who}${r.winner === null ? "" : ` · ${how}`}${r.perfect ? " · <b>perfect</b>" : ""}</td>${score}</tr>`;
 					})

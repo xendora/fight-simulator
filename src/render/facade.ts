@@ -1,5 +1,6 @@
 import {
 	abs,
+	cameraPosition,
 	cameraViewMatrix,
 	clamp,
 	dFdx,
@@ -15,6 +16,7 @@ import {
 	normalWorld,
 	normalWorldGeometry,
 	positionWorld,
+	reflect,
 	sin,
 	smoothstep,
 	step,
@@ -93,6 +95,8 @@ interface SheetSpec {
 	/** How its windows are glazed, and the colour of their frames. */
 	frames: "sash" | "georgian" | "casement" | "grid" | "bands";
 	frame: number;
+	/** A glass front: the colour of its coating, which is what it gives the sky back in (see `GLASS`). */
+	coat?: number;
 	seed: number;
 }
 
@@ -132,9 +136,9 @@ const SHEETS: Record<Palette, readonly SheetSpec[]> = {
 		{ wall: 0xa9a49a, trim: 0xb8b4aa, frames: "casement", frame: 0xcfcbc1, seed: 31 },
 	],
 	glass: [
-		{ frames: "grid", frame: 0x50585b, seed: 3 },
+		{ frames: "grid", frame: 0x50585b, coat: 0xd3e2e6, seed: 3 },
 		// Bronze glass in dark frames, in bands.
-		{ wall: 0x3b3631, trim: 0x3d3b37, frames: "bands", frame: 0x34332f, seed: 7 },
+		{ wall: 0x3b3631, trim: 0x3d3b37, frames: "bands", frame: 0x34332f, coat: 0xe6d3bb, seed: 7 },
 	],
 };
 
@@ -1294,10 +1298,14 @@ export const WEAR = {
 	/** A broad cloud of weathering over each building: how far across one of its patches is (metres), and how dark. */
 	cloud: 7.3,
 	cloudDark: 0.55,
-	/** Damp at the foot of a wall: how high its tide line is (metres, before it wanders), how dark below it, and the salt along it. */
+	/**
+	 * Damp at the foot of a wall: how high its tide line is (metres, before it wanders), how dark below it, and the salt
+	 * along it: in patches, which come round every so far (metres). None of it on glass, which draws up no damp.
+	 */
 	damp: 0.42,
 	dampDark: 0.12,
-	salt: 0.3,
+	salt: 0.15,
+	saltPatch: 5.3,
 	saltColor: 0xd9d4c8,
 	/** Dirt run down from the roof's edge: how dark, and how far down the longest runs (metres). */
 	roofRun: 0.4,
@@ -1309,6 +1317,32 @@ export const WEAR = {
 	/** Rain: how much darker a wet wall is. */
 	wet: 0.16,
 };
+
+/**
+ * A glass building's front (the gritty look). It's coated, as an office block's is, so it gives back a good share of
+ * what's in front of it, more the more it's seen at a slant: seen into, like a window on a dark room, two landmarks
+ * were black slabs in the middle of the day. What it gives back is the sky, which is the light's own (so it follows
+ * the hour and the weather); and before the sky, across the street, a row of buildings, stood for by blocks each its
+ * own height, dark against it. Each pane is a hair out of true, so what's seen in them breaks from one to the next.
+ */
+export const GLASS = {
+	/** Of the light that meets it straight on, how much it gives back. */
+	mirror: 0.42,
+	/** How far a pane can be out of true (a slope), and how rough a clean one is. */
+	tilt: 0.011,
+	/** The row across the street: how far off it is, how wide its blocks are, how tall the lowest and the highest (metres). */
+	street: 24,
+	block: 8.5,
+	low: 5,
+	high: 17,
+	/** How bright they are beside the sky, how much brighter their windows are than their walls, and the street before them. */
+	shade: 0.42,
+	windows: 0.22,
+	ground: 0.5,
+	/** By night, the share of their windows that are lit, and how brightly. */
+	lit: 0.34,
+	glow: 0.42,
+} as const;
 
 /** A building's rooms, by what it's for (homes curtained, offices with blinds). */
 function roomUniforms(structure: StructureDef): RoomUniforms {
@@ -1748,13 +1782,20 @@ export function facade(structure: StructureDef): Facade {
 		.mul(uniform(GRIME.splash))
 		.mul(blotch);
 	const tideAt = uniform(WEAR.damp).mul(soot).add(cloudy.sub(0.5).mul(0.7)).add(detail.z.sub(0.5).mul(0.16));
+	// (Glass is no wall: it draws up no damp, and nothing grows on it.)
+	const drawsUp = uniform(structure.palette === "glass" ? 0 : 1);
 	const damp = float(1)
 		.sub(smoothstep(tideAt.sub(0.1), tideAt, y))
-		.mul(uniform(WEAR.dampDark));
+		.mul(uniform(WEAR.dampDark))
+		.mul(drawsUp);
+	// (The salt comes and goes along the wall: a line of it unbroken round every building was a pattern, not weather.)
+	const salted = texture(fine.detail, vec2(metres.x.div(uniform(WEAR.saltPatch)), 0.37).add(seed.mul(1.7))).z;
 	const tide = float(1)
 		.sub(smoothstep(0, 0.06, abs(y.sub(tideAt).sub(0.03))))
+		.mul(smoothstep(0.485, 0.53, salted))
 		.mul(uniform(WEAR.salt))
-		.mul(soot);
+		.mul(soot)
+		.mul(drawsUp);
 	const underBand = smoothstep(storeyHeight.mul(0.72), storeyHeight, rise).mul(uniform(GRIME.underBand));
 	// (Which columns have windows: every other one but the corners, every one but the corners on a glass building;
 	// and a storey has them only if they fit under the roof.)
@@ -1794,7 +1835,8 @@ export function facade(structure: StructureDef): Facade {
 		.sub(smoothstep(0, uniform(GRIME.mossHeight), y))
 		.mul(uniform(GRIME.moss))
 		.mul(smoothstep(0.38, 0.62, detail.z))
-		.mul(outside);
+		.mul(outside)
+		.mul(drawsUp);
 	const weathering = float(1).sub(
 		cloudy.sub(0.45).mul(uniform(WEAR.cloudDark)).mul(soot).clamp(-0.06, 0.3).mul(outside),
 	);
@@ -1887,23 +1929,103 @@ export function facade(structure: StructureDef): Facade {
 		return out;
 	})();
 
-	solid.colorNode = mix(
-		mix(mix(core, flatIndoors, flatIn), wallFace, upright).mul(grain),
-		mix(roofTop.xyz, parapet, upright),
-		roofed,
-	);
-	solid.emissiveNode = lamp.mul(roomLight);
+	// A glass front's panes (see `GLASS`): what each gives back, as the light it's lit by sees it (a metal does just
+	// that: gives back the colour it has, and nothing of its own), where the sheets have glass and no sign's over it.
 	const sign = signNodes(structure, face);
-	solid.normalNode = bend(mix(wallSlope.add(fineSlope), roofSlope, onTop).mul(sign.bare));
-	solid.roughnessNode = mix(mix(flatRough, wallRough, upright), mix(roofTop.w, wallRough, upright), roofed);
+	const glazed = uniform(structure.palette === "glass" ? 1 : 0).mul(sign.bare);
+	const coat = uniform(new THREE.Color(SHEETS.glass[dress.sheet]?.coat ?? 0xffffff).multiplyScalar(GLASS.mirror));
+	/**
+	 * The pane in this row of them: which way it gives the light back (`slope`), how much of it (`colour`), and the
+	 * lit windows in it (`light`). Worked out only on a glass building: in a branch on a uniform, so the others, all in
+	 * the same program, do none of it.
+	 */
+	const paneOf = (row: THREE.Node<"float">) => {
+		const id = column.mul(12.9898).add(row.mul(78.233)).add(sideways.mul(37.719)).add(seed.x);
+		// The slope, the share of the light, and how lit a window seen in it is (below 0: a cold light).
+		const got = Fn(() => {
+			const out = vec4(0, 0, 1, 0).toVar();
+			If(glazed.greaterThan(0.004), () => {
+				const looking = positionWorld.sub(cameraPosition).normalize().toVar();
+				const tilt = vec2(fract(sin(id).mul(43758.5453)), fract(sin(id.add(4.13)).mul(24634.6345)))
+					.sub(0.5)
+					.mul(GLASS.tilt * 2);
+				const flat = face.add(tangent.mul(tilt.x)).add(bitangent.mul(tilt.y)).normalize();
+				const back = reflect(looking, flat).toVar();
+				// Where that line comes to the row across the street, and the block of it that's there.
+				const hit = positionWorld.add(back.mul(float(GLASS.street).div(max(back.dot(face), 0.05)))).toVar();
+				const at = mix(hit.x, hit.z, sideways).toVar();
+				const block = floor(at.div(GLASS.block)).mul(91.345).add(sideways.mul(7.7));
+				const rolled = fract(sin(block).mul(47453.5453)).toVar();
+				const tall = rolled.mul(GLASS.high - GLASS.low).add(GLASS.low);
+				const there = float(1).sub(smoothstep(tall.sub(0.15), tall.add(0.15), hit.y));
+				const pane = vec2(at.div(1.9), hit.y.div(3.1)).toVar();
+				const lights = step(0.42, fract(pane.x)).mul(step(0.45, fract(pane.y)));
+				const front = lights.mul(GLASS.windows).add(rolled.mul(0.5).add(0.75)).mul(GLASS.shade);
+				// Down at its foot, the street. (The sky's own light has nothing below the horizon but dark earth, so
+				// what's seen down there is lit as the haze just over it is: the pane is turned up to it.)
+				const ground = float(1).sub(smoothstep(-0.4, 0.4, hit.y));
+				const from = vec3(back.x, max(back.y, 0.03), back.z).normalize();
+				const half = from.sub(looking).normalize().toVar();
+				const seen = mix(mix(float(1), front, there), float(GLASS.ground), ground);
+				// (By night, those of its windows with someone in.)
+				const home = fract(sin(floor(pane.x).mul(127.1).add(floor(pane.y).mul(311.7))).mul(43758.5453)).toVar();
+				const lit = lights
+					.mul(there)
+					.mul(float(1).sub(ground))
+					.mul(step(1 - GLASS.lit, home))
+					.mul(mix(float(1), float(-1), step(1 - GLASS.lit * 0.3, home)));
+				out.assign(vec4(vec2(half.dot(tangent), half.dot(bitangent)).div(max(half.dot(face), 0.2)), seen, lit));
+			});
+			return out;
+		})();
+		const clean = coat.mul(float(1).sub(dirt.mul(0.6)));
+		const lamps = mix(vec3(0.8, 0.9, 1), vec3(1, 0.72, 0.4), step(0, got.w)).mul(abs(got.w));
+		return {
+			slope: got.xy,
+			colour: clean.mul(got.z),
+			light: clean.mul(lamps).mul(WEATHER.lamps).mul(GLASS.glow),
+		};
+	};
+	// (On the walls' sheet, glass is what's smooth: the bars round it aren't.)
+	const wallGlass = glazed
+		.mul(outside)
+		.mul(float(1).sub(roofed))
+		.mul(float(1).sub(smoothstep(0.3, 0.4, relief.z)));
+	const panel0 = paneOf(floor(up));
+	const glassRough = (sheet: THREE.Node<"float">) => sheet.add(dirt.mul(0.12)).clamp(0.05, 1);
+
+	solid.colorNode = mix(
+		mix(mix(mix(core, flatIndoors, flatIn), wallFace, upright).mul(grain), mix(roofTop.xyz, parapet, upright), roofed),
+		panel0.colour,
+		wallGlass,
+	);
+	solid.metalnessNode = mix(float(0.02), float(1), wallGlass);
+	solid.emissiveNode = lamp.mul(roomLight).add(panel0.light.mul(wallGlass));
+	solid.normalNode = bend(
+		mix(mix(wallSlope.add(fineSlope), roofSlope, onTop), wallSlope.add(panel0.slope), wallGlass).mul(sign.bare),
+	);
+	solid.roughnessNode = mix(
+		mix(mix(flatRough, wallRough, upright), mix(roofTop.w, wallRough, upright), roofed),
+		glassRough(relief.z),
+		wallGlass,
+	);
 
 	// The window's relief, sampled as its colours are: its slope, roughness, and where its glass can be seen through.
 	const paneRelief = texture(made.windowsRelief as THREE.DataTexture, paneAt).grad(dFdx(slope), dFdy(slope));
 	const inPane = pane.a.mul(upright);
 	const front = wallFace.mul(grain).mul(float(1).sub(pane.a)).add(pane.rgb);
-	windows.colorNode = mix(mix(core, flatIndoors, flatIn).mul(grain), front, upright);
 	// What's seen through the glass from outside: a room, worked out window by window (see `roomNodes`).
 	const see = paneRelief.w.mul(inPane).mul(float(1).sub(plastered)).mul(outdoors);
+	const paneGlass = glazed.mul(see);
+	const lights = uniform(SHEETS.glass[dress.sheet]?.frames === "bands" ? 3 : 2);
+	const pane0 = paneOf(
+		storey
+			.mul(3)
+			.add(floor(paneRise.mul(lights)))
+			.add(0.5),
+	);
+	windows.colorNode = mix(mix(mix(core, flatIndoors, flatIn).mul(grain), front, upright), pane0.colour, paneGlass);
+	windows.metalnessNode = mix(float(0.02), float(1), paneGlass);
 	const W: RoomUniforms = roomUniforms(structure);
 	const behind = Fn(() => {
 		const out = vec3(0, 0, 0).toVar();
@@ -1935,11 +2057,19 @@ export function facade(structure: StructureDef): Facade {
 		});
 		return out;
 	})();
-	windows.emissiveNode = lamp.mul(roomLight).add(behind);
+	// (Over a lit room there's no seeing what's in the glass: what's behind it is far the brighter.)
+	const drowned = float(1).sub(smoothstep(0.02, 0.2, max(behind.x, max(behind.y, behind.z))));
+	windows.emissiveNode = lamp.mul(roomLight).add(behind).add(pane0.light.mul(paneGlass).mul(drowned));
 	const paneSlope = paneRelief.xy.mul(2).sub(1).mul(reliefStrength).mul(upright);
 	// (The glass is smooth: the fine surface only shows round it.)
-	windows.normalNode = bend(mix(wallSlope.add(fineSlope), paneSlope, pane.a.mul(upright)).mul(sign.bare));
-	windows.roughnessNode = mix(mix(flatRough, wallRough, upright), paneRelief.z, inPane).clamp(0.03, 1);
+	windows.normalNode = bend(
+		mix(wallSlope.add(fineSlope), paneSlope.add(pane0.slope.mul(paneGlass)), pane.a.mul(upright)).mul(sign.bare),
+	);
+	windows.roughnessNode = mix(
+		mix(mix(flatRough, wallRough, upright), paneRelief.z, inPane).clamp(0.03, 1),
+		glassRough(paneRelief.z),
+		paneGlass,
+	);
 	signed(solid, sign, 0.55);
 	signed(windows, sign, 0.55);
 	return { solid, windows };

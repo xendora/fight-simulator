@@ -73,6 +73,43 @@ describe("a match", () => {
 		expect(m.winner).toBe(1);
 	});
 
+	it("knows who's won the moment it's decided, and can be hurried on to its result", () => {
+		const m = new Match(1);
+		m.hurry();
+		expect(m.winner).toBeNull();
+		wait(m, 3);
+		m.endRound({ winner: 1, how: "ko", perfect: false });
+		expect([m.decided, m.winner, m.phase]).toEqual([true, 1, "roundOver"]);
+		m.hurry();
+		expect(m.update(1 / 60)).toBe("showResult");
+		expect(m.phase).toBe("matchOver");
+	});
+
+	it("isn't hurried past a round that doesn't decide it", () => {
+		const m = new Match();
+		wait(m, 3);
+		m.endRound({ winner: 1, how: "ko", perfect: false });
+		m.hurry();
+		expect(m.update(1 / 60)).toBeNull();
+		expect(m.winner).toBeNull();
+	});
+
+	it("given up, it's lost at once, however it stood; decided, it can't be", () => {
+		for (const rounds of [0, 1]) {
+			const m = new Match();
+			wait(m, 3);
+			if (rounds > 0) m.endRound({ winner: 0, how: "ko", perfect: true });
+			m.giveUp();
+			expect([m.decided, m.winner, m.phase]).toEqual([true, 1, "matchOver"]);
+			expect(m.results.map((r) => r.how)).toEqual(rounds > 0 ? ["ko", "given"] : ["given"]);
+		}
+		const won = new Match(1);
+		wait(won, 3);
+		won.endRound({ winner: 0, how: "ko", perfect: false });
+		won.giveUp();
+		expect([won.winner, won.phase, won.results.length]).toEqual([0, "roundOver", 1]);
+	});
+
 	it("a round can only end once", () => {
 		const m = new Match();
 		wait(m, 3);

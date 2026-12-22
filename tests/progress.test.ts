@@ -10,6 +10,7 @@ import { FEATS, featTier, masteryLevel, masteryPoints, masteryTitle } from "../s
 import { MOVES, type MoveId } from "../src/content/moves";
 import { RANKS, rankOf, STYLE } from "../src/content/score";
 import { SUITS, suitsFor, wearing } from "../src/content/suits";
+import { waveOf } from "../src/content/survival";
 import { MATCH } from "../src/match";
 import { dailyFor, recentDays, shareLine } from "../src/progress/daily";
 import { Keeper } from "../src/progress/keeper";
@@ -472,6 +473,51 @@ describe("the keeper", () => {
 			},
 		};
 	}
+
+	it("keeps a run as far as it's got at the end of each of its fights, so that leaving it loses nothing", () => {
+		const shelf = new Shelf();
+		const { app, fight } = tab(shelf);
+		const wave = (n: number, score: number, felledNow: number, won: boolean) => {
+			Object.assign(app, {
+				kind: "survival",
+				survival: { hero: 0, wave: waveOf(n), score, felled: 99, felledNow, cleared: won ? n : n - 1, over: !won },
+			});
+			fight({ score: 10 }, won);
+		};
+		wave(1, 1000, 4, true);
+		expect(shelf.profile.survival).toEqual({ runs: 1, best: 1, bestScore: 1000, waves: 1, felled: 4 });
+		wave(2, 1900, 5, true);
+		expect(shelf.profile.survival).toEqual({ runs: 1, best: 2, bestScore: 1900, waves: 2, felled: 9 });
+		// (Left there. The next run is beaten in its first wave.)
+		wave(1, 300, 2, false);
+		expect(shelf.profile.survival).toEqual({ runs: 2, best: 2, bestScore: 1900, waves: 2, felled: 11 });
+
+		const rung = (n: number, score: number, won: boolean) => {
+			const results = Array.from({ length: n + 1 }, (_, i) => ({ opponent: "", won: i < n || won, score: 0 }));
+			Object.assign(app, { kind: "ladder", survival: null, ladder: { hero: 0, rung: n, score, results, over: !won } });
+			fight({ score: 10 }, won);
+		};
+		rung(0, 700, true);
+		rung(1, 1500, true);
+		expect(shelf.profile.ladder).toEqual({ runs: 1, best: 2, bestScore: 1500, cleared: 0 });
+	});
+
+	it("what a fight earned whose result was never seen is told with the next one's", () => {
+		const { keeper, fight } = tab(new Shelf());
+		fight({ score: 100 });
+		keeper.told();
+		// Given up, and started again: this one's news goes by unseen.
+		fight({ score: 400, bestCombo: 6, techniques: ["avalanche"] }, false);
+		expect(keeper.last?.news.records).toContain("Longest combo: 6 hits");
+		fight({ score: 500, bestCombo: 8 });
+		const news = keeper.last?.news;
+		expect(news?.records.filter((r) => r.startsWith("Longest combo"))).toEqual(["Longest combo: 8 hits"]);
+		expect(news?.firsts).toContain("technique:avalanche");
+		// Seen, it isn't told again.
+		keeper.told();
+		fight({ score: 50 });
+		expect(keeper.last?.news.firsts).toEqual([]);
+	});
 
 	it("says when a fight couldn't be kept, and keeps it once there's room", () => {
 		const shelf = new Shelf();

@@ -48,8 +48,9 @@ test("every screen leads back to where it was opened from: the title, or a fight
 			movie: () => app.startMovie(),
 		};
 		// Buttons that open another screen (the rest start something, change a setting, or reload the page).
+		// ("Leave" asks whether they're sure, as quitting a fight that counts does.)
 		const opens = new Set(
-			"select daily ladder survival challenges records movie controls options moves keys".split(" "),
+			"select daily ladder survival challenges records movie controls options moves keys leave".split(" "),
 		);
 		const wrong: string[] = [];
 		let walked = 0;
@@ -59,6 +60,7 @@ test("every screen leads back to where it was opened from: the title, or a fight
 			const start = async () => {
 				for (let i = 0; i < 12 && at() !== "title"; i++) {
 					if (at() === "pause") press("title");
+					else if (at() === "sure") press("sure");
 					else esc();
 					await settle();
 				}
@@ -183,6 +185,14 @@ test("every button can be reached by the keys, with the one chosen in view, what
 			key("Escape");
 			check("pause");
 			press("resume");
+			press("training");
+			await app.startLadder(0);
+			key("Escape");
+			press("title");
+			check("sure");
+			press("notSure");
+			press("resume");
+			await app.startMatch(0, "normal", 1);
 			if (!app.match) throw new Error("no match");
 			app.match.phase = "matchOver";
 			app.match.winner = 0;
@@ -386,6 +396,9 @@ test.describe("with nothing but a touch screen", () => {
 			await expect(menu(page)).toHaveAttribute("data-screen", "pause");
 			await expect(pause).toBeHidden();
 			await page.getByRole("button", { name: "Quit to title" }).tap();
+			// (Today's fight, and a run, ask first: it counts.)
+			if ((await menu(page).getAttribute("data-screen")) === "sure")
+				await page.getByRole("button", { name: "Quit to title" }).tap();
 			await expect(menu(page)).toHaveAttribute("data-screen", "title");
 			await expect.poll(() => mode(page)).toBe("attract");
 		}

@@ -2,6 +2,7 @@ import type { StructureDef } from "../content/city";
 import type { Moveset } from "../content/fighters";
 import { type ComboPath, comboPaths, KICKING_PARTS, MOVES, type MoveId } from "../content/moves";
 import { rankOf, SCORE, STYLE } from "../content/score";
+import type { RoundEnd } from "../match";
 import type { SimEvent } from "../sim/events";
 
 /**
@@ -350,7 +351,7 @@ export class FightTally {
 	 * The round is over: add what its end is worth and give the whole of it.
 	 * `winner` as the match has it; `endTick` the tick it ended on.
 	 */
-	finish(end: { winner: Side | null; how: "ko" | "time" | "draw"; perfect: boolean }, endTick: number): RoundStats {
+	finish(end: { winner: Side | null; how: RoundEnd; perfect: boolean }, endTick: number): RoundStats {
 		const s = this.s;
 		s.won = end.winner === this.me;
 		s.ko = s.won && end.how === "ko";

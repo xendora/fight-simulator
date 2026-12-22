@@ -108,11 +108,12 @@ export interface SurvivalRun {
 	score: number;
 	/** The player's health going into this wave (a share of the whole). */
 	health: number;
-	/** Shades put down, all told. */
+	/** Shades put down, all told, and in this wave. */
 	felled: number;
+	felledNow: number;
 	/** Waves won. */
 	cleared: number;
-	/** Over: they've been beaten. */
+	/** Over: they've been beaten, or gave it up. */
 	over: boolean;
 }
 
@@ -134,7 +135,7 @@ export interface LadderRun {
 	score: number;
 	/** How each rung went. */
 	results: { opponent: string; won: boolean; score: number }[];
-	/** Over: lost a rung, or beaten the last. */
+	/** Over: lost a rung (or gave it up), or beaten the last. */
 	over: boolean;
 }
 
@@ -268,7 +269,10 @@ export class App {
 	rivalFile: HabitsSnapshot | null = null;
 	/** What player 1 is doing this round: score, style and everything counted (see FightTally). */
 	readonly tally: FightTally;
-	/** Called when a match is over and its result is to be shown (the progress is kept from here). */
+	/**
+	 * Called the moment a match is decided (the progress is kept from here): at the knockout, not when its result comes
+	 * up, or there'd be a few seconds in which a loss could still be got out of.
+	 */
 	readonly matchOverListeners: ((app: App) => void)[] = [];
 	replayState: ReplayState = "none";
 	/** Called after every rendered frame (the stats overlay listens here). */
@@ -465,15 +469,6 @@ export class App {
 		await this.ladderRung();
 	}
 
-	/** This rung of the ladder again, from the start of its fight (the pause menu's restart). */
-	async retryRung(): Promise<void> {
-		const run = this.ladder;
-		if (!run) return;
-		this.forMatch("ladder", run.hero);
-		this.ladder = run;
-		await this.ladderRung();
-	}
-
 	private async ladderRung(): Promise<void> {
 		const run = this.ladder as LadderRun;
 		const foe = ROSTER[run.rung] as Named;
@@ -487,7 +482,7 @@ export class App {
 	/** Survival, from the first wave, as this hero. */
 	async startSurvival(hero: number): Promise<void> {
 		this.forMatch("survival", hero);
-		this.survival = { hero, wave: waveOf(1), score: 0, health: 1, felled: 0, cleared: 0, over: false };
+		this.survival = { hero, wave: waveOf(1), score: 0, health: 1, felled: 0, felledNow: 0, cleared: 0, over: false };
 		await this.survivalWave();
 	}
 
@@ -503,6 +498,7 @@ export class App {
 
 	private async survivalWave(): Promise<void> {
 		const run = this.survival as SurvivalRun;
+		run.felledNow = 0;
 		this.foe = run.wave.opponent;
 		this.settings.difficulty = run.wave.opponent.rating;
 		this.match = new Match(1);
@@ -518,6 +514,44 @@ export class App {
 		else if (this.kind === "ladder" && this.ladder) await this.startLadder(this.ladder.hero);
 		else if (this.kind === "survival" && this.survival) await this.startSurvival(this.survival.hero);
 		else await this.startMatch(this.playerHero, this.settings.difficulty, this.foeHero);
+	}
+
+	/**
+	 * What leaving now would put an end to: today's fight, not over yet, or a run up the ladder or in survival, in the
+	 * middle of a fight or between two of them (null: nothing that counts).
+	 */
+	get atStake(): "daily" | "ladder" | "survival" | null {
+		const m = this.match;
+		if (this.mode !== "match" || !m) return null;
+		if (this.kind === "daily") return m.decided ? null : "daily";
+		if (this.kind === "ladder") return this.ladder && !this.ladder.over ? "ladder" : null;
+		if (this.kind === "survival") return this.survival && !this.survival.over ? "survival" : null;
+		return null;
+	}
+
+	/** The score of what's being played for, if it ended now: the whole run's on the ladder and in survival. */
+	get scoreSoFar(): number {
+		const m = this.match;
+		const run = this.kind === "ladder" ? this.ladder : this.kind === "survival" ? this.survival : null;
+		if (!m || m.decided) return run?.score ?? 0;
+		const rounds = m.results.reduce((sum, r) => sum + (r.stats?.score ?? 0), 0);
+		return (run?.score ?? 0) + rounds + (m.phase === "roundOver" ? 0 : Math.round(this.tally.score));
+	}
+
+	/**
+	 * Give up what's at stake. A fight under way is lost, as if they'd been beaten in it, with what they'd scored in it
+	 * so far; and a loss ends a run. (Between two of its fights a run just ends: it was kept as each was won.)
+	 */
+	giveUp(): void {
+		const m = this.match;
+		if (!m || !this.atStake) return;
+		if (!m.decided) {
+			const beaten = { winner: 1, how: "given", perfect: false } as const;
+			m.giveUp(m.phase === "roundOver" ? undefined : this.tally.finish(beaten, this.sim.tick));
+			this.matchOver();
+		}
+		if (this.ladder) this.ladder.over = true;
+		if (this.survival) this.survival.over = true;
 	}
 
 	/** The guided first fight: one button at a time, against the practice dummy (see LESSONS). */
@@ -674,10 +708,10 @@ export class App {
 		}
 	};
 
-	/** Is somebody at the controls: a fight of their own that isn't over (not one between two of the AI, nor a movie)? */
+	/** Is somebody at the controls: a fight of their own, not decided yet (not one between two of the AI, nor a movie)? */
 	get played(): boolean {
 		const theirs = this.mode === "match" || this.mode === "training" || this.mode === "trial" || this.mode === "lesson";
-		return theirs && !this.settings.watch && this.match?.phase !== "matchOver";
+		return theirs && !this.settings.watch && !this.match?.decided;
 	}
 
 	/** Advance one tick while paused. */
@@ -891,8 +925,12 @@ export class App {
 		if (this.movie && !this.settings.paused) this.movieFrame(dt);
 		this.slow.watch(events);
 		this.tally.watch(events, this.sim.tick);
-		if (this.survival && this.kind === "survival")
-			for (const e of events) if (e.type === "shade" && e.how === "hit") this.survival.felled++;
+		if (this.survival && this.kind === "survival" && !this.match?.decided)
+			for (const e of events)
+				if (e.type === "shade" && e.how === "hit") {
+					this.survival.felled++;
+					this.survival.felledNow++;
+				}
 		this.roundEvents(events);
 		this.lessonFrame(events, dt);
 		for (const l of this.eventListeners) l(events, this);
@@ -901,10 +939,8 @@ export class App {
 			if (this.restartIn <= 0) void this.restart(this.mode === "attract" ? this.seed + 1 : this.seed);
 		}
 		if (this.match && !this.settings.paused) {
-			// The next round is a fresh fight; the result is the menu's to show.
-			const step = this.match.update(dt);
-			if (step === "startRound") void this.restart(this.seed + 1);
-			else if (step === "showResult") this.matchOver();
+			// The next round is a fresh fight. (The result is the menu's to show.)
+			if (this.match.update(dt) === "startRound") void this.restart(this.seed + 1);
 		}
 
 		const r0 = performance.now();
@@ -1002,11 +1038,12 @@ export class App {
 			if (ko && winner === 0) this.tally.timeBonus(this.timeLeft ?? 0);
 			const stats = this.tally.finish({ winner, how, perfect }, this.sim.tick);
 			match.endRound({ winner, how, perfect, stats });
+			if (match.decided) this.matchOver();
 		}
 		if (ko) this.slow.knockout(match.decided);
 	}
 
-	/** The match is over: the ladder moves on (or ends), and whoever keeps the score hears of it. */
+	/** The match is decided: the ladder moves on (or ends), and whoever keeps the score hears of it. */
 	private matchOver(): void {
 		const m = this.match;
 		const run = this.ladder;

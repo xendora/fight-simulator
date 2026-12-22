@@ -48,8 +48,8 @@ export const CINEMATIC = {
 } as const;
 
 export type MatchPhase = "intro" | "fight" | "roundOver" | "matchOver";
-/** How a round ended. */
-export type RoundEnd = "ko" | "time" | "draw";
+/** How a round ended ("given": player 1 gave it up). */
+export type RoundEnd = "ko" | "time" | "draw" | "given";
 
 export interface RoundResult {
 	winner: 0 | 1 | null;
@@ -73,7 +73,7 @@ export class Match {
 	clock = 0;
 	/** How each round so far ended. */
 	readonly results: RoundResult[] = [];
-	/** The match's winner, once it's over (null: drawn). */
+	/** The match's winner, from the moment it's decided (null: drawn, or not yet). */
 	winner: 0 | 1 | null = null;
 
 	constructor(roundsToWin: number = MATCH.roundsToWin) {
@@ -116,7 +116,6 @@ export class Match {
 				if (over) {
 					this.phase = "matchOver";
 					this.clock = 0;
-					this.winner = this.wins[0] === this.wins[1] ? null : this.wins[0] > this.wins[1] ? 0 : 1;
 					return "showResult";
 				}
 				this.round++;
@@ -134,6 +133,25 @@ export class Match {
 		this.results.push(result);
 		if (result.winner !== null) this.wins[result.winner]++;
 		this.phase = "roundOver";
+		this.clock = 0;
+		if (this.isOver()) this.winner = this.wins[0] === this.wins[1] ? null : this.wins[0] > this.wins[1] ? 0 : 1;
+	}
+
+	/** Decided, and seen enough of: its result next, without waiting for the knockout to play out. */
+	hurry(): void {
+		if (this.phase === "roundOver" && this.isOver()) this.clock = MATCH.afterMatch;
+	}
+
+	/**
+	 * Player 1 gives the match up before it's decided: it's lost, however it stood, and over at once. `stats` are what
+	 * they'd done in the round under way (none between two rounds).
+	 */
+	giveUp(stats?: RoundStats): void {
+		if (this.decided) return;
+		this.results.push({ winner: 1, how: "given", perfect: false, ...(stats ? { stats } : {}) });
+		this.wins[1]++;
+		this.winner = 1;
+		this.phase = "matchOver";
 		this.clock = 0;
 	}
 

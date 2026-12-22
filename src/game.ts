@@ -418,7 +418,8 @@ export async function startGame(progress: (done: number, doing: string) => void)
 	// A tab nobody is looking at: the fight waits (paused), and so does the sound. (While a film's made, there's none.)
 	document.addEventListener("visibilitychange", () => {
 		sfx.hush(document.hidden || filming !== null);
-		if (document.hidden && !menu.open) menu.escape();
+		// (One that's decided has nothing to wait for: it plays on to its result when they're back.)
+		if (document.hidden && !menu.open && !app.match?.decided) menu.escape();
 	});
 	// Still to be seen, but nobody's at the controls: another window has the keyboard, or the gamepad they were playing
 	// with has gone. The fight waits, if it's one somebody was playing (not one to watch).

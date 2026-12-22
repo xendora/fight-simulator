@@ -238,7 +238,16 @@ describe("what a clip is called", () => {
 		expect(clipTagline(of({ kind: "ladder", ladder: ladder(2), match: new Match(1) }), 1)).toBe("Ladder, rung 3");
 		// (The last rung is best of three.)
 		expect(clipTagline(of({ kind: "ladder", ladder: ladder(6) }), 2)).toBe("Ladder, rung 7 · Round 2");
-		const survival = { hero: 1 as const, wave: waveOf(4), score: 0, health: 0.5, felled: 0, cleared: 3, over: false };
+		const survival = {
+			hero: 1 as const,
+			wave: waveOf(4),
+			score: 0,
+			health: 0.5,
+			felled: 0,
+			felledNow: 0,
+			cleared: 3,
+			over: false,
+		};
 		expect(clipTagline(of({ kind: "survival", survival, match: new Match(1) }), 1)).toBe("Survival, wave 4");
 	});
 });
