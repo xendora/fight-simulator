@@ -31,7 +31,7 @@ import { type Blocker, blockedAlong, Director } from "./director";
 import { heardAt } from "./ear";
 import { Effects } from "./effects";
 import { EJECTA, Ejecta } from "./ejecta";
-import { FightCamera, heldOver, type Obstacle, streetObstacles } from "./fightCamera";
+import { FightCamera, heldOver, hurlOf, type Obstacle, streetObstacles } from "./fightCamera";
 import { FighterView } from "./fighterView";
 import { FloorImpacts } from "./floorImpacts";
 import { Grade } from "./grade";
@@ -1334,6 +1334,7 @@ export class GameView {
 			this.fightCamera.knockout(sim.fighters.some((f) => f.koed));
 			inTheWay = this.fightCamera.chase ? this.obstacles(sim) : 0;
 			this.fightCamera.held = heldOver(sim.fighters[this.follow], sim.props);
+			this.fightCamera.hurl = hurlOf(sim.fighters, this.follow);
 			this.fightCamera.update(
 				this.camera,
 				a.root.position,

@@ -1,7 +1,14 @@
 import { PerspectiveCamera, Quaternion, Vector3 } from "three";
 import type { ArenaDef } from "../../src/content/arena";
 import { isCity } from "../../src/content/city";
-import { FightCamera, heldOver, type Obstacle, type Sight, streetObstacles } from "../../src/render/fightCamera";
+import {
+	FightCamera,
+	heldOver,
+	hurlOf,
+	type Obstacle,
+	type Sight,
+	streetObstacles,
+} from "../../src/render/fightCamera";
 import { INTACT } from "../../src/sim/destruction";
 import { centreOffset } from "../../src/sim/fighter";
 import type { PropBox } from "../../src/sim/props";
@@ -108,6 +115,7 @@ export class ChaseShot {
 		const me = this.sim.fighters[this.who];
 		const count = streetObstacles(this.sim.props, me.pos, this.boxes, this.obstacles);
 		this.cam.held = heldOver(me, this.sim.props);
+		this.cam.hurl = hurlOf(this.sim.fighters, this.who);
 		const [a, b] = order.map((i) => this.sim.fighters[i].pos) as [Vec3, Vec3];
 		this.cam.update(this.camera, a, b, points, dt, this.obstacles, count);
 	}

@@ -950,7 +950,8 @@ export class App {
 		// come out as moves once it's gone. See `HumanController.inMenu`.)
 		if (ticks > 0 || this.human.inMenu) {
 			// One device sample per frame, reused for every tick in it.
-			const human = this.human.read(this.view.fightCamera.yaw);
+			const { yaw, round } = this.view.fightCamera;
+			const human = this.human.read(yaw, round);
 			if (this.theirs) this.presses |= human.buttons;
 			// (Between rounds, a press is for the next one.)
 			if (this.human.pressed && this.skips) this.match?.press();

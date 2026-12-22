@@ -5,6 +5,7 @@ import { CAUSES } from "../src/content/coach";
 import { heroes } from "../src/content/fighters";
 import { LESSONS } from "../src/content/lessons";
 import { HumanController } from "../src/input/humanController";
+import { takeUp } from "../src/input/inHand";
 import {
 	ACTIONS,
 	DEFAULT_KEYS,
@@ -71,36 +72,38 @@ describe("the keyboard, sampled once a frame", () => {
 	});
 });
 
+afterEach(() => {
+	vi.unstubAllGlobals();
+	takeUp("keyboard");
+});
+
+/** Both devices, as the game reads them: once a frame, whether the fight is running or a menu is up. */
+function player() {
+	const target = new EventTarget();
+	const pads: (Gamepad | null)[] = [null, null];
+	vi.stubGlobal("navigator", { getGamepads: () => pads });
+	const human = new HumanController(target as unknown as Window);
+	const send = (type: "keydown" | "keyup", code: string) =>
+		target.dispatchEvent(Object.assign(new Event(type), { code, repeat: false }));
+	return {
+		human,
+		down: (code: string) => send("keydown", code),
+		up: (code: string) => send("keyup", code),
+		tap(code: string) {
+			send("keydown", code);
+			send("keyup", code);
+		},
+		/** A gamepad (standard layout), with these of its buttons down; `null`, it's gone. */
+		pad(down: readonly number[] | null, index = 0, x = 0, y = 0) {
+			const buttons = Array.from({ length: 17 }, (_, i) => ({ pressed: down?.includes(i) ?? false }));
+			pads[index] = down && ({ index, connected: true, axes: [x, y], buttons } as unknown as Gamepad);
+		},
+		/** (With the camera turned by this much, so much of it only for having gone round a wall.) */
+		frame: (yaw = 0, round = 0) => human.read(yaw, round),
+	};
+}
+
 describe("the menus and the fight, and which of them a press is for", () => {
-	afterEach(() => {
-		vi.unstubAllGlobals();
-	});
-
-	/** Both devices, as the game reads them: once a frame, whether the fight is running or a menu is up. */
-	function player() {
-		const target = new EventTarget();
-		const pads: (Gamepad | null)[] = [null, null];
-		vi.stubGlobal("navigator", { getGamepads: () => pads });
-		const human = new HumanController(target as unknown as Window);
-		const send = (type: "keydown" | "keyup", code: string) =>
-			target.dispatchEvent(Object.assign(new Event(type), { code, repeat: false }));
-		return {
-			human,
-			down: (code: string) => send("keydown", code),
-			up: (code: string) => send("keyup", code),
-			tap(code: string) {
-				send("keydown", code);
-				send("keyup", code);
-			},
-			/** A gamepad (standard layout), with these of its buttons down; `null`, it's gone. */
-			pad(down: readonly number[] | null, index = 0, x = 0) {
-				const buttons = Array.from({ length: 17 }, (_, i) => ({ pressed: down?.includes(i) ?? false }));
-				pads[index] = down && ({ index, connected: true, axes: [x, 0], buttons } as unknown as Gamepad);
-			},
-			frame: () => human.read(0),
-		};
-	}
-
 	it("a key tapped in a menu is no move once it closes, whichever it was", () => {
 		const p = player();
 		p.human.inMenu = true;
@@ -192,6 +195,72 @@ describe("the menus and the fight, and which of them a press is for", () => {
 		p.pad([], 1);
 		p.frame();
 		expect(p.human.onPad).toBe(-1);
+	});
+});
+
+describe("forward on the stick, as the camera goes round", () => {
+	/** Which way that is on the ground, as a turn (the camera's own `yaw` is that way's opposite). */
+	const ahead = (f: { moveX: number; moveZ: number }) => {
+		// (An input goes by steps of 1/127, and so does the way it points: half a degree or so.)
+		expect(Math.hypot(f.moveX, f.moveZ)).toBeGreaterThan(0.98);
+		return Math.atan2(-f.moveX, -f.moveZ);
+	};
+
+	it("is to the opponent all the while, wherever they go", () => {
+		const p = player();
+		p.down("KeyW");
+		for (const yaw of [0, 0.4, 1.1, 2.6, -2]) expect(ahead(p.frame(yaw))).toBeCloseTo(yaw, 1);
+	});
+
+	it("stays where it was while it's held, though the camera goes round for a wall; pressed again, it's as the picture has it", () => {
+		const p = player();
+		p.down("KeyW");
+		expect(ahead(p.frame(0.2, 0))).toBeCloseTo(0.2, 1);
+		// Round it goes, by as much as 50 degrees: they run on as they were running.
+		for (let round = 0; round < 0.9; round += 0.05) expect(ahead(p.frame(0.2 + round, round))).toBeCloseTo(0.2, 1);
+		// (And after the opponent, if that's who's moving.)
+		expect(ahead(p.frame(0.5 + 0.9, 0.9))).toBeCloseTo(0.5, 1);
+		p.up("KeyW");
+		p.frame(0.5 + 0.9, 0.9);
+		p.down("KeyW");
+		expect(ahead(p.frame(0.5 + 0.9, 0.9))).toBeCloseTo(1.4, 1);
+		// (Now it's the camera coming back that doesn't turn it.)
+		expect(ahead(p.frame(0.5, 0))).toBeCloseTo(1.4, 1);
+	});
+
+	it("is never more than 60 degrees off the picture, and never jumps", () => {
+		const p = player();
+		p.down("KeyW");
+		let before = ahead(p.frame(0, 0));
+		for (let round = 0; round < 3; round += 0.04) {
+			const now = ahead(p.frame(round, round));
+			expect(round - now).toBeLessThanOrEqual(Math.PI / 3 + 0.01);
+			expect(Math.abs(now - before)).toBeLessThanOrEqual(0.04 + 0.02);
+			before = now;
+		}
+		expect(before).toBeGreaterThan(1.8);
+	});
+
+	it("goes by the picture again for another direction; a stick that's only not quite still is the same one", () => {
+		const p = player();
+		/** With the stick this far round from straight up (degrees, clockwise), and the camera gone round by 45. */
+		const pushed = (degrees: number) => {
+			const way = (degrees * Math.PI) / 180;
+			p.pad([], 0, Math.sin(way), -Math.cos(way));
+			return (ahead(p.frame(Math.PI / 4, Math.PI / 4)) * 180) / Math.PI;
+		};
+		p.pad([], 0, 0, -1);
+		p.frame(0, 0);
+		expect(pushed(10)).toBeCloseTo(-10, 0);
+		expect(pushed(-10)).toBeCloseTo(10, 0);
+		// Swept on round to the right: to the right in the picture as it is now, and it never jumps on the way there.
+		let before = pushed(0);
+		for (let to = 1; to <= 90; to++) {
+			const now = pushed(to);
+			expect(Math.abs(now - before)).toBeLessThan(4);
+			before = now;
+		}
+		expect(before).toBeCloseTo(45 - 90, 0);
 	});
 });
 

@@ -1,4 +1,5 @@
 import { type InputFrame, makeInput, NEUTRAL } from "../sim/input";
+import { angleDelta } from "../sim/vec";
 import { GamepadSource, makeOf } from "./gamepad";
 import { takeUp } from "./inHand";
 import { boundTo, KEPT_KEYS, KeyboardSource, type PadSample } from "./keyboard";
@@ -21,6 +22,14 @@ export function screenToWorld(x: number, y: number, viewYaw: number): { x: numbe
 	return { x: rx * x + fx * y, z: rz * x + fz * y };
 }
 
+/**
+ * Forward stays where it was for as long as a direction's held, though the camera goes round for a wall meanwhile
+ * (radians): up to `most` off what the picture says it is, and from there on it goes along with it. A direction as far
+ * as `fresh` off the one that was pressed is a new one, and goes by the picture as it is then; as the stick is moved
+ * from `same` to there it comes over to that bit by bit.
+ */
+const HOLD = { most: Math.PI / 3, same: (15 * Math.PI) / 180, fresh: (40 * Math.PI) / 180 };
+
 /** Keyboard and gamepad merged into the same input frames the AI produces. */
 export class HumanController {
 	readonly keyboard: KeyboardSource;
@@ -41,6 +50,9 @@ export class HumanController {
 	onPadPress: (() => void) | null = null;
 	/** Has a key the game answers to gone down since the last sample? */
 	keyed = false;
+	/** The direction being held (on the stick: radians, clockwise from up), if one is; and how far round the camera had gone for a wall as it was pressed. */
+	private way: number | null = null;
+	private round = 0;
 
 	constructor(private readonly target: Window) {
 		this.keyboard = new KeyboardSource(target);
@@ -63,12 +75,32 @@ export class HumanController {
 		return this.menu;
 	}
 
-	/** Sample devices once per rendered frame (while a menu's up too: what it's given has to be seen to go by). */
-	read(viewYaw: number): InputFrame {
+	/**
+	 * Sample devices once per rendered frame (while a menu's up too: what it's given has to be seen to go by). `viewYaw`
+	 * is the camera's, and `round` how much of that is only its having gone round for a wall's sake.
+	 */
+	read(viewYaw: number, round = 0): InputFrame {
 		const { x, y, buttons } = this.sample();
 		if (this.menu) return NEUTRAL;
-		const w = screenToWorld(x, y, viewYaw);
+		const w = screenToWorld(x, y, viewYaw - round + this.steady(x, y, round));
 		return makeInput(w.x, w.z, buttons);
+	}
+
+	/**
+	 * How much of the camera's having gone round a wall goes for this direction (see HOLD). Forward turned with the
+	 * picture as it did, under a stick nobody had moved: whoever was running at their opponent ran off along the wall.
+	 */
+	private steady(x: number, y: number, round: number): number {
+		const way = Math.hypot(x, y) > 0.1 ? Math.atan2(x, y) : null;
+		const moved = way === null || this.way === null ? HOLD.fresh : Math.abs(angleDelta(this.way, way));
+		if (moved >= HOLD.fresh) {
+			this.way = way;
+			this.round = round;
+		}
+		const off = angleDelta(round, this.round);
+		const kept = Math.sign(off) * Math.min(Math.abs(off), HOLD.most);
+		this.round = round + kept;
+		return round + kept * Math.min(1, Math.max(0, (HOLD.fresh - moved) / (HOLD.fresh - HOLD.same)));
 	}
 
 	private sample(): PadSample {

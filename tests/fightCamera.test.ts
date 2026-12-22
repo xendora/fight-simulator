@@ -2,11 +2,13 @@ import { PerspectiveCamera, Vector3 } from "three";
 import { afterEach, describe, expect, it } from "vitest";
 import { cityArena } from "../src/content/city";
 import { heroes } from "../src/content/fighters";
+import { SUPER_HURL } from "../src/content/grabs";
 import { THROW } from "../src/content/props";
 import {
 	CHASE,
 	FightCamera,
 	heldOver,
+	hurlOf,
 	type Obstacle,
 	type Sight,
 	SWEEP,
@@ -513,6 +515,41 @@ describe("fight camera", () => {
 				}
 			});
 
+			it("up against them in a cupboard of a room, doesn't whip round as they roll over, and keeps them in the picture", () => {
+				/** A room 2.3 m square with a ceiling, and the player lying on the floor of it, turning right over. */
+				const wall = (x: number, z: number): Box => ({
+					min: { x: x * 5 - 3.85, y: 0, z: z * 5 - 3.85 },
+					max: { x: x * 5 + 3.85, y: 30, z: z * 5 + 3.85 },
+				});
+				const ceiling: Box = { min: { x: -9, y: 2.9, z: -9 }, max: { x: 9, y: 3.2, z: 9 } };
+				const camera = new PerspectiveCamera(50, 16 / 9, 0.1, 500);
+				const cam = chaseCamera();
+				cam.sight = sightOf([wall(1, 0), wall(-1, 0), wall(0, 1), wall(0, -1), ceiling]);
+				const looks = new Vector3();
+				const was = new Vector3();
+				let fastest = 0;
+				let lost = 0;
+				for (let t = 0; t < 240; t++) {
+					// (Over in a quarter of a second, and back, and over again, once it has settled.)
+					const over = t < 120 ? 0 : (t - 120) * (Math.PI / 15);
+					const lying = { x: Math.cos(over) * 0.85, z: Math.sin(over) * 0.85 };
+					const body = [
+						{ x: a.x + lying.x, y: 0.2, z: a.z + lying.z },
+						{ x: a.x - lying.x, y: 0.3 + 0.5 * Math.abs(Math.sin(over)), z: a.z - lying.z },
+						{ x: b.x, y: 0, z: b.z },
+						{ x: b.x, y: 1.8, z: b.z },
+					];
+					cam.update(camera, a, b, body, 1 / 60);
+					camera.getWorldDirection(looks);
+					if (t > 121) fastest = Math.max(fastest, (was.angleTo(looks) * 180) / Math.PI);
+					was.copy(looks);
+					if (t > 60) lost += onScreen(camera, [{ x: a.x, y: 0.6, z: a.z }]) > 1.6 ? 1 : 0;
+				}
+				// (Degrees a frame. It was over nine here, and in a fight over a hundred, from their head to their feet and back.)
+				expect(fastest).toBeLessThan(4);
+				expect(lost).toBe(0);
+			});
+
 			it("in a corner with no room anywhere, comes in close and looks down, still outside every wall", () => {
 				const open = settle(a, b, []);
 				const corner: Box[] = [
@@ -553,6 +590,110 @@ describe("fight camera", () => {
 					{ x: a.x, y: 1.8, z: a.z },
 				];
 				expect(onScreen(inside.camera, [...hipsUp, ...bodyPoints(b, b).slice(0, 2)])).toBeLessThan(1);
+			});
+
+			/** Walls this far off all round the player, and open above. */
+			const pit = (gap: number): Box[] => [
+				behind(gap),
+				{ min: { x: -20, y: 0, z: -gap - 10 }, max: { x: 20, y: 30, z: -gap } },
+				{ min: { x: gap, y: 0, z: -20 }, max: { x: gap + 10, y: 30, z: 20 } },
+				{ min: { x: -gap - 10, y: 0, z: -20 }, max: { x: -gap, y: 30, z: 20 } },
+			];
+			/** A ceiling this high. */
+			const ceiling = (y: number): Box => ({ min: { x: -20, y, z: -20 }, max: { x: 20, y: y + 0.3, z: 20 } });
+
+			it("comes in closer before it goes round", () => {
+				const open = settle(a, b, []);
+				const walled = settle(a, b, [behind(4)]);
+				// Over the same shoulder, and forward is where it was...
+				expect(Math.sign(walled.camera.position.x)).toBe(Math.sign(open.camera.position.x));
+				expect(Math.abs(Math.sin(walled.cam.yaw))).toBeLessThan(0.02);
+				// ...only nearer.
+				const away = (c: PerspectiveCamera) => Math.hypot(c.position.x, c.position.z);
+				expect(away(walled.camera)).toBeLessThan(away(open.camera) * 0.75);
+				expect(onScreen(walled.camera, bodyPoints(a, b))).toBeLessThan(1);
+			});
+
+			it("holds its side: the one with a little more room, now this one and now that, isn't worth going over for", () => {
+				const camera = new PerspectiveCamera(50, 16 / 9, 0.1, 500);
+				const cam = chaseCamera();
+				const near = { x: 0, y: 0, z: -2.5 };
+				// A wall at their back, and one off to either side.
+				const sides = [-1, 1].map((k) => ({
+					min: { x: k * 5.5 - 0.5, y: 0, z: -20 },
+					max: { x: k * 5.5 + 0.5, y: 30, z: 20 },
+				}));
+				cam.sight = sightOf([behind(1), ...sides]);
+				let side = 0;
+				let changes = 0;
+				for (let t = 0; t < 600; t++) {
+					// The two of them go from side to side between the walls, a metre and more each way, over and over.
+					const x = 1.2 * Math.sin(t / 15);
+					const [p, q] = [
+						{ ...a, x },
+						{ ...near, x },
+					];
+					cam.update(camera, p, q, bodyPoints(p, q), 1 / 60);
+					const now = Math.sign(camera.position.x - x);
+					if (side !== 0 && now !== side) changes++;
+					side = now;
+				}
+				expect(changes).toBeLessThanOrEqual(1);
+			});
+
+			it("goes round no faster than it needs to with the opponent in the picture, and never too fast", () => {
+				const camera = new PerspectiveCamera(50, 16 / 9, 0.1, 500);
+				const cam = chaseCamera();
+				let boxes: Box[] = [];
+				cam.sight = (from, to) => sightOf(boxes)(from, to);
+				/** Which way it looks. */
+				const about = () => {
+					const look = camera.getWorldDirection(new Vector3());
+					return Math.atan2(look.x, look.z);
+				};
+				const near = { x: 0, y: 0, z: -2.5 };
+				for (let t = 0; t < 120; t++) cam.update(camera, a, near, bodyPoints(a, near), 1 / 60);
+				let was = about();
+				let fastest = 0;
+				// Walls come and go behind them.
+				for (let t = 0; t < 900; t++) {
+					boxes = t % 300 < 150 ? [behind(1.8)] : [];
+					cam.update(camera, a, near, bodyPoints(a, near), 1 / 60);
+					const now = about();
+					fastest = Math.max(fastest, Math.abs(Math.atan2(Math.sin(now - was), Math.cos(now - was))) * 60);
+					was = now;
+				}
+				expect(fastest).toBeGreaterThan(0.5);
+				expect(fastest).toBeLessThanOrEqual(CHASE.easyTurn * 1.02);
+			});
+
+			it("looks down steeply only from right on top of them", () => {
+				for (const gap of [2.5, 3, 4, 5, 6]) {
+					const { cam, camera } = settle(a, { x: 1.2, y: 0, z: -1.2 }, pit(gap));
+					expect((cam.pitch * 180) / Math.PI, `walls ${gap} m off`).toBeLessThan(35);
+					expect(onScreen(camera, bodyPoints(a, a).slice(0, 2))).toBeLessThan(1);
+				}
+				// (In a shaft there's only over their head.)
+				expect(settle(a, { x: 0.6, y: 0, z: -0.6 }, pit(1.1)).cam.pitch).toBeGreaterThan(CHASE.crampedPitch);
+			});
+
+			it("keeps the player's head and feet in the picture, however cramped it is", () => {
+				for (const gap of [1, 1.2, 1.5, 2, 2.5, 3, 4])
+					for (const height of [30, 5, 3.2, 2.6]) {
+						const boxes = [...pit(gap), ...(height < 30 ? [ceiling(height)] : [])];
+						const camera = new PerspectiveCamera(50, 16 / 9, 0.1, 500);
+						const cam = chaseCamera();
+						cam.sight = sightOf(boxes);
+						let worst = 0;
+						for (let t = 0; t < 360; t++) {
+							// (Turning on the spot, and round each other.)
+							const angle = t / 40;
+							const b = { x: 0.8 * Math.sin(angle), y: 0, z: 0.8 * Math.cos(angle) };
+							cam.update(camera, a, b, bodyPoints(a, b), 1 / 60);
+							worst = Math.max(worst, onScreen(camera, bodyPoints(a, a).slice(0, 2)));
+						}
+						expect(worst, `walls ${gap} m off, ${height} m high`).toBeLessThanOrEqual(1);
+					}
 			});
 
 			it("draws back out once there is room again", () => {
@@ -599,6 +740,138 @@ describe("fight camera", () => {
 			// Nor does one the player is standing on.
 			const under = settle([{ x: 0, z: 0, yaw: 0, halfX: 2, halfZ: 1, top: 0 }]);
 			expect(under.cam.pitch).toBeCloseTo(open.cam.pitch, 6);
+		});
+
+		describe("a car right beside the player", () => {
+			const a = { x: 0, y: 0, z: 0 };
+			const b = { x: 0, y: 0, z: -1.6 };
+			const beside = (obstacles: Obstacle[], sight: Sight | null = null) => {
+				const camera = new PerspectiveCamera(50, 16 / 9, 0.1, 500);
+				const cam = chaseCamera();
+				cam.sight = sight;
+				for (let t = 0; t < 240; t++) cam.update(camera, a, b, bodyPoints(a, b), 1 / 60, obstacles);
+				return { cam, camera };
+			};
+			const open = beside([]);
+			const side = Math.sign(open.camera.position.x);
+			/** One parked along the street with its flank 40 cm from their middle, on this side of them. */
+			const parked = (k: number): Obstacle => ({ x: k * 1.35, z: 0.5, yaw: 0, halfX: 0.95, halfZ: 2.2, top: 1.5 });
+
+			it("isn't looked over, when it isn't what's in the way", () => {
+				expect(beside([parked(-side)]).cam.pitch).toBeCloseTo(open.cam.pitch, 6);
+			});
+
+			it("on the camera's own side sends it over the other shoulder, no steeper", () => {
+				const other = beside([parked(side)], () => 1);
+				expect(Math.sign(other.camera.position.x)).toBe(-side);
+				expect(other.cam.pitch).toBeCloseTo(open.cam.pitch, 6);
+			});
+
+			it("cut in two is only as much in the way as what's left of it", () => {
+				// (With nothing to be seen past, there's only over it.)
+				const whole = beside([parked(side)]);
+				expect(whole.cam.pitch).toBeGreaterThan(open.cam.pitch + 0.1);
+				// What's left is the half ahead of them: the camera looks through where the other was.
+				const half = beside([{ ...parked(side), cut: { x: 0, z: -1, d: -0.8 } }]);
+				expect(half.cam.pitch).toBeCloseTo(open.cam.pitch, 6);
+			});
+		});
+
+		it("is in no hurry for an opponent a long way off", () => {
+			const fastest = (far: number) => {
+				const camera = new PerspectiveCamera(50, 16 / 9, 0.1, 500);
+				const cam = chaseCamera();
+				const a = { x: 0, y: 0, z: 0 };
+				const at = (angle: number) => ({ x: far * Math.sin(angle), y: 0, z: far * Math.cos(angle) });
+				for (let t = 0; t < 120; t++) cam.update(camera, a, at(0), bodyPoints(a, at(0)), 1 / 60);
+				let was = cam.yaw;
+				let most = 0;
+				// Gone round to the other side of the player, all at once.
+				for (let t = 0; t < 240; t++) {
+					const b = at(2.4);
+					cam.update(camera, a, b, bodyPoints(a, b), 1 / 60);
+					most = Math.max(most, Math.abs(Math.atan2(Math.sin(cam.yaw - was), Math.cos(cam.yaw - was))) * 60);
+					was = cam.yaw;
+				}
+				return most;
+			};
+			expect(fastest(CHASE.hurry[1] + 1)).toBeLessThanOrEqual(CHASE.easyTurn + 1e-6);
+			expect(fastest(4)).toBeGreaterThan(CHASE.easyTurn * 1.2);
+		});
+
+		describe("a super hurl", () => {
+			const { release, speed, height } = SUPER_HURL;
+			/** To the wall, and how long that takes. */
+			const far = 40;
+			const flight = Math.ceil((far / speed) * 60);
+			/**
+			 * One along −z with nothing in the way, frame by frame: swung once round, let go of, and two seconds past the wall.
+			 * `thrown`: it's the player who is.
+			 */
+			const watch = (thrown: boolean, ko = false) => {
+				const camera = new PerspectiveCamera(50, 16 / 9, 0.1, 500);
+				const cam = chaseCamera();
+				const still = { x: 0, y: 0, z: 0 };
+				const show = (other: Vec3) => {
+					const [a, b] = thrown ? [other, still] : [still, other];
+					const points = bodyPoints(a, b);
+					cam.update(camera, a, b, points, 1 / 60);
+					const look = camera.getWorldDirection(new Vector3());
+					return {
+						mine: onScreen(camera, points.slice(0, 2)),
+						theirs: onScreen(camera, points.slice(2)),
+						/** How far off the way they go it looks, and how far down (degrees). */
+						off: (Math.abs(Math.atan2(look.x, -look.z)) * 180) / Math.PI,
+						down: (Math.asin(-look.y) * 180) / Math.PI,
+						away: Math.hypot(camera.position.x - a.x, camera.position.z - a.z),
+						fov: camera.fov,
+					};
+				};
+				// (They'll go off to one side of where it was looking.)
+				for (let t = 0; t < 120; t++) show({ x: 1, y: 0, z: 0 });
+				return Array.from({ length: release + flight + 120 }, (_, t) => {
+					const flying = t >= release;
+					const over = t >= release + flight;
+					cam.hurl = over ? null : { x: 0, z: -1, thrown, flying };
+					if (over) cam.knockout(ko);
+					const round = (t / release) ** SUPER_HURL.whip * 2 * Math.PI;
+					return show(
+						flying
+							? { x: 0, y: over ? 0 : height, z: -1 - Math.min(((t - release) * speed) / 60, far) }
+							: { x: Math.cos(round), y: 0, z: -Math.sin(round) },
+					);
+				});
+			};
+			const from = release;
+			const wall = release + flight;
+
+			it("by the player: looks along the way they go before they've gone, and down it after them to the wall", () => {
+				const shots = watch(false);
+				expect(Math.max(...shots.map((s) => s.mine))).toBeLessThan(1);
+				expect(shots[from - 1]?.off).toBeLessThan(20);
+				expect(Math.max(...shots.slice(from - 1, wall).map((s) => s.down))).toBeLessThan(12);
+				expect(Math.max(...shots.slice(from, wall + 20).map((s) => s.theirs))).toBeLessThan(1);
+				// (It stays by the player, and narrows its view instead of going after them.)
+				expect(Math.max(...shots.slice(from, wall).map((s) => s.away))).toBeLessThan(9);
+				expect(shots[wall]?.fov).toBeLessThan(35);
+				// A moment past the wall it's still there; and then it isn't.
+				expect(shots[wall + 20]?.fov).toBeLessThan(35);
+				expect(shots.at(-1)?.fov).toBeGreaterThan(48);
+			});
+
+			it("that knocks them out: it's still looking at them there when the round's called", () => {
+				const shots = watch(false, true);
+				expect(Math.max(...shots.slice(from, wall + 120).map((s) => s.theirs))).toBeLessThan(1);
+				expect(shots[wall + 119]?.fov).toBeLessThan(35);
+			});
+
+			it("of the player: goes after them from close behind, all the way, head and feet in the picture", () => {
+				const shots = watch(true);
+				expect(Math.max(...shots.map((s) => s.mine))).toBeLessThan(1);
+				const flying = shots.slice(from + 6, wall);
+				expect(Math.max(...flying.map((s) => s.off))).toBeLessThan(35);
+				expect(Math.max(...flying.map((s) => s.away))).toBeLessThan(10.5);
+			});
 		});
 	});
 });
@@ -711,5 +984,93 @@ describe("behind a fighter with a car over their head", () => {
 			}
 		}
 		expect(landed).toBe(true);
+	});
+});
+
+describe("behind a super hurl in the city", () => {
+	const sims: Sim[] = [];
+	afterEach(() => {
+		for (const sim of sims.splice(0)) sim.dispose();
+	});
+
+	/** One from here along the street and through whatever's there, watched from behind each of the two. */
+	const hurl = async (at: [number, number], foe: [number, number]) => {
+		const arena = cityArena();
+		arena.spawns = [
+			{ x: at[0], y: 0, z: at[1] },
+			{ x: foe[0], y: 0, z: foe[1] },
+		];
+		const sim = await Sim.create({ arena, rules: { freeSuper: true } });
+		sims.push(sim);
+		const shots = [new ChaseShot(sim, arena, 0), new ChaseShot(sim, arena, 1)] as const;
+		let caught = -1;
+		let hit = -1;
+		const worst = [0, 0];
+		const seen = [false, false];
+		for (let t = 0; t < 420 && (hit < 0 || t < hit + 30); t++) {
+			const press = t === 60 ? Button.Grab : caught >= 0 && t === caught + 14 ? Button.Jump : 0;
+			sim.step([makeInput(0, 0, press), NEUTRAL]);
+			for (const e of sim.drainEvents()) {
+				if (e.type === "grabbed") caught = t;
+				if (e.type === "wallCrack" && hit < 0) hit = t;
+			}
+			for (const [i, shot] of shots.entries()) {
+				shot.frame();
+				const f = sim.fighters[i as 0 | 1];
+				const v = sim.fighters[1];
+				if (caught >= 0) worst[i] = Math.max(worst[i] as number, onScreen(shot.camera, body(f.pos, 1.8)));
+				// (The one who hits the wall: their middle in the picture as they do, with nothing standing between.)
+				if (t !== hit) continue;
+				const middle = { x: v.pos.x, y: v.pos.y + 1, z: v.pos.z };
+				seen[i] = onScreen(shot.camera, [middle]) < 1 && (shot.cam.sight?.(shot.camera.position, middle) ?? 1) >= 1;
+			}
+		}
+		return { hit, worst, seen };
+	};
+	const body = (p: Vec3, tall: number) => [{ ...p }, { x: p.x, y: p.y + tall, z: p.z }];
+
+	for (const [what, at, foe] of [
+		["through the diner", [-10.6, 0], [-9.4, 0]],
+		["off the plaza", [-6, 20], [-6, 18.8]],
+	] as const) {
+		it(`${what}: the wall is seen to stop them, whichever of the two is the player, and the player's never out of the picture`, async () => {
+			const { hit, worst, seen } = await hurl([...at], [...foe]);
+			expect(hit).toBeGreaterThan(0);
+			expect(seen).toEqual([true, true]);
+			expect(Math.max(...worst)).toBeLessThanOrEqual(1);
+		});
+	}
+
+	it("is over for the camera with the flight, and there's none in an ordinary throw", async () => {
+		const arena = cityArena();
+		arena.spawns = [
+			{ x: -10.6, y: 0, z: 0 },
+			{ x: -9.4, y: 0, z: 0 },
+		];
+		const sim = await Sim.create({ arena, rules: { freeSuper: true } });
+		sims.push(sim);
+		const had = { swung: 0, flying: 0, after: 0 };
+		let caught = -1;
+		let landed = false;
+		for (let t = 0; t < 300; t++) {
+			const press = t === 10 ? Button.Grab : caught >= 0 && t === caught + 14 ? Button.Jump : 0;
+			sim.step([makeInput(0, 0, press), NEUTRAL]);
+			for (const e of sim.drainEvents()) {
+				if (e.type === "grabbed") caught = t;
+				if (e.type === "wallCrack") landed = true;
+			}
+			const [mine, theirs] = [hurlOf(sim.fighters, 0), hurlOf(sim.fighters, 1)];
+			expect(mine === null).toBe(theirs === null);
+			if (!mine || !theirs) continue;
+			expect([mine.thrown, theirs.thrown]).toEqual([false, true]);
+			expect({ x: mine.x, z: mine.z }).toEqual({ x: 1, z: 0 });
+			if (landed) had.after++;
+			else if (mine.flying) had.flying++;
+			else had.swung++;
+		}
+		expect(had.swung).toBeGreaterThan(SUPER_HURL.release - 3);
+		expect(had.flying).toBeGreaterThan(20);
+		// (The tick they hit it is the last.)
+		expect(had.after).toBeLessThanOrEqual(1);
 	});
 });
