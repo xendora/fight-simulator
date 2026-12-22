@@ -25,8 +25,10 @@ import {
 	vec4,
 } from "three/tsl";
 import * as THREE from "three/webgpu";
+import { USE_INDEX } from "../anim/floorDamage";
 import { BRICK, type BuildingUse, INTERIOR, type StructureDef } from "../content/city";
 import { SIGN_GLOW, SIGNS, type SignDef } from "../content/signs";
+import { boardShiftNode, upperFloorMarks } from "./floorDamageNodes";
 import { look, muted } from "./look";
 import { type SurfaceKind, surface } from "./surfaces";
 import { WEATHER } from "./weather";
@@ -1211,7 +1213,8 @@ export function facade(structure: StructureDef): Facade {
 	const seam = uniform(F.seam);
 	const cell = uniform(new THREE.Vector2(F.cell[0], F.cell[1]));
 	const column0 = floor(here.x.div(cell.x));
-	const shift = fract(sin(column0.mul(91.7)).mul(43758.5453)).mul(staggered);
+	// (Each column of boards moved along as the ground storey's are painted, and as src/anim/floorDamage.ts has them.)
+	const shift = boardShiftNode(column0).mul(staggered);
 	const laid = vec2(here.x.div(cell.x), here.y.div(cell.y).add(shift));
 	const tile = floor(laid);
 	const roll0 = fract(sin(tile.x.mul(12.9898).add(tile.y.mul(78.233))).mul(43758.5453));
@@ -1227,7 +1230,11 @@ export function facade(structure: StructureDef): Facade {
 	// (Only the top of a slab is floor: the top of a broken wall is what the wall is made of.)
 	const onSlab = step(abs(rise.sub(slab)), 0.03).mul(step(0.5, level));
 	const facingUp = step(0, face.y);
-	const flatIndoors = mix(colour(CEILING), mix(colour(SLAB), boards, onSlab), facingUp);
+	// What a fight has done to the floor up here (see floorDamageNodes.ts): only on the top of a slab, indoors.
+	const floorTop = onSlab.mul(facingUp).mul(flatIn);
+	const use = uniform(USE_INDEX[structure.use]);
+	const marked = upperFloorMarks({ here, level, tile, within, cell, shift, use, base: boards, on: floorTop });
+	const flatIndoors = mix(colour(CEILING), mix(colour(SLAB), marked, onSlab), facingUp);
 
 	// Rooms have light of their own (lamps, and daylight thrown about off pale walls), which nothing
 	// outdoors gives them: a ceiling most of all, which the sky never reaches.

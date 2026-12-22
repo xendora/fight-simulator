@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { WALL_DENTS, WallDents } from "../src/anim/wallDents";
+import { REBAR, rebarRuns, rowAt, WALL_DENTS, WallDents } from "../src/anim/wallDents";
 import { cityArena } from "../src/content/city";
 
 const walls = () => {
@@ -139,5 +139,78 @@ describe("dents in the boundary walls", () => {
 		expect(w.faces.every((f) => f.dust.every((d) => d === 0) && f.scorch.every((d) => d === 0))).toBe(true);
 		expect(w.version).toBeGreaterThan(before);
 		expect(w.faces.every((f) => f.dirty !== null)).toBe(true);
+	});
+
+	it("shades a hollow by how much of the sky it sees: darker deeper in, darkest under its upper lip", () => {
+		const w = walls();
+		const hit = { x: 29.7, y: 1.4, z: 6 };
+		w.dent(hit, 1.4, 0.35);
+		const face = w.faces.find((f) => f.nx === -1);
+		if (!face) throw new Error("no wall at +x");
+		const at = face.locate(hit);
+		// The face round it sees all the sky; nothing sees more.
+		expect(face.skyAt(at.u + 2.5, at.v)).toBe(1);
+		for (const o of face.occlusion) expect(o).toBeLessThanOrEqual(1);
+		// In the hollow, less.
+		const middle = face.skyAt(at.u, at.v);
+		expect(middle).toBeLessThan(0.9);
+		// Just under the top of the hole, where the lip overhangs it, less than just over its bottom.
+		const rim = (dv: number) => {
+			let v = at.v;
+			while (face.depthAt(at.u, v + dv) > 0.02) v += dv;
+			return v - dv * 2;
+		};
+		const underTop = face.skyAt(at.u, rim(0.02));
+		const overBottom = face.skyAt(at.u, rim(-0.02));
+		expect(underTop).toBeLessThan(overBottom);
+		expect(underTop).toBeLessThan(middle);
+		// Whole again for a new fight.
+		w.reset();
+		expect(face.occlusion.every((o) => o === 1)).toBe(true);
+	});
+
+	it("bares the reinforcement only where a dent goes back past it, and never brings it out of the wall", () => {
+		const w = walls();
+		const face = w.faces.find((f) => f.nx === 1);
+		if (!face) throw new Error("no wall at -x");
+		// A light knock doesn't reach the bars.
+		w.dent({ x: -30, y: 1.3, z: -8 }, 0.8, 0.12);
+		expect(rebarRuns(face).length).toBe(0);
+		// A body flung in hard does: bars both ways, where the plans have them, and some concrete still on them.
+		w.dent({ x: -30, y: 1.3, z: 8 }, 1.7, 0.37);
+		const runs = rebarRuns(face).flatMap((p) => p.runs);
+		const bars = runs.filter((r) => r.kind === "bar");
+		expect(bars.length).toBeGreaterThan(4);
+		const across = (r: (typeof runs)[number]) =>
+			Math.abs((r.u[r.u.length - 1] as number) - (r.u[0] as number)) >
+			Math.abs((r.v[r.v.length - 1] as number) - (r.v[0] as number));
+		expect(bars.some(across)).toBe(true);
+		expect(bars.some((r) => !across(r))).toBe(true);
+		expect(runs.some((r) => r.kind === "lump")).toBe(true);
+		const at = face.locate({ x: -30, y: 1.3, z: 8 });
+		for (const r of runs) {
+			for (let p = 0; p < r.u.length; p++) {
+				// All of it near the dent, behind the face (bent out or not), and in the wall.
+				expect(Math.abs((r.u[p] as number) - at.u)).toBeLessThan(2);
+				expect(r.d[p] as number).toBeGreaterThanOrEqual(REBAR.keepIn - 1e-9);
+				expect(r.d[p] as number).toBeLessThan(0.5);
+			}
+		}
+		// A horizontal bar where it isn't bent is where the material stains the concrete for it.
+		const straight = bars.find((r) => across(r) && r.d.every((d) => Math.abs(d - (r.d[1] as number)) < 0.01));
+		if (straight) {
+			const p = 2;
+			const ab = (straight.u[p] as number) + face.length / 2;
+			const rows = [...Array(REBAR.rows).keys()].map((k) =>
+				Math.abs(rowAt(k, face.id, ab) - (straight.v[p] as number)),
+			);
+			expect(Math.min(...rows)).toBeLessThan(0.02);
+		}
+		// The same however often it's asked.
+		expect(rebarRuns(face).flatMap((p) => p.runs)).toEqual(runs);
+		// In stretches: asked for just the one round the dent, it's all of it, and somewhere else on the face, none.
+		const at8 = face.locate({ x: -30, y: 1.3, z: 8 }).u + face.length / 2;
+		expect(rebarRuns(face, [at8 - 0.1, at8 + 0.1]).flatMap((p) => p.runs)).toEqual(runs);
+		expect(rebarRuns(face, [at8 + 5, at8 + 6]).length).toBe(0);
 	});
 });

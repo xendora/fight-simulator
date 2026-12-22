@@ -1,10 +1,10 @@
 import * as THREE from "three/webgpu";
-import { type Scar, WALL_DENTS, type WallDents, type WallFace } from "../anim/wallDents";
+import { type RebarPatch, rebarRuns, type Scar, WALL_DENTS, type WallDents, type WallFace } from "../anim/wallDents";
 import type { Debris, Throw } from "./debris";
 import { craterTexture } from "./effects";
 import { look } from "./look";
 import { crackMaterial } from "./street";
-import { wallMaterial } from "./wallMaterial";
+import { rebarMaterial, wallMaterial } from "./wallMaterial";
 import { wallCracks } from "./wallPaint";
 
 /** Cracked patches laid over dents at once (the oldest is taken up for the next; the dent itself stays). */
@@ -22,6 +22,15 @@ export const WALL_RECESS = 0.5;
  */
 const STRIP = 24;
 const CONCRETE = new THREE.Color(0xb8b4ab);
+/** The bars bared in a dent: sides round each tube, and the most rings drawn (each a point along a bar). */
+const SIDES = 8;
+const MOST_RINGS = 8000;
+/** Rust on a bar, its darker and its brighter (each point is between), annealed tie wire, and the concrete stuck to a bar. */
+const RUST = new THREE.Color(0x744024);
+const RUST_DARK = new THREE.Color(0x4f2c18);
+const RUST_BRIGHT = new THREE.Color(0x985428);
+const WIRE = new THREE.Color(0x35302b);
+const PASTE = new THREE.Color(0x7d7870);
 /** What broken concrete looks like against the wall round it, in the comic look (its colour is multiplied by this). */
 const BROKEN = new THREE.Color(0x6a6560);
 
@@ -34,6 +43,11 @@ interface Sheet {
 	geometry: THREE.BufferGeometry;
 	/** Which strips are drawn as the whole grid. */
 	fine: boolean[];
+}
+
+/** A stretch of bared reinforcement, and on which face. */
+interface Patch extends RebarPatch {
+	face: number;
 }
 
 interface Crack {
@@ -54,15 +68,27 @@ interface Crack {
  *
  * In the gritty look the wall's material reads what's happened to each
  * point from its vertex colour (`wallMaterial`): red is 1 − how blackened,
- * green 1 − how deep (of `WALL_DENTS.maxDepth`), blue 1 − how dusty, so
- * white is untouched (as the cap and the blocks behind always are). In the
- * comic look the colour simply darkens it.
+ * green 1 − how deep (of `WALL_DENTS.maxDepth`), blue 1 − how dusty and
+ * alpha how much of the sky it sees (`WallFace.occlusion`), so white is
+ * untouched (as the cap and the blocks behind always are). In the comic look
+ * the colour simply darkens it.
+ *
+ * Where a dent has gone back past the reinforcement, the bars are real
+ * (`rebarRuns`): round tubes in one mesh, its room made at the start and
+ * rewritten when a dent bares more, lying in the hollow at their depth in
+ * the wall, so the concrete still round them hides what's in it.
  */
 export class WallView {
 	readonly group = new THREE.Group();
 	private readonly sheets: Sheet[] = [];
 	private readonly cracks: Crack[] = [];
 	private readonly lit: boolean;
+	/**
+	 * What the faces have bared of their reinforcement, a patch to each stretch broken back that far, newest
+	 * last (a stretch is worked out again only when a dent changes it).
+	 */
+	private readonly patches: Patch[] = [];
+	private readonly bars: Bars;
 	private nextCrack = 0;
 	private seen = -1;
 	private made = 0;
@@ -72,6 +98,8 @@ export class WallView {
 		this.group.name = "walls";
 		const lit = look().shading === "pbr";
 		this.lit = lit;
+		this.bars = new Bars(lit);
+		this.group.add(this.bars.mesh);
 		const mat = lit
 			? wallMaterial()
 			: new THREE.MeshStandardMaterial({ color: CONCRETE, roughness: 0.9, vertexColors: true });
@@ -80,7 +108,9 @@ export class WallView {
 			const count = row * (face.nv + 1);
 			const position = new THREE.BufferAttribute(new Float32Array(count * 3), 3);
 			const normal = new THREE.BufferAttribute(new Float32Array(count * 3), 3);
-			const color = new THREE.BufferAttribute(new Float32Array(count * 3).fill(1), 3);
+			// (Lit: alpha is how much of the sky it sees.)
+			const channels = lit ? 4 : 3;
+			const color = new THREE.BufferAttribute(new Float32Array(count * channels).fill(1), channels);
 			for (let j = 0; j <= face.nv; j++) {
 				for (let i = 0; i <= face.nu; i++) {
 					const k = j * row + i;
@@ -131,7 +161,7 @@ export class WallView {
 				"normal",
 				new THREE.BufferAttribute(new Float32Array([0, 1, 0, 0, 1, 0, 0, 1, 0, 0, 1, 0]), 3),
 			);
-			capGeo.setAttribute("color", new THREE.BufferAttribute(new Float32Array(12).fill(1), 3));
+			capGeo.setAttribute("color", new THREE.BufferAttribute(new Float32Array(4 * channels).fill(1), channels));
 			capGeo.setIndex([0, 1, 2, 1, 3, 2]);
 			const cap = new THREE.Mesh(capGeo, mat);
 			cap.receiveShadow = true;
@@ -187,6 +217,7 @@ export class WallView {
 	/** Show the cracked patches (or put them away): for warming up. */
 	showExtras(on: boolean): void {
 		for (const c of this.cracks) c.mesh.visible = on || c.scar !== null;
+		this.bars.warm(on);
 	}
 
 	/** Catch up with the walls: reshape what changed, and crack any new dents. */
@@ -199,17 +230,33 @@ export class WallView {
 			// A new fight: the cracks come off, and the faces are flat again.
 			this.made = 0;
 			this.flatten();
+			this.patches.length = 0;
 			for (const c of this.cracks) {
 				c.scar = null;
 				c.mesh.visible = false;
 			}
 		}
-		for (const sheet of this.sheets) {
+		let bared = false;
+		for (const [n, sheet] of this.sheets.entries()) {
 			const dirty = sheet.face.dirty;
 			if (!dirty) continue;
 			this.reshape(sheet, dirty);
 			sheet.face.clean();
+			// The stretches the dent reached are worked out again (with any they've grown into); the rest are kept.
+			const face = sheet.face;
+			const cell = face.length / face.nu;
+			const reach: [number, number] = [dirty[0] * cell, dirty[1] * cell];
+			const fresh = rebarRuns(face, reach);
+			const over = (p: { from: number; to: number }, a: number, b: number) => p.to >= a && p.from <= b;
+			for (let k = this.patches.length - 1; k >= 0; k--) {
+				const old = this.patches[k] as Patch;
+				if (old.face !== n) continue;
+				if (over(old, reach[0], reach[1]) || fresh.some((p) => over(old, p.from, p.to))) this.patches.splice(k, 1);
+			}
+			for (const p of fresh) this.patches.push({ ...p, face: n });
+			bared = true;
 		}
+		if (bared) this.bars.lay(this.walls.faces, this.patches);
 		// The newest dents each get a patch of cracks (as many as were made since last time, and are still remembered).
 		const fresh = Math.min(w.made - this.made, w.scars.length);
 		this.made = w.made;
@@ -263,14 +310,16 @@ export class WallView {
 				const scorch = face.scorch[k] as number;
 				const dust = face.dust[k] as number;
 				if (this.lit) {
-					col[k * 3] = 1 - scorch;
-					col[k * 3 + 1] = 1 - Math.min(1, depth / WALL_DENTS.maxDepth);
-					col[k * 3 + 2] = 1 - dust;
+					col[k * 4] = 1 - scorch;
+					col[k * 4 + 1] = 1 - Math.min(1, depth / WALL_DENTS.maxDepth);
+					col[k * 4 + 2] = 1 - dust;
+					col[k * 4 + 3] = face.occlusion[k] as number;
 				} else {
 					const dark = Math.min(1, Math.max(scorch, dust * 0.3) * (0.55 + depth * 1.4) + depth * 1.2);
-					col[k * 3] = 1 + (BROKEN.r / CONCRETE.r - 1) * dark;
-					col[k * 3 + 1] = 1 + (BROKEN.g / CONCRETE.g - 1) * dark;
-					col[k * 3 + 2] = 1 + (BROKEN.b / CONCRETE.b - 1) * dark;
+					const sky = 0.45 + 0.55 * (face.occlusion[k] as number);
+					col[k * 3] = (1 + (BROKEN.r / CONCRETE.r - 1) * dark) * sky;
+					col[k * 3 + 1] = (1 + (BROKEN.g / CONCRETE.g - 1) * dark) * sky;
+					col[k * 3 + 2] = (1 + (BROKEN.b / CONCRETE.b - 1) * dark) * sky;
 				}
 				// A strip with anything on it is drawn whole from now on (the edge between two belongs to both).
 				if (depth > 0 || scorch > 0 || dust > 0) {
@@ -288,7 +337,7 @@ export class WallView {
 		const from = Math.max(0, j0 - 1) * row * 3;
 		const rows = Math.min(face.nv, j1 + 1) - Math.max(0, j0 - 1) + 1;
 		for (const a of [position, normal, color]) {
-			a.addUpdateRange(from, rows * row * 3);
+			a.addUpdateRange((from / 3) * a.itemSize, rows * row * a.itemSize);
 			a.needsUpdate = true;
 		}
 		// (Its triangles are laid to follow the breaks, so they're laid again whenever any of it is broken.)
@@ -385,6 +434,180 @@ export class WallView {
 		}
 		c.position.needsUpdate = true;
 	}
+}
+
+/**
+ * The reinforcement a dent has bared, drawn: each length of bar (or wire, or
+ * lump of concrete on a bar) a tube round its points, lit round. All in one
+ * mesh whose room (`MOST_RINGS` points along tubes) is made at the start and
+ * rewritten when the walls are dented, so nothing is made mid-fight.
+ */
+class Bars {
+	readonly mesh: THREE.Mesh;
+	private readonly geometry = new THREE.BufferGeometry();
+	private readonly position: THREE.BufferAttribute;
+	private readonly normal: THREE.BufferAttribute;
+	private readonly color: THREE.BufferAttribute;
+	private readonly uv: THREE.BufferAttribute;
+	private readonly index: THREE.BufferAttribute;
+	/** How many indices are drawn. */
+	private drawn = 0;
+
+	constructor(private readonly lit: boolean) {
+		const n = MOST_RINGS * SIDES;
+		this.position = new THREE.BufferAttribute(new Float32Array(n * 3), 3);
+		this.normal = new THREE.BufferAttribute(new Float32Array(n * 3), 3);
+		this.color = new THREE.BufferAttribute(new Float32Array(n * 4).fill(1), 4);
+		this.uv = new THREE.BufferAttribute(new Float32Array(n * 2), 2);
+		// (Fewer than 65,536 points: an index of 16 bits.)
+		this.index = new THREE.BufferAttribute(new Uint16Array(MOST_RINGS * SIDES * 6), 1);
+		for (const a of [this.position, this.normal, this.color, this.uv, this.index]) a.setUsage(THREE.DynamicDrawUsage);
+		const g = this.geometry;
+		g.setAttribute("position", this.position);
+		g.setAttribute("normal", this.normal);
+		g.setAttribute("color", this.color);
+		g.setAttribute("uv", this.uv);
+		g.setIndex(this.index);
+		g.setDrawRange(0, 0);
+		const mat = lit ? rebarMaterial() : new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.75 });
+		this.mesh = new THREE.Mesh(g, mat);
+		this.mesh.name = "rebar";
+		this.mesh.receiveShadow = true;
+		// (Bars 16 to 20 mm across would only flicker in the sun's shadow map, whose texels are some 35 mm.)
+		this.mesh.castShadow = false;
+		this.mesh.frustumCulled = false;
+	}
+
+	/** Drawn whatever's bared (for warming up: a few triangles of nothing, so its program is built). */
+	warm(on: boolean): void {
+		this.geometry.setDrawRange(0, on ? Math.max(this.drawn, SIDES * 6) : this.drawn);
+	}
+
+	/** Lay the bars as they are now: the newest patches first, so if there's no room for them all it's the oldest that go. */
+	lay(faces: readonly WallFace[], patches: readonly Patch[]): void {
+		const pos = this.position.array as Float32Array;
+		const nor = this.normal.array as Float32Array;
+		const col = this.color.array as Float32Array;
+		const tex = this.uv.array as Float32Array;
+		const ix = this.index.array as Uint16Array;
+		let ring = 0;
+		let n = 0;
+		const c = new THREE.Vector3();
+		const t = new THREE.Vector3();
+		const ref = new THREE.Vector3();
+		const nn = new THREE.Vector3();
+		const bb = new THREE.Vector3();
+		const tint = new THREE.Color();
+		const at: THREE.Vector3[] = [];
+		const out = new THREE.Vector3();
+		all: for (let k = patches.length - 1; k >= 0; k--) {
+			const patch = patches[k] as Patch;
+			const face = faces[patch.face];
+			if (!face) continue;
+			out.set(face.nx, 0, face.nz);
+			for (const run of patch.runs) {
+				const count = run.u.length;
+				if (count < 2) continue;
+				if (ring + count > MOST_RINGS) break all;
+				while (at.length < count) at.push(new THREE.Vector3());
+				for (let p = 0; p < count; p++) {
+					const u = run.u[p] as number;
+					const d = run.d[p] as number;
+					(at[p] as THREE.Vector3).set(
+						face.x + face.tx * u - face.nx * d,
+						face.base + (run.v[p] as number),
+						face.z + face.tz * u - face.nz * d,
+					);
+				}
+				// (Its own pattern, by where it starts: the same however many more are bared elsewhere.)
+				const own =
+					Math.abs(Math.round((run.u[0] as number) * 53 + (run.v[0] as number) * 31 + (run.d[0] as number) * 97)) % 997;
+				const shift = (own * 0.731) % 7;
+				for (let p = 0; p < count; p++) {
+					c.copy(at[p] as THREE.Vector3);
+					t.subVectors(at[Math.min(count - 1, p + 1)] as THREE.Vector3, at[Math.max(0, p - 1)] as THREE.Vector3);
+					if (t.lengthSq() < 1e-12) t.set(face.tx, 0, face.tz);
+					t.normalize();
+					// (Round it from out of the wall, or from up for anything running straight out.)
+					ref.copy(Math.abs(t.dot(out)) < 0.9 ? out : THREE.Object3D.DEFAULT_UP);
+					nn.copy(ref).addScaledVector(t, -ref.dot(t)).normalize();
+					bb.crossVectors(t, nn);
+					const u = run.u[p] as number;
+					const v = run.v[p] as number;
+					const d = run.d[p] as number;
+					const s = run.s[p] as number;
+					// How much of the sky it sees: the hollow's there, and more the further out in front of it it is.
+					const sky = face.skyAt(u, v);
+					const ahead = Math.max(0, face.depthAt(u, v) - d);
+					const open = sky + (1 - sky) * Math.min(0.85, 0.4 + ahead * 4);
+					if (run.kind === "lump") tint.copy(PASTE).multiplyScalar(0.86 + 0.14 * wave(own * 3.1));
+					else if (run.kind === "wire") tint.copy(WIRE).lerp(RUST, 0.3 + 0.3 * wave(s * 40 + own));
+					else {
+						tint.copy(RUST_DARK).lerp(RUST_BRIGHT, wave(s * 9.1 + own) * wave(s * 3.7 + own * 2.3));
+						tint.lerp(PASTE, run.paste[p] as number);
+					}
+					const shade = this.lit ? 1 : open * 1.2;
+					const torn = run.torn[p] as boolean;
+					const base = (ring + p) * SIDES;
+					for (let k = 0; k < SIDES; k++) {
+						const a = (k / SIDES) * Math.PI * 2;
+						const ca = Math.cos(a);
+						const sa = Math.sin(a);
+						const rr = (run.r[p] as number) * (torn ? 0.55 + 0.9 * wave(k * 7.7 + p * 3.1 + own) : 1);
+						const q = base + k;
+						const nx = nn.x * ca + bb.x * sa;
+						const ny = nn.y * ca + bb.y * sa;
+						const nz = nn.z * ca + bb.z * sa;
+						pos[q * 3] = c.x + nx * rr;
+						pos[q * 3 + 1] = c.y + ny * rr;
+						pos[q * 3 + 2] = c.z + nz * rr;
+						nor[q * 3] = nx;
+						nor[q * 3 + 1] = ny;
+						nor[q * 3 + 2] = nz;
+						col[q * 4] = tint.r * shade;
+						col[q * 4 + 1] = tint.g * shade;
+						col[q * 4 + 2] = tint.b * shade;
+						col[q * 4 + 3] = this.lit ? open : 1;
+						tex[q * 2] = s + shift;
+						tex[q * 2 + 1] = k / SIDES;
+					}
+					if (p === count - 1) continue;
+					for (let k = 0; k < SIDES; k++) {
+						// (Wound so the outside is the front.)
+						const a = base + k;
+						const b = base + ((k + 1) % SIDES);
+						ix[n++] = a;
+						ix[n++] = b;
+						ix[n++] = a + SIDES;
+						ix[n++] = b;
+						ix[n++] = b + SIDES;
+						ix[n++] = a + SIDES;
+					}
+				}
+				ring += count;
+			}
+		}
+		for (const [a, size] of [
+			[this.position, 3],
+			[this.normal, 3],
+			[this.color, 4],
+			[this.uv, 2],
+		] as const) {
+			a.clearUpdateRanges();
+			if (ring > 0) a.addUpdateRange(0, ring * SIDES * size);
+			a.needsUpdate = true;
+		}
+		this.index.clearUpdateRanges();
+		if (n > 0) this.index.addUpdateRange(0, n);
+		this.index.needsUpdate = true;
+		this.drawn = n;
+		this.geometry.setDrawRange(0, n);
+	}
+}
+
+/** A smooth number in 0..1 that wanders with `x`. */
+function wave(x: number): number {
+	return 0.5 + 0.25 * Math.sin(x) + 0.25 * Math.sin(x * 2.37 + 1.3);
 }
 
 const PALE = new THREE.Color();
