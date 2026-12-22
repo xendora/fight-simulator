@@ -338,6 +338,7 @@ export class CityView {
 		let first = 0;
 		const { darker, dust } = broken();
 		const glassy = GLASS[look().shading === "pbr" ? 0 : 1];
+		const roofsPainted = look().shading === "pbr";
 		for (const structure of city.structures) {
 			const colors = paletteOf(structure.palette);
 			const look = facade(structure);
@@ -394,8 +395,9 @@ export class CityView {
 				const base = def.kind === "roof" ? colors.roof : def.kind === "trim" ? colors.trim : colors.wall;
 				const shade = RAND_SHADE[k % RAND_SHADE.length] as number;
 				// (A wall's or a window's look comes from its material, and its instance colour only ever darkens
-				// it; the roof and its trim are plain, in a colour of their own.)
-				const plain = def.kind === "roof" || def.kind === "trim";
+				// it; the roof and its trim are plain, in a colour of their own: but for the gritty look's, which
+				// its material paints too.)
+				const plain = (def.kind === "roof" || def.kind === "trim") && !roofsPainted;
 				const color = plain ? new THREE.Color(base).multiplyScalar(shade) : new THREE.Color(1, 1, 1);
 				// Broken open, a piece shows what it's made of: a little darker and duller than its face.
 				// (Indoors: the boards of a floor, the plaster of a wall between rooms, the concrete of a column.)

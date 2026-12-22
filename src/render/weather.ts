@@ -54,15 +54,33 @@ export const LAMP = {
  */
 export const LAMPS_AT = Array.from({ length: LAMP.most }, () => uniform(new THREE.Vector3(0, 0, -1e4)));
 
+/** How high a street lamp's head is over the street (metres): the light pooled under it comes from there. */
+const HEAD = 5;
+
+/**
+ * The light pooled on the ground under the street lamps, at the point being drawn: how much (0..1 and over, by the
+ * lamps), and which way it comes from (a world direction, each lamp's by its share), so a stone's shape can catch
+ * it: a sett's dome lit on the lamp's side and shaded on the other, a glint on its top, a tipped stone's sides.
+ */
+export function lampLight(): { pool: THREE.Node<"float">; from: THREE.Node<"vec3"> } {
+	let pool: THREE.Node<"float"> = float(0);
+	let from: THREE.Node<"vec3"> = vec3(0, 0.001, 0);
+	for (const at of LAMPS_AT) {
+		const across = at.xz.sub(positionWorld.xz);
+		const d = across.length();
+		const near = float(1).sub(smoothstep(0, LAMP.pool, d));
+		const share = near.mul(near).mul(at.y);
+		pool = pool.add(share);
+		// (Each lamp's way by its share, near enough: over the distance and the height together, not the true
+		// distance, which would be a square root a lamp. The sum is made a direction at the end.)
+		from = from.add(vec3(across.x, float(HEAD).sub(positionWorld.y), across.y).mul(share.div(d.add(HEAD))));
+	}
+	return { pool: pool.mul(WEATHER.lamps), from: from.normalize() };
+}
+
 /** The light pooled on the ground under the street lamps, at the point being drawn (0..1 and over, by the lamps). */
 export function lampPools(): THREE.Node<"float"> {
-	let pool: THREE.Node<"float"> = float(0);
-	for (const at of LAMPS_AT) {
-		const d = positionWorld.xz.sub(at.xz).length();
-		const near = float(1).sub(smoothstep(0, LAMP.pool, d));
-		pool = pool.add(near.mul(near).mul(at.y));
-	}
-	return pool.mul(WEATHER.lamps);
+	return lampLight().pool;
 }
 
 /**

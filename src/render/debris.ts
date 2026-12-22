@@ -239,10 +239,11 @@ export class Debris {
 
 	/**
 	 * @param dt game seconds (none while paused)
-	 * @param ground how high the ground is at a point (craters and all)
+	 * @param ground how high the ground is at a point (craters and all), under something at height `y` (a floor
+	 * upstairs, if it's over one)
 	 * @param groundVersion changes whenever the ground does: bits lying on it are set down on it again
 	 */
-	update(dt: number, ground?: (x: number, z: number) => number, groundVersion = 0): void {
+	update(dt: number, ground?: (x: number, z: number, y: number) => number, groundVersion = 0): void {
 		const regrade = ground !== undefined && groundVersion !== this.groundSeen;
 		this.groundSeen = groundVersion;
 		if ((this.moving === 0 && !regrade) || (dt <= 0 && !regrade)) return;
@@ -250,7 +251,7 @@ export class Debris {
 			if (!b.moving) {
 				if (!regrade || !ground) continue;
 				// The ground under it has moved (a crater dug, a furrow ploughed): it goes with it.
-				b.y = ground(b.x, b.z) + this.reach(b);
+				b.y = ground(b.x, b.z, b.y) + this.reach(b);
 				this.draw(i, b);
 				continue;
 			}
@@ -268,15 +269,15 @@ export class Debris {
 		return Math.abs(e[1] as number) * b.hx + Math.abs(e[5] as number) * b.hy + Math.abs(e[9] as number) * b.hz;
 	}
 
-	private move(b: Bit, dt: number, ground?: (x: number, z: number) => number): void {
+	private move(b: Bit, dt: number, ground?: (x: number, z: number, y: number) => number): void {
 		if (b.tipping >= 0) {
 			// Tipping over onto its broadest face, where it lies.
 			b.tipping += dt;
 			b.q.slerp(b.rest as THREE.Quaternion, 1 - Math.exp(-dt / (TIP * 0.3)));
-			b.y = (ground ? ground(b.x, b.z) : 0) + this.reach(b);
+			b.y = (ground ? ground(b.x, b.z, b.y) : 0) + this.reach(b);
 			if (b.tipping >= TIP) {
 				b.q.copy(b.rest as THREE.Quaternion);
-				b.y = (ground ? ground(b.x, b.z) : 0) + this.reach(b);
+				b.y = (ground ? ground(b.x, b.z, b.y) : 0) + this.reach(b);
 				b.moving = false;
 				this.moving--;
 			}
@@ -292,7 +293,7 @@ export class Debris {
 			this.turn.setFromAxisAngle(this.axis.set(b.wx / w, b.wy / w, b.wz / w), w * dt);
 			b.q.premultiply(this.turn).normalize();
 		}
-		const floor = (ground ? ground(b.x, b.z) : 0) + this.reach(b);
+		const floor = (ground ? ground(b.x, b.z, b.y) : 0) + this.reach(b);
 		if (b.y > floor) return;
 		b.y = floor;
 		const along = Math.hypot(b.vx, b.vz);
