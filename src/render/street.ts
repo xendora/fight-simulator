@@ -4,8 +4,8 @@ import {
 	clamp,
 	color,
 	float,
-	fract,
 	fwidth,
+	ivec2,
 	materialColor,
 	max,
 	min,
@@ -15,34 +15,97 @@ import {
 	smoothstep,
 	step,
 	texture,
+	textureLoad,
+	uint,
 	vec2,
 	vec3,
 	vec4,
 } from "three/tsl";
 import * as THREE from "three/webgpu";
+import { PAVING, Paving, SALT } from "../anim/paving";
 import type { CityDef } from "../content/city";
 import { muted } from "./look";
-import { PLAZA, SLAB, SLAB_ORIGIN, streetColours, streetMask } from "./streetPaint";
+import { KERB_GRID, ODD_SETTS, STONE_TONE, settLayTexture, streetColours, streetMask } from "./streetPaint";
 import { surface, surfaceNodes } from "./surfaces";
+import { stoneDamage } from "./tileDamage";
 import { LAMP, lampPools, WEATHER } from "./weather";
 
 /**
  * The materials of the street in the gritty look (physically based): the
- * ground, the boundary walls, and the wet asphalt beyond the block.
+ * ground, and the wet asphalt beyond the block.
  *
- * The ground is one material, one shader program, for the whole block: the
- * painted layout (`streetPaint.ts`) says what colour each place is and what
- * it is made of, and tiling surfaces laid in world space give it its grain,
- * relief and gloss, so it is sharp close up. Where the mask says it's wet,
- * puddles lie flat and glossy and darker, and reflect the sky. Broken ground
- * (a crater) is bare earth and broken concrete.
+ * The ground is one material, one shader program, for the whole block. The
+ * painted layout (`streetPaint.ts`) says what colour each place is, what it
+ * is made of and how wet and worn; the shader works out which stone each
+ * point is on by the sums of `src/anim/paving.ts` (`stoneOf`): granite setts
+ * on the roads, concrete flags on the pavements, the plaza's big slabs and
+ * the long kerb stones, each stone its own tone, lean and grain, with its
+ * joints, its rounded or chamfered edges, and whatever has happened to it
+ * (`stoneDamage`). Tiling surfaces laid in world space give each kind its
+ * grain and gloss, so it is sharp close up; further off, what's finer than a
+ * pixel fades to its average, so nothing shimmers. Where the mask says it's
+ * wet, water lies in the joints and puddles lie flat, dark and glossy. Broken
+ * ground (a crater) is bare earth and broken stone.
  */
 
-/** Width of a joint between paving slabs, either side of its line (metres). */
-const JOINT = 0.008;
+type F = THREE.Node<"float">;
+type V2 = THREE.Node<"vec2">;
+
 /** Bare earth and broken concrete, where the ground has been broken. */
 const EARTH = new THREE.Color(0x3b332a);
 const CRUSHED = new THREE.Color(0x6a665f);
+/** The sand and grit setts are jointed with, and the sand everything is bedded on. */
+const GRIT = new THREE.Color(0x3d3a35);
+const BED = new THREE.Color(0x5d564a);
+/** Granite's grain: metres a tile covers. Concrete's for the flags, and for the plaza's stone. */
+const GRANITE_TILE = 0.5;
+const FLAG_TILE = 1.2;
+const PLAZA_TILE = 1.6;
+
+/**
+ * A steady number in 0..1 for `n`: `hash` in src/anim/paving.ts, step for step, so a stone here is the
+ * stone there (for the same 32-bit input).
+ */
+export function hashNode(n: F): F {
+	let p = n.mul(0.1031).fract();
+	p = p.mul(p.add(33.33));
+	p = p.mul(p.add(p));
+	return p.fract();
+}
+
+/**
+ * `stoneHash` in src/anim/paving.ts, bit for bit: two whole numbers (as floats, within ±4000) and a salt,
+ * through integer arithmetic only.
+ */
+export function stoneHashNode(a: F, b: F, salt: F | number): F {
+	const u = (v: number) => uint(v);
+	const s = typeof salt === "number" ? u(salt * 67108864) : uint(salt).mul(u(67108864));
+	const n = uint(a.add(4096))
+		.add(uint(b.add(4096)).mul(u(8192)))
+		.add(s);
+	const state = n.mul(u(747796405)).add(u(2891336453));
+	const word = state
+		.shiftRight(state.shiftRight(u(28)).add(u(4)))
+		.bitXor(state)
+		.mul(u(277803737));
+	return float(word.shiftRight(u(22)).bitXor(word).shiftRight(u(8))).div(16777216);
+}
+
+/** The kinds' own numbers, as one sum over which kind a point is (each of `k` 0 or 1, one of them 1). */
+interface Kinds {
+	sett: F;
+	flag: F;
+	plaza: F;
+	kerb: F;
+	none: F;
+}
+const per = (k: Kinds, v: { sett: number; flag: number; plaza: number; kerb: number; none?: number }): F =>
+	k.sett
+		.mul(v.sett)
+		.add(k.flag.mul(v.flag))
+		.add(k.plaza.mul(v.plaza))
+		.add(k.kerb.mul(v.kerb))
+		.add(k.none.mul(v.none ?? v.flag));
 
 /**
  * The street's material. With `dirt` (the colour a terrain's vertex colours
@@ -56,7 +119,8 @@ export function streetMaterial(city: CityDef, dirt: THREE.Color | null): THREE.M
 	const m = new THREE.MeshStandardNodeMaterial({ roughness: 0.8, metalness: 0 });
 	m.name = "street";
 	const p = positionWorld;
-	// (The canvases' rows run from −z to +z, and their textures are flipped: v is 1 at −z.)
+	const P = vec2(p.x, p.z);
+	// (The sheets' rows run from −z to +z, and are flipped: v is 1 at −z.)
 	const at = vec2(
 		p.x.add(half).div(2 * half),
 		float(half)
@@ -65,132 +129,346 @@ export function streetMaterial(city: CityDef, dirt: THREE.Color | null): THREE.M
 	);
 	const paint = texture(colours, at).rgb;
 	const zone = texture(mask, at);
-	const paved = zone.x;
-	const indoor = zone.z;
-	const outdoor = float(1).sub(indoor);
+	const wetness = zone.y;
+	const polish = zone.w;
 
-	const asphalt = surfaceNodes("asphalt", {
-		mapping: "world",
-		tile: 2,
-		macro: true,
-		roughness: [0.62, 0.95],
-		variation: 0.3,
-		cavity: 0.45,
-		relief: 0.5,
+	// What the ground is here: the mask's kind (0 road, 1 kerb, 2 pavement, 3 indoors), the plaza by its own sum.
+	const R = zone.x.mul(3);
+	const none = step(2.5, R);
+	const ph = PAVING.plazaHalf;
+	const plaza = step(P.x.abs(), ph).mul(step(P.y.abs(), ph)).mul(float(1).sub(none));
+	const open = float(1).sub(none).sub(plaza);
+	const flag = step(1.5, R).mul(open);
+	const kerb = step(0.5, R).sub(step(1.5, R)).mul(open);
+	const sett = float(1).sub(step(0.5, R)).mul(open);
+	const k: Kinds = { sett, flag, plaza, kerb, none };
+	const outdoor = float(1).sub(none);
+
+	// A kerb: which way it runs, which side the road is, and where its edge is within the metre (`kerbByte`).
+	const kerbValue = zone.z.mul(255).sub(1).div(3).round();
+	const steps = Math.round(1 / KERB_GRID);
+	const code = kerbValue.div(steps).floor().clamp(0, 3);
+	const edgeIn = kerbValue.sub(code.mul(steps)).mul(KERB_GRID);
+	const kerbZ = step(1.5, code);
+	const toward = code.sub(code.div(2).floor().mul(2)).mul(2).sub(1);
+	// Setts: which way they're laid here, the block's own way (`Paving.settLay`, read exactly).
+	const paving = new Paving(city);
+	const blocks = PAVING.blocks;
+	const blockSize = (2 * half) / blocks;
+	const blockAt = P.add(half).div(blockSize);
+	const cell = blockAt.floor().clamp(0, blocks - 1);
+	const lay = textureLoad(settLayTexture(city, paving), ivec2(cell));
+	const settZ = float(1).sub(lay.x.round());
+	// One axis or the other: a sett laid along z, or a kerb running along z, has its sums along z.
+	const swap = kerb.mul(kerbZ).add(sett.mul(settZ));
+
+	// Which stone (`stoneOf`): courses across `b`, each stone `len` along `a` and moved along by `shift`.
+	const a = mix(P.x, P.y, swap);
+	const b = mix(P.y, P.x, swap);
+	const S = PAVING.sett;
+	const FLAG = PAVING.flag;
+	const depth = per(k, { sett: S.course, flag: FLAG.d, plaza: PAVING.plaza.size, kerb: 1000 });
+	const origin = per(k, { sett: 0, flag: PAVING.origin, plaza: PAVING.origin, kerb: 0 });
+	const fb = b.sub(origin).div(depth);
+	const j = fb.floor();
+	const courseSalt = settZ.mul(SALT.courseTurned - SALT.course).add(SALT.course);
+	const course = (n: number) => stoneHashNode(j.mul(sett), float(n), courseSalt);
+	const pick = course(0)
+		.mul(S.lengths.length)
+		.floor()
+		.min(S.lengths.length - 1);
+	const settLen = pick.mul(S.lengths[1] - S.lengths[0]).add(S.lengths[0]);
+	const len = per(k, { sett: 0, flag: FLAG.w, plaza: PAVING.plaza.size, kerb: PAVING.kerb.length }).add(
+		sett.mul(settLen),
+	);
+	const oddRow = j.sub(j.div(2).floor().mul(2));
+	const shift = sett.mul(settLen.mul(course(1).mul(0.5).add(0.25))).add(flag.mul(oddRow).mul(FLAG.w * 0.5));
+	const fa = a.sub(origin).add(shift).div(len);
+	const i = fa.floor();
+	const u = fa.sub(i);
+	// A kerb across its band: its road-side edge is the nearest whole metre plus `edgeIn` on the road's side of
+	// the point, and its middle a half-width in from that.
+	const c = b;
+	const roadEdge = toward.greaterThan(0).select(c.sub(edgeIn).ceil().add(edgeIn), c.sub(edgeIn).floor().add(edgeIn));
+	const kerbMid = roadEdge.sub(toward.mul(PAVING.kerb.width / 2));
+	const v = mix(fb.sub(j), c.sub(kerbMid).div(PAVING.kerb.width).add(0.5), kerb);
+	const ca = i.add(0.5).mul(len).add(origin).sub(shift);
+	const cb = mix(j.add(0.5).mul(depth).add(origin), kerbMid, kerb);
+	const ha = len.mul(0.5);
+	const hb = mix(depth.mul(0.5), float(PAVING.kerb.width / 2), kerb);
+	const idSalt = per(k, { sett: SALT.sett, flag: SALT.flag, plaza: SALT.plaza, kerb: SALT.kerb })
+		.add(sett.mul(settZ).mul(SALT.settTurned - SALT.sett))
+		.add(kerb.mul(kerbZ).mul(SALT.kerbAlongZ - SALT.kerb));
+	const id = stoneHashNode(i, mix(j, kerbMid.mul(40).round(), kerb), idSalt);
+	// How far from the stone's edge (metres).
+	const eA = min(u, float(1).sub(u)).mul(len);
+	const eB = min(v, float(1).sub(v)).mul(hb.mul(2));
+	// (Corners rounded: setts' a good deal, as they're hewn, the rest a little.)
+	const corner = per(k, { sett: 0.032, flag: 0.004, plaza: 0.006, kerb: 0.003 });
+	const nearer = vec2(corner.sub(eA), corner.sub(eB));
+	const edge = max(nearer.x, nearer.y)
+		.greaterThan(0)
+		.select(corner.sub(max(nearer, vec2(0, 0)).length()), min(eA, eB));
+
+	const damage = stoneDamage({
+		kind: per(k, { sett: 0, flag: 1, plaza: 2, kerb: 3, none: 4 }),
+		centre: vec2(mix(ca, cb, swap), mix(cb, ca, swap)),
+		half: vec2(mix(ha, hb, swap), mix(hb, ha, swap)),
+		uv: vec2(mix(u, mix(v, float(0.5), kerb), swap), mix(mix(v, float(0.5), kerb), u, swap)),
+		id,
+		edge,
+		at: P,
 	});
-	const concrete = surfaceNodes("concrete", {
-		mapping: "world",
-		tile: 1.5,
-		roughness: [0.6, 0.95],
-		variation: 0.3,
-		cavity: 0.5,
-		relief: 0.8,
-	});
+	const gone = damage.gone.mul(outdoor);
+	const kept = float(1).sub(gone);
 
-	// The joints between paving slabs: big slabs on the plaza, smaller ones on the pavements.
-	const inPlaza = step(p.x.abs(), float(PLAZA)).mul(step(p.z.abs(), float(PLAZA)));
-	const pitch = mix(float(SLAB / 2), float(SLAB), inPlaza);
-	const q = fract(p.xz.sub(SLAB_ORIGIN).div(pitch)).sub(0.5).abs();
-	const fromJoint = min(float(0.5).sub(q.x), float(0.5).sub(q.y)).mul(pitch);
-	const aa = fwidth(fromJoint).max(0.0001);
-	// (Fading out where a pixel is much wider than a joint, so far off it doesn't shimmer.)
-	const joint = float(1)
-		.sub(smoothstep(aa.negate().add(JOINT), aa.add(JOINT), fromJoint))
-		.mul(clamp(float(JOINT * 4).div(aa), 0, 1))
-		.mul(paved)
-		.mul(outdoor);
+	// How much ground a pixel covers (metres): what's finer than that fades to its average. Each way on its
+	// own (along the courses and across them), as at a glancing look one goes long before the other.
+	const fw = fwidth(P);
+	const pw = max(fw.x, fw.y).max(0.0001);
+	const pwA = fwidth(a).max(0.0001);
+	const pwB = fwidth(b).max(0.0001);
+	const footprint = pwA.mul(pwB).div(ha.mul(hb).mul(4));
 
-	const flat = cameraViewMatrix.mul(vec4(normalWorld, 0)).xyz.normalize();
-	const outside = mix(paint.mul(asphalt.color), paint.mul(concrete.color), paved).mul(float(1).sub(joint.mul(0.65)));
+	// The grain of each kind, each stone its own part of the tile (moved by its number). (Sampled plainly: where
+	// the move jumps, at a stone's edge, a coarser map is picked for a pixel, but that's in its joint. Given the
+	// unmoved coordinate's slope instead, the software renderer the browser tests use took 1.6 times as long.)
+	const moved = vec2(id.mul(17.31), id.mul(7.37).fract().mul(11.13));
+	const granite = surface("granite");
+	const concrete = surface("concrete");
+	const gCoord = P.div(GRANITE_TILE);
+	const cTile = per(k, { sett: FLAG_TILE, flag: FLAG_TILE, plaza: PLAZA_TILE, kerb: FLAG_TILE });
+	const cCoord = P.div(cTile);
+	const gMoved = gCoord.add(moved.mul(kept));
+	const cMoved = cCoord.add(moved.mul(outdoor));
+	const gNormal = texture(granite.normal, gMoved).xyz.mul(2).sub(1);
+	const gDetail = texture(granite.detail, gMoved);
+	const cNormal = texture(concrete.normal, cMoved).xyz.mul(2).sub(1);
+	const cDetail = texture(concrete.detail, cMoved);
+	const stony = sett.add(kerb);
+	const detail = mix(cDetail, gDetail, stony);
+	const relief = per(k, { sett: 1, flag: 0.45, plaza: 0.3, kerb: 0.7, none: 0.2 });
+	const grain = mix(cNormal.xy, gNormal.xy, stony).mul(relief);
+
+	// The joints round each stone: sharp near, their average coverage far.
+	const jw = per(k, { sett: S.joint, flag: FLAG.joint, plaza: PAVING.plaza.joint, kerb: PAVING.kerb.joint }).add(
+		damage.gap,
+	);
+	// (A sett's outline is as rough as it was split: the joint wanders with the stone's grain.)
+	const rag = gDetail.w.sub(0.5).mul(sett).mul(0.02);
+	// Setts' joints fade early, as a few pixels a sett (a waffle of dark lines read as a grid from a few metres
+	// off, where real setts read as a mottle). Slabs' joints are far apart, so they're kept, drawn at least half
+	// a pixel wide (fainter the more that widens them), until a slab is only a few pixels.
+	const crispOf = (w: F, h: F) =>
+		mix(float(1).sub(smoothstep(h.mul(0.16), h.mul(0.5), w)), float(1).sub(smoothstep(0.007, 0.024, w)), sett);
+	const crispA = crispOf(pwA, ha);
+	const crispB = crispOf(pwB, hb);
+	const inJoint = (e: F, w: F) => {
+		const width = mix(max(jw, w.mul(0.5)), jw, sett);
+		const strength = mix(jw.mul(2.5).div(width).min(1), float(1), sett);
+		return float(1)
+			.sub(smoothstep(width.sub(w.mul(0.75)), width.add(w.mul(0.75)), e.add(rag)))
+			.mul(strength);
+	};
+	const jA = mix(jw.div(ha), inJoint(eA, pwA), crispA);
+	const jB = mix(jw.div(hb), inJoint(eB, pwB), crispB);
+	const rounded = inJoint(edge, pw).mul(crispA).mul(crispB);
+	const sharpJoint = max(float(1).sub(float(1).sub(jA).mul(float(1).sub(jB))), rounded);
+	// Where one kind meets another: the gutter between setts and kerb, the kerb and the flags, the plaza's edge.
+	const plazaEdge = max(P.x.abs(), P.y.abs()).sub(ph).abs();
+	// (And where setts laid one way meet setts laid the other: the seam is on a block's side, `settLayTexture`.)
+	const bits = lay.y.mul(255).round();
+	const bit = (k: number) => bits.div(k).floor().mod(2);
+	const inBlock = blockAt.fract().mul(blockSize);
+	const far = float(9);
+	const turn = min(
+		min(mix(far, inBlock.x, bit(1)), mix(far, float(blockSize).sub(inBlock.x), bit(2))),
+		min(mix(far, inBlock.y, bit(4)), mix(far, float(blockSize).sub(inBlock.y), bit(8))),
+	).add(float(1).sub(sett).mul(9));
+	const meeting = min(plazaEdge, turn);
+	const seam = float(1)
+		.sub(smoothstep(float(0.006).sub(pw.mul(0.75)), pw.mul(0.75).add(0.006), meeting))
+		.mul(float(1).sub(smoothstep(0.02, 0.05, pw)));
+	const joint = max(sharpJoint, seam).mul(outdoor).mul(kept);
+
+	// Each stone's shape: setts domed, the rest flat with a small chamfer, each leaning its own way a little.
+	const radius = per(k, { sett: 0.03, flag: 0.006, plaza: 0.008, kerb: 0.008 });
+	const relA = a.sub(ca);
+	const relB = b.sub(cb);
+	const dA = relA.abs().sub(ha.sub(radius)).div(radius).clamp(0, 1);
+	const dB = relB.abs().sub(hb.sub(radius)).div(radius).clamp(0, 1).mul(float(1).sub(kerb));
+	const steep = per(k, { sett: 0.65, flag: 1, plaza: 1, kerb: 1 });
+	const crown = sett.mul(hashNode(id.add(0.53)).mul(0.2).add(0.14));
+	// (Domes go by the pixel's size both ways together: one way alone, the stones' shading ran on in stripes.)
+	const pwMean = pwA.mul(pwB).sqrt();
+	const shaped = float(1).sub(smoothstep(radius.mul(0.3), radius.mul(0.9), pwMean));
+	const lean = per(k, { sett: 0.1, flag: 0.03, plaza: 0.035, kerb: 0.02 }).mul(
+		float(1).sub(smoothstep(0.15, 0.6, footprint)),
+	);
+	const tiltA = relA
+		.sign()
+		.mul(dA.mul(dA).mul(steep))
+		.add(relA.div(ha).mul(crown))
+		.mul(shaped)
+		.add(hashNode(id.mul(91.7)).sub(0.5).mul(lean));
+	const tiltB = relB
+		.sign()
+		.mul(dB.mul(dB).mul(steep))
+		.add(relB.div(hb).mul(crown).mul(float(1).sub(kerb)))
+		.mul(shaped)
+		.add(hashNode(id.mul(53.3).add(0.1)).sub(0.5).mul(lean));
+	// A kerb's edge on the road side is bevelled: the first few centimetres lean down to the gutter.
+	const bevel = float(1)
+		.sub(smoothstep(0.004, 0.035, c.sub(roadEdge).abs()))
+		.mul(kerb)
+		.mul(float(1).sub(smoothstep(0.03, 0.08, pw)))
+		.mul(0.8);
+	const shapeWorld: V2 = vec2(mix(tiltA, tiltB, swap), mix(tiltB, tiltA, swap))
+		.mul(float(1).sub(joint))
+		.mul(kept)
+		.add(vec2(kerbZ.mul(toward), float(1).sub(kerbZ).mul(toward)).mul(bevel))
+		.add(damage.tilt);
+
+	// Colour: each stone its own tone and a little its own hue, its grain, darker in pits; worn setts darker.
+	const tones = float(1).sub(smoothstep(0.15, 0.6, footprint));
+	const tone = hashNode(id.add(0.31)).sub(0.5).mul(per(k, STONE_TONE)).mul(tones).add(1);
+	// (A few setts are another granite: warmer, pinker; a few darker.)
+	// (Setts aren't all of one quarry: here and there a paler one, a warmer one, a darker one.)
+	const other = hashNode(id.add(0.13));
+	const pale = sett.mul(step(ODD_SETTS.pale, other));
+	const odd = sett.mul(step(0.74, other)).mul(float(1).sub(pale));
+	const dark = sett.mul(float(1).sub(step(ODD_SETTS.dark, other)));
+	const hue = hashNode(id.add(0.77))
+		.sub(0.5)
+		.mul(per(k, { sett: 0.16, flag: 0.03, plaza: 0.14, kerb: 0.06 }))
+		.add(odd.mul(0.16))
+		.add(pale.mul(0.05))
+		.mul(tones);
+	const tint = vec3(hue.add(1), hue.mul(0.25).add(1), float(1).sub(hue));
+	const varies = per(k, { sett: 0.6, flag: 0.16, plaza: 0.22, kerb: 0.5, none: 0.06 });
+	const pits = per(k, { sett: 0.45, flag: 0.4, plaza: 0.35, kerb: 0.4, none: 0.1 });
+	const grainColour = float(1)
+		.add(detail.z.sub(0.5).mul(varies).mul(2))
+		.mul(mix(float(1).sub(pits), float(1), detail.x));
+	const worn = sett.mul(polish);
+	// The plaza's stone was laid down in beds: faint bands across each slab, each its own way, and thin dark seams.
+	const bedding = vec2(id.mul(6.283).cos(), id.mul(6.283).sin());
+	const across = P.dot(bedding).mul(9).add(cDetail.w.mul(4));
+	const seams = smoothstep(0.96, 1, across.mul(4.3).sin()).mul(float(1).sub(smoothstep(0.01, 0.03, pw)));
+	const bands = across.sin().mul(0.07).sub(seams.mul(0.16)).mul(plaza).add(1);
+	const stone = paint
+		.mul(tint)
+		.mul(tone.mul(grainColour).mul(bands))
+		.mul(
+			float(1).sub(worn.mul(0.1)).sub(dark.mul(tones).mul(ODD_SETTS.darker)).add(pale.mul(tones).mul(ODD_SETTS.paler)),
+		);
+	// The joints: setts' with sand and grit, dark and coarse; the others' a thin dark line.
+	const grit = mix(color(GRIT), paint.mul(0.5), 0.5).mul(gDetail.z.mul(0.6).add(0.7));
+	const jointColour = mix(paint.mul(0.42), grit, sett);
+	let colour = mix(stone, jointColour, joint);
+	let rough = mix(
+		per(k, { sett: 0.64, flag: 0.74, plaza: 0.62, kerb: 0.58, none: 0.55 }),
+		per(k, { sett: 0.9, flag: 0.96, plaza: 0.9, kerb: 0.88, none: 0.6 }),
+		detail.y,
+	).mul(float(1).sub(worn.mul(0.15)));
+	rough = mix(rough, float(0.97), joint);
+	let ao: F = mix(float(1), per(k, { sett: 0.5, flag: 0.7, plaza: 0.72, kerb: 0.7 }), joint);
+
+	// What's happened to it: a crack (dark, its edges chipped pale), the stone gone (its bed showing), a shade.
+	const crackFar = float(1)
+		.sub(smoothstep(0.02, 0.07, pw))
+		.mul(0.6)
+		.add(0.4);
+	const crack = damage.crack.mul(crackFar).mul(outdoor);
+	const open_ = smoothstep(0.5, 0.92, crack);
+	const chipped = smoothstep(0.12, 0.5, crack)
+		.mul(float(1).sub(open_))
+		.mul(float(1).sub(sett.mul(0.6)));
+	// (A sett's crack is a fine one: a sett splits, it doesn't open; what shows of it is its knocked-loose joints.)
+	colour = mix(colour, paint.mul(1.35).min(1), chipped.mul(0.5)).mul(
+		float(1).sub(open_.mul(mix(float(0.85), float(0.4), sett))),
+	);
+	rough = mix(rough, float(0.95), max(open_, chipped));
+	ao = ao.mul(float(1).sub(open_.mul(0.5)));
+	// (Setts go out in patches, so where one's gone its neighbours mostly are too: no shade at each one's edge.)
+	const bedEdge = max(smoothstep(0, 0.045, edge), sett.mul(0.7));
+	// The bed it was laid on: sharp sand and grit, darker toward the edges where the stones round it shade it.
+	const bed = mix(color(BED), color(GRIT), sett.mul(0.55))
+		.mul(gDetail.z.mul(0.8).add(0.6))
+		.mul(mix(float(0.75), float(1.15), cDetail.w))
+		.mul(bedEdge.mul(0.45).add(0.55));
+	colour = mix(colour, bed, gone).mul(damage.shade);
+	rough = mix(rough, float(0.98), gone);
+	ao = mix(ao, bedEdge.mul(0.5).add(0.45), gone);
+
 	// (Indoors: the floor as painted, with only a little of the concrete's unevenness.)
-	const inside = paint.mul(concrete.color.mul(0.2).add(0.8));
-	let colour = mix(outside, inside, indoor);
-	let rough = mix(mix(asphalt.roughness, concrete.roughness, paved).add(joint.mul(0.05)), float(0.55), indoor);
-	let normal = mix(mix(asphalt.normal, concrete.normal, paved), flat, indoor);
+	colour = mix(colour, paint.mul(cDetail.z.sub(0.5).mul(0.12).add(1)), none);
+	rough = mix(rough, float(0.55), none);
+	ao = mix(ao, float(1), none);
+	const N = normalWorld;
+	const surfaceTilt = grain.mul(outdoor).mul(float(1).sub(joint.mul(sett).mul(0.4)));
+	const bent = vec3(
+		N.x.add(surfaceTilt.x).add(shapeWorld.x.mul(outdoor)),
+		N.y,
+		N.z.sub(surfaceTilt.y).add(shapeWorld.y.mul(outdoor)),
+	).normalize();
+	let normal = cameraViewMatrix.mul(vec4(bent, 0)).xyz.normalize();
+	const flat = cameraViewMatrix.mul(vec4(N, 0)).xyz.normalize();
 
-	// Water stands in the low places: the mask's wet patches and gutters, its edge following the grain, and in joints.
-	const height = mix(asphalt.detail.w, concrete.detail.w, paved);
-	const level = zone.y.add(height.sub(0.5).mul(0.4)).add(joint.mul(0.08));
+	// Water stands in the low places: the mask's wet patches and gutters, in the joints and cracks first, round
+	// the setts' domes before over them, its edge following the grain.
+	// (Far off, where the domes fade, by their average: sampled sett by sett, a puddle's edge went in steps.)
+	const dome = mix(float(0.4), max(dA, dB), shaped).mul(sett);
+	const level = wetness
+		.add(detail.w.sub(0.5).mul(per(k, { sett: 0.05, flag: 0.3, plaza: 0.3, kerb: 0.2 })))
+		.add(joint.mul(0.24))
+		.add(open_.mul(0.2))
+		.add(dome.mul(0.1))
+		.sub(sett.mul(0.03));
 	// (Rained on, the water stands in far more of the low places, and the rest of it is dark with the wet.)
 	const sink = WEATHER.wet.mul(0.16);
-	let puddle = smoothstep(float(0.5).sub(sink), float(0.57).sub(sink), level).mul(outdoor);
+	const lo = float(0.5).sub(sink);
+	// The surface goes flat before it goes glossy, so a puddle's edge never catches the sky as a bright rim.
+	let still = smoothstep(lo.sub(0.06), lo.add(0.01), level).mul(outdoor);
+	let puddle = smoothstep(lo, lo.add(0.07), level).mul(outdoor);
 	let damp = max(smoothstep(0.12, 0.5, level), WEATHER.wet.mul(0.9)).mul(outdoor);
 
 	if (dirt) {
-		// Broken ground: bare earth with lumps of broken concrete through it, dry and rough.
+		// Broken ground: bare earth with lumps of broken stone through it, dry and rough.
 		const pulled = float(1).sub(attribute<"vec3">("color", "vec3").x);
 		const broken = clamp(pulled.div(1 - dirt.r), 0, 1);
-		const lumps = smoothstep(0.52, 0.6, concrete.detail.w.add(asphalt.detail.z.sub(0.5).mul(0.6)));
-		const earth = mix(color(EARTH), color(CRUSHED).mul(concrete.color), lumps);
+		const lumps = smoothstep(0.52, 0.6, cDetail.w.add(gDetail.z.sub(0.5).mul(0.6)));
+		const earth = mix(color(EARTH), color(CRUSHED).mul(cDetail.z.mul(0.5).add(0.75)), lumps);
 		colour = mix(colour, earth, broken);
 		rough = mix(rough, float(0.97), broken);
-		normal = mix(normal, concrete.normal, broken);
+		normal = mix(
+			normal,
+			cameraViewMatrix.mul(vec4(vec3(N.x.add(cNormal.x), N.y, N.z.sub(cNormal.y)), 0)).xyz,
+			broken,
+		).normalize();
+		ao = mix(ao, float(1), broken);
+		still = still.mul(float(1).sub(broken));
 		puddle = puddle.mul(float(1).sub(broken));
 		damp = damp.mul(float(1).sub(broken));
 	}
 
+	// Wet: darker, and glossy with the water on it. A puddle: darker still, a darker band of wet at its edge, and
+	// its sky only what the water's angle gives it (held down, so in shade it doesn't read as a pale patch).
+	const rim = still.mul(float(1).sub(puddle));
 	colour = colour
-		.mul(mix(float(1), mix(float(0.82), float(0.66), WEATHER.wet), damp))
-		.mul(mix(float(1), float(0.6), puddle));
-	// (Rained on, all of it is glossy with the water on it, and shows the sky.)
-	rough = mix(rough, rough.mul(mix(float(0.8), float(0.3), WEATHER.wet)), damp);
-	rough = mix(rough, float(0.06), puddle);
-	normal = mix(normal, flat, puddle).normalize();
+		.mul(mix(float(1), mix(float(0.8), float(0.62), WEATHER.wet), damp))
+		.mul(float(1).sub(rim.mul(0.3)))
+		.mul(mix(float(1), float(0.45), puddle));
+	rough = mix(rough, rough.mul(mix(float(0.75), float(0.28), WEATHER.wet)), damp);
+	rough = mix(rough, float(0.05), puddle);
+	normal = mix(normal, flat, still).normalize();
+	ao = ao.mul(mix(float(1), float(0.5), puddle));
 	m.colorNode = vec4(colour, 1);
 	m.roughnessNode = rough;
 	m.normalNode = normal;
+	m.aoNode = ao;
 	// Lit, a street lamp's light lies in a pool on the ground under it (out of doors: none in through the walls).
 	m.emissiveNode = colour.mul(color(LAMP.color)).mul(lampPools().mul(outdoor).mul(LAMP.strength));
-	return m;
-}
-
-let wall: THREE.MeshStandardNodeMaterial | null = null;
-
-/**
- * Worn concrete for the boundary walls (their faces, which dent, and the
- * blocks behind them): one material for all of them, so one program. Its
- * meshes must have vertex colours (white, or darker where broken).
- * Grime and splash at the foot, rain streaks run down from the top.
- */
-export function wallMaterial(): THREE.MeshStandardNodeMaterial {
-	if (wall) return wall;
-	const m = new THREE.MeshStandardNodeMaterial({
-		color: muted(0xb8b4ab, 1.2),
-		roughness: 0.85,
-		metalness: 0,
-		vertexColors: true,
-	});
-	m.name = "boundary wall";
-	const c = surfaceNodes("concrete", {
-		mapping: "world",
-		tile: 2.5,
-		macro: true,
-		roughness: [0.72, 0.96],
-		variation: 0.35,
-		// (Smooth-cast: from the chase camera's height a stronger relief reads as rough render.)
-		cavity: 0.3,
-		relief: 0.22,
-	});
-	const y = positionWorld.y;
-	const along = positionWorld.x.add(positionWorld.z);
-	// Streaks: the concrete's own variation, stretched far down the wall (a hand's width across).
-	const run = texture(surface("concrete").detail, vec2(along.mul(1.4), y.mul(0.02))).z;
-	const streak = smoothstep(0.46, 0.62, run);
-	const foot = float(1).sub(smoothstep(0, 1.1, y));
-	const top = smoothstep(1.2, 3, y);
-	const grime = clamp(foot.mul(0.75).add(streak.mul(foot.mul(0.6).add(top.mul(0.7)).add(0.15))), 0, 1);
-	const splash = float(1).sub(smoothstep(0, 0.35, y));
-	const stained = mix(vec3(1, 1, 1), vec3(0.4, 0.37, 0.32), grime);
-	m.colorNode = vec4(
-		materialColor.rgb
-			.mul(c.color)
-			.mul(stained)
-			.mul(mix(float(1), float(0.8), splash)),
-		1,
-	);
-	m.roughnessNode = mix(c.roughness, float(0.45), splash.mul(0.8));
-	m.normalNode = c.normal;
-	wall = m;
 	return m;
 }
 

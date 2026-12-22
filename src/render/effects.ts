@@ -198,6 +198,8 @@ const BLANK: Readonly<Mote> = blank();
 
 /** Dust off the street and masonry (grey-brown), and the smoke of a fire (near black). */
 const DUST = 0x766d61;
+/** Powdered concrete, off a wall that's hit. */
+const WALL_DUST = 0xb3ab9e;
 /** Dust blown up off the street by someone's speed or power: paler, catching the light, so it shows against the ground it came off. */
 const RAISED = 0xb8ab95;
 /** How light pale paving is (linear): dust off anything darker is darker. */
@@ -1269,9 +1271,23 @@ export class Effects {
 				case "wallCrack": {
 					// Into a wall that holds: dust and chips off it, out the way it faces, and a jolt.
 					const out = { x: e.point.x + e.normal.x * 0.3, y: e.point.y, z: e.point.z + e.normal.z * 0.3 };
-					this.spawn(out, STYLES.dust, 1 + 1.8 * e.strength);
+					if (this.grit) {
+						// The face spalls: powdered concrete puffs out of the hollow and fans away along the wall either
+						// side (not out over whoever hit it), and a fall of it drifts down to the foot of the wall.
+						const s = e.strength;
+						const at = { x: e.point.x + e.normal.x * 0.12, y: e.point.y, z: e.point.z + e.normal.z * 0.12 };
+						const side = { x: -e.normal.z, y: -0.15, z: e.normal.x };
+						const other = { x: e.normal.z, y: -0.15, z: -e.normal.x };
+						const n = Math.round(2 + 4 * s);
+						this.grit.dust(at, n, 0.35 + 0.45 * s, 1 + 1.8 * s, WALL_DUST, 0.42, 1.2 + 0.6 * s, side);
+						this.grit.dust(at, n, 0.35 + 0.45 * s, 1 + 1.8 * s, WALL_DUST, 0.42, 1.2 + 0.6 * s, other);
+						this.grit.dust(at, Math.round(1 + 3 * s), 0.3 + 0.3 * s, 0.6 + 1.2 * s, WALL_DUST, 0.35, 1, e.normal);
+						const foot = { x: e.point.x + e.normal.x * 0.35, y: 0.2, z: e.point.z + e.normal.z * 0.35 };
+						if (e.point.y > 0.6) this.grit.dust(foot, n, 0.45 + 0.4 * s, 0.4 + 0.8 * s, WALL_DUST, 0.32, 1.6, side);
+					} else this.spawn(out, STYLES.dust, 1 + 1.8 * e.strength);
 					if (e.strength >= 0.6) {
-						this.spawn(out, STYLES.hit, 0.6 + e.strength);
+						// (A body into concrete throws no sparks: only the comic look's burst.)
+						if (!this.grit) this.spawn(out, STYLES.hit, 0.6 + e.strength);
 						this.say(out, ["KRAK!", "WHAM!", "THOOM!"], "#6b7280", e.strength);
 						this.impact(out, e.strength);
 					}

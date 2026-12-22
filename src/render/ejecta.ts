@@ -1,6 +1,9 @@
 import * as THREE from "three/webgpu";
+import type { StoneKind } from "../anim/paving";
+import { type Change, PAVING_DAMAGE, STAGE } from "../anim/pavingDamage";
 import type { Debris, Throw } from "./debris";
 import { look, muted } from "./look";
+import { PAVING_COLOURS, stoneColour } from "./streetPaint";
 
 /**
  * What broken ground throws out, as data (metres, m/s). Real ground that
@@ -31,6 +34,17 @@ export const EJECTA = {
 	 * about this share of the body's speed.
 	 */
 	slide: { every: 0.12, count: [2, 5], size: [0.01, 0.035], share: [0.45, 0.95], side: 2.2, up: [0.4, 1.8] },
+	/**
+	 * Out of a street laid stone by stone: from a road, whole setts and bits
+	 * of them (granite, the colour of the road: how big across, how much
+	 * longer and how thick next to that); from slabs, pieces with straight
+	 * edges as thick as the slab. And each stone broken out by a hit is
+	 * thrown, one piece of it (at most `most` a hit), up and away from it.
+	 */
+	paved: {
+		setts: { count: [1, 7], size: [0.07, 0.12], long: [1.3, 1.8], flat: [0.7, 0.9], speed: [1, 4], carry: 0.25 },
+		out: { most: 24, speed: [1, 3.5], up: [1.8, 4.6] },
+	},
 	/** Stones lying about jump when a blow shakes the ground, late in a fight (see HEAT): how many, how big, how fast they go up and out. */
 	hop: { count: [3, 14], size: [0.02, 0.07], up: [1.2, 4.2], out: 0.9 },
 } as const;
@@ -68,10 +82,12 @@ export class Ejecta {
 	) {}
 
 	/** The ground's colours about a spot: its surface, crushed, and the earth under it. */
-	private tones(x: number, z: number): void {
-		if (this.colorAt) this.colorAt(x, z, this.surface);
-		else this.surface.setHex(muted(0x8a8580));
+	private tones(x: number, z: number, ground: StoneKind | null = null): void {
 		const pbr = look().shading === "pbr";
+		// (On paving, its stone's colour: the ground's, read once the hole is dug, is blackened there.)
+		if (pbr && ground && ground !== "none") this.surface.setHex(PAVING_COLOURS[ground]);
+		else if (this.colorAt) this.colorAt(x, z, this.surface);
+		else this.surface.setHex(muted(0x8a8580));
 		this.crushed.setHex(pbr ? muted(EJECTA.crushed, 0.8) : EJECTA.crushed).lerp(this.surface, 0.5);
 		this.earth.setHex(pbr ? muted(EJECTA.earth, 0.8) : EJECTA.earth);
 		this.slab.copy(this.surface).lerp(this.earth, 0.18).multiplyScalar(0.82);
@@ -80,17 +96,34 @@ export class Ejecta {
 	/**
 	 * The ground has broken under an impact: a hole `radius` across and
 	 * `depth` deep at (x, z), by something going (vx, vz) along the ground,
-	 * as hard as `power` (0 to 1).
+	 * as hard as `power` (0 to 1). `ground`: what the street there is laid
+	 * with, stone by stone (null: it isn't).
 	 */
-	crater(x: number, z: number, radius: number, depth: number, vx: number, vz: number, power: number): void {
+	crater(
+		x: number,
+		z: number,
+		radius: number,
+		depth: number,
+		vx: number,
+		vz: number,
+		power: number,
+		ground: StoneKind | null = null,
+	): void {
 		const p = Math.max(0, Math.min(1, power));
-		this.tones(x, z);
+		this.tones(x, z, ground);
 		const E = EJECTA;
 		this.kind(x, z, radius, vx, vz, p, E.grit, 0.8, 1.4, 0.5, 0.9, this.crushed, 0.4);
-		this.kind(x, z, radius, vx, vz, p, E.stones, 0.75, 1.5, 0.55, 1, this.crushed, 0.6);
-		if (p >= E.slabs.from && radius >= 0.6) {
+		if (ground === "sett") {
+			// A cobbled road: setts and bits of setts (granite: the road's colour, not crushed concrete's).
+			const S = E.paved.setts;
+			this.kind(x, z, radius, vx, vz, p, S, S.long[0], S.long[1], S.flat[0], S.flat[1], this.surface, 0.85);
+		} else this.kind(x, z, radius, vx, vz, p, E.stones, 0.75, 1.5, 0.55, 1, this.crushed, 0.6);
+		if (p >= E.slabs.from && radius >= 0.6 && ground !== "sett") {
 			const k = (p - E.slabs.from) / (1 - E.slabs.from);
-			this.kind(x, z, radius, vx, vz, k, E.slabs, 0.65, 1.4, E.slabs.thick[0], E.slabs.thick[1], this.slab, 1, true);
+			// (Out of paving, flat pieces as thick as its slabs: a twentieth of a metre or so.)
+			const slab = ground && ground !== "none" ? PAVING_DAMAGE.thick[ground] / 0.24 : 0;
+			const [f0, f1] = slab > 0 ? [slab * 0.8, slab * 1.1] : E.slabs.thick;
+			this.kind(x, z, radius, vx, vz, k, E.slabs, 0.65, 1.4, f0, f1, this.slab, 1, true);
 		}
 		if (depth >= E.clods.deeper) this.kind(x, z, radius * 0.6, vx, vz, p, E.clods, 0.7, 1.3, 0.6, 1, this.earth, 1);
 	}
@@ -144,6 +177,70 @@ export class Ejecta {
 			t.spin = rim ? rnd(4, 9) : rnd(3, 18);
 			t.color.copy(this.crushed).lerp(color, mix);
 			t.color.multiplyScalar(pbr ? rnd(0.72, 1.18) : rnd(0.85, 1.12));
+			this.debris.fling(t);
+		}
+	}
+
+	/**
+	 * The stones a hit at (x, z) broke out (`to` gone, among `changes`): one
+	 * piece of each thrown up and away from the hit, the shape of what it
+	 * was (a whole sett; a piece of a slab, as thick as it, straight-edged),
+	 * its colour. No more than `EJECTA.paved.out.most` (every so many of them,
+	 * if more), by how hard it was (`power`, 0 to 1).
+	 */
+	stones(changes: readonly Change[], x: number, z: number, power: number): void {
+		let n = 0;
+		for (const c of changes) if (c.to === STAGE.gone) n++;
+		if (n === 0) return;
+		const O = EJECTA.paved.out;
+		const every = Math.ceil(n / O.most);
+		const p = Math.max(0, Math.min(1, power));
+		const t = this.t;
+		const pbr = look().shading === "pbr";
+		let k = 0;
+		for (const c of changes) {
+			if (c.to !== STAGE.gone || k++ % every !== 0) continue;
+			const s = c.state.stone;
+			if (s.kind === "none") continue;
+			const thick = PAVING_DAMAGE.thick[s.kind];
+			const short = 2 * Math.min(s.hx, s.hz);
+			const long = 2 * Math.max(s.hx, s.hz);
+			if (s.kind === "sett") {
+				// The sett itself.
+				t.size = short * 0.95;
+				t.long = long / short;
+				t.flat = thick / short;
+			} else {
+				// A piece of it: a slab doesn't come out whole.
+				t.size = Math.min(short, 0.45) * rnd(0.45, 0.75);
+				t.long = rnd(1, Math.min(2.4, long / short + 0.2));
+				t.flat = thick / t.size;
+			}
+			t.x = s.cx + rnd(-0.3, 0.3) * s.hx;
+			t.z = s.cz + rnd(-0.3, 0.3) * s.hz;
+			t.y = this.heightAt(t.x, t.z) + thick * 0.5;
+			let ax = s.cx - x;
+			let az = s.cz - z;
+			const d = Math.hypot(ax, az);
+			if (d < 0.05) {
+				const a = Math.random() * Math.PI * 2;
+				ax = Math.cos(a);
+				az = Math.sin(a);
+			} else {
+				ax /= d;
+				az /= d;
+			}
+			// (Heavy: they go up more than out, the more so the bigger.)
+			const out = range(O.speed, p) * rnd(0.5, 1.1);
+			t.vx = ax * out;
+			t.vz = az * out;
+			t.vy = range(O.up, p) * rnd(0.6, 1.1);
+			t.spin = rnd(3, 9);
+			// (The stone's own colour: the ground there, read as the hole was dug, is blackened.)
+			if (pbr) stoneColour(s, t.color);
+			else if (this.colorAt) this.colorAt(s.cx, s.cz, t.color);
+			else t.color.setHex(muted(0x8a8580));
+			t.color.multiplyScalar(pbr ? rnd(0.82, 1.06) : rnd(0.9, 1.08));
 			this.debris.fling(t);
 		}
 	}
