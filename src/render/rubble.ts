@@ -61,8 +61,9 @@ interface StuffDef {
 	metal: number;
 	variation: number;
 	cavity: number;
-	/** Its second colour (where the map has it): mortar, stones, the block under render, grout. */
+	/** Its second colour (where the map has it): mortar, stones, the block under render, grout; and how much of it shows. */
 	coat: number;
+	share: number;
 }
 
 /**
@@ -80,6 +81,7 @@ export const STUFFS: Readonly<Record<Stuff, StuffDef>> = {
 		variation: 0.45,
 		cavity: 0.55,
 		coat: 0xaba69b,
+		share: 0.4,
 	},
 	brick: {
 		cell: 1,
@@ -90,6 +92,7 @@ export const STUFFS: Readonly<Record<Stuff, StuffDef>> = {
 		variation: 0.4,
 		cavity: 0.5,
 		coat: 0x9a958b,
+		share: 0.9,
 	},
 	clay: {
 		cell: 7,
@@ -100,6 +103,7 @@ export const STUFFS: Readonly<Record<Stuff, StuffDef>> = {
 		variation: 0.4,
 		cavity: 0.45,
 		coat: 0x9a958b,
+		share: 0.85,
 	},
 	render: {
 		cell: 2,
@@ -110,12 +114,63 @@ export const STUFFS: Readonly<Record<Stuff, StuffDef>> = {
 		variation: 0.3,
 		cavity: 0.45,
 		coat: 0x6f6d68,
+		share: 1,
 	},
-	glass: { cell: 5, tile: 0.4, relief: 0.12, rough: [0.03, 0.14], metal: 0.55, variation: 0.08, cavity: 0.15, coat: 0 },
-	metal: { cell: 5, tile: 0.3, relief: 0.5, rough: [0.28, 0.6], metal: 0.85, variation: 0.25, cavity: 0.4, coat: 0 },
-	paint: { cell: 5, tile: 0.4, relief: 0.4, rough: [0.3, 0.55], metal: 0.05, variation: 0.2, cavity: 0.3, coat: 0 },
-	wood: { cell: 3, tile: 0.6, relief: 1, rough: [0.58, 0.9], metal: 0, variation: 0.5, cavity: 0.45, coat: 0 },
-	cloth: { cell: 4, tile: 0.14, relief: 0.8, rough: [0.85, 1], metal: 0, variation: 0.3, cavity: 0.3, coat: 0 },
+	glass: {
+		cell: 5,
+		tile: 0.4,
+		relief: 0.12,
+		rough: [0.03, 0.14],
+		metal: 0.55,
+		variation: 0.08,
+		cavity: 0.15,
+		coat: 0,
+		share: 0,
+	},
+	metal: {
+		cell: 5,
+		tile: 0.3,
+		relief: 0.5,
+		rough: [0.28, 0.6],
+		metal: 0.85,
+		variation: 0.25,
+		cavity: 0.4,
+		coat: 0,
+		share: 0,
+	},
+	paint: {
+		cell: 5,
+		tile: 0.4,
+		relief: 0.4,
+		rough: [0.3, 0.55],
+		metal: 0.05,
+		variation: 0.2,
+		cavity: 0.3,
+		coat: 0,
+		share: 0,
+	},
+	wood: {
+		cell: 3,
+		tile: 0.6,
+		relief: 1,
+		rough: [0.58, 0.9],
+		metal: 0,
+		variation: 0.5,
+		cavity: 0.45,
+		coat: 0,
+		share: 0,
+	},
+	cloth: {
+		cell: 4,
+		tile: 0.14,
+		relief: 0.8,
+		rough: [0.85, 1],
+		metal: 0,
+		variation: 0.3,
+		cavity: 0.3,
+		coat: 0,
+		share: 0,
+	},
 	tiles: {
 		cell: 6,
 		tile: 0.9,
@@ -125,6 +180,7 @@ export const STUFFS: Readonly<Record<Stuff, StuffDef>> = {
 		variation: 0.15,
 		cavity: 0.4,
 		coat: 0x8d8981,
+		share: 0.9,
 	},
 	screed: {
 		cell: 0,
@@ -135,6 +191,7 @@ export const STUFFS: Readonly<Record<Stuff, StuffDef>> = {
 		variation: 0.3,
 		cavity: 0.4,
 		coat: 0x96928a,
+		share: 0.3,
 	},
 };
 
@@ -229,8 +286,8 @@ export function rubbleCells(): Cell[] {
 
 	// 0: concrete broken open: the sand and cement, and the stones in it, pale and dark, standing a little proud.
 	const concrete = bakeSurface("concrete", CELL);
-	const pale = stones(CELL, 150, [2, 6], rand);
-	const dark = stones(CELL, 110, [1.5, 5], rand);
+	const pale = stones(CELL, 110, [1.5, 4.5], rand);
+	const dark = stones(CELL, 80, [1.2, 4], rand);
 	for (let i = 0; i < n; i++) {
 		concrete.height[i] = clamp01(at(concrete.height, i) + 0.3 * at(pale, i) + 0.25 * at(dark, i));
 		concrete.variation[i] = clamp01(at(concrete.variation, i) - 0.35 * at(dark, i) * (1 - at(pale, i)));
@@ -371,7 +428,7 @@ function stuffRows(): THREE.Vector4[] {
 		const s = STUFFS[kind];
 		c.setHex(s.coat);
 		rows.push(
-			new THREE.Vector4(s.cell % COLS, Math.floor(s.cell / COLS), s.tile, s.relief),
+			new THREE.Vector4(s.cell, s.share, s.tile, s.relief),
 			new THREE.Vector4(s.rough[0], s.rough[1], s.metal, s.variation),
 			new THREE.Vector4(c.r, c.g, c.b, s.cavity),
 		);
@@ -462,7 +519,7 @@ export function rubbleMaterial(): THREE.Material {
 		.fract()
 		.mul(1 - 1 / CELL)
 		.add(0.5 / CELL)
-		.add(a.xy)
+		.add(vec2(a.x.mod(COLS), a.x.div(COLS).floor()))
 		.mul(across);
 	const dx = coord.dFdx().mul(across);
 	const dy = coord.dFdy().mul(across);
@@ -472,7 +529,7 @@ export function rubbleMaterial(): THREE.Material {
 		.add(d.z.sub(0.5).mul(b.w).mul(2))
 		.mul(mix(float(1).sub(c.w), float(1), d.x));
 	// Two colours: the piece's own and the second (mortar, stones, block, grout), where the map has it.
-	m.tint = mix(attribute("tint", "vec3"), c.xyz, d.w).mul(shade);
+	m.tint = mix(attribute("tint", "vec3"), c.xyz, d.w.mul(a.y)).mul(shade);
 	m.roughnessNode = mix(b.x, b.y, d.y);
 	m.metalnessNode = b.z;
 	m.normalNode = acrossScreen(coord, vec3(tn.xy.mul(a.w), tn.z));
