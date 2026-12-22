@@ -1,8 +1,10 @@
 import {
 	attribute,
+	cameraPosition,
 	cameraViewMatrix,
 	clamp,
 	color,
+	dot,
 	float,
 	fwidth,
 	ivec2,
@@ -12,6 +14,7 @@ import {
 	mix,
 	normalWorld,
 	positionWorld,
+	reflect,
 	smoothstep,
 	step,
 	texture,
@@ -28,7 +31,7 @@ import { muted } from "./look";
 import { KERB_GRID, ODD_SETTS, STONE_TONE, settLayTexture, streetColours, streetMask } from "./streetPaint";
 import { surface, surfaceNodes } from "./surfaces";
 import { stoneDamage } from "./tileDamage";
-import { LAMP, lampPools, WEATHER } from "./weather";
+import { LAMP, lampLight, WEATHER } from "./weather";
 
 /**
  * The materials of the street in the gritty look (physically based): the
@@ -50,13 +53,32 @@ import { LAMP, lampPools, WEATHER } from "./weather";
 
 type F = THREE.Node<"float">;
 type V2 = THREE.Node<"vec2">;
+type V3 = THREE.Node<"vec3">;
 
 /** Bare earth and broken concrete, where the ground has been broken. */
-const EARTH = new THREE.Color(0x3b332a);
-const CRUSHED = new THREE.Color(0x6a665f);
+const EARTH = new THREE.Color(0x433a2f);
+const CRUSHED = new THREE.Color(0x6e6a62);
 /** The sand and grit setts are jointed with, and the sand everything is bedded on. */
 const GRIT = new THREE.Color(0x3d3a35);
-const BED = new THREE.Color(0x5d564a);
+const BED = new THREE.Color(0x6b6252);
+/** The sharp sand setts are bedded on: paler than the granite, so a sett gone shows (and does at night). */
+const SAND = new THREE.Color(0x857a66);
+/** A fresh break in stone: paler than its weathered face (granite's crystals, concrete's aggregate). */
+const CHIP = new THREE.Color(0x9a958c);
+/**
+ * At night (`WEATHER.lamps` well up): how much more of what light there is the setts and broken earth give back
+ * (the city's own light, its windows and signs and the glow over it, that the sky's light leaves out), so the
+ * road reads as a road and a hole in it as a hole, not both as one void; how much the street lamps' light glints
+ * off the stones' tops, dry and wet; and how much wet or polished stone mirrors the city's glow (`CITY_GLOW`).
+ * Measured on the chase camera's picture, the road went from 9 to 16 of 255 by night (the flags beside it 54) and
+ * from 5 to 13 in the rain, with the night's share of near-black hardly moved.
+ */
+const NIGHT = { setts: 1.35, earth: 0.7, glint: 0.9, wetGlint: 1.6, sheen: 0.6 };
+/**
+ * The city's light low in the sky at night (its lit windows and signs, the glow over it), as wet or polished stone
+ * mirrors it: the sky's own picture of it (the environment) is only the sky, near black.
+ */
+const CITY_GLOW = new THREE.Color(0x7a6e62);
 /** Granite's grain: metres a tile covers. Concrete's for the flags, and for the plaza's stone. */
 const GRANITE_TILE = 0.5;
 const FLAG_TILE = 1.2;
@@ -329,6 +351,8 @@ export function streetMaterial(city: CityDef, dirt: THREE.Color | null): THREE.M
 		.add(vec2(kerbZ.mul(toward), float(1).sub(kerbZ).mul(toward)).mul(bevel))
 		.add(damage.tilt);
 
+	// How much it's night (the lamps lit; by evening hardly at all, by day not).
+	const night = smoothstep(0.4, 1, WEATHER.lamps);
 	// Colour: each stone its own tone and a little its own hue, its grain, darker in pits; worn setts darker.
 	const tones = float(1).sub(smoothstep(0.15, 0.6, footprint));
 	const tone = hashNode(id.add(0.31)).sub(0.5).mul(per(k, STONE_TONE)).mul(tones).add(1);
@@ -361,7 +385,9 @@ export function streetMaterial(city: CityDef, dirt: THREE.Color | null): THREE.M
 		.mul(tone.mul(grainColour).mul(bands))
 		.mul(
 			float(1).sub(worn.mul(0.1)).sub(dark.mul(tones).mul(ODD_SETTS.darker)).add(pale.mul(tones).mul(ODD_SETTS.paler)),
-		);
+		)
+		// (At night the setts give back more of what light there is: see `NIGHT`. Not their joints.)
+		.mul(sett.mul(night).mul(NIGHT.setts).add(1));
 	// The joints: setts' with sand and grit, dark and coarse; the others' a thin dark line.
 	const grit = mix(color(GRIT), paint.mul(0.5), 0.5).mul(gDetail.z.mul(0.6).add(0.7));
 	const jointColour = mix(paint.mul(0.42), grit, sett);
@@ -383,17 +409,17 @@ export function streetMaterial(city: CityDef, dirt: THREE.Color | null): THREE.M
 	const open_ = smoothstep(0.5, 0.92, crack);
 	const chipped = smoothstep(0.12, 0.5, crack)
 		.mul(float(1).sub(open_))
-		.mul(float(1).sub(sett.mul(0.6)));
+		.mul(float(1).sub(sett.mul(0.35)));
 	// (A sett's crack is a fine one: a sett splits, it doesn't open; what shows of it is its knocked-loose joints.)
-	colour = mix(colour, paint.mul(1.35).min(1), chipped.mul(0.5)).mul(
-		float(1).sub(open_.mul(mix(float(0.85), float(0.4), sett))),
-	);
+	// Its lips are fresh stone, paler than the weathered face, so a crack reads by its edges as well as its dark.
+	const lip = max(paint.mul(1.5), color(CHIP).mul(tone)).min(1);
+	colour = mix(colour, lip, chipped.mul(0.6)).mul(float(1).sub(open_.mul(mix(float(0.85), float(0.45), sett))));
 	rough = mix(rough, float(0.95), max(open_, chipped));
 	ao = ao.mul(float(1).sub(open_.mul(0.5)));
 	// (Setts go out in patches, so where one's gone its neighbours mostly are too: no shade at each one's edge.)
 	const bedEdge = max(smoothstep(0, 0.045, edge), sett.mul(0.7));
 	// The bed it was laid on: sharp sand and grit, darker toward the edges where the stones round it shade it.
-	const bed = mix(color(BED), color(GRIT), sett.mul(0.55))
+	const bed = mix(color(BED), mix(color(SAND), color(GRIT), 0.2), sett)
 		.mul(gDetail.z.mul(0.8).add(0.6))
 		.mul(mix(float(0.75), float(1.15), cDetail.w))
 		.mul(bedEdge.mul(0.45).add(0.55));
@@ -412,8 +438,8 @@ export function streetMaterial(city: CityDef, dirt: THREE.Color | null): THREE.M
 		N.y,
 		N.z.sub(surfaceTilt.y).add(shapeWorld.y.mul(outdoor)),
 	).normalize();
-	let normal = cameraViewMatrix.mul(vec4(bent, 0)).xyz.normalize();
-	const flat = cameraViewMatrix.mul(vec4(N, 0)).xyz.normalize();
+	// (Worked out in the world, and turned to the view once at the end: the lamps' light needs it in the world.)
+	let normal: V3 = bent;
 
 	// Water stands in the low places: the mask's wet patches and gutters, in the joints and cracks first, round
 	// the setts' domes before over them, its edge following the grain.
@@ -438,14 +464,13 @@ export function streetMaterial(city: CityDef, dirt: THREE.Color | null): THREE.M
 		const pulled = float(1).sub(attribute<"vec3">("color", "vec3").x);
 		const broken = clamp(pulled.div(1 - dirt.r), 0, 1);
 		const lumps = smoothstep(0.52, 0.6, cDetail.w.add(gDetail.z.sub(0.5).mul(0.6)));
-		const earth = mix(color(EARTH), color(CRUSHED).mul(cDetail.z.mul(0.5).add(0.75)), lumps);
+		// (At night it gives back more of what light there is, as the setts do: a hole isn't a void.)
+		const earth = mix(color(EARTH), color(CRUSHED).mul(cDetail.z.mul(0.5).add(0.75)), lumps).mul(
+			night.mul(NIGHT.earth).add(1),
+		);
 		colour = mix(colour, earth, broken);
 		rough = mix(rough, float(0.97), broken);
-		normal = mix(
-			normal,
-			cameraViewMatrix.mul(vec4(vec3(N.x.add(cNormal.x), N.y, N.z.sub(cNormal.y)), 0)).xyz,
-			broken,
-		).normalize();
+		normal = mix(normal, vec3(N.x.add(cNormal.x), N.y, N.z.sub(cNormal.y)), broken).normalize();
 		ao = mix(ao, float(1), broken);
 		still = still.mul(float(1).sub(broken));
 		puddle = puddle.mul(float(1).sub(broken));
@@ -461,14 +486,49 @@ export function streetMaterial(city: CityDef, dirt: THREE.Color | null): THREE.M
 		.mul(mix(float(1), float(0.45), puddle));
 	rough = mix(rough, rough.mul(mix(float(0.75), float(0.28), WEATHER.wet)), damp);
 	rough = mix(rough, float(0.05), puddle);
-	normal = mix(normal, flat, still).normalize();
+	normal = mix(normal, N, still).normalize();
 	ao = ao.mul(mix(float(1), float(0.5), puddle));
 	m.colorNode = vec4(colour, 1);
 	m.roughnessNode = rough;
-	m.normalNode = normal;
+	m.normalNode = cameraViewMatrix.mul(vec4(normal, 0)).xyz.normalize();
 	m.aoNode = ao;
-	// Lit, a street lamp's light lies in a pool on the ground under it (out of doors: none in through the walls).
-	m.emissiveNode = colour.mul(color(LAMP.color)).mul(lampPools().mul(outdoor).mul(LAMP.strength));
+
+	// Lit, a street lamp's light lies in a pool on the ground under it (out of doors: none in through the walls),
+	// coming from the lamp: each sett's dome lit on the lamp's side and shaded on the other, a stone tipped by a
+	// blow lit or shaded by which way it leans, and a glint off the stones' tops (sharp and bright on wet stone, a
+	// lamp's long reflection in a puddle). As bright as before on flat ground: the shape only moves it about.
+	const lamp = lampLight();
+	const L = lamp.from;
+	const facing = dot(normal, L).max(0);
+	const toLamp = facing.div(L.y.max(0.25)).min(1.8);
+	const view = cameraPosition.sub(positionWorld).normalize();
+	const halfway = L.add(view).normalize();
+	const r2 = rough.mul(rough);
+	const sharpness = float(2).div(r2.mul(r2).max(0.004)).sub(2).clamp(2, 320);
+	const fresnel = float(1).sub(dot(view, halfway).max(0)).pow(5).mul(0.96).add(0.04);
+	const glint = dot(normal, halfway)
+		.max(0)
+		.pow(sharpness)
+		.mul(sharpness.add(2).div(8))
+		.mul(fresnel)
+		.mul(toLamp)
+		.mul(ao)
+		.mul(mix(float(NIGHT.glint), float(NIGHT.wetGlint), damp));
+	// At night wet or polished stone mirrors the city's glow, low over the roofs, where it faces into it: the far
+	// road and each wet sett's rim toward the camera catch it, a dry one hardly at all.
+	const mirrored = reflect(view.negate(), normal);
+	const low = float(1).sub(smoothstep(0.04, 0.5, mirrored.y));
+	const grazing = float(1).sub(dot(normal, view).max(0)).pow(5).mul(0.96).add(0.04);
+	const glossy = float(1).sub(smoothstep(0.2, 0.7, rough));
+	// (Most on the setts' domes; the flat slabs' and a puddle's would be one bright sheet.)
+	const mirrors = per(k, { sett: 1, flag: 0.45, plaza: 0.45, kerb: 0.7, none: 0 }).mul(float(1).sub(puddle.mul(0.6)));
+	const sheen = color(CITY_GLOW).mul(low.mul(grazing).mul(glossy).mul(ao).mul(mirrors).mul(night).mul(NIGHT.sheen));
+	m.emissiveNode = colour
+		.mul(toLamp)
+		.add(glint)
+		.mul(color(LAMP.color))
+		.mul(lamp.pool.mul(outdoor).mul(LAMP.strength))
+		.add(sheen);
 	return m;
 }
 
