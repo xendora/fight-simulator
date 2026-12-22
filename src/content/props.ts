@@ -421,6 +421,17 @@ export const ON_FIGHTER = {
 	/** It leaves them fast enough to be clear of them in this long (seconds), along the ground, and at this upward (m/s). */
 	within: 0.4,
 	up: 1.5,
+	/** It looks for room this many ways, all round. */
+	ways: 16,
+	/** Looking for room to go, it counts as this much smaller all round, and that much higher up: what it only touches, or lies on, isn't in its way (metres). */
+	skin: 0.03,
+	lift: 0.1,
+	/** Nor is anything loose that's no more than this share of its weight: it shoves that along. */
+	shoves: 0.5,
+	/** On them still, this many ticks after it was sent off (something stopped it), it's sent off again. */
+	again: 30,
+	/** A post it was let go in snaps, and goes over away from it: pushed at this speed (m/s). */
+	topple: 1.5,
 } as const;
 
 /** What a fighter can pick up. A van, only the strong; a car, either of them (they're superheroes). */

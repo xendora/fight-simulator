@@ -1,5 +1,5 @@
 import { CUT } from "../content/power";
-import { PROP_SPECS, type PropDef, type PropSpec } from "../content/props";
+import { ON_FIGHTER, PROP_SPECS, type PropDef, type PropSpec } from "../content/props";
 import type { Crowd } from "./crowd";
 import { RAPIER } from "./physics";
 import type { Vec3 } from "./vec";
@@ -25,8 +25,10 @@ interface Prop {
 	 * (see `Cut`). The other part is a prop of its own from then on (`spare`).
 	 */
 	cut: Cut | null;
-	/** Just cut (or torn through again): not solid to fighters until they're clear of it. */
+	/** Just cut (or torn through again, or come down on a fighter): not solid to fighters until they're clear of it. */
 	parted: boolean;
+	/** How many ticks it has been parted: since it was cut, or was last sent off a fighter. */
+	partedFor: number;
 	/** A car or a van: the empty slot kept for its other half (-1: it has none). A half: -1. */
 	spare: number;
 	/** A half: the prop it was cut from (-1: it's nobody's half). */
@@ -131,6 +133,7 @@ export class Props {
 				wasThrown: false,
 				cut: null,
 				parted: false,
+				partedFor: 0,
 				spare: -1,
 				cutFrom: -1,
 				thrownAt: 0,
@@ -153,6 +156,7 @@ export class Props {
 				wasThrown: false,
 				cut: null,
 				parted: false,
+				partedFor: 0,
 				spare: -1,
 				cutFrom: -1,
 				thrownAt: 0,
@@ -179,6 +183,7 @@ export class Props {
 				wasThrown: false,
 				cut: null,
 				parted: false,
+				partedFor: 0,
 				spare: -1,
 				cutFrom: i,
 				thrownAt: 0,
@@ -314,6 +319,12 @@ export class Props {
 		return p.body !== null && p.parted;
 	}
 
+	/** Parted for longer than it takes to get clear of a fighter: something has stopped it, or they've gone with it. (Not one that has been sent flying since.) */
+	overdue(i: number): boolean {
+		const p = this.list[i] as Prop;
+		return this.parted(i) && p.thrownBy < 0 && p.partedFor >= ON_FIGHTER.again;
+	}
+
 	/** The fighters are clear of it: from now on it's in their way like anything else. */
 	solidify(i: number): void {
 		const p = this.list[i] as Prop;
@@ -333,10 +344,9 @@ export class Props {
 	 * narrower side (a car's width, not its length) as it lies now, to the
 	 * side nearer the way given (`toX`, `toZ`: any length). Something about as
 	 * wide as it's long goes along whichever of its sides is nearer that way.
-	 * A unit vector, in `out`; returns how far the prop reaches that way from
-	 * its middle.
+	 * A unit vector, in `out`.
 	 */
-	wayOff(i: number, toX: number, toZ: number, out: { x: number; z: number }): number {
+	wayOff(i: number, toX: number, toZ: number, out: { x: number; z: number }): void {
 		const half = (this.list[i] as Prop).spec.half;
 		const o = i * 7;
 		const qx = this.now[o + 3] as number;
@@ -363,26 +373,35 @@ export class Props {
 		if (length < 1e-3) {
 			out.x = 1;
 			out.z = 0;
-			return Math.max(half.x, half.z);
+			return;
 		}
 		const x = (across ? ax : bx) / length;
 		const z = (across ? az : bz) / length;
 		const sign = toX * x + toZ * z < 0 ? -1 : 1;
 		out.x = x * sign;
 		out.z = z * sign;
-		return across ? half.x : half.z;
+	}
+
+	/** How far it reaches from its middle, one way along the ground (a unit vector), as it lies now. */
+	reach(i: number, x: number, z: number): number {
+		const half = (this.list[i] as Prop).spec.half;
+		const q = this.rotation(i);
+		const along = unrotate(q, { x, y: 0, z });
+		return Math.abs(along.x) * half.x + Math.abs(along.y) * half.y + Math.abs(along.z) * half.z;
 	}
 
 	/**
 	 * Something that has come down on a fighter: out of their way. From now
 	 * until they're clear of it (`solidify`) it's solid to nothing of theirs,
 	 * so it falls past them; and it's sent off them along the ground, with a
-	 * little lift, so that mostly it lands beside them.
+	 * little lift, so that mostly it lands beside them. (And again, if it's
+	 * on them still.)
 	 */
 	giveWay(i: number, nx: number, nz: number, speed: number, up: number): void {
 		const p = this.list[i] as Prop;
-		if (!p.body?.isDynamic() || p.parted) return;
+		if (!p.body?.isDynamic()) return;
 		p.parted = true;
+		p.partedFor = 0;
 		this.world.getCollider(p.collider)?.setCollisionGroups(CLEAR_OF_FIGHTERS);
 		const v = p.body.linvel();
 		const going = v.x * nx + v.z * nz;
@@ -398,6 +417,7 @@ export class Props {
 		const p = this.list[i] as Prop;
 		if (!p.body || !p.cut) return;
 		p.parted = true;
+		p.partedFor = 0;
 		this.world.getCollider(p.collider)?.setCollisionGroups(CLEAR_OF_FIGHTERS);
 		if (p.body.isDynamic()) p.body.setLinvel(vel, true);
 	}
@@ -439,6 +459,7 @@ export class Props {
 			half.thrownBy = -1;
 			half.wasThrown = false;
 			half.parted = true;
+			half.partedFor = 0;
 			half.exploded = p.exploded;
 		}
 		// This one: its box gives way to what's left of it.
@@ -540,6 +561,8 @@ export class Props {
 	lift(i: number, by: number): void {
 		const p = this.list[i] as Prop;
 		if (!p.body) return;
+		// (If it was giving way, that's over: set down again, it's like any other.)
+		this.solidify(i);
 		p.heldBy = by;
 		p.liftFrom = this.position(i);
 		p.body.setBodyType(RAPIER.RigidBodyType.KinematicPositionBased, true);
@@ -736,6 +759,17 @@ export class Props {
 		return { x: this.now[o] as number, y: this.now[o + 1] as number, z: this.now[o + 2] as number };
 	}
 
+	/** How a prop is turned now. */
+	rotation(i: number): { x: number; y: number; z: number; w: number } {
+		const o = i * 7 + 3;
+		return {
+			x: this.now[o] as number,
+			y: this.now[o + 1] as number,
+			z: this.now[o + 2] as number,
+			w: this.now[o + 3] as number,
+		};
+	}
+
 	/** Record where every prop is (call once per tick, after the physics step). */
 	afterStep(): void {
 		this.before.set(this.now);
@@ -744,6 +778,7 @@ export class Props {
 			const t = p.body.translation();
 			const r = p.body.rotation();
 			this.now.set([t.x, t.y, t.z, r.x, r.y, r.z, r.w], i * 7);
+			if (p.parted) p.partedFor++;
 			// A bystander in hand or in the air: the crowd is told where they are.
 			if (i >= this.firstPerson && i < this.firstHalf) {
 				const yaw = Math.atan2(2 * (r.w * r.y + r.x * r.z), 1 - 2 * (r.y * r.y + r.x * r.x));

@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it } from "vitest";
 import { cityArena } from "../src/content/city";
-import { CARRY, THROW } from "../src/content/props";
+import { CARRY, ON_FIGHTER, THROW } from "../src/content/props";
 import { LOOSE } from "../src/sim/destruction";
 import type { SimEvent } from "../src/sim/events";
 import { centreOffset } from "../src/sim/fighter";
@@ -297,6 +297,138 @@ describe("something that comes down on a fighter", () => {
 		expect(props.position(0).x).toBeLessThan(car.x - 1);
 		expect(props.parted(0)).toBe(false);
 		expect(props.inTheWay(0)).toBe(true);
+	});
+
+	/** The stick, for the first fighter to walk to a point: let go of once they're there. */
+	const walkTo = (sim: Sim, x: number, z: number): InputFrame => {
+		const [me] = sim.fighters;
+		const dx = x - me.pos.x;
+		const dz = z - me.pos.z;
+		const d = Math.hypot(dx, dz);
+		return d > 0.2 ? makeInput(dx / d, dz / d, 0) : NEUTRAL;
+	};
+
+	/** The first fighter sets down what they're holding, and walks along with it as it goes off, under the middle of it. */
+	const setDownAndFollow =
+		(sim: Sim, prop: number): Script =>
+		(t) => {
+			const at = sim.props?.position(prop) ?? { x: 0, z: 0 };
+			return t === 0 ? makeInput(0, 0, Button.Grab) : walkTo(sim, at.x, at.z);
+		};
+
+	/** It's off them: in the way again like anything else, with all of both fighters outside it, and them on the street. */
+	function expectOff(sim: Sim, prop: number) {
+		const props = sim.props as NonNullable<typeof sim.props>;
+		expect(props.parted(prop)).toBe(false);
+		expect(props.inTheWay(prop)).toBe(true);
+		for (const f of sim.fighters) {
+			const r = f.def.radius;
+			for (const up of [r, centreOffset(f.def), 2 * centreOffset(f.def)]) {
+				expect(props.distanceTo(prop, { x: f.pos.x, y: f.pos.y + up, z: f.pos.z })).toBeGreaterThan(r);
+			}
+			expect(f.pos.y).toBeGreaterThan(-0.05);
+		}
+	}
+
+	it("a car set down beside a parked one goes where there's room, not down over whoever had it", async () => {
+		// They lift the first car (at (12.5, -5.5)) and walk with it to between the one parked at (12.4, 1.2) and
+		// the bus shelter at (8.5, 4).
+		const play = async () => {
+			const sim = await city([10.8, -5.5], [2, -5.5]);
+			const [me] = sim.fighters;
+			run(sim, 20);
+			run(sim, 200, (t) =>
+				t === 0 ? makeInput(0, 0, Button.Grab) : t >= 41 && t <= 119 ? makeInput(0, 1, 0) : NEUTRAL,
+			);
+			expect(me.holding).toBe(0);
+			const { x, z } = me.pos;
+			// (It was sent at the shelter, which stopped it, and came to rest over them with the parked car on its other
+			// side. They stood inside it, and it was solid to nothing of theirs, for as long as they stayed there.)
+			run(sim, ON_FIGHTER.again, press(Button.Grab));
+			expectOff(sim, 0);
+			run(sim, 120);
+			expectOff(sim, 0);
+			// It's the car that goes: they stay where they were.
+			expect(Math.hypot(me.pos.x - x, me.pos.z - z)).toBeLessThan(0.1);
+			return sim.hash();
+		};
+		expect(await play()).toBe(await play());
+	});
+
+	it("a van set down facing a wall goes off them too", async () => {
+		// The warehouse's front wall faces the street at z = 14.5. (The opponent is inside, so that's the way they face.)
+		const sim = await city([10.6, 7.6], [16, 20], true);
+		const [me] = sim.fighters;
+		run(sim, 25, press(Button.Grab));
+		run(sim, 120, () => walkTo(sim, 16, 11));
+		run(sim, 60, () => walkTo(sim, 16, 13.4));
+		run(sim, 20);
+		const van = me.holding;
+		expect(sim.props?.kind(van)).toBe("van");
+		run(sim, 120, press(Button.Grab));
+		expectOff(sim, van);
+	});
+
+	it("it isn't sent off one fighter onto the other", async () => {
+		// The first car is at (12.5, -5.5), 1.9 m wide. The opponent stands against the side of it that it would go to.
+		const sim = await city([14.1, -5.5], [10.95, -5.5]);
+		const [me] = sim.fighters;
+		me.pos.x = (sim.props?.position(0).x ?? 0) + 0.2;
+		run(sim, 120);
+		expectOff(sim, 0);
+	});
+
+	it("stopped right beside someone, it's in their way again", async () => {
+		const sim = await city([10.9, -5.5], [3, -5.5]);
+		const props = sim.props as NonNullable<typeof sim.props>;
+		const [me] = sim.fighters;
+		me.pos.x = props.position(0).x + 0.2;
+		// As it goes off them they're kept up against its side, 5 cm from it. (Nearer than counts as clear of it: it
+		// never was, there, and so they could walk into it.)
+		run(sim, 60, () => {
+			if (props.parted(0)) me.pos.x = props.position(0).x + props.half(0).x + me.def.radius + 0.05;
+			return NEUTRAL;
+		});
+		expectOff(sim, 0);
+	});
+
+	it("on them still when it should have been clear, it's sent off again", async () => {
+		const sim = await city([10.8, -5.5], [2, -5.5]);
+		run(sim, 60, press(Button.Grab));
+		run(sim, 60, setDownAndFollow(sim, 0));
+		expect(sim.props?.parted(0)).toBe(true);
+		run(sim, 60);
+		expectOff(sim, 0);
+	});
+
+	it("lifted again before it's clear of them, it's like any other once it's set down", async () => {
+		const sim = await city([10.8, -5.5], [2, -5.5]);
+		const [me] = sim.fighters;
+		run(sim, 90, (t) => (t === 0 ? makeInput(0, 0, Button.Grab) : t > 40 && t <= 70 ? makeInput(0, 1, 0) : NEUTRAL));
+		run(sim, 66, setDownAndFollow(sim, 0));
+		expect(sim.props?.parted(0)).toBe(true);
+		run(sim, 40, press(Button.Grab));
+		expect(me.holding).toBe(0);
+		expect(sim.props?.parted(0)).toBe(false);
+		run(sim, 60, press(Button.Grab));
+		expectOff(sim, 0);
+	});
+
+	it("let go with a post in it, it snaps the post: it doesn't hang there over their head", async () => {
+		// A lamp post and a traffic light stand either side of them here, at (11.2, -11.2) and (13.4, -11.6).
+		const sim = await city([10.8, -5.5], [12.5, 2]);
+		const [me] = sim.fighters;
+		run(sim, 25, press(Button.Grab));
+		run(sim, 60, () => walkTo(sim, 12.4, -9.5));
+		run(sim, 60, () => walkTo(sim, 12.4, -11.3));
+		run(sim, 20);
+		expect(me.holding).toBe(0);
+		const events = run(sim, 120, press(Button.Grab));
+		const snapped = of(events, "propHit").filter((e) => e.broke);
+		expect(snapped.map((e) => sim.props?.kind(e.prop))).toContain("light");
+		// (And it goes over: it's 4.4 m tall, so standing its middle is 2.2 m up.)
+		for (const e of snapped) expect(sim.props?.position(e.prop).y).toBeLessThan(1.5);
+		expectOff(sim, 0);
 	});
 
 	it("pushing against a car, or standing on its roof, doesn't move it", async () => {

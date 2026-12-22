@@ -182,9 +182,10 @@ export class Sim {
 	private shadesGo = -1;
 	/** Until which tick each fighter has had enough of a building coming down on them. */
 	private readonly crushRest: [number, number] = [0, 0];
-	/** Scratch, for `offFighters`. */
+	/** Scratch, for `offFighters`: a point, who is about as high as something, and the way off them (along the ground, and how fast). */
 	private readonly probe: Vec3 = { x: 0, y: 0, z: 0 };
-	private readonly wayOff = { x: 1, z: 0 };
+	private readonly level: FighterState[] = [];
+	private readonly wayOff = { x: 1, z: 0, speed: 0 };
 	/** The colliders of the arena's own walls and blocks (which never break). */
 	private readonly arenaWalls = new Set<number>();
 	private readonly wallBlocks: ArenaBlock[] = [];
@@ -928,15 +929,16 @@ export class Sim {
 	 * character controller puts that body through the street to get it out.
 	 * So the prop gives way: it's solid to nothing of theirs until they're
 	 * clear of it (`settleHalves`), falls past them, and is sent off to its
-	 * side, away from them.
+	 * side, away from them, or whichever way there's room (`findRoom`). If it's
+	 * on them still when it should have been clear, it's sent off again.
 	 */
 	private offFighters(): void {
 		const props = this.props;
 		if (!props) return;
-		const at = this.probe;
-		const side = this.wayOff;
+		const way = this.wayOff;
+		const level = this.level;
 		for (let i = 0; i < props.count; i++) {
-			if (!props.inTheWay(i)) continue;
+			if (!props.inTheWay(i) && !props.overdue(i)) continue;
 			const p = props.position(i);
 			const half = props.half(i);
 			const reach = Math.hypot(half.x, half.y, half.z);
@@ -944,30 +946,20 @@ export class Sim {
 			let on = false;
 			let awayX = 0;
 			let awayZ = 0;
-			let widest = 0;
+			level.length = 0;
 			for (const f of this.fighters) {
-				const r = f.def.radius;
 				const height = 2 * centreOffset(f.def);
+				if (Math.abs(p.y - f.pos.y - height / 2) > reach + height) continue;
+				level.push(f);
 				const dx = p.x - f.pos.x;
 				const dz = p.z - f.pos.z;
-				if (Math.hypot(dx, dz) > reach + r || Math.abs(p.y - f.pos.y - height / 2) > reach + height) continue;
+				if (Math.hypot(dx, dz) > reach + f.def.radius) continue;
 				// (What it falls in the next tick or two counts as there already: it's caught before it's deep.)
 				if (falling < 0) falling = Math.max(0, -props.velocity(i).y) * DT * 2;
-				at.x = f.pos.x;
-				at.z = f.pos.z;
-				// Bearing on the top of their head...
-				at.y = f.pos.y + height;
-				let touching = props.distanceTo(i, at) < r * ON_FIGHTER.crown + ON_FIGHTER.slack + falling;
-				// ...or well inside them.
-				for (const y of [f.pos.y + r, f.pos.y + height / 2, f.pos.y + height - r]) {
-					at.y = y;
-					if (props.distanceTo(i, at) < r - ON_FIGHTER.depth) touching = true;
-				}
-				if (!touching) continue;
+				if (!this.isOn(i, f, falling)) continue;
 				on = true;
 				awayX += dx;
 				awayZ += dz;
-				widest = Math.max(widest, r);
 			}
 			if (!on) continue;
 			// Off sideways (a car across its width: the short way), to the side further from them; dead over
@@ -977,25 +969,156 @@ export class Sim {
 				awayX = v.x;
 				awayZ = v.z;
 			}
-			const far = props.wayOff(i, awayX, awayZ, side) + widest + CUT.clear;
-			props.giveWay(i, side.x, side.z, far / ON_FIGHTER.within, ON_FIGHTER.up);
+			this.snapPosts(i);
+			props.wayOff(i, awayX, awayZ, way);
+			this.findRoom(i, level, way);
+			props.giveWay(i, way.x, way.z, way.speed, ON_FIGHTER.up);
 		}
+	}
+
+	/**
+	 * What a fighter carries passes posts, so it can be let go with a lamp
+	 * post in it, and that would hold it where it is, over their head: against
+	 * a wall or another post, whichever way it's sent. So the posts it's up
+	 * against snap, if they're lighter than it is.
+	 */
+	private snapPosts(i: number): void {
+		const props = this.props as Props;
+		const p = props.position(i);
+		for (let k = 0; k < props.count; k++) {
+			if (PROP_SPECS[props.kind(k)].breaks !== "snap" || !props.standing(k)) continue;
+			if (props.mass(k) >= props.mass(i)) continue;
+			const post = props.position(k);
+			const half = props.half(k);
+			const at = { x: post.x, y: p.y, z: post.z };
+			if (Math.abs(p.y - post.y) > half.y || props.distanceTo(i, at) > Math.hypot(half.x, half.z)) continue;
+			// (Pushed away from it, so that it goes over: left standing on its end, it would look as if it hadn't snapped.)
+			const push = (ON_FIGHTER.topple * props.mass(k)) / (Math.hypot(at.x - p.x, at.z - p.z) || 1);
+			const impulse = { x: (at.x - p.x) * push, y: 0, z: (at.z - p.z) * push };
+			this.propWasHit(k, at, 0.5, props.hit(k, at, impulse, props.health(k)));
+		}
+	}
+
+	/** Is a prop on a fighter: bearing on the top of their head (or `falling` metres off it), or well inside them? */
+	private isOn(i: number, f: FighterState, falling: number): boolean {
+		const props = this.props as Props;
+		const at = this.probe;
+		const r = f.def.radius;
+		const top = f.pos.y + 2 * centreOffset(f.def);
+		at.x = f.pos.x;
+		at.z = f.pos.z;
+		at.y = top;
+		if (props.distanceTo(i, at) < r * ON_FIGHTER.crown + ON_FIGHTER.slack + falling) return true;
+		for (const y of [f.pos.y + r, f.pos.y + centreOffset(f.def), top - r]) {
+			at.y = y;
+			if (props.distanceTo(i, at) < r - ON_FIGHTER.depth) return true;
+		}
+		return false;
+	}
+
+	/**
+	 * Which way a prop can get clear of fighters: the shortest with nothing
+	 * solid in it, looking all the way round from `way` (what it would do with
+	 * nothing near); with something in it every way, the one that gets it
+	 * nearest to clear. It's left in `way`, with how fast to send it.
+	 */
+	private findRoom(i: number, fighters: readonly FighterState[], way: Sim["wayOff"]): void {
+		const v = (this.props as Props).velocity(i);
+		const { x, z } = way;
+		let least = Number.POSITIVE_INFINITY;
+		for (let k = 0; k < ON_FIGHTER.ways; k++) {
+			const turn = (k * 2 * Math.PI) / ON_FIGHTER.ways;
+			const ux = x * Math.cos(turn) - z * Math.sin(turn);
+			const uz = x * Math.sin(turn) + z * Math.cos(turn);
+			const far = this.clearOf(i, fighters, ux, uz);
+			const speed = far / ON_FIGHTER.within;
+			// (It goes on with whatever else it was doing: see Props.giveWay.)
+			const more = Math.max(0, speed - v.x * ux - v.z * uz);
+			const room = this.unhindered(i, v.x + ux * more, v.z + uz * more);
+			// (Any way it can go all of is better than one it can't.)
+			const cost = room < 1 ? 100 + (1 - room) * far : far;
+			if (cost >= least) continue;
+			least = cost;
+			way.x = ux;
+			way.z = uz;
+			way.speed = speed;
+		}
+	}
+
+	/** How far a prop has to go, one way along the ground (a unit vector), to be clear of fighters. */
+	private clearOf(i: number, fighters: readonly FighterState[], x: number, z: number): number {
+		const props = this.props as Props;
+		const p = props.position(i);
+		const long = props.reach(i, x, z) + CUT.clear;
+		const wide = props.reach(i, -z, x);
+		let far = 0;
+		// Past whoever it's on; and if that would leave it on the other one, past them too (hence twice round).
+		for (let round = 0; round < 2; round++) {
+			for (const f of fighters) {
+				const dx = f.pos.x - p.x;
+				const dz = f.pos.z - p.z;
+				const ahead = dx * x + dz * z;
+				const r = f.def.radius;
+				if (Math.abs(dz * x - dx * z) > wide + r || Math.abs(ahead - far) > long + r) continue;
+				far = Math.max(0, ahead) + long + r;
+			}
+		}
+		return far;
+	}
+
+	/**
+	 * A prop sent off at this speed along the ground (m/s): how much of the
+	 * time it has to get clear of a fighter it goes before something stops it
+	 * (0 to 1): a wall, a post, or another prop too heavy to shove along.
+	 */
+	private unhindered(i: number, vx: number, vz: number): number {
+		const props = this.props as Props;
+		const half = props.half(i);
+		const from = props.position(i);
+		from.y += ON_FIGHTER.lift;
+		const skin = ON_FIGHTER.skin;
+		const hit = this.world.castShape(
+			from,
+			props.rotation(i),
+			{ x: vx, y: 0, z: vz },
+			new RAPIER.Cuboid(half.x - skin, half.y - skin, half.z - skin),
+			0,
+			ON_FIGHTER.within,
+			false,
+			RAPIER.QueryFilterFlags.EXCLUDE_KINEMATIC | RAPIER.QueryFilterFlags.EXCLUDE_SENSORS,
+			undefined,
+			undefined,
+			undefined,
+			(c) => {
+				const k = props.propOf(c.handle);
+				if (k === undefined) return this.stopsCarried(c.handle);
+				const holds = props.standing(k) || props.mass(k) > props.mass(i) * ON_FIGHTER.shoves;
+				return k !== i && holds && props.blocks(c.handle);
+			},
+		);
+		return hit ? hit.time_of_impact / ON_FIGHTER.within : 1;
 	}
 
 	/**
 	 * A prop that isn't solid to fighters for now (the parts of a car just cut
 	 * in two: whoever cut it is in the middle of it as it parts; something
 	 * that came down on one of them: `offFighters`) becomes solid, like
-	 * anything else, once both fighters are clear of it.
+	 * anything else, once both fighters are clear of it. If that's taking too
+	 * long (it has stopped right beside one), it's enough that it isn't on them.
 	 */
 	private settleHalves(): void {
 		const props = this.props;
 		if (!props) return;
 		for (let i = 0; i < props.count; i++) {
 			if (!props.parted(i)) continue;
+			const overdue = props.overdue(i);
 			let clear = true;
 			for (const f of this.fighters) {
 				if (tearing(f)) clear = false;
+				if (overdue) {
+					if (this.isOn(i, f, 0)) clear = false;
+					continue;
+				}
 				const r = f.def.radius;
 				const top = f.pos.y + 2 * centreOffset(f.def) - r;
 				// (Still over their head is not clear of them: solid, it would come down on them again.)

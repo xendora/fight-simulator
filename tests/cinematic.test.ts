@@ -237,14 +237,15 @@ describe("cinematic mode: the AIs show what they can do", () => {
 	}, 120_000);
 
 	// (Matches whose deciding round isn't cut short by the clock with more than a few things still to show: of the
-	// first thirty-six seeds, six are, as many as before rounds were made longer, and 37, which this used to play,
-	// is another. Getting up sooner after a knockdown has left far more time for it.)
+	// first hundred seeds, twenty-eight are. Which ones changes with anything that changes a fight, how many hardly
+	// does: 23, which this used to play, is one of them now. Getting up sooner after a knockdown has left far more
+	// time for it.)
 	it.each([
-		[23, FIRST_TWO],
+		[2, FIRST_TWO],
 		[38, FIRST_TWO],
 		[101, FIRST_TWO],
-		// (And one with the third hero in it. Of the first sixteen seeds, five play out with time for everything.)
-		[3, [2, 0] as Pair],
+		// (And one with the third hero in it. Of the first sixteen seeds, four play out with time for everything.)
+		[16, [2, 0] as Pair],
 	])(
 		"over a match (seed %i, heroes %j), each of them shows every move, every string and everything else there is",
 		async (seed, pair) => {
