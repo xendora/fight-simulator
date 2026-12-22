@@ -3,7 +3,7 @@ import {
 	float,
 	materialEmissive,
 	mix,
-	normalView,
+	normalViewGeometry,
 	positionView,
 	positionViewDirection,
 	smoothstep,
@@ -466,7 +466,8 @@ export function suitMaterial(
 	col = col.mul(float(1).sub(wet.mul(0.22)));
 	rough = mix(rough, rough.mul(0.55), wet);
 
-	// Dust, scuffs and blood over all of it (as `grimed` was).
+	// Dust, scuffs and blood over all of it. (Even at its worst, dust takes less than half the suit: the hero's colours
+	// still show.)
 	const much = wear.mul(uniform(spec.dirt));
 	const dust = smoothstep(float(1).sub(much.mul(0.42)), float(1.2).sub(much.mul(0.42)), dirt.x);
 	const scuff = dirt.y.mul(smoothstep(0.15, 0.7, much));
@@ -476,7 +477,7 @@ export function suitMaterial(
 	rough = mix(mix(rough, float(0.96), dust.mul(0.7)), float(0.42), blood);
 
 	// A cloth's sheen: brighter where it turns away from the eye.
-	const facing = normalView.dot(positionViewDirection).abs();
+	const facing = normalViewGeometry.dot(positionViewDirection).abs();
 	col = col.mul(float(1).sub(facing).pow(3).mul(uniform(spec.sheen)).add(1));
 
 	m.colorNode = vec4(col, 1);
@@ -558,8 +559,8 @@ export const SUIT_CUTS: Record<Emblem, SuitCut> = {
 	},
 	// Vesper: a matte stealth twill with a velvet sheen, narrow side panels piped in her accent.
 	star: {
-		cloth: layer("cloth", 6, [0.68, 0.95], 0.4, 0.2, 0.3),
-		sheen: 0.22,
+		cloth: layer("cloth", 6, [0.55, 0.85], 0.4, 0.2, 0.3),
+		sheen: 0.12,
 		panel: 0.012,
 		panelLayer: layer("weave", 6, [0.5, 0.8], 0.7, 0.15, 0.3),
 		pipe: 0.0025,

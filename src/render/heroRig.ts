@@ -3,8 +3,8 @@ import {
 	float,
 	materialColor,
 	materialEmissive,
-	normalView,
-	normalWorld,
+	normalViewGeometry,
+	normalWorldGeometry,
 	output,
 	positionViewDirection,
 	uniform,
@@ -76,8 +76,9 @@ let rimNode: ReturnType<typeof rimLight> | null = null;
  */
 function rimLight() {
 	const rim = look().rim;
-	const edge = float(1).sub(dot(normalView, positionViewDirection).abs()).pow(3);
-	const up = normalWorld.y.mul(0.4).add(0.6).max(0);
+	// (By the surface as it's shaped, not as its relief bends it: by that, every thread of a weave caught it.)
+	const edge = float(1).sub(dot(normalViewGeometry, positionViewDirection).abs()).pow(3);
+	const up = normalWorldGeometry.y.mul(0.4).add(0.6).max(0);
 	return uniform(new THREE.Color(rim.color)).mul(edge.mul(up).mul(rimLevel));
 }
 

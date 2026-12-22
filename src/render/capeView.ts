@@ -68,7 +68,7 @@ export class CapeView {
 					panel: { width: 0.022, color: shade(c, 0.86), layer: back ? fine : cloth },
 					stitch: { color: shade(c, 0.62), strength: 0.75 },
 					worn: { roughness: 0.97, metalness: 0, amount: 0.8 },
-					dirt: back ? 0.6 : 1,
+					dirt: back ? 0.4 : 0.65,
 					rips: 0.7,
 				};
 			};
