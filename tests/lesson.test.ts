@@ -4,6 +4,7 @@ import { cityArena } from "../src/content/city";
 import { CAUSES } from "../src/content/coach";
 import { GUARD } from "../src/content/flow";
 import { LESSONS, type Lesson, type LessonCheck } from "../src/content/lessons";
+import { SITUATIONS } from "../src/content/situations";
 import { LESSON_PAUSE, LessonRun } from "../src/progress/lesson";
 import { DUMMY_MODES, TrainingDummy } from "../src/sim/ai/trainingDummy";
 import type { SimEvent } from "../src/sim/events";
@@ -192,7 +193,7 @@ interface Now {
 }
 type Player = (now: Now) => InputFrame;
 
-const { Punch, Grab, Block, Dodge } = Button;
+const { Punch, Kick, Grab, Block, Dodge } = Button;
 
 /** How many ticks in a row something has been so. */
 const ticksOf = () => {
@@ -215,7 +216,20 @@ const upClose = (...steps: [ticks: number, buttons: number, toward?: number][]):
 	};
 };
 
-/** Someone doing what each drill says, no quicker than a person is. */
+/** A string on the dummy, up close: each button as the blow before it lands. */
+const string = (...buttons: number[]): Player => {
+	let [at, since] = [0, 99];
+	return ({ d, events, go }) => {
+		since++;
+		if (events.some((e) => e.type === "hit" && e.attacker === 0)) since = 0;
+		else if (since > 40) [at, since] = [0, 0];
+		if (at === 0 && d > 1.5) return go(1);
+		if (since === 2) at++;
+		return go(0, since > 2 && since < 6 ? (buttons[at - 1] ?? 0) : 0);
+	};
+};
+
+/** Someone doing what each drill (or situation) says, no quicker than a person is. */
 const DOES: Partial<Record<LessonCheck, () => Player>> = {
 	block: () => (now) => now.go(0, Block),
 	stopAndBlock: () => upClose([4, Punch], [9, 0], [4, Punch], [8, 0], [64, Block], [1, 0]),
@@ -279,6 +293,43 @@ const DOES: Partial<Record<LessonCheck, () => Player>> = {
 			return t < 4 ? go(1, Dodge) : dashed > 5 ? go(0, Block) : go(1);
 		};
 	},
+	parrySecond: () => {
+		// (Behind their guard; and a fifth of a second after they've felt the first on it, pressed again.)
+		let since = 99;
+		return ({ events, go }) => {
+			since = since > 60 && events.some((e) => e.type === "block" && e.victim === 0) ? 0 : since + 1;
+			return go(0, since < 12 ? 0 : Block);
+		};
+	},
+	punishWhirlwind: () => punishes(14),
+	meetRising: () => meets(36, 0),
+};
+
+/** Behind their guard for all of the string; and from so many ticks after they've felt the last of it, tapping Punch. */
+const punishes = (after: number): Player => {
+	let since = 99;
+	return ({ events, go }) => {
+		since = events.some((e) => e.type === "block" && e.victim === 0 && e.move === "whirlwindKick") ? 0 : since + 1;
+		if (since > 70) return go(0, Block);
+		return go(0, since >= after && (since - after) % 9 < 4 ? Punch : 0);
+	};
+};
+
+/** Down with the dummy, up to it, and a punch: so many ticks after they've seen it start to get up, or to its feet. */
+const meets = (rising: number, up: number): Player => {
+	const down = string(Punch, Punch, Kick, Kick);
+	const [seen, stands] = [ticksOf(), ticksOf()];
+	let fell = false;
+	return (now) => {
+		const { dummy, d, go } = now;
+		const k = dummy.action.kind;
+		const [r, s] = [seen(k === "getup"), stands(fell && k !== "getup" && k !== "knockdown" && k !== "launched")];
+		if (k === "knockdown") fell = true;
+		if (!fell) return down(now);
+		if (rising > 0 ? r >= rising && r < rising + 4 : s >= up && s < up + 4) return go(0, Punch);
+		if (s > 60) fell = false;
+		return d > 1.4 ? go(1) : go(0);
+	};
 };
 
 /** ...and someone going on with what had been beating them. */
@@ -299,10 +350,19 @@ const DOESNT: Partial<Record<LessonCheck, () => Player>> = {
 		let t = 0;
 		return ({ go }) => (t++ % 100 > 50 ? go(-1) : go(1, t % 26 < 4 ? Dodge : 0));
 	},
+	// (The guard kept up; the punch a quarter of a second late; and swinging once it's seen to be on its feet.)
+	parrySecond: GUARDS,
+	punishWhirlwind: () => punishes(45),
+	meetRising: () => meets(0, 12),
 };
 
-describe("the drills for what beat them", () => {
+describe("the drills for what beat them, and the situations", () => {
 	const drills = [...new Set(Object.values(CAUSES).map((c) => c.drill))];
+	/** (One of the situations is a drill.) */
+	const all: readonly Lesson[] = [
+		...drills,
+		...SITUATIONS.filter((s) => !drills.some((d) => d.check === s.check && d.dummy === s.dummy)),
+	];
 
 	/** A drill played, for so many seconds or till it's done: how long that took (null: it wasn't), and what went on. */
 	async function drilled(drill: Lesson, player: Player, seconds: number) {
@@ -319,6 +379,7 @@ describe("the drills for what beat them", () => {
 			const d = Math.hypot(dx, dz);
 			const go = (toward: number, buttons = 0) => makeInput((dx / d) * toward, (dz / d) * toward, buttons);
 			const mine = player({ me: p1, dummy: p2, d, events, go });
+			run.look(sim.tick, p2);
 			sim.step([mine, dummy.think(p2, p1)]);
 			events = sim.drainEvents();
 			all.push(...events);
@@ -328,7 +389,7 @@ describe("the drills for what beat them", () => {
 		return { took: null, events: all, run };
 	}
 
-	it.each(drills.map((d) => [d.title, d] as const))(
+	it.each(all.map((d) => [d.title, d] as const))(
 		"%s: done by someone who does as it says, and never by one who goes on as they were",
 		async (_title, drill) => {
 			const { took, events, run } = await drilled(drill, (DOES[drill.check] as () => Player)(), 20);
@@ -348,12 +409,11 @@ describe("the drills for what beat them", () => {
 	);
 
 	it("say what to press as the lessons do, by its action's name; and training's number keys don't choose their dummies", () => {
-		for (const drill of drills) {
+		for (const drill of all) {
 			expect(drill.say).not.toMatch(/\b[JKILUN]\b|Shift|Space/);
 			expect(drill.say).toMatch(/\{\w+\}/);
+			expect(DUMMY_MODES.includes(drill.dummy), drill.title).toBe(drill.dummy === "stand");
 		}
-		for (const mode of ["guard", "grab", "launch", "answer", "meet", "press"] as const)
-			expect(DUMMY_MODES).not.toContain(mode);
 	});
 
 	it("one thing has to come straight after another, and counts once: a hit in between, and it doesn't", () => {

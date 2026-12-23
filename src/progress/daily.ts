@@ -34,6 +34,9 @@ const DEALT = dayNumber("2027-01-04");
 /** The opponents of the day: the ladder's, but never the rival (she's met at the top). */
 const FIELD = ROSTER.filter((o) => !o.rival);
 
+/** Those there were for the days that were drawn: Heron came after. */
+const DRAWN = FIELD.filter((o) => o.id !== "heron");
+
 /** `size` things in the order they're dealt, `round` by round. */
 function shuffled(size: number, round: number, salt: number): number[] {
 	const rng = new Rng((round * 2654435761) ^ salt);
@@ -55,20 +58,6 @@ function dealt(size: number, n: number, salt: number): number {
 	return deck[n - round * size] as number;
 }
 
-/**
- * Who it is on the `n`th day since the dealing began: everyone in a week, Monday to Saturday, and on Sunday one of
- * them back, neither Saturday's nor the coming Monday's.
- */
-function opponentOn(n: number): Opponent {
-	const week = Math.floor(n / 7);
-	const day = n - week * 7;
-	const deck = shuffled(FIELD.length, week, 0x51ed270b);
-	if (day < FIELD.length) return FIELD[deck[day] as number] as Opponent;
-	const monday = shuffled(FIELD.length, week + 1, 0x51ed270b)[0];
-	const back = deck.filter((i) => i !== deck[FIELD.length - 1] && i !== monday);
-	return FIELD[back[week % back.length] as number] as Opponent;
-}
-
 /** Today's fight on a day (its UTC key, "2026-12-14"). */
 export function dailyFor(day: string): Daily {
 	const n = dayNumber(day);
@@ -76,18 +65,19 @@ export function dailyFor(day: string): Daily {
 	const since = n - DEALT;
 	if (since < 0) {
 		const rng = new Rng((n * 2654435761) ^ 0x9e3779b9);
-		const opponent = FIELD[(n + rng.int(0, FIELD.length - 1)) % FIELD.length] as Opponent;
+		const opponent = DRAWN[(n + rng.int(0, DRAWN.length - 1)) % DRAWN.length] as Opponent;
 		const twist = n % 3 === 0 ? (TWISTS[0] as Twist) : rng.pick(TWISTS.slice(1));
 		return { ...fight, hero: rng.int(0, heroes().length - 1), opponent, twist };
 	}
-	// (Every third day is a straight fight; the days between go round the twists.)
+	// (Seven opponents, so everybody comes up once a week. Every third day is a straight fight; the days between go round
+	// the twists.)
 	const twists = TWISTS.slice(1);
 	const turn = since - Math.floor(since / 3) - 1;
 	const twist = since % 3 === 0 ? TWISTS[0] : twists[dealt(twists.length, turn, 0x2545f491)];
 	return {
 		...fight,
 		hero: dealt(heroes().length, since, 0x9e3779b9),
-		opponent: opponentOn(since),
+		opponent: FIELD[dealt(FIELD.length, since, 0x51ed270b)] as Opponent,
 		twist: twist as Twist,
 	};
 }

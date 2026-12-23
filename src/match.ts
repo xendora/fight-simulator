@@ -36,7 +36,10 @@ export const MATCH = {
 	 * be a press after `gap` seconds of none: somebody still hitting what's down isn't asking for the next round.
 	 */
 	skip: { from: 1.5, card: 0.9, gap: 0.4 },
-	/** Most rounds a match can go (draws don't score), after which whoever is ahead wins. */
+	/**
+	 * Most rounds a match can go (draws don't score), after which whoever is ahead wins; the longest it can be without
+	 * a draw and two more, for one that's more than best of three.
+	 */
 	maxRounds: 5,
 } as const;
 
@@ -186,8 +189,7 @@ export class Match {
 	}
 
 	private isOver(): boolean {
-		return (
-			this.wins[0] >= this.roundsToWin || this.wins[1] >= this.roundsToWin || this.results.length >= MATCH.maxRounds
-		);
+		const most = Math.max(MATCH.maxRounds, this.roundsToWin * 2 + 1);
+		return this.wins.some((w) => w >= this.roundsToWin) || this.results.length >= most;
 	}
 }

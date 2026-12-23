@@ -1,11 +1,15 @@
 import type { App } from "../app";
 import { DIFFICULTIES, type Difficulty } from "../content/ai";
+import { STARTS } from "../content/city";
 import { CAUSES, type CauseId } from "../content/coach";
 import type { FighterDef } from "../content/fighters";
-import { ROSTER } from "../content/ladder";
+import { opponentById, ROSTER } from "../content/ladder";
+import { LEVEL_NOTE, levelNumber, levelSaid } from "../content/levels";
 import { CHOICE_NAMES, LIGHT_CHOICES } from "../content/lights";
+import { tollOf } from "../content/paper";
 import { SCENES, type Scene, sceneById } from "../content/scenes";
 import { wearing } from "../content/suits";
+import { isBent, PLAIN_TERMS, readTerms, type Terms } from "../content/terms";
 import { heldOn, PAD, padBoundTo, padToSave, rebindPad, resetPad } from "../input/gamepad";
 import { inHand } from "../input/inHand";
 import {
@@ -22,19 +26,21 @@ import {
 	resetKeys,
 } from "../input/keyboard";
 import { BACK, CROSS, DPAD, padPicture, START, STICK } from "../input/padPictures";
-import { MATCH } from "../match";
 import type { Keeper } from "../progress/keeper";
 import { browserStore, exportCode, importCode, readSetting, writeSetting } from "../progress/profile";
 import { TRIALS } from "../progress/trial";
 import { LOOK_NAMES, type LookName, look } from "../render/look";
 import { QUALITY_CHOICES } from "../render/quality";
+import { DUMMY_MODES, type DummyMode } from "../sim/ai/trainingDummy";
 import type { ButtonName } from "../sim/input";
+import { frontPage } from "./frontPage";
 import { moveListHtml } from "./hud";
 import {
 	type Btn,
 	challengesScreen,
 	dailyScreen,
 	drilledScreen,
+	goalsBox,
 	type Leaving,
 	ladderScreen,
 	offeredTrials,
@@ -49,11 +55,13 @@ import {
 	titleGreeting,
 	whatBeatThem,
 } from "./progressScreens";
+import { namedRow, termsBox, termsScreen } from "./termsScreen";
 
 type Screen =
 	| "none"
 	| "title"
 	| "select"
+	| "terms"
 	| "controls"
 	| "moves"
 	| "keys"
@@ -119,6 +127,15 @@ function touchOnly(): boolean {
 	);
 }
 
+/** What the practice dummy can be told to do, in training. */
+const DUMMY_DOES: Partial<Record<DummyMode, string>> = {
+	stand: "Stands still",
+	block: "Blocks",
+	parry: "Parries",
+	attack: "Attacks",
+	wander: "Wanders",
+};
+
 /** What to tell a player choosing between the heroes: one line, and three bars out of 5. */
 const BLURB: Record<string, { line: string; speed: number; power: number; health: number }> = {
 	Kestrel: { line: "Fast and light. Gets in first, and gets out again.", speed: 5, power: 3, health: 3 },
@@ -126,11 +143,12 @@ const BLURB: Record<string, { line: string; speed: number; power: number; health
 	Vesper: { line: "The tallest: a little more reach on every blow.", speed: 4, power: 3, health: 3 },
 };
 
-const LEVEL_NOTE: Record<Difficulty, string> = {
-	easy: "Slow to react, drops its combos. A good place to learn.",
-	normal: "Blocks, punishes mistakes and uses the city.",
-	hard: "Quick reactions, parries slow strikes, learns your habits fast.",
-};
+/** A button for each of the AI's levels: its number, and its name under that. */
+const levelButtons = (btn: Btn, what: string, row: string, on: (level: Difficulty) => boolean): string =>
+	DIFFICULTIES.map((d) => {
+		const label = `<span class="level-n">${levelNumber(d)}</span> <span class="level-name">${d}</span>`;
+		return btn(label, what, { arg: d, on: on(d), row });
+	}).join("");
 
 /** The controls of the device in hand, with its keys or buttons as they're set now (see `KEYS`, `PAD`). */
 export function controls(): [string, string][] {
@@ -201,8 +219,10 @@ export class Menu {
 	screen: Screen = "none";
 	private readonly el: HTMLElement;
 	private hero = 0;
-	/** The hero to meet in a plain match (null: the one after the player's in the list). */
-	private against: number | null = null;
+	/** Whom to meet in a plain match: a hero, by place, or a named opponent, by id (null: the hero after the player's in the list). */
+	private against: number | string | null = null;
+	/** And on what terms. */
+	private terms: Readonly<Terms> = PLAIN_TERMS;
 	private level: Difficulty = "normal";
 	/** Where "back" from the controls or the options goes: the title, or a fight's pause menu. */
 	private backTo: Screen = "title";
@@ -321,7 +341,8 @@ export class Menu {
 		this.keeper = keeper;
 		this.hero = this.app.playerHero;
 		this.ladderHero = this.hero;
-		this.against = this.app.foeHero;
+		this.against = this.app.foeNamed?.id ?? this.app.foeHero;
+		this.terms = this.app.terms;
 		this.level = keeper.level;
 	}
 
@@ -423,7 +444,9 @@ export class Menu {
 		if (!over) this.shownResult = false;
 		// Every lesson done (or skipped): said so, and remembered, so the title stops putting the lessons first. (A drill
 		// is only the one: that isn't remembered.)
-		if (this.app.mode === "lesson" && this.app.lesson?.over && this.screen === "none") {
+		// (And the situations' last: back to the list they're on, where the ones done are ticked.)
+		if (this.app.situations && this.app.lesson?.over && this.screen === "none") this.bringUp("challenges");
+		else if (this.app.mode === "lesson" && this.app.lesson?.over && this.screen === "none") {
 			if (!this.app.drill) remember("fight.learned", "1");
 			this.bringUp(this.app.drill ? "drilled" : "learned");
 		}
@@ -441,7 +464,10 @@ export class Menu {
 		this.clipNote = "";
 		this.clipWaiting = false;
 		this.bringUp("result");
-		if (this.app.mode === "match") this.keeper?.told();
+		if (this.app.mode !== "match") return;
+		this.keeper?.told();
+		// (The next match is at the level this one has moved to, unless they choose another.)
+		if (this.app.kind === "match") this.level = this.app.nextLevel ?? this.level;
 	}
 
 	/** A film is being made of this scene (null: it's done, or stopped). */
@@ -484,7 +510,8 @@ export class Menu {
 			// (Waiting for a key: that's off, and nothing changes.)
 			if (this.waiting) this.act("rebind");
 			else this.act("controls");
-		} else if (this.screen === "controls" || this.screen === "options") this.act("back");
+		} else if (this.screen === "terms") this.act("select");
+		else if (this.screen === "controls" || this.screen === "options") this.act("back");
 		else if (
 			["select", "daily", "ladder", "survival", "challenges", "records", "movie", "learned", "drilled"].includes(
 				this.screen,
@@ -595,8 +622,9 @@ export class Menu {
 			if (more) read(next);
 			else this.choose(next);
 		} else {
-			// Nothing further that way but what's left to read, or, down from the foot, buttons not yet come to.
-			const coming = by > 0 && buttons.find((b) => body.contains(b) && beyond(b) > 0);
+			// Nothing further that way but what's left to read, or, down from the foot, buttons not yet come to. (By more
+			// than the fraction of a pixel a row at the very end can stick out by: it was come to over and over.)
+			const coming = by > 0 && buttons.find((b) => body.contains(b) && beyond(b) > 1);
 			if (coming && beyond(coming) <= page) this.choose(coming);
 			else if (more) read();
 			else this.choose(this.nextTo(buttons, at, by, false, true));
@@ -752,14 +780,29 @@ export class Menu {
 				this.show("select");
 				this.el.querySelector<HTMLButtonElement>(`button[data-do="level"][data-arg="${this.level}"]`)?.focus();
 				break;
+			case "follow":
+				this.keeper?.follow(!this.keeper.follows);
+				this.show("select");
+				this.el.querySelector<HTMLButtonElement>('button[data-do="follow"]')?.focus();
+				break;
 			case "against":
-				this.against = this.heroAt(arg);
+				this.against = opponentById(arg ?? "")?.id ?? this.heroAt(arg);
 				this.show("select");
 				this.el.querySelector<HTMLButtonElement>(`button[data-do="against"][data-arg="${this.against}"]`)?.focus();
 				break;
+			case "terms":
+				this.show("terms");
+				break;
+			case "term": {
+				const [which = "", value = ""] = (arg ?? "").split(":");
+				this.terms = readTerms({ ...this.terms, [which]: which === "wins" ? Number(value) : value });
+				this.show("terms");
+				this.el.querySelector<HTMLButtonElement>(`button[data-do="term"][data-arg="${arg}"]`)?.focus();
+				break;
+			}
 			case "fight":
 				this.show("none");
-				void app.startMatch(this.hero, this.level, this.against);
+				void app.startMatch(this.hero, this.level, this.against, this.terms);
 				break;
 			case "rematch":
 				this.show("none");
@@ -849,6 +892,28 @@ export class Menu {
 				void app.startTrial(path);
 				break;
 			}
+			case "showTrial":
+				this.show("none");
+				app.settings.paused = false;
+				void app.showTrial();
+				break;
+			case "situation":
+				this.show("none");
+				void app.startSituation(Number(arg));
+				break;
+			case "dummy":
+			case "dummyAI":
+			case "place":
+				// (Training's, from its pause menu: it stays up, with the same one chosen.)
+				if (what === "place") void app.trainAt(Number(arg));
+				else if (what === "dummy") app.settings.opponent = (arg as DummyMode | undefined) ?? "stand";
+				else {
+					app.settings.opponent = "ai";
+					app.settings.difficulty = (arg as Difficulty | undefined) ?? "normal";
+				}
+				this.show(this.screen);
+				this.el.querySelector<HTMLButtonElement>(`button[data-do="${what}"][data-arg="${arg}"]`)?.focus();
+				break;
 			case "suit":
 				if (arg && this.keeper?.wear(arg)) {
 					this.show("select");
@@ -869,7 +934,10 @@ export class Menu {
 				const code = window.prompt("Paste a save code:");
 				if (code === null) break;
 				const p = importCode(code);
-				if (p) this.keeper.replace(p);
+				if (p) {
+					this.keeper.replace(p);
+					this.meet(this.keeper);
+				}
 				this.note = p ? "Loaded." : "That isn't a save code.";
 				this.byHand = "";
 				this.show("records");
@@ -1043,6 +1111,8 @@ export class Menu {
 			case "learnedFight":
 				// (The lessons over: a first real fight, against an opponent who goes easy.)
 				this.level = "easy";
+				this.against = null;
+				this.terms = PLAIN_TERMS;
 				this.show("none");
 				void app.startMatch(app.playerHero, "easy");
 				break;
@@ -1081,6 +1151,29 @@ export class Menu {
 		this.reloadDue = this.chosen.look !== look || this.chosen.bricks !== brickwork;
 		this.show(this.screen);
 		this.el.querySelector<HTMLButtonElement>(`button[data-do="${what}"]`)?.focus();
+	}
+
+	/** Training, paused: what the dummy does, or the AI in its place, and where. (The number keys do the first two as well.) */
+	private practiceScreen(btn: Btn): string {
+		const { settings, trainingAt } = this.app;
+		const dummy = DUMMY_MODES.map((mode) =>
+			btn(DUMMY_DOES[mode] ?? mode, "dummy", { arg: mode, on: settings.opponent === mode, row: "dummy" }),
+		).join("");
+		const ai = levelButtons(btn, "dummyAI", "ai", (d) => settings.opponent === "ai" && settings.difficulty === d);
+		const places = STARTS.map(({ by }, i) =>
+			btn(by, "place", { arg: String(i), on: i === trainingAt, row: `place${Math.floor(i / 4)}` }),
+		).join("");
+		return panel(
+			`<h2>Paused</h2>
+			<h2>The practice dummy</h2>
+			<div class="levels">${dummy}</div>
+			<h2>Or the AI</h2>
+			<div class="levels eight">${ai}</div>
+			<h2>Where</h2>
+			<div class="levels places">${places}</div>`,
+			`<nav class="row">${btn("Resume", "resume", { first: true, row: "go" })}${btn("Move list", "moves", { row: "go" })}${btn("Controls", "controls", { row: "go" })}${btn("Options", "options", { row: "go" })}${btn("Quit to title", "title", { row: "go" })}</nav>`,
+			"practice",
+		);
 	}
 
 	/** The movies there are: watch one, or make a film of it. */
@@ -1138,28 +1231,43 @@ export class Menu {
 						<strong>${def.name}</strong><em>${info.line}</em>
 						${bar("Speed", info.speed)}${bar("Power", info.power)}${bar("Health", info.health)}</button>`;
 				};
+				const named = typeof this.against === "string" ? opponentById(this.against) : undefined;
 				// Whom they meet: with more than two heroes, any of the others (the next in the list unless they choose).
 				const against = () => {
 					const n = app.fighterDefs.length;
 					if (n <= 2) return "";
-					const foe = this.against ?? (this.hero + 1) % n;
+					const foe = named ? -1 : (this.against ?? (this.hero + 1) % n);
 					const others = app.fighterDefs
 						.map((def, i) => ({ def, i }))
 						.filter(({ i }) => i !== this.hero)
 						.map(({ def, i }) => btn(def.name, "against", { arg: String(i), on: i === foe, row: "against" }));
-					return `<h2>Against</h2><div class="levels against">${others.join("")}</div>`;
+					return `<div class="levels against">${others.join("")}</div>`;
 				};
+				const follows = keeper
+					? btn(`Follows you: ${keeper.follows ? "on" : "off"}`, "follow", { row: "level", on: keeper.follows })
+					: "";
+				const goes = keeper?.follows
+					? "The next is a level up if you win, a level down if you lose."
+					: "It stays at this level till you change it.";
+				// (A named opponent has a level of their own, so there's none to choose.)
+				const level = named
+					? `<p class="menu-note">${named.line} At a level of their own: ${levelNumber(named.rating)}.</p>`
+					: `<div class="levels eight">${levelButtons(btn, "level", "level", (d) => d === this.level)}${follows}</div>
+					<p class="menu-note">${LEVEL_NOTE[this.level]} ${goes}</p>`;
 				return panel(
-					`<h2>Choose your fighter</h2>
+					`<div class="beside"><div><h2>Choose your fighter</h2>
 					<div class="heroes">${app.fighterDefs.map(card).join("")}</div>
 					${keeper ? suitPicker(keeper, app.heroDef(this.hero), btn) : ""}
-					${against()}
-					<h2>Opponent</h2>
-					<div class="levels">${DIFFICULTIES.map((d) => btn(d, "level", { arg: d, on: d === this.level, row: "level" })).join("")}</div>
-					<p class="menu-note">${LEVEL_NOTE[this.level]} Best of ${MATCH.roundsToWin * 2 - 1} rounds, ${MATCH.roundSeconds} seconds each.</p>`,
+					<h2>Against</h2>
+					${against()}${keeper ? namedRow(keeper, this.against, btn) : ""}
+					${level}</div>
+					<div>${keeper ? goalsBox(keeper, true) : ""}${termsBox(this.terms, named !== undefined, btn)}</div></div>`,
 					`<nav class="row">${btn("Fight!", "fight", { row: "go" })}${btn("Back", "title", { row: "go" })}</nav>`,
+					keeper ? "wide" : "",
 				);
 			}
+			case "terms":
+				return termsScreen(this.terms, btn);
 			case "controls": {
 				const [other, change] = inHand() === "keyboard" ? ["a gamepad's", "keys"] : ["the keyboard's", "buttons"];
 				return panel(
@@ -1232,13 +1340,16 @@ export class Menu {
 				);
 			}
 			case "pause": {
+				if (app.mode === "training") return this.practiceScreen(btn);
 				const restart =
 					app.mode === "lesson"
 						? app.drill
 							? outOfDrill(app, btn, false)
-							: `${btn("Skip this lesson", "skipLesson")}${btn("Start the lessons again", "lesson")}`
+							: app.situations
+								? btn("Skip this one", "skipLesson")
+								: `${btn("Skip this lesson", "skipLesson")}${btn("Start the lessons again", "lesson")}`
 						: app.mode === "trial"
-							? btn("Next trial", "nextTrial")
+							? `${btn("Show me", "showTrial")}${btn("Next trial", "nextTrial")}`
 							: app.mode === "movie"
 								? btn("Watch from the start", "rematch")
 								: app.mode === "cinematic" || (app.mode === "match" && app.kind === "match")
@@ -1301,7 +1412,8 @@ export class Menu {
 			case "result": {
 				const m = app.match;
 				if (!m) return "";
-				const names = app.sim.fighters.map((f) => f.def.name);
+				const [one, two] = app.sim.fighters;
+				const names: [string, string] = [one.def.name, two.def.name];
 				// (In cinematic mode nobody is playing: it's whoever won.)
 				const watching = app.mode === "cinematic";
 				const head =
@@ -1323,6 +1435,9 @@ export class Menu {
 				const noted = said(this.note, this.byHand);
 				const extras = keeper && !watching ? resultExtras(app, keeper, btn) : { body: "", nav: "" };
 				const beaten = watching ? { body: "", nav: "" } : whatBeatThem(app, btn);
+				// (A plain match's level, and where it's gone from there.)
+				const { was, now } = keeper?.last?.level ?? { was: app.settings.difficulty, now: app.settings.difficulty };
+				const won = m.winner === null ? null : m.winner === 0;
 				const against =
 					app.kind === "daily"
 						? `today's fight · ${app.twist.name}`
@@ -1330,7 +1445,7 @@ export class Menu {
 							? `ladder, rung ${app.ladder.rung + 1}`
 							: app.kind === "survival" && app.survival
 								? `survival, wave ${app.survival.wave.n}`
-								: `AI on ${app.settings.difficulty}`;
+								: `${app.foe ? `level ${levelNumber(app.foe.rating)}, their own` : `<b>${levelSaid(was, now, won, keeper?.follows ?? false)}</b>`}${isBent(app.terms) ? ` · ${app.twist.name}` : ""}`;
 				const run = app.ladder;
 				const lasting = app.survival;
 				const go = watching
@@ -1355,13 +1470,18 @@ export class Menu {
 							: btn("Save the knockout", "clip", { arg: "make" })
 						: "";
 				const clipped = this.clipNote ? `<p class="menu-note" role="status">${this.clipNote}</p>` : "";
+				// (What it did to the street's people. The same page however often this is written out.)
+				const toll = tollOf(m.results.flatMap((r) => (r.stats ? [r.stats.toll] : [])));
 				return panel(
-					`<h1>${head}</h1>
+					`<div class="spread"><div>
+					<h1>${head}</h1>
 					<p class="menu-note">${names[0]} ${m.wins[0]} – ${m.wins[1]} ${names[1]} · ${watching ? "cinematic mode" : against}</p>
 					${beaten.body}${extras.body}
-					<table>${rounds}</table>`,
+					<table>${rounds}</table>
+					${keeper && !watching ? goalsBox(keeper, false) : ""}
+					</div>${frontPage(toll, names, app.roundStart.seed)}</div>`,
 					`${noted}${clipped}<nav>${go}${beaten.nav}${clip}${extras.nav}${change}${btn("Title", "title")}</nav>`,
-					`narrow result ${watching || m.winner === 0 ? "won" : m.winner === 1 ? "lost" : ""}`,
+					`narrow result paged ${watching || m.winner === 0 ? "won" : m.winner === 1 ? "lost" : ""}`,
 				);
 			}
 			default:

@@ -160,15 +160,22 @@ test("every word of the HUD can be read, and none is on top of another, whatever
 		app.settings.paused = true;
 	});
 	await check("a fight", ["Counter", "Parry", "Countered you", "Broke your guard", "Super hurl ready", "Punch"]);
-	// The card between rounds (with the longest it has to say of what beat them), a lesson, the longest of the drills and
-	// training, whose panels and line are laid out with the rest.
+	// The card between rounds (with the longest it has to say of what beat them, and of the goals they have up), a lesson,
+	// the longest of the drills and training, whose panels and line are laid out with the rest.
 	await page.evaluate(async () => {
-		const { app } = window.__fight as Handle;
+		const { app, keeper } = window.__fight as Handle;
 		const { lab } = window as unknown as { lab: Lab };
 		app.settings.paused = false;
+		const goal = { n: 3, hero: "Kestrel", fights: 0 };
+		Object.assign(keeper.profile.goals.now, {
+			past: { ...goal, what: "grabs" },
+			least: { ...goal, what: "techniques" },
+			string: { ...goal, what: "←P K K" },
+		});
 		const end = { winner: 1, how: "time", perfect: false } as const;
 		const beaten = [{ cause: "through", damage: 300, times: 4, punches: 0, kicks: 4, by: {} } as const];
-		app.match?.endRound({ ...end, stats: app.tally.finish(end, app.sim.tick), beaten });
+		const stats = { ...app.tally.finish(end, app.sim.tick), techniques: ["a", "b", "c"], buildings: ["Bank"] };
+		app.match?.endRound({ ...end, stats, beaten });
 		for (let i = 0; i < 300 && !document.querySelector(".hud-card:not([hidden])"); i++) await lab.frames(1);
 		app.settings.paused = true;
 	});
@@ -180,6 +187,18 @@ test("every word of the HUD can be read, and none is on top of another, whatever
 		"push away",
 		"Next round",
 	]);
+	// (A small window's card has no room for the goals.)
+	for (const [height, there] of [
+		[720, 3],
+		[390, 0],
+	] as const) {
+		await page.setViewportSize({ width: 1280, height });
+		await expect(page.locator(".hud-card .goals li").filter({ visible: true })).toHaveCount(there);
+	}
+	await page.setViewportSize({ width: 1280, height: 720 });
+	await expect(page.locator(".hud-card .goals .done")).toHaveText(
+		"As Kestrel: land 3 different named techniques in one round · done",
+	);
 	for (const [where, there] of [
 		["a lesson", "Lesson 1 of"],
 		["a drill", "Strike, and get away"],
@@ -204,8 +223,11 @@ test("every word of the HUD can be read, and none is on top of another, whatever
 		await lab.frames(20);
 		app.settings.paused = true;
 		app.sim.fighters[0].action.kind = "hold";
+		// (And whose turn it is, after about the longest there is to say of it.)
+		app.turns.last = { first: 1, by: 104, blow: { by: 1, move: "whirlwindKick", how: "landed" }, down: 0 };
+		app.turns.version++;
 	});
-	await check("training", ["Dummy", "super hurl", "Punch", "Training"]);
+	await check("training", ["Dummy", "free first, by 104 ticks", "put you down", "super hurl", "Punch", "Training"]);
 });
 
 test("a newcomer is shown the main keys till they've used each, told why a press came to nothing, and shown which way the opponent is", async ({

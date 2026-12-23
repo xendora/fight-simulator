@@ -1,6 +1,7 @@
 import type { Moveset } from "../content/fighters";
 import type { ComboPath } from "../content/moves";
 import type { SimEvent } from "../sim/events";
+import { LESSON_PAUSE } from "./lesson";
 import { FULL_STRINGS, fullStringsFor } from "./tally";
 
 /**
@@ -26,10 +27,18 @@ export function trialsFor(set: Moveset | undefined): ComboPath[] {
 	return TRIALS.filter((p) => theirs.includes(p));
 }
 
+/** The trial after this one, for a hero with this set of moves (null: that was the last of theirs). */
+export function trialAfter(path: ComboPath, set: Moveset | undefined): ComboPath | null {
+	const theirs = trialsFor(set);
+	return theirs[theirs.indexOf(path) + 1] ?? null;
+}
+
 /**
  * One combo trial: land this string's moves, in order, in one combo. A
  * blow that isn't the next one (or a combo that drops) starts it over; the
- * later hits of a move that hits several times are the same blow.
+ * later hits of a move that hits several times are the same blow. (`shown`:
+ * it's being shown to the player, by their own fighter, and counts for
+ * nothing.)
  */
 export class TrialRun {
 	/** Moves landed so far, in order. */
@@ -37,11 +46,21 @@ export class TrialRun {
 	done = false;
 	tries = 0;
 	private last = "";
+	/** Seconds since it was done. */
+	private doneFor = 0;
 
 	constructor(
 		readonly path: ComboPath,
 		readonly me: 0 | 1 = 0,
+		readonly shown = false,
 	) {}
+
+	/** Time going by (real seconds): true once it's done, and has been shown as done for a moment. */
+	update(dt: number): boolean {
+		if (!this.done) return false;
+		this.doneFor += dt;
+		return this.doneFor >= LESSON_PAUSE;
+	}
 
 	watch(events: readonly SimEvent[]): "landed" | "done" | "dropped" | null {
 		let said: "landed" | "done" | "dropped" | null = null;

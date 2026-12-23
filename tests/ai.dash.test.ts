@@ -1,6 +1,5 @@
 import { describe, expect, it } from "vitest";
 import { spar } from "../spar/sparring";
-import { DIFFICULTIES } from "../src/content/ai";
 import { MOVES } from "../src/content/moves";
 import { WHOLE_ROUNDS } from "./support/limits";
 
@@ -9,7 +8,8 @@ describe("the AI opponent", () => {
 		"dashes in at every level, with something that lands as it gets there, and still does everything else",
 		async () => {
 			let everywhere = 0;
-			for (const level of DIFFICULTIES) {
+			// (The three the levels are made from, and the two that go beyond them: the rest are in between.)
+			for (const level of ["gentle", "easy", "normal", "hard", "savage"] as const) {
 				const counts: Record<string, number> = {};
 				let ticks = 0;
 				let landed = 0;

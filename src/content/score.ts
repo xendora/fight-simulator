@@ -44,6 +44,8 @@ export const SCORE = {
 	bigStomp: 250,
 	/** Survival's shades: each one put down, and as much again for each after the first with the same blow. */
 	shade: 40,
+	/** One of the street's people saved from the other fighter (once for each of them). */
+	saved: 200,
 	/** The knockout, each second left on the clock at it, and a round won without being touched. */
 	knockout: 1000,
 	perSecondLeft: 15,
@@ -83,6 +85,13 @@ export const STYLE = {
 	thrown: 25,
 	/** A shade put down. */
 	shade: 8,
+	/**
+	 * One of the street's people saved; and one killed by this side's own doing, which costs what being hit does. (No
+	 * more than once in so many ticks: a stomp that does for ten of them is the one thing done.)
+	 */
+	saved: 26,
+	lost: -30,
+	lostRest: 60,
 	/** Being hit: this much, and this much more for the heaviest blows. */
 	hurt: -30,
 	hurtHeavy: -50,

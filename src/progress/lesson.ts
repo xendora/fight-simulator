@@ -10,15 +10,19 @@ export const LESSON_PAUSE = 1.4;
 /** Ticks one thing may come after another and still be straight after it (see `leads`): a strike wound up all the way, and a bit. */
 const STRAIGHT_AFTER = 60;
 
+/** How soon after they're up a blow has to land to have met them as they rose (ticks). */
+const AS_THEY_RISE = 15;
+
 /** The hits something out of the street does, whoever sent it. */
 const THINGS: ReadonlySet<string> = new Set(["thrownProp", "swing", "explosion"]);
 
 /**
- * The guided first fight (see LESSONS), or a drill, a lesson on its own (see
- * CAUSES): which lesson the player is on, how much of it they've done, and
- * when it's done. It only watches: the fight's own events, and how far
- * player 1 has walked. (Like a combo trial, it's no part of the simulation,
- * and changes nothing in it.)
+ * The guided first fight (see LESSONS), a drill, a lesson on its own (see
+ * CAUSES), or the situations (see SITUATIONS): which lesson the player is on,
+ * how much of it they've done, and when it's done. It only watches: the
+ * fight's own events, how far player 1 has walked, and when the other one got
+ * up. (Like a combo trial, it's no part of the simulation, and changes nothing
+ * in it.)
  */
 export class LessonRun {
 	step = 0;
@@ -31,6 +35,8 @@ export class LessonRun {
 	private aloft = false;
 	/** The tick of what the next thing has to come straight after, for the lessons in which something does. */
 	private ledAt = Number.NEGATIVE_INFINITY;
+	/** The last tick the other one was seen getting to their feet. */
+	private risingAt = Number.NEGATIVE_INFINITY;
 
 	constructor(
 		readonly lessons: readonly Lesson[] = LESSONS,
@@ -44,6 +50,11 @@ export class LessonRun {
 	/** All of them done. */
 	get over(): boolean {
 		return this.step >= this.lessons.length;
+	}
+
+	/** The other one, as they are before each tick: no event says that somebody has got up. */
+	look(tick: number, them: Readonly<FighterState>): void {
+		if (them.action.kind === "getup") this.risingAt = tick;
 	}
 
 	/**
@@ -123,6 +134,12 @@ export class LessonRun {
 				return e.type === "grabBreak" && e.who === me;
 			case "recover":
 				return e.type === "recover" && e.who === me;
+			case "parrySecond":
+				return e.type === "parry" && e.victim === me && this.straightAfter(e);
+			case "punishWhirlwind":
+				return e.type === "hit" && e.attacker === me && e.punish === "blocked" && this.straightAfter(e);
+			case "meetRising":
+				return e.type === "hit" && e.attacker === me && e.move in MOVES && e.tick - this.risingAt <= AS_THEY_RISE;
 			default:
 				return false;
 		}
@@ -146,6 +163,11 @@ export class LessonRun {
 				return e.type === "block" && e.victim === me && e.gone >= GUARD.low;
 			case "dashAndBlock":
 				return e.type === "dash" && e.who === me;
+			case "parrySecond":
+				// (On their guard, or on them: either way it's the next that's to be parried.)
+				return (e.type === "block" || e.type === "hit") && e.victim === me;
+			case "punishWhirlwind":
+				return e.type === "block" && e.victim === me && e.move === "whirlwindKick";
 			default:
 				return false;
 		}

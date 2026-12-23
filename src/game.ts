@@ -4,7 +4,6 @@ import { Sfx } from "./audio/sfx";
 import type { Tread } from "./audio/steps";
 import type { Locate } from "./audio/synth";
 import { MUSIC_LEVELS } from "./audio/tracks";
-import { DIFFICULTIES } from "./content/ai";
 import { lightChoice } from "./content/lights";
 import { RUMBLE } from "./content/rumble";
 import { SCENES, type Scene, sceneById } from "./content/scenes";
@@ -440,8 +439,9 @@ export async function startGame(progress: (done: number, doing: string) => void)
 		else if (/^Digit[1-5]$/.test(e.code)) s.opponent = DUMMY_MODES[Number(e.code.slice(5)) - 1] ?? s.opponent;
 		else if (e.code === "Digit6") s.opponent = "ai";
 		else if (/^Digit[7-9]$/.test(e.code)) {
+			// (Three of its eight levels: the pause menu has them all.)
 			s.opponent = "ai";
-			s.difficulty = DIFFICULTIES[Number(e.code.slice(5)) - 7] ?? s.difficulty;
+			s.difficulty = (["easy", "normal", "hard"] as const)[Number(e.code.slice(5)) - 7] ?? s.difficulty;
 		} else if (e.code === "Digit0") s.watch = !s.watch;
 	});
 

@@ -1,11 +1,12 @@
 import type { App } from "../app";
 import { adviceOn } from "../content/coach";
-import { LESSONS } from "../content/lessons";
 import { MOVES, type MoveId } from "../content/moves";
 import { rankName } from "../content/score";
 import { type Action, keyFor, keysOf, keysVersion, withKeys } from "../input/keyboard";
+import type { Match } from "../match";
+import { doesGoal, GOAL_KINDS, goalWords } from "../progress/goals";
 import type { Keeper } from "../progress/keeper";
-import { trialId, trialsFor } from "../progress/trial";
+import { trialAfter, trialId, trialsFor } from "../progress/trial";
 import { look } from "../render/look";
 import type { SimEvent } from "../sim/events";
 import type { Hud } from "./hud";
@@ -45,6 +46,8 @@ export class ProgressHud {
 	private toastTimer = 0;
 	private cardKey = "";
 	private trialKey = "";
+	/** The trial's string was being shown, as of the last frame. */
+	private showing = false;
 	private readonly plain = look().hud === "plain";
 
 	constructor(
@@ -98,10 +101,12 @@ export class ProgressHud {
 			}
 		}
 		const trial = app.trial;
-		if (trial && app.mode === "trial" && trial.watch(events) === "done") {
+		if (trial && app.mode === "trial" && trial.watch(events) === "done" && !trial.shown) {
 			const first = this.keeper.passTrial(trialId(trial.path));
 			this.say(first ? "TRIAL PASSED!" : "PASSED AGAIN");
 		}
+		const situation = app.situation;
+		if (situation && (app.lesson?.doneFor ?? -1) >= 0) this.keeper.passSituation(situation.id);
 	}
 
 	/** Say something for the player: among their call-outs in the plain look, across the middle in the comic one. */
@@ -175,12 +180,25 @@ export class ProgressHud {
 		const advice = worst ? adviceOn(worst) : null;
 		this.card.innerHTML = `<h3>Round ${m.round}</h3><b>${points(s.score)}</b><em>${
 			s.bestRank > 0 ? rankName(s.bestRank) : "no style rank"
-		}</em><table>${rows}</table>${advice ? `<p class="coach">${advice.what} ${withKeys(advice.answer)}</p>` : ""}${this.app.skips && !m.decided ? `<p class="hint"><kbd>${keyFor(NEXT_ROUND)}</kbd> Next round</p>` : ""}`;
+		}</em><table>${rows}</table>${advice ? `<p class="coach">${advice.what} ${withKeys(advice.answer)}</p>` : ""}${m.decided ? "" : this.goals(m.results)}${this.app.skips && !m.decided ? `<p class="hint"><kbd>${keyFor(NEXT_ROUND)}</kbd> Next round</p>` : ""}`;
+	}
+
+	/** The goals up, with those a round of this match has done already. (They're paid for, and others set, once it's over.) */
+	private goals(rounds: Match["results"]): string {
+		const { app, keeper } = this;
+		const hero = app.sim.fighters[0].def.name;
+		const level = app.foe?.rating ?? app.settings.difficulty;
+		const items = GOAL_KINDS.map((k) => {
+			const goal = keeper.goals[k];
+			const done = rounds.some((r) => r.stats && doesGoal(goal, r.stats, hero, level));
+			return `<li${done ? ' class="done"' : ""}>${goalWords(goal, keysOf)}${done ? " · done" : ""}</li>`;
+		});
+		return `<h4>Your goals</h4><ul class="goals">${items.join("")}</ul>`;
 	}
 
 	/**
-	 * The guided first fight, or a drill: which lesson, what to do (its keys as they're set), how much of it is
-	 * done, and a tick when it is.
+	 * The guided first fight, a drill or a situation: which lesson, what to do (its keys as they're set), how much of
+	 * it is done, and a tick when it is.
 	 */
 	private lessonPanel(): void {
 		const run = this.app.lesson;
@@ -193,12 +211,13 @@ export class ProgressHud {
 		if (key === this.lessonKey) return;
 		this.lessonKey = key;
 		const drill = this.app.drill !== null;
+		const what = this.app.situations ? "Situation" : "Lesson";
 		const pips =
 			lesson.check === "move"
 				? `<p class="lesson-count">${run.count} of ${lesson.need} m</p>`
 				: `<p class="lesson-count">${"<b>●</b>".repeat(run.count)}${"○".repeat(lesson.need - run.count)}</p>`;
 		this.lesson.classList.toggle("done", done);
-		this.lesson.innerHTML = `<h3>${drill ? "Practice" : `Lesson ${run.step + 1} of ${LESSONS.length}`}</h3>
+		this.lesson.innerHTML = `<h3>${drill ? "Practice" : `${what} ${run.step + 1} of ${run.lessons.length}`}</h3>
 			<p class="lesson-title">${done ? "✓ " : ""}${lesson.title}</p>
 			<p class="lesson-say">${withKeys(lesson.say)}</p>${pips}
 			<p class="hint">${
@@ -213,17 +232,22 @@ export class ProgressHud {
 		}
 	}
 
-	/** A combo trial: the string, the moves landed so far, and how to go on. */
+	/** A combo trial: the string, the moves landed so far (by the player, or as it's shown to them), and how to go on. */
 	private trialPanel(): void {
 		const t = this.app.trial;
 		const on = this.app.mode === "trial" && t !== null;
 		if (this.trial.hidden === on) this.trial.hidden = !on;
+		if (this.showing !== (on && t.shown)) {
+			this.showing = on && t.shown;
+			if (on && !this.showing) this.say("YOUR TURN!");
+		}
 		if (!on || !t) return;
-		const key = `${t.path.inputs}:${t.landed}:${t.done}:${keysVersion}`;
+		const key = `${t.path.inputs}:${t.landed}:${t.done}:${t.shown}:${keysVersion}`;
 		if (key === this.trialKey) return;
 		this.trialKey = key;
 		// (Counted among the trials of the hero being played.)
-		const offered = trialsFor(this.app.heroDef(this.app.playerHero).moveset);
+		const { moveset } = this.app.heroDef(this.app.playerHero);
+		const offered = trialsFor(moveset);
 		const at = offered.indexOf(t.path) + 1;
 		const passed = this.keeper.profile.trials.includes(trialId(t.path));
 		const moves = t.path.moves
@@ -236,9 +260,13 @@ export class ProgressHud {
 		this.trial.innerHTML = `<h3>Combo trial ${at} of ${offered.length}${passed ? " · passed" : ""}</h3>
 			<p class="keys">${keysOf(t.path.inputs)}</p><ol>${moves}</ol>
 			<p class="hint">${
-				t.done
-					? `Done. <kbd>${keyFor("pause")}</kbd>, then Next trial.`
-					: "Land the whole string on the dummy in one combo: press the next button as each blow lands."
+				t.shown
+					? "Watch: it's yours to do once it's been shown."
+					: !t.done
+						? `Land them all in one combo: the next button as each blow lands. <kbd>${keyFor("pause")}</kbd> for Show me.`
+						: trialAfter(t.path, moveset)
+							? "Done. On to the next."
+							: `Done, and that's the last of them. <kbd>${keyFor("pause")}</kbd> to go.`
 			}</p>`;
 	}
 }

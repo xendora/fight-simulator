@@ -45,13 +45,18 @@ test("every screen leads back to where it was opened from: the title, or a fight
 			training: () => app.startTraining(),
 			lessons: () => app.startLesson(),
 			drill: () => app.startDrill("after"),
+			situation: () => app.startSituation(0),
+			trial: async () => {
+				esc();
+				for (const what of ["title", "challenges", "trial"]) press(what);
+			},
 			cinematic: () => app.startCinematic(),
 			movie: () => app.startMovie(),
 		};
 		// Buttons that open another screen (the rest start something, change a setting, or reload the page).
 		// ("Leave" asks whether they're sure, as quitting a fight that counts does.)
 		const opens = new Set(
-			"select daily ladder survival challenges records movie controls options moves keys leave".split(" "),
+			"select terms daily ladder survival challenges records movie controls options moves keys leave".split(" "),
 		);
 		const wrong: string[] = [];
 		let walked = 0;
@@ -115,7 +120,9 @@ test("every button can be reached by the keys, with the one chosen in view, what
 	for (const [width, height] of SIZES) {
 		await page.setViewportSize({ width, height });
 		const wrong = await page.evaluate(async () => {
-			const { app } = window.__fight as Handle;
+			const { app, keeper } = window.__fight as Handle;
+			// (Everybody there is to meet beaten, so that they're all there to be chosen from.)
+			keeper.profile.beaten = "tinder magpie bulwark clamp comet heron rampart nightjar".split(" ");
 			const menu = document.getElementById("menu") as HTMLElement;
 			const key = (code: string) => window.dispatchEvent(new KeyboardEvent("keydown", { code }));
 			const press = (what: string) => menu.querySelector<HTMLButtonElement>(`button[data-do="${what}"]`)?.click();
@@ -144,7 +151,7 @@ test("every button can be reached by the keys, with the one chosen in view, what
 				look("as it opens");
 				if (body && body.scrollTop > 0) wrong.push(`${name} doesn't open at its top`);
 				for (let i = 0; i < 80; i++)
-					for (const code of ["ArrowDown", ...Array<string>(7).fill("ArrowRight")]) {
+					for (const code of ["ArrowDown", ...Array<string>(8).fill("ArrowRight")]) {
 						key(code);
 						look(`after ${code}`);
 					}
@@ -163,6 +170,7 @@ test("every button can be reached by the keys, with the one chosen in view, what
 			for (const path of [
 				"",
 				"select",
+				"select terms",
 				"daily",
 				"ladder",
 				"survival",
@@ -178,6 +186,16 @@ test("every button can be reached by the keys, with the one chosen in view, what
 				const ways = path.split(" ").filter(Boolean);
 				for (const p of ways) press(p);
 				check(ways.at(-1) ?? "title");
+			}
+			// Practice, paused: training (what the dummy does, and where), a trial and a situation.
+			title();
+			for (const ways of ["training", "challenges trial", "challenges situation"]) {
+				for (const p of ways.split(" ")) press(p);
+				await new Promise((r) => setTimeout(r, 0));
+				key("Escape");
+				check("pause");
+				press("title");
+				app.frame(performance.now());
 			}
 			// And a fight's own: paused, and over (which answers to no key for a moment).
 			title();
@@ -453,6 +471,7 @@ test.describe("with nothing but a touch screen", () => {
 			["match", ["Ladder", "Start the climb"]],
 			["match", ["Survival", "Start"]],
 			["trial", ["Challenges", "J J J K"]],
+			["lesson", ["Challenges", "Parry the second blow"]],
 			["training", ["Training"]],
 		];
 		for (const [which, taps] of modes) {

@@ -26,14 +26,20 @@ export type LessonCheck =
 	| "leaveGuard"
 	| "dashAndBlock"
 	| "breakFree"
-	| "recover";
+	| "recover"
+	// The situations' own (see SITUATIONS): a parry straight after a blow stopped or taken, a hit on them still getting
+	// over the whirlwind kick that was blocked, and one that lands as they get to their feet.
+	| "parrySecond"
+	| "punishWhirlwind"
+	| "meetRising";
 
 /**
  * One step of the guided first fight: one button at a time, against the
  * practice dummy. What it's called, what to do (a key written as its
  * action's name in braces, {Punch}, and {Move} for the four that move: each
  * shown as it's set), what counts and how many of it, and what the dummy does
- * meanwhile. (A drill is one of these on its own: see `src/content/coach.ts`.)
+ * meanwhile. (A drill is one of these on its own: see `src/content/coach.ts`.
+ * The situations are a list of their own: see `src/content/situations.ts`.)
  */
 export interface Lesson {
 	title: string;

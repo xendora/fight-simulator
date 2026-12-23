@@ -63,7 +63,7 @@ async function ready(page: Page): Promise<void> {
 			};
 			for (let i = 0; i < 60 && !there(); i++) {
 				await lab.press(13);
-				for (let j = 0; j < 3 && !there(); j++) await lab.press(15);
+				for (let j = 0; j < 8 && !there(); j++) await lab.press(15);
 			}
 			const screen = document.getElementById("menu")?.dataset.screen;
 			if (!there()) throw new Error(`never came to ${what} on ${screen}`);
@@ -132,11 +132,30 @@ test("the lessons, the HUD and the menus name the buttons of whichever's in hand
 			await lab.pick("controls");
 			await lab.pick("back");
 			await lab.pick("challenges");
-			await look("the trials", "#menu .trials");
+			// (The situations under them are only their titles: what each has pressed is said in it, below.)
+			await look("the trials", "#menu .trials:not(.situations)");
+			await lab.pick("title");
+			await lab.pick("select");
+			await look("the goals, before a fight", "#menu .goals");
+			await lab.pick("title");
+			await lab.pick("challenges");
 			await lab.pick("trial");
 			await lab.frames(2);
 			await look("a trial", ".hud-trial .keys");
+			await look("a trial's hint", ".hud-trial .hint");
 			await home();
+			// The situations, one after another: at the end of them it's back to the list they're on.
+			await lab.pick("challenges");
+			await lab.pick("situation");
+			while (app.lesson && !app.lesson.over) {
+				await look(`a situation: ${app.situation?.title}`, ".hud-lesson");
+				app.skipLesson();
+			}
+			await lab.till("the list", () => document.getElementById("menu")?.dataset.screen === "challenges");
+			// (A screen that came up by itself takes a moment.)
+			await new Promise((r) => setTimeout(r, 600));
+			await lab.pick("title");
+			await lab.frames(2);
 			// The lessons, one after another, and what's said once they're through.
 			await lab.pick("lesson");
 			while (app.lesson && !app.lesson.over) {
@@ -211,12 +230,14 @@ test("the lessons, the HUD and the menus name the buttons of whichever's in hand
 			await lab.till("the card", () => document.querySelector(".hud-card:not([hidden])") !== null);
 			await look("the round's card", ".hud-card");
 			await look("what beat them, on it", ".hud-card .coach");
+			await look("the goals, on it", ".hud-card .goals");
 			// Lost: what beat them, the drill for it, and what's said once it's done.
 			await lab.till("the next round", () => m.phase === "fight");
 			lose();
 			const on = (screen: string) => () => document.getElementById("menu")?.dataset.screen === screen;
 			await lab.till("the result", on("result"));
 			await look("what beat them, on the result", "#menu .beaten");
+			await look("the goals, on the result", "#menu .goals");
 			await new Promise((r) => setTimeout(r, 600));
 			await lab.pick("drill");
 			await look("a drill", ".hud-lesson");
@@ -230,7 +251,7 @@ test("the lessons, the HUD and the menus name the buttons of whichever's in hand
 		return read;
 	}, Button.Grab);
 	const places = (r: Read[]) => [...new Set(r.map((x) => x.where))];
-	expect(places(read.gamepad ?? [])).toHaveLength(35);
+	expect(places(read.gamepad ?? [])).toHaveLength(43);
 	expect(places(read.keyboard ?? [])).toEqual(places(read.gamepad ?? []));
 	for (const { where, words, pictures } of read.gamepad ?? []) {
 		expect(words.match(KEYS) ?? [], `${where}, with a gamepad: ${words}`).toEqual([]);
@@ -332,6 +353,63 @@ test("a button changed with the gamepad alone plays, is named, and is still set 
 	});
 	expect(await named()).toEqual({ punch: "X Y", block: "RB RT", first: "X X X X", at: "title" });
 	expect(await played()).toEqual(["guard", "attack"]);
+});
+
+test("everything in training and the trials can be done with the gamepad alone", async ({ page }) => {
+	await page.setViewportSize({ width: 844, height: 390 });
+	await begin(page);
+	const did = await page.evaluate(async () => {
+		const { app, keeper } = window.__fight as Handle;
+		const { lab } = window as unknown as { lab: Lab };
+		const START = 9;
+		const screen = () => document.getElementById("menu")?.dataset.screen;
+		const did: string[] = [];
+		// What the dummy does, the AI in its place, and where: the menu stays up, with the same one chosen.
+		await lab.goTo("training");
+		await lab.frames(5);
+		await lab.press(START);
+		for (const [what, arg] of [
+			["dummy", "block"],
+			["dummy", "wander"],
+			["dummyAI", "hard"],
+			["place", "6"],
+			["dummy", "parry"],
+		] as const) {
+			await lab.goTo(what, arg);
+			await lab.frames(2);
+			const at = document.activeElement as HTMLElement;
+			did.push(`${app.settings.opponent} by ${app.trainingAt}, ${at.dataset.arg} on ${screen()}`);
+		}
+		await lab.press(START);
+		did.push(`${app.settings.paused}, ${Math.round(app.sim.fighters[0].pos.x)}`);
+		await lab.press(START);
+		await lab.goTo("title");
+		await lab.frames(2);
+		// A trial: shown by their own fighter, and then theirs, with nothing counted for it.
+		await lab.goTo("challenges");
+		await lab.goTo("trial", "0");
+		await lab.frames(5);
+		await lab.press(START);
+		await lab.goTo("showTrial");
+		await lab.till("it being shown", () => app.trial?.shown === true, 60);
+		await lab.till("the whole of it", () => app.trial?.done === true, 60 * 10);
+		await lab.till("their turn", () => app.trial?.shown === false, 60 * 10);
+		did.push(`${app.trial?.path.inputs}: ${app.trial?.landed} landed, ${keeper.profile.trials.length} passed`);
+		await lab.press(START);
+		await lab.goTo("nextTrial");
+		did.push(`${app.trial?.path.inputs}`);
+		return did;
+	});
+	expect(did).toEqual([
+		"block by 0, block on pause",
+		"wander by 0, wander on pause",
+		"ai by 0, hard on pause",
+		"ai by 6, 6 on pause",
+		"parry by 6, parry on pause",
+		"false, 7",
+		"P P P P: 0 landed, 0 passed",
+		"P P P K",
+	]);
 });
 
 test("a heavy blow shakes the gamepad harder than a light one; not on the keyboard, nor turned off, nor watching", async ({

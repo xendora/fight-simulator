@@ -24,11 +24,19 @@ const MARK: Record<string, (e: SimEvent) => boolean> = {
 	clamp: (e) => e.type === "grabbed" && e.attacker === 1,
 	// Through walls and out of the sky.
 	comet: (e) => (e.type === "tear" && e.who === 1) || (e.type === "attack" && e.who === 1 && AIR.has(e.move)),
+	// In from out of reach, over and over.
+	heron: (e) => e.type === "dash" && e.who === 1,
 	// Blows held to full weight, and thunderclaps.
 	rampart: (e) => (e.type === "chargeRelease" || e.type === "clapStart") && e.who === 1,
 	// Under what's thrown at her.
 	nightjar: (e) => e.type === "dodge" && e.who === 1 && e.duck === true,
 };
+
+/**
+ * How many times as much of it they do as the rest of them, on average: half as much again. A dash in is something
+ * everybody does now and then (1.3 a round), so of that it's more: Heron's five would still be 2.7 with no signature.
+ */
+const MORE: Record<string, number> = { heron: 2.5 };
 
 /**
  * Rounds each. (What anyone does in a round is a matter of luck: judged by six of them, one opponent against
@@ -111,7 +119,7 @@ describe("the ladder's opponents", () => {
 				const others = ROSTER.filter((other) => other !== o);
 				let theirs = 0;
 				for (const other of others) theirs += (await mean(other, o.id)) / others.length;
-				expect(await mean(o, o.id), o.id).toBeGreaterThan(theirs * 1.5);
+				expect(await mean(o, o.id), o.id).toBeGreaterThan(theirs * (MORE[o.id] ?? 1.5));
 			}
 		},
 		WHOLE_ROUNDS,

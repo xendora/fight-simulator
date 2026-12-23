@@ -1,6 +1,7 @@
 import type { StructureDef } from "../content/city";
 import type { Moveset } from "../content/fighters";
 import { type ComboPath, comboPaths, KICKING_PARTS, MOVES, type MoveId } from "../content/moves";
+import { noToll, type Toll } from "../content/paper";
 import { rankOf, SCORE, STYLE } from "../content/score";
 import type { RoundEnd } from "../match";
 import type { SimEvent } from "../sim/events";
@@ -133,7 +134,14 @@ export interface RoundStats {
 	chunks: number;
 	props: number;
 	explosions: number;
+	/** The street's people: killed by its own doing (those still in the air as the round ends, too), and saved. */
 	bystanders: number;
+	saved: number;
+	/**
+	 * What became of the street's people, by whose hand: both sides', for the morning paper. (It goes on being counted
+	 * till the next round: whoever the last blow sent flying comes down after it.)
+	 */
+	toll: Toll;
 	/** The best run-up a blow had behind it, 0 to 1. */
 	runUp: number;
 	/** How the round ended for this side. */
@@ -172,6 +180,9 @@ export class FightTally {
 	private comboHits = 0;
 	/** The tick the last shade was put down on. */
 	private shadeAt = -1;
+	/** The tick a death last cost style on, and whoever has been saved so far (their place in the crowd), by whom. */
+	private lostAt = Number.NEGATIVE_INFINITY;
+	private readonly savedBy = new Map<number, Side>();
 	private lastGain = 0;
 	/** The tick style has drained up to. */
 	private drainedTo = 0;
@@ -214,6 +225,8 @@ export class FightTally {
 		this.comboBlows.clear();
 		this.comboHits = 0;
 		this.shadeAt = -1;
+		this.lostAt = Number.NEGATIVE_INFINITY;
+		this.savedBy.clear();
 		this.lastGain = startTick;
 		this.drainedTo = startTick;
 		this.comboMoves = [];
@@ -358,8 +371,29 @@ export class FightTally {
 				case "explosion":
 					if (e.by === me) s.explosions++;
 					break;
-				case "bystanderDown":
-					if (e.by === me) s.bystanders++;
+				case "bystanderDown": {
+					s.toll.lost[e.by ?? 2]++;
+					// (Saved, and killed all the same: they aren't both.)
+					const saver = this.savedBy.get(e.who);
+					if (saver !== undefined) s.toll.saved[saver]--;
+					if (saver === me) s.saved--;
+					this.savedBy.delete(e.who);
+					if (e.by !== me) break;
+					s.bystanders++;
+					if (e.tick - this.lostAt < STYLE.lostRest) break;
+					this.lostAt = e.tick;
+					this.gain(STYLE.lost, e.tick, false);
+					break;
+				}
+				case "bystanderSaved":
+					// (Each of them the once, or they could be thrown back and forth for it.)
+					if (this.savedBy.has(e.who)) break;
+					this.savedBy.set(e.who, e.by);
+					s.toll.saved[e.by]++;
+					if (e.by !== me) break;
+					s.saved++;
+					this.points(SCORE.saved);
+					this.gain(STYLE.saved, e.tick);
 					break;
 			}
 		}
@@ -375,9 +409,10 @@ export class FightTally {
 
 	/**
 	 * The round is over: add what its end is worth and give the whole of it.
-	 * `winner` as the match has it; `endTick` the tick it ended on.
+	 * `winner` as the match has it; `endTick` the tick it ended on; `falling` how many bystanders this side has
+	 * done for who haven't come down yet (its last blow's, most likely).
 	 */
-	finish(end: { winner: Side | null; how: RoundEnd; perfect: boolean }, endTick: number): RoundStats {
+	finish(end: { winner: Side | null; how: RoundEnd; perfect: boolean }, endTick: number, falling = 0): RoundStats {
 		const s = this.s;
 		s.won = end.winner === this.me;
 		s.ko = s.won && end.how === "ko";
@@ -389,7 +424,7 @@ export class FightTally {
 		if (s.perfect) this.points(SCORE.perfect);
 		s.score = Math.round(this.score);
 		s.bestRank = this.best;
-		return { ...s, blows: { ...s.blows } };
+		return { ...s, blows: { ...s.blows }, bystanders: s.bystanders + falling };
 	}
 
 	/** Seconds-left bonus for a knockout (the app knows the clock). */
@@ -518,6 +553,8 @@ function blank(): RoundStats {
 		props: 0,
 		explosions: 0,
 		bystanders: 0,
+		saved: 0,
+		toll: noToll(),
 		runUp: 0,
 		won: false,
 		ko: false,

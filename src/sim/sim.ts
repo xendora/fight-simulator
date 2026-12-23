@@ -67,6 +67,7 @@ import { Fires } from "./fires";
 import { actGrab, breakOut, byTheAnkle, decideGrab, landThrow, resolveGrabs, rocketHit } from "./grab";
 import { guardGone, wearGuard } from "./guard";
 import type { InputFrame } from "./input";
+import { Openings } from "./openings";
 import { initPhysics, lob, RAPIER, tiltXQuat, WORLD_GRAVITY } from "./physics";
 import { landPounce, resolvePounce } from "./pounce";
 import { FIGHTER_GROUPS, type PropBox, Props, unrotate } from "./props";
@@ -169,6 +170,8 @@ export class Sim {
 	timeUp = false;
 	/** Events since the last drainEvents(). */
 	private events: SimEvent[] = [];
+	/** Who has left themselves open, for the events to say so (see `Openings`). */
+	private readonly openings = new Openings();
 	/** Destructible buildings, in a city. */
 	readonly destruction: Destruction | null = null;
 	/** Street props (cars, lamp posts, barriers, crates), in a city. */
@@ -347,6 +350,7 @@ export class Sim {
 				: undefined,
 		};
 
+		const told = this.events.length;
 		for (const f of fighters) {
 			f.prevPos.x = f.pos.x;
 			f.prevPos.y = f.pos.y;
@@ -428,6 +432,7 @@ export class Sim {
 			body.setNextKinematicTranslation({ x: f.pos.x, y: f.pos.y + centreOffset(f.def), z: f.pos.z });
 		}
 
+		this.openings.look(fighters);
 		resolveHits(fighters, ctx);
 		this.strikeProps();
 		this.strikeWalls(ctx);
@@ -489,6 +494,7 @@ export class Sim {
 		this.settleHalves();
 		this.stepCrowd();
 		this.shadesCome(ctx);
+		this.openings.mark(this.events, told);
 		this.inputLog.push([inputs[0], inputs[1]]);
 		this.tick++;
 	}
@@ -975,7 +981,7 @@ export class Sim {
 			const at = inFront(band, mid.x, mid.y, mid.z, foe.def.radius);
 			// (A wall it couldn't break stands between them: it stops there.)
 			const walled = at >= 0 && d !== null && d.between({ x: w.x, y: w.y, z: w.z }, mid);
-			if (at >= 0 && !walled && clapHits(by, foe, w, at, ctx) && foe.holding >= 0) this.putDown(foe);
+			if (at >= 0 && !walled && clapHits(by, foe, w, at, ctx) && foe.holding >= 0) this.putDown(foe, w.by);
 		}
 		const props = this.props;
 		if (props) {
@@ -1469,7 +1475,7 @@ export class Sim {
 			});
 			return;
 		}
-		if (f.holding >= 0) this.putDown(f);
+		if (f.holding >= 0) this.putDown(f, by);
 		const dealt = hurt(f, units(worth), ctx);
 		// Thrown down, and out from under it the way they were facing away from its middle.
 		const at = { x: 0, y: 0, z: 0, radius: 0 };
@@ -2148,7 +2154,7 @@ export class Sim {
 			return;
 		}
 		// (Whatever they were carrying is dropped.)
-		if (f.holding >= 0) this.putDown(f);
+		if (f.holding >= 0) this.putDown(f, by);
 		const dealt = hurt(f, units(worth) * falloff, ctx);
 		setAction(f, "launched");
 		f.vel.x = (dx * BLAST.fling[0] * falloff) / f.def.weight;
@@ -2300,7 +2306,7 @@ export class Sim {
 			if (k === "lift") faceToward(f, props.liftFrom(i));
 			// (Someone held by the neck faces whoever has them.)
 			const { caught } = f.action;
-			if (k !== "lift" && k !== "carry" && k !== "throwProp") this.putDown(f);
+			if (k !== "lift" && k !== "carry" && k !== "throwProp") this.putDown(f, this.stoppedBy(f));
 			else if (f.holdingPerson) props.carry(i, this.holdPoint(f), f.facing + Math.PI);
 			else if (!this.carryTo(i, this.holdPoint(f), f.facing, k === "lift" ? caught?.lay : undefined)) {
 				// A wall kept it from them: it's out of their hands, where it is.
@@ -2864,14 +2870,38 @@ export class Sim {
 		this.events.push({ type: "propThrow", tick: this.tick, who: f.index, prop: i, kicked: true });
 	}
 
-	/** Set the held prop down (or let it fall, if knocked out of their hands). */
-	private putDown(f: FighterState): void {
+	/** Set the held prop down (or let it fall, if knocked out of their hands: `by` whoever's doing that was). */
+	private putDown(f: FighterState, by: 0 | 1 | null = f.index): void {
 		const props = this.props;
 		const i = f.holding;
 		if (!props || i < 0) return;
 		const fwd = forwardOf(f);
 		props.release(i, { x: fwd.x * 1.5, y: 0.5, z: fwd.z * 1.5 }, f.index, this.tick, false);
 		this.emptyHands(f);
+		if (by !== null && by !== f.index) this.saved(props.personOf(i), by, "freed");
+	}
+
+	/** Whose doing it is that they've stopped what they were at: the other one's, if they've just been hit or grabbed. */
+	private stoppedBy(f: Readonly<FighterState>): 0 | 1 | null {
+		if (f.action.kind === "held") return (1 - f.index) as 0 | 1;
+		return f.lastHit && this.tick - f.lastHit.tick <= 1 ? sentBy(f) : f.index;
+	}
+
+	/**
+	 * One of the street's people (`who`: their place in the crowd, or -1), saved by a fighter from the other one:
+	 * knocked out of their hands, or caught when they'd been thrown. It's told, those on that side cheer, and it's worth
+	 * a little of the meter, the first time for each of them (or two fighters could throw one back and forth for it).
+	 */
+	private saved(who: number, by: 0 | 1, how: "freed" | "caught"): void {
+		const crowd = this.crowd;
+		const p = crowd?.people[who];
+		if (!crowd || !p || p.haunt) return;
+		const f = this.fighters[by];
+		if (!p.saved && !f.koed) f.super = Math.min(1, f.super + SUPER.saved);
+		p.saved = true;
+		crowd.cheerFor(by);
+		const point = { x: p.x, y: p.y + 0.85, z: p.z };
+		this.events.push({ type: "bystanderSaved", tick: this.tick, who, point, by, how });
 	}
 
 	/**
@@ -2974,6 +3004,7 @@ export class Sim {
 			f.vel.z = dir.z * CATCH.give;
 			f.hitStop = CATCH.freeze;
 			ctx.events.push({ type: "catch", tick: ctx.tick, who: f.index, prop: i, point, strength });
+			this.saved(props.personOf(i), f.index, "caught");
 			return true;
 		}
 		// Too heavy: off to the side it's already more to (or, dead ahead, the side with more room).

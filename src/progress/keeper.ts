@@ -1,8 +1,12 @@
 import type { App } from "../app";
 import { DIFFICULTIES, type Difficulty } from "../content/ai";
+import { opponentById } from "../content/ladder";
+import { levelAfter } from "../content/levels";
 import { rankName } from "../content/score";
 import { type Suit, suitById, suitsFor } from "../content/suits";
+import { isBent, readTerms } from "../content/terms";
 import { type Daily, dailyFor, shareLine } from "./daily";
+import { type Goal, type GoalKind, goalsNow } from "./goals";
 import {
 	bothNews,
 	canRead,
@@ -32,6 +36,8 @@ export interface LastFight {
 	day?: { first: boolean; best: boolean; share: string };
 	/** The rival: how often they've met, and how often the player has won. */
 	rival?: { met: number; beaten: number };
+	/** A plain match against a hero: the level it was at, and the one the next is at (see `LeftOff`). */
+	level?: { was: Difficulty; now: Difficulty };
 }
 
 /**
@@ -116,6 +122,14 @@ export class Keeper {
 		});
 	}
 
+	/** A situation done (see SITUATIONS): kept the first time. */
+	passSituation(id: string): void {
+		if (this.profile.situations.includes(id)) return;
+		this.change((p) => {
+			if (!p.situations.includes(id)) p.situations.push(id);
+		});
+	}
+
 	/** One of the main keys used in a fight, or breaking out of a combo: told once, it isn't told again (see `KeyStrip`, `Hud.breakPrompt`). */
 	used(key: string): void {
 		if (this.profile.tried.includes(key)) return;
@@ -124,12 +138,13 @@ export class Keeper {
 		});
 	}
 
-	/** Start over from a profile pasted in (or a blank one), whatever was there. */
+	/** Start over from a profile pasted in (or a blank one), whatever was there, and from where that one left off. */
 	replace(p: Profile): void {
 		this.profile = p;
 		this.unsaved = [];
 		this.save();
 		this.handOver();
+		this.leftOff();
 	}
 
 	/**
@@ -169,10 +184,15 @@ export class Keeper {
 		this.app.rivalFile = this.profile.rival.habits;
 	}
 
-	/** The app, starting this visit from where the last one left off: the turn of the lights, and who the player was and met. */
+	/**
+	 * The app, starting from where the profile left off: the turn of the lights, who the player was and met, and on what
+	 * terms.
+	 */
 	private leftOff(): void {
-		const { lights, hero, foe } = this.profile.last;
+		const { lights, hero, foe, named } = this.profile.last;
 		this.app.lightTurn = lights;
+		this.app.terms = readTerms(this.profile.last);
+		this.app.foeNamed = (this.profile.beaten.includes(named) && opponentById(named)) || null;
 		const place = (name: string) => this.app.fighterDefs.findIndex((d) => d.name === name);
 		const me = Math.max(0, place(hero));
 		const them = place(foe);
@@ -180,9 +200,26 @@ export class Keeper {
 		this.app.foeHero = them >= 0 && them !== me ? them : null;
 	}
 
-	/** The level the player last chose for a match. */
+	/** The level the player's next match is at, unless they choose another: the last one's, or a step from it. */
 	get level(): Difficulty {
 		return DIFFICULTIES.find((d) => d === this.profile.last.level) ?? "normal";
+	}
+
+	/** The three goals they have up (see `GOALS`). */
+	get goals(): Record<GoalKind, Goal> {
+		return goalsNow(this.profile);
+	}
+
+	/** Does the level follow the player, from match to match? */
+	get follows(): boolean {
+		return this.profile.last.follows;
+	}
+
+	/** Have it follow them, or stay where they've put it. */
+	follow(on: boolean): void {
+		this.change((p) => {
+			p.last.follows = on;
+		});
 	}
 
 	/** A fight begun: counted, with the turn of the lights; and what was chosen for it, if it was the player's to choose. */
@@ -194,11 +231,16 @@ export class Keeper {
 				? {
 						hero: app.heroDef(app.playerHero).name,
 						foe: app.foeHero === null ? "" : app.heroDef(app.foeHero).name,
-						level: app.settings.difficulty,
+						named: app.foe?.id ?? "",
+						// (A named opponent has a level of their own: the player's waits for their next match against a hero.)
+						...(app.foe ? {} : { level: app.settings.difficulty }),
+						...app.terms,
 					}
 				: {};
 		this.change((p) => {
 			p.last.begun++;
+			// (The goals as they were read a moment ago: one is for whoever isn't being played, which is about to change.)
+			p.goals.now = goalsNow(p);
 			Object.assign(p.last, { lights, ...chosen });
 		});
 	}
@@ -217,19 +259,37 @@ export class Keeper {
 		const level: Difficulty = app.foe?.rating ?? app.settings.difficulty;
 		const hero = app.sim.fighters[0].def.name;
 		const won = m.winner === 0;
-		const record: FightRecord = { kind: app.kind, hero, level, rounds, won, score };
+		const plain = app.kind === "match";
+		const record: FightRecord = {
+			kind: app.kind,
+			hero,
+			...(app.foe ? { foe: app.foe.id } : {}),
+			level,
+			...(plain && isBent(app.terms) ? { bent: true } : {}),
+			rounds,
+			won,
+			score,
+		};
 		const today = this.today;
 		const daily = app.kind === "daily" ? app.daily : null;
 		// (Copied out: the run goes on, and the change may have to be made again later. See `change`.)
 		const run = app.kind === "ladder" && app.ladder ? { ...app.ladder, results: [...app.ladder.results] } : null;
 		const lasting = app.kind === "survival" && app.survival ? { ...app.survival } : null;
 		const habits = app.foe?.rival ? app.learnedHabits() : null;
+		// (A named opponent's level is their own: no fight with one moves the player's.)
+		const moves = plain && !app.foe;
+		const now = this.follows ? levelAfter(level, m.winner === null ? null : won) : level;
+		if (moves) app.nextLevel = now;
 		const untold = this.heard ? null : (this.last?.news ?? null);
 		this.heard = false;
 		this.last = this.change((p) => {
 			const suited = earnedSuits(p);
 			const news = recordFight(p, record, today);
 			const last: LastFight = { record, news };
+			if (moves) {
+				p.last.level = now;
+				last.level = { was: level, now };
+			}
 			if (daily) {
 				const d = recordDay(p, daily.day, score, won);
 				const r = rounds[rounds.length - 1];

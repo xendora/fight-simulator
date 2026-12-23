@@ -1,13 +1,16 @@
 import type { App } from "../app";
 import { CUES } from "../audio/cues";
+import type { Difficulty } from "../content/ai";
 import { DAMAGE } from "../content/damage";
 import { type FighterDef, fighterHeight, type Moveset } from "../content/fighters";
 import { BURST, GUARD } from "../content/flow";
 import { FINISHES, SUPER, SUPER_HURL } from "../content/grabs";
+import { levelNumber } from "../content/levels";
 import { type ComboPath, comboPaths, hasMove, MOVES, type StringContext } from "../content/moves";
 import { CLAP, TEAR } from "../content/power";
 import { PUNT } from "../content/props";
 import { SWINGS, swingOf } from "../content/swings";
+import { turnLine } from "../content/turns";
 import { keyFor, keysOf, keysVersion, moveKeys, oneKeyFor } from "../input/keyboard";
 import type { ScreenBox } from "../render/damageNumbers";
 import { KO_CLEAR } from "../render/impact";
@@ -21,6 +24,8 @@ import type { Sim } from "../sim/sim";
 import { CALLS, type Call, Callouts, callsOf, staleCall } from "./callouts";
 
 const hex = (c: number) => `#${c.toString(16).padStart(6, "0")}`;
+/** Who one of the AI is, under their name. */
+const atLevel = (level: Difficulty) => `AI · level ${levelNumber(level)}`;
 
 /** Seconds before the player's told again that they're landing the same thing over and over. */
 const STALE_AGAIN = 5;
@@ -98,6 +103,9 @@ export class Hud {
 	private keysAt = -1;
 	/** Points to the opponent from the edge of the picture when they're out of it (see `GameView.pointer`). */
 	private readonly pointer: HTMLElement;
+	/** Whose turn it is, in training (see `turnSaid`), and which exchange that was after (-1: nothing's said). */
+	private readonly turn: HTMLElement;
+	private turnAt = -1;
 
 	constructor(
 		el: HTMLElement,
@@ -114,6 +122,7 @@ export class Hud {
 				<div class="hud-timer"></div>
 				${sideHtml("p2")}
 			</div>
+			<div class="hud-turn" hidden><b></b><small></small></div>
 			${this.plain ? "" : `${combo("p1")}${combo("p2")}<div class="hud-callout"></div>`}
 			<div class="hud-banner"></div>
 			<div class="hud-prompt" hidden></div>
@@ -162,6 +171,7 @@ export class Hud {
 		this.breaker = el.querySelector(".hud-break") as HTMLElement;
 		this.lifter = el.querySelector(".hud-lift") as HTMLElement;
 		this.pointer = el.querySelector(".hud-foe") as HTMLElement;
+		this.turn = el.querySelector(".hud-turn") as HTMLElement;
 		this.root = el;
 		this.reset(app.sim);
 		app.restartListeners.push((sim) => this.reset(sim));
@@ -315,7 +325,33 @@ export class Hud {
 				});
 			}
 		}
+		if (!this.turn.hidden) {
+			const r = this.turn.getBoundingClientRect();
+			const [left, right] = [r.left / all.width, r.right / all.width];
+			boxes.push({ left, right, top: r.top / all.height, bottom: r.bottom / all.height });
+		}
 		this.app.view.effects.written = boxes;
+	}
+
+	/**
+	 * In training, whose turn it is: after each exchange, who's free first and by how many ticks (see `Turns`), up
+	 * under the middle of the bars, over everything that goes on. It's there till the next exchange is over.
+	 */
+	private turnSaid(sim: Sim): void {
+		const { turns, tellsTurns } = this.app;
+		const last = tellsTurns ? turns.last : null;
+		const at = last ? turns.version : -1;
+		if (at === this.turnAt) return;
+		this.turnAt = at;
+		this.turn.hidden = last === null;
+		if (last) {
+			const { text, sub } = turnLine(last, sim.fighters[1].def.name);
+			const [line, under] = this.turn.children as unknown as [HTMLElement, HTMLElement];
+			line.textContent = text;
+			under.textContent = sub;
+			this.turn.dataset.first = last.first === null ? "both" : last.first === 0 ? "you" : "them";
+		}
+		this.keepClear();
 	}
 
 	/** A line of smaller words under what an element says. */
@@ -559,13 +595,11 @@ export class Hud {
 		// (A movie has bars, titles and captions of its own: see MovieFrame.)
 		this.root.classList.toggle("movie", mode === "movie");
 		const who = [
-			mode === "cinematic" ? "AI" : set.watch || mode === "attract" ? `AI · ${set.difficulty}` : "You",
+			mode === "cinematic" ? "AI" : set.watch || mode === "attract" ? atLevel(set.difficulty) : "You",
 			mode === "cinematic"
 				? "AI"
 				: set.opponent === "ai" || (mode !== "training" && mode !== "trial" && mode !== "lesson")
-					? this.app.foe
-						? `AI · ${this.app.foe.rating}`
-						: `AI · ${set.difficulty}`
+					? atLevel(this.app.foe?.rating ?? set.difficulty)
 					: `Dummy · ${set.opponent}`,
 		];
 		const left = this.app.timeLeft;
@@ -581,6 +615,7 @@ export class Hud {
 		const over = sim.fighters.some((f) => f.koed) || match?.phase === "roundOver";
 		this.pointOut(who[0] === "You" && !over);
 		if (this.plain) this.callRows(dt);
+		this.turnSaid(sim);
 		// (What pulses holds still for those who'd have nothing flash.)
 		this.root.classList.toggle("steady", !set.flashes);
 		for (const [i, s] of this.sides.entries()) {

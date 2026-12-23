@@ -20,7 +20,7 @@ export type SuitUnlock =
 	| { kind: "win"; level: "normal" | "hard"; hero: string }
 	/** Combo trials passed. */
 	| { kind: "trials"; n: number }
-	/** The ladder: this far up it (7 is the top). */
+	/** The ladder: this far up it (8 is the top; or cleared, however many there were on it then). */
 	| { kind: "ladder"; rung: number }
 	/** A hero's mastery: this level, as that hero (see `MASTERY`). */
 	| { kind: "mastery"; hero: string; level: number }
@@ -165,7 +165,7 @@ export const SUITS: readonly Suit[] = [
 		id: "basalt-verdigris",
 		hero: "Basalt",
 		name: "Verdigris",
-		unlock: { kind: "ladder", rung: 7 },
+		unlock: { kind: "ladder", rung: 8 },
 		colors: {
 			primary: 0x3a8a74,
 			secondary: 0x2e2a22,

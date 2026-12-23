@@ -642,6 +642,7 @@ body:has(#help:not([hidden])) #hud {
 #hud.hush .hud-callout,
 #hud.hush .hud-calls,
 #hud.hush .hud-toast,
+#hud.hush .hud-turn,
 #hud.hush .hud-prompt {
 	display: none;
 }
@@ -1028,9 +1029,18 @@ body.look-plain .menu-hint.warn {
 	gap: 10px;
 }
 
-/* Whom they fight, with more than two heroes: room before the choice of how good the AI is. */
-.menu .levels.against {
-	margin-bottom: 18px;
+/*
+ * Whom they fight, with more than two heroes, and under them the named opponents, to meet again once beaten: room
+ * before the choice of how good the AI is.
+ */
+.menu .levels.against,
+.menu .named {
+	margin-bottom: 10px;
+}
+
+.menu .levels.named {
+	flex-wrap: wrap;
+	gap: 4px;
 }
 
 .menu .menu-foot .levels {
@@ -1107,6 +1117,62 @@ body.look-plain .menu .volume {
 .menu .keys-table button {
 	font-size: 16px;
 	padding: 4px 14px;
+}
+
+/* The AI's eight levels: a number each, its name under it; and whether the level follows the player. */
+.menu .levels.eight {
+	flex-wrap: wrap;
+	gap: 6px;
+}
+
+.menu .menu-panel .eight button {
+	padding: 5px 10px;
+	font-size: 16px;
+	letter-spacing: 0.06em;
+	text-align: center;
+}
+
+.menu .eight .level-n,
+.menu .eight .level-name {
+	display: block;
+	line-height: 1.15;
+}
+
+.menu .eight .level-n {
+	font-size: 19px;
+}
+
+.menu .eight .level-name {
+	font-size: 12px;
+}
+
+/* Training, paused (the dummy, the AI and the place), and a match's terms: a row or two of buttons each. */
+.menu .menu-panel:is(.practice, .terms) button {
+	padding-inline: 12px;
+	font-size: 16px;
+	letter-spacing: 0.08em;
+}
+
+.menu :is(.practice, .terms) .levels {
+	flex-wrap: wrap;
+	margin-bottom: 18px;
+}
+
+.menu .terms .levels {
+	margin-bottom: 14px;
+}
+
+/* The named opponents on the select screen, all eight in a row. */
+.menu .menu-panel .named button {
+	padding: 5px 8px;
+	font-size: 16px;
+	letter-spacing: 0.03em;
+}
+
+.menu .practice .places {
+	display: grid;
+	grid-template-columns: repeat(4, 1fr);
+	margin-bottom: 0;
 }
 
 .menu .keys-note,
@@ -1573,6 +1639,57 @@ body.look-plain .hud-power.pop {
 	bottom: max(15%, calc(var(--foot) + 46 * var(--u)));
 }
 
+/* Whose turn it is, in training: under the middle of the bars, over all that goes on (see Hud.turnSaid). */
+.hud-turn {
+	position: absolute;
+	top: 74px;
+	left: 50%;
+	width: max-content;
+	max-width: 60vw;
+	text-align: center;
+	translate: -50% 0;
+	color: #fff;
+	text-shadow:
+		2px 2px 0 #000,
+		-1px -1px 0 #000;
+}
+
+.hud-turn[hidden] {
+	display: none;
+}
+
+.hud-turn b {
+	display: block;
+	font-size: 22px;
+	font-weight: normal;
+	letter-spacing: 1px;
+}
+
+.hud-turn small {
+	display: block;
+	font-size: 15px;
+}
+
+.hud-turn[data-first="you"] b {
+	color: #ffd34d;
+}
+
+.hud-turn[data-first="them"] b {
+	color: #ff9d8f;
+}
+
+/* (The comic look's shouts keep out from under it.) */
+#hud:has(.hud-turn:not([hidden])) .hud-callout {
+	top: max(20%, 128px);
+}
+
+/* (No room between the two sides' icons for what it was: only whose turn it is.) */
+@media (max-width: 720px) {
+	.hud-turn small {
+		display: none;
+	}
+}
+
 /* Caught: the key that breaks out of it, over the player's head (see Hud.breakPrompt). And over what's there to be picked up, the key for that. */
 .hud-break,
 .hud-lift {
@@ -1633,6 +1750,41 @@ body.look-plain .hud-prompt {
 		rgb(var(--shade) / 60%) 84%,
 		rgb(var(--shade) / 0%)
 	);
+}
+
+body.look-plain .hud-turn {
+	top: calc(84 * var(--u));
+	padding: calc(7 * var(--u)) calc(56 * var(--u)) calc(8 * var(--u));
+	font-family: var(--text);
+	color: var(--ink);
+	text-shadow: inherit;
+	background: linear-gradient(
+		90deg,
+		rgb(var(--shade) / 0%),
+		rgb(var(--shade) / 60%) 16%,
+		rgb(var(--shade) / 60%) 84%,
+		rgb(var(--shade) / 0%)
+	);
+}
+
+body.look-plain .hud-turn b {
+	font-size: max(14px, calc(20 * var(--u)));
+	font-weight: 600;
+	line-height: 1.2;
+	letter-spacing: 0.02em;
+}
+
+body.look-plain .hud-turn small {
+	font-size: max(12px, calc(15 * var(--u)));
+	line-height: 1.25;
+}
+
+body.look-plain .hud-turn[data-first="you"] b {
+	color: var(--gold);
+}
+
+body.look-plain .hud-turn[data-first="them"] b {
+	color: #f0897a;
 }
 
 body.look-plain .hud-keys {
@@ -2255,6 +2407,36 @@ body.look-plain .impact {
 	padding: 2px 14px 2px 0;
 }
 
+/* The player's goals, and which of them the match has done so far. (A small window has no room for them.) */
+.hud-card h4 {
+	margin: 10px 0 2px;
+	font: inherit;
+	font-weight: 700;
+}
+
+.hud-card .goals {
+	max-width: 19em;
+	margin: 0;
+	padding-left: 1.2em;
+}
+
+.hud-card .goals .done {
+	color: #ffd34d;
+}
+
+@media (max-height: 560px) {
+	.hud-card :is(h4, .goals) {
+		display: none;
+	}
+}
+
+/* (In the comic look it stands over what's said of how the round ended, so it runs out of room sooner.) */
+@media (max-height: 680px) {
+	body:not(.look-plain) .hud-card :is(h4, .goals) {
+		display: none;
+	}
+}
+
 /* A round lost: what cost them the most in it, and what to do about it. */
 .hud-card .coach {
 	max-width: 17em;
@@ -2517,6 +2699,10 @@ body.look-plain .menu-note.warn {
 	gap: 8px;
 }
 
+.menu .trials + h2 {
+	margin-top: 22px;
+}
+
 .menu .trials button,
 .menu .suits button {
 	font-size: 16px;
@@ -2599,6 +2785,156 @@ body.look-plain .menu-note.warn {
 .menu .result td.num {
 	text-align: right;
 	font-variant-numeric: tabular-nums;
+}
+
+/*
+ * The morning paper beside a match's result (see ui/frontPage.ts). It's a thing on the table, not a part of the menu, so
+ * it's the same in both looks; and beside what the result says where there's the width for it, under it otherwise.
+ */
+.menu .spread {
+	display: grid;
+	gap: 18px 28px;
+	align-items: start;
+}
+
+body .menu .paper {
+	padding: 12px 16px 10px;
+	font:
+		14px / 1.35 Georgia,
+		"Times New Roman",
+		serif;
+	letter-spacing: 0;
+	color: #211e19;
+	background: linear-gradient(100deg, #e9e3d4, #ded7c5);
+	box-shadow: 0 5px 16px rgb(0 0 0 / 50%);
+}
+
+body .menu .paper p {
+	margin: 0;
+}
+
+.menu .paper .masthead {
+	font-size: 25px;
+	line-height: 1.25;
+	text-align: center;
+	border-bottom: 1px solid;
+}
+
+.menu .paper .edition {
+	margin-top: 1px;
+	font-size: 12px;
+	text-align: center;
+	border-block: 1px solid;
+}
+
+body .menu .paper .headline {
+	margin: 12px 0 6px;
+	font-size: 31px;
+	font-weight: 700;
+	line-height: 1.03;
+	text-wrap: balance;
+}
+
+.menu .paper .line {
+	font-style: italic;
+}
+
+body .menu .paper table {
+	width: 100%;
+	margin: 12px 0 0;
+	font: inherit;
+	color: inherit;
+	border-top: 1px solid;
+}
+
+body .menu .paper :is(td, th) {
+	padding: 3px 0;
+	font-weight: 400;
+	text-align: left;
+}
+
+body .menu .paper :is(td, th) ~ :is(td, th) {
+	width: 4em;
+	text-align: right;
+	font-variant-numeric: tabular-nums;
+}
+
+body .menu .paper tbody td {
+	font-weight: 700;
+}
+
+body .menu .paper :is(thead, tfoot) :is(td, th) {
+	font-size: 13px;
+	color: #5b5445;
+}
+
+body .menu .paper tfoot :is(td, th) {
+	border-top: 1px solid #a39a85;
+}
+
+@media (min-width: 800px) {
+	body .menu-panel.narrow.paged {
+		width: min(880px, 96vw);
+	}
+
+	body .menu-panel.paged nav {
+		flex-flow: row wrap;
+		gap: 8px;
+	}
+
+	.menu .spread {
+		grid-template-columns: minmax(0, 1fr) 290px;
+	}
+}
+
+/*
+ * The player's own goals (see src/content/goals.ts): beside what there is to choose on the select screen where there's
+ * the width for it, under it otherwise; and under the rounds on a match's result.
+ */
+.menu .goals ul {
+	margin: 4px 0 10px;
+	padding-left: 18px;
+	font:
+		15px / 1.45 ui-sans-serif,
+		system-ui,
+		sans-serif;
+}
+
+.menu .goals li {
+	margin-bottom: 8px;
+}
+
+/* A match's terms, under the goals (and on their own screen, a line on one of them over the next): room before a heading. */
+.menu .beside .terms {
+	margin-top: 22px;
+}
+
+.menu .menu-panel.terms .menu-note + h2 {
+	margin-top: 16px;
+}
+
+.menu .beside .terms :is(h2, .menu-note) {
+	margin: 0 0 10px;
+}
+
+.menu .beside .terms button {
+	font-size: 19px;
+}
+
+@media (min-width: 1160px) {
+	body .menu-panel.wide {
+		width: min(1110px, 96vw);
+	}
+
+	.menu .menu-panel.wide h2 {
+		margin-bottom: 8px;
+	}
+
+	.menu .beside {
+		display: grid;
+		grid-template-columns: minmax(0, 1fr) 250px;
+		gap: 32px;
+	}
 }
 
 .menu .share {

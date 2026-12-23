@@ -7,8 +7,18 @@
  * finishes combos and how much it presses.
  */
 
-export type Difficulty = "easy" | "normal" | "hard";
-export const DIFFICULTIES: readonly Difficulty[] = ["easy", "normal", "hard"];
+/** How good it is: eight levels, from the gentlest up (as the player meets them: `src/content/levels.ts`). */
+export type Difficulty = "gentle" | "easy" | "mild" | "fair" | "normal" | "tough" | "hard" | "savage";
+export const DIFFICULTIES: readonly Difficulty[] = [
+	"gentle",
+	"easy",
+	"mild",
+	"fair",
+	"normal",
+	"tough",
+	"hard",
+	"savage",
+];
 
 /** What the AI weighs in open play (see `FighterAI.choose`). */
 export type AiOption =
@@ -140,7 +150,8 @@ export interface AiLevel {
 	signature?: Signature;
 }
 
-export const AI_LEVELS: Readonly<Record<Difficulty, AiLevel>> = {
+/** The three the rest are blended from. The limits on one-button play are set for these: they stay as they are. */
+const NAMED: Readonly<Record<"easy" | "normal" | "hard", AiLevel>> = {
 	easy: {
 		reaction: [17, 20],
 		thinkEvery: [16, 26],
@@ -195,6 +206,50 @@ export const AI_LEVELS: Readonly<Record<Difficulty, AiLevel>> = {
 		whim: 0.2,
 		learn: 0.12,
 	},
+};
+
+/** However good a level comes out, it sees nothing sooner than so many ticks after it's done. */
+const QUICKEST = 6;
+
+/** A level so much of the way from one to another in every number (`t`: 0 is the one, 1 the other; past them, beyond). */
+function between(one: AiLevel, other: AiLevel, t: number): AiLevel {
+	const at = (a: number, b: number, least = 0, most = 1) =>
+		Math.round(Math.min(most, Math.max(least, a + (b - a) * t)) * 1000) / 1000;
+	const ticks = (a: readonly [number, number], b: readonly [number, number], least: number) =>
+		[Math.round(at(a[0], b[0], least, 99)), Math.round(at(a[1], b[1], least + 1, 99))] as const;
+	return {
+		reaction: ticks(one.reaction, other.reaction, QUICKEST),
+		thinkEvery: ticks(one.thinkEvery, other.thinkEvery, 4),
+		defend: at(one.defend, other.defend),
+		parry: at(one.parry, other.parry),
+		duck: at(one.duck, other.duck),
+		turn: at(one.turn, other.turn),
+		recover: at(one.recover, other.recover),
+		burst: at(one.burst, other.burst),
+		comboFinish: at(one.comboFinish, other.comboFinish),
+		hitConfirm: t < 0.5 ? one.hitConfirm : other.hitConfirm,
+		letGo: at(one.letGo, other.letGo),
+		punish: at(one.punish, other.punish),
+		breakGrab: at(one.breakGrab, other.breakGrab),
+		aggression: at(one.aggression, other.aggression),
+		whim: at(one.whim, other.whim, 0.05),
+		learn: at(one.learn, other.learn, 0.01),
+	};
+}
+
+/**
+ * All eight. How far along each of the steps between is was set by playing every level against the one below it, 200
+ * rounds and more as in a match: each wins 60 to 70% of them. (Easy to normal was once one step, and nine in ten.)
+ */
+export const AI_LEVELS: Readonly<Record<Difficulty, AiLevel>> = {
+	gentle: between(NAMED.easy, NAMED.normal, -0.33),
+	easy: NAMED.easy,
+	mild: between(NAMED.easy, NAMED.normal, 0.28),
+	fair: between(NAMED.easy, NAMED.normal, 0.57),
+	normal: NAMED.normal,
+	tough: between(NAMED.normal, NAMED.hard, 0.45),
+	hard: NAMED.hard,
+	savage: between(NAMED.normal, NAMED.hard, 1.65),
 };
 
 /**

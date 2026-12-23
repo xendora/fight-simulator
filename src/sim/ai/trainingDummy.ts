@@ -33,8 +33,11 @@ export type DummyMode =
 	| "launch"
 	| "answer"
 	| "meet"
-	| "press";
-/** The modes training's number keys choose between (the rest are the guided first fight's and the drills' own). */
+	| "press"
+	| "pair"
+	| "whirlwind"
+	| "rise";
+/** The modes to choose between in training (the rest are the guided first fight's, the drills' and the situations' own). */
 export const DUMMY_MODES: readonly DummyMode[] = ["stand", "block", "parry", "attack", "wander"];
 
 /** The lessons' and drills' modes: how near it walks up (metres between the two), and ticks between its punches... */
@@ -50,6 +53,15 @@ const PRESS_EVERY = 24;
 const ANSWER_FROM = 3;
 /** Meet mode: how far off someone dashing in is as it swings (metres). (That gives them a quarter of a second from the dash.) */
 const MEET_AT = 2;
+/**
+ * Pair mode's two blows. (Of all the pairs there are, the ones furthest apart: a quarter of a second from the first
+ * on a guard to the second, where two quick punches have half that, which is no time to press again in.)
+ */
+const PAIR = "←P P";
+/** Whirlwind mode's string: a whirlwind kick is its last. */
+const WHIRLWIND = "P P K K";
+/** Rise mode's: only the first of it, a sweep at their legs. (Low and slow: no quick punch meets it halfway.) */
+const SWEEP = "←K K";
 
 const PUNCH = makeInput(0, 0, Button.Punch);
 const GUARD = makeInput(0, 0, Button.Block);
@@ -117,6 +129,11 @@ export const GRAB_RANGE = 1.5;
  * - meet: stands there till you dash in, and punches as you get to it
  * - press: walks up and throws string after string, hardly stopping
  *
+ * And the situations' (see SITUATIONS):
+ * - pair: as string, with two blows, the second a moment after the first
+ * - whirlwind: as string, with one that ends in a whirlwind kick
+ * - rise: stands there till it's put down, and comes up sweeping at your legs
+ *
  * Unlike the AI opponent it sees everything at once and follows simple
  * routines: it's for practising against, not for a fight.
  */
@@ -174,7 +191,7 @@ export class TrainingDummy {
 
 	/** The lessons' and drills' modes: ticks before it next does its one thing. */
 	private nextIn: number = JAB.every;
-	/** Answer and meet modes: they've thrown something, or dashed in, and it hasn't hit back yet. */
+	/** Answer, meet and rise modes: they've thrown something, dashed in or put it down, and it hasn't hit back yet. */
 	private owes = false;
 
 	/** With the place to look round (`world`), it can find a building's wall to run up. */
@@ -205,10 +222,12 @@ export class TrainingDummy {
 			case "string":
 			case "press":
 				return this.overAndOver(self, other, this.mode === "press" ? PRESS_EVERY : STRING_EVERY, () =>
-					this.hands.string(
-						stringNamed(self.def.moveset, "P P P") ?? (stringsFor(self.def.moveset).ground[0] as ComboPath),
-					),
+					this.hands.string(this.named(self, "P P P")),
 				);
+			case "pair":
+				return this.overAndOver(self, other, STRING_EVERY, () => this.hands.string(this.named(self, PAIR)));
+			case "whirlwind":
+				return this.overAndOver(self, other, STRING_EVERY, () => this.hands.string(this.named(self, WHIRLWIND)));
 			case "guard":
 				return this.overAndOver(self, other, JAB.every, PUNCH, GUARD);
 			case "grab":
@@ -221,7 +240,14 @@ export class TrainingDummy {
 				return this.answerBack(self, other);
 			case "meet":
 				return this.meetDash(self, other);
+			case "rise":
+				return this.riseSweeping(self, other);
 		}
+	}
+
+	/** One of its hero's strings, by what's pressed for it (they all have these). */
+	private named(self: Readonly<FighterState>, inputs: string): ComboPath {
+		return stringNamed(self.def.moveset, inputs) ?? (stringsFor(self.def.moveset).ground[0] as ComboPath);
 	}
 
 	/** One thing and nothing else: up to arm's length, and there, every so often, that (and `between` meanwhile). */
@@ -276,6 +302,24 @@ export class TrainingDummy {
 		const punches = stringNamed(self.def.moveset, "P P");
 		if (punches) this.hands.string(punches);
 		return this.hands.play(self, other) ?? NEUTRAL;
+	}
+
+	/**
+	 * Rise mode: nothing, till it's put down. Then it comes up with a sweep: a blow already on its way as it gets to
+	 * its feet lands first, and one thrown once it's seen to be up is too late.
+	 */
+	private riseSweeping(self: Readonly<FighterState>, other: Readonly<FighterState>): InputFrame {
+		const playing = this.hands.play(self, other);
+		if (playing) return playing;
+		const k = self.action.kind;
+		if (k === "knockdown" || k === "getup") this.owes = true;
+		else if (this.owes && k !== "launched") {
+			this.owes = false;
+			// (Met already, it has been hit, and that's the end of it.)
+			if (k === "free") this.hands.string(this.named(self, SWEEP), 1);
+			return this.hands.play(self, other) ?? NEUTRAL;
+		}
+		return NEUTRAL;
 	}
 
 	/** Toward them, till it's as near as that (null: it is). */

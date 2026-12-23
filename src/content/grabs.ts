@@ -198,6 +198,8 @@ export const SUPER = {
 	taken: 0.5,
 	/** For each of survival's shades put down. */
 	shade: 0.02,
+	/** For saving one of the street's people from the other one (see `Sim.saved`): once for each of them. */
+	saved: 0.1,
 	parts: 3,
 	/** What each thing costs, in parts. */
 	costs: { burst: 1, tear: 1, clap: 1, hurl: 3 },

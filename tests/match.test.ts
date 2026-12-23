@@ -149,6 +149,25 @@ describe("a match", () => {
 		expect(m.winner).toBe(1);
 	});
 
+	it("leaves room for two drawn rounds in a best of five, too", () => {
+		const m = new Match(3);
+		const rounds: (0 | 1 | null)[] = [0, null, 1, 0, null, 1, 0];
+		for (const winner of rounds) {
+			expect(m.decided).toBe(false);
+			m.phase = "fight";
+			m.endRound({ winner, how: winner === null ? "draw" : "ko", perfect: false });
+		}
+		expect([m.decided, m.winner, m.wins]).toEqual([true, 0, [3, 2]]);
+		// (And no more than that: whoever's ahead, or nobody.)
+		const drawn = new Match(3);
+		for (let i = 0; i < 7; i++) {
+			expect(drawn.decided).toBe(false);
+			drawn.phase = "fight";
+			drawn.endRound({ winner: null, how: "draw", perfect: false });
+		}
+		expect([drawn.decided, drawn.winner]).toEqual([true, null]);
+	});
+
 	it("knows who's won the moment it's decided, and can be hurried on to its result", () => {
 		const m = new Match(1);
 		m.hurry();

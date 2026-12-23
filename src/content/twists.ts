@@ -1,7 +1,8 @@
 /**
- * Twists: one rule of a fight bent, for today's fight. Each only sets rules
- * the simulation already has (`Rules`) and the round's length, so the AI
- * still knows how to fight in it, and nothing about who is solid changes.
+ * Twists: one rule of a fight bent, for today's fight, or for a match the
+ * player has set up so (see `terms.ts`). Each only sets rules the simulation
+ * already has (`Rules`) and the round's length, so the AI still knows how to
+ * fight in it, and nothing about who is solid changes.
  */
 export interface Twist {
 	id: string;

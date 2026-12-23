@@ -41,6 +41,7 @@ const COLOURS = {
 	plain: 0xdfe6ea,
 	steel: 0xe8e2d0,
 	white: 0xffffff,
+	saved: 0x9fe08a,
 } as const;
 
 /** What the HUD calls a grab's finish ("legSmash": "Leg smash"). */
@@ -103,7 +104,10 @@ export function callsOf(e: SimEvent, sim: Readonly<Sim>, mine: boolean, every = 
 				const more = Math.round((runBoost(e.runUp).damage - 1) * 100);
 				out.push(...shout(by, "Running start", accent(by), 2, { sub: `+${more}% damage` }));
 			}
-			if (e.counter) out.push(...shout(by, named(by) ? "Counter" : "Countered you", COLOURS.hard, 3));
+			// (Caught getting over a blow of their own that came to nothing: that's worth more to know than a counter, which
+			// it often is as well.)
+			if (e.punish) out.push(...shout(by, named(by) ? "Punish" : "Punished you", COLOURS.hard, 3));
+			else if (e.counter) out.push(...shout(by, named(by) ? "Counter" : "Countered you", COLOURS.hard, 3));
 			return out;
 		}
 		case "attack": {
@@ -155,7 +159,17 @@ export function callsOf(e: SimEvent, sim: Readonly<Sim>, mine: boolean, every = 
 		case "propThrow":
 			return e.kicked && named(e.who) ? shout(e.who, PUNT.name, accent(e.who), 2) : [];
 		case "catch":
+			// (One of the street's people: that they're saved says it.)
+			if ((sim.props?.personOf(e.prop) ?? -1) >= 0) return [];
 			return shout(e.who, named(e.who) ? "Caught it" : "Caught your throw", COLOURS.parry, 3);
+		case "bystanderSaved": {
+			// (It makes way for whatever matters more to the fight. Who's been killed is never said here: that's for the
+			// morning paper, beside the result.)
+			const sub = e.how === "caught" ? "Out of the air" : `Out of ${name((1 - e.by) as 0 | 1)}'s hands`;
+			return named(e.by)
+				? shout(e.by, "Saved", COLOURS.saved, 2, { sub })
+				: shout(e.by, "Saved one from you", COLOURS.saved, 2);
+		}
 		case "burst":
 			return shout(e.who, "Broke out", COLOURS.white, 3, { by: name(e.who) });
 		case "offWall": {

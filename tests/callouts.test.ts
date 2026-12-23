@@ -145,6 +145,10 @@ describe("what a fight's events are called", () => {
 	it("what's done to the player is said to them, on the side of whoever did it", () => {
 		expect(says(hit(0, { counter: true }))).toEqual(["0: Counter"]);
 		expect(says(hit(1, { counter: true }))).toEqual(["1: Countered you"]);
+		// (On someone still getting over a blow of theirs that came to nothing: that, and not the counter it often is, too.)
+		expect(says(hit(0, { counter: true, punish: "parried" }))).toEqual(["0: Punish"]);
+		expect(says(hit(1, { punish: "missed" }))).toEqual(["1: Punished you"]);
+		expect(says(hit(1, { punish: "blocked" }), false)).toEqual(["1: Punish"]);
 		const parry = (victim: 0 | 1): SimEvent => ({
 			type: "parry",
 			tick: 0,

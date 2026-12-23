@@ -144,6 +144,9 @@ test("a lost first try at today's fight can't be undone, and starting one again 
 	await page.keyboard.press("Escape");
 	await expect(page.getByRole("heading", { name: "YOU LOSE" })).toBeVisible({ timeout: 2000 });
 	await expect(page.locator("#menu")).toContainText("Your first try today: it's the one that's kept.");
+	// (What it did to the street's people is in the morning's paper, beside it.)
+	const paper = page.getByRole("region", { name: "The Morning Block" });
+	await expect(paper).toContainText(/Saved.*Lost.*in all/s);
 
 	// Another go, started again from the pause menu: asked first, and it's a try.
 	await page.getByRole("button", { name: "Try again" }).click();
@@ -161,6 +164,151 @@ test("a lost first try at today's fight can't be undone, and starting one again 
 	await page.waitForFunction(() => window.__fight?.app.match?.phase === "intro");
 	expect((await kept(page)).days[DAY]).toMatchObject({ tries: 2, first, won: false });
 	expect((await kept(page)).fights).toBe(2);
+});
+
+test("the level follows the player, a step a match, as the result says; and it can be turned off", async ({ page }) => {
+	const level = (name: string) => page.getByRole("button", { name, exact: true });
+	await level("Fight").click();
+	await expect(level("5 normal")).toHaveClass(/\bon\b/);
+	await level("Fight!").click();
+	// Best of three, and both rounds lost. (The level is the same for all of the match.)
+	for (const round of [1, 2]) {
+		await page.waitForFunction(
+			(n) => window.__fight?.app.match?.phase === "fight" && window.__fight.app.match.round === n,
+			round,
+			{ timeout: 60_000 },
+		);
+		const at = await page.evaluate(() => {
+			const app = window.__fight?.app;
+			if (!app) throw new Error("game not ready");
+			app.sim.fighters[0].hp = 1;
+			app.sim.rules.timeLimit = app.sim.tick + 1;
+			return app.settings.difficulty;
+		});
+		expect(at).toBe("normal");
+	}
+	await expect(page.getByRole("heading", { name: "YOU LOSE" })).toBeVisible({ timeout: 30_000 });
+	await expect(page.locator("#menu")).toContainText("Level 5, down to 4");
+	// The next is at that level, whether it's a rematch or chosen; and turned off, it's kept so.
+	await level("Change fighter").click();
+	await expect(level("4 fair")).toHaveClass(/\bon\b/);
+	await level("Follows you: on").click();
+	await expect(level("Follows you: off")).toBeFocused();
+	const last = (await kept(page)).last;
+	expect([last.level, last.follows]).toEqual(["fair", false]);
+});
+
+test("three goals of the player's own: read before a fight, done in it, paid for on its result, and another set", async ({
+	page,
+}) => {
+	await page.getByRole("button", { name: "Fight", exact: true }).click();
+	const others = ["As Basalt: break 20 pieces of the city in one round", "Land the whole of J J J J"];
+	await expect(page.locator("#menu .goals li")).toHaveText(["Land a combo of 4 hits", ...others]);
+	await page.getByRole("button", { name: "Fight!", exact: true }).click();
+	// Both rounds lost, the first of them with a combo of four in it (as the round's tally has it).
+	for (const round of [1, 2]) {
+		await page.waitForFunction(
+			(n) => window.__fight?.app.match?.phase === "fight" && window.__fight.app.match.round === n,
+			round,
+			{ timeout: 60_000 },
+		);
+		await page.evaluate((n) => {
+			const app = window.__fight?.app;
+			if (!app) throw new Error("game not ready");
+			if (n === 1) Object.assign(app.tally.stats, { bestCombo: 4 });
+			app.sim.fighters[0].hp = 1;
+			app.sim.rules.timeLimit = app.sim.tick + 1;
+		}, round);
+		if (round > 1) break;
+		await expect(page.locator(".hud-card .goals li")).toHaveText(["Land a combo of 4 hits · done", ...others]);
+	}
+	await expect(page.getByRole("heading", { name: "YOU LOSE" })).toBeVisible({ timeout: 30_000 });
+	const news = page.locator("#menu .news");
+	await expect(news).toContainText("Goal done · Land a combo of 4 hits · 3,000 points of mastery");
+	await expect(page.locator("#menu .goals li")).toHaveText(["Land 6 different moves in one round", ...others]);
+	const p = await kept(page);
+	expect(p.goals.done).toBe(1);
+	expect(p.mastery.Kestrel).toBeGreaterThanOrEqual(3000);
+});
+
+test("a named opponent, once beaten, is met again in three presses, where and in the light they've chosen", async ({
+	page,
+}) => {
+	const press = (name: string) => page.getByRole("button", { name, exact: true }).click();
+	// (Every light the city is put in, as it's put in it.)
+	await page.evaluate(() => {
+		const { view } = window.__fight?.app ?? {};
+		if (!view) throw new Error("game not ready");
+		const lit: (string | null)[] = [];
+		Object.assign(window, { lit });
+		const setLight = view.setLight.bind(view);
+		view.setLight = (name) => {
+			lit.push(name);
+			setLight(name);
+		};
+	});
+	/** The round that's on, once it is: against whom, beside what, in what light, and how many win it. */
+	const on = async (foe: string, round = 1) => {
+		await page.waitForFunction(
+			([name, n]) => {
+				const app = window.__fight?.app;
+				return app?.mode === "match" && !app.busy && app.sim.fighters[1].def.name === name && app.match?.round === n;
+			},
+			[foe, round] as const,
+			{ timeout: 60_000 },
+		);
+		return page.evaluate(() => {
+			const app = window.__fight?.app;
+			const { lit } = window as unknown as { lit: (string | null)[] };
+			return [app?.roundStart.start, lit.at(-1), app?.match?.roundsToWin];
+		});
+	};
+	const quit = async () => {
+		await page.keyboard.press("Escape");
+		await press("Quit to title");
+	};
+	const menu = page.locator("#menu");
+	// Nobody beaten yet: there's how to come by them. And where the matches are to be, and how, from now on.
+	await press("Fight");
+	await expect(menu).toContainText("Beat any of the ladder's opponents");
+	await expect(page.getByRole("button", { name: "Tinder" })).toHaveCount(0);
+	await press("Where and how");
+	for (const name of ["Bank", "night", "Best of five"]) await press(name);
+	await expect(page.getByRole("button", { name: "Best of five" })).toBeFocused();
+	await press("Back");
+	await expect(menu).toContainText("By the bank · at night · the usual rules · best of five, 90 seconds each");
+	await press("Fight!");
+	expect(await on("Basalt")).toEqual([4, "night", 3]);
+	await quit();
+
+	// The first of them beaten, on the ladder, where nothing the player has set counts.
+	await press("Ladder");
+	await press("Start the climb");
+	expect(await on("Tinder")).toEqual([1, "day", 1]);
+	await winRound(page);
+	await expect(menu).toContainText("Beaten · Tinder");
+	await press("Title");
+	await press("Quit to title");
+
+	await press("Fight");
+	await press("Tinder");
+	await press("Fight!");
+	expect(await on("Tinder")).toEqual([4, "night", 3]);
+	// (Every round of it is there.)
+	await page.waitForFunction(() => window.__fight?.app.match?.phase === "fight", undefined, { timeout: 60_000 });
+	await page.evaluate(() => {
+		const { sim } = window.__fight?.app ?? {};
+		if (sim) sim.rules.timeLimit = sim.tick + 1;
+	});
+	expect(await on("Tinder", 2)).toEqual([4, "night", 3]);
+	await quit();
+	// It's all as they left it the next time they come, and the rest of them are still to beat.
+	await page.reload();
+	await page.waitForFunction(() => window.__fight?.ready === true);
+	await press("Fight");
+	await expect(page.getByRole("button", { name: "Tinder", exact: true })).toHaveClass(/\bon\b/);
+	await expect(page.getByRole("button", { name: "Magpie", exact: true })).toBeDisabled();
+	await expect(menu).toContainText("By the bank · at night");
 });
 
 test("a lost ladder fight can't be undone, and giving one up ends the climb", async ({ page }) => {
@@ -186,7 +334,7 @@ test("a lost ladder fight can't be undone, and giving one up ends the climb", as
 	await page.keyboard.press("Escape");
 	await expect(page.getByRole("button", { name: "Give up this climb" })).toBeVisible();
 	await page.getByRole("button", { name: "Quit to title" }).click();
-	await expect(page.locator("#menu")).toContainText("a loss ends the climb: 1 of 7 beaten");
+	await expect(page.locator("#menu")).toContainText("a loss ends the climb: 1 of 8 beaten");
 	await page.getByRole("button", { name: "Quit to title" }).click();
 	await page.waitForFunction(() => window.__fight?.app.mode === "attract");
 	const after = await kept(page);
@@ -228,7 +376,7 @@ test("a survival run given up is asked about first, and kept; and one left betwe
 	expect((await kept(page)).survival).toMatchObject({ runs: 1, best: 1, bestScore: score, waves: 1 });
 });
 
-test("a combo trial is passed by landing its string on the dummy", async ({ page }) => {
+test("a combo trial is passed by landing its string on the dummy, and the next begins by itself", async ({ page }) => {
 	await page.getByRole("button", { name: "Challenges" }).click();
 	await page.getByRole("button", { name: "J J J J", exact: true }).click();
 	await page.waitForFunction(() => window.__fight?.app.mode === "trial" && window.__fight.app.trial !== null);
@@ -242,7 +390,8 @@ test("a combo trial is passed by landing its string on the dummy", async ({ page
 		them.pos.z = me.pos.z;
 	});
 	await playString(page, "KeyJ", 4);
-	await page.waitForFunction(() => window.__fight?.app.trial?.done === true);
+	await page.waitForFunction(() => window.__fight?.keeper.profile.trials.length === 1);
 	expect(await page.evaluate(() => window.__fight?.keeper.profile.trials)).toEqual(["P P P P"]);
-	await expect(page.locator(".hud-trial")).toContainText("passed");
+	await expect(page.locator(".hud-trial")).toContainText("Combo trial 2");
+	expect(await page.evaluate(() => window.__fight?.app.trial?.landed)).toBe(0);
 });

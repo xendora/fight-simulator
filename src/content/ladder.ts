@@ -5,7 +5,7 @@ import type { CityLight } from "./lights";
 /**
  * The ladder: a run of named opponents, each fighting their own way, from a
  * reckless beginner to a rival who keeps a file on the player. Every one is
- * one of the two heroes' bodies (the same moves, build and reach) in colours
+ * one of the heroes' bodies (the same moves, build and reach) in colours
  * of their own, with an AI level, a style (see `AiStyle`) and a signature
  * they go for every round (see `Signature`), and a corner of the city of
  * their own, where their first round is fought.
@@ -14,7 +14,7 @@ import type { CityLight } from "./lights";
 export interface Opponent {
 	id: string;
 	name: string;
-	/** Whose body they fight in: 0 Kestrel's, 1 Basalt's. */
+	/** Whose body they fight in: 0 Kestrel's, 1 Basalt's, 2 Vesper's. */
 	body: number;
 	/** One line on how they fight, and what beats it. */
 	line: string;
@@ -213,6 +213,53 @@ export const ROSTER: readonly Opponent[] = [
 		rounds: 1,
 		corner: 7,
 		light: "night",
+	},
+	{
+		id: "heron",
+		name: "Heron",
+		body: 2,
+		// (Measured: the blow lands a sixth of a second after the first sign of the dash, so nobody answers it on sight, and
+		// punching at nothing as they come stops none. A guard that's up already lets one in eight through, not one in two.)
+		line: "Darts in from out of reach, strikes, hops back out. Have your guard up before they come.",
+		rating: "tough",
+		// (In and out: a dash in from out of reach, hardly ever a walk, and hardly there before they hop back for the next.
+		// Something light lying in the way is kicked at them from out there, too: it's that which wants the room, and they
+		// go looking for nothing. All that hopping about costs them: as sharp as hard, they win little more than tough.)
+		level: with_(
+			"hard",
+			{ comboFinish: 0.7 },
+			{
+				dash: 4,
+				back: 1.5,
+				hover: 1.4,
+				approach: 0.3,
+				string: 0.9,
+				grab: 0.5,
+				clap: 0.5,
+				aerial: 0.4,
+				runUp: 0.3,
+				tear: 0.3,
+				fetch: 0.3,
+			},
+			{ options: ["dash", "fetch"], every: 1.5, reach: 0 },
+		),
+		colors: {
+			primary: 0xe0a02c,
+			secondary: 0x2c3846,
+			accent: 0xf4f1e6,
+			cape: { color: 0x5d7186, lining: 0xe0a02c },
+			gritty: {
+				primary: 0x8e6c2c,
+				secondary: 0x20262e,
+				accent: 0xaaa690,
+				cape: { color: 0x3e4c5a, lining: 0x6a4e20 },
+			},
+			smear: { on: 0xffbe1e, back: 0x6f8fc8, into: 0xfff0c0 },
+		},
+		voice: 0.553,
+		rounds: 1,
+		corner: 0,
+		light: "day",
 	},
 	{
 		id: "rampart",

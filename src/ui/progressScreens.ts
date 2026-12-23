@@ -1,17 +1,22 @@
 import type { App, FightKind } from "../app";
+import { DIFFICULTIES } from "../content/ai";
 import { CHALLENGES, goalText, MEDALS } from "../content/challenges";
 import { adviceOn, CAUSES, mostly } from "../content/coach";
 import { type FighterDef, heroes } from "../content/fighters";
-import { RIVAL, ROSTER } from "../content/ladder";
+import { GOALS } from "../content/goals";
+import { opponentById, RIVAL, ROSTER } from "../content/ladder";
+import { levelNumber } from "../content/levels";
 import { lightWords } from "../content/lights";
 import { FEATS, featTier, masteryLevel, masteryPoints, masteryTitle, TIER_NAMES } from "../content/mastery";
 import { type ComboPath, MOVES, type MoveId } from "../content/moves";
 import { rankName } from "../content/score";
+import { SITUATIONS } from "../content/situations";
 import { suitsFor, wearing } from "../content/suits";
 import { waveOf } from "../content/survival";
 import { withKeys } from "../input/keyboard";
 import { beatenBy } from "../progress/coach";
 import { recentDays } from "../progress/daily";
+import { GOAL_KINDS, goalWords } from "../progress/goals";
 import type { Keeper } from "../progress/keeper";
 import { earnedSuits, meets, nextSuit, progressToward, streak } from "../progress/profile";
 import { TRIALS, trialId, trialsFor } from "../progress/trial";
@@ -132,12 +137,12 @@ export function rivalFile(h: HabitsSnapshot | null): string[] {
 	return out;
 }
 
-/** The ladder: the seven, how far up the player has been, and the rival's file. */
+/** The ladder: everyone on it, whom the player has beaten and how far up they've been, and the rival's file. */
 export function ladderScreen(app: App, keeper: Keeper, hero: number, btn: Btn): string {
 	const p = keeper.profile;
 	const rows = ROSTER.map((o, i) => {
-		const beaten = i < p.ladder.best;
-		return `<tr class="${beaten ? "beaten" : ""}"><td class="keys">${i + 1}</td><td><b>${o.name}</b> <small>${o.rating}${
+		const beaten = p.beaten.includes(o.id);
+		return `<tr class="${beaten ? "beaten" : ""}"><td class="keys">${i + 1}</td><td><b>${o.name}</b> <small>level ${levelNumber(o.rating)}${
 			o.rounds > 1 ? " · best of three" : ""
 		} · ${lightWords(o.light)}</small><br><span>${esc(o.line)}</span></td></tr>`;
 	}).join("");
@@ -151,7 +156,7 @@ export function ladderScreen(app: App, keeper: Keeper, hero: number, btn: Btn): 
 		btn(def.name, "ladderHero", { arg: String(i), on: hero === i, row: "hero" });
 	return panel(
 		`<h2>The ladder</h2>
-		<p class="menu-note">Seven opponents, each with a way of fighting all their own. One round each, and the last is best of three. Lose one and the run is over; the score runs on from fight to fight.</p>
+		<p class="menu-note">One opponent after another, each with a way of fighting all their own. One round each, and the last is best of three. Lose one and the run is over; the score runs on from fight to fight.</p>
 		<table class="ladder">${rows}</table>
 		${rival}
 		<p class="menu-note">${p.ladder.runs > 0 ? `Best: ${p.ladder.best} of ${ROSTER.length} beaten · best run ${points(p.ladder.bestScore)} · ${p.ladder.cleared} cleared` : "Not climbed yet."}</p>`,
@@ -163,17 +168,15 @@ export function ladderScreen(app: App, keeper: Keeper, hero: number, btn: Btn): 
 /** Survival: what it is, the best the player has lasted, and the first few waves. */
 export function survivalScreen(app: App, keeper: Keeper, hero: number, btn: Btn): string {
 	const s = keeper.profile.survival;
-	const rows = [1, 2, 3, 4, 5, 6, 7]
-		.map((n) => {
-			const w = waveOf(n);
-			return `<tr class="${n <= s.best ? "beaten" : ""}"><td class="keys">${n}</td><td><b>${w.opponent.name}</b> <small>${w.shades} shades at a time · ${lightWords(w.opponent.light)}</small></td></tr>`;
-		})
-		.join("");
+	const rows = ROSTER.map((_, i) => {
+		const w = waveOf(i + 1);
+		return `<tr class="${w.n <= s.best ? "beaten" : ""}"><td class="keys">${w.n}</td><td><b>${w.opponent.name}</b> <small>${w.shades} shades at a time · ${lightWords(w.opponent.light)}</small></td></tr>`;
+	}).join("");
 	const card = (def: FighterDef, i: number) =>
 		btn(def.name, "survivalHero", { arg: String(i), on: hero === i, row: "hero" });
 	return panel(
 		`<h2>Survival</h2>
-		<p class="menu-note">One fight after another, for as long as you last. Each wave is one of the seven, and they bring their shades: shadows that rise behind them and run at you, and land blows of their own. Your health carries over, with half a bar given back after each wave. After the seventh they come round again, harder.</p>
+		<p class="menu-note">One fight after another, for as long as you last. Each wave is one of the ladder's opponents, and they bring their shades: shadows that rise behind them and run at you, and land blows of their own. Your health carries over, with half a bar given back after each wave. After the last of them they come round again, harder.</p>
 		<table class="ladder">${rows}</table>
 		<p class="menu-note">${s.runs > 0 ? `Best: ${s.best} ${s.best === 1 ? "wave" : "waves"} · best run ${points(s.bestScore)} · ${s.felled.toLocaleString("en")} shades put down` : "Not tried yet."}</p>`,
 		`<div class="levels">${app.fighterDefs.map(card).join("")}</div>
@@ -190,7 +193,7 @@ export function offeredTrials(app: App): ComboPath[] {
 	return trialsFor(app.heroDef(app.playerHero).moveset);
 }
 
-/** Challenges, with their medals and what the next one takes, and the combo trials. */
+/** Challenges, with their medals and what the next one takes, the combo trials and the situations. */
 export function challengesScreen(app: App, keeper: Keeper, btn: Btn): string {
 	const p = keeper.profile;
 	const rows = CHALLENGES.map((c) => {
@@ -210,16 +213,26 @@ export function challengesScreen(app: App, keeper: Keeper, btn: Btn): string {
 		)
 		.join("");
 	const passed = offered.filter((t) => p.trials.includes(trialId(t))).length;
+	const moments = SITUATIONS.map((s, i) =>
+		btn(`${p.situations.includes(s.id) ? "✓ " : ""}${s.title}`, "situation", {
+			arg: String(i),
+			row: `situations${Math.floor(i / 2)}`,
+		}),
+	).join("");
+	const done = SITUATIONS.filter((s) => p.situations.includes(s.id)).length;
 	return panel(
 		`<h2>Challenges <small>${medals} of ${CHALLENGES.length} with a medal</small></h2>
 		<p class="menu-note">Done in any round against the AI: a match, today's fight or the ladder. Some need a harder opponent for the better medals.</p>
 		<table class="challenges">${rows}</table>
 		<h2>Combo trials <small>${passed} of ${offered.length}</small></h2>
-		<p class="menu-note">Land each string of ${esc(app.heroDef(app.playerHero).name)}'s move list on the practice dummy, whole, in one combo.</p>
+		<p class="menu-note">Land each string of ${esc(app.heroDef(app.playerHero).name)}'s move list on the practice dummy, whole, in one combo. Stuck on one? Show me, in the pause menu, has your own fighter play it once.</p>
 		<div class="levels">${app.fighterDefs
 			.map((def, i) => btn(def.name, "trialHero", { arg: String(i), on: app.playerHero === i, row: "hero" }))
 			.join("")}</div>
-		<div class="trials">${trials}</div>`,
+		<div class="trials">${trials}</div>
+		<h2>Situations <small>${done} of ${SITUATIONS.length}</small></h2>
+		<p class="menu-note">Not what to press but when: moments that come up in every fight, over and over till you have them.</p>
+		<div class="trials situations">${moments}</div>`,
 		`<nav class="row">${btn("Back", "title", { first: true, row: "go" })}</nav>`,
 	);
 }
@@ -241,25 +254,26 @@ export function recordsScreen(app: App, keeper: Keeper, btn: Btn, noted = ""): s
 		row("Techniques landed", `${r.techniques.length} of ${Object.values(MOVES).filter((m) => m.technique).length}`),
 		row("Strings landed whole", `${r.strings.length}`),
 	].join("");
-	const wins = app.fighterDefs
-		.map((def) =>
-			row(
-				def.name,
-				(["easy", "normal", "hard"] as const)
-					.map((l) => {
-						const h = p.byHero[`${def.name}:${l}`];
-						return `${l} ${h ? `${h.won}/${h.played}` : "–"}`;
-					})
-					.join(" · "),
-			),
-		)
-		.join("");
+	const cells = (first: string, of: (l: (typeof DIFFICULTIES)[number]) => string) =>
+		`<tr><td class="keys">${first}</td>${DIFFICULTIES.map((l) => `<td>${of(l)}</td>`).join("")}</tr>`;
+	const wins = [
+		cells("Level", (l) => `<small title="${l}">${levelNumber(l)}</small>`),
+		...app.fighterDefs.map((def) =>
+			cells(def.name, (l) => {
+				const h = p.byHero[`${def.name}:${l}`];
+				return h ? `${h.won}/${h.played}` : "–";
+			}),
+		),
+	].join("");
 	const t = p.totals;
 	const totals = [
 		row("Fights", `${p.fights} (${p.wins} won)`),
 		row("Rounds", String(t.rounds)),
 		row("Knockouts", String(t.knockouts)),
 		row("Buildings gone through", String(t.buildings)),
+		row("Bystanders", `${t.saved} saved · ${t.bystanders} lost by your hand`),
+		row("Your own goals", `${p.goals.done} done`),
+		row("Named opponents", `${p.beaten.length} of ${ROSTER.length} beaten`),
 		row("Days played", String(p.played.length)),
 	].join("");
 	const earned = earnedSuits(p);
@@ -294,7 +308,7 @@ export function recordsScreen(app: App, keeper: Keeper, btn: Btn, noted = ""): s
 		`<h2>Records</h2><table>${records}</table>
 		<h2>Mastery</h2><table>${mastery}</table>
 		<h2>Feats</h2><table class="ladder">${feats}</table>
-		<h2>Matches won</h2><table>${wins}</table>
+		<h2>Matches won</h2><table class="by-level">${wins}</table>
 		<h2>All told</h2><table>${totals}</table>
 		<h2>Suits</h2><table>${suits}</table>
 		${
@@ -330,6 +344,15 @@ export function suitPicker(keeper: Keeper, def: FighterDef, btn: Btn): string {
 	const locked = suits.filter((s) => !meets(p, s.unlock));
 	const how = locked.map((s) => `${s.name}: ${progressToward(p, s.unlock)}`).join(" · ");
 	return `<h2>Suit</h2><div class="levels suits">${buttons}</div>${how ? `<p class="menu-note">${how}</p>` : ""}`;
+}
+
+/** The three goals they have up, to go for in the next fight (see `GOALS`), and with `told`, what doing one brings. */
+export function goalsBox(keeper: Keeper, told: boolean): string {
+	const up = keeper.goals;
+	const why = `Each is worth ${points(GOALS.pays)} points of mastery to whoever does it, and then there's another.`;
+	return `<section class="goals"><h2>Your goals</h2>
+		<ul>${GOAL_KINDS.map((k) => `<li>${goalWords(up[k], keysOf)}</li>`).join("")}</ul>
+		${told ? `<p class="menu-note">${why}</p>` : ""}</section>`;
 }
 
 /** How a fight that counts, or a run, is being left: today's fight from the start again, given up, or for the title. */
@@ -422,6 +445,13 @@ export function resultExtras(app: App, keeper: Keeper, btn: Btn): { body: string
 	const rec = last.record;
 	const best = Math.max(0, ...rec.rounds.map((r) => r.bestRank));
 	const lines: string[] = [];
+	const goals = last.news.goals.map((g) => g.goal);
+	const pays = `${points(GOALS.pays)} points of mastery`;
+	for (const id of last.news.beaten) {
+		const who = opponentById(id)?.name;
+		if (who) lines.push(`<li class="new">Beaten · ${who}: from now on you can meet them in a match, too</li>`);
+	}
+	for (const g of goals) lines.push(`<li class="new">Goal done · ${goalWords(g, keysOf)} · ${pays}</li>`);
 	for (const r of last.news.records) lines.push(`<li class="new">New best · ${r}</li>`);
 	for (const md of last.news.medals) {
 		const c = CHALLENGES.find((x) => x.id === md.id);
@@ -436,6 +466,8 @@ export function resultExtras(app: App, keeper: Keeper, btn: Btn): { body: string
 	}
 	for (const f of last.news.firsts.slice(0, 3)) {
 		const [kind, what] = f.split(":");
+		// (A string they'd never landed, and had as a goal: that's been said.)
+		if (goals.some((g) => g.what === what)) continue;
 		if (kind === "technique") lines.push(`<li>First time · ${MOVES[what as MoveId]?.name ?? what}</li>`);
 		else lines.push(`<li>First time · the whole of ${keysOf(what ?? "")}</li>`);
 	}

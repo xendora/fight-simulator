@@ -3,7 +3,9 @@ import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { CAUSES } from "../src/content/coach";
 import { heroes } from "../src/content/fighters";
+import { ASKS } from "../src/content/goals";
 import { LESSONS } from "../src/content/lessons";
+import { SITUATIONS } from "../src/content/situations";
 import { HumanController } from "../src/input/humanController";
 import { takeUp } from "../src/input/inHand";
 import {
@@ -21,6 +23,8 @@ import {
 	resetKeys,
 	withKeys,
 } from "../src/input/keyboard";
+import { goalWords } from "../src/progress/goals";
+import { FULL_STRINGS } from "../src/progress/tally";
 import { Button } from "../src/sim/input";
 import { moveListHtml } from "../src/ui/hud";
 import { controls } from "../src/ui/menu";
@@ -325,8 +329,13 @@ describe("changing the keys", () => {
 				for (const { action } of ACTIONS) expect(words(list)).toContain(keyFor(action));
 			}
 			for (const row of controls()) expect(row.flatMap(named), row[0]).toEqual([]);
-			const told = [...LESSONS.map((l) => l.say), ...Object.values(CAUSES).flatMap((c) => [c.answer, c.drill.say])];
+			const told = [
+				...[...LESSONS, ...SITUATIONS].map((l) => l.say),
+				...Object.values(CAUSES).flatMap((c) => [c.answer, c.drill.say]),
+			];
 			for (const text of told) expect(named(withKeys(text)), text).toEqual([]);
+			for (const what of [...ASKS.map((a) => a.id), ...FULL_STRINGS.map((s) => s.inputs)])
+				expect(named(goalWords({ what, n: 2, hero: "", fights: 0 }, keysOf)), what).toEqual([]);
 		} finally {
 			resetKeys();
 		}

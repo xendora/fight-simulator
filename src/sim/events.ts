@@ -3,6 +3,7 @@ import type { GrabFinish } from "../content/grabs";
 import type { MoveId } from "../content/moves";
 import type { ShadeKind } from "../content/shades";
 import type { SwingId } from "../content/swings";
+import type { Spent } from "./openings";
 import type { ShadeDeed } from "./shades";
 import type { Vec3 } from "./vec";
 
@@ -54,6 +55,8 @@ export type SimEvent =
 			ender?: boolean;
 			/** It left them dazed on their feet (a clinch headbutt: see CLINCH). */
 			dazed?: boolean;
+			/** It found them still getting over a blow of their own that was blocked, parried or missed (see `Openings`). */
+			punish?: Spent;
 			/** The place did it (a blast, masonry, a wall they were flung into): whose doing that was. Left out: the attacker's. */
 			by?: 0 | 1 | null;
 			/** A shade's blow: which kind of shade's. */
@@ -227,6 +230,8 @@ export type SimEvent =
 	| { type: "guardBreak"; tick: number; attacker: 0 | 1; victim: 0 | 1; point: Vec3; worn: boolean }
 	/** A bystander killed by the fight: who (their place in the crowd), where they lie (the middle of them), and whose doing. */
 	| { type: "bystanderDown"; tick: number; who: number; point: Vec3; by: 0 | 1 | null }
+	/** One saved from the other fighter: knocked out of their hands (`freed`), or caught when they'd been thrown. */
+	| { type: "bystanderSaved"; tick: number; who: number; point: Vec3; by: 0 | 1; how: "freed" | "caught" }
 	/**
 	 * What a shade did, or what became of it (see `ShadeDeed`; and `out`: its fire has gone out against something):
 	 * which of them (their place in the crowd), of what kind, and where. With a blow on its way, how long till it gets

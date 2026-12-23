@@ -103,6 +103,8 @@ export interface Person {
 	/** Hurt past getting up: when they land, they stay down. And whose doing that was (null: nobody's). */
 	doomed: boolean;
 	doomedBy: 0 | 1 | null;
+	/** Saved from one of the fighters by the other, already (see `Sim.saved`). */
+	saved: boolean;
 	/** While `held`: in a fighter's hand, by the neck (false once they've been thrown, and are in the air). */
 	gripped: boolean;
 	/** Not a person but a fighter's shade, called up to fight for them: who it's after (-1: a person). */
@@ -294,6 +296,7 @@ export class Crowd {
 		| "duck"
 		| "doomed"
 		| "doomedBy"
+		| "saved"
 		| "gripped"
 		| "shade"
 		| "swing"
@@ -317,6 +320,7 @@ export class Crowd {
 			duck: 0,
 			doomed: false,
 			doomedBy: null,
+			saved: false,
 			gripped: false,
 			shade: -1,
 			swing: 0,
@@ -328,6 +332,13 @@ export class Crowd {
 	get dead(): number {
 		let n = 0;
 		for (const p of this.people) if (p.mood === "dead") n++;
+		return n;
+	}
+
+	/** How many are done for by this one's doing (null: nobody's), and haven't come down yet. */
+	falling(by: 0 | 1 | null): number {
+		let n = 0;
+		for (const p of this.people) if (p.mood === "fly" && p.doomed && p.doomedBy === by && !p.haunt) n++;
 		return n;
 	}
 

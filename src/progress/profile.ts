@@ -1,8 +1,12 @@
-import type { Difficulty } from "../content/ai";
+import { DIFFICULTIES, type Difficulty } from "../content/ai";
 import { better, CHALLENGES, medalFor } from "../content/challenges";
+import { atLeast } from "../content/levels";
 import { FEATS, featTier, masteryLevel, masteryTitle } from "../content/mastery";
 import { SUITS, type Suit, type SuitUnlock } from "../content/suits";
+import { PLAIN_TERMS } from "../content/terms";
+import { MATCH } from "../match";
 import type { HabitsSnapshot } from "../sim/ai/fighterAI";
+import { type Goals, type GoalUp, goalsNow, playGoals } from "./goals";
 import type { RoundStats } from "./tally";
 
 /**
@@ -86,14 +90,22 @@ export interface DayResult {
 /**
  * Where the player left off, so that the next visit starts somewhere new, and as whoever they last were: how many
  * fights they've begun (of any kind), how many have taken a turn of the lights, and what they last chose for a match
- * (the heroes by name, "" being nobody yet; for the opponent, the next in the list).
+ * (the heroes by name, "" being nobody yet; for the opponent, the next in the list; `named` is a named opponent chosen
+ * instead, by id; and the terms: see `Terms`). The level's the one their next match is at: it follows them, a step up
+ * after a win and down after a loss, unless they've turned that off.
  */
 export interface LeftOff {
 	begun: number;
 	lights: number;
 	hero: string;
 	foe: string;
+	named: string;
 	level: string;
+	follows: boolean;
+	place: string;
+	light: string;
+	twist: string;
+	wins: number;
 }
 
 export interface Profile {
@@ -110,11 +122,15 @@ export interface Profile {
 	days: Record<string, DayResult>;
 	medals: Record<string, { medal: number; best: number }>;
 	trials: string[];
+	/** The situations done (by id: see SITUATIONS). */
+	situations: string[];
 	/** Which of the main keys they've used in a fight (by what they do: see `KeyStrip`). */
 	tried: string[];
 	/** The suit each hero wears (by id). */
 	suits: Record<string, string>;
 	ladder: { runs: number; best: number; bestScore: number; cleared: number };
+	/** The named opponents they've beaten, in any fight (by id): these they can choose to meet again. */
+	beaten: string[];
 	/** Survival: runs, the most waves won in one, its best score, and all the waves won and shades put down. */
 	survival: { runs: number; best: number; bestScore: number; waves: number; felled: number };
 	/** The rival's file on the player: their habits as last seen, and how often they've met and the player won. */
@@ -123,6 +139,8 @@ export interface Profile {
 	mastery: Record<string, number>;
 	/** The tier of each feat reached so far (see `FEATS`). */
 	feats: Record<string, number>;
+	/** Their own goals: the three up now, and what those to come are set by. */
+	goals: Goals;
 	totals: {
 		rounds: number;
 		hits: number;
@@ -131,7 +149,9 @@ export interface Profile {
 		buildings: number;
 		chunks: number;
 		superHurls: number;
+		/** The street's people: killed by their doing, and saved. */
 		bystanders: number;
+		saved: number;
 		parries: number;
 	};
 }
@@ -139,7 +159,7 @@ export interface Profile {
 export function blankProfile(): Profile {
 	return {
 		v: PROFILE_VERSION,
-		last: { begun: 0, lights: 0, hero: "", foe: "", level: "" },
+		last: { begun: 0, lights: 0, hero: "", foe: "", named: "", level: "", follows: true, ...PLAIN_TERMS },
 		fights: 0,
 		wins: 0,
 		byHero: {},
@@ -161,13 +181,16 @@ export function blankProfile(): Profile {
 		days: {},
 		medals: {},
 		trials: [],
+		situations: [],
 		tried: [],
 		suits: {},
 		ladder: { runs: 0, best: 0, bestScore: 0, cleared: 0 },
+		beaten: [],
 		survival: { runs: 0, best: 0, bestScore: 0, waves: 0, felled: 0 },
 		rival: { habits: null, met: 0, beaten: 0 },
 		mastery: {},
 		feats: {},
+		goals: { now: {}, past: {}, done: 0, lately: {} },
 		totals: {
 			rounds: 0,
 			hits: 0,
@@ -177,6 +200,7 @@ export function blankProfile(): Profile {
 			chunks: 0,
 			superHurls: 0,
 			bystanders: 0,
+			saved: 0,
 			parries: 0,
 		},
 	};
@@ -208,6 +232,18 @@ export function canRead(text: string): boolean {
 	}
 }
 
+/** The named opponents, in the order they came when nothing was kept of which had been beaten (see `beatenBefore`). */
+const ONCE = ["tinder", "magpie", "bulwark", "clamp", "comet", "rampart", "nightjar"];
+
+/**
+ * Whom a profile from then had certainly beaten: as many of them as rungs of the ladder climbed, or waves of survival
+ * won, and the last of them, the rival, if she had been anywhere.
+ */
+const beatenBefore = (p: Readonly<Profile>): string[] => {
+	const climbed = Math.max(p.ladder.best, p.survival.best);
+	return ONCE.filter((_, i) => i < climbed || (i === ONCE.length - 1 && p.rival.beaten > 0));
+};
+
 /** A profile from whatever was stored (anything missing or malformed comes back as new). */
 export function readProfile(text: string | null): Profile {
 	if (!text) return blankProfile();
@@ -216,6 +252,7 @@ export function readProfile(text: string | null): Profile {
 		const p = overlay(blankProfile(), raw);
 		// (The rival's file is all numbers or nothing.)
 		if (!isObj(p.rival.habits)) p.rival.habits = null;
+		if (!isObj(raw) || !("beaten" in raw)) p.beaten = beatenBefore(p);
 		p.v = PROFILE_VERSION;
 		return p;
 	} catch {
@@ -313,8 +350,15 @@ export function streak(played: readonly string[], today: string): { days: number
 export interface FightRecord {
 	kind: "match" | "daily" | "ladder" | "survival";
 	hero: string;
+	/** The named opponent it was against (by id), if it was one. */
+	foe?: string;
 	/** The level the opponent counts as. */
 	level: Difficulty;
+	/**
+	 * A match whose rules the player had bent (see `Terms`). It's a fight like any other but for whatever is compared
+	 * with other fights, which it would make easy: it sets no records, wins no medals and does no goals.
+	 */
+	bent?: boolean;
 	rounds: readonly RoundStats[];
 	won: boolean;
 	/** The fight's score (its rounds', added). */
@@ -335,6 +379,10 @@ export interface FightNews {
 	mastery?: { hero: string; level: number; title: string };
 	/** Feats that have reached a new tier (see `newFeats`). */
 	feats: { id: string; tier: number }[];
+	/** Goals of their own done in it (each has paid: see `playGoals`). */
+	goals: GoalUp[];
+	/** Named opponents beaten for the first time (by id). */
+	beaten: string[];
 }
 
 /** What one fight changed and the next one after it, told together (of a thing bettered in both, the later). */
@@ -349,21 +397,25 @@ export function bothNews(first: FightNews, then: FightNews): FightNews {
 		firsts: [...first.firsts, ...then.firsts],
 		...(mastery ? { mastery } : {}),
 		feats: [...first.feats.filter((f) => !then.feats.some((x) => x.id === f.id)), ...then.feats],
+		goals: [...first.goals, ...then.goals],
+		beaten: [...first.beaten, ...then.beaten],
 	};
 }
 
-const addAll = (to: string[], from: readonly string[], firsts?: string[], label?: (s: string) => string) => {
+const addAll = (to: string[], from: readonly string[], firsts?: string[], label = (s: string) => s) => {
 	for (const x of from) {
 		if (to.includes(x)) continue;
 		to.push(x);
-		if (firsts && label) firsts.push(label(x));
+		firsts?.push(label(x));
 	}
 };
 
 /** Fold a finished fight into the profile (in place) and say what it changed. */
 export function recordFight(p: Profile, f: FightRecord, today: string): FightNews {
 	const before = earnedSuits(p);
-	const news: FightNews = { records: [], medals: [], suits: [], firsts: [], feats: [] };
+	const news: FightNews = { records: [], medals: [], suits: [], firsts: [], feats: [], goals: [], beaten: [] };
+	// (Their goals as they were going into it: some are set by the records this is about to change.)
+	p.goals.now = goalsNow(p);
 	const r = p.records;
 	const brokeOnce = new Set<string>();
 	const broke = (label: string) => {
@@ -372,7 +424,8 @@ export function recordFight(p: Profile, f: FightRecord, today: string): FightNew
 	};
 	p.fights++;
 	if (f.won) p.wins++;
-	if (f.kind === "match") {
+	if (f.won && f.foe) addAll(p.beaten, [f.foe], news.beaten);
+	if (f.kind === "match" && !f.bent) {
 		const k = `${f.hero}:${f.level}`;
 		const h = p.byHero[k] ?? { played: 0, won: 0 };
 		h.played++;
@@ -386,9 +439,12 @@ export function recordFight(p: Profile, f: FightRecord, today: string): FightNew
 	}
 	// (A first fight sets records without fanfare: there was nothing to beat.)
 	const fresh = p.totals.rounds === 0;
-	if (f.score > r.bestFight) {
-		if (!fresh) broke(`Best fight score: ${f.score.toLocaleString("en")}`);
-		r.bestFight = f.score;
+	// (A match of five rounds isn't a better fight than one of three for being longer: its best three are what count.)
+	const best = f.rounds.map((s) => s.score).sort((a, b) => b - a);
+	const score = best.slice(0, MATCH.roundsToWin * 2 - 1).reduce((a, b) => a + b, 0);
+	if (score > r.bestFight && !f.bent) {
+		if (!fresh) broke(`Best fight score: ${score.toLocaleString("en")}`);
+		r.bestFight = score;
 	}
 	for (const s of f.rounds) {
 		p.totals.rounds++;
@@ -398,8 +454,15 @@ export function recordFight(p: Profile, f: FightRecord, today: string): FightNew
 		p.totals.chunks += s.chunks;
 		p.totals.superHurls += s.superHurls;
 		p.totals.bystanders += s.bystanders;
+		p.totals.saved += s.saved;
 		p.totals.parries += s.parries;
 		if (s.ko) p.totals.knockouts++;
+		if (s.perfect) r.perfects++;
+		addAll(r.moves, s.moves);
+		addAll(r.techniques, s.techniques, news.firsts, (t) => `technique:${t}`);
+		addAll(r.strings, s.strings, news.firsts, (t) => `string:${t}`);
+		addAll(r.finishes, s.finishes);
+		if (f.bent) continue;
 		if (s.score > r.bestRound) {
 			if (!fresh) broke(`Best round score: ${s.score.toLocaleString("en")}`);
 			r.bestRound = s.score;
@@ -424,11 +487,6 @@ export function recordFight(p: Profile, f: FightRecord, today: string): FightNew
 			if (!fresh) broke(`Highest style rank: ${s.bestRank} of 5`);
 			r.bestRank = s.bestRank;
 		}
-		if (s.perfect) r.perfects++;
-		addAll(r.moves, s.moves);
-		addAll(r.techniques, s.techniques, news.firsts, (t) => `technique:${t}`);
-		addAll(r.strings, s.strings, news.firsts, (t) => `string:${t}`);
-		addAll(r.finishes, s.finishes);
 		for (const c of CHALLENGES) {
 			const value = c.measure(s, f.level);
 			const had = p.medals[c.id] ?? { medal: 0, best: 0 };
@@ -442,10 +500,11 @@ export function recordFight(p: Profile, f: FightRecord, today: string): FightNew
 			p.medals[c.id] = next;
 		}
 	}
-	// The hero's mastery: what this fight scored, on top of all before it.
+	// The hero's mastery: what this fight scored, on top of all before it, and what the goals done in it pay.
 	const had = p.mastery[f.hero] ?? 0;
 	const was = masteryLevel(had);
 	p.mastery[f.hero] = had + Math.max(0, f.score);
+	if (!f.bent) news.goals = playGoals(p, f);
 	const level = masteryLevel(p.mastery[f.hero] ?? 0);
 	if (level > was) news.mastery = { hero: f.hero, level, title: masteryTitle(level) };
 	news.suits = earnedSuits(p).filter((s) => !before.includes(s));
@@ -509,15 +568,14 @@ export function meets(p: Profile, u: SuitUnlock): boolean {
 		case "trials":
 			return c.trials >= u.n;
 		case "ladder":
-			return p.ladder.best >= u.rung;
+			// (Someone who cleared it when there were only seven on it keeps what they won.)
+			return p.ladder.best >= u.rung || p.ladder.cleared > 0;
 		case "mastery":
 			return masteryLevel(p.mastery[u.hero] ?? 0) >= u.level;
 		case "survival":
 			return p.survival.best >= u.waves;
-		case "win": {
-			const levels: Difficulty[] = u.level === "hard" ? ["hard"] : ["normal", "hard"];
-			return levels.some((l) => (p.byHero[`${u.hero}:${l}`]?.won ?? 0) > 0);
-		}
+		case "win":
+			return DIFFICULTIES.some((l) => atLeast(l, u.level) && (p.byHero[`${u.hero}:${l}`]?.won ?? 0) > 0);
 	}
 }
 
@@ -542,7 +600,7 @@ export function progressToward(p: Profile, u: SuitUnlock): string {
 		case "survival":
 			return `last ${u.waves} waves in survival (best so far: ${p.survival.best})`;
 		case "win":
-			return `win a match as ${u.hero} on ${u.level}${u.level === "normal" ? " or hard" : ""}`;
+			return `win a match as ${u.hero} on ${u.level} or harder`;
 	}
 }
 

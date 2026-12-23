@@ -5,12 +5,14 @@ import { testArena } from "../src/content/arena";
 import { CHALLENGES, goalText, medalFor } from "../src/content/challenges";
 import { cityArena, startFor } from "../src/content/city";
 import { type FighterDef, heroes } from "../src/content/fighters";
+import { GOALS } from "../src/content/goals";
 import { opponentDef, ROSTER } from "../src/content/ladder";
 import { FEATS, featTier, masteryLevel, masteryPoints, masteryTitle } from "../src/content/mastery";
-import { MOVES, type MoveId } from "../src/content/moves";
+import { type ComboPath, MOVES, type MoveId } from "../src/content/moves";
 import { RANKS, rankOf, STYLE } from "../src/content/score";
 import { SUITS, suitsFor, wearing } from "../src/content/suits";
 import { waveOf } from "../src/content/survival";
+import { PLAIN_TERMS, type Terms } from "../src/content/terms";
 import { MATCH } from "../src/match";
 import { dailyFor, recentDays, shareLine } from "../src/progress/daily";
 import { Keeper } from "../src/progress/keeper";
@@ -25,6 +27,7 @@ import {
 	loadProfile,
 	newFeats,
 	PROFILE_KEY,
+	type Profile,
 	readProfile,
 	recordDay,
 	recordFight,
@@ -35,7 +38,7 @@ import {
 	visitSeed,
 } from "../src/progress/profile";
 import { blowKind, FightTally, FULL_STRINGS, type RoundStats } from "../src/progress/tally";
-import { TRIALS, TrialRun } from "../src/progress/trial";
+import { TRIALS, TrialRun, trialAfter, trialId, trialsFor } from "../src/progress/trial";
 import { FighterAI } from "../src/sim/ai/fighterAI";
 import type { SimEvent } from "../src/sim/events";
 import { setAction } from "../src/sim/fighter";
@@ -376,7 +379,7 @@ describe("the profile", () => {
 		const p = blankProfile();
 		const news = recordFight(
 			p,
-			fight([round({ buildings: ["Bank", "Diner"], counters: 7, parries: 3, bestCombo: 10, bestRank: 4 })], {
+			fight([round({ buildings: ["Bank", "Diner", "Hotel"], counters: 8, parries: 3, bestCombo: 13, bestRank: 4 })], {
 				level: "hard",
 			}),
 			"2026-12-14",
@@ -416,6 +419,97 @@ describe("the profile", () => {
 		};
 		expect(loadProfile(broken)).toEqual(blankProfile());
 		expect(saveProfile(broken, p)).toBe(false);
+	});
+
+	it("has a match with its rules bent count for what's their own, and for nothing it could be compared by", () => {
+		const good = [1, 2].map(() =>
+			round({ score: 9000, bestCombo: 12, counters: 9, techniques: ["avalanche"], perfect: true, hits: 30 }),
+		);
+		const straight = blankProfile();
+		const bent = blankProfile();
+		const first = round({ score: 500 });
+		for (const p of [straight, bent]) recordFight(p, fight([first]), "2026-12-14");
+		const was = structuredClone(bent);
+		const news = recordFight(bent, fight(good, { level: "hard", bent: true }), "2026-12-14");
+		const usual = recordFight(straight, fight(good, { level: "hard" }), "2026-12-14");
+		for (const what of ["records", "medals", "goals"] as const) {
+			expect(usual[what], what).not.toEqual([]);
+			expect(news[what], what).toEqual([]);
+		}
+		expect(bent.records).toEqual({
+			...was.records,
+			perfects: was.records.perfects + 2,
+			techniques: [...was.records.techniques, "avalanche"],
+		});
+		expect([bent.medals, bent.byHero, bent.goals.done]).toEqual([was.medals, was.byHero, 0]);
+		// (So no suit for having won on hard, either.)
+		expect(usual.suits.map((s) => s.id)).toContain("kestrel-ash");
+		expect(news.suits.map((s) => s.id)).not.toContain("kestrel-ash");
+		// A fight all the same: its score is mastery, and it's in the career's counts.
+		expect([bent.fights, bent.wins, bent.totals.hits]).toEqual([2, 2, straight.totals.hits]);
+		expect(bent.mastery.Kestrel).toBe(500 + 18000);
+		expect(news.mastery?.hero).toBe("Kestrel");
+	});
+
+	it("has a best of five be worth its best three rounds as a fight, so that it beats nothing by being longer", () => {
+		const p = blankProfile();
+		recordFight(p, fight([round({ score: 1000 }), round({ score: 5000 }), round({ score: 3000 })]), "2026-12-14");
+		expect(p.records.bestFight).toBe(9000);
+		const five = [4000, 100, 200, 4000, 900].map((score) => round({ score }));
+		const news = recordFight(p, fight(five), "2026-12-14");
+		expect(p.records.bestFight).toBe(9000);
+		expect(news.records.some((r) => r.startsWith("Best fight"))).toBe(false);
+		// (All of it is theirs for mastery.)
+		expect(p.mastery.Kestrel).toBe(9000 + 9200);
+	});
+
+	it("keeps which named opponents they've beaten, each once, in whatever fight it was", () => {
+		const p = blankProfile();
+		const meet = (foe: string, o: Partial<FightRecord> = {}) =>
+			recordFight(p, fight([round()], { foe, won: true, ...o }), "2026-12-14").beaten;
+		expect(meet("clamp", { kind: "daily", won: false })).toEqual([]);
+		expect(meet("clamp", { kind: "daily" })).toEqual(["clamp"]);
+		expect(meet("tinder", { kind: "ladder" })).toEqual(["tinder"]);
+		expect(meet("clamp", { kind: "survival" })).toEqual([]);
+		expect(meet("clamp", { kind: "match", bent: true })).toEqual([]);
+		expect(p.beaten).toEqual(["clamp", "tinder"]);
+		expect(recordFight(p, fight([round()]), "2026-12-14").beaten).toEqual([]);
+	});
+
+	it("reads who'd been beaten from a profile that hadn't kept it: by the rungs climbed, the waves won and the rival", () => {
+		const kept = (o: (p: Profile) => void) => {
+			const p = blankProfile();
+			o(p);
+			const { beaten: _, ...old } = p;
+			const read = [readProfile(JSON.stringify(old)), importCode(exportCode(old as Profile))].map((r) => r?.beaten);
+			expect(read[1]).toEqual(read[0]);
+			return read[0];
+		};
+		const seven = ["tinder", "magpie", "bulwark", "clamp", "comet", "rampart", "nightjar"];
+		expect(kept(() => {})).toEqual([]);
+		expect(
+			kept((p) => {
+				p.ladder.best = 3;
+				p.survival.best = 2;
+			}),
+		).toEqual(seven.slice(0, 3));
+		expect(
+			kept((p) => {
+				p.survival.best = 11;
+			}),
+		).toEqual(seven);
+		// (Met in today's fight, she can have been beaten before anybody else.)
+		expect(
+			kept((p) => {
+				p.ladder.best = 1;
+				p.rival.beaten = 1;
+			}),
+		).toEqual(["tinder", "nightjar"]);
+		// Once it's kept, it's what's kept.
+		const p = blankProfile();
+		p.ladder.best = 3;
+		p.beaten = ["comet"];
+		expect(readProfile(JSON.stringify(p)).beaten).toEqual(["comet"]);
 	});
 
 	it("copies out as a code and back in", () => {
@@ -474,10 +568,13 @@ describe("the keeper", () => {
 			kind: "match",
 			match: null as unknown,
 			foe: null,
+			foeNamed: null as { id: string } | null,
+			terms: PLAIN_TERMS,
 			daily: null,
 			ladder: null,
 			survival: null,
 			settings: { difficulty: "normal" },
+			nextLevel: null as string | null,
 			sim: { fighters: [{ def: { name: "Kestrel" } }] },
 			fighterDefs: heroes(),
 			heroDef: (i: number) => heroes()[i],
@@ -611,11 +708,40 @@ describe("the keeper", () => {
 		const p = shelf.profile;
 		expect([p.fights, p.wins]).toEqual([3, 2]);
 		expect(p.totals.hits).toBe(18);
-		expect(p.mastery.Kestrel).toBe(1400);
+		// (With what the combo was worth: it was one of their goals, and is paid for once.)
+		expect(p.mastery.Kestrel).toBe(1400 + GOALS.pays);
+		expect(p.goals.done).toBe(1);
 		expect(p.records.bestFight).toBe(800);
 		expect(p.records.bestCombo).toBe(9);
 		expect(p.trials).toEqual(["P P P P", "K K"]);
 		expect(p.played).toEqual(["2026-12-14"]);
+	});
+
+	it("the goals read before a fight are the ones up in it, whoever it's fought as", () => {
+		const shelf = new Shelf();
+		const { app, keeper, begin, fight } = tab(shelf);
+		const read = keeper.goals;
+		expect(read.least).toMatchObject({ what: "demolition", n: 20, hero: "Basalt" });
+		// (Chosen as Basalt, he isn't the one they've been least any more; but it was his goal they read.)
+		app.sim.fighters[0] = { def: { name: "Basalt" } };
+		begin({ playerHero: 1 });
+		expect(keeper.goals).toEqual(read);
+		fight({ chunks: 20, score: 100 });
+		expect(keeper.last?.news.goals).toEqual([{ kind: "least", goal: read.least }]);
+		expect(shelf.profile.mastery).toEqual({ Basalt: 100 + GOALS.pays });
+		expect(keeper.goals.least.hero).toBe("Kestrel");
+	});
+
+	it("the situations done are kept, each once, apart from the combo trials; a profile from before them has none", () => {
+		const old = blankProfile() as Partial<Profile>;
+		delete old.situations;
+		old.trials = ["P P P P"];
+		expect(readProfile(JSON.stringify(old))).toMatchObject({ situations: [], trials: ["P P P P"] });
+		const shelf = new Shelf();
+		const { keeper } = tab(shelf);
+		for (const id of ["grab", "second", "grab"]) keeper.passSituation(id);
+		expect(shelf.profile.situations).toEqual(["grab", "second"]);
+		expect(shelf.profile.trials).toEqual([]);
 	});
 
 	it("two tabs, and a save that failed in one of them: its fight goes in on top of the other's", () => {
@@ -676,22 +802,131 @@ describe("the keeper", () => {
 	it("a hero, a level or an opponent that isn't there any more is let go of", () => {
 		const shelf = new Shelf();
 		const p = blankProfile();
-		p.last = { begun: 2, lights: 9, hero: "Nobody", foe: "Kestrel", level: "brutal" };
+		p.last = {
+			...{ begun: 2, lights: 9, hero: "Nobody", foe: "Kestrel", named: "comet", level: "brutal", follows: true },
+			...{ place: "Zoo", light: "dusk", twist: "none", wins: 4 },
+		};
 		shelf.setItem(PROFILE_KEY, JSON.stringify(p));
 		const { app, keeper } = tab(shelf);
 		expect([app.playerHero, app.foeHero, keeper.level]).toEqual([0, null, "normal"]);
+		// (Nor is a named opponent who hasn't been beaten there to be met.)
+		expect([app.foeNamed, app.terms]).toEqual([null, PLAIN_TERMS]);
 		// (And a profile from before any of this was kept.)
 		const { last: _, ...old } = p;
 		expect(readProfile(JSON.stringify(old)).last).toEqual(blankProfile().last);
 	});
 
+	it("the level follows the player: a step up after a match won, a step down after one lost, and none for a draw", () => {
+		const shelf = new Shelf();
+		const { app, keeper, begin, fight } = tab(shelf);
+		const match = (level: string, won: boolean | null) => {
+			begin({ mode: "match", kind: "match" }, level);
+			// (Whatever happens in it, the match is at the level it began at.)
+			expect(keeper.level).toBe(level);
+			if (won === null) {
+				app.match = { winner: null, results: [{ stats: round() }] };
+				for (const l of app.matchOverListeners) l();
+			} else fight({}, won);
+			expect(app.settings.difficulty).toBe(level);
+			expect(app.nextLevel).toBe(keeper.level);
+			return [keeper.last?.level?.was, keeper.level];
+		};
+		expect(match("normal", true)).toEqual(["normal", "tough"]);
+		expect(match("tough", true)).toEqual(["tough", "hard"]);
+		expect(match("hard", false)).toEqual(["hard", "tough"]);
+		expect(match("tough", null)).toEqual(["tough", "tough"]);
+		// (At either end there's nowhere further to go.)
+		expect(match("savage", true)).toEqual(["savage", "savage"]);
+		expect(match("gentle", false)).toEqual(["gentle", "gentle"]);
+		expect(match("gentle", true)).toEqual(["gentle", "easy"]);
+		// The next visit goes on from there.
+		expect(tab(shelf).keeper.level).toBe("easy");
+	});
+
+	it("turned off, it stays where it's put; and a named opponent's own level never moves it", () => {
+		const shelf = new Shelf();
+		const { app, keeper, begin, fight } = tab(shelf);
+		keeper.follow(false);
+		begin({ kind: "match" }, "fair");
+		fight({}, true);
+		expect([keeper.level, keeper.last?.level?.now, app.nextLevel]).toEqual(["fair", "fair", "fair"]);
+		expect(tab(shelf).keeper.follows).toBe(false);
+		keeper.follow(true);
+		// The ladder, survival and today's fight: whoever it is fights at the level they're named with.
+		const foe = ROSTER.find((o) => o.rating === "hard" && !o.rival);
+		const run = { hero: 0, rung: 0, score: 0, results: [], over: false };
+		const lasting = { hero: 0, wave: waveOf(1), score: 0, felled: 0, felledNow: 0, cleared: 0, over: false };
+		for (const kind of ["ladder", "survival", "daily"]) {
+			Object.assign(app, {
+				kind,
+				foe,
+				ladder: run,
+				survival: lasting,
+				daily: dailyFor("2026-12-14"),
+			});
+			begin({}, "hard");
+			fight({}, true);
+			expect([keeper.level, keeper.last?.level], kind).toEqual(["fair", undefined]);
+		}
+	});
+
+	it("a match with a named opponent is at their level, moves nobody's, and is there to be had again the next visit", () => {
+		const shelf = new Shelf();
+		const { app, keeper, begin, fight } = tab(shelf);
+		const rampart = ROSTER.find((o) => o.id === "rampart");
+		const terms: Terms = { place: "Diner", light: "night", twist: "straight", wins: 3 };
+		begin({ kind: "match" }, "fair");
+		fight({}, false);
+		expect(keeper.level).toBe("mild");
+		// (Beaten first on the ladder: only then can they be chosen.)
+		Object.assign(app, {
+			kind: "ladder",
+			foe: rampart,
+			ladder: { hero: 0, rung: 5, score: 0, results: [], over: false },
+		});
+		begin({}, "hard");
+		fight({}, true);
+		expect(keeper.last?.news.beaten).toEqual(["rampart"]);
+		Object.assign(app, { kind: "match", ladder: null, terms, nextLevel: null });
+		begin({}, "hard");
+		fight({}, true);
+		expect(keeper.last?.record).toMatchObject({ kind: "match", foe: "rampart", level: "hard" });
+		expect(keeper.last?.record.bent).toBeUndefined();
+		expect([keeper.level, keeper.last?.level, app.nextLevel]).toEqual(["mild", undefined, null]);
+		const next = tab(shelf);
+		expect([next.app.foeNamed?.id, next.app.terms, next.keeper.level]).toEqual(["rampart", terms, "mild"]);
+		// Against a hero again, by bent rules: that's what's there after it, and it's kept as what it was.
+		next.app.terms = { ...PLAIN_TERMS, twist: "glassJaw" };
+		next.begin({ kind: "match", foeHero: 1 }, "mild");
+		next.fight({ bestCombo: 30 }, true);
+		expect(next.keeper.last?.record).toMatchObject({ bent: true, level: "mild" });
+		expect(next.keeper.last?.record.foe).toBeUndefined();
+		const last = tab(shelf);
+		expect([last.app.foeNamed, last.app.foeHero, last.app.terms.twist]).toEqual([null, 1, "glassJaw"]);
+	});
+
+	it("a profile or a save code from before the level moved has it follow them from the last one they chose", () => {
+		const p = blankProfile();
+		p.last.level = "hard";
+		const { follows: _, ...last } = p.last;
+		const old = { ...p, last };
+		const read = readProfile(JSON.stringify(old));
+		expect([read.last.level, read.last.follows]).toEqual(["hard", true]);
+		const code = importCode(exportCode(old as Profile));
+		expect([code?.last.level, code?.last.follows]).toEqual(["hard", true]);
+	});
+
 	it("a save code loaded takes the place of what was there, and is what the next fight is added to", () => {
 		const shelf = new Shelf();
-		const { keeper, fight } = tab(shelf);
+		const { app, keeper, fight } = tab(shelf);
 		fight({ score: 500 });
 		const other = blankProfile();
 		other.fights = 40;
+		other.beaten = ["comet"];
+		other.last = { ...other.last, hero: "Basalt", named: "comet", level: "hard", place: "Diner" };
 		keeper.replace(other);
+		// (And they go on from where that one left off: nobody it hasn't beaten is there to be met.)
+		expect([app.playerHero, app.foeNamed?.id, app.terms.place, keeper.level]).toEqual([1, "comet", "Diner", "hard"]);
 		fight({ score: 10 });
 		expect(shelf.profile.fights).toBe(41);
 		expect(shelf.profile.records.bestFight).toBe(10);
@@ -703,8 +938,8 @@ describe("challenges", () => {
 		const walls = CHALLENGES.find((c) => c.id === "throughWalls");
 		const quick = CHALLENGES.find((c) => c.id === "quickKo");
 		if (!walls || !quick) throw new Error("missing");
-		expect([0, 1, 2, 3, 4, 9].map((v) => medalFor(walls, v))).toEqual([0, 1, 2, 2, 3, 3]);
-		expect([0, 70, 40, 25, 10].map((v) => medalFor(quick, v))).toEqual([0, 0, 1, 2, 3]);
+		expect([0, 1, 2, 3, 4, 9].map((v) => medalFor(walls, v))).toEqual([0, 0, 1, 2, 3, 3]);
+		expect([0, 70, 24, 21, 10].map((v) => medalFor(quick, v))).toEqual([0, 0, 1, 2, 3]);
 		expect(goalText(walls, 3)).toBe("Put them through 4 buildings in one round");
 		for (const c of CHALLENGES) {
 			expect(c.goal.length).toBeGreaterThan(0);
@@ -728,7 +963,7 @@ describe("today's fight", () => {
 	});
 
 	it("deals everyone out each week, and nobody twice running", () => {
-		const FIELD = 6;
+		const FIELD = 7;
 		// (Dealt from Monday 4 January 2027. A year from there.)
 		const year = recentDays("2028-01-09", 371).map(dailyFor);
 		expect(year[0]?.day).toBe("2027-01-04");
@@ -797,12 +1032,34 @@ describe("combo trials", () => {
 		expect(run.done).toBe(true);
 		expect(second).toBeDefined();
 	});
+
+	it("one done, it's the next of that hero's by itself a moment later, up to the last", () => {
+		for (const { moveset } of heroes()) {
+			const theirs = trialsFor(moveset);
+			const through = [theirs[0] as (typeof theirs)[0]];
+			for (let next = trialAfter(through[0] as ComboPath, moveset); next; next = trialAfter(next, moveset)) {
+				through.push(next);
+			}
+			expect(through.map(trialId)).toEqual(theirs.map(trialId));
+		}
+		const run = new TrialRun(TRIALS[0] as ComboPath);
+		for (let t = 0; t < 600; t++) expect(run.update(1 / 60)).toBe(false);
+		for (const [i, m] of run.path.moves.entries()) run.watch([hit(m, { combo: i + 1 })]);
+		expect(run.done).toBe(true);
+		let shown = 0;
+		while (!run.update(1 / 60) && shown < 600) shown++;
+		// (Long enough to see that it was done; not long enough to wonder what to do.)
+		expect(shown / 60).toBeGreaterThan(0.8);
+		expect(shown / 60).toBeLessThan(2.5);
+	});
 });
 
 describe("the ladder", () => {
-	it("has seven opponents, each with a style the AI knows and a hero's body", async () => {
-		expect(ROSTER.length).toBe(7);
+	it("has eight opponents, each with a style the AI knows and a hero's body, every hero's among them", async () => {
+		expect(ROSTER.length).toBe(8);
 		expect(ROSTER.filter((o) => o.rival).length).toBe(1);
+		expect(ROSTER.at(-1)?.rival).toBe(true);
+		expect(new Set(ROSTER.map((o) => o.body))).toEqual(new Set(heroes().map((_, i) => i)));
 		for (const o of ROSTER) {
 			const def = opponentDef(o);
 			const body = heroes()[o.body] as FighterDef;
@@ -912,6 +1169,20 @@ describe("what lasts: mastery and feats", () => {
 });
 
 describe("suits", () => {
+	it("the ladder's is for the very top of it; and whoever cleared it when it was shorter keeps theirs", () => {
+		const suit = SUITS.find((s) => s.unlock.kind === "ladder");
+		if (suit?.unlock.kind !== "ladder") throw new Error("missing");
+		expect(suit.unlock.rung).toBe(ROSTER.length);
+		const p = blankProfile();
+		const earned = () => earnedSuits(p).includes(suit);
+		p.ladder.best = ROSTER.length - 1;
+		expect(earned()).toBe(false);
+		p.ladder.cleared = 1;
+		expect(earned()).toBe(true);
+		Object.assign(p.ladder, { best: ROSTER.length, cleared: 0 });
+		expect(earned()).toBe(true);
+	});
+
 	it("change colours only, and every hero has its own as standard", () => {
 		for (const def of heroes()) {
 			const mine = suitsFor(def.name);

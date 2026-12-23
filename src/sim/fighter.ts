@@ -270,8 +270,10 @@ export interface LastHit {
 	down?: number;
 }
 
-/** Who was behind the last thing to hit a fighter (null: nobody). */
+/** Who was behind the last thing to hit a fighter, or to throw them (null: nobody). */
 export function sentBy(f: Readonly<FighterState>): 0 | 1 | null {
+	// (Thrown, and not down yet: whatever hit them last was before that.)
+	if (f.action.landKind !== undefined) return (1 - f.index) as 0 | 1;
 	const by = f.lastHit?.by;
 	return by === undefined ? ((1 - f.index) as 0 | 1) : by;
 }
