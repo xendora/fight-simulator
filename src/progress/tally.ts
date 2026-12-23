@@ -64,7 +64,7 @@ export function fullStringsFor(set?: Moveset): readonly ComboPath[] {
 	return out;
 }
 
-/** What kind of blow a hit was. */
+/** What kind of blow a hit was. (`thrown`: with something off the street, thrown or swung.) */
 export type BlowKind = "punch" | "kick" | "grab" | "stomp" | "pounce" | "thrown" | "tear" | "place";
 
 export function blowKind(move: string): BlowKind {
@@ -76,6 +76,7 @@ export function blowKind(move: string): BlowKind {
 		case "pounce":
 			return "pounce";
 		case "thrownProp":
+		case "swing":
 			return "thrown";
 		case "tear":
 			return "tear";
@@ -272,6 +273,13 @@ export class FightTally {
 					this.points(SCORE.parry);
 					this.gain(STYLE.parry, e.tick);
 					break;
+				case "catch":
+					// (A parry with something to show for it.)
+					if (e.who !== me) break;
+					s.parries++;
+					this.points(SCORE.parry);
+					this.gain(STYLE.parry, e.tick);
+					break;
 				case "clash":
 					this.points(SCORE.clash);
 					this.gain(STYLE.clash, e.tick);
@@ -400,7 +408,7 @@ export class FightTally {
 		// (The same old blow earns nothing extra, however well it's timed.)
 		const stale = own && lately >= 2;
 		if (e.counter && !stale) style += STYLE.counter;
-		if (move === "thrownProp") style += STYLE.thrown;
+		if (blowKind(move) === "thrown") style += STYLE.thrown;
 		if (move === "stomp") {
 			style += STYLE.stomp;
 			this.points(e.strength >= 0.8 ? SCORE.bigStomp : SCORE.stomp);

@@ -2,7 +2,8 @@ import { bodyScale, type FighterDef } from "../content/fighters";
 import { HEAT } from "../content/heat";
 import { MOVES, type MoveId } from "../content/moves";
 import { CHARGE } from "../content/power";
-import { PROP_SPECS } from "../content/props";
+import { bulk, PROP_SPECS } from "../content/props";
+import { swingOf } from "../content/swings";
 import { heatOver } from "../heat";
 import { IMPACTS, showWeight } from "../render/impact";
 import type { SimEvent } from "../sim/events";
@@ -561,6 +562,13 @@ export class Sfx {
 					synth.whoosh(feet(e.who), weight, move.startup / 60);
 					break;
 				}
+				case "swing": {
+					// What's been picked up, swung: building to where it lands as a strike does, lower and longer the heavier it is.
+					const kind = sim.props?.kind(e.prop);
+					const s = kind && swingOf(kind);
+					if (s) synth.whoosh(feet(e.who), 0.35 + 0.65 * bulk(kind), s.startup / 60);
+					break;
+				}
 				case "hit": {
 					const part = e.move in MOVES ? MOVES[e.move as MoveId].part : undefined;
 					// (Who threw it and who took it: a heavier body sounds lower.)
@@ -570,6 +578,11 @@ export class Sfx {
 						body: heft(sim.fighters[e.victim]?.def),
 					};
 					if (e.move === "thrownProp" || e.move === "wallSlam") synth.thud(locate(e.point), e.strength);
+					else if (e.move === "swing") {
+						// The body taking the whole of it. (What it's made of has its own say: it's hit as hard, see `propHit`.)
+						synth.hit(locate(e.point), Math.max(0.6, e.strength), { ...how, part: "shoulder" });
+						synth.thud(locate(e.point), e.strength);
+					}
 					// A blast, or a thunderclap's wave: air, all of it at once. Masonry: the weight of it, and chips
 					// off it. A shade's claw: the tear of it, and little behind it. None of them is a fist.
 					else if (e.move === "explosion" || e.move === "clap") synth.blasted(locate(e.point), e.strength);
@@ -711,6 +724,10 @@ export class Sfx {
 					synth.thud(locate(e.point), 0.5 + 0.5 * e.strength);
 					synth.material(locate(e.point), "concrete", 0.4 + 0.6 * e.strength, e.strength >= 0.6);
 					break;
+				case "offWall":
+					// The wall giving them back: a rush of air that builds till it lets them go.
+					synth.whoosh(locate(e.point), 0.6, e.after / 60);
+					break;
 				case "springboard":
 					// A foot pushing off a body, and the hop up.
 					synth.thud(locate(e.point), 0.25);
@@ -749,9 +766,33 @@ export class Sfx {
 				case "propLift":
 					synth.whoosh(feet(e.who), 0.3);
 					break;
-				case "propThrow":
-					synth.whoosh(feet(e.who), 1);
+				case "propThrow": {
+					const kind = sim.props?.kind(e.prop);
+					if (e.kicked && kind && sim.props) {
+						// Kicked across the street: a foot on whatever it is, and away.
+						const at = locate(sim.props.position(e.prop));
+						synth.hit(at, 0.4, { part: "foot" });
+						synth.material(at, PROP_SPECS[kind].material, 0.5);
+						synth.whoosh(at, 0.5);
+					} else synth.whoosh(feet(e.who), 1);
 					break;
+				}
+				case "catch": {
+					// The smack of it into two hands, and what it's made of giving a little.
+					const kind = sim.props?.kind(e.prop);
+					synth.block(locate(e.point), 0.4 + 0.5 * e.strength);
+					if (kind && PROP_SPECS[kind].material !== "soft")
+						synth.material(locate(e.point), PROP_SPECS[kind].material, 0.25);
+					break;
+				}
+				case "propLand": {
+					// Something heavy coming down, on whatever it's made of: a car's bodywork, a barrier's concrete, a crate.
+					const kind = sim.props?.kind(e.prop);
+					if (!kind) break;
+					synth.thud(locate(e.point), 0.15 + 0.85 * e.strength);
+					synth.material(locate(e.point), PROP_SPECS[kind].material, 0.2 + 0.6 * e.strength);
+					break;
+				}
 				case "propHit": {
 					const kind = sim.props?.kind(e.prop);
 					if (!kind) break;

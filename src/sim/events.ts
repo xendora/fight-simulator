@@ -1,6 +1,7 @@
 import type { Made } from "../content/city";
 import type { GrabFinish } from "../content/grabs";
 import type { MoveId } from "../content/moves";
+import type { SwingId } from "../content/swings";
 import type { Vec3 } from "./vec";
 
 /**
@@ -29,6 +30,7 @@ export type SimEvent =
 				| "drive"
 				| "wallSlam"
 				| "thrownProp"
+				| "swing"
 				| "explosion"
 				| "superHurl"
 				| "tear"
@@ -61,12 +63,12 @@ export type SimEvent =
 			tick: number;
 			attacker: 0 | 1;
 			victim: 0 | 1;
-			move: MoveId | "stomp" | "thrownProp" | "explosion" | "tear" | "clap" | "debris" | "collapse" | "shade";
+			move: MoveId | "stomp" | "thrownProp" | "swing" | "explosion" | "tear" | "clap" | "debris" | "collapse" | "shade";
 			point: Vec3;
 			strength: number;
 	  }
 	/**
-	 * A strike turned aside: how heavy it was (0..1), and whether the one who turned it was in the middle
+	 * A strike (or something swung) turned aside: how heavy it was (0..1), and whether the one who turned it was in the middle
 	 * of being hit (`reeling`: see PARRY).
 	 */
 	| {
@@ -74,7 +76,7 @@ export type SimEvent =
 			tick: number;
 			attacker: 0 | 1;
 			victim: 0 | 1;
-			move: MoveId;
+			move: MoveId | "swing" | "thrownProp";
 			point: Vec3;
 			strength: number;
 			reeling: boolean;
@@ -84,8 +86,8 @@ export type SimEvent =
 	| { type: "dodge"; tick: number; who: 0 | 1; duck?: boolean }
 	/** Burst in at an opponent out of reach (see DASH): from where, which way, and how far off they were. */
 	| { type: "dash"; tick: number; who: 0 | 1; point: Vec3; dirX: number; dirZ: number; far: number }
-	/** A strike went over the head of someone ducking it. */
-	| { type: "slip"; tick: number; attacker: 0 | 1; who: 0 | 1; move: MoveId; point: Vec3 }
+	/** A strike went over the head of someone ducking it (or something thrown did). */
+	| { type: "slip"; tick: number; attacker: 0 | 1; who: 0 | 1; move: MoveId | "swing" | "thrownProp"; point: Vec3 }
 	/** Two strikes met, and neither landed (see CLASH): each fighter's, and how heavy they were (0..1). */
 	| { type: "clash"; tick: number; moves: readonly [MoveId, MoveId]; point: Vec3; strength: number }
 	/** Knocked flying, and back into it: turned over in the air, or rolled up off the ground (see RECOVER). */
@@ -117,6 +119,8 @@ export type SimEvent =
 	| { type: "wallCrack"; tick: number; point: Vec3; normal: Vec3; strength: number }
 	/** Someone was left dazed by a wall (they stand stunned once back on their feet). */
 	| { type: "dazed"; tick: number; who: 0 | 1; frames: number }
+	/** Someone is coming back off a wall that held, to whoever sent them (see WALL_BACK): from where, once `after` ticks have gone. */
+	| { type: "offWall"; tick: number; who: 0 | 1; point: Vec3; after: number }
 	/** Leapt at the opponent. */
 	| { type: "pounce"; tick: number; who: 0 | 1 }
 	/** A tear-through dash setting off: from where, which way, whether from the air, and whether it was still resting (`bought`). */
@@ -149,7 +153,8 @@ export type SimEvent =
 	/**
 	 * Something smashed through a building (chunks broke loose), slammed into a wall, or sent furniture flying
 	 * (no chunks). `made` is what most of it was made of, and `glass` whether any glass went with it. Where a body
-	 * did it, `through` is whose: thrown or torn through, leapt or dropped.
+	 * did it, `through` is whose: thrown or torn through, leapt or dropped. `cracked`: it left a post cracked, that
+	 * the next one breaks (see SMASH.postHolds).
 	 */
 	| {
 			type: "smash";
@@ -161,6 +166,7 @@ export type SimEvent =
 			glass: boolean;
 			by: 0 | 1 | null;
 			through?: 0 | 1;
+			cracked?: boolean;
 	  }
 	/**
 	 * Part of a building with nothing left to hold it up: it came away (so many chunks, about there),
@@ -178,9 +184,15 @@ export type SimEvent =
 			broke: boolean;
 			by: 0 | 1 | null;
 	  }
-	/** Picked a prop up, or threw it. */
+	/** Picked a prop up, or threw it (`kicked`: where it lay, see PUNT). */
 	| { type: "propLift"; tick: number; who: 0 | 1; prop: number }
-	| { type: "propThrow"; tick: number; who: 0 | 1; prop: number }
+	| { type: "propThrow"; tick: number; who: 0 | 1; prop: number; kicked?: true }
+	/** Caught one thrown at them, there (see CATCH), that heavy (0..1). */
+	| { type: "catch"; tick: number; who: 0 | 1; prop: number; point: Vec3; strength: number }
+	/** Swinging the one they're holding (see SWINGS). */
+	| { type: "swing"; tick: number; who: 0 | 1; prop: number; how: SwingId }
+	/** A prop came down on the ground, there, that hard (0..1), and whose doing it was. */
+	| { type: "propLand"; tick: number; prop: number; point: Vec3; strength: number; by: 0 | 1 | null }
 	/** Something blew up (a wrecked car, a fuel drum): where, how far the blast reached, and whose doing (whoever broke it). */
 	| { type: "explosion"; tick: number; prop: number; point: Vec3; radius: number; power: number; by: 0 | 1 | null }
 	/** A broken prop caught fire: it blows up when its fuse runs out. */

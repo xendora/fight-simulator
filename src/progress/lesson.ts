@@ -9,6 +9,9 @@ export const LESSON_PAUSE = 1.4;
 /** Ticks one thing may come after another and still be straight after it (see `leads`): a strike wound up all the way, and a bit. */
 const STRAIGHT_AFTER = 60;
 
+/** The hits something out of the street does, whoever sent it. */
+const THINGS: ReadonlySet<string> = new Set(["thrownProp", "swing", "explosion"]);
+
 /**
  * The guided first fight (see LESSONS), or a drill, a lesson on its own (see
  * CAUSES): which lesson the player is on, how much of it they've done, and
@@ -95,6 +98,9 @@ export class LessonRun {
 				return e.type === "dodge" && e.who === me;
 			case "throw":
 				return e.type === "finish" && e.who === me && (e.finish === "throw" || e.finish === "takedown");
+			case "thing":
+				// (Thrown, kicked or swung at them; or gone off by them.)
+				return e.type === "hit" && e.attacker === me && THINGS.has(e.move);
 			case "tear":
 				return e.type === "hit" && e.attacker === me && e.move === "tear";
 			case "clap":

@@ -927,11 +927,11 @@ describe("behind a fighter with a car over their head", () => {
 				expect(me.holding).toBeGreaterThanOrEqual(0);
 				const share = seen(sim, shot, me.holding);
 				// (As it's lifted it goes up past them: from behind, that hides them wherever the camera is.)
-				if (t < THROW.lift + 10) hidden += share < 1 / 3 ? 1 : 0;
+				if (t < THROW.lift[1] + 10) hidden += share < 1 / 3 ? 1 : 0;
 				else expect(share, `after ${t} frames`).toBeGreaterThan(0.5);
 				if (t > 60) steepest = Math.max(steepest, shot.tilt);
 			}
-			expect(hidden).toBeLessThanOrEqual(THROW.lift);
+			expect(hidden).toBeLessThanOrEqual(THROW.lift[1]);
 			expect(steepest).toBeLessThan(12);
 			// Thrown, there's nothing over them: it goes back up to where it was.
 			sim.step([makeInput(0, 0, Button.Punch), NEUTRAL]);

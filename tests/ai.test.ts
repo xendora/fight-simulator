@@ -378,7 +378,7 @@ describe("the AI watches who it's fighting", () => {
 	});
 
 	it("doesn't open by going for something to throw, more often than not, unless it's right there", async () => {
-		/** Out of so many fights, the ones it starts by picking up what's lying this far from it. */
+		/** Out of so many fights, the ones it starts by going for what's lying this far from it: picked up, or kicked at them. */
 		const fetches = async (off: number) => {
 			let n = 0;
 			for (let seed = 1; seed <= 40; seed++) {
@@ -397,8 +397,9 @@ describe("the AI watches who it's fighting", () => {
 				for (let t = 0; t < 60 * 4; t++) {
 					sim.step([NEUTRAL, ai.think(self, them, sim.props ?? undefined)]);
 					const events = sim.drainEvents();
-					if (events.some((e) => e.type === "propLift")) n++;
-					if (events.some((e) => e.type === "propLift" || e.type === "attack" || e.type === "dash")) break;
+					const went = events.some((e) => e.type === "propLift" || e.type === "propThrow");
+					if (went) n++;
+					if (went || events.some((e) => e.type === "attack" || e.type === "dash")) break;
 				}
 			}
 			return n;
@@ -411,22 +412,24 @@ describe("the AI watches who it's fighting", () => {
 });
 
 describe("the AI doesn't stand there", () => {
-	it("holding something with them on top of it: it's thrown at them, or if it would blow up, put down", () => {
+	it("holding something with them on top of it: it's swung or thrown at them, or if it would blow up, put down", () => {
 		const [kestrel, basalt] = heroes();
 		/** What it presses over a few ticks, carrying this with them so far off. */
-		const pressed = (kind: "crate" | "barrel", gap: number) => {
+		const pressed = (kind: "crate" | "barrel", gap: number, swings = 1) => {
 			const me = createFighter(1, basalt, { x: 0, y: 0, z: gap }, Math.PI);
 			const them = createFighter(0, kestrel, { x: 0, y: 0, z: 0 }, 0);
 			setAction(me, "carry");
 			me.holding = 0;
 			const hands = new Hands(new Rng(5));
 			hands.throwChance = 0;
+			hands.swings = swings;
 			const props = { kind: () => kind } as unknown as Readonly<Props>;
 			let buttons = 0;
 			for (let t = 0; t < 4; t++) buttons |= hands.play(me, them, props)?.buttons ?? 0;
 			return buttons;
 		};
 		expect(pressed("crate", 2)).toBe(Button.Punch);
+		expect(pressed("crate", 2, 0)).toBe(Button.Kick);
 		expect(pressed("barrel", 2)).toBe(Button.Grab);
 		// With room to choose its moment, it takes it.
 		expect(pressed("crate", 8)).toBe(0);

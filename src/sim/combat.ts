@@ -14,7 +14,8 @@ import {
 	type V3,
 } from "../content/moves";
 import { CHARGE, POUNCE, range, STOMP } from "../content/power";
-import { THROW } from "../content/props";
+import { carrySpeed, liftFrames, PUNT, releaseFrame, THROW } from "../content/props";
+import { swingOf } from "../content/swings";
 import { breakOutOfIt, burstMove } from "./burst";
 import { gathering, holdClap, startClap } from "./clap";
 import type { SimEvent } from "./events";
@@ -34,6 +35,7 @@ import {
 	setAction,
 } from "./fighter";
 import { Button, type InputFrame, isHeld } from "./input";
+import { startSwing, swingDone, swingMove } from "./swing";
 import { startTear, tearMove } from "./tear";
 import { DT } from "./time";
 import { angleDelta, type Vec3 } from "./vec";
@@ -72,6 +74,9 @@ export interface WorldHooks {
 	blast(point: Vec3, radius: number, power: number, by: FighterState): void;
 	/** Pick up the nearest prop the fighter can lift, if any (and the opponent isn't close); true if they did. */
 	pickUp(f: FighterState, opp: FighterState): boolean;
+	/** Something by their feet to kick at the opponent, and how fast they step up to it (m/s: see PUNT); and kick it. */
+	puntable(f: FighterState, opp: FighterState): { prop: number; x: number; z: number; at: Vec3 } | null;
+	punt(f: FighterState, opp: FighterState, prop: number): void;
 	/** Throw the prop held overhead at the opponent. */
 	throwAt(f: FighterState, opp: FighterState): void;
 	/** Set down (or drop) the prop held. */
@@ -84,6 +89,8 @@ export interface CombatContext {
 	world?: WorldHooks;
 	/** How far along a level line from a point the first solid thing is (up to max), if known. */
 	room?: (from: Vec3, dirX: number, dirZ: number, max: number) => number;
+	/** ...and how far the first thing worth throwing someone into is, with nothing in the way of it (see THROW_ONTO). */
+	onto?: (from: Vec3, dirX: number, dirZ: number, max: number) => number;
 	/** How far a fighter could rise straight up before the top of them met anything solid (up to max), if known. */
 	headroom?: (f: Readonly<FighterState>, max: number) => number;
 	/** Half the width of the (square) arena, for moves that aim at its walls. */
@@ -287,9 +294,29 @@ function repeatLocked(f: FighterState, id: MoveId, ctx: CombatContext): boolean 
 function strikeFromBuffer(f: FighterState, opp: FighterState, ctx: CombatContext): boolean {
 	const b = f.buffer;
 	if (!b || (b.button !== "Punch" && b.button !== "Kick")) return false;
+	if (b.button === "Kick" && startPunt(f, opp, b.moveX, b.moveZ, ctx)) return true;
 	const id = starterFor(f, opp, b.button, b.moveX, b.moveZ);
 	if (!id || repeatLocked(f, id, ctx)) return false;
 	startStarter(f, id, b.button, ctx, opp);
+	return true;
+}
+
+/**
+ * Something light lying loose at their feet, between them and an opponent out of reach: Kick sends it at them (see
+ * PUNT). True if there is and they're on their way; with the stick back, or nothing there, a kick is a kick.
+ */
+function startPunt(f: FighterState, opp: FighterState, moveX: number, moveZ: number, ctx: CombatContext): boolean {
+	if (!f.grounded || stickToward(f, opp, moveX, moveZ) === "back") return false;
+	const to = ctx.world?.puntable(f, opp);
+	if (!to) return false;
+	const run = spendRun(f);
+	setAction(f, "punt", PUNT.frames);
+	f.action.punted = to.prop;
+	f.action.stepX = to.x;
+	f.action.stepZ = to.z;
+	f.action.strikeAt = to.at;
+	if (run > 0) f.action.runUp = run;
+	f.buffer = null;
 	return true;
 }
 
@@ -559,8 +586,12 @@ export function decide(f: FighterState, opp: FighterState, input: InputFrame, ct
 			if (a.frame >= a.duration) setAction(f, "carry");
 			break;
 		case "carry":
-			if (b && (b.button === "Punch" || b.button === "Kick")) {
-				setAction(f, "throwProp", THROW.throwFrames);
+			// Punch swings it at them, if it's that sort of thing; Kick throws it (and so does Punch, if it isn't).
+			if (b?.button === "Punch" && startSwing(f, opp, ctx)) break;
+			if (b && f.holdingKind && (b.button === "Punch" || b.button === "Kick")) {
+				const release = releaseFrame(f.holdingKind);
+				setAction(f, "throwProp", release + THROW.after);
+				f.action.release = release;
 				f.buffer = null;
 			} else if (b?.button === "Grab") {
 				f.buffer = null;
@@ -569,7 +600,14 @@ export function decide(f: FighterState, opp: FighterState, input: InputFrame, ct
 			}
 			break;
 		case "throwProp":
-			if (a.frame === THROW.release) ctx.world?.throwAt(f, opp);
+			if (a.frame === a.release) ctx.world?.throwAt(f, opp);
+			if (a.frame >= a.duration) f.action = freeAction();
+			break;
+		case "swing":
+			if (swingDone(f) && f.action.kind === "free") decide(f, opp, input, ctx);
+			break;
+		case "punt":
+			if (a.frame === PUNT.at && !a.connected) ctx.world?.punt(f, opp, a.punted ?? -1);
 			if (a.frame >= a.duration) f.action = freeAction();
 			break;
 		// Run by grab.ts.
@@ -603,11 +641,12 @@ export function decide(f: FighterState, opp: FighterState, input: InputFrame, ct
 
 /**
  * Knocked flying, can they get back on their feet from it (see RECOVER)? Not out of a throw or a super
- * hurl, nor driven into the ground, nor dazed by a wall.
+ * hurl, nor driven into the ground, nor dazed by a wall or on their way back off one.
  */
 function recoverable(f: Readonly<FighterState>): boolean {
 	const a = f.action;
-	return !f.koed && f.dazed === 0 && !a.pinned && a.landDamage === undefined && a.rocketProps === undefined;
+	if (f.koed || f.dazed > 0 || a.pinned || a.offWall) return false;
+	return a.landDamage === undefined && a.rocketProps === undefined;
 }
 
 /** ...and now, in the air: long enough after the blow, and with room under them for it. */
@@ -859,7 +898,12 @@ function startStomp(f: FighterState, ctx: CombatContext): void {
 }
 
 /** Toward + Grab, far enough away: a pounce instead of a grab. */
-function wantsPounce(f: FighterState, opp: FighterState, moveX: number, moveZ: number): boolean {
+export function wantsPounce(
+	f: Readonly<FighterState>,
+	opp: Readonly<FighterState>,
+	moveX: number,
+	moveZ: number,
+): boolean {
 	if (stickToward(f, opp, moveX, moveZ) !== "toward") return false;
 	const d = Math.hypot(opp.pos.x - f.pos.x, opp.pos.z - f.pos.z);
 	return d >= POUNCE.minRange && d <= POUNCE.maxRange + 1;
@@ -902,7 +946,7 @@ function leapAt(f: FighterState, opp: FighterState): void {
 }
 
 function startLift(f: FighterState): void {
-	setAction(f, "lift", THROW.lift);
+	setAction(f, "lift", f.holdingKind ? liftFrames(f.holdingKind) : THROW.lift[0]);
 	f.buffer = null;
 	f.vel.x = 0;
 	f.vel.z = 0;
@@ -1201,7 +1245,16 @@ export function act(f: FighterState, input: InputFrame): Vec3 {
 			return coast(f, 60);
 		case "carry":
 			// Walking with it overhead: slower, and no jumping.
-			return locomotion(f, input, THROW.carrySpeed, false);
+			return locomotion(f, input, carrySpeed(f.holdingKind ?? "car"), false);
+		case "swing":
+			return swingMove(f);
+		case "punt": {
+			// Up to it, round behind it, by the time the foot gets there.
+			if (a.frame >= PUNT.at) return coast(f, 60);
+			f.vel.x = a.stepX ?? 0;
+			f.vel.z = a.stepZ ?? 0;
+			return fall(f);
+		}
 		case "stomp": {
 			if (!a.plunging) {
 				// Hang in the air, gathering for the plunge.
@@ -1348,7 +1401,10 @@ export function tracksOpponent(f: FighterState): boolean {
 	if (a.kind === "airGrab") return a.frame < PLUMMET.startup - 1;
 	if (a.kind === "pounce") return a.frame < POUNCE.crouch;
 	if (a.kind === "carry") return true;
-	if (a.kind === "throwProp") return a.frame < THROW.release;
+	if (a.kind === "throwProp") return a.frame < (a.release ?? 0);
+	if (a.kind === "punt") return a.frame < PUNT.at;
+	// (Swinging something, until it's on its way.)
+	if (a.kind === "swing") return a.swung !== undefined && a.frame < (swingOf(a.swung)?.startup ?? 0) - 2;
 	return false;
 }
 
@@ -1436,14 +1492,14 @@ export function isInFront(victim: Readonly<FighterState>, attacker: Readonly<Fig
 	return (fwd.x * dx + fwd.z * dz) / d > -0.17;
 }
 
-function isCounterHit(v: FighterState): boolean {
+export function isCounterHit(v: Readonly<FighterState>): boolean {
 	const a = v.action;
 	if (a.kind === "parryWhiff" || a.kind === "stunned" || a.kind === "grab" || a.kind === "airGrab") return true;
 	// (Their own strike turned aside; or ducked into a blow that comes in low; or dashed onto one.)
 	if (a.kind === "deflected" || a.kind === "duck" || a.kind === "dash") return true;
 	if (a.kind === "stomp" || a.kind === "stompLand") return true;
 	if (a.kind === "pounceMiss" || (a.kind === "pounce" && a.frame < POUNCE.crouch)) return true;
-	if (a.kind === "lift" || a.kind === "throwProp") return true;
+	if (a.kind === "lift" || a.kind === "throwProp" || a.kind === "swing") return true;
 	if (a.kind === "attack") return a.frame < MOVES[a.move as MoveId].startup;
 	return a.kind === "dodge" && a.frame >= DODGE_INVULN[1];
 }
@@ -1580,12 +1636,25 @@ export function breaksGuard(f: Readonly<FighterState>): boolean {
 	return f.action.kind === "attack" && chargeBoost(f.action).full;
 }
 
-/** Turned aside: the one who threw it knocked open by how heavy it was, the one who parried it free at once (see PARRY). */
 function applyParry({ attacker, victim, move, point }: Contact, ctx: CombatContext): void {
-	const strength = heftOf(attacker, move);
+	turnAside(attacker, victim, move.id, heftOf(attacker, move), point, ctx);
+}
+
+/**
+ * Turned aside: the one who threw it (or swung something) knocked open by how heavy it was, the one who parried it free
+ * at once (see PARRY).
+ */
+export function turnAside(
+	attacker: FighterState,
+	victim: FighterState,
+	move: MoveId | "swing",
+	strength: number,
+	point: Vec3,
+	ctx: CombatContext,
+): void {
 	const reeling = victim.action.kind === "hitstun";
 	// (Which strike it was goes with them: it's that arm or leg that's knocked aside.)
-	setAction(attacker, "deflected", Math.round(range(PARRY.open, strength)), move.id);
+	setAction(attacker, "deflected", Math.round(range(PARRY.open, strength)), move === "swing" ? null : move);
 	const fwd = forwardOf(attacker);
 	attacker.vel.x = -fwd.x * PARRY.apart;
 	attacker.vel.z = -fwd.z * PARRY.apart;
@@ -1603,7 +1672,7 @@ function applyParry({ attacker, victim, move, point }: Contact, ctx: CombatConte
 		tick: ctx.tick,
 		attacker: attacker.index,
 		victim: victim.index,
-		move: move.id,
+		move,
 		point,
 		strength,
 		reeling,
@@ -1968,6 +2037,7 @@ export function endTick(f: FighterState, ctx: CombatContext): void {
 		f.juggles = 0;
 		if (f.comboBy.length > 0) f.comboBy = [];
 		f.turnTried = false;
+		f.walled = false;
 		if (f.action.kind === "knockdown" || ctx.tick - f.lastHitTick >= FLOW.breath) f.worn = 0;
 	}
 }

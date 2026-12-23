@@ -141,6 +141,8 @@ export class Choreography {
 	) {
 		const rng = new Rng(seed ^ 0x51ced);
 		this.hands = [new Hands(rng, world), new Hands(rng, world)];
+		// (What a scene has them lift, it has them throw.)
+		for (const h of this.hands) h.swings = 0;
 	}
 
 	/** The beat being played, if any. */

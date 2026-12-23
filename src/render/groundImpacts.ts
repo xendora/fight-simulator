@@ -68,6 +68,8 @@ export const GROUND_MARKS = {
 	roll: 0.4,
 	/** A landing too light to dig a hole (under `land.dig`), from the least to the most. */
 	land: { dig: 0.25, size: [0.15, 0.6] },
+	/** Something out of the street coming down on it (a car, a crate): a hole from `dig` up, a cracked stone under it. */
+	prop: { dig: 0.45, size: [0.2, 0.7] },
 	/** Part of a building landing on the street, too light to dig (from `collapse.from` to `collapse.dig`). */
 	collapse: { from: 0.05, dig: 0.25, size: [0.25, 0.7] },
 	/** What comes off a wall a body was flung into lands at its foot, this far out from it (metres). */
@@ -299,6 +301,14 @@ export function groundImpacts(
 					else crack(e.point.x, e.point.z, range(M.land.size, s / M.land.dig), v.x, v.z);
 				}
 				break;
+			case "propLand": {
+				y = e.point.y;
+				if (!street(e.point.y)) break;
+				const s = e.strength;
+				if (s >= M.prop.dig) dig(e.point.x, e.point.z, 0.45 + 0.6 * s, 0.03 + 0.1 * s, 0.3, 0, 0, 0.2 + 0.45 * s);
+				else crack(e.point.x, e.point.z, range(M.prop.size, s / M.prop.dig));
+				break;
+			}
 			case "knockdown": {
 				// (Harder the faster they were going when they came down.)
 				const v = f(e.who);

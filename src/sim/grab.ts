@@ -15,6 +15,7 @@ import {
 	SUPER,
 	SUPER_HURL,
 	smashPath,
+	THROW_ONTO,
 	throwArc,
 } from "../content/grabs";
 import { POUNCE } from "../content/power";
@@ -119,7 +120,7 @@ export function resolveGrabs(fighters: readonly [FighterState, FighterState], ct
 	// Someone lying on the floor can be taken by the ankle.
 	for (const g of fighters) {
 		const v = fighters[1 - g.index] as FighterState;
-		if (g.hitStop === 0 && reaching(g) && legGrabbable(g, v) && roomToSwing(g, v, ctx)) {
+		if (g.hitStop === 0 && reaching(g) && byTheAnkle(g, v, ctx.room)) {
 			startLegSmash(g, v, ctx);
 			return;
 		}
@@ -231,7 +232,7 @@ export function decideGrab(f: FighterState, opp: FighterState, ctx: CombatContex
 			else if (b?.button === "Punch" || b?.button === "Grab" || a.frame >= a.duration) {
 				// Grab again: the same throw, let go as a hurl.
 				const hurl = b?.button === "Grab";
-				startFinish(f, opp, "throw", ctx);
+				startFinish(f, opp, "throw", ctx, hurl);
 				f.action.hurl = hurl;
 			}
 			return;
@@ -345,6 +346,7 @@ const pairScale = (a: FighterState, b: FighterState) => (bodyScale(a.def) + body
 
 /** The grabber steps in and turns their back into the victim. */
 function throwerMove(g: FighterState): Vec3 {
+	turnOnto(g);
 	const a = g.action;
 	const dx = a.dirX ?? 0;
 	const dz = a.dirZ ?? 0;
@@ -388,7 +390,39 @@ function thrownMove(v: FighterState, g: FighterState): Vec3 {
 	return { x: (spot.x - v.pos.x) * k, y: m.y, z: (spot.z - v.pos.z) * k };
 }
 
-function startFinish(g: FighterState, v: FighterState, finish: GrabFinish, ctx: CombatContext): void {
+/** What a throw from here would find to finish on (see THROW_ONTO): the way to it, radians. */
+function findOnto(g: FighterState, v: FighterState, ctx: CombatContext): number | undefined {
+	if (!ctx.onto) return undefined;
+	const o = THROW_ONTO;
+	const way = Math.atan2(g.action.dirX ?? 0, g.action.dirZ ?? 0);
+	const r = v.def.radius;
+	let best: number | undefined;
+	let least = Number.POSITIVE_INFINITY;
+	for (let k = 0; k * o.step <= o.off; k++) {
+		for (const side of k === 0 ? [1] : [1, -1]) {
+			const at = way + side * k * o.step;
+			const far = ctx.onto(g.pos, Math.sin(at), Math.cos(at), o.near + r) - r;
+			const cost = far + k * o.step * o.fancy;
+			if (far >= o.near || cost >= least - 1e-6) continue;
+			least = cost;
+			best = at;
+		}
+	}
+	return best;
+}
+
+/** Brought round toward it, while they're still being pulled off balance. */
+function turnOnto(g: FighterState): void {
+	const a = g.action;
+	if (a.onto === undefined || a.frame > HIP_THROW.loaded) return;
+	const way = Math.atan2(a.dirX ?? 0, a.dirZ ?? 0);
+	const turn = angleDelta(way, a.onto);
+	const at = way + Math.max(-THROW_ONTO.turn, Math.min(THROW_ONTO.turn, turn));
+	a.dirX = Math.sin(at);
+	a.dirZ = Math.cos(at);
+}
+
+function startFinish(g: FighterState, v: FighterState, finish: GrabFinish, ctx: CombatContext, hurl = false): void {
 	setAction(g, finish, FINISHES[finish].duration);
 	g.buffer = null;
 	v.action.finish = finish;
@@ -402,6 +436,7 @@ function startFinish(g: FighterState, v: FighterState, finish: GrabFinish, ctx: 
 			a.originX = g.pos.x;
 			a.originZ = g.pos.z;
 		}
+		if (!hurl) g.action.onto = findOnto(g, v, ctx);
 	}
 	ctx.events.push({ type: "finish", tick: ctx.tick, who: g.index, finish });
 }
@@ -440,8 +475,8 @@ function release(g: FighterState, v: FighterState, ctx: CombatContext): void {
 	const rise = (throwArc(h.release).up - h.start.up) * sv;
 	const hurl = a.hurl === true;
 	const damage = hurl ? units(HURL.damage) * g.def.power : finishDamage(g, FINISHES.throw);
-	const fwd = hurl ? HURL.speed.fwd : h.speed.fwd;
-	const up = hurl ? HURL.speed.up : h.speed.up;
+	const speed = hurl ? HURL.speed : a.onto !== undefined ? THROW_ONTO.speed : h.speed;
+	const { fwd, up } = speed;
 	lift(v, rise, ctx);
 	setAction(v, "launched");
 	v.action.finish = "throw";
@@ -553,8 +588,7 @@ function legGrabbable(g: FighterState, v: FighterState): boolean {
  * head from one side to the other, so it needs clear space both ways along
  * it (low down too). Nobody is swung through a wall, a block or a car.
  */
-function roomToSwing(g: FighterState, v: FighterState, ctx: CombatContext): boolean {
-	const room = ctx.room;
+function roomToSwing(g: FighterState, v: FighterState, room: CombatContext["room"]): boolean {
 	if (!room) return true;
 	let dx = v.pos.x - g.pos.x;
 	let dz = v.pos.z - g.pos.z;
@@ -569,6 +603,11 @@ function roomToSwing(g: FighterState, v: FighterState, ctx: CombatContext): bool
 		if (room(from, dx, dz, need) < need || room(from, -dx, -dz, need) < need) return false;
 	}
 	return true;
+}
+
+/** Would a grab from there have them by the ankle: lying there, their feet in reach, and room to swing them? */
+export function byTheAnkle(g: FighterState, v: FighterState, room: CombatContext["room"]): boolean {
+	return legGrabbable(g, v) && roomToSwing(g, v, room);
 }
 
 /**

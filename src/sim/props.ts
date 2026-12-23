@@ -1,7 +1,9 @@
 import { CUT } from "../content/power";
-import { PROP_SPECS, type PropDef, type PropSpec, THROW } from "../content/props";
+import { PROP_SPECS, type PropDef, type PropSpec, PUNT, THROW } from "../content/props";
+import { carriedAs, isPost, type Quat, SWUNG } from "../content/swings";
 import type { Crowd } from "./crowd";
-import { RAPIER } from "./physics";
+import { DRAG, RAPIER, WORLD_GRAVITY } from "./physics";
+import { DT } from "./time";
 import type { Vec3 } from "./vec";
 
 type World = InstanceType<typeof RAPIER.World>;
@@ -18,8 +20,16 @@ interface Prop {
 	heldBy: number;
 	/** Thrown: by whom (-1 when not flying dangerously), and the tick it left their hands. */
 	thrownBy: number;
+	/** ...and the share it does of what it would thrown by hand (kicked: see PUNT.force). */
+	force: number;
+	/** Ducked under, or turned aside: it's going past whoever it was thrown at, and won't hit them this time. */
+	past: boolean;
 	/** Thrown (not set down) since it was last picked up: by whom (-1: not thrown). */
 	threw: number;
+	/** ...and what else it has met since, each only once. */
+	met: number[];
+	/** The last tick it was heard to land. */
+	landed: number;
 	/** Whose doing it was that it broke (null: nobody's), and so whatever comes of it: the blast, if it blows up. */
 	brokenBy: 0 | 1 | null;
 	/**
@@ -36,6 +46,8 @@ interface Prop {
 	thrownAt: number;
 	/** Where it was picked up from, for the lift. */
 	liftFrom: Vec3;
+	/** Someone or something hit with it in their hands, so many times: past what it can take, it's no more use (see `wear`). */
+	worn: number;
 	/** It has just hit someone, and is held on the contact as they are: how it goes on, from this tick (null: it isn't). */
 	stopped: { until: number; vel: Vec3; spin: Vec3 } | null;
 	/** Broken and about to blow up: ticks left (-1: not burning). */
@@ -74,6 +86,7 @@ export type PropHit = { broke: boolean; damage: number };
 export const FIGHTER_GROUPS = 0x0002ffff;
 const CLEAR_OF_FIGHTERS = 0x0001fffd;
 const SOLID_TO_ALL = 0xffffffff;
+const SOLID_TO_NOTHING = 0;
 
 /**
  * The street props, as bodies in the simulation's physics world. Cars,
@@ -87,6 +100,8 @@ export class Props {
 	/** For drawing: position and rotation (x, y, z, qx, qy, qz, qw) per prop, now and a tick ago. */
 	readonly now: Float32Array;
 	readonly before: Float32Array;
+	/** How fast each loose one was going as the physics step began (x, y, z; not a number: it wasn't loose, or lay still). */
+	private readonly going: Float32Array;
 
 	/** The first of the slots kept for bystanders (one each, after the street's own props). */
 	private readonly firstPerson: number;
@@ -109,7 +124,7 @@ export class Props {
 			const desc = (spec.anchored ? RAPIER.RigidBodyDesc.fixed() : RAPIER.RigidBodyDesc.dynamic())
 				.setTranslation(def.at.x, spec.half.y + 0.01, def.at.z)
 				.setRotation({ x: 0, y: Math.sin(def.yaw / 2), z: 0, w: Math.cos(def.yaw / 2) })
-				.setLinearDamping(0.2)
+				.setLinearDamping(DRAG)
 				.setAngularDamping(0.4)
 				.setCanSleep(true);
 			const body = world.createRigidBody(desc);
@@ -132,14 +147,19 @@ export class Props {
 				broken: false,
 				heldBy: -1,
 				thrownBy: -1,
+				force: 1,
 				threw: -1,
+				met: [],
+				landed: Number.NEGATIVE_INFINITY,
 				brokenBy: null,
 				cut: null,
 				parted: false,
+				past: false,
 				spare: -1,
 				cutFrom: -1,
 				thrownAt: 0,
 				liftFrom: { x: 0, y: 0, z: 0 },
+				worn: 0,
 				stopped: null,
 				fuse: -1,
 				exploded: false,
@@ -156,14 +176,19 @@ export class Props {
 				broken: false,
 				heldBy: -1,
 				thrownBy: -1,
+				force: 1,
 				threw: -1,
+				met: [],
+				landed: Number.NEGATIVE_INFINITY,
 				brokenBy: null,
 				cut: null,
 				parted: false,
+				past: false,
 				spare: -1,
 				cutFrom: -1,
 				thrownAt: 0,
 				liftFrom: { x: 0, y: 0, z: 0 },
+				worn: 0,
 				stopped: null,
 				fuse: -1,
 				exploded: false,
@@ -184,20 +209,26 @@ export class Props {
 				broken: true,
 				heldBy: -1,
 				thrownBy: -1,
+				force: 1,
 				threw: -1,
+				met: [],
+				landed: Number.NEGATIVE_INFINITY,
 				brokenBy: null,
 				cut: null,
 				parted: false,
+				past: false,
 				spare: -1,
 				cutFrom: i,
 				thrownAt: 0,
 				liftFrom: { x: 0, y: 0, z: 0 },
+				worn: 0,
 				stopped: null,
 				fuse: -1,
 				exploded: false,
 			});
 		}
 		this.now = new Float32Array(this.list.length * 7);
+		this.going = new Float32Array(this.list.length * 3);
 		this.before = new Float32Array(this.list.length * 7);
 		this.afterStep();
 		this.before.set(this.now);
@@ -228,7 +259,7 @@ export class Props {
 		const body = this.world.createRigidBody(
 			RAPIER.RigidBodyDesc.dynamic()
 				.setTranslation(who.x, who.y + half.y + 0.01, who.z)
-				.setLinearDamping(0.2)
+				.setLinearDamping(DRAG)
 				.setAngularDamping(0.6),
 		);
 		const collider = this.world.createCollider(
@@ -327,6 +358,25 @@ export class Props {
 	parted(i: number): boolean {
 		const p = this.list[i] as Prop;
 		return p.body !== null && p.parted;
+	}
+
+	/** On its way past whoever it was thrown at: under or round it, they're out of its way (see `letBy`). */
+	goPast(i: number): void {
+		(this.list[i] as Prop).past = true;
+		this.letBy(i);
+	}
+
+	/** Solid to nobody till it's clear of both fighters. */
+	letBy(i: number): void {
+		const p = this.list[i] as Prop;
+		if (!p.body || p.parted) return;
+		p.parted = true;
+		this.world.getCollider(p.collider)?.setCollisionGroups(CLEAR_OF_FIGHTERS);
+	}
+
+	/** ...and is it? */
+	goingPast(i: number): boolean {
+		return (this.list[i] as Prop).past;
 	}
 
 	/** The fighters are clear of it: from now on it's in their way like anything else. */
@@ -517,11 +567,21 @@ export class Props {
 		return (this.list[i] as Prop).spec.half;
 	}
 
-	/** Free to be picked up: there, unbroken, not already carried or flying. (A bystander: on the street, not in the air.) */
+	/**
+	 * Free to be picked up: there, unbroken, not already carried or flying. (A bystander: on the street, not in the
+	 * air. A post: snapped off, and not bent double since.)
+	 */
 	loose(i: number): boolean {
 		const p = this.list[i] as Prop;
 		if (this.bystander(i)) return this.crowd?.grabbable(this.personOf(i)) ?? false;
-		return p.body !== null && !p.broken && p.heldBy < 0 && p.thrownBy < 0;
+		if (p.body === null || p.heldBy >= 0 || p.thrownBy >= 0) return false;
+		return p.spec.breaks === "snap" ? p.broken && p.worn < SWUNG.post : !p.broken;
+	}
+
+	/** Lying loose, and light enough to be kicked at someone (see PUNT). (Never a bystander.) */
+	kickable(i: number): boolean {
+		const p = this.list[i] as Prop;
+		return this.personOf(i) < 0 && p.spec.mass <= PUNT.mass && Boolean(p.body?.isDynamic()) && this.loose(i);
 	}
 
 	heldBy(i: number): number {
@@ -571,30 +631,131 @@ export class Props {
 		if (!p.body) return;
 		p.stopped = null;
 		p.heldBy = by;
+		p.thrownBy = -1;
+		p.past = false;
 		p.liftFrom = this.position(i);
 		p.body.setBodyType(RAPIER.RigidBodyType.KinematicPositionBased, true);
+	}
+
+	/** How high the top of it is, as it lies. */
+	top(i: number): number {
+		const { half } = (this.list[i] as Prop).spec;
+		const { x, y, z, w } = this.lay(i);
+		const up = [2 * (x * y + w * z), 1 - 2 * (x * x + z * z), 2 * (y * z - w * x)] as const;
+		return this.position(i).y + Math.abs(up[0]) * half.x + Math.abs(up[1]) * half.y + Math.abs(up[2]) * half.z;
+	}
+
+	/** How it lies. */
+	lay(i: number): Quat {
+		const o = i * 7 + 3;
+		const [x, y, z, w] = this.now.slice(o, o + 4) as unknown as [number, number, number, number];
+		return { x, y, z, w };
 	}
 
 	liftFrom(i: number): Vec3 {
 		return (this.list[i] as Prop).liftFrom;
 	}
 
-	/** Where the hands have it this tick. */
+	/** Where the hands have it this tick, pointing along `yaw`. */
 	carry(i: number, at: Vec3, yaw: number): void {
+		this.place(i, at, carriedAs((this.list[i] as Prop).spec.kind, yaw));
+	}
+
+	/** Moved by hand to a place, lying a certain way (see `Sim.swingOn`). */
+	place(i: number, at: Readonly<Vec3>, lying: Readonly<Quat>): void {
 		const b = (this.list[i] as Prop).body;
 		if (!b) return;
 		b.setNextKinematicTranslation(at);
-		b.setNextKinematicRotation({ x: 0, y: Math.sin(yaw / 2), z: 0, w: Math.cos(yaw / 2) });
+		b.setNextKinematicRotation(lying);
 	}
 
-	/** Which way it points along the ground (the heading of its own z axis), as it lies now. */
+	/** The same, there and then: the last place it's put before it's let go of (which would leave it where it was before). */
+	put(i: number, at: Readonly<Vec3>, lying: Readonly<Quat>): void {
+		const b = (this.list[i] as Prop).body;
+		if (!b) return;
+		b.setTranslation(at, true);
+		b.setRotation(lying, true);
+	}
+
+	/**
+	 * Which way it points along the ground, as it lies now: the heading of its own z axis, or of a post's length (its
+	 * own y axis: it's carried level).
+	 */
 	yaw(i: number): number {
 		const o = i * 7;
 		const qx = this.now[o + 3] as number;
 		const qy = this.now[o + 4] as number;
 		const qz = this.now[o + 5] as number;
 		const qw = this.now[o + 6] as number;
+		if (isPost((this.list[i] as Prop).spec.kind)) return Math.atan2(2 * (qx * qy - qw * qz), 2 * (qy * qz + qw * qx));
 		return Math.atan2(2 * (qx * qz + qw * qy), 1 - 2 * (qx * qx + qy * qy));
+	}
+
+	/** Half of its size as it's carried: a post lies level, its length forward. */
+	halfHeld(i: number): Vec3 {
+		const { half, kind } = (this.list[i] as Prop).spec;
+		return isPost(kind) ? { x: half.x, y: half.z, z: half.y } : half;
+	}
+
+	/**
+	 * Being swung (or not any more): it's moved from place to place too fast for the physics to have it shove things
+	 * about, so what's in its way is worked out by whoever swings it (see `Sim.swingOn`), and it's solid to nothing.
+	 */
+	swinging(i: number, on: boolean): void {
+		const p = this.list[i] as Prop;
+		this.world.getCollider(p.collider)?.setCollisionGroups(on ? SOLID_TO_NOTHING : SOLID_TO_ALL);
+	}
+
+	/** Swung into someone or something. Returns whether that's all it can take: smashed and gone, or (a post) bent double. */
+	wear(i: number, point: Readonly<Vec3>, damage: number): PropHit {
+		const p = this.list[i] as Prop;
+		p.worn++;
+		if (p.spec.breaks === "snap") return { broke: p.worn >= SWUNG.post, damage: 0 };
+		return this.hit(i, point, { x: 0, y: 0, z: 0 }, damage);
+	}
+
+	/** How far a point would be from it, lying where this says (x, y, z, then its rotation): 0 inside. */
+	distanceFrom(i: number, place: Float32Array, p: Readonly<Vec3>): number {
+		const prop = this.list[i] as Prop;
+		return boxDistance(place, 0, prop.spec.half, p, prop.cut);
+	}
+
+	/**
+	 * Out of someone's hands and held where it is until this tick, on whoever or whatever it has met; and then on it
+	 * goes at `vel`, turning at `spin` (radians a second about each axis of the world).
+	 */
+	leave(i: number, vel: Vec3, spin: Vec3, by: number, until: number): void {
+		const p = this.list[i] as Prop;
+		p.heldBy = -1;
+		p.thrownBy = -1;
+		p.threw = by;
+		p.met.length = 0;
+		if (!p.body) return;
+		this.swinging(i, false);
+		p.stopped = { until, vel, spin };
+		p.body.setBodyType(RAPIER.RigidBodyType.Fixed, true);
+	}
+
+	/** Kicked where it lies: held on the foot until this tick, and then away at `vel` like anything thrown (see PUNT). */
+	kick(i: number, vel: Vec3, spin: Vec3, by: number, until: number, force: number): void {
+		const p = this.list[i] as Prop;
+		this.leave(i, vel, spin, by, until);
+		if (!p.body) return;
+		p.body.enableCcd(true);
+		p.past = false;
+		p.thrownBy = by;
+		p.thrownAt = until;
+		p.force = force;
+	}
+
+	/** Held on a contact, or on the foot that's kicking it: not going anywhere just yet. */
+	waiting(i: number): boolean {
+		return (this.list[i] as Prop).stopped !== null;
+	}
+
+	/** The share it does, flying, of what it would thrown by hand. */
+	force(i: number): number {
+		return (this.list[i] as Prop).force;
 	}
 
 	/** Let go of it at a speed: thrown (dangerous until it slows) or just dropped. */
@@ -602,7 +763,10 @@ export class Props {
 		const p = this.list[i] as Prop;
 		p.heldBy = -1;
 		p.stopped = null;
+		p.past = false;
+		p.force = 1;
 		if (!p.body) return;
+		this.swinging(i, false);
 		p.body.setBodyType(RAPIER.RigidBodyType.Dynamic, true);
 		p.body.enableCcd(thrown);
 		p.body.setLinvel(vel, true);
@@ -614,6 +778,7 @@ export class Props {
 		p.thrownBy = thrown ? by : -1;
 		p.threw = thrown ? by : -1;
 		p.thrownAt = tick;
+		p.met.length = 0;
 	}
 
 	/** It has slowed down (or been in the air too long): harmless from now. */
@@ -786,11 +951,14 @@ export class Props {
 		p.body = null;
 	}
 
-	/** The props that block fighters, as oriented boxes (for clearance). Returns how many were written. */
-	solidBoxes(out: PropBox[]): number {
+	/**
+	 * The props that block fighters, as oriented boxes (for clearance). Returns how many were written. For the bodies
+	 * as they're drawn (`past`), also what's going past somebody, turned aside: right up against them for a moment.
+	 */
+	solidBoxes(out: PropBox[], past = false): number {
 		let n = 0;
 		for (const [i, p] of this.list.entries()) {
-			if (!p.body || !this.blocks(p.collider)) continue;
+			if (!p.body || !(this.blocks(p.collider) || (past && p.past))) continue;
 			// (A carried or flying prop isn't solid to bodies; it's handled as a missile.)
 			this.box(i, out, n++);
 		}
@@ -818,10 +986,10 @@ export class Props {
 		b.cut = p.cut;
 	}
 
-	/** The first present prop a sphere touches (for strikes), or -1. */
-	touching(center: Vec3, radius: number): number {
+	/** The first present prop a sphere touches (for strikes), or -1. (`by`: only what this one has thrown, on its way.) */
+	touching(center: Vec3, radius: number, by = -1): number {
 		for (const [i, p] of this.list.entries()) {
-			if (!p.body) continue;
+			if (!p.body || (by >= 0 && (p.thrownBy !== by || p.past))) continue;
 			const o = i * 7;
 			const d = boxDistance(this.now, o, p.spec.half, center, p.cut);
 			if (d <= radius) return i;
@@ -835,6 +1003,91 @@ export class Props {
 		if (who) return { x: who.x, y: who.y + 0.85, z: who.z };
 		const o = i * 7;
 		return { x: this.now[o] as number, y: this.now[o + 1] as number, z: this.now[o + 2] as number };
+	}
+
+	/** Note how fast everything loose is going (once a tick, just before the physics step: see `jolted`). */
+	beforeStep(): void {
+		for (const [i, p] of this.list.entries()) {
+			const o = i * 3;
+			const b = p.body;
+			if (!b?.isDynamic() || b.isSleeping()) {
+				this.going[o] = Number.NaN;
+				continue;
+			}
+			const v = b.linvel();
+			this.going[o] = v.x;
+			this.going[o + 1] = v.y;
+			this.going[o + 2] = v.z;
+		}
+	}
+
+	/**
+	 * How much speed the physics step took off something loose at once (m/s), against whatever it came up against, and
+	 * which way that pushed it. (0: it met nothing, or it's not loose.)
+	 */
+	jolted(i: number, way: Vec3): number {
+		const o = i * 3;
+		const b = (this.list[i] as Prop).body;
+		if (Number.isNaN(this.going[o]) || !b?.isDynamic()) return 0;
+		const v = b.linvel();
+		way.x = v.x - (this.going[o] as number);
+		way.y = v.y - (this.going[o + 1] as number) - WORLD_GRAVITY * DT;
+		way.z = v.z - (this.going[o + 2] as number);
+		const lost = Math.hypot(way.x, way.y, way.z);
+		if (lost < 1e-3) return 0;
+		way.x /= lost;
+		way.y /= lost;
+		way.z /= lost;
+		return lost;
+	}
+
+	/** How fast something loose was going as the physics step began (m/s). */
+	wentAt(i: number): number {
+		const o = i * 3;
+		if (Number.isNaN(this.going[o])) return 0;
+		return Math.hypot(this.going[o] as number, this.going[o + 1] as number, this.going[o + 2] as number);
+	}
+
+	/** Its collider, for asking the physics what it's up against (undefined: it's not there). */
+	colliderOf(i: number): InstanceType<typeof RAPIER.Collider> | undefined {
+		return (this.list[i] as Prop).body?.collider(0);
+	}
+
+	/** Has it met that one already, this throw? (It has now.) */
+	meets(i: number, other: number): boolean {
+		const { met } = this.list[i] as Prop;
+		if (met.includes(other)) return false;
+		met.push(other);
+		return true;
+	}
+
+	/** It has come down: is it so long since it last did that it's to be heard? */
+	lands(i: number, tick: number, rest: number): boolean {
+		const p = this.list[i] as Prop;
+		if (tick - p.landed < rest) return false;
+		p.landed = tick;
+		return true;
+	}
+
+	/** The part of it that's furthest that way: the middle of whichever of its corners are (world). */
+	foremost(i: number, way: Readonly<Vec3>): Vec3 {
+		const { half } = (this.list[i] as Prop).spec;
+		const at = this.position(i);
+		const o = i * 7;
+		const q = {
+			x: this.now[o + 3] as number,
+			y: this.now[o + 4] as number,
+			z: this.now[o + 5] as number,
+			w: this.now[o + 6] as number,
+		};
+		const l = unrotate(q, way);
+		// (Flat on, it's the middle of that face, or edge.)
+		const end = (d: number, h: number) => (Math.abs(d) < 0.12 ? 0 : Math.sign(d) * h);
+		const w = unrotate(
+			{ x: -q.x, y: -q.y, z: -q.z, w: q.w },
+			{ x: end(l.x, half.x), y: end(l.y, half.y), z: end(l.z, half.z) },
+		);
+		return { x: at.x + w.x, y: at.y + w.y, z: at.z + w.z };
 	}
 
 	/** Record where every prop is (call once per tick, after the physics step). */
@@ -871,7 +1124,7 @@ function turnedOn(q: { x: number; y: number; z: number; w: number }, w: Readonly
 }
 
 /** A vector turned into a body's own frame (by the inverse of its rotation). */
-function unrotate(q: { x: number; y: number; z: number; w: number }, v: Readonly<Vec3>): Vec3 {
+export function unrotate(q: { x: number; y: number; z: number; w: number }, v: Readonly<Vec3>): Vec3 {
 	const ix = q.w * v.x - q.y * v.z + q.z * v.y;
 	const iy = q.w * v.y - q.z * v.x + q.x * v.z;
 	const iz = q.w * v.z - q.x * v.y + q.y * v.x;

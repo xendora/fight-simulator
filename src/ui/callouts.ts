@@ -1,6 +1,8 @@
 import { DAMAGE } from "../content/damage";
 import { FINISHES } from "../content/grabs";
 import { MOVES } from "../content/moves";
+import { PUNT } from "../content/props";
+import { SWINGS } from "../content/swings";
 import { runBoost } from "../sim/combat";
 import type { SimEvent } from "../sim/events";
 import type { Sim } from "../sim/sim";
@@ -116,6 +118,8 @@ export function callsOf(e: SimEvent, sim: Readonly<Sim>, mine: boolean, every = 
 				: e.strength >= 0.7
 					? `${name(e.attacker)} is wide open`
 					: undefined;
+			if (e.move === "thrownProp")
+				return shout(e.victim, named(e.victim) ? "Turned aside" : "Turned it aside", COLOURS.parry, 3);
 			const text = named(e.victim) ? "Parry" : "Parried you";
 			return shout(e.victim, text, COLOURS.parry, sub ? 3 : 2, { sub, small: sub === undefined });
 		}
@@ -142,8 +146,19 @@ export function callsOf(e: SimEvent, sim: Readonly<Sim>, mine: boolean, every = 
 			return e.power >= 0.2 ? shout(e.who, e.power >= 0.8 ? "Mega stomp" : "Stomp", accent(e.who), 2) : [];
 		case "grabBreak":
 			return shout(e.who, "Broke free", COLOURS.white, 3, { by: name(e.who) });
+		case "swing":
+			return named(e.who) ? shout(e.who, SWINGS[e.how].name, accent(e.who), 2) : [];
+		case "propThrow":
+			return e.kicked && named(e.who) ? shout(e.who, PUNT.name, accent(e.who), 2) : [];
+		case "catch":
+			return shout(e.who, named(e.who) ? "Caught it" : "Caught your throw", COLOURS.parry, 3);
 		case "burst":
 			return shout(e.who, "Broke out", COLOURS.white, 3, { by: name(e.who) });
+		case "offWall": {
+			// (Said to whoever sent them there: it's an opening, and only for a moment.)
+			const by = (1 - e.who) as 0 | 1;
+			return named(by) ? shout(by, "Off the wall", accent(by), 2) : [];
+		}
 		case "parryWhiff":
 			if (!named(e.who)) return [];
 			return [{ side: e.who, text: "Missed parry", color: COLOURS.quiet, rank: 1, small: true, tone: "mutter" }];

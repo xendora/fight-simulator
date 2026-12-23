@@ -82,7 +82,8 @@ export async function round(seed: number, before?: Shown, deciding = false, who:
 			else if (e.type === "tear") did[e.who].add(e.air ? "tear in the air" : "tear");
 			else if (e.type === "stompImpact") did[e.who].add("stomp");
 			else if (e.type === "pounce") did[e.who].add("pounce");
-			else if (e.type === "propThrow") did[e.who].add("throw a prop");
+			else if (e.type === "propThrow") did[e.who].add(e.kicked ? "kick a prop" : "throw a prop");
+			else if (e.type === "swing") did[e.who].add("swing a prop");
 			else if (e.type === "chargeRelease") did[e.who].add("charged blow");
 			else if (e.type === "dodge") did[e.who].add(e.duck ? "duck" : "dodge");
 			else if (e.type === "dash") did[e.who].add("dash");
@@ -139,6 +140,8 @@ const everythingFor = (set: Moveset | undefined) => [
 	"stomp",
 	"charged blow",
 	"throw a prop",
+	"swing a prop",
+	"kick a prop",
 	"tear",
 	"tear in the air",
 	"glide",

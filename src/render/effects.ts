@@ -1125,6 +1125,11 @@ export class Effects {
 					this.kick(0.03 + 0.17 * heft(e.strength));
 					if (e.strength >= ROLL.from) this.tilt(0.6, e.attacker === 0 ? -1 : 1);
 					break;
+				case "catch":
+					// Two hands on it: what a guard gives off, no more (what they've got is the thing to see).
+					this.spawn(e.point, STYLES.block, 0.7 + e.strength * 0.5);
+					this.kick(0.06 + e.strength * 0.08);
+					break;
 				case "clash":
 					// Strike on strike: sparks thrown back at both of them, and off two heavy ones a ring of dust round
 					// their feet. (A parry's flash as well, but only in the comic look: in the other, what met is the
@@ -1248,6 +1253,12 @@ export class Effects {
 					// (A hard one blows dust out low along the ground, all round.)
 					if (this.grit && e.strength >= 0.3) this.grit.ring(e.point, 0.6 + 1.6 * e.strength, 0.3 + 0.5 * e.strength);
 					this.kick(0.03 + 0.15 * e.strength);
+					break;
+				case "propLand":
+					this.spawn({ x: e.point.x, y: e.point.y + 0.12, z: e.point.z }, STYLES.dust, 0.5 + 1.2 * e.strength);
+					// (Something big blows it out along the ground all round.)
+					if (this.grit && e.strength >= 0.3) this.grit.ring(e.point, 0.8 + 2 * e.strength, 0.3 + 0.5 * e.strength);
+					this.kick(0.02 + 0.22 * e.strength, e.point);
 					break;
 				case "slam":
 					this.spawn({ x: e.point.x, y: e.point.y + 0.2, z: e.point.z }, STYLES.dust, 0.9 + e.strength);

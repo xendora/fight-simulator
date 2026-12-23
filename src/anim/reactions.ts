@@ -230,6 +230,13 @@ export function blowWay(hit: Readonly<LastHit>, out: { x: number; y: number; z: 
 	out.x = hit.dirX * w.fwd + hit.dirZ * w.left;
 	out.y = w.up;
 	out.z = hit.dirZ * w.fwd - hit.dirX * w.left;
+	if (hit.down) {
+		// (Something swung at them, down from overhead: no strike of anyone's, so it says so itself.)
+		const along = Math.sqrt(1 - hit.down * hit.down);
+		out.x *= along;
+		out.z *= along;
+		out.y = -hit.down;
+	}
 	return out;
 }
 

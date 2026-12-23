@@ -92,7 +92,7 @@ export async function run(o: ReportOptions): Promise<{ results: MatchResult[]; t
 	for (const r of results) for (const [k, v] of Object.entries(r.counts)) counts[k] = (counts[k] ?? 0) + v;
 	const per = (k: string) => ((counts[k] ?? 0) / minutes).toFixed(1);
 	out.push(
-		`per minute: attacks ${per("attack")}, hits ${per("hit")}, blocks ${per("block")}, parries ${per("parry")}, guard breaks ${per("guardBreak")}, grabs ${per("grabbed")}/${per("grab")}, breaks ${per("grabBreak")}, dodges ${per("dodge")}, stomps ${per("stomp")}, pounces ${per("pounce")}, props thrown ${per("propThrow")}, props hit ${per("propHit")}, slammed to the ground ${per("slam")}, building slams ${per("smash")} (broke through ${per("smashThrough")}), explosions ${per("explosion")}, knockdowns ${per("knockdown")}, super hurls ${per("superHurl")}, wall cracks ${per("wallCrack")}, dazed by a wall ${per("dazed")}`,
+		`per minute: attacks ${per("attack")}, hits ${per("hit")}, blocks ${per("block")}, parries ${per("parry")}, guard breaks ${per("guardBreak")}, grabs ${per("grabbed")}/${per("grab")}, breaks ${per("grabBreak")}, dodges ${per("dodge")}, stomps ${per("stomp")}, pounces ${per("pounce")}, props thrown ${per("propThrow")} (kicked ${per("propKick")}), swung ${per("swing")}, props hit ${per("propHit")}, slammed to the ground ${per("slam")}, building slams ${per("smash")} (broke through ${per("smashThrough")}), explosions ${per("explosion")}, knockdowns ${per("knockdown")}, super hurls ${per("superHurl")}, wall cracks ${per("wallCrack")}, dazed by a wall ${per("dazed")}`,
 	);
 	out.push(
 		`hit while: ${Object.entries(counts)

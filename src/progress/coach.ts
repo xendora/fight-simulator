@@ -14,7 +14,7 @@ const KEPT = 32;
 
 /** What comes down on a guard and isn't stopped by it, whoever's under it (a strike that isn't: see `breaksGuard`). */
 const OVER_A_GUARD: ReadonlySet<Hit["move"]> = new Set(["stomp", "pounce"]);
-/** Nothing the opponent opened them up with: the place's doing, a shade's, or something thrown. */
+/** Nothing there's one clear answer to: the place's doing, a shade's, or something thrown or swung at them. */
 const NO_BLOW: ReadonlySet<Hit["move"]> = new Set([
 	"explosion",
 	"collapse",
@@ -22,6 +22,7 @@ const NO_BLOW: ReadonlySet<Hit["move"]> = new Set([
 	"shade",
 	"debris",
 	"thrownProp",
+	"swing",
 ]);
 
 /** One reason they were opened up in a round: how many times, and what it came to. */

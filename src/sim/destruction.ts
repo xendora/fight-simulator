@@ -431,6 +431,12 @@ function frameFor(s: StructureDef): Frame {
 	return frame;
 }
 
+/** How a blow goes for a post (see `Destruction.smash`): it breaks at once; and which it is, if it's more of the same one. */
+export interface Smashing {
+	outright?: boolean;
+	same?: number;
+}
+
 /** Chunks that have lost their support and are about to come down together, at tick `due`. */
 interface Pending {
 	due: number;
@@ -515,6 +521,12 @@ export class Destruction {
 	readonly swept: number[] = [];
 	/** How many of them were part of an outside wall. */
 	outer = 0;
+	/** Posts that have been cracked, chunk by chunk, and by which blow (see SMASH.postHolds); and which blow this is. */
+	private readonly crackedBy = new Map<number, number>();
+	private blow = 0;
+	private blows = 0;
+	/** Did the last smash or blast leave a post cracked that was sound? */
+	cracks = false;
 	/** How much of each thing the last smash, blast, wave or knock broke (see `went`). */
 	private readonly broken = new Map<Made, number>();
 	/** How many pieces of furniture have been flattened under falling sections, all told. */
@@ -668,6 +680,11 @@ export class Destruction {
 		return c.due >= 0 && (c.state === INTACT || c.state === FITTED);
 	}
 
+	/** Part of a post that's cracked, and still standing: the next blow breaks it. */
+	cracked(i: number): boolean {
+		return this.crackedBy.has(i) && (this.chunks[i] as Chunk).state === INTACT;
+	}
+
 	/** Loose, and still joined to the rest of the section it fell as. */
 	joined(i: number): boolean {
 		return (this.chunks[i] as Chunk).section >= 0;
@@ -697,11 +714,16 @@ export class Destruction {
 	 * from the side than a wall, so a body that goes in through a wall has a
 	 * floor to land on. Whatever that leaves unsupported comes down after
 	 * (see `step`). Returns how many chunks broke (none if it was too slow).
+	 * A post only cracks, unless it's `outright` (see SMASH.postHolds); and
+	 * what keeps coming at it (a thing in flight) is all one blow: `same`.
 	 */
-	smash(point: Vec3, dir: Vec3, speed: number, rng: Rng, hole?: number): number {
+	smash(point: Vec3, dir: Vec3, speed: number, rng: Rng, hole?: number, { same, outright }: Smashing = {}): number {
 		this.loosened.length = 0;
 		this.outer = 0;
 		this.broken.clear();
+		this.cracks = false;
+		this.blow = same === undefined ? ++this.blows : -1 - same;
+		const holds = !outright && hole === undefined && speed < SMASH.postHolds.speed;
 		if (speed < SMASH.breakSpeed) return 0;
 		const k = Math.min(1, (speed - SMASH.breakSpeed) / (SMASH.fullSpeed - SMASH.breakSpeed));
 		const radius = hole ?? SMASH.radius[0] + (SMASH.radius[1] - SMASH.radius[0]) * k;
@@ -728,8 +750,9 @@ export class Destruction {
 					continue;
 				}
 				if (boxDistance(c.def, point) > (flat(c.def.kind) ? level : radius)) continue;
-				if (c.state === INTACT) broke++;
 				this.note(c.def, s);
+				if (holds && this.holds(i, s)) continue;
+				if (c.state === INTACT) broke++;
 				this.loosen(i, {
 					x: (dir.x / len) * fly + rng.range(-1, 1) * SMASH.scatter,
 					y: (dir.y / len) * fly + rng.range(0, 1) * SMASH.scatter,
@@ -752,12 +775,15 @@ export class Destruction {
 	/**
 	 * A blast: every intact chunk within `radius` of a point is blown away
 	 * from it at `speed` (the nearer, the faster), and whatever that leaves
-	 * unsupported comes down after. Returns how many chunks broke.
+	 * unsupported comes down after. Returns how many chunks broke. (A strike
+	 * is one too, but for it posts only crack: `holds`. See SMASH.postHolds.)
 	 */
-	blast(point: Vec3, radius: number, speed: number, rng: Rng): number {
+	blast(point: Vec3, radius: number, speed: number, rng: Rng, holds = false): number {
 		this.loosened.length = 0;
 		this.outer = 0;
 		this.broken.clear();
+		this.cracks = false;
+		this.blow = ++this.blows;
 		this.flung.clear();
 		let broke = 0;
 		for (let s = 0; s < this.first.length; s++) {
@@ -784,8 +810,9 @@ export class Destruction {
 				const dz = c.def.center.z - point.z;
 				const len = Math.hypot(dx, dy, dz) || 1;
 				const fly = speed * (1 - 0.5 * (d / radius));
-				if (c.state === INTACT) broke++;
 				this.note(c.def, s);
+				if (holds && this.holds(i, s)) continue;
+				if (c.state === INTACT) broke++;
 				this.loosen(i, {
 					x: (dx / len) * fly + rng.range(-1, 1) * SMASH.scatter,
 					y: (dy / len) * fly + rng.range(0.5, 1.5) * SMASH.scatter,
@@ -884,6 +911,20 @@ export class Destruction {
 			}
 		}
 		return broke;
+	}
+
+	/** Does a chunk hold, this blow? A post does the first time, and all of it's cracked by it (see SMASH.postHolds). */
+	private holds(i: number, structure: number): boolean {
+		if ((this.chunks[i] as Chunk).def.kind !== "column") return false;
+		const by = this.crackedBy.get(i);
+		if (by !== undefined) return by === this.blow;
+		const first = this.first[structure] as number;
+		const { bucket } = this.frames[structure] as Frame;
+		const post = bucket[i - first];
+		for (const [k, b] of bucket.entries()) if (b === post) this.crackedBy.set(first + k, this.blow);
+		this.cracks = true;
+		this.version++;
+		return true;
 	}
 
 	/** One more of what the blow has broken, for `went`. */

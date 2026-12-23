@@ -6,6 +6,8 @@ import { BURST } from "../content/flow";
 import { FINISHES, SUPER, SUPER_HURL } from "../content/grabs";
 import { type ComboPath, comboPaths, hasMove, MOVES, type StringContext } from "../content/moves";
 import { CLAP, TEAR } from "../content/power";
+import { PUNT } from "../content/props";
+import { SWINGS, swingOf } from "../content/swings";
 import { keyFor, keysOf, keysVersion, moveKeys, oneKeyFor } from "../input/keyboard";
 import type { ScreenBox } from "../render/damageNumbers";
 import { KO_CLEAR } from "../render/impact";
@@ -79,9 +81,12 @@ export class Hud {
 	/** What gets the player out of a grab (or a combo), over their head while it would work. */
 	private readonly breaker: HTMLElement;
 	private breakText = "";
-	/** Has the player broken out of a combo before now? (Till they have, they're told how: see `breakPrompt`.) And now they have. */
-	knowsBurst: () => boolean = () => false;
-	onBurst: () => void = () => {};
+	/** Over what Grab would pick up from where the player stands, the key for it (see `liftPrompt`). */
+	private readonly lifter: HTMLElement;
+	private liftText = "";
+	/** Has the player done this before now? (Till they have, they're told how: see `breakPrompt`, `liftPrompt`.) And now they have. */
+	knows: (what: Taught) => boolean = () => false;
+	onLearned: (what: Taught) => void = () => {};
 	private superFor = 0;
 	private wasReady = false;
 	/** The keys the power icons were last labelled with. */
@@ -108,6 +113,7 @@ export class Hud {
 			<div class="hud-banner"></div>
 			<div class="hud-prompt" hidden></div>
 			<div class="hud-break" hidden></div>
+			<div class="hud-lift" hidden></div>
 			<div class="hud-foe" hidden><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 3l11 9-11 9 3-9z"/></svg></div>`;
 		const side = (cls: string): Side => {
 			const root = el.querySelector(`.hud-side.${cls}`) as HTMLElement;
@@ -146,6 +152,7 @@ export class Hud {
 		this.timer = el.querySelector(".hud-timer") as HTMLElement;
 		this.prompt = el.querySelector(".hud-prompt") as HTMLElement;
 		this.breaker = el.querySelector(".hud-break") as HTMLElement;
+		this.lifter = el.querySelector(".hud-lift") as HTMLElement;
 		this.pointer = el.querySelector(".hud-foe") as HTMLElement;
 		this.root = el;
 		this.reset(app.sim);
@@ -200,7 +207,8 @@ export class Hud {
 				const icon = this.sides[0].power[POWERS.findIndex((p) => p.id === e.what)];
 				if (icon) this.pop(icon.el, "refused");
 			}
-			if (e.type === "burst" && e.who === 0 && mine) this.onBurst();
+			const learned = mine ? taught(e) : null;
+			if (learned) this.onLearned(learned);
 			for (const call of callsOf(e, sim, mine, !mine || !this.plain)) this.say(call);
 			// The player, landing the same thing over and over: what it's costing them, now and then.
 			const stale = mine && this.staleTimer <= 0 ? staleCall(e) : null;
@@ -403,14 +411,17 @@ export class Hud {
 		if (ready && !this.wasReady && !free) this.superFor = 4;
 		this.wasReady = ready;
 		this.superFor = Math.max(0, this.superFor - dt);
-		const text =
-			!playing || !ready
-				? ""
-				: me?.action.kind === "hold"
-					? `<kbd>${keyFor("Jump")}</kbd> super hurl`
-					: this.superFor > 0
-						? `Super hurl ready · <kbd>${keyFor("Grab")}</kbd> grab them, then <kbd>${keyFor("Jump")}</kbd>`
-						: "";
+		const text = !playing
+			? ""
+			: me?.action.kind === "carry"
+				? this.inHands(me)
+				: !ready
+					? ""
+					: me?.action.kind === "hold"
+						? `<kbd>${keyFor("Jump")}</kbd> super hurl`
+						: this.superFor > 0
+							? `Super hurl ready · <kbd>${keyFor("Grab")}</kbd> grab them, then <kbd>${keyFor("Jump")}</kbd>`
+							: "";
 		if (text === this.promptText) return;
 		this.promptText = text;
 		this.prompt.innerHTML = text;
@@ -447,8 +458,49 @@ export class Hud {
 
 	/** Is this the moment to tell the player about breaking out of a combo? (From its second blow: one is no combo.) */
 	private outOfCombo(sim: Sim, me: Readonly<FighterState>): boolean {
-		if (me.comboHits < 2 || this.knowsBurst()) return false;
+		if (me.comboHits < 2 || this.knows("Burst")) return false;
 		return canBurst(me, { tick: sim.tick, freeSuper: sim.rules.freeSuper === true });
+	}
+
+	/** With something overhead: what can be done with it, each till they've done it once. */
+	private inHands(me: Readonly<FighterState>): string {
+		const says: string[] = [];
+		if (me.holdingKind && swingOf(me.holdingKind) && !this.knows("Swing"))
+			says.push(`<kbd>${keyFor("Punch")}</kbd> swing it`);
+		if (!this.knows("Throw")) says.push(`<kbd>${keyFor("Kick")}</kbd> throw it`);
+		return says.join(" · ");
+	}
+
+	/**
+	 * Over the nearest thing Grab would pick up from where the player stands, the key for it: in so many words till
+	 * they've done it once, and then the key alone, for which thing it would be. In the lesson on it the nearest one is
+	 * pointed out from a good way off.
+	 */
+	private liftPrompt(sim: Sim, playing: boolean): void {
+		const [me] = sim.fighters;
+		let i = playing ? sim.liftable(me) : -1;
+		let text = "";
+		if (i >= 0) text = `<kbd>${keyFor("Grab")}</kbd>${this.knows("Lift") ? "" : " pick up"}`;
+		else if (playing && this.app.mode === "lesson" && this.app.lesson?.lesson?.check === "thing") {
+			i = sim.liftable(me, LIFT_FROM);
+			if (i >= 0) text = "Pick this up";
+		}
+		const at = i >= 0 ? sim.props?.position(i) : null;
+		const on = at && this.app.view.inPicture({ ...at, y: (sim.props?.top(i) ?? at.y) + 0.2 });
+		if (!on) text = "";
+		else {
+			// (Never over the player themself, standing on this side of it: over their head, then.)
+			const head = this.app.view.toScreen({ ...me.pos, y: me.pos.y + fighterHeight(me.def) + 0.1 });
+			const across = Math.abs(on.x - head.x) < LIFT_CLEAR;
+			this.lifter.style.left = `${on.x * 100}%`;
+			this.lifter.style.top = `${(across ? Math.min(on.y, head.y) : on.y) * 100}%`;
+		}
+		if (text === this.liftText) return;
+		this.liftText = text;
+		this.lifter.hidden = text === "";
+		if (!text) return;
+		this.lifter.innerHTML = text;
+		this.pop(this.lifter);
 	}
 
 	/** Restart an element's pop-in animation (or another of its own). */
@@ -552,6 +604,7 @@ export class Hud {
 			if (i === 0) {
 				this.superPrompt(sim, label === "You" && !over, dt);
 				this.breakPrompt(sim, label === "You" && !over);
+				this.liftPrompt(sim, label === "You" && !over);
 			}
 			if (s.comboTimer > 0) {
 				s.comboTimer -= dt;
@@ -565,6 +618,23 @@ export class Hud {
 			if (this.calloutTimer <= 0) this.callout.classList.remove("show");
 		}
 	}
+}
+
+/** How far off something to pick up is pointed out, in the lesson on it (metres). */
+const LIFT_FROM = 14;
+/** What's said over it goes over the player's head too, if they're no further to one side of it than this (a share of the picture's width). */
+const LIFT_CLEAR = 0.08;
+
+/** What the player is told how to do, till they've done it once (`Profile.tried`). */
+export type Taught = "Burst" | "Lift" | "Throw" | "Swing";
+
+/** Which of those this was, if it was the player doing it. */
+function taught(e: Readonly<SimEvent>): Taught | null {
+	if (e.type === "burst") return e.who === 0 ? "Burst" : null;
+	if (e.type === "propLift") return e.who === 0 ? "Lift" : null;
+	if (e.type === "propThrow") return e.who === 0 && !e.kicked ? "Throw" : null;
+	if (e.type === "swing") return e.who === 0 ? "Swing" : null;
+	return null;
 }
 
 interface PowerIcon {
@@ -723,8 +793,12 @@ export function moveListHtml(def: Readonly<FighterDef> | undefined): string {
 		<h2>Grabs</h2>
 		<p>${G} grabs. A grab beats a block, and a slower strike close up; a ${P} beats a grab. While holding them, push ${MV} toward where you
 		want a throw to land. Caught? Tap ${G} straight away to break free, before the first blow lands. Anyone sent flying into a wall that holds
-		(the walls round the block always do) gets up dazed.</p>
-		<table>${row(`${G} ${P}`, "Grab › <b>Throw</b> (hip throw: over your back, they land behind you)")}${row(`${G} ${K}`, "Grab › <b>Takedown</b> (slam them down in front of you, more damage)")}${row(`${G} ${G}`, "Grab › <b>Hurl</b>: the throw let go far harder. Little damage in the open, but they go through walls, and every wall hurts: aim it at a building")}${row(`${G} ${T}`, `Grab › <b>${FINISHES.headbutt.name}</b>: a headbutt in the clinch. They're let go on their feet, dazed (a second one soon after only staggers them)`)}${row(`${G} ${oneKeyFor("Clap")}`, `Grab › <b>${FINISHES.knees.name}</b>: three knees to the body and a shove away, staggering, at kick range`)}${row(`${G} ${D}`, `Grab › <b>Wall Drive</b>: push ${MV} to aim, and run them into whatever is there: a building wall (through it), a car, the wall round the block. Nothing there, a tackle, and you land on top of them`)}${row(`${G} ${J}`, "Grab › <b>Super hurl</b>, for the whole of your SUPER bar. You swing them round and let go at the far wall: they go through every building, car and crate on the way, each one hurting, hit the wall hardest of all, and get up dazed")}${row(`air ${G}`, `<b>Plummet</b>: ${G} in the air, beside someone off the ground (jumping, striking in the air, or flying from a launcher): catch them and drive them down onto their back, harder the faster they hit. Caught a couple of metres or more over an upper floor, they go through it`)}${row(`→ ${G}`, "<b>Pounce</b> from 2–6 m away: leap at them and tackle them flat. Goes through a block; a strike or dodge stops it, and a miss leaves you sprawled")}${row(`${G} at their feet`, "<b>Leg smash</b> on a fallen opponent: smash them down behind you, then in front, then throw them away (once per knockdown)")}${row(`${G} by a crate`, `<b>Pick it up</b> (crates, bins, benches, fuel drums, and cars; Basalt can lift a van too), then ${P} or ${K} to throw it at them, ${G} to set it down. They can block it or dodge it. A fuel drum blows up where it lands`)}${row(`${G} by a bystander`, "<b>Pick them up</b> and throw them the same way: it leaves your opponent dazed where they stand")}</table>
+		(the walls round the block always do) comes back off it to you, once a combo, if you're near enough to go on hitting them. If you aren't, they
+		get up dazed.</p>
+		<table>${row(`${G} ${P}`, "Grab › <b>Throw</b> (hip throw: over your back, they land behind you). With a car, a post or a window that way, they're thrown into it")}${row(`${G} ${K}`, "Grab › <b>Takedown</b> (slam them down in front of you, more damage)")}${row(`${G} ${G}`, "Grab › <b>Hurl</b>: the throw let go far harder. Little damage in the open, but they go through walls, and every wall hurts: aim it at a building")}${row(`${G} ${T}`, `Grab › <b>${FINISHES.headbutt.name}</b>: a headbutt in the clinch. They're let go on their feet, dazed (a second one soon after only staggers them)`)}${row(`${G} ${oneKeyFor("Clap")}`, `Grab › <b>${FINISHES.knees.name}</b>: three knees to the body and a shove away, staggering, at kick range`)}${row(`${G} ${D}`, `Grab › <b>Wall Drive</b>: push ${MV} to aim, and run them into whatever is there: a building wall (through it), a car, the wall round the block. Nothing there, a tackle, and you land on top of them`)}${row(`${G} ${J}`, "Grab › <b>Super hurl</b>, for the whole of your SUPER bar. You swing them round and let go at the far wall: they go through every building, car and crate on the way, each one hurting, hit the wall hardest of all, and get up dazed")}${row(`air ${G}`, `<b>Plummet</b>: ${G} in the air, beside someone off the ground (jumping, striking in the air, or flying from a launcher): catch them and drive them down onto their back, harder the faster they hit. Caught a couple of metres or more over an upper floor, they go through it`)}${row(`→ ${G}`, "<b>Pounce</b> from 2–6 m away: leap at them and tackle them flat. Goes through a block; a strike or dodge stops it, and a miss leaves you sprawled")}${row(`${G} at their feet`, "<b>Leg smash</b> on a fallen opponent: smash them down behind you, then in front, then throw them away (once per knockdown)")}</table>
+		<h2>Whatever's lying about</h2>
+		<p>The street's full of things to hit them with. While you're carrying one, any blow that lands on you knocks it out of your hands.</p>
+		<table>${row(`${G} by a crate`, `<b>Pick it up</b>: crates, bins, benches, barriers, fuel drums, a lamp post that's been snapped off, and cars (Basalt can lift a van too). ${G} again sets it down`)}${row(`carrying it, ${P}`, `<b>Swing it</b>, stepping in to reach them. A crate or a bin is broken over them and leaves them reeling (<b>${SWINGS.over.name}</b>); a bench or a post is swept round, and they can duck it (<b>${SWINGS.round.name}</b>); a barrier, a car or a van is brought down on them and left where it lands (<b>${SWINGS.down.name}</b>). A guard holds all of them, and a parry knocks it out of your hands`)}${row(`carrying it, ${K}`, "<b>Throw it</b>. They can block it or dodge it, and whatever else is in its way takes it: a car sets off a petrol pump. A fuel drum blows up on the first thing it meets")}${row(`${K} by a crate`, `<b>${PUNT.name}</b>: with them out of reach and something light at your feet (a crate, a bin, a bench, a fuel drum), kick it at them. Quicker than picking it up, and it does a little less`)}${row(`${G} by a bystander`, `<b>Pick them up</b>, then ${P} or ${K} to throw them: it leaves your opponent dazed where they stand`)}</table>
 		<h2>The SUPER bar</h2>
 		<p>It fills as you deal damage and, a little faster, as you take it, and it's in three parts to spend as you like (in training it's always full).</p>
 		<table>${row(`${L}+${G}, being hit`, "One part: <b>Break out</b> of a combo. It throws the two of you apart, on the ground or in the air, and their combo pays no bonus. Not out of a hold, a throw or a daze, and it rests 4 s before the next")}${row(`${T} / ${C}, too soon`, "One part: a tear or a thunderclap <b>again at once</b>, while it's still resting: press for it all the same. A gold edge along its icon says you can")}${row(`${G} ${J}`, "All three: the <b>super hurl</b>")}</table>

@@ -11,6 +11,8 @@ import {
 	type StructureDef,
 } from "../src/content/city";
 import { fighterHeight, heroes } from "../src/content/fighters";
+import { SUPER_HURL } from "../src/content/grabs";
+import { CHARGE, TEAR } from "../src/content/power";
 import { FITTED, frameOf, INTACT, LOOSE, settle } from "../src/sim/destruction";
 import type { SimEvent } from "../src/sim/events";
 import { type FighterState, setAction } from "../src/sim/fighter";
@@ -636,7 +638,62 @@ const backWall = (c: ChunkDef) => (c.kind === "wall" || c.kind === "window") && 
 const floorBehind = (c: ChunkDef) =>
 	c.kind === "floor" && c.center.z - c.half.z < -23.4 && Math.abs(c.center.x - 19.5) < 3.2;
 
+const HALL = 3;
+/** One of the two posts of the warehouse's hall, from the ground to the roof. */
+const HALL_POST = { x: 17.17, z: 19 };
+const hallPost = (c: ChunkDef) =>
+	c.kind === "column" && Math.abs(c.center.x - HALL_POST.x) < 0.01 && Math.abs(c.center.z - HALL_POST.z) < 0.01;
+
 describe("a building coming down", () => {
+	it("a post cracks under one heavy blow, and the next breaks it and brings down the floor it held", async () => {
+		// Up to the post, with the other one on the far side of it.
+		const sim = await fight([HALL_POST.x, HALL_POST.z - 1], [HALL_POST.x, HALL_POST.z + 3]);
+		const d = sim.destruction as NonNullable<Sim["destruction"]>;
+		const post = chunks(sim, HALL, hallPost);
+		const over = (kind: ChunkDef["kind"]) =>
+			chunks(sim, HALL, (c) => c.kind === kind && Math.hypot(c.center.x - HALL_POST.x, c.center.z - HALL_POST.z) < 1.2);
+		expect(post.length).toBeGreaterThan(4);
+		const blow = (rest: number) => run(sim, rest, (t) => (t < CHARGE.max ? makeInput(0, 0, Button.Punch) : NEUTRAL));
+		const first = of(blow(110), "smash");
+		expect(first).toHaveLength(1);
+		expect(first[0]).toMatchObject({ chunks: 0, cracked: true, made: "concrete", by: 0 });
+		// (All of it cracked, and all of it standing.)
+		expect(post.every((i) => d.state(i) === INTACT && d.cracked(i))).toBe(true);
+		const second = of(blow(110), "smash");
+		expect(second.length).toBeGreaterThan(0);
+		expect(second[0]?.chunks).toBeGreaterThan(0);
+		run(sim, 120);
+		// The post (all but a stump of it), the floor it held, and the roof over that.
+		for (const lost of [post.filter((i) => bottom(d.def(i)) > 0.05), over("floor"), over("roof")]) {
+			expect(lost.length).toBeGreaterThan(0);
+			expect(lost.filter((i) => d.state(i) === INTACT)).toEqual([]);
+		}
+	});
+
+	it("a post holds once against a blow or a thing thrown, however long that goes on into it; not a blast, a car or a tear", async () => {
+		const at = { ...HALL_POST, y: 1 };
+		const way = { x: 0, y: 0, z: 1 };
+		const speed = SMASH.postHolds.speed - 1;
+		const tried = async (what: (d: NonNullable<Sim["destruction"]>, sim: Sim) => void) => {
+			const sim = await fight([0, 0], [0, 4]);
+			const d = sim.destruction as NonNullable<Sim["destruction"]>;
+			what(d, sim);
+			return chunks(sim, HALL, hallPost).some((i) => d.state(i) !== INTACT) ? "broken" : "standing";
+		};
+		expect(await tried((d, sim) => d.smash(at, way, speed, sim.rng))).toBe("standing");
+		expect(await tried((d, sim) => [1, 2].map(() => d.smash(at, way, speed, sim.rng)))).toBe("broken");
+		expect(await tried((d, sim) => [1, 2, 3].map(() => d.smash(at, way, speed, sim.rng, undefined, { same: 7 })))).toBe(
+			"standing",
+		);
+		expect(await tried((d, sim) => [7, 8].map((same) => d.smash(at, way, speed, sim.rng, undefined, { same })))).toBe(
+			"broken",
+		);
+		expect(await tried((d, sim) => d.smash(at, way, speed, sim.rng, undefined, { outright: true }))).toBe("broken");
+		expect(await tried((d, sim) => d.smash(at, way, TEAR.speed, sim.rng, TEAR.hole))).toBe("broken");
+		expect(await tried((d, sim) => d.smash(at, way, SUPER_HURL.speed, sim.rng))).toBe("broken");
+		expect(await tried((d, sim) => d.blast({ ...at, z: at.z - 1 }, 2, 12, sim.rng))).toBe("broken");
+	});
+
 	it("what has lost its support hangs a moment, cracked, then comes down in sections that break up where they land", async () => {
 		const sim = await fight([0, 0], [4, 0]);
 		const d = sim.destruction;

@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it } from "vitest";
 import { testArena } from "../src/content/arena";
+import { cityArena } from "../src/content/city";
 import { CAUSES } from "../src/content/coach";
 import { LESSONS, type Lesson, type LessonCheck } from "../src/content/lessons";
 import { LESSON_PAUSE, LessonRun } from "../src/progress/lesson";
@@ -35,6 +36,7 @@ describe("the guided first fight", () => {
 			"dodge",
 			"jump",
 			"throw",
+			"thing",
 			"tear",
 			"clap",
 			"breakOut",
@@ -68,6 +70,10 @@ describe("the guided first fight", () => {
 		expect(out.watch([{ type: "burst", who: 1 } as unknown as SimEvent], p)).toBe(null);
 		expect(out.watch([{ type: "burst", who: 0 } as unknown as SimEvent], p)).toBe("counted");
 		expect(out.watch([{ type: "burst", who: 0 } as unknown as SimEvent], p)).toBe("done");
+		const thing = at("Pick up and throw");
+		expect(thing.watch([hit("jab"), hit("hipThrow"), hit("thrownProp", 1, 1)], p)).toBe(null);
+		expect(thing.watch([hit("thrownProp")], p)).toBe("done");
+		for (const move of ["swing", "explosion"]) expect(at("Pick up and throw").watch([hit(move)], p)).toBe("done");
 		const hurl = at("Super hurl");
 		expect(hurl.watch([{ type: "superHurl", who: 0 } as unknown as SimEvent], p)).toBe("done");
 	});
@@ -92,6 +98,30 @@ describe("the guided first fight", () => {
 		expect(run.lesson?.title).toBe("Punch");
 		while (!run.over) run.next();
 		expect(run.lesson).toBe(null);
+	});
+
+	it("there's something to pick up and throw where the lessons are, and going by what's pointed out is enough", async () => {
+		const sim = await Sim.create({ arena: cityArena(), seed: 1 });
+		sims.push(sim);
+		const dummy = new TrainingDummy(1);
+		const run = at("Pick up and throw");
+		dummy.mode = run.lesson?.dummy ?? "stand";
+		const [p1, p2] = sim.fighters;
+		for (let t = 0; t < 60 * 20 && run.doneFor !== 0; t++) {
+			let p = NEUTRAL;
+			// (To what it points out; Grab once it says that would pick it up; and Kick with it overhead.)
+			const there = sim.liftable(p1, 14);
+			const at = there < 0 ? null : sim.props?.position(there);
+			if (p1.action.kind === "carry") p = makeInput(0, 0, Button.Kick);
+			else if (sim.liftable(p1) >= 0) p = makeInput(0, 0, Button.Grab);
+			else if (at) {
+				const d = Math.hypot(at.x - p1.pos.x, at.z - p1.pos.z);
+				p = makeInput((at.x - p1.pos.x) / d, (at.z - p1.pos.z) / d, 0);
+			}
+			sim.step([t % 2 === 0 || p.moveX || p.moveZ ? p : NEUTRAL, dummy.think(p2, p1)]);
+			run.watch(sim.drainEvents(), p1);
+		}
+		expect(run.doneFor).toBe(0);
 	});
 
 	it("the dummy to break out of throws three punches run together, and that's long enough to do it in", async () => {

@@ -1458,8 +1458,9 @@ body.look-plain .hud-power.pop {
 	bottom: max(15%, calc(var(--foot) + 46 * var(--u)));
 }
 
-/* Caught: the key that breaks out of it, over the player's head (see Hud.breakPrompt). */
-.hud-break {
+/* Caught: the key that breaks out of it, over the player's head (see Hud.breakPrompt). And over what's there to be picked up, the key for that. */
+.hud-break,
+.hud-lift {
 	position: absolute;
 	transform: translate(-50%, -100%);
 	white-space: nowrap;
@@ -1472,6 +1473,7 @@ body.look-plain .hud-power.pop {
 }
 
 .hud-break kbd,
+.hud-lift kbd,
 .hud-prompt kbd {
 	display: inline-block;
 	min-width: 1.4em;
@@ -1491,6 +1493,7 @@ body.look-plain .help {
 }
 
 body.look-plain .hud-break,
+body.look-plain .hud-lift,
 body.look-plain .hud-prompt {
 	font-family: var(--text);
 	font-size: max(14px, calc(22 * var(--u)));
@@ -1538,12 +1541,14 @@ body.look-plain .hud-key kbd {
 	border-radius: 2px;
 }
 
-body.look-plain .hud-break {
+body.look-plain .hud-break,
+body.look-plain .hud-lift {
 	padding: calc(4 * var(--u)) calc(10 * var(--u));
 	background: rgb(var(--shade) / 60%);
 }
 
 body.look-plain .hud-break kbd,
+body.look-plain .hud-lift kbd,
 body.look-plain .hud-prompt kbd {
 	color: #111;
 	text-shadow: none;

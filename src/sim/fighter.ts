@@ -2,6 +2,8 @@ import type { FighterDef } from "../content/fighters";
 import { MOBILITY, SPRINT } from "../content/flow";
 import { type GrabFinish, SUPER } from "../content/grabs";
 import type { AttackButton, MoveId } from "../content/moves";
+import type { PropKind } from "../content/props";
+import type { Checked, Quat } from "../content/swings";
 import { Button, type InputFrame, isHeld } from "./input";
 import { DT, TICK_RATE } from "./time";
 import { angleDelta, type Vec3, vec3 } from "./vec";
@@ -87,12 +89,16 @@ export type ActionKind =
 	| "legSmash"
 	/** Swinging the held opponent round to let them go at the far wall. */
 	| "superHurl"
-	/** Bending to pick a prop up and lifting it overhead. */
+	/** Bending to pick a prop up and lifting it overhead (or having caught it: `ActionState.caught`). */
 	| "lift"
 	/** Walking with a prop held overhead. */
 	| "carry"
 	/** Throwing the prop held overhead. */
-	| "throwProp";
+	| "throwProp"
+	/** Swinging it at them (see SWINGS). */
+	| "swing"
+	/** Kicking something light lying there at them (see PUNT). */
+	| "punt";
 
 export interface ActionState {
 	kind: ActionKind;
@@ -119,6 +125,12 @@ export interface ActionState {
 	finish?: GrabFinish | "legSmash" | "superHurl" | "drive";
 	finishFrom?: number;
 	/** Held in a throw: where the grabber stood when it started. */
+	/** Throwing what they hold: the frame it leaves their hands on (see THROW). */
+	release?: number;
+	/** Lifting something they caught out of the air (see CATCH): where the middle of it was as they did, and how it lay. */
+	caught?: Vec3 & { lay: Quat };
+	/** Throwing: the way to what they're being thrown at (radians), if there was anything (see THROW_ONTO). */
+	onto?: number;
 	originX?: number;
 	originZ?: number;
 	/** Thrown: damage they take on hitting the floor, and which throw it was. */
@@ -187,6 +199,8 @@ export interface ActionState {
 	 * plane), and how hard they met it, 0 to 1. Only the views read it: they're drawn flat against it.
 	 */
 	wall?: { x: number; z: number; hard: number };
+	/** Launched: back off that, once they've been held against it for a moment (see WALL_BACK). */
+	offWall?: boolean;
 	/** Staggering back, thrown off by someone breaking out (see BURST): only for the views. */
 	thrownOff?: boolean;
 	/** Landing: how hard it was, 0 (a drop of about 2 m) to 1 (the highest jump). */
@@ -209,6 +223,18 @@ export interface ActionState {
 	plungeFrom?: number;
 	/** A strike that hits harder for its fall (see MoveDef.fall): the height it was started from. */
 	fromY?: number;
+	/** Swinging something: what (it may be out of their hands by the end), and what got in its way (see `swingPlace`). */
+	swung?: PropKind;
+	checked?: Checked;
+	/** The same: held on something it hit part of a tick back, it stays that much behind its frames (see `swingFrame`). */
+	behind?: number;
+	/** The same: holes it has made in walls (it only makes so many), and the props it has had its say over. */
+	holes?: number;
+	swept?: number[];
+	/** Kicking something at them: which prop, and the step they take to be behind it (m/s). */
+	punted?: number;
+	stepX?: number;
+	stepZ?: number;
 }
 
 /** Where on the body the last blow landed, for hit reactions. */
@@ -230,6 +256,8 @@ export interface LastHit {
 	 */
 	move?: MoveId;
 	nth?: number;
+	/** Something swung at them: how far down on them it came (0 level, 1 straight down). For the views alone, too. */
+	down?: number;
 }
 
 /** Who was behind the last thing to hit a fighter (null: nobody). */
@@ -295,8 +323,9 @@ export interface FighterState {
 	wallTicks: number;
 	/** A strike cut short after hitting: it can't be started again before this tick (when it would have ended). */
 	noRepeat: { move: MoveId; until: number } | null;
-	/** The prop held overhead (-1: none), and its half-width (for where the hands go). */
+	/** The prop held overhead (-1: none), what it is, and its half-width (for where the hands go). */
 	holding: number;
+	holdingKind: PropKind | null;
 	holdingHalf: number;
 	/** What's held is a bystander: by the neck, in one hand, out in front (not overhead in two). */
 	holdingPerson: boolean;
@@ -319,6 +348,8 @@ export interface FighterState {
 	comboBy: MoveId[];
 	/** They've had their one try, this combo, at parrying the next blow of it (see PARRY.reeling). */
 	turnTried: boolean;
+	/** And they've come back off a wall once in it (see WALL_BACK). */
+	walled: boolean;
 	/** The strikes they last landed, latest last: landed again while it's among these, one does less (see DAMAGE.stale). */
 	lately: MoveId[];
 	/** Air attacks used since leaving the ground. */
@@ -372,6 +403,7 @@ export function createFighter(index: 0 | 1, def: FighterDef, spawn: Vec3, facing
 		airTicks: 0,
 		wallTicks: 0,
 		holding: -1,
+		holdingKind: null,
 		holdingHalf: 0,
 		holdingPerson: false,
 		prevButtons: 0,
@@ -386,6 +418,7 @@ export function createFighter(index: 0 | 1, def: FighterDef, spawn: Vec3, facing
 		juggles: 0,
 		comboBy: [],
 		turnTried: false,
+		walled: false,
 		lately: [],
 		airMoves: 0,
 		springs: 0,

@@ -945,7 +945,7 @@ export const SMASH = {
 	floorKeeps: 0.4,
 	/** Thrown into a wall at least this fast hurts, more the faster (units of X). */
 	slamSpeed: 5,
-	slamDamage: [0.5, 1.5] as const,
+	slamDamage: [1, 3.5] as const,
 	/** Loose debris kept at once; the oldest go first. */
 	maxLoose: 600,
 	/**
@@ -967,6 +967,12 @@ export const SMASH = {
 	fullStrike: 4,
 	/** The hole a strike makes, in metres across its radius, from just breaking to full. */
 	strikeRadius: [0.8, 1.6] as const,
+	/**
+	 * A post (what holds up an open hall, or a canopy) cracks before it gives, all of it, and the next blow that would
+	 * break it does: so bringing down what it holds is something to set up. It breaks at once under a blast or a wave,
+	 * for whoever tears or is hurled through it, and for what goes into it at this speed (m/s) or this heavy (kg: a car).
+	 */
+	postHolds: { speed: 16, mass: 1000 },
 	/** A stomp this strong or more (0..1) blows out the walls round where it lands, out to this share of its shockwave. */
 	stompBreaks: 0.35,
 	stompShare: 0.55,
@@ -1031,7 +1037,7 @@ export const STRUCTURE = {
 	 * up to that much for one of `full` chunks or more. A guard takes a share
 	 * (as of a blast); a dodge, nothing.
 	 */
-	crush: { speed: 3.5, damage: [0.5, 1.5] as const, full: 8, radius: 0.15 },
+	crush: { speed: 3.5, damage: [0.75, 2.5] as const, full: 8, radius: 0.15 },
 	/** A fitting a fighter walks into is knocked flying: with this share of their speed, at least so fast, and up. */
 	knock: { carry: 0.9, least: 2.5, up: 2.5 },
 } as const;

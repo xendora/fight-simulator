@@ -16,8 +16,8 @@ const AIR = new Set(["stoop", "ricochet", "millstone", "skywardElbow", "airPunch
 const MARK: Record<string, (e: SimEvent) => boolean> = {
 	// Off a run.
 	tinder: (e) => e.type === "attack" && e.who === 1 && (e.move === "batteringRam" || e.move === "cometKnee"),
-	// Whatever's lying about, thrown.
-	magpie: (e) => e.type === "propThrow" && e.who === 1,
+	// Whatever's lying about: thrown, kicked or swung.
+	magpie: (e) => (e.type === "propThrow" || e.type === "swing") && e.who === 1,
 	// Behind a guard.
 	bulwark: (e) => (e.type === "block" || e.type === "parry") && e.victim === 1,
 	// Hold of them.

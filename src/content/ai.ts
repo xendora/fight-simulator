@@ -283,12 +283,49 @@ export const GONE = {
 } as const;
 
 /**
- * Starting a fight by going for something to throw: now and then, not nearly every other time. For its first
- * few seconds it fancies it this much as much, unless there's something right by it, and is that much keener to
- * stand off and take their measure (or the two of them only ran at each other more). (Not whoever throws things as
- * a way of life: see `AiLevel.signature`.)
+ * Its blow sent them into a wall that held, and they're coming back off it to it (see WALL_BACK): as often as it
+ * finishes a combo, times this, it's ready for them. It gets to where they're coming down, and throws the first blow
+ * of a string to meet them once they're this low (metres off its own ground) and this near.
  */
-export const FETCH_FIRST = { ticks: 300, fancy: 0.25, near: 2.5 } as const;
+export const OFF_WALL = { keen: 1.1, low: 1.15, near: 1.5 } as const;
+
+/**
+ * Starting a fight by going for something to throw: now and then, not nearly every other time. It makes up its mind
+ * whether to once a fight, for its first few seconds: so often with something right by it (`by`, within `near` metres),
+ * and so often if it would have to walk to it. If not, it's that much keener to stand off and take their measure (or
+ * the two of them only ran at each other more). (Weighed afresh each time instead, a start with a car beside each of
+ * them was two cars in the air every time. Not whoever throws things as a way of life: see `AiLevel.signature`.)
+ */
+export const FETCH_FIRST = { ticks: 300, walk: 0.12, near: 2.5, by: 0.5 } as const;
+
+/**
+ * Going for something to throw, kick or swing: how much it fancies it with something right there (`near`: nothing, for
+ * one as far off as it would go), how much more from further off them than `off` metres (`apart`), and what share of
+ * that is left for one it would have to walk all the way to (`walk`: it isn't to go wandering off for things). And with them
+ * sent flying, or lying a little way off (`down.from` metres), and something within `down.within`: how often it has
+ * that in hand by the time they're up. With them lying nearer than that (from `down.over`), only for something right at
+ * hand (`down.here`); and near enough to be come down on (`down.stomp`), less often. The longer it has gone without, the more it fancies it: from `due.after` seconds into the fight, or
+ * after the last one, to `due.by`, when it's so many times as much (`due.much`). And what's light, and about lies their
+ * way, it kicks at them that often (`kick`).
+ */
+export const FETCH = {
+	near: 2.4,
+	off: 6,
+	apart: 0.8,
+	walk: 0.35,
+	due: { after: 4, by: 10, much: 4 },
+	kick: 0.6,
+	down: { from: 2.6, within: 5, fancy: 0.85, over: 1.3, here: 1.4, stomp: { within: 4, fancy: 0.5 } },
+} as const;
+
+/**
+ * Letting fly with what it has overhead: from no further off than the thing flies in this long (seconds). Nearer, at
+ * someone free to do something about it (from ten metres off, most of what it threw was seen off or stepped round);
+ * further, at someone who was busy when it last saw them, as it's that much likelier to then and there (`busy`). At
+ * someone running in it goes at once, from `rushed` metres further off: they come to meet it, and they'd be through the
+ * range it's thrown from before it had made up its mind.
+ */
+export const LET_FLY = { within: 0.55, caught: 0.85, busy: 4, rushed: 2.5 } as const;
 
 /** Dashing in at them from out of reach (see DASH), when there's a clear way to. */
 export const DASH_IN = {

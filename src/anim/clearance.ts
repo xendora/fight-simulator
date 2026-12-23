@@ -115,7 +115,7 @@ interface MovingBox {
 
 /** Moving solids, like street props: written into `out`, returning how many. */
 export interface MovingSolids {
-	solidBoxes(out: MovingBox[]): number;
+	solidBoxes(out: MovingBox[], past?: boolean): number;
 }
 
 /** A body part as a sphere in the rig's space, standard body. */
@@ -397,7 +397,7 @@ export class Clearance {
 	/** Read where the moving solids (props) are now. */
 	private refreshMoving(): void {
 		if (!this.moving) return;
-		this.movingCount = this.moving.solidBoxes(this.movingRaw);
+		this.movingCount = this.moving.solidBoxes(this.movingRaw, true);
 		for (let i = 0; i < this.movingCount; i++) {
 			const r = this.movingRaw[i] as MovingBox;
 			if (!this.movingBoxes[i]) this.movingBoxes[i] = { cx: 0, cy: 0, cz: 0, hx: 0, hy: 0, hz: 0, m: IDENTITY() };

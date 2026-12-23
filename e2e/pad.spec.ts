@@ -171,6 +171,28 @@ test("the lessons, the HUD and the menus name the buttons of whichever's in hand
 			await lab.till("being held", () => you.action.kind === "held", 90);
 			await lab.frames(1);
 			await look("being held", ".hud-break");
+			// By something they could pick up; and with it in their hands.
+			await app.startTraining();
+			await lab.frames(2);
+			const { props, fighters } = app.sim;
+			const crate = props
+				? Array.from({ length: props.count }, (_, i) => i).find((i) => props.kind(i) === "crate")
+				: -1;
+			if (!props || crate === undefined || crate < 0) throw new Error("no crate");
+			const at = props.position(crate);
+			fighters[1].pos = { x: at.x, y: 0, z: at.z + 9 };
+			fighters[0].pos = { x: at.x, y: 0, z: at.z + 0.95 };
+			// (With nothing drawn the camera stays where it was, and it's only said of something in the picture.)
+			const { camera } = app.view;
+			camera.position.set(at.x, 2, at.z + 6);
+			camera.lookAt(at.x, 0.5, at.z);
+			camera.updateMatrixWorld();
+			await lab.till("something to pick up", () => document.querySelector(".hud-lift:not([hidden])") !== null, 40);
+			await look("something to pick up", ".hud-lift");
+			await grab();
+			await lab.till("it's in their hands", () => fighters[0].action.kind === "carry", 40);
+			await lab.frames(1);
+			await look("with it in hand", ".hud-prompt");
 			// A match: the super hurl ready, and the card between its rounds.
 			await app.startMatch(0, "easy", 1);
 			for (let i = 0; i < 400 && app.match?.phase !== "fight"; i++) await lab.frames(1);
@@ -192,14 +214,14 @@ test("the lessons, the HUD and the menus name the buttons of whichever's in hand
 			// Lost: what beat them, the drill for it, and what's said once it's done.
 			await lab.till("the next round", () => m.phase === "fight");
 			lose();
-			const at = (screen: string) => () => document.getElementById("menu")?.dataset.screen === screen;
-			await lab.till("the result", at("result"));
+			const on = (screen: string) => () => document.getElementById("menu")?.dataset.screen === screen;
+			await lab.till("the result", on("result"));
 			await look("what beat them, on the result", "#menu .beaten");
 			await new Promise((r) => setTimeout(r, 600));
 			await lab.pick("drill");
 			await look("a drill", ".hud-lesson");
 			app.skipLesson();
-			await lab.till("the drill's end", at("drilled"));
+			await lab.till("the drill's end", on("drilled"));
 			await look("the drill done", "#menu .menu-note");
 			await new Promise((r) => setTimeout(r, 600));
 			await lab.pick("title");
@@ -208,7 +230,7 @@ test("the lessons, the HUD and the menus name the buttons of whichever's in hand
 		return read;
 	}, Button.Grab);
 	const places = (r: Read[]) => [...new Set(r.map((x) => x.where))];
-	expect(places(read.gamepad ?? [])).toHaveLength(32);
+	expect(places(read.gamepad ?? [])).toHaveLength(35);
 	expect(places(read.keyboard ?? [])).toEqual(places(read.gamepad ?? []));
 	for (const { where, words, pictures } of read.gamepad ?? []) {
 		expect(words.match(KEYS) ?? [], `${where}, with a gamepad: ${words}`).toEqual([]);

@@ -339,7 +339,14 @@ export async function spar(o: SparOptions): Promise<MatchResult> {
 				(r.used[e.who] as Record<string, number>)[e.move] =
 					((r.used[e.who] as Record<string, number>)[e.move] ?? 0) + 1;
 			}
-			if (e.type === "grab" || e.type === "pounce" || e.type === "stomp" || e.type === "propThrow") {
+			if (e.type === "propThrow" && e.kicked) count("propKick");
+			if (
+				e.type === "grab" ||
+				e.type === "pounce" ||
+				e.type === "stomp" ||
+				e.type === "propThrow" ||
+				e.type === "swing"
+			) {
 				lastAttack = sim.tick;
 				const who = "who" in e ? (e.who as number) : -1;
 				if (who === 0 || who === 1)

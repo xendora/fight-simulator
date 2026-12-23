@@ -681,7 +681,7 @@ describe("Wall Drive (Dodge while holding)", () => {
 		expect(POUNCE.mount).toBeGreaterThan(MOUNT_FROM);
 	});
 
-	it("into a boundary wall: let go into it, 1 X and the slam, the wall cracked, and dazed once up", async () => {
+	it("into a boundary wall: let go into it, 1 X and the slam, the wall cracked, and back off it to the driver", async () => {
 		// The test arena's east wall is at x = 30.
 		const sim = await place([24.4, 0], [25.6, 0]);
 		const [me, them] = sim.fighters;
@@ -696,9 +696,10 @@ describe("Wall Drive (Dodge while holding)", () => {
 		expect(hits[1]?.damage).toBeGreaterThan(0);
 		expect(of(events, "wallCrack")).toHaveLength(1);
 		expect((of(events, "wallCrack")[0]?.point.x ?? 0) > 29).toBe(true);
-		expect(of(events, "dazed").map((e) => e.who)).toEqual([1]);
-		// Thrown, down, up, and standing there dazed.
-		expect(seen.slice(0, 6)).toEqual(["free", "held", "launched", "knockdown", "getup", "stunned"]);
+		// (The driver's right there: see WALL_BACK. From further off, they'd be left dazed.)
+		expect(of(events, "offWall").map((e) => e.who)).toEqual([1]);
+		expect(of(events, "dazed")).toHaveLength(0);
+		expect(seen.slice(0, 4)).toEqual(["free", "held", "launched", "knockdown"]);
 		// The driver ran on behind them, and never into the wall.
 		expect(me.pos.x).toBeGreaterThan(25.6);
 		expect(me.pos.x).toBeLessThan(30 - me.def.radius + 0.01);

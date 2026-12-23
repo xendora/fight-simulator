@@ -219,6 +219,7 @@ export class MovieSound {
 				case "finish":
 				case "pounce":
 				case "propThrow":
+				case "swing":
 					s.whoosh(body(e.who), 1);
 					break;
 				case "superHurl":

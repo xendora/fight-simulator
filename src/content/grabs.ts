@@ -165,6 +165,25 @@ export const HURL = {
 } as const;
 
 /**
+ * A hip throw finds something to finish on. With a car, a post, a pump or a building's window near the way they'd go,
+ * the grabber turns that way as they load them on the hip and lets go harder, so that's what they're thrown into: it
+ * dents, snaps or gives, and hurts them on top of the landing. With nothing there a throw is as it was, and at a wall
+ * with no window in it, that's what the hurl is for.
+ */
+export const THROW_ONTO = {
+	/** So far off at most, from the edge of whoever's thrown (metres). */
+	near: 2.6,
+	/** And so far round from the way they'd go (radians), looked for every `step`; the further round, the less it's fancied (metres a radian). */
+	off: 1.05,
+	step: 0.07,
+	fancy: 1.2,
+	/** The turn is made while they're pulled off balance, no faster than this (radians a frame). */
+	turn: 0.15,
+	/** The speed they're let go at, along the throw and up (m/s): over what breaks a window. */
+	speed: { fwd: 9.5, up: 4.4 },
+} as const;
+
+/**
  * The super meter: it fills as a fighter deals damage and as they take it
  * (each is the share of the meter gained for taking away, or losing, the
  * whole of a health bar), and it's spent in parts. One part pays for a way out
@@ -240,8 +259,30 @@ export const WALL_HIT = {
 	from: 0.2,
 	/** Frames stunned, from the lightest hit that counts to the hardest. */
 	stun: [36, 60] as const,
-	/** No second wall stun for this long after one (frames), so a wall is not a trap. */
+	/** No second wall stun for this long after one, or after coming back off one (frames), so a wall is not a trap. */
 	rest: 480,
+} as const;
+
+/**
+ * And if whoever sent them is near enough to make something of it, they
+ * aren't left dazed at the foot of it: once a combo, they come back off it.
+ * Flat against it for a moment, and then thrown up and back the way they
+ * came, to land within reach. So a wall that holds behind someone (a
+ * boundary wall, a car, a building's at too slow a speed to break it) is
+ * worth another string, and where the two of them stand matters.
+ */
+export const WALL_BACK = {
+	/** The other one is no further off than this (metres), and about level with them. */
+	near: 7.5,
+	level: 1.5,
+	/** Frames held against it first: time to see it, and to set off. */
+	freeze: 9,
+	/** Then up (m/s), and back as fast as brings them down this far from the other one (metres), but no slower or faster than this (m/s). */
+	lift: 7.5,
+	to: 1.1,
+	speed: [2, 7.5] as const,
+	/** Off the wall, whichever way they're going: at least this share of it straight out. */
+	out: 0.35,
 } as const;
 
 /**

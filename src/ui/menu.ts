@@ -157,7 +157,11 @@ export function controls(): [string, string][] {
 		],
 		[`${G}, then ${J}`, "Super hurl, for the whole SUPER bar: through everything, to the far wall"],
 		[`${L} + ${G}, being hit`, "Break out of a combo, for a third of the SUPER bar"],
-		[`${G}, then ${P}`, "By a crate, a bench, a car or a bystander: pick it up, and throw it (a van takes Basalt)"],
+		[
+			`${G}, then ${P} / ${K}`,
+			"By a crate, a bench, a car or a bystander: pick it up, then swing it / throw it (a van takes Basalt)",
+		],
+		[`${K} by a crate`, "With them out of reach: kick it at them (a bin, a bench or a fuel drum too)"],
 		[
 			"In the air",
 			`Hold ${J} to glide · push into a wall to run up it (${J} kicks off) · ${G}: catch them, drive them down`,
@@ -167,6 +171,10 @@ export function controls(): [string, string][] {
 			`${P} gliding: swoop · ${K} up a wall: kick off at them · ${K} over them down: drop a knee · ${J} after a hit: spring off`,
 		],
 		[L, "Block · tap just before a hit lands to parry, even in the middle of being hit (once a combo)"],
+		[
+			`${L} at what's thrown`,
+			"Just before it gets there: catch it, and throw it back (a car or a van is turned aside)",
+		],
 		[D, "Dodge · no direction: duck · held with a direction: sprint · in the air: stomp (hold for more power)"],
 		[`${D} tapped at them`, `From out of reach: dash in. ${P}, ${K} or ${G} on the way lands as you get there`],
 		[`${D}, knocked flying`, "Flip out of it, or roll as you land · knocked down: any button springs you up"],

@@ -91,6 +91,8 @@ interface Slot {
 	scar: number;
 	/** It has lost what held it up and is about to come down: it hangs a little out of true. */
 	sag: boolean;
+	/** Part of a post that's cracked, and drawn so. */
+	post: boolean;
 	/** A floor, a roof: it sags downward. */
 	flat: boolean;
 	/** Laid in brick (see `BRICK`): it isn't cracked out of true by a break beside it, it loses bricks. */
@@ -151,6 +153,10 @@ interface BuildingMeshes {
 /** Spare instances a building keeps for each of its walls laid in brick (what's left of one is a few boxes). */
 const SPARES_EACH = 4;
 
+/** A post that's cracked, still standing: how far its pieces have worked apart (0 to 1), and how thick what's behind them is. */
+const POST_APART = 0.1;
+const POST_CORE = 0.9;
+const POST_PAINT = { hall: 0xc9c6c0, canopy: 0x8f8d87 };
 /** A chunk that breaks loose is drawn in this many pieces, which come apart as it tumbles. */
 const FRAGMENTS = 3;
 /** How many shapes of broken piece there are (each piece of a chunk is a different one, and keeps it: see `fractured`). */
@@ -424,6 +430,7 @@ export class CityView {
 					thin: what.thin,
 					scar: 0,
 					sag: false,
+					post: false,
 					flat,
 					laid: destruction.masonry?.laid(first + k) ?? false,
 					rects: null,
@@ -628,12 +635,20 @@ export class CityView {
 	/**
 	 * Put a chunk in its place in its building, cut away for the camera by
 	 * `cut` (0: whole, 1: gone). One left cracked by a break beside it sits a
-	 * little shrunk and askew, so the edge of a hole is ragged and split.
+	 * little shrunk and askew, so the edge of a hole is ragged and split. A
+	 * post that's cracked is only the dark heart of one: see `crazed`.
 	 */
 	private place(slot: Slot, def: { center: Vec3; half: Vec3 }, cut: number): void {
 		let size = 1 - cut;
 		let drop = 0;
 		this.q.identity();
+		if (slot.post && !slot.sag) {
+			const core = 2 * size * POST_CORE;
+			this.p.set(def.center.x, def.center.y, def.center.z);
+			this.m.compose(this.p, this.q, this.s.set(def.half.x * core, def.half.y * 2 * size, def.half.z * core));
+			slot.mesh.setMatrixAt(slot.index, this.m);
+			return;
+		}
 		if (slot.scar > 0) {
 			const r = (n: number) => steady(slot.scar * 13 + n) - 0.5;
 			size *= 0.93 + 0.06 * r(0);
@@ -671,18 +686,23 @@ export class CityView {
 	/**
 	 * A chunk that has lost its support and hasn't yet come down is drawn
 	 * cracked and hanging out of true: the wall over a hole leans, the floor
-	 * with its walls gone sags, for the moment before it goes.
+	 * with its walls gone sags, for the moment before it goes. So is a post
+	 * that's cracked, until the blow that breaks it.
 	 */
 	private hang(b: BuildingMeshes): void {
 		const d = this.destruction;
 		let changed = false;
 		for (const [k, slot] of b.slots.entries()) {
-			if (slot.sag || d.state(slot.chunk) !== INTACT || !d.failing(slot.chunk)) continue;
-			slot.sag = true;
+			if (slot.sag || d.state(slot.chunk) !== INTACT) continue;
+			const hangs = d.failing(slot.chunk);
+			if (!hangs && (slot.post || !d.cracked(slot.chunk))) continue;
+			slot.sag = hangs;
+			slot.post = true;
 			if (slot.scar === 0) slot.scar = slot.chunk + 1;
 			if (slot.rects) this.placeLaid(b, slot, b.cut[k] as number);
 			else this.place(slot, d.def(slot.chunk), b.cut[k] as number);
-			slot.mesh.setColorAt(slot.index, this.tint.copy(slot.color).multiplyScalar(0.6 + 0.2 * steady(slot.scar)));
+			const dark = hangs ? 0.6 + 0.2 * steady(slot.scar) : 0.25;
+			slot.mesh.setColorAt(slot.index, this.tint.copy(slot.color).multiplyScalar(dark));
 			changed = true;
 		}
 		if (!changed) return;
@@ -975,6 +995,7 @@ export class CityView {
 			for (const slot of b.slots) {
 				slot.scar = 0;
 				slot.sag = false;
+				slot.post = false;
 				slot.glassGone = false;
 				if (slot.laid) this.releaseLaid(b, slot);
 				this.place(slot, destruction.def(slot.chunk), 0);
@@ -1042,7 +1063,10 @@ export class CityView {
 			}
 			for (const slot of b.slots) {
 				const state = d.state(slot.chunk);
-				if (state === INTACT) continue;
+				if (state === INTACT) {
+					if (slot.post && !slot.sag) this.crazed(b, slot);
+					continue;
+				}
 				if (this.whole[slot.chunk]) {
 					this.whole[slot.chunk] = 0;
 					// Out of the wall it isn't a neat block any more: it's drawn as rubble (below), or not at all.
@@ -1123,13 +1147,24 @@ export class CityView {
 	}
 
 	/**
+	 * A post that's cracked: in pieces, but standing, each hardly out of its place, with the dark of it in the breaks.
+	 * (They're still in its paint, where that hasn't flaked off.)
+	 */
+	private crazed(b: BuildingMeshes, slot: Slot): void {
+		const { center, half } = this.destruction.def(slot.chunk);
+		this.p.set(center.x, center.y, center.z);
+		this.q.identity();
+		this.shatter(slot, half, POST_APART, b.structure.open ? POST_PAINT.canopy : POST_PAINT.hall);
+	}
+
+	/**
 	 * Draw a loose chunk (at `p`, turned by `q`) as the pieces it broke into:
 	 * split once across each of its two longer sides, at places of its own.
 	 * The pieces tumble together, as the one body they are in the simulation,
 	 * and work `apart` (0 to 1) from each other as they go, so what lands is a
 	 * few lumps of rubble lying askew and not a block.
 	 */
-	private shatter(slot: Slot, half: Readonly<Vec3>, apart: number): void {
+	private shatter(slot: Slot, half: Readonly<Vec3>, apart: number, paint?: number): void {
 		const size = [half.x * 2, half.y * 2, half.z * 2] as const;
 		const thin = size[0] <= size[1] && size[0] <= size[2] ? 0 : size[1] <= size[2] ? 1 : 2;
 		const a = (thin + 1) % 3;
@@ -1165,9 +1200,10 @@ export class CityView {
 			mesh.setMatrixAt(n, this.m);
 			// (Each piece a shade of its own, and some dustier than others: broken stone is never one even grey.
 			// Glass isn't dusty.)
-			const stuff = j === 0 ? slot.skin : slot.stuff;
+			const stuff = paint !== undefined ? "render" : j === 0 ? slot.skin : slot.stuff;
 			this.shade.copy(j === 0 ? slot.skinColor : slot.broken).multiplyScalar(0.8 + 0.4 * r(50 + j));
-			if (broken().dust > 0 && stuff !== "glass") this.shade.lerp(DUST, 0.35 * r(60 + j) ** 2);
+			if (paint !== undefined) this.shade.setHex(paint).multiplyScalar(0.92 + 0.16 * r(50 + j));
+			else if (broken().dust > 0 && stuff !== "glass") this.shade.lerp(DUST, 0.35 * r(60 + j) ** 2);
 			const dress = this.rubbleDress[shape] as Dress;
 			dress.paint(n, this.shade);
 			dress.set(n, stuff, this.s.x, this.s.y, this.s.z);

@@ -76,8 +76,8 @@ export const CHALLENGES: readonly Challenge[] = [
 	{
 		id: "carCrash",
 		name: "Special delivery",
-		goal: "Finish a round with something thrown",
-		measure: (r, level) => onLevel(r.ko && r.finisher === "thrownProp", level),
+		goal: "Finish a round with something thrown or swung",
+		measure: (r, level) => onLevel(r.ko && (r.finisher === "thrownProp" || r.finisher === "swing"), level),
 		tiers: [1, 2, 3],
 		byLevel: true,
 	},

@@ -4,6 +4,8 @@
  * health is in health points (like fighters'), mass in kg.
  */
 
+import type { SwingId } from "./swings";
+
 export type PropKind =
 	| "car"
 	| "van"
@@ -45,6 +47,11 @@ export interface PropSpec {
 	lift: "no" | "strong" | "anyone";
 	/** Speed across the ground when thrown, m/s (heavier goes slower). */
 	throwSpeed: number;
+	/**
+	 * Swung at someone (Punch, holding it): which way (see SWINGS in swings.ts), and the units of X it does. Left out:
+	 * it's only ever thrown (a drum of fuel, a bystander).
+	 */
+	swing?: { how: SwingId; damage: number };
 	/** How well it grips the road (tyres and smooth undersides slide). */
 	friction: number;
 	/** Thrown at a fighter it leaves them dazed for this many ticks (and on their feet), not knocked back. */
@@ -54,6 +61,8 @@ export interface PropSpec {
 	 * blast `radius` metres across worth `damage` units of X at its heart.
 	 */
 	explodes?: { fuse: number; radius: number; damage: number };
+	/** Thrown, it bursts on the first thing it meets, whatever that is. */
+	bursts?: true;
 }
 
 const spec = (s: PropSpec) => s;
@@ -65,10 +74,11 @@ export const PROP_SPECS: Readonly<Record<PropKind, PropSpec>> = {
 		mass: 1300,
 		health: 320,
 		anchored: false,
-		weight: 4,
+		weight: 4.5,
 		material: "metal",
 		breaks: "wreck",
 		lift: "anyone",
+		swing: { how: "down", damage: 3.5 },
 		throwSpeed: 11,
 		friction: 0.45,
 		explodes: { fuse: 50, radius: 5.5, damage: 2.5 },
@@ -83,21 +93,24 @@ export const PROP_SPECS: Readonly<Record<PropKind, PropSpec>> = {
 		material: "metal",
 		breaks: "wreck",
 		lift: "strong",
+		swing: { how: "down", damage: 4 },
 		throwSpeed: 9,
 		friction: 0.45,
 		explodes: { fuse: 50, radius: 6.5, damage: 3 },
 	}),
-	// (Posts and hydrants give way to any body flung into them: nothing thin stops a flying fighter dead.)
+	// (Posts and hydrants give way to any body flung into them: nothing thin stops a flying fighter dead. Snapped off,
+	// a post can be picked up: see `Props.loose`.)
 	lamp: spec({
 		kind: "lamp",
 		half: { x: 0.12, y: 2.6, z: 0.12 },
 		mass: 150,
 		health: 40,
 		anchored: true,
-		weight: 2,
+		weight: 2.5,
 		material: "metal",
 		breaks: "snap",
-		lift: "no",
+		lift: "anyone",
+		swing: { how: "round", damage: 2 },
 		throwSpeed: 13,
 		friction: 0.7,
 	}),
@@ -108,10 +121,11 @@ export const PROP_SPECS: Readonly<Record<PropKind, PropSpec>> = {
 		mass: 180,
 		health: 40,
 		anchored: true,
-		weight: 2,
+		weight: 2.5,
 		material: "metal",
 		breaks: "snap",
-		lift: "no",
+		lift: "anyone",
+		swing: { how: "round", damage: 2 },
 		throwSpeed: 13,
 		friction: 0.7,
 	}),
@@ -121,10 +135,11 @@ export const PROP_SPECS: Readonly<Record<PropKind, PropSpec>> = {
 		mass: 220,
 		health: 140,
 		anchored: false,
-		weight: 1.5,
+		weight: 2.25,
 		material: "concrete",
 		breaks: "smash",
 		lift: "anyone",
+		swing: { how: "down", damage: 2.25 },
 		throwSpeed: 14,
 		friction: 0.7,
 	}),
@@ -134,10 +149,11 @@ export const PROP_SPECS: Readonly<Record<PropKind, PropSpec>> = {
 		mass: 35,
 		health: 90,
 		anchored: false,
-		weight: 1,
+		weight: 1.75,
 		material: "wood",
 		breaks: "smash",
 		lift: "anyone",
+		swing: { how: "over", damage: 1.5 },
 		throwSpeed: 17,
 		friction: 0.7,
 	}),
@@ -148,10 +164,11 @@ export const PROP_SPECS: Readonly<Record<PropKind, PropSpec>> = {
 		mass: 22,
 		health: 45,
 		anchored: false,
-		weight: 0.8,
+		weight: 1.4,
 		material: "metal",
 		breaks: "smash",
 		lift: "anyone",
+		swing: { how: "over", damage: 1.3 },
 		throwSpeed: 18,
 		friction: 0.6,
 	}),
@@ -162,13 +179,14 @@ export const PROP_SPECS: Readonly<Record<PropKind, PropSpec>> = {
 		mass: 45,
 		health: 35,
 		anchored: false,
-		weight: 1.2,
+		weight: 1.6,
 		material: "metal",
 		breaks: "smash",
 		lift: "anyone",
 		throwSpeed: 16,
 		friction: 0.6,
 		explodes: { fuse: 5, radius: 4.2, damage: 2 },
+		bursts: true,
 	}),
 	// A fire hydrant: broken off, the main under it sprays for the rest of the fight.
 	hydrant: spec({
@@ -223,10 +241,11 @@ export const PROP_SPECS: Readonly<Record<PropKind, PropSpec>> = {
 		mass: 70,
 		health: 90,
 		anchored: false,
-		weight: 1.5,
+		weight: 2,
 		material: "wood",
 		breaks: "smash",
 		lift: "anyone",
+		swing: { how: "round", damage: 1.75 },
 		throwSpeed: 14,
 		friction: 0.7,
 	}),
@@ -355,17 +374,19 @@ export function cityProps(): PropDef[] {
 export const THROW = {
 	/** How far past touching a prop can be and still be picked up. */
 	reach: 0.9,
-	/** Picking up is only possible with the opponent at least this far away (closer, it's a grab). */
+	/** Picking up is only possible with the opponent at least this far away (closer, it's a grab), or lying there. */
 	clearOf: 2.4,
 	/** A fighter at least this strong (power) can lift what only the strong can (a van). */
 	strength: 1.04,
-	/** Frames bending down to lift it overhead. */
-	lift: 16,
-	/** Walking speed while carrying, as a share of running. */
-	carrySpeed: 0.65,
-	/** Frames of the throw, and the one it leaves the hands on. */
-	throwFrames: 22,
-	release: 10,
+	/**
+	 * How long it's in their hands, by its weight: something as light as a bin, and something as heavy as a car (see
+	 * `handled`). Frames bending down to lift it overhead, how fast they walk with it (a share of running), and the
+	 * frame of the throw it leaves their hands on. The throw is over `after` frames later.
+	 */
+	lift: [8, 16] as const,
+	carrySpeed: [0.85, 0.65] as const,
+	release: [6, 10] as const,
+	after: 12,
 	/** It's thrown a little ahead of someone on the move: where they'd be by then, but no further than this (metres). */
 	lead: 0.9,
 	/** A throw stays dangerous until it slows to this, or this many frames pass. */
@@ -373,8 +394,12 @@ export const THROW = {
 	deadlyFrames: 150,
 	/** Hitting a fighter: damage scales with speed, between these shares of the prop's weight in X. */
 	speedFactor: [0.6, 1.3] as const,
-	/** Light things stagger (frames); heavy ones knock down. */
-	stagger: 24,
+	/**
+	 * Light things stagger (frames): the longer the further off whoever threw it is by then, between these distances
+	 * (metres), so there's time to run in after it and carry on. Heavy ones knock down.
+	 */
+	stagger: [28, 52] as const,
+	from: [3, 10] as const,
 	/** It hits once it's this near their body (metres): touching. */
 	touch: 0.01,
 	/**
@@ -383,6 +408,7 @@ export const THROW = {
 	 * speed and a `hop` (m/s); something endlessly heavy would go on with `roll` of it. So a crate comes back, a
 	 * barrier stops dead, and a car rolls on after them, turning over at `spin` of what it was. They're sent off
 	 * ahead of it: at `off` times its speed, and `up` (m/s), by the same weight, and never more slowly than `least`.
+	 * (Up more than off: a car leaves them in the air long enough to be met on the way down.)
 	 */
 	stand: 800,
 	braced: 4,
@@ -390,14 +416,119 @@ export const THROW = {
 	roll: 0.7,
 	hop: 2.5,
 	spin: 0.4,
-	off: 1.3,
-	up: [5, 7] as const,
+	off: 1,
+	up: [5, 11] as const,
 	least: 6,
 	/**
 	 * A bystander is held by the neck, in one hand: the hand is this far ahead of the fighter and this
 	 * high (metres, for a fighter of standard size), and `at` is how far up a bystander their neck is.
 	 */
 	neck: { reach: 0.52, height: 1.7, at: 1.42 },
+} as const;
+
+/**
+ * Something thrown at them has the answers a strike has (see `Sim.meetMissile`). A guard pressed just as it gets there
+ * (in the parry's own window) catches anything no heavier than `mass`: it's in their hands, and going up over their
+ * head, ready to be swung or thrown back `take` frames on, the catch having pushed them back at `give` m/s. Anything
+ * heavier is turned aside: it goes off across the way it came, at `across` of its speed (`least` m/s at the least)
+ * with `on` of it left the old way, thrown up at `up`, and they're shoved back as fast as it still comes on. A
+ * strike that meets one of the light things on its way, or comes within `meet` metres of it, breaks it. And the light
+ * things are thrown high enough to go over someone who ducks, `clear` metres over their head at the lowest: all but a
+ * drum of fuel, which comes down at their feet and goes off there.
+ */
+export const CATCH = {
+	mass: 100,
+	take: 12,
+	give: 2.5,
+	freeze: 5,
+	/**
+	 * On its way over their head it's first brought into their hands, in this many ticks (see `caughtAt`): this share of
+	 * their own radius off the middle of them, and its lower half this high up (standard body, m).
+	 */
+	into: 4,
+	hug: 0.65,
+	high: 1.42,
+	across: 0.75,
+	least: 7.5,
+	on: 0.22,
+	up: 3,
+	/** Turned aside, frames both are held on the contact: from the lightest thing there is for that to a van. */
+	held: [6, 11] as const,
+	meet: 0.35,
+	clear: 0.06,
+} as const;
+
+/** Between what the lightest and the heaviest things take in the hands: a bin's, and a car's (see THROW). */
+function handled(kind: PropKind, [light, heavy]: readonly [number, number]): number {
+	const { bin, car } = PROP_SPECS;
+	const k = Math.log(PROP_SPECS[kind].mass / bin.mass) / Math.log(car.mass / bin.mass);
+	return light + (heavy - light) * Math.min(1, Math.max(0, k));
+}
+
+/** How long something takes to lift (frames): a crate goes up in half the time a car does. */
+export const liftFrames = (kind: PropKind): number => Math.round(handled(kind, THROW.lift));
+
+/** The frame of the throw it leaves their hands on. */
+export const releaseFrame = (kind: PropKind): number => Math.round(handled(kind, THROW.release));
+
+/** How fast they walk with it overhead, as a share of running. */
+export const carrySpeed = (kind: PropKind): number => handled(kind, THROW.carrySpeed);
+
+/** How heavy a kind of thing is, for what it looks and sounds like landing: 0 (a litter bin) to 1 (a van). */
+export function bulk(kind: PropKind): number {
+	const { bin, van } = PROP_SPECS;
+	const k = Math.log(PROP_SPECS[kind].mass / bin.mass) / Math.log(van.mass / bin.mass);
+	return Math.min(1, Math.max(0, k));
+}
+
+/**
+ * Loose things coming up against whatever's there (see `Sim.propsMeet`), by how much speed it costs them at once
+ * (m/s): from this much it's seen and heard, and at `hard` it's as hard as they come.
+ */
+export const LANDS = {
+	from: 2.5,
+	hard: 8,
+	/** The same thing isn't heard landing again for so many ticks (a car comes down on one corner, and then the next). */
+	rest: 9,
+	/** Thrown, it's worn by this much itself, by the hardest there is (units of X): in time it's broken. */
+	wear: 1,
+	/** ...and does this to any other thing it hits, if it's a car (units of X: see `against`). */
+	things: 2.8,
+} as const;
+
+/** What something of this kind does to another it's thrown into (units of X), by its weight: a car sets a petrol pump off, a crate doesn't snap a post. */
+export const against = (kind: PropKind): number => LANDS.things * (PROP_SPECS[kind].mass / PROP_SPECS.car.mass) ** 0.4;
+
+/** How big a thing it is, something of this kind landing `hard` (0 to 1): 0 (nothing much) to 1 (a van, from high up). */
+export const landsAs = (kind: PropKind, hard: number): number => (0.5 + 0.5 * hard) * (0.25 + 0.75 * bulk(kind));
+
+/**
+ * Kicking a loose light thing at the opponent where it lies (a Street Volley): Kick on the ground, with one by their
+ * feet that lies more or less the opponent's way, and the opponent too far off for the kick itself. Off the foot it's
+ * a thrown thing like any other. Frames are ticks.
+ */
+export const PUNT = {
+	/** What it's called. */
+	name: "Street Volley",
+	/** No heavier than this (kg): a crate, a bin, a drum of fuel, a bench. */
+	mass: 80,
+	/** How far past touching it can be (metres), and how far off the way to the opponent (the cosine of the angle). */
+	reach: 0.8,
+	toward: 0.4,
+	/** With the opponent nearer than this (metres, between the two of them), a kick is for them. */
+	clearOf: 2.3,
+	/** The foot meets it on this frame, it's held there for so many, and it's all over by the last. */
+	at: 8,
+	freeze: 3,
+	frames: 24,
+	/** They step up to it on the way, no faster than this (m/s), to this far from touching it (metres). */
+	step: 6,
+	near: 0.3,
+	/** It goes at this share of the speed it's thrown at (and faster off a run, as a strike hits harder), and hits for this share of what it does thrown. */
+	speed: 1.1,
+	force: 0.8,
+	/** Aimed at this height on them (a share of their own). */
+	high: 0.55,
 } as const;
 
 /**

@@ -280,8 +280,8 @@ export async function startGame(progress: (done: number, doing: string) => void)
 	menu.meet(keeper);
 	const progressHud = new ProgressHud(element("hud"), app, keeper, hud);
 	const keyStrip = new KeyStrip(element("hud"), app, keeper);
-	hud.knowsBurst = () => keeper.profile.tried.includes("Burst");
-	hud.onBurst = () => keeper.used("Burst");
+	hud.knows = (what) => keeper.profile.tried.includes(what);
+	hud.onLearned = (what) => keeper.used(what);
 	menu.onSound = (what) => sfx.ui(what);
 	menu.onQuality = () => {
 		const q = app.settings.quality;

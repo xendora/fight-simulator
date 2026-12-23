@@ -462,6 +462,8 @@ export class GameView {
 			} else if (e.type === "parry") {
 				// (A light one turned aside is part of the exchange. A heavy one stops it.)
 				this.push(0.1 + 0.5 * heft(e.strength));
+			} else if (e.type === "catch") {
+				this.push(0.12 + 0.25 * e.strength);
 			} else if (e.type === "clash") {
 				// Two heavy ones meeting are held, and let go of, as a heavy blow landing is.
 				const [a, b] = sim.fighters;
@@ -614,9 +616,11 @@ export class GameView {
 		const c = this.debrisColor;
 		const up = { x: 0, y: 0.4, z: 0 };
 		for (const e of events) {
-			if (e.type === "smash" && e.chunks > 0) {
-				const color = this.city ? this.city.colorAt(e.point, c) : c.setHex(muted(0x9a968f));
-				const stuff = this.city?.stuffAt(e.point) ?? "concrete";
+			if (e.type === "smash" && (e.chunks > 0 || e.cracked)) {
+				// (A post is concrete, whatever the walls round it are.)
+				const at = e.cracked && e.chunks === 0 ? null : this.city;
+				const color = at ? at.colorAt(e.point, c) : c.setHex(muted(0x9a968f));
+				const stuff = at?.stuffAt(e.point) ?? "concrete";
 				this.debris.burst(e.point, up, Math.min(46, 8 + e.chunks * 2), 3 + 6 * e.strength, 0.17, color, 0, stuff);
 				// (And finer stuff: grit and mortar.)
 				this.debris.burst(
@@ -1505,6 +1509,13 @@ export class GameView {
 		const v = this.scratch.set(p.x, p.y, p.z).project(this.camera);
 		if (!Number.isFinite(v.x) || !Number.isFinite(v.y)) return { x: 0.5, y: 0.5 };
 		return { x: Math.max(0, Math.min(1, (v.x + 1) / 2)), y: Math.max(0, Math.min(1, (1 - v.y) / 2)) };
+	}
+
+	/** The same, or null for one that's out of it (or behind the camera). */
+	inPicture(p: Readonly<{ x: number; y: number; z: number }>): { x: number; y: number } | null {
+		const v = this.scratch.set(p.x, p.y, p.z).project(this.camera);
+		if (!(Math.abs(v.x) < 1 && Math.abs(v.y) < 1 && v.z < 1)) return null;
+		return { x: (v.x + 1) / 2, y: (1 - v.y) / 2 };
 	}
 
 	/** Where a point in the world sits for the ear (see `heardAt`). */

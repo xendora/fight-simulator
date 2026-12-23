@@ -1,10 +1,11 @@
 import { afterEach, describe, expect, it } from "vitest";
 import { cityArena } from "../src/content/city";
 import { heroes } from "../src/content/fighters";
-import { CARRY, PROP_SPECS, type PropKind, THROW } from "../src/content/props";
+import { plainArena } from "../src/content/plain";
+import { CARRY, canLift, carrySpeed, PROP_SPECS, type PropKind, THROW } from "../src/content/props";
 import { LOOSE } from "../src/sim/destruction";
 import type { SimEvent } from "../src/sim/events";
-import { centreOffset } from "../src/sim/fighter";
+import { centreOffset, setAction } from "../src/sim/fighter";
 import { Button, type InputFrame, makeInput, NEUTRAL } from "../src/sim/input";
 import type { Props } from "../src/sim/props";
 import { Sim } from "../src/sim/sim";
@@ -55,7 +56,7 @@ describe("picking up and throwing", () => {
 	it("grab next to a crate, with the opponent away, lifts it overhead", async () => {
 		const sim = await city([CRATE[0] - 0.95, CRATE[1]], [CRATE[0] - 7, CRATE[1]]);
 		const [me] = sim.fighters;
-		const events = run(sim, THROW.lift + 10, press(Button.Grab));
+		const events = run(sim, THROW.lift[1] + 10, press(Button.Grab));
 		expect(of(events, "propLift")).toHaveLength(1);
 		expect(me.action.kind).toBe("carry");
 		expect(me.holding).toBeGreaterThanOrEqual(0);
@@ -63,11 +64,125 @@ describe("picking up and throwing", () => {
 		expect(props?.position(me.holding).y).toBeGreaterThan(2);
 	});
 
+	it("what's shown there to be picked up is what Grab picks up, and nothing's shown where it wouldn't", async () => {
+		const arena = plainArena();
+		arena.spawns = [
+			{ x: 0, y: 0, z: 0 },
+			{ x: 0, y: 0, z: 9 },
+		];
+		const [kestrel, basalt] = heroes();
+		for (const kind of Object.keys(PROP_SPECS) as PropKind[]) {
+			if (kind === "person") continue;
+			for (const who of [kestrel, basalt]) {
+				for (const off of [0.3, THROW.reach - 0.1, THROW.reach + 0.3]) {
+					arena.props = [{ kind, at: { x: 0, z: -(who.radius + PROP_SPECS[kind].half.z + off) }, yaw: 0 }];
+					const sim = await Sim.create({ arena, fighters: [who, kestrel] });
+					run(sim, 6);
+					const [me] = sim.fighters;
+					const shown = sim.liftable(me);
+					const events = run(sim, 3, press(Button.Grab));
+					expect(me.holding, `${who.name}, a ${kind} ${off.toFixed(1)} m off`).toBe(shown);
+					expect(of(events, "propLift")).toHaveLength(shown >= 0 ? 1 : 0);
+					// (What's planted in the street has to be snapped off first.)
+					const there = canLift(kind, who.power) && !PROP_SPECS[kind].anchored;
+					expect(shown >= 0, `${who.name}, a ${kind} ${off.toFixed(1)} m off`).toBe(off < THROW.reach && there);
+					// (Nor with it already in hand; and from further off only if that's what's asked.)
+					if (shown >= 0) expect(sim.liftable(me)).toBe(-1);
+					sim.dispose();
+				}
+			}
+		}
+	});
+
+	it("with the opponent right there Grab is for them, and nothing's shown", async () => {
+		const sim = await city([CRATE[0] - 0.95, CRATE[1]], [CRATE[0] - 2.3, CRATE[1]]);
+		expect(sim.liftable(sim.fighters[0])).toBe(-1);
+		expect(sim.liftable(sim.fighters[0], 6)).toBeGreaterThanOrEqual(0);
+	});
+
+	it("something light is up and away in about half the time a car takes, and slows them down less", async () => {
+		const away = async (kind: PropKind) => {
+			const arena = plainArena();
+			arena.props = [{ kind, at: { x: 0, z: -(0.8 + PROP_SPECS[kind].half.z) }, yaw: 0 }];
+			arena.spawns = [
+				{ x: 0, y: 0, z: 0 },
+				{ x: 0, y: 0, z: 9 },
+			];
+			const sim = await Sim.create({ arena });
+			sims.push(sim);
+			// (As soon as it'll come.)
+			const [me] = sim.fighters;
+			for (let t = 0; t < 90; t++) {
+				const events = run(sim, 1, () =>
+					makeInput(0, 0, t === 0 ? Button.Grab : me.action.kind === "carry" ? Button.Kick : 0),
+				);
+				if (of(events, "propThrow").length > 0) return t;
+			}
+			return Number.NaN;
+		};
+		const took = { bin: await away("bin"), crate: await away("crate"), car: await away("car") };
+		expect(took.bin).toBeLessThan(0.62 * took.car);
+		expect(took.crate).toBeLessThan(0.7 * took.car);
+		expect(took.car).toBeLessThanOrEqual(THROW.lift[1] + THROW.release[1] + 3);
+		expect(carrySpeed("crate")).toBeGreaterThan(carrySpeed("car") + 0.1);
+	});
+
+	it("one that lands opens a combo: in after it on a dash, the next blow lands while they're still reeling", async () => {
+		for (const far of [6, 9]) {
+			const arena = plainArena();
+			arena.props = [{ kind: "crate", at: { x: 0, z: -1.2 }, yaw: 0 }];
+			arena.spawns = [
+				{ x: 0, y: 0, z: 0 },
+				{ x: 0, y: 0, z: far },
+			];
+			const sim = await Sim.create({ arena });
+			sims.push(sim);
+			const me = sim.fighters[0];
+			let landed = -1;
+			const events: SimEvent[] = [];
+			for (let t = 0; t < 160; t++) {
+				const since = landed < 0 ? -1 : t - landed;
+				const lift = t === 0 ? Button.Grab : me.action.kind === "carry" ? Button.Kick : 0;
+				// (They're seen to be hit; and then, Dodge tapped at them and Punch.)
+				const dash = since >= 14 && since < 17 ? Button.Dodge : since === 20 ? Button.Punch : 0;
+				const now = run(sim, 1, () => makeInput(0, since >= 14 ? 1 : 0, landed < 0 ? lift : dash));
+				if (landed < 0 && of(now, "hit").some((h) => h.move === "thrownProp")) landed = t;
+				events.push(...now);
+			}
+			const hits = of(events, "hit").filter((h) => h.victim === 1);
+			expect(hits[0]?.move, `from ${far} m`).toBe("thrownProp");
+			expect(hits[1]?.combo, `from ${far} m`).toBe(2);
+			expect(hits[1]?.move).not.toBe("thrownProp");
+		}
+	});
+
+	it("a car leaves them up in the air for a good while", async () => {
+		const arena = plainArena();
+		arena.props = [{ kind: "car", at: { x: 0, z: -3 }, yaw: 0 }];
+		arena.spawns = [
+			{ x: 0, y: 0, z: 0 },
+			{ x: 0, y: 0, z: 8 },
+		];
+		const [kestrel, basalt] = heroes();
+		const sim = await Sim.create({ arena, fighters: [basalt, kestrel] });
+		sims.push(sim);
+		const them = sim.fighters[1];
+		let up = 0;
+		let top = 0;
+		run(sim, 200, (t) => {
+			if (!them.grounded) up++;
+			top = Math.max(top, them.pos.y);
+			return makeInput(0, 0, t === 0 ? Button.Grab : sim.fighters[0].action.kind === "carry" ? Button.Kick : 0);
+		});
+		expect(top).toBeGreaterThan(1);
+		expect(up).toBeGreaterThan(30);
+	});
+
 	it("throwing it hits the opponent: damage and a stagger", async () => {
 		const sim = await city([CRATE[0] - 0.95, CRATE[1]], [CRATE[0] - 7, CRATE[1]]);
 		const [, them] = sim.fighters;
 		const events = run(sim, 120, (t) =>
-			t === 0 ? makeInput(0, 0, Button.Grab) : t === THROW.lift + 6 ? makeInput(0, 0, Button.Punch) : NEUTRAL,
+			t === 0 ? makeInput(0, 0, Button.Grab) : t === THROW.lift[1] + 6 ? makeInput(0, 0, Button.Kick) : NEUTRAL,
 		);
 		expect(of(events, "propThrow")).toHaveLength(1);
 		const hits = of(events, "hit").filter((h) => h.move === "thrownProp");
@@ -82,13 +197,32 @@ describe("picking up and throwing", () => {
 		expect(of(events, "grabbed")).toHaveLength(1);
 	});
 
+	it("with them lying right there it's a pick-up all the same, unless it has them by the ankle", async () => {
+		/** Lying there with their feet this way: what a press of Grab does, and whether it was said it would. */
+		const beside = async (feet: number, x = 0, z = 0.95) => {
+			const [mx, mz] = [CRATE[0] - x, CRATE[1] - z];
+			const sim = await city([mx, mz], [mx - 1.8, mz]);
+			const [me, them] = sim.fighters;
+			them.facing = feet;
+			setAction(them, "knockdown", 90);
+			const shown = sim.liftable(me);
+			run(sim, 12, press(Button.Grab));
+			return [shown >= 0, me.holding >= 0 ? "picked up" : me.action.kind];
+		};
+		// (Their feet are the way they face: away from there, and at them. And at them, with the crate in the way of the swing.)
+		expect(await beside(-Math.PI / 2)).toEqual([true, "picked up"]);
+		expect(await beside(Math.PI / 2)).toEqual([false, "legSmash"]);
+		expect(await beside(Math.PI / 2, 0.95, 0)).toEqual([true, "picked up"]);
+	});
+
 	it("a thrown crate can be blocked", async () => {
 		const sim = await city([CRATE[0] - 0.95, CRATE[1]], [CRATE[0] - 7, CRATE[1]]);
 		const [, them] = sim.fighters;
 		const events = run(
 			sim,
 			120,
-			(t) => (t === 0 ? makeInput(0, 0, Button.Grab) : t === THROW.lift + 6 ? makeInput(0, 0, Button.Kick) : NEUTRAL),
+			(t) =>
+				t === 0 ? makeInput(0, 0, Button.Grab) : t === THROW.lift[1] + 6 ? makeInput(0, 0, Button.Kick) : NEUTRAL,
 			() => makeInput(0, 0, Button.Block),
 		);
 		expect(of(events, "block").some((b) => b.move === "thrownProp")).toBe(true);
@@ -103,7 +237,7 @@ describe("picking up and throwing", () => {
 		const events: SimEvent[] = [];
 		for (let t = 0; t < 120; t++) {
 			const p1 =
-				t === 0 ? makeInput(0, 0, Button.Grab) : t === THROW.lift + 6 ? makeInput(0, 0, Button.Punch) : NEUTRAL;
+				t === 0 ? makeInput(0, 0, Button.Grab) : t === THROW.lift[1] + 6 ? makeInput(0, 0, Button.Kick) : NEUTRAL;
 			// Dodge (sideways) a few frames after it leaves the hands.
 			const p2 = throwAt >= 0 && t === throwAt + 4 ? makeInput(0, 1, Button.Dodge) : NEUTRAL;
 			sim.step([p1, p2]);
@@ -118,7 +252,7 @@ describe("picking up and throwing", () => {
 	it("getting hit while carrying knocks the prop out of your hands", async () => {
 		const sim = await city([CRATE[0] - 0.95, CRATE[1]], [CRATE[0] - 3.4, CRATE[1]]);
 		const [me, them] = sim.fighters;
-		run(sim, THROW.lift + 4, press(Button.Grab));
+		run(sim, THROW.lift[1] + 4, press(Button.Grab));
 		expect(me.action.kind).toBe("carry");
 		const prop = me.holding;
 		// They rush in and hit.
@@ -131,7 +265,7 @@ describe("picking up and throwing", () => {
 	it("grab again sets it down", async () => {
 		const sim = await city([CRATE[0] - 0.95, CRATE[1]], [CRATE[0] - 7, CRATE[1]]);
 		const [me] = sim.fighters;
-		run(sim, THROW.lift + 4, press(Button.Grab));
+		run(sim, THROW.lift[1] + 4, press(Button.Grab));
 		const prop = me.holding;
 		run(sim, 60, press(Button.Grab, 2));
 		expect(me.holding).toBe(-1);
@@ -143,7 +277,7 @@ describe("picking up and throwing", () => {
 		// The first car is at (12.5, -5.5), 1.9 m wide.
 		for (const basalt of [false, true]) {
 			const sim = await city([10.6, -5.5], [3, -5.5], basalt);
-			const events = run(sim, THROW.lift + 4, press(Button.Grab));
+			const events = run(sim, THROW.lift[1] + 4, press(Button.Grab));
 			expect(of(events, "propLift")).toHaveLength(1);
 			expect(sim.props?.kind(sim.fighters[0].holding)).toBe("car");
 		}
@@ -151,7 +285,7 @@ describe("picking up and throwing", () => {
 		const weak = await city([10.6, 7.6], [3, 7.6]);
 		expect(of(run(weak, 30, press(Button.Grab)), "propLift")).toHaveLength(0);
 		const strong = await city([10.6, 7.6], [3, 7.6], true);
-		expect(of(run(strong, THROW.lift + 4, press(Button.Grab)), "propLift")).toHaveLength(1);
+		expect(of(run(strong, THROW.lift[1] + 4, press(Button.Grab)), "propLift")).toHaveLength(1);
 		expect(strong.props?.kind(strong.fighters[0].holding)).toBe("van");
 	});
 
@@ -161,7 +295,7 @@ describe("picking up and throwing", () => {
 		let flew = false;
 		run(sim, 150, (t) => {
 			if (them.action.kind === "launched") flew = true;
-			return t === 0 ? makeInput(0, 0, Button.Grab) : t === THROW.lift + 6 ? makeInput(0, 0, Button.Punch) : NEUTRAL;
+			return t === 0 ? makeInput(0, 0, Button.Grab) : t === THROW.lift[1] + 6 ? makeInput(0, 0, Button.Kick) : NEUTRAL;
 		});
 		expect(flew).toBe(true);
 		expect(them.hp).toBeLessThan(them.def.maxHp - 100);
@@ -194,7 +328,7 @@ describe("picking up and throwing", () => {
 			return least;
 		};
 		const script: Script = (t) =>
-			t === 0 ? makeInput(0, 0, Button.Grab) : t === THROW.lift + 6 ? makeInput(0, 0, Button.Punch) : NEUTRAL;
+			t === 0 ? makeInput(0, 0, Button.Grab) : t === THROW.lift[1] + 6 ? makeInput(0, 0, Button.Kick) : NEUTRAL;
 		return { sim, props, them, air, script };
 	}
 
@@ -276,14 +410,14 @@ describe("picking up and throwing", () => {
 	it("a prop thrown into a building smashes through the wall", async () => {
 		const sim = await city([CRATE[0] - 0.95, CRATE[1]], [CRATE[0] - 7, CRATE[1]]);
 		const [me, them] = sim.fighters;
-		run(sim, THROW.lift + 4, press(Button.Grab));
+		run(sim, THROW.lift[1] + 4, press(Button.Grab));
 		// Carry it round to face the kiosk (front wall at z = -18.5), with them on the far side of it.
 		me.pos.x = 0;
 		me.pos.z = -12.5;
 		them.pos.x = 0;
 		them.pos.z = -27;
 		run(sim, 20);
-		const events = run(sim, 90, press(Button.Punch));
+		const events = run(sim, 90, press(Button.Kick));
 		let loose = 0;
 		const d = sim.destruction;
 		if (d) for (let i = 0; i < d.count; i++) if (d.state(i) === LOOSE) loose++;
@@ -295,7 +429,7 @@ describe("picking up and throwing", () => {
 		const play = async () => {
 			const sim = await city([CRATE[0] - 0.95, CRATE[1]], [CRATE[0] - 7, CRATE[1]]);
 			run(sim, 200, (t) =>
-				t === 0 ? makeInput(0, 0, Button.Grab) : t === THROW.lift + 6 ? makeInput(0, 0, Button.Punch) : NEUTRAL,
+				t === 0 ? makeInput(0, 0, Button.Grab) : t === THROW.lift[1] + 6 ? makeInput(0, 0, Button.Kick) : NEUTRAL,
 			);
 			return sim.hash();
 		};
@@ -556,7 +690,7 @@ describe("what a fighter carries is solid to walls", () => {
 		const [me] = sim.fighters;
 		let crate = -1;
 		let furthest = 0;
-		const events = run(sim, THROW.lift + 20, (t) => {
+		const events = run(sim, THROW.lift[1] + 20, (t) => {
 			if (me.holding >= 0) crate = me.holding;
 			if (crate >= 0) furthest = Math.max(furthest, props.position(crate).z + reach(sim, crate).z);
 			return t === 0 ? makeInput(0, 0, Button.Grab) : NEUTRAL;

@@ -161,6 +161,8 @@ export const DUCK = {
 	strikeFrom: 8,
 	/** A strike this high (metres above the feet it's thrown from, standard body) goes over them. */
 	under: 1.25,
+	/** How tall they are, that low (standard body): what's thrown goes over or it doesn't, by its own shape. */
+	tall: 1.14,
 } as const;
 
 /**

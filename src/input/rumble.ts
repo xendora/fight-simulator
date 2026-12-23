@@ -14,7 +14,11 @@ function feltOf(e: SimEvent, me: 0 | 1): [Felt, number] | null {
 		case "block":
 			return [e.victim === me ? "guarded" : "stopped", e.strength];
 		case "parry":
+			// (Something they threw, turned aside over there, is nothing in their hands.)
+			if (e.move === "thrownProp" && e.victim !== me) return null;
 			return [e.victim === me ? "parried" : "turned", e.strength];
+		case "catch":
+			return e.who === me ? ["parried", 0.4 + 0.5 * e.strength] : null;
 		case "land":
 			return e.who === me ? ["landed", e.strength] : null;
 		case "stompImpact":

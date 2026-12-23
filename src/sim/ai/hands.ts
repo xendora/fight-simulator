@@ -1,15 +1,18 @@
-import { AI_RANGE } from "../../content/ai";
+import { AI_RANGE, LET_FLY } from "../../content/ai";
+import { units } from "../../content/damage";
 import { bodyScale, type Moveset } from "../../content/fighters";
-import { DASH, DUCK, MOBILITY, SPRINGBOARD, SPRINT } from "../../content/flow";
+import { DASH, DUCK, FLOW, MOBILITY, SPRINGBOARD, SPRINT } from "../../content/flow";
 import { DRIVE, GRAB, LEG_SMASH, PLUMMET } from "../../content/grabs";
 import { type ComboPath, comboPaths, hasMove, MOVES, type MoveDef, type MoveId, STARTERS } from "../../content/moves";
-import { canLift, PROP_SPECS, THROW } from "../../content/props";
+import { canLift, PROP_SPECS, PUNT, THROW } from "../../content/props";
+import { swingOf, swingReach } from "../../content/swings";
 import { canDash, lyingOpen, MAX_AIR_MOVES } from "../combat";
 import type { Crowd } from "../crowd";
 import { type FighterState, runUp } from "../fighter";
 import { Button, type InputFrame, makeInput, NEUTRAL } from "../input";
 import type { Props } from "../props";
 import type { Rng } from "../rng";
+import { DT } from "../time";
 import type { Vec3 } from "../vec";
 
 /** What an AI can find out about the place: how far the nearest solid thing is along a line. */
@@ -19,6 +22,8 @@ export interface Surroundings {
 	solidAlong(from: Readonly<Vec3>, dirX: number, dirZ: number, max: number): number;
 	/** The same, counting only building walls that can still be smashed through. */
 	buildingAlong?(from: Readonly<Vec3>, dirX: number, dirZ: number, max: number): number;
+	/** And the first thing worth throwing someone into, if nothing's in the way of it (see THROW_ONTO). */
+	ontoAlong?(from: Readonly<Vec3>, dirX: number, dirZ: number, max: number): number;
 	/** The fight's rules, as far as they change what a fighter can pay for. */
 	readonly rules?: { readonly freeSuper?: boolean };
 	/** The people about, and any shades to be called up (see `Crowd.summon`). */
@@ -122,6 +127,11 @@ export function stringsFor(set: Moveset | undefined): StringPools {
 	return pools;
 }
 
+/** Are they lying there, or only just getting up? */
+function lying(them: Readonly<FighterState>): boolean {
+	return them.action.kind === "knockdown" || them.action.kind === "getup";
+}
+
 /** Find a string by its inputs among those this set of moves can play. */
 export function stringNamed(set: Moveset | undefined, inputs: string): ComboPath | undefined {
 	return comboPaths(set).find((p) => p.inputs === inputs && p.moves.every((id) => hasMove(set, id)));
@@ -146,6 +156,17 @@ export const RUN_NEAR = 4.5;
 const CARRY_GIVE_UP = 600;
 /** With them this near (metres), it throws what it's carrying at once, and doesn't wait for the right range. */
 const CARRY_CLOSE = 3.4;
+/** Going in to hit them with what it's carrying: for so long (ticks), and then it's thrown at them instead. */
+const SWING_AFTER = 150;
+/** A car with less than this left (units of X) is as good as a bomb: a swing or a throw could set it burning. */
+const TOUCHY = 2.5;
+/** It starts the swing from as near as this much of the furthest it could step in from. */
+const SWING_FROM = 0.6;
+/** Against someone on their way in, only what's round as soon as this (frames) is swung. */
+const SWING_IN_TIME = 14;
+/** Going round something to kick it at them: only for this short a walk (metres), and given up after so long (ticks, and for each metre of it). */
+export const KICK_WALK = 4;
+const KICK_AFTER = [40, 18] as const;
 /**
  * How far off (metres, from the one holding) something solid can be for a Wall Drive to run the one held into it:
  * the run, and the one held ahead of them at arm's length.
@@ -303,6 +324,18 @@ export class Hands {
 	private droppedOf = -1;
 	/** Ticks it has been carrying what it holds without throwing it. */
 	private carried = 0;
+	/** How often it goes in to hit them with what it's picked up, if that can be swung; the rest of the time it's thrown. */
+	swings = 0.5;
+	/** They were coming at it, as it last saw them (the AI's say): a swing with a long wind-up would never get round. */
+	rushed = false;
+	/** They were last seen in the middle of something they can't get out of: the moment to let fly at them. (Said by whoever has the hands, as `rushed` is.) */
+	busyThem = false;
+	/** They were last seen getting out of the way of something: no use swinging at them till they're done. (As `rushed` is.) */
+	slipping = false;
+	private meansToSwing = false;
+	/** Something light lying loose that it's going to kick at them (-1: nothing), and ticks spent getting round to it. */
+	private kicking = -1;
+	private kickFor = 0;
 	/** A prop it set out for and couldn't get to (-1: none): not worth setting out for again. */
 	private outOfReach = -1;
 	/** Walking to a prop, or toward them with one overhead: where it was when it last looked, and ticks since. */
@@ -340,7 +373,12 @@ export class Hands {
 	/** Busy with a plan (a string, a charge, a stomp, something in the air, or fetching something). */
 	get busy(): boolean {
 		return (
-			this.queue.length > 0 || this.rest > 0 || this.charge !== null || this.stompPlan !== null || this.sky !== null
+			this.queue.length > 0 ||
+			this.rest > 0 ||
+			this.charge !== null ||
+			this.stompPlan !== null ||
+			this.sky !== null ||
+			this.kicking >= 0
 		);
 	}
 
@@ -356,6 +394,7 @@ export class Hands {
 		this.stompPlan = null;
 		this.sky = null;
 		this.fetching = -1;
+		this.kicking = -1;
 		this.pressedDuring = null;
 		this.walkedFrom.ticks = 0;
 		this.detour = 0;
@@ -529,6 +568,8 @@ export class Hands {
 	play(self: Readonly<FighterState>, other: Readonly<FighterState>, props?: Readonly<Props>): InputFrame | null {
 		const carried = this.carrying(self, other, props);
 		if (carried) return carried;
+		const kicked = this.kickStep(self, other, props);
+		if (kicked) return kicked;
 		if (this.charge) return this.charging(self, other);
 		if (this.stompPlan) return this.stompStep(self, other);
 		if (this.sky) return this.skyStep(self, other);
@@ -556,8 +597,8 @@ export class Hands {
 		return a.frame === this.breakAt ? makeInput(0, 0, Button.Grab) : NEUTRAL;
 	}
 
-	/** The nearest prop it could lift within `within` metres (-1: none). */
-	nearestLiftable(self: Readonly<FighterState>, props: Readonly<Props>, within: number): number {
+	/** The nearest prop it could lift within `within` metres (-1: none). `toSwing`: and one to hit them with, not to throw. */
+	nearestLiftable(self: Readonly<FighterState>, props: Readonly<Props>, within: number, toSwing = false): number {
 		let best = -1;
 		let bestD = within;
 		for (let i = 0; i < props.count; i++) {
@@ -565,6 +606,7 @@ export class Hands {
 			// Something that blows up is worth going further for.
 			// (And a bystander, who'll run, less far.)
 			const kind = props.kind(i);
+			if (toSwing && (!swingOf(kind) || PROP_SPECS[kind].bursts)) continue;
 			const d = props.distanceTo(i, self.pos) * (PROP_SPECS[kind].explodes ? 0.6 : kind === "person" ? 1.5 : 1);
 			if (d < bestD) {
 				best = i;
@@ -575,8 +617,105 @@ export class Hands {
 	}
 
 	/**
+	 * Something light lying loose, a step or two from where a kick would send it at them (see PUNT; -1: nothing).
+	 * `them` is where they are, or were when last seen.
+	 */
+	nearestKickable(
+		self: Readonly<FighterState>,
+		them: Readonly<Vec3>,
+		props: Readonly<Props>,
+		within = KICK_WALK,
+	): number {
+		if (Math.hypot(them.x - self.pos.x, them.z - self.pos.z) < PUNT.clearOf + 1.2) return -1;
+		let best = -1;
+		let bestD = within;
+		for (let i = 0; i < props.count; i++) {
+			if (i === this.outOfReach || !props.kickable(i)) continue;
+			// (Not one that would blow up in its own face.)
+			const p = props.position(i);
+			const blast = PROP_SPECS[props.kind(i)].explodes?.radius ?? 0;
+			if (Math.hypot(them.x - p.x, them.z - p.z) < Math.max(PUNT.clearOf, blast + 1.5)) continue;
+			const at = this.kickFrom(self, them, props, i);
+			const d = Math.hypot(at.x - self.pos.x, at.z - self.pos.z);
+			if (d < bestD) {
+				best = i;
+				bestD = d;
+			}
+		}
+		return best;
+	}
+
+	/** Go round that and kick it at them. */
+	kickAt(prop: number): void {
+		this.cancel();
+		this.kicking = prop;
+		this.kickFor = 0;
+	}
+
+	/** Where to stand to kick that at them: on the far side of it. */
+	private kickFrom(
+		self: Readonly<FighterState>,
+		them: Readonly<Vec3>,
+		props: Readonly<Props>,
+		i: number,
+	): { x: number; z: number } {
+		const p = props.position(i);
+		const dx = them.x - p.x;
+		const dz = them.z - p.z;
+		const d = Math.hypot(dx, dz) || 1;
+		const out = Math.max(props.half(i).x, props.half(i).z) + self.def.radius + PUNT.reach * 0.5;
+		return { x: p.x - (dx / d) * out, z: p.z - (dz / d) * out };
+	}
+
+	/** Kicking something at them: round to behind it, and through it. Null when not busy with that. */
+	private kickStep(
+		self: Readonly<FighterState>,
+		other: Readonly<FighterState>,
+		props?: Readonly<Props>,
+	): InputFrame | null {
+		const i = this.kicking;
+		if (i < 0) return null;
+		const k = self.action.kind;
+		const dx = other.pos.x - self.pos.x;
+		const dz = other.pos.z - self.pos.z;
+		const dist = Math.hypot(dx, dz) || 1;
+		if (!props || k !== "free" || !self.grounded || !props.kickable(i) || dist < PUNT.clearOf) {
+			this.kicking = -1;
+			return null;
+		}
+		const p = props.position(i);
+		const px = p.x - self.pos.x;
+		const pz = p.z - self.pos.z;
+		const near = props.distanceTo(i, { x: self.pos.x, y: self.pos.y + 0.3, z: self.pos.z });
+		// (Behind it, near enough, and it's in line with them: a little more so than the kick asks.)
+		const line = (px * dx + pz * dz) / ((Math.hypot(px, pz) || 1) * dist);
+		if (near < self.def.radius + PUNT.reach * 0.8 && line > Math.min(0.92, PUNT.toward + 0.35)) {
+			this.kicking = -1;
+			return makeInput(0, 0, Button.Kick);
+		}
+		const at = this.kickFrom(self, other.pos, props, i);
+		let wx = at.x - self.pos.x;
+		let wz = at.z - self.pos.z;
+		if (this.kickFor === 0) this.kickFor = KICK_AFTER[0] + Math.round(KICK_AFTER[1] * Math.hypot(wx, wz));
+		if (--this.kickFor <= 0 || this.gotNowhere(self)) {
+			this.outOfReach = i;
+			this.kicking = -1;
+			return null;
+		}
+		// (On their side of it: round it, not into it.)
+		if (line < 0 && near < self.def.radius + 0.5) {
+			const side = px * dz - pz * dx > 0 ? 1 : -1;
+			wx += -pz * side * 1.5;
+			wz += px * side * 1.5;
+		}
+		const w = Math.hypot(wx, wz) || 1;
+		return makeInput(wx / w, wz / w, 0);
+	}
+
+	/**
 	 * Throwing things: walk to the prop being fetched and lift it; with one
-	 * overhead, get to a good range and let fly. Null when not busy with that.
+	 * overhead, go in and hit them with it, or get to a good range and let fly.
+	 * Null when not busy with that.
 	 */
 	private carrying(
 		self: Readonly<FighterState>,
@@ -588,8 +727,9 @@ export class Hands {
 		const dx = other.pos.x - self.pos.x;
 		const dz = other.pos.z - self.pos.z;
 		const dist = Math.hypot(dx, dz) || 1;
-		if (k === "lift" || k === "throwProp") {
+		if (k === "lift" || k === "throwProp" || k === "swing" || k === "punt") {
 			if (k === "lift") this.lifted = true;
+			this.carried = 0;
 			return NEUTRAL;
 		}
 		if (k === "carry") {
@@ -600,15 +740,40 @@ export class Hands {
 			// Carried long enough without getting into range (they're somewhere it can't get to): let fly anyway.
 			// (Every other tick, so that each is a fresh press.)
 			const press = (button: number) => makeInput(0, 0, this.carried % 2 === 0 ? button : 0);
-			if (++this.carried > CARRY_GIVE_UP) return press(Button.Punch);
-			// Get into range, then let fly (from outside the blast, if it's going to blow up).
-			const blast = self.holding >= 0 ? PROP_SPECS[props.kind(self.holding)].explodes?.radius : undefined;
+			const kind = self.holding >= 0 ? props.kind(self.holding) : null;
+			const swing = kind && swingOf(kind);
+			if (this.carried === 0) this.meansToSwing = !!swing && this.rng.chance(this.swings);
+			// (Showing off, with a swing still to be seen: nothing else will do.)
+			const only = this.meansToSwing && this.swings >= 1;
+			if (++this.carried > CARRY_GIVE_UP) return press(Button.Kick);
+			// Get into range, then let fly: from outside the blast, if it's going to blow up. (A drum of fuel does, on
+			// whatever it meets; a car or a van only once there's hardly anything left of it.)
+			const spec = kind ? PROP_SPECS[kind] : null;
+			const touchy = spec?.explodes && (spec.bursts || props.health(self.holding) < units(TOUCHY));
+			const blast = touchy ? spec.explodes?.radius : undefined;
+			// They're where it would reach them, or near enough to step in: round (or down) it comes. Not at someone
+			// lying there, though: when they're up.
+			const down = lying(other);
+			if (kind && swing && Math.abs(other.pos.y - self.pos.y) < 0.8) {
+				const steps = FLOW.stepInSpeed * swing.startup * DT * SWING_FROM;
+				const reach = swingReach(kind, bodyScale(self.def), other.def.radius) + steps;
+				// (With them on their way in, something heavy leaves its hands sooner than it comes down. And what's touchy is
+				// only ever thrown.)
+				if (dist < reach && !touchy) {
+					if (this.slipping && dist > reach - steps) return NEUTRAL;
+					const swung = this.meansToSwing && (only || !this.rushed || swing.startup <= SWING_IN_TIME);
+					return down ? NEUTRAL : press(swung ? Button.Punch : Button.Kick);
+				}
+			}
 			// They've come right up to it, and if it backed off they'd only keep up: at them with it from here, or
 			// if that would blow up in both their faces, down with it and fight.
-			if (blast === undefined && dist < CARRY_CLOSE) return press(Button.Punch);
-			if (blast !== undefined && dist < THROW.clearOf + 0.4) return press(Button.Grab);
+			if (blast === undefined && dist < CARRY_CLOSE && !down && !only) return press(Button.Kick);
+			if (blast !== undefined && dist < THROW.clearOf + 0.4 && !down) return press(Button.Grab);
 			if (blast !== undefined && dist < blast + 1.5) return makeInput(-dx / dist, -dz / dist, 0);
-			if (dist > 15) {
+			// (No further off than it gets to before they've had all day to see it coming: see LET_FLY.)
+			const flies = spec ? spec.throwSpeed * (this.busyThem ? LET_FLY.caught : LET_FLY.within) : 0;
+			const far = flies + (this.rushed ? LET_FLY.rushed : 0);
+			if (dist > far || (this.meansToSwing && (only || this.carried < SWING_AFTER))) {
 				// Something in the way: sidestep round it a while, then make for them again.
 				if (this.detour > 0) {
 					this.detour--;
@@ -620,7 +785,10 @@ export class Hands {
 				}
 				return makeInput(dx / dist, dz / dist, 0);
 			}
-			return this.rng.chance(this.throwChance) ? makeInput(0, 0, Button.Punch) : NEUTRAL;
+			// (Nor is anything thrown at someone lying there, but what goes off beside them.)
+			if (down && !spec?.bursts) return NEUTRAL;
+			const now = this.rushed ? 1 : this.throwChance * (this.busyThem ? LET_FLY.busy : 1);
+			return this.rng.chance(now) ? makeInput(0, 0, Button.Kick) : NEUTRAL;
 		}
 		this.carried = 0;
 		const i = this.fetching;
@@ -638,7 +806,7 @@ export class Hands {
 				return null;
 			}
 		}
-		if (k !== "free" || !props.loose(i) || dist < THROW.clearOf) {
+		if (k !== "free" || !props.loose(i) || (dist < THROW.clearOf && other.action.kind !== "knockdown")) {
 			this.fetching = -1;
 			return null;
 		}

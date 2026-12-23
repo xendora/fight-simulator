@@ -17,6 +17,7 @@ import {
 	stringNamed,
 	stringsFor,
 } from "./hands";
+import { incoming } from "./incoming";
 import { PlaceholderBot } from "./placeholderBot";
 
 export type DummyMode =
@@ -161,6 +162,7 @@ export class TrainingDummy {
 	/** The player's strike it last decided about, what it does about it, and ticks of holding Block left. */
 	private answered: FighterState["action"] | null = null;
 	private answer: "parry" | "duck" | "none" = "none";
+	private thrownAt = -1;
 	private holdBlock = 0;
 	/** The launcher of its own it last decided whether to jump after, and how many times it has. */
 	private chased: FighterState["action"] | null = null;
@@ -189,7 +191,7 @@ export class TrainingDummy {
 			case "block":
 				return makeInput(0, 0, Button.Block);
 			case "parry":
-				return this.parry(self, other);
+				return this.parry(self, other, props);
 			case "attack":
 				return this.attack(self, other, props);
 			case "wander":
@@ -283,10 +285,10 @@ export class TrainingDummy {
 		return d > near + 0.4 ? makeInput(dx / d, dz / d, 0) : null;
 	}
 
-	private parry(self: Readonly<FighterState>, other: Readonly<FighterState>): InputFrame {
+	private parry(self: Readonly<FighterState>, other: Readonly<FighterState>, props?: Readonly<Props>): InputFrame {
 		const breakOut = this.hands.escape(self, 0.8);
 		if (breakOut) return breakOut;
-		const playing = this.hands.play(self, other);
+		const playing = this.hands.play(self, other, props);
 		if (playing) return playing;
 		if (self.action.kind === "guard" && self.action.connected) {
 			// Parried: the attacker is stunned, so punish with a full string.
@@ -296,6 +298,12 @@ export class TrainingDummy {
 		}
 		if (this.blockTicks > 0) {
 			this.blockTicks--;
+			return makeInput(0, 0, Button.Block);
+		}
+		// (Something thrown at it, too: it's caught, and comes back.)
+		const thrown = props ? incoming(self, props) : null;
+		if (thrown && thrown.lands <= 4) {
+			this.blockTicks = 12;
 			return makeInput(0, 0, Button.Block);
 		}
 		const a = other.action;
@@ -321,7 +329,7 @@ export class TrainingDummy {
 		this.countFinish(self);
 		const breakOut = this.hands.escape(self, 0.35);
 		if (breakOut) return breakOut;
-		const back = this.breakOut(self) ?? this.getBack(self, other) ?? this.answerStrike(self, other);
+		const back = this.breakOut(self) ?? this.getBack(self, other) ?? this.answerStrike(self, other, props);
 		if (back) return back;
 		const strings = stringsFor(self.def.moveset);
 		// On top of them after its pounce (or a Wall Drive's tackle): elbows down on them.
@@ -348,6 +356,13 @@ export class TrainingDummy {
 		const off = this.offTheGround(self, other, dist, strings);
 		if (off) return off;
 		if (props && this.cooldown === 0 && dist > THROW.clearOf + 2 && this.rng.chance(0.012)) {
+			// (Something light that lies their way is kicked at them as often as it's picked up.)
+			const light = this.hands.nearestKickable(self, other.pos, props);
+			if (light >= 0 && this.rng.chance(0.5)) {
+				this.hands.kickAt(light);
+				this.cooldown = this.rng.int(80, 160);
+				return this.hands.play(self, other, props) ?? NEUTRAL;
+			}
 			const prop = this.hands.nearestLiftable(self, props, 7);
 			if (prop >= 0) {
 				this.hands.fetching = prop;
@@ -474,13 +489,28 @@ export class TrainingDummy {
 	}
 
 	/** One of their strikes on its way in, close: now and then it's parried, or ducked. */
-	private answerStrike(self: Readonly<FighterState>, other: Readonly<FighterState>): InputFrame | null {
+	private answerStrike(
+		self: Readonly<FighterState>,
+		other: Readonly<FighterState>,
+		props?: Readonly<Props>,
+	): InputFrame | null {
 		if (this.holdBlock > 0) {
 			this.holdBlock--;
 			return makeInput(0, 0, Button.Block);
 		}
 		const a = other.action;
-		if (self.action.kind !== "free" || !self.grounded || a.kind !== "attack" || a.connected || a.charging) return null;
+		if (self.action.kind !== "free" || !self.grounded) return null;
+		// Something thrown at it: now and then it's caught, or turned aside, or gone under.
+		const thrown = props ? incoming(self, props) : null;
+		if (thrown && thrown.thrown !== this.thrownAt && thrown.lands <= 4) {
+			this.thrownAt = thrown.thrown;
+			const r = this.rng.next();
+			if (r < 0.4) this.holdBlock = 12;
+			else if (r > 0.6 || !thrown.high) return null;
+			this.hands.cancel();
+			return makeInput(0, 0, r < 0.4 ? Button.Block : Button.Dodge);
+		}
+		if (a.kind !== "attack" || a.connected || a.charging) return null;
 		if (a !== this.answered) {
 			this.answered = a;
 			const r = this.rng.next();

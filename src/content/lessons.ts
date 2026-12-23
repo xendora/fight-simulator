@@ -11,6 +11,7 @@ export type LessonCheck =
 	| "dodge"
 	| "jump"
 	| "throw"
+	| "thing"
 	| "tear"
 	| "clap"
 	| "breakOut"
@@ -44,8 +45,8 @@ export interface Lesson {
 /**
  * The guided first fight, in order: moving, the two strikes and a string, then
  * keeping the dummy's punches off (it throws one every two seconds: `jab`),
- * getting about, the grab and a throw, the big moves, and what the super meter
- * is for, the super hurl last. A new player who finishes it has landed a parry,
+ * getting about, the grab and a throw, what's lying in the street, the big moves,
+ * and what the super meter is for, the super hurl last. A new player who finishes it has landed a parry,
  * a throw and a super hurl. (Movement is metres walked.)
  */
 export const LESSONS: readonly Lesson[] = [
@@ -103,6 +104,13 @@ export const LESSONS: readonly Lesson[] = [
 		title: "Grab and throw",
 		say: "Up close, {Grab} grabs. A grab gets through a block. Then {Punch} throws them over your back. Throw the dummy.",
 		check: "throw",
+		need: 1,
+		dummy: "stand",
+	},
+	{
+		title: "Pick up and throw",
+		say: "Crates, bins, benches, cars: walk up to one away from the dummy, and {Grab} picks it up. {Kick} throws it, and {Punch} swings it. Hit the dummy with something.",
+		check: "thing",
 		need: 1,
 		dummy: "stand",
 	},
