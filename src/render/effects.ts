@@ -1,5 +1,18 @@
-import { abs, instancedDynamicBufferAttribute, mix, step, texture } from "three/tsl";
+import {
+	abs,
+	float,
+	instancedDynamicBufferAttribute,
+	mix,
+	smoothstep,
+	step,
+	texture,
+	uv,
+	vec2,
+	vec3,
+	vec4,
+} from "three/tsl";
 import * as THREE from "three/webgpu";
+import { BLAST_LOOK } from "../content/blast";
 import type { Made } from "../content/city";
 import { DAMAGE } from "../content/damage";
 import { CLOUDS, type Cloud, type CloudKind, DUST } from "../content/dust";
@@ -9,12 +22,15 @@ import type { SimEvent } from "../sim/events";
 import type { Sim } from "../sim/sim";
 import type { Vec3 } from "../sim/vec";
 import { DamageNumbers, type ScreenBox } from "./damageNumbers";
-import { dustMaterial } from "./dust";
+import { dustMaterial, leftBefore, SMOKES } from "./dust";
 import { markSize } from "./fightCamera";
+import { noiseTexture } from "./fireView";
+import { OVER_FIGHTERS } from "./heroRig";
 import { heft, showWeight } from "./impact";
 import { look } from "./look";
+import { RAIN } from "./rain";
 import { feltFrom, Shake } from "./shake";
-import { WEATHER } from "./weather";
+import { type Alight, WEATHER } from "./weather";
 
 interface Burst {
 	root: THREE.Group;
@@ -164,6 +180,8 @@ interface Mote {
 	bounce: boolean;
 	/** Drawn as a ragged flame rather than a round glow (glowing motes only). */
 	flame: boolean;
+	/** Part of a fireball (see `fireball`): it boils and cools as it goes, from white-hot to soot. Its colour isn't its own. */
+	ball: boolean;
 	/** The lowest it goes: the ground, or the floor it rose from. */
 	floor: number;
 	/** Of dust: how high the ground is under it, how much of the sun gets to it (now, and where it's got to), and how far off it is. */
@@ -173,6 +191,8 @@ interface Mote {
 	far: number;
 	/** Part of the cloud off a building (see `CLOUDS`). */
 	cloud: boolean;
+	/** A fire's smoke (see `dustMaterial`): `r` is how pale it is, `g` which of all the ways it can billow is its own. */
+	smoke: boolean;
 }
 
 function blank(): Mote {
@@ -201,12 +221,14 @@ function blank(): Mote {
 		near: 0,
 		bounce: false,
 		flame: false,
+		ball: false,
 		floor: 0,
 		low: 0,
 		sun: 1,
 		sunny: 1,
 		far: 0,
 		cloud: false,
+		smoke: false,
 	};
 }
 
@@ -219,6 +241,8 @@ const WALL_DUST = 0xa39c90;
 const ROLL = { from: 0.6, most: 0.045, swing: 11, settle: 5.5 };
 /** The smoke of a fire: near black. */
 const SMOKE = 0x3a3531;
+/** Water in the air, white with it, and steam. */
+const WATER = 0xc4ccd2;
 const UP_A_LITTLE: Vec3 = { x: 0, y: 0.5, z: 0 };
 
 /** What dust is lit by besides the sky and the sun, and whether the sun gets to it. */
@@ -346,6 +370,48 @@ class PerMote {
 
 /** Fainter than this, a puff isn't worth drawing. */
 const UNSEEN = 0.004;
+/** What part of a fireball has added to how thick it's written, for the shader to know it by. */
+const BALL = 4;
+
+/**
+ * A ball of burning fuel on a card, `hot` (1, just gone up, to 0, burnt out), boiling in a way of its own (`seed`):
+ * ragged, white-hot at its heart, orange about that, and black soot where it has cooled, more and more of it. Its
+ * light, and how much of what's behind it that hides (w).
+ */
+function fireball(hot: THREE.Node<"float">, seed: THREE.Node<"float">, thick: THREE.Node<"float">): THREE.Node<"vec4"> {
+	const noise = noiseTexture();
+	const out = uv().sub(0.5).length().mul(2);
+	// (The noise runs through it as it goes, the finer of it faster.)
+	const broad = texture(
+		noise,
+		uv()
+			.mul(0.5)
+			.add(vec2(seed, seed.mul(3.7).add(hot.mul(0.3)))),
+	).r;
+	const fine = texture(
+		noise,
+		uv()
+			.mul(1.1)
+			.add(vec2(seed.mul(5.3).add(hot.mul(0.15)), hot.mul(0.55))),
+	).g;
+	const rough = broad.mul(0.6).add(fine.mul(0.4)).sub(0.5);
+	const body = out.oneMinus().mul(1.5).add(rough.mul(3.2)).add(0.12);
+	const much = smoothstep(0, 0.4, body).mul(smoothstep(1, 0.82, out));
+	const heat = body.mul(0.75).add(hot.mul(1.5)).sub(1.05);
+	const { soot, red, orange, white } = BLAST_LOOK.fire.colours;
+	const ember = mix(vec3(...soot), vec3(...red), smoothstep(-0.25, 0.15, heat));
+	const flame = mix(ember, vec3(...orange), smoothstep(0.1, 0.5, heat));
+	const lit = mix(flame, vec3(...white), smoothstep(0.55, 1.25, heat));
+	// (Neither of the two is lost in it, any more than in dust.)
+	const { to, from, out: clear } = BLAST_LOOK.fire.clear;
+	return vec4(
+		lit,
+		much
+			.mul(thick)
+			.mul(BLAST_LOOK.fire.covers)
+			.mul(leftBefore(float(to), float(from), float(clear))),
+	);
+}
 const further = (a: Mote, b: Mote) => b.far - a.far;
 const lamplight = new THREE.Color();
 
@@ -378,15 +444,21 @@ class Motes {
 				transparent: true,
 				depthWrite: false,
 				side: THREE.DoubleSide,
-				blending: THREE.AdditiveBlending,
+				...OVER_FIGHTERS,
+				// (Its light is added to what's there, whatever it hides of it.)
+				blendSrc: THREE.OneFactor,
 				// (Light added in the haze would light the haze: sparks keep their own colour.)
 				fog: false,
 			});
-			// A round glow, or (opacity written negative) a ragged lick of flame: the puff's cloud, lit by its shading.
+			// A round glow, or (opacity written negative) a ragged lick of flame: the puff's cloud, lit by its shading. Only
+			// light, both of them; but part of a fireball (written lower yet, by `BALL`) hides what's behind it, too.
 			const puff = texture(puffTexture());
 			const flame = step(tint.w, 0);
-			material.colorNode = tint.xyz;
-			material.opacityNode = abs(tint.w).mul(mix(texture(glowTexture()).r, puff.a.mul(puff.r), flame));
+			const ball = step(tint.w, -BALL / 2);
+			const much = abs(tint.w).mul(mix(texture(glowTexture()).r, puff.a.mul(puff.r), flame));
+			const fire = fireball(tint.x, tint.y, abs(tint.w).sub(BALL));
+			material.colorNode = mix(tint.xyz.mul(much), fire.xyz.mul(fire.w), ball);
+			material.opacityNode = fire.w.mul(ball);
 		}
 		this.mesh = new THREE.InstancedMesh(geo, material, max);
 		this.mesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
@@ -413,10 +485,15 @@ class Motes {
 		return m;
 	}
 
-	/** How many of them are part of a building's cloud. */
+	/** How many of them are part of a building's cloud, and how many are a fire's smoke. */
 	get clouds(): number {
 		let n = 0;
-		for (const m of this.live) if (m.cloud) n++;
+		for (const m of this.live) if (m.cloud && !m.smoke) n++;
+		return n;
+	}
+	get smokes(): number {
+		let n = 0;
+		for (const m of this.live) if (m.smoke) n++;
 		return n;
 	}
 
@@ -577,6 +654,18 @@ class Motes {
 			tint[c + 1] = m.g;
 			tint[c + 2] = m.b;
 			tint[c + 3] = m.flame || m.cloud ? -m.a * fade : m.a * fade;
+			if (m.ball) {
+				// (How hot it still is, and which of all the ways it can boil: its own. And less of one right up against
+				// the camera, as with dust: it would be all there is to see.)
+				const [a, b] = DUST.soft.camera;
+				const clear = Math.min(1, Math.max(0, (m.far / size - a) / (b - a)));
+				tint[c] = 1 - t;
+				tint[c + 1] = m.g;
+				tint[c + 3] = -m.a * clear * Math.min(1, t / 0.06, (1 - t) / 0.35) - BALL;
+			} else if (m.smoke) {
+				tint[c + 2] = t;
+				tint[c + 3] = -m.a * fade - SMOKES;
+			}
 			if (lit) {
 				lamplight.setRGB(0, 0, 0);
 				light?.near(px, py, pz, lamplight);
@@ -643,6 +732,7 @@ class Grit {
 		this.glows.update(dt, e);
 		const { light } = this;
 		this.asked.times = 0;
+		if (dt > 0) this.smoulderOn(dt);
 		if (dt > 0 && light) this.puffs.resun((x, y, z) => light.sunned(x, y, z));
 		this.puffs.update(dt, e, light);
 	}
@@ -677,6 +767,9 @@ class Grit {
 	clear(): void {
 		this.glows.clear();
 		this.puffs.clear();
+		for (const p of this.plumes) p.left = 0;
+		this.due = 0;
+		this.wisps = 0;
 	}
 
 	/** A mote of a colour (sRGB hex, or as it is) at a brightness, at a point. */
@@ -1007,6 +1100,44 @@ class Grit {
 		m.rot = Math.random() * 6.3;
 	}
 
+	/** Water knocked out of a jet by somebody going up it: fine spray, out from them all round and up with them. */
+	spray(at: Vec3): void {
+		for (let i = 0; i < 12; i++) {
+			const a = (i / 12) * Math.PI * 2 + rnd(-0.2, 0.2);
+			const p = { x: at.x + Math.cos(a) * 0.25, y: at.y + rnd(0.2, 1.2), z: at.z + Math.sin(a) * 0.25 };
+			const m = this.mote(this.puffs, p, WATER, rnd(0.9, 1.08), rnd(0.28, 0.42), rnd(0.35, 0.6));
+			const v = rnd(1.4, 3.2);
+			m.vx = Math.cos(a) * v;
+			m.vz = Math.sin(a) * v;
+			m.vy = rnd(1.5, 5);
+			m.from = 0.25;
+			m.to = rnd(0.6, 1);
+			m.drag = 2.4;
+			m.fall = 5;
+			m.soft = true;
+			m.rot = rnd(0, 6.3);
+			m.floor = 0.1;
+		}
+	}
+
+	/** Water on a fire: steam, up off all of it at once, and thinning away. */
+	steam(at: Vec3, size: number): void {
+		const n = Math.round(12 * size);
+		for (let i = 0; i < n; i++) {
+			const p = { x: at.x + rnd(-1, 1) * size, y: at.y + rnd(0.1, 0.5), z: at.z + rnd(-1, 1) * size };
+			const m = this.mote(this.puffs, p, WATER, rnd(0.92, 1.06), rnd(0.35, 0.55), rnd(1.1, 2.1));
+			m.vx = RAIN.wind[0] * 0.4 + rnd(-0.4, 0.4);
+			m.vz = RAIN.wind[1] * 0.4 + rnd(-0.4, 0.4);
+			m.vy = rnd(1.6, 3.2);
+			m.from = 0.5 * size;
+			m.to = rnd(1.4, 2.4) * size;
+			m.drag = 0.9;
+			m.soft = true;
+			m.rot = rnd(0, 6.3);
+			m.spin = rnd(-0.4, 0.4);
+		}
+	}
+
 	/** A ring of dust racing out low along the ground to `radius`. */
 	ring(at: Vec3, radius: number, life: number): void {
 		const n = Math.min(26, Math.round(10 + radius * 2.5));
@@ -1127,6 +1258,172 @@ class Grit {
 		);
 	}
 
+	private readonly plumes: Plume[] = Array.from({ length: PLUMES }, () => ({
+		x: 0,
+		y: 0,
+		z: 0,
+		size: 1,
+		left: 0,
+		owed: 0,
+	}));
+
+	/**
+	 * Something blowing up (see BLAST_LOOK), hurting as far out as `radius`: flames thrown out of it and flames rolling up,
+	 * cooling as they go, embers, and smoke, some of it at once and then a column that goes on standing there. `flash`:
+	 * it's white-hot for a moment (not so soon after another flash).
+	 */
+	blast(at: Vec3, radius: number, flash: boolean): void {
+		const k = radius / BLAST_LOOK.radius;
+		const { burst, roll, embers } = BLAST_LOOK.fire;
+		for (let i = 0; flash && i < 2; i++) {
+			const m = this.mote(this.glows, at, 0xffc890, rnd(5, 7), 1, rnd(0.12, 0.2));
+			m.from = 1.1 * k;
+			m.to = 3.2 * k;
+			m.near = 0.5;
+			m.rot = Math.random() * 6.3;
+		}
+		const flame = (life: readonly [number, number], size: readonly [number, number]) => {
+			const m = this.mote(this.glows, at, 0xffffff, 1, 1, within(life) * Math.sqrt(k));
+			m.g = Math.random();
+			m.from = size[0] * k * rnd(0.8, 1.2);
+			m.to = size[1] * k * rnd(0.8, 1.2);
+			m.rot = Math.random() * 6.3;
+			m.spin = rnd(-1, 1);
+			m.ball = true;
+			return m;
+		};
+		for (let i = 0; i < burst.count; i++) {
+			const m = flame(burst.life, burst.size);
+			this.fling(m, within(burst.speed) * k, null, 0, 0.5);
+			m.drag = burst.drag;
+			m.fall = -1.5;
+		}
+		for (let i = 0; i < roll.count; i++) {
+			const m = flame(roll.life, roll.size);
+			this.fling(m, rnd(0.6, 2) * k, null, 0);
+			m.vy = within(roll.up) * k;
+			m.drag = roll.drag;
+			m.fall = -0.8;
+			m.y += rnd(-0.3, 0.6) * k;
+		}
+		for (let i = 0; i < Math.round(embers.count * k); i++) {
+			const m = this.mote(this.glows, at, 0xff8a3a, rnd(3, 6), 1, rnd(0.9, 2.1));
+			this.fling(m, within(embers.speed) * Math.sqrt(k), null, 0, 0.7);
+			m.from = m.to = rnd(0.02, 0.04);
+			m.streak = 0.03;
+			m.fall = 6;
+			m.drag = 1.1;
+			m.bounce = true;
+		}
+		const { first, column } = BLAST_LOOK.smoke;
+		for (let i = 0; i < Math.max(4, Math.round(first.count * k * this.share)); i++) {
+			const m = this.smoulder(at, first, k);
+			this.fling(m, within(first.speed) * k, null, 0, 0.9);
+			m.drag = 1;
+		}
+		let p = this.plumes[0] as Plume;
+		for (const o of this.plumes) if (o.left < p.left) p = o;
+		p.x = at.x;
+		p.y = Math.max(0.2, at.y - 0.3);
+		p.z = at.z;
+		p.size = k;
+		p.left = column.lasts;
+		// (The first of it once the fireball has begun to clear.)
+		p.owed = -0.3 * column.rate;
+	}
+
+	/** A puff of a fire's smoke: near black, thick, and slow to go. */
+	private smoulder(
+		at: Vec3,
+		how: Readonly<Record<"size" | "life" | "thick", readonly [number, number]>>,
+		size: number,
+	): Mote {
+		const m = this.mote(this.puffs, at, 0xffffff, 1, within(how.thick), within(how.life));
+		m.r = within(BLAST_LOOK.smoke.billows.pale);
+		m.g = Math.random();
+		m.from = how.size[0] * size * rnd(0.8, 1.2);
+		m.to = how.size[1] * size * rnd(0.8, 1.2);
+		m.fall = -0.35;
+		m.soft = true;
+		m.thin = 0.9;
+		m.floor = at.y - 0.3;
+		// (So big and so near the fight, neither of the two is to be lost in it: as with a building's dust.)
+		m.cloud = m.smoke = true;
+		return m;
+	}
+
+	/** There's only so much smoke at once: this much (0 to 1) of what would be given off is, for what's there already. */
+	private get room(): number {
+		return Math.max(0, 1 - this.puffs.smokes / (BLAST_LOOK.smoke.most * this.share)) * this.share;
+	}
+
+	/** Puffs not yet given off by all that's burning, and by the cars that are done for. */
+	private due = 0;
+	private wisps = 0;
+
+	/** What's burning smokes (`alight`: where it is and how strongly; what's underground, the fuel, is the blast's own column). */
+	burning(alight: readonly Readonly<Alight>[], dt: number): void {
+		const { wreck, leans } = BLAST_LOOK.smoke;
+		let all = 0;
+		for (const f of alight) if (f.key >= 0) all += f.level;
+		if (all <= 0) return;
+		this.due += wreck.rate * Math.min(all, wreck.most) * this.room * dt;
+		for (; this.due >= 1; this.due--) {
+			let which = Math.random() * all;
+			const from = alight.find((f) => {
+				if (f.key < 0) return false;
+				which -= f.level;
+				return which <= 0;
+			});
+			if (!from) continue;
+			const at = { x: from.at.x + rnd(-0.7, 0.7), y: from.at.y + 0.5, z: from.at.z + rnd(-0.7, 0.7) };
+			const m = this.smoulder(at, wreck, 1);
+			m.vx = RAIN.wind[0] * leans + rnd(-0.2, 0.2);
+			m.vz = RAIN.wind[1] * leans + rnd(-0.2, 0.2);
+			m.vy = within(wreck.up);
+			m.drag = 0.3;
+			m.fall = -0.1;
+		}
+	}
+
+	/** A wisp off a car that's battered or burnt out. (They're asked for by the dozen: it's one in so many.) */
+	wisp(from: Readonly<Vec3>, flame: boolean): void {
+		// (The flames are `FireView`'s.)
+		if (flame) return;
+		const { wisp, leans } = BLAST_LOOK.smoke;
+		this.wisps += wisp.share * this.room;
+		if (this.wisps < 1) return;
+		this.wisps--;
+		const m = this.smoulder(from, wisp, 1);
+		m.vx = RAIN.wind[0] * leans * 0.7;
+		m.vz = RAIN.wind[1] * leans * 0.7;
+		m.vy = within(wisp.up);
+		m.drag = 0.4;
+		m.fall = -0.1;
+	}
+
+	/** The columns of smoke still going up. */
+	private smoulderOn(dt: number): void {
+		const { column, leans } = BLAST_LOOK.smoke;
+		const { room } = this;
+		for (const p of this.plumes) {
+			if (p.left <= 0) continue;
+			p.left -= dt;
+			p.owed += column.rate * room * dt;
+			for (; p.owed >= 1; p.owed--) {
+				const at = { x: p.x + rnd(-0.4, 0.4) * p.size, y: p.y, z: p.z + rnd(-0.4, 0.4) * p.size };
+				const m = this.smoulder(at, column, p.size);
+				// (Less of it as the fuel burns away.)
+				m.a *= Math.min(1, 0.35 + p.left / column.lasts);
+				m.vx = RAIN.wind[0] * leans + rnd(-0.25, 0.25);
+				m.vz = RAIN.wind[1] * leans + rnd(-0.25, 0.25);
+				m.vy = within(column.up) * Math.sqrt(p.size);
+				m.drag = 0.28;
+				m.fall = -0.1;
+			}
+		}
+	}
+
 	/** Smoke: dark, heavy and slow, rolling up and spreading. */
 	smoke(at: Vec3, scale: number, count = 14): void {
 		for (let i = 0; i < count; i++) {
@@ -1144,6 +1441,18 @@ class Grit {
 		}
 	}
 }
+
+/** Smoke still coming off where something blew up (see BLAST_LOOK): how much of it, how long for yet, and puffs not yet given off. */
+interface Plume {
+	x: number;
+	y: number;
+	z: number;
+	size: number;
+	left: number;
+	owed: number;
+}
+/** So many of those at once: past that, the one with the least to come gives way. */
+const PLUMES = 6;
 
 /** An aura gives off this many licks of light a second, at its strongest. */
 const AURA = { rate: 210 } as const;
@@ -1452,11 +1761,24 @@ export class Effects {
 					} else this.spawn(at, STYLES.counter, 1.1);
 					break;
 				}
+				case "jet":
+					this.grit?.spray(e.point);
+					this.say(e.point, ["SPLASH!", "WHOOSH!"], "#3f8fd0", 0.6);
+					break;
+				case "doused": {
+					const at = { x: e.point.x, y: e.point.y + 0.2, z: e.point.z };
+					this.grit?.steam(at, e.prop < 0 ? 0.7 : 1);
+					this.say(at, ["FSSSH!", "PSSSH!"], "#7fa9bd", 0.6);
+					break;
+				}
 				case "explosion": {
-					const size = e.radius / 5.5;
+					const size = e.radius / BLAST_LOOK.radius;
 					const up = { x: e.point.x, y: e.point.y + 0.6, z: e.point.z };
-					this.spawn(up, STYLES.fire, 1.1 * size);
-					this.spawn({ x: up.x, y: up.y + 0.9, z: up.z }, STYLES.smoke, 1.2 * size);
+					// (In the gritty look its fire and smoke are `blast`'s.)
+					if (!this.grit) {
+						this.spawn(up, STYLES.fire, 1.1 * size);
+						this.spawn({ x: up.x, y: up.y + 0.9, z: up.z }, STYLES.smoke, 1.2 * size);
+					}
 					this.spawn(up, STYLES.dust, 2.6 * size);
 					this.wave({ x: e.point.x, y: 0, z: e.point.z }, e.radius, 0.35);
 					this.craterAt({ x: e.point.x, y: 0, z: e.point.z }, 2.2 * size);
@@ -1743,6 +2065,22 @@ export class Effects {
 			this.grit.skirt(at, Math.min(1, power));
 			if (color && flared) this.grit.haze(at, color, light);
 		} else this.spawn({ x: at.x, y: at.y + 0.12, z: at.z }, STYLES.dust, 0.3 + 0.8 * power);
+	}
+
+	/** Something blowing up, hurting as far out as `radius` (see `Grit.blast`; the comic look's is a burst: see `handle`). */
+	blast(at: Vec3, radius: number, flash: boolean): void {
+		this.grit?.blast({ x: at.x, y: at.y + 0.3, z: at.z }, radius, flash);
+	}
+
+	/** What's burning goes on smoking (in the gritty look). */
+	burning(alight: readonly Readonly<Alight>[], dt: number): void {
+		this.grit?.burning(alight, dt);
+	}
+
+	/** Who draws the smoke of cars that are done for: this, in the gritty look (null: nobody but them). */
+	get wisps(): ((from: Readonly<Vec3>, flame: boolean) => void) | null {
+		const { grit } = this;
+		return grit ? (from, flame) => grit.wisp(from, flame) : null;
 	}
 
 	/** Someone dashing past (feet at `at`, going (vx, vz), so tall): what they leave in the air and stir up off the ground. */

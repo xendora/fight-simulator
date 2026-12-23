@@ -35,6 +35,7 @@ import { skyline } from "./skyline";
 import { TerrainView } from "./terrainView";
 import { changed } from "./uploads";
 import { WALL_RECESS, WallView } from "./wallView";
+import { layMirror } from "./wetMirror";
 import { windowBlock, windowTurn } from "./windowBlock";
 
 /**
@@ -388,6 +389,7 @@ export class CityView {
 			this.group.add(this.ground.group);
 		}
 		layRooms(city);
+		layMirror(city);
 		this.buildGround(city);
 		this.buildSkyline(city);
 		const unit = new THREE.BoxGeometry(1, 1, 1);

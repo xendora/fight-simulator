@@ -222,6 +222,10 @@ export type SimEvent =
 	| { type: "ignite"; tick: number; prop: number; fuse: number }
 	/** Someone standing (or lying) in a fire was burnt by it, there, by so much, and whose doing the fire is (see FIRE). */
 	| { type: "burn"; tick: number; victim: 0 | 1; point: Vec3; damage: number; by: 0 | 1 | null }
+	/** The water of a broken main has got under someone, there (see JET). */
+	| { type: "jet"; tick: number; who: 0 | 1; point: Vec3 }
+	/** And it has got to something that was burning: a prop (-1: fuel on the ground), there. */
+	| { type: "doused"; tick: number; prop: number; point: Vec3 }
 	/** A body smashed into the floor. */
 	| { type: "slam"; tick: number; point: Vec3; strength: number }
 	/** The one held broke free. */
@@ -234,6 +238,8 @@ export type SimEvent =
 	| { type: "guardBreak"; tick: number; attacker: 0 | 1; victim: 0 | 1; point: Vec3; worn: boolean }
 	/** A bystander killed by the fight: who (their place in the crowd), where they lie (the middle of them), and whose doing. */
 	| { type: "bystanderDown"; tick: number; who: number; point: Vec3; by: 0 | 1 | null }
+	/** One only hurt by it, as they come down: they'll get up, and limp away. */
+	| { type: "bystanderHurt"; tick: number; who: number; point: Vec3; by: 0 | 1 | null }
 	/** One saved from the other fighter: knocked out of their hands (`freed`), or caught when they'd been thrown. */
 	| { type: "bystanderSaved"; tick: number; who: number; point: Vec3; by: 0 | 1; how: "freed" | "caught" }
 	/**

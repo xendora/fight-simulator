@@ -7,18 +7,23 @@
 export interface Toll {
 	/** Saved from the other fighter: by the first fighter, and by the second. */
 	saved: [number, number];
-	/** Killed: by the first fighter's doing, by the second's, and by nobody's. */
+	/** Hurt, and no worse than that: by the first fighter's doing, by the second's, and by nobody's. */
+	hurt: [number, number, number];
+	/** Killed: by the same three. */
 	lost: [number, number, number];
 }
 
-export const noToll = (): Toll => ({ saved: [0, 0], lost: [0, 0, 0] });
+export const noToll = (): Toll => ({ saved: [0, 0], hurt: [0, 0, 0], lost: [0, 0, 0] });
 
 /** Several rounds' tolls as one. */
 export function tollOf(rounds: readonly Readonly<Toll>[]): Toll {
 	const all = noToll();
-	for (const { saved, lost } of rounds) {
+	for (const { saved, hurt, lost } of rounds) {
 		for (const k of [0, 1] as const) all.saved[k] += saved[k];
-		for (const k of [0, 1, 2] as const) all.lost[k] += lost[k];
+		for (const k of [0, 1, 2] as const) {
+			all.hurt[k] += hurt[k];
+			all.lost[k] += lost[k];
+		}
 	}
 	return all;
 }
@@ -35,6 +40,7 @@ export const PAPER = {
 /** What a story is written from: how many in all; and whoever did the most of it, how much of it, and the other one. */
 interface Facts {
 	saved: number;
+	hurt: number;
 	lost: number;
 	one: string;
 	most: number;
@@ -57,10 +63,10 @@ const Say = (n: number) => say(n).charAt(0).toUpperCase() + say(n).slice(1);
  * fights that went the same way needn't make the same page.
  */
 const STORIES: Record<
-	"saved" | "quiet" | "more" | "black" | "theirs" | "one" | "some",
+	"saved" | "quiet" | "pulled" | "hurt" | "more" | "black" | "theirs" | "one" | "some",
 	readonly ((f: Facts) => Story)[]
 > = {
-	/** Nobody killed, and somebody saved. */
+	/** Nobody hurt or killed, and somebody saved. */
 	saved: [
 		({ most, one, other }) => ({
 			head: "Everyone goes home",
@@ -68,10 +74,19 @@ const STORIES: Record<
 		}),
 		({ most, one }) => ({ head: `${one} saves ${say(most)}`, line: "The whole crowd walks away from it." }),
 	],
-	/** Nobody killed, and nobody in need of saving. */
+	/** Nobody hurt or killed, and nobody in need of saving. */
 	quiet: [
 		() => ({ head: "No lives lost", line: "Everyone who stopped to watch went home." }),
 		() => ({ head: "Everyone walks away", line: "A street fight, and nobody died of it." }),
+	],
+	/** Nobody killed, though there were some hurt; and somebody saved. */
+	pulled: [
+		({ saved, hurt }) => ({ head: `${Say(saved)} saved, ${say(hurt)} hurt`, line: "All of them live to tell of it." }),
+	],
+	/** Some hurt, and nobody killed. */
+	hurt: [
+		({ hurt }) => ({ head: `${Say(hurt)} hurt in street fight`, line: "Nobody died of it. The crowd was lucky." }),
+		({ hurt }) => ({ head: "Crowd caught in fight", line: `${Say(hurt)} of them limped home. Nobody died.` }),
 	],
 	/** More saved than killed. */
 	more: [
@@ -101,7 +116,8 @@ const STORIES: Record<
 };
 
 /** Which sort of story it is (`most`: how many of the dead were by one hand). */
-function sortOf(saved: number, lost: number, most: number): keyof typeof STORIES {
+function sortOf(saved: number, hurt: number, lost: number, most: number): keyof typeof STORIES {
+	if (lost === 0 && hurt > 0) return saved > 0 ? "pulled" : "hurt";
 	if (lost === 0) return saved > 0 ? "saved" : "quiet";
 	if (saved > lost) return "more";
 	if (lost >= PAPER.black) return "black";
@@ -112,11 +128,12 @@ function sortOf(saved: number, lost: number, most: number): keyof typeof STORIES
 /** The front page for a fight's toll, between these two. `pick`: which of the ways there are of saying it. */
 export function storyOf(toll: Readonly<Toll>, names: readonly [string, string], pick = 0): Story {
 	const saved = toll.saved[0] + toll.saved[1];
+	const hurt = toll.hurt[0] + toll.hurt[1] + toll.hurt[2];
 	const lost = toll.lost[0] + toll.lost[1] + toll.lost[2];
 	const [a, b] = lost > 0 ? toll.lost : toll.saved;
 	const most = Math.max(a, b);
 	const [one, other] = b > a ? [names[1], names[0]] : names;
-	const ways = STORIES[sortOf(saved, lost, most)];
+	const ways = STORIES[sortOf(saved, hurt, lost, most)];
 	const way = ways[Math.abs(Math.trunc(pick)) % ways.length] as (f: Facts) => Story;
-	return way({ saved, lost, one, most, other });
+	return way({ saved, hurt, lost, one, most, other });
 }

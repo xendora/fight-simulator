@@ -13,6 +13,8 @@ export interface Fire {
 	/** How long it has burned, and how long it will (ticks). */
 	age: number;
 	lasts: number;
+	/** Water has got to it: it's going out. */
+	doused?: boolean;
 }
 
 /**

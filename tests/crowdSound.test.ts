@@ -72,6 +72,21 @@ describe("the crowd, heard", () => {
 		expect(sfx.played["crowd:scream"]).toBe(1);
 	});
 
+	it("groans as one of them comes down hurt, not all of them at once; and the dead don't", () => {
+		const { sim, sfx, locate, frame } = scene(4);
+		frame();
+		const down = (type: "bystanderHurt" | "bystanderDown") =>
+			sfx.handle([{ type, tick: 0, who: 1, point: { x: 8, y: 0, z: 0 }, by: 0 }], sim, locate);
+		down("bystanderDown");
+		expect(sfx.played["crowd:groan"]).toBeUndefined();
+		down("bystanderHurt");
+		down("bystanderHurt");
+		expect(sfx.played["crowd:groan"]).toBe(1);
+		for (let t = 0; t < 40; t++) frame();
+		down("bystanderHurt");
+		expect(sfx.played["crowd:groan"]).toBe(2);
+	});
+
 	it("draws breath a beat after a heavy blow, and roars at a knockout, if anyone's watching", () => {
 		const { sim, sfx, locate, frame } = scene(10);
 		frame();

@@ -64,7 +64,7 @@ export const LIMP = {
 	kick: 9,
 	/** In a fist they don't swing free: their hips are brought this share of the way back under their neck each pass. */
 	hang: 0.05,
-	/** Getting up: seconds to ease from where they lay into how they're posed. */
+	/** Getting up: seconds to ease from where they lay into how they're posed (if they're none the worse for it). */
 	rise: 0.3,
 } as const;
 
@@ -174,19 +174,19 @@ export class LimpBodies {
 
 	/**
 	 * Getting up: ease from where they lie into `pose` (their seven points as
-	 * they're now posed, on their way to their feet). Returns true once
-	 * they're there: they're not limp any more.
+	 * they're now posed, on their way to their feet), over so many seconds.
+	 * Returns true once they're there: they're not limp any more.
 	 */
-	rise(i: number, pose: ArrayLike<number>, side: Readonly<V>, dt: number): boolean {
+	rise(i: number, pose: ArrayLike<number>, side: Readonly<V>, dt: number, over: number = LIMP.rise): boolean {
 		if (this.on[i] !== 1) return true;
-		const t = (this.rising[i] as number) + dt / LIMP.rise;
+		const t = (this.rising[i] as number) + dt / over;
 		this.rising[i] = t;
 		if (t >= 1) {
 			this.on[i] = 0;
 			return true;
 		}
 		// (The share of what's left to cover this frame: so it arrives exactly as t reaches 1.)
-		const k = Math.min(1, dt / LIMP.rise / Math.max(1e-3, 1 - (t - dt / LIMP.rise)));
+		const k = Math.min(1, dt / over / Math.max(1e-3, 1 - (t - dt / over)));
 		const o = i * POINTS * 3;
 		for (let n = 0; n < POINTS * 3; n++) {
 			const at = this.points[o + n] as number;

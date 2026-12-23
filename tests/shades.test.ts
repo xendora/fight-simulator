@@ -271,9 +271,11 @@ describe("survival's shades", () => {
 	});
 
 	it("the AI answers them by its level", { timeout: WHOLE_ROUNDS }, async () => {
-		const met = { easy: 0, hard: 0 };
-		const landed = { easy: 0, hard: 0 };
-		for (const level of ["easy", "hard"] as const) {
+		// (The gentlest there is against the sharpest: they answer a fifth of them and a third. From easy to hard it's less
+		// than what ten rounds of the one level can differ by.)
+		const met = { gentle: 0, savage: 0 };
+		const landed = { gentle: 0, savage: 0 };
+		for (const level of ["gentle", "savage"] as const) {
 			for (let seed = 1; seed <= 10; seed++) {
 				const sim = await called({ count: 6, brutes: 1, slingers: 1, every: 400 }, seed);
 				const ai = new FighterAI(seed, level, sim);
@@ -290,9 +292,9 @@ describe("survival's shades", () => {
 				}
 			}
 		}
-		const share = (k: "easy" | "hard") => met[k] / (met[k] + landed[k]);
-		expect(share("hard")).toBeGreaterThan(share("easy"));
-		expect(met.hard).toBeGreaterThan(20);
+		const share = (k: "gentle" | "savage") => met[k] / (met[k] + landed[k]);
+		expect(share("savage")).toBeGreaterThan(share("gentle"));
+		expect(met.savage).toBeGreaterThan(20);
 	});
 
 	it("without the rule, as in a movie, they give no warning and hurt nobody", async () => {

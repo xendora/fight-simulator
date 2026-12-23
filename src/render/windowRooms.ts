@@ -55,26 +55,32 @@ export const ACROSS = {
  * Where a line of sight comes to the row across the street (`hit`; `sideways`: it runs along z, not x): how bright what's
  * there is, beside the sky (1 over the tops of them), and how lit a window there is (below 0: a cold light).
  */
-export function rowAcross(hit: V3, sideways: F): { bright: F; lit: F; there: F; ground: F } {
+export function rowAcross(hit: V3, sideways: F, soft?: F): { bright: F; lit: F; there: F; ground: F } {
 	const across = mix(hit.x, hit.z, sideways).toVar();
 	const block = floor(across.div(ACROSS.block)).mul(91.345).add(sideways.mul(7.7));
 	const rolled = fract(sin(block).mul(47453.5453)).toVar();
 	const tall = rolled.mul(ACROSS.high - ACROSS.low).add(ACROSS.low);
 	const there = float(1).sub(smoothstep(tall.sub(0.15), tall.add(0.15), hit.y));
-	const pane = vec2(across.div(1.9), hit.y.div(3.1)).toVar();
-	const lights = step(0.42, fract(pane.x)).mul(step(0.45, fract(pane.y)));
-	const front = lights.mul(ACROSS.windows).add(rolled.mul(0.5).add(0.75)).mul(ACROSS.shade);
+	const front = frontOf(across, hit.y, rolled, soft);
 	// Down at its foot, the street.
 	const ground = float(1).sub(smoothstep(-0.4, 0.4, hit.y));
-	const bright = mix(mix(float(1), front, there), float(ACROSS.ground), ground);
-	// (By night, those of its windows with someone in.)
+	const bright = mix(mix(float(1), front.bright, there), float(ACROSS.ground), ground);
+	return { bright, lit: front.lit.mul(there).mul(float(1).sub(ground)), there, ground };
+}
+
+/**
+ * The front of a building as it's seen in glass or water, `across` it and so high up (metres; `roll`: its own steady
+ * number): how bright it is, beside the sky, and how lit a window there is by night (below 0: a cold light). Seen in
+ * something that blurs it (`soft`, 0..1), it's what its windows come to on the whole.
+ */
+export function frontOf(across: F, up: F, roll: F, soft?: F): { bright: F; lit: F } {
+	const pane = vec2(across.div(1.9), up.div(3.1)).toVar();
+	const lights = step(0.42, fract(pane.x)).mul(step(0.45, fract(pane.y)));
+	const bright = lights.mul(ACROSS.windows).add(roll.mul(0.5).add(0.75)).mul(ACROSS.shade);
+	// (Those of its windows with someone in.)
 	const home = fract(sin(floor(pane.x).mul(127.1).add(floor(pane.y).mul(311.7))).mul(43758.5453)).toVar();
-	const lit = lights
-		.mul(there)
-		.mul(float(1).sub(ground))
-		.mul(step(1 - ACROSS.lit, home))
-		.mul(mix(float(1), float(-1), step(1 - ACROSS.lit * 0.3, home)));
-	return { bright, lit, there, ground };
+	const lit = lights.mul(step(1 - ACROSS.lit, home)).mul(mix(float(1), float(-1), step(1 - ACROSS.lit * 0.3, home)));
+	return { bright, lit: soft ? mix(lit, float(0.58 * 0.55 * ACROSS.lit), soft) : lit };
 }
 
 /** What the rooms behind a building's windows look like: their walls (two colours), floor, ceiling and furniture, and their blinds and curtains. */

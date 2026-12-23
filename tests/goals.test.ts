@@ -250,10 +250,11 @@ describe("the challenges' medals, now their marks are higher", () => {
 
 	it("clean hands takes something broken as well: winning a round where nothing much happened isn't it", () => {
 		const c = ask("cleanHands");
-		const won = { won: true, bystanders: 0 };
+		const won = { won: true, bystanders: 0, injured: 0 };
 		expect(c.measure(round({ ...won, chunks: 0 }), "normal")).toBe(0);
 		expect(c.measure(round({ ...won, chunks: 10 }), "normal")).toBe(2);
 		expect(c.measure(round({ ...won, chunks: 10, bystanders: 1 }), "normal")).toBe(0);
+		expect(c.measure(round({ ...won, chunks: 10, injured: 1 }), "normal")).toBe(0);
 		expect(c.measure(round({ won: false, bystanders: 0, chunks: 40 }), "normal")).toBe(0);
 	});
 });

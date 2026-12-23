@@ -382,7 +382,7 @@ describe("the shockwave and the street", () => {
 		}
 	});
 
-	it("kills the bystanders in its way, and leaves the one behind it", async () => {
+	it("kills a bystander in its way near to, hurts one further along, and leaves the one behind it", async () => {
 		const sim = await fight(true, [-8, 1], [10, 1]);
 		const crowd = sim.crowd;
 		if (!crowd) throw new Error("nobody");
@@ -391,7 +391,7 @@ describe("the shockwave and the street", () => {
 		const behind = crowd.people[2];
 		if (!ahead || !further || !behind) throw new Error("nobody");
 		const put = (p: typeof ahead, x: number, z: number) => {
-			if (p.mood === "fly" || p.mood === "dead") return;
+			if (p.mood === "fly" || p.mood === "dead" || p.hurt) return;
 			p.x = x;
 			p.z = z;
 			p.mood = "watch";
@@ -404,14 +404,11 @@ describe("the shockwave and the street", () => {
 			sim.step([clap(FULL)(t), NEUTRAL]);
 			events.push(...sim.drainEvents());
 		}
-		expect(ahead.mood).toBe("dead");
-		expect(further.mood).toBe("dead");
-		expect(behind.mood).not.toBe("dead");
-		expect(
-			of(events, "bystanderDown")
-				.map((e) => e.who)
-				.sort(),
-		).toEqual([0, 1]);
+		expect([ahead.mood, ahead.doomedBy]).toEqual(["dead", 0]);
+		expect([further.hurt, further.doomed, further.hurtBy]).toEqual([true, false, 0]);
+		expect([behind.hurt, behind.doomed]).toEqual([false, false]);
+		expect(of(events, "bystanderDown").map((e) => e.who)).toEqual([0]);
+		expect(of(events, "bystanderHurt").map((e) => e.who)).toEqual([1]);
 		// (Thrown the way the wave was going.)
 		expect(ahead.x).toBeGreaterThan(-3);
 	});

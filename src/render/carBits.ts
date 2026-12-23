@@ -48,6 +48,8 @@ export class CarBits {
 	private readonly painted: Shard[] = [];
 	private readonly glazed: Shard[] = [];
 	private readonly puffs: Puff[] = [];
+	/** Who draws their smoke in place of these balls of it (the gritty look's is in the light it's in: see `Grit.wisp`). */
+	smoking: ((from: Readonly<Vec3>, flame: boolean) => void) | null = null;
 
 	constructor() {
 		this.group.name = "car bits";
@@ -121,6 +123,10 @@ export class CarBits {
 	 * place of one that has all but gone, or there's none: one still to be seen never blinks out.
 	 */
 	puff(from: THREE.Vector3, flame: boolean): void {
+		if (this.smoking) {
+			this.smoking(from, flame);
+			return;
+		}
 		let p = this.puffs[0] as Puff;
 		for (const other of this.puffs) if (other.age / other.life > p.age / p.life) p = other;
 		if (p.age < p.life * CAR_BITS.spent) return;

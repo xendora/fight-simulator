@@ -137,6 +137,21 @@ function look(
 	};
 }
 
+/** Something painted one colour (a window's frame). */
+export const painted = (color: number): Look => look("skin", color);
+
+/** A phone: dark, but for its screen (see `CUT.phone`). */
+export const phoneLook = (): Look => look("leather", 0x101215, { cut: CUT.phone });
+
+/** Are two tops so alike that whoever wears them would be taken for each other's double, all else being the same? */
+export function alike(
+	a: Readonly<Pick<Look, "fabric" | "pattern" | "color">>,
+	b: Readonly<Pick<Look, "fabric" | "pattern" | "color">>,
+): boolean {
+	const off = Math.hypot(a.color.r - b.color.r, a.color.g - b.color.g, a.color.b - b.color.b);
+	return a.fabric === b.fabric && a.pattern === b.pattern && off < 0.03;
+}
+
 /** A colour a little lighter or darker (sRGB). */
 function shade(hex: number, by: number): number {
 	const c = new THREE.Color().setHex(hex);

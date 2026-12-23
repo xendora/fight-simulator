@@ -86,6 +86,8 @@ export const CUT = {
 	legs: 6,
 	/** A ribbed cuff at the wrist. */
 	cuff: 7,
+	/** A phone: its screen lit, on the side toward whoever's holding it. */
+	phone: 8,
 } as const;
 
 /** How one part of one person looks. */
@@ -112,6 +114,8 @@ const FEEL: Record<Fabric, { tile: number; rough: [number, number]; sheen: numbe
 	skin: { tile: 0.07, rough: [0.42, 0.62], sheen: 0.22, fold: 0 },
 	hair: { tile: 0.1, rough: [0.32, 0.6], sheen: 0.15, fold: 0 },
 };
+/** How bright a phone's screen is. */
+const SCREEN = 0.9;
 /** Per fabric (in `FABRICS` order): how far its map's colour varies, how dark its pits are, and how deep its relief. */
 const VARIES = [0.35, 0.55, 0.35, 0.4, 0.3, 0.3, 0.7];
 const CAVITY = [0.3, 0.35, 0.45, 0.3, 0.35, 0.15, 0.4];
@@ -199,6 +203,17 @@ export function setFabric(mesh: THREE.InstancedMesh, k: number, look: Readonly<L
 	// (The weave a little bigger or smaller on some.)
 	put("fabric", FABRICS.indexOf(look.fabric), feel.tile * (0.85 + 0.3 * look.seed), look.scale, look.seed);
 	put("feel", feel.rough[0], feel.rough[1], feel.sheen, feel.fold);
+}
+
+/** How somebody's face is (instance `k` of the heads): how open their mouth is and how far shut their eyes, each 0 to 1. */
+export function setFace(heads: THREE.InstancedMesh, k: number, mouth: number, lids: number): void {
+	// (A head has no pattern to need a scale, and no folds.)
+	const fabric = heads.geometry.getAttribute("fabric") as THREE.InstancedBufferAttribute;
+	const feel = heads.geometry.getAttribute("feel") as THREE.InstancedBufferAttribute;
+	fabric.setZ(k, mouth);
+	feel.setW(k, lids);
+	fabric.needsUpdate = true;
+	feel.needsUpdate = true;
 }
 
 type F = THREE.Node<"float">;
@@ -366,21 +381,40 @@ export function fabricMaterial(): THREE.MeshStandardNodeMaterial {
 	);
 
 	// A face (the head's skull is round `FIGURE.neck` up, the face toward +z): the eyes in their sockets, the
-	// brows (their hair's colour), the lips, a little colour in the cheeks, and on some a beard's shadow.
-	const face = at(cut, CUT.face).mul(smoothstep(0.05, 0.075, p.z));
+	// brows (their hair's colour), the lips, a little colour in the cheeks, and on some a beard's shadow. A mouth
+	// opens (`open`: its lips round the dark, a row of teeth at the top of it, the brows up and the eyes wide), and lids
+	// come down over the eyes (`lids`).
+	const isHead = at(cut, CUT.face);
+	const face = isHead.mul(smoothstep(0.05, 0.075, p.z));
+	const open = fab.z.clamp(0, 1).mul(isHead);
+	const lids = feel.w.clamp(0, 1).mul(isHead);
 	const eye = vec2(abs(p.x).sub(0.033), p.y.sub(FIGURE.neck + 0.018));
 	const socket = float(1).sub(smoothstep(0.4, 1.1, length(eye.div(vec2(0.026, 0.017)))));
-	const white = disc(length(eye.div(vec2(0.0135, 0.006))), 1);
-	const iris = disc(length(eye.div(vec2(0.0065, 0.0062))), 1);
+	const lid = smoothstep(-0.0012, 0.0012, eye.y.sub(mix(float(0.0095), float(-0.0065), lids)));
+	const seen = float(1).sub(lid);
+	const white = disc(length(eye.div(vec2(float(0.0135), open.mul(0.002).add(0.006)))), 1).mul(seen);
+	const iris = disc(length(eye.div(vec2(0.0065, 0.0062))), 1).mul(seen);
+	const shut = line(eye.y.add(0.0045).add(eye.x.mul(eye.x).mul(-14)), 0.0022)
+		.mul(step(abs(eye.x), 0.013))
+		.mul(smoothstep(0.8, 1, lids));
 	const brow = disc(
 		length(
-			vec2(abs(p.x).sub(0.034), p.y.sub(FIGURE.neck + 0.042).sub(abs(p.x).sub(0.034).mul(-0.25))).div(
-				vec2(0.021, 0.0045),
-			),
+			vec2(
+				abs(p.x).sub(0.034),
+				p.y
+					.sub(FIGURE.neck + 0.042)
+					.sub(open.mul(0.006))
+					.sub(abs(p.x).sub(0.034).mul(-0.25)),
+			).div(vec2(0.021, 0.0045)),
 		),
 		1,
 	);
-	const lips = disc(length(vec2(p.x, p.y.sub(FIGURE.neck - 0.058)).div(vec2(0.022, 0.0075))), 1);
+	// (The jaw goes down: the lower lip further than the upper one goes up.)
+	const drop = p.y.sub(FIGURE.neck - 0.058).add(open.mul(0.007));
+	const gape = vec2(open.mul(0.004).add(0.012), open.mul(0.0165).max(0.0004));
+	const lips = disc(length(vec2(p.x, drop).div(gape.add(vec2(0.0075, 0.0065)))), 1);
+	const inside = disc(length(vec2(p.x, drop).div(gape)), 1).mul(smoothstep(0.04, 0.16, open));
+	const bite = inside.mul(smoothstep(-0.001, 0.001, drop.sub(gape.y.sub(0.0085)))).mul(smoothstep(0.35, 0.6, open));
 	const cheek = float(1).sub(
 		smoothstep(0.0, 1.0, length(vec2(abs(p.x).sub(0.05), p.y.sub(FIGURE.neck - 0.02)).div(0.03))),
 	);
@@ -392,9 +426,11 @@ export function fabricMaterial(): THREE.MeshStandardNodeMaterial {
 	faceColor = mix(faceColor, skinTone.mul(vec3(1.08, 0.88, 0.86)), cheek.mul(0.35));
 	faceColor = mix(faceColor, skinTone.mul(vec3(0.82, 0.55, 0.55)), lips.mul(0.8));
 	faceColor = mix(faceColor, mix(skinTone, second, 0.75), beard.mul(0.55));
+	faceColor = mix(faceColor, vec3(0.022, 0.008, 0.007), inside);
+	faceColor = mix(faceColor, vec3(0.5, 0.47, 0.42), bite.mul(0.9));
 	faceColor = mix(faceColor, second, brow.mul(0.9));
 	faceColor = mix(faceColor, vec3(0.62, 0.6, 0.56), white.mul(0.85));
-	faceColor = mix(faceColor, vec3(0.03, 0.025, 0.02), iris);
+	faceColor = mix(faceColor, vec3(0.03, 0.025, 0.02), max(iris, shut));
 	// (In the shadow of the jaw and under the nose, and down the neck under the chin.)
 	const under = float(1)
 		.sub(smoothstep(-0.75, -0.2, normalGeometry.y))
@@ -428,7 +464,7 @@ export function fabricMaterial(): THREE.MeshStandardNodeMaterial {
 	lighten = lighten.add(legs.mul(denim).mul(fadeFront.mul(0.3).add(whisker.mul(fadeFront).mul(0.15))));
 
 	// Folds: soft ridges down the cloth, crossed near the joints, each person's their own.
-	const fold = feel.w;
+	const fold = feel.w.mul(float(1).sub(isHead));
 	const fu = metric.x.div(0.085).add(sin(metric.y.div(0.31).add(seed.mul(20))).mul(1.6));
 	const fv = metric.y.div(0.05).add(sin(metric.x.div(0.07)).mul(0.8));
 	const slopeU = cos(fu.mul(6.283)).mul(0.22);
@@ -452,6 +488,12 @@ export function fabricMaterial(): THREE.MeshStandardNodeMaterial {
 	const edge = float(1).sub(abs(normalView.dot(view)).clamp(0, 1));
 	albedo = albedo.mul(float(1).add(edge.mul(edge).mul(edge).mul(feel.z).mul(1.6)));
 	m.colorNode = vec4(albedo, 1);
+	// A phone's screen: a steady glow, toward whoever's holding it.
+	const glass = max(abs(p.x).sub(0.034), abs(p.y).sub(0.07));
+	const lit = at(cut, CUT.phone)
+		.mul(step(0.5, normalGeometry.z.negate()))
+		.mul(float(1).sub(smoothstep(-0.001, 0.001, glass)));
+	m.emissiveNode = vec3(0.62, 0.74, 0.92).mul(lit).mul(SCREEN);
 	// (Sole, laces, a beard and the like keep the fabric's roughness; lips and eyes a little glossier.)
 	const rough: F = mix(feel.x, feel.y, mix(float(0.5), detail.y, weave));
 	m.roughnessNode = rough.sub(face.mul(lips.add(iris).mul(0.25))).clamp(0.05, 1);

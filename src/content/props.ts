@@ -630,3 +630,22 @@ export const FIRE = {
 	/** What's this near catches once it has burned this long (looked for so often from then on), and blows up this long after. */
 	spread: { near: 3.1, after: 180, every: 30, fuse: 80 },
 } as const;
+
+/**
+ * A hydrant knocked off leaves the main under it open: a column of water for the rest of the fight (`Jets`, `Sim.burn`).
+ * It lifts whoever gets into it, on their feet or off them, with a jump's air moves still theirs; and it puts out what's
+ * burning near it, a car about to go up too. Metres, m/s, ticks.
+ */
+export const JET = {
+	/** In it: this near its middle, through theirs. */
+	radius: 0.55,
+	/** How high it takes their feet, and how hard it pushes them there (m/s², over what holds them down). */
+	lifts: 4.5,
+	push: 70,
+	/** Off to one side, this fast, till they're so far from its middle (in the air, up to so far over it; or lying there). */
+	off: 2.4,
+	clear: 1.05,
+	over: 1.5,
+	/** What's burning this near the middle of it goes out: each tick is worth so many of the fire's. */
+	douses: { near: 2.4, by: 10 },
+} as const;

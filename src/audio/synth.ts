@@ -564,6 +564,27 @@ export class Synth {
 		}
 	}
 
+	/** Into the water of a broken main, and up: the slap of it on them, and the rush of it round them as they go. */
+	soaked(v: Voice): void {
+		const to = this.at(v);
+		this.burst(to, "bandpass", 900, 0.5, 0.12, { q: 0.6, sweepTo: 1700 });
+		this.burst(to, "bandpass", 1800, 0.3, 0.55, { q: 0.5, attack: 0.05, sweepTo: 3400 });
+		for (let i = 0; i < 5; i++)
+			this.burst(to, "bandpass", rand(900, 2600), rand(0.12, 0.24), rand(0.02, 0.05), { q: 2, delay: rand(0.12, 0.6) });
+	}
+
+	/** Water on a fire: a hiss that's all there at once and dies away, and a crackle under it as the metal cools. */
+	quench(v: Voice): void {
+		const to = this.at(v);
+		this.burst(to, "highpass", 2600, 0.055, 1.3, { attack: 0.03, sweepTo: 5200 });
+		this.burst(to, "bandpass", 1500, 0.2, 0.7, { q: 0.6, attack: 0.02, sweepTo: 800 });
+		for (let i = 0; i < 6; i++)
+			this.burst(to, "bandpass", rand(2400, 5000), rand(0.08, 0.18), rand(0.006, 0.016), {
+				q: 3,
+				delay: 0.25 + rand(0, 0.9),
+			});
+	}
+
 	/** Masonry coming down on a body: the thud of it, and chips of it knocking off. */
 	masonry(v: Voice, strength: number): void {
 		const s = Math.max(0.2, Math.min(1, strength));
@@ -1046,6 +1067,15 @@ export class Synth {
 		const L = CROWD_LOUD;
 		this.voice(to, rand(450, 900), rand(1000, 1450), rand(0.04, 0.07) * L, dur, 0, rand(0.15, 0.3), rand(0.025, 0.04));
 		this.burst(to, "bandpass", rand(2300, 2900), 0.03 * L, dur * 0.8, { q: 2, attack: 0.03 });
+	}
+
+	/** Somebody hurt, as they lie there: low, through a mouth that's hardly open, sinking, a moment after they've come down. */
+	groan(v: Voice): void {
+		const to = this.at(v);
+		const L = CROWD_LOUD;
+		const f0 = rand(115, 235);
+		const dur = rand(0.55, 1);
+		this.voice(to, f0, rand(380, 560), rand(0.045, 0.065) * L, dur, rand(0.25, 0.6), rand(0.25, 0.4), 0.018);
 	}
 
 	// ── The city ───────────────────────────────────────────────────────

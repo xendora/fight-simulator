@@ -715,7 +715,7 @@ function turnTo(p: Person, nx: number, nz: number, rate: number, dt: number): vo
 }
 
 /** Everything in one list, handed over into another. */
-function hand<T>(from: T[], out: T[]): T[] {
+export function hand<T>(from: T[], out: T[]): T[] {
 	out.length = 0;
 	out.push(...from);
 	from.length = 0;

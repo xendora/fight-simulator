@@ -146,7 +146,7 @@ test("a lost first try at today's fight can't be undone, and starting one again 
 	await expect(page.locator("#menu")).toContainText("Your first try today: it's the one that's kept.");
 	// (What it did to the street's people is in the morning's paper, beside it.)
 	const paper = page.getByRole("region", { name: "The Morning Block" });
-	await expect(paper).toContainText(/Saved.*Lost.*in all/s);
+	await expect(paper).toContainText(/Saved.*Hurt.*Lost.*in all/s);
 
 	// Another go, started again from the pause menu: asked first, and it's a try.
 	await page.getByRole("button", { name: "Try again" }).click();

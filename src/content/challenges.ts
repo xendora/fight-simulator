@@ -56,9 +56,9 @@ export const CHALLENGES: readonly Challenge[] = [
 	{
 		id: "cleanHands",
 		name: "Clean hands",
-		goal: "Win a round breaking 10 pieces of the city, with nobody in the crowd killed by your hand",
-		// (With nothing broken it's no more than winning: nobody's killed in half of all rounds.)
-		measure: (r, level) => onLevel(r.won && r.bystanders === 0 && r.chunks >= 10, level),
+		goal: "Win a round breaking 10 pieces of the city, with nobody in the crowd hurt or killed by your hand",
+		// (With nothing broken it's no more than winning: nobody's hurt in nearly half of all rounds.)
+		measure: (r, level) => onLevel(r.won && r.bystanders + r.injured === 0 && r.chunks >= 10, level),
 		tiers: [1, 2, 3],
 		byLevel: true,
 	},

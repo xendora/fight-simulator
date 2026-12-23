@@ -48,8 +48,9 @@ const HEAVY_IMPACT = 0.5;
 
 /**
  * The crowd, heard: those watching within `near` metres of the fight count (`full` of them is a
- * crowd at its loudest); how many cheering at once is a full cheer; and the chance someone just
- * scared screams, and the seconds before the next one can.
+ * crowd at its loudest); how many cheering at once is a full cheer; the chance someone just
+ * scared screams, and the seconds before the next one can; and the same between the groans of
+ * the hurt as they come down.
  */
 const CROWD_HEARD = {
 	near: 32,
@@ -59,6 +60,7 @@ const CROWD_HEARD = {
 	cheerRest: 0.6,
 	screams: 0.6,
 	screamRest: 0.35,
+	groanRest: 0.5,
 };
 
 /**
@@ -138,6 +140,7 @@ export class Sfx {
 	/** When it was asked to start (`performance.now()`). */
 	private wokenAt = 0;
 	private screamRest = 0;
+	private groanRest = 0;
 	/** Seconds before another shade's blow is heard coming (see `SHADE_HISS`). */
 	private hissRest = 0;
 	private cheerRest = 0;
@@ -224,6 +227,7 @@ export class Sfx {
 	 * crowd's own `cheer`, freshly started); an "ooh" a beat after a heavy
 	 * blow and a roar at a knockout (`gaspIn`, `roarIn`); and a scream from
 	 * anyone who's just been scared off, flung or grabbed (a few at a time).
+	 * (And the hurt, who groan where they lie: see `handle`. The dead don't.)
 	 */
 	private crowdSound(sim: Sim, dt: number, locate: Locate, synth: Synth | null): void {
 		const crowd = sim.crowd;
@@ -236,6 +240,7 @@ export class Sfx {
 		let cheered = 0;
 		const at = { x: 0, y: 1.6, z: 0 };
 		this.screamRest = Math.max(0, this.screamRest - dt);
+		this.groanRest = Math.max(0, this.groanRest - dt);
 		if (crowd && a && b && !quiet) {
 			const mx = (a.pos.x + b.pos.x) / 2;
 			const mz = (a.pos.z + b.pos.z) / 2;
@@ -254,7 +259,7 @@ export class Sfx {
 					}
 				}
 				const calm = was !== undefined && (was.mood === "walk" || was.mood === "watch" || was.mood === "peep");
-				const scared = p.mood === "flee" || p.mood === "fly" || p.mood === "held";
+				const scared = p.mood === "flee" || p.mood === "fly" || p.mood === "held" || (p.mood === "fright" && p.near);
 				if (calm && scared && this.screamRest <= 0 && Math.random() < CROWD_HEARD.screams) {
 					this.screamRest = CROWD_HEARD.screamRest;
 					this.count("crowd:scream");
@@ -643,6 +648,11 @@ export class Sfx {
 			// draw breath a beat after it; a knockout, they roar as it sinks in.)
 			if (e.type === "hit" && showWeight(e.move, e.strength) >= IMPACTS.fight.from) this.gaspIn = 0.12;
 			else if (e.type === "ko") this.roarIn = 0.35;
+			else if (e.type === "bystanderHurt" && this.groanRest <= 0 && !this.movie?.styled) {
+				this.groanRest = CROWD_HEARD.groanRest;
+				this.count("crowd:groan");
+				synth?.groan(locate(e.point));
+			}
 			// (A press of the player's that came to nothing: see `Cues`, which says it if there's somebody playing.)
 			else if (e.type === "refused" && e.who === 0) this.cues.refuse();
 			this.speak(this.voices.hear(e, sim), sim, locate, synth);
@@ -953,6 +963,12 @@ export class Sfx {
 					break;
 				case "ignite":
 					if (sim.props) synth.ignite(locate(sim.props.position(e.prop)));
+					break;
+				case "jet":
+					synth.soaked(locate(e.point));
+					break;
+				case "doused":
+					synth.quench(locate(e.point));
 					break;
 				case "explosion":
 					synth.explosion(locate(e.point), e.power);

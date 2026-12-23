@@ -7,6 +7,9 @@ import type { Props } from "../sim/props";
 import type { Vec3 } from "../sim/vec";
 import { CarBits } from "./carBits";
 import { CarModel, cutaway, fromMaterial, inThing } from "./carModel";
+import type { Air } from "./dust";
+import type { Lighting } from "./effects";
+import { JetView } from "./jetView";
 import { look } from "./look";
 import { INK, inflated, inked } from "./outline";
 import { propAtlas } from "./propPaint";
@@ -180,7 +183,7 @@ interface PropMesh {
 	/** Where it was drawn this frame (for a lamp's head). */
 	placed: THREE.Matrix4;
 	/** Hydrants: the water that sprays from where it stood once it's broken off. */
-	jet?: THREE.Group;
+	jet?: JetView;
 	maxHealth: number;
 }
 
@@ -239,7 +242,6 @@ export class PropView {
 	private readonly q = new THREE.Quaternion();
 	private readonly qb = new THREE.Quaternion();
 	private readonly p = new THREE.Vector3();
-	private time = 0;
 	/** The street lamps' heads (lit brighter at night: see `lamps`). */
 	private readonly lampHead = new THREE.MeshStandardMaterial({
 		color: 0xfff4c2,
@@ -260,13 +262,6 @@ export class PropView {
 				shadowSide: THREE.BackSide,
 			}),
 		);
-		const water = new THREE.MeshBasicMaterial({
-			color: gritty ? 0x93a6ad : 0xcfeaff,
-			transparent: true,
-			opacity: gritty ? 0.45 : 0.6,
-			depthWrite: false,
-			side: THREE.DoubleSide,
-		});
 		if (gritty) {
 			applySurface(tyre, "rubber", { mapping: "local", tile: 0.5, roughness: [0.72, 0.95], variation: 0.25 });
 			tyre.color.setHex(0x161616);
@@ -339,25 +334,9 @@ export class PropView {
 				mesh.car = car;
 				this.group.add(car.root);
 			} else if (def.kind === "hydrant") {
-				// What's left when it's knocked off: a column of water, and the spray falling round it.
-				const jet = new THREE.Group();
-				const column = new THREE.Mesh(new THREE.CylinderGeometry(0.34, 0.1, 3.4, 12, 1, true), water);
-				column.position.y = 1.7;
-				const spray = new THREE.Mesh(new THREE.SphereGeometry(0.9, 12, 8), water);
-				spray.scale.set(1, 0.45, 1);
-				spray.position.y = 3.4;
-				jet.add(column, spray);
-				// (The gritty look's street has the water lying on it: see `Traces`.)
-				if (!gritty) {
-					const pool = new THREE.Mesh(new THREE.CircleGeometry(1.9, 24), water);
-					pool.rotation.x = -Math.PI / 2;
-					pool.position.y = 0.02;
-					jet.add(pool);
-				}
-				jet.position.set(def.at.x, 0, def.at.z);
-				jet.visible = false;
-				this.group.add(jet);
-				mesh.jet = jet;
+				// What's left when it's knocked off: the main under it, open. (What lies on the street of it is `Traces`'.)
+				mesh.jet = new JetView(def.at.x, def.at.z);
+				this.group.add(mesh.jet.mesh);
 			}
 			this.meshes.push(mesh);
 		}
@@ -371,7 +350,7 @@ export class PropView {
 	showExtras(on: boolean): void {
 		this.carBits?.showExtras(on);
 		for (const [i, m] of this.meshes.entries()) {
-			if (m.jet) m.jet.visible = on;
+			m.jet?.warm(on);
 			if (m.car && !this.props.present(i)) m.car.root.visible = on;
 		}
 	}
@@ -410,10 +389,9 @@ export class PropView {
 		this.props = props;
 		for (const m of this.meshes) {
 			m.car?.reset();
-			if (m.jet) m.jet.visible = false;
+			m.jet?.update(false, 0, 0, null, null);
 		}
 		this.carBits?.reset();
-		this.time = 0;
 	}
 
 	/** What the prop is made of that someone with their feet here is up on (null: they aren't on one). */
@@ -428,7 +406,6 @@ export class PropView {
 	/** Follow the simulation (between its last two ticks), and show each car's damage. */
 	update(alpha: number, dt = 0, terrain: Terrain | null = null): void {
 		const s = this.props;
-		this.time += dt;
 		for (const [i, m] of this.meshes.entries()) {
 			const present = s.present(i);
 			if (m.car) {
@@ -437,11 +414,8 @@ export class PropView {
 				m.car.root.visible = present;
 			}
 			if (m.jet) {
-				// The main sprays on (pulsing) once the hydrant has gone.
-				m.jet.visible = !present;
-				if (terrain) m.jet.position.y = terrain.heightAt(m.jet.position.x, m.jet.position.z);
-				const pulse = 1 + 0.08 * Math.sin(this.time * 23 + i) + 0.05 * Math.sin(this.time * 37);
-				m.jet.scale.set(1, pulse, 1);
+				const { x, z } = s.def(i).at;
+				m.jet.update(!present, terrain?.heightAt(x, z) ?? 0, dt, this.air, this.lighting);
 			}
 			if (!present) {
 				if (m.batch) NOTHING.toArray(m.batch.matrices.array, m.slot * 16);
@@ -486,6 +460,15 @@ export class PropView {
 		}
 		this.carBits?.update(dt, terrain);
 		for (const b of this.batches) b.matrices.needsUpdate = true;
+	}
+
+	/** What the water of a broken main is lit by: what's in the air (see `relightAir`), and what's near it. */
+	air: Readonly<Air> | null = null;
+	lighting: Lighting | null = null;
+
+	/** Who draws the smoke of cars that are done for (null: it's balls of it, as in the comic look). */
+	set smoking(draws: CarBits["smoking"]) {
+		if (this.carBits) this.carBits.smoking = draws;
 	}
 
 	/** A hit on a car: a dent where it landed. */

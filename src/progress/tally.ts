@@ -149,8 +149,9 @@ export interface RoundStats {
 	chunks: number;
 	props: number;
 	explosions: number;
-	/** The street's people: killed by its own doing (those still in the air as the round ends, too), and saved. */
+	/** The street's people: killed by its own doing, only hurt by it (those still in the air as the round ends, too), and saved. */
 	bystanders: number;
+	injured: number;
 	saved: number;
 	/**
 	 * What became of the street's people, by whose hand: both sides', for the morning paper. (It goes on being counted
@@ -198,6 +199,8 @@ export class FightTally {
 	/** The tick a death last cost style on, and whoever has been saved so far (their place in the crowd), by whom. */
 	private lostAt = Number.NEGATIVE_INFINITY;
 	private readonly savedBy = new Map<number, Side>();
+	/** Whose doing it was that each of those hurt was (2: nobody's). */
+	private readonly hurtBy = new Map<number, 0 | 1 | 2>();
 	private lastGain = 0;
 	/** The tick style has drained up to. */
 	private drainedTo = 0;
@@ -242,6 +245,7 @@ export class FightTally {
 		this.shadeAt = -1;
 		this.lostAt = Number.NEGATIVE_INFINITY;
 		this.savedBy.clear();
+		this.hurtBy.clear();
 		this.lastGain = startTick;
 		this.drainedTo = startTick;
 		this.comboMoves = [];
@@ -386,13 +390,20 @@ export class FightTally {
 				case "explosion":
 					if (e.by === me) s.explosions++;
 					break;
+				case "bystanderHurt":
+					this.notSaved(e.who);
+					this.hurtBy.set(e.who, e.by ?? 2);
+					s.toll.hurt[e.by ?? 2]++;
+					if (e.by === me) s.injured++;
+					break;
 				case "bystanderDown": {
 					s.toll.lost[e.by ?? 2]++;
-					// (Saved, and killed all the same: they aren't both.)
-					const saver = this.savedBy.get(e.who);
-					if (saver !== undefined) s.toll.saved[saver]--;
-					if (saver === me) s.saved--;
-					this.savedBy.delete(e.who);
+					// (Saved or only hurt, and killed all the same: each of them is counted once, by the worst of it.)
+					this.notSaved(e.who);
+					const hurt = this.hurtBy.get(e.who);
+					if (hurt !== undefined) s.toll.hurt[hurt]--;
+					if (hurt === me) s.injured--;
+					this.hurtBy.delete(e.who);
 					if (e.by !== me) break;
 					s.bystanders++;
 					if (e.tick - this.lostAt < STYLE.lostRest) break;
@@ -424,10 +435,14 @@ export class FightTally {
 
 	/**
 	 * The round is over: add what its end is worth and give the whole of it.
-	 * `winner` as the match has it; `endTick` the tick it ended on; `falling` how many bystanders this side has
+	 * `winner` as the match has it; `endTick` the tick it ended on; `falling` how many bystanders this side has hurt or
 	 * done for who haven't come down yet (its last blow's, most likely).
 	 */
-	finish(end: { winner: Side | null; how: RoundEnd; perfect: boolean }, endTick: number, falling = 0): RoundStats {
+	finish(
+		end: { winner: Side | null; how: RoundEnd; perfect: boolean },
+		endTick: number,
+		falling: Readonly<{ lost: number; hurt: number }> = { lost: 0, hurt: 0 },
+	): RoundStats {
 		const s = this.s;
 		s.won = end.winner === this.me;
 		s.ko = s.won && end.how === "ko";
@@ -439,7 +454,8 @@ export class FightTally {
 		if (s.perfect) this.points(SCORE.perfect);
 		s.score = Math.round(this.score);
 		s.bestRank = this.best;
-		return { ...s, blows: { ...s.blows }, bystanders: s.bystanders + falling };
+		const { lost, hurt } = falling;
+		return { ...s, blows: { ...s.blows }, bystanders: s.bystanders + lost, injured: s.injured + hurt };
 	}
 
 	/** Seconds-left bonus for a knockout (the app knows the clock). */
@@ -522,6 +538,15 @@ export class FightTally {
 		this.news.push({ kind: "building", name: b.name });
 	}
 
+	/** Something has happened after all to one of the crowd who'd been saved: they aren't counted as that. */
+	private notSaved(who: number): void {
+		const saver = this.savedBy.get(who);
+		if (saver === undefined) return;
+		this.savedBy.delete(who);
+		this.s.toll.saved[saver]--;
+		if (saver === this.me) this.s.saved--;
+	}
+
 	private points(n: number): void {
 		this.score += n * (SCORE.multiplier[this.rank] ?? 1);
 	}
@@ -568,6 +593,7 @@ function blank(): RoundStats {
 		props: 0,
 		explosions: 0,
 		bystanders: 0,
+		injured: 0,
 		saved: 0,
 		toll: noToll(),
 		runUp: 0,

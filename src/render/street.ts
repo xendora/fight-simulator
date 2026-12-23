@@ -51,6 +51,7 @@ import {
 import { surface, surfaceNodes } from "./surfaces";
 import { bite, PAST, stageAt, stoneDamage } from "./tileDamage";
 import { LAMP, lampLight, WEATHER } from "./weather";
+import { asStreet, MIRROR } from "./wetMirror";
 
 /**
  * The materials of the street in the gritty look (physically based): the
@@ -813,9 +814,10 @@ export function streetMaterial(city: CityDef, dirt: THREE.Color | null): THREE.M
 
 	// Wet: darker, and glossy with the water on it. A puddle: darker still, a darker band of wet at its edge, and
 	// its sky only what the water's angle gives it (held down, so in shade it doesn't read as a pale patch).
-	// (The setts' joints are dark as it is: no darker under it, so they don't show through as a grid.)
+	// (The setts' joints are dark as it is: no darker under it, so they don't show through as a grid. And in the rain
+	// what's round it is as wet, and what it gives back is seen in it: it's hardly to be darker than that.)
 	const rim = still.mul(float(1).sub(puddle));
-	const under = joint.mul(sett).mul(0.4).add(0.45);
+	const under = mix(joint.mul(sett).mul(0.4).add(0.45), float(0.85), WEATHER.wet);
 	const wet = wetted(damp);
 	colour = colour
 		.mul(wet.dark)
@@ -824,14 +826,15 @@ export function streetMaterial(city: CityDef, dirt: THREE.Color | null): THREE.M
 	rough = rough.mul(wet.gloss);
 	rough = mix(rough, float(0.05), puddle);
 	normal = mix(normal, N, still).normalize();
-	ao = ao.mul(mix(float(1), float(0.5), puddle));
+	ao = ao.mul(mix(float(1), mix(float(0.5), float(1), WEATHER.wet), puddle));
 	m.colorNode = vec4(colour, 1);
 	m.roughnessNode = rough;
+	asStreet(m, max(damp.mul(MIRROR.stone), puddle));
 	m.normalNode = cameraViewMatrix.mul(vec4(normal, 0)).xyz.normalize();
 	m.aoNode = ao;
 
 	// (A puddle mirrors less of the city's glow: it would be one bright sheet, as flat slabs would.)
-	const mirrors = per(k, MIRRORS).mul(float(1).sub(puddle.mul(0.6)));
+	const mirrors = per(k, MIRRORS).mul(float(1).sub(puddle.mul(mix(float(0.6), float(0.15), WEATHER.wet))));
 	m.emissiveNode = byNight({ colour, normal, rough, ao, damp, pool: outdoor, broken, mirrors }).add(
 		groundFloorLight(floorCell, colour, P, none),
 	);
@@ -950,6 +953,7 @@ export function pavingMaterial(city: CityDef): THREE.MeshStandardNodeMaterial {
 	const rough = mix(inner.roughness, faceRough, top).mul(wet.gloss);
 	m.colorNode = vec4(lit, 1);
 	m.roughnessNode = rough;
+	asStreet(m, damp.mul(MIRROR.stone).mul(top));
 	m.normalNode = mix(inner.normal, cameraViewMatrix.mul(vec4(bent, 0)).xyz, top).normalize();
 	const [ao, pool] = [float(1), float(1)];
 	const mirrors = per(k, MIRRORS).mul(top);

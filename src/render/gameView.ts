@@ -11,6 +11,7 @@ import { WallDents } from "../anim/wallDents";
 import type { Air } from "../audio/around";
 import type { Underfoot } from "../audio/steps";
 import type { Voice } from "../audio/synth";
+import { BLAST_LOOK } from "../content/blast";
 import { type CityDef, isCity } from "../content/city";
 import { CLOUD_KINDS } from "../content/dust";
 import { type FighterDef, fighterHeight, KNOCKOUT_SMEAR, type Smear } from "../content/fighters";
@@ -20,7 +21,8 @@ import { PROP_SPECS } from "../content/props";
 import type { Show } from "../content/scenes";
 import { heatOver } from "../heat";
 import { activeHitbox, dashing } from "../sim/combat";
-import type { Crowd } from "../sim/crowd";
+import { type Crowd, onFoot } from "../sim/crowd";
+import { INTACT } from "../sim/destruction";
 import type { SimEvent } from "../sim/events";
 import { type ActionKind, centreOffset, forwardOf } from "../sim/fighter";
 import type { PropBox } from "../sim/props";
@@ -34,11 +36,12 @@ import { BlowLight } from "./blowLight";
 import { glassTextures } from "./carModel";
 import { CityView } from "./cityView";
 import { type CrowdFrame, CrowdView } from "./crowdView";
+import { openWindow } from "./crowdWindows";
 import { Debris } from "./debris";
 import { type Blocker, blockedAlong, Director } from "./director";
-import { NEAR_WHOM, relightAir } from "./dust";
+import { type Air as LitAir, NEAR_WHOM, relightAir } from "./dust";
 import { EAR, heardAt } from "./ear";
-import { Effects } from "./effects";
+import { Effects, type Lighting } from "./effects";
 import { EJECTA, Ejecta } from "./ejecta";
 import { FightCamera, heldOver, hurlOf, type Obstacle, streetObstacles } from "./fightCamera";
 import { FighterView } from "./fighterView";
@@ -49,21 +52,24 @@ import { blowUnder, type Dig, GROUND_MARKS, type GroundImpact, groundImpacts } f
 import { GroundMarks } from "./groundMarks";
 import { setRim } from "./heroRig";
 import { type Blow, driven, heft, IMPACTS, Impact, showWeight, weighHit } from "./impact";
+import { JetView } from "./jetView";
 import { type LightName, lightNamed, look, muted } from "./look";
 import { nextFrame } from "./nextFrame";
 import { INKS } from "./outline";
 import { PhysicsDebugView } from "./physicsDebugView";
 import { PropView } from "./propView";
 import { pixelRatioFor, QUALITIES, type Quality } from "./quality";
+import { Rain } from "./rain";
 import { relightRooms } from "./roomLight";
 import { BIG } from "./shadows";
 import { Jolt, joltOf } from "./shake";
 import { Shockwaves } from "./shockwave";
 import { fogNode, Sky } from "./sky";
+import { Splashes } from "./splashes";
 import { Trails } from "./trails";
 import { Underfeet } from "./underfoot";
 import { spall } from "./wallView";
-import { Rain, StreetLamps, WEATHER, weatherOf } from "./weather";
+import { StreetLamps, WEATHER, weatherOf } from "./weather";
 
 export interface GameViewOptions {
 	/** Use the WebGL2 backend even where WebGPU is available. */
@@ -171,7 +177,19 @@ export class GameView {
 	private readonly blowLight = look().blowLight ? new BlowLight() : null;
 	/** Falling rain, shown when the light has it. */
 	private readonly rain = new Rain();
+	private readonly splashes = new Splashes();
 	private readonly fire = new FireView();
+	/** What the light it is puts in the air (see `relightAir`). */
+	private airLit: LitAir | null = null;
+	/** What else lights dust and water in the air: what's near them; and whether the sun gets there. */
+	private readonly lighting: Lighting = {
+		near: (x, y, z, out) => {
+			this.streetLamps?.near(x, y, z, out);
+			this.blowLight?.near(x, y, z, out);
+		},
+		sunned: (x, y, z) =>
+			!this.city || this.city.sunned(x, y, z, this.toSun.copy(this.sun.position).normalize()) ? 1 : 0,
+	};
 	/** The light the street lamps nearest the fight throw on it (in a look with a blow's light: by night). */
 	private readonly streetLamps = look().blowLight ? new StreetLamps() : null;
 	/** The light's lamps, wet and rain (see `setLight`). */
@@ -265,18 +283,12 @@ export class GameView {
 		this.scene.add(sun);
 		this.sun = sun;
 		setRim(lk.rim.strength);
-		relightRooms(lk, relightAir(lk));
-		this.effects.light = {
-			near: (x, y, z, out) => {
-				this.streetLamps?.near(x, y, z, out);
-				this.blowLight?.near(x, y, z, out);
-			},
-			sunned: (x, y, z) =>
-				!this.city || this.city.sunned(x, y, z, this.toSun.copy(this.sun.position).normalize()) ? 1 : 0,
-		};
+		this.airLit = relightAir(lk);
+		relightRooms(lk, this.airLit);
+		this.effects.light = this.lighting;
 		if (this.blowLight) this.scene.add(this.blowLight.light);
 		if (this.streetLamps) this.scene.add(...this.streetLamps.lights);
-		this.scene.add(this.rain.mesh, this.fire.mesh);
+		this.scene.add(this.rain.mesh, this.splashes.mesh, this.fire.mesh);
 		this.scene.add(this.physicsDebug.lines);
 		this.scene.add(this.effects.group, this.shockwaves.group, this.trails.group, this.blades.group);
 		this.scene.add(this.crowdView.group);
@@ -360,6 +372,7 @@ export class GameView {
 		this.city?.showExtras(true);
 		this.crowdView.showExtras(true);
 		this.rain.warm(true);
+		this.splashes.warm(true);
 		this.fire.showExtras(true);
 		this.marks.showExtras(true);
 		for (const m of this.hitboxes) m.visible = true;
@@ -403,6 +416,7 @@ export class GameView {
 		this.city?.showExtras(false);
 		this.crowdView.showExtras(false);
 		this.rain.warm(false);
+		this.splashes.warm(false);
 		this.fire.showExtras(false);
 		this.marks.showExtras(false);
 		for (const m of this.hitboxes) m.visible = false;
@@ -420,7 +434,7 @@ export class GameView {
 
 	/** What the people in the street are doing: how many are walking, running, flying and lying down (for tests). */
 	get crowdMoods(): Record<string, number> {
-		const moods: Record<string, number> = { walk: 0, flee: 0, fly: 0, down: 0, held: 0, dead: 0 };
+		const moods: Record<string, number> = { walk: 0, fright: 0, flee: 0, fly: 0, down: 0, hobble: 0, held: 0, dead: 0 };
 		for (const p of this.crowd?.people ?? []) moods[p.mood] = (moods[p.mood] ?? 0) + 1;
 		return moods;
 	}
@@ -473,6 +487,7 @@ export class GameView {
 	handleWorld(events: readonly SimEvent[], sim: Sim): void {
 		if (this.directing) this.director.handle(events);
 		this.dig(events, sim);
+		this.blasts(events);
 		this.stir(events, sim);
 		this.scatter(events, sim);
 		this.traces?.handle(events, sim.props);
@@ -490,10 +505,11 @@ export class GameView {
 				this.blood.spill(e.point, hit?.dirX ?? 0, hit?.dirZ ?? 0, e.damage, this.stoodOn[e.victim] ?? 0);
 				this.fighters[e.victim]?.injure(victim, e.damage, !this.unmarked);
 			}
-			// A bystander killed: blood thrown up as they land, and the pool they lie in.
-			if (e.type === "bystanderDown") {
-				this.blood.spill({ x: e.point.x, y: e.point.y + 0.3, z: e.point.z }, 0, 0, 60, e.point.y);
-				this.blood.pool(e.point.x, e.point.z, e.point.y);
+			// A bystander killed: blood thrown up as they land, and the pool they lie in. (Only hurt, a few drops.)
+			if (e.type === "bystanderDown" || e.type === "bystanderHurt") {
+				const dead = e.type === "bystanderDown";
+				this.blood.spill({ x: e.point.x, y: e.point.y + 0.3, z: e.point.z }, 0, 0, dead ? 60 : 15, e.point.y);
+				if (dead) this.blood.pool(e.point.x, e.point.z, e.point.y);
 			}
 			if (e.type === "propHit") this.props?.dent(e.prop, e.point, e.strength);
 			else if (e.type === "hit" && (e.damage > 0 || e.move === "superHurl")) {
@@ -837,6 +853,25 @@ export class GameView {
 					"metal",
 				);
 			}
+		}
+	}
+
+	/** Things blowing up (see BLAST_LOOK): the street lit by each, its fireball and its smoke, and the camera pushed in. */
+	private blasts(events: readonly SimEvent[]): void {
+		const { light, push } = BLAST_LOOK;
+		const eye = this.camera.position;
+		for (const e of events) {
+			if (e.type !== "explosion") continue;
+			const over = { x: e.point.x, y: e.point.y + light.up, z: e.point.z };
+			const roof = this.city?.clearTo(over, { ...over, y: over.y + 4 }) ?? 1;
+			const seen = this.city?.clearTo(eye, over) ?? 1;
+			const much = (roof < 1 ? light.indoors : 1) * (seen < 0.9 ? light.hidden : 1);
+			const flared = this.flashes && (this.blowLight?.blast(e.point, e.radius, eye, much) ?? false);
+			this.effects.blast(e.point, e.radius, flared);
+			const far = Math.hypot(e.point.x - eye.x, e.point.y - eye.y, e.point.z - eye.z);
+			const [off, near] = push.from;
+			const by = Math.min(1, Math.max(0, (off - far) / (off - near)));
+			if (by > 0) this.push(push.by[0] + (push.by[1] - push.by[0]) * by);
 		}
 	}
 
@@ -1190,6 +1225,7 @@ export class GameView {
 		this.crowdView.bind(
 			this.crowd,
 			sim.fighters.map((f) => ({ name: f.def.name, primary: f.def.look.primary, accent: f.def.look.accent })),
+			(chunk) => (isCity(sim.arena) ? openWindow(sim.arena.structures, chunk) : null),
 		);
 		this.blood.reset();
 		this.fire.reset();
@@ -1266,14 +1302,16 @@ export class GameView {
 		this.sun.intensity = l.sun.intensity;
 		this.sun.position.set(...l.sun.from);
 		setRim(l.edge ?? look().rim.strength);
-		relightRooms(l, relightAir(l));
+		this.airLit = relightAir(l);
+		relightRooms(l, this.airLit);
+		if (this.props) this.props.air = this.airLit;
 		this.renderer.toneMappingExposure = look().exposure * (l.exposure ?? 1);
 		// The lamps lit, the street wet, rain: uniforms every material that shows them shares.
 		this.weather = weatherOf(l);
 		WEATHER.lamps.value = this.weather.lamps;
 		WEATHER.wet.value = this.weather.wet;
-		// (Rain shows as light catches it: dimmer by night.)
-		this.rain.set(this.weather.rain, Math.min(1, (l.fill.intensity + 0.3 * l.sun.intensity) / 1.8));
+		this.rain.set(this.weather.rain);
+		this.splashes.set(this.weather.rain);
 		this.streetLamps?.set(this.weather.lamps);
 		for (const place of this.places.values()) place.props?.lamps(this.weather.lamps);
 		this.props?.lamps(this.weather.lamps);
@@ -1373,7 +1411,12 @@ export class GameView {
 		}
 		this.props = sim.props ? new PropView(sim.props) : null;
 		this.props?.lamps(this.weather.lamps);
-		if (this.props) this.arena?.add(this.props.group);
+		if (this.props) {
+			this.props.smoking = this.effects.wisps;
+			this.props.air = this.airLit;
+			this.props.lighting = this.lighting;
+			this.arena?.add(this.props.group);
+		}
 	}
 
 	/** How much drawing work to spend: resolution, shadows and outlines. Changes nothing about the fight. */
@@ -1388,6 +1431,8 @@ export class GameView {
 		}
 		this.showDetail(q);
 		this.rain.setShare(q.rain);
+		this.splashes.setShare(q.rain);
+		JetView.setShare(q.rain);
 		this.effects.share = q.dust;
 		const grading = look().grade;
 		if (grading) this.grade?.setQuality(q.name !== "low", grading.grain);
@@ -1439,6 +1484,11 @@ export class GameView {
 
 	private readonly fist = new THREE.Vector3();
 	private readonly crowdNeeds: CrowdFrame = {};
+	/** Where the two of them are, about chest high: what the crowd's looking at. */
+	private readonly watched: [Vec3, Vec3] = [
+		{ x: 0, y: 0, z: 0 },
+		{ x: 0, y: 0, z: 0 },
+	];
 
 	/**
 	 * What the crowd's drawing needs from this frame: whose fist has whom by
@@ -1458,6 +1508,20 @@ export class GameView {
 			}
 			return null;
 		};
+		for (const [i, f] of sim.fighters.entries()) {
+			const at = this.watched[i] as Vec3;
+			at.x = f.pos.x;
+			at.y = f.pos.y + centreOffset(f.def) * 1.3;
+			at.z = f.pos.z;
+		}
+		this.crowdNeeds.fight = this.watched;
+		// (Not while it's still on its way in, or on somebody coming in; and a movie's cuts from place to place.)
+		this.crowdNeeds.eye = this.directing || sim.tick < 60 ? null : this.camera.position;
+		this.crowdNeeds.behind = this.follow;
+		const { destruction } = sim;
+		this.crowdNeeds.stands = destruction
+			? (c) => destruction.state(c) === INTACT && !destruction.masonry?.paneBroken(c)
+			: undefined;
 		return this.crowdNeeds;
 	}
 
@@ -1574,6 +1638,7 @@ export class GameView {
 			this.fighters.map((f) => f.root.position),
 			this.terrain,
 		);
+		this.effects.burning(this.fire.alight, dt);
 		// The street lamps' light, where they stand now, on the fight (by night), and a fire's near it.
 		const lit = this.props && this.streetLamps ? this.props.lampsAt(this.streetLamps.heads) : 0;
 		if (this.streetLamps && this.fighters.length >= 2) {
@@ -1625,6 +1690,7 @@ export class GameView {
 		}
 		const t3 = performance.now();
 		this.sky?.follow(this.camera);
+		this.splashes.update(this.camera.position, this.camera.getWorldDirection(this.scratch));
 		this.grade?.step(realDt);
 		this.grade?.jolted(this.jolt.fringe, this.jolt.lift);
 		this.jolt.flashes = this.flashes;
@@ -1689,7 +1755,7 @@ export class GameView {
 		};
 		for (const p of sim.crowd?.people ?? []) {
 			// (Shades aren't got out of the way of: the camera's in among them.)
-			if (p.mood !== "walk" && p.mood !== "watch" && p.mood !== "flee") continue;
+			if (!onFoot(p.mood)) continue;
 			Object.assign(next(), { x: p.x, z: p.z, yaw: 0, halfX: 0.35, halfZ: 0.35, bottom: p.y - 0.2, top: p.y + 1.85 });
 		}
 		this.blockerCount = n;

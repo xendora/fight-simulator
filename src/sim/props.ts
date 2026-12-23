@@ -105,6 +105,9 @@ export class Props {
 	/** How fast each loose one was going as the physics step began (x, y, z; not a number: it wasn't loose, or lay still). */
 	private readonly going: Float32Array;
 
+	/** The hardest each bystander who's been let go of has come up against anything since (m/s, lost at once: see `bumped`). */
+	private readonly bumps = new Map<number, number>();
+
 	/** The first of the slots kept for bystanders (one each, after the street's own props). */
 	private readonly firstPerson: number;
 	/** The first of the slots kept for the other halves of things cut in two (after the bystanders'). */
@@ -283,7 +286,8 @@ export class Props {
 
 	/**
 	 * Bystanders who've been let go (dropped, or thrown and now spent) go
-	 * back to the street: they fall from where they are, get up and run.
+	 * back to the street: they fall from where they are, and it's the crowd's
+	 * to say what becomes of them.
 	 */
 	returnPeople(): void {
 		if (!this.crowd) return;
@@ -291,8 +295,8 @@ export class Props {
 			const p = this.list[i] as Prop;
 			if (!p.body || p.heldBy >= 0 || p.thrownBy >= 0) continue;
 			const v = p.body.linvel();
-			// (Thrown, they don't get up from it; set down, they do.)
-			this.crowd.release(i - this.firstPerson, { x: v.x, y: v.y, z: v.z }, p.threw);
+			// (Thrown, they're hurt by it, or worse, by what they were thrown into; set down, they aren't.)
+			this.crowd.release(i - this.firstPerson, { x: v.x, y: v.y, z: v.z }, p.threw, this.bumps.get(i));
 			p.threw = -1;
 			this.byCollider.delete(p.collider);
 			this.world.removeRigidBody(p.body);
@@ -817,6 +821,12 @@ export class Props {
 		p.threw = thrown ? by : -1;
 		p.thrownAt = tick;
 		p.met.length = 0;
+		this.bumps.delete(i);
+	}
+
+	/** A bystander in the air has come up against something: it took that much speed off them at once (m/s). */
+	bumped(i: number, lost: number): void {
+		if (lost > (this.bumps.get(i) ?? 0)) this.bumps.set(i, lost);
 	}
 
 	/** It has slowed down (or been in the air too long): harmless from now. */
@@ -849,6 +859,7 @@ export class Props {
 		p.body.setTranslation({ x: at.x + v.x * on, y: at.y + v.y * on, z: at.z + v.z * on }, true);
 		p.body.setRotation(turnedOn(q, w, on), true);
 		if (this.personOf(i) >= 0) {
+			this.bumped(i, Math.hypot(v.x - vel.x, v.y - vel.y, v.z - vel.z));
 			p.body.setLinvel(vel, true);
 			return;
 		}
@@ -962,6 +973,14 @@ export class Props {
 	/** Broken and about to blow up. */
 	burning(i: number): boolean {
 		return (this.list[i] as Prop).fuse >= 0;
+	}
+
+	/** Put it out before it blows up: a wreck like any other from then on, and that's all. False: it wasn't burning. */
+	douse(i: number): boolean {
+		const p = this.list[i] as Prop;
+		if (p.fuse < 0) return false;
+		p.fuse = -1;
+		return true;
 	}
 
 	/** How far through its fuse a burning one is: 0 as it catches, 1 as it blows up (0: not burning). */

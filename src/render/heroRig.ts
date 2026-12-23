@@ -181,13 +181,16 @@ export function asFighter<M extends THREE.Material>(m: M, side?: THREE.Node<"flo
 
 /**
  * For anything see-through that can come between them and the camera (dust, smoke): it's laid over them as it
- * ordinarily would be, but leaves their alpha as it is. They're still there behind it.
+ * ordinarily would be, but leaves their alpha as good as it is: they're still there behind it. (How much of the place
+ * it covers is added to it, 1 at the most, against their hundred. So over 1, which is what everything else has, it's how
+ * much stands in front: no dark of a corner is laid on that, see `CONTACT`. And under 1 it's a wet street, which gives
+ * back so much the less through smoke: see `MIRROR`.)
  */
 export const OVER_FIGHTERS = {
 	blending: THREE.CustomBlending,
 	blendSrc: THREE.SrcAlphaFactor,
 	blendDst: THREE.OneMinusSrcAlphaFactor,
-	blendSrcAlpha: THREE.ZeroFactor,
+	blendSrcAlpha: THREE.OneFactor,
 	blendDstAlpha: THREE.OneFactor,
 } as const;
 

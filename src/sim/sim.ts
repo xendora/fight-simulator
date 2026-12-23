@@ -1,6 +1,6 @@
 import { type ArenaBlock, type ArenaDef, testArena } from "../content/arena";
 import { isCity, keptOut, SMASH, STRUCTURE, type StructureDef } from "../content/city";
-import { CROWD } from "../content/crowd";
+import { CROWD, HARM, harmOf } from "../content/crowd";
 import { DAMAGE, strengthOf, units } from "../content/damage";
 import { bodyScale, defaultPair, type FighterDef, fighterHeight } from "../content/fighters";
 import { BURST, DUCK, MOBILITY } from "../content/flow";
@@ -15,6 +15,7 @@ import {
 	CATCH,
 	canLift,
 	FIRE,
+	JET,
 	LANDS,
 	landsAs,
 	ON_FIGHTER,
@@ -23,7 +24,7 @@ import {
 	PUNT,
 	THROW,
 } from "../content/props";
-import { SHADE, type ShadeKind, SLINGER } from "../content/shades";
+import { BRUTE, SHADE, type ShadeKind, SLINGER } from "../content/shades";
 import { carriedAs, HELD_OVER, isPost, type Quat, SWUNG, swingOf } from "../content/swings";
 import { caughtAt, caughtGone, sinceCaught, turnedToward } from "./catching";
 import { clapHits, letClap, type Wave } from "./clap";
@@ -67,6 +68,7 @@ import { Fires } from "./fires";
 import { actGrab, breakOut, byTheAnkle, decideGrab, landThrow, resolveGrabs, rocketHit } from "./grab";
 import { guardGone, wearGuard } from "./guard";
 import type { InputFrame } from "./input";
+import { Jets } from "./jets";
 import { Openings } from "./openings";
 import { initPhysics, lob, RAPIER, tiltXQuat, WORLD_GRAVITY } from "./physics";
 import { landPounce, resolvePounce } from "./pounce";
@@ -113,6 +115,8 @@ export interface Rules {
 	shades?: ShadeRule;
 	/** What's burning is only to look at: it hurts nobody and sets nothing off (a movie, a trial, a lesson). */
 	harmlessFire?: boolean;
+	/** Which of them the camera starts behind (left out: the first): the crowd that's there already is where it looks. */
+	seenFrom?: 0 | 1;
 }
 
 /** Ticks from a call to the shades being let go (they rise out of the ground in that time). */
@@ -179,8 +183,11 @@ export class Sim {
 	/** The people in the street, in a city. */
 	readonly crowd: Crowd | null = null;
 	private readonly crowdBoxes: PropBox[] = [];
+	private readonly burningAt: Readonly<Vec3>[] = [];
 	/** What a blast has left burning. */
 	readonly fires: Fires;
+	/** The mains that hydrants knocked off have left open. */
+	readonly jets: Jets;
 	/** Tearing through: the props each fighter's dash has already dealt with. */
 	private readonly torn: [Set<number>, Set<number>] = [new Set(), new Set()];
 	/** Thunderclaps' shockwaves on their way (see `shockwaves`), and the band one crossed this tick. */
@@ -200,7 +207,7 @@ export class Sim {
 	};
 	/** Pieces of wall a tear-through or a thunderclap broke loose, while they're still dangerous: which chunk, whose doing, until which tick. */
 	private readonly shrapnel: { chunk: number; by: 0 | 1; until: number }[] = [];
-	/** Pieces of building lately broken loose, and whose doing that was, which kill the bystanders they land on: see `debrisOnCrowd`. */
+	/** Pieces of building lately broken loose, and whose doing that was, which hurt the bystanders they land on: see `debrisOnCrowd`. */
 	private readonly falling: { chunk: number; until: number; by: 0 | 1 | null }[] = [];
 	/** Who last broke a piece off each building (null: nobody), and so whatever comes down after it. */
 	private readonly wreckedBy: (0 | 1 | null)[] = [];
@@ -289,10 +296,12 @@ export class Sim {
 				this.arena.spawns,
 				windowSpots(this.arena.structures),
 				this.arena.shades,
+				this.rules.seenFrom,
 			);
 			this.props = new Props(this.world, this.arena.props, this.crowd);
 		}
 		this.fires = new Fires(this.props);
+		this.jets = new Jets(this.props);
 
 		const [s0, s1] = this.arena.spawns.map(lifted) as [Vec3, Vec3];
 		const face0 = Math.atan2(s1.x - s0.x, s1.z - s0.z);
@@ -376,10 +385,12 @@ export class Sim {
 			if (frozen[f.index]) return { x: 0, y: 0, z: 0 };
 			this.boreThrough(f, ctx);
 			this.tearThrough(f, ctx);
+			if (this.jets.push(f)) ctx.events.push({ type: "jet", tick: ctx.tick, who: f.index, point: { ...f.pos } });
 			const input = inputs[f.index];
 			const move = actGrab(f, fighters[1 - f.index] as FighterState, input) ?? act(f, input);
 			const off = this.offPosts(f);
-			return off ? { x: move.x + off.x, y: move.y, z: move.z + off.z } : move;
+			const aside = this.jets.aside[f.index];
+			return { x: move.x + (off?.x ?? 0) + aside.x, y: move.y, z: move.z + (off?.z ?? 0) + aside.z };
 		});
 
 		// Split any fighter-vs-fighter overlap between the two moves...
@@ -1438,8 +1449,8 @@ export class Sim {
 	 * `Destruction.step`). A section of wall or floor that comes down on a
 	 * fighter hurts them and throws them down (a guard takes a share of it, a
 	 * dodge takes nothing), and one that lands on anyone in the street kills
-	 * them, as a wall coming down always has. Whoever walks into furniture
-	 * sends it flying.
+	 * them, or hurts them, if it's only the edge of it that has. Whoever walks
+	 * into furniture sends it flying.
 	 */
 	private collapses(ctx: CombatContext): void {
 		const d = this.destruction;
@@ -1450,14 +1461,15 @@ export class Sim {
 		if (d.fell.chunks > 0) {
 			const point = { x: d.fell.x, y: d.fell.y, z: d.fell.z };
 			ctx.events.push({ type: "collapse", tick: ctx.tick, point, chunks: d.fell.chunks, landed: false, strength: 0 });
-			crowd?.scare(point, 9);
+			crowd?.scare("collapse", point, 9);
 		}
 		for (const l of d.landings) {
 			const point = { x: l.x, y: l.y, z: l.z };
 			const strength = Math.min(1, (l.speed / 12) * Math.min(1, l.chunks / 6));
 			ctx.events.push({ type: "collapse", tick: ctx.tick, point, chunks: l.chunks + l.broke, landed: true, strength });
 			// (Set down gently, it only frightens them.)
-			crowd?.scare(point, 8, l.speed >= C.speed ? l.radius + 0.4 : 0, this.wreckedBy[l.structure] ?? null);
+			const knock = l.speed >= C.speed ? l.radius + 0.4 : 0;
+			crowd?.scare("collapse", point, 8, knock, this.wreckedBy[l.structure] ?? null, l.speed * HARM.under);
 		}
 		for (const sec of d.sections) {
 			if (!sec || sec.vy > -C.speed) continue;
@@ -1756,8 +1768,9 @@ export class Sim {
 	}
 
 	/**
-	 * Falling masonry kills whoever it lands on: any piece of a building
-	 * still moving at speed, for a while after it broke loose.
+	 * Falling masonry hurts whoever it lands on, or kills them, by how big a
+	 * piece it is and how fast it's coming: any of a building still moving at
+	 * speed, for a while after it broke loose.
 	 */
 	private debrisOnCrowd(crowd: Crowd): void {
 		const d = this.destruction;
@@ -1780,6 +1793,9 @@ export class Sim {
 			const across = Math.hypot(vx, vz);
 			const size = d.size(piece.chunk);
 			const reach = Math.max(size.x, size.z) + 0.1;
+			const weighs = size.x * size.y * size.z * SMASH.density;
+			// (Only as it comes down has it the ground to crush them against.)
+			const hard = Math.hypot(vx, vy < 0 ? vy * HARM.under : vy, vz);
 			crowd.strike(
 				{ x, y, z },
 				reach,
@@ -1788,6 +1804,8 @@ export class Sim {
 				Math.min(7, 2 + across * 0.6),
 				undefined,
 				piece.by,
+				true,
+				harmOf(hard, weighs),
 			);
 		}
 	}
@@ -1802,39 +1820,41 @@ export class Sim {
 		for (let k = this.events.length - 1; k >= 0; k--) {
 			const e = this.events[k] as SimEvent;
 			if (e.tick !== this.tick) break;
-			// People run from anything loud, and are thrown down by a blast.
-			if (e.type === "explosion") crowd.scare(e.point, e.radius * 3.5, e.radius * 0.9, e.by);
-			else if (e.type === "stompImpact") crowd.scare(e.point, e.radius * 2.2, e.radius * 0.75, e.who);
-			// (A thunderclap: everyone near runs. Whoever is in the wave's way is its own business: see `waveOn`.)
-			else if (e.type === "clap") crowd.scare(e.point, e.reach * 1.4);
+			// People take fright at anything loud (what they do about it goes by what it was), and are thrown down by a blast.
+			if (e.type === "explosion") crowd.scare("blast", e.point, e.radius * 3.5, e.radius * 0.9, e.by);
+			else if (e.type === "stompImpact")
+				crowd.scare("loud", e.point, e.radius * 2.2, e.radius * 0.75, e.who, range(HARM.stomp, e.power));
+			// (A thunderclap: whoever is in the wave's way is its own business: see `waveOn`.)
+			else if (e.type === "clap") crowd.scare("loud", e.point, e.reach * 1.4);
 			// (Someone breaking out: whoever is right there is thrown off their feet, and the other's shades are done for.)
 			else if (e.type === "burst") crowd.throwBack(e.point, BURST.reach, e.who);
-			else if (e.type === "smash" && e.chunks > 0) crowd.scare(e.point, 8, 1.6, e.by);
-			else if ((e.type === "hit" && e.strength >= 0.6) || (e.type === "propHit" && e.broke)) crowd.scare(e.point, 6);
+			else if (e.type === "smash" && e.chunks > 0)
+				crowd.scare("collapse", e.point, 8, 1.6, e.by, range(HARM.wall, e.strength));
+			else if ((e.type === "hit" && e.strength >= 0.6) || (e.type === "propHit" && e.broke))
+				crowd.scare("blow", e.point, 6);
 			// A good blow gets a cheer from whoever landed it has on their side.
 			if (e.type === "hit" && e.strength >= 0.45 && e.damage > 0) crowd.cheerFor(e.attacker);
 		}
-		// Whoever is in the way of the fight is killed by it: by a strike...
+		// Whoever is in the way of the fight is hurt by it, or killed (see HARM): by a strike...
 		for (const f of this.fighters) {
 			const hb = f.action.kind === "attack" ? activeHitbox(f) : null;
-			if (hb)
-				crowd.strike(
-					hb.center,
-					hb.radius + 0.15,
-					Math.sin(f.facing),
-					Math.cos(f.facing),
-					5 + 4 * hb.move.damage,
-					f.index,
-				);
+			if (hb) {
+				const worth = hb.move.damage * (1 + (f.action.power ?? 0)) * f.def.power;
+				const speed = 5 + 4 * hb.move.damage;
+				const harm = HARM.strike[0] + HARM.strike[1] * worth;
+				const way = forwardOf(f);
+				crowd.strike(hb.center, hb.radius + 0.15, way.x, way.z, speed, f.index, f.index, speed >= BRUTE.felled, harm);
+			}
 			// ...by whatever is being swung, all along it...
 			if (f.action.kind === "swing" && f.holding >= 0 && f.holdingKind && swingLands(f.holdingKind, swingFrame(f))) {
 				const { at, way, out } = swungAt(f, f.holdingKind, swingFrame(f));
 				const l = Math.hypot(way.x, way.z) || 1;
-				const half = PROP_SPECS[f.holdingKind].half;
+				const { half, mass } = PROP_SPECS[f.holdingKind];
 				const long = Math.max(half.x, half.y, half.z);
+				const harm = harmOf(HARM.swing, mass);
 				for (const k of long > 0.6 ? [-0.7, 0, 0.7] : [0]) {
 					const p = { x: at.x + out.x * long * k, y: at.y, z: at.z + out.z * long * k };
-					crowd.strike(p, 0.55, way.x / l, way.z / l, 9, f.index, f.index, true);
+					crowd.strike(p, 0.55, way.x / l, way.z / l, 9, f.index, f.index, true, harm);
 				}
 			}
 			// ...by someone tearing through...
@@ -1842,10 +1862,13 @@ export class Sim {
 				const mid = { x: f.pos.x, y: f.pos.y + centreOffset(f.def), z: f.pos.z };
 				crowd.strike(mid, TEAR.hole * 0.8, f.action.dirX ?? 0, f.action.dirZ ?? 0, 8, f.index, f.index, true);
 			}
-			// ...by a body flung the length of the block (everyone along the line of a super hurl)...
+			// ...by a body flung the length of the block (everyone along the line of a super hurl: whoever's in the way of
+			// the body itself, and whoever it goes close by)...
 			if (f.action.kind === "launched" && f.action.rocket) {
 				const mid = { x: f.pos.x, y: f.pos.y + centreOffset(f.def), z: f.pos.z };
-				crowd.strike(mid, SUPER_HURL.bore, f.action.dirX ?? 0, f.action.dirZ ?? 0, 9, undefined, sentBy(f));
+				const { dirX = 0, dirZ = 0 } = f.action;
+				const harm = harmOf(SUPER_HURL.speed, HARM.body);
+				crowd.strike(mid, SUPER_HURL.bore, dirX, dirZ, 9, undefined, sentBy(f), true, harm, f.def.radius);
 			}
 		}
 		// ...and by anything thrown, for as long as it's still going (a car goes on after it has hit someone).
@@ -1860,15 +1883,16 @@ export class Sim {
 				continue;
 			}
 			const half = flying.half(i);
-			const hard = Math.min(9, speed * 0.6);
 			crowd.strike(
 				flying.position(i),
 				Math.max(half.x, half.z),
 				v.x / speed,
 				v.z / speed,
-				hard,
+				Math.min(9, speed * 0.6),
 				undefined,
 				by === 0 ? 0 : 1,
+				true,
+				harmOf(speed, flying.mass(i)),
 			);
 		}
 		// ...and by falling masonry.
@@ -1949,12 +1973,18 @@ export class Sim {
 			},
 			undefined,
 			(p, x, z, max) => this.solidAlong(p, x, z, max),
+			this.alight(),
 		);
 		for (const k of crowd.takeFallen(this.fallen)) {
 			const p = crowd.people[k] as (typeof crowd.people)[number];
 			// (Where the middle of them lies.)
 			const point = { x: p.x, y: p.y, z: p.z };
 			this.events.push({ type: "bystanderDown", tick: this.tick, who: k, point, by: p.doomedBy });
+		}
+		for (const k of crowd.takeHurt(this.fallen)) {
+			const p = crowd.people[k] as (typeof crowd.people)[number];
+			const point = { x: p.x, y: p.y, z: p.z };
+			this.events.push({ type: "bystanderHurt", tick: this.tick, who: k, point, by: p.hurtBy });
 		}
 		for (const { k, how, lands } of crowd.shades.takeNews(this.shadeNews)) {
 			const p = crowd.people[k] as (typeof crowd.people)[number];
@@ -1970,6 +2000,16 @@ export class Sim {
 		}
 		for (const { from, x, y, z } of crowd.shades.takeBroken(this.shadeOut))
 			this.events.push({ type: "shade", tick: this.tick, who: from, kind: "slinger", how: "out", point: { x, y, z } });
+	}
+
+	/** Where everything's burning: fuel, wrecks, and whatever's about to blow up. */
+	private alight(): readonly Readonly<Vec3>[] {
+		const out = this.burningAt;
+		out.length = 0;
+		for (const f of this.fires.list) out.push(f.at);
+		const props = this.props;
+		for (let i = 0; props && i < props.count; i++) if (props.burning(i)) out.push(props.position(i));
+		return out;
 	}
 
 	/** The way from a fighter to the other one, along the ground (a unit vector): the way the player's camera looks. */
@@ -2108,11 +2148,12 @@ export class Sim {
 	private burn(ctx: CombatContext): void {
 		const { fires, props } = this;
 		fires.step();
+		if (props) this.douse(ctx, props);
 		if (!props || this.rules.harmlessFire) return;
 		for (const f of this.fighters) {
 			const last = fires.burnt[f.index];
 			if (f.koed || clearOfFlames(f) || ctx.tick - last < FIRE.burn.every) continue;
-			const fire = fires.list.find((b) => fires.short(b, f.pos, f.def.radius) < 0);
+			const fire = fires.list.find((b) => !b.doused && fires.short(b, f.pos, f.def.radius) < 0);
 			if (!fire) continue;
 			const at = { x: f.pos.x, y: f.pos.y + 0.1, z: f.pos.z };
 			fires.burnt[f.index] = ctx.tick;
@@ -2124,11 +2165,30 @@ export class Sim {
 		}
 		for (const b of fires.list) {
 			const since = b.age - FIRE.spread.after;
-			if (since < 0 || since % FIRE.spread.every !== 0) continue;
+			if (b.doused || since < 0 || since % FIRE.spread.every !== 0) continue;
 			for (let i = 0; i < props.count; i++) {
 				if (i === b.prop || !props.present(i) || fires.from(b, i) > FIRE.spread.near) continue;
 				if (!props.catchFire(i, FIRE.spread.fuse)) continue;
 				this.propWasHit(i, props.position(i), 0.2, { damage: 0, broke: true }, b.by, FIRE.spread.fuse);
+			}
+		}
+	}
+
+	/** The water of a broken main puts out what's burning near it, and what's about to go up (see JET). */
+	private douse(ctx: CombatContext, props: Props): void {
+		const { near, by } = JET.douses;
+		for (const { x, z } of this.jets.open()) {
+			for (const b of this.fires.list) {
+				if (this.fires.distance(b, { x, y: b.at.y, z }) > near) continue;
+				if (!b.doused) ctx.events.push({ type: "doused", tick: ctx.tick, prop: b.prop, point: { ...b.at } });
+				b.doused = true;
+				b.age += by;
+			}
+			for (let i = 0; i < props.count; i++) {
+				if (!props.burning(i) || !props.present(i)) continue;
+				const point = props.position(i);
+				if (props.distanceTo(i, { x, y: point.y, z }) <= near && props.douse(i))
+					ctx.events.push({ type: "doused", tick: ctx.tick, prop: i, point });
 			}
 		}
 	}
@@ -3079,7 +3139,11 @@ export class Sim {
 			const lost = props.jolted(i, way);
 			const threw = props.threw(i);
 			const flying = threw >= 0 && props.wentAt(i) >= LANDS.from;
-			if ((lost < LANDS.from && !flying) || props.personOf(i) >= 0) continue;
+			if (props.personOf(i) >= 0) {
+				props.bumped(i, lost);
+				continue;
+			}
+			if (lost < LANDS.from && !flying) continue;
 			const by = threw < 0 ? null : (threw as 0 | 1);
 			let wall = false;
 			if (flying && by !== null) {

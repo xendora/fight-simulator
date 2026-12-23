@@ -905,10 +905,15 @@ export class App {
 			const cinematic = this.mode === "cinematic";
 			const movie = this.mode === "movie" ? this.movie : null;
 			const timeLimit = this.match ? INTRO_TICKS + this.roundSeconds * 60 : 0;
+			// (Nobody playing, the camera is behind one of them for a fight, then the other.)
+			const turnAbout =
+				cinematic && this.match ? this.match.round % 2 === 0 : this.mode === "attract" && seed % 2 === 1;
+			const follow: 0 | 1 = turnAbout ? 1 : 0;
 			// (In training the super hurl is always there to practise. A cinematic round is made to last.)
 			const twisted = this.mode === "match" ? this.twist : null;
 			const rules = {
 				timeLimit,
+				seenFrom: follow,
 				freeSuper:
 					this.mode === "training" || this.mode === "trial" || this.mode === "lesson" || Boolean(twisted?.freeSuper),
 				damageScale: cinematic ? CINEMATIC.damage : MATCH.damage * (twisted?.damageScale ?? 1),
@@ -990,10 +995,7 @@ export class App {
 			this.stand.showcase = cinematic;
 			for (const [k, was] of carried.entries())
 				(k === 0 ? this.ai : this.stand).resume(was.shownSoFar, ...was.turnsTaken);
-			// (Nobody playing, the camera is behind one of them for a fight, then the other.)
-			const turnAbout =
-				cinematic && this.match ? this.match.round % 2 === 0 : this.mode === "attract" && seed % 2 === 1;
-			this.view.follow = turnAbout ? 1 : 0;
+			this.view.follow = follow;
 			this.replay = null;
 			this.replayState = "none";
 			this.slow.reset();

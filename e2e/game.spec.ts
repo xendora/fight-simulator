@@ -417,14 +417,15 @@ test("the look can be changed, and is remembered", async ({ page }) => {
 	expect(await page.evaluate(() => window.__fight?.app.settings.look)).toBe("gritty");
 });
 
-test("the gritty look loads cleanly and draws a fight", async ({ page }) => {
+test("the gritty look loads cleanly and draws a fight, in the rain too", async ({ page }) => {
 	// (Slow without a graphics card: see PLAY.)
+	test.setTimeout(240_000);
 	const errors: string[] = [];
 	page.on("pageerror", (e) => errors.push(e.message));
 	page.on("console", (m) => {
 		if (m.type() === "error") errors.push(m.text());
 	});
-	await page.goto("/?training&look=gritty");
+	await page.goto("/?training&look=gritty&quality=high");
 	await page.waitForFunction(() => window.__fight?.ready === true, undefined, { timeout: 90_000 });
 	expect(await page.evaluate(() => window.__fight?.app.settings.look)).toBe("gritty");
 	// The AI against itself for a moment: hits, blood, sparks, the grade.
@@ -433,6 +434,46 @@ test("the gritty look loads cleanly and draws a fight", async ({ page }) => {
 	await waitTicks(page, 30);
 	const s = await state(page);
 	expect(s.onScreen).toBe(true);
+
+	// On a wet night, held still: the street gives back the lamps and windows over it (see wetMirror.ts). The lower half
+	// of the picture with that and without, and how unlike they are beside two of the same (which have only their grain).
+	const programs = () => page.evaluate(() => window.__fight?.app.view.shaderPrograms ?? -1);
+	const before = await programs();
+	const picture = async (mirrored: number) => {
+		await page.evaluate(
+			(on) =>
+				new Promise<void>((drawn) => {
+					const app = window.__fight?.app;
+					if (!app) throw new Error("game not ready");
+					app.settings.timeScale = 0;
+					app.view.setLight("nightRain");
+					(app.view as unknown as { grade: { mirrored: { value: number } } }).grade.mirrored.value = on;
+					let frames = 0;
+					app.onFrameListeners.push(() => ++frames === 4 && drawn());
+				}),
+			mirrored,
+		);
+		return (await page.locator("canvas").first().screenshot()).toString("base64");
+	};
+	const shots = [await picture(1), await picture(1), await picture(0)];
+	const [same, without] = await page.evaluate(async (pngs) => {
+		const halves: Uint8ClampedArray[] = [];
+		for (const png of pngs) {
+			const img = new Image();
+			img.src = `data:image/png;base64,${png}`;
+			await img.decode();
+			const g = new OffscreenCanvas(img.width, img.height).getContext("2d");
+			if (!g) throw new Error("no canvas");
+			g.drawImage(img, 0, 0);
+			halves.push(g.getImageData(0, img.height >> 1, img.width, img.height >> 1).data);
+		}
+		const [a, b, c] = halves as [Uint8ClampedArray, Uint8ClampedArray, Uint8ClampedArray];
+		const unlike = (p: Uint8ClampedArray, q: Uint8ClampedArray) =>
+			p.reduce((sum, v, i) => sum + Math.abs(v - (q[i] as number)), 0) / p.length;
+		return [unlike(a, b), unlike(a, c)] as [number, number];
+	}, shots);
+	expect(without, `grain alone: ${same}`).toBeGreaterThan(same * 1.5);
+	expect(await programs()).toBe(before);
 	expect(errors).toEqual([]);
 });
 
@@ -594,10 +635,9 @@ test("a wrecked car burns, blows up, and the street runs from it", async ({ page
 		return { moods: f.app.view.crowdMoods, heard: f.sfx.played, exploded: f.app.sim.props?.exploded(0) };
 	});
 	expect(after.exploded).toBe(true);
-	// People near it are down or flying; others are running.
-	expect(
-		(after.moods.flee ?? 0) + (after.moods.fly ?? 0) + (after.moods.down ?? 0) + (after.moods.dead ?? 0),
-	).toBeGreaterThan(0);
+	// People near it are down or flying; others are down on a knee from it, or running.
+	const { flee = 0, fright = 0, fly = 0, down = 0, dead = 0 } = after.moods;
+	expect(flee + fright + fly + down + dead).toBeGreaterThan(0);
 	expect(after.heard.explosion ?? 0).toBeGreaterThan(0);
 });
 
@@ -641,7 +681,7 @@ test("hits draw blood and leave wounds, hard landings dig craters, and a new fig
 	await page.keyboard.press("KeyR");
 	await expect.poll(async () => (await state(page)).tick).toBeLessThan(30);
 	await waitTicks(page, 5);
-	expect(await mess()).toEqual(CLEAN);
+	expect({ ...(await mess()), banners: 0 }).toEqual(CLEAN);
 });
 
 test("the camera stays behind the player, and pushing forward goes at the opponent", async ({ page }) => {
@@ -758,7 +798,10 @@ test("people gather to watch the fight, hold banners up, and lean out of windows
 		});
 	const start = await crowd();
 	expect(start.atWindows).toBe(12);
-	// (Speeded up: a crowd takes a while to gather.)
+	// A good many are there from the start, with their banners up.
+	expect(start.watching).toBeGreaterThan(8);
+	expect(start.banners).toBeGreaterThan(4);
+	// (Speeded up: those at the windows take a while to notice.)
 	await page.evaluate(() => {
 		const app = window.__fight?.app;
 		if (app) app.settings.timeScale = 4;
