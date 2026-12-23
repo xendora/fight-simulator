@@ -1,10 +1,13 @@
 import "./style.css";
+import { chosenLook } from "./lookChoice";
+import { paintAhead } from "./paint/easel";
 import { hideFatal, showFatal } from "./ui/fatal";
 
 /**
  * The first thing to run, and small: it puts the loading screen to work,
  * checks the browser can run the game at all, and only then fetches the game
- * itself (which is big: a physics engine and a renderer).
+ * itself (which is big: a physics engine and a renderer). Meanwhile the
+ * textures are painted (see src/paint/easel.ts).
  */
 
 const loading = document.getElementById("loading");
@@ -77,7 +80,7 @@ function fetching(from: number, to: number): () => void {
 	const arrived = () => {
 		let bytes = 0;
 		for (const e of performance.getEntriesByType("resource") as PerformanceResourceTiming[]) {
-			if (e.name.endsWith(".js")) bytes += e.encodedBodySize;
+			if (/\.(js|wasm)$/.test(e.name)) bytes += e.encodedBodySize;
 		}
 		progress(from + (to - from) * Math.min(1, bytes / size), what);
 	};
@@ -93,6 +96,7 @@ async function boot(): Promise<void> {
 		showFatal("The game can't run here", problem, false);
 		return;
 	}
+	paintAhead(chosenLook());
 	const fetched = fetching(0.05, 0.5);
 	const { startGame } = await import("./game");
 	fetched();

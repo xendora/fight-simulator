@@ -1,5 +1,8 @@
 import * as THREE from "three/webgpu";
 import type { CityLight } from "../content/lights";
+import type { LookName } from "../content/looks";
+
+export type { LookName };
 
 /**
  * How the game looks, as data. There are two: the comic-book look the game
@@ -12,9 +15,6 @@ import type { CityLight } from "../content/lights";
  * so no view ever has to swap its materials, and no shader is ever built
  * mid-fight for it.
  */
-
-export type LookName = "comic" | "gritty";
-export const LOOK_NAMES: readonly LookName[] = ["gritty", "comic"];
 
 export interface Look {
 	name: LookName;
@@ -336,11 +336,6 @@ export function useLook(name: LookName): void {
 /** The light to see a place in: the look's own, or one by name. */
 export function lightNamed(name: LightName | null): Light {
 	return name ? LIGHTS[name][active.name] : active;
-}
-
-/** A look's name from a string (a URL option, a stored choice), or null if it isn't one. */
-export function lookNamed(s: string | null | undefined): LookName | null {
-	return LOOK_NAMES.find((n) => n === s) ?? null;
 }
 
 const grey = new THREE.Color();

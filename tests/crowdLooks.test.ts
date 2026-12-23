@@ -4,8 +4,9 @@ import { FIGURE } from "../src/anim/limp";
 import { heroes } from "../src/content/fighters";
 import { ROSTER } from "../src/content/ladder";
 import { SUITS } from "../src/content/suits";
+import { atlasBytes, FABRICS } from "../src/paint/fabrics";
 import { HAIRS, hair, head, WEARS } from "../src/render/crowdBodies";
-import { atlasBytes, CUT, FABRICS, PATTERN } from "../src/render/crowdMaterial";
+import { CUT, PATTERN } from "../src/render/crowdMaterial";
 import { apart, outfit, type TeamDress, TOLD_APART, toldApart } from "../src/render/crowdWardrobe";
 import { useLook } from "../src/render/look";
 

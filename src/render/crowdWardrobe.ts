@@ -1,6 +1,7 @@
 import * as THREE from "three/webgpu";
+import type { Fabric } from "../paint/fabrics";
 import type { Hair, Wear } from "./crowdBodies";
-import { CUT, type Fabric, type Look, PATTERN } from "./crowdMaterial";
+import { CUT, type Look, PATTERN } from "./crowdMaterial";
 import { muted } from "./look";
 
 /**

@@ -9,11 +9,15 @@ import {
 	pavements,
 	type Stone,
 } from "../anim/paving";
-import type { CityDef } from "../content/city";
+import { type CityDef, cityArena } from "../content/city";
 import { PUMPS } from "../content/props";
 import { CAST, type InsetKind, MARKINGS, type MarkStone } from "../content/streetMarks";
+import { painted } from "../paint/easel";
+import { INSET_PICTURES } from "../paint/insets";
+import type { Picture } from "../paint/picture";
+import { dice, inset, LANES, MASK_SIZE, paintMask, sheet } from "../paint/street";
 import { floorTone } from "./facade";
-import { INSET_PICTURES } from "./streetInsets";
+import { textureOf } from "./pictures";
 
 /**
  * The street of the gritty look, painted once: two sheets over the whole
@@ -39,9 +43,6 @@ import { INSET_PICTURES } from "./streetInsets";
  * The material lays tiling surfaces under these, so close up the ground is
  * sharp, and from far off the layout and the wear read.
  */
-
-/** The mask's R for each kind (the plaza is worked out from where it is: `PAVING.plazaHalf`). */
-export const MASK = { road: 0, kerb: 1 / 3, flag: 2 / 3, indoor: 1 } as const;
 
 /** The colours of the paving (sRGB), before wear. */
 export const PAVING_COLOURS = {
@@ -114,54 +115,22 @@ export function stoneColour(s: Stone, out: THREE.Color): THREE.Color {
 	base.setHex(s.inlay ? INLAY_COLOURS[s.inlay] : own);
 	return stoneTint(s, out).multiply(base);
 }
-
-/** The streets that cross the block: their middle lines (where the traffic runs). */
-const LANES = [-12.5, 12.5];
 /** Where cars pull in on the forecourt, along x: in front of the pumps, and between the two rows of them. */
 const PULL_IN = [15.3, 18.5];
-
-/** Seeded numbers (the same street every visit). */
-function dice(seed: number): () => number {
-	let s = seed;
-	return () => {
-		s = (s * 16807) % 2147483647;
-		return s / 2147483647;
-	};
-}
 
 const css = (hex: number, k = 1, a = 1) => {
 	const c = (shift: number) => Math.max(0, Math.min(255, Math.round(((hex >> shift) & 255) * k)));
 	return `rgba(${c(16)},${c(8)},${c(0)},${a})`;
 };
 
-const inset = (r: GroundRect, by: number): GroundRect => ({
-	x0: r.x0 + by,
-	z0: r.z0 + by,
-	x1: r.x1 - by,
-	z1: r.z1 - by,
-});
-
-/** A canvas over the block, with `px` from metres to its pixels. */
-function sheet(city: CityDef, size: number) {
-	const canvas = document.createElement("canvas");
-	canvas.width = size;
-	canvas.height = size;
-	const g = canvas.getContext("2d", { willReadFrequently: true }) as CanvasRenderingContext2D;
-	const half = city.halfSize;
-	const px = (m: number) => ((m + half) / (2 * half)) * size;
-	const rect = (r: GroundRect, grow = 0) =>
-		g.fillRect(px(r.x0 - grow), px(r.z0 - grow), px(r.x1 + grow) - px(r.x0 - grow), px(r.z1 + grow) - px(r.z0 - grow));
-	return { canvas, g, px, rect, per: size / (2 * half) };
-}
-
-const painted = new WeakMap<CityDef, THREE.CanvasTexture>();
+const coloured = new WeakMap<CityDef, THREE.CanvasTexture>();
 
 /** The street's colours (sRGB, 2048 px over the block). Painted the first time they're asked for a city, and kept. */
 export function streetColours(city: CityDef): THREE.CanvasTexture {
-	let sheet = painted.get(city);
+	let sheet = coloured.get(city);
 	if (!sheet) {
 		sheet = paintStreet(city);
-		painted.set(city, sheet);
+		coloured.set(city, sheet);
 	}
 	return sheet;
 }
@@ -416,55 +385,6 @@ function blot(g: CanvasRenderingContext2D, rand: () => number, x: number, y: num
 	g.fill();
 }
 
-/** Smooth value noise over the block, `cells` lattice cells across (0..1). */
-function noise(size: number, cells: number, rand: () => number): Float32Array {
-	const n = cells + 1;
-	const lattice = new Float32Array(n * n);
-	for (let i = 0; i < lattice.length; i++) lattice[i] = rand();
-	const out = new Float32Array(size * size);
-	for (let y = 0; y < size; y++) {
-		const fy = (y / size) * cells;
-		const iy = Math.floor(fy);
-		const ty = fy - iy;
-		const sy = ty * ty * (3 - 2 * ty);
-		for (let x = 0; x < size; x++) {
-			const fx = (x / size) * cells;
-			const ix = Math.floor(fx);
-			const tx = fx - ix;
-			const sx = tx * tx * (3 - 2 * tx);
-			const a = lattice[iy * n + ix] as number;
-			const b = lattice[iy * n + ix + 1] as number;
-			const c = lattice[(iy + 1) * n + ix] as number;
-			const d = lattice[(iy + 1) * n + ix + 1] as number;
-			const top = a + (b - a) * sx;
-			out[y * size + x] = top + (c + (d - c) * sx - top) * sy;
-		}
-	}
-	return out;
-}
-
-/** Blur a field by a box `r` texels across, both ways (a running sum: cheap however wide). */
-function boxBlur(src: Float32Array, size: number, r: number): Float32Array {
-	const tmp = new Float32Array(size * size);
-	const out = new Float32Array(size * size);
-	const pass = (from: Float32Array, to: Float32Array, stride: number, across: number) => {
-		for (let line = 0; line < size; line++) {
-			const base = line * across;
-			let sum = 0;
-			for (let k = -r; k <= r; k++) sum += from[base + Math.max(0, Math.min(size - 1, k)) * stride] as number;
-			for (let i = 0; i < size; i++) {
-				to[base + i * stride] = sum / (2 * r + 1);
-				const add = Math.min(size - 1, i + r + 1);
-				const drop = Math.max(0, i - r);
-				sum += (from[base + add * stride] as number) - (from[base + drop * stride] as number);
-			}
-		}
-	};
-	pass(src, tmp, 1, size);
-	pass(tmp, out, size, 1);
-	return out;
-}
-
 const lays = new WeakMap<CityDef, THREE.DataTexture>();
 
 /**
@@ -547,21 +467,26 @@ export function streetRows(paving: Paving): { rows: THREE.Vector4[]; markings: n
 	return { rows, markings, insets };
 }
 
-const masks = new WeakMap<CityDef, THREE.DataTexture>();
-const MASK_SIZE = 1024;
+const masks = new WeakMap<CityDef, THREE.Texture>();
 
 /**
  * What the street is made of, how wet and how worn (linear, 1024 px over the block: see `streetColours`' note). Worked
  * out once for a city, and shared.
  */
-export function streetMask(city: CityDef): THREE.DataTexture {
+export function streetMask(city: CityDef): THREE.Texture {
 	let mask = masks.get(city);
 	if (!mask) {
-		mask = maskOf(city);
+		// (What's painted beforehand is the city's that's fought in: another's is painted for it.)
+		const pictures =
+			asLaid(city) === asLaid(cityArena()) ? painted("street mask", () => paintMask(city)) : paintMask(city);
+		mask = textureOf(pictures[0] as Picture, { anisotropy: 4 });
 		masks.set(city, mask);
 	}
 	return mask;
 }
+
+/** How a city's ground is laid out, in a word: what its mask is worked out from. */
+const asLaid = (city: CityDef) => JSON.stringify([city.halfSize, pavements(city), indoors(city)]);
 
 /** How low and wet the street lies at a point, as it's drawn: over a half, water stands there. */
 export function puddleAt(city: CityDef, x: number, z: number): number {
@@ -571,92 +496,4 @@ export function puddleAt(city: CityDef, x: number, z: number): number {
 	if (i < 0 || j < 0 || i >= MASK_SIZE || j >= MASK_SIZE) return 0;
 	// (Its rows run from +z: see `flipRows`.)
 	return (data[((MASK_SIZE - 1 - j) * MASK_SIZE + i) * 4 + 1] as number) / 255;
-}
-
-function maskOf(city: CityDef): THREE.DataTexture {
-	const size = MASK_SIZE;
-	const half = city.halfSize;
-	const { g, rect, per } = sheet(city, size);
-	const paved = pavements(city);
-	// The kind: kerb bands first (the whole of each pavement), then the flags inside them, then indoors.
-	const level = (v: number) => {
-		const b = Math.round(v * 255);
-		return `rgb(${b},${b},${b})`;
-	};
-	g.fillStyle = level(MASK.road);
-	g.fillRect(0, 0, size, size);
-	g.fillStyle = level(MASK.kerb);
-	for (const r of paved) rect(r);
-	g.fillStyle = level(MASK.flag);
-	for (const r of paved) rect(inset(r, PAVING.kerb.width));
-	g.fillStyle = level(MASK.indoor);
-	// (A pixel over, under the walls, so the floor's edge never shows the street.)
-	for (const r of indoors(city)) rect(r, 1 / per);
-	const d = g.getImageData(0, 0, size, size).data;
-	const out = new Uint8Array(size * size * 4);
-	const at = (i: number) => (i + 0.5) / per - half;
-	const P = PAVING.plazaHalf;
-	const paving = new Float32Array(size * size);
-	for (let y = 0; y < size; y++) {
-		for (let x = 0; x < size; x++) {
-			const i = y * size + x;
-			const r = (d[i * 4] as number) / 255;
-			out[i * 4] = d[i * 4] as number;
-			paving[i] = Math.abs(at(x)) < P && Math.abs(at(y)) < P ? 1 : Math.min(1, r * 3);
-		}
-	}
-	// Polish: the setts worn smooth where the wheels run, along each street's lanes, and a little everywhere.
-	const rand = dice(23);
-	const wobble = noise(size, 31, rand);
-	const track = (t: number) => {
-		let most = 0;
-		for (const line of LANES) {
-			for (const off of [-2.55, -0.95, 0.95, 2.55]) {
-				const k = Math.abs(t - line - off) / 0.55;
-				if (k < 1) most = Math.max(most, (1 - k * k) ** 2);
-			}
-		}
-		return most;
-	};
-	for (let y = 0; y < size; y++) {
-		const tz = track(at(y));
-		for (let x = 0; x < size; x++) {
-			const i = y * size + x;
-			const polish = Math.min(1, 0.12 + Math.max(tz, track(at(x))) * (0.55 + 0.45 * (wobble[i] as number)));
-			out[i * 4 + 3] = Math.round(polish * (1 - (paving[i] as number)) * 255);
-		}
-	}
-	// The gutters: the road just off a kerb (paving close by, blurred out over half a metre).
-	const near = boxBlur(paving, size, Math.round(0.5 * per));
-	// Puddles in the low patches, at three sizes.
-	const big = noise(size, 9, rand);
-	const mid = noise(size, 23, rand);
-	const fine = noise(size, 61, rand);
-	for (let i = 0; i < paving.length; i++) {
-		const n = 0.4 * (big[i] as number) + 0.35 * (mid[i] as number) + 0.25 * (fine[i] as number);
-		const p = paving[i] as number;
-		const gutter = Math.min(1, (near[i] as number) * 2.2) * (1 - p);
-		let wet = (n - 0.5) * 2.6 - 0.08 + gutter * 0.5 * Math.max(0, 1.6 * (fine[i] as number) - 0.35);
-		// Paving drains: less stands on it.
-		wet = wet * (1 - 0.2 * p) + 0.02 * p;
-		if ((out[i * 4] as number) > 212) wet = 0;
-		out[i * 4 + 1] = Math.round(Math.max(0, Math.min(1, wet)) * 255);
-	}
-	// (Rows from −z, as the canvases' are, and flipped as they are: v is 1 at −z.)
-	const tex = new THREE.DataTexture(flipRows(out, size), size, size, THREE.RGBAFormat);
-	tex.colorSpace = THREE.NoColorSpace;
-	tex.generateMipmaps = true;
-	tex.magFilter = THREE.LinearFilter;
-	tex.minFilter = THREE.LinearMipmapLinearFilter;
-	tex.anisotropy = 4;
-	tex.needsUpdate = true;
-	return tex;
-}
-
-/** The rows of an RGBA image the other way up. */
-function flipRows(src: Uint8Array, size: number): Uint8Array {
-	const out = new Uint8Array(src.length);
-	const row = size * 4;
-	for (let y = 0; y < size; y++) out.set(src.subarray(y * row, (y + 1) * row), (size - 1 - y) * row);
-	return out;
 }

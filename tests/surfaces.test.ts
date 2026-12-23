@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { bakeSurface, detailBytes, normalsFromHeight, SURFACE_KINDS, type SurfaceFields } from "../src/render/surfaces";
+import { bakeSurface, detailBytes, normalsFromHeight, SURFACE_KINDS, type SurfaceFields } from "../src/paint/surfaces";
 
 const SIZE = 256;
 

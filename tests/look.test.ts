@@ -1,7 +1,8 @@
 import * as THREE from "three/webgpu";
 import { afterEach, describe, expect, it } from "vitest";
+import { LOOK_NAMES, lookNamed } from "../src/content/looks";
 import { headShell } from "../src/render/heroShapes";
-import { LOOK_NAMES, LOOKS, look, lookNamed, muted, useLook } from "../src/render/look";
+import { LOOKS, look, muted, useLook } from "../src/render/look";
 
 describe("looks", () => {
 	afterEach(() => useLook("gritty"));

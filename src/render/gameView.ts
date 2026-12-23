@@ -75,6 +75,8 @@ export interface GameViewOptions {
 	/** Use the WebGL2 backend even where WebGPU is available. */
 	forceWebGL?: boolean;
 	quality?: Quality;
+	/** Waited for once the graphics are up and before anything is built: what's being painted for it. */
+	painted?: () => Promise<void>;
 }
 
 /** No fighters: what the city is told to keep in view when it's to cut nothing open. */
@@ -332,6 +334,7 @@ export class GameView {
 		renderer.toneMappingExposure = lk.exposure;
 		await renderer.init();
 		container.appendChild(renderer.domElement);
+		await options.painted?.();
 		const view = new GameView(renderer);
 		if (lk.environment > 0) {
 			// The sky, and everything physically based lit by it (built once, here).

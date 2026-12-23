@@ -24,8 +24,9 @@ import {
 } from "three/tsl";
 import * as THREE from "three/webgpu";
 import { REBAR, WALL_DENTS } from "../anim/wallDents";
+import { FRACTURE_SLOPE } from "../paint/concrete";
 import { surfaceNodes } from "./surfaces";
-import { FRACTURE_SLOPE, MARKS, wallDetail, wallFracture, wallMarks } from "./wallPaint";
+import { MARKS, wallDetail, wallFracture, wallMarks } from "./wallPaint";
 import { WEATHER } from "./weather";
 
 type F = THREE.Node<"float">;

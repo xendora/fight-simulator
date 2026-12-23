@@ -6,9 +6,9 @@ import type { Terrain } from "../anim/terrain";
 import type { CityDef } from "../content/city";
 import { STAINS } from "../content/stains";
 import type { InsetKind } from "../content/streetMarks";
+import { INSET_PICTURES } from "../paint/insets";
 import { fractured } from "./fracture";
 import { pavingMaterial } from "./street";
-import { INSET_PICTURES } from "./streetInsets";
 import { stoneTint } from "./streetPaint";
 
 /** How much of its colour a piece of paving loses under a blast's thickest soot. */

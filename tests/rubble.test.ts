@@ -1,8 +1,9 @@
 import { Color } from "three/webgpu";
 import { describe, expect, it } from "vitest";
 import { cityArena, FITTINGS, type FittingKind, STREET_DOOR } from "../src/content/city";
+import { CELL, rubbleCells } from "../src/paint/rubble";
 import { type FittingPart, fittingTint, furnitureParts, partColour, STREET_DOORS } from "../src/render/furniture";
-import { CELL, rubbleCells, STUFFS, type Stuff, stuffIndex } from "../src/render/rubble";
+import { STUFFS, type Stuff, stuffIndex } from "../src/render/rubble";
 
 /** How much a field changes across the tile's edge and from one texel to the next inside it, both ways, on average. */
 function seams(field: Float32Array, size: number): { edge: number; inside: number } {

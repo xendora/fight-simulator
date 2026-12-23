@@ -94,19 +94,22 @@ describe("the ground storey's floors", () => {
 		const fills: { css: string; x: number; z: number; w: number; d: number }[] = [];
 		const make = document.createElement.bind(document) as unknown as () => { getContext: () => object };
 		let css: unknown = null;
-		const g = new Proxy(make().getContext(), {
+		const canvas = { width: 0, height: 0, getContext: () => g };
+		const g: object = new Proxy(make().getContext(), {
 			get: (t, key) =>
-				key === "fillRect"
-					? (x: number, z: number, w: number, d: number) => {
-							if (typeof css === "string") fills.push({ css, x, z, w, d });
-						}
-					: Reflect.get(t, key),
+				key === "canvas"
+					? canvas
+					: key === "fillRect"
+						? (x: number, z: number, w: number, d: number) => {
+								if (typeof css === "string") fills.push({ css, x, z, w, d });
+							}
+						: Reflect.get(t, key),
 			set: (_t, key, value) => {
 				if (key === "fillStyle") css = value;
 				return true;
 			},
 		});
-		Object.assign(document, { createElement: () => ({ width: 0, height: 0, getContext: () => g }) });
+		Object.assign(document, { createElement: () => canvas });
 		const own = cityArena();
 		const size = (streetColours(own).image as { width: number }).width;
 		const px = (v: number) => ((v + own.halfSize) / (2 * own.halfSize)) * size;

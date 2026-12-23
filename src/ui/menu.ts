@@ -6,6 +6,7 @@ import type { FighterDef } from "../content/fighters";
 import { opponentById, ROSTER } from "../content/ladder";
 import { LEVEL_NOTE, levelNumber, levelSaid } from "../content/levels";
 import { CHOICE_NAMES, LIGHT_CHOICES } from "../content/lights";
+import { LOOK_NAMES, type LookName } from "../content/looks";
 import { OUTLINES } from "../content/outlines";
 import { tollOf } from "../content/paper";
 import { SCENES, type Scene, sceneById } from "../content/scenes";
@@ -30,7 +31,7 @@ import { BACK, CROSS, DPAD, padPicture, START, STICK } from "../input/padPicture
 import type { Keeper } from "../progress/keeper";
 import { browserStore, exportCode, importCode, readSetting, writeSetting } from "../progress/profile";
 import { TRIALS } from "../progress/trial";
-import { LOOK_NAMES, type LookName, look } from "../render/look";
+import { look } from "../render/look";
 import { QUALITY_CHOICES } from "../render/quality";
 import { DUMMY_MODES, type DummyMode } from "../sim/ai/trainingDummy";
 import type { ButtonName } from "../sim/input";

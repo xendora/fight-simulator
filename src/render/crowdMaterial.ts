@@ -30,7 +30,9 @@ import {
 } from "three/tsl";
 import * as THREE from "three/webgpu";
 import { FIGURE } from "../anim/limp";
-import { bakeSurface, detailBytes, normalsFromHeight, type SurfaceKind } from "./surfaces";
+import { painted } from "../paint/easel";
+import { ACROSS, CELL, FABRICS, type Fabric, PAD, PITCH, paintFabrics, SHEET_H, SHEET_W } from "../paint/fabrics";
+import { textureOf } from "./pictures";
 
 /**
  * What the crowd is made of, in the gritty look: cloth (cotton, denim, knit, wool, leather), skin and hair,
@@ -41,18 +43,6 @@ import { bakeSurface, detailBytes, normalsFromHeight, type SurfaceKind } from ".
  * of is in four attributes of its instance (`setFabric`), and all seven fabrics' maps are on one sheet (`fabricAtlas`,
  * each a seamless surface from `surfaces.ts` with a border of itself round it, so it tiles in its cell).
  */
-
-/** The fabrics, in their places on the sheet. */
-export const FABRICS = [
-	"cloth",
-	"denim",
-	"knit",
-	"wool",
-	"leather",
-	"skin",
-	"hair",
-] as const satisfies readonly SurfaceKind[];
-export type Fabric = (typeof FABRICS)[number];
 
 /** Patterns on cloth (`Look.pattern`). */
 export const PATTERN = {
@@ -121,64 +111,13 @@ const VARIES = [0.35, 0.55, 0.35, 0.4, 0.3, 0.3, 0.7];
 const CAVITY = [0.3, 0.35, 0.45, 0.3, 0.35, 0.15, 0.4];
 const RELIEF = [0.8, 1, 1.1, 0.7, 0.9, 0.45, 0.9];
 
-/** The sheet: cells `CELL` texels square, each with a border `PAD` wide of itself round it; four across, two down. */
-const CELL = 224;
-const PAD = 16;
-const PITCH = CELL + 2 * PAD;
-const ACROSS = 4;
-const SHEET_W = PITCH * ACROSS;
-const SHEET_H = PITCH * Math.ceil(FABRICS.length / ACROSS);
-
-/** The sheet's bytes: each fabric's normal map and detail map in its cell (pure, for tests). */
-export function atlasBytes(
-	cell = CELL,
-	pad = PAD,
-): { normal: Uint8Array; detail: Uint8Array; width: number; height: number } {
-	const pitch = cell + 2 * pad;
-	const width = pitch * ACROSS;
-	const height = pitch * Math.ceil(FABRICS.length / ACROSS);
-	const normal = new Uint8Array(width * height * 4);
-	const detail = new Uint8Array(width * height * 4);
-	for (const [k, kind] of FABRICS.entries()) {
-		const f = bakeSurface(kind, cell);
-		const n = normalsFromHeight(f.height, cell, f.relief);
-		const d = detailBytes(f);
-		const ox = (k % ACROSS) * pitch;
-		const oy = Math.floor(k / ACROSS) * pitch;
-		for (let y = 0; y < pitch; y++) {
-			const sy = (((y - pad) % cell) + cell) % cell;
-			for (let x = 0; x < pitch; x++) {
-				const sx = (((x - pad) % cell) + cell) % cell;
-				const from = (sy * cell + sx) * 4;
-				const to = ((oy + y) * width + ox + x) * 4;
-				for (let c = 0; c < 4; c++) {
-					normal[to + c] = n[from + c] as number;
-					detail[to + c] = d[from + c] as number;
-				}
-			}
-		}
-	}
-	return { normal, detail, width, height };
-}
-
-let sheet: { normal: THREE.DataTexture; detail: THREE.DataTexture } | null = null;
+let sheet: { normal: THREE.Texture; detail: THREE.Texture } | null = null;
 
 /** The sheet of every fabric's maps (made the first time it's asked for, before any fight). */
-function fabricAtlas(): { normal: THREE.DataTexture; detail: THREE.DataTexture } {
+function fabricAtlas(): { normal: THREE.Texture; detail: THREE.Texture } {
 	if (sheet) return sheet;
-	const bytes = atlasBytes();
-	const made = (data: Uint8Array) => {
-		const t = new THREE.DataTexture(data, bytes.width, bytes.height, THREE.RGBAFormat);
-		t.wrapS = THREE.ClampToEdgeWrapping;
-		t.wrapT = THREE.ClampToEdgeWrapping;
-		t.magFilter = THREE.LinearFilter;
-		t.minFilter = THREE.LinearMipmapLinearFilter;
-		t.generateMipmaps = true;
-		t.colorSpace = THREE.NoColorSpace;
-		t.needsUpdate = true;
-		return t;
-	};
-	sheet = { normal: made(bytes.normal), detail: made(bytes.detail) };
+	const [normal, detail] = painted("fabrics", paintFabrics).map((p) => textureOf(p));
+	sheet = { normal, detail } as { normal: THREE.Texture; detail: THREE.Texture };
 	return sheet;
 }
 

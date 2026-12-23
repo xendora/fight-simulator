@@ -16,6 +16,7 @@ import type { Limb } from "../anim/moveAnims";
 import type { Pose } from "../anim/pose";
 import { BODY, type Joints, newJoints, type Q, solveSkeleton } from "../anim/skeleton";
 import type { Emblem, HeroLook } from "../content/fighters";
+import { normalsFromHeight, type SurfaceKind } from "../paint/surfaces";
 import {
 	beltShape,
 	bootShape,
@@ -50,7 +51,7 @@ import {
 import { look, muted } from "./look";
 import { BODY_LINE, INK, outline } from "./outline";
 import { plainShadow } from "./shadows";
-import { normalsFromHeight, type SurfaceKind, surfaceNodes } from "./surfaces";
+import { surfaceNodes } from "./surfaces";
 
 /** Three-step toon shading ramp, generated rather than loaded. */
 export function toonRamp(): THREE.DataTexture {

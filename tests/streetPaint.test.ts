@@ -3,7 +3,7 @@ import { describe, expect, it } from "vitest";
 import { type GroundRect, hash, PAVING, Paving, SALT, stoneHash } from "../src/anim/paving";
 import { cityArena } from "../src/content/city";
 import { RELAID } from "../src/content/streetMarks";
-import { INSET_PICTURES } from "../src/render/streetInsets";
+import { INSET_PICTURES } from "../src/paint/insets";
 import { layTexture, streetRows } from "../src/render/streetPaint";
 
 /**

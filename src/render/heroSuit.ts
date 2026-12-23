@@ -15,9 +15,13 @@ import {
 } from "three/tsl";
 import * as THREE from "three/webgpu";
 import type { Emblem } from "../content/fighters";
-import { bakeGrime, GRIME_TILE, intoOpening } from "./heroShapes";
+import { painted } from "../paint/easel";
+import type { Picture } from "../paint/picture";
+import { paintGrime, paintSuitCloth } from "../paint/suits";
+import type { SurfaceKind } from "../paint/surfaces";
+import { intoOpening } from "./heroShapes";
 import { look } from "./look";
-import { type SurfaceKind, surface } from "./surfaces";
+import { textureOf } from "./pictures";
 
 /**
  * What a hero's suit is made of, in the gritty look: not one cloth all over
@@ -277,21 +281,12 @@ export interface SuitSpec {
 	sweat: number;
 }
 
-let grimeMap: THREE.DataTexture | null = null;
+let grimeMap: THREE.Texture | null = null;
 
-/** The grime tile (baked once, the first time a suit asks for it). */
-export function grimeTexture(): THREE.DataTexture {
-	if (grimeMap) return grimeMap;
-	const t = new THREE.DataTexture(bakeGrime(), GRIME_TILE, GRIME_TILE, THREE.RGBAFormat);
-	t.wrapS = THREE.RepeatWrapping;
-	t.wrapT = THREE.RepeatWrapping;
-	t.magFilter = THREE.LinearFilter;
-	t.minFilter = THREE.LinearMipmapLinearFilter;
-	t.generateMipmaps = true;
-	t.colorSpace = THREE.NoColorSpace;
-	t.needsUpdate = true;
-	grimeMap = t;
-	return t;
+/** The grime tile (made once, the first time a suit asks for it). */
+export function grimeTexture(): THREE.Texture {
+	grimeMap ??= textureOf(painted("suit grime", paintGrime)[0] as Picture, { repeats: true });
+	return grimeMap;
 }
 
 /** Metres one grime tile covers. */
@@ -300,39 +295,16 @@ export const GRIME_SPAN = 0.55;
 type F = THREE.Node<"float">;
 type V3 = THREE.Node<"vec3">;
 
-const packed = new Map<SurfaceKind, THREE.DataTexture>();
+const packed = new Map<SurfaceKind, THREE.Texture>();
 
-/**
- * A kind of surface's maps packed into one (for a suit, which lays three of
- * them on every point): R and G its relief's slope, B its roughness, A its
- * shade (colour variation, darker in its pits). One sample a layer, not two.
- */
-function suitTexture(kind: SurfaceKind): THREE.DataTexture {
+/** What a suit's layer is made of: a kind of surface's maps, packed into one (see `paintSuitCloth`). */
+function suitTexture(kind: SurfaceKind): THREE.Texture {
 	const made = packed.get(kind);
 	if (made) return made;
-	const s = surface(kind);
-	const normal = s.normal.image.data as Uint8Array;
-	const detail = s.detail.image.data as Uint8Array;
-	const size = s.normal.image.width;
-	const out = new Uint8Array(size * size * 4);
-	for (let i = 0; i < size * size; i++) {
-		const cavity = (detail[i * 4] as number) / 255;
-		const variation = (detail[i * 4 + 2] as number) / 255;
-		const tone = variation - 0.5 - 0.6 * (1 - cavity);
-		out[i * 4] = normal[i * 4] as number;
-		out[i * 4 + 1] = normal[i * 4 + 1] as number;
-		out[i * 4 + 2] = detail[i * 4 + 1] as number;
-		out[i * 4 + 3] = Math.round(Math.max(0, Math.min(1, 0.5 + 0.5 * tone)) * 255);
-	}
-	const t = new THREE.DataTexture(out, size, size, THREE.RGBAFormat);
-	t.wrapS = THREE.RepeatWrapping;
-	t.wrapT = THREE.RepeatWrapping;
-	t.magFilter = THREE.LinearFilter;
-	t.minFilter = THREE.LinearMipmapLinearFilter;
-	t.generateMipmaps = true;
-	t.anisotropy = 4;
-	t.colorSpace = THREE.NoColorSpace;
-	t.needsUpdate = true;
+	const t = textureOf(painted(`suit ${kind}`, () => paintSuitCloth(kind))[0] as Picture, {
+		repeats: true,
+		anisotropy: 4,
+	});
 	packed.set(kind, t);
 	return t;
 }

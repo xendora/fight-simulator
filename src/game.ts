@@ -13,10 +13,12 @@ import { loadPad } from "./input/gamepad";
 import { inHand } from "./input/inHand";
 import { boundTo, keyFor, keysVersion, loadKeys } from "./input/keyboard";
 import { PadRumble, shakeOf } from "./input/rumble";
+import { chosenLook } from "./lookChoice";
+import { paintedBy, paintingsReady } from "./paint/easel";
 import { Keeper } from "./progress/keeper";
 import { browserStore, loadProfile, readSetting, visitSeed, writeSetting } from "./progress/profile";
 import { GameView } from "./render/gameView";
-import { lightName, look, lookNamed, useLook } from "./render/look";
+import { lightName, look, useLook } from "./render/look";
 import {
 	AutoQuality,
 	QUALITIES,
@@ -28,6 +30,7 @@ import {
 import { UNREPLAYED } from "./round";
 import { DUMMY_MODES } from "./sim/ai/trainingDummy";
 import type { SimEvent } from "./sim/events";
+import { initPhysics } from "./sim/physics";
 import type { Sim } from "./sim/sim";
 import { showFatal } from "./ui/fatal";
 import { Hud } from "./ui/hud";
@@ -47,6 +50,8 @@ declare global {
 			sfx: Sfx;
 			/** The player's progress. */
 			keeper: Keeper;
+			/** Where each of the pictures painted ahead came from (see src/paint/easel.ts). */
+			paintedBy: typeof paintedBy;
 			bench: (options?: BenchOptions) => Promise<string>;
 			/** Make a film of a scene (the first, unless named): an MP4, and its size in bytes. */
 			film: (scene?: string, options?: import("./movie/film").FilmOptions) => Promise<Blob>;
@@ -83,13 +88,16 @@ export async function startGame(progress: (done: number, doing: string) => void)
 	const auto = new AutoQuality(startAt(readSetting(store, "fight.auto"), startingQuality()), (level) => {
 		writeSetting(store, "fight.auto", level);
 	});
-	// The look: ?look=comic or gritty, otherwise the player's choice, otherwise gritty. Fixed for the page.
-	useLook(lookNamed(params.get("look")) ?? lookNamed(readSetting(store, "fight.look")) ?? "gritty");
+	useLook(chosenLook());
 	document.body.classList.add(`look-${look().hud}`);
+	// (The physics engine gets itself ready meanwhile. If it can't, that's said when it's asked for.)
+	initPhysics().catch(() => {});
 	progress(0.5, "Starting the graphics");
 	const view = await GameView.create(container, {
 		forceWebGL: params.has("webgl"),
 		quality: QUALITIES[choice === "auto" ? auto.level : choice],
+		// What's painted has been on its way since the page opened, and mostly it's there by now.
+		painted: () => paintingsReady((share) => progress(0.52 + 0.13 * share, "Painting the city")),
 	});
 	progress(0.65, "Building the city");
 	// Brickwork: ?bricks=1 or 0, otherwise the player's choice, otherwise off. Fixed for the page.
@@ -510,6 +518,7 @@ export async function startGame(progress: (done: number, doing: string) => void)
 		ready: true,
 		sfx,
 		keeper,
+		paintedBy,
 		film: (scene, options) => makeFilm(sceneById(scene) ?? (SCENES[0] as Scene), options),
 		clip: (options) => makeClip(options),
 		bench: async (options) => {

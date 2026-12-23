@@ -45,4 +45,43 @@ describe("architecture", () => {
 			expect(problems).toEqual([]);
 		});
 	}
+
+	/** All that a file needs to run: what it imports, and what those import (not what it fetches later). */
+	const needs = (path: string, seen = new Set<string>()): Set<string> => {
+		if (seen.has(path)) return seen;
+		seen.add(path);
+		const src = stripComments(readFileSync(path, "utf8")).replace(/import type [^;]*;/g, "");
+		for (const m of src.matchAll(/(?:import|export)\s[^'"()]*?from\s*["']([^"']+)["']/g)) {
+			const spec = m[1] as string;
+			if (spec.startsWith(".")) needs(`${join(path, "..", spec)}.ts`, seen);
+			else seen.add(spec);
+		}
+		return seen;
+	};
+
+	it("paint/ runs away from the page: no three.js, nothing of the views, and none of the page's own canvases", () => {
+		for (const file of files(join(root, "paint"))) {
+			const all = [...needs(file)];
+			expect(
+				all.filter((f) => /^three/.test(f) || /^(render|ui|audio|input|dev)\//.test(relative(root, f))),
+				file,
+			).toEqual([]);
+			// (`brushOn` gives them something to paint on, wherever they are.)
+			if (!file.endsWith("picture.ts")) {
+				expect(stripComments(readFileSync(file, "utf8")), file).not.toMatch(/\b(window|document)\s*[.[]/);
+			}
+		}
+	});
+
+	it("the page's first script stays small: nothing in it but what it needs to start the rest", () => {
+		const all = [...needs(join(root, "main.ts"))].filter((f) => f.startsWith(root)).map((f) => relative(root, f));
+		expect(all.sort()).toEqual([
+			"content/looks.ts",
+			"lookChoice.ts",
+			"main.ts",
+			"paint/easel.ts",
+			"progress/settings.ts",
+			"ui/fatal.ts",
+		]);
+	});
 });

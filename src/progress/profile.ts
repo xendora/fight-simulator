@@ -7,7 +7,10 @@ import { PLAIN_TERMS } from "../content/terms";
 import { MATCH } from "../match";
 import type { HabitsSnapshot } from "../sim/ai/fighterAI";
 import { type Goals, type GoalUp, goalsNow, playGoals } from "./goals";
+import { readSetting, type Store, writeSetting } from "./settings";
 import type { RoundStats } from "./tally";
+
+export { browserStore, readSetting, type Store, writeSetting } from "./settings";
 
 /**
  * Everything the game remembers about a player, between visits: records,
@@ -21,45 +24,6 @@ export const PROFILE_KEY = "fight.profile";
 export const PROFILE_VERSION = 1;
 /** Where a kept profile that couldn't be read is put by, as it was, before a new one is written over it. */
 export const UNREAD_KEY = "fight.profile.unread";
-
-/** The few calls of `localStorage` used, so tests can hand in their own. */
-export interface Store {
-	getItem(key: string): string | null;
-	setItem(key: string, value: string): void;
-}
-
-/** Local storage if the browser lets us have it (a private window, or a blocked one, may not). */
-export function browserStore(): Store | null {
-	try {
-		const s = globalThis.localStorage;
-		if (!s) return null;
-		const probe = "fight.probe";
-		s.setItem(probe, "1");
-		s.removeItem(probe);
-		return s;
-	} catch {
-		return null;
-	}
-}
-
-/** Read a setting, or null if storage isn't there or won't say. */
-export function readSetting(store: Store | null, key: string): string | null {
-	try {
-		return store?.getItem(key) ?? null;
-	} catch {
-		return null;
-	}
-}
-
-/** Write a setting; quietly nothing if storage isn't there or is full. */
-export function writeSetting(store: Store | null, key: string, value: string): boolean {
-	try {
-		store?.setItem(key, value);
-		return store !== null;
-	} catch {
-		return false;
-	}
-}
 
 export interface Records {
 	/** Best score in a round, and in a whole fight (a match, today's fight, a ladder run). */
