@@ -17,12 +17,13 @@ export type LessonCheck =
 	| "breakOut"
 	| "superHurl"
 	// The drills' own (see CAUSES): a blow blocked straight after striking, one landed straight after blocking, away
-	// straight after striking, or from a strike being wound up, one blocked on the way in on a dash, out of a grab,
-	// and out of being knocked flying.
+	// straight after striking, or from a strike being wound up, or from behind a guard with little left of it, one
+	// blocked on the way in on a dash, out of a grab, and out of being knocked flying.
 	| "stopAndBlock"
 	| "hitBack"
 	| "strikeAndGo"
 	| "getAway"
+	| "leaveGuard"
 	| "dashAndBlock"
 	| "breakFree"
 	| "recover";
@@ -116,7 +117,7 @@ export const LESSONS: readonly Lesson[] = [
 	},
 	{
 		title: "Tear through",
-		say: "{Tear} is a dash straight through whatever is in the way: walls, cars, the dummy. Tear through it.",
+		say: "{Tear} is a dash straight through whatever is in the way: walls, cars. It stops at the dummy, and leaves it reeling. Tear into it.",
 		check: "tear",
 		need: 1,
 		dummy: "stand",

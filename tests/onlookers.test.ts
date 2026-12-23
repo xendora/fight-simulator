@@ -1,8 +1,9 @@
 import { afterEach, describe, expect, it } from "vitest";
 import { cityArena } from "../src/content/city";
+import { CROWD } from "../src/content/crowd";
 import { heroes } from "../src/content/fighters";
 import { ABOUT, SLOGANS, slogansFor } from "../src/content/slogans";
-import { CROWD, Crowd, type Footprint, type Threat, type WindowSpot } from "../src/sim/crowd";
+import { Crowd, type Footprint, type Threat, type WindowSpot } from "../src/sim/crowd";
 import { INTACT } from "../src/sim/destruction";
 import { NEUTRAL } from "../src/sim/input";
 import { Sim } from "../src/sim/sim";

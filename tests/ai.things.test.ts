@@ -167,8 +167,9 @@ describe("the AI and what's lying about", () => {
 					true,
 				);
 				const [them, self] = sim.fighters;
-				// (Only its answers: it's standing there.)
-				const ai = new FighterAI(seed, { ...AI_LEVELS[level], aggression: 0 }, sim);
+				// (Only its answers: it's standing there, and starts nothing of its own.)
+				const style = { clap: 0, stomp: 0, tear: 0, pounce: 0 };
+				const ai = new FighterAI(seed, { ...AI_LEVELS[level], aggression: 0, style }, sim);
 				let swung = -1;
 				for (let t = 0; t < 200 && (swung < 0 || t < swung + 45); t++) {
 					const carrying = them.action.kind === "carry";

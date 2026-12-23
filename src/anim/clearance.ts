@@ -504,7 +504,8 @@ export class Clearance {
 		let my = dy - qy;
 		let mz = dz - qz;
 		const dist = Math.hypot(mx, my, mz);
-		if (dist >= radius) return false;
+		// (A bare point, of no size at all, is in it or it isn't: `dist` is 0 either way once it's inside.)
+		if (dist > 0 && dist >= radius) return false;
 		// What's left of something cut in two: only the part on its side of the cut is there.
 		const cut = b.cut;
 		const past = cut ? cut.x * dx + cut.y * dy + cut.z * dz + cut.d + radius : 0;
@@ -538,20 +539,26 @@ export class Clearance {
 			}
 			const open = (t: number, h: number) => !toward || Math.abs(t) > h;
 			const best = { size: Number.POSITIVE_INFINITY, x: 0, y: 0, z: 0 };
-			const consider = (t: number, d: number, h: number, axisIndex: 0 | 1 | 2) => {
+			const consider = (t: number, d: number, h: number, axisIndex: 0 | 1 | 2, under: boolean) => {
 				if (!open(t, h)) return;
 				const side = toward ? Math.sign(t) : Math.sign(d || 1);
-				if (grounded && side * (m[3 + axisIndex] as number) < -0.5) return;
 				const e = side * h - d;
+				const up = m[3 + axisIndex] as number;
+				if (grounded && side * up < -0.5 && !(under && p.y + out.y + up * (e + side * radius) >= radius)) return;
 				if (Math.abs(e) >= best.size) return;
 				best.size = Math.abs(e);
 				best.x = axisIndex === 0 ? e + side * radius : 0;
 				best.y = axisIndex === 1 ? e + side * radius : 0;
 				best.z = axisIndex === 2 ? e + side * radius : 0;
 			};
-			consider(tx, dx, b.hx, 0);
-			consider(ty, dy, b.hy, 1);
-			consider(tz, dz, b.hz, 2);
+			// (With no way out to the open side but underneath, as for someone under the high end of a ramp, it goes there,
+			// if there's room for it over the floor.)
+			for (const under of [false, true]) {
+				if (Number.isFinite(best.size)) break;
+				consider(tx, dx, b.hx, 0, under);
+				consider(ty, dy, b.hy, 1, under);
+				consider(tz, dz, b.hz, 2, under);
+			}
 			if (!Number.isFinite(best.size) && !cut) return false;
 			mx = best.x;
 			my = best.y;

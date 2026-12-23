@@ -81,26 +81,37 @@ describe("the ladder's opponents", () => {
 		expect(MATCH_LIGHTS.length).toBe(CITY_LIGHTS.length + 1);
 	});
 
+	// (Played once for all that's asked of them, an opponent a test: all of them are some eighty rounds.)
+	const played = new Map<string, Promise<Record<string, number>[]>>();
+	const rounds = (o: Opponent) => {
+		const all = played.get(o.id) ?? several(o);
+		played.set(o.id, all);
+		return all;
+	};
+	const several = async (o: Opponent) => {
+		const all: Record<string, number>[] = [];
+		for (let s = 1; s <= ROUNDS; s++) all.push(await round(o, s));
+		return all;
+	};
+
+	it.each(ROSTER.map((o) => [o.name, o] as const))(
+		"%s does their own thing in most rounds",
+		async (_, o) => {
+			expect((await rounds(o)).filter((r) => (r[o.id] ?? 0) >= 1).length).toBeGreaterThan(ROUNDS / 2);
+		},
+		WHOLE_ROUNDS,
+	);
+
 	it(
-		"each do their own thing in most rounds, and a good deal more of it than the others do",
+		"each do half as much of it again as the rest of them, on average",
 		async () => {
-			const seen = new Map<string, Record<string, number>[]>();
+			const mean = async (o: Opponent, mark: string) =>
+				(await rounds(o)).reduce((t, r) => t + (r[mark] ?? 0), 0) / ROUNDS;
 			for (const o of ROSTER) {
-				const rounds: Record<string, number>[] = [];
-				for (let s = 1; s <= ROUNDS; s++) rounds.push(await round(o, s));
-				seen.set(o.id, rounds);
-			}
-			const mean = (id: string, mark: string) => {
-				const rs = seen.get(id) ?? [];
-				return rs.reduce((t, r) => t + (r[mark] ?? 0), 0) / rs.length;
-			};
-			for (const o of ROSTER) {
-				const rs = seen.get(o.id) ?? [];
-				expect(rs.filter((r) => (r[o.id] ?? 0) >= 1).length, o.id).toBeGreaterThan(ROUNDS / 2);
-				// And half as much of it again as the rest of them, on average.
 				const others = ROSTER.filter((other) => other !== o);
-				const theirs = others.reduce((t, other) => t + mean(other.id, o.id), 0) / others.length;
-				expect(mean(o.id, o.id), o.id).toBeGreaterThan(theirs * 1.5);
+				let theirs = 0;
+				for (const other of others) theirs += (await mean(other, o.id)) / others.length;
+				expect(await mean(o, o.id), o.id).toBeGreaterThan(theirs * 1.5);
 			}
 		},
 		WHOLE_ROUNDS,

@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it } from "vitest";
 import { testArena } from "../src/content/arena";
 import { DAMAGE, units } from "../src/content/damage";
-import { MOVES, type MoveId } from "../src/content/moves";
+import { comboPays, MOVES, type MoveId } from "../src/content/moves";
 import { PARRY_WHIFF } from "../src/sim/combat";
 import type { SimEvent } from "../src/sim/events";
 import { Button, type InputFrame, makeInput, NEUTRAL } from "../src/sim/input";
@@ -98,7 +98,7 @@ describe("strikes", () => {
 		expect(hits.map((h) => h.ender)).toEqual([false, false, false, true]);
 	});
 
-	it("every hit in a combo does its full damage, and the combo then pays half again", async () => {
+	it("every hit in a combo does its full damage, and the combo then pays its bonus", async () => {
 		const { sim, events } = await duel();
 		const [, b] = sim.fighters;
 		run(sim, events, 140, taps(Button.Punch, 8, 6));
@@ -111,8 +111,8 @@ describe("strikes", () => {
 		const end = of(events, "comboEnd");
 		expect(end).toHaveLength(1);
 		expect(end[0]?.hits).toBe(4);
-		expect(end[0]?.bonus).toBe(Math.round(total * (DAMAGE.comboBonus - 1)));
-		expect(b.def.maxHp - b.hp).toBe(Math.round(total * DAMAGE.comboBonus));
+		expect(end[0]?.bonus).toBe(Math.round(total * (comboPays("jab") - 1)));
+		expect(b.def.maxHp - b.hp).toBe(Math.round(total * comboPays("jab")));
 	});
 
 	it("kung fu: punch, punch, kick, kick becomes Tiger Palm into Whirlwind Kick", async () => {

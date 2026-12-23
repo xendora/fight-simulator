@@ -247,10 +247,18 @@ export function overDowned(self: Readonly<FighterState>, other: Readonly<Fighter
 	return lyingOpen(other) && !self.grounded && -up > 0.85 && across < 2.3;
 }
 
-/** Is there a dash to be had from here that gets to someone standing there (see `canDash`; it only carries so far)? */
-export function dashTo(self: Readonly<FighterState>, at: Readonly<Vec3>, world?: Surroundings): boolean {
+/** Crouching for a strong stomp, it creeps no nearer than this (metres: out of the way of a quick blow). */
+const HIGH_STOMP = 2.4;
+
+/** Is there a dash to be had from here that gets to someone there, no more than `up` above or below (see `canDash`; it only carries so far)? */
+export function dashTo(
+	self: Readonly<FighterState>,
+	at: Readonly<Vec3>,
+	world?: Surroundings,
+	up: number = DASH.level,
+): boolean {
 	if (Math.hypot(at.x - self.pos.x, at.z - self.pos.z) > DASH.most) return false;
-	return canDash(self, at, world && ((from, x, z, max) => world.solidAlong(from, x, z, max)));
+	return canDash(self, at, world && ((from, x, z, max) => world.solidAlong(from, x, z, max)), up);
 }
 
 /** In the air, near enough an opponent in the air to catch them with an air grab pressed now (it reaches a few frames on). */
@@ -352,7 +360,14 @@ export class Hands {
 	 * Stomping: ticks into the plan, how long to crouch charging the jump,
 	 * how long to hold the stomp, and ticks it has been held so far (-1: not yet).
 	 */
-	private stompPlan: { t: number; crouch: number; hold: number; held: number; short: number } | null = null;
+	private stompPlan: {
+		t: number;
+		crouch: number;
+		hold: number;
+		held: number;
+		short: number;
+		high: boolean;
+	} | null = null;
 	/**
 	 * A running strike is started (Dodge pressed for the sprint) only from
 	 * further off than this: from nearer than `RUN_FROM`, it runs round them first.
@@ -387,6 +402,11 @@ export class Hands {
 
 	get stomping(): boolean {
 		return this.stompPlan !== null;
+	}
+
+	/** Only crouched for a stomp as yet: any other press now, and it's that instead. */
+	get crouching(): boolean {
+		return this.stompPlan !== null && this.stompPlan.t < this.stompPlan.crouch;
 	}
 
 	/** Drop whatever plan is under way. */
@@ -558,10 +578,11 @@ export class Hands {
 	/**
 	 * Crouch-charge a jump for `crouch` ticks, leap at them, and hold the stomp
 	 * `hold` ticks. With `short`, come down that far short of them (someone lying
-	 * down is caught by the shockwave without being stood on).
+	 * down is caught by the shockwave without being stood on). With `high`, it's a strong one that's wanted (see
+	 * STOMP.pop): the jump from out of their reach, and to the top of it before the stomp, over them or not.
 	 */
-	stomp(crouch: number, hold: number, short = 0): void {
-		this.stompPlan = { t: 0, crouch, hold, held: -1, short };
+	stomp(crouch: number, hold: number, short = 0, high = false): void {
+		this.stompPlan = { t: 0, crouch, hold, held: -1, short, high };
 	}
 
 	/**
@@ -884,11 +905,15 @@ export class Hands {
 			this.stompPlan = null;
 			return NEUTRAL;
 		}
-		if (plan.t <= plan.crouch) return makeInput(dx / d, dz / d, Button.Jump);
+		if (plan.t <= plan.crouch) {
+			const stay = plan.high && d < HIGH_STOMP;
+			return stay ? makeInput(0, 0, Button.Jump) : makeInput(dx / d, dz / d, Button.Jump);
+		}
 		if (plan.held < 0) {
-			// In the air: start the stomp near the top of the jump, or once over them.
-			if (!self.grounded && (self.vel.y < 1.5 || d < 1.1 - Math.min(1, plan.short))) plan.held = 0;
-			else return makeInput(dx / d, dz / d, 0);
+			// In the air: start the stomp near the top of the jump, or once over them (a strong one waits for the top).
+			const over = d < 1.1 - Math.min(1, plan.short);
+			if (!self.grounded && (self.vel.y < 1.5 || (over && !plan.high))) plan.held = 0;
+			else return over ? NEUTRAL : makeInput(dx / d, dz / d, 0);
 		}
 		if (plan.held++ <= plan.hold) return makeInput(dx / d, dz / d, Button.Dodge);
 		return NEUTRAL;

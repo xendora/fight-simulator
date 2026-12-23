@@ -154,7 +154,7 @@ test("every word of the HUD can be read, and none is on top of another, whatever
 			{ ...hit, attacker: 0, victim: 1, combo: 12, comboDamage: 1330, point: at(them) },
 			{ ...hit, attacker: 1, victim: 0, combo: 7, comboDamage: 420, point: at(me) },
 			{ type: "parry", tick, attacker: 1, victim: 0, move: "jab", point: at(me), strength: 0.9, reeling: false },
-			{ type: "guardBreak", tick, attacker: 1, victim: 0, point: at(me) },
+			{ type: "guardBreak", tick, attacker: 1, victim: 0, point: at(me), worn: false },
 		);
 		await lab.frames(2);
 		app.settings.paused = true;

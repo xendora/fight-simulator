@@ -42,6 +42,8 @@ export const SCORE = {
 	/** A stomp's blast catching them (power 0.8 or more counts as a big one). */
 	stomp: 120,
 	bigStomp: 250,
+	/** Survival's shades: each one put down, and as much again for each after the first with the same blow. */
+	shade: 40,
 	/** The knockout, each second left on the clock at it, and a round won without being touched. */
 	knockout: 1000,
 	perSecondLeft: 15,
@@ -79,6 +81,8 @@ export const STYLE = {
 	slice: 25,
 	stomp: 15,
 	thrown: 25,
+	/** A shade put down. */
+	shade: 8,
 	/** Being hit: this much, and this much more for the heaviest blows. */
 	hurt: -30,
 	hurtHeavy: -50,

@@ -1,7 +1,9 @@
 import { DAMAGE, strengthOf, units } from "../content/damage";
+import { FLOW } from "../content/flow";
 import { TEAR } from "../content/power";
 import { type CombatContext, hurt, isInvulnerable } from "./combat";
 import { coast, type FighterState, fall, forwardOf, setAction, spendSuper } from "./fighter";
+import { guardGone, renewGuard, throughGuard, wearGuard } from "./guard";
 import { canBuyBack, tooSoon } from "./refused";
 import { DT } from "./time";
 import { angleDelta, type Vec3 } from "./vec";
@@ -90,7 +92,10 @@ export function tearMove(f: FighterState): Vec3 {
 	return coast(f, 50);
 }
 
-/** The opponent in a dash's way: knocked down by it (once a dash), unless they're braced against it. */
+/**
+ * The opponent in a dash's way (once a dash). Braced against it, they hold. Otherwise it ends on them: driven back
+ * over their heels and left reeling (or, off the ground, knocked up), with whoever did it free in time to follow it up.
+ */
 export function resolveTear(fighters: readonly [FighterState, FighterState], ctx: CombatContext): void {
 	for (const g of fighters) {
 		const a = g.action;
@@ -105,8 +110,10 @@ export function resolveTear(fighters: readonly [FighterState, FighterState], ctx
 		const strength = strengthOf(TEAR.damage);
 		const facing = forwardOf(v);
 		const braced = -(dx * facing.x + dz * facing.z) > 0.17 && v.grounded;
-		if (braced && (v.action.kind === "guard" || v.action.kind === "blockstun")) {
+		const guarding = braced && (v.action.kind === "guard" || v.action.kind === "blockstun");
+		if (guarding && !throughGuard(v, TEAR.damage)) {
 			// Blocked: some gets through, and they're shoved back.
+			wearGuard(v, TEAR.damage, ctx.tick);
 			const chip = Math.round(units(TEAR.damage) * DAMAGE.chip * g.def.power * (ctx.damageScale ?? 1));
 			v.hp = Math.max(1, v.hp - chip);
 			setAction(v, "blockstun", 18);
@@ -120,15 +127,39 @@ export function resolveTear(fighters: readonly [FighterState, FighterState], ctx
 				move: "tear",
 				point,
 				strength,
+				gone: guardGone(v),
 			});
 			continue;
 		}
+		if (guarding) {
+			const base = { tick: ctx.tick, attacker: g.index, victim: v.index, point };
+			ctx.events.push({ ...base, type: "guardBreak", worn: true });
+			renewGuard(v);
+		}
+		const worn = Math.max(FLOW.comboFloor, 1 - FLOW.comboDecay * v.worn);
 		const damage = hurt(v, units(TEAR.damage) * g.def.power, ctx);
-		setAction(v, "launched");
-		v.vel.x = (dx * TEAR.knock[0]) / v.def.weight;
-		v.vel.z = (dz * TEAR.knock[0]) / v.def.weight;
-		v.vel.y = TEAR.knock[1] / v.def.weight;
-		v.grounded = false;
+		const out = v.hp <= 0;
+		const reels = !out && v.grounded;
+		if (reels) {
+			setAction(v, "hitstun", Math.round(TEAR.reels * worn));
+			v.action.thrownOff = true;
+			v.vel.x = dx * TEAR.drives;
+			v.vel.z = dz * TEAR.drives;
+		} else {
+			const [along, up] = out ? TEAR.fells : TEAR.pops;
+			setAction(v, "launched");
+			v.action.popped = !out;
+			v.vel.x = (dx * along) / v.def.weight;
+			v.vel.z = (dz * along) / v.def.weight;
+			v.vel.y = up / v.def.weight;
+			v.grounded = false;
+		}
+		a.landed = true;
+		a.landedAt = ctx.tick;
+		a.frame = TEAR.startup + TEAR.frames;
+		a.duration = a.frame + TEAR.after;
+		g.vel.x = dx * TEAR.keeps;
+		g.vel.z = dz * TEAR.keeps;
 		g.hitStop = TEAR.hitStop;
 		v.hitStop = TEAR.hitStop;
 		v.lastHit = { tick: ctx.tick, dirX: dx, dirZ: dz, strength, height: 1, blocked: false };
@@ -144,7 +175,7 @@ export function resolveTear(fighters: readonly [FighterState, FighterState], ctx
 			move: "tear",
 			damage,
 			counter: false,
-			launch: true,
+			launch: !reels,
 			combo: v.comboHits,
 			comboDamage: v.comboDamage,
 			point,

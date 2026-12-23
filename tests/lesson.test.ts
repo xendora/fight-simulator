@@ -2,11 +2,13 @@ import { afterEach, describe, expect, it } from "vitest";
 import { testArena } from "../src/content/arena";
 import { cityArena } from "../src/content/city";
 import { CAUSES } from "../src/content/coach";
+import { GUARD } from "../src/content/flow";
 import { LESSONS, type Lesson, type LessonCheck } from "../src/content/lessons";
 import { LESSON_PAUSE, LessonRun } from "../src/progress/lesson";
 import { DUMMY_MODES, TrainingDummy } from "../src/sim/ai/trainingDummy";
 import type { SimEvent } from "../src/sim/events";
 import type { FighterState } from "../src/sim/fighter";
+import { guardGone } from "../src/sim/guard";
 import { Button, type InputFrame, makeInput, NEUTRAL } from "../src/sim/input";
 import { Sim } from "../src/sim/sim";
 
@@ -242,6 +244,14 @@ const DOES: Partial<Record<LessonCheck, () => Player>> = {
 			return seen > 14 && seen < 19 ? go(-1, Dodge) : go(0);
 		};
 	},
+	leaveGuard: () => {
+		// (Behind their guard; and a fifth of a second after it has gone orange, away.)
+		const low = ticksOf();
+		return ({ me, go }) => {
+			const seen = low(guardGone(me) >= GUARD.low);
+			return seen > 12 && seen < 24 ? go(-1, seen % 6 < 3 ? Dodge : 0) : go(0, Block);
+		};
+	},
 	breakFree: () => {
 		const caught = ticksOf();
 		return ({ me, go }) => {
@@ -282,6 +292,7 @@ const DOESNT: Partial<Record<LessonCheck, () => Player>> = {
 	hitBack: MASHES,
 	throw: MASHES,
 	getAway: GUARDS,
+	leaveGuard: GUARDS,
 	breakFree: GUARDS,
 	recover: STANDS,
 	dashAndBlock: () => {
@@ -341,7 +352,8 @@ describe("the drills for what beat them", () => {
 			expect(drill.say).not.toMatch(/\b[JKILUN]\b|Shift|Space/);
 			expect(drill.say).toMatch(/\{\w+\}/);
 		}
-		for (const mode of ["guard", "grab", "launch", "answer", "meet"] as const) expect(DUMMY_MODES).not.toContain(mode);
+		for (const mode of ["guard", "grab", "launch", "answer", "meet", "press"] as const)
+			expect(DUMMY_MODES).not.toContain(mode);
 	});
 
 	it("one thing has to come straight after another, and counts once: a hit in between, and it doesn't", () => {

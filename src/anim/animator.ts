@@ -628,7 +628,10 @@ export class Animator {
 				if (into < 0) lerpPose(t, POSES.guard, POSES.pounceCrouch, smooth(Math.min(1, (frame + 1) / TEAR.startup)));
 				else if (into < TEAR.frames) {
 					lerpPose(t, POSES.pounceCrouch, POSES.pounceLeap, smooth(Math.min(1, (into + 1) / 5)));
-				} else lerpPose(t, POSES.pounceLeap, POSES.guard, smooth(Math.min(1, (into - TEAR.frames) / TEAR.recovery)));
+				} else {
+					const over = Math.max(1, a.duration - TEAR.startup - TEAR.frames);
+					lerpPose(t, POSES.pounceLeap, POSES.guard, smooth(Math.min(1, (into - TEAR.frames) / over)));
+				}
 				break;
 			}
 			case "clap": {
@@ -911,6 +914,17 @@ export class Animator {
 			case "hitstun":
 				// (Standing as they stand; what the blow does to that is laid over it: see `rocked`.)
 				copyPose(t, POSES.guard);
+				if (a.thrownOff && f.hitStop === 0) {
+					// Run into by a tear, once it lets go of them: driven back over their heels, then swaying where they
+					// stand till they've got hold of themselves.
+					const p = a.duration > 0 ? Math.min(1, frame / a.duration) : 1;
+					lerpPose(t, POSES.thrownOff, POSES.stunned, smooth(Math.max(0, Math.min(1, (p - 0.35) / 0.3))));
+					const sway = Math.sin(Math.PI * p);
+					t.side += 8 * sway * Math.sin(frame * 0.19);
+					t.headYaw += 12 * sway * Math.cos(frame * 0.19);
+					lerpPose(t, t, POSES.guard, smooth(Math.max(0, (p - 0.78) / 0.22)));
+					break;
+				}
 				this.comeAway(t);
 				break;
 			case "stunned": {

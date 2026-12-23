@@ -32,7 +32,8 @@ export type DummyMode =
 	| "grab"
 	| "launch"
 	| "answer"
-	| "meet";
+	| "meet"
+	| "press";
 /** The modes training's number keys choose between (the rest are the guided first fight's and the drills' own). */
 export const DUMMY_MODES: readonly DummyMode[] = ["stand", "block", "parry", "attack", "wander"];
 
@@ -43,6 +44,8 @@ const STRING_EVERY = 150;
 /** ...between its grabs, and between the kicks that send them flying (wound up all the way, so through a guard too). */
 const GRAB_EVERY = 150;
 const LAUNCH_EVERY = 90;
+/** Press mode: its strings come this far apart (ticks): time to get out from behind a guard, and none for one to mend. */
+const PRESS_EVERY = 24;
 /** Answer mode: from further than this it walks up to them (metres). */
 const ANSWER_FROM = 3;
 /** Meet mode: how far off someone dashing in is as it swings (metres). (That gives them a quarter of a second from the dash.) */
@@ -112,6 +115,7 @@ export const GRAB_RANGE = 1.5;
  * - launch: walks up and sends you flying
  * - answer: guards your string, and hits straight back as it ends
  * - meet: stands there till you dash in, and punches as you get to it
+ * - press: walks up and throws string after string, hardly stopping
  *
  * Unlike the AI opponent it sees everything at once and follows simple
  * routines: it's for practising against, not for a fight.
@@ -199,7 +203,8 @@ export class TrainingDummy {
 			case "jab":
 				return this.overAndOver(self, other, JAB.every, PUNCH);
 			case "string":
-				return this.overAndOver(self, other, STRING_EVERY, () =>
+			case "press":
+				return this.overAndOver(self, other, this.mode === "press" ? PRESS_EVERY : STRING_EVERY, () =>
 					this.hands.string(
 						stringNamed(self.def.moveset, "P P P") ?? (stringsFor(self.def.moveset).ground[0] as ComboPath),
 					),

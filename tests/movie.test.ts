@@ -10,6 +10,7 @@ import { Choreography, checkScene } from "../src/sim/ai/choreographer";
 import type { SimEvent } from "../src/sim/events";
 import { Sim } from "../src/sim/sim";
 import type { Vec3 } from "../src/sim/vec";
+import { WHOLE_ROUNDS } from "./support/limits";
 
 const sims: Sim[] = [];
 afterEach(() => {
@@ -54,7 +55,9 @@ describe("movies", () => {
 	});
 
 	for (const scene of SCENES) {
-		it(`${scene.id} plays every beat through, and ends in a knockout at its finish`, async () => {
+		it(`${scene.id} plays every beat through, and ends in a knockout at its finish`, {
+			timeout: WHOLE_ROUNDS,
+		}, async () => {
 			const { script, events, koTick, koBeat } = await play(scene);
 			// (Every beat got done: none was given up on for taking too long.)
 			expect(script.log.filter((l) => !l.done).map((l) => l.beat)).toEqual([]);
@@ -67,10 +70,12 @@ describe("movies", () => {
 			// And the strikes it asks for land: most of the beats that attack hit someone.
 			const hits = events.filter((e) => e.type === "hit").length;
 			expect(hits).toBeGreaterThan(scene.beats.length);
-		}, 120_000);
+		});
 	}
 
-	it("a trade is both of them at it: several blows a second, met in every way there is, the lead going back and forth", async () => {
+	it("a trade is both of them at it: several blows a second, met in every way there is, the lead going back and forth", {
+		timeout: WHOLE_ROUNDS,
+	}, async () => {
 		const scene = SCENES.find((s) => s.beats.some((b) => b.act.do === "trade")) as Scene;
 		const { script, events } = await play(scene);
 		const trades = script.log.filter((l) => scene.beats[l.beat]?.act.do === "trade");
@@ -91,9 +96,11 @@ describe("movies", () => {
 		}
 		const who = script.notes.map((n) => n.who);
 		expect(who.filter((w, i) => i > 0 && w !== who[i - 1]).length).toBeGreaterThan(30);
-	}, 120_000);
+	});
 
-	it("shades come when they're called, are fought through to the last, and go back to dust; they hurt nobody", async () => {
+	it("shades come when they're called, are fought through to the last, and go back to dust; they hurt nobody", {
+		timeout: WHOLE_ROUNDS,
+	}, async () => {
 		const scene = SCENES.find((s) => s.shades) as Scene;
 		const { sim, events } = await play(scene);
 		const of = (how: string) => events.filter((e) => e.type === "shade" && e.how === how).length;
@@ -102,12 +109,14 @@ describe("movies", () => {
 		expect(of("rise")).toBe(called);
 		expect(of("hit")).toBe(called);
 		expect(of("gone")).toBe(called);
-		expect(sim.crowd?.shadesUp).toBe(0);
+		expect(sim.crowd?.shades.up()).toBe(0);
 		// (They aren't people: nobody's death is reported, and no blow of theirs is.)
 		expect(events.some((e) => e.type === "bystanderDown")).toBe(false);
-	}, 120_000);
+	});
 
-	it("a scene can go on past the knockout: the winner walks off, and the one who lost is on his feet again", async () => {
+	it("a scene can go on past the knockout: the winner walks off, and the one who lost is on his feet again", {
+		timeout: WHOLE_ROUNDS,
+	}, async () => {
 		const scene = SCENES.find((s) => s.beats.some((b) => b.act.do === "rise")) as Scene;
 		const { sim, script, koTick } = await play(scene);
 		expect(script.over).toBe(true);
@@ -116,25 +125,27 @@ describe("movies", () => {
 		expect(sim.winner).toBe(0);
 		expect(sim.fighters[1].koed).toBe(false);
 		expect(sim.fighters[1].action.kind).toBe("free");
-	}, 120_000);
+	});
 
-	it("nobody goes anywhere near what holds the plain in (it isn't drawn)", async () => {
+	it("nobody goes anywhere near what holds the plain in (it isn't drawn)", { timeout: WHOLE_ROUNDS }, async () => {
 		const scene = SCENES.find((s) => s.place === "plain") as Scene;
 		const { sim, events } = await play(scene);
 		expect(events.some((e) => e.type === "wallCrack")).toBe(false);
 		for (const f of sim.fighters)
 			expect(Math.max(Math.abs(f.pos.x), Math.abs(f.pos.z))).toBeLessThan(sim.arena.halfSize - 20);
-	}, 120_000);
+	});
 
-	it("the same scene plays out the same way every time", async () => {
+	it("the same scene plays out the same way every time", { timeout: WHOLE_ROUNDS }, async () => {
 		const scene = SCENES[0] as Scene;
 		const one = await play(scene);
 		const two = await play(scene);
 		expect(two.koTick).toBe(one.koTick);
 		expect(two.sim.hash()).toBe(one.sim.hash());
-	}, 120_000);
+	});
 
-	it("a super hurl knocks out against the wall at the end of its flight, not as it's let go", async () => {
+	it("a super hurl knocks out against the wall at the end of its flight, not as it's let go", {
+		timeout: WHOLE_ROUNDS,
+	}, async () => {
 		const scene = SCENES.find((s) =>
 			s.beats.some((b) => b.finish && b.act.do === "grab" && b.act.finish === "superHurl"),
 		);
@@ -143,7 +154,7 @@ describe("movies", () => {
 		const hurl = events.find((e) => e.type === "superHurl");
 		expect(hurl).toBeDefined();
 		expect(koTick).toBeGreaterThan((hurl as SimEvent).tick + 10);
-	}, 120_000);
+	});
 });
 
 describe("the director", () => {
@@ -236,7 +247,9 @@ describe("the director", () => {
 describe("a duel's heaviest blows", () => {
 	const TICK = 1 / 60;
 
-	it("turn the whole picture white and black a few times in the film: the last of an exchange, and the knockout", async () => {
+	it("turn the whole picture white and black a few times in the film: the last of an exchange, and the knockout", {
+		timeout: WHOLE_ROUNDS,
+	}, async () => {
 		const scene = SCENES.find((s) => s.style === "duel") as Scene;
 		const { events, koTick } = await play(scene);
 		const impact = new Impact();
@@ -264,7 +277,7 @@ describe("a duel's heaviest blows", () => {
 		// (A good way apart, all of them. Real time runs no faster than the ticks do.)
 		for (let k = 1; k < white.length; k++)
 			expect(((white[k] as number) - (white[k - 1] as number)) * TICK).toBeGreaterThan(1);
-	}, 120_000);
+	});
 
 	it("are the duel's own: the other style's are a fight's", () => {
 		expect(CUTTING.duel.impacts).toBe(IMPACTS.duel);

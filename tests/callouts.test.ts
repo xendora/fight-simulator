@@ -157,7 +157,9 @@ describe("what a fight's events are called", () => {
 		});
 		expect(says(parry(0))).toEqual(["0: Parry"]);
 		expect(says(parry(1))).toEqual(["1: Parried you"]);
-		expect(says({ type: "guardBreak", tick: 0, attacker: 1, victim: 0, point })).toEqual(["1: Broke your guard"]);
+		expect(says({ type: "guardBreak", tick: 0, attacker: 1, victim: 0, point, worn: false })).toEqual([
+			"1: Broke your guard",
+		]);
 		expect(says(hit(0))).toEqual([]);
 	});
 

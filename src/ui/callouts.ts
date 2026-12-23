@@ -120,6 +120,10 @@ export function callsOf(e: SimEvent, sim: Readonly<Sim>, mine: boolean, every = 
 					: undefined;
 			if (e.move === "thrownProp")
 				return shout(e.victim, named(e.victim) ? "Turned aside" : "Turned it aside", COLOURS.parry, 3);
+			if (e.move === "shade") {
+				const how = { claw: undefined, brute: "Wide open", slinger: "Sent back" }[e.shade ?? "claw"];
+				return shout(e.victim, "Parry", COLOURS.parry, 2, { sub: how, small: how === undefined });
+			}
 			const text = named(e.victim) ? "Parry" : "Parried you";
 			return shout(e.victim, text, COLOURS.parry, sub ? 3 : 2, { sub, small: sub === undefined });
 		}

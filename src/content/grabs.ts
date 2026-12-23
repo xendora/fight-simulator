@@ -196,6 +196,8 @@ export const THROW_ONTO = {
 export const SUPER = {
 	dealt: 0.42,
 	taken: 0.5,
+	/** For each of survival's shades put down. */
+	shade: 0.02,
 	parts: 3,
 	/** What each thing costs, in parts. */
 	costs: { burst: 1, tear: 1, clap: 1, hurl: 3 },

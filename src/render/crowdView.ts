@@ -1,8 +1,9 @@
 import * as THREE from "three/webgpu";
 import { FIGURE, type KeepOut, LimpBodies, POINT } from "../anim/limp";
 import type { Terrain } from "../anim/terrain";
+import { CROWD } from "../content/crowd";
 import { slogansFor } from "../content/slogans";
-import { CROWD, type Crowd, type Person } from "../sim/crowd";
+import type { Crowd, Person } from "../sim/crowd";
 import {
 	BODY,
 	forearm,

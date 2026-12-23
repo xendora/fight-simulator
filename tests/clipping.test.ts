@@ -59,6 +59,20 @@ describe("no clipping", () => {
 		expect(c.pushOut({ x: 0.9, y: 1, z: 0 }, 0.1, out)).toBe(false);
 	});
 
+	it("a bare point, of no size, is found inside a solid as a ball is (the capes are checked by their points)", () => {
+		const c = new Clearance(testArena(), undefined, {
+			solidBoxes: (out) => {
+				out[0] = { center: { x: 0, y: 1, z: 0 }, half: { x: 1, y: 1, z: 1 }, q: { x: 0, y: 0, z: 0, w: 1 } };
+				return 1;
+			},
+		});
+		c.deepest(newJoints(), 1, { x: 30, y: 0, z: 30, yaw: 0, scale: 1 }, { x: 0, y: 0, z: 0 });
+		const out = { x: 0, y: 0, z: 0 };
+		expect(c.pushOut({ x: 0.98, y: 1, z: 0 }, 0, out)).toBe(true);
+		expect(out.x).toBeCloseTo(0.02, 5);
+		expect(c.pushOut({ x: 1.001, y: 1, z: 0 }, 0, out)).toBe(false);
+	});
+
 	it("every authored pose stands clear of the floor, on either build", () => {
 		const c = new Clearance(testArena());
 		const j = newJoints();

@@ -1065,8 +1065,11 @@ export class Effects {
 		for (const e of events) {
 			switch (e.type) {
 				case "shade":
-					if (e.how === "swing") break;
-					if (e.how === "hit") this.spawn({ x: e.point.x, y: e.point.y + 1.1, z: e.point.z }, STYLES.hit, 0.7);
+					// (What it's about to do, it shows itself: see `ShadeView`.)
+					if (e.how === "hit" || e.how === "reel")
+						this.spawn({ x: e.point.x, y: e.point.y + 1.1, z: e.point.z }, STYLES.hit, e.kind === "brute" ? 1 : 0.7);
+					else if (e.how === "out") this.spawn(e.point, STYLES.hit, 0.45);
+					else if (e.how !== "rise" && e.how !== "gone") break;
 					else if (this.grit) this.grit.shade(e.point, e.how === "rise");
 					else this.spawn({ x: e.point.x, y: e.point.y + 0.5, z: e.point.z }, STYLES.dust, 0.7);
 					break;

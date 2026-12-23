@@ -41,6 +41,7 @@ import type { SimEvent } from "../src/sim/events";
 import { setAction } from "../src/sim/fighter";
 import { NEUTRAL } from "../src/sim/input";
 import { Sim } from "../src/sim/sim";
+import { WHOLE_ROUNDS } from "./support/limits";
 
 const sims: Sim[] = [];
 afterEach(() => {
@@ -280,7 +281,7 @@ describe("what the player did, and what they didn't", () => {
 		return { arena, tally: new FightTally(0, arena.structures) };
 	};
 
-	it("somebody who never touches a button scores nothing and earns no medal", async () => {
+	it("somebody who never touches a button scores nothing and earns no medal", { timeout: WHOLE_ROUNDS }, async () => {
 		// (What the AI broke by itself once paid them: up to 2,120 points a round, and a gold medal. So: rounds until it
 		// has broken plenty, however it plays.)
 		let broken = 0;
@@ -305,7 +306,7 @@ describe("what the player did, and what they didn't", () => {
 			expect(CHALLENGES.filter((c) => medalFor(c, c.measure(done, "easy")) > 0).map((c) => c.id)).toEqual([]);
 		}
 		expect(broken).toBeGreaterThanOrEqual(300);
-	}, 60_000);
+	});
 
 	/** Player 2 flung at the bank's wall, by player 1's blow or by nobody's: what the tally makes of it. */
 	async function flung(by: 0 | null) {

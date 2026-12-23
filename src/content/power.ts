@@ -70,6 +70,12 @@ export const STOMP = {
 	knockdown: 46,
 	/** Frames stuck in the crater afterwards, weakest to strongest. */
 	recovery: [16, 30] as const,
+	/**
+	 * This strong or stronger, the ground comes up under whoever it catches on their feet: they go straight up, at
+	 * `lift` (m/s, by how strong it was) and only `out` along, with no flip out of it, to be met on the way down.
+	 * Whoever did it is out of the crater `after` so many frames, in time for that.
+	 */
+	pop: { from: 0.25, lift: [9.5, 12] as const, out: 0.8, after: 12 },
 } as const;
 
 export const lerp = (a: number, b: number, t: number) => a + (b - a) * t;
@@ -109,9 +115,11 @@ export const POUNCE = {
  * gathered, then a dash along the stick (or the way they face) that goes
  * straight through whatever is in the way: a hole in a building's wall, a
  * car or a van sliced in half, anything lighter sent flying. It is the way
- * out of a building, and through one. The opponent in its path is knocked
- * down; and what it throws about is dangerous to them for a moment after:
- * pieces of wall, and the crates, bins and benches it sends flying.
+ * out of a building, and through one. Only the opponent stops it: it ends on
+ * them, and they're driven back over their heels and left reeling, long enough
+ * for a string (in the air, they're knocked up instead, to be met there). And
+ * what it throws about is dangerous to them for a moment after: pieces of wall,
+ * and the crates, bins and benches it sends flying.
  */
 export const TEAR = {
 	/** Frames gathered before it goes, frames of the dash, and frames coming out of it. */
@@ -126,11 +134,19 @@ export const TEAR = {
 	ahead: 1.5,
 	/** Frames before it can be done again (from the moment it sets off): two and a half seconds. */
 	rest: 150,
-	/** The opponent in its way: damage (units of X), how far they're knocked (along, up), and the freeze. */
+	/** The opponent in its way: damage (units of X), and the freeze. */
 	damage: 2,
-	knock: [9, 6] as const,
 	hitStop: 8,
 	reach: 0.45,
+	/** On their feet, they're driven back at this (m/s), and reel for so many frames. In the air, they go this far along and up. */
+	drives: 6.5,
+	reels: 34,
+	pops: [4, 9] as const,
+	/** ...and out cold, this. */
+	fells: [9, 6] as const,
+	/** The dash is over as it lands: what's left of its speed (m/s), and the frames before they can follow it up. */
+	keeps: 3,
+	after: 10,
 	/** Loose things in its way are sent flying at this (m/s: along the dash, off to the side, up). */
 	fling: { along: 15, side: 5, up: 5 },
 	/**
@@ -203,9 +219,16 @@ export const CLAP = {
 	edge: 0.35,
 	/** The opponent: damage in units of X at the hands, weakest to strongest. */
 	damage: [1.2, 3.6] as const,
-	/** They're flung along it and up at this (m/s, before their weight). */
-	fling: [9, 20] as const,
-	lift: [5.5, 9.5] as const,
+	/**
+	 * They're flung along it and up at this (m/s, before their weight; never less than `least` up, however heavy they
+	 * are or far off), with no flip out of it: so there's time to go after them on a dash and meet them on the way down
+	 * (see DASH.up). Whoever clapped is free `after` so many frames from its reaching them, if that's sooner than they
+	 * would have been.
+	 */
+	fling: [7, 12] as const,
+	lift: [9.5, 13] as const,
+	least: 8.5,
+	after: 6,
 	/** This strong or stronger, it goes through a guard. Weaker, a guard holds: a share gets through, and a shove. */
 	guardBreak: 0.85,
 	blockstun: 20,

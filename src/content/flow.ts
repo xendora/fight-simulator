@@ -148,6 +148,27 @@ export const PARRY = {
 } as const;
 
 /**
+ * A guard wears. Everything it stops counts against it, by how hard it was,
+ * and the blow that takes it past what it holds comes through it (as one
+ * charged all the way does whatever is left of it). So a guard buys time and
+ * is no answer for ever: parry, get out from under it, hit back, or be opened
+ * up. Left alone it mends. Shown under the health bar while it's anything but
+ * whole.
+ */
+export const GUARD = {
+	/** What it holds in all, in units of X stopped without a rest: about two whole strings. */
+	holds: 12,
+	/** A blow that comes down on it from overhead (`MoveDef.pins`) wears it this many times as fast. */
+	over: 2,
+	/** What's always left of it by anything but a blow of the other's own (units of X): the next one of those is through it. */
+	thread: 0.25,
+	/** Frames since it last stopped anything: it starts to come back after so many, and is whole after so many. */
+	mends: [60, 120] as const,
+	/** With this share of it gone, it's shown as going (two or three blows will be through it). */
+	low: 0.6,
+} as const;
+
+/**
  * Ducking: Dodge with the stick let go, on the ground. They drop where they
  * stand, under punches and high kicks; a strike to the body, a sweep, an
  * overhead coming down or a grab catches them. A strike can come straight up
@@ -233,6 +254,12 @@ export const DASH = {
 	most: 13,
 	/** How squarely the stick points at them (cosine). */
 	toward: 0.8,
+	/**
+	 * They're about level (metres). But someone sent up by a stomp, a tear or a thunderclap is gone after wherever they
+	 * are, up to this high: a strike pressed on the way waits till they've come down to where it can meet them.
+	 */
+	level: 1,
+	up: 6,
 	/** Where it stops: this far off them (metres between centres)... */
 	stop: 1.25,
 	/** ...easing up over the last of it: no faster than this (m/s) and so much more for each metre still to go. */

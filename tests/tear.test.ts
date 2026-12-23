@@ -1,10 +1,10 @@
 import { afterEach, describe, expect, it } from "vitest";
 import { testArena } from "../src/content/arena";
 import { cityArena } from "../src/content/city";
+import { CROWD } from "../src/content/crowd";
 import { DAMAGE } from "../src/content/damage";
 import { CUT, TEAR } from "../src/content/power";
 import { PROP_SPECS } from "../src/content/props";
-import { CROWD } from "../src/sim/crowd";
 import { INTACT } from "../src/sim/destruction";
 import type { SimEvent } from "../src/sim/events";
 import { Button, type InputFrame, makeInput, NEUTRAL } from "../src/sim/input";
@@ -309,7 +309,7 @@ describe("tearing through", () => {
 		expect(p2.parted(other)).toBe(false);
 	});
 
-	it("knocks down an opponent in its way, for what the data says; a guard facing it holds", async () => {
+	it("stops at an opponent in its way, for what the data says; a guard facing it holds", async () => {
 		const sim = await fight(false, [-20, 0], [-17, 0]);
 		const [me, them] = sim.fighters;
 		const hp = them.hp;
@@ -317,9 +317,9 @@ describe("tearing through", () => {
 		const hits = of(events, "hit").filter((e) => e.move === "tear");
 		expect(hits).toHaveLength(1);
 		expect(hp - them.hp).toBe(Math.round(TEAR.damage * DAMAGE.unit * me.def.power));
-		expect(["launched", "knockdown"]).toContain(them.action.kind);
-		// On through, past where they stood.
-		expect(me.pos.x).toBeGreaterThan(-16.5);
+		// (What it leaves them open to is in openers.test.ts.)
+		expect(them.grounded).toBe(true);
+		expect(me.pos.x).toBeLessThan(them.pos.x);
 
 		const guarded = await fight(false, [-20, 0], [-17, 0]);
 		const blocked = run(guarded, whole + 4, tear(1, 0), () => makeInput(0, 0, Button.Block));

@@ -142,7 +142,7 @@ function heaveOf(f: Readonly<FighterState>, sim: Sim): { left: number; hard: num
 	const a = f.action;
 	if (a.kind === "attack" && a.move && !a.charging) {
 		const move = MOVES[a.move];
-		const big = (move.damage - SHOUTS.effort) / (DAMAGE.heaviest - SHOUTS.effort);
+		const big = Math.min(1, (move.damage - SHOUTS.effort) / (DAMAGE.fullStrength - SHOUTS.effort));
 		if (big < 0 && a.power === undefined) return null;
 		return { left: move.startup - a.frame, hard: Math.min(1, Math.max(0.4 + 0.6 * big, a.power ?? 0)) };
 	}

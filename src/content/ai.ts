@@ -61,6 +61,12 @@ export interface Signature {
 export const SHADES_HOLD = { from: 2, attack: 0.15, wait: 2 };
 
 /**
+ * And with the other one's shades at it: how much of what it would do about a strike of theirs (`AiLevel.defend`) it does
+ * about a claw, a big one coming and a ball of fire (there are a good many claws, and none of them does much).
+ */
+export const SHADES_MET = { claw: 0.5, brute: 1, slinger: 0.9 };
+
+/**
  * What it does with its super meter (see SUPER). As a fight starts, and each time it has spent any, it makes up its
  * mind what the next of it is for: the super hurl, which takes all of it, or whatever comes up.
  */
@@ -272,6 +278,22 @@ export const COVER = {
 } as const;
 
 /**
+ * A guard wears (see GUARD). It knows how much of its own has gone: from `from` of it on, a blow it would have held it
+ * up for it rather turns aside (so much of the times it wouldn't have tried to) or gets out of the way of, as it sees
+ * it coming or as it feels the one before on its guard, and it's that much surer to hit back when a string of theirs
+ * has run out on it. And seeing theirs half gone or more, it goes
+ * on at it: strings at a guard come up to `press` times as much, and what comes down on it from overhead `over` times.
+ */
+export const GUARD_WEAR = {
+	from: 0.45,
+	parry: 0.4,
+	away: 0.6,
+	punish: 0.5,
+	press: 1.3,
+	over: 1.6,
+} as const;
+
+/**
  * In the middle of a string with them gone (knocked away by the last blow of it, or out of there), it doesn't
  * punch on at nobody. It goes by where they were as it last saw them, and the way they were going.
  */
@@ -283,11 +305,34 @@ export const GONE = {
 } as const;
 
 /**
- * Its blow sent them into a wall that held, and they're coming back off it to it (see WALL_BACK): as often as it
- * finishes a combo, times this, it's ready for them. It gets to where they're coming down, and throws the first blow
- * of a string to meet them once they're this low (metres off its own ground) and this near.
+ * How much it fancies the big moves from out of reach (against about 1 for walking in, before how aggressive it is),
+ * now that each of them starts something: a tear leaves them reeling in front of it, a strong stomp and a thunderclap
+ * put them up in the air to be met (see MEET_IN_AIR), and a pounce puts it on top of them. They're all things to be
+ * caught out by, so it's that much likelier (`busy`) while they're in the middle of something, and less at a guard.
+ * One it hasn't done yet this round is the more `due` the longer it's gone without it: from `after` seconds in, up to
+ * `much` times as likely `by` so many. (Showing off, once it's been `shown` it makes way for what hasn't.)
  */
-export const OFF_WALL = { keen: 1.1, low: 1.15, near: 1.5 } as const;
+export const BIG_MOVES = {
+	tear: 0.5,
+	clap: 0.3,
+	stomp: 1.85,
+	pounce: 0.28,
+	busy: 2,
+	guarded: 0.4,
+	shown: 0.25,
+	due: { after: 5, by: 15, much: 2.5 },
+	/** A stomp's crouch for the jump, and how long it hangs up there gathering (ticks): mostly strong ones (STOMP.pop). */
+	stompCrouch: [26, 40],
+	stompHold: [20, 44],
+} as const;
+
+/**
+ * Its blow sent them into a wall that held, and they're coming back off it to it (see WALL_BACK); or its stomp, its
+ * tear or its thunderclap has knocked them up in the air (see STOMP.pop). As often as it finishes a combo, times this,
+ * it's ready for them. It gets to where they're coming down, and throws the first blow of a string to meet them once
+ * they're this low (metres off its own ground) and this near.
+ */
+export const MEET_IN_AIR = { keen: 1.1, low: 1.15, near: 1.5 } as const;
 
 /**
  * Starting a fight by going for something to throw: now and then, not nearly every other time. It makes up its mind

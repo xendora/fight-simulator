@@ -35,6 +35,11 @@ export const CAPE_COLS = 7;
 export const CAPE_ROWS = 9;
 /** The cloth is this thick for keeping it off things (metres). */
 export const CAPE_SKIN = 0.025;
+/**
+ * How far off things a point is kept, one after another for as long as it's still in one: pushed out of a wall it can
+ * land in the car beside it, and between two things close together there isn't room for all of the first.
+ */
+const SKINS = [CAPE_SKIN, CAPE_SKIN * 0.98, CAPE_SKIN / 2, CAPE_SKIN / 4, 0.002] as const;
 const GRAVITY = 16;
 /** Share of its motion the cloth keeps each step (the rest is air drag). */
 const DRAG = 0.975;
@@ -382,18 +387,28 @@ export class Cape {
 		}
 	}
 
-	/** Out of the floor, walls and props: nothing of the cape is ever inside anything solid. */
+	/**
+	 * Out of the floor, walls and props: nothing of the cape is ever inside anything solid. A point there's no room for
+	 * anywhere near goes up against the one above it, which there is.
+	 */
 	private offSolids(keepOut: KeepOut): void {
-		const pts = this.points;
-		const was = this.before;
+		const { points: pts, before: was, p, push, open } = this;
 		for (let i = 0; i < pts.length; i += 3) {
-			this.p.x = pts[i] as number;
-			this.p.y = pts[i + 1] as number;
-			this.p.z = pts[i + 2] as number;
-			if (!keepOut(this.p, CAPE_SKIN, this.push, this.open)) continue;
-			pts[i] = this.p.x + this.push.x;
-			pts[i + 1] = this.p.y + this.push.y;
-			pts[i + 2] = this.p.z + this.push.z;
+			p.x = pts[i] as number;
+			p.y = pts[i + 1] as number;
+			p.z = pts[i + 2] as number;
+			let inside = keepOut(p, SKINS[0], push, open);
+			if (!inside) continue;
+			for (let k = 1; inside && k < SKINS.length; k++) {
+				p.x += push.x;
+				p.y += push.y;
+				p.z += push.z;
+				inside = keepOut(p, SKINS[k] as number, push, open);
+			}
+			const above = i - CAPE_COLS * 3;
+			pts[i] = !inside ? p.x : above < 0 ? open.x : (pts[above] as number);
+			pts[i + 1] = !inside ? p.y : above < 0 ? open.y : (pts[above + 1] as number);
+			pts[i + 2] = !inside ? p.z : above < 0 ? open.z : (pts[above + 2] as number);
 			// It drags along what it touches rather than sliding freely.
 			for (let a = 0; a < 3; a++)
 				was[i + a] = (was[i + a] as number) + ((pts[i + a] as number) - (was[i + a] as number)) * 0.5;

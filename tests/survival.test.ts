@@ -5,7 +5,8 @@ import { ROSTER } from "../src/content/ladder";
 import { SURVIVAL, waveOf } from "../src/content/survival";
 import type { SimEvent } from "../src/sim/events";
 import { Button, makeInput, NEUTRAL } from "../src/sim/input";
-import { type ShadeRule, Sim } from "../src/sim/sim";
+import type { ShadeRule } from "../src/sim/shades";
+import { Sim } from "../src/sim/sim";
 
 const sims: Sim[] = [];
 afterAll(() => {

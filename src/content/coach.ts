@@ -33,6 +33,8 @@ export type CauseId =
 	| "reaching"
 	/** What no guard stops: a stomp, a pounce, a strike charged all the way or off a long run. */
 	| "through"
+	/** Behind a guard that gave: worn through by all it had stopped (see GUARD). */
+	| "worn"
 	| "grabbed"
 	/** Hit again in the air or on their back, when they could have been out of it. */
 	| "down"
@@ -128,6 +130,19 @@ export const CAUSES: Readonly<Record<CauseId, Cause>> = {
 			check: "getAway",
 			need: 2,
 			dummy: "launch",
+		},
+	},
+	// (72%, a quarter of a second after it goes orange. Held on, 12%: what doesn't wear it through grabs them. Parrying
+	// the next, 17%. A punch straight back does as well, but only at the end of a string.)
+	worn: {
+		what: "Your guard was worn through {times}.",
+		answer: "Once the GUARD bar turns orange, push away and press {Dodge}.",
+		drill: {
+			title: "Out from behind it",
+			say: "The dummy strings its punches together and hardly stops. Hold {Block} till the GUARD bar under your health turns orange, then push away and press {Dodge}. Get out twice before it breaks.",
+			check: "leaveGuard",
+			need: 2,
+			dummy: "press",
 		},
 	},
 	// (95%, even a quarter of a second after the catch.)

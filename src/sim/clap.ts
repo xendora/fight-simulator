@@ -3,6 +3,7 @@ import { bodyScale } from "../content/fighters";
 import { CLAP, range } from "../content/power";
 import { type CombatContext, hurt, isInFront, outOfTheWay } from "./combat";
 import { centreOffset, type FighterState, forwardOf, freeAction, setAction, spendSuper } from "./fighter";
+import { guardGone, renewGuard, throughGuard, wearGuard } from "./guard";
 import { canBuyBack, refuse, tooSoon } from "./refused";
 import { tearing } from "./tear";
 import type { Vec3 } from "./vec";
@@ -168,8 +169,10 @@ export function clapHits(g: FighterState, v: FighterState, w: Readonly<Wave>, d:
 	const stop = Math.round(range(CLAP.hitStop, w.power) * left);
 	v.hitStop = stop;
 	const guarding = (v.action.kind === "guard" || v.action.kind === "blockstun") && v.grounded && isInFront(v, g);
-	if (guarding && w.power < CLAP.guardBreak) {
+	const through = w.power >= CLAP.guardBreak;
+	if (guarding && !through && !throughGuard(v, worth)) {
 		// Braced against it: a share gets through, and they're shoved back on their feet.
+		wearGuard(v, worth, ctx.tick);
 		v.hp = Math.max(1, v.hp - Math.round(units(worth) * DAMAGE.chip * g.def.power * (ctx.damageScale ?? 1)));
 		setAction(v, "blockstun", CLAP.blockstun);
 		v.vel.x = (dx * CLAP.shove * left) / v.def.weight;
@@ -183,16 +186,27 @@ export function clapHits(g: FighterState, v: FighterState, w: Readonly<Wave>, d:
 			move: "clap",
 			point,
 			strength,
+			gone: guardGone(v),
 		});
 		return false;
 	}
-	if (guarding) ctx.events.push({ type: "guardBreak", tick: ctx.tick, attacker: g.index, victim: v.index, point });
+	if (guarding) {
+		const base = { tick: ctx.tick, attacker: g.index, victim: v.index, point };
+		ctx.events.push({ ...base, type: "guardBreak", worn: !through });
+		renewGuard(v);
+	}
 	const damage = hurt(v, units(worth) * g.def.power, ctx);
 	setAction(v, "launched");
+	v.action.popped = v.hp > 0;
+	if (g.action.kind === "clap") {
+		g.action.landed = true;
+		g.action.landedAt = ctx.tick;
+		g.action.duration = Math.min(g.action.duration, g.action.frame + CLAP.after);
+	}
 	v.vel.x = (dx * range(CLAP.fling, w.power) * left) / v.def.weight;
 	v.vel.z = (dz * range(CLAP.fling, w.power) * left) / v.def.weight;
 	// (Up nearly as hard however far off: it's the wave under them that takes their feet.)
-	v.vel.y = (range(CLAP.lift, w.power) * (0.6 + 0.4 * left)) / v.def.weight;
+	v.vel.y = Math.max(CLAP.least, (range(CLAP.lift, w.power) * (0.6 + 0.4 * left)) / v.def.weight);
 	v.grounded = false;
 	v.lastHit = { tick: ctx.tick, dirX: dx, dirZ: dz, strength, height: 1.2, blocked: false };
 	if (v.hp <= 0) {

@@ -1,3 +1,4 @@
+import { GUARD } from "../content/flow";
 import { LESSONS, type Lesson } from "../content/lessons";
 import { KICKING_PARTS, MOVES, type MoveId } from "../content/moves";
 import type { SimEvent } from "../sim/events";
@@ -116,6 +117,7 @@ export class LessonRun {
 				return e.type === "hit" && e.attacker === me && e.move in MOVES && this.straightAfter(e);
 			case "strikeAndGo":
 			case "getAway":
+			case "leaveGuard":
 				return e.type === "dodge" && e.who === me && !e.duck && this.straightAfter(e);
 			case "breakFree":
 				return e.type === "grabBreak" && e.who === me;
@@ -126,7 +128,10 @@ export class LessonRun {
 		}
 	}
 
-	/** Is this what the lesson's own thing has to come straight after: a strike of their own, a blow blocked, a dash? */
+	/**
+	 * Is this what the lesson's own thing has to come straight after: a strike of their own, a blow blocked (and with
+	 * little left of the guard for it), a dash?
+	 */
 	private leads(lesson: Lesson, e: SimEvent): boolean {
 		const me = this.me;
 		switch (lesson.check) {
@@ -137,6 +142,8 @@ export class LessonRun {
 				return e.type === "chargeStart" && e.who !== me;
 			case "hitBack":
 				return this.stops(e);
+			case "leaveGuard":
+				return e.type === "block" && e.victim === me && e.gone >= GUARD.low;
 			case "dashAndBlock":
 				return e.type === "dash" && e.who === me;
 			default:

@@ -1,9 +1,10 @@
 import { DAMAGE, strengthOf, units } from "../content/damage";
 import { bodyScale, fighterHeight } from "../content/fighters";
-import { BURST, CLASH, DASH, DUCK, FLOW, MOBILITY, PARRY, RECOVER, SPRINGBOARD, SPRINT } from "../content/flow";
+import { BURST, CLASH, DASH, DUCK, FLOW, GUARD, MOBILITY, PARRY, RECOVER, SPRINGBOARD, SPRINT } from "../content/flow";
 import { GRAB, grabFrames, PLUMMET } from "../content/grabs";
 import {
 	type AttackButton,
+	comboPays,
 	hasMove,
 	MOVES,
 	type MoveDef,
@@ -35,6 +36,7 @@ import {
 	setAction,
 } from "./fighter";
 import type { Fires } from "./fires";
+import { guardGone, mendGuard, renewGuard, throughGuard, wearGuard } from "./guard";
 import { Button, type InputFrame, isHeld } from "./input";
 import { startSwing, swingDone, swingMove } from "./swing";
 import { startTear, tearMove } from "./tear";
@@ -236,7 +238,10 @@ function reachOn(f: Readonly<FighterState>, opp: Readonly<FighterState>, move: M
  * undefined: the move does what it always does.
  */
 function stepIn(f: FighterState, opp: FighterState, move: MoveDef): number | undefined {
-	if (!f.grounded || Math.abs(opp.pos.y - f.pos.y) > 0.8) return undefined;
+	if (!f.grounded) return undefined;
+	// (About level; or up in the air, and on their way down onto it.)
+	const dropping = opp.action.popped === true && !opp.grounded && lowFor(f, opp, move);
+	if (Math.abs(opp.pos.y - f.pos.y) > 0.8 && !dropping) return undefined;
 	// (Nobody steps in on someone who can't be hit: lying down, getting up, held.)
 	if (isInvulnerable(opp)) return undefined;
 	const dist = Math.hypot(opp.pos.x - f.pos.x, opp.pos.z - f.pos.z);
@@ -655,6 +660,7 @@ function recoverable(f: Readonly<FighterState>): boolean {
 /** ...and now, in the air: long enough after the blow, and with room under them for it. */
 export function canFlip(f: Readonly<FighterState>): boolean {
 	const off = f.pos.y - f.stoodAt;
+	if (f.action.popped) return false;
 	return recoverable(f) && !f.grounded && f.action.frame >= RECOVER.after && (off > RECOVER.height || off < -1);
 }
 
@@ -1000,7 +1006,8 @@ function startDash(f: FighterState, opp: FighterState, ctx: CombatContext): bool
 	const dx = opp.pos.x - f.pos.x;
 	const dz = opp.pos.z - f.pos.z;
 	const far = Math.hypot(dx, dz) || 1;
-	if (opp.koed || (dirX * dx + dirZ * dz) / far < DASH.toward || !canDash(f, opp.pos, ctx.room)) return false;
+	const up = opp.action.popped ? DASH.up : DASH.level;
+	if (opp.koed || (dirX * dx + dirZ * dz) / far < DASH.toward || !canDash(f, opp.pos, ctx.room, up)) return false;
 	const dodged = f.action.frame;
 	setAction(f, "dash", DASH.ramp + Math.ceil(DASH.most / (dashSpeed(f) * DT)));
 	f.action.dirX = dx / far;
@@ -1021,14 +1028,19 @@ function startDash(f: FighterState, opp: FighterState, ctx: CombatContext): bool
 
 /**
  * Is there a dash to be had at someone standing there: out of a dodge's own
- * reach, about level, and nothing solid in the way of shoulders or shins?
- * (`room`: how far along a level line the first solid thing is.)
+ * reach, no more than `up` above or below, and nothing solid in the way of
+ * shoulders or shins? (`room`: how far along a level line the first solid thing is.)
  */
-export function canDash(f: Readonly<FighterState>, at: Readonly<Vec3>, room: CombatContext["room"]): boolean {
+export function canDash(
+	f: Readonly<FighterState>,
+	at: Readonly<Vec3>,
+	room: CombatContext["room"],
+	up: number = DASH.level,
+): boolean {
 	const dx = at.x - f.pos.x;
 	const dz = at.z - f.pos.z;
 	const far = Math.hypot(dx, dz);
-	if (!f.grounded || far < DASH.from || Math.abs(at.y - f.pos.y) > 1) return false;
+	if (!f.grounded || far < DASH.from || Math.abs(at.y - f.pos.y) > up) return false;
 	if (!room) return true;
 	const way = Math.min(far, DASH.most) - DASH.stop * 0.5;
 	for (const side of [-DASH.clear.side, DASH.clear.side]) {
@@ -1058,6 +1070,18 @@ function dashPace(f: Readonly<FighterState>): number {
 	const k = Math.min(1, (a.frame + 1) / DASH.ramp);
 	const left = Math.max(0, a.toGo ?? 0);
 	return Math.min(DODGE_SPEED + (dashSpeed(f) - DODGE_SPEED) * k, DASH.ease.at + DASH.ease.each * left, left / DT);
+}
+
+/**
+ * Someone up in the air (see `popped`): will they have come down to where a strike thrown now meets them, as it comes
+ * out? (Well down onto it: with only their feet in its way, it would have to be right under them.)
+ */
+function lowFor(f: Readonly<FighterState>, opp: Readonly<FighterState>, move: MoveDef): boolean {
+	if (opp.grounded || !opp.action.popped) return true;
+	const t = Math.max(0, move.startup + 1 - opp.hitStop) * DT;
+	const up = opp.pos.y + opp.vel.y * t - (opp.def.gravity * t * t) / 2 - f.pos.y;
+	const { at, to, radius } = move.hitbox;
+	return up < Math.max(at[1], (to ?? at)[1]) * bodyScale(f.def) - opp.def.radius + radius;
 }
 
 /** On the way in: leaning after them, and whatever is pressed comes out in time for getting there. */
@@ -1113,13 +1137,15 @@ function dashOn(f: FighterState, opp: FighterState, input: InputFrame, ctx: Comb
 		const id = starterFor(f, opp, b.button, b.moveX, b.moveZ);
 		const closing = dashSpeed(f) + (dashing(opp) ? dashSpeed(opp) : -leaving(f, opp));
 		const now = (m: MoveDef) =>
-			lyingOpen(opp) ? m.downed === true : far - reachOn(f, opp, m) <= m.startup * closing * DT;
+			lyingOpen(opp) ? m.downed === true : far - reachOn(f, opp, m) <= m.startup * closing * DT && lowFor(f, opp, m);
 		if (id && now(MOVES[id])) {
 			startStarter(f, id, b.button, ctx, opp);
 			return;
 		}
 	}
-	if (far <= DASH.stop + 0.1 || a.frame >= a.duration) {
+	// (Under someone still on their way down, with a strike pressed: it's kept for when they're low enough.)
+	const early = b !== null && opp.action.popped === true && !opp.grounded && a.frame < a.duration;
+	if ((far <= DASH.stop + 0.1 && !early) || a.frame >= a.duration) {
 		f.action = freeAction();
 		slow(0.3);
 		decide(f, opp, input, ctx);
@@ -1411,6 +1437,24 @@ export function tracksOpponent(f: FighterState): boolean {
 	return false;
 }
 
+/** What someone's doing that's meant for the other one: a strike, a grab, something swung or thrown, a dash in. */
+const AT_THEM: ReadonlySet<ActionKind> = new Set<ActionKind>([
+	"attack",
+	"grab",
+	"airGrab",
+	"pounce",
+	"dash",
+	"tear",
+	"clap",
+	"stomp",
+	"swing",
+	"throwProp",
+	"punt",
+]);
+
+/** Is this fighter at the other one, just now? */
+export const isAttacking = (f: Readonly<FighterState>): boolean => AT_THEM.has(f.action.kind);
+
 export function isInvulnerable(f: Readonly<FighterState>): boolean {
 	const a = f.action;
 	if (f.koed) return true;
@@ -1604,7 +1648,7 @@ export function resolveHits(fighters: readonly [FighterState, FighterState], ctx
 		return;
 	}
 	// Decide every outcome from the state before any of them is applied.
-	const outcomes = contacts.map((c) => ({ c, kind: outcome(c.victim, c.attacker), counter: isCounterHit(c.victim) }));
+	const outcomes = contacts.map((c) => ({ c, kind: outcome(c), counter: isCounterHit(c.victim) }));
 	for (const { c, kind, counter } of outcomes) {
 		if (kind === "parry") applyParry(c, ctx);
 		else if (kind === "block") applyBlock(c, ctx);
@@ -1616,7 +1660,9 @@ export function resolveHits(fighters: readonly [FighterState, FighterState], ctx
 					attacker: c.attacker.index,
 					victim: c.victim.index,
 					point: c.point,
+					worn: !breaksGuard(c.attacker),
 				});
+				renewGuard(c.victim);
 			}
 			applyHit(c, counter, ctx);
 		}
@@ -1633,14 +1679,19 @@ function readyToHit(f: FighterState): boolean {
 	return a.frame >= move.startup + a.hits * (move.hitEvery ?? 0);
 }
 
-function outcome(victim: FighterState, attacker: FighterState): "parry" | "block" | "guardBreak" | "hit" {
+function outcome({ victim, attacker, move }: Contact): "parry" | "block" | "guardBreak" | "hit" {
 	const a = victim.action;
 	const front = isInFront(victim, attacker) && victim.grounded;
 	if (front && (a.kind === "guard" || a.kind === "blockstun" || a.kind === "hitstun") && a.parryOk) return "parry";
 	if (front && (a.kind === "guard" || a.kind === "blockstun")) {
-		return breaksGuard(attacker) ? "guardBreak" : "block";
+		return breaksGuard(attacker) || throughGuard(victim, onGuard(attacker, move)) ? "guardBreak" : "block";
 	}
 	return "hit";
+}
+
+/** What a strike takes out of a guard that stops it (units of X; for each time it hits): see GUARD. */
+function onGuard(f: Readonly<FighterState>, move: MoveDef): number {
+	return move.damage * chargeBoost(f.action).damage * (move.pins ? GUARD.over : 1);
 }
 
 /** Does the strike this fighter is throwing go through a guard: charged all the way, or off a long run? */
@@ -1774,6 +1825,7 @@ function applyBlock({ attacker, victim, move, point }: Contact, ctx: CombatConte
 		units(move.damage) * DAMAGE.chip * attacker.def.power * boost.damage * (ctx.damageScale ?? 1),
 	);
 	victim.hp = Math.max(1, victim.hp - chip);
+	wearGuard(victim, onGuard(attacker, move), ctx.tick);
 	const fwd = forwardOf(attacker);
 	const push = (move.knockback[0] * 0.6 * boost.knockback + dashShove(attacker)) / victim.def.weight;
 	victim.vel.x = fwd.x * push;
@@ -1800,6 +1852,7 @@ function applyBlock({ attacker, victim, move, point }: Contact, ctx: CombatConte
 		move: move.id,
 		point,
 		strength: strengthOf(move.damage),
+		gone: guardGone(victim),
 	});
 }
 
@@ -1839,6 +1892,7 @@ function applyHit({ attacker, victim, move, point }: Contact, counter: boolean, 
 		units(move.damage + fell) * attacker.def.power * (counter ? DAMAGE.counter : 1) * boost.damage * force,
 		ctx,
 	);
+	if (victim.comboHits === 1) victim.comboPay = comboPays(move.id, attacker.action.power !== undefined);
 	if (move.downed) {
 		keepDown(attacker, victim, move, point, damage, fell, ctx);
 		return;
@@ -2016,7 +2070,7 @@ const comboCap = (v: FighterState) => DAMAGE.comboCap * v.def.maxHp;
  */
 function endCombo(v: FighterState, ctx: CombatContext): void {
 	if (v.comboHits < DAMAGE.comboMinHits || v.koed) return;
-	const more = v.action.kind === "burst" ? 0 : DAMAGE.comboBonus - 1;
+	const more = v.action.kind === "burst" ? 0 : v.comboPay - 1;
 	let bonus = Math.round(Math.max(0, Math.min(v.comboDamage * more, comboCap(v) - v.comboDamage)));
 	if (tooSoon(ctx)) bonus = Math.min(bonus, Math.max(0, v.hp - 1));
 	v.hp = Math.max(0, v.hp - bonus);
@@ -2029,6 +2083,7 @@ function endCombo(v: FighterState, ctx: CombatContext): void {
 		hits: v.comboHits,
 		damage: v.comboDamage,
 		bonus,
+		bold: v.comboPay >= DAMAGE.comboBonus.risky ? true : undefined,
 	});
 	if (v.hp <= 0) {
 		v.koed = true;
@@ -2046,12 +2101,14 @@ export function endTick(f: FighterState, ctx: CombatContext): void {
 		if (f.comboHits > 0) endCombo(f, ctx);
 		f.comboHits = 0;
 		f.comboDamage = 0;
+		f.comboPay = DAMAGE.comboBonus.usual;
 		f.juggles = 0;
 		if (f.comboBy.length > 0) f.comboBy = [];
 		f.turnTried = false;
 		f.walled = false;
 		if (f.action.kind === "knockdown" || ctx.tick - f.lastHitTick >= FLOW.breath) f.worn = 0;
 	}
+	mendGuard(f, ctx.tick);
 }
 
 const lerp = (a: number, b: number, t: number) => a + (b - a) * t;

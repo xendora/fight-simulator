@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { cityArena } from "../src/content/city";
-import { CROWD, Crowd, type Footprint, type KeepOut, type Threat } from "../src/sim/crowd";
+import { CROWD } from "../src/content/crowd";
+import { Crowd, type Footprint, type KeepOut, type Threat } from "../src/sim/crowd";
 
 const city = cityArena();
 const buildings: Footprint[] = city.structures.map((b) => ({

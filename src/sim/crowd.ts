@@ -1,4 +1,7 @@
+import { CROWD } from "../content/crowd";
+import { BRUTE } from "../content/shades";
 import { Rng } from "./rng";
+import { type Along, type Haunt, risen, Shades } from "./shades";
 import type { Vec3 } from "./vec";
 import { type Front, inFront } from "./wave";
 
@@ -40,7 +43,7 @@ export type Mood =
 	| "held"
 	| "peep"
 	| "dead"
-	/** A shade's (see `Crowd.summon`): not there (yet, or any more), stood in the ranks, and running at whoever it's after. */
+	/** A shade's (see `Shades`): not there (yet, or any more), stood in the ranks, and running at whoever it's after. */
 	| "away"
 	| "rank"
 	| "rush";
@@ -104,58 +107,10 @@ export interface Person {
 	gripped: boolean;
 	/** Not a person but a fighter's shade, called up to fight for them: who it's after (-1: a person). */
 	shade: number;
-	/** A shade: seconds of the blow it's throwing left. */
+	/** A shade: seconds of the blow it's throwing left; and what kind it is, and what it's about (null: a person). */
 	swing: number;
+	haunt: Haunt | null;
 }
-
-/** What became of a shade: it rose out of the dust, swung (the blow lands a moment on), was struck down, or went back to it. */
-export interface ShadeNews {
-	k: number;
-	how: "rise" | "swing" | "hit" | "gone";
-}
-
-/** A shade's blow coming home, on whoever it's after (whether it hurts is the fight's to say: see `Rules.shades`). */
-export interface ShadeBlow {
-	k: number;
-	foe: 0 | 1;
-	x: number;
-	z: number;
-}
-
-/**
- * Shades (see `Crowd.summon`). Distances in metres, speeds in m/s, times in
- * seconds.
- */
-export const SHADE = {
-	/** They rise in ranks behind whoever called them, so far back to begin with, so far apart, so many abreast. */
-	behind: 1.6,
-	apart: 1.15,
-	abreast: 7,
-	/** And so many a second. */
-	rise: 22,
-	/** Running at them (each a little faster or slower). */
-	run: [6.2, 8] as const,
-	/** This many of them close in at once; the rest wait, this far off, ready to take a turn. */
-	most: 4,
-	wait: 2.9,
-	/**
-	 * They keep to the line they were sent along, to either side of whoever it is: no further off it than this,
-	 * but for getting round to the far side, which takes them this wide.
-	 */
-	lane: 0.75,
-	round: 1.7,
-	/** Near enough to throw a blow, how long that takes, and how long before the next. Nobody's any nearer than `least`. */
-	reach: 1.25,
-	least: 0.85,
-	swing: 0.42,
-	rest: 0.5,
-	/** How far through its swing the blow comes home (a share of it: as `CrowdView` draws the arm coming round). */
-	land: 0.65,
-	/** Put down, it lies this long and then it's dust. */
-	lies: 0.55,
-	/** A fighter turns to one this near that's coming at them. */
-	minds: 4.5,
-} as const;
 
 /** A window someone can watch from: its chunk, the middle of its outer face, and the way that face looks. */
 export interface WindowSpot {
@@ -183,66 +138,20 @@ export interface Threat {
 	speed: number;
 	/** Whose doing it is if this one runs somebody down: their own, or whoever sent them flying (left out: nobody's). */
 	by?: 0 | 1 | null;
+	/** For the shades after them: how big they are (metres), and the ways they face and to their opponent (unit vectors). */
+	radius?: number;
+	tall?: number;
+	facing?: Readonly<{ x: number; z: number }>;
+	ahead?: Readonly<{ x: number; z: number }>;
 }
 
 /** Moves a sphere's centre out of anything solid (cars, crates and the rest): returns whether it moved, and by how much. */
 export type KeepOut = (p: V, radius: number, out: V, toward?: Readonly<V>) => boolean;
 
-export const CROWD = {
-	/** How many people are in the street. */
-	count: 44,
-	walkSpeed: 1.3,
-	runSpeed: 4.6,
-	/** A fighter this close sets the nervous running (metres), and for how long (seconds). */
-	scareRange: 8,
-	fleeFor: 3.5,
-	/** Shares of the street: who stops to watch, and who has somewhere to be (the rest are nervous). */
-	curious: 0.64,
-	busy: 0.12,
-	/** Of those who watch, the share who've picked a side and brought a banner. */
-	fans: 0.72,
-	/** How many slogans each fighter has to choose from (see content/slogans.ts). */
-	slogans: 20,
-	/** They notice a fight within this far (metres), a moment after it comes in sight (seconds: each their own). */
-	noticeRange: 30,
-	noticeAfter: [0.4, 7] as const,
-	/** The fighters count as one fight to watch when they're within this far of each other; apart, people watch the nearer. */
-	together: 13,
-	/** They watch from this far off (metres: each their own), and never mind being this much out either way. */
-	ring: [6.2, 11.5] as const,
-	ringSlack: 1.6,
-	/** A fighter this close sends even the curious (and the busy) running. */
-	tooClose: 3.3,
-	/** How long they watch before moving on (seconds), and how long before they drift back. Those with a banner stay. */
-	patience: [25, 75] as const,
-	away: [8, 22] as const,
-	/** Watchers keep this far from each other (metres). */
-	elbowRoom: 0.95,
-	/** How many watch from windows. */
-	peepers: 12,
-	/** A body going faster than this (m/s) within this distance bowls them over. */
-	bowlSpeed: 6,
-	bowlRange: 1.1,
-	/** Bowled over by a body going at least this fast (m/s: a sprint, a body flung or thrown), they don't get up. */
-	killSpeed: 10,
-	/** Those who see someone killed within this far (metres) run. */
-	horror: 7,
-	/** A piece of a building kills whoever it lands on while it's moving at least this fast (m/s), for this many ticks after it broke loose. */
-	debrisSpeed: 3,
-	debrisFor: 150,
-	/** How long they lie where they fell (seconds). */
-	downFor: 2.4,
-	/** Their size for keeping them out of things (metres). */
-	radius: 0.3,
-	/** They start at least this far from where the fight does (metres). */
-	clearOfFight: 7,
-	gravity: 20,
-} as const;
-
 /** Nothing can be done to them: down for good, in the air, in someone's hands, at a window, or not there. */
 function beyondHarm(p: Readonly<Person>): boolean {
 	const m = p.mood;
-	if (p.shade >= 0 && p.left < 0) return true;
+	if (p.haunt && p.left < 0) return true;
 	return m === "dead" || m === "fly" || m === "held" || m === "peep" || m === "away";
 }
 
@@ -259,8 +168,8 @@ export class Crowd {
 	private readonly sights: Threat[] = [];
 	/** Those who have just died (their places in `people`), until whoever reports it takes them (see `takeFallen`). */
 	private readonly fallen: number[] = [];
-	private readonly news: ShadeNews[] = [];
-	private readonly blows: ShadeBlow[] = [];
+	/** Those of them who aren't people (see `Shades`). */
+	readonly shades: Shades;
 
 	/**
 	 * @param halfSize half the width of the block (it's square, walled in)
@@ -278,6 +187,7 @@ export class Crowd {
 		shades = 0,
 	) {
 		this.rng = new Rng(seed);
+		this.shades = new Shades(this.people, this.rng, (p, vx, vy, vz, by) => this.throwOff(p, vx, vy, vz, true, by));
 		this.street = count;
 		for (let i = 0; i < count; i++) {
 			let at = this.somewhere();
@@ -362,204 +272,9 @@ export class Crowd {
 				...this.temper(),
 				fan: -1,
 				shade: 0,
+				haunt: risen("claw"),
 			});
 		}
-	}
-
-	/**
-	 * Call up the next `n` shades: in ranks behind someone at `from` who faces
-	 * (dirX, dirZ), one after another, to run at fighter `foe` once they're let
-	 * go (`charge`). They're no more than something to fight their way through:
-	 * any blow, blast or body that would kill a person puts one down, and it
-	 * turns back to dust.
-	 */
-	summon(n: number, from: Readonly<{ x: number; z: number }>, dirX: number, dirZ: number, foe: 0 | 1): void {
-		const l = Math.hypot(dirX, dirZ) || 1;
-		const fx = dirX / l;
-		const fz = dirZ / l;
-		let placed = 0;
-		for (const p of this.people) {
-			if (placed >= n) break;
-			if (p.shade < 0 || p.mood !== "away") continue;
-			const row = Math.floor(placed / SHADE.abreast);
-			const across = (placed % SHADE.abreast) - (SHADE.abreast - 1) / 2 + (row % 2) * 0.5;
-			const back = SHADE.behind + row * SHADE.apart + this.rng.range(-0.2, 0.2);
-			const aside = across * SHADE.apart + this.rng.range(-0.2, 0.2);
-			p.x = from.x - fx * back - fz * aside;
-			p.z = from.z - fz * back + fx * aside;
-			p.y = 0;
-			p.vx = 0;
-			p.vy = 0;
-			p.vz = 0;
-			p.tumble = 0;
-			p.heading = Math.atan2(fx, fz);
-			p.shade = foe;
-			p.doomed = false;
-			p.doomedBy = null;
-			p.swing = 0;
-			p.mood = "rank";
-			// (Not all at once: a wave of them, front to back. Below nothing, it's not out of the ground yet.)
-			p.left = -((placed + 1) / SHADE.rise);
-			p.sidestep = this.rng.range(0, 0.4);
-			p.patience = this.rng.range(SHADE.run[0], SHADE.run[1]);
-			p.goalX = -fx;
-			p.goalZ = -fz;
-			p.ring = this.rng.range(-SHADE.lane, SHADE.lane);
-			placed++;
-		}
-	}
-
-	/** Those in the ranks run. */
-	charge(): void {
-		for (const p of this.people) if (p.mood === "rank") p.mood = "rush";
-	}
-
-	/** How many shades are on their feet (or about to be). */
-	get shadesUp(): number {
-		let n = 0;
-		for (const p of this.people) if (p.mood === "rank" || p.mood === "rush") n++;
-		return n;
-	}
-
-	/** How many shades are up (or about to be) and after fighter `foe`. */
-	shadesAfter(foe: 0 | 1): number {
-		let n = 0;
-		for (const p of this.people) if ((p.mood === "rank" || p.mood === "rush") && p.shade === foe) n++;
-		return n;
-	}
-
-	/** The nearest shade running at fighter `foe` within `range` of a point. */
-	nearestShade(foe: 0 | 1, at: Readonly<V>, range: number): Readonly<Person> | null {
-		let best: Person | null = null;
-		let nearest = range;
-		for (const p of this.people) {
-			if (p.mood !== "rush" || p.shade !== foe) continue;
-			const d = Math.hypot(p.x - at.x, p.z - at.z);
-			if (d < nearest) {
-				nearest = d;
-				best = p;
-			}
-		}
-		return best;
-	}
-
-	/** The shades' blows that have come home since this was last asked, into `out`. */
-	takeBlows(out: ShadeBlow[]): ShadeBlow[] {
-		out.length = 0;
-		out.push(...this.blows);
-		this.blows.length = 0;
-		return out;
-	}
-
-	/** What has become of the shades since this was last asked, into `out`. */
-	takeNews(out: ShadeNews[]): ShadeNews[] {
-		out.length = 0;
-		out.push(...this.news);
-		this.news.length = 0;
-		return out;
-	}
-
-	/** One shade, a tick on. `crowding`: how many are up against whoever it's after already. */
-	private haunt(p: Person, k: number, foe: Readonly<Threat> | undefined, crowding: number, dt: number): void {
-		if (p.mood === "away") return;
-		if (p.mood === "dead") {
-			p.left -= dt;
-			if (p.left > 0) return;
-			p.mood = "away";
-			this.news.push({ k, how: "gone" });
-			return;
-		}
-		if (p.mood === "fly") {
-			p.vy -= CROWD.gravity * dt;
-			p.x += p.vx * dt;
-			p.y += p.vy * dt;
-			p.z += p.vz * dt;
-			p.tumble = Math.min(Math.PI / 2, p.tumble + 7 * dt);
-			if (p.y > 0 || p.vy >= 0) return;
-			p.y = 0;
-			p.vx = 0;
-			p.vy = 0;
-			p.vz = 0;
-			p.tumble = Math.PI / 2;
-			p.mood = "dead";
-			p.left = SHADE.lies;
-			return;
-		}
-		if (p.left < 0) {
-			p.left += dt;
-			if (p.left < 0) return;
-			p.left = 0;
-			this.news.push({ k, how: "rise" });
-		}
-		if (p.mood !== "rush" || !foe) return;
-		if (p.sidestep > 0) {
-			// (They don't all set off on the same foot.)
-			p.sidestep -= dt;
-			return;
-		}
-		const dx = foe.x - p.x;
-		const dz = foe.z - p.z;
-		const d = Math.hypot(dx, dz) || 1;
-		const nx = dx / d;
-		const nz = dz / d;
-		if (d < CROWD.bowlRange && foe.speed > CROWD.killSpeed) {
-			this.throwOff(p, -nx * 6, 4.5, -nz * 6, true, foe.by);
-			return;
-		}
-		const was = p.swing;
-		p.swing = Math.max(-SHADE.rest, p.swing - dt);
-		// (The arm coming round: the blow is home.)
-		const home = SHADE.swing * (1 - SHADE.land);
-		if (was > home && p.swing <= home) this.blows.push({ k, foe: p.shade as 0 | 1, x: p.x, z: p.z });
-		let vx = 0;
-		let vz = 0;
-		// Up against them already, or one of the few whose turn it is: in, and a blow. The rest wait, going round.
-		const near = d < SHADE.reach + 0.35;
-		// Where that is: along the line they came by, on the near side or the far, and how far off that line it is.
-		const ux = p.goalX;
-		const uz = p.goalZ;
-		const along = (p.x - foe.x) * ux + (p.z - foe.z) * uz;
-		const aside = (p.x - foe.x) * -uz + (p.z - foe.z) * ux;
-		const across = along * p.side < 0.4;
-		const off = near || crowding < SHADE.most ? SHADE.reach - 0.1 : SHADE.wait + Math.abs(p.ring) * 1.6;
-		if (near && d <= SHADE.reach + 0.1) {
-			if (p.swing <= -SHADE.rest) {
-				p.swing = SHADE.swing;
-				this.news.push({ k, how: "swing" });
-			}
-		} else {
-			const wide = across && Math.abs(along) < SHADE.round ? SHADE.round * (aside < 0 ? -1 : 1) : p.ring;
-			const ga =
-				(across && Math.abs(aside) < SHADE.round * 0.7 && Math.abs(along) < SHADE.round ? along : off * p.side) - along;
-			const gb = wide - aside;
-			const gl = Math.hypot(ga, gb);
-			const speed = Math.min(p.patience, gl * 6);
-			if (gl > 0.05) {
-				vx = ((ga * ux - gb * uz) / gl) * speed;
-				vz = ((ga * uz + gb * ux) / gl) * speed;
-			}
-		}
-		for (const o of this.people) {
-			if (o === p || o.mood !== "rush") continue;
-			const ox = p.x - o.x;
-			const oz = p.z - o.z;
-			const od = Math.hypot(ox, oz);
-			if (od >= 0.75 || od < 1e-4) continue;
-			vx += (ox / od) * (0.75 - od) * 8;
-			vz += (oz / od) * (0.75 - od) * 8;
-		}
-		p.vx = vx;
-		p.vz = vz;
-		p.x += vx * dt;
-		p.z += vz * dt;
-		const after = Math.hypot(foe.x - p.x, foe.z - p.z) || 1;
-		if (after < SHADE.least && Math.abs(foe.y - p.y) < 1.6) {
-			p.x = foe.x + ((p.x - foe.x) / after) * SHADE.least;
-			p.z = foe.z + ((p.z - foe.z) / after) * SHADE.least;
-		}
-		const turn = Math.atan2(nx, nz) - p.heading;
-		p.heading += Math.max(-12 * dt, Math.min(12 * dt, Math.atan2(Math.sin(turn), Math.cos(turn))));
-		p.stride += Math.hypot(vx, vz) * dt * 2.4;
 	}
 
 	/** What a newcomer makes of fights, and whose side they're on if anyone's. */
@@ -582,6 +297,7 @@ export class Crowd {
 		| "gripped"
 		| "shade"
 		| "swing"
+		| "haunt"
 	> {
 		const r = this.rng.next();
 		const nature: Nature = r < CROWD.curious ? "curious" : r < CROWD.curious + CROWD.busy ? "busy" : "nervous";
@@ -604,6 +320,7 @@ export class Crowd {
 			gripped: false,
 			shade: -1,
 			swing: 0,
+			haunt: null,
 		};
 	}
 
@@ -645,6 +362,7 @@ export class Crowd {
 	 * (dirX, dirZ) at `speed`, and killed. Returns how many it hit. A fighter's
 	 * own blow (`by`) passes their own shades by. `whose` doing it was, if it
 	 * wasn't a blow of theirs: something they threw, or broke (null: nobody's).
+	 * `hard`: nothing stands up to it (see `Shades.bears`).
 	 */
 	strike(
 		point: Readonly<V>,
@@ -654,6 +372,7 @@ export class Crowd {
 		speed: number,
 		by?: 0 | 1,
 		whose: 0 | 1 | null = by ?? null,
+		hard = by === undefined || speed >= BRUTE.felled,
 	): number {
 		let hit = 0;
 		for (const p of this.people) {
@@ -667,6 +386,7 @@ export class Crowd {
 			const dz = p.z - point.z;
 			const d = Math.hypot(dx, dz);
 			if (d > radius + CROWD.radius * p.scale) continue;
+			if (this.shades.bears(p, dirX, dirZ, hard)) continue;
 			// Mostly the way it was going, and a little away from where it hit.
 			const ax = d > 1e-3 ? dx / d : 0;
 			const az = d > 1e-3 ? dz / d : 0;
@@ -878,7 +598,7 @@ export class Crowd {
 		// (Whoever did for them first: they're past being hurt by whatever hits them after that.)
 		if (fatal && !p.doomed) p.doomedBy = by;
 		if (fatal) p.doomed = true;
-		if (p.shade >= 0) this.news.push({ k: this.people.indexOf(p), how: "hit" });
+		if (p.haunt) this.shades.struck(p);
 	}
 
 	/**
@@ -886,8 +606,9 @@ export class Crowd {
 	 * @param threats the fighters: people run from them, and are bowled over by one going past fast
 	 * @param keepOut keeps them out of walls, cars and the rest (nobody is ever inside anything)
 	 * @param active how many of them there are just now (the first so many; fewer on a slow machine)
+	 * @param along how far it is from a point, that way, to anything solid (for the shades)
 	 */
-	step(dt: number, threats: readonly Threat[], keepOut?: KeepOut, active = this.people.length): void {
+	step(dt: number, threats: readonly Threat[], keepOut?: KeepOut, active = this.people.length, along?: Along): void {
 		if (dt <= 0) return;
 		const reach = this.halfSize - 0.6;
 		// What there is to watch: the two of them as one fight when they're together, each alone when they're apart.
@@ -896,23 +617,9 @@ export class Crowd {
 		if (a && b && Math.hypot(a.x - b.x, a.z - b.z) <= CROWD.together) {
 			this.sights.push({ x: (a.x + b.x) / 2, y: Math.min(a.y, b.y), z: (a.z + b.z) / 2, speed: 0 });
 		} else for (const t of threats) this.sights.push(t);
-		let crowding = 0;
-		for (const p of this.people) {
-			const foe = p.mood === "rush" ? threats[p.shade] : undefined;
-			if (foe && Math.hypot(foe.x - p.x, foe.z - p.z) < SHADE.reach + 0.35) crowding++;
-		}
 		for (let k = 0; k < Math.min(active, this.people.length); k++) {
 			const p = this.people[k] as Person;
-			if (p.shade >= 0) {
-				const coming = p.mood === "rush" && p.sidestep <= 0;
-				this.haunt(p, k, threats[p.shade], crowding, dt);
-				// (One more on its way in: the next waits its turn.)
-				if (coming && crowding < SHADE.most) {
-					const foe = threats[p.shade];
-					if (foe && Math.hypot(foe.x - p.x, foe.z - p.z) < SHADE.wait + 0.5) crowding++;
-				}
-				continue;
-			}
+			if (p.haunt) continue;
 			if (p.mood === "peep") {
 				this.peep(p, dt);
 				continue;
@@ -1120,6 +827,7 @@ export class Crowd {
 				}
 			}
 		}
+		this.shades.step(dt, threats, active, along);
 	}
 
 	/** Nobody walks through a wall: out through the nearest side of any building they're in. */

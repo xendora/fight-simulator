@@ -75,8 +75,9 @@ export class Coach {
 	private caught: Doing = null;
 	/** The last strike of their own, the last tick they were in it, and whether it followed straight on from another. */
 	private swung: { move: MoveId; tick: number; strung: boolean } | null = null;
-	/** The last tick they had a guard up. */
+	/** The last tick they had a guard up, and the last on which it was worn through. */
 	private guardAt = Number.NEGATIVE_INFINITY;
+	private wornAt = Number.NEGATIVE_INFINITY;
 
 	constructor(
 		/** Whose round it is. */
@@ -91,6 +92,7 @@ export class Coach {
 		this.caught = null;
 		this.swung = null;
 		this.guardAt = Number.NEGATIVE_INFINITY;
+		this.wornAt = Number.NEGATIVE_INFINITY;
 	}
 
 	/** The two of them as they stand before a tick is played. */
@@ -167,6 +169,8 @@ export class Coach {
 				// (Out of the air, or by the ankle, there's no breaking out of it.)
 				this.caught = doing === null || doing === "still" || doing === "down" ? doing : "grabbed";
 			} else if (e.type === "grabBreak") this.caught = null;
+			// (It comes just before the blow that did it.)
+			else if (e.type === "guardBreak" && e.victim === this.me) this.wornAt = e.worn ? e.tick : this.wornAt;
 			else if (e.type === "hit" && e.victim === this.me) this.hit(e);
 			else if (e.type === "comboEnd" && e.victim === this.me && this.under) this.under.damage += e.bonus;
 		}
@@ -178,7 +182,8 @@ export class Coach {
 		// (In the middle of a combo, the place and whatever's thrown are part of what it did to them; on their own, nobody's.)
 		else if (NO_BLOW.has(e.move)) {
 			if (e.combo <= 1) this.under = null;
-		} else if (e.combo <= 1 || m?.doing === "down") this.open(this.guarded(m, e.move), m?.own ?? null, e.move);
+		} else if (this.wornAt === e.tick) this.open("worn", null, e.move);
+		else if (e.combo <= 1 || m?.doing === "down") this.open(this.guarded(m, e.move), m?.own ?? null, e.move);
 		this.caught = null;
 		if (this.under) this.under.damage += e.damage;
 	}

@@ -820,6 +820,8 @@ export class App {
 							shades: {
 								caller: 1 as const,
 								count: this.survival.wave.shades,
+								slingers: this.survival.wave.slingers,
+								brutes: this.survival.wave.brutes,
 								first: INTRO_TICKS + Math.round(SURVIVAL.call.first * 60),
 								every: Math.round(SURVIVAL.call.every * 60),
 								blow: this.survival.wave.blow,

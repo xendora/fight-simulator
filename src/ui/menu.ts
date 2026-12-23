@@ -1168,7 +1168,7 @@ export class Menu {
 						.map(([k, v]) => `<tr><td class="keys">${k}</td><td>${v}</td></tr>`)
 						.join("")}</table>
 					<p class="menu-note">For ${other}, press something on it: what's written here, and everywhere else, goes by whichever you last touched.</p>
-					<p class="menu-note">A block beats a strike. A grab beats a block, and a slower strike close up. A quick punch beats a grab. Two or more hits in a row pay a combo bonus.</p>`,
+					<p class="menu-note">A block beats a strike, until it's worn through. A grab beats a block, and a slower strike close up. A quick punch beats a grab. Two or more hits in a row pay a combo bonus, and the riskier the blow that opens them, the more.</p>`,
 					`<nav class="row">${btn("Back", "back", { first: true, row: "go" })}${btn("Full move list", "moves", { row: "go" })}${btn(`Change ${change}`, "keys", { row: "go" })}</nav>`,
 				);
 			}

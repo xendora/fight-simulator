@@ -1,3 +1,4 @@
+import { DAMAGE } from "../content/damage";
 import type { FighterDef } from "../content/fighters";
 import { MOBILITY, SPRINT } from "../content/flow";
 import { type GrabFinish, SUPER } from "../content/grabs";
@@ -202,7 +203,15 @@ export interface ActionState {
 	wall?: { x: number; z: number; hard: number };
 	/** Launched: back off that, once they've been held against it for a moment (see WALL_BACK). */
 	offWall?: boolean;
-	/** Staggering back, thrown off by someone breaking out (see BURST): only for the views. */
+	/**
+	 * Launched by a stomp, a tear or a thunderclap: up where a string can meet them. There's no flip out of it till
+	 * they've been hit again, and a dash goes after them in the air (see STOMP.pop, TEAR.pops, DASH.up).
+	 */
+	popped?: boolean;
+	/**
+	 * Driven back over their heels: thrown off by someone breaking out (see BURST), or run into by a tear (see
+	 * TEAR.reels). For the views, and for an AI looking for its chance.
+	 */
 	thrownOff?: boolean;
 	/** Landing: how hard it was, 0 (a drop of about 2 m) to 1 (the highest jump). */
 	impact?: number;
@@ -342,8 +351,13 @@ export interface FighterState {
 	/** Hits taken in the current combo (resets once out of stun). */
 	comboHits: number;
 	comboDamage: number;
+	/** How many times that it counts for as it ends, by what opened it (see DAMAGE.comboBonus). */
+	comboPay: number;
 	/** Hits taken without a breath between them, in this combo or the ones just before it (see FLOW.breath). */
 	worn: number;
+	/** What their guard has stopped since it was last whole (units of X), and the tick it last stopped anything (see GUARD). */
+	guardWorn: number;
+	guardHit: number;
 	/** Times hit while already airborne in this combo, and the strikes that have hit them in it (each keeps them up only once). */
 	juggles: number;
 	comboBy: MoveId[];
@@ -415,7 +429,10 @@ export function createFighter(index: 0 | 1, def: FighterDef, spawn: Vec3, facing
 		buffer: null,
 		comboHits: 0,
 		comboDamage: 0,
+		comboPay: DAMAGE.comboBonus.usual,
 		worn: 0,
+		guardWorn: 0,
+		guardHit: 0,
 		juggles: 0,
 		comboBy: [],
 		turnTried: false,

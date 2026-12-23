@@ -267,9 +267,53 @@ export class Synth {
 		this.burst(this.at(v), "bandpass", 260, 0.38, 0.55, { q: 1.1, sweepTo: 1100, attack: 0.4 });
 	}
 
-	/** A shade's blow on its way (it lands a quarter of a second on): a hiss, rising. */
-	hiss(v: Voice): void {
-		this.burst(this.at(v), "bandpass", 1900, 0.42, 0.24, { q: 1.6, sweepTo: 4600, attack: 0.15 });
+	/** A shade's blow on its way (it lands so long on: `until`, seconds): a hiss, rising till it gets there. */
+	hiss(v: Voice, until = 0.27): void {
+		const dur = Math.max(0.24, until);
+		this.burst(this.at(v), "bandpass", 1900, 0.42, dur, { q: 1.6, sweepTo: 4600, attack: dur * 0.63 });
+	}
+
+	/** A big shade with its head down, about to come (`until` it gets there, seconds): a growl, rising. */
+	growl(v: Voice, until: number): void {
+		const to = this.at(v);
+		const dur = Math.max(0.4, until);
+		this.tone(to, "sawtooth", 58, 96, 0.13, dur, 0, dur * 0.7);
+		// (What a small speaker has of it.)
+		this.burst(to, "bandpass", 330, 0.5, dur, { q: 1.4, sweepTo: 950, attack: dur * 0.75 });
+	}
+
+	/** And coming: a roar with it. */
+	roar(v: Voice): void {
+		const to = this.at(v);
+		this.tone(to, "sawtooth", 150, 78, 0.2, 0.55, 0, 0.05);
+		this.burst(to, "bandpass", 1150, 0.62, 0.55, { q: 1.1, sweepTo: 420, attack: 0.05 });
+	}
+
+	/** A shade working up a ball of its fire (`until` it gets there, seconds): a crackle, and a note climbing in it. */
+	kindle(v: Voice, until: number): void {
+		const to = this.at(v);
+		const dur = Math.max(0.4, until);
+		this.tone(to, "sine", 290, 760, 0.08, dur, 0, dur * 0.75);
+		this.burst(to, "bandpass", 1300, 0.26, dur, { q: 2, sweepTo: 3000, attack: dur * 0.75 });
+		for (let i = 0; i < 6; i++)
+			this.burst(to, "bandpass", rand(2200, 4200), 0.2 + 0.03 * i, 0.03, {
+				q: 3,
+				delay: (dur * (i + rand(0.2, 0.8))) / 6,
+			});
+	}
+
+	/** It's thrown... */
+	flung(v: Voice): void {
+		const to = this.at(v);
+		this.burst(to, "bandpass", 900, 0.5, 0.3, { q: 1.2, sweepTo: 2300, attack: 0.05 });
+		this.tone(to, "triangle", 620, 240, 0.12, 0.24);
+	}
+
+	/** ...and goes out. */
+	fizzle(v: Voice): void {
+		const to = this.at(v);
+		this.burst(to, "bandpass", 2600, 0.4, 0.32, { q: 1, sweepTo: 700, attack: 0.008 });
+		this.tone(to, "triangle", 330, 120, 0.12, 0.12);
 	}
 
 	/** A pitched tone sliding from one frequency to another, fading out. */
@@ -424,8 +468,11 @@ export class Synth {
 		this.burst(to, "lowpass", 420, 0.3 * p, 0.14 + 0.26 * p, { sweepTo: 80 });
 	}
 
-	/** A blow stopped by a guard: duller, with no ring to it; a heavy one shakes the body behind the guard too. */
-	block(v: Voice, strength: number): void {
+	/**
+	 * A blow stopped by a guard: duller, with no ring to it; a heavy one shakes the body behind the guard too. `gone` is how
+	 * much of the guard has gone with it: from half of it on, it gives a little under each blow, and that can be heard.
+	 */
+	block(v: Voice, strength: number, gone = 0): void {
 		const to = this.at(v);
 		const s = Math.max(0, Math.min(1, strength));
 		// (A jab stopped is a pat of it, a full swing twice that and more: what it stopped can be heard.)
@@ -436,6 +483,18 @@ export class Synth {
 			const w = (s - 0.5) / 0.5;
 			this.tone(to, "sine", 120, 44, 0.36 * w, 0.12 + 0.08 * w);
 			this.burst(to, "bandpass", 460, 0.34 * w, 0.09, { q: 0.8 });
+		}
+		if (gone > 0.5) {
+			// A creak: a run of dry clicks close together, more of them and sharper the less there is left.
+			const c = (gone - 0.5) / 0.5;
+			for (let i = 0; i < 2 + Math.round(3 * c); i++) {
+				const at = 0.012 + i * rand(0.013, 0.021);
+				this.burst(to, "bandpass", rand(1500, 1900) + 500 * c, (0.5 + 0.9 * c) * rand(0.7, 1.1), 0.012, {
+					q: 4,
+					delay: at,
+				});
+			}
+			this.tone(to, "sawtooth", 210 + 60 * c, 150, 0.05 + 0.07 * c, 0.09, 0.012);
 		}
 	}
 

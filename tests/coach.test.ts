@@ -169,6 +169,15 @@ const CAUGHT: Record<string, { cause: CauseId; me: Script; them: Script; gap?: n
 		gap: 4,
 		says: "Hit once by what no guard stops. At a stomp, a pounce or a big wind-up, push away and press Shift.",
 	},
+	"held a guard up under one blow after another till it gave": {
+		cause: "worn",
+		me: held(Button.Block, 0),
+		them: (t, self, other) =>
+			other.pos.x < self.pos.x - 1.3 && self.action.kind === "free"
+				? makeInput(-1, 0, 0)
+				: strikes({ 0: "axeKick", 28: "axeKick", 56: "axeKick" })(t, self, other),
+		says: "Your guard was worn through once. Once the GUARD bar turns orange, push away and press Shift.",
+	},
 	"held a guard up, and were grabbed": {
 		cause: "grabbed",
 		me: held(Button.Block, 0),

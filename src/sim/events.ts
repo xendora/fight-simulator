@@ -1,7 +1,9 @@
 import type { Made } from "../content/city";
 import type { GrabFinish } from "../content/grabs";
 import type { MoveId } from "../content/moves";
+import type { ShadeKind } from "../content/shades";
 import type { SwingId } from "../content/swings";
+import type { ShadeDeed } from "./shades";
 import type { Vec3 } from "./vec";
 
 /**
@@ -54,6 +56,8 @@ export type SimEvent =
 			dazed?: boolean;
 			/** The place did it (a blast, masonry, a wall they were flung into): whose doing that was. Left out: the attacker's. */
 			by?: 0 | 1 | null;
+			/** A shade's blow: which kind of shade's. */
+			shade?: ShadeKind;
 			point: Vec3;
 			/** 0..1, how heavy the blow was. */
 			strength: number;
@@ -64,11 +68,15 @@ export type SimEvent =
 			attacker: 0 | 1;
 			victim: 0 | 1;
 			move: MoveId | "stomp" | "thrownProp" | "swing" | "explosion" | "tear" | "clap" | "debris" | "collapse" | "shade";
+			/** A shade's blow: which kind of shade's. */
+			shade?: ShadeKind;
 			point: Vec3;
 			strength: number;
+			/** How much of the guard has gone with it: 0, whole, to 1, the next blow is through it (see GUARD). */
+			gone: number;
 	  }
 	/**
-	 * A strike (or something swung) turned aside: how heavy it was (0..1), and whether the one who turned it was in the middle
+	 * A strike (or something swung, something thrown, or a shade's blow) turned aside: how heavy it was (0..1), and whether the one who turned it was in the middle
 	 * of being hit (`reeling`: see PARRY).
 	 */
 	| {
@@ -76,7 +84,8 @@ export type SimEvent =
 			tick: number;
 			attacker: 0 | 1;
 			victim: 0 | 1;
-			move: MoveId | "swing" | "thrownProp";
+			move: MoveId | "swing" | "thrownProp" | "shade";
+			shade?: ShadeKind;
 			point: Vec3;
 			strength: number;
 			reeling: boolean;
@@ -86,8 +95,15 @@ export type SimEvent =
 	| { type: "dodge"; tick: number; who: 0 | 1; duck?: boolean }
 	/** Burst in at an opponent out of reach (see DASH): from where, which way, and how far off they were. */
 	| { type: "dash"; tick: number; who: 0 | 1; point: Vec3; dirX: number; dirZ: number; far: number }
-	/** A strike went over the head of someone ducking it (or something thrown did). */
-	| { type: "slip"; tick: number; attacker: 0 | 1; who: 0 | 1; move: MoveId | "swing" | "thrownProp"; point: Vec3 }
+	/** A strike went over the head of someone ducking it (or something thrown did, a shade's fire included). */
+	| {
+			type: "slip";
+			tick: number;
+			attacker: 0 | 1;
+			who: 0 | 1;
+			move: MoveId | "swing" | "thrownProp" | "shade";
+			point: Vec3;
+	  }
 	/** Two strikes met, and neither landed (see CLASH): each fighter's, and how heavy they were (0..1). */
 	| { type: "clash"; tick: number; moves: readonly [MoveId, MoveId]; point: Vec3; strength: number }
 	/** Knocked flying, and back into it: turned over in the air, or rolled up off the ground (see RECOVER). */
@@ -207,13 +223,26 @@ export type SimEvent =
 	| { type: "chargeStart"; tick: number; who: 0 | 1; move: MoveId }
 	/** Let a charged strike go; power 0..1. */
 	| { type: "chargeRelease"; tick: number; who: 0 | 1; move: MoveId; power: number }
-	/** A strike or stomp went through a guard. */
-	| { type: "guardBreak"; tick: number; attacker: 0 | 1; victim: 0 | 1; point: Vec3 }
+	/** A blow went through a guard: worn through, by all it had stopped before (`worn`: see GUARD), or too much for any. */
+	| { type: "guardBreak"; tick: number; attacker: 0 | 1; victim: 0 | 1; point: Vec3; worn: boolean }
 	/** A bystander killed by the fight: who (their place in the crowd), where they lie (the middle of them), and whose doing. */
 	| { type: "bystanderDown"; tick: number; who: number; point: Vec3; by: 0 | 1 | null }
-	/** A shade (see `Crowd.summon`) rose out of the dust, swung, was struck down, or went back to it: which, and where. */
-	| { type: "shade"; tick: number; who: number; how: "rise" | "swing" | "hit" | "gone"; point: Vec3 }
-	/** A combo of two or more hits ended; the bonus is extra damage it dealt for being a combo. */
+	/**
+	 * What a shade did, or what became of it (see `ShadeDeed`; and `out`: its fire has gone out against something):
+	 * which of them (their place in the crowd), of what kind, and where. With a blow on its way, how long till it gets
+	 * there (ticks); struck down, by whose doing.
+	 */
+	| {
+			type: "shade";
+			tick: number;
+			who: number;
+			kind: ShadeKind;
+			how: ShadeDeed | "out";
+			lands?: number;
+			by?: 0 | 1 | null;
+			point: Vec3;
+	  }
+	/** A combo of two or more hits ended; the bonus is extra damage it dealt for being a combo (`bold`: more, for the risk its first blow was). */
 	| {
 			type: "comboEnd";
 			tick: number;
@@ -222,6 +251,7 @@ export type SimEvent =
 			hits: number;
 			damage: number;
 			bonus: number;
+			bold?: boolean;
 	  }
 	/**
 	 * Asked for and not to be had, once a press: a tear, a thunderclap, a super hurl or a way out of being hit

@@ -3,15 +3,20 @@
  * change X to make every fight longer or shorter.
  *
  * A combo (two or more hits before the opponent recovers) pays a bonus when
- * it ends: the whole combo then counts COMBO_BONUS times. So that one opening
- * can't decide a fight, a combo can take at most COMBO_CAP of the victim's
- * health, bonus included.
+ * it ends: the whole combo then counts COMBO_BONUS times, by the blow that
+ * opened it. So that one opening can't decide a fight, a combo can take at
+ * most COMBO_CAP of the victim's health, bonus included.
  */
 export const DAMAGE = {
 	/** X: health points per unit. */
 	unit: 40,
-	/** A finished combo deals this many times its hits' total. */
-	comboBonus: 1.5,
+	/**
+	 * A finished combo deals this many times its hits' total, by the blow that opened it (see `comboPays`): the risk
+	 * is paid for. The quickest and safest there is, a jab, pays least (`light`: it once started the best string
+	 * everyone had); one that's slow to come, and leaves them open if it misses, a charged one and any hero's own,
+	 * the most (`risky`).
+	 */
+	comboBonus: { light: 1.25, usual: 1.5, risky: 1.75 },
 	/** Hits that make a combo. */
 	comboMinHits: 2,
 	/** Most of the victim's health one combo can take, bonus included. */
@@ -27,12 +32,14 @@ export const DAMAGE = {
 	counter: 1.25,
 	/** Blocked: this share of the attack's damage still gets through. */
 	chip: 0.1,
-	/** Units of the heaviest single blow, for how hard a hit looks and sounds (0..1). */
-	heaviest: 2.5,
+	/** Units of the heaviest single blow there is: a hero's own. */
+	heaviest: 3.25,
+	/** Units of a blow that looks and sounds as heavy as any does (0..1 up to it). */
+	fullStrength: 2.5,
 } as const;
 
 /** Health points for an attack worth this many units. */
 export const units = (n: number): number => n * DAMAGE.unit;
 
 /** How heavy a blow of this many units looks and sounds, 0..1. */
-export const strengthOf = (n: number): number => Math.min(1, n / DAMAGE.heaviest);
+export const strengthOf = (n: number): number => Math.min(1, n / DAMAGE.fullStrength);

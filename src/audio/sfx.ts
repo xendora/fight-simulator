@@ -63,6 +63,8 @@ const CROWD_HEARD = {
  * hiss in this many seconds, however many swing at once.
  */
 const SHADE_HISS = 0.12;
+/** But a blow this long on its way (seconds: from out of their sight, see `SHADE.warn`) is always heard. */
+const SHADE_LONG = 0.4;
 
 /** Something burning or spraying is heard all the time: whether there's a wall between is looked for this often (s). */
 const LOOK = 0.4;
@@ -647,6 +649,11 @@ export class Sfx {
 					// off it. A shade's claw: the tear of it, and little behind it. None of them is a fist.
 					else if (e.move === "explosion" || e.move === "clap") synth.blasted(locate(e.point), e.strength);
 					else if (e.move === "collapse" || e.move === "debris") synth.masonry(locate(e.point), e.strength);
+					// (A big one's shoulder is a body going into them; a ball of fire bursts on them.)
+					else if (e.move === "shade" && e.shade === "brute") {
+						synth.hit(locate(e.point), 0.75, { ...how, part: "shoulder" });
+						synth.thud(locate(e.point), 0.8);
+					} else if (e.move === "shade" && e.shade === "slinger") synth.blasted(locate(e.point), 0.3 + e.strength);
 					else if (e.move === "shade") synth.claw(locate(e.point), 0.3 + e.strength);
 					else if (e.move === "headbutt") {
 						// Skull on skull: a heavy, dull crack (no ring of a fist), and the thud of the weight behind it.
@@ -680,7 +687,7 @@ export class Sfx {
 					break;
 				}
 				case "block":
-					synth.block(locate(e.point), e.strength);
+					synth.block(locate(e.point), e.strength, e.gone);
 					this.weigh(locate(e.point), e.strength * HEAT.blocked);
 					break;
 				case "parry":
@@ -696,12 +703,41 @@ export class Sfx {
 				case "shade": {
 					// (Up out of the dust, a blow on its way, struck down, and back to dust: the last two as in the movies.)
 					const at = locate(e.point);
-					if (e.how === "rise") synth.breath(at);
-					else if (e.how === "hit") synth.hit(at, 0.5);
-					else if (e.how === "gone") synth.puff(at);
-					else if (this.hissRest <= 0) {
-						this.hissRest = SHADE_HISS;
-						synth.hiss(at);
+					const big = e.kind === "brute";
+					// (Whatever's on its way is heard for as long as it takes to get there, from where it is.)
+					const soon = (e.lands ?? 0) / 60;
+					switch (e.how) {
+						case "rise":
+							synth.breath(at);
+							break;
+						case "swing":
+							// (A long one is from behind them, and this is all there is to tell them: never left out.)
+							if (this.hissRest > 0 && soon <= SHADE_LONG) break;
+							this.hissRest = SHADE_HISS;
+							synth.hiss(at, soon);
+							break;
+						case "gather":
+							if (big) synth.growl(at, soon);
+							else synth.kindle(at, soon);
+							break;
+						case "charge":
+							synth.roar(at);
+							break;
+						case "throw":
+							synth.flung(at);
+							break;
+						case "out":
+							synth.fizzle(at);
+							break;
+						case "reel":
+							synth.hit(at, 0.6, { part: "shoulder" });
+							break;
+						case "hit":
+							synth.hit(at, big ? 0.8 : 0.5, big ? { part: "shoulder" } : undefined);
+							break;
+						case "gone":
+							synth.puff(at);
+							break;
 					}
 					break;
 				}

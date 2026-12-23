@@ -1,5 +1,6 @@
 import { type ArenaBlock, type ArenaDef, testArena } from "../content/arena";
 import { footprints, isCity, SMASH, STRUCTURE, type StructureDef } from "../content/city";
+import { CROWD } from "../content/crowd";
 import { DAMAGE, strengthOf, units } from "../content/damage";
 import { bodyScale, defaultPair, type FighterDef, fighterHeight } from "../content/fighters";
 import { BURST, DUCK, MOBILITY } from "../content/flow";
@@ -22,6 +23,7 @@ import {
 	PUNT,
 	THROW,
 } from "../content/props";
+import { SHADE, type ShadeKind, SLINGER } from "../content/shades";
 import { carriedAs, HELD_OVER, isPost, type Quat, SWUNG, swingOf } from "../content/swings";
 import { caughtAt, caughtGone, sinceCaught, turnedToward } from "./catching";
 import { clapHits, letClap, type Wave } from "./clap";
@@ -35,6 +37,7 @@ import {
 	endTick,
 	GETUP,
 	hurt,
+	isAttacking,
 	landFromFall,
 	outOfTheWay,
 	resolveHits,
@@ -42,7 +45,7 @@ import {
 	tracksOpponent,
 	wantsPounce,
 } from "./combat";
-import { CROWD, Crowd, SHADE, type ShadeBlow, type ShadeNews, type WindowSpot } from "./crowd";
+import { Crowd, type WindowSpot } from "./crowd";
 import { Destruction, INTACT, LOOSE, type Section, type Smashing } from "./destruction";
 import type { SimEvent } from "./events";
 import {
@@ -62,12 +65,15 @@ import {
 } from "./fighter";
 import { Fires } from "./fires";
 import { actGrab, breakOut, byTheAnkle, decideGrab, landThrow, resolveGrabs, rocketHit } from "./grab";
+import { guardGone, wearGuard } from "./guard";
 import type { InputFrame } from "./input";
 import { initPhysics, lob, RAPIER, tiltXQuat, WORLD_GRAVITY } from "./physics";
 import { landPounce, resolvePounce } from "./pounce";
 import { FIGHTER_GROUPS, type PropBox, Props, unrotate } from "./props";
 import { refuse } from "./refused";
 import { Rng } from "./rng";
+import { shadeLands, topOf } from "./shadeBlows";
+import type { Bolt, ShadeBlow, ShadeNews, ShadeRule } from "./shades";
 import { landStomp } from "./stomp";
 import { type Swung, swingFrame, swingLands, swingOnto, swungAt } from "./swing";
 import { resolveTear, tearing } from "./tear";
@@ -106,19 +112,6 @@ export interface Rules {
 	shades?: ShadeRule;
 	/** What's burning is only to look at: it hurts nobody and sets nothing off (a movie, a trial, a lesson). */
 	harmlessFire?: boolean;
-}
-
-/** Shades called up by the fight itself, and what their blows do (see `Sim.shadesCome`). Times in ticks. */
-export interface ShadeRule {
-	/** Whose they are: they go for the other one. */
-	caller: 0 | 1;
-	/** So many to a call; the first call, and a call every so often after it, while fewer than half of that are up. */
-	count: number;
-	first: number;
-	every: number;
-	/** A blow of one: its damage (units of X), and how long it holds them up (not out of a strike of their own). */
-	blow: number;
-	stun: number;
 }
 
 /** Ticks from a call to the shades being let go (they rise out of the ground in that time). */
@@ -211,6 +204,7 @@ export class Sim {
 	private readonly fallen: number[] = [];
 	private readonly shadeNews: ShadeNews[] = [];
 	private readonly shadeBlows: ShadeBlow[] = [];
+	private readonly shadeOut: Bolt[] = [];
 	/** The tick the shades last called up are let go (-1: none waiting). */
 	private shadesGo = -1;
 	/** Until which tick each fighter has had enough of a building coming down on them. */
@@ -416,16 +410,7 @@ export class Sim {
 				landPounce(f);
 				afterMove(f, ctx, inputs[i]);
 				if (tracksOpponent(f) && !(wasOnWall && f.action.kind === "free")) {
-					// (With shades at them, the nearest of those is who they mind; in survival, only one nearer than
-					// the opponent, who is still at them too.)
-					let shade = this.crowd?.nearestShade(f.index, f.pos, SHADE.minds) ?? null;
-					if (
-						shade &&
-						this.rules.shades &&
-						Math.hypot(shade.x - f.pos.x, shade.z - f.pos.z) >
-							Math.hypot(other.pos.x - f.pos.x, other.pos.z - f.pos.z) - 0.3
-					)
-						shade = null;
+					const shade = this.minds(f, other);
 					const away = this.rules.atEase && other.koed ? inputs[i] : null;
 					if (away && Math.hypot(away.moveX, away.moveZ) > 0.1)
 						faceToward(f, { x: f.pos.x + away.moveX, y: f.pos.y, z: f.pos.z + away.moveZ });
@@ -1188,6 +1173,7 @@ export class Sim {
 			if (front && victim.grounded && (victim.action.kind === "guard" || victim.action.kind === "blockstun")) {
 				victim.hp = Math.max(1, victim.hp - Math.round(damage * DAMAGE.chip * (ctx.damageScale ?? 1)));
 				setAction(victim, "blockstun", 10);
+				wearGuard(victim, TEAR.debris.damage, ctx.tick);
 				ctx.events.push({
 					type: "block",
 					tick: ctx.tick,
@@ -1196,6 +1182,7 @@ export class Sim {
 					move: "debris",
 					point,
 					strength,
+					gone: guardGone(victim),
 				});
 				continue;
 			}
@@ -1420,6 +1407,7 @@ export class Sim {
 		if (f.grounded && (f.action.kind === "guard" || f.action.kind === "blockstun")) {
 			f.hp = Math.max(1, f.hp - Math.round(units(worth) * BLAST.guarded * (ctx.damageScale ?? 1)));
 			setAction(f, "blockstun", 18);
+			wearGuard(f, worth, ctx.tick);
 			ctx.events.push({
 				type: "block",
 				tick: ctx.tick,
@@ -1428,6 +1416,7 @@ export class Sim {
 				move: "collapse",
 				point: hitAt,
 				strength,
+				gone: guardGone(f),
 			});
 			return;
 		}
@@ -1761,13 +1750,13 @@ export class Sim {
 				const long = Math.max(half.x, half.y, half.z);
 				for (const k of long > 0.6 ? [-0.7, 0, 0.7] : [0]) {
 					const p = { x: at.x + out.x * long * k, y: at.y, z: at.z + out.z * long * k };
-					crowd.strike(p, 0.55, way.x / l, way.z / l, 9, f.index);
+					crowd.strike(p, 0.55, way.x / l, way.z / l, 9, f.index, f.index, true);
 				}
 			}
 			// ...by someone tearing through...
 			if (tearing(f)) {
 				const mid = { x: f.pos.x, y: f.pos.y + centreOffset(f.def), z: f.pos.z };
-				crowd.strike(mid, TEAR.hole * 0.8, f.action.dirX ?? 0, f.action.dirZ ?? 0, 8, f.index);
+				crowd.strike(mid, TEAR.hole * 0.8, f.action.dirX ?? 0, f.action.dirZ ?? 0, 8, f.index, f.index, true);
 			}
 			// ...by a body flung the length of the block (everyone along the line of a super hurl)...
 			if (f.action.kind === "launched" && f.action.rocket) {
@@ -1818,6 +1807,10 @@ export class Sim {
 				z: f.pos.z,
 				speed: Math.hypot(f.vel.x, f.vel.z),
 				by: movedBy(f),
+				radius: f.def.radius,
+				tall: 2 * centreOffset(f.def),
+				facing: forwardOf(f),
+				ahead: this.toward(f),
 			})),
 			(p, r, out) => {
 				out.x = 0;
@@ -1870,6 +1863,8 @@ export class Sim {
 				}
 				return moved;
 			},
+			undefined,
+			(p, x, z, max) => this.solidAlong(p, x, z, max),
 		);
 		for (const k of crowd.takeFallen(this.fallen)) {
 			const p = crowd.people[k] as (typeof crowd.people)[number];
@@ -1877,101 +1872,116 @@ export class Sim {
 			const point = { x: p.x, y: p.y, z: p.z };
 			this.events.push({ type: "bystanderDown", tick: this.tick, who: k, point, by: p.doomedBy });
 		}
-		for (const { k, how } of crowd.takeNews(this.shadeNews)) {
+		for (const { k, how, lands } of crowd.shades.takeNews(this.shadeNews)) {
 			const p = crowd.people[k] as (typeof crowd.people)[number];
-			this.events.push({ type: "shade", tick: this.tick, who: k, how, point: { x: p.x, y: p.y, z: p.z } });
+			const point = { x: p.x, y: p.y, z: p.z };
+			const kind = p.haunt?.kind ?? "claw";
+			const soon = lands > 0 ? { lands: Math.round(lands / DT) } : {};
+			const by = how === "hit" ? { by: p.doomedBy } : {};
+			this.events.push({ type: "shade", tick: this.tick, who: k, kind, how, ...soon, ...by, point });
+			// (Each one put down is worth a little of the meter to whoever it was after, if it was them that did it.)
+			const earned = how === "hit" && this.rules.shades && p.doomedBy === p.shade;
+			const foe = earned ? this.fighters[p.shade as 0 | 1] : null;
+			if (foe && !foe.koed) foe.super = Math.min(1, foe.super + SUPER.shade);
 		}
+		for (const { from, x, y, z } of crowd.shades.takeBroken(this.shadeOut))
+			this.events.push({ type: "shade", tick: this.tick, who: from, kind: "slinger", how: "out", point: { x, y, z } });
+	}
+
+	/** The way from a fighter to the other one, along the ground (a unit vector): the way the player's camera looks. */
+	private toward(f: Readonly<FighterState>): { x: number; z: number } {
+		const other = this.fighters[f.index === 0 ? 1 : 0];
+		const x = other.pos.x - f.pos.x;
+		const z = other.pos.z - f.pos.z;
+		const d = Math.hypot(x, z) || 1;
+		return { x: x / d, z: z / d };
 	}
 
 	/**
-	 * Survival's shades (see `Rules.shades`): called up in ranks behind whoever's they are, let go once they've
-	 * risen, and every blow of theirs that comes home landing on the one they're after. A guard facing it takes it
-	 * (and a little of it); out of the way (a dodge), it misses; otherwise it does a little damage and holds them up
-	 * a moment, but never out of a strike of their own: they're only shades.
+	 * Which of the shades at them a fighter turns to face, if any: the nearest. In survival, only one nearer than the
+	 * opponent, who is still at them too; and on guard, whichever has a blow about to get there, unless the opponent's
+	 * at them this moment.
+	 */
+	private minds(f: FighterState, other: FighterState): Vec3 | null {
+		const shades = this.crowd?.shades;
+		if (!shades) return null;
+		const near = shades.nearest(f.index, f.pos, SHADE.minds);
+		if (!this.rules.shades) return near;
+		const far = Math.hypot(other.pos.x - f.pos.x, other.pos.z - f.pos.z);
+		const k = f.action.kind;
+		if ((k === "guard" || k === "blockstun") && !(far < SHADE.minds && isAttacking(other))) {
+			const next = shades.coming(f.index, f.pos, SHADE.looks);
+			if (next) return { x: next.x, y: f.pos.y, z: next.z };
+		}
+		return near && Math.hypot(near.x - f.pos.x, near.z - f.pos.z) <= far - 0.3 ? near : null;
+	}
+
+	/**
+	 * Survival's shades (see `Rules.shades`): called up in ranks behind whoever's they are, and let go once they've
+	 * risen. Every blow of theirs that gets to the one they're after does what it does (`shadeLands`), and what a guard
+	 * timed right does back is done here: a claw's shade is put down, a brute goes on past, blown, and a slinger's fire
+	 * goes back at them.
 	 */
 	private shadesCome(ctx: CombatContext): void {
-		const crowd = this.crowd;
-		if (!crowd) return;
-		const blows = crowd.takeBlows(this.shadeBlows);
+		const shades = this.crowd?.shades;
+		if (!shades) return;
+		const blows = shades.takeBlows(this.shadeBlows);
 		const rule = this.rules.shades;
+		shades.fair = rule !== undefined;
 		if (!rule) return;
 		const caller = this.fighters[rule.caller];
 		const foe = this.fighters[1 - rule.caller] as FighterState;
 		const t = this.tick;
 		const fighting = this.winner === null && !caller.koed && !foe.koed;
-		if (fighting && t >= rule.first && (t - rule.first) % rule.every === 0 && crowd.shadesUp * 2 < rule.count) {
-			crowd.summon(
-				rule.count - crowd.shadesUp,
-				caller.pos,
-				foe.pos.x - caller.pos.x,
-				foe.pos.z - caller.pos.z,
-				foe.index,
-			);
+		const up = shades.up();
+		if (fighting && t >= rule.first && (t - rule.first) % rule.every === 0 && up * 2 < rule.count) {
+			const { x, z } = caller.pos;
+			const more = (kind: ShadeKind, most = 0) => Math.max(0, most - shades.up(foe.index, kind));
+			const brutes = more("brute", rule.brutes);
+			const slingers = more("slinger", rule.slingers);
+			shades.summon(rule.count - up, { x, z }, foe.pos.x - x, foe.pos.z - z, foe.index, brutes, slingers);
 			this.shadesGo = t + SHADES_RISE;
 		}
-		if (t === this.shadesGo) crowd.charge();
-		for (const b of blows) {
-			const f = this.fighters[b.foe];
-			if (!fighting || f !== foe) continue;
-			const dx = f.pos.x - b.x;
-			const dz = f.pos.z - b.z;
-			const d = Math.hypot(dx, dz) || 1;
-			if (d > SHADE.reach + f.def.radius || f.pos.y > 1.2 || outOfTheWay(f) || tearing(f)) continue;
-			const dir = { x: dx / d, z: dz / d };
-			const point = { x: b.x + dir.x * 0.6, y: f.pos.y + centreOffset(f.def) * 1.3, z: b.z + dir.z * 0.6 };
-			const strength = strengthOf(rule.blow);
-			const facing = forwardOf(f);
-			const front = -(dir.x * facing.x + dir.z * facing.z) > 0.17;
-			const scale = ctx.damageScale ?? 1;
-			if (front && f.grounded && (f.action.kind === "guard" || f.action.kind === "blockstun")) {
-				f.hp = Math.max(1, f.hp - Math.round(units(rule.blow) * DAMAGE.chip * scale));
-				if (f.action.kind === "guard") setAction(f, "blockstun", 6);
-				ctx.events.push({
-					type: "block",
-					tick: t,
-					attacker: rule.caller,
-					victim: f.index,
-					move: "shade",
-					point,
-					strength,
-				});
+		if (t === this.shadesGo) shades.charge();
+		if (!fighting) return;
+		const by = rule.caller;
+		const chest = foe.pos.y + centreOffset(foe.def) * 1.3;
+		for (const { k, kind, x, z, ...way } of blows) {
+			const d = Math.hypot(foe.pos.x - x, foe.pos.z - z) || 1;
+			const claw = kind === "claw";
+			// (By the time it's home they may have gone; and anyone tearing through goes through these too.)
+			if ((claw && d > SHADE.reach + foe.def.radius) || foe.pos.y > 1.2 || tearing(foe)) continue;
+			const to = { x: (foe.pos.x - x) / d, z: (foe.pos.z - z) / d };
+			const point = { x: x + to.x * 0.6, y: chest, z: z + to.z * 0.6 };
+			const { x: dirX, z: dirZ } = claw ? to : { x: way.dirX, z: way.dirZ };
+			const met = shadeLands(foe, { kind, by, dirX, dirZ, point }, rule, ctx);
+			if (met === "missed") continue;
+			if (met === "parried") shades.turned(k, to.x, to.z, foe.index);
+			else if (!claw) shades.arrived(k, met === "guarded");
+			if (foe.koed) return;
+		}
+		// Their fire, at whoever it's for; or, sent back, at whoever called them up, if that's who's in its way.
+		for (const b of [...shades.bolts]) {
+			const f = b.back ? caller : foe;
+			const top = topOf(f);
+			const near = Math.hypot(f.pos.x - b.x, f.pos.z - b.z) < SLINGER.radius + f.def.radius;
+			if (!near || b.y < f.pos.y || tearing(f)) continue;
+			const point = { x: b.x, y: b.y, z: b.z };
+			if (b.y > top) {
+				// (Over their head: they ducked it.)
+				if (f.action.kind === "duck" && !b.over)
+					ctx.events.push({ type: "slip", tick: t, attacker: by, who: f.index, move: "shade", point });
+				b.over = true;
 				continue;
 			}
-			// (Not a combo of the other's: a shade's blow is its own, and counts for nothing in one.)
-			let dealt = Math.round(units(rule.blow) * scale);
-			if (t < (ctx.noKoBefore ?? 0)) dealt = Math.min(dealt, Math.max(0, f.hp - 1));
-			f.hp = Math.max(0, f.hp - dealt);
-			f.lastHitTick = t;
-			const k = f.action.kind;
-			if (f.hp <= 0) {
-				f.koed = true;
-				setAction(f, "launched");
-				f.vel.x = (dir.x * 4) / f.def.weight;
-				f.vel.z = (dir.z * 4) / f.def.weight;
-				f.vel.y = 3.5 / f.def.weight;
-				f.grounded = false;
-				ctx.events.push({ type: "ko", tick: t, victim: f.index, winner: rule.caller });
-			} else if (f.grounded && (k === "free" || k === "guard" || k === "hitstun")) {
-				setAction(f, "hitstun", rule.stun);
-				f.vel.x = (dir.x * 1.5) / f.def.weight;
-				f.vel.z = (dir.z * 1.5) / f.def.weight;
-			}
-			f.hitStop = Math.max(f.hitStop, 3);
-			f.lastHit = { tick: t, dirX: dir.x, dirZ: dir.z, strength, height: point.y - f.pos.y, blocked: false };
-			ctx.events.push({
-				type: "hit",
-				tick: t,
-				attacker: rule.caller,
-				victim: f.index,
-				move: "shade",
-				damage: dealt,
-				counter: false,
-				launch: f.koed,
-				combo: f.comboHits,
-				comboDamage: f.comboDamage,
-				point,
-				strength,
-			});
+			const speed = Math.hypot(b.vx, b.vz) || 1;
+			const from = (b.back ? foe : caller).index;
+			const on = { kind: "slinger", by: from, dirX: b.vx / speed, dirZ: b.vz / speed, point, back: b.back } as const;
+			const met = shadeLands(f, on, rule, ctx);
+			if (met === "missed") continue;
+			if (met === "parried" && !b.back) shades.returned(b);
+			else shades.spend(b, true);
+			if (f.koed) return;
 		}
 	}
 
@@ -2075,6 +2085,7 @@ export class Sim {
 			setAction(f, "blockstun", 22);
 			f.vel.x = dx * 5;
 			f.vel.z = dz * 5;
+			wearGuard(f, worth * falloff, ctx.tick);
 			ctx.events.push({
 				type: "block",
 				tick: ctx.tick,
@@ -2083,6 +2094,7 @@ export class Sim {
 				move: "explosion",
 				point: hitAt,
 				strength,
+				gone: guardGone(f),
 			});
 			return;
 		}
@@ -3139,6 +3151,7 @@ export class Sim {
 			setAction(victim, "blockstun", 16);
 			victim.vel.x = dir.x * 3;
 			victim.vel.z = dir.z * 3;
+			wearGuard(victim, damage / units(1), ctx.tick);
 			ctx.events.push({
 				type: "block",
 				tick: ctx.tick,
@@ -3147,6 +3160,7 @@ export class Sim {
 				move: "thrownProp",
 				point,
 				strength,
+				gone: guardGone(victim),
 			});
 			return;
 		}
@@ -3502,7 +3516,8 @@ export class Sim {
 				f.jumpCharge,
 			);
 			nums.push(f.hp, f.hitStop, f.action.frame, ACTION_CODES.indexOf(f.action.kind), f.comboHits, f.worn, f.juggles);
-			nums.push(f.stoodAt, f.turnTried ? 1 : 0, f.walled ? 1 : 0, f.stompRest, f.comboBy.length);
+			nums.push(f.stoodAt, f.turnTried ? 1 : 0, f.walled ? 1 : 0, f.stompRest, f.comboBy.length, f.comboPay);
+			nums.push(f.guardWorn, f.guardHit);
 			for (let i = 0; i < DAMAGE.stale.memory; i++) nums.push(MOVE_CODES.indexOf(f.lately[i] as MoveId));
 			nums.push(f.super, f.dazed, f.wallRest, f.sprint, f.sprintKeep, f.tearRest, f.clapRest, f.superRest);
 			nums.push(f.burstRest, f.burstAsk);

@@ -424,7 +424,7 @@ export class Choreography {
 				hands.chargeUp(Button.Clap, CLAP.startup + 1);
 				return null;
 			case "fell":
-				this.world?.crowd?.charge();
+				this.world?.crowd?.shades.charge();
 				this.felling = 0;
 				return null;
 			case "air": {
@@ -486,7 +486,7 @@ export class Choreography {
 		const hands = this.hands[self.index];
 		const crowd = this.world?.crowd;
 		const free = self.action.kind === "free" && self.grounded;
-		if (!crowd || (crowd.shadesUp <= a.left && free)) {
+		if (!crowd || (crowd.shades.up() <= a.left && free)) {
 			hands.cancel();
 			this.end(true);
 			return NEUTRAL;
@@ -494,7 +494,7 @@ export class Choreography {
 		const playing = hands.play(self, other);
 		if (playing) return playing;
 		if (!free) return NEUTRAL;
-		const near = crowd.nearestShade(self.index, self.pos, FELL.after);
+		const near = crowd.shades.nearest(self.index, self.pos, FELL.after);
 		if (!near) return NEUTRAL;
 		const dx = near.x - self.pos.x;
 		const dz = near.z - self.pos.z;
@@ -526,7 +526,7 @@ export class Choreography {
 		if (a.do === "call" && self.action.kind === "clap" && self.action.connected && !this.pressed) {
 			// The hands have met: there they are.
 			this.pressed = true;
-			this.world?.crowd?.summon(
+			this.world?.crowd?.shades.summon(
 				a.shades,
 				self.pos,
 				other.pos.x - self.pos.x,

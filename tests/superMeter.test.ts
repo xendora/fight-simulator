@@ -475,5 +475,5 @@ it("someone breaking out in the street knocks people down, and kills nobody", as
 	expect(of(events, "burst")).toHaveLength(1);
 	expect(of(events, "bystanderDown")).toHaveLength(0);
 	expect(["down", "flee", "walk", "watch"]).toContain(p.mood);
-	expect(DAMAGE.comboBonus).toBeGreaterThan(1);
+	expect(Math.min(...Object.values(DAMAGE.comboBonus))).toBeGreaterThan(1);
 });

@@ -1,3 +1,4 @@
+import { DAMAGE } from "./damage";
 import type { Moveset } from "./fighters";
 
 /**
@@ -87,6 +88,8 @@ export interface MoveDef {
 	recovery: number;
 	/** In units of X (see damage.ts); a jab is 1. Blocked, a share of it still gets through. */
 	damage: number;
+	/** What a combo it opens pays, where that isn't the usual (see `comboPays`). */
+	opens?: "light" | "risky";
 	hitstun: number;
 	blockstun: number;
 	/**
@@ -165,6 +168,7 @@ export const MOVES: Readonly<Record<MoveId, MoveDef>> = {
 		active: 3,
 		recovery: 9,
 		damage: 1,
+		opens: "light",
 		hitstun: 20,
 		blockstun: 10,
 		hitStop: 1,
@@ -279,6 +283,7 @@ export const MOVES: Readonly<Record<MoveId, MoveDef>> = {
 		active: 4,
 		recovery: 20,
 		damage: 1.5,
+		opens: "risky",
 		hitstun: 20,
 		blockstun: 14,
 		hitStop: 7,
@@ -459,6 +464,7 @@ export const MOVES: Readonly<Record<MoveId, MoveDef>> = {
 		active: 4,
 		recovery: 18,
 		damage: 1.5,
+		opens: "risky",
 		hitstun: 24,
 		blockstun: 16,
 		hitStop: 9,
@@ -734,7 +740,7 @@ export const MOVES: Readonly<Record<MoveId, MoveDef>> = {
 		startup: 12,
 		active: 6,
 		recovery: 24,
-		damage: 2.5,
+		damage: 3.25,
 		hitstun: 30,
 		blockstun: 18,
 		hitStop: 13,
@@ -752,7 +758,7 @@ export const MOVES: Readonly<Record<MoveId, MoveDef>> = {
 		startup: 11,
 		active: 3,
 		recovery: 22,
-		damage: 2.5,
+		damage: 3.25,
 		hitstun: 32,
 		blockstun: 14,
 		hitStop: 13,
@@ -770,7 +776,7 @@ export const MOVES: Readonly<Record<MoveId, MoveDef>> = {
 		startup: 6,
 		active: 5,
 		recovery: 24,
-		damage: 2.5,
+		damage: 3.25,
 		hitstun: 28,
 		blockstun: 16,
 		hitStop: 13,
@@ -788,7 +794,7 @@ export const MOVES: Readonly<Record<MoveId, MoveDef>> = {
 		startup: 8,
 		active: 5,
 		recovery: 24,
-		damage: 2.5,
+		damage: 3.25,
 		hitstun: 28,
 		blockstun: 16,
 		hitStop: 13,
@@ -808,7 +814,7 @@ export const MOVES: Readonly<Record<MoveId, MoveDef>> = {
 		startup: 12,
 		active: 5,
 		recovery: 24,
-		damage: 2.5,
+		damage: 3.25,
 		hitstun: 30,
 		blockstun: 18,
 		hitStop: 13,
@@ -830,7 +836,7 @@ export const MOVES: Readonly<Record<MoveId, MoveDef>> = {
 		startup: 11,
 		active: 5,
 		recovery: 24,
-		damage: 2.5,
+		damage: 3.25,
 		hitstun: 30,
 		blockstun: 18,
 		hitStop: 13,
@@ -1035,6 +1041,12 @@ export interface ComboPath {
 	context: StringContext;
 	/** It has a move only this set has (see `MoveDef.only`). */
 	only?: Moveset;
+}
+
+/** How many times its hits' total a combo that opens with this strike counts for as it ends (see DAMAGE.comboBonus). */
+export function comboPays(opener: MoveId, charged = false): number {
+	const move = MOVES[opener];
+	return DAMAGE.comboBonus[charged || move.only ? "risky" : (move.opens ?? "usual")];
 }
 
 /** Can a fighter with this set of moves use this move? */

@@ -174,6 +174,79 @@ body:has(#help:not([hidden])) #hud {
 	background: #e53935;
 }
 
+/* Under the health bar: the super meter at its outer end, and what's left of their guard, when it's worn, at the other. */
+.hud-row {
+	position: relative;
+	display: flex;
+	width: 100%;
+}
+
+.hud-side.p2 .hud-row {
+	flex-direction: row-reverse;
+}
+
+/* (Out of the way of the rest: nothing moves for it as it comes and goes.) */
+.hud-guard {
+	position: absolute;
+	inset: 50% 0 auto auto;
+	translate: 0 -50%;
+	display: flex;
+	align-items: center;
+	gap: 6px;
+	width: 32%;
+	font-size: 12px;
+	line-height: 1;
+	letter-spacing: 1px;
+	text-shadow: 1px 1px 0 #000;
+	opacity: 0;
+	transition: opacity 0.35s;
+}
+
+.hud-guard.shown {
+	opacity: 1;
+	transition: none;
+}
+
+.hud-side.p2 .hud-guard {
+	inset: 50% auto auto 0;
+	flex-direction: row-reverse;
+}
+
+.hud-guard-bar {
+	position: relative;
+	flex: 1;
+	height: 9px;
+	background: #1a1c22;
+	border: 2px solid #000;
+	border-radius: 2px;
+	overflow: hidden;
+	transform: skewX(-12deg);
+}
+
+.hud-side.p2 .hud-guard-bar {
+	transform: skewX(12deg) scaleX(-1);
+}
+
+/* (It goes from the clock outward, as the health over it does.) */
+.hud-guard-fill {
+	position: absolute;
+	inset: 0 auto 0 0;
+	width: 100%;
+	background: #7fc4ff;
+}
+
+.hud-guard.low .hud-guard-fill {
+	background: #ff8a3c;
+}
+
+.hud-guard.broke .hud-guard-bar {
+	background: #e53935;
+}
+
+.hud-guard.broke .hud-guard-label {
+	color: #ff8a80;
+}
+
 /* The super meter: a thin bar under the health bar, in parts. Each is lit once it's whole, and all of it when it's full. */
 .hud-super {
 	position: relative;
@@ -1305,6 +1378,48 @@ body.look-plain .hud-super {
 	box-shadow: 0 0 0 1px rgb(230 230 224 / 22%);
 	overflow: visible;
 	transform: none;
+}
+
+/* What's left of their guard: steel, and the accent once there's little of it. */
+body.look-plain .hud-guard {
+	gap: calc(9 * var(--u));
+	width: 34%;
+	font-family: var(--text);
+	font-size: max(12px, calc(15 * var(--u)));
+	font-weight: 600;
+	letter-spacing: 0.16em;
+	color: var(--ink);
+	text-shadow: inherit;
+}
+
+body.look-plain .hud-guard-bar {
+	height: calc(6 * var(--u));
+	background: rgb(var(--shade) / 62%);
+	border: none;
+	border-radius: 0;
+	box-shadow: 0 0 0 1px rgb(230 230 224 / 22%);
+	transform: none;
+}
+
+body.look-plain .hud-side.p2 .hud-guard-bar {
+	transform: scaleX(-1);
+}
+
+body.look-plain .hud-guard-fill {
+	background: #8fb0c4;
+}
+
+body.look-plain .hud-guard.low .hud-guard-fill {
+	background: #dd7a3f;
+}
+
+body.look-plain .hud-guard.broke .hud-guard-bar {
+	background: #b5402f;
+	box-shadow: 0 0 0 1px #dd7a3f;
+}
+
+body.look-plain .hud-guard.broke .hud-guard-label {
+	color: #f0a078;
 }
 
 body.look-plain .hud-super-fill {

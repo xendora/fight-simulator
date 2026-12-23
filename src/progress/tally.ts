@@ -170,6 +170,8 @@ export class FightTally {
 	private readonly comboBlows = new Set<string>();
 	/** How many hits of the combo on the opponent were its own doing. */
 	private comboHits = 0;
+	/** The tick the last shade was put down on. */
+	private shadeAt = -1;
 	private lastGain = 0;
 	/** The tick style has drained up to. */
 	private drainedTo = 0;
@@ -211,6 +213,7 @@ export class FightTally {
 		this.lastMove = "";
 		this.comboBlows.clear();
 		this.comboHits = 0;
+		this.shadeAt = -1;
 		this.lastGain = startTick;
 		this.drainedTo = startTick;
 		this.comboMoves = [];
@@ -287,6 +290,13 @@ export class FightTally {
 					s.parries++;
 					this.points(SCORE.parry);
 					this.gain(STYLE.parry, e.tick);
+					break;
+				case "shade":
+					if (e.how !== "hit" || e.by !== me) break;
+					// (Two at a blow is worth more than one after the other.)
+					this.points(SCORE.shade * (e.tick === this.shadeAt ? 2 : 1));
+					this.gain(STYLE.shade, e.tick);
+					this.shadeAt = e.tick;
 					break;
 				case "clash":
 					this.points(SCORE.clash);
