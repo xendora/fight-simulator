@@ -26,6 +26,7 @@ export type DummyMode =
 	| "attack"
 	| "wander"
 	| "jab"
+	| "string"
 	| "guard"
 	| "grab"
 	| "launch"
@@ -36,6 +37,8 @@ export const DUMMY_MODES: readonly DummyMode[] = ["stand", "block", "parry", "at
 
 /** The lessons' and drills' modes: how near it walks up (metres between the two), and ticks between its punches... */
 const JAB = { near: 1.3, every: 120 } as const;
+/** ...between its strings... */
+const STRING_EVERY = 150;
 /** ...between its grabs, and between the kicks that send them flying (wound up all the way, so through a guard too). */
 const GRAB_EVERY = 150;
 const LAUNCH_EVERY = 90;
@@ -66,6 +69,9 @@ const FINISH_BUTTONS = {
 type FinishWay = keyof typeof FINISH_BUTTONS;
 const FINISH_WAYS = Object.keys(FINISH_BUTTONS) as FinishWay[];
 
+/** Attack mode: of the combos it's caught in, the share it breaks out of. */
+const BREAK_OUT = 0.25;
+
 /** Close enough to try a grab (the grab steps in a little). */
 export const GRAB_RANGE = 1.5;
 
@@ -90,12 +96,14 @@ export const GRAB_RANGE = 1.5;
  *   you out of the air, glides in to swoop on you from further off, and
  *   (given the place, to find a building's wall) runs up a wall and kicks
  *   off it at you. Half the time you send it flying or put it down, it flips
- *   or rolls out of it or springs straight up; and now and then it parries
- *   or ducks one of your strikes
+ *   or rolls out of it or springs straight up; now and then it breaks out
+ *   of a combo, or parries or ducks one of your strikes
  * - wander: the old placeholder bot
  * - jab: walks up to arm's length and throws one punch every two seconds,
  *   and nothing else: something to learn to block, parry and dodge against
  *   (the guided first fight's: see LESSONS)
+ * - string: the same, with three punches run together: something to break
+ *   out of
  *
  * And the drills' own (see CAUSES), each one thing over and over:
  * - guard: as jab, holding its guard up in between
@@ -148,6 +156,8 @@ export class TrainingDummy {
 	/** Knocked flying or down: the action it has decided about, and the frame of it it presses on to get out of it (-1: it doesn't). */
 	private downFor: FighterState["action"] | null = null;
 	private upAt = -1;
+	/** Attack mode, being hit: the blow it last felt. (Now and then it breaks out at the second.) */
+	private felt: FighterState["action"] | null = null;
 	/** The player's strike it last decided about, what it does about it, and ticks of holding Block left. */
 	private answered: FighterState["action"] | null = null;
 	private answer: "parry" | "duck" | "none" = "none";
@@ -186,6 +196,12 @@ export class TrainingDummy {
 				return this.wanderer.think(self, other);
 			case "jab":
 				return this.overAndOver(self, other, JAB.every, PUNCH);
+			case "string":
+				return this.overAndOver(self, other, STRING_EVERY, () =>
+					this.hands.string(
+						stringNamed(self.def.moveset, "P P P") ?? (stringsFor(self.def.moveset).ground[0] as ComboPath),
+					),
+				);
 			case "guard":
 				return this.overAndOver(self, other, JAB.every, PUNCH, GUARD);
 			case "grab":
@@ -305,7 +321,7 @@ export class TrainingDummy {
 		this.countFinish(self);
 		const breakOut = this.hands.escape(self, 0.35);
 		if (breakOut) return breakOut;
-		const back = this.getBack(self, other) ?? this.answerStrike(self, other);
+		const back = this.breakOut(self) ?? this.getBack(self, other) ?? this.answerStrike(self, other);
 		if (back) return back;
 		const strings = stringsFor(self.def.moveset);
 		// On top of them after its pounce (or a Wall Drive's tackle): elbows down on them.
@@ -445,6 +461,16 @@ export class TrainingDummy {
 		const dz = other.pos.z - self.pos.z;
 		const d = (Math.hypot(dx, dz) || 1) * (this.upAt % 2 === 0 ? 1 : -1);
 		return makeInput(dx / d, dz / d, a.riseAsked ? 0 : Button.Dodge);
+	}
+
+	/** Being hit: now and then, out of it at the second blow (see BURST), if there's the meter for it. */
+	private breakOut(self: Readonly<FighterState>): InputFrame | null {
+		const a = self.action;
+		if ((a.kind !== "hitstun" && a.kind !== "launched") || a === this.felt) return null;
+		this.felt = a;
+		if (self.comboHits !== 2 || !this.rng.chance(BREAK_OUT)) return null;
+		this.hands.cancel();
+		return makeInput(0, 0, Button.Block | Button.Grab);
 	}
 
 	/** One of their strikes on its way in, close: now and then it's parried, or ducked. */

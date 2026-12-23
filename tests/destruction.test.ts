@@ -190,9 +190,11 @@ describe("smashing through buildings", () => {
 			if (d.structureOf(i) === 3 && def.center.y - def.half.y < 0.05)
 				d.smash(def.center, { x: 1, y: 0, z: 0 }, SMASH.breakSpeed + 0.5, sim.rng);
 		}
-		const t0 = performance.now();
+		// (By the processor's own time, in milliseconds, not the clock's: what else is running beside it isn't its doing.)
+		const from = process.cpuUsage();
 		run(sim, 120);
-		const perTick = (performance.now() - t0) / 120;
+		const { user, system } = process.cpuUsage(from);
+		const perTick = (user + system) / 1000 / 120;
 		expect(count(sim, LOOSE)).toBeGreaterThan(100);
 		expect(perTick).toBeLessThan(8);
 	});

@@ -2,7 +2,7 @@ import { type ArenaBlock, type ArenaDef, testArena } from "../content/arena";
 import { footprints, isCity, SMASH, STRUCTURE, type StructureDef } from "../content/city";
 import { DAMAGE, strengthOf, units } from "../content/damage";
 import { bodyScale, defaultPair, type FighterDef, fighterHeight } from "../content/fighters";
-import { MOBILITY } from "../content/flow";
+import { BURST, MOBILITY } from "../content/flow";
 import { SUPER, SUPER_HURL, WALL_HIT } from "../content/grabs";
 import { MOVES, type MoveId } from "../content/moves";
 import { CLAP, CUT, range, STOMP, TEAR } from "../content/power";
@@ -1648,6 +1648,8 @@ export class Sim {
 			else if (e.type === "stompImpact") crowd.scare(e.point, e.radius * 2.2, e.radius * 0.75, e.who);
 			// (A thunderclap: everyone near runs. Whoever is in the wave's way is its own business: see `waveOn`.)
 			else if (e.type === "clap") crowd.scare(e.point, e.reach * 1.4);
+			// (Someone breaking out: whoever is right there is thrown off their feet, and the other's shades are done for.)
+			else if (e.type === "burst") crowd.throwBack(e.point, BURST.reach, e.who);
 			else if (e.type === "smash" && e.chunks > 0) crowd.scare(e.point, 8, 1.6, e.by);
 			else if ((e.type === "hit" && e.strength >= 0.6) || (e.type === "propHit" && e.broke)) crowd.scare(e.point, 6);
 			// A good blow gets a cheer from whoever landed it has on their side.
@@ -2704,6 +2706,7 @@ export class Sim {
 			nums.push(f.stoodAt, f.turnTried ? 1 : 0, f.stompRest, f.comboBy.length);
 			for (let i = 0; i < DAMAGE.stale.memory; i++) nums.push(MOVE_CODES.indexOf(f.lately[i] as MoveId));
 			nums.push(f.super, f.dazed, f.wallRest, f.sprint, f.sprintKeep, f.tearRest, f.clapRest, f.superRest);
+			nums.push(f.burstRest, f.burstAsk);
 		}
 		mix(new Uint8Array(new Float64Array(nums).buffer));
 		return (h >>> 0).toString(16).padStart(8, "0");
@@ -2790,6 +2793,7 @@ const ACTION_CODES: ActionKind[] = [
 	"recover",
 	"roll",
 	"dash",
+	"burst",
 ];
 
 /**

@@ -174,7 +174,7 @@ body:has(#help:not([hidden])) #hud {
 	background: #e53935;
 }
 
-/* The super meter: a thin bar under the health bar, lit up when it's full. */
+/* The super meter: a thin bar under the health bar, in parts. Each is lit once it's whole, and all of it when it's full. */
 .hud-super {
 	position: relative;
 	width: 46%;
@@ -190,11 +190,29 @@ body:has(#help:not([hidden])) #hud {
 	transform: skewX(12deg) scaleX(-1);
 }
 
-.hud-super-fill {
+.hud-super-fill,
+.hud-super-parts {
 	position: absolute;
 	inset: 0 auto 0 0;
 	width: 0;
+	background: #8a6a24;
+}
+
+.hud-super-parts {
 	background: #f2b632;
+}
+
+/* (Where one part ends and the next begins: there are three, see SUPER.parts.) */
+.hud-super::after {
+	--gap: 2px;
+	--line: linear-gradient(#000 0 0);
+
+	content: "";
+	position: absolute;
+	inset: 0;
+	background:
+		var(--line) calc(100% / 3) 0 / var(--gap) 100% no-repeat,
+		var(--line) calc(200% / 3) 0 / var(--gap) 100% no-repeat;
 }
 
 .hud-super-label {
@@ -216,7 +234,7 @@ body:has(#help:not([hidden])) #hud {
 	box-shadow: 0 0 10px #ffd34d;
 }
 
-.hud-super.full .hud-super-fill {
+.hud-super.full .hud-super-parts {
 	background: #ffe27a;
 }
 
@@ -288,7 +306,7 @@ body:has(#help:not([hidden])) #hud {
 	border-radius: 4px;
 }
 
-/* The moves that rest between uses (tear through, thunderclap, super hurl): an icon each, under the bars. */
+/* The moves that rest between uses (tear through, thunderclap, break-out, super hurl): an icon each, under the bars. */
 .hud-powers {
 	display: flex;
 	gap: 16px;
@@ -327,7 +345,7 @@ body:has(#help:not([hidden])) #hud {
 	stroke-linejoin: round;
 }
 
-/* How full the super meter is, rising in the hurl's icon. */
+/* How near the super meter is to what it takes, rising in the icon of whatever needs some of it. */
 .hud-power-fill {
 	position: absolute;
 	inset: auto 0 0;
@@ -402,6 +420,12 @@ body:has(#help:not([hidden])) #hud {
 
 .hud-power.resting svg {
 	opacity: 0.5;
+}
+
+/* Resting, but there's a part of the super meter to have it again with: that part, along its foot. */
+.hud-power.pays {
+	border-bottom-color: #f2b632;
+	box-shadow: 0 3px 0 #f2b632;
 }
 
 .hud-power.doing {
@@ -1284,14 +1308,23 @@ body.look-plain .hud-super {
 }
 
 body.look-plain .hud-super-fill {
-	background: #9d8453;
+	background: #75663f;
+}
+
+body.look-plain .hud-super-parts {
+	background: var(--gold);
+}
+
+body.look-plain .hud-super::after {
+	--gap: calc(3 * var(--u));
+	--line: linear-gradient(rgb(var(--shade)) 0 0);
 }
 
 body.look-plain .hud-super.full {
 	box-shadow: 0 0 0 1px rgb(230 201 140 / 45%);
 }
 
-body.look-plain .hud-super.full .hud-super-fill {
+body.look-plain .hud-super.full .hud-super-parts {
 	background: var(--gold);
 }
 
@@ -1383,6 +1416,11 @@ body.look-plain .hud-power.locked {
 	color: #b4b6af;
 }
 
+body.look-plain .hud-power.pays {
+	border-bottom-color: var(--gold);
+	box-shadow: 0 calc(3 * var(--u)) 0 var(--gold);
+}
+
 body.look-plain .hud-power.doing {
 	color: #0d0f10;
 	background: var(--gold);
@@ -1440,6 +1478,7 @@ body.look-plain .hud-power.pop {
 	padding: 0 8px;
 	margin: 0 2px;
 	font: inherit;
+	text-align: center;
 	color: #111;
 	background: #ffd34d;
 	border-radius: 4px;

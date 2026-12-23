@@ -64,11 +64,13 @@ export function refusal(e: Extract<SimEvent, { type: "refused" }>, name: string)
 		case "heavy":
 			return `Too heavy for ${name}`;
 		case "meter":
-			return "Super isn't full";
+			return e.what === "burst" ? "Not enough super" : "Super isn't full";
+		case "caught":
+			return "No way out of that";
 		case "air":
 			return "Clap from the ground";
 		default:
-			return `${{ tear: "Tear", clap: "Clap", hurl: "Hurl", lift: "Lift" }[e.what]} is resting`;
+			return `${{ tear: "Tear", clap: "Clap", hurl: "Hurl", lift: "Lift", burst: "Break-out" }[e.what]} is resting`;
 	}
 }
 
@@ -140,6 +142,8 @@ export function callsOf(e: SimEvent, sim: Readonly<Sim>, mine: boolean, every = 
 			return e.power >= 0.2 ? shout(e.who, e.power >= 0.8 ? "Mega stomp" : "Stomp", accent(e.who), 2) : [];
 		case "grabBreak":
 			return shout(e.who, "Broke free", COLOURS.white, 3, { by: name(e.who) });
+		case "burst":
+			return shout(e.who, "Broke out", COLOURS.white, 3, { by: name(e.who) });
 		case "parryWhiff":
 			if (!named(e.who)) return [];
 			return [{ side: e.who, text: "Missed parry", color: COLOURS.quiet, rank: 1, small: true, tone: "mutter" }];

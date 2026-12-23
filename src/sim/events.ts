@@ -90,6 +90,11 @@ export type SimEvent =
 	| { type: "clash"; tick: number; moves: readonly [MoveId, MoveId]; point: Vec3; strength: number }
 	/** Knocked flying, and back into it: turned over in the air, or rolled up off the ground (see RECOVER). */
 	| { type: "recover"; tick: number; who: 0 | 1; how: "flip" | "roll"; point: Vec3 }
+	/**
+	 * Broke out of being hit, for a part of the super meter (see BURST): from where (the middle of them), whether off
+	 * the ground, and whether the other was near enough to be thrown back by it.
+	 */
+	| { type: "burst"; tick: number; who: 0 | 1; point: Vec3; air: boolean; shoved: boolean }
 	/** Put on their back: `by` as for a hit (left out: the other fighter's doing). */
 	| { type: "knockdown"; tick: number; who: 0 | 1; by?: 0 | 1 | null }
 	| { type: "ko"; tick: number; victim: 0 | 1; winner: 0 | 1 }
@@ -114,10 +119,10 @@ export type SimEvent =
 	| { type: "dazed"; tick: number; who: 0 | 1; frames: number }
 	/** Leapt at the opponent. */
 	| { type: "pounce"; tick: number; who: 0 | 1 }
-	/** A tear-through dash setting off: from where, which way, and whether from the air. */
-	| { type: "tear"; tick: number; who: 0 | 1; point: Vec3; dirX: number; dirZ: number; air: boolean }
-	/** The arms going wide for a thunderclap (see CLAP). */
-	| { type: "clapStart"; tick: number; who: 0 | 1 }
+	/** A tear-through dash setting off: from where, which way, whether from the air, and whether it was still resting (`bought`). */
+	| { type: "tear"; tick: number; who: 0 | 1; point: Vec3; dirX: number; dirZ: number; air: boolean; bought?: true }
+	/** The arms going wide for a thunderclap (see CLAP), and whether it was still resting (`bought`: see SUPER.costs). */
+	| { type: "clapStart"; tick: number; who: 0 | 1; bought?: true }
 	/** One being held long enough to count for something (see CLAP.held). */
 	| { type: "clapCharge"; tick: number; who: 0 | 1 }
 	/**
@@ -205,16 +210,17 @@ export type SimEvent =
 			bonus: number;
 	  }
 	/**
-	 * Asked for and not to be had, once a press: a tear, a thunderclap or a super hurl still resting (for `left` more
-	 * ticks) or without the meter for it, a thunderclap with no ground under them, or something they haven't the
-	 * strength to lift (`prop`: which).
+	 * Asked for and not to be had, once a press: a tear, a thunderclap, a super hurl or a way out of being hit
+	 * (`burst`) still resting (for `left` more ticks) or without the meter for it, a thunderclap with no ground under
+	 * them, breaking out of what can't be (`caught`: see BURST), or something they haven't the strength to lift
+	 * (`prop`: which).
 	 */
 	| {
 			type: "refused";
 			tick: number;
 			who: 0 | 1;
-			what: "tear" | "clap" | "hurl" | "lift";
-			why: "resting" | "meter" | "air" | "heavy";
+			what: "tear" | "clap" | "hurl" | "lift" | "burst";
+			why: "resting" | "meter" | "air" | "heavy" | "caught";
 			left: number;
 			prop?: number;
 	  }

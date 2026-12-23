@@ -1,6 +1,6 @@
 import type { FighterDef } from "../content/fighters";
 import { MOBILITY, SPRINT } from "../content/flow";
-import type { GrabFinish } from "../content/grabs";
+import { type GrabFinish, SUPER } from "../content/grabs";
 import type { AttackButton, MoveId } from "../content/moves";
 import { Button, type InputFrame, isHeld } from "./input";
 import { DT, TICK_RATE } from "./time";
@@ -44,6 +44,8 @@ export type ActionKind =
 	| "recover"
 	/** Down from a flight into a roll, back onto their feet (see RECOVER). */
 	| "roll"
+	/** Breaking out of being hit, and throwing the two of them apart (see BURST). */
+	| "burst"
 	/** Tearing through: a dash that goes through whatever is in the way (see TEAR). */
 	| "tear"
 	/** The thunderclap: arms wide (and held there while it charges), then the hands together (see CLAP). */
@@ -162,7 +164,7 @@ export interface ActionState {
 	runUp?: number;
 	/** A throw let go as a hurl (far and flat, into buildings); and, on the one thrown, that they were hurled. */
 	hurl?: boolean;
-	/** Super hurl, the thrower: the way they faced as the swing began, and how far it turns them (radians). */
+	/** Super hurl, the thrower, and a tear: the way they faced as it began, and how far it turns them (radians). */
 	turnFrom?: number;
 	turnBy?: number;
 	/**
@@ -185,6 +187,8 @@ export interface ActionState {
 	 * plane), and how hard they met it, 0 to 1. Only the views read it: they're drawn flat against it.
 	 */
 	wall?: { x: number; z: number; hard: number };
+	/** Staggering back, thrown off by someone breaking out (see BURST): only for the views. */
+	thrownOff?: boolean;
 	/** Landing: how hard it was, 0 (a drop of about 2 m) to 1 (the highest jump). */
 	impact?: number;
 	/** Knocked down, or flying: they've pressed something, so they get up, or turn it over, as soon as they can (see FLOW.quickRise, RECOVER). */
@@ -325,8 +329,10 @@ export interface FighterState {
 	lastHitTick: number;
 	/** Downed for good. */
 	koed: boolean;
-	/** The super meter, 0 to 1 (see SUPER). */
+	/** The super meter, 0 to 1 (see SUPER, and `superParts` for what's there to spend). */
 	super: number;
+	/** Asked, in the middle of being hit, to break out of it (see BURST): ticks left that it's remembered for. */
+	burstAsk: number;
 	/** Frames of stun owed for hitting a wall: they stand dazed this long once back on their feet. */
 	dazed: number;
 	/** No wall stun before this tick (see WALL_HIT.rest). */
@@ -338,9 +344,10 @@ export interface FighterState {
 	clinchRest: number;
 	/** No tearing through before this tick (see TEAR.rest). */
 	tearRest: number;
-	/** No thunderclap before this tick (see CLAP.rest), and no super hurl (see SUPER_HURL.rest). */
+	/** No thunderclap before this tick (see CLAP.rest), no super hurl (see SUPER_HURL.rest), and no breaking out (see BURST.rest). */
 	clapRest: number;
 	superRest: number;
+	burstRest: number;
 	/** Dodge in the air isn't a stomp before this tick: they've just flipped out of a flight with it (see RECOVER.flip.calm). */
 	stompRest: number;
 }
@@ -394,6 +401,8 @@ export function createFighter(index: 0 | 1, def: FighterDef, spawn: Vec3, facing
 		tearRest: 0,
 		clapRest: 0,
 		superRest: 0,
+		burstRest: 0,
+		burstAsk: 0,
 		stompRest: 0,
 	};
 }
@@ -444,6 +453,10 @@ export function readInput(f: FighterState, input: InputFrame): void {
 	const pressed = input.buttons & ~f.prevButtons;
 	f.prevButtons = input.buttons;
 	if (pressed & Button.Jump) f.jumpBuffer = JUMP_BUFFER_TICKS;
+	// Block and Grab together in the middle of being hit, whichever comes second: a way out of it (see BURST).
+	const kind = f.action.kind;
+	if (pressed & OUT && (input.buttons & OUT) === OUT && (kind === "hitstun" || kind === "launched"))
+		f.burstAsk = ACTION_BUFFER_TICKS;
 	// Latest press wins; attacks outrank grab, block and dodge when pressed together.
 	const order: [number, BufferedPress["button"]][] = [
 		[Button.Dodge, "Dodge"],
@@ -459,9 +472,23 @@ export function readInput(f: FighterState, input: InputFrame): void {
 	}
 }
 
+/** The two buttons that together break out of being hit. */
+const OUT = Button.Block | Button.Grab;
+
+/** How many whole parts of the super meter they have to spend (see SUPER.costs). `free`: it's always full. */
+export function superParts(f: Readonly<FighterState>, free = false): number {
+	return free ? SUPER.parts : Math.floor(f.super * SUPER.parts + 1e-6);
+}
+
+/** Pay for something out of the super meter. */
+export function spendSuper(f: FighterState, what: keyof typeof SUPER.costs): void {
+	f.super = Math.max(0, f.super - SUPER.costs[what] / SUPER.parts);
+}
+
 /** Age the input buffers by one tick (not called during hit-stop). */
 export function ageBuffers(f: FighterState): void {
 	if (f.jumpBuffer > 0) f.jumpBuffer--;
+	if (f.burstAsk > 0) f.burstAsk--;
 	if (f.buffer && --f.buffer.ticks <= 0) f.buffer = null;
 }
 

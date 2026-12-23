@@ -19,6 +19,8 @@ export const RUMBLE = {
 	taken: { light: { strong: 0.25, weak: 0.35, ms: 90 }, heavy: { strong: 1, weak: 0.8, ms: 300 } },
 	guarded: { light: { strong: 0.1, weak: 0.25, ms: 60 }, heavy: { strong: 0.5, weak: 0.4, ms: 150 } },
 	parried: { light: { strong: 0.1, weak: 0.7, ms: 90 }, heavy: { strong: 0.4, weak: 1, ms: 150 } },
+	/** Breaking out of being hit: a thump, and gone. */
+	burst: { light: { strong: 0.7, weak: 0.5, ms: 160 }, heavy: { strong: 0.7, weak: 0.5, ms: 160 } },
 	/** Coming down hard on their feet (or in a stomp), and flung into a wall. */
 	landed: { light: { strong: 0.2, weak: 0, ms: 60 }, heavy: { strong: 0.7, weak: 0.3, ms: 200 } },
 	wall: { light: { strong: 0.5, weak: 0.4, ms: 150 }, heavy: { strong: 1, weak: 1, ms: 350 } },

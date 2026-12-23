@@ -51,6 +51,13 @@ function off(sim: Sim, drawn: DrawnPair, who: 0 | 1): number {
 	return (Math.acos(Math.max(-1, Math.min(1, along / Math.hypot(x, y, z)))) * 180) / Math.PI;
 }
 
+/** How far down from level the way to the other's head is (degrees). */
+function down(drawn: DrawnPair, who: 0 | 1): number {
+	const at = drawn.bodies[who].head;
+	const to = drawn.bodies[who === 0 ? 1 : 0].head;
+	return (Math.atan2(at.y - to.y, Math.hypot(to.x - at.x, to.z - at.z)) * 180) / Math.PI;
+}
+
 const spread = (ps: readonly Vec3[]) =>
 	Math.max(...ps.flatMap((p, i) => ps.slice(i).map((q) => Math.hypot(p.x - q.x, p.y - q.y, p.z - q.z))));
 
@@ -139,10 +146,13 @@ describe("their eyes", () => {
 					if (off(sim, drawn, f.index) < 10) on++;
 				}
 			}
-			// The one left standing looks at whoever is lying there.
+			// The one left standing looks at whoever is lying there: right at their feet, as far down as a neck goes.
 			for (let t = 0; t < 1.5 / DT; t++) tick();
 			const winner = sim.fighters.find((f) => !f.koed && f.action.kind === "free");
-			if (winner && sim.fighters.some((f) => f.koed)) expect(off(sim, drawn, winner.index)).toBeLessThan(20);
+			if (winner && sim.fighters.some((f) => f.koed)) {
+				const past = Math.max(0, down(drawn, winner.index) - NECK.down);
+				expect(off(sim, drawn, winner.index)).toBeLessThan(20 + past);
+			}
 		}
 		expect(on / all).toBeGreaterThan(0.8);
 		// (Being hit, the blow has their head.)

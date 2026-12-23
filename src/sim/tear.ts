@@ -1,10 +1,10 @@
 import { DAMAGE, strengthOf, units } from "../content/damage";
 import { TEAR } from "../content/power";
 import { type CombatContext, hurt, isInvulnerable } from "./combat";
-import { coast, type FighterState, fall, forwardOf, setAction } from "./fighter";
-import { tooSoon } from "./refused";
+import { coast, type FighterState, fall, forwardOf, setAction, spendSuper } from "./fighter";
+import { canBuyBack, tooSoon } from "./refused";
 import { DT } from "./time";
-import type { Vec3 } from "./vec";
+import { angleDelta, type Vec3 } from "./vec";
 
 /**
  * Tearing through (see TEAR): the dash itself. What it does to the walls,
@@ -20,14 +20,18 @@ export function tearing(f: Readonly<FighterState>): boolean {
 
 /**
  * Start one, on the ground or in the air: along the stick, or the way they
- * face if it's let go. False (and nothing happens) if the last was too recent
+ * face if it's let go. While the last is still resting it's paid for out of the
+ * super meter; false (and nothing happens) if there's nothing there to pay with
  * (see `tooSoon`).
  */
 export function startTear(f: FighterState, moveX: number, moveZ: number, ctx: CombatContext): boolean {
-	if (ctx.tick < f.tearRest) {
-		tooSoon(f, "tear", f.tearRest - ctx.tick, ctx);
+	const left = f.tearRest - ctx.tick;
+	const bought = left > 0 && canBuyBack(f, "tear", left, ctx.freeSuper);
+	if (left > 0 && !bought) {
+		tooSoon(f, "tear", left, ctx);
 		return false;
 	}
+	if (bought && !ctx.freeSuper) spendSuper(f, "tear");
 	f.buffer = null;
 	const len = Math.hypot(moveX, moveZ);
 	const dx = len < 0.3 ? Math.sin(f.facing) : moveX / len;
@@ -36,11 +40,23 @@ export function startTear(f: FighterState, moveX: number, moveZ: number, ctx: Co
 	setAction(f, "tear", TEAR.startup + TEAR.frames + TEAR.recovery);
 	f.action.dirX = dx;
 	f.action.dirZ = dz;
-	f.facing = Math.atan2(dx, dz);
+	// (Whichever way they were facing, they're round the way it goes by the time it goes: see `tearMove`.)
+	f.action.turnFrom = f.facing;
+	f.action.turnBy = angleDelta(f.facing, Math.atan2(dx, dz));
 	f.tearRest = ctx.tick + TEAR.rest;
 	f.sprint = 0;
 	f.sprintKeep = 0;
-	ctx.events.push({ type: "tear", tick: ctx.tick, who: f.index, point: { ...f.pos }, dirX: dx, dirZ: dz, air });
+	const point = { ...f.pos };
+	ctx.events.push({
+		type: "tear",
+		tick: ctx.tick,
+		who: f.index,
+		point,
+		dirX: dx,
+		dirZ: dz,
+		air,
+		...(bought && { bought }),
+	});
 	return true;
 }
 
@@ -48,6 +64,12 @@ export function startTear(f: FighterState, moveX: number, moveZ: number, ctx: Co
 export function tearMove(f: FighterState): Vec3 {
 	const a = f.action;
 	const t = a.frame - TEAR.startup;
+	if (t <= 0 && a.turnBy) {
+		// (Eased in and out, or from right behind them the first of it would be a snap.)
+		const k = Math.min(1, (a.frame + 1) / TEAR.startup);
+		const facing = (a.turnFrom ?? 0) + a.turnBy * k * (0.12 + 0.88 * k * (3 - 2 * k));
+		f.facing = Math.atan2(Math.sin(facing), Math.cos(facing));
+	}
 	if (t < 0) {
 		// Gathering: slowing, and hanging where they are if they're in the air.
 		f.vel.x *= 0.7;

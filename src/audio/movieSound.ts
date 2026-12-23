@@ -225,6 +225,9 @@ export class MovieSound {
 					s.whoosh(locate(e.point), 1);
 					s.swell(locate(e.point), 0.9, 0.5);
 					break;
+				case "burst":
+					s.breakOut(locate(e.point));
+					break;
 				case "tear":
 					s.whoosh(locate(e.point), 1);
 					s.swell(locate(e.point), 0.5, 0.3);

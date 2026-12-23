@@ -155,7 +155,8 @@ export function controls(): [string, string][] {
 			`${G}, then ${(["Tear", "Clap", "Dodge"] as const).map((a) => oneKeyFor(a)).join(" / ")}`,
 			`In the clinch: headbutt (dazes) / three knees / drive them into a wall (aim with ${MV})`,
 		],
-		[`${G}, then ${J}`, "Super hurl, with the SUPER bar full: through everything, to the far wall"],
+		[`${G}, then ${J}`, "Super hurl, for the whole SUPER bar: through everything, to the far wall"],
+		[`${L} + ${G}, being hit`, "Break out of a combo, for a third of the SUPER bar"],
 		[`${G}, then ${P}`, "By a crate, a bench, a car or a bystander: pick it up, and throw it (a van takes Basalt)"],
 		[
 			"In the air",

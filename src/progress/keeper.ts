@@ -116,7 +116,7 @@ export class Keeper {
 		});
 	}
 
-	/** One of the main keys used in a fight: told once, it isn't told again (see `KeyStrip`). */
+	/** One of the main keys used in a fight, or breaking out of a combo: told once, it isn't told again (see `KeyStrip`, `Hud.breakPrompt`). */
 	used(key: string): void {
 		if (this.profile.tried.includes(key)) return;
 		this.change((p) => {

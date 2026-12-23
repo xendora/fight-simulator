@@ -1,5 +1,6 @@
+import { SUPER } from "../content/grabs";
 import type { SimEvent } from "./events";
-import type { FighterState } from "./fighter";
+import { type FighterState, superParts } from "./fighter";
 
 type Refused = Extract<SimEvent, { type: "refused" }>;
 
@@ -21,6 +22,14 @@ export function refuse(
 		left,
 		...(prop === undefined ? {} : { prop }),
 	});
+}
+
+/**
+ * Pressed while it rests, with `left` ticks of that to go: can it be had again all the same, for a part of the super
+ * meter (see SUPER.costs)? (With only a moment left it's worth waiting for, and nothing's spent: see `tooSoon`.)
+ */
+export function canBuyBack(f: Readonly<FighterState>, what: "tear" | "clap", left: number, free = false): boolean {
+	return left >= (f.buffer?.ticks ?? 0) && superParts(f, free) >= SUPER.costs[what];
 }
 
 /**

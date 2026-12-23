@@ -728,6 +728,9 @@ export class Sfx {
 				case "tear":
 					synth.whoosh(locate(e.point), 0.8);
 					break;
+				case "burst":
+					synth.breakOut(locate(e.point));
+					break;
 				case "clapStart":
 					synth.whoosh(feet(e.who), 0.5);
 					break;

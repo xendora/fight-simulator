@@ -1163,6 +1163,18 @@ export class Effects {
 					this.spawn(e.point, STYLES.parry, 0.8);
 					this.kick(0.1);
 					break;
+				case "burst": {
+					// Breaking out of being hit: the dust driven out from under them, all round. (Nothing where the two of
+					// them are: it's them flying apart that's the thing to see. Off the ground there's none.)
+					const at = { x: e.point.x, y: sim.fighters[e.who].pos.y, z: e.point.z };
+					if (!e.air) {
+						this.spawn({ x: at.x, y: at.y + 0.15, z: at.z }, STYLES.dust, 1.3);
+						this.grit?.ring(at, 2.4, 0.9);
+					}
+					this.say({ x: at.x, y: e.point.y + 1, z: at.z }, ["ENOUGH!", "RAAAH!", "GET OFF!"], "#f2b632", 0.9);
+					this.kick(0.28);
+					break;
+				}
 				case "ko": {
 					this.numbers.clearNumbers();
 					const v = sim.fighters[e.victim];

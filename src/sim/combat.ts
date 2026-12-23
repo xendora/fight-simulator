@@ -1,6 +1,6 @@
 import { DAMAGE, strengthOf, units } from "../content/damage";
 import { bodyScale, fighterHeight } from "../content/fighters";
-import { CLASH, DASH, DUCK, FLOW, MOBILITY, PARRY, RECOVER, SPRINGBOARD, SPRINT } from "../content/flow";
+import { BURST, CLASH, DASH, DUCK, FLOW, MOBILITY, PARRY, RECOVER, SPRINGBOARD, SPRINT } from "../content/flow";
 import { GRAB, grabFrames, PLUMMET } from "../content/grabs";
 import {
 	type AttackButton,
@@ -15,6 +15,7 @@ import {
 } from "../content/moves";
 import { CHARGE, POUNCE, range, STOMP } from "../content/power";
 import { THROW } from "../content/props";
+import { breakOutOfIt, burstMove } from "./burst";
 import { gathering, holdClap, startClap } from "./clap";
 import type { SimEvent } from "./events";
 import {
@@ -94,7 +95,7 @@ export interface CombatContext {
 	noKoBefore?: number;
 	/** How fast a knockout's strike sends them off, at the least (see Rules.sentOff). */
 	sentOff?: readonly [number, number];
-	/** The super hurl needs no meter (training). */
+	/** The super meter is always full, whatever is spent out of it (training). */
 	freeSuper?: boolean;
 }
 
@@ -437,6 +438,8 @@ export function decide(f: FighterState, opp: FighterState, input: InputFrame, ct
 			} else if (a.frame >= a.duration) f.action = freeAction();
 			break;
 		case "hitstun":
+			// Out of it altogether, if they've asked for that and have what it costs (see BURST).
+			if (breakOutOfIt(f, opp, ctx)) break;
 			// In the middle of being hit: one try a combo at turning the next blow aside. (Pressed now, while
 			// reeling: not a press left over from before the blow.)
 			if (b?.button === "Block" && b.ticks === ACTION_BUFFER_TICKS && !f.turnTried) {
@@ -447,6 +450,7 @@ export function decide(f: FighterState, opp: FighterState, input: InputFrame, ct
 			if (a.frame >= a.duration) f.action = freeAction();
 			break;
 		case "launched":
+			if (breakOutOfIt(f, opp, ctx)) break;
 			// Knocked flying: Dodge or Jump, whenever it's pressed, turns it over as soon as it can be (see RECOVER).
 			if (b?.button === "Dodge" || f.jumpBuffer > 0) {
 				a.riseAsked = true;
@@ -457,6 +461,7 @@ export function decide(f: FighterState, opp: FighterState, input: InputFrame, ct
 			break;
 		case "recover":
 		case "roll":
+		case "burst":
 			if (a.frame >= a.duration) {
 				f.action = freeAction();
 				decide(f, opp, input, ctx);
@@ -1160,6 +1165,8 @@ export function act(f: FighterState, input: InputFrame): Vec3 {
 		case "clap":
 			// Planted where they stand.
 			return coast(f, 60);
+		case "burst":
+			return burstMove(f);
 		case "launched":
 		case "recover":
 			return coast(f, 0);
@@ -1325,7 +1332,7 @@ export function tracksOpponent(f: FighterState): boolean {
 	// (Gliding, they face the way they're going; on a wall, the wall.)
 	if (a.kind === "free" && (f.gliding || f.wallRun)) return false;
 	if (a.kind === "free" || a.kind === "guard" || a.kind === "blockstun" || a.kind === "getup") return true;
-	if (a.kind === "duck" || a.kind === "recover" || a.kind === "dash") return true;
+	if (a.kind === "duck" || a.kind === "recover" || a.kind === "dash" || a.kind === "burst") return true;
 	// (Rolling, once they're over: they come up facing them.)
 	if (a.kind === "roll") return a.frame >= RECOVER.roll.safe;
 	if (a.charging) return true;
@@ -1353,6 +1360,7 @@ export function isInvulnerable(f: Readonly<FighterState>): boolean {
 	if (a.kind === "launched" && a.rocket) return true;
 	if (a.kind === "recover") return a.frame < RECOVER.flip.safe;
 	if (a.kind === "roll") return a.frame < RECOVER.roll.safe;
+	if (a.kind === "burst") return a.frame < BURST.safe;
 	return a.kind === "dodge" && a.frame >= DODGE_INVULN[0] && a.frame < DODGE_INVULN[1];
 }
 
@@ -1922,11 +1930,13 @@ const comboCap = (v: FighterState) => DAMAGE.comboCap * v.def.maxHp;
 
 /**
  * The combo is over (the victim has recovered or hit the floor): if it was
- * two or more hits, it pays its bonus now, within the cap. That can KO.
+ * two or more hits, it pays its bonus now, within the cap. That can KO. (Broken
+ * out of, it pays none.)
  */
 function endCombo(v: FighterState, ctx: CombatContext): void {
 	if (v.comboHits < DAMAGE.comboMinHits || v.koed) return;
-	let bonus = Math.round(Math.max(0, Math.min(v.comboDamage * (DAMAGE.comboBonus - 1), comboCap(v) - v.comboDamage)));
+	const more = v.action.kind === "burst" ? 0 : DAMAGE.comboBonus - 1;
+	let bonus = Math.round(Math.max(0, Math.min(v.comboDamage * more, comboCap(v) - v.comboDamage)));
 	if (tooSoon(ctx)) bonus = Math.min(bonus, Math.max(0, v.hp - 1));
 	v.hp = Math.max(0, v.hp - bonus);
 	const by = (1 - v.index) as 0 | 1;

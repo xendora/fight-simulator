@@ -12,18 +12,20 @@ import {
 	EXCHANGE,
 	FETCH_FIRST,
 	GONE,
+	METER,
 	SHADES_HOLD,
 	SIGNATURE,
 	VARIETY,
 } from "../../content/ai";
 import type { Moveset } from "../../content/fighters";
 import { DASH, DUCK, PARRY } from "../../content/flow";
-import { CLINCH, FINISHES, HURL, LEG_SMASH } from "../../content/grabs";
+import { CLINCH, FINISHES, HURL, LEG_SMASH, SUPER } from "../../content/grabs";
 import { type ComboPath, hasMove, MOVES, type MoveDef, type MoveId, STARTERS, totalFrames } from "../../content/moves";
 import { CHARGE, CLAP, POUNCE } from "../../content/power";
 import { PROP_SPECS, THROW } from "../../content/props";
+import { canBurst } from "../burst";
 import { dashSpeed, KNOCKDOWN, MAX_AIR_MOVES, PARRY_TAP, PARRY_WINDOW } from "../combat";
-import { type ActionKind, type ActionState, type FighterState, fullJumpTicks, runUp } from "../fighter";
+import { type ActionKind, type ActionState, type FighterState, fullJumpTicks, runUp, superParts } from "../fighter";
 import { Button, type InputFrame, makeInput, NEUTRAL } from "../input";
 import type { Props } from "../props";
 import { Rng } from "../rng";
@@ -221,6 +223,19 @@ interface Intent {
 	ticks: number;
 }
 
+/** With a way of finishing a grab still to be shown: how much keener it is to dash in, and how often that's to grab. */
+const SHOW_DASH = 4;
+const SHOW_GRAB = 0.75;
+
+/** Down to so few things still to be shown, whatever gets to them is this much likelier than it was. */
+const SHOW_FEW = { from: 5, push: 3 };
+
+/** How often it makes room for something that needs it, when that's all there is left but a very little. */
+const SHOW_HOP = 0.6;
+
+/** Further off than this (metres), there's room for anything. */
+const SHOW_ROOM_FROM = 6;
+
 /** What a fighter showing off makes sure to get round to (see `showcase`). */
 const SHOW_PIECES = [
 	"charge",
@@ -244,6 +259,26 @@ const SHOW_FINISHES = [
 	"finish:knees",
 	"finish:drive",
 ] as const;
+/**
+ * How far off something still to be shown has to be done from (metres; 0: from anywhere). A running string needs its
+ * run, a swoop or a kick off a wall the air to come out of.
+ */
+function roomToShow(what: string): number {
+	const { room } = SIGNATURE;
+	if (what.startsWith("run ")) return room.runUp ?? 0;
+	if (/^(glide|wall) /.test(what) || what === "wallRun" || what === "tear:air") return room.aerial ?? 0;
+	if (what.startsWith("mount ")) return POUNCE.minRange + 0.6;
+	return room[what as Option] ?? 0;
+}
+/** What it goes for to get to something still to be shown (null: that comes of the fight, or of nothing it chooses). */
+function wayToShow(what: string): Option | null {
+	if (what.startsWith("air ")) return "jumpIn";
+	if (what.startsWith("run ")) return "runUp";
+	if (what.startsWith("mount ")) return "pounce";
+	if (/^(glide|wall) /.test(what) || what === "wallRun" || what === "tear:air") return "aerial";
+	if (what.startsWith("finish:")) return "grab";
+	return (SHOW_PIECES as readonly string[]).includes(what) ? (what as Option) : null;
+}
 /** The button for each of those (in the same order). */
 const FINISH_BUTTONS = [Button.Punch, Button.Kick, Button.Grab, Button.Tear, Button.Clap, Button.Dodge] as const;
 
@@ -467,6 +502,14 @@ export class FighterAI {
 	private turnAfter = 0;
 	private turnAt = -1;
 	private struck: Readonly<ActionState> | null = null;
+	/** Being hit, too: after how many blows of this combo it breaks out (0: it doesn't), the last it felt, and the tick it presses on. */
+	private outAfter = 0;
+	private felt: Readonly<ActionState> | null = null;
+	private outAt = -1;
+	/** What its meter is for (see METER): is it saving up, how much there was of it when it last looked, and whether it pays for the rest a tear or a clap is in (by the tick that ends). */
+	private saving: boolean;
+	private hadMeter = 0;
+	private readonly deals = { tear: { until: -1, yes: false }, clap: { until: -1, yes: false } };
 	/** Its own strike turned aside: the one it has decided about, and the frame it gets a guard up on (-1: it doesn't). */
 	private asideFor: Readonly<ActionState> | null = null;
 	private guardAt = -1;
@@ -509,6 +552,7 @@ export class FighterAI {
 		this.hands.gone = (self, move) => this.gone(self, MOVES[move]);
 		this.habits = new Habits(this.level.learn);
 		this.delay = this.rng.int(this.level.reaction[0], this.level.reaction[1]);
+		this.saving = this.rng.chance(METER.save);
 	}
 
 	/** What it's up to, for debugging and the sparring report. */
@@ -558,6 +602,7 @@ export class FighterAI {
 			"flip",
 			"roll",
 			"parry",
+			"burst",
 		];
 		return list.filter((k) => !this.everShown.has(k));
 	}
@@ -594,6 +639,8 @@ export class FighterAI {
 
 		if (self.action.kind === "throwProp") this.threwAt = this.tick;
 		this.noteFinish(self);
+		if (self.super < this.hadMeter - 0.1) this.saving = this.rng.chance(METER.save);
+		this.hadMeter = self.super;
 		if (self.action.kind === "attack" && self.action.move) this.thrown.add(self.action.move);
 		// (Showing off: a string counts once its last move is on its way. With nothing of its own left to show,
 		// it eases off, so the other has the room to show theirs.)
@@ -728,6 +775,10 @@ export class FighterAI {
 		if (a.kind !== "launched" && a.kind !== "hitstun" && a.kind !== "deflected") return null;
 		// (Whatever it was about to do is off.)
 		this.reset();
+		if (a.kind !== "deflected") {
+			const out = this.wayOut(self);
+			if (out) return out;
+		}
 		if (a.kind === "launched") {
 			// Turn it over (or roll out of the landing): once a flight, a little after it starts, at them or away.
 			if (a !== this.flight) {
@@ -771,6 +822,45 @@ export class FighterAI {
 		}
 		this.note = "aside";
 		return this.guardAt >= 0 && a.frame >= this.guardAt ? makeInput(0, 0, Button.Block) : NEUTRAL;
+	}
+
+	/**
+	 * In the middle of being hit, and there's the meter to pay for a way out (see BURST). Whether it wants one is
+	 * decided once a combo, as the first blow of it lands, and after how many; and then it takes it as long as it
+	 * takes to react to anything to press for it. It feels each blow as it lands, so there's nothing to see.
+	 */
+	private wayOut(self: Readonly<FighterState>): InputFrame | null {
+		const a = self.action;
+		const lv = this.level;
+		if (a !== this.felt) {
+			this.felt = a;
+			if (self.comboHits <= 1) {
+				const low = self.hp < self.def.maxHp * METER.low;
+				// (Showing off, it's to be seen once; and never at the cost of the super hurl that's still to be.)
+				const keen = this.showcase
+					? this.unseen("burst")
+						? 1
+						: 0
+					: (this.saving && !low ? 0 : lv.burst) * (low ? METER.desperate : 1);
+				this.outAfter = this.rng.chance(keen) ? this.rng.int(METER.after[0], METER.after[1]) : 0;
+				this.outAt = -1;
+			}
+			if (this.outAfter > 0 && this.outAt < 0 && self.comboHits >= this.outAfter)
+				this.outAt = this.tick + this.rng.int(lv.reaction[0], lv.reaction[1]);
+		}
+		if (this.outAt < 0 || this.tick < this.outAt || this.outAfter === 0) return null;
+		this.outAfter = 0;
+		if (!canBurst(self, { tick: this.now, freeSuper: this.freeSuper })) return null;
+		this.note = "breaking out";
+		return makeInput(0, 0, Button.Block | Button.Grab);
+	}
+
+	/** The fight's own tick, and whether the super meter's always full in it. */
+	private get now(): number {
+		return this.world?.tick ?? this.tick;
+	}
+	private get freeSuper(): boolean {
+		return this.world?.rules?.freeSuper === true;
 	}
 
 	/** Showing off, with any of these never shown yet. */
@@ -1535,6 +1625,7 @@ export class FighterAI {
 			if (w.hover !== undefined) w.hover *= 0.6;
 		}
 		if (throwInto && w.grab !== undefined) w.grab *= 2.5;
+		if (!this.showcase && w.grab !== undefined && this.hurlReady(self)) w.grab *= METER.grab;
 		// (A pounce comes down on someone on the ground, about level with it: not on someone in the air.)
 		if (
 			dist > POUNCE.minRange + 0.4 &&
@@ -1630,7 +1721,7 @@ export class FighterAI {
 				if (this.hands.findWall(self, toward, 10)) w.aerial = Math.max(w.aerial ?? 0, 1.2);
 			}
 			// The meter's full: a grab now is the super hurl.
-			if (self.super >= 1 && w.grab !== undefined) w.grab *= 3;
+			if (this.hurlReady(self) && w.grab !== undefined) w.grab *= 3;
 			// On top of them after a pounce: the elbows, while they're still to be seen.
 			const rain = this.strings.mount[0];
 			if (rain && !this.everShown.has(rain.inputs) && w.pounce !== undefined) w.pounce *= 3;
@@ -1645,6 +1736,9 @@ export class FighterAI {
 			// (Or the super hurl, with the meter full.)
 			const finishes = SHOW_FINISHES.some((x) => !this.shown.has(x)) || !this.everShown.has("finish:superHurl");
 			if (finishes && dist < AI_RANGE.close * 1.15 && self.grounded) w.grab = Math.max(w.grab ?? 0, 0.5) * 3;
+			// (And from out of reach, in at them for one: see `dashAt`. There are six ways to finish one, and waiting to be
+			// near enough for a grab, half the matches were over with some of them not seen.)
+			if (this.finishDue && w.dash !== undefined) w.dash = Math.max(w.dash, 0.25) * SHOW_DASH;
 			const unplayed = (o: "string" | "rush") =>
 				this.strings.ground.some(
 					(p) => (o === "rush") === p.inputs.startsWith("→") && this.whole(p) && !this.shown.has(p.inputs),
@@ -1657,6 +1751,15 @@ export class FighterAI {
 			if (w.runUp !== undefined) w.runUp = this.runUnplayed ? Math.max(w.runUp, 0.25) * 5 : w.runUp * 0.3;
 			if (w.string !== undefined && unplayed("string")) w.string *= 1.6;
 			if (w.rush !== undefined && unplayed("rush")) w.rush *= 1.6;
+			// (Nearly through it all: the last few of them before anything else. One charge, stopped each time it was
+			// tried, was once all a fighter had left for a minute.)
+			const left = this.showcaseLeft;
+			if (left.length <= SHOW_FEW.from) {
+				for (const o of new Set(left.map(wayToShow))) {
+					const x = o ? w[o] : undefined;
+					if (o && x !== undefined) w[o] = x * SHOW_FEW.push;
+				}
+			}
 		}
 		// In the middle of an exchange: it stays in it (see EXCHANGE).
 		if (!this.showcase && this.tick - this.heatAt < EXCHANGE.lasts) {
@@ -1701,7 +1804,19 @@ export class FighterAI {
 	private signatureDue(w: Partial<Record<Option, number>>, dist: number): void {
 		this.roomFor = false;
 		const sig = this.level.signature;
-		if (!sig || this.showcase || this.tick - this.sigAt < sig.every * 60) return;
+		if (this.showcase) {
+			// (All it has left to show needs room, and they're right there: a hop back, to where it can be done. Two of
+			// them who never let go of each other had nothing new to show for the last eighty seconds of a match.)
+			if (dist > SHOW_ROOM_FROM) return;
+			// (With some of it left that needs room and some that doesn't, it's a turn of each: now and then, the hop.)
+			const left = this.showcaseLeft;
+			const far = left.filter((k) => dist < roomToShow(k)).length;
+			if (far === 0 || (far < left.length && !this.rng.chance((SHOW_HOP * far) / left.length))) return;
+			this.roomFor = true;
+			w.back = Math.max(SIGNATURE.least, ...Object.values(w)) * SIGNATURE.push;
+			return;
+		}
+		if (!sig || this.tick - this.sigAt < sig.every * 60) return;
 		// (Ahead of whatever else it would have done.)
 		const top = Math.max(SIGNATURE.least, ...Object.values(w));
 		let can = false;
@@ -1858,7 +1973,8 @@ export class FighterAI {
 		this.note = "dash";
 		// (More so one that likes to get hold of people anyway.)
 		const grab = DASH_IN.grab * (1 + DASH_IN.guarded * this.habits.guard) * (this.level.style?.grab ?? 1);
-		if (this.rng.chance(Math.min(0.75, grab))) this.grabWith(self, seen);
+		const hurl = this.showcase ? (this.finishDue ? SHOW_GRAB : 0) : this.hurlReady(self) ? METER.dash : 0;
+		if (this.rng.chance(Math.min(0.75, Math.max(grab, hurl)))) this.grabWith(self, seen);
 		else {
 			const x = seen.pos.x - self.pos.x;
 			const z = seen.pos.z - self.pos.z;
@@ -1915,14 +2031,24 @@ export class FighterAI {
 		return x;
 	}
 
-	/** Could it clap right now (the last one was long enough ago)? */
+	/** Could it clap right now (the last one was long enough ago, or it means to pay for it)? */
 	private canClap(self: Readonly<FighterState>): boolean {
-		return self.action.kind === "free" && (this.world?.tick ?? this.tick) >= self.clapRest;
+		return self.action.kind === "free" && (this.now >= self.clapRest || this.pays(self, "clap", self.clapRest));
 	}
 
-	/** Could it tear through right now (the last one was long enough ago)? */
+	/** Could it tear through right now (the last one was long enough ago, or it means to pay for it)? */
 	private canTear(self: Readonly<FighterState>): boolean {
-		return self.action.kind === "free" && (this.world?.tick ?? this.tick) >= self.tearRest;
+		return self.action.kind === "free" && (this.now >= self.tearRest || this.pays(self, "tear", self.tearRest));
+	}
+
+	/** Does it pay for one that's still resting (till that tick), out of its super meter? Decided once a rest. */
+	private pays(self: Readonly<FighterState>, what: "tear" | "clap", until: number): boolean {
+		const deal = this.deals[what];
+		if (deal.until !== until) {
+			deal.until = until;
+			deal.yes = !this.showcase && !this.saving && this.rng.chance(METER.buy);
+		}
+		return deal.yes && superParts(self, this.freeSuper) >= SUPER.costs[what];
 	}
 
 	/**
@@ -1954,6 +2080,7 @@ export class FighterAI {
 		else if (a.kind === "knees") shown.add("finish:knees");
 		else if (a.kind === "drive") shown.add("finish:drive");
 		else if (a.kind === "superHurl") shown.add("finish:superHurl");
+		else if (a.kind === "legSmash") shown.add("legSmash");
 		// (Once it has come down: it can be knocked out of the air on the way.)
 		else if (a.kind === "stompLand") shown.add("stomp");
 		else if (a.kind === "pounce") shown.add("pounce");
@@ -1967,6 +2094,7 @@ export class FighterAI {
 		else if (a.kind === "duck") shown.add("weave");
 		else if (a.kind === "dash") shown.add("dash");
 		else if (a.kind === "recover") shown.add("flip");
+		else if (a.kind === "burst") shown.add("burst");
 		else if (a.kind === "roll") shown.add("roll");
 		else if (a.kind === "guard" && a.connected) shown.add("parry");
 		if (self.springs > 0) shown.add("springboard");
@@ -2100,6 +2228,11 @@ export class FighterAI {
 			}
 		}
 		return best ? { ...best, corner: sides >= 2 } : null;
+	}
+
+	/** Showing off: is there a way of finishing a grab that hasn't been seen at all yet? */
+	private get finishDue(): boolean {
+		return SHOW_FINISHES.some((x) => !this.everShown.has(x));
 	}
 
 	/** Showing off: is there a running string it has still to play to its end (this time round)? */
@@ -2280,7 +2413,12 @@ export class FighterAI {
 
 	/** Could it tear through right now, from the air or the ground? */
 	private canTearNow(self: Readonly<FighterState>): boolean {
-		return (this.world?.tick ?? this.tick) >= self.tearRest;
+		return this.now >= self.tearRest;
+	}
+
+	/** Is the whole meter there for a super hurl, and the last one long enough ago? */
+	private hurlReady(self: Readonly<FighterState>): boolean {
+		return this.now >= self.superRest && superParts(self, this.freeSuper) >= SUPER.costs.hurl;
 	}
 
 	/** Moving about in open play: closing in, hovering just out of reach, backing off, circling, guarding. */
@@ -2418,6 +2556,17 @@ export class FighterAI {
 			// mostly up. See `pursue`.)
 			const drop = this.strings.downed[0];
 			if (this.showcase && drop && !this.shown.has(drop.inputs)) this.downPlan = "drop";
+			// (And after that a leg smash, once. It needs someone who stays down till it gets there, so it can't be
+			// promised, and isn't on the list a round waits for: but left to chance, a whole match could go without.)
+			else if (
+				this.showcase &&
+				this.downPlan !== "floor" &&
+				!seen.floorPunished &&
+				!this.everShown.has("legSmash") &&
+				this.roomToSwing(seen)
+			) {
+				this.downPlan = "leg";
+			}
 		}
 		const live = other.action.kind;
 		if (seen.kind === "knockdown" && !seen.floorPunished && live === "knockdown" && !other.action.floorPunished) {
@@ -2848,7 +2997,7 @@ export class FighterAI {
 			// The meter's full: this is what it's for (now, or they keep it for the next grab).
 			// (Showing off: once, and again when the other ways of finishing a grab have had their turn.)
 			this.superHurling =
-				self.super >= 1 &&
+				this.hurlReady(self) &&
 				(this.showcase ? !this.shown.has("finish:superHurl") : this.rng.chance(Math.max(0.5, this.level.punish)));
 			// A building within a hurl's reach: send them into it (as often as this level punishes).
 			// (Showing off, it's the list that says how this grab is finished, not what's standing near.)

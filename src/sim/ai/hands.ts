@@ -19,6 +19,8 @@ export interface Surroundings {
 	solidAlong(from: Readonly<Vec3>, dirX: number, dirZ: number, max: number): number;
 	/** The same, counting only building walls that can still be smashed through. */
 	buildingAlong?(from: Readonly<Vec3>, dirX: number, dirZ: number, max: number): number;
+	/** The fight's rules, as far as they change what a fighter can pay for. */
+	readonly rules?: { readonly freeSuper?: boolean };
 	/** The people about, and any shades to be called up (see `Crowd.summon`). */
 	readonly crowd?: Crowd | null;
 	/** Put someone knocked out back on their feet (see `Sim.revive`). */
@@ -192,6 +194,14 @@ export function inSwoop(self: Readonly<FighterState>, other: Readonly<FighterSta
 	// (Their middle, from the shoulder it leads with.)
 	const below = (Math.atan2(-(up - 0.2), across) * 180) / Math.PI;
 	return ahead > 0.85 && below > -25 && below < 45;
+}
+
+/**
+ * On the way up into a glide at them from `across` metres off: toward them (1), or back from them if they've come in
+ * under it (a swoop needs them a few metres ahead by the time it's coming down, not below).
+ */
+function glideWay(across: number): number {
+	return across > 4.5 ? 1 : across > 3.4 ? 0 : -1;
 }
 
 /**
@@ -740,7 +750,8 @@ export class Hands {
 			}
 			// Crouch for the jump (creeping their way, unless it's to stay put), then let go.
 			if (s.t > s.crouch + 4) return end();
-			return makeInput(s.still ? 0 : x, s.still ? 0 : z, s.t <= s.crouch ? Button.Jump : 0);
+			const creep = s.still ? 0 : s.then === "glide" ? glideWay(across) : 1;
+			return makeInput(x * creep, z * creep, s.t <= s.crouch ? Button.Jump : 0);
 		}
 		switch (s.then) {
 			case "wall": {
@@ -759,7 +770,7 @@ export class Hands {
 			case "glide":
 				// Rising: as it was. Falling: gliding their way, and swooping once they're in reach.
 				if (inSwoop(self, other)) return this.pressFromSky(self, other);
-				if (self.vel.y > 0) return s.still ? NEUTRAL : makeInput(x, z, 0);
+				if (self.vel.y > 0) return s.still ? NEUTRAL : makeInput(x * glideWay(across), z * glideWay(across), 0);
 				return makeInput(x, z, Button.Jump);
 			case "downed":
 				// Over them (or, near the top of the hop, as near over them as it's going to be): down onto them. (Up

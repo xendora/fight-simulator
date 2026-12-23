@@ -1,5 +1,5 @@
 import { bodyScale } from "../content/fighters";
-import { SPRINT } from "../content/flow";
+import { BURST, SPRINT } from "../content/flow";
 import { DRIVE, PLUMMET, SUPER_HURL, smashPath, throwArc } from "../content/grabs";
 import { LIGHT_STOP, MOVES, type MoveDef, type MoveId } from "../content/moves";
 import { CHARGE, CLAP, POUNCE, STOMP, TEAR } from "../content/power";
@@ -62,6 +62,7 @@ const FOLLOW: Partial<Record<ActionKind, number>> = {
 	pounce: 34,
 	tear: 34,
 	clap: 40,
+	burst: 55,
 	pounceMount: 40,
 	pounceMiss: 30,
 	legSmash: 45,
@@ -94,6 +95,8 @@ const CONTACT_BODY = 0.5;
  * short of the body, and a body flying in that fast carries on into it, so it may go this far.
  */
 const CONTACT_DIVE = 0.6;
+/** The lowest it takes the hips of someone kneeling to strike who's lying there (standard body, m): any lower, and their knees would be in the ground. */
+const CONTACT_KNEEL = 0.32;
 /** The most the body gives an elbow or a knee that's nearer its shoulder or hip than the bone between is long. */
 const CONTACT_ROOM = 0.16;
 /** The most of that which may be backward (the spot nearer than the strike reaches to). */
@@ -180,6 +183,7 @@ const STRIKING: ReadonlySet<ActionKind> = new Set<ActionKind>([
 	"superHurl",
 	"held",
 	"clap",
+	"burst",
 	"pounce",
 	"throwProp",
 ]);
@@ -253,6 +257,9 @@ const ASIDE = {
 	legR: mirror(POSES.legAside),
 };
 
+/** Breaking out of being hit: flung open over so many frames from the press, and held so for so many after its freeze. */
+const BURST_OPEN = 4;
+const BURST_HELD = 7;
 /** A dash's other foot forward, and how many frames each bound of one lasts. */
 const DASH_OTHER = mirror(POSES.dash);
 const DASH_BOUND = 13;
@@ -388,6 +395,8 @@ export class Animator {
 	private readonly rig: P3 = [0, 0, 0];
 	/** How surely a strike is on its way to them, or on them, this frame (0 to 1). */
 	private reaching = 0;
+	/** Striking someone lying there, from the ground: their hips go no lower than kneeling. */
+	private kneeling = false;
 	/** How much of the way to the spot a strike's contact last moved the body and limb (see `landJoint`). */
 	private contactHeld = 0;
 	/** A strike that lands several times: the blows seen so far, the frame of the last and what landed it. */
@@ -604,6 +613,17 @@ export class Animator {
 				}
 				break;
 			}
+			case "burst": {
+				// Out of being hit, whatever that had made of them: flung open within a few frames of the press (they go by
+				// through the freeze), held there till it lets go of the two of them, and back into guard.
+				const since = f.hitStop > 0 ? BURST.freeze - f.hitStop : BURST.freeze + frame;
+				copyPose(t, f.grounded ? POSES.burst : POSES.burstAir);
+				const out = Math.min(1, (since + 1) / BURST_OPEN);
+				if (out < 1) this.outOfPose(this.before, t, 1 - (1 - out) ** 2);
+				const back = (frame - BURST_HELD) / Math.max(1, a.duration - BURST_HELD);
+				if (back > 0) lerpPose(t, t, f.grounded ? POSES.guard : POSES.jumpFall, smooth(Math.min(1, back)));
+				break;
+			}
 			case "pounceMount": {
 				// Pinning them, then climbing off into guard.
 				const p = a.duration > 0 ? frame / a.duration : 1;
@@ -794,9 +814,21 @@ export class Animator {
 			case "guard":
 				copyPose(t, a.connected ? POSES.parrySweep : POSES.block);
 				break;
-			case "blockstun":
-				copyPose(t, POSES.block);
+			case "blockstun": {
+				if (!a.thrownOff) {
+					copyPose(t, POSES.block);
+					break;
+				}
+				// Thrown back by someone breaking out: along with them (they go in the same few frames), and then catching
+				// their feet as they stop.
+				const since = f.hitStop > 0 ? BURST.freeze - f.hitStop : BURST.freeze + frame;
+				copyPose(t, POSES.thrownOff);
+				const out = Math.min(1, (since + 1) / BURST_OPEN);
+				if (out < 1) this.outOfPose(this.before, t, 1 - (1 - out) ** 2);
+				const back = (frame - BURST_HELD) / Math.max(1, a.duration - BURST_HELD);
+				if (back > 0) lerpPose(t, t, POSES.guard, smooth(Math.min(1, back)));
 				break;
+			}
 			case "parryWhiff":
 				copyPose(t, POSES.parryWhiff);
 				break;
@@ -1150,6 +1182,7 @@ export class Animator {
 	private reachContact(f: Readonly<FighterState>, a: FighterState["action"], frame: number, dt: number): void {
 		const move = MOVES[a.move as MoveId];
 		const several = (move.hits ?? 1) > 1;
+		this.kneeling = move.downed === true && f.grounded;
 		const limb = strikingLimb(a.move as MoveId);
 		if (a.strikeAt && a.connected) this.landed(f, a, move, limb, frame, dt);
 		// One that lands several times standing comes from either side in turn.
@@ -1299,6 +1332,7 @@ export class Animator {
 		let bx = 0;
 		let by = 0;
 		let bz = 0;
+		const down = this.kneeling ? Math.min(0, CONTACT_KNEEL - this.unmoved.hip[1]) : -most;
 		for (let i = 0; i < 4; i++) {
 			this.probe.settled = false;
 			const j = solveSkeleton(t, bulk, this.probe);
@@ -1335,7 +1369,7 @@ export class Animator {
 			// The body goes no further in all than `most`, and hardly back at all: a spot
 			// it has gone on past (still lunging after the blow) is let go, not pulled back to.
 			let nx = bx + mx;
-			let ny = by + my;
+			let ny = Math.max(by + my, down);
 			let nz = Math.max(-CONTACT_BACK, bz + mz);
 			const n = Math.hypot(nx, ny, nz);
 			if (n > most) {
@@ -1577,8 +1611,10 @@ export class Animator {
 			return;
 		}
 		// Held through the freeze, and for a tick more: a light blow has next to none, and what landed is to be seen there.
+		// (Not once they've broken out of it: that has a freeze of its own, and nothing's holding them any more.)
 		if (f.hitStop === 0) this.heldFor += dt;
 		if (this.holding && f.hitStop === 0 && this.heldFor > DT * 1.01) this.holding = false;
+		if (f.action.kind === "burst") this.holding = false;
 		if (this.holding) return;
 		this.reactions.step(dt);
 		this.loose += dt * 60;

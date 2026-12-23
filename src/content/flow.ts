@@ -50,6 +50,36 @@ export const FLOW = {
 } as const;
 
 /**
+ * Breaking out: Block and Grab pressed together in the middle of being hit
+ * (reeling, or knocked flying). They burst back out of it and throw the two of
+ * them apart, for a part of the super meter (SUPER.costs), and the combo pays
+ * no bonus. It hurts nobody and leaves nobody open: the fight starts again from
+ * a few steps off.
+ *
+ * Not out of everything: not out of someone's hands, a throw or a super hurl,
+ * nor once a wall has dazed them.
+ */
+export const BURST = {
+	/** Frames of it, and for how many of them nothing can touch them. */
+	frames: 26,
+	safe: 21,
+	/** Both held still for this many frames as it goes. */
+	freeze: 7,
+	/** Whoever is within this far of them (metres, middle to middle) is thrown back... */
+	reach: 3.2,
+	/** ...till there's this much between the two of them, */
+	apart: 3.2,
+	/** and can do nothing about it for this many frames: as long as the one who broke out takes to come out of it. */
+	shoved: 26,
+	/** The share of the way apart that the one who broke out goes themselves (and whatever a wall behind the other leaves). */
+	share: 0.25,
+	/** Off the ground, it carries them up this fast (m/s), and whoever was up there with them. */
+	lift: 4,
+	/** Frames from one to the next. */
+	rest: 240,
+} as const;
+
+/**
  * Getting back into it. Knocked flying, Dodge (or Jump) turns the tumble into
  * a flip, and they come out of it upright in the air, free to fight; too low
  * for that, or down before they can, and it's a roll as they land, straight

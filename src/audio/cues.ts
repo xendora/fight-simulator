@@ -1,12 +1,14 @@
+import { SUPER } from "../content/grabs";
+import { superParts } from "../sim/fighter";
 import type { Sim } from "../sim/sim";
 
 /**
- * What the player needs to know and can't look away to see, heard: a power back, the super hurl there to use, the
- * clock's last seconds, standing dazed, a parry that caught nothing, a press that came to nothing (see the `refused`
+ * What the player needs to know and can't look away to see, heard: a power back, another part of the super meter
+ * there to spend, and all of it, the clock's last seconds, standing dazed, a parry that caught nothing, a press that came to nothing (see the `refused`
  * event), and their own heart when there's little left of them. Only for whoever is playing (player 1); the other's
  * are theirs to notice.
  */
-export type Cue = "tear" | "clap" | "super" | "tick" | "last" | "dazed" | "missed" | "refused" | "heart";
+export type Cue = "tear" | "clap" | "part" | "super" | "tick" | "last" | "dazed" | "missed" | "refused" | "heart";
 
 export const CUES = {
 	/** There are never two within this long (s): any more, and it's a noise of its own over the fight. */
@@ -26,7 +28,7 @@ export const CUES = {
 } as const;
 
 /** Of those waiting, which goes first. */
-const FIRST: readonly Cue[] = ["refused", "dazed", "super", "tear", "clap", "missed"];
+const FIRST: readonly Cue[] = ["refused", "dazed", "super", "part", "tear", "clap", "missed"];
 
 /** A plain state machine: shown the fight every frame, it says what's to be heard, if anything. */
 export class Cues {
@@ -35,8 +37,9 @@ export class Cues {
 	private rest = 0;
 	private beatIn = 0;
 	private left: number | null = null;
-	/** What was so last frame: a power resting, the super there, and so on. */
+	/** What was so last frame: a power resting, the super there, and so on; and how many parts of the meter there were. */
 	private was: Partial<Record<Cue, boolean>> = {};
+	private parts = 0;
 	/** Asked for and not heard yet: how much longer each will wait. */
 	private readonly waiting = new Map<Cue, number>();
 
@@ -55,10 +58,11 @@ export class Cues {
 			this.waiting.clear();
 			return null;
 		}
+		const parts = superParts(me, sim.rules.freeSuper === true);
 		const now: Partial<Record<Cue, boolean>> = {
 			tear: sim.tick >= me.tearRest,
 			clap: sim.tick >= me.clapRest,
-			super: (sim.rules.freeSuper === true || me.super >= 1) && sim.tick >= me.superRest,
+			super: parts >= SUPER.costs.hurl && sim.tick >= me.superRest,
 			dazed: me.action.kind === "stunned",
 			missed: me.action.kind === "parryWhiff",
 		};
@@ -75,7 +79,10 @@ export class Cues {
 			else this.waiting.set(cue, left - dt);
 		}
 		for (const cue of FIRST) if (!fresh && now[cue] && !this.was[cue]) this.waiting.set(cue, CUES.waits);
+		// (The last part of it is all of it, and has notes of its own.)
+		if (!fresh && parts > this.parts && parts < SUPER.parts) this.waiting.set("part", CUES.waits);
 		this.was = now;
+		this.parts = parts;
 		// The clock's ticks are on the second, or not at all.
 		const ticked = timeLeft !== null && timeLeft !== this.left && timeLeft > 0 && timeLeft <= CUES.clock;
 		this.left = timeLeft;

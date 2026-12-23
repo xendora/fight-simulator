@@ -27,7 +27,19 @@ const hit = (move: string, combo = 1, attacker: 0 | 1 = 0) =>
 describe("the guided first fight", () => {
 	it("teaches every button, and ends with a parry, a throw and a super hurl among them", () => {
 		const checks = LESSONS.map((l) => l.check);
-		for (const c of ["punch", "kick", "block", "parry", "dodge", "jump", "throw", "tear", "clap", "superHurl"] as const)
+		for (const c of [
+			"punch",
+			"kick",
+			"block",
+			"parry",
+			"dodge",
+			"jump",
+			"throw",
+			"tear",
+			"clap",
+			"breakOut",
+			"superHurl",
+		] as const)
 			expect(checks).toContain(c);
 		expect(checks.at(-1)).toBe("superHurl");
 		// (Each says what to press, in the keys as they're set: no key written in by hand.)
@@ -52,6 +64,10 @@ describe("the guided first fight", () => {
 		const parry = at("Parry");
 		expect(parry.watch([{ type: "parry", attacker: 0, victim: 1 } as unknown as SimEvent], p)).toBe(null);
 		expect(parry.watch([{ type: "parry", attacker: 1, victim: 0 } as unknown as SimEvent], p)).toBe("done");
+		const out = at("Break out");
+		expect(out.watch([{ type: "burst", who: 1 } as unknown as SimEvent], p)).toBe(null);
+		expect(out.watch([{ type: "burst", who: 0 } as unknown as SimEvent], p)).toBe("counted");
+		expect(out.watch([{ type: "burst", who: 0 } as unknown as SimEvent], p)).toBe("done");
 		const hurl = at("Super hurl");
 		expect(hurl.watch([{ type: "superHurl", who: 0 } as unknown as SimEvent], p)).toBe("done");
 	});
@@ -76,6 +92,37 @@ describe("the guided first fight", () => {
 		expect(run.lesson?.title).toBe("Punch");
 		while (!run.over) run.next();
 		expect(run.lesson).toBe(null);
+	});
+
+	it("the dummy to break out of throws three punches run together, and that's long enough to do it in", async () => {
+		const arena = testArena();
+		arena.spawns = [
+			{ x: 0, y: 0, z: 0 },
+			{ x: 0, y: 0, z: 3 },
+		];
+		const sim = await Sim.create({ arena, seed: 2, rules: { freeSuper: true } });
+		sims.push(sim);
+		const dummy = new TrainingDummy(2);
+		dummy.mode = "string";
+		const run = at("Break out");
+		const longest = { combo: 0, outs: 0 };
+		/** A beginner: they notice the second blow of a string, and take a quarter of a second to press for it. */
+		let press = -1;
+		for (let t = 0; t < 60 * 25 && run.doneFor !== 0; t++) {
+			const [p1, p2] = sim.fighters;
+			sim.step([t === press ? makeInput(0, 0, Button.Block | Button.Grab) : NEUTRAL, dummy.think(p2, p1)]);
+			const events = sim.drainEvents();
+			for (const e of events) {
+				if (e.type === "hit" && e.victim === 0) {
+					longest.combo = Math.max(longest.combo, e.combo);
+					if (e.combo === 2) press = t + 15;
+				}
+				if (e.type === "burst") longest.outs++;
+			}
+			run.watch(events, p1);
+		}
+		expect(run.doneFor).toBe(0);
+		expect(longest.outs).toBeGreaterThanOrEqual(2);
 	});
 
 	it("the dummy the lessons block, parry and dodge against walks up and throws one punch every two seconds", async () => {

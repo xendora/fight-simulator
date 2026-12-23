@@ -109,6 +109,85 @@ describe("getting back into it never draws anyone inside anything", () => {
 });
 
 /**
+ * Breaking out of being hit, scripted (see BURST): arms flung wide with a wall, a car or a room's furniture right
+ * there, off the ground and on it, and whoever was hitting them thrown back against whatever is behind them.
+ */
+describe("breaking out of a combo never draws anyone inside anything", () => {
+	// (Player 1, who strikes, then player 2, who breaks out of it.)
+	const spots: [string, boolean, [number, number], [number, number], number?][] = [
+		["in the open", false, [-1, 0], [0.1, 0]],
+		["with a boundary wall behind them", false, [26.6, 0], [27.7, 0]],
+		["with a boundary wall behind the other", false, [27.7, 0], [26.6, 0]],
+		["in a corner", false, [27.2, 27.2], [28, 28]],
+		["beside a block", false, [-10.8, -4.3], [-9.7, -4.3]],
+		["in the street, with a parked car behind them", true, [12.5, -1.6], [12.5, -2.7]],
+		["in the street, with a parked car behind the other", true, [12.5, -2.7], [12.5, -1.6]],
+		["in a ground-floor room", true, [16.2, -17.4], [17.2, -16.8]],
+		["upstairs on a floor slab", true, [16.2, -17.4], [17.2, -16.8], 3.4],
+	];
+	const blows = ["jab", "hook", "frontKick", "lowKick", "uppercut", "craneKick", "sideKick", "sweep"] as const;
+
+	it.each(spots)(
+		"%s",
+		async (_where, city, a, b, up = 0) => {
+			const problems: string[] = [];
+			const seen = { ground: 0, air: 0 };
+			// Every hero does it, thrown clear of the next one.
+			for (const [n, move] of blows.entries()) {
+				for (const press of [1, 9]) {
+					const arena: ArenaDef = city ? cityArena() : testArena();
+					arena.spawns = [
+						{ x: a[0], y: up, z: a[1] },
+						{ x: b[0], y: up, z: b[1] },
+					];
+					const [me, them] = [n + 1, n].map((i) => heroes()[i % heroes().length] as FighterDef) as [
+						FighterDef,
+						FighterDef,
+					];
+					const sim = await Sim.create({ arena, seed: 1, fighters: [me, them] });
+					const clearance = new Clearance(arena, sim.destruction ?? undefined, sim.props ?? undefined);
+					const animators = [new Animator(), new Animator()] as const;
+					const bothJoints = [newJoints(), newJoints()];
+					const shifts = [
+						{ x: 0, y: 0, z: 0 },
+						{ x: 0, y: 0, z: 0 },
+					] as const;
+					sim.fighters[1].super = 1;
+					let hit = -1;
+					for (let t = 0; t < 110; t++) {
+						if (t === 12) setAction(sim.fighters[0], "attack", totalFrames(MOVES[move]), move);
+						const out = hit >= 0 && t - hit === press;
+						sim.step([NEUTRAL, out ? makeInput(0, 0, Button.Block | Button.Grab) : NEUTRAL]);
+						for (const e of sim.drainEvents()) {
+							if (e.type === "hit" && hit < 0) hit = t;
+							if (e.type === "burst") seen[e.air ? "air" : "ground"]++;
+						}
+						const poses = posePair(sim.fighters, animators, DT, shifts);
+						for (const f of sim.fighters) {
+							const pose = poses[f.index];
+							const at = { x: f.pos.x, y: f.pos.y - SKIN, z: f.pos.z, yaw: f.facing, scale: bodyScale(f.def) };
+							const joints = bothJoints[f.index] as ReturnType<typeof newJoints>;
+							const depth = clearance.fit(pose, f.def.look.bulk, at, joints, shifts[f.index]);
+							if (depth > CLEAR_TOLERANCE) {
+								problems.push(
+									`${move}, pressed ${press} ticks after, tick ${t}: ${f.def.name} ${f.action.kind} frame ${f.action.frame}: ${clearance.deepestPart} ${(depth * 100).toFixed(1)} cm inside`,
+								);
+							}
+						}
+					}
+					expect(hit, `${move} landed`).toBeGreaterThan(0);
+					sim.dispose();
+				}
+			}
+			expect(seen.ground).toBeGreaterThan(0);
+			expect(seen.air).toBeGreaterThan(0);
+			expect(problems.slice(0, 10)).toEqual([]);
+		},
+		WHOLE_ROUNDS,
+	);
+});
+
+/**
  * Dashing in, scripted (see DASH): flat out along the ground at three times
  * a run, past the corner of a block or a car, at someone with their back to
  * a wall, down the length of a room; and what comes out of it there, or

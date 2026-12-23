@@ -60,6 +60,26 @@ export interface Signature {
  */
 export const SHADES_HOLD = { from: 2, attack: 0.15, wait: 2 };
 
+/**
+ * What it does with its super meter (see SUPER). As a fight starts, and each time it has spent any, it makes up its
+ * mind what the next of it is for: the super hurl, which takes all of it, or whatever comes up.
+ */
+export const METER = {
+	/** How often it saves up for the super hurl... */
+	save: 0.4,
+	/** ...and then it breaks out of being hit only with this little of its health left (a share), and buys nothing else. */
+	low: 0.3,
+	/** That low, it's this much likelier to break out, saving or not. */
+	desperate: 1.6,
+	/** It lets this many blows of a combo land first, at least and at most: it's the string it wants out of, not a jab. */
+	after: [2, 4] as readonly [number, number],
+	/** Not saving, the chance it pays for a tear (or a thunderclap) that's still resting when it next has a use for one: decided once a rest. */
+	buy: 0.5,
+	/** With all of it there it wants hold of them, since that's what a super hurl comes out of: up close it fancies a grab this much more, and this often it has one for them off a dash. */
+	grab: 4,
+	dash: 0.55,
+};
+
 /** How a signature is gone for. */
 export const SIGNATURE = {
 	/** Due, it's this much likelier than the likeliest thing it would have done (and at least a fair chance). */
@@ -90,6 +110,8 @@ export interface AiLevel {
 	turn: number;
 	/** Knocked flying, the chance it turns it over or rolls out of the landing, not going down. */
 	recover: number;
+	/** In the middle of being hit, with the super meter to pay for it, the chance (once a combo) that it breaks out (see METER). */
+	burst: number;
 	/** Chance it keeps going at each further press of a combo. */
 	comboFinish: number;
 	/** Only carries on a combo if the last hit landed (not blocked). */
@@ -121,6 +143,7 @@ export const AI_LEVELS: Readonly<Record<Difficulty, AiLevel>> = {
 		duck: 0.15,
 		turn: 0.15,
 		recover: 0.35,
+		burst: 0.2,
 		comboFinish: 0.55,
 		hitConfirm: false,
 		letGo: 0.5,
@@ -138,6 +161,7 @@ export const AI_LEVELS: Readonly<Record<Difficulty, AiLevel>> = {
 		duck: 0.3,
 		turn: 0.45,
 		recover: 0.7,
+		burst: 0.5,
 		comboFinish: 0.75,
 		hitConfirm: false,
 		letGo: 0.9,
@@ -155,6 +179,7 @@ export const AI_LEVELS: Readonly<Record<Difficulty, AiLevel>> = {
 		duck: 0.4,
 		turn: 0.7,
 		recover: 0.9,
+		burst: 0.7,
 		comboFinish: 0.95,
 		hitConfirm: true,
 		letGo: 1,
@@ -179,6 +204,7 @@ export const AI_SHOWCASE: AiLevel = {
 	duck: 0.3,
 	turn: 0.1,
 	recover: 0.4,
+	burst: 0,
 	comboFinish: 1,
 	hitConfirm: false,
 	letGo: 0,

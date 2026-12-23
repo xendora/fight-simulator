@@ -336,6 +336,16 @@ export class Synth {
 		this.tone(to, "triangle", 130, 205, 0.05, 0.24, 0, 0.12);
 	}
 
+	/** Breaking out of being hit: one deep push of air outward, a foot stamped under it, and nothing of a blow's smack. */
+	breakOut(v: Voice): void {
+		const to = this.at(v);
+		this.tone(to, "sine", 150, 44, 0.34, 0.5);
+		this.tone(to, "triangle", 330, 120, 0.16, 0.26);
+		// (The air going: up as it goes, where a swing's comes down.)
+		this.burst(to, "bandpass", 420, 0.75, 0.32, { sweepTo: 1700, attack: 0.01, q: 0.9 });
+		this.burst(to, "lowpass", 900, 0.5, 0.16, { sweepTo: 260 });
+	}
+
 	/** A blast reaching a body: no smack in it, only the air hitting all of them at once. */
 	blasted(v: Voice, strength: number): void {
 		const to = this.at(v);
@@ -755,7 +765,8 @@ export class Synth {
 			this.tone(to, "sine", f * 2, f * 2, peak * 0.45, dur * 0.7, delay, 0.006);
 		};
 		switch (what) {
-			// A power back: two notes up, each power its own; the super hurl's are three, higher.
+			// A power back: two notes up, each power its own; the super hurl's are three, higher. A part of the meter
+			// there to spend is the first of those three.
 			case "tear":
 				note(392, 0, 0.12);
 				note(523, 0.08, 0.2);
@@ -763,6 +774,9 @@ export class Synth {
 			case "clap":
 				note(494, 0, 0.12);
 				note(659, 0.08, 0.2);
+				break;
+			case "part":
+				note(587, 0, 0.26, 0.12);
 				break;
 			case "super":
 				note(587, 0, 0.12, 0.15);

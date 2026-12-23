@@ -1,5 +1,6 @@
 import { float, sin, smoothstep, uniform, uv } from "three/tsl";
 import * as THREE from "three/webgpu";
+import { BURST } from "../content/flow";
 import { CLAP } from "../content/power";
 import type { SimEvent } from "../sim/events";
 import { look } from "./look";
@@ -12,6 +13,8 @@ const FADE = 0.18;
 const BELOW = 1.2;
 /** How much of it is left to see once it has gone over someone: they, not it, are the thing to see then. */
 const PAST = 0.15;
+/** Breaking out of being hit (see BURST): a low ring of it all round, this fast (m/s), this high (m), this strong. */
+const RING = { speed: 17, height: 0.45, power: 0.25 } as const;
 /** Ripples: each is this share of the front's distance out, and this bright. */
 const RIPPLES: readonly (readonly [number, number])[] = [
 	[1, 1],
@@ -54,6 +57,8 @@ const strength = uniform(0).onObjectUpdate(({ object }) => (object?.userData.str
 export class Shockwaves {
 	readonly group = new THREE.Group();
 	private readonly waves: Shown[] = [];
+	/** The rings, one for each fighter. */
+	private readonly rings: Shown[] = [];
 	private readonly material: THREE.MeshBasicNodeMaterial;
 
 	constructor() {
@@ -91,23 +96,31 @@ export class Shockwaves {
 			.mul(hot ? 0.42 : 1)
 			.min(1);
 		this.material = material;
-		const geometry = arc();
-		for (let i = 0; i < POOL; i++) {
-			const mesh = new THREE.Mesh(geometry, material);
-			mesh.visible = false;
-			mesh.frustumCulled = false;
-			mesh.renderOrder = 6;
-			mesh.userData.strength = 0;
-			this.group.add(mesh);
-			this.waves.push({ mesh, age: 0, life: 0, reach: 1, speed: 1, power: 0, height: 1, who: 0, past: false });
-		}
+		const half = Math.atan(CLAP.spread);
+		const waves = strip(half, 48, (i) => i / 48);
+		// (All the way round, with no ends to fade out at.)
+		const rings = strip(Math.PI, 60, (i) => 0.5 + 0.3 * Math.sin((i / 60) * Math.PI * 2));
+		for (let i = 0; i < POOL; i++) this.waves.push(this.build(waves));
+		for (let i = 0; i < 2; i++) this.rings.push(this.build(rings));
 	}
 
-	handle(events: readonly SimEvent[]): void {
+	private build(geometry: THREE.BufferGeometry): Shown {
+		const mesh = new THREE.Mesh(geometry, this.material);
+		mesh.visible = false;
+		mesh.frustumCulled = false;
+		mesh.renderOrder = 6;
+		mesh.userData.strength = 0;
+		this.group.add(mesh);
+		return { mesh, age: 0, life: 0, reach: 1, speed: 1, power: 0, height: 1, who: 0, past: false };
+	}
+
+	/** (`feet`: the two of them, for how high the ground is under one who breaks out.) */
+	handle(events: readonly SimEvent[], feet: readonly Readonly<{ pos: { y: number } }>[]): void {
 		for (const e of events) {
 			if (e.type === "hit" && e.move === "clap") {
 				for (const w of this.waves) if (w.who === e.attacker) w.past = true;
 			}
+			if (e.type === "burst") this.ring(e.who, e.point, e.air ? null : (feet[e.who]?.pos.y ?? 0));
 			if (e.type !== "clap") continue;
 			// One that's free, or else the one furthest gone.
 			let w = this.waves.find((x) => !x.mesh.visible);
@@ -127,9 +140,24 @@ export class Shockwaves {
 		}
 	}
 
+	/** Breaking out: out from round their feet (or, in the air, from round the middle of them), as far as it throws anyone. */
+	private ring(who: 0 | 1, at: Readonly<{ x: number; y: number; z: number }>, ground: number | null): void {
+		const w = this.rings[who] as Shown;
+		w.age = 0;
+		w.who = who;
+		w.reach = BURST.apart;
+		w.speed = RING.speed;
+		w.life = w.reach / w.speed;
+		w.power = RING.power;
+		w.height = RING.height;
+		w.mesh.position.set(at.x, ground ?? at.y - RING.height / 2, at.z);
+		w.mesh.visible = true;
+		this.place(w);
+	}
+
 	/** Move every wave on by `dt` seconds of the game's clock. */
 	update(dt: number): void {
-		for (const w of this.waves) {
+		for (const w of [...this.waves, ...this.rings]) {
 			if (!w.mesh.visible) continue;
 			w.age += dt;
 			if (w.age >= w.life + FADE) {
@@ -152,15 +180,16 @@ export class Shockwaves {
 
 	/** Show (or put away) one of them: for warming up, so its shader is built before a fight. */
 	showExtras(on: boolean): void {
-		const w = this.waves[0];
-		if (!w || (!on && w.life > 0 && w.age < w.life + FADE)) return;
-		w.mesh.visible = on;
-		w.mesh.userData.strength = on ? 0.01 : 0;
+		for (const w of [this.waves[0], this.rings[0]]) {
+			if (!w || (!on && w.life > 0 && w.age < w.life + FADE)) continue;
+			w.mesh.visible = on;
+			w.mesh.userData.strength = on ? 0.01 : 0;
+		}
 	}
 
 	/** Out at once (a new fight). */
 	clear(): void {
-		for (const w of this.waves) {
+		for (const w of [...this.waves, ...this.rings]) {
 			w.mesh.visible = false;
 			w.life = 0;
 			w.age = 0;
@@ -168,19 +197,18 @@ export class Shockwaves {
 	}
 
 	dispose(): void {
-		this.waves[0]?.mesh.geometry.dispose();
+		for (const w of [this.waves[0], this.rings[0]]) w?.mesh.geometry.dispose();
 		this.material.dispose();
 	}
 }
 
 /**
  * The shape, a metre out and a metre tall (it's scaled to the wave): a strip
- * of an upright cylinder as wide as the wave spreads, leaning back toward
- * its top like a bow wave, once for each ripple.
+ * of an upright cylinder this wide (radians, each side of straight ahead) in
+ * so many pieces, leaning back toward its top like a bow wave, once for each
+ * ripple. (`along`: how far along it each of its points counts as, 0 to 1.)
  */
-function arc(): THREE.BufferGeometry {
-	const half = Math.atan(CLAP.spread);
-	const across = 48;
+function strip(half: number, across: number, along: (i: number) => number): THREE.BufferGeometry {
 	const upward = 8;
 	const positions: number[] = [];
 	const uvs: number[] = [];
@@ -192,10 +220,9 @@ function arc(): THREE.BufferGeometry {
 			const v = j / upward;
 			const r = share * (1 - 0.14 * v * v);
 			for (let i = 0; i <= across; i++) {
-				const u = i / across;
-				const a = -half + 2 * half * u;
+				const a = -half + (2 * half * i) / across;
 				positions.push(Math.sin(a) * r, v, Math.cos(a) * r);
-				uvs.push(u, v);
+				uvs.push(along(i), v);
 				bright.push(level, 0);
 			}
 		}

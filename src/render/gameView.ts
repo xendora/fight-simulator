@@ -416,7 +416,7 @@ export class GameView {
 		this.dig(events, sim);
 		this.stir(events, sim);
 		this.scatter(events, sim);
-		this.shockwaves.handle(events);
+		this.shockwaves.handle(events, sim.fighters);
 		this.joltLens(events);
 		const steel = this.blades.crossed;
 		for (const e of events) {
@@ -457,7 +457,7 @@ export class GameView {
 				if (shown >= 0.7 && this.flashes) this.grade?.blowLanded(shown);
 			} else if (e.type === "ko") {
 				this.impact.landed({ victim: e.victim, weight: 1, move: "ko", ko: true });
-			} else if (e.type === "guardBreak") {
+			} else if (e.type === "guardBreak" || e.type === "burst") {
 				this.push(0.5);
 			} else if (e.type === "parry") {
 				// (A light one turned aside is part of the exchange. A heavy one stops it.)

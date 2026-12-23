@@ -2,8 +2,8 @@ import { DAMAGE, strengthOf, units } from "../content/damage";
 import { bodyScale } from "../content/fighters";
 import { CLAP, range } from "../content/power";
 import { type CombatContext, hurt, isInFront, outOfTheWay } from "./combat";
-import { centreOffset, type FighterState, forwardOf, freeAction, setAction } from "./fighter";
-import { refuse, tooSoon } from "./refused";
+import { centreOffset, type FighterState, forwardOf, freeAction, setAction, spendSuper } from "./fighter";
+import { canBuyBack, refuse, tooSoon } from "./refused";
 import { tearing } from "./tear";
 import type { Vec3 } from "./vec";
 import { waveLeft } from "./wave";
@@ -40,12 +40,15 @@ export interface Wave {
 }
 
 /**
- * Start one, on the ground: false (and nothing happens) if the last was too
- * recent (see `tooSoon`). The arms go wide; what follows is `holdClap`.
+ * Start one, on the ground. While the last is still resting it's paid for out
+ * of the super meter; false (and nothing happens) if there's nothing there to
+ * pay with (see `tooSoon`). The arms go wide; what follows is `holdClap`.
  */
 export function startClap(f: FighterState, ctx: CombatContext): boolean {
-	if (ctx.tick < f.clapRest) {
-		tooSoon(f, "clap", f.clapRest - ctx.tick, ctx);
+	const left = f.clapRest - ctx.tick;
+	const bought = left > 0 && canBuyBack(f, "clap", left, ctx.freeSuper);
+	if (left > 0 && !bought) {
+		tooSoon(f, "clap", left, ctx);
 		return false;
 	}
 	if (!f.grounded) {
@@ -53,6 +56,7 @@ export function startClap(f: FighterState, ctx: CombatContext): boolean {
 		if (f.buffer && f.buffer.ticks <= 1) refuse(f, "clap", "air", ctx);
 		return false;
 	}
+	if (bought && !ctx.freeSuper) spendSuper(f, "clap");
 	f.buffer = null;
 	setAction(f, "clap", CLAP.startup + CLAP.swing + CLAP.recovery[0]);
 	f.action.charge = 0;
@@ -60,7 +64,7 @@ export function startClap(f: FighterState, ctx: CombatContext): boolean {
 	f.clapRest = ctx.tick + CLAP.spoiled;
 	f.sprint = 0;
 	f.sprintKeep = 0;
-	ctx.events.push({ type: "clapStart", tick: ctx.tick, who: f.index });
+	ctx.events.push({ type: "clapStart", tick: ctx.tick, who: f.index, ...(bought && { bought }) });
 	return true;
 }
 

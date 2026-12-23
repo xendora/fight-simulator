@@ -2266,6 +2266,61 @@ export const POSES = {
 		guard,
 	),
 
+	// Breaking out of being hit: everything flung open at once, arms down and out, chest up, feet planted wide.
+	// And off the ground, the same with nothing to plant them on.
+	burst: pose(
+		{
+			hip: [0, 0.8, 0.02],
+			lean: -11,
+			twist: 0,
+			headPitch: -8,
+			handL: [0.76, 1.12, 0.12],
+			handR: [-0.76, 1.12, 0.12],
+			elbowL: [0.4, -0.7, -0.9],
+			elbowR: [-0.4, -0.7, -0.9],
+			footL: [0.36, 0.08, 0.14],
+			footR: [-0.36, 0.08, -0.16],
+			kneeL: [0.55, 0, 1],
+			kneeR: [-0.55, 0, 1],
+		},
+		guard,
+	),
+	// And whoever they threw off: driven back over their heels, their arms left out in front of them.
+	thrownOff: pose(
+		{
+			hip: [0, 0.84, -0.12],
+			lean: -26,
+			twist: 10,
+			headPitch: 14,
+			handL: [0.5, 1.48, 0.36],
+			handR: [-0.56, 1.28, 0.34],
+			elbowL: [0.8, -0.6, 0.1],
+			elbowR: [-0.8, -0.6, 0.1],
+			footL: [0.22, 0.08, 0.42],
+			footR: [-0.24, 0.08, -0.34],
+			kneeL: [0.3, 0, 1],
+			kneeR: [-0.3, 0, 1],
+		},
+		guard,
+	),
+	burstAir: pose(
+		{
+			hip: [0, 0.95, 0],
+			lean: -14,
+			twist: 0,
+			headPitch: -8,
+			handL: [0.74, 1.32, 0.02],
+			handR: [-0.74, 1.32, 0.02],
+			elbowL: [0.4, -0.7, -0.9],
+			elbowR: [-0.4, -0.7, -0.9],
+			footL: [0.24, 0.2, 0.08],
+			footR: [-0.22, 0.32, -0.2],
+			kneeL: [0.45, 0, 1],
+			kneeR: [-0.4, 0, 1],
+		},
+		guard,
+	),
+
 	// Pounce: coil low, then fly at them arms first; pin them; or sprawl after a miss.
 	pounceCrouch: pose(
 		{

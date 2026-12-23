@@ -249,6 +249,11 @@ export function groundImpacts(
 					crack(e.point.x, e.point.z, M.roll, v.x, v.z);
 				}
 				break;
+			case "burst":
+				// Breaking out of being hit: the ground they had their feet on gives under them, and cracks all round.
+				y = f(e.who).pos.y;
+				if (!e.air && street(y)) dig(e.point.x, e.point.z, 1.05, 0.05, 0.3, 0, 0, 0.35);
+				break;
 			case "stompImpact":
 				y = e.point.y;
 				if (street(e.point.y))

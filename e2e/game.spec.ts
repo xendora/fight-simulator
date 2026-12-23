@@ -1112,11 +1112,11 @@ test("N claps: the shockwave hurls the opponent, and the big moves show their re
 	});
 	await waitTicks(page, 5);
 	const mine = (id: string) => page.locator(`.hud-side.p1 .hud-power.${id}`);
-	// Three icons a side: the player's with their keys, all ready (in training the super meter is always full).
-	for (const id of ["tear", "clap", "hurl"]) await expect(mine(id)).toHaveClass(/ready/);
+	// Four icons a side: the player's with their keys, all ready (in training the super meter is always full).
+	for (const id of ["tear", "clap", "burst", "hurl"]) await expect(mine(id)).toHaveClass(/ready/);
 	await expect(mine("clap").locator("kbd")).toHaveText("N");
 	await expect(mine("clap").locator("kbd")).toBeVisible();
-	await expect(page.locator(".hud-side.p2 .hud-power")).toHaveCount(3);
+	await expect(page.locator(".hud-side.p2 .hud-power")).toHaveCount(4);
 	await expect(page.locator(".hud-side.p2 .hud-power.clap kbd")).toBeHidden();
 
 	// Held: it gathers. Let go: the wave goes out, and the dummy is hurt and hurled.
@@ -1134,9 +1134,26 @@ test("N claps: the shockwave hurls the opponent, and the big moves show their re
 	expect(Math.hypot(after.x - before.x, after.z - before.z)).toBeGreaterThan(1.5);
 	expect(after.clapRest).toBeGreaterThan(60);
 	const hp = after.hp;
+	/** The super meter as it is in a match, with this much in it. */
+	const meter = (left: number) =>
+		page.evaluate((left) => {
+			const app = window.__fight?.app;
+			if (!app) throw new Error("game not ready");
+			app.sim.rules.freeSuper = false;
+			app.sim.fighters[0].super = left;
+		}, left);
+	await meter(0);
 	await page.keyboard.press("KeyN", { delay: 40 });
 	await waitTicks(page, 40);
 	expect((await read()).hp).toBe(hp);
+	expect((await read()).clapRest).toBeLessThan(after.clapRest);
+	// With a part of the super meter to pay for it, it can be had again at once: its icon says so, and it is.
+	await meter(0.5);
+	await expect(mine("clap")).toHaveClass(/pays/);
+	const resting = (await read()).clapRest;
+	await page.keyboard.press("KeyN", { delay: 40 });
+	await expect.poll(async () => (await read()).clapRest).toBeGreaterThan(resting);
+	expect(await page.evaluate(() => window.__fight?.app.sim.fighters[0].super)).toBeLessThan(0.3);
 	// Nothing was built to draw it.
 	expect((await read()).programs).toBe(before.programs);
 	// The tear rests on its own, and its icon shows that too.

@@ -2,14 +2,17 @@ import type { App } from "../app";
 import { CUES } from "../audio/cues";
 import { DAMAGE } from "../content/damage";
 import { type FighterDef, fighterHeight, type Moveset } from "../content/fighters";
-import { FINISHES, SUPER_HURL } from "../content/grabs";
+import { BURST } from "../content/flow";
+import { FINISHES, SUPER, SUPER_HURL } from "../content/grabs";
 import { type ComboPath, comboPaths, hasMove, MOVES, type StringContext } from "../content/moves";
 import { CLAP, TEAR } from "../content/power";
 import { keyFor, keysOf, keysVersion, moveKeys, oneKeyFor } from "../input/keyboard";
 import type { ScreenBox } from "../render/damageNumbers";
 import { KO_CLEAR } from "../render/impact";
 import { look, muted } from "../render/look";
+import { canBurst } from "../sim/burst";
 import type { SimEvent } from "../sim/events";
+import { type FighterState, superParts } from "../sim/fighter";
 import { canBreak } from "../sim/grab";
 import type { Sim } from "../sim/sim";
 import { CALLS, type Call, Callouts, callsOf, staleCall } from "./callouts";
@@ -35,9 +38,10 @@ interface Side {
 	pips: HTMLElement;
 	fill: HTMLElement;
 	ghost: HTMLElement;
-	/** The super meter under the health bar, and the part of it that's filled. */
+	/** The super meter under the health bar: how much of it is filled, and the whole parts of that, which are there to spend. */
 	meter: HTMLElement;
 	meterFill: HTMLElement;
+	meterParts: HTMLElement;
 	combo: HTMLElement;
 	/** The moves that rest between uses, an icon each (in the order of `POWERS`). */
 	powers: HTMLElement;
@@ -45,7 +49,7 @@ interface Side {
 	/** The places for what's called out on this side, and which of them each last showed (the plain look's). */
 	calls: { el: HTMLElement; id: number }[];
 	/** How full each bar was last drawn (percent), so the page is only touched when that changes. */
-	drawn: { hp: number; ghost: number; meter: number };
+	drawn: { hp: number; ghost: number; meter: number; parts: number };
 	ghostHp: number;
 	ghostHold: number;
 	comboTimer: number;
@@ -72,8 +76,12 @@ export class Hud {
 	/** What to press for the super hurl, when it's there to use; and for how long more it's said, once it fills. */
 	private readonly prompt: HTMLElement;
 	private promptText = "";
-	/** The key to break out of a grab with, over the player's head while it would work. */
+	/** What gets the player out of a grab (or a combo), over their head while it would work. */
 	private readonly breaker: HTMLElement;
+	private breakText = "";
+	/** Has the player broken out of a combo before now? (Till they have, they're told how: see `breakPrompt`.) And now they have. */
+	knowsBurst: () => boolean = () => false;
+	onBurst: () => void = () => {};
 	private superFor = 0;
 	private wasReady = false;
 	/** The keys the power icons were last labelled with. */
@@ -89,7 +97,7 @@ export class Hud {
 		const combo = (cls: string) => `<div class="hud-combo ${cls}"></div>`;
 		const calls = `<div class="hud-calls">${`<div class="hud-call"></div>`.repeat(CALLS.rows)}</div>`;
 		const sideHtml = (cls: string) =>
-			`<div class="hud-side ${cls}"><span class="hud-name"></span><div class="hud-track"><div class="hud-ghost"></div><div class="hud-fill"></div></div><div class="hud-super"><div class="hud-super-fill"></div><span class="hud-super-label">SUPER</span></div><span class="hud-who"></span><span class="hud-pips"></span>${powersHtml()}${this.plain ? combo(cls) + calls : ""}</div>`;
+			`<div class="hud-side ${cls}"><span class="hud-name"></span><div class="hud-track"><div class="hud-ghost"></div><div class="hud-fill"></div></div><div class="hud-super"><div class="hud-super-fill"></div><div class="hud-super-parts"></div><span class="hud-super-label">SUPER</span></div><span class="hud-who"></span><span class="hud-pips"></span>${powersHtml()}${this.plain ? combo(cls) + calls : ""}</div>`;
 		el.innerHTML = `
 			<div class="hud-bars">
 				${sideHtml("p1")}
@@ -112,6 +120,7 @@ export class Hud {
 				ghost: root.querySelector(".hud-ghost") as HTMLElement,
 				meter: root.querySelector(".hud-super") as HTMLElement,
 				meterFill: root.querySelector(".hud-super-fill") as HTMLElement,
+				meterParts: root.querySelector(".hud-super-parts") as HTMLElement,
 				combo: el.querySelector(`.hud-combo.${cls}`) as HTMLElement,
 				powers: root.querySelector(".hud-powers") as HTMLElement,
 				power: [...root.querySelectorAll<HTMLElement>(".hud-power")].map((icon) => ({
@@ -122,9 +131,10 @@ export class Hud {
 					fill: -1,
 					seconds: "",
 					state: "",
+					pays: false,
 				})),
 				calls: [...root.querySelectorAll<HTMLElement>(".hud-call")].map((row) => ({ el: row, id: 0 })),
-				drawn: { hp: -1, ghost: -1, meter: -1 },
+				drawn: { hp: -1, ghost: -1, meter: -1, parts: -1 },
 				ghostHp: 1,
 				ghostHold: 0,
 				comboTimer: 0,
@@ -190,6 +200,7 @@ export class Hud {
 				const icon = this.sides[0].power[POWERS.findIndex((p) => p.id === e.what)];
 				if (icon) this.pop(icon.el, "refused");
 			}
+			if (e.type === "burst" && e.who === 0 && mine) this.onBurst();
 			for (const call of callsOf(e, sim, mine, !mine || !this.plain)) this.say(call);
 			// The player, landing the same thing over and over: what it's costing them, now and then.
 			const stale = mine && this.staleTimer <= 0 ? staleCall(e) : null;
@@ -312,23 +323,30 @@ export class Hud {
 	}
 
 	/**
-	 * The three moves that rest between uses, on one side: each icon dark and
+	 * The moves that rest between uses, on one side: each icon dark and
 	 * sweeping round clockwise with the seconds left while it rests, lit when
-	 * it can be used, and bright while it's being done. The super hurl's also
-	 * fills with the super meter, and stays locked until that is full.
+	 * it can be used, and bright while it's being done. One that takes some of
+	 * the super meter fills with it, and stays locked until that much is there;
+	 * one that could be had again before its rest is up, for a part of the
+	 * meter, has that part marked along its foot.
 	 * (Nothing is written to the page unless what it shows has changed.)
 	 */
-	private powers(s: Side, sim: Sim, who: number, meter: number, mine: boolean): void {
+	private powers(s: Side, sim: Sim, who: number, mine: boolean): void {
 		const f = sim.fighters[who];
 		if (!f) return;
 		s.powers.classList.toggle("mine", mine);
 		const kind = f.action.kind;
-		const all: readonly (readonly [rest: number, total: number, doing: boolean, fill: number])[] = [
-			[f.tearRest, TEAR.rest, kind === "tear", 1],
-			[f.clapRest, CLAP.rest, kind === "clap", 1],
-			[f.superRest, SUPER_HURL.rest, kind === "superHurl", meter],
+		const free = sim.rules.freeSuper === true;
+		const parts = superParts(f, free);
+		const filled = (cost: number) => (free ? 1 : (f.super * SUPER.parts) / cost);
+		const { costs } = SUPER;
+		const all: readonly (readonly [rest: number, total: number, doing: boolean, fill: number, pays?: boolean])[] = [
+			[f.tearRest, TEAR.rest, kind === "tear", 1, parts >= costs.tear],
+			[f.clapRest, CLAP.rest, kind === "clap", 1, parts >= costs.clap],
+			[f.burstRest, BURST.rest, kind === "burst", filled(costs.burst)],
+			[f.superRest, SUPER_HURL.rest, kind === "superHurl", filled(costs.hurl)],
 		];
-		for (const [k, [rest, total, doing, fill]] of all.entries()) {
+		for (const [k, [rest, total, doing, fill, there = false]] of all.entries()) {
 			const p = s.power[k];
 			if (!p) continue;
 			const ticks = doing ? 0 : Math.max(0, rest - sim.tick);
@@ -337,9 +355,14 @@ export class Hud {
 			if (state !== p.state) {
 				p.el.classList.remove("doing", "resting", "locked", "ready");
 				p.el.classList.add(state);
-				// Back from its rest: a flash, so it's seen without looking for it.
-				if (state === "ready" && p.state === "resting") this.pop(p.el);
+				// There to use again: a flash, so it's seen without looking for it.
+				if (state === "ready" && (p.state === "resting" || p.state === "locked")) this.pop(p.el);
 				p.state = state;
+			}
+			const pays = there && state === "resting";
+			if (pays !== p.pays) {
+				p.el.classList.toggle("pays", pays);
+				p.pays = pays;
 			}
 			if (left !== p.left) {
 				p.el.style.setProperty("--left", String(left));
@@ -366,7 +389,12 @@ export class Hud {
 	private superPrompt(sim: Sim, playing: boolean, dt: number): void {
 		if (this.keysAt !== keysVersion) {
 			this.keysAt = keysVersion;
-			const keys = [oneKeyFor("Tear"), oneKeyFor("Clap"), `${oneKeyFor("Grab")} › ${oneKeyFor("Jump")}`];
+			const keys = [
+				oneKeyFor("Tear"),
+				oneKeyFor("Clap"),
+				`${oneKeyFor("Block")}+${oneKeyFor("Grab")}`,
+				`${oneKeyFor("Grab")} › ${oneKeyFor("Jump")}`,
+			];
 			for (const [k, p] of (this.sides[0].power ?? []).entries()) p.key.innerHTML = keys[k] ?? "";
 		}
 		const me = sim.fighters[0];
@@ -390,20 +418,37 @@ export class Hud {
 		if (text) this.pop(this.prompt);
 	}
 
-	/** Caught, and there's still time to break out of it: the key for it, over the player's head. */
+	/**
+	 * Caught, and there's still time to break out of it: the key for it, over the player's head. In a combo, with
+	 * enough of the meter to break out of that, the same: but only till they've done it, or it would be there for a
+	 * quarter of every fight.
+	 */
 	private breakPrompt(sim: Sim, playing: boolean): void {
 		const [me, them] = sim.fighters;
-		const caught = playing && canBreak(me, them);
-		if (caught) {
+		const text = !playing
+			? ""
+			: canBreak(me, them)
+				? `<kbd>${keyFor("Grab")}</kbd> break free`
+				: this.outOfCombo(sim, me)
+					? `<kbd>${keyFor("Block")}</kbd>+<kbd>${keyFor("Grab")}</kbd> break out`
+					: "";
+		if (text) {
 			const at = this.app.view.toScreen({ ...me.pos, y: me.pos.y + fighterHeight(me.def) + 0.35 });
 			this.breaker.style.left = `${at.x * 100}%`;
 			this.breaker.style.top = `${at.y * 100}%`;
 		}
-		if (this.breaker.hidden !== caught) return;
-		this.breaker.hidden = !caught;
-		if (!caught) return;
-		this.breaker.innerHTML = `<kbd>${keyFor("Grab")}</kbd> break free`;
+		if (text === this.breakText) return;
+		this.breakText = text;
+		this.breaker.hidden = text === "";
+		if (!text) return;
+		this.breaker.innerHTML = text;
 		this.pop(this.breaker);
+	}
+
+	/** Is this the moment to tell the player about breaking out of a combo? (From its second blow: one is no combo.) */
+	private outOfCombo(sim: Sim, me: Readonly<FighterState>): boolean {
+		if (me.comboHits < 2 || this.knowsBurst()) return false;
+		return canBurst(me, { tick: sim.tick, freeSuper: sim.rules.freeSuper === true });
 	}
 
 	/** Restart an element's pop-in animation (or another of its own). */
@@ -498,11 +543,12 @@ export class Hud {
 				s.ghostHold = 0;
 			}
 			this.fill(s, "ghost", s.ghost, s.ghostHp);
-			// The super meter: full, it lights up (in training it always is).
-			const meter = sim.rules.freeSuper ? 1 : f.super;
-			this.fill(s, "meter", s.meterFill, meter);
-			s.meter.classList.toggle("full", meter >= 1);
-			this.powers(s, sim, i, meter, label === "You");
+			// The super meter: each whole part of it is lit, and all of it when it's full (in training it always is).
+			const parts = superParts(f, sim.rules.freeSuper === true);
+			this.fill(s, "meter", s.meterFill, sim.rules.freeSuper ? 1 : f.super);
+			this.fill(s, "parts", s.meterParts, parts / SUPER.parts);
+			s.meter.classList.toggle("full", parts >= SUPER.parts);
+			this.powers(s, sim, i, label === "You");
 			if (i === 0) {
 				this.superPrompt(sim, label === "You" && !over, dt);
 				this.breakPrompt(sim, label === "You" && !over);
@@ -532,6 +578,8 @@ interface PowerIcon {
 	fill: number;
 	seconds: string;
 	state: string;
+	/** Resting, but there to be had again for a part of the meter. */
+	pays: boolean;
 }
 
 /**
@@ -551,6 +599,12 @@ const POWERS: readonly { id: string; name: string; icon: string }[] = [
 		id: "clap",
 		name: "Clap",
 		icon: `<path d="M3 7l6.5 5L3 17M21 7l-6.5 5L21 17"/><path d="M12 2v4.5M12 17.5V22M7.5 3l1.2 2.6M16.5 3l-1.2 2.6M7.5 21l1.2-2.6M16.5 21l-1.2-2.6"/>`,
+	},
+	{
+		// Arms flung wide, and what was round them flung back.
+		id: "burst",
+		name: "Break",
+		icon: `<circle cx="12" cy="7" r="2.3"/><path d="M12 10.5V16M12 11.5L7 8.5M12 11.5l5-3M12 16l-3 5M12 16l3 5"/><path d="M4.5 17a10 10 0 0 1-1.7-9.5M19.5 17a10 10 0 0 0 1.7-9.5M1 4l3 1.4M23 4l-3 1.4"/>`,
 	},
 	{
 		// A body let go, and the streaks behind it.
@@ -670,12 +724,15 @@ export function moveListHtml(def: Readonly<FighterDef> | undefined): string {
 		<p>${G} grabs. A grab beats a block, and a slower strike close up; a ${P} beats a grab. While holding them, push ${MV} toward where you
 		want a throw to land. Caught? Tap ${G} straight away to break free, before the first blow lands. Anyone sent flying into a wall that holds
 		(the walls round the block always do) gets up dazed.</p>
-		<table>${row(`${G} ${P}`, "Grab › <b>Throw</b> (hip throw: over your back, they land behind you)")}${row(`${G} ${K}`, "Grab › <b>Takedown</b> (slam them down in front of you, more damage)")}${row(`${G} ${G}`, "Grab › <b>Hurl</b>: the throw let go far harder. Little damage in the open, but they go through walls, and every wall hurts: aim it at a building")}${row(`${G} ${T}`, `Grab › <b>${FINISHES.headbutt.name}</b>: a headbutt in the clinch. They're let go on their feet, dazed (a second one soon after only staggers them)`)}${row(`${G} ${oneKeyFor("Clap")}`, `Grab › <b>${FINISHES.knees.name}</b>: three knees to the body and a shove away, staggering, at kick range`)}${row(`${G} ${D}`, `Grab › <b>Wall Drive</b>: push ${MV} to aim, and run them into whatever is there: a building wall (through it), a car, the wall round the block. Nothing there, a tackle, and you land on top of them`)}${row(`${G} ${J}`, "Grab › <b>Super hurl</b>, when your SUPER bar is full (it fills as you deal damage and as you take it; in training it's always full). You swing them round and let go at the far wall: they go through every building, car and crate on the way, each one hurting, hit the wall hardest of all, and get up dazed")}${row(`air ${G}`, `<b>Plummet</b>: ${G} in the air, beside someone off the ground (jumping, striking in the air, or flying from a launcher): catch them and drive them down onto their back, harder the faster they hit. Caught a couple of metres or more over an upper floor, they go through it`)}${row(`→ ${G}`, "<b>Pounce</b> from 2–6 m away: leap at them and tackle them flat. Goes through a block; a strike or dodge stops it, and a miss leaves you sprawled")}${row(`${G} at their feet`, "<b>Leg smash</b> on a fallen opponent: smash them down behind you, then in front, then throw them away (once per knockdown)")}${row(`${G} by a crate`, `<b>Pick it up</b> (crates, bins, benches, fuel drums, and cars; Basalt can lift a van too), then ${P} or ${K} to throw it at them, ${G} to set it down. They can block it or dodge it. A fuel drum blows up where it lands`)}${row(`${G} by a bystander`, "<b>Pick them up</b> and throw them the same way: it leaves your opponent dazed where they stand")}</table>
+		<table>${row(`${G} ${P}`, "Grab › <b>Throw</b> (hip throw: over your back, they land behind you)")}${row(`${G} ${K}`, "Grab › <b>Takedown</b> (slam them down in front of you, more damage)")}${row(`${G} ${G}`, "Grab › <b>Hurl</b>: the throw let go far harder. Little damage in the open, but they go through walls, and every wall hurts: aim it at a building")}${row(`${G} ${T}`, `Grab › <b>${FINISHES.headbutt.name}</b>: a headbutt in the clinch. They're let go on their feet, dazed (a second one soon after only staggers them)`)}${row(`${G} ${oneKeyFor("Clap")}`, `Grab › <b>${FINISHES.knees.name}</b>: three knees to the body and a shove away, staggering, at kick range`)}${row(`${G} ${D}`, `Grab › <b>Wall Drive</b>: push ${MV} to aim, and run them into whatever is there: a building wall (through it), a car, the wall round the block. Nothing there, a tackle, and you land on top of them`)}${row(`${G} ${J}`, "Grab › <b>Super hurl</b>, for the whole of your SUPER bar. You swing them round and let go at the far wall: they go through every building, car and crate on the way, each one hurting, hit the wall hardest of all, and get up dazed")}${row(`air ${G}`, `<b>Plummet</b>: ${G} in the air, beside someone off the ground (jumping, striking in the air, or flying from a launcher): catch them and drive them down onto their back, harder the faster they hit. Caught a couple of metres or more over an upper floor, they go through it`)}${row(`→ ${G}`, "<b>Pounce</b> from 2–6 m away: leap at them and tackle them flat. Goes through a block; a strike or dodge stops it, and a miss leaves you sprawled")}${row(`${G} at their feet`, "<b>Leg smash</b> on a fallen opponent: smash them down behind you, then in front, then throw them away (once per knockdown)")}${row(`${G} by a crate`, `<b>Pick it up</b> (crates, bins, benches, fuel drums, and cars; Basalt can lift a van too), then ${P} or ${K} to throw it at them, ${G} to set it down. They can block it or dodge it. A fuel drum blows up where it lands`)}${row(`${G} by a bystander`, "<b>Pick them up</b> and throw them the same way: it leaves your opponent dazed where they stand")}</table>
+		<h2>The SUPER bar</h2>
+		<p>It fills as you deal damage and, a little faster, as you take it, and it's in three parts to spend as you like (in training it's always full).</p>
+		<table>${row(`${L}+${G}, being hit`, "One part: <b>Break out</b> of a combo. It throws the two of you apart, on the ground or in the air, and their combo pays no bonus. Not out of a hold, a throw or a daze, and it rests 4 s before the next")}${row(`${T} / ${C}, too soon`, "One part: a tear or a thunderclap <b>again at once</b>, while it's still resting: press for it all the same. A gold edge along its icon says you can")}${row(`${G} ${J}`, "All three: the <b>super hurl</b>")}</table>
 		<h2>Getting out of trouble</h2>
-		<p>Nothing here needs a full bar or a rest. It's all timing.</p>
+		<p>Nothing here needs any of the bar, or a rest. It's all timing.</p>
 		<table>${row(`${L}, just in time`, "<b>Parry</b>: press as a strike is about to land, and hold it there, and it's turned aside. Behind a guard, one try for each blow. They're left open for a moment, longer the heavier the blow: strike into it at once, because late in it they can guard again")}${row(`${L}, being hit`, "<b>Turn a string</b>: time it to meet the next blow and that one is parried instead. One try a combo")}${row(`${D}, no direction`, `<b>Duck</b>: under punches and high kicks. ${P} or ${K} comes straight up out of it. A kick to the body, a sweep, a knee, an overhead or a grab catches you down there`)}${row(`${D}, knocked flying`, `<b>Flip out of it</b> (${J} does too): press at any point and you turn over and come out upright in the air, with your air moves to spend. Too low for that, and you <b>roll</b> as you land: push away to go further, toward them to stay close`)}${row("any button, down", "<b>Spring up</b> off your back. A throw, or a blow that drives you into the ground, always puts you down first")}${row(`${P} / ${K}, together`, "<b>Clash</b>: two strikes about as heavy, thrown at once, meet and stop each other (as they will if you both dash in). Keep going: the next of your string follows straight on")}</table>
 		<h2>Power moves</h2>
-		<p>The tear, the thunderclap and the super hurl each rest before the next: the three icons under your health bar show how long is left.</p>
+		<p>The tear, the thunderclap, the break-out and the super hurl each rest before the next: the icons under your health bar show how long is left.</p>
 		<p>You can walk while holding a charged strike. Charged strikes can still be parried, grabbed, or hit out of the wind-up. A stomp leaves you open as you get up.</p>
 		<table>${row(`hold ${P} / ${K}`, "<b>Charge</b> any starter: up to double damage. Full power breaks a guard and knocks them down")}${row(T, "<b>Tear through</b>: a dash that goes straight through whatever is in the way, along the way you push (or the way you face). On the ground or in the air. A hole in a wall the size of you: the way out of a building, or into one. A car or a van is cut in two. Crates, bins and benches are sent flying, and so are the pieces of wall: any of it that hits your opponent hurts them, and so does the dash itself (a guard holds it). It rests 2½ s before the next")}${row(`${C} (hold to charge)`, `<b>Thunderclap</b>: arms wide, then the hands together, and a shockwave goes out the way you face, spreading as it goes. Hold it to charge it, up to a little under a second: a tap reaches 6 m and shoves, a full one reaches 15 m. It hurls your opponent (a guard holds, unless it was all but fully charged; a dodge, a jump over it or a standing wall between you saves them), throws crates, bins and benches as if you'd thrown them, shoves cars, sweeps rubble off the street, blows in the walls of buildings, and kills anyone in the street in its way. You stand still to gather it, and any hit stops it. It rests 6 s before the next`)}${row(`tap ${D} at them`, `<b>Dash in</b>: from out of a dodge's reach, let go of ${D} at once and you burst straight in at them, three times as fast as you run. ${P}, ${K} or ${G} pressed on the way comes out as you get there. ${oneKeyFor("Block")}, ${J} or another ${D} gets you out of it. Run onto a strike on the way and it hits harder; with a wall or a car between you it's only a dodge`)}${row(`hold ${D} + move`, `<b>Sprint</b>: ${D} dodges at once; keep it held with a direction pushed and you come out of the dodge at a sprint, more than half as fast again. The strike you land off the run (or the pounce, or a flying kick if you jump) hits harder the longer you ran: up to double damage after 2 s, and from 1½ s it knocks them off their feet`)}${row(`hold ${J}`, "<b>Charged jump</b>: crouch, let go to leap. Height grows with the hold: 2 m at ½ s, 4 m at 1 s, 8 m at 2 s")}${row(`air: hold ${J}`, `<b>Glide</b>: once you're falling, hold ${J} to sink slowly and be carried the way you push`)}${row("air: push at a wall", `<b>Wall-run</b>: jump at a building and keep pushing into its wall to run up it and over onto the roof. ${J} kicks off`)}${row(`air ${J}`, `<b>Springboard</b>: ${J} after an air strike lands: hop off them for one more (once a jump)`)}${row(`air ${D}`, "<b>Stomp</b>: hold to hang and gather, let go to plunge. Power: 65% from the height you started at (most from 8 m), 35% from the hold (most at 1 s)")}</table>`;
 }

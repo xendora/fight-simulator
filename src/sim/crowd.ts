@@ -804,6 +804,26 @@ export class Crowd {
 		}
 	}
 
+	/**
+	 * Someone breaking out of being hit (see BURST): anyone within `reach` metres is thrown off their feet, and gets up
+	 * and runs. Not killed by it, but for the shades after whoever it is: they go to dust.
+	 */
+	throwBack(point: Readonly<{ x: number; y: number; z: number }>, reach: number, by: 0 | 1): void {
+		for (const p of this.people) {
+			if (p.mood === "dead" || p.mood === "away" || p.mood === "peep" || p.mood === "fly" || p.mood === "held")
+				continue;
+			// (Their own shades stand by them.)
+			if (p.shade >= 0 && p.shade !== by) continue;
+			const dx = p.x - point.x;
+			const dz = p.z - point.z;
+			const d = Math.hypot(dx, dz);
+			if (d > reach || Math.abs(point.y - p.y) > 3) continue;
+			const nx = d > 1e-3 ? dx / d : 1;
+			const nz = d > 1e-3 ? dz / d : 0;
+			this.throwOff(p, nx * 5, 3, nz * 5, p.shade >= 0, by);
+		}
+	}
+
 	/** How near a fighter has to come to set someone running. */
 	private nerve(p: Person): number {
 		return p.nature === "nervous" ? CROWD.scareRange : CROWD.tooClose;

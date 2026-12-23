@@ -15,8 +15,8 @@ interface Lab {
 	frames: (n: number) => Promise<void>;
 	/** A match of the player's own, begun, with nobody doing anything in it but the player. */
 	fight: () => Promise<void>;
-	/** Press a key. */
-	key: (code: string) => Promise<void>;
+	/** Press a key, or several together. */
+	key: (...codes: string[]) => Promise<void>;
 	/** As if this had happened. */
 	say: (...events: SimEvent[]) => void;
 }
@@ -47,8 +47,9 @@ async function begin(page: Page, look: "gritty" | "comic"): Promise<void> {
 				const menu = document.getElementById("menu") as HTMLElement;
 				menu.hidden = true;
 			},
-			key: async (code) => {
-				for (const type of ["keydown", "keyup"]) window.dispatchEvent(new KeyboardEvent(type, { code }));
+			key: async (...codes) => {
+				for (const type of ["keydown", "keyup"])
+					for (const code of codes) window.dispatchEvent(new KeyboardEvent(type, { code }));
 				await lab.frames(2);
 			},
 			say: (...events) => {
@@ -274,6 +275,51 @@ test("a newcomer is shown the main keys till they've used each, told why a press
 		"clap from the ground",
 		"too heavy for Kestrel",
 	]);
+	// In a combo with a part of the meter to pay for it, how to break out of it is over their head; done once, it's
+	// never said again. (The opponent's strikes are asked for here, one landing on them after another.)
+	const out = await page.evaluate(async () => {
+		const { app, keeper } = window.__fight as Handle;
+		const { lab } = window as unknown as { lab: Lab };
+		const { ai } = app as unknown as { ai: { think: (self: { action: { kind: string } }) => unknown } };
+		const [me, them] = app.sim.fighters;
+		const prompt = document.querySelector(".hud-break") as HTMLElement;
+		const said: string[] = [];
+		const beaten = async (meter: number) => {
+			for (let i = 0; i < 200 && (me.action.kind !== "free" || them.action.kind !== "free"); i++) await lab.frames(1);
+			me.super = meter;
+			me.burstRest = 0;
+			me.hp = me.def.maxHp;
+			them.pos = { x: me.pos.x + Math.sin(me.facing) * 0.9, y: me.pos.y, z: me.pos.z + Math.cos(me.facing) * 0.9 };
+			let n = 0;
+			ai.think = () => ({ moveX: 0, moveZ: 0, buttons: n++ % 6 === 0 ? 1 : 0 });
+			for (let i = 0; i < 120 && me.comboHits < 2; i++) await lab.frames(1);
+			said.push(`${me.comboHits >= 2}, ${prompt.hidden ? "" : prompt.textContent}`);
+			ai.think = () => ({ moveX: 0, moveZ: 0, buttons: 0 });
+		};
+		await beaten(0.2);
+		await beaten(0.7);
+		await lab.key("KeyL", "KeyI");
+		said.push(`${me.action.kind}, ${Math.round(me.super * 3 * 10) / 10}`);
+		// (Its icon says so while they do it, and then that it's resting.)
+		const icon = document.querySelector(".hud-side.p1 .hud-power.burst");
+		await lab.frames(2);
+		said.push(icon?.className ?? "");
+		for (let i = 0; i < 60 && me.action.kind === "burst"; i++) await lab.frames(1);
+		await lab.frames(1);
+		said.push(icon?.className ?? "");
+		await beaten(0.7);
+		said.push(`${keeper.profile.tried.includes("Burst")}`);
+		return said;
+	});
+	expect(out).toEqual([
+		"true, ",
+		"true, L+I break out",
+		expect.stringMatching(/^burst, 1\.[12]$/),
+		expect.stringContaining("doing"),
+		expect.stringContaining("resting"),
+		"true, ",
+		"true",
+	]);
 	// With little left, their bar pulses; and holds still for those who'd have nothing flash.
 	const low = await page.evaluate(async () => {
 		const { app } = window.__fight as Handle;
@@ -357,12 +403,12 @@ test("a newcomer is shown the main keys till they've used each, told why a press
 		return null;
 	});
 	expect(marked).toEqual({ behind: true, out: false });
-	// The next fight has what's left of the keys, and one after the first few has none.
+	// The next fight has what's left of the keys (breaking out was Block and Grab), and one after the first few has none.
 	await run(async (lab) => {
 		await lab.fight();
 		await lab.frames(2);
 	});
-	expect(await keys()).toEqual(["K Kick", "I Grab", "L Block", "Space Jump", "Shift Dodge"]);
+	expect(await keys()).toEqual(["K Kick", "Space Jump", "Shift Dodge"]);
 	await run(async (lab) => {
 		for (let i = 0; i < 4; i++) await lab.fight();
 		await lab.frames(2);

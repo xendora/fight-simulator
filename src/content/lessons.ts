@@ -13,6 +13,7 @@ export type LessonCheck =
 	| "throw"
 	| "tear"
 	| "clap"
+	| "breakOut"
 	| "superHurl"
 	// The drills' own (see CAUSES): a blow blocked straight after striking, one landed straight after blocking, away
 	// straight after striking, or from a strike being wound up, one blocked on the way in on a dash, out of a grab,
@@ -43,9 +44,9 @@ export interface Lesson {
 /**
  * The guided first fight, in order: moving, the two strikes and a string, then
  * keeping the dummy's punches off (it throws one every two seconds: `jab`),
- * getting about, the grab and a throw, and the three big moves, the super hurl
- * last. A new player who finishes it has landed a parry, a throw and a super
- * hurl. (Movement is metres walked.)
+ * getting about, the grab and a throw, the big moves, and what the super meter
+ * is for, the super hurl last. A new player who finishes it has landed a parry,
+ * a throw and a super hurl. (Movement is metres walked.)
  */
 export const LESSONS: readonly Lesson[] = [
 	{
@@ -120,8 +121,15 @@ export const LESSONS: readonly Lesson[] = [
 		dummy: "stand",
 	},
 	{
+		title: "Break out",
+		say: "The dummy throws strings now. In the middle of being hit, press {Block} and {Grab} together: it throws the two of you apart, for one of the three parts of the SUPER bar under your health. Break out twice.",
+		check: "breakOut",
+		need: 2,
+		dummy: "string",
+	},
+	{
 		title: "Super hurl",
-		say: "When the SUPER bar under your health is full, grab them with {Grab} and press {Jump}: you swing them round and throw them through everything, to the far wall. It's full now.",
+		say: "All three parts of the SUPER bar are a super hurl: grab them with {Grab} and press {Jump}. You swing them round and throw them through everything, to the far wall. It's full now.",
 		check: "superHurl",
 		need: 1,
 		dummy: "stand",

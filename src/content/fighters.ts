@@ -124,7 +124,7 @@ export function heroes(): Roster {
 			jumpCharge: 2,
 			gravity: 32,
 			turnRate: 14,
-			maxHp: 1000,
+			maxHp: 1020,
 			power: 1,
 			weight: 1,
 		},

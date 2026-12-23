@@ -99,6 +99,8 @@ export class LessonRun {
 				return e.type === "hit" && e.attacker === me && e.move === "tear";
 			case "clap":
 				return e.type === "hit" && e.attacker === me && e.move === "clap";
+			case "breakOut":
+				return e.type === "burst" && e.who === me;
 			case "superHurl":
 				return e.type === "superHurl" && e.who === me;
 			case "stopAndBlock":

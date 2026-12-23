@@ -444,7 +444,7 @@ describe("nothing is drawn over a blow that lands", () => {
 		for (let t = 0; t < 160; t++) {
 			sim.step([makeInput(0, 0, t < CLAP.startup + CLAP.max ? Button.Clap : 0), NEUTRAL]);
 			const events = sim.drainEvents();
-			waves.handle(events);
+			waves.handle(events, sim.fighters);
 			waves.update(TICK);
 			if (events.some((e) => e.type === "hit" && e.move === "clap")) hit = t;
 			seen.push(strength());

@@ -12,13 +12,23 @@ import {
 	LEG_SMASH,
 	PLUMMET,
 	PLUMMET_LAND,
+	SUPER,
 	SUPER_HURL,
 	smashPath,
 	throwArc,
 } from "../content/grabs";
 import { POUNCE } from "../content/power";
 import { type CombatContext, hurt, isInFront, isInvulnerable } from "./combat";
-import { type FighterState, fall, forwardOf, freeAction, JUMP_BUFFER_TICKS, setAction } from "./fighter";
+import {
+	type FighterState,
+	fall,
+	forwardOf,
+	freeAction,
+	JUMP_BUFFER_TICKS,
+	setAction,
+	spendSuper,
+	superParts,
+} from "./fighter";
 import type { InputFrame } from "./input";
 import { refuse } from "./refused";
 import { DT } from "./time";
@@ -695,13 +705,13 @@ function toss(g: FighterState, v: FighterState, ctx: CombatContext): void {
 
 /** Is the super hurl theirs to use? (The meter's full, or it's free.) */
 export function superReady(f: Readonly<FighterState>, ctx: Readonly<CombatContext>): boolean {
-	return (ctx.freeSuper === true || f.super >= 1) && ctx.tick >= f.superRest;
+	return superParts(f, ctx.freeSuper) >= SUPER.costs.hurl && ctx.tick >= f.superRest;
 }
 
 /** Asked for just now, and it isn't: what it wants. (A moment early, the press is kept and it comes: nothing's said.) */
 function noSuper(f: Readonly<FighterState>, ctx: CombatContext): void {
 	const left = f.superRest - ctx.tick;
-	if (ctx.freeSuper !== true && f.super < 1) refuse(f, "hurl", "meter", ctx);
+	if (superParts(f, ctx.freeSuper) < SUPER.costs.hurl) refuse(f, "hurl", "meter", ctx);
 	else if (left >= f.jumpBuffer) refuse(f, "hurl", "resting", ctx, left);
 }
 
@@ -791,7 +801,7 @@ function letFly(g: FighterState, v: FighterState, ctx: CombatContext): void {
 	const dz = g.action.dirZ ?? Math.cos(g.facing);
 	const sv = bodyScale(v.def);
 	// Paid for now, as they go (if they'd broken free of the swing, the meter would still be there).
-	if (!ctx.freeSuper) g.super = 0;
+	if (!ctx.freeSuper) spendSuper(g, "hurl");
 	g.superRest = ctx.tick + SUPER_HURL.rest;
 	setAction(v, "launched");
 	v.action.rocket = true;
