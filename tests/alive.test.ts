@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { CAPE_COLS, CAPE_ROWS, Cape, capeInputs, newCapeInputs } from "../src/anim/cape";
+import { CAPE_COLS, CAPE_ROWS } from "../src/anim/cape";
+import { capeOf } from "../src/anim/capeSheet";
 import { Clearance } from "../src/anim/clearance";
 import { NECK } from "../src/anim/gaze";
 import { SKIN } from "../src/anim/pair";
@@ -13,6 +14,7 @@ import { Sim } from "../src/sim/sim";
 import { DT } from "../src/sim/time";
 import type { Vec3 } from "../src/sim/vec";
 import { DrawnPair } from "./support/drawn";
+import { soles } from "./support/feet";
 import { WHOLE_ROUNDS } from "./support/limits";
 
 /**
@@ -90,23 +92,23 @@ describe("standing", () => {
 			(typeof parts)[number],
 			Vec3[]
 		>[];
-		const spec = two[0].look.cape;
-		const cape = spec && new Cape({ length: spec.length, width: 0.9, flare: spec.flare });
-		const from = newCapeInputs();
+		const cape = capeOf(two[0].look);
 		const hem: Vec3[] = [];
+		const feet: Vec3[][] = [[], [], [], []];
 		for (let t = 0; t < 10 / DT; t++) {
 			tick();
 			const f = sim.fighters[0];
 			const at = { ...f.pos, y: f.pos.y - SKIN, yaw: f.facing, scale: bodyScale(f.def) };
-			cape?.step(DT, capeInputs(drawn.joints[0], at, f.def.look.bulk, from), at.scale, (p, r, out, toward) =>
-				clear.pushOut(p, r, out, toward),
-			);
+			cape?.update(DT, drawn.joints[0], at, clear);
 			// (Once they've settled.)
 			if (t < 2 / DT || t % 3 !== 0) continue;
-			for (const i of [0, 1] as const) for (const k of parts) seen[i]?.[k].push({ ...drawn.bodies[i][k] });
+			for (const i of [0, 1] as const) {
+				for (const k of parts) seen[i]?.[k].push({ ...drawn.bodies[i][k] });
+				for (const [s, at] of soles(drawn, sim, i).entries()) feet[i * 2 + s]?.push(at);
+			}
 			if (!cape) continue;
 			const n = ((CAPE_ROWS - 1) * CAPE_COLS + (CAPE_COLS - 1) / 2) * 3;
-			const [x, y, z] = cape.points.slice(n, n + 3) as unknown as [number, number, number];
+			const [x, y, z] = cape.cloth.points.slice(n, n + 3) as unknown as [number, number, number];
 			hem.push({ x, y, z });
 		}
 		const three = 3 / DT / 3;
@@ -116,11 +118,13 @@ describe("standing", () => {
 				// (Not so much that it's in the way of seeing what they do.)
 				expect(spread(body[k]), k).toBeLessThan(0.17);
 			}
-			for (const k of ["ankleL", "ankleR"] as const) expect(spread(body[k]), k).toBeLessThan(0.005);
+			// (The heel of the foot behind lifts and sinks as their weight goes from one to the other.)
+			for (const k of ["ankleL", "ankleR"] as const) expect(spread(body[k]), k).toBeLessThan(0.015);
 			expect(Math.abs(inStep(body.head, body.fistL))).toBeLessThan(0.6);
 			expect(Math.abs(inStep(body.head, body.fistR))).toBeLessThan(0.6);
 			expect(Math.abs(inStep(body.fistL, body.fistR))).toBeLessThan(0.6);
 		}
+		for (const at of feet) expect(spread(at), "the ball of a foot").toBeLessThan(0.002);
 		const [one, other] = seen as [(typeof seen)[0], (typeof seen)[0]];
 		expect(Math.abs(inStep(one.head, other.head))).toBeLessThan(0.6);
 		if (cape) expect(spread(hem.slice(0, three))).toBeGreaterThan(0.04);

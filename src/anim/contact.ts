@@ -4,7 +4,7 @@ import { bodyContact, isInFront, isInvulnerable } from "../sim/combat";
 import type { FighterState } from "../sim/fighter";
 import { DT } from "../sim/time";
 import type { V } from "./ik";
-import { type Limb, strikingLimb } from "./moveAnims";
+import { type Limb, SOLE_AT, SOLES, strikingLimb } from "./moveAnims";
 import type { Pose } from "./pose";
 import { blowWay, wayOf, zoneOf } from "./reactions";
 import { type Joints, newJoints, solveSkeleton } from "./skeleton";
@@ -282,8 +282,8 @@ export class Contact {
 function between(by: Readonly<FighterState>, on: Drawn, id: MoveId, b: Bone): number {
 	const part = partOf(strikingLimb(id));
 	const theirs = b.round * (b === HEAD ? 1 : on.state.def.look.bulk) * on.scale;
-	const own = STRIKER[part] * (part === "head" ? 1 : by.def.look.bulk) * bodyScale(by.def);
-	return theirs + own - GIVE;
+	const own = SOLES.has(id) ? SOLE_AT : STRIKER[part] * (part === "head" ? 1 : by.def.look.bulk);
+	return theirs + own * bodyScale(by.def) - GIVE;
 }
 
 const smooth = (t: number) => {

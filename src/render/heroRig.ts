@@ -450,7 +450,7 @@ export class HeroRig {
 		fist.getWorldPosition(at);
 		dir.set(0, 1, 0).applyQuaternion(fist.getWorldQuaternion(this.qWorld)).normalize();
 		const off = this.chestForward(this.v).multiplyScalar(0.8);
-		const out = this.w.set(-0.45, 0, 0).applyQuaternion(this.qWorld);
+		const out = this.w.set(-0.45, 0, 0).applyQuaternion(this.part("chest").getWorldQuaternion(this.qWorld));
 		off.add(out).setY(off.y + 0.75);
 		off.addScaledVector(dir, -off.dot(dir));
 		if (off.lengthSq() < 1e-6) return;
@@ -476,7 +476,7 @@ export class HeroRig {
 	private readonly wear = uniform(0);
 
 	// Scratch objects so apply() allocates nothing.
-	private readonly qBody = new THREE.Quaternion();
+	private readonly qLimb = new THREE.Quaternion();
 	private readonly qPelvis = new THREE.Quaternion();
 	private readonly qSpine = new THREE.Quaternion();
 	private readonly qChest = new THREE.Quaternion();
@@ -492,10 +492,6 @@ export class HeroRig {
 	};
 	private readonly v = new THREE.Vector3();
 	private readonly w = new THREE.Vector3();
-	private readonly ax = new THREE.Vector3();
-	private readonly ay = new THREE.Vector3();
-	private readonly az = new THREE.Vector3();
-	private readonly basis = new THREE.Matrix4();
 
 	constructor(hero: HeroLook) {
 		this.bulk = hero.bulk;
@@ -921,7 +917,6 @@ export class HeroRig {
 		const qSpine = q(j.qSpine, this.qSpine);
 		const qChest = q(j.qChest, this.qChest);
 		const qHead = q(j.qHead, this.qHead);
-		const qBody = q(j.qBody, this.qBody);
 		const at = (p: V) => this.v.set(p.x, p.y, p.z);
 		this.set("pelvis", at(j.pelvis), qPelvis);
 		this.set("abs", at(j.abs), qSpine);
@@ -940,22 +935,18 @@ export class HeroRig {
 			const elbow = s === "L" ? j.elbowL : j.elbowR;
 			const fist = s === "L" ? j.fistL : j.fistR;
 			this.set(`shoulder${s}`, at(shoulder), qChest);
-			this.bone(`upperArm${s}`, shoulder, elbow, qChest);
-			this.bone(`forearm${s}`, elbow, fist, qChest, 0.05);
-			// The fist turned with the forearm (the glove's knuckles lead, its thumb on the inside).
-			const hand = this.part(`fist${s}`);
-			hand.position.set(fist.x, fist.y, fist.z);
-			this.frame(hand.quaternion, this.ay.set(fist.x - elbow.x, fist.y - elbow.y, fist.z - elbow.z), qChest);
+			this.bone(`upperArm${s}`, shoulder, elbow, s === "L" ? j.qArmL : j.qArmR);
+			this.bone(`forearm${s}`, elbow, fist, s === "L" ? j.qForeL : j.qForeR, 0.05);
+			// (The glove's knuckles lead, along the forearm.)
+			this.set(`fist${s}`, at(fist), q(s === "L" ? j.qFistL : j.qFistR, this.qLimb));
 			const hip = s === "L" ? j.hipL : j.hipR;
 			const knee = s === "L" ? j.kneeL : j.kneeR;
 			const ankle = s === "L" ? j.ankleL : j.ankleR;
 			this.bends[`elbow${s}`].set(elbow.x, elbow.y, elbow.z);
 			this.bends[`knee${s}`].set(knee.x, knee.y, knee.z);
-			this.bone(`thigh${s}`, hip, knee, qBody);
-			this.bone(`shin${s}`, knee, ankle, qBody);
-			const foot = this.part(`foot${s}`);
-			foot.position.set(ankle.x, ankle.y, ankle.z);
-			foot.quaternion.copy(qBody);
+			this.bone(`thigh${s}`, hip, knee, s === "L" ? j.qThighL : j.qThighR);
+			this.bone(`shin${s}`, knee, ankle, s === "L" ? j.qShinL : j.qShinR);
+			this.set(`foot${s}`, at(ankle), q(s === "L" ? j.qFootL : j.qFootR, this.qLimb));
 		}
 	}
 
@@ -965,36 +956,16 @@ export class HeroRig {
 		m.quaternion.copy(q);
 	}
 
-	/**
-	 * Stretch a limb part between two joints, trimmed at the far end by
-	 * `trim`: its y along the limb, its x as near the body's own x (`ref`)
-	 * as that allows, so it doesn't spin about itself as the limb swings.
-	 */
-	private bone(name: string, a: V, b: V, ref: THREE.Quaternion, trim = 0): void {
+	/** Stretch a limb part between two joints, trimmed at the far end by `trim`, turned as the skeleton has it (see limbs.ts). */
+	private bone(name: string, a: V, b: V, turn: Readonly<Q>, trim = 0): void {
 		const m = this.part(name);
-		const dir = this.ay.set(b.x - a.x, b.y - a.y, b.z - a.z);
-		const len = dir.length();
-		const reach = Math.max(0, len - trim) * 0.5;
-		const k = len > 0 ? reach / len : 0;
-		m.position.set(a.x + dir.x * k, a.y + dir.y * k, a.z + dir.z * k);
-		this.frame(m.quaternion, dir, ref);
-	}
-
-	/** A turn whose y is along `along` (any length) and whose x is the nearest to `ref`'s x square to it. */
-	private frame(out: THREE.Quaternion, along: THREE.Vector3, ref: THREE.Quaternion): void {
-		const y = along.lengthSq() > 1e-12 ? along.normalize() : along.set(0, 1, 0);
-		const x = this.ax.set(1, 0, 0).applyQuaternion(ref);
-		x.addScaledVector(y, -x.dot(y));
-		if (x.lengthSq() < 1e-6) {
-			// (Along the body's own x: use its forward instead.)
-			x.set(0, 0, 1)
-				.applyQuaternion(ref)
-				.addScaledVector(y, -this.az.set(0, 0, 1).applyQuaternion(ref).dot(y));
-		}
-		x.normalize();
-		const z = this.az.crossVectors(x, y);
-		this.basis.makeBasis(x, y, z);
-		out.setFromRotationMatrix(this.basis);
+		const x = b.x - a.x;
+		const y = b.y - a.y;
+		const z = b.z - a.z;
+		const len = Math.hypot(x, y, z);
+		const k = len > 0 ? (Math.max(0, len - trim) * 0.5) / len : 0;
+		m.position.set(a.x + x * k, a.y + y * k, a.z + z * k);
+		m.quaternion.set(turn[0], turn[1], turn[2], turn[3]);
 	}
 
 	/** Flash the whole body (hits) or tint it (parries); 0 turns it off. */

@@ -27,8 +27,11 @@ export interface HeroLook {
 	emblem: Emblem;
 	/** Width of the body relative to a standard build (1 = standard). */
 	bulk: number;
-	/** A cape, if they wear one: its colour and lining, how far it hangs (metres) and how wide it flares. */
-	cape?: { color: number; lining: number; length: number; flare: number };
+	/**
+	 * A cape, if they wear one: its colour and lining, how far it hangs (metres), how wide it is at the top (1: from
+	 * shoulder to shoulder) and how many times that at the hem, and how many folds it hangs in.
+	 */
+	cape?: { color: number; lining: number; length: number; width: number; flare: number; folds: number };
 	/**
 	 * A hood over the cowl, in the cloth and colour of their cape (a scarf, for whoever wears one): fuller than the
 	 * head and down round the neck, the masked face set back in it. It's the head's own shape, inside what clearance
@@ -122,7 +125,7 @@ export function heroes(): Roster {
 				emblem: "chevron",
 				bulk: 0.92,
 				// Long and light: it streams out behind a hero who's always moving.
-				cape: { color: 0xf2b632, lining: 0x9a6a12, length: 1.02, flare: 1.7 },
+				cape: { color: 0xf2b632, lining: 0x9a6a12, length: 1.02, width: 0.96, flare: 1.75, folds: 6 },
 				// Weathered teal, near-black slate, tarnished brass; an ochre cape lined in brown.
 				gritty: {
 					primary: 0x2b6763,
@@ -160,7 +163,7 @@ export function heroes(): Roster {
 				emblem: "diamond",
 				bulk: 1.15,
 				// Short and heavy: a mantle to the small of the back.
-				cape: { color: 0x2b2e35, lining: 0x8f2a25, length: 0.66, flare: 1.25 },
+				cape: { color: 0x2b2e35, lining: 0x8f2a25, length: 0.66, width: 1.06, flare: 1.2, folds: 5 },
 				// Oxblood, gunmetal, old bone; a charcoal mantle lined in dark red.
 				gritty: {
 					primary: 0x7a2924,
@@ -202,7 +205,7 @@ export function heroes(): Roster {
 				bulk: 0.86,
 				hood: true,
 				// Long and narrow: a scarf down to the backs of the knees.
-				cape: { color: 0xd8d0bd, lining: 0x1d5b63, length: 1.15, flare: 0.55 },
+				cape: { color: 0xd8d0bd, lining: 0x1d5b63, length: 1.15, width: 0.84, flare: 0.66, folds: 2 },
 				eyes: 0x6ff3ff,
 				// Petrol teal, a bluer and darker one than Kestrel's; slate, verdigris, a bone scarf lined in teal.
 				gritty: {

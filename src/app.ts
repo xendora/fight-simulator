@@ -6,7 +6,7 @@ import { type Opponent as Named, opponentDef, ROSTER } from "./content/ladder";
 import { type LightChoice, MATCH_LIGHTS } from "./content/lights";
 import type { ComboPath } from "./content/moves";
 import { MOVIE, SCENES, type Scene, type Shot, type Show } from "./content/scenes";
-import { castFor } from "./content/stage";
+import { castFor, movieRules } from "./content/stage";
 import { type Suit, wearing } from "./content/suits";
 import { SURVIVAL, type Wave, waveOf } from "./content/survival";
 import { type Twist, twistById } from "./content/twists";
@@ -796,24 +796,16 @@ export class App {
 			const timeLimit = this.match ? INTRO_TICKS + this.roundSeconds * 60 : 0;
 			// (In training the super hurl is always there to practise. A cinematic round is made to last.)
 			const twisted = this.mode === "match" ? this.twist : null;
-			// (A movie's fight goes to its script: nobody is knocked out before the finish, and the super hurl
-			// is there whenever the script wants it.)
 			const rules = {
 				timeLimit,
 				freeSuper:
-					this.mode === "training" ||
-					this.mode === "trial" ||
-					this.mode === "lesson" ||
-					movie !== null ||
-					Boolean(twisted?.freeSuper),
-				damageScale: movie
-					? movie.scene.damage
-					: cinematic
-						? CINEMATIC.damage
-						: MATCH.damage * (twisted?.damageScale ?? 1),
-				noKoBefore: movie ? Number.MAX_SAFE_INTEGER : cinematic ? INTRO_TICKS + CINEMATIC.minSeconds * 60 : 0,
-				// (Nothing in a trial, a lesson or a script is about keeping clear of a fire.)
-				harmlessFire: this.mode === "trial" || this.mode === "lesson" || movie !== null,
+					this.mode === "training" || this.mode === "trial" || this.mode === "lesson" || Boolean(twisted?.freeSuper),
+				damageScale: cinematic ? CINEMATIC.damage : MATCH.damage * (twisted?.damageScale ?? 1),
+				noKoBefore: cinematic ? INTRO_TICKS + CINEMATIC.minSeconds * 60 : 0,
+				// (Nothing in a trial or a lesson is about keeping clear of a fire.)
+				harmlessFire: this.mode === "trial" || this.mode === "lesson",
+				// (A movie's fight goes to its script.)
+				...(movie ? movieRules(movie.scene) : {}),
 				// Survival's shades, coming for the player, and hurting.
 				...(this.survival && this.kind === "survival"
 					? {

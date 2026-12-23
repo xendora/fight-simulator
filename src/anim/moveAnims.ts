@@ -2,6 +2,7 @@ import { FLOW } from "../content/flow";
 import { CLINCH, FINISHES, GRAB, type GrabFinish, grabFrames, HIP_THROW, PLUMMET } from "../content/grabs";
 import { LIGHT_STOP, MOVES, type MoveDef, type MoveId, type StrikePart, totalFrames } from "../content/moves";
 import type { V } from "./ik";
+import { FOOT } from "./limbs";
 import { POSES, type PoseName } from "./poses";
 import { type Joints, newJoints, solveSkeleton } from "./skeleton";
 
@@ -345,6 +346,18 @@ export const GRAB_ANIMS: Readonly<{
 export const ALONG_DIVE: Readonly<Partial<Record<MoveId, { lead: keyof Joints; pitch: number }>>> = {
 	stoop: { lead: "shoulderL", pitch: 72 },
 };
+
+/** Kicks that land with the sole of the foot, driven out along the leg (the rest land with the heel, the instep or the shin). */
+export const SOLES: ReadonlySet<MoveId> = new Set<MoveId>([
+	"frontKick",
+	"sideKick",
+	"flyingKick",
+	"ricochet",
+	"longShadow",
+	"pestle",
+]);
+/** How far the sole is past the ankle (standard body, m). */
+export const SOLE_AT = FOOT.down + FOOT.round;
 
 /** The two keys around a frame and how far between them it is. */
 export function sampleKeys(keys: readonly Key[], frame: number): { a: PoseName; b: PoseName; t: number } {

@@ -1,9 +1,11 @@
 import * as THREE from "three/webgpu";
 import { Animator } from "../anim/animator";
-import { Cape, capeInputs, newCapeInputs } from "../anim/cape";
+import type { CapePlace } from "../anim/cape";
+import { capeOf, type WornCape } from "../anim/capeSheet";
 import type { Clearance } from "../anim/clearance";
 import type { Drawn } from "../anim/contact";
 import { Ease } from "../anim/ease";
+import type { Step } from "../anim/gait";
 import { strikingLimb } from "../anim/moveAnims";
 import { SKIN } from "../anim/pair";
 import type { Pose } from "../anim/pose";
@@ -50,10 +52,9 @@ export class FighterView {
 	private readonly joints = newJoints();
 	private readonly shift = { x: 0, y: 0, z: 0 };
 	private shakeFrame = 0;
-	/** Their cape, if they wear one: the cloth, its drawing, and what it hangs from this frame. */
-	private readonly cape: Cape | null = null;
+	/** Their cape, if they wear one, and its drawing. */
+	private readonly cape: WornCape | null = null;
 	private readonly capeView: CapeView | null = null;
-	private readonly capeIn = newCapeInputs();
 	private frameDt = 0;
 	/** Knocked out: the body gone limp (it takes over from the animation). */
 	private ragdoll: Ragdoll | null = null;
@@ -84,17 +85,17 @@ export class FighterView {
 		this.glowL = new ChargeGlow(state.def.look.accent);
 		this.rig.root.add(this.glow.group, this.glowL.group);
 		const cape = state.def.look.cape;
-		if (cape) {
-			this.cape = new Cape({ length: cape.length, width: 0.9, flare: cape.flare });
+		this.cape = capeOf(state.def.look);
+		if (cape && this.cape) {
 			// (The gritty look has its own colours for it.)
 			const tone = look().shading === "pbr" ? (state.def.look.gritty?.cape ?? null) : null;
 			this.capeView = new CapeView(
-				this.cape,
+				this.cape.sheet,
 				tone?.color ?? cape.color,
 				tone?.lining ?? cape.lining,
 				tone !== null,
 				{
-					width: (0.9 * 0.38 * (1 + cape.flare)) / 2,
+					width: this.cape.cloth.wideAt(0.5),
 					length: cape.length,
 				},
 				{ emblem: state.def.look.emblem, wear: this.rig.wearNode },
@@ -105,6 +106,11 @@ export class FighterView {
 
 	get root() {
 		return this.rig.root;
+	}
+
+	/** The feet of theirs that came down as they were last drawn. */
+	steps(state: Readonly<FighterState>, out: Step[]): void {
+		if (!this.ragdoll) this.animator.gait.steps(state.index, state.pos.y, out);
 	}
 
 	/** Show (or put away) the parts only seen now and then, the stun stars and the charge glow: for warming up. */
@@ -307,13 +313,13 @@ export class FighterView {
 		limpFrame(ragdoll, this.frameDt, this.tow, clearance, this.bulk, place, this.joints, this.shift);
 		root.position.set(place.x, place.y, place.z);
 		this.rig.applyJoints(this.joints);
-		if (this.cape && this.capeView) {
-			capeInputs(this.joints, place, this.bulk, this.capeIn);
-			this.cape.step(this.frameDt, this.capeIn, place.scale, (p, r, out, toward) =>
-				clearance.pushOut(p, r, out, toward),
-			);
-			this.capeView.update();
-		}
+		this.drawCape(clearance, place);
+	}
+
+	/** The cape follows the body as finally drawn, and is kept out of everything solid too. */
+	private drawCape(clearance: Clearance, at: Readonly<CapePlace>): void {
+		this.cape?.update(this.frameDt, this.joints, at, clearance);
+		this.capeView?.update();
 	}
 
 	/**
@@ -341,15 +347,10 @@ export class FighterView {
 		root.position.y += this.shift.y;
 		root.position.z += this.shift.z;
 		this.rig.applyJoints(this.joints);
-		// The cape follows the body as finally drawn, and is kept out of everything solid too.
-		if (this.cape && this.capeView) {
-			at.x = root.position.x;
-			at.y = root.position.y;
-			at.z = root.position.z;
-			capeInputs(this.joints, at, this.bulk, this.capeIn);
-			this.cape.step(this.frameDt, this.capeIn, at.scale, (p, r, out, toward) => clearance.pushOut(p, r, out, toward));
-			this.capeView.update();
-		}
+		at.x = root.position.x;
+		at.y = root.position.y;
+		at.z = root.position.z;
+		this.drawCape(clearance, at);
 	}
 
 	/** World point of the right fist: the one that has a bystander by the neck. */

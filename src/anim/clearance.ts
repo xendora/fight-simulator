@@ -1,7 +1,8 @@
 import type { ArenaDef } from "../content/arena";
 import type { V } from "./ik";
+import { FOOT, type FootRoom } from "./limbs";
 import type { Pose } from "./pose";
-import { type Joints, type Limb, rotateBy, solveSkeleton } from "./skeleton";
+import { type Joints, type Limb, type Q, rotateBy, solveSkeleton } from "./skeleton";
 
 /**
  * Keeps a drawn body out of the arena's solid geometry: the floor, walls,
@@ -143,6 +144,8 @@ const ESCAPE_WAYS: readonly (readonly [number, number, number])[] = [
 	[0, 0.6, 0],
 ];
 
+/** (Not moved at all.) */
+const NOWHERE: Readonly<V> = { x: 0, y: 0, z: 0 };
 /** A solid whose underside is this close to the floor (or below it) stands on the floor. */
 const GROUNDED = 0.05;
 
@@ -198,7 +201,7 @@ export class Clearance {
 	fit(pose: Readonly<Pose>, bulk: number, at: Readonly<Placement>, joints: Joints, shift: V): number {
 		this.setOpen(at);
 		this.refreshMoving();
-		solveSkeleton(pose, bulk, joints, (limb, target) => this.fixLimb(limb, target, bulk, at));
+		solveSkeleton(pose, bulk, joints, (limb, target) => this.fixLimb(limb, target, bulk, at), this.roomFor(at));
 		// Start from most of where the body was moved to last time (`shift` as it comes in), not from
 		// scratch: a body squeezed past something is eased back as it comes clear, not snapped back,
 		// and doesn't hop from one side of the thing to the other between frames.
@@ -381,6 +384,60 @@ export class Clearance {
 		}
 		return moved;
 	}
+
+	/** What's solid near the last spot asked about, in the order `pushOut` goes through it. */
+	private readonly near: Box[] = [];
+
+	/**
+	 * `pushOut`, for asking about many points round one spot (a cape's hundreds): only what's within reach of it is gone
+	 * through for each. Good till the next spot is asked about, or anything moves.
+	 */
+	around(at: Readonly<V>, reach: number): (p: V, radius: number, out: V, toward?: Readonly<V>) => boolean {
+		const { near } = this;
+		near.length = 0;
+		// (A point pushed out of one thing can come up against the next, so a little further than it's asked.)
+		const far = reach + 0.5;
+		const add = (b: Box) => {
+			const x = at.x - b.cx;
+			const y = at.y - b.cy;
+			const z = at.z - b.cz;
+			const { m } = b;
+			const dx = Math.max(0, Math.abs(m[0] * x + m[3] * y + m[6] * z) - b.hx);
+			const dy = Math.max(0, Math.abs(m[1] * x + m[4] * y + m[7] * z) - b.hy);
+			const dz = Math.max(0, Math.abs(m[2] * x + m[5] * y + m[8] * z) - b.hz);
+			// (Dug ground may be piled up higher than it was.)
+			const more = b.floor ? far + 0.5 : far;
+			if (dx * dx + dy * dy + dz * dz <= more * more) near.push(b);
+		};
+		for (const b of this.boxes) add(b);
+		for (let i = 0; i < this.movingCount; i++) add(this.movingBoxes[i] as Box);
+		this.refreshBricks();
+		if (this.brickCells.size > 0) {
+			for (let gx = Math.floor((at.x - far) / BRICK_CELL); gx <= Math.floor((at.x + far) / BRICK_CELL); gx++)
+				for (let gz = Math.floor((at.z - far) / BRICK_CELL); gz <= Math.floor((at.z + far) / BRICK_CELL); gz++)
+					for (const b of this.brickCells.get(cellKey(gx, gz)) ?? []) add(b);
+		}
+		this.refreshChunks();
+		for (const g of this.groups) {
+			const dx = Math.max(0, g.min.x - at.x, at.x - g.max.x);
+			const dy = Math.max(0, g.min.y - at.y, at.y - g.max.y);
+			const dz = Math.max(0, g.min.z - at.z, at.z - g.max.z);
+			if (dx * dx + dy * dy + dz * dz <= far * far) for (const b of g.boxes) add(b);
+		}
+		return this.pushNear;
+	}
+
+	private readonly pushNear = (p: V, radius: number, out: V, toward?: Readonly<V>): boolean => {
+		out.x = 0;
+		out.y = 0;
+		out.z = 0;
+		let moved = false;
+		for (const b of this.near) {
+			const hit = b.floor && this.ground ? this.pushFloor(b, p, radius, out) : this.pushBox(b, p, radius, out, toward);
+			if (hit) moved = true;
+		}
+		return moved;
+	};
 
 	/** Out of the floor where its surface has been dug or piled up: straight up to wherever the ground is there. */
 	private pushFloor(b: Box, p: V, radius: number, out: V): boolean {
@@ -578,6 +635,26 @@ export class Clearance {
 		return true;
 	}
 
+	/** Where the body whose feet are being turned is, and whether a foot has room there, turned so: heel and toe clear of everything. */
+	private footAt: Readonly<Placement> = { x: 0, y: 0, z: 0, yaw: 0, scale: 1 };
+	private readonly footEnd: V = { x: 0, y: 0, z: 0 };
+	private readonly footRoom: FootRoom = (ankle, turn: Readonly<Q>) => {
+		const { footAt, footEnd } = this;
+		for (const along of [FOOT.toe, FOOT.heel]) {
+			rotateBy(turn, 0, -FOOT.down, along, footEnd, ankle);
+			this.toWorld(footEnd, footAt, NOWHERE);
+			// (A hair in is on it: a foot flat on the ground is.)
+			if (this.pushOut(this.world, (FOOT.round - 0.001) * footAt.scale, this.push)) return false;
+		}
+		return true;
+	};
+
+	/** Whether a foot of a body drawn here has room (see limbs.ts). For one body at a time. */
+	roomFor(at: Readonly<Placement>): FootRoom {
+		this.footAt = at;
+		return this.footRoom;
+	}
+
 	/** Slide a hand or foot target (rig space) out of any surface. */
 	private fixLimb(limb: Limb, target: V, bulk: number, at: Readonly<Placement>): void {
 		const hand = limb === "handL" || limb === "handR";
@@ -655,8 +732,9 @@ export class Clearance {
 			at(ankle, 0.06 * b, `ankle${s}`);
 			// The foot: heel and toe along its sole.
 			name = `foot${s}`;
-			off(j.qBody, ankle, 0, -0.045, -0.05, 0.035);
-			off(j.qBody, ankle, 0, -0.045, 0.14, 0.035);
+			const foot = s === "L" ? j.qFootL : j.qFootR;
+			off(foot, ankle, 0, -FOOT.down, FOOT.heel, FOOT.round);
+			off(foot, ankle, 0, -FOOT.down, FOOT.toe, FOOT.round);
 		}
 		return n;
 	}

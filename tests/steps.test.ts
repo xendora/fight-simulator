@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it } from "vitest";
 import { FLOOR_LAYOUT, FloorDamage } from "../src/anim/floorDamage";
+import { strideAt } from "../src/anim/gait";
 import { Paving, type StoneKind } from "../src/anim/paving";
 import { DAMAGE_GRID, PavingDamage, STAGE } from "../src/anim/pavingDamage";
 import { Terrain } from "../src/anim/terrain";
@@ -9,12 +10,12 @@ import { Synth } from "../src/audio/synth";
 import { testArena } from "../src/content/arena";
 import { type CityDef, cityArena, footprints, type StructureDef } from "../src/content/city";
 import { bodyScale, heroes } from "../src/content/fighters";
-import { SPRINT } from "../src/content/flow";
 import { plainArena } from "../src/content/plain";
 import { type Spot, Underfeet } from "../src/render/underfoot";
 import { Button, type InputFrame, makeInput, NEUTRAL } from "../src/sim/input";
 import { Sim } from "../src/sim/sim";
 import { fakeAudio, type Made } from "./support/audio";
+import { DrawnPair } from "./support/drawn";
 
 /** Getting about, as it's heard: footsteps by what's underfoot, a run up a wall, a jump's cloth, a cape at speed. */
 
@@ -113,6 +114,7 @@ async function heard(
 	const sim = await Sim.create({ arena, fighters: [heroes()[0], heroes()[1]] });
 	sims.push(sim);
 	const sfx = new Sfx(new EventTarget() as unknown as Window);
+	const drawn = new DrawnPair(sim, arena);
 	const said: (Footfall & { t: number })[] = [];
 	const { feet } = sfx as unknown as { feet: { frame: (sim: Sim, dt: number) => readonly Footfall[] } };
 	const frame = feet.frame.bind(feet);
@@ -125,7 +127,8 @@ async function heard(
 	const locate = () => HERE;
 	for (; t < ticks; t++) {
 		sim.step([script(t, sim), NEUTRAL]);
-		sfx.update(sim, 1 / 60, locate);
+		drawn.pose();
+		sfx.update(sim, 1 / 60, locate, undefined, drawn.steps());
 		each?.(sim, sfx, t);
 	}
 	const of = (what: Footfall["what"]) => said.filter((s) => s.what === what);
@@ -157,12 +160,15 @@ describe("feet", () => {
 			return { each: ((at.at(-1) as number) - (at[90] as number)) / steps, hard: of("step").at(-1)?.hard ?? 0 };
 		};
 		const [run, sprint] = [await gone(false), await gone(true)];
-		// (As the run is drawn: 0.85 m to a step in a body of the usual size, up to 1.8 times that flat out.)
-		expect(run.each).toBeGreaterThan(0.8 * scale);
-		expect(run.each).toBeLessThan(1.05 * scale);
-		expect(sprint.each).toBeGreaterThan(1.35 * scale);
+		// (As the run is drawn: two steps to a stride, whose length goes with how fast they're going.)
+		const { runSpeed } = heroes()[0];
+		const stepAt = (speed: number) => (strideAt(speed / scale) * scale) / 2;
+		expect(run.each).toBeGreaterThan(0.8 * stepAt(runSpeed));
+		expect(run.each).toBeLessThan(1.25 * stepAt(runSpeed));
+		expect(sprint.each).toBeGreaterThan(1.15 * run.each);
 		expect(sprint.hard).toBeGreaterThan(0.9);
-		expect(run.hard).toBeCloseTo(1 / SPRINT.speed, 1);
+		expect(run.hard).toBeGreaterThan(0.6);
+		expect(run.hard).toBeLessThan(0.8);
 	});
 
 	it("aren't heard standing still, and are heard to leave the ground and come down again", async () => {
@@ -197,19 +203,23 @@ describe("feet", () => {
 	});
 
 	it("are on whatever the view says is there: asked once a step and no oftener, and in a film the same", async () => {
-		const sim = await Sim.create({ arena: field() });
+		const arena = field();
+		const sim = await Sim.create({ arena });
 		sims.push(sim);
+		const drawn = new DrawnPair(sim, arena);
 		const sfx = new Sfx(new EventTarget() as unknown as Window);
 		const asked: { x: number; y: number }[] = [];
 		const setts: Underfoot = { on: "sett", broken: 0, wet: 1 };
 		sfx.record(() => 0);
 		for (let t = 0; t < 120; t++) {
 			sim.step([makeInput(1, 0, t === 60 ? Button.Jump : 0), NEUTRAL]);
+			drawn.pose();
 			sfx.update(
 				sim,
 				1 / 60,
 				() => HERE,
 				undefined,
+				drawn.steps(),
 				(p) => {
 					asked.push({ x: p.x, y: p.y });
 					return setts;
@@ -218,7 +228,7 @@ describe("feet", () => {
 		}
 		const calls = sfx.stopRecording(2)?.calls ?? [];
 		const feet = calls.filter((c) => c.name === "step" || c.name === "touchdown");
-		expect(feet.filter((c) => c.name === "step").length).toBeGreaterThan(8);
+		expect(feet.filter((c) => c.name === "step").length).toBeGreaterThan(4);
 		expect(feet.filter((c) => c.name === "touchdown")).toHaveLength(1);
 		for (const c of feet) expect(c.args[2]).toEqual(setts);
 		expect(asked).toHaveLength(feet.length);

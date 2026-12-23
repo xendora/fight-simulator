@@ -17,6 +17,17 @@ export function stageFor(scene: Scene, options: { brickwork?: boolean } = {}): C
 	return arena;
 }
 
+/**
+ * What a scene's fight goes by, before its script has a say (see `Choreography.setRules`): nobody is knocked out before
+ * the finish, the super hurl is there whenever it's wanted, and a fire is only to look at.
+ */
+export const movieRules = (scene: Scene) => ({
+	damageScale: scene.damage,
+	noKoBefore: Number.MAX_SAFE_INTEGER,
+	freeSuper: true,
+	harmlessFire: true,
+});
+
 /** The two fighters as a scene dresses them (their own selves in every way a fight reads: only colours change). */
 export function castFor(
 	scene: Scene,

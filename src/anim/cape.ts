@@ -1,12 +1,13 @@
 import type { V } from "./ik";
-import type { Joints } from "./skeleton";
+import { type Joints, type Q, rotateBy } from "./skeleton";
 
 /**
- * A cape: cloth pinned along the shoulders, hanging and flowing behind the
+ * A cape: cloth laid over the shoulders, hanging and flowing behind the
  * hero. Purely visual and headless (no drawing here): a grid of points held
  * together by their spacing, pulled by gravity and by how the hero moves,
  * kept out of the hero's own body and (through the same clearance that
- * guards the body) out of the floor, walls and anything else solid.
+ * guards the body) out of the floor, walls and anything else solid. What's
+ * drawn is a finer sheet laid by them (capeSheet.ts).
  */
 
 export interface CapeSpec {
@@ -15,6 +16,10 @@ export interface CapeSpec {
 	/** Width at the shoulders, as a share of the shoulder line; it flares to `flare` times that at the hem. */
 	width: number;
 	flare: number;
+	/** How many folds it hangs in. */
+	folds: number;
+	/** Its wearer's build (`HeroLook.bulk`): how broad and how deep the back it lies on is. */
+	bulk: number;
 }
 
 /** Where the body is drawn: its feet, its turn, and its size. */
@@ -31,10 +36,18 @@ export interface Ball extends V {
 	r: number;
 }
 
+/** A limb the cloth can't pass through: from one joint to the next, world space. */
+export interface Rod {
+	a: V;
+	b: V;
+	r: number;
+}
+
 export const CAPE_COLS = 7;
 export const CAPE_ROWS = 9;
-/** The cloth is this thick for keeping it off things (metres). */
+/** The cloth is this thick for keeping it off things, and for keeping it off its wearer (metres). */
 export const CAPE_SKIN = 0.025;
+const ON_THEM = 0.012;
 /**
  * How far off things a point is kept, one after another for as long as it's still in one: pushed out of a wall it can
  * land in the car beside it, and between two things close together there isn't room for all of the first.
@@ -47,35 +60,108 @@ const DRAG = 0.975;
 const FAST = 8;
 const WIND = 0.9;
 /**
- * Keeping it down the back (see `Cape.behind`; metres, for a body of ordinary size): how far behind the shoulders
- * it's kept at least, how far past them to either side that goes, how much forward it may come for each metre past
- * the hips, and the most it's moved at a time.
+ * Cloth doesn't fold flat: two of its points with one between them are never nearer than this share of the way from
+ * one to the other through it, across it and down it. (With nothing against it, a corner somewhere in it was bent past
+ * a right angle nine frames in ten, and a scarf hung with its edge folded back on itself all the way down.)
  */
-const BEHIND = { depth: 0.04, side: 0.05, swing: 0.5, most: 0.05 } as const;
+const STIFF = { across: 0.86, down: 0.9 } as const;
+/** How much of the way a point goes to where its neighbours corner to corner would have it, each time round. */
+const SHEAR = 0.5;
+/**
+ * What it lies on (metres, for an ordinary body, across by its build). Its top edge goes round the back of the neck, so
+ * high over the line between the shoulders and so far behind it at the nape, to the top of a shoulder at each end: on
+ * the pad there (`pad` from the joint), a little behind the middle of it. Their back is this deep behind that line at
+ * the shoulders and at the hips, and this wide (half of it); over the line it's shallower, by `slopes` for each metre,
+ * and there's none of it over `top`.
+ */
+const SITS = {
+	nape: { up: 0.055, back: 0.078 },
+	ends: { pad: 0.09, back: 0.02 },
+	joint: 0.19,
+	deep: [0.13, 0.124],
+	half: [0.2, 0.168],
+	slopes: 0.5,
+	top: 0.045,
+} as const;
+/**
+ * Keeping it down the back (see `offTrunk`; metres, for a body of ordinary size): where past the hips it may begin to
+ * swing forward and how much for each metre, and the most it's moved at a time.
+ */
+const BEHIND = { seat: 0.06, swing: 0.5, most: 0.05 } as const;
+/** Where a back begins to turn from the chest's way to the waist's (a share of the way from the shoulders to the belly), and has come round to the hips' (of the way from there to them). */
+const TURN = { chest: 0.45, hips: 1.25 } as const;
+/**
+ * It doesn't go up over its wearer's own head (metres, an ordinary body): no higher over the line of their shoulders
+ * than `up`, along their back (by their build); and with them on their feet it streams out behind them no higher than their shoulders
+ * are, or it's level with the head of anyone leaning into a run or a blow: `down` lower for each metre back over the
+ * shoulders, from `edge`, and past that a little lower the further out it is (`droop`), since a board lying level behind
+ * them isn't cloth. How upright they are is from `lying`, not at all, to `standing`. Coming down feet first, faster than
+ * `from` (m/s), it may go up behind them for each metre it's out, more for each m/s, up to `most`, since then the air
+ * lifts it. (Seen from behind, as the player mostly sees it, one standing up any further hides its wearer's head.)
+ */
+const LID = {
+	up: 0.11,
+	edge: 0.165,
+	down: 0.8,
+	droop: 0.24,
+	from: 5,
+	fall: 0.08,
+	most: 0.4,
+	lying: 0.35,
+	standing: 0.7,
+} as const;
+/** It gives, but not much: no point of it is ever further from where its column is pinned than the cloth between them, and so much more. */
+const GIVE = 1.03;
 /**
  * A light wind, the same for everyone out there and the way it takes the rain (see `RAIN.wind`), so that a cape is never a
  * board: how hard it pushes (m/s², next to gravity's), coming and going, and the ripples it sends down the cloth, in and
  * out from the back, more the nearer the hem. How often is in radians a second.
  */
 const BREEZE = { x: 0.92, z: 0.39, push: 1.2, gust: 0.8, ripple: 1.1, often: 4.3, along: 0.75, across: 0.35 } as const;
-const SUBSTEP = 1 / 120;
-const MAX_SUBSTEPS = 5;
+/**
+ * What's drawn between its points has to be kept off things as they are, but only where it can be in one: where a point
+ * at some corner is this near (metres, more than half the way from corner to corner) to their body or to something solid.
+ */
+const NEAR = { them: 0.05, things: 0.13 } as const;
+/** It's moved in steps of no more than this (seconds), as many as make up the frame, up to so many. */
+const STEP = 1 / 120;
+const MOST_STEPS = 5;
 const ROUNDS = 5;
 
-/** What the cloth is pinned to and collides with this frame, worked out from the drawn body. */
+/** What the cloth lies on and collides with this frame, worked out from the drawn body. */
 export interface CapeInputs {
 	left: V;
 	right: V;
-	/** Unit vector pointing out of the wearer's back, world space. */
+	/** Unit vectors pointing out of the wearer's back, world space: at the chest, the waist and the hips. */
 	back: V;
+	waist: V;
+	low: V;
+	/** With the middle of the shoulders, the line their back bends along. */
+	belly: V;
+	hips: V;
+	/** The head, the neck, each shoulder and each fist. */
 	balls: Ball[];
+	/** Each arm's two halves, and each leg's. */
+	rods: Rod[];
 }
 
 const v = (): V => ({ x: 0, y: 0, z: 0 });
 
 export function newCapeInputs(): CapeInputs {
-	return { left: v(), right: v(), back: v(), balls: Array.from({ length: 22 }, () => ({ x: 0, y: 0, z: 0, r: 0 })) };
+	return {
+		left: v(),
+		right: v(),
+		back: v(),
+		waist: v(),
+		low: v(),
+		belly: v(),
+		hips: v(),
+		balls: Array.from({ length: BALLS }, () => ({ ...v(), r: 0 })),
+		rods: Array.from({ length: RODS }, () => ({ a: v(), b: v(), r: 0 })),
+	};
 }
+const BALLS = 6;
+const RODS = 8;
 
 /**
  * From the body as drawn (joints in the rig's own space, and where the rig
@@ -89,93 +175,171 @@ export function capeInputs(j: Readonly<Joints>, place: Readonly<CapePlace>, bulk
 		o.x = place.x + (p.x * c + p.z * s) * k;
 		o.y = place.y + p.y * k;
 		o.z = place.z + (-p.x * s + p.z * c) * k;
-		return o;
 	};
 	world(j.shoulderL, out.left);
 	world(j.shoulderR, out.right);
-	// Out of the back: the chest's own backward direction, turned into the world.
-	const q = j.qChest;
-	// Rotate (0, 0, -1) by the chest's rotation.
-	const bx = -(2 * (q[0] * q[2] + q[3] * q[1]));
-	const by = -(2 * (q[1] * q[2] - q[3] * q[0]));
-	const bz = -(1 - 2 * (q[0] * q[0] + q[1] * q[1]));
-	out.back.x = bx * c + bz * s;
-	out.back.y = by;
-	out.back.z = -bx * s + bz * c;
+	world(j.abs, out.belly);
+	world(j.pelvis, out.hips);
+	// Out of the back: each part's own backward direction, turned into the world.
+	const behind = (q: Readonly<Q>, o: V) => {
+		rotateBy(q, 0, 0, -1, o);
+		const { x, z } = o;
+		o.x = x * c + z * s;
+		o.z = -x * s + z * c;
+	};
+	behind(j.qChest, out.back);
+	behind(j.qSpine, out.waist);
+	behind(j.qPelvis, out.low);
 	const ball = (i: number, p: Readonly<V>, r: number) => {
 		const b = out.balls[i] as Ball;
 		world(p, b);
 		b.r = r * k;
 	};
 	ball(0, j.head, 0.14);
-	ball(1, j.neck, 0.09);
-	ball(2, j.chest, 0.2 * bulk);
-	ball(3, j.abs, 0.17 * bulk);
-	ball(4, j.pelvis, 0.18 * bulk);
-	ball(5, j.hipL, 0.11 * bulk);
-	ball(6, j.hipR, 0.11 * bulk);
-	ball(7, j.kneeL, 0.08 * bulk);
-	ball(8, j.kneeR, 0.08 * bulk);
-	ball(9, j.shoulderL, 0.085 * bulk);
-	ball(10, j.shoulderR, 0.085 * bulk);
-	// Between the hips and the chest, so the cloth can't slip in at the waist.
-	const mid = out.balls[11] as Ball;
-	mid.x = ((out.balls[2] as Ball).x + (out.balls[4] as Ball).x) / 2;
-	mid.y = ((out.balls[2] as Ball).y + (out.balls[4] as Ball).y) / 2;
-	mid.z = ((out.balls[2] as Ball).z + (out.balls[4] as Ball).z) / 2;
-	mid.r = 0.17 * bulk * k;
-	// The arms: the middle of each upper arm, the elbow, two along the forearm, the fist.
-	const part = v();
-	const along = (i: number, a: Readonly<V>, b: Readonly<V>, t: number, r: number) => {
-		part.x = a.x + (b.x - a.x) * t;
-		part.y = a.y + (b.y - a.y) * t;
-		part.z = a.z + (b.z - a.z) * t;
-		ball(i, part, r * bulk);
+	ball(1, j.neck, 0.06 * bulk);
+	ball(2, j.shoulderL, 0.084 * bulk);
+	ball(3, j.shoulderR, 0.084 * bulk);
+	ball(4, j.fistL, 0.064 * bulk);
+	ball(5, j.fistR, 0.064 * bulk);
+	const rod = (i: number, a: Readonly<V>, b: Readonly<V>, r: number) => {
+		const o = out.rods[i] as Rod;
+		world(a, o.a);
+		world(b, o.b);
+		o.r = r * bulk * k;
 	};
-	for (const [i, shoulder, elbow, fist] of [
-		[12, j.shoulderL, j.elbowL, j.fistL],
-		[17, j.shoulderR, j.elbowR, j.fistR],
-	] as const) {
-		along(i, shoulder, elbow, 0.5, 0.06);
-		along(i + 1, elbow, fist, 0, 0.06);
-		along(i + 2, elbow, fist, 0.4, 0.055);
-		along(i + 3, elbow, fist, 0.75, 0.055);
-		along(i + 4, elbow, fist, 1, 0.062);
-	}
+	rod(0, j.shoulderL, j.elbowL, 0.06);
+	rod(1, j.shoulderR, j.elbowR, 0.06);
+	rod(2, j.elbowL, j.fistL, 0.055);
+	rod(3, j.elbowR, j.fistR, 0.055);
+	rod(4, j.hipL, j.kneeL, 0.081);
+	rod(5, j.hipR, j.kneeR, 0.081);
+	rod(6, j.kneeL, j.ankleL, 0.067);
+	rod(7, j.kneeR, j.ankleR, 0.067);
 	return out;
+}
+
+/** The same as numbers in a row (so that a frame's steps can go from the last frame's to this one's): where each thing starts. */
+const AT = {
+	left: 0,
+	right: 3,
+	back: 6,
+	waist: 9,
+	low: 12,
+	belly: 15,
+	hips: 18,
+	balls: 21,
+	rods: 21 + BALLS * 3,
+} as const;
+const ALL = AT.rods + RODS * 6;
+
+function pack(inp: Readonly<CapeInputs>, to: Float32Array): void {
+	const put = (o: number, p: Readonly<V>) => {
+		to[o] = p.x;
+		to[o + 1] = p.y;
+		to[o + 2] = p.z;
+	};
+	put(AT.left, inp.left);
+	put(AT.right, inp.right);
+	put(AT.back, inp.back);
+	put(AT.waist, inp.waist);
+	put(AT.low, inp.low);
+	put(AT.belly, inp.belly);
+	put(AT.hips, inp.hips);
+	for (let i = 0; i < BALLS; i++) put(AT.balls + i * 3, inp.balls[i] as Ball);
+	for (let i = 0; i < RODS; i++) {
+		put(AT.rods + i * 6, (inp.rods[i] as Rod).a);
+		put(AT.rods + i * 6 + 3, (inp.rods[i] as Rod).b);
+	}
 }
 
 /** Moves a point out of anything solid; returns whether it moved it (see Clearance.pushOut). */
 export type KeepOut = (p: V, radius: number, out: V, toward?: Readonly<V>) => boolean;
+
+/** Pairs of its points (each a place in `points`), and how far apart the two of each are (metres, an ordinary body). */
+class Pairs {
+	readonly a: number[] = [];
+	readonly b: number[] = [];
+	readonly far: number[] = [];
+
+	add(a: number, b: number, far: number): void {
+		this.a.push(a * 3);
+		this.b.push(b * 3);
+		this.far.push(far);
+	}
+}
+
+/** Its top edge's points don't move of themselves: they go where the shoulders do. */
+const PINNED = CAPE_COLS * 3;
 
 export class Cape {
 	/** The cloth's points, row by row from the shoulders down: x, y, z each. */
 	readonly points = new Float32Array(CAPE_COLS * CAPE_ROWS * 3);
 	private readonly before = new Float32Array(CAPE_COLS * CAPE_ROWS * 3);
 	private started = false;
-	private carry = 0;
+	/** How long its last step was (seconds). */
+	private stepped = STEP;
 	/** How long the wind has been blowing (seconds). */
 	private blown = 0;
+	/** How fast its wearer is going down feet first (m/s, evened out), and how far up it may go for that (see `LID`). */
+	private fall = 0;
+	private lift = 0;
+	/** The body it was on at the end of the last frame, the one it's on now, and (while it's moved on) in between. */
+	private readonly was = new Float32Array(ALL);
+	private readonly is = new Float32Array(ALL);
+	private readonly on = new Float32Array(ALL);
+	private readonly ballR = new Float32Array(BALLS);
+	private readonly rodR = new Float32Array(RODS);
+	private scale = 1;
 	private readonly p: V = v();
 	private readonly push: V = v();
-	private readonly open: V = v();
+	/** Open space, by its wearer (which way out of a thing is out): just behind their shoulders. */
+	readonly open: V = v();
+	/** Which of its points are on their wearer, or nearly (1), and up against something solid, or nearly (2): see `NEAR`. */
+	readonly against = new Uint8Array(CAPE_COLS * CAPE_ROWS);
+	private readonly one = new Float32Array(3);
+	/** How high over the line of the shoulders its two top corners are: on the pads. */
+	private readonly ends: number;
 	/** Spacing down the cloth and across each row (standard body; scaled by the wearer's size). */
 	private readonly down: number;
 	private readonly across: number[];
+	/** Neighbours down it and across it; corner to corner; those with one between them; and each with the top of its column. */
+	private readonly links = new Pairs();
+	private readonly corners = new Pairs();
+	private readonly bends = new Pairs();
+	private readonly tethers = new Pairs();
 
 	constructor(readonly spec: CapeSpec) {
 		this.down = spec.length / (CAPE_ROWS - 1);
+		const { pad, back } = SITS.ends;
+		const aside = SITS.joint * (1 - spec.width) * spec.bulk;
+		this.ends = Math.sqrt(Math.max(SITS.nape.up ** 2, (pad ** 2 - back ** 2) * spec.bulk ** 2 - aside ** 2));
 		this.across = [];
-		for (let r = 0; r < CAPE_ROWS; r++) {
-			const t = r / (CAPE_ROWS - 1);
-			this.across.push((0.38 * spec.width * (1 + (spec.flare - 1) * t)) / (CAPE_COLS - 1));
+		for (let r = 0; r < CAPE_ROWS; r++) this.across.push(this.wideAt(r / (CAPE_ROWS - 1)) / (CAPE_COLS - 1));
+		for (let r = 1; r < CAPE_ROWS; r++) {
+			const wide = this.across[r] as number;
+			const corner = Math.hypot(this.down, ((this.across[r - 1] as number) + wide) / 2);
+			for (let c = 0; c < CAPE_COLS; c++) {
+				const i = r * CAPE_COLS + c;
+				this.links.add(i - CAPE_COLS, i, this.down);
+				if (c > 0) this.links.add(i - 1, i, wide);
+				if (c > 0 && r > 1) this.corners.add(i - CAPE_COLS - 1, i, corner);
+				if (c < CAPE_COLS - 1 && r > 1) this.corners.add(i - CAPE_COLS + 1, i, corner);
+				if (c > 1) this.bends.add(i - 2, i, 2 * wide * STIFF.across);
+				if (r > 1) this.bends.add(i - 2 * CAPE_COLS, i, 2 * this.down * STIFF.down);
+				const aside = (c - (CAPE_COLS - 1) / 2) * (wide - (this.across[0] as number));
+				if (r > 1) this.tethers.add(c, i, GIVE * Math.hypot(r * this.down, aside));
+			}
 		}
+	}
+
+	/** How wide it is this far down it (0 to 1; metres, an ordinary body). */
+	wideAt(down: number): number {
+		return 2 * SITS.joint * this.spec.bulk * this.spec.width * (1 + (this.spec.flare - 1) * down);
 	}
 
 	/** Forget where the cloth was: the next step hangs it afresh from wherever the wearer now is. */
 	reset(): void {
 		this.started = false;
-		this.carry = 0;
 	}
 
 	/**
@@ -183,207 +347,427 @@ export class Cape {
 	 * @param keepOut moves a point out of the floor, walls and props (it has the last word)
 	 */
 	step(dt: number, inp: Readonly<CapeInputs>, scale: number, keepOut?: KeepOut): void {
-		const pts = this.points;
-		const was = this.before;
+		const { points: pts, was, is, on } = this;
+		this.scale = scale;
+		for (let i = 0; i < BALLS; i++) this.ballR[i] = (inp.balls[i] as Ball).r;
+		for (let i = 0; i < RODS; i++) this.rodR[i] = (inp.rods[i] as Rod).r;
+		pack(inp, is);
 		// A fresh cape, or the wearer has jumped somewhere else entirely: hang it afresh.
 		const far = Math.hypot(
-			(pts[0] as number) - inp.left.x,
-			(pts[1] as number) - inp.left.y,
-			(pts[2] as number) - inp.left.z,
+			(is[0] as number) - (was[0] as number),
+			(is[1] as number) - (was[1] as number),
+			(is[2] as number) - (was[2] as number),
 		);
 		if (!this.started || far > 3) {
-			this.hang(inp, scale);
+			was.set(is);
+			on.set(is);
+			this.trunk();
+			this.hang();
 			this.started = true;
+			this.fall = 0;
 		}
-		this.carry = Math.min(this.carry + dt, SUBSTEP * MAX_SUBSTEPS);
 		// Open space for the keep-out: just behind the shoulders (where the cape hangs from).
 		this.open.x = (inp.left.x + inp.right.x) / 2;
 		this.open.y = (inp.left.y + inp.right.y) / 2;
 		this.open.z = (inp.left.z + inp.right.z) / 2;
-		while (this.carry >= SUBSTEP) {
-			this.carry -= SUBSTEP;
-			this.blown += SUBSTEP;
-			// (Where the wearer stands is when a gust gets to them: the two of them don't blow about together.)
-			const gust =
-				0.55 + 0.45 * Math.sin(this.blown * BREEZE.gust - (inp.left.x * BREEZE.x + inp.left.z * BREEZE.z) * 0.4);
-			// Carry on moving, drift down.
-			for (let i = CAPE_COLS * 3; i < pts.length; i += 3) {
-				const speed =
-					Math.hypot(
-						(pts[i] as number) - (was[i] as number),
-						(pts[i + 1] as number) - (was[i + 1] as number),
-						(pts[i + 2] as number) - (was[i + 2] as number),
-					) / SUBSTEP;
-				const keep = speed > FAST ? DRAG / (1 + (speed - FAST) * WIND * SUBSTEP) : DRAG;
-				const row = Math.floor(i / 3 / CAPE_COLS);
-				const col = (i / 3) % CAPE_COLS;
-				const wave = Math.sin(this.blown * BREEZE.often - row * BREEZE.along + col * BREEZE.across);
-				const ripple = (BREEZE.ripple * gust * wave * row) / (CAPE_ROWS - 1);
-				for (let a = 0; a < 3; a++) {
-					const now = pts[i + a] as number;
-					const vel = (now - (was[i + a] as number)) * keep;
-					const pull =
-						a === 0
-							? BREEZE.x * BREEZE.push * gust + inp.back.x * ripple
-							: a === 1
-								? inp.back.y * ripple - GRAVITY
-								: BREEZE.z * BREEZE.push * gust + inp.back.z * ripple;
-					was[i + a] = now;
-					pts[i + a] = now + vel + pull * SUBSTEP * SUBSTEP;
-				}
-			}
+		const steps = dt > 0 ? Math.min(MOST_STEPS, Math.max(1, Math.ceil(dt / STEP - 0.01))) : 0;
+		const h = steps > 0 ? Math.min(STEP, dt / steps) : 0;
+		if (dt > 0) {
+			// (Down their back: from between the shoulders to the hips.)
+			const t = this.t;
+			const speed =
+				(((is[0] as number) + (is[3] as number) - (was[0] as number) - (was[3] as number)) * t.ax +
+					((is[1] as number) + (is[4] as number) - (was[1] as number) - (was[4] as number)) * t.ay +
+					((is[2] as number) + (is[5] as number) - (was[2] as number) - (was[5] as number)) * t.az) /
+				(2 * dt);
+			this.fall += (speed - this.fall) * Math.min(1, dt / 0.08);
+			this.lift = Math.min(LID.most, LID.fall * Math.max(0, this.fall - LID.from));
+		}
+		for (let n = 1; n <= steps; n++) {
+			// (From where the body was to where it is, a part of the way each step: a fast arm goes past the cloth in one.)
+			for (let i = 0; i < ALL; i++) on[i] = (was[i] as number) + (((is[i] as number) - (was[i] as number)) * n) / steps;
+			this.trunk();
+			this.fly(h);
+			this.pin();
+			this.nearby();
 			for (let round = 0; round < ROUNDS; round++) {
-				this.pin(inp, scale);
-				this.spacing(scale);
-				this.offBody(inp);
-				this.behind(inp, scale);
+				if (round % 2 === 0) this.apart(this.tethers, 1, "most");
+				this.apart(this.links, 1, "just");
+				this.apart(this.corners, SHEAR, "just");
+				this.apart(this.bends, 1, "least");
+				for (let i = PINNED; i < pts.length; i += 3) this.keepOff(pts, i, ON_THEM);
 			}
 			if (keepOut) this.offSolids(keepOut);
 		}
+		if (steps === 0) {
+			on.set(is);
+			this.trunk();
+			this.pin();
+		}
+		// (For the sheet that's laid by it.)
+		this.nearby();
+		this.feel(keepOut);
+		was.set(is);
 	}
 
-	/** The top row sits along the shoulders, a little behind them. */
-	private pin(inp: Readonly<CapeInputs>, scale: number): void {
-		const pts = this.points;
-		const cx = (inp.left.x + inp.right.x) / 2;
-		const cy = (inp.left.y + inp.right.y) / 2;
-		const cz = (inp.left.z + inp.right.z) / 2;
+	private feel(keepOut?: KeepOut): void {
+		const { points: pts, against, one, p, push, open } = this;
+		for (let n = 0; n < against.length; n++) {
+			p.x = one[0] = pts[n * 3] as number;
+			p.y = one[1] = pts[n * 3 + 1] as number;
+			p.z = one[2] = pts[n * 3 + 2] as number;
+			const them = this.keepOff(one, 0, ON_THEM + NEAR.them);
+			against[n] = (them ? 1 : 0) | (keepOut?.(p, NEAR.things * this.scale, push, open) ? 2 : 0);
+		}
+	}
+
+	/** Carry on moving, drift down, and go with the wind. */
+	private fly(h: number): void {
+		const { points: pts, before: was, on } = this;
+		this.blown += h;
+		// (Where the wearer stands is when a gust gets to them: the two of them don't blow about together.)
+		const gust =
+			0.55 +
+			0.45 * Math.sin(this.blown * BREEZE.gust - ((on[0] as number) * BREEZE.x + (on[2] as number) * BREEZE.z) * 0.4);
+		// (What it did in the last step, at this one's length.)
+		const again = h / this.stepped;
+		this.stepped = h;
+		const drag = DRAG ** (h / STEP) * again;
+		const fall = h * h;
+		for (let i = PINNED; i < pts.length; i += 3) {
+			const x = pts[i] as number;
+			const y = pts[i + 1] as number;
+			const z = pts[i + 2] as number;
+			const mx = x - (was[i] as number);
+			const my = y - (was[i + 1] as number);
+			const mz = z - (was[i + 2] as number);
+			const speed = (Math.sqrt(mx * mx + my * my + mz * mz) * again) / h;
+			const keep = speed > FAST ? drag / (1 + (speed - FAST) * WIND * h) : drag;
+			const row = Math.floor(i / PINNED);
+			const col = (i / 3) % CAPE_COLS;
+			const wave = Math.sin(this.blown * BREEZE.often - row * BREEZE.along + col * BREEZE.across);
+			const ripple = (BREEZE.ripple * gust * wave * row) / (CAPE_ROWS - 1);
+			was[i] = x;
+			was[i + 1] = y;
+			was[i + 2] = z;
+			pts[i] = x + mx * keep + (BREEZE.x * BREEZE.push * gust + (on[AT.back] as number) * ripple) * fall;
+			pts[i + 1] = y + my * keep + ((on[AT.back + 1] as number) * ripple - GRAVITY) * fall;
+			pts[i + 2] = z + mz * keep + (BREEZE.z * BREEZE.push * gust + (on[AT.back + 2] as number) * ripple) * fall;
+		}
+	}
+
+	/** Its top edge lies round the back of the neck, from the top of one shoulder to the other. */
+	private pin(): void {
+		const { points: pts, on, scale, t } = this;
+		const { bulk, width } = this.spec;
 		for (let c = 0; c < CAPE_COLS; c++) {
-			// From the left shoulder to the right (a bit narrower than the shoulders).
-			const t = (c / (CAPE_COLS - 1) - 0.5) * this.spec.width;
+			// (From the left shoulder to the right.)
+			const out = (2 * c) / (CAPE_COLS - 1) - 1;
+			const side = -0.5 * width * out;
+			const back = (SITS.nape.back + (SITS.ends.back - SITS.nape.back) * out * out) * bulk * scale;
+			const up = (SITS.nape.up + (this.ends - SITS.nape.up) * out * out) * scale;
 			const i = c * 3;
-			pts[i] = cx - (inp.left.x - inp.right.x) * t + inp.back.x * 0.1 * scale;
-			pts[i + 1] = cy - (inp.left.y - inp.right.y) * t + inp.back.y * 0.1 * scale + 0.03 * scale;
-			pts[i + 2] = cz - (inp.left.z - inp.right.z) * t + inp.back.z * 0.1 * scale;
+			pts[i] = t.x + t.sx * side + (on[AT.back] as number) * back - t.ax * up;
+			pts[i + 1] = t.y + t.sy * side + (on[AT.back + 1] as number) * back - t.ay * up;
+			pts[i + 2] = t.z + t.sz * side + (on[AT.back + 2] as number) * back - t.az * up;
 		}
 	}
 
 	/** Hang straight down behind the back, at rest. */
-	private hang(inp: Readonly<CapeInputs>, scale: number): void {
-		this.pin(inp, scale);
-		const pts = this.points;
+	private hang(): void {
+		this.pin();
+		const { points: pts, on, scale, t } = this;
+		const wide = Math.sqrt(t.sx * t.sx + t.sz * t.sz) || 1;
+		const clear = ((SITS.deep[0] - SITS.nape.back) * this.spec.bulk + ON_THEM) * scale;
 		for (let r = 1; r < CAPE_ROWS; r++) {
 			for (let c = 0; c < CAPE_COLS; c++) {
 				const i = (r * CAPE_COLS + c) * 3;
 				const top = c * 3;
-				const spread =
-					(c / (CAPE_COLS - 1) - 0.5) *
-					(CAPE_COLS - 1) *
-					((this.across[r] as number) - (this.across[0] as number)) *
-					scale;
-				const lx = inp.left.x - inp.right.x;
-				const lz = inp.left.z - inp.right.z;
-				const ll = Math.hypot(lx, lz) || 1;
-				pts[i] = (pts[top] as number) - (lx / ll) * spread + inp.back.x * 0.04 * r * scale;
+				const spread = (0.5 - c / (CAPE_COLS - 1)) * (CAPE_COLS - 1) * scale;
+				const more = spread * ((this.across[r] as number) - (this.across[0] as number));
+				pts[i] = (pts[top] as number) + (t.sx / wide) * more + (on[AT.back] as number) * (clear + 0.01 * r);
 				pts[i + 1] = (pts[top + 1] as number) - this.down * r * scale;
-				pts[i + 2] = (pts[top + 2] as number) - (lz / ll) * spread + inp.back.z * 0.04 * r * scale;
+				pts[i + 2] = (pts[top + 2] as number) + (t.sz / wide) * more + (on[AT.back + 2] as number) * (clear + 0.01 * r);
 			}
 		}
 		this.before.set(pts);
 	}
 
-	/** Keep neighbouring points at their spacing (down the cloth, across it, and corner to corner). */
-	private spacing(scale: number): void {
-		const pts = this.points;
-		const link = (a: number, b: number, rest: number, pinnedA: boolean) => {
-			const ia = a * 3;
-			const ib = b * 3;
-			const dx = (pts[ib] as number) - (pts[ia] as number);
-			const dy = (pts[ib + 1] as number) - (pts[ia + 1] as number);
-			const dz = (pts[ib + 2] as number) - (pts[ia + 2] as number);
-			const d = Math.hypot(dx, dy, dz) || 1e-6;
-			const off = (d - rest) / d;
-			// A pinned point doesn't give; the other takes all of it.
-			const wa = pinnedA ? 0 : 0.5;
-			const wb = pinnedA ? 1 : 0.5;
-			pts[ia] = (pts[ia] as number) + dx * off * wa;
-			pts[ia + 1] = (pts[ia + 1] as number) + dy * off * wa;
-			pts[ia + 2] = (pts[ia + 2] as number) + dz * off * wa;
-			pts[ib] = (pts[ib] as number) - dx * off * wb;
-			pts[ib + 1] = (pts[ib + 1] as number) - dy * off * wb;
-			pts[ib + 2] = (pts[ib + 2] as number) - dz * off * wb;
-		};
-		const down = this.down * scale;
-		for (let r = 0; r < CAPE_ROWS; r++) {
-			const across = (this.across[r] as number) * scale;
-			for (let c = 0; c < CAPE_COLS; c++) {
-				const i = r * CAPE_COLS + c;
-				if (r > 0) link(i - CAPE_COLS, i, down, r === 1);
-				if (c > 0 && r > 0) link(i - 1, i, across, false);
-				if (c > 0 && r > 1) {
-					const diag = Math.hypot(down, ((this.across[r - 1] as number) + (this.across[r] as number)) * 0.5 * scale);
-					link(i - CAPE_COLS - 1, i, diag, false);
-				}
-			}
+	/** Each pair of points as far apart as they go (or no nearer than that, or no further), this much of the way there. */
+	private apart(pairs: Pairs, give: number, how: "just" | "least" | "most"): void {
+		const { points: pts, scale } = this;
+		const { a, b, far } = pairs;
+		for (let n = 0; n < a.length; n++) {
+			const i = a[n] as number;
+			const k = b[n] as number;
+			const dx = (pts[k] as number) - (pts[i] as number);
+			const dy = (pts[k + 1] as number) - (pts[i + 1] as number);
+			const dz = (pts[k + 2] as number) - (pts[i + 2] as number);
+			const d = Math.sqrt(dx * dx + dy * dy + dz * dz) || 1e-6;
+			const want = (far[n] as number) * scale;
+			if ((how === "least" && d >= want) || (how === "most" && d <= want)) continue;
+			const off = (give * (d - want)) / d;
+			// (A pinned point doesn't give; the other takes all of it.)
+			const one = i < PINNED ? 0 : off / 2;
+			const other = off - one;
+			pts[i] = (pts[i] as number) + dx * one;
+			pts[i + 1] = (pts[i + 1] as number) + dy * one;
+			pts[i + 2] = (pts[i + 2] as number) + dz * one;
+			pts[k] = (pts[k] as number) - dx * other;
+			pts[k + 1] = (pts[k + 1] as number) - dy * other;
+			pts[k + 2] = (pts[k + 2] as number) - dz * other;
 		}
 	}
 
-	/** Out of the wearer's own body. */
-	private offBody(inp: Readonly<CapeInputs>): void {
-		const pts = this.points;
-		for (let i = CAPE_COLS * 3; i < pts.length; i += 3) {
-			for (const b of inp.balls) {
-				const dx = (pts[i] as number) - b.x;
-				const dy = (pts[i + 1] as number) - b.y;
-				const dz = (pts[i + 2] as number) - b.z;
-				const reach = b.r + CAPE_SKIN;
-				const d2 = dx * dx + dy * dy + dz * dz;
-				if (d2 >= reach * reach) continue;
-				const d = Math.sqrt(d2);
-				if (d < 1e-6) {
-					// Dead centre: out through the back.
-					pts[i] = b.x + inp.back.x * reach;
-					pts[i + 1] = b.y + inp.back.y * reach;
-					pts[i + 2] = b.z + inp.back.z * reach;
-					continue;
-				}
-				const k = reach / d;
-				pts[i] = b.x + dx * k;
-				pts[i + 1] = b.y + dy * k;
-				pts[i + 2] = b.z + dz * k;
+	/** The line their back bends along, as it is this step: worked out once, for every point's sake. */
+	private readonly t = {
+		// Between the shoulders, and along them (from the right to the left, all of the way).
+		x: 0,
+		y: 0,
+		z: 0,
+		sx: 0,
+		sy: 0,
+		sz: 0,
+		// Down to the belly, and on to the hips: which way, and how far.
+		ax: 0,
+		ay: -1,
+		az: 0,
+		upper: 1,
+		bx: 0,
+		by: -1,
+		bz: 0,
+		lower: 1,
+	};
+
+	/** How much they're on their feet (0 to 1). */
+	private stands = 1;
+
+	private trunk(): void {
+		const { on, t } = this;
+		t.x = ((on[0] as number) + (on[3] as number)) / 2;
+		t.y = ((on[1] as number) + (on[4] as number)) / 2;
+		t.z = ((on[2] as number) + (on[5] as number)) / 2;
+		t.sx = (on[0] as number) - (on[3] as number);
+		t.sy = (on[1] as number) - (on[4] as number);
+		t.sz = (on[2] as number) - (on[5] as number);
+		let x = (on[AT.belly] as number) - t.x;
+		let y = (on[AT.belly + 1] as number) - t.y;
+		let z = (on[AT.belly + 2] as number) - t.z;
+		t.upper = Math.sqrt(x * x + y * y + z * z) || 1;
+		t.ax = x / t.upper;
+		t.ay = y / t.upper;
+		t.az = z / t.upper;
+		this.stands = Math.min(1, Math.max(0, (-t.ay - LID.lying) / (LID.standing - LID.lying)));
+		x = (on[AT.hips] as number) - (on[AT.belly] as number);
+		y = (on[AT.hips + 1] as number) - (on[AT.belly + 1] as number);
+		z = (on[AT.hips + 2] as number) - (on[AT.belly + 2] as number);
+		t.lower = Math.sqrt(x * x + y * y + z * z) || 1;
+		t.bx = x / t.lower;
+		t.by = y / t.lower;
+		t.bz = z / t.lower;
+	}
+
+	/** Which of the wearer's ends and limbs are anywhere near it (arms held up in front of them never are). */
+	private readonly balls: number[] = [];
+	private readonly rods: number[] = [];
+
+	private nearby(): void {
+		const { points: pts, on, ballR, rodR, balls, rods } = this;
+		let [x0, y0, z0] = [Number.POSITIVE_INFINITY, Number.POSITIVE_INFINITY, Number.POSITIVE_INFINITY];
+		let [x1, y1, z1] = [Number.NEGATIVE_INFINITY, Number.NEGATIVE_INFINITY, Number.NEGATIVE_INFINITY];
+		for (let i = 0; i < pts.length; i += 3) {
+			const x = pts[i] as number;
+			const y = pts[i + 1] as number;
+			const z = pts[i + 2] as number;
+			if (x < x0) x0 = x;
+			if (x > x1) x1 = x;
+			if (y < y0) y0 = y;
+			if (y > y1) y1 = y;
+			if (z < z0) z0 = z;
+			if (z > z1) z1 = z;
+		}
+		// (Its folds, and as far as it may be moved this step.)
+		const near = (a: number, b: number, r: number) => {
+			const far = r + 0.12;
+			const apart = (o: number, low: number, high: number) => {
+				const one = on[a + o] as number;
+				const other = on[b + o] as number;
+				return Math.max(one, other) < low - far || Math.min(one, other) > high + far;
+			};
+			return !apart(0, x0, x1) && !apart(1, y0, y1) && !apart(2, z0, z1);
+		};
+		balls.length = 0;
+		rods.length = 0;
+		for (let n = 0; n < BALLS; n++) if (near(AT.balls + n * 3, AT.balls + n * 3, ballR[n] as number)) balls.push(n);
+		for (let n = 0; n < RODS; n++) if (near(AT.rods + n * 6, AT.rods + n * 6 + 3, rodR[n] as number)) rods.push(n);
+	}
+
+	/** One point (of the cloth, or of the sheet drawn from it) out of the wearer's own body, by this much; whether that moved it. */
+	keepOff(pts: Float32Array, i: number, skin: number): boolean {
+		const x = pts[i];
+		const y = pts[i + 1];
+		const z = pts[i + 2];
+		this.under(pts, i);
+		this.offTrunk(pts, i, skin);
+		this.offRods(pts, i, skin);
+		this.offBalls(pts, i, skin);
+		return pts[i] !== x || pts[i + 1] !== y || pts[i + 2] !== z;
+	}
+
+	/** No higher than their shoulders, with them on their feet (see `LID`). */
+	private under(pts: Float32Array, i: number): void {
+		const { on, t, scale, stands } = this;
+		if (stands <= 0) return;
+		const x = on[AT.back] as number;
+		const z = on[AT.back + 2] as number;
+		const level = Math.sqrt(x * x + z * z) || 1;
+		const out = (((pts[i] as number) - t.x) * x + ((pts[i + 2] as number) - t.z) * z) / level;
+		const behind = Math.max(0, out);
+		const most = Math.max(LID.edge * this.spec.bulk * scale - LID.down * behind, 0) + (this.lift - LID.droop) * behind;
+		const over = (pts[i + 1] as number) - t.y;
+		if (over > most) pts[i + 1] = (pts[i + 1] as number) - Math.min(BEHIND.most * scale, over - most) * stands;
+	}
+
+	/**
+	 * Behind their back, as it bends and twists: a tube along the line from between the shoulders through the belly to
+	 * the hips, oval across, each part of it facing somewhere from the chest's way to the hips'. Thrown forward (a dodge
+	 * backward, a hard stop), a cape comes round a side; it doesn't go in at the neck and hang down the chest, nor up
+	 * over the head. Past the hips it may swing forward again, further the lower it is.
+	 */
+	private offTrunk(pts: Float32Array, i: number, skin: number): void {
+		const { on, scale, t } = this;
+		const { bulk } = this.spec;
+		let x = (pts[i] as number) - t.x;
+		let y = (pts[i + 1] as number) - t.y;
+		let z = (pts[i + 2] as number) - t.z;
+		// How far down it is, which part of them that's beside, and which way that part's back is.
+		let along = x * t.ax + y * t.ay + z * t.az;
+		let from: number = AT.back;
+		let to: number = AT.waist;
+		let turn: number;
+		let u: number;
+		let past = 0;
+		let over = 0;
+		if (along <= t.upper) {
+			over = Math.max(0, -along);
+			turn = Math.max(0, (along / t.upper - TURN.chest) / (1 - TURN.chest));
+			u = Math.max(0, along) / (t.upper + t.lower);
+			x -= t.ax * along;
+			y -= t.ay * along;
+			z -= t.az * along;
+		} else {
+			x -= t.ax * t.upper;
+			y -= t.ay * t.upper;
+			z -= t.az * t.upper;
+			along = Math.max(0, x * t.bx + y * t.by + z * t.bz);
+			from = AT.waist;
+			to = AT.low;
+			turn = Math.min(1, along / (t.lower * TURN.hips));
+			u = Math.min(1, (t.upper + along) / (t.upper + t.lower));
+			past = Math.max(0, along - t.lower - BEHIND.seat * scale);
+			x -= t.bx * along;
+			y -= t.by * along;
+			z -= t.bz * along;
+		}
+		let nx = (on[from] as number) + ((on[to] as number) - (on[from] as number)) * turn;
+		let ny = (on[from + 1] as number) + ((on[to + 1] as number) - (on[from + 1] as number)) * turn;
+		let nz = (on[from + 2] as number) + ((on[to + 2] as number) - (on[from + 2] as number)) * turn;
+		const n = Math.sqrt(nx * nx + ny * ny + nz * nz) || 1;
+		nx /= n;
+		ny /= n;
+		nz /= n;
+		const off = x * nx + y * ny + z * nz;
+		if (over > 0) {
+			const k = Math.min(BEHIND.most * scale, over - LID.up * bulk * scale - this.lift * Math.max(0, off));
+			if (k > 0) {
+				pts[i] = (pts[i] as number) + t.ax * k;
+				pts[i + 1] = (pts[i + 1] as number) + t.ay * k;
+				pts[i + 2] = (pts[i + 2] as number) + t.az * k;
+				over -= k;
 			}
+			// (Over the top of the shoulders, there's only the neck: see `offBalls`.)
+			if (over > SITS.top * scale + skin) return;
+		}
+		const half = (SITS.half[0] + (SITS.half[1] - SITS.half[0]) * u) * bulk * scale + skin;
+		const aside = (x * x + y * y + z * z - off * off) / (half * half);
+		if (aside >= 1) return;
+		const deep = ((SITS.deep[0] + (SITS.deep[1] - SITS.deep[0]) * u) * scale - SITS.slopes * over) * bulk + skin;
+		const short = deep * Math.sqrt(1 - Math.max(0, aside)) - past * BEHIND.swing - off;
+		if (short <= 0) return;
+		const k = Math.min(BEHIND.most * scale, short);
+		pts[i] = (pts[i] as number) + nx * k;
+		pts[i + 1] = (pts[i + 1] as number) + ny * k;
+		pts[i + 2] = (pts[i + 2] as number) + nz * k;
+	}
+
+	/** Out of the balls the wearer's ends are made of: the head, the neck, the shoulders and the fists. */
+	private offBalls(pts: Float32Array, i: number, skin: number): void {
+		const { on, ballR } = this;
+		for (const n of this.balls) {
+			const o = AT.balls + n * 3;
+			const dx = (pts[i] as number) - (on[o] as number);
+			const dy = (pts[i + 1] as number) - (on[o + 1] as number);
+			const dz = (pts[i + 2] as number) - (on[o + 2] as number);
+			const reach = (ballR[n] as number) + skin;
+			const d2 = dx * dx + dy * dy + dz * dz;
+			if (d2 >= reach * reach) continue;
+			const d = Math.sqrt(d2);
+			if (d < 1e-6) {
+				// Dead centre: out through the back.
+				pts[i] = (on[o] as number) + (on[AT.back] as number) * reach;
+				pts[i + 1] = (on[o + 1] as number) + (on[AT.back + 1] as number) * reach;
+				pts[i + 2] = (on[o + 2] as number) + (on[AT.back + 2] as number) * reach;
+				continue;
+			}
+			const k = reach / d;
+			pts[i] = (on[o] as number) + dx * k;
+			pts[i + 1] = (on[o + 1] as number) + dy * k;
+			pts[i + 2] = (on[o + 2] as number) + dz * k;
 		}
 	}
 
 	/**
-	 * Behind the line of the shoulders, all the way down the back. Thrown forward (a dodge backward, a hard stop), a
-	 * cape comes over a shoulder or round a side; it doesn't go in at the neck and hang down the chest. Past the hips
-	 * it may swing forward again, further the lower it is.
+	 * Outside the wearer's arms and legs. One that has gone back behind them has the cloth over it: a point between it
+	 * and their back comes out round it, not in at them (or the arm would stick out through the cloth).
 	 */
-	private behind(inp: Readonly<CapeInputs>, scale: number): void {
-		const pts = this.points;
-		const { left, right, back } = inp;
-		const cx = (left.x + right.x) / 2;
-		const cy = (left.y + right.y) / 2;
-		const cz = (left.z + right.z) / 2;
-		let sx = left.x - right.x;
-		let sy = left.y - right.y;
-		let sz = left.z - right.z;
-		const wide = Math.hypot(sx, sy, sz) || 1;
-		sx /= wide;
-		sy /= wide;
-		sz /= wide;
-		// Down the back, from between the shoulders to the hips.
-		const hips = inp.balls[4] as Ball;
-		let dx = hips.x - cx;
-		let dy = hips.y - cy;
-		let dz = hips.z - cz;
-		const long = Math.hypot(dx, dy, dz) || 1;
-		dx /= long;
-		dy /= long;
-		dz /= long;
-		for (let i = CAPE_COLS * 3; i < pts.length; i += 3) {
-			const x = (pts[i] as number) - cx;
-			const y = (pts[i + 1] as number) - cy;
-			const z = (pts[i + 2] as number) - cz;
-			if (Math.abs(x * sx + y * sy + z * sz) > wide / 2 + BEHIND.side * scale) continue;
-			const past = Math.max(0, x * dx + y * dy + z * dz - long);
-			const short = BEHIND.depth * scale - past * BEHIND.swing - (x * back.x + y * back.y + z * back.z);
-			if (short <= 0) continue;
-			const k = Math.min(BEHIND.most * scale, short);
-			pts[i] = (pts[i] as number) + back.x * k;
-			pts[i + 1] = (pts[i + 1] as number) + back.y * k;
-			pts[i + 2] = (pts[i + 2] as number) + back.z * k;
+	private offRods(pts: Float32Array, i: number, skin: number): void {
+		const { on, rodR, scale } = this;
+		for (const n of this.rods) {
+			const o = AT.rods + n * 6;
+			const ax = on[o] as number;
+			const ay = on[o + 1] as number;
+			const az = on[o + 2] as number;
+			const lx = (on[o + 3] as number) - ax;
+			const ly = (on[o + 4] as number) - ay;
+			const lz = (on[o + 5] as number) - az;
+			const px = (pts[i] as number) - ax;
+			const py = (pts[i + 1] as number) - ay;
+			const pz = (pts[i + 2] as number) - az;
+			const along = Math.max(0, Math.min(1, (px * lx + py * ly + pz * lz) / (lx * lx + ly * ly + lz * lz || 1)));
+			const dx = px - lx * along;
+			const dy = py - ly * along;
+			const dz = pz - lz * along;
+			const reach = (rodR[n] as number) + skin;
+			const d2 = dx * dx + dy * dy + dz * dz;
+			if (d2 >= reach * reach) continue;
+			const d = Math.sqrt(d2) || 1e-6;
+			// Which side of it: out from their back, or in.
+			const w = n < 4 ? AT.back : AT.low;
+			const nx = on[w] as number;
+			const ny = on[w + 1] as number;
+			const nz = on[w + 2] as number;
+			const out = dx * nx + dy * ny + dz * nz;
+			if (out >= 0) {
+				const k = reach / d - 1;
+				pts[i] = (pts[i] as number) + dx * k;
+				pts[i + 1] = (pts[i + 1] as number) + dy * k;
+				pts[i + 2] = (pts[i + 2] as number) + dz * k;
+				continue;
+			}
+			const k = Math.min(BEHIND.most * scale, Math.sqrt(Math.max(0, out * out - d2 + reach * reach)) - out);
+			pts[i] = (pts[i] as number) + nx * k;
+			pts[i + 1] = (pts[i + 1] as number) + ny * k;
+			pts[i + 2] = (pts[i + 2] as number) + nz * k;
 		}
 	}
 
@@ -405,7 +789,7 @@ export class Cape {
 				p.z += push.z;
 				inside = keepOut(p, SKINS[k] as number, push, open);
 			}
-			const above = i - CAPE_COLS * 3;
+			const above = i - PINNED;
 			pts[i] = !inside ? p.x : above < 0 ? open.x : (pts[above] as number);
 			pts[i + 1] = !inside ? p.y : above < 0 ? open.y : (pts[above + 1] as number);
 			pts[i + 2] = !inside ? p.z : above < 0 ? open.z : (pts[above + 2] as number);

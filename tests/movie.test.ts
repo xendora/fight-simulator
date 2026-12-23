@@ -2,7 +2,7 @@ import { PerspectiveCamera, type Vector3 } from "three/webgpu";
 import { afterEach, describe, expect, it } from "vitest";
 import { heroes } from "../src/content/fighters";
 import { MOVIE, SCENES, type Scene, SHOT_KINDS } from "../src/content/scenes";
-import { castFor, stageFor } from "../src/content/stage";
+import { castFor, movieRules, stageFor } from "../src/content/stage";
 import { muxMp4, readBoxes } from "../src/movie/mp4";
 import { type Blocker, blockedAlong, CUTTING, Director, frameShot, placeClear } from "../src/render/director";
 import { IMPACTS, Impact } from "../src/render/impact";
@@ -24,7 +24,7 @@ async function play(scene: Scene) {
 		seed: scene.seed,
 		fighters: castFor(scene, heroes()),
 		arena: stageFor(scene),
-		rules: { damageScale: scene.damage, noKoBefore: Number.MAX_SAFE_INTEGER, freeSuper: true },
+		rules: movieRules(scene),
 	});
 	sims.push(sim);
 	const script = new Choreography(scene, scene.seed, sim);

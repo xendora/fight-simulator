@@ -1,4 +1,4 @@
-import { strikingLimb } from "../src/anim/moveAnims";
+import { SOLE_AT, SOLES, strikingLimb } from "../src/anim/moveAnims";
 import type { Joints } from "../src/anim/skeleton";
 import { bodyScale } from "../src/content/fighters";
 import { MOVES, type MoveId } from "../src/content/moves";
@@ -57,7 +57,7 @@ export function airBetween(
 	v: Readonly<FighterState>,
 ): number {
 	const { part } = MOVES[id];
-	const own = PARTS[part] * (part === "head" ? 1 : a.def.look.bulk) * bodyScale(a.def);
+	const own = (SOLES.has(id) ? SOLE_AT : PARTS[part] * (part === "head" ? 1 : a.def.look.bulk)) * bodyScale(a.def);
 	const k = bodyScale(v.def);
 	let least = Number.POSITIVE_INFINITY;
 	for (const joint of striking(id)) {

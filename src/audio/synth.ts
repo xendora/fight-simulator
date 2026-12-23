@@ -641,13 +641,13 @@ export class Synth {
 
 	/**
 	 * A footstep, on whatever's underfoot (`TREADS`): lower and louder under a heavier body, louder at a run (`pace`,
-	 * 0 a walk to 1 flat out), and no two alike. Broken ground crunches, and in the wet it splashes. Measured, a run is 3
+	 * 0.1 a shuffle on the spot, 0.7 a run and 1 flat out), and no two alike. Broken ground crunches, and in the wet it splashes. Measured, a run is 3
 	 * to 5 dB over the city's hum, and the sound on each ground about twice as unlike the next as two steps on the one.
 	 */
 	step(v: Voice, heavy: number, foot: Readonly<Underfoot> = WHOLE_FLAGS, pace = 0.5): void {
 		const to = this.at(v);
 		const { heel, sole, knock } = TREADS[foot.on];
-		const loud = vary((0.75 + 0.45 * pace) * (1 + 0.45 * heavy), 0.2) * STEP;
+		const loud = vary(1.2 * pace ** 0.43 * (1 + 0.45 * heavy), 0.2) * STEP;
 		const low = vary(1 - 0.15 * heavy, 0.07);
 		const [from, end, hum, lasts] = knock;
 		const after = rand(0.012, 0.03) * (1.4 - 0.6 * pace);

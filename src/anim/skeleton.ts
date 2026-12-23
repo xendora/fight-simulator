@@ -1,4 +1,5 @@
 import { solveTwoBone, type V } from "./ik";
+import { type FootPose, type FootRoom, turnLimbs } from "./limbs";
 import type { P3, Pose } from "./pose";
 
 /**
@@ -39,6 +40,13 @@ export interface Joints {
 	step: number;
 	/** Where each elbow and knee was from its shoulder or hip, in the body's own frame (left arm, right arm, left leg, right leg). */
 	bends: [V, V, V, V];
+	/**
+	 * The way each of them pointed, and how the bone after it was turned, in the frame of the chest or hips it hangs
+	 * from; and how each foot was turned on its shin (see limbs.ts).
+	 */
+	points: [V, V, V, V];
+	lowers: [Q, Q, Q, Q];
+	feet: [Q, Q];
 	pelvis: V;
 	abs: V;
 	chest: V;
@@ -62,6 +70,19 @@ export interface Joints {
 	qSpine: Q;
 	qChest: Q;
 	qHead: Q;
+	/** And each piece of the arms and legs, turned with the bend of the limb it's in: their own y along them, a foot's and a hand's as made. */
+	qArmL: Q;
+	qArmR: Q;
+	qForeL: Q;
+	qForeR: Q;
+	qFistL: Q;
+	qFistR: Q;
+	qThighL: Q;
+	qThighR: Q;
+	qShinL: Q;
+	qShinR: Q;
+	qFootL: Q;
+	qFootR: Q;
 }
 
 export type Limb = "handL" | "handR" | "footL" | "footR";
@@ -74,6 +95,9 @@ export function newJoints(): Joints {
 		settled: false,
 		step: 1 / 60,
 		bends: [v(), v(), v(), v()],
+		points: [v(), v(), v(), v()],
+		lowers: [q(), q(), q(), q()],
+		feet: [q(), q()],
 		pelvis: v(),
 		abs: v(),
 		chest: v(),
@@ -96,6 +120,18 @@ export function newJoints(): Joints {
 		qSpine: q(),
 		qChest: q(),
 		qHead: q(),
+		qArmL: q(),
+		qArmR: q(),
+		qForeL: q(),
+		qForeR: q(),
+		qFistL: q(),
+		qFistR: q(),
+		qThighL: q(),
+		qThighR: q(),
+		qShinL: q(),
+		qShinR: q(),
+		qFootL: q(),
+		qFootR: q(),
 	};
 }
 
@@ -256,6 +292,11 @@ function outFrom(out: V, x: number, y: number, z: number): number {
 
 const tmpA: Q = [0, 0, 0, 1];
 const tmpB: Q = [0, 0, 0, 1];
+/** What the pose being solved says of its feet. */
+const feet: [FootPose, FootPose] = [
+	{ toes: 0, down: false, knee: [0, 0, 1] },
+	{ toes: 0, down: false, knee: [0, 0, 1] },
+];
 const pole = v();
 const steady = v();
 const target = v();
@@ -296,12 +337,14 @@ export function solveTrunk(p: Readonly<Pose>, out: Joints): Joints {
  * walls and the floor without bending the rest of the body.
  *
  * @param bulk how broad the hero is (widths scale with it)
+ * @param room whether a foot has room, turned some way (left out: on flat ground)
  */
 export function solveSkeleton(
 	p: Readonly<Pose>,
 	bulk: number,
 	out: Joints,
 	fixLimb?: (limb: Limb, at: V) => void,
+	room?: FootRoom,
 ): Joints {
 	solveTrunk(p, out);
 	/** Body-frame point → rig space (after whole-body pitch, spin and lift). */
@@ -337,6 +380,13 @@ export function solveSkeleton(
 		solveTwoBone(hip, target, BODY.thigh, BODY.shin, pole, knee, ankle, steady);
 		steadyLimb(out, L ? 2 : 3, hip, knee, ankle, BODY.thigh, BODY.shin, KNEE_SPEED);
 	}
+	feet[0].toes = p.toesL;
+	feet[0].down = p.downL > 0.5;
+	feet[0].knee = p.kneeL;
+	feet[1].toes = p.toesR;
+	feet[1].down = p.downR > 0.5;
+	feet[1].knee = p.kneeR;
+	turnLimbs(out, feet[0], feet[1], room);
 	out.settled = true;
 	return out;
 }

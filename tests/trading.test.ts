@@ -255,6 +255,8 @@ describe("parrying out of the middle of a string", () => {
 		const turned = of(events, "parry");
 		expect(turned).toHaveLength(1);
 		expect(turned[0]).toMatchObject({ victim: 1, move: "cross", reeling: true });
+		// (That press is spent: it's no guard put up again, and let go of too soon, once they're free.)
+		expect(events.some((e) => e.type === "parryWhiff")).toBe(false);
 	});
 
 	it("pressed too soon it runs out before the blow comes, and there's only one try a combo", async () => {

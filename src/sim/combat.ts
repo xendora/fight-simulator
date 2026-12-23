@@ -59,6 +59,14 @@ export const DODGE = 20;
 /** Dodge frames [from, to) that no strike can touch. */
 export const DODGE_INVULN: readonly [number, number] = [1, 12];
 export const DODGE_SPEED = 14;
+/** At full speed for the first of these ticks, and to a stop over the second. */
+const DODGE_PACE = [4, 12] as const;
+
+/** How fast a dodge is going this many ticks into it (m/s), and how far it has still to go (m). */
+export const dodgeSpeed = (frame: number) => DODGE_SPEED * dodgeLeft(frame);
+export const dodgeToGo = (frame: number) =>
+	DODGE_SPEED * DT * (Math.max(0, DODGE_PACE[0] - frame) + (DODGE_PACE[1] * dodgeLeft(frame) ** 2) / 2);
+const dodgeLeft = (frame: number) => Math.max(0, Math.min(1, 1 - (frame - DODGE_PACE[0]) / DODGE_PACE[1]));
 export const COUNTER_HITSTUN = 6;
 export const COUNTER_HITSTOP = 3;
 /**
@@ -1222,9 +1230,9 @@ export function act(f: FighterState, input: InputFrame): Vec3 {
 			return coast(f, 40);
 		}
 		case "dodge": {
-			const t = a.frame < 4 ? 1 : Math.max(0, 1 - (a.frame - 4) / 12);
-			f.vel.x = (a.dirX ?? 0) * DODGE_SPEED * t;
-			f.vel.z = (a.dirZ ?? 0) * DODGE_SPEED * t;
+			const v = dodgeSpeed(a.frame);
+			f.vel.x = (a.dirX ?? 0) * v;
+			f.vel.z = (a.dirZ ?? 0) * v;
 			return fall(f);
 		}
 		case "dash": {
@@ -1727,6 +1735,9 @@ export function turnAside(
 	victim.vel.z = fwd.z * PARRY.apart;
 	victim.action.connected = true;
 	victim.action.parryOk = false;
+	// (The press that did it is spent. Kept from the middle of being hit, it put a guard up again once they were free,
+	// and as that was let go of they'd missed a parry.)
+	if (victim.buffer?.button === "Block") victim.buffer = null;
 	const stop = Math.round(range(PARRY.stop, strength));
 	attacker.hitStop = stop;
 	victim.hitStop = stop;

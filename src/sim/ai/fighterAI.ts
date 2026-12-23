@@ -394,6 +394,8 @@ const QUICK = 9;
 
 /** An opponent this much higher or lower (metres) is on another level: something to climb to, or come down from. */
 const LEVEL_GAP = 2.2;
+/** Off their feet, or only just getting back on them. */
+const offFeet = (kind: ActionKind) => kind === "launched" || kind === "knockdown" || kind === "getup";
 /**
  * Not as far as that, but one of them up on something (a van's roof) and the other right at the foot of it: at
  * least this much between their feet, and no more than this across, nothing either throws reaches the other.
@@ -799,6 +801,11 @@ export class FighterAI {
 		return least;
 	}
 
+	/** Would a dash get to them there: a clear way, and not through a fire? */
+	private dashes(self: Readonly<FighterState>, to: Readonly<Vec3>, up?: number): boolean {
+		return dashTo(self, to, this.world, up) && !this.fireOn(self, to);
+	}
+
 	/** Would going straight there take it through a fire? */
 	private fireOn(self: Readonly<FighterState>, to: Readonly<Vec3>): boolean {
 		if (!this.world?.fires?.list.length || this.world.rules?.harmlessFire) return false;
@@ -1095,7 +1102,7 @@ export class FighterAI {
 		const covered = this.coverUp(self, dist);
 		if (covered) return covered;
 		const far = dist > AI_RANGE.rush;
-		if ((far && !dashTo(self, seen.pos, this.world)) || !this.rng.chance(this.level.aggression)) return null;
+		if ((far && !this.dashes(self, seen.pos)) || !this.rng.chance(this.level.aggression)) return null;
 		this.intent = null;
 		this.note = "back at them";
 		if (far) return this.dashAt(self, other, seen, props);
@@ -1796,7 +1803,7 @@ export class FighterAI {
 		const armed = seen.kind === "lift" || seen.kind === "carry";
 		if (!armed && seen.kind !== "hitstun" && !this.opening(seen, dist)) return null;
 		const left = seen.action.duration - seen.frame - (this.tick - seen.tick);
-		if ((!armed && left <= dashTicks(self, dist)) || !dashTo(self, seen.pos, this.world)) return null;
+		if ((!armed && left <= dashTicks(self, dist)) || !this.dashes(self, seen.pos)) return null;
 		this.openingSeen = seen.action;
 		if (!this.rng.chance(this.level.punish)) return null;
 		this.hands.cancel();
@@ -1867,7 +1874,7 @@ export class FighterAI {
 		}
 
 		// (From further off, on a dash, if they'll still be open when it gets there.)
-		if (seen.action !== this.openingSeen && this.opening(seen, dist) && dashTo(self, seen.pos, this.world)) {
+		if (seen.action !== this.openingSeen && this.opening(seen, dist) && this.dashes(self, seen.pos)) {
 			const left = seen.action.duration - seen.frame - (this.tick - seen.tick);
 			if (left > dashTicks(self, dist)) {
 				this.openingSeen = seen.action;
@@ -1880,7 +1887,7 @@ export class FighterAI {
 
 		// What it threw has hit them from a way off: in after it, while they're still reeling, or on their way down.
 		const hurled = this.tick - this.threwAt < AFTER_THROW && (seen.kind === "hitstun" || seen.kind === "launched");
-		if (hurled && seen.action !== this.openingSeen && dashTo(self, seen.pos, this.world)) {
+		if (hurled && seen.action !== this.openingSeen && this.dashes(self, seen.pos)) {
 			const left = seen.action.duration - seen.frame - (this.tick - seen.tick);
 			if (seen.kind === "launched" || left > dashTicks(self, dist)) {
 				this.openingSeen = seen.action;
@@ -2006,7 +2013,7 @@ export class FighterAI {
 			props &&
 			self.grounded &&
 			dist > THROW.clearOf + 1.5 &&
-			(this.hands.nearestLiftable(self, props, this.fetchReach) >= 0 ||
+			(this.hands.nearestLiftable(self, props, this.fetchReach, false, seen.pos) >= 0 ||
 				this.hands.nearestKickable(self, seen.pos, props, this.kickReach) >= 0)
 		) {
 			// (The street is full of things to throw: having just thrown one, it comes in and fights for a while.)
@@ -2014,7 +2021,7 @@ export class FighterAI {
 				1,
 				Math.max(0, (this.tick - this.threwAt - THROW_REST[0]) / (THROW_REST[1] - THROW_REST[0])),
 			);
-			const thing = this.hands.nearestLiftable(self, props, this.fetchReach);
+			const thing = this.hands.nearestLiftable(self, props, this.fetchReach, false, seen.pos);
 			const by = thing < 0 ? 1 : Math.max(0, 1 - props.distanceTo(thing, self.pos) / this.fetchReach);
 			const { after, by: full, much } = FETCH.due;
 			// (Showing off, what's still to be seen says whose turn it is.)
@@ -2028,7 +2035,7 @@ export class FighterAI {
 			// (Nor is it the first thing it thinks of, even with something right by it.)
 			const first = !this.showcase && this.tick < FETCH_FIRST.ticks && !lv.signature?.options.includes("fetch");
 			if (first) {
-				const right = this.hands.nearestLiftable(self, props, FETCH_FIRST.near) >= 0;
+				const right = this.hands.nearestLiftable(self, props, FETCH_FIRST.near, false, seen.pos) >= 0;
 				this.opensWith ??= this.rng.chance(right ? FETCH_FIRST.by : FETCH_FIRST.walk);
 				if (!this.opensWith) {
 					w.hover = (w.hover ?? 0) + w.fetch;
@@ -2079,7 +2086,7 @@ export class FighterAI {
 			w.aerial = Math.max(w.aerial ?? 0, 0.45 * (0.5 + agg));
 		// Dashing in: from out of reach, with a clear way to them. (And then it isn't so keen on walking in, and
 		// keener on the other things it does from out here.)
-		if (seen.grounded && dashTo(self, seen.pos, this.world)) {
+		if (seen.grounded && this.dashes(self, seen.pos)) {
 			w.dash = (DASH_IN.keen + DASH_IN.aggressive * agg) * (drive ? 1.2 : 1) * (theyCarry ? 1.4 : 1);
 			if (w.approach !== undefined) w.approach *= DASH_IN.walk;
 			for (const o of ["fetch", "pounce", "runUp", "tear", "clap"] as const) {
@@ -2198,7 +2205,7 @@ export class FighterAI {
 		dist: number,
 		props?: Readonly<Props>,
 	): InputFrame | null {
-		if (seen.kind !== "launched" && seen.kind !== "knockdown" && seen.kind !== "getup") return null;
+		if (!offFeet(seen.kind)) return null;
 		if (!props || seen.action === this.armedFor || !self.grounded) return null;
 		const { from, within, fancy, over, here, stomp } = FETCH.down;
 		const due = this.showcase && WITH_THINGS.some((k) => !this.everShown.has(k));
@@ -2220,7 +2227,8 @@ export class FighterAI {
 	private fetch(self: Readonly<FighterState>, seen: Seen, props: Readonly<Props>, reach = this.fetchReach): void {
 		const light = this.hands.nearestKickable(self, seen.pos, props, this.kickReach);
 		const show = this.showcase ? this.showcaseLeft : null;
-		const heavy = this.hands.nearestLiftable(self, props, reach, show?.includes("swing"));
+		const coming = offFeet(seen.kind) ? null : seen.pos;
+		const heavy = this.hands.nearestLiftable(self, props, reach, show?.includes("swing"), coming);
 		const { kick: often } = FETCH;
 		const kick = show
 			? show.includes("punt")
@@ -3105,7 +3113,7 @@ export class FighterAI {
 			const left = w.rise - this.tick;
 			// Some way off: in on a dash, to be there as they're up.
 			if ((w.kind === "meaty" || w.kind === "grab") && !w.dashed && left <= dashTicks(self, dist) - 2) {
-				if (self.action.kind === "free" && dashTo(self, seen.pos, this.world)) {
+				if (self.action.kind === "free" && this.dashes(self, seen.pos)) {
 					w.dashed = true;
 					if (this.rng.chance(lv.punish)) return this.dashAt(self, other, seen);
 				}
@@ -3217,7 +3225,7 @@ export class FighterAI {
 		}
 		this.note = offWall ? "off wall" : "popped";
 		// (Knocked up by it, they're further off, and a dash goes after them wherever they are: see DASH.up.)
-		const dash = popped === true && d > DASH.from + 0.3 && dashTo(self, seen.pos, this.world, DASH.up);
+		const dash = popped === true && d > DASH.from + 0.3 && this.dashes(self, seen.pos, DASH.up);
 		if (dash || (d <= MEET_IN_AIR.near && y <= MEET_IN_AIR.low)) {
 			this.meetingWith = null;
 			this.startString(path);

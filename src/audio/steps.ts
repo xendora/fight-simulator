@@ -1,5 +1,5 @@
+import type { Step } from "../anim/gait";
 import { bodyScale } from "../content/fighters";
-import { SPRINT } from "../content/flow";
 import { HARD_LANDING } from "../sim/combat";
 import type { FighterState } from "../sim/fighter";
 import type { Sim } from "../sim/sim";
@@ -7,8 +7,9 @@ import type { Vec3 } from "../sim/vec";
 
 /**
  * Getting about, as it's heard: a footstep by what it comes down on, a run up a wall, touching down, and a flick of
- * cloth on a jump. When each is due is worked out here (`Feet`), from how the fighters are moving; how it sounds is
- * `Synth.step` and the rest, from the table here; and what's underfoot is the view's to say (`GameView.underfoot`).
+ * cloth on a jump. When a foot comes down is the view's to say (`GameView.steps`: heard as it's seen to), and what's
+ * under it (`GameView.underfoot`); when the rest are due is worked out here (`Feet`), from how the fighters are moving.
+ * How it sounds is `Synth.step` and the rest, from the table here.
  */
 
 /**
@@ -57,12 +58,8 @@ export const TREADS: Readonly<
 	metal: { heel: [760, 7, 0.9, 0.12], sole: [1650, 9, 0.4, 0.09], knock: [142, 118, 0.17, 0.2] },
 };
 
-/**
- * How far they go from one step to the next, in a body of the usual size (m), as the run is drawn: longer in a sprint.
- */
-const STRIDE = { step: 0.85, sprint: 0.8, climb: 1.15 };
-/** Slower than this along the ground is no step (m/s). */
-const WALKING = 1.2;
+/** How far up a wall they go from one foot on it to the next, in a body of the usual size (m). */
+const CLIMB = 1.15;
 /** Off the ground going up at least this fast of their own doing, they've jumped (m/s). */
 const JUMPED = 2;
 
@@ -73,52 +70,46 @@ const JUMPED = 2;
 const DOWN = { after: 0.08, least: 0.3 };
 
 /**
- * Something of theirs to be heard: a step, a foot up a wall, touching down, a jump; and how hard (0..1: a walk to flat
- * out, a kerb to a drop).
+ * Something of theirs to be heard: a step, a foot up a wall, touching down, a jump; where (world); and how hard (0..1: a
+ * shuffle to flat out, a kerb to a drop).
  */
 export interface Footfall {
 	who: 0 | 1;
 	what: "step" | "climb" | "land" | "jump";
+	at: Readonly<Vec3>;
 	hard: number;
 }
 
 /** When each fighter's feet are heard, a frame at a time. */
 export class Feet {
 	/**
-	 * How far each has gone since their last step (m), how long they've been off the ground (s), and how fast they
-	 * were coming down.
+	 * How far up a wall each has gone since the last foot on it (m), how long they've been off the ground (s), and how
+	 * fast they were coming down.
 	 */
 	private readonly gone = [0, 0];
 	private readonly up = [0, 0];
 	private readonly falling = [0, 0];
 	private readonly out: Footfall[] = [];
 
-	frame(sim: Sim, dt: number): readonly Footfall[] {
+	/** `steps` are the feet that came down this frame, as the fighters are drawn. */
+	frame(sim: Sim, dt: number, steps: readonly Step[]): readonly Footfall[] {
 		this.out.length = 0;
+		for (const { who, at, hard } of steps) this.out.push({ who, what: "step", at, hard });
 		for (const f of sim.fighters) this.follow(f, dt);
 		return this.out;
 	}
 
 	private follow(f: Readonly<FighterState>, dt: number): void {
 		const who = f.index;
-		const scale = bodyScale(f.def);
-		const speed = Math.hypot(f.vel.x, f.vel.z);
 		const free = f.action.kind === "free";
-		const say = (what: Footfall["what"], hard: number) => this.out.push({ who, what, hard: Math.min(1, hard) });
-		/** On by so much: one of these every so far. */
-		const go = (by: number, each: number, what: Footfall["what"], hard: number) => {
-			this.gone[who] = (this.gone[who] as number) + by;
-			if ((this.gone[who] as number) < each * scale) return;
-			this.gone[who] = 0;
-			say(what, hard);
-		};
-		const own = speed / f.def.runSpeed;
-		if (f.wallRun) go(Math.abs(f.vel.y) * dt, STRIDE.climb, "climb", 1);
-		else if (f.grounded && speed > WALKING && (free || f.action.kind === "carry")) {
-			// (The stride lengthens in a sprint, as it's drawn: see the animator's `locomotion`.)
-			const sprint = Math.max(0, Math.min(1, (own - 1) / (SPRINT.speed - 1)));
-			go(speed * dt, STRIDE.step * (1 + STRIDE.sprint * sprint), "step", own / SPRINT.speed);
-		} else if (speed < 0.3) this.gone[who] = STRIDE.step * scale * 0.6;
+		const say = (what: Footfall["what"], hard: number) =>
+			this.out.push({ who, what, at: f.pos, hard: Math.min(1, hard) });
+		if (f.wallRun) {
+			const gone = (this.gone[who] as number) + Math.abs(f.vel.y) * dt;
+			const due = gone >= CLIMB * bodyScale(f.def);
+			this.gone[who] = due ? 0 : gone;
+			if (due) say("climb", 1);
+		}
 		const up = this.up[who] as number;
 		if (f.grounded) {
 			// (Hard landings have a louder sound of their own, from their event.)

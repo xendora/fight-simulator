@@ -6,10 +6,13 @@ import { CHARGE, CLAP, POUNCE, STOMP, TEAR } from "../content/power";
 import { PROP_SPECS, PUNT, THROW } from "../content/props";
 import { HELD_OVER, type SwingGone, type SwingPlace, swingGone, swingOf, swingPlace } from "../content/swings";
 import { caughtAt, caughtGone, sinceCaught } from "../sim/catching";
+import { dodgeToGo } from "../sim/combat";
 import { type ActionKind, type FighterState, fullJumpTicks } from "../sim/fighter";
 import { DT } from "../sim/time";
 import type { Vec3 } from "../sim/vec";
 import { Contact, type Drawn, type Place } from "./contact";
+import { dodgePose } from "./dodge";
+import { type Footing, Gait } from "./gait";
 import { Gaze } from "./gaze";
 import { carriedAt, grips } from "./grip";
 import { ALONG_DIVE, GRAB_ANIMS, type Key, keysFor, type Limb, sampleKeys, strikingLimb } from "./moveAnims";
@@ -19,10 +22,13 @@ import { mirror, POSES } from "./poses";
 import { blowWay, Reactions, zoneOf } from "./reactions";
 import { BODY, type Joints, newJoints, solveSkeleton } from "./skeleton";
 
-/** Distance covered in one full running cycle (two steps), standard body. */
-const STRIDE = 1.7;
-/** Speed (standard body, m/s) at which the run cycle is fully in. */
+/** Speed (standard body, m/s) at which their arms and body are carried as they are at a run. */
 const FULL_RUN = 7;
+/** Somebody pushed about on their feet steps after themselves this quickly (s: see gait.ts). */
+const SHOVED = 0.1;
+/** Where their hands are as they swing, running, halfway between the ends of it (the left's), and which way the elbows go (as `Pose.elbowL`): straight back, and a little out. */
+const RUN_HAND: Readonly<P3> = [0.23, 1.03, 0.1];
+const RUN_ELBOW: Readonly<P3> = [0.35, 0, -1];
 /**
  * How they stand when they're standing (see `alive`; standard body, metres and degrees; how often is times a second): the
  * bounce, the weight going from foot to foot, the hands, each round a circle of its own, and the breath.
@@ -316,10 +322,8 @@ const PLUMMET_HANDS = 0.17;
 const PLUMMET_LET_GO = 6;
 /** Frames, once a plummet's freeze is over, by which they're laid out on their back, however far the floor is. */
 const PLUMMET_TUMBLE = 7;
-/** A Wall Drive's strides (see `runLegs`: a cycle's length and each foot's swing): a sprint's, driving hard. */
-const DRIVE_STRIDE: readonly [number, number] = [STRIDE * 1.8, 1.3];
-/** And the strides of the one driven backward ahead of them: short and quick, scrambling to keep up. */
-const DRIVEN_STRIDE: readonly [number, number] = [STRIDE * 1.4, 0.6];
+/** The strides of somebody driven backward by a Wall Drive, against a run's: short and quick, scrambling to keep up. */
+const SCRAMBLE = 0.6;
 /** Frames (drawn, freeze or not) over which a body that hit the floor before it was laid flat (a thrown one) settles into lying there. */
 const LAND_EASE = 5;
 /** And over which one knocked flat from their feet (pounced on, tackled) falls there: inside the blow's freeze. */
@@ -343,8 +347,10 @@ export class Animator {
 	override: Pose | null = null;
 	private readonly target: Pose = clonePose(POSES.guard);
 	private readonly scratch: Pose = clonePose(POSES.guard);
-	private phase = 0;
 	private time = 0;
+	/** Their feet, and the stride that carries them; and what the feet are doing this frame (null: what the pose has them doing). */
+	readonly gait = new Gait();
+	private footing: Footing | null = null;
 	/** Turns the head to the other of them, last of all; and the head as posed, which it's laid over. */
 	private readonly gaze = new Gaze();
 	private headPitch = 0;
@@ -453,7 +459,12 @@ export class Animator {
 		foe: Readonly<Drawn> | null = null,
 	): Pose {
 		this.time += dt;
-		if (this.override) return copyPose(this.out, this.override);
+		if (this.override) {
+			this.gait.none();
+			return copyPose(this.out, this.override);
+		}
+		this.gait.off(this.out);
+		this.footing = null;
 		this.at = at;
 		this.foe = foe;
 		this.reaching = 0;
@@ -551,6 +562,9 @@ export class Animator {
 		this.pitchNow -= flips;
 		this.out.spin = this.spinNow;
 		this.out.bodyPitch = this.pitchNow;
+		const here = at ?? { x: this.root.x, y: f.pos.y, z: this.root.z, yaw: f.facing };
+		// (Frozen on a blow, they're frozen on their feet.)
+		this.gait.lay(this.out, this.target, this.footing, here, bodyScale(f.def), frozen ? 0 : dt);
 		this.headPitch = this.out.headPitch;
 		this.headYaw = this.out.headYaw;
 		this.gaze.turn(this.out, f, at, bodyScale(f.def), foe, this.reactions.on, dt);
@@ -581,7 +595,7 @@ export class Animator {
 		}
 		switch (a.kind) {
 			case "free":
-				if (f.grounded) this.locomotion(f, dt);
+				if (f.grounded) this.locomotion(f);
 				else this.airborne(f);
 				break;
 			case "attack": {
@@ -607,7 +621,7 @@ export class Animator {
 				this.reachContact(f, a, frame, dt);
 				if (a.charging) {
 					// Walking it into range: the legs step while the arms stay coiled.
-					this.stepFeet(f, dt);
+					this.onFoot(f);
 					// Coiled at the end of the wind-up, sinking lower and shaking harder as power builds.
 					const level = Math.min(1, (a.charge ?? 0) / CHARGE.max);
 					t.hip[1] -= 0.07 * level;
@@ -657,6 +671,7 @@ export class Animator {
 						lerpPose(t, POSES.clapMeet, POSES.guard, smooth(Math.min(1, (into - CLAP.swing - held) / rest)));
 					}
 				}
+				if (f.grounded) this.shoved(f);
 				break;
 			}
 			case "burst": {
@@ -696,6 +711,7 @@ export class Animator {
 			case "lift": {
 				// Bend to it, then straighten up raising it overhead.
 				const p = a.duration > 0 ? frame / a.duration : 1;
+				if (f.grounded) this.shoved(f);
 				if (a.caught) {
 					this.caught(f, a.caught, sinceCaught(f, frame));
 					break;
@@ -713,7 +729,7 @@ export class Animator {
 			}
 			case "carry":
 				copyPose(t, f.holdingPerson ? POSES.neckHold : POSES.carryOverhead);
-				this.stepFeet(f, dt);
+				this.onFoot(f);
 				if (!f.holdingPerson) this.holdWidth(f);
 				break;
 			case "throwProp": {
@@ -798,6 +814,7 @@ export class Animator {
 				const w = this.time * 9;
 				t.side += 4 * Math.sin(w);
 				t.twist += 5 * Math.sin(w * 0.7);
+				if (f.grounded) this.shoved(f);
 				break;
 			}
 			case "throw":
@@ -811,6 +828,7 @@ export class Animator {
 				// in their middle; let go, coming up out of it and running on.
 				if (frame < DRIVE.windup) {
 					lerpPose(t, POSES.grabHold, POSES.driveLoad, smooth(Math.min(1, (frame + 1) / DRIVE.windup)));
+					if (f.grounded) this.shoved(f);
 					break;
 				}
 				copyPose(t, POSES.driveRun);
@@ -819,14 +837,7 @@ export class Animator {
 					lerpPose(t, t, POSES.guard, smooth(Math.min(1, Math.max(0, (frame - from) / DRIVE_RISE))));
 				}
 				// (By how far they went this tick: stopped by a wall, the legs stop too.)
-				this.runLegs(
-					f,
-					(f.pos.x - f.prevPos.x) / DT,
-					(f.pos.z - f.prevPos.z) / DT,
-					dt,
-					DRIVE_STRIDE[0],
-					DRIVE_STRIDE[1],
-				);
+				this.onFoot(f, 1, (f.pos.x - f.prevPos.x) / DT, (f.pos.z - f.prevPos.z) / DT);
 				break;
 			}
 			case "superHurl": {
@@ -839,6 +850,7 @@ export class Animator {
 				t.handL[2] += 0.16 * swing;
 				t.handR[2] += 0.16 * swing;
 				if (after > 0) lerpPose(t, t, POSES.guard, after);
+				if (f.grounded) this.shoved(f);
 				break;
 			}
 			case "held":
@@ -872,14 +884,7 @@ export class Animator {
 					const k = frame - (a.finishFrom ?? 0);
 					lerpPose(t, POSES.held, POSES.driven, smooth(Math.min(1, k / DRIVE.windup)));
 					// (Carried along by the driver, not by a speed of their own: by how far they went this tick.)
-					this.runLegs(
-						f,
-						(f.pos.x - f.prevPos.x) / DT,
-						(f.pos.z - f.prevPos.z) / DT,
-						dt,
-						DRIVEN_STRIDE[0],
-						DRIVEN_STRIDE[1],
-					);
+					this.onFoot(f, SCRAMBLE, (f.pos.x - f.prevPos.x) / DT, (f.pos.z - f.prevPos.z) / DT);
 				} else if (a.finish) this.keyed(GRAB_ANIMS.held[a.finish], frame - (a.finishFrom ?? 0));
 				else {
 					// Struggling against the grip.
@@ -892,10 +897,12 @@ export class Animator {
 				break;
 			case "guard":
 				copyPose(t, a.connected ? POSES.parrySweep : POSES.block);
+				this.onFoot(f);
 				break;
 			case "blockstun": {
 				if (!a.thrownOff) {
 					copyPose(t, POSES.block);
+					this.shoved(f);
 					break;
 				}
 				// Thrown back by someone breaking out: along with them (they go in the same few frames), and then catching
@@ -910,6 +917,7 @@ export class Animator {
 			}
 			case "parryWhiff":
 				copyPose(t, POSES.parryWhiff);
+				this.shoved(f);
 				break;
 			case "hitstun":
 				// (Standing as they stand; what the blow does to that is laid over it: see `rocked`.)
@@ -926,10 +934,13 @@ export class Animator {
 					break;
 				}
 				this.comeAway(t);
+				// (A leg that's been kicked goes where the kick sends it.)
+				if (!f.lastHit || zoneOf(f.lastHit.height / bodyScale(f.def)) !== "leg") this.shoved(f);
 				break;
 			case "stunned": {
 				// Dazed: sway in slow circles with the head lolling.
 				copyPose(t, POSES.stunned);
+				this.shoved(f);
 				const w = this.time * 3.2;
 				t.side += 11 * Math.sin(w);
 				t.lean += 7 * Math.cos(w);
@@ -1072,6 +1083,7 @@ export class Animator {
 				// Straight down under it, and up again at the end.
 				const p = a.duration > 0 ? Math.min(1, frame / a.duration) : 1;
 				lerpPose(t, POSES.duck, POSES.guard, smooth(Math.max(0, (p - 0.72) / 0.28)));
+				if (f.grounded) this.shoved(f);
 				break;
 			}
 			case "deflected": {
@@ -1081,6 +1093,7 @@ export class Animator {
 				const leg = limb.startsWith("foot") || limb.startsWith("knee");
 				const aside = ASIDE[`${leg ? "leg" : "arm"}${limb.endsWith("R") ? "R" : "L"}`];
 				lerpPose(t, aside, POSES.guard, smooth(Math.max(0, (p - 0.5) / 0.5)));
+				if (f.grounded) this.shoved(f);
 				break;
 			}
 			case "dash": {
@@ -1094,17 +1107,16 @@ export class Animator {
 				const down = 0.32 * Math.sin(Math.PI * Math.min(1, k));
 				if (bound > 0) t.handL[1] -= down;
 				t.handR[1] -= down;
+				this.footing = { how: "skim" };
 				break;
 			}
 			case "dodge": {
-				copyPose(t, POSES.dodge);
 				const { fwd, left } = this.local(f, a.dirX ?? 0, a.dirZ ?? 0);
-				t.lean += 18 * fwd;
-				t.side += 22 * left;
 				// (Come up against the other one, both at it at once: shoulder to shoulder, not bent in over each other.)
-				const on = this.upAgainst(f, a.dirX ?? 0, a.dirZ ?? 0);
-				t.lean *= 1 - on;
-				t.side *= 1 - on;
+				dodgePose(t, frame, fwd, left, this.upAgainst(f, a.dirX ?? 0, a.dirZ ?? 0));
+				if (f.grounded) {
+					this.footing = { how: "leap", left, fwd, more: dodgeToGo(frame) / bodyScale(f.def), since: frame * DT };
+				}
 				break;
 			}
 			case "landing": {
@@ -1123,7 +1135,7 @@ export class Animator {
 				this.landFor += dt * 60;
 				if (this.struckDown && this.landFor < LAND_SWING) {
 					lerpPose(t, this.out, copyPose(this.scratch, t), smooth(this.landFor / LAND_SWING));
-				}
+				} else if (f.grounded) this.shoved(f);
 				break;
 			}
 			case "ko":
@@ -1655,38 +1667,55 @@ export class Animator {
 		lerpPose(this.target, POSES[s.a], POSES[s.b], smooth(s.t));
 	}
 
-	/** Procedural running: feet cycle with distance travelled so they don't slide much. */
-	private locomotion(f: Readonly<FighterState>, dt: number): void {
+	/** On their feet and going somewhere, or nowhere: how they carry themselves. Their feet and the swing of it are `Gait`'s. */
+	private locomotion(f: Readonly<FighterState>): void {
 		const t = this.target;
 		copyPose(t, POSES.guard);
 		const scale = bodyScale(f.def);
 		const speed = Math.hypot(f.vel.x, f.vel.z) / scale;
 		const w = Math.min(1, speed / FULL_RUN);
-		// Sprinting (0 to 1, by how far past their own pace they're going): the stride lengthens, so
-		// the legs reach further and don't just spin faster.
+		// Sprinting, 0 to 1, by how far past their own pace they're going.
 		const sprint = Math.max(0, Math.min(1, ((speed * scale) / f.def.runSpeed - 1) / (SPRINT.speed - 1)));
-		this.phase = (this.phase + (speed * dt * 2 * Math.PI) / (STRIDE * (1 + 0.8 * sprint))) % (2 * Math.PI);
-
 		this.alive(f, (1 - w) ** 2 * (f.jumpCharge > 0 ? 0.25 : 1));
 		this.jumpCrouch(f);
+		this.onFoot(f);
 		if (w < 0.02) return;
 
 		const { fwd, left } = this.local(f, f.vel.x / (speed * scale), f.vel.z / (speed * scale));
-		this.placeFeet(w, fwd, left, 1 + 0.3 * sprint);
-		// Arms swing against the legs, elbows bent about square: from beside the hip at
-		// the back up to chest height in front (never folded tight against the shoulder).
-		const swing = Math.cos(this.phase) * w * (1 + 0.35 * sprint);
-		const runL: [number, number, number] = [0.23, 1.03 - 0.07 * swing, 0.1 - 0.3 * swing];
-		const runR: [number, number, number] = [-0.23, 1.03 + 0.07 * swing, 0.1 + 0.3 * swing];
+		// Arms bent about square, to swing against the legs: from beside the hip at the back up to chest height in
+		// front (never folded tight against the shoulder).
+		if (this.footing?.how === "go") this.footing.arms = f.jumpCharge === 0;
 		for (let i = 0; i < 3; i++) {
-			t.handL[i] = (t.handL[i] as number) + ((runL[i] as number) - (t.handL[i] as number)) * w * 0.85;
-			t.handR[i] = (t.handR[i] as number) + ((runR[i] as number) - (t.handR[i] as number)) * w * 0.85;
+			const out = i === 0 ? -1 : 1;
+			t.handL[i] = (t.handL[i] as number) + ((RUN_HAND[i] as number) - (t.handL[i] as number)) * w * 0.85;
+			t.handR[i] = (t.handR[i] as number) + ((RUN_HAND[i] as number) * out - (t.handR[i] as number)) * w * 0.85;
+			// (The elbows straight back and a little out: out to the sides, as in their guard, they'd be along the arm.)
+			t.elbowL[i] = (t.elbowL[i] as number) + ((RUN_ELBOW[i] as number) - (t.elbowL[i] as number)) * w;
+			t.elbowR[i] = (t.elbowR[i] as number) + ((RUN_ELBOW[i] as number) * out - (t.elbowR[i] as number)) * w;
 		}
 		// (Head down and driving forward in a sprint.)
 		t.lean += (14 + 13 * sprint) * w * fwd;
 		t.side += 10 * w * left;
 		t.twist *= 1 - w;
-		t.hip[1] += -0.05 * w + 0.035 * w * Math.abs(Math.cos(this.phase)) - 0.04 * sprint;
+		// (Low enough for a leg to reach the ground at each end of a stride.)
+		t.hip[1] -= 0.045 * Math.min(1, speed / 2.4) + 0.04 * sprint;
+	}
+
+	/**
+	 * They're on their feet, whatever else they're about: getting along at this speed (world, m/s; their own if it
+	 * isn't given), with a run's strides or shorter ones.
+	 */
+	private onFoot(f: Readonly<FighterState>, stride = 1, vx = f.vel.x, vz = f.vel.z): void {
+		const scale = bodyScale(f.def);
+		const { fwd, left } = this.local(f, vx / scale, vz / scale);
+		this.footing = { how: "go", left, fwd, arms: false, stride };
+	}
+
+	/** On their feet, and pushed about on them: stepping after themselves. */
+	private shoved(f: Readonly<FighterState>, step = SHOVED): void {
+		const scale = bodyScale(f.def);
+		const { fwd, left } = this.local(f, f.vel.x / scale, f.vel.z / scale);
+		this.footing = { how: "stand", left, fwd, step };
 	}
 
 	/**
@@ -1719,49 +1748,6 @@ export class Animator {
 			hand[1] += down(0.8) * 0.8 + breath.high * k * at(breath.often, 0.4) + hands.round * k * at(often, 1.7);
 			hand[2] += hands.reach * k * at(often, 2.6);
 		}
-	}
-
-	/** Feet cycling through steps, blended in by w (0..1), moving along (fwd, left); `reach` lengthens the step. */
-	private placeFeet(w: number, fwd: number, left: number, reach = 1): void {
-		const t = this.target;
-		const feet: [Pose["footL"], number, number][] = [
-			[t.footL, this.phase, 0.12],
-			[t.footR, this.phase + Math.PI, -0.12],
-		];
-		for (const [foot, ph, x] of feet) {
-			const off = Math.cos(ph) * (STRIDE / 4) * w * reach;
-			const lift = Math.max(0, -Math.sin(ph)) * 0.24 * w * reach;
-			foot[0] += (x - foot[0]) * w + left * off;
-			foot[2] += (0 - foot[2]) * w + fwd * off;
-			foot[1] += lift;
-		}
-	}
-
-	/**
-	 * A run's legs for whatever pose is set, at a speed (world, m/s): `stride` is how far a whole
-	 * cycle goes (standard body, m) and `reach` how far each foot swings (as `placeFeet`'s). The hips
-	 * bob with each stride.
-	 */
-	private runLegs(f: Readonly<FighterState>, vx: number, vz: number, dt: number, stride: number, reach: number): void {
-		const scale = bodyScale(f.def);
-		const speed = Math.hypot(vx, vz) / scale;
-		this.phase = (this.phase + (speed * dt * 2 * Math.PI) / stride) % (2 * Math.PI);
-		const w = Math.min(1, speed / FULL_RUN);
-		if (w < 0.02) return;
-		const { fwd, left } = this.local(f, vx / (speed * scale), vz / (speed * scale));
-		this.placeFeet(w, fwd, left, reach);
-		this.target.hip[1] += 0.035 * w * Math.abs(Math.cos(this.phase)) - 0.03 * w;
-	}
-
-	/** Steps for whatever pose is set, when the fighter is moving (walking a charge in, say). */
-	private stepFeet(f: Readonly<FighterState>, dt: number): void {
-		const scale = bodyScale(f.def);
-		const speed = Math.hypot(f.vel.x, f.vel.z) / scale;
-		this.phase = (this.phase + (speed * dt * 2 * Math.PI) / STRIDE) % (2 * Math.PI);
-		const w = Math.min(1, speed / FULL_RUN) * 1.6;
-		if (w < 0.02) return;
-		const { fwd, left } = this.local(f, f.vel.x / (speed * scale), f.vel.z / (speed * scale));
-		this.placeFeet(Math.min(1, w), fwd, left);
 	}
 
 	/** Holding jump: sink into a crouch, deeper the longer it's held, arms swung back to spring. */

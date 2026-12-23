@@ -1,5 +1,6 @@
 import type { V } from "./ik";
-import { type Joints, type Q, rotateBy } from "./skeleton";
+import { type FootRoom, turnLimbs } from "./limbs";
+import type { Joints, Q } from "./skeleton";
 
 /**
  * A knocked-out body gone limp: the skeleton's joints as loose points held
@@ -128,8 +129,6 @@ const ROUNDS = 8;
 const DRAG = 0.992;
 /** Share of its sliding speed a joint keeps each step while it's against something. */
 const GRIP = 0.82;
-/** How soon the toes point down along the leg as the body turns face down (1: only once it's flat on its face). */
-const TOES = 1.6;
 /** Seconds after which a body at rest stops being simulated. */
 const SETTLE_AFTER = 6;
 
@@ -396,8 +395,9 @@ export class Ragdoll {
 	/**
 	 * The body as the rig's joints (in the rig's own space, for a rig placed
 	 * at `place`), with each part of the torso turned to follow its points.
+	 * `room`: whether a foot has room, turned some way.
 	 */
-	toJoints(place: Readonly<RagdollPlace>, out: Joints): Joints {
+	toJoints(place: Readonly<RagdollPlace>, out: Joints, room?: FootRoom): Joints {
 		const c = Math.cos(place.yaw);
 		const s = Math.sin(place.yaw);
 		const k = 1 / place.scale;
@@ -415,12 +415,11 @@ export class Ragdoll {
 		frame(out.qSpine, sub(out.shoulderL, out.shoulderR, sub(out.hipL, out.hipR)), sub(out.chest, out.pelvis));
 		frame(out.qChest, sub(out.shoulderL, out.shoulderR), sub(out.neck, out.abs));
 		frame(out.qHead, sub(out.shoulderL, out.shoulderR), sub(out.head, out.neck));
-		// (The feet take the whole body's turn: here, the hips'. But face down, the toes lie along the leg. Pointing
-		// the way the body faces they'd be in the ground, and clearance would lift the whole of it off them, again
-		// and again.)
 		frame(out.qBody, sub(out.hipL, out.hipR), sub(out.chest, out.pelvis));
-		const down = -rotateBy(out.qBody, 0, 0, 1, ahead).y;
-		if (down > 0) tip(out.qBody, Math.min(1, down * TOES) * (Math.PI / 2));
+		// (Each piece of a limb goes with its bend, and the feet hang from the shins, as a living body's do: lying face
+		// down, the toes along the ground.)
+		turnLimbs(out, undefined, undefined, room);
+		out.settled = true;
 		return out;
 	}
 }
@@ -429,6 +428,8 @@ export class Ragdoll {
 export interface LimpGuard {
 	pushOut: KeepOut;
 	settle(joints: Readonly<Joints>, bulk: number, at: Readonly<RagdollPlace>, shift: V): number;
+	/** Whether a foot of a body here has room, turned some way. */
+	roomFor(at: Readonly<RagdollPlace>): FootRoom;
 }
 
 /**
@@ -448,7 +449,8 @@ export function limpFrame(
 ): number {
 	ragdoll.step(dt, tow, (p, r, out, toward) => guard.pushOut(p, r, out, toward));
 	ragdoll.placeUnder(place);
-	ragdoll.toJoints(place, joints);
+	joints.step = Math.min(0.05, Math.max(1 / 120, dt));
+	ragdoll.toJoints(place, joints, guard.roomFor(place));
 	const depth = guard.settle(joints, bulk, place, shift);
 	if (shift.x !== 0 || shift.y !== 0 || shift.z !== 0) {
 		ragdoll.shift(shift.x, shift.y, shift.z);
@@ -459,7 +461,6 @@ export function limpFrame(
 	return depth;
 }
 
-const ahead: V = { x: 0, y: 0, z: 0 };
 const ta: V = { x: 0, y: 0, z: 0 };
 const tb: V = { x: 0, y: 0, z: 0 };
 let flip = false;
@@ -477,17 +478,6 @@ function sub(a: Readonly<V>, b: Readonly<V>, add?: Readonly<V>): V {
 	o.y = y;
 	o.z = z;
 	return o;
-}
-
-/** Turn a rotation about its own x axis (its left): what pointed ahead of it goes down toward its feet. */
-function tip(q: Q, angle: number): void {
-	const s = Math.sin(angle / 2);
-	const c = Math.cos(angle / 2);
-	const [x, y, z, w] = q;
-	q[0] = x * c + w * s;
-	q[1] = y * c + z * s;
-	q[2] = z * c - y * s;
-	q[3] = w * c - x * s;
 }
 
 /** The rotation whose x axis is along `left` and whose y axis is as near `up` as that allows. */

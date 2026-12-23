@@ -1,6 +1,6 @@
 import { uniform } from "three/tsl";
 import * as THREE from "three/webgpu";
-import { CAPE_COLS, CAPE_ROWS, type Cape } from "../anim/cape";
+import type { CapeSheet } from "../anim/capeSheet";
 import type { Emblem } from "../content/fighters";
 import { asFighter, bodyMaterial, bodyRim } from "./heroRig";
 import { paintCape, plainSpec, SUIT_CUTS, type SuitSpec, shade, suitMaterial } from "./heroSuit";
@@ -8,16 +8,16 @@ import { look, muted } from "./look";
 import { big } from "./shadows";
 
 /**
- * A cape, drawn: one sheet of cloth whose corners follow the simulated
- * points (which are in the world, so this mesh sits in the scene itself, not
- * on the hero).
+ * A cape, drawn: one sheet of cloth (see `CapeSheet`, whose points are in the
+ * world, so this mesh sits in the scene itself, not on the hero).
  */
 export class CapeView {
 	readonly mesh: THREE.Mesh;
 	private readonly position: THREE.BufferAttribute;
+	private readonly normal: THREE.BufferAttribute;
 
 	constructor(
-		private readonly cape: Cape,
+		sheet: CapeSheet,
 		color: number,
 		lining: number,
 		/** The colours are the gritty look's own (use them as they are). */
@@ -28,26 +28,30 @@ export class CapeView {
 		suit: { emblem: Emblem; wear: THREE.Node<"float"> } | null = null,
 	) {
 		const geo = new THREE.BufferGeometry();
-		this.position = new THREE.BufferAttribute(new Float32Array(CAPE_COLS * CAPE_ROWS * 3), 3);
+		const { rows, cols, points, normals } = sheet;
+		this.position = new THREE.BufferAttribute(points, 3);
 		this.position.setUsage(THREE.DynamicDrawUsage);
 		geo.setAttribute("position", this.position);
+		this.normal = new THREE.BufferAttribute(normals, 3);
+		this.normal.setUsage(THREE.DynamicDrawUsage);
+		geo.setAttribute("normal", this.normal);
 		const index: number[] = [];
-		for (let r = 0; r < CAPE_ROWS - 1; r++) {
-			for (let c = 0; c < CAPE_COLS - 1; c++) {
-				const a = r * CAPE_COLS + c;
+		for (let r = 0; r < rows - 1; r++) {
+			for (let c = 0; c < cols - 1; c++) {
+				const a = r * cols + c;
 				const b = a + 1;
-				const d = a + CAPE_COLS;
+				const d = a + cols;
 				const e = d + 1;
 				index.push(a, d, b, b, d, e);
 			}
 		}
 		geo.setIndex(index);
 		// Texture coordinates in metres, across and down (the weave in the gritty look).
-		const uv = new Float32Array(CAPE_COLS * CAPE_ROWS * 2);
-		for (let r = 0; r < CAPE_ROWS; r++) {
-			for (let c = 0; c < CAPE_COLS; c++) {
-				uv[(r * CAPE_COLS + c) * 2] = (c / (CAPE_COLS - 1)) * size.width;
-				uv[(r * CAPE_COLS + c) * 2 + 1] = (1 - r / (CAPE_ROWS - 1)) * size.length;
+		const uv = new Float32Array(cols * rows * 2);
+		for (let r = 0; r < rows; r++) {
+			for (let c = 0; c < cols; c++) {
+				uv[(r * cols + c) * 2] = (c / (cols - 1)) * size.width;
+				uv[(r * cols + c) * 2 + 1] = (1 - r / (rows - 1)) * size.length;
 			}
 		}
 		geo.setAttribute("uv", new THREE.BufferAttribute(uv, 2));
@@ -64,7 +68,8 @@ export class CapeView {
 				const fine = { ...cloth, tile: cloth.tile * 1.6, relief: cloth.relief * 0.6 };
 				return {
 					...plainSpec(c, back ? fine : cloth),
-					rim: back ? 0 : 1,
+					// (In folds, light round the edge would be a bright line down every one.)
+					rim: back ? 0 : 0.2,
 					sheen: back ? 0.15 : 0.25,
 					panel: { width: 0.022, color: shade(c, 0.86), layer: back ? fine : cloth },
 					stitch: { color: shade(c, 0.62), strength: 0.75 },
@@ -88,10 +93,9 @@ export class CapeView {
 		this.mesh.add(back);
 	}
 
-	/** Copy the cloth's points in. */
+	/** The sheet has been laid again. */
 	update(): void {
-		(this.position.array as Float32Array).set(this.cape.points);
 		this.position.needsUpdate = true;
-		this.mesh.geometry.computeVertexNormals();
+		this.normal.needsUpdate = true;
 	}
 }

@@ -3,6 +3,7 @@ import { testArena } from "../src/content/arena";
 import { heroes } from "../src/content/fighters";
 import { DASH } from "../src/content/flow";
 import { MOVES, STARTERS } from "../src/content/moves";
+import { plainArena } from "../src/content/plain";
 import { dashSpeed, isInvulnerable, KNOCKDOWN, outOfTheWay } from "../src/sim/combat";
 import type { SimEvent } from "../src/sim/events";
 import { type ActionKind, setAction } from "../src/sim/fighter";
@@ -66,6 +67,37 @@ const gapOf = (sim: Sim) =>
 	Math.hypot(...(["x", "z"] as const).map((k) => sim.fighters[1].pos[k] - sim.fighters[0].pos[k]));
 
 describe("dashing in", () => {
+	it("goes the whole way on open ground, from anywhere on it and whichever way", async () => {
+		// (Each of these once hopped up off flat ground on the way, and that ended it.)
+		for (const [x, z, way, gap] of [
+			[9.9, 15.7, 266, 8],
+			[-14, 13.8, 314, 12.6],
+			[-16.4, -8.7, 136, 9.5],
+			[1.7, 16.6, 252, 6],
+			[14.6, -1, 194, 12.6],
+			[7.1, -4.8, 290, 11.2],
+		] as const) {
+			const arena = plainArena();
+			const [dx, dz] = [Math.sin((way * Math.PI) / 180), Math.cos((way * Math.PI) / 180)];
+			arena.spawns = [
+				{ x, y: 0, z },
+				{ x: x + dx * gap, y: 0, z: z + dz * gap },
+			];
+			const sim = await Sim.create({ arena });
+			sims.push(sim);
+			for (let i = 0; i < 10; i++) sim.step([NEUTRAL, NEUTRAL]);
+			const [me] = sim.fighters;
+			const stood = me.pos.y;
+			let most = 0;
+			play(sim, 45, (t, s) => {
+				most = Math.max(most, Math.abs(me.pos.y - stood));
+				return tap(0, { x: dx, z: dz })(t, s);
+			});
+			expect(gapOf(sim), `${way}° from ${x}, ${z}`).toBeLessThan(1.6);
+			expect(most, `${way}° from ${x}, ${z}`).toBeLessThan(0.002);
+		}
+	});
+
 	it("tapped at someone out of reach: all the way to arm's length, far faster than a sprint", async () => {
 		for (const swap of [false, true]) {
 			const sim = await apart(10, { swap });

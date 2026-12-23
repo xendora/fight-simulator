@@ -1,3 +1,4 @@
+import type { Step } from "../anim/gait";
 import { CLIP } from "../content/clip";
 import type { FighterDef } from "../content/fighters";
 import { HEAT } from "../content/heat";
@@ -431,17 +432,23 @@ export class Sfx {
 	 * Their feet, on whatever's under them (see `Feet`): steps, a run up a wall, touching down; and their clothes as
 	 * they jump.
 	 */
-	private walk(sim: Sim, dt: number, locate: Locate, underfoot: Tread, synth: Synth | null): void {
-		for (const { who, what, hard } of this.feet.frame(sim, dt)) {
-			const { def, pos } = sim.fighters[who];
+	private walk(
+		sim: Sim,
+		dt: number,
+		locate: Locate,
+		steps: readonly Step[],
+		underfoot: Tread,
+		synth: Synth | null,
+	): void {
+		for (const { who, what, at, hard } of this.feet.frame(sim, dt, steps)) {
 			this.count(what === "land" ? "touchdown" : what);
 			if (!synth) continue;
-			const v = locate({ x: pos.x, y: pos.y + 0.1, z: pos.z });
-			const heavy = Math.min(1, Math.max(0, (def.weight - 1) * 3));
+			const v = locate({ x: at.x, y: at.y + 0.1, z: at.z });
+			const heavy = Math.min(1, Math.max(0, (sim.fighters[who].def.weight - 1) * 3));
 			if (what === "climb") synth.climb(v, heavy);
 			else if (what === "jump") synth.cloth(v);
-			else if (what === "step") synth.step(v, heavy, underfoot(pos), hard);
-			else synth.touchdown(v, heavy, underfoot(pos), hard);
+			else if (what === "step") synth.step(v, heavy, underfoot(at), hard);
+			else synth.touchdown(v, heavy, underfoot(at), hard);
 		}
 	}
 
@@ -516,9 +523,17 @@ export class Sfx {
 
 	/**
 	 * Called every frame: footsteps, landings, alarms, what runs on round the fight, and the music's next notes. `air`
-	 * is the weather, as the picture has it, and `underfoot` says what the ground is at a point.
+	 * is the weather, as the picture has it, `steps` are the feet that have just come down in it, and `underfoot` says
+	 * what the ground is at a point.
 	 */
-	update(sim: Sim, dt: number, locate: Locate, air: Readonly<Air> = DRY, underfoot: Tread = () => WHOLE_FLAGS): void {
+	update(
+		sim: Sim,
+		dt: number,
+		locate: Locate,
+		air: Readonly<Air> = DRY,
+		steps: readonly Step[] = [],
+		underfoot: Tread = () => WHOLE_FLAGS,
+	): void {
 		if (this.master) this.master.gain.value = this.soundOn || this.musicOn ? this.volume : 0;
 		if (this.fx) this.fx.gain.value = this.soundLevel;
 		if (this.musicGain) this.musicGain.gain.value = MUSIC_LEVEL * this.musicLevel;
@@ -546,7 +561,7 @@ export class Sfx {
 			this.count(`cue:${cue}`);
 			synth?.cue(cue);
 		}
-		this.walk(sim, dt, locate, underfoot, synth);
+		this.walk(sim, dt, locate, steps, underfoot, synth);
 		this.speak(this.voices.frame(sim, dt), sim, locate, synth);
 		// Car alarms.
 		for (let k = this.alarms.length - 1; k >= 0; k--) {

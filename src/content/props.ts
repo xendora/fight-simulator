@@ -572,6 +572,14 @@ export const ON_FIGHTER = {
 	/** It leaves them fast enough to be clear of them in this long (seconds), along the ground, and at this upward (m/s). */
 	within: 0.4,
 	up: 1.5,
+	/** It doesn't go where a wall is in its way, or a post, or anything with this share of its own weight or more. */
+	stops: 0.5,
+	/**
+	 * And moving no faster than this (m/s), still on them, it has been stopped: it's sent off again, if there's anywhere it
+	 * can get this share of the way to.
+	 */
+	still: 0.6,
+	room: 0.3,
 } as const;
 
 /** What a fighter can pick up. A van, only the strong; a car, either of them (they're superheroes). */

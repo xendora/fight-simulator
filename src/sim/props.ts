@@ -398,10 +398,11 @@ export class Props {
 	 * narrower side (a car's width, not its length) as it lies now, to the
 	 * side nearer the way given (`toX`, `toZ`: any length). Something about as
 	 * wide as it's long goes along whichever of its sides is nearer that way.
+	 * (Or, `other`, the other one of the two: a car along its length.)
 	 * A unit vector, in `out`; returns how far the prop reaches that way from
 	 * its middle.
 	 */
-	wayOff(i: number, toX: number, toZ: number, out: { x: number; z: number }): number {
+	wayOff(i: number, toX: number, toZ: number, out: { x: number; z: number }, other = false): number {
 		const half = (this.list[i] as Prop).spec.half;
 		const o = i * 7;
 		const qx = this.now[o + 3] as number;
@@ -424,6 +425,7 @@ export class Props {
 		} else {
 			across = Math.abs(toX * ax + toZ * az) / a >= Math.abs(toX * bx + toZ * bz) / b;
 		}
+		if (other) across = !across;
 		const length = across ? a : b;
 		if (length < 1e-3) {
 			out.x = 1;
@@ -442,13 +444,16 @@ export class Props {
 	 * Something that has come down on a fighter: out of their way. From now
 	 * until they're clear of it (`solidify`) it's solid to nothing of theirs,
 	 * so it falls past them; and it's sent off them along the ground, with a
-	 * little lift, so that mostly it lands beside them.
+	 * little lift, so that mostly it lands beside them. (And again, if it has
+	 * come to rest on them all the same.)
 	 */
 	giveWay(i: number, nx: number, nz: number, speed: number, up: number): void {
 		const p = this.list[i] as Prop;
-		if (!p.body?.isDynamic() || p.parted) return;
-		p.parted = true;
-		this.world.getCollider(p.collider)?.setCollisionGroups(CLEAR_OF_FIGHTERS);
+		if (!p.body?.isDynamic()) return;
+		if (!p.parted) {
+			p.parted = true;
+			this.world.getCollider(p.collider)?.setCollisionGroups(CLEAR_OF_FIGHTERS);
+		}
 		const v = p.body.linvel();
 		const going = v.x * nx + v.z * nz;
 		const more = Math.max(0, speed - going);
@@ -602,6 +607,14 @@ export class Props {
 		if (!b) return { x: 0, y: 0, z: 0 };
 		const v = b.linvel();
 		return { x: v.x, y: v.y, z: v.z };
+	}
+
+	/** Loose, and moving no faster than this (m/s). */
+	still(i: number, slow: number): boolean {
+		const b = (this.list[i] as Prop).body;
+		if (!b?.isDynamic()) return false;
+		const v = b.linvel();
+		return Math.hypot(v.x, v.y, v.z) < slow;
 	}
 
 	/** Distance from a point to the prop (its box, or what's left of it once cut): 0 inside. */

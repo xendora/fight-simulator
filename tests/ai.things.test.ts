@@ -4,8 +4,10 @@ import { heroes } from "../src/content/fighters";
 import { plainArena } from "../src/content/plain";
 import { PROP_SPECS, type PropDef, type PropKind } from "../src/content/props";
 import { FighterAI } from "../src/sim/ai/fighterAI";
+import { Hands } from "../src/sim/ai/hands";
 import type { SimEvent } from "../src/sim/events";
 import { Button, type InputFrame, makeInput, NEUTRAL } from "../src/sim/input";
+import { Rng } from "../src/sim/rng";
 import { Sim } from "../src/sim/sim";
 
 /** What the AI does with what's lying in the street, and about what the other one does with it. */
@@ -48,6 +50,21 @@ const behind = (kind: PropKind, z: number): PropDef => ({
 });
 
 describe("the AI and what's lying about", () => {
+	it("leaves a drum of fuel alone with them near enough to be on top of it by the time it's up", async () => {
+		// (Picked up all the same, it could only be put down again: thrown at someone that near, it's on both of them.)
+		const seen = async (kind: PropKind, far: number) => {
+			const sim = await facing(1, far, [{ kind, at: { x: 1.4, z: far }, yaw: 0 }]);
+			const [them, self] = sim.fighters;
+			const props = sim.props as NonNullable<typeof sim.props>;
+			const hands = new Hands(new Rng(1), sim);
+			return [hands.nearestLiftable(self, props, 6), hands.nearestLiftable(self, props, 6, false, them.pos)];
+		};
+		expect(await seen("barrel", 6)).toEqual([0, -1]);
+		expect(await seen("barrel", 14)).toEqual([0, 0]);
+		// (A crate is only a crate.)
+		expect(await seen("crate", 6)).toEqual([0, 0]);
+	});
+
 	it("goes for something right there more than for what it would have to walk to, till it's long gone without", async () => {
 		/** Out of so many, the ones whose first thought is to go for it. */
 		const wanted = async (off: number, tick: number) => {

@@ -130,6 +130,15 @@ export function stringsFor(set: Moveset | undefined): StringPools {
 	return pools;
 }
 
+/**
+ * How far round it something would hurt whoever threw it, going off on what it hit: a drum of fuel always does, a car once
+ * there's hardly anything left of it (0: nothing to fear).
+ */
+function blastOf(props: Readonly<Props>, i: number): number {
+	const { explodes, bursts } = PROP_SPECS[props.kind(i)];
+	return explodes && (bursts || props.health(i) < units(TOUCHY)) ? explodes.radius : 0;
+}
+
 /** Are they lying there, or only just getting up? */
 function lying(them: Readonly<FighterState>): boolean {
 	return them.action.kind === "knockdown" || them.action.kind === "getup";
@@ -163,6 +172,11 @@ const CARRY_CLOSE = 3.4;
 const SWING_AFTER = 150;
 /** A car with less than this left (units of X) is as good as a bomb: a swing or a throw could set it burning. */
 const TOUCHY = 2.5;
+/** One of those is thrown from this far outside its blast (metres), and backed off to there from anyone nearer. */
+const OUTSIDE = 1.5;
+/** Having one up from where it stands takes about this long (seconds), and whoever it's for comes in this fast meanwhile (m/s). */
+const UP_IN = 0.3;
+const COMING = 5;
 /** It starts the swing from as near as this much of the furthest it could step in from. */
 const SWING_FROM = 0.6;
 /** Against someone on their way in, only what's round as soon as this (frames) is swung. */
@@ -621,8 +635,17 @@ export class Hands {
 		return a.frame === this.breakAt ? makeInput(0, 0, Button.Grab) : NEUTRAL;
 	}
 
-	/** The nearest prop it could lift within `within` metres (-1: none). `toSwing`: and one to hit them with, not to throw. */
-	nearestLiftable(self: Readonly<FighterState>, props: Readonly<Props>, within: number, toSwing = false): number {
+	/**
+	 * The nearest prop it could lift within `within` metres (-1: none). `toSwing`: and one to hit them with, not to throw.
+	 * `them`: where they are, if they're free to come at it meanwhile (nothing then that would blow up on both of them).
+	 */
+	nearestLiftable(
+		self: Readonly<FighterState>,
+		props: Readonly<Props>,
+		within: number,
+		toSwing = false,
+		them: Readonly<Vec3> | null = null,
+	): number {
 		let best = -1;
 		let bestD = within;
 		for (let i = 0; i < props.count; i++) {
@@ -631,7 +654,15 @@ export class Hands {
 			// (And a bystander, who'll run, less far.)
 			const kind = props.kind(i);
 			if (toSwing && (!swingOf(kind) || PROP_SPECS[kind].bursts)) continue;
-			const d = props.distanceTo(i, self.pos) * (PROP_SPECS[kind].explodes ? 0.6 : kind === "person" ? 1.5 : 1);
+			const off = props.distanceTo(i, self.pos);
+			// (But not with them on top of it by the time it's up: it would only be put down again.)
+			const blast = blastOf(props, i);
+			if (them && blast > 0) {
+				const p = props.position(i);
+				const far = Math.hypot(them.x - p.x, them.z - p.z) - COMING * (off / self.def.runSpeed + UP_IN);
+				if (far < blast + OUTSIDE) continue;
+			}
+			const d = off * (PROP_SPECS[kind].explodes ? 0.6 : kind === "person" ? 1.5 : 1);
 			if (d < bestD) {
 				best = i;
 				bestD = d;
@@ -773,8 +804,8 @@ export class Hands {
 			// Get into range, then let fly: from outside the blast, if it's going to blow up. (A drum of fuel does, on
 			// whatever it meets; a car or a van only once there's hardly anything left of it.)
 			const spec = kind ? PROP_SPECS[kind] : null;
-			const touchy = spec?.explodes && (spec.bursts || props.health(self.holding) < units(TOUCHY));
-			const blast = touchy ? spec.explodes?.radius : undefined;
+			const blast = kind ? blastOf(props, self.holding) : 0;
+			const touchy = blast > 0;
 			// They're where it would reach them, or near enough to step in: round (or down) it comes. Not at someone
 			// lying there, though: when they're up.
 			const down = lying(other);
@@ -791,9 +822,9 @@ export class Hands {
 			}
 			// They've come right up to it, and if it backed off they'd only keep up: at them with it from here, or
 			// if that would blow up in both their faces, down with it and fight.
-			if (blast === undefined && dist < CARRY_CLOSE && !down && !only) return press(Button.Kick);
-			if (blast !== undefined && dist < THROW.clearOf + 0.4 && !down) return press(Button.Grab);
-			if (blast !== undefined && dist < blast + 1.5) return makeInput(-dx / dist, -dz / dist, 0);
+			if (!touchy && dist < CARRY_CLOSE && !down && !only) return press(Button.Kick);
+			if (touchy && dist < THROW.clearOf + 0.4 && !down) return press(Button.Grab);
+			if (touchy && dist < blast + OUTSIDE) return makeInput(-dx / dist, -dz / dist, 0);
 			// (No further off than it gets to before they've had all day to see it coming: see LET_FLY.)
 			const flies = spec ? spec.throwSpeed * (this.busyThem ? LET_FLY.caught : LET_FLY.within) : 0;
 			const far = flies + (this.rushed ? LET_FLY.rushed : 0);

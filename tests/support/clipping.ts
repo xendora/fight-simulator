@@ -1,6 +1,7 @@
 import { expect, it } from "vitest";
 import { Animator } from "../../src/anim/animator";
-import { CAPE_COLS, CAPE_ROWS, Cape, type CapePlace, capeInputs, newCapeInputs } from "../../src/anim/cape";
+import { CAPE_COLS, CAPE_ROWS, type Cape, type CapePlace } from "../../src/anim/cape";
+import { capeOf } from "../../src/anim/capeSheet";
 import { CLEAR_TOLERANCE, Clearance } from "../../src/anim/clearance";
 import { posePair, SKIN } from "../../src/anim/pair";
 import { limpFrame, Ragdoll } from "../../src/anim/ragdoll";
@@ -169,11 +170,7 @@ export function neverClip(group: keyof typeof PLACES): void {
 				for (const d of dummies) d.mode = "attack";
 				const animators = [new Animator(), new Animator()] as const;
 				// Capes are part of the fighter: they're kept out of everything too.
-				const capes = sim.fighters.map((f) => {
-					const c = f.def.look.cape;
-					return c ? new Cape({ length: c.length, width: 0.9, flare: c.flare }) : null;
-				});
-				const capeIn = newCapeInputs();
+				const capes = sim.fighters.map((f) => capeOf(f.def.look));
 				const push = { x: 0, y: 0, z: 0 };
 				for (let t = 0; t < 60 * 40; t++) {
 					const [f0, f1] = sim.fighters;
@@ -217,15 +214,15 @@ export function neverClip(group: keyof typeof PLACES): void {
 						const cape = capes[f.index];
 						if (cape) {
 							const placed = { ...at, x: at.x + shift.x, y: at.y + shift.y, z: at.z + shift.z };
-							capeInputs(joints, placed, f.def.look.bulk, capeIn);
-							cape.step(DT, capeIn, at.scale, (p, r, out, toward) => clearance.pushOut(p, r, out, toward));
+							cape.update(DT, joints, placed, clearance);
 							worn.ticks++;
-							if (downTheChest(cape, joints, placed)) worn.inFront++;
-							for (let i = 0; i < cape.points.length; i += 3) {
+							if (downTheChest(cape.cloth, joints, placed)) worn.inFront++;
+							const { points } = cape.sheet;
+							for (let i = 0; i < points.length; i += 3) {
 								const p = {
-									x: cape.points[i] as number,
-									y: cape.points[i + 1] as number,
-									z: cape.points[i + 2] as number,
+									x: points[i] as number,
+									y: points[i + 1] as number,
+									z: points[i + 2] as number,
 								};
 								if (!clearance.pushOut(p, 0, push)) continue;
 								const deep = Math.hypot(push.x, push.y, push.z);

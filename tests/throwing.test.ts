@@ -540,6 +540,40 @@ describe("something that comes down on a fighter", () => {
 		expect(props.inTheWay(0)).toBe(true);
 	});
 
+	it("is sent off them the way it has room to go: not into a post, and along it with one on either side", async () => {
+		const { half } = PROP_SPECS.car;
+		/** A car over a fighter a little to one side of its middle, with a lamp post right beside it on these sides. */
+		const beside = async (sides: readonly number[]) => {
+			const arena = plainArena();
+			arena.props = [
+				{ kind: "car", at: { x: 0, z: 0 }, yaw: 0 },
+				...sides.map((s) => ({ kind: "lamp" as const, at: { x: s * (half.x + 0.4), z: 0.2 }, yaw: 0 })),
+			];
+			arena.spawns = [
+				{ x: 5, y: 0, z: 0 },
+				{ x: 9, y: 0, z: 0 },
+			];
+			const [k, bas] = heroes();
+			const sim = await Sim.create({ arena, fighters: [k, bas] });
+			sims.push(sim);
+			for (let i = 0; i < 10; i++) sim.step([NEUTRAL, NEUTRAL]);
+			const props = sim.props as NonNullable<typeof sim.props>;
+			const [me] = sim.fighters;
+			me.pos.x = me.prevPos.x = 0.35;
+			for (let t = 0; t < 150; t++) sim.step([NEUTRAL, NEUTRAL]);
+			for (let s = 0; s < sides.length; s++) expect(props.standing(1 + s), `post ${s}`).toBe(true);
+			expect(props.parted(0)).toBe(false);
+			expect(overhead(sim, 0, 0)).toBeGreaterThan(0.3);
+			return props.position(0);
+		};
+		// (Nothing there: across it, to the side they're further from.)
+		expect((await beside([])).x).toBeLessThan(-1);
+		expect((await beside([-1])).x).toBeGreaterThan(1);
+		const along = await beside([-1, 1]);
+		expect(Math.abs(along.x)).toBeLessThan(0.5);
+		expect(Math.abs(along.z)).toBeGreaterThan(half.z);
+	});
+
 	it("pushing against a car, or standing on its roof, doesn't move it", async () => {
 		// The first car is at (12.5, -5.5), 1.9 m wide.
 		const sim = await city([10.9, -5.5], [3, -5.5]);

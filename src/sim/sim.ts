@@ -146,6 +146,8 @@ const UP = [
 
 /** Below this height a fighter is put back at their spawn point. */
 const FALL_LIMIT = -30;
+/** The character controller keeps a fighter this far off whatever it's against (m). */
+const SKIN = 0.02;
 
 /**
  * The whole game state and its rules. It has no idea a renderer exists:
@@ -214,8 +216,11 @@ export class Sim {
 	private readonly jolt: Vec3 = { x: 0, y: 0, z: 0 };
 	private readonly swungBox = new Float32Array(7);
 	private readonly wayOff = { x: 1, z: 0 };
+	private readonly wayRoom = { x: 1, z: 0 };
 	/** The colliders of the arena's own walls and blocks (which never break). */
 	private readonly arenaWalls = new Set<number>();
+	/** The ground's own collider (by handle). */
+	private readonly grounds = new Set<number>();
 	private readonly wallBlocks: ArenaBlock[] = [];
 	/** The height of the top of the boundary walls (undefined: there are none). */
 	private wallTop: number | undefined;
@@ -265,6 +270,7 @@ export class Sim {
 				this.arenaWalls.add(collider.handle);
 				this.wallBlocks.push(block);
 			}
+			if (block.kind === "ground") this.grounds.add(collider.handle);
 			if (block.kind === "wall")
 				this.wallTop = Math.min(this.wallTop ?? Number.POSITIVE_INFINITY, block.center.y + block.half.y);
 		}
@@ -301,7 +307,7 @@ export class Sim {
 			this.colliders.push(collider);
 		}
 
-		this.controller = this.world.createCharacterController(0.02);
+		this.controller = this.world.createCharacterController(SKIN);
 		this.controller.enableAutostep(0.35, 0.2, false);
 		this.controller.enableSnapToGround(0.3);
 		this.controller.setMaxSlopeClimbAngle((50 * Math.PI) / 180);
@@ -1050,7 +1056,9 @@ export class Sim {
 		const at = this.probe;
 		const side = this.wayOff;
 		for (let i = 0; i < props.count; i++) {
-			if (!props.inTheWay(i)) continue;
+			// (Or it has given way already, and come to rest on them: sent into something that stopped it, say.)
+			const again = props.parted(i) && props.still(i, ON_FIGHTER.still);
+			if (!again && !props.inTheWay(i)) continue;
 			const p = props.position(i);
 			const half = props.half(i);
 			const reach = Math.hypot(half.x, half.y, half.z);
@@ -1091,9 +1099,50 @@ export class Sim {
 				awayX = v.x;
 				awayZ = v.z;
 			}
-			const far = props.wayOff(i, awayX, awayZ, side) + widest + CUT.clear;
-			props.giveWay(i, side.x, side.z, far / ON_FIGHTER.within, ON_FIGHTER.up);
+			// The first of these ways it has room to go: across it to that side, or to the other, or along it. (The most
+			// room, if none has. A van sent into a lamp post was stopped where it was, over the heads of the two of them.)
+			const way = this.wayRoom;
+			let most = -1;
+			let fast = 0;
+			for (let n = 0; n < 4 && most < 1; n++) {
+				const to = n % 2 === 0 ? 1 : -1;
+				const far = props.wayOff(i, awayX * to, awayZ * to, side, n > 1) + widest + CUT.clear;
+				const room = this.roomToGo(i, side, far);
+				if (room <= most) continue;
+				most = room;
+				way.x = side.x;
+				way.z = side.z;
+				fast = far / ON_FIGHTER.within;
+			}
+			if (!again || most > ON_FIGHTER.room) props.giveWay(i, way.x, way.z, fast, ON_FIGHTER.up);
 		}
+	}
+
+	/** How much of the way there (0 to 1: `far` metres along the ground) a loose prop can go before something stops it. */
+	private roomToGo(i: number, way: Readonly<{ x: number; z: number }>, far: number): number {
+		const props = this.props as Props;
+		const half = props.half(i);
+		const least = props.mass(i) * ON_FIGHTER.stops;
+		const hit = this.world.castShape(
+			props.position(i),
+			props.lay(i),
+			{ x: way.x * far, y: 0, z: way.z * far },
+			new RAPIER.Cuboid(half.x - CARRY.skin, half.y - CARRY.skin, half.z - CARRY.skin),
+			0,
+			1,
+			false,
+			RAPIER.QueryFilterFlags.EXCLUDE_KINEMATIC | RAPIER.QueryFilterFlags.EXCLUDE_SENSORS,
+			undefined,
+			undefined,
+			undefined,
+			(c) => {
+				// (A wall, a post, or something about as heavy: anything lighter it takes along.)
+				if (this.stopsCarried(c.handle)) return true;
+				const other = props.propOf(c.handle);
+				return other !== undefined && other !== i && (props.standing(other) || props.mass(other) >= least);
+			},
+		);
+		return hit ? hit.time_of_impact : 1;
 	}
 
 	/**
@@ -3293,10 +3342,12 @@ export class Sim {
 		const m = this.controller.computedMovement();
 		this.passing = false;
 		const hits: ChunkHit[] = [];
+		let clear = true;
 		for (let k = 0; k < this.controller.numComputedCollisions(); k++) {
 			const c = this.controller.computedCollision(k);
 			const handle = c?.collider?.handle;
 			if (handle === undefined || !c) continue;
+			if (!this.grounds.has(handle)) clear = false;
 			const prop = props?.propOf(handle);
 			const wall = this.arenaWalls.has(handle);
 			const chunk = this.destruction?.chunkOf(handle);
@@ -3325,7 +3376,17 @@ export class Sim {
 				grounded = false;
 			}
 		}
-		return { asked: want, moved: { x: m.x, y: m.y, z: m.z }, grounded, hits };
+		// The ground is flat, its top at 0 everywhere, with nothing under it: whoever is on it stays on it till they jump
+		// or come to something. (The controller's sums are a little out on one as wide as the plain's. At a sprint they
+		// had a body sink into it, on some lines, by a third of a metre and more; and at a dash hop up off it, a hand's
+		// breadth, which ended one dash in five.)
+		let up = m.y;
+		const along = clear && f.grounded && want.y <= 0 && f.pos.y < SKIN * 3;
+		if ((along || f.pos.y + up < SKIN / 2) && Math.max(Math.abs(f.pos.x), Math.abs(f.pos.z)) < this.arena.halfSize) {
+			up = SKIN - f.pos.y;
+			grounded = true;
+		}
+		return { asked: want, moved: { x: m.x, y: up, z: m.z }, grounded, hits };
 	}
 
 	/**

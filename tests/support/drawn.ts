@@ -1,5 +1,6 @@
 import { Animator } from "../../src/anim/animator";
 import { Clearance } from "../../src/anim/clearance";
+import type { Step } from "../../src/anim/gait";
 import { posePair, SKIN } from "../../src/anim/pair";
 import { type Joints, newJoints } from "../../src/anim/skeleton";
 import type { ArenaDef } from "../../src/content/arena";
@@ -34,6 +35,13 @@ export class DrawnPair {
 		arena: ArenaDef,
 	) {
 		this.clearance = new Clearance(arena, sim.destruction ?? undefined, sim.props ?? undefined);
+	}
+
+	/** The feet that came down as they were last posed. */
+	steps(): Step[] {
+		const out: Step[] = [];
+		for (const f of this.sim.fighters) this.animators[f.index].gait.steps(f.index, f.pos.y, out);
+		return out;
 	}
 
 	pose(dt = DT): void {

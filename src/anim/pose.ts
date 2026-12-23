@@ -1,3 +1,5 @@
+import { TOES } from "./limbs";
+
 /**
  * A pose, written the way a person would describe it: where the hands and
  * feet are, how the torso leans and twists. Arms and legs are then solved
@@ -29,6 +31,12 @@ export interface Pose {
 	/** Positive nods down. */
 	headPitch: number;
 	headYaw: number;
+	/** How far each foot's toes are pointed past square to the shin, wherever there's room for it (see limbs.ts). Under 0, the heel leads. */
+	toesL: number;
+	toesR: number;
+	/** 1: put down on the ground, so up on its toes just as far as there's room for, and pointing the way its knee goes. 0: as it comes. */
+	downL: number;
+	downR: number;
 	handL: P3;
 	handR: P3;
 	footL: P3;
@@ -41,7 +49,21 @@ export interface Pose {
 }
 
 const VEC_KEYS = ["hip", "handL", "handR", "footL", "footR", "elbowL", "elbowR", "kneeL", "kneeR"] as const;
-const NUM_KEYS = ["spin", "bodyPitch", "lift", "pelvisYaw", "lean", "side", "twist", "headPitch", "headYaw"] as const;
+const NUM_KEYS = [
+	"spin",
+	"bodyPitch",
+	"lift",
+	"pelvisYaw",
+	"lean",
+	"side",
+	"twist",
+	"headPitch",
+	"headYaw",
+	"toesL",
+	"toesR",
+	"downL",
+	"downR",
+] as const;
 export const POSE_VEC_KEYS: readonly (typeof VEC_KEYS)[number][] = VEC_KEYS;
 export const POSE_NUM_KEYS: readonly (typeof NUM_KEYS)[number][] = NUM_KEYS;
 
@@ -57,6 +79,10 @@ export const NEUTRAL_POSE: Readonly<Pose> = {
 	twist: 0,
 	headPitch: 0,
 	headYaw: 0,
+	toesL: TOES,
+	toesR: TOES,
+	downL: 0,
+	downR: 0,
 	handL: [0.25, 0.85, 0],
 	handR: [-0.25, 0.85, 0],
 	footL: [0.12, 0.08, 0],

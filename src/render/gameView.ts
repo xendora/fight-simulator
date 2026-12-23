@@ -2,6 +2,7 @@ import * as THREE from "three/webgpu";
 import { Blood } from "../anim/blood";
 import { Clearance } from "../anim/clearance";
 import { groundKeeps, indoorGround } from "../anim/floorDamage";
+import type { Step } from "../anim/gait";
 import { poseOrder } from "../anim/pair";
 import { TERRAIN, Terrain } from "../anim/terrain";
 import { WallDents } from "../anim/wallDents";
@@ -167,6 +168,7 @@ export class GameView {
 	private readonly floors = new FloorImpacts(this.debris);
 	/** What's under anyone's feet, for the ear (see `underfoot`). */
 	private readonly underfeet = new Underfeet();
+	private readonly stepped: Step[] = [];
 	/** The people in the street (in the city), and their drawing. */
 	private crowd: Crowd | null = null;
 	private readonly crowdView = new CrowdView();
@@ -1558,6 +1560,13 @@ export class GameView {
 	locate(p: Readonly<{ x: number; y: number; z: number }>, glance = false): Voice {
 		if (this.directing) return heardAt(p, this.camera, false, EAR.film);
 		return heardAt(p, this.camera, !glance && this.city?.walled(this.camera.position, p));
+	}
+
+	/** The feet that came down as the fighters were last drawn, for the ear (see `Feet`). */
+	steps(sim: Sim): readonly Step[] {
+		this.stepped.length = 0;
+		for (const f of sim.fighters) this.fighters[f.index]?.steps(f, this.stepped);
+		return this.stepped;
 	}
 
 	/** What a foot comes down on at a point in the world, for the ear (see `Underfeet`). */

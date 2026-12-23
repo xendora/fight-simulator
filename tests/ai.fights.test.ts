@@ -74,13 +74,15 @@ describe("the AI opponent", () => {
 		"uses the city: throws things, knocks you into them and through buildings",
 		async () => {
 			const results: MatchResult[] = [];
-			for (let seed = 1; seed <= 10; seed++) results.push(await spar({ seed, maxTicks: 60 * 90 }));
+			// (A boundary wall is cracked in about one fight in five, now and then several times over: thirty fights, as
+			// ten can have none by nothing but the luck of their seeds.)
+			for (let seed = 1; seed <= 30; seed++) results.push(await spar({ seed, maxTicks: 60 * 90 }));
 			const count = (k: string) => results.reduce((s, r) => s + (r.counts[k] ?? 0), 0);
-			expect(count("propThrow")).toBeGreaterThan(0);
+			expect(count("propThrow")).toBeGreaterThanOrEqual(15);
 			// Bodies knocked into the boundary walls hard enough to crack them.
 			expect(count("wallCrack")).toBeGreaterThan(0);
 			// Bodies sent through building walls, most fights.
-			expect(count("smashThrough")).toBeGreaterThanOrEqual(5);
+			expect(count("smashThrough")).toBeGreaterThanOrEqual(60);
 			// And all the rest: strings, grabs, stomps, blocks and parries.
 			for (const k of ["attack", "grabbed", "stomp", "block", "parry"]) expect(count(k), k).toBeGreaterThan(0);
 		},
