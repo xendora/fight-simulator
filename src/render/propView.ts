@@ -2,7 +2,7 @@ import { mergeGeometries } from "three/addons/utils/BufferGeometryUtils.js";
 import { float, materialColor, materialMetalness, materialRoughness, mix, smoothstep, vec3, vec4 } from "three/tsl";
 import * as THREE from "three/webgpu";
 import { TERRAIN, type Terrain } from "../anim/terrain";
-import { PROP_SPECS, type PropKind } from "../content/props";
+import { PROP_SPECS, type PropKind, type PropMaterial } from "../content/props";
 import type { Props } from "../sim/props";
 import type { Vec3 } from "../sim/vec";
 import { CarBits } from "./carBits";
@@ -405,6 +405,15 @@ export class PropView {
 		}
 		this.carBits?.reset();
 		this.time = 0;
+	}
+
+	/** What the prop is made of that someone with their feet here is up on (null: they aren't on one). */
+	madeUnder(p: Readonly<Vec3>): PropMaterial | null {
+		const s = this.props;
+		const under = { x: p.x, y: p.y - 0.08, z: p.z };
+		for (let i = 0; i < s.count; i++)
+			if (s.present(i) && s.distanceTo(i, under) < 0.12) return PROP_SPECS[s.kind(i)].material;
+		return null;
 	}
 
 	/** Follow the simulation (between its last two ticks), and show each car's damage. */

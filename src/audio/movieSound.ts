@@ -1,8 +1,13 @@
 import { MOVES } from "../content/moves";
 import type { SimEvent } from "../sim/events";
 import type { Sim } from "../sim/sim";
+import { type Around, Loops } from "./around";
+import { evenOut } from "./loudness";
+import { type Band, type CutShort, MUSIC_LEVEL, Music } from "./music";
+import { Place } from "./place";
 import { Score } from "./score";
-import { CENTRE, Synth, type Voice } from "./synth";
+import { CENTRE, type Locate, Synth } from "./synth";
+import { type Ending, TRACKS, type Track } from "./tracks";
 
 /**
  * How a movie sounds.
@@ -23,11 +28,10 @@ import { CENTRE, Synth, type Voice } from "./synth";
  */
 export type SoundStyle = "action" | "duel" | "exchange";
 
-/** The sound that runs on under a movie (0..1 each): wind, a drone, the game's music, and how muffled it all is (slow motion). */
+/** The sound that runs on under a movie (0..1 each): wind, a drone, and how muffled it all is (slow motion). */
 export interface Bed {
 	wind: number;
 	drone: number;
-	music: number;
 	muffle: number;
 	/** How hard the score drives, for a scene that has one. */
 	score?: number;
@@ -100,16 +104,14 @@ export class MovieSound {
 
 	/** Each frame: the bed, and the heartbeat. */
 	frame(m: MovieMoment): void {
-		if (this.style === "action") {
-			this.bed({ wind: 0, drone: 0, music: m.over ? 0 : 1, muffle: 0 });
-			return;
-		}
+		// (The game's own sound has all it needs from the fight.)
+		if (this.style === "action") return;
 		this.blades = m.blades ?? [false, false];
 		if (this.style === "exchange") {
 			// (The score is the script's, start to finish: only the wind comes and goes with it.)
 			const score = m.score ?? 0;
 			const wind = score < 0.05 ? SCORE.wind.alone : score < 0.15 ? SCORE.wind.calm : SCORE.wind.fighting * 0.6;
-			this.bed({ wind, drone: 0, music: 0, muffle: m.slow < 0.5 ? 0.85 : 0, score });
+			this.bed({ wind, drone: 0, muffle: m.slow < 0.5 ? 0.85 : 0, score });
 			return;
 		}
 		this.heat *= Math.exp(-SCORE.cool * m.dt);
@@ -122,7 +124,6 @@ export class MovieSound {
 		this.bed({
 			wind,
 			drone: silent || m.over ? 0 : Math.min(1, this.heat),
-			music: 0,
 			muffle: m.slow < 0.5 ? 1 : 0,
 		});
 		if (calm && !silent && !m.over && this.sinceBeat >= SCORE.pulseEvery) {
@@ -136,7 +137,7 @@ export class MovieSound {
 	 * moves); what it leaves to the game's own sound (a wall breaking, a car,
 	 * an explosion) it returns.
 	 */
-	handle(events: readonly SimEvent[], sim: Sim, locate: (p: { x: number; y: number; z: number }) => Voice): SimEvent[] {
+	handle(events: readonly SimEvent[], sim: Sim, locate: Locate): SimEvent[] {
 		if (this.style === "action") return events.slice();
 		const rest: SimEvent[] = [];
 		const s = this.synth;
@@ -278,6 +279,90 @@ export function recordingSynth(calls: SynthCall[], bus: SynthCall["bus"], clock:
 	});
 }
 
+/** Something asked of the game's music, and when (film seconds). */
+export interface MusicCall {
+	t: number;
+	name: "begin" | "start" | "stop" | "cut" | "answer" | "land" | "top" | "dip" | "pickUp" | "intensity";
+	args: unknown[];
+}
+
+/** The same for the music: it's told what the game's is, and only writes it down. */
+export class WrittenMusic implements Band {
+	on = false;
+	key = (TRACKS[0] as Track).root;
+	private level = -1;
+	/** What it was picked up from, till the knockout says how far off that was. */
+	private picked: MusicCall | null = null;
+
+	constructor(
+		private readonly calls: MusicCall[],
+		private readonly clock: () => number,
+	) {}
+
+	private ask(name: MusicCall["name"], ...args: unknown[]): MusicCall {
+		const call = { t: this.clock(), name, args };
+		this.calls.push(call);
+		return call;
+	}
+
+	get intensity(): number {
+		return this.level;
+	}
+
+	set intensity(level: number) {
+		if (level === this.level) return;
+		this.level = level;
+		this.ask("intensity", level);
+	}
+
+	begin(track: Track, seed: number, resting = false): void {
+		this.key = track.root;
+		this.ask("begin", track, seed, resting);
+	}
+
+	/** (How long before the knockout this is, nobody knows till it comes.) */
+	pickUp(was: CutShort): void {
+		this.on = true;
+		this.key = was.track.root;
+		this.picked = this.ask("pickUp", was, 0);
+	}
+
+	start(): void {
+		this.on = true;
+		this.ask("start");
+	}
+
+	stop(fade?: number): void {
+		this.on = false;
+		this.ask("stop", fade);
+	}
+
+	cut(): void {
+		if (this.picked) this.picked.args[1] = this.clock() - this.picked.t;
+		this.picked = null;
+		this.ask("cut");
+	}
+
+	answer(how: Ending, whole: boolean): void {
+		this.ask("answer", how, whole);
+	}
+
+	land(hold: number): void {
+		this.ask("land", hold);
+	}
+
+	top(): void {
+		this.ask("top");
+	}
+
+	dip(deep: number, hold: number): void {
+		this.ask("dip", deep, hold);
+	}
+
+	/** (Rendered, it lays itself down as it goes.) */
+	update(): void {}
+}
+
 /** An echo, made in code: a couple of seconds of noise dying away, a little different in each ear. */
 function impulse(ctx: BaseAudioContext, seconds: number): AudioBuffer {
 	const len = Math.floor(ctx.sampleRate * seconds);
@@ -411,23 +496,36 @@ export function movieChain(ctx: BaseAudioContext, out: AudioNode, style: SoundSt
 	};
 }
 
-/** What a film's sound is made from: the synth's calls, the bed as it went, and when the game's music played. */
+/**
+ * What a film's sound is made from: the synth's calls and the music's, the bed as it went, and for the game's own sound
+ * what ran on round the fight (see `Loops`) and the place it was all in (how much of a street, and of a room: see
+ * `Place`).
+ */
 export interface FilmSound {
 	style: SoundStyle;
 	calls: SynthCall[];
+	music: MusicCall[];
 	beds: { t: number; bed: Bed }[];
+	around: { t: number; now: Around }[];
+	places: { t: number; street: number; room: number }[];
 	seconds: number;
 }
 
 /** Rendering a film's sound, it stops this often to lay down what comes next, and that this far ahead (seconds). */
 const LAID = { every: 1, ahead: 1.5 } as const;
+/** And this often to bring the music on, which lays itself down a little ahead of the clock. */
+const PLAYED_ON = 0.1;
+/** The last of it dies away, about as a clip's picture goes to black, rather than being cut off (s). */
+const GOES = 0.6;
+/** A context stops only between one of these and the next (samples). */
+const QUANTUM = 128;
 
 /**
- * Render a film's sound offline: every call played again at its time, the
- * bed moved as it was, through the same chains, into one stereo buffer.
+ * Render a film's sound offline: every call played again at its time, the bed and what ran on moved as they were, and
+ * the music told what it was told when it was told it, through the same chains, into one stereo buffer. Then all of it
+ * is brought to the one loudness (see `evenOut`).
  */
 export async function renderFilmSound(film: FilmSound, sampleRate = 48_000): Promise<AudioBuffer> {
-	const { Music } = await import("./music");
 	const ctx = new OfflineAudioContext(2, Math.ceil(film.seconds * sampleRate), sampleRate);
 	const limiter = ctx.createDynamicsCompressor();
 	limiter.threshold.value = -10;
@@ -435,32 +533,46 @@ export async function renderFilmSound(film: FilmSound, sampleRate = 48_000): Pro
 	limiter.ratio.value = 12;
 	limiter.attack.value = 0.002;
 	limiter.release.value = 0.15;
-	// (A hair under full: the limiter lets the very front of a blow through, and the encoder adds a little of its own.)
-	const trim = ctx.createGain();
-	trim.gain.value = 0.9;
-	limiter.connect(trim).connect(ctx.destination);
+	const out = ctx.createGain();
+	out.gain.setValueAtTime(1, Math.max(0, film.seconds - GOES));
+	out.gain.linearRampToValueAtTime(0, film.seconds);
+	limiter.connect(out).connect(ctx.destination);
 	const master = ctx.createGain();
 	master.gain.value = 0.8;
 	master.connect(limiter);
 	const movie = movieChain(ctx, master, film.style, false);
-	const game = new Synth(ctx, movie.plain);
-	for (const { t, bed } of film.beds) movie.set(bed, t);
-	// The game's music, while the bed asked for it.
+	const place = new Place(ctx, movie.plain);
+	const game = new Synth(ctx, place.in, movie.plain);
 	const musicGain = ctx.createGain();
-	musicGain.gain.value = 0.32;
+	musicGain.gain.value = MUSIC_LEVEL;
 	musicGain.connect(master);
 	const music = new Music(ctx, musicGain);
-	let from = -1;
-	for (const { t, bed } of film.beds) {
-		if (bed.music > 0 && from < 0) from = t;
-		if (bed.music <= 0 && from >= 0) {
-			music.renderBetween(from, t);
-			from = -1;
-		}
+
+	/** What there is to do each time it stops, by the quantum. (It can stop once at each, and not before the first.) */
+	const stops = new Map<number, (() => void)[]>();
+	const at = (t: number, what: () => void) => {
+		const k = Math.round((t * sampleRate) / QUANTUM);
+		const there = stops.get(k);
+		if (there) there.push(what);
+		else stops.set(k, [what]);
+	};
+	for (const { t, street, room } of film.places) at(t, () => place.set(street, room, ctx.currentTime));
+	for (const { t, bed } of film.beds) movie.set(bed, t);
+	if (film.around.length > 0) {
+		const loops = new Loops(ctx, movie.plain);
+		for (const { t, now } of film.around) at(t, () => loops.set(now, ctx.currentTime));
 	}
-	if (from >= 0) music.renderBetween(from, film.seconds);
-	// Everything else is laid down as it comes to it, a little ahead, not all at the start: thousands of notes
-	// waiting their turn would each cost it time from the first moment to the last.
+	if (film.music.some((c) => c.name === "start" || c.name === "pickUp")) {
+		const told = music as unknown as Record<string, (...args: unknown[]) => void>;
+		for (const { t, name, args } of film.music)
+			at(t, () => {
+				if (name === "intensity") music.intensity = args[0] as number;
+				else told[name]?.call(music, ...args);
+			});
+		for (let t = 0; t < film.seconds; t += PLAYED_ON) at(t, () => {});
+	}
+	// The sounds are laid down as it comes to them, a little ahead, not all at the start: thousands of notes waiting
+	// their turn would each cost it time from the first moment to the last.
 	const scored = film.beds.some((b) => (b.bed.score ?? 0) > 0);
 	let bed = 0;
 	const level = (t: number) => {
@@ -480,12 +592,21 @@ export async function renderFilmSound(film: FilmSound, sampleRate = 48_000): Pro
 			play?.apply(synth, c.args);
 		}
 	};
-	layTo(LAID.ahead);
-	for (let t = LAID.every; t < film.seconds; t += LAID.every) {
-		void ctx.suspend(t).then(() => {
-			layTo(t + LAID.ahead);
-			void ctx.resume();
-		});
+	for (let t = 0; t < film.seconds; t += LAID.every) at(t, () => layTo(t + LAID.ahead));
+	for (const [k, all] of stops) {
+		const go = () => {
+			for (const what of all) what();
+			music.update();
+		};
+		const t = (k * QUANTUM) / sampleRate;
+		if (k === 0) go();
+		else if (t < film.seconds)
+			void ctx.suspend(t).then(() => {
+				go();
+				void ctx.resume();
+			});
 	}
-	return ctx.startRendering();
+	const made = await ctx.startRendering();
+	evenOut([made.getChannelData(0), made.getChannelData(1)], sampleRate);
+	return made;
 }

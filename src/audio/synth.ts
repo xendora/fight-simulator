@@ -1,6 +1,9 @@
 import type { Made } from "../content/city";
+import type { HeroVoice } from "../content/fighters";
 import type { StrikePart } from "../content/moves";
+import type { Vec3 } from "../sim/vec";
 import type { Cue } from "./cues";
+import { TREADS, type Underfoot, WHOLE_FLAGS } from "./steps";
 
 /**
  * Every sound in the game, generated: no sound files. Each recipe builds a
@@ -14,12 +17,24 @@ export interface Voice {
 	pan: number;
 	level: number;
 	behind?: boolean;
+	/** How dull it's got on the way (far off, or through a wall): nothing much of it over this (Hz). */
+	cut?: number;
+	/** In the player's own ear, not out in the place (which doesn't ring for it: see place.ts). */
+	near?: boolean;
 }
+
+/**
+ * Where a point in the world is for the ear (the view answers: `GameView.locate`). Asked once a sound, it looks for
+ * walls between, too. What's asked every frame is asked at a `glance`, without that.
+ */
+export type Locate = (p: Readonly<Vec3>, glance?: boolean) => Voice;
 
 /** A sound from behind loses its edge: nothing much over this (Hz). */
 const BEHIND = 5000;
+/** Dulled to no lower than this, a sound's as good as whole: not worth a filter (Hz). */
+const WHOLE = 14000;
 
-export const CENTRE: Voice = { pan: 0, level: 1 };
+export const CENTRE: Voice = { pan: 0, level: 1, near: true };
 
 /** What something that gets hit is made of. */
 export type Material = Made;
@@ -33,6 +48,11 @@ const LOUDEST = 1.25;
  * cut by nothing in particular (a dodge, a throw).
  */
 const SWING = { before: 0.014, cut: 0.03, from: 0.07, level: 0.37 };
+
+/**
+ * How loud a footstep is, all told: a runner's some 5 dB over the city's hum (see `TREADS` for each kind of ground).
+ */
+const STEP = 0.4;
 
 const rand = (lo: number, hi: number) => lo + Math.random() * (hi - lo);
 /** A number a little off what it is, by up to a share of it either way. */
@@ -56,6 +76,92 @@ const STRIKERS: Record<StrikePart, { band: number; q: number; thump: number; cra
 /** The crowd's voices, against how they were first made: a full cheer some 9 dB under a jab, not 17. */
 const CROWD_LOUD = 2.5;
 
+/** What a fighter says: as they throw a big one, as one lands on them, and as the last one does. */
+export type Shout = "effort" | "pain" | "cry";
+
+/** The mouth's three resonances (Hz), in one of plain size: open, half open, wide, round, and closing on it. */
+const MOUTHS = {
+	ah: [760, 1240, 2560],
+	uh: [620, 1160, 2440],
+	eh: [590, 1700, 2560],
+	oh: [520, 880, 2400],
+	shut: [310, 960, 2250],
+} as const;
+
+/**
+ * How each is said: how long it is (s, the least of them to the most); its pitch as it begins, at its height and as
+ * it ends (against the voice's own), and how far in that height is; the mouths it goes from and to (one of these
+ * each time, never the last one again); how much of it is voice, the least of them and the most (the rest is
+ * breath: a light effort is hardly more than that), and how far in it begins to give out; how much breath, and
+ * how much of that is left all through and at the end of it; how rough it is, against the voice's own; and how loud.
+ */
+const SAID: Record<
+	Shout,
+	{
+		length: readonly [number, number];
+		pitch: readonly [number, number, number];
+		height: number;
+		mouths: readonly (readonly [keyof typeof MOUTHS, keyof typeof MOUTHS])[];
+		voiced: readonly [number, number];
+		holds: number;
+		breath: number;
+		left: readonly [number, number];
+		rough: number;
+		loud: number;
+	}
+> = {
+	effort: {
+		length: [0.13, 0.25],
+		pitch: [0.95, 1.14, 0.8],
+		height: 0.25,
+		mouths: [
+			["ah", "uh"],
+			["uh", "shut"],
+			["eh", "uh"],
+			["uh", "uh"],
+		],
+		voiced: [0.3, 1],
+		holds: 0.4,
+		breath: 1.1,
+		left: [0.28, 0.28],
+		rough: 0.8,
+		loud: 0.27,
+	},
+	pain: {
+		length: [0.17, 0.38],
+		pitch: [1.34, 1.28, 0.7],
+		height: 0.15,
+		mouths: [
+			["uh", "shut"],
+			["ah", "uh"],
+			["oh", "shut"],
+			["eh", "shut"],
+		],
+		voiced: [0.65, 1],
+		holds: 0.35,
+		breath: 0.6,
+		left: [0.3, 0.4],
+		rough: 1.4,
+		loud: 0.32,
+	},
+	cry: {
+		length: [0.85, 1.05],
+		pitch: [1.25, 1.5, 0.5],
+		height: 0.14,
+		mouths: [
+			["ah", "uh"],
+			["eh", "uh"],
+			["uh", "oh"],
+		],
+		voiced: [1, 1],
+		holds: 0.2,
+		breath: 0.8,
+		left: [0.3, 0.6],
+		rough: 1.5,
+		loud: 0.45,
+	},
+};
+
 /** How a blow lands, for its sound (see `Synth.hit`). */
 export interface HitHow {
 	/** What landed (a fist, unless it says). */
@@ -74,10 +180,20 @@ export class Synth {
 	 * offline (a film's sound), everything is laid down at its own time.
 	 */
 	when = 0;
+	/** What each fighter's throat last said: a way to cut it short, and which mouth it was said with (see `shout`). */
+	private readonly throats: { cut: GainNode | null; mouth: number }[] = [
+		{ cut: null, mouth: -1 },
+		{ cut: null, mouth: -1 },
+	];
 
+	/**
+	 * `out` is the place it all happens in; `ear`, where what's only for the player goes (the same, if it isn't
+	 * given).
+	 */
 	constructor(
 		readonly ctx: BaseAudioContext,
 		readonly out: AudioNode,
+		private readonly ear: AudioNode = out,
 	) {
 		const len = Math.floor(ctx.sampleRate * 1.5);
 		this.noise = ctx.createBuffer(1, len, ctx.sampleRate);
@@ -94,12 +210,14 @@ export class Synth {
 		g.gain.value = Number.isFinite(v.level) ? Math.max(0, Math.min(LOUDEST, v.level)) : 1;
 		const p = this.ctx.createStereoPanner();
 		p.pan.value = Number.isFinite(v.pan) ? Math.max(-1, Math.min(1, v.pan)) : 0;
-		if (v.behind) {
+		p.connect(v.near ? this.ear : this.out);
+		const cut = Math.min(v.cut ?? WHOLE, v.behind ? BEHIND : WHOLE);
+		if (cut < WHOLE) {
 			const lp = this.ctx.createBiquadFilter();
 			lp.type = "lowpass";
-			lp.frequency.value = BEHIND;
-			g.connect(lp).connect(p).connect(this.out);
-		} else g.connect(p).connect(this.out);
+			lp.frequency.value = Math.max(100, cut);
+			g.connect(lp).connect(p);
+		} else g.connect(p);
 		return g;
 	}
 
@@ -446,11 +564,81 @@ export class Synth {
 		this.tone(to, "triangle", 330, 140, 0.08 + 0.1 * s, 0.07 + 0.03 * s, 0, 0.002);
 	}
 
-	/** A footstep. */
-	step(v: Voice, heavy: number): void {
+	/**
+	 * A footstep, on whatever's underfoot (`TREADS`): lower and louder under a heavier body, louder at a run (`pace`,
+	 * 0 a walk to 1 flat out), and no two alike. Broken ground crunches, and in the wet it splashes. Measured, a run is 3
+	 * to 5 dB over the city's hum, and the sound on each ground about twice as unlike the next as two steps on the one.
+	 */
+	step(v: Voice, heavy: number, foot: Readonly<Underfoot> = WHOLE_FLAGS, pace = 0.5): void {
 		const to = this.at(v);
-		this.burst(to, "lowpass", rand(520, 820), 0.12 + 0.08 * heavy, 0.04);
-		this.tone(to, "sine", 95 - 20 * heavy, 55, 0.1 + 0.12 * heavy, 0.05);
+		const { heel, sole, knock } = TREADS[foot.on];
+		const loud = vary((0.75 + 0.45 * pace) * (1 + 0.45 * heavy), 0.2) * STEP;
+		const low = vary(1 - 0.15 * heavy, 0.07);
+		const [from, end, hum, lasts] = knock;
+		const after = rand(0.012, 0.03) * (1.4 - 0.6 * pace);
+		// (What's loose or wet underneath takes the hardness off the heel.)
+		const hard = (1 - 0.8 * foot.broken) * (1 - 0.8 * foot.wet);
+		this.burst(to, "bandpass", heel[0] * low, heel[2] * hard * loud, heel[3], { q: heel[1], attack: 0.0015 });
+		this.burst(to, "bandpass", vary(sole[0] * low, 0.08), vary(sole[2], 0.2) * (1 - 0.5 * foot.wet) * loud, sole[3], {
+			q: sole[1],
+			delay: after,
+			attack: 0.006,
+		});
+		this.tone(to, "sine", from * low, end * low, hum * loud * (1 + 0.5 * heavy), lasts, 0, 0.002);
+		// A few pieces of it going under the foot, one after another: chips, and a bigger one among them.
+		if (foot.broken > 0.05)
+			for (let k = 0, n = 2 + Math.round(4 * foot.broken); k < n; k++) {
+				const big = k === 0;
+				const f = big ? rand(360, 480) : rand(1900, 5200);
+				const much = big ? rand(1.3, 1.7) : rand(0.5, 1);
+				this.burst(to, "bandpass", f * low, much * foot.broken * loud, rand(0.01, 0.028), {
+					q: big ? 1.6 : 3,
+					delay: rand(0, 0.1),
+					attack: 0.001,
+				});
+			}
+		// The film of water slapped and thrown out from under it, and now and then a drop of it falling back.
+		if (foot.wet > 0) {
+			this.burst(to, "bandpass", vary(600, 0.1) * low, 0.24 * foot.wet * loud, 0.03, { q: 1, attack: 0.004 });
+			this.burst(to, "bandpass", vary(7000, 0.12), 0.32 * foot.wet * loud, vary(0.13, 0.2), {
+				q: 0.4,
+				sweepTo: 2600,
+				attack: 0.016,
+			});
+			if (Math.random() < 0.6 * foot.wet) {
+				const f = rand(750, 1500);
+				this.tone(to, "sine", f, f * 1.5, 0.05 * loud, 0.03, rand(0.05, 0.12), 0.003);
+			}
+		}
+	}
+
+	/**
+	 * Touching down off a jump, or a kerb (`hard`, 0..1): both feet at once on what's there, and the weight of them. (The
+	 * weight's under it, not over it: the ground's own sound is the one to hear. A hard landing is a `thud`.)
+	 */
+	touchdown(v: Voice, heavy: number, foot: Readonly<Underfoot> = WHOLE_FLAGS, hard = 1): void {
+		this.thud({ ...v, level: v.level * 0.55 * hard }, 0.25 + 0.2 * heavy);
+		this.step({ ...v, level: v.level * (0.8 + 0.8 * hard) }, heavy, foot, 1);
+	}
+
+	/** A foot against a wall on the way up it: the sole's scrape, and a knock. */
+	climb(v: Voice, heavy: number): void {
+		const to = this.at(v);
+		const low = vary(1 - 0.15 * heavy, 0.08);
+		this.burst(to, "bandpass", 1900 * low, vary(0.075, 0.25) * (1 + 0.4 * heavy), 0.1, {
+			q: 0.8,
+			sweepTo: 950,
+			attack: 0.012,
+		});
+		this.burst(to, "bandpass", 620 * low, vary(0.12, 0.2), 0.022, { q: 1.4 });
+		this.tone(to, "sine", 120 * low, 70, 0.07 * (1 + 0.6 * heavy), 0.04);
+	}
+
+	/** Cloth pulled straight by a jump: a soft flick, and the snap at the end of it. */
+	cloth(v: Voice): void {
+		const to = this.at(v);
+		this.burst(to, "bandpass", vary(650, 0.12), 0.1, vary(0.13, 0.15), { q: 0.7, sweepTo: 1700, attack: 0.05 });
+		this.burst(to, "bandpass", vary(2300, 0.12), 0.07, 0.03, { q: 0.9, delay: 0.085, attack: 0.004 });
 	}
 
 	// ── A movie's sound (see movieSound.ts) ─────────────────────────────
@@ -499,6 +687,135 @@ export class Synth {
 		this.tone(to, "sine", 95, 26, 0.9, 1.1);
 		this.burst(to, "lowpass", 600, 0.5, 0.6);
 		this.burst(to, "highpass", 2500, 0.3, 0.08);
+	}
+
+	// ── The heroes' voices ─────────────────────────────────────────────
+
+	/**
+	 * A fighter's shout, in their own voice (see `HeroVoice`): a buzz (a sawtooth, as vocal folds are) and breath,
+	 * through the mouth's three resonances as they go from one shape to another. What keeps it from being a note: the
+	 * buzz is never steady (its pitch shaken by noise, so its low harmonics are clear and its high ones a hiss, as a
+	 * strained voice's are; and beating at half of itself, the rougher the voice the more), breath leads it and
+	 * outlasts it, and a light effort is hardly more than breath. No two are alike. `strength` 0..1, and `throat`,
+	 * whose it is: a throat says one thing at a time, so what it was saying stops.
+	 */
+	shout(v: Voice, who: HeroVoice, what: Shout, strength: number, throat: 0 | 1 = 0, delay = 0): void {
+		const ctx = this.ctx;
+		const S = SAID[what];
+		const s = Math.max(0, Math.min(1, strength));
+		const between = (r: readonly [number, number]) => r[0] + (r[1] - r[0]) * s;
+		const t = ctx.currentTime + this.when + delay;
+		const dur = vary(between(S.length), 0.12);
+		const end = t + dur;
+		const own = this.throats[throat] as (typeof this.throats)[number];
+		if (own.cut) own.cut.gain.setTargetAtTime(0, t, 0.012);
+		// (Not the mouth it was said with last time.)
+		const n = S.mouths.length;
+		let pick = Math.floor(Math.random() * n);
+		if (pick === own.mouth) pick = (pick + 1) % n;
+		own.mouth = pick;
+		const [open, shut] = S.mouths[pick] as (typeof S.mouths)[number];
+
+		const cut = ctx.createGain();
+		cut.connect(this.at(v));
+		own.cut = cut;
+		const out = ctx.createGain();
+		out.gain.value = vary(S.loud * who.loud * (0.62 + 0.38 * s), 0.08);
+		out.connect(cut);
+
+		// The voice: its pitch up as they push, and down as they run out.
+		const pitch = vary(who.pitch, 0.06) * (1 + 0.12 * s);
+		const [from, top, to] = S.pitch;
+		const slide = (o: OscillatorNode, of: number) => {
+			o.frequency.setValueAtTime(pitch * of * from, t);
+			o.frequency.exponentialRampToValueAtTime(pitch * of * vary(top, 0.05), t + dur * S.height);
+			o.frequency.exponentialRampToValueAtTime(pitch * of * vary(to, 0.08), end);
+			o.start(t);
+			o.stop(end + 0.04);
+		};
+		const rough = Math.min(1, who.rasp * S.rough);
+		const buzz = ctx.createOscillator();
+		buzz.type = "sawtooth";
+		slide(buzz, 1);
+		const shaken = ctx.createBufferSource();
+		shaken.buffer = this.noise;
+		const by = ctx.createGain();
+		by.gain.value = 120 + 430 * rough;
+		shaken.connect(by).connect(buzz.frequency);
+		shaken.start(t, Math.random() * 0.3);
+		shaken.stop(end + 0.04);
+		const cords = ctx.createGain();
+		cords.gain.value = 1 - 0.32 * rough;
+		const half = ctx.createOscillator();
+		slide(half, 0.5);
+		const beat = ctx.createGain();
+		beat.gain.value = 0.32 * rough;
+		half.connect(beat).connect(cords.gain);
+		const voiced = ctx.createGain();
+		const on = what === "effort" ? 0.016 : 0.004;
+		const level = Math.max(0.0002, between(S.voiced));
+		voiced.gain.setValueAtTime(0.0001, t);
+		voiced.gain.setValueAtTime(0.0001, t + on);
+		voiced.gain.exponentialRampToValueAtTime(level, t + on + 0.014);
+		voiced.gain.setValueAtTime(level, t + Math.max(on + 0.015, dur * S.holds));
+		voiced.gain.exponentialRampToValueAtTime(level * 0.3, t + dur * 0.8);
+		voiced.gain.exponentialRampToValueAtTime(0.0001, end + 0.03);
+		buzz.connect(cords).connect(voiced);
+
+		// The breath: a push of it before the voice, some all through, and the last of it after.
+		const air = ctx.createBufferSource();
+		air.buffer = this.noise;
+		const blown = Math.max(0.0002, vary(who.breath * S.breath, 0.15));
+		const breath = ctx.createGain();
+		breath.gain.setValueAtTime(0.0001, t);
+		breath.gain.exponentialRampToValueAtTime(blown, t + 0.012);
+		breath.gain.exponentialRampToValueAtTime(blown * S.left[0], t + 0.012 + dur * 0.3);
+		breath.gain.exponentialRampToValueAtTime(blown * S.left[1], t + dur * 0.75);
+		breath.gain.exponentialRampToValueAtTime(0.0001, end + 0.09);
+		air.connect(breath);
+		air.start(t, Math.random() * 0.3);
+		air.stop(end + 0.1);
+
+		// The mouth: what of each gets out of it.
+		for (const [i, q, share] of [
+			[0, 4.5, 1.5],
+			[1, 7, 1.2],
+			[2, 9, 0.9],
+		] as const) {
+			const bp = ctx.createBiquadFilter();
+			bp.type = "bandpass";
+			bp.Q.value = q;
+			const a = vary(MOUTHS[open][i] / who.mouth, 0.04);
+			const b = vary(MOUTHS[shut][i] / who.mouth, 0.04);
+			bp.frequency.setValueAtTime(a, t);
+			bp.frequency.setValueAtTime(a, t + dur * 0.25);
+			bp.frequency.exponentialRampToValueAtTime(b, end);
+			const part = ctx.createGain();
+			part.gain.value = share;
+			voiced.connect(bp);
+			breath.connect(bp);
+			bp.connect(part).connect(out);
+		}
+		// (And what doesn't go by the mouth: the chest under it, and the edge of the breath over it.)
+		const chest = ctx.createBiquadFilter();
+		chest.type = "lowpass";
+		chest.frequency.value = 330 / who.mouth;
+		const under = ctx.createGain();
+		under.gain.value = 0.28;
+		voiced.connect(chest).connect(under).connect(out);
+		const edge = ctx.createBiquadFilter();
+		edge.type = "highpass";
+		edge.frequency.value = 3600 / who.mouth;
+		const over = ctx.createGain();
+		over.gain.value = 0.16;
+		breath.connect(edge).connect(over).connect(out);
+	}
+
+	/** Knocked out of them: whatever a throat is saying stops short. */
+	choke(throat: 0 | 1): void {
+		const own = this.throats[throat] as (typeof this.throats)[number];
+		own.cut?.gain.setTargetAtTime(0, this.ctx.currentTime + this.when, 0.01);
+		own.cut = null;
 	}
 
 	// ── The crowd ──────────────────────────────────────────────────────
@@ -836,11 +1153,15 @@ export class Synth {
 		} else this.tone(to, "triangle", 420, 300, 0.24, 0.1);
 	}
 
-	/** Short musical calls for the match: the round announced, "fight!", the match won, lost or drawn. */
-	sting(what: "round" | "fight" | "win" | "lose" | "draw" | "timeUp"): void {
+	/**
+	 * Short musical calls for the match: the round announced, "fight!", the match won, lost or drawn. `key` is the
+	 * root of whatever music's playing (Hz), in any octave: they're in it, in the octave round the A below middle C.
+	 */
+	sting(what: "round" | "fight" | "win" | "lose" | "draw" | "timeUp", key = 220): void {
 		const to = this.at(CENTRE);
+		const home = key * 2 ** Math.round(Math.log2(220 / key));
 		const note = (semis: number, delay: number, dur: number, peak = 0.14, type: OscillatorType = "square") => {
-			const f = 220 * 2 ** (semis / 12);
+			const f = home * 2 ** (semis / 12);
 			const lp = this.ctx.createBiquadFilter();
 			lp.type = "lowpass";
 			lp.frequency.value = 2400;
@@ -854,7 +1175,8 @@ export class Synth {
 				note(7, 0.16, 0.34);
 				break;
 			case "fight":
-				for (const s of [0, 4, 7, 12]) note(s, 0, 0.5, 0.11, "sawtooth");
+				// (Open, neither major nor minor: it's struck over whatever chord the music comes in on.)
+				for (const s of [0, 7, 12, 19]) note(s, 0, 0.5, 0.11, "sawtooth");
 				this.burst(to, "highpass", 2500, 0.2, 0.12);
 				this.tone(to, "sine", 110, 55, 0.4, 0.3);
 				break;

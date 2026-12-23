@@ -1,4 +1,5 @@
-import { bodyScale, type FighterDef } from "../content/fighters";
+import { CLIP } from "../content/clip";
+import type { FighterDef } from "../content/fighters";
 import { HEAT } from "../content/heat";
 import { MOVES, type MoveId } from "../content/moves";
 import { CHARGE } from "../content/power";
@@ -8,7 +9,7 @@ import { heatOver } from "../heat";
 import { IMPACTS, showWeight } from "../render/impact";
 import type { SimEvent } from "../sim/events";
 import type { Sim } from "../sim/sim";
-import type { Vec3 } from "../sim/vec";
+import { type Air, type Around, capes, DRY, Loops, silence, wreckage } from "./around";
 import { Cues } from "./cues";
 import {
 	type Bed,
@@ -18,33 +19,38 @@ import {
 	movieChain,
 	recordingSynth,
 	type SoundStyle,
+	WrittenMusic,
 } from "./movieSound";
-import { Music } from "./music";
-import { CENTRE, Synth, type Voice } from "./synth";
-import { TRACKS, type Track } from "./tracks";
+import { type Band, MUSIC_LEVEL, Music } from "./music";
+import { Place } from "./place";
+import { Feet, type Tread, WHOLE_FLAGS } from "./steps";
+import { CENTRE, type Locate, Synth, type Voice } from "./synth";
+import { type Ending, TRACKS, type Track } from "./tracks";
+import { type Said, Voices } from "./voices";
 
-/** Where on screen (and how far off) a point in the world is, for placing its sound. */
-export type Locate = (p: Readonly<Vec3>) => Voice;
-
-/** Distance covered per footstep, standard body (m). */
-const STEP_LENGTH = 0.85;
 /** How long a car's alarm goes after it's hit hard (s), and the gap between beeps. */
 const ALARM = { seconds: 5, beat: 0.26 };
 
-/** The music, under the sound effects, at full volume. */
-const MUSIC_LEVEL = 0.32;
+/**
+ * The music gives way to what happens: this many dB down, for so long (s). A blow by its weight, from a light one to
+ * the heaviest; one that's guarded; and what goes off or comes down.
+ */
+const GIVES_WAY = {
+	blow: { deep: [3, 6], hold: [0.08, 0.18] },
+	guard: { deep: 2.5, hold: 0.08 },
+	blast: { deep: 7, hold: 0.3 },
+} as const;
 /** A heavy blow's film impact, against the blow itself. */
 const HEAVY_IMPACT = 0.5;
 
 /**
  * The crowd, heard: those watching within `near` metres of the fight count (`full` of them is a
- * crowd at its loudest); the murmur's level at its loudest; how many cheering at once is a full
- * cheer; and the chance someone just scared screams, and the seconds before the next one can.
+ * crowd at its loudest); how many cheering at once is a full cheer; and the chance someone just
+ * scared screams, and the seconds before the next one can.
  */
 const CROWD_HEARD = {
 	near: 32,
 	full: 18,
-	murmur: 0.07,
 	cheering: 8,
 	/** Seconds between one cheer and the next, at the least. */
 	cheerRest: 0.6,
@@ -52,19 +58,25 @@ const CROWD_HEARD = {
 	screamRest: 0.35,
 };
 
-/** How heavy a fighter is, for the sound of blows: 0 (Kestrel's weight) to 1 (more than Basalt's). */
 /**
  * A shade's blow is heard coming, from where it stands: they're mostly behind whoever they're after. No more than one
  * hiss in this many seconds, however many swing at once.
  */
 const SHADE_HISS = 0.12;
 
-/** The call for how a match ended, by who won it (null: nobody). With nobody playing, whoever won, it was won. */
-export function resultCall(winner: 0 | 1 | null, watching: boolean): "win" | "lose" | "draw" {
+/** Something burning or spraying is heard all the time: whether there's a wall between is looked for this often (s). */
+const LOOK = 0.4;
+
+/**
+ * The call for how a round or a match ended, by who won it (null: nobody). With nobody playing, whoever won, it was
+ * won.
+ */
+export function resultCall(winner: 0 | 1 | null, watching: boolean): Ending {
 	if (winner === null) return "draw";
 	return winner === 0 || watching ? "win" : "lose";
 }
 
+/** How heavy a fighter is, for the sound of blows: 0 (Kestrel's weight) to 1 (more than Basalt's). */
 const heft = (def: FighterDef | undefined) => Math.max(0, Math.min(1, ((def?.weight ?? 1) - 1) / 0.3));
 
 /**
@@ -83,29 +95,39 @@ export class Sfx {
 	readonly played: Record<string, number> = {};
 	private ctx: AudioContext | null = null;
 	private master: GainNode | null = null;
-	/** The sound effects (the city's hum and a movie's sound with them), on their way to the master. */
+	/** The sound effects (what runs on round the fight and a movie's sound with them), on their way to the master. */
 	private fx: GainNode | null = null;
 	private synth: Synth | null = null;
 	private music: Music | null = null;
 	private musicGain: GainNode | null = null;
 	private wantMusic = false;
-	/** Which piece of music this is (see `setMusic`), and whether it's to be begun once there's music to begin. */
+	/** Which piece of music this is (see `setMusic`), and which music has begun it (null: none yet). */
 	private piece = 0;
-	private pieceDue = true;
+	private begunOn: Band | null = null;
+	/** Is it the calm version that's wanted; and has the music itself said how the match ended (see `ended`)? */
+	private resting = false;
+	private told = false;
 	/** How hot the fight is (0..1, see HEAT): its blows sound the heavier for it. */
 	heat = 0;
 	/** Player 1's own fight, while there is one, and its clock (whole seconds left): they're told things (see Cues). */
 	mine: { timeLeft: number | null } | null = null;
 	private readonly cues = new Cues();
-	/** Distance each fighter has run since their last footstep, and whether they were on the ground. */
-	private readonly strode = [0, 0];
-	private readonly wasGrounded = [true, true];
+	/** What each fighter has to say, and when. */
+	private readonly voices = new Voices();
+	/** Their footsteps, and when each is due. */
+	private readonly feet = new Feet();
 	/** Car alarms going: which prop, seconds left, seconds to the next beep, which pitch is next. */
 	private readonly alarms: { prop: number; left: number; wait: number; high: boolean }[] = [];
 	private hornIn = 6;
-	private ambience: { gain: GainNode } | null = null;
-	/** The crowd's murmur (see `startMurmur`), each person as last heard, and what's due from them. */
-	private murmur: { level: GainNode; pan: StereoPannerNode } | null = null;
+	/** What runs on under it all (the city, the murmur, rain, fire, water; see `Loops`). The tests read how it is now. */
+	private loops: Loops | null = null;
+	readonly around: Readonly<Around> = silence();
+	/** Seconds till the walls between are looked for again, for a fire or a spray that's already heard. */
+	private lookIn = 0;
+	/** The street, or the room, that what happens in it rings in; and how much of each it is (see `Place`). */
+	private place: Place | null = null;
+	readonly ringing: Readonly<{ street: number; room: number }> = { street: 0, room: 0 };
+	/** Each person as last heard, and what's due from them. */
 	private readonly heard: { mood: string; cheer: number }[] = [];
 	private hushed = false;
 	/** When it was asked to start (`performance.now()`). */
@@ -122,8 +144,16 @@ export class Sfx {
 	private movie: MovieSound | null = null;
 	private movieStyle: SoundStyle | null = null;
 	private movieChain: ReturnType<typeof movieChain> | null = null;
-	/** A film's sound being written down instead of played (see `record`). */
-	private recording: { sound: FilmSound; game: Synth; clock: () => number } | null = null;
+	/** A film's sound being written down instead of played, or (`clip`) a knockout's clip's (see `record`). */
+	private recording: {
+		sound: FilmSound;
+		game: Synth;
+		music: WrittenMusic;
+		clock: () => number;
+		clip: boolean;
+		/** What ran on round the fight, as it was last written down. */
+		last: string;
+	} | null = null;
 
 	constructor(target: Window) {
 		target.addEventListener("keydown", this.wake);
@@ -175,68 +205,11 @@ export class Sfx {
 		this.musicGain.gain.value = MUSIC_LEVEL;
 		this.musicGain.connect(this.master);
 		this.music = new Music(ctx, this.musicGain);
-		this.synth = new Synth(ctx, this.fx);
+		this.place = new Place(ctx, this.fx);
+		this.synth = new Synth(ctx, this.place.in, this.fx);
 		this.ctx = ctx;
-		this.startAmbience(ctx);
-		this.startMurmur(ctx);
+		this.loops = new Loops(ctx, this.fx);
 		return this.synth;
-	}
-
-	/**
-	 * A crowd's murmur: noise through three resonances that wander, chattering
-	 * at the pace of speech. It runs from the start, silent until there's a
-	 * crowd watching (see `crowdSound`).
-	 */
-	private startMurmur(ctx: AudioContext): void {
-		const len = ctx.sampleRate * 3;
-		const buf = ctx.createBuffer(1, len, ctx.sampleRate);
-		const data = buf.getChannelData(0);
-		for (let i = 0; i < len; i++) data[i] = Math.random() * 2 - 1;
-		const src = ctx.createBufferSource();
-		src.buffer = buf;
-		src.loop = true;
-		const level = ctx.createGain();
-		level.gain.value = 0;
-		const pan = ctx.createStereoPanner();
-		// (The chatter: the level shaken a little, at two paces that never line up.)
-		const chatter = ctx.createGain();
-		chatter.gain.value = 0.8;
-		for (const [rate, depth] of [
-			[3.1, 0.12],
-			[4.7, 0.09],
-		] as const) {
-			const lfo = ctx.createOscillator();
-			lfo.frequency.value = rate;
-			const d = ctx.createGain();
-			d.gain.value = depth;
-			lfo.connect(d).connect(chatter.gain);
-			lfo.start();
-		}
-		for (const [f, q, share, drift] of [
-			[520, 2.5, 1, 0.21],
-			[1150, 3, 0.7, 0.33],
-			[2450, 4, 0.35, 0.47],
-		] as const) {
-			const bp = ctx.createBiquadFilter();
-			bp.type = "bandpass";
-			bp.frequency.value = f;
-			bp.Q.value = q;
-			const wander = ctx.createOscillator();
-			wander.frequency.value = drift;
-			const by = ctx.createGain();
-			by.gain.value = f * 0.08;
-			wander.connect(by).connect(bp.frequency);
-			wander.start();
-			const g = ctx.createGain();
-			g.gain.value = share;
-			src.connect(bp).connect(g).connect(chatter);
-		}
-		chatter
-			.connect(level)
-			.connect(pan)
-			.connect(this.fx as GainNode);
-		src.start();
-		this.murmur = { level, pan };
 	}
 
 	/**
@@ -265,7 +238,7 @@ export class Sfx {
 				const was = this.heard[k];
 				const looking = p.mood === "watch" || (p.mood === "peep" && p.lean > 0.5);
 				if (looking && Math.hypot(p.x - mx, p.z - mz) < CROWD_HEARD.near) {
-					const v = locate(p);
+					const v = locate(p, true);
 					watching++;
 					pan += v.pan;
 					loud += v.level;
@@ -290,11 +263,8 @@ export class Sfx {
 		}
 		const size = Math.min(1, watching / CROWD_HEARD.full);
 		const spot = watching > 0 ? { pan: pan / watching, level: loud / watching } : { pan: 0, level: 0 };
-		if (this.murmur && this.ctx) {
-			const t = this.ctx.currentTime;
-			this.murmur.level.gain.setTargetAtTime(CROWD_HEARD.murmur * size * spot.level, t, 0.6);
-			this.murmur.pan.pan.setTargetAtTime(Math.max(-1, Math.min(1, spot.pan)), t, 0.6);
-		}
+		this.around.murmur.level = size * spot.level;
+		this.around.murmur.pan = spot.pan;
 		// (No more than one cheer every so often: those who start up meanwhile are in the next.)
 		this.cheerRest = Math.max(0, this.cheerRest - dt);
 		this.cheering += cheered;
@@ -323,31 +293,13 @@ export class Sfx {
 		}
 	}
 
-	/** The city in the background: a low wash of far-off traffic. */
-	private startAmbience(ctx: AudioContext): void {
-		const len = ctx.sampleRate * 4;
-		const buf = ctx.createBuffer(1, len, ctx.sampleRate);
-		const data = buf.getChannelData(0);
-		// Brown noise (each sample a small step from the last): a rumble rather than a hiss.
-		let last = 0;
-		for (let i = 0; i < len; i++) {
-			last = (last + (Math.random() * 2 - 1) * 0.02) / 1.02;
-			data[i] = last * 3.5;
-		}
-		const src = ctx.createBufferSource();
-		src.buffer = buf;
-		src.loop = true;
-		const f = ctx.createBiquadFilter();
-		f.type = "lowpass";
-		f.frequency.value = 500;
-		const gain = ctx.createGain();
-		gain.gain.value = 0.05;
-		src
-			.connect(f)
-			.connect(gain)
-			.connect(this.fx as GainNode);
-		src.start();
-		this.ambience = { gain };
+	/**
+	 * The music there is to ask anything of: a film's, while one's made. (With everything hushed, none: it's left as
+	 * it is.)
+	 */
+	private get band(): Band | null {
+		if (this.recording) return this.recording.music;
+		return this.hushed ? null : this.music;
 	}
 
 	private ready(): Synth | null {
@@ -355,6 +307,39 @@ export class Sfx {
 		const ctx = this.ctx;
 		if (ctx?.state !== "running" || !this.master || !this.soundOn) return null;
 		return this.synth;
+	}
+
+	/**
+	 * What runs on round the fight, to how it is now: none of it in a movie with a sound of its own (`air` null), and
+	 * nothing burning, spraying or flapping while the fight's stopped (a car about to go up would roar all through a
+	 * pause). And the place it all rings in, out in the street or under a roof.
+	 */
+	private surround(sim: Sim, dt: number, locate: Locate, air: Readonly<Air> | null): void {
+		const now = this.around;
+		const under = air?.under ?? 0;
+		now.city.level = air ? 1 : 0;
+		now.rain.level = air?.rain ?? 0;
+		now.city.dull = now.murmur.dull = now.rain.dull = under;
+		if (air && dt > 0) {
+			this.lookIn -= dt;
+			wreckage(sim, locate, now, this.lookIn <= 0);
+			if (this.lookIn <= 0) this.lookIn = LOOK;
+			capes(sim, locate, now);
+		} else now.fire.level = now.water.level = now.cape.level = 0;
+		const { ringing, recording, ctx } = this;
+		const [street, room] = air ? [1 - under, under] : [0, 0];
+		if (recording) {
+			const { sound, clock } = recording;
+			if (ringing.street !== street || ringing.room !== room || sound.places.length === 0)
+				sound.places.push({ t: clock(), street, room });
+			const state = JSON.stringify(now);
+			if (air && state !== recording.last) sound.around.push({ t: clock(), now: JSON.parse(state) });
+			recording.last = state;
+		}
+		Object.assign(ringing, { street, room });
+		if (ctx?.state !== "running") return;
+		this.loops?.set(now, ctx.currentTime);
+		this.place?.set(street, room, ctx.currentTime);
 	}
 
 	private count(name: string): void {
@@ -367,29 +352,49 @@ export class Sfx {
 		this.ready()?.ui(what);
 	}
 
-	/** The match's calls: a round announced, "fight!", time up, the match won, lost or drawn (see `resultCall`). */
-	sting(what: "round" | "fight" | "win" | "lose" | "draw" | "timeUp"): void {
+	/**
+	 * The match's calls, in the music's own key: a round announced, "fight!" (with which the music's in, at the top of
+	 * its tune), and the match won, lost or drawn (see `resultCall`), if the music hasn't said so already.
+	 */
+	sting(what: "round" | "fight" | Ending): void {
+		if (this.told && what !== "round" && what !== "fight") return;
 		this.count(`sting:${what}`);
-		this.ready()?.sting(what);
+		this.ready()?.sting(what, this.band?.key);
+		if (what === "fight") this.band?.top();
+	}
+
+	/**
+	 * A round's over, or (`match`) the whole of it, and this is how. The music says so, in a phrase of its own (see
+	 * `answer` in tracks.ts), once the knockout has had its silence; with none playing, nothing does.
+	 */
+	ended(how: Ending, match: boolean): void {
+		const { band } = this;
+		if (!band?.on) return;
+		this.count(match ? `music:match:${how}` : `music:${how}`);
+		band.answer(how, match);
+		this.told = match;
 	}
 
 	/**
 	 * Play the fight's music, or stop it (it fades, and keeps its place: a pause doesn't send it back to the
 	 * top). `intensity` 0..1 brings its parts in (see LAYERS). `piece` says which piece it is: a new one (a new
-	 * match) starts from its first bar, on the next of the tracks, going its own way.
+	 * match) starts from its first bar, on the next of the tracks, going its own way. `resting`: the calm version of
+	 * it, for when there's no match on.
 	 */
-	setMusic(on: boolean, intensity = 0, piece = this.piece): void {
+	setMusic(on: boolean, intensity = 0, piece = this.piece, resting = false): void {
 		this.wantMusic = on;
-		if (piece !== this.piece) {
+		if (piece !== this.piece || resting !== this.resting) {
 			this.piece = piece;
-			this.pieceDue = true;
+			this.resting = resting;
+			this.begunOn = null;
+			this.told = false;
 		}
-		if (!this.music) return;
-		this.music.intensity = intensity;
-		if (this.pieceDue) {
-			this.music.begin(TRACKS[piece % TRACKS.length] as Track, piece);
-			this.pieceDue = false;
-		}
+		const { band } = this;
+		if (!band) return;
+		band.intensity = intensity;
+		if (this.begunOn === band) return;
+		band.begin(TRACKS[piece % TRACKS.length] as Track, piece, resting);
+		this.begunOn = band;
 	}
 
 	/** The track playing (the browser tests and debugging read this). */
@@ -401,6 +406,41 @@ export class Sfx {
 	private weigh(v: Voice, strength: number): void {
 		const power = heatOver(this.heat, HEAT.from.sound) * (HEAT.least + (1 - HEAT.least) * strength);
 		if (power > 0) this.ready()?.deep(v, power);
+	}
+
+	/**
+	 * What the fighters say (see `Voices`), each in their own voice, from where their head is. (A movie with a sound
+	 * of its own has none of it.)
+	 */
+	private speak(said: readonly Said[], sim: Sim, locate: Locate, synth: Synth | null): void {
+		if (this.movie?.styled) return;
+		for (const s of said) {
+			const f = sim.fighters[s.who];
+			if (s.what === "stop") synth?.choke(s.who);
+			else if (f?.def.voice) {
+				this.count(`voice:${s.what}`);
+				const head = { x: f.pos.x, y: f.pos.y + 1.6, z: f.pos.z };
+				synth?.shout(locate(head), f.def.voice, s.what, s.hard, s.who, s.delay);
+			}
+		}
+	}
+
+	/**
+	 * Their feet, on whatever's under them (see `Feet`): steps, a run up a wall, touching down; and their clothes as
+	 * they jump.
+	 */
+	private walk(sim: Sim, dt: number, locate: Locate, underfoot: Tread, synth: Synth | null): void {
+		for (const { who, what, hard } of this.feet.frame(sim, dt)) {
+			const { def, pos } = sim.fighters[who];
+			this.count(what === "land" ? "touchdown" : what);
+			if (!synth) continue;
+			const v = locate({ x: pos.x, y: pos.y + 0.1, z: pos.z });
+			const heavy = Math.min(1, Math.max(0, (def.weight - 1) * 3));
+			if (what === "climb") synth.climb(v, heavy);
+			else if (what === "jump") synth.cloth(v);
+			else if (what === "step") synth.step(v, heavy, underfoot(pos), hard);
+			else synth.touchdown(v, heavy, underfoot(pos), hard);
+		}
 	}
 
 	/** A movie starts (with the sound it asks for), or stops (null). */
@@ -438,16 +478,28 @@ export class Sfx {
 	}
 
 	/**
-	 * Write a film's sound down instead of playing it: every sound asked for,
+	 * Write a film's sound down instead of playing it: everything asked for,
 	 * at `clock`'s time, to be rendered afterwards (`renderFilmSound`). Ends
-	 * with `stopRecording`, which hands it over.
+	 * with `stopRecording`, which hands it over. `clip`: it's of the knockout
+	 * that ended the match just played, and has the music the match had, bar
+	 * for bar, up to there.
 	 */
-	record(clock: () => number): void {
-		const sound: FilmSound = { style: "action", calls: [], beds: [], seconds: 0 };
-		this.recording = { sound, game: recordingSynth(sound.calls, "game", clock), clock };
+	record(clock: () => number, clip = false): void {
+		const sound: FilmSound = { style: "action", calls: [], music: [], beds: [], around: [], places: [], seconds: 0 };
+		const music = new WrittenMusic(sound.music, clock);
+		this.recording = { sound, game: recordingSynth(sound.calls, "game", clock), music, clock, clip, last: "" };
 		const style = this.movieStyle ?? this.movie?.style ?? null;
 		this.movie = null;
 		this.movieStyle = style;
+		if (!clip) return;
+		const was = this.music?.cutShort;
+		if (was) music.pickUp(was);
+		else {
+			// (The match had none playing: the same track, then, driving hard, from the top.)
+			music.begin(TRACKS[this.piece % TRACKS.length] as Track, this.piece);
+			music.intensity = 1;
+		}
+		this.wantMusic = true;
 	}
 
 	stopRecording(seconds: number): FilmSound | null {
@@ -460,27 +512,31 @@ export class Sfx {
 		return rec.sound;
 	}
 
-	/** Called every frame: footsteps, landings, alarms, the far-off city, and the music's next notes. */
-	update(sim: Sim, dt: number, locate: Locate): void {
+	/**
+	 * Called every frame: footsteps, landings, alarms, what runs on round the fight, and the music's next notes. `air`
+	 * is the weather, as the picture has it, and `underfoot` says what the ground is at a point.
+	 */
+	update(sim: Sim, dt: number, locate: Locate, air: Readonly<Air> = DRY, underfoot: Tread = () => WHOLE_FLAGS): void {
 		if (this.master) this.master.gain.value = this.soundOn || this.musicOn ? this.volume : 0;
 		if (this.fx) this.fx.gain.value = this.soundLevel;
 		if (this.musicGain) this.musicGain.gain.value = MUSIC_LEVEL * this.musicLevel;
 		this.hissRest = Math.max(0, this.hissRest - dt);
 		// (A duel has its own wind, not the city's traffic.)
 		const quiet = this.movie?.styled === true;
-		if (this.ambience) this.ambience.gain.gain.value = this.soundOn && !quiet ? 0.05 : 0;
-		const music = this.music;
-		if (music && this.ctx?.state === "running") {
-			const on = this.wantMusic && this.musicOn;
-			if (on && !music.on) {
-				music.start();
+		const { band, recording } = this;
+		if (band && (recording || this.ctx?.state === "running")) {
+			// (A film has its music however the player has theirs.)
+			const on = this.wantMusic && (this.musicOn || recording !== null);
+			if (on && !band.on) {
+				band.start();
 				this.count("music:start");
-			} else if (!on && music.on) music.stop();
-			music.update();
+			} else if (!on && band.on) band.stop();
+			band.update();
 		}
 		const synth = this.ready();
+		if (dt > 0) this.crowdSound(sim, dt, locate, synth);
+		this.surround(sim, dt, locate, quiet ? null : air);
 		if (dt <= 0) return;
-		this.crowdSound(sim, dt, locate, synth);
 		// (A film has none of these: they're the player's, not the fight's.)
 		const mine = this.recording ? null : this.mine;
 		const cue = this.cues.frame(mine ? sim : null, dt, mine?.timeLeft ?? null);
@@ -488,28 +544,8 @@ export class Sfx {
 			this.count(`cue:${cue}`);
 			synth?.cue(cue);
 		}
-		for (const f of sim.fighters) {
-			const i = f.index;
-			const scale = bodyScale(f.def);
-			const heavy = Math.min(1, Math.max(0, (f.def.weight - 1) * 3));
-			const at = () => locate({ x: f.pos.x, y: f.pos.y + 0.1, z: f.pos.z });
-			const speed = Math.hypot(f.vel.x, f.vel.z);
-			// Footsteps, by distance run.
-			if (f.grounded && speed > 1.2 && (f.action.kind === "free" || f.action.kind === "carry")) {
-				this.strode[i] = (this.strode[i] as number) + speed * dt;
-				if ((this.strode[i] as number) >= STEP_LENGTH * scale) {
-					this.strode[i] = 0;
-					this.count("step");
-					synth?.step(at(), heavy);
-				}
-			} else if (speed < 0.3) this.strode[i] = STEP_LENGTH * scale * 0.6;
-			// Touching down from a jump (hard landings have their own, louder, event).
-			if (f.grounded && !this.wasGrounded[i] && f.action.kind === "free") {
-				this.count("touchdown");
-				synth?.thud(at(), 0.25 + 0.2 * heavy);
-			}
-			this.wasGrounded[i] = f.grounded;
-		}
+		this.walk(sim, dt, locate, underfoot, synth);
+		this.speak(this.voices.frame(sim, dt), sim, locate, synth);
 		// Car alarms.
 		for (let k = this.alarms.length - 1; k >= 0; k--) {
 			const a = this.alarms[k] as (typeof this.alarms)[number];
@@ -537,10 +573,33 @@ export class Sfx {
 		}
 	}
 
+	/** The music, out of the way of what's happening; and at a knockout, gone. */
+	private giveWay(events: readonly SimEvent[]): void {
+		const { band } = this;
+		if (!band?.on) return;
+		const { blow, guard, blast } = GIVES_WAY;
+		for (const e of events) {
+			if (e.type === "ko") {
+				band.cut();
+				// (A clip ends moments after: all it has of what's said then is the last of it, as the words come up.)
+				if (this.recording?.clip) {
+					band.land(CLIP.koAfter);
+					band.intensity = 0;
+				}
+			} else if (e.type === "hit") {
+				const at = ([from, to]: readonly [number, number]) => from + (to - from) * Math.min(1, e.strength);
+				band.dip(at(blow.deep), at(blow.hold));
+			} else if (e.type === "block") band.dip(guard.deep, guard.hold);
+			else if (e.type === "explosion" || e.type === "clap" || (e.type === "collapse" && e.landed && e.strength > 0.3))
+				band.dip(blast.deep, blast.hold);
+		}
+	}
+
 	handle(all: readonly SimEvent[], sim: Sim, locate: Locate): void {
 		const synth = this.ready();
 		// (A movie's own sound takes the fight's blows; the rest is the game's.)
 		const events = this.movie?.styled && (synth || this.recording) ? this.movie.handle(all, sim, locate) : all;
+		this.giveWay(events);
 		const feet = (who: 0 | 1) => {
 			const f = sim.fighters[who];
 			return locate({ x: f.pos.x, y: f.pos.y + 1, z: f.pos.z });
@@ -553,6 +612,7 @@ export class Sfx {
 			else if (e.type === "ko") this.roarIn = 0.35;
 			// (A press of the player's that came to nothing: see `Cues`, which says it if there's somebody playing.)
 			else if (e.type === "refused" && e.who === 0) this.cues.refuse();
+			this.speak(this.voices.hear(e, sim), sim, locate, synth);
 			if (!synth) continue;
 			switch (e.type) {
 				case "attack": {
@@ -815,7 +875,7 @@ export class Sfx {
 					synth.explosion(locate(e.point), e.power);
 					break;
 				case "timeUp":
-					synth.sting("timeUp");
+					synth.sting("timeUp", this.band?.key);
 					break;
 			}
 		}
@@ -824,6 +884,7 @@ export class Sfx {
 	/** Stop anything that carries on by itself (alarms), for a new fight. */
 	reset(): void {
 		this.alarms.length = 0;
+		this.voices.reset();
 	}
 }
 

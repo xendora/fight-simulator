@@ -1,5 +1,8 @@
 import { App } from "./app";
-import { resultCall, Sfx } from "./audio/sfx";
+import { Calls } from "./audio/calls";
+import { Sfx } from "./audio/sfx";
+import type { Tread } from "./audio/steps";
+import type { Locate } from "./audio/synth";
 import { MUSIC_LEVELS } from "./audio/tracks";
 import { DIFFICULTIES } from "./content/ai";
 import { lightChoice } from "./content/lights";
@@ -105,7 +108,8 @@ export async function startGame(progress: (done: number, doing: string) => void)
 	new StatsOverlay(element("stats"), app);
 	const hud = new Hud(element("hud"), app);
 	const sfx = new Sfx(window);
-	const locate = (p: { x: number; y: number; z: number }) => view.locate(p);
+	const locate: Locate = (p, glance) => view.locate(p, glance);
+	const underfoot: Tread = (p) => view.underfoot(p);
 	const impact = new ImpactFrame(element("impact"));
 	/** A film, or a knockout's clip, being made: one at a time (the quality isn't stepped down meanwhile, and there's no sound). */
 	let filming: AbortController | null = null;
@@ -154,17 +158,13 @@ export async function startGame(progress: (done: number, doing: string) => void)
 		sfx.reset();
 		try {
 			const sound = {
-				begin: (clock: () => number) => {
-					sfx.record(clock);
-					// (The game's music under it, as a movie in the action style has it.)
-					sfx.setMovie("action");
-				},
+				// (With the music the match had: see `Sfx.record`.)
+				begin: (clock: () => number) => sfx.record(clock, true),
 				end: (s: number) => sfx.stopRecording(s),
-				// (What isn't events: footsteps, the crowd, car alarms; and the music, to the end.)
+				// (What isn't events: footsteps, the crowd, car alarms, what runs on round them.)
 				frame: (sim: Sim, m: import("./movie/clip").ClipMoment) => {
 					sfx.heat = m.heat;
-					sfx.update(sim, m.gameDt, locate);
-					sfx.movieFrame({ dt: m.dt, slow: m.slow, finishing: false, over: false });
+					sfx.update(sim, m.gameDt, locate, view.air, underfoot);
 				},
 			};
 			const blob = await clip(app, { ...options, signal: filming.signal, hear, sound });
@@ -313,11 +313,10 @@ export async function startGame(progress: (done: number, doing: string) => void)
 	const flashes = readSetting(store, "fight.flashes");
 	app.settings.flashes = flashes ? flashes === "on" : !calm;
 	app.settings.shake = level("fight.shake") ?? (calm ? 0 : 1);
-	/** What the match was last heard doing, so each call sounds once. */
-	let heard = "";
+	const calls = new Calls(sfx);
 	/** The match (or movie) the music is playing for, and which piece of music that is. */
 	let musicFor: unknown = null;
-	let piece = -1;
+	let piece = (given ? 0 : last.begun) - 1;
 	const help = element("help");
 	const devHelp = help.querySelector<HTMLElement>(".help-dev") ?? help;
 	/** The line along the foot of training, for the device in hand (the dummy is told what to do on a keyboard only). */
@@ -349,15 +348,8 @@ export async function startGame(progress: (done: number, doing: string) => void)
 		// (While a film is made, its frames get the titles drawn in: none over the page.)
 		movieFrame.update(filming ? null : movieCard(app));
 		menu.update();
-		// The match's calls, and its music: playing while they fight, tenser in a deciding round or near the end.
+		// The match's music, and its calls: driving while they fight, flat out in a deciding round or near the end.
 		const m = app.match;
-		const now = m ? `${m.round}:${m.phase}:${m.call ?? ""}` : "";
-		if (now !== heard) {
-			heard = now;
-			if (m?.call === "round") sfx.sting("round");
-			else if (m?.call === "fight") sfx.sting("fight");
-			else if (m?.phase === "matchOver") sfx.sting(resultCall(m.winner, app.mode === "cinematic"));
-		}
 		const tense =
 			m !== null &&
 			(m.wins[0] + m.wins[1] >= 2 ||
@@ -373,24 +365,30 @@ export async function startGame(progress: (done: number, doing: string) => void)
 		const movie = app.movie;
 		const playing = m !== null && m.phase === "fight";
 		// The music carries on through a match: quieter between rounds, then building again with the fight. A new
-		// match (or movie) is a new piece, on the next of the tracks.
+		// match (or movie) is a new piece, on the next of the tracks. With neither on (the title, training, the
+		// lessons), it's the next one's track, at rest.
 		const owner = m ?? movie;
 		if (owner !== musicFor) {
 			musicFor = owner;
 			if (owner) piece++;
 		}
-		const between = m !== null && (m.phase === "intro" || m.phase === "roundOver");
 		// (A duel's sound is its own: no music with a beat.)
 		const style = movie?.scene.style ?? "action";
-		const watching = movie !== null && movie.koAt === null && style === "action";
+		const over = m ? m.phase === "matchOver" : movie !== null && movie.koAt !== null;
 		sfx.heat = app.heat.level;
-		// (In a fight it starts out driving and builds with the heat; between rounds, only the chords and a soft kick.)
-		const intensity = between
-			? MUSIC_LEVELS.between
-			: tense || movie?.play.finishing
-				? 1
-				: MUSIC_LEVELS.floor + (1 - MUSIC_LEVELS.floor) * app.heat.level;
-		sfx.setMusic((playing || between || watching) && !app.settings.paused, intensity, piece);
+		// (From "Fight!" it's driving, and builds with the heat; between rounds, only the chords and a soft kick; and
+		// with the match, or the movie's fight, over, nothing but what it has to say of that: see `Sfx.ended`.)
+		const intensity = over
+			? 0
+			: m && !playing && m.call !== "fight"
+				? MUSIC_LEVELS.between
+				: tense || movie?.play.finishing
+					? 1
+					: MUSIC_LEVELS.floor + (1 - MUSIC_LEVELS.floor) * app.heat.level;
+		const scored = style === "action";
+		sfx.setMusic(scored && !app.settings.paused, intensity, owner ? piece : piece + 1, !owner);
+		// (Nobody's playing in cinematic mode: whoever wins, it's won.)
+		calls.frame(m, over && scored, app.mode === "cinematic");
 		sfx.setMovie(movie ? style : null);
 		if (movie && !app.settings.paused)
 			sfx.movieFrame({
@@ -402,7 +400,7 @@ export async function startGame(progress: (done: number, doing: string) => void)
 				blades: [view.blades.armed(0), view.blades.armed(1)],
 			});
 		sfx.mine = app.played && (m === null || playing) ? { timeLeft: app.timeLeft } : null;
-		sfx.update(app.sim, gameDt, locate);
+		sfx.update(app.sim, gameDt, locate, view.air, underfoot);
 		// What the dummy can be told belongs to training; so do the developer's readouts, if asked for.
 		const training = app.mode === "training";
 		if (help.hidden === training) help.hidden = !training;

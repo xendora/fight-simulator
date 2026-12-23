@@ -31,6 +31,8 @@ export interface Opponent {
 		/** What smears off a heavy blow of theirs. */
 		smear: Smear;
 	};
+	/** Their voice: the pitch of the one that goes with the body, times this (higher comes from a smaller mouth, too). */
+	voice: number;
 	/** Rounds to win against them (the last of the ladder is best of three). */
 	rounds: number;
 	/** Where their fight starts (one of `STARTS`): their first round is there, the rest wherever the round falls. */
@@ -75,6 +77,7 @@ export const ROSTER: readonly Opponent[] = [
 			},
 			smear: { on: 0xff5a1c, back: 0xb3123a, into: 0xffe04a },
 		},
+		voice: 1.12,
 		rounds: 1,
 		corner: 1,
 		light: "day",
@@ -105,6 +108,7 @@ export const ROSTER: readonly Opponent[] = [
 			},
 			smear: { on: 0x2fd0f0, back: 0xe6ebf5, into: 0x6a6cff },
 		},
+		voice: 0.87,
 		rounds: 1,
 		corner: 6,
 		light: "rain",
@@ -134,6 +138,7 @@ export const ROSTER: readonly Opponent[] = [
 			},
 			smear: { on: 0x5fb33a, back: 0xd8934a, into: 0xcfe23c },
 		},
+		voice: 0.92,
 		rounds: 1,
 		corner: 2,
 		light: null,
@@ -163,6 +168,7 @@ export const ROSTER: readonly Opponent[] = [
 			},
 			smear: { on: 0xa62fb4, back: 0xd8e02c, into: 0xff5fa2 },
 		},
+		voice: 1.15,
 		rounds: 1,
 		corner: 3,
 		light: "evening",
@@ -203,6 +209,7 @@ export const ROSTER: readonly Opponent[] = [
 			},
 			smear: { on: 0x3f9bff, back: 0x6a3df0, into: 0xc4ecff },
 		},
+		voice: 1.2,
 		rounds: 1,
 		corner: 7,
 		light: "night",
@@ -232,6 +239,7 @@ export const ROSTER: readonly Opponent[] = [
 			},
 			smear: { on: 0xff3350, back: 0x7f95ad, into: 0xffa6b4 },
 		},
+		voice: 0.84,
 		rounds: 1,
 		corner: 5,
 		light: "nightRain",
@@ -272,6 +280,7 @@ export const ROSTER: readonly Opponent[] = [
 			},
 			smear: { on: 0x7a5cff, back: 0x2fe0a8, into: 0xc9b4ff },
 		},
+		voice: 1.3,
 		rounds: 2,
 		corner: 4,
 		light: "night",
@@ -286,7 +295,7 @@ export function opponentById(id: string): Opponent | undefined {
 /** The rival (the ladder's last opponent). */
 export const RIVAL = ROSTER.find((o) => o.rival) as Opponent;
 
-/** The fighter an opponent is: a hero's body and build, under their own name and colours. */
+/** The fighter an opponent is: a hero's body and build, under their own name and colours, with a voice of their own. */
 export function opponentDef(o: Opponent): FighterDef {
 	const base = heroes()[o.body] as FighterDef;
 	const c = o.colors;
@@ -299,5 +308,6 @@ export function opponentDef(o: Opponent): FighterDef {
 		gritty: base.look.gritty ? { ...base.look.gritty, ...c.gritty } : undefined,
 		smear: c.smear,
 	};
-	return { ...base, name: o.name, look };
+	const voice = { ...base.voice, pitch: base.voice.pitch * o.voice, mouth: base.voice.mouth * o.voice ** -0.3 };
+	return { ...base, name: o.name, look, voice };
 }

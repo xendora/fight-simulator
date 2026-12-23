@@ -14,6 +14,7 @@ import { type Destruction, FITTED, GONE, INTACT, LOOSE } from "../sim/destructio
 import type { Rect } from "../sim/masonry";
 import type { Vec3 } from "../sim/vec";
 import type { Debris } from "./debris";
+import { walled } from "./ear";
 import { FLOORS, facade, indoor, PLASTER, paletteOf, SLAB } from "./facade";
 import { fractured } from "./fracture";
 import { type FittingPart, fittingTint, furnitureParts, partColour, TINTED } from "./furniture";
@@ -907,6 +908,22 @@ export class CityView {
 			);
 			if (seen.length === 2) break;
 		}
+	}
+
+	/** Is there a whole wall or a floor between the ear and a sound (see `walled`)? */
+	walled(ear: Readonly<Vec3>, p: Readonly<Vec3>): boolean {
+		return walled((a, b) => this.destruction.between(a, b), ear, p);
+	}
+
+	/** Is there rubble lying here to step on? */
+	rubbleAt(p: Readonly<Vec3>): boolean {
+		const d = this.destruction;
+		for (let i = 0; i < d.count; i++) {
+			if (d.state(i) !== LOOSE) continue;
+			const [x, y, z] = d.now.subarray(i * 7, i * 7 + 3) as unknown as [number, number, number];
+			if (Math.abs(x - p.x) < 0.4 && Math.abs(z - p.z) < 0.4 && Math.abs(y - p.y) < 0.6) return true;
+		}
+		return false;
 	}
 
 	/**

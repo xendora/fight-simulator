@@ -71,12 +71,12 @@ export class ClipClock {
 	}
 }
 
-/** What the sound is told each frame of a clip, besides the fight's events (for what carries on: footsteps, the crowd, the music). */
+/**
+ * What the sound is told each frame of a clip, besides the fight's events (for what carries on: footsteps, the crowd).
+ */
 export interface ClipMoment {
-	/** The clip's seconds this frame, the fight's (fewer in slow motion), and how fast the fight's clock runs. */
-	dt: number;
+	/** The fight's seconds this frame (fewer in slow motion). */
 	gameDt: number;
-	slow: number;
 	/** How hot the fight is (see `Heat`). */
 	heat: number;
 }
@@ -225,12 +225,7 @@ export async function clip(app: App, options: ClipOptions): Promise<Blob> {
 			view.heat = clock.heat.level;
 			if (drawn) nextFrame(view.renderer);
 			view.render(twin, step.alpha, step.gameDt, step.dt, false, false, drawn);
-			options.sound?.frame?.(twin, {
-				dt: step.dt,
-				gameDt: step.gameDt,
-				slow: clock.slow.scale,
-				heat: clock.heat.level,
-			});
+			options.sound?.frame?.(twin, { gameDt: step.gameDt, heat: clock.heat.level });
 			done += drawn ? COST.drawn : ticks;
 			if (drawn) {
 				ctx.drawImage(view.renderer.domElement, 0, 0, width, height);

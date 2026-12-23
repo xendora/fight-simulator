@@ -913,6 +913,12 @@ export class Props {
 		return (this.list[i] as Prop).fuse >= 0;
 	}
 
+	/** How far through its fuse a burning one is: 0 as it catches, 1 as it blows up (0: not burning). */
+	burnt(i: number): number {
+		const { fuse, spec } = this.list[i] as Prop;
+		return fuse >= 0 && spec.explodes ? 1 - fuse / spec.explodes.fuse : 0;
+	}
+
 	/** Has it blown up? */
 	exploded(i: number): boolean {
 		return (this.list[i] as Prop).exploded;

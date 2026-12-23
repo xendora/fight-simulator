@@ -51,6 +51,22 @@ export interface HeroLook {
 	};
 }
 
+/**
+ * How a hero sounds when a blow costs them something: thrown, taken, or the last (see `Synth.shout`). The
+ * simulation never reads this.
+ */
+export interface HeroVoice {
+	/** The pitch they shout at (Hz): up from it with the effort, down as they run out of breath. */
+	pitch: number;
+	/** The size of their mouth and throat, against a plain one's: a bigger one sounds lower whatever the pitch. */
+	mouth: number;
+	/** How much breath there is in it, and how rough it is (0..1 each). */
+	breath: number;
+	rasp: number;
+	/** How loud they are, against the others. */
+	loud: number;
+}
+
 /** Whose special moves a fighter has (see `MoveDef.only`): a named opponent keeps the set of the hero they're built on. */
 export type Moveset = "kestrel" | "basalt" | "vesper";
 
@@ -59,6 +75,7 @@ export interface FighterDef {
 	/** Their own moves, on top of the ones everyone has (none: only those). */
 	moveset?: Moveset;
 	look: HeroLook;
+	voice: HeroVoice;
 	/** Capsule radius and the half-length of its straight middle, in metres. */
 	radius: number;
 	halfHeight: number;
@@ -115,6 +132,8 @@ export function heroes(): Roster {
 					cape: { color: 0x7f6430, lining: 0x3a2b16 },
 				},
 			},
+			// Light and quick, and clean.
+			voice: { pitch: 172, mouth: 0.98, breath: 0.5, rasp: 0.2, loud: 1 },
 			radius: 0.4,
 			halfHeight: 0.5,
 			runSpeed: 8.5,
@@ -151,6 +170,8 @@ export function heroes(): Roster {
 					cape: { color: 0x26272a, lining: 0x521c18 },
 				},
 			},
+			// From the bottom of a big chest, and rough.
+			voice: { pitch: 106, mouth: 1.16, breath: 0.35, rasp: 0.6, loud: 1.35 },
 			radius: 0.45,
 			halfHeight: 0.5,
 			runSpeed: 7.5,
@@ -192,6 +213,8 @@ export function heroes(): Roster {
 					cape: { color: 0xb3aa95, lining: 0x22444a },
 				},
 			},
+			// Under her breath, more than half of it.
+			voice: { pitch: 244, mouth: 0.86, breath: 0.75, rasp: 0.1, loud: 0.85 },
 			// The tallest, and the leanest: every blow reaches a little further (hitboxes grow with height). (No
 			// taller: a street door is 2 m, and anyone has to get through one with a little to spare.)
 			radius: 0.39,

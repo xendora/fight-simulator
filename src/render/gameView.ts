@@ -5,6 +5,8 @@ import { groundKeeps, indoorGround } from "../anim/floorDamage";
 import { poseOrder } from "../anim/pair";
 import { TERRAIN, Terrain } from "../anim/terrain";
 import { WallDents } from "../anim/wallDents";
+import type { Air } from "../audio/around";
+import type { Underfoot } from "../audio/steps";
 import type { Voice } from "../audio/synth";
 import { type CityDef, isCity } from "../content/city";
 import { type FighterDef, fighterHeight, KNOCKOUT_SMEAR, type Smear } from "../content/fighters";
@@ -28,7 +30,7 @@ import { CityView } from "./cityView";
 import { type CrowdFrame, CrowdView } from "./crowdView";
 import { Debris } from "./debris";
 import { type Blocker, blockedAlong, Director } from "./director";
-import { heardAt } from "./ear";
+import { EAR, heardAt } from "./ear";
 import { Effects } from "./effects";
 import { EJECTA, Ejecta } from "./ejecta";
 import { FightCamera, heldOver, hurlOf, type Obstacle, streetObstacles } from "./fightCamera";
@@ -49,6 +51,7 @@ import { Jolt, joltOf } from "./shake";
 import { Shockwaves } from "./shockwave";
 import { fogNode, Sky } from "./sky";
 import { Trails } from "./trails";
+import { Underfeet } from "./underfoot";
 import { spall } from "./wallView";
 import { Rain, StreetLamps, WEATHER, weatherOf } from "./weather";
 
@@ -160,6 +163,8 @@ export class GameView {
 	);
 	/** What the fight does to the floors indoors, on the ground storey and upstairs (see floorImpacts.ts). */
 	private readonly floors = new FloorImpacts(this.debris);
+	/** What's under anyone's feet, for the ear (see `underfoot`). */
+	private readonly underfeet = new Underfeet();
 	/** The people in the street (in the city), and their drawing. */
 	private crowd: Crowd | null = null;
 	private readonly crowdView = new CrowdView();
@@ -953,6 +958,7 @@ export class GameView {
 		// (Every stone of the street back in its place: a new fight, or the city's first.)
 		this.city?.ground?.reset();
 		this.floors.bind(city, this.city?.ground?.paving ?? null, sim.destruction ?? null, this.terrain);
+		this.underfeet.bind(city);
 
 		// Heroes are kept by name and colours (a suit, a named opponent), so a rematch (or the other side of the
 		// same pairing) reuses them.
@@ -1518,9 +1524,36 @@ export class GameView {
 		return { x: (v.x + 1) / 2, y: (1 - v.y) / 2 };
 	}
 
-	/** Where a point in the world sits for the ear (see `heardAt`). */
-	locate(p: Readonly<{ x: number; y: number; z: number }>): Voice {
-		return heardAt(p, this.camera);
+	/**
+	 * The air round the camera, for the ear: rain and a roof over it as they're drawn (see the call to `rain.update`).
+	 */
+	get air(): Air {
+		const { rain, wet } = this.weather;
+		return { rain, wet, under: this.directing ? this.roofed : this.fightCamera.under };
+	}
+
+	/** (A movie's camera is now here, now there: for the ear it's under a roof as far as the two of them are.) */
+	private get roofed(): number {
+		const under = (p: THREE.Vector3) => (this.city?.clearTo(p, { x: p.x, y: p.y + 4, z: p.z }) ?? 1) < 1;
+		return this.heads.filter(under).length / 2;
+	}
+
+	/** Where a point in the world sits for the ear (see `heardAt`); at a `glance`, never mind the walls between. */
+	locate(p: Readonly<{ x: number; y: number; z: number }>, glance = false): Voice {
+		if (this.directing) return heardAt(p, this.camera, false, EAR.film);
+		return heardAt(p, this.camera, !glance && this.city?.walled(this.camera.position, p));
+	}
+
+	/** What a foot comes down on at a point in the world, for the ear (see `Underfeet`). */
+	underfoot(p: Readonly<{ x: number; y: number; z: number }>): Underfoot {
+		return this.underfeet.at(p, {
+			prop: this.props?.madeUnder(p) ?? null,
+			rubble: this.city?.rubbleAt(p) ?? false,
+			height: this.terrain?.heightAt(p.x, p.z) ?? 0,
+			stones: this.city?.ground?.paving ?? null,
+			floors: this.floors.damage,
+			wet: this.weather.wet,
+		});
 	}
 
 	/** Is every fighter's head and feet inside the frame? Used by tests and the debug readout. */
