@@ -129,8 +129,9 @@ export interface ActionState {
 	release?: number;
 	/** Lifting something they caught out of the air (see CATCH): where the middle of it was as they did, and how it lay. */
 	caught?: Vec3 & { lay: Quat };
-	/** Throwing: the way to what they're being thrown at (radians), if there was anything (see THROW_ONTO). */
+	/** Throwing: the way to what they're being thrown at (radians), if there was anything (see THROW_ONTO); and it's a fire on the ground. */
 	onto?: number;
+	ontoFire?: boolean;
 	originX?: number;
 	originZ?: number;
 	/** Thrown: damage they take on hitting the floor, and which throw it was. */

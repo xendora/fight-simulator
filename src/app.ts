@@ -812,6 +812,8 @@ export class App {
 						? CINEMATIC.damage
 						: MATCH.damage * (twisted?.damageScale ?? 1),
 				noKoBefore: movie ? Number.MAX_SAFE_INTEGER : cinematic ? INTRO_TICKS + CINEMATIC.minSeconds * 60 : 0,
+				// (Nothing in a trial, a lesson or a script is about keeping clear of a fire.)
+				harmlessFire: this.mode === "trial" || this.mode === "lesson" || movie !== null,
 				// Survival's shades, coming for the player, and hurting.
 				...(this.survival && this.kind === "survival"
 					? {

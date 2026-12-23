@@ -197,6 +197,8 @@ export type SimEvent =
 	| { type: "explosion"; tick: number; prop: number; point: Vec3; radius: number; power: number; by: 0 | 1 | null }
 	/** A broken prop caught fire: it blows up when its fuse runs out. */
 	| { type: "ignite"; tick: number; prop: number; fuse: number }
+	/** Someone standing (or lying) in a fire was burnt by it, there, by so much, and whose doing the fire is (see FIRE). */
+	| { type: "burn"; tick: number; victim: 0 | 1; point: Vec3; damage: number; by: 0 | 1 | null }
 	/** A body smashed into the floor. */
 	| { type: "slam"; tick: number; point: Vec3; strength: number }
 	/** The one held broke free. */

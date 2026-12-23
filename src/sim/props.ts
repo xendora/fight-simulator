@@ -908,6 +908,19 @@ export class Props {
 		b.setLinvel({ x: v.x + nx * (speed - going), y: v.y, z: v.z + nz * (speed - going) }, true);
 	}
 
+	/**
+	 * Set alight by what's burning beside it: as good as broken from then on (nobody can pick it up), and it blows up when
+	 * so many ticks have gone. False: it can't be (it doesn't blow up, or it's in someone's hands, or done for already).
+	 */
+	catchFire(i: number, fuse: number): boolean {
+		const p = this.list[i] as Prop;
+		if (!p.spec.explodes || !p.body || p.broken || p.heldBy >= 0 || p.thrownBy >= 0) return false;
+		p.health = 0;
+		p.broken = true;
+		p.fuse = fuse;
+		return true;
+	}
+
 	/** Broken and about to blow up. */
 	burning(i: number): boolean {
 		return (this.list[i] as Prop).fuse >= 0;
@@ -916,7 +929,8 @@ export class Props {
 	/** How far through its fuse a burning one is: 0 as it catches, 1 as it blows up (0: not burning). */
 	burnt(i: number): number {
 		const { fuse, spec } = this.list[i] as Prop;
-		return fuse >= 0 && spec.explodes ? 1 - fuse / spec.explodes.fuse : 0;
+		// (Caught from a fire beside it, it has longer than it would: see FIRE.spread.)
+		return fuse >= 0 && spec.explodes ? Math.max(0, 1 - fuse / spec.explodes.fuse) : 0;
 	}
 
 	/** Has it blown up? */

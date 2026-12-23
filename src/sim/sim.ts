@@ -13,6 +13,7 @@ import {
 	CARRY,
 	CATCH,
 	canLift,
+	FIRE,
 	LANDS,
 	landsAs,
 	ON_FIGHTER,
@@ -29,6 +30,7 @@ import {
 	activeHitbox,
 	afterMove,
 	type CombatContext,
+	clearOfFlames,
 	decide,
 	endTick,
 	GETUP,
@@ -58,6 +60,7 @@ import {
 	sentBy,
 	setAction,
 } from "./fighter";
+import { Fires } from "./fires";
 import { actGrab, breakOut, byTheAnkle, decideGrab, landThrow, resolveGrabs, rocketHit } from "./grab";
 import type { InputFrame } from "./input";
 import { initPhysics, lob, RAPIER, tiltXQuat, WORLD_GRAVITY } from "./physics";
@@ -101,6 +104,8 @@ export interface Rules {
 	atEase?: boolean;
 	/** Survival: one fighter's shades come for the other, and their blows land (left out: they hurt nobody). */
 	shades?: ShadeRule;
+	/** What's burning is only to look at: it hurts nobody and sets nothing off (a movie, a trial, a lesson). */
+	harmlessFire?: boolean;
 }
 
 /** Shades called up by the fight itself, and what their blows do (see `Sim.shadesCome`). Times in ticks. */
@@ -176,6 +181,8 @@ export class Sim {
 	/** The people in the street, in a city. */
 	readonly crowd: Crowd | null = null;
 	private readonly crowdBoxes: PropBox[] = [];
+	/** What a blast has left burning. */
+	readonly fires: Fires;
 	/** Tearing through: the props each fighter's dash has already dealt with. */
 	private readonly torn: [Set<number>, Set<number>] = [new Set(), new Set()];
 	/** Thunderclaps' shockwaves on their way (see `shockwaves`), and the band one crossed this tick. */
@@ -282,6 +289,7 @@ export class Sim {
 			);
 			this.props = new Props(this.world, this.arena.props, this.crowd);
 		}
+		this.fires = new Fires(this.props);
 
 		const [s0, s1] = this.arena.spawns.map(lifted) as [Vec3, Vec3];
 		const face0 = Math.atan2(s1.x - s0.x, s1.z - s0.z);
@@ -318,6 +326,7 @@ export class Sim {
 			events: this.events,
 			room: (p, x, z, max) => this.solidAlong(p, x, z, max),
 			onto: (p, x, z, max) => this.ontoAlong(p, x, z, max),
+			fires: this.rules.harmlessFire ? undefined : this.fires,
 			headroom: (f, max) => this.headroom(f, max),
 			arenaHalf: this.arena.halfSize,
 			wallTop: this.wallTop,
@@ -476,6 +485,7 @@ export class Sim {
 		this.missiles(ctx);
 		this.shrapnelHits(ctx);
 		this.explosions(ctx);
+		this.burn(ctx);
 		this.collapses(ctx);
 		this.knockAside();
 		this.props?.returnPeople();
@@ -1335,6 +1345,7 @@ export class Sim {
 		strength: number,
 		hit: { damage: number; broke: boolean },
 		by: 0 | 1 | null,
+		fuse = PROP_SPECS[(this.props as Props).kind(i)].explodes?.fuse,
 	): void {
 		this.events.push({
 			type: "propHit",
@@ -1348,7 +1359,6 @@ export class Sim {
 		});
 		// (Whatever comes of its breaking is theirs too: see `explosions`.)
 		if (hit.broke) this.props?.blame(i, by);
-		const fuse = PROP_SPECS[(this.props as Props).kind(i)].explodes?.fuse;
 		if (hit.broke && fuse !== undefined) this.events.push({ type: "ignite", tick: this.tick, prop: i, fuse });
 	}
 
@@ -1846,6 +1856,18 @@ export class Sim {
 					out.z += -px * s + pz * c;
 					moved = true;
 				}
+				// (Nobody walks into burning fuel.)
+				for (const b of this.fires.list) {
+					if (b.prop >= 0 || p.y > 1) continue;
+					const dx = p.x + out.x - b.at.x;
+					const dz = p.z + out.z - b.at.z;
+					const d = Math.hypot(dx, dz) || 1e-3;
+					const past = FIRE.fuel.radius + r - d;
+					if (past <= 0) continue;
+					out.x += (dx / d) * past;
+					out.z += (dz / d) * past;
+					moved = true;
+				}
 				return moved;
 			},
 		);
@@ -1979,6 +2001,41 @@ export class Sim {
 			for (const f of this.fighters) this.blastFighter(f, point, boom.radius, boom.damage, by, ctx);
 			this.blastProps(point, boom.radius, BLAST.propFling, BLAST.propFling * 0.8, units(boom.damage), i, by);
 			this.blastWalls(point, boom.radius * BLAST.wreckShare, BLAST.debrisSpeed, by);
+			// It leaves its fuel burning on the ground under it, and the wreck of it, if there's one.
+			if (point.y < FIRE.low) this.fires.light({ x: point.x, y: 0, z: point.z }, -1, by);
+			if (props.present(i)) this.fires.light(point, i, by);
+		}
+	}
+
+	/**
+	 * What's still burning (see FIRE): it burns whoever's in it, the one whose doing it is as much as the other, and what
+	 * stands beside it for long enough goes up too, by the doing of whoever started it.
+	 */
+	private burn(ctx: CombatContext): void {
+		const { fires, props } = this;
+		fires.step();
+		if (!props || this.rules.harmlessFire) return;
+		for (const f of this.fighters) {
+			const last = fires.burnt[f.index];
+			if (f.koed || clearOfFlames(f) || ctx.tick - last < FIRE.burn.every) continue;
+			const fire = fires.list.find((b) => fires.short(b, f.pos, f.def.radius) < 0);
+			if (!fire) continue;
+			const at = { x: f.pos.x, y: f.pos.y + 0.1, z: f.pos.z };
+			fires.burnt[f.index] = ctx.tick;
+			// (Never the last of them: a round isn't decided by where someone happened to fall.)
+			const worth = Math.round(units(FIRE.burn.damage) * (ctx.damageScale ?? 1));
+			const damage = Math.min(worth, Math.max(0, f.hp - 1));
+			f.hp -= damage;
+			ctx.events.push({ type: "burn", tick: ctx.tick, victim: f.index, point: at, damage, by: fire.by });
+		}
+		for (const b of fires.list) {
+			const since = b.age - FIRE.spread.after;
+			if (since < 0 || since % FIRE.spread.every !== 0) continue;
+			for (let i = 0; i < props.count; i++) {
+				if (i === b.prop || !props.present(i) || fires.from(b, i) > FIRE.spread.near) continue;
+				if (!props.catchFire(i, FIRE.spread.fuse)) continue;
+				this.propWasHit(i, props.position(i), 0.2, { damage: 0, broke: true }, b.by, FIRE.spread.fuse);
+			}
 		}
 	}
 
@@ -3450,6 +3507,7 @@ export class Sim {
 			nums.push(f.super, f.dazed, f.wallRest, f.sprint, f.sprintKeep, f.tearRest, f.clapRest, f.superRest);
 			nums.push(f.burstRest, f.burstAsk);
 		}
+		for (const b of this.fires.list) nums.push(b.at.x, b.at.y, b.at.z, b.prop, b.age);
 		mix(new Uint8Array(new Float64Array(nums).buffer));
 		return (h >>> 0).toString(16).padStart(8, "0");
 	}

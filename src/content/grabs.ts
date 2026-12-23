@@ -168,7 +168,8 @@ export const HURL = {
  * A hip throw finds something to finish on. With a car, a post, a pump or a building's window near the way they'd go,
  * the grabber turns that way as they load them on the hip and lets go harder, so that's what they're thrown into: it
  * dents, snaps or gives, and hurts them on top of the landing. With nothing there a throw is as it was, and at a wall
- * with no window in it, that's what the hurl is for.
+ * with no window in it, that's what the hurl is for. (Nothing there but fuel burning on the ground about where a throw
+ * puts them down: then it turns for that, and they lie in it.)
  */
 export const THROW_ONTO = {
 	/** So far off at most, from the edge of whoever's thrown (metres). */
@@ -370,6 +371,8 @@ export const HIP_THROW = {
 	speed: { fwd: 5, up: 4, pitch: 480 },
 	/** Body pitch on landing: a forward three-quarter turn leaves them flat on their back. */
 	landPitch: 270,
+	/** They come down this far from the grabber (metres, between two of ordinary height), and stay there. */
+	lands: 2,
 } as const;
 
 export interface ThrowPoint {

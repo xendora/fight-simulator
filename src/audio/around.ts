@@ -50,6 +50,8 @@ export const AROUND: Readonly<Record<LoopName, { clear: number; dulled: number; 
 
 /** A wreck's fire as it catches, against how it is as it blows up: it's the warning there is of that. */
 const CAUGHT = 0.25;
+/** And what goes on burning after (see `Fires`), against the same: the wreck, and fuel on the ground; up in so many ticks, and down over its last. */
+const BURNS = { wreck: 0.4, fuel: 0.3, takes: 20, dies: 90 };
 
 export const silence = (): Around => {
 	const none = () => ({ level: 0, pan: 0, dull: 0 });
@@ -64,7 +66,7 @@ const DULL = { from: 8000, all: 750 };
 
 /**
  * What's burning and what's spraying, each from the nearest of them: a wreck louder and louder through its fuse, till
- * it goes up; the main under a hydrant for as long as it sprays, which is till the fight ends. Where they are is asked
+ * it goes up, and then what that leaves burning, steadily; the main under a hydrant for as long as it sprays, which is till the fight ends. Where they are is asked
  * at a glance, every frame; the walls in the way of one, only as it starts and when there's a `look` due.
  */
 export function wreckage(sim: Sim, locate: Locate, now: Around, look = true): void {
@@ -88,6 +90,10 @@ export function wreckage(sim: Sim, locate: Locate, now: Around, look = true): vo
 			const { x, z } = props.def(i).at;
 			nearest("water", { x, y: 1, z }, 1);
 		}
+	}
+	for (const f of sim.fires.list) {
+		const much = Math.min(1, f.age / BURNS.takes) * Math.min(1, (f.lasts - f.age) / BURNS.dies);
+		nearest("fire", f.at, much * (f.prop < 0 ? BURNS.fuel : BURNS.wreck));
 	}
 	for (const what of ["fire", "water"] as const) {
 		const p = from[what];

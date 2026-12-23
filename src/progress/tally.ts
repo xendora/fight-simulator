@@ -260,6 +260,14 @@ export class FightTally {
 						this.gain(e.strength >= 0.8 ? STYLE.hurtHeavy : STYLE.hurt, e.tick, false);
 					}
 					break;
+				case "burn":
+					// (It's damage, but no blow: there's no style in it, for either of them.)
+					if (e.victim === me) s.taken += e.damage;
+					else if (e.by === me) {
+						s.damage += e.damage;
+						this.points(SCORE.damage * e.damage);
+					}
+					break;
 				case "comboEnd":
 					if (e.attacker !== me) break;
 					if (Math.min(e.hits, this.comboHits) >= 3) this.points(SCORE.comboHit * e.hits + 2 * e.bonus);

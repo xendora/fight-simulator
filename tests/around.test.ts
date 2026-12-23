@@ -43,8 +43,8 @@ async function street() {
 }
 
 describe("a wreck on fire", () => {
-	it("is heard louder and louder till it goes up, and then not at all", async () => {
-		const { sfx, step, wreck, props } = await street();
+	it("is heard louder and louder till it goes up, then burning on lower, till it's out", async () => {
+		const { sim, sfx, step, wreck, props } = await street();
 		step();
 		expect(sfx.around.fire.level).toBe(0);
 		const car = wreck("car");
@@ -60,8 +60,14 @@ describe("a wreck on fire", () => {
 		// (Three or four times what it was as it caught: it's a warning, and it has to be heard coming.)
 		expect((heard.at(-1) as number) / (heard[0] as number)).toBeGreaterThan(3);
 		expect(sfx.around.fire.pan).toBe(Math.sign(props.position(car).x));
-		// (Whatever else it set off burns on for its own fuse, and no longer.)
-		for (let t = 0; t < 300; t++) step();
+		// What it leaves burning is well under the warning there was (whatever else it set off has had its own by now).
+		for (let t = 0; t < 180; t++) step();
+		expect(sim.fires.list.length).toBeGreaterThan(0);
+		expect(sfx.around.fire.level).toBeGreaterThan(0);
+		expect(sfx.around.fire.level).toBeLessThan((heard.at(-1) as number) / 2);
+		for (let t = 0; t < 60 * 60 && sim.fires.list.length > 0; t++) step();
+		expect(sim.fires.list).toEqual([]);
+		step();
 		expect(sfx.around.fire.level).toBe(0);
 	});
 

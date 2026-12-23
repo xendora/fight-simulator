@@ -868,6 +868,9 @@ export class Sfx {
 					if (kind === "hydrant" && e.broke) synth.gush(locate(e.point));
 					break;
 				}
+				case "burn":
+					synth.sizzle(locate(e.point));
+					break;
 				case "ignite":
 					if (sim.props) synth.ignite(locate(sim.props.position(e.prop)));
 					break;

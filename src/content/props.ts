@@ -595,3 +595,26 @@ export const BLAST = {
 	/** Other props are thrown at this speed (m/s) at its heart, whatever they weigh, and hurt by its damage. */
 	propFling: 7,
 } as const;
+
+/**
+ * What a blast leaves burning: the fuel, on the ground where the thing stood
+ * (a car, a drum, a pump), and a car's wreck. Either burns both fighters
+ * alike, a little and for as long as they're in it, and never knocks anyone
+ * out: it's somewhere not to stand, and somewhere to throw them. Whatever's
+ * beside it that can blow up catches after a while, so a row of parked cars
+ * can go one after another. Times in ticks, distances in metres.
+ */
+export const FIRE = {
+	/** So many burn at once: the oldest goes out for another. */
+	most: 8,
+	/** Fuel: how far across it is from its middle, how far off its level it still burns them, and how long it lasts. */
+	fuel: { radius: 0.75, up: 0.6, lasts: 210 },
+	/** (It only lies where it's near the ground: what goes up higher than this leaves none.) */
+	low: 2,
+	/** A wreck: how near its sides it burns them, and how long it lasts. */
+	wreck: { reach: 0.1, lasts: 720 },
+	/** In it, they're burnt at once and then every so often, by so much (units of X). */
+	burn: { every: 20, damage: 0.2 },
+	/** What's this near catches once it has burned this long (looked for so often from then on), and blows up this long after. */
+	spread: { near: 3.1, after: 180, every: 30, fuse: 80 },
+} as const;

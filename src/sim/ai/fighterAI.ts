@@ -12,6 +12,7 @@ import {
 	EXCHANGE,
 	FETCH,
 	FETCH_FIRST,
+	FIRE_SHY,
 	GONE,
 	METER,
 	OFF_WALL,
@@ -21,10 +22,10 @@ import {
 } from "../../content/ai";
 import type { Moveset } from "../../content/fighters";
 import { DASH, DUCK, FLOW, PARRY } from "../../content/flow";
-import { CLINCH, FINISHES, HURL, LEG_SMASH, SUPER, THROW_ONTO } from "../../content/grabs";
+import { CLINCH, FINISHES, HIP_THROW, HURL, LEG_SMASH, SUPER, SUPER_HURL, THROW_ONTO } from "../../content/grabs";
 import { type ComboPath, hasMove, MOVES, type MoveDef, type MoveId, STARTERS, totalFrames } from "../../content/moves";
 import { CHARGE, CLAP, POUNCE } from "../../content/power";
-import { PROP_SPECS, type PropKind, releaseFrame, THROW } from "../../content/props";
+import { FIRE, PROP_SPECS, type PropKind, releaseFrame, THROW } from "../../content/props";
 import { swingOf, swingReach } from "../../content/swings";
 import { canBurst } from "../burst";
 import { dashSpeed, KNOCKDOWN, MAX_AIR_MOVES, PARRY_TAP, PARRY_WINDOW } from "../combat";
@@ -351,6 +352,9 @@ const RUN_WEIGHT = 0.6;
 /** About how long a dash at someone this far off takes to land something (ticks, from Dodge being tapped). */
 const dashTicks = (f: Readonly<FighterState>, dist: number) => 4 + (dist - DASH.stop) / (dashSpeed(f) / 60);
 
+/** Taking someone lying there by the ankle: ticks to set off for their feet and get hold, besides the way there. */
+const ANKLE = 8;
+
 /** The slower of the two floor strikes to land (frames): how long one takes, for whether there's time for it. */
 const FLOOR_STARTUP = Math.max(...(["Punch", "Kick"] as const).map((b) => MOVES[STARTERS.floor[b] ?? "jab"].startup));
 
@@ -592,6 +596,10 @@ export class FighterAI {
 	private wasInReach = false;
 	/** Going up or down to them: where it was a second or so ago (to notice getting nowhere). */
 	private levelFrom: { x: number; z: number; tick: number } = { x: 0, z: 0, tick: 0 };
+	/** Which side of a fire it goes round by (1: it turns left). */
+	private fireSide = 1;
+	/** Standing in one: the way it's getting out, and when it last was. */
+	private fireOut: { way: number; tick: number } | null = null;
 	/** Where it was a while ago, to notice being stuck. */
 	private stuckAt: { x: number; z: number; tick: number } = { x: 0, z: 0, tick: 0 };
 
@@ -682,6 +690,74 @@ export class FighterAI {
 	}
 
 	think(self: Readonly<FighterState>, other: Readonly<FighterState>, props?: Readonly<Props>): InputFrame {
+		return this.mindFires(self, this.carryOn(self, other, props));
+	}
+
+	/**
+	 * What it was going to do, with its feet kept out of the fire: on the ground and only walking (or running, or
+	 * dodging), it goes round whatever's burning (see FIRE_SHY); and standing in it, out by the shortest way. What else
+	 * it presses is left alone: a blow thrown from the edge of a fire is as good as any other.
+	 */
+	private mindFires(self: Readonly<FighterState>, input: InputFrame): InputFrame {
+		const w = this.world;
+		const fires = w?.fires;
+		if (!w || !fires?.list.length || w.rules?.harmlessFire) return input;
+		const felt = (w.tick ?? 0) - fires.burnt[self.index] < FIRE.burn.every;
+		// (Gathering a thunderclap in it: let that go, as it is.)
+		if (felt && self.action.kind === "clap") return NEUTRAL;
+		if (self.action.kind !== "free" || !self.grounded || (input.buttons & ~Button.Dodge) !== 0) return input;
+		const near = (x: number, z: number) => {
+			let least = Number.POSITIVE_INFINITY;
+			for (const f of fires.list) {
+				if (f.age < this.delay && !felt) continue;
+				least = Math.min(least, fires.short(f, { x, y: self.pos.y, z }, self.def.radius));
+			}
+			return least;
+		};
+		const { x, z } = self.pos;
+		const going = Math.hypot(input.moveX, input.moveZ);
+		const want = Math.atan2(input.moveX, input.moveZ);
+		const blocked = (a: number) =>
+			w.solidAlong(self.pos, Math.sin(a), Math.cos(a), FIRE_SHY.room + self.def.radius) < FIRE_SHY.room;
+		if (near(x, z) <= 0) {
+			// (The way it set off in, till it's out: from the middle of one, they're all as good as each other.)
+			const out = this.fireOut;
+			this.note = "burning";
+			if (out && this.tick - out.tick <= 2 && !blocked(out.way)) {
+				out.tick = this.tick;
+				return makeInput(Math.sin(out.way), Math.cos(out.way), 0);
+			}
+			let best = 0;
+			let most = Number.NEGATIVE_INFINITY;
+			for (let k = 0; k < 16; k++) {
+				const a = (k / 16) * Math.PI * 2;
+				// (Whichever way is shortest, and of two as short, the way it was going.)
+				const off = Math.min(FIRE_SHY.near, near(x + 0.9 * Math.sin(a), z + 0.9 * Math.cos(a)));
+				const worth = (blocked(a) ? -1 : 0) + off + (going > 0.1 ? 0.2 * Math.cos(a - want) : 0);
+				if (worth <= most) continue;
+				most = worth;
+				best = a;
+			}
+			this.fireOut = { way: best, tick: this.tick };
+			return makeInput(Math.sin(best), Math.cos(best), 0);
+		}
+		if (going < 0.1) return input;
+		const steps = (input.buttons & Button.Dodge) !== 0 ? FIRE_SHY.dodge : FIRE_SHY.ahead;
+		const clear = (a: number) => steps.every((d) => near(x + d * Math.sin(a), z + d * Math.cos(a)) >= FIRE_SHY.near);
+		if (clear(want)) return input;
+		for (let k = 1; k * FIRE_SHY.turn < Math.PI; k++)
+			for (const side of [this.fireSide, -this.fireSide]) {
+				const a = want + side * k * FIRE_SHY.turn;
+				if (!clear(a) || blocked(a)) continue;
+				// (Round the same side of it from one tick to the next.)
+				this.fireSide = side;
+				return makeInput(going * Math.sin(a), going * Math.cos(a), input.buttons);
+			}
+		return NEUTRAL;
+	}
+
+	/** What it does this tick, but for minding where it puts its feet. */
+	private carryOn(self: Readonly<FighterState>, other: Readonly<FighterState>, props?: Readonly<Props>): InputFrame {
 		this.tick++;
 		this.moveset = self.def.moveset;
 		this.sight.record(this.tick, other);
@@ -2270,8 +2346,10 @@ export class FighterAI {
 		else if (a.kind === "headbutt") shown.add("finish:headbutt");
 		else if (a.kind === "knees") shown.add("finish:knees");
 		else if (a.kind === "drive") shown.add("finish:drive");
-		else if (a.kind === "superHurl") shown.add("finish:superHurl");
-		else if (a.kind === "legSmash") shown.add("legSmash");
+		// (Once it has let go of them: the swing can be stopped, or be the end of the round.)
+		else if (a.kind === "superHurl") {
+			if (a.frame > SUPER_HURL.release) shown.add("finish:superHurl");
+		} else if (a.kind === "legSmash") shown.add("legSmash");
 		// (Once it has come down: it can be knocked out of the air on the way.)
 		else if (a.kind === "stompLand") shown.add("stomp");
 		else if (a.kind === "pounce") shown.add("pounce");
@@ -2407,6 +2485,15 @@ export class FighterAI {
 			if (far >= near) continue;
 			near = far;
 			aim = { x, z };
+		}
+		if (aim || world.rules?.harmlessFire) return aim;
+		// (Or fuel it has seen burning, about where a throw puts them down.)
+		for (const f of world.fires?.list ?? []) {
+			const x = f.at.x - self.pos.x;
+			const z = f.at.z - self.pos.z;
+			const d = Math.hypot(x, z);
+			if (f.prop >= 0 || f.age < this.delay || Math.abs(d - HIP_THROW.lands) > FIRE.fuel.radius * 0.8) continue;
+			return { x: x / d, z: z / d };
 		}
 		return aim;
 	}
@@ -2769,18 +2856,17 @@ export class FighterAI {
 			// it's from a hop as they land, or from the air: from the ground, by the time it's over them they're
 			// mostly up. See `pursue`.)
 			const drop = this.strings.downed[0];
-			if (this.showcase && drop && !this.shown.has(drop.inputs)) this.downPlan = "drop";
-			// (And after that a leg smash, once. It needs someone who stays down till it gets there, so it can't be
-			// promised, and isn't on the list a round waits for: but left to chance, a whole match could go without.)
-			else if (
-				this.showcase &&
-				this.downPlan !== "floor" &&
-				!seen.floorPunished &&
-				!this.everShown.has("legSmash") &&
-				this.roomToSwing(seen)
-			) {
-				this.downPlan = "leg";
-			}
+			// (But a leg smash before anything, once, as soon as there's the time to get to their feet for it. It needs
+			// someone who stays down till it's there, so it can't be promised, and isn't on the list a round waits for:
+			// left till after the rest, whole matches went without.)
+			const feet = Math.hypot(
+				seen.pos.x + Math.sin(seen.facing) * (LEG_SMASH.leg + 0.4) - self.pos.x,
+				seen.pos.z + Math.cos(seen.facing) * (LEG_SMASH.leg + 0.4) - self.pos.z,
+			);
+			const ankle = this.showcase && !seen.floorPunished && !this.everShown.has("legSmash") && this.roomToSwing(seen);
+			if (ankle && KNOCKDOWN - down > (feet / self.def.runSpeed) * 60 + ANKLE) this.downPlan = "leg";
+			else if (this.showcase && drop && !this.shown.has(drop.inputs)) this.downPlan = "drop";
+			else if (ankle && this.downPlan !== "floor") this.downPlan = "leg";
 			// (And a stomp, while that's still to be seen: on their feet, they're seldom there when it comes down.)
 			else if (this.showcase && this.downPlan !== "floor" && !this.everShown.has("stomp")) this.downPlan = "stomp";
 		}

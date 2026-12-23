@@ -102,13 +102,15 @@ describe("what happened can be told by its sound", () => {
 			strength: 0.3,
 		}) as SimEvent;
 
-	it("a blast, falling masonry, a shade's claw and a fist are four sounds", async () => {
+	it("a blast, falling masonry, a shade's claw, a fire and a fist are five sounds", async () => {
 		const sim = await fight();
 		const first = (move: string) => heard(sim, [hit(move)])[0]?.name;
 		expect(["explosion", "clap"].map(first)).toEqual(["blasted", "blasted"]);
 		expect(["collapse", "debris"].map(first)).toEqual(["masonry", "masonry"]);
 		expect(first("shade")).toBe("claw");
 		expect(first("jab")).toBe("hit");
+		const burnt = heard(sim, [{ type: "burn", tick: 0, victim: 1, point: HERE, damage: 8, by: 0 }]);
+		expect(burnt.map((c) => c.name)).toEqual(["sizzle"]);
 	});
 
 	it("reaching to grab is neither a jab's swing nor a dodge, and a thunderclap gathers lower than a strike", async () => {

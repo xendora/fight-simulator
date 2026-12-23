@@ -473,6 +473,22 @@ export class Synth {
 		this.burst(to, "lowpass", 760, 0.5 + 0.4 * s, 0.24 + 0.16 * s, { sweepTo: 150, attack: 0.012 });
 	}
 
+	/**
+	 * In a fire: it hisses, and spits. (Nothing lands on them, so there's nothing low in it; and it comes three times a
+	 * second for as long as they stay there, so it's some 9 dB under a jab.)
+	 */
+	sizzle(v: Voice): void {
+		const to = this.at(v);
+		this.burst(to, "bandpass", 3600, 0.16, 0.32, { q: 0.7, attack: 0.035, sweepTo: 5200 });
+		this.burst(to, "bandpass", 1200, 0.2, 0.24, { q: 0.8, attack: 0.02, sweepTo: 700 });
+		for (let i = 0; i < 6; i++) {
+			this.burst(to, "bandpass", rand(2200, 5200), rand(0.16, 0.34), rand(0.008, 0.022), {
+				q: 2.6,
+				delay: rand(0.01, 0.27),
+			});
+		}
+	}
+
 	/** Masonry coming down on a body: the thud of it, and chips of it knocking off. */
 	masonry(v: Voice, strength: number): void {
 		const s = Math.max(0.2, Math.min(1, strength));

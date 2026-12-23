@@ -119,6 +119,11 @@ LampLight.registerNode(LampLightNode);
  */
 export class StreetLamps {
 	readonly lights = [new LampLight(LAMP.color, 0), new LampLight(LAMP.color, 0)];
+	/** What each light is on now: a lamp (null), or a fire by its key; and how far it has come up there (0..1). */
+	private readonly on: { fire: number | null; up: number }[] = [
+		{ fire: null, up: 1 },
+		{ fire: null, up: 1 },
+	];
 	/** Where the lamps' heads are (written by `PropView.lampsAt`). */
 	readonly heads = Array.from({ length: LAMP.most }, () => new THREE.Vector3());
 	private level = 0;
@@ -132,8 +137,11 @@ export class StreetLamps {
 		this.level = level;
 	}
 
-	/** The `lit` heads in `heads`, and the middle of the fight: the two nearest light it. */
-	update(lit: number, x: number, z: number): void {
+	/**
+	 * The `lit` heads in `heads`, and the middle of the fight: the two nearest light it. One of the lights is lent to a
+	 * fire near enough (by day both are, as no lamp wants them): it goes down on the one and comes up on the other.
+	 */
+	update(lit: number, x: number, z: number, fires: readonly Readonly<Alight>[] = [], dt = 0): void {
 		const near = [-1, -1];
 		const far = [Number.POSITIVE_INFINITY, Number.POSITIVE_INFINITY];
 		for (let k = 0; k < lit; k++) {
@@ -149,15 +157,50 @@ export class StreetLamps {
 				far[1] = d;
 			}
 		}
+		const heard = (d: number) => 1 - Math.min(1, Math.max(0, (d - LAMP.heard * 0.6) / (LAMP.heard * 0.4)));
+		const away = (f: Readonly<Alight>) => Math.hypot(f.at.x - x, f.at.z - z);
+		const worth = (f: Readonly<Alight>) => (f.level * heard(away(f))) / (1 + away(f) / 4);
+		const best = [...fires].sort((a, b) => worth(b) - worth(a)).filter((f) => worth(f) > 0);
 		for (const [i, light] of this.lights.entries()) {
+			const own = this.on[i] as (typeof this.on)[number];
+			// (Never the one the other light is on.)
+			const other = this.on[1 - i]?.fire;
+			const want = i === 1 || this.level <= 0 ? (best.find((f) => f.key !== other) ?? null) : null;
+			const now = own.fire === null ? null : (best.find((f) => f.key === own.fire) ?? null);
+			// (The one it's on, till another is worth a good deal more: two as good as each other don't take turns with
+			// it. What has gone out has nothing left to fade.)
+			const stays = now ? !want || worth(now) * LEFT > worth(want) : own.fire === want;
+			if (!stays) own.up = own.fire === null || now ? Math.max(0, own.up - dt / LENT) : 0;
+			if (!stays && own.up <= 0) own.fire = want?.key ?? null;
+			else if (stays) own.up = Math.min(1, own.up + dt / LENT);
+			const fire = own.fire === null ? null : (best.find((f) => f.key === own.fire) ?? null);
+			if (fire) {
+				light.color.setHex(FIRELIGHT.color);
+				light.intensity = FIRELIGHT.bright * fire.level * heard(away(fire)) * own.up * fire.wavers;
+				light.position.set(fire.at.x, fire.at.y + FIRELIGHT.up, fire.at.z);
+				continue;
+			}
 			const k = near[i] as number;
-			const d = far[i] as number;
-			const by = k < 0 ? 0 : 1 - Math.min(1, Math.max(0, (d - LAMP.heard * 0.6) / (LAMP.heard * 0.4)));
-			light.intensity = LAMP.bright * this.level * by;
+			light.color.setHex(LAMP.color);
+			light.intensity = k < 0 ? 0 : LAMP.bright * this.level * heard(far[i] as number) * own.up;
 			if (k >= 0) light.position.copy(this.heads[k] as THREE.Vector3);
 		}
 	}
 }
+
+/** Something burning, for the light it throws: where, which (the same from frame to frame), how strongly, and its wavering (about 1). */
+export interface Alight {
+	at: THREE.Vector3;
+	key: number;
+	level: number;
+	wavers: number;
+}
+
+/** A fire's light: from this far over it, this bright. */
+const FIRELIGHT = { color: 0xff8a3c, bright: 8, up: 1.1 };
+/** How long a light takes to go down on a lamp, and to come up on a fire (seconds); and it leaves a fire only for one this many times as good. */
+const LENT = 0.25;
+const LEFT = 1.5;
 
 /** Falling rain. Distances in metres, speeds in m/s. */
 export const RAIN = {

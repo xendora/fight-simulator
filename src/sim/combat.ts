@@ -34,6 +34,7 @@ import {
 	sentBy,
 	setAction,
 } from "./fighter";
+import type { Fires } from "./fires";
 import { Button, type InputFrame, isHeld } from "./input";
 import { startSwing, swingDone, swingMove } from "./swing";
 import { startTear, tearMove } from "./tear";
@@ -91,6 +92,8 @@ export interface CombatContext {
 	room?: (from: Vec3, dirX: number, dirZ: number, max: number) => number;
 	/** ...and how far the first thing worth throwing someone into is, with nothing in the way of it (see THROW_ONTO). */
 	onto?: (from: Vec3, dirX: number, dirZ: number, max: number) => number;
+	/** What's burning in the street, if it burns anyone. */
+	fires?: Readonly<Fires>;
 	/** How far a fighter could rise straight up before the top of them met anything solid (up to max), if known. */
 	headroom?: (f: Readonly<FighterState>, max: number) => number;
 	/** Half the width of the (square) arena, for moves that aim at its walls. */
@@ -1430,6 +1433,15 @@ export function isInvulnerable(f: Readonly<FighterState>): boolean {
 export function outOfTheWay(f: FighterState): boolean {
 	const a = f.action;
 	return isInvulnerable(f) || (a.dodged !== undefined && a.dodged + a.frame < DODGE_INVULN[1]);
+}
+
+/**
+ * Safe from what's burning underfoot: from that, as from any other thing, a dodge saves them. But lying in it doesn't,
+ * nor getting up out of it, nor being held there.
+ */
+export function clearOfFlames(f: FighterState): boolean {
+	const { kind } = f.action;
+	return kind !== "knockdown" && kind !== "getup" && kind !== "held" && outOfTheWay(f);
 }
 
 /** A strike's hit sphere in world space, or null outside its active frames. */

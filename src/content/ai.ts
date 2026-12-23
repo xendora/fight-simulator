@@ -299,6 +299,13 @@ export const OFF_WALL = { keen: 1.1, low: 1.15, near: 1.5 } as const;
 export const FETCH_FIRST = { ticks: 300, walk: 0.12, near: 2.5, by: 0.5 } as const;
 
 /**
+ * How it keeps its feet out of a fire it has had time to see (see `Fires`): it goes no nearer than `near` metres to
+ * where it would be burnt, looking so far `ahead` of itself (`dodge`: where a dodge would leave it), and turns off by as
+ * little as it takes, `turn` radians at a time. In one, it gets out at once: that it feels.
+ */
+export const FIRE_SHY = { near: 0.3, ahead: [0.4, 0.9, 1.5], dodge: [2.3], turn: 0.3, room: 0.8 } as const;
+
+/**
  * Going for something to throw, kick or swing: how much it fancies it with something right there (`near`: nothing, for
  * one as far off as it would go), how much more from further off them than `off` metres (`apart`), and what share of
  * that is left for one it would have to walk all the way to (`walk`: it isn't to go wandering off for things). And with them

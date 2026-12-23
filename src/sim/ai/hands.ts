@@ -9,6 +9,7 @@ import { swingOf, swingReach } from "../../content/swings";
 import { canDash, lyingOpen, MAX_AIR_MOVES } from "../combat";
 import type { Crowd } from "../crowd";
 import { type FighterState, runUp } from "../fighter";
+import type { Fires } from "../fires";
 import { Button, type InputFrame, makeInput, NEUTRAL } from "../input";
 import type { Props } from "../props";
 import type { Rng } from "../rng";
@@ -24,8 +25,10 @@ export interface Surroundings {
 	buildingAlong?(from: Readonly<Vec3>, dirX: number, dirZ: number, max: number): number;
 	/** And the first thing worth throwing someone into, if nothing's in the way of it (see THROW_ONTO). */
 	ontoAlong?(from: Readonly<Vec3>, dirX: number, dirZ: number, max: number): number;
-	/** The fight's rules, as far as they change what a fighter can pay for. */
-	readonly rules?: { readonly freeSuper?: boolean };
+	/** The fight's rules, as far as they change what a fighter can pay for, or has to keep clear of. */
+	readonly rules?: { readonly freeSuper?: boolean; readonly harmlessFire?: boolean };
+	/** What's burning in the street (see `Fires`). */
+	readonly fires?: Readonly<Fires>;
 	/** The people about, and any shades to be called up (see `Crowd.summon`). */
 	readonly crowd?: Crowd | null;
 	/** Put someone knocked out back on their feet (see `Sim.revive`). */

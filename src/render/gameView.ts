@@ -35,6 +35,7 @@ import { Effects } from "./effects";
 import { EJECTA, Ejecta } from "./ejecta";
 import { FightCamera, heldOver, hurlOf, type Obstacle, streetObstacles } from "./fightCamera";
 import { FighterView } from "./fighterView";
+import { FireView } from "./fireView";
 import { FloorImpacts } from "./floorImpacts";
 import { Grade } from "./grade";
 import { blowUnder, type Dig, GROUND_MARKS, type GroundImpact, groundImpacts } from "./groundImpacts";
@@ -137,6 +138,7 @@ export class GameView {
 	private readonly blowLight = look().blowLight ? new BlowLight() : null;
 	/** Falling rain, shown when the light has it. */
 	private readonly rain = new Rain();
+	private readonly fire = new FireView();
 	/** The light the street lamps nearest the fight throw on it (in a look with a blow's light: by night). */
 	private readonly streetLamps = look().blowLight ? new StreetLamps() : null;
 	/** The light's lamps, wet and rain (see `setLight`). */
@@ -226,7 +228,7 @@ export class GameView {
 		setRim(lk.rim.strength);
 		if (this.blowLight) this.scene.add(this.blowLight.light);
 		if (this.streetLamps) this.scene.add(...this.streetLamps.lights);
-		this.scene.add(this.rain.mesh);
+		this.scene.add(this.rain.mesh, this.fire.mesh);
 		this.scene.add(this.physicsDebug.lines);
 		this.scene.add(this.effects.group, this.shockwaves.group, this.trails.group, this.blades.group);
 		this.scene.add(this.crowdView.group);
@@ -311,6 +313,7 @@ export class GameView {
 		this.city?.wallView?.showExtras(true);
 		this.crowdView.showExtras(true);
 		this.rain.warm(true);
+		this.fire.showExtras(true);
 		for (const m of this.hitboxes) m.visible = true;
 		this.marker.visible = true;
 		for (const ink of INKS) ink.visible = true;
@@ -353,6 +356,7 @@ export class GameView {
 		this.city?.wallView?.showExtras(false);
 		this.crowdView.showExtras(false);
 		this.rain.warm(false);
+		this.fire.showExtras(false);
 		for (const m of this.hitboxes) m.visible = false;
 		this.marker.visible = false;
 		this.showDetail(this.quality);
@@ -480,6 +484,8 @@ export class GameView {
 				this.push(0.15 + 0.25 * e.strength);
 			} else if (e.type === "collapse" && e.landed && e.strength >= 0.3) {
 				this.push(0.3 * e.strength);
+			} else if (e.type === "burn") {
+				this.fire.burnt(e.victim);
 			} else if (e.type === "stompImpact") {
 				this.push(0.5 + 0.5 * e.power);
 			} else if (e.type === "clap") {
@@ -1013,6 +1019,7 @@ export class GameView {
 			sim.fighters.map((f) => ({ name: f.def.name, primary: f.def.look.primary, accent: f.def.look.accent })),
 		);
 		this.blood.reset();
+		this.fire.reset();
 		this.stoodOn.fill(0);
 		// Walls are solid to the camera behind the player: it keeps to the near side of them.
 		const walls = this.city;
@@ -1368,11 +1375,20 @@ export class GameView {
 		this.city?.update(alpha, this.camera, chase ? NOBODY : chests, realDt);
 		this.mark(chase && !this.directing ? b : undefined, realDt, inTheWay);
 		this.props?.update(alpha, dt, this.terrain);
-		// The street lamps' light, where they stand now, on the fight (by night).
+		this.fire.update(
+			sim.fires,
+			sim.props,
+			alpha,
+			dt,
+			this.camera,
+			this.fighters.map((f) => f.root.position),
+			this.terrain,
+		);
+		// The street lamps' light, where they stand now, on the fight (by night), and a fire's near it.
 		const lit = this.props && this.streetLamps ? this.props.lampsAt(this.streetLamps.heads) : 0;
 		if (this.streetLamps && this.fighters.length >= 2) {
 			const [p, q] = this.fighters.map((f) => f.root.position) as [THREE.Vector3, THREE.Vector3];
-			this.streetLamps.update(lit, (p.x + q.x) / 2, (p.z + q.z) / 2);
+			this.streetLamps.update(lit, (p.x + q.x) / 2, (p.z + q.z) / 2, this.fire.alight, dt);
 		}
 		this.rain.update(dt, this.directing ? 0 : this.fightCamera.under);
 		this.effects.update(dt, realDt, this.camera);

@@ -135,6 +135,36 @@ describe("the tally", () => {
 		expect(t.style).toBeLessThan(hurt);
 	});
 
+	it("a fire counts as damage, by whoever's doing it was, and is worth no style", () => {
+		const burn = (victim: 0 | 1, by: 0 | 1 | null): SimEvent => ({
+			type: "burn",
+			tick,
+			victim,
+			point: P,
+			damage: 8,
+			by,
+		});
+		const t = new FightTally();
+		t.reset(0);
+		t.watch([hit("jab")], tick);
+		const { score, style } = t;
+		const { damage } = t.stats;
+		t.watch([burn(1, 0)], tick);
+		expect(t.stats.damage).toBe(damage + 8);
+		expect(t.score).toBeGreaterThan(score);
+		expect(t.stats.taken).toBe(0);
+		// Nobody's fire, or their own, is none of the player's doing.
+		const after = t.score;
+		t.watch([burn(1, null), burn(1, 1)], tick);
+		expect(t.stats.damage).toBe(damage + 8);
+		expect(t.score).toBe(after);
+		// And the player's burns are what they've taken, whoever lit it: the wreck of a car they threw, as much as any.
+		t.watch([burn(0, 1), burn(0, 0), burn(0, null)], tick);
+		expect(t.stats.taken).toBe(24);
+		expect(t.score).toBe(after);
+		expect(t.style).toBe(style);
+	});
+
 	it("names the building the opponent was put through, once a trip", () => {
 		const city = cityArena();
 		const bank = city.structures.find((s) => s.name === "Bank");

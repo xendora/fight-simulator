@@ -19,6 +19,7 @@ import {
 	throwArc,
 } from "../content/grabs";
 import { POUNCE } from "../content/power";
+import { FIRE } from "../content/props";
 import { type CombatContext, hurt, isInFront, isInvulnerable } from "./combat";
 import {
 	type FighterState,
@@ -411,6 +412,26 @@ function findOnto(g: FighterState, v: FighterState, ctx: CombatContext): number 
 	return best;
 }
 
+/** With nothing solid to finish on: fuel burning where the throw will put them down, and nothing in the way of it. */
+function findFire(g: FighterState, v: FighterState, ctx: CombatContext): number | undefined {
+	const way = Math.atan2(g.action.dirX ?? 0, g.action.dirZ ?? 0);
+	const lands = HIP_THROW.lands * pairScale(g, v);
+	let best: number | undefined;
+	let least: number = THROW_ONTO.off;
+	for (const f of ctx.fires?.list ?? []) {
+		const dx = f.at.x - g.pos.x;
+		const dz = f.at.z - g.pos.z;
+		const d = Math.hypot(dx, dz);
+		if (f.prop >= 0 || Math.abs(d - lands) > FIRE.fuel.radius || Math.abs(f.at.y - g.pos.y) > FIRE.fuel.up) continue;
+		const at = Math.atan2(dx, dz);
+		const off = Math.abs(angleDelta(way, at));
+		if (off >= least || (ctx.room?.(g.pos, dx / d, dz / d, lands) ?? lands) < lands) continue;
+		least = off;
+		best = at;
+	}
+	return best;
+}
+
 /** Brought round toward it, while they're still being pulled off balance. */
 function turnOnto(g: FighterState): void {
 	const a = g.action;
@@ -436,7 +457,13 @@ function startFinish(g: FighterState, v: FighterState, finish: GrabFinish, ctx: 
 			a.originX = g.pos.x;
 			a.originZ = g.pos.z;
 		}
-		if (!hurl) g.action.onto = findOnto(g, v, ctx);
+		if (!hurl) {
+			g.action.onto = findOnto(g, v, ctx);
+			if (g.action.onto === undefined) {
+				g.action.onto = findFire(g, v, ctx);
+				g.action.ontoFire = g.action.onto !== undefined;
+			}
+		}
 	}
 	ctx.events.push({ type: "finish", tick: ctx.tick, who: g.index, finish });
 }
@@ -475,7 +502,7 @@ function release(g: FighterState, v: FighterState, ctx: CombatContext): void {
 	const rise = (throwArc(h.release).up - h.start.up) * sv;
 	const hurl = a.hurl === true;
 	const damage = hurl ? units(HURL.damage) * g.def.power : finishDamage(g, FINISHES.throw);
-	const speed = hurl ? HURL.speed : a.onto !== undefined ? THROW_ONTO.speed : h.speed;
+	const speed = hurl ? HURL.speed : a.onto !== undefined && !a.ontoFire ? THROW_ONTO.speed : h.speed;
 	const { fwd, up } = speed;
 	lift(v, rise, ctx);
 	setAction(v, "launched");
