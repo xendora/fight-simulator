@@ -12,6 +12,7 @@ import type { SimEvent } from "../src/sim/events";
 import { Button, type InputFrame, makeInput, NEUTRAL } from "../src/sim/input";
 import { type ShadeRule, threatens } from "../src/sim/shades";
 import { Sim } from "../src/sim/sim";
+import { WHOLE_ROUNDS } from "./support/limits";
 
 const sims: Sim[] = [];
 afterAll(() => {
@@ -269,11 +270,11 @@ describe("survival's shades", () => {
 		}
 	});
 
-	it("the AI answers them by its level, and a movie's shades give no warning and hurt nobody", async () => {
+	it("the AI answers them by its level", { timeout: WHOLE_ROUNDS }, async () => {
 		const met = { easy: 0, hard: 0 };
 		const landed = { easy: 0, hard: 0 };
 		for (const level of ["easy", "hard"] as const) {
-			for (let seed = 1; seed <= 4; seed++) {
+			for (let seed = 1; seed <= 10; seed++) {
 				const sim = await called({ count: 6, brutes: 1, slingers: 1, every: 400 }, seed);
 				const ai = new FighterAI(seed, level, sim);
 				for (let t = 0; t < 1500 && sim.winner === null; t++) {
@@ -291,8 +292,11 @@ describe("survival's shades", () => {
 		}
 		const share = (k: "easy" | "hard") => met[k] / (met[k] + landed[k]);
 		expect(share("hard")).toBeGreaterThan(share("easy"));
-		expect(met.hard).toBeGreaterThan(8);
-		// (Without the rule, as in a movie: up as fast as ever, and none of it lands.)
+		expect(met.hard).toBeGreaterThan(20);
+	});
+
+	it("without the rule, as in a movie, they give no warning and hurt nobody", async () => {
+		// (Up as fast as ever, and none of it lands.)
 		const arena = cityArena({ start: 1 });
 		arena.crowd = 0;
 		arena.shades = 8;

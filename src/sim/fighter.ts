@@ -72,6 +72,8 @@ export type ActionKind =
 	| "headbutt"
 	/** Kneeing the held opponent three times, then shoving them off (see CLINCH). */
 	| "knees"
+	| "vice"
+	| "farewell"
 	/** Running the held opponent into whatever is ahead (see DRIVE). */
 	| "drive"
 	/** Caught by the opponent's grab. */
@@ -166,6 +168,8 @@ export interface ActionState {
 	clashed?: boolean;
 	/** A strike that went over the head of someone ducking (it's only told of once). */
 	slipped?: boolean;
+	/** A heavy strike that has already gone through a light one (see ARMOUR: once each). */
+	shrugged?: boolean;
 	/** A strike stepping in to reach: the speed it carries its fighter forward at (in place of the move's own). */
 	lungeSpeed?: number;
 	/** A strike thrown out of a dash (see DASH): carried in on it all through its wind-up. */
@@ -373,6 +377,8 @@ export interface FighterState {
 	airMoves: number;
 	/** Springboards off an opponent since leaving the ground (see SPRINGBOARD). */
 	springs: number;
+	/** Jumps made off the ground since last standing on it (see AIR_JUMP). */
+	airJumps: number;
 	lastHit: LastHit | null;
 	lastHitTick: number;
 	/** Downed for good. */
@@ -442,6 +448,7 @@ export function createFighter(index: 0 | 1, def: FighterDef, spawn: Vec3, facing
 		lately: [],
 		airMoves: 0,
 		springs: 0,
+		airJumps: 0,
 		lastHit: null,
 		lastHitTick: -1000,
 		koed: false,
@@ -714,6 +721,7 @@ export function finishMove(f: FighterState, desired: Vec3, moved: Vec3, grounded
 		f.coyote = COYOTE_TICKS;
 		f.airMoves = 0;
 		f.springs = 0;
+		f.airJumps = 0;
 		f.airTicks = 0;
 		f.wallTicks = 0;
 		f.gliding = false;

@@ -1,6 +1,6 @@
 import type { StructureDef } from "../content/city";
 import type { Moveset } from "../content/fighters";
-import { type ComboPath, comboPaths, KICKING_PARTS, MOVES, type MoveId } from "../content/moves";
+import { type ComboPath, comboPaths, KICKING_PARTS, MOVES, MOVESETS, type MoveId, pathKey } from "../content/moves";
 import { noToll, type Toll } from "../content/paper";
 import { rankOf, SCORE, STYLE } from "../content/score";
 import type { RoundEnd } from "../match";
@@ -25,45 +25,60 @@ interface Point {
 }
 
 /**
- * One hero's full strings: the strings of the move list they can play (see
- * `comboPaths`) with two moves or more, a path another path extends being
- * part of that one. Given no set of moves, every hero's strings, their own
- * moves included, as one list.
+ * One hero's full strings: the strings of their move list (see `comboPaths`)
+ * with two moves or more, a path another path extends being part of that one.
  */
-export function fullStrings(set?: Moveset): ComboPath[] {
+export function fullStrings(set: Moveset): ComboPath[] {
 	const paths = comboPaths(set);
 	return paths.filter((p) => p.moves.length >= 2 && !paths.some((q) => q !== p && q.inputs.startsWith(`${p.inputs} `)));
 }
 
-/** Every set of moves a hero can have (the ones the move data names), and none. */
-const MOVESETS: readonly (Moveset | undefined)[] = [
-	undefined,
-	...new Set(Object.values(MOVES).flatMap((m) => (m.only ? [m.only] : []))),
-];
-
 /**
- * Every string that is full for some hero, in the move list's order. (Two
- * heroes' own can be on the same presses: Ram's Head, then Kick, is Basalt's
- * Avalanche and Kestrel's Scissor Knee. Both are in it.)
+ * Every string that is full for some hero, each once, a hero's at a time. (Two heroes' can be on the same presses and
+ * be different strings: a hook goes on into Kestrel's Crane Kick and Basalt's Headstone on the same button. All of
+ * them are in it.)
  */
 export const FULL_STRINGS: readonly ComboPath[] = (() => {
-	const full = new Set(MOVESETS.flatMap((set) => fullStrings(set).map((p) => p.inputs)));
-	return comboPaths().filter((p) => full.has(p.inputs));
+	const full = new Set(MOVESETS.flatMap((set) => fullStrings(set).map(pathKey)));
+	return comboPaths().filter((p) => full.has(pathKey(p)));
 })();
 
 const FULL_FOR = new Map<Moveset, readonly ComboPath[]>();
 
-/** One hero's full strings, from `FULL_STRINGS` (so the very same paths); given no set of moves, all of them. */
+/** One hero's full strings in the order of their move list (the very same paths as in `FULL_STRINGS`); given no set of moves, all of them. */
 export function fullStringsFor(set?: Moveset): readonly ComboPath[] {
 	if (set === undefined) return FULL_STRINGS;
 	let out = FULL_FOR.get(set);
 	if (!out) {
-		const full = new Set(fullStrings(set).map((p) => p.inputs));
-		out = FULL_STRINGS.filter((p) => full.has(p.inputs) && (p.only === undefined || p.only === set));
+		const known = new Map(FULL_STRINGS.map((p) => [pathKey(p), p]));
+		out = fullStrings(set).flatMap((p) => known.get(pathKey(p)) ?? []);
 		FULL_FOR.set(set, out);
 	}
 	return out;
 }
+
+/** The presses that are one string for one hero and another for the next. */
+const SPLIT = new Set(
+	FULL_STRINGS.filter((p) => FULL_STRINGS.some((q) => q !== p && q.inputs === p.inputs)).map((p) => p.inputs),
+);
+
+/**
+ * What a string is kept as once it's been landed whole (or passed as a trial): its presses, and whose it is where
+ * two heroes have one of their own on the same ones ("P P P P", "P P P K (basalt)").
+ */
+export const stringId = (p: Readonly<ComboPath>): string =>
+	SPLIT.has(p.inputs) && p.only ? `${p.inputs} (${p.only})` : p.inputs;
+
+/** The string kept as this, if there still is one. */
+export const stringById = (id: string): ComboPath | undefined => BY_ID.get(id);
+const BY_ID = new Map(FULL_STRINGS.map((p) => [stringId(p), p]));
+
+/**
+ * Is it among those kept? (Kept from before each hero had their own on them, presses are only presses: they count for
+ * whoever has a string of their own there now.)
+ */
+export const isKept = (kept: readonly string[], p: Readonly<ComboPath>): boolean =>
+	kept.includes(stringId(p)) || (!BY_ID.has(p.inputs) && kept.includes(p.inputs));
 
 /** What kind of blow a hit was. (`thrown`: with something off the street, thrown or swung.) */
 export type BlowKind = "punch" | "kick" | "grab" | "stomp" | "pounce" | "thrown" | "tear" | "place";
@@ -118,7 +133,7 @@ export interface RoundStats {
 	/** Every different move landed, and the named techniques among them. */
 	moves: string[];
 	techniques: string[];
-	/** Full strings landed to their end (their inputs, as the move list shows them). */
+	/** Full strings landed to their end (see `stringId`). */
 	strings: string[];
 	/** Grab finishes used. */
 	finishes: string[];
@@ -483,9 +498,9 @@ export class FightTally {
 		if (e.combo <= 1) this.comboMoves = [];
 		if (this.comboMoves[this.comboMoves.length - 1] !== move) this.comboMoves.push(move);
 		for (const p of fullStringsFor(this.moveset)) {
-			if (s.strings.includes(p.inputs) || p.moves.length > this.comboMoves.length) continue;
+			if (s.strings.includes(stringId(p)) || p.moves.length > this.comboMoves.length) continue;
 			const tail = this.comboMoves.slice(-p.moves.length);
-			if (tail.every((m, i) => m === p.moves[i])) s.strings.push(p.inputs);
+			if (tail.every((m, i) => m === p.moves[i])) s.strings.push(stringId(p));
 		}
 	}
 

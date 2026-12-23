@@ -47,7 +47,8 @@ const TICK = 1 / 60;
 
 describe("how long a blow holds them", () => {
 	it("an ordinary blow hardly at all, a heavy one a good while", () => {
-		const ordinary = all.filter((m) => !floors(m) && m.damage <= 1.5 && m.part !== "head");
+		// (Basalt's own are heavy whatever they do: it's what a light blow can't stop him through. See ARMOUR.)
+		const ordinary = all.filter((m) => !floors(m) && m.damage <= 1.5 && m.part !== "head" && m.only !== "basalt");
 		expect(ordinary.length).toBeGreaterThan(6);
 		for (const m of ordinary) expect(m.hitStop, m.name).toBeLessThanOrEqual(LIGHT_STOP);
 		for (const m of all.filter((m) => m.damage >= 2)) expect(m.hitStop, m.name).toBeGreaterThanOrEqual(9);
@@ -77,7 +78,7 @@ describe("how long a blow holds them", () => {
 			["jab", "cross", Button.Punch],
 			["jab", "lowKick", Button.Kick],
 			["cross", "hook", Button.Punch],
-			["lowKick", "axeKick", Button.Kick],
+			["lowKick", "craneKick", Button.Kick],
 		] as const) {
 			const sim = await duel();
 			setAction(sim.fighters[0], "attack", totalFrames(MOVES[first]), first);

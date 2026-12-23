@@ -1,16 +1,32 @@
 import { DAMAGE, strengthOf, units } from "../content/damage";
 import { bodyScale, fighterHeight } from "../content/fighters";
-import { BURST, CLASH, DASH, DUCK, FLOW, GUARD, MOBILITY, PARRY, RECOVER, SPRINGBOARD, SPRINT } from "../content/flow";
+import {
+	AIR_JUMP,
+	ARMOUR,
+	BURST,
+	CLASH,
+	DASH,
+	DUCK,
+	FLOW,
+	GUARD,
+	MOBILITY,
+	PARRY,
+	RECOVER,
+	SPRINGBOARD,
+	SPRINT,
+} from "../content/flow";
 import { GRAB, grabFrames, PLUMMET } from "../content/grabs";
 import {
 	type AttackButton,
 	comboPays,
-	hasMove,
+	followOn,
+	followsOf,
+	LIGHT_STOP,
 	MOVES,
 	type MoveDef,
 	type MoveId,
-	STARTERS,
 	type Stick,
+	startersOf,
 	totalFrames,
 	type V3,
 } from "../content/moves";
@@ -140,25 +156,26 @@ export function starterFor(
 	moveX: number,
 	moveZ: number,
 ): MoveId | null {
+	const starts = startersOf(f.def.moveset);
 	if (!f.grounded) {
 		if (f.airMoves >= MAX_AIR_MOVES) return null;
 		// On a wall, in a glide, over someone lying down, with the stick back: each has its own.
-		const wall = STARTERS.wall[button];
+		const wall = starts.wall[button];
 		if (wall && f.wallRun) return wall;
-		const glide = STARTERS.glide[button];
+		const glide = starts.glide[button];
 		if (glide && f.gliding) return glide;
-		const downed = STARTERS.downed[button];
+		const downed = starts.downed[button];
 		if (downed && overDowned(f, opp)) return downed;
-		const back = STARTERS.airBack[button];
+		const back = starts.airBack[button];
 		if (back && stickToward(f, opp, moveX, moveZ) === "back") return back;
-		return STARTERS.air[button];
+		return starts.air[button];
 	}
 	// Beside someone lying open: the strikes for the floor.
-	const floor = STARTERS.floor[button];
+	const floor = starts.floor[button];
 	if (floor && besideDowned(f, opp)) return floor;
 	// Running (a strike now would carry the run): the running strikes, whatever the stick.
-	if (runUp(f) > 0) return STARTERS.run[button];
-	return STARTERS.ground[button][stickToward(f, opp, moveX, moveZ)];
+	if (runUp(f) > 0) return starts.run[button];
+	return starts.ground[button][stickToward(f, opp, moveX, moveZ)];
 }
 
 /** Someone lying knocked down, not yet punished there (see `floorPunished`). */
@@ -357,6 +374,7 @@ export function decide(f: FighterState, opp: FighterState, input: InputFrame, ct
 
 	switch (a.kind) {
 		case "free": {
+			jumpAgain(f, input, ctx);
 			if (bigFromBuffer(f, ctx)) break;
 			if (b && (b.button === "Punch" || b.button === "Kick")) {
 				strikeFromBuffer(f, opp, ctx);
@@ -410,12 +428,13 @@ export function decide(f: FighterState, opp: FighterState, input: InputFrame, ct
 			const afterActive = a.frame >= move.startup + move.active;
 			// Follow-ups come once every hit has landed (or the strike has missed).
 			const allHit = a.connected && a.hits >= (move.hits ?? 1);
-			const canCancel = a.frame >= (move.cancelFrom ?? move.startup) && (allHit || afterActive);
-			if (canCancel && b && (b.button === "Punch" || b.button === "Kick")) {
-				// (Another hero's own move isn't there to follow up with: see MoveDef.only.)
-				const next = move.cancels?.find((c) => c.button === b.button && hasMove(f.def.moveset, c.to));
-				if (next && (!MOVES[next.to].air || !f.grounded)) {
-					startMove(f, next.to, ctx, opp);
+			if ((allHit || afterActive) && b && (b.button === "Punch" || b.button === "Kick")) {
+				const next = followOn(f.def.moveset, move.id, b.button);
+				if (a.frame < (move.cancelFrom ?? move.startup)) {
+					// (What follows has a moment of its own to come at: pressed before it, it's kept till then.)
+					if (next) b.ticks = ACTION_BUFFER_TICKS;
+				} else if (next && (!MOVES[next].air || !f.grounded)) {
+					startMove(f, next, ctx, opp);
 					break;
 				}
 			}
@@ -581,7 +600,8 @@ export function decide(f: FighterState, opp: FighterState, input: InputFrame, ct
 			break;
 		case "pounceMount": {
 			// On top of them: Punch rains elbows down on them.
-			const mount = b && (b.button === "Punch" || b.button === "Kick") ? STARTERS.mount[b.button] : undefined;
+			const mount =
+				b && (b.button === "Punch" || b.button === "Kick") ? startersOf(f.def.moveset).mount[b.button] : undefined;
 			if (mount && a.frame >= MOUNT_GLIDE && lyingOpen(opp)) {
 				startMove(f, mount, ctx, opp);
 				break;
@@ -645,6 +665,8 @@ export function decide(f: FighterState, opp: FighterState, input: InputFrame, ct
 		case "plummet":
 		case "headbutt":
 		case "knees":
+		case "vice":
+		case "farewell":
 		case "drive":
 		case "hold":
 		case "throw":
@@ -687,6 +709,7 @@ function startFlip(f: FighterState, input: InputFrame, ctx: CombatContext): void
 	// (Back in the fight: a jump's worth of air moves to spend.)
 	f.airMoves = 0;
 	f.springs = 0;
+	f.airJumps = 0;
 	f.wallTicks = 0;
 	f.stompRest = ctx.tick + r.frames + r.calm;
 	ctx.events.push({ type: "recover", tick: ctx.tick, who: f.index, how: "flip", point: { ...f.pos } });
@@ -728,14 +751,18 @@ function aimDive(f: FighterState, opp: FighterState, move: MoveDef): void {
 	const inFront = bx * fwd.x + bz * fwd.z > -0.2 && Math.hypot(bx, bz) < DIVE_RANGE;
 	// Line from the strike (fist or foot) to the middle of their body.
 	const strike = toWorld(f, move.hitbox.at, bodyScale(f.def));
-	const tx = opp.pos.x - strike.x;
-	const tz = opp.pos.z - strike.z;
+	// (One that can be aimed any way goes to meet someone knocked flying where they'll be by the time it's there.)
+	const flying = dive.angles && opp.action.kind === "launched" && !opp.grounded;
+	const t0 = flying ? Math.hypot(opp.pos.x - strike.x, opp.pos.z - strike.z) / Math.hypot(dive.forward, dive.down) : 0;
+	const fallen = opp.vel.y * t0 - 0.5 * opp.def.gravity * t0 * t0;
+	const tx = opp.pos.x + opp.vel.x * t0 - strike.x;
+	const tz = opp.pos.z + opp.vel.z * t0 - strike.z;
 	// (At the middle of their body: lying down, that's their chest on the floor.)
 	let middle = move.downed ? LYING.up * bodyScale(opp.def) : fighterHeight(opp.def) * 0.5;
 	// (A swoop that can fly level comes in on someone standing at its own height above their feet, never
 	// lower: aimed at their middle from up high, its feet would meet the ground short of them.)
 	if (dive.angles && opp.grounded) middle = Math.max(middle, move.hitbox.at[1] * bodyScale(f.def));
-	const ty = opp.pos.y + middle - strike.y;
+	const ty = opp.pos.y + fallen + middle - strike.y;
 	const across = Math.hypot(tx, tz);
 	const ahead = tx * fwd.x + tz * fwd.z;
 	const below = Math.atan2(-ty, Math.max(across, 1e-3));
@@ -841,6 +868,31 @@ function springOff(f: FighterState, ctx: CombatContext): void {
 	ctx.events.push({ type: "springboard", tick: ctx.tick, who: f.index, point: { ...f.pos } });
 }
 
+/** Could they jump again from where they are, off the ground (see AIR_JUMP)? */
+export function canJumpAgain(f: Readonly<FighterState>): boolean {
+	return (
+		f.def.airJump === true &&
+		f.action.kind === "free" &&
+		!f.grounded &&
+		f.coyote <= 0 &&
+		f.wallRun === null &&
+		f.airTicks >= AIR_JUMP.after &&
+		f.airJumps < AIR_JUMP.most
+	);
+}
+
+/** Jump pressed off the ground, by whoever can: up again from there, off the way the stick points. */
+function jumpAgain(f: FighterState, input: InputFrame, ctx: CombatContext): void {
+	if (f.jumpBuffer <= 0 || !canJumpAgain(f)) return;
+	f.airJumps++;
+	f.airMoves = Math.max(0, f.airMoves - 1);
+	leap(f, AIR_JUMP.height);
+	const pace = f.def.runSpeed * AIR_JUMP.speed;
+	f.vel.x = input.moveX * pace;
+	f.vel.z = input.moveZ * pace;
+	ctx.events.push({ type: "airJump", tick: ctx.tick, who: f.index, point: { ...f.pos } });
+}
+
 /** In the air: reach for someone off the ground too (see PLUMMET; the catch is in grab.ts). */
 function startAirGrab(f: FighterState, ctx: CombatContext): void {
 	setAction(f, "airGrab", PLUMMET.startup + PLUMMET.active + PLUMMET.recovery);
@@ -853,7 +905,7 @@ function startAirGrab(f: FighterState, ctx: CombatContext): void {
 function startStarter(f: FighterState, id: MoveId, button: AttackButton, ctx: CombatContext, opp?: FighterState): void {
 	startMove(f, id, ctx, opp);
 	// (The running strikes go as they are, and so does one out of a dash: there's no stopping mid-stride to gather.)
-	const running = id === STARTERS.run[button] || f.action.dashed;
+	const running = id === startersOf(f.def.moveset).run[button] || f.action.dashed;
 	if (f.grounded && !MOVES[id].air && !running) f.action.chargeButton = button;
 }
 
@@ -939,17 +991,10 @@ function startPounce(f: FighterState, ctx: CombatContext): void {
  * (it doesn't follow them after, so they can step or dodge out of it).
  */
 function leapAt(f: FighterState, opp: FighterState): void {
-	let dx = opp.pos.x - f.pos.x;
-	let dz = opp.pos.z - f.pos.z;
-	const full = Math.hypot(dx, dz);
-	if (full < 1e-3) {
-		const fwd = forwardOf(f);
-		dx = fwd.x;
-		dz = fwd.z;
-	} else {
-		dx /= full;
-		dz /= full;
-	}
+	const full = Math.hypot(opp.pos.x - f.pos.x, opp.pos.z - f.pos.z);
+	// (The way they're facing by now, which is at them: unless they've been jumped over as they crouched.)
+	turnTo(f, opp, POUNCE.turn);
+	const { x: dx, z: dz } = forwardOf(f);
 	// Aim to come down on them, not past them.
 	const d = Math.min(POUNCE.maxRange, Math.max(0.6, full - opp.def.radius * 0.5));
 	const time = Math.max(0.16, d / POUNCE.speed);
@@ -957,7 +1002,6 @@ function leapAt(f: FighterState, opp: FighterState): void {
 	f.vel.z = (dz * d) / time;
 	f.vel.y = (f.def.gravity * time) / 2 + Math.max(0, opp.pos.y - f.pos.y) / time;
 	f.grounded = false;
-	f.facing = Math.atan2(dx, dz);
 	f.action.dirX = dx;
 	f.action.dirZ = dz;
 }
@@ -1207,6 +1251,10 @@ export function act(f: FighterState, input: InputFrame): Vec3 {
 			if (move.rise && a.frame >= move.rise.from && a.frame < move.rise.to) {
 				f.vel.y = move.rise.speed;
 				f.grounded = false;
+				if (move.rise.back) {
+					f.vel.x = -fwd.x * move.rise.back;
+					f.vel.z = -fwd.z * move.rise.back;
+				}
 			}
 			const lunge = lungeWindow(move, a.dashed);
 			const lunging = (move.lunge || a.lungeSpeed !== undefined) && !a.clashed;
@@ -1882,7 +1930,24 @@ function forceOf(f: FighterState, id: MoveId): number {
 	return a.force;
 }
 
-function applyHit({ attacker, victim, move, point }: Contact, counter: boolean, ctx: CombatContext): void {
+/** Going through with a heavy blow of their own, whatever light one lands on them on the way (see ARMOUR)? */
+export function goesThrough(v: Readonly<FighterState>): boolean {
+	const a = v.action;
+	if (!v.def.armour || a.kind !== "attack" || a.shrugged || a.charging || !v.grounded) return false;
+	const move = MOVES[a.move as MoveId];
+	return move.hitStop > LIGHT_STOP && a.frame < move.startup + move.active;
+}
+
+/** One light enough to be gone through: as it comes, not held back for or off a run. */
+export function isLight(f: Readonly<FighterState>, move: MoveDef): boolean {
+	if (move.hitStop > LIGHT_STOP || move.launch || move.knockdown || move.spike || move.pins) return false;
+	return f.action.power === undefined && !f.action.runUp;
+}
+
+function applyHit({ attacker, victim, move, point }: Contact, found: boolean, ctx: CombatContext): void {
+	const through = goesThrough(victim) && isLight(attacker, move);
+	// (It found them starting something of their own; but it isn't what stops them.)
+	const counter = found && !through;
 	attacker.action.connected = true;
 	attacker.action.landed = true;
 	attacker.action.landedAt = ctx.tick;
@@ -1920,7 +1985,11 @@ function applyHit({ attacker, victim, move, point }: Contact, counter: boolean, 
 	if (first) victim.comboBy.push(move.id);
 	let launch = Boolean(move.launch || move.knockdown) || airborne || boost.full;
 
-	if (victim.hp <= 0) {
+	if (through && victim.hp > 0) {
+		// It lands, and he comes on through it.
+		victim.action.shrugged = true;
+		launch = false;
+	} else if (victim.hp <= 0) {
 		victim.koed = true;
 		launch = true;
 		setAction(victim, "launched");
@@ -1960,7 +2029,8 @@ function applyHit({ attacker, victim, move, point }: Contact, counter: boolean, 
 	}
 
 	const charged = attacker.action.power === undefined ? 0 : 2 + Math.round(CHARGE.hitStop * power);
-	const stop = move.hitStop + (counter ? COUNTER_HITSTOP : 0) + charged;
+	const shrugged = victim.action.shrugged === true;
+	const stop = shrugged ? ARMOUR.stop : move.hitStop + (counter ? COUNTER_HITSTOP : 0) + charged;
 	attacker.hitStop = stop;
 	victim.hitStop = stop;
 	const strength = strengthOf(move.damage * boost.damage);
@@ -1989,8 +2059,18 @@ function applyHit({ attacker, victim, move, point }: Contact, counter: boolean, 
 		strength,
 		runUp: attacker.action.runUp,
 		force: force < 1 ? force : undefined,
-		ender: (move.cancels ?? []).every((c) => !hasMove(attacker.def.moveset, c.to)),
+		ender: followsOf(attacker.def.moveset, move.id).length === 0,
 	});
+	if (shrugged) {
+		ctx.events.push({
+			type: "armour",
+			tick: ctx.tick,
+			who: victim.index,
+			attacker: attacker.index,
+			move: victim.action.move as MoveId,
+			point,
+		});
+	}
 }
 
 /**

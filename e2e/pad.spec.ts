@@ -131,6 +131,11 @@ test("the lessons, the HUD and the menus name the buttons of whichever's in hand
 			await lab.pick("rebind", "Clap");
 			await lab.pick("controls");
 			await lab.pick("back");
+			await lab.pick("options");
+			await lab.pick("access");
+			await look("blocking and running without holding a button", "#menu .told");
+			await lab.pick("options");
+			await lab.pick("back");
 			await lab.pick("challenges");
 			// (The situations under them are only their titles: what each has pressed is said in it, below.)
 			await look("the trials", "#menu .trials:not(.situations)");
@@ -251,7 +256,7 @@ test("the lessons, the HUD and the menus name the buttons of whichever's in hand
 		return read;
 	}, Button.Grab);
 	const places = (r: Read[]) => [...new Set(r.map((x) => x.where))];
-	expect(places(read.gamepad ?? [])).toHaveLength(43);
+	expect(places(read.gamepad ?? [])).toHaveLength(44);
 	expect(places(read.keyboard ?? [])).toEqual(places(read.gamepad ?? []));
 	for (const { where, words, pictures } of read.gamepad ?? []) {
 		expect(words.match(KEYS) ?? [], `${where}, with a gamepad: ${words}`).toEqual([]);

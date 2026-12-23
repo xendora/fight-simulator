@@ -1,5 +1,6 @@
 import { DASH } from "../../content/flow";
-import { type ComboPath, MOVES, type MoveId } from "../../content/moves";
+import { isOwnFinish } from "../../content/grabs";
+import { type ComboPath, MOVES, type MoveId, startersOf } from "../../content/moves";
 import { CHARGE, CLAP, POUNCE } from "../../content/power";
 import { THROW } from "../../content/props";
 import { lyingOpen, MAX_AIR_MOVES } from "../combat";
@@ -60,8 +61,8 @@ const MEET_AT = 2;
 const PAIR = "←P P";
 /** Whirlwind mode's string: a whirlwind kick is its last. */
 const WHIRLWIND = "P P K K";
-/** Rise mode's: only the first of it, a sweep at their legs. (Low and slow: no quick punch meets it halfway.) */
-const SWEEP = "←K K";
+/** Rise mode's: only the first of it, a kick that's slow to come. (No quick punch meets it halfway.) */
+const RISING = "←K K";
 
 const PUNCH = makeInput(0, 0, Button.Punch);
 const GUARD = makeInput(0, 0, Button.Block);
@@ -71,7 +72,8 @@ const RUN_NEAR = 3.4;
 
 /**
  * The ways of finishing a grab, and the button for each: the super hurl (when it's to be had: otherwise the hold
- * runs out and it's a throw), a throw, a takedown, the throw let go as a hurl, a headbutt, the knees and a Wall Drive.
+ * runs out and it's a throw), a throw, a takedown, the throw let go as a hurl, a headbutt, its hero's own (see
+ * OWN_FINISH) and a Wall Drive.
  */
 const FINISH_BUTTONS = {
 	superHurl: Button.Jump,
@@ -79,7 +81,7 @@ const FINISH_BUTTONS = {
 	takedown: Button.Kick,
 	hurl: Button.Grab,
 	headbutt: Button.Tear,
-	knees: Button.Clap,
+	own: Button.Clap,
 	drive: Button.Dodge,
 } as const;
 type FinishWay = keyof typeof FINISH_BUTTONS;
@@ -101,7 +103,7 @@ export const GRAB_RANGE = 1.5;
  *   list at you (from a long way off, sprinting in with a running strike),
  *   dashes in with a string or a grab, grabs now and then and charges up
  *   strikes (both more often when you block), finishing each grab every way in turn (throws, a takedown, a
- *   hurl, the super hurl, a headbutt, the knees, and a Wall Drive into
+ *   hurl, the super hurl, a headbutt, its hero's own, and a Wall Drive into
  *   whatever's near, or a tackle in the open), jumps in to stomp or pounces
  *   from further out (and on top of you, rains elbows down), picks up
  *   crates, barriers (and cars, if strong enough) to throw at you, and if
@@ -171,6 +173,7 @@ export class TrainingDummy {
 	/** Its own pounce (or Wall Drive's tackle) it last came down on them from, to rain elbows on them. */
 	private mounted: FighterState["action"] | null = null;
 	/** Attack mode: ticks before it next hops in with an air string, glides in, or runs up a wall (and how many of each). */
+	private over = false;
 	private hopIn = 150;
 	private glideIn = 200;
 	private wallIn = 240;
@@ -234,7 +237,10 @@ export class TrainingDummy {
 				return this.overAndOver(self, other, GRAB_EVERY, () => this.hands.grab(Button.Punch));
 			case "launch":
 				return this.overAndOver(self, other, LAUNCH_EVERY, () =>
-					this.hands.chargeUp(Button.Kick, MOVES.frontKick.startup + CHARGE.max + 4),
+					this.hands.chargeUp(
+						Button.Kick,
+						MOVES[startersOf(self.def.moveset).ground.Kick.neutral].startup + CHARGE.max + 4,
+					),
 				);
 			case "answer":
 				return this.answerBack(self, other);
@@ -316,7 +322,7 @@ export class TrainingDummy {
 		else if (this.owes && k !== "launched") {
 			this.owes = false;
 			// (Met already, it has been hit, and that's the end of it.)
-			if (k === "free") this.hands.string(this.named(self, SWEEP), 1);
+			if (k === "free") this.hands.string(this.named(self, RISING), 1);
 			return this.hands.play(self, other) ?? NEUTRAL;
 		}
 		return NEUTRAL;
@@ -444,7 +450,8 @@ export class TrainingDummy {
 		if (this.cooldown === 0 && dist < 1.5 && this.rng.chance(guarding ? 0.35 : 0.06)) {
 			// Wind up a big one: long enough to break a guard most of the time.
 			const button = this.rng.chance(0.5) ? Button.Punch : Button.Kick;
-			const startup = MOVES[button === Button.Punch ? "jab" : "frontKick"].startup;
+			const startup =
+				MOVES[startersOf(self.def.moveset).ground[button === Button.Punch ? "Punch" : "Kick"].neutral].startup;
 			this.hands.chargeUp(button, startup + this.rng.int(CHARGE.max - 12, CHARGE.max + 4));
 			this.cooldown = this.rng.int(60, 120);
 			return this.hands.play(self, other) ?? NEUTRAL;
@@ -459,7 +466,7 @@ export class TrainingDummy {
 			// Grab, then throw or slam.
 			this.cooldown = this.rng.int(50, 110);
 			// (Every finish in turn: the super hurl, when it's to be had (otherwise the hold runs out and it's a
-			// throw), a throw, a takedown, the throw let go as a hurl, a headbutt, the knees, and a Wall Drive: at
+			// throw), a throw, a takedown, the throw let go as a hurl, a headbutt, its hero's own, and a Wall Drive: at
 			// the nearest thing solid, if there's something near, or a tackle in the open. With something solid
 			// near, a Wall Drive into it as often as not.)
 			const solid = this.nearestSolid(self);
@@ -585,9 +592,11 @@ export class TrainingDummy {
 				? a.hurl
 					? "hurl"
 					: "throw"
-				: k === "takedown" || k === "headbutt" || k === "knees" || k === "drive" || k === "superHurl"
+				: k === "takedown" || k === "headbutt" || k === "drive" || k === "superHurl"
 					? k
-					: null;
+					: isOwnFinish(k)
+						? "own"
+						: null;
 		if (!way) return;
 		this.finishSeen = a;
 		this.finished.set(way, (this.finished.get(way) ?? 0) + 1);
@@ -708,10 +717,13 @@ export class TrainingDummy {
 		if (this.hopIn <= 0 && dist < 2.4) {
 			this.hopIn = this.rng.int(150, 260);
 			this.cooldown = 60;
+			// (Over their head first, every other time, for whoever has a second jump to do it with.)
+			this.over = !this.over;
 			this.hands.takeOff({
 				path: this.leastUsed(strings.air),
 				crouch: this.rng.int(14, 26),
 				spring: this.springThen(strings),
+				over: this.over,
 			});
 			return play();
 		}

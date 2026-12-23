@@ -6,6 +6,7 @@ import type { FighterDef } from "../content/fighters";
 import { opponentById, ROSTER } from "../content/ladder";
 import { LEVEL_NOTE, levelNumber, levelSaid } from "../content/levels";
 import { CHOICE_NAMES, LIGHT_CHOICES } from "../content/lights";
+import { OUTLINES } from "../content/outlines";
 import { tollOf } from "../content/paper";
 import { SCENES, type Scene, sceneById } from "../content/scenes";
 import { wearing } from "../content/suits";
@@ -55,6 +56,7 @@ import {
 	titleGreeting,
 	whatBeatThem,
 } from "./progressScreens";
+import { fitPage, SIZE } from "./size";
 import { namedRow, termsBox, termsScreen } from "./termsScreen";
 
 type Screen =
@@ -66,6 +68,7 @@ type Screen =
 	| "moves"
 	| "keys"
 	| "options"
+	| "access"
 	| "pause"
 	| "sure"
 	| "result"
@@ -101,20 +104,32 @@ const hex = (c: number) => `#${c.toString(16).padStart(6, "0")}`;
 const keptKeys = () =>
 	`${inHand() === "keyboard" ? "" : `${STICK} and ${CROSS} move you, `}${keyFor("pause")} pauses and ${keyFor("moves")} shows the move list`;
 
-/** The settings that are a level (0 to 1), each with a slider in Options, and what less and more of it are called. */
+/**
+ * The settings that are a level (0 to 1), each with a slider in Options or Accessibility: what less and more of it are
+ * called, how much one press is, and what it's said to be, down and up all the way (off, unless there's no such thing).
+ */
 const LEVELS = {
-	sound: { label: "Sound", key: "soundVolume", less: "quieter", more: "louder" },
-	music: { label: "Music", key: "musicVolume", less: "quieter", more: "louder" },
-	shake: { label: "Camera shake", key: "shake", less: "less", more: "more" },
+	sound: { label: "Sound", key: "soundVolume", less: "quieter", more: "louder", step: 0.1, from: 0, to: 100 },
+	music: { label: "Music", key: "musicVolume", less: "quieter", more: "louder", step: 0.1, from: 0, to: 100 },
+	shake: { label: "Camera shake", key: "shake", less: "less", more: "more", step: 0.1, from: 0, to: 100 },
+	size: {
+		label: "Text size",
+		key: "size",
+		less: "smaller",
+		more: "bigger",
+		step: 0.2,
+		from: 100,
+		to: 100 * SIZE.most,
+	},
 } as const;
 
 /** One of them: less, how much there is now, more. */
 function slider(which: keyof typeof LEVELS, level: number): string {
-	const { label, less, more } = LEVELS[which];
-	const pct = Math.round(level * 100);
+	const { label, less, more, from, to } = LEVELS[which];
+	const now = Math.round(from + level * (to - from));
 	const step = (way: number, sign: string, word: string) =>
-		`<button data-do="slide" data-arg="${which}:${way}" data-row="${which}" aria-label="${label} ${word}">${sign}</button>`;
-	return `<div class="volume"><span>${label}</span>${step(-1, "−", less)}<i class="meter" role="meter" aria-label="${label}" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${pct}"><b style="width:${pct}%"></b></i>${step(1, "+", more)}<span class="num">${pct === 0 ? "off" : `${pct}%`}</span></div>`;
+		`<button data-do="slide" data-arg="${which}:${way}" data-row="${which}"${which === "size" && way > 0 ? " data-first" : ""} aria-label="${label} ${word}">${sign}</button>`;
+	return `<div class="volume"><span>${label}</span>${step(-1, "−", less)}<i class="meter" role="meter" aria-label="${label}" aria-valuemin="${from}" aria-valuemax="${to}" aria-valuenow="${now}"><b style="width:${Math.round(level * 100)}%"></b></i>${step(1, "+", more)}<span class="num">${now === 0 ? "off" : `${now}%`}</span></div>`;
 }
 
 /** A touch screen and nothing else to play with: no keyboard (no fine pointer to go with one) and no gamepad. */
@@ -138,9 +153,9 @@ const DUMMY_DOES: Partial<Record<DummyMode, string>> = {
 
 /** What to tell a player choosing between the heroes: one line, and three bars out of 5. */
 const BLURB: Record<string, { line: string; speed: number; power: number; health: number }> = {
-	Kestrel: { line: "Fast and light. Gets in first, and gets out again.", speed: 5, power: 3, health: 3 },
-	Basalt: { line: "Hits harder, takes more, and can pick up a van.", speed: 3, power: 4, health: 4 },
-	Vesper: { line: "The tallest: a little more reach on every blow.", speed: 4, power: 3, health: 3 },
+	Kestrel: { line: "Fast and light: in first, out again, and jumps twice.", speed: 5, power: 3, health: 3 },
+	Basalt: { line: "Hits harder, and nothing light stops it. Can lift a van.", speed: 3, power: 4, health: 4 },
+	Vesper: { line: "The tallest. Hits from half a metre further off.", speed: 4, power: 3, health: 3 },
 };
 
 /** A button for each of the AI's levels: its number, and its name under that. */
@@ -171,7 +186,7 @@ export function controls(): [string, string][] {
 		[
 			// (One button for each of the three, where two do the same.)
 			`${G}, then ${(["Tear", "Clap", "Dodge"] as const).map((a) => oneKeyFor(a)).join(" / ")}`,
-			`In the clinch: headbutt (dazes) / three knees / drive them into a wall (aim with ${MV})`,
+			`In the clinch: headbutt (dazes) / your hero's own / drive them into a wall (aim with ${MV})`,
 		],
 		[`${G}, then ${J}`, "Super hurl, for the whole SUPER bar: through everything, to the far wall"],
 		[`${L} + ${G}, being hit`, "Break out of a combo, for a third of the SUPER bar"],
@@ -236,6 +251,10 @@ export class Menu {
 	private heldOver = "";
 	/** With nothing but a touch screen, the way out of a fight: up whenever no menu is. */
 	private readonly pauseButton: HTMLElement | null;
+	/** What a button did, for a screen reader (see `tell`): what it was last told, and when it's to be told what's new. */
+	private readonly teller: HTMLElement | null;
+	private told = "";
+	private telling = 0;
 	/** The gamepad as last read: which way it was pushed, what was held (a bit a button), and when a held direction next repeats. */
 	private pad = { dir: "", buttons: 0, repeatAt: 0 };
 	/** This screen as it was written, and what the keys were called then (see `keysVersion`). */
@@ -332,6 +351,7 @@ export class Menu {
 			if (e.code === this.heldOver) this.heldOver = "";
 		});
 		window.addEventListener("keydown", (e) => this.key(e));
+		this.teller = document.getElementById("menu-said");
 		this.pauseButton = document.getElementById("touch-pause");
 		this.pauseButton?.addEventListener("click", () => this.escape());
 	}
@@ -367,6 +387,9 @@ export class Menu {
 		this.el.dataset.screen = screen;
 		this.written = this.html(screen);
 		this.el.innerHTML = this.written;
+		this.el.setAttribute("role", screen === "title" ? "main" : "dialog");
+		this.el.setAttribute("aria-label", this.el.querySelector("h1, h2")?.textContent ?? "Menu");
+		this.tell();
 		const first = this.el.querySelector<HTMLButtonElement>("button[data-first]") ?? this.el.querySelector("button");
 		// (Opened at the top, whichever button has the focus: Back, at the foot of a long screen, had it scrolled
 		// to the bottom.)
@@ -379,6 +402,23 @@ export class Menu {
 		const more = () => body.classList.toggle("more", this.unread(body, 1) > READ.end);
 		body.addEventListener("scroll", more, { passive: true });
 		more();
+	}
+
+	/**
+	 * What a button did ("Copied."), for whoever has the page read out to them. It goes in a line of its own that's always
+	 * there: one that comes with the rest of a screen, already written, is passed over.
+	 */
+	private tell(): void {
+		const text = [...this.el.querySelectorAll("[data-said]")].map((e) => e.textContent?.trim()).join(" ");
+		if (!this.teller || text === this.told) return;
+		this.told = text;
+		this.teller.textContent = "";
+		window.clearTimeout(this.telling);
+		// (A moment after the button that has the focus is said again, not over it.)
+		if (text)
+			this.telling = window.setTimeout(() => {
+				if (this.teller) this.teller.textContent = text;
+			}, 100);
 	}
 
 	/**
@@ -510,7 +550,8 @@ export class Menu {
 			// (Waiting for a key: that's off, and nothing changes.)
 			if (this.waiting) this.act("rebind");
 			else this.act("controls");
-		} else if (this.screen === "terms") this.act("select");
+		} else if (this.screen === "access") this.act("options");
+		else if (this.screen === "terms") this.act("select");
 		else if (this.screen === "controls" || this.screen === "options") this.act("back");
 		else if (
 			["select", "daily", "ladder", "survival", "challenges", "records", "movie", "learned", "drilled"].includes(
@@ -980,6 +1021,9 @@ export class Menu {
 				if (this.screen === "title" || this.screen === "pause") this.backTo = this.screen;
 				this.show(what);
 				break;
+			case "access":
+				this.show("access");
+				break;
 			case "quality": {
 				const at = QUALITY_CHOICES.indexOf(app.settings.quality);
 				app.settings.quality = QUALITY_CHOICES[(at + 1) % QUALITY_CHOICES.length] ?? "auto";
@@ -1070,27 +1114,25 @@ export class Menu {
 				this.el.querySelector<HTMLButtonElement>('button[data-do="camera"]')?.focus();
 				break;
 			case "slide": {
-				// A step of a tenth up or down.
+				// A step up or down.
 				const [which, way] = (arg ?? "").split(":");
-				const { key } = LEVELS[which as keyof typeof LEVELS];
-				const next = Math.round(Math.min(1, Math.max(0, app.settings[key] + Number(way) * 0.1)) * 10) / 10;
+				const { key, step } = LEVELS[which as keyof typeof LEVELS];
+				const next = Math.round(Math.min(1, Math.max(0, app.settings[key] + Number(way) * step)) * 10) / 10;
 				app.settings[key] = next;
 				remember(`fight.${key}`, String(next));
+				fitPage(app.settings.size);
 				this.show(this.screen);
 				this.el.querySelector<HTMLButtonElement>(`button[data-do="slide"][data-arg="${arg}"]`)?.focus();
 				break;
 			}
-			case "flashes": {
-				app.settings.flashes = !app.settings.flashes;
-				remember("fight.flashes", app.settings.flashes ? "on" : "off");
-				this.show(this.screen);
-				this.el.querySelector<HTMLButtonElement>(`button[data-do="${what}"]`)?.focus();
-				break;
-			}
+			case "flashes":
+			case "tapBlock":
+			case "tapRun":
+			case "outlines":
 			case "rumble":
-				app.settings.rumble = !app.settings.rumble;
-				remember("fight.rumble", app.settings.rumble ? "on" : "off");
-				this.onRumble?.();
+				app.settings[what] = !app.settings[what];
+				remember(`fight.${what}`, app.settings[what] ? "on" : "off");
+				if (what === "rumble") this.onRumble?.();
 				this.show(this.screen);
 				this.el.querySelector<HTMLButtonElement>(`button[data-do="${what}"]`)?.focus();
 				break;
@@ -1182,7 +1224,7 @@ export class Menu {
 			const film = this.onFilm ? btn("Make a film", "film", { arg: scene.id, row: scene.id }) : "";
 			return `<tr><td class="keys">${scene.title}</td><td>${scene.tagline} · ${scene.beats.length} beats</td><td>${btn("Watch", "watch", { arg: scene.id, row: scene.id, first: i === 0 })}${film}</td></tr>`;
 		}).join("");
-		const note = this.movieNote ? `<p class="menu-note">${this.movieNote}</p>` : "";
+		const note = this.movieNote ? `<p class="menu-note" data-said>${this.movieNote}</p>` : "";
 		return panel(
 			`<h2>Movies</h2>
 			<table>${rows}</table>
@@ -1200,7 +1242,7 @@ export class Menu {
 	private html(screen: Screen): string {
 		const app = this.app;
 		const btn: Btn = (label, action, opts = {}) =>
-			`<button data-do="${action}"${opts.arg !== undefined ? ` data-arg="${opts.arg}"` : ""}${opts.first ? " data-first" : ""}${opts.row ? ` data-row="${opts.row}"` : ""}${opts.on ? ' class="on"' : ""}${opts.disabled ? " disabled" : ""}>${label}</button>`;
+			`<button data-do="${action}"${opts.arg !== undefined ? ` data-arg="${opts.arg}"` : ""}${opts.first ? " data-first" : ""}${opts.row ? ` data-row="${opts.row}"` : ""}${opts.on === undefined ? "" : ` aria-pressed="${opts.on}"`}${opts.on ? ' class="on"' : ""}${opts.disabled ? " disabled" : ""}>${label}</button>`;
 		const keeper = this.keeper;
 		switch (screen) {
 			case "title": {
@@ -1227,7 +1269,7 @@ export class Menu {
 					const info = BLURB[plain.name] ?? { line: "", speed: 3, power: 3, health: 3 };
 					// (In the suit they'll wear.)
 					const def = wearing(plain, keeper?.suitOf(plain.name));
-					return `<button class="hero${this.hero === i ? " on" : ""}" data-do="hero" data-arg="${i}" data-row="hero" style="--c:${hex(def.look.primary)};--a:${hex(def.look.accent)}"${this.hero === i ? " data-first" : ""}>
+					return `<button class="hero${this.hero === i ? " on" : ""}" aria-pressed="${this.hero === i}" data-do="hero" data-arg="${i}" data-row="hero" style="--c:${hex(def.look.primary)};--a:${hex(def.look.accent)}"${this.hero === i ? " data-first" : ""}>
 						<strong>${def.name}</strong><em>${info.line}</em>
 						${bar("Speed", info.speed)}${bar("Power", info.power)}${bar("Health", info.health)}</button>`;
 				};
@@ -1289,7 +1331,7 @@ export class Menu {
 						return `<tr${waiting ? ' class="waiting"' : ""}><td>${a.name}</td><td class="keys">${waiting ? `press a ${one}…` : keyFor(a.action)}</td><td>${btn(waiting ? `Not now (${keyFor("pause")})` : "Change", "rebind", { arg: a.action, row: a.action })}</td></tr>`;
 					})
 					.join("");
-				const note = this.keysNote ? `<p class="menu-note keys-note">${this.keysNote}</p>` : "";
+				const note = this.keysNote ? `<p class="menu-note keys-note" data-said>${this.keysNote}</p>` : "";
 				const rest = pad
 					? `in the menus ${this.padName(PAD_PICK)} picks and ${this.padName(PAD_BACK)} goes back. The keyboard's keys are changed here too: press one.`
 					: "the menus answer to the arrow keys and Enter as well. A gamepad's buttons are changed here too: press one.";
@@ -1329,13 +1371,39 @@ export class Menu {
 					)}${btn(`City light: ${CHOICE_NAMES[app.settings.light]}`, "light")}${btn(`Brickwork: ${this.chosen.bricks ? "on" : "off"}`, "bricks")}${btn(
 						`Camera: ${app.settings.camera === "chase" ? "behind you" : "side on"}`,
 						"camera",
-					)}${btn(`Impact flashes: ${app.settings.flashes ? "on" : "off"}`, "flashes")}${
+					)}${
 						app.human.usedPad ? btn(`Gamepad rumble: ${app.settings.rumble ? "on" : "off"}`, "rumble") : ""
-					}</nav>
-					${this.reloadDue ? `<p class="menu-note" role="status"><b>That changes once you're back at the title:</b> it restarts the game, and this fight counts.</p>` : ""}
-					${slider("shake", app.settings.shake)}${slider("sound", app.settings.soundVolume)}${slider("music", app.settings.musicVolume)}
-					<p class="menu-note">Graphics on auto finds, in the first few seconds, what this machine can keep up with, and remembers it. Lower settings draw fewer pixels, then plainer shadows and no outlines; the fight itself is the same. Changing the look restarts the game. The city light is the light your matches are fought in, by day, at sundown, at night or in the rain, from the next match on (each opponent on the ladder, in survival and in today's fight has their own). Brickwork lays brick walls brick by brick, to break a brick at a time and leave loose bricks about: it asks more of the machine, and changing it restarts the game too. The camera behind you keeps your fighter in view and forward is toward your opponent; side on frames both fighters. Impact flashes are the picture turning black and white (or the speed lines) on the heaviest blows, and its negative in a movie's duel, the light blows throw on the ground late in a fight, and the colours parting at the edges for the hardest: turn them off if flashing pictures trouble you. Camera shake is how much blows shake the camera and push it in: none at all, turned right down.</p>`,
+					}${btn("Accessibility", "access")}</nav>
+					${this.reloadDue ? `<p class="menu-note" data-said><b>That changes once you're back at the title:</b> it restarts the game, and this fight counts.</p>` : ""}
+					${slider("sound", app.settings.soundVolume)}${slider("music", app.settings.musicVolume)}
+					<p class="menu-note">Graphics on auto finds, in the first few seconds, what this machine can keep up with, and remembers it. Lower settings draw fewer pixels, then plainer shadows and no outlines; the fight itself is the same. Changing the look restarts the game. The city light is the light your matches are fought in, by day, at sundown, at night or in the rain, from the next match on (each opponent on the ladder, in survival and in today's fight has their own). Brickwork lays brick walls brick by brick, to break a brick at a time and leave loose bricks about: it asks more of the machine, and changing it restarts the game too. The camera behind you keeps your fighter in view and forward is toward your opponent; side on frames both fighters. Accessibility has how big the words are, camera shake, impact flashes, blocking and running without holding a button, and a line round each fighter.</p>`,
 					`<nav class="row">${btn("Back", "back", { row: "go" })}</nav>`,
+					"narrow",
+				);
+			}
+			case "access": {
+				const s = app.settings;
+				const [mine, theirs] = OUTLINES.names;
+				const told = (name: string, what: string) => `<li><b>${name}.</b> ${what}</li>`;
+				return panel(
+					`<h2>Accessibility</h2>
+					${slider("size", s.size)}${slider("shake", s.shake)}
+					<nav>${btn(`Impact flashes: ${s.flashes ? "on" : "off"}`, "flashes")}${btn(
+						`Block: ${s.tapBlock ? "a tap keeps it up" : "hold it"}`,
+						"tapBlock",
+					)}${btn(`Run: ${s.tapRun ? "tap Dodge twice" : "hold Dodge"}`, "tapRun")}${btn(
+						`Outlines: ${s.outlines ? `${mine} you, ${theirs} them` : "off"}`,
+						"outlines",
+					)}</nav>
+					<ul class="menu-note told">
+						${told("Text size", "How big everything written is, here and over the fight, and the bars with it: up to half as big again, as far as your window has room for it.")}
+						${told("Camera shake", "How much blows shake the camera and push it in: none at all, turned right down.")}
+						${told("Impact flashes", "The picture turning black and white (or the speed lines) on the heaviest blows, and its negative in a movie's duel, the light blows throw on the ground late in a fight, and the colours parting at the edges for the hardest. Turn them off if flashing pictures trouble you.")}
+						${told("Block", `Tapped, ${keyFor("Block")} keeps your guard up till you tap it again or do anything else. While you're being hit, or hit on your guard, another tap is a fresh press, so you can still parry and break out.`)}
+						${told("Run", `With a direction held, two taps of ${keyFor("Dodge")} set you running, for as long as you hold the direction.`)}
+						${told("Outlines", `A line round each fighter, always the same two colours whoever they are and whatever they wear: ${mine} round you, ${theirs} round your opponent. They're told apart however you see colour.`)}
+					</ul>`,
+					`<nav class="row">${btn("Back", "options", { row: "go" })}</nav>`,
 					"narrow",
 				);
 			}
@@ -1469,7 +1537,7 @@ export class Menu {
 							? `${btn("Share the clip", "clip", { arg: "share" })}${btn("Download it", "clip", { arg: "save" })}`
 							: btn("Save the knockout", "clip", { arg: "make" })
 						: "";
-				const clipped = this.clipNote ? `<p class="menu-note" role="status">${this.clipNote}</p>` : "";
+				const clipped = this.clipNote ? `<p class="menu-note" data-said>${this.clipNote}</p>` : "";
 				// (What it did to the street's people. The same page however often this is written out.)
 				const toll = tollOf(m.results.flatMap((r) => (r.stats ? [r.stats.toll] : [])));
 				return panel(

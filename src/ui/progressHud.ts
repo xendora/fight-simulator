@@ -6,7 +6,8 @@ import { type Action, keyFor, keysOf, keysVersion, withKeys } from "../input/key
 import type { Match } from "../match";
 import { doesGoal, GOAL_KINDS, goalWords } from "../progress/goals";
 import type { Keeper } from "../progress/keeper";
-import { trialAfter, trialId, trialsFor } from "../progress/trial";
+import { isKept } from "../progress/tally";
+import { trialAfter, trialsFor } from "../progress/trial";
 import { look } from "../render/look";
 import type { SimEvent } from "../sim/events";
 import type { Hud } from "./hud";
@@ -102,7 +103,7 @@ export class ProgressHud {
 		}
 		const trial = app.trial;
 		if (trial && app.mode === "trial" && trial.watch(events) === "done" && !trial.shown) {
-			const first = this.keeper.passTrial(trialId(trial.path));
+			const first = this.keeper.passTrial(trial.path);
 			this.say(first ? "TRIAL PASSED!" : "PASSED AGAIN");
 		}
 		const situation = app.situation;
@@ -249,7 +250,7 @@ export class ProgressHud {
 		const { moveset } = this.app.heroDef(this.app.playerHero);
 		const offered = trialsFor(moveset);
 		const at = offered.indexOf(t.path) + 1;
-		const passed = this.keeper.profile.trials.includes(trialId(t.path));
+		const passed = isKept(this.keeper.profile.trials, t.path);
 		const moves = t.path.moves
 			.map((id, i) => {
 				const m = MOVES[id as MoveId];

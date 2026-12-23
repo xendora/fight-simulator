@@ -1152,6 +1152,7 @@ const PUNCHES = ["POW!", "WHAM!", "BAM!", "THWACK!"];
 const KICKS = ["KRAK!", "WHAK!", "KA-THUD!", "BOOT!"];
 const HEADBUTTS = ["KONK!", "KRAK!", "THUNK!"];
 const DRIVES = ["WHUMP!", "KA-THUD!", "SLAM!"];
+const SQUEEZES = ["CRUNCH!", "KRRRK!", "CREAK!"];
 const CLASHES = ["CLASH!", "KRANG!", "KRAK!"];
 
 /**
@@ -1289,7 +1290,16 @@ export class Effects {
 					const weight = showWeight(e.move, e.strength);
 					if (weight >= 0.7 && e.move !== "wallSlam") {
 						const kick = e.move in MOVES && KICKING_PARTS.has(MOVES[e.move as MoveId].part);
-						const words = e.move === "headbutt" ? HEADBUTTS : e.move === "drive" ? DRIVES : kick ? KICKS : PUNCHES;
+						const words =
+							e.move === "headbutt"
+								? HEADBUTTS
+								: e.move === "drive"
+									? DRIVES
+									: e.move === "vice"
+										? SQUEEZES
+										: kick || e.move === "farewell"
+											? KICKS
+											: PUNCHES;
 						this.say(e.point, sim.fighters[e.victim].koed ? ["KA-POW!", "KRAKOOM!"] : words, "#e8312b", weight);
 						this.impact(e.point, weight);
 					}
@@ -1535,6 +1545,11 @@ export class Effects {
 				case "springboard":
 					// Hopping off the one just hit: a puff where the feet pushed off.
 					this.spawn(e.point, STYLES.dust, 0.5);
+					break;
+				case "armour":
+					// Through it: the grit it knocked off him, and no more (the blow itself is the thing to see).
+					this.grit?.dust(e.point, 4, 0.26, 1.8, WALL_DUST, 0.4, 0.45, this.way(sim, e.attacker, e.who));
+					this.say(e.point, ["TUNK!", "DOOF!"], "#8b929c", 0.4);
 					break;
 				case "superHurl":
 					this.say(e.point, ["FWOOOSH!", "HEAVE!"], "#f2b632", 1);

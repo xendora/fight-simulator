@@ -3,7 +3,7 @@ import { CHALLENGES, type Challenge, goalOf } from "../content/challenges";
 import { type FighterDef, heroes } from "../content/fighters";
 import { ASKS, GOALS } from "../content/goals";
 import type { Profile } from "./profile";
-import { FULL_STRINGS, fullStringsFor, type RoundStats } from "./tally";
+import { FULL_STRINGS, fullStringsFor, isKept, type RoundStats, stringById, stringId } from "./tally";
 
 /**
  * The three goals the player has up (see `GOALS`), as plain rules over the
@@ -15,7 +15,7 @@ export type GoalKind = "past" | "least" | "string";
 export const GOAL_KINDS: readonly GoalKind[] = ["past", "least", "string"];
 
 export interface Goal {
-	/** What's asked: a challenge's id and how much of it, or a string's presses (and then `n` is 1). */
+	/** What's asked: a challenge's id and how much of it, or a string (`stringId`), and then `n` is 1. */
 	what: string;
 	n: number;
 	/** The hero it's to be done as ("" for any). */
@@ -46,7 +46,7 @@ function stands(g: Readonly<Goal> | undefined): g is Goal {
 }
 
 /** Is it a string that's asked for? (If not it's a challenge, as every goal is once there are no strings left.) */
-const isString = (g: Readonly<Goal>): boolean => FULL_STRINGS.some((p) => p.inputs === g.what);
+const isString = (g: Readonly<Goal>): boolean => stringById(g.what) !== undefined;
 
 /** One of the goals up, and which of the three it is. */
 export interface GoalUp {
@@ -111,10 +111,10 @@ const NEXT_FEW = 5;
  */
 export function neverLanded(p: Readonly<Profile>, mine: string): { what: string; hero: string }[] {
 	const cast = heroes();
-	const left = [...new Set(FULL_STRINGS.map((s) => s.inputs))].filter((s) => !p.records.strings.includes(s));
-	const whose = left.map((what) => {
-		const can = cast.filter((h) => fullStringsFor(h.moveset).some((s) => s.inputs === what)).map((h) => h.name);
-		return { what, hero: can.length === cast.length ? "" : can.includes(mine) ? mine : (can[0] ?? "") };
+	const left = FULL_STRINGS.filter((s) => !isKept(p.records.strings, s));
+	const whose = left.map((s) => {
+		const can = cast.filter((h) => fullStringsFor(h.moveset).includes(s)).map((h) => h.name);
+		return { what: stringId(s), hero: can.length === cast.length ? "" : can.includes(mine) ? mine : (can[0] ?? "") };
 	});
 	const theirs = (s: { hero: string }) => s.hero === "" || s.hero === mine;
 	return [...whose.filter(theirs), ...whose.filter((s) => !theirs(s))];
@@ -157,6 +157,6 @@ export function playGoals(p: Profile, f: { hero: string; level: Difficulty; roun
 /** What a goal asks for, in words. `keys` writes out a string's presses (as whatever's in the player's hands: `keysOf`). */
 export function goalWords(g: Readonly<Goal>, keys: (inputs: string) => string): string {
 	const c = challenge(g.what);
-	const what = c ? goalOf(c, g.n) : `Land the whole of ${keys(g.what)}`;
+	const what = c ? goalOf(c, g.n) : `Land the whole of ${keys(stringById(g.what)?.inputs ?? "")}`;
 	return g.hero === "" ? what : `As ${g.hero}: ${what.charAt(0).toLowerCase()}${what.slice(1)}`;
 }

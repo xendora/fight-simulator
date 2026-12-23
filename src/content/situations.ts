@@ -31,7 +31,7 @@ export const SITUATIONS: readonly Situation[] = [
 	{
 		id: "rising",
 		title: "Meet them as they rise",
-		say: "Put the dummy down ({Punch} {Punch} {Kick} {Kick} does it) and walk up to it. It comes up sweeping at your legs, and nothing touches it till it's on its feet: swing just before that, and yours lands first. Meet it twice.",
+		say: "Put the dummy down ({Punch} {Punch} {Kick} {Kick} does it) and walk up to it. It comes up kicking, and nothing touches it till it's on its feet: swing just before that, and yours lands first. Meet it twice.",
 		check: "meetRising",
 		need: 2,
 		dummy: "rise",

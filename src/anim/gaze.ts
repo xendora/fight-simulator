@@ -44,6 +44,7 @@ const HEED: Partial<Record<ActionKind, number>> = {
 	throw: 0,
 	takedown: 0,
 	headbutt: 0,
+	vice: 0,
 	legSmash: 0,
 	// The blow has their head, or they've no say over it.
 	held: 0,

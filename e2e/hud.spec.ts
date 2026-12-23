@@ -120,14 +120,22 @@ test("every word of the HUD can be read, and none is on top of another, whatever
 		[1280, 600],
 		[2560, 1080],
 	] as const;
-	/** In each size of window: what's to be there, and nothing wrong with how it is. */
-	const check = async (where: string, there: readonly string[]) => {
+	/**
+	 * In each size of window: what's to be there, and nothing wrong with how it is. (`keys`: the main keys along the
+	 * foot, too, but in a short window: what to press for the super hurl is in their place there, while it's up.)
+	 */
+	const check = async (where: string, there: readonly string[], keys: readonly string[] = []) => {
 		for (const [width, height] of sizes) {
 			await page.setViewportSize({ width, height });
 			await page.evaluate(() => (window as unknown as { lab: Lab }).lab.frames(1));
 			const all = await words(page);
 			const at = `${where}, ${width} × ${height}`;
-			expect(all.map((w) => w.text).join(" | "), at).toMatch(new RegExp(there.join(".*"), "s"));
+			const said = all.map((w) => w.text).join(" | ");
+			expect(said, at).toMatch(new RegExp(there.join(".*"), "s"));
+			expect(
+				keys.filter((key) => said.includes(key)),
+				at,
+			).toEqual(height < 500 ? [] : keys);
 			expect(faults(all, width, height), at).toEqual([]);
 			const least = width >= 1280 && height >= 720 ? 14 : 12;
 			expect(
@@ -159,7 +167,7 @@ test("every word of the HUD can be read, and none is on top of another, whatever
 		await lab.frames(2);
 		app.settings.paused = true;
 	});
-	await check("a fight", ["Counter", "Parry", "Countered you", "Broke your guard", "Super hurl ready", "Punch"]);
+	await check("a fight", ["Counter", "Parry", "Countered you", "Broke your guard", "Super hurl ready"], ["Punch"]);
 	// The card between rounds (with the longest it has to say of what beat them, and of the goals they have up), a lesson,
 	// the longest of the drills and training, whose panels and line are laid out with the rest.
 	await page.evaluate(async () => {
@@ -193,6 +201,8 @@ test("every word of the HUD can be read, and none is on top of another, whatever
 		[390, 0],
 	] as const) {
 		await page.setViewportSize({ width: 1280, height });
+		// (What's shown in a window of this size is settled as the next frame is drawn: see fitPage.)
+		await page.evaluate(() => (window as unknown as { lab: Lab }).lab.frames(1));
 		await expect(page.locator(".hud-card .goals li").filter({ visible: true })).toHaveCount(there);
 	}
 	await page.setViewportSize({ width: 1280, height: 720 });
@@ -227,7 +237,7 @@ test("every word of the HUD can be read, and none is on top of another, whatever
 		app.turns.last = { first: 1, by: 104, blow: { by: 1, move: "whirlwindKick", how: "landed" }, down: 0 };
 		app.turns.version++;
 	});
-	await check("training", ["Dummy", "free first, by 104 ticks", "put you down", "super hurl", "Punch", "Training"]);
+	await check("training", ["Dummy", "free first, by 104 ticks", "put you down", "super hurl", "Training"], ["Punch"]);
 });
 
 test("a newcomer is shown the main keys till they've used each, told why a press came to nothing, and shown which way the opponent is", async ({

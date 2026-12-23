@@ -1,15 +1,19 @@
 import { strengthOf, units } from "../content/damage";
 import { bodyScale, fighterHeight } from "../content/fighters";
+import { GUARD } from "../content/flow";
 import {
 	CLINCH,
 	DRIVE,
+	FAREWELL,
 	FINISHES,
 	type FinishDef,
 	GRAB,
 	type GrabFinish,
 	HIP_THROW,
 	HURL,
+	isOwnFinish,
 	LEG_SMASH,
+	OWN_FINISH,
 	PLUMMET,
 	PLUMMET_LAND,
 	SUPER,
@@ -17,6 +21,7 @@ import {
 	smashPath,
 	THROW_ONTO,
 	throwArc,
+	VICE,
 } from "../content/grabs";
 import { POUNCE } from "../content/power";
 import { FIRE } from "../content/props";
@@ -31,6 +36,7 @@ import {
 	spendSuper,
 	superParts,
 } from "./fighter";
+import { wearGuard } from "./guard";
 import type { InputFrame } from "./input";
 import { refuse } from "./refused";
 import { DT } from "./time";
@@ -52,7 +58,7 @@ const PULL = 0.12;
  */
 export function canBreak(v: Readonly<FighterState>, g: Readonly<FighterState>): boolean {
 	const a = v.action;
-	const struck = g.action.kind === "knees" && g.action.hits > 0;
+	const struck = isOwnFinish(g.action.kind) && g.action.hits > 0;
 	return a.kind === "held" && a.finish !== "legSmash" && a.frame < GRAB.breakWindow && !struck;
 }
 
@@ -227,7 +233,7 @@ export function decideGrab(f: FighterState, opp: FighterState, ctx: CombatContex
 			if (f.jumpBuffer > 0 && superReady(f, ctx)) startSuperHurl(f, opp, ctx);
 			// Striking in the clinch, or running them into something (see CLINCH, DRIVE).
 			else if (b?.button === "Tear") startFinish(f, opp, "headbutt", ctx);
-			else if (b?.button === "Clap") startFinish(f, opp, "knees", ctx);
+			else if (b?.button === "Clap") startFinish(f, opp, OWN_FINISH[f.def.moveset], ctx);
 			else if (b?.button === "Dodge") startDrive(f, opp, b.moveX, b.moveZ, ctx);
 			else if (b?.button === "Kick") startFinish(f, opp, "takedown", ctx);
 			else if (b?.button === "Punch" || b?.button === "Grab" || a.frame >= a.duration) {
@@ -253,6 +259,21 @@ export function decideGrab(f: FighterState, opp: FighterState, ctx: CombatContex
 			if (a.frame >= a.duration || (!holding && a.hits < CLINCH.knees.length)) f.action = freeAction();
 			return;
 		}
+		case "vice": {
+			const holding = opp.action.kind === "held" && opp.action.finish === "vice";
+			const which = (VICE.squeezes as readonly number[]).indexOf(a.frame);
+			if (holding && which >= a.hits) {
+				a.hits = which + 1;
+				clinchBlow(f, opp, FINISHES.vice, 1.2, a.hits === VICE.squeezes.length, ctx);
+			} else if (holding && a.frame === VICE.release) setDown(f, opp, ctx);
+			// (Out of his arms before he let go of them: knocked out in them, or broken free.)
+			if (a.frame >= a.duration || (!holding && a.frame < VICE.release)) f.action = freeAction();
+			return;
+		}
+		case "farewell":
+			if (a.frame === FINISHES.farewell.impact && opp.action.kind === "held") farewell(f, opp, ctx);
+			if (a.frame >= a.duration) f.action = freeAction();
+			return;
 		case "drive":
 			driving(f, opp, ctx);
 			return;
@@ -289,7 +310,7 @@ export function decideGrab(f: FighterState, opp: FighterState, ctx: CombatContex
 				k === "throw" ||
 				k === "takedown" ||
 				k === "headbutt" ||
-				k === "knees" ||
+				isOwnFinish(k) ||
 				k === "drive" ||
 				k === "legSmash" ||
 				k === "superHurl";
@@ -326,7 +347,8 @@ export function actGrab(f: FighterState, opp: FighterState, input: InputFrame): 
 	if (a.finish === "superHurl" && opp.action.kind === "superHurl") return spunMove(f, opp);
 	if (a.finish === "legSmash" && opp.action.kind === "legSmash") return swungMove(f, opp);
 	const fwd = forwardOf(opp);
-	const gap = (GRAB.holdGap * (bodyScale(opp.def) + bodyScale(f.def))) / 2;
+	const hugged = opp.action.kind === "vice" && opp.action.frame <= (VICE.squeezes.at(-1) as number);
+	const gap = ((hugged ? VICE.gap : GRAB.holdGap) * (bodyScale(opp.def) + bodyScale(f.def))) / 2;
 	let dx = opp.pos.x + fwd.x * gap - f.pos.x;
 	let dz = opp.pos.z + fwd.z * gap - f.pos.z;
 	const d = Math.hypot(dx, dz);
@@ -1027,6 +1049,24 @@ function knee(g: FighterState, v: FighterState, last: boolean, ctx: CombatContex
 	setAction(v, "hitstun", CLINCH.shoveStun);
 	v.vel.x = (fwd.x * CLINCH.shove) / v.def.weight;
 	v.vel.z = (fwd.z * CLINCH.shove) / v.def.weight;
+}
+
+/** Out of his arms and on their feet again in front of him, the breath gone out of them and half their guard with it. */
+function setDown(g: FighterState, v: FighterState, ctx: CombatContext): void {
+	const fwd = forwardOf(g);
+	setAction(v, "hitstun", VICE.stun);
+	v.vel.x = (fwd.x * VICE.push) / v.def.weight;
+	v.vel.z = (fwd.z * VICE.push) / v.def.weight;
+	wearGuard(v, GUARD.holds * VICE.guard, ctx.tick);
+}
+
+/** The leg straightened: off they go, staggering, to the end of her reach. */
+function farewell(g: FighterState, v: FighterState, ctx: CombatContext): void {
+	if (clinchBlow(g, v, FINISHES.farewell, 1.05, true, ctx)) return;
+	const fwd = forwardOf(g);
+	setAction(v, "hitstun", FAREWELL.stun);
+	v.vel.x = (fwd.x * FAREWELL.push) / v.def.weight;
+	v.vel.z = (fwd.z * FAREWELL.push) / v.def.weight;
 }
 
 // ── Wall Drive (see DRIVE) ────────────────────────────────────────────

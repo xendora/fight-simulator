@@ -6,6 +6,7 @@ import { CHALLENGES, goalText, medalFor } from "../src/content/challenges";
 import { cityArena, startFor } from "../src/content/city";
 import { type FighterDef, heroes } from "../src/content/fighters";
 import { GOALS } from "../src/content/goals";
+import { OWN_FINISH } from "../src/content/grabs";
 import { opponentDef, ROSTER } from "../src/content/ladder";
 import { FEATS, featTier, masteryLevel, masteryPoints, masteryTitle } from "../src/content/mastery";
 import { type ComboPath, MOVES, type MoveId } from "../src/content/moves";
@@ -37,8 +38,17 @@ import {
 	UNREAD_KEY,
 	visitSeed,
 } from "../src/progress/profile";
-import { blowKind, FightTally, FULL_STRINGS, type RoundStats } from "../src/progress/tally";
-import { TRIALS, TrialRun, trialAfter, trialId, trialsFor } from "../src/progress/trial";
+import {
+	blowKind,
+	FightTally,
+	FULL_STRINGS,
+	fullStringsFor,
+	isKept,
+	type RoundStats,
+	stringById,
+	stringId,
+} from "../src/progress/tally";
+import { TRIALS, TrialRun, trialAfter, trialsFor } from "../src/progress/trial";
 import { FighterAI } from "../src/sim/ai/fighterAI";
 import type { SimEvent } from "../src/sim/events";
 import { setAction } from "../src/sim/fighter";
@@ -213,7 +223,7 @@ describe("the tally", () => {
 		expect(blowKind("throw")).toBe("grab");
 		expect(blowKind("thrownProp")).toBe("thrown");
 		// The clinch's finishes and the Wall Drive are a grab's; the strikes on someone down are strikes.
-		for (const finish of ["headbutt", "knees", "drive"]) expect(blowKind(finish)).toBe("grab");
+		for (const finish of ["headbutt", "drive", ...Object.values(OWN_FINISH)]) expect(blowKind(finish)).toBe("grab");
 		expect(blowKind("gavel")).toBe("punch");
 		expect(blowKind("pestle")).toBe("kick");
 		expect(blowKind("hailfall")).toBe("punch");
@@ -701,9 +711,9 @@ describe("the keeper", () => {
 		const one = tab(shelf);
 		const two = tab(shelf);
 		one.fight({ score: 500, bestCombo: 9, hits: 10 });
-		one.keeper.passTrial("P P P P");
+		one.keeper.passTrial(stringById("P P P P") as ComboPath);
 		two.fight({ score: 800, bestCombo: 4, hits: 7 }, false);
-		two.keeper.passTrial("K K");
+		two.keeper.passTrial(stringById("K K K") as ComboPath);
 		one.fight({ score: 100, hits: 1 });
 		const p = shelf.profile;
 		expect([p.fights, p.wins]).toEqual([3, 2]);
@@ -713,7 +723,7 @@ describe("the keeper", () => {
 		expect(p.goals.done).toBe(1);
 		expect(p.records.bestFight).toBe(800);
 		expect(p.records.bestCombo).toBe(9);
-		expect(p.trials).toEqual(["P P P P", "K K"]);
+		expect(p.trials).toEqual(["P P P P", "K K K"]);
 		expect(p.played).toEqual(["2026-12-14"]);
 	});
 
@@ -1033,6 +1043,27 @@ describe("combo trials", () => {
 		expect(second).toBeDefined();
 	});
 
+	it("are kept each by a name of its own; one kept from before each hero had their own counts for whoever has it", () => {
+		const ids = TRIALS.map(stringId);
+		expect(new Set(ids).size).toBe(ids.length);
+		for (const t of TRIALS) expect(stringById(stringId(t))).toBe(t);
+		// (The same presses are another string for another hero: one landed isn't the other.)
+		const split = TRIALS.filter((t) => TRIALS.some((u) => u !== t && u.inputs === t.inputs));
+		expect(split.length).toBeGreaterThan(4);
+		for (const t of split.filter((x) => x.only)) {
+			for (const u of split.filter((x) => x !== t && x.inputs === t.inputs)) {
+				expect(isKept([stringId(t)], u), t.inputs).toBe(false);
+			}
+		}
+		// (Presses alone, as they were kept once: for whoever has a string of their own on them now.)
+		const old = "→P P P K";
+		for (const { moveset } of heroes()) {
+			const mine = fullStringsFor(moveset).find((p) => p.inputs === old);
+			if (mine) expect(isKept([old], mine), moveset).toBe(true);
+		}
+		expect(isKept(["P P P P"], stringById("P P P P") as ComboPath)).toBe(true);
+	});
+
 	it("one done, it's the next of that hero's by itself a moment later, up to the last", () => {
 		for (const { moveset } of heroes()) {
 			const theirs = trialsFor(moveset);
@@ -1040,7 +1071,7 @@ describe("combo trials", () => {
 			for (let next = trialAfter(through[0] as ComboPath, moveset); next; next = trialAfter(next, moveset)) {
 				through.push(next);
 			}
-			expect(through.map(trialId)).toEqual(theirs.map(trialId));
+			expect(through.map(stringId)).toEqual(theirs.map(stringId));
 		}
 		const run = new TrialRun(TRIALS[0] as ComboPath);
 		for (let t = 0; t < 600; t++) expect(run.update(1 / 60)).toBe(false);

@@ -112,12 +112,16 @@ describe("fighter movement", () => {
 
 	it("still holding jump after landing doesn't jump again", async () => {
 		const sim = await newSim();
-		const f = sim.fighters[0];
-		run(sim, 10, NEUTRAL);
-		run(sim, 30, makeInput(0, 0, Button.Jump));
-		run(sim, 1, NEUTRAL);
-		run(sim, 200, makeInput(0, 0, Button.Jump));
-		expect(f.jumps).toBe(1);
+		const [kestrel, basalt] = sim.fighters;
+		const both = (ticks: number, input: InputFrame) => run(sim, ticks, input, input);
+		both(10, NEUTRAL);
+		both(30, makeInput(0, 0, Button.Jump));
+		both(1, NEUTRAL);
+		both(200, makeInput(0, 0, Button.Jump));
+		expect(basalt.jumps).toBe(1);
+		// (Pressed again in the air, that's Kestrel's second one: see AIR_JUMP.)
+		expect(kestrel.def.airJump).toBe(true);
+		expect(kestrel.jumps).toBe(2);
 	});
 
 	it("walls stop fighters", async () => {

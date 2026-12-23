@@ -99,7 +99,7 @@ export class FighterView {
 					width: this.cape.cloth.wideAt(0.5),
 					length: cape.length,
 				},
-				{ emblem: state.def.look.emblem, wear: this.rig.wearNode },
+				{ emblem: state.def.look.emblem, wear: this.rig.wearNode, side: this.rig.side },
 			);
 			this.loose.push(this.capeView.mesh);
 		}
@@ -114,8 +114,9 @@ export class FighterView {
 		if (!this.ragdoll) this.animator.gait.steps(state.index, state.pos.y, out);
 	}
 
-	/** Show (or put away) the parts only seen now and then, the stun stars and the charge glow: for warming up. */
+	/** Show (or put away) the parts only seen now and then, the stun stars, the charge glow, the ink: for warming up. */
 	showExtras(on: boolean): void {
+		if (on) this.rig.showInk();
 		this.stars.group.visible = on;
 		this.glow.group.visible = on;
 		this.glowL.group.visible = on;

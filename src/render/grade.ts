@@ -23,6 +23,7 @@ import {
 } from "three/tsl";
 import * as THREE from "three/webgpu";
 import type { Smear } from "../content/fighters";
+import { OUTLINES } from "../content/outlines";
 import { FIGHTER } from "./heroRig";
 import { type Look, look } from "./look";
 
@@ -123,6 +124,8 @@ export class Grade {
 		whole: { value: number };
 		negative: { value: number };
 	};
+	/** A line round each of the two of them in their side's colour, if it's been asked for (see `OUTLINES`): 0 or 1. */
+	private readonly lined: { value: number };
 
 	constructor(
 		private readonly renderer: THREE.WebGPURenderer,
@@ -160,6 +163,8 @@ export class Grade {
 			negative: uniform(0),
 		};
 		this.blown = blown;
+		const lined = uniform(0);
+		this.lined = lined;
 		const darken = uniform(look().overlays.hitDarken);
 		const grain = uniform(g.grain);
 		this.grain = grain;
@@ -179,14 +184,61 @@ export class Grade {
 			const mid = float(1).sub(luminance(framed).sub(0.5).abs().mul(1.6)).max(0.25);
 			const shown = framed.add(noise.mul(grain).mul(mid));
 
-			// (Skipped altogether but for the moment a heavy blow has.)
+			// (Each skipped altogether but for when it's wanted: the moment a heavy blow has; and the lines round them, for
+			// whoever has those, over everything else.)
 			return Fn(() => {
 				const out = vec3(shown).toVar();
 				If(blown.drained.greaterThan(0), () => {
 					out.assign(struck(shown, noise.mul(grain)));
 				});
+				If(lined.greaterThan(0), () => {
+					out.assign(outlined(out));
+				});
 				return vec4(out, 1);
 			})();
+		};
+
+		/**
+		 * A line round each of them, in their side's colour, with a dark edge outside it: on the street behind them, never
+		 * on themselves. Where the two of them are in front of one another it's the first one's, over the second.
+		 */
+		const outlined = (shown: THREE.Node<"vec3">) => {
+			// (Their alpha at so many places round this one, and the most of either of them there: all of a pixel, or it
+			// isn't there. The blood that's flown off them is less than that.)
+			// (In a small picture, the line's two of its pixels at the least: any less, and it's a row of dashes.)
+			const px = vec2(screenSize.y.div(screenSize.x), 1).mul(
+				float(2 / OUTLINES.line)
+					.div(screenSize.y)
+					.max(1 / 720),
+			);
+			const all = (a: THREE.Node<"float">) => smoothstep(0.87 * FIGHTER, 0.99 * FIGHTER, a);
+			const round = (r: number, places: number, seen: (a: THREE.Node<"float">) => void) => {
+				for (let i = 0; i < places; i++) {
+					const turn = ((i + 0.5) / places) * Math.PI * 2;
+					seen(color.sample(uv().add(px.mul(vec2(Math.cos(turn) * r, Math.sin(turn) * r)))).a as THREE.Node<"float">);
+				}
+			};
+			let one: THREE.Node<"float"> = float(0);
+			let two: THREE.Node<"float"> = float(0);
+			let dark: THREE.Node<"float"> = float(0);
+			round(OUTLINES.line, 8, (a) => {
+				one = one.max(all(a));
+				two = two.max(all(a.negate()));
+			});
+			round(OUTLINES.edge, 12, (a) => {
+				dark = dark.max(all(a.abs()));
+			});
+			const here = color.sample(uv()).a;
+			const street = float(1).sub(who(here));
+			const notOne = float(1).sub(smoothstep(0.2 * FIGHTER, 0.8 * FIGHTER, here));
+			const edged = mix(shown, vec3(0), dark.mul(street).mul(OUTLINES.dark));
+			const inColour = (hex: number): THREE.Node<"vec3"> => {
+				const v = new THREE.Vector3();
+				asSeen(hex, v);
+				return vec3(v.x, v.y, v.z);
+			};
+			const [mine, theirs] = OUTLINES.colours;
+			return mix(mix(edged, inColour(theirs), two.mul(street)), inColour(mine), one.mul(notOne));
 		};
 
 		/** The picture with the colour knocked out of it: from the scene without its bloom, so that it's crisp. */
@@ -283,6 +335,11 @@ export class Grade {
 		blown.negative.value = s.negative ? 1 : 0;
 	}
 
+	/** Draw a line round each of them in their side's colour, or don't (only a uniform). */
+	outlined(on: boolean): void {
+		this.lined.value = on ? 1 : 0;
+	}
+
 	/** Ease the blow's darkening back (call each frame, with real seconds: slow motion doesn't draw it out). */
 	step(dt: number): void {
 		this.blow.value *= Math.exp(-6 * dt);
@@ -302,7 +359,14 @@ function asSeen(hex: number, out: THREE.Vector3): void {
 
 /** Is this one of the fighters, by the alpha they're drawn with (0..1: see `FIGHTER`)? */
 function who(alpha: THREE.Node<"float">): THREE.Node<"float"> {
-	return smoothstep(0.2, 0.8, alpha.sub(1).div(FIGHTER - 1));
+	return smoothstep(
+		0.2,
+		0.8,
+		alpha
+			.abs()
+			.sub(1)
+			.div(FIGHTER - 1),
+	);
 }
 
 /** How many times over each pixel at an edge is looked at, to smooth it (four is what every graphics card has). */

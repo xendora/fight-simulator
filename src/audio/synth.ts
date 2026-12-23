@@ -725,6 +725,39 @@ export class Synth {
 		this.tone(to, "sine", 120 * low, 70, 0.07 * (1 + 0.6 * heavy), 0.04);
 	}
 
+	/** Off the ground again with nothing under them: the air shoved down, a soft low cough of it, and their clothes after it. */
+	hop(v: Voice): void {
+		const to = this.at(v);
+		this.burst(to, "bandpass", vary(420, 0.1), 0.34, 0.14, { q: 0.9, sweepTo: 1250, attack: 0.012 });
+		this.tone(to, "sine", vary(190, 0.08), 80, 0.16, 0.08);
+		this.cloth(v);
+	}
+
+	/** A light blow on somebody who's coming on through it: a dead knock, as on stone, under the smack of it. */
+	shrug(v: Voice): void {
+		const to = this.at(v);
+		this.tone(to, "triangle", vary(270, 0.06), 205, 0.34, 0.05);
+		this.tone(to, "sine", vary(136, 0.06), 96, 0.3, 0.09);
+		this.burst(to, "bandpass", vary(980, 0.08), 0.42, 0.018, { q: 2.4 });
+		this.burst(to, "highpass", 3400, 0.09, 0.05, { delay: 0.02, attack: 0.01 });
+	}
+
+	/**
+	 * Somebody squeezed in a big pair of arms: the weight of it, cloth and leather straining, a joint or two of
+	 * their back, and the breath driven out of them. Strength 0..1.
+	 */
+	crush(v: Voice, strength: number): void {
+		const to = this.at(v);
+		const s = Math.max(0.2, Math.min(1, strength));
+		this.tone(to, "sine", vary(126, 0.06), 66, 0.42 + 0.3 * s, 0.17);
+		this.tone(to, "triangle", vary(232, 0.06), 150, 0.24 + 0.2 * s, 0.09);
+		this.burst(to, "bandpass", vary(700, 0.1), 0.34 + 0.2 * s, 0.2, { q: 2.6, sweepTo: 390, attack: 0.035 });
+		for (let i = 0; i < 3; i++) {
+			this.burst(to, "bandpass", vary(1900, 0.2), 0.3, 0.013, { q: 4, delay: 0.03 + i * vary(0.036, 0.35) });
+		}
+		this.burst(to, "bandpass", vary(1250, 0.08), 0.14, 0.26, { q: 0.9, delay: 0.06, attack: 0.05, sweepTo: 760 });
+	}
+
 	/** Cloth pulled straight by a jump: a soft flick, and the snap at the end of it. */
 	cloth(v: Voice): void {
 		const to = this.at(v);

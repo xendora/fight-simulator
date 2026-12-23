@@ -141,6 +141,8 @@ const HANDS_ON = new Set([
 	"takedown",
 	"headbutt",
 	"knees",
+	"vice",
+	"farewell",
 	"drive",
 	"legSmash",
 	"pounceMount",

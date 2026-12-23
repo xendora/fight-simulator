@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it } from "vitest";
 import { testArena } from "../src/content/arena";
 import { units } from "../src/content/damage";
+import { type FighterDef, heroes } from "../src/content/fighters";
 import { MOVES } from "../src/content/moves";
 import { CHARGE, STOMP } from "../src/content/power";
 import type { SimEvent } from "../src/sim/events";
@@ -13,13 +14,16 @@ afterEach(() => {
 	for (const s of sims.splice(0)) s.dispose();
 });
 
-async function duel(gap = 1.2): Promise<Sim> {
+const [KESTREL, , VESPER] = heroes() as [FighterDef, FighterDef, FighterDef];
+
+/** Two fighters (the first two heroes, unless said) facing each other, `gap` metres apart, settled on the ground. */
+async function duel(gap = 1.2, fighters?: [FighterDef, FighterDef]): Promise<Sim> {
 	const arena = testArena();
 	arena.spawns = [
 		{ x: -gap / 2, y: 0, z: 0 },
 		{ x: gap / 2, y: 0, z: 0 },
 	];
-	const sim = await Sim.create({ arena });
+	const sim = await Sim.create({ arena, fighters });
 	sims.push(sim);
 	for (let i = 0; i < 10; i++) sim.step([NEUTRAL, NEUTRAL]);
 	sim.drainEvents();
@@ -360,9 +364,9 @@ describe("training dummy power moves", () => {
 });
 
 describe("stomp damage", () => {
-	/** Knock them down with a sweep, then charge a jump and stomp on them where they lie. */
+	/** Knock them down with Vesper's sweep, then charge a jump and stomp on them where they lie. */
 	async function stompOnDowned(victimHp?: number): Promise<{ sim: Sim; events: SimEvent[] }> {
-		const sim = await duel(1.0);
+		const sim = await duel(1.0, [VESPER, KESTREL]);
 		const [me, them] = sim.fighters;
 		const events: SimEvent[] = [];
 		// Sweep (back + kick) knocks them down.

@@ -1,9 +1,9 @@
 import { afterEach, describe, expect, it } from "vitest";
 import { testArena } from "../src/content/arena";
 import { DAMAGE, units } from "../src/content/damage";
-import { heroes } from "../src/content/fighters";
-import { CLINCH, DRIVE, FINISHES } from "../src/content/grabs";
-import { type ComboPath, comboPaths, comboPays, MOVES } from "../src/content/moves";
+import { type FighterDef, heroes } from "../src/content/fighters";
+import { CLINCH, DRIVE, FINISHES, OWN_FINISH, VICE } from "../src/content/grabs";
+import { type ComboPath, comboPaths, comboPays, MOVES, MOVESETS, startersOf } from "../src/content/moves";
 import { MATCH } from "../src/match";
 import type { SimEvent } from "../src/sim/events";
 import { Button, type InputFrame, makeInput, NEUTRAL } from "../src/sim/input";
@@ -17,13 +17,15 @@ afterEach(() => {
 	for (const s of sims.splice(0)) s.dispose();
 });
 
-async function duel(gap = 1.2): Promise<Sim> {
+/** Player 1 (Kestrel, unless someone else is asked for) and somebody else, `gap` metres apart. */
+async function duel(me: FighterDef = heroes()[0], gap = 1.2): Promise<Sim> {
 	const arena = testArena();
 	arena.spawns = [
 		{ x: -gap / 2, y: 0, z: 0 },
 		{ x: gap / 2, y: 0, z: 0 },
 	];
-	const sim = await Sim.create({ arena });
+	const [kestrel, basalt] = heroes();
+	const sim = await Sim.create({ arena, fighters: [me, me === kestrel ? basalt : kestrel] });
 	sims.push(sim);
 	for (let i = 0; i < 10; i++) sim.step([NEUTRAL, NEUTRAL]);
 	sim.drainEvents();
@@ -57,11 +59,16 @@ describe("damage in units of X", () => {
 	it("the floor strikes, the clinch and Wall Drive are worth what they say", () => {
 		expect([MOVES.gavel.damage, MOVES.pestle.damage, MOVES.hailfall.damage]).toEqual([2, 1.5, 0.5]);
 		expect([FINISHES.headbutt.damage, FINISHES.knees.damage, DRIVE.damage, DRIVE.tackle]).toEqual([1.25, 0.6, 1, 1.5]);
-		for (const n of [FINISHES.headbutt.damage, FINISHES.knees.damage, DRIVE.damage, DRIVE.tackle]) {
+		expect([FINISHES.vice.damage, FINISHES.farewell.damage]).toEqual([1, 1.25]);
+		for (const n of [FINISHES.headbutt.damage, ...Object.values(OWN_FINISH).map((k) => FINISHES[k].damage)]) {
 			expect(n).toBeGreaterThan(0);
 			expect(n).toBeLessThanOrEqual(DAMAGE.heaviest);
 		}
-		expect([CLINCH.knees.length, MOVES.hailfall.hits]).toEqual([3, 3]);
+		for (const n of [DRIVE.damage, DRIVE.tackle]) {
+			expect(n).toBeGreaterThan(0);
+			expect(n).toBeLessThanOrEqual(DAMAGE.heaviest);
+		}
+		expect([CLINCH.knees.length, VICE.squeezes.length, MOVES.hailfall.hits]).toEqual([3, 2, 3]);
 	});
 
 	it("a single hit is just its damage: no combo, no bonus", async () => {
@@ -150,8 +157,8 @@ describe("damage in units of X", () => {
 	});
 
 	it("what opened it says what a combo pays: least for a jab, most for a risk", async () => {
-		const pays = async (press: (t: number) => InputFrame, ticks = 160) => {
-			const sim = await duel();
+		const pays = async (press: (t: number) => InputFrame, who?: FighterDef, ticks = 160) => {
+			const sim = await duel(who);
 			const events: SimEvent[] = [];
 			for (let t = 0; t < ticks; t++) {
 				sim.step([press(t), NEUTRAL]);
@@ -168,14 +175,20 @@ describe("damage in units of X", () => {
 		// (Player 1 is at −x: the stick to the left is away from them.)
 		const twice = (x: number, button: number, second: number) => (t: number) =>
 			makeInput(t < 4 ? x : 0, 0, t === 0 || t === second ? button : 0);
+		const vesper = heroes().find((h) => h.moveset === "vesper") as FighterDef;
 		expect(await pays(twice(0, Button.Punch, 10))).toEqual({ opener: "jab", times: "light", bold: false });
 		expect(await pays(twice(0, Button.Kick, 14))).toEqual({ opener: "frontKick", times: "usual", bold: false });
-		expect(await pays(twice(-1, Button.Kick, 18))).toEqual({ opener: "sweep", times: "risky", bold: true });
+		expect(await pays(twice(-1, Button.Kick, 18), vesper)).toEqual({ opener: "sweep", times: "risky", bold: true });
 		// A jab that has been held back for is no quick, safe one.
 		const held = (t: number) => makeInput(0, 0, t < 30 || t === 48 ? Button.Punch : 0);
 		expect(await pays(held)).toEqual({ opener: "jab", times: "risky", bold: true });
-		// And any hero's own is a risk, whatever it's thrown after.
-		for (const m of Object.values(MOVES)) if (m.only) expect(comboPays(m.id), m.id).toBe(DAMAGE.comboBonus.risky);
+		// And it goes by how much of a risk the blow itself is, whoever's it is: every hero's way in with a kick is one.
+		for (const set of MOVESETS) {
+			const { Punch, Kick } = startersOf(set).ground;
+			expect(comboPays(Kick.toward), set).toBe(DAMAGE.comboBonus.risky);
+			expect(comboPays(Punch.toward), set).toBe(DAMAGE.comboBonus.usual);
+			expect(comboPays(Punch.neutral), set).toBe(DAMAGE.comboBonus.light);
+		}
 	});
 
 	it.each(["Kestrel", "Basalt", "Vesper"] as const)(

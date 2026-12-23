@@ -48,7 +48,7 @@ import {
 	suitMaterial,
 } from "./heroSuit";
 import { look, muted } from "./look";
-import { outline } from "./outline";
+import { BODY_LINE, INK, outline } from "./outline";
 import { plainShadow } from "./shadows";
 import { normalsFromHeight, type SurfaceKind, surfaceNodes } from "./surfaces";
 
@@ -162,12 +162,20 @@ export function bodyMaterial(color: number, options: BodyOptions = {}): BodyMate
 	return m;
 }
 
-/** What a fighter's materials write as their alpha, which an opaque one has no use for. (More than sparks over each other add up to.) */
+/**
+ * What a fighter's materials write as their alpha, which an opaque one has no use for: more than sparks over each other
+ * add up to. It's the first of the two's as it is, and the second's below nought, for the grade to know them apart.
+ */
 export const FIGHTER = 100;
+/** What's only theirs (blood in the air, a movie's blades) writes this much of it: one of them, but with no outline round it. */
+const THEIRS = 0.85;
 
-/** Marks a material as a fighter's (gritty look), for the grade to tell the two of them from the street: in its alpha, so it's never seen. */
-export function asFighter<M extends THREE.Material>(m: M): M {
-	if (m instanceof THREE.MeshStandardNodeMaterial) m.outputNode = vec4(output.rgb, FIGHTER);
+/**
+ * Marks a material as a fighter's (gritty look), for the grade to tell the two of them from the street: in its alpha, so
+ * it's never seen. `side` is whose it is (`HeroRig.side`); without it, it's only something of theirs.
+ */
+export function asFighter<M extends THREE.Material>(m: M, side?: THREE.Node<"float">): M {
+	if (m instanceof THREE.MeshStandardNodeMaterial) m.outputNode = vec4(output.rgb, side ?? FIGHTER * THEIRS);
 	return m;
 }
 
@@ -452,12 +460,34 @@ export class HeroRig {
 		this.lens.emissiveIntensity = EYES_LIT + level * EYES;
 	}
 
+	/**
+	 * A line round them in a colour of their side's (`OUTLINES`; null for none): the grade's, told which of the two they
+	 * are, or the ink of a look that has any, black otherwise; `inked`: whether the graphics setting draws that. (Only
+	 * uniforms and what's shown.)
+	 */
+	lineIn(index: number, colour: number | null, inked: boolean): void {
+		// (With no line round them the two are told alike, as they always were: where one's over the other their edges
+		// are smoothed together, and halfway from one to the other's opposite is neither.)
+		this.side.value = index === 1 && colour !== null ? -FIGHTER : FIGHTER;
+		this.ink.color.setHex(colour ?? INK.color.getHex());
+		this.ink.visible = inked || colour !== null;
+	}
+
+	/** The ink, whether or not it's to be seen now: for warming up (`lineIn` has the say of it again from the next frame). */
+	showInk(): void {
+		this.ink.visible = true;
+	}
+
 	private readonly wounds: THREE.Mesh[] = [];
 	private woundsShown = 0;
 	private readonly bulk: number;
 	private readonly woundParts: typeof WOUND_PARTS;
 	/** How worn the suit is (gritty look): dust, scuffs and blood, 0..1. */
 	private readonly wear = uniform(0);
+	/** Which of the two they are, as the grade is told it (see `FIGHTER`): a uniform, as the same body can be either. */
+	readonly side = uniform(FIGHTER);
+	/** The ink round them, in a look that draws it: their own, as it can be put in their side's colour (`lineIn`). */
+	private readonly ink = INK.clone();
 
 	// Scratch objects so apply() allocates nothing.
 	private readonly qLimb = new THREE.Quaternion();
@@ -488,7 +518,7 @@ export class HeroRig {
 		// Wounds: made now and kept out of sight, so showing one costs nothing.
 		const gore = look().blood;
 		const blood = gore.lit
-			? asFighter(new THREE.MeshStandardNodeMaterial({ color: gore.stain, roughness: gore.roughness }))
+			? asFighter(new THREE.MeshStandardNodeMaterial({ color: gore.stain, roughness: gore.roughness }), this.side)
 			: new THREE.MeshBasicMaterial({ color: 0x7c0d11 });
 		const blot = new THREE.SphereGeometry(1, 8, 6);
 		for (let i = 0; i < MAX_WOUNDS; i++) {
@@ -501,7 +531,7 @@ export class HeroRig {
 	}
 
 	private mat(color: number, options?: BodyOptions): BodyMaterial {
-		const m = asFighter(bodyMaterial(color, options));
+		const m = asFighter(bodyMaterial(color, options), this.side);
 		this.materials.push(m);
 		return m;
 	}
@@ -534,7 +564,7 @@ export class HeroRig {
 		belt.scale.z = 0.72;
 		belt.position.y = 0.06;
 		this.parts.pelvis?.add(belt);
-		outline(belt);
+		outline(belt, BODY_LINE, this.ink);
 
 		const emblem = new THREE.Mesh(
 			new THREE.PlaneGeometry(0.16 * b, 0.16 * b),
@@ -552,7 +582,7 @@ export class HeroRig {
 			hero.hood ? mat(hero.cape?.color ?? hero.secondary) : secondary,
 		);
 		this.parts.head?.add(mask);
-		outline(mask, 0.006);
+		outline(mask, 0.006, this.ink);
 		const eyeMat = new THREE.MeshBasicMaterial({ color: 0xffffff });
 		for (const side of [-1, 1]) {
 			const eye = new THREE.Mesh(new THREE.BoxGeometry(0.045, 0.018, 0.02), eyeMat);
@@ -593,7 +623,7 @@ export class HeroRig {
 		const trim = own(tone.accent, 0.6);
 		const skinTone = own(tone.skin, 0.25);
 		const suit = (spec: SuitSpec) => {
-			const m = asFighter(suitMaterial(spec, this.wear, rim));
+			const m = asFighter(suitMaterial(spec, this.wear, rim), this.side);
 			this.materials.push(m);
 			return m;
 		};
@@ -710,7 +740,10 @@ export class HeroRig {
 
 		// The emblem: a badge on the chest, following its curve, its edge raised.
 		const size = 0.15 * b;
-		const emblem = new THREE.Mesh(emblemPatch(b, size, 0.05), asFighter(emblemMaterial(hero.emblem, trim, second)));
+		const emblem = new THREE.Mesh(
+			emblemPatch(b, size, 0.05),
+			asFighter(emblemMaterial(hero.emblem, trim, second), this.side),
+		);
 		emblem.name = "emblem";
 		this.parts.chest?.add(emblem);
 
@@ -723,6 +756,7 @@ export class HeroRig {
 				emissiveIntensity: EYES_LIT,
 				roughness: 0.2,
 			}),
+			this.side,
 		);
 		// (A hood is the scarf's cloth, hemmed round the face: see `HeroLook.hood`.)
 		const scarf = own((g ? g.cape?.color : hero.cape?.color) ?? tone.secondary, 1.1);
@@ -852,7 +886,7 @@ export class HeroRig {
 		this.parts[name] = mesh;
 		this.root.add(mesh);
 		// Inked round the edges, comic-book style.
-		outline(mesh);
+		outline(mesh, BODY_LINE, this.ink);
 		return mesh;
 	}
 

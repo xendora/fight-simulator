@@ -32,7 +32,7 @@ import type { HabitsSnapshot } from "./sim/ai/fighterAI";
 import { FighterAI } from "./sim/ai/fighterAI";
 import { DUMMY_MODES, type DummyMode, TrainingDummy } from "./sim/ai/trainingDummy";
 import type { SimEvent } from "./sim/events";
-import type { FighterState } from "./sim/fighter";
+import type { ActionKind, FighterState } from "./sim/fighter";
 import { type InputFrame, NEUTRAL } from "./sim/input";
 import { FixedStepLoop } from "./sim/loop";
 import type { InputPair, Sim } from "./sim/sim";
@@ -185,6 +185,13 @@ export interface DevSettings {
 	shake: number;
 	/** Does a gamepad shake as blows land (see content/rumble.ts)? */
 	rumble: boolean;
+	/** How big the words and bars are, on the menus and over the fight: 0 (as ever) to 1 (half as big again: `sizeOf`). */
+	size: number;
+	/** Block, tapped, stays up; and Dodge, tapped twice, is a run (see input/latch.ts). */
+	tapBlock: boolean;
+	tapRun: boolean;
+	/** A line round each fighter in their side's own colour (see content/outlines.ts). */
+	outlines: boolean;
 	/** The light plain matches and cinematic mode are fought in: changing from match to match, or one (see content/lights.ts). */
 	light: LightChoice;
 	/** How the game looks (see render/look.ts): fixed for the page, changed by reloading it. */
@@ -208,6 +215,8 @@ export interface FrameTimes {
 const INTRO_TICKS = Math.round((MATCH.announce + MATCH.ready) * 60);
 /** Seconds after a knockout before the next fight starts. */
 const KO_RESTART = 3.5;
+/** What a fighter's in when something's being done to them: a blow on them or on their guard, or hands. */
+const FELT: ReadonlySet<ActionKind> = new Set<ActionKind>(["blockstun", "hitstun", "launched", "held", "stunned"]);
 /** Frames that can fail, one after another, before the game stops and says so (see `App.live`). */
 const FRAMES_FAILED = 3;
 /** How well the two in the title's fight play, whatever level the player's at. */
@@ -240,6 +249,10 @@ export class App {
 		flashes: true,
 		rumble: true,
 		shake: 1,
+		size: 0,
+		tapBlock: false,
+		tapRun: false,
+		outlines: false,
 		light: "changes",
 	};
 	mode: Mode = "attract";
@@ -885,6 +898,8 @@ export class App {
 
 	private async build(seed: number): Promise<void> {
 		this.busy = true;
+		// (A guard kept up, or a run, was the last fight's.)
+		this.human.latch.drop();
 		try {
 			this.seed = seed;
 			const cinematic = this.mode === "cinematic";
@@ -1053,6 +1068,7 @@ export class App {
 		if (ticks > 0 || this.human.inMenu) {
 			// One device sample per frame, reused for every tick in it.
 			const { yaw, round } = this.view.fightCamera;
+			this.keepUp();
 			const human = this.human.read(yaw, round);
 			if (this.theirs) this.presses |= human.buttons;
 			// (Between rounds, a press is for the next one; as they come in, it's enough of that.)
@@ -1110,6 +1126,7 @@ export class App {
 		// side-on, with both framed, if that's what the player has asked for their own fights.
 		this.view.fightCamera.chase = this.mode === "attract" || this.settings.camera === "chase";
 		this.view.flashes = this.settings.flashes;
+		this.view.outlines = this.settings.outlines;
 		this.view.shake = this.settings.shake;
 		this.view.heat = this.heat.level;
 		this.view.render(this.sim, alpha, gameDt, dt, this.settings.showPhysics, this.settings.showHitboxes);
@@ -1237,6 +1254,14 @@ export class App {
 	/** What the AI opponent has learned of the player's habits (the rival keeps it). */
 	learnedHabits(): HabitsSnapshot {
 		return this.ai.habits.snapshot();
+	}
+
+	/** What's to be kept up for the player, if they've asked (see `Latch`), and whether a blow's being felt just now. */
+	private keepUp(): void {
+		const { latch } = this.human;
+		latch.block = this.settings.tapBlock;
+		latch.run = this.settings.tapRun;
+		this.human.felt = FELT.has(this.sim.fighters[0].action.kind);
 	}
 
 	private nextInputs(human: InputFrame): InputPair {

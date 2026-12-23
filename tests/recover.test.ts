@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { testArena } from "../src/content/arena";
 import { FLOW, RECOVER } from "../src/content/flow";
 import { GRAB } from "../src/content/grabs";
-import { MOVES, type MoveId, STARTERS, totalFrames } from "../src/content/moves";
+import { MOVES, MOVESETS, type MoveId, startersOf, totalFrames } from "../src/content/moves";
 import { GETUP, isInvulnerable, KNOCKDOWN } from "../src/sim/combat";
 import type { SimEvent } from "../src/sim/events";
 import { type ActionKind, type FighterState, setAction } from "../src/sim/fighter";
@@ -262,8 +262,8 @@ describe("flat on their back", () => {
 		};
 		const { up } = await rise();
 		expect(up).toBeGreaterThan(RECOVER.spring);
-		const { Punch, Kick } = STARTERS.ground;
-		for (const id of [...Object.values(Punch), ...Object.values(Kick)]) {
+		const starters = MOVESETS.map((set) => startersOf(set).ground);
+		for (const id of new Set(starters.flatMap((g) => [...Object.values(g.Punch), ...Object.values(g.Kick)]))) {
 			const move = MOVES[id];
 			let blocked = 0;
 			// From out a good while before they're up to out just after.

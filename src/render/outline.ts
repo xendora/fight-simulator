@@ -54,9 +54,9 @@ export function inflated(geo: THREE.BufferGeometry, thickness: number): THREE.Bu
 }
 
 /** Give a mesh its ink outline (as a child, so it moves with it). Null in a look without ink. */
-export function outline(mesh: THREE.Mesh, thickness = BODY_LINE): THREE.Mesh | null {
+export function outline(mesh: THREE.Mesh, thickness = BODY_LINE, ink: THREE.Material = INK): THREE.Mesh | null {
 	if (!inked()) return null;
-	const line = new THREE.Mesh(inflated(mesh.geometry, thickness), INK);
+	const line = new THREE.Mesh(inflated(mesh.geometry, thickness), ink);
 	line.name = "outline";
 	// (Counter the mesh's own scale, so a squashed part still has an even line.)
 	mesh.add(line);

@@ -24,7 +24,7 @@ import {
 	withKeys,
 } from "../src/input/keyboard";
 import { goalWords } from "../src/progress/goals";
-import { FULL_STRINGS } from "../src/progress/tally";
+import { FULL_STRINGS, stringId } from "../src/progress/tally";
 import { Button } from "../src/sim/input";
 import { moveListHtml } from "../src/ui/hud";
 import { controls } from "../src/ui/menu";
@@ -202,6 +202,190 @@ describe("the menus and the fight, and which of them a press is for", () => {
 	});
 });
 
+describe("Block and running without a button held down (Accessibility)", () => {
+	/** The player, on a clock of their own, and whether the fight's told Block (or Dodge) is held, frame by frame. */
+	function latched(block: boolean, run: boolean) {
+		const p = player();
+		let now = 0;
+		vi.spyOn(performance, "now").mockImplementation(() => now);
+		p.human.latch.block = block;
+		p.human.latch.run = run;
+		const frames = (n: number, of: number = Button.Block, long = 1000 / 60) =>
+			Array.from({ length: n }, () => {
+				now += long;
+				return (p.frame().buttons & of) !== 0;
+			});
+		return { ...p, frames, all: (n: number, of?: number) => frames(n, of).every(Boolean) };
+	}
+	afterEach(() => vi.restoreAllMocks());
+
+	it("isn't there unless it's asked for", () => {
+		const p = latched(false, false);
+		p.tap("KeyL");
+		expect(p.frames(4)).toEqual([true, false, false, false]);
+		p.down("KeyW");
+		for (let i = 0; i < 2; i++) {
+			p.tap("ShiftLeft");
+			expect(p.frames(4, Button.Dodge)).toEqual([true, false, false, false]);
+		}
+	});
+
+	it("Block tapped stays up, for every tick of a frame, till it's tapped again", () => {
+		const p = latched(true, false);
+		p.tap("KeyL");
+		const read = p.frame();
+		expect(read.buttons & Button.Block).toBeTruthy();
+		// (No tap to the fight: the frame's other ticks have it as well.)
+		expect(p.human.held(read).buttons & Button.Block).toBeTruthy();
+		expect(p.all(300)).toBe(true);
+		p.tap("KeyL");
+		expect(p.frames(60)).toEqual(Array(60).fill(false));
+		// And up again.
+		p.tap("KeyL");
+		expect(p.all(60)).toBe(true);
+	});
+
+	it("a quick press, down for a few frames, is a tap too, both to put it up and to let it down", () => {
+		const p = latched(true, false);
+		p.down("KeyL");
+		expect(p.all(8)).toBe(true);
+		p.up("KeyL");
+		expect(p.all(60)).toBe(true);
+		p.down("KeyL");
+		expect(p.frames(8)).toEqual(Array(8).fill(false));
+		p.up("KeyL");
+		expect(p.frames(60)).toEqual(Array(60).fill(false));
+	});
+
+	it("and it's still a tap on a slow machine, where the next look at the keys comes long after it", () => {
+		const p = latched(true, false);
+		for (const long of [200, 500, 900]) {
+			p.tap("KeyL");
+			expect(p.frames(10, Button.Block, long), `${long} ms a frame, up`).toEqual(Array(10).fill(true));
+			p.tap("KeyL");
+			expect(p.frames(10, Button.Block, long), `${long} ms a frame, down`).toEqual(Array(10).fill(false));
+			// (Held on to there, it's let go of when it is.)
+			p.down("KeyL");
+			expect(p.frames(5, Button.Block, long)).toEqual(Array(5).fill(true));
+			p.up("KeyL");
+			expect(p.frames(5, Button.Block, long)).toEqual(Array(5).fill(false));
+		}
+	});
+
+	it("held on to, it's a guard for just as long as it's held, as ever; with one already up as well", () => {
+		const p = latched(true, false);
+		p.down("KeyL");
+		expect(p.all(60)).toBe(true);
+		p.up("KeyL");
+		expect(p.frames(30)).toEqual(Array(30).fill(false));
+		p.tap("KeyL");
+		expect(p.all(30)).toBe(true);
+		p.down("KeyL");
+		const seen = p.frames(60);
+		// (Let down as if by a tap, and up again as it turns out to be held.)
+		expect(seen.lastIndexOf(false)).toBeLessThan(25);
+		p.up("KeyL");
+		expect(p.frames(30)).toEqual(Array(30).fill(false));
+	});
+
+	it.each([
+		["Punch", "KeyJ", Button.Punch],
+		["Kick", "KeyK", Button.Kick],
+		["Grab", "KeyI", Button.Grab],
+		["Jump", "Space", Button.Jump],
+		["Dodge", "ShiftLeft", Button.Dodge],
+	])("%s comes instead of a guard kept up, on the same frame", (_name, code, button) => {
+		const p = latched(true, false);
+		p.tap("KeyL");
+		expect(p.all(30)).toBe(true);
+		p.down(code);
+		const read = p.frame();
+		expect(read.buttons).toBe(button);
+		expect(p.frames(30)).toEqual(Array(30).fill(false));
+	});
+
+	it("while they're being hit, or hit on it, a tap is a press made afresh, and the guard stays", () => {
+		const p = latched(true, false);
+		p.tap("KeyL");
+		expect(p.all(30)).toBe(true);
+		p.human.felt = true;
+		for (let i = 0; i < 3; i++) {
+			p.tap("KeyL");
+			// (Let go of for a frame, for the fight to see it pressed.)
+			expect(p.frames(20)).toEqual([false, ...Array(19).fill(true)]);
+		}
+		p.human.felt = false;
+		p.tap("KeyL");
+		expect(p.frames(20)).toEqual(Array(20).fill(false));
+	});
+
+	it("Block and Grab together, being hit, are both pressed: that's what breaks out of it", () => {
+		for (const up of [false, true]) {
+			const p = latched(true, false);
+			if (up) p.tap("KeyL");
+			p.frames(10);
+			p.human.felt = true;
+			p.down("KeyL");
+			p.down("KeyI");
+			const seen = Array.from({ length: 4 }, () => p.frame().buttons);
+			for (const b of [Button.Block, Button.Grab]) expect(seen.filter((s) => s & b).length, `${up}`).toBeGreaterThan(2);
+			// (A guard that was up has been let go of first, or it would be no press at all.)
+			if (up) expect((seen[0] ?? 0) & Button.Block).toBe(0);
+		}
+	});
+
+	it("Dodge tapped twice with a direction held is a run for as long as the direction is", () => {
+		const p = latched(false, true);
+		p.down("KeyW");
+		p.tap("ShiftLeft");
+		expect(p.frames(12, Button.Dodge)).toEqual([true, ...Array(11).fill(false)]);
+		p.tap("ShiftLeft");
+		expect(p.all(200, Button.Dodge)).toBe(true);
+		p.up("KeyW");
+		expect(p.frames(30, Button.Dodge)).toEqual(Array(30).fill(false));
+		p.down("KeyW");
+		expect(p.frames(30, Button.Dodge)).toEqual(Array(30).fill(false));
+		// Two taps a good while apart are two dodges; and so are two with no direction held.
+		p.tap("ShiftLeft");
+		p.frames(60);
+		p.tap("ShiftLeft");
+		expect(p.frames(10, Button.Dodge)).toEqual([true, ...Array(9).fill(false)]);
+		p.up("KeyW");
+		p.frames(60);
+		for (let i = 0; i < 2; i++) {
+			p.tap("ShiftLeft");
+			expect(p.frames(10, Button.Dodge)).toEqual([true, ...Array(9).fill(false)]);
+		}
+	});
+
+	it("a blow off that run is thrown on it, and it's over", () => {
+		const p = latched(false, true);
+		p.down("KeyW");
+		for (let i = 0; i < 2; i++) {
+			p.tap("ShiftLeft");
+			p.frames(5);
+		}
+		p.frames(60);
+		p.tap("KeyJ");
+		expect(p.frame().buttons).toBe(Button.Dodge | Button.Punch);
+		expect(p.frames(30, Button.Dodge)).toEqual(Array(30).fill(false));
+	});
+
+	it("a guard kept up is still up after a pause, and gone with a new fight", () => {
+		const p = latched(true, false);
+		p.tap("KeyL");
+		expect(p.all(10)).toBe(true);
+		p.human.inMenu = true;
+		p.tap("KeyS");
+		p.tap("KeyJ");
+		expect(p.frames(10)).toEqual(Array(10).fill(false));
+		p.human.inMenu = false;
+		expect(p.all(10)).toBe(true);
+		p.human.latch.drop();
+		expect(p.frames(10)).toEqual(Array(10).fill(false));
+	});
+});
+
 describe("forward on the stick, as the camera goes round", () => {
 	/** Which way that is on the ground, as a turn (the camera's own `yaw` is that way's opposite). */
 	const ahead = (f: { moveX: number; moveZ: number }) => {
@@ -334,7 +518,7 @@ describe("changing the keys", () => {
 				...Object.values(CAUSES).flatMap((c) => [c.answer, c.drill.say]),
 			];
 			for (const text of told) expect(named(withKeys(text)), text).toEqual([]);
-			for (const what of [...ASKS.map((a) => a.id), ...FULL_STRINGS.map((s) => s.inputs)])
+			for (const what of [...ASKS.map((a) => a.id), ...FULL_STRINGS.map(stringId)])
 				expect(named(goalWords({ what, n: 2, hero: "", fights: 0 }, keysOf)), what).toEqual([]);
 		} finally {
 			resetKeys();

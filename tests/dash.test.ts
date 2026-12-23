@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { testArena } from "../src/content/arena";
 import { heroes } from "../src/content/fighters";
 import { DASH } from "../src/content/flow";
-import { MOVES, STARTERS } from "../src/content/moves";
+import { MOVES, STARTERS, startersOf } from "../src/content/moves";
 import { plainArena } from "../src/content/plain";
 import { dashSpeed, isInvulnerable, KNOCKDOWN, outOfTheWay } from "../src/sim/combat";
 import type { SimEvent } from "../src/sim/events";
@@ -179,7 +179,7 @@ describe("what comes out of a dash", () => {
 					const sim = await apart(gap, { swap });
 					const r = play(sim, 50, tap(press, { stick: way }));
 					const hit = of(r.events, "hit")[0];
-					expect(hit?.move, what).toBe(STARTERS.ground[button][stick]);
+					expect(hit?.move, what).toBe(startersOf(sim.fighters[0].def.moveset).ground[button][stick]);
 					// (As quick as the way there and the strike's own wind-up: no waiting about at the end of it.)
 					const least = (gap - 1.2) / (dashSpeed(sim.fighters[0]) / 60);
 					const late = (hit?.tick ?? 999) - 10 - Math.max(least, 7 + MOVES[hit?.move as keyof typeof MOVES].startup);
@@ -192,7 +192,7 @@ describe("what comes out of a dash", () => {
 	it("a press as soon as it starts keeps till they're in reach", async () => {
 		const sim = await apart(13);
 		const r = play(sim, 60, tap(Button.Punch, { hold: 1, at: 2 }));
-		expect(of(r.events, "hit")[0]?.move).toBe(STARTERS.ground.Punch.neutral);
+		expect(of(r.events, "hit")[0]?.move).toBe("jab");
 	});
 
 	it("at someone lying open, it's the strike for the floor, and it lands on them", async () => {

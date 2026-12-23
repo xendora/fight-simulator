@@ -2,6 +2,7 @@ import type { App } from "../app";
 import { DIFFICULTIES, type Difficulty } from "../content/ai";
 import { opponentById } from "../content/ladder";
 import { levelAfter } from "../content/levels";
+import type { ComboPath } from "../content/moves";
 import { rankName } from "../content/score";
 import { type Suit, suitById, suitsFor } from "../content/suits";
 import { isBent, readTerms } from "../content/terms";
@@ -26,6 +27,7 @@ import {
 	saveProfile,
 	UNREAD_KEY,
 } from "./profile";
+import { isKept, stringId } from "./tally";
 
 /** What the last match came to, for the result screen. */
 export interface LastFight {
@@ -113,11 +115,11 @@ export class Keeper {
 	}
 
 	/** A combo trial passed. Returns true the first time. */
-	passTrial(inputs: string): boolean {
-		if (this.profile.trials.includes(inputs)) return false;
+	passTrial(path: Readonly<ComboPath>): boolean {
+		if (isKept(this.profile.trials, path)) return false;
 		return this.change((p) => {
-			if (p.trials.includes(inputs)) return false;
-			p.trials.push(inputs);
+			if (isKept(p.trials, path)) return false;
+			p.trials.push(stringId(path));
 			return true;
 		});
 	}

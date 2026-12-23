@@ -43,7 +43,7 @@ export interface PropSpec {
 	 * smashed and gone.
 	 */
 	breaks: "wreck" | "snap" | "smash";
-	/** Who can pick it up: nobody, only the strong (see THROW.strength), or anyone. */
+	/** Who can pick it up: nobody, only the strong (see `FighterDef.strong`), or anyone. */
 	lift: "no" | "strong" | "anyone";
 	/** Speed across the ground when thrown, m/s (heavier goes slower). */
 	throwSpeed: number;
@@ -376,8 +376,6 @@ export const THROW = {
 	reach: 0.9,
 	/** Picking up is only possible with the opponent at least this far away (closer, it's a grab), or lying there. */
 	clearOf: 2.4,
-	/** A fighter at least this strong (power) can lift what only the strong can (a van). */
-	strength: 1.04,
 	/**
 	 * How long it's in their hands, by its weight: something as light as a bin, and something as heavy as a car (see
 	 * `handled`). Frames bending down to lift it overhead, how fast they walk with it (a share of running), and the
@@ -589,9 +587,9 @@ export const ON_FIGHTER = {
 } as const;
 
 /** What a fighter can pick up. A van, only the strong; a car, either of them (they're superheroes). */
-export function canLift(kind: PropKind, power: number): boolean {
+export function canLift(kind: PropKind, who: { readonly strong?: boolean }): boolean {
 	const lift = PROP_SPECS[kind].lift;
-	return lift === "anyone" || (lift === "strong" && power >= THROW.strength);
+	return lift === "anyone" || (lift === "strong" && who.strong === true);
 }
 
 /** A blast from something blowing up (a car, a fuel drum, a petrol pump). */

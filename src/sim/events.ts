@@ -129,6 +129,10 @@ export type SimEvent =
 	| { type: "finish"; tick: number; who: 0 | 1; finish: GrabFinish | "legSmash" | "superHurl" | "plummet" | "drive" }
 	/** Hopped up off the one an air strike just hit (see SPRINGBOARD). */
 	| { type: "springboard"; tick: number; who: 0 | 1; point: Vec3 }
+	/** Jumped again, off the ground (see AIR_JUMP): from where. */
+	| { type: "airJump"; tick: number; who: 0 | 1; point: Vec3 }
+	/** Went through a light blow with a heavy one of their own (see ARMOUR): whose, on whom, where. It has its `hit` too. */
+	| { type: "armour"; tick: number; who: 0 | 1; attacker: 0 | 1; move: MoveId; point: Vec3 }
 	/** A super hurl let go: who threw, who flies, from where and which way. */
 	| { type: "superHurl"; tick: number; who: 0 | 1; victim: 0 | 1; point: Vec3; dirX: number; dirZ: number }
 	/**

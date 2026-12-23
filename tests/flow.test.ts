@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it } from "vitest";
 import { testArena } from "../src/content/arena";
+import { type FighterDef, heroes } from "../src/content/fighters";
 import { DASH, FLOW } from "../src/content/flow";
 import { MOVES, totalFrames } from "../src/content/moves";
 import { KNOCKDOWN } from "../src/sim/combat";
@@ -13,14 +14,16 @@ afterEach(() => {
 	for (const s of sims.splice(0)) s.dispose();
 });
 
-/** Two fighters facing each other, `gap` metres apart, settled on the ground. */
-async function duel(gap = 1.2): Promise<Sim> {
+const [KESTREL, BASALT, VESPER] = heroes() as [FighterDef, FighterDef, FighterDef];
+
+/** Two fighters (the first two heroes, unless said) facing each other, `gap` metres apart, settled on the ground. */
+async function duel(gap = 1.2, fighters?: [FighterDef, FighterDef]): Promise<Sim> {
 	const arena = testArena();
 	arena.spawns = [
 		{ x: -gap / 2, y: 0, z: 0 },
 		{ x: gap / 2, y: 0, z: 0 },
 	];
-	const sim = await Sim.create({ arena });
+	const sim = await Sim.create({ arena, fighters });
 	sims.push(sim);
 	for (let i = 0; i < 10; i++) sim.step([NEUTRAL, NEUTRAL]);
 	sim.drainEvents();
@@ -77,7 +80,7 @@ describe("combat flow", () => {
 	});
 
 	it("after a hit, a different strike can follow at once, but not the same one again", async () => {
-		// A side kick (toward + kick), then another strike asked for as it recovers.
+		// Vesper's side kick (toward + kick), then another strike asked for as it recovers.
 		const kick = MOVES.sideKick;
 		const whole = totalFrames(kick) + kick.hitStop;
 		const sideKick = makeInput(1, 0, Button.Kick);
@@ -85,14 +88,14 @@ describe("combat flow", () => {
 		const gap = (events: SimEvent[]) => (starts(events)[1]?.tick ?? 999) - (starts(events)[0]?.tick ?? 0);
 
 		// A jab: it starts before the kick would have ended.
-		const a = await duel(1.4);
+		const a = await duel(1.4, [VESPER, KESTREL]);
 		const mixed = run(a, 70, (t) => (t === 0 ? sideKick : t === 28 ? makeInput(0, 0, Button.Punch) : NEUTRAL));
 		expect(of(mixed, "hit")).toHaveLength(1);
 		expect(starts(mixed).map((e) => e.move)).toEqual(["sideKick", "jab"]);
 		expect(gap(mixed)).toBeLessThan(whole - 3);
 
 		// The side kick again: held back until the first would have run its course.
-		const b = await duel(1.4);
+		const b = await duel(1.4, [VESPER, KESTREL]);
 		const same = run(b, 70, (t) => (t === 0 || t === 36 ? sideKick : NEUTRAL));
 		expect(starts(same).map((e) => e.move)).toEqual(["sideKick", "sideKick"]);
 		expect(gap(same)).toBeGreaterThanOrEqual(whole);
@@ -140,8 +143,8 @@ describe("combat flow", () => {
 	});
 
 	it("stepping in never makes a strike slower than its own lunge", async () => {
-		// The rushing elbow already covers this gap: it goes at its full speed, not just fast enough to arrive.
-		const sim = await duel(1.6);
+		// Basalt's rushing elbow already covers this gap: it goes at its full speed, not just fast enough to arrive.
+		const sim = await duel(1.6, [BASALT, KESTREL]);
 		const before = sim.fighters[0].pos.x;
 		let fastest = 0;
 		run(

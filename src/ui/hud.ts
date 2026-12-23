@@ -4,14 +4,23 @@ import type { Difficulty } from "../content/ai";
 import { DAMAGE } from "../content/damage";
 import { type FighterDef, fighterHeight, type Moveset } from "../content/fighters";
 import { BURST, GUARD } from "../content/flow";
-import { FINISHES, SUPER, SUPER_HURL } from "../content/grabs";
+import { FINISHES, OWN_FINISH, type OwnFinish, SUPER, SUPER_HURL } from "../content/grabs";
 import { levelNumber } from "../content/levels";
-import { type ComboPath, comboPaths, hasMove, MOVES, type StringContext } from "../content/moves";
+import {
+	type ComboPath,
+	comboPaths,
+	comboPays,
+	hasMove,
+	MOVES,
+	type MoveId,
+	type StringContext,
+} from "../content/moves";
+import { OUTLINES } from "../content/outlines";
 import { CLAP, TEAR } from "../content/power";
 import { PUNT } from "../content/props";
 import { SWINGS, swingOf } from "../content/swings";
 import { turnLine } from "../content/turns";
-import { keyFor, keysOf, keysVersion, moveKeys, oneKeyFor } from "../input/keyboard";
+import { keyFor, keysOf, keysVersion, moveKeys, oneKeyFor, withKeys } from "../input/keyboard";
 import type { ScreenBox } from "../render/damageNumbers";
 import { KO_CLEAR } from "../render/impact";
 import { look, muted } from "../render/look";
@@ -22,6 +31,7 @@ import { canBreak } from "../sim/grab";
 import { guardGone } from "../sim/guard";
 import type { Sim } from "../sim/sim";
 import { CALLS, type Call, Callouts, callsOf, staleCall } from "./callouts";
+import { pageSize } from "./size";
 
 const hex = (c: number) => `#${c.toString(16).padStart(6, "0")}`;
 /** Who one of the AI is, under their name. */
@@ -81,6 +91,8 @@ export class Hud {
 	private refuseTimer = 0;
 	/** The gritty look's HUD: quieter words, no exclamation marks, off-white with a muted accent. */
 	private readonly plain = look().hud === "plain";
+	/** The two of them are marked in their sides' colours, not their own (see `colour`). */
+	private sided = false;
 	/** What the banner last said (so it pops once per message). */
 	private bannerKey = "";
 	/** Real seconds more that a knockout has the picture to itself (see `KO_CLEAR`): till then nothing is said. */
@@ -183,19 +195,12 @@ export class Hud {
 			const def = sim.fighters[i]?.def;
 			if (!def) continue;
 			s.name.textContent = def.name;
-			if (this.plain) {
-				// (The bars are off-white; the hero's colour is a small mark by the name.)
-				s.name.style.setProperty("--hero", hex(muted(def.look.accent, 0.6)));
-			} else {
-				s.name.style.color = hex(def.look.accent);
-				s.fill.style.background = hex(def.look.primary);
-			}
+			if (!this.plain) s.fill.style.background = hex(def.look.primary);
 			s.ghostHp = 1;
 			s.guardBroke = 0;
 			s.combo.textContent = "";
 		}
-		const foe = sim.fighters[1].def.look.accent;
-		this.pointer.style.setProperty("--foe", hex(this.plain ? muted(foe, 0.6) : foe));
+		this.colour(sim);
 		this.calls.clear();
 		this.staleTimer = 0;
 		this.refuseTimer = 0;
@@ -207,6 +212,26 @@ export class Hud {
 		this.callout.classList.remove("show");
 		this.clearFor = 0;
 		this.root.classList.remove("hush");
+	}
+
+	/**
+	 * Whose is whose, by colour: a small mark by each name (the plain look's bars are off-white; the comic one's name
+	 * itself), and the arrow to the opponent. Their own colours, or their sides' if there's a line round each of them in
+	 * those (see `OUTLINES`).
+	 */
+	private colour(sim: Sim): void {
+		this.sided = this.app.settings.outlines;
+		const of = (i: 0 | 1) => {
+			if (this.sided) return hex(OUTLINES.colours[i]);
+			const own = sim.fighters[i].def.look.accent;
+			return hex(this.plain ? muted(own, 0.6) : own);
+		};
+		for (const [i, s] of this.sides.entries()) {
+			const { style } = s.name;
+			if (this.plain) style.setProperty("--hero", of(i as 0 | 1));
+			else style.color = of(i as 0 | 1);
+		}
+		this.pointer.style.setProperty("--foe", of(1));
 	}
 
 	private handle(events: readonly SimEvent[], sim: Sim): void {
@@ -310,18 +335,20 @@ export class Hud {
 	/** Have the damage numbers keep out from behind the call-outs that are up (see `DamageNumbers`). */
 	private keepClear(): void {
 		const all = this.root.getBoundingClientRect();
+		// (What's measured as laid out isn't as big as it's drawn: see `pageSize`.)
+		const z = pageSize();
 		const boxes: ScreenBox[] = [];
 		for (const [i, s] of this.sides.entries()) {
 			for (const { el } of s.calls) {
 				if (!el.classList.contains("show") || !el.parentElement) continue;
 				// (Measured as laid out: one that has only just come up is still popping in.)
 				const side = el.parentElement.getBoundingClientRect();
-				const top = side.top + el.offsetTop - el.parentElement.offsetTop;
+				const top = side.top + (el.offsetTop - el.parentElement.offsetTop) * z;
 				boxes.push({
-					left: (i === 0 ? side.left : side.right - el.offsetWidth) / all.width,
-					right: (i === 0 ? side.left + el.offsetWidth : side.right) / all.width,
+					left: (i === 0 ? side.left : side.right - el.offsetWidth * z) / all.width,
+					right: (i === 0 ? side.left + el.offsetWidth * z : side.right) / all.width,
 					top: top / all.height,
-					bottom: (top + el.offsetHeight) / all.height,
+					bottom: (top + el.offsetHeight * z) / all.height,
 				});
 			}
 		}
@@ -565,7 +592,8 @@ export class Hud {
 		if (!on) return;
 		const w = this.root.clientWidth / 2;
 		const h = this.root.clientHeight / 2;
-		const u = Math.max(0.72, Math.min(h / 360, w / 640, 3));
+		const z = pageSize();
+		const u = Math.max(0.72, Math.min((h * z) / 360, (w * z) / 640, 3));
 		// (In from the edge; clear of the clock along the top, and of the keys along the bottom; and by the side of the
 		// bars, or in between what's under them.)
 		const aside = Math.abs(x) * h > Math.abs(y) * w;
@@ -590,6 +618,7 @@ export class Hud {
 		const set = this.app.settings;
 		const mode = this.app.mode;
 		const match = this.app.match;
+		if (this.sided !== set.outlines) this.colour(sim);
 		// Behind the title screen there's no HUD: just the fight.
 		this.root.classList.toggle("attract", mode === "attract");
 		// (A movie has bars, titles and captions of its own: see MovieFrame.)
@@ -787,6 +816,14 @@ function bannerFor(app: App, sim: Sim): { text: string; sub?: string; calm?: boo
 	return null;
 }
 
+/** What each hero's own way of finishing a grab is, as the move list tells whoever plays them (see OWN_FINISH). */
+const OWN_SAID: Record<OwnFinish, string> = {
+	knees: "three knees to the body and a shove away, staggering, at kick range",
+	vice: "both arms round them, up off their feet, and squeezed, twice. You're the first of the two to be free, and half their guard has gone: go on at it",
+	farewell:
+		"a foot in the middle of them and the leg straightened. They go staggering back to where you can reach them and they can't reach you",
+};
+
 /** Whose own a set of moves is, as the move list says it ("basalt": "Basalt"). */
 const ownerOf = (set: Moveset) => set.charAt(0).toUpperCase() + set.slice(1);
 
@@ -796,8 +833,9 @@ const ownerOf = (set: Moveset) => set.charAt(0).toUpperCase() + set.slice(1);
  * (standing, in the air, running, gliding, up a wall, over a fallen
  * opponent, beside one, on top of one), each group under a line saying how to get there.
  */
-export function moveListHtml(def: Readonly<FighterDef> | undefined): string {
-	const set = def?.moveset;
+export function moveListHtml(def: Readonly<FighterDef>): string {
+	const set = def.moveset;
+	const own = OWN_FINISH[set];
 	const paths = comboPaths(set);
 	// Only full strings: a path that another path extends is shown as part of that one.
 	const full = paths.filter((p) => !paths.some((q) => q !== p && q.inputs.startsWith(`${p.inputs} `)));
@@ -834,11 +872,19 @@ export function moveListHtml(def: Readonly<FighterDef> | undefined): string {
 		.filter((m) => m.jumpCancel && hasMove(set, m.id))
 		.map((m) => m.technique ?? m.name)
 		.join(", ");
-	return `<h2>Move list${def ? ` · ${def.name}` : ""}</h2>
+	// What opens the combos that pay most, standing (see `comboPays`).
+	const risks = paths
+		.filter(
+			(p) =>
+				p.context === "ground" && p.moves.length === 1 && comboPays(p.moves[0] as MoveId) === DAMAGE.comboBonus.risky,
+		)
+		.map((p) => `${MOVES[p.moves[0] as MoveId].name}, ${keysOf(p.inputs)}`);
+	return `<h2>Move list · ${def.name}</h2>
+		<p><b>${def.way.title}.</b> ${withKeys(def.way.say)}</p>
 		<p>${P} punch · ${K} kick · → toward / ← away from the opponent · <b>bold</b> = kung fu technique.
 		Press the next button as the previous strike lands. After a launcher (${launchers}) press ${J} to chase them into the air.</p>
 		<p>Combos pay: when two or more hits in a row end, the combo deals part of its damage again as a bonus, by what opened it: a quarter for a jab (${P}),
-		half for most, and three quarters for a risk (a side kick, →${K}; a sweep, ←${K}; a blow you've charged; a move of your hero's own). One combo can take at most 40% of their health.
+		half for most, and three quarters for a risk (${[...risks, "a blow you've charged"].join("; ")}). One combo can take at most 40% of their health.
 		The same strike over and over doesn't: each time it's among the last ${DAMAGE.stale.memory} you landed it does ${Math.round(DAMAGE.stale.each * 100)}% less, and the number it leaves is grey.</p>
 		<table>${of("ground")}</table>
 		${group("air", `In the air (${J}, then; ←${P} is ${P} with the stick away from them)`)}
@@ -853,7 +899,7 @@ export function moveListHtml(def: Readonly<FighterDef> | undefined): string {
 		want a throw to land. Caught? Tap ${G} straight away to break free, before the first blow lands. Anyone sent flying into a wall that holds
 		(the walls round the block always do) comes back off it to you, once a combo, if you're near enough to go on hitting them. If you aren't, they
 		get up dazed.</p>
-		<table>${row(`${G} ${P}`, "Grab › <b>Throw</b> (hip throw: over your back, they land behind you). With a car, a post or a window that way, they're thrown into it")}${row(`${G} ${K}`, "Grab › <b>Takedown</b> (slam them down in front of you, more damage)")}${row(`${G} ${G}`, "Grab › <b>Hurl</b>: the throw let go far harder. Little damage in the open, but they go through walls, and every wall hurts: aim it at a building")}${row(`${G} ${T}`, `Grab › <b>${FINISHES.headbutt.name}</b>: a headbutt in the clinch. They're let go on their feet, dazed (a second one soon after only staggers them)`)}${row(`${G} ${oneKeyFor("Clap")}`, `Grab › <b>${FINISHES.knees.name}</b>: three knees to the body and a shove away, staggering, at kick range`)}${row(`${G} ${D}`, `Grab › <b>Wall Drive</b>: push ${MV} to aim, and run them into whatever is there: a building wall (through it), a car, the wall round the block. Nothing there, a tackle, and you land on top of them`)}${row(`${G} ${J}`, "Grab › <b>Super hurl</b>, for the whole of your SUPER bar. You swing them round and let go at the far wall: they go through every building, car and crate on the way, each one hurting, hit the wall hardest of all, and get up dazed")}${row(`air ${G}`, `<b>Plummet</b>: ${G} in the air, beside someone off the ground (jumping, striking in the air, or flying from a launcher): catch them and drive them down onto their back, harder the faster they hit. Caught a couple of metres or more over an upper floor, they go through it`)}${row(`→ ${G}`, "<b>Pounce</b> from 2–6 m away: leap at them and tackle them flat. Goes through a block; a strike or dodge stops it, and a miss leaves you sprawled")}${row(`${G} at their feet`, "<b>Leg smash</b> on a fallen opponent: smash them down behind you, then in front, then throw them away (once per knockdown)")}</table>
+		<table>${row(`${G} ${P}`, "Grab › <b>Throw</b> (hip throw: over your back, they land behind you). With a car, a post or a window that way, they're thrown into it")}${row(`${G} ${K}`, "Grab › <b>Takedown</b> (slam them down in front of you, more damage)")}${row(`${G} ${G}`, "Grab › <b>Hurl</b>: the throw let go far harder. Little damage in the open, but they go through walls, and every wall hurts: aim it at a building")}${row(`${G} ${T}`, `Grab › <b>${FINISHES.headbutt.name}</b>: a headbutt in the clinch. They're let go on their feet, dazed (a second one soon after only staggers them)`)}${row(`${G} ${oneKeyFor("Clap")}`, `Grab › <b>${FINISHES[own].name}</b>: ${OWN_SAID[own]}`)}${row(`${G} ${D}`, `Grab › <b>Wall Drive</b>: push ${MV} to aim, and run them into whatever is there: a building wall (through it), a car, the wall round the block. Nothing there, a tackle, and you land on top of them`)}${row(`${G} ${J}`, "Grab › <b>Super hurl</b>, for the whole of your SUPER bar. You swing them round and let go at the far wall: they go through every building, car and crate on the way, each one hurting, hit the wall hardest of all, and get up dazed")}${row(`air ${G}`, `<b>Plummet</b>: ${G} in the air, beside someone off the ground (jumping, striking in the air, or flying from a launcher): catch them and drive them down onto their back, harder the faster they hit. Caught a couple of metres or more over an upper floor, they go through it`)}${row(`→ ${G}`, "<b>Pounce</b> from 2–6 m away: leap at them and tackle them flat. Goes through a block; a strike or dodge stops it, and a miss leaves you sprawled")}${row(`${G} at their feet`, "<b>Leg smash</b> on a fallen opponent: smash them down behind you, then in front, then throw them away (once per knockdown)")}</table>
 		<h2>Whatever's lying about</h2>
 		<p>The street's full of things to hit them with. While you're carrying one, any blow that lands on you knocks it out of your hands.</p>
 		<table>${row(`${G} by a crate`, `<b>Pick it up</b>: crates, bins, benches, barriers, fuel drums, a lamp post that's been snapped off, and cars (Basalt can lift a van too). ${G} again sets it down`)}${row(`carrying it, ${P}`, `<b>Swing it</b>, stepping in to reach them. A crate or a bin is broken over them and leaves them reeling (<b>${SWINGS.over.name}</b>); a bench or a post is swept round, and they can duck it (<b>${SWINGS.round.name}</b>); a barrier, a car or a van is brought down on them and left where it lands (<b>${SWINGS.down.name}</b>). A guard holds all of them, and a parry knocks it out of your hands`)}${row(`carrying it, ${K}`, "<b>Throw it</b>. They can block it or dodge it, and whatever else is in its way takes it: a car sets off a petrol pump. A fuel drum blows up on the first thing it meets")}${row(`${K} by a crate`, `<b>${PUNT.name}</b>: with them out of reach and something light at your feet (a crate, a bin, a bench, a fuel drum), kick it at them. Quicker than picking it up, and it does a little less`)}${row(`${G} by a bystander`, `<b>Pick them up</b>, then ${P} or ${K} to throw them: it leaves your opponent dazed where they stand`)}</table>
@@ -866,5 +912,5 @@ export function moveListHtml(def: Readonly<FighterDef> | undefined): string {
 		<h2>Power moves</h2>
 		<p>The tear, the thunderclap, the break-out and the super hurl each rest before the next: the icons under your health bar show how long is left.</p>
 		<p>You can walk while holding a charged strike. Charged strikes can still be parried, grabbed, or hit out of the wind-up. A stomp that misses leaves you open as you get up. What a tear, a strong stomp or a thunderclap lands on is open to a string.</p>
-		<table>${row(`hold ${P} / ${K}`, "<b>Charge</b> any starter: up to double damage. Full power breaks a guard and knocks them down")}${row(T, "<b>Tear through</b>: a dash that goes straight through whatever is in the way, along the way you push (or the way you face). On the ground or in the air. A hole in a wall the size of you: the way out of a building, or into one. A car or a van is cut in two. Crates, bins and benches are sent flying, and so are the pieces of wall: any of it that hits your opponent hurts them. It stops at your opponent and leaves them reeling on their feet, open to a string (a guard holds it; caught in the air, they're thrown up). It rests 2½ s before the next")}${row(`${C} (hold to charge)`, `<b>Thunderclap</b>: arms wide, then the hands together, and a shockwave goes out the way you face, spreading as it goes. Hold it to charge it, up to a little under a second: a tap reaches 6 m and shoves, a full one reaches 15 m. It hurls your opponent up and away, where a dash in can meet them (a guard holds, unless it was all but fully charged; a dodge, a jump over it or a standing wall between you saves them), throws crates, bins and benches as if you'd thrown them, shoves cars, sweeps rubble off the street, blows in the walls of buildings, and kills anyone in the street in its way. You stand still to gather it, and any hit stops it. It rests 6 s before the next`)}${row(`tap ${D} at them`, `<b>Dash in</b>: from out of a dodge's reach, let go of ${D} at once and you burst straight in at them, three times as fast as you run. ${P}, ${K} or ${G} pressed on the way comes out as you get there. ${oneKeyFor("Block")}, ${J} or another ${D} gets you out of it. Run onto a strike on the way and it hits harder; with a wall or a car between you it's only a dodge. It goes up after them, too, when it's your tear, stomp or thunderclap that put them in the air`)}${row(`hold ${D} + move`, `<b>Sprint</b>: ${D} dodges at once; keep it held with a direction pushed and you come out of the dodge at a sprint, more than half as fast again. The strike you land off the run (or the pounce, or a flying kick if you jump) hits harder the longer you ran: up to double damage after 2 s, and from 1½ s it knocks them off their feet`)}${row(`hold ${J}`, "<b>Charged jump</b>: crouch, let go to leap. Height grows with the hold: 2 m at ½ s, 4 m at 1 s, 8 m at 2 s")}${row(`air: hold ${J}`, `<b>Glide</b>: once you're falling, hold ${J} to sink slowly and be carried the way you push`)}${row("air: push at a wall", `<b>Wall-run</b>: jump at a building and keep pushing into its wall to run up it and over onto the roof. ${J} kicks off`)}${row(`air ${J}`, `<b>Springboard</b>: ${J} after an air strike lands: hop off them for one more (once a jump)`)}${row(`air ${D}`, "<b>Stomp</b>: hold to hang and gather, let go to plunge. Power: 65% from the height you started at (most from 8 m), 35% from the hold (most at 1 s). From a quarter of it up, whoever it catches goes straight up in the air: meet them as they come down")}</table>`;
+		<table>${row(`hold ${P} / ${K}`, "<b>Charge</b> any starter: up to double damage. Full power breaks a guard and knocks them down")}${row(T, "<b>Tear through</b>: a dash that goes straight through whatever is in the way, along the way you push (or the way you face). On the ground or in the air. A hole in a wall the size of you: the way out of a building, or into one. A car or a van is cut in two. Crates, bins and benches are sent flying, and so are the pieces of wall: any of it that hits your opponent hurts them. It stops at your opponent and leaves them reeling on their feet, open to a string (a guard holds it; caught in the air, they're thrown up). It rests 2½ s before the next")}${row(`${C} (hold to charge)`, `<b>Thunderclap</b>: arms wide, then the hands together, and a shockwave goes out the way you face, spreading as it goes. Hold it to charge it, up to a little under a second: a tap reaches 6 m and shoves, a full one reaches 15 m. It hurls your opponent up and away, where a dash in can meet them (a guard holds, unless it was all but fully charged; a dodge, a jump over it or a standing wall between you saves them), throws crates, bins and benches as if you'd thrown them, shoves cars, sweeps rubble off the street, blows in the walls of buildings, and kills anyone in the street in its way. You stand still to gather it, and any hit stops it. It rests 6 s before the next`)}${row(`tap ${D} at them`, `<b>Dash in</b>: from out of a dodge's reach, let go of ${D} at once and you burst straight in at them, three times as fast as you run. ${P}, ${K} or ${G} pressed on the way comes out as you get there. ${oneKeyFor("Block")}, ${J} or another ${D} gets you out of it. Run onto a strike on the way and it hits harder; with a wall or a car between you it's only a dodge. It goes up after them, too, when it's your tear, stomp or thunderclap that put them in the air`)}${row(`hold ${D} + move`, `<b>Sprint</b>: ${D} dodges at once; keep it held with a direction pushed and you come out of the dodge at a sprint, more than half as fast again. The strike you land off the run (or the pounce, or a flying kick if you jump) hits harder the longer you ran: up to double damage after 2 s, and from 1½ s it knocks them off their feet`)}${row(`hold ${J}`, "<b>Charged jump</b>: crouch, let go to leap. Height grows with the hold: 2 m at ½ s, 4 m at 1 s, 8 m at 2 s")}${def.airJump ? row(`air ${J}`, "<b>Jump again</b>, up and the way you push. Once a jump, and it gives you an air move back") : ""}${row(`air: hold ${J}`, `<b>Glide</b>: once you're falling, hold ${J} to sink slowly and be carried the way you push${def.airJump ? " (with your second jump still to come, the press is that first: hold it on)" : ""}`)}${row("air: push at a wall", `<b>Wall-run</b>: jump at a building and keep pushing into its wall to run up it and over onto the roof. ${J} kicks off`)}${row(`air ${J}`, `<b>Springboard</b>: ${J} after an air strike lands: hop off them for one more (once a jump)`)}${row(`air ${D}`, "<b>Stomp</b>: hold to hang and gather, let go to plunge. Power: 65% from the height you started at (most from 8 m), 35% from the hold (most at 1 s). From a quarter of it up, whoever it catches goes straight up in the air: meet them as they come down")}</table>`;
 }

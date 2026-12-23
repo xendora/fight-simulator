@@ -96,6 +96,8 @@ export const POUNCE = {
 	maxRange: 6.5,
 	/** Speed across the ground in the leap, m/s (the arc's height follows from the distance). */
 	speed: 13,
+	/** How far round they can still turn to them as they leap (radians), on top of following them as they crouch. */
+	turn: 0.3,
 	/** Reach past touching when it lands on them. */
 	reach: 0.35,
 	/** Only catches someone this close to the ground. */

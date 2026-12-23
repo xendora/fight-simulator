@@ -36,6 +36,7 @@ import { KeyStrip } from "./ui/keyStrip";
 import { Menu } from "./ui/menu";
 import { MovieFrame, movieCard } from "./ui/movieFrame";
 import { ProgressHud } from "./ui/progressHud";
+import { fitPage } from "./ui/size";
 
 declare global {
 	interface Window {
@@ -313,6 +314,13 @@ export async function startGame(progress: (done: number, doing: string) => void)
 	const flashes = readSetting(store, "fight.flashes");
 	app.settings.flashes = flashes ? flashes === "on" : !calm;
 	app.settings.shake = level("fight.shake") ?? (calm ? 0 : 1);
+	// And the rest of what's under Accessibility: nothing of it unless it's been asked for.
+	const turnedOn = (key: string) => readSetting(store, key) === "on";
+	app.settings.size = level("fight.size") ?? 0;
+	app.settings.tapBlock = turnedOn("fight.tapBlock");
+	app.settings.tapRun = turnedOn("fight.tapRun");
+	app.settings.outlines = turnedOn("fight.outlines");
+	fitPage(app.settings.size);
 	const calls = new Calls(sfx);
 	/** The match (or movie) the music is playing for, and which piece of music that is. */
 	let musicFor: unknown = null;
@@ -342,6 +350,8 @@ export async function startGame(progress: (done: number, doing: string) => void)
 			app.settings.quality === "auto" && !document.hidden && !filming ? auto.frame(clock - lastFrame) : null;
 		lastFrame = clock;
 		if (stepped) view.setQuality(QUALITIES[stepped]);
+		// (Everything written, to the window as it is now.)
+		fitPage(app.settings.size);
 		hud.update(app.sim, gameDt);
 		progressHud.update(gameDt);
 		keyStrip.update();

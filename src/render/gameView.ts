@@ -15,6 +15,7 @@ import { type CityDef, isCity } from "../content/city";
 import { CLOUD_KINDS } from "../content/dust";
 import { type FighterDef, fighterHeight, KNOCKOUT_SMEAR, type Smear } from "../content/fighters";
 import { BLOW_LIGHT, HEAT } from "../content/heat";
+import { OUTLINES } from "../content/outlines";
 import { PROP_SPECS } from "../content/props";
 import type { Show } from "../content/scenes";
 import { heatOver } from "../heat";
@@ -160,6 +161,8 @@ export class GameView {
 	readonly impact = new Impact();
 	/** Heavy blows may do that (the player can turn it off: see `DevSettings.flashes`). */
 	flashes = true;
+	/** A line round each of the two of them in their side's colour (see `OUTLINES`; the player's choice). None in a movie. */
+	outlines = false;
 	/** How hot the fight is (0..1): what a blow does to the street under it grows with it (see HEAT, and `stir`). */
 	heat = 0;
 	/** The lens jolted by the biggest moments (see shake.ts). */
@@ -1197,8 +1200,6 @@ export class GameView {
 		this.director.sight = this.fightCamera.sight;
 		this.director.blocked = (from, to) => blockedAlong(from, to, this.blockers, this.blockerCount);
 		if (!sameFight) this.fightCamera.snap();
-		const opponent = sim.fighters[1 - this.follow];
-		if (opponent) (this.marker.material as THREE.MeshBasicMaterial).color.setHex(opponent.def.look.accent);
 		this.marker.visible = false;
 		this.effects.clear();
 		this.trails.clear();
@@ -1403,6 +1404,19 @@ export class GameView {
 		this.sun.shadow.camera.layers.set(q.shadows === "all" ? 0 : BIG);
 	}
 
+	/** The lines round the two of them, each frame as they're wanted: the grade's, or in ink where there's none. */
+	private lineThem(): void {
+		const on = this.outlines && !this.directing;
+		this.grade?.outlined(on);
+		for (const [i, f] of this.fighters.entries())
+			f.rig.lineIn(i, on ? (OUTLINES.colours[i] ?? null) : null, this.quality.outlines);
+		// (And the marker over the other one's head, when they're out of sight.)
+		const other = 1 - this.follow;
+		const foe = this.fighters[other];
+		const over = (on ? OUTLINES.colours[other] : null) ?? foe?.look.accent;
+		if (over !== undefined) (this.marker.material as THREE.MeshBasicMaterial).color.setHex(over);
+	}
+
 	/** As many pixels to the page's own as the graphics setting draws in a window this size (a film's: one). */
 	private sharpen(): void {
 		if (this.heldSize || this.width <= 0) return;
@@ -1491,10 +1505,12 @@ export class GameView {
 		}
 		// A held fighter is drawn in the grabber's hands.
 		for (const [i, state] of sim.fighters.entries()) {
-			// (Not in a throw: its path already puts them over the grabber's hip.)
+			// (Not in a throw: its path already puts them over the grabber's hip. Nor in Basalt's hug, with his hands
+			// behind them: there they're chest to chest.)
 			const finish = state.action.finish;
 			const held = state.action.kind === "held" && finish !== "throw";
-			const grabber = held ? (this.fighters[1 - i] ?? null) : null;
+			const hugged = sim.fighters[1 - i]?.action.kind === "vice";
+			const grabber = held && !hugged ? (this.fighters[1 - i] ?? null) : null;
 			this.fighters[i]?.attachTo(grabber, dt, finish === "legSmash" ? "ankle" : "chest");
 		}
 		// Last: no part of anyone is ever drawn inside the floor, a wall or a block.
@@ -1613,6 +1629,7 @@ export class GameView {
 		this.grade?.jolted(this.jolt.fringe, this.jolt.lift);
 		this.jolt.flashes = this.flashes;
 		this.jolt.update(realDt);
+		this.lineThem();
 		if (draw && this.grade) this.grade.render();
 		else if (draw) this.renderer.render(this.scene, this.camera);
 		const t = this.times;

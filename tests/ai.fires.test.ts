@@ -91,24 +91,37 @@ describe("the AI and a fire", () => {
 	});
 
 	it("knows of one only once it has had time to see it", async () => {
-		let parted = 0;
-		for (let seed = 1; seed <= 12; seed++) {
+		let [walked, parted] = [0, 0];
+		for (let seed = 1; seed <= 20; seed++) {
 			const plain = await facing(seed, 9);
 			const lit = await facing(seed, 9);
 			for (const f of [plain, lit]) f.run(12);
 			const at = lit.sim.fighters[1].pos;
 			// (Right ahead of it, not yet under it.)
-			lit.burning(at.x, at.z - 2.4, 0);
+			const spot = at.z - 2.4;
+			lit.burning(at.x, spot, 0);
 			const from = lit.inputs.length;
 			const [soonest] = AI_LEVELS.normal.reaction;
+			// Would it have gone over the place on foot, with nothing there? (On a dash or in a blow by then, or off the
+			// ground, there's nothing left for it to change its mind about.)
+			let onFoot = false;
+			const both = () => {
+				const it = plain.sim.fighters[1];
+				const was = it.pos.z;
+				for (const f of [plain, lit]) f.run(1);
+				if (was > spot && it.pos.z <= spot) onFoot = it.grounded && it.action.kind === "free";
+			};
 			// (Walked into meanwhile, it feels it.)
 			const burnt = () => lit.events.some((e) => e.type === "burn");
-			for (let t = 0; t < soonest - 1 && !burnt(); t++) for (const f of [plain, lit]) f.run(1);
+			for (let t = 0; t < soonest - 1 && !burnt(); t++) both();
 			expect(lit.inputs.slice(from), `seed ${seed}`).toEqual(plain.inputs.slice(from));
-			for (const f of [plain, lit]) f.run(60);
+			for (let t = 0; t < 60; t++) both();
+			if (!onFoot) continue;
+			walked++;
 			if (JSON.stringify(lit.inputs) !== JSON.stringify(plain.inputs)) parted++;
 		}
-		expect(parted).toBeGreaterThanOrEqual(8);
+		expect(walked).toBeGreaterThan(5);
+		expect(parted / walked).toBeGreaterThan(0.8);
 	});
 
 	it("doesn't mind one that's only to look at", async () => {

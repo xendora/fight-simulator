@@ -97,7 +97,7 @@ export interface Shot {
 }
 
 /** A way to finish a grab (see `Hands.grab`). */
-export type Finish = "throw" | "takedown" | "hurl" | "superHurl" | "headbutt" | "knees" | "drive";
+export type Finish = "throw" | "takedown" | "hurl" | "superHurl" | "headbutt" | "own" | "drive";
 
 /**
  * What the other one does about each blow of a string, in a trade: takes it
@@ -358,7 +358,7 @@ const DUST_AND_THUNDER: Scene = {
 		// The first exchange.
 		{ who: 0, act: { do: "string", inputs: "→P K" }, other: "guard", shot: { kind: "profile", hold: 1 } },
 		{ who: 1, act: { do: "string", inputs: "K P" }, pause: 0.2 },
-		{ who: 0, act: { do: "string", inputs: "P K P K P" }, pause: 0.3 },
+		{ who: 0, act: { do: "string", inputs: "→P P K K" }, pause: 0.3 },
 		{ who: 1, act: { do: "charge", button: "punch" }, shot: { kind: "eyes", hold: 0.9 }, pause: 0.3 },
 		{ who: 1, act: { do: "string", inputs: "←K K" }, pause: 0.2 },
 		// Down, and up again out of the dust.
@@ -652,7 +652,7 @@ const ASH_AND_GOLD: Scene = {
 					"P P P P",
 					"clap",
 					"→K",
-					"←K P",
+					"→P K",
 					"P P K K",
 					"←P K",
 				],

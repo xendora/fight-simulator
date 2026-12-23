@@ -43,6 +43,15 @@ export type MoveId =
 	| "scissorKnee"
 	| "nightfall"
 	| "longShadow"
+	| "talon"
+	| "osprey"
+	| "windhover"
+	| "keystone"
+	| "bedrock"
+	| "headstone"
+	| "lunge"
+	| "riposte"
+	| "longKick"
 	| "skywardElbow"
 	| "stoop"
 	| "ricochet"
@@ -72,6 +81,12 @@ export interface Hitbox {
 	radius: number;
 }
 
+/** What a press of a button in the middle of a string leads to. */
+export interface Follow {
+	button: AttackButton;
+	to: MoveId;
+}
+
 export interface MoveDef {
 	id: MoveId;
 	name: string;
@@ -79,7 +94,10 @@ export interface MoveDef {
 	technique?: string;
 	/** What lands: a fist, a foot, an elbow, a knee, the head or a shoulder. */
 	part: StrikePart;
-	/** Only a fighter with this set of moves has it (see `FighterDef.moveset`); everyone else, never. */
+	/**
+	 * A hero's own: only a fighter with this set of moves has it (see `FighterDef.moveset`), where another would throw
+	 * one of theirs, or one of everybody's, or nothing (see `startersOf`, `followsOf`).
+	 */
 	only?: Moveset;
 	/** Performed in the air; ends early on landing. */
 	air?: boolean;
@@ -106,8 +124,8 @@ export interface MoveDef {
 	hitbox: Hitbox;
 	/** Forward speed of the attacker (m/s) over a frame range. */
 	lunge?: { speed: number; from: number; to: number };
-	/** Upward speed of the attacker (m/s) set over a frame range. */
-	rise?: { speed: number; from: number; to: number };
+	/** Upward speed of the attacker (m/s) set over a frame range, and how fast it carries them away backward, if it does. */
+	rise?: { speed: number; from: number; to: number; back?: number };
 	/**
 	 * Diving air attack: velocity locked from this frame until landing. With
 	 * aim, the dive points at the opponent when it starts (at the same speed,
@@ -136,8 +154,11 @@ export interface MoveDef {
 	downed?: boolean;
 	/** Hits harder for the height it was started from above where it lands: `per` units of X a metre, at most `most`. */
 	fall?: { per: number; most: number };
-	/** Follow-ups: pressing this button inside the cancel window starts the next move. */
-	cancels?: readonly { button: AttackButton; to: MoveId }[];
+	/**
+	 * Follow-ups: pressing this button inside the cancel window starts the next move. (Where a button leads to a hero's
+	 * own and to one of everybody's, that hero throws theirs: ask `followsOf`.)
+	 */
+	cancels?: readonly Follow[];
 	/** First frame a follow-up can start (default: first active frame). */
 	cancelFrom?: number;
 	/** After connecting, jump can cancel the recovery (to chase a launched opponent). */
@@ -215,6 +236,8 @@ export const MOVES: Readonly<Record<MoveId, MoveDef>> = {
 		lunge: { speed: 2.5, from: 0, to: 9 },
 		cancels: [
 			{ button: "Punch", to: "uppercut" },
+			{ button: "Kick", to: "craneKick" },
+			{ button: "Kick", to: "headstone" },
 			{ button: "Kick", to: "axeKick" },
 		],
 	}),
@@ -272,13 +295,17 @@ export const MOVES: Readonly<Record<MoveId, MoveDef>> = {
 		lunge: { speed: 2.5, from: 2, to: 10 },
 		cancels: [
 			{ button: "Punch", to: "risingDragon" },
+			{ button: "Punch", to: "turningElbow" },
+			{ button: "Punch", to: "spinBackfist" },
 			{ button: "Kick", to: "spinHookKick" },
 		],
 	}),
+	// (Vesper's, and so is what follows it: her legs are the longest there are.)
 	sweep: m({
 		id: "sweep",
 		part: "foot",
 		name: "Sweep",
+		only: "vesper",
 		startup: 10,
 		active: 4,
 		recovery: 20,
@@ -290,10 +317,7 @@ export const MOVES: Readonly<Record<MoveId, MoveDef>> = {
 		knockback: [2, 5],
 		knockdown: true,
 		hitbox: { at: [-0.7, 0.2, 0.45], to: [0.2, 0.2, 0.95], radius: 0.34 },
-		cancels: [
-			{ button: "Kick", to: "dragonTail" },
-			{ button: "Punch", to: "anvilElbow" },
-		],
+		cancels: [{ button: "Kick", to: "dragonTail" }],
 	}),
 
 	// Kung fu: chains that turn into named techniques.
@@ -339,6 +363,7 @@ export const MOVES: Readonly<Record<MoveId, MoveDef>> = {
 		part: "fist",
 		name: "Rising Dragon",
 		technique: "Rising Dragon",
+		only: "kestrel",
 		startup: 8,
 		active: 8,
 		recovery: 26,
@@ -401,19 +426,21 @@ export const MOVES: Readonly<Record<MoveId, MoveDef>> = {
 		id: "rushElbow",
 		part: "elbow",
 		name: "Elbow Rush",
-		startup: 9,
+		only: "basalt",
+		startup: 11,
 		active: 4,
-		recovery: 16,
+		recovery: 20,
 		damage: 1.5,
 		hitstun: 24,
 		blockstun: 14,
-		hitStop: 3,
+		// (Heavy enough that a light blow doesn't stop him on the way in: see ARMOUR.)
+		hitStop: 5,
 		knockback: [4, 0],
 		hitbox: { at: [0.08, 1.35, 0.58], radius: 0.32 },
-		lunge: { speed: 9, from: 0, to: 12 },
+		lunge: { speed: 8.5, from: 0, to: 14 },
 		cancels: [
-			{ button: "Punch", to: "mantisFlurry" },
-			{ button: "Kick", to: "sideKick" },
+			{ button: "Punch", to: "keystone" },
+			{ button: "Kick", to: "bedrock" },
 		],
 	}),
 	mantisFlurry: m({
@@ -421,6 +448,7 @@ export const MOVES: Readonly<Record<MoveId, MoveDef>> = {
 		part: "fist",
 		name: "Mantis Flurry",
 		technique: "Mantis Flurry",
+		only: "kestrel",
 		startup: 6,
 		active: 18,
 		recovery: 14,
@@ -434,8 +462,8 @@ export const MOVES: Readonly<Record<MoveId, MoveDef>> = {
 		hitbox: { at: [0.1, 1.42, 0.7], to: [-0.06, 1.36, 0.72], radius: 0.3 },
 		lunge: { speed: 2, from: 0, to: 24 },
 		cancels: [
-			{ button: "Kick", to: "craneKick" },
-			{ button: "Punch", to: "ramsHead" },
+			{ button: "Kick", to: "risingKnee" },
+			{ button: "Punch", to: "uppercut" },
 		],
 	}),
 	craneKick: m({
@@ -443,6 +471,7 @@ export const MOVES: Readonly<Record<MoveId, MoveDef>> = {
 		part: "foot",
 		name: "Crane Kick",
 		technique: "Crane Kick",
+		only: "kestrel",
 		startup: 10,
 		active: 5,
 		recovery: 22,
@@ -460,10 +489,11 @@ export const MOVES: Readonly<Record<MoveId, MoveDef>> = {
 		id: "sideKick",
 		part: "foot",
 		name: "Side Kick",
-		startup: 11,
+		only: "vesper",
+		startup: 12,
 		active: 4,
 		recovery: 18,
-		damage: 1.5,
+		damage: 1.75,
 		opens: "risky",
 		hitstun: 24,
 		blockstun: 16,
@@ -471,8 +501,8 @@ export const MOVES: Readonly<Record<MoveId, MoveDef>> = {
 		// Hard enough to take them off their feet and send them flying (through a wall, if one's there).
 		knockback: [13, 3],
 		launch: true,
-		hitbox: { at: [0, 1.05, 1.0], radius: 0.34 },
-		lunge: { speed: 3, from: 4, to: 12 },
+		hitbox: { at: [0, 1.05, 1.12], radius: 0.34 },
+		lunge: { speed: 3, from: 4, to: 13 },
 	}),
 	spinBackfist: m({
 		id: "spinBackfist",
@@ -481,7 +511,7 @@ export const MOVES: Readonly<Record<MoveId, MoveDef>> = {
 		startup: 8,
 		active: 3,
 		recovery: 14,
-		damage: 1.25,
+		damage: 1.5,
 		hitstun: 23,
 		blockstun: 12,
 		hitStop: 2,
@@ -491,6 +521,8 @@ export const MOVES: Readonly<Record<MoveId, MoveDef>> = {
 		cancels: [
 			{ button: "Punch", to: "hammerFist" },
 			{ button: "Kick", to: "risingKnee" },
+			{ button: "Kick", to: "headstone" },
+			{ button: "Kick", to: "nightfall" },
 		],
 	}),
 	hammerFist: m({
@@ -525,6 +557,8 @@ export const MOVES: Readonly<Record<MoveId, MoveDef>> = {
 		knockback: [2, 0],
 		hitbox: { at: [0.06, 0.45, 0.86], radius: 0.28 },
 		cancels: [
+			{ button: "Kick", to: "craneKick" },
+			{ button: "Kick", to: "bedrock" },
 			{ button: "Kick", to: "axeKick" },
 			{ button: "Punch", to: "cross" },
 		],
@@ -534,6 +568,7 @@ export const MOVES: Readonly<Record<MoveId, MoveDef>> = {
 		part: "foot",
 		name: "Falling Axe",
 		technique: "Falling Axe",
+		only: "vesper",
 		startup: 14,
 		active: 5,
 		recovery: 22,
@@ -552,6 +587,7 @@ export const MOVES: Readonly<Record<MoveId, MoveDef>> = {
 		part: "foot",
 		name: "Dragon Tail",
 		technique: "Dragon Tail",
+		only: "vesper",
 		startup: 9,
 		active: 5,
 		recovery: 22,
@@ -621,7 +657,9 @@ export const MOVES: Readonly<Record<MoveId, MoveDef>> = {
 		// Still running: the shoulder carries on at a sprint through its whole active time.
 		lunge: { speed: 12, from: 0, to: 16 },
 		cancels: [
+			{ button: "Punch", to: "mantisFlurry" },
 			{ button: "Punch", to: "ramsHead" },
+			{ button: "Punch", to: "riposte" },
 			{ button: "Kick", to: "longShadow" },
 		],
 	}),
@@ -652,10 +690,11 @@ export const MOVES: Readonly<Record<MoveId, MoveDef>> = {
 		name: "Ram's Head",
 		technique: "Ram's Head",
 		part: "head",
+		only: "basalt",
 		startup: 9,
 		active: 3,
 		recovery: 18,
-		damage: 1.5,
+		damage: 1.75,
 		// The longest stagger that doesn't knock them down: they reel where they stand, still in reach.
 		// (It drives in after them: a body Battering Ram shoved is still going.)
 		hitstun: 30,
@@ -664,23 +703,19 @@ export const MOVES: Readonly<Record<MoveId, MoveDef>> = {
 		knockback: [1.5, 0],
 		hitbox: { at: [0, 1.48, 0.5], radius: 0.3 },
 		lunge: { speed: 8, from: 0, to: 9 },
-		// Into the hero's own, and on the other button: the hardest blows there are don't come to someone who
-		// only ever presses the one.
-		cancels: [
-			{ button: "Kick", to: "avalanche" },
-			{ button: "Kick", to: "scissorKnee" },
-			{ button: "Kick", to: "nightfall" },
-		],
+		// On the other button: the hardest blows there are don't come to someone who only ever presses the one.
+		cancels: [{ button: "Kick", to: "avalanche" }],
 	}),
 	turningElbow: m({
 		id: "turningElbow",
 		name: "Turning Elbow",
 		technique: "Turning Elbow",
 		part: "elbow",
+		only: "basalt",
 		startup: 13,
 		active: 4,
 		recovery: 16,
-		damage: 1.75,
+		damage: 1.5,
 		hitstun: 24,
 		// Blocked, it leaves the blocker stuck longer than the elbow takes to come back: safe on a guard.
 		blockstun: 22,
@@ -688,17 +723,18 @@ export const MOVES: Readonly<Record<MoveId, MoveDef>> = {
 		knockback: [5, 3],
 		knockdown: true,
 		hitbox: { at: [-0.3, 1.42, 0.4], to: [0, 1.42, 0.6], radius: 0.32 },
-		lunge: { speed: 3, from: 2, to: 11 },
+		lunge: { speed: 5, from: 1, to: 12 },
 	}),
 	risingKnee: m({
 		id: "risingKnee",
 		name: "Rising Knee",
 		technique: "Rising Knee",
 		part: "knee",
+		only: "kestrel",
 		startup: 8,
 		active: 4,
 		recovery: 18,
-		damage: 1.5,
+		damage: 1.75,
 		hitstun: 22,
 		blockstun: 14,
 		hitStop: 9,
@@ -714,14 +750,15 @@ export const MOVES: Readonly<Record<MoveId, MoveDef>> = {
 		name: "Anvil Elbow",
 		technique: "Anvil Elbow",
 		part: "elbow",
+		only: "basalt",
 		startup: 10,
 		active: 6,
-		recovery: 24,
+		recovery: 26,
 		damage: 2,
 		hitstun: 26,
 		blockstun: 18,
 		hitStop: 11,
-		// Dropped onto the body the sweep just lifted: straight down into the floor.
+		// Dropped onto someone whose knee has just gone from under them: straight down into the floor.
 		knockback: [1, -10],
 		knockdown: true,
 		pins: true,
@@ -730,7 +767,207 @@ export const MOVES: Readonly<Record<MoveId, MoveDef>> = {
 		lunge: { speed: 3, from: 0, to: 10 },
 	}),
 
-	// Each hero's own, and the hardest single blows there are (DAMAGE.heaviest).
+	// Each hero's own way in: what they throw with the stick at the opponent, and away from them.
+	// Kestrel's: off one foot, the right fist driven straight down the middle with the leg kicked out behind. The
+	// quickest way in there is, and not much in it.
+	talon: m({
+		id: "talon",
+		name: "Talon",
+		technique: "Talon",
+		part: "fist",
+		only: "kestrel",
+		startup: 7,
+		active: 3,
+		recovery: 13,
+		damage: 1.25,
+		hitstun: 23,
+		blockstun: 13,
+		hitStop: 2,
+		knockback: [3.5, 0],
+		hitbox: { at: [-0.02, 1.42, 0.82], radius: 0.28 },
+		lunge: { speed: 11, from: 0, to: 9 },
+		cancels: [
+			{ button: "Punch", to: "mantisFlurry" },
+			{ button: "Kick", to: "craneKick" },
+		],
+	}),
+	// Off both feet, laid out flat in the air, and both heels into them.
+	osprey: m({
+		id: "osprey",
+		name: "Osprey",
+		technique: "Osprey",
+		part: "foot",
+		only: "kestrel",
+		startup: 12,
+		active: 4,
+		recovery: 22,
+		damage: 2,
+		opens: "risky",
+		hitstun: 24,
+		blockstun: 16,
+		hitStop: 10,
+		knockback: [14, 4],
+		launch: true,
+		hitbox: { at: [0.08, 1.12, 0.98], radius: 0.36 },
+		lunge: { speed: 7, from: 2, to: 13 },
+	}),
+	// Over backwards, a foot taking them under the chin on the way: it carries him back out of reach.
+	windhover: m({
+		id: "windhover",
+		name: "Windhover",
+		technique: "Windhover",
+		part: "foot",
+		only: "kestrel",
+		startup: 9,
+		active: 5,
+		recovery: 24,
+		damage: 1.5,
+		opens: "risky",
+		hitstun: 24,
+		blockstun: 14,
+		hitStop: 9,
+		knockback: [2, 13],
+		launch: true,
+		hitbox: { at: [-0.06, 1.0, 0.78], to: [-0.06, 1.8, 0.62], radius: 0.36 },
+		lunge: { speed: 3, from: 0, to: 7 },
+		rise: { speed: 6.5, from: 8, to: 12, back: 3 },
+		// (And once he's over the top of it, straight back at them, up where it has sent them.)
+		cancelFrom: 20,
+		cancels: [{ button: "Kick", to: "ricochet" }],
+	}),
+	// Basalt's: a hook dug in under the ribs, which folds them over it. (Low enough to find someone ducking.)
+	keystone: m({
+		id: "keystone",
+		name: "Keystone",
+		technique: "Keystone",
+		part: "fist",
+		only: "basalt",
+		startup: 11,
+		active: 4,
+		recovery: 22,
+		damage: 1.75,
+		hitstun: 28,
+		blockstun: 15,
+		hitStop: 9,
+		knockback: [2, 0],
+		hitbox: { at: [0.44, 1.02, 0.42], to: [0.02, 1.06, 0.66], radius: 0.34 },
+		lunge: { speed: 4, from: 0, to: 11 },
+		cancels: [
+			{ button: "Punch", to: "ramsHead" },
+			{ button: "Kick", to: "headstone" },
+		],
+	}),
+	// A boot in the face, walked straight through them: they go down flat on their back, and stay there.
+	headstone: m({
+		id: "headstone",
+		name: "Headstone",
+		technique: "Headstone",
+		part: "foot",
+		only: "basalt",
+		startup: 13,
+		active: 4,
+		recovery: 24,
+		damage: 1.5,
+		opens: "risky",
+		hitstun: 26,
+		blockstun: 17,
+		hitStop: 11,
+		knockback: [7, 3],
+		knockdown: true,
+		pins: true,
+		hitbox: { at: [-0.05, 1.42, 0.84], radius: 0.34 },
+		lunge: { speed: 6, from: 2, to: 15 },
+	}),
+	// The knee brought up to his chest and the whole of him stamped down through theirs: it goes from under them.
+	bedrock: m({
+		id: "bedrock",
+		name: "Bedrock",
+		technique: "Bedrock",
+		part: "foot",
+		only: "basalt",
+		startup: 12,
+		active: 4,
+		recovery: 24,
+		damage: 1.5,
+		hitstun: 30,
+		blockstun: 15,
+		hitStop: 9,
+		knockback: [1, 0],
+		hitbox: { at: [-0.02, 0.72, 0.72], to: [-0.02, 0.34, 0.74], radius: 0.34 },
+		lunge: { speed: 3, from: 2, to: 11 },
+		cancels: [
+			{ button: "Punch", to: "anvilElbow" },
+			{ button: "Kick", to: "headstone" },
+		],
+	}),
+	// Vesper's: a fencer's lunge, the whole of her in one line behind the leading fist. Half a metre longer than
+	// anybody else's way in, and slower for it.
+	lunge: m({
+		id: "lunge",
+		name: "Lunge",
+		technique: "Lunge",
+		part: "fist",
+		only: "vesper",
+		startup: 12,
+		active: 3,
+		recovery: 16,
+		damage: 1.75,
+		hitstun: 25,
+		blockstun: 14,
+		hitStop: 3,
+		knockback: [4, 0],
+		hitbox: { at: [0.04, 1.34, 1.14], radius: 0.28 },
+		lunge: { speed: 11, from: 1, to: 13 },
+		cancels: [
+			{ button: "Punch", to: "riposte" },
+			{ button: "Kick", to: "sweep" },
+		],
+	}),
+	// And straight after it, or after anything of hers that leaves them at the end of her reach, the other hand.
+	riposte: m({
+		id: "riposte",
+		name: "Riposte",
+		technique: "Riposte",
+		part: "fist",
+		only: "vesper",
+		startup: 9,
+		active: 3,
+		recovery: 14,
+		damage: 1.75,
+		hitstun: 26,
+		blockstun: 13,
+		hitStop: 3,
+		knockback: [3, 0],
+		hitbox: { at: [-0.04, 1.36, 1.02], radius: 0.28 },
+		lunge: { speed: 5, from: 0, to: 9 },
+		cancels: [
+			{ button: "Punch", to: "spinBackfist" },
+			{ button: "Kick", to: "sideKick" },
+		],
+	}),
+	// In place of everybody's front kick: side on, leaning right away from it, the heel as far out as it goes.
+	longKick: m({
+		id: "longKick",
+		name: "Long Kick",
+		part: "foot",
+		only: "vesper",
+		startup: 10,
+		active: 3,
+		recovery: 15,
+		damage: 1.25,
+		hitstun: 23,
+		blockstun: 13,
+		hitStop: 2,
+		knockback: [5, 0],
+		hitbox: { at: [0.04, 1.02, 1.2], radius: 0.3 },
+		lunge: { speed: 2.5, from: 0, to: 10 },
+		cancels: [
+			{ button: "Kick", to: "roundhouse" },
+			{ button: "Punch", to: "riposte" },
+		],
+	}),
+
+	// The last of each hero's strings, and the hardest single blows there are (DAMAGE.heaviest).
 	avalanche: m({
 		id: "avalanche",
 		name: "Avalanche",
@@ -995,16 +1232,14 @@ export function totalFrames(move: MoveDef): number {
 
 export type Stick = "neutral" | "toward" | "back";
 
-/**
- * Which move each button starts: on the ground by stick direction (toward or
- * away from the opponent), in the air, and while sprinting (see SPRINT: a
- * strike that would carry the run), whatever the stick.
- */
-export const STARTERS: Readonly<{
+/** The strikes each button starts, by where they are and which way the stick points. */
+export interface Starters {
+	/** On the ground, by stick direction: toward or away from the opponent. */
 	ground: Record<AttackButton, Record<Stick, MoveId>>;
 	air: Record<AttackButton, MoveId>;
 	/** In the air with the stick away from the opponent (the rest is as `air`). */
 	airBack: Partial<Record<AttackButton, MoveId>>;
+	/** While sprinting (see SPRINT: a strike that would carry the run), whatever the stick. */
 	run: Record<AttackButton, MoveId>;
 	/** Gliding (see MOBILITY.glide), running up a wall, and in the air over an opponent lying knocked down. */
 	glide: Partial<Record<AttackButton, MoveId>>;
@@ -1013,11 +1248,10 @@ export const STARTERS: Readonly<{
 	/** On the ground beside an opponent lying knocked down (and not punished there yet), and on top of one after a pounce. */
 	floor: Partial<Record<AttackButton, MoveId>>;
 	mount: Partial<Record<AttackButton, MoveId>>;
-}> = {
-	ground: {
-		Punch: { neutral: "jab", toward: "rushElbow", back: "spinBackfist" },
-		Kick: { neutral: "frontKick", toward: "sideKick", back: "sweep" },
-	},
+}
+
+/** What everybody's buttons start, off the ground and round someone who is down. */
+export const STARTERS: Readonly<Omit<Starters, "ground">> = {
 	air: { Punch: "airPunch", Kick: "flyingKick" },
 	airBack: { Punch: "skywardElbow" },
 	run: { Punch: "batteringRam", Kick: "cometKnee" },
@@ -1027,6 +1261,60 @@ export const STARTERS: Readonly<{
 	floor: { Punch: "gavel", Kick: "pestle" },
 	mount: { Punch: "hailfall" },
 };
+
+/**
+ * On their feet, each hero comes at them in their own way, and gets out of it in their own way: what the stick
+ * toward the opponent and away from them starts. (What it starts let go of is near enough everybody's.)
+ */
+const STANDING: Readonly<Record<Moveset, Starters["ground"]>> = {
+	kestrel: {
+		Punch: { neutral: "jab", toward: "talon", back: "spinBackfist" },
+		Kick: { neutral: "frontKick", toward: "osprey", back: "windhover" },
+	},
+	basalt: {
+		Punch: { neutral: "jab", toward: "rushElbow", back: "spinBackfist" },
+		Kick: { neutral: "frontKick", toward: "headstone", back: "bedrock" },
+	},
+	vesper: {
+		Punch: { neutral: "jab", toward: "lunge", back: "spinBackfist" },
+		Kick: { neutral: "longKick", toward: "sideKick", back: "sweep" },
+	},
+};
+
+/** Every set of moves there is, in the order the heroes are offered. */
+export const MOVESETS = Object.keys(STANDING) as readonly Moveset[];
+
+const ALL_STARTERS = Object.fromEntries(
+	MOVESETS.map((set) => [set, { ...STARTERS, ground: STANDING[set] }]),
+) as unknown as Readonly<Record<Moveset, Starters>>;
+
+/** What each button starts for a fighter with this set of moves. */
+export const startersOf = (set: Moveset): Readonly<Starters> => ALL_STARTERS[set];
+
+const FOLLOWS = new Map<string, readonly Follow[]>();
+
+/**
+ * What can follow a strike, for a fighter with this set of moves: one strike at most on each button, their own
+ * before everybody's, and never another hero's.
+ */
+export function followsOf(set: Moveset, id: MoveId): readonly Follow[] {
+	const key = `${set} ${id}`;
+	let out = FOLLOWS.get(key);
+	if (!out) {
+		const all = MOVES[id].cancels ?? [];
+		const on = (button: AttackButton) => {
+			const there = all.filter((c) => c.button === button);
+			return there.find((c) => MOVES[c.to].only === set) ?? there.find((c) => MOVES[c.to].only === undefined);
+		};
+		out = [...new Set(all.map((c) => c.button))].flatMap((b) => on(b) ?? []);
+		FOLLOWS.set(key, out);
+	}
+	return out;
+}
+
+/** The strike this button leads to from this one, for a fighter with this set of moves (none: nothing does). */
+export const followOn = (set: Moveset, id: MoveId, button: AttackButton): MoveId | undefined =>
+	followsOf(set, id).find((c) => c.button === button)?.to;
 
 /**
  * Where a string is started: standing, in the air, running, gliding, on a wall, in the air over
@@ -1039,58 +1327,77 @@ export interface ComboPath {
 	inputs: string;
 	moves: MoveId[];
 	context: StringContext;
-	/** It has a move only this set has (see `MoveDef.only`). */
+	/** Whose it is, if it has a strike in it that only this set has (see `MoveDef.only`). */
 	only?: Moveset;
 }
 
 /** How many times its hits' total a combo that opens with this strike counts for as it ends (see DAMAGE.comboBonus). */
 export function comboPays(opener: MoveId, charged = false): number {
-	const move = MOVES[opener];
-	return DAMAGE.comboBonus[charged || move.only ? "risky" : (move.opens ?? "usual")];
-}
-
-/** Can a fighter with this set of moves use this move? */
-export function hasMove(set: Moveset | undefined, id: MoveId): boolean {
-	const only = MOVES[id].only;
-	return only === undefined || only === set;
+	return DAMAGE.comboBonus[charged ? "risky" : (MOVES[opener].opens ?? "usual")];
 }
 
 /**
  * Every string the move data allows, from each starter through its
  * follow-ups. Used for the in-game move list and by the training dummy.
- * Given a set of moves, only the strings a fighter with it can play
- * (otherwise every string, each hero's own included).
+ * Given a set of moves, only the strings a fighter with it can play;
+ * otherwise every hero's, one that more than one of them has just once.
  */
 export function comboPaths(set?: Moveset): ComboPath[] {
+	if (set) return pathsOf(set);
+	const seen = new Set<string>();
+	return MOVESETS.flatMap(pathsOf).filter((p) => {
+		const it = pathKey(p);
+		return !seen.has(it) && seen.add(it);
+	});
+}
+
+/** The same presses for the same strikes: the same string, whoever plays it. */
+export const pathKey = (p: Readonly<ComboPath>): string => `${p.inputs}: ${p.moves.join(" ")}`;
+
+function pathsOf(set: Moveset): ComboPath[] {
 	const out: ComboPath[] = [];
+	const starters = startersOf(set);
 	const arrow: Record<Stick, string> = { neutral: "", toward: "→", back: "←" };
-	const walk = (id: MoveId, inputs: string[], moves: MoveId[], context: StringContext, only?: Moveset) => {
-		const next = MOVES[id].cancels ?? [];
-		out.push(only ? { inputs: inputs.join(" "), moves, context, only } : { inputs: inputs.join(" "), moves, context });
-		for (const c of next) {
+	const letter = (b: AttackButton) => (b === "Punch" ? "P" : "K");
+	const walk = (id: MoveId, inputs: string[], moves: MoveId[], context: StringContext) => {
+		const path: ComboPath = { inputs: inputs.join(" "), moves, context };
+		if (moves.some((m) => MOVES[m].only)) path.only = set;
+		out.push(path);
+		for (const c of followsOf(set, id)) {
 			if (moves.includes(c.to)) continue;
-			const its = MOVES[c.to].only;
-			// (A string never mixes two heroes' own moves.)
-			if (its && only && its !== only) continue;
-			walk(c.to, [...inputs, c.button === "Punch" ? "P" : "K"], [...moves, c.to], context, only ?? its);
+			walk(c.to, [...inputs, letter(c.button)], [...moves, c.to], context);
 		}
 	};
-	const letter = (b: AttackButton) => (b === "Punch" ? "P" : "K");
 	for (const button of ["Punch", "Kick"] as const) {
 		for (const stick of ["neutral", "toward", "back"] as const) {
-			const id = STARTERS.ground[button][stick];
+			const id = starters.ground[button][stick];
 			walk(id, [`${arrow[stick]}${letter(button)}`], [id], "ground");
 		}
-		const air = STARTERS.air[button];
+		const air = starters.air[button];
 		walk(air, [`air ${letter(button)}`], [air], "air");
-		const back = STARTERS.airBack[button];
+		const back = starters.airBack[button];
 		if (back) walk(back, [`air ←${letter(button)}`], [back], "air");
-		const run = STARTERS.run[button];
+		const run = starters.run[button];
 		walk(run, [`run ${letter(button)}`], [run], "run");
 		for (const context of ["glide", "wall", "downed", "floor", "mount"] as const) {
-			const id = STARTERS[context][button];
+			const id = starters[context][button];
 			if (id) walk(id, [`${context} ${letter(button)}`], [id], context);
 		}
 	}
-	return set === undefined ? out : out.filter((p) => p.only === undefined || p.only === set);
+	return out;
 }
+
+const HAS = new Map<Moveset, ReadonlySet<MoveId>>();
+
+/** Every strike a fighter with this set of moves has: whatever any of their strings has in it. */
+export function movesOf(set: Moveset): ReadonlySet<MoveId> {
+	let has = HAS.get(set);
+	if (!has) {
+		has = new Set(pathsOf(set).flatMap((p) => p.moves));
+		HAS.set(set, has);
+	}
+	return has;
+}
+
+/** Can a fighter with this set of moves use this move? */
+export const hasMove = (set: Moveset, id: MoveId): boolean => movesOf(set).has(id);

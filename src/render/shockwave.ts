@@ -13,8 +13,17 @@ const FADE = 0.18;
 const BELOW = 1.2;
 /** How much of it is left to see once it has gone over someone: they, not it, are the thing to see then. */
 const PAST = 0.15;
-/** Breaking out of being hit (see BURST): a low ring of it all round, this fast (m/s), this high (m), this strong. */
-const RING = { speed: 17, height: 0.45, power: 0.25 } as const;
+/** A low ring of it all round: how far out it goes (m), how fast (m/s), how high it stands (m), how strong. */
+interface Ring {
+	reach: number;
+	speed: number;
+	height: number;
+	power: number;
+}
+/** Breaking out of being hit (see BURST). */
+const BROKE_OUT: Ring = { reach: BURST.apart, speed: 17, height: 0.45, power: 0.25 };
+/** The air under a second jump, kicked down and out (see AIR_JUMP): small, and gone as soon as it's seen. */
+const KICKED_OFF: Ring = { reach: 1.5, speed: 9, height: 0.16, power: 0 };
 /** Ripples: each is this share of the front's distance out, and this bright. */
 const RIPPLES: readonly (readonly [number, number])[] = [
 	[1, 1],
@@ -120,7 +129,8 @@ export class Shockwaves {
 			if (e.type === "hit" && e.move === "clap") {
 				for (const w of this.waves) if (w.who === e.attacker) w.past = true;
 			}
-			if (e.type === "burst") this.ring(e.who, e.point, e.air ? null : (feet[e.who]?.pos.y ?? 0));
+			if (e.type === "burst") this.ring(e.who, e.point, e.air ? null : (feet[e.who]?.pos.y ?? 0), BROKE_OUT);
+			if (e.type === "airJump") this.ring(e.who, e.point, e.point.y, KICKED_OFF);
 			if (e.type !== "clap") continue;
 			// One that's free, or else the one furthest gone.
 			let w = this.waves.find((x) => !x.mesh.visible);
@@ -140,17 +150,22 @@ export class Shockwaves {
 		}
 	}
 
-	/** Breaking out: out from round their feet (or, in the air, from round the middle of them), as far as it throws anyone. */
-	private ring(who: 0 | 1, at: Readonly<{ x: number; y: number; z: number }>, ground: number | null): void {
+	/** Out from round their feet, at `ground` (or, in the air with none, from round the middle of them). */
+	private ring(
+		who: 0 | 1,
+		at: Readonly<{ x: number; y: number; z: number }>,
+		ground: number | null,
+		{ reach, speed, height, power }: Readonly<Ring>,
+	): void {
 		const w = this.rings[who] as Shown;
 		w.age = 0;
 		w.who = who;
-		w.reach = BURST.apart;
-		w.speed = RING.speed;
-		w.life = w.reach / w.speed;
-		w.power = RING.power;
-		w.height = RING.height;
-		w.mesh.position.set(at.x, ground ?? at.y - RING.height / 2, at.z);
+		w.reach = reach;
+		w.speed = speed;
+		w.life = reach / speed;
+		w.power = power;
+		w.height = height;
+		w.mesh.position.set(at.x, ground ?? at.y - height / 2, at.z);
 		w.mesh.visible = true;
 		this.place(w);
 	}

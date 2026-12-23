@@ -3,6 +3,7 @@ import { angleDelta } from "../sim/vec";
 import { GamepadSource, makeOf } from "./gamepad";
 import { takeUp } from "./inHand";
 import { boundTo, KEPT_KEYS, KeyboardSource, type PadSample } from "./keyboard";
+import { Latch } from "./latch";
 
 /** What a menu is worked with on a keyboard, besides the keys that write something. */
 const MENU_KEYS: ReadonlySet<string> = new Set(
@@ -30,10 +31,17 @@ export function screenToWorld(x: number, y: number, viewYaw: number): { x: numbe
  */
 const HOLD = { most: Math.PI / 3, same: (15 * Math.PI) / 180, fresh: (40 * Math.PI) / 180 };
 
+/** A stick pushed this far has a direction held on it. */
+const PUSHED = 0.3;
+
 /** Keyboard and gamepad merged into the same input frames the AI produces. */
 export class HumanController {
 	readonly keyboard: KeyboardSource;
 	readonly gamepad = new GamepadSource();
+	/** Block and running kept up for them, if they've asked for that. */
+	readonly latch = new Latch();
+	/** Is something being done to their fighter just now: a blow on them, or on their guard (see `Latch.give`)? */
+	felt = false;
 	/** The buttons of the last sample that were only tapped (down and up again before it was taken). */
 	private taps = 0;
 	/** Is a menu up? What's pressed is the menu's then, not the fight's. */
@@ -114,7 +122,15 @@ export class HumanController {
 		this.pickUp();
 		// (A button the gamepad still holds is held, whatever the keyboard did.)
 		this.taps = this.menu ? 0 : (k.taps ?? 0) & ~(p?.buttons ?? 0);
-		return { x: k.x + (p?.x ?? 0), y: k.y + (p?.y ?? 0), buttons: all & ~this.spent };
+		const x = k.x + (p?.x ?? 0);
+		const y = k.y + (p?.y ?? 0);
+		let buttons = all & ~this.spent;
+		if (!this.menu) {
+			// (With a menu up it's left as it is, like a guard they hold themselves: it's still there after.)
+			buttons = this.latch.give(buttons, fresh, Math.hypot(x, y) > PUSHED, performance.now() / 1000, this.felt);
+			this.taps &= ~this.latch.kept;
+		}
+		return { x, y, buttons };
 	}
 
 	/**

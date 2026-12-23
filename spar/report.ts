@@ -26,6 +26,8 @@ function groups(list: readonly Moment[], top = 12): string[] {
 
 export interface ReportOptions {
 	seeds: number;
+	/** The first of them (1 if not given): so many more, and not the same ones again. */
+	from?: number;
 	levels: [Difficulty, Difficulty];
 	place: "open" | "city";
 	feel: boolean;
@@ -49,7 +51,8 @@ export async function run(o: ReportOptions): Promise<{ results: MatchResult[]; t
 	};
 	const tried = (d: FighterDef): FighterDef => ({ ...d, ...(o.tweak?.[d.name] ?? {}) });
 	const defs = (o.heroes ? [named(o.heroes[0]), named(o.heroes[1])] : roster).map(tried);
-	for (let s = 1; s <= o.seeds; s++) {
+	const from = o.from ?? 1;
+	for (let s = from; s < from + o.seeds; s++) {
 		const swap = o.swap && s % 2 === 0;
 		results.push(
 			await spar({

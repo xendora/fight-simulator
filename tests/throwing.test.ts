@@ -84,7 +84,7 @@ describe("picking up and throwing", () => {
 					expect(me.holding, `${who.name}, a ${kind} ${off.toFixed(1)} m off`).toBe(shown);
 					expect(of(events, "propLift")).toHaveLength(shown >= 0 ? 1 : 0);
 					// (What's planted in the street has to be snapped off first.)
-					const there = canLift(kind, who.power) && !PROP_SPECS[kind].anchored;
+					const there = canLift(kind, who) && !PROP_SPECS[kind].anchored;
 					expect(shown >= 0, `${who.name}, a ${kind} ${off.toFixed(1)} m off`).toBe(off < THROW.reach && there);
 					// (Nor with it already in hand; and from further off only if that's what's asked.)
 					if (shown >= 0) expect(sim.liftable(me)).toBe(-1);

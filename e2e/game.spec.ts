@@ -378,6 +378,7 @@ test("the graphics setting can be changed, and is remembered", async ({ page }) 
 	await expect(page.getByRole("button", { name: "Graphics: high" })).toBeVisible();
 	expect(await page.evaluate(() => window.__fight?.app.view.quality.name)).toBe("high");
 	// And the impact flashes, for anyone who wants none.
+	await page.getByRole("button", { name: "Accessibility" }).click();
 	await page.getByRole("button", { name: "Impact flashes: on" }).click();
 	await expect(page.getByRole("button", { name: "Impact flashes: off" })).toBeFocused();
 	await expect.poll(() => page.evaluate(() => window.__fight?.app.view.flashes)).toBe(false);

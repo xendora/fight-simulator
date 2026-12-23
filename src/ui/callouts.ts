@@ -53,6 +53,8 @@ function finishLabel(finish: Extract<SimEvent, { type: "finish" }>["finish"]): s
 			return "Super hurl";
 		case "headbutt":
 		case "knees":
+		case "vice":
+		case "farewell":
 			return FINISHES[finish].name;
 		case "drive":
 			return "Wall drive";
@@ -142,6 +144,8 @@ export function callsOf(e: SimEvent, sim: Readonly<Sim>, mine: boolean, every = 
 		case "springboard":
 			if (!named(e.who)) return [];
 			return [{ side: e.who, text: "Springboard", color: accent(e.who), rank: 1, small: true }];
+		case "armour":
+			return shout(e.who, named(e.who) ? "Shrugged it off" : "Shrugged you off", accent(e.who), 2, { small: true });
 		case "tear":
 			return named(e.who) ? shout(e.who, "Tear through", accent(e.who), 1, { small: true }) : [];
 		case "propSliced":

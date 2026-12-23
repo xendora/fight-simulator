@@ -170,8 +170,9 @@ describe("the AI, and a guard that wears", () => {
 	it("with little of its own left, it gets out from behind it, where otherwise it sits a string out", async () => {
 		const whole = await pressed(0, 30);
 		const worn = await pressed(0.75, 30);
-		expect(whole.out, JSON.stringify({ whole, worn })).toBeLessThanOrEqual(2);
-		expect(worn.out, JSON.stringify({ whole, worn })).toBeGreaterThan(5);
+		// (Out from behind it, for every blow it has stopped.)
+		expect(whole.out / whole.stopped, JSON.stringify({ whole, worn })).toBeLessThan(0.05);
+		expect(worn.out / worn.stopped, JSON.stringify({ whole, worn })).toBeGreaterThan(0.1);
 	});
 
 	it("goes on at somebody whose guard is nearly gone, from overhead more than otherwise", async () => {

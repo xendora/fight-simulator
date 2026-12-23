@@ -7,6 +7,8 @@
  * finishes combos and how much it presses.
  */
 
+import type { Moveset } from "./fighters";
+
 /** How good it is: eight levels, from the gentlest up (as the player meets them: `src/content/levels.ts`). */
 export type Difficulty = "gentle" | "easy" | "mild" | "fair" | "normal" | "tough" | "hard" | "savage";
 export const DIFFICULTIES: readonly Difficulty[] = [
@@ -42,8 +44,8 @@ export type AiOption =
 	| "weave"
 	| "circle";
 
-/** The ways it finishes a grab (see `FighterAI.finishFor`). */
-export type AiFinish = "throw" | "takedown" | "hurl" | "headbutt" | "knees" | "drive";
+/** The ways it finishes a grab (see `FighterAI.finishFor`); "own" is its hero's (see OWN_FINISH). */
+export type AiFinish = "throw" | "takedown" | "hurl" | "headbutt" | "own" | "drive";
 
 /**
  * A way of fighting: how much more (above 1) or less (below 1) than usual
@@ -291,10 +293,8 @@ export const AI_SHOWN_ALL: AiLevel = {
 export const AI_RANGE = {
 	/** Close enough for a neutral starter or a grab. */
 	close: 1.45,
-	/** Rushing starters (→P, →K) reach this far. */
+	/** About how far a rushing starter (→P, →K) reaches, whoever's it is (its own: `WAY_IN`). */
 	rush: 3.1,
-	/** Where it likes to hover in open play: just outside a rushing starter's reach, so they have to step in first. */
-	hover: [3.2, 3.8] as const,
 	/** A wall or car this close behind the opponent is worth knocking them into (a big kick sends them this far). */
 	wall: 6,
 	/** A building this close behind the opponent: go all out to knock them through it. */
@@ -304,6 +304,16 @@ export const AI_RANGE = {
 	/** Closing in from this far or more, it sprints (and keeps sprinting until it's there, for the run-up). */
 	sprint: 7,
 } as const;
+
+/**
+ * How far each hero's own way in reaches (their →P and →K), and where they like to stand in open play: just outside of
+ * it, so the other has to step in first. Vesper's reach is worth nothing to her unless she keeps them at the end of it.
+ */
+export const WAY_IN: Readonly<Record<Moveset, { rush: number; hover: readonly [number, number] }>> = {
+	kestrel: { rush: 2.8, hover: [2.9, 3.6] },
+	basalt: { rush: 3.1, hover: [3.1, 3.7] },
+	vesper: { rush: 3.9, hover: [3.8, 4.4] },
+};
 
 /**
  * An exchange: for a while after a blow lands, is blocked, parried or met, the AI stays in it. It presses on
@@ -328,9 +338,14 @@ export const EXCHANGE = {
 export const COVER = {
 	/** They're on top of it within this (metres, as it sees them). */
 	within: 2.6,
-	/** What it reckons is coming: the quick strikes there are, and it goes by how long each takes to land. */
-	from: ["jab", "rushElbow", "frontKick"] as const,
 } as const;
+
+/**
+ * Whoever comes on through a light blow with a heavy one (see ARMOUR) needn't always wait their turn: so often (more or
+ * less by how aggressive it is), just out of being hit with them on top of it, or behind its guard with only light blows
+ * to come of the string on it, it throws a heavy one there and then, into whatever's on its way.
+ */
+export const THROUGH = { freed: 0.6, guarding: 0.5 } as const;
 
 /**
  * A guard wears (see GUARD). It knows how much of its own has gone: from `from` of it on, a blow it would have held it
@@ -390,6 +405,41 @@ export const BIG_MOVES = {
 export const MEET_IN_AIR = { keen: 1.1, low: 1.15, near: 1.5 } as const;
 
 /**
+ * A second jump, for whoever has one (see AIR_JUMP): after someone still this far above them, or this far off, with the
+ * first nearly spent (rising no faster than `rising`, m/s). As often as it finishes a combo, it's up again after someone
+ * its own air strike has just knocked on up (within so many ticks of it landing, and no further off than `near`); as
+ * often as it defends itself, up over a strike it sees coming at it from no further off than `over`; so often for a
+ * stomp, to come down on them from higher; and so often as it hops in, to go right over their head and at them from the
+ * far side, which is what they aren't facing. From right up against them it always does, and now and then (`close`: how
+ * much it fancies that) it does so from there: `out` times as much with its back to a wall.
+ */
+export const HOP_AGAIN = {
+	above: 1.2,
+	across: 2.6,
+	rising: 1.5,
+	after: 50,
+	near: 3.2,
+	over: 3,
+	stomp: 0.5,
+	past: 0.5,
+	close: 0.1,
+	out: 3,
+	/** (Slowing from this far short of being over them, metres; and falling this fast, m/s, at them wherever it is.) */
+	slow: 0.8,
+	down: 8,
+} as const;
+
+/**
+ * What each hero fancies more or less than the rest do, by what they're good at: Kestrel the air, Basalt being right up
+ * against someone, Vesper the length of her reach. (A style like a named opponent's own, which goes on top of it.)
+ */
+export const HERO_STYLE: Record<Moveset, AiStyle> = {
+	kestrel: { jumpIn: 3, aerial: 2.2, stomp: 1.3, charge: 0.7, approach: 0.8 },
+	basalt: { charge: 1.8, grab: 1.2, guard: 0.8, hover: 0.7, back: 0.6, jumpIn: 0.6, aerial: 0.6 },
+	vesper: { hover: 1.3, back: 1.5, rush: 1.2, jumpIn: 0.7, grab: 0.8 },
+};
+
+/**
  * Starting a fight by going for something to throw: now and then, not nearly every other time. It makes up its mind
  * whether to once a fight, for its first few seconds: so often with something right by it (`by`, within `near` metres),
  * and so often if it would have to walk to it. If not, it's that much keener to stand off and take their measure (or
@@ -437,8 +487,8 @@ export const LET_FLY = { within: 0.55, caught: 0.85, busy: 4, rushed: 2.5 } as c
 /** Dashing in at them from out of reach (see DASH), when there's a clear way to. */
 export const DASH_IN = {
 	/** How much it fancies that, at the least and for how aggressive it is. */
-	keen: 0.15,
-	aggressive: 0.6,
+	keen: 0.25,
+	aggressive: 0.85,
 	/** So many times that in the middle of an exchange (see EXCHANGE): driven apart, it's straight back in. */
 	exchange: 2,
 	/** How much less it fancies walking in while it could dash. */

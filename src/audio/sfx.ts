@@ -2,6 +2,7 @@ import type { Flourished } from "../anim/flourish";
 import type { Step } from "../anim/gait";
 import { CLIP } from "../content/clip";
 import type { FighterDef } from "../content/fighters";
+import { isOwnFinish } from "../content/grabs";
 import { HEAT } from "../content/heat";
 import { MOVES, type MoveId } from "../content/moves";
 import { CHARGE } from "../content/power";
@@ -693,6 +694,13 @@ export class Sfx {
 						// A knee into the body: a short smack, mostly thud.
 						synth.hit(locate(e.point), e.strength, { ...how, counter: false, part: "knee" });
 						synth.thud(locate(e.point), 0.35 + e.strength);
+					} else if (e.move === "vice") {
+						// Squeezed, not struck.
+						synth.crush(locate(e.point), 0.3 + e.strength);
+					} else if (e.move === "farewell") {
+						// A sole planted on them, and the leg straightened: a boot's smack, and the shove under it.
+						synth.hit(locate(e.point), 0.2 + e.strength, { ...how, counter: false, part: "foot" });
+						synth.whoosh(locate(e.point), 0.5);
 					} else if (e.move === "drive") {
 						// The run's end: let go into whatever was there (that has its own sound too), or bowled over.
 						synth.hit(locate(e.point), Math.max(0.7, e.strength), { ...how, counter: false, part: "shoulder" });
@@ -805,7 +813,7 @@ export class Sfx {
 					break;
 				case "finish":
 					// (In the clinch the blow is short and close: a small draw of breath, not a swing.)
-					synth.whoosh(feet(e.who), e.finish === "headbutt" || e.finish === "knees" ? 0.3 : 0.8);
+					synth.whoosh(feet(e.who), e.finish === "headbutt" || isOwnFinish(e.finish) ? 0.3 : 0.8);
 					break;
 				case "chargeStart":
 					synth.charge(feet(e.who));
@@ -858,6 +866,12 @@ export class Sfx {
 					// A foot pushing off a body, and the hop up.
 					synth.thud(locate(e.point), 0.25);
 					synth.whoosh(locate(e.point), 0.3);
+					break;
+				case "airJump":
+					synth.hop(locate(e.point));
+					break;
+				case "armour":
+					synth.shrug(locate(e.point));
 					break;
 				case "superHurl":
 					synth.whoosh(locate(e.point), 1);

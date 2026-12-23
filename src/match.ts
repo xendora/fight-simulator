@@ -56,7 +56,7 @@ export const CINEMATIC = {
 	minSeconds: 30,
 	damage: 0.2,
 	// (Long enough for each of them to get through all there is to show: every string, every move.)
-	roundSeconds: 180,
+	roundSeconds: 240,
 	/** How well they both fight. */
 	level: "hard",
 } as const;

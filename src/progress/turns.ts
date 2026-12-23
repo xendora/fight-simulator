@@ -54,6 +54,8 @@ const THROWING: ReadonlySet<ActionKind> = new Set<ActionKind>([
 	"takedown",
 	"headbutt",
 	"knees",
+	"vice",
+	"farewell",
 	"drive",
 	"plummet",
 	"legSmash",

@@ -92,9 +92,27 @@ body {
 	display: none;
 }
 
+/*
+ * How big everything written is, and what's left of the window at that size: the length of a hundredth of it, each way
+ * (see src/ui/size.ts, which sets them, and the classes that say how short, thin or wide that is).
+ */
+:root {
+	--size: 1;
+	--vw: 1vw;
+	--vh: 1vh;
+}
+
+#hud,
+.menu,
+.help,
+.quiet,
+.touch-pause {
+	zoom: var(--size);
+}
+
 #hud {
 	/* What sizes go by where they grow with the window: a pixel at 1280 × 720, and never so little it can't be read. */
-	--u: clamp(0.72px, min(100vh / 720, 100vw / 1280), 3px);
+	--u: clamp(0.72px, var(--size) * min(var(--vh) / 7.2, var(--vw) / 12.8), 3px);
 	/* How far up from the foot of the picture what's along it starts. */
 	--foot: calc(44 * var(--u));
 
@@ -117,11 +135,13 @@ body:has(#help:not([hidden])) #hud {
 	transform: translateX(-50%);
 	display: flex;
 	gap: 40px;
-	width: min(900px, 80vw);
+	width: min(900px, 80 * var(--vw));
 }
 
 .hud-side {
 	flex: 1;
+	/* (As wide as each other, whatever's said on one of them.) */
+	min-width: 0;
 	display: flex;
 	flex-direction: column;
 	gap: 4px;
@@ -564,7 +584,8 @@ body:has(#help:not([hidden])) #hud {
 
 .hud-combo {
 	position: absolute;
-	top: 32%;
+	/* (Under the icons, however short the window is.) */
+	top: max(32%, 206px);
 	font-size: 44px;
 	line-height: 1;
 	text-shadow:
@@ -590,7 +611,8 @@ body:has(#help:not([hidden])) #hud {
 
 .hud-callout {
 	position: absolute;
-	top: 20%;
+	/* (And this under the score.) */
+	top: max(20%, 128px);
 	width: 100%;
 	text-align: center;
 	font-size: 46px;
@@ -735,7 +757,7 @@ body:has(#help:not([hidden])) #hud {
 }
 
 .menu-progress {
-	width: min(420px, 80vw);
+	width: min(420px, 80 * var(--vw));
 	height: 8px;
 	margin: 18px auto 6px;
 	background: rgb(255 255 255 / 15%);
@@ -745,6 +767,17 @@ body:has(#help:not([hidden])) #hud {
 	display: block;
 	height: 100%;
 	background: #fff;
+}
+
+/* (For a screen reader alone: see `Menu.tell`.) */
+.unseen {
+	position: absolute;
+	width: 1px;
+	height: 1px;
+	margin: 0;
+	overflow: hidden;
+	clip-path: inset(50%);
+	white-space: nowrap;
 }
 
 /* Menus. */
@@ -773,12 +806,12 @@ body:has(#help:not([hidden])) #hud {
 /* (In the middle by its margins: taller than the window, it then starts at the top, where centring cut both ends off.) */
 .menu-title {
 	margin: auto 0;
-	padding: 8px 0 8px 8vw;
+	padding: 8px 0 8px calc(8 * var(--vw));
 }
 
 .menu h1 {
 	margin: 0 0 28px;
-	font-size: clamp(56px, 9vw, 120px);
+	font-size: clamp(56px, 9 * var(--vw), 120px);
 	line-height: 0.9;
 	letter-spacing: 2px;
 	color: #ffd34d;
@@ -849,7 +882,7 @@ body:has(#help:not([hidden])) #hud {
 	display: flex;
 	flex-direction: column;
 	box-sizing: border-box;
-	width: min(820px, 96vw);
+	width: min(820px, 96 * var(--vw));
 	max-height: 96%;
 	padding: 22px var(--pad);
 	background: rgb(10 12 18 / 88%);
@@ -858,7 +891,7 @@ body:has(#help:not([hidden])) #hud {
 }
 
 .menu-panel.narrow {
-	width: min(520px, 96vw);
+	width: min(520px, 96 * var(--vw));
 }
 
 .menu-panel nav {
@@ -1071,7 +1104,17 @@ body.look-plain .menu-hint.warn {
 	color: #ffd34d;
 }
 
-/* Options' levels (the camera's shake, the sound, the music), a tenth at a time. */
+/* What each of the settings on a screen is, one after another. */
+.menu ul.told {
+	padding: 0;
+	list-style: none;
+}
+
+.menu ul.told li + li {
+	margin-top: 8px;
+}
+
+/* Options' levels (the sound, the music; the size of words and the camera's shake), a step at a time. */
 .menu .volume {
 	display: grid;
 	grid-template-columns: 7em auto 1fr auto 3.2em;
@@ -1376,7 +1419,7 @@ body.look-plain .hud-bars {
 	isolation: isolate;
 	top: calc(18 * var(--u));
 	gap: calc(20 * var(--u));
-	width: min(calc(1120 * var(--u)), 87.5vw);
+	width: min(1120 * var(--u), 87.5 * var(--vw));
 }
 
 body.look-plain .hud-name {
@@ -1456,6 +1499,13 @@ body.look-plain .hud-guard {
 	letter-spacing: 0.16em;
 	color: var(--ink);
 	text-shadow: inherit;
+}
+
+/* (Not room for the names of both in a narrow window: the super meter's always there, to be known by.) */
+:where(.thin-900) {
+	body.look-plain .hud-side:has(.hud-guard.shown) .hud-super-label {
+		visibility: hidden;
+	}
 }
 
 body.look-plain .hud-guard-bar {
@@ -1639,13 +1689,25 @@ body.look-plain .hud-power.pop {
 	bottom: max(15%, calc(var(--foot) + 46 * var(--u)));
 }
 
+/* (In a short window there's only room for one of them, under what's called out: it's where the keys are, while it's up.) */
+:where(.short-500) {
+	#hud .hud-prompt,
+	#hud:has(.hud-keys:not([hidden])) .hud-prompt {
+		bottom: var(--foot);
+	}
+
+	#hud:has(.hud-prompt:not([hidden])) .hud-keys {
+		visibility: hidden;
+	}
+}
+
 /* Whose turn it is, in training: under the middle of the bars, over all that goes on (see Hud.turnSaid). */
 .hud-turn {
 	position: absolute;
 	top: 74px;
 	left: 50%;
 	width: max-content;
-	max-width: 60vw;
+	max-width: calc(60 * var(--vw));
 	text-align: center;
 	translate: -50% 0;
 	color: #fff;
@@ -1678,13 +1740,8 @@ body.look-plain .hud-power.pop {
 	color: #ff9d8f;
 }
 
-/* (The comic look's shouts keep out from under it.) */
-#hud:has(.hud-turn:not([hidden])) .hud-callout {
-	top: max(20%, 128px);
-}
-
 /* (No room between the two sides' icons for what it was: only whose turn it is.) */
-@media (max-width: 720px) {
+:where(.thin-720) {
 	.hud-turn small {
 		display: none;
 	}
@@ -1738,7 +1795,7 @@ body.look-plain .hud-prompt {
 /* (On a plate of its own: it's over the street.) */
 body.look-plain .hud-prompt {
 	width: max-content;
-	max-width: 92vw;
+	max-width: calc(92 * var(--vw));
 	left: 50%;
 	margin-left: 0;
 	padding: calc(8 * var(--u)) calc(60 * var(--u));
@@ -2050,7 +2107,7 @@ body.look-plain .menu h1 {
 	margin-bottom: 36px;
 	font-family: var(--head);
 	font-weight: 400;
-	font-size: clamp(48px, 7vw, 92px);
+	font-size: clamp(48px, 7 * var(--vw), 92px);
 	line-height: 1;
 	letter-spacing: 0.22em;
 	color: var(--ink);
@@ -2372,7 +2429,7 @@ body.look-plain .impact {
 }
 
 .hud-card {
-	right: 6vw;
+	right: calc(6 * var(--vw));
 	top: 40%;
 	min-width: 220px;
 }
@@ -2424,14 +2481,14 @@ body.look-plain .impact {
 	color: #ffd34d;
 }
 
-@media (max-height: 560px) {
+:where(.short-560) {
 	.hud-card :is(h4, .goals) {
 		display: none;
 	}
 }
 
 /* (In the comic look it stands over what's said of how the round ended, so it runs out of room sooner.) */
-@media (max-height: 680px) {
+:where(.short-680) {
 	body:not(.look-plain) .hud-card :is(h4, .goals) {
 		display: none;
 	}
@@ -2454,16 +2511,16 @@ body.look-plain .hud-card .coach {
 }
 
 .hud-trial {
-	left: 3vw;
+	left: calc(3 * var(--vw));
 	top: 190px;
-	width: min(330px, 40vw);
+	width: min(330px, 40 * var(--vw));
 }
 
 /* The guided first fight's panel (see ProgressHud.lessonPanel): over on the left, as a trial's is. */
 .hud-lesson {
-	left: 3vw;
+	left: calc(3 * var(--vw));
 	top: 150px;
-	width: min(380px, 42vw);
+	width: min(380px, 42 * var(--vw));
 }
 
 .hud-lesson .lesson-title {
@@ -2872,9 +2929,9 @@ body .menu .paper tfoot :is(td, th) {
 	border-top: 1px solid #a39a85;
 }
 
-@media (min-width: 800px) {
+:where(.wide-800) {
 	body .menu-panel.narrow.paged {
-		width: min(880px, 96vw);
+		width: min(880px, 96 * var(--vw));
 	}
 
 	body .menu-panel.paged nav {
@@ -2921,9 +2978,9 @@ body .menu .paper tfoot :is(td, th) {
 	font-size: 19px;
 }
 
-@media (min-width: 1160px) {
+:where(.wide-1160) {
 	body .menu-panel.wide {
-		width: min(1110px, 96vw);
+		width: min(1110px, 96 * var(--vw));
 	}
 
 	.menu .menu-panel.wide h2 {
@@ -3012,14 +3069,14 @@ body.look-plain .hud-card,
 body.look-plain .hud-trial,
 body.look-plain .hud-lesson {
 	left: auto;
-	right: max(6.25vw, calc(50vw - 560 * var(--u)));
+	right: max(6.25 * var(--vw), 50 * var(--vw) - 560 * var(--u));
 	top: calc(238 * var(--u));
 	bottom: auto;
 }
 
 body.look-plain .hud-trial,
 body.look-plain .hud-lesson {
-	width: min(calc(400 * var(--u)), 42vw);
+	width: min(400 * var(--u), 42 * var(--vw));
 }
 
 body.look-plain
@@ -3032,7 +3089,7 @@ body.look-plain
 /* (Clear of the middle of the picture, where how the round ended is said.) */
 body.look-plain .hud-card {
 	min-width: calc(250 * var(--u));
-	max-width: calc(50vw - max(6.25vw, calc(50vw - 560 * var(--u))) - 170 * var(--u));
+	max-width: calc(50 * var(--vw) - max(6.25 * var(--vw), 50 * var(--vw) - 560 * var(--u)) - 170 * var(--u));
 	box-sizing: border-box;
 }
 
@@ -3163,42 +3220,118 @@ body.look-plain .menu .share {
 }
 
 body.look-comic .menu[data-screen="title"] h1 {
-	margin-bottom: clamp(10px, 3vh, 28px);
-	font-size: clamp(48px, min(9vw, 13vh), 120px);
+	margin-bottom: clamp(10px, 3 * var(--vh), 28px);
+	font-size: clamp(48px, min(9 * var(--vw), 13 * var(--vh)), 120px);
 }
 
 body.look-comic .menu[data-screen="title"] nav {
-	gap: clamp(4px, 1vh, 10px);
+	gap: clamp(4px, var(--vh), 10px);
 }
 
 body.look-comic .menu[data-screen="title"] nav button {
-	font-size: clamp(16px, 2.7vh, 24px);
-	padding: clamp(3px, 0.7vh, 8px) 22px;
+	font-size: clamp(16px, 2.7 * var(--vh), 24px);
+	padding: clamp(3px, 0.7 * var(--vh), 8px) 22px;
 }
 
 body.look-plain .menu[data-screen="title"] h1 {
-	margin-bottom: clamp(8px, 3.4vh, 36px);
-	font-size: clamp(40px, min(7vw, 10vh), 92px);
+	margin-bottom: clamp(8px, 3.4 * var(--vh), 36px);
+	font-size: clamp(40px, min(7 * var(--vw), 10 * var(--vh)), 92px);
 }
 
 body.look-plain .menu[data-screen="title"] nav button {
-	font-size: clamp(15px, 2.4vh, 19px);
-	padding-block: clamp(3px, 0.75vh, 7px);
+	font-size: clamp(15px, 2.4 * var(--vh), 19px);
+	padding-block: clamp(3px, 0.75 * var(--vh), 7px);
 }
 
 body.look-plain .menu[data-screen="title"] .menu-hint {
-	margin-top: clamp(8px, 3vh, 28px);
+	margin-top: clamp(8px, 3 * var(--vh), 28px);
+}
+
+/*
+ * With the words a good deal bigger (Accessibility), or in as small a window as there is, a fight's own panels have
+ * less of the picture to fit in: a trial's moves go in two columns, the longest of the lessons are set closer, how a
+ * round ended is said in closer letters, clear of its card, and in training what's called out is only the word itself,
+ * clear of the keys along the foot.
+ */
+:where(.large, .short-500) {
+	.hud-trial ol {
+		columns: 2;
+		column-gap: calc(12 * var(--u));
+	}
+
+	.hud-lesson {
+		padding-block: calc(9 * var(--u));
+	}
+
+	body.look-plain .hud-lesson .lesson-title {
+		margin-bottom: 2px;
+		font-size: calc(23 * var(--u));
+	}
+
+	body.look-plain .hud-lesson .lesson-say {
+		margin-bottom: 4px;
+		font-size: max(13px, calc(15 * var(--u)));
+		line-height: 1.35;
+	}
+
+	body.look-plain .hud-lesson .lesson-count {
+		margin-bottom: 0;
+		font-size: calc(19 * var(--u));
+	}
+
+	body.look-plain .hud-banner.low.calm,
+	body.look-plain #hud .hud-banner.low small {
+		letter-spacing: 0.18em;
+		text-indent: 0.18em;
+	}
+
+	.hud-card td {
+		padding-right: calc(8 * var(--u));
+		white-space: nowrap;
+	}
+
+	body:has(#help:not([hidden])) #hud:has(.hud-keys:not([hidden])) .hud-call + .hud-call small {
+		display: none;
+	}
+}
+
+/* (In the smallest of windows they do without their last line, which says where Pause is.) */
+:where(.short-400) {
+	.hud-lesson .hint,
+	.hud-trial .hint {
+		display: none;
+	}
+
+	.hud-lesson .lesson-title {
+		margin-bottom: 2px;
+		font-size: 20px;
+	}
+
+	.hud-lesson .lesson-say {
+		margin-bottom: 4px;
+		font-size: 14px;
+		line-height: 1.35;
+	}
+
+	.hud-lesson .lesson-count {
+		margin-bottom: 0;
+		font-size: 18px;
+	}
+
+	body:not(.look-plain) .hud-lesson {
+		width: calc(47 * var(--vw));
+	}
 }
 
 /* (The round's card, over what's said low in the picture of how it ended.) */
-@media (max-height: 680px) {
+:where(.short-680) {
 	.hud-card {
 		top: auto;
 		bottom: calc(14% + 90px);
 	}
 }
 
-@media (max-height: 500px) {
+:where(.short-500) {
 	/* (Beside a lesson's panel, or a trial's, which comes down as far as where it is.) */
 	body.look-plain #hud:has(.hud-lesson:not([hidden]), .hud-trial:not([hidden])) .hud-prompt {
 		left: 28%;
@@ -3270,7 +3403,7 @@ body .menu[data-screen="title"] .menu-hint.needs {
 	}
 }
 
-@media (max-height: 590px) {
+:where(.short-590) {
 	body .menu[data-screen="title"] nav {
 		display: grid;
 		grid-auto-flow: column;
@@ -3295,7 +3428,7 @@ body .menu[data-screen="title"] .menu-hint.needs {
 	}
 
 	body .menu-panel.narrow {
-		width: min(680px, 96vw);
+		width: min(680px, 96 * var(--vw));
 	}
 
 	body .menu-panel nav {

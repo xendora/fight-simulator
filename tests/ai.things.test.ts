@@ -174,9 +174,11 @@ describe("the AI and what's lying about", () => {
 	});
 
 	it("sees a swing coming, and does something about it: the better it plays, the oftener", async () => {
+		// (Enough of them to tell: on easy a bench gets it a little over half the time, on hard a third.)
+		const SWUNG = 100;
 		const caught = async (level: Difficulty, kind: PropKind) => {
 			let hits = 0;
-			for (let seed = 1; seed <= 24; seed++) {
+			for (let seed = 1; seed <= SWUNG; seed++) {
 				const sim = await facing(
 					seed,
 					4.5,
@@ -206,7 +208,7 @@ describe("the AI and what's lying about", () => {
 			const easy = await caught("easy", kind);
 			const hard = await caught("hard", kind);
 			expect(hard, kind).toBeLessThan(easy);
-			expect(hard, kind).toBeLessThan(16);
+			expect(hard, kind).toBeLessThan(0.5 * SWUNG);
 		}
 	});
 });

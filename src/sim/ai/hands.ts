@@ -1,12 +1,12 @@
-import { AI_RANGE, LET_FLY } from "../../content/ai";
+import { AI_RANGE, HOP_AGAIN, LET_FLY } from "../../content/ai";
 import { units } from "../../content/damage";
 import { bodyScale, type Moveset } from "../../content/fighters";
 import { DASH, DUCK, FLOW, MOBILITY, SPRINGBOARD, SPRINT } from "../../content/flow";
-import { DRIVE, GRAB, LEG_SMASH, PLUMMET } from "../../content/grabs";
-import { type ComboPath, comboPaths, hasMove, MOVES, type MoveDef, type MoveId, STARTERS } from "../../content/moves";
+import { DRIVE, GRAB, isOwnFinish, LEG_SMASH, PLUMMET } from "../../content/grabs";
+import { type ComboPath, comboPaths, followsOf, MOVES, type MoveDef, type MoveId, STARTERS } from "../../content/moves";
 import { canLift, PROP_SPECS, PUNT, THROW } from "../../content/props";
 import { swingOf, swingReach } from "../../content/swings";
-import { canDash, lyingOpen, MAX_AIR_MOVES } from "../combat";
+import { canDash, canJumpAgain, lyingOpen, MAX_AIR_MOVES } from "../combat";
 import type { Crowd } from "../crowd";
 import { type FighterState, runUp } from "../fighter";
 import type { Fires } from "../fires";
@@ -86,6 +86,10 @@ interface Sky {
 	climb: number;
 	climbed: number;
 	leapt: boolean;
+	/** For whoever has a second jump: that one goes over their head, and what it's for waits till they're past it. */
+	over: boolean;
+	/** The way it went over them, once it has. */
+	past: { x: number; z: number } | null;
 }
 
 /** The strings a fighter with a set of moves can play, by where they're started (see `stringsFor`). */
@@ -104,16 +108,13 @@ export interface StringPools {
 	whole: readonly ComboPath[];
 }
 
-const POOLS = new Map<Moveset | undefined, StringPools>();
+const POOLS = new Map<Moveset, StringPools>();
 
-/**
- * Every string a fighter with this set of moves can play (none: only the
- * moves everyone has), split by where it's started. Worked out once a set.
- */
-export function stringsFor(set: Moveset | undefined): StringPools {
+/** Every string a fighter with this set of moves can play, split by where it's started. Worked out once a set. */
+export function stringsFor(set: Moveset): StringPools {
 	let pools = POOLS.get(set);
 	if (!pools) {
-		const all = comboPaths(set).filter((p) => p.moves.every((id) => hasMove(set, id)));
+		const all = comboPaths(set);
 		pools = {
 			ground: all.filter((p) => p.context === "ground"),
 			air: all.filter((p) => p.context === "air"),
@@ -145,14 +146,13 @@ function lying(them: Readonly<FighterState>): boolean {
 }
 
 /** Find a string by its inputs among those this set of moves can play. */
-export function stringNamed(set: Moveset | undefined, inputs: string): ComboPath | undefined {
-	return comboPaths(set).find((p) => p.inputs === inputs && p.moves.every((id) => hasMove(set, id)));
+export function stringNamed(set: Moveset, inputs: string): ComboPath | undefined {
+	return comboPaths(set).find((p) => p.inputs === inputs);
 }
 
 /** Is this the whole of a string, for a fighter with this set of moves (nothing they have follows its last move)? */
-export function isWhole(p: ComboPath, set: Moveset | undefined): boolean {
-	const last = MOVES[p.moves[p.moves.length - 1] as MoveId];
-	return !(last.cancels ?? []).some((c) => hasMove(set, c.to));
+export function isWhole(p: ComboPath, set: Moveset): boolean {
+	return followsOf(set, p.moves[p.moves.length - 1] as MoveId).length === 0;
 }
 
 /**
@@ -296,6 +296,20 @@ function airReach(self: Readonly<FighterState>, other: Readonly<FighterState>): 
 	return across < 2.2 && Math.abs(up) < 1.5;
 }
 
+/** Coming down fast from over their head: pressed now, does this strike land with it still up there, level with them? */
+function inTime(self: Readonly<FighterState>, other: Readonly<FighterState>, move: MoveDef): boolean {
+	const { across, up } = apart(self, other);
+	const t = (move.startup + 1) / 60;
+	return across < 2.2 && -up + (self.vel.y - other.vel.y) * t - (self.def.gravity * t * t) / 2 < 0.8;
+}
+
+/** Off the ground with the first jump nearly spent, and they're still well above, or well off: up again (whoever can). */
+function hopsAgain(self: Readonly<FighterState>, other: Readonly<FighterState>): boolean {
+	if (!canJumpAgain(self) || self.vel.y > HOP_AGAIN.rising) return false;
+	const { across, up } = apart(self, other);
+	return up > HOP_AGAIN.above || across > HOP_AGAIN.across;
+}
+
 /** The presses of a string. (Its name's first word, when it's where the string is started, isn't a button.) */
 function presses(path: ComboPath, keep: number, confirm: boolean): Press[] {
 	const run = path.context === "run";
@@ -381,6 +395,7 @@ export class Hands {
 		held: number;
 		short: number;
 		high: boolean;
+		again: boolean;
 	} | null = null;
 	/**
 	 * A running strike is started (Dodge pressed for the sprint) only from
@@ -505,7 +520,9 @@ export class Hands {
 	 * (`still`: straight up), or with `wall`, runs that way to a wall, hops
 	 * onto it and runs up it `climb` ticks; then waits until they're where
 	 * that can reach them, and presses it. (With `crouch` 0 it's already on
-	 * its way up, or up.) Given up on landing, or if knocked out of it.
+	 * its way up, or up.) With `over`, whoever has a second jump goes over
+	 * their head with it first, to the far side of them. Given up on landing,
+	 * or if knocked out of it.
 	 */
 	takeOff(o: {
 		path?: ComboPath;
@@ -517,6 +534,7 @@ export class Hands {
 		keep?: number;
 		confirm?: boolean;
 		spring?: SpringThen | null;
+		over?: boolean;
 	}): void {
 		this.cancel();
 		const c = o.path?.context;
@@ -534,6 +552,8 @@ export class Hands {
 			climb: o.climb ?? 10,
 			climbed: 0,
 			leapt: false,
+			over: o.over ?? false,
+			past: null,
 		};
 	}
 
@@ -593,10 +613,11 @@ export class Hands {
 	 * Crouch-charge a jump for `crouch` ticks, leap at them, and hold the stomp
 	 * `hold` ticks. With `short`, come down that far short of them (someone lying
 	 * down is caught by the shockwave without being stood on). With `high`, it's a strong one that's wanted (see
-	 * STOMP.pop): the jump from out of their reach, and to the top of it before the stomp, over them or not.
+	 * STOMP.pop): the jump from out of their reach, and to the top of it before the stomp, over them or not. With
+	 * `again`, whoever has a second jump goes up on that first.
 	 */
-	stomp(crouch: number, hold: number, short = 0, high = false): void {
-		this.stompPlan = { t: 0, crouch, hold, held: -1, short, high };
+	stomp(crouch: number, hold: number, short = 0, high = false, again = false): void {
+		this.stompPlan = { t: 0, crouch, hold, held: -1, short, high, again };
 	}
 
 	/**
@@ -649,7 +670,7 @@ export class Hands {
 		let best = -1;
 		let bestD = within;
 		for (let i = 0; i < props.count; i++) {
-			if (i === this.outOfReach || !props.loose(i) || !canLift(props.kind(i), self.def.power)) continue;
+			if (i === this.outOfReach || !props.loose(i) || !canLift(props.kind(i), self.def)) continue;
 			// Something that blows up is worth going further for.
 			// (And a bystander, who'll run, less far.)
 			const kind = props.kind(i);
@@ -941,6 +962,11 @@ export class Hands {
 			return stay ? makeInput(0, 0, Button.Jump) : makeInput(dx / d, dz / d, Button.Jump);
 		}
 		if (plan.held < 0) {
+			// (From higher still, for whoever can: once the first jump's nearly spent.)
+			if (plan.again && canJumpAgain(self) && self.vel.y < HOP_AGAIN.rising) {
+				plan.again = false;
+				return makeInput(dx / d, dz / d, Button.Jump);
+			}
 			// In the air: start the stomp near the top of the jump, or once over them (a strong one waits for the top).
 			const over = d < 1.1 - Math.min(1, plan.short);
 			if (!self.grounded && (self.vel.y < 1.5 || (over && !plan.high))) plan.held = 0;
@@ -980,6 +1006,22 @@ export class Hands {
 			const creep = s.still ? 0 : s.then === "glide" ? glideWay(across) : 1;
 			return makeInput(x * creep, z * creep, s.t <= s.crouch ? Button.Jump : 0);
 		}
+		// (Whoever has a second jump in them, off the ground and short of them: up again. Or over their head with it.)
+		if (s.over && self.def.airJump) {
+			if (self.vel.y >= HOP_AGAIN.rising) return makeInput(x, z, 0);
+			s.over = false;
+			if (canJumpAgain(self)) {
+				s.past = { x, z };
+				return makeInput(x, z, Button.Jump);
+			}
+		}
+		if ((s.then === "air" || s.then === "grab") && hopsAgain(self, other)) return makeInput(x, z, Button.Jump);
+		// (On over, slowing as it gets there, so as to come down a step beyond them; or coming down fast, wherever it is.)
+		if (s.past) {
+			const short = dx * s.past.x + dz * s.past.z;
+			const on = short > HOP_AGAIN.slow ? 1 : -1;
+			if (short > 0 && self.vel.y > -HOP_AGAIN.down) return makeInput(s.past.x * on, s.past.z * on, 0);
+		}
 		switch (s.then) {
 			case "wall": {
 				const on = self.wallRun;
@@ -1012,9 +1054,12 @@ export class Hands {
 					return makeInput(0, 0, Button.Grab);
 				}
 				return makeInput(x, z, 0);
-			case "air":
-				if (airReach(self, other) && self.vel.y < 2) return this.pressFromSky(self, other);
+			case "air": {
+				const first = s.past && s.path ? MOVES[s.path.moves[0] as MoveId] : null;
+				if (first ? inTime(self, other, first) : airReach(self, other) && self.vel.y < 2)
+					return this.pressFromSky(self, other);
 				return makeInput(x, z, 0);
+			}
 		}
 	}
 
@@ -1127,7 +1172,7 @@ export class Hands {
 		if (!ready) {
 			// The string was broken (parried, knocked down, grab missed…): give up on it. (Its own blows in the
 			// clinch are over soon enough: what's next comes after.)
-			const own = a.kind === "headbutt" || a.kind === "knees";
+			const own = a.kind === "headbutt" || isOwnFinish(a.kind);
 			if (a.kind !== "attack" && a.kind !== "grab" && a.kind !== "hold" && !own) this.queue = [];
 			if (next.finish && a.kind === "free") this.queue = [];
 			return NEUTRAL;

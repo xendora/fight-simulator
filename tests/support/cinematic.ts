@@ -1,9 +1,11 @@
 import { afterEach, expect, it } from "vitest";
 import { cityArena } from "../../src/content/city";
 import { type FighterDef, heroes, type Moveset } from "../../src/content/fighters";
-import { comboPaths, hasMove, MOVES, type MoveId } from "../../src/content/moves";
+import { isOwnFinish } from "../../src/content/grabs";
+import { comboPaths, followsOf, hasMove, MOVES, type MoveId } from "../../src/content/moves";
 import { CINEMATIC } from "../../src/match";
 import { FighterAI } from "../../src/sim/ai/fighterAI";
+import type { FighterState } from "../../src/sim/fighter";
 import { Sim } from "../../src/sim/sim";
 import { WHOLE_ROUNDS } from "./limits";
 
@@ -18,12 +20,8 @@ afterEach(() => {
  * The whole strings a fighter with this set of moves can play: each of its moves theirs, and nothing of
  * theirs to follow the last (another hero's own move after it doesn't count: they haven't got it).
  */
-const wholeFor = (set: Moveset | undefined) =>
-	comboPaths(set).filter(
-		(p) =>
-			p.moves.every((m) => hasMove(set, m)) &&
-			!(MOVES[p.moves[p.moves.length - 1] as MoveId].cancels ?? []).some((c) => hasMove(set, c.to)),
-	);
+const wholeFor = (set: Moveset) =>
+	comboPaths(set).filter((p) => followsOf(set, p.moves[p.moves.length - 1] as MoveId).length === 0);
 const rules = {
 	damageScale: CINEMATIC.damage,
 	noKoBefore: CINEMATIC.minSeconds * 60,
@@ -46,7 +44,7 @@ interface Shown {
 	did: [Set<string>, Set<string>];
 	ais: readonly [FighterAI, FighterAI];
 	/** Whose moves each fighter has. */
-	sets: [Moveset | undefined, Moveset | undefined];
+	sets: [Moveset, Moveset];
 }
 
 /** A round as the game runs it in cinematic mode: both AIs showing off, each carrying on from the round before. */
@@ -92,15 +90,16 @@ export async function round(seed: number, before?: Shown, deciding = false, who:
 			else if (e.type === "hit" && e.runUp) did[e.attacker].add("strike off a sprint");
 			else if (e.type === "finish" && e.finish === "plummet") did[e.who].add("plummet");
 			else if (e.type === "finish" && e.finish === "headbutt") did[e.who].add("headbutt");
-			else if (e.type === "finish" && e.finish === "knees") did[e.who].add("knees");
+			else if (e.type === "finish" && isOwnFinish(e.finish)) did[e.who].add("their own finish to a grab");
 			else if (e.type === "finish" && e.finish === "drive") did[e.who].add("wall drive");
 			else if (e.type === "springboard") did[e.who].add("springboard");
+			else if (e.type === "airJump") did[e.who].add("second jump");
 			else if (e.type === "ko") ko = e.tick;
 		}
 	}
 	// (And the strings each has played to the end, which only it knows it meant.)
 	for (const [i, ai] of ais.entries()) {
-		const whole = wholeFor(sim.fighters[i]?.def.moveset);
+		const whole = wholeFor((sim.fighters[i] as FighterState).def.moveset);
 		for (const k of ai.shownSoFar) if (whole.some((p) => p.inputs === k)) did[i as 0 | 1].add(`string ${k}`);
 	}
 	return {
@@ -126,7 +125,7 @@ async function match(seed: number, who: Pair = FIRST_TWO): Promise<Shown[]> {
 }
 
 /** Everything there is for a fighter with this set of moves to show: every move and whole string of theirs, and the rest. */
-const everythingFor = (set: Moveset | undefined) => [
+const everythingFor = (set: Moveset) => [
 	...Object.keys(MOVES)
 		.filter((m) => hasMove(set, m as MoveId))
 		.map((m) => `move ${m}`),
@@ -157,8 +156,9 @@ const everythingFor = (set: Moveset | undefined) => [
 	"plummet",
 	"springboard",
 	"headbutt",
-	"knees",
+	"their own finish to a grab",
 	"wall drive",
+	...(heroes().find((h) => h.moveset === set)?.airJump ? ["second jump"] : []),
 ];
 
 /** A whole match for each of these seeds and pairs of heroes: each of the two shows everything they have. */

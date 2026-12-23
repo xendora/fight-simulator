@@ -7,28 +7,19 @@ import { FULL_STRINGS, fullStringsFor } from "./tally";
 /**
  * The combo trials: every full string of the move list started standing
  * (not in the air, nor off a run: a trial is against the dummy standing
- * still), to land on the practice dummy. Each hero's own are in it too; a
- * player is offered only their hero's (`trialsFor`).
+ * still), to land on the practice dummy. Every hero's are in it; a player
+ * is offered only their hero's (`trialsFor`). One passed is kept as any
+ * string is (`stringId`).
  */
 export const TRIALS: readonly ComboPath[] = FULL_STRINGS.filter((p) => p.context === "ground");
 
-/** The presses that are one hero's own string and another's too. */
-const SHARED = new Set(TRIALS.filter((p) => TRIALS.some((q) => q !== p && q.inputs === p.inputs)).map((p) => p.inputs));
-
-/**
- * What a trial passed is kept as: its presses, and whose it is where two
- * heroes have a string of their own on the same ones.
- */
-export const trialId = (p: ComboPath): string => (SHARED.has(p.inputs) ? `${p.inputs} (${p.only})` : p.inputs);
-
-/** The trials a hero with this set of moves can do (the very same paths as in `TRIALS`, in its order). */
-export function trialsFor(set: Moveset | undefined): ComboPath[] {
-	const theirs = fullStringsFor(set);
-	return TRIALS.filter((p) => theirs.includes(p));
+/** The trials a hero with this set of moves can do, in the order of their move list (the very same paths as in `TRIALS`). */
+export function trialsFor(set: Moveset): ComboPath[] {
+	return fullStringsFor(set).filter((p) => p.context === "ground");
 }
 
 /** The trial after this one, for a hero with this set of moves (null: that was the last of theirs). */
-export function trialAfter(path: ComboPath, set: Moveset | undefined): ComboPath | null {
+export function trialAfter(path: ComboPath, set: Moveset): ComboPath | null {
 	const theirs = trialsFor(set);
 	return theirs[theirs.indexOf(path) + 1] ?? null;
 }

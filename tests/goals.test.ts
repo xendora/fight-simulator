@@ -13,7 +13,7 @@ import {
 	readProfile,
 	recordFight,
 } from "../src/progress/profile";
-import { FightTally, FULL_STRINGS, fullStringsFor, type RoundStats } from "../src/progress/tally";
+import { FightTally, FULL_STRINGS, fullStringsFor, type RoundStats, stringId } from "../src/progress/tally";
 
 /** A round as the tally would give it, with only what a test cares about filled in. */
 function round(over: Partial<RoundStats> = {}): RoundStats {
@@ -124,16 +124,16 @@ describe("three goals of their own", () => {
 
 	it("strings they've never landed: the ones they can do as who they are first, then the others' own", () => {
 		const p = blankProfile();
-		const all = new Set(FULL_STRINGS.map((s) => s.inputs));
+		const all = new Set(FULL_STRINGS.map(stringId));
 		for (const h of heroes()) {
 			const left = neverLanded(p, h.name);
 			expect(new Set(left.map((s) => s.what))).toEqual(all);
-			const can = new Set(fullStringsFor(h.moveset).map((s) => s.inputs));
+			const can = new Set(fullStringsFor(h.moveset).map(stringId));
 			expect(left.slice(0, can.size).every((s) => can.has(s.what) && (s.hero === "" || s.hero === h.name))).toBe(true);
 			// Whoever it's said to be for can do it, and anybody can if it's for nobody in particular.
 			for (const s of left) {
 				for (const x of s.hero === "" ? heroes() : heroes().filter((y) => y.name === s.hero)) {
-					expect(fullStringsFor(x.moveset).map((y) => y.inputs)).toContain(s.what);
+					expect(fullStringsFor(x.moveset).map(stringId)).toContain(s.what);
 				}
 			}
 		}
@@ -171,7 +171,7 @@ describe("three goals of their own", () => {
 		}
 		expect(done).toBeGreaterThan(200);
 		for (const a of ASKS) expect(asked, a.id).toContain(a.id);
-		for (const s of FULL_STRINGS) expect(asked, s.inputs).toContain(s.inputs);
+		for (const s of FULL_STRINGS) expect(asked, stringId(s)).toContain(stringId(s));
 	});
 
 	it("everything a goal can ask more of is counted up, and reads right for any number", () => {

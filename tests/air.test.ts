@@ -3,7 +3,7 @@ import { testArena } from "../src/content/arena";
 import { cityArena, type StructureDef } from "../src/content/city";
 import { units } from "../src/content/damage";
 import { type FighterDef, heroes } from "../src/content/fighters";
-import { MOBILITY, SPRINGBOARD } from "../src/content/flow";
+import { AIR_JUMP, MOBILITY, SPRINGBOARD } from "../src/content/flow";
 import { PLUMMET } from "../src/content/grabs";
 import { type AttackButton, comboPaths, MOVES, type MoveId } from "../src/content/moves";
 import { KNOCKDOWN, lyingOpen, MAX_AIR_MOVES, starterFor } from "../src/sim/combat";
@@ -261,7 +261,10 @@ describe("Skyward Elbow", () => {
 });
 
 describe("Stoop", () => {
-	/** Kestrel leaps (a 3.2 m jump) along `dir` and glides on, Jump held; Punch once `press` says. */
+	/**
+	 * Kestrel leaps (a 3.2 m jump) along `dir` and glides on, Jump held; Punch once `press` says. (His second jump
+	 * already gone: Jump in the air is that first, and a glide after it.)
+	 */
 	function glideAt(
 		sim: Sim,
 		dir: readonly [number, number],
@@ -275,6 +278,7 @@ describe("Stoop", () => {
 			220,
 			(t) => {
 				if (t < 48) return makeInput(0, 0, Button.Jump);
+				if (t === 49) me.airJumps = AIR_JUMP.most;
 				let buttons = t > 49 && pressed < 0 ? Button.Jump : 0;
 				if (pressed < 0 && me.gliding && press(me)) {
 					pressed = t;
@@ -688,9 +692,9 @@ describe("Plummet", () => {
 		expect(low).toBeLessThan(units(PLUMMET.damage + 0.25) * power);
 		expect(high).toBeGreaterThan(low + units(0.3) * power);
 		expect(high).toBeLessThanOrEqual(units(PLUMMET.damage + PLUMMET.most) * power + 1e-6);
-		// By the grabber's power.
+		// By the grabber's power (his isn't Kestrel's).
 		const heavy = await landing(1, "Basalt");
-		expect(BASALT.power).toBeGreaterThan(KESTREL.power);
+		expect(BASALT.power).not.toBe(KESTREL.power);
 		// (Health points are whole: within a point or so.)
 		expect(Math.abs(heavy / BASALT.power - low / KESTREL.power)).toBeLessThan(1.5);
 	});

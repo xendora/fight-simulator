@@ -19,7 +19,8 @@ import { recentDays } from "../progress/daily";
 import { GOAL_KINDS, goalWords } from "../progress/goals";
 import type { Keeper } from "../progress/keeper";
 import { earnedSuits, meets, nextSuit, progressToward, streak } from "../progress/profile";
-import { TRIALS, trialId, trialsFor } from "../progress/trial";
+import { isKept, stringById } from "../progress/tally";
+import { TRIALS, trialsFor } from "../progress/trial";
 import { look } from "../render/look";
 import type { HabitsSnapshot } from "../sim/ai/fighterAI";
 import { keysOf, points } from "./progressHud";
@@ -63,7 +64,7 @@ export function said(note: string, byHand = ""): string {
 	const text = byHand
 		? `<textarea class="by-hand" readonly rows="3" aria-label="To copy by hand">${esc(byHand)}</textarea>`
 		: "";
-	return note ? `<p class="menu-note" role="status"><b>${esc(note)}</b></p>${text}` : "";
+	return note ? `<p class="menu-note" data-said><b>${esc(note)}</b></p>${text}` : "";
 }
 
 /** What the title screen says to someone coming back: today's fight, the run of days, the next suit. */
@@ -206,13 +207,13 @@ export function challengesScreen(app: App, keeper: Keeper, btn: Btn): string {
 	// (Each button names its trial by where it is in TRIALS, whichever hero's list it's in.)
 	const trials = offered
 		.map((t, i) =>
-			btn(`${p.trials.includes(trialId(t)) ? "✓ " : ""}${keysOf(t.inputs)}`, "trial", {
+			btn(`${isKept(p.trials, t) ? "✓ " : ""}${keysOf(t.inputs)}`, "trial", {
 				arg: String(TRIALS.indexOf(t)),
 				row: `trials${Math.floor(i / 4)}`,
 			}),
 		)
 		.join("");
-	const passed = offered.filter((t) => p.trials.includes(trialId(t))).length;
+	const passed = offered.filter((t) => isKept(p.trials, t)).length;
 	const moments = SITUATIONS.map((s, i) =>
 		btn(`${p.situations.includes(s.id) ? "✓ " : ""}${s.title}`, "situation", {
 			arg: String(i),
@@ -469,7 +470,7 @@ export function resultExtras(app: App, keeper: Keeper, btn: Btn): { body: string
 		// (A string they'd never landed, and had as a goal: that's been said.)
 		if (goals.some((g) => g.what === what)) continue;
 		if (kind === "technique") lines.push(`<li>First time · ${MOVES[what as MoveId]?.name ?? what}</li>`);
-		else lines.push(`<li>First time · the whole of ${keysOf(what ?? "")}</li>`);
+		else lines.push(`<li>First time · the whole of ${keysOf(stringById(what ?? "")?.inputs ?? "")}</li>`);
 	}
 	let extra = "";
 	let nav = "";

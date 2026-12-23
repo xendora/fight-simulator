@@ -56,7 +56,7 @@ test("every screen leads back to where it was opened from: the title, or a fight
 		// Buttons that open another screen (the rest start something, change a setting, or reload the page).
 		// ("Leave" asks whether they're sure, as quitting a fight that counts does.)
 		const opens = new Set(
-			"select terms daily ladder survival challenges records movie controls options moves keys leave".split(" "),
+			"select terms daily ladder survival challenges records movie controls options access moves keys leave".split(" "),
 		);
 		const wrong: string[] = [];
 		let walked = 0;
@@ -104,12 +104,13 @@ test("every screen leads back to where it was opened from: the title, or a fight
 	expect(lost).toEqual([]);
 });
 
-/** The page sizes a menu must fit: two laptops' windows, and two phones' on their sides. */
+/** The page sizes a menu must fit: two laptops' windows, and two phones' on their sides; and one with its words made bigger. */
 const SIZES = [
-	[1280, 720],
-	[1366, 657],
-	[844, 390],
-	[640, 360],
+	[1280, 720, 0],
+	[1366, 657, 0],
+	[844, 390, 0],
+	[640, 360, 0],
+	[1280, 720, 1],
 ] as const;
 
 test("every button can be reached by the keys, with the one chosen in view, whatever the window's size", async ({
@@ -117,10 +118,12 @@ test("every button can be reached by the keys, with the one chosen in view, what
 }) => {
 	await load(page, "&look=gritty");
 	await still(page);
-	for (const [width, height] of SIZES) {
+	for (const [width, height, size] of SIZES) {
 		await page.setViewportSize({ width, height });
-		const wrong = await page.evaluate(async () => {
+		const wrong = await page.evaluate(async (size) => {
 			const { app, keeper } = window.__fight as Handle;
+			app.settings.size = size;
+			app.frame(performance.now());
 			// (Everybody there is to meet beaten, so that they're all there to be chosen from.)
 			keeper.profile.beaten = "tinder magpie bulwark clamp comet heron rampart nightjar".split(" ");
 			const menu = document.getElementById("menu") as HTMLElement;
@@ -181,6 +184,7 @@ test("every button can be reached by the keys, with the one chosen in view, what
 				"controls moves",
 				"controls keys",
 				"options",
+				"options access",
 			]) {
 				title();
 				const ways = path.split(" ").filter(Boolean);
@@ -246,8 +250,8 @@ test("every button can be reached by the keys, with the one chosen in view, what
 			press("title");
 			app.frame(performance.now());
 			return wrong;
-		});
-		expect(wrong, `${width} × ${height}`).toEqual([]);
+		}, size);
+		expect(wrong, `${width} × ${height}, words at ${100 + 50 * size}%`).toEqual([]);
 	}
 });
 

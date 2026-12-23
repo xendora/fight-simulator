@@ -2225,7 +2225,7 @@ export class Sim {
 		for (let i = 0; i < props.count; i++) {
 			if (!props.loose(i)) continue;
 			const kind = props.kind(i);
-			const can = canLift(kind, f.def.power);
+			const can = canLift(kind, f.def);
 			if (!can && PROP_SPECS[kind].lift === "no") continue;
 			const d = props.distanceTo(i, feet);
 			if (d > (can ? bestD : f.def.radius + within)) continue;
@@ -3020,7 +3020,7 @@ export class Sim {
 		const point = props.nearest(i, chest);
 		point.x += v.x * on;
 		point.z += v.z * on;
-		if (props.mass(i) <= CATCH.mass && canLift(kind, f.def.power)) {
+		if (props.mass(i) <= CATCH.mass && canLift(kind, f.def)) {
 			props.lift(i, f.index);
 			f.holding = i;
 			f.holdingKind = kind;
@@ -3641,7 +3641,7 @@ export class Sim {
 			nums.push(f.guardWorn, f.guardHit);
 			for (let i = 0; i < DAMAGE.stale.memory; i++) nums.push(MOVE_CODES.indexOf(f.lately[i] as MoveId));
 			nums.push(f.super, f.dazed, f.wallRest, f.sprint, f.sprintKeep, f.tearRest, f.clapRest, f.superRest);
-			nums.push(f.burstRest, f.burstAsk);
+			nums.push(f.burstRest, f.burstAsk, f.springs, f.airJumps);
 		}
 		for (const b of this.fires.list) nums.push(b.at.x, b.at.y, b.at.z, b.prop, b.age);
 		mix(new Uint8Array(new Float64Array(nums).buffer));
@@ -3759,6 +3759,8 @@ const ACTION_CODES: ActionKind[] = [
 	"plummet",
 	"headbutt",
 	"knees",
+	"vice",
+	"farewell",
 	"drive",
 	"deflected",
 	"duck",

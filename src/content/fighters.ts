@@ -74,13 +74,13 @@ export interface HeroVoice {
 	loud: number;
 }
 
-/** Whose special moves a fighter has (see `MoveDef.only`): a named opponent keeps the set of the hero they're built on. */
+/** Whose strikes a fighter has (see `MoveDef.only`): a named opponent keeps the set of the hero they're built on. */
 export type Moveset = "kestrel" | "basalt" | "vesper";
 
 export interface FighterDef {
 	name: string;
-	/** Their own moves, on top of the ones everyone has (none: only those). */
-	moveset?: Moveset;
+	/** Whose way of fighting they have: their own strikes, among the ones everyone has. */
+	moveset: Moveset;
 	look: HeroLook;
 	voice: HeroVoice;
 	/** Capsule radius and the half-length of its straight middle, in metres. */
@@ -105,6 +105,16 @@ export interface FighterDef {
 	power: number;
 	/** Knockback taken is divided by this. */
 	weight: number;
+	/** Strong enough to lift what only the strong can: a van. */
+	strong?: boolean;
+	/**
+	 * What only they can do, besides their own strikes: jump again off the ground (see AIR_JUMP), or go through a light
+	 * blow with a heavy one of their own (see ARMOUR). (Vesper's is her reach, and that's in her strikes.)
+	 */
+	airJump?: boolean;
+	armour?: boolean;
+	/** The same, as the move list tells whoever plays them (keys in braces: see `withKeys`). */
+	way: { title: string; say: string };
 }
 
 /** Height every pose and hitbox is authored for; bigger heroes are scaled up from it. */
@@ -151,9 +161,14 @@ export function heroes(): Roster {
 			jumpCharge: 2,
 			gravity: 32,
 			turnRate: 14,
-			maxHp: 1020,
+			maxHp: 1040,
 			power: 1,
 			weight: 1,
+			airJump: true,
+			way: {
+				title: "A second jump",
+				say: "{Jump} again in the air takes you up once more, the way you push, with an air move given back: over a strike, after someone you've sent flying, or on into a glide. Once a jump.",
+			},
 		},
 		{
 			name: "Basalt",
@@ -190,11 +205,18 @@ export function heroes(): Roster {
 			jumpCharge: 2,
 			gravity: 32,
 			turnRate: 12,
-			// (A little more of each than Kestrel, and no more: his weight, his reach and his own blows are worth a
-			// good deal already. At 1150 and 1.12 he won more than six fights in ten between two of the AI.)
-			maxHp: 1030,
-			power: 1.04,
+			// (Hardly more health than Kestrel, and a little taken off what he hits with. The hard hitting is in his strikes:
+			// his weight, his reach, blows that land for a third more than anyone's all the same, and nothing light to stop
+			// them, are worth a good deal already. At 1 he won 56 fights in a hundred, from each of the others.)
+			maxHp: 1050,
+			power: 0.93,
 			weight: 1.25,
+			strong: true,
+			armour: true,
+			way: {
+				title: "Nothing light stops a heavy blow",
+				say: "Once a heavy strike of yours is on its way, a light one hurts you but doesn't stop it: once a strike, and not while you're still charging it. A heavy blow stops it, and a grab.",
+			},
 		},
 		{
 			name: "Vesper",
@@ -236,11 +258,15 @@ export function heroes(): Roster {
 			jumpCharge: 2,
 			gravity: 32,
 			turnRate: 14,
-			// (At 8 m/s, 990 and 1, she won four fights in ten from Kestrel between two of the AI, and half from Basalt:
-			// against the quick one a longer reach is only worth something to someone who can keep up.)
-			maxHp: 1000,
+			// (Nearly as quick as Kestrel: against him a longer reach is only worth something to someone who can keep up. At
+			// 8 m/s she won four fights in ten from him, between two of the AI.)
+			maxHp: 1020,
 			power: 1.03,
 			weight: 1.1,
+			way: {
+				title: "The longest reach",
+				say: "{Punch} toward them, and {Kick}, land nearly half a metre further off than anyone else's. Stay out there and there's little they can hit you back with; right up close, you're slower than they are.",
+			},
 		},
 	];
 }

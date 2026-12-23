@@ -24,8 +24,8 @@ export class CapeView {
 		authored = false,
 		/** Roughly how wide and long it is (metres), for laying the cloth's weave. */
 		size = { width: 0.5, length: 1 },
-		/** Whose it is (gritty look): the cloth goes with the suit, and it wears with the fight (`HeroRig.wearNode`). */
-		suit: { emblem: Emblem; wear: THREE.Node<"float"> } | null = null,
+		/** Whose it is (gritty look): the cloth goes with the suit, and it wears with the fight (`HeroRig.wearNode`, `side`). */
+		suit: { emblem: Emblem; wear: THREE.Node<"float">; side: THREE.Node<"float"> } | null = null,
 	) {
 		const geo = new THREE.BufferGeometry();
 		const { rows, cols, points, normals } = sheet;
@@ -84,11 +84,11 @@ export class CapeView {
 			outer = bodyMaterial(color, { side: THREE.FrontSide });
 			inner = bodyMaterial(lining, { side: THREE.BackSide });
 		}
-		this.mesh = big(new THREE.Mesh(geo, asFighter(outer)));
+		this.mesh = big(new THREE.Mesh(geo, asFighter(outer, suit?.side)));
 		this.mesh.name = "cape";
 		this.mesh.castShadow = true;
 		this.mesh.frustumCulled = false;
-		const back = new THREE.Mesh(geo, asFighter(inner));
+		const back = new THREE.Mesh(geo, asFighter(inner, suit?.side));
 		back.frustumCulled = false;
 		this.mesh.add(back);
 	}

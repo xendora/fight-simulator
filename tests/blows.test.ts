@@ -29,8 +29,9 @@ interface Blow {
 	standing: boolean;
 	/** How far it moved their head, their hips and a knee the way it went, from where each was as it landed. */
 	head: number;
-	/** ...and how far the head came to that side (or the other), the same. */
+	/** ...and how far the head came to that side (or the other), the same; and how far out that was from where it rests. */
 	aside: number;
+	out: number;
 	hips: number;
 	/** How far either knee moved, whichever way. */
 	knee: number;
@@ -72,6 +73,7 @@ async function blowsOf(path: ComboPath, attacker: Attacker, gap: number): Promis
 				standing: them.action.kind === "hitstun" || them.action.kind === "stunned",
 				head: Number.NEGATIVE_INFINITY,
 				aside: Number.NEGATIVE_INFINITY,
+				out: Number.NEGATIVE_INFINITY,
 				hips: Number.NEGATIVE_INFINITY,
 				knee: 0,
 				thrown: Number.NEGATIVE_INFINITY,
@@ -92,6 +94,7 @@ async function blowsOf(path: ComboPath, attacker: Attacker, gap: number): Promis
 			b.knee = Math.max(b.knee, ...[moved[2], moved[3]].map((p) => Math.hypot(p.x, p.y, p.z)));
 			const head = now[0] as Way;
 			b.thrown = Math.max(b.thrown, along({ x: head.x - rest.x, z: head.z - rest.z }, b.way));
+			b.out = Math.max(b.out, (head.z - rest.z) * Math.sign(b.way.z));
 		}
 		before = now;
 	});
@@ -117,9 +120,11 @@ describe.each<Attacker>(["Kestrel", "Basalt", "Vesper"])("%s's blows, as they're
 					if (!b.standing) continue;
 					if (b.zone === "head") {
 						if (b.head < 0.1) say(`their head went only ${cm(b.head)} the way it went`);
-						// From the side, their head goes away to the other: a good hand's breadth for a hook.
-						if (Math.abs(b.way.z) > 0.5 && b.aside < 0.3 * b.strength) {
-							say(`their head went only ${cm(b.aside)} aside`);
+						// From the side, their head goes away to the other: a good hand's breadth for a hook. (Out there
+						// already, off a blow just before it from the same side: a hand's breadth or so further.)
+						const enough = 0.3 * b.strength;
+						if (Math.abs(b.way.z) > 0.5 && b.aside < (b.out - b.aside > enough / 2 ? 0.1 : enough)) {
+							say(`their head went only ${cm(b.aside)} aside, to ${cm(b.out)} out`);
 						}
 					}
 					if (b.zone === "body" && b.hips < 0.05) say(`their hips went only ${cm(b.hips)} the way it went`);

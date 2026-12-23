@@ -1,5 +1,5 @@
 import type { Moveset } from "../../content/fighters";
-import { MOVES, STARTERS } from "../../content/moves";
+import { MOVES, startersOf } from "../../content/moves";
 import { CHARGE, CLAP } from "../../content/power";
 import { type Act, type Beat, type Finish, MOVIE, type Scene, type Shot } from "../../content/scenes";
 import { lyingOpen } from "../combat";
@@ -20,7 +20,7 @@ const FINISH_BUTTON: Record<Finish, number> = {
 	hurl: Button.Grab,
 	superHurl: Button.Jump,
 	headbutt: Button.Tear,
-	knees: Button.Clap,
+	own: Button.Clap,
 	drive: Button.Dodge,
 };
 
@@ -83,7 +83,7 @@ function stringsIn(act: Act, by: 0 | 1, who: 0 | 1): string[] {
  * Is every string the scene asks for one its fighter has? Returns what's
  * wrong with it (empty: nothing).
  */
-export function checkScene(scene: Scene, sets: readonly [Moveset | undefined, Moveset | undefined]): string[] {
+export function checkScene(scene: Scene, sets: readonly [Moveset, Moveset]): string[] {
 	const wrong: string[] = [];
 	for (const [i, beat] of scene.beats.entries()) {
 		for (const who of [0, 1] as const) {
@@ -457,7 +457,7 @@ export class Choreography {
 			}
 			case "charge": {
 				const button = a.button === "punch" ? Button.Punch : Button.Kick;
-				const move = MOVES[STARTERS.ground[a.button === "punch" ? "Punch" : "Kick"].neutral];
+				const move = MOVES[startersOf(set).ground[a.button === "punch" ? "Punch" : "Kick"].neutral];
 				hands.chargeUp(button, move.startup + CHARGE.max + 2);
 				return null;
 			}

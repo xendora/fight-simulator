@@ -3,7 +3,7 @@ import { spar } from "../spar/sparring";
 import { AI_LEVELS, DIFFICULTIES } from "../src/content/ai";
 import { testArena } from "../src/content/arena";
 import { cityArena } from "../src/content/city";
-import { heroes } from "../src/content/fighters";
+import { type FighterDef, heroes } from "../src/content/fighters";
 import { MOVES, type MoveId } from "../src/content/moves";
 import { FighterAI } from "../src/sim/ai/fighterAI";
 import { Hands } from "../src/sim/ai/hands";
@@ -129,10 +129,10 @@ describe("the AI opponent", () => {
 	});
 
 	it("comes out of being hit behind its guard, on a guess: the same whatever they've just started", () => {
-		const [kestrel, basalt] = heroes();
+		const [kestrel, basalt, vesper] = heroes() as [FighterDef, FighterDef, FighterDef];
 		/** Out of a hit with them `gap` metres off: the buttons it presses over the next moments, as they start this (or nothing). */
-		const out = (level: "easy" | "hard", seed: number, gap: number, next: MoveId | null) => {
-			const me = createFighter(1, basalt, { x: 0, y: 0, z: gap }, Math.PI);
+		const out = (level: "easy" | "hard", seed: number, gap: number, next: MoveId | null, who = vesper) => {
+			const me = createFighter(1, who, { x: 0, y: 0, z: gap }, Math.PI);
 			const them = createFighter(0, kestrel, { x: 0, y: 0, z: 0 }, 0);
 			const ai = new FighterAI(seed, level);
 			for (let t = 0; t < 30; t++) ai.think(me, them);
@@ -152,14 +152,14 @@ describe("the AI opponent", () => {
 			}
 			return pressed;
 		};
-		const share = (level: "easy" | "hard", gap: number) => {
+		const share = (level: "easy" | "hard", gap: number, who = vesper, button: number = Button.Block) => {
 			let covered = 0;
 			for (let seed = 1; seed <= 60; seed++) {
-				const pressed = out(level, seed, gap, null);
+				const pressed = out(level, seed, gap, null, who);
 				// (It hasn't had time to see any of these start.)
-				for (const next of ["rushElbow", "axeKick"] as const)
-					expect(out(level, seed, gap, next), `${level} seed ${seed}, ${next}`).toEqual(pressed);
-				if (pressed.some((b) => b & Button.Block)) covered++;
+				for (const next of ["talon", "osprey"] as const)
+					expect(out(level, seed, gap, next, who), `${who.name}, ${level} seed ${seed}, ${next}`).toEqual(pressed);
+				if (pressed.some((b) => b & button)) covered++;
 			}
 			return covered / 60;
 		};
@@ -168,13 +168,17 @@ describe("the AI opponent", () => {
 		expect(hard).toBeGreaterThan(share("easy", 1.3) + 0.2);
 		// With them well out of reach there's nothing to cover up from.
 		expect(share("hard", 6)).toBeLessThan(0.3);
+		// And Basalt, whom a light blow doesn't stop, comes on through it with a heavy one as often as he covers.
+		const [covers, comes] = [share("hard", 1.3, basalt), share("hard", 1.3, basalt, Button.Punch | Button.Kick)];
+		expect(comes).toBeGreaterThan(0.35);
+		expect(covers + comes).toBeGreaterThan(0.7);
 	});
 
 	it("holds its guard for as long as their string can go on, and hits back after the last blow of one", () => {
-		const [kestrel, basalt] = heroes();
+		const [kestrel, , vesper] = heroes() as [FighterDef, FighterDef, FighterDef];
 		/** A blow of theirs blocked: its buttons from the moment it's over that. */
 		const blocking = (seed: number, blocked: MoveId) => {
-			const me = createFighter(1, basalt, { x: 0, y: 0, z: 1.2 }, Math.PI);
+			const me = createFighter(1, vesper, { x: 0, y: 0, z: 1.2 }, Math.PI);
 			const them = createFighter(0, kestrel, { x: 0, y: 0, z: 0 }, 0);
 			const ai = new FighterAI(seed, "hard");
 			for (let t = 0; t < 30; t++) ai.think(me, them);

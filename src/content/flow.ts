@@ -293,6 +293,34 @@ export const SPRINGBOARD = {
 } as const;
 
 /**
+ * Kestrel's own (`FighterDef.airJump`): a second jump. Jump pressed off the
+ * ground hops him up again from wherever he is, off the way the stick points,
+ * with an air move given back. Once each time off the ground. (Held on, it's
+ * the glide as he comes down, as it is for everyone.)
+ */
+export const AIR_JUMP = {
+	/** How high it takes him from where he is (metres). */
+	height: 2.4,
+	/** How many each time off the ground, and how many frames he has to have been off it. */
+	most: 1,
+	after: 6,
+	/** How fast it sends him the way the stick points (a share of his run); let go of, straight up. */
+	speed: 1,
+} as const;
+
+/**
+ * Basalt's own (`FighterDef.armour`): a light blow doesn't stop a heavy one
+ * of his. From the moment he starts one until it's out, whatever freezes
+ * nobody (`LIGHT_STOP`) hurts him and no more. Once a strike: the next one
+ * stops him, light or not; and so does a heavy one, a launch, one held back
+ * for or off a run, or a grab. Not while he's holding a charge.
+ */
+export const ARMOUR = {
+	/** Both held still for this many frames, so it's seen what it was: it landed, and he's coming on through it. */
+	stop: 4,
+} as const;
+
+/**
  * Getting about off the ground. Speeds are m/s, frames are ticks.
  *
  * Gliding: hold Jump while falling. The fall slows to a steady sink and the

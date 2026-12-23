@@ -92,6 +92,8 @@ const FOLLOW: Partial<Record<ActionKind, number>> = {
 	takedown: 34,
 	headbutt: 38,
 	knees: 38,
+	vice: 34,
+	farewell: 38,
 	drive: 30,
 	held: 30,
 	stomp: 30,
@@ -120,6 +122,15 @@ const SWUNG_BODY = { hips: 0.42, shoulders: 0.5, weight: 0.06, lean: 6, down: 0.
 const PUNT_SWING = 3;
 const PUNT_UP = 5;
 const PUNT_TOES = 0.13;
+
+/**
+ * A second jump (see AIR_JUMP): right over in the air, head first the way they're going (backward if that's away from
+ * whoever they're facing), in so many frames: curled up over the first few, opening out from so far through it. How
+ * quickly what's drawn keeps up with that (1/s). A strike out of the middle of one has it over by the time it lands.
+ */
+const HOP = { frames: 20, curl: 5, open: 11, follow: 34, back: -0.3 } as const;
+/** How much of what a blow would throw them about there is in one they go straight through (see ARMOUR). */
+const SHRUGGED = 0.3;
 
 const smooth = (t: number) => t * t * (3 - 2 * t);
 /** The same, held at 0 before it starts and at 1 once it's over. */
@@ -236,6 +247,8 @@ const STRIKING: ReadonlySet<ActionKind> = new Set<ActionKind>([
 	"takedown",
 	"headbutt",
 	"knees",
+	"vice",
+	"farewell",
 	"drive",
 	"legSmash",
 	"superHurl",
@@ -428,6 +441,11 @@ export class Animator {
 	private pitchTo = 0;
 	private rawPitch = 0;
 	private pitchNow = 0;
+	/** The second jumps seen this time off the ground; and how much of the turn of one is left (degrees), which way, how long it has been going (frames). */
+	private hops = 0;
+	private hopLeft = 0;
+	private hopWay = 1;
+	private hopFor = 0;
 	/** The line of the dive a body is laid out along (degrees below level). */
 	private diveBelow = 0;
 	/** The target pose solved, for finding where its elbow, knee, head or shoulder is (never drawn). */
@@ -540,6 +558,7 @@ export class Animator {
 		const frame = f.action.frame + (frozen ? 0 : alpha);
 		this.takeBlow(f, dt);
 		this.tire(f, dt);
+		this.hopOver(f, dt);
 		this.buildTarget(f, frame, dt);
 		this.absorbLanding(f, dt);
 		this.rocked(f, frame);
@@ -559,7 +578,9 @@ export class Animator {
 		// (Turning over, in the air or along the ground, the turn is the path's; curling up for it isn't.)
 		const over = f.action.kind === "recover" || f.action.kind === "roll";
 		const quick = THEIR_OWN.has(f.action.kind) ? this.own.motion.quick : 1;
-		const rate = exact && !over ? 60 : performer.on ? PERFORMED : (FOLLOW[f.action.kind] ?? 20) * quick;
+		const own =
+			this.hopLeft > 0 ? Math.max(HOP.follow, FOLLOW[f.action.kind] ?? 20) : (FOLLOW[f.action.kind] ?? 20) * quick;
+		const rate = exact && !over ? 60 : performer.on ? PERFORMED : own;
 		const k = rate + Math.max(0, REACH - rate) * this.reaching;
 		// A strike started out of another (a string, a cancel) or from standing eases into its
 		// wind-up over its first frames: the whole body setting off at full rate in one frame is a jolt.
@@ -680,6 +701,7 @@ export class Animator {
 					at = a.charging ? wind : Math.max(frame, wind);
 				}
 				this.keyed(keys, at);
+				t.bodyPitch -= this.hopWay * this.hopLeft;
 				if (a.dashed && !a.connected) {
 					// Out of a dash: flat out still until the blow is nearly there, then up into it. (Not its turn,
 					// if it's one that spins: that takes the time it takes.)
@@ -893,6 +915,8 @@ export class Animator {
 			case "takedown":
 			case "headbutt":
 			case "knees":
+			case "vice":
+			case "farewell":
 				this.keyed(GRAB_ANIMS.finish[a.kind], frame);
 				break;
 			case "drive": {
@@ -1260,6 +1284,29 @@ export class Animator {
 			const w = Math.min(1, speed / f.def.runSpeed);
 			leanTo(t, 12 * w * fwd, 8 * w * left);
 		}
+		if (this.hopLeft <= 0) return;
+		const open = smooth(Math.max(0, Math.min(1, (this.hopFor - HOP.open) / (HOP.frames - HOP.open))));
+		lerpPose(t, t, poses.flipTuck, smooth(Math.min(1, this.hopFor / HOP.curl)) * (1 - open));
+		t.bodyPitch -= this.hopWay * this.hopLeft;
+	}
+
+	/** Off the ground again from where they were (see AIR_JUMP): how much of the turn that takes them over is still to go. */
+	private hopOver(f: Readonly<FighterState>, dt: number): void {
+		if (f.airJumps > this.hops) {
+			const speed = Math.hypot(f.vel.x, f.vel.z);
+			const fwd = speed > 1 ? this.local(f, f.vel.x / speed, f.vel.z / speed).fwd : 1;
+			this.hopWay = fwd < HOP.back ? -1 : 1;
+			this.hopLeft = 360;
+			this.hopFor = 0;
+		}
+		this.hops = f.airJumps;
+		if (this.hopLeft <= 0 || f.hitStop > 0) return;
+		const { kind, move, frame } = f.action;
+		const by = dt * 60;
+		this.hopFor += by;
+		if (f.grounded || (kind !== "free" && kind !== "attack")) this.hopLeft = 0;
+		else if (kind === "free") this.hopLeft = 360 * (1 - smooth(Math.min(1, this.hopFor / HOP.frames)));
+		else this.hopLeft *= 1 - Math.min(1, by / Math.max(1, MOVES[move as MoveId].startup - 1 - frame));
 	}
 
 	/** How far through a ballistic flight the fighter is (0 at the start, 1 touching the floor at y = 0). */
@@ -1902,7 +1949,9 @@ export class Animator {
 			const way = blowWay(hit, this.blow);
 			const { fwd, left } = this.local(f, way.x, way.z);
 			const zone = lying ? "floor" : zoneOf(hit.height / bodyScale(f.def));
-			this.reactions.land(zone, { left, up: way.y, fwd }, hit.strength, hit.blocked, this.own.motion.rocked);
+			const { rocked } = this.own.motion;
+			const much = f.action.shrugged ? rocked * SHRUGGED : rocked;
+			this.reactions.land(zone, { left, up: way.y, fwd }, hit.strength, hit.blocked, much);
 			this.reactions.off(copyPose(this.struckAs, this.out));
 			this.holding = true;
 			this.heldFor = 0;

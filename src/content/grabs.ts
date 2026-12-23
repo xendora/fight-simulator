@@ -1,3 +1,5 @@
+import type { Moveset } from "./fighters";
+
 /**
  * Grabs as data. Frame counts are simulation ticks (60 a second); distances
  * are metres for a standard 1.8 m body.
@@ -8,13 +10,29 @@
  * far harder: they fly a long way, low, and go through whatever they meet).
  * With the super meter full, Jump is the super hurl: swung round and let go
  * at the far wall, through everything on the way (see SUPER_HURL). Tear is
- * a headbutt that lets them go dazed on their feet, Clap three knees and a
- * shove (see CLINCH), and Dodge runs them into whatever is ahead (see DRIVE).
+ * a headbutt that lets them go dazed on their feet (see CLINCH), Clap each
+ * hero's own way (see OWN_FINISH), and Dodge runs them into whatever is ahead
+ * (see DRIVE).
  * The one being held can break free by pressing Grab quickly, out of any of
  * them, till its first blow lands.
  */
 
-export type GrabFinish = "throw" | "takedown" | "headbutt" | "knees";
+export type GrabFinish = "throw" | "takedown" | "headbutt" | OwnFinish;
+
+/**
+ * What Clap does with someone in their hands: each hero's own. Kestrel's three knees and a shove, over before they
+ * know it (see CLINCH.knees); Basalt's arms round them and squeezed, which keeps them close and takes half their guard
+ * with it (see VICE); and Vesper's foot in the middle of them, which puts them back out at the end of her reach
+ * (see FAREWELL).
+ */
+export type OwnFinish = "knees" | "vice" | "farewell";
+export const OWN_FINISH: Readonly<Record<Moveset, OwnFinish>> = {
+	kestrel: "knees",
+	basalt: "vice",
+	vesper: "farewell",
+};
+/** Is this action (or this blow) one of those? */
+export const isOwnFinish = (what: string): what is OwnFinish => (Object.values(OWN_FINISH) as string[]).includes(what);
 
 export const GRAB = {
 	/** Reaching out: frames before the hands can catch. */
@@ -98,6 +116,23 @@ export const FINISHES: Readonly<Record<GrabFinish, FinishDef>> = {
 		damage: 0.6,
 		hitStop: 6,
 	},
+	vice: {
+		id: "vice",
+		name: "Stone Vice",
+		duration: 46,
+		// The first of two (see VICE.squeezes); each is worth `damage`.
+		impact: 16,
+		damage: 1,
+		hitStop: 8,
+	},
+	farewell: {
+		id: "farewell",
+		name: "Long Farewell",
+		duration: 28,
+		impact: 12,
+		damage: 1.25,
+		hitStop: 9,
+	},
 };
 
 /**
@@ -117,6 +152,29 @@ export const CLINCH = {
 	shove: 8,
 	shoveStun: 20,
 } as const;
+
+/**
+ * Basalt's: both arms round them, up off their feet, and squeezed, twice; then set down in front of him, the breath
+ * out of them, and with this share of a whole guard gone (it mends as any does: see GUARD). He's the first of the two
+ * to be free, but not by enough to hit them for nothing: what it's worth is that they've half a guard to hold up.
+ */
+export const VICE = {
+	/** The frames it's squeezed on, and the one they're let go. */
+	squeezes: [16, 30] as const,
+	release: 37,
+	/** How near he holds them for it (metres: see GRAB.holdGap), chest to chest, till he sets them down. */
+	gap: 0.3,
+	guard: 0.5,
+	/** Frames staggered, let go, and how hard they're put from him (m/s, before their weight). */
+	stun: 13,
+	push: 3,
+} as const;
+
+/**
+ * Vesper's: a foot in the middle of them, and the leg straightened. They go staggering back to where she can reach
+ * them and they can't reach her.
+ */
+export const FAREWELL = { push: 13, stun: 26 } as const;
 
 /**
  * Wall Drive: Dodge while holding. The grabber turns to the way the stick
