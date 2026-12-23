@@ -161,8 +161,8 @@ describe("feet", () => {
 		};
 		const [run, sprint] = [await gone(false), await gone(true)];
 		// (As the run is drawn: two steps to a stride, whose length goes with how fast they're going.)
-		const { runSpeed } = heroes()[0];
-		const stepAt = (speed: number) => (strideAt(speed / scale) * scale) / 2;
+		const { runSpeed, look } = heroes()[0];
+		const stepAt = (speed: number) => (strideAt(speed / scale, look.motion) * scale) / 2;
 		expect(run.each).toBeGreaterThan(0.8 * stepAt(runSpeed));
 		expect(run.each).toBeLessThan(1.25 * stepAt(runSpeed));
 		expect(sprint.each).toBeGreaterThan(1.15 * run.each);

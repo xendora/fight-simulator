@@ -76,8 +76,8 @@ const STRIKERS: Record<StrikePart, { band: number; q: number; thump: number; cra
 /** The crowd's voices, against how they were first made: a full cheer some 9 dB under a jab, not 17. */
 const CROWD_LOUD = 2.5;
 
-/** What a fighter says: as they throw a big one, as one lands on them, and as the last one does. */
-export type Shout = "effort" | "pain" | "cry";
+/** What a fighter says: as they throw a big one, as one lands on them, and as the last one does; and having won, a `roar`. */
+export type Shout = "effort" | "pain" | "cry" | "roar";
 
 /** The mouth's three resonances (Hz), in one of plain size: open, half open, wide, round, and closing on it. */
 const MOUTHS = {
@@ -159,6 +159,22 @@ const SAID: Record<
 		left: [0.3, 0.6],
 		rough: 1.5,
 		loud: 0.45,
+	},
+	roar: {
+		length: [0.9, 1.15],
+		pitch: [0.82, 1.12, 0.74],
+		height: 0.3,
+		mouths: [
+			["uh", "ah"],
+			["oh", "ah"],
+			["uh", "uh"],
+		],
+		voiced: [1, 1],
+		holds: 0.6,
+		breath: 0.9,
+		left: [0.35, 0.45],
+		rough: 1.8,
+		loud: 0.36,
 	},
 };
 

@@ -57,7 +57,11 @@ export type ShotKind =
 	/** Straight down from very high, as two of them come together. */
 	| "top"
 	/** The subject alone, side-on, the camera keeping level with them wherever they go. */
-	| "alone";
+	| "alone"
+	/** The subject from in front, all of them, to their own side of the picture: somebody coming in as a match's called. */
+	| "entrance"
+	/** The subject from in front and a little below, the camera coming round and in: somebody who has won. */
+	| "victor";
 
 export const SHOT_KINDS: readonly ShotKind[] = [
 	"establishing",
@@ -80,6 +84,8 @@ export const SHOT_KINDS: readonly ShotKind[] = [
 	"fist",
 	"top",
 	"alone",
+	"entrance",
+	"victor",
 ];
 
 export interface Shot {

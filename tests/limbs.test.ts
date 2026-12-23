@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it } from "vitest";
+import { libraryOf } from "../src/anim/library";
 import { FOOT, onFloor, TOES } from "../src/anim/limbs";
 import { MOVE_ANIMS, SOLES, sampleKeys, strikingLimb } from "../src/anim/moveAnims";
-import { POSES } from "../src/anim/poses";
 import { type Joints, newJoints, type Q, rotateBy, solveSkeleton } from "../src/anim/skeleton";
 import { testArena } from "../src/content/arena";
 import { type FighterDef, heroes } from "../src/content/fighters";
@@ -10,6 +10,7 @@ import { FighterAI } from "../src/sim/ai/fighterAI";
 import { Sim } from "../src/sim/sim";
 import type { Vec3 } from "../src/sim/vec";
 import { DrawnPair } from "./support/drawn";
+import { everyone, posesOf } from "./support/everyone";
 
 /** How the pieces of an arm and a leg are turned on their joints (src/anim/limbs.ts), and the feet on the shins. */
 
@@ -56,9 +57,9 @@ const footOff = (j: Readonly<Joints>, s: "L" | "R") =>
 	between(way(j[`qFoot${s}`], 0, 1, 0), unit(less(j[`knee${s}`], j[`ankle${s}`])));
 
 describe("an elbow and a knee", () => {
-	it("have their point on the outside of the bend, in every pose there is", () => {
-		for (const def of heroes()) {
-			for (const [name, pose] of Object.entries(POSES)) {
+	it("have their point on the outside of the bend, in every pose anybody has", () => {
+		for (const def of everyone()) {
+			for (const [name, pose] of posesOf(def)) {
 				const j = solveSkeleton(pose, def.look.bulk, newJoints());
 				for (const { of, off } of pads(j)) expect(off ?? 0, `${def.name} ${name} ${of}`).toBeLessThan(1);
 			}
@@ -68,16 +69,18 @@ describe("an elbow and a knee", () => {
 
 describe("a foot", () => {
 	it("is never in the floor, and flat on it where a pose has it standing", () => {
-		for (const def of heroes()) {
-			for (const [name, pose] of Object.entries(POSES)) {
+		for (const def of everyone()) {
+			for (const [name, pose] of posesOf(def)) {
 				const j = solveSkeleton(pose, def.look.bulk, newJoints());
 				for (const s of SIDES) {
 					const ankle = j[`ankle${s}`];
 					const what = `${def.name} ${name} ${s}`;
 					if (ankle.y >= FOOT.down + FOOT.round) expect(onFloor(ankle, j[`qFoot${s}`]), what).toBe(true);
-					// (Under a shin that's upright, and no higher than a foot is thick.)
+					// (Under a shin that's upright, and no higher than a foot is thick. Sat there with their ankles crossed,
+					// nobody's standing on them: they lie on their sides.)
 					const shin = unit(less(j[`knee${s}`], ankle));
-					if (ankle.y < 0.081 && shin.y > 0.5) expect(way(j[`qFoot${s}`], 0, 1, 0).y, what).toBeGreaterThan(0.99);
+					if (ankle.y < 0.081 && shin.y > 0.5 && j.pelvis.y > 0.3)
+						expect(way(j[`qFoot${s}`], 0, 1, 0).y, what).toBeGreaterThan(0.99);
 				}
 			}
 		}
@@ -88,13 +91,17 @@ describe("a foot", () => {
 			const move = MOVES[id];
 			if (move.part !== "foot") continue;
 			const s = strikingLimb(id) === "footL" ? "L" : "R";
-			const pose = POSES[sampleKeys(MOVE_ANIMS[id], move.startup).b];
-			const j = solveSkeleton(pose, 1, newJoints());
-			const toes = pose[`toes${s}`];
-			// (A pose that says nothing of its foot has it hanging: nothing anybody kicks with.)
-			expect(toes, id).not.toBe(TOES);
-			expect(footOff(j, s), id).toBeCloseTo(Math.abs(toes), 0);
-			if (SOLES.has(id)) expect(footOff(j, s), id).toBeLessThan(20);
+			const at = sampleKeys(MOVE_ANIMS[id], move.startup).b;
+			for (const def of everyone()) {
+				const what = `${def.name}'s ${id}`;
+				const pose = libraryOf(def.look).poses[at];
+				const j = solveSkeleton(pose, def.look.bulk, newJoints());
+				const toes = pose[`toes${s}`];
+				// (A pose that says nothing of its foot has it hanging: nothing anybody kicks with.)
+				expect(toes, what).not.toBe(TOES);
+				expect(footOff(j, s), what).toBeCloseTo(Math.abs(toes), 0);
+				if (SOLES.has(id)) expect(footOff(j, s), what).toBeLessThan(20);
+			}
 		}
 	});
 });

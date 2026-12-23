@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { Clearance } from "../src/anim/clearance";
 import type { V } from "../src/anim/ik";
+import { libraryOf } from "../src/anim/library";
 import { POSES } from "../src/anim/poses";
 import { limpFrame, Ragdoll } from "../src/anim/ragdoll";
 import { newJoints, solveSkeleton } from "../src/anim/skeleton";
@@ -49,12 +50,12 @@ describe("a knocked-out body", () => {
 	it("lies still once it's down, on its face or its back", () => {
 		// Sixty knockouts on open ground, from all sides, drawn as the game draws them.
 		const rng = new Rng(4);
-		const from = [POSES.guard, POSES.hitHigh, POSES.hitBody, POSES.launched];
+		const from = ["guard", "hitHigh", "hitBody", "launched"] as const;
 		const rose: string[] = [];
 		for (let n = 0; n < 60; n++) {
 			const def = heroes()[n % heroes().length] as FighterDef;
 			const { bulk } = def.look;
-			const pose = from[n % from.length] as (typeof from)[number];
+			const pose = libraryOf(def.look).poses[from[n % from.length] as (typeof from)[number]];
 			const place = { x: 0, y: 0.02, z: 0, yaw: rng.range(0, 6.28), scale: bodyScale(def) };
 			const joints = solveSkeleton(pose, bulk, newJoints());
 			const way = rng.range(0, 6.28);

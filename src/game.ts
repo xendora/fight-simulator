@@ -164,6 +164,7 @@ export async function startGame(progress: (done: number, doing: string) => void)
 				frame: (sim: Sim, m: import("./movie/clip").ClipMoment) => {
 					sfx.heat = m.heat;
 					sfx.update(sim, m.gameDt, locate, view.air, view.steps(sim), underfoot);
+					sfx.flourish(view.flourished, sim, locate);
 				},
 			};
 			const blob = await clip(app, { ...options, signal: filming.signal, hear, sound });
@@ -400,6 +401,7 @@ export async function startGame(progress: (done: number, doing: string) => void)
 			});
 		sfx.mine = app.played && (m === null || playing) ? { timeLeft: app.timeLeft } : null;
 		sfx.update(app.sim, gameDt, locate, view.air, view.steps(app.sim), underfoot);
+		sfx.flourish(view.flourished, app.sim, locate);
 		// What the dummy can be told belongs to training; so do the developer's readouts, if asked for.
 		const training = app.mode === "training";
 		if (help.hidden === training) help.hidden = !training;

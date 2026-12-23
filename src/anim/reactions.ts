@@ -1,8 +1,7 @@
 import { MOVES, type MoveId } from "../content/moves";
 import type { LastHit } from "../sim/fighter";
 import { strikingLimb } from "./moveAnims";
-import type { P3, Pose } from "./pose";
-import { POSES } from "./poses";
+import { leanTo, type P3, type Pose } from "./pose";
 
 /**
  * How a blow rocks whoever it lands on. What the body does goes by where it
@@ -303,9 +302,9 @@ export class Reactions {
 
 	/**
 	 * A blow has landed on them. `way` is which way it went, in their own frame; `strength` is the
-	 * simulation's (0 to 1).
+	 * simulation's (0 to 1); `rocked` how far one throws them, against anybody else (`Motion.rocked`).
 	 */
-	land(zone: Zone, way: Readonly<Way>, strength: number, blocked: boolean): void {
+	land(zone: Zone, way: Readonly<Way>, strength: number, blocked: boolean, rocked = 1): void {
 		const last = this.pushes[0] as Push;
 		const { from, most, for: till } = REELING;
 		const reeling = last.floor ? 0 : Math.min((last.age - from) / (most - from), (till - last.age) / (till - most));
@@ -313,7 +312,7 @@ export class Reactions {
 		this.pushes.unshift(p);
 		p.age = 0;
 		p.floor = zone === "floor";
-		p.much = Math.min(LEAST + MORE, (LEAST + MORE * strength) * (1 + REELING.more * Math.max(0, reeling)));
+		p.much = Math.min(LEAST + MORE, (LEAST + MORE * strength) * (1 + REELING.more * Math.max(0, reeling))) * rocked;
 		if (blocked) p.much *= GUARDED;
 		const to = clear(p.rock);
 		if (zone === "floor") {
@@ -409,19 +408,22 @@ function blend(to: Rock, r: Readonly<Rock>, k: number, limbs = 1): void {
 }
 
 function add(t: Pose, r: Readonly<Rock>, k: number): void {
-	for (const n of NUMS) t[n] += r[n] * k;
+	// (It's thrown the way the blow went, however far round their hips are.)
+	leanTo(t, r.lean * k, r.side * k);
+	for (const n of ["twist", "headPitch", "headYaw"] as const) t[n] += r[n] * k;
 	for (const n of VECS) for (let i = 0; i < 3; i++) (t[n][i] as number) += (r[n][i] as number) * k;
 }
 
-/** Each of them at its most, from the stance: for the checks every pose goes through. */
-export const ROCKED: Readonly<Record<string, Pose>> = Object.fromEntries(
-	(["ROCKS", "TURNED"] as const).flatMap((from) =>
-		Object.entries(from === "ROCKS" ? ROCKS : TURNED)
-			.filter(([name]) => name !== "floor")
-			.map(([name, r]) => {
-				const p = structuredClone(POSES.guard) as Pose;
-				add(p, r, LEAST + MORE);
-				return [from === "ROCKS" ? name : `${name} (their left)`, p];
-			}),
-	),
-);
+/** Each of them at its most, from how somebody stands: for the checks every pose goes through. */
+export const rockedFrom = (stance: Readonly<Pose>, rocked = 1): Readonly<Record<string, Pose>> =>
+	Object.fromEntries(
+		(["ROCKS", "TURNED"] as const).flatMap((from) =>
+			Object.entries(from === "ROCKS" ? ROCKS : TURNED)
+				.filter(([name]) => name !== "floor")
+				.map(([name, r]) => {
+					const p = structuredClone(stance) as Pose;
+					add(p, r, (LEAST + MORE) * rocked);
+					return [from === "ROCKS" ? name : `${name} (their left)`, p];
+				}),
+		),
+	);

@@ -968,6 +968,7 @@ export class App {
 			this.view.director.cutting = CUTTING[style];
 			this.slow.everyHit = style === "duel" ? MOVIE.hitStop : null;
 			this.view.directing = movie !== null;
+			this.view.flourishes = movie === null;
 			this.view.effects.showNumbers = movie === null;
 			this.view.unmarked = movie?.scene.unmarked ?? false;
 			this.ai.showcase = cinematic;
@@ -998,8 +999,13 @@ export class App {
 			if (movie) Object.assign(movie.show, movie.scene.beats[0]?.show);
 			this.view.show(movie?.show ?? null);
 			if (fresh || movie?.scene.dressed) await this.view.warmUp(next);
-			// Each round opens with the camera sweeping in (from alternate sides).
-			if (this.match) this.view.fightCamera.sweepIn(this.match.round % 2 === 1 ? 1 : -1);
+			// A match opens on the two of them as they come in, one and then the other, and it's behind the player as "Fight!"
+			// is called. Each round after that opens with the camera sweeping in (from alternate sides).
+			if (this.match) {
+				const { round } = this.match;
+				if (round > 1) this.view.fightCamera.sweepIn(round % 2 === 1 ? 1 : -1);
+				this.view.enter(round > 1, MATCH.announce);
+			}
 			for (const l of this.restartListeners) l(next);
 		} finally {
 			this.busy = false;
@@ -1049,8 +1055,9 @@ export class App {
 			const { yaw, round } = this.view.fightCamera;
 			const human = this.human.read(yaw, round);
 			if (this.theirs) this.presses |= human.buttons;
-			// (Between rounds, a press is for the next one.)
+			// (Between rounds, a press is for the next one; as they come in, it's enough of that.)
 			if (this.human.pressed && this.skips) this.match?.press();
+			if (this.human.pressed && this.match?.phase === "intro") this.view.leaveOff();
 			// (But a key only tapped is a press for the first of them, not a hold through them all.)
 			const held = ticks > 1 ? this.human.held(human) : human;
 			for (let i = 0; i < ticks; i++) {
@@ -1195,7 +1202,11 @@ export class App {
 			// (And lost, what it was that beat them.)
 			const beaten = winner === 1 && this.theirs ? { beaten: this.coach.report() } : {};
 			match.endRound({ winner, how, perfect, stats, ...beaten });
-			if (match.decided) this.matchOver();
+			if (match.decided) {
+				// (Drawn, it can be won by somebody who didn't win the last of it: nobody makes anything of that.)
+				this.view.victor = match.winner === winner ? winner : null;
+				this.matchOver();
+			}
 		}
 		if (ko) this.slow.knockout(match.decided);
 	}

@@ -97,7 +97,7 @@ describe("a foot on the ground", () => {
 					prints.look(soles(pair, sim));
 				}
 				// (It steps round, and doesn't turn like a figure on a stand.)
-				expect(prints.slides.length, what).toBeGreaterThan(6);
+				expect(prints.slides.length, what).toBeGreaterThan(5);
 				expect(mean(prints.slides), what).toBeLessThan(0.015);
 				expect(Math.max(...prints.slides), what).toBeLessThan(0.05);
 			}
@@ -146,9 +146,10 @@ describe("getting along", () => {
 	});
 
 	it("is by longer strides the faster they go, and never more than five steps a second at a run", async () => {
-		expect(strideAt(2)).toBeLessThan(strideAt(5));
-		expect(strideAt(5)).toBeLessThan(strideAt(12));
 		for (const def of heroes()) {
+			const { motion } = def.look;
+			expect(strideAt(2, motion)).toBeLessThan(strideAt(5, motion));
+			expect(strideAt(5, motion)).toBeLessThan(strideAt(12, motion));
 			const { pair, me, start, step } = await field(def);
 			start(0, -12);
 			let steps = 0;

@@ -9,7 +9,6 @@ import type { Step } from "../anim/gait";
 import { strikingLimb } from "../anim/moveAnims";
 import { SKIN } from "../anim/pair";
 import type { Pose } from "../anim/pose";
-import { POSES } from "../anim/poses";
 import { limpFrame, Ragdoll } from "../anim/ragdoll";
 import { newJoints } from "../anim/skeleton";
 import type { Terrain } from "../anim/terrain";
@@ -38,7 +37,7 @@ export class FighterView {
 	readonly rig: HeroRig;
 	/** Their colours. */
 	readonly look: HeroLook;
-	animator = new Animator();
+	animator: Animator;
 	/** Standing at ease, when a movie has them so. */
 	readonly ease = new Ease();
 	private readonly stars = new StunStars();
@@ -75,7 +74,9 @@ export class FighterView {
 
 	constructor(state: Readonly<FighterState>) {
 		this.look = state.def.look;
-		this.drawn = { state, pose: POSES.guard, x: 0, y: 0, z: 0, yaw: 0, scale: bodyScale(state.def), limp: null };
+		this.animator = new Animator(this.look);
+		const pose = this.animator.out;
+		this.drawn = { state, pose, x: 0, y: 0, z: 0, yaw: 0, scale: bodyScale(state.def), limp: null };
 		this.rig = new HeroRig(state.def.look);
 		this.bulk = state.def.look.bulk;
 		this.rig.root.name = state.def.name;
@@ -142,7 +143,7 @@ export class FighterView {
 	 * (not the pose, the limp body, the cape's swing, a grip or a glow).
 	 */
 	reset(state: Readonly<FighterState>): void {
-		this.animator = new Animator();
+		this.animator = new Animator(state.def.look);
 		this.ease.set(0);
 		this.pose = null;
 		this.ragdoll = null;
@@ -171,7 +172,7 @@ export class FighterView {
 		const c = state.pos;
 		const root = this.rig.root;
 		root.position.set(p.x + (c.x - p.x) * alpha, p.y + (c.y - p.y) * alpha - SKIN, p.z + (c.z - p.z) * alpha);
-		root.rotation.y = state.prevFacing + angleDelta(state.prevFacing, state.facing) * alpha;
+		root.rotation.y = state.prevFacing + angleDelta(state.prevFacing, state.facing) * alpha + this.animator.yawed;
 		// Standing (or lying) on the ground as it now is: down in a crater, up on its lip.
 		if (this.terrain) {
 			root.position.y += this.terrain.settle(root.position.x, root.position.z, root.position.y + SKIN);

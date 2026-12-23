@@ -2,6 +2,7 @@ import * as THREE from "three/webgpu";
 import { Blood } from "../anim/blood";
 import { Clearance } from "../anim/clearance";
 import { groundKeeps, indoorGround } from "../anim/floorDamage";
+import type { Flourished } from "../anim/flourish";
 import type { Step } from "../anim/gait";
 import { poseOrder } from "../anim/pair";
 import { TERRAIN, Terrain } from "../anim/terrain";
@@ -73,6 +74,13 @@ const UNSEEN = 0.2;
 const RUSH_EVERY = 0.5;
 
 /**
+ * As a match is called the camera's on the one it follows for this much of that, then on the other, and behind the first
+ * of them again for "Fight!". Whoever has won stands there for so long before they do anything about it (s); and coming
+ * down out of the air, coming in, is as hard a landing as this (0..1).
+ */
+const FLOURISHED = { first: 0.63, after: 0.15, landing: 0.22 } as const;
+
+/**
  * Everything drawn on screen. It only ever reads the simulation; nothing in
  * here changes game state.
  */
@@ -84,6 +92,17 @@ export class GameView {
 	/** A movie's camera (see director.ts), in place of the fight's while `directing`. */
 	readonly director = new Director();
 	directing = false;
+	/**
+	 * Do they come in as a round's called, and does whoever wins it make something of that (see flourish.ts)? In any fight
+	 * but a movie's, which has its own way with them. And what there was to hear of it as they were last drawn.
+	 */
+	flourishes = false;
+	readonly flourished: Flourished[] = [];
+	/** Coming in, with the camera on one of them and then the other: how long that has been so, and for how long it is (s). */
+	private coming: { at: number; until: number } | null = null;
+	/** Whoever has won the match, once they have: the camera goes to them as they make something of it (`crowned`: it has). */
+	victor: 0 | 1 | null = null;
+	crowned = false;
 	/** What in the street the director keeps in front of or looks over (cars, crates, bystanders), this frame. */
 	private readonly blockers: Blocker[] = [];
 	private readonly heads = [new THREE.Vector3(), new THREE.Vector3()];
@@ -468,6 +487,9 @@ export class GameView {
 				if (shown >= 0.7 && this.flashes) this.grade?.blowLanded(shown);
 			} else if (e.type === "ko") {
 				this.impact.landed({ victim: e.victim, weight: 1, move: "ko", ko: true });
+				this.won(e.winner, sim);
+			} else if (e.type === "timeUp") {
+				this.won(e.winner, sim);
 			} else if (e.type === "guardBreak" || e.type === "burst") {
 				this.push(0.5);
 			} else if (e.type === "parry") {
@@ -494,6 +516,69 @@ export class GameView {
 				this.push(0.4 + 0.6 * e.power);
 			}
 		}
+	}
+
+	/**
+	 * They come in, as a match's round is called: at the start of its first with the camera on one of them and then the
+	 * other, `until` so long into it (s), and in a later one (`again`) seen from where it always is.
+	 */
+	enter(again: boolean, until: number): void {
+		for (const [i, f] of this.fighters.entries()) f.animator.enter(i === this.follow ? 0 : 1, again);
+		this.coming = again ? null : { at: 0, until };
+		if (again) return;
+		this.directing = true;
+		this.director.reset();
+		this.director.cue({ kind: "entrance", hold: until }, this.follow);
+	}
+
+	/** That's enough of that: somebody's ready to get on with it. */
+	leaveOff(): void {
+		for (const f of this.fighters) f.animator.leaveOff();
+		if (this.coming) this.coming.at = this.coming.until;
+	}
+
+	/** The camera, as they come in. */
+	private comeIn(dt: number): void {
+		const { coming } = this;
+		if (!coming) return;
+		const was = coming.at;
+		coming.at += dt;
+		const turn = coming.until * FLOURISHED.first;
+		if (was < turn && coming.at >= turn)
+			this.director.cue({ kind: "entrance", hold: coming.until }, (1 - this.follow) as 0 | 1);
+		if (coming.at < coming.until) return;
+		this.coming = null;
+		this.directing = false;
+	}
+
+	/** Somebody has won the round (null: nobody has): one or the other of what they do for it, by turns, once they're free to. */
+	private won(who: 0 | 1 | null, sim: Sim): void {
+		if (who === null || !this.flourishes) return;
+		this.fighters[who]?.animator.win((sim.seed % 2) as 0 | 1, FLOURISHED.after);
+	}
+
+	/** What they did to be heard, and what comes down hard raises dust and marks the ground under it, as in a fight. */
+	private flourishing(sim: Sim): void {
+		this.flourished.length = 0;
+		for (const f of sim.fighters) {
+			const view = this.fighters[f.index];
+			for (const mark of view?.animator.marks ?? []) {
+				this.flourished.push({ who: f.index, mark });
+				if (mark !== "land") continue;
+				const landed: SimEvent[] = [
+					{ type: "land", tick: sim.tick, who: f.index, point: { ...f.pos }, strength: FLOURISHED.landing },
+				];
+				this.effects.handle(landed, sim);
+				this.dig(landed, sim);
+			}
+		}
+		const { victor } = this;
+		if (victor === null || this.crowned || !this.fighters[victor]?.animator.performing) return;
+		this.coming = null;
+		this.crowned = true;
+		this.directing = true;
+		this.director.reset();
+		this.director.cue({ kind: "victor", hold: Number.POSITIVE_INFINITY }, victor);
 	}
 
 	/** The camera pushed in for a moment by something this big (0..1), as much as the player wants shaken. */
@@ -919,6 +1004,9 @@ export class GameView {
 	 */
 	setSim(sim: Sim, sameFight = false): void {
 		this.debris.reset();
+		this.coming = null;
+		this.crowned = false;
+		if (!sameFight) this.victor = null;
 		const city = isCity(sim.arena) && sim.destruction ? sim.arena : null;
 		if (city) this.goTo(city);
 		if (city && sim.destruction && this.city?.fits(city)) {
@@ -1330,6 +1418,8 @@ export class GameView {
 		// Last: no part of anyone is ever drawn inside the floor, a wall or a block.
 		const t1 = performance.now();
 		if (this.clearance) for (const f of this.fighters) f.keepClear(this.clearance);
+		this.flourishing(sim);
+		this.comeIn(dt);
 		this.crowdView.update(this.terrain, dt, this.crowdFrame(sim));
 		const t2 = performance.now();
 		// (The one the camera stays with comes first.)
@@ -1392,7 +1482,9 @@ export class GameView {
 			const [p, q] = this.fighters.map((f) => f.root.position) as [THREE.Vector3, THREE.Vector3];
 			this.streetLamps.update(lit, (p.x + q.x) / 2, (p.z + q.z) / 2, this.fire.alight, dt);
 		}
-		this.rain.update(dt, this.directing ? 0 : this.fightCamera.under);
+		// (A movie's shot can be of somewhere else than where they are; a match's of one of them isn't.)
+		const shown = this.flourishes ? this.roofed : 0;
+		this.rain.update(dt, this.directing ? shown : this.fightCamera.under);
 		this.effects.update(dt, realDt, this.camera);
 		this.struck(sim);
 		this.shockwaves.update(dt);
@@ -1516,6 +1608,7 @@ export class GameView {
 				heads: [heads[0] as THREE.Vector3, heads[1] as THREE.Vector3],
 				fists: [this.fists[0] as THREE.Vector3, this.fists[1] as THREE.Vector3],
 				gaze: [gaze(0), gaze(1)],
+				facing: [forwardOf(sim.fighters[0]), forwardOf(sim.fighters[1])],
 				flying: [flying(0), flying(1)],
 			},
 			dt,

@@ -133,6 +133,21 @@ export function chestShape(b: number): THREE.BufferGeometry {
 	return carved(loft(capped(scaleRings(CHEST, b), 0.002), 36), b, chestCarve, CHEST_Y);
 }
 
+/**
+ * The comic look's: a drum, tapered to the waist and flattened front to back, its top sloping in to the neck. (A cape
+ * lies on that and goes down their back: with the top as wide as the shoulders, the cloth was in it.)
+ */
+export function chestDrum(b: number): THREE.BufferGeometry {
+	const geo = new THREE.CylinderGeometry(0.2 * b, 0.15 * b, 0.36, 16, 8);
+	const p = geo.getAttribute("position") as THREE.BufferAttribute;
+	for (let i = 0; i < p.count; i++) {
+		if (p.getY(i) > 0.179) p.setXYZ(i, p.getX(i) * 0.72, 0.18, p.getZ(i) * 0.72);
+	}
+	geo.computeVertexNormals();
+	geo.scale(1, 1, 0.66);
+	return geo;
+}
+
 /** The chest's height, bottom to top (its rings'), for the carving. */
 const CHEST_Y = [-0.182, 0.182] as const;
 
@@ -386,6 +401,28 @@ export function intoOpening(dx: number, dy: number, dz: number): number {
 	const across = (Math.atan2(dx, dz) * 180) / Math.PI;
 	const up = (Math.asin(Math.max(-1, Math.min(1, dy / l))) * 180) / Math.PI;
 	return Math.min(OPENING.across - Math.abs(across), OPENING.top - up, up - OPENING.bottom);
+}
+
+/** What the comic look's cowl leaves bare, the jaw: so far round to either side of straight ahead, and from so far down (degrees, along the ball's own lines). */
+const JAW = { across: 75, top: -10 } as const;
+
+/** What the comic look has over the head: a cowl or a hood, a ball round all of it down to the neck, with the jaw's or the face's opening left out. */
+export function headShell(radius: number, hood: boolean): THREE.BufferGeometry {
+	const ball = new THREE.SphereGeometry(radius, 24, 18);
+	const pos = ball.getAttribute("position") as THREE.BufferAttribute;
+	const index = ball.getIndex() as THREE.BufferAttribute;
+	const kept: number[] = [];
+	const D = 180 / Math.PI;
+	for (let i = 0; i < index.count; i += 3) {
+		const [a, b, c] = [index.getX(i), index.getX(i + 1), index.getX(i + 2)];
+		const x = pos.getX(a) + pos.getX(b) + pos.getX(c);
+		const y = pos.getY(a) + pos.getY(b) + pos.getY(c);
+		const z = pos.getZ(a) + pos.getZ(b) + pos.getZ(c);
+		const jaw = Math.abs(Math.atan2(x, z)) * D < JAW.across && Math.atan2(y, Math.hypot(x, z)) * D < JAW.top;
+		if (hood ? hoodOpening(x, y, z) < 0.5 : !jaw) kept.push(a, b, c);
+	}
+	ball.setIndex(kept);
+	return ball;
 }
 
 /**

@@ -1,3 +1,5 @@
+import { MOTIONS, type Motion } from "./motion";
+
 /** Shapes for the generated chest emblem. */
 export type Emblem = "chevron" | "diamond" | "star";
 
@@ -27,6 +29,8 @@ export interface HeroLook {
 	emblem: Emblem;
 	/** Width of the body relative to a standard build (1 = standard). */
 	bulk: number;
+	/** How they carry themselves. */
+	motion: Motion;
 	/**
 	 * A cape, if they wear one: its colour and lining, how far it hangs (metres), how wide it is at the top (1: from
 	 * shoulder to shoulder) and how many times that at the hem, and how many folds it hangs in.
@@ -124,6 +128,7 @@ export function heroes(): Roster {
 				smear: { on: 0x14c4bd, back: 0xf7b22a, into: 0x2a5cff },
 				emblem: "chevron",
 				bulk: 0.92,
+				motion: MOTIONS.kestrel,
 				// Long and light: it streams out behind a hero who's always moving.
 				cape: { color: 0xf2b632, lining: 0x9a6a12, length: 1.02, width: 0.96, flare: 1.75, folds: 6 },
 				// Weathered teal, near-black slate, tarnished brass; an ochre cape lined in brown.
@@ -162,6 +167,7 @@ export function heroes(): Roster {
 				smear: { on: 0xe8231a, back: 0xe9dcc0, into: 0xff8f1f },
 				emblem: "diamond",
 				bulk: 1.15,
+				motion: MOTIONS.basalt,
 				// Short and heavy: a mantle to the small of the back.
 				cape: { color: 0x2b2e35, lining: 0x8f2a25, length: 0.66, width: 1.06, flare: 1.2, folds: 5 },
 				// Oxblood, gunmetal, old bone; a charcoal mantle lined in dark red.
@@ -203,6 +209,7 @@ export function heroes(): Roster {
 				smear: { on: 0x52ff7c, back: 0xe9e2cf, into: 0xd4ffe2 },
 				emblem: "star",
 				bulk: 0.86,
+				motion: MOTIONS.vesper,
 				hood: true,
 				// Long and narrow: a scarf down to the backs of the knees.
 				cape: { color: 0xd8d0bd, lining: 0x1d5b63, length: 1.15, width: 0.84, flare: 0.66, folds: 2 },

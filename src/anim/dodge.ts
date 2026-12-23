@@ -1,7 +1,6 @@
 import { DODGE } from "../sim/combat";
-import type { P3, Pose } from "./pose";
-import { copyPose, lerpPose } from "./pose";
-import { POSES } from "./poses";
+import type { Library } from "./library";
+import { copyPose, leanTo, lerpPose, type P3, type Pose, turnHips } from "./pose";
 
 /**
  * A dodge, as they carry it: shoved off low on the far leg, over the ground with the knees up, and down onto the near
@@ -20,26 +19,44 @@ const KEYS = [
 ] as const;
 /** The hips are this far ahead of the middle of their feet as they push off, and behind it as they land (m). */
 const AHEAD = 0.05;
+/** Whoever turns to go shoulder first is round by the first of these, and back by the second. */
+const ROUND = [4, 15] as const;
 
 /**
+ * @param own whose dodge it is: how low they go, how far over they lean, and whether it's shoulder first (`Motion.dodge`)
  * @param frame since the dodge began, and which way it goes (a unit long: ahead of them, and to their left)
  * @param upright how much of the leaning is left out: come up against the other one (0 to 1)
  */
-export function dodgePose(t: Pose, frame: number, fwd: number, left: number, upright: number): void {
+export function dodgePose(
+	t: Pose,
+	{ poses, motion }: Readonly<Library>,
+	frame: number,
+	fwd: number,
+	left: number,
+	upright: number,
+): void {
 	let i = 1;
 	while (i < KEYS.length - 1 && frame > (KEYS[i] as (typeof KEYS)[number]).at) i++;
 	const a = KEYS[i - 1] as (typeof KEYS)[number];
 	const b = KEYS[i] as (typeof KEYS)[number];
 	const k = ease(Math.max(0, Math.min(1, (frame - a.at) / (b.at - a.at))));
 	const low = a.low + (b.low - a.low) * k;
-	const leans = (a.leans + (b.leans - a.leans) * k) * (1 - upright);
+	const leans = (a.leans + (b.leans - a.leans) * k) * (1 - upright) * motion.dodge.leans;
 	const out = a.out + (b.out - a.out) * k;
 
-	copyPose(t, POSES.guard);
-	lerpPose(t, t, POSES.dodge, ease(Math.min(1, low / 0.2)));
-	t.hip[1] = (POSES.guard.hip[1] as number) - low;
-	t.lean = (POSES.guard.lean as number) * 0.6 + leans * fwd;
-	t.side = -leans * 0.9 * left;
+	const { stance } = motion;
+	copyPose(t, poses.guard);
+	lerpPose(t, t, poses.dodge, ease(Math.min(1, low / 0.2)));
+	t.hip[1] = stance.hip - low * motion.dodge.low;
+	t.lean = 0;
+	t.side = 0;
+	leanTo(t, stance.lean * 0.6 + leans * fwd, -leans * 0.9 * left);
+	// (Going forward it's the left one that leads, going back the right; to a side, the near one's there already.)
+	const round = motion.dodge.shoulder * fwd * ease(Math.min(1, frame / ROUND[0])) * (1 - upright);
+	const back = 1 - ease(Math.max(0, Math.min(1, (frame - ROUND[0]) / (ROUND[1] - ROUND[0]))));
+	turnHips(t, -0.5 * round * back);
+	t.twist -= 0.5 * round * back;
+	t.headYaw += round * back;
 	t.hip[2] += AHEAD * fwd * (leans / 24);
 	t.hip[0] += AHEAD * left * (leans / 24);
 	// (Looking where they were looking, whatever the rest of them does.)

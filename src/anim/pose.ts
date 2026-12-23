@@ -107,6 +107,25 @@ export function pose(partial: Partial<Pose>, base: Readonly<Pose> = NEUTRAL_POSE
 	return out;
 }
 
+/** Lean a pose further this way over the ground (degrees: forward, and to their left), whichever way its hips are turned. */
+export function leanTo(p: Pose, fwd: number, left: number): void {
+	const c = Math.cos((p.pelvisYaw * Math.PI) / 180);
+	const s = Math.sin((p.pelvisYaw * Math.PI) / 180);
+	p.lean += fwd * c + left * s;
+	p.side += left * c - fwd * s;
+}
+
+/** Turn a pose's hips this far to its left (degrees), with the rest of it left as it was over the ground: how it leans, and where the chest faces. */
+export function turnHips(p: Pose, by: number): void {
+	const { lean, side } = p;
+	const c = Math.cos((by * Math.PI) / 180);
+	const s = Math.sin((by * Math.PI) / 180);
+	p.lean = lean * c + side * s;
+	p.side = side * c - lean * s;
+	p.pelvisYaw += by;
+	p.twist -= by;
+}
+
 /** out = a + (b − a)·t, written into out (which may be a or b). */
 export function lerpPose(out: Pose, a: Readonly<Pose>, b: Readonly<Pose>, t: number): Pose {
 	for (const k of NUM_KEYS) out[k] = a[k] + (b[k] - a[k]) * t;

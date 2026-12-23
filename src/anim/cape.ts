@@ -70,18 +70,19 @@ const SHEAR = 0.5;
 /**
  * What it lies on (metres, for an ordinary body, across by its build). Its top edge goes round the back of the neck, so
  * high over the line between the shoulders and so far behind it at the nape, to the top of a shoulder at each end: on
- * the pad there (`pad` from the joint), a little behind the middle of it. Their back is this deep behind that line at
- * the shoulders and at the hips, and this wide (half of it); over the line it's shallower, by `slopes` for each metre,
- * and there's none of it over `top`.
+ * the pad there (`pad` from the joint), a little behind the middle of it. (At the nape that's on top of their back as
+ * it's drawn, and out near the edge of it: any lower or further in, and the cloth went down through their shoulders and
+ * came out of the middle of their back.) Their back is this deep behind that line at the shoulders and at the hips, and
+ * this wide (half of it); over the line it's shallower, by `slopes` for each metre, and there's none of it over `top`.
  */
 const SITS = {
-	nape: { up: 0.055, back: 0.078 },
-	ends: { pad: 0.09, back: 0.02 },
+	nape: { up: 0.084, back: 0.13 },
+	ends: { pad: 0.09, back: 0.045 },
 	joint: 0.19,
 	deep: [0.13, 0.124],
 	half: [0.2, 0.168],
-	slopes: 0.5,
-	top: 0.045,
+	slopes: 0.1,
+	top: 0.075,
 } as const;
 /**
  * Keeping it down the back (see `offTrunk`; metres, for a body of ordinary size): where past the hips it may begin to
@@ -297,7 +298,8 @@ export class Cape {
 	/** Which of its points are on their wearer, or nearly (1), and up against something solid, or nearly (2): see `NEAR`. */
 	readonly against = new Uint8Array(CAPE_COLS * CAPE_ROWS);
 	private readonly one = new Float32Array(3);
-	/** How high over the line of the shoulders its two top corners are: on the pads. */
+	/** How far back its top edge is at each column (it goes round as their back does), and how high over the line of the shoulders its two corners are: on the pads. */
+	private readonly round: number[] = [];
 	private readonly ends: number;
 	/** Spacing down the cloth and across each row (standard body; scaled by the wearer's size). */
 	private readonly down: number;
@@ -310,7 +312,13 @@ export class Cape {
 
 	constructor(readonly spec: CapeSpec) {
 		this.down = spec.length / (CAPE_ROWS - 1);
-		const { pad, back } = SITS.ends;
+		const half = SITS.joint * spec.width;
+		for (let c = 0; c < CAPE_COLS; c++) {
+			const x = (half * ((2 * c) / (CAPE_COLS - 1) - 1)) / SITS.half[0];
+			this.round.push(Math.max(SITS.ends.back, SITS.nape.back * Math.sqrt(Math.max(0, 1 - x * x))));
+		}
+		const { pad } = SITS.ends;
+		const back = this.round[0] as number;
 		const aside = SITS.joint * (1 - spec.width) * spec.bulk;
 		this.ends = Math.sqrt(Math.max(SITS.nape.up ** 2, (pad ** 2 - back ** 2) * spec.bulk ** 2 - aside ** 2));
 		this.across = [];
@@ -464,7 +472,7 @@ export class Cape {
 			// (From the left shoulder to the right.)
 			const out = (2 * c) / (CAPE_COLS - 1) - 1;
 			const side = -0.5 * width * out;
-			const back = (SITS.nape.back + (SITS.ends.back - SITS.nape.back) * out * out) * bulk * scale;
+			const back = (this.round[c] as number) * bulk * scale;
 			const up = (SITS.nape.up + (this.ends - SITS.nape.up) * out * out) * scale;
 			const i = c * 3;
 			pts[i] = t.x + t.sx * side + (on[AT.back] as number) * back - t.ax * up;

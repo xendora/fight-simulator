@@ -11,6 +11,8 @@ export interface Framing {
 	look: Vec3;
 	fov: number;
 	roll: number;
+	/** What it looks at is this far to one side of the picture's middle (-1: its left edge, 1: its right). */
+	aside?: number;
 }
 
 /** What a shot is framed on: each fighter's feet and height, and anything flying. */
@@ -24,6 +26,8 @@ export interface Subjects {
 	/** The nearer fist of each, as drawn; and for one lying knocked out, the way their face looks. */
 	fists?: readonly [Readonly<Vec3>, Readonly<Vec3>];
 	gaze?: readonly [Readonly<Vec3> | null, Readonly<Vec3> | null];
+	/** The way each faces (if known: else it's toward the other one). */
+	facing?: readonly [{ x: number; z: number }, { x: number; z: number }];
 	/** A fighter flying from a super hurl: the way they're going (null: nobody). */
 	flying: readonly [{ x: number; z: number } | null, { x: number; z: number } | null];
 }
@@ -271,10 +275,10 @@ export function frameShot(take: Readonly<Take>, s: Readonly<Subjects>): Framing 
 	const pz = fx * take.side;
 	const mid = { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2, z: (a.z + b.z) / 2 };
 	const chest = (p: Readonly<Vec3>, h: number) => ({ x: p.x, y: p.y + h * 0.62, z: p.z });
-	const turn = (angle: number) => {
+	const turn = (angle: number, from = { x: fx, z: fz }) => {
 		const c = Math.cos(angle * take.side);
 		const sn = Math.sin(angle * take.side);
-		return { x: fx * c - fz * sn, z: fx * sn + fz * c };
+		return { x: from.x * c - from.z * sn, z: from.x * sn + from.z * c };
 	};
 	const t = take.t;
 	switch (take.kind) {
@@ -430,6 +434,31 @@ export function frameShot(take: Readonly<Take>, s: Readonly<Subjects>): Framing 
 				eye: { x: a.x + px * 8.5, y: Math.max(0.5, a.y * 0.6 + 1.1), z: a.z + pz * 8.5 },
 				look: { x: a.x, y: a.y + 0.95, z: a.z },
 				fov: 26,
+				roll: 0,
+			};
+		}
+		case "entrance": {
+			// (The round's being called across the middle.)
+			const w = turn(26 * DEG);
+			const r = ah * (2.1 - 0.12 * Math.min(1, t));
+			return {
+				eye: { x: a.x + w.x * r, y: a.y + ah * 0.4, z: a.z + w.z * r },
+				look: { x: a.x, y: a.y + ah * 0.62, z: a.z },
+				fov: 40,
+				roll: 0,
+				aside: take.on === 0 ? -0.42 : 0.42,
+			};
+		}
+		case "victor": {
+			// (Whoever they beat may be lying right there: seen over them, not through them. And somewhere else than they
+			// were last seen: it's from in front of the one who's won.)
+			const u = smooth(Math.min(1, t / 3.5));
+			const w = turn((40 - 18 * u) * DEG, s.facing?.[take.on]);
+			const r = ah * (2.35 - 0.35 * u);
+			return {
+				eye: { x: a.x + w.x * r, y: a.y + ah * 0.36, z: a.z + w.z * r },
+				look: { x: a.x, y: a.y + ah * 0.58, z: a.z },
+				fov: 40,
 				roll: 0,
 			};
 		}
@@ -669,6 +698,7 @@ export class Director {
 	private readonly look: Vec3 = { x: 0, y: 0, z: 0 };
 	private fov = 45;
 	private roll = 0;
+	private aside = 0;
 	private snap = true;
 	/** Seconds the shot has gone without seeing who it's about (it cuts to one that can, before long). */
 	private hidden = 0;
@@ -824,6 +854,7 @@ export class Director {
 			Object.assign(this.look, want.look);
 			this.fov = want.fov;
 			this.roll = want.roll;
+			this.aside = want.aside ?? 0;
 			this.snap = false;
 		} else {
 			// (A flight is fast: it keeps right up with it.)
@@ -852,6 +883,11 @@ export class Director {
 		camera.position.set(this.eye.x + jx, this.eye.y + jy, this.eye.z);
 		camera.up.set(0, 1, 0);
 		camera.lookAt(this.look.x + jx * 0.5, this.look.y + jy * 0.5, this.look.z);
+		// (Looking past them, not at them: worked out with them in the middle, so that a wall beside them is nothing to it.)
+		if (this.aside !== 0) {
+			const across = Math.tan((this.fov * DEG) / 2) * camera.aspect;
+			camera.rotateOnWorldAxis(camera.up, Math.atan(this.aside * across));
+		}
 		if (this.roll !== 0) camera.rotateZ(this.roll);
 		if (Math.abs(camera.fov - this.fov) > 0.01) {
 			camera.fov = this.fov;

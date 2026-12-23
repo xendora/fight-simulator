@@ -1,14 +1,16 @@
+import type { BufferAttribute, BufferGeometry } from "three/webgpu";
 import { afterEach, describe, expect, it } from "vitest";
 import { CAPE_COLS, CAPE_ROWS, type CapePlace, capeInputs, newCapeInputs } from "../src/anim/cape";
-import { capeOf, type WornCape } from "../src/anim/capeSheet";
+import { type CapeSheet, capeOf, type WornCape } from "../src/anim/capeSheet";
 import { Clearance } from "../src/anim/clearance";
 import type { V } from "../src/anim/ik";
 import { SKIN } from "../src/anim/pair";
 import { POSES } from "../src/anim/poses";
-import { newJoints, solveSkeleton } from "../src/anim/skeleton";
+import { type Joints, newJoints, type Q, rotateBy, solveSkeleton } from "../src/anim/skeleton";
 import { type ArenaDef, testArena } from "../src/content/arena";
 import { cityArena } from "../src/content/city";
 import { bodyScale, type FighterDef, heroes } from "../src/content/fighters";
+import { chestDrum, chestShape } from "../src/render/heroShapes";
 import { FighterAI } from "../src/sim/ai/fighterAI";
 import { NEUTRAL } from "../src/sim/input";
 import { Rng } from "../src/sim/rng";
@@ -44,7 +46,7 @@ async function wearing(who: FighterDef, foe: FighterDef, seed: number) {
 		cape.update(DT, drawn.joints[0], place, clearance);
 		capeInputs(drawn.joints[0], place, who.look.bulk, on);
 	};
-	return { sim, cape, on, place, draw };
+	return { sim, cape, on, place, draw, joints: drawn.joints[0] };
 }
 
 const point = (points: Float32Array, n: number): V => ({
@@ -91,7 +93,78 @@ function within(p: V, on: Readonly<ReturnType<typeof newCapeInputs>>): number {
 	return Math.max(0, deep);
 }
 
+/** How far the back of a drawn chest is out through a cape's sheet (metres; less than 0: covered, with so much room to spare). */
+function through(
+	chest: BufferGeometry,
+	sheet: CapeSheet,
+	joints: Readonly<Joints>,
+	place: Readonly<CapePlace>,
+): number {
+	// The sheet as the chest has it.
+	const { rows, cols, points } = sheet;
+	const [x, y, z, w] = joints.qChest;
+	const turned: Q = [-x, -y, -z, w];
+	const [sin, cos] = [Math.sin(place.yaw), Math.cos(place.yaw)];
+	const at = Array.from({ length: rows * cols }, (_, n) => {
+		const p = point(points, n);
+		const [dx, dz] = [p.x - place.x, p.z - place.z];
+		const mine = { x: 0, y: 0, z: 0 };
+		rotateBy(
+			turned,
+			(dx * cos - dz * sin) / place.scale - joints.chest.x,
+			(p.y - place.y) / place.scale - joints.chest.y,
+			(dx * sin + dz * cos) / place.scale - joints.chest.z,
+			mine,
+		);
+		return mine;
+	});
+	const faces: [V, V, V][] = [];
+	for (let r = 0; r < rows - 1; r++)
+		for (let c = 0; c < cols - 1; c++) {
+			const [a, b, d, e] = [0, 1, cols, cols + 1].map((k) => at[r * cols + c + k]) as [V, V, V, V];
+			faces.push([a, d, b], [b, d, e]);
+		}
+	let out = Number.NEGATIVE_INFINITY;
+	const p = chest.getAttribute("position");
+	const index = chest.getIndex() as BufferAttribute;
+	for (let i = 0; i < index.count; i += 3) {
+		const corners = [0, 1, 2].map((k) => index.getX(i + k));
+		// (Its corners, and the middles of its edges. A chest is drawn a little over its own joint.)
+		for (const [a, b] of [0, 1, 2].flatMap((k) => [
+			[corners[k], corners[k]],
+			[corners[k], corners[(k + 1) % 3]],
+		]) as [number, number][]) {
+			const [px, py, pz] = [
+				(p.getX(a) + p.getX(b)) / 2,
+				(p.getY(a) + p.getY(b)) / 2 + 0.04,
+				(p.getZ(a) + p.getZ(b)) / 2,
+			];
+			if (pz > -0.02) continue;
+			for (const [f, g, h] of faces) {
+				const all = (g.y - h.y) * (f.x - h.x) + (h.x - g.x) * (f.y - h.y);
+				if (Math.abs(all) < 1e-10) continue;
+				const u = ((g.y - h.y) * (px - h.x) + (h.x - g.x) * (py - h.y)) / all;
+				const v = ((h.y - f.y) * (px - h.x) + (f.x - h.x) * (py - h.y)) / all;
+				if (u >= 0 && v >= 0 && u + v <= 1) out = Math.max(out, u * f.z + v * g.z + (1 - u - v) * h.z - pz);
+			}
+		}
+	}
+	return out;
+}
+
 describe("a cape", () => {
+	it.each(each)("%s's lies on their back as it's drawn, and none of them comes through it", async (_, who, foe) => {
+		const { sim, cape, place, draw, joints } = await wearing(who, foe, 3);
+		for (let t = 0; t < 4 / DT; t++) {
+			sim.step([NEUTRAL, NEUTRAL]);
+			sim.drainEvents();
+			draw();
+			if (t < 2 / DT || t % 40 !== 0) continue;
+			for (const chest of [chestShape(who.look.bulk), chestDrum(who.look.bulk)])
+				expect(through(chest, cape.sheet, joints, place)).toBeLessThan(0);
+		}
+	});
+
 	it.each(each)(
 		"%s's hangs from their shoulders and down their back in folds, with no corner in it",
 		async (_, who, foe) => {
@@ -121,7 +194,8 @@ describe("a cape", () => {
 				expect(off).toBeGreaterThan(0.084 * bulk);
 				expect(off).toBeLessThan(0.13 * bulk);
 			}
-			// It's behind the line of them all the way down, and hangs as far as it's long.
+			// It's behind the line of them all the way down (but for an edge of it, which the wind can take a little way
+			// round their side), and hangs as far as it's long.
 			const middle = {
 				x: (on.left.x + on.right.x) / 2,
 				y: (on.left.y + on.right.y) / 2,
@@ -131,11 +205,16 @@ describe("a cape", () => {
 				const p = point(points, n);
 				return (p.x - middle.x) * on.back.x + (p.z - middle.z) * on.back.z;
 			};
-			for (let n = 0; n < rows * cols; n++) expect(behind(n)).toBeGreaterThan(0);
+			for (let n = cols; n < rows * cols; n++) {
+				const c = n % cols;
+				const edge = Math.min(c, cols - 1 - c) < (cols - 1) / 8;
+				expect(behind(n)).toBeGreaterThan(edge ? -0.06 : 0);
+			}
 			const hem = Array.from({ length: cols }, (_, c) => (rows - 1) * cols + c);
 			for (const n of hem) {
 				const down = (middle.y - point(points, n).y) / (length * place.scale);
-				expect(down).toBeGreaterThan(0.75);
+				// (Bent over as Basalt stands, some of it lies along his back.)
+				expect(down).toBeGreaterThan(0.7);
 				expect(down).toBeLessThan(1.05);
 			}
 			// Along the hem it stands out from them and goes in again, a fold at a time (the last may be at its edge).

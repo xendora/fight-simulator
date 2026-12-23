@@ -20,7 +20,7 @@ export type Body = Record<
  * kept clear of everything solid (see `FighterView`). Call `pose` after every tick.
  */
 export class DrawnPair {
-	readonly animators = [new Animator(), new Animator()] as const;
+	readonly animators: readonly [Animator, Animator];
 	readonly shifts = [
 		{ x: 0, y: 0, z: 0 },
 		{ x: 0, y: 0, z: 0 },
@@ -28,6 +28,9 @@ export class DrawnPair {
 	readonly bodies: readonly [Body, Body] = [{} as Body, {} as Body];
 	/** Their joints, each in their own frame. */
 	readonly joints = [newJoints(), newJoints()] as const;
+	/** The most any part of each was inside anything, as last posed (m), and which. */
+	readonly deep: [number, number] = [0, 0];
+	readonly part: [string, string] = ["", ""];
 	private readonly clearance: Clearance;
 
 	constructor(
@@ -35,6 +38,8 @@ export class DrawnPair {
 		arena: ArenaDef,
 	) {
 		this.clearance = new Clearance(arena, sim.destruction ?? undefined, sim.props ?? undefined);
+		const [a, b] = sim.fighters;
+		this.animators = [new Animator(a.def.look), new Animator(b.def.look)];
 	}
 
 	/** The feet that came down as they were last posed. */
@@ -47,10 +52,12 @@ export class DrawnPair {
 	pose(dt = DT): void {
 		const poses = posePair(this.sim.fighters, this.animators, dt, this.shifts);
 		for (const f of this.sim.fighters) {
-			const at = { x: f.pos.x, y: f.pos.y - SKIN, z: f.pos.z, yaw: f.facing, scale: bodyScale(f.def) };
+			const yaw = f.facing + this.animators[f.index].yawed;
+			const at = { x: f.pos.x, y: f.pos.y - SKIN, z: f.pos.z, yaw, scale: bodyScale(f.def) };
 			const j = this.joints[f.index];
 			const shift = this.shifts[f.index];
-			this.clearance.fit(poses[f.index], f.def.look.bulk, at, j, shift);
+			this.deep[f.index] = this.clearance.fit(poses[f.index], f.def.look.bulk, at, j, shift);
+			this.part[f.index] = this.clearance.deepestPart;
 			const c = Math.cos(at.yaw);
 			const s = Math.sin(at.yaw);
 			for (const [name, p] of Object.entries(j)) {

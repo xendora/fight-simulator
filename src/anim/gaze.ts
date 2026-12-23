@@ -104,6 +104,7 @@ export class Gaze {
 	 * Turn a pose's head to look at the other of them.
 	 * @param at where they're drawn themselves, and `scale` how big
 	 * @param rocked how far a blow has thrown the head, as drawn: that goes on top, or a guard would take one unmoved
+	 * @param share how much of it there's to be, besides what goes with what they're doing (0..1)
 	 */
 	turn(
 		p: Pose,
@@ -113,9 +114,10 @@ export class Gaze {
 		foe: Readonly<Drawn> | null,
 		rocked: { readonly headPitch: number; readonly headYaw: number },
 		dt: number,
+		share = 1,
 	): void {
 		let want = 0;
-		if (at && foe) want = heed(f) * this.find(p, at, scale, foe, dt);
+		if (at && foe) want = share * heed(f) * this.find(p, at, scale, foe, dt);
 		else this.seen = false;
 		this.level += (want - this.level) * (1 - Math.exp(-(want > this.level ? ON : OFF) * dt));
 		if (this.level < 0.002) this.level = 0;

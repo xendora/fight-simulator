@@ -414,6 +414,12 @@ const PART_LIMBS: Readonly<Record<StrikePart, readonly (readonly [Limb, keyof Jo
 	],
 };
 
+/** The joint of the solved skeleton that stands for a part. */
+export function jointOf(limb: Limb): keyof Joints {
+	for (const options of Object.values(PART_LIMBS)) for (const [name, joint] of options) if (name === limb) return joint;
+	return "head";
+}
+
 const limbs = new Map<MoveId, Limb>();
 
 /**

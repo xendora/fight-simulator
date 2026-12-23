@@ -1,3 +1,4 @@
+import type { Motion } from "../content/motion";
 import type { Vec3 } from "../sim/vec";
 import type { Place } from "./contact";
 import { solveTwoBone, type V } from "./ik";
@@ -16,7 +17,8 @@ import { BODY } from "./skeleton";
  * body has left it behind, or turned away from over it, and then steps after it.
  *
  * All of it is laid over the pose the animator has come to, after that has eased and been held to a limb's speed: a
- * foot that stands still in the world is going backward under a runner at the whole speed of the run.
+ * foot that stands still in the world is going backward under a runner at the whole speed of the run. How long the
+ * strides are, how high the feet come and how much of the rest of them goes with it is whoever's it is (`Motion`).
  */
 
 /** What somebody's feet are doing this frame. None: they go where the pose has them. */
@@ -48,8 +50,8 @@ const CONTACT = [0.6, 0.76, 0.84, 0.84, 0.84, 0.86, 0.9] as const;
 /** ...and how high it's picked up on the way to the next. */
 const LIFT = [0.06, 0.08, 0.12, 0.2, 0.28, 0.36, 0.44] as const;
 
-/** How far they go from one fall of a foot to the next of the same one, at this speed (both for the standard body). */
-export const strideAt = (speed: number) => table(STRIDES, speed);
+/** How far somebody goes from one fall of a foot to the next of the same one, at this speed (both for the standard body). */
+export const strideAt = (speed: number, { stride }: Pick<Motion, "stride">) => table(STRIDES, speed) * stride;
 
 /** Slower than the first of these they stand, and step after themselves; faster than the second, they walk (m/s). */
 const WALK = [0.6, 0.9] as const;
@@ -102,6 +104,12 @@ const BOTH = 0.42;
 const AHEAD = [0.09, 0.3] as const;
 /** How long one takes, on the spot (s). */
 export const STEP = 0.15;
+/**
+ * The right leg, when they're sparing it (`Gait.lame`): how much later in the stride it comes down, and how much less of
+ * it that foot's on the ground for, with the other down for longer; and as their weight comes onto it, how far they go
+ * down (m) and over to that side and forward (degrees), at a stroll and at a run.
+ */
+const LIMP = { late: 0.08, short: 0.24, long: 0.1, dips: [0.045, 0.07], over: [9, 10], bows: 5 } as const;
 /** How high a step standing goes: at least, and with how far it goes (m). */
 const STEP_UP = [0.035, 0.12] as const;
 
@@ -114,9 +122,8 @@ const TWISTED = 0.9;
 /** How quickly a foot in the air comes round to the way it'll come down (1/s). */
 const COME_ROUND = 24;
 
-/** Hips and chest against each other as they stride (degrees each way), and the arms (m, for the standard body). */
+/** The hips against the chest as they stride (degrees each way), and the arms (m, for the standard body). */
 const HIPS = 9;
-const CHEST = 24;
 const ARMS = 0.26;
 /** The fastest any of that goes from one side of it to the other (the whole way there and back is 4, a second). */
 const SWINGS = 30;
@@ -213,7 +220,11 @@ const noSway = (): Sway => ({
 });
 
 export class Gait {
-	/** How far through a stride they are (0..1): the left foot comes down at 0, the right halfway. */
+	/** Whose stride it is. */
+	motion!: Motion;
+	/** How much they're sparing their right leg (0..1: see `LIMP`). */
+	lame = 0;
+	/** How far through a stride they are (0..1): the left foot comes down at 0, the right halfway (or late, lame). */
 	phase = 0;
 	/** Which feet came down this frame, and how hard (0..1). */
 	readonly fell: [number, number] = [0, 0];
@@ -225,10 +236,13 @@ export class Gait {
 	private pace = 0;
 	/** How much of the stride is on them (0..1). */
 	private on = 0;
+	/** How far round the way they go has the hips (degrees), and how far round they are with how they stand on top of it. */
 	private hips = 0;
+	private turned = 0;
 	private swing = 0;
 	private arms = 0;
 	private bob = 0;
+	private limps = 0;
 	private readonly was = { left: 0, fwd: 0, on: false };
 	private readonly lean = { fwd: 0, left: 0, vFwd: 0, vLeft: 0 };
 	private readonly sway = noSway();
@@ -303,7 +317,7 @@ export class Gait {
 		const walking = go !== null && speed > (this.going ? WALK[0] : WALK[1]);
 		if (feet?.how !== "leap") this.leapt[0] = this.leapt[1] = false;
 		const reach = go?.stride ?? 1;
-		const stride = table(STRIDES, this.pace) * reach;
+		const stride = strideAt(this.pace, this.motion) * reach;
 		const contact = Math.min(table(CONTACT, this.pace) * reach, stride * 0.9);
 		if (go && walking) {
 			if (!this.going) this.setOff(go.left / speed, go.fwd / speed, contact, contact / stride);
@@ -323,6 +337,14 @@ export class Gait {
 			else if (skims) this.skim(out, foot, i as 0 | 1);
 			else if (!tipped && !spun) this.flat(out, target, foot, i as 0 | 1);
 		}
+	}
+
+	/** When in the stride a foot comes down (0..1), and how long it's on the ground for against the usual. */
+	private comes(i: number): number {
+		return i === 0 ? 0 : 0.5 - LIMP.late * this.lame;
+	}
+	private lasts(i: number): number {
+		return 1 + (i === 0 ? LIMP.long : -LIMP.short) * this.lame;
 	}
 
 	/** Going along over the ground: up off it, however its toes hang. */
@@ -471,18 +493,20 @@ export class Gait {
 		fwd: number,
 		speed: number,
 		length: number,
-		contact: number,
+		usual: number,
 		dt: number,
 	): void {
-		const share = contact / length;
-		const turned = this.hips * DEG;
-		const width = lerp(0.14, 0.085 + 0.04 * Math.abs(Math.sin(turned)), Math.min(1, this.pace / 3));
-		const high = table(LIFT, this.pace);
+		const turned = this.turned * DEG;
+		const wide = lerp(0.14, 0.085 + 0.04 * Math.abs(Math.sin(turned)), Math.min(1, this.pace / 3));
+		const width = wide + this.motion.apart;
+		const high = table(LIFT, this.pace) * this.motion.lift;
 		// (How far the heel comes up: hardly at all at a stroll.)
 		const heels = Math.max(0.3, Math.min(1, this.pace / 2.4));
 		const back = left * Math.sin(turned) + fwd * Math.cos(turned) < 0;
 		for (const [i, foot] of this.feet.entries()) {
-			const ph = (this.phase + i / 2) % 1;
+			const contact = Math.min(usual * this.lasts(i), length * 0.92);
+			const share = contact / length;
+			const ph = (this.phase + this.comes(i)) % 1;
 			const down = ph < share;
 			// Where it comes down: ahead of the hips the way they go, and out to its own side of them. (Late, it's wherever
 			// it would have got to by now.)
@@ -526,8 +550,8 @@ export class Gait {
 		}) as [number, number];
 		const front = along[1] > along[0] ? 1 : 0;
 		const on = Math.abs(left) > ASIDE ? 1 - front : front;
-		const ph = share * Math.max(0.05, Math.min(0.9, 0.5 - (along[on] as number) / contact));
-		this.phase = (ph + on / 2) % 1;
+		const ph = share * this.lasts(on) * Math.max(0.05, Math.min(0.9, 0.5 - (along[on] as number) / contact));
+		this.phase = (ph + 1 - this.comes(on)) % 1;
 	}
 
 	/** Standing, or shuffling along. */
@@ -609,7 +633,7 @@ export class Gait {
 					foot.heel = Math.min(HEEL_OFF, foot.heel + (HEEL_OFF / LEAP.push) * dt);
 					continue;
 				}
-				this.pick(foot, first ? LEAP.high[0] : LEAP.high[1]);
+				this.pick(foot, (first ? LEAP.high[0] : LEAP.high[1]) * this.motion.dodge.high);
 			}
 			this.leapt[i] = true;
 			const x = home[0] + left * more;
@@ -623,14 +647,15 @@ export class Gait {
 
 	/** The rest of them with the stride, and with how hard they're speeding up or stopping. */
 	private carry(out: Pose, go: Extract<Footing, { how: "go" }> | null, dt: number): void {
-		const { sway, was, lean } = this;
+		const { sway, was, lean, motion } = this;
 		// The hips go round to the way they run; the chest stays on whoever they're facing.
 		let to = 0;
 		const speed = go ? Math.hypot(go.left, go.fwd) : 0;
 		const back = go !== null && speed > 0 && go.fwd / speed < BACKWARD;
 		if (go && speed > 0) {
 			to = Math.atan2(back ? -go.left : go.left, back ? -go.fwd : go.fwd) / DEG;
-			to = Math.max(-HIPS_ROUND, Math.min(HIPS_ROUND, to)) * Math.min(1, speed / 3);
+			// (From however they stand: side on, there's further to go one way than the other.)
+			to = (Math.max(-HIPS_ROUND, Math.min(HIPS_ROUND, to)) - out.pelvisYaw) * Math.min(1, speed / 3);
 		}
 		const round = (to - this.hips) * (1 - Math.exp(-HIPS_TURN * dt));
 		this.hips += Math.max(-HIPS_FAST * dt, Math.min(HIPS_FAST * dt, round));
@@ -666,20 +691,28 @@ export class Gait {
 		// The left foot forward, the hips go round to the right and the shoulders to the left. And the other way going back.
 		this.swing = come(this.swing, Math.cos(turn) * amount * (back ? -1 : 1), SWINGS);
 		const { bob, swing: stride } = this;
+		// Lame, down on that side as their weight comes onto it.
+		const weight = 0.5 + 0.5 * Math.cos(turn + 2 * Math.PI * this.comes(1) - Math.PI * share * this.lasts(1));
+		this.limps = come(this.limps, weight * weight * amount * this.lame, SWINGS);
+		const bows = LIMP.bows * this.limps;
+		const over = lerp(...LIMP.over, running) * this.limps;
 		sway.hip[0] = 0.02 * Math.cos(turn - Math.PI * share) * amount * (1 - running) + 0.004 * lean.left;
-		sway.hip[1] = lerp(0.012, -0.034, running) * bob * amount - 0.004 * Math.max(0, -lean.fwd);
+		sway.hip[1] = lerp(0.012, -0.034, running) * bob * amount * motion.bob - 0.004 * Math.max(0, -lean.fwd);
+		sway.hip[1] -= lerp(...LIMP.dips, running) * this.limps;
 		sway.hip[2] = -0.004 * lean.fwd;
 		sway.pelvisYaw = this.hips - HIPS * stride;
 		this.arms = come(this.arms, go?.arms ? 1 : 0, 1 / OFF);
-		sway.twist = -CHEST_BACK * this.hips + lerp(HIPS, CHEST, this.arms) * stride;
+		sway.twist = -CHEST_BACK * this.hips + lerp(HIPS, motion.shoulders, this.arms) * stride;
 		// (How they lean is over their hips: turned, it's still the way it was over the ground.)
-		const f = out.lean + lean.fwd;
-		const l = out.side + lean.left;
-		const c = Math.cos(this.hips * DEG);
-		const s = Math.sin(this.hips * DEG);
+		const stood = out.pelvisYaw * DEG;
+		const f = out.lean * Math.cos(stood) - out.side * Math.sin(stood) + lean.fwd + bows;
+		const l = out.lean * Math.sin(stood) + out.side * Math.cos(stood) + lean.left - over;
+		this.turned = out.pelvisYaw + this.hips;
+		const c = Math.cos(this.turned * DEG);
+		const s = Math.sin(this.turned * DEG);
 		sway.lean = f * c + l * s - out.lean;
 		sway.side = -f * s + l * c - out.side + 3 * stride;
-		const arms = ARMS * this.arms * stride * (1 + 0.35 * Math.max(0, (this.pace - 8.5) / 5.5));
+		const arms = ARMS * motion.arms * this.arms * stride * (1 + 0.35 * Math.max(0, (this.pace - 8.5) / 5.5));
 		sway.handL[1] = -0.22 * arms;
 		sway.handL[2] = -arms;
 		sway.handR[1] = 0.22 * arms;
@@ -693,8 +726,8 @@ export class Gait {
 	/** Draw a foot where it is: up on its toes as far as its heel is up, and its knee over it. */
 	private place(out: Pose, target: Readonly<Pose>, foot: Foot, i: 0 | 1, walking: boolean, dt: number): void {
 		const knee = i === 0 ? out.kneeL : out.kneeR;
-		const hips = this.hips * DEG;
-		const to = walking ? hips + 0.1 * foot.side : heading(target, i);
+		const hips = this.turned * DEG;
+		const to = walking ? this.hips * DEG + 0.1 * foot.side : heading(target, i);
 		if (foot.down) {
 			const off = shortest(foot.yaw - this.yaw - hips);
 			foot.way = hips + Math.max(-TWISTED, Math.min(TWISTED, off));

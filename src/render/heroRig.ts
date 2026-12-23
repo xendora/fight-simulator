@@ -19,13 +19,14 @@ import type { Emblem, HeroLook } from "../content/fighters";
 import {
 	beltShape,
 	bootShape,
+	chestDrum,
 	chestShape,
 	emblemPatch,
 	forearmShape,
 	gloveShape,
 	headShape,
+	headShell,
 	hipsShape,
-	hoodOpening,
 	jointPad,
 	neckShape,
 	shinShape,
@@ -181,23 +182,6 @@ export const OVER_FIGHTERS = {
 	blendSrcAlpha: THREE.ZeroFactor,
 	blendDstAlpha: THREE.OneFactor,
 } as const;
-
-/** The comic look's hood: a ball round the head with the face's opening left out of it (see `hoodOpening`). */
-function hoodShell(radius: number): THREE.BufferGeometry {
-	const ball = new THREE.SphereGeometry(radius, 24, 18);
-	const pos = ball.getAttribute("position") as THREE.BufferAttribute;
-	const index = ball.getIndex() as THREE.BufferAttribute;
-	const kept: number[] = [];
-	for (let i = 0; i < index.count; i += 3) {
-		const [a, b, c] = [index.getX(i), index.getX(i + 1), index.getX(i + 2)];
-		const x = pos.getX(a) + pos.getX(b) + pos.getX(c);
-		const y = pos.getY(a) + pos.getY(b) + pos.getY(c);
-		const z = pos.getZ(a) + pos.getZ(b) + pos.getZ(c);
-		if (hoodOpening(x, y, z) < 0.5) kept.push(a, b, c);
-	}
-	ball.setIndex(kept);
-	return ball;
-}
 
 /** The emblem's outline, as a canvas path on a square of `size` (drawn at 128). */
 function emblemPath(g: CanvasRenderingContext2D, shape: Emblem, size = 128): void {
@@ -539,9 +523,7 @@ export class HeroRig {
 			this.add(name, new THREE.SphereGeometry(radius, 16, 12), m);
 
 		// Torso: tapered and flattened front to back.
-		const chestGeo = new THREE.CylinderGeometry(0.2 * b, 0.15 * b, 0.36, 16);
-		chestGeo.scale(1, 1, 0.68);
-		this.add("chest", chestGeo, primary);
+		this.add("chest", chestDrum(b), primary);
 		const absGeo = new THREE.CylinderGeometry(0.15 * b, 0.15 * b, 0.2, 14);
 		absGeo.scale(1, 1, 0.7);
 		this.add("abs", absGeo, primary);
@@ -564,11 +546,9 @@ export class HeroRig {
 		capsule("neck", 0.05 * b, 0.08, skin);
 		// (In a hood, the face is in its shadow.)
 		sphere("head", BODY.headRadius, hero.hood ? secondary : skin);
-		// Mask over the top of the head, with eye slits; or a hood over all of it but the face, in the scarf's cloth.
+		// A cowl over all of the head but the jaw, with eye slits; or a hood over all of it but the face, in the scarf's cloth.
 		const mask = new THREE.Mesh(
-			hero.hood
-				? hoodShell(BODY.headRadius * 1.04)
-				: new THREE.SphereGeometry(BODY.headRadius * 1.04, 16, 10, 0, Math.PI * 2, 0, Math.PI * 0.56),
+			headShell(BODY.headRadius * 1.04, hero.hood === true),
 			hero.hood ? mat(hero.cape?.color ?? hero.secondary) : secondary,
 		);
 		this.parts.head?.add(mask);

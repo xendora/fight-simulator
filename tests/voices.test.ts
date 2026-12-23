@@ -191,7 +191,7 @@ describe("the voices themselves", () => {
 	});
 
 	it("keep the three heroes well apart, whatever they're saying, and never say a thing twice the same way", () => {
-		for (const what of ["effort", "pain", "cry"] as const) {
+		for (const what of ["effort", "pain", "cry", "roar"] as const) {
 			const typical = heroes().map((f) => {
 				const { ctx, made } = fakeAudio();
 				const synth = new Synth(ctx, ctx.destination);

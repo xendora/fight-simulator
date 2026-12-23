@@ -1,12 +1,11 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { Clearance } from "../src/anim/clearance";
-import { POSES } from "../src/anim/poses";
-import { ROCKED } from "../src/anim/reactions";
 import { newJoints, solveSkeleton } from "../src/anim/skeleton";
 import { testArena } from "../src/content/arena";
-import { bodyScale, heroes } from "../src/content/fighters";
+import { bodyScale } from "../src/content/fighters";
 import { neverClip, PLACES } from "./support/clipping";
+import { everyone, posesOf } from "./support/everyone";
 
 /**
  * No part of a fighter is ever drawn inside the floor, a wall or a block.
@@ -73,13 +72,12 @@ describe("no clipping", () => {
 		expect(c.pushOut({ x: 1.001, y: 1, z: 0 }, 0, out)).toBe(false);
 	});
 
-	it("every authored pose stands clear of the floor, on either build", () => {
+	it("every pose stands clear of the floor, as everyone there is has it", () => {
 		const c = new Clearance(testArena());
 		const j = newJoints();
 		const bad: string[] = [];
-		// (And every way a blow rocks them, at its most.)
-		for (const [name, p] of Object.entries({ ...POSES, ...ROCKED })) {
-			for (const def of heroes()) {
+		for (const def of everyone()) {
+			for (const [name, p] of posesOf(def)) {
 				// (Each pose by itself: nothing carried over from the last.)
 				j.settled = false;
 				solveSkeleton(p, def.look.bulk, j);

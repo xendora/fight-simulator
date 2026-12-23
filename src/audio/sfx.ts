@@ -1,3 +1,4 @@
+import type { Flourished } from "../anim/flourish";
 import type { Step } from "../anim/gait";
 import { CLIP } from "../content/clip";
 import type { FighterDef } from "../content/fighters";
@@ -425,6 +426,20 @@ export class Sfx {
 				const head = { x: f.pos.x, y: f.pos.y + 1.6, z: f.pos.z };
 				synth?.shout(locate(head), f.def.voice, s.what, s.hard, s.who, s.delay);
 			}
+		}
+	}
+
+	/** What they do as they come in, or having won, that's to be heard (see `Performer`). */
+	flourish(done: readonly Flourished[], sim: Sim, locate: Locate): void {
+		const synth = this.ready();
+		for (const { who, mark } of done) {
+			this.count(`flourish:${mark}`);
+			const f = sim.fighters[who];
+			const at = (up: number) => locate({ x: f.pos.x, y: f.pos.y + up, z: f.pos.z });
+			if (mark === "land") synth?.thud(at(0.1), 0.45);
+			else if (mark === "cloth") synth?.cloth(at(1.3));
+			else if (mark === "fists") synth?.hit(at(1.2), 0.35, { weight: heft(f.def), body: heft(f.def) });
+			else if (f.def.voice) synth?.shout(at(1.6), f.def.voice, "roar", 1, who);
 		}
 	}
 

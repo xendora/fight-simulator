@@ -1,14 +1,15 @@
 import { AI_LEVELS, type AiLevel, type AiStyle, type Difficulty, type Signature } from "./ai";
 import { type FighterDef, type HeroLook, heroes, type Smear } from "./fighters";
 import type { CityLight } from "./lights";
+import { movedAs, type OwnMotion } from "./motion";
 
 /**
  * The ladder: a run of named opponents, each fighting their own way, from a
  * reckless beginner to a rival who keeps a file on the player. Every one is
  * one of the heroes' bodies (the same moves, build and reach) in colours
  * of their own, with an AI level, a style (see `AiStyle`) and a signature
- * they go for every round (see `Signature`), and a corner of the city of
- * their own, where their first round is fought.
+ * they go for every round (see `Signature`), a way of standing of their own
+ * (see `Motion`), and a corner of the city, where their first round is fought.
  */
 
 export interface Opponent {
@@ -31,6 +32,8 @@ export interface Opponent {
 		/** What smears off a heavy blow of theirs. */
 		smear: Smear;
 	};
+	/** How they carry themselves, where it's not as whoever's body they have. */
+	motion: OwnMotion;
 	/** Their voice: the pitch of the one that goes with the body, times this (higher comes from a smaller mouth, too). */
 	voice: number;
 	/** Rounds to win against them (the last of the ladder is best of three). */
@@ -77,6 +80,12 @@ export const ROSTER: readonly Opponent[] = [
 			},
 			smear: { on: 0xff5a1c, back: 0xb3123a, into: 0xffe04a },
 		},
+		// (Bent toward you with their hands down, and hopping to be off.)
+		motion: {
+			stance: { lean: 13, hip: 0.89, handL: [0.24, 1.16, 0.36], handR: [-0.26, 1.12, 0.26] },
+			bounce: { often: 2.4, high: 0.045 },
+			run: { hip: 0.86, lean: 27, sprint: 10, hand: [0.24, 1.05, 0.14], elbow: [0.5, 0, -1] },
+		},
 		voice: 1.12,
 		rounds: 1,
 		corner: 1,
@@ -108,6 +117,19 @@ export const ROSTER: readonly Opponent[] = [
 			},
 			smear: { on: 0x2fd0f0, back: 0xe6ebf5, into: 0x6a6cff },
 		},
+		// (Back on their heels, arms out from their sides: ready to go for something.)
+		motion: {
+			stance: {
+				lean: -4,
+				chest: -34,
+				handL: [0.38, 1.08, 0.24],
+				handR: [-0.42, 1.12, 0.04],
+				elbowL: [0.8, -0.3, -0.6],
+				elbowR: [-0.8, -0.3, -0.6],
+			},
+			sway: { often: 0.7, far: 0.045, shoulders: 9 },
+			hands: 0.045,
+		},
 		voice: 0.87,
 		rounds: 1,
 		corner: 6,
@@ -138,6 +160,12 @@ export const ROSTER: readonly Opponent[] = [
 			},
 			smear: { on: 0x5fb33a, back: 0xd8934a, into: 0xcfe23c },
 		},
+		// (Up behind their forearms, and hardly a move out of them.)
+		motion: {
+			stance: { lean: 14, hip: 0.82, handL: [0.2, 1.42, 0.36], handR: [-0.19, 1.39, 0.32] },
+			bounce: { often: 0.45, high: 0.008 },
+			sway: { often: 0.2, far: 0.025, shoulders: 3 },
+		},
 		voice: 0.92,
 		rounds: 1,
 		corner: 2,
@@ -167,6 +195,19 @@ export const ROSTER: readonly Opponent[] = [
 				cape: { color: 0x1a141a, lining: 0x3e2240 },
 			},
 			smear: { on: 0xa62fb4, back: 0xd8e02c, into: 0xff5fa2 },
+		},
+		// (Crouched, arms wide, and never quite where they were.)
+		motion: {
+			stance: {
+				lean: 27,
+				hip: 0.76,
+				handL: [0.42, 0.98, 0.42],
+				handR: [-0.42, 0.95, 0.38],
+				footL: [0.31, 0.08, 0.1],
+				footR: [-0.32, 0.08, -0.13],
+			},
+			sway: { often: 0.46, far: 0.075, shoulders: 11 },
+			hands: 0.04,
 		},
 		voice: 1.15,
 		rounds: 1,
@@ -208,6 +249,22 @@ export const ROSTER: readonly Opponent[] = [
 				cape: { color: 0x3a5478, lining: 0x1a2438 },
 			},
 			smear: { on: 0x3f9bff, back: 0x6a3df0, into: 0xc4ecff },
+		},
+		// (A runner waiting for the gun: low, one foot back, ready to be off.)
+		motion: {
+			stance: {
+				lean: 21,
+				hip: 0.84,
+				chest: -34,
+				handL: [0.16, 1.08, 0.42],
+				handR: [-0.3, 1.02, -0.06],
+				elbowR: [-0.6, -0.2, -1],
+				footL: [0.11, 0.09, 0.2],
+				footR: [-0.12, 0.14, -0.32],
+			},
+			bounce: { often: 1.5, high: 0.02 },
+			stride: 1.04,
+			run: { hip: 0.85, lean: 26, sprint: 12, hand: [0.2, 1.05, 0.14], elbow: [0.35, 0, -1] },
 		},
 		voice: 1.2,
 		rounds: 1,
@@ -256,6 +313,24 @@ export const ROSTER: readonly Opponent[] = [
 			},
 			smear: { on: 0xffbe1e, back: 0x6f8fc8, into: 0xfff0c0 },
 		},
+		// (A fencer: one hand out at you, the other up behind, in and out on the balls of their feet.)
+		motion: {
+			stance: {
+				hip: 0.9,
+				hips: -50,
+				chest: -64,
+				lean: 7,
+				handL: [0.05, 1.27, 0.53],
+				handR: [-0.2, 1.6, -0.24],
+				elbowL: [0.6, -0.9, 0],
+				elbowR: [-0.7, -0.4, -0.6],
+				footL: [0.03, 0.11, 0.3],
+				footR: [-0.08, 0.1, -0.25],
+			},
+			bounce: { often: 2.1, high: 0.026 },
+			sway: { often: 0.85, far: 0.055, shoulders: 4 },
+			run: { hip: 0.86, lean: 17, sprint: 14, hand: [0.24, 1, 0.06], elbow: [0.45, 0, -1] },
+		},
 		voice: 0.553,
 		rounds: 1,
 		corner: 0,
@@ -285,6 +360,18 @@ export const ROSTER: readonly Opponent[] = [
 				cape: { color: 0x222220, lining: 0x5a2420 },
 			},
 			smear: { on: 0xff3350, back: 0x7f95ad, into: 0xffa6b4 },
+		},
+		// (One fist kept back, loaded.)
+		motion: {
+			stance: {
+				lean: 14,
+				hips: -14,
+				chest: -36,
+				handL: [0.24, 1.18, 0.5],
+				handR: [-0.42, 1.12, -0.04],
+				elbowR: [-0.8, -0.3, -0.8],
+			},
+			breath: { often: 0.3, high: 0.024 },
 		},
 		voice: 0.84,
 		rounds: 1,
@@ -327,6 +414,27 @@ export const ROSTER: readonly Opponent[] = [
 			},
 			smear: { on: 0x7a5cff, back: 0x2fe0a8, into: 0xc9b4ff },
 		},
+		// (Perfectly still, hands open and low, all of it in how they look at you.)
+		motion: {
+			stance: {
+				hip: 0.94,
+				hips: -24,
+				chest: -38,
+				lean: 1,
+				handL: [0.22, 1.02, 0.34],
+				handR: [-0.24, 1.06, 0.16],
+				elbowL: [0.7, -0.5, -0.6],
+				elbowR: [-0.8, -0.5, -0.5],
+				footL: [0.08, 0.08, 0.2],
+				footR: [-0.11, 0.08, -0.2],
+			},
+			bounce: { often: 0.4, high: 0.004 },
+			sway: { often: 0.18, far: 0.014, shoulders: 2 },
+			breath: { often: 0.2, high: 0.005 },
+			hands: 0.01,
+			stride: 1.06,
+			arms: 0.7,
+		},
 		voice: 1.3,
 		rounds: 2,
 		corner: 4,
@@ -348,6 +456,7 @@ export function opponentDef(o: Opponent): FighterDef {
 	const c = o.colors;
 	const look: HeroLook = {
 		...base.look,
+		motion: movedAs(base.look.motion, o.motion),
 		primary: c.primary,
 		secondary: c.secondary,
 		accent: c.accent,

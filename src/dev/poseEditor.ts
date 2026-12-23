@@ -1,4 +1,5 @@
 import type GUI from "lil-gui";
+import { forgetLibraries } from "../anim/library";
 import { MOVE_ANIMS, sampleKeys } from "../anim/moveAnims";
 import { clonePose, lerpPose, POSE_NUM_KEYS, POSE_VEC_KEYS, type Pose, poseToCode } from "../anim/pose";
 import { POSE_NAMES, POSES, type PoseName } from "../anim/poses";
@@ -13,7 +14,9 @@ const NUM_RANGE: Record<string, [number, number]> = {
  * Dev tool for writing poses in code without guessing: pick a pose, drag the
  * sliders and watch player 1 take it, then copy the result as TypeScript and
  * paste it into src/anim/poses.ts. Sliders edit the pose library live, so
- * moves that use the pose change straight away.
+ * moves that use the pose change straight away. (It's shown as it's written,
+ * for everybody; in a fight each hero has it as they carry themselves: see
+ * src/anim/library.ts.)
  */
 export function addPoseEditor(gui: GUI, app: App): void {
 	const folder = gui.addFolder("Pose editor");
@@ -31,6 +34,10 @@ export function addPoseEditor(gui: GUI, app: App): void {
 		},
 	};
 	const preview = clonePose(POSES.guard);
+	const edited = () => {
+		forgetLibraries();
+		apply();
+	};
 
 	const apply = () => {
 		const animator = app.view.fighters[0]?.animator;
@@ -80,7 +87,7 @@ export function addPoseEditor(gui: GUI, app: App): void {
 		const p: Pose = POSES[state.pose];
 		for (const k of POSE_NUM_KEYS) {
 			const [min, max] = NUM_RANGE[k] ?? [-360, 360];
-			fields.add(p, k, min, max, k === "lift" ? 0.01 : 1).onChange(apply);
+			fields.add(p, k, min, max, k === "lift" ? 0.01 : 1).onChange(edited);
 		}
 		for (const k of POSE_VEC_KEYS) {
 			const sub = fields.addFolder(k);
@@ -90,7 +97,7 @@ export function addPoseEditor(gui: GUI, app: App): void {
 			for (const [i, axis] of (["x", "y", "z"] as const).entries()) {
 				sub.add(proxy, axis, -1.5, 2.8, 0.01).onChange((n: number) => {
 					v[i] = n;
-					apply();
+					edited();
 				});
 			}
 		}

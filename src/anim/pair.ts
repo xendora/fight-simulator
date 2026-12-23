@@ -39,7 +39,8 @@ export function posePair(
 		const body = { state, pose: animators[i].out, scale: bodyScale(state.def) };
 		if (limp?.who === i) return { ...body, ...limp.place, limp: limp.joints };
 		const { x, y, z } = shifts?.[i] ?? { x: 0, y: 0, z: 0 };
-		return { ...body, x: state.pos.x + x, y: state.pos.y - SKIN + y, z: state.pos.z + z, yaw: state.facing };
+		const yaw = state.facing + animators[i].yawed;
+		return { ...body, x: state.pos.x + x, y: state.pos.y - SKIN + y, z: state.pos.z + z, yaw };
 	};
 	for (const i of poseOrder(fighters)) {
 		if (limp?.who !== i) animators[i].update(fighters[i], 1, dt, drawn(i), drawn(i === 0 ? 1 : 0));
