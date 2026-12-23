@@ -7,7 +7,6 @@ import {
 	float,
 	floor,
 	fract,
-	fwidth,
 	If,
 	ivec2,
 	max,
@@ -25,18 +24,22 @@ import * as THREE from "three/webgpu";
 import { FLOOR_LAYOUT, FLOOR_SALT, USE_INDEX } from "../anim/floorDamage";
 import { CRACK_LINES, DAMAGE_GRID } from "../anim/pavingDamage";
 import type { BuildingUse, CityDef } from "../content/city";
+import { FLOORS, floorTone } from "./facade";
 import { look, muted } from "./look";
+import { CEILINGS, ROOM_LIGHT, roomLit, roomOf } from "./roomLight";
 import { stoneHashNode } from "./street";
 import { type DamageNodes, damageTexture, type StoneNodes } from "./tileDamage";
 
 /**
- * The floors indoors, broken (see src/anim/floorDamage.ts), for the shaders
- * that draw them: the street's (the ground storey's floor is part of the
- * street's ground) and the buildings' walls' (a floor slab's top). Nothing
- * here makes a shader program of its own: these are parts of those two, and
- * what differs from one building to the next is in uniforms or read from
- * textures made once.
+ * The floors indoors, as they're laid and as they break (see
+ * src/anim/floorDamage.ts), for the shaders that draw them: the street's (the
+ * ground storey's floor is part of the street's ground) and the buildings'
+ * walls' (a floor slab's top). Nothing here makes a shader program of its
+ * own: these are parts of those two, and what differs from one building to
+ * the next is in uniforms or read from textures made once.
  *
+ * - `floorLaid` is a floor with nothing happened to it, boards, tiles or
+ *   carpet, the same on every storey.
  * - `floorCellNodes` works out which cell of its floor (a board, a tile, a
  *   carpet tile, a bay of a bare slab) a point indoors is on, and `onFloor`
  *   hands that to the street's one `stoneDamage` in place of a paving stone,
@@ -71,8 +74,8 @@ function room(hex: number): THREE.Color {
 }
 
 /**
- * `boardShift` in src/anim/floorDamage.ts (`steady` in streetPaint.ts), bit
- * for bit: how far along a column of boards is moved (0..1), for its column.
+ * `boardShift` in src/anim/floorDamage.ts (`steady` in ground.ts), bit for
+ * bit: how far along a column of boards is moved (0..1), for its column.
  */
 export function boardShiftNode(column: F): F {
 	const n = column.mul(17).add(5);
@@ -93,6 +96,35 @@ function useWeights(use: F): [F, F, F, F] {
 
 const byUse = (w: readonly F[], v: (u: BuildingUse) => number): F =>
 	w.reduce<F>((sum, k, i) => sum.add(k.mul(v(uses[i] as BuildingUse))), float(0));
+const colourByUse = (w: readonly F[], v: (u: BuildingUse) => number): V3 =>
+	w.reduce<V3>(
+		(sum, k, i) => sum.add(k.mul(vec3(...new THREE.Color(v(uses[i] as BuildingUse)).toArray()))),
+		vec3(0, 0, 0),
+	);
+
+/** How rough a floor is, whole. */
+export const FLOOR_ROUGH = 0.62;
+
+/**
+ * A floor as it's laid (see `FLOORS`): each cell of it (`tile`: which one; `within`: where in it, 0..1 each way;
+ * `cell`: how big one is, metres) a shade between its two colours, or one and then the other where it's `chequered`,
+ * with a dark line round it, `seam` of its width to each side. The line's as sharp as the pixels allow (`pw`: how much
+ * floor one covers, metres), and fainter where it's finer than one.
+ */
+export function floorLaid(o: { tile: V2; within: V2; cell: V2; a: V3; b: V3; chequered: F; seam: F; pw: F }): V3 {
+	const { tile, within, cell, pw } = o;
+	const roll = fract(sin(tile.x.mul(12.9898).add(tile.y.mul(78.233))).mul(43758.5453));
+	const shade = mix(roll, fract(tile.x.add(tile.y).mul(0.5)).mul(2), o.chequered);
+	const edge = min(
+		min(within.x, float(1).sub(within.x)).mul(cell.x),
+		min(within.y, float(1).sub(within.y)).mul(cell.y),
+	);
+	const wide = o.seam.mul(cell.x);
+	const line = float(1)
+		.sub(smoothstep(wide.sub(pw.mul(0.5)), wide.add(pw.mul(0.5)), edge))
+		.mul(wide.mul(2).div(pw).min(1));
+	return mix(o.a, o.b, shade).mul(line.mul(-0.38).add(1));
+}
 
 const sheets = new WeakMap<CityDef, THREE.DataTexture>();
 /** Blocks of the use texture across the block. */
@@ -100,8 +132,8 @@ const USE_BLOCKS = 128;
 
 /**
  * Which kind of building's floor each spot indoors is (its use's number + 1,
- * 0 out of doors), in blocks of half a metre: made once for a city. Buildings
- * stand well apart, so a block never has two.
+ * 0 out of doors), and which building's, in blocks of half a metre: made once
+ * for a city. Buildings stand well apart, so a block never has two.
  */
 export function floorUseTexture(city: CityDef): THREE.DataTexture {
 	let tex = sheets.get(city);
@@ -109,14 +141,14 @@ export function floorUseTexture(city: CityDef): THREE.DataTexture {
 	const n = USE_BLOCKS;
 	const block = (2 * city.halfSize) / n;
 	const out = new Uint8Array(n * n * 4);
-	for (const s of city.structures) {
+	for (const [b, s] of city.structures.entries()) {
 		const space = s.inside?.space;
 		if (!space || s.open) continue;
 		const i0 = Math.max(0, Math.floor((space.min.x + city.halfSize) / block) - 1);
 		const i1 = Math.min(n - 1, Math.floor((space.max.x + city.halfSize) / block) + 1);
 		const j0 = Math.max(0, Math.floor((space.min.z + city.halfSize) / block) - 1);
 		const j1 = Math.min(n - 1, Math.floor((space.max.z + city.halfSize) / block) + 1);
-		for (let j = j0; j <= j1; j++) for (let i = i0; i <= i1; i++) out[(j * n + i) * 4] = USE_INDEX[s.use] + 1;
+		for (let j = j0; j <= j1; j++) for (let i = i0; i <= i1; i++) out.set([USE_INDEX[s.use] + 1, b], (j * n + i) * 4);
 	}
 	tex = new THREE.DataTexture(out, n, n, THREE.RGBAFormat);
 	tex.magFilter = THREE.NearestFilter;
@@ -133,6 +165,10 @@ export interface FloorCellNodes {
 	/** Which use's floor (its number). */
 	use: F;
 	weights: [F, F, F, F];
+	/** Which building's (its number). */
+	building: F;
+	/** Which of the floor's cells: how many along, each way. */
+	tile: V2;
 	centre: V2;
 	half: V2;
 	uv: V2;
@@ -142,7 +178,7 @@ export interface FloorCellNodes {
 }
 
 /** The cell `floorCellOf` (src/anim/floorDamage.ts) finds, for a floor whose layout is given by its use's weights. */
-function cellOf(P: V2, use: F, w: [F, F, F, F]): Omit<FloorCellNodes, "use" | "weights"> {
+function cellOf(P: V2, use: F, w: [F, F, F, F]): Omit<FloorCellNodes, "use" | "weights" | "building"> {
 	const cw = byUse(w, (u) => FLOOR_LAYOUT[u].cell[0]);
 	const cd = byUse(w, (u) => FLOOR_LAYOUT[u].cell[1]);
 	const staggered = byUse(w, (u) => (FLOOR_LAYOUT[u].stagger ? 1 : 0));
@@ -155,6 +191,7 @@ function cellOf(P: V2, use: F, w: [F, F, F, F]): Omit<FloorCellNodes, "use" | "w
 	const half = vec2(cw, cd).mul(0.5);
 	const edge = min(min(uv.x, float(1).sub(uv.x)).mul(cw), min(uv.y, float(1).sub(uv.y)).mul(cd));
 	return {
+		tile: vec2(i, j),
 		centre: vec2(i.add(0.5).mul(cw), j.add(0.5).sub(shift).mul(cd)),
 		half,
 		uv,
@@ -168,9 +205,47 @@ export function floorCellNodes(city: CityDef, P: V2): FloorCellNodes {
 	const half = city.halfSize;
 	const block = (2 * half) / USE_BLOCKS;
 	const at = clamp(floor(P.add(half).div(block)), 0, USE_BLOCKS - 1);
-	const use = textureLoad(floorUseTexture(city), ivec2(at)).x.mul(255).round().sub(1).max(0);
+	const told = textureLoad(floorUseTexture(city), ivec2(at)).mul(255).round();
+	const use = told.x.sub(1).max(0);
 	const weights = useWeights(use);
-	return { use, weights, ...cellOf(P, use, weights) };
+	return { use, weights, building: told.y, ...cellOf(P, use, weights) };
+}
+
+/**
+ * The ground storey's floor as it's laid: what the ones over it are, in their
+ * colours (`floorLaid`), under what's been trodden on it, which is all the
+ * street's sheet has of it (`painted`: that floor's middling tone, `floorTone`,
+ * and its scuffs).
+ */
+export function groundFloor(cell: FloorCellNodes, painted: V3, pw: F): V3 {
+	const w = cell.weights;
+	return floorLaid({
+		tile: cell.tile,
+		within: cell.uv,
+		cell: cell.half.mul(2),
+		a: colourByUse(w, (u) => FLOORS[u].a),
+		b: colourByUse(w, (u) => FLOORS[u].b),
+		chequered: byUse(w, (u) => (FLOORS[u].chequer ? 1 : 0)),
+		seam: byUse(w, (u) => FLOORS[u].seam),
+		pw,
+	}).mul(painted.div(colourByUse(w, floorTone).max(0.001)).min(1.1));
+}
+
+/**
+ * What a ground storey's rooms light of their floor (its `colour`, at `P`), for as long as there's a ceiling over it.
+ * Worked out only indoors (`none` 1: in a branch), as the most of the ground isn't.
+ */
+export function groundFloorLight(cell: FloorCellNodes, colour: V3, P: V2, none: F): V3 {
+	const lit = Fn(() => {
+		const out = vec3(0, 0, 0).toVar();
+		const [at, building] = [vec3(P.x, 0, P.y).toVar(), cell.building.toVar()];
+		If(none.greaterThan(0.5), () => {
+			const light = roomLit(at, vec3(0, 1, 0), float(0), roomOf(building), float(ROOM_LIGHT.floor));
+			out.assign(light.mul(CEILINGS.element(building.add(0.5).toInt())));
+		});
+		return out;
+	})();
+	return colour.mul(lit);
 }
 
 /** A paving stone, or indoors (`none` 1) the floor's cell instead: what the street's `stoneDamage` is asked about. */
@@ -206,7 +281,7 @@ export interface FloorLook {
 function drawn(
 	w: readonly F[],
 	base: V3,
-	d: Pick<DamageNodes, "crack" | "gone" | "shade" | "gap" | "tilt">,
+	d: Pick<DamageNodes, "crack" | "lip" | "gone" | "shade" | "gap" | "tilt">,
 	edge: F,
 	pw: F,
 	at: V2,
@@ -238,13 +313,12 @@ function drawn(
 	const torn = float(1)
 		.sub(carpet)
 		.add(carpet.mul(step(0.0002, d.gap)).mul(0.6));
-	const crack = d.crack.mul(crackFar).mul(torn);
-	const open = smoothstep(0.5, 0.92, crack);
-	const chipped = smoothstep(0.12, 0.5, crack).mul(float(1).sub(open));
+	const open = d.crack.mul(crackFar).mul(torn);
+	const chipped = d.lip.mul(crackFar).mul(torn);
 	// (Carpet's backing frays a little paler than its pile; split wood is raw and pale.)
 	const fray = mix(base, c(UNDER.fibre), 0.35);
 	const edgeColour = mix(base.mul(1.3).min(1), mix(c(UNDER.wood), fray, carpet), boards.add(carpet));
-	let colour: V3 = mix(base, edgeColour, chipped.mul(float(0.55).sub(carpet.mul(0.3))));
+	let colour: V3 = mix(base, edgeColour, chipped.mul(float(0.38).sub(carpet.mul(0.2))));
 	const opened = mix(colour.mul(0.18), under, carpet);
 	colour = mix(colour, opened, open);
 	// Gone: what's under it, darker toward its edges where the cells round it shade it.
@@ -261,21 +335,19 @@ function drawn(
 		.mul(step(0.0002, jw))
 		.mul(float(1).sub(carpet));
 	colour = mix(colour, base.mul(0.25), joint.mul(float(1).sub(d.gone)));
-	const rough = mix(float(0.55), float(0.95), max(max(open, chipped), d.gone));
+	const rough = mix(float(FLOOR_ROUGH), float(0.95), max(max(open, chipped), d.gone));
 	const ao = mix(float(1), bedEdge, d.gone).mul(float(1).sub(open.mul(0.4)));
 	const lean = boards.mul(1.3).add(tiles).add(carpet.mul(0.12)).add(slab.mul(0.5));
 	return { colour, rough, ao, tilt: d.tilt.mul(lean) };
 }
 
 /**
- * The ground storey's floor as drawn by the street's shader: `paint` (its
- * painted colour) with what has happened to the cell (`damage`, from the
+ * The ground storey's floor as drawn by the street's shader: `laid` (see
+ * `groundFloor`) with what has happened to the cell (`damage`, from the
  * street's own `stoneDamage` asked about the cell: see `onFloor`).
  */
-export function floorDrawn(cell: FloorCellNodes, damage: DamageNodes, paint: V3, grain: F, at: V2): FloorLook {
-	const fw = fwidth(at);
-	const pw = max(fw.x, fw.y).max(0.0001);
-	return drawn(cell.weights, paint, damage, cell.edge, pw, at, grain);
+export function floorDrawn(cell: FloorCellNodes, damage: DamageNodes, laid: V3, grain: F, at: V2, pw: F): FloorLook {
+	return drawn(cell.weights, laid, damage, cell.edge, pw, at, grain);
 }
 
 /** A steady number in 0..1 for `n` (`hash` in src/anim/paving.ts). */
@@ -306,11 +378,11 @@ export function upperFloorMarks(o: {
 	use: F;
 	base: V3;
 	on: F;
+	/** How much floor a pixel covers (metres). */
+	pw: F;
 }): V3 {
 	const G = DAMAGE_GRID;
-	// (A pixel's size, worked out where every pixel does: never inside a branch.)
-	const fw = fwidth(o.here);
-	const pw = max(fw.x, fw.y).max(0.0001);
+	const { pw } = o;
 	return Fn(() => {
 		const out = vec3(o.base).toVar();
 		If(o.on.greaterThan(0.5), () => {
@@ -338,6 +410,7 @@ export function upperFloorMarks(o: {
 				const shattered = step(1.5, stage).sub(step(2.5, stage));
 				const removed = step(2.5, stage);
 				let crack: F = float(0);
+				let lip: F = float(0);
 				let region: F = float(0);
 				for (let k = 0; k < 3; k++) {
 					const salt = CRACK_LINES.salt[k] as readonly number[];
@@ -357,11 +430,18 @@ export function upperFloorMarks(o: {
 					const width = float(0.0015)
 						.add(clamp(cracked.sub(k / 3).mul(3), 0, 1).mul(0.003))
 						.add(shattered.mul(amount.mul(0.006).add(0.003)));
+					const off = abs(side.add(jag));
 					const line = float(1)
-						.sub(smoothstep(width, width.add(pw), abs(side.add(jag))))
-						.mul(clamp(width.mul(3).div(pw), 0, 1))
+						.sub(smoothstep(width, width.add(pw), off))
+						.mul(clamp(width.mul(2.4).div(pw), 0, 1))
 						.mul(on);
 					crack = max(crack, line);
+					const lipWidth = width.mul(1.5).add(0.003);
+					const beside = float(1)
+						.sub(smoothstep(width, width.add(lipWidth).add(pw), off))
+						.mul(clamp(lipWidth.div(pw), 0, 1))
+						.mul(on);
+					lip = max(lip, beside);
 					region = region.add(
 						step(0, side)
 							.mul(on)
@@ -411,6 +491,7 @@ export function upperFloorMarks(o: {
 					o.base,
 					{
 						crack: crack.mul(float(1).sub(gone)),
+						lip: lip.mul(float(1).sub(crack)).mul(float(1).sub(gone)),
 						gone,
 						shade: min(shade, float(1.05)),
 						gap,

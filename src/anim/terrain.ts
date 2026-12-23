@@ -249,6 +249,14 @@ export class Terrain {
 		this.touch(x, z, reach);
 	}
 
+	/** Whether a point is on a building's ground floor: there's a wall between it and the street. */
+	indoors(x: number, z: number): boolean {
+		if (Math.abs(x) > this.half || Math.abs(z) > this.half) return false;
+		const i = Math.round((x + this.half) / this.cell);
+		const j = Math.round((z + this.half) / this.cell);
+		return (this.give[j * (this.n + 1) + i] as number) < 1;
+	}
+
 	/** How burnt the ground is at a point (0 off the grid). */
 	sootAt(x: number, z: number): number {
 		if (Math.abs(x) > this.half || Math.abs(z) > this.half) return 0;

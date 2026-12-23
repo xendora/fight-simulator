@@ -1,6 +1,7 @@
 import { normalView } from "three/tsl";
 import * as THREE from "three/webgpu";
 import { BLOW_LIGHT } from "../content/heat";
+import { AROUND } from "./weather";
 
 /**
  * How bright a blow's light is, moment to moment: a flare as one lands,
@@ -110,6 +111,7 @@ export class BlowLight {
 	readonly light = new SoftLight(0xffffff, 0, BLOW_LIGHT.reach, BLOW_LIGHT.decay);
 	readonly flare = new Flare();
 	private readonly to = new THREE.Color();
+	private readonly lit = new THREE.Color();
 
 	constructor() {
 		this.light.name = "blow light";
@@ -134,6 +136,17 @@ export class BlowLight {
 	update(realDt: number): void {
 		this.flare.update(realDt);
 		this.light.intensity = BLOW_LIGHT.bright * this.flare.level;
+	}
+
+	/** What it lays on the air at a point, added to `out` (as `SoftLightNode` has it: for dust, see `StreetLamps.near`). */
+	near(x: number, y: number, z: number, out: THREE.Color): void {
+		const { position: p, color, intensity } = this.light;
+		if (intensity <= 0) return;
+		const far = Math.hypot(p.x - x, p.y - y, p.z - z);
+		const window = Math.max(0, 1 - (far / BLOW_LIGHT.reach) ** 4);
+		// (No nearer than a pace: dust about the light itself isn't to be a lamp in the middle of the fight.)
+		const falls = (intensity * window * window * AROUND) / (Math.PI * Math.max(far, 1) ** BLOW_LIGHT.decay);
+		if (falls > 0) out.add(this.lit.copy(color).multiplyScalar(falls));
 	}
 
 	reset(): void {

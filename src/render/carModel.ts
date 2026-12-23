@@ -1,10 +1,15 @@
 import {
 	abs,
 	attribute,
+	color,
+	dFdx,
+	dFdy,
+	Fn,
 	faceDirection,
 	float,
 	frontFacing,
 	fwidth,
+	If,
 	materialClearcoat,
 	materialClearcoatRoughness,
 	materialColor,
@@ -30,6 +35,7 @@ import {
 import * as THREE from "three/webgpu";
 import type { Vec3 } from "../sim/vec";
 import type { CarBits } from "./carBits";
+import { plateCell, plateSheet } from "./carPlates";
 import { bodyFor, type CarBody, carAttributes, carShapes, FINISH, type Seams } from "./carShapes";
 import { OVER_FIGHTERS } from "./heroRig";
 import { look, muted } from "./look";
@@ -199,6 +205,29 @@ function seamNodes(): F {
 	return doors.mul(onSide).add(bonnet.add(boot).mul(onTop)).add(rear.mul(onBack)).min(1);
 }
 
+/** The colours of a number plate: white in front, yellow behind, its letters near black. */
+const PLATES = { front: 0xe4e0d2, back: 0xe3c33a, letters: 0x141416 } as const;
+
+/**
+ * The colour each point carries; and on a number plate, whose points carry where on it they are instead (see
+ * `FINISH.plate`), the plate's: the car's own number, off the sheet of them all (`userData.plate`: which part of it).
+ */
+function ownColour(): V3 {
+	const cell = fromMaterial("plate", plateCell(0));
+	return Fn(() => {
+		const c = vertexColor().rgb.toVar();
+		const at = cell.xy.add(cell.zw.mul(c.xy)).toVar();
+		// (How the letters lie on the screen, worked out for every point: it can't be in a branch.)
+		const gx = dFdx(at).toVar();
+		const gy = dFdy(at).toVar();
+		If(finish.z.lessThan(-0.5), () => {
+			const ground = mix(color(PLATES.front), color(PLATES.back), c.z);
+			c.assign(mix(color(PLATES.letters), ground, texture(plateSheet(), at).grad(gx, gy).r));
+		});
+		return c;
+	})() as unknown as V3;
+}
+
 /** The nodes of a car's paint, built once a look and shared by every car (one shader for them all). */
 interface PaintNodes {
 	color: THREE.Node<"vec4">;
@@ -210,8 +239,12 @@ interface PaintNodes {
 }
 let paintNodes: PaintNodes | null = null;
 
-/** What a point of a car is: painted or not, its own roughness and metalness, and whether it's outside. */
+/**
+ * What a point of a car is: painted or not, its own roughness and metalness (below 0, it's on a number plate: see
+ * `ownColour`), and whether it's outside.
+ */
 const finish = attribute("finish", "vec4");
+const ownMetal = finish.z.max(0);
 /** Bare steel, where the cut has torn the sheet. */
 const STEEL = vec3(0.28, 0.28, 0.29);
 
@@ -236,7 +269,7 @@ function carPaint(): PaintNodes {
 	if (paintNodes) return paintNodes;
 	const painted = finish.x;
 	const outside = finish.w;
-	const own = vertexColor().rgb as V3;
+	const own = ownColour();
 	const front = float(frontFacing);
 	const car = fromMaterial("grime", new THREE.Vector4(2, 0, 0.7, 0.5));
 	const wear = car.y;
@@ -249,7 +282,7 @@ function carPaint(): PaintNodes {
 		paintNodes = {
 			color: vec4(mix(mix(inside, outer, front), STEEL, sheet), 1),
 			roughness: mix(float(0.85), mix(finish.y, materialRoughness, painted), front),
-			metalness: mix(float(0), mix(finish.z, materialMetalness, painted), front).mul(float(1).sub(sheet)),
+			metalness: mix(float(0), mix(ownMetal, materialMetalness, painted), front).mul(float(1).sub(sheet)),
 		};
 		return paintNodes;
 	}
@@ -286,7 +319,7 @@ function carPaint(): PaintNodes {
 	const rough = mix(float(0.85), mix(ownRough, paintRough, painted), front).max(seam.mul(0.9));
 	const metal = mix(
 		float(0),
-		mix(finish.z.mul(float(1).sub(grime)), materialMetalness.mul(float(1).sub(bare)), painted),
+		mix(ownMetal.mul(float(1).sub(grime)), materialMetalness.mul(float(1).sub(bare)), painted),
 		front,
 	);
 	const nodes: PaintNodes = {
@@ -556,6 +589,7 @@ export class CarModel {
 	/**
 	 * @param long a van
 	 * @param body which kind of car (left out: by whether it's a van and its colour, as `bodyFor` has it)
+	 * @param number which of the numbers there are is on its plates (`PLATE_NUMBERS`)
 	 */
 	constructor(
 		color: number,
@@ -563,6 +597,7 @@ export class CarModel {
 		tyre: THREE.Material,
 		long = false,
 		body: CarBody = bodyFor(long, color),
+		readonly number = 0,
 	) {
 		this.kind = body;
 		const shapes = carShapes(body, h);
@@ -582,6 +617,7 @@ export class CarModel {
 		paint.userData.seamDoor = seams.door;
 		paint.userData.seamTop = seams.top;
 		paint.userData.seamBack = seams.back;
+		paint.userData.plate = plateCell(number);
 		this.paint = paint;
 		this.glass = glassMaterial();
 		// The lights: a headlight warm white, a tail light red (by their vertices' colours: one shader for both).

@@ -40,7 +40,9 @@ import { CRACK_LINES, DAMAGE_GRID } from "../anim/pavingDamage";
  * worked out from the stone's own number and where on it the point is: up to
  * three jagged cracks across it (stopping at its edges, as they're worked out
  * stone by stone), and once it's shattered, the pieces between them, each
- * leaning its own way, some broken out.
+ * leaning its own way, some broken out. And at a point just past a stone's edge
+ * (`PAST`), it says what has become of the stone beside it (`stageAt`): where
+ * that has gone, the street breaks the edge (`bite`).
  */
 
 type F = THREE.Node<"float">;
@@ -66,11 +68,10 @@ export interface StoneNodes {
 
 /** What has happened to a stone, at a point of it. */
 export interface DamageNodes {
-	/**
-	 * How much of a crack is at this point: 0 none, 1 an open crack (dark), and under a half its chipped edges
-	 * either side (drawn pale by the street).
-	 */
+	/** How much of a crack is at this point: 0 none, 1 right in one, open and dark. */
 	crack: F;
+	/** And of its chipped edges, either side of it, where fresh stone shows pale. */
+	lip: F;
 	/** 0: the stone is here; 1: it's gone from here (broken out, or lifted off), and the sand and earth it was laid on show. */
 	gone: F;
 	/** Which way the surface here leans (world x and z, added to the normal before it's normalised): a stone tipped, or the piece of it this point is on. */
@@ -79,10 +80,24 @@ export interface DamageNodes {
 	shade: F;
 	/** How much wider its joints have opened (metres, added to the joint's half-width). */
 	gap: F;
+	/** The cracks it has (`crack`, `lip`) whether or not it's still here: for the slab itself, lifted out of its bed. */
+	cracks: { open: F; lip: F };
+	/** Where a piece of it is broken out: how near the sides of the rest of it are, 1 right under one, 0 clear of them. */
+	walled: F;
 }
 
-/** How much of a crack its chipped lips are (under a half: the street draws that much as pale, fresh stone). */
-const LIP = 0.4;
+/** How far from the sides of a broken-out piece's bed they keep the light off it (metres). */
+const SIDES = 0.06;
+
+/**
+ * How far past a stone's edge the sheet is read for what's beside it (metres):
+ * a texel belongs to whichever stone its middle is on, so half a texel, and a
+ * hair, for its middle to be past the edge too.
+ */
+export const PAST = DAMAGE_GRID.texel / 2 + 0.005;
+
+/** How deep the bites are out of a stone's edge where the one beside it has gone (metres). */
+export const BITE = { least: 0.01, most: 0.04 } as const;
 
 let sheet: THREE.DataTexture | null = null;
 
@@ -113,6 +128,32 @@ function hashed(n: F): F {
 	return fract(p);
 }
 
+/** What has become of the stone at a point of the ground (its `STAGE`), as the sheet has it. */
+export function stageAt(at: V2): F {
+	const G = DAMAGE_GRID;
+	const cell = clamp(floor(at.add(G.half).div(G.texel)), 0, G.size - 1);
+	return textureLoad(damageTexture(), ivec2(cell)).y.mul(4);
+}
+
+/**
+ * How far in from a stone's edge its face has broken away (metres, `BITE`), `s`
+ * metres along that edge: scoops of every length knocked out of it one against
+ * the next, as stone chips, no two edges alike (`id`: the edge's own number).
+ */
+export function bite(s: F, id: F): F {
+	const from = id.mul(37.7);
+	const uneven = s.add(sin(s.mul(5.3).add(from.mul(3.1))).mul(0.06));
+	const long = abs(sin(uneven.mul(9.1).add(from)));
+	const short = abs(sin(uneven.mul(27.7).add(from.mul(1.7))));
+	const small = abs(sin(uneven.mul(83).add(from.mul(2.3))));
+	return long
+		.mul(0.5)
+		.add(short.mul(0.34))
+		.add(small.mul(0.16))
+		.mul(BITE.most - BITE.least)
+		.add(BITE.least);
+}
+
 /** What has happened to the stone `s` at this point. */
 export function stoneDamage(s: StoneNodes): DamageNodes {
 	const G = DAMAGE_GRID;
@@ -128,6 +169,7 @@ export function stoneDamage(s: StoneNodes): DamageNodes {
 	const amount = d.w;
 	const id = s.id;
 	const sett = float(1).sub(step(0.5, s.kind));
+	const kerb = step(2.5, s.kind).mul(step(s.kind, 3.5));
 	const rocked = step(0.5, stage).sub(step(1.5, stage));
 	const shattered = step(1.5, stage).sub(step(2.5, stage));
 	// Lifted out of its bed (a real piece lies over it: see pavingPieces.ts), or broken out.
@@ -137,15 +179,19 @@ export function stoneDamage(s: StoneNodes): DamageNodes {
 	const fw = fwidth(s.at);
 	const pixel = max(fw.x, fw.y).max(0.0001);
 
-	// The cracks: up to three lines across it, each jagged a little.
+	// The cracks: up to three lines across it, each jagged a little. (A kerb stone is long and thin: its go across it.)
+	const over = step(s.half.y, s.half.x).mul(Math.PI / 2);
 	let crack: F = float(0);
+	let lip: F = float(0);
 	let region: F = float(0);
+	let nearest: F = float(1);
 	for (let k = 0; k < 3; k++) {
 		const salt = CRACK_LINES.salt[k] as readonly number[];
 		const r0 = fract(id.mul(salt[0] as number));
 		const r1 = fract(id.mul(salt[1] as number));
 		const r2 = fract(id.mul(salt[2] as number));
-		const a = angle.add(CRACK_LINES.turn[k] as number).add(r0.sub(0.5).mul(2 * CRACK_LINES.wander));
+		const own = r0.sub(0.5).mul(2 * CRACK_LINES.wander);
+		const a = mix(angle.add(CRACK_LINES.turn[k] as number), over, kerb).add(own);
 		const across = vec2(sin(a).negate(), cos(a));
 		const along = vec2(cos(a), sin(a));
 		const rel = local.sub(
@@ -166,19 +212,20 @@ export function stoneDamage(s: StoneNodes): DamageNodes {
 			.add(rocked.mul(0.001))
 			.add(shattered.mul(amount.mul(0.006).add(0.003)));
 		const off = abs(side.add(jag));
+		// (Finer than a pixel, it's fainter: its share of one.)
 		const line = float(1)
 			.sub(smoothstep(w, w.add(pixel), off))
-			.mul(clamp(w.mul(3).div(pixel), 0, 1))
+			.mul(clamp(w.mul(2.4).div(pixel), 0, 1))
 			.mul(on);
-		// Either side of it, a lip a few millimetres wide where the face has chipped away and fresh stone shows
-		// (under half, so the street draws it pale, not open), gone once it's under a pixel.
+		// Either side of it, a lip a few millimetres wide where the face has chipped away and fresh stone shows.
 		const lipWidth = w.mul(1.5).add(0.003);
-		const lip = float(1)
+		const beside = float(1)
 			.sub(smoothstep(w, w.add(lipWidth).add(pixel), off))
 			.mul(clamp(lipWidth.div(pixel), 0, 1))
-			.mul(LIP)
 			.mul(on);
-		crack = max(crack, max(line, lip));
+		crack = max(crack, line);
+		lip = max(lip, beside);
+		nearest = min(nearest, mix(float(1), off, on));
 		region = region.add(
 			step(0, side)
 				.mul(on)
@@ -221,11 +268,18 @@ export function stoneDamage(s: StoneNodes): DamageNodes {
 		.mul(amount.mul(0.005).add(0.0015))
 		.mul(sett.add(1))
 		.add(shattered.mul(amount.mul(0.004).add(0.005)));
+	lip = lip.mul(float(1).sub(crack));
 	return {
 		crack: crack.mul(float(1).sub(gone)),
+		lip: lip.mul(float(1).sub(gone)),
 		gone,
 		tilt: tilt.mul(float(1).sub(gone)),
 		shade: min(shade, float(1.05)),
 		gap,
+		cracks: { open: crack, lip },
+		walled: float(1)
+			.sub(smoothstep(0, SIDES, nearest))
+			.mul(pieceOut)
+			.mul(float(1).sub(removed)),
 	};
 }

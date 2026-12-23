@@ -112,14 +112,122 @@ describe("paving damage", () => {
 		const all = [...damage.stones.values()];
 		const moved = all.filter((s) => s.stage >= STAGE.rocked);
 		expect(moved.length).toBeGreaterThan(5);
+		// (One with a crack to every few setts was a road covered in little ticks.)
 		const cracked = all.filter((s) => s.crack > 0);
-		expect(cracked.length).toBeLessThan(all.length * 0.25);
+		expect(cracked.length).toBeLessThan(all.length * 0.06);
 		// Too small to heave up whole.
 		expect(all.some((s) => s.stage === STAGE.lifted)).toBe(false);
 	});
 
-	it("writes each stone's state into the texels that are it, and nothing else", () => {
-		const at = spotOf("flag", 3);
+	it("takes a kerb stone down whole with the ground under it, straight and resting on it", () => {
+		const { terrain, damage } = fresh();
+		// A hard landing on the road, just off the warehouse's kerb: a dent that reaches under it.
+		const at = { x: 10, z: 18.4 };
+		terrain.crater(at.x, at.z, 0.9, 0.16);
+		damage.hit(at.x, at.z, 0.9, 0.35);
+		const kerbs = paving.stonesNear(at.x, at.z, 2.5).filter((s) => s.kind === "kerb");
+		let down = 0;
+		for (const s of kerbs) {
+			let moved = 0;
+			for (let z = s.cz - s.hz + 0.02; z < s.cz + s.hz; z += 0.04) {
+				moved = Math.max(moved, Math.abs(terrain.groundAt(s.cx, z)));
+			}
+			const piece = damage.pieces.find((p) => p.state.stone.id === s.id);
+			// One whose ground hasn't gone stays as it was. (One that moves less than anyone would see may do either.)
+			if (moved < PAVING_DAMAGE.stiff.from * 0.5) expect(piece).toBeUndefined();
+			if (moved < PAVING_DAMAGE.stiff.from * 1.5) continue;
+			down++;
+			expect(piece?.whole).toBe(true);
+			const p = piece as NonNullable<typeof piece>;
+			// The whole of it, in its place across the ground.
+			expect(p.hz).toBeGreaterThan(0.45);
+			expect(Math.abs(p.z - s.cz)).toBeLessThan(0.01);
+			let gap = 9;
+			for (let z = p.z - p.hz; z <= p.z + p.hz + 1e-9; z += p.hz / 12) {
+				for (const x of [p.x - p.hx, p.x, p.x + p.hx]) {
+					const top = pieceTopAt(p, x, z) ?? Number.NaN;
+					expect(top).toBeGreaterThan(terrain.groundAt(x, z) - 1e-6);
+					gap = Math.min(gap, top - terrain.groundAt(x, z));
+				}
+			}
+			expect(gap).toBeLessThan(0.02);
+			expect(Math.hypot(p.gx, p.gz)).toBeLessThan(0.45);
+		}
+		expect(down).toBeGreaterThan(0);
+		// And one lying sunk is still there for the next: knocked right out by a heavy one, not by a light one.
+		const one = damage.pieces.find((p) => p.state.sunk)?.state as StoneState;
+		damage.hit(one.stone.cx, one.stone.cz, 0.5, 0.3);
+		expect(one.stage).toBe(STAGE.lifted);
+		for (let k = 0; k < 3; k++) damage.hit(one.stone.cx, one.stone.cz, 1.4, 1);
+		expect(one.stage).toBe(STAGE.gone);
+	});
+
+	it("tips an iron cover, lifts it or throws it out, and never cracks or bends it", () => {
+		const covers = paving.insets.filter((i) => i.of !== "blisters");
+		const seen = new Set<number>();
+		for (const { at, lay } of covers) {
+			const [x, z] = [at.x0 + lay.w / 2, at.z0 + lay.d / 2];
+			expect(paving.kindAt(x, z)).toBe("cover");
+			for (const [off, power] of [
+				[0, 0.3],
+				[0.5, 0.6],
+				[0.7, 1],
+				[0, 1],
+			] as const) {
+				const { terrain, damage } = fresh();
+				terrain.crater(x + off, z, 1.2, 0.3 * power);
+				damage.hit(x + off, z, 1.2, power);
+				const s = damage.stateAt(x, z) as StoneState;
+				expect(s.stone.kind).toBe("cover");
+				expect(s.crack).toBe(0);
+				expect(s.stage).not.toBe(STAGE.shattered);
+				seen.add(s.stage);
+				// The ground has gone from under it: it's lying there whole, or it's been thrown out.
+				if (s.stage === STAGE.gone) continue;
+				expect(s.stage).toBe(STAGE.lifted);
+				const p = damage.pieces.find((q) => q.state === s);
+				expect(p?.whole).toBe(true);
+				expect(Math.min(p?.hx ?? 0, p?.hz ?? 0)).toBeGreaterThan(Math.min(lay.w, lay.d) / 2 - 0.02);
+			}
+			// Hit again and again it comes right out, and there's nothing left of it there.
+			const { damage } = fresh();
+			for (let k = 0; k < 8; k++) damage.hit(x, z, 1, 0.8);
+			expect(damage.stateAt(x, z)?.stage).toBe(STAGE.gone);
+			expect(damage.pieces.some((p) => p.state === damage.stateAt(x, z))).toBe(false);
+		}
+		expect(seen).toEqual(new Set([STAGE.lifted, STAGE.gone]));
+	});
+
+	it("heaves up no more of a slab than there is, cracked across once at the most", () => {
+		const { terrain, damage } = fresh();
+		// By the plaza's corner, where its last slabs are cut short, and by the kerb of a pavement.
+		for (const [x, z] of [
+			[9.6, 9.6],
+			[-9.6, 9.4],
+			[14.2, -4.4],
+			[-15.5, 5],
+		] as const) {
+			terrain.crater(x, z, 1.3, 0.3);
+			damage.hit(x, z, 1.3, 0.8);
+		}
+		const whole = damage.pieces.filter((p) => p.whole);
+		expect(whole.length).toBeGreaterThan(8);
+		for (const p of whole) {
+			expect(p.state.crack).toBeLessThan(0.35);
+			// (Its corners are its own stone's ground, or in the joint beside it.)
+			for (const sx of [-1, 1]) {
+				for (const sz of [-1, 1]) {
+					const s = paving.stoneAt(p.x + sx * (p.hx - 0.06), p.z + sz * (p.hz - 0.06));
+					expect([s.kind, s.id]).toEqual([p.state.stone.kind, p.state.stone.id]);
+				}
+			}
+		}
+	});
+
+	it.each([
+		["flags", spotOf("flag", 3)],
+		["a kerb, and what's either side of it", { x: 14.6, z: -1.6 }],
+	])("writes each stone's state into the texels that are it, and nothing else: %s", (_, at) => {
 		const { damage } = fresh();
 		damage.hit(at.x, at.z, 1, 0.8);
 		const G = DAMAGE_GRID;
@@ -136,7 +244,12 @@ describe("paving damage", () => {
 				expect(damage.data[k * 4 + 1]).toBe(Math.round((s.stage / 4) * 255));
 				expect(damage.data[k * 4]).toBe(Math.round(s.crack * 255));
 			}
-			// The shader reads a stone at the texel its middle is in: that's one of its own.
+			// The shader reads a stone at the texel its middle is in: that's one of its own. (Not for a sett the kerb
+			// is laid over the middle of: what's left of it goes with the kerb.)
+			if (paving.stoneAt(s.stone.cx, s.stone.cz).id !== s.stone.id) {
+				expect(s.stone.kind).toBe("sett");
+				continue;
+			}
 			const ci = Math.floor((s.stone.cx + G.half) / G.texel);
 			const cj = Math.floor((s.stone.cz + G.half) / G.texel);
 			expect(s.texels).toContain(cj * G.size + ci);
@@ -153,6 +266,7 @@ describe("paving damage", () => {
 			[spotOf("flag", 2), 0.9, 0.6],
 			[spotOf("sett", 2), 1.2, 1],
 			[spotOf("plaza", 3), 0.75, 0.35],
+			[{ x: 14.5, z: -4.4 }, 1.1, 0.7],
 		] as const;
 		const run = () => {
 			const { terrain, damage } = fresh();

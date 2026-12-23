@@ -138,6 +138,31 @@ export class StreetLamps {
 	}
 
 	/**
+	 * What the lamps (and a fire one of these is lent to) lay on the air at a point, as a white thing would give it
+	 * back, added to `out`: for dust, which three.js doesn't light (see `dust.ts`). The same sums as `lampLight` and
+	 * `LampLightNode`, with the light taken as coming from all about.
+	 */
+	near(x: number, y: number, z: number, out: THREE.Color): void {
+		if (this.level > 0) {
+			let pool = 0;
+			for (const { value: at } of LAMPS_AT) {
+				const d = Math.min(1, Math.hypot(at.x - x, at.z - z) / LAMP.pool);
+				const near = 1 - d * d * (3 - 2 * d);
+				pool += near * near * at.y;
+			}
+			const s = pool * this.level * LAMP.strength;
+			if (s > 0) out.add(lampColor.setHex(LAMP.color).multiplyScalar(s));
+		}
+		for (const { position: p, color: c, intensity } of this.lights) {
+			if (intensity <= 0) continue;
+			const far = Math.hypot(p.x - x, p.y - y, p.z - z);
+			const window = Math.max(0, 1 - (far / LAMP.reach) ** 4);
+			const falls = (intensity * window * window * AROUND) / (Math.PI * Math.max(far, 0.8) ** 2);
+			if (falls > 0) out.add(lampColor.copy(c).multiplyScalar(falls));
+		}
+	}
+
+	/**
 	 * The `lit` heads in `heads`, and the middle of the fight: the two nearest light it. One of the lights is lent to a
 	 * fire near enough (by day both are, as no lamp wants them): it goes down on the one and comes up on the other.
 	 */
@@ -187,6 +212,10 @@ export class StreetLamps {
 		}
 	}
 }
+
+/** How much of what reaches a puff of dust from a light near it, it shows: it's lit on one side, and seen from any. */
+export const AROUND = 0.6;
+const lampColor = new THREE.Color();
 
 /** Something burning, for the light it throws: where, which (the same from frame to frame), how strongly, and its wavering (about 1). */
 export interface Alight {

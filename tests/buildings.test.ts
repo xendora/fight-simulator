@@ -94,7 +94,7 @@ describe("the inside of a building", () => {
 		expect(inside(named("Apartments")).floors).toHaveLength(4);
 		expect(inside(named("Apartments")).rooms).toHaveLength(16);
 		expect(inside(named("Hotel")).floors).toHaveLength(5);
-		// A newsstand and a bus shelter are too small to go into: shells, as before.
+		// A newsstand and a bus shelter are open to the street, with no rooms of their own (see streetStands.test.ts).
 		expect(named("Newsstand").inside).toBeNull();
 		expect(named("Bus shelter").inside).toBeNull();
 	});
@@ -698,11 +698,13 @@ describe("a building coming down", () => {
 		const sim = await fight([0, 0], [4, 0]);
 		const d = sim.destruction;
 		if (!d) throw new Error("no city");
-		// A gap six chunks wide in the apartments' back wall, and the floors behind it out at every storey.
-		const gap = knockOut(sim, FLATS, (c) => backWall(c) && c.center.y < 2 && Math.abs(c.center.x - 19.5) < 3);
-		expect(gap).toHaveLength(12);
+		// The floors behind the apartments' back wall out at every storey (it stands without them), and then a gap in it at
+		// the bottom, six chunks wide: that's the break, and everything over it is so far from it.
 		knockOut(sim, FLATS, floorBehind);
 		const over = chunks(sim, FLATS, (c) => backWall(c) && c.center.y > 2 && Math.abs(c.center.x - 19.5) < 1.1);
+		for (const i of over) expect(d.failing(i)).toBe(false);
+		const gap = knockOut(sim, FLATS, (c) => backWall(c) && c.center.y < 2 && Math.abs(c.center.x - 19.5) < 3);
+		expect(gap).toHaveLength(12);
 		expect(over).toHaveLength(20);
 		// Still up, for now, and known to be going.
 		for (const i of over) {
@@ -725,7 +727,7 @@ describe("a building coming down", () => {
 		expect(Math.min(...went.values())).toBeGreaterThanOrEqual(STRUCTURE.wait);
 		const lowest = over.reduce((a, b) => (d.def(a).center.y < d.def(b).center.y ? a : b));
 		const highest = over.reduce((a, b) => (d.def(a).center.y > d.def(b).center.y ? a : b));
-		expect(went.get(highest) as number).toBeGreaterThan(went.get(lowest) as number);
+		expect(went.get(highest) as number).toBeGreaterThan((went.get(lowest) as number) + 10);
 		expect(sections).toBeGreaterThan(0);
 		expect(together).toBeGreaterThan(4);
 		// It came away (told once a tick, however much went), and landed, and by the end it has all broken up.

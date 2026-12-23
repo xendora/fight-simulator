@@ -12,6 +12,8 @@ const DEAD = 0.9;
 /** How hard the ground drags a bit sliding over it (as a share of gravity), and how much of its speed a bounce takes along the ground. */
 const FRICTION = 0.75;
 const SCUFF = 0.72;
+/** How quickly the air stops a sheet of paper (1/s). */
+const AIR = 1.4;
 /** Slower than this along the ground (m/s), a bit tips over onto its broadest face and lies there; it takes about this long (s). */
 const SETTLE = 0.5;
 const TIP = 0.16;
@@ -33,6 +35,8 @@ export interface Throw {
 	flat: number;
 	/** How fast it tumbles (rad/s). */
 	spin: number;
+	/** The fastest it falls (m/s), if the air holds it up: a sheet of paper comes down slowly, and not far off. */
+	float?: number;
 	color: THREE.Color;
 	/** What it is (see `rubble.ts`): broken concrete if it doesn't say. */
 	stuff?: Stuff;
@@ -50,6 +54,8 @@ interface Bit {
 	wx: number;
 	wy: number;
 	wz: number;
+	/** The fastest it falls (see `Throw.float`). */
+	float: number;
 	/** Its half sizes along its own axes. */
 	hx: number;
 	hy: number;
@@ -209,6 +215,7 @@ export class Debris {
 			wx: 0,
 			wy: 0,
 			wz: 0,
+			float: t.float ?? Number.POSITIVE_INFINITY,
 			hx: (t.size * t.long) / 2,
 			hy: (t.size * t.flat) / 2,
 			hz: t.size / 2,
@@ -283,7 +290,13 @@ export class Debris {
 			}
 			return;
 		}
-		b.vy -= GRAVITY * dt;
+		b.vy = Math.max(b.vy - GRAVITY * dt, -b.float);
+		if (b.float < Number.POSITIVE_INFINITY) {
+			// (What the air holds up it stops as well.)
+			const drag = Math.exp(-AIR * dt);
+			b.vx *= drag;
+			b.vz *= drag;
+		}
 		b.x += b.vx * dt;
 		b.y += b.vy * dt;
 		b.z += b.vz * dt;

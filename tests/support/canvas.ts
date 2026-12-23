@@ -6,10 +6,12 @@ export function standInCanvas(): void {
 		width: w,
 		height: h,
 	});
-	const g = new Proxy(
-		{},
-		{ get: (_t, key) => (key === "getImageData" ? blank : () => ({ addColorStop: () => {} })), set: () => true },
-	);
+	// (New ones to paint on are the same.)
+	const own: Record<string | symbol, unknown> = {
+		getImageData: blank,
+		createImageData: (w: number, h: number) => blank(0, 0, w, h),
+	};
+	const g = new Proxy({}, { get: (_t, key) => own[key] ?? (() => ({ addColorStop: () => {} })), set: () => true });
 	(globalThis as { document?: unknown }).document = {
 		createElement: () => ({ width: 0, height: 0, getContext: () => g }),
 	};

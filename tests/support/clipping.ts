@@ -54,6 +54,11 @@ export const PLACES = {
 		["in the city with brickwork, by the brick apartments", [14, -14], [14.2, -15.4]],
 		["in the city with brickwork, by the corner shop", [-12.6, -17.2], [-11.4, -17.6]],
 	],
+	// Under a roof on posts, open to the street: among sheets of glass and a bench, and among racks and a stall.
+	stands: [
+		["in the city, in the bus shelter", [9, 2.9], [9, 4.3]],
+		["in the city, in the newsstand", [-7.6, 5.7], [-6.7, 6.4]],
+	],
 } satisfies Record<string, Place[]>;
 
 /** Every place there is, in order: which one it is has a say in who fights there. */

@@ -590,6 +590,64 @@ describe("something that comes down on a fighter", () => {
 		const now = props.position(0);
 		expect(Math.hypot(now.x - at.x, now.z - at.z)).toBeLessThan(0.05);
 	});
+
+	/** How far a prop is from someone lying down: from the line from their head to their feet. */
+	const fromBody = (sim: Sim, prop: number, who: 0 | 1): number => {
+		const f = sim.fighters[who];
+		let least = Infinity;
+		for (let along = -0.95; along <= 0.8; along += 0.05) {
+			const at = { x: f.pos.x + Math.sin(f.facing) * along, y: 0.22, z: f.pos.z + Math.cos(f.facing) * along };
+			least = Math.min(least, sim.props?.distanceTo(prop, at) ?? 0);
+		}
+		return least;
+	};
+
+	it("a car a blast sends down across the legs of someone lying there goes off them", async () => {
+		const sim = await city([-20, -12], [0, -12]);
+		const props = sim.props as NonNullable<typeof sim.props>;
+		const them = sim.fighters[0];
+		// Flat on their back at the foot of the boundary wall, their feet to the street, with the car coming in
+		// broadside, over their shins. (It was only looked for over the middle of them: it landed on their legs.)
+		Object.assign(them.pos, { x: 5.2, y: 0, z: 29.5 });
+		them.facing = Math.PI;
+		setAction(them, "knockdown", 40);
+		const car = props.colliderOf(0)?.parent();
+		car?.setTranslation({ x: 5.2, y: 1.7, z: 26.9 }, true);
+		car?.setRotation({ x: 0.1, y: Math.SQRT1_2, z: 0.05, w: Math.SQRT1_2 }, true);
+		car?.setLinvel({ x: -0.5, y: -1.5, z: 5 }, true);
+		let nearest = Infinity;
+		for (let t = 0; t < 40; t++) {
+			sim.step([NEUTRAL, NEUTRAL]);
+			nearest = Math.min(nearest, fromBody(sim, 0, 0));
+		}
+		expect(them.action.kind).toBe("knockdown");
+		expect(nearest).toBeGreaterThan(0.1);
+		run(sim, 60);
+		expect(props.position(0).y).toBeLessThan(0.8);
+		expect(Math.hypot(props.position(0).x - them.pos.x, props.position(0).z - them.pos.z)).toBeGreaterThan(2);
+		expect(props.inTheWay(0)).toBe(true);
+	});
+
+	it("one that's parked stays where it is with someone lying up against it", async () => {
+		// The first car is at (12.5, -5.5), 1.9 m wide.
+		const sim = await city([10.9, -5.5], [3, -5.5]);
+		const props = sim.props as NonNullable<typeof sim.props>;
+		const [me] = sim.fighters;
+		const at = props.position(0);
+		me.facing = Math.PI / 2;
+		setAction(me, "knockdown", 40);
+		let gaveWay = false;
+		for (let t = 0; t < 39; t++) {
+			sim.step([NEUTRAL, NEUTRAL]);
+			if (props.parted(0)) gaveWay = true;
+		}
+		// (By the simulation's reckoning their legs are under it. It's the drawing that finds them room beside it.)
+		expect(me.action.kind).toBe("knockdown");
+		expect(fromBody(sim, 0, 0)).toBeLessThan(0.05);
+		expect(gaveWay).toBe(false);
+		const now = props.position(0);
+		expect(Math.hypot(now.x - at.x, now.z - at.z)).toBeLessThan(0.05);
+	});
 });
 
 describe("what a fighter carries is solid to walls", () => {

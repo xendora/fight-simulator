@@ -24,6 +24,8 @@ interface Prop {
 	force: number;
 	/** Ducked under, or turned aside: it's going past whoever it was thrown at, and won't hit them this time. */
 	past: boolean;
+	/** ...and who that is, till it has left them behind (-1). */
+	passing: number;
 	/** Thrown (not set down) since it was last picked up: by whom (-1: not thrown). */
 	threw: number;
 	/** ...and what else it has met since, each only once. */
@@ -155,6 +157,7 @@ export class Props {
 				cut: null,
 				parted: false,
 				past: false,
+				passing: -1,
 				spare: -1,
 				cutFrom: -1,
 				thrownAt: 0,
@@ -184,6 +187,7 @@ export class Props {
 				cut: null,
 				parted: false,
 				past: false,
+				passing: -1,
 				spare: -1,
 				cutFrom: -1,
 				thrownAt: 0,
@@ -217,6 +221,7 @@ export class Props {
 				cut: null,
 				parted: false,
 				past: false,
+				passing: -1,
 				spare: -1,
 				cutFrom: i,
 				thrownAt: 0,
@@ -360,10 +365,28 @@ export class Props {
 		return p.body !== null && p.parted;
 	}
 
-	/** On its way past whoever it was thrown at: under or round it, they're out of its way (see `letBy`). */
-	goPast(i: number): void {
-		(this.list[i] as Prop).past = true;
+	/** On its way past whoever it was thrown at (`who`): under or round it, they're out of its way (see `letBy`). */
+	goPast(i: number, who: number): void {
+		const p = this.list[i] as Prop;
+		p.past = true;
+		p.passing = who;
 		this.letBy(i);
+	}
+
+	/** Who it's on its way past (-1: nobody, or it has left them behind). */
+	passing(i: number): number {
+		return (this.list[i] as Prop).passing;
+	}
+
+	/** Clear of whoever it was going past: from now on, coming down on anybody, it gives way like anything else. */
+	leaveBehind(i: number): void {
+		(this.list[i] as Prop).passing = -1;
+	}
+
+	/** Gone past them, on its way down, and still solid to neither. */
+	gonePast(i: number): boolean {
+		const p = this.list[i] as Prop;
+		return p.past && p.passing < 0 && p.thrownBy < 0 && p.heldBy < 0 && this.parted(i);
 	}
 
 	/** Solid to nobody till it's clear of both fighters. */
@@ -450,6 +473,8 @@ export class Props {
 	giveWay(i: number, nx: number, nz: number, speed: number, up: number): void {
 		const p = this.list[i] as Prop;
 		if (!p.body?.isDynamic()) return;
+		// (Turned aside before that, it was kept out of them as they're drawn, as it went past: it's off them now.)
+		p.past = false;
 		if (!p.parted) {
 			p.parted = true;
 			this.world.getCollider(p.collider)?.setCollisionGroups(CLEAR_OF_FIGHTERS);

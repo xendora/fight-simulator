@@ -1,13 +1,17 @@
 import {
 	attribute,
 	diffuseColor,
+	Fn,
 	float,
+	If,
 	int,
 	mix,
 	normalGeometry,
 	normalView,
+	normalWorldGeometry,
 	positionGeometry,
 	positionView,
+	positionWorld,
 	step,
 	texture,
 	uniformArray,
@@ -17,6 +21,7 @@ import {
 } from "three/tsl";
 import * as THREE from "three/webgpu";
 import { look } from "./look";
+import { furnitureLit, MOST_BUILDINGS } from "./roomLight";
 import { bakeSurface, normalsFromHeight, type SurfaceFields } from "./surfaces";
 
 /**
@@ -201,6 +206,12 @@ const KINDS = Object.keys(STUFFS) as Stuff[];
 export function stuffIndex(stuff: Stuff): number {
 	return KINDS.indexOf(stuff);
 }
+
+/**
+ * Which building a piece of furniture is out of goes in with its kind, as a fraction less than a half: the building's
+ * number (and one) in so many. None: no room's light is ever on it.
+ */
+export const ROOM_STEPS = 2 * (MOST_BUILDINGS + 1);
 
 /** The atlas: so many tiles across and down, each this many texels. */
 const COLS = 4;
@@ -533,6 +544,17 @@ export function rubbleMaterial(): THREE.Material {
 	m.roughnessNode = mix(b.x, b.y, d.y);
 	m.metalnessNode = b.z;
 	m.normalNode = acrossScreen(coord, vec3(tn.xy.mul(a.w), tn.z));
+	// Furniture is lit by the room it's in (see `roomLight.ts`), and nothing else is: rubble in the street never glows.
+	const room = stuff.x.sub(stuff.x.add(0.5).floor()).mul(ROOM_STEPS);
+	const lit = Fn(() => {
+		const out = vec3(0, 0, 0).toVar();
+		const [there, looks, number] = [positionWorld.toVar(), normalWorldGeometry.toVar(), room.toVar()];
+		If(number.greaterThan(0.5), () => {
+			out.assign(furnitureLit(there, looks, number.sub(1)));
+		});
+		return out;
+	})();
+	m.emissiveNode = m.tint.mul(lit);
 	return m;
 }
 
@@ -560,11 +582,14 @@ export class Dress {
 		}
 	}
 
-	/** Say what instance `i` is made of, and how big it is (metres, along its own axes). */
-	set(i: number, stuff: Stuff, sx: number, sy: number, sz: number): void {
+	/**
+	 * Say what instance `i` is made of, and how big it is (metres, along its own axes); and if it's part of a building's
+	 * furniture, which building's.
+	 */
+	set(i: number, stuff: Stuff, sx: number, sy: number, sz: number, building: number | null = null): void {
 		const a = this.stuff.array as Float32Array;
 		const o = i * 4;
-		a[o] = stuffIndex(stuff);
+		a[o] = stuffIndex(stuff) + (building === null ? 0 : (building + 1) / ROOM_STEPS);
 		a[o + 1] = sx;
 		a[o + 2] = sy;
 		a[o + 3] = sz;

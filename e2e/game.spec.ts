@@ -25,6 +25,7 @@ const CLEAN = {
 	drops: 0,
 	stains: 0,
 	craters: 0,
+	marks: 0,
 	deepest: 0,
 	wallDents: 0,
 	debris: 0,
@@ -98,9 +99,9 @@ test("the keyboard moves and jumps player 1", async ({ page }) => {
 
 test("the opponent moves; the camera never loses the player, and the opponent only for a moment", async ({ page }) => {
 	// Dummy mode 5: wander. Walking at it, the player pushes past it, and it gets behind them: the camera waits a
-	// beat before swinging round (CHASE.delay), and swung round against something solid (the bus shelter, here) it
-	// comes in close and looks down on the player, the opponent out of the picture for a moment. (Asking for both
-	// in view at every instant, as this once did, failed one run in six or so on just that.)
+	// beat before swinging round (CHASE.delay), and swung round against something solid it comes in close and looks
+	// down on the player, the opponent out of the picture for a moment. (Asking for both in view at every instant, as
+	// this once did, failed one run in six or so on just that.)
 	await page.keyboard.press("Digit5");
 	const start = await state(page);
 	const seen = () =>

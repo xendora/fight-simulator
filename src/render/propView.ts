@@ -313,6 +313,9 @@ export class PropView {
 			this.group.add(this.carBits.group);
 		}
 		const taken = new Map<PropKind, number>();
+		// Each car has a number of its own, and the slot for its other half (should it be cut in two) has the same.
+		const numbers: number[] = [];
+		let numbered = 0;
 		for (let i = 0; i < props.count; i++) {
 			const def = props.def(i);
 			const spec = PROP_SPECS[def.kind];
@@ -329,7 +332,9 @@ export class PropView {
 			};
 			// (A bystander in hand or in the air: the crowd draws them, there's nothing to add here.)
 			if (def.kind === "car" || def.kind === "van") {
-				const car = new CarModel(def.color ?? 0x999999, h, tyre, def.kind === "van");
+				const other = props.cutFrom(i);
+				numbers[i] = other >= 0 ? (numbers[other] as number) : numbered++;
+				const car = new CarModel(def.color ?? 0x999999, h, tyre, def.kind === "van", undefined, numbers[i]);
 				if (this.carBits) car.attachLoose(this.carBits);
 				mesh.car = car;
 				this.group.add(car.root);
@@ -341,10 +346,14 @@ export class PropView {
 				const spray = new THREE.Mesh(new THREE.SphereGeometry(0.9, 12, 8), water);
 				spray.scale.set(1, 0.45, 1);
 				spray.position.y = 3.4;
-				const pool = new THREE.Mesh(new THREE.CircleGeometry(1.9, 24), water);
-				pool.rotation.x = -Math.PI / 2;
-				pool.position.y = 0.02;
-				jet.add(column, spray, pool);
+				jet.add(column, spray);
+				// (The gritty look's street has the water lying on it: see `Traces`.)
+				if (!gritty) {
+					const pool = new THREE.Mesh(new THREE.CircleGeometry(1.9, 24), water);
+					pool.rotation.x = -Math.PI / 2;
+					pool.position.y = 0.02;
+					jet.add(pool);
+				}
 				jet.position.set(def.at.x, 0, def.at.z);
 				jet.visible = false;
 				this.group.add(jet);

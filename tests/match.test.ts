@@ -259,7 +259,10 @@ describe("where a round starts", () => {
 			if (start === 0) return;
 			const x = (them.pos.x - me.pos.x) / far;
 			const z = (them.pos.z - me.pos.z) / far;
-			const behind = sim.buildingAlong(them.pos, x, z, 6);
+			let behind = sim.buildingAlong(them.pos, x, z, 6);
+			// (Open to the street, there's nothing solid of it there but its posts: as far as where it stands.)
+			if (b.open)
+				for (behind = 0; behind < 6 && off(them.pos.x + x * behind, them.pos.z + z * behind) > 0; ) behind += 0.1;
 			expect(behind).toBeLessThan(5);
 			expect(off(them.pos.x + x * (behind + 0.3), them.pos.z + z * (behind + 0.3))).toBeLessThan(0.5);
 		},

@@ -37,8 +37,8 @@ describe("shop signs", () => {
 	it("are whole: on the wall, clear of the doorway, of every window and of each other", () => {
 		for (const s of signed) {
 			const front = frontOf(s);
-			// (Found where the building says they are: a shop has windows on its front.)
-			expect(front.windows.length, s.name).toBeGreaterThan(0);
+			// (Found where the building says they are: a shop has windows on its front, all but a stand open to the street.)
+			expect(front.windows.length > 0, s.name).toBe(!s.open);
 			expect(front.door !== null, s.name).toBe(s.inside !== null);
 			const rects = signPlans(s).map((p) => rectOf(s, p));
 			for (const r of rects) {
@@ -58,6 +58,8 @@ describe("shop signs", () => {
 			const [board, down] = signPlans(s).map((p) => rectOf(s, p));
 			if (!board) throw new Error("no board");
 			expect(board.y0, s.name).toBeGreaterThanOrEqual(SIGN_PLAN.lowest);
+			// (With no wall to be on, it's on the edge of the roof.)
+			if (s.open) expect(board.y0, s.name).toBeGreaterThanOrEqual(s.grid.wallTop);
 			expect(board.y1 - board.y0, s.name).toBeGreaterThan(0.35);
 			// (Wide enough for its letters: a third of a metre each.)
 			const letters = (SIGNS[s.name]?.text ?? "").length;

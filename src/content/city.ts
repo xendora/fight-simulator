@@ -1,5 +1,6 @@
 import type { ArenaBlock, ArenaDef } from "./arena";
 import { cityProps, type PropDef } from "./props";
+import { type FittingSet, KIT_OF, KITS, type Kit, type Piece, ROOMS, type RoomKind, SETS, STOCKED } from "./rooms";
 
 /**
  * The city: a block of streets around an open plaza, with destructible
@@ -24,8 +25,58 @@ import { cityProps, type PropDef } from "./props";
  */
 export type ChunkKind = "wall" | "window" | "roof" | "trim" | "floor" | "partition" | "column" | "fitting" | "brick";
 
-/** The things a home, an office or a shop has in it. (A transom is the window over a street door: see `STREET_DOOR`.) */
-export type FittingKind = "sofa" | "bed" | "table" | "shelf" | "fridge" | "counter" | "chair" | "door" | "transom";
+/**
+ * The things a building has in it (which goes where: see `rooms.ts`): doors, and the window over a street door (a
+ * transom: see `STREET_DOOR`); a home's; a shop's; a diner's; an office's, a bank's and a warehouse's; and out in the
+ * street, a bus shelter's bench, a newsstand's racks of magazines, and its stall with the papers on it.
+ */
+export type FittingKind =
+	| "door"
+	| "transom"
+	// (A telly is on the low cupboard it stands on; a bedside is a cupboard with a lamp on it.)
+	| "sofa"
+	| "coffee"
+	| "rug"
+	| "telly"
+	| "lamp"
+	| "plant"
+	| "bed"
+	| "bedside"
+	| "wardrobe"
+	| "table"
+	| "chair"
+	| "shelf"
+	| "counter"
+	| "sink"
+	| "cooker"
+	| "fridge"
+	| "bath"
+	| "basin"
+	| "toilet"
+	| "reception"
+	// (Goods are shelves of them; cartons, a few stacked on the floor; a display, a table piled with books.)
+	| "till"
+	| "goods"
+	| "chiller"
+	| "cartons"
+	| "display"
+	// (A booth is the table in one, and a settle one of its benches.)
+	| "booth"
+	| "settle"
+	| "bar"
+	| "stool"
+	| "grill"
+	| "desk"
+	| "swivel"
+	| "cabinet"
+	| "teller"
+	| "safe"
+	| "racking"
+	| "pallet"
+	| "jack"
+	| "bench"
+	| "rack"
+	| "stall";
 
 export interface ChunkDef {
 	center: { x: number; y: number; z: number };
@@ -34,8 +85,16 @@ export interface ChunkDef {
 	/** A window's bottom row: where someone looking out of it leans. */
 	sill?: boolean;
 	/**
+	 * A window that is only a sheet of glass, standing between two posts (a bus shelter's). It's as solid as a wall till
+	 * it breaks, but it holds nothing up, and goes when its posts do (`frameOf` in sim/destruction.ts); and nothing's
+	 * left of it but shards.
+	 */
+	pane?: boolean;
+	/**
 	 * A fitting: what it is, which way it faces (quarter turns about up; 0 faces +z, 1 faces +x) and which of its
-	 * colours (`STREET_DOOR.tint`: its building's own, for the door on the street and the window over it).
+	 * colours (`STREET_DOOR.tint`: its building's own, for the door on the street and the window over it) or, of what
+	 * has things on it, which: a rack's papers, a shelf's books. (A sheet of glass faces one way, too, and one of a
+	 * shelter's has the timetable: 1.)
 	 */
 	fitting?: FittingKind;
 	turn?: number;
@@ -51,17 +110,52 @@ export const WALL_MADE: Record<StructureDef["palette"], Made> = {
 	concrete: "concrete",
 	stucco: "plaster",
 	glass: "glass",
+	steel: "metal",
 };
 const FITTING_MADE: Record<FittingKind, Made> = {
-	sofa: "soft",
-	bed: "soft",
-	table: "wood",
-	shelf: "wood",
-	fridge: "metal",
-	counter: "wood",
-	chair: "wood",
 	door: "wood",
 	transom: "glass",
+	sofa: "soft",
+	coffee: "wood",
+	rug: "soft",
+	telly: "glass",
+	lamp: "metal",
+	plant: "soft",
+	bed: "soft",
+	bedside: "wood",
+	wardrobe: "wood",
+	table: "wood",
+	chair: "wood",
+	shelf: "wood",
+	counter: "wood",
+	sink: "metal",
+	cooker: "metal",
+	fridge: "metal",
+	bath: "metal",
+	basin: "glass",
+	toilet: "glass",
+	reception: "wood",
+	till: "wood",
+	goods: "metal",
+	chiller: "glass",
+	cartons: "soft",
+	display: "wood",
+	booth: "wood",
+	settle: "soft",
+	bar: "wood",
+	stool: "metal",
+	grill: "metal",
+	desk: "wood",
+	swivel: "soft",
+	cabinet: "metal",
+	teller: "wood",
+	safe: "metal",
+	racking: "metal",
+	pallet: "wood",
+	jack: "metal",
+	bench: "wood",
+	rack: "metal",
+	stall: "wood",
 };
 
 /** What a chunk of a building is made of. */
@@ -70,7 +164,9 @@ export function madeFrom(def: Readonly<ChunkDef>, palette: StructureDef["palette
 	if (def.kind === "wall") return WALL_MADE[palette];
 	if (def.kind === "partition") return "plaster";
 	if (def.kind === "fitting") return FITTING_MADE[def.fitting ?? "table"];
-	return def.kind === "brick" ? "brick" : "concrete";
+	if (def.kind === "brick") return "brick";
+	// (Floors, roofs and columns are concrete whatever the walls are: all but what's steel right through.)
+	return palette === "steel" ? "metal" : "concrete";
 }
 
 /**
@@ -118,7 +214,7 @@ export interface Inside {
 	well: Rect | null;
 }
 
-/** What a building is for: it decides how it's divided up and what's in it. (Upstairs of a shop is a home.) */
+/** What a building is for: it decides how it's divided up and what its floors are. (What's in it goes by its `Kit`.) */
 export type BuildingUse = "home" | "office" | "shop" | "store";
 
 export interface StructureDef {
@@ -127,17 +223,17 @@ export interface StructureDef {
 	center: { x: number; z: number };
 	size: { x: number; z: number };
 	height: number;
-	/** Wall colour family for the renderer. */
-	palette: "brick" | "concrete" | "stucco" | "glass";
+	/** Wall colour family for the renderer. (Steel is painted posts and a roof: a shelter, a stand.) */
+	palette: "brick" | "concrete" | "stucco" | "glass" | "steel";
 	use: BuildingUse;
 	chunks: ChunkDef[];
 	grid: StructureGrid;
-	/** Its rooms and floors, or null for something too small to go into (a newsstand, a bus shelter). */
+	/** Its rooms and floors, or null for something with no inside of its own (a canopy, a newsstand, a bus shelter). */
 	inside: Inside | null;
 	/**
-	 * Open at the sides: nothing but posts and a roof (a petrol station's
-	 * canopy). The ground under it is street: people walk under it and blasts
-	 * dig it. Everything else stands on a footprint that is closed off.
+	 * Open to the street: a roof on posts (a petrol station's canopy; a
+	 * newsstand, a bus shelter). The ground under it is street: it's paved, and
+	 * blasts dig it. Everything else stands on a footprint that is closed off.
 	 */
 	open?: boolean;
 }
@@ -168,7 +264,7 @@ const WALL_H = 3;
 const GROUND_THICK = 1;
 /** Target chunk size; each wall divides evenly near it. (A fighter is 1.8 m tall: a chunk is a good deal smaller.) */
 const CHUNK = 1;
-const WALL_THICK = 0.5;
+export const WALL_THICK = 0.5;
 const ROOF_THICK = 0.4;
 /** Storey height: one row of windows per storey. */
 const STOREY = 3;
@@ -199,15 +295,49 @@ export const INTERIOR = {
  * against, how tall, and how far it comes out from the wall.
  */
 export const FITTINGS: Record<FittingKind, { w: number; h: number; d: number }> = {
-	sofa: { w: 1.8, h: 0.8, d: 0.85 },
-	bed: { w: 1.4, h: 0.6, d: 2 },
-	table: { w: 1.3, h: 0.76, d: 0.8 },
-	shelf: { w: 1, h: 1.9, d: 0.4 },
-	fridge: { w: 0.7, h: 1.8, d: 0.7 },
-	counter: { w: 1.7, h: 0.92, d: 0.6 },
-	chair: { w: 0.5, h: 0.9, d: 0.5 },
-	door: { w: 1, h: 2.05, d: 0.08 },
+	door: { w: 1.1, h: 2.1, d: 0.08 },
 	transom: { w: 1, h: 0.8, d: 0.08 },
+	sofa: { w: 1.8, h: 0.8, d: 0.85 },
+	coffee: { w: 1, h: 0.42, d: 0.5 },
+	rug: { w: 1.9, h: 0.004, d: 1.3 },
+	telly: { w: 1.4, h: 1.12, d: 0.42 },
+	lamp: { w: 0.38, h: 1.58, d: 0.38 },
+	plant: { w: 0.4, h: 1.2, d: 0.4 },
+	bed: { w: 1.4, h: 0.6, d: 2 },
+	bedside: { w: 0.44, h: 0.88, d: 0.38 },
+	wardrobe: { w: 1, h: 1.86, d: 0.54 },
+	table: { w: 1.3, h: 0.76, d: 0.8 },
+	chair: { w: 0.5, h: 0.9, d: 0.5 },
+	shelf: { w: 1, h: 1.9, d: 0.4 },
+	counter: { w: 1.7, h: 0.92, d: 0.6 },
+	sink: { w: 1.2, h: 1.12, d: 0.6 },
+	cooker: { w: 0.6, h: 1.16, d: 0.6 },
+	fridge: { w: 0.7, h: 1.8, d: 0.56 },
+	bath: { w: 1.65, h: 0.7, d: 0.74 },
+	basin: { w: 0.56, h: 1.78, d: 0.44 },
+	toilet: { w: 0.4, h: 0.82, d: 0.66 },
+	reception: { w: 1.5, h: 1.22, d: 0.56 },
+	till: { w: 1.5, h: 1.28, d: 0.6 },
+	goods: { w: 1.1, h: 1.22, d: 0.4 },
+	chiller: { w: 0.9, h: 2, d: 0.56 },
+	cartons: { w: 1.05, h: 0.9, d: 0.7 },
+	display: { w: 1.2, h: 1.06, d: 0.8 },
+	booth: { w: 0.68, h: 1, d: 1.1 },
+	settle: { w: 1.1, h: 1.08, d: 0.56 },
+	bar: { w: 2, h: 1.36, d: 0.58 },
+	stool: { w: 0.36, h: 0.76, d: 0.36 },
+	grill: { w: 1.3, h: 1.5, d: 0.66 },
+	desk: { w: 1.4, h: 1.22, d: 0.7 },
+	swivel: { w: 0.58, h: 1.04, d: 0.58 },
+	cabinet: { w: 0.92, h: 1.32, d: 0.56 },
+	teller: { w: 1.6, h: 1.9, d: 0.52 },
+	safe: { w: 0.84, h: 1.24, d: 0.72 },
+	racking: { w: 1.2, h: 2, d: 0.52 },
+	pallet: { w: 1.1, h: 0.86, d: 0.9 },
+	jack: { w: 0.56, h: 1.22, d: 1.3 },
+	bench: { w: 2.4, h: 0.46, d: 0.4 },
+	rack: { w: 1, h: 1.75, d: 0.32 },
+	stall: { w: 1.7, h: 0.8, d: 0.56 },
 };
 
 /**
@@ -217,19 +347,12 @@ export const FITTINGS: Record<FittingKind, { w: number; h: number; d: number }> 
  * a door that would have to be taller than `tallest` for that, the leaves are
  * `FITTINGS.door` tall and a window (a transom) fills the rest: it hangs from
  * the wall over it, and goes when that does or when something reaches it.
+ * (`tint`: which of their colours, one that nothing else comes in.)
  */
-export const STREET_DOOR = { gap: 0.003, tallest: 2.3, tint: 4 } as const;
+export const STREET_DOOR = { gap: 0.003, tallest: 2.3, tint: 16 } as const;
 
-/** What goes in a room, by what the room is for. (What doesn't fit is left out.) */
-const ROOMS: Record<string, readonly FittingKind[]> = {
-	living: ["sofa", "table", "shelf", "chair"],
-	bedroom: ["bed", "shelf", "chair"],
-	kitchen: ["fridge", "counter", "table", "chair"],
-	office: ["counter", "chair", "shelf", "table"],
-	shop: ["counter", "shelf", "shelf", "shelf"],
-	store: ["shelf", "shelf", "counter", "shelf"],
-};
-const HOME = ["living", "bedroom", "kitchen", "bedroom"] as const;
+/** How many colours what's in a room comes in, or ways it's filled if things are kept on it (`ChunkDef.tint`). */
+export const FITTING_WAYS = 8;
 
 /** A steady pseudo-random number in 0..1 from a few whole numbers (the same building every time). */
 function steady(a: number, b = 0, c = 0, d = 0): number {
@@ -271,6 +394,7 @@ export function building(
 	height: number,
 	palette: StructureDef["palette"],
 	use: BuildingUse = "home",
+	kit: Kit = KIT_OF[use],
 ): StructureDef {
 	const chunks: ChunkDef[] = [];
 	const nx = Math.max(2, Math.round(sx / CHUNK));
@@ -391,7 +515,7 @@ export function building(
 						width: doorWide * cw,
 						height: doorRows * ch,
 					};
-		inside = furnish(chunks, name, { cx, cz, sx, sz }, { rows: ny, rowHeight: ch, perStorey }, use, door);
+		inside = furnish(chunks, name, { cx, cz, sx, sz }, { rows: ny, rowHeight: ch, perStorey }, use, kit, door);
 	}
 	return { name, center: { x: cx, z: cz }, size: { x: sx, z: sz }, height, palette, use, chunks, grid, inside };
 }
@@ -402,6 +526,8 @@ export function building(
  * `posts` (x, z); the roof is a chunk thick, trimmed round its edge. It
  * stands and falls like anything else: the roof rests on the posts, carried
  * out from them across its panels, and a post gone takes the roof it held.
+ * `thick`: how thick its posts and its roof are (as a building's columns and
+ * roof, if it doesn't say).
  */
 export function canopy(
 	name: string,
@@ -412,12 +538,13 @@ export function canopy(
 	height: number,
 	palette: StructureDef["palette"],
 	posts: readonly { x: number; z: number }[],
+	thick: { post: number; roof: number } = { post: INTERIOR.column, roof: ROOF_THICK },
 ): StructureDef {
 	const chunks: ChunkDef[] = [];
-	const top = height - ROOF_THICK;
+	const top = height - thick.roof;
 	const ny = Math.max(1, Math.round(top / CHUNK));
 	const rise = top / ny;
-	const h = INTERIOR.column / 2;
+	const h = thick.post / 2;
 	for (const p of posts) {
 		for (let r = 0; r < ny; r++) {
 			chunks.push({
@@ -434,8 +561,8 @@ export function canopy(
 	for (let i = 0; i < nx; i++) {
 		for (let k = 0; k < nz; k++) {
 			chunks.push({
-				center: { x: cx - sx / 2 + (i + 0.5) * cw, y: height - ROOF_THICK / 2, z: cz - sz / 2 + (k + 0.5) * cd },
-				half: { x: cw / 2, y: ROOF_THICK / 2, z: cd / 2 },
+				center: { x: cx - sx / 2 + (i + 0.5) * cw, y: height - thick.roof / 2, z: cz - sz / 2 + (k + 0.5) * cd },
+				half: { x: cw / 2, y: thick.roof / 2, z: cd / 2 },
 				kind: i === 0 || k === 0 || i === nx - 1 || k === nz - 1 ? "trim" : "roof",
 			});
 		}
@@ -464,12 +591,106 @@ export function canopy(
 	};
 }
 
-/** Where buildings stand closed off on the ground (centre and half-size): not under an open canopy. */
-export function footprints(structures: readonly StructureDef[]): { x: number; z: number; hx: number; hz: number }[] {
-	return structures
-		.filter((b) => !b.open)
-		.map((b) => ({ x: b.center.x, z: b.center.z, hx: b.size.x / 2, hz: b.size.z / 2 }));
+/**
+ * What's steel in the street: how thick its posts are, how thick a sheet of glass is to whoever walks into it (as an
+ * interior wall is; it's drawn far thinner), and how far its end is from the middle of the post it stands by, so that
+ * two of them at a corner are clear of each other. Metres.
+ */
+export const STEEL = { post: 0.16, pane: INTERIOR.partition, clear: 0.1 } as const;
+
+/** A sheet of glass from the ground up to a roof, between posts at `a` and `b` along x or z (at `at` on the other). */
+function sheet(alongX: boolean, at: number, a: number, b: number, top: number, tint = 0): ChunkDef {
+	const [mid, half] = [(a + b) / 2, (b - a) / 2 - STEEL.clear];
+	return {
+		center: { x: alongX ? mid : at, y: top / 2, z: alongX ? at : mid },
+		half: { x: alongX ? half : STEEL.pane / 2, y: top / 2, z: alongX ? STEEL.pane / 2 : half },
+		kind: "window",
+		pane: true,
+		turn: alongX ? 0 : 1,
+		tint,
+	};
 }
+
+/** Something stood on the ground in the open: which way it faces is in quarter turns (0: +z, 1: +x). */
+function stood(
+	fitting: FittingKind,
+	x: number,
+	z: number,
+	turn: number,
+	tint = 0,
+	w: number = FITTINGS[fitting].w,
+): ChunkDef {
+	const { h, d } = FITTINGS[fitting];
+	const along = turn % 2 === 0;
+	return {
+		center: { x, y: h / 2, z },
+		half: { x: (along ? w : d) / 2, y: h / 2, z: (along ? d : w) / 2 },
+		kind: "fitting",
+		fitting,
+		turn,
+		tint,
+	};
+}
+
+/**
+ * A bus shelter, along z with its back to −x: a roof on steel posts, four down its back and one at each end of its
+ * front, glass between them down the back and across both ends, and a bench along the back. Open to the road.
+ */
+function busShelter(name: string, cx: number, cz: number, sx: number, sz: number, height: number): StructureDef {
+	const [back, front] = [cx - sx / 2 + 0.1, cx + sx / 2 - 0.1];
+	const end = sz / 2 - 0.12;
+	const down = [-1, -1 / 3, 1 / 3, 1].map((k) => cz + k * end);
+	const posts = [...down.map((z) => ({ x: back, z })), { x: front, z: cz - end }, { x: front, z: cz + end }];
+	const s = canopy(name, cx, cz, sx, sz, height, "steel", posts, { post: STEEL.post, roof: 0.2 });
+	const { wallTop } = s.grid;
+	// (The timetable's on the last of those down the back.)
+	for (let k = 1; k < down.length; k++) {
+		const last = k === down.length - 1 ? 1 : 0;
+		s.chunks.push(sheet(false, back, down[k - 1] as number, down[k] as number, wallTop, last));
+	}
+	for (const z of [cz - end, cz + end]) s.chunks.push(sheet(true, z, back, front, wallTop));
+	s.chunks.push(stood("bench", back + STEEL.pane / 2 + 0.03 + FITTINGS.bench.d / 2, cz, 1));
+	return s;
+}
+
+/**
+ * A newsstand, its front to +x: a roof on four steel posts, a stall of papers across the front, and racks of magazines
+ * round the rest of it, the ones down its sides facing out and the ones at the back facing the front.
+ */
+function newsstand(name: string, cx: number, cz: number, sx: number, sz: number, height: number): StructureDef {
+	const [ex, ez] = [sx / 2 - 0.18, sz / 2 - 0.18];
+	const posts = [-1, 1].flatMap((i) => [-1, 1].map((k) => ({ x: cx + i * ex, z: cz + k * ez })));
+	const s = canopy(name, cx, cz, sx, sz, height, "steel", posts, { post: STEEL.post, roof: ROOF_THICK });
+	const { rack, stall } = FITTINGS;
+	const gap = 0.01;
+	// (Two and two down the sides, from the back posts on; and two across the back, filling what's between those.)
+	const from = cx - ex + STEEL.post / 2 + 2 * gap;
+	const wide = ez - rack.d / 2 - 1.5 * gap;
+	for (const k of [0, 1]) {
+		for (const side of [-1, 1]) {
+			const x = from + (k + 0.5) * (rack.w + gap);
+			s.chunks.push(stood("rack", x, cz + side * ez, side < 0 ? 2 : 0, k * 2 + (side + 1) / 2));
+		}
+		s.chunks.push(stood("rack", cx - ex, cz + (k - 0.5) * (wide + gap), 1, 4 + k, wide));
+	}
+	s.chunks.push(stood("stall", cx + ex + STEEL.post / 2 - stall.d / 2, cz, 1));
+	return s;
+}
+
+/** Where buildings stand closed off on the ground (centre and half-size): not where one's open to the street. */
+export function footprints(structures: readonly StructureDef[]): { x: number; z: number; hx: number; hz: number }[] {
+	return structures.filter((b) => !b.open).map(footOf);
+}
+
+/**
+ * Where people in the street don't go: into a building, nor into a shelter or a stand, open as it is (they'd be walking
+ * through its glass and its racks). Only under a canopy that's no more than posts and a roof.
+ */
+export function keptOut(structures: readonly StructureDef[]): { x: number; z: number; hx: number; hz: number }[] {
+	return structures.filter((b) => !b.open || b.chunks.some((c) => c.pane || c.fitting)).map(footOf);
+}
+
+const footOf = (b: StructureDef) => ({ x: b.center.x, z: b.center.z, hx: b.size.x / 2, hz: b.size.z / 2 });
 
 /** An interior wall to build: along x or z at a fixed place on the other, from `a` to `b`. */
 interface Run {
@@ -484,7 +705,7 @@ interface Run {
  * storey above the first (with the stairwell left open in one corner),
  * interior walls with a doorway in each stretch between two rooms (or
  * columns, in an open hall), a door in every doorway and the street door,
- * and furniture against the walls of every room.
+ * and in every room what a building of its kind has in it.
  */
 function furnish(
 	chunks: ChunkDef[],
@@ -492,6 +713,7 @@ function furnish(
 	at: { cx: number; cz: number; sx: number; sz: number },
 	rows: { rows: number; rowHeight: number; perStorey: number },
 	use: BuildingUse,
+	kit: Kit,
 	door: Inside["door"],
 ): Inside {
 	const I = INTERIOR;
@@ -637,18 +859,16 @@ function furnish(
 					? { min: { x: from - 0.1, z: run.at - reach }, max: { x: to + 0.1, z: run.at + reach } }
 					: { min: { x: run.at - reach, z: from - 0.1 }, max: { x: run.at + reach, z: to + 0.1 } },
 			);
-			const leaf = FITTINGS.door;
+			// (Only the leaf: the frame round it, that fills the doorway, is drawn with it. A leaf that filled it would stick in
+			// it when it's knocked off its hinges. All of a building's are painted alike.)
+			const [wide, high, thick] = [FITTINGS.door.w / 2, FITTINGS.door.h / 2, FITTINGS.door.d / 2];
 			chunks.push({
-				center: { x: run.alongX ? u : run.at, y: floor + leaf.h / 2, z: run.alongX ? run.at : u },
-				half: {
-					x: run.alongX ? I.doorWidth / 2 - 0.04 : leaf.d / 2,
-					y: leaf.h / 2,
-					z: run.alongX ? leaf.d / 2 : I.doorWidth / 2 - 0.04,
-				},
+				center: { x: run.alongX ? u : run.at, y: floor + high, z: run.alongX ? run.at : u },
+				half: { x: run.alongX ? wide : thick, y: high, z: run.alongX ? thick : wide },
 				kind: "fitting",
 				fitting: "door",
 				turn: run.alongX ? 0 : 1,
-				tint: Math.floor(steady(seed, k, r, 2) * 4),
+				tint: Math.floor(steady(seed, 0, 0, 2) * FITTING_WAYS),
 			});
 		}
 		for (const p of posts) {
@@ -724,62 +944,187 @@ function furnish(
 		});
 	}
 
-	// Furniture: each thing goes against a wall of its room, wherever it first fits clear of the doors and each other.
-	for (const [n, room] of rooms.entries()) {
-		const keep = clear[room.storey] as Rect[];
-		const upstairs = room.storey > 0 && use !== "office" && use !== "store";
-		const what =
-			use === "home" || upstairs
-				? (HOME[(n + room.storey) % HOME.length] as string)
-				: use === "office"
-					? "office"
-					: use;
-		const placed: Rect[] = [];
-		const fits = (r: Rect) =>
-			r.min.x >= room.min.x + 0.04 &&
-			r.max.x <= room.max.x - 0.04 &&
-			r.min.z >= room.min.z + 0.04 &&
-			r.max.z <= room.max.z - 0.04 &&
-			![...keep, ...placed].some(
-				(o) => r.min.x < o.max.x && r.max.x > o.min.x && r.min.z < o.max.z && r.max.z > o.min.z,
-			);
-		for (const [m, kind] of (ROOMS[what] as readonly FittingKind[]).entries()) {
-			const f = FITTINGS[kind];
-			if (f.h > room.ceiling - room.floor - 0.1) continue;
-			const first = Math.floor(steady(seed, n, m, 3) * 4);
-			search: for (let w = 0; w < 4; w++) {
-				// Which wall of the room: its low x, high x, low z or high z side. It faces into the room.
-				const wall = (first + w) % 4;
-				const alongZ = wall < 2;
-				const lo = alongZ ? room.min.z : room.min.x;
-				const hi = alongZ ? room.max.z : room.max.x;
-				for (const share of [0.5, 0.18, 0.82, 0.34, 0.66]) {
-					const u = lo + f.w / 2 + 0.08 + share * (hi - lo - f.w - 0.16);
-					const off = f.d / 2 + 0.06;
-					const x = alongZ ? (wall === 0 ? room.min.x + off : room.max.x - off) : u;
-					const z = alongZ ? u : wall === 2 ? room.min.z + off : room.max.z - off;
-					const hx = alongZ ? f.d / 2 : f.w / 2;
-					const hz = alongZ ? f.w / 2 : f.d / 2;
-					const spot: Rect = { min: { x: x - hx, z: z - hz }, max: { x: x + hx, z: z + hz } };
-					if (hi - lo < f.w + 0.2 || !fits(spot)) continue;
-					placed.push({
-						min: { x: spot.min.x - 0.12, z: spot.min.z - 0.12 },
-						max: { x: spot.max.x + 0.12, z: spot.max.z + 0.12 },
-					});
-					chunks.push({
-						center: { x, y: room.floor + f.h / 2, z },
-						half: { x: hx, y: f.h / 2, z: hz },
-						kind: "fitting",
-						fitting: kind,
-						turn: wall === 0 ? 1 : wall === 1 ? 3 : wall === 2 ? 0 : 2,
-						tint: Math.floor(steady(seed, n, m, 4) * 4),
-					});
-					break search;
-				}
+	fitOut(chunks, kit, seed, rooms, clear, door);
+	return { space, floors, ceilings, rooms, door, well };
+}
+
+/** A place in a room: the middle of the back of what might stand there, and which way it would face. */
+interface Spot {
+	x: number;
+	z: number;
+	turn: number;
+	/** Which of the room's walls it's against (its low x, high x, low z or high z side), and how far from its middle. */
+	wall: number;
+	off: number;
+	/** How far from the nearest corner. */
+	end: number;
+}
+
+/** The places along a room's walls, a step apart, facing into it. */
+function alongWalls(room: Rect): Spot[] {
+	const out: Spot[] = [];
+	const gap = 0.05;
+	for (const [wall, turn] of [1, 3, 0, 2].entries()) {
+		const sideways = wall < 2;
+		const [lo, hi] = sideways ? [room.min.z, room.max.z] : [room.min.x, room.max.x];
+		const steps = Math.ceil((hi - lo) / 0.2);
+		for (let i = 1; i < steps; i++) {
+			const u = lo + ((hi - lo) * i) / steps;
+			out.push({
+				x: sideways ? (wall === 0 ? room.min.x + gap : room.max.x - gap) : u,
+				z: sideways ? u : wall === 2 ? room.min.z + gap : room.max.z - gap,
+				turn,
+				wall,
+				off: Math.abs(u - (lo + hi) / 2),
+				end: Math.min(u - lo, hi - u),
+			});
+		}
+	}
+	return out;
+}
+
+/** And out in the middle of its floor, for something so deep: from the middle of it outward, along it or across. */
+function onFloor(room: Rect, deep: number): Spot[] {
+	const out: Spot[] = [];
+	const [cx, cz] = [(room.min.x + room.max.x) / 2, (room.min.z + room.max.z) / 2];
+	const [wide, long] = [room.max.x - room.min.x, room.max.z - room.min.z];
+	for (let x = 0.4 - wide / 2; x < wide / 2; x += 0.4) {
+		for (let z = 0.4 - long / 2; z < long / 2; z += 0.4) {
+			for (const turn of [0, 1]) {
+				const across = (turn === 0) === wide < long;
+				const at = { x: cx + x - (turn * deep) / 2, z: cz + z - ((1 - turn) * deep) / 2 };
+				out.push({ ...at, turn, wall: 0, off: Math.hypot(x, z) + (across ? 1 : 0), end: 0 });
 			}
 		}
 	}
-	return { space, floors, ceilings, rooms, door, well };
+	return out;
+}
+
+/** Each piece of a set where it would stand: its middle, half its size each way, and which way it faces. */
+type Stood = { kind: FittingKind; x: number; z: number; hx: number; hz: number; turn: number }[];
+
+/**
+ * Everything in a building's rooms, by its kind (`KITS` in rooms.ts). Each set goes where the most of it fits, clear of
+ * the doors and of everything else: against a wall (by its middle, or on from a corner), or out in the middle of the
+ * floor. And what's tall enough to stand in front of a window goes by a wall that has none, or between two, if it can.
+ */
+function fitOut(
+	chunks: ChunkDef[],
+	kit: Kit,
+	seed: number,
+	rooms: readonly RoomDef[],
+	clear: readonly Rect[][],
+	door: Inside["door"],
+): void {
+	const windows = chunks.filter((c) => c.kind === "window" && c.sill);
+	const plan: readonly (readonly RoomKind[])[] = KITS[kit];
+	/** How far a room is from the street door. (Upstairs they're as they come.) */
+	const from = (r: RoomDef) =>
+		r.storey > 0 || !door ? 0 : Math.hypot((r.min.x + r.max.x) / 2 - door.x, (r.min.z + r.max.z) / 2 - door.z);
+	const order = rooms
+		.map((room, n) => ({ room, n }))
+		.sort((a, b) => a.room.storey - b.room.storey || from(a.room) - from(b.room) || a.n - b.n);
+	const had = clear.map(() => 0);
+	for (const { room, n } of order) {
+		const k = room.storey;
+		const here = plan[Math.min(k, plan.length - 1)] as readonly RoomKind[];
+		const at = (had[k] as number)++ + (plan.length === 1 ? k : 0);
+		const what: readonly (keyof typeof SETS | FittingKind)[] = ROOMS[here[at % here.length] as RoomKind];
+		const walls = alongWalls(room);
+		const taken: Rect[] = [...(clear[k] as Rect[])];
+		const colour = Math.floor(steady(seed, n, 0, 4) * FITTING_WAYS);
+		/** How many of each kind that has things on it there are so far: no two of them alike. */
+		const so: Partial<Record<FittingKind, number>> = {};
+		// The windows in its walls: how high each starts, and where something in front of it would be. (A hand's breadth
+		// over its edge is neither here nor there.)
+		const lights = windows.flatMap((w) => {
+			const sill = w.center.y - w.half.y;
+			if (sill < room.floor || sill > room.ceiling) return [];
+			const [ex, ez] = w.half.x < w.half.z ? [0.15, -0.06] : [-0.06, 0.15];
+			const [hx, hz] = [w.half.x + ex, w.half.z + ez];
+			const { x, z } = w.center;
+			const by = x + hx > room.min.x && x - hx < room.max.x && z + hz > room.min.z && z - hz < room.max.z;
+			return by ? [{ up: sill + 0.2 - room.floor, x, z, hx, hz }] : [];
+		});
+		/** Is there room for something there, that much clear of anything else? */
+		const free = (x: number, z: number, hx: number, hz: number, clearOf: number) => {
+			if (x - hx < room.min.x + 0.04 || x + hx > room.max.x - 0.04) return false;
+			if (z - hz < room.min.z + 0.04 || z + hz > room.max.z - 0.04) return false;
+			for (const o of taken) {
+				if (x - hx - clearOf >= o.max.x || x + hx + clearOf <= o.min.x) continue;
+				if (z - hz - clearOf < o.max.z && z + hz + clearOf > o.min.z) return false;
+			}
+			return true;
+		};
+		/** What there's room for of a set at a spot, that much clear of anything else (null: not even the first of it). */
+		const stand = (pieces: readonly Piece[], spot: Spot, clearOf: number): Stood | null => {
+			const c = [1, 0, -1, 0][spot.turn] as number;
+			const s = [0, 1, 0, -1][spot.turn] as number;
+			let out: Stood | null = null;
+			for (const [kind, along, back, turned = 0] of pieces) {
+				const f = FITTINGS[kind];
+				const to = back + (turned % 2 === 0 ? f.d : f.w) / 2;
+				const turn = (spot.turn + turned) % 4;
+				const hx = (turn % 2 === 0 ? f.w : f.d) / 2;
+				const hz = (turn % 2 === 0 ? f.d : f.w) / 2;
+				const x = spot.x + along * c + to * s;
+				const z = spot.z - along * s + to * c;
+				if (f.h <= room.ceiling - room.floor - 0.1 && free(x, z, hx, hz, clearOf)) {
+					out ??= [];
+					out.push({ kind, x, z, hx, hz, turn });
+				} else if (!out) return null;
+			}
+			return out;
+		};
+		/** How many windows it would stand in front of. */
+		const hides = (s: Stood) => {
+			let count = 0;
+			for (const p of s) {
+				if (FITTINGS[p.kind].h < 1.2) continue;
+				for (const w of lights) {
+					if (FITTINGS[p.kind].h < w.up || Math.abs(p.x - w.x) > p.hx + w.hx) continue;
+					if (Math.abs(p.z - w.z) < p.hz + w.hz) count++;
+				}
+			}
+			return count;
+		};
+		for (const [m, name] of what.entries()) {
+			const first = Math.floor(steady(seed, n, m, 3) * 4);
+			let best: Stood = [];
+			let set: FittingSet | undefined =
+				name in SETS ? SETS[name as keyof typeof SETS] : { pieces: [[name as FittingKind, 0, 0]] };
+			while (set && best.length === 0) {
+				const { pieces, at, least = 1 }: FittingSet = set;
+				const middle = at === "floor";
+				const deep = Math.max(...pieces.map(([kind, , back]) => back + FITTINGS[kind].d));
+				let most = Number.NEGATIVE_INFINITY;
+				for (const spot of middle ? onFloor(room, deep) : walls) {
+					const rather = middle ? spot.off : 3 * (at === "wall" ? spot.off : spot.end) + 4 * ((spot.wall + first) % 4);
+					// (Not worth a look, if all of it standing there would be no better than what there is.)
+					if (100 * pieces.length - rather <= most) continue;
+					const s = stand(pieces, spot, middle ? 0.45 : 0.05);
+					if (!s || s.length < least || 100 * s.length - rather <= most) continue;
+					const worth = 100 * s.length - rather - 30 * hides(s);
+					if (worth > most) [best, most] = [s, worth];
+				}
+				set = set.or ? SETS[set.or as keyof typeof SETS] : undefined;
+			}
+			for (const p of best) {
+				const h = FITTINGS[p.kind].h;
+				const nth = so[p.kind] ?? 0;
+				so[p.kind] = nth + 1;
+				taken.push({ min: { x: p.x - p.hx, z: p.z - p.hz }, max: { x: p.x + p.hx, z: p.z + p.hz } });
+				chunks.push({
+					center: { x: p.x, y: room.floor + h / 2, z: p.z },
+					half: { x: p.hx, y: h / 2, z: p.hz },
+					kind: "fitting",
+					fitting: p.kind,
+					turn: p.turn,
+					tint: (colour + 3 * (STOCKED.has(p.kind) ? nth : m)) % FITTING_WAYS,
+				});
+			}
+		}
+	}
 }
 
 /**
@@ -885,22 +1230,22 @@ export function cityArena(options: { brickwork?: boolean; start?: number } = {})
 	// Round the plaza: a mix of heights, most reachable with a full jump.
 	// (The first five keep their order: tests find them by it.)
 	const structures = [
-		building("Corner shop", -19, -19, 10, 8, 4.6, "brick", "shop"),
-		building("Apartments", 19, -19, 9, 10, 12.4, "brick", "home"),
-		building("Offices", -19, 19, 9, 9, 7.6, "glass", "office"),
-		building("Warehouse", 19, 19, 12, 9, 6.1, "brick", "store"),
-		building("Kiosk", 0, -21, 6, 5, 3.1, "stucco", "shop"),
+		building("Corner shop", -19, -19, 10, 8, 4.6, "brick", "shop", "grocer"),
+		building("Apartments", 19, -19, 9, 10, 12.4, "brick", "home", "flats"),
+		building("Offices", -19, 19, 9, 9, 7.6, "glass", "office", "offices"),
+		building("Warehouse", 19, 19, 12, 9, 6.1, "brick", "store", "depot"),
+		building("Kiosk", 0, -21, 6, 5, 3.1, "stucco", "shop", "kiosk"),
 		// Along the sides of the block, between the corners: the streets are walled in.
-		building("Bank", -21, 0, 8, 10, 9.1, "concrete", "office"),
-		building("Diner", 21, 0, 8, 9, 4.6, "brick", "shop"),
+		building("Bank", -21, 0, 8, 10, 9.1, "concrete", "office", "bank"),
+		building("Diner", 21, 0, 8, 9, 4.6, "brick", "shop", "diner"),
 		// A petrol station: its shop at the back, and the forecourt's canopy over four pumps (see `cityProps`).
-		building("Petrol station", 0, 24, 8, 4, 3.6, "stucco", "shop"),
+		building("Petrol station", 0, 24, 8, 4, 3.6, "stucco", "shop", "station"),
 		// A thin tower and a bookshop either side of the kiosk, by where fights start.
-		building("Hotel", 8.5, -22.5, 5, 5, 15.4, "glass", "home"),
-		building("Bookshop", -9, -23, 5, 4, 6.1, "brick", "shop"),
-		// And in the plaza itself: a newsstand and a bus shelter.
-		building("Newsstand", -7, 6, 3, 2.4, 2.8, "stucco", "shop"),
-		building("Bus shelter", 8.5, 4, 1.6, 4.5, 2.6, "glass", "shop"),
+		building("Hotel", 8.5, -22.5, 5, 5, 15.4, "glass", "home", "hotel"),
+		building("Bookshop", -9, -23, 5, 4, 6.1, "brick", "shop", "books"),
+		// And in the plaza itself, open to it: a newsstand, and a bus shelter with its back to it.
+		newsstand("Newsstand", -7, 6, 3, 2.4, 2.8),
+		busShelter("Bus shelter", 8.5, 4, 1.6, 4.5, 2.6),
 		// The petrol station's canopy, on posts down its two islands of pumps.
 		canopy("Forecourt", 0, 18.5, 9, 6, 4.6, "stucco", FORECOURT_POSTS),
 	];
@@ -1038,8 +1383,11 @@ export const STRUCTURE = {
 	 * (as of a blast); a dodge, nothing.
 	 */
 	crush: { speed: 3.5, damage: [0.75, 2.5] as const, full: 8, radius: 0.15 },
-	/** A fitting a fighter walks into is knocked flying: with this share of their speed, at least so fast, and up. */
-	knock: { carry: 0.9, least: 2.5, up: 2.5 },
+	/**
+	 * A fitting a fighter walks into is knocked flying: with this share of their speed, at least so fast, and up. (Not one
+	 * as thin as `flat`, a rug: that's walked over. And one with a wall this near behind it goes along the wall.)
+	 */
+	knock: { carry: 0.9, least: 2.5, up: 2.5, flat: 0.02, wall: 0.1 },
 } as const;
 
 /**
@@ -1062,10 +1410,11 @@ export const BRICK = {
 	 * Where a window's frame and glass are, as shares of its column's width
 	 * and of its rows' height from the bottom: as `punchedWindows` paints it
 	 * (in render/facade.ts: the frame is 156 of the sheet's 256 px across, and
-	 * 394 of its 512 down, 56 up from its foot). A half-brick whose middle is
-	 * inside it is the window's, not a brick's.
+	 * 388 of its 512 down, 62 up from its foot: the same all round, so one shape
+	 * does for both its rows: see render/windowBlock.ts). A half-brick whose
+	 * middle is inside it is the window's, not a brick's.
 	 */
-	pane: { x0: 50 / 256, x1: 206 / 256, y0: 56 / 512, y1: 450 / 512 },
+	pane: { x0: 50 / 256, x1: 206 / 256, y0: 62 / 512, y1: 450 / 512 },
 	/** A chunk left with less than this share of its bricks comes out altogether. */
 	keep: 0.35,
 	/**

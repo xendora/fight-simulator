@@ -54,8 +54,11 @@ function steady(n: number): number {
 	return s - Math.floor(s);
 }
 
-/** Smoke-like noise that repeats every way: broad in red, finer in green. */
-function noiseTexture(): THREE.DataTexture {
+let smoky: THREE.DataTexture | null = null;
+
+/** Smoke-like noise that repeats every way: broad in red, finer in green. Made once, and shared. */
+export function noiseTexture(): THREE.DataTexture {
+	if (smoky) return smoky;
 	const n = 64;
 	const grid = (cells: number, seed: number) => {
 		const at = (x: number, y: number) => steady(((y + cells) % cells) * cells + ((x + cells) % cells) + seed * 1000);
@@ -90,6 +93,7 @@ function noiseTexture(): THREE.DataTexture {
 	t.minFilter = THREE.LinearMipmapLinearFilter;
 	t.generateMipmaps = true;
 	t.needsUpdate = true;
+	smoky = t;
 	return t;
 }
 

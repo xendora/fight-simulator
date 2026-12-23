@@ -1,6 +1,6 @@
 import { Color } from "three/webgpu";
 import { describe, expect, it } from "vitest";
-import { cityArena, type FittingKind, STREET_DOOR } from "../src/content/city";
+import { cityArena, FITTINGS, type FittingKind, STREET_DOOR } from "../src/content/city";
 import { type FittingPart, fittingTint, furnitureParts, partColour, STREET_DOORS } from "../src/render/furniture";
 import { CELL, rubbleCells, STUFFS, type Stuff, stuffIndex } from "../src/render/rubble";
 
@@ -19,7 +19,7 @@ function seams(field: Float32Array, size: number): { edge: number; inside: numbe
 	return { edge: edge / (2 * size), inside: inside / (2 * size * (size - 1)) };
 }
 
-const FITTINGS: FittingKind[] = ["sofa", "bed", "table", "shelf", "fridge", "counter", "chair", "door", "transom"];
+const KINDS = Object.keys(FITTINGS) as FittingKind[];
 
 describe("what rubble is made of", () => {
 	const cells = rubbleCells();
@@ -62,7 +62,7 @@ describe("what rubble is made of", () => {
 	});
 
 	it("knows what every box of every piece of furniture is made of", () => {
-		for (const kind of FITTINGS) {
+		for (const kind of KINDS) {
 			for (const part of furnitureParts(kind)) expect(STUFFS[part.made], kind).toBeDefined();
 		}
 		// (A bed's frame is wood and its bedding cloth; a fridge is enamel with a steel handle.)

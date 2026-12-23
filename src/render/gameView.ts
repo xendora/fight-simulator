@@ -6,11 +6,13 @@ import type { Flourished } from "../anim/flourish";
 import type { Step } from "../anim/gait";
 import { poseOrder } from "../anim/pair";
 import { TERRAIN, Terrain } from "../anim/terrain";
+import { Traces } from "../anim/traces";
 import { WallDents } from "../anim/wallDents";
 import type { Air } from "../audio/around";
 import type { Underfoot } from "../audio/steps";
 import type { Voice } from "../audio/synth";
 import { type CityDef, isCity } from "../content/city";
+import { CLOUD_KINDS } from "../content/dust";
 import { type FighterDef, fighterHeight, KNOCKOUT_SMEAR, type Smear } from "../content/fighters";
 import { BLOW_LIGHT, HEAT } from "../content/heat";
 import { PROP_SPECS } from "../content/props";
@@ -19,9 +21,10 @@ import { heatOver } from "../heat";
 import { activeHitbox, dashing } from "../sim/combat";
 import type { Crowd } from "../sim/crowd";
 import type { SimEvent } from "../sim/events";
-import { centreOffset, forwardOf } from "../sim/fighter";
+import { type ActionKind, centreOffset, forwardOf } from "../sim/fighter";
 import type { PropBox } from "../sim/props";
 import type { Sim } from "../sim/sim";
+import { TICK_RATE } from "../sim/time";
 import type { Vec3 } from "../sim/vec";
 import { buildArena, disposeTree } from "./arenaView";
 import { Blades } from "./blades";
@@ -32,6 +35,7 @@ import { CityView } from "./cityView";
 import { type CrowdFrame, CrowdView } from "./crowdView";
 import { Debris } from "./debris";
 import { type Blocker, blockedAlong, Director } from "./director";
+import { NEAR_WHOM, relightAir } from "./dust";
 import { EAR, heardAt } from "./ear";
 import { Effects } from "./effects";
 import { EJECTA, Ejecta } from "./ejecta";
@@ -41,6 +45,7 @@ import { FireView } from "./fireView";
 import { FloorImpacts } from "./floorImpacts";
 import { Grade } from "./grade";
 import { blowUnder, type Dig, GROUND_MARKS, type GroundImpact, groundImpacts } from "./groundImpacts";
+import { GroundMarks } from "./groundMarks";
 import { setRim } from "./heroRig";
 import { type Blow, driven, heft, IMPACTS, Impact, showWeight, weighHit } from "./impact";
 import { type LightName, lightNamed, look, muted } from "./look";
@@ -49,6 +54,7 @@ import { INKS } from "./outline";
 import { PhysicsDebugView } from "./physicsDebugView";
 import { PropView } from "./propView";
 import { pixelRatioFor, QUALITIES, type Quality } from "./quality";
+import { relightRooms } from "./roomLight";
 import { BIG } from "./shadows";
 import { Jolt, joltOf } from "./shake";
 import { Shockwaves } from "./shockwave";
@@ -72,6 +78,10 @@ const UNSEEN = 0.2;
 
 /** Someone dashing leaves air and dust behind them this often (metres). */
 const RUSH_EVERY = 0.5;
+
+/** What someone's doing when they aren't on their feet, though they may be on the ground: they leave no prints. */
+const OFF_THEIR_FEET: ReadonlySet<ActionKind> = new Set(["launched", "knockdown", "held", "roll", "recover", "ko"]);
+const FEET = ["footL", "footR"] as const;
 
 /**
  * As a match is called the camera's on the one it follows for this much of that, then on the other, and behind the first
@@ -168,6 +178,10 @@ export class GameView {
 	private readonly stoodOn = [0, 0];
 	/** The city's ground, which impacts dig craters into (flat again each fight). */
 	private terrain: Terrain | null = null;
+	/** What the fight leaves about the street (null: the ground keeps nothing), and the marks among it. */
+	private traces: Traces | null = null;
+	private tracedAt = 0;
+	private readonly marks = new GroundMarks();
 	/** The boundary walls' dents (a city's walls only). */
 	private walls: WallDents | null = null;
 	/** Where each fighter last scraped the ground while sliding across it (null: not sliding), and last sprayed grit off it. */
@@ -214,6 +228,7 @@ export class GameView {
 	/** Every hero drawn so far, by name. */
 	private readonly heroes = new Map<string, FighterView>();
 	private readonly scratch = new THREE.Vector3();
+	private readonly toSun = new THREE.Vector3();
 	/** Where the last frame's drawing time went, in milliseconds (for the benchmark). */
 	readonly times = { pose: 0, clear: 0, world: 0, draw: 0 };
 	quality: Quality = QUALITIES.high;
@@ -247,6 +262,15 @@ export class GameView {
 		this.scene.add(sun);
 		this.sun = sun;
 		setRim(lk.rim.strength);
+		relightRooms(lk, relightAir(lk));
+		this.effects.light = {
+			near: (x, y, z, out) => {
+				this.streetLamps?.near(x, y, z, out);
+				this.blowLight?.near(x, y, z, out);
+			},
+			sunned: (x, y, z) =>
+				!this.city || this.city.sunned(x, y, z, this.toSun.copy(this.sun.position).normalize()) ? 1 : 0,
+		};
 		if (this.blowLight) this.scene.add(this.blowLight.light);
 		if (this.streetLamps) this.scene.add(...this.streetLamps.lights);
 		this.scene.add(this.rain.mesh, this.fire.mesh);
@@ -257,7 +281,7 @@ export class GameView {
 		this.marker.renderOrder = 999;
 		this.marker.visible = false;
 		this.scene.add(this.marker);
-		this.scene.add(this.bloodView.group);
+		this.scene.add(this.bloodView.group, this.marks.mesh);
 		this.scene.add(this.debris.mesh);
 		const hbMat = new THREE.MeshBasicMaterial({
 			color: 0xff2040,
@@ -330,11 +354,11 @@ export class GameView {
 		);
 		for (const f of this.fighters) f.showExtras(true);
 		this.props?.showExtras(true);
-		this.city?.ground?.showExtras(true);
-		this.city?.wallView?.showExtras(true);
+		this.city?.showExtras(true);
 		this.crowdView.showExtras(true);
 		this.rain.warm(true);
 		this.fire.showExtras(true);
+		this.marks.showExtras(true);
 		for (const m of this.hitboxes) m.visible = true;
 		this.marker.visible = true;
 		for (const ink of INKS) ink.visible = true;
@@ -373,11 +397,11 @@ export class GameView {
 		this.trails.showExtras(false);
 		for (const f of this.fighters) f.showExtras(false);
 		this.props?.showExtras(false);
-		this.city?.ground?.showExtras(false);
-		this.city?.wallView?.showExtras(false);
+		this.city?.showExtras(false);
 		this.crowdView.showExtras(false);
 		this.rain.warm(false);
 		this.fire.showExtras(false);
+		this.marks.showExtras(false);
 		for (const m of this.hitboxes) m.visible = false;
 		this.marker.visible = false;
 		this.showDetail(this.quality);
@@ -407,6 +431,7 @@ export class GameView {
 		drops: number;
 		stains: number;
 		craters: number;
+		marks: number;
 		deepest: number;
 		wallDents: number;
 		debris: number;
@@ -421,6 +446,7 @@ export class GameView {
 			drops: this.blood.dropCount,
 			stains: this.blood.stainCount,
 			craters: this.terrain?.craters.length ?? 0,
+			marks: this.marks.count,
 			deepest,
 			wallDents: this.walls?.made ?? 0,
 			debris: this.debris.count,
@@ -446,6 +472,7 @@ export class GameView {
 		this.dig(events, sim);
 		this.stir(events, sim);
 		this.scatter(events, sim);
+		this.traces?.handle(events, sim.props);
 		this.shockwaves.handle(events, sim.fighters);
 		this.joltLens(events);
 		const steel = this.blades.crossed;
@@ -858,6 +885,7 @@ export class GameView {
 		const t = this.terrain;
 		if (!t) return;
 		t.crater(x, z, radius, depth, scorch);
+		this.city?.ground?.stains?.sweep(x, z, radius);
 		// (Indoors, the floor breaks instead of the street: see floorImpacts.ts.)
 		if (!this.floors.hit(x, 0, z, radius, power, vx, vz)) {
 			// (The hole first: a slab heaved up out of its bed lies on the ground as it's now dug. And the stone it's
@@ -955,6 +983,7 @@ export class GameView {
 			}
 			if (!last || Math.hypot(f.pos.x - last.x, f.pos.z - last.z) > 0.35) {
 				t.crater(f.pos.x, f.pos.z, 0.5, 0.045, 0.35);
+				this.city?.ground?.stains?.sweep(f.pos.x, f.pos.z, 0.6);
 				// (A line of stones chipped, cracked and knocked loose along the way.)
 				this.crack(f.pos.x, f.pos.z, GROUND_MARKS.slide, f.vel.x, f.vel.z);
 				this.scraped[f.index] = { x: f.pos.x, z: f.pos.z };
@@ -966,6 +995,55 @@ export class GameView {
 				this.sprayed[f.index] = { x: f.pos.x, z: f.pos.z };
 			}
 		}
+	}
+
+	/**
+	 * What the fight leaves about the street goes on (see `Traces`): the dust of what came down this frame, what's
+	 * leaking and sliding, and each foot, where it's drawn. (By the simulation's own time: a frame with no tick in it
+	 * has nothing move.)
+	 */
+	private leaves(sim: Sim): void {
+		const { traces } = this;
+		if (!traces || !this.city) return;
+		traces.fallen("landed", this.city.broken.landed);
+		traces.fallen("broke", this.city.broken.broke);
+		traces.update((sim.tick - this.tracedAt) / TICK_RATE, sim.props);
+		this.tracedAt = sim.tick;
+		const raining = this.weather.wet > 0.5;
+		for (const f of sim.fighters) {
+			const rig = this.fighters[f.index]?.rig;
+			if (!rig) continue;
+			const { x, z } = forwardOf(f);
+			const standing = f.grounded && f.pos.y < 0.4 && !OFF_THEIR_FEET.has(f.action.kind);
+			for (const foot of FEET)
+				traces.step(
+					f.index,
+					foot === "footL",
+					rig.worldPosition(foot, this.scratch),
+					Math.atan2(x, z),
+					standing,
+					raining,
+				);
+		}
+	}
+
+	/** Nothing left about the street yet, by a new fight on it. */
+	private trace(sim: Sim): void {
+		this.marks.reset();
+		this.tracedAt = sim.tick;
+		const { terrain, marks } = this;
+		const ground = this.city?.ground;
+		this.traces =
+			ground?.stains && terrain
+				? new Traces(
+						ground.stains,
+						{ heightAt: (x, z) => terrain.heightAt(x, z), puddleAt: (x, z) => ground.puddleAt(x, z) },
+						{
+							lay: (mark) => marks.lay(mark, ground.darkAt(mark.x, mark.z), terrain),
+							cover: (x, z, reach, much) => marks.cover(x, z, reach, much),
+						},
+					)
+				: null;
 	}
 
 	/**
@@ -1053,6 +1131,7 @@ export class GameView {
 
 		// (Every stone of the street back in its place: a new fight, or the city's first.)
 		this.city?.ground?.reset();
+		this.trace(sim);
 		this.floors.bind(city, this.city?.ground?.paving ?? null, sim.destruction ?? null, this.terrain);
 		this.underfeet.bind(city);
 
@@ -1092,6 +1171,7 @@ export class GameView {
 		this.rushed.fill(null);
 		const ground = this.city?.ground;
 		this.effects.ground = ground ? (x, z, out) => ground.colorAt(x, z, out) : null;
+		this.effects.height = this.clearance.ground;
 		this.blowLight?.reset();
 		this.sprayed.fill(null);
 		for (const f of this.fighters) {
@@ -1185,6 +1265,7 @@ export class GameView {
 		this.sun.intensity = l.sun.intensity;
 		this.sun.position.set(...l.sun.from);
 		setRim(l.edge ?? look().rim.strength);
+		relightRooms(l, relightAir(l));
 		this.renderer.toneMappingExposure = look().exposure * (l.exposure ?? 1);
 		// The lamps lit, the street wet, rain: uniforms every material that shows them shares.
 		this.weather = weatherOf(l);
@@ -1306,6 +1387,7 @@ export class GameView {
 		}
 		this.showDetail(q);
 		this.rain.setShare(q.rain);
+		this.effects.share = q.dust;
 		const grading = look().grade;
 		if (grading) this.grade?.setQuality(q.name !== "low", grading.grain);
 	}
@@ -1485,6 +1567,15 @@ export class GameView {
 		// (A movie's shot can be of somewhere else than where they are; a match's of one of them isn't.)
 		const shown = this.flourishes ? this.roofed : 0;
 		this.rain.update(dt, this.directing ? shown : this.fightCamera.under);
+		if (this.city) for (const kind of CLOUD_KINDS) this.effects.raise(kind, this.city.broken[kind]);
+		if (dt > 0) this.leaves(sim);
+		this.marks.update(dt, terrain);
+		// (Neither of them is lost in it.)
+		for (const [i, near] of NEAR_WHOM.entries()) {
+			const f = this.fighters[i];
+			if (f) f.rig.worldPosition("chest", this.scratch);
+			near.value.set(this.scratch.x, this.scratch.y, this.scratch.z, f ? 1 : 0);
+		}
 		this.effects.update(dt, realDt, this.camera);
 		this.struck(sim);
 		this.shockwaves.update(dt);

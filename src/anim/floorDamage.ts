@@ -249,13 +249,20 @@ const rectOf = (c: ChunkDef): Keep => ({ x: c.center.x, z: c.center.z, hx: c.hal
 /**
  * Where the ground can't be dug (see `Terrain`): under the outer walls of
  * everything that can be gone into, and under its walls between rooms, its
- * columns and its doorways (a door's threshold); all of what can't be gone
- * into. (The ground storey's floor between them can be: `indoorGround`.)
+ * columns and its doorways (a door's threshold); under the posts of what's
+ * open to the street, which would hang over the hole; all of anything else.
+ * (The ground storey's floor between them can be: `indoorGround`.)
  */
 export function groundKeeps(structures: readonly StructureDef[]): Keep[] {
 	const out: Keep[] = [];
 	for (const s of structures) {
-		if (s.open) continue;
+		if (s.open) {
+			// (Right at each post, and no wider: the terrain keeps a little way round it as it is.)
+			for (const c of s.chunks) {
+				if (c.kind === "column" && c.center.y - c.half.y < 0.3) out.push({ ...rectOf(c), hx: 0, hz: 0 });
+			}
+			continue;
+		}
 		const x0 = s.center.x - s.size.x / 2;
 		const x1 = s.center.x + s.size.x / 2;
 		const z0 = s.center.z - s.size.z / 2;

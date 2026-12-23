@@ -113,8 +113,8 @@ export function signPlans(structure: StructureDef): SignPlan[] {
 		(y) => y + high <= structure.grid.wallTop && !under.some((r) => touching(r, from, to, y, y + high)),
 	);
 	if (bottom === undefined) {
-		// (No wall left over what's there: along the edge of the roof.)
-		const top = Math.max(P.lowest, ...under.map((r) => r.y1));
+		// (No wall left over what's there, or no wall at all: along the edge of the roof.)
+		const top = Math.max(structure.open ? structure.grid.wallTop : P.lowest, ...under.map((r) => r.y1));
 		bottom = top + 0.01;
 		high = Math.min(high, height - 0.01 - bottom);
 	}

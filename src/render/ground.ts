@@ -1,11 +1,12 @@
 import * as THREE from "three/webgpu";
-import { flagLay, PAVING, Paving, pavements, stoneOf } from "../anim/paving";
+import { type FlagLay, PAVING, Paving, pavements, stoneOf } from "../anim/paving";
 import type { CityDef } from "../content/city";
 import { beyondMaterial, OUTSKIRTS } from "./beyond";
 import { canvasTexture, FLOORS } from "./facade";
 import { look } from "./look";
 import { big } from "./shadows";
 import { streetMaterial } from "./street";
+import { forecourt } from "./streetPaint";
 import { wallMaterial } from "./wallMaterial";
 
 /**
@@ -23,6 +24,16 @@ function steady(n: number): number {
 	h ^= h >>> 16;
 	return (h >>> 0) / 4294967295;
 }
+
+/** What's set into the street in the comic look (src/content/streetMarks.ts), in flat colours. */
+const SET_IN = {
+	white: "#d8d4c6",
+	ochre: "#d9a441",
+	buff: "#cdb67c",
+	iron: "#3d3b3a",
+	dark: "#1d1c1c",
+	worn: "#6b6764",
+};
 
 /** Streets cobbled, pavements of flags with their kerbs, and a paved plaza, 60 m square (as `src/anim/paving.ts` lays them). */
 export function groundTexture(city: CityDef): THREE.CanvasTexture {
@@ -86,6 +97,11 @@ export function groundTexture(city: CityDef): THREE.CanvasTexture {
 				g.stroke();
 			}
 		}
+		// The markings: paler setts among them.
+		for (const s of paving.markedSetts()) {
+			g.fillStyle = s.inlay === "ochre" ? SET_IN.ochre : SET_IN.white;
+			g.fillRect(px(s.cx - s.hx) + 1, px(s.cz - s.hz) + 1, s.hx * 2 * per - 1, s.hz * 2 * per - 1);
+		}
 		// Pavements round each building: kerb stones round the edge, then flags in a stretcher bond.
 		const paved = pavements(city);
 		const K = PAVING.kerb;
@@ -110,22 +126,28 @@ export function groundTexture(city: CityDef): THREE.CanvasTexture {
 		}
 		for (const [at, r] of paved.entries()) {
 			const [x0, z0, x1, z1] = [r.x0 + K.width, r.z0 + K.width, r.x1 - K.width, r.z1 - K.width];
-			const F = flagLay(r, at);
-			g.fillStyle = "#8d8a84";
-			g.fillRect(px(x0), px(z0), (x1 - x0) * per, (z1 - z0) * per);
+			const F = paving.flags[at] as FlagLay;
+			// (Cast in slabs: only the joints round each of those.)
+			const cast = F.bond === "cast";
+			const [w, d] = cast ? [F.w * PAVING.cast.stones, F.d * PAVING.cast.stones] : [F.w, F.d];
+			if (cast) forecourt(g, px, per, r, "#8f8c84");
+			else {
+				g.fillStyle = "#8d8a84";
+				g.fillRect(px(x0), px(z0), (x1 - x0) * per, (z1 - z0) * per);
+			}
 			g.save();
 			g.beginPath();
 			g.rect(px(x0), px(z0), (x1 - x0) * per, (z1 - z0) * per);
 			g.clip();
-			g.strokeStyle = "rgba(60,57,52,0.4)";
+			g.strokeStyle = cast ? "rgba(40,38,34,0.7)" : "rgba(60,57,52,0.4)";
 			g.beginPath();
-			for (let j = 0; z0 + j * F.d < z1; j++) {
-				const z = z0 + j * F.d;
+			for (let j = 0; z0 + j * d < z1; j++) {
+				const z = z0 + j * d;
 				g.moveTo(px(x0), px(z));
 				g.lineTo(px(x1), px(z));
-				for (let x = x0 - (j % 2) * 0.5 * F.w; x < x1; x += F.w) {
+				for (let x = x0 - (cast ? 0 : (j % 2) * 0.5 * w); x < x1; x += w) {
 					g.moveTo(px(x), px(z));
-					g.lineTo(px(x), px(z + F.d));
+					g.lineTo(px(x), px(z + d));
 				}
 			}
 			g.stroke();
@@ -188,7 +210,58 @@ export function groundTexture(city: CityDef): THREE.CanvasTexture {
 			g.lineTo(p1, px(m));
 			g.stroke();
 		}
+		letIn(g, paving, px, per);
 	});
+}
+
+/** The covers, the grates and the slabs with blisters let into the ground, a few lines each. */
+function letIn(g: CanvasRenderingContext2D, paving: Paving, px: (m: number) => number, per: number): void {
+	g.lineWidth = 1;
+	for (const { of, at, lay } of paving.insets) {
+		for (let z = at.z0; z < at.z1 - lay.d / 2; z += lay.d) {
+			for (let x = at.x0; x < at.x1 - lay.w / 2; x += lay.w) {
+				const [x0, z0, w, d] = [px(x), px(z), lay.w * per, lay.d * per];
+				g.fillStyle = of === "blisters" ? SET_IN.buff : of === "manhole" ? SET_IN.worn : SET_IN.iron;
+				g.fillRect(x0, z0, w, d);
+				g.strokeStyle = of === "blisters" ? "rgba(60,50,20,0.5)" : SET_IN.dark;
+				g.strokeRect(x0 + 0.5, z0 + 0.5, w - 1, d - 1);
+				if (of === "blisters") {
+					g.fillStyle = "rgba(255,248,220,0.55)";
+					for (let k = 0; k < 16; k++)
+						g.fillRect(x0 + ((k % 4) + 0.35) * (w / 4), z0 + (Math.floor(k / 4) + 0.35) * (d / 4), 1.5, 1.5);
+				} else if (of === "manhole") {
+					const [cx, cz, r] = [x0 + w / 2, z0 + d / 2, Math.min(w, d) * 0.45];
+					g.fillStyle = SET_IN.iron;
+					g.beginPath();
+					g.arc(cx, cz, r, 0, Math.PI * 2);
+					g.fill();
+					g.stroke();
+					g.strokeStyle = SET_IN.worn;
+					for (const k of [0.72, 0.36]) {
+						g.beginPath();
+						g.arc(cx, cz, r * k, 0, Math.PI * 2);
+						g.stroke();
+					}
+				} else if (of === "hatch") {
+					g.strokeStyle = SET_IN.worn;
+					g.strokeRect(x0 + 2.5, z0 + 2.5, w - 5, d - 5);
+					g.beginPath();
+					g.moveTo(w > d ? x0 + w / 2 : x0 + 2, w > d ? z0 + 2 : z0 + d / 2);
+					g.lineTo(w > d ? x0 + w / 2 : x0 + w - 2, w > d ? z0 + d - 2 : z0 + d / 2);
+					g.stroke();
+				} else {
+					// (Its slots, across the shorter way.)
+					g.fillStyle = SET_IN.worn;
+					const bars = 6;
+					for (let k = 0; k < bars; k++) {
+						const t = (k + 0.5) / bars;
+						if (w >= d) g.fillRect(x0 + t * w, z0 + 1, 1, d - 2);
+						else g.fillRect(x0 + 1, z0 + t * d, w - 2, 1);
+					}
+				}
+			}
+		}
+	}
 }
 
 /** A flat ground for a city without a terrain (the street painted on a plane). */

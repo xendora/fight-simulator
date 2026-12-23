@@ -21,6 +21,8 @@ export interface Quality {
 	outlines: boolean;
 	/** The share of rain's streaks drawn, when it rains (fewer, each a little stronger: see `Rain.setShare`). */
 	rain: number;
+	/** The share of the clouds of dust off a building that comes down (each puff is a good part of the picture: see `CLOUDS`). */
+	dust: number;
 }
 
 export const QUALITIES: Record<QualityName, Quality> = {
@@ -34,6 +36,7 @@ export const QUALITIES: Record<QualityName, Quality> = {
 		shadows: "big",
 		outlines: false,
 		rain: 0.35,
+		dust: 0.4,
 	},
 	medium: {
 		name: "medium",
@@ -43,6 +46,7 @@ export const QUALITIES: Record<QualityName, Quality> = {
 		shadows: "all",
 		outlines: true,
 		rain: 0.65,
+		dust: 0.7,
 	},
 	high: {
 		name: "high",
@@ -52,6 +56,7 @@ export const QUALITIES: Record<QualityName, Quality> = {
 		shadows: "all",
 		outlines: true,
 		rain: 1,
+		dust: 1,
 	},
 };
 

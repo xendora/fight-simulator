@@ -1,17 +1,20 @@
 import { abs, instancedDynamicBufferAttribute, mix, step, texture } from "three/tsl";
 import * as THREE from "three/webgpu";
+import type { Made } from "../content/city";
 import { DAMAGE } from "../content/damage";
+import { CLOUDS, type Cloud, type CloudKind, DUST } from "../content/dust";
 import { KICKING_PARTS, MOVES, type MoveId } from "../content/moves";
 import { PROP_SPECS } from "../content/props";
 import type { SimEvent } from "../sim/events";
 import type { Sim } from "../sim/sim";
 import type { Vec3 } from "../sim/vec";
 import { DamageNumbers, type ScreenBox } from "./damageNumbers";
+import { dustMaterial } from "./dust";
 import { markSize } from "./fightCamera";
-import { OVER_FIGHTERS } from "./heroRig";
 import { heft, showWeight } from "./impact";
 import { look } from "./look";
 import { feltFrom, Shake } from "./shake";
+import { WEATHER } from "./weather";
 
 interface Burst {
 	root: THREE.Group;
@@ -163,6 +166,13 @@ interface Mote {
 	flame: boolean;
 	/** The lowest it goes: the ground, or the floor it rose from. */
 	floor: number;
+	/** Of dust: how high the ground is under it, how much of the sun gets to it (now, and where it's got to), and how far off it is. */
+	low: number;
+	sun: number;
+	sunny: number;
+	far: number;
+	/** Part of the cloud off a building (see `CLOUDS`). */
+	cloud: boolean;
 }
 
 function blank(): Mote {
@@ -192,24 +202,42 @@ function blank(): Mote {
 		bounce: false,
 		flame: false,
 		floor: 0,
+		low: 0,
+		sun: 1,
+		sunny: 1,
+		far: 0,
+		cloud: false,
 	};
 }
 
 const BLANK: Readonly<Mote> = blank();
 
-/** Dust off the street and masonry (grey-brown), and the smoke of a fire (near black). */
-const DUST = 0x766d61;
 /** Powdered concrete, off a wall that's hit. */
-const WALL_DUST = 0xb3ab9e;
-/** Dust blown up off the street by someone's speed or power: paler, catching the light, so it shows against the ground it came off. */
-const RAISED = 0xb8ab95;
-/** How light pale paving is (linear): dust off anything darker is darker. */
-const PAVING = 0.2;
+const WALL_DUST = 0xa39c90;
 
 /** The camera rolling with a heavy blow: from how strong a blow (0..1), how far at most (radians), how fast it swings back (rad/s) and settles (1/s). */
 const ROLL = { from: 0.6, most: 0.045, swing: 11, settle: 5.5 };
+/** The smoke of a fire: near black. */
 const SMOKE = 0x3a3531;
 const UP_A_LITTLE: Vec3 = { x: 0, y: 0.5, z: 0 };
+
+/** What dust is lit by besides the sky and the sun, and whether the sun gets to it. */
+export interface Lighting {
+	/** What's near a point (a lamp, a fire, a blow's flare), as a white thing there would give it back: added to `out`. */
+	near(x: number, y: number, z: number, out: THREE.Color): void;
+	/** How much of the sun gets there (0: it's in the shade of a building). */
+	sunned(x: number, y: number, z: number): number;
+}
+
+/** Part of what has broken, for the dust it raises: where it is, the middle of its building, and what it's made of. */
+export interface Dusty {
+	x: number;
+	y: number;
+	z: number;
+	homeX: number;
+	homeZ: number;
+	made: Made;
+}
 
 let glowTex: THREE.CanvasTexture | null = null;
 let puffTex: THREE.CanvasTexture | null = null;
@@ -294,65 +322,113 @@ export function puffTexture(): THREE.CanvasTexture {
 	return puffTex;
 }
 
+/** Four numbers an instance, written anew every frame. */
+class PerMote {
+	readonly array: Float32Array;
+	readonly node: THREE.Node<"vec4">;
+	private readonly attribute: THREE.InstancedBufferAttribute;
+
+	constructor(max: number) {
+		this.array = new Float32Array(max * 4);
+		this.attribute = new THREE.InstancedBufferAttribute(this.array, 4);
+		this.attribute.setUsage(THREE.DynamicDrawUsage);
+		// (Typed loosely by three: it is a vec4 per instance.)
+		this.node = instancedDynamicBufferAttribute(this.attribute, "vec4") as unknown as THREE.Node<"vec4">;
+	}
+
+	/** The first `n` are to be sent. */
+	send(n: number): void {
+		this.attribute.clearUpdateRanges();
+		this.attribute.addUpdateRange(0, n * 4);
+		this.attribute.needsUpdate = true;
+	}
+}
+
+/** Fainter than this, a puff isn't worth drawing. */
+const UNSEEN = 0.004;
+const further = (a: Mote, b: Mote) => b.far - a.far;
+const lamplight = new THREE.Color();
+
 /**
  * A pool of motes drawn as one instanced quad each: camera-facing, or
  * stretched along its flight. Colour and opacity are per instance (`tint`),
  * written each frame with the matrices; the live motes are packed into the
- * first instances, so the count drawn is the count alive.
+ * first instances, so the count drawn is the count alive. Dust (not `glow`)
+ * is lit (see `dust.ts`): with each puff go where it is and what falls on it.
  */
 class Motes {
 	readonly mesh: THREE.InstancedMesh;
 	private readonly free: Mote[] = [];
 	private live: Mote[] = [];
-	private steal = 0;
-	private readonly tint: THREE.InstancedBufferAttribute;
+	private readonly tint: PerMote;
+	/** Of dust: its middle, and the ground's height there; and the light from what's near, and the share of the sun it gets. */
+	private readonly lit: { spot: PerMote; near: PerMote } | null;
+	/** Whose turn it is to have its place in the sun looked up again. */
+	private turn = 0;
 
 	constructor(max: number, glow: boolean) {
 		const geo = new THREE.PlaneGeometry(1, 1);
-		this.tint = new THREE.InstancedBufferAttribute(new Float32Array(max * 4), 4);
-		this.tint.setUsage(THREE.DynamicDrawUsage);
-		// (Typed loosely by three: it is a vec4 per instance.)
-		const tint = instancedDynamicBufferAttribute(this.tint, "vec4") as unknown as THREE.Node<"vec4">;
-		const material = new THREE.MeshBasicNodeMaterial({
-			transparent: true,
-			depthWrite: false,
-			side: THREE.DoubleSide,
-			...(glow ? { blending: THREE.AdditiveBlending } : OVER_FIGHTERS),
-			// (Light added in the haze would light the haze: sparks keep their own colour.)
-			fog: !glow,
-		});
-		if (glow) {
+		this.tint = new PerMote(max);
+		this.lit = glow ? null : { spot: new PerMote(max), near: new PerMote(max) };
+		const tint = this.tint.node;
+		let material: THREE.MeshBasicNodeMaterial;
+		if (this.lit) material = dustMaterial(tint, this.lit.spot.node, this.lit.near.node, puffTexture());
+		else {
+			material = new THREE.MeshBasicNodeMaterial({
+				transparent: true,
+				depthWrite: false,
+				side: THREE.DoubleSide,
+				blending: THREE.AdditiveBlending,
+				// (Light added in the haze would light the haze: sparks keep their own colour.)
+				fog: false,
+			});
 			// A round glow, or (opacity written negative) a ragged lick of flame: the puff's cloud, lit by its shading.
 			const puff = texture(puffTexture());
 			const flame = step(tint.w, 0);
 			material.colorNode = tint.xyz;
 			material.opacityNode = abs(tint.w).mul(mix(texture(glowTexture()).r, puff.a.mul(puff.r), flame));
-		} else {
-			const s = texture(puffTexture());
-			material.colorNode = tint.xyz.mul(s.rgb);
-			material.opacityNode = tint.w.mul(s.a);
 		}
 		this.mesh = new THREE.InstancedMesh(geo, material, max);
 		this.mesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
 		this.mesh.frustumCulled = false;
 		this.mesh.renderOrder = glow ? 7 : 6;
 		this.mesh.name = glow ? "sparks" : "dust";
+		// (Each one's colour and how thick it is, and what lights it: for tests.)
+		this.mesh.userData = { tint: this.tint.array, near: this.lit?.near.array };
 		for (let i = 0; i < max; i++) {
 			this.free.push(blank());
 		}
 		this.pack(0);
 	}
 
-	/** A mote to set going (the oldest still going if all are). */
+	/** A mote to set going (the one nearest its end, if all are). */
 	take(): Mote {
 		let m = this.free.pop();
 		if (m) this.live.push(m);
 		else {
-			m = this.live[this.steal % this.live.length] as Mote;
-			this.steal++;
+			m = this.live[0] as Mote;
+			for (const o of this.live) if (o.age * m.life > m.age * o.life) m = o;
 		}
 		Object.assign(m, BLANK);
 		return m;
+	}
+
+	/** How many of them are part of a building's cloud. */
+	get clouds(): number {
+		let n = 0;
+		for (const m of this.live) if (m.cloud) n++;
+		return n;
+	}
+
+	/** Look up one cloud's puff's place in the sun again (they roll out of the shade, and into it). */
+	resun(sunned: Lighting["sunned"]): void {
+		for (let k = 0; k < this.live.length; k++) {
+			this.turn = (this.turn + 1) % this.live.length;
+			const m = this.live[this.turn] as Mote;
+			if (!m.cloud) continue;
+			m.sunny = sunned(m.x, m.y, m.z);
+			return;
+		}
 	}
 
 	/** Gone, all of them. */
@@ -365,8 +441,9 @@ class Motes {
 	/**
 	 * Move every mote on and write where it's drawn.
 	 * @param e the camera's world matrix (its right, up and position)
+	 * @param light what's near each puff of dust, to light it
 	 */
-	update(dt: number, e: ArrayLike<number>): void {
+	update(dt: number, e: ArrayLike<number>, light: Lighting | null = null): void {
 		const rx = e[0] as number;
 		const ry = e[1] as number;
 		const rz = e[2] as number;
@@ -377,8 +454,9 @@ class Motes {
 		const cy = e[13] as number;
 		const cz = e[14] as number;
 		const mat = this.mesh.instanceMatrix.array as Float32Array;
-		const tint = this.tint.array as Float32Array;
-		let n = 0;
+		const tint = this.tint.array;
+		const lit = this.lit;
+		let alive = 0;
 		for (const m of this.live) {
 			m.age += dt;
 			if (m.age >= m.life) {
@@ -402,10 +480,25 @@ class Motes {
 						m.vz *= 0.6;
 					} else m.vy = Math.max(0, m.vy);
 				}
+				m.sun += (m.sunny - m.sun) * Math.min(1, 3 * dt);
 			}
+			m.far = Math.hypot(cx - m.x, cy - m.y, cz - m.z);
+			this.live[alive++] = m;
+		}
+		this.live.length = alive;
+		// (Dust is laid over what's behind it: the furthest first.)
+		if (lit) this.live.sort(further);
+		let n = 0;
+		for (const m of this.live) {
 			const t = m.age / m.life;
-			const fade = m.soft ? Math.min(1, t / 0.1) * (1 - t) ** m.thin : (1 - t) * (1 - t);
+			let fade = m.soft ? Math.min(1, t / 0.1) * (1 - t) ** m.thin : (1 - t) * (1 - t);
 			const size = m.from + (m.to - m.from) * (1 - (1 - t) * (1 - t));
+			if (lit) {
+				// (Right up against the camera, a puff would be all there is to see.)
+				const [a, b] = DUST.soft.camera;
+				fade *= Math.min(1, Math.max(0, (m.far / size - a) / (b - a)));
+				if (m.a * fade < UNSEEN) continue;
+			}
 			// Toward the camera.
 			let kx = cx - m.x;
 			let ky = cy - m.y;
@@ -483,10 +576,21 @@ class Motes {
 			tint[c] = m.r;
 			tint[c + 1] = m.g;
 			tint[c + 2] = m.b;
-			tint[c + 3] = m.flame ? -m.a * fade : m.a * fade;
-			this.live[n++] = m;
+			tint[c + 3] = m.flame || m.cloud ? -m.a * fade : m.a * fade;
+			if (lit) {
+				lamplight.setRGB(0, 0, 0);
+				light?.near(px, py, pz, lamplight);
+				lit.spot.array[c] = px;
+				lit.spot.array[c + 1] = py;
+				lit.spot.array[c + 2] = pz;
+				lit.spot.array[c + 3] = m.low;
+				lit.near.array[c] = lamplight.r;
+				lit.near.array[c + 1] = lamplight.g;
+				lit.near.array[c + 2] = lamplight.b;
+				lit.near.array[c + 3] = m.sun;
+			}
+			n++;
 		}
-		this.live.length = n;
 		this.pack(n);
 	}
 
@@ -494,33 +598,80 @@ class Motes {
 	private pack(n: number): void {
 		if (n === 0) {
 			(this.mesh.instanceMatrix.array as Float32Array).fill(0, 0, 16);
-			(this.tint.array as Float32Array).fill(0, 0, 4);
+			this.tint.array.fill(0, 0, 4);
 		}
 		this.mesh.count = Math.max(1, n);
 		this.mesh.instanceMatrix.clearUpdateRanges();
 		this.mesh.instanceMatrix.addUpdateRange(0, Math.max(1, n) * 16);
 		this.mesh.instanceMatrix.needsUpdate = true;
-		this.tint.clearUpdateRanges();
-		this.tint.addUpdateRange(0, Math.max(1, n) * 4);
-		this.tint.needsUpdate = true;
+		this.tint.send(Math.max(1, n));
+		this.lit?.spot.send(Math.max(1, n));
+		this.lit?.near.send(Math.max(1, n));
 	}
 }
 
 const tone = new THREE.Color();
+const stone = new THREE.Color();
+const powder = new THREE.Color(DUST.street.powder);
+const plaster = new THREE.Color(DUST.of.plaster);
 const rnd = (a: number, b: number) => a + Math.random() * (b - a);
+const within = ([a, b]: readonly [number, number]) => rnd(a, b);
+/** A puff more than this far over the ground isn't on it: it has no edge there to soften. */
+const ON_GROUND = 1.2;
+/** Anything higher than this over the street is on a floor upstairs. */
+const UPSTAIRS = 2.6;
+/** The most times a frame it's looked up whether the sun gets to where dust starts. */
+const SUN_ASKS = 8;
 
 /** The gritty look's impacts, by what happened. */
 class Grit {
 	readonly glows = new Motes(MAX_GLOWS, true);
 	readonly puffs = new Motes(MAX_PUFFS, false);
-	/** What colour the ground is at a spot (null: there's nothing to ask). */
+	/** What colour the ground is at a spot, and how high (null: there's nothing to ask). */
 	ground: ((x: number, z: number, out: THREE.Color) => THREE.Color) | null = null;
+	height: ((x: number, z: number) => number) | null = null;
+	/** What lights the dust besides the sky (null: nothing does, and the sun's on all of it). */
+	light: Lighting | null = null;
+	/** How much of a building's clouds this graphics setting has. */
+	share = 1;
+	/** The last spot it was asked whether the sun gets to, and how many times it has been this frame. */
+	private readonly asked = { x: 0, y: 0, z: 0, sun: 1, times: 0 };
 
 	update(dt: number, camera: THREE.Camera): void {
 		camera.updateMatrixWorld();
 		const e = camera.matrixWorld.elements;
 		this.glows.update(dt, e);
-		this.puffs.update(dt, e);
+		const { light } = this;
+		this.asked.times = 0;
+		if (dt > 0 && light) this.puffs.resun((x, y, z) => light.sunned(x, y, z));
+		this.puffs.update(dt, e, light);
+	}
+
+	/**
+	 * How much of the sun gets to a spot. (A burst asks once: its puffs all start within a step of each other. And only
+	 * so many times a frame: it's looked up block by block. A big cloud's puffs are each asked for again as they go.)
+	 */
+	private sunAt(at: Readonly<Vec3>): number {
+		const a = this.asked;
+		const near = Math.abs(a.x - at.x) + Math.abs(a.y - at.y) + Math.abs(a.z - at.z) < 1.2;
+		if (a.times > 0 && (near || a.times >= SUN_ASKS)) return a.sun;
+		a.times++;
+		a.x = at.x;
+		a.y = at.y;
+		a.z = at.z;
+		a.sun = this.light?.sunned(at.x, at.y, at.z) ?? 1;
+		return a.sun;
+	}
+
+	/**
+	 * The colour of dust off the ground at a spot: the stone's that's there, with a pale powder in it, and darker wet.
+	 * `raised`: blown up by someone's speed or power.
+	 */
+	street(at: Readonly<Vec3>, raised = false): THREE.Color {
+		const { street } = DUST;
+		if (this.ground) this.ground(at.x, at.z, stone).lerp(powder, street.share);
+		else stone.copy(powder);
+		return stone.multiplyScalar(raised ? street.raised : 1 - street.wet * WEATHER.wet.value);
 	}
 
 	clear(): void {
@@ -528,10 +679,18 @@ class Grit {
 		this.puffs.clear();
 	}
 
-	/** A mote of a colour (sRGB hex) at a brightness, at a point. */
-	private mote(pool: Motes, at: Vec3, hex: number, power: number, alpha: number, life: number): Mote {
+	/** A mote of a colour (sRGB hex, or as it is) at a brightness, at a point. */
+	private mote(
+		pool: Motes,
+		at: Vec3,
+		color: number | Readonly<THREE.Color>,
+		power: number,
+		alpha: number,
+		life: number,
+	): Mote {
 		const m = pool.take();
-		tone.setHex(hex);
+		if (typeof color === "number") tone.setHex(color);
+		else tone.copy(color);
 		m.r = tone.r * power;
 		m.g = tone.g * power;
 		m.b = tone.b * power;
@@ -541,6 +700,11 @@ class Grit {
 		m.z = at.z;
 		m.life = life;
 		m.floor = Math.min(at.y, 0.02);
+		if (pool === this.puffs) {
+			const low = this.height?.(at.x, at.z) ?? 0;
+			m.low = at.y - low < ON_GROUND ? low : at.y - 99;
+			m.sun = m.sunny = this.sunAt(at);
+		}
 		return m;
 	}
 
@@ -610,14 +774,14 @@ class Grit {
 		count: number,
 		size: number,
 		speed: number,
-		hex: number,
+		color: number | Readonly<THREE.Color>,
 		alpha: number,
 		life: number,
 		dir: Vec3 | null = null,
 	): void {
 		for (let i = 0; i < count; i++) {
 			const shade = rnd(0.85, 1.12);
-			const m = this.mote(this.puffs, at, hex, shade, alpha * rnd(0.7, 1), life * rnd(0.7, 1.25));
+			const m = this.mote(this.puffs, at, color, shade, alpha * rnd(0.7, 1), life * rnd(0.7, 1.25));
 			this.fling(m, speed * rnd(0.3, 1), dir, 0.7, 0.5);
 			m.x += m.vx * 0.04;
 			m.y += m.vy * 0.04;
@@ -627,9 +791,49 @@ class Grit {
 			m.drag = 2.6;
 			m.fall = -0.25;
 			m.soft = true;
-			m.rot = rnd(-0.5, 0.5);
+			m.rot = rnd(-3, 3);
 			m.spin = rnd(-0.4, 0.4);
 			m.floor = Math.min(at.y, 0) + m.from * 0.35;
+		}
+	}
+
+	/**
+	 * The cloud a building raises as part of it lands, comes away or is knocked out (`bits`: where each piece of that
+	 * is): puffs from all along it, rolling off away from the building, in the colour of what broke.
+	 */
+	cloud(kind: CloudKind, bits: readonly Dusty[]): void {
+		const c: Cloud = CLOUDS[kind];
+		if (bits.length < c.from) return;
+		const want = Math.min(c.count[1], Math.max(c.count[0], c.each * bits.length)) * this.share;
+		// (There's only so much of it at once: the more there is, the less anything adds.)
+		const n = Math.round(want * Math.max(0, 1 - this.puffs.clouds / (DUST.most * c.room * this.share)));
+		const at = { x: 0, y: 0, z: 0 };
+		for (let i = 0; i < n; i++) {
+			const bit = bits[Math.min(bits.length - 1, Math.floor(((i + Math.random()) / n) * bits.length))] as Dusty;
+			at.x = bit.x + rnd(-0.5, 0.5);
+			at.z = bit.z + rnd(-0.5, 0.5);
+			const street = this.height?.(at.x, at.z) ?? 0;
+			const low = bit.y - street > UPSTAIRS ? bit.y - 0.5 : street;
+			at.y = c.low === null ? bit.y + rnd(-0.4, 0.4) : low + Math.min(Math.max(0.2, bit.y - low), rnd(0.2, c.low));
+			stone.setHex(DUST.of[bit.made]).lerp(plaster, within(DUST.plaster));
+			const m = this.mote(this.puffs, at, stone, rnd(0.88, 1.1), within(c.thick), within(c.life));
+			if (c.low !== null) m.low = low;
+			// Away from the building, more or less.
+			const way = Math.atan2(bit.z - bit.homeZ, bit.x - bit.homeX) + rnd(-0.8, 0.8);
+			const out = within(c.out);
+			m.vx = Math.cos(way) * out + rnd(-c.any, c.any);
+			m.vz = Math.sin(way) * out + rnd(-c.any, c.any);
+			m.vy = within(c.up);
+			m.from = within(c.size);
+			m.to = within(c.grown);
+			m.drag = c.drag;
+			m.fall = c.sinks;
+			m.thin = 1.1;
+			m.soft = true;
+			m.rot = rnd(-3, 3);
+			m.spin = rnd(-0.16, 0.16);
+			m.floor = low + m.from * 0.35;
+			m.cloud = true;
 		}
 	}
 
@@ -644,7 +848,7 @@ class Grit {
 		const clear = 0.12 + 0.1 * Math.min(1.5, scale);
 		const colour = counter ? 0xffa45c : 0xffd7a0;
 		this.sparks(at, Math.round((4 + 4 * scale) * heat), 5 + 4 * scale, colour, 2.4 * heat, dir, { life: 0.16, clear });
-		this.dust(at, Math.round(1 + 2 * scale), 0.6 * scale, 1.4, DUST, 0.45, 0.55);
+		this.dust(at, Math.round(1 + 2 * scale), 0.6 * scale, 1.4, powder, 0.45, 0.55);
 	}
 
 	/** A blow on a guard: duller, cooler sparks, and a dim flash. */
@@ -670,16 +874,17 @@ class Grit {
 	ko(at: Vec3, ground: number): void {
 		this.hit(at, 1.4, null, true);
 		const low = { x: at.x, y: ground + 0.3, z: at.z };
-		this.dust(low, 14, 2.2, 4.5, DUST, 0.6, 1.6, UP_A_LITTLE);
+		this.dust(low, 14, 2.2, 4.5, this.street(low), 0.6, 1.6, UP_A_LITTLE);
 		this.ring(low, 3.2, 1.2);
 	}
 
 	/** Dust kicked up from under a body sliding along the ground (going `fx`, `fz` at `speed`), left hanging low. */
 	scuff(at: Vec3, fx: number, fz: number, speed: number): void {
 		const n = speed > 6 ? 3 : 2;
+		const color = this.street(at);
 		for (let i = 0; i < n; i++) {
 			const p = { x: at.x + rnd(-0.25, 0.25), y: at.y + 0.08, z: at.z + rnd(-0.25, 0.25) };
-			const m = this.mote(this.puffs, p, DUST, rnd(0.85, 1.12), rnd(0.28, 0.42), rnd(1.4, 2.4));
+			const m = this.mote(this.puffs, p, color, rnd(0.85, 1.12), rnd(0.28, 0.42), rnd(1.4, 2.4));
 			// Carried on a little the way the body went, spreading out to the sides and rising only a little.
 			const side = rnd(-1, 1) * 0.6;
 			const v = speed * rnd(0.12, 0.3);
@@ -697,20 +902,13 @@ class Grit {
 		}
 	}
 
-	/** How light the dust off the ground at a spot is, next to what comes off pale paving: darker off tarmac. */
-	private shadeAt(at: Vec3): number {
-		if (!this.ground) return 1;
-		const { r, g, b } = this.ground(at.x, at.z, tone);
-		return 0.55 + 0.45 * Math.min(1, (0.2126 * r + 0.7152 * g + 0.0722 * b) / PAVING);
-	}
-
 	/** Pushing off hard (into a dash, going `fx`, `fz`): dust blown back low from under the feet. */
 	pushOff(at: Vec3, fx: number, fz: number): void {
-		const shade = this.shadeAt(at);
+		const color = this.street(at, true);
 		for (let i = 0; i < 11; i++) {
 			const side = rnd(-1, 1);
 			const p = { x: at.x - fx * 0.3 - fz * side * 0.2, y: at.y + 0.1, z: at.z - fz * 0.3 + fx * side * 0.2 };
-			const m = this.mote(this.puffs, p, RAISED, shade * rnd(0.85, 1.1), rnd(0.22, 0.45), rnd(0.6, 1.2));
+			const m = this.mote(this.puffs, p, color, rnd(0.85, 1.1), rnd(0.22, 0.45), rnd(0.6, 1.2));
 			const v = rnd(1.5, 8);
 			m.vx = -fx * v - fz * side * 1.8;
 			m.vz = -fz * v + fx * side * 1.8;
@@ -732,7 +930,7 @@ class Grit {
 	 * ground after them.
 	 */
 	rush(at: Vec3, fx: number, fz: number, speed: number, tall: number): void {
-		const shade = this.shadeAt(at);
+		const color = this.street(at, true);
 		for (let i = 0; i < 2; i++) {
 			const side = rnd(-0.36, 0.36);
 			const p = { x: at.x - fx * 0.2 - fz * side, y: at.y + rnd(0.15, 0.75) * tall, z: at.z - fz * 0.2 + fx * side };
@@ -745,7 +943,7 @@ class Grit {
 		}
 		for (let i = 0; i < 3; i++) {
 			const p = { x: at.x + rnd(-0.3, 0.3), y: at.y + 0.1, z: at.z + rnd(-0.3, 0.3) };
-			const m = this.mote(this.puffs, p, RAISED, shade * rnd(0.85, 1.1), rnd(0.16, 0.36), rnd(0.5, 1.2));
+			const m = this.mote(this.puffs, p, color, rnd(0.85, 1.1), rnd(0.16, 0.36), rnd(0.5, 1.2));
 			const side = rnd(-1, 1) * 1.4;
 			const v = speed * rnd(0.08, 0.22);
 			m.vx = fx * v - fz * side;
@@ -765,10 +963,10 @@ class Grit {
 	/**
 	 * Dust driven out from under a blow, low along the ground on every side,
 	 * by `power` (0..1): a skirt of it round their feet, never high enough to
-	 * hide what's going on above it. `lit`: the light of the blow caught in it.
+	 * hide what's going on above it.
 	 */
-	skirt(at: Vec3, power: number, lit: Readonly<THREE.Color> | null): void {
-		const shade = this.shadeAt(at);
+	skirt(at: Vec3, power: number): void {
+		const color = this.street(at, true);
 		const n = Math.round(8 + 10 * power);
 		const turn = Math.random() * 6.3;
 		for (let i = 0; i < n; i++) {
@@ -778,17 +976,12 @@ class Grit {
 			const m = this.mote(
 				this.puffs,
 				p,
-				RAISED,
-				shade * rnd(0.85, 1.1),
+				color,
+				rnd(0.85, 1.1),
 				rnd(0.3, 0.5) + 0.15 * power,
 				rnd(0.45, 0.8) + 0.35 * power,
 			);
 			const v = (2.4 + 5 * power) * rnd(0.7, 1.15);
-			if (lit) {
-				m.r += lit.r;
-				m.g += lit.g;
-				m.b += lit.b;
-			}
 			m.vx = Math.cos(a) * v;
 			m.vz = Math.sin(a) * v;
 			m.vy = rnd(0.15, 0.6);
@@ -817,12 +1010,13 @@ class Grit {
 	/** A ring of dust racing out low along the ground to `radius`. */
 	ring(at: Vec3, radius: number, life: number): void {
 		const n = Math.min(26, Math.round(10 + radius * 2.5));
+		const color = this.street(at);
 		const drag = 3;
 		for (let i = 0; i < n; i++) {
 			const a = (i / n) * Math.PI * 2 + rnd(-0.15, 0.15);
 			const r = radius * 0.12;
 			const p = { x: at.x + Math.cos(a) * r, y: at.y + 0.15, z: at.z + Math.sin(a) * r };
-			const m = this.mote(this.puffs, p, DUST, rnd(0.85, 1.1), rnd(0.4, 0.6), (0.7 + life * 1.5) * rnd(0.8, 1.2));
+			const m = this.mote(this.puffs, p, color, rnd(0.85, 1.1), rnd(0.4, 0.6), (0.7 + life * 1.5) * rnd(0.8, 1.2));
 			const v = radius * drag * 0.9 * rnd(0.85, 1.1);
 			m.vx = Math.cos(a) * v;
 			m.vz = Math.sin(a) * v;
@@ -927,7 +1121,7 @@ class Grit {
 			rising ? 2 : 5,
 			rising ? 0.9 : 1.1,
 			rising ? 0.8 : 1.3,
-			rising ? DUST : 0xd8d0cc,
+			rising ? this.street(p) : 0xd8d0cc,
 			rising ? 0.4 : 0.6,
 			0.8,
 		);
@@ -968,10 +1162,20 @@ export class Effects {
 	readonly group = new THREE.Group();
 	/** How hot the fight is (0..1, see HEAT): sparks fly further off a blow, and it shakes the picture a little more. */
 	heat = 0;
-	private readonly lit = new THREE.Color();
-	/** What colour the ground is at a spot: dust off it takes after it (null: there's nothing to ask). */
+	/** What colour the ground is at a spot, and how high: dust off it takes after it (null: there's nothing to ask). */
 	set ground(at: ((x: number, z: number, out: THREE.Color) => THREE.Color) | null) {
 		if (this.grit) this.grit.ground = at;
+	}
+	set height(at: ((x: number, z: number) => number) | null) {
+		if (this.grit) this.grit.height = at;
+	}
+	/** What dust is lit by besides the sky (see `dust.ts`). */
+	set light(l: Lighting | null) {
+		if (this.grit) this.grit.light = l;
+	}
+	/** How much of the clouds off buildings is drawn: less on a lower graphics setting. */
+	set share(s: number) {
+		if (this.grit) this.grit.share = s;
 	}
 	/** The gritty look's sparks and dust (null in the comic look, which has its star bursts). */
 	private readonly grit = look().overlays.bursts === "sparks" ? new Grit() : null;
@@ -1104,7 +1308,7 @@ export class Effects {
 					if (this.grit && weight >= 0.7) {
 						const v = sim.fighters[e.victim];
 						const dir = this.way(sim, e.attacker, e.victim);
-						this.grit.dust(e.point, Math.round(2 + 4 * weight), 0.45, 3 + 3 * weight, DUST, 0.32, 0.5, dir);
+						this.grit.dust(e.point, Math.round(2 + 4 * weight), 0.45, 3 + 3 * weight, powder, 0.32, 0.5, dir);
 						// (Only with their feet on the ground, or only just off it: a blow in the air raises nothing.)
 						if (v.grounded || v.airTicks < 4) this.grit.ring(v.pos, 1 + 1.6 * weight, 0.35 + 0.4 * weight);
 					}
@@ -1191,8 +1395,8 @@ export class Effects {
 					break;
 				}
 				case "smash":
-					// Breaking through: a burst of dust and chips, and a jolt.
-					this.spawn(e.point, STYLES.dust, 1.2 + 1.6 * e.strength + Math.min(1, e.chunks / 10));
+					// Breaking through: a burst of dust and chips, and a jolt. (A good part of a wall going raises more: `raise`.)
+					this.spawn(e.point, STYLES.dust, 1.2 + 1.6 * e.strength + Math.min(1, e.chunks / 10), null, DUST.of[e.made]);
 					if (e.chunks > 0) {
 						this.spawn(e.point, STYLES.hit, 0.6 + e.strength);
 						this.say(e.point, ["CRASH!", "KRASH!", "SMASH!"], "#8a5a2b", 0.9);
@@ -1201,12 +1405,13 @@ export class Effects {
 					this.kick(0.12 + 0.3 * e.strength + Math.min(0.2, e.chunks * 0.02), e.point);
 					break;
 				case "collapse":
-					// Part of a building coming down: dust as it goes, and a cloud and a jolt where it lands.
+					// Part of a building coming down: dust as it goes, and a cloud and a jolt where it lands. (In the gritty
+					// look it's raised from all along what came down: see `raise`.)
 					if (!e.landed) {
-						this.spawn(e.point, STYLES.dust, 0.7 + Math.min(1, e.chunks / 12));
+						if (!this.grit) this.spawn(e.point, STYLES.dust, 0.7 + Math.min(1, e.chunks / 12));
 						this.kick(0.04, e.point);
 					} else if (e.strength > 0.05) {
-						this.spawn(e.point, STYLES.dust, 1 + 2 * e.strength);
+						if (!this.grit) this.spawn(e.point, STYLES.dust, 1 + 2 * e.strength);
 						if (e.strength >= 0.45) this.say(e.point, ["KRUMBLE!", "CRASH!", "WHUMP!"], "#8a5a2b", 0.9);
 						this.kick(0.08 + 0.35 * e.strength, e.point);
 					}
@@ -1216,7 +1421,7 @@ export class Effects {
 					// Sparks off a car or lamp post; dust and splinters off concrete and wood.
 					const what = kind ? PROP_SPECS[kind].material : "concrete";
 					const style = what === "metal" ? STYLES.hit : STYLES.dust;
-					this.spawn(e.point, style, 0.5 + e.strength * (e.broke ? 1.6 : 0.9));
+					this.spawn(e.point, style, 0.5 + e.strength * (e.broke ? 1.6 : 0.9), null, DUST.of[what]);
 					if ((kind === "car" || kind === "van") && e.strength >= 0.6)
 						this.say(e.point, e.broke ? ["KRUNCH!"] : ["CLANG!", "KLONK!"], "#3f6fb5", e.strength);
 					else if (e.broke && what === "wood") this.say(e.point, ["CRACK!", "SPLINTER!"], "#8a5a2b", 0.7);
@@ -1398,9 +1603,18 @@ export class Effects {
 		this.rolled = 0;
 	}
 
-	private spawn(at: Vec3, style: BurstStyle, scale: number, dir: Vec3 | null = null): void {
+	/**
+	 * What has landed, come away or been knocked out of a building since the last frame (see `CityView.broken`): the
+	 * cloud that raises. (The comic look has its bursts for it.)
+	 */
+	raise(kind: CloudKind, bits: readonly Dusty[]): void {
+		this.grit?.cloud(kind, bits);
+	}
+
+	/** `color`: of its dust, where that isn't the ground's. */
+	private spawn(at: Vec3, style: BurstStyle, scale: number, dir: Vec3 | null = null, color?: number): void {
 		if (this.grit) {
-			this.gritty(this.grit, at, style, scale, dir);
+			this.gritty(this.grit, at, style, scale, dir, color);
 			return;
 		}
 		const b = this.spareBursts.get(style)?.pop() ?? this.buildBurst(style);
@@ -1423,7 +1637,7 @@ export class Effects {
 	}
 
 	/** What a burst is in the gritty look: sparks, flashes, dust, fire or smoke. */
-	private gritty(grit: Grit, at: Vec3, style: BurstStyle, scale: number, dir: Vec3 | null): void {
+	private gritty(grit: Grit, at: Vec3, style: BurstStyle, scale: number, dir: Vec3 | null, color?: number): void {
 		switch (style) {
 			case STYLES.hit:
 				grit.hit(at, scale, dir, false);
@@ -1446,7 +1660,7 @@ export class Effects {
 					Math.min(16, Math.round(3 + 3 * scale)),
 					0.5 + 0.55 * scale,
 					1.2 + 1.4 * scale,
-					DUST,
+					color ?? grit.street(at),
 					0.5,
 					0.9 + 0.35 * scale,
 				);
@@ -1503,15 +1717,15 @@ export class Effects {
 
 	/**
 	 * The ground under a blow, late in a fight: dust driven out from round
-	 * their feet, by `power` (0..1; see HEAT), with the light the blow throws
-	 * caught in it, this bright (0..1), in this colour; `flared`: it has just
-	 * flared up, and lights the air over the ground too.
+	 * their feet, by `power` (0..1; see HEAT). The light the blow throws is
+	 * this bright (0..1), in this colour (and falls on the dust as on anything
+	 * else); `flared`: it has just flared up, and lights the air over the
+	 * ground too.
 	 */
 	stir(at: Vec3, power: number, light: number, color: Readonly<THREE.Color> | null, flared: boolean): void {
 		if (power <= 0) return;
 		if (this.grit) {
-			const lit = color && light > 0 ? this.lit.copy(color).multiplyScalar(0.4 * light) : null;
-			this.grit.skirt(at, Math.min(1, power), lit);
+			this.grit.skirt(at, Math.min(1, power));
 			if (color && flared) this.grit.haze(at, color, light);
 		} else this.spawn({ x: at.x, y: at.y + 0.12, z: at.z }, STYLES.dust, 0.3 + 0.8 * power);
 	}

@@ -1,5 +1,5 @@
 import { type ArenaBlock, type ArenaDef, testArena } from "../content/arena";
-import { footprints, isCity, SMASH, STRUCTURE, type StructureDef } from "../content/city";
+import { isCity, keptOut, SMASH, STRUCTURE, type StructureDef } from "../content/city";
 import { CROWD } from "../content/crowd";
 import { DAMAGE, strengthOf, units } from "../content/damage";
 import { bodyScale, defaultPair, type FighterDef, fighterHeight } from "../content/fighters";
@@ -283,7 +283,7 @@ export class Sim {
 			// The people in the street (with their own generator: they never touch the fight's).
 			this.crowd = new Crowd(
 				this.arena.halfSize,
-				footprints(this.arena.structures),
+				keptOut(this.arena.structures),
 				this.arena.crowd ?? CROWD.count,
 				this.seed,
 				this.arena.spawns,
@@ -1064,7 +1064,8 @@ export class Sim {
 		for (let i = 0; i < props.count; i++) {
 			// (Or it has given way already, and come to rest on them: sent into something that stopped it, say.)
 			const again = props.parted(i) && props.still(i, ON_FIGHTER.still);
-			if (!again && !props.inTheWay(i)) continue;
+			// (Or it was turned aside, and they've gone in under it since: a van, on its way down onto the two of them.)
+			if (!again && !props.gonePast(i) && !props.inTheWay(i)) continue;
 			const p = props.position(i);
 			const half = props.half(i);
 			const reach = Math.hypot(half.x, half.y, half.z);
@@ -1091,6 +1092,9 @@ export class Sim {
 					at.y = y;
 					if (props.distanceTo(i, at) < r - ON_FIGHTER.depth) touching = true;
 				}
+				// ...or coming down on them where they lie: across their legs, say, and nowhere near the middle of them.
+				const down = falling > ON_FIGHTER.falling * DT * 2;
+				if (!touching && down) touching = this.fromLying(i, f) < ON_FIGHTER.lying + falling;
 				if (!touching) continue;
 				on = true;
 				awayX += dx;
@@ -1164,17 +1168,42 @@ export class Sim {
 			if (!props.parted(i)) continue;
 			let clear = true;
 			for (const f of this.fighters) {
-				if (tearing(f)) clear = false;
 				const r = f.def.radius;
 				const top = f.pos.y + 2 * centreOffset(f.def) - r;
 				// (Still over their head is not clear of them: solid, it would come down on them again.)
-				const over = Math.max(top, props.position(i).y);
+				const p = props.position(i);
+				const over = Math.max(top, p.y);
+				let gap = Infinity;
 				for (const y of [f.pos.y + r, f.pos.y + centreOffset(f.def), top, over]) {
-					if (props.distanceTo(i, { x: f.pos.x, y, z: f.pos.z }) < r + CUT.clear) clear = false;
+					gap = Math.min(gap, props.distanceTo(i, { x: f.pos.x, y, z: f.pos.z }) - r);
 				}
+				if (tearing(f) || gap < CUT.clear) clear = false;
+				// (Off whoever it was going past, and on its way: it has left them behind.)
+				if (props.passing(i) !== f.index || gap <= 0 || props.waiting(i)) continue;
+				const v = props.velocity(i);
+				if ((p.x - f.pos.x) * v.x + (p.z - f.pos.z) * v.z > 0) props.leaveBehind(i);
 			}
 			if (clear) props.solidify(i);
 		}
+	}
+
+	/** How far a prop is from someone lying down: from the line they lie along, head to foot (on their feet: Infinity). */
+	private fromLying(i: number, f: Readonly<FighterState>): number {
+		const k = f.action.kind;
+		if (k !== "knockdown" && k !== "ko" && k !== "getup") return Infinity;
+		const props = this.props as Props;
+		const scale = bodyScale(f.def);
+		const at = this.probe;
+		at.y = f.pos.y + LYING_AT * scale;
+		let least = Infinity;
+		// (Every third of a metre or so: nothing heavy enough to matter is narrower.)
+		for (let n = -3; n <= 3; n++) {
+			const along = (n / 3) * BODY_HALF_LENGTH * scale;
+			at.x = f.pos.x + Math.sin(f.facing) * along;
+			at.z = f.pos.z + Math.cos(f.facing) * along;
+			least = Math.min(least, props.distanceTo(i, at));
+		}
+		return least;
 	}
 
 	/**
@@ -2947,7 +2976,7 @@ export class Sim {
 				props.letBy(i);
 				const at = props.position(i);
 				if ((at.x - victim.pos.x) * v.x + (at.z - victim.pos.z) * v.z < 0) continue;
-				props.goPast(i);
+				props.goPast(i, victim.index);
 				ctx.events.push({
 					type: "slip",
 					tick: ctx.tick,
@@ -3016,7 +3045,7 @@ export class Sim {
 		const stop = Math.round(range(CATCH.held, strength));
 		const after = { x: -dir.z * across + dir.x * still, y: CATCH.up, z: dir.x * across + dir.z * still };
 		props.struck(i, on, after, ctx.tick + stop + 1);
-		props.goPast(i);
+		props.goPast(i, f.index);
 		if (a.kind !== "guard") setAction(f, "guard");
 		f.action.connected = true;
 		f.action.parryOk = false;
@@ -3809,9 +3838,13 @@ const PROP_HITSTOP = 5;
 const SWING_STEPS = 5;
 /** Broken over someone (or on the ground), a crate is done for: more damage than it can take (units of X). */
 const BROKEN_OVER = 10;
-/** A body lying down, for knocking things out from under it: half its length and half its width (metres, standard size). */
+/**
+ * A body lying down, for knocking things out from under it, and off it: half its length, half its width, and how high
+ * the middle of it is (metres, standard size).
+ */
 const BODY_HALF_LENGTH = 1.05;
 const BODY_HALF_WIDTH = 0.75;
+const LYING_AT = 0.22;
 /**
  * Where under a fighter to look for something to stand on (shares of their
  * radius from their middle): the middle, a ring halfway out, and a ring

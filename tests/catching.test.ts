@@ -144,6 +144,37 @@ describe("a guard just in time", () => {
 		}
 	});
 
+	it("and it gives way to whoever goes in under it after that, who's drawn where they are", async () => {
+		// (Two of them fought on under a van that had been turned aside, and were pushed along by it as it came down: they
+		// were drawn as much as 2.9 m from where they were.)
+		for (const kind of HEAVY) {
+			for (const at of [KESTREL, VESPER]) {
+				const { lands } = await thrown(kind, 8, at);
+				let pair: DrawnPair | null = null;
+				let under = -1;
+				let most = 0;
+				await thrown(kind, 8, at, press(Button.Block, lands - 4, 8), (sim, arena) => {
+					const props = sim.props as Props;
+					const [other, me] = sim.fighters;
+					// (Just off whoever turned it aside, and still up in the air: they're both where it's about to come down.)
+					if (under < 0 && props.goingPast(0) && !props.waiting(0) && me.action.kind !== "guard") {
+						under = sim.tick;
+						const [car, going] = [props.position(0), props.velocity(0)];
+						for (const [k, f] of [other, me].entries()) {
+							f.pos.x = car.x + going.x * 0.25;
+							f.pos.z = car.z + going.z * 0.25 + (k - 0.5) * 1.2;
+						}
+					}
+					pair ??= new DrawnPair(sim, arena);
+					pair.pose();
+					if (under >= 0) most = Math.max(most, ...pair.shifts.map((s) => Math.hypot(s.x, s.y, s.z)));
+				});
+				expect(under, `${kind} goes over them`).toBeGreaterThan(0);
+				expect(most, `${kind} and ${at.name}: drawn off from where they are`).toBeLessThan(0.6);
+			}
+		}
+	});
+
 	it("held on since before, it's only a guard, and some gets through; pressed too late, it hits", async () => {
 		for (const kind of ["crate", "car"] as const) {
 			const { lands } = await thrown(kind);

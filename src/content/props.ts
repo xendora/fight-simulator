@@ -569,6 +569,12 @@ export const ON_FIGHTER = {
 	/** ...or bearing on the top of their head: this near the crown (a share of their radius, plus metres). */
 	crown: 0.3,
 	slack: 0.03,
+	/**
+	 * ...or coming down across them where they lie: this near the line they lie along, from head to foot (metres),
+	 * and falling faster than this (m/s). One that's standing beside them is left where it is.
+	 */
+	lying: 0.3,
+	falling: 1,
 	/** It leaves them fast enough to be clear of them in this long (seconds), along the ground, and at this upward (m/s). */
 	within: 0.4,
 	up: 1.5,

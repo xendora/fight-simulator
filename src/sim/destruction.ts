@@ -90,10 +90,11 @@ const STILL = 12;
 
 /**
  * Does this chunk leave a lump of rubble when it breaks loose, or only dust (see SMASH.rubble)? The same
- * every fight, and spread evenly: of any few chunks side by side, about `kept` of them leave one.
+ * every fight, and spread evenly: of any few chunks side by side, about `kept` of them leave one. (A sheet of glass
+ * never does: it's shards.)
  */
-function leavesLump(i: number): boolean {
-	return ((i + 1) * 0.6180339887498949) % 1 < SMASH.rubble.kept;
+function leavesLump(def: ChunkDef, i: number): boolean {
+	return !def.pane && ((i + 1) * 0.6180339887498949) % 1 < SMASH.rubble.kept;
 }
 
 /**
@@ -125,7 +126,8 @@ const ties = (flatKind: ChunkKind, uprightKind: ChunkKind) =>
  * corner. And a floor slab ties in the outside wall at its edge, so the wall
  * over a hole stands for as long as the floors behind it do: an outside wall
  * comes down once what is behind it has gone, or where there are no floors
- * (a hall held up by columns).
+ * (a hall held up by columns). A sheet of glass (`ChunkDef.pane`) is held by
+ * the posts it stands between, either of them, and holds nothing.
  */
 export function frameOf(structure: StructureDef): Frame {
 	const chunks = structure.chunks;
@@ -140,7 +142,7 @@ export function frameOf(structure: StructureDef): Frame {
 	const cells = new Map<number, number[]>();
 	const key = (x: number, z: number) => (Math.floor(x / cell) + 512) * 4096 + Math.floor(z / cell) + 512;
 	for (const [i, c] of chunks.entries()) {
-		if (c.center.y - c.half.y < 0.05) footing[i] = 1;
+		if (!c.pane && c.center.y - c.half.y < 0.05) footing[i] = 1;
 		for (
 			let x = Math.floor((c.center.x - c.half.x - gap) / cell);
 			x <= Math.floor((c.center.x + c.half.x + gap) / cell);
@@ -174,6 +176,11 @@ export function frameOf(structure: StructureDef): Frame {
 				const oy = a.half.y + b.half.y - Math.abs(a.center.y - b.center.y);
 				const oz = a.half.z + b.half.z - Math.abs(a.center.z - b.center.z);
 				if (ox < -gap || oy < -gap || oz < -gap) continue;
+				if (a.pane || b.pane) {
+					const [glass, post] = a.pane ? [i, j] : [j, i];
+					if ((chunks[post] as ChunkDef).kind === "column" && oy > lap) (over[post] as number[]).push(glass);
+					continue;
+				}
 				if (Math.abs(oy) <= gap && ox > lap && oz > lap) {
 					// One on top of the other: the lower holds the upper up. (Nothing rests on furniture. The window
 					// over a street door hangs from what's over it.)
@@ -218,7 +225,7 @@ export function frameOf(structure: StructureDef): Frame {
 	let ground = 0;
 	for (const [i, c] of chunks.entries()) {
 		at.set([c.center.x, c.center.z, c.half.x, c.half.z], i * 4);
-		if (c.kind === "fitting") continue;
+		if (c.kind === "fitting" || c.pane) continue;
 		weight[i] = 8 * c.half.x * c.half.y * c.half.z;
 		if (footing[i]) base[i] = 4 * c.half.x * c.half.z;
 		total += weight[i] as number;
@@ -246,7 +253,7 @@ export function frameOf(structure: StructureDef): Frame {
 	const size = STRUCTURE.section;
 	for (const [i, c] of chunks.entries()) {
 		let name: string;
-		if (c.kind === "fitting") name = `fitting ${i}`;
+		if (c.kind === "fitting" || c.pane) name = `${c.kind} ${i}`;
 		else if (c.kind === "column") name = `column ${Math.round(c.center.x * 10)} ${Math.round(c.center.z * 10)}`;
 		else if (flat(c.kind)) {
 			const u = Math.floor((c.center.x - structure.center.x + structure.size.x / 2) / size);
@@ -687,7 +694,12 @@ export class Destruction {
 
 	/** Loose, and still joined to the rest of the section it fell as. */
 	joined(i: number): boolean {
-		return (this.chunks[i] as Chunk).section >= 0;
+		return this.sectionOf(i) >= 0;
+	}
+
+	/** Which section it's falling as part of (an index into `sections`), or -1. */
+	sectionOf(i: number): number {
+		return (this.chunks[i] as Chunk).section;
 	}
 
 	/** How far a chunk is from support right now (see `strain`), as of the last time its building was looked at. */
@@ -1022,6 +1034,8 @@ export class Destruction {
 				const c = this.chunks[i] as Chunk;
 				if (c.state !== FITTED) continue;
 				const d = c.def;
+				// (A rug is walked over.)
+				if (2 * d.half.y < K.flat) continue;
 				if (feet.y + height < d.center.y - d.half.y || feet.y > d.center.y + d.half.y) continue;
 				const dx = Math.max(0, Math.abs(feet.x - d.center.x) - d.half.x);
 				const dz = Math.max(0, Math.abs(feet.z - d.center.z) - d.half.z);
@@ -1037,12 +1051,37 @@ export class Destruction {
 					vx = ux * K.least;
 					vz = uz * K.least;
 				}
+				// (Not into a wall it stands against, though: along it, further to the side of them that it's on already.)
+				if (this.backed(d, vx, 0)) [vx, vz] = [0, this.aside(d, vx, vz, d.center.z - feet.z, false)];
+				if (this.backed(d, 0, vz)) [vx, vz] = [this.aside(d, vz, vx, d.center.x - feet.x, true), 0];
 				this.loosen(i, { x: vx + rng.range(-0.6, 0.6), y: K.up + rng.range(0, 1), z: vz + rng.range(-0.6, 0.6) });
 				this.note(d, s);
 				sent++;
 			}
 		}
 		return sent;
+	}
+
+	/** Is a wall hard up against a piece of furniture, that way along x or z? */
+	private backed(d: ChunkDef, x: number, z: number): boolean {
+		if (Math.abs(x) + Math.abs(z) < 0.5) return false;
+		const past = STRUCTURE.knock.wall;
+		const at = {
+			x: d.center.x + Math.sign(x) * (d.half.x + past),
+			y: d.center.y,
+			z: d.center.z + Math.sign(z) * (d.half.z + past),
+		};
+		return this.touching(at, past);
+	}
+
+	/**
+	 * How fast it goes along x (or z) in place of `into` a wall: on the way it was `going`, or `off` to one side; or back
+	 * the other way, if there's a wall there too.
+	 */
+	private aside(d: ChunkDef, into: number, going: number, off: number, alongX: boolean): number {
+		const side = (Math.abs(going) > 0.5 ? going : off) < 0 ? -1 : 1;
+		const speed = side * Math.max(Math.abs(into), Math.abs(going));
+		return this.backed(d, alongX ? speed : 0, alongX ? 0 : speed) ? -speed : speed;
 	}
 
 	/**
@@ -1510,7 +1549,7 @@ export class Destruction {
 			const pz = (this.now[o + 2] as number) - t.z;
 			if (c.collider) this.byCollider.delete(c.collider.handle);
 			// Each a lump of rubble, or only dust, as a chunk broken loose on its own is (see `loosen`).
-			if (c.def.kind !== "fitting" && !leavesLump(i)) {
+			if (c.def.kind !== "fitting" && !leavesLump(c.def, i)) {
 				c.collider = null;
 				c.section = -1;
 				c.state = GONE;
@@ -1574,7 +1613,7 @@ export class Destruction {
 		this.masonry?.touch(i);
 		// Out of the building, and a body of its own from here on: a lump of what it was, or only dust.
 		this.unhook(c);
-		if (c.def.kind !== "fitting" && !leavesLump(i)) {
+		if (c.def.kind !== "fitting" && !leavesLump(c.def, i)) {
 			c.state = GONE;
 			this.version++;
 			return;

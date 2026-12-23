@@ -364,6 +364,61 @@ describe("the super hurl never draws anyone inside anything", () => {
 });
 
 /**
+ * A car a blast has thrown, coming down on someone flat on their back at the foot of a wall, scripted: there's the wall
+ * the one side of them and the car the other, and no room to draw them in (see `ON_FIGHTER.lying`). It lands on them as
+ * they lie, and as they start to get up.
+ */
+describe("a car that comes down on someone lying there is never drawn through them", () => {
+	it.each(heroes().map((h) => [h.name, h] as const))(
+		"%s",
+		async (_name, hero) => {
+			const arena: ArenaDef = cityArena();
+			arena.spawns = [
+				{ x: 0, y: 0, z: -12 },
+				{ x: 5.2, y: 0, z: 29.5 },
+			];
+			const problems: string[] = [];
+			const sim = await Sim.create({ arena, seed: 1, fighters: [heroes()[0], hero] });
+			const look = watch(sim, arena, problems);
+			const props = sim.props as NonNullable<typeof sim.props>;
+			const them = sim.fighters[1];
+			const car = props.colliderOf(0)?.parent();
+			expect(props.kind(0)).toBe("car");
+			let near = 0;
+			for (const yaw of [Math.PI / 2, 0]) {
+				for (const off of [-0.7, 0, 0.6]) {
+					for (const after of [6, 38]) {
+						Object.assign(them.pos, { x: 5.2, y: 0, z: 29.5 });
+						them.facing = Math.PI;
+						setAction(them, "knockdown", 40);
+						let closest = Infinity;
+						for (let t = 0; t < after + 45; t++) {
+							if (t <= after) {
+								const there = t === after;
+								car?.setTranslation({ x: 5.2 + off, y: there ? 1.7 : 6, z: there ? 26.9 : 0 }, true);
+								car?.setRotation({ x: 0.1, y: Math.sin(yaw / 2), z: 0.05, w: Math.cos(yaw / 2) }, true);
+								car?.setLinvel(there ? { x: -0.5, y: -1.5, z: 5 } : { x: 0, y: 0, z: 0 }, true);
+								car?.setAngvel({ x: -0.6, y: 0.4, z: 0.3 }, true);
+							}
+							sim.step([NEUTRAL, NEUTRAL]);
+							sim.drainEvents();
+							closest = Math.min(closest, props.distanceTo(0, { x: 5.2, y: 0.3, z: 28.6 }));
+							// (The first few frames are them being put there.)
+							if (t > 4) look(t);
+						}
+						if (closest < 0.8) near++;
+					}
+				}
+			}
+			sim.dispose();
+			expect(near).toBe(12);
+			expect(problems.slice(0, 10)).toEqual([]);
+		},
+		WHOLE_ROUNDS,
+	);
+});
+
+/**
  * Flung into a wall that holds, scripted: fights meet one now and then, mostly with their back to it. Every hero
  * meets each of these every way round, and from a knock to flat out, and is watched until they're up again.
  */
