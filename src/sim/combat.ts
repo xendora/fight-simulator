@@ -31,7 +31,7 @@ import {
 	type V3,
 } from "../content/moves";
 import { CHARGE, POUNCE, range, STOMP } from "../content/power";
-import { carrySpeed, liftFrames, PUNT, releaseFrame, THROW } from "../content/props";
+import { carrySpeed, LIFT, liftFrames, PUNT, releaseFrame, THROW } from "../content/props";
 import { swingOf } from "../content/swings";
 import { breakOutOfIt, burstMove } from "./burst";
 import { gathering, holdClap, startClap } from "./clap";
@@ -54,6 +54,7 @@ import {
 import type { Fires } from "./fires";
 import { guardGone, mendGuard, renewGuard, throughGuard, wearGuard } from "./guard";
 import { Button, type InputFrame, isHeld } from "./input";
+import { type Lifted, stepsTo } from "./lifting";
 import { startSwing, swingDone, swingMove } from "./swing";
 import { startTear, tearMove } from "./tear";
 import { DT } from "./time";
@@ -100,7 +101,7 @@ export interface WorldHooks {
 	/** A stomp's blast through the street props round it: power 0..1, radius in metres. */
 	blast(point: Vec3, radius: number, power: number, by: FighterState): void;
 	/** Pick up the nearest prop the fighter can lift, if any (and the opponent isn't close); true if they did. */
-	pickUp(f: FighterState, opp: FighterState): boolean;
+	pickUp(f: FighterState, opp: FighterState): Lifted | null;
 	/** Something by their feet to kick at the opponent, and how fast they step up to it (m/s: see PUNT); and kick it. */
 	puntable(f: FighterState, opp: FighterState): { prop: number; x: number; z: number; at: Vec3 } | null;
 	punt(f: FighterState, opp: FighterState, prop: number): void;
@@ -386,8 +387,11 @@ export function decide(f: FighterState, opp: FighterState, input: InputFrame, ct
 				if (f.airMoves < MAX_AIR_MOVES) startAirGrab(f, ctx);
 			} else if (f.grounded && b?.button === "Grab") {
 				if (wantsPounce(f, opp, b.moveX, b.moveZ)) startPounce(f, ctx);
-				else if (ctx.world?.pickUp(f, opp)) startLift(f);
-				else startGrab(f, ctx);
+				else {
+					const lifted = ctx.world?.pickUp(f, opp);
+					if (lifted) startLift(f, lifted);
+					else startGrab(f, ctx);
+				}
 			} else if (f.grounded && b?.button === "Dodge") {
 				startDodge(f, b.moveX, b.moveZ, ctx);
 			} else if (f.grounded && (b?.button === "Block" || blockHeld)) {
@@ -1006,8 +1010,9 @@ function leapAt(f: FighterState, opp: FighterState): void {
 	f.action.dirZ = dz;
 }
 
-function startLift(f: FighterState): void {
+function startLift(f: FighterState, lifted: Lifted): void {
 	setAction(f, "lift", f.holdingKind ? liftFrames(f.holdingKind) : THROW.lift[0]);
+	f.action.lifted = lifted;
 	f.buffer = null;
 	f.vel.x = 0;
 	f.vel.z = 0;
@@ -1325,8 +1330,17 @@ export function act(f: FighterState, input: InputFrame): Vec3 {
 				return { x: mx, y: drop.y, z: mz };
 			}
 			return coast(f, 60);
+		case "lift": {
+			// A step up to it as they bend for it, if they're a step off, or back from it for room to (see LIFT).
+			if (!a.lifted || f.holdingPerson || !f.grounded || a.frame / a.duration > LIFT.over) return coast(f, 60);
+			// (Half of what's left of it a tick at the most, so they come up to it easing off.)
+			const to = stepsTo(f, a.lifted);
+			const pace = Math.min(1 / DT / 2, LIFT.step / Math.max(1e-6, Math.hypot(to.x, to.z)));
+			f.vel.x = to.x * pace;
+			f.vel.z = to.z * pace;
+			return fall(f);
+		}
 		case "pounceMiss":
-		case "lift":
 			return coast(f, 60);
 		case "carry":
 			// Walking with it overhead: slower, and no jumping.

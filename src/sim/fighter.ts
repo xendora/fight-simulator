@@ -132,6 +132,8 @@ export interface ActionState {
 	release?: number;
 	/** Lifting something they caught out of the air (see CATCH): where the middle of it was as they did, and how it lay. */
 	caught?: Vec3 & { lay: Quat };
+	/** Lifting something off the ground: the same, and the way to it (see `Lifted` in lifting.ts). */
+	lifted?: Vec3 & { lay: Quat; way: number };
 	/** Throwing: the way to what they're being thrown at (radians), if there was anything (see THROW_ONTO); and it's a fire on the ground. */
 	onto?: number;
 	ontoFire?: boolean;
@@ -339,12 +341,19 @@ export interface FighterState {
 	wallTicks: number;
 	/** A strike cut short after hitting: it can't be started again before this tick (when it would have ended). */
 	noRepeat: { move: MoveId; until: number } | null;
-	/** The prop held overhead (-1: none), what it is, and its half-width (for where the hands go). */
+	/** The prop held overhead (-1: none), and what it is. */
 	holding: number;
 	holdingKind: PropKind | null;
-	holdingHalf: number;
+	/** How far round from the way they face it points, in their hands: a car held tail first, half a turn (radians). */
+	holdingTurn: number;
 	/** What's held is a bystander: by the neck, in one hand, out in front (not overhead in two). */
 	holdingPerson: boolean;
+	/**
+	 * Where it is this tick, and was the last (its middle, then how it lies): noted by the simulation as it's put there,
+	 * for their hands to be drawn on it.
+	 */
+	heldAt: Float64Array;
+	heldWas: Float64Array;
 	prevButtons: number;
 	/** How many jumps this fighter has started (handy for tests and debug readouts). */
 	jumps: number;
@@ -427,8 +436,10 @@ export function createFighter(index: 0 | 1, def: FighterDef, spawn: Vec3, facing
 		wallTicks: 0,
 		holding: -1,
 		holdingKind: null,
-		holdingHalf: 0,
+		holdingTurn: 0,
 		holdingPerson: false,
+		heldAt: new Float64Array(7),
+		heldWas: new Float64Array(7),
 		prevButtons: 0,
 		jumps: 0,
 		hp: def.maxHp,

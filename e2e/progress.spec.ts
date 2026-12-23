@@ -234,6 +234,8 @@ test("three goals of the player's own: read before a fight, done in it, paid for
 test("a named opponent, once beaten, is met again in three presses, where and in the light they've chosen", async ({
 	page,
 }) => {
+	// (Four fights begun, one of them won, and the game loaded twice.)
+	test.setTimeout(240_000);
 	const press = (name: string) => page.getByRole("button", { name, exact: true }).click();
 	// (Every light the city is put in, as it's put in it.)
 	await page.evaluate(() => {

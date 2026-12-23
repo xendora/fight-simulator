@@ -52,6 +52,15 @@ export interface PropSpec {
 	 * it's only ever thrown (a drum of fuel, a bystander).
 	 */
 	swing?: { how: SwingId; damage: number };
+	/**
+	 * Where the palms go under it, held up over somebody's head (metres; see `HOLD`): how far below its middle its
+	 * underside is there (a car's floor is well over the bottom of its wheels, and a bench is held by its seat), and how
+	 * far out to each side of its middle they are (along a post, which lies level: one hand ahead of the other). Left
+	 * out: nobody holds it like that (a bystander is held by the neck).
+	 */
+	palms?: { under: number; apart: number };
+	/** The same whichever way round it's turned. */
+	round?: boolean;
 	/** How well it grips the road (tyres and smooth undersides slide). */
 	friction: number;
 	/** Thrown at a fighter it leaves them dazed for this many ticks (and on their feet), not knocked back. */
@@ -78,6 +87,8 @@ export const PROP_SPECS: Readonly<Record<PropKind, PropSpec>> = {
 		material: "metal",
 		breaks: "wreck",
 		lift: "anyone",
+		// (Its floor's two rails, between the wheels.)
+		palms: { under: 0.54, apart: 0.42 },
 		swing: { how: "down", damage: 3.5 },
 		throwSpeed: 11,
 		friction: 0.45,
@@ -93,6 +104,7 @@ export const PROP_SPECS: Readonly<Record<PropKind, PropSpec>> = {
 		material: "metal",
 		breaks: "wreck",
 		lift: "strong",
+		palms: { under: 0.75, apart: 0.4 },
 		swing: { how: "down", damage: 4 },
 		throwSpeed: 9,
 		friction: 0.45,
@@ -110,6 +122,7 @@ export const PROP_SPECS: Readonly<Record<PropKind, PropSpec>> = {
 		material: "metal",
 		breaks: "snap",
 		lift: "anyone",
+		palms: { under: 0.075, apart: 0.22 },
 		swing: { how: "round", damage: 2 },
 		throwSpeed: 13,
 		friction: 0.7,
@@ -125,6 +138,7 @@ export const PROP_SPECS: Readonly<Record<PropKind, PropSpec>> = {
 		material: "metal",
 		breaks: "snap",
 		lift: "anyone",
+		palms: { under: 0.075, apart: 0.22 },
 		swing: { how: "round", damage: 2 },
 		throwSpeed: 13,
 		friction: 0.7,
@@ -139,6 +153,7 @@ export const PROP_SPECS: Readonly<Record<PropKind, PropSpec>> = {
 		material: "concrete",
 		breaks: "smash",
 		lift: "anyone",
+		palms: { under: 0.42, apart: 0.34 },
 		swing: { how: "down", damage: 2.25 },
 		throwSpeed: 14,
 		friction: 0.7,
@@ -153,6 +168,8 @@ export const PROP_SPECS: Readonly<Record<PropKind, PropSpec>> = {
 		material: "wood",
 		breaks: "smash",
 		lift: "anyone",
+		// (On its boards, which are set in between the battens.)
+		palms: { under: 0.365, apart: 0.24 },
 		swing: { how: "over", damage: 1.5 },
 		throwSpeed: 17,
 		friction: 0.7,
@@ -168,6 +185,8 @@ export const PROP_SPECS: Readonly<Record<PropKind, PropSpec>> = {
 		material: "metal",
 		breaks: "smash",
 		lift: "anyone",
+		palms: { under: 0.48, apart: 0.16 },
+		round: true,
 		swing: { how: "over", damage: 1.3 },
 		throwSpeed: 18,
 		friction: 0.6,
@@ -183,6 +202,8 @@ export const PROP_SPECS: Readonly<Record<PropKind, PropSpec>> = {
 		material: "metal",
 		breaks: "smash",
 		lift: "anyone",
+		palms: { under: 0.46, apart: 0.18 },
+		round: true,
 		throwSpeed: 16,
 		friction: 0.6,
 		explodes: { fuse: 5, radius: 4.2, damage: 2 },
@@ -245,6 +266,8 @@ export const PROP_SPECS: Readonly<Record<PropKind, PropSpec>> = {
 		material: "wood",
 		breaks: "smash",
 		lift: "anyone",
+		// (By its seat, between the ends: the legs hang down past them.)
+		palms: { under: -0.03, apart: 0.34 },
 		swing: { how: "round", damage: 1.75 },
 		throwSpeed: 14,
 		friction: 0.7,
@@ -381,7 +404,7 @@ export const THROW = {
 	 * `handled`). Frames bending down to lift it overhead, how fast they walk with it (a share of running), and the
 	 * frame of the throw it leaves their hands on. The throw is over `after` frames later.
 	 */
-	lift: [8, 16] as const,
+	lift: [10, 20] as const,
 	carrySpeed: [0.85, 0.65] as const,
 	release: [6, 10] as const,
 	after: 12,
@@ -403,14 +426,16 @@ export const THROW = {
 	/**
 	 * What it does after, by its weight against theirs: someone standing up to one counts as `stand` kg
 	 * (`braced` times that behind a guard). Something weightless would spring back off them with `bounce` of its
-	 * speed and a `hop` (m/s); something endlessly heavy would go on with `roll` of it. So a crate comes back, a
-	 * barrier stops dead, and a car rolls on after them, turning over at `spin` of what it was. They're sent off
+	 * speed and a `hop` (m/s); something endlessly heavy would go on with `roll` of it. So a crate comes back (`aside`
+	 * radians off the way it came, clear of whoever threw it coming in after it), a barrier stops dead, and a car
+	 * rolls on after them, turning over at `spin` of what it was. They're sent off
 	 * ahead of it: at `off` times its speed, and `up` (m/s), by the same weight, and never more slowly than `least`.
 	 * (Up more than off: a car leaves them in the air long enough to be met on the way down.)
 	 */
 	stand: 800,
 	braced: 4,
 	bounce: 0.25,
+	aside: 0.9,
 	roll: 0.7,
 	hop: 2.5,
 	spin: 0.4,
@@ -422,6 +447,47 @@ export const THROW = {
 	 * high (metres, for a fighter of standard size), and `at` is how far up a bystander their neck is.
 	 */
 	neck: { reach: 0.52, height: 1.7, at: 1.42 },
+} as const;
+
+/**
+ * What's in their hands is on their hands: held up over their head, its underside (`PropSpec.palms`) rests on their
+ * fists, `high` up from their feet with the arms all but straight (standard body, metres), a little `ahead` of them.
+ * (Everything was once held by the bottom of its box, 5 cm over the head: a car's floor is 18 cm over that, and the
+ * arms are shorter, so it hung in the air a foot above the fists.)
+ */
+export const HOLD = {
+	high: 1.82,
+	ahead: 0.04,
+	/** A hand is a fist, its middle this far from what it's on. */
+	fist: 0.05,
+	/**
+	 * Thrown, it's drawn `back` over their head and then heaved, over the last `heave` of the time it's in their hands,
+	 * this far `forward` of it and up, to go clear of the top of their head by `clear` (metres).
+	 */
+	throw: { back: 0.18, heave: 0.42, forward: 0.22, clear: 0.05 },
+} as const;
+
+/**
+ * Picking something up (see `liftedAt`), by how far through the lift they are (0 to 1) once they've bent down for it
+ * (`bend`, a share of the whole; the rest are shares of what's left). They get under the side of it that's nearer: that
+ * goes up over `near`, no further in front of them than `close` (standard body, metres), with the far side following
+ * over `far`, so that it's tipped away from them (by no more than `tip`, radians, for something light and something
+ * heavy). Only once the near side is as high as their head does it come over it (from `over` on), turning to the way
+ * it's held (`round`) and coming level. A step off it to begin with (or right up against it, with no room to bend, or
+ * past the `end` of the side they're at by less than this), they step up to it (or back, or along), at `step` m/s.
+ * Something small (less `broad` than that any way, half of it, in metres) they go straight at, however it's turned.
+ */
+export const LIFT = {
+	bend: 0.27,
+	near: [0, 0.72] as const,
+	far: [0.22, 0.94] as const,
+	over: 0.44,
+	round: [0.42, 1] as const,
+	close: 0.46,
+	tip: [0.35, 0.7] as const,
+	step: 7,
+	end: 0.25,
+	broad: 0.5,
 } as const;
 
 /**
@@ -441,11 +507,11 @@ export const CATCH = {
 	freeze: 5,
 	/**
 	 * On its way over their head it's first brought into their hands, in this many ticks (see `caughtAt`): this share of
-	 * their own radius off the middle of them, and its lower half this high up (standard body, m).
+	 * their own radius off the middle of them, and its underside no higher than this (standard body, m).
 	 */
 	into: 4,
 	hug: 0.65,
-	high: 1.42,
+	high: 1.7,
 	across: 0.75,
 	least: 7.5,
 	on: 0.22,
@@ -462,6 +528,9 @@ function handled(kind: PropKind, [light, heavy]: readonly [number, number]): num
 	const k = Math.log(PROP_SPECS[kind].mass / bin.mass) / Math.log(car.mass / bin.mass);
 	return light + (heavy - light) * Math.min(1, Math.max(0, k));
 }
+
+/** How far it's tipped back as it's lifted (radians). */
+export const liftTip = (kind: PropKind): number => handled(kind, LIFT.tip);
 
 /** How long something takes to lift (frames): a crate goes up in half the time a car does. */
 export const liftFrames = (kind: PropKind): number => Math.round(handled(kind, THROW.lift));

@@ -1,5 +1,5 @@
 import { CUT } from "../content/power";
-import { PROP_SPECS, type PropDef, type PropSpec, PUNT, THROW } from "../content/props";
+import { CATCH, PROP_SPECS, type PropDef, type PropSpec, PUNT, THROW } from "../content/props";
 import { carriedAs, isPost, type Quat, SWUNG } from "../content/swings";
 import type { Crowd } from "./crowd";
 import { DRAG, RAPIER, WORLD_GRAVITY } from "./physics";
@@ -46,8 +46,6 @@ interface Prop {
 	/** A half: the prop it was cut from (-1: it's nobody's half). */
 	cutFrom: number;
 	thrownAt: number;
-	/** Where it was picked up from, for the lift. */
-	liftFrom: Vec3;
 	/** Someone or something hit with it in their hands, so many times: past what it can take, it's no more use (see `wear`). */
 	worn: number;
 	/** It has just hit someone, and is held on the contact as they are: how it goes on, from this tick (null: it isn't). */
@@ -164,7 +162,6 @@ export class Props {
 				spare: -1,
 				cutFrom: -1,
 				thrownAt: 0,
-				liftFrom: { x: 0, y: 0, z: 0 },
 				worn: 0,
 				stopped: null,
 				fuse: -1,
@@ -194,7 +191,6 @@ export class Props {
 				spare: -1,
 				cutFrom: -1,
 				thrownAt: 0,
-				liftFrom: { x: 0, y: 0, z: 0 },
 				worn: 0,
 				stopped: null,
 				fuse: -1,
@@ -228,7 +224,6 @@ export class Props {
 				spare: -1,
 				cutFrom: i,
 				thrownAt: 0,
-				liftFrom: { x: 0, y: 0, z: 0 },
 				worn: 0,
 				stopped: null,
 				fuse: -1,
@@ -675,7 +670,6 @@ export class Props {
 		p.heldBy = by;
 		p.thrownBy = -1;
 		p.past = false;
-		p.liftFrom = this.position(i);
 		p.body.setBodyType(RAPIER.RigidBodyType.KinematicPositionBased, true);
 	}
 
@@ -694,8 +688,13 @@ export class Props {
 		return { x, y, z, w };
 	}
 
-	liftFrom(i: number): Vec3 {
-		return (this.list[i] as Prop).liftFrom;
+	/** Where it has been put this tick (its middle, then how it lies), in `out`. */
+	placed(i: number, out: Float64Array): void {
+		const b = (this.list[i] as Prop).body;
+		if (!b) return;
+		const { x, y, z } = b.nextTranslation();
+		const q = b.nextRotation();
+		out.set([x, y, z, q.x, q.y, q.z, q.w]);
 	}
 
 	/** Where the hands have it this tick, pointing along `yaw`. */
@@ -814,9 +813,20 @@ export class Props {
 		p.body.setLinvel(vel, true);
 		// (Something long turns end over end more slowly: a car that spun like a crate put its nose in the road on the
 		// way, and bounced over whoever it was thrown at.)
-		const { half } = p.spec;
+		const { half, mass } = p.spec;
 		const over = thrown ? Math.min(0.3, 0.2 / Math.hypot(half.x, half.y, half.z)) : 0;
-		p.body.setAngvel({ x: vel.z * over, y: thrown ? 2 : 0, z: -vel.x * over }, true);
+		const spin = { x: vel.z * over, y: thrown ? 2 : 0, z: -vel.x * over };
+		if (thrown && mass <= CATCH.mass && half.x > Math.hypot(half.y, half.z)) {
+			// (A bench goes over and over about its own length, whichever way that points, and stays level: end over end, an
+			// end of it came down on whoever had ducked for it to go over them.)
+			const { x, y, z, w } = p.body.rotation();
+			const long = unrotate({ x: -x, y: -y, z: -z, w }, { x: 1, y: 0, z: 0 });
+			const turns = Math.hypot(spin.x, spin.z) * (spin.x * long.x + spin.z * long.z < 0 ? -1 : 1);
+			spin.x = long.x * turns;
+			spin.y = long.y * turns;
+			spin.z = long.z * turns;
+		}
+		p.body.setAngvel(spin, true);
 		p.thrownBy = thrown ? by : -1;
 		p.threw = thrown ? by : -1;
 		p.thrownAt = tick;

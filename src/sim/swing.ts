@@ -1,5 +1,5 @@
 import { DAMAGE, strengthOf, units } from "../content/damage";
-import { bodyScale, fighterHeight } from "../content/fighters";
+import { bodyScale } from "../content/fighters";
 import { DUCK, FLOW } from "../content/flow";
 import type { PropKind } from "../content/props";
 import { type Quat, SWUNG, type SwingPlace, swingOf, swingPlace, swingReach, swungAs } from "../content/swings";
@@ -97,7 +97,7 @@ export interface Swung {
 /** Where a fighter's swing has it, so many frames in (whole or part). */
 export function swungAt(f: Readonly<FighterState>, kind: PropKind, frame: number): Swung {
 	const place = { x: 0, y: 0, z: 0, turn: 0, tip: 0, into: 0 };
-	swingPlace(kind, frame, bodyScale(f.def), fighterHeight(f.def), place, f.action.checked);
+	swingPlace(kind, frame, bodyScale(f.def), place, f.action.checked);
 	const facing = f.facing + place.turn;
 	const x = Math.sin(facing);
 	const z = Math.cos(facing);
@@ -108,7 +108,7 @@ export function swungAt(f: Readonly<FighterState>, kind: PropKind, frame: number
 	};
 	// (Round to their left; or over and down in front of them.)
 	const way = swingOf(kind)?.how === "round" ? { x: z, y: 0, z: -x } : { x: x * 0.6, y: -0.8, z: z * 0.6 };
-	return { at, q: swungAs(kind, place, f.facing), way, out: { x, z }, place };
+	return { at, q: swungAs(kind, place, f.facing, f.holdingTurn), way, out: { x, z }, place };
 }
 
 /** What came of a swing that reached them: null, if it went over them or they weren't there to be hit. */

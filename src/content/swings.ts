@@ -1,4 +1,4 @@
-import { PROP_SPECS, type PropKind } from "./props";
+import { HOLD, PROP_SPECS, type PropKind } from "./props";
 
 /**
  * Swinging what's been picked up: Punch, with something overhead (Kick throws it). A crate is broken over them, a
@@ -114,17 +114,14 @@ export function swingOf(kind: PropKind): (SwingDef & { how: SwingId; damage: num
 
 /** A post is held under one arm, this far out to that side, this high (standard body), and by this far from its middle. */
 const POST = { side: -0.32, high: 1.12, along: 1.35 } as const;
-/** A bench is held by its end: this far in front of them, this high. */
-const BY_THE_END = { front: 0.34, high: 1.1 } as const;
+/** A bench is held by its end: this far in front of them, this high. (And how late in its wind-up it comes down, once it's out there: shares of it.) */
+const BY_THE_END = { front: 0.34, high: 1.1, late: 0.3, soon: 0.6 } as const;
 /** How far round a sweep goes: wound back to their right, and through to their left. */
 const SWEEP = { back: -2, through: 1.25 } as const;
 /** Down from overhead: wound back this far behind the head and tipped so, and down on the ground this far ahead of them (past its own size). */
 const OVERHEAD = { back: 0.34, tip: -0.42, ahead: 0.62 } as const;
 /** A heavy one is tipped back less, and comes down nose first, to land flat. */
 const HEAVY = { tip: -0.12, nose: 0.44, ahead: 0.5 } as const;
-/** It clears the top of their head by this much, carried. */
-export const HELD_OVER = 0.05;
-
 /** Where something swung is, against whoever has it: to their left, up from their feet, ahead of them; how far round from the way they face it (and they) are turned, and how far tipped forward. */
 export interface SwingPlace {
 	x: number;
@@ -143,8 +140,9 @@ const mix = (a: number, b: number, t: number) => a + (b - a) * t;
 /** A post, snapped off: carried and swung lying level, not standing up. */
 export const isPost = (kind: PropKind): boolean => PROP_SPECS[kind].breaks === "snap";
 
-/** Half of how high something is as it's carried (a post lies level). */
-export const heldHalf = (kind: PropKind): number => (isPost(kind) ? PROP_SPECS[kind].half.x : PROP_SPECS[kind].half.y);
+/** How high the middle of something is over the feet of whoever has it up over their head (`size`: their body's scale). */
+export const heldHigh = (kind: PropKind, size: number): number =>
+	HOLD.high * size + (PROP_SPECS[kind].palms?.under ?? PROP_SPECS[kind].half.y);
 
 /**
  * Something got in its way: how far back it could be wound, and how far through it got (0 to 1; left out, all the way);
@@ -184,20 +182,19 @@ const gone: SwingGone = { wind: 0, strike: 0, over: 0 };
 
 /**
  * Where a swing has it on a frame (whole or part): what the simulation moves it by, and what the pose follows. `size` is
- * the body's scale and `tall` its height. On frame 0 it's where it was carried, on `startup` wound right back, `active`
- * later all the way through.
+ * the body's scale. On frame 0 it's where it was carried, on `startup` wound right back, `active` later all the way
+ * through.
  */
 export function swingPlace(
 	kind: PropKind,
 	frame: number,
 	size: number,
-	tall: number,
 	out: SwingPlace,
 	checked?: Readonly<Checked>,
 ): SwingPlace {
 	const s = swingOf(kind);
 	const { half } = PROP_SPECS[kind];
-	const carried = tall + heldHalf(kind) + HELD_OVER;
+	const carried = heldHigh(kind, size);
 	out.x = 0;
 	out.y = carried;
 	out.z = 0;
@@ -215,13 +212,18 @@ export function swingPlace(
 		const back = smooth(over);
 		const post = isPost(kind);
 		const high = (post ? POST.high : BY_THE_END.high) * size;
-		const low = smooth(down) * (1 - back);
+		// (By its end, it's out in front of them before it comes down, and up again before it comes back over their head.)
+		const { late, soon } = BY_THE_END;
+		const low = post
+			? smooth(down) * (1 - back)
+			: smooth(clamp((down - late) / (1 - late))) * (1 - smooth(clamp(over / soon)));
+		const far = post ? low : smooth(clamp(down / soon)) * (1 - smooth(clamp((over - late) / (1 - late))));
 		out.x = post ? POST.side * size * side * (1 - smooth(clamp(over * 1.6 - 0.6))) : 0;
 		out.y = mix(carried, high, low);
-		out.z = (post ? POST.along : BY_THE_END.front * size + half.x) * low;
+		out.z = mix(HOLD.ahead * size, post ? POST.along : BY_THE_END.front * size + half.x, far);
 		// (Slow off the mark, fastest as it goes across the front of them, and running on.)
 		out.turn = mix(SWEEP.back * w, SWEEP.through, smooth(strike)) * (1 - back);
-		out.into = low;
+		out.into = far;
 		return out;
 	}
 	const heavy = s.how === "down";
@@ -233,7 +235,7 @@ export function swingPlace(
 	const ahead = c.ahead * size + (heavy ? half.z : half.y);
 	const arc = strike * (Math.PI / 2);
 	out.into = w;
-	out.z = mix(backTo * w, ahead, Math.sin(arc));
+	out.z = mix(mix(HOLD.ahead * size, backTo, w), ahead, Math.sin(arc));
 	out.y = mix(carried, lies, 1 - Math.cos(arc));
 	out.tip = heavy
 		? HEAVY.tip * w * (1 - strike) + HEAVY.nose * Math.sin(Math.PI * strike)
@@ -273,31 +275,37 @@ export interface Quat {
 	w: number;
 }
 
+/** Turned so far round, standing up. */
+const about = (yaw: number): Quat => ({ x: 0, y: Math.sin(yaw / 2), z: 0, w: Math.cos(yaw / 2) });
+
 const HALF = Math.SQRT1_2;
 /** A post laid level, its top end forward. */
 const LAID: Quat = { x: HALF, y: 0, z: 0, w: HALF };
-const UPRIGHT: Quat = { x: 0, y: 0, z: 0, w: 1 };
 /** A bench held by its end like a bat: its length forward, the seat's flat side leading. */
 const BAT: Quat = turned({ x: 0, y: 0, z: -HALF, w: HALF }, { x: 0, y: -HALF, z: 0, w: HALF });
 
 /** How a carried thing lies, pointing along `yaw` (a post level; anything else the right way up). */
 export function carriedAs(kind: PropKind, yaw: number): Quat {
-	const about = { x: 0, y: Math.sin(yaw / 2), z: 0, w: Math.cos(yaw / 2) };
-	return isPost(kind) ? turned(about, LAID) : about;
+	return isPost(kind) ? turned(about(yaw), LAID) : about(yaw);
 }
 
-/** How something swung lies, for whoever faces along `facing`. */
-export function swungAs(kind: PropKind, at: Readonly<SwingPlace>, facing: number): Quat {
-	const yaw = facing + at.turn;
-	const about = { x: 0, y: Math.sin(yaw / 2), z: 0, w: Math.cos(yaw / 2) };
-	const tipped = turned(about, { x: Math.sin(at.tip / 2), y: 0, z: 0, w: Math.cos(at.tip / 2) });
-	if (isPost(kind)) return turned(tipped, LAID);
-	if (PROP_SPECS[kind].swing?.how !== "round") return tipped;
-	return turned(tipped, between(UPRIGHT, BAT, at.into));
+/**
+ * How something swung lies, for whoever faces along `facing` (and `held`: how far round from that it pointed in their
+ * hands: `FighterState.holdingTurn`).
+ */
+export function swungAs(kind: PropKind, at: Readonly<SwingPlace>, facing: number, held = 0): Quat {
+	const tipped = turned(about(facing + at.turn), { x: Math.sin(at.tip / 2), y: 0, z: 0, w: Math.cos(at.tip / 2) });
+	if (isPost(kind)) return turned(turned(tipped, about(held)), LAID);
+	if (PROP_SPECS[kind].swing?.how !== "round") return turned(tipped, about(held));
+	return turned(tipped, between(about(held), BAT, at.into));
 }
+
+/** How far it is from one way of lying to another, the short way round (radians). */
+export const turnBetween = (a: Readonly<Quat>, b: Readonly<Quat>): number =>
+	2 * Math.acos(Math.min(1, Math.abs(a.x * b.x + a.y * b.y + a.z * b.z + a.w * b.w)));
 
 /** Part of the way from one way of lying to another, the short way round. */
-function between(a: Readonly<Quat>, b: Readonly<Quat>, t: number): Quat {
+export function between(a: Readonly<Quat>, b: Readonly<Quat>, t: number): Quat {
 	const dot = a.x * b.x + a.y * b.y + a.z * b.z + a.w * b.w;
 	const way = dot < 0 ? -1 : 1;
 	const q = {

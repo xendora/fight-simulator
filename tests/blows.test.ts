@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { airBetween } from "../spar/touch";
+import { airBetween, insideEachOther } from "../spar/touch";
 import { blowWay, type Zone, zoneOf } from "../src/anim/reactions";
 import { testArena } from "../src/content/arena";
 import { bodyScale, heroes } from "../src/content/fighters";
@@ -39,7 +39,14 @@ interface Blow {
 	thrown: number;
 }
 
-async function blowsOf(path: ComboPath, attacker: Attacker, gap: number): Promise<Blow[]> {
+/** A string as it was drawn: its blows, and the furthest one of them was ever inside the other while it was thrown (m), and in which strike. */
+interface Thrown {
+	blows: Blow[];
+	inside: number;
+	during: MoveId | null;
+}
+
+async function blowsOf(path: ComboPath, attacker: Attacker, gap: number): Promise<Thrown> {
 	const sim = await duel(gap, attacker);
 	const drawn = new DrawnPair(sim, testArena());
 	for (let i = 0; i < 20; i++) drawn.pose();
@@ -57,6 +64,8 @@ async function blowsOf(path: ComboPath, attacker: Attacker, gap: number): Promis
 	let from = before;
 	let held = 0;
 	const blows: Blow[] = [];
+	let inside = Number.NEGATIVE_INFINITY;
+	let during: MoveId | null = null;
 	play(sim, path, 0, 0, (events) => {
 		for (const e of events) {
 			if (e.type !== "hit" || e.attacker !== 0 || !(e.move in MOVES) || !them.lastHit) continue;
@@ -80,6 +89,13 @@ async function blowsOf(path: ComboPath, attacker: Attacker, gap: number): Promis
 			});
 		}
 		drawn.pose();
+		if (me.action.kind === "attack") {
+			const deep = insideEachOther(drawn.bodies[0], me, drawn.bodies[1], them);
+			if (deep > inside) {
+				inside = deep;
+				during = me.action.move as MoveId;
+			}
+		}
 		const now = at();
 		const b = blows.at(-1);
 		if (b) {
@@ -98,7 +114,7 @@ async function blowsOf(path: ComboPath, attacker: Attacker, gap: number): Promis
 		}
 		before = now;
 	});
-	return blows;
+	return { blows, inside, during };
 }
 
 const GAPS = [1.0, 1.3, 1.6] as const;
@@ -111,7 +127,10 @@ describe.each<Attacker>(["Kestrel", "Basalt", "Vesper"])("%s's blows, as they're
 		let seen = 0;
 		for (const path of paths) {
 			for (const gap of GAPS) {
-				const blows = await blowsOf(path, attacker, gap);
+				const { blows, inside, during } = await blowsOf(path, attacker, gap);
+				if (inside > 0.035) {
+					wrong.push(`${path.inputs} from ${gap} m: ${(inside * 100).toFixed(1)} cm inside them in its ${during}`);
+				}
 				for (const [i, b] of blows.entries()) {
 					seen++;
 					const say = (what: string) => wrong.push(`${path.inputs} from ${gap} m, blow ${i + 1} (${b.move}): ${what}`);

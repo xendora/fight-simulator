@@ -33,10 +33,13 @@ async function thrown(
 	them: (t: number, sim: Sim) => InputFrame = () => NEUTRAL,
 	/** Called after every tick once it has left their hands. */
 	then: (sim: Sim, arena: ArenaDef) => void = () => {},
+	/** Which side of whoever throws it it's picked up from (radians round from in front of them): behind them, unless said. */
+	side = Math.PI,
 ) {
 	const arena = plainArena();
 	const { half } = PROP_SPECS[kind];
-	arena.props = [{ kind, at: { x: 0, z: -(0.8 + half.z) }, yaw: 0 }];
+	const off = 0.8 + half.z + Math.abs(Math.sin(side)) * (half.x - half.z);
+	arena.props = [{ kind, at: { x: Math.sin(side) * off, z: Math.cos(side) * off }, yaw: 0 }];
 	arena.spawns = [
 		{ x: 0, y: 0, z: 0 },
 		{ x: 0, y: 0, z: far },
@@ -156,8 +159,9 @@ describe("a guard just in time", () => {
 				await thrown(kind, 8, at, press(Button.Block, lands - 4, 8), (sim, arena) => {
 					const props = sim.props as Props;
 					const [other, me] = sim.fighters;
-					// (Just off whoever turned it aside, and still up in the air: they're both where it's about to come down.)
-					if (under < 0 && props.goingPast(0) && !props.waiting(0) && me.action.kind !== "guard") {
+					// (It has left whoever turned it aside behind, and is still up in the air: they're both where it's about to
+					// come down.)
+					if (under < 0 && props.goingPast(0) && props.passing(0) < 0) {
 						under = sim.tick;
 						const [car, going] = [props.position(0), props.velocity(0)];
 						for (const [k, f] of [other, me].entries()) {
@@ -245,6 +249,21 @@ describe("and the other answers", () => {
 		const { sim } = await thrown("car", 8, KESTREL, press(Button.Dodge, lands - 4, 2));
 		expect(sim.fighters[1].hp).toBeLessThan(KESTREL.maxHp);
 		expect(CATCH.mass).toBeLessThan(PROP_SPECS.barrier.mass);
+	});
+
+	it("and under a bench, whichever side of them it was picked up from", async () => {
+		// (It's long: turned end over end on its way, an end of it came down on whoever had ducked.)
+		for (const side of [0.6, 1.2, Math.PI / 2, 2.2, 2.7]) {
+			for (const far of [6, 9]) {
+				const said = `picked up ${side.toFixed(1)} round from them, thrown ${far} m`;
+				const { lands } = await thrown("bench", far, KESTREL, undefined, undefined, side);
+				expect(lands, said).toBeGreaterThan(0);
+				const duck = press(Button.Dodge, lands - DUCK.low[0] - 3, 2);
+				const { events } = await thrown("bench", far, KESTREL, duck, undefined, side);
+				expect(of(events, "slip"), said).toHaveLength(1);
+				expect(of(events, "hit"), said).toHaveLength(0);
+			}
+		}
 	});
 
 	it("replays", async () => {

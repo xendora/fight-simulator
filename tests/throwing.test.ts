@@ -323,8 +323,12 @@ describe("picking up and throwing", () => {
 		const air = () => {
 			const r = them.def.radius;
 			let least = Number.POSITIVE_INFINITY;
-			for (let y = r; y <= 2 * centreOffset(them.def) - r; y += 0.05)
-				least = Math.min(least, props.distanceTo(0, { x: them.pos.x, y: them.pos.y + y, z: them.pos.z }) - r);
+			// (All the way up the line up the middle of them, to the top of it: it's often the head that's hit.)
+			const top = 2 * centreOffset(them.def) - 2 * r;
+			for (let k = 0; k <= 60; k++) {
+				const y = them.pos.y + r + (top * k) / 60;
+				least = Math.min(least, props.distanceTo(0, { x: them.pos.x, y, z: them.pos.z }) - r);
+			}
 			return least;
 		};
 		const script: Script = (t) =>
@@ -352,17 +356,17 @@ describe("picking up and throwing", () => {
 		}
 	});
 
-	it("a crate springs back off them; a car goes on, sends them ahead of it, and doesn't end up on top of them", async () => {
+	it("a crate springs back off them, to one side; a car goes on, sends them ahead of it, and doesn't end up on top of them", async () => {
 		const goesOn = async (kind: PropKind, far: number) => {
 			const { sim, props, them, air, script } = await thrown(kind, far);
-			let from: { x: number; them: number; tick: number } | null = null;
+			let from: { x: number; z: number; them: number; tick: number } | null = null;
 			let least = Number.POSITIVE_INFINITY;
 			for (let t = 0; t < 330; t++) {
 				const hit = of(
 					run(sim, 1, () => script(t)),
 					"hit",
 				)[0];
-				if (hit && !from) from = { x: props.position(0).x, them: them.pos.x, tick: t };
+				if (hit && !from) from = { x: props.position(0).x, z: props.position(0).z, them: them.pos.x, tick: t };
 				if (!from) continue;
 				// (Held on the contact while they are.)
 				if (t < from.tick + 6) expect(props.position(0).x).toBeCloseTo(from.x, 5);
@@ -370,10 +374,15 @@ describe("picking up and throwing", () => {
 			}
 			if (!from) throw new Error("missed");
 			// (It's thrown along -x.)
-			return { on: from.x - props.position(0).x, theirs: from.them - them.pos.x, least };
+			const off = Math.abs(props.position(0).z - from.z);
+			return { on: from.x - props.position(0).x, off, theirs: from.them - them.pos.x, least };
 		};
 		for (const far of [4, 7, 11]) {
-			expect((await goesOn("crate", far)).on).toBeLessThan(-1);
+			// (Back toward whoever threw it, but out of their way as they come in after it.)
+			const crate = await goesOn("crate", far);
+			expect(crate.on).toBeLessThan(-0.6);
+			expect(crate.off).toBeGreaterThan(0.8);
+			expect(Math.hypot(crate.on, crate.off)).toBeGreaterThan(1.2);
 			const car = await goesOn("car", far);
 			expect(car.on).toBeGreaterThan(1);
 			expect(car.theirs).toBeGreaterThan(car.on);

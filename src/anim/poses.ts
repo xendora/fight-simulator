@@ -3042,6 +3042,24 @@ export const POSES = {
 		},
 		guard,
 	),
+	// Something heavy: right down under the side of it, back straight and feet apart, for the legs to lift it.
+	liftHeavy: pose(
+		{
+			hip: [0, 0.46, -0.14],
+			lean: 30,
+			twist: 0,
+			headPitch: -12,
+			handL: [0.36, 0.36, 0.4],
+			handR: [-0.36, 0.36, 0.4],
+			elbowL: [0.7, -0.3, -0.3],
+			elbowR: [-0.7, -0.3, -0.3],
+			footL: [0.26, 0.08, 0.1],
+			footR: [-0.26, 0.08, -0.1],
+			kneeL: [0.6, 0, 1],
+			kneeR: [-0.6, 0, 1],
+		},
+		guard,
+	),
 	// Something thrown at them, caught: taken in two hands out in front, the knees giving with it and the weight going back.
 	catchIt: pose(
 		{
@@ -3087,6 +3105,22 @@ export const POSES = {
 			elbowR: [-0.8, 0.2, -0.3],
 			footL: [0.2, 0.08, 0.3],
 			footR: [-0.2, 0.08, -0.3],
+		},
+		guard,
+	),
+	// Up on their toes behind it as it leaves their hands; and down after it.
+	throwPush: pose(
+		{
+			hip: [0, 0.97, 0.05],
+			lean: 6,
+			twist: 0,
+			headPitch: -4,
+			handL: [0.3, 1.98, 0.24],
+			handR: [-0.3, 1.98, 0.24],
+			elbowL: [0.8, 0, -0.2],
+			elbowR: [-0.8, 0, -0.2],
+			footL: [0.2, 0.1, 0.24],
+			footR: [-0.2, 0.15, -0.26],
 		},
 		guard,
 	),

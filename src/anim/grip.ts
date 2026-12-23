@@ -1,35 +1,92 @@
-import { PROP_SPECS, type PropKind } from "../content/props";
-import { heldHalf, isPost, type SwingGone, type SwingPlace, swingOf, swungAs } from "../content/swings";
+import { HOLD, PROP_SPECS, type PropKind } from "../content/props";
+import { isPost, type SwingGone, type SwingPlace, swingOf, swungAs } from "../content/swings";
+import type { V } from "./ik";
 import type { P3 } from "./pose";
 
 /**
- * Where the hands are on something being swung (see SWINGS): on it all the way round, wherever the swing has it. In the
- * fighter's own frame (metres: to their left, up from their feet, ahead), for the pose to put the hands at.
+ * Where the hands are on what they hold: under it as it's lifted, carried and thrown (`palmOn`), and on it all the way
+ * round as it's swung (`grips`: see SWINGS).
  */
 
-/** Overhead, as it's carried (standard body, m): the hands this high, this far ahead, and no nearer each other than this. */
-const CARRIED = { high: 1.96, ahead: 0.04, apart: 0.2, clear: 0.06 } as const;
+/** Palms for whatever has none of its own said of it. */
+const PALMS = { under: 0.4, apart: 0.3 } as const;
+export const palmsOf = (kind: PropKind): { readonly under: number; readonly apart: number } =>
+	PROP_SPECS[kind].palms ?? PALMS;
+
+/**
+ * Where a hand coming from a place is on something, wherever it is and however it lies (`held`: its middle, then its
+ * rotation): on the nearest of it, which from below is its underside there (a car's floor, not the bottom of its
+ * wheels), the thickness of a fist short of it. In `out`, in the world.
+ */
+export function palmOn(kind: PropKind, held: ArrayLike<number>, from: Readonly<V>, size: number, out: V): void {
+	const { half, round } = PROP_SPECS[kind];
+	const { under } = palmsOf(kind);
+	const [x, y, z, qx, qy, qz, qw] = held as unknown as readonly [
+		number,
+		number,
+		number,
+		number,
+		number,
+		number,
+		number,
+	];
+	const post = isPost(kind);
+	// The place in its own frame (turned back by how it lies), and the nearest of it to there.
+	const a = unturned(qx, qy, qz, qw, from.x - x, from.y - y, from.z - z);
+	const ny = post ? clampTo(a.y, half.y) : Math.min(half.y, Math.max(-under, a.y));
+	let nx = post ? clampTo(a.x, under) : clampTo(a.x, half.x);
+	let nz = post ? clampTo(a.z, under) : clampTo(a.z, half.z);
+	if (post || round) {
+		const k = Math.min(1, (post ? under : half.x) / Math.max(1e-6, Math.hypot(a.x, a.z)));
+		nx = a.x * k;
+		nz = a.z * k;
+	}
+	const far = Math.hypot(a.x - nx, a.y - ny, a.z - nz);
+	const off = far > 1e-6 ? (HOLD.fist * size) / far : 0;
+	const b = unturned(-qx, -qy, -qz, qw, nx + (a.x - nx) * off, ny + (a.y - ny) * off, nz + (a.z - nz) * off);
+	out.x = x + b.x;
+	out.y = y + b.y;
+	out.z = z + b.z;
+}
+const clampTo = (v: number, most: number) => Math.min(most, Math.max(-most, v));
+
+/** Turned back by a rotation (the same one its other way round turns it on). */
+function unturned(qx: number, qy: number, qz: number, qw: number, x: number, y: number, z: number): V {
+	const ix = qw * x - qy * z + qz * y;
+	const iy = qw * y - qz * x + qx * z;
+	const iz = qw * z - qx * y + qy * x;
+	const iw = qx * x + qy * y + qz * z;
+	return {
+		x: ix * qw + iw * qx + iy * qz - iz * qy,
+		y: iy * qw + iw * qy + iz * qx - ix * qz,
+		z: iz * qw + iw * qz + ix * qy - iy * qx,
+	};
+}
+
 /** A post under the right arm: that hand beneath it, the other on the near side of it further along (from its middle's line). */
 const POLE = { under: [0, -0.12, 0.3], over: [0.12, 0.03, 0.42] } as const;
 /** A bench by its end: its last slats, one hand above the other (how far in from the end, and up and down from the middle). */
 const BAT_END = { in: 0.07, out: 0.05, up: 0.15, down: -0.1 } as const;
 /** Something heavy, pushed over from beneath and then behind: so far each side of its middle, and that high up its back by the end. */
-const PUSHED = { apart: 0.45, under: 0.08, up: 0.42, back: 0.04 } as const;
+const PUSHED = { apart: 0.45, up: 0.42, back: 0.04 } as const;
 
 const mix = (a: number, b: number, t: number) => a + (b - a) * t;
 const smooth = (t: number) => t * t * (3 - 2 * t);
 
-/** Where each hand is on it: `at` is where the swing has it, `gone` how far through that is, `size` and `tall` the body's. */
+/**
+ * Where each hand is on something swung: `at` is where the swing has it, `gone` how far through that is, `size` the
+ * body's. In the fighter's own frame (metres: to their left, up from their feet, ahead).
+ */
 export function grips(
 	kind: PropKind,
 	at: Readonly<SwingPlace>,
 	gone: Readonly<SwingGone>,
 	size: number,
-	carried: number,
 	left: P3,
 	right: P3,
 ): void {
 	const { half } = PROP_SPECS[kind];
+	const { under, apart } = palmsOf(kind);
 	const how = swingOf(kind)?.how;
 	const q = swungAs(kind, at, 0);
 	// Its middle, turned with it.
@@ -39,12 +96,12 @@ export function grips(
 	const mz = -at.x * s + at.z * c;
 	for (const side of [1, -1] as const) {
 		const hand = side === 1 ? left : right;
-		// As it's carried (a post lying level: its own y is forward, its z down).
-		const x = side * Math.max(CARRIED.apart * size, half.x + CARRIED.clear);
-		const up = CARRIED.high * size - carried;
-		let hx = x;
-		let hy = isPost(kind) ? CARRIED.ahead * size : up;
-		let hz = isPost(kind) ? -up : CARRIED.ahead * size;
+		// As it's carried: under it (a post lying level: its own y is forward, its z down, and one hand ahead of the other).
+		const x = side * apart;
+		const up = -under - HOLD.fist * size;
+		let hx = isPost(kind) ? 0 : x;
+		let hy = isPost(kind) ? x : up;
+		let hz = isPost(kind) ? -up : 0;
 		if (how === "round") {
 			let to: readonly [number, number, number];
 			if (isPost(kind)) {
@@ -55,13 +112,13 @@ export function grips(
 			hy = mix(hy, to[1], at.into);
 			hz = mix(hz, to[2], at.into);
 		} else if (how === "down") {
-			// In from its sides as it's drawn back; along its underside as it goes over, and then on the back of it.
+			// Along its underside as it's drawn back and goes over, and then on the back of it.
 			const w = smooth(gone.wind);
 			const g = smooth(gone.strike);
 			hx = side * mix(Math.abs(x), Math.min(PUSHED.apart, half.x * 0.55), w);
-			const reach = mix(mix(CARRIED.ahead, CARRIED.ahead + at.z / size, w), 0.45, g) * size;
+			const reach = mix(at.z, 0.45 * size, g);
 			hz = Math.max(-half.z - PUSHED.back, (reach - at.z) / Math.cos(at.tip));
-			hy = mix(mix(hy, -half.y + PUSHED.under, w), -half.y + PUSHED.up, g);
+			hy = mix(hy, -half.y + PUSHED.up, g);
 		}
 		// Turned as it lies.
 		const ix = q.w * hx + q.y * hz - q.z * hy;
@@ -73,6 +130,3 @@ export function grips(
 		hand[2] = mz + iz * q.w - iw * q.z - ix * q.y + iy * q.x;
 	}
 }
-
-/** How high the middle of something is, carried over the head of someone this tall. */
-export const carriedAt = (kind: PropKind, tall: number, over: number): number => tall + heldHalf(kind) + over;

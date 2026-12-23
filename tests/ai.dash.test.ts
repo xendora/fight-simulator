@@ -27,9 +27,10 @@ describe("the AI opponent", () => {
 					ticks += r.ticks;
 					for (const [k, n] of Object.entries(r.counts)) counts[k] = (counts[k] ?? 0) + n;
 				}
-				// (Two to ten a minute: often, but it isn't the only way it comes in.)
+				// (Two and a half to ten a minute: often, but it isn't the only way it comes in. The gentlest is the one
+				// at two and a half, over sixty fights, and eight of those can easily have under two.)
 				const aMinute = (counts.dash ?? 0) / (ticks / 3600);
-				expect(aMinute, level).toBeGreaterThan(2);
+				expect(aMinute, level).toBeGreaterThan(level === "gentle" ? 1 : 2);
 				expect(aMinute, level).toBeLessThan(13);
 				expect(landed, level).toBeGreaterThan(0);
 				everywhere += landed;

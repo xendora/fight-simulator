@@ -1,21 +1,22 @@
-import { bodyScale, fighterHeight, type HeroLook } from "../content/fighters";
+import { bodyScale, type HeroLook } from "../content/fighters";
 import { BURST, SPRINT } from "../content/flow";
 import { DRIVE, PLUMMET, SUPER_HURL, smashPath, throwArc } from "../content/grabs";
 import { LIGHT_STOP, MOVES, type MoveDef, type MoveId } from "../content/moves";
 import { CHARGE, CLAP, POUNCE, STOMP, TEAR } from "../content/power";
-import { PROP_SPECS, PUNT, THROW } from "../content/props";
-import { HELD_OVER, type SwingGone, type SwingPlace, swingGone, swingOf, swingPlace } from "../content/swings";
-import { caughtAt, caughtGone, sinceCaught } from "../sim/catching";
+import { bulk, HOLD, PUNT, THROW } from "../content/props";
+import { isPost, type SwingGone, type SwingPlace, swingGone, swingOf, swingPlace } from "../content/swings";
+import { caughtGone, sinceCaught } from "../sim/catching";
 import { dodgeToGo } from "../sim/combat";
 import { type ActionKind, type FighterState, fullJumpTicks } from "../sim/fighter";
+import { liftGone } from "../sim/lifting";
 import { DT } from "../sim/time";
-import type { Vec3 } from "../sim/vec";
-import { Contact, type Drawn, type Place } from "./contact";
+import { Contact, type Drawn, type Inside, type Place } from "./contact";
 import { dodgePose } from "./dodge";
 import { type FlourishMark, Performer, SECOND } from "./flourish";
 import { type Footing, Gait } from "./gait";
 import { Gaze } from "./gaze";
-import { carriedAt, grips } from "./grip";
+import { grips, palmOn, palmsOf } from "./grip";
+import type { V } from "./ik";
 import { type Library, libraryOf } from "./library";
 import { ALONG_DIVE, GRAB_ANIMS, type Key, keysFor, type Limb, sampleKeys, strikingLimb } from "./moveAnims";
 import type { Stages } from "./ownPoses";
@@ -114,10 +115,11 @@ const FOLLOW: Partial<Record<ActionKind, number>> = {
 
 /**
  * Swinging what's in hand: how much of its turn the hips and the shoulders go round with, how far their weight goes
- * across and forward (standard body, m) and how much further they bend with it; down on the ground with it, how much of
- * getting over it they stay there for; and how quickly their hands leave it once it has gone (1/s).
+ * across and forward (standard body, m) and how much further they bend with it (back from it, for one held out by its
+ * end); down on the ground with it, how much of getting over it they stay there for; and how quickly their hands leave
+ * it once it has gone (1/s).
  */
-const SWUNG_BODY = { hips: 0.42, shoulders: 0.5, weight: 0.06, lean: 6, down: 0.25, letGo: 15 } as const;
+const SWUNG_BODY = { hips: 0.42, shoulders: 0.5, weight: 0.06, lean: 6, back: -8, down: 0.25, letGo: 15 } as const;
 /** Kicking something: the leg swings through over this many frames, goes on up for so many, and the toes are so far past the ankle. */
 const PUNT_SWING = 3;
 const PUNT_UP = 5;
@@ -133,6 +135,8 @@ const HOP = { frames: 20, curl: 5, open: 11, follow: 34, back: -0.3 } as const;
 const SHRUGGED = 0.3;
 
 const smooth = (t: number) => t * t * (3 - 2 * t);
+const mix = (a: number, b: number, t: number) => a + (b - a) * t;
+const clampTo = (v: number, most: number) => Math.min(most, Math.max(-most, v));
 /** The same, held at 0 before it starts and at 1 once it's over. */
 const ramp = (t: number) => smooth(Math.max(0, Math.min(1, t)));
 const DEG = Math.PI / 180;
@@ -158,10 +162,31 @@ const CONTACT_BODY = 0.53;
 const CONTACT_DIVE = 0.6;
 /** Something caught: frames from guard to hands on it. */
 const CATCH_OPEN = 3;
-/** The hands on what's held overhead (standard body, m): as `carryOverhead` has them. */
-const CARRIED_AT = { high: 1.96, ahead: 0.04 } as const;
+/** Something thrown: frames after it's gone till their arms are down after it. */
+const THROWN = 4;
+/**
+ * Picking something up: where their hands come at it from (standard body, metres): this high for something light and
+ * something heavy, and so far ahead of them; on a post, so far each side of the middle of it; and how fast they go to
+ * it (m/s). Up over their head, it's from under it; and what's caught, from this much wider.
+ */
+const LIFT_FROM = { light: 0.5, heavy: 0.32, ahead: 0.1, post: 0.3, speed: 16 } as const;
+const UNDER_IT = 1.4;
+const CAUGHT_WIDE = 0.2;
+/** Held off to one side of them by a wall, their hands go this far after it (standard body, metres). */
+const ASIDE = 0.3;
+/** With a post along the way they face, one hand ahead of the other: their shoulders turned by this (degrees). */
+const POST_TWIST = -22;
+/** Whatever they're doing with something in their hands, those are on it. */
+const IN_HAND: ReadonlySet<ActionKind> = new Set(["lift", "carry", "throwProp", "swing"]);
 /** Dodging at someone, how near they come (metres past touching) before they straighten up off them. */
 const AGAINST = 0.45;
+/**
+ * Striking somebody right up against them, the most they straighten up off them (degrees), how far back at the furthest,
+ * and how far their hips go besides (standard body, m): so that neither's head is drawn in the other.
+ */
+const LEAN_OFF = { up: 45, back: -20, hips: 0.24 } as const;
+/** (Leaning does nothing for what's nearer their hips than this.) */
+const LEAN_FROM = 0.2;
 /** The lowest it takes the hips of someone kneeling to strike who's lying there (standard body, m): any lower, and their knees would be in the ground. */
 const CONTACT_KNEEL = 0.32;
 /** The most the body gives an elbow or a knee that's nearer its shoulder or hip than the bone between is long. */
@@ -263,6 +288,7 @@ const STRIKE_EASE = 0.05;
 /** Fastest the hips move in the body's own frame (m/s). */
 const HIP_SPEED = 6;
 const LIMITED = ["hip", "handL", "handR", "footL", "footR"] as const;
+const ENDS = ["handL", "handR", "footL", "footR"] as const;
 /** Signed difference b − a in degrees, the short way round. */
 const shortestTurn = (a: number, b: number) => ((((b - a) % 360) + 540) % 360) - 180;
 
@@ -460,6 +486,7 @@ export class Animator {
 	};
 	private readonly turned: P3 = [0, 0, 0];
 	private readonly rig: P3 = [0, 0, 0];
+	private readonly inThem: Inside = { far: 0, part: { x: 0, y: 0, z: 0 } };
 	/** How surely a strike is on its way to them, or on them, this frame (0 to 1). */
 	private reaching = 0;
 	/** Striking someone lying there, from the ground: their hips go no lower than kneeling. */
@@ -471,6 +498,12 @@ export class Animator {
 	private holdOn = 0;
 	private readonly gripL: P3 = [0, 0, 0];
 	private readonly gripR: P3 = [0, 0, 0];
+	/** What's in their hands as it's drawn (see `heldNow`), and how far between the last two ticks that is; and where a palm is on it. */
+	private readonly held = new Float64Array(7);
+	private alpha = 1;
+	/** Has each hand got to it yet? */
+	private readonly gripped: [boolean, boolean] = [false, false];
+	private readonly palm: V = { x: 0, y: 0, z: 0 };
 	/** How much of the way to the spot a strike's contact last moved the body and limb (see `landJoint`). */
 	private contactHeld = 0;
 	/** A strike that lands several times: the blows seen so far, the frame of the last and what landed it. */
@@ -544,6 +577,7 @@ export class Animator {
 			this.gait.none();
 			return copyPose(this.out, this.override);
 		}
+		this.alpha = alpha;
 		const { performer } = this;
 		performer.step(dt, nothingToDo(f));
 		this.yawed = performer.turn * performer.share * DEG;
@@ -626,12 +660,10 @@ export class Animator {
 			}
 		}
 		// (Whatever the body's still catching up with, hands are on what's in them.)
-		if (f.action.kind === "swing") {
-			for (let i = 0; i < 3; i++) {
-				this.out.handL[i] = (this.out.handL[i] as number) * (1 - this.holdOn) + (this.gripL[i] as number) * this.holdOn;
-				this.out.handR[i] = (this.out.handR[i] as number) * (1 - this.holdOn) + (this.gripR[i] as number) * this.holdOn;
-			}
-		}
+		if (IN_HAND.has(f.action.kind) && this.holdOn > 0) {
+			this.takeGrip(0, dt);
+			this.takeGrip(1, dt);
+		} else this.gripped[0] = this.gripped[1] = false;
 		this.spinNow += (this.spinTo - this.spinNow) * share;
 		this.pitchNow += (this.pitchTo - this.pitchNow) * share;
 		if (exact) {
@@ -713,6 +745,7 @@ export class Animator {
 				const along = ALONG_DIVE[a.move as MoveId];
 				if (along) this.alongDive(f, along.lead, along.pitch);
 				this.reachContact(f, a, frame, dt);
+				this.leanOff(f, a);
 				if (a.charging) {
 					// Walking it into range: the legs step while the arms stay coiled.
 					this.onFoot(f);
@@ -807,7 +840,7 @@ export class Animator {
 				const p = a.duration > 0 ? frame / a.duration : 1;
 				if (f.grounded) this.shoved(f);
 				if (a.caught) {
-					this.caught(f, a.caught, sinceCaught(f, frame));
+					this.caught(f, sinceCaught(f, frame));
 					break;
 				}
 				if (f.holdingPerson) {
@@ -816,29 +849,44 @@ export class Animator {
 					else lerpPose(t, poses.neckReach, poses.neckHold, smooth((p - 0.4) / 0.6));
 					break;
 				}
-				if (p < 0.35) lerpPose(t, poses.guard, poses.liftLow, smooth(p / 0.35));
-				else lerpPose(t, poses.liftLow, poses.carryOverhead, smooth((p - 0.35) / 0.65));
-				this.holdWidth(f);
+				// Down to it (right down, for something heavy, with their back straight), and up with it.
+				const g = liftGone(Math.min(1, p));
+				const heavy = bulk(f.holdingKind ?? "crate");
+				lerpPose(t, poses.liftLow, poses.liftHeavy, heavy);
+				if (g.near > 0) lerpPose(t, t, poses.carryOverhead, g.near);
+				else lerpPose(t, poses.guard, t, g.down);
+				// (Hands to the near side of it, low down; under that as it comes up; and under the middle of it.)
+				const low = mix(mix(LIFT_FROM.light, LIFT_FROM.heavy, heavy), UNDER_IT, g.near);
+				this.palms(
+					f,
+					low,
+					mix(LIFT_FROM.ahead, HOLD.ahead, g.over),
+					g.round,
+					a.lifted ? this.turnedTo(f, a.lifted.way) : 1,
+				);
 				break;
 			}
 			case "carry":
 				copyPose(t, f.holdingPerson ? poses.neckHold : poses.carryOverhead);
 				this.onFoot(f);
-				if (!f.holdingPerson) this.holdWidth(f);
+				this.palms(f);
 				break;
 			case "throwProp": {
 				// Wind back, then heave it at them and follow through.
 				const r = a.release ?? THROW.release[1];
 				const up = Math.max(3, Math.round(r * 0.4));
-				const [held, wind, heave] = f.holdingPerson
-					? [poses.neckHold, poses.neckWind, poses.neckHurl]
-					: [poses.carryOverhead, poses.throwWind, poses.throwHeave];
+				const [held, wind, heave, after] = f.holdingPerson
+					? [poses.neckHold, poses.neckWind, poses.neckHurl, poses.neckHurl]
+					: [poses.carryOverhead, poses.throwWind, poses.throwPush, poses.throwHeave];
 				// (Something light is gone in three frames of it: eased, half of the heave came in the middle one.)
 				const through = (frame - r + up) / up;
 				if (frame < r - up) lerpPose(t, held, wind, smooth(frame / (r - up)));
 				else if (frame < r) lerpPose(t, wind, heave, up > 3 ? smooth(through) : through);
-				else lerpPose(t, heave, poses.guard, smooth(Math.min(1, (frame - r) / Math.max(1, a.duration - r))));
-				if (frame < r && !f.holdingPerson) this.holdWidth(f);
+				// (Let go of at the top of it; it's then that they come down after it.)
+				else if (frame < r + THROWN && heave !== after) lerpPose(t, heave, after, ramp((frame - r) / THROWN));
+				else lerpPose(t, after, poses.guard, ramp((frame - r - THROWN) / Math.max(1, a.duration - r - THROWN)));
+				if (f.holding >= 0) this.palms(f);
+				else this.letGo(dt);
 				break;
 			}
 			case "swing":
@@ -1435,8 +1483,7 @@ export class Animator {
 		const to = Math.max(0, frame - (a.behind ?? 0) - (frozen ? 0 : 1));
 		this.swungTo = frozen ? Math.min(to, this.swungTo + dt / DT) : to;
 		const size = bodyScale(f.def);
-		const tall = fighterHeight(f.def);
-		const at = swingPlace(kind, this.swungTo, size, tall, this.swungAt, a.checked);
+		const at = swingPlace(kind, this.swungTo, size, this.swungAt, a.checked);
 		const gone = swingGone(kind, this.swungTo, a.checked, this.swungGone);
 		if (swingOf(kind)?.how === "round") {
 			lerpPose(t, poses.carryOverhead, poses.swingHold, at.into);
@@ -1447,15 +1494,16 @@ export class Animator {
 			const across = (smooth(gone.strike) * 2 - 1) * at.into;
 			t.hip[0] += SWUNG_BODY.weight * across;
 			t.hip[2] += SWUNG_BODY.weight * across;
-			t.lean += SWUNG_BODY.lean * smooth(gone.strike) * at.into;
+			t.lean += (isPost(kind) ? SWUNG_BODY.lean : SWUNG_BODY.back) * smooth(gone.strike) * at.into;
 		} else {
 			lerpPose(t, poses.carryOverhead, poses.throwWind, smooth(gone.wind));
 			if (gone.strike > 0) lerpPose(t, t, poses.swingDown, smooth(gone.strike));
 			if (gone.over > 0) lerpPose(t, t, poses.guard, ramp((gone.over - SWUNG_BODY.down) / (1 - SWUNG_BODY.down)));
 		}
-		this.holdOn = f.holding >= 0 || frozen ? 1 : Math.max(0, this.holdOn - dt * SWUNG_BODY.letGo);
+		if (f.holding >= 0 || frozen) this.holdOn = 1;
+		else this.letGo(dt);
 		if (this.holdOn <= 0) return;
-		grips(kind, at, gone, size, carriedAt(kind, tall, HELD_OVER), this.gripL, this.gripR);
+		grips(kind, at, gone, size, this.gripL, this.gripR);
 		for (let i = 0; i < 3; i++) {
 			// (Drawn, a body stands a hair lower than the simulation has it.)
 			const up = i === 1 ? SKIN : 0;
@@ -1466,40 +1514,93 @@ export class Animator {
 		}
 	}
 
-	/** Hands to the sides of whatever is held (wider for a car than a crate). */
 	/**
 	 * Something thrown at them, caught (see CATCH): both hands on the sides of it where it was met, and up over their
 	 * head with it, as the simulation takes it there. (Somebody thrown at them is taken by the neck.)
 	 */
-	private caught(f: Readonly<FighterState>, from: Readonly<Vec3>, since: number): void {
+	private caught(f: Readonly<FighterState>, since: number): void {
 		const { poses } = this.own;
 		const t = this.target;
 		const { up, back } = caughtGone(since);
 		if (f.holdingPerson) lerpPose(t, poses.neckReach, poses.neckHold, smooth(up));
 		else {
 			lerpPose(t, poses.catchIt, poses.carryOverhead, up);
-			const size = bodyScale(f.def);
-			const { half } = PROP_SPECS[f.holdingKind ?? "crate"];
-			const [, y, z] = this.toRig(f, caughtAt(f, from, since));
-			// (Low on the sides of it, nearer their own side of it than its middle.)
-			const low = y - (half.y * 0.5) / size;
-			const near = z - (half.z * 0.4) / size;
-			for (const hand of [t.handL, t.handR]) {
-				hand[1] = low + (CARRIED_AT.high - low) * up;
-				hand[2] = near + (CARRIED_AT.ahead - near) * back;
-			}
-			this.holdWidth(f);
+			// (To the sides of it, low down, or from under it if it's up at their head; and then under it.)
+			const { y } = this.heldNow(f);
+			const low = Math.min(UNDER_IT, this.toRig(f, { x: 0, y, z: 0 })[1] - 0.1);
+			this.palms(f, mix(low, UNDER_IT, up), mix(LIFT_FROM.ahead, HOLD.ahead, back), up, 1, CAUGHT_WIDE * (1 - up));
 		}
 		// (There to meet it: up from their guard within a couple of frames.)
 		const out = Math.min(1, (since + 1) / CATCH_OPEN);
 		if (out < 1) this.outOfPose(this.before, t, 1 - (1 - out) ** 2);
 	}
 
-	private holdWidth(f: Readonly<FighterState>): void {
-		if (f.holding < 0) return;
-		const w = (f.holdingHalf + 0.06) / bodyScale(f.def);
-		this.target.handL[0] = Math.max(0.2, w);
-		this.target.handR[0] = -Math.max(0.2, w);
+	/** Where the middle of what they hold is as it's drawn, between the last two ticks (and how it lies, in `this.held`). */
+	private heldNow(f: Readonly<FighterState>): V {
+		const { heldAt: to, heldWas: was } = f;
+		const o = this.held;
+		const same = (was[3] as number) * (to[3] as number) + (was[4] as number) * (to[4] as number);
+		const way = same + (was[5] as number) * (to[5] as number) + (was[6] as number) * (to[6] as number) < 0 ? -1 : 1;
+		for (let i = 0; i < 7; i++) o[i] = mix((was[i] as number) * (i < 3 ? 1 : way), to[i] as number, this.alpha);
+		const l = Math.hypot(o[3] as number, o[4] as number, o[5] as number, o[6] as number) || 1;
+		for (let i = 3; i < 7; i++) o[i] = (o[i] as number) / l;
+		return { x: o[0] as number, y: o[1] as number, z: o[2] as number };
+	}
+
+	/**
+	 * Both hands on what they hold, wherever it has got to: each on the nearest of it to a spot under it, or in front of
+	 * it before it's off the ground (`low`: how high up, and `ahead` of them; standard body, metres), as far apart as
+	 * its palms are and `wider`; for a post, one hand ahead of the other as far as they've come round to that (`along`).
+	 * @param on how far they're on it (0: wherever the pose has them)
+	 */
+	private palms(f: Readonly<FighterState>, low = UNDER_IT, ahead = Number.NaN, along = 1, on = 1, wider = 0): void {
+		this.holdOn = f.holding >= 0 && !f.holdingPerson ? on : 0;
+		const kind = f.holdingKind;
+		if (this.holdOn <= 0 || !kind) return;
+		const t = this.target;
+		const size = bodyScale(f.def);
+		const middle = this.toRig(f, this.heldNow(f));
+		// (Held off to one side of them, by a wall: as far after it as they'd reach.)
+		const mx = clampTo(middle[0], ASIDE) * (Number.isNaN(ahead) ? 1 : 0);
+		const mz = Number.isNaN(ahead) ? clampTo(middle[2], ASIDE) : ahead;
+		const { apart } = palmsOf(kind);
+		const post = isPost(kind);
+		if (post) t.twist += POST_TWIST * along;
+		for (const side of [1, -1] as const) {
+			const out = post ? mix(LIFT_FROM.post, 0, along) : apart / size + wider;
+			const z = mz + (post ? (side * apart * along) / size : 0);
+			palmOn(kind, this.held, this.fromRig(f, mx + side * out, low, z), size, this.palm);
+			const grip = side === 1 ? this.gripL : this.gripR;
+			const hand = side === 1 ? t.handL : t.handR;
+			const to = this.toRig(f, this.palm);
+			for (let i = 0; i < 3; i++) {
+				grip[i] = to[i] as number;
+				hand[i] = mix(hand[i] as number, to[i] as number, this.holdOn);
+			}
+		}
+	}
+
+	/** A hand on what it holds: there it stays, once it has got there (at `LIFT_FROM.speed`, no faster). */
+	private takeGrip(side: 0 | 1, dt: number): void {
+		const hand = side === 0 ? this.out.handL : this.out.handR;
+		const grip = side === 0 ? this.gripL : this.gripR;
+		const was = side === 0 ? this.was.handL : this.was.handR;
+		for (let i = 0; i < 3; i++) hand[i] = mix(hand[i] as number, grip[i] as number, this.holdOn);
+		if (this.gripped[side]) return;
+		const far = Math.hypot(hand[0] - was[0], hand[1] - was[1], hand[2] - was[2]);
+		const step = LIFT_FROM.speed * dt;
+		if (far <= step) this.gripped[side] = this.holdOn > 0.99;
+		else for (let i = 0; i < 3; i++) hand[i] = mix(was[i] as number, hand[i] as number, step / far);
+	}
+
+	/** What they held is gone: their hands come off where it was. */
+	private letGo(dt: number): void {
+		this.holdOn = Math.max(0, this.holdOn - dt * SWUNG_BODY.letGo);
+	}
+
+	/** How far they've turned to something they're picking up, for their hands to be on it: 0 with it beside them or behind. */
+	private turnedTo(f: Readonly<FighterState>, way: number): number {
+		return smooth(Math.min(1, Math.max(0, (Math.cos(way - (this.at?.yaw ?? f.facing)) - 0.3) / 0.5)));
 	}
 
 	/**
@@ -1520,6 +1621,84 @@ export class Animator {
 		const striker = STRIKERS[several && a.hits % 2 === 1 ? otherSide(limb) : limb];
 		this.landJoint(striker, x, y, z, f.def.look.bulk, this.contact.sure, true);
 		this.reaching = Math.max(this.reaching, this.contact.sure);
+	}
+
+	/**
+	 * In close, a strike is thrown round whoever it's at, never through them: with their head or their chest in the
+	 * other's (put there by the strike, or by the other folding up over it), they lean off, and then their hips give
+	 * way as well. What strikes stays where it is.
+	 */
+	private leanOff(f: Readonly<FighterState>, a: FighterState["action"]): void {
+		const { foe, at, target: t } = this;
+		if (!foe || !at) return;
+		const striker = STRIKERS[strikingLimb(a.move as MoveId)];
+		// Back from them, over the ground (rig space), and how much of that is behind the way their hips face.
+		const bx = at.x - foe.x;
+		const bz = at.z - foe.z;
+		const apart = Math.hypot(bx, bz);
+		const c = Math.cos(at.yaw);
+		const n = Math.sin(at.yaw);
+		const x = apart > 0.1 ? (bx * c - bz * n) / apart : 0;
+		const z = apart > 0.1 ? (bx * n + bz * c) / apart : -1;
+		const turn = (t.spin + t.pelvisYaw) * DEG;
+		const along = x * Math.sin(turn) + z * Math.cos(turn);
+		const least = Math.max(t.lean - LEAN_OFF.up, Math.min(t.lean, LEAN_OFF.back));
+		const most = t.lean + LEAN_OFF.up;
+		let given = 0;
+		let hx = 0;
+		let hy = 0;
+		let hz = 0;
+		for (let i = 0; i < 6; i++) {
+			this.probe.settled = false;
+			const j = solveSkeleton(t, f.def.look.bulk, this.probe);
+			const p = j[striker.joint] as V;
+			if (i === 0) {
+				hx = p.x;
+				hy = p.y;
+				hz = p.z;
+			} else if (striker.end) {
+				const e = this.unturn(hx - p.x, hy - p.y, hz - p.z);
+				const v = t[striker.end];
+				for (let k = 0; k < 3; k++) v[k] = (v[k] as number) + (e[k] as number);
+			}
+			const into = this.contact.inside(f, at, j, foe, this.inThem);
+			if (!into) return;
+			const far = into.far / bodyScale(f.def);
+			// By as much as leaning takes that part of them back...
+			const { part } = into;
+			const out = (part.x - j.pelvis.x) * Math.sin(turn) + (part.z - j.pelvis.z) * Math.cos(turn);
+			const up = part.y - j.pelvis.y;
+			const long = Math.hypot(out, up);
+			let leaned = 0;
+			if (up > LEAN_FROM) {
+				const to = Math.asin(Math.max(-1, Math.min(1, (out + far * along) / long)));
+				const was = t.lean;
+				t.lean = Math.max(least, Math.min(most, was + (to - Math.atan2(out, up)) / DEG));
+				leaned = long * Math.sin(Math.atan2(out, up) + (t.lean - was) * DEG) - out;
+			}
+			// ...and the rest by the hips.
+			const more = Math.min(LEAN_OFF.hips - given, Math.max(0, far - leaned * along));
+			given += more;
+			this.giveHips(x * more, z * more);
+		}
+	}
+
+	/** The target's hips this much further across and ahead (rig space), with the hands and feet left where they are. */
+	private giveHips(x: number, z: number): void {
+		const t = this.target;
+		const spin = t.spin * DEG;
+		// (Where they are across goes round with the body, and how far ahead doesn't: see `placeBody`.)
+		const across = Math.abs(Math.cos(spin)) > 0.3 ? x / Math.cos(spin) : 0;
+		const ahead = z + across * Math.sin(spin);
+		t.hip[0] += across;
+		t.hip[2] += ahead;
+		const [ux, uy, uz] = this.unturn(0, 0, ahead);
+		for (const key of ENDS) {
+			const v = t[key];
+			v[0] -= ux;
+			v[1] -= uy;
+			v[2] += ahead - uz;
+		}
 	}
 
 	/** The last blow of a strike to land (see `reachContact`). */
@@ -1613,6 +1792,16 @@ export class Animator {
 		o[1] = (p.y - at.y) / s;
 		o[2] = (wx * sn + wz * c) / s;
 		return o;
+	}
+
+	/** The other way about: a spot in the rig's frame, in the world. */
+	private fromRig(f: Readonly<FighterState>, x: number, y: number, z: number): V {
+		const s = bodyScale(f.def);
+		const at = this.at ?? f.pos;
+		const yaw = this.at?.yaw ?? f.facing;
+		const c = Math.cos(yaw) * s;
+		const sn = Math.sin(yaw) * s;
+		return { x: at.x + x * c + z * sn, y: at.y + y * s, z: at.z - x * sn + z * c };
 	}
 
 	/**

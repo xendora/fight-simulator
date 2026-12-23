@@ -53,11 +53,30 @@ const GUARD = [...FOREARMS, ...LEGS];
 const ALL: readonly Bone[] = [HEAD, ...TRUNK];
 const LYING = [...ALL, ...LEGS];
 
+/** The middle of a body, head to hips, as balls along it: at a joint, or halfway between two, so big round (as `Bone.round`). */
+const MIDDLE: readonly Bone[] = [
+	HEAD,
+	{ from: "neck", to: "chest", round: 0.1 },
+	{ from: "chest", to: "chest", round: 0.13 },
+	{ from: "chest", to: "abs", round: 0.125 },
+	{ from: "abs", to: "abs", round: 0.12 },
+	{ from: "abs", to: "pelvis", round: 0.115 },
+	{ from: "pelvis", to: "pelvis", round: 0.12 },
+];
+
+/** Somebody drawn inside somebody else: how far back from them they'd have to be (m), and what of them it is (their own frame). */
+export interface Inside {
+	far: number;
+	part: V;
+}
+
 /** How much of what strikes there is round its own joint (standard body, m; as `Bone.round`). */
 const STRIKER = { fist: 0.062, foot: 0.06, elbow: 0.055, knee: 0.07, shoulder: 0.08, head: 0.12 } as const;
 const partOf = (limb: Limb) => (limb === "head" ? limb : limb.slice(0, -1)) as keyof typeof STRIKER;
 /** And how far it's pressed into them (m). */
 const GIVE = 0.012;
+/** Two bodies may be pressed this far into each other, head against head (m). */
+const PRESSED = 0.015;
 /** A blow up at the head comes in no steeper than this (its rise against what it goes along): under the chin, not up through the neck. */
 const STEEPEST = 0.9;
 /** Tipped further over than this (degrees), nobody is standing: what a blow found of them is whatever's nearest. */
@@ -168,6 +187,63 @@ export class Contact {
 		return this.surface(by, on, move.id);
 	}
 
+	/**
+	 * Is whoever's striking, posed like this, inside them anywhere from the head to the hips? How far straight back from
+	 * them the worst of it is clear, or null with the two of them clear of each other.
+	 * @param joints the striker's, in their own frame, and `at` where they're drawn
+	 */
+	inside(
+		by: Readonly<FighterState>,
+		at: Readonly<Place>,
+		joints: Readonly<Joints>,
+		on: Drawn,
+		out: Inside,
+	): Inside | null {
+		if (on.limp) return null;
+		this.solve(on);
+		const me = { ...at, scale: bodyScale(by.def) };
+		let bx = at.x - on.x;
+		let bz = at.z - on.z;
+		const apart = Math.hypot(bx, bz);
+		bx = apart > 0.1 ? bx / apart : -Math.sin(at.yaw);
+		bz = apart > 0.1 ? bz / apart : -Math.cos(at.yaw);
+		out.far = 0;
+		for (const mine of MIDDLE) {
+			const p = this.middle(me, joints, mine, this.p);
+			const own = mine.round * me.scale * (mine === HEAD ? 1 : by.def.look.bulk);
+			for (const theirs of MIDDLE) {
+				const q = this.middle(on, this.joints, theirs, this.q);
+				const clear = own + theirs.round * on.scale * (theirs === HEAD ? 1 : on.state.def.look.bulk) - PRESSED;
+				const x = p.x - q.x;
+				const y = p.y - q.y;
+				const z = p.z - q.z;
+				const back = x * bx + z * bz;
+				const room = clear * clear - (x * x + y * y + z * z - back * back);
+				if (room <= 0) continue;
+				// (Past the middle of them, all the way back out of the side they came in from.)
+				const far = Math.sqrt(room) - back;
+				if (far <= out.far) continue;
+				out.far = far;
+				const from = joints[mine.from] as V;
+				const to = joints[mine.to] as V;
+				out.part.x = (from.x + to.x) / 2;
+				out.part.y = (from.y + to.y) / 2;
+				out.part.z = (from.z + to.z) / 2;
+			}
+		}
+		return out.far > 0 ? out : null;
+	}
+
+	/** The middle of a ball of somebody's body (world). */
+	private middle(on: Place & { scale: number }, joints: Readonly<Joints>, b: Bone, out: V): V {
+		const from = joints[b.from] as V;
+		const to = joints[b.to] as V;
+		this.at.x = (from.x + to.x) / 2;
+		this.at.y = (from.y + to.y) / 2;
+		this.at.z = (from.z + to.z) / 2;
+		return this.world(on, this.at, out);
+	}
+
 	private solve(on: Drawn): void {
 		this.joints = on.limp ?? this.solved;
 		if (on.limp) return;
@@ -268,7 +344,7 @@ export class Contact {
 		return out;
 	}
 
-	private world(on: Drawn, j: Readonly<V>, out: V): V {
+	private world(on: Place & { scale: number }, j: Readonly<V>, out: V): V {
 		const c = Math.cos(on.yaw);
 		const s = Math.sin(on.yaw);
 		out.x = on.x + (j.x * c + j.z * s) * on.scale;

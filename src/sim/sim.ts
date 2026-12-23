@@ -25,8 +25,8 @@ import {
 	THROW,
 } from "../content/props";
 import { BRUTE, SHADE, type ShadeKind, SLINGER } from "../content/shades";
-import { carriedAs, HELD_OVER, isPost, type Quat, SWUNG, swingOf } from "../content/swings";
-import { caughtAt, caughtGone, sinceCaught, turnedToward } from "./catching";
+import { between, carriedAs, isPost, type Quat, SWUNG, swingOf, turnBetween } from "../content/swings";
+import { caughtAt, caughtGone, sinceCaught } from "./catching";
 import { clapHits, letClap, type Wave } from "./clap";
 import {
 	act,
@@ -46,7 +46,7 @@ import {
 	tracksOpponent,
 	wantsPounce,
 } from "./combat";
-import { Crowd, type WindowSpot } from "./crowd";
+import { Crowd, type Person, type WindowSpot } from "./crowd";
 import { Destruction, INTACT, LOOSE, type Section, type Smashing } from "./destruction";
 import type { SimEvent } from "./events";
 import {
@@ -69,6 +69,7 @@ import { actGrab, breakOut, byTheAnkle, decideGrab, landThrow, resolveGrabs, roc
 import { guardGone, wearGuard } from "./guard";
 import type { InputFrame } from "./input";
 import { Jets } from "./jets";
+import { heldTurn, heldUp, type Lifted, liftedAt, squareOn } from "./lifting";
 import { Openings } from "./openings";
 import { initPhysics, lob, RAPIER, tiltXQuat, WORLD_GRAVITY } from "./physics";
 import { landPounce, resolvePounce } from "./pounce";
@@ -81,7 +82,7 @@ import { landStomp } from "./stomp";
 import { type Swung, swingFrame, swingLands, swingOnto, swungAt } from "./swing";
 import { resolveTear, tearing } from "./tear";
 import { DT } from "./time";
-import { angleDelta, type Vec3 } from "./vec";
+import type { Vec3 } from "./vec";
 import { type Front, inFront, waveLeft } from "./wave";
 
 export type InputPair = readonly [InputFrame, InputFrame];
@@ -2321,49 +2322,75 @@ export class Sim {
 		return Math.hypot(opp.pos.x - f.pos.x, opp.pos.z - f.pos.z) < THROW.clearOf;
 	}
 
-	/** Pick up the nearest prop the fighter can lift, unless the opponent is close enough to grab instead. */
-	private pickUp(f: FighterState, opp: FighterState): boolean {
+	/**
+	 * Pick up the nearest prop the fighter can lift, unless the opponent is close enough to grab instead: where it is and
+	 * how it lies, and the way they turn to it.
+	 */
+	private pickUp(f: FighterState, opp: FighterState): Lifted | null {
 		const props = this.props;
-		if (!props || f.holding >= 0) return false;
-		if (this.nearEnoughToGrab(f, opp)) return false;
+		if (!props || f.holding >= 0) return null;
+		if (this.nearEnoughToGrab(f, opp)) return null;
 		const { best, heavy } = this.nearestLift(f, THROW.reach);
 		if (best < 0) {
 			if (heavy >= 0) refuse(f, "lift", "heavy", { tick: this.tick, events: this.events }, 0, heavy);
-			return false;
+			return null;
 		}
 		// (A bystander becomes a prop the moment they're picked up.)
 		props.summon(best);
-		props.lift(best, f.index);
-		f.holding = best;
-		f.holdingKind = props.kind(best);
-		f.holdingHalf = props.half(best).x;
-		f.holdingPerson = props.personOf(best) >= 0;
-		// (They turn to face it as they bend for it: see holdProps.)
+		const at = props.position(best);
+		const lay = props.lay(best);
+		const near = props.nearest(best, { x: f.pos.x, y: f.pos.y + 0.4, z: f.pos.z });
+		// (They turn to it as they bend for it: see holdProps.)
+		const way = squareOn(props.kind(best), lay, near, at, f.pos);
+		this.takeHold(f, best, lay, way);
 		this.events.push({ type: "propLift", tick: this.tick, who: f.index, prop: best });
-		return true;
+		return { ...at, lay, way };
 	}
 
-	/** Where a fighter holds their prop: overhead, rising there as they lift it. */
-	private holdPoint(f: FighterState): Vec3 {
+	/** It's in their hands from now on: how it lay, and the way they'll be facing with it. */
+	private takeHold(f: FighterState, i: number, lay: Readonly<Quat>, way: number): void {
 		const props = this.props as Props;
-		const i = f.holding;
-		const half = props.halfHeld(i);
-		const over = { x: f.pos.x, y: f.pos.y + 2 * centreOffset(f.def) + half.y + HELD_OVER, z: f.pos.z };
-		const who = this.crowd?.people[props.personOf(i)];
-		if (who) {
-			// A bystander isn't lifted like a crate: they're held up by the neck, at arm's length, feet off the ground.
-			const s = bodyScale(f.def);
-			const fwd = forwardOf(f);
-			over.x += fwd.x * THROW.neck.reach * s;
-			over.z += fwd.z * THROW.neck.reach * s;
-			over.y = f.pos.y + THROW.neck.height * s - THROW.neck.at * who.scale + half.y;
-		}
-		if (f.action.kind !== "lift") return over;
-		if (f.action.caught && !who) return caughtAt(f, f.action.caught, sinceCaught(f));
-		const from = props.liftFrom(i);
+		props.lift(i, f.index);
+		f.holding = i;
+		f.holdingKind = props.kind(i);
+		f.holdingTurn = heldTurn(props.kind(i), lay, props.yaw(i), way);
+		f.holdingPerson = props.personOf(i) >= 0;
+		props.placed(i, f.heldAt);
+		f.heldWas.set(f.heldAt);
+	}
+
+	/** Where a fighter holds a bystander: up by the neck, at arm's length, feet off the ground (on the way there, lifting them). */
+	private neckPoint(f: FighterState, who: Readonly<Person>): Vec3 {
+		const props = this.props as Props;
+		const s = bodyScale(f.def);
+		const fwd = forwardOf(f);
+		const at = {
+			x: f.pos.x + fwd.x * THROW.neck.reach * s,
+			y: f.pos.y + THROW.neck.height * s - THROW.neck.at * who.scale + props.half(f.holding).y,
+			z: f.pos.z + fwd.z * THROW.neck.reach * s,
+		};
+		const from = f.action.lifted ?? f.action.caught;
+		if (f.action.kind !== "lift" || !from) return at;
 		const t = Math.min(1, f.action.frame / f.action.duration);
 		const k = t * t * (3 - 2 * t);
-		return { x: from.x + (over.x - from.x) * k, y: from.y + (over.y - from.y) * k, z: from.z + (over.z - from.z) * k };
+		return { x: from.x + (at.x - from.x) * k, y: from.y + (at.y - from.y) * k, z: from.z + (at.z - from.z) * k };
+	}
+
+	/** Put what they hold where their hands have it this tick, over their head or on its way there. False if a wall keeps it from them. */
+	private holdIt(f: FighterState): boolean {
+		const i = f.holding;
+		const a = f.action;
+		const yaw = f.facing + f.holdingTurn;
+		if (a.kind === "lift" && a.lifted) {
+			const { at, q } = liftedAt(f, a.lifted, a.frame / a.duration);
+			return this.carryTo(i, at, yaw, q);
+		}
+		if (a.kind === "lift" && a.caught) {
+			const since = sinceCaught(f);
+			const q = carriedAs(f.holdingKind ?? "crate", yaw);
+			return this.carryTo(i, caughtAt(f, a.caught, since), yaw, between(a.caught.lay, q, caughtGone(since).into));
+		}
+		return this.carryTo(i, heldUp(f, 2 * centreOffset(f.def)), yaw);
 	}
 
 	/** Nothing in their hands any more. */
@@ -2391,18 +2418,25 @@ export class Sim {
 			}
 			// (Back over their head after a swing.)
 			if (k === "carry" && f.action.frame <= 1) props.swinging(i, false);
-			// Turning to face it while bending to pick it up (at their usual turning speed).
-			if (k === "lift") faceToward(f, props.liftFrom(i));
-			// (Someone held by the neck faces whoever has them.)
-			const { caught } = f.action;
+			// Turning to it while bending to pick it up (at their usual turning speed).
+			const { lifted } = f.action;
+			if (k === "lift" && lifted) {
+				const { x, y, z } = f.pos;
+				faceToward(f, { x: x + Math.sin(lifted.way), y, z: z + Math.cos(lifted.way) });
+			}
+			const who = this.crowd?.people[props.personOf(i)];
 			if (k !== "lift" && k !== "carry" && k !== "throwProp") this.putDown(f, this.stoppedBy(f));
-			else if (f.holdingPerson) props.carry(i, this.holdPoint(f), f.facing + Math.PI);
-			else if (!this.carryTo(i, this.holdPoint(f), f.facing, k === "lift" ? caught?.lay : undefined)) {
+			// (Someone held by the neck faces whoever has them.)
+			else if (who) props.carry(i, this.neckPoint(f, who), f.facing + Math.PI);
+			else if (!this.holdIt(f)) {
 				// A wall kept it from them: it's out of their hands, where it is.
 				props.release(i, { x: 0, y: 0, z: 0 }, f.index, this.tick, false);
 				this.emptyHands(f);
 				f.action = freeAction();
 			}
+			if (f.holding < 0) continue;
+			f.heldWas.set(f.heldAt);
+			props.placed(i, f.heldAt);
 		}
 	}
 
@@ -2736,33 +2770,32 @@ export class Sim {
 	 * fits, sliding along it, and keeps the way it points while turning would
 	 * put it in the wall. (It's a kinematic body, which the physics would move
 	 * through anything.) Returns false if that leaves it too far from their
-	 * hands to be held. (`lay`: how it lay as it was caught. It's level in their hands by the time it's in them.)
+	 * hands to be held. (`lying`: how it's to lie, on its way up into their hands, where it's level.)
 	 */
-	private carryTo(i: number, at: Vec3, yaw: number, lay?: Readonly<Quat>): boolean {
+	private carryTo(i: number, at: Vec3, yaw: number, lying?: Readonly<Quat>): boolean {
 		const props = this.props as Props;
-		const half = props.halfHeld(i);
+		const half = props.half(i);
 		const pos = props.position(i);
-		let points = props.yaw(i);
+		let lay = props.lay(i);
 		const shape = new RAPIER.Cuboid(half.x - CARRY.skin, half.y - CARRY.skin, half.z - CARRY.skin);
-		const rot = { x: 0, y: Math.sin(points / 2), z: 0, w: Math.cos(points / 2) };
-		if (!this.carryAlong(pos, rot, shape, at.x, at.y, at.z)) {
+		if (!this.carryAlong(pos, lay, shape, at.x, at.y, at.z)) {
 			// Stopped: what's left of the way, a direction at a time (so it slides along what stopped it).
-			this.carryAlong(pos, rot, shape, pos.x, at.y, pos.z);
-			this.carryAlong(pos, rot, shape, at.x, pos.y, pos.z);
-			this.carryAlong(pos, rot, shape, pos.x, pos.y, at.z);
+			this.carryAlong(pos, lay, shape, pos.x, at.y, pos.z);
+			this.carryAlong(pos, lay, shape, at.x, pos.y, pos.z);
+			this.carryAlong(pos, lay, shape, pos.x, pos.y, at.z);
 		}
 		// It turns to the way they face, no faster than `CARRY.turn` (they turn slower than that, so it
 		// keeps up; after a wall has held it back it comes round, not snaps round), and only into room.
-		const turn = angleDelta(points, yaw);
-		const next = Math.abs(turn) <= CARRY.turn ? yaw : points + Math.sign(turn) * CARRY.turn;
-		if (Math.abs(turn) < 1e-6) points = yaw;
-		else {
+		const to = lying ?? carriedAs(props.kind(i), yaw);
+		const turn = turnBetween(lay, to);
+		const next = turn <= CARRY.turn ? to : between(lay, to, CARRY.turn / turn);
+		if (turn > 1e-6) {
 			// (Turned, it must be as far off a wall as moving leaves it: a wall's chunks are a little
 			// smaller than the wall drawn, so only touching them is already in it.)
 			const room = CARRY.gap - CARRY.skin;
 			const inTheWay = this.world.intersectionWithShape(
 				pos,
-				{ x: 0, y: Math.sin(next / 2), z: 0, w: Math.cos(next / 2) },
+				next,
 				new RAPIER.Cuboid(half.x + room, half.y + room, half.z + room),
 				RAPIER.QueryFilterFlags.EXCLUDE_KINEMATIC | RAPIER.QueryFilterFlags.EXCLUDE_SENSORS,
 				undefined,
@@ -2770,14 +2803,11 @@ export class Sim {
 				undefined,
 				(c) => this.stopsCarried(c.handle),
 			);
-			if (!inTheWay) points = next;
+			if (!inTheWay) lay = next;
 		}
 		const off = Math.hypot(at.x - pos.x, at.z - pos.z);
 		if (off > this.carrySlack(i) + CARRY.lost || Math.abs(at.y - pos.y) > CARRY.low + CARRY.lost) return false;
-		const f = lay && this.fighters[props.heldBy(i)];
-		const into = f ? caughtGone(sinceCaught(f)).into : 1;
-		if (lay && into < 1) props.place(i, pos, turnedToward(lay, carriedAs(props.kind(i), yaw), into));
-		else props.carry(i, pos, points);
+		props.place(i, pos, lay);
 		return true;
 	}
 
@@ -3081,13 +3111,10 @@ export class Sim {
 		point.x += v.x * on;
 		point.z += v.z * on;
 		if (props.mass(i) <= CATCH.mass && canLift(kind, f.def)) {
-			props.lift(i, f.index);
-			f.holding = i;
-			f.holdingKind = kind;
-			f.holdingHalf = props.half(i).x;
-			f.holdingPerson = props.personOf(i) >= 0;
+			const lay = props.lay(i);
+			this.takeHold(f, i, lay, f.facing);
 			setAction(f, "lift", CATCH.take);
-			f.action.caught = { x: at.x + v.x * on, y: at.y + v.y * on, z: at.z + v.z * on, lay: props.lay(i) };
+			f.action.caught = { x: at.x + v.x * on, y: at.y + v.y * on, z: at.z + v.z * on, lay };
 			f.buffer = null;
 			f.vel.x = dir.x * CATCH.give;
 			f.vel.z = dir.z * CATCH.give;
@@ -3316,7 +3343,14 @@ export class Sim {
 		const mass = props.mass(i);
 		const weighs = mass / (mass + THROW.stand * (guarded ? THROW.braced : 1));
 		const keeps = weighs * (THROW.roll + THROW.bounce) - THROW.bounce;
-		const after = { x: v.x * keeps, y: THROW.hop * (1 - weighs), z: v.z * keeps };
+		// (Not straight back, but off to the side of them it's on: whoever threw it is coming in after it.)
+		const side = (at.x - victim.pos.x) * dir.z - (at.z - victim.pos.z) * dir.x < 0 ? -1 : 1;
+		const [c, s] = keeps < 0 ? [Math.cos(THROW.aside), Math.sin(THROW.aside) * side] : [1, 0];
+		const after = {
+			x: (v.x * c - v.z * s) * keeps,
+			y: THROW.hop * (1 - weighs),
+			z: (v.z * c + v.x * s) * keeps,
+		};
 		props.struck(i, on, after, ctx.tick + victim.hitStop + 1);
 		if (guarded) {
 			// Blocked: some gets through, and a shove.

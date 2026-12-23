@@ -1,5 +1,7 @@
 import type { PerspectiveCamera } from "three/webgpu";
+import { bodyScale } from "../content/fighters";
 import { SUPER_HURL } from "../content/grabs";
+import { heldHigh } from "../content/swings";
 import { centreOffset, type FighterState } from "../sim/fighter";
 import type { PropBox, Props } from "../sim/props";
 import type { Vec3 } from "../sim/vec";
@@ -344,7 +346,9 @@ export function heldOver(f: Readonly<FighterState>, props: Readonly<Props> | nul
 	if (!props || f.holding < 0 || f.holdingPerson) return null;
 	const half = props.half(f.holding);
 	if (Math.min(half.x, half.z) < CHASE.lid.from) return null;
-	return { under: 2 * centreOffset(f.def), reach: Math.max(half.x, half.z) };
+	// (As low as it comes: a car's wheels hang lower than the floor of it, which is what's on their hands.)
+	const low = heldHigh(props.kind(f.holding), bodyScale(f.def)) - half.y;
+	return { under: Math.min(2 * centreOffset(f.def), low), reach: Math.max(half.x, half.z) };
 }
 
 /** A super hurl, as the picture has it: the way they go (along the ground), whether it's the one followed who's thrown, and whether they've been let go of yet. */

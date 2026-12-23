@@ -1,7 +1,7 @@
 import { bodyScale } from "../content/fighters";
-import { CATCH, PROP_SPECS } from "../content/props";
-import { HELD_OVER, type Quat } from "../content/swings";
-import { centreOffset, type FighterState, forwardOf } from "./fighter";
+import { CATCH, HOLD, PROP_SPECS } from "../content/props";
+import { heldHigh } from "../content/swings";
+import { type FighterState, forwardOf } from "./fighter";
 import type { Vec3 } from "./vec";
 
 /**
@@ -22,25 +22,19 @@ export function caughtGone(since: number): { into: number; up: number; back: num
 
 /** Where the middle of it is (`from`: where it was as they caught it). */
 export function caughtAt(f: Readonly<FighterState>, from: Readonly<Vec3>, since: number): Vec3 {
-	const { half } = PROP_SPECS[f.holdingKind ?? "crate"];
+	const kind = f.holdingKind ?? "crate";
+	const { half, palms } = PROP_SPECS[kind];
 	const { into, up, back } = caughtGone(since);
 	const fwd = forwardOf(f);
-	const out = (f.def.radius * CATCH.hug + half.z) * (1 - back);
-	const high = Math.min(from.y - f.pos.y, CATCH.high * bodyScale(f.def) + half.y * 0.5);
-	const over = 2 * centreOffset(f.def) + half.y + HELD_OVER;
+	const size = bodyScale(f.def);
+	const hugged = f.def.radius * CATCH.hug + half.z;
+	const out = hugged + (HOLD.ahead * size - hugged) * back;
+	const high = Math.min(from.y - f.pos.y, CATCH.high * size + (palms?.under ?? half.y));
+	const over = heldHigh(kind, size);
 	const at = { x: f.pos.x + fwd.x * out, y: f.pos.y + high + (over - high) * up, z: f.pos.z + fwd.z * out };
 	return {
 		x: from.x + (at.x - from.x) * into,
 		y: from.y + (at.y - from.y) * into,
 		z: from.z + (at.z - from.z) * into,
 	};
-}
-
-/** Some of the way from lying one way to lying another, the short way round. */
-export function turnedToward(a: Readonly<Quat>, b: Readonly<Quat>, k: number): Quat {
-	const same = a.x * b.x + a.y * b.y + a.z * b.z + a.w * b.w < 0 ? -1 : 1;
-	const mix = (p: number, q: number) => p * same + (q - p * same) * k;
-	const q = { x: mix(a.x, b.x), y: mix(a.y, b.y), z: mix(a.z, b.z), w: mix(a.w, b.w) };
-	const d = Math.hypot(q.x, q.y, q.z, q.w) || 1;
-	return { x: q.x / d, y: q.y / d, z: q.z / d, w: q.w / d };
 }
