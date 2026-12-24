@@ -1,5 +1,5 @@
 import { CUT } from "../content/power";
-import { CATCH, PROP_SPECS, type PropDef, type PropSpec, PUNT, THROW } from "../content/props";
+import { CATCH, PROP_SPECS, type PropDef, type PropSpec, PUNT, SHIELD, THROW } from "../content/props";
 import { carriedAs, isPost, type Quat, SWUNG } from "../content/swings";
 import { WRECK } from "../content/wreck";
 import * as maths from "../maths";
@@ -57,6 +57,8 @@ interface Prop {
 	fuse: number;
 	/** It has blown up (it only does once). */
 	exploded: boolean;
+	/** Still let into the street, where it was put (see `PropSpec.set`): not a body in the world yet. */
+	set: boolean;
 }
 
 /**
@@ -100,6 +102,9 @@ const SOLID_TO_NOTHING = 0;
 export class Props {
 	private readonly list: Prop[] = [];
 	private readonly byCollider = new Map<number, number>();
+	/** The one that's being driven, fast enough to knock down whoever's in front of it (-1: none), and the tick it set off. */
+	driven = -1;
+	drivenFrom = 0;
 	/** For drawing: position and rotation (x, y, z, qx, qy, qz, qw) per prop, now and a tick ago. */
 	readonly now: Float32Array;
 	readonly before: Float32Array;
@@ -127,6 +132,10 @@ export class Props {
 		this.firstPerson = defs.length;
 		for (const def of defs) {
 			const spec = PROP_SPECS[def.kind];
+			if (spec.set) {
+				this.list.push({ ...EMPTY, def, spec, met: [], health: spec.health, set: true });
+				continue;
+			}
 			const desc = (spec.anchored ? RAPIER.RigidBodyDesc.fixed() : RAPIER.RigidBodyDesc.dynamic())
 				.setTranslation(def.at.x, spec.half.y + 0.01, def.at.z)
 				.setRotation({ x: 0, y: maths.sin(def.yaw / 2), z: 0, w: maths.cos(def.yaw / 2) })
@@ -144,61 +153,12 @@ export class Props {
 			// Start at rest.
 			body.sleep();
 			this.byCollider.set(collider.handle, this.list.length);
-			this.list.push({
-				def,
-				spec,
-				body,
-				collider: collider.handle,
-				health: spec.health,
-				broken: false,
-				heldBy: -1,
-				thrownBy: -1,
-				force: 1,
-				threw: -1,
-				met: [],
-				landed: Number.NEGATIVE_INFINITY,
-				brokenBy: null,
-				cut: null,
-				parted: false,
-				past: false,
-				passing: -1,
-				spare: -1,
-				cutFrom: -1,
-				thrownAt: 0,
-				worn: 0,
-				stopped: null,
-				fuse: -1,
-				exploded: false,
-			});
+			this.list.push({ ...EMPTY, def, spec, body, collider: collider.handle, met: [], health: spec.health });
 		}
 		// A slot for each bystander: empty (no body) until someone picks them up.
 		for (let k = 0; k < (crowd?.people.length ?? 0); k++) {
-			this.list.push({
-				def: { kind: "person", at: { x: 0, z: 0 }, yaw: 0 },
-				spec: PROP_SPECS.person,
-				body: null,
-				collider: -1,
-				health: PROP_SPECS.person.health,
-				broken: false,
-				heldBy: -1,
-				thrownBy: -1,
-				force: 1,
-				threw: -1,
-				met: [],
-				landed: Number.NEGATIVE_INFINITY,
-				brokenBy: null,
-				cut: null,
-				parted: false,
-				past: false,
-				passing: -1,
-				spare: -1,
-				cutFrom: -1,
-				thrownAt: 0,
-				worn: 0,
-				stopped: null,
-				fuse: -1,
-				exploded: false,
-			});
+			const def: PropDef = { kind: "person", at: { x: 0, z: 0 }, yaw: 0 };
+			this.list.push({ ...EMPTY, def, spec: PROP_SPECS.person, met: [], health: PROP_SPECS.person.health });
 		}
 		// And a slot for the other half of anything that can be cut in two: empty until it is.
 		this.firstHalf = this.list.length;
@@ -206,38 +166,20 @@ export class Props {
 			const whole = this.list[i] as Prop;
 			if (whole.spec.breaks !== "wreck") continue;
 			whole.spare = this.list.length;
-			this.list.push({
-				def: whole.def,
-				spec: whole.spec,
-				body: null,
-				collider: -1,
-				health: 0,
-				broken: true,
-				heldBy: -1,
-				thrownBy: -1,
-				force: 1,
-				threw: -1,
-				met: [],
-				landed: Number.NEGATIVE_INFINITY,
-				brokenBy: null,
-				cut: null,
-				parted: false,
-				past: false,
-				passing: -1,
-				spare: -1,
-				cutFrom: i,
-				thrownAt: 0,
-				worn: 0,
-				stopped: null,
-				fuse: -1,
-				exploded: false,
-			});
+			this.list.push({ ...EMPTY, def: whole.def, spec: whole.spec, met: [], health: 0, broken: true, cutFrom: i });
 		}
 		this.now = new Float32Array(this.list.length * 7);
 		this.going = new Float32Array(this.list.length * 3);
 		this.before = new Float32Array(this.list.length * 7);
+		// (What's let into the street has no body to say where it is.)
+		for (const [i, p] of this.list.entries()) if (p.set) this.now.set(this.lies(p), i * 7);
 		this.afterStep();
 		this.before.set(this.now);
+	}
+
+	/** Where something let into the street is, and which way round. */
+	private lies({ def, spec }: Prop): Seven {
+		return [def.at.x, spec.half.y + 0.01, def.at.z, 0, maths.sin(def.yaw / 2), 0, maths.cos(def.yaw / 2)];
 	}
 
 	/**
@@ -268,6 +210,7 @@ export class Props {
 		});
 		for (let i = 0; i < this.firstPerson; i++) {
 			const p = this.list[i] as Prop;
+			if (p.set) continue;
 			const there = this.shifted(i);
 			const halves = p.cut ? [there, this.shifted(p.spare)] : [there];
 			for (const [k, s] of halves.entries()) {
@@ -279,7 +222,8 @@ export class Props {
 				const moved = !this.atHome(which);
 				if (!moved && !p.broken && !p.cut && s.health === p.spec.health) continue;
 				if (!moved || !inTheWay(which)) left.push(s);
-				else if (p.broken || p.cut || !this.roomAtHome(i)) left.push(gone(i, k > 0));
+				// (Nobody puts a manhole cover back where it came from.)
+				else if (p.broken || p.cut || p.spec.set || !this.roomAtHome(i)) left.push(gone(i, k > 0));
 				else if (s.health !== p.spec.health) left.push({ ...s, ...this.home(i) });
 			}
 		}
@@ -290,7 +234,7 @@ export class Props {
 	private shifted(i: number): Shifted | null {
 		const p = this.list[i] as Prop;
 		// (What only goes up in smoke will have, by the next round.)
-		if (!p.body || (p.fuse >= 0 && p.spec.breaks !== "wreck")) return null;
+		if (!p.body || (p.fuse >= 0 && p.spec.breaks !== "wreck" && !p.spec.shocks)) return null;
 		const [x, y, z, qx, qy, qz, qw] = this.now.subarray(i * 7, i * 7 + 7) as unknown as Seven;
 		const in32 = (v: number) => Math.round(v * SHIFTED) + 0;
 		const lies = (v: number) => Math.round(v * LAYS) + 0;
@@ -344,10 +288,12 @@ export class Props {
 			if (!p) continue;
 			if (!s.at) {
 				if (p.body) this.takeAway(p);
+				p.set = false;
 				p.health = 0;
 				p.broken = true;
 				continue;
 			}
+			this.summon(i);
 			const [x, y, z] = s.at;
 			const at = { x: x / SHIFTED, y: y / SHIFTED, z: z / SHIFTED };
 			const long = maths.hypot(...s.lay) || 1;
@@ -427,12 +373,38 @@ export class Props {
 		return this.crowd.people[k] ?? null;
 	}
 
+	/** Is it still let into the street, where it was put? */
+	isSet(i: number): boolean {
+		return (this.list[i] as Prop).set;
+	}
+
 	/**
-	 * Take a bystander off the street: from now until they're let go they're
-	 * a body in the physics world like any other prop. (Call before lift.)
+	 * Take a bystander off the street, or a manhole cover out of it: from now
+	 * on (or until a bystander's let go) it's a body in the physics world like
+	 * any other prop. (Call before lift.)
 	 */
 	summon(i: number): void {
 		const p = this.list[i] as Prop;
+		if (p.set) {
+			const { half, mass, friction } = p.spec;
+			const [x, y, z, , qy, , qw] = this.lies(p);
+			p.set = false;
+			p.body = this.world.createRigidBody(
+				RAPIER.RigidBodyDesc.dynamic()
+					.setTranslation(x, y, z)
+					.setRotation({ x: 0, y: qy, z: 0, w: qw })
+					.setLinearDamping(DRAG)
+					.setAngularDamping(0.4)
+					.setCanSleep(true),
+			);
+			const { handle } = this.world.createCollider(
+				RAPIER.ColliderDesc.cuboid(half.x, half.y, half.z).setMass(mass).setFriction(friction).setRestitution(0.1),
+				p.body,
+			);
+			p.collider = handle;
+			this.byCollider.set(handle, i);
+			return;
+		}
 		const k = this.personOf(i);
 		const who = this.crowd?.people[k];
 		if (!who || p.body || !this.crowd) return;
@@ -781,6 +753,7 @@ export class Props {
 	loose(i: number): boolean {
 		const p = this.list[i] as Prop;
 		if (this.bystander(i)) return this.crowd?.grabbable(this.personOf(i)) ?? false;
+		if (p.set) return true;
 		if (p.body === null || p.heldBy >= 0 || p.thrownBy >= 0) return false;
 		return p.spec.breaks === "snap" ? p.broken && p.worn < SWUNG.post : !p.broken;
 	}
@@ -857,6 +830,37 @@ export class Props {
 		const { x, y, z, w } = this.lay(i);
 		const up = [2 * (x * y + w * z), 1 - 2 * (x * x + z * z), 2 * (y * z - w * x)] as const;
 		return this.position(i).y + Math.abs(up[0]) * half.x + Math.abs(up[1]) * half.y + Math.abs(up[2]) * half.z;
+	}
+
+	/**
+	 * How fast it's dragging over the street (m/s): something of metal, loose, right down on the ground and sliding. 0:
+	 * it isn't. (On its wheels, a car rolls.)
+	 */
+	dragging(i: number): number {
+		const { spec, body, thrownBy } = this.list[i] as Prop;
+		if (spec.material !== "metal" || !body?.isDynamic() || body.isSleeping()) return 0;
+		const v = body.linvel();
+		const flat = maths.hypot(v.x, v.z);
+		if (flat < DRAGS.from || Math.abs(v.y) > DRAGS.level) return 0;
+		const at = this.position(i).y;
+		if (2 * at - this.top(i) > DRAGS.near) return 0;
+		const { x, z } = this.lay(i);
+		const wheels = (spec.kind === "car" || spec.kind === "van") && 1 - 2 * (x * x + z * z) > 0.8;
+		return wheels || (thrownBy < 0 && flat < DRAGS.from * 2) ? 0 : flat;
+	}
+
+	/** Where one corner of its box is (`k`: 0 to 7), as it lies. */
+	corner(i: number, k: number, out: Vec3): Vec3 {
+		const { half } = (this.list[i] as Prop).spec;
+		const [x, y, z, qx, qy, qz, qw] = this.now.subarray(i * 7, i * 7 + 7) as unknown as Seven;
+		const at = unrotate(
+			{ x: -qx, y: -qy, z: -qz, w: qw },
+			{ x: k & 1 ? half.x : -half.x, y: k & 4 ? half.y : -half.y, z: k & 2 ? half.z : -half.z },
+		);
+		out.x = x + at.x;
+		out.y = y + at.y;
+		out.z = z + at.z;
+		return out;
 	}
 
 	/** How it lies. */
@@ -977,8 +981,11 @@ export class Props {
 		return (this.list[i] as Prop).force;
 	}
 
-	/** Let go of it at a speed: thrown (dangerous until it slows) or just dropped. */
-	release(i: number, vel: Vec3, by: number, tick: number, thrown: boolean): void {
+	/**
+	 * Let go of it at a speed: thrown (dangerous until it slows) or just dropped. (`turns`: how it's to turn over as it
+	 * goes, in radians a second about each axis of the world, if there's more to it than being thrown.)
+	 */
+	release(i: number, vel: Vec3, by: number, tick: number, thrown: boolean, turns?: Readonly<Vec3>): void {
 		const p = this.list[i] as Prop;
 		p.heldBy = -1;
 		p.stopped = null;
@@ -993,8 +1000,15 @@ export class Props {
 		// way, and bounced over whoever it was thrown at.)
 		const { half, mass } = p.spec;
 		const over = thrown ? Math.min(0.3, 0.2 / maths.hypot(half.x, half.y, half.z)) : 0;
-		const spin = { x: vel.z * over, y: thrown ? 2 : 0, z: -vel.x * over };
-		if (thrown && mass <= CATCH.mass && half.x > maths.hypot(half.y, half.z)) {
+		const spin = turns ? { ...turns } : { x: vel.z * over, y: thrown ? 2 : 0, z: -vel.x * over };
+		if (thrown && p.spec.shield && !turns) {
+			// (A cover goes flat, round and round about its own middle.)
+			const { x, y, z, w } = p.body.rotation();
+			const up = unrotate({ x: -x, y: -y, z: -z, w }, { x: 0, y: SHIELD.spin, z: 0 });
+			spin.x = up.x;
+			spin.y = up.y;
+			spin.z = up.z;
+		} else if (thrown && !turns && mass <= CATCH.mass && half.x > maths.hypot(half.y, half.z)) {
 			// (A bench goes over and over about its own length, whichever way that points, and stays level: end over end, an
 			// end of it came down on whoever had ducked for it to go over them.)
 			const { x, y, z, w } = p.body.rotation();
@@ -1022,6 +1036,15 @@ export class Props {
 		const p = this.list[i] as Prop;
 		p.thrownBy = -1;
 		p.body?.enableCcd(false);
+	}
+
+	/** One that's being driven (see `Getaway`): this fast over the ground, and turning so much about up. The rest is its own. */
+	drive(i: number, x: number, z: number, turn: number): void {
+		const b = (this.list[i] as Prop).body;
+		if (!b?.isDynamic()) return;
+		const w = b.angvel();
+		b.setLinvel({ x, y: b.linvel().y, z }, true);
+		b.setAngvel({ x: w.x, y: turn, z: w.z }, true);
 	}
 
 	/** How fast it's turning over (radians a second about each axis of the world). */
@@ -1101,15 +1124,22 @@ export class Props {
 			p.heldBy = -1;
 			p.thrownBy = -1;
 			if (p.spec.breaks === "snap" || p.spec.anchored) p.body.setBodyType(RAPIER.RigidBodyType.Dynamic, true);
-			// Something that blows up burns first (and stays until it does).
+			// Something that blows up burns first (and stays until it does); and something live crackles.
 			if (p.spec.explodes) p.fuse = p.spec.explodes.fuse;
+			else if (p.spec.shocks) p.fuse = p.spec.shocks.fuse;
 			else if (p.spec.breaks === "smash") {
 				this.world.removeRigidBody(p.body);
 				p.body = null;
 				return { broke, damage: dealt };
 			}
 		}
-		if (p.body.isDynamic()) p.body.applyImpulseAtPoint(impulse, point, true);
+		if (p.body.isDynamic()) {
+			// (A junction box is on the end of its cables: it goes over where it stands, whatever has gone into it.)
+			const much = maths.hypot(impulse.x, impulse.y, impulse.z);
+			const most = p.spec.shocks ? p.spec.mass * TIED_DOWN : much;
+			const k = much > most ? most / much : 1;
+			p.body.applyImpulseAtPoint({ x: impulse.x * k, y: impulse.y * k, z: impulse.z * k }, point, true);
+		}
 		return { broke, damage: dealt };
 	}
 
@@ -1160,7 +1190,20 @@ export class Props {
 
 	/** Broken and about to blow up. */
 	burning(i: number): boolean {
-		return (this.list[i] as Prop).fuse >= 0;
+		const { fuse, spec } = this.list[i] as Prop;
+		return fuse >= 0 && !spec.shocks;
+	}
+
+	/** Broken open and crackling: ticks till it goes off (-1: it isn't; see `PropSpec.shocks`). */
+	crackling(i: number): number {
+		const { fuse, spec } = this.list[i] as Prop;
+		return spec.shocks ? fuse : -1;
+	}
+
+	/** It goes off here and now, through whoever has just broken it open with their own body. */
+	goesOff(i: number): void {
+		const p = this.list[i] as Prop;
+		if (p.spec.shocks && p.fuse > 0) p.fuse = 0;
 	}
 
 	/** Put it out before it blows up: a wreck like any other from then on, and that's all. False: it wasn't burning. */
@@ -1373,6 +1416,40 @@ export class Props {
 }
 
 type Seven = [number, number, number, number, number, number, number];
+
+/** What's full of live cable is knocked off its base no faster than this (m/s). */
+const TIED_DOWN = 1.6;
+/**
+ * Metal drags over the street from so fast (m/s), with the lowest of it this near the ground (m), going neither up nor
+ * down much (m/s).
+ */
+const DRAGS = { from: 1.5, near: 0.07, level: 1.5 };
+
+/** A prop that isn't anywhere, and that nothing has been done to. */
+const EMPTY = {
+	body: null,
+	collider: -1,
+	health: 0,
+	broken: false,
+	heldBy: -1,
+	thrownBy: -1,
+	force: 1,
+	threw: -1,
+	landed: Number.NEGATIVE_INFINITY,
+	brokenBy: null,
+	cut: null,
+	parted: false,
+	past: false,
+	passing: -1,
+	spare: -1,
+	cutFrom: -1,
+	thrownAt: 0,
+	worn: 0,
+	stopped: null,
+	fuse: -1,
+	exploded: false,
+	set: false,
+} satisfies Omit<Prop, "def" | "spec" | "met">;
 
 /** The heaviest thing a body knocks aside as it goes down (kg): a bench, not a barrier. */
 const LIGHT_MASS = 100;

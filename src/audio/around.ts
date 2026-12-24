@@ -1,23 +1,27 @@
+import { GETAWAY } from "../content/getaway";
+import { PROP_SPECS } from "../content/props";
 import type { Sim } from "../sim/sim";
 import type { Vec3 } from "../sim/vec";
 import type { Locate } from "./synth";
 
 /**
  * What goes on all the time round a fight: the city's far-off traffic, the murmur of whoever's watching, rain, a wreck
- * on fire, a broken main, a cape in the wind of someone going flat out. Each is a loop made once, with the audio
- * context, that runs from then on and is silent till there's something to hear: only how loud it is, and where, ever
+ * on fire, a broken main, a cape in the wind of someone going flat out, metal dragging over the street, live cable in a
+ * box that's been broken open, a car's engine. Each is a loop made once, with the audio context, that runs from then on
+ * and is silent till there's something to hear: only how loud it is, and where (and how fast an engine turns), ever
  * changes (`Loops.set`).
  */
-export type LoopName = "city" | "murmur" | "rain" | "fire" | "water" | "cape";
+export type LoopName = "city" | "murmur" | "rain" | "fire" | "water" | "cape" | "drag" | "live" | "engine";
 
 /**
  * One of them as it's heard now: how loud (against its own loudest), how far to one side, and how much of it is
- * dulled, as by a roof.
+ * dulled, as by a roof. `turns`: how fast it goes round, against how it was made (left out: as it was).
  */
 export interface Running {
 	level: number;
 	pan: number;
 	dull: number;
+	turns?: number;
 }
 
 export type Around = Record<LoopName, Running>;
@@ -37,7 +41,8 @@ export const DRY: Readonly<Air> = { rain: 0, wet: 0, under: 0 };
  * How loud each is at its loudest, in the clear and dulled (what's left of it then is low, so there's more of it); and
  * how long it takes to get to where it's told (s). Measured, after the limiter: rain at -35 LUFS, -40 under a roof,
  * where next to nothing of it is left over 3 kHz; a car on fire near by -36 as it catches and -24 as it goes up; a main
- * near by -33; a cape in a sprint -38. (A jab landing is -20.)
+ * near by -33; a cape in a sprint -38; a motorbike on its side at full speed -30; a box of live cable -36 as it's broken
+ * open and -28 as it goes off; a car's engine -31 idling and -24 flat out. (A jab landing is -19.)
  */
 export const AROUND: Readonly<Record<LoopName, { clear: number; dulled: number; ease: number }>> = {
 	city: { clear: 0.05, dulled: 0.025, ease: 0.3 },
@@ -46,16 +51,44 @@ export const AROUND: Readonly<Record<LoopName, { clear: number; dulled: number; 
 	fire: { clear: 0.2, dulled: 0.2, ease: 0.04 },
 	water: { clear: 0.095, dulled: 0.13, ease: 0.12 },
 	cape: { clear: 0.2, dulled: 0.2, ease: 0.07 },
+	drag: { clear: 0.12, dulled: 0.14, ease: 0.025 },
+	live: { clear: 0.2, dulled: 0.2, ease: 0.015 },
+	engine: { clear: 0.016, dulled: 0.014, ease: 0.07 },
 };
 
 /** A wreck's fire as it catches, against how it is as it blows up: it's the warning there is of that. */
 const CAUGHT = 0.25;
 /** And what goes on burning after (see `Fires`), against the same: the wreck, and fuel on the ground; up in so many ticks, and down over its last. */
 const BURNS = { wreck: 0.4, fuel: 0.3, takes: 20, dies: 90 };
+/** Metal on stone: how fast it's going when it's at its loudest (m/s). */
+const FULL_DRAG = 14;
+/** A box of live cable as it's broken open, against how it is as it goes off: a warning too. */
+const OPENED = 0.35;
+/**
+ * A car's engine: how loud it is idling, against flat out; and how fast it turns, against that, for how fast the car's
+ * going: up through one gear to where it changes (m/s), and on from lower down in the next.
+ */
+const REVS = { idle: 0.55, change: 4, first: [1, 2.2], next: [1.45, 2.1] } as const;
+/** How fast the engine of a car going at so many metres a second turns, against idling. */
+export function revs(speed: number): number {
+	const { change, first, next } = REVS;
+	const [[from, to], t] = speed < change ? [first, speed / change] : [next, Math.min(1, speed / change - 1)];
+	return from + (to - from) * t;
+}
 
 export const silence = (): Around => {
 	const none = () => ({ level: 0, pan: 0, dull: 0 });
-	return { city: none(), murmur: none(), rain: none(), fire: none(), water: none(), cape: none() };
+	return {
+		city: none(),
+		murmur: none(),
+		rain: none(),
+		fire: none(),
+		water: none(),
+		cape: none(),
+		drag: none(),
+		live: none(),
+		engine: none(),
+	};
 };
 
 /**
@@ -65,17 +98,25 @@ export const silence = (): Around => {
 const DULL = { from: 8000, all: 750 };
 
 /**
- * What's burning and what's spraying, each from the nearest of them: a wreck louder and louder through its fuse, till
- * it goes up, and then what that leaves burning, steadily; the main under a hydrant for as long as it sprays, which is till the fight ends. Where they are is asked
- * at a glance, every frame; the walls in the way of one, only as it starts and when there's a `look` due.
+ * What's burning, spraying, dragging over the street and spitting sparks, each from the nearest of them: a wreck louder
+ * and louder through its fuse, till it goes up, and then what that leaves burning, steadily; the main under a hydrant
+ * for as long as it sprays, which is till the fight ends; anything of metal by how fast it's sliding; a box of live
+ * cable louder and louder till it goes off; and the car somebody's driving off in. Where they are is asked at a glance,
+ * every frame; the walls in the way of one, only as it starts and when there's a `look` due.
  */
 export function wreckage(sim: Sim, locate: Locate, now: Around, look = true): void {
-	const was = { fire: now.fire.level, water: now.water.level };
-	const from: Record<"fire" | "water", Readonly<Vec3> | null> = { fire: null, water: null };
-	now.fire.level = now.water.level = 0;
+	const was = OF_THINGS.map((what) => now[what].level);
+	const from: Record<OfThings, Readonly<Vec3> | null> = {
+		fire: null,
+		water: null,
+		drag: null,
+		live: null,
+		engine: null,
+	};
+	for (const what of OF_THINGS) now[what].level = 0;
 	const props = sim.props;
 	if (!props) return;
-	const nearest = (what: "fire" | "water", p: Readonly<Vec3>, much: number) => {
+	const nearest = (what: OfThings, p: Readonly<Vec3>, much: number) => {
 		const v = locate(p, true);
 		// (Squared: one across the street is there, and no more than that.)
 		const level = much * v.level * v.level;
@@ -89,19 +130,35 @@ export function wreckage(sim: Sim, locate: Locate, now: Around, look = true): vo
 		else if (props.kind(i) === "hydrant" && !props.present(i)) {
 			const { x, z } = props.def(i).at;
 			nearest("water", { x, y: 1, z }, 1);
+		} else {
+			const fuse = props.crackling(i);
+			const { shocks } = PROP_SPECS[props.kind(i)];
+			if (fuse >= 0 && shocks) nearest("live", props.position(i), OPENED + (1 - OPENED) * (1 - fuse / shocks.fuse));
+			const drags = props.dragging(i);
+			if (drags > 0) nearest("drag", props.position(i), Math.min(1, drags / FULL_DRAG));
 		}
+	}
+	const car = sim.getaway;
+	// (Till it pulls away, what's heard is it being started.)
+	if (car?.phase === "going") {
+		nearest("engine", props.position(car.car), Math.min(1, REVS.idle + (1 - REVS.idle) * (car.speed / GETAWAY.speed)));
+		now.engine.turns = revs(car.speed);
 	}
 	for (const f of sim.fires.list) {
 		const much = Math.min(1, f.age / BURNS.takes) * Math.min(1, (f.lasts - f.age) / BURNS.dies);
 		nearest("fire", f.at, much * (f.prop < 0 ? BURNS.fuel : BURNS.wreck));
 	}
-	for (const what of ["fire", "water"] as const) {
+	for (const [k, what] of OF_THINGS.entries()) {
 		const p = from[what];
-		if (!p || !(look || was[what] === 0)) continue;
+		if (!p || !(look || was[k] === 0)) continue;
 		const cut = locate(p).cut ?? DULL.from;
 		now[what].dull = Math.max(0, Math.min(1, Math.log(DULL.from / cut) / Math.log(DULL.from / DULL.all)));
 	}
 }
+
+/** Those of them that come from things in the street. */
+export const OF_THINGS = ["fire", "water", "drag", "live", "engine"] as const;
+type OfThings = (typeof OF_THINGS)[number];
 
 /**
  * How fast a cape has to go before it's heard (m/s: a run's just under it), and how fast it's at its loudest (a
@@ -130,22 +187,24 @@ export class Loops {
 	private readonly running: Record<LoopName, (now: Running, at: number) => void>;
 
 	constructor(ctx: BaseAudioContext, out: AudioNode) {
+		const run = (buffer: AudioBuffer) => {
+			const src = ctx.createBufferSource();
+			src.buffer = buffer;
+			src.loop = true;
+			src.start();
+			return src;
+		};
 		const from = (...buffers: AudioBuffer[]) => {
 			const all = ctx.createGain();
-			for (const buffer of buffers) {
-				const src = ctx.createBufferSource();
-				src.buffer = buffer;
-				src.loop = true;
-				src.connect(all);
-				src.start();
-			}
+			for (const buffer of buffers) run(buffer).connect(all);
 			return all;
 		};
-		const put = (name: LoopName, source: AudioNode) => level(ctx, source, out, AROUND[name]);
+		const put = (name: LoopName, source: AudioNode, turns?: AudioParam) => level(ctx, source, out, AROUND[name], turns);
 		const far = ctx.createBiquadFilter();
 		far.type = "lowpass";
 		far.frequency.value = 500;
 		from(loop(ctx, 4, 1, rumble)).connect(far);
+		const motor = run(loop(ctx, (4 * 16) / FIRES, 1, idling));
 		this.running = {
 			city: put("city", far),
 			murmur: put("murmur", murmur(ctx, from(loop(ctx, 3, 1, () => noise)))),
@@ -154,6 +213,10 @@ export class Loops {
 			fire: put("fire", from(loop(ctx, 2.3, 1, roar), scattered(ctx, 3.7, 1, 24, crackle))),
 			water: put("water", from(loop(ctx, 2.9, 1, jet), scattered(ctx, 4.1, 1, 60, splash))),
 			cape: put("cape", from(loop(ctx, 2.7, 1, flap))),
+			drag: put("drag", from(loop(ctx, 2.1, 1, rasp))),
+			live: put("live", from(loop(ctx, 1.9, 1, buzz), scattered(ctx, 2.6, 1, 30, crackle))),
+			// (As long as so many turns of it, so its end meets its start in step.)
+			engine: put("engine", motor, motor.playbackRate),
 		};
 	}
 
@@ -164,7 +227,13 @@ export class Loops {
 }
 
 /** A loop's own way out: in the clear, and dulled, and which side it's on. Nothing's told to change but what has. */
-function level(ctx: BaseAudioContext, source: AudioNode, out: AudioNode, how: (typeof AROUND)[LoopName]) {
+function level(
+	ctx: BaseAudioContext,
+	source: AudioNode,
+	out: AudioNode,
+	how: (typeof AROUND)[LoopName],
+	turning?: AudioParam,
+) {
 	const clear = ctx.createGain();
 	clear.gain.value = 0;
 	const dulled = ctx.createGain();
@@ -177,7 +246,13 @@ function level(ctx: BaseAudioContext, source: AudioNode, out: AudioNode, how: (t
 	source.connect(low).connect(dulled).connect(side);
 	side.connect(out);
 	const was = [0, 0, 0];
+	let turned = 1;
 	return (now: Running, at: number) => {
+		const turns = now.turns ?? 1;
+		if (turning && now.level > 0 && Math.abs(turns - turned) > 0.004) {
+			turned = turns;
+			turning.setTargetAtTime(turns, at, how.ease);
+		}
 		const to = [now.level * (1 - now.dull) * how.clear, now.level * now.dull * how.dulled, now.pan];
 		for (const [i, param] of [clear.gain, dulled.gain, side.pan].entries()) {
 			const v = to[i] as number;
@@ -377,6 +452,104 @@ const flap: Written = (rate) => {
 		soft += (high - soft) * top;
 		low += (soft - low) * foot;
 		return ((soft - low) * 1.6 + (w - high) * 0.12 * level) * (0.12 + held);
+	};
+};
+
+/** Metal dragged over stone: a harsh rasp that catches and lets go, and two notes of the metal's own groaning in it. */
+const rasp: Written = (rate) => {
+	const top = pole(3300, rate);
+	const foot = pole(800, rate);
+	const jolt = pole(38, rate);
+	const drift = pole(5, rate);
+	const turns = [2 * Math.PI * (430 / rate), 2 * Math.PI * (1170 / rate)] as const;
+	let high = 0;
+	let soft = 0;
+	let low = 0;
+	let catches = 0;
+	let wander = 0;
+	let a = 0;
+	let b = 0;
+	return () => {
+		high += (noise() - high) * top;
+		soft += (high - soft) * top;
+		low += (soft - low) * foot;
+		catches += (noise() - catches) * jolt;
+		wander += (noise() - wander) * drift;
+		const much = Math.max(0.12, 0.75 + 7 * catches);
+		a += turns[0] * (1 + 1.6 * wander);
+		b += turns[1] * (1 + 2.4 * wander);
+		return ((soft - low) * 1.5 + 0.12 * Math.sin(a) + 0.09 * Math.sin(b)) * much;
+	};
+};
+
+/** Live cable arcing: the mains' own buzz, a hundred pulses a second, cutting in and out as the arc does. */
+const buzz: Written = (rate) => {
+	const top = pole(3800, rate);
+	const snap = pole(260, rate);
+	let turned = 0;
+	let left = 0;
+	let on = 0;
+	let held = 0;
+	let soft = 0;
+	return () => {
+		if (--left <= 0) {
+			left = Math.ceil((0.012 + 0.07 * Math.random() ** 2) * rate);
+			on = Math.random() < 0.72 ? 0.45 + 0.55 * Math.random() : 0.04;
+		}
+		held += (on - held) * snap;
+		turned = (turned + 100 / rate) % 1;
+		const pulse = turned < 0.16 ? 1 - turned / 0.16 : 0;
+		soft += (held * (pulse - 0.08) * (0.75 + 0.75 * noise()) - soft) * top;
+		return soft * 1.7;
+	};
+};
+
+/** How often a car's engine fires as it idles (times a second). */
+const FIRES = 32;
+
+/**
+ * A car's engine, idling: each of its four cylinders firing in turn, none as hard as the next, into a pipe that rings
+ * with it; and over that the clatter of its valves. (Going, it's the same turned over faster: see `revs`.)
+ */
+const idling: Written = (rate) => {
+	const hard = [1, 0.74, 0.92, 0.66];
+	// Each of the pipe's own notes (Hz), how long it rings (s), and how much of it there is.
+	const rings = [
+		[88, 0.03, 0.5],
+		[214, 0.016, 0.42],
+		[520, 0.008, 0.34],
+		[1250, 0.0035, 0.2],
+	].map(([hz, last, much]) => {
+		const w = (2 * Math.PI * (hz as number)) / rate;
+		const r = Math.exp(-1 / ((last as number) * rate));
+		return { a: 2 * r * Math.cos(w), b: r * r, in: (much as number) * Math.sin(w), y: 0, z: 0 };
+	});
+	const top = pole(3400, rate);
+	const foot = pole(1500, rate);
+	const each = rate / FIRES;
+	let i = 0;
+	let n = 0;
+	let kick = 0;
+	let high = 0;
+	let low = 0;
+	return () => {
+		if (i-- <= 0) {
+			i += each;
+			kick = (hard[n++ % 4] as number) * (0.93 + 0.14 * Math.random());
+		}
+		// (It's let go in a couple of milliseconds, not all at once: that would only click.)
+		const push = kick * (1 + 0.5 * noise());
+		kick *= 1 - pole(170, rate);
+		let sum = 0;
+		for (const ring of rings) {
+			const v = ring.a * ring.y - ring.b * ring.z + ring.in * push;
+			ring.z = ring.y;
+			ring.y = v;
+			sum += v;
+		}
+		high += (noise() - high) * top;
+		low += (high - low) * foot;
+		return sum * 0.5 + (high - low) * (0.05 + 0.5 * kick);
 	};
 };
 

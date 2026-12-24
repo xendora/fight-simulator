@@ -63,8 +63,11 @@ describe("street props", () => {
 		const kinds = new Set(Array.from({ length: props?.count ?? 0 }, (_, i) => props?.kind(i)));
 		expect([...kinds].sort()).toEqual(Object.keys(PROP_SPECS).sort());
 		for (let i = 0; i < (props?.count ?? 0); i++) {
-			// (A bystander is only a prop once someone has picked them up; and the other half of a car, once it's cut in two.)
-			const there = props?.kind(i) !== "person" && (props?.cutFrom(i) ?? -1) < 0;
+			// (A bystander is only a prop once someone has picked them up; the other half of a car, once it's cut in two; and
+			// a manhole cover's part of the road till it's pulled out of it.)
+			const kind = props?.kind(i);
+			const there = kind !== "person" && kind !== "cover" && (props?.cutFrom(i) ?? -1) < 0;
+			expect(props?.isSet(i)).toBe(kind === "cover");
 			expect(props?.present(i)).toBe(there);
 			if (there) expect(props?.broken(i)).toBe(false);
 			expect(props?.sliced(i)).toBe(false);

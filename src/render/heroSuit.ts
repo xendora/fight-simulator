@@ -19,6 +19,7 @@ import { painted } from "../paint/easel";
 import type { Picture } from "../paint/picture";
 import { paintGrime, paintSuitCloth } from "../paint/suits";
 import type { SurfaceKind } from "../paint/surfaces";
+import { fighterLight } from "./fighterLight";
 import { intoOpening } from "./heroShapes";
 import { look } from "./look";
 import { textureOf } from "./pictures";
@@ -332,14 +333,13 @@ const rgb = (hex: number) => uniform(new THREE.Color(hex));
 
 /**
  * The suit's material (gritty look). `wear` is how far on the fight is
- * (a uniform, 0..1), `rim` the light round a body's edge (one node, shared).
+ * (a uniform, 0..1).
  * Every suit material is built the same way, whatever it's made of and
  * whatever the hero: what differs is in uniforms, so they're one program.
  */
 export function suitMaterial(
 	spec: SuitSpec,
 	wear: THREE.Node<"float">,
-	rim: V3,
 	side: THREE.Side = THREE.FrontSide,
 ): THREE.MeshStandardNodeMaterial {
 	const m = new THREE.MeshStandardNodeMaterial({ color: spec.color, side });
@@ -456,7 +456,7 @@ export function suitMaterial(
 	m.roughnessNode = rough;
 	m.metalnessNode = metal;
 	m.normalNode = bumped(new THREE.NormalMapNode(tangent.mul(0.5).add(0.5)), height);
-	m.emissiveNode = materialEmissive.add(rim.mul(uniform(spec.rim)));
+	m.emissiveNode = materialEmissive.add(fighterLight(col, uniform(spec.rim)));
 	return m;
 }
 

@@ -233,6 +233,32 @@ async function everywhere(page: Page, devices: ("gamepad" | "keyboard" | "phone"
 				await lab.till("it's in their hands", () => fighters[0].action.kind === "carry", 40);
 				await lab.frames(1);
 				await look("with it in hand", ".hud-prompt");
+				// (And with what there's more to do with than swing it or throw it.)
+				for (const [kind, said] of [
+					["cover", "with a manhole cover on their arm"],
+					["bike", "with a motorbike in hand"],
+				] as const) {
+					await app.startTraining();
+					await lab.frames(2);
+					const { props: things, fighters: two } = app.sim;
+					const i = things
+						? Array.from({ length: things.count }, (_, k) => k).find((k) => things.kind(k) === kind)
+						: -1;
+					if (!things || i === undefined || i < 0) throw new Error(`no ${kind}`);
+					const by = things.position(i);
+					// (Beside it, on the side toward the middle of the block, where there's room.)
+					const across = { x: Math.cos(things.yaw(i)), z: -Math.sin(things.yaw(i)) };
+					const off = by.x * across.x + by.z * across.z > 0 ? -0.85 : 0.85;
+					two[0].pos = { x: by.x + off * across.x, y: 0, z: by.z + off * across.z };
+					two[0].facing = Math.atan2(-off * across.x, -off * across.z);
+					two[1].pos = { x: 0, y: 0, z: 0 };
+					// (And nobody stood nearer than it is, to be picked up in place of it.)
+					for (const p of app.sim.crowd?.people ?? []) if (Math.hypot(p.x - by.x, p.z - by.z) < 3) p.mood = "away";
+					await grab();
+					await lab.till(said, () => two[0].holdingKind === kind && two[0].action.kind === "carry", 60);
+					await lab.frames(1);
+					await look(said, ".hud-prompt");
+				}
 				// A match: the super hurl ready, and the card between its rounds.
 				await app.startMatch(0, "easy", 1);
 				for (let i = 0; i < 400 && app.match?.phase !== "fight"; i++) await lab.frames(1);
@@ -288,7 +314,7 @@ test("the lessons, the HUD and the menus name the buttons of whichever's in hand
 }) => {
 	await begin(page);
 	const read = await everywhere(page, ["gamepad", "keyboard"]);
-	expect(places(read.gamepad ?? [])).toHaveLength(45);
+	expect(places(read.gamepad ?? [])).toHaveLength(47);
 	expect(places(read.keyboard ?? [])).toEqual(places(read.gamepad ?? []));
 	for (const { where, words, pictures } of read.gamepad ?? []) {
 		expect(words.match(KEYS) ?? [], `${where}, with a gamepad: ${words}`).toEqual([]);
@@ -308,7 +334,7 @@ test.describe("on a phone", () => {
 		await ready(page);
 		const read = (await everywhere(page, ["phone"])).phone ?? [];
 		// (What there isn't on one: a hint in the menus, keys to change, the strip of the main keys, training's debug keys.)
-		expect(places(read)).toHaveLength(38);
+		expect(places(read)).toHaveLength(40);
 		const there = new Set([
 			"Punch",
 			"Kick",

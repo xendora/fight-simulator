@@ -1,6 +1,7 @@
 import * as maths from "../maths";
 import type { Vec3 } from "../sim/vec";
 import type { ArenaBlock, ArenaDef } from "./arena";
+import { type GetawayWay, getawayFrom } from "./getaway";
 import { hangOutside, outOf, type Wall } from "./outside";
 import { cityProps, type PropDef } from "./props";
 import {
@@ -304,6 +305,8 @@ export interface StructureDef {
 	 * blasts dig it. Everything else stands on a footprint that is closed off.
 	 */
 	open?: boolean;
+	/** Panels of light in the underside of its roof (a petrol station's canopy), lit by the hour as the street lamps are. */
+	lights?: readonly { x: number; z: number }[];
 }
 
 /**
@@ -337,6 +340,8 @@ export interface CityDef extends ArenaDef {
 	open?: { dug: number; cell: number };
 	/** How many of one fighter's shades there are to be called up (see `Crowd.summon`): they are the whole of the crowd. */
 	shades?: number;
+	/** The car there's somebody sitting in, who'll have had enough of it before long (see GETAWAY). */
+	getaway?: GetawayWay;
 }
 
 const HALF = 30;
@@ -1436,6 +1441,9 @@ const WAREHOUSE = 6.1;
  */
 const FORECOURT_POSTS = [-3, 0, 3].flatMap((x) => [17, 20].map((z) => ({ x, z })));
 
+/** And the lights in it: down both its long sides, over whoever's filling up (each in the middle of a panel of the roof). */
+const FORECOURT_LIGHTS = [-4, -2, 0, 2, 4].flatMap((x) => [16, 21].map((z) => ({ x, z })));
+
 /** Where the two of them stand as a round starts, the first of them first. */
 type Standing = readonly [{ x: number; z: number }, { x: number; z: number }];
 
@@ -1608,18 +1616,21 @@ export function cityArena(options: { brickwork?: boolean; start?: number; side?:
 		newsstand("Newsstand", -7, 6, 3, 2.4, 2.8),
 		busShelter("Bus shelter", 8.5, 4, 1.6, 4.5, 2.6),
 		// The petrol station's canopy, on posts down its two islands of pumps.
-		canopy("Forecourt", 0, 18.5, 9, 6, 4.6, "stucco", FORECOURT_POSTS),
+		{ ...canopy("Forecourt", 0, 18.5, 9, 6, 4.6, "stucco", FORECOURT_POSTS), lights: FORECOURT_LIGHTS },
 		building("Bank wing", -21, -3, 8, 4, WING, "concrete", "office", "strongroom", {
 			against: { wall: 0, to: WING },
 			partOf: "Bank",
 		}),
 	];
+	const props = cityProps();
+	const getaway = getawayFrom(options.start ?? 0, props);
 	return {
 		name: "City block",
 		halfSize: HALF,
 		blocks,
 		structures,
-		props: cityProps(),
+		props,
+		...(getaway && { getaway }),
 		brickwork: options.brickwork ?? false,
 		spawns: standingAt(options.start ?? 0, options.side),
 	};

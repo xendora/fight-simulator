@@ -94,7 +94,7 @@ export const SWUNG = {
 } as const;
 
 /** The heavier it is the longer it takes: something as light as a crate, and something as heavy as a van, against the frames above. */
-const SLOWER = { bench: 1, lamp: 1.3, light: 1.3, barrier: 0.85, car: 1.05, van: 1.15 } as Readonly<
+const SLOWER = { bench: 1, lamp: 1.3, light: 1.3, barrier: 0.85, bike: 0.8, car: 1.05, van: 1.15 } as Readonly<
 	Partial<Record<PropKind, number>>
 >;
 
@@ -140,6 +140,12 @@ const mix = (a: number, b: number, t: number) => a + (b - a) * t;
 
 /** A post, snapped off: carried and swung lying level, not standing up. */
 export const isPost = (kind: PropKind): boolean => PROP_SPECS[kind].breaks === "snap";
+
+/** Half of its size as it's held: across them, up, and ahead of them. (What's slung is held across their shoulders: see SLING.) */
+export function halfHeld(kind: PropKind): { x: number; y: number; z: number } {
+	const { half, slung } = PROP_SPECS[kind];
+	return slung ? { x: half.z, y: half.y, z: half.x } : half;
+}
 
 /** How high the middle of something is over the feet of whoever has it up over their head (`size`: their body's scale). */
 export const heldHigh = (kind: PropKind, size: number): number =>
@@ -194,7 +200,7 @@ export function swingPlace(
 	checked?: Readonly<Checked>,
 ): SwingPlace {
 	const s = swingOf(kind);
-	const { half } = PROP_SPECS[kind];
+	const half = halfHeld(kind);
 	const carried = heldHigh(kind, size);
 	out.x = 0;
 	out.y = carried;
@@ -251,7 +257,7 @@ export function swingPlace(
 export function swingReach(kind: PropKind, size: number, radius: number): number {
 	const s = swingOf(kind);
 	if (!s) return 0;
-	const { half } = PROP_SPECS[kind];
+	const half = halfHeld(kind);
 	if (s.how === "round") {
 		const out = isPost(kind) ? POST.along + half.y : BY_THE_END.front * size + 2 * half.x;
 		return out + radius - 0.25;

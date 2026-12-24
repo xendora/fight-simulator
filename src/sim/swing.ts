@@ -16,7 +16,7 @@ import {
 	turnAside,
 } from "./combat";
 import { coast, type FighterState, fall, forwardOf, freeAction, setAction } from "./fighter";
-import { guardGone, renewGuard, throughGuard, wearGuard } from "./guard";
+import { chip, guardSays, renewGuard, throughGuard, wearGuard } from "./guard";
 import { DT } from "./time";
 import type { Vec3 } from "./vec";
 
@@ -156,7 +156,7 @@ export function swingOnto(
 	if (front && guarding && !throughGuard(v, s.damage)) {
 		// Some gets through, and it moves them: more, the heavier it is.
 		wearGuard(v, s.damage, ctx.tick);
-		v.hp = Math.max(1, v.hp - Math.round(units(s.damage) * DAMAGE.chip * f.def.power * (ctx.damageScale ?? 1)));
+		chip(v, units(s.damage) * DAMAGE.chip * f.def.power * (ctx.damageScale ?? 1));
 		setAction(v, "blockstun", SWUNG.guard);
 		const k = Math.min(1, mass / SWUNG.stops);
 		const push = (SWUNG.shoved[0] + (SWUNG.shoved[1] - SWUNG.shoved[0]) * k) / v.def.weight;
@@ -173,7 +173,7 @@ export function swingOnto(
 			move: "swing",
 			point,
 			strength,
-			gone: guardGone(v),
+			...guardSays(v),
 		});
 		return "block";
 	}

@@ -268,6 +268,12 @@ const SILL = {
 	elbow: { x: 1, y: -0.2, z: 0 },
 } as const;
 
+/**
+ * How somebody sits at the wheel of a car: no bigger than there's room for, leant back, their legs out in front of them;
+ * each hand so far to its side of the middle of the wheel, and this side of it.
+ */
+const DRIVING = { size: 0.95, lean: -0.3, legs: 1.6, knees: 0.75, apart: 0.15, off: 0.05 };
+
 /** How far a skirt's hem goes from square to it, to hang level (radians). */
 const HEM = 0.6;
 
@@ -312,6 +318,15 @@ export interface CrowdFrame {
 	grip?: (k: number) => Readonly<{ x: number; y: number; z: number }> | null;
 	/** Keeps limp bodies out of walls, cars and the rest. */
 	keepOut?: KeepOut;
+	/** Where whoever's in a car of theirs is. */
+	wheel?: AtTheWheel | null;
+}
+
+/** At the wheel of a car: where that's drawn, and in it where their hips go, and the middle of the steering wheel. */
+export interface AtTheWheel {
+	car: Readonly<THREE.Matrix4>;
+	seat: Readonly<{ x: number; y: number; z: number }>;
+	wheel: Readonly<{ x: number; y: number; z: number }>;
 }
 
 /**
@@ -892,6 +907,11 @@ export class CrowdView {
 				this.vanish(i);
 				continue;
 			}
+			if (p.mood === "drive") {
+				if (frame.wheel) this.drives(i, p, frame.wheel, dt, frame);
+				else this.vanish(i);
+				continue;
+			}
 			const onStreet = p.mood !== "held" && p.mood !== "peep";
 			const camera = frame.lens ?? frame.eye;
 			if (camera && onStreet && !this.limp.active(i) && p.y < 0.1 && insideOf(p, camera)) {
@@ -938,6 +958,39 @@ export class CrowdView {
 			this.placeWindow(k);
 		}
 		this.shades.update(crowd, dt, terrain);
+	}
+
+	/** Somebody at the wheel of their car. */
+	private drives(i: number, p: Person, at: Readonly<AtTheWheel>, dt: number, frame: Readonly<CrowdFrame>): void {
+		const { size, lean, legs, knees, apart, off } = DRIVING;
+		this.build = (this.dressed[i] as Dressed).build;
+		this.held = this.fist = this.filming = this.covering = this.cheering = 0;
+		this.onFeet = false;
+		const s = Math.min(p.scale, size);
+		const { seat, wheel } = at;
+		this.local.makeScale(s, s, s).setPosition(seat.x, seat.y - FIGURE.hip * s, seat.z);
+		this.root.multiplyMatrices(at.car as THREE.Matrix4, this.local);
+		this.way.setFromRotationMatrix(at.car as THREE.Matrix4);
+		const w = this.swing;
+		Object.assign(w, { torso: lean, legL: legs, legR: legs, kneeL: knees, kneeR: knees });
+		Object.assign(w, { armL: 0.8, armR: 0.8, out: 0.1, elbowL: 0.6, elbowR: 0.6, crossL: 0, crossR: 0 });
+		for (const k of [0, 1] as const) {
+			const sign = k === 0 ? 1 : -1;
+			this.z.set(
+				(wheel.x - seat.x) / s + sign * apart,
+				FIGURE.hip + (wheel.y - seat.y) / s,
+				(wheel.z - seat.z) / s - off,
+			);
+			grasp(this.grips[k], this.z, sign * 0.8, -1, -0.2, 0);
+			this.grips[k].there = 1;
+		}
+		this.fist = 1;
+		// (Parked, they've their eyes on the fight; under way, on the road.)
+		this.lookOut(i, p, p.heading, dt, frame, this.posed[i] === 0);
+		if (this.gritty) this.face(i, p, dt);
+		this.stand(i);
+		// (Out of it, they start afresh.)
+		this.posed[i] = 0;
 	}
 
 	/** Their face, as they are: how open their mouth is, and their lids (sent only when they've changed). */

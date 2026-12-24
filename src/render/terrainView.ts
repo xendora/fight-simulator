@@ -6,6 +6,7 @@ import { LAIN, Stains } from "../anim/stains";
 import type { Terrain } from "../anim/terrain";
 import { type CityDef, footprints } from "../content/city";
 import { STAINS } from "../content/stains";
+import type { Props } from "../sim/props";
 import { craterTexture } from "./effects";
 import { groundTexture } from "./ground";
 import { KerbView } from "./kerbView";
@@ -80,6 +81,15 @@ export class TerrainView {
 	private readonly shade = new THREE.Color();
 	/** What each stone of the street has been through (the city's paved street, in the gritty look; otherwise null). */
 	readonly paving: PavingDamage | null = null;
+	/** Which of the covers in the road are in their places, and which have been pulled or blown out (see `PavingDamage.cover`). */
+	covers(props: Props): void {
+		if (!this.paving) return;
+		for (let i = 0; i < props.count; i++) {
+			if (props.kind(i) !== "cover") continue;
+			const { x, z } = props.def(i).at;
+			this.paving.cover(x, z, props.isSet(i));
+		}
+	}
 	/** The paving lying out of its bed. */
 	private readonly pieces: PavingPieces | null = null;
 	/** The kerb stones (null where the ground was laid all on one level). */

@@ -17,6 +17,7 @@ import { isOutside, OUTSIDE } from "../content/outside";
 import { type Destruction, FITTED, GONE, INTACT, LOOSE } from "../sim/destruction";
 import type { Rect } from "../sim/masonry";
 import type { Vec3 } from "../sim/vec";
+import { CanopyLights } from "./canopyLights";
 import type { Debris } from "./debris";
 import { walled } from "./ear";
 import type { Dusty } from "./effects";
@@ -37,6 +38,7 @@ import { skyline } from "./skyline";
 import { TerrainView } from "./terrainView";
 import { changed } from "./uploads";
 import { WALL_RECESS, WallView } from "./wallView";
+import type { LampHead } from "./weather";
 import { layMirror } from "./wetMirror";
 import { windowBlock, windowTurn } from "./windowBlock";
 
@@ -403,6 +405,9 @@ export class CityView {
 	private readonly loose = new Array<number>(SHAPES).fill(0);
 	private readonly looseDrawn = new Array<number>(SHAPES).fill(0);
 
+	/** The lights in the petrol station's canopy (in a city with one). */
+	private readonly lights: CanopyLights;
+
 	/** The ground, where it can be dug into craters. */
 	readonly ground: TerrainView | null = null;
 	readonly wallView: WallView | null = null;
@@ -456,6 +461,8 @@ export class CityView {
 			this.panes = new Panes(sheets);
 			this.group.add(this.panes.mesh);
 		}
+		this.lights = new CanopyLights(city);
+		this.group.add(this.lights.mesh);
 		let first = 0;
 		const { darker, dust } = broken();
 		const glassy = GLASS[look().shading === "pbr" ? 0 : 1];
@@ -1433,6 +1440,11 @@ export class CityView {
 		this.shut();
 	}
 
+	/** The canopies' lights, with the street's own lamps (see `CanopyLights.lampsAt`): how many are lit of them all. */
+	lampsAt(heads: readonly LampHead[], lamps: number, lit: number): number {
+		return this.lights.lampsAt(heads, lamps, lit);
+	}
+
 	/**
 	 * Follow the simulation: loose chunks move (between the last two ticks),
 	 * cleared ones vanish. A building between the camera and any of
@@ -1442,6 +1454,7 @@ export class CityView {
 	 */
 	update(alpha: number, camera: THREE.Camera, fighters: readonly Vec3[], dt: number): void {
 		this.ground?.update();
+		this.lights.update(this.destruction);
 		this.wallView?.update();
 		this.clock += dt;
 		for (const kind of Object.values(this.broken)) kind.length = 0;

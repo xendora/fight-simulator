@@ -28,9 +28,10 @@ interface Thing {
 	yaw?: number;
 }
 
-/** Bare ground with only these things on it, and player 1 at a place, facing east. */
-async function place(things: Thing[], from = { x: -20, z: -20 }) {
+/** Bare ground with only these things on it, and player 1 at a place, facing east. (`way`: the first is somebody's, who's in it.) */
+async function place(things: Thing[], from = { x: -20, z: -20 }, way: [x: number, z: number][] = []) {
 	const arena = plainArena();
+	if (way.length > 0) Object.assign(arena, { crowd: 1, getaway: { car: 0, way } });
 	arena.props = things.map(({ kind, x, z, yaw = 0 }) => ({ kind, at: { x, z }, yaw }));
 	arena.spawns = [
 		{ x: from.x, y: 0, z: from.z },
@@ -217,6 +218,32 @@ describe("something heavy sliding", () => {
 		roll.run(100);
 		expect(roll.props.position(0).z).toBeGreaterThan(1);
 		expect(roll.marks).toEqual([]);
+	});
+
+	it("on its wheels, and driven off: rubber from the back two as it goes, from all four as it's stopped", async () => {
+		const { marks, run, events, sim, props } = await place([{ kind: "car", x: 0, z: 0 }], undefined, [[0, 40]]);
+		for (let t = 0; t < 40 && sim.getaway?.phase !== "going"; t++) {
+			if (sim.tick >= 120) sim.crowd?.scare("loud", { x: 0, y: 0.7, z: 0 }, 1);
+			run(sim.tick < 120 ? 120 : 10);
+		}
+		expect(events.some((e) => e.type === "getaway" && e.how === "goes")).toBe(true);
+		run(90);
+		const { goes, stops } = STAINS.slides.skids;
+		const axle = props.half(0).z * 0.63;
+		expect(new Set(marks.map((m) => m.shape))).toEqual(new Set(["rubber"]));
+		expect(new Set(marks.map((m) => Math.sign(m.x)))).toEqual(new Set([1, -1]));
+		// (Where its back wheels were, and for no further than that.)
+		for (const m of marks) expect(m.z + axle).toBeLessThan(goes + 0.4);
+		expect(marks.length).toBeGreaterThan(3);
+		const pulled = marks.length;
+		props.hit(0, props.position(0), { x: 0, y: 0, z: 0 }, 60);
+		const from = props.position(0).z;
+		run(90);
+		const braked = marks.slice(pulled).map((m) => m.z);
+		expect(braked.length).toBeGreaterThan(3);
+		expect(Math.max(...braked)).toBeGreaterThan(from + axle * 0.8);
+		expect(Math.min(...braked)).toBeLessThan(from);
+		expect(Math.max(...braked)).toBeLessThan(from + axle + stops + 0.4);
 	});
 
 	it("that's light, or standing still, leaves nothing", async () => {

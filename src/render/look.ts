@@ -36,8 +36,12 @@ export interface Look {
 	sun: { color: number; intensity: number; from: [number, number, number] };
 	/** Image-based light from the generated sky: how strong (0: none). */
 	environment: number;
-	/** Light round a hero's edge, so they read against a dark street (0: none). */
-	rim: { color: number; strength: number };
+	/**
+	 * The light only the fighters are in (see `fighterLight`): along their edges, in this colour and this strong (0:
+	 * none), narrower the higher its `power`; how much of it is on the side the light comes from (0 to 1); how much of
+	 * it's in their own colour (0 to 1); and how much of that they give back in the shade.
+	 */
+	rim: { color: number; strength: number; power: number; side: number; own: number; lift: number };
 	/** Late in a fight, a blow lights the ground under it (see `BlowLight`). */
 	blowLight: boolean;
 	/** Colour grading after the scene is drawn (null: none, the scene goes straight to the screen). */
@@ -94,7 +98,7 @@ export const LOOKS: Record<LookName, Look> = {
 		fill: { sky: 0xdfeeff, ground: 0x6b5a48, intensity: 1.4 },
 		sun: { color: 0xfff3e0, intensity: 2.4, from: [18, 30, 12] },
 		environment: 0,
-		rim: { color: 0xffffff, strength: 0 },
+		rim: { color: 0xffffff, strength: 0, power: 3, side: 0, own: 0, lift: 0 },
 		blowLight: false,
 		grade: null,
 		mute: 0,
@@ -132,7 +136,9 @@ export const LOOKS: Record<LookName, Look> = {
 		sun: { color: 0xffe2bd, intensity: 3.5, from: [24, 17, 6] },
 		// (Strong enough for wet ground, glass and paint to show the sky; and it lifts the shade with the fill.)
 		environment: 1.4,
-		rim: { color: 0xd8e4ff, strength: 0.7 },
+		// (Chosen by the project owner from before-and-after pictures of all six lights, 2026-12-24. Of their suits' colour,
+		// 40 to 45% is left along their edges, in any light, where it was 20 to 30.)
+		rim: { color: 0xd8e4ff, strength: 0.9, power: 3.5, side: 0.5, own: 0.8, lift: 0.06 },
 		blowLight: true,
 		grade: {
 			// A little warmth in the light, a deeper curve for contrast.
@@ -173,12 +179,19 @@ export type Light = Pick<Look, "sky" | "fog" | "fill" | "sun"> & {
 	environment: number;
 	/** How much of the sun's glow shows in the sky (left out: all of it). */
 	glow?: number;
-	/** How strong the light round a hero's edge is (left out: the look's own). */
+	/** How strong the light along a fighter's edge is, and how much of their own colour they give back in the shade (left out: the look's own). */
 	edge?: number;
+	lift?: number;
+	/** How much a body flashes at a clean hit, as a share of the look's own (left out: all of it; in the dark it shows more). */
+	sting?: number;
 	/** The picture's exposure, as a share of the look's own (left out: as it is). */
 	exposure?: number;
 	/** The street lamps and the windows lit: 0 as by day, 1 all of them, as at night (left out: 0). */
 	lamps?: number;
+	/** How bright the windows of the city beyond the walls are, lit, as a share of their own (left out: all of it): the eye's to go to the fight. */
+	farWindows?: number;
+	/** How much more of the light the road's setts give back than they're painted (left out: none). */
+	setts?: number;
 	/** How wet the street is: 0 dry but for its puddles, 1 rained on (left out: 0). */
 	wet?: number;
 	/** How hard it's raining (left out: not at all). */
@@ -205,9 +218,12 @@ const night = (wet: boolean): Record<LookName, Light> => ({
 		sun: { color: 0xaabcff, intensity: wet ? 0.5 : 1.1, from: [-14, 26, 10] },
 		environment: wet ? 1.0 : 0.8,
 		glow: 0.2,
-		edge: 1.1,
+		edge: 1.4,
+		lift: 0.18,
+		sting: 0.5,
 		exposure: wet ? 1.75 : 1.6,
 		lamps: 1,
+		farWindows: 0.55,
 		wet: wet ? 1 : 0,
 		rain: wet ? 1 : 0,
 	},
@@ -234,12 +250,15 @@ export const LIGHTS: Record<LightName, Record<LookName, Light>> = {
 		gritty: {
 			sky: { zenith: 0x285896, horizon: 0xa8bed2, ground: 0x3e3830, haze: 0x9cb0c2 },
 			fog: { near: 55, far: 240 },
-			fill: { sky: 0xa8c0e4, ground: 0x4e4234, intensity: 1.0 },
+			// (The shade cool, and no more than that: any bluer, and paving looks like blue tiles in it.)
+			fill: { sky: 0xb4c0d2, ground: 0x4e4234, intensity: 1.0 },
 			sun: { color: 0xfff0d6, intensity: 4.4, from: [10, 30, 14] },
 			environment: 1.15,
 			glow: 0.55,
-			edge: 0.45,
+			edge: 0.8,
+			lift: 0.1,
 			exposure: 0.88,
+			setts: 0.8,
 		},
 		comic: {
 			sky: { zenith: 0x8ab8f0, horizon: 0xc4dcf4, ground: 0x6b5a48, haze: 0xc4dcf4 },
@@ -259,9 +278,12 @@ export const LIGHTS: Record<LightName, Record<LookName, Light>> = {
 			sun: { color: 0xffb46e, intensity: 3.6, from: [30, 6, 8] },
 			environment: 1.0,
 			glow: 0.9,
-			edge: 0.85,
+			edge: 1.4,
+			lift: 0.18,
+			sting: 0.8,
 			exposure: 1.12,
 			lamps: 0.55,
+			farWindows: 0.7,
 		},
 		comic: {
 			sky: { zenith: 0x4a4a80, horizon: 0xf0a070, ground: 0x6b5048, haze: 0xf0a070 },
@@ -282,7 +304,9 @@ export const LIGHTS: Record<LightName, Record<LookName, Light>> = {
 			sun: { color: 0xd6dee6, intensity: 0.9, from: [6, 30, 10] },
 			environment: 1.45,
 			glow: 0.12,
-			edge: 0.6,
+			edge: 1,
+			lift: 0.16,
+			sting: 0.8,
 			exposure: 1.05,
 			lamps: 0.3,
 			wet: 1,
@@ -309,6 +333,7 @@ export const LIGHTS: Record<LightName, Record<LookName, Light>> = {
 			environment: 2.2,
 			glow: 0,
 			edge: 0.22,
+			lift: 0,
 		},
 		comic: {
 			sky: { zenith: 0x24212b, horizon: 0x4c4448, ground: 0x6b5548, haze: 0x5a5052 },

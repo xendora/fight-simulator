@@ -33,6 +33,8 @@ export const CROWD = {
 	cloth: 0.8,
 	/** A fighter this close sends even the curious (and the busy) running. */
 	tooClose: 3.3,
+	/** Out of the way of a car that's coming, so far ahead of it, and no further off to its side than this (metres). */
+	aside: { ahead: 7, off: 1.2 },
 	/** How long they watch before moving on (seconds), and how long before they drift back. Those with a banner stay. */
 	patience: [25, 75] as const,
 	away: [8, 22] as const,

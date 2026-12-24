@@ -1,3 +1,4 @@
+import { alarmed } from "../alarms";
 import type { Flourished } from "../anim/flourish";
 import type { Step } from "../anim/gait";
 import { CLIP } from "../content/clip";
@@ -6,13 +7,13 @@ import { isOwnFinish } from "../content/grabs";
 import { HEAT } from "../content/heat";
 import { MOVES, type MoveId } from "../content/moves";
 import { CHARGE, LASH } from "../content/power";
-import { bulk, PROP_SPECS } from "../content/props";
+import { ALARM, bulk, PROP_SPECS } from "../content/props";
 import { swingOf } from "../content/swings";
 import { heatOver } from "../heat";
 import { IMPACTS, showWeight } from "../render/impact";
 import type { SimEvent } from "../sim/events";
 import type { Sim } from "../sim/sim";
-import { type Air, type Around, capes, DRY, Loops, silence, wreckage } from "./around";
+import { type Air, type Around, capes, DRY, Loops, OF_THINGS, silence, wreckage } from "./around";
 import { Cues } from "./cues";
 import {
 	type Bed,
@@ -30,9 +31,6 @@ import { Feet, type Tread, WHOLE_FLAGS } from "./steps";
 import { CENTRE, type Locate, Synth, type Voice } from "./synth";
 import { type Ending, TRACKS, type Track } from "./tracks";
 import { type Said, Voices } from "./voices";
-
-/** How long a car's alarm goes after it's hit hard (s), and the gap between beeps. */
-const ALARM = { seconds: 5, beat: 0.26 };
 
 /**
  * The music gives way to what happens: this many dB down, for so long (s). A blow by its weight, from a light one to
@@ -339,7 +337,7 @@ export class Sfx {
 			wreckage(sim, locate, now, this.lookIn <= 0);
 			if (this.lookIn <= 0) this.lookIn = LOOK;
 			capes(sim, locate, now);
-		} else now.fire.level = now.water.level = now.cape.level = 0;
+		} else for (const what of [...OF_THINGS, "cape"] as const) now[what].level = 0;
 		const { ringing, recording, ctx } = this;
 		const [street, room] = air ? [1 - under, under] : [0, 0];
 		if (recording) {
@@ -702,6 +700,8 @@ export class Sfx {
 					else if (e.move === "fault") synth.heaved(locate(e.point), e.strength);
 					// (A scarf round them: a slap of cloth, and it's pulled tight.)
 					else if (e.move === "lash") synth.wrapped(locate(e.point), 0.4 + e.strength);
+					// (Live cable, through them.)
+					else if (e.move === "shock") synth.jolted(locate(e.point));
 					// (But off the outside of a building it's an awning, or a length of pipe.)
 					else if (e.made) {
 						synth.thud(locate(e.point), 0.3 + 0.5 * e.strength);
@@ -752,7 +752,9 @@ export class Sfx {
 					break;
 				}
 				case "block":
-					synth.block(locate(e.point), e.strength, e.gone);
+					// (On iron, there's no guard behind it to be heard giving.)
+					if (e.shield) synth.iron(locate(e.point), e.strength);
+					else synth.block(locate(e.point), e.strength, e.gone);
 					this.weigh(locate(e.point), e.strength * HEAT.blocked);
 					break;
 				case "parry":
@@ -962,6 +964,7 @@ export class Sfx {
 					break;
 				case "propLift":
 					synth.whoosh(feet(e.who), 0.3);
+					if (sim.props?.kind(e.prop) === "cover") synth.prised(feet(e.who));
 					break;
 				case "propThrow": {
 					const kind = sim.props?.kind(e.prop);
@@ -971,12 +974,17 @@ export class Sfx {
 						synth.hit(at, 0.4, { part: "foot" });
 						synth.material(at, PROP_SPECS[kind].material, 0.5);
 						synth.whoosh(at, 0.5);
-					} else synth.whoosh(feet(e.who), 1);
+					} else if (kind === "cover") synth.spins(feet(e.who));
+					else synth.whoosh(feet(e.who), 1);
 					break;
 				}
 				case "catch": {
-					// The smack of it into two hands, and what it's made of giving a little.
+					// The smack of it into two hands, and what it's made of giving a little. (A manhole cover, onto an arm.)
 					const kind = sim.props?.kind(e.prop);
+					if (kind === "cover") {
+						synth.iron(locate(e.point), 0.4 + 0.4 * e.strength);
+						break;
+					}
 					synth.block(locate(e.point), 0.4 + 0.5 * e.strength);
 					if (kind && PROP_SPECS[kind].material !== "soft")
 						synth.material(locate(e.point), PROP_SPECS[kind].material, 0.25);
@@ -986,6 +994,10 @@ export class Sfx {
 					// Something heavy coming down, on whatever it's made of: a car's bodywork, a barrier's concrete, a crate.
 					const kind = sim.props?.kind(e.prop);
 					if (!kind) break;
+					if (kind === "cover") {
+						synth.lid(locate(e.point), 0.3 + 0.7 * e.strength);
+						break;
+					}
 					synth.thud(locate(e.point), 0.15 + 0.85 * e.strength);
 					synth.material(locate(e.point), PROP_SPECS[kind].material, 0.2 + 0.6 * e.strength);
 					break;
@@ -996,17 +1008,31 @@ export class Sfx {
 					// (A body, not a thing: a thud.)
 					const made = PROP_SPECS[kind].material;
 					if (made === "soft") synth.thud(locate(e.point), 0.3 + 0.5 * e.strength);
+					else if (kind === "cover") synth.iron(locate(e.point), 0.3 + 0.7 * e.strength);
+					// (A steel cabinet is thin sheet, and has no windows to go.)
+					else if (kind === "junction") synth.material(locate(e.point), "tin", 0.4 + 0.6 * e.strength, e.broke);
 					else synth.material(locate(e.point), made, 0.3 + 0.7 * e.strength, e.broke);
-					// A car or van hit hard sets its alarm off (until it's wrecked).
-					const vehicle = kind === "car" || kind === "van";
-					if (vehicle && !e.broke && e.strength >= 0.45 && !this.alarms.some((a) => a.prop === e.prop)) {
+					// (And a car's alarm, till it stops or the car's wrecked.)
+					if (alarmed(e, sim) && !this.alarms.some((a) => a.prop === e.prop)) {
 						this.alarms.push({ prop: e.prop, left: ALARM.seconds, wait: 0.3, high: false });
 					}
 					if (kind === "hydrant" && e.broke) synth.gush(locate(e.point));
 					break;
 				}
+				case "getaway": {
+					const from = locate(e.point);
+					if (e.how === "starts") synth.starter(from);
+					else if (e.how === "waits") synth.horn(from);
+					else if (e.how === "out") synth.carDoor(from);
+					else if (e.how === "there") synth.switchedOff(from);
+					else synth.tyres(from, e.how === "goes" ? 0.4 : 1);
+					break;
+				}
 				case "burn":
 					synth.sizzle(locate(e.point));
+					break;
+				case "shock":
+					synth.shock(locate(e.point), 1);
 					break;
 				case "ignite":
 					if (sim.props) synth.ignite(locate(sim.props.position(e.prop)));

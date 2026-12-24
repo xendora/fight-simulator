@@ -5,7 +5,7 @@ import { LASH, lashBack, lashOut, range } from "../content/power";
 import * as maths from "../maths";
 import { bodyContact, type CombatContext, hurt, isInFront, isInvulnerable, turnAside } from "./combat";
 import { centreOffset, type FighterState, fall, forwardOf, type Lash, setAction } from "./fighter";
-import { guardGone, renewGuard, throughGuard, wearGuard } from "./guard";
+import { guardSays, renewGuard, throughGuard, wearGuard } from "./guard";
 import { tearing } from "./tear";
 import { DT } from "./time";
 import { angleDelta, type Vec3 } from "./vec";
@@ -160,7 +160,7 @@ function finds(g: FighterState, v: FighterState, l: Lash, point: Vec3, ctx: Comb
 			wearGuard(v, LASH.tug.wears, ctx.tick);
 			setAction(v, "blockstun", LASH.haul.most + LASH.tug.blockstun);
 			v.action.hauled = Math.max(near, far - (far - near) * LASH.tug.share);
-			ctx.events.push({ ...base, type: "block", move: "lash", strength, gone: guardGone(v) });
+			ctx.events.push({ ...base, type: "block", move: "lash", strength, ...guardSays(v) });
 			ctx.events.push({ ...ends, how: "guard" });
 			return;
 		}

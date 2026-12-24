@@ -5,7 +5,7 @@ import { range } from "../content/power";
 import { BRUTE, SHADE, type ShadeKind, SLINGER } from "../content/shades";
 import { type CombatContext, outOfTheWay } from "./combat";
 import { centreOffset, type FighterState, forwardOf, setAction } from "./fighter";
-import { guardGone, wearGuard } from "./guard";
+import { chip, guardSays, wearGuard } from "./guard";
 import type { ShadeRule } from "./shades";
 import type { Vec3 } from "./vec";
 
@@ -70,7 +70,7 @@ export function shadeLands(
 	}
 	const scale = ctx.damageScale ?? 1;
 	if (front && guarding) {
-		f.hp = Math.max(1, f.hp - Math.round(units(does) * DAMAGE.chip * scale));
+		chip(f, units(does) * DAMAGE.chip * scale);
 		wearGuard(f, does, ctx.tick);
 		if (heavy) {
 			setAction(f, "blockstun", BRUTE.guarded);
@@ -78,7 +78,7 @@ export function shadeLands(
 			f.vel.z = (dirZ * BRUTE.shove) / f.def.weight;
 			f.hitStop = 5;
 		} else if (a.kind === "guard") setAction(f, "blockstun", 6);
-		ctx.events.push({ ...base, type: "block", gone: guardGone(f) });
+		ctx.events.push({ ...base, type: "block", ...guardSays(f) });
 		return "guarded";
 	}
 	// (Not a combo of the other's: a shade's blow is its own, and counts for nothing in one.)

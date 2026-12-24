@@ -1,5 +1,5 @@
 import { bodyScale } from "../content/fighters";
-import { HOLD, LIFT, liftTip, PROP_SPECS, type PropKind } from "../content/props";
+import { HOLD, LIFT, liftTip, PROP_SPECS, type PropKind, SLING } from "../content/props";
 import { between, carriedAs, heldHigh, isPost, type Quat, turned } from "../content/swings";
 import * as maths from "../maths";
 import { type FighterState, forwardOf } from "./fighter";
@@ -89,13 +89,14 @@ export function squareOn(
 
 /**
  * How far round from the way they face it points, held up: whichever of the ways it can be held is the least of a turn
- * from how it lay (a car nose first or tail first, but always along; a crate any side first). A post still standing
- * goes back over them, its foot coming up in front: the other way, that would be through them.
+ * from how it lay (a car nose first or tail first, but always along; a crate any side first; and what's slung goes
+ * across them). A post still standing goes back over them, its foot coming up in front: the other way, that would be
+ * through them.
  */
 export function heldTurn(kind: PropKind, lay: Readonly<Quat>, heading: number, way: number): number {
-	const { half, round } = PROP_SPECS[kind];
+	const { half, round, slung } = PROP_SPECS[kind];
 	if (upright(kind, lay)) return axes(lay)[1].y > 0 ? Math.PI : 0;
-	const start = round ? heading - way : 0;
+	const start = round ? heading - way : slung ? Math.PI / 2 : 0;
 	const step = round || (half.x === half.z && !isPost(kind)) ? Math.PI / 2 : Math.PI;
 	let best = 0;
 	let least = -1;
@@ -221,6 +222,31 @@ export function liftedAt(f: Readonly<FighterState>, from: Readonly<Lifted>, gone
 	// (Tipped about the line across them: its near side up, its top away.)
 	const s = maths.sin(tip / 2);
 	return { at, q: turned({ x: z * s, y: 0, z: -x * s, w: maths.cos(tip / 2) }, lies) };
+}
+
+/**
+ * Something on its way to being slung (see SLING): back over their head a little, and then over and down in front of them,
+ * the whole of it going over with their arms.
+ */
+export function slungAt(f: Readonly<FighterState>): { at: Vec3; q: Quat } {
+	const kind = f.holdingKind ?? "bike";
+	const size = bodyScale(f.def);
+	const { x, z } = forwardOf(f);
+	const { frame, release } = f.action;
+	const gone = clamp(frame / (release ?? SLING.release));
+	const { wind, back } = SLING;
+	const tip = gone < wind ? -back * smooth(gone / wind) : mix(-back, Math.PI / 2, (gone - wind) / (1 - wind));
+	const out = maths.sin(tip);
+	const ahead = size * (HOLD.ahead + SLING.ahead * out);
+	const s = maths.sin(tip / 2);
+	return {
+		at: {
+			x: f.pos.x + x * ahead,
+			y: f.pos.y + mix(SLING.up * size, heldHigh(kind, size), maths.cos(tip)),
+			z: f.pos.z + z * ahead,
+		},
+		q: turned({ x: z * s, y: 0, z: -x * s, w: maths.cos(tip / 2) }, carriedAs(kind, f.facing + f.holdingTurn)),
+	};
 }
 
 /**

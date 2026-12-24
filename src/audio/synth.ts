@@ -514,6 +514,178 @@ export class Synth {
 		}
 	}
 
+	/**
+	 * A blow stopped by a manhole cover held up in front of them: cast iron, thick and dull, a knell with little ring to
+	 * it, and the arm behind it taking the weight.
+	 */
+	iron(v: Voice, strength: number): void {
+		// (Over a guard of arms, whatever stops it, and well under the same blow landing.)
+		const to = this.at({ ...v, level: v.level * 0.6 });
+		const s = Math.max(0.15, Math.min(1, strength));
+		const base = vary(236, 0.03);
+		for (const [mult, peak, dur] of [
+			[1, 0.34, 0.34],
+			[2.31, 0.26, 0.42],
+			[4.05, 0.15, 0.3],
+			[6.2, 0.08, 0.2],
+			[8.9, 0.05, 0.12],
+		] as const) {
+			this.tone(to, "sine", base * mult, base * mult * 0.994, peak * (0.45 + 0.55 * s), dur * (0.55 + 0.65 * s));
+		}
+		this.burst(to, "bandpass", vary(3100, 0.1), 0.5 * (0.4 + 0.6 * s), 0.022, { q: 1.2 });
+		this.burst(to, "lowpass", 620, 0.7 * (0.3 + 0.7 * s), 0.07);
+		if (s > 0.5) this.tone(to, "sine", 110, 42, 0.6 * s, 0.18);
+	}
+
+	/** One prised up out of its frame in the road: iron grating on iron, and it's free. */
+	prised(v: Voice): void {
+		const to = this.at(v);
+		for (let i = 0; i < 4; i++)
+			this.burst(to, "bandpass", rand(700, 1100) + 220 * i, 0.5 + 0.1 * i, 0.06, {
+				q: 2.4,
+				delay: 0.035 * i,
+				sweepTo: rand(1500, 2300),
+			});
+		this.tone(to, "sawtooth", 180, 265, 0.09, 0.16, 0.01, 0.03);
+		this.iron({ ...v, level: v.level * 0.45 }, 0.3);
+	}
+
+	/** One flying, spinning flat: the air chopped by it, a beat to each half turn, and going away. */
+	spins(v: Voice): void {
+		const to = this.at(v);
+		for (let i = 0; i < 9; i++)
+			this.burst(to, "bandpass", 620 + 34 * i, 0.9 * 0.86 ** i, 0.05, {
+				q: 1.6,
+				delay: 0.034 * i,
+				attack: 0.016,
+				sweepTo: 980 + 40 * i,
+			});
+	}
+
+	/** And coming to rest: it rocks round on its rim, flatter and faster, like a coin. */
+	lid(v: Voice, strength: number): void {
+		const s = Math.max(0.2, Math.min(1, strength));
+		this.iron(v, 0.35 + 0.6 * s);
+		const to = this.at(v);
+		let at = 0.16;
+		for (let i = 0; i < 9; i++) {
+			const much = s * 0.8 ** i;
+			this.tone(to, "sine", vary(545, 0.02), 540, 0.2 * much, 0.11, at);
+			this.burst(to, "bandpass", vary(2300, 0.1), 0.26 * much, 0.02, { q: 1.6, delay: at });
+			at += 0.13 * 0.84 ** i;
+		}
+	}
+
+	/**
+	 * A box of live cable going off: a crack like a whip's, the mains howling through whatever's in its way, and the last
+	 * of it spitting. `strength`: how loud and long.
+	 */
+	shock(v: Voice, strength: number): void {
+		const to = this.at(v);
+		const s = 0.8 * Math.max(0.2, Math.min(1, strength));
+		this.burst(to, "highpass", 2600, 0.7 * s, 0.05);
+		this.burst(to, "bandpass", 950, 0.8 * s, 0.12, { q: 0.7, sweepTo: 420 });
+		this.tone(to, "sine", 150, 50, 0.45 * s, 0.16);
+		// (A hundred a second, and its harmonics: the mains, twice over.)
+		this.tone(to, "sawtooth", 100, 98, 0.34 * s, 0.42, 0.01, 0.006);
+		this.tone(to, "square", 200, 196, 0.13 * s, 0.34, 0.01, 0.006);
+		for (let i = 0; i < 9; i++)
+			this.burst(to, "bandpass", rand(2400, 6200), rand(0.3, 0.62) * s, rand(0.006, 0.02), {
+				q: 2,
+				delay: 0.03 + (0.5 * i) / 9 + rand(0, 0.03),
+			});
+	}
+
+	/** And it going through somebody: the buzz of it, shut in by the body it's in, and every muscle they have. */
+	jolted(v: Voice): void {
+		const to = this.at(v);
+		this.burst(to, "lowpass", 520, 0.6, 0.12);
+		for (let i = 0; i < 7; i++) {
+			this.tone(to, "sawtooth", 104, 96, 0.2 - 0.018 * i, 0.034, 0.045 * i, 0.004);
+			// (Higher up as well, for a laptop's own speakers.)
+			this.burst(to, "bandpass", 1500 + 90 * i, 0.5 - 0.05 * i, 0.03, { q: 1.4, delay: 0.045 * i });
+		}
+		this.tone(to, "sine", 128, 74, 0.3, 0.2);
+	}
+
+	/** A car being started: the starter turning it over, slower on each cylinder as it's squeezed, till it catches and roars. */
+	starter(v: Voice): void {
+		const to = this.at(v);
+		for (let i = 0; i < 6; i++) {
+			const at = 0.02 + 0.075 * i;
+			this.tone(to, "sawtooth", 205, 152, 0.1, 0.07, at, 0.012);
+			this.burst(to, "bandpass", 780, 0.3, 0.06, { q: 1.4, delay: at, attack: 0.012, sweepTo: 520 });
+		}
+		const caught = 0.5;
+		this.tone(to, "sawtooth", 62, 128, 0.3, 0.42, caught, 0.05);
+		this.tone(to, "square", 124, 250, 0.09, 0.36, caught, 0.05);
+		this.burst(to, "bandpass", 300, 0.7, 0.42, { q: 0.8, delay: caught, attack: 0.05, sweepTo: 640 });
+		this.burst(to, "bandpass", 1500, 0.16, 0.34, { q: 0.7, delay: caught, attack: 0.05 });
+	}
+
+	/** Its horn, leant on for a third of a second: two notes that don't agree. */
+	horn(v: Voice): void {
+		const { ctx } = this;
+		const t = ctx.currentTime + this.when;
+		const [rise, held, gone] = [t + 0.02, t + 0.3, t + 0.36];
+		const mouth = ctx.createBiquadFilter();
+		mouth.type = "bandpass";
+		mouth.frequency.value = 1150;
+		mouth.Q.value = 0.5;
+		mouth.connect(this.at(v));
+		for (const hz of [412, 516]) {
+			const o = ctx.createOscillator();
+			o.type = "sawtooth";
+			o.frequency.value = hz;
+			const g = ctx.createGain();
+			g.gain.setValueAtTime(0.0001, t);
+			g.gain.exponentialRampToValueAtTime(0.3, rise);
+			g.gain.setValueAtTime(0.3, held);
+			g.gain.exponentialRampToValueAtTime(0.0001, gone);
+			o.connect(g).connect(mouth);
+			o.start(t);
+			o.stop(gone + 0.03);
+		}
+	}
+
+	/** Tyres losing their hold on the stones: a howl that shakes, with the rumble of the setts in it. `much`: how long. */
+	tyres(v: Voice, much: number): void {
+		const to = this.at(v);
+		const long = 0.22 + 0.4 * much;
+		const base = vary(860, 0.06);
+		for (const [mult, peak] of [
+			[1, 0.1],
+			[1.51, 0.07],
+			[2.24, 0.035],
+		] as const)
+			this.tone(to, "sawtooth", base * mult * 1.12, base * mult * 0.84, peak, long, 0, 0.03);
+		this.burst(to, "bandpass", base * 1.4, 0.4, long, { q: 2.2, attack: 0.03, sweepTo: base });
+		for (let at = 0; at < long; at += 0.034)
+			this.burst(to, "bandpass", rand(180, 420), 0.4 * (1 - at / long), 0.03, { q: 1.2, delay: at });
+	}
+
+	/** Out of a car in a hurry: the catch, and the door let go behind them. */
+	carDoor(v: Voice): void {
+		const to = this.at(v);
+		this.burst(to, "bandpass", 2100, 0.3, 0.018, { q: 2 });
+		this.tone(to, "square", 640, 520, 0.05, 0.03);
+		const shut = 0.34;
+		this.burst(to, "lowpass", 420, 0.9, 0.11, { delay: shut });
+		this.tone(to, "sine", 132, 66, 0.4, 0.14, shut);
+		this.burst(to, "bandpass", 1350, 0.4, 0.045, { q: 1.6, delay: shut + 0.004 });
+		this.burst(to, "bandpass", 2700, 0.16, 0.03, { q: 2.4, delay: shut + 0.03 });
+	}
+
+	/** Its engine switched off: a last turn or two that shake it, and the brake pulled on. */
+	switchedOff(v: Voice): void {
+		const to = this.at(v);
+		for (const [i, at] of [0, 0.05, 0.12, 0.22].entries()) {
+			this.tone(to, "sawtooth", 74 - 9 * i, 48 - 6 * i, 0.2 - 0.04 * i, 0.06, at, 0.008);
+			this.burst(to, "bandpass", 260, 0.3 - 0.06 * i, 0.05, { q: 1, delay: at });
+		}
+		for (let i = 0; i < 4; i++) this.burst(to, "bandpass", 1900, 0.14, 0.012, { q: 3, delay: 0.42 + 0.03 * i });
+	}
+
 	/** Reaching out to take hold of someone: hands and cloth, low and rough, a quarter of a second of it. */
 	reach(v: Voice): void {
 		const to = this.at(v);

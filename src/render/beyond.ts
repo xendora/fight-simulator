@@ -241,7 +241,8 @@ export function beyondMaterial(): THREE.MeshStandardNodeMaterial {
 			.mul(tone.mul(grainColour))
 			.mul(float(1).add(pale.mul(tones)).sub(darker.mul(tones)))
 			.mul(float(1).sub(tracks.mul(0.12)))
-			.mul(stain);
+			.mul(stain)
+			.mul(sett.mul(WEATHER.setts).add(1));
 		const gritColour = color(GRIT).mul(gD.z.mul(0.6).add(0.7));
 		const colour = mix(stone, mix(paint.mul(0.42), gritColour, sett), joint);
 		let rough: F = mix(float(0.62), float(0.94), detail.y)
@@ -292,7 +293,11 @@ export function beyondMaterial(): THREE.MeshStandardNodeMaterial {
 			return out;
 		})() as unknown as N;
 	const ao = pick(mix(float(0.95), float(0.85), sett), (d) => d.ao);
-	let colour = pick(paint.mul(stain).mul(mix(float(0.86), float(0.6), sett)), (d) => d.colour);
+	const far = paint
+		.mul(stain)
+		.mul(mix(float(0.86), float(0.6), sett))
+		.mul(sett.mul(WEATHER.setts).mul(0.8).add(1));
+	let colour = pick(far, (d) => d.colour);
 	let rough = pick(mix(float(0.86), float(0.9), sett), (d) => d.rough);
 	let normal = pick(flat, (d) => d.normal);
 	const wetV = pick(float(0), (d) => d.wet);

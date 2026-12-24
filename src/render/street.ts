@@ -126,8 +126,42 @@ const DUSTY = { pale: 0.62, most: 0.86 };
 const OIL = { color: new THREE.Color(0x0c0b0a), rough: 0.16, most: 0.94 };
 /** How much of a kerb stone's colour the road's dirt has at the foot of its face. */
 const KERB_GRIME = 0.45;
-/** Under a cover: the mouth of the shaft, this wide a rim of its mortar round it (metres). */
-const SHAFT = { color: new THREE.Color(0x100f0d), rim: 0.035 };
+/**
+ * Under a cover: the mouth of the shaft, this wide a rim of its mortar round it (metres). Under a round one (`lid`: how
+ * far out it went, and its iron frame's edge, as shares of the whole), the frame's still there, and across the shaft is
+ * the grid they put under them, for whoever puts a foot in it: bars so far apart and so wide.
+ */
+const SHAFT = {
+	color: new THREE.Color(0x100f0d),
+	rim: 0.035,
+	lid: [0.885, 0.965],
+	frame: new THREE.Color(0x4a443d),
+	grid: { every: 0.105, wide: 0.011, color: new THREE.Color(0x3b2f25) },
+} as const;
+/**
+ * What's seen of a shaft with its cover off, `uv` of the way across the cover's place and `half` its size each way: the
+ * dark, and under a round one (`round`) its iron frame and the grid (`pw`: how much ground a pixel covers).
+ */
+function shaftUnder(uv: V2, half: V2, round: F, pw: F): V3 {
+	const { lid, grid } = SHAFT;
+	const from = uv.sub(0.5).mul(2);
+	const out = from.length();
+	const soft = pw.div(half.x);
+	const spot = from.mul(half);
+	const bar = (along: F): F => {
+		const off = along.div(grid.every).fract().sub(0.5).abs().mul(grid.every);
+		return float(1).sub(smoothstep(float(grid.wide).sub(pw.mul(0.5)), float(grid.wide).add(pw.mul(0.5)), off));
+	};
+	// (From further off than its bars can be told apart, their average.)
+	const bars = mix(
+		max(bar(spot.x), bar(spot.y)),
+		float((4 * grid.wide) / grid.every),
+		smoothstep(0.2, 0.7, pw.div(grid.every)),
+	);
+	const inside = mix(color(SHAFT.color), color(grid.color), bars.mul(round));
+	const past = (edge: number) => smoothstep(float(edge).sub(soft), float(edge).add(soft), out).mul(round);
+	return mix(mix(inside, color(SHAFT.frame), past(lid[0])), color(GRIT), past(lid[1]));
+}
 /** Granite's grain: metres a tile covers. Concrete's for the flags, and for the plaza's stone. */
 const GRANITE_TILE = 0.5;
 const FLAG_TILE = 1.2;
@@ -677,8 +711,9 @@ export function streetMaterial(city: CityDef, dirt: THREE.Color | null): THREE.M
 		.mul(
 			float(1).sub(worn.mul(0.1)).sub(dark.mul(tones).mul(ODD_SETTS.darker)).add(pale.mul(tones).mul(ODD_SETTS.paler)),
 		)
-		// (At night the setts give back more of what light there is: see `NIGHT`. Not their joints.)
-		.mul(plain.mul(NIGHT.setts).add(marked.mul(NIGHT.marked)).mul(night).add(1));
+		// (At night the setts give back more of what light there is: see `NIGHT`; and so they may in any light, `Light.setts`.
+		// Not their joints, nor by day a marking's, which are pale as it is.)
+		.mul(plain.mul(NIGHT.setts).add(marked.mul(NIGHT.marked)).mul(night).add(plain.mul(WEATHER.setts)).add(1));
 	// The joints: setts' with sand and grit, dark and coarse; the others' a thin dark line.
 	const grit = mix(color(GRIT), painted.mul(0.5), 0.5).mul(gDetail.z.mul(0.6).add(0.7));
 	const jointColour = mix(paint.mul(mix(float(0.42), float(0.2), cast)), grit, sett);
@@ -717,7 +752,11 @@ export function streetMaterial(city: CityDef, dirt: THREE.Color | null): THREE.M
 		.mul(gDetail.z.mul(0.8).add(0.6))
 		.mul(mix(float(0.75), float(1.15), cDetail.w))
 		.mul(mix(float(1), float(HOLE.dark), walled));
-	const bed = mix(sand, color(SHAFT.color), cover.mul(smoothstep(SHAFT.rim, SHAFT.rim + 0.012, min(eA, eB))));
+	const bed = mix(
+		sand,
+		shaftUnder(paved.uv, paved.half, step(insetIs.x, 1.5), pw),
+		cover.mul(max(smoothstep(SHAFT.rim, SHAFT.rim + 0.012, min(eA, eB)), step(insetIs.x, 1.5))),
+	);
 	colour = mix(colour, bed, gone).mul(damage.shade);
 	rough = mix(rough, float(0.98), gone);
 	ao = mix(ao, float(0.95).sub(walled.mul(0.5)), gone);

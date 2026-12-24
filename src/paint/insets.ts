@@ -102,6 +102,11 @@ const PICTURES: Readonly<Record<InsetKind, { size: number; at: (u: number, v: nu
 	},
 };
 
+/** The lid of a manhole cover, out of its frame: how high and how light it is at (u, v) from its middle (1: its edge). */
+export const lidAt = (u: number, v: number): Readonly<Relief> => PICTURES.manhole.at(u * LID, v * LID);
+/** How far out the lid goes, as a share of the whole cover, frame and all. */
+const LID = 0.88;
+
 /** The sheet. */
 export function paintInsets(): Picture[] {
 	const size = CELL * 2;

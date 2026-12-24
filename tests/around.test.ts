@@ -14,9 +14,9 @@ afterAll(() => {
 	for (const s of sims) s.dispose();
 });
 
-async function street() {
+async function street(crowd = 0) {
 	const arena = cityArena({ start: 0 });
-	arena.crowd = 0;
+	arena.crowd = crowd;
 	const sim = await Sim.create({ seed: 4, fighters: defaultPair(), arena });
 	sims.push(sim);
 	const props = sim.props;
@@ -109,6 +109,87 @@ describe("a broken main", () => {
 	});
 });
 
+describe("metal along the street", () => {
+	it("scrapes for as long as it's sliding, the faster the louder, and not on its wheels nor in the air", async () => {
+		const { sfx, step, props } = await street();
+		step();
+		expect(sfx.around.drag.level).toBe(0);
+		let bike = 0;
+		while (props.kind(bike) !== "bike") bike++;
+		// (Slung on its side across the plaza.)
+		const turned = { x: 0, y: 0, z: Math.SQRT1_2, w: Math.SQRT1_2 };
+		const { body } = (props as unknown as { list: { body: import("@dimforge/rapier3d-simd-compat").RigidBody }[] })
+			.list[bike] as { body: import("@dimforge/rapier3d-simd-compat").RigidBody };
+		body.setTranslation({ x: -8, y: 1.6, z: 0 }, true);
+		body.setRotation(turned, true);
+		body.setLinvel({ x: 14, y: 0, z: 0 }, true);
+		step();
+		expect(sfx.around.drag.level, "up in the air").toBe(0);
+		const heard: number[] = [];
+		for (let t = 0; t < 240; t++) {
+			step();
+			heard.push(sfx.around.drag.level);
+		}
+		const most = Math.max(...heard);
+		expect(most).toBeGreaterThan(0.1);
+		expect(heard.at(-1), "come to rest").toBe(0);
+		const at = heard.indexOf(most);
+		const later = heard.slice(at).find((v) => v > 0 && v < most / 2);
+		expect(later).toBeDefined();
+	});
+});
+
+describe("a junction box broken open", () => {
+	it("is heard rising till it goes off, and then no more", async () => {
+		const { sfx, step, wreck } = await street();
+		step();
+		expect(sfx.around.live.level).toBe(0);
+		wreck("junction");
+		const heard: number[] = [];
+		let off = -1;
+		for (let t = 0; t < 90 && off < 0; t++) {
+			if (step().some((e) => e.type === "shock")) off = t;
+			else heard.push(sfx.around.live.level);
+		}
+		expect(off).toBeGreaterThan(20);
+		expect(heard[1]).toBeGreaterThan(0);
+		expect(heard.at(-1) as number).toBeGreaterThan(1.5 * (heard[1] as number));
+		step();
+		expect(sfx.around.live.level).toBe(0);
+	});
+});
+
+describe("a car somebody drives off in", () => {
+	it("is heard from when it pulls away till it's stopped, its engine turning faster the faster it goes", async () => {
+		const { sim, props, sfx, step } = await street(1);
+		const g = sim.getaway;
+		if (!g) throw new Error("nobody's in a car");
+		const { engine } = sfx.around;
+		while (g.phase === "parked" || g.phase === "starting") {
+			expect(engine.level).toBe(0);
+			if (sim.tick >= 120) sim.crowd?.scare("loud", props.position(g.car), 1);
+			step();
+		}
+		expect(g.phase).toBe("going");
+		const idle = { ...engine };
+		expect(idle.level).toBeGreaterThan(0);
+		for (let t = 0; t < 50; t++) step();
+		expect(engine.turns).toBeGreaterThan((idle.turns ?? 1) * 1.3);
+		// (It changes up: slower for a moment, though the car's going faster.)
+		let last = engine.turns ?? 1;
+		let changed = false;
+		for (let t = 0; t < 40; t++) {
+			step();
+			changed ||= (engine.turns ?? 1) < last - 0.2;
+			last = engine.turns ?? 1;
+		}
+		expect(changed).toBe(true);
+		props.hit(g.car, props.position(g.car), { x: 0, y: 0, z: 0 }, 60);
+		for (let t = 0; t < 4; t++) step();
+		expect(engine.level).toBe(0);
+	});
+});
+
 describe("the weather", () => {
 	it("is heard as the picture has it: rain where the light has rain, dulled under a roof", async () => {
 		const { sim, sfx, locate } = await street();
@@ -156,7 +237,6 @@ describe("the loops", () => {
 		loops.set(now, 4);
 		expect(
 			told(made)
-				.slice(-12)
 				.filter((m) => m.at === 4)
 				.map((m) => m.to)
 				.sort(),

@@ -3,7 +3,19 @@ import { BURST, SPRINT } from "../content/flow";
 import { DRIVE, PLUMMET, SUPER_HURL, smashPath, throwArc } from "../content/grabs";
 import { LIGHT_STOP, MOVES, type MoveDef, type MoveId } from "../content/moves";
 import { CHARGE, CLAP, FAULT, GATHER, LASH, POUNCE, range, STOMP, TEAR } from "../content/power";
-import { bulk, HOLD, PUNT, THROW } from "../content/props";
+import {
+	bulk,
+	CATCH,
+	HOLD,
+	onTheArm,
+	PROP_SPECS,
+	type PropKind,
+	PUNT,
+	SHIELD,
+	SHOCK,
+	SLING,
+	THROW,
+} from "../content/props";
 import { isPost, type SwingGone, type SwingPlace, swingGone, swingOf, swingPlace } from "../content/swings";
 import { caughtGone, sinceCaught } from "../sim/catching";
 import { dodgeToGo } from "../sim/combat";
@@ -15,7 +27,7 @@ import { dodgePose } from "./dodge";
 import { type FlourishMark, Performer, SECOND } from "./flourish";
 import { type Footing, Gait } from "./gait";
 import { Gaze } from "./gaze";
-import { grips, palmOn, palmsOf } from "./grip";
+import { armBehind, grips, palmOn, palmsOf, rimOf } from "./grip";
 import type { V } from "./ik";
 import { type Library, libraryOf } from "./library";
 import { ALONG_DIVE, GRAB_ANIMS, type Key, keysFor, type Limb, sampleKeys, strikingLimb } from "./moveAnims";
@@ -526,6 +538,10 @@ export class Animator {
 	private readonly swungAt: SwingPlace = { x: 0, y: 0, z: 0, turn: 0, tip: 0, into: 0 };
 	private readonly swungGone: SwingGone = { wind: 0, strike: 0, over: 0 };
 	private holdOn = 0;
+	/** And how much of that each hand is: both, but for a cover on the arm (see `onArm`). */
+	private readonly holds: [number, number] = [1, 1];
+	/** What's in their hands, or was last: how they go on, once it has left them, is by that. */
+	private lastHeld: PropKind = "crate";
 	private readonly gripL: P3 = [0, 0, 0];
 	private readonly gripR: P3 = [0, 0, 0];
 	/** What's in their hands as it's drawn (see `heldNow`), and how far between the last two ticks that is; and where a palm is on it. */
@@ -534,6 +550,7 @@ export class Animator {
 	/** Has each hand got to it yet? */
 	private readonly gripped: [boolean, boolean] = [false, false];
 	private readonly palm: V = { x: 0, y: 0, z: 0 };
+	private readonly bent: V = { x: 0, y: 0, z: 0 };
 	/** How much of the way to the spot a strike's contact last moved the body and limb (see `landJoint`). */
 	private contactHeld = 0;
 	/** A strike that lands several times: the blows seen so far, the frame of the last and what landed it. */
@@ -694,7 +711,7 @@ export class Animator {
 			}
 		}
 		// (Whatever the body's still catching up with, hands are on what's in them.)
-		if (IN_HAND.has(f.action.kind) && this.holdOn > 0) {
+		if ((IN_HAND.has(f.action.kind) || (f.holding >= 0 && onTheArm(f.holdingKind))) && this.holdOn > 0) {
 			this.takeGrip(0, dt);
 			this.takeGrip(1, dt);
 		} else this.gripped[0] = this.gripped[1] = false;
@@ -734,6 +751,8 @@ export class Animator {
 		const { poses } = this.own;
 		const t = this.target;
 		const a = f.action;
+		if (f.holdingKind) this.lastHeld = f.holdingKind;
+		this.holds[0] = this.holds[1] = 1;
 		if (a !== this.seenAction) {
 			// Down from a flight (one cut short: a plummet onto a floor nearer than y = 0, a spike from low
 			// down), or landing in the middle of a strike: from however the body met the floor. And bowled
@@ -966,6 +985,16 @@ export class Animator {
 					else lerpPose(t, poses.neckReach, poses.neckHold, smooth((p - 0.4) / 0.6));
 					break;
 				}
+				if (onTheArm(f.holdingKind)) {
+					// Right down to it where it lies, both hands to its rim; and up with it onto the arm.
+					const { bend } = SHIELD;
+					const up = smooth(Math.max(0, (Math.min(1, p) - bend) / (1 - bend)));
+					const down = smooth(Math.min(1, p / bend));
+					if (up > 0) lerpPose(t, poses.coverLow, poses.coverHeld, up);
+					else lerpPose(t, poses.guard, poses.coverLow, down);
+					this.onArm(f, down, 1 - up, 1 - ramp((up - 0.6) / 0.4));
+					break;
+				}
 				// Down to it (right down, for something heavy, with their back straight), and up with it.
 				const g = liftGone(Math.min(1, p));
 				const heavy = bulk(f.holdingKind ?? "crate");
@@ -984,13 +1013,56 @@ export class Animator {
 				break;
 			}
 			case "carry":
+				if (onTheArm(f.holdingKind)) {
+					this.behindIt(f);
+					this.onFoot(f);
+					break;
+				}
 				copyPose(t, f.holdingPerson ? poses.neckHold : poses.carryOverhead);
 				this.onFoot(f);
 				this.palms(f);
 				break;
 			case "throwProp": {
-				// Wind back, then heave it at them and follow through.
 				const r = a.release ?? THROW.release[1];
+				if (onTheArm(this.lastHeld)) {
+					// Round to that side with it, the right hand to the rim; and flung back across them, as flat as it goes.
+					const gone = Math.min(1, frame / r);
+					const { wind } = SHIELD;
+					const back = smooth(Math.min(1, gone / wind));
+					const out = Math.max(0, (gone - wind) / (1 - wind));
+					if (gone < wind) {
+						lerpPose(t, poses.coverHeld, poses.coverUp, smooth(f.shield));
+						lerpPose(t, t, poses.discWind, back);
+					} else if (gone < 1) lerpPose(t, poses.discWind, poses.discFling, out * out * (2 - out));
+					else
+						lerpPose(
+							t,
+							poses.discFling,
+							poses.guard,
+							ramp((frame - r - THROWN) / Math.max(1, a.duration - r - THROWN)),
+						);
+					if (f.holding >= 0) this.onArm(f, 1 - ramp(out * 3), 0, back, true);
+					else this.letGo(dt);
+					break;
+				}
+				if (PROP_SPECS[this.lastHeld].slung) {
+					// Back a little, then over and down in front of them, bent to it; and up again.
+					const gone = Math.min(1, frame / r);
+					const { wind } = SLING;
+					if (gone < wind) lerpPose(t, poses.carryOverhead, poses.throwWind, smooth(gone / wind));
+					else if (gone < 1) lerpPose(t, poses.throwWind, poses.swingDown, (gone - wind) / (1 - wind));
+					else
+						lerpPose(
+							t,
+							poses.swingDown,
+							poses.guard,
+							ramp((frame - r - THROWN) / Math.max(1, a.duration - r - THROWN)),
+						);
+					if (f.holding >= 0) this.palms(f);
+					else this.letGo(dt);
+					break;
+				}
+				// Wind back, then heave it at them and follow through.
 				const up = Math.max(3, Math.round(r * 0.4));
 				const [held, wind, heave, after] = f.holdingPerson
 					? [poses.neckHold, poses.neckWind, poses.neckHurl, poses.neckHurl]
@@ -1157,10 +1229,17 @@ export class Animator {
 				}
 				break;
 			case "guard":
-				copyPose(t, a.connected ? poses.parrySweep : poses.block);
+				if (f.holding >= 0 && onTheArm(f.holdingKind)) this.behindIt(f);
+				else copyPose(t, a.connected ? poses.parrySweep : poses.block);
 				this.onFoot(f);
 				break;
 			case "blockstun": {
+				if (f.holding >= 0 && onTheArm(f.holdingKind)) {
+					// (What it stopped goes into the cover, and through that into their shoulder.)
+					this.behindIt(f);
+					this.shoved(f);
+					break;
+				}
 				if (a.hauled !== undefined && f.hitStop === 0) {
 					// (On the end of a scarf: over the ground on their heels.)
 					lerpPose(t, poses.block, poses.dugIn, smooth(Math.min(1, (frame + 1) / LASHED.drags)));
@@ -1218,6 +1297,18 @@ export class Animator {
 				t.headPitch += 12 * Math.sin(w * 2);
 				t.headYaw += 18 * Math.cos(w);
 				t.hip[0] += 0.04 * Math.sin(w);
+				if (a.shocked && frame < SHOCK.crawls) {
+					// Live cable, through them: stiff with it and shaking, and only then dazed.
+					const k = 1 - smooth(Math.max(0, (frame / SHOCK.crawls - 0.55) / 0.45));
+					lerpPose(t, t, poses.shocked, k);
+					const shake = (often: number, by: number) => by * k * Math.sin(this.time * often);
+					t.hip[0] += shake(97, 0.011);
+					t.handL[1] += shake(83, 0.02);
+					t.handR[1] += shake(89, 0.02);
+					t.handL[2] += shake(71, 0.016);
+					t.handR[2] -= shake(77, 0.016);
+					t.headYaw += shake(101, 5);
+				}
 				break;
 			}
 			case "launched": {
@@ -1700,7 +1791,12 @@ export class Animator {
 		const t = this.target;
 		const { up, back } = caughtGone(since);
 		if (f.holdingPerson) lerpPose(t, poses.neckReach, poses.neckHold, smooth(up));
-		else {
+		else if (onTheArm(f.holdingKind)) {
+			// (By the rim of it, both hands, and round onto the arm.)
+			const k = smooth(Math.min(1, since / (CATCH.freeze + CATCH.take)));
+			lerpPose(t, poses.catchIt, poses.coverHeld, k);
+			this.onArm(f, 1, 1 - k, 1 - ramp((k - 0.5) / 0.5));
+		} else {
 			lerpPose(t, poses.catchIt, poses.carryOverhead, up);
 			// (To the sides of it, low down, or from under it if it's up at their head; and then under it.)
 			const { y } = this.heldNow(f);
@@ -1758,16 +1854,69 @@ export class Animator {
 		}
 	}
 
+	/** With a cover on their arm: by their side, or held up in front of them, or on its way there. */
+	private behindIt(f: Readonly<FighterState>): void {
+		const { poses } = this.own;
+		lerpPose(this.target, poses.coverHeld, poses.coverUp, smooth(f.shield));
+		this.onArm(f);
+	}
+
+	/**
+	 * A cover on their left arm (see SHIELD), wherever it has got to: the forearm along the back of it, that hand past its
+	 * middle. As it's pulled out of the road and as it's thrown, the rim of it is in their hands.
+	 * @param left how surely the left hand's on it, @param rim how much of the way that is to its left edge, not behind it
+	 * @param right how surely the right hand's on it, on its right edge (or, `near`, on the edge that's nearest them)
+	 */
+	private onArm(f: Readonly<FighterState>, left = 1, rim = 0, right = 0, near = false): void {
+		this.holdOn = f.holding >= 0 ? 1 : 0;
+		if (this.holdOn <= 0) return;
+		const t = this.target;
+		const { x, z } = this.heldNow(f);
+		const yaw = this.at?.yaw ?? f.facing;
+		const [lx, lz] = [Math.cos(yaw), -Math.sin(yaw)];
+		const { palm, bent } = this;
+		this.holds[0] = left;
+		this.holds[1] = right;
+		if (left > 0) {
+			armBehind(this.held, yaw, bodyScale(f.def), palm, bent);
+			const hand = this.toRig(f, palm);
+			for (let i = 0; i < 3; i++) this.gripL[i] = hand[i] as number;
+			const elbow = this.toRig(f, bent);
+			for (let i = 0; i < 3; i++)
+				t.elbowL[i] = mix(t.elbowL[i] as number, (elbow[i] as number) - (this.gripL[i] as number), left * (1 - rim));
+			if (rim > 0) {
+				rimOf(this.held, lx, 0, lz, palm);
+				const edge = this.toRig(f, palm);
+				for (let i = 0; i < 3; i++) this.gripL[i] = mix(this.gripL[i] as number, edge[i] as number, rim);
+			}
+			for (let i = 0; i < 3; i++) t.handL[i] = mix(t.handL[i] as number, this.gripL[i] as number, left);
+		}
+		if (right > 0) {
+			if (near) rimOf(this.held, this.root.x - x, 0, this.root.z - z, palm);
+			else rimOf(this.held, -lx, 0, -lz, palm);
+			const edge = this.toRig(f, palm);
+			for (let i = 0; i < 3; i++) {
+				this.gripR[i] = edge[i] as number;
+				t.handR[i] = mix(t.handR[i] as number, this.gripR[i] as number, right);
+			}
+		}
+	}
+
 	/** A hand on what it holds: there it stays, once it has got there (at `LIFT_FROM.speed`, no faster). */
 	private takeGrip(side: 0 | 1, dt: number): void {
+		const on = this.holdOn * this.holds[side];
+		if (on <= 0) {
+			this.gripped[side] = false;
+			return;
+		}
 		const hand = side === 0 ? this.out.handL : this.out.handR;
 		const grip = side === 0 ? this.gripL : this.gripR;
 		const was = side === 0 ? this.was.handL : this.was.handR;
-		for (let i = 0; i < 3; i++) hand[i] = mix(hand[i] as number, grip[i] as number, this.holdOn);
+		for (let i = 0; i < 3; i++) hand[i] = mix(hand[i] as number, grip[i] as number, on);
 		if (this.gripped[side]) return;
 		const far = Math.hypot(hand[0] - was[0], hand[1] - was[1], hand[2] - was[2]);
 		const step = LIFT_FROM.speed * dt;
-		if (far <= step) this.gripped[side] = this.holdOn > 0.99;
+		if (far <= step) this.gripped[side] = on > 0.99;
 		else for (let i = 0; i < 3; i++) hand[i] = mix(was[i] as number, hand[i] as number, step / far);
 	}
 

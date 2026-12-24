@@ -70,7 +70,9 @@ export function gazeOf(
 ): void {
 	out.turn = out.nod = 0;
 	const watching = p.mood === "watch" || p.mood === "peep";
-	if ((!watching && p.mood !== "walk") || !watched(p, fight, spot)) return;
+	// (Sat in a parked car, they look round at it as anybody passing does; under way, at the road.)
+	const passing = p.mood === "walk" || (p.mood === "drive" && p.vx === 0 && p.vz === 0);
+	if ((!watching && !passing) || !watched(p, fight, spot)) return;
 	const far = Math.hypot(spot.x - eyes.x, spot.z - eyes.z);
 	const round = wrap(Math.atan2(spot.x - eyes.x, spot.z - eyes.z) - facing);
 	if (!watching && (far > CROWD.noticeRange || Math.abs(round) > NECK.passing)) return;

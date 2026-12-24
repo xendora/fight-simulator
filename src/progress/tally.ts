@@ -97,6 +97,7 @@ export function blowKind(move: string): BlowKind {
 		case "tear":
 			return "tear";
 		case "explosion":
+		case "shock":
 		case "debris":
 		case "shade":
 			return "place";
@@ -287,7 +288,8 @@ export class FightTally {
 			switch (e.type) {
 				case "hit":
 					if (e.attacker === me) {
-						this.finisher = e.move;
+						// (Run down by a car that's nobody's doing, nobody threw it at them.)
+						this.finisher = e.move === "thrownProp" && e.by === null ? "" : e.move;
 						if (e.combo <= 1) this.comboHits = 0;
 						if (mine(e)) this.landed(e);
 					} else if (e.damage > 0) {

@@ -3,7 +3,7 @@ import type { FighterDef } from "../content/fighters";
 import { FINISHES } from "../content/grabs";
 import { MOVES } from "../content/moves";
 import { OWN_POWER, POWER_NAMES } from "../content/power";
-import { PUNT } from "../content/props";
+import { PROP_SPECS, PUNT, SHIELD, SLING } from "../content/props";
 import { SWINGS } from "../content/swings";
 import { runBoost } from "../sim/combat";
 import type { SimEvent } from "../sim/events";
@@ -45,6 +45,7 @@ const COLOURS = {
 	steel: 0xe8e2d0,
 	white: 0xffffff,
 	saved: 0x9fe08a,
+	live: 0xa8d0ff,
 } as const;
 
 /** What the HUD calls a grab's finish ("legSmash": "Leg smash"). */
@@ -106,6 +107,9 @@ export function callsOf(e: SimEvent, sim: Readonly<Sim>, mine: boolean, every = 
 			const { attacker: by, victim } = e;
 			const out: Call[] = [];
 			if (e.move === "pounce") out.push(...shout(by, "Pounce", accent(by), 2));
+			// (Whoever broke the box: not if it was the one it has just gone through.)
+			const box = e.move === "shock" ? (e.by ?? victim) : victim;
+			if (box !== victim) out.push(...shout(box, named(box) ? "Live wire" : "Shocked you", COLOURS.live, 3));
 			if (e.move === "headbutt") {
 				const v = sim.fighters[victim];
 				const sub = v.koed ? undefined : `${name(victim)} is ${v.action.kind === "stunned" ? "dazed" : "staggered"}`;
@@ -174,8 +178,11 @@ export function callsOf(e: SimEvent, sim: Readonly<Sim>, mine: boolean, every = 
 			return shout(e.who, "Broke free", COLOURS.white, 3, { by: which(e.who) });
 		case "swing":
 			return named(e.who) ? shout(e.who, SWINGS[e.how].name, accent(e.who), 2) : [];
-		case "propThrow":
-			return e.kicked && named(e.who) ? shout(e.who, PUNT.name, accent(e.who), 2) : [];
+		case "propThrow": {
+			const spec = sim.props ? PROP_SPECS[sim.props.kind(e.prop)] : null;
+			const what = e.kicked ? PUNT.name : spec?.slung ? SLING.name : spec?.shield ? SHIELD.name : null;
+			return what && named(e.who) ? shout(e.who, what, accent(e.who), 2) : [];
+		}
 		case "catch":
 			// (One of the street's people: that they're saved says it.)
 			if ((sim.props?.personOf(e.prop) ?? -1) >= 0) return [];

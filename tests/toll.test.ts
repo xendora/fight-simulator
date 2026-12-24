@@ -169,6 +169,35 @@ const WAYS: Record<string, () => Way> = {
 		press: lifted(Button.Kick),
 		was: (e) => of(e, "propThrow").length === 1,
 	}),
+	"a motorbike they sling": () => ({
+		comes: "killed",
+		doer: [0, 6],
+		other: [9, 6],
+		who: [5, 6],
+		props: [thing("bike", -1.1, 6)],
+		press: lifted(Button.Kick),
+		was: (e) => of(e, "propThrow").length === 1,
+	}),
+	// (Well short of the bus shelter, whose glass it goes on into.)
+	"a manhole cover they throw": () => ({
+		comes: "killed",
+		doer: [0, 6],
+		other: [9, 6],
+		who: [4, 6],
+		props: [thing("cover", -1.1, 6)],
+		press: lifted(Button.Punch),
+		was: (e) => of(e, "propThrow").length === 1,
+	}),
+	// (Off to one side of the kick that opens it.)
+	"a junction box they've broken open": () => ({
+		comes: "hurt",
+		doer: [0, 6],
+		other: [8, 6],
+		who: [1.2, 7.5],
+		props: [thing("junction", 1.15, 6)],
+		press: (t) => at(t, 5, 0, 0, Button.Kick),
+		was: (e) => of(e, "shock").length === 1,
+	}),
 	"something they kick": () => ({
 		comes: "hurt",
 		doer: [0, 6],

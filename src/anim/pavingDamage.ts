@@ -158,7 +158,7 @@ export interface StoneState {
 	/** The strongest hit it has taken (it faces that one's hole). */
 	strongest: number;
 	/** The sheet's texels that are this stone (indices into the sheet, a texel each). */
-	readonly texels: number[];
+	texels: number[];
 }
 
 /** A slab lying out of its bed: where, how big, how it lies. */
@@ -290,6 +290,8 @@ export class PavingDamage {
 	private readonly texelStone: Int32Array;
 	private readonly layout: Stone[] = [];
 	private readonly indexOf = new Map<string, number>();
+	/** The iron covers whose going the fight has the say of (see `cover`). */
+	private readonly theirs = new Set<string>();
 
 	constructor(
 		readonly paving: Paving,
@@ -337,6 +339,50 @@ export class PavingDamage {
 			this.version++;
 			this.piecesVersion++;
 		};
+	}
+
+	/**
+	 * An iron cover that somebody can pull out of the road, or a blast throw out of it (its middle; `there`: it's in its
+	 * place). That's the fight's to say, and told here every frame: so the street itself never knocks one of these out,
+	 * whatever comes down on it, and under one that has gone is the mouth of the shaft.
+	 */
+	cover(x: number, z: number, there: boolean): void {
+		const stone = this.paving.stoneAt(x, z);
+		if (stone.kind !== "cover") return;
+		const key = keyOf(stone);
+		this.theirs.add(key);
+		const was = this.stones.get(key);
+		if (there === (was?.stage !== STAGE.gone)) return;
+		if (there) {
+			// (Back where it was: the street's been cleared up since.)
+			const state = was as StoneState;
+			state.stage = STAGE.place;
+			state.level = 0;
+			state.crack = 0;
+			state.sunk = false;
+			this.write(state);
+			this.stones.delete(key);
+		} else {
+			// (Found on the sheet first, if nothing has ever landed near it.)
+			this.near(x, z, Math.max(stone.hx, stone.hz));
+			const state = this.stateOf(stone, key);
+			this.drop(state);
+			state.stage = STAGE.place;
+			state.crack = 0;
+			state.amount = 0;
+			this.write(state);
+			// (Only the middle of it, which is where the street looks a stone up: the setts cut short round its frame
+			// have their own middles under it, and they stay, as the frame does.)
+			const G = DAMAGE_GRID;
+			const from = (k: number, c: number) => (k + 0.5) * G.texel - G.half - c;
+			state.texels = state.texels.filter(
+				(k) => Math.hypot(from(k % G.size, stone.cx), from(Math.floor(k / G.size), stone.cz)) < G.texel * 1.1,
+			);
+			state.stage = STAGE.gone;
+			this.write(state);
+		}
+		this.version++;
+		if (this.moved) this.raise();
 	}
 
 	/** What has happened to the stone at a point (undefined: nothing). */
@@ -500,8 +546,11 @@ export class PavingDamage {
 	/** The stage a stone comes to, having taken `add` more (to `level`). */
 	private stageFor(s: StoneState, from: Stage, add: number, ring: boolean): Stage {
 		const kind = s.stone.kind as Exclude<StoneKind, "none">;
-		const [rock, shatter, gone] = PAVING_DAMAGE.stages[kind];
+		const [rock, shatter, most] = PAVING_DAMAGE.stages[kind];
+		// (Some covers go when the fight says so, and not for anything that lands on them here: see `cover`.)
+		const gone = this.theirs.has(s.key) ? Number.POSITIVE_INFINITY : most;
 		if (from === STAGE.lifted) {
+			if (gone > most) return from;
 			// A slab already out of its bed, hit again: it breaks (a kerb stone or a cover is knocked out whole; one
 			// that's only gone down with the ground is still bedded in it, and takes as much as it would have where it
 			// was).

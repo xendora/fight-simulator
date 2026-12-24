@@ -720,11 +720,17 @@ describe("what a fighter carries is solid to walls", () => {
 	});
 
 	it("it stops at the boundary wall too", async () => {
-		// (Its inner face is at x = 30.)
+		// (Its inner face is at x = 30. Round the motorbike that's parked on the way there.)
 		let furthest = 0;
-		const { me } = await carryVan([[29.6, 7.6]], (s, van) => {
-			furthest = Math.max(furthest, (s.props?.position(van).x ?? 0) + reach(s, van).x);
-		});
+		const { me } = await carryVan(
+			[
+				[16, 10.4],
+				[29.6, 10.4],
+			],
+			(s, van) => {
+				furthest = Math.max(furthest, (s.props?.position(van).x ?? 0) + reach(s, van).x);
+			},
+		);
 		expect(furthest).toBeGreaterThan(29.8);
 		expect(furthest).toBeLessThan(30);
 		expect(me.action.kind).toBe("carry");

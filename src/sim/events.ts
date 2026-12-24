@@ -8,6 +8,9 @@ import type { Spent } from "./openings";
 import type { ShadeDeed } from "./shades";
 import type { Vec3 } from "./vec";
 
+/** What there is to say of a car that's fleeing. */
+export type GetawayNews = "starts" | "goes" | "waits" | "there" | "stops" | "out";
+
 /**
  * Things that happened in a tick. Graphics, audio and the HUD react to these;
  * the simulation never reads them back.
@@ -41,6 +44,7 @@ export type SimEvent =
 				| OwnPower
 				| "debris"
 				| "collapse"
+				| "shock"
 				| "shade";
 			damage: number;
 			counter: boolean;
@@ -90,6 +94,8 @@ export type SimEvent =
 			strength: number;
 			/** How much of the guard has gone with it: 0, whole, to 1, the next blow is through it (see GUARD). */
 			gone: number;
+			/** It was a shield that stopped it (see SHIELD): iron, and nothing of the guard behind it has gone. */
+			shield?: true;
 	  }
 	/**
 	 * A strike (or something swung, something thrown, a lash of a scarf, or a shade's blow) turned aside: how heavy it was
@@ -286,6 +292,15 @@ export type SimEvent =
 	| { type: "explosion"; tick: number; prop: number; point: Vec3; radius: number; power: number; by: 0 | 1 | null }
 	/** A broken prop caught fire: it blows up when its fuse runs out. */
 	| { type: "ignite"; tick: number; prop: number; fuse: number }
+	/** A junction box has been broken open, there: it crackles, and goes off when its fuse runs out (ticks; see SHOCK). */
+	| { type: "crackle"; tick: number; prop: number; point: Vec3; fuse: number }
+	/** And it has gone off, through whoever stood within `radius` of it: whose doing that was (whoever broke it). */
+	| { type: "shock"; tick: number; prop: number; point: Vec3; radius: number; by: 0 | 1 | null }
+	/**
+	 * The parked car there's somebody in (see GETAWAY): it's started up, pulls out, is held up by somebody in the road (and
+	 * they lean on the horn), has got to where it was going, has been stopped short of that, or they've got out of it.
+	 */
+	| { type: "getaway"; tick: number; prop: number; how: GetawayNews; point: Vec3 }
 	/** Someone standing (or lying) in a fire was burnt by it, there, by so much, and whose doing the fire is (see FIRE). */
 	| { type: "burn"; tick: number; victim: 0 | 1; point: Vec3; damage: number; by: 0 | 1 | null }
 	/** The water of a broken main has got under someone, there (see JET). */

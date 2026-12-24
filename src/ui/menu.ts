@@ -236,6 +236,10 @@ export function controls(): [string, string][] {
 			`${G}, then ${P} / ${K}`,
 			"By a crate, a bench, a car or a bystander: pick it up, then swing it / throw it (a van takes Basalt)",
 		],
+		[
+			`${G}, then ${K}`,
+			`By a motorbike: sling it along the ground at their legs · by a manhole cover: pull it up, and ${L} holds it out as a shield`,
+		],
 		[`${K} by a crate`, "With them out of reach: kick it at them (a bin, a bench or a fuel drum too)"],
 		[
 			"In the air",

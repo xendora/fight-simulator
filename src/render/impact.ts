@@ -124,7 +124,14 @@ export function weighHit(e: Readonly<Extract<SimEvent, { type: "hit" }>>): { wei
 }
 
 /** What hurts someone without either of them striking a blow: these do nothing to the picture. */
-export const NOT_BLOWS: ReadonlySet<string> = new Set(["explosion", "thrownProp", "debris", "collapse", "shade"]);
+export const NOT_BLOWS: ReadonlySet<string> = new Set([
+	"explosion",
+	"shock",
+	"thrownProp",
+	"debris",
+	"collapse",
+	"shade",
+]);
 
 /** A blow that landed. */
 export interface Blow {

@@ -1,5 +1,6 @@
-import { float, normalView, positionWorld, smoothstep, uniform, vec3 } from "three/tsl";
+import { float, normalView, positionWorld, renderGroup, smoothstep, uniform, vec3 } from "three/tsl";
 import * as THREE from "three/webgpu";
+import type { Vec3 } from "../sim/vec";
 import type { Light } from "./look";
 
 /**
@@ -12,6 +13,10 @@ export const WEATHER = {
 	lamps: uniform(0),
 	/** The street wet: 0 dry but for its puddles, 1 soaked, and standing water wherever it lies low. */
 	wet: uniform(0),
+	/** How bright the windows beyond the walls are, lit, as a share of their own. */
+	farWindows: uniform(1),
+	/** How much more of the light the road's setts give back than they're painted. */
+	setts: uniform(0),
 };
 
 /** A street lamp's light on the ground under it. */
@@ -23,8 +28,8 @@ export const LAMP = {
 	strength: 1.6,
 	/** Sodium-warm. */
 	color: 0xffb46a,
-	/** A lamp's head, lit, is this many times as bright as by day (into the bloom). */
-	head: 5,
+	/** How bright a lamp's own glass is, lit (into the bloom). By day it's glass. */
+	glass: 6,
 	/**
 	 * The two lamps nearest the fight light whoever and whatever is near them too: this bright, out to this far,
 	 * and none from a lamp further than `heard` from the middle of the fight (so one can take another's place
@@ -33,13 +38,34 @@ export const LAMP = {
 	bright: 9,
 	reach: 10,
 	heard: 13,
+	/** Nearer than this to it (metres), it's no brighter. */
+	near: 0.8,
 };
+
+/** Where one of the street's lights comes from, and how near it goes on getting brighter (see `LAMP.near`). */
+export class LampHead {
+	readonly at = new THREE.Vector3();
+	near = LAMP.near;
+
+	put({ x, y, z }: Vec3, near: number = LAMP.near): void {
+		this.at.set(x, y, z);
+		this.near = near;
+	}
+}
 
 /**
  * Where each street lamp's head is, and whether it's lit (the y of each: 1 standing, 0 snapped or gone). The
  * street's material reads them; `GameView` sets them from the props each frame.
  */
 export const LAMPS_AT = Array.from({ length: LAMP.most }, () => uniform(new THREE.Vector3(0, 0, -1e4)));
+
+let glass: THREE.MeshStandardMaterial | null = null;
+
+/** What's lit of a lamp: the bowl of a street lamp, a panel in a canopy. All of them are the one material. */
+export function lampGlass(): THREE.MeshStandardMaterial {
+	glass ??= new THREE.MeshStandardMaterial({ color: 0xfff4c2, emissive: 0xffe9a0, emissiveIntensity: 0 });
+	return glass;
+}
 
 /** How high a street lamp's head is over the street (metres): the light pooled under it comes from there. */
 export const HEAD = 5;
@@ -74,11 +100,22 @@ export function lampPools(): THREE.Node<"float"> {
  * A street lamp's light, as it falls on what's near: scattered, with no shine (like a blow's: a point light is a
  * white dot in every puddle).
  */
-class LampLight extends THREE.PointLight {}
+class LampLight extends THREE.PointLight {
+	/** How near it goes on getting brighter (metres). */
+	near = LAMP.near;
+}
 
 class LampLightNode extends THREE.AnalyticLightNode<LampLight> {
 	static get type(): string {
 		return "LampLightNode";
+	}
+
+	private readonly near = uniform(LAMP.near).setGroup(renderGroup);
+
+	override update(frame: THREE.NodeFrame): undefined {
+		super.update(frame);
+		this.near.value = this.light?.near ?? LAMP.near;
+		return undefined;
 	}
 
 	override setup(builder: THREE.NodeBuilder): undefined {
@@ -90,7 +127,7 @@ class LampLightNode extends THREE.AnalyticLightNode<LampLight> {
 			.add(0.2)
 			.clamp();
 		const window = far.div(LAMP.reach).pow(4).oneMinus().clamp();
-		const falls = far.max(0.8).pow(2).reciprocal().mul(window.mul(window));
+		const falls = far.max(this.near).pow(2).reciprocal().mul(window.mul(window));
 		const { colorNode } = this as unknown as { colorNode: THREE.Node<"vec3"> };
 		const { irradiance } = builder.context as { irradiance: THREE.Node<"vec3"> & { addAssign(n: THREE.Node): void } };
 		irradiance.addAssign(colorNode.mul(falls).mul(facing));
@@ -111,8 +148,8 @@ export class StreetLamps {
 		{ fire: null, up: 1 },
 		{ fire: null, up: 1 },
 	];
-	/** Where the lamps' heads are (written by `PropView.lampsAt`). */
-	readonly heads = Array.from({ length: LAMP.most }, () => new THREE.Vector3());
+	/** Where the lamps' heads are (written by `PropView.lampsAt`, and `CityView.lampsAt` for a canopy's). */
+	readonly heads = Array.from({ length: LAMP.most }, () => new LampHead());
 	private level = 0;
 
 	constructor() {
@@ -140,11 +177,11 @@ export class StreetLamps {
 			const s = pool * this.level * LAMP.strength;
 			if (s > 0) out.add(lampColor.setHex(LAMP.color).multiplyScalar(s));
 		}
-		for (const { position: p, color: c, intensity } of this.lights) {
+		for (const { position: p, color: c, intensity, near } of this.lights) {
 			if (intensity <= 0) continue;
 			const far = Math.hypot(p.x - x, p.y - y, p.z - z);
 			const window = Math.max(0, 1 - (far / LAMP.reach) ** 4);
-			const falls = (intensity * window * window * AROUND) / (Math.PI * Math.max(far, 0.8) ** 2);
+			const falls = (intensity * window * window * AROUND) / (Math.PI * Math.max(far, near) ** 2);
 			if (falls > 0) out.add(lampColor.copy(c).multiplyScalar(falls));
 		}
 	}
@@ -157,8 +194,8 @@ export class StreetLamps {
 		const near = [-1, -1];
 		const far = [Number.POSITIVE_INFINITY, Number.POSITIVE_INFINITY];
 		for (let k = 0; k < lit; k++) {
-			const h = this.heads[k] as THREE.Vector3;
-			const d = Math.hypot(h.x - x, h.z - z);
+			const { at } = this.heads[k] as LampHead;
+			const d = Math.hypot(at.x - x, at.z - z);
 			if (d < (far[0] as number)) {
 				near[1] = near[0] as number;
 				far[1] = far[0] as number;
@@ -190,12 +227,16 @@ export class StreetLamps {
 				light.color.setHex(FIRELIGHT.color);
 				light.intensity = FIRELIGHT.bright * fire.level * heard(away(fire)) * own.up * fire.wavers;
 				light.position.set(fire.at.x, fire.at.y + FIRELIGHT.up, fire.at.z);
+				light.near = LAMP.near;
 				continue;
 			}
 			const k = near[i] as number;
 			light.color.setHex(LAMP.color);
 			light.intensity = k < 0 ? 0 : LAMP.bright * this.level * heard(far[i] as number) * own.up;
-			if (k >= 0) light.position.copy(this.heads[k] as THREE.Vector3);
+			if (k < 0) continue;
+			const head = this.heads[k] as LampHead;
+			light.position.copy(head.at);
+			light.near = head.near;
 		}
 	}
 }
@@ -217,6 +258,35 @@ const FIRELIGHT = { color: 0xff8a3c, bright: 8, up: 1.1 };
 /** How long a light takes to go down on a lamp, and to come up on a fire (seconds); and it leaves a fire only for one this many times as good. */
 const LENT = 0.25;
 const LEFT = 1.5;
+
+/**
+ * The street's signals (traffic lights): what they show now, red, amber and green (0 or 1 of each). There's one on each
+ * corner of the plaza, and those on corners across from each other show the same: these are the two corners where x and z
+ * have the same sign, and the other two.
+ */
+export const SIGNALS = { same: uniform(new THREE.Vector3(1, 0, 0)), other: uniform(new THREE.Vector3(1, 0, 0)) };
+
+/**
+ * Their round, in seconds: green till, amber till, then red till a second before the end of it, when it's red and amber
+ * together. The other two are half of it behind; so for half a second it's red on all four, as each way makes way for the
+ * other.
+ */
+export const SIGNAL_ROUND = { green: 10, amber: 12.5, ready: 27, all: 28 } as const;
+
+/** What a signal shows, so many seconds into the fight (`other`: one of the other two). */
+export function signalAt(seconds: number, other: boolean, out: { x: number; y: number; z: number }): void {
+	const { green, amber, ready, all } = SIGNAL_ROUND;
+	const t = (seconds + (other ? all / 2 : 0)) % all;
+	out.x = t >= amber ? 1 : 0;
+	out.y = (t >= green && t < amber) || t >= ready ? 1 : 0;
+	out.z = t < green ? 1 : 0;
+}
+
+/** The signals as they are so many seconds into the fight. */
+export function runSignals(seconds: number): void {
+	signalAt(seconds, false, SIGNALS.same.value);
+	signalAt(seconds, true, SIGNALS.other.value);
+}
 
 /** Everything about a light that isn't the sky, the fog and the lights themselves: the lamps, the wet, the rain. */
 export function weatherOf(l: Light): { lamps: number; wet: number; rain: number } {

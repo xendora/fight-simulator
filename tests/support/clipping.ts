@@ -14,7 +14,9 @@ import { cityArena, isCity } from "../../src/content/city";
 import { bodyScale, type FighterDef, heroes } from "../../src/content/fighters";
 import { TrainingDummy } from "../../src/sim/ai/trainingDummy";
 import type { FighterState } from "../../src/sim/fighter";
-import { NEUTRAL } from "../../src/sim/input";
+import { shielded } from "../../src/sim/guard";
+import { Button, makeInput, NEUTRAL } from "../../src/sim/input";
+import type { Props } from "../../src/sim/props";
 import { Rng } from "../../src/sim/rng";
 import { Sim } from "../../src/sim/sim";
 import { DT } from "../../src/sim/time";
@@ -87,6 +89,14 @@ export const PLACES = {
 		["in the city, on the stairs of the offices", [-22.33, 17.3], [-22.33, 16.1], [1.9, 3]],
 		["in the city, on the stairs of the hotel, two storeys up", [7.17, -23.4], [7.17, -22.2], [8.7, 7.75]],
 	],
+	// Begun with what has a use of its own in use: a cover on one's arm, a motorbike in one's hands, a box about to go off, a
+	// car with somebody in it who has had enough.
+	things: [
+		["in the city, one of them holding a manhole cover", [4.2, -14.5], [6, -12.6]],
+		["in the city, one of them holding a motorbike", [17.6, 8.55], [19.8, 10.4]],
+		["in the city, round a junction box as it goes off", [15.7, -3.3], [15.5, -1.9]],
+		["in the city, in the way of a car that's pulling out", [-10.6, -11.1], [-11.4, -13.7]],
+	],
 } satisfies Record<string, Place[]>;
 
 /** Every place there is, in order: which one it is has a say in who fights there. */
@@ -144,6 +154,29 @@ function prepare(where: string, sim: Sim): void {
 		for (const [at, dir] of holes) d?.smash(at as Vec3, dir as Vec3, 11, rng);
 		for (let t = 0; t < 120; t++) sim.step([NEUTRAL, NEUTRAL]);
 		sim.drainEvents();
+		return;
+	}
+	const [, held] = /holding a (?:manhole |motor)(\w+)/.exec(where) ?? [];
+	if (held) {
+		// The first of them picks up the one they're beside.
+		const [me] = sim.fighters;
+		for (let t = 0; t < 90 && me.action.kind !== "carry"; t++)
+			sim.step([t === 0 ? makeInput(0, 0, Button.Grab) : NEUTRAL, NEUTRAL]);
+		expect(me.holdingKind).toBe(held);
+		sim.drainEvents();
+		return;
+	}
+	if (where.includes("a junction box")) {
+		const props = sim.props as Props;
+		const by = sim.fighters[0].pos;
+		let box = 0;
+		while (props.kind(box) !== "junction" || Math.hypot(props.def(box).at.x - by.x, props.def(box).at.z - by.z) > 3)
+			box++;
+		props.hit(box, props.position(box), { x: 0, y: 0, z: 0 }, 9999);
+		return;
+	}
+	if (where.includes("a car that's pulling out")) {
+		sim.crowd?.scare("blast", (sim.props as Props).position(sim.getaway?.car ?? -1), 3);
 		return;
 	}
 	if (!where.endsWith("a car cut in two")) return;
@@ -230,6 +263,9 @@ export function neverClip(group: keyof typeof PLACES): void {
 			// (out in the street it is one of the fights above): more of them, so there's enough of it. One begun on some
 			// stairs, only while it's still somewhere near them: more again.
 			const stairs = where.includes("on the stairs");
+			// (And one begun with something in hand, for as long as it takes to use it: more, and shorter, as well.)
+			const things = group === "things";
+			const used = { covered: 0, let: 0, swung: 0, shocked: 0, driven: 0 };
 			const [, within] = /(?:room of|upstairs in|stairs of) the (\w+)/.exec(where) ?? [];
 			const home = cityArena().structures.find((s) => s.name.toLowerCase() === within)?.inside ?? null;
 			const least = stairs ? -1 : Math.min(...arena.spawns.map((s) => s.y)) - 1.5;
@@ -238,7 +274,7 @@ export function neverClip(group: keyof typeof PLACES): void {
 			// How long capes were watched, and for how much of it one hung down the chest, not the back.
 			const worn = { ticks: 0, inFront: 0 };
 			const at = ALL.findIndex((p) => p[0] === where);
-			for (const seed of Array.from({ length: stairs ? 16 : home ? 6 : 2 }, (_, i) => i + 1)) {
+			for (const seed of Array.from({ length: stairs || things ? 16 : home ? 6 : 2 }, (_, i) => i + 1)) {
 				const sim = await Sim.create({ arena, seed, rules: { freeSuper: true }, fighters: lineup(seed, at) });
 				prepare(where, sim);
 				// Buildings count as solid while intact, and stop counting as they break.
@@ -250,14 +286,24 @@ export function neverClip(group: keyof typeof PLACES): void {
 				// Capes are part of the fighter: they're kept out of everything too.
 				const capes = sim.fighters.map((f) => capeOf(f.def));
 				const drawnAt: CapePlace[] = [];
-				for (let t = 0; t < 60 * (stairs ? 10 : 40); t++) {
+				// (A motorbike they'd always sling: every other time, it's brought down first.)
+				const down = where.endsWith("a motorbike") && seed % 2 === 0 ? 60 : 0;
+				for (let t = 0; t < 60 * (stairs || things ? 10 : 40); t++) {
 					const [f0, f1] = sim.fighters;
 					const props = sim.props ?? undefined;
 					sim.step([
-						(dummies[0] as TrainingDummy).think(f0, f1, props),
+						t < down
+							? makeInput(0, 0, t === 10 ? Button.Punch : 0)
+							: (dummies[0] as TrainingDummy).think(f0, f1, props),
 						(dummies[1] as TrainingDummy).think(f1, f0, props),
 					]);
-					sim.drainEvents();
+					for (const e of sim.drainEvents()) {
+						if (e.type === "propThrow" && !e.kicked) used.let++;
+						else if (e.type === "swing") used.swung++;
+						else if (e.type === "hit" && e.move === "shock") used.shocked++;
+					}
+					for (const f of sim.fighters) if (shielded(f)) used.covered++;
+					if (sim.getaway?.phase === "going") used.driven++;
 					// Keep the fight going.
 					for (const f of sim.fighters) {
 						f.hp = f.def.maxHp;
@@ -328,6 +374,11 @@ export function neverClip(group: keyof typeof PLACES): void {
 			expect(worn.inFront / worn.ticks, "of the time, a cape hung down its wearer's chest").toBeLessThan(0.01);
 			if (home) expect(indoors).toBeGreaterThan(60 * 20);
 			if (stairs) expect(climbing).toBeGreaterThan(60 * 15);
+			// (And what it was begun with was used.)
+			if (where.endsWith("a manhole cover")) expect(Math.min(used.covered / 30, used.let)).toBeGreaterThan(5);
+			if (where.endsWith("a motorbike")) expect(Math.min(used.swung, used.let)).toBeGreaterThan(5);
+			if (where.includes("a junction box")) expect(used.shocked).toBeGreaterThan(10);
+			if (where.includes("a car that's pulling out")) expect(used.driven).toBeGreaterThan(60 * 10);
 		},
 		WHOLE_ROUNDS,
 	);

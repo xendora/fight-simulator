@@ -1,5 +1,5 @@
 import { HOLD, PROP_SPECS, type PropKind } from "../content/props";
-import { isPost, type SwingGone, type SwingPlace, swingOf, swungAs } from "../content/swings";
+import { halfHeld, isPost, type SwingGone, type SwingPlace, swingOf, swungAs } from "../content/swings";
 import type { FighterState } from "../sim/fighter";
 import type { V } from "./ik";
 import { KERB } from "./kerbs";
@@ -53,6 +53,49 @@ export function palmOn(kind: PropKind, held: ArrayLike<number>, from: Readonly<V
 }
 const clampTo = (v: number, most: number) => Math.min(most, Math.max(-most, v));
 
+/**
+ * A manhole cover on the left arm (see SHIELD; standard body, metres): how far past the middle of it the hand is, and how
+ * far behind it; which way the elbow goes from there (back along it, down, and away from it: never through it); and how
+ * far out from its middle a hand on its rim is.
+ */
+const ON_ARM = { hand: 0.1, behind: 0.09, elbow: { back: 1, down: 0.7, off: 0.2 }, rim: 0.335 } as const;
+
+/** Which way the face of something held faces (`held`: its middle, then its rotation): its own up, turned as it lies. */
+export const faceOf = (held: ArrayLike<number>): V =>
+	unturned(-(held[3] as number), -(held[4] as number), -(held[5] as number), held[6] as number, 0, 1, 0);
+
+/** Where the hand behind a cover on the arm is, for somebody facing `yaw`, and a spot out the way the elbow goes from it: in the world. */
+export function armBehind(held: ArrayLike<number>, yaw: number, size: number, hand: V, elbow: V): void {
+	const [x, y, z] = [held[0] as number, held[1] as number, held[2] as number];
+	const n = faceOf(held);
+	// (Level, along it to their right; lying flat, straight across them.)
+	let tx = -n.z - Math.cos(yaw) * 0.05;
+	let tz = n.x + Math.sin(yaw) * 0.05;
+	const l = Math.hypot(tx, tz) || 1;
+	tx /= l;
+	tz /= l;
+	hand.x = x + (tx * ON_ARM.hand - n.x * ON_ARM.behind) * size;
+	hand.y = y - n.y * ON_ARM.behind * size;
+	hand.z = z + (tz * ON_ARM.hand - n.z * ON_ARM.behind) * size;
+	const { back, down, off } = ON_ARM.elbow;
+	elbow.x = hand.x - tx * back - n.x * off;
+	elbow.y = hand.y - down - n.y * off;
+	elbow.z = hand.z - tz * back - n.z * off;
+}
+
+/** Where a hand is on its rim: on the side of it that's furthest that way (`dx`, `dy`, `dz`, in the world). In `out`. */
+export function rimOf(held: ArrayLike<number>, dx: number, dy: number, dz: number, out: V): void {
+	const n = faceOf(held);
+	const off = dx * n.x + dy * n.y + dz * n.z;
+	const x = dx - n.x * off;
+	const y = dy - n.y * off;
+	const z = dz - n.z * off;
+	const l = Math.hypot(x, y, z) || 1;
+	out.x = (held[0] as number) + (x / l) * ON_ARM.rim;
+	out.y = (held[1] as number) + (y / l) * ON_ARM.rim;
+	out.z = (held[2] as number) + (z / l) * ON_ARM.rim;
+}
+
 const LIE = newLie();
 /**
  * How much higher what they hold is drawn than it would be by their own feet (m), across a kerb from them: till it's well up
@@ -103,7 +146,7 @@ export function grips(
 	left: P3,
 	right: P3,
 ): void {
-	const { half } = PROP_SPECS[kind];
+	const half = halfHeld(kind);
 	const { under, apart } = palmsOf(kind);
 	const how = swingOf(kind)?.how;
 	const q = swungAs(kind, at, 0);

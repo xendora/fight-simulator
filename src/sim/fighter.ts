@@ -227,6 +227,8 @@ export interface ActionState {
 	 * TEAR.reels). For the views, and for an AI looking for its chance.
 	 */
 	thrownOff?: boolean;
+	/** Dazed by a junction box going off through them (see SHOCK). For the views. */
+	shocked?: boolean;
 	/** Staggered back out of a grab that was broken, or that met another's: stood as if on guard (`blockstun`), with none up. */
 	apart?: boolean;
 	/** Landing: how hard it was, 0 (a drop of about 2 m) to 1 (the highest jump). */
@@ -383,6 +385,12 @@ export interface FighterState {
 	/** What's held is a bystander: by the neck, in one hand, out in front (not overhead in two). */
 	holdingPerson: boolean;
 	/**
+	 * What's on their arm for a shield (see SHIELD): how far up it's held (0, by their side, to 1), and what it has stopped
+	 * this tick (units of X), which it's still to be the worse for.
+	 */
+	shield: number;
+	shieldTook: number;
+	/**
 	 * Where it is this tick, and was the last (its middle, then how it lies): noted by the simulation as it's put there,
 	 * for their hands to be drawn on it.
 	 */
@@ -473,6 +481,8 @@ export function createFighter(index: 0 | 1, def: FighterDef, spawn: Vec3, facing
 		holdingKind: null,
 		holdingTurn: 0,
 		holdingPerson: false,
+		shield: 0,
+		shieldTook: 0,
 		heldAt: new Float64Array(7),
 		heldWas: new Float64Array(7),
 		prevButtons: 0,

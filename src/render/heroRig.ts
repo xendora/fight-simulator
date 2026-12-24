@@ -1,15 +1,4 @@
-import {
-	dot,
-	float,
-	materialColor,
-	materialEmissive,
-	normalViewGeometry,
-	normalWorldGeometry,
-	output,
-	positionViewDirection,
-	uniform,
-	vec4,
-} from "three/tsl";
+import { materialColor, materialEmissive, output, uniform, vec4 } from "three/tsl";
 import * as THREE from "three/webgpu";
 import type { V } from "../anim/ik";
 import type { Limb } from "../anim/moveAnims";
@@ -17,6 +6,7 @@ import type { Pose } from "../anim/pose";
 import { BODY, type Joints, newJoints, type Q, solveSkeleton } from "../anim/skeleton";
 import type { Emblem, HeroLook } from "../content/fighters";
 import { normalsFromHeight, type SurfaceKind } from "../paint/surfaces";
+import { fighterLight } from "./fighterLight";
 import {
 	beltShape,
 	bootShape,
@@ -69,36 +59,6 @@ let ramp: THREE.DataTexture | null = null;
 /** A material for a body (a hero's, a cape, the crowd's): toon-shaded or physically based, as the look has it. */
 export type BodyMaterial = THREE.MeshToonMaterial | THREE.MeshStandardNodeMaterial;
 
-let rimNode: ReturnType<typeof rimLight> | null = null;
-
-/**
- * Light round a body's edge (gritty look): strongest where the surface
- * turns away from the camera and faces up, so a hero stands out from a dark
- * street. A term added to whatever the material glows with (a hit's flash
- * still works through its emissive colour). One node, shared.
- */
-function rimLight() {
-	const rim = look().rim;
-	// (By the surface as it's shaped, not as its relief bends it: by that, every thread of a weave caught it.)
-	const edge = float(1).sub(dot(normalViewGeometry, positionViewDirection).abs()).pow(3);
-	const up = normalWorldGeometry.y.mul(0.4).add(0.6).max(0);
-	return uniform(new THREE.Color(rim.color)).mul(edge.mul(up).mul(rimLevel));
-}
-
-/** The light round a body's edge (gritty look): one node, shared by every body. */
-export function bodyRim(): THREE.Node<"vec3"> {
-	rimNode ??= rimLight();
-	return rimNode;
-}
-
-/** How strong that light is (a uniform: a place's own light can have less of it). */
-const rimLevel = uniform(0);
-
-/** Set how strong the light round a body's edge is (the look's own: `Look.rim`). */
-export function setRim(strength: number): void {
-	rimLevel.value = strength;
-}
-
 /** How a surface is laid on a body (gritty look): by the mesh's texture coordinates, which are in metres on a hero. */
 export interface BodySurface {
 	kind: SurfaceKind;
@@ -118,7 +78,7 @@ export interface BodyOptions {
 	mute?: number;
 	/** The colour is already the gritty look's own: use it as it is. */
 	authored?: boolean;
-	/** Light round the edge (gritty). */
+	/** In the fighters' own light, too (gritty: see `fighterLight`). */
 	rim?: boolean;
 	surface?: BodySurface;
 }
@@ -157,8 +117,7 @@ export function bodyMaterial(color: number, options: BodyOptions = {}): BodyMate
 		m.normalNode = s.normal;
 	}
 	if (options.rim && look().rim.strength > 0) {
-		rimNode ??= rimLight();
-		m.emissiveNode = materialEmissive.add(rimNode);
+		m.emissiveNode = materialEmissive.add(fighterLight(materialColor.rgb));
 	}
 	return m;
 }
@@ -621,13 +580,12 @@ export class HeroRig {
 		const own = (c: number, mute = 1) => (g !== undefined ? c : muted(c, mute));
 		const b = hero.bulk;
 		const cut = SUIT_CUTS[hero.emblem];
-		const rim = bodyRim();
 		const primary = own(tone.primary);
 		const second = own(tone.secondary);
 		const trim = own(tone.accent, 0.6);
 		const skinTone = own(tone.skin, 0.25);
 		const suit = (spec: SuitSpec) => {
-			const m = asFighter(suitMaterial(spec, this.wear, rim), this.side);
+			const m = asFighter(suitMaterial(spec, this.wear), this.side);
 			this.materials.push(m);
 			return m;
 		};

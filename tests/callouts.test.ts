@@ -1,7 +1,9 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { testArena } from "../src/content/arena";
+import { cityArena } from "../src/content/city";
 import { DAMAGE } from "../src/content/damage";
 import { MOVES, type MoveId } from "../src/content/moves";
+import { type PropKind, PUNT, SHIELD, SLING } from "../src/content/props";
 import type { SimEvent } from "../src/sim/events";
 import { Rng } from "../src/sim/rng";
 import { Sim } from "../src/sim/sim";
@@ -193,6 +195,36 @@ describe("what a fight's events are called", () => {
 		expect(says(swing(1))).toEqual([]);
 		expect(says(swing(1), false)).toEqual([`1: ${name}`]);
 		expect(says(swing(1), true, true)).toEqual([`1: ${name}`]);
+	});
+
+	it("live cable is put down to whoever broke the box: said of the other one, never of themselves", () => {
+		const live = (victim: 0 | 1, by: 0 | 1 | null) =>
+			hit(victim === 0 ? 1 : 0, { move: "shock", by } as Partial<Extract<SimEvent, { type: "hit" }>>);
+		expect(says(live(1, 0))).toEqual(["0: Live wire"]);
+		expect(says(live(0, 1))).toEqual(["1: Shocked you"]);
+		expect(says(live(0, 1), false)).toEqual(["1: Live wire"]);
+		// (It goes through whoever broke it, too, and through both of them if it was neither.)
+		expect(says(live(0, 0))).toEqual([]);
+		expect(says(live(1, null))).toEqual([]);
+	});
+
+	it("a bike slung and a cover thrown have names, as a kicked bin does", async () => {
+		const street = await Sim.create({ arena: cityArena(), seed: 1 });
+		const props = street.props as NonNullable<Sim["props"]>;
+		const first = (kind: PropKind) => {
+			for (let i = 0; i < props.count; i++) if (props.kind(i) === kind) return i;
+			throw new Error(`no ${kind}`);
+		};
+		const goes = (kind: PropKind, who: 0 | 1, kicked = false) =>
+			callsOf({ type: "propThrow", tick: 0, who, prop: first(kind), point, kicked } as SimEvent, street, true).map(
+				(c) => `${c.side}: ${c.text}`,
+			);
+		expect(goes("bike", 0)).toEqual([`0: ${SLING.name}`]);
+		expect(goes("cover", 0)).toEqual([`0: ${SHIELD.name}`]);
+		expect(goes("bin", 0, true)).toEqual([`0: ${PUNT.name}`]);
+		expect(goes("car", 0)).toEqual([]);
+		expect(goes("bike", 1)).toEqual([]);
+		street.dispose();
 	});
 
 	it("a press that came to nothing is answered with the reason, and only to whoever's playing", () => {

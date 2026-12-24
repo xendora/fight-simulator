@@ -4,7 +4,7 @@ import { range, STOMP } from "../content/power";
 import * as maths from "../maths";
 import { type CombatContext, hurt, isInFront, isInvulnerable } from "./combat";
 import { type FighterState, forwardOf, setAction } from "./fighter";
-import { guardGone, renewGuard, throughGuard, wearGuard } from "./guard";
+import { chip, guardSays, renewGuard, throughGuard, wearGuard } from "./guard";
 
 /** A stomp breaks building chunks as an impact this fast would (m/s), weakest to strongest. */
 const STOMP_BREAK: readonly [number, number] = [8, 30];
@@ -111,10 +111,10 @@ function shockwave(f: FighterState, v: FighterState, power: number, radius: numb
 	const strength = strengthOf(worth);
 
 	const through = power >= STOMP.guardBreak || direct;
-	if (guarding && !through && !throughGuard(v, worth)) {
+	if (guarding && !throughGuard(v, worth, through)) {
 		// Braced against it: chip damage and a shove.
-		wearGuard(v, worth, ctx.tick);
-		v.hp = Math.max(1, v.hp - Math.round(units(worth) * DAMAGE.chip * f.def.power * (ctx.damageScale ?? 1)));
+		wearGuard(v, worth, ctx.tick, through);
+		chip(v, units(worth) * DAMAGE.chip * f.def.power * (ctx.damageScale ?? 1));
 		setAction(v, "blockstun", STOMP.blockstun);
 		const push = (range(STOMP.fling, power) * falloff * 0.6) / v.def.weight;
 		v.vel.x = dx * push;
@@ -128,7 +128,7 @@ function shockwave(f: FighterState, v: FighterState, power: number, radius: numb
 			move: "stomp",
 			point,
 			strength,
-			gone: guardGone(v),
+			...guardSays(v),
 		});
 		return;
 	}

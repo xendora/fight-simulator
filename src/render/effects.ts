@@ -130,6 +130,8 @@ const STYLES = {
 	parry: { color: 0x4ff3ff, core: 0xffffff, size: 1.0, rays: 12, life: 0.32, ring: true },
 	ko: { color: 0xff3b2b, core: 0xffffff, size: 1.4, rays: 14, life: 0.45, ring: true },
 	dust: { color: 0xb7aa98, core: 0xd8cfc2, size: 0.9, rays: 0, life: 0.35, ring: true },
+	// Live cable: all points, and gone.
+	zap: { color: 0xfff04d, core: 0xffffff, size: 0.9, rays: 9, life: 0.24 },
 	// A fireball, and the smoke it leaves.
 	fire: { color: 0xff7a1a, core: 0xfff2b0, size: 2.2, rays: 16, life: 0.5, ring: true },
 	smoke: { color: 0x2f2b28, core: 0x4a4540, size: 1.6, rays: 9, life: 1.1 },
@@ -1249,6 +1251,115 @@ class Grit {
 		this.sparks(at, Math.round(16 + 16 * strength), 9 + 6 * strength, 0xfff1d8, 4.5, null, { life: 0.26, clear: 0.2 });
 	}
 
+	/**
+	 * A length of live arc from one place to another: a thin bright line that jumps about on its way, and is gone (it's
+	 * another one that comes next). `wild`: how far off the straight it strays, as a share of how long it is.
+	 */
+	private arc(from: Readonly<Vec3>, to: Readonly<Vec3>, power: number, life: number, wild = 0.16): void {
+		const far = Math.hypot(to.x - from.x, to.y - from.y, to.z - from.z);
+		const n = Math.max(2, Math.min(12, Math.round(far / ARC.step)));
+		let { x, y, z } = from;
+		for (let i = 1; i <= n; i++) {
+			const t = i / n;
+			// (Most of it in the middle: it's tied down at both ends.)
+			const off = i === n ? 0 : far * wild * (1 - Math.abs(2 * t - 1) * 0.6);
+			const tx = from.x + (to.x - from.x) * t + rnd(-off, off);
+			const ty = Math.max(0.02, from.y + (to.y - from.y) * t + rnd(-off, off) * 0.6);
+			const tz = from.z + (to.z - from.z) * t + rnd(-off, off);
+			const l = Math.hypot(tx - x, ty - y, tz - z) || 1;
+			const m = this.mote(this.glows, { x: tx, y: ty, z: tz }, ARC.color, power * rnd(0.7, 1.2), 1, life);
+			// (A streak lies along the way it's going, as long as that is fast: so it hardly goes, and is drawn out long.)
+			m.vx = ((tx - x) / l) * ARC.creeps;
+			m.vy = ((ty - y) / l) * ARC.creeps;
+			m.vz = ((tz - z) / l) * ARC.creeps;
+			m.streak = (l * 1.35) / ARC.creeps;
+			m.from = ARC.wide * rnd(0.8, 1.3);
+			m.to = ARC.wide * 0.5;
+			m.floor = -1;
+			x = tx;
+			y = ty;
+			z = tz;
+		}
+	}
+
+	/** A box of live cable broken open, spitting: a short arc in the mouth of it, and sparks falling out. `soon`: how near it is to going off (0..1). */
+	spits(at: Readonly<Vec3>, yaw: number, soon: number, dt: number): void {
+		if (Math.random() > dt * (14 + 26 * soon)) return;
+		const [fx, fz] = [Math.sin(yaw), Math.cos(yaw)];
+		const across = () => {
+			const side = rnd(-0.32, 0.32);
+			return { x: at.x + fx * 0.2 + fz * side, y: at.y + rnd(-0.35, 0.4), z: at.z + fz * 0.2 - fx * side };
+		};
+		const from = across();
+		this.arc(from, across(), 3 + 2 * soon, rnd(0.04, 0.09), 0.3);
+		this.sparks(
+			from,
+			2 + Math.round(3 * soon),
+			2.6 + 2 * soon,
+			ARC.color,
+			3,
+			{ x: -fx, y: 0, z: -fz },
+			{ life: 0.4, back: 0.9 },
+		);
+	}
+
+	/** It goes off: arcs out over the ground to as far as it reaches, all round, and sparks thrown up out of it. */
+	shock(at: Readonly<Vec3>, radius: number): void {
+		const from = { x: at.x, y: Math.max(0.25, at.y), z: at.z };
+		const turn = Math.random() * Math.PI * 2;
+		for (let i = 0; i < ARC.rays; i++) {
+			const a = turn + ((i + rnd(-0.3, 0.3)) / ARC.rays) * Math.PI * 2;
+			const r = radius * rnd(0.75, 1.05);
+			const to = { x: at.x + Math.cos(a) * r, y: 0.05, z: at.z + Math.sin(a) * r };
+			this.arc(from, to, rnd(3.5, 6), rnd(0.09, 0.2));
+			// (And where it gets to, it forks along the stone.)
+			const b = a + rnd(-0.9, 0.9);
+			this.arc(to, { x: to.x + Math.cos(b) * 0.5, y: 0.04, z: to.z + Math.sin(b) * 0.5 }, 3, rnd(0.06, 0.14), 0.3);
+		}
+		this.sparks(from, 34, 7, ARC.color, 4, null, { life: 0.55 });
+		this.flash(from, 0.5, ARC.color, 3, 0.09);
+	}
+
+	/** It's going through somebody: a crawl of light over them, close in. (`at`: their feet, so tall.) */
+	jolts(at: Readonly<Vec3>, tall: number, dt: number): void {
+		if (Math.random() > dt * ARC.crawls) return;
+		const on = () => {
+			const a = Math.random() * Math.PI * 2;
+			return { x: at.x + Math.cos(a) * 0.26, y: at.y + rnd(0.1, 0.92) * tall, z: at.z + Math.sin(a) * 0.26 };
+		};
+		const from = on();
+		const to = on();
+		// (No longer than a forearm: never across all of them.)
+		const far = Math.hypot(to.x - from.x, to.y - from.y, to.z - from.z);
+		const k = Math.min(1, 0.36 / far);
+		this.arc(
+			from,
+			{ x: from.x + (to.x - from.x) * k, y: from.y + (to.y - from.y) * k, z: from.z + (to.z - from.z) * k },
+			2.6,
+			rnd(0.04, 0.08),
+			0.25,
+		);
+	}
+
+	/** Metal dragged over stone at (vx, vz): sparks out from under it, low, and left behind it. */
+	drags(at: Readonly<Vec3>, vx: number, vz: number, dt: number): void {
+		const speed = Math.hypot(vx, vz);
+		const n = Math.floor(dt * DRAG_SPARKS * Math.min(1, speed / 14) + Math.random());
+		for (let i = 0; i < n; i++) {
+			const m = this.mote(this.glows, at, 0xffb45c, rnd(2.2, 4.4), 1, rnd(0.18, 0.5));
+			const go = rnd(0.25, 0.75);
+			m.vx = vx * go + rnd(-1, 1) * 1.4;
+			m.vz = vz * go + rnd(-1, 1) * 1.4;
+			m.vy = rnd(0.4, 2.6);
+			m.y = Math.max(0.03, at.y);
+			m.from = m.to = rnd(0.01, 0.018);
+			m.streak = rnd(0.02, 0.035);
+			m.fall = 9;
+			m.drag = 1.6;
+			m.bounce = true;
+		}
+	}
+
 	/** A shade rising out of the dust, or going back to it. */
 	shade(at: Vec3, rising: boolean): void {
 		const p = { x: at.x, y: at.y + (rising ? 0.5 : 0.2), z: at.z };
@@ -1459,6 +1570,15 @@ interface Plume {
 /** So many of those at once: past that, the one with the least to come gives way. */
 const PLUMES = 6;
 
+/**
+ * Live cable (see SHOCK): the colour of an arc; how long each length of one is and how wide (metres); how fast one
+ * creeps along itself (m/s: hardly); how many go out over the ground as a box goes off; and how many a second crawl over
+ * whoever it's going through.
+ */
+const ARC = { color: 0x9cc8ff, step: 0.16, wide: 0.017, creeps: 0.6, rays: 9, crawls: 26 } as const;
+/** Sparks a second off metal dragging over stone flat out. */
+const DRAG_SPARKS = 90;
+
 /** An aura gives off this many licks of light a second, at its strongest. */
 const AURA = { rate: 210 } as const;
 
@@ -1656,9 +1776,38 @@ export class Effects {
 					break;
 				}
 				case "block":
-					this.spawn(e.point, STYLES.block, 0.8 + e.strength * 0.5, this.way(sim, e.attacker, e.victim));
+					if (e.shield) {
+						// On iron: sparks off the face of it, clear of what landed.
+						const way = this.way(sim, e.attacker, e.victim);
+						const s = e.strength;
+						if (this.grit) {
+							this.grit.flash(e.point, 0.1, 0xffffff, 3, 0.05);
+							this.grit.sparks(e.point, Math.round(4 + 12 * s), 5 + 5 * s, 0xffe6c0, 3.4, way, {
+								life: 0.2,
+								clear: 0.13,
+								back: 0.7,
+							});
+						} else this.spawn(e.point, STYLES.block, 0.8 + s * 0.5, way);
+						if (e.strength >= 0.6) this.say(e.point, ["KLANG!", "DONNG!", "BONK!"], "#6b7280", e.strength);
+					} else this.spawn(e.point, STYLES.block, 0.8 + e.strength * 0.5, this.way(sim, e.attacker, e.victim));
 					this.kick(0.04 + e.strength * 0.06);
 					break;
+				case "crackle":
+					if (!this.grit) this.spawn(e.point, STYLES.zap, 0.4);
+					this.say({ x: e.point.x, y: e.point.y + 0.9, z: e.point.z }, ["BZZT!", "KZZT!"], "#e0c100", 0.6);
+					break;
+				case "shock": {
+					const at = { x: e.point.x, y: e.point.y + 0.2, z: e.point.z };
+					if (this.grit) this.grit.shock(at, e.radius);
+					else {
+						this.spawn(at, STYLES.zap, 1.8);
+						this.wave({ x: e.point.x, y: 0, z: e.point.z }, e.radius, 0.22);
+					}
+					this.wordWait = 0;
+					this.say({ x: at.x, y: at.y + 1, z: at.z }, ["ZZZAP!", "BZZZRT!", "KRZZAK!"], "#e0c100", 1);
+					this.kick(0.2, e.point);
+					break;
+				}
 				case "parry":
 					// (By how heavy a blow it turned: a jab's is a glint in the exchange, a full swing's rings.)
 					this.spawn(e.point, STYLES.parry, 0.35 + 0.65 * e.strength, this.way(sim, e.attacker, e.victim));
@@ -2091,6 +2240,9 @@ export class Effects {
 			case STYLES.fire:
 				grit.fire(at, scale);
 				break;
+			// (`shock`'s, in this look.)
+			case STYLES.zap:
+				break;
 			case STYLES.smoke:
 				grit.smoke(at, scale);
 				break;
@@ -2161,6 +2313,34 @@ export class Effects {
 	/** What's burning goes on smoking (in the gritty look). */
 	burning(alight: readonly Readonly<Alight>[], dt: number): void {
 		this.grit?.burning(alight, dt);
+	}
+
+	/** A box of live cable broken open at `at` (its middle), its doors the way `yaw` goes: so near to going off (0..1). */
+	spits(at: Readonly<Vec3>, yaw: number, soon: number, dt: number): void {
+		if (this.grit) this.grit.spits(at, yaw, soon, dt);
+		else if (Math.random() < dt * (3 + 5 * soon))
+			this.spawn(
+				{ x: at.x + Math.sin(yaw) * 0.25, y: at.y + rnd(-0.2, 0.4), z: at.z + Math.cos(yaw) * 0.25 },
+				STYLES.zap,
+				0.3,
+			);
+	}
+
+	/** Whoever that's gone through, for as long as it has them (feet at `at`, so tall). */
+	jolts(at: Readonly<Vec3>, tall: number, dt: number): void {
+		if (this.grit) this.grit.jolts(at, tall, dt);
+		else if (Math.random() < dt * 8)
+			this.spawn(
+				{ x: at.x + rnd(-0.3, 0.3), y: at.y + rnd(0.2, 0.9) * tall, z: at.z + rnd(-0.3, 0.3) },
+				STYLES.zap,
+				0.28,
+			);
+	}
+
+	/** Metal dragging over the street, there and at that speed. */
+	drags(at: Readonly<Vec3>, vx: number, vz: number, dt: number): void {
+		if (this.grit) this.grit.drags(at, vx, vz, dt);
+		else if (Math.random() < dt * 10) this.spawn({ x: at.x, y: at.y + 0.06, z: at.z }, STYLES.hit, 0.22);
 	}
 
 	/** Who draws the smoke of cars that are done for: this, in the gritty look (null: nobody but them). */

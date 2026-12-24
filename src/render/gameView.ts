@@ -1,4 +1,5 @@
 import * as THREE from "three/webgpu";
+import { alarmed } from "../alarms";
 import { Blood } from "../anim/blood";
 import { Clearance } from "../anim/clearance";
 import type { Flourished } from "../anim/flourish";
@@ -18,7 +19,7 @@ import { CLOUD_KINDS } from "../content/dust";
 import { type FighterDef, fighterHeight, KNOCKOUT_SMEAR, type Smear } from "../content/fighters";
 import { BLOW_LIGHT, HEAT } from "../content/heat";
 import { OUTLINES } from "../content/outlines";
-import { PROP_SPECS } from "../content/props";
+import { PROP_SPECS, SHOCK } from "../content/props";
 import type { Show } from "../content/scenes";
 import { heatOver } from "../heat";
 import { activeHitbox, dashing } from "../sim/combat";
@@ -26,7 +27,8 @@ import { type Crowd, onFoot } from "../sim/crowd";
 import { INTACT } from "../sim/destruction";
 import type { SimEvent } from "../sim/events";
 import { type ActionKind, centreOffset, forwardOf } from "../sim/fighter";
-import type { PropBox } from "../sim/props";
+import type { Getaway } from "../sim/getaway";
+import type { PropBox, Props } from "../sim/props";
 import type { Sim } from "../sim/sim";
 import { TICK_RATE } from "../sim/time";
 import type { Vec3 } from "../sim/vec";
@@ -45,13 +47,13 @@ import { EAR, heardAt } from "./ear";
 import { Effects, type Lighting } from "./effects";
 import { EJECTA, Ejecta } from "./ejecta";
 import { FightCamera, heldOver, hurlOf, type Obstacle, streetObstacles } from "./fightCamera";
+import { lightFighters } from "./fighterLight";
 import { FighterView } from "./fighterView";
 import { FireView } from "./fireView";
 import { FloorImpacts } from "./floorImpacts";
 import { Grade } from "./grade";
 import { blowUnder, type Dig, GROUND_MARKS, type GroundImpact, groundImpacts } from "./groundImpacts";
 import { GroundMarks } from "./groundMarks";
-import { setRim } from "./heroRig";
 import { type Blow, driven, heft, IMPACTS, Impact, showWeight, weighHit } from "./impact";
 import { JetView } from "./jetView";
 import { type LightName, lightNamed, look, muted } from "./look";
@@ -73,7 +75,7 @@ import { flightUnder } from "./stairView";
 import { Trails } from "./trails";
 import { Underfeet } from "./underfoot";
 import { spall } from "./wallView";
-import { StreetLamps, WEATHER, weatherOf } from "./weather";
+import { runSignals, StreetLamps, WEATHER, weatherOf } from "./weather";
 
 export interface GameViewOptions {
 	/** Use the WebGL2 backend even where WebGPU is available. */
@@ -91,6 +93,11 @@ const UNSEEN = 0.2;
 
 /** Someone dashing leaves air and dust behind them this often (metres). */
 const RUSH_EVERY = 0.5;
+/**
+ * The dust off a car's back wheels as it's driven off, for so many ticks (or off them as it's stopped short, till it's
+ * no faster than this, m/s): so many puffs a second, thrown back at so many metres a second.
+ */
+const WHEEL_DUST = { ticks: 45, down: 2, puffs: 26, back: 3 };
 
 /** What someone's doing when they aren't on their feet, though they may be on the ground: they leave no prints. */
 const OFF_THEIR_FEET: ReadonlySet<ActionKind> = new Set(["launched", "knockdown", "held", "roll", "recover", "ko"]);
@@ -269,6 +276,9 @@ export class GameView {
 	/** Every hero drawn so far, by name. */
 	private readonly heroes = new Map<string, FighterView>();
 	private readonly scratch = new THREE.Vector3();
+	private readonly touch = { x: 0, y: 0, z: 0 };
+	/** Of a puff of dust off a car's wheels: how much of the next is due. */
+	private wheelDust = 0;
 	private readonly toSun = new THREE.Vector3();
 	/** Where the last frame's drawing time went, in milliseconds (for the benchmark). */
 	readonly times = { pose: 0, clear: 0, world: 0, draw: 0 };
@@ -302,7 +312,7 @@ export class GameView {
 		sun.shadow.bias = -0.0005;
 		this.scene.add(sun);
 		this.sun = sun;
-		setRim(lk.rim.strength);
+		lightFighters(lk);
 		this.airLit = relightAir(lk);
 		relightRooms(lk, this.airLit);
 		this.effects.light = this.lighting;
@@ -545,8 +555,10 @@ export class GameView {
 				this.blood.spill({ x: e.point.x, y: e.point.y + 0.3, z: e.point.z }, 0, 0, dead ? 60 : 15, e.point.y);
 				if (dead) this.blood.pool(e.point.x, e.point.z, e.point.y);
 			}
-			if (e.type === "propHit") this.props?.dent(e.prop, e.point, e.strength);
-			else if (e.type === "hit" && (e.damage > 0 || e.move === "superHurl")) {
+			if (e.type === "propHit") {
+				this.props?.dent(e.prop, e.point, e.strength);
+				if (alarmed(e, sim)) this.props?.alarm(e.prop);
+			} else if (e.type === "hit" && (e.damage > 0 || e.move === "superHurl")) {
 				// In at them by how heavy it was (an ordinary blow not at all), and held there with them until it
 				// lets them go (see `letGo`).
 				const { weight, last } = weighHit(e);
@@ -863,7 +875,8 @@ export class GameView {
 				const kind = sim.props?.kind(e.prop);
 				if (!kind) continue;
 				const made = PROP_SPECS[kind].material;
-				if (made === "soft") continue;
+				// (Nothing comes off an iron cover, short of it going right through.)
+				if (made === "soft" || (PROP_SPECS[kind].shield && !e.broke)) continue;
 				const n = Math.round((e.broke ? 14 : 4) + 8 * e.strength);
 				if (made === "wood")
 					this.debris.burst(e.point, up, n + 6, 3 + 4 * e.strength, 0.11, c.setHex(muted(0x9a6a3a)), 1, "wood");
@@ -910,6 +923,8 @@ export class GameView {
 		const { light, push } = BLAST_LOOK;
 		const eye = this.camera.position;
 		for (const e of events) {
+			// (Live cable going off: a cold flare, held to the same rules as a blow's.)
+			if (e.type === "shock" && this.flashes) this.blowLight?.strike(e.point.x, 0, e.point.z, eye, 0x8fc0ff, 0.8);
 			if (e.type !== "explosion") continue;
 			const over = { x: e.point.x, y: e.point.y + light.up, z: e.point.z };
 			const roof = this.city?.clearTo(over, { ...over, y: over.y + 4 }, true) ?? 1;
@@ -1367,7 +1382,7 @@ export class GameView {
 		this.sun.color.setHex(l.sun.color);
 		this.sun.intensity = l.sun.intensity;
 		this.sun.position.set(...l.sun.from);
-		setRim(l.edge ?? look().rim.strength);
+		lightFighters(l);
 		this.airLit = relightAir(l);
 		relightRooms(l, this.airLit);
 		if (this.props) this.props.air = this.airLit;
@@ -1376,6 +1391,8 @@ export class GameView {
 		this.weather = weatherOf(l);
 		WEATHER.lamps.value = this.weather.lamps;
 		WEATHER.wet.value = this.weather.wet;
+		WEATHER.farWindows.value = l.farWindows ?? 1;
+		WEATHER.setts.value = l.setts ?? 0;
 		this.rain.set(this.weather.rain);
 		this.splashes.set(this.weather.rain);
 		this.streetLamps?.set(this.weather.lamps);
@@ -1583,6 +1600,7 @@ export class GameView {
 			at.z = f.pos.z;
 		}
 		this.crowdNeeds.fight = this.watched;
+		this.crowdNeeds.wheel = this.props?.atTheWheel ?? null;
 		// (Not while it's still on its way in, or on somebody coming in; and a movie's cuts from place to place.)
 		this.crowdNeeds.eye = this.directing || sim.tick < 60 ? null : this.camera.position;
 		this.crowdNeeds.behind = this.fightCamera.chase ? this.follow : "side";
@@ -1692,7 +1710,6 @@ export class GameView {
 			);
 		}
 		// (The crowd after the camera, as they make way for it.)
-		this.crowdView.update(this.terrain, dt, this.crowdFrame(sim));
 		// The camera keeps out of buildings: behind the player, side-on and in a movie alike. Behind the player, an
 		// opponent a building hides is marked over their head. Side-on, with nowhere they're both seen from, the building
 		// is cut open for whoever it has hidden for a moment.
@@ -1711,7 +1728,13 @@ export class GameView {
 			this.hiddenFor[i] = !chase && f && this.covered(f, inTheWay) ? this.hiddenFor[i] + realDt : 0;
 			this.lost[i] = this.hiddenFor[i] > UNSEEN || walled(i);
 		}
+		runSignals((sim.tick + alpha) / TICK_RATE);
+		if (this.props) Object.assign(this.props, { getaway: sim.getaway, flashes: this.flashes });
 		this.props?.update(alpha, dt, this.terrain, this.fighters);
+		// (After the things in the street: one of them's sitting in one.)
+		this.crowdView.update(this.terrain, dt, this.crowdFrame(sim));
+		// (And where a manhole cover has been pulled out of the road, or blown out of it, the road has it no longer.)
+		if (sim.props) this.city?.ground?.covers(sim.props);
 		this.fire.update(
 			sim.fires,
 			sim.props,
@@ -1722,9 +1745,12 @@ export class GameView {
 			this.terrain,
 		);
 		this.effects.burning(this.fire.alight, dt);
+		this.sparks(sim, dt);
 		// The street lamps' light, where they stand now, on the fight (by night), and a fire's near it.
-		const lit = this.props && this.streetLamps ? this.props.lampsAt(this.streetLamps.heads) : 0;
 		if (this.streetLamps && this.fighters.length >= 2) {
+			const { heads } = this.streetLamps;
+			const { lamps, lit: up } = this.props?.lampsAt(heads) ?? { lamps: 0, lit: 0 };
+			const lit = this.city?.lampsAt(heads, lamps, up) ?? up;
 			const [p, q] = this.fighters.map((f) => f.root.position) as [THREE.Vector3, THREE.Vector3];
 			this.streetLamps.update(lit, (p.x + q.x) / 2, (p.z + q.z) / 2, this.fire.alight, dt);
 		}
@@ -1803,6 +1829,50 @@ export class GameView {
 			const l = this.fighters[who]?.look;
 			if (l) this.fighters[who]?.rig.light(s?.eyes[who] ?? 0, l.eyes ?? l.accent);
 		}
+	}
+
+	/**
+	 * What sparks: metal dragging over the street, a box of live cable broken open, and whoever that has gone through. And
+	 * the dust off the back wheels of a car as it's driven off.
+	 */
+	private sparks(sim: Sim, dt: number): void {
+		const { props, getaway } = sim;
+		if (!props || dt <= 0) return;
+		if (getaway && this.slips(getaway, props, sim.tick)) {
+			const { car } = getaway;
+			const h = props.half(car);
+			const at = props.position(car);
+			const yaw = props.yaw(car);
+			const [s, c] = [Math.sin(yaw), Math.cos(yaw)];
+			// (Thrown out behind it, the way the wheels turn; or on ahead, where they've stopped turning.)
+			const back = getaway.phase === "going" ? -WHEEL_DUST.back : WHEEL_DUST.back;
+			for (this.wheelDust += dt * WHEEL_DUST.puffs; this.wheelDust >= 1; this.wheelDust--) {
+				const [x, z] = [(Math.random() < 0.5 ? -1 : 1) * h.x * 0.84, -h.z * 0.72];
+				this.effects.scuff({ x: at.x + c * x + s * z, y: 0, z: at.z - s * x + c * z }, s * back, c * back);
+			}
+		}
+		for (let i = 0; i < props.count; i++) {
+			const fuse = props.crackling(i);
+			const { shocks } = PROP_SPECS[props.kind(i)];
+			if (fuse >= 0 && shocks) this.effects.spits(props.position(i), props.yaw(i), 1 - fuse / shocks.fuse, dt);
+			if (props.dragging(i) === 0) continue;
+			// (From whichever of its corners is down.)
+			const at = props.corner(i, Math.floor(Math.random() * 8), this.touch);
+			const v = props.velocity(i);
+			if (at.y < 0.12) this.effects.drags(at, v.x, v.z, dt);
+		}
+		for (const [i, f] of sim.fighters.entries()) {
+			const root = this.fighters[i]?.root.position;
+			if (root && f.action.shocked && f.action.frame < SHOCK.crawls) this.effects.jolts(root, fighterHeight(f.def), dt);
+		}
+	}
+
+	/** Are its wheels slipping: pulling away, or stopped short and still on them? */
+	private slips(g: Readonly<Getaway>, props: Props, tick: number): boolean {
+		if (g.phase === "going") return tick - g.left < WHEEL_DUST.ticks;
+		if (g.phase !== "stopped" || !props.present(g.car) || props.heldBy(g.car) >= 0) return false;
+		const v = props.velocity(g.car);
+		return Math.hypot(v.x, v.z) > WHEEL_DUST.down && props.position(g.car).y < props.half(g.car).y + 0.2;
 	}
 
 	/** The light round them, given off this frame, and the stones it lifts. */

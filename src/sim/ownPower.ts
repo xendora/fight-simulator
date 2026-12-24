@@ -2,7 +2,7 @@ import { DAMAGE, strengthOf, units } from "../content/damage";
 import { CLAP, FAULT, GATHER, isOwnPower, LASH, OWN_POWER, type OwnPower, range } from "../content/power";
 import { type CombatContext, hurt, isInFront } from "./combat";
 import { centreOffset, type FighterState, freeAction, setAction, spendSuper } from "./fighter";
-import { guardGone, renewGuard, throughGuard, wearGuard } from "./guard";
+import { chip, guardSays, renewGuard, throughGuard, wearGuard } from "./guard";
 import { canBuyBack, refuse, tooSoon } from "./refused";
 import type { Vec3 } from "./vec";
 
@@ -134,10 +134,10 @@ export function reached(g: FighterState, v: FighterState, r: Readonly<Reach>, ct
 	const point: Vec3 = { x: v.pos.x, y: v.pos.y + centreOffset(v.def), z: v.pos.z };
 	v.hitStop = r.hitStop;
 	const guarding = (v.action.kind === "guard" || v.action.kind === "blockstun") && v.grounded && isInFront(v, g);
-	if (guarding && !through && !throughGuard(v, r.wears)) {
+	if (guarding && !throughGuard(v, r.wears, through)) {
 		// Braced against it: a share gets through, and they're shoved back on their feet.
-		wearGuard(v, r.wears, ctx.tick);
-		v.hp = Math.max(1, v.hp - Math.round(units(worth) * DAMAGE.chip * g.def.power * (ctx.damageScale ?? 1)));
+		wearGuard(v, r.wears, ctx.tick, through);
+		chip(v, units(worth) * DAMAGE.chip * g.def.power * (ctx.damageScale ?? 1));
 		setAction(v, "blockstun", r.blockstun);
 		v.vel.x = dirX * r.shove;
 		v.vel.z = dirZ * r.shove;
@@ -154,7 +154,7 @@ export function reached(g: FighterState, v: FighterState, r: Readonly<Reach>, ct
 			move: what,
 			point,
 			strength,
-			gone: guardGone(v),
+			...guardSays(v),
 		});
 		return false;
 	}

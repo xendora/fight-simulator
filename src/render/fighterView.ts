@@ -21,6 +21,7 @@ import { type FighterState, fullJumpTicks } from "../sim/fighter";
 import { angleDelta } from "../sim/vec";
 import { CapeView } from "./capeView";
 import { ChargeGlow } from "./chargeGlow";
+import { hitFlash } from "./fighterLight";
 import { HeroRig } from "./heroRig";
 import { look } from "./look";
 import { StunStars } from "./stunStars";
@@ -247,8 +248,7 @@ export class FighterView {
 			this.stars.update(false, 0, dt);
 			this.glow.update(0, this.glowAt, dt);
 			this.glowL.update(0, this.glowLAt, dt);
-			const sting = look().overlays;
-			this.rig.flash(state.hitStop > 0 ? sting.bodyFlash : 0, sting.bodyFlashColor);
+			this.rig.flash(state.hitStop > 0 ? hitFlash() : 0, look().overlays.bodyFlashColor);
 			return;
 		}
 		const able = state.action.kind === "free" && state.grounded && state.jumpCharge <= 0;
@@ -266,8 +266,7 @@ export class FighterView {
 		const kind = state.action.kind;
 		const flashing = state.hitStop > 0 && (kind === "hitstun" || kind === "launched" || kind === "knockdown");
 		// (Comic: a white-out. Gritty: a warm sting across the body, under the sparks.)
-		const sting = look().overlays;
-		this.rig.flash(flashing ? sting.bodyFlash : 0, sting.bodyFlashColor);
+		this.rig.flash(flashing ? hitFlash() : 0, look().overlays.bodyFlashColor);
 	}
 
 	/** Light on what strikes (a fist, foot, elbow, knee, the head or a shoulder) while charging, and through the swing of a charged strike. */

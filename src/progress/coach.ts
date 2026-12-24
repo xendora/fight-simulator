@@ -18,6 +18,7 @@ const OVER_A_GUARD: ReadonlySet<Hit["move"]> = new Set(["stomp", "pounce"]);
 const NO_BLOW: ReadonlySet<Hit["move"]> = new Set([
 	"explosion",
 	"collapse",
+	"shock",
 	"wallSlam",
 	"shade",
 	"debris",

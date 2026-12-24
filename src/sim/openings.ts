@@ -86,7 +86,7 @@ export class Openings {
 					break;
 				case "hit": {
 					const spent = open[e.victim];
-					if (spent && isTheirDoing(e.move)) e.punish = spent;
+					if (spent && e.by !== null && isTheirDoing(e.move)) e.punish = spent;
 					if (isBlow(e.move)) came[e.attacker] = null;
 					break;
 				}

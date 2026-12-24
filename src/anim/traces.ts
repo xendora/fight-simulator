@@ -94,6 +94,8 @@ export class Traces {
 	/** The wrecks with oil left in them: how many more pools of it, and where the last one was. */
 	private readonly leaking = new Map<number, { pools: number; x: number; z: number }>();
 	private readonly rubs = new Map<number, Rub[]>();
+	/** The cars whose wheels are slipping though they roll the way it's going: how many of the four, and for how far yet. */
+	private readonly skids = new Map<number, { wheels: number; left: number }>();
 
 	constructor(
 		private readonly stains: Stains,
@@ -107,6 +109,7 @@ export class Traces {
 		this.spills.length = 0;
 		this.leaking.clear();
 		this.rubs.clear();
+		this.skids.clear();
 	}
 
 	/**
@@ -116,6 +119,7 @@ export class Traces {
 	goOn(already: Props | null = null): void {
 		this.soles.clear();
 		this.rubs.clear();
+		this.skids.clear();
 		if (!already) return;
 		for (let i = 0; i < already.count; i++) {
 			const { kind, at } = already.def(i);
@@ -140,8 +144,8 @@ export class Traces {
 	}
 
 	/**
-	 * A car wrecked or cut in two springs a leak; a hydrant knocked off leaves the main under it open; and a wall
-	 * cracked by a body sheds its dust at its foot.
+	 * A car wrecked or cut in two springs a leak; a hydrant knocked off leaves the main under it open; a wall cracked by a
+	 * body sheds its dust at its foot; and a car that's driven off, or stopped short, leaves some of its tyres there.
 	 */
 	handle(events: readonly SimEvent[], props: Props | null): void {
 		for (const e of events) {
@@ -162,6 +166,8 @@ export class Traces {
 				const from = holdsEngine(props, e.prop) ? e.prop : otherHalf(props, e.prop);
 				if (from !== e.prop) this.leaking.delete(e.prop);
 				this.leak(from, props);
+			} else if (e.type === "getaway" && (e.how === "goes" || e.how === "stops")) {
+				this.skids.set(e.prop, { wheels: e.how === "goes" ? 2 : 4, left: STAINS.slides.skids[e.how] });
 			}
 		}
 	}
@@ -307,6 +313,7 @@ export class Traces {
 			}
 			const cut = props.cutOf(i);
 			const h = spec.half;
+			const skid = onWheels ? this.skids.get(i) : undefined;
 			for (const [k, rub] of rubs.entries()) {
 				const sx = k & 1 ? 1 : -1;
 				const sz = k & 2 ? 1 : -1;
@@ -318,7 +325,9 @@ export class Traces {
 				const { x, z } = spot;
 				const went = Math.hypot(x - rub.x, z - rub.z);
 				const touching = Math.abs(spot.y) < S.near;
-				const rolls = onWheels && Math.abs(along(now, o, x - rub.x, z - rub.z)) > 0.88 * went;
+				// (The first two of the four are the back ones.)
+				const slips = skid !== undefined && k < skid.wheels;
+				const rolls = onWheels && !slips && Math.abs(along(now, o, x - rub.x, z - rub.z)) > 0.88 * went;
 				const rubbing = touching && !rolls && went > S.from * dt && went < LEAPT;
 				if (rubbing && !rub.on) {
 					rub.on = true;
@@ -349,6 +358,11 @@ export class Traces {
 				if (!rubbing) rub.on = false;
 				rub.x = x;
 				rub.z = z;
+			}
+			if (skid) {
+				const v = props.velocity(i);
+				skid.left -= Math.hypot(v.x, v.z) * dt;
+				if (skid.left <= 0) this.skids.delete(i);
 			}
 			if (still) this.rubs.delete(i);
 		}

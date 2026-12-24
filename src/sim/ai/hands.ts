@@ -1,11 +1,11 @@
-import { AI_RANGE, CLAP_ALOFT, HOP_AGAIN, LET_FLY } from "../../content/ai";
+import { AI_RANGE, CLAP_ALOFT, HOP_AGAIN, LET_FLY, WITH_COVER } from "../../content/ai";
 import { units } from "../../content/damage";
 import { bodyScale, type Moveset } from "../../content/fighters";
 import { AIR_JUMP, DASH, DUCK, FLOW, MOBILITY, SPRINGBOARD, SPRINT } from "../../content/flow";
 import { DRIVE, GRAB, isOwnFinish, LEG_SMASH, PLUMMET } from "../../content/grabs";
 import { type ComboPath, comboPaths, followsOf, MOVES, type MoveDef, type MoveId, STARTERS } from "../../content/moves";
 import { GATHER, isOwnPower } from "../../content/power";
-import { canLift, PROP_SPECS, PUNT, THROW } from "../../content/props";
+import { canLift, onTheArm, PROP_SPECS, type PropSpec, PUNT, THROW } from "../../content/props";
 import { swingOf, swingReach } from "../../content/swings";
 import * as maths from "../../maths";
 import { canDash, canJumpAgain, lyingOpen, MAX_AIR_MOVES } from "../combat";
@@ -381,6 +381,12 @@ export class Hands {
 	private carried = 0;
 	/** How often it goes in to hit them with what it's picked up, if that can be swung; the rest of the time it's thrown. */
 	swings = 0.5;
+	/** With a manhole cover pulled up: how often it means to hold it up in front of itself, before it throws it. */
+	covers: number = WITH_COVER.means;
+	private meansToCover = false;
+	/** How long it has been behind it (ticks; 0: it isn't), and whether that has stopped anything. */
+	private behindIt = 0;
+	private stopped = false;
 	/** They were coming at it, as it last saw them (the AI's say): a swing with a long wind-up would never get round. */
 	rushed = false;
 	/** They were last seen in the middle of something they can't get out of: the moment to let fly at them. (Said by whoever has the hands, as `rushed` is.) */
@@ -686,6 +692,7 @@ export class Hands {
 	/**
 	 * The nearest prop it could lift within `within` metres (-1: none). `toSwing`: and one to hit them with, not to throw.
 	 * `them`: where they are, if they're free to come at it meanwhile (nothing then that would blow up on both of them).
+	 * `only`: of these kinds.
 	 */
 	nearestLiftable(
 		self: Readonly<FighterState>,
@@ -693,6 +700,7 @@ export class Hands {
 		within: number,
 		toSwing = false,
 		them: Readonly<Vec3> | null = null,
+		only: ((spec: Readonly<PropSpec>) => boolean) | null = null,
 	): number {
 		let best = -1;
 		let bestD = within;
@@ -701,6 +709,7 @@ export class Hands {
 			// Something that blows up is worth going further for.
 			// (And a bystander, who'll run, less far.)
 			const kind = props.kind(i);
+			if (only && !only(PROP_SPECS[kind])) continue;
 			if (toSwing && (!swingOf(kind) || PROP_SPECS[kind].bursts)) continue;
 			const off = props.distanceTo(i, self.pos);
 			// (But not with them on top of it by the time it's up: it would only be put down again.)
@@ -835,6 +844,15 @@ export class Hands {
 			this.carried = 0;
 			return NEUTRAL;
 		}
+		// Behind a cover it has put up: till it has stopped something, or for long enough. Then they get it.
+		if ((k === "guard" || k === "blockstun") && this.behindIt > 0 && onTheArm(self.holdingKind)) {
+			if (k === "blockstun") this.stopped = true;
+			const theirs = this.busyThem && dist < WITH_COVER.from;
+			const enough = k === "guard" && (this.stopped ? !theirs : ++this.behindIt > WITH_COVER.most);
+			if (!enough) return makeInput(0, 0, Button.Block);
+			this.behindIt = 0;
+			return makeInput(0, 0, Button.Kick);
+		}
 		if (k === "carry") {
 			this.fetching = -1;
 			this.outOfReach = -1;
@@ -845,7 +863,25 @@ export class Hands {
 			const press = (button: number) => makeInput(0, 0, this.carried % 2 === 0 ? button : 0);
 			const kind = self.holding >= 0 ? props.kind(self.holding) : null;
 			const swing = kind && swingOf(kind);
-			if (this.carried === 0) this.meansToSwing = !!swing && this.rng.chance(this.swings);
+			if (this.carried === 0) {
+				this.meansToSwing = !!swing && this.rng.chance(this.swings);
+				this.meansToCover = onTheArm(kind) && this.rng.chance(this.covers);
+				this.behindIt = 0;
+			}
+			if (this.meansToCover) {
+				if (dist < WITH_COVER.from && !lying(other)) {
+					this.meansToCover = false;
+					this.stopped = false;
+					this.behindIt = 1;
+					return makeInput(0, 0, Button.Block);
+				}
+				// (In to where they'd come at it.)
+				if (this.carried < WITH_COVER.bored && !this.gotNowhere(self)) {
+					this.carried++;
+					return makeInput(dx / dist, dz / dist, 0);
+				}
+				this.meansToCover = false;
+			}
 			// (Showing off, with a swing still to be seen: nothing else will do.)
 			const only = this.meansToSwing && this.swings >= 1;
 			if (++this.carried > CARRY_GIVE_UP) return press(Button.Kick);

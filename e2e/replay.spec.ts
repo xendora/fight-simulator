@@ -85,8 +85,10 @@ test("a match is put by as it ends, and comes out the same watched again, and by
 	expect(played.kept).toContain("Kept.");
 	expect(played.list).toContain("Kestrel v Basalt");
 	for (const link of [played.first, played.second]) expect(link).toMatch(/^http:\/\/localhost:\d+\/#fight=[\w-]+$/);
-	// (Short enough for any chat: all of it, or the round that decided it; and then all of it, if that's asked for.)
-	expect(played.first.length).toBeLessThanOrEqual(1900);
+	// (All of it, where that's short enough for any chat, or else the round that decided it alone, whatever that comes to:
+	// in a street that's been fought in, it's more than that one time in six. And then all of it, if that's asked for.)
+	if (played.first === played.second) expect(played.first.length).toBeLessThanOrEqual(1900);
+	else expect(played.second.length).toBeGreaterThan(1900);
 	expect(played.said).toContain(
 		played.first === played.second ? "Whoever opens the link can watch it" : "its last round",
 	);

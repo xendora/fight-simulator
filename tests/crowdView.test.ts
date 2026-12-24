@@ -6,6 +6,8 @@ import { BLINK, bothHands, films, lidsOf, mouthOf, NECK, watched } from "../src/
 import { cityArena, STARTS } from "../src/content/city";
 import { CROWD } from "../src/content/crowd";
 import { heroes } from "../src/content/fighters";
+import { PROP_SPECS } from "../src/content/props";
+import { CarModel } from "../src/render/carModel";
 import {
 	forearm,
 	HAIRS,
@@ -58,6 +60,7 @@ function points(p: Part): THREE.Vector3[] {
 		new THREE.Vector3().fromBufferAttribute(pos, k).applyMatrix4(p.at),
 	);
 }
+const shown = (p: Part) => p.at.determinant() > 1e-9;
 const lowest = (p: Part) => Math.min(...points(p).map((q) => q.y));
 
 /** One person by themselves in the open, drawn frame by frame. */
@@ -541,6 +544,51 @@ describe("their bodies", () => {
 					expect(a.wears === b.wears && a.hair === b.hair && a.made === b.made && off < 0.03).toBe(false);
 				}
 		}
+	});
+});
+
+describe("whoever's at the wheel of a car", () => {
+	it.each(["car", "van"] as const)("sits in it, their hands on that, with their head under the roof (a %s)", (kind) => {
+		const { half } = PROP_SPECS[kind];
+		const car = new CarModel(0x33aa55, half, new THREE.MeshStandardMaterial());
+		car.root.position.set(12, half.y, -7);
+		car.root.rotation.y = 0.8;
+		car.root.updateMatrixWorld();
+		const wheel = { car: car.root.matrixWorld, ...car.driver };
+		const back = car.root.matrixWorld.clone().invert();
+		for (const look of [2, 7, 13, 26, 41]) {
+			const [all] = alone({ mood: "drive", look, scale: 1.06 }, 1, () => {}, { wheel }).seen as [Part[]];
+			// (What isn't there is drawn at no size: a phone, say.)
+			const parts = all.filter(shown);
+			const inIt = (p: Part) => points(p).map((q) => q.applyMatrix4(back));
+			for (const p of parts)
+				for (const q of inIt(p)) {
+					expect(Math.abs(q.x), p.part).toBeLessThan(half.x * 0.9);
+					expect(Math.abs(q.z), p.part).toBeLessThan(half.z);
+					expect(q.y, p.part).toBeLessThan(half.y);
+					expect(q.y, p.part).toBeGreaterThan(-half.y);
+				}
+			// (On its left, facing forward: a hand each side of the middle of the wheel.)
+			const hands = of(parts, "hand").map((p) =>
+				new THREE.Box3().setFromPoints(inIt(p)).getCenter(new THREE.Vector3()),
+			);
+			expect(hands.length).toBe(2);
+			for (const h of hands) expect(h.distanceTo(v.copy(car.driver.wheel))).toBeLessThan(0.25);
+			expect(Math.sign((hands[0] as THREE.Vector3).x - car.driver.wheel.x)).toBe(
+				-Math.sign((hands[1] as THREE.Vector3).x - car.driver.wheel.x),
+			);
+			// (And they see over it: it lies well back, a van's most of all.)
+			const [headAt] = of(parts, "head").map((p) =>
+				new THREE.Box3().setFromPoints(inIt(p)).getCenter(new THREE.Vector3()),
+			);
+			expect(headAt?.x).toBeGreaterThan(0.2);
+			expect(headAt?.y).toBeGreaterThan(car.driver.wheel.y + 0.1);
+		}
+	});
+
+	it("isn't drawn where there's no car for them", () => {
+		const [parts] = alone({ mood: "drive" }, 1, () => {}).seen as [Part[]];
+		expect(parts.filter(shown)).toEqual([]);
 	});
 });
 

@@ -232,6 +232,52 @@ describe("what happened can be told by its sound", () => {
 		for (const [k, v] of hard.entries()) expect(v).toBeGreaterThan(1.5 * (soft[k] as number));
 	});
 
+	it("a manhole cover is iron: prised up, spinning as it goes, ringing as it stops a blow, and rattling down", async () => {
+		const sim = await fight();
+		const props = sim.props as NonNullable<Sim["props"]>;
+		let cover = 0;
+		while (props.kind(cover) !== "cover") cover++;
+		const named = (e: object) =>
+			heard(sim, [{ tick: 0, prop: cover, point: HERE, ...e } as SimEvent]).map((c) => c.name);
+		expect(named({ type: "propLift", who: 0 })).toContain("prised");
+		expect(named({ type: "propThrow", who: 0 })).toContain("spins");
+		expect(named({ type: "propLand", strength: 0.5, by: 0 })).toContain("lid");
+		const stopped = { type: "block", attacker: 1, victim: 0, move: "cross", strength: 0.5, gone: 0 };
+		expect(named({ ...stopped, shield: true })).toContain("iron");
+		expect(named(stopped)).not.toContain("iron");
+	});
+
+	it("live cable has a sound of its own: the box going off, and somebody with it going through them", async () => {
+		const sim = await fight();
+		const first = (e: SimEvent) => heard(sim, [e])[0]?.name;
+		expect(first({ type: "shock", tick: 0, prop: 0, point: HERE, radius: 2, by: 0 })).toBe("shock");
+		expect(first(hit("shock"))).toBe("jolted");
+	});
+
+	it("a car somebody drives off in is a car: started, off, sounding its horn, stopped short, parked, and its door", async () => {
+		const sim = await fight();
+		const props = sim.props as NonNullable<Sim["props"]>;
+		const g = sim.getaway;
+		if (!g) throw new Error("nobody's in a car");
+		const told = (how: string) => heard(sim, [{ type: "getaway", tick: 0, prop: g.car, how, point: HERE } as SimEvent]);
+		const names = ["starts", "goes", "waits", "stops", "there", "out"].map((how) => told(how).map((c) => c.name));
+		expect(names).toEqual([["starter"], ["tyres"], ["horn"], ["tyres"], ["switchedOff"], ["carDoor"]]);
+		// (Stopped short it's all four of them, and louder.)
+		const [goes, stops] = ["goes", "stops"].map((how) => told(how)[0]?.args[1] as number) as [number, number];
+		expect(stops).toBeGreaterThan(2 * goes);
+		// Nobody sits there with its alarm going, where a parked one's does.
+		const ringing = (prop: number) => {
+			const sfx = new Sfx(new EventTarget() as unknown as Window);
+			sfx.record(() => 0);
+			const hard = { type: "propHit", tick: 0, prop, point: HERE, strength: 0.8, broke: false, by: 0 };
+			sfx.handle([hard as unknown as SimEvent], sim, locate);
+			return (sfx as unknown as { alarms: unknown[] }).alarms.length;
+		};
+		let parked = 0;
+		while (props.kind(parked) !== "car" || parked === g.car) parked++;
+		expect([ringing(g.car), ringing(parked)]).toEqual([0, 1]);
+	});
+
 	it("walking into a room's furniture is the furniture, not masonry", async () => {
 		const sim = await fight();
 		const d = sim.destruction;

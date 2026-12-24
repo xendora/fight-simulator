@@ -316,7 +316,7 @@ describe("the ground under the fight's dust", () => {
 	it("whatever blows up standing in the street leaves a hole and a burn under it, as wide as its blast", () => {
 		// (A blast is at the middle of what blew up, so a van's is a metre up: not where feet are.)
 		const kinds = Object.values(PROP_SPECS).filter((s) => s.explodes);
-		expect(kinds.map((s) => s.kind).sort()).toEqual(["barrel", "car", "pump", "van"]);
+		expect(kinds.map((s) => s.kind).sort()).toEqual(["barrel", "bike", "car", "pump", "van"]);
 		const blast = (y: number, radius: number): SimEvent => ({
 			type: "explosion",
 			tick: 1,

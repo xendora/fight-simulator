@@ -548,7 +548,7 @@ function skylineMaterial(): THREE.MeshStandardNodeMaterial {
 	const metal = inPane.mul(mix(float(0.04), float(0.4), glass)).add(plant.mul(0.3));
 	// Lit rooms, through their blinds dimmer and warmer; the shops at night; a warning light, red.
 	const light = mix(color(SKY_FACES.cool), color(SKY_FACES.warm), max(warm, blind));
-	const glow = mix(float(SKY_FACES.glow.day), float(SKY_FACES.glow.night), WEATHER.lamps)
+	const glow = mix(float(SKY_FACES.glow.day), WEATHER.farWindows.mul(SKY_FACES.glow.night), WEATHER.lamps)
 		.mul(float(1).sub(blind.mul(0.45)))
 		.mul(hashNode(wid.add(0.52)).mul(0.6).add(0.7));
 	const beam = mix(float(SKY_FACES.beacon.day), float(SKY_FACES.beacon.night), WEATHER.lamps);

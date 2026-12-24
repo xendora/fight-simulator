@@ -43,9 +43,17 @@ export const STAINS = {
 	/**
 	 * Something at least so heavy (kg) sliding over the ground at so fast or more (m/s) leaves a mark wherever it's
 	 * `near` enough to touch: scores in the stone, or a tyre's rubber if it's on its wheels and going sideways; a length
-	 * of it every so far, and so wide (half of it).
+	 * of it every so far, and so wide (half of it). And a car somebody pulls away in leaves rubber under the wheels that
+	 * drive it for so far, and one that's stopped short, under all four.
 	 */
-	slides: { mass: 60, from: 1.1, near: 0.07, every: 0.34, wide: { scores: 0.17, rubber: 0.1 } },
+	slides: {
+		mass: 50,
+		from: 1.1,
+		near: 0.07,
+		every: 0.34,
+		wide: { scores: 0.17, rubber: 0.1 },
+		skids: { goes: 1.7, stops: 3 },
+	},
 	/**
 	 * Prints. A foot is down when its ankle is this near the ground, and has been lifted when it's this far off it. One
 	 * that has been in something leaves so many prints of it, each fainter than the last, that are gone after so long.

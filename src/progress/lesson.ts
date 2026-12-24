@@ -15,7 +15,7 @@ const STRAIGHT_AFTER = 60;
 const AS_THEY_RISE = 15;
 
 /** The hits something out of the street does, whoever sent it. */
-const THINGS: ReadonlySet<string> = new Set(["thrownProp", "swing", "explosion"]);
+const THINGS: ReadonlySet<string> = new Set(["thrownProp", "swing", "explosion", "shock"]);
 
 /**
  * The guided first fight (see LESSONS), a drill, a lesson on its own (see

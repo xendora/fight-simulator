@@ -72,6 +72,7 @@ const OFF_THEIR_FEET: ReadonlySet<ActionKind> = new Set<ActionKind>(["launched",
 const NOT_A_BLOW: ReadonlySet<Hit["move"]> = new Set<Hit["move"]>([
 	"wallSlam",
 	"explosion",
+	"shock",
 	"debris",
 	"collapse",
 	"shade",

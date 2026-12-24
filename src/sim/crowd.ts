@@ -73,6 +73,8 @@ export type Mood =
 	| "held"
 	| "peep"
 	| "dead"
+	/** In a car of theirs (see `Getaway`), which has the say of where they are. */
+	| "drive"
 	/** A shade's (see `Shades`): not there (yet, or any more), stood in the ranks, and running at whoever it's after. */
 	| "away"
 	| "rank"
@@ -198,6 +200,15 @@ export interface Threat {
 	ahead?: Readonly<{ x: number; z: number }>;
 }
 
+/** A car on its way through the street: the middle of its front, the way it's going (a unit vector), and half its width. */
+export interface Coming {
+	x: number;
+	z: number;
+	dirX: number;
+	dirZ: number;
+	half: number;
+}
+
 /** Moves a sphere's centre out of anything solid (cars, crates and the rest): returns whether it moved, and by how much. */
 export type KeepOut = (p: V, radius: number, out: V, toward?: Readonly<V>) => boolean;
 
@@ -205,7 +216,7 @@ export type KeepOut = (p: V, radius: number, out: V, toward?: Readonly<V>) => bo
 function beyondHarm(p: Readonly<Person>): boolean {
 	const m = p.mood;
 	if (p.haunt && p.left < 0) return true;
-	return m === "dead" || m === "fly" || m === "held" || m === "peep" || m === "away";
+	return m === "dead" || m === "fly" || m === "held" || m === "peep" || m === "away" || m === "drive";
 }
 
 /** Nothing the matter. */
@@ -258,6 +269,8 @@ export class Crowd {
 
 	/** How many of them are in the street (the rest, after them, start at windows). */
 	readonly street: number;
+	/** A car that's on its way through the street, if there is one (see `Getaway`). */
+	coming: Coming | null = null;
 	/** What there is to watch this tick: the fight, or each fighter on their own. */
 	private readonly sights: Threat[] = [];
 	/** The way back from the fight past whichever of the two the camera's behind, as it goes round after them (radians). */
@@ -749,6 +762,11 @@ export class Crowd {
 			const dz = p.z - point.z;
 			const d = maths.hypot(dx, dz);
 			if (p.mood === "dead" || p.mood === "away") continue;
+			if (p.mood === "drive") {
+				// In a car of theirs: that's enough for them (see `Getaway`).
+				if (d <= radius) p.why = why;
+				continue;
+			}
 			if (p.mood === "peep") {
 				// At a window: back inside for a bit.
 				if (d <= radius * 1.5) p.duck = Math.max(p.duck, this.rng.range(1.5, 4.5));
@@ -844,6 +862,47 @@ export class Crowd {
 		p.fromZ = z;
 	}
 
+	/** A car coming at them: off to the side of it they're nearer to, out of its way. */
+	private standAside(p: Person, { x, z, dirX, dirZ, half }: Coming): void {
+		const on = (p.x - x) * dirX + (p.z - z) * dirZ;
+		const off = (p.x - x) * dirZ - (p.z - z) * dirX;
+		if (on < -1 || on > CROWD.aside.ahead || Math.abs(off) > half + CROWD.aside.off) return;
+		const side = Math.abs(off) > 0.05 ? Math.sign(off) : p.side;
+		// (And on a little: right up against the front of it, they'd only rub along that. The same goes for the way they
+		// take round anything else.)
+		p.side = side;
+		this.flee(p, p.x - dirZ * side - dirX * 0.3, p.z + dirX * side - dirZ * 0.3);
+	}
+
+	/**
+	 * Somebody who's about in the street, with no mind to watch, has a car to sit in from now on (see `Getaway`): their
+	 * place in the crowd (-1: there's nobody).
+	 */
+	sitIn(): number {
+		for (let k = this.street - 1; k >= 0; k--) {
+			const p = this.people[k] as Person;
+			if (p.mood !== "walk" || p.haunt) continue;
+			Object.assign(p, { mood: "drive", nature: "nervous", fan: -1, banner: 0, settled: false });
+			return k;
+		}
+		return -1;
+	}
+
+	/** Out of their car, which is there, that way round and so wide (half of it): by the driver's door, and away from it. */
+	getOut(k: number, car: Readonly<{ x: number; z: number }>, yaw: number, half: number): void {
+		const p = this.people[k];
+		if (p?.mood !== "drive") return;
+		const out = half + CROWD.radius + 0.15;
+		const door = (side: number) => ({ x: car.x + maths.cos(yaw) * out * side, z: car.z - maths.sin(yaw) * out * side });
+		const room = ({ x, z }: { x: number; z: number }) =>
+			Math.max(Math.abs(x), Math.abs(z)) < this.halfSize - 0.6 && !this.buildings.some((b) => within(b, x, z, 0.3));
+		const [near, far] = [door(1), door(-1)];
+		const at = room(near) || !room(far) ? near : far;
+		Object.assign(p, { ...at, y: 0, vx: 0, vy: 0, vz: 0 });
+		p.heading = maths.atan2(at.x - car.x, at.z - car.z);
+		this.flee(p, car.x, car.z);
+	}
+
 	/** Over it: back to watching, if that's what they were at (or it was the fight they ran from); otherwise about their business. */
 	private overIt(p: Person, ran: boolean): void {
 		p.why = p.act = null;
@@ -885,6 +944,8 @@ export class Crowd {
 		for (const p of this.people) {
 			if (p.mood === "dead" || p.mood === "away" || p.mood === "peep" || p.mood === "fly" || p.mood === "held")
 				continue;
+			// (Nor anybody in a car.)
+			if (p.mood === "drive") continue;
 			// (Their own shades stand by them.)
 			if (p.shade >= 0 && p.shade !== by) continue;
 			const dx = p.x - point.x;
@@ -1027,7 +1088,7 @@ export class Crowd {
 		this.mourn(dt, threats);
 		for (let k = 0; k < Math.min(active, this.people.length); k++) {
 			const p = this.people[k] as Person;
-			if (p.haunt) continue;
+			if (p.haunt || p.mood === "drive") continue;
 			if (p.mood === "peep") {
 				this.peep(p, dt);
 				continue;
@@ -1058,6 +1119,7 @@ export class Crowd {
 				)
 					this.flee(p, near.x, near.z);
 			}
+			if (this.coming && onFoot(p.mood) && p.mood !== "hobble") this.standAside(p, this.coming);
 			this.lookRound(p, fires);
 
 			if (p.mood === "fly") {

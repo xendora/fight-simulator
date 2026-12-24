@@ -24,7 +24,11 @@ afterEach(() => {
 });
 
 async function city(brickwork = false): Promise<{ sim: Sim; d: Destruction; view: CityView }> {
-	const arena = cityArena({ brickwork });
+	const whole = cityArena({ brickwork });
+	// (With nothing at the foot of the apartments' wall onto the plaza, which is the one that's brought down: there's a
+	// junction box there, and what comes down on that lands a metre and a half up.)
+	const atItsFoot = ({ x, z }: { x: number; z: number }) => Math.abs(x - 19) < 6 && z > -14 && z < -11;
+	const arena = { ...whole, props: whole.props?.filter((p) => !atItsFoot(p.at)) };
 	const sim = await Sim.create({ arena, seed: 1 });
 	sims.push(sim);
 	const d = sim.destruction as Destruction;

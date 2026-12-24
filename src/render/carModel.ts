@@ -546,6 +546,9 @@ export function glassMaterial(): THREE.MeshStandardNodeMaterial {
 	return cutaway(glass);
 }
 
+/** How bright a car's lamps are (over their own colours): its side lights, parked at night, and with its engine running. */
+export const CAR_LAMPS = { side: 1.2, running: 7 };
+
 export class CarModel {
 	readonly root = new THREE.Group();
 	private readonly body = new THREE.Group();
@@ -572,10 +575,18 @@ export class CarModel {
 	/** The four wheels, as one mesh: their shape as made, each vertex's wheel, and each wheel's middle. */
 	private readonly wheels: THREE.Mesh;
 	private readonly wheelBase: Float32Array;
+	private readonly wheelNormal: Float32Array;
 	private readonly wheelOf: Uint8Array;
 	private readonly wheelAt: THREE.Vector3[];
 	private readonly tyreSize: number;
+	/** How far out from the middle of the car their outer sides are (metres). */
+	private readonly wheelsOut: number;
 	private flat = false;
+	/** How far round they've gone, and which way the front ones are turned (radians: to its left, more than 0). */
+	private rolled = 0;
+	private steered = 0;
+	/** Where whoever drives it sits, and the steering wheel (see `CarShapes.driver`). */
+	readonly driver: { readonly seat: Readonly<Vec3>; readonly wheel: Readonly<Vec3> };
 	/** Which kind of car it is. */
 	readonly kind: CarBody;
 	/** Where what comes off it goes (see `CarBits`). */
@@ -590,6 +601,8 @@ export class CarModel {
 
 	/** On fire (wrecked, and about to blow up): flames pour off it. */
 	burning = false;
+	/** How bright its lamps are (0: not lit; see `CAR_LAMPS`). Knocked about badly enough, they're broken. */
+	lamps = 0;
 
 	/**
 	 * @param long a van
@@ -608,6 +621,7 @@ export class CarModel {
 		const shapes = carShapes(body, h);
 		this.belt = shapes.belt;
 		this.roofTop = shapes.roofTop;
+		this.driver = shapes.driver;
 		this.pbr = look().shading === "pbr";
 		this.baseColor = this.pbr ? weatheredPaint(color) : new THREE.Color(color);
 		// The paint, and everything else solid on the car in its own colour and finish (see `carPaint`): every car
@@ -647,9 +661,11 @@ export class CarModel {
 		this.wheels = this.add(new THREE.Mesh(shapes.wheels, [tyre, this.paint]));
 		this.wheels.castShadow = false;
 		this.wheelBase = Float32Array.from((shapes.wheels.getAttribute("position") as THREE.BufferAttribute).array);
+		this.wheelNormal = Float32Array.from((shapes.wheels.getAttribute("normal") as THREE.BufferAttribute).array);
 		this.wheelOf = shapes.wheelOf;
 		this.wheelAt = shapes.wheelAt;
 		this.tyreSize = shapes.tyre;
+		this.wheelsOut = this.wheelBase.reduce((most, x, i) => (i % 3 === 0 ? Math.max(most, Math.abs(x)) : most), 0);
 		const line = outline(this.wheels, 0.02);
 		if (line) {
 			line.material = CAR_INK;
@@ -708,6 +724,7 @@ export class CarModel {
 	/** Overall damage, 0 (as new) to 1 (wrecked), from the car's health. */
 	setDamage(level: number): void {
 		const d = Math.min(1, Math.max(0, level));
+		this.lights.emissiveIntensity = d >= 0.55 ? 0 : this.lamps;
 		if (Math.abs(d - this.level) < 1e-4) return;
 		this.level = d;
 		const wrecked = d >= 1;
@@ -733,10 +750,9 @@ export class CarModel {
 		this.glass.map = d >= 0.7 ? shatteredGlass() : d >= 0.3 ? crackedGlass() : plainGlass();
 		if (this.pbr) this.glass.roughness = d >= 0.3 ? 0.2 : 0.07;
 		// Lights die.
-		this.lights.emissiveIntensity = d >= 0.55 ? 0 : 1.2;
 		this.lights.color.set(d >= 0.55 ? 0x3a3a3a : 0xfff4c2);
 		// Flat tyres on a wreck.
-		this.flatten(wrecked);
+		this.turnWheels(this.rolled, this.steered, wrecked);
 		this.reshape();
 	}
 
@@ -801,6 +817,8 @@ export class CarModel {
 		for (const p of this.panels) p.dent.fill(0);
 		this.smokeClock = 0;
 		this.burning = false;
+		this.lamps = 0;
+		this.turnWheels(0, 0);
 		this.cut = null;
 		this.place();
 		this.level = -1;
@@ -888,20 +906,45 @@ export class CarModel {
 		this.panels.push({ mesh, base, dent: new Float32Array(base.length), half: size.multiplyScalar(0.5), sags });
 	}
 
-	/** The tyres flat (a wreck) or as they were: lower and wider where they meet the road. */
-	private flatten(flat: boolean): void {
-		if (flat === this.flat) return;
+	/** How big round its wheels are (metres, from the middle). */
+	get tyre(): number {
+		return this.tyreSize;
+	}
+
+	/**
+	 * The wheels as they are: gone so far round, and the front two turned so much (radians: see `rolled`, `steered`). The
+	 * tyres are flat on a wreck, lower and wider where they meet the road, and it isn't going anywhere.
+	 */
+	turnWheels(rolled: number, steered: number, flat = this.flat): void {
+		if (flat === this.flat && rolled === this.rolled && steered === this.steered) return;
 		this.flat = flat;
+		this.rolled = rolled;
+		this.steered = steered;
 		const pos = this.wheels.geometry.getAttribute("position") as THREE.BufferAttribute;
+		const normal = this.wheels.geometry.getAttribute("normal") as THREE.BufferAttribute;
 		const sink = flat ? this.tyreSize * 0.25 : 0;
+		const [low, wide] = flat ? [0.75, 1.15] : [1, 1];
+		const [s, c] = [Math.sin(rolled), Math.cos(rolled)];
+		const [sin, cos] = [Math.sin(steered), Math.cos(steered)];
+		// (Turned, a wheel would stand out past the side of the car: it goes in under it as far as it takes not to.)
+		const tuck = Math.max(0, this.wheelsOut + this.tyreSize * Math.abs(sin) - this.h.x);
 		for (let i = 0; i < pos.count; i++) {
-			const c = this.wheelAt[this.wheelOf[i] as number] as THREE.Vector3;
-			const x = this.wheelBase[i * 3] as number;
-			const y = (this.wheelBase[i * 3 + 1] as number) - c.y;
-			const z = (this.wheelBase[i * 3 + 2] as number) - c.z;
-			pos.setXYZ(i, x, c.y - sink + y * (flat ? 0.75 : 1), c.z + z * (flat ? 1.15 : 1));
+			const at = this.wheelAt[this.wheelOf[i] as number] as THREE.Vector3;
+			const front = at.z > 0;
+			const [ss, cs] = front ? [sin, cos] : [0, 1];
+			// (Rolling on, their top goes the way the car does.)
+			const lay = (x: number, y: number, z: number) => {
+				const [ry, rz] = [y * c - z * s, y * s + z * c];
+				return this.v.set(x * cs + rz * ss, ry, rz * cs - x * ss);
+			};
+			const b = this.wheelBase;
+			const p = lay((b[i * 3] as number) - at.x, (b[i * 3 + 1] as number) - at.y, (b[i * 3 + 2] as number) - at.z);
+			pos.setXYZ(i, at.x + p.x - (front ? Math.sign(at.x) * tuck : 0), at.y - sink + p.y * low, at.z + p.z * wide);
+			const n = this.wheelNormal;
+			const q = lay(n[i * 3] as number, n[i * 3 + 1] as number, n[i * 3 + 2] as number);
+			normal.setXYZ(i, q.x, q.y, q.z);
 		}
-		pos.needsUpdate = true;
+		pos.needsUpdate = normal.needsUpdate = true;
 		this.wheels.geometry.computeBoundingSphere();
 	}
 

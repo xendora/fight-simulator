@@ -1,5 +1,6 @@
 import type { App } from "../app";
 import { fighterHeight } from "../content/fighters";
+import { PROP_SPECS } from "../content/props";
 import { swingOf } from "../content/swings";
 import { type Device, inHand } from "../input/inHand";
 import { type Action, breakKeys, hurlKeys, keyFor } from "../input/keyboard";
@@ -21,14 +22,18 @@ const LIFT_CLEAR = 0.08;
 const LINE = 28;
 
 /** What whoever's playing is told how to do, till they've done it once (`Profile.tried`). */
-export type Taught = "Burst" | "Lift" | "Throw" | "Swing";
+export type Taught = "Burst" | "Lift" | "Throw" | "Swing" | "Sling" | "Shield";
 
 /** Which of those this was, if it was one, and who did it. */
-export function taught(e: Readonly<SimEvent>): { who: 0 | 1; what: Taught } | null {
+export function taught(e: Readonly<SimEvent>, sim: Sim): { who: 0 | 1; what: Taught } | null {
 	if (e.type === "burst") return { who: e.who, what: "Burst" };
 	if (e.type === "propLift") return { who: e.who, what: "Lift" };
-	if (e.type === "propThrow") return e.kicked ? null : { who: e.who, what: "Throw" };
+	if (e.type === "propThrow" && !e.kicked) {
+		const slung = sim.props && PROP_SPECS[sim.props.kind(e.prop)].slung;
+		return { who: e.who, what: slung ? "Sling" : "Throw" };
+	}
 	if (e.type === "swing") return { who: e.who, what: "Swing" };
+	if (e.type === "block" && e.shield) return { who: e.victim, what: "Shield" };
 	return null;
 }
 
@@ -170,11 +175,16 @@ export class Prompts {
 		return hold === hurl ? `Super hurl: ${hold} twice` : `Super hurl ready · ${hold} grab them, then ${hurl}`;
 	}
 
-	/** With something overhead: what can be done with it, each till they've done it once. */
+	/** With something in their hands (or on their arm): what can be done with it, each till they've done it once. */
 	private inHands(me: Readonly<FighterState>): string {
+		const kind = me.holdingKind;
+		if (!kind) return "";
 		const says: string[] = [];
-		if (me.holdingKind && swingOf(me.holdingKind) && !this.knows("Swing")) says.push(`${this.key("Punch")} swing it`);
-		if (!this.knows("Throw")) says.push(`${this.key("Kick")} throw it`);
+		if (PROP_SPECS[kind].shield && !this.knows("Shield")) says.push(`Hold ${this.key("Block")} behind it`);
+		if (swingOf(kind) && !this.knows("Swing")) says.push(`${this.key("Punch")} swing it`);
+		if (PROP_SPECS[kind].slung) {
+			if (!this.knows("Sling")) says.push(`${this.key("Kick")} sling it low`);
+		} else if (!this.knows("Throw")) says.push(`${this.key("Kick")} throw it`);
 		return says.join(" · ");
 	}
 

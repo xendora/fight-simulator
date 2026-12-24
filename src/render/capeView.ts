@@ -2,7 +2,7 @@ import { uniform } from "three/tsl";
 import * as THREE from "three/webgpu";
 import type { CapeSheet } from "../anim/capeSheet";
 import type { Emblem } from "../content/fighters";
-import { asFighter, bodyMaterial, bodyRim } from "./heroRig";
+import { asFighter, bodyMaterial } from "./heroRig";
 import { paintCape, plainSpec, SUIT_CUTS, type SuitSpec, shade, suitMaterial } from "./heroSuit";
 import { look, muted } from "./look";
 import { big } from "./shadows";
@@ -79,8 +79,8 @@ export class CapeView {
 					rips: 0.7,
 				};
 			};
-			outer = suitMaterial(sheet(color, 1.1, false), wear, bodyRim());
-			inner = suitMaterial(sheet(lining, 1.2, true), wear, bodyRim(), THREE.BackSide);
+			outer = suitMaterial(sheet(color, 1.1, false), wear);
+			inner = suitMaterial(sheet(lining, 1.2, true), wear, THREE.BackSide);
 		} else {
 			outer = bodyMaterial(color, { side: THREE.FrontSide });
 			inner = bodyMaterial(lining, { side: THREE.BackSide });

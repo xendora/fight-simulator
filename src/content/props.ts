@@ -5,6 +5,7 @@
  */
 
 import * as maths from "../maths";
+import { INSETS } from "./streetMarks";
 import type { SwingId } from "./swings";
 
 export type PropKind =
@@ -19,6 +20,9 @@ export type PropKind =
 	| "hydrant"
 	| "bench"
 	| "pump"
+	| "bike"
+	| "cover"
+	| "junction"
 	| "person";
 
 /** What it's made of: how it sounds, and what flies off it. */
@@ -73,6 +77,18 @@ export interface PropSpec {
 	explodes?: { fuse: number; radius: number; damage: number };
 	/** Thrown, it bursts on the first thing it meets, whatever that is. */
 	bursts?: true;
+	/** Never lobbed: it's slung down at the street in front of them, to slide on into their legs (see SLING). */
+	slung?: true;
+	/** Carried on the arm, not overhead: with Block it's held up for a shield, and it's thrown flat (see SHIELD). */
+	shield?: true;
+	/** Let into the street where it was put, flush with it: in nobody's way, till it's pulled out or blown out. */
+	set?: true;
+	/**
+	 * Full of live cable. Broken open, it crackles for `fuse` ticks and then goes off, through everyone with a foot on the
+	 * ground within `radius` metres of it: they stand there dazed for `stuns` ticks, and it hurts (`damage`, units of X).
+	 * A body flung into it takes all of it at once.
+	 */
+	shocks?: { fuse: number; radius: number; stuns: number; damage: number };
 }
 
 const spec = (s: PropSpec) => s;
@@ -273,6 +289,59 @@ export const PROP_SPECS: Readonly<Record<PropKind, PropSpec>> = {
 		throwSpeed: 14,
 		friction: 0.7,
 	}),
+	// A motorbike: light for what it does. It goes along the ground, on its side and broadside on, at their legs; and
+	// there isn't much in its tank to go up.
+	bike: spec({
+		kind: "bike",
+		half: { x: 0.3, y: 0.54, z: 1.02 },
+		mass: 130,
+		health: 120,
+		anchored: false,
+		weight: 2.5,
+		material: "metal",
+		breaks: "smash",
+		lift: "anyone",
+		// (By the frame, under the engine: the wheels hang down to either side of them.)
+		palms: { under: 0.3, apart: 0.24 },
+		swing: { how: "down", damage: 2 },
+		slung: true,
+		throwSpeed: 17,
+		friction: 0.2,
+		explodes: { fuse: 36, radius: 3, damage: 1.25 },
+	}),
+	// A manhole cover, set in the road.
+	cover: spec({
+		kind: "cover",
+		half: { x: 0.32, y: 0.035, z: 0.32 },
+		mass: 55,
+		health: 360,
+		anchored: false,
+		weight: 2,
+		material: "metal",
+		breaks: "smash",
+		lift: "anyone",
+		round: true,
+		shield: true,
+		set: true,
+		throwSpeed: 24,
+		friction: 0.5,
+	}),
+	// A street cabinet, the kind with the lightning on its door.
+	junction: spec({
+		kind: "junction",
+		half: { x: 0.42, y: 0.7, z: 0.2 },
+		mass: 160,
+		// (The plainest kick any of them has is enough for it.)
+		health: 44,
+		anchored: true,
+		weight: 1.5,
+		material: "metal",
+		breaks: "smash",
+		lift: "no",
+		throwSpeed: 13,
+		friction: 0.7,
+		shocks: { fuse: 40, radius: 2.2, stuns: 66, damage: 0.75 },
+	}),
 };
 
 export interface PropDef {
@@ -293,6 +362,12 @@ export const PUMPS = [
 	{ x: 1.5, z: 20 },
 ] as const;
 const QUARTER = Math.PI / 2;
+
+/** Where the full-size manhole covers are, out of all that's let into the streets (the middle of each). */
+export const COVERS = INSETS.filter((i) => i.of === "manhole" && !i.grid).map(({ at }) => ({
+	x: (at.x0 + at.x1) / 2,
+	z: (at.z0 + at.z1) / 2,
+}));
 
 /**
  * Props round the plaza and along the streets: a block in the middle of the
@@ -372,7 +447,7 @@ export function cityProps(): PropDef[] {
 		{ kind: "barrel", at: { x: 6.3, z: 20.4 }, yaw: 0 },
 		{ kind: "barrel", at: { x: 16, z: 6.2 }, yaw: 0 },
 		{ kind: "barrel", at: { x: 4.7, z: -22.2 }, yaw: 0 },
-		{ kind: "barrel", at: { x: -15.9, z: -11.6 }, yaw: 0 },
+		{ kind: "barrel", at: { x: -14.9, z: -13.4 }, yaw: 0 },
 		// ...and a few left out in the plaza and by where fights start, for whoever gets to them first.
 		{ kind: "barrel", at: { x: 6.4, z: -14.4 }, yaw: 0 },
 		{ kind: "barrel", at: { x: -6.6, z: -15 }, yaw: 0 },
@@ -385,11 +460,22 @@ export function cityProps(): PropDef[] {
 		{ kind: "crate", at: { x: -15.9, z: 3.4 }, yaw: 0.6 },
 		{ kind: "crate", at: { x: 6.6, z: 17.4 }, yaw: 0 },
 		{ kind: "barrier", at: { x: 2.5, z: -27 }, yaw: 0 },
-		{ kind: "barrier", at: { x: -27.4, z: -3 }, yaw: QUARTER },
-		{ kind: "barrier", at: { x: 27.4, z: 4 }, yaw: QUARTER },
+		{ kind: "barrier", at: { x: -27, z: -3 }, yaw: QUARTER },
+		{ kind: "barrier", at: { x: 27, z: 4 }, yaw: QUARTER },
 		// The petrol station's pumps, two to an island under its canopy, and a car filling up between them.
 		...PUMPS.map((at) => ({ kind: "pump" as const, at, yaw: 0 })),
 		{ kind: "car", at: { x: 0.6, z: 18.5 }, yaw: QUARTER, color: 0x9aa3ab },
+		// Motorbikes at the kerb: by the diner, the kiosk and the bank.
+		{ kind: "bike", at: { x: 17.6, z: 7.65 }, yaw: QUARTER },
+		{ kind: "bike", at: { x: -6.35, z: -17.3 }, yaw: Math.PI },
+		{ kind: "bike", at: { x: -21.6, z: 11.65 }, yaw: -QUARTER },
+		// The iron covers in the roads, each where the road has it (see INSETS).
+		...COVERS.map((at) => ({ kind: "cover" as const, at, yaw: 0 })),
+		// Junction boxes, their backs to a wall on each side of the block.
+		{ kind: "junction", at: { x: 16.7, z: -2.7 }, yaw: -QUARTER },
+		{ kind: "junction", at: { x: -16.7, z: 0.7 }, yaw: QUARTER },
+		{ kind: "junction", at: { x: -14.2, z: 18.2 }, yaw: QUARTER },
+		{ kind: "junction", at: { x: 18.9, z: -13.7 }, yaw: 0 },
 	];
 	return props;
 }
@@ -523,6 +609,60 @@ export const CATCH = {
 	clear: 0.06,
 } as const;
 
+/**
+ * What's slung along the ground (`PropSpec.slung`: a motorbike). It's held across their shoulders, tipped `back` over them
+ * (radians, for the first `wind` of the time it's in their hands), and then brought over and down in front of them, turning
+ * over with their arms, till on the `release`th frame it's on its side, its wheels to them, so far `ahead` of them and so
+ * far `up` (standard body, metres). It leaves their hands going down at the street, to come to that this share of the way
+ * to whoever it's for (no nearer or further off than `lands`, metres), and slides the rest broadside on: under a jump,
+ * into anybody's legs, ducking or not.
+ */
+export const SLING = {
+	/** What it's called. */
+	name: "Road Rash",
+	release: 10,
+	wind: 0.35,
+	back: 0.25,
+	ahead: 1.05,
+	up: 0.9,
+	share: 0.42,
+	lands: [1.1, 2.6] as const,
+} as const;
+
+/**
+ * A manhole cover, on the arm. Where the middle of it is, against whoever has it: so far round from the way they face (to
+ * their left, radians) and so far out, up from their feet (standard body, metres); how far up on its edge it's stood
+ * (`tip`: 0 flat, a quarter turn upright), and how far round from ahead it then faces (`turn`).
+ *
+ * Block holds it up in front of them, in `raise` ticks (and it's back by their side in `lower`), and it's a guard that nothing gets through: it's the cover that's
+ * worn by what it stops (its own health), and not their arms (see GUARD). What's worth this much at once (`drops`,
+ * units of X) knocks it out of their hands, and still does no more than that. There's no parrying with it, nor any going
+ * through it; but a grab goes round it, as round any guard. Punch or Kick lets fly with it, across from their left side,
+ * flat and spinning (`spin`, radians a second), at the height of a head: there's ducking it.
+ */
+export const SHIELD = {
+	/** What it's called, thrown. */
+	name: "Discus",
+	raise: 4,
+	lower: 9,
+	drops: 3.5,
+	spin: 16,
+	low: { round: 0.9, out: 0.34, up: 1.08, tip: 1.47, turn: 1.1 },
+	high: { round: 0.08, out: 0.47, up: 1.28, tip: 1.5, turn: 0.04 },
+	/** Driven back at them by what it has just stopped, and out again over this many ticks. */
+	struck: { round: 0.05, out: 0.38, up: 1.24, tip: 1.36, turn: 0.1 },
+	gives: 9,
+	wound: { round: 0.95, out: 0.62, up: 1.16, tip: 0.16, turn: 0 },
+	flung: { round: -0.12, out: 0.86, up: 1.38, tip: 0.04, turn: 0 },
+	/** Wound back by this share of the time till it leaves their hands. */
+	wind: 0.5,
+	/** Pulled out of the road: they've bent to it by this share of the lift, and have it up on their arm by the end. */
+	bend: 0.34,
+} as const;
+
+/** Is this one carried on the arm, for a shield (see SHIELD)? */
+export const onTheArm = (kind: PropKind | null): boolean => kind !== null && PROP_SPECS[kind].shield === true;
+
 /** Between what the lightest and the heaviest things take in the hands: a bin's, and a car's (see THROW). */
 function handled(kind: PropKind, [light, heavy]: readonly [number, number]): number {
 	const { bin, car } = PROP_SPECS;
@@ -537,7 +677,8 @@ export const liftTip = (kind: PropKind): number => handled(kind, LIFT.tip);
 export const liftFrames = (kind: PropKind): number => Math.round(handled(kind, THROW.lift));
 
 /** The frame of the throw it leaves their hands on. */
-export const releaseFrame = (kind: PropKind): number => Math.round(handled(kind, THROW.release));
+export const releaseFrame = (kind: PropKind): number =>
+	PROP_SPECS[kind].slung ? SLING.release : Math.round(handled(kind, THROW.release));
 
 /** How fast they walk with it overhead, as a share of running. */
 export const carrySpeed = (kind: PropKind): number => handled(kind, THROW.carrySpeed);
@@ -663,6 +804,23 @@ export function canLift(kind: PropKind, who: { readonly strong?: boolean }): boo
 	return lift === "anyone" || (lift === "strong" && who.strong === true);
 }
 
+/**
+ * What goes through whoever's by a junction box as it goes off (see `PropSpec.shocks`): both of the two alike, whoever
+ * broke it, and any of the street's people. It goes by the ground they stand on, so somebody in the air has nothing to
+ * fear from it; and there's no guarding it. Everyone in it is held on the spot for `freeze` ticks. Lying there, it only hurts.
+ */
+export const SHOCK = {
+	freeze: 9,
+	/** It reaches this far up from the ground it stands on (metres). */
+	high: 1.2,
+	/** It crawls over whoever it has gone through for so many ticks, stiff with it; then they're only dazed. To look at. */
+	crawls: 34,
+	/** The street's people: how hard it hurts them (see HARM). */
+	crowd: 6,
+	/** And how far off it's a fright. */
+	scares: 9,
+} as const;
+
 /** A blast from something blowing up (a car, a fuel drum, a petrol pump). */
 export const BLAST = {
 	/** At the rim, a blast does this share of what it does at its heart. */
@@ -678,6 +836,12 @@ export const BLAST = {
 	/** Other props are thrown at this speed (m/s) at its heart, whatever they weigh, and hurt by its damage. */
 	propFling: 7,
 } as const;
+
+/**
+ * The alarm of a car or a van that's hit hard (`from`, a hit's strength), for so many seconds: how long there is between
+ * its beeps, and how bright its lights are as they go on and off with it (a share of its side lights').
+ */
+export const ALARM = { from: 0.45, seconds: 5, beat: 0.26, lit: 1.6 } as const;
 
 /**
  * What a blast leaves burning: the fuel, on the ground where the thing stood

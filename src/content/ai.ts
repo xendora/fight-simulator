@@ -579,6 +579,36 @@ export const FETCH = {
  */
 export const LET_FLY = { within: 0.55, caught: 0.85, busy: 4, rushed: 2.5 } as const;
 
+/**
+ * With a manhole cover on its arm (see SHIELD). It goes up, as often as this level guards at all, against whatever it
+ * sees coming that a cover stops, which is anything but a grab; and with them on their way in, from no further than
+ * `near` metres, it waits behind it that often (`wait`), for so many ticks (`hold`), rather than let fly at them. That's
+ * on sight. So often (`means`) it has made up its mind to that as it pulls one up, before it throws it: up with it once
+ * they're within `from` metres, for no longer than it has to be (`most` ticks, with nothing coming; and not if they
+ * haven't come in `bored`).
+ *
+ * And with them behind one: a grab goes round it, so it fancies one that much more (`grab`), and a blow charged all the way knocks
+ * it off their arm (`charge`); a string only rings on it (`string`).
+ */
+export const WITH_COVER = {
+	near: 4.5,
+	wait: 0.6,
+	hold: 45,
+	means: 0.4,
+	from: 3.4,
+	most: 70,
+	bored: 100,
+	grab: 1.7,
+	charge: 2,
+	string: 0.4,
+} as const;
+
+/**
+ * Something slung along the ground at its legs (see SLING): up over it, so often (`often`), if it's far enough off for that. It
+ * takes a proper jump (crouched for so many ticks), begun that long before it's there (`lead`, ticks).
+ */
+export const OVER_SLUNG = { often: 0.5, crouch: 15, lead: [24, 30] } as const;
+
 /** Dashing in at them from out of reach (see DASH), when there's a clear way to. */
 export const DASH_IN = {
 	/** How much it fancies that, at the least and for how aggressive it is. */

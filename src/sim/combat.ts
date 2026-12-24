@@ -31,7 +31,7 @@ import {
 	type V3,
 } from "../content/moves";
 import { CHARGE, CLAP, isOwnPower, POUNCE, POWER_KINDS, range, STOMP } from "../content/power";
-import { carrySpeed, LIFT, liftFrames, PUNT, releaseFrame, THROW } from "../content/props";
+import { carrySpeed, LIFT, liftFrames, onTheArm, PUNT, releaseFrame, THROW } from "../content/props";
 import { STAIRS } from "../content/stairs";
 import { swingOf } from "../content/swings";
 import * as maths from "../maths";
@@ -54,7 +54,7 @@ import {
 	setAction,
 } from "./fighter";
 import type { Fires } from "./fires";
-import { guardGone, mendGuard, renewGuard, throughGuard, wearGuard } from "./guard";
+import { chip, guardSays, mendGuard, renewGuard, throughGuard, wearGuard } from "./guard";
 import { Button, type InputFrame, isHeld } from "./input";
 import { type Lifted, stepsTo } from "./lifting";
 import { gathering, holdPower, startPower } from "./ownPower";
@@ -413,6 +413,14 @@ export function decide(f: FighterState, opp: FighterState, input: InputFrame, ct
 			break;
 		}
 		case "guard": {
+			if (onTheArm(f.holdingKind)) {
+				// (Behind a shield there's no parrying: see SHIELD.)
+				a.parryOk = false;
+				if (throwFromBuffer(f)) break;
+				if (b?.button === "Grab") putItDown(f, ctx);
+				else if (!blockHeld) setAction(f, "carry");
+				break;
+			}
 			if (bigFromBuffer(f, ctx)) break;
 			if (b && (b.button === "Punch" || b.button === "Kick")) {
 				strikeFromBuffer(f, opp, ctx);
@@ -491,6 +499,13 @@ export function decide(f: FighterState, opp: FighterState, input: InputFrame, ct
 			break;
 		}
 		case "blockstun":
+			if (onTheArm(f.holdingKind)) {
+				a.parryOk = false;
+				if (a.frame < a.duration) break;
+				if (blockHeld) startGuard(f, 0);
+				else setAction(f, "carry");
+				break;
+			}
 			// Behind a guard, a fresh press of Block is for the next blow: it's parried if it comes in time. One try
 			// for each blow, and as with a parry standing free, it's missed if they let go before the blow comes (or
 			// tapping away at Block would parry any string there is).
@@ -643,15 +658,12 @@ export function decide(f: FighterState, opp: FighterState, input: InputFrame, ct
 		case "carry":
 			// Punch swings it at them, if it's that sort of thing; Kick throws it (and so does Punch, if it isn't).
 			if (b?.button === "Punch" && startSwing(f, opp, ctx)) break;
-			if (b && f.holdingKind && (b.button === "Punch" || b.button === "Kick")) {
-				const release = releaseFrame(f.holdingKind);
-				setAction(f, "throwProp", release + THROW.after);
-				f.action.release = release;
-				f.buffer = null;
-			} else if (b?.button === "Grab") {
-				f.buffer = null;
-				ctx.world?.putDown(f);
-				f.action = freeAction();
+			if (throwFromBuffer(f)) break;
+			if (b?.button === "Grab") putItDown(f, ctx);
+			else if (onTheArm(f.holdingKind) && (b?.button === "Block" || blockHeld)) {
+				// (On the arm, it's a shield: see SHIELD.)
+				if (b?.button === "Block") f.buffer = null;
+				startGuard(f, 0);
 			}
 			break;
 		case "throwProp":
@@ -1038,6 +1050,24 @@ function startLift(f: FighterState, lifted: Lifted): void {
 	f.buffer = null;
 	f.vel.x = 0;
 	f.vel.z = 0;
+}
+
+/** Lets go of what they're holding at them, if Punch or Kick asks for that. */
+function throwFromBuffer(f: FighterState): boolean {
+	const b = f.buffer;
+	if (!b || !f.holdingKind || (b.button !== "Punch" && b.button !== "Kick")) return false;
+	const release = releaseFrame(f.holdingKind);
+	setAction(f, "throwProp", release + THROW.after);
+	f.action.release = release;
+	f.buffer = null;
+	return true;
+}
+
+/** Sets down what they're holding. */
+function putItDown(f: FighterState, ctx: CombatContext): void {
+	f.buffer = null;
+	ctx.world?.putDown(f);
+	f.action = freeAction();
 }
 
 function startGrab(f: FighterState, ctx: CombatContext): void {
@@ -1813,7 +1843,7 @@ function outcome({ victim, attacker, move }: Contact): "parry" | "block" | "guar
 	const front = isInFront(victim, attacker) && victim.grounded;
 	if (front && (a.kind === "guard" || a.kind === "blockstun" || a.kind === "hitstun") && a.parryOk) return "parry";
 	if (front && (a.kind === "guard" || a.kind === "blockstun")) {
-		return breaksGuard(attacker) || throughGuard(victim, onGuard(attacker, move)) ? "guardBreak" : "block";
+		return throughGuard(victim, onGuard(attacker, move), breaksGuard(attacker)) ? "guardBreak" : "block";
 	}
 	return "hit";
 }
@@ -1953,11 +1983,8 @@ function applyBlock({ attacker, victim, move, point }: Contact, ctx: CombatConte
 	setAction(victim, "blockstun", move.blockstun);
 	const boost = chargeBoost(attacker.action);
 	// Some gets through a block, but blocking never finishes anyone.
-	const chip = Math.round(
-		units(move.damage) * DAMAGE.chip * attacker.def.power * boost.damage * (ctx.damageScale ?? 1),
-	);
-	victim.hp = Math.max(1, victim.hp - chip);
-	wearGuard(victim, onGuard(attacker, move), ctx.tick);
+	chip(victim, units(move.damage) * DAMAGE.chip * attacker.def.power * boost.damage * (ctx.damageScale ?? 1));
+	wearGuard(victim, onGuard(attacker, move), ctx.tick, breaksGuard(attacker));
 	const fwd = forwardOf(attacker);
 	const push = (move.knockback[0] * 0.6 * boost.knockback + dashShove(attacker)) / victim.def.weight;
 	victim.vel.x = fwd.x * push;
@@ -1984,7 +2011,7 @@ function applyBlock({ attacker, victim, move, point }: Contact, ctx: CombatConte
 		move: move.id,
 		point,
 		strength: strengthOf(move.damage),
-		gone: guardGone(victim),
+		...guardSays(victim),
 	});
 }
 

@@ -4,7 +4,7 @@ import { TEAR } from "../content/power";
 import * as maths from "../maths";
 import { type CombatContext, hurt, isInvulnerable } from "./combat";
 import { coast, type FighterState, fall, forwardOf, setAction, spendSuper } from "./fighter";
-import { guardGone, renewGuard, throughGuard, wearGuard } from "./guard";
+import { chip, guardSays, renewGuard, throughGuard, wearGuard } from "./guard";
 import { canBuyBack, tooSoon } from "./refused";
 import { DT } from "./time";
 import { angleDelta, type Vec3 } from "./vec";
@@ -115,8 +115,7 @@ export function resolveTear(fighters: readonly [FighterState, FighterState], ctx
 		if (guarding && !throughGuard(v, TEAR.damage)) {
 			// Blocked: some gets through, and they're shoved back.
 			wearGuard(v, TEAR.damage, ctx.tick);
-			const chip = Math.round(units(TEAR.damage) * DAMAGE.chip * g.def.power * (ctx.damageScale ?? 1));
-			v.hp = Math.max(1, v.hp - chip);
+			chip(v, units(TEAR.damage) * DAMAGE.chip * g.def.power * (ctx.damageScale ?? 1));
 			setAction(v, "blockstun", 18);
 			v.vel.x = (dx * 6) / v.def.weight;
 			v.vel.z = (dz * 6) / v.def.weight;
@@ -128,7 +127,7 @@ export function resolveTear(fighters: readonly [FighterState, FighterState], ctx
 				move: "tear",
 				point,
 				strength,
-				gone: guardGone(v),
+				...guardSays(v),
 			});
 			continue;
 		}

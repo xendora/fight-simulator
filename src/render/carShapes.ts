@@ -141,6 +141,8 @@ export interface CarShapes {
 	tyre: number;
 	/** Where the shut lines are, for the paint's shader (see `CarModel`), in the frame `inThing` reads. */
 	seams: Seams;
+	/** Where whoever drives it sits (their hips), and the middle of the steering wheel, in the car's frame. */
+	driver: { seat: Vec3; wheel: Vec3 };
 }
 
 /**
@@ -1125,8 +1127,7 @@ export function carShapes(body: CarBody, half: Readonly<Vec3>): CarShapes {
 	}
 
 	// Inside.
-	if (van) vanInside(s, lower, cabin, top, roofAt);
-	else carInside(s, body, lower, cabin, top, roofAt, width);
+	const driver = van ? vanInside(s, lower, cabin, top, roofAt) : carInside(s, body, lower, cabin, top, roofAt, width);
 
 	// Wheels, in their arches (one geometry for the four: each vertex knows its own).
 	const wheels = new Shape(2);
@@ -1155,7 +1156,8 @@ export function carShapes(body: CarBody, half: Readonly<Vec3>): CarShapes {
 		g.computeVertexNormals();
 		return g;
 	};
-	for (const c of wheelAt) c.set(c.x * scale.x, (c.y - s.ref.y) * scale.y, c.z * scale.z);
+	for (const c of [...wheelAt, driver.seat, driver.wheel])
+		Object.assign(c, { x: c.x * scale.x, y: (c.y - s.ref.y) * scale.y, z: c.z * scale.z });
 	const sm = s.seams;
 	const seams: Seams = {
 		side: new THREE.Vector4(...(sm.side.map((v) => v * scale.z) as [number, number, number, number])),
@@ -1190,6 +1192,7 @@ export function carShapes(body: CarBody, half: Readonly<Vec3>): CarShapes {
 		roofTop: (roofMax - s.ref.y) * scale.y,
 		tyre: s.r * scale.y,
 		seams,
+		driver,
 	};
 }
 
@@ -1363,7 +1366,15 @@ function underneath(s: Spec, van: boolean, lower: Shape): void {
 type Line = (z: number) => number;
 
 /** A car's inside: seats, dashboard, wheel, console, floor; an engine under the bonnet, a floor in the boot. */
-function carInside(s: Spec, body: CarBody, lower: Shape, cabin: Shape, top: Line, roofAt: Line, width: Line): void {
+function carInside(
+	s: Spec,
+	body: CarBody,
+	lower: Shape,
+	cabin: Shape,
+	top: Line,
+	roofAt: Line,
+	width: Line,
+): CarShapes["driver"] {
 	const zf = (s.roof[0] as Pt)[0];
 	const zp = s.pillar;
 	const seat = body === "taxi" ? COL.taxiSeat : COL.seat;
@@ -1449,10 +1460,12 @@ function carInside(s: Spec, body: CarBody, lower: Shape, cabin: Shape, top: Line
 	low(box(0.22, 0.16, 0.18, 0.47, 0.62, s.front - 0.12), COL.battery, FINISH.engine);
 	low(box(0.04, 0.02, 0.04, 0.42, 0.71, s.front - 0.08), COL.red, FINISH.engine);
 	low(box(1.5, belt - 0.42, 0.03, 0, (belt + 0.42) / 2, zf + 0.025), COL.bay, FINISH.engine);
+	// (Sunk well into the seat, for there to be room over their head.)
+	return { seat: { x: 0.38, y: 0.52, z: zp + 0.1 }, wheel: { x: 0.38, y: wheelY, z: wheelZ } };
 }
 
 /** A van's inside: the cab's seats, dashboard and wheel, the bulkhead behind them, and the cargo bay. */
-function vanInside(s: Spec, lower: Shape, cabin: Shape, top: Line, roofAt: Line): void {
+function vanInside(s: Spec, lower: Shape, cabin: Shape, top: Line, roofAt: Line): CarShapes["driver"] {
 	const zf = (s.roof[0] as Pt)[0];
 	const zb = (s.roof[s.roof.length - 1] as Pt)[0];
 	const add = (g: THREE.BufferGeometry, color: number, finish: Finish) => cabin.add(g, CABIN.paint, color, finish);
@@ -1494,4 +1507,5 @@ function vanInside(s: Spec, lower: Shape, cabin: Shape, top: Line, roofAt: Line)
 	low(box(0.7, 0.38, 0.4, 0, 0.66, zf + 0.25), COL.block, FINISH.engine);
 	low(box(1.5, 0.36, 0.06, 0, 0.66, s.ref.z - 0.12), COL.block, FINISH.engine);
 	low(box(0.26, 0.18, 0.2, 0.6, 0.8, zf + 0.25), COL.battery, FINISH.engine);
+	return { seat: { x: 0.5, y: 0.84, z: zp - 0.14 }, wheel: { x: 0.5, y: 1.28, z: zp + 0.36 } };
 }

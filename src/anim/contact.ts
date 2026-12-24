@@ -1,8 +1,10 @@
 import { bodyScale } from "../content/fighters";
 import { MOVES, type MoveDef, type MoveId } from "../content/moves";
+import { onTheArm, PROP_SPECS } from "../content/props";
 import { bodyContact, isInFront, isInvulnerable } from "../sim/combat";
 import type { FighterState } from "../sim/fighter";
 import { DT } from "../sim/time";
+import { faceOf } from "./grip";
 import type { V } from "./ik";
 import type { Underfoot } from "./kerbs";
 import { type Limb, SOLE_AT, SOLES, strikingLimb } from "./moveAnims";
@@ -80,6 +82,8 @@ export interface Inside {
 /** How much of what strikes there is round its own joint (standard body, m; as `Bone.round`). */
 const STRIKER = { fist: 0.062, foot: 0.06, elbow: 0.055, knee: 0.07, shoulder: 0.08, head: 0.12 } as const;
 const partOf = (limb: Limb) => (limb === "head" ? limb : limb.slice(0, -1)) as keyof typeof STRIKER;
+/** A blow lands no nearer the rim of a cover held up than this share of the way out to it. */
+const WELL_IN = 0.75;
 /** And how far it's pressed into them (m). */
 const GIVE = 0.012;
 /** Two bodies may be pressed this far into each other, head against head (m). */
@@ -119,6 +123,9 @@ export class Contact {
 	private bone: Bone | null = null;
 	/** How far along it, from its first joint to its second. */
 	private along = 0;
+	/** It's on what they're holding up in front of them (see SHIELD): where on its face, from the middle of it (world). */
+	private onPlate = false;
+	private readonly plate: V = { x: 0, y: 0, z: 0 };
 	private nearest = 0;
 	private readonly spot: V = { x: 0, y: 0, z: 0 };
 
@@ -148,7 +155,8 @@ export class Contact {
 			const { x, z } = a.strikeAt;
 			const over = tipped(on);
 			const at = over ? this.reach(by, move, 0) : { x, y: on.state.pos.y + hit.height, z };
-			this.pick(by, on, move.id, at, hit.blocked && !over ? GUARD : among(on, hit.height / on.scale));
+			if (hit.blocked && !over && heldUp(on.state)) this.pickPlate(on, at);
+			else this.pick(by, on, move.id, at, hit.blocked && !over ? GUARD : among(on, hit.height / on.scale));
 		}
 		return this.surface(by, on, a.move as MoveId);
 	}
@@ -188,7 +196,8 @@ export class Contact {
 			const guarding = (f.action.kind === "guard" || f.action.kind === "blockstun") && isInFront(f, by);
 			// (The height it's taken to have hit them at: halfway from its middle to theirs. See `resolveHits`.)
 			const height = ((at.y + point.y) / 2 - f.pos.y) / on.scale;
-			this.pick(by, on, move.id, at, guarding ? GUARD : among(on, height));
+			if (guarding && heldUp(f)) this.pickPlate(on, at);
+			else this.pick(by, on, move.id, at, guarding ? GUARD : among(on, height));
 		}
 		this.sure = near * Math.min(1, 1 - left / lead) ** HARD;
 		return this.surface(by, on, move.id);
@@ -286,6 +295,7 @@ export class Contact {
 	 * air has some of them on every side of it: the one whose outside is nearest, on the side the blow comes from.)
 	 */
 	private pick(by: Readonly<FighterState>, on: Drawn, id: MoveId, at: Readonly<V>, of: readonly Bone[]): void {
+		this.onPlate = false;
 		let near = Number.POSITIVE_INFINITY;
 		const over = tipped(on);
 		for (const b of of) {
@@ -306,6 +316,33 @@ export class Contact {
 		if (off(this.bone as Bone) <= off(other)) return;
 		this.bone = other;
 		this.along = this.nearest;
+	}
+
+	/** On the cover they're holding up: the place on the face of it that's nearest a spot, well inside its rim. */
+	private pickPlate(on: Drawn, at: Readonly<V>): void {
+		this.onPlate = true;
+		const n = this.middleOfPlate(on, this.p);
+		const x = at.x - this.p.x;
+		const y = at.y - this.p.y;
+		const z = at.z - this.p.z;
+		const off = x * n.x + y * n.y + z * n.z;
+		const { plate } = this;
+		plate.x = x - n.x * off;
+		plate.y = y - n.y * off;
+		plate.z = z - n.z * off;
+		const k = Math.min(1, (PROP_SPECS.cover.half.x * WELL_IN) / (Math.hypot(plate.x, plate.y, plate.z) || 1));
+		plate.x *= k;
+		plate.y *= k;
+		plate.z *= k;
+	}
+
+	/** Where the middle of it is, as it's drawn, in `out`; and which way it faces. */
+	private middleOfPlate(on: Drawn, out: V): V {
+		const { heldAt, pos } = on.state;
+		out.x = (heldAt[0] as number) + on.x - pos.x;
+		out.y = (heldAt[1] as number) + (on.held ?? 0);
+		out.z = (heldAt[2] as number) + on.z - pos.z;
+		return faceOf(heldAt);
 	}
 
 	/**
@@ -332,6 +369,14 @@ export class Contact {
 
 	/** On the outside of that part, on the side the blow comes from: where the joint of what strikes goes. */
 	private surface(by: Readonly<FighterState>, on: Drawn, id: MoveId): V | null {
+		if (this.onPlate) {
+			const n = this.middleOfPlate(on, this.p);
+			const k = PROP_SPECS.cover.half.y + roundOf(by, id) - GIVE;
+			this.out.x = this.p.x + this.plate.x + n.x * k;
+			this.out.y = this.p.y + this.plate.y + n.y * k;
+			this.out.z = this.p.z + this.plate.z + n.z * k;
+			return this.out;
+		}
 		const b = this.bone;
 		if (!b) return null;
 		const { p, q, way, out, along } = this;
@@ -363,11 +408,17 @@ export class Contact {
 
 /** How far the middle of what strikes is from the middle of the part of them it's on, touching. */
 function between(by: Readonly<FighterState>, on: Drawn, id: MoveId, b: Bone): number {
-	const part = partOf(strikingLimb(id));
-	const theirs = b.round * (b === HEAD ? 1 : on.state.def.look.bulk) * on.scale;
-	const own = SOLES.has(id) ? SOLE_AT : STRIKER[part] * (part === "head" ? 1 : by.def.look.bulk);
-	return theirs + own * bodyScale(by.def) - GIVE;
+	return b.round * (b === HEAD ? 1 : on.state.def.look.bulk) * on.scale + roundOf(by, id) - GIVE;
 }
+
+/** How much of what strikes there is round its own joint. */
+function roundOf(by: Readonly<FighterState>, id: MoveId): number {
+	const part = partOf(strikingLimb(id));
+	return (SOLES.has(id) ? SOLE_AT : STRIKER[part] * (part === "head" ? 1 : by.def.look.bulk)) * bodyScale(by.def);
+}
+
+/** Have they a cover on their arm, up in front of them (see SHIELD)? */
+const heldUp = (f: Readonly<FighterState>) => f.holding >= 0 && onTheArm(f.holdingKind) && f.shield > 0.5;
 
 const smooth = (t: number) => {
 	const c = Math.max(0, Math.min(1, t));
