@@ -88,7 +88,11 @@ test("a match is put by as it ends, and comes out the same watched again, and by
 	// (All of it, where that's short enough for any chat, or else the round that decided it alone, whatever that comes to:
 	// in a street that's been fought in, it's more than that one time in six. And then all of it, if that's asked for.)
 	if (played.first === played.second) expect(played.first.length).toBeLessThanOrEqual(1900);
-	else expect(played.second.length).toBeGreaterThan(1900);
+	else {
+		expect(played.second.length).toBeGreaterThan(1900);
+		// (And they're told which it is.)
+		expect(played.said.includes("short enough for any chat")).toBe(played.first.length <= 1900);
+	}
 	expect(played.said).toContain(
 		played.first === played.second ? "Whoever opens the link can watch it" : "its last round",
 	);

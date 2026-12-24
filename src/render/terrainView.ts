@@ -9,6 +9,8 @@ import { STAINS } from "../content/stains";
 import type { Props } from "../sim/props";
 import { craterTexture } from "./effects";
 import { groundTexture } from "./ground";
+import { GroundTiles } from "./groundTiles";
+import { InPicture } from "./inPicture";
 import { KerbView } from "./kerbView";
 import { look } from "./look";
 import { PavingPieces } from "./pavingPieces";
@@ -54,6 +56,12 @@ interface Crack {
  * debris: see `GameView.eject`.) All of it is built once and reused: nothing
  * is made when a crater is.
  *
+ * Where nothing has happened to it, it's drawn in far fewer triangles than
+ * it has points for (`tiles`: see groundTiles.ts). All that's asked is
+ * whether each point of the mesh is as it was laid (`asLaid`), so whatever
+ * changes one, by `reshape` or by what lies on it, is seen from then on. And
+ * only what can be in the `picture` is drawn at all.
+ *
  * The city's paved street in the gritty look breaks stone by stone instead
  * (`paving`: see src/anim/pavingDamage.ts): the street's shader cracks, tips
  * and breaks out each stone from the sheet it keeps, the slabs heaved up out
@@ -69,6 +77,9 @@ export class TerrainView {
 	private readonly position: THREE.BufferAttribute;
 	private readonly normal: THREE.BufferAttribute;
 	private readonly color: THREE.BufferAttribute;
+	/** Which triangles it's drawn in, and the buffer they're in. */
+	private readonly tiles: GroundTiles;
+	private readonly index: THREE.BufferAttribute;
 	private readonly cracks: Crack[] = [];
 	/** Lit (the gritty look): the cracked patches have normals, set from the ground's slope. */
 	private readonly lit = look().shading === "pbr";
@@ -99,9 +110,11 @@ export class TerrainView {
 	readonly stains: Stains | null = null;
 	private readonly lain: THREE.BufferAttribute | null = null;
 
+	/** @param picture what can be in the picture it's drawn for, as it is when the ground's updated */
 	constructor(
 		private readonly terrain: Terrain,
 		private readonly city: CityDef,
+		private readonly picture: InPicture = new InPicture(),
 	) {
 		this.group.name = "ground";
 		const size = terrain.half * 2;
@@ -127,6 +140,9 @@ export class TerrainView {
 		// (What's painted covers the whole block, or out on the plain, the ground that can be dug.)
 		this.half = city.open ? terrain.half : city.halfSize;
 		this.colours = sampled(sheet.image as CanvasImageSource);
+		// (The plane comes with room for every one of its squares.)
+		this.index = geo.getIndex() as THREE.BufferAttribute;
+		this.tiles = new GroundTiles(terrain.n, terrain.levels?.base ?? null, (k) => this.asLaid(k), terrain.cell);
 		this.ground = new THREE.Mesh(geo, material);
 		this.ground.position.y = 0.002;
 		this.ground.receiveShadow = true;
@@ -144,11 +160,13 @@ export class TerrainView {
 			this.kerbs = new KerbView(terrain, levels, laid, material, this.lit, this.lit);
 			this.kerbs.group.position.y = this.ground.position.y;
 			this.group.add(this.kerbs.group);
-			// (Laid as low as it is before anything has happened to it.)
-			this.reshape([0, terrain.n, 0, terrain.n]);
 		}
+		// (Laid as low as it is before anything has happened to it.)
+		this.reshape([0, terrain.n, 0, terrain.n]);
 
-		// Cracked patches: flat discs whose points are set down onto the ground wherever they're laid.
+		// Cracked patches: flat discs whose points are set down onto the ground wherever they're laid. (They have both their
+		// sides, though each is drawn twice for it: where one goes over the rim of its hole, a hair of its back shows along
+		// the top of that, and it's a dark edge to it.)
 		const crackMat = this.lit
 			? crackMaterial(groundCracks())
 			: new THREE.MeshBasicMaterial({
@@ -190,6 +208,7 @@ export class TerrainView {
 			this.group.add(mesh);
 			this.cracks.push({ mesh, position, normal, x: 0, z: 0, size: 1, turn: 0, used: false });
 		}
+		this.pick();
 	}
 
 	/**
@@ -281,7 +300,7 @@ export class TerrainView {
 		};
 	}
 
-	/** Catch up with the terrain: reshape what changed, and dress any new craters. */
+	/** Catch up with the terrain, and with what lies on it. */
 	update(): void {
 		const paving = this.paving;
 		if (paving && paving.version !== this.sheetSeen) {
@@ -290,8 +309,25 @@ export class TerrainView {
 			damageTexture().needsUpdate = true;
 		}
 		this.pieces?.update(this.stains);
-		const t = this.terrain;
 		this.settle();
+		this.follow();
+		this.pick();
+	}
+
+	/** Have drawn only what can be in the picture. */
+	private pick(): void {
+		const { picture, index } = this;
+		const count = this.tiles.draw(index.array as Uint16Array | Uint32Array, picture);
+		if (count >= 0) this.ground.geometry.setDrawRange(0, count);
+		if (count > 0) changed(index, 0, count);
+		// (A patch goes down into its hole and up over the lip of it: no more than a metre, from its middle.)
+		for (const { mesh, used, x, z, size } of this.cracks)
+			mesh.visible = used && picture.sees(x, this.terrain.heightAt(x, z), z, size + 1);
+	}
+
+	/** Reshape what has changed of the ground, and dress any new craters. */
+	private follow(): void {
+		const t = this.terrain;
 		if (t.version === this.seen) return;
 		this.seen = t.version;
 		if (t.craters.length < this.cratersSeen) {
@@ -325,6 +361,7 @@ export class TerrainView {
 		const row = this.terrain.n + 1;
 		if (this.lit) {
 			changed(lain, from * row, (to - from + 1) * row);
+			this.tiles.lookOver(stains.dirty);
 			this.kerbs?.take(stains.dirty, null, stains.bytes);
 		} else this.reshape(stains.dirty);
 		stains.clean();
@@ -379,8 +416,8 @@ export class TerrainView {
 				nor[k * 3 + 1] = 1 / l;
 				nor[k * 3 + 2] = -sz / l;
 				// (Where the street breaks stone by stone, bare earth only shows where they're gone.)
-				const dark =
-					(t.scorch[k] as number) * (this.paving ? this.bare(-t.half + i * t.cell, -t.half + j * t.cell) : 1);
+				let dark = t.scorch[k] as number;
+				if (dark > 0 && this.paving) dark *= this.bare(-t.half + i * t.cell, -t.half + j * t.cell);
 				const soot = t.soot[k] as number;
 				// (The paved street's shader reads how bare the ground is from the red, and how burnt from the green;
 				// anywhere else these are simply its colour.)
@@ -397,7 +434,21 @@ export class TerrainView {
 		}
 		// (Only the rows that changed are sent to the graphics card: whole, it's 2 MB.)
 		for (const a of [this.position, this.normal, this.color]) changed(a, from * row, (to - from + 1) * row);
+		this.tiles.lookOver([i0 - 1, i1 + 1, from, to]);
 		this.kerbs?.take([i0 - 1, i1 + 1, from, to], col, null);
+	}
+
+	/** Whether a point of the mesh, with all it carries, is as it was laid: as low as that, flat, whole and clean. */
+	private asLaid(k: number): boolean {
+		const low = this.terrain.levels ? (this.terrain.levels.base[k] as number) : 0;
+		const [x, y, z] = [k * 3, k * 3 + 1, k * 3 + 2];
+		const nor = this.normal.array;
+		const col = this.color.array;
+		if (this.position.array[y] !== low || nor[x] !== 0 || nor[z] !== 0) return false;
+		if (col[x] !== 1 || col[y] !== 1 || col[z] !== 1) return false;
+		// (The comic look has what lies on it in those colours.)
+		const b = this.lit && this.stains?.bytes;
+		return !b || (b[k * 4] === 0 && b[k * 4 + 1] === 0 && b[k * 4 + 2] === 0 && b[k * 4 + 3] === 0);
 	}
 
 	/**

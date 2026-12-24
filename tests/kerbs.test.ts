@@ -2,7 +2,7 @@ import * as THREE from "three/webgpu";
 import { afterEach, describe, expect, it } from "vitest";
 import { CrowdFeet, newStance, SOLE } from "../src/anim/crowdFeet";
 import { groundOf } from "../src/anim/groundOf";
-import { KERB, KERB_STONE, kerbShape, kerbStretches, Levels } from "../src/anim/kerbs";
+import { KERB, KERB_STONE, type KerbStretch, kerbShape, kerbStretches, Levels } from "../src/anim/kerbs";
 import { FOOT } from "../src/anim/limbs";
 import { type GroundRect, PAVING, Paving, pavements } from "../src/anim/paving";
 import { PavingDamage, STAGE } from "../src/anim/pavingDamage";
@@ -181,6 +181,160 @@ describe("the kerb stones", () => {
 		view.take([0, terrain.n, 0, terrain.n], null, null);
 		expect(own.bankAt(at.x, at.z)).toBe(false);
 		expect(drawn()).toEqual(whole);
+	});
+});
+
+describe("the triangles the kerb stones are drawn in", () => {
+	const triangles = (mesh: THREE.Mesh) => {
+		const { array } = mesh.geometry.index as THREE.BufferAttribute;
+		const { start, count } = mesh.geometry.drawRange;
+		expect(start).toBe(0);
+		return Array.from({ length: count / 3 }, (_, t) => [...array.slice(t * 3, t * 3 + 3)] as [number, number, number]);
+	};
+	const made = (stones: boolean) => {
+		const terrain = groundOf(city);
+		const levels = terrain.levels as Levels;
+		const view = new KerbView(terrain, levels, paving, new THREE.MeshBasicMaterial(), stones, stones);
+		const [mesh, faces] = view.group.children as [THREE.Mesh, THREE.Mesh];
+		const lines = kerbStretches(levels, paving, stones);
+		const shape = kerbShape(levels, lines, stones);
+		/** The stretch each of its points is of, and all of its own triangles: its sides', and each end's. */
+		const whose = lines.flatMap((_, n) => Array.from({ length: shape.count[n] as number }, () => n));
+		const own = (n: number, end?: 0 | 1) => {
+			const [from, done] = [shape.from[n] as number, shape.from[n + 1] as number];
+			const at = end === undefined ? from : end === 0 ? from + shape.sides : done - shape.end;
+			const many = (end === undefined ? shape.sides : shape.end) / 3;
+			return Array.from({ length: many }, (_, t) => [...shape.index.slice(at + t * 3, at + t * 3 + 3)]);
+		};
+		return { terrain, levels, view, mesh, faces, lines, shape, whose, own };
+	};
+	type Made = ReturnType<typeof made>;
+
+	/** Every stretch is covered by what's drawn, all round it and from end to end, and by no more than one triangle anywhere. */
+	const expectOnce = ({ mesh, faces, lines, shape, whose, own }: Made) => {
+		// Laid flat: how far along its line a point is, and which of the corners round its section.
+		const pos = shape.position;
+		type Spot = [along: number, round: number];
+		const flat = (p: number, s: KerbStretch, first: number): Spot => [
+			pos[p * 3 + (s.alongX ? 0 : 2)] as number,
+			(p - first) >> 1,
+		];
+		const on = new Map<string, Spot[][]>();
+		const strip = (s: KerbStretch, round: number) => {
+			const key = `${s.alongX} ${s.out} ${s.edge} ${round}`;
+			if (!on.has(key)) on.set(key, []);
+			return on.get(key) as Spot[][];
+		};
+		const most = Math.max(...own(0).flat()) + 1;
+		for (const t of triangles(mesh)) {
+			if (t.some((p) => p - (shape.first[whose[p] as number] as number) >= most)) continue;
+			const at = t.map((p) =>
+				flat(p, lines[whose[p] as number] as KerbStretch, shape.first[whose[p] as number] as number),
+			);
+			strip(lines[whose[t[0]] as number] as KerbStretch, Math.min(...at.map((c) => c[1]))).push(at);
+		}
+		for (const t of triangles(faces)) {
+			// (Four points to each of them: the two ends of its foot, and of its top.)
+			const at = t.map((p): Spot => {
+				const s = lines[p >> 2] as KerbStretch;
+				return [p & 1 ? s.to : s.from, (p & 3) >> 1];
+			});
+			strip(lines[t[0] >> 2] as KerbStretch, -1).push(at);
+		}
+		const across = (a: Spot, b: Spot, [x, y]: Spot) => (b[0] - a[0]) * (y - a[1]) - (b[1] - a[1]) * (x - a[0]);
+		const holds = ([a, b, c]: Spot[], p: Spot) => {
+			const ways = [across(a as Spot, b as Spot, p), across(b as Spot, c as Spot, p), across(c as Spot, a as Spot, p)];
+			return ways.every((v) => v > 0) || ways.every((v) => v < 0);
+		};
+		const wrong: string[] = [];
+		for (const [n, s] of lines.entries()) {
+			const first = shape.first[n] as number;
+			const rounds = [...new Set(own(n).map((t) => Math.min(...t.map((p) => (p - first) >> 1))))];
+			for (const round of [...rounds, -1]) {
+				// (Halfway from one corner of the section to the next, at one end of it and at the other.)
+				const end = (e: 0 | 1) => {
+					if (round < 0) return e ? s.to : s.from;
+					const corner = first + round * 2 + e;
+					return (flat(corner, s, first)[0] + flat(corner + 2, s, first)[0]) / 2;
+				};
+				const [a, b] = [end(0), end(1)];
+				if (b - a < 1e-6) continue;
+				for (const f of [0.03, 0.51, 0.97]) {
+					const p: Spot = [a + (b - a) * f, Math.max(0, round) + 0.5];
+					const many = strip(s, round).filter((t) => holds(t, p)).length;
+					if (many !== 1)
+						wrong.push(`${many} at ${p[0].toFixed(2)} on the ${s.alongX ? "x" : "z"} edge ${s.edge}, ${round}`);
+				}
+			}
+		}
+		expect(wrong).toEqual([]);
+	};
+	const spelt = (t: readonly number[][]) => t.map((c) => c.join(" "));
+
+	it("are a few: they're one straight run from each corner to the next, all of it, as long as nothing has touched them", () => {
+		for (const stones of [true, false]) {
+			const m = made(stones);
+			const corners = m.lines.filter((s) => s.cut0 !== 0).length;
+			expect(corners).toBeLessThan(m.lines.length / 10);
+			expect(triangles(m.mesh).length).toBe((corners * m.shape.sides) / 3);
+			expect(triangles(m.faces).length).toBe(corners * 2);
+			expectOnce(m);
+		}
+	});
+
+	it("are each stone's own where it's been dug, burnt or stained, both its ends with them; till it's put back", () => {
+		for (const stones of [true, false]) {
+			const m = made(stones);
+			const { terrain, view, lines, shape, own } = m;
+			const row = terrain.n + 1;
+			const asLaid = spelt(triangles(m.mesh));
+			const all = [0, terrain.n, 0, terrain.n] as const;
+			// Dug at the plaza's south side; and at an end of a stone, burnt at its north side and with something spilt at its
+			// east (where that shows).
+			const p = PAVING.plazaHalf;
+			const endOn = (alongX: boolean, edge: number) => {
+				const n = lines.findIndex((s) => s.alongX === alongX && s.edge === edge && s.from > 2 && s.cut0 === 0);
+				return shape.grid[shape.first[n] as number] as number;
+			};
+			const [burnt, spilt] = [endOn(true, -p), endOn(false, p)];
+			terrain.crater(4.5, p - 0.1, 1.1, 0.3);
+			view.take(all, null, null);
+			const color = new Float32Array(row * row * 3).fill(1);
+			color[burnt * 3 + 1] = 0.6;
+			view.take(all, color, null);
+			const stains = new Uint8Array(row * row * 4);
+			stains[spilt * 4 + 2] = 9;
+			view.take(all, null, stains);
+
+			const touched = lines.map((_, n) =>
+				[...shape.grid.slice(shape.first[n], (shape.first[n] as number) + (shape.count[n] as number))].some(
+					(g) => terrain.heights[g] !== 0 || g === burnt || (stones && g === spilt),
+				),
+			);
+			const byItself = touched.filter(Boolean).length;
+			expect(byItself).toBeGreaterThan(stones ? 6 : 10);
+			expect(byItself).toBeLessThan(lines.length / 8);
+
+			expectOnce(m);
+			const drawn = new Set(spelt(triangles(m.mesh)));
+			for (const [n, s] of lines.entries()) {
+				if (touched[n]) for (const t of spelt(own(n))) expect(drawn, `${n}`).toContain(t);
+				if (!stones) continue;
+				// (An end's only seen where the stone against it isn't in its place.)
+				for (const e of [0, 1] as const) {
+					if ((e ? s.cut1 : s.cut0) !== 0) continue;
+					const seen = touched[n] || touched[e ? n + 1 : n - 1];
+					for (const t of spelt(own(n, e))) expect(drawn.has(t), `end ${e} of ${n}`).toBe(seen);
+				}
+			}
+
+			terrain.reset();
+			color.fill(1);
+			stains.fill(0);
+			view.take(all, color, stains);
+			expect(spelt(triangles(m.mesh))).toEqual(asLaid);
+			expectOnce(m);
+		}
 	});
 });
 

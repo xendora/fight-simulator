@@ -5,39 +5,43 @@ import { heroes } from "../src/content/fighters";
 import { ROSTER } from "../src/content/ladder";
 import { SUITS } from "../src/content/suits";
 import { atlasBytes, FABRICS } from "../src/paint/fabrics";
-import { HAIRS, hair, head, WEARS } from "../src/render/crowdBodies";
+import * as full from "../src/render/crowdBodies";
+import { HAIRS, WEARS } from "../src/render/crowdBodies";
+import * as far from "../src/render/crowdFar";
 import { CUT, PATTERN } from "../src/render/crowdMaterial";
 import { apart, outfit, type TeamDress, TOLD_APART, toldApart } from "../src/render/crowdWardrobe";
 import { useLook } from "../src/render/look";
 
 describe("the crowd's hair and hats", () => {
 	const material = new THREE.MeshBasicMaterial({ side: THREE.DoubleSide });
-	const skull = new THREE.Mesh(head(), material);
-	for (const kind of HAIRS) {
-		it(`${kind}: no skin shows through it, from any side`, () => {
-			const on = new THREE.Mesh(hair(kind), material);
-			const ray = new THREE.Raycaster();
-			const middle = new THREE.Vector3(0, FIGURE.neck, 0);
-			const way = new THREE.Vector3();
-			let covered = 0;
-			const bare: string[] = [];
-			for (let up = 86; up >= 0; up -= 4) {
-				for (let round = -180; round < 180; round += 4) {
-					const [e, a] = [(up * Math.PI) / 180, (round * Math.PI) / 180];
-					way.set(Math.sin(a) * Math.cos(e), Math.sin(e), Math.cos(a) * Math.cos(e));
-					ray.set(middle.clone().addScaledVector(way, 0.5), way.clone().negate());
-					// (The near side of the head: past the middle of it is the inside of the back of the hair.)
-					const h = ray.intersectObject(on)[0]?.distance ?? 1;
-					if (h > 0.5) continue;
-					covered++;
-					const skin = ray.intersectObject(skull)[0]?.distance ?? 1;
-					if (skin < h) bare.push(`${up}° up, ${round}° round: ${((h - skin) * 1000).toFixed(1)} mm`);
+	// (In full; and as they are when they're small in the picture.)
+	for (const [as, { head, hair }] of [["", full] as const, [", simply drawn", far] as const])
+		for (const kind of HAIRS) {
+			const skull = new THREE.Mesh(head(), material);
+			it(`${kind}${as}: no skin shows through it, from any side`, () => {
+				const on = new THREE.Mesh(hair(kind), material);
+				const ray = new THREE.Raycaster();
+				const middle = new THREE.Vector3(0, FIGURE.neck, 0);
+				const way = new THREE.Vector3();
+				let covered = 0;
+				const bare: string[] = [];
+				for (let up = 86; up >= 0; up -= 4) {
+					for (let round = -180; round < 180; round += 4) {
+						const [e, a] = [(up * Math.PI) / 180, (round * Math.PI) / 180];
+						way.set(Math.sin(a) * Math.cos(e), Math.sin(e), Math.cos(a) * Math.cos(e));
+						ray.set(middle.clone().addScaledVector(way, 0.5), way.clone().negate());
+						// (The near side of the head: past the middle of it is the inside of the back of the hair.)
+						const h = ray.intersectObject(on)[0]?.distance ?? 1;
+						if (h > 0.5) continue;
+						covered++;
+						const skin = ray.intersectObject(skull)[0]?.distance ?? 1;
+						if (skin < h) bare.push(`${up}° up, ${round}° round: ${((h - skin) * 1000).toFixed(1)} mm`);
+					}
 				}
-			}
-			expect(covered).toBeGreaterThan(900);
-			expect(bare).toEqual([]);
-		});
-	}
+				expect(covered).toBeGreaterThan(900);
+				expect(bare).toEqual([]);
+			});
+		}
 });
 
 describe("the crowd's clothes", () => {

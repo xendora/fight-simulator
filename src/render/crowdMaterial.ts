@@ -40,7 +40,7 @@ import { textureOf } from "./pictures";
  * shoes, seams, a placket, a zip or a pocket on what's worn, and denim faded where it wears.
  *
  * One material for every part of everyone (it's still one shader program): what each part of each person is made
- * of is in four attributes of its instance (`setFabric`), and all seven fabrics' maps are on one sheet (`fabricAtlas`,
+ * of is in four attributes of its instance (`fabricOf`), and all seven fabrics' maps are on one sheet (`fabricAtlas`,
  * each a seamless surface from `surfaces.ts` with a border of itself round it, so it tiles in its cell).
  */
 
@@ -121,38 +121,40 @@ function fabricAtlas(): { normal: THREE.Texture; detail: THREE.Texture } {
 	return sheet;
 }
 
-/** The instance attributes a crowd mesh needs for this material, `count` instances' worth. */
-export function addFabricAttributes(geo: THREE.BufferGeometry, count: number): void {
-	for (const name of ["tint", "trim", "fabric", "feel"]) {
-		geo.setAttribute(name, new THREE.InstancedBufferAttribute(new Float32Array(count * 4), 4));
-	}
+/** The instance attributes that say how a part looks, four numbers each, one after another in one buffer; and how many that is. */
+const LOOKS = ["tint", "trim", "fabric", "feel"] as const;
+export const FABRIC = LOOKS.length * 4;
+
+/** The instance attributes a crowd mesh needs for this material, `count` instances' worth; and the buffer they're in. */
+export function addFabricAttributes(geo: THREE.BufferGeometry, count: number): THREE.InterleavedBuffer {
+	const buffer = new THREE.InstancedInterleavedBuffer(new Float32Array(count * FABRIC), FABRIC);
+	for (const [n, name] of LOOKS.entries())
+		geo.setAttribute(name, new THREE.InterleavedBufferAttribute(buffer, 4, n * 4));
+	return buffer;
 }
 
-/** Say how instance `k` of a crowd mesh looks (its attributes are sent on with the next frame). */
-export function setFabric(mesh: THREE.InstancedMesh, k: number, look: Readonly<Look>): void {
-	const g = mesh.geometry;
+/** How a part looks, as those attributes have it: `FABRIC` numbers, from `at` on. */
+export function fabricOf(look: Readonly<Look>, out: Float32Array, at: number): void {
 	const feel = FEEL[look.fabric];
-	const put = (name: string, a: number, b: number, c: number, d: number) => {
-		const attr = g.getAttribute(name) as THREE.InstancedBufferAttribute;
-		attr.setXYZW(k, a, b, c, d);
-		attr.needsUpdate = true;
-	};
-	put("tint", look.color.r, look.color.g, look.color.b, look.cut);
-	put("trim", look.trim.r, look.trim.g, look.trim.b, look.pattern);
+	out.set([look.color.r, look.color.g, look.color.b, look.cut], at);
+	out.set([look.trim.r, look.trim.g, look.trim.b, look.pattern], at + 4);
 	// (The weave a little bigger or smaller on some.)
-	put("fabric", FABRICS.indexOf(look.fabric), feel.tile * (0.85 + 0.3 * look.seed), look.scale, look.seed);
-	put("feel", feel.rough[0], feel.rough[1], feel.sheen, feel.fold);
+	out.set([FABRICS.indexOf(look.fabric), feel.tile * (0.85 + 0.3 * look.seed), look.scale, look.seed], at + 8);
+	out.set([feel.rough[0], feel.rough[1], feel.sheen, feel.fold], at + 12);
 }
 
-/** How somebody's face is (instance `k` of the heads): how open their mouth is and how far shut their eyes, each 0 to 1. */
-export function setFace(heads: THREE.InstancedMesh, k: number, mouth: number, lids: number): void {
-	// (A head has no pattern to need a scale, and no folds.)
-	const fabric = heads.geometry.getAttribute("fabric") as THREE.InstancedBufferAttribute;
-	const feel = heads.geometry.getAttribute("feel") as THREE.InstancedBufferAttribute;
-	fabric.setZ(k, mouth);
-	feel.setW(k, lids);
-	fabric.needsUpdate = true;
-	feel.needsUpdate = true;
+/** How somebody's face is, in the numbers of a head: how open their mouth is and how far shut their eyes, each 0 to 1. */
+export function faceOf(out: Float32Array, at: number, mouth: number, lids: number): void {
+	// (In place of its pattern's scale and its folds: a head has neither.)
+	out[at + 10] = mouth;
+	out[at + 15] = lids;
+}
+
+/** Say how instance `k` of a crowd mesh looks (sent on with the next frame). */
+export function setFabric(mesh: THREE.InstancedMesh, k: number, look: Readonly<Look>): void {
+	const { data } = mesh.geometry.getAttribute("tint") as THREE.InterleavedBufferAttribute;
+	fabricOf(look, data.array as Float32Array, k * FABRIC);
+	data.needsUpdate = true;
 }
 
 type F = THREE.Node<"float">;

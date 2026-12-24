@@ -314,9 +314,10 @@ const SHOW_GRAB = 0.75;
 
 /**
  * Down to so few things still to be shown, whatever gets to them comes before anything else, and each of those as likely
- * as the next: this many times the likeliest of them. (`ease`: with no more than this left, it lets the other get on.)
+ * as the next: this many times the likeliest of them. (`ease`: with no more than this left, it lets the other get on.
+ * `things`: with no more than this, it goes a long way for what only one sort of thing out of the street will do.)
  */
-const SHOW_FEW = { from: 7, push: 3, ease: 2 };
+const SHOW_FEW = { from: 10, push: 3, ease: 2, things: 14 };
 
 /** What's done with things out of the street; and with them off their feet this far away (metres), it's time for that. */
 const WITH_THINGS = ["fetch", "swing", "punt", "sling", "cover"] as const;
@@ -2741,7 +2742,7 @@ export class FighterAI {
 	private wanted(self: Readonly<FighterState>, props: Readonly<Props>): { prop: number } | null {
 		if (!this.showcase) return null;
 		const left = this.showcaseLeft;
-		const within = left.length <= SHOW_FEW.from * 2 ? ONLY_WITHIN : this.fetchReach;
+		const within = left.length <= SHOW_FEW.things ? ONLY_WITHIN : this.fetchReach;
 		for (const k of ONLY) {
 			if (!left.includes(k)) continue;
 			const prop = this.hands.nearestLiftable(self, props, within, false, null, ONLY_WITH[k]);

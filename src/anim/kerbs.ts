@@ -550,9 +550,14 @@ export interface KerbShape {
 	index: Uint32Array;
 	/** The point of the terrain's grid each of them goes by (how it's dug there, burnt, and what lies on it). */
 	grid: Uint32Array;
-	/** Each stretch's points: the first of them, and how many. */
+	/** Each stretch's points: the first of them, and how many. Its sides' come first, by turns at the one end of it and the other. */
 	first: Uint32Array;
 	count: Uint32Array;
+	/** Where each stretch's triangles begin in `index`, and where the last's end: its sides, and then its ends. */
+	from: Uint32Array;
+	/** How much of `index` a stretch's sides take, and each of its ends that's cut square. */
+	sides: number;
+	end: number;
 }
 
 /**
@@ -581,11 +586,14 @@ export function kerbShape(levels: Levels, stretches: readonly KerbStretch[], sto
 	const grid: number[] = [];
 	const first: number[] = [];
 	const count: number[] = [];
+	const from: number[] = [];
+	let sides = 0;
 	const { n, half, cell } = levels;
 	const at = (v: number) => Math.max(0, Math.min(n, Math.round((v + half) / cell)));
 	for (const s of stretches) {
 		const start = position.length / 3;
 		first.push(start);
+		from.push(index.length);
 		/** A point of it: `t` along, `inward` from its edge, `y` high, facing out, up and along. */
 		const put = (t: number, inward: number, y: number, nOut: number, nUp: number, nAlong: number, end: number) => {
 			const across = s.edge - s.out * inward;
@@ -609,6 +617,7 @@ export function kerbShape(levels: Levels, stretches: readonly KerbStretch[], sto
 			tri(a, a + 1, a + 3);
 			tri(a, a + 3, a + 2);
 		}
+		sides = index.length - (from.at(-1) as number);
 		for (const [cut, t, way] of [
 			[s.cut0, s.from, -1],
 			[s.cut1, s.to, 1],
@@ -630,5 +639,8 @@ export function kerbShape(levels: Levels, stretches: readonly KerbStretch[], sto
 		grid: new Uint32Array(grid),
 		first: new Uint32Array(first),
 		count: new Uint32Array(count),
+		from: new Uint32Array([...from, index.length]),
+		sides,
+		end: Math.max(0, outline.length - 2) * 3,
 	};
 }

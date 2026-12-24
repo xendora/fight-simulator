@@ -524,11 +524,14 @@ describe("their bodies", () => {
 		for (let seed = 1; seed <= 6; seed++) {
 			const crowd = new Crowd(40, [], CROWD.count, seed, [], []);
 			view.bind(crowd, sides);
+			// (Nobody's put anywhere till there's a picture of them.)
+			view.update(null, DT);
 			const as = crowd.people.map((_, i) => {
 				const parts = view.drawn(i);
 				const top = of(parts, "torso")[0] as Part;
 				const hairs = of(parts, "hair")[0];
 				const k = top.place;
+				expect(k).toBeGreaterThanOrEqual(0);
 				const a = (name: string) => top.shape.getAttribute(name);
 				const c = ["getX", "getY", "getZ"] as const;
 				return {

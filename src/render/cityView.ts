@@ -25,6 +25,7 @@ import { coloursOf, FLOORS, facade, indoor, PLASTER, paletteOf, SLAB } from "./f
 import { fractured } from "./fracture";
 import { type FittingPart, fittingParts, fittingTint, partColour, TINTED, wreckParts } from "./furniture";
 import { flatGround, surrounds } from "./ground";
+import type { InPicture } from "./inPicture";
 import { look } from "./look";
 import { Panes } from "./panes";
 import { plainBeyond, plainSkyline } from "./plain";
@@ -417,6 +418,7 @@ export class CityView {
 		private destruction: Destruction,
 		private readonly terrain: Terrain | null = null,
 		private readonly walls: WallDents | null = null,
+		picture?: InPicture,
 	) {
 		this.group.name = "city";
 		if (walls) {
@@ -424,7 +426,7 @@ export class CityView {
 			this.group.add(this.wallView.group);
 		}
 		if (terrain) {
-			this.ground = new TerrainView(terrain, city);
+			this.ground = new TerrainView(terrain, city, picture);
 			this.group.add(this.ground.group);
 		}
 		layRooms(city);

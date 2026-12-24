@@ -55,6 +55,7 @@ import { Grade } from "./grade";
 import { blowUnder, type Dig, GROUND_MARKS, type GroundImpact, groundImpacts } from "./groundImpacts";
 import { GroundMarks } from "./groundMarks";
 import { type Blow, driven, heft, IMPACTS, Impact, showWeight, weighHit } from "./impact";
+import { InPicture } from "./inPicture";
 import { JetView } from "./jetView";
 import { type LightName, lightNamed, look, muted } from "./look";
 import { nextFrame } from "./nextFrame";
@@ -250,6 +251,8 @@ export class GameView {
 	/** The people in the street (in the city), and their drawing. */
 	private crowd: Crowd | null = null;
 	private readonly crowdView = new CrowdView();
+	/** What can be in this frame's picture: whatever there's a great deal of is drawn by it. */
+	private readonly picture = new InPicture();
 	/** Shown over the opponent's head while a building hides them (see `mark`). */
 	private readonly marker = new THREE.Mesh(
 		new THREE.OctahedronGeometry(0.2).scale(1, 1.5, 1),
@@ -403,6 +406,7 @@ export class GameView {
 		this.props?.showExtras(true);
 		this.city?.showExtras(true);
 		this.crowdView.showExtras(true);
+		this.debris.showExtras(true);
 		this.rain.warm(true);
 		this.splashes.warm(true);
 		this.fire.showExtras(true);
@@ -447,6 +451,7 @@ export class GameView {
 		this.props?.showExtras(false);
 		this.city?.showExtras(false);
 		this.crowdView.showExtras(false);
+		this.debris.showExtras(false);
 		this.rain.warm(false);
 		this.splashes.warm(false);
 		this.fire.showExtras(false);
@@ -1225,7 +1230,8 @@ export class GameView {
 							city.halfSize,
 						)
 					: null;
-			this.city = city && sim.destruction ? new CityView(city, sim.destruction, this.terrain, this.walls) : null;
+			this.city =
+				city && sim.destruction ? new CityView(city, sim.destruction, this.terrain, this.walls, this.picture) : null;
 			if (this.city) {
 				// What breaks in the city throws its own bits, each in what it's made of: a chunk gone to dust, a
 				// window's glass, furniture knocked loose.
@@ -1606,6 +1612,7 @@ export class GameView {
 		this.crowdNeeds.behind = this.fightCamera.chase ? this.follow : "side";
 		this.crowdNeeds.lens = this.directing ? this.camera.position : null;
 		this.crowdNeeds.cut = this.directing && this.director.cuts !== this.cutsSeen;
+		this.crowdNeeds.picture = this.picture;
 		this.cutsSeen = this.director.cuts;
 		const { destruction } = sim;
 		this.crowdNeeds.stands = destruction
@@ -1709,6 +1716,9 @@ export class GameView {
 				inTheWay,
 			);
 		}
+		// (What there's most of is drawn only where it can be in the picture, so it's all after the camera.)
+		this.picture.by(this.camera, this.sun.position);
+		this.debris.look(this.picture);
 		// (The crowd after the camera, as they make way for it.)
 		// The camera keeps out of buildings: behind the player, side-on and in a movie alike. Behind the player, an
 		// opponent a building hides is marked over their head. Side-on, with nowhere they're both seen from, the building

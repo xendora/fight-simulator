@@ -1,4 +1,4 @@
-import type { BufferAttribute } from "three/webgpu";
+import type { BufferAttribute, InterleavedBuffer } from "three/webgpu";
 
 /** The most stretches of a buffer kept waiting to be sent: any more, and they go as one with what's between them. */
 const MOST = 8;
@@ -9,9 +9,10 @@ const MOST = 8;
  * three.js sends a buffer marked like that whole, every time it's drawn, changed or not. The walls, their bars and the
  * ground were, and it came to 16 MB a frame. That mark is for what does move every frame.)
  */
-export function changed(a: BufferAttribute, from: number, count: number): void {
-	let start = from * a.itemSize;
-	let end = start + count * a.itemSize;
+export function changed(a: BufferAttribute | InterleavedBuffer, from: number, count: number): void {
+	const each = "stride" in a ? a.stride : a.itemSize;
+	let start = from * each;
+	let end = start + count * each;
 	const apart = a.updateRanges.filter((r) => {
 		if (r.start > end || r.start + r.count < start) return true;
 		start = Math.min(start, r.start);

@@ -43,19 +43,27 @@ function onRing(r: Readonly<Ring>, u: number): [number, number] {
 /** Moves a point of a shape once it's laid. */
 type Form = (p: THREE.Vector3) => void;
 
+/** How far it is round the biggest of these, metres. */
+export const girth = (rings: readonly Ring[]): number =>
+	rings.reduce((most, r) => Math.max(most, Math.PI * (r.w + (r.f + r.k) / 2)), 0);
+
 /**
  * Rings laid along y, bottom to top, with a skin over them. A ring of no size closes an end with a single point: nothing's
  * drawn twice, as everyone in the crowd is drawn with it.
+ * @param around how far round what's on it goes (its texture coordinates), metres
  */
-function tube(rings: readonly Ring[], segments: number, form?: Form): THREE.BufferGeometry {
+export function tube(
+	rings: readonly Ring[],
+	segments: number,
+	form?: Form,
+	around = girth(rings),
+): THREE.BufferGeometry {
 	const pos: number[] = [];
 	const uvs: number[] = [];
 	const index: number[] = [];
 	const first: number[] = [];
 	const p = new THREE.Vector3();
 	const closed = (r: Readonly<Ring>) => r.w === 0 && r.f === 0 && r.k === 0;
-	let around = 0;
-	for (const r of rings) around = Math.max(around, Math.PI * (r.w + (r.f + r.k) / 2));
 	const put = (x: number, y: number, z: number, u: number) => {
 		p.set(x, y, z);
 		form?.(p);
@@ -94,7 +102,7 @@ function tube(rings: readonly Ring[], segments: number, form?: Form): THREE.Buff
 }
 
 /** A ring filled in, facing down (or up), its middle at `y`: the underside of a hem or a sole, with an edge to it. */
-function lid(r: Readonly<Ring>, segments: number, y = r.y, up = false, form?: Form): THREE.BufferGeometry {
+export function lid(r: Readonly<Ring>, segments: number, y = r.y, up = false, form?: Form): THREE.BufferGeometry {
 	const pos: number[] = [r.cx ?? 0, y, r.cz ?? 0];
 	const uvs: number[] = [0, 0];
 	const index: number[] = [];
@@ -122,7 +130,7 @@ function geometry(pos: number[], uvs: number[], index: number[]): THREE.BufferGe
 }
 
 /** A ring as broad as it's deep. */
-const round = (y: number, r: number): Ring => ({ y, w: r, f: r, k: r });
+export const round = (y: number, r: number): Ring => ({ y, w: r, f: r, k: r });
 
 /**
  * A limb turned on a lathe: its rounded end `length` down -y from its joint (radius `r1` there), widening to `r0`
@@ -147,23 +155,30 @@ function limb(length: number, r0: number, r1: number, segments = 5): THREE.Buffe
 }
 
 /** Texture coordinates made metres: `u` metres round, `v` along. */
-function metres(g: THREE.BufferGeometry, u: number, v: number): THREE.BufferGeometry {
+export function metres(g: THREE.BufferGeometry, u: number, v: number): THREE.BufferGeometry {
 	const a = g.getAttribute("uv") as THREE.BufferAttribute;
 	for (let i = 0; i < a.count; i++) a.setXY(i, a.getX(i) * u, a.getY(i) * v);
 	return g;
 }
 
+/** Each part of an arm and of a leg: how long it is, and how thick at its joint and at its end. */
+export const LIMBS = {
+	upperArm: [BODY.upperArm, 0.052, 0.044],
+	forearm: [BODY.forearm, 0.043, 0.034],
+	thigh: [BODY.thigh, 0.078, 0.058],
+	shin: [BODY.shin, 0.056, 0.044],
+} as const;
 export function upperArm(): THREE.BufferGeometry {
-	return limb(BODY.upperArm, 0.052, 0.044);
+	return limb(...LIMBS.upperArm);
 }
 export function forearm(): THREE.BufferGeometry {
-	return limb(BODY.forearm, 0.043, 0.034);
+	return limb(...LIMBS.forearm);
 }
 export function thigh(): THREE.BufferGeometry {
-	return limb(BODY.thigh, 0.078, 0.058);
+	return limb(...LIMBS.thigh);
 }
 export function shin(): THREE.BufferGeometry {
-	return limb(BODY.shin, 0.056, 0.044);
+	return limb(...LIMBS.shin);
 }
 
 /** A hand hanging from the wrist: a flat palm (its thin way side to side), the fingers curling in a little, and a thumb in front. */
@@ -209,14 +224,14 @@ export function shoe(): THREE.BufferGeometry {
 const SIDES = 10;
 
 /** A shirt's hem, cut up at the sides. */
-const shirtTail =
+export const shirtTail =
 	(hem: Readonly<Ring>): Form =>
 	(p) => {
 		if (p.y < hem.y + 0.001) p.y += 0.034 * (p.x / hem.w) ** 2;
 	};
 
 /** A torso's rings, for what's worn over it (from the hem up). */
-function torsoRings(wear: Wear): Ring[] {
+export function torsoRings(wear: Wear): Ring[] {
 	const bulk = wear === "jacket" || wear === "hoodie" ? 0.012 : wear === "coat" ? 0.016 : 0;
 	// (Never past the thighs: the hem hangs just clear of them.)
 	const hips: Ring[] = {
@@ -297,21 +312,22 @@ export const SKIRT = {
 	knee: 0.062,
 	gives: 1.7,
 } as const;
+export const SKIRTS: Readonly<Record<Long, readonly Ring[]>> = {
+	dress: [
+		{ y: -0.48, w: 0.245, f: 0.228, k: 0.238 },
+		{ y: -0.2, w: 0.212, f: 0.18, k: 0.192 },
+		{ y: 0.0, w: 0.167, f: 0.118, k: 0.132 },
+		{ y: 0.13, w: 0.11, f: 0.049, k: 0.05 },
+	],
+	coat: [
+		{ y: -0.44, w: 0.212, f: 0.18, k: 0.192, n: 2.2 },
+		{ y: -0.12, w: 0.188, f: 0.134, k: 0.147, n: 2.3 },
+		{ y: -0.025, w: 0.17, f: 0.11, k: 0.12, n: 2.3 },
+		{ y: 0.1, w: 0.14, f: 0.062, k: 0.068, n: 2.3 },
+	],
+};
 export function skirt(wear: Long): THREE.BufferGeometry {
-	const rings: Ring[] =
-		wear === "dress"
-			? [
-					{ y: -0.48, w: 0.245, f: 0.228, k: 0.238 },
-					{ y: -0.2, w: 0.212, f: 0.18, k: 0.192 },
-					{ y: 0.0, w: 0.167, f: 0.118, k: 0.132 },
-					{ y: 0.13, w: 0.11, f: 0.049, k: 0.05 },
-				]
-			: [
-					{ y: -0.44, w: 0.212, f: 0.18, k: 0.192, n: 2.2 },
-					{ y: -0.12, w: 0.188, f: 0.134, k: 0.147, n: 2.3 },
-					{ y: -0.025, w: 0.17, f: 0.11, k: 0.12, n: 2.3 },
-					{ y: 0.1, w: 0.14, f: 0.062, k: 0.068, n: 2.3 },
-				];
+	const rings = SKIRTS[wear];
 	const hem = rings[0] as Ring;
 	return merged([tube(rings, SIDES), lid(hem, SIDES, hem.y + 0.1)]);
 }
@@ -327,21 +343,23 @@ export function flat(): THREE.BufferGeometry {
 	return merged([new THREE.PlaneGeometry(1, 1)]);
 }
 
-/** The head on its neck: a skull a little longer than it's wide, a chin, a nose (the neck's foot at the origin). */
+/** A skull a little longer than it's wide, from its chin to its crown (`FIGURE.neck` over the neck's foot). */
+export const SKULL: readonly Ring[] = [
+	{ y: -0.125, w: 0, f: 0, k: 0 },
+	{ y: -0.12, w: 0.03, f: 0.055, k: 0.01, cz: 0.02 },
+	{ y: -0.09, w: 0.065, f: 0.085, k: 0.05, cz: 0.012 },
+	{ y: -0.035, w: 0.082, f: 0.098, k: 0.085 },
+	{ y: 0.03, w: 0.088, f: 0.1, k: 0.1 },
+	{ y: 0.09, w: 0.075, f: 0.085, k: 0.092 },
+	{ y: 0.125, w: 0.04, f: 0.045, k: 0.05 },
+	{ y: 0.138, w: 0, f: 0, k: 0 },
+];
+
+/** The head on its neck: that, and a nose (the neck's foot at the origin). */
 export function head(): THREE.BufferGeometry {
 	const neck = metres(new THREE.CylinderGeometry(0.044, 0.048, 0.12, 6, 1, true), Math.PI * 0.092, 0.12);
 	neck.translate(0, 0.03, 0.005);
-	const skull: Ring[] = [
-		{ y: -0.125, w: 0, f: 0, k: 0 },
-		{ y: -0.12, w: 0.03, f: 0.055, k: 0.01, cz: 0.02 },
-		{ y: -0.09, w: 0.065, f: 0.085, k: 0.05, cz: 0.012 },
-		{ y: -0.035, w: 0.082, f: 0.098, k: 0.085 },
-		{ y: 0.03, w: 0.088, f: 0.1, k: 0.1 },
-		{ y: 0.09, w: 0.075, f: 0.085, k: 0.092 },
-		{ y: 0.125, w: 0.04, f: 0.045, k: 0.05 },
-		{ y: 0.138, w: 0, f: 0, k: 0 },
-	];
-	const face = tube(skull, 8);
+	const face = tube(SKULL, 8);
 	face.translate(0, FIGURE.neck, 0);
 	const nose = metres(new THREE.ConeGeometry(0.017, 0.042, 5), 0.1, 0.042);
 	nose.rotateX(Math.PI / 2);
@@ -383,7 +401,7 @@ export function hair(kind: Hair): THREE.BufferGeometry {
  * Pieces as one geometry, indexed (each piece's own points shared by its triangles: a crowd is many people, and
  * every point is drawn for each of them), with normals and texture coordinates.
  */
-function merged(parts: THREE.BufferGeometry[]): THREE.BufferGeometry {
+export function merged(parts: THREE.BufferGeometry[]): THREE.BufferGeometry {
 	const pos: number[] = [];
 	const nor: number[] = [];
 	const uv: number[] = [];

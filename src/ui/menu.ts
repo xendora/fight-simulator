@@ -39,7 +39,7 @@ import { browserStore, exportCode, importCode, readSetting, writeSetting } from 
 import { TRIALS } from "../progress/trial";
 import { look } from "../render/look";
 import { QUALITY_CHOICES } from "../render/quality";
-import { linkTo } from "../replay/link";
+import { linkSaid, linkTo } from "../replay/link";
 import { holds } from "../replay/play";
 import type { Shelf } from "../replay/shelf";
 import { glanceAt, readTape, sameRules, type TapedRound, writeTape } from "../replay/tape";
@@ -1326,14 +1326,9 @@ export class Menu {
 				if (!tape || typeof tape === "string") break;
 				// (Too long for a chat message, it's the last round of it first, and all of it if that's asked for.)
 				const again = this.cutShort === text;
-				const { link, whole } = linkTo(tape, location.href, again);
-				this.cutShort = whole ? null : text;
-				const said = again
-					? "Copied: all of it. It's a long link, and some chats won't take it."
-					: whole
-						? "Copied. Whoever opens the link can watch it."
-						: "Copied: a link to its last round, short enough for any chat. Press again for all of it.";
-				this.copy(link, `${what}:${arg}`, said);
+				const to = linkTo(tape, location.href, again);
+				this.cutShort = to.whole ? null : text;
+				this.copy(to.link, `${what}:${arg}`, linkSaid(to, again));
 				break;
 			}
 			case "keepFight": {

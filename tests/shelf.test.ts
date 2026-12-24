@@ -1,9 +1,10 @@
 import { describe, expect, it } from "vitest";
 import { REPLAYS } from "../src/content/replays";
 import type { Store } from "../src/progress/settings";
-import { fightIn, linkTo } from "../src/replay/link";
+import { fightIn, linkSaid, linkTo } from "../src/replay/link";
 import { Shelf } from "../src/replay/shelf";
 import { readTape, type Tape, writeTape } from "../src/replay/tape";
+import { makeInput } from "../src/sim/input";
 import { everyKind } from "./support/fights";
 import { WHOLE_ROUNDS } from "./support/limits";
 
@@ -123,8 +124,8 @@ describe("a link to a fight", () => {
 
 	it("has the fight in it, after the #, and none of the page's own settings", { timeout: WHOLE_ROUNDS }, async () => {
 		const tape = await everyKind(1);
-		const { link, whole } = linkTo(tape, HERE);
-		expect(whole).toBe(true);
+		const { link, whole, long } = linkTo(tape, HERE);
+		expect([whole, long]).toEqual([true, false]);
 		expect(link.length).toBeLessThanOrEqual(REPLAYS.link);
 		expect(link).toMatch(/^https:\/\/somewhere\.example\/fight\/#fight=\d/);
 		const { hash } = new URL(link);
@@ -133,16 +134,37 @@ describe("a link to a fight", () => {
 
 	it("is the last round alone where all of it's too long for a message, unless they want it all", async () => {
 		const tape = three(await everyKind(0));
-		const { link, whole } = linkTo(tape, HERE);
-		expect(whole).toBe(false);
+		const { link, whole, long } = linkTo(tape, HERE);
+		expect([whole, long]).toEqual([false, false]);
 		expect(link.length).toBeLessThanOrEqual(REPLAYS.link);
 		const back = readTape(fightIn(new URL(link).hash) as string) as Tape;
 		expect(back.before).toEqual([1, 1]);
 		expect(back.rounds).toEqual([tape.rounds[2]]);
 		const all = linkTo(tape, HERE, true);
-		expect(all.whole).toBe(true);
+		expect([all.whole, all.long]).toEqual([true, true]);
 		expect(all.link.length).toBeGreaterThan(REPLAYS.link);
 		expect(readTape(fightIn(new URL(all.link).hash) as string)).toEqual(tape);
+	});
+
+	it("is said to be too long for some chats wherever it is, the last round's alone too", async () => {
+		const tape = three(await everyKind(0));
+		// (A last round that goes on and on, with something else pressed all the while.)
+		const last = tape.rounds[2] as Tape["rounds"][0];
+		const log = Array.from({ length: 6000 }, (_, i): (typeof last.log)[number] => [
+			makeInput(i % 3 === 0 ? 1 : 0, i % 5 === 0 ? 1 : 0, 1 << (i % 7)),
+			makeInput(0, i % 4 === 0 ? -1 : 0, 1 << (i % 6)),
+		]);
+		const long = { ...tape, rounds: [...tape.rounds.slice(0, 2), { ...last, log }] };
+		const last1 = linkTo(long, HERE);
+		expect([last1.whole, last1.long]).toEqual([false, true]);
+		expect(last1.link.length).toBeGreaterThan(REPLAYS.link);
+		const said = (whole: boolean, isLong: boolean, again?: boolean) => linkSaid({ whole, long: isLong }, again);
+		for (const words of [said(false, true), said(true, true), said(true, true, true)])
+			expect(words).toContain("some chats won't take it");
+		for (const words of [said(false, false), said(true, false), said(true, false, true)])
+			expect(words).not.toContain("won't");
+		expect(said(false, false)).toContain("short enough for any chat");
+		for (const words of [said(false, true), said(false, false)]) expect(words).toContain("Press again for all of it");
 	});
 
 	it("is found in the address however it has been passed on, and nothing else is taken for one", async () => {

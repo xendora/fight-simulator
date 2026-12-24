@@ -241,7 +241,7 @@ const BLANK: Readonly<Mote> = blank();
 const WALL_DUST = 0xa39c90;
 
 /** The camera rolling with a heavy blow: from how strong a blow (0..1), how far at most (radians), how fast it swings back (rad/s) and settles (1/s). */
-const ROLL = { from: 0.6, most: 0.045, swing: 11, settle: 5.5 };
+export const ROLL = { from: 0.6, most: 0.045, swing: 11, settle: 5.5 };
 /** The smoke of a fire: near black. */
 const SMOKE = 0x3a3531;
 /** Water in the air, white with it, and steam. */

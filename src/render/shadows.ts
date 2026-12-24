@@ -30,6 +30,17 @@ export function unseen(geometry: THREE.BufferGeometry): THREE.Mesh {
 	return m;
 }
 
+/**
+ * So many of something plain, each where its matrix puts it, never seen, that throw shadows for what's drawn there: on
+ * every setting (`onLow`), or on all but Low.
+ */
+export function unseenMany(geometry: THREE.BufferGeometry, count: number, onLow: boolean): THREE.InstancedMesh {
+	const m = onlyShadow(new THREE.InstancedMesh(geometry, PLAIN, count));
+	if (onLow) m.layers.enable(UNSEEN);
+	else m.layers.set(UNSEEN);
+	return m;
+}
+
 /** This has its own shadow on every setting. */
 export function big<T extends THREE.Object3D>(o: T): T {
 	o.layers.enable(BIG);

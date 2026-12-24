@@ -25,6 +25,7 @@ import { CELL, COLS, paintRubble, ROWS } from "../paint/rubble";
 import { look } from "./look";
 import { textureOf } from "./pictures";
 import { furnitureLit, MOST_BUILDINGS } from "./roomLight";
+import { changed } from "./uploads";
 
 /**
  * What broken things are made of, as they're drawn: rubble, loose bricks,
@@ -367,14 +368,18 @@ export class Dress {
 	private readonly stuff: THREE.InstancedBufferAttribute;
 	private readonly tint: THREE.InstancedBufferAttribute | null = null;
 
-	constructor(private readonly mesh: THREE.InstancedMesh) {
+	/** @param sparing nothing of it goes to the graphics card but what `send` says has changed (otherwise all of it, always) */
+	constructor(
+		private readonly mesh: THREE.InstancedMesh,
+		private readonly sparing = false,
+	) {
 		const n = mesh.instanceMatrix.count;
 		this.stuff = new THREE.InstancedBufferAttribute(new Float32Array(n * 4), 4);
-		this.stuff.setUsage(THREE.DynamicDrawUsage);
+		if (!sparing) this.stuff.setUsage(THREE.DynamicDrawUsage);
 		mesh.geometry.setAttribute("stuff", this.stuff);
 		if (look().shading === "pbr") {
 			this.tint = new THREE.InstancedBufferAttribute(new Float32Array(n * 3).fill(1), 3);
-			this.tint.setUsage(THREE.DynamicDrawUsage);
+			if (!sparing) this.tint.setUsage(THREE.DynamicDrawUsage);
 			mesh.geometry.setAttribute("tint", this.tint);
 		} else {
 			for (let i = 0; i < n; i++) mesh.setColorAt(i, WHITE);
@@ -392,21 +397,26 @@ export class Dress {
 		a[o + 1] = sx;
 		a[o + 2] = sy;
 		a[o + 3] = sz;
-		this.stuff.needsUpdate = true;
+		if (!this.sparing) this.stuff.needsUpdate = true;
 	}
 
 	/** Instance `i`'s colour. */
 	paint(i: number, color: THREE.Color): void {
 		if (!this.tint) {
 			this.mesh.setColorAt(i, color);
-			if (this.mesh.instanceColor) this.mesh.instanceColor.needsUpdate = true;
+			if (this.mesh.instanceColor && !this.sparing) this.mesh.instanceColor.needsUpdate = true;
 			return;
 		}
 		const a = this.tint.array as Float32Array;
 		a[i * 3] = color.r;
 		a[i * 3 + 1] = color.g;
 		a[i * 3 + 2] = color.b;
-		this.tint.needsUpdate = true;
+		if (!this.sparing) this.tint.needsUpdate = true;
+	}
+
+	/** So many instances, from this one on, have been painted or set since it was last drawn. */
+	send(from: number, count: number): void {
+		for (const a of [this.stuff, this.tint ?? this.mesh.instanceColor]) if (a) changed(a, from, count);
 	}
 }
 
