@@ -300,6 +300,12 @@ export interface CrowdFrame {
 	 */
 	eye?: Readonly<{ x: number; y: number; z: number }> | null;
 	behind?: 0 | 1 | "side";
+	/**
+	 * Where a film's camera is, and whether it has only just cut to there. Nobody shuffles about for it, as it's somewhere
+	 * else in a moment; but whatever's right in front of it isn't in that shot at all.
+	 */
+	lens?: Readonly<{ x: number; y: number; z: number }> | null;
+	cut?: boolean;
 	/** Is this piece of a building still in its place, any window in it unbroken? */
 	stands?: (chunk: number) => boolean;
 	/** Where the fist is that has someone by the neck (their place in the crowd), if a fighter has them. */
@@ -887,7 +893,8 @@ export class CrowdView {
 				continue;
 			}
 			const onStreet = p.mood !== "held" && p.mood !== "peep";
-			if (frame.eye && onStreet && !this.limp.active(i) && p.y < 0.1 && insideOf(p, frame.eye)) {
+			const camera = frame.lens ?? frame.eye;
+			if (camera && onStreet && !this.limp.active(i) && p.y < 0.1 && insideOf(p, camera)) {
 				this.vanish(i);
 				continue;
 			}
@@ -1509,11 +1516,11 @@ export class CrowdView {
 
 	/** How much of their banner is down again, for the camera's sake (0 to 1: see `BY_CAMERA`). */
 	private stow(i: number, p: Person, frame: Readonly<CrowdFrame>, dt: number, fresh: boolean): number {
-		const { eye } = frame;
+		const camera = frame.lens ?? frame.eye;
 		const up = p.y + (HELD.cloth + BANNER.height / 2) * p.scale;
-		const off = eye ? Math.hypot(p.x - eye.x, up - eye.y, p.z - eye.z) : Number.POSITIVE_INFINITY;
-		this.close[i] = off < (this.close[i] ? BY_CAMERA.up : BY_CAMERA.down) ? 1 : 0;
-		return this.ease(this.stowed, i, this.close[i] as number, BY_CAMERA.rate, dt, fresh);
+		const off = camera ? Math.hypot(p.x - camera.x, up - camera.y, p.z - camera.z) : Number.POSITIVE_INFINITY;
+		this.close[i] = off < (this.close[i] && !frame.cut ? BY_CAMERA.up : BY_CAMERA.down) ? 1 : 0;
+		return this.ease(this.stowed, i, this.close[i] as number, BY_CAMERA.rate, dt, fresh || frame.cut === true);
 	}
 
 	/** A number of theirs toward `to`, `rate` of what's left of the way a second (the first time they're drawn, there). */

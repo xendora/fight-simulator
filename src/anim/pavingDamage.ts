@@ -1,3 +1,4 @@
+import { keptArrays, type PutBack } from "./kept";
 import { hash, type Paving, type Stone, type StoneKind } from "./paving";
 import type { Keep, Terrain } from "./terrain";
 
@@ -313,6 +314,29 @@ export class PavingDamage {
 		this.terrain?.clearRaised();
 		this.version++;
 		this.piecesVersion++;
+	}
+
+	/** Every stone as it is now, to be put back so. */
+	asItIs(): PutBack {
+		const data = keptArrays([this.data]);
+		const { laid, moved } = this;
+		// (The pieces lying about say whose they are: each goes with its own stone's copy.)
+		const copy = (stones: Iterable<StoneState>, pieces: readonly Piece[]) => {
+			const of = new Map([...stones].map((s) => [s, { ...s }]));
+			return { stones: [...of.values()], pieces: pieces.map((p) => ({ ...p, state: of.get(p.state) ?? p.state })) };
+		};
+		const were = copy(this.stones.values(), this.pieces);
+		return () => {
+			data();
+			const now = copy(were.stones, were.pieces);
+			this.stones.clear();
+			for (const s of now.stones) this.stones.set(s.key, s);
+			this.pieces.splice(0, this.pieces.length, ...now.pieces);
+			this.laid = laid;
+			this.moved = moved;
+			this.version++;
+			this.piecesVersion++;
+		};
 	}
 
 	/** What has happened to the stone at a point (undefined: nothing). */

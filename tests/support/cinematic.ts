@@ -1,5 +1,5 @@
 import { afterEach, expect, it } from "vitest";
-import { cityArena } from "../../src/content/city";
+import { cityArena, standingAt, startFor } from "../../src/content/city";
 import { type FighterDef, heroes, type Moveset } from "../../src/content/fighters";
 import { isOwnFinish } from "../../src/content/grabs";
 import { comboPaths, followsOf, hasMove, MOVES, type MoveId } from "../../src/content/moves";
@@ -8,6 +8,7 @@ import { CINEMATIC } from "../../src/match";
 import { FighterAI } from "../../src/sim/ai/fighterAI";
 import type { FighterState } from "../../src/sim/fighter";
 import { Sim } from "../../src/sim/sim";
+import { type Wreck, wreckOf } from "../../src/sim/wreck";
 import { WHOLE_ROUNDS } from "./limits";
 
 /** Rounds and matches of cinematic mode, played as the game plays them. */
@@ -46,11 +47,14 @@ interface Shown {
 	ais: readonly [FighterAI, FighterAI];
 	/** Whose moves each fighter has. */
 	sets: [Moveset, Moveset];
+	/** What it left of the street, for the next. */
+	wreck: Wreck | null;
 }
 
-/** A round as the game runs it in cinematic mode: both AIs showing off, each carrying on from the round before. */
+/** A round as the game runs it in cinematic mode: both AIs showing off, each carrying on from the round before, and so the street. */
 export async function round(seed: number, before?: Shown, deciding = false, who: Pair = FIRST_TWO): Promise<Shown> {
-	const sim = await Sim.create({ arena: cityArena(), seed, rules, fighters: pairOf(who) });
+	const arena = cityArena({ start: startFor(seed) });
+	const sim = await Sim.create({ arena, seed, rules, fighters: pairOf(who), wreck: before?.wreck });
 	sims.push(sim);
 	const ais = [new FighterAI(seed, CINEMATIC.level, sim), new FighterAI(seed + 101, CINEMATIC.level, sim)] as const;
 	for (const [i, ai] of ais.entries()) {
@@ -112,6 +116,7 @@ export async function round(seed: number, before?: Shown, deciding = false, who:
 		did,
 		ais,
 		sets: [sim.fighters[0].def.moveset, sim.fighters[1].def.moveset],
+		wreck: wreckOf(sim, standingAt(startFor(seed + 1))),
 	};
 }
 

@@ -173,7 +173,7 @@ export async function clip(app: App, options: ClipOptions): Promise<Blob> {
 		clock.heat.reset(start.round);
 		// Seen as a movie is: by the director, and with no numbers over the blows. (The camera behind the player is
 		// left where it was, for after.)
-		view.setSim(twin, true);
+		view.setSim(twin, "again");
 		// (It's shot as it is, whoever wins.)
 		view.crowned = true;
 		bound = true;
@@ -264,7 +264,7 @@ export async function clip(app: App, options: ClipOptions): Promise<Blob> {
 		view.effects.showNumbers = was.numbers;
 		// (Not the same fight, or gone wrong: back to the fight itself, as it is, but for the marks it left, which the
 		// picture loses.)
-		if (bound && !adopted) view.setSim(app.sim, true);
+		if (bound && !adopted) view.setSim(app.sim, "again");
 		if (!adopted) twin?.dispose();
 		app.start();
 	}

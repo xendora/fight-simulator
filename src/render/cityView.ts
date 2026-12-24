@@ -323,6 +323,9 @@ const CUT_RATE = 12;
  * The city's look: ground, barriers, a skyline beyond, and buildings drawn
  * as instanced chunks that follow the simulation as they break loose.
  */
+/** When what was broken before the fight began is taken to have been (on the view's clock, which starts from nought). */
+const LONG_AGO = -100;
+
 export class CityView {
 	readonly group = new THREE.Group();
 	private readonly buildings: BuildingMeshes[] = [];
@@ -388,6 +391,8 @@ export class CityView {
 	private readonly turned = new THREE.Quaternion();
 	/** The buildings' and the ground's last changes this view has caught up with. */
 	private seen = -1;
+	/** What it's about to see for the first time was like that before the fight began: nothing of it is news. */
+	private already = true;
 	private dug = -1;
 	/** Each chunk: still part of its building when last looked at (1), or not (0). */
 	private whole = new Uint8Array(0);
@@ -1131,6 +1136,7 @@ export class CityView {
 
 	/** A window broken (`def`, one of its chunks, now at `at`): its glass, out of the wall away from the building, to the street. */
 	private glass(def: ChunkDef, building: Readonly<{ x: number; z: number }>, at: Readonly<Vec3> = def.center): void {
+		if (this.already) return;
 		const alongX = def.half.x > def.half.z;
 		if (!this.debris) {
 			this.onGlass?.(at, alongX, building);
@@ -1148,6 +1154,7 @@ export class CityView {
 	 * of fine stuff about its rubble, as one does), and a little of its face.
 	 */
 	private dust(slot: Slot, at: Readonly<Vec3>, half: Readonly<Vec3>): void {
+		if (this.already) return;
 		if (!this.debris) {
 			this.onDust?.(at, half);
 			return;
@@ -1170,6 +1177,7 @@ export class CityView {
 
 	/** A chunk has come down, come away or been knocked out: that much more for the dust to come off. */
 	private dusty(how: CloudKind, b: BuildingMeshes, slot: Slot): void {
+		if (this.already) return;
 		const { center, palette } = b.structure;
 		const [x, y, z] = this.destruction.now.subarray(slot.chunk * 7) as unknown as [number, number, number];
 		const made = madeFrom(this.destruction.def(slot.chunk), palette);
@@ -1231,6 +1239,7 @@ export class CityView {
 			this.shards(f);
 			return;
 		}
+		if (this.already) return;
 		this.scatter(f);
 		if (!this.debris) return;
 		const h = f.def.half;
@@ -1414,6 +1423,7 @@ export class CityView {
 		this.falling.fill(0);
 		this.brokeAt.fill(0);
 		this.seen = -1;
+		this.already = true;
 		if (this.bricks) {
 			for (let k = 0; k < this.bricksDrawn; k++) this.bricks.setMatrixAt(k, this.hidden);
 			this.bricks.count = 1;
@@ -1481,7 +1491,7 @@ export class CityView {
 					// as rubble (below), or not at all.
 					this.dusty(this.falling[i] ? "landed" : "broke", b, slot);
 					this.falling[i] = 0;
-					this.brokeAt[i] = this.clock;
+					this.brokeAt[i] = this.already ? LONG_AGO : this.clock;
 					this.remove(b, slot);
 					const def = d.def(i);
 					const at = this.pf.fromArray(d.now, i * 7);
@@ -1500,6 +1510,7 @@ export class CityView {
 			this.mend(b, alpha);
 			this.cutAway(b, camera, fighters, dt);
 		}
+		this.already = false;
 		for (const [shape, mesh] of this.rubble.entries()) {
 			const n = loose[shape] as number;
 			if (n === 0 && this.looseDrawn[shape] === 0) continue;

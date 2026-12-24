@@ -76,8 +76,17 @@ export class FloorImpacts {
 
 	constructor(private readonly debris: Debris) {}
 
-	/** A new fight (in `city`, its street's damage sheet, its buildings, its ground): every floor whole again. */
-	bind(city: CityDef | null, sheet: Sheet | null, destruction: Destruction | null, terrain: Terrain | null): void {
+	/**
+	 * A new fight (in `city`, its street's damage sheet, its buildings, its ground): every floor whole again, unless it
+	 * goes on from the last one.
+	 */
+	bind(
+		city: CityDef | null,
+		sheet: Sheet | null,
+		destruction: Destruction | null,
+		terrain: Terrain | null,
+		goesOn = false,
+	): void {
 		this.terrain = terrain;
 		this.scraped.fill(null);
 		if (!city || !sheet || !destruction || city.open) {
@@ -85,15 +94,16 @@ export class FloorImpacts {
 			this.city = null;
 			return;
 		}
-		if (city !== this.city || sheet !== this.sheet || destruction !== this.destruction || !this.damage) {
+		this.destruction = destruction;
+		const same = this.damage !== null && sheet === this.sheet && city.name === this.city?.name;
+		if (!same) {
 			this.city = city;
 			this.sheet = sheet;
-			this.destruction = destruction;
 			this.panels = panelsOf(city);
 			this.ceilings = ceilingsOf(city, this.panels);
 			this.damage = new FloorDamage(city.structures, sheet, (b, k, x, z) => this.standing(b, k, x, z));
 		}
-		this.damage.reset();
+		if (!same || !goesOn) this.damage?.reset();
 		this.seen = destruction.version;
 		this.version++;
 		this.light();

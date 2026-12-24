@@ -5,6 +5,7 @@ import { stageFor } from "./content/stage";
 import type { SimEvent } from "./sim/events";
 import { NEUTRAL } from "./sim/input";
 import { type InputPair, type Rules, Sim } from "./sim/sim";
+import type { Wreck } from "./sim/wreck";
 
 /**
  * What a round is built from: its seed, who fights, its rules, where it
@@ -26,6 +27,8 @@ export interface RoundStart {
 	scene: Scene | null;
 	/** The share of their health player 1 starts with (survival carries it from wave to wave; null: all of it). */
 	health: number | null;
+	/** What the round before it left of the street, if it goes on from one (null: it's all as it was built). */
+	wreck: Wreck | null;
 	/** Which round of the match it is (1 outside a match). */
 	round: number;
 }
@@ -38,7 +41,7 @@ export async function buildRound(r: Readonly<RoundStart>): Promise<Sim> {
 	if (r.rules.shades && isCity(arena)) arena.shades = r.rules.shades.count;
 	// (A copy of the rules each: a round's own can change as it's played.)
 	const rules = { ...r.rules, ...(r.rules.shades ? { shades: { ...r.rules.shades } } : {}) };
-	const sim = await Sim.create({ seed: r.seed, fighters: r.fighters, arena, rules });
+	const sim = await Sim.create({ seed: r.seed, fighters: r.fighters, arena, rules, wreck: r.wreck });
 	if (r.health !== null) {
 		const me = sim.fighters[0];
 		me.hp = Math.max(1, Math.round(me.def.maxHp * r.health));

@@ -126,7 +126,7 @@ describe("a link to a fight", () => {
 		const { link, whole } = linkTo(tape, HERE);
 		expect(whole).toBe(true);
 		expect(link.length).toBeLessThanOrEqual(REPLAYS.link);
-		expect(link.startsWith("https://somewhere.example/fight/#fight=1")).toBe(true);
+		expect(link).toMatch(/^https:\/\/somewhere\.example\/fight\/#fight=\d/);
 		const { hash } = new URL(link);
 		expect(readTape(fightIn(hash) as string)).toEqual(tape);
 	});

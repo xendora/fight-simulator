@@ -1,4 +1,5 @@
 import type { BuildingUse, ChunkDef, StructureDef } from "../content/city";
+import type { PutBack } from "./kept";
 import { hash, stoneHash } from "./paving";
 import { DAMAGE_GRID, STAGE, type Stage } from "./pavingDamage";
 import type { Keep } from "./terrain";
@@ -330,6 +331,27 @@ export class FloorDamage {
 		this.cells.clear();
 		this.version++;
 		this.sheet.version++;
+	}
+
+	/** Every floor as it is now, to be put back so. (What's on the sheet is put back with the street: `PavingDamage.asItIs`.) */
+	asItIs(): PutBack {
+		const copy = (cells: Iterable<CellState>, owners: Iterable<[number, CellState]>) => {
+			const of = new Map([...cells].map((s) => [s, { ...s }]));
+			return {
+				cells: [...of.values()],
+				owners: [...owners].map(([k, s]): [number, CellState] => [k, of.get(s) ?? s]),
+			};
+		};
+		const were = copy(this.cells.values(), this.owners);
+		return () => {
+			const now = copy(were.cells, were.owners);
+			this.cells.clear();
+			for (const s of now.cells) this.cells.set(s.key, s);
+			this.owners.clear();
+			for (const [k, s] of now.owners) this.owners.set(k, s);
+			this.version++;
+			this.sheet.version++;
+		};
 	}
 
 	/** Which building's floor a point is on, and which storey (null: it isn't on one). */

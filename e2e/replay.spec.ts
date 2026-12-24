@@ -137,6 +137,73 @@ test("a match is put by as it ends, and comes out the same watched again, and by
 	}
 });
 
+test("a match goes on in the street as its last round left it, and the next has it as it was built", async ({
+	page,
+}) => {
+	test.setTimeout(240_000);
+	await open(page, "", "", true);
+	const seen = await page.evaluate(async () => {
+		const { app } = window.__fight as Handle;
+		const { lab } = window as unknown as { lab: Lab };
+		/** What's broken and lying about, as the simulation has it and as it's drawn. */
+		const street = () => {
+			const d = app.sim.destruction;
+			const { craters, stains, debris } = app.view.mess;
+			let down = 0;
+			for (let i = 0; i < (d?.brickFirst ?? 0); i++) if (d?.state(i) === 1 || d?.state(i) === 2) down++;
+			return { down, craters, stains, debris, drawn: app.view.displacedChunks };
+		};
+		/** Round by round: each as it was left, and as the next began. */
+		const match = async (on: () => Promise<void> = async () => {}) => {
+			const rounds: { left: ReturnType<typeof street>; next: ReturnType<typeof street> }[] = [];
+			const goes = () => app.match?.phase !== "matchOver" && !app.watching?.over;
+			while (goes()) {
+				const round = app.match?.round;
+				await on();
+				let left = street();
+				await lab.till(
+					"the next round",
+					() => {
+						if (app.match?.round === round && !app.busy) left = street();
+						return !goes() || (app.match?.round !== round && !app.busy);
+					},
+					60 * 60 * 3,
+				);
+				if (goes()) rounds.push({ left, next: street() });
+			}
+			return rounds;
+		};
+		await lab.pick("select");
+		await lab.pick("fight");
+		await lab.till("the match", () => app.mode === "match");
+		app.settings.watch = true;
+		const fought = await match(async () => {
+			// (A hole in the corner shop, and whoever's playing has all but won it.)
+			await lab.till("the fight", () => app.match?.phase === "fight");
+			app.sim.destruction?.smash({ x: -19, y: 1.6, z: -15 }, { x: 0, y: 0, z: -1 }, 20, app.sim.rng);
+			app.sim.fighters[1].hp = 1;
+		});
+		app.settings.watch = false;
+		await app.rematch();
+		await lab.frames(3);
+		const fresh = street();
+		return { fought, fresh };
+	});
+	expect(seen.fought.length).toBeGreaterThan(0);
+	for (const { left, next } of seen.fought) {
+		expect(left.down).toBeGreaterThan(5);
+		expect(left.craters).toBeGreaterThan(0);
+		// All that was down is, in the simulation and in the picture, with the ground as it was dug and the blood on it;
+		// and nothing new has flown off any of it.
+		expect(next.down).toBe(left.down);
+		expect(next.drawn).toBe(left.drawn);
+		expect(next.craters).toBe(left.craters);
+		expect(next.stains).toBeGreaterThanOrEqual(left.stains);
+		expect(next.debris).toBe(left.debris);
+	}
+	expect(seen.fresh).toEqual({ down: 0, craters: 0, stains: 0, debris: 0, drawn: 0 });
+});
+
 test("one from a game with other rules is played through first, and watched only if it still comes out as it did", async ({
 	page,
 }) => {

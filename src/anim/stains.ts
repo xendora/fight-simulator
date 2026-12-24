@@ -1,3 +1,4 @@
+import { keptArrays, type PutBack } from "./kept";
 import { stoneHash } from "./paving";
 import type { Terrain } from "./terrain";
 
@@ -45,6 +46,16 @@ export class Stains {
 		this.bytes.fill(0);
 		this.dirty = [0, this.ground.n, 0, this.ground.n];
 		this.falls++;
+	}
+
+	/** As they are now, to be put back so. */
+	asItIs(): PutBack {
+		const bytes = keptArrays([this.bytes]);
+		return () => {
+			bytes();
+			this.dirty = [0, this.ground.n, 0, this.ground.n];
+			this.falls++;
+		};
 	}
 
 	/** Whoever draws it has caught up. */

@@ -3,7 +3,7 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { holds } from "../src/replay/play";
 import { readTape, type Tape, writeTape } from "../src/replay/tape";
-import { everyKind } from "../tests/support/fights";
+import { everyKind, roundsOf } from "../tests/support/fights";
 
 /**
  * A fight is what was pressed, and played again it has to come out as it did, to the last bit, wherever that is: a link
@@ -37,7 +37,7 @@ describe("a fight comes out the same", () => {
 	it.skipIf(elsewhere)("fought by Chrome's engine and played by Safari's", LONG, async () => {
 		mkdirSync(DIR, { recursive: true });
 		const fights: string[] = [];
-		for (let i = 0; i < MANY; i++) fights.push(writeTape(await everyKind(i)));
+		for (let i = 0; i < MANY; i++) fights.push(writeTape(await everyKind(i, roundsOf(i))));
 		writeFileSync(`${DIR}/fights.json`, JSON.stringify(fights));
 		expect(playedThere(`${DIR}/fights.json`)).toEqual(all(MANY));
 	});

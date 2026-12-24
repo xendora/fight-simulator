@@ -1,4 +1,5 @@
 import * as THREE from "three/webgpu";
+import type { PutBack } from "../anim/kept";
 import { Paving, type StoneKind } from "../anim/paving";
 import { type Change, DAMAGE_GRID, PavingDamage, STAGE } from "../anim/pavingDamage";
 import { LAIN, Stains } from "../anim/stains";
@@ -259,6 +260,15 @@ export class TerrainView {
 		this.paving?.reset();
 		this.stains?.reset();
 		this.sheetSeen = -1;
+	}
+
+	/** As it is now, to be put back so (the ground's own shape is `Terrain.asItIs`'s). */
+	asItIs(): PutBack {
+		const all = [this.paving?.asItIs(), this.stains?.asItIs()];
+		return () => {
+			for (const back of all) back?.();
+			this.sheetSeen = -1;
+		};
 	}
 
 	/** Catch up with the terrain: reshape what changed, and dress any new craters. */

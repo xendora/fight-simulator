@@ -109,6 +109,23 @@ export class Traces {
 		this.rubs.clear();
 	}
 
+	/**
+	 * Another round in the same street: what was spreading goes on, and whoever's there has clean soles. Or in a street
+	 * that's seen for the first time as a round left it (`already`): what has run out has run out.
+	 */
+	goOn(already: Props | null = null): void {
+		this.soles.clear();
+		this.rubs.clear();
+		if (!already) return;
+		for (let i = 0; i < already.count; i++) {
+			const { kind, at } = already.def(i);
+			if (kind === "hydrant" && !already.present(i)) this.spill("water", i, at.x, at.z);
+			else if (wheeled(already, i) && already.present(i) && already.broken(i) && holdsEngine(already, i))
+				this.leak(i, already);
+		}
+		for (const s of this.spills) s.age = STAINS.pools[s.of].takes;
+	}
+
 	/** Pieces of a building have come down, or been knocked to bits, here: their dust settles. */
 	fallen(how: "landed" | "broke", bits: readonly Readonly<{ x: number; y: number; z: number; made: Made }>[]): void {
 		const { reach, much, up } = STAINS.dust[how];

@@ -7,8 +7,10 @@ import { suitById, suitsFor, wearing } from "../content/suits";
 import type { Ending, RoundStart } from "../round";
 import type { ShadeRule } from "../sim/shades";
 import type { InputPair, Rules } from "../sim/sim";
+import type { Wreck } from "../sim/wreck";
 import { BitReader, BitWriter, COUNT } from "./bits";
 import { readInputs, writeInputs } from "./inputs";
+import { wreckage } from "./wreckage";
 
 /**
  * A fight written down, small enough to go in a link: how each round of it was built (`RoundStart`) and what both
@@ -60,7 +62,7 @@ declare const __RULES__: string | undefined;
 export const RULES: string = typeof __RULES__ === "string" ? __RULES__ : "here";
 
 /** The way it's all written: the first letter of every tape. Change anything of what's below, and it's the next one. */
-const FORM = "1";
+const FORM = "2";
 
 /** No round is longer than this (ticks), no fight has more rounds, and no day is later (from the first of 2026). */
 const LONGEST = 5 * 60 * 60;
@@ -70,17 +72,9 @@ const LAST_DAY = 36_500;
 /** Names for the models (see bits.ts), each with room to itself. The presses have theirs from nought up. */
 const NAMES = 2 ** 20;
 const name = (i: number) => NAMES + i * COUNT;
-const [YES, CHOICE, SMALL, DAY_NUMBER, TIME, SEED, WORD, FIGURE, HASH] = [0, 1, 2, 3, 4, 5, 6, 7, 8].map(name) as [
-	number,
-	number,
-	number,
-	number,
-	number,
-	number,
-	number,
-	number,
-	number,
-];
+const [YES, CHOICE, SMALL, DAY_NUMBER, TIME, SEED, WORD, FIGURE, HASH, WRECKED] = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9].map(
+	name,
+) as [number, number, number, number, number, number, number, number, number, number];
 
 const LETTERS = "abcdefghijklmnopqrstuvwxyz0123456789-";
 const FIGURES = "0123456789.-+e";
@@ -193,6 +187,7 @@ function go(bits: Bits, tape: Tape | null, whole: boolean): Tape | null {
 	if (day > LAST_DAY || toWin < 1 || toWin > MOST_ROUNDS || many < 1 || many > MOST_ROUNDS) return null;
 	const rounds: TapedRound[] = [];
 	let was = 0;
+	let left: Wreck | null = null;
 	for (let i = 0; i < many; i++) {
 		const r = tape?.rounds[i];
 		// (Each round's seed is mostly the next one after the last's.)
@@ -217,8 +212,11 @@ function go(bits: Bits, tape: Tape | null, whole: boolean): Tape | null {
 		if (start === undefined || how === undefined || winner === undefined || round < 1 || round > MOST_ROUNDS)
 			return null;
 		if (health !== null && !(health > 0 && health <= 1)) return null;
+		const wreck: Wreck | null | undefined = wreckage(bits, WRECKED, r?.start.wreck ?? null, left);
+		if (wreck === undefined) return null;
+		left = wreck;
 		rounds.push({
-			start: { seed, fighters: [one, two], rules: by, start, brickwork, scene: null, health, round },
+			start: { seed, fighters: [one, two], rules: by, start, brickwork, scene: null, health, wreck, round },
 			end: { how, winner, hash: hash.join("") },
 			log: r?.log ?? [],
 		});

@@ -37,6 +37,7 @@ import {
 } from "../content/props";
 import { BRUTE, SHADE, type ShadeKind, SLINGER } from "../content/shades";
 import { between, carriedAs, isPost, type Quat, SWUNG, swingOf, turnBetween } from "../content/swings";
+import { WRECK } from "../content/wreck";
 import * as maths from "../maths";
 import { caughtAt, caughtGone, sinceCaught } from "./catching";
 import { clapHits, letClap, type Wave } from "./clap";
@@ -98,6 +99,7 @@ import { resolveTear, tearing } from "./tear";
 import { DT } from "./time";
 import type { Vec3 } from "./vec";
 import { type Front, inFront, levelOf, outTo, waveLeft } from "./wave";
+import type { Wreck } from "./wreck";
 
 export type InputPair = readonly [InputFrame, InputFrame];
 
@@ -106,6 +108,8 @@ export interface SimOptions {
 	fighters?: [FighterDef, FighterDef];
 	seed?: number;
 	rules?: Partial<Rules>;
+	/** What an earlier round of the same match left of the city (see `wreckOf`): it starts out like that. */
+	wreck?: Wreck | null;
 }
 
 export interface Rules {
@@ -327,7 +331,10 @@ export class Sim {
 		}
 
 		if (isCity(this.arena)) {
-			this.destruction = new Destruction(this.world, this.arena.structures, this.arena.brickwork);
+			const destruction = new Destruction(this.world, this.arena.structures, this.arena.brickwork);
+			this.destruction = destruction;
+			const left = options.wreck ?? null;
+			if (left) destruction.leaveAs(left);
 			// The people in the street (with their own generator: they never touch the fight's).
 			this.crowd = new Crowd(
 				this.arena.halfSize,
@@ -335,12 +342,17 @@ export class Sim {
 				this.arena.crowd ?? CROWD.count,
 				this.seed,
 				this.arena.spawns,
-				windowSpots(this.arena.structures),
+				// (Nobody's at a window that isn't there any more.)
+				windowSpots(this.arena.structures).filter((w) => destruction.state(w.chunk) === INTACT),
 				this.arena.shades,
 				this.rules.seenFrom,
 				underAwnings(this.arena.structures),
 			);
 			this.props = new Props(this.world, this.arena.props, this.crowd);
+			if (left) {
+				this.props.leaveAs(left.things);
+				this.comeToRest(destruction, this.props);
+			}
 		}
 		this.fires = new Fires(this.props);
 		this.jets = new Jets(this.props);
@@ -367,6 +379,16 @@ export class Sim {
 		this.controller.setMaxSlopeClimbAngle((50 * Math.PI) / 180);
 		this.controller.setMinSlopeSlideAngle((55 * Math.PI) / 180);
 		this.controller.setApplyImpulsesToDynamicBodies(true);
+	}
+
+	/** What an earlier round left lying is put down where it lay, and comes to rest there before there's anybody about. */
+	private comeToRest(destruction: Destruction, props: Props): void {
+		for (let t = 0; t < WRECK.settles; t++) {
+			this.world.step();
+			if (t % 6 === 5 && destruction.atRest(WRECK.still) && props.atRest(WRECK.still)) break;
+		}
+		destruction.rest();
+		props.rest();
 	}
 
 	/** Advance exactly one tick. */

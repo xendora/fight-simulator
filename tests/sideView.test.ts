@@ -389,6 +389,7 @@ describe("the view from the side, in the city", () => {
 				brickwork: false,
 				scene: null,
 				health: null,
+				wreck: null,
 				round: 1,
 			});
 			sims.push(sim);

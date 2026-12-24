@@ -33,6 +33,7 @@ import {
 	vertexColor,
 } from "three/tsl";
 import * as THREE from "three/webgpu";
+import { keptArrays, type PutBack } from "../anim/kept";
 import type { Vec3 } from "../sim/vec";
 import type { CarBits } from "./carBits";
 import { plateCell, plateSheet } from "./carPlates";
@@ -804,6 +805,18 @@ export class CarModel {
 		this.place();
 		this.level = -1;
 		this.setDamage(0);
+	}
+
+	/** Its dents as they are now, and how it's cut, to be put back so. */
+	asItIs(): PutBack {
+		const dents = keptArrays(this.panels.map((p) => p.dent));
+		const { cut } = this;
+		return () => {
+			dents();
+			this.cut = cut;
+			// (Shaped again as soon as it's told how damaged it is.)
+			this.level = -1;
+		};
 	}
 
 	/** Shards and smoke live in the world, not on the car (they mustn't move with it). */

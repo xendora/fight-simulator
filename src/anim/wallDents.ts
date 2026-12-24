@@ -1,3 +1,5 @@
+import { keptArrays, type PutBack } from "./kept";
+
 /**
  * The boundary walls as something that takes damage: each wall's inner face
  * is a grid of depths that impacts dent. A wall never breaks (it is what
@@ -251,6 +253,21 @@ export class WallDents {
 		this.made = 0;
 		this.fights++;
 		this.version++;
+	}
+
+	/** As they are now, to be put back so. */
+	asItIs(): PutBack {
+		const faces = keptArrays(this.faces.flatMap((f) => [f.depths, f.scorch, f.dust, f.occlusion]));
+		const scars = [...this.scars];
+		const { made } = this;
+		return () => {
+			faces();
+			for (const f of this.faces) f.dirty = [0, f.nu, 0, f.nv];
+			this.scars.splice(0, this.scars.length, ...scars);
+			this.made = made;
+			this.fights++;
+			this.version++;
+		};
 	}
 
 	/** Which wall's face a point is within `reach` of (and in front of, give or take `margin` up and down), or −1. */

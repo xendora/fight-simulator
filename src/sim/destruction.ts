@@ -17,6 +17,7 @@ import { RAPIER } from "./physics";
 import type { Rng } from "./rng";
 import type { Vec3 } from "./vec";
 import { type Front, inFront } from "./wave";
+import { LAIN, type Lain, layOf, lieOf, type Wreck } from "./wreck";
 
 /** A chunk is part of its building, breaking loose as debris, or cleared away. */
 export const INTACT = 0;
@@ -1828,6 +1829,140 @@ export class Destruction {
 		}
 	}
 
+	/**
+	 * What a round leaves of the buildings, for the next to be built from (see `Wreck`): every chunk that's out of its
+	 * place, or won't be in it for long; and of those that lie about, or will, the ones that `stay`. (Loose bricks are
+	 * swept up.)
+	 */
+	remains(stays: (chunk: number, x: number, z: number) => boolean): Omit<Wreck, "things"> {
+		const down: number[] = [];
+		const lying: Lain[] = [];
+		const cracked: number[] = [];
+		const laid: { chunk: number; left: string }[] = [];
+		for (let i = 0; i < this.brickFirst; i++) {
+			const c = this.chunks[i] as Chunk;
+			if ((c.state === INTACT || c.state === FITTED) && c.due < 0) {
+				if (this.cracked(i)) cracked.push(i);
+				const left = this.masonry?.remaining(i);
+				if (left) laid.push({ chunk: i, left });
+				continue;
+			}
+			down.push(i);
+			if (c.state === GONE || this.masonry?.laid(i)) continue;
+			if (c.def.kind !== "fitting" && !leavesLump(c.def, i)) continue;
+			const [x, y, z, qx, qy, qz, qw] = this.now.subarray(i * 7, i * 7 + 7) as unknown as Seven;
+			if (!stays(i, x, z)) continue;
+			const { center, half } = c.def;
+			const lie = lieOf({ x: qx, y: qy, z: qz, w: qw });
+			const tall = upward(c.lump ?? lumpOf(c.def, i) ?? half, lie.up);
+			const told = (metres: number) => Math.round(metres * LAIN) + 0;
+			lying.push({ chunk: i, x: told(x - center.x), z: told(z - center.z), y: Math.max(0, told(y - tall)), ...lie });
+		}
+		return { down, lying, cracked, laid };
+	}
+
+	/**
+	 * Take the buildings down to what a round left of them (see `Wreck`), before there's anybody about: what was down is
+	 * down, with whatever only that held up, and what lay about is put back there, to come to rest.
+	 */
+	leaveAs({ down, lying, cracked, laid }: Omit<Wreck, "things">): void {
+		const m = this.masonry;
+		const hurt = new Set<number>();
+		const known = (i: number) => i >= 0 && i < this.brickFirst;
+		for (const { chunk, left } of laid) {
+			if (!known(chunk)) continue;
+			m?.put(chunk, left);
+			hurt.add(this.structureOf(chunk));
+		}
+		for (const i of down) {
+			if (!known(i)) continue;
+			this.takeDown(i);
+			hurt.add(this.structureOf(i));
+		}
+		for (let again = true; again; ) {
+			again = false;
+			this.comeApart();
+			for (const s of hurt) {
+				const first = this.first[s] as number;
+				const held = this.held[s] as Uint8Array;
+				const standing = (k: number) => {
+					const { state } = this.chunks[first + k] as Chunk;
+					return state === INTACT || state === FITTED;
+				};
+				settle(this.frames[s] as Frame, standing, held);
+				for (let k = 0; k < held.length; k++) {
+					if (held[k] !== ADRIFT || !standing(k)) continue;
+					this.takeDown(first + k);
+					again = true;
+				}
+			}
+			if (this.emptied.size > 0) again = true;
+		}
+		this.fallen.clear();
+		this.flung.clear();
+		// (No blow is the one that cracked them.)
+		for (const i of cracked) if (known(i)) this.crackedBy.set(i, 0);
+		for (const l of lying) {
+			const c = this.chunks[l.chunk];
+			if (!known(l.chunk) || c?.state !== GONE) continue;
+			c.lump = lumpOf(c.def, l.chunk);
+			const { center, half } = c.def;
+			this.setLoose(
+				l.chunk,
+				{ x: center.x + l.x / LAIN, y: l.y / LAIN + upward(c.lump ?? half, l.up) + 0.01, z: center.z + l.z / LAIN },
+				layOf(l),
+			);
+		}
+		this.version++;
+	}
+
+	/** Out of its building without a trace: no lump, and nobody told. */
+	private takeDown(i: number): void {
+		const c = this.chunks[i] as Chunk;
+		if (c.state !== INTACT && c.state !== FITTED) return;
+		this.masonry?.clear(i, this.fallen);
+		this.masonry?.touch(i);
+		this.unhook(c);
+		c.state = GONE;
+	}
+
+	/** A chunk that has gone lies loose here, like this, going nowhere yet. */
+	private setLoose(i: number, at: Readonly<Vec3>, q: Readonly<{ x: number; y: number; z: number; w: number }>): void {
+		const c = this.chunks[i] as Chunk;
+		c.state = LOOSE;
+		c.body = this.world.createRigidBody(
+			RAPIER.RigidBodyDesc.dynamic()
+				.setLinearDamping(c.lump ? SMASH.rubble.damping : 0)
+				.setAngularDamping(c.lump ? SMASH.rubble.spinDamping : 0)
+				.setTranslation(at.x, at.y, at.z)
+				.setRotation(q),
+		);
+		c.collider = this.world.createCollider(this.shape(this.asIs(c)).setCollisionGroups(RUBBLE), c.body);
+		this.byCollider.set(c.collider.handle, i);
+		this.loose.push(i);
+		this.trim();
+	}
+
+	/** Is everything loose as good as still (no faster than this, m/s)? */
+	atRest(slow: number): boolean {
+		return this.loose.every((i) => {
+			const v = (this.chunks[i] as Chunk).body?.linvel();
+			return !v || maths.hypot(v.x, v.y, v.z) <= slow;
+		});
+	}
+
+	/** Everything loose stops where it is, and is asleep there till something touches it. */
+	rest(): void {
+		for (const i of this.loose) {
+			const { body } = this.chunks[i] as Chunk;
+			body?.setLinvel({ x: 0, y: 0, z: 0 }, false);
+			body?.setAngvel({ x: 0, y: 0, z: 0 }, false);
+			body?.sleep();
+		}
+		this.afterStep();
+		this.before.set(this.now);
+	}
+
 	/** Is this chunk a loose brick's (out of a wall, or waiting to be)? */
 	isBrick(i: number): boolean {
 		return i >= this.brickFirst && i < this.brickFirst + this.brickCount;
@@ -1872,11 +2007,18 @@ export class Destruction {
 	 * for. Determined by the walls alone, so it replays.
 	 */
 	private crumble(rng: Rng, fling: (b: Brick) => Vec3): void {
+		if (!this.masonry) return;
+		this.comeApart();
+		this.throwOut(rng, fling);
+	}
+
+	/** The first part of that: all that comes out does (into `fallen`), and what's left of each wall is reshaped. */
+	private comeApart(): void {
+		this.emptied.clear();
 		const m = this.masonry;
 		if (!m) return;
 		this.fallen.clear();
 		const touched = m.touched;
-		this.emptied.clear();
 		const gone: number[] = [];
 		for (let round = 0; round < 16; round++) {
 			m.settle(this.fallen, this.standingFn);
@@ -1903,7 +2045,6 @@ export class Destruction {
 		}
 		if (touched.size > 0 || gone.length > 0) this.version++;
 		touched.clear();
-		this.throwOut(rng, fling);
 	}
 
 	/**
@@ -2052,6 +2193,11 @@ export class Destruction {
 		this.looseBricks++;
 	}
 }
+
+type Seven = [number, number, number, number, number, number, number];
+
+/** Half how tall something this size is with that side of it up (see `Lie.up`). */
+const upward = (half: Readonly<Vec3>, up: number): number => (up < 2 ? half.x : up < 4 ? half.y : half.z);
 
 /** The box round a building. */
 interface Box {

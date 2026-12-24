@@ -1,5 +1,5 @@
 import type { AiLevel, Difficulty } from "./content/ai";
-import { cityArena, isCity, STARTS, startFor } from "./content/city";
+import { cityArena, isCity, STARTS, standingAt, startFor } from "./content/city";
 import { CAUSES, type CauseId } from "./content/coach";
 import { type FighterDef, heroes, type Roster } from "./content/fighters";
 import { type Opponent as Named, opponentById, opponentDef, ROSTER } from "./content/ladder";
@@ -41,6 +41,7 @@ import type { ActionKind, FighterState } from "./sim/fighter";
 import { Button, type InputFrame } from "./sim/input";
 import { FixedStepLoop } from "./sim/loop";
 import type { InputPair, Sim } from "./sim/sim";
+import { wreckOf } from "./sim/wreck";
 import { SlowMotion } from "./slowmo";
 
 export type ReplayState = "none" | "running" | "match" | "mismatch";
@@ -437,6 +438,7 @@ export class App {
 			brickwork,
 			scene: null,
 			health: null,
+			wreck: null,
 			round: 1,
 		};
 		const app = new App(view, await buildRound(start), start, defs, seed);
@@ -1062,6 +1064,16 @@ export class App {
 		return false;
 	}
 
+	/**
+	 * Does the round about to be built go on from the one before it, in the street as that left it? A match's rounds do,
+	 * one after another, and so do survival's waves.
+	 */
+	private get goesOn(): boolean {
+		if (this.watching) return this.watching.at > 0;
+		const run = this.mode === "match" && this.kind === "survival" ? this.survival : null;
+		return (this.match?.round ?? 1) > 1 || (run?.wave.n ?? 1) > 1;
+	}
+
 	private async build(seed: number): Promise<void> {
 		this.busy = true;
 		// (A guard kept up, or a run, was the last fight's.)
@@ -1113,16 +1125,19 @@ export class App {
 			const chosen = this.mode === "match" && this.kind === "match" ? placeOf(this.terms) : null;
 			const corner = this.mode === "match" && this.foe && (this.match?.round ?? 1) === 1 ? this.foe.corner : null;
 			const theirs = chosen ?? corner;
+			const start = this.mode === "training" ? this.trainingAt : settled ? 0 : (theirs ?? startFor(seed));
+			const goesOn = this.goesOn;
 			// Everything the round is built from, kept: the same round can be built again from it. (One being watched has it.)
 			const plan: RoundStart = this.taping?.start ?? {
 				seed,
 				fighters: movie ? castFor(movie.scene, this.fighterDefs) : this.lineup(),
 				rules,
-				start: this.mode === "training" ? this.trainingAt : settled ? 0 : (theirs ?? startFor(seed)),
+				start,
 				brickwork: this.settings.brickwork,
 				scene: movie?.scene ?? null,
 				// (Survival: what the player has left from the waves before. It changes as a wave ends, so it's kept here.)
 				health: this.survival && this.kind === "survival" ? this.survival.health : null,
+				wreck: goesOn ? wreckOf(this.sim, standingAt(start, this.forTwo)) : null,
 				round: this.match?.round ?? 1,
 			};
 			const next = await buildRound(plan);
@@ -1184,7 +1199,7 @@ export class App {
 			// (Somewhere that hasn't been drawn before is made ready now, behind the title, not as it's first seen.)
 			const fresh = !this.view.knows(next.arena.name);
 			this.view.setLight(this.lightFor());
-			this.view.setSim(next);
+			this.view.setSim(next, goesOn ? "next" : "new");
 			if (movie) Object.assign(movie.show, movie.scene.beats[0]?.show);
 			this.view.show(movie?.show ?? null);
 			if (fresh || movie?.scene.dressed) await this.view.warmUp(next);

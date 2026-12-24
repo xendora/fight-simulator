@@ -1,5 +1,6 @@
 import type { CityDef } from "../content/city";
 import type { V } from "./ik";
+import { keptArrays, type PutBack } from "./kept";
 import { type GroundRect, PAVING, type Paving, pavements, type Stone } from "./paving";
 
 /**
@@ -400,6 +401,16 @@ export class Levels {
 		if (this.banks === 0) return;
 		this.banks = 0;
 		this.bank.fill(0);
+	}
+
+	/** Those that are out now, to be put back so. */
+	asItIs(): PutBack {
+		const bank = keptArrays([this.bank]);
+		const { banks } = this;
+		return () => {
+			bank();
+			this.banks = banks;
+		};
 	}
 }
 

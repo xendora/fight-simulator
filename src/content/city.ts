@@ -1,4 +1,5 @@
 import * as maths from "../maths";
+import type { Vec3 } from "../sim/vec";
 import type { ArenaBlock, ArenaDef } from "./arena";
 import { hangOutside, outOf, type Wall } from "./outside";
 import { cityProps, type PropDef } from "./props";
@@ -1405,6 +1406,16 @@ export const STARTS: readonly { by: string; at: Standing; side?: Standing }[] = 
  */
 export const startFor = (seed: number): number => (Math.abs(Math.trunc(seed)) * 5) % STARTS.length;
 
+/** Where the two of them stand as a fight begins at one of the STARTS (`side`: one that's seen from the side of them). */
+export function standingAt(start: number, side = false): [Vec3, Vec3] {
+	const place = STARTS[start] ?? (STARTS[0] as (typeof STARTS)[number]);
+	const [one, two] = (side ? place.side : undefined) ?? place.at;
+	return [
+		{ x: one.x, y: 0, z: one.z },
+		{ x: two.x, y: 0, z: two.z },
+	];
+}
+
 /**
  * The city block the fights happen in (`brickwork`: brick walls laid brick by brick; `start`: which of the STARTS;
  * `side`: as it's best seen from the side of them).
@@ -1452,8 +1463,6 @@ export function cityArena(options: { brickwork?: boolean; start?: number; side?:
 			partOf: "Bank",
 		}),
 	];
-	const place = STARTS[options.start ?? 0] ?? (STARTS[0] as (typeof STARTS)[number]);
-	const [first, second] = (options.side ? place.side : undefined) ?? place.at;
 	return {
 		name: "City block",
 		halfSize: HALF,
@@ -1461,10 +1470,7 @@ export function cityArena(options: { brickwork?: boolean; start?: number; side?:
 		structures,
 		props: cityProps(),
 		brickwork: options.brickwork ?? false,
-		spawns: [
-			{ x: first.x, y: 0, z: first.z },
-			{ x: second.x, y: 0, z: second.z },
-		],
+		spawns: standingAt(options.start ?? 0, options.side),
 	};
 }
 

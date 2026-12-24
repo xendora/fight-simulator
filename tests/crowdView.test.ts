@@ -243,6 +243,36 @@ describe("what they hold", () => {
 		expect(tall(4.5, 1)).toBeGreaterThan(0.7);
 	});
 
+	it("nor is one in a film's shot right behind it, from the first frame of that to the last", () => {
+		const crowd = new Crowd(200, [], 1, 5, [], []);
+		const p = crowd.people[0] as Person;
+		Object.assign(p, {
+			x: 0,
+			y: 0,
+			z: 0,
+			heading: 0,
+			scale: 1,
+			look: 2,
+			mood: "watch",
+			settled: true,
+			fan: 0,
+			banner: 1,
+		});
+		view.bind(crowd, sides);
+		/** Is it up, on the frame that's cut to a camera this far off, and for a second of the shot after it? */
+		const up = (away: number) => {
+			const seen: boolean[] = [];
+			for (let n = 0; n < 60; n++) {
+				view.update(null, DT, { lens: { x: 0, y: 2.3, z: away }, cut: n === 0 });
+				seen.push(of(view.drawn(0), "cloth").length > 0);
+			}
+			return new Set(seen);
+		};
+		expect(up(9)).toEqual(new Set([true]));
+		expect(up(2.5)).toEqual(new Set([false]));
+		expect(up(4.5)).toEqual(new Set([true]));
+	});
+
 	it("a banner's held clear of whichever's across it, and stays there", () => {
 		// A row of seven, nearer each other than their cloths are wide, and two behind them.
 		const row = [...Array(7).keys()].map((n) => ({ x: (n - 3) * 1.1, z: 10 }));

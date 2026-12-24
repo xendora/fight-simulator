@@ -4,6 +4,7 @@ import { Clearance } from "../anim/clearance";
 import type { Flourished } from "../anim/flourish";
 import type { Step } from "../anim/gait";
 import { groundOf } from "../anim/groundOf";
+import type { PutBack } from "../anim/kept";
 import { poseOrder } from "../anim/pair";
 import type { Terrain } from "../anim/terrain";
 import { Traces } from "../anim/traces";
@@ -102,6 +103,13 @@ const FEET = ["footL", "footR"] as const;
 const FLOURISHED = { first: 0.63, after: 0.15, landing: 0.22 } as const;
 
 /**
+ * What a fight begins on: the street as it was built (`new`); as the round before it left it (`next`); or on whatever the
+ * one in view began on, which is played again (`again`: a knockout's clip, see movie/clip.ts), with the camera behind
+ * the player left as it was, to carry on from there once it's back.
+ */
+export type Begins = "new" | "next" | "again";
+
+/**
  * Everything drawn on screen. It only ever reads the simulation; nothing in
  * here changes game state.
  */
@@ -166,6 +174,8 @@ export class GameView {
 	private fog: ReturnType<typeof fogNode> = null;
 	/** Blood spilled this fight: drops in the air, stains on the ground. */
 	private readonly blood = new Blood();
+	/** What this fight began on, where that wasn't new: ways of putting it all back so (see `setSim`; null: it was). */
+	private began: PutBack[] | null = null;
 	private readonly bloodView = new BloodView(this.blood);
 	/** The bits that fly off whatever breaks. */
 	private readonly debris = new Debris();
@@ -1120,6 +1130,14 @@ export class GameView {
 						},
 					)
 				: null;
+		// (In a street that rounds before this one have been at, but which hasn't been seen: what ran out of its wrecks.)
+		this.traces?.goOn(this.began ? null : sim.props);
+	}
+
+	/** All that the fight has left on the ground and the cars, and a way of putting each of them back as it is now. */
+	private asItIs(): PutBack[] {
+		const all = [this.terrain, this.walls, this.city?.ground, this.floors.damage, this.marks, this.blood, this.props];
+		return all.flatMap((it) => it?.asItIs() ?? []);
 	}
 
 	/**
@@ -1149,25 +1167,30 @@ export class GameView {
 
 	/**
 	 * Draw a (new) fight. The city, its props and the heroes are built once
-	 * and kept: a new round in the same place only puts them back as they
-	 * were, which is far quicker than making them again.
-	 *
-	 * @param sameFight the fight that was in view goes on, played again (a
-	 * knockout's clip: see movie/clip.ts): the camera behind the player is
-	 * left as it was, to carry on from there once it's back.
+	 * and kept: a new fight in the same place only puts them back as they
+	 * were, which is far quicker than making them again. One that goes on
+	 * from the last (`next`: a match's later rounds) has what that left on
+	 * the ground still there.
 	 */
-	setSim(sim: Sim, sameFight = false): void {
-		this.debris.reset();
+	setSim(sim: Sim, begins: Begins = "new"): void {
+		const sameFight = begins === "again";
 		this.coming = null;
 		this.crowned = false;
 		if (!sameFight) this.victor = null;
 		const city = isCity(sim.arena) && sim.destruction ? sim.arena : null;
 		if (city) this.goTo(city);
-		if (city && sim.destruction && this.city?.fits(city)) {
-			this.city.rebind(sim.destruction);
-			this.terrain?.reset();
-			this.walls?.reset();
-			if (sim.props && this.props?.fits(sim.props)) this.props.rebind(sim.props);
+		const here = city !== null && sim.destruction !== null && this.city?.fits(city) === true;
+		// (The street the round before left, or that this one began in: as it is, and not as it was built.)
+		const goesOn = here && begins === "next";
+		if (!here || begins === "new") this.began = null;
+		if (!goesOn) this.debris.reset();
+		if (here && sim.destruction) {
+			this.city?.rebind(sim.destruction);
+			if (!goesOn) {
+				this.terrain?.reset();
+				this.walls?.reset();
+			}
+			if (sim.props && this.props?.fits(sim.props)) this.props.rebind(sim.props, goesOn);
 			else this.setProps(sim);
 		} else {
 			// (Another city of the same name, so not one to go back to: this one is in its place.)
@@ -1199,9 +1222,12 @@ export class GameView {
 		}
 
 		// (Every stone of the street back in its place: a new fight, or the city's first.)
-		this.city?.ground?.reset();
-		this.trace(sim);
-		this.floors.bind(city, this.city?.ground?.paving ?? null, sim.destruction ?? null, this.terrain);
+		if (!goesOn) this.city?.ground?.reset();
+		this.floors.bind(city, this.city?.ground?.paving ?? null, sim.destruction ?? null, this.terrain, goesOn);
+		if (goesOn && this.traces) {
+			this.traces.goOn();
+			this.tracedAt = sim.tick;
+		} else this.trace(sim);
 		this.underfeet.bind(city);
 
 		// Heroes are kept by name and colours (a suit, a named opponent), so a rematch (or the other side of the
@@ -1262,7 +1288,10 @@ export class GameView {
 			sim.fighters.map((f) => ({ name: f.def.name, primary: f.def.look.primary, accent: f.def.look.accent })),
 			(chunk) => (isCity(sim.arena) ? openWindow(sim.arena.structures, chunk) : null),
 		);
-		this.blood.reset();
+		if (goesOn) this.blood.settle();
+		else this.blood.reset();
+		if (goesOn) this.began = this.asItIs();
+		else for (const back of this.began ?? []) back();
 		this.fire.reset();
 		this.stoodOn.fill(0);
 		// Walls are solid to the camera behind the player: it keeps to the near side of them.
@@ -1520,6 +1549,8 @@ export class GameView {
 
 	private readonly fist = new THREE.Vector3();
 	private readonly crowdNeeds: CrowdFrame = {};
+	/** How many cuts the director had made as the crowd was last drawn. */
+	private cutsSeen = 0;
 	/** Where the two of them are, about chest high: what the crowd's looking at. */
 	private readonly watched: [Vec3, Vec3] = [
 		{ x: 0, y: 0, z: 0 },
@@ -1554,6 +1585,9 @@ export class GameView {
 		// (Not while it's still on its way in, or on somebody coming in; and a movie's cuts from place to place.)
 		this.crowdNeeds.eye = this.directing || sim.tick < 60 ? null : this.camera.position;
 		this.crowdNeeds.behind = this.fightCamera.chase ? this.follow : "side";
+		this.crowdNeeds.lens = this.directing ? this.camera.position : null;
+		this.crowdNeeds.cut = this.directing && this.director.cuts !== this.cutsSeen;
+		this.cutsSeen = this.director.cuts;
 		const { destruction } = sim;
 		this.crowdNeeds.stands = destruction
 			? (c) => destruction.state(c) === INTACT && !destruction.masonry?.paneBroken(c)
@@ -1620,10 +1654,9 @@ export class GameView {
 			for (const [i, state] of sim.fighters.entries())
 				this.fighters[i]?.drawScarf(state, alpha, this.fighters[1 - i] ?? null, this.clearance);
 		}
+		const t2 = performance.now();
 		this.flourishing(sim);
 		this.comeIn(dt);
-		this.crowdView.update(this.terrain, dt, this.crowdFrame(sim));
-		const t2 = performance.now();
 		// (The one the camera stays with comes first.)
 		const order = this.follow === 1 ? [1, 0] : [0, 1];
 		const a = this.fighters[order[0] as number];
@@ -1656,6 +1689,8 @@ export class GameView {
 				inTheWay,
 			);
 		}
+		// (The crowd after the camera, as they make way for it.)
+		this.crowdView.update(this.terrain, dt, this.crowdFrame(sim));
 		// The camera keeps out of buildings: behind the player, side-on and in a movie alike. Behind the player, an
 		// opponent a building hides is marked over their head. Side-on, with nowhere they're both seen from, the building
 		// is cut open for whoever it has hidden for a moment.

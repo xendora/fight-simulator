@@ -1,6 +1,7 @@
 import { mergeGeometries } from "three/addons/utils/BufferGeometryUtils.js";
 import { float, materialColor, materialMetalness, materialRoughness, mix, smoothstep, vec3, vec4 } from "three/tsl";
 import * as THREE from "three/webgpu";
+import type { PutBack } from "../anim/kept";
 import { Lying, type Terrain } from "../anim/terrain";
 import { PROP_SPECS, type PropKind, type PropMaterial } from "../content/props";
 import type { Props } from "../sim/props";
@@ -384,14 +385,22 @@ export class PropView {
 		return lit;
 	}
 
-	/** A new fight with the same props: follow it, everything mended. */
-	rebind(props: Props): void {
+	/** A new fight with the same props: follow it, everything mended; or, where one goes on from another, as dented as it was. */
+	rebind(props: Props, goesOn = false): void {
 		this.props = props;
 		for (const m of this.meshes) {
-			m.car?.reset();
+			if (!goesOn) m.car?.reset();
 			m.jet?.update(false, 0, 0, null, null);
 		}
 		this.carBits?.reset();
+	}
+
+	/** The cars as dented as they are now, to be put back so. */
+	asItIs(): PutBack {
+		const all = this.meshes.map((m) => m.car?.asItIs());
+		return () => {
+			for (const back of all) back?.();
+		};
 	}
 
 	/** What the prop is made of that someone with their feet here is up on (null: they aren't on one). */

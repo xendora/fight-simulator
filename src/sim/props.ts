@@ -1,11 +1,13 @@
 import { CUT } from "../content/power";
 import { CATCH, PROP_SPECS, type PropDef, type PropSpec, PUNT, THROW } from "../content/props";
 import { carriedAs, isPost, type Quat, SWUNG } from "../content/swings";
+import { WRECK } from "../content/wreck";
 import * as maths from "../maths";
 import type { Crowd } from "./crowd";
 import { DRAG, RAPIER, WORLD_GRAVITY } from "./physics";
 import { DT } from "./time";
 import type { Vec3 } from "./vec";
+import { LAYS, SHIFTED, type Shifted } from "./wreck";
 
 type World = InstanceType<typeof RAPIER.World>;
 
@@ -234,6 +236,181 @@ export class Props {
 		this.now = new Float32Array(this.list.length * 7);
 		this.going = new Float32Array(this.list.length * 3);
 		this.before = new Float32Array(this.list.length * 7);
+		this.afterStep();
+		this.before.set(this.now);
+	}
+
+	/**
+	 * What a round leaves of the street's things, for the next one (see `Wreck`): each that isn't as it was put there.
+	 * It stays where it has come to lie, unless some of it is in the way of the two of them starting at `one` and `two`:
+	 * then it's cleared away, or if it has only been pushed about, and there's room, stood in its place again. (Someone
+	 * being carried goes back to the street, as at the end of any fight; what's alight has burnt out by then; and what has
+	 * gone over the walls round the street, so far out, isn't coming back.)
+	 */
+	remains(one: Readonly<Vec3>, two: Readonly<Vec3>, out: number): Shifted[] {
+		const left: Shifted[] = [];
+		const line = [0, 0.25, 0.5, 0.75, 1].map((k) => ({
+			x: one.x + (two.x - one.x) * k,
+			y: 0.9,
+			z: one.z + (two.z - one.z) * k,
+		}));
+		const inTheWay = (i: number) => line.some((p) => this.distanceTo(i, p) < WRECK.clear.things);
+		const gone = (prop: number, half: boolean): Shifted => ({
+			prop,
+			half,
+			at: null,
+			lay: [0, 0, 0, LAYS],
+			health: 0,
+			broken: true,
+			burnt: false,
+			worn: 0,
+			cut: null,
+		});
+		for (let i = 0; i < this.firstPerson; i++) {
+			const p = this.list[i] as Prop;
+			const there = this.shifted(i);
+			const halves = p.cut ? [there, this.shifted(p.spare)] : [there];
+			for (const [k, s] of halves.entries()) {
+				if (!s?.at || Math.max(Math.abs(s.at[0]), Math.abs(s.at[2])) > out * SHIFTED) {
+					left.push(gone(i, k > 0));
+					continue;
+				}
+				const which = k > 0 ? p.spare : i;
+				const moved = !this.atHome(which);
+				if (!moved && !p.broken && !p.cut && s.health === p.spec.health) continue;
+				if (!moved || !inTheWay(which)) left.push(s);
+				else if (p.broken || p.cut || !this.roomAtHome(i)) left.push(gone(i, k > 0));
+				else if (s.health !== p.spec.health) left.push({ ...s, ...this.home(i) });
+			}
+		}
+		return left;
+	}
+
+	/** One of the street's things (or the other half of one), as `Wreck` tells it (null: there's nothing left of it). */
+	private shifted(i: number): Shifted | null {
+		const p = this.list[i] as Prop;
+		// (What only goes up in smoke will have, by the next round.)
+		if (!p.body || (p.fuse >= 0 && p.spec.breaks !== "wreck")) return null;
+		const [x, y, z, qx, qy, qz, qw] = this.now.subarray(i * 7, i * 7 + 7) as unknown as Seven;
+		const in32 = (v: number) => Math.round(v * SHIFTED) + 0;
+		const lies = (v: number) => Math.round(v * LAYS) + 0;
+		return {
+			prop: p.cutFrom >= 0 ? p.cutFrom : i,
+			half: p.cutFrom >= 0,
+			at: [in32(x), in32(y), in32(z)],
+			lay: [lies(qx), lies(qy), lies(qz), lies(qw)],
+			health: Math.round(p.health),
+			broken: p.broken,
+			burnt: p.exploded || p.fuse >= 0,
+			worn: p.worn,
+			cut: p.cut ? [lies(p.cut.x), lies(p.cut.y), lies(p.cut.z), in32(p.cut.d)] : null,
+		};
+	}
+
+	/** Where one of them was put, and which way it faced, as `Wreck` tells it. */
+	private home(i: number): Pick<Shifted, "at" | "lay"> {
+		const { def, spec } = this.list[i] as Prop;
+		const at = [def.at.x, spec.half.y + 0.01, def.at.z].map((v) => Math.round(v * SHIFTED) + 0);
+		const [y, w] = [maths.sin(def.yaw / 2), maths.cos(def.yaw / 2)].map((v) => Math.round(v * LAYS) + 0);
+		return { at: at as [number, number, number], lay: [0, y as number, 0, w as number] };
+	}
+
+	/** Is it (all but) where it was put, and standing as it was? */
+	private atHome(i: number): boolean {
+		const { def, spec } = this.list[i] as Prop;
+		const [x, y, z, qx, qy, qz, qw] = this.now.subarray(i * 7, i * 7 + 7) as unknown as Seven;
+		const off = maths.hypot(x - def.at.x, y - spec.half.y - 0.01, z - def.at.z);
+		const round = Math.abs(qy * maths.sin(def.yaw / 2) + qw * maths.cos(def.yaw / 2));
+		return off < 0.03 && round > 0.9998 && maths.hypot(qx, qz) < 0.02;
+	}
+
+	/** Is there room for it to stand where it was put, with nothing there now but what always stood beside it? */
+	private roomAtHome(i: number): boolean {
+		const { spec, def } = this.list[i] as Prop;
+		const at = { ...def.at, y: spec.half.y };
+		const reach = maths.hypot(spec.half.x, spec.half.z) + WRECK.room;
+		return this.list.every(
+			(p, j) => j === i || !p.body || p.heldBy >= 0 || this.distanceTo(j, at) > reach || this.atHome(j),
+		);
+	}
+
+	/** Leave the street's things as a round left them (see `Wreck`), before there's anybody about. */
+	leaveAs(things: readonly Shifted[]): void {
+		for (const s of things) {
+			const whole = this.list[s.prop];
+			if (!whole || s.prop >= this.firstPerson) continue;
+			const i = s.half ? whole.spare : s.prop;
+			const p = this.list[i];
+			if (!p) continue;
+			if (!s.at) {
+				if (p.body) this.takeAway(p);
+				p.health = 0;
+				p.broken = true;
+				continue;
+			}
+			const [x, y, z] = s.at;
+			const at = { x: x / SHIFTED, y: y / SHIFTED, z: z / SHIFTED };
+			const long = maths.hypot(...s.lay) || 1;
+			const [qx, qy, qz, qw] = s.lay.map((v) => v / long) as [number, number, number, number];
+			const lying = { x: qx, y: qy, z: qz, w: qw };
+			p.health = s.health;
+			p.broken = s.broken;
+			p.exploded = s.burnt;
+			p.worn = s.worn;
+			if (s.cut) {
+				const n = maths.hypot(s.cut[0], s.cut[1], s.cut[2]) || 1;
+				p.cut = { x: s.cut[0] / n, y: s.cut[1] / n, z: s.cut[2] / n, d: s.cut[3] / SHIFTED };
+				if (p.body) this.takeAway(p);
+				p.body = this.world.createRigidBody(
+					RAPIER.RigidBodyDesc.dynamic()
+						.setTranslation(at.x, at.y, at.z)
+						.setRotation(lying)
+						.setLinearDamping(CUT.damping)
+						.setAngularDamping(CUT.damping)
+						.setCanSleep(true),
+				);
+				p.collider = this.halfCollider(p, i);
+				p.parted = true;
+				this.solidify(i);
+				continue;
+			}
+			if (!p.body) continue;
+			p.body.setTranslation(at, true);
+			p.body.setRotation(lying, true);
+			if (p.broken && (p.spec.breaks === "snap" || p.spec.anchored)) {
+				p.body.setBodyType(RAPIER.RigidBodyType.Dynamic, true);
+			}
+		}
+		this.afterStep();
+		this.before.set(this.now);
+	}
+
+	/** Out of the street, body and all. */
+	private takeAway(p: Prop): void {
+		if (!p.body) return;
+		this.byCollider.delete(p.collider);
+		this.world.removeRigidBody(p.body);
+		p.body = null;
+		p.collider = -1;
+	}
+
+	/** Is everything that isn't fixed as good as still (no faster than this, m/s)? */
+	atRest(slow: number): boolean {
+		return this.list.every(({ body }) => {
+			if (!body?.isDynamic() || body.isSleeping()) return true;
+			const v = body.linvel();
+			return maths.hypot(v.x, v.y, v.z) <= slow;
+		});
+	}
+
+	/** Everything stops where it is, and is asleep there till something touches it. */
+	rest(): void {
+		for (const { body } of this.list) {
+			if (!body?.isDynamic()) continue;
+			body.setLinvel({ x: 0, y: 0, z: 0 }, false);
+			body.setAngvel({ x: 0, y: 0, z: 0 }, false);
+			body.sleep();
+		}
 		this.afterStep();
 		this.before.set(this.now);
 	}

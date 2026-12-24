@@ -1,4 +1,5 @@
 import type { V } from "./ik";
+import { keptArrays, type PutBack } from "./kept";
 import type { Levels } from "./kerbs";
 
 /**
@@ -147,6 +148,23 @@ export class Terrain {
 		this.craters.length = 0;
 		this.dirty = [0, this.n, 0, this.n];
 		this.version++;
+	}
+
+	/** As it is now, to be put back so. */
+	asItIs(): PutBack {
+		const arrays = keptArrays([this.heights, this.scorch, this.soot, this.raised, this.raisedLow]);
+		const kerbs = this.levels?.asItIs();
+		const craters = [...this.craters];
+		const { anyRaised } = this;
+		return () => {
+			arrays();
+			kerbs?.();
+			this.craters.splice(0, this.craters.length, ...craters);
+			this.anyRaised = anyRaised;
+			this.burns++;
+			this.dirty = [0, this.n, 0, this.n];
+			this.version++;
+		};
 	}
 
 	/** Whoever draws it should look again at the ground within `r` of a point (what's on it has changed, if not its shape). */

@@ -15,6 +15,7 @@ import {
 	vec4,
 } from "three/tsl";
 import * as THREE from "three/webgpu";
+import { keptArrays, type PutBack } from "../anim/kept";
 import type { Terrain } from "../anim/terrain";
 import type { Mark } from "../anim/traces";
 import { STAINS } from "../content/stains";
@@ -205,6 +206,22 @@ export class GroundMarks {
 		this.used = 0;
 		this.mesh.count = 1;
 		this.clock.value = 0;
+	}
+
+	/** Those there are now, to be put back so. */
+	asItIs(): PutBack {
+		const all = [this.shape, this.tone, this.times, this.mesh.instanceMatrix];
+		const arrays = keptArrays([...all.map((a) => a.array as Float32Array), this.at]);
+		const { next, used } = this;
+		const clock = this.clock.value as number;
+		return () => {
+			arrays();
+			this.next = next;
+			this.used = used;
+			this.clock.value = clock;
+			this.mesh.count = Math.max(1, used);
+			for (const a of all) changed(a, 0, STAINS.marks);
+		};
 	}
 
 	/** All of them drawn (at no size): for warming up. */

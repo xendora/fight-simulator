@@ -1,7 +1,7 @@
 import { readFileSync, writeFileSync } from "node:fs";
 import { holds } from "../src/replay/play";
 import { readTape, writeTape } from "../src/replay/tape";
-import { everyKind } from "../tests/support/fights";
+import { everyKind, roundsOf } from "../tests/support/fights";
 
 /**
  * What the other engine does (see engines.test.ts), run as a program of its own: `play <file>` plays the fights in a file
@@ -18,6 +18,6 @@ if (what === "play") {
 	console.log(JSON.stringify(same));
 } else {
 	const fights: string[] = [];
-	for (let i = Number(from); i < Number(to); i++) fights.push(writeTape(await everyKind(i)));
+	for (let i = Number(from); i < Number(to); i++) fights.push(writeTape(await everyKind(i, roundsOf(i))));
 	writeFileSync(file, JSON.stringify(fights));
 }

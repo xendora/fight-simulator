@@ -43,6 +43,7 @@ function matchRound(seed: number, round: number): RoundStart {
 		brickwork: false,
 		scene: null,
 		health: null,
+		wreck: null,
 		round,
 	};
 }
@@ -68,6 +69,7 @@ function survivalRound(n: number, health: number): RoundStart {
 		brickwork: false,
 		scene: null,
 		health,
+		wreck: null,
 		round: 1,
 	};
 }
@@ -246,6 +248,7 @@ describe("what a clip is called", () => {
 			wave: waveOf(4),
 			score: 0,
 			health: 0.5,
+			wreck: null,
 			felled: 0,
 			felledNow: 0,
 			cleared: 3,

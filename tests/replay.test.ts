@@ -165,7 +165,7 @@ describe("a fight written down", () => {
 		for (let i = 0; i < 4000; i++) {
 			const cut = rng.int(9, 60);
 			const rest = text.slice(5, cut) + Array.from({ length: rng.int(0, 300) }, letter).join("");
-			const back = readTape(`1${checkOf(rest)}${rest}`);
+			const back = readTape(`${text[0]}${checkOf(rest)}${rest}`);
 			if (typeof back === "string") continue;
 			read++;
 			expect(back.rounds.length).toBeGreaterThan(0);
@@ -181,13 +181,14 @@ describe("a fight written down", () => {
 	it("from a game with other rules is told from one that's damaged", async () => {
 		const text = writeTape(await tape(3));
 		const rest = `else${text.slice(9)}`;
-		const other = `1${checkOf(rest)}${rest}`;
+		const other = `${text[0]}${checkOf(rest)}${rest}`;
 		expect(sameRules(text)).toBe(true);
 		expect(sameRules(other)).toBe(false);
 		// (It can still be read: whether it comes out as it did is found by playing it.)
 		expect(typeof readTape(other)).toBe("object");
-		expect(readTape(`2${text.slice(1)}`)).toBe("broken");
-		expect(readTape(`2${other.slice(1)}`)).toBe("old");
+		// (Written another way, by a game before or after this one.)
+		expect(readTape(`1${text.slice(1)}`)).toBe("broken");
+		expect(readTape(`1${other.slice(1)}`)).toBe("old");
 	});
 });
 
