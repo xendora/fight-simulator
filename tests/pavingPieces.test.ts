@@ -52,7 +52,7 @@ describe("paving out of its bed", () => {
 			// The slabs with blisters at the end of a crossing, a gutter's grate and a hatch, and a manhole's cover.
 			[0, -11.4],
 			[7.6, 22.3],
-			[-12.4, -3.4],
+			[-12.1, -3.1],
 		] as const) {
 			terrain.crater(x, z, 1.5, 0.4);
 			damage.hit(x, z, 1.5, 1);

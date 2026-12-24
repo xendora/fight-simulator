@@ -157,7 +157,7 @@ describe("the ground", () => {
 		const t = new Terrain(30);
 		t.crater(0, 0, 2, 0.5);
 		const clearance = new Clearance(testArena());
-		clearance.ground = (x, z) => t.heightAt(x, z);
+		clearance.ground = t;
 		const out = { x: 0, y: 0, z: 0 };
 		const h = t.heightAt(0, 0);
 		// A ball resting at the bottom of the bowl is left alone; one below it is pushed up to it.
@@ -186,7 +186,7 @@ describe("the ground", () => {
 			sims.push(sim);
 			const terrain = new Terrain(arena.halfSize);
 			const clearance = new Clearance(arena);
-			clearance.ground = (x, z) => terrain.heightAt(x, z);
+			clearance.ground = terrain;
 			const dummies = [new TrainingDummy(seed * 7), new TrainingDummy(seed * 13)];
 			for (const d of dummies) d.mode = "attack";
 			const animators = [new Animator(), new Animator()] as const;

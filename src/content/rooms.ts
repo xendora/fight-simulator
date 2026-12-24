@@ -219,6 +219,11 @@ export const KITS = {
 		["banking", "banking", "desks", "vault"],
 		["desks", "meeting", "desks", "desks"],
 	],
+	// (The bank's lower wing: the vault, and more offices.)
+	strongroom: [
+		["vault", "desks"],
+		["desks", "desks"],
+	],
 	offices: [["desks", "desks", "meeting", "desks"]],
 	depot: [["depot"]],
 } as const satisfies Record<string, readonly (readonly RoomKind[])[]>;

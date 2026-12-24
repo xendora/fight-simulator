@@ -70,7 +70,8 @@ const intact = (sim: Sim) => {
 
 describe("the wave's front", () => {
 	it("crosses each point once, in the band it is in, spreading as it goes", () => {
-		const w = { x: 0, y: 1, z: 0, dirX: 1, dirZ: 0, from: 4, to: 4.5, mouth: 0.7, spread: 0.84, up: 2, down: 1.5 };
+		const way = { dirX: 1, dirY: 0, dirZ: 0 };
+		const w = { x: 0, y: 1, z: 0, ...way, from: 4, to: 4.5, mouth: 0.7, spread: 0.84, up: 2, down: 1.5 };
 		expect(inFront(w, 4.2, 1, 0)).toBeCloseTo(4.2, 6);
 		// Not yet, and not any more.
 		expect(inFront(w, 4.6, 1, 0)).toBe(-1);
@@ -122,7 +123,7 @@ describe("the thunderclap", () => {
 		}
 	});
 
-	it("can't be done again until it has rested; nor in the air", async () => {
+	it("can't be done again until it has rested; and off the ground, only once a jump", async () => {
 		const sim = await fight(false, [-20, 0], [20, 12]);
 		const [me] = sim.fighters;
 		expect(of(run(sim, 60, clap(1)), "clap")).toHaveLength(1);
@@ -133,18 +134,26 @@ describe("the thunderclap", () => {
 		expect(of(again, "clap")).toHaveLength(0);
 		run(sim, CLAP.rest, () => NEUTRAL);
 		expect(sim.tick).toBeGreaterThanOrEqual(me.clapRest);
-		// In the air it waits for the ground: a jump, the press at the top of it, and no clap up there.
-		let up = false;
+		// In the air: a jump, and one up there. Pressed for again in the same jump, with the whole of the meter there to
+		// buy it back with, it isn't to be had (and isn't paid for).
+		me.super = 1;
 		const events: SimEvent[] = [];
-		for (let t = 0; t < 200; t++) {
-			const high = !me.grounded && me.pos.y > 1.5 && !up;
-			if (high) up = true;
-			sim.step([high ? makeInput(0, 0, Button.Clap) : t < 40 ? makeInput(0, 0, Button.Jump) : NEUTRAL, NEUTRAL]);
+		const begun: boolean[] = [];
+		let press = 0;
+		// (From as high as he jumps, there's time to be free again on the way down.)
+		for (let t = 0; t < 300; t++) {
+			const high = !me.grounded && me.vel.y < 8 && me.action.kind === "free" && ++press % 14 === 1;
+			sim.step([high ? makeInput(0, 0, Button.Clap) : t < 120 ? makeInput(0, 0, Button.Jump) : NEUTRAL, NEUTRAL]);
 			const now = sim.drainEvents();
-			if (now.some((e) => e.type === "clapStart")) expect(me.grounded).toBe(true);
+			if (now.some((e) => e.type === "clapStart")) begun.push(me.grounded);
 			events.push(...now);
+			if (t > 125 && me.grounded) break;
 		}
-		expect(up).toBe(true);
+		expect(press).toBeGreaterThan(14);
+		expect(begun).toEqual([false]);
+		expect(of(events, "clap")).toHaveLength(1);
+		expect(of(events, "refused")).toContainEqual(expect.objectContaining({ who: 0, what: "clap", why: "once" }));
+		expect(me.super).toBe(1);
 	});
 });
 
@@ -357,6 +366,7 @@ describe("the shockwave and the street", () => {
 			y: 1.25,
 			z: hands.z,
 			dirX: 1,
+			dirY: 0,
 			dirZ: 0,
 			from: 0,
 			to: reach,

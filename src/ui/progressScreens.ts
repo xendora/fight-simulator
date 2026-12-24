@@ -1,4 +1,4 @@
-import type { App, FightKind } from "../app";
+import type { App, OwnKind } from "../app";
 import { DIFFICULTIES } from "../content/ai";
 import { CHALLENGES, goalText, MEDALS } from "../content/challenges";
 import { adviceOn, CAUSES, mostly } from "../content/coach";
@@ -412,7 +412,7 @@ export function whatBeatThem(app: App, btn: Btn): { body: string; nav: string } 
 }
 
 /** The way back from a drill: to the kind of fight that led to it. */
-const BACK_TO: Readonly<Record<FightKind, string>> = {
+const BACK_TO: Readonly<Record<OwnKind, string>> = {
 	match: "Back to the fight",
 	daily: "Back to today's fight",
 	ladder: "New run up the ladder",

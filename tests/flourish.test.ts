@@ -101,7 +101,7 @@ describe("coming in, and having won", () => {
 					pair.pose();
 					stood.pose();
 					heard.push(...pair.animators[0].marks);
-					prints.look(soles(pair, sim));
+					prints.look(soles(pair));
 					const moved = pair.shifts[0];
 					furthest = Math.max(furthest, Math.hypot(moved.x, moved.y, moved.z));
 				}
@@ -129,7 +129,7 @@ describe("coming in, and having won", () => {
 					sim.step([input, NEUTRAL]);
 					pair.pose();
 					stood.pose();
-					prints.look(soles(pair, sim));
+					prints.look(soles(pair));
 				};
 				for (let t = 0; t < 10; t++) tick();
 				expect(pair.animators[0].performing, what).toBe(false);

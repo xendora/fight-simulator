@@ -6,6 +6,7 @@ import { testArena } from "../src/content/arena";
 import { cityArena } from "../src/content/city";
 import { bodyScale } from "../src/content/fighters";
 import { MOBILITY } from "../src/content/flow";
+import { setAction } from "../src/sim/fighter";
 import { Button, type InputFrame, makeInput, NEUTRAL } from "../src/sim/input";
 import { Sim } from "../src/sim/sim";
 
@@ -209,5 +210,59 @@ describe("wall-running", () => {
 		me.wallTicks = MOBILITY.wallRun.max - 5;
 		play(sim, 200, () => makeInput(1, 0, 0));
 		expect(me.pos.y).toBeLessThan(0.2);
+	});
+});
+
+describe("the walls round the arena", () => {
+	/** Nobody's inside anything, and nobody's gone: how far out and how low they got, and how high they were as it ended. */
+	const watched = (sim: Sim, ticks: number, script: (t: number) => InputFrame) => {
+		const [me] = sim.fighters;
+		let out = 0;
+		let low = Number.POSITIVE_INFINITY;
+		const inside = play(sim, ticks, script, () => {
+			out = Math.max(out, Math.abs(me.pos.x), Math.abs(me.pos.z));
+			low = Math.min(low, me.pos.y);
+		});
+		expect(inside).toEqual([]);
+		return { out, low, y: me.pos.y };
+	};
+
+	it("can be run up, but not over: they come down again on this side", async () => {
+		const sim = await fight(true, [28, -14], [0, 0]);
+		const [me] = sim.fighters;
+		let high = 0;
+		const { out, low, y } = watched(sim, 260, (t) => {
+			high = Math.max(high, me.pos.y);
+			return makeInput(1, 0, t >= 12 && t < 40 ? Button.Jump : 0);
+		});
+		// (Up past the top of it, which is at 3 m, and no further out than it lets them be.)
+		expect(high).toBeGreaterThan(3);
+		expect(out).toBeLessThan(sim.arena.halfSize - me.def.radius);
+		// (Still pushing at it, they don't hop up and down along the top.)
+		expect(low).toBeGreaterThan(-0.01);
+		expect(y).toBeLessThan(0.1);
+	});
+
+	it("hold in whoever comes at them higher up, gliding or flung", async () => {
+		const sim = await fight(true, [8, -23], [0, 0]);
+		const [me] = sim.fighters;
+		const up = () => {
+			me.pos = { x: 8, y: 20, z: -27 };
+			me.prevPos = { ...me.pos };
+			me.vel = { x: 0, y: 0, z: 0 };
+			me.grounded = false;
+		};
+		up();
+		const glided = watched(sim, 700, () => makeInput(0, -1, Button.Jump));
+		expect(glided.out).toBeLessThan(sim.arena.halfSize - me.def.radius);
+		expect(glided.low).toBeGreaterThan(-0.01);
+		expect(glided.y).toBeLessThan(0.1);
+		up();
+		setAction(me, "launched", 600);
+		me.vel = { x: 0, y: 2, z: -20 };
+		const flung = watched(sim, 200, () => NEUTRAL);
+		expect(flung.out).toBeLessThan(sim.arena.halfSize - me.def.radius);
+		expect(flung.low).toBeGreaterThan(-0.01);
+		expect(flung.y).toBeLessThan(0.1);
 	});
 });

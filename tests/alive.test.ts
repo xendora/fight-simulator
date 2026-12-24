@@ -92,7 +92,7 @@ describe("standing", () => {
 			(typeof parts)[number],
 			Vec3[]
 		>[];
-		const cape = capeOf(two[0].look);
+		const cape = capeOf(two[0]);
 		const hem: Vec3[] = [];
 		const feet: Vec3[][] = [[], [], [], []];
 		for (let t = 0; t < 10 / DT; t++) {
@@ -104,7 +104,7 @@ describe("standing", () => {
 			if (t < 2 / DT || t % 3 !== 0) continue;
 			for (const i of [0, 1] as const) {
 				for (const k of parts) seen[i]?.[k].push({ ...drawn.bodies[i][k] });
-				for (const [s, at] of soles(drawn, sim, i).entries()) feet[i * 2 + s]?.push(at);
+				for (const [s, at] of soles(drawn, i).entries()) feet[i * 2 + s]?.push(at);
 			}
 			if (!cape) continue;
 			const n = ((CAPE_ROWS - 1) * CAPE_COLS + (CAPE_COLS - 1) / 2) * 3;

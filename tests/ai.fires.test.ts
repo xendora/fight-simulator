@@ -21,8 +21,11 @@ const [kestrel, basalt] = heroes();
 const of = <T extends SimEvent["type"]>(events: readonly SimEvent[], type: T) =>
 	events.filter((e): e is Extract<SimEvent, { type: T }> => e.type === type);
 
-/** Bare ground: player 1 (Kestrel) at the middle, and the AI (Basalt) this far off along +z. */
-async function facing(seed: number, far: number, rules: Partial<Rules> = {}) {
+/**
+ * Bare ground: player 1 (Kestrel) at the middle, and the AI (Basalt) this far off along +z. (His fault line is resting,
+ * unless it's what's looked at: with that he'd stay where he was, and break the street at them through any fire.)
+ */
+async function facing(seed: number, far: number, rules: Partial<Rules> = {}, resting = true) {
 	const arena = plainArena();
 	arena.spawns = [
 		{ x: 0, y: 0, z: 0 },
@@ -30,6 +33,7 @@ async function facing(seed: number, far: number, rules: Partial<Rules> = {}) {
 	];
 	const sim = await Sim.create({ arena, seed, fighters: [kestrel, basalt], rules });
 	sims.push(sim);
+	if (resting) sim.fighters[1].clapRest = 10_000;
 	const ai = new FighterAI(seed * 7 + 1, "normal", sim);
 	(ai as unknown as { tick: number }).tick = FETCH_FIRST.ticks + 60;
 	const events: SimEvent[] = [];
@@ -69,8 +73,9 @@ describe("the AI and a fire", () => {
 
 	it("gets out of one it's standing in, by one way, and doesn't walk back in", async () => {
 		let burnt = 0;
+		let started = 0;
 		for (let seed = 1; seed <= 12; seed++) {
-			const { events, inputs, run, burning } = await facing(seed, 9);
+			const { events, inputs, run, burning } = await facing(seed, 9, {}, false);
 			burning(0.1, 9, 0);
 			run(20);
 			// (It feels the first of it, at once: from then on it's on its way.)
@@ -82,12 +87,15 @@ describe("the AI and a fire", () => {
 			expect(turns.length, `seed ${seed}`).toBeLessThanOrEqual(1);
 			run(FIRE.fuel.lasts - 25);
 			const n = of(events, "burn").filter((e) => e.victim === 1).length;
-			// (One that has just started something, a thunderclap at the longest, has that to get over first.)
-			expect(n, `seed ${seed}`).toBeLessThanOrEqual(4);
+			// (One that has just started something, his fault line at the longest, has that to get over first: burnt as it's
+			// lit, once in the middle of that and once as he's free of it, on his way.)
+			const began = of(events, "clapStart").some((e) => e.who === 1 && e.tick < 3);
+			expect(n, `seed ${seed}`).toBeLessThanOrEqual(began ? 3 : 1);
 			burnt += n;
+			if (began) started++;
 		}
+		expect(started).toBeGreaterThan(3);
 		expect(burnt).toBeGreaterThan(6);
-		expect(burnt).toBeLessThanOrEqual(24);
 	});
 
 	it("knows of one only once it has had time to see it", async () => {

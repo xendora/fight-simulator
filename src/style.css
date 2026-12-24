@@ -1701,6 +1701,37 @@ body.look-plain .hud-power.pop {
 	}
 }
 
+/* (Two people playing: each side's own, on its own side.) */
+#hud.two .hud-prompt {
+	box-sizing: border-box;
+	width: 50%;
+	padding-inline: calc(20 * var(--u));
+}
+
+#hud.two .hud-prompt.p2 {
+	left: 50%;
+}
+
+/* Which of the two is whose, with two people playing: over their heads (see Hud.tagThem). */
+.hud-tag {
+	position: absolute;
+	padding: calc(2 * var(--u)) calc(9 * var(--u)) calc(3 * var(--u));
+	transform: translate(-50%, -100%);
+	font-size: max(12px, calc(16 * var(--u)));
+	line-height: 1.25;
+	letter-spacing: 1px;
+	white-space: nowrap;
+	color: #fff;
+	background: rgb(6 7 8 / 72%);
+	border-bottom: calc(3 * var(--u)) solid var(--side);
+	opacity: 0;
+	transition: opacity 0.2s;
+}
+
+.hud-tag.show {
+	opacity: 1;
+}
+
 /* Whose turn it is, in training: under the middle of the bars, over all that goes on (see Hud.turnSaid). */
 .hud-turn {
 	position: absolute;
@@ -1807,6 +1838,22 @@ body.look-plain .hud-prompt {
 		rgb(var(--shade) / 60%) 84%,
 		rgb(var(--shade) / 0%)
 	);
+}
+
+body.look-plain #hud.two .hud-prompt {
+	max-width: calc(48 * var(--vw));
+	padding-inline: calc(30 * var(--u));
+	left: 25%;
+}
+
+body.look-plain #hud.two .hud-prompt.p2 {
+	left: 75%;
+}
+
+body.look-plain .hud-tag {
+	font-family: var(--text);
+	font-weight: 600;
+	letter-spacing: 0.06em;
 }
 
 body.look-plain .hud-turn {
@@ -2256,6 +2303,54 @@ body.look-plain .menu .stat s {
 	background: rgb(230 230 224 / 14%);
 }
 
+body.look-plain .menu .seat {
+	background: rgb(230 230 224 / 4%);
+	border: 1px solid var(--line);
+	border-top: 3px solid var(--side);
+}
+
+body.look-plain .menu button.seat {
+	padding: 14px 18px 14px;
+}
+
+body.look-plain .menu button.seat:is(:hover, :focus-visible) {
+	background: rgb(230 230 224 / 9%);
+}
+
+body.look-plain .menu .seat.ready {
+	border-color: var(--side);
+	background: rgb(230 230 224 / 9%);
+}
+
+body.look-plain .menu .seat-who {
+	font-size: 15px;
+	font-weight: 600;
+	letter-spacing: 0.12em;
+}
+
+body.look-plain .menu .seat strong {
+	font-family: var(--head);
+	font-weight: 400;
+	font-size: 26px;
+	letter-spacing: 0.14em;
+	color: var(--ink);
+	text-shadow: none;
+}
+
+body.look-plain .menu .seat em,
+body.look-plain .menu .seat-keys,
+body.look-plain .menu .seat-ready small {
+	font-family: var(--text);
+	letter-spacing: 0.02em;
+	color: var(--dim);
+}
+
+body.look-plain .menu .seat .levels button {
+	padding: 4px 9px;
+	font-size: 15px;
+	letter-spacing: 0.06em;
+}
+
 body.look-plain .menu table {
 	font-family: var(--text);
 	color: var(--ink);
@@ -2663,6 +2758,100 @@ body.look-plain .menu-note.warn {
 		monospace;
 	word-break: break-all;
 	resize: none;
+}
+
+/* Two people sitting down to play each other: a side each, in the colour that's theirs in the fight (see ui/twoScreen.ts). */
+.menu .seats {
+	display: grid;
+	grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+	gap: 14px;
+	margin-top: 16px;
+}
+
+.menu .seat {
+	box-sizing: border-box;
+	min-width: 0;
+	min-height: 236px;
+	display: flex;
+	flex-direction: column;
+	gap: 8px;
+	padding: 12px 16px 14px;
+	text-align: left;
+	background: rgb(20 24 34 / 90%);
+	border: 3px solid #000;
+	border-top: 5px solid var(--side);
+}
+
+.menu button.seat {
+	text-transform: none;
+	transform: none;
+}
+
+.menu button.seat:is(:hover, :focus-visible) {
+	color: #fff;
+	background: rgb(34 40 56 / 95%);
+	border-color: var(--side);
+	transform: none;
+}
+
+.menu .seat.ready {
+	border-color: var(--side);
+}
+
+.menu .seat-who {
+	font-size: 16px;
+	letter-spacing: 1px;
+	text-transform: uppercase;
+	color: var(--side);
+}
+
+.menu .seat-who small {
+	margin-left: 6px;
+	font-size: 14px;
+	color: #c9d1d9;
+}
+
+.menu .seat strong {
+	font-size: 28px;
+	line-height: 1.1;
+	text-transform: uppercase;
+	text-shadow: 2px 2px 0 #000;
+	color: var(--a, #fff);
+}
+
+.menu .seat em,
+.menu .seat-keys {
+	margin: 0;
+	font:
+		normal 14px / 1.7 ui-sans-serif,
+		system-ui,
+		sans-serif;
+	color: #c9d1d9;
+}
+
+.menu .seat .levels {
+	flex-wrap: wrap;
+	gap: 6px;
+}
+
+.menu .seat .levels button {
+	padding: 4px 9px;
+	font-size: 14px;
+}
+
+.menu .seat-ready {
+	margin-top: auto;
+}
+
+.menu .seat-ready small {
+	display: block;
+	margin-top: 2px;
+	font:
+		normal 14px ui-sans-serif,
+		system-ui,
+		sans-serif;
+	letter-spacing: 0;
+	text-transform: none;
 }
 
 .menu h2 small {
@@ -3407,7 +3596,7 @@ body .menu[data-screen="title"] .menu-hint.needs {
 	body .menu[data-screen="title"] nav {
 		display: grid;
 		grid-auto-flow: column;
-		grid-template-rows: repeat(4, auto);
+		grid-template-rows: repeat(5, auto);
 		gap: 2px 14px;
 		justify-content: start;
 		align-items: stretch;
@@ -3446,8 +3635,53 @@ body .menu[data-screen="title"] .menu-hint.needs {
 		font-size: 32px;
 	}
 
+	/* (Side by side, each is as low as it goes: with two gamepads there's no key to read on with.) */
+	body .menu .seats {
+		margin-top: 8px;
+	}
+
+	body .menu .seat {
+		min-height: 0;
+		gap: 4px;
+		padding: 7px 12px 9px;
+	}
+
+	body .menu .seat strong {
+		font-size: 21px;
+	}
+
+	body .menu .seat em,
+	body .menu .seat-keys {
+		font-size: 13px;
+		line-height: 1.55;
+	}
+
 	body .menu-foot {
 		padding-top: 10px;
+	}
+}
+
+/* (Each has to be as tall as a finger there.) */
+@media (pointer: coarse) {
+	:where(.short-590) body .menu[data-screen="title"] nav {
+		grid-template-rows: repeat(4, auto);
+	}
+}
+
+/* (Which hero, the one marked in the row of them says.) */
+:where(.short-400) {
+	body .menu .seat.taken strong {
+		display: none;
+	}
+
+	body .menu .seat .levels button,
+	body.look-plain .menu .seat .levels button {
+		padding: 3px 6px;
+		font-size: 13px;
+	}
+
+	body .menu .seat .seat-ready {
+		padding-inline: 12px;
 	}
 }
 

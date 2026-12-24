@@ -105,7 +105,7 @@ describe("nearly done", () => {
 				[1, Button.Dodge],
 			] as const) {
 				const run = async (left: number) => {
-					const { sim, pair, step, back } = await field(def, left);
+					const { pair, step, back } = await field(def, left);
 					back(-14);
 					const prints = new Prints();
 					const down: [tick: number, foot: 0 | 1][] = [];
@@ -115,7 +115,7 @@ describe("nearly done", () => {
 						step(makeInput(0, pace, held));
 						const steps = pair.steps().filter((s) => s.who === 0);
 						if (t < 40) continue;
-						const at = soles(pair, sim);
+						const at = soles(pair);
 						prints.look(at);
 						// (Which foot it was: the one that's there.)
 						const off = (s: Step, i: 0 | 1) => Math.hypot(at[i].x - s.at.x, at[i].z - s.at.z);

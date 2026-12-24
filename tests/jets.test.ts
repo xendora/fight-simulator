@@ -199,9 +199,11 @@ describe("the jet from a broken main", () => {
 		};
 		const [without, there] = [await fights(false), await fights(true)];
 		const both = JSON.stringify({ without, there });
-		// (Up it, down and off it again: two seconds.)
-		expect(there.longest, both).toBeLessThan(2.5 * 60);
+		// (Up it, down and off it again is two seconds. The longest of all these is with both of them at it right there,
+		// striking out of it and lifted again: what it mustn't be is somebody who can't get out.)
+		expect(there.longest, both).toBeLessThan(4 * 60);
 		expect(there.share, both).toBeLessThan(0.1);
+		expect(there.share, both).toBeLessThan(without.share * 0.75);
 		expect(there.landed, both).toBeGreaterThan(without.landed * 0.75);
 	});
 });

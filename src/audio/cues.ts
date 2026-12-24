@@ -48,8 +48,12 @@ export class Cues {
 		this.waiting.set("refused", CUES.answers);
 	}
 
-	/** The fight as it is now (null: nobody's playing one), and what's left of its clock (whole seconds, null: none). */
-	frame(sim: Sim | null, dt: number, timeLeft: number | null): Cue | null {
+	/**
+	 * The fight as it is now (null: nobody's playing one), and what's left of its clock (whole seconds, null: none).
+	 * `both`: there are two people playing it, at the one pair of speakers, so all that's heard is what's as much for one
+	 * of them as for the other: the clock, and a press of either's that came to nothing.
+	 */
+	frame(sim: Sim | null, dt: number, timeLeft: number | null, both = false): Cue | null {
 		this.rest = Math.max(0, this.rest - dt);
 		this.beatIn -= dt;
 		const me = sim?.fighters[0];
@@ -58,14 +62,16 @@ export class Cues {
 			this.waiting.clear();
 			return null;
 		}
-		const parts = superParts(me, sim.rules.freeSuper === true);
-		const now: Partial<Record<Cue, boolean>> = {
-			tear: sim.tick >= me.tearRest,
-			clap: sim.tick >= me.clapRest,
-			super: parts >= SUPER.costs.hurl && sim.tick >= me.superRest,
-			dazed: me.action.kind === "stunned",
-			missed: me.action.kind === "parryWhiff",
-		};
+		const parts = both ? 0 : superParts(me, sim.rules.freeSuper === true);
+		const now: Partial<Record<Cue, boolean>> = both
+			? {}
+			: {
+					tear: sim.tick >= me.tearRest,
+					clap: sim.tick >= me.clapRest,
+					super: parts >= SUPER.costs.hurl && sim.tick >= me.superRest,
+					dazed: me.action.kind === "stunned",
+					missed: me.action.kind === "parryWhiff",
+				};
 		// (How things stand as a fight begins is no news.)
 		const fresh = this.sim !== sim;
 		if (fresh) {
@@ -95,7 +101,7 @@ export class Cues {
 			// Their heart, under everything else (and never in the way of the clock: it stops a second before that starts).
 			const share = me.hp / me.def.maxHp;
 			const counting = timeLeft !== null && timeLeft <= CUES.clock + 1;
-			if (share >= CUES.low || counting || this.beatIn > 0) return null;
+			if (both || share >= CUES.low || counting || this.beatIn > 0) return null;
 			this.beatIn = CUES.beat[1] + (CUES.beat[0] - CUES.beat[1]) * (share / CUES.low);
 			cue = "heart";
 		}

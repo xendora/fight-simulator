@@ -10,7 +10,7 @@ import { atLeast } from "./levels";
  *
  * `measure` reads a round as the player played it; the medal is the highest
  * tier the measure reaches (or, for `lower`, gets down to). The marks go with
- * how long a round is (25 seconds or so: `MATCH.damage`): make rounds longer
+ * how long a round is (half a minute or so: `MATCH.damage`): make rounds longer
  * and they all come easier. They're set by counting: over 300 rounds of the AI
  * on normal, a bronze is had in one round in three to one in ten (or it's for
  * something the AI hardly does), so a first match brings five of them, not all.
@@ -75,7 +75,7 @@ export const CHALLENGES: readonly Challenge[] = [
 		name: "Lights out",
 		goal: "Knock them out within {n} seconds (normal or harder)",
 		measure: (r, level) => (r.ko && atLeast(level, "normal") ? r.seconds : 0),
-		tiers: [24, 21, 18],
+		tiers: [26, 22, 18],
 		lower: true,
 	},
 	{
@@ -112,14 +112,14 @@ export const CHALLENGES: readonly Challenge[] = [
 		name: "Don't let go",
 		goal: "Land a combo of {n} hits",
 		measure: (r) => r.bestCombo,
-		tiers: [9, 11, 13],
+		tiers: [8, 10, 12],
 	},
 	{
 		id: "techniques",
 		name: "Old school",
 		goal: "Land {n} different named techniques in one round",
 		measure: (r) => r.techniques.length,
-		tiers: [5, 7, 9],
+		tiers: [6, 8, 10],
 	},
 	{
 		id: "variety",

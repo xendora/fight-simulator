@@ -32,8 +32,9 @@ const lived = city.structures.filter((s) => s.inside);
 const tallest = Math.max(...heroes().map(fighterHeight));
 const widest = Math.max(...heroes().map((h) => h.radius * 2));
 
-/** Doors, and the windows over them: the fittings that aren't furniture. */
+/** Doors, and the windows over them: the fittings indoors that aren't furniture. (Those outside: outside.test.ts.) */
 const DOORS: (FittingKind | undefined)[] = ["door", "transom"];
+const furniture = (c: ChunkDef) => c.kind === "fitting" && !c.outside && !DOORS.includes(c.fitting);
 
 const upright = (c: ChunkDef) =>
 	c.kind === "wall" || c.kind === "window" || c.kind === "partition" || c.kind === "column";
@@ -77,6 +78,7 @@ describe("the inside of a building", () => {
 			"Petrol station",
 			"Hotel",
 			"Bookshop",
+			"Bank wing",
 		]);
 		for (const s of lived) {
 			const i = inside(s);
@@ -87,8 +89,7 @@ describe("the inside of a building", () => {
 				// Room to stand up in, on every storey.
 				expect((i.ceilings[k] as number) - (i.floors[k] as number), s.name).toBeGreaterThan(tallest + 0.5);
 			}
-			const furniture = s.chunks.filter((c) => c.kind === "fitting" && !DOORS.includes(c.fitting));
-			expect(furniture.length, s.name).toBeGreaterThanOrEqual(i.rooms.length);
+			expect(s.chunks.filter(furniture).length, s.name).toBeGreaterThanOrEqual(i.rooms.length);
 		}
 		// The tall ones have a home on every storey.
 		expect(inside(named("Apartments")).floors).toHaveLength(4);
@@ -206,7 +207,7 @@ describe("the inside of a building", () => {
 			);
 			expect(above, s.name).toEqual([]);
 		}
-		expect(over).toEqual(["Warehouse", "Kiosk", "Bank", "Bookshop"]);
+		expect(over).toEqual(["Warehouse", "Kiosk", "Bank", "Bookshop", "Bank wing"]);
 	});
 
 	it("the window over a street door hangs from the wall over it: it stays with the door gone, and goes with the wall", () => {
@@ -308,7 +309,7 @@ describe("the inside of a building", () => {
 			const i = inside(s);
 			const doors = s.chunks.filter((c) => c.fitting === "door");
 			for (const c of s.chunks) {
-				if (c.kind !== "fitting" || DOORS.includes(c.fitting)) continue;
+				if (!furniture(c)) continue;
 				const k = i.floors.findIndex((y) => Math.abs(y - bottom(c)) < 1e-6);
 				expect(k, `${s.name} ${c.fitting}`).toBeGreaterThanOrEqual(0);
 				expect(

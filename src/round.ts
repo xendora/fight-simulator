@@ -34,7 +34,7 @@ export interface RoundStart {
 export async function buildRound(r: Readonly<RoundStart>): Promise<Sim> {
 	const arena = r.scene
 		? stageFor(r.scene, { brickwork: r.brickwork })
-		: cityArena({ brickwork: r.brickwork, start: r.start });
+		: cityArena({ brickwork: r.brickwork, start: r.start, side: r.rules.seenFrom === "side" });
 	if (r.rules.shades && isCity(arena)) arena.shades = r.rules.shades.count;
 	// (A copy of the rules each: a round's own can change as it's played.)
 	const rules = { ...r.rules, ...(r.rules.shades ? { shades: { ...r.rules.shades } } : {}) };

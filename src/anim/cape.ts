@@ -113,6 +113,8 @@ const LID = {
 } as const;
 /** It gives, but not much: no point of it is ever further from where its column is pinned than the cloth between them, and so much more. */
 const GIVE = 1.03;
+/** Its end in their fist (see `Cape.held`): how far apart its points are there, bunched (metres, an ordinary body). */
+const BUNCHED = 0.009;
 /**
  * A light wind, the same for everyone out there and the way it takes the rain (see `RAIN.wind`), so that a cape is never a
  * board: how hard it pushes (m/s², next to gravity's), coming and going, and the ripples it sends down the cloth, in and
@@ -271,6 +273,8 @@ class Pairs {
 
 /** Its top edge's points don't move of themselves: they go where the shoulders do. */
 const PINNED = CAPE_COLS * 3;
+/** Where the points of its hem start. */
+const HEM = CAPE_COLS * (CAPE_ROWS - 1) * 3;
 
 export class Cape {
 	/** The cloth's points, row by row from the shoulders down: x, y, z each. */
@@ -298,6 +302,9 @@ export class Cape {
 	/** Which of its points are on their wearer, or nearly (1), and up against something solid, or nearly (2): see `NEAR`. */
 	readonly against = new Uint8Array(CAPE_COLS * CAPE_ROWS);
 	private readonly one = new Float32Array(3);
+	/** Its hem in their fist (a scarf about to be lashed out: see scarf.ts): where that is, and how far it has been taken into it (0: it hangs, to 1). */
+	readonly held = { x: 0, y: 0, z: 0, much: 0 };
+	private readonly handWas = { x: 0, y: 0, z: 0 };
 	/** How far back its top edge is at each column (it goes round as their back does), and how high over the line of the shoulders its two corners are: on the pads. */
 	private readonly round: number[] = [];
 	private readonly ends: number;
@@ -404,6 +411,7 @@ export class Cape {
 				this.apart(this.corners, SHEAR, "just");
 				this.apart(this.bends, 1, "least");
 				for (let i = PINNED; i < pts.length; i += 3) this.keepOff(pts, i, ON_THEM);
+				if (this.held.much > 0) this.inHand(n / steps);
 			}
 			if (keepOut) this.offSolids(keepOut);
 		}
@@ -416,6 +424,25 @@ export class Cape {
 		this.nearby();
 		this.feel(keepOut);
 		was.set(is);
+		this.handWas.x = this.held.x;
+		this.handWas.y = this.held.y;
+		this.handWas.z = this.held.z;
+	}
+
+	/** Its hem in their hand, bunched up in it: `at` is how much of the way that has come since the last frame (0 to 1). */
+	private inHand(at: number): void {
+		const { points: pts, held, handWas, scale, t } = this;
+		const wide = Math.sqrt(t.sx * t.sx + t.sy * t.sy + t.sz * t.sz) || 1;
+		const x = handWas.x + (held.x - handWas.x) * at;
+		const y = handWas.y + (held.y - handWas.y) * at;
+		const z = handWas.z + (held.z - handWas.z) * at;
+		for (let c = 0; c < CAPE_COLS; c++) {
+			const i = HEM + c * 3;
+			const side = (((CAPE_COLS - 1) / 2 - c) * BUNCHED * scale) / wide;
+			pts[i] = (pts[i] as number) + (x + t.sx * side - (pts[i] as number)) * held.much;
+			pts[i + 1] = (pts[i + 1] as number) + (y + t.sy * side - (pts[i + 1] as number)) * held.much;
+			pts[i + 2] = (pts[i + 2] as number) + (z + t.sz * side - (pts[i + 2] as number)) * held.much;
+		}
 	}
 
 	private feel(keepOut?: KeepOut): void {

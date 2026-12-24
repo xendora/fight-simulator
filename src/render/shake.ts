@@ -80,7 +80,7 @@ export const JOLT = {
 	/** How far from the camera it's felt in full, and not at all (metres). */
 	near: 8,
 	far: 25,
-	/** A stomp or a thunderclap at least this strong (0..1). */
+	/** A stomp, a thunderclap or a fault line at least this strong (0..1). */
 	strong: 0.5,
 	/** Not worth one below this. */
 	least: 0.15,
@@ -102,6 +102,7 @@ export function joltOf(e: Readonly<SimEvent>): { strength: number; at: Readonly<
 		case "guardBreak":
 			return { strength: 0.5, at: e.point };
 		case "stompImpact":
+		case "fault":
 			return e.power < JOLT.strong ? null : { strength: 0.3 + 0.5 * e.power, at: e.point };
 		case "clap":
 			return e.power < JOLT.strong ? null : { strength: 0.4 + 0.6 * e.power, at: e.point };

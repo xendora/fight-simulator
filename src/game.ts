@@ -135,10 +135,13 @@ export async function startGame(progress: (done: number, doing: string) => void)
 	};
 	app.eventListeners.push((events, a) => hear(events, a.sim));
 	app.restartListeners.push(() => sfx.reset());
-	// The gamepad shakes by them too, in the hands of whoever's fighting this one with it.
+	// The gamepad shakes by them too, in the hands of whoever's fighting this one with it (with two playing, each one's own).
 	const rumble = new PadRumble();
+	const rumbles = [rumble, new PadRumble()] as const;
 	app.eventListeners.push((events, a) => {
-		if (a.settings.rumble && a.theirs && a.human.onPad >= 0) rumble.shake(a.human.gamepad.pad, shakeOf(events));
+		if (!a.settings.rumble) return;
+		if (a.pair) for (const i of [0, 1] as const) rumbles[i].shake(a.pair.pad(i), shakeOf(events, i));
+		else if (a.theirs && a.human.onPad >= 0) rumble.shake(a.human.gamepad.pad, shakeOf(events));
 	});
 	const menu = new Menu(element("menu"), app);
 	const movieFrame = new MovieFrame(document.body);
@@ -405,8 +408,8 @@ export async function startGame(progress: (done: number, doing: string) => void)
 					: MUSIC_LEVELS.floor + (1 - MUSIC_LEVELS.floor) * app.heat.level;
 		const scored = style === "action";
 		sfx.setMusic(scored && !app.settings.paused, intensity, owner ? piece : piece + 1, !owner);
-		// (Nobody's playing in cinematic mode: whoever wins, it's won.)
-		calls.frame(m, over && scored, app.mode === "cinematic");
+		// (Nobody's playing in cinematic mode, or there are two who are: whoever wins, it's won.)
+		calls.frame(m, over && scored, app.mode === "cinematic" || app.forTwo);
 		sfx.setMovie(movie ? style : null);
 		if (movie && !app.settings.paused)
 			sfx.movieFrame({
@@ -417,7 +420,7 @@ export async function startGame(progress: (done: number, doing: string) => void)
 				score: movie.score,
 				blades: [view.blades.armed(0), view.blades.armed(1)],
 			});
-		sfx.mine = app.played && (m === null || playing) ? { timeLeft: app.timeLeft } : null;
+		sfx.mine = app.played && (m === null || playing) ? { timeLeft: app.timeLeft, both: app.forTwo } : null;
 		sfx.update(app.sim, gameDt, locate, view.air, view.steps(app.sim), underfoot);
 		sfx.flourish(view.flourished, app.sim, locate);
 		// What the dummy can be told belongs to training; so do the developer's readouts, if asked for.
@@ -452,7 +455,7 @@ export async function startGame(progress: (done: number, doing: string) => void)
 		if (app.mode !== "training" || boundTo(e.code) !== null) return;
 		if (e.code === "Backquote") void togglePanel();
 		else if (e.code === "KeyP") s.paused = !s.paused;
-		// (Not N, which it was: N is the thunderclap.)
+		// (Not N, which it was: N is the hero's own power.)
 		else if (e.code === "Period" && s.paused) app.stepOnce();
 		else if (e.code === "KeyH") s.showHitboxes = !s.showHitboxes;
 		else if (e.code === "KeyR") void app.restart();
@@ -475,7 +478,7 @@ export async function startGame(progress: (done: number, doing: string) => void)
 	// with has gone. The fight waits, if it's one somebody was playing (not one to watch).
 	window.addEventListener("blur", () => menu.away());
 	window.addEventListener("gamepaddisconnected", (e) => {
-		if (e.gamepad.index === app.human.onPad) menu.away();
+		if (app.pair ? app.pair.has(e.gamepad.index) : e.gamepad.index === app.human.onPad) menu.away();
 	});
 	app.human.onPadPress = sfx.wake;
 

@@ -222,7 +222,7 @@ export const ROSTER: readonly Opponent[] = [
 		rating: "normal",
 		level: with_(
 			"normal",
-			{ reaction: [10, 13], aggression: 0.75, recover: 0.85 },
+			{ reaction: [10, 13], aggression: 0.75, recover: 0.85, defend: 0.7, comboFinish: 0.8 },
 			{
 				dash: 1.7,
 				tear: 3,
@@ -342,11 +342,14 @@ export const ROSTER: readonly Opponent[] = [
 		body: 1,
 		line: "Hits like a falling wall, and knows where the walls are. Don't stand with your back to one.",
 		rating: "hard",
+		// (Gathering blows as heavy as these costs them, since there's so long to see each coming: with one always due every
+		// three seconds, as sharp as hard, they won half their rounds. So they're as sharp as they come, and that's what makes
+		// it hard.)
 		level: with_(
-			"hard",
+			"savage",
 			{ parry: 0.45 },
-			{ charge: 2.6, clap: 2, rush: 1.6, string: 1.3, hover: 0.7, fetch: 0.4 },
-			{ options: ["charge", "clap"], every: 3 },
+			{ charge: 1.4, clap: 1.4, rush: 1.6, string: 1.3, hover: 0.7, fetch: 0.4 },
+			{ options: ["charge", "clap"], every: 5 },
 		),
 		colors: {
 			primary: 0x8a8a80,

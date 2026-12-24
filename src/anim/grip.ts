@@ -1,7 +1,10 @@
 import { HOLD, PROP_SPECS, type PropKind } from "../content/props";
 import { isPost, type SwingGone, type SwingPlace, swingOf, swungAs } from "../content/swings";
+import type { FighterState } from "../sim/fighter";
 import type { V } from "./ik";
+import { KERB } from "./kerbs";
 import type { P3 } from "./pose";
+import { newLie, type Terrain } from "./terrain";
 
 /**
  * Where the hands are on what they hold: under it as it's lifted, carried and thrown (`palmOn`), and on it all the way
@@ -49,6 +52,21 @@ export function palmOn(kind: PropKind, held: ArrayLike<number>, from: Readonly<V
 	out.z = z + b.z;
 }
 const clampTo = (v: number, most: number) => Math.min(most, Math.max(-most, v));
+
+const LIE = newLie();
+/**
+ * How much higher what they hold is drawn than it would be by their own feet (m), across a kerb from them: till it's well up
+ * in their hands, it's on the ground there is under it. `down` is how far down the ground has them, and `level` how much of
+ * that is the road's.
+ */
+export function heldUp(f: Readonly<FighterState>, alpha: number, ground: Terrain, down: number, level: number): number {
+	const kind = f.holdingKind;
+	if (f.holding < 0 || f.holdingPerson || !kind || !ground.levels) return 0;
+	const at = (i: number) => mix(f.heldWas[i] as number, f.heldAt[i] as number, alpha);
+	const [x, y, z, w] = [3, 4, 5, 6].map((i) => f.heldAt[i] as number) as [number, number, number, number];
+	ground.lay({ x: at(0), y: at(1), z: at(2) }, PROP_SPECS[kind].half, { x, y, z, w }, LIE, level);
+	return clampTo(LIE.up - down, KERB.down);
+}
 
 /** Turned back by a rotation (the same one its other way round turns it on). */
 function unturned(qx: number, qy: number, qz: number, qw: number, x: number, y: number, z: number): V {

@@ -76,9 +76,9 @@ export const MARKINGS: readonly Marking[] = [
 export const INSETS: readonly Inset[] = [
 	// The blisters where a crossing meets the pavement, and the plaza.
 	{ of: "blisters", at: { x0: -1.66, z0: -17.05, x1: 1.54, z1: -16.25 }, grid: [8, 2] },
-	{ of: "blisters", at: { x0: -1.66, z0: -11, x1: 1.54, z1: -10.2 }, grid: [8, 2] },
+	{ of: "blisters", at: { x0: -1.66, z0: -10.75, x1: 1.54, z1: -9.95 }, grid: [8, 2] },
 	{ of: "blisters", at: { x0: -15.55, z0: 1.92, x1: -14.75, z1: 4.32 }, grid: [2, 6] },
-	{ of: "blisters", at: { x0: -11, z0: 1.92, x1: -10.2, z1: 4.32 }, grid: [2, 6] },
+	{ of: "blisters", at: { x0: -10.75, z0: 1.92, x1: -9.95, z1: 4.32 }, grid: [2, 6] },
 	// In the roads: round covers, and square ones.
 	{ of: "manhole", at: { x0: -13.11, z0: -4.2, x1: -12.39, z1: -3.48 } },
 	{ of: "manhole", at: { x0: 12.44, z0: -2.52, x1: 13.16, z1: -1.8 } },

@@ -1,3 +1,4 @@
+import type { OwnKind } from "../app";
 import { DIFFICULTIES, type Difficulty } from "../content/ai";
 import { better, CHALLENGES, medalFor } from "../content/challenges";
 import { atLeast } from "../content/levels";
@@ -312,7 +313,7 @@ export function streak(played: readonly string[], today: string): { days: number
 
 /** A fight against the AI, finished: who played it, against what, and every round. */
 export interface FightRecord {
-	kind: "match" | "daily" | "ladder" | "survival";
+	kind: OwnKind;
 	hero: string;
 	/** The named opponent it was against (by id), if it was one. */
 	foe?: string;

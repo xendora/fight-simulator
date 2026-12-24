@@ -1,6 +1,7 @@
 import { GUARD } from "../content/flow";
 import { LESSONS, type Lesson } from "../content/lessons";
 import { KICKING_PARTS, MOVES, type MoveId } from "../content/moves";
+import { isOwnPower } from "../content/power";
 import type { SimEvent } from "../sim/events";
 import type { FighterState } from "../sim/fighter";
 
@@ -116,7 +117,7 @@ export class LessonRun {
 			case "tear":
 				return e.type === "hit" && e.attacker === me && e.move === "tear";
 			case "clap":
-				return e.type === "hit" && e.attacker === me && e.move === "clap";
+				return e.type === "hit" && e.attacker === me && isOwnPower(e.move);
 			case "breakOut":
 				return e.type === "burst" && e.who === me;
 			case "superHurl":

@@ -1,6 +1,7 @@
 import type { Made } from "../content/city";
 import type { GrabFinish } from "../content/grabs";
 import type { MoveId } from "../content/moves";
+import type { OwnPower } from "../content/power";
 import type { ShadeKind } from "../content/shades";
 import type { SwingId } from "../content/swings";
 import type { Spent } from "./openings";
@@ -37,7 +38,7 @@ export type SimEvent =
 				| "explosion"
 				| "superHurl"
 				| "tear"
-				| "clap"
+				| OwnPower
 				| "debris"
 				| "collapse"
 				| "shade";
@@ -59,6 +60,8 @@ export type SimEvent =
 			punish?: Spent;
 			/** The place did it (a blast, masonry, a wall they were flung into): whose doing that was. Left out: the attacker's. */
 			by?: 0 | 1 | null;
+			/** Something off the outside of a building came down on them: what that's made of. (Masonry, if it's not said.) */
+			made?: Made;
 			/** A shade's blow: which kind of shade's. */
 			shade?: ShadeKind;
 			point: Vec3;
@@ -70,7 +73,17 @@ export type SimEvent =
 			tick: number;
 			attacker: 0 | 1;
 			victim: 0 | 1;
-			move: MoveId | "stomp" | "thrownProp" | "swing" | "explosion" | "tear" | "clap" | "debris" | "collapse" | "shade";
+			move:
+				| MoveId
+				| "stomp"
+				| "thrownProp"
+				| "swing"
+				| "explosion"
+				| "tear"
+				| OwnPower
+				| "debris"
+				| "collapse"
+				| "shade";
 			/** A shade's blow: which kind of shade's. */
 			shade?: ShadeKind;
 			point: Vec3;
@@ -79,15 +92,15 @@ export type SimEvent =
 			gone: number;
 	  }
 	/**
-	 * A strike (or something swung, something thrown, or a shade's blow) turned aside: how heavy it was (0..1), and whether the one who turned it was in the middle
-	 * of being hit (`reeling`: see PARRY).
+	 * A strike (or something swung, something thrown, a lash of a scarf, or a shade's blow) turned aside: how heavy it was
+	 * (0..1), and whether the one who turned it was in the middle of being hit (`reeling`: see PARRY).
 	 */
 	| {
 			type: "parry";
 			tick: number;
 			attacker: 0 | 1;
 			victim: 0 | 1;
-			move: MoveId | "swing" | "thrownProp" | "shade";
+			move: MoveId | "swing" | "lash" | "thrownProp" | "shade";
 			shade?: ShadeKind;
 			point: Vec3;
 			strength: number;
@@ -104,7 +117,7 @@ export type SimEvent =
 			tick: number;
 			attacker: 0 | 1;
 			who: 0 | 1;
-			move: MoveId | "swing" | "thrownProp" | "shade";
+			move: MoveId | "swing" | "lash" | "thrownProp" | "shade";
 			point: Vec3;
 	  }
 	/** Two strikes met, and neither landed (see CLASH): each fighter's, and how heavy they were (0..1). */
@@ -148,14 +161,14 @@ export type SimEvent =
 	| { type: "pounce"; tick: number; who: 0 | 1 }
 	/** A tear-through dash setting off: from where, which way, whether from the air, and whether it was still resting (`bought`). */
 	| { type: "tear"; tick: number; who: 0 | 1; point: Vec3; dirX: number; dirZ: number; air: boolean; bought?: true }
-	/** The arms going wide for a thunderclap (see CLAP), and whether it was still resting (`bought`: see SUPER.costs). */
-	| { type: "clapStart"; tick: number; who: 0 | 1; bought?: true }
-	/** One being held long enough to count for something (see CLAP.held). */
-	| { type: "clapCharge"; tick: number; who: 0 | 1 }
+	/** Someone's own power started (`what`: see OWN_POWER), and whether it was still resting (`bought`: see SUPER.costs). */
+	| { type: "clapStart"; tick: number; who: 0 | 1; what: OwnPower; bought?: true }
+	/** One being held long enough to count for something (see GATHER.held). */
+	| { type: "clapCharge"; tick: number; who: 0 | 1; what: OwnPower }
 	/**
-	 * The hands met: a shockwave leaves `point` along (dirX, dirZ). Power 0..1;
+	 * A thunderclap's hands met: a shockwave leaves `point` along (dirX, dirZ). Power 0..1;
 	 * its front travels at `speed` (m/s) out to `reach` (metres), and stands
-	 * `height` above where it began.
+	 * `height` above where it began. Off the ground, `down`: how far down from level it's aimed (radians).
 	 */
 	| {
 			type: "clap";
@@ -168,7 +181,55 @@ export type SimEvent =
 			reach: number;
 			speed: number;
 			height: number;
+			down?: number;
 	  }
+	/** And one aimed down has come to the ground (or a floor, or a roof) there: how strong it still was (0..1). */
+	| { type: "clapLands"; tick: number; who: 0 | 1; point: Vec3; dirX: number; dirZ: number; strength: number }
+	/**
+	 * A fault line's fists went into the ground at `point`, and the break sets off along (dirX, dirZ): power 0..1, how
+	 * far it will get (metres) if nothing stops it, and how fast (m/s). And as it runs: where it has broken the ground
+	 * next, how strong it still is (0..1), and whether that's as far as it goes.
+	 */
+	| {
+			type: "fault";
+			tick: number;
+			who: 0 | 1;
+			point: Vec3;
+			dirX: number;
+			dirZ: number;
+			power: number;
+			reach: number;
+			speed: number;
+	  }
+	| {
+			type: "faultRun";
+			tick: number;
+			who: 0 | 1;
+			point: Vec3;
+			dirX: number;
+			dirZ: number;
+			strength: number;
+			last: boolean;
+	  }
+	/**
+	 * Her scarf left her hand at `point` along (dirX, dirY, dirZ): power 0..1, and how far it will get (metres) with
+	 * nothing in its way. And as far as it got: whether it has them (`them`), a guard of theirs, something solid or
+	 * nothing at all (`air`), where, and how far out that was. And whoever it had, let go of: in front of her, or (`short`)
+	 * before they got there.
+	 */
+	| {
+			type: "lash";
+			tick: number;
+			who: 0 | 1;
+			point: Vec3;
+			dirX: number;
+			dirY: number;
+			dirZ: number;
+			power: number;
+			reach: number;
+	  }
+	| { type: "lashEnd"; tick: number; who: 0 | 1; how: "them" | "guard" | "solid" | "air"; point: Vec3; far: number }
+	| { type: "lashHauled"; tick: number; who: 0 | 1; victim: 0 | 1; point: Vec3; short: boolean }
 	/** A car or van cut in two by one: which, whose, and the way the cut ran. */
 	| { type: "propSliced"; tick: number; prop: number; by: 0 | 1; point: Vec3; dirX: number; dirZ: number }
 	/** Came down hard from a jump or fall: strength 0..1. */
@@ -196,6 +257,11 @@ export type SimEvent =
 	 * or, `landed`, a section of it came down there (strength 0..1 by how much and how fast).
 	 */
 	| { type: "collapse"; tick: number; point: Vec3; chunks: number; landed: boolean; strength: number }
+	/**
+	 * Something off the outside of a building (an awning, a drainpipe: see content/outside.ts) came down there, that hard
+	 * (0..1): what it's made of, and whose doing it was. (That it was knocked off is a `smash` with no chunks.)
+	 */
+	| { type: "fittingLand"; tick: number; point: Vec3; made: Made; strength: number; by: 0 | 1 | null }
 	/** A street prop was hit (by a body, a strike or a blast); broke: it snapped, smashed or was wrecked. */
 	| {
 			type: "propHit";
@@ -269,17 +335,17 @@ export type SimEvent =
 			bold?: boolean;
 	  }
 	/**
-	 * Asked for and not to be had, once a press: a tear, a thunderclap, a super hurl or a way out of being hit
-	 * (`burst`) still resting (for `left` more ticks) or without the meter for it, a thunderclap with no ground under
-	 * them, breaking out of what can't be (`caught`: see BURST), or something they haven't the strength to lift
-	 * (`prop`: which).
+	 * Asked for and not to be had, once a press: a tear, their own power (`clap`: the button), a super hurl or a way out
+	 * of being hit (`burst`) still resting (for `left` more ticks) or without the meter for it, their own power with no
+	 * ground under them (or, for one that can be done off it, a second time in a jump: `once`), breaking out of what can't
+	 * be (`caught`: see BURST), or something they haven't the strength to lift (`prop`: which).
 	 */
 	| {
 			type: "refused";
 			tick: number;
 			who: 0 | 1;
 			what: "tear" | "clap" | "hurl" | "lift" | "burst";
-			why: "resting" | "meter" | "air" | "heavy" | "caught";
+			why: "resting" | "meter" | "air" | "once" | "heavy" | "caught";
 			left: number;
 			prop?: number;
 	  }

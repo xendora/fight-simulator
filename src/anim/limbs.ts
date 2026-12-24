@@ -46,6 +46,8 @@ const POINTED = 84;
  */
 const UPRIGHT = 0.3;
 const PUT_DOWN = 0.03;
+/** With no room for a foot flat, how much of the way up onto its toes is gone back at a time, looking for some. */
+const UP_ON_THEM = 1 / 24;
 /** A knee pointing more up or down than this (the share of it that's level) says nothing of which way its foot goes. */
 const LEVEL = 0.35;
 /** The sole's two ends as balls, from the ankle (standard body, m), which are what has to be kept out of things. */
@@ -287,6 +289,13 @@ function turnFoot(
 			else between(tried, flat, hung, k);
 			if (room(ankle, tried)) least = k;
 			else most = k;
+		}
+		// (Flat, its toes can be in the foot of what it's right up against, a kerb, say, where up on them they're clear of it.)
+		if (least === 0 && pose.down && upright && !room(ankle, flat)) {
+			for (let k = 1 - UP_ON_THEM; k > 0 && least === 0; k -= UP_ON_THEM) {
+				tipped(tried, flat, down * k);
+				if (room(ankle, tried)) least = k;
+			}
 		}
 		if (upright) tipped(hung, flat, down * least);
 		else between(hung, flat, hung, least);

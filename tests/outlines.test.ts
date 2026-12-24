@@ -2,62 +2,16 @@ import { describe, expect, it } from "vitest";
 import { heroes } from "../src/content/fighters";
 import { opponentDef, ROSTER } from "../src/content/ladder";
 import { OUTLINES } from "../src/content/outlines";
-import { SUITS, wearing } from "../src/content/suits";
+import { SIGHTS, seenAs } from "../src/content/sight";
+import { SUITS, wearing, wornApart } from "../src/content/suits";
 
 /**
  * The line round each of the two of them is there to tell them apart by, however somebody sees colour. How far apart
  * two colours are is worked out as they're seen (CIEDE2000), after what each kind of colour blindness makes of them
- * (Machado, Oliveira and Fernandes, 2009, at its strongest).
+ * at its strongest (see src/content/sight.ts).
  */
 
-type Three = [number, number, number];
-type Sight = readonly [Three, Three, Three];
-
-const SIGHT: Record<string, Sight> = {
-	"every colour": [
-		[1, 0, 0],
-		[0, 1, 0],
-		[0, 0, 1],
-	],
-	"no red cones": [
-		[0.152286, 1.052583, -0.204868],
-		[0.114503, 0.786281, 0.099216],
-		[-0.003882, -0.048116, 1.051998],
-	],
-	"no green cones": [
-		[0.367322, 0.860646, -0.227968],
-		[0.280085, 0.672501, 0.047413],
-		[-0.01182, 0.04294, 0.968881],
-	],
-	"no blue cones": [
-		[1.255528, -0.076749, -0.178779],
-		[-0.078411, 0.930809, 0.147602],
-		[0.004733, 0.691367, 0.3039],
-	],
-};
-
-const times = (m: Sight, v: Three) => m.map((r) => r[0] * v[0] + r[1] * v[1] + r[2] * v[2]) as Three;
-const linear = (hex: number) =>
-	[16, 8, 0].map((by) => {
-		const c = ((hex >> by) & 255) / 255;
-		return c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4;
-	}) as Three;
-
-/** A colour (linear RGB) as lightness, and how red and how yellow it is. */
-function lab(rgb: Three): Three {
-	const [x, y, z] = times(
-		[
-			[0.4124, 0.3576, 0.1805],
-			[0.2126, 0.7152, 0.0722],
-			[0.0193, 0.1192, 0.9505],
-		],
-		rgb.map((v) => Math.min(1, Math.max(0, v))) as Three,
-	);
-	const f = (v: number) => (v > 0.008856 ? Math.cbrt(v) : 7.787 * v + 16 / 116);
-	const [fx, fy, fz] = [f(x / 0.95047), f(y), f(z / 1.08883)];
-	return [116 * fy - 16, 500 * (fx - fy), 200 * (fy - fz)];
-}
-
+type Three = readonly [number, number, number];
 const rad = (degrees: number) => (degrees * Math.PI) / 180;
 
 /** CIEDE2000: about 2 can just be seen side by side, and 12 is the least two fighters should be. */
@@ -90,8 +44,6 @@ function apart(p: Three, q: Three): number {
 	return Math.sqrt(dl * dl + dc * dc + dh * dh + twist * dc * dh);
 }
 
-const seenAs = (sight: Sight, hex: number) => lab(times(sight, linear(hex)));
-
 describe("a line round each fighter, always the same two colours", () => {
 	it("measures colours as they're published to", () => {
 		// (Three of the pairs Sharma, Wu and Dalal give to check it by.)
@@ -100,7 +52,7 @@ describe("a line round each fighter, always the same two colours", () => {
 		expect(apart([60.2574, -34.0099, 36.2677], [60.4626, -34.1751, 39.4387])).toBeCloseTo(1.2644, 3);
 	});
 
-	it.each(Object.entries(SIGHT))("are far apart to somebody who sees %s", (_name, sight) => {
+	it.each(Object.entries(SIGHTS))("are far apart to somebody who sees %s", (_name, sight) => {
 		const [one, two] = OUTLINES.colours;
 		expect(apart(seenAs(sight, one), seenAs(sight, two))).toBeGreaterThan(40);
 	});
@@ -109,7 +61,7 @@ describe("a line round each fighter, always the same two colours", () => {
 		// (Every hero in each of their suits against every other hero and everyone on the ladder.)
 		const colour = (look: { primary: number; gritty?: { primary: number } }) => look.gritty?.primary ?? look.primary;
 		const foes = [...heroes(), ...ROSTER.map((o) => opponentDef(o))];
-		const near = Object.values(SIGHT).map((sight) => {
+		const near = Object.values(SIGHTS).map((sight) => {
 			let n = 0;
 			for (const hero of heroes())
 				for (const suit of [undefined, ...SUITS.filter((s) => s.hero === hero.name)])
@@ -123,8 +75,31 @@ describe("a line round each fighter, always the same two colours", () => {
 		expect(Math.min(...near)).toBeGreaterThan(0);
 	});
 
+	it("and two people who have both chosen the same hero aren't in the same suit, whatever the first has on", () => {
+		// (By what most of the body is, in both looks. To somebody who can't tell all colours apart, some heroes haven't
+		// two suits that differ enough: then it's as good as the best of them.)
+		for (const hero of heroes())
+			for (const suit of SUITS.filter((s) => s.hero === hero.name)) {
+				const first = wearing(hero, suit);
+				const second = wornApart(first, hero);
+				expect({ ...second, look: undefined }).toEqual({ ...hero, look: undefined });
+				const colours = ({ look }: typeof first) => [look.primary, look.gritty?.primary ?? look.primary];
+				const between = (other: typeof first, sights: (typeof SIGHTS)[string][]) =>
+					Math.min(
+						...sights.flatMap((sight) =>
+							colours(first).map((c, i) => apart(seenAs(sight, c), seenAs(sight, colours(other)[i] ?? c))),
+						),
+					);
+				const all = Object.values(SIGHTS);
+				const best = Math.max(...SUITS.filter((s) => s.hero === hero.name).map((s) => between(wearing(hero, s), all)));
+				expect(between(second, all), `${hero.name}, ${suit.id}`).toBeGreaterThan(best * 0.75);
+				expect(between(second, [SIGHTS["every colour"] as (typeof SIGHTS)[string]]), suit.id).toBeGreaterThan(12);
+			}
+	});
+
 	it("are light enough to be seen on a dark street, and neither is much the lighter", () => {
-		const light = OUTLINES.colours.map((c) => lab(linear(c))[0]) as [number, number];
+		const every = SIGHTS["every colour"] as (typeof SIGHTS)[string];
+		const light = OUTLINES.colours.map((c) => seenAs(every, c)[0]) as [number, number];
 		expect(Math.min(...light)).toBeGreaterThan(60);
 		expect(Math.abs(light[0] - light[1])).toBeLessThan(15);
 	});

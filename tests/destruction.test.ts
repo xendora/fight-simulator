@@ -223,8 +223,8 @@ describe("rubble", () => {
 			if (d.structureOf(i) !== kiosk || d.state(i) === INTACT) continue;
 			const def = d.def(i);
 			if (def.kind === "fitting") {
-				// (Furniture keeps its size.)
-				expect(d.size(i)).toEqual(def.half);
+				// (Furniture keeps its size. An awning folds up: see outside.test.ts.)
+				if (!def.outside) expect(d.size(i)).toEqual(def.half);
 				continue;
 			}
 			if (d.state(i) === GONE) {

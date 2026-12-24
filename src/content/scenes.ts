@@ -158,7 +158,7 @@ export type Act =
 	| { do: "pounce" }
 	/** Tear through, straight at them (and whatever's between). */
 	| { do: "tear" }
-	/** A thunderclap, held for this share of its full power. */
+	/** Their hero's own power (a thunderclap, a fault line), held for this share of all it has. */
 	| { do: "clap"; power: number }
 	/** Pick up the nearest thing that can be thrown, and throw it at them. */
 	| { do: "lift" };

@@ -130,6 +130,10 @@ const stillThere = pastCut.greaterThanEqual(0);
 /** 1 along the cut's edge (the sheet metal's bare edge, a couple of centimetres), 0 elsewhere. */
 const atCut = float(1).sub(smoothstep(0.01, 0.024, pastCut));
 
+/** A car's lights: what they're made of, and what they give off (each point has its lamp's own colour). Every car's are these two. */
+const lampColour = materialColor.mul(vertexColor());
+const lampGlow = materialEmissive.mul(vertexColor());
+
 /** A material for part of a car: drawn only on its own side of the car's cut. */
 export function cutaway<T extends THREE.NodeMaterial>(material: T): T {
 	material.maskNode = stillThere;
@@ -622,8 +626,8 @@ export class CarModel {
 		this.glass = glassMaterial();
 		// The lights: a headlight warm white, a tail light red (by their vertices' colours: one shader for both).
 		const lights = new THREE.MeshStandardNodeMaterial({ color: 0xfff4c2, emissive: 0xffe9a0, emissiveIntensity: 1.2 });
-		lights.colorNode = materialColor.mul(vertexColor());
-		lights.emissiveNode = materialEmissive.mul(vertexColor());
+		lights.colorNode = lampColour;
+		lights.emissiveNode = lampGlow;
 		lights.side = THREE.DoubleSide;
 		lights.shadowSide = THREE.BackSide;
 		this.lights = cutaway(lights);

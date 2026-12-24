@@ -6,15 +6,17 @@ import type { Clearance } from "../anim/clearance";
 import type { Drawn } from "../anim/contact";
 import { Ease } from "../anim/ease";
 import type { Step } from "../anim/gait";
+import { heldUp } from "../anim/grip";
 import { strikingLimb } from "../anim/moveAnims";
 import { SKIN } from "../anim/pair";
 import type { Pose } from "../anim/pose";
 import { limpFrame, Ragdoll } from "../anim/ragdoll";
+import { type Caught, caughtIn, newCaught } from "../anim/scarf";
 import { newJoints } from "../anim/skeleton";
 import type { Terrain } from "../anim/terrain";
 import { bodyScale, type HeroLook } from "../content/fighters";
 import type { MoveId } from "../content/moves";
-import { CHARGE, CLAP, STOMP } from "../content/power";
+import { CHARGE, GATHER, isOwnPower, LASH, STOMP } from "../content/power";
 import { type FighterState, fullJumpTicks } from "../sim/fighter";
 import { angleDelta } from "../sim/vec";
 import { CapeView } from "./capeView";
@@ -54,6 +56,8 @@ export class FighterView {
 	/** Their cape, if they wear one, and its drawing. */
 	private readonly cape: WornCape | null = null;
 	private readonly capeView: CapeView | null = null;
+	/** The end of it, for whoever lashes it out (see LASH): made with the rest of them, and hidden till it's in their hand. */
+	private readonly scarfView: CapeView | null = null;
 	private frameDt = 0;
 	/** Knocked out: the body gone limp (it takes over from the animation). */
 	private ragdoll: Ragdoll | null = null;
@@ -68,6 +72,7 @@ export class FighterView {
 	readonly loose: THREE.Object3D[] = [];
 	/** Drawing offset that puts a held body in the grabber's hands. */
 	private readonly attach = new THREE.Vector3();
+	private readonly caught = newCaught();
 	private readonly va = new THREE.Vector3();
 	private readonly vb = new THREE.Vector3();
 	private readonly vc = new THREE.Vector3();
@@ -86,22 +91,29 @@ export class FighterView {
 		this.glowL = new ChargeGlow(state.def.look.accent);
 		this.rig.root.add(this.glow.group, this.glowL.group);
 		const cape = state.def.look.cape;
-		this.cape = capeOf(state.def.look);
+		this.cape = capeOf(state.def);
 		if (cape && this.cape) {
 			// (The gritty look has its own colours for it.)
 			const tone = look().shading === "pbr" ? (state.def.look.gritty?.cape ?? null) : null;
-			this.capeView = new CapeView(
-				this.cape.sheet,
-				tone?.color ?? cape.color,
-				tone?.lining ?? cape.lining,
-				tone !== null,
-				{
-					width: this.cape.cloth.wideAt(0.5),
-					length: cape.length,
-				},
-				{ emblem: state.def.look.emblem, wear: this.rig.wearNode, side: this.rig.side },
-			);
-			this.loose.push(this.capeView.mesh);
+			const drawn = (sheet: ConstructorParameters<typeof CapeView>[0], width: number, length: number) => {
+				const view = new CapeView(
+					sheet,
+					tone?.color ?? cape.color,
+					tone?.lining ?? cape.lining,
+					tone !== null,
+					{ width, length },
+					{ emblem: state.def.look.emblem, wear: this.rig.wearNode, side: this.rig.side },
+				);
+				this.loose.push(view.mesh);
+				return view;
+			};
+			this.capeView = drawn(this.cape.sheet, this.cape.cloth.wideAt(0.5), cape.length);
+			if (this.cape.scarf) {
+				// (The weave on it is as it would be about halfway out.)
+				this.scarfView = drawn(this.cape.scarf, this.cape.cloth.wideAt(1), LASH.reach[0]);
+				this.scarfView.mesh.name = "scarf";
+				this.scarfView.mesh.visible = false;
+			}
 		}
 	}
 
@@ -120,6 +132,7 @@ export class FighterView {
 		this.stars.group.visible = on;
 		this.glow.group.visible = on;
 		this.glowL.group.visible = on;
+		if (this.scarfView) this.scarfView.mesh.visible = on;
 	}
 
 	/**
@@ -174,10 +187,11 @@ export class FighterView {
 		const root = this.rig.root;
 		root.position.set(p.x + (c.x - p.x) * alpha, p.y + (c.y - p.y) * alpha - SKIN, p.z + (c.z - p.z) * alpha);
 		root.rotation.y = state.prevFacing + angleDelta(state.prevFacing, state.facing) * alpha + this.animator.yawed;
-		// Standing (or lying) on the ground as it now is: down in a crater, up on its lip.
-		if (this.terrain) {
-			root.position.y += this.terrain.settle(root.position.x, root.position.z, root.position.y + SKIN);
-		}
+		// Standing (or lying) on the ground as it now is: down in a crater, up on its lip, lower on a road.
+		const { x, y, z } = root.position;
+		const levels = this.terrain?.levels ?? null;
+		const down = this.terrain?.settle(x, z, y + SKIN) ?? 0;
+		root.position.y += down;
 		// (Where clearance had moved them to is about where it'll move them to again.)
 		const d = this.drawn;
 		d.state = state;
@@ -189,6 +203,9 @@ export class FighterView {
 		d.z = at.z + shift.z;
 		d.yaw = root.rotation.y;
 		d.scale = root.scale.x;
+		d.levels = levels;
+		d.level = levels?.glide(x, z) ?? 0;
+		d.held = this.terrain ? heldUp(state, alpha, this.terrain, down, d.level) : 0;
 	}
 
 	/**
@@ -254,9 +271,11 @@ export class FighterView {
 	/** Light on what strikes (a fist, foot, elbow, knee, the head or a shoulder) while charging, and through the swing of a charged strike. */
 	private updateGlow(state: Readonly<FighterState>, dt: number): void {
 		const a = state.action;
-		// (What was gathered has all gone into the blow that has just landed, or been knocked out of them. Left to fade
-		// there, and that as slowly as the blow slows time, it would hide what landed.)
-		if (state.hitStop > 0 || (a.kind === "attack" && a.connected)) {
+		// (What was gathered has all gone into the blow that has just landed, or the ground, or been knocked out of
+		// them. Left to fade there, and that as slowly as the blow slows time, it would hide what landed; and left where
+		// his hands met in the air, it would hang there as he's thrown back from it.)
+		const gone = a.kind === "attack" || a.kind === "fault" || a.aloft !== undefined;
+		if (state.hitStop > 0 || (gone && a.connected)) {
 			this.glow.reset();
 			this.glowL.reset();
 			return;
@@ -275,13 +294,14 @@ export class FighterView {
 			// (Fading out, it stays where the limb last was.)
 			if (level > 0) this.rig.localPosition(strikingLimb(a.move as MoveId), this.glowAt);
 		}
-		// A thunderclap gathers in both hands (a little even from a tap), and shows until they've met.
+		// A hero's own power gathers in both hands (a little even from a tap), and shows until it has gone. A scarf, in
+		// the one that has it. (What's left of it goes on with the hands: an arm flung out after a scarf leaves it behind.)
 		let both = 0;
-		if (a.kind === "clap" && !a.connected) {
-			both = 0.25 + 0.75 * (a.power ?? Math.min(1, (a.charge ?? 0) / CLAP.max));
+		if (isOwnPower(a.kind)) {
 			this.rig.localPosition("fistR", this.glowAt);
 			this.rig.localPosition("fistL", this.glowLAt);
-			level = both;
+			if (!a.connected) level = 0.25 + 0.75 * (a.power ?? Math.min(1, (a.charge ?? 0) / GATHER.max));
+			if (a.kind !== "lash") both = level;
 		}
 		this.glowL.update(both, this.glowLAt, dt);
 		this.glow.update(level, this.glowAt, dt);
@@ -320,8 +340,26 @@ export class FighterView {
 
 	/** The cape follows the body as finally drawn, and is kept out of everything solid too. */
 	private drawCape(clearance: Clearance, at: Readonly<CapePlace>): void {
-		this.cape?.update(this.frameDt, this.joints, at, clearance);
+		this.cape?.update(this.frameDt, this.joints, at, clearance, this.drawn.state);
 		this.capeView?.update();
+	}
+
+	/**
+	 * And the end of it that's out of their hand, once both of them are as they'll be drawn (`foe`: the other, whom it
+	 * may be round; `alpha`: how far between the last two ticks). It's kept out of everything solid too.
+	 */
+	drawScarf(state: Readonly<FighterState>, alpha: number, foe: FighterView | null, clearance: Clearance): void {
+		if (!this.scarfView || !this.cape) return;
+		const out = this.cape.lash(this.frameDt, alpha, state, foe?.asCaught() ?? null, clearance);
+		this.scarfView.mesh.visible = out;
+		if (out) this.scarfView.update();
+	}
+
+	/** Their body as a scarf goes round it. */
+	private asCaught(): Readonly<Caught> {
+		const { position, rotation, scale } = this.rig.root;
+		const at = { x: position.x, y: position.y, z: position.z, yaw: rotation.y, scale: scale.x };
+		return caughtIn(this.joints, at, this.bulk, this.caught);
 	}
 
 	/**

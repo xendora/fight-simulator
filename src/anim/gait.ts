@@ -2,6 +2,7 @@ import type { Motion } from "../content/motion";
 import type { Vec3 } from "../sim/vec";
 import type { Place } from "./contact";
 import { solveTwoBone, type V } from "./ik";
+import { KERB, type Levels } from "./kerbs";
 import { FOOT } from "./limbs";
 import type { P3, Pose } from "./pose";
 import { BODY } from "./skeleton";
@@ -19,6 +20,12 @@ import { BODY } from "./skeleton";
  * All of it is laid over the pose the animator has come to, after that has eased and been held to a limb's speed: a
  * foot that stands still in the world is going backward under a runner at the whole speed of the run. How long the
  * strides are, how high the feet come and how much of the rest of them goes with it is whoever's it is (`Motion`).
+ *
+ * **Kerbs.** A city's roads lie lower than its pavements (kerbs.ts), and a body crossing over glides from the one to the
+ * other. Its feet don't: each is as high as the ground it's on, comes down with all of it on the road or its ankle well
+ * in on the pavement, never on the edge between, and is up over a kerb before it gets there. So everything here goes by
+ * how high a foot is over ground of its own (`Foot.at`, `Foot.drawn`), and how far that ground is above or below where
+ * the body has the floor (`Foot.floor`) is laid on last of all, and off again first.
  */
 
 /** What somebody's feet are doing this frame. None: they go where the pose has them. */
@@ -121,6 +128,19 @@ const FLAT = 0.1;
 const TWISTED = 0.9;
 /** How quickly a foot in the air comes round to the way it'll come down (1/s). */
 const COME_ROUND = 24;
+/** How quickly a foot's picked up over a kerb (m/s), and how long before it's there, where it's the pose that has it (s). */
+const RISES = 3;
+const SOON = 0.045;
+/**
+ * Down on a road from up on a pavement, a foot comes down toes first, its heel this far up at the most (degrees); and it's
+ * on those for as long as its leg lacks the length. (It's lower there than the body's floor by at least so much: m.)
+ */
+const TOES_DOWN = 28;
+const LOWER = 0.01;
+/** On its way to one side of a kerb, a foot goes to the other only if that's so much nearer (m): halfway there, or later. */
+const KEEPS_TO = [0.06, 0.2] as const;
+/** An ankle no higher than this is over the ground right under it, and one as high as this goes with the body (world, m). */
+const LOW = [0.2, 0.6] as const;
 
 /** The hips against the chest as they stride (degrees each way), and the arms (m, for the standard body). */
 const HIPS = 9;
@@ -176,9 +196,23 @@ interface Foot {
 	heel: number;
 	left: number;
 	lands: number;
-	/** The ankle, with the sole flat or on its way between two places (rig, standard body); and as it's drawn. */
+	/**
+	 * The ankle, with the sole flat or on its way between two places (rig, standard body); and as it's drawn. Both as if
+	 * the ground it's over were the body's own floor.
+	 */
 	readonly at: P3;
 	readonly drawn: P3;
+	/** How high the ground is that it's on, or that it's going over to (world, m); and over the body's own floor (rig). */
+	level: number;
+	floor: number;
+	/** How far it comes down from where it was going, to be all on a kerb or all off it (world, m); and how high that is. */
+	readonly beside: { x: number; z: number };
+	onto: number;
+	/** Picked up off one side of a kerb before its time, it's on its way to where it comes down after this. */
+	next: boolean;
+	/** Where it was drawn last (world). */
+	wasX: number;
+	wasZ: number;
 }
 
 const newFoot = (side: 1 | -1): Foot => ({
@@ -197,13 +231,36 @@ const newFoot = (side: 1 | -1): Foot => ({
 	lands: 0,
 	at: [0, 0, 0],
 	drawn: [0, 0, 0],
+	level: 0,
+	floor: 0,
+	beside: { x: 0, z: 0 },
+	onto: 0,
+	next: false,
+	wasX: 0,
+	wasZ: 0,
 });
+
+/**
+ * Where a foot's to come down (rig), which way it'll point there, and how far they'll have gone on by then. Some of that's
+ * in where it's to be now already (`past`): it reaches out, and comes back with the ground.
+ */
+interface Landing {
+	x: number;
+	z: number;
+	way: number;
+	onLeft: number;
+	onFwd: number;
+	pastLeft: number;
+	pastFwd: number;
+}
 
 /** What's laid over the pose for the stride, so it can be taken off again. */
 interface Sway {
 	hip: P3;
 	handL: P3;
 	handR: P3;
+	footL: P3;
+	footR: P3;
 	pelvisYaw: number;
 	lean: number;
 	side: number;
@@ -213,6 +270,8 @@ const noSway = (): Sway => ({
 	hip: [0, 0, 0],
 	handL: [0, 0, 0],
 	handR: [0, 0, 0],
+	footL: [0, 0, 0],
+	footR: [0, 0, 0],
 	pelvisYaw: 0,
 	lean: 0,
 	side: 0,
@@ -253,11 +312,16 @@ export class Gait {
 	private c = 1;
 	private s = 0;
 	private k = 1;
+	/** How low the ground is where, and how far down that has them (see `Place`); and whether their feet have found it yet. */
+	private levels: Levels | null = null;
+	private level = 0;
+	private found = false;
 
 	/** Nothing of it left: they're drawn some other way altogether. */
 	none(): void {
 		Object.assign(this.sway, noSway());
 		this.known = false;
+		this.found = false;
 		this.going = false;
 		this.on = 0;
 		this.pace = 0;
@@ -274,7 +338,7 @@ export class Gait {
 	/** Take off what the stride laid over the pose, before that's eased on to the next. */
 	off(out: Pose): void {
 		const { sway } = this;
-		for (const key of ["hip", "handL", "handR"] as const) {
+		for (const key of ["hip", "handL", "handR", "footL", "footR"] as const) {
 			for (let i = 0; i < 3; i++) out[key][i] = (out[key][i] as number) - (sway[key][i] as number);
 		}
 		for (const key of ["pelvisYaw", "lean", "side", "twist"] as const) out[key] -= sway[key];
@@ -285,6 +349,7 @@ export class Gait {
 	 *
 	 * @param out the pose as it's eased and limited, and `target` what it's on its way to, whose feet are where they stand
 	 * @param at where they're drawn, and `scale` their size against the standard body
+	 * @param up how far off the ground they are, in the air (m)
 	 */
 	lay(
 		out: Pose,
@@ -293,6 +358,7 @@ export class Gait {
 		at: Readonly<Place>,
 		scale: number,
 		dt: number,
+		up = 0,
 	): void {
 		const far = Math.hypot(at.x - this.x, at.z - this.z);
 		this.x = at.x;
@@ -304,7 +370,10 @@ export class Gait {
 		this.fell[0] = 0;
 		this.fell[1] = 0;
 		// (Put somewhere else altogether: they start again from how they stand there.)
-		if (far > 1.5 * scale) this.known = false;
+		if (far > 1.5 * scale) this.known = this.found = false;
+		this.levels = at.levels ?? null;
+		this.level = this.levels ? (at.level ?? 0) : 0;
+		for (const foot of this.feet) foot.floor = (foot.level - this.level) / scale;
 		const tipped = Math.abs(out.bodyPitch) > 25 || Math.abs(target.bodyPitch) > 25;
 		const spun = Math.abs(out.spin) > 25 || Math.abs(target.spin) > 25;
 		const skims = footing?.how === "skim";
@@ -334,9 +403,52 @@ export class Gait {
 		}
 		for (const [i, foot] of this.feet.entries()) {
 			if (feet) this.place(out, target, foot, i as 0 | 1, walking, dt);
-			else if (skims) this.skim(out, foot, i as 0 | 1);
-			else if (!tipped && !spun) this.flat(out, target, foot, i as 0 | 1);
+			else {
+				if (this.levels) this.over(out, this.levels, foot, i as 0 | 1, up, dt);
+				if (skims) this.skim(out, foot, i as 0 | 1);
+				else if (!tipped && !spun) this.flat(out, target, foot, i as 0 | 1);
+			}
+			// And on the ground it's over, wherever the body has its own.
+			const { floor } = foot;
+			const [cp, sp] = [Math.cos(out.bodyPitch * DEG), Math.sin(out.bodyPitch * DEG)];
+			const laid = i === 0 ? this.sway.footL : this.sway.footR;
+			const ankle = i === 0 ? out.footL : out.footR;
+			laid[1] = floor * cp;
+			laid[2] = -floor * sp;
+			ankle[1] += laid[1];
+			ankle[2] += laid[2];
 		}
+		this.found = true;
+	}
+
+	/** The highest the ground is under a foot whose ankle's here (rig), pointing this way, and where it's about to be, as it's going. */
+	private ahead(levels: Levels, foot: Readonly<Foot>, x: number, z: number, way: number, dt: number): number {
+		const { c, s, k } = this;
+		const [wx, wz] = [this.x + (x * c + z * s) * k, this.z + (-x * s + z * c) * k];
+		const now = levels.underFoot(wx, wz, this.yaw + way, k);
+		if (dt <= 0 || !this.found) return now;
+		const on = SOON / dt;
+		return Math.max(now, levels.underFoot(wx + (wx - foot.wasX) * on, wz + (wz - foot.wasZ) * on, this.yaw + way, k));
+	}
+
+	/**
+	 * A foot the pose has where it is: over whatever ground is under it, and up over a kerb it's about to come to; or, well
+	 * off the ground, with the rest of them.
+	 */
+	private over(out: Readonly<Pose>, levels: Levels, foot: Foot, i: 0 | 1, up: number, dt: number): void {
+		const { c, s, k } = this;
+		const [x, y, z] = this.fromPose(out, i === 0 ? out.footL : out.footR, foot.at);
+		const [wx, wz] = [this.x + (x * c + z * s) * k, this.z + (-x * s + z * c) * k];
+		const way = heading(out, i);
+		const now = levels.underFoot(wx, wz, this.yaw + way, k);
+		if (!this.found) foot.level = now;
+		const by = this.ahead(levels, foot, x, z, way, dt) - foot.level;
+		foot.level += Math.max(-RISES * dt, Math.min(RISES * dt, by));
+		foot.level = Math.max(foot.level, now - Math.max(0, y - SOLE) * k);
+		foot.wasX = wx;
+		foot.wasZ = wz;
+		const share = 1 - smooth((y * k + up - LOW[0]) / (LOW[1] - LOW[0]));
+		foot.floor = ((foot.level - this.level) * share) / k;
 	}
 
 	/** When in the stride a foot comes down (0..1), and how long it's on the ground for against the usual. */
@@ -390,13 +502,18 @@ export class Gait {
 			foot.left = 0;
 			foot.down = false;
 			foot.stepped = false;
+			foot.beside.x = 0;
+			foot.beside.z = 0;
 			if (foot.at[1] >= HELD_UP) continue;
 			// (Up on its toes, it's flat a little further back. With its knee behind it, that high, it's in the air.)
 			KNEEL[0] = Math.sin(foot.way);
 			KNEEL[2] = Math.cos(foot.way);
 			for (let n = 0; n < 3; n++) foot.drawn[n] = foot.at[n] as number;
 			const heel = heelFor(foot.at[1]);
-			if (heel - this.leaning(out, foot, KNEEL) < TOES.most) this.plant(foot, heel);
+			if (heel - this.leaning(out, foot, KNEEL) >= TOES.most) continue;
+			this.plant(foot, heel);
+			// (On the edge of a kerb, it's to be put down again on the one side of it or the other.)
+			if (this.levels?.firm(foot.x, foot.z, foot.yaw, this.k) === false) this.pick(foot, STEP_UP[0]);
 		}
 	}
 
@@ -414,6 +531,14 @@ export class Gait {
 		foot.x = this.x + (x * this.c + z * this.s) * this.k;
 		foot.z = this.z + (-x * this.s + z * this.c) * this.k;
 		foot.yaw = this.yaw + foot.way;
+		this.rest(foot);
+	}
+
+	/** The ground a foot's standing on, and that against where they are now. */
+	private rest(foot: Foot): void {
+		if (!this.levels) return;
+		foot.level = this.levels.underFoot(foot.x, foot.z, foot.yaw, this.k);
+		foot.floor = (foot.level - this.level) / this.k;
 	}
 
 	/** Where a foot that's on the ground has got to in the rig, now that's moved on. */
@@ -435,11 +560,17 @@ export class Gait {
 		for (let i = 0; i < 3; i++) foot.at[i] = foot.drawn[i] as number;
 		foot.left = foot.heel;
 		foot.heel = 0;
+		foot.beside.x = 0;
+		foot.beside.z = 0;
+		foot.onto = foot.level;
 	}
 
-	/** Somewhere on the ground (rig) brought in to where the leg reaches, with the heel up this far as it lands. */
-	private within(out: Readonly<Pose>, foot: Foot, x: number, z: number, heel: number): V {
-		hipOf(out, foot.side);
+	/**
+	 * Somewhere on the ground (rig) brought in to where the leg reaches, with the heel up this far as it lands, and that
+	 * ground so much higher or lower than the body's own.
+	 */
+	private within(out: Readonly<Pose>, foot: Foot, x: number, z: number, heel: number, floor = foot.floor): V {
+		hipOf(out, foot, floor);
 		const up = HIP.y - ankleAt(heel);
 		const far = Math.sqrt(Math.max(0, LEG * LEG - up * up));
 		const short = Math.min(1, far / Math.max(1e-6, Math.hypot(x - HIP.x, z - HIP.z)));
@@ -450,19 +581,101 @@ export class Gait {
 
 	/** How much too short a leg is to have its foot where that's on the ground (m): up on its toes, if it's behind them. */
 	private short(out: Readonly<Pose>, foot: Foot): number {
-		hipOf(out, foot.side);
+		hipOf(out, foot);
 		const sin = Math.sin(foot.way);
 		const cos = Math.cos(foot.way);
 		const x = foot.at[0] - HIP.x;
 		const z = foot.at[2] - HIP.z;
-		const heel = x * sin + z * cos < 0 ? HEEL_OFF : 0;
+		const heel = x * sin + z * cos < 0 || foot.floor < -LOWER ? HEEL_OFF : 0;
 		const on = forward(heel);
 		return Math.hypot(x + sin * on, ankleAt(heel) - HIP.y, z + cos * on) - LEG;
 	}
 
-	/** On with a step, to come down here (rig) in this long, or as near it as the leg goes. Down? */
-	private step(out: Readonly<Pose>, foot: Foot, x_: number, z_: number, due: number, dt: number): boolean {
-		const { x, z } = this.within(out, foot, x_, z_, foot.lands);
+	/**
+	 * Where a foot's on its way to (rig): as near where it comes down as the leg goes, and clear of the edge of any kerb
+	 * there. That's worked out from where they'll have got to by then, or it's `now`.
+	 */
+	private landing(out: Readonly<Pose>, foot: Foot, to: Readonly<Landing>, now: boolean): V {
+		const { levels, c, s, k } = this;
+		if (!levels) return this.within(out, foot, to.x, to.z, foot.lands);
+		const [px, pz] = now ? [0, 0] : [to.pastLeft, to.pastFwd];
+		const [bx, bz] = now ? [0, 0] : [to.onLeft + px, to.onFwd + pz];
+		const [rx, rz] = [this.x + (bx * c + bz * s) * k, this.z + (-bx * s + bz * c) * k];
+		const level = levels.glide(rx, rz);
+		const yaw = this.yaw + to.way;
+		const { beside } = foot;
+		beside.x = 0;
+		beside.z = 0;
+		// On whichever side of a kerb it's least out of its way. (And on that one till the other's a good deal nearer: it
+		// isn't to be on its way to the one, and then to the other.)
+		const own = foot.onto > -KERB.down / 2;
+		const usual = foot.lands;
+		let least = Number.POSITIVE_INFINITY;
+		for (const high of [own, !own]) {
+			const floor = (high ? -level : -KERB.down - level) / k;
+			const lands = toesFirst(usual, floor);
+			const spot = this.within(out, foot, to.x - px, to.z - pz, lands, floor);
+			const [wx, wz] = [rx + (spot.x * c + spot.z * s) * k, rz + (-spot.x * s + spot.z * c) * k];
+			if (!levels.nearAt(wx, wz)) {
+				foot.onto = levels.at(wx, wz);
+				break;
+			}
+			const [hx, hz, up] = [HIP.x - spot.x, HIP.z - spot.z, HIP.y - ankleAt(lands)];
+			const reaches = (dx: number, dz: number) =>
+				Math.hypot((dx * c - dz * s) / k - hx, up, (dx * s + dz * c) / k - hz) <= LEG + 1e-3;
+			const firm = levels.beside(wx, wz, yaw, k, high, reaches, MORE);
+			if (!firm) {
+				// (Nowhere: it's put down there as it is, on whatever is highest under it, if the other side's no better.)
+				if (least < Number.POSITIVE_INFINITY) continue;
+				MORE.x = MORE.z = 0;
+			}
+			const [mx, mz] = [spot.x + (MORE.x * c - MORE.z * s) / k, spot.z + (MORE.x * s + MORE.z * c) / k];
+			const other = high === own ? 0 : KEEPS_TO[foot.through < 0.5 ? 0 : 1];
+			const far = Math.hypot(mx - to.x + px, mz - to.z + pz) + other + (firm ? 0 : 1);
+			if (far >= least) continue;
+			least = far;
+			beside.x = MORE.x;
+			beside.z = MORE.z;
+			foot.onto = levels.underFoot(wx + MORE.x, wz + MORE.z, yaw, k);
+			foot.lands = lands;
+		}
+		return this.moved(
+			foot,
+			this.within(out, foot, to.x, to.z, foot.lands, (foot.onto - (now ? this.level : level)) / k),
+		);
+	}
+
+	/** How far up on its toes a foot is that's down on a road, the hips still up by the pavement: as far as the leg lacks (degrees). */
+	private tiptoe(out: Readonly<Pose>, foot: Readonly<Foot>): number {
+		if (foot.floor > -LOWER) return 0;
+		hipOf(out, foot);
+		const [sin, cos] = [Math.sin(foot.way), Math.cos(foot.way)];
+		const lacks = (heel: number) => {
+			const on = forward(heel);
+			const [x, z] = [foot.at[0] + sin * on - HIP.x, foot.at[2] + cos * on - HIP.z];
+			return Math.hypot(x, ankleAt(heel) - HIP.y, z) > LEG;
+		};
+		if (!lacks(0)) return 0;
+		let [from, to] = [0, HEEL_OFF];
+		for (let n = 0; n < 6; n++) {
+			const half = (from + to) / 2;
+			if (lacks(half)) from = half;
+			else to = half;
+		}
+		return to;
+	}
+
+	/** A foot's place (rig), and as far out of it as it was to be put down (`Foot.beside`). */
+	private moved({ beside }: Readonly<Foot>, spot: V): V {
+		const { c, s, k } = this;
+		spot.x += (beside.x * c - beside.z * s) / k;
+		spot.z += (beside.x * s + beside.z * c) / k;
+		return spot;
+	}
+
+	/** On with a step, to come down there in this long, or as near it as the leg goes. Down? */
+	private step(out: Readonly<Pose>, foot: Foot, to: Readonly<Landing>, due: number, dt: number): boolean {
+		const { x, z } = this.landing(out, foot, to, due <= 1.5 * dt);
 		const left = Math.max(due, Math.hypot(x - foot.at[0], z - foot.at[2]) / SWUNG);
 		if (dt > 0 && left > due + dt && foot.through > 0.5) {
 			// (Nearly down, and it's to come down somewhere else: up again on the way there, from where it is.)
@@ -481,6 +694,16 @@ export class Gait {
 		foot.at[0] += (x + Math.sin(foot.way) * on - foot.at[0]) * k;
 		foot.at[1] += (ankleAt(foot.lands) - foot.at[1]) * k;
 		foot.at[2] += (z + Math.cos(foot.way) * on - foot.at[2]) * k;
+		if (this.levels) {
+			// Up onto a kerb by halfway through the step; or sooner, where there's one it's about to be over.
+			const half = smooth(2 * was);
+			const share = half >= 1 ? 1 : (smooth(2 * now) - half) / (1 - half);
+			const soon = this.ahead(this.levels, foot, foot.at[0], foot.at[2], foot.way, dt);
+			const up = Math.min(RISES * dt, Math.max((foot.onto - foot.level) * share, soon - foot.level));
+			// (And down off one with the rest of the step, but not till it's clear of it.)
+			foot.level += up > 0 ? up : (Math.max(foot.onto, soon) - foot.level) * k;
+			foot.floor = (foot.level - this.level) / this.k;
+		}
 		if (now < 1) return false;
 		this.plant(foot, foot.lands);
 		return true;
@@ -507,13 +730,15 @@ export class Gait {
 			const contact = Math.min(usual * this.lasts(i), length * 0.92);
 			const share = contact / length;
 			const ph = (this.phase + this.comes(i)) % 1;
-			const down = ph < share;
+			foot.next &&= ph < share;
+			const down = ph < share && !foot.next;
 			// Where it comes down: ahead of the hips the way they go, and out to its own side of them. (Late, it's wherever
 			// it would have got to by now.)
-			const due = down ? 0 : ((1 - ph) * length) / speed;
-			const along = down ? (0.5 - ph / share) * contact : contact / 2 + Math.min(REACHES, speed * due);
-			const x = left * along + Math.cos(turned) * width * foot.side;
-			const z = fwd * along - Math.sin(turned) * width * foot.side;
+			let due = down ? 0 : ((1 - ph) * length) / speed;
+			let along = down ? (0.5 - ph / share) * contact : contact / 2 + Math.min(REACHES, speed * due);
+			let x = left * along + Math.cos(turned) * width * foot.side;
+			let z = fwd * along - Math.sin(turned) * width * foot.side;
+			foot.lands = back ? TOES_FIRST * heels : 0;
 			if (foot.down) {
 				this.left(foot);
 				const behind = -(foot.at[0] * left + foot.at[2] * fwd);
@@ -522,21 +747,51 @@ export class Gait {
 				const off = !down && ph < (1 + share) / 2;
 				// (Left in front of them as they go back, there's no coming up over its toes to reach it.)
 				const far = back && this.short(out, foot) > 0;
-				if (off || far || behind > LEFT_BEHIND || across > LEFT_BEHIND) this.pick(foot, high);
+				if (off || far || behind > LEFT_BEHIND || across > LEFT_BEHIND) {
+					this.pick(foot, high);
+					const rest = ((share - ph) * length) / speed;
+					if (down && this.levels?.nearAt(foot.x, foot.z) && !(rest > 2 * SWING && this.back(out, foot, x, z))) {
+						// (Out of reach on the one side of a kerb, with them going up or down it, it isn't put back there for no time.)
+						foot.next = true;
+						due = ((1 - ph) * length) / speed;
+						const more = contact / 2 + Math.min(REACHES, speed * due) - along;
+						along += more;
+						x += left * more;
+						z += fwd * more;
+					}
+				}
 			}
 			if (foot.down) {
 				// Up over its toes as they leave it behind; going backward, down off them as they come over it.
 				const over = down ? 2 * (ph / share) - 1 : -1;
 				const up = back ? TOES_FIRST * smooth(-over) : HEEL_OFF * smooth(over);
-				foot.heel += Math.max(-HEEL_DOWN * dt, up * heels - foot.heel);
+				foot.heel += Math.max(-HEEL_DOWN * dt, Math.max(up * heels, this.tiptoe(out, foot)) - foot.heel);
 				continue;
 			}
-			foot.lands = back ? TOES_FIRST * heels : 0;
 			foot.high += (high - foot.high) * Math.min(1, dt * 12);
-			if (this.step(out, foot, x, z, Math.max(due, (1 - foot.through) * SWING), dt)) {
+			LANDING.x = x;
+			LANDING.z = z;
+			LANDING.way = this.striding(foot);
+			// (It reaches only so far past where it lands: the rest of the way there is theirs to go.)
+			const past = Math.min(REACHES, speed * due);
+			LANDING.pastLeft = left * past;
+			LANDING.pastFwd = fwd * past;
+			LANDING.onLeft = left * speed * due - LANDING.pastLeft;
+			LANDING.onFwd = fwd * speed * due - LANDING.pastFwd;
+			if (this.step(out, foot, LANDING, Math.max(due, (1 - foot.through) * SWING), dt)) {
 				this.fell[i] = Math.min(1, 0.2 + (0.8 * this.pace) / (PACES.at(-1) as number));
 			}
 		}
+	}
+
+	/** Whether a foot just picked up can be put down again there (rig), a leg's reach from them, with a kerb by it. */
+	private back(out: Readonly<Pose>, foot: Foot, x: number, z: number): boolean {
+		LANDING.x = x;
+		LANDING.z = z;
+		LANDING.way = this.striding(foot);
+		const spot = this.landing(out, foot, LANDING, true);
+		hipOf(out, foot, (foot.onto - this.level) / this.k);
+		return Math.hypot(spot.x - HIP.x, ankleAt(foot.lands) - HIP.y, spot.z - HIP.z) <= LEG;
 	}
 
 	/**
@@ -565,6 +820,7 @@ export class Gait {
 	): void {
 		const off: [number, number] = [0, 0];
 		const far: [number, number] = [0, 0];
+		const speed = Math.hypot(left, fwd);
 		for (const [i, foot] of this.feet.entries()) {
 			const home = this.fromPose(target, i === 0 ? target.footL : target.footR, HOME[i] as P3);
 			if (!foot.down) continue;
@@ -574,7 +830,10 @@ export class Gait {
 				continue;
 			}
 			const turned = Math.abs(shortest(foot.yaw - this.yaw - heading(target, i)));
-			const { x, z } = this.within(out, foot, home[0], home[2], heelFor(home[1]));
+			// (Stood across a kerb, the lower one's as far out as it is on its toes, and stays there. It would step for ever.)
+			const usual = heelFor(home[1]);
+			const heel = speed > 0 ? usual : toesFirst(usual, foot.floor);
+			const { x, z } = this.moved(foot, this.within(out, foot, home[0], home[2], heel));
 			far[i] = Math.hypot(foot.at[0] - x, foot.at[2] - z);
 			off[i] = Math.max(far[i] / OUT_OF_PLACE, turned / TURNED, this.short(out, foot) / SHORT);
 		}
@@ -588,12 +847,11 @@ export class Gait {
 			}
 		}
 		// (Going along, it comes down ahead of its place, for the body to come over it.)
-		const speed = Math.hypot(left, fwd);
 		const lead = speed > 0 ? Math.min(AHEAD[0], AHEAD[1] / speed) : 0;
 		for (const [i, foot] of this.feet.entries()) {
 			const home = HOME[i] as P3;
 			if (foot.down) {
-				foot.heel = Math.max(heelFor(home[1]), foot.heel - HEEL_DOWN * dt);
+				foot.heel = Math.max(heelFor(home[1]), foot.heel - HEEL_DOWN * dt, this.tiptoe(out, foot));
 				continue;
 			}
 			if (home[1] > HELD_UP) {
@@ -604,7 +862,15 @@ export class Gait {
 				continue;
 			}
 			foot.lands = heelFor(home[1]);
-			if (this.step(out, foot, home[0] + left * lead, home[2] + fwd * lead, (1 - foot.through) * time, dt)) {
+			const due = (1 - foot.through) * time;
+			LANDING.x = home[0] + left * lead;
+			LANDING.z = home[2] + fwd * lead;
+			LANDING.way = heading(target, i);
+			LANDING.onLeft = left * due;
+			LANDING.onFwd = fwd * due;
+			LANDING.pastLeft = 0;
+			LANDING.pastFwd = 0;
+			if (this.step(out, foot, LANDING, due, dt)) {
 				this.fell[i] = 0.08 + 0.25 * Math.min(1, foot.high / 0.15);
 			}
 		}
@@ -636,10 +902,15 @@ export class Gait {
 				this.pick(foot, (first ? LEAP.high[0] : LEAP.high[1]) * this.motion.dodge.high);
 			}
 			this.leapt[i] = true;
-			const x = home[0] + left * more;
-			const z = home[2] + fwd * more;
+			LANDING.x = home[0] + left * more;
+			LANDING.z = home[2] + fwd * more;
+			LANDING.way = heading(target, i);
+			LANDING.onLeft = 0;
+			LANDING.onFwd = 0;
+			LANDING.pastLeft = 0;
+			LANDING.pastFwd = 0;
 			foot.lands = 0;
-			if (this.step(out, foot, x, z, Math.max(at - since, (1 - foot.through) * SWING), dt)) {
+			if (this.step(out, foot, LANDING, Math.max(at - since, (1 - foot.through) * SWING), dt)) {
 				this.fell[i] = first ? 0.7 : 0.35;
 			}
 		}
@@ -723,11 +994,16 @@ export class Gait {
 		for (const key of ["pelvisYaw", "lean", "side", "twist"] as const) out[key] += sway[key];
 	}
 
+	/** Which way a foot points as they stride (rig): the way their hips have gone round to, and a little out. */
+	private striding(foot: Foot): number {
+		return this.hips * DEG + 0.1 * foot.side;
+	}
+
 	/** Draw a foot where it is: up on its toes as far as its heel is up, and its knee over it. */
 	private place(out: Pose, target: Readonly<Pose>, foot: Foot, i: 0 | 1, walking: boolean, dt: number): void {
 		const knee = i === 0 ? out.kneeL : out.kneeR;
 		const hips = this.turned * DEG;
-		const to = walking ? this.hips * DEG + 0.1 * foot.side : heading(target, i);
+		const to = walking ? this.striding(foot) : heading(target, i);
 		if (foot.down) {
 			const off = shortest(foot.yaw - this.yaw - hips);
 			foot.way = hips + Math.max(-TWISTED, Math.min(TWISTED, off));
@@ -739,6 +1015,8 @@ export class Gait {
 				foot.yaw = yaw;
 				this.left(foot);
 			}
+			// (Its stone may have gone from under it, too.)
+			this.rest(foot);
 		} else foot.way += shortest(to - foot.way) * (1 - Math.exp(-COME_ROUND * dt));
 		knee[0] = Math.sin(foot.way);
 		knee[1] = 0;
@@ -762,8 +1040,17 @@ export class Gait {
 			toes = lerp(leans + TOES.hung, t < 0.5 ? foot.left : lands, near) - leans;
 			toes = Math.max(-ANKLE, Math.min(toes, TOES.most, TOES.down - leans));
 			const tipped = toes + leans;
-			drawn[1] = Math.max(drawn[1], (tipped > 0 ? ankleAt(tipped) : onHeel(tipped)) + CLEARS * Math.min(1, 6 * t));
+			const least = (tipped > 0 ? ankleAt(tipped) : onHeel(tipped)) + CLEARS * Math.min(1, 6 * t);
+			drawn[1] = Math.max(drawn[1], least);
+			if (this.levels) {
+				// (Over a kerb it isn't up to yet, or not down off yet: as high as that all the same, but for what it's off it.)
+				const now = this.ahead(this.levels, foot, drawn[0], drawn[2], foot.way, 0);
+				foot.level = Math.max(foot.level, now - (drawn[1] - least) * this.k);
+				foot.floor = (foot.level - this.level) / this.k;
+			}
 		}
+		foot.wasX = this.x + (drawn[0] * this.c + drawn[2] * this.s) * this.k;
+		foot.wasZ = this.z + (-drawn[0] * this.s + drawn[2] * this.c) * this.k;
 		this.toPose(out, drawn, i === 0 ? out.footL : out.footR);
 		out[i === 0 ? "toesL" : "toesR"] = toes;
 		out[i === 0 ? "downL" : "downR"] = foot.down ? 1 : 0;
@@ -811,7 +1098,7 @@ export class Gait {
 
 	/** How far over its toes its shin leans, drawn where it is (degrees). */
 	private leaning(out: Readonly<Pose>, foot: Foot, knee: Readonly<P3>): number {
-		hipOf(out, foot.side);
+		hipOf(out, foot);
 		POLE.x = knee[0];
 		POLE.y = 0;
 		POLE.z = knee[2];
@@ -869,12 +1156,14 @@ const KNEE = v();
 const END = v();
 const ANKLE_AT = v();
 const SPOT = v();
+const LANDING: Landing = { x: 0, z: 0, way: 0, onLeft: 0, onFwd: 0, pastLeft: 0, pastFwd: 0 };
+const MORE = { x: 0, z: 0 };
 
-/** Where a leg hangs from (rig). */
-function hipOf(p: Readonly<Pose>, side: 1 | -1): void {
+/** Where the leg of a foot hangs from (rig), its height over the ground that foot's on. */
+function hipOf(p: Readonly<Pose>, { side, floor: own }: Readonly<Foot>, floor = own): void {
 	const turn = p.pelvisYaw * DEG;
 	HIP.x = p.hip[0] + BODY.hipOut * side * Math.cos(turn);
-	HIP.y = p.hip[1] + p.lift - BODY.hipDown;
+	HIP.y = p.hip[1] + p.lift - BODY.hipDown - floor;
 	HIP.z = p.hip[2] - BODY.hipOut * side * Math.sin(turn);
 }
 
@@ -889,6 +1178,8 @@ const rise = (foot: Readonly<Foot>) => foot.high * Math.sin(Math.PI * foot.throu
 /** With its heel up this far (degrees) and the ball of it staying where it is, how far on from flat an ankle is, and how high... */
 const forward = (heel: number) => FOOT.toe * (1 - Math.cos(heel * DEG)) + FOOT.down * Math.sin(heel * DEG);
 const ankleAt = (heel: number) => FOOT.round + FOOT.down * Math.cos(heel * DEG) + FOOT.toe * Math.sin(heel * DEG);
+/** How far its heel is up as it comes down on ground so much over the body's own (degrees): down off a kerb, it's toes first. */
+const toesFirst = (heel: number, floor: number) => Math.max(heel, TOES_DOWN * Math.min(1, -floor / KERB.down));
 /** (And with the toes up, on its heel.) */
 const onHeel = (heel: number) => FOOT.round + FOOT.down * Math.cos(heel * DEG) + FOOT.heel * Math.sin(heel * DEG);
 /** ...and how far up it is (degrees) with the ankle this high. */

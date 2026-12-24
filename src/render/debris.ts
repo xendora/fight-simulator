@@ -12,6 +12,8 @@ const DEAD = 0.9;
 /** How hard the ground drags a bit sliding over it (as a share of gravity), and how much of its speed a bounce takes along the ground. */
 const FRICTION = 0.75;
 const SCUFF = 0.72;
+/** The ground higher by so much where it's sliding to (m), and by so much for each metre there: a step, and it's up against it. */
+const STEP = { from: 0.05, steep: 1.5 };
 /** How quickly the air stops a sheet of paper (1/s). */
 const AIR = 1.4;
 /** Slower than this along the ground (m/s), a bit tips over onto its broadest face and lies there; it takes about this long (s). */
@@ -306,8 +308,21 @@ export class Debris {
 			this.turn.setFromAxisAngle(this.axis.set(b.wx / w, b.wy / w, b.wz / w), w * dt);
 			b.q.premultiply(this.turn).normalize();
 		}
-		const floor = (ground ? ground(b.x, b.z, b.y) : 0) + this.reach(b);
+		const there = ground ? ground(b.x, b.z, b.y) : 0;
+		const floor = there + this.reach(b);
 		if (b.y > floor) return;
+		if (ground && b.y < there) {
+			// Up against a kerb it comes back off it. (That's a step up in no distance, where the side of a hole is a slope.)
+			const [x, z] = [b.x - b.vx * dt, b.z - b.vz * dt];
+			const up = there - ground(x, z, b.y);
+			if (up > STEP.from && up > STEP.steep * Math.hypot(b.vx, b.vz) * dt) {
+				b.x = x;
+				b.z = z;
+				b.vx *= -BOUNCE;
+				b.vz *= -BOUNCE;
+				return;
+			}
+		}
 		b.y = floor;
 		const along = Math.hypot(b.vx, b.vz);
 		if (b.vy < -DEAD) {

@@ -38,8 +38,8 @@ export const ROOF = {
 	felt: 0x37322f,
 	gravel: 0x5c5852,
 	pavers: 0x928d84,
-	/** What stands on a roof is painted on it, a thing a cell this big at most. */
-	cell: 2.4,
+	/** A skylight: how wide its frame is, how far apart its bars, and how far round it the roof's dirty. */
+	light: { frame: 0.06, bars: 0.62, bar: 0.035, round: 0.22 },
 	/** Wet: how much darker, and how much smoother. */
 	wetDark: 0.32,
 	wetGloss: 0.6,
@@ -63,24 +63,28 @@ const hash2 = (v: V2, salt = 0): F =>
 /** How far outside a box (its middle at 0, half this size) a point is: negative inside. */
 const boxDistance = (q: V2, half: V2): F => max(abs(q).sub(half).x, abs(q).sub(half).y);
 
-/** A building's roof, as `roofNodes` needs it: its footprint (middle, half size), its covering (felt, gravel, pavers), its coping's colour, its seed, and which way its felt is laid. */
+/**
+ * A building's roof, as `roofNodes` needs it: its footprint (middle, half size: that of what stands on it, for a point
+ * on top of that), its covering (felt, gravel, pavers), its coping's colour, its seed, which way its felt is laid, and
+ * its skylights (middle, half size: one with none is out of sight).
+ */
 export interface RoofUniforms {
-	foot: THREE.UniformNode<"vec4", THREE.Vector4>;
+	foot: THREE.Node<"vec4">;
 	cover: THREE.UniformNode<"vec3", THREE.Vector3>;
 	coping: THREE.UniformNode<"color", THREE.Color>;
 	seed: THREE.UniformNode<"vec2", THREE.Vector2>;
 	across: THREE.UniformNode<"float", number>;
+	skylights: readonly THREE.UniformNode<"vec4", THREE.Vector4>[];
 }
 
 /**
  * The top of a roof, at a point `p` (x, z) whose screen slopes are `gx`, `gy`: its colour, roughness and
  * the slope of its normal (along x, along z). Coping stones along its edge, the covering turned up against
- * them, then felt in lapped rolls, gravel, or paving slabs each a little out of level. What stands on a
- * roof is painted on it (nothing stands up from a roof that a fighter running across it would have to know
- * about): in a cell here and there a vent, a skylight, a hatch or a fan unit, each with its shadow and its
- * stain round it, and a drain in one corner with the wet that gathers round it. Grit, dirt and puddles by
- * where it is; darker and glossier in the rain. Textures are read with their slopes given, since this is
- * worked out only where there's roof.
+ * them, then felt in lapped rolls, gravel, or paving slabs each a little out of level. What lies flat is painted
+ * on it: its skylights, with the dirt round them, and a drain in one corner with the wet that gathers round it.
+ * (What stands up from it is really there: see content/outside.ts.) Grit, dirt and puddles by where it is; darker
+ * and glossier in the rain. Textures are read with their slopes given, since this is worked out only where there's
+ * roof.
  */
 export function roofNodes(
 	p: V2,
@@ -154,86 +158,46 @@ export function roofNodes(
 				.mul(0.18),
 		);
 
-	// What stands on it, a cell at a time, only where the whole cell is clear of the edge.
-	const cellAt = p.div(ROOF.cell).add(R.seed);
-	const cellId = floor(cellAt);
-	const middle = cellId.add(0.5).sub(R.seed).mul(ROOF.cell).sub(R.foot.xy);
-	const roomy = step(1.5, min(R.foot.z.sub(abs(middle.x)), R.foot.w.sub(abs(middle.y))));
-	const what = hash2(cellId, 4);
-	const q = fract(cellAt)
-		.sub(0.5)
-		.mul(ROOF.cell)
-		.sub(vec2(hash2(cellId, 5), hash2(cellId, 6)).sub(0.5).mul(0.7));
-	const isVent = step(what, 0.2).mul(roomy);
-	const isSky = step(0.2, what).mul(step(what, 0.31)).mul(roomy);
-	const isHatch = step(0.31, what).mul(step(what, 0.38)).mul(roomy);
-	const isFan = step(0.38, what).mul(step(what, 0.46)).mul(roomy);
-	// A vent: a round cap on a collar, with a ring of rust and shade round it.
-	const r = q.length();
-	const cap = float(1)
-		.sub(smoothstep(0.14, 0.15, r))
-		.mul(isVent);
-	const collar = smoothstep(0.14, 0.15, r)
-		.mul(float(1).sub(smoothstep(0.2, 0.21, r)))
-		.mul(isVent);
-	const ventHalo = float(1)
-		.sub(smoothstep(0.2, 0.5, r))
-		.mul(isVent);
-	// A skylight, a hatch, a fan unit: a box each, framed, with shade round it.
-	const skyD = boxDistance(q, vec2(0.55, 0.4));
-	const hatchD = boxDistance(q, vec2(0.4, 0.4));
-	const fanD = boxDistance(q, vec2(0.62, 0.42));
-	const sky = step(skyD, 0).mul(isSky);
-	const skyGlass = step(skyD, -0.05).mul(isSky);
-	const hatch = step(hatchD, 0).mul(isHatch);
-	const fan = step(fanD, 0).mul(isFan);
+	// Its skylights: panes in a frame, with bars across them, and dirt gathered round the kerb each is on.
+	const S = ROOF.light;
+	let away: F = float(1e3);
+	let bars: F = float(1);
+	let into: V2 = vec2(0, 0);
+	for (const light of R.skylights) {
+		const q = p.sub(light.xy);
+		const d = boxDistance(q, light.zw);
+		const nearer = step(d, away);
+		// (The bars go across the long way of it.)
+		const long = mix(q.x, q.y, step(light.z, light.w));
+		const between = abs(fract(long.div(S.bars)).sub(0.5)).mul(S.bars);
+		bars = mix(bars, step(S.bar / 2, between), nearer);
+		into = mix(
+			into,
+			mix(vec2(0, q.y.sign()), vec2(q.x.sign(), 0), step(abs(q.y).sub(light.w), abs(q.x).sub(light.z))),
+			nearer,
+		);
+		away = min(away, d);
+	}
+	const sky = step(away, 0);
+	const skyGlass = step(away, -S.frame).mul(bars);
 	const boxHalo = float(1)
-		.sub(smoothstep(0, 0.22, skyD))
-		.mul(isSky)
-		.add(
-			float(1)
-				.sub(smoothstep(0, 0.2, hatchD))
-				.mul(isHatch),
-		)
-		.add(
-			float(1)
-				.sub(smoothstep(0, 0.3, fanD))
-				.mul(isFan),
-		)
-		.mul(float(1).sub(max(max(sky, hatch), fan)));
-	const fanR = q.sub(vec2(0.22, 0)).length();
-	const grille = step(fanR, 0.3)
-		.mul(step(0.5, fract(fanR.mul(42))))
-		.mul(fan);
+		.sub(smoothstep(0, S.round, away))
+		.mul(float(1).sub(sky));
 	// A drain in one corner, the wet round it.
 	const drainAt = p.sub(R.foot.xy.sub(R.foot.zw).add(0.75)).length();
 	const drain = float(1).sub(smoothstep(0.08, 0.09, drainAt));
 	const drainWet = float(1).sub(smoothstep(0.1, 0.8, drainAt));
 
-	const halo = clamp(ventHalo.mul(0.45).add(boxHalo.mul(0.5)).add(drainWet.mul(0.35)), 0, 0.7);
+	const halo = clamp(boxHalo.mul(0.5).add(drainWet.mul(0.35)), 0, 0.7);
 	let colour: V3 = covering.mul(float(1).sub(drift)).mul(float(1).sub(halo));
-	colour = mix(colour, vec3(0.08, 0.075, 0.07), collar);
-	colour = mix(colour, vec3(0.2, 0.205, 0.2).mul(grit.z.mul(0.3).add(0.85)), cap);
 	colour = mix(colour, vec3(0.24, 0.245, 0.24), sky.sub(skyGlass));
 	colour = mix(colour, vec3(0.025, 0.03, 0.035), skyGlass);
-	colour = mix(
-		colour,
-		vec3(0.22, 0.225, 0.22).mul(
-			step(0.04, abs(q.x.sub(q.y)))
-				.mul(0.15)
-				.add(0.85),
-		),
-		hatch,
-	);
-	colour = mix(colour, vec3(0.2, 0.205, 0.2).mul(float(1).sub(grille.mul(0.75))), fan);
 	colour = mix(colour, vec3(0.03, 0.03, 0.03), drain);
 	let rough: F = coverRough.add(drift.mul(0.1)).sub(drainWet.mul(0.3));
-	rough = mix(rough, float(0.45), cap.add(hatch).add(fan));
 	rough = mix(rough, float(0.08), skyGlass);
 	let slope: V2 = coverSlope;
-	slope = mix(slope, q.div(0.15).mul(0.5), cap);
-	slope = mix(slope, q.normalize().mul(0.6), collar);
-	slope = mix(slope, abs(q).sub(vec2(0.55, 0.4)).max(0).sign().mul(q.sign()).mul(0.6), sky.sub(skyGlass));
+	slope = mix(slope, into.mul(step(-S.frame, away)).mul(0.6), sky.sub(skyGlass));
+	slope = mix(slope, vec2(0, 0), skyGlass);
 
 	// The coping: stones along the edge, each a shade of its own, rounded off at the outside, dripping inside.
 	const copingId = floor(alongEdge.div(ROOF.copingLength)).add(nearEnd.mul(31));

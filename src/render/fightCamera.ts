@@ -6,24 +6,27 @@ import { centreOffset, type FighterState } from "../sim/fighter";
 import type { PropBox, Props } from "../sim/props";
 import type { Vec3 } from "../sim/vec";
 import { angleDelta } from "../sim/vec";
+import {
+	clamp,
+	distanceToFit,
+	ease,
+	type Look,
+	lerp,
+	type Obstacle,
+	pitchOver,
+	type Sight,
+	smooth,
+	takeIn,
+} from "./framing";
+import { type Drama, SideView } from "./sideView";
 
-export interface FightCameraOptions {
-	pitch: number;
-	minDistance: number;
-	maxDistance: number;
-	/** Fraction of the half-frame the fighters should normally fill. */
-	comfortFill: number;
-	/** Fraction they may never go beyond; the camera pulls out at once to hold it. */
-	hardFill: number;
-}
+export type { Obstacle, Sight } from "./framing";
 
-const DEFAULTS: FightCameraOptions = {
-	pitch: (17 * Math.PI) / 180,
-	minDistance: 9,
-	maxDistance: 70,
-	comfortFill: 0.65,
-	hardFill: 0.88,
-};
+/**
+ * How much of the way from the middle of the picture to its edges the two of them take up from behind the player; how
+ * much whoever has to be in it ever may; and how far it goes back to show a knockout.
+ */
+const FRAME = { comfort: 0.65, hard: 0.88, farthest: 70 };
 
 /** The view from behind the player's shoulder. */
 export const CHASE = {
@@ -253,26 +256,6 @@ export const PUSH = { in: 0.16, along: 0.3, rise: 45, fall: 5 };
 export const SWEEP = { turn: 0.75, out: 0.55, settle: 2.4, shares: [1, 0.75, 0.5, 0.25] } as const;
 
 /**
- * How much of the straight line from one point to another is clear of
- * walls: 1 for all of it, less for the share of the way to the first wall.
- */
-export type Sight = (from: Readonly<Vec3>, to: Readonly<Vec3>) => number;
-
-/** Something that can hide a fighter from the camera: an upright box (a car, a crate). */
-export interface Obstacle {
-	x: number;
-	z: number;
-	/** Its turn about the vertical. */
-	yaw: number;
-	halfX: number;
-	halfZ: number;
-	/** The height of its top. */
-	top: number;
-	/** Cut in two: only the part of it where `x·X + z·Z + d >= 0` is there (X and Z from its middle, as the world has them). */
-	cut?: { x: number; z: number; d: number } | null;
-}
-
-/**
  * The solid props big enough to hide a fighter (cars, vans, crates, not
  * posts), for the camera to look over. Fills `out` from the first `count` of
  * `boxes` (see `Props.solidBoxes`); returns how many there are.
@@ -370,15 +353,11 @@ export function hurlOf(fighters: readonly Readonly<FighterState>[], follow: numb
 	return null;
 }
 
-/** Exponential smoothing factor for a rate k over dt seconds. */
-const ease = (k: number, dt: number) => 1 - Math.exp(-k * dt);
-
 /**
  * The fight's camera, in one of two views.
  *
- * Side-on, it keeps both fighters in shot: it sits at right angles to the
- * line between them, stays on the side it is already on, and pulls back as
- * they separate or one leaps high.
+ * Side-on, it keeps both fighters in shot, for two people at one screen: see
+ * `SideView`.
  *
  * In the chase view it stays with the first fighter: behind their back
  * (they face their opponent, so that is the far side of them from the
@@ -391,6 +370,9 @@ const ease = (k: number, dt: number) => 1 - Math.exp(-k * dt);
 export class FightCamera {
 	/** Follow the first fighter from behind, instead of the side-on view of both. */
 	chase = false;
+	/** That view, and whether it's the one there was a frame ago. */
+	private readonly sideOn = new SideView();
+	private wasChase = false;
 	/**
 	 * Direction from the target to the camera, as a yaw angle (0 = camera on +z).
 	 * The controls are worked out from this.
@@ -398,7 +380,7 @@ export class FightCamera {
 	yaw = 0;
 	distance = 12;
 	/** How far the camera looks down (radians). */
-	pitch: number;
+	pitch: number = CHASE.pitch;
 	/** Where the picture is taken from, a turn as `yaw` is: over the chase view's shoulder, or wherever a wall leaves room. */
 	private view = 0;
 	/** Which shoulder that is (1 the right, −1 the left), and how far round to it (radians). */
@@ -410,8 +392,10 @@ export class FightCamera {
 	}
 	/** And further round, to see the opponent past the player's own back (radians, signed: see `CHASE.close.past`). */
 	private past = 0;
-	/** What the chase view may not pass through (the city's standing walls), if anything. */
+	/** What it may not pass through (the city's standing walls), if anything. */
 	sight: Sight | null = null;
+	/** How far the walls round the block are from the middle of it (metres; for the view from the side). */
+	edge = Number.POSITIVE_INFINITY;
 	/** Room behind the player for the chase view (metres from their chest to the nearest wall behind, less a margin). */
 	private arm = Number.POSITIVE_INFINITY;
 	/** How cramped it is: 1 with all the room it wants, down to 0 at CHASE.nearest. */
@@ -451,7 +435,11 @@ export class FightCamera {
 
 	/** How much it is under a ceiling (0 out in the open, 1 indoors). */
 	get under(): number {
-		return this.indoors;
+		return this.chase ? this.indoors : this.sideOn.under;
+	}
+	/** Side-on: has this one (the first, or the second) been behind a wall for a moment, with nowhere they're both seen from? */
+	hides(who: 0 | 1): boolean {
+		return !this.chase && this.sideOn.hides(who);
 	}
 	/** How far over the player's chest the ceiling is (metres; the probe's length with none). */
 	private headroom: number = CHASE.roofProbe;
@@ -466,7 +454,7 @@ export class FightCamera {
 	private straight = 0;
 	/** How much of `yaw` is only the picture's having gone round for a wall's sake (radians, signed): the opponent is that far off straight ahead. */
 	get round(): number {
-		return this.chase ? angleDelta(this.straight, this.yaw) : 0;
+		return this.chase ? angleDelta(this.straight, this.yaw) : angleDelta(this.sideOn.straight, this.sideOn.yaw);
 	}
 	/** Seconds since it last went over to somewhere else, and seconds there has been somewhere better by far. */
 	private stayed = 0;
@@ -485,7 +473,6 @@ export class FightCamera {
 	private readonly beside: Vec3 = { x: 0, y: 0, z: 0 };
 	private readonly them: Vec3 = { x: 0, y: 0, z: 0 };
 	readonly target: Vec3 = { x: 0, y: 1, z: 0 };
-	readonly options: FightCameraOptions;
 	private snapped = false;
 	/** How near the chase view comes with all the room it wants (metres): less within striking range (see CHASE.close). */
 	private least: number = CHASE.minDistance;
@@ -507,14 +494,10 @@ export class FightCamera {
 	/** A sweep in just asked for, from this side (0: none): how much of it there's room for is still to be seen. */
 	private sweep = 0;
 
-	constructor(options: Partial<FightCameraOptions> = {}) {
-		this.options = { ...DEFAULTS, ...options };
-		this.pitch = this.options.pitch;
-	}
-
 	/** Jump straight to the ideal framing on the next update (after a restart, for instance). */
 	snap(): void {
 		this.snapped = false;
+		this.sideOn.snap();
 		this.punchIn = 0;
 		this.pushed = 0;
 		this.knocking = 0;
@@ -580,125 +563,119 @@ export class FightCamera {
 		obstacles: readonly Obstacle[] = [],
 		count = obstacles.length,
 	): void {
-		const { minDistance, maxDistance, comfortFill, hardFill } = this.options;
 		if (this.fov === 0) this.fov = camera.fov;
+		// (Changed over from the one view to the other: straight to where that should be, by a sweep in if there's to be one.)
+		if (this.chase !== this.wasChase) {
+			const { sweep } = this;
+			this.snap();
+			this.sweep = sweep;
+			this.wasChase = this.chase;
+		}
+		if (!this.chase) {
+			this.fromTheSide(camera, a, b, points, dt, obstacles, count);
+			return;
+		}
 		this.opens(camera);
 		const fresh = !this.snapped;
 		const dx = b.x - a.x;
 		const dz = b.z - a.z;
 		const sep = Math.hypot(dx, dz);
 
-		let wantYaw = this.yaw;
-		let wantPitch = this.options.pitch;
-		let wantView = this.yaw;
-		let wantPast = 0;
-		let turnRate = 2.5;
-		// Side-on, the camera looks at the point midway between them.
-		let lead = sep / 2;
-		let lift = (b.y - a.y) / 2 + 1.1;
-		if (this.chase) {
-			// Within striking range, in close and further round; drawing back out as they part.
-			const c = CHASE.close;
-			const inRange = smooth(clamp((c.far - Math.hypot(sep, b.y - a.y)) / (c.far - c.near), 0, 1));
-			if (!this.snapped) this.closing = inRange;
-			this.closing += (inRange - this.closing) * ease(inRange > this.closing ? c.into : c.outOf, dt);
-			const closing = this.closing;
-			const wide = 2 * Math.tan((this.fov * Math.PI) / 360) * camera.aspect;
-			this.least = lerp(CHASE.minDistance, clamp(c.across / wide, c.minDistance, CHASE.minDistance), closing);
-			const level = lerp(CHASE.pitch, c.pitch, closing);
-			// Behind the player, on the far side of them from the opponent; or as near to that as there's room for.
-			if (sep > CHASE.holdWithin) this.behind = Math.atan2(-dx, -dz);
-			// (In a super hurl, behind whoever's thrown, along the way they go. Thrown themself, the controls keep to the usual.)
-			const h = CHASE.hurl;
-			const hurled = this.forHurl(sep, dt);
-			const shot = this.hurling;
-			const chasing = hurled && this.flight.thrown && this.flight.flying;
-			const along = Math.atan2(-this.flight.x, -this.flight.z);
-			if (hurled && !this.flight.thrown) this.behind = along;
-			const back = hurled ? along : this.behind;
-			this.least = lerp(this.least, this.flight.thrown ? h.thrown : h.thrower, shot);
-			const shoulder = hurled
-				? h.shoulder
-				: lerp(CHASE.shoulder * clamp(1 - (sep - 4) / 16, 0.4, 1), c.shoulder, closing);
-			// (Under a ceiling or not: that changes what it asks of the room round the player.)
-			this.underRoof(a, dt, chasing);
-			// An opponent up on a roof, or down in the street: tilt toward them.
-			const rise = Math.atan2(b.y - a.y, Math.max(sep, 4)) * (1 - shot);
-			wantPitch = clamp(lerp(level, h.pitch, shot) - rise * CHASE.tilt, CHASE.minPitch, CHASE.maxPitch);
-			if (!this.snapped) this.over = shoulder;
-			const wider = (shoulder - this.over) * ease(3, dt);
-			this.over += wider;
-			if (chasing) {
-				// (After someone flying, there's the hole they've made and nowhere else.)
-				const off = angleDelta(back, this.view);
-				if (Math.abs(off) > 0.05) this.side = Math.sign(off);
-				wantView = back + this.side * this.over;
-				this.bearing = wantView;
-				this.walled = false;
-			} else wantView = this.roundWalls(a, b, back, this.over, wantPitch, obstacles, count, dt);
-			// (Coming in for an exchange, or drawing back out of one, it goes round to the side as it does.)
-			if (!this.walled) this.view += this.side * wider;
-			// (Well round to one side of them, forward goes with the picture; over a shoulder, it's to the opponent.)
-			const round = angleDelta(back, wantView);
-			this.aside = round * smooth(clamp((Math.abs(round) - this.over) / CHASE.walls.forward, 0, 1));
-			wantYaw = this.behind + (back === this.behind ? this.aside : 0);
-			turnRate = lerp(CHASE.turn * clamp(sep / 3, 0.3, 1), h.turn, shot);
-			// (Seen past the player's own back, as the picture has them.)
-			const swing = angleDelta(this.view, wantView);
-			wantPast =
-				this.snapped && !hurled ? this.behindBack(camera.position, a, b, swing) * c.past * closing * this.roomy : 0;
-			// A car in the way: look down over it.
-			const reach = Math.cos(this.pitch) * this.distance + CHASE.maxLead;
-			// (Whatever's in the way of someone flying is on its way out of it.)
-			const over = chasing ? 0 : this.pitchOver(a, obstacles, count, this.view, reach);
-			wantPitch = Math.max(wantPitch, over);
-			// A wall close behind: from above, the more steeply the less room there is. (Not under a
-			// ceiling: there is no above, so it stays low and comes in over the shoulder.)
-			// (With all the room it wants, this changes nothing: an opponent above is still looked up at.)
-			// (Nor for a super hurl: it's to look along the flight.)
-			this.underLid(a, points[1], dt);
-			const low = Math.max(this.indoors, this.lid, shot);
-			const open = 1 - low;
-			this.flat = wantPitch;
-			wantPitch = Math.max(
-				wantPitch,
-				wantPitch +
-					((CHASE.crampedPitch - wantPitch) * (1 - this.level) +
-						(CHASE.overheadPitch - CHASE.crampedPitch) * this.steep) *
-						open,
-			);
-			const under = Math.max(this.indoors, shot);
-			if (under > 0) {
-				// Over their head at the distance it has, and never higher than the ceiling lets it be.
-				const reach = Math.max(CHASE.closest, Math.min(this.distance, this.arm));
-				const slope = (rise: number) => Math.asin(clamp(rise / reach, -1, 1));
-				const over = clamp(slope(CHASE.indoorRise), CHASE.indoorMinPitch, CHASE.indoorPitch);
-				const ceiling = Math.max(CHASE.indoorMinPitch, slope(this.headroom - CHASE.ceilingGap));
-				const indoor = Math.min(Math.max(wantPitch, over), ceiling);
-				wantPitch += (indoor - wantPitch) * under;
-			}
-			// (With a car over their head it stays down where it can see them under it, whatever else is in the way.)
-			wantPitch += (Math.min(wantPitch, this.lidTilt) - wantPitch) * this.lid;
-			// Look a little past the player (less, up close); at a knockout, at the middle of it all.
-			// (Right in on top of them, it looks at them and nothing else. Indoors, it still looks past them.)
-			const roomy = this.roomy + (1 - this.roomy) * low * 0.6;
-			const near =
-				Math.min(sep * lerp(CHASE.lead, c.lead, closing), CHASE.maxLead) *
-				(0.25 + 0.75 * roomy) *
-				(1 - this.tight * (1 - low));
-			const ko = this.ko * (1 - shot);
-			lead = near + (sep / 2 - near) * ko;
-			lift = 1.3 + clamp((b.y - a.y) * 0.2, -0.8, 2) * (1 - ko) + ((b.y - a.y) / 2) * ko;
-		} else if (sep > 0.75) {
-			// Two perpendiculars to the fighter line; take the one nearer the current side.
-			const px = -dz / sep;
-			const pz = dx / sep;
-			const sameSide = px * Math.sin(this.yaw) + pz * Math.cos(this.yaw) >= 0;
-			wantYaw = sameSide ? Math.atan2(px, pz) : Math.atan2(-px, -pz);
+		// Within striking range, in close and further round; drawing back out as they part.
+		const close = CHASE.close;
+		const inRange = smooth(clamp((close.far - Math.hypot(sep, b.y - a.y)) / (close.far - close.near), 0, 1));
+		if (!this.snapped) this.closing = inRange;
+		this.closing += (inRange - this.closing) * ease(inRange > this.closing ? close.into : close.outOf, dt);
+		const closing = this.closing;
+		const wide = 2 * Math.tan((this.fov * Math.PI) / 360) * camera.aspect;
+		this.least = lerp(CHASE.minDistance, clamp(close.across / wide, close.minDistance, CHASE.minDistance), closing);
+		const level = lerp(CHASE.pitch, close.pitch, closing);
+		// Behind the player, on the far side of them from the opponent; or as near to that as there's room for.
+		if (sep > CHASE.holdWithin) this.behind = Math.atan2(-dx, -dz);
+		// (In a super hurl, behind whoever's thrown, along the way they go. Thrown themself, the controls keep to the usual.)
+		const h = CHASE.hurl;
+		const hurled = this.forHurl(sep, dt);
+		const shot = this.hurling;
+		const chasing = hurled && this.flight.thrown && this.flight.flying;
+		const flight = Math.atan2(-this.flight.x, -this.flight.z);
+		if (hurled && !this.flight.thrown) this.behind = flight;
+		const back = hurled ? flight : this.behind;
+		this.least = lerp(this.least, this.flight.thrown ? h.thrown : h.thrower, shot);
+		const shoulder = hurled
+			? h.shoulder
+			: lerp(CHASE.shoulder * clamp(1 - (sep - 4) / 16, 0.4, 1), close.shoulder, closing);
+		// (Under a ceiling or not: that changes what it asks of the room round the player.)
+		this.underRoof(a, dt, chasing);
+		// An opponent up on a roof, or down in the street: tilt toward them.
+		const rise = Math.atan2(b.y - a.y, Math.max(sep, 4)) * (1 - shot);
+		let wantPitch = clamp(lerp(level, h.pitch, shot) - rise * CHASE.tilt, CHASE.minPitch, CHASE.maxPitch);
+		if (!this.snapped) this.over = shoulder;
+		const wider = (shoulder - this.over) * ease(3, dt);
+		this.over += wider;
+		let wantView: number;
+		if (chasing) {
+			// (After someone flying, there's the hole they've made and nowhere else.)
+			const off = angleDelta(back, this.view);
+			if (Math.abs(off) > 0.05) this.side = Math.sign(off);
+			wantView = back + this.side * this.over;
+			this.bearing = wantView;
+			this.walled = false;
+		} else wantView = this.roundWalls(a, b, back, this.over, wantPitch, obstacles, count, dt);
+		// (Coming in for an exchange, or drawing back out of one, it goes round to the side as it does.)
+		if (!this.walled) this.view += this.side * wider;
+		// (Well round to one side of them, forward goes with the picture; over a shoulder, it's to the opponent.)
+		const round = angleDelta(back, wantView);
+		this.aside = round * smooth(clamp((Math.abs(round) - this.over) / CHASE.walls.forward, 0, 1));
+		const wantYaw = this.behind + (back === this.behind ? this.aside : 0);
+		const turnRate = lerp(CHASE.turn * clamp(sep / 3, 0.3, 1), h.turn, shot);
+		// (Seen past the player's own back, as the picture has them.)
+		const swing = angleDelta(this.view, wantView);
+		const wantPast =
+			this.snapped && !hurled ? this.behindBack(camera.position, a, b, swing) * close.past * closing * this.roomy : 0;
+		// A car in the way: look down over it.
+		const reach = Math.cos(this.pitch) * this.distance + CHASE.maxLead;
+		// (Whatever's in the way of someone flying is on its way out of it.)
+		const over = chasing ? 0 : pitchOver(a, obstacles, count, this.view, reach, CHASE);
+		wantPitch = Math.max(wantPitch, over);
+		// A wall close behind: from above, the more steeply the less room there is. (Not under a
+		// ceiling: there is no above, so it stays low and comes in over the shoulder.)
+		// (With all the room it wants, this changes nothing: an opponent above is still looked up at.)
+		// (Nor for a super hurl: it's to look along the flight.)
+		this.underLid(a, points[1], dt);
+		const low = Math.max(this.indoors, this.lid, shot);
+		const open = 1 - low;
+		this.flat = wantPitch;
+		wantPitch = Math.max(
+			wantPitch,
+			wantPitch +
+				((CHASE.crampedPitch - wantPitch) * (1 - this.level) +
+					(CHASE.overheadPitch - CHASE.crampedPitch) * this.steep) *
+					open,
+		);
+		const under = Math.max(this.indoors, shot);
+		if (under > 0) {
+			// Over their head at the distance it has, and never higher than the ceiling lets it be.
+			const reach = Math.max(CHASE.closest, Math.min(this.distance, this.arm));
+			const slope = (rise: number) => Math.asin(clamp(rise / reach, -1, 1));
+			const over = clamp(slope(CHASE.indoorRise), CHASE.indoorMinPitch, CHASE.indoorPitch);
+			const ceiling = Math.max(CHASE.indoorMinPitch, slope(this.headroom - CHASE.ceilingGap));
+			const indoor = Math.min(Math.max(wantPitch, over), ceiling);
+			wantPitch += (indoor - wantPitch) * under;
 		}
+		// (With a car over their head it stays down where it can see them under it, whatever else is in the way.)
+		wantPitch += (Math.min(wantPitch, this.lidTilt) - wantPitch) * this.lid;
+		// Look a little past the player (less, up close); at a knockout, at the middle of it all.
+		// (Right in on top of them, it looks at them and nothing else. Indoors, it still looks past them.)
+		const roomy = this.roomy + (1 - this.roomy) * low * 0.6;
+		const near =
+			Math.min(sep * lerp(CHASE.lead, close.lead, closing), CHASE.maxLead) *
+			(0.25 + 0.75 * roomy) *
+			(1 - this.tight * (1 - low));
+		const down = this.ko * (1 - shot);
+		const lead = near + (sep / 2 - near) * down;
+		const lift = 1.3 + clamp((b.y - a.y) * 0.2, -0.8, 2) * (1 - down) + ((b.y - a.y) / 2) * down;
 		const ux = sep > 1e-3 ? dx / sep : 0;
 		const uz = sep > 1e-3 ? dz / sep : 0;
-		const shot = this.chase ? this.hurling : 0;
 		// (Brought in close, not so far on along a flight either: it would sit on top of them.)
 		const on = CHASE.hurl.lead * (0.25 + 0.75 * this.roomy);
 		const wantTarget = {
@@ -712,12 +689,12 @@ export class FightCamera {
 		if (!this.snapped) {
 			this.yaw = wantYaw;
 			this.straight = this.behind;
-			this.view = this.chase ? wantView : wantYaw;
+			this.view = wantView;
 			this.pitch = wantPitch;
 			Object.assign(this.target, wantTarget);
 		} else {
 			// The opponent suddenly behind the player: a beat before it swings round after them.
-			this.flipped = this.chase && Math.abs(angleDelta(this.yaw, this.behind)) > CHASE.flip ? this.flipped + dt : 0;
+			this.flipped = Math.abs(angleDelta(this.yaw, this.behind)) > CHASE.flip ? this.flipped + dt : 0;
 			const waiting = shot < 0.5 && this.flipped > 0 && this.flipped < CHASE.delay;
 			// (It only hurries for something: the opponent near, and gone round behind the player or out of the picture; a wall
 			// hard up against it; a super hurl. From one shoulder to the other, or along to where there's more room, it doesn't.)
@@ -725,17 +702,15 @@ export class FightCamera {
 			const off = smooth(clamp((Math.abs(round - this.over) - 0.5) / 0.7, 0, 1));
 			const by = 1 - smooth(clamp((sep - CHASE.hurry[0]) / (CHASE.hurry[1] - CHASE.hurry[0]), 0, 1));
 			const hurry = Math.max(Math.max(off, this.misses(camera, b) ? 1 : 0) * by, this.tight, shot);
-			const most = this.chase ? lerp(CHASE.easyTurn, CHASE.maxTurn, hurry) * dt : Math.PI;
+			const most = lerp(CHASE.easyTurn, CHASE.maxTurn, hurry) * dt;
 			const turned = (off: number) => (waiting ? 0 : clamp(off * ease(turnRate, dt), -most, most));
 			this.yaw += turned(angleDelta(this.yaw, wantYaw));
 			this.straight += turned(angleDelta(this.straight, this.behind));
-			if (this.chase) {
-				const went = turned(angleDelta(this.view, wantView));
-				this.view += went;
-				// (Both together no faster than that, or a step round their back made a whip of an ordinary turn.)
-				const past = clamp((wantPast - this.past) * ease(CHASE.close.round, dt), -most, most);
-				this.past += went * past > 0 ? Math.sign(past) * Math.min(Math.abs(past), most - Math.abs(went)) : past;
-			} else this.view = this.yaw;
+			const went = turned(angleDelta(this.view, wantView));
+			this.view += went;
+			// (Both together no faster than that, or a step round their back made a whip of an ordinary turn.)
+			const past = clamp((wantPast - this.past) * ease(close.round, dt), -most, most);
+			this.past += went * past > 0 ? Math.sign(past) * Math.min(Math.abs(past), most - Math.abs(went)) : past;
 			// (Up smartly to keep the fighter in sight, back down gently; but down smartly under a ceiling.)
 			const down = 2 + 6 * Math.max(this.indoors, this.lid);
 			this.pitch += (wantPitch - this.pitch) * ease(wantPitch > this.pitch ? 6 : down, dt);
@@ -753,37 +728,20 @@ export class FightCamera {
 		const vfov = (camera.fov * Math.PI) / 180;
 		const tanV = Math.tan(vfov / 2);
 		const tanH = tanV * camera.aspect;
-		// Drama: a push at a heavy blow is gone in a fraction of a second; a knockout holds the camera closer.
-		this.pushed += (this.punchIn - this.pushed) * ease(PUSH.rise, dt);
-		this.punchIn *= Math.exp(-PUSH.fall * dt);
-		const along = PUSH.along * this.knocking;
-		const went = this.knocked;
-		went.x += (this.way.x * along - went.x) * ease(PUSH.rise, dt);
-		went.y += (this.way.y * along - went.y) * ease(PUSH.rise, dt);
-		went.z += (this.way.z * along - went.z) * ease(PUSH.rise, dt);
-		this.knocking *= Math.exp(-PUSH.fall * dt);
-		this.ko += ((this.koOn ? 1 : 0) - this.ko) * ease(2.2, dt);
 		// (Not when it's down the hole of a super hurl: it would only lose sight of them.)
-		if (this.koOn) this.turn += 0.16 * dt * (this.flight.thrown ? 1 : 1 - shot);
-		else this.turn *= Math.exp(-SWEEP.settle * dt);
-		this.pullBack *= Math.exp(-SWEEP.settle * dt);
+		this.dramatise(dt, this.flight.thrown ? 1 : 1 - shot);
 		const ko = this.ko * (1 - shot);
-		const fill = comfortFill + (hardFill - 0.04 - comfortFill) * ko;
+		const fill = FRAME.comfort + (FRAME.hard - 0.04 - FRAME.comfort) * ko;
 		// (A knockout is seen from as near as from the usual view, and no nearer for being in close already.)
-		const usual = this.chase ? CHASE.minDistance : minDistance;
-		const nearest = lerp(this.chase ? this.least : usual, usual * 0.7, ko);
-		// (The chase view stays near its fighter, except to show a knockout.)
-		const farthest = this.chase
-			? lerp(CHASE.maxDistance + (maxDistance - CHASE.maxDistance) * ko, nearest, shot)
-			: maxDistance;
-		const comfort = clamp(this.distanceToFit(points, tanH, tanV, fill, pitch, from), nearest, farthest);
-		const everyone = this.distanceToFit(points, tanH, tanV, hardFill, pitch, from);
-		let hard = clamp(everyone, nearest, farthest);
+		const nearest = lerp(this.least, CHASE.minDistance * 0.7, ko);
+		// (It stays near its fighter, except to show a knockout.)
+		const farthest = lerp(CHASE.maxDistance + (FRAME.farthest - CHASE.maxDistance) * ko, nearest, shot);
+		const fits = (all: readonly Vec3[], fill: number) => distanceToFit(this.target, all, tanH, tanV, fill, pitch, from);
+		const comfort = clamp(fits(points, fill), nearest, farthest);
+		const everyone = fits(points, FRAME.hard);
 		// Its own fighter it never loses, however far that takes it.
-		if (this.chase) {
-			const mine = this.distanceToFit(points.slice(0, 2), tanH, tanV, hardFill, pitch, from);
-			hard = Math.max(hard, clamp(mine, nearest, maxDistance));
-		}
+		const mine = fits(points.slice(0, 2), FRAME.hard);
+		const hard = Math.max(clamp(everyone, nearest, farthest), clamp(mine, nearest, FRAME.farthest));
 		if (!this.snapped) {
 			this.distance = comfort;
 			this.snapped = true;
@@ -794,7 +752,7 @@ export class FightCamera {
 		}
 		this.distance = Math.max(this.distance, hard);
 		if (this.sweep !== 0) {
-			const share = this.chase ? this.sweepRoom(a, b, this.sweep, from, pitch, obstacles, count) : this.sweep;
+			const share = this.sweepRoom(a, b, this.sweep, from, pitch, obstacles, count);
 			this.turn = SWEEP.turn * share;
 			this.pullBack = SWEEP.out * Math.abs(share);
 			this.sweep = 0;
@@ -815,7 +773,7 @@ export class FightCamera {
 		let lx = this.target.x;
 		let ly = this.target.y;
 		let lz = this.target.z;
-		if (this.chase && this.sight) {
+		if (this.sight) {
 			const wanted = far;
 			far = this.within(a, far, view, bx, by, bz, dt);
 			this.opens(camera);
@@ -851,15 +809,11 @@ export class FightCamera {
 			this.headroom = CHASE.roofProbe;
 		}
 		// Knocked along with a heavy blow: what it looks at and where it sits alike.
-		lx += went.x;
-		ly += went.y;
-		lz += went.z;
+		lx += this.knocked.x;
+		ly += this.knocked.y;
+		lz += this.knocked.z;
 		const eye = camera.position;
 		eye.set(lx + bx * far, ly + by * far, lz + bz * far);
-		if (!this.chase) {
-			camera.lookAt(lx, ly, lz);
-			return;
-		}
 		// Now that it's where there's room for it: whatever it still takes for its own fighter to be in the picture, head
 		// and feet, is done by turning it where it stands. (And for whoever they've hurled, as far as leaves them in it.)
 		const look = this.look;
@@ -889,11 +843,68 @@ export class FightCamera {
 		camera.lookAt(eye.x + Math.sin(look.turn) * flat, eye.y + Math.sin(look.tilt), eye.z + Math.cos(look.turn) * flat);
 	}
 
+	/** What heavy blows, a knockout and the start of a round do to the picture, a frame further on: `turning` is how much of a knockout's drift round there's to be. */
+	private dramatise(dt: number, turning: number): void {
+		// A push at a heavy blow is gone in a fraction of a second; a knockout holds the camera closer.
+		this.pushed += (this.punchIn - this.pushed) * ease(PUSH.rise, dt);
+		this.punchIn *= Math.exp(-PUSH.fall * dt);
+		const along = PUSH.along * this.knocking;
+		const went = this.knocked;
+		went.x += (this.way.x * along - went.x) * ease(PUSH.rise, dt);
+		went.y += (this.way.y * along - went.y) * ease(PUSH.rise, dt);
+		went.z += (this.way.z * along - went.z) * ease(PUSH.rise, dt);
+		this.knocking *= Math.exp(-PUSH.fall * dt);
+		this.ko += ((this.koOn ? 1 : 0) - this.ko) * ease(2.2, dt);
+		if (this.koOn) this.turn += 0.16 * dt * turning;
+		else this.turn *= Math.exp(-SWEEP.settle * dt);
+		this.pullBack *= Math.exp(-SWEEP.settle * dt);
+	}
+
+	/** The side-on view (see `SideView`), with all that the fight adds to it for a moment. */
+	private fromTheSide(
+		camera: PerspectiveCamera,
+		a: Vec3,
+		b: Vec3,
+		points: readonly Vec3[],
+		dt: number,
+		obstacles: readonly Obstacle[],
+		count: number,
+	): void {
+		const view = this.sideOn;
+		view.sight = this.sight;
+		view.edge = this.edge;
+		view.fov = this.fov;
+		this.dramatise(dt, 1);
+		const place = (dt: number) => {
+			const drama: Drama = {
+				push: PUSH.in * this.pushed,
+				along: this.knocked,
+				ko: this.ko,
+				turn: this.turn,
+				out: this.pullBack,
+			};
+			view.update(camera, a, b, points, dt, obstacles, count, drama);
+		};
+		place(dt);
+		if (this.sweep !== 0) {
+			// (It's where it's going to be: now, how far round and further out it can come in from.)
+			const share = view.sweepRoom(a, b, this.sweep, SWEEP);
+			this.turn = SWEEP.turn * share;
+			this.pullBack = SWEEP.out * Math.abs(share);
+			this.sweep = 0;
+			place(0);
+		}
+		this.yaw = view.yaw;
+		this.pitch = view.pitch;
+		this.distance = view.distance;
+		Object.assign(this.target, view.target);
+	}
+
 	/** How wide it sees: brought in close by walls, wider (so there's still a fight in the picture, not a shoulder); after someone it has hurled, narrower. */
 	private opens(camera: PerspectiveCamera): void {
-		const wide = this.fov + (CHASE.wideFov - this.fov) * (this.chase ? 1 - this.roomy : 0);
+		const wide = this.fov + (CHASE.wideFov - this.fov) * (1 - this.roomy);
 		const narrow = Math.min(wide, Math.max(CHASE.hurl.fov, this.both));
-		const fov = this.chase ? lerp(wide, narrow, this.zoom) : wide;
+		const fov = lerp(wide, narrow, this.zoom);
 		if (Math.abs(fov - camera.fov) < 0.01) return;
 		camera.fov = fov;
 		camera.updateProjectionMatrix();
@@ -1024,12 +1035,13 @@ export class FightCamera {
 			spot.z = chest.z + z * room;
 			const seen = sight(spot, them) >= 1 ? 1 : 0;
 			this.sees[k] = this.snapped ? lerp(this.sees[k] ?? seen, seen, 0.5) : seen;
-			this.overs[k] = this.pitchOver(
+			this.overs[k] = pitchOver(
 				a,
 				obstacles,
 				count,
 				at,
 				Math.cos(tilt) * Math.min(room, this.least) + CHASE.maxLead,
+				CHASE,
 			);
 		}
 	}
@@ -1093,7 +1105,7 @@ export class FightCamera {
 			up.x = a.x;
 			up.y = chest.y + CHASE.roofProbe;
 			up.z = a.z;
-			const clear = flying ? 1 : sight(chest, up);
+			const clear = flying ? 1 : sight(chest, up, true);
 			if (clear < 1) {
 				want = 1;
 				headroom = clear * CHASE.roofProbe;
@@ -1166,7 +1178,7 @@ export class FightCamera {
 					const by = Math.sin(pitch);
 					const bz = Math.cos(view) * cp;
 					const room = this.sight ? this.room(a, far, bx, by, bz) : Number.POSITIVE_INFINITY;
-					const over = this.pitchOver(a, obstacles, count, view, cp * far + CHASE.maxLead);
+					const over = pitchOver(a, obstacles, count, view, cp * far + CHASE.maxLead, CHASE);
 					if (room < Math.min(far, this.least) || over > pitch + 0.02) {
 						clear = false;
 						break;
@@ -1256,155 +1268,7 @@ export class FightCamera {
 		);
 		return clear >= 1 ? Number.POSITIVE_INFINITY : Math.max(CHASE.closest, whole * clear - CHASE.margin);
 	}
-
-	/**
-	 * How far down the camera must look to see fighter `a` over the tops of
-	 * whatever stands between it and them (see `CHASE.see`): from round this
-	 * way (`from`), `reach` along the ground.
-	 */
-	private pitchOver(a: Vec3, obstacles: readonly Obstacle[], count: number, from: number, reach: number): number {
-		// The line of sight along the ground, from the fighter back to the camera.
-		const fx = Math.sin(from);
-		const fz = Math.cos(from);
-		let steepest = 0;
-		let needed = 0;
-		for (let i = 0; i < count; i++) {
-			const o = obstacles[i];
-			if (!o) continue;
-			const height = o.top - (a.y + CHASE.see);
-			if (height < 0.3) continue;
-			// How far off it is that way: past them on either side as well as over them, a body's width. (The box as it
-			// is, not one made wider by that: stood right beside a car they were in it, and it was in the way whichever
-			// way it looked. One they really are in, let go of on top of them, there's no seeing past anyhow.)
-			const x = a.x - o.x;
-			const z = a.z - o.z;
-			let far = entersBox(o, x, z, fx, fz);
-			if (far === 0) continue;
-			for (const w of [CHASE.width, -CHASE.width]) {
-				const at = entersBox(o, x + fz * w, z - fx * w, fx, fz);
-				if (at > 0) far = Math.min(far, at);
-			}
-			if (far >= reach) continue;
-			steepest = Math.max(steepest, height / Math.max(far, 0.35));
-			needed = Math.max(needed, (height + CHASE.see - CHASE.waist) / Math.max(far, 0.35));
-		}
-		return Math.max(Math.min(Math.atan(steepest), CHASE.lookOver), Math.min(Math.atan(needed), CHASE.maxPitch));
-	}
-
-	/**
-	 * Smallest camera distance at which every point sits within `fill` of the
-	 * frame (1 = touching the edge), seen from `yaw` round the current target.
-	 */
-	private distanceToFit(
-		points: readonly Vec3[],
-		tanH: number,
-		tanV: number,
-		fill: number,
-		pitch: number,
-		yaw: number,
-	): number {
-		const cp = Math.cos(pitch);
-		const sp = Math.sin(pitch);
-		const sy = Math.sin(yaw);
-		const cy = Math.cos(yaw);
-		// back: from target toward the camera; right and up: the screen axes.
-		const back = { x: sy * cp, y: sp, z: cy * cp };
-		const right = { x: cy, y: 0, z: -sy };
-		const up = { x: -sy * sp, y: cp, z: -cy * sp };
-		let need = 0;
-		for (const p of points) {
-			const ox = p.x - this.target.x;
-			const oy = p.y - this.target.y;
-			const oz = p.z - this.target.z;
-			const x = ox * right.x + oz * right.z;
-			const y = ox * up.x + oy * up.y + oz * up.z;
-			const z = ox * back.x + oy * back.y + oz * back.z;
-			need = Math.max(need, Math.abs(x) / (tanH * fill) + z, Math.abs(y) / (tanV * fill) + z);
-		}
-		return need;
-	}
 }
-
-/** Which way a camera looks: a turn about the vertical (0 along +z) and a tilt (up is above 0), in radians. */
-interface Look {
-	turn: number;
-	tilt: number;
-}
-
-/**
- * Turns a `look` from `eye`, no more than it takes, till all of these are in the picture: no further from its middle
- * than these to either side, and up and down (as tangents). What can't all be is halfway between its outermost.
- * Returns how far from the middle would do for them all.
- */
-function takeIn(
-	look: Look,
-	eye: Readonly<Vec3>,
-	points: readonly Readonly<Vec3>[],
-	across: number,
-	tall: number,
-): { across: number; tall: number } {
-	const need = { across: 0, tall: 0 };
-	/** How far to turn for what lies between these two angles to be within `most` of the middle. */
-	const by = (from: number, to: number, most: number) =>
-		to - from > 2 * most ? (from + to) / 2 : Math.max(0, to - most) + Math.min(0, from + most);
-	const [wide, high] = [Math.atan(across), Math.atan(tall)];
-	// (Turning it one way moves what's in the picture a little the other way, too: the second and third time round are for that.)
-	for (let i = 0; i < 3; i++) {
-		const [s, c] = [Math.sin(look.turn), Math.cos(look.turn)];
-		const [up, flat] = [Math.sin(look.tilt), Math.cos(look.tilt)];
-		let [left, right, low, top] = [9, -9, 9, -9];
-		for (const p of points) {
-			const [x, y, z] = [p.x - eye.x, p.y - eye.y, p.z - eye.z];
-			const on = x * s + z * c;
-			const deep = on * flat + y * up;
-			const aside = Math.atan2(z * s - x * c, deep);
-			const above = Math.atan2(y * flat - on * up, deep);
-			left = Math.min(left, aside);
-			right = Math.max(right, aside);
-			low = Math.min(low, above);
-			top = Math.max(top, above);
-		}
-		need.across = Math.tan(Math.min((right - left) / 2, 1.5));
-		need.tall = Math.tan(Math.min((top - low) / 2, 1.5));
-		look.turn -= by(left, right, wide) / Math.max(flat, 0.3);
-		look.tilt += by(low, top, high);
-	}
-	look.tilt = clamp(look.tilt, -1.5, 1.5);
-	return need;
-}
-
-/**
- * How far along a line on the ground (a unit vector, `fx` and `fz`) from a point (from the box's middle, `x` and `z`)
- * it comes to something in the street: 0 from inside it, no end if it doesn't.
- */
-function entersBox(o: Readonly<Obstacle>, x: number, z: number, fx: number, fz: number): number {
-	let t0 = 0;
-	let t1 = Number.POSITIVE_INFINITY;
-	/** Only where `from + t × by` is under `most`. */
-	const under = (from: number, by: number, most: number) => {
-		if (Math.abs(by) < 1e-6) {
-			if (from > most) t1 = Number.NEGATIVE_INFINITY;
-		} else if (by > 0) t1 = Math.min(t1, (most - from) / by);
-		else t0 = Math.max(t0, (most - from) / by);
-	};
-	// (In its own frame, where it is a plain rectangle.)
-	const c = Math.cos(o.yaw);
-	const s = Math.sin(o.yaw);
-	const px = x * c - z * s;
-	const pz = x * s + z * c;
-	const dx = fx * c - fz * s;
-	const dz = fx * s + fz * c;
-	under(px, dx, o.halfX);
-	under(-px, -dx, o.halfX);
-	under(pz, dz, o.halfZ);
-	under(-pz, -dz, o.halfZ);
-	if (o.cut) under(-(o.cut.x * x + o.cut.z * z), -(o.cut.x * fx + o.cut.z * fz), o.cut.d);
-	return t1 < t0 ? Number.POSITIVE_INFINITY : t0;
-}
-
-const clamp = (v: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, v));
-const lerp = (a: number, b: number, t: number) => a + (b - a) * t;
-const smooth = (t: number) => t * t * (3 - 2 * t);
 
 /**
  * How big to draw something that marks a blow rather than being part of it (a damage number, a comic burst),

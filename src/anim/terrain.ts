@@ -1,7 +1,11 @@
+import type { V } from "./ik";
+import type { Levels } from "./kerbs";
+
 /**
  * The ground as something that breaks: a grid of heights that impacts dig
- * craters into. It starts flat (every height 0) and only ever changes where
- * something hits it; the dents stay for the rest of the fight.
+ * craters into. It starts as it was laid (every height 0; a city's roads lie
+ * a kerb lower: `levels`) and only ever changes where something hits it; the
+ * dents stay for the rest of the fight.
  *
  * Purely visual and headless: the simulation's floor stays flat, and what's
  * drawn (fighters, props, rubble, people, blood) is set down onto this
@@ -80,6 +84,8 @@ export class Terrain {
 	 * `heights`.
 	 */
 	readonly raised: Float32Array;
+	/** Which of those lie on the road (1), and so have nothing to do with a pavement beside them, or it with them. */
+	private readonly raisedLow: Uint8Array;
 	private anyRaised = false;
 	/** Points that can't be dug (under buildings, at the edge). */
 	private readonly fixed: Uint8Array;
@@ -96,12 +102,14 @@ export class Terrain {
 	 * @param half half the width of the ground (it's square, centred on the origin)
 	 * @param keep where buildings stand
 	 * @param soft ground that takes only a share (`give`) of a crater's depth: a building's ground floor
+	 * @param levels how low the roads lie under the pavements, square by square of the same grid (null: it's all one)
 	 */
 	constructor(
 		readonly half: number,
 		keep: readonly Keep[] = [],
 		cell: number = TERRAIN.cell,
 		soft: readonly (Keep & { give: number })[] = [],
+		readonly levels: Levels | null = null,
 	) {
 		this.cell = cell;
 		this.n = Math.round((half * 2) / cell);
@@ -110,6 +118,7 @@ export class Terrain {
 		this.scorch = new Float32Array(points);
 		this.soot = new Float32Array(points);
 		this.raised = new Float32Array(points).fill(Number.NEGATIVE_INFINITY);
+		this.raisedLow = new Uint8Array(points);
 		this.fixed = new Uint8Array(points);
 		this.give = new Float32Array(points).fill(1);
 		const margin = 0.35;
@@ -126,8 +135,9 @@ export class Terrain {
 		}
 	}
 
-	/** Flat again (a new fight). */
+	/** As it was laid again (a new fight). */
 	reset(): void {
+		this.levels?.close();
 		this.heights.fill(0);
 		this.scorch.fill(0);
 		this.soot.fill(0);
@@ -265,14 +275,53 @@ export class Terrain {
 		return this.soot[j * (this.n + 1) + i] as number;
 	}
 
-	/** How high the ground is at a point, with whatever lies on it (0 where it's untouched, or off the grid). */
+	/**
+	 * How high the ground is at a point, with whatever lies on it: 0 where it's untouched (or off the grid), and on a
+	 * road, as low as that was laid.
+	 */
 	heightAt(x: number, z: number): number {
-		return this.sample(x, z, this.anyRaised);
+		const { levels } = this;
+		if (!levels) return this.sample(x, z, this.anyRaised);
+		if (!this.anyRaised) return levels.at(x, z) + this.sample(x, z, false);
+		return this.topAt(x, z, levels);
 	}
 
-	/** How high the ground itself is at a point (as dug: not what lies on it). */
+	/** How far the ground itself has been dug (or thrown up) at a point, from where it was laid (not what lies on it). */
 	groundAt(x: number, z: number): number {
 		return this.sample(x, z, false);
+	}
+
+	/**
+	 * How low the underside of a ball (`r` across from its middle) over a point can be: as low as the ground is there,
+	 * but beside a kerb, with the kerb's edge under its side.
+	 */
+	underBall(x: number, z: number, r: number): number {
+		const own = this.heightAt(x, z);
+		const { levels } = this;
+		if (!levels?.nearAt(x, z)) return own;
+		// (In a crater, that has gone down with the ground.)
+		return Math.max(own, levels.under(x, z, r) + this.sample(x, z, false));
+	}
+
+	/** `heightAt`, where there are kerbs and something lies on the ground: what's on the road isn't on the pavement. */
+	private topAt(x: number, z: number, levels: Levels): number {
+		const fx = (x + this.half) / this.cell;
+		const fz = (z + this.half) / this.cell;
+		if (fx < 0 || fz < 0 || fx >= this.n || fz >= this.n) return 0;
+		const i = Math.floor(fx);
+		const j = Math.floor(fz);
+		const high = levels.highAt(x, z);
+		const bank = high && levels.bankAt(x, z);
+		const row = this.n + 1;
+		const corner = (k: number) => {
+			const laid = high && !bank ? 0 : (levels.base[k] as number);
+			const own = laid + (this.heights[k] as number);
+			return this.raisedLow[k] === (high ? 0 : 1) ? Math.max(own, this.raised[k] as number) : own;
+		};
+		const k = j * row + i;
+		const [a, b, c, d] = [corner(k), corner(k + 1), corner(k + row), corner(k + row + 1)];
+		const [tx, tz] = [fx - i, fz - j];
+		return a + (b - a) * tx + (c - a) * tz + (a - b - c + d) * tx * tz;
 	}
 
 	private sample(x: number, z: number, raised: boolean): number {
@@ -314,9 +363,12 @@ export class Terrain {
 	 * it, and nothing is drawn inside it. Written a grid square past its
 	 * edges, a little over the top (by its slope over a square), so that
 	 * between the grid's points the surface never dips under it. No higher
-	 * than `TERRAIN.maxRim` over the ground.
+	 * than `TERRAIN.maxRim` over the ground. (Its top is given from where the
+	 * ground was laid, there: on a road, that's lower.)
 	 */
 	raise(l: Lift): void {
+		const laid = this.laidAt(l.x, l.z);
+		const low = laid < 0;
 		const cell = this.cell;
 		const c = Math.cos(l.yaw);
 		const s = Math.sin(l.yaw);
@@ -342,9 +394,11 @@ export class Terrain {
 				const wx = qx * c + qz * s;
 				const wz = -qx * s + qz * c;
 				const k = j * row + i;
-				const v = Math.min(l.top + l.gx * wx + l.gz * wz + slack, (this.heights[k] as number) + TERRAIN.maxRim);
+				const top = Math.min(l.top + l.gx * wx + l.gz * wz + slack, (this.heights[k] as number) + TERRAIN.maxRim);
+				const v = laid + top;
 				if (v > (this.raised[k] as number)) {
 					this.raised[k] = v;
+					this.raisedLow[k] = low ? 1 : 0;
 					changed = true;
 				}
 			}
@@ -354,30 +408,142 @@ export class Terrain {
 		this.version++;
 	}
 
+	/** The kerb stone at a point isn't in its bed any more: what's left there is the ground, sloping down to the road. */
+	openKerb(x: number, z: number): void {
+		if (this.levels?.open(x, z)) this.version++;
+	}
+
 	/**
-	 * How far to move something drawn at height `y` (above the flat floor) so
-	 * it sits on the ground as it now is: all the way when it's on the floor,
-	 * less as it rises, nothing once it's well clear (on a roof, mid-jump).
+	 * How far to move somebody drawn at height `y` (above the flat floor) so
+	 * they're on the ground as it now is: into a crater all the way when
+	 * they're on the floor, less as they rise, and not at all once they're well
+	 * clear of it (on a roof, mid-jump). Over a road they're as much lower as
+	 * it is however high up they are (whatever they stand on, there, is too),
+	 * and over a kerb, on their way from the one to the other (`Levels.glide`).
 	 */
 	settle(x: number, z: number, y: number): number {
+		return this.levels ? this.levels.glide(x, z) + this.dugFor(x, z, y) : this.dugFor(x, z, y);
+	}
+
+	/** The same for something hard, its underside at `y`: it goes over a kerb on its edge (`Levels.lead`), not by its middle. */
+	settleHard(x: number, z: number, y: number): number {
+		return this.levels ? this.levels.hard(x, z, y) + this.dugFor(x, z, y) : this.dugFor(x, z, y);
+	}
+
+	/** How low the ground was laid for what lies on it there: nothing up on a pavement, a kerb's height on a road. */
+	laidAt(x: number, z: number): number {
+		return this.levels && !this.levels.highAt(x, z) ? this.levels.at(x, z) : 0;
+	}
+
+	/** How far from where the ground was laid it is now, with whatever lies on it: a crater, its lip, a slab's top. */
+	dugAt(x: number, z: number): number {
+		return this.heightAt(x, z) - (this.levels?.at(x, z) ?? 0);
+	}
+
+	/** How much of that there is for something at height `y`: less, the higher it is. */
+	private dugFor(x: number, z: number, y: number): number {
 		if (y >= TERRAIN.settleBelow) return 0;
-		const h = this.heightAt(x, z);
+		const h = this.dugAt(x, z);
 		return y <= 0 ? h : h * (1 - y / TERRAIN.settleBelow);
 	}
 
-	/** The highest the ground is under a box lying on it (its middle and its four corners): what it rests on. */
-	highestUnder(x: number, z: number, hx: number, hz: number, yaw: number): number {
+	/**
+	 * Where to move a thing half so big each way, its middle at `at` and lying so (`q`), for it to be on the ground: one
+	 * answer (`out`) for whoever draws it and whoever keeps clear of it. It rests on the highest of a hole there is under it
+	 * (a car straddles a crater, it doesn't sink into its lip), and across a kerb it leans on that. In somebody's hands it
+	 * goes by how low the road has them (`held`), once it's well up in those.
+	 */
+	lay(at: Readonly<V>, half: Readonly<V>, q: Readonly<Turned>, out: Lie, held?: number): Lie {
+		const yaw = Math.atan2(2 * (q.w * q.y + q.x * q.z), 1 - 2 * (q.y * q.y + q.x * q.x));
+		out.up = this.highestUnder(at.x, at.z, half.x, half.z, yaw, at.y - half.y);
+		const { x, y, z, w } = q;
+		const lean = this.levels?.lie(at, half, q, held);
+		if (lean) out.up += lean.down;
+		if (!lean || (lean.x === 0 && lean.z === 0)) {
+			out.q.x = x;
+			out.q.y = y;
+			out.q.z = z;
+			out.q.w = w;
+			return out;
+		}
+		// (Leant over by that before it's turned as it lies.)
+		const [a, c] = [-lean.z / 2, lean.x / 2];
+		const k = 1 / Math.sqrt(1 + a * a + c * c);
+		out.q.x = (x + a * w - c * y) * k;
+		out.q.y = (y - a * z + c * x) * k;
+		out.q.z = (z + a * y + c * w) * k;
+		out.q.w = (w - a * x - c * z) * k;
+		return out;
+	}
+
+	/**
+	 * The highest the ground has been dug (or thrown up) under a box lying on it: its middle and its four corners. That's what
+	 * it rests on; and the less of it, the higher its underside is (`y`).
+	 */
+	highestUnder(x: number, z: number, hx: number, hz: number, yaw: number, y = 0): number {
 		const c = Math.cos(yaw);
 		const s = Math.sin(yaw);
-		let top = this.heightAt(x, z);
+		let top = this.dugFor(x, z, y);
 		for (const [sx, sz] of CORNERS) {
 			const px = x + sx * hx * c + sz * hz * s;
 			const pz = z - sx * hx * s + sz * hz * c;
-			top = Math.max(top, this.heightAt(px, pz));
+			top = Math.max(top, this.dugFor(px, pz, y));
 		}
 		return top;
 	}
 }
+
+interface Turned extends V {
+	w: number;
+}
+
+/** Where a thing's drawn, to be on the ground: moved up by so much, and lying so. */
+export interface Lie {
+	up: number;
+	q: { x: number; y: number; z: number; w: number };
+}
+export const newLie = (): Lie => ({ up: 0, q: { x: 0, y: 0, z: 0, w: 1 } });
+
+interface Lain extends Lie {
+	x: number;
+	y: number;
+	z: number;
+	turned: number;
+	size: number;
+	held: number | undefined;
+	version: number;
+}
+
+/** A lot of things on the ground, each worked out again only when it has moved, or the ground has: most stand where they always have. */
+export class Lying {
+	private readonly things: Lain[] = [];
+
+	/** How one of them lies (`n`: which), its middle there, half so big each way, and turned so (see `Terrain.lay`). */
+	of(n: number, ground: Lays, at: Readonly<V>, half: Readonly<V>, q: Readonly<Turned>, held?: number): Readonly<Lie> {
+		const { x, y, z } = at;
+		const { version } = ground;
+		const turned = q.x * 3 + q.y * 5 + q.z * 7 + q.w * 11;
+		const size = half.x * 3 + half.y * 5 + half.z * 7;
+		let t = this.things[n];
+		if (!t) {
+			t = { ...newLie(), x, y, z, turned, size, held, version: Number.NaN };
+			this.things[n] = t;
+		}
+		const same = t.x === x && t.y === y && t.z === z && t.turned === turned && t.size === size;
+		if (same && t.held === held && t.version === version) return t;
+		ground.lay(at, half, q, t, held);
+		t.x = x;
+		t.y = y;
+		t.z = z;
+		t.turned = turned;
+		t.size = size;
+		t.held = held;
+		t.version = version;
+		return t;
+	}
+}
+/** What things lie on. */
+export type Lays = Pick<Terrain, "version" | "lay">;
 
 const CORNERS: readonly (readonly [number, number])[] = [
 	[1, 1],

@@ -1,11 +1,11 @@
 import * as THREE from "three/webgpu";
 import { Blood } from "../anim/blood";
 import { Clearance } from "../anim/clearance";
-import { groundKeeps, indoorGround } from "../anim/floorDamage";
 import type { Flourished } from "../anim/flourish";
 import type { Step } from "../anim/gait";
+import { groundOf } from "../anim/groundOf";
 import { poseOrder } from "../anim/pair";
-import { TERRAIN, Terrain } from "../anim/terrain";
+import type { Terrain } from "../anim/terrain";
 import { Traces } from "../anim/traces";
 import { WallDents } from "../anim/wallDents";
 import type { Air } from "../audio/around";
@@ -60,8 +60,10 @@ import { PhysicsDebugView } from "./physicsDebugView";
 import { PropView } from "./propView";
 import { pixelRatioFor, QUALITIES, type Quality } from "./quality";
 import { Rain } from "./rain";
+import { layRoads } from "./roads";
 import { relightRooms } from "./roomLight";
-import { BIG } from "./shadows";
+import { shortShadows } from "./shadowNodes";
+import { seenBySun } from "./shadows";
 import { Jolt, joltOf } from "./shake";
 import { Shockwaves } from "./shockwave";
 import { fogNode, Sky } from "./sky";
@@ -241,6 +243,9 @@ export class GameView {
 	);
 	private markerShown = 0;
 	private markerTime = 0;
+	/** Side-on: which of the two a wall or something in the street is hiding, head and all; and for how long (s) what's in the street has. */
+	readonly lost: [boolean, boolean] = [false, false];
+	private readonly hiddenFor: [number, number] = [0, 0];
 	/** How long (s) the opponent has been out of sight, however it is: behind something, or out of the picture. */
 	private lostFor = 0;
 	/**
@@ -324,6 +329,7 @@ export class GameView {
 			antialias: !lk.grade,
 			forceWebGL: options.forceWebGL ?? false,
 		});
+		shortShadows(renderer);
 		renderer.shadowMap.enabled = true;
 		renderer.toneMapping =
 			lk.toneMapping === "aces"
@@ -433,6 +439,18 @@ export class GameView {
 	 */
 	get shaderPrograms(): number {
 		return (this.renderer.info.memory as { programs?: number }).programs ?? 0;
+	}
+
+	/**
+	 * How many shaders three.js has written, and how many of those came out the same as one it had (for tests: that's
+	 * the page's own time, before the first fight; see `shortShadows`).
+	 */
+	get shadersWritten(): { all: number; again: number } {
+		const { _nodes } = this.renderer as unknown as {
+			_nodes: { nodeBuilderCache: Map<string, { vertexShader: string; fragmentShader: string }> };
+		};
+		const written = [..._nodes.nodeBuilderCache.values()].map((s) => s.vertexShader + s.fragmentShader);
+		return { all: written.length, again: written.length - new Set(written).size };
 	}
 
 	/** What the people in the street are doing: how many are walking, running, flying and lying down (for tests). */
@@ -561,7 +579,7 @@ export class GameView {
 				this.fire.burnt(e.victim);
 			} else if (e.type === "stompImpact") {
 				this.push(0.5 + 0.5 * e.power);
-			} else if (e.type === "clap") {
+			} else if (e.type === "clap" || e.type === "fault") {
 				this.push(0.4 + 0.6 * e.power);
 			}
 		}
@@ -866,7 +884,7 @@ export class GameView {
 		for (const e of events) {
 			if (e.type !== "explosion") continue;
 			const over = { x: e.point.x, y: e.point.y + light.up, z: e.point.z };
-			const roof = this.city?.clearTo(over, { ...over, y: over.y + 4 }) ?? 1;
+			const roof = this.city?.clearTo(over, { ...over, y: over.y + 4 }, true) ?? 1;
 			const seen = this.city?.clearTo(eye, over) ?? 1;
 			const much = (roof < 1 ? light.indoors : 1) * (seen < 0.9 ? light.hidden : 1);
 			const flared = this.flashes && (this.blowLight?.blast(e.point, e.radius, eye, much) ?? false);
@@ -895,8 +913,8 @@ export class GameView {
 			const { who, stood, power } = under;
 			const at = { x: under.x, z: under.z };
 			const [a, b] = sim.fighters;
-			// The ground there: what they last stood on (the street's dug surface, or a floor upstairs).
-			const ground = stood < 0.4 && this.terrain ? this.terrain.heightAt(at.x, at.z) : stood;
+			// The ground there: what they last stood on (the street, as it's dug, or a floor upstairs).
+			const ground = stood < 0.4 && this.terrain ? this.terrain.dugAt(at.x, at.z) : stood;
 			const from = HEAT.from;
 			// The light first (between the two of them, or over where one lies): the dust catches it.
 			const light = this.flashes && this.blowLight ? heatOver(h, from.light) * power : 0;
@@ -905,7 +923,7 @@ export class GameView {
 				const color = e.type === "clash" ? 0xffffff : sim.fighters[e.attacker].def.look.accent;
 				const mid = who === null ? at : { x: (a.pos.x + b.pos.x) / 2, z: (a.pos.z + b.pos.z) / 2 };
 				const roof =
-					this.city?.clearTo({ x: at.x, y: ground + 1, z: at.z }, { x: at.x, y: ground + 4.5, z: at.z }) ?? 1;
+					this.city?.clearTo({ x: at.x, y: ground + 1, z: at.z }, { x: at.x, y: ground + 4.5, z: at.z }, true) ?? 1;
 				const much = roof < 1 ? BLOW_LIGHT.indoors : 1;
 				flared = this.blowLight.strike(mid.x, ground, mid.z, this.camera.position, color, light * much);
 			}
@@ -1028,7 +1046,7 @@ export class GameView {
 				// (A line of stones chipped, cracked and knocked loose along the way.)
 				this.crack(f.pos.x, f.pos.z, GROUND_MARKS.slide, f.vel.x, f.vel.z);
 				this.scraped[f.index] = { x: f.pos.x, z: f.pos.z };
-				this.effects.scuff({ x: f.pos.x, y: t.heightAt(f.pos.x, f.pos.z), z: f.pos.z }, f.vel.x, f.vel.z);
+				this.effects.scuff({ x: f.pos.x, y: t.dugAt(f.pos.x, f.pos.z), z: f.pos.z }, f.vel.x, f.vel.z);
 			}
 			const sprayed = this.sprayed[f.index];
 			if (!sprayed || Math.hypot(f.pos.x - sprayed.x, f.pos.z - sprayed.z) > EJECTA.slide.every) {
@@ -1095,7 +1113,7 @@ export class GameView {
 		for (const f of sim.fighters) {
 			const last = this.rushed[f.index];
 			const at = { x: f.pos.x, y: f.pos.y, z: f.pos.z };
-			if (at.y < 0.4 && this.terrain) at.y = this.terrain.heightAt(at.x, at.z);
+			if (at.y < 0.4 && this.terrain) at.y = this.terrain.dugAt(at.x, at.z);
 			if (f.grounded && dashing(f)) {
 				if (last && Math.hypot(at.x - last.x, at.z - last.z) < RUSH_EVERY) continue;
 				this.effects.rush(at, f.vel.x, f.vel.z, fighterHeight(f.def));
@@ -1142,14 +1160,7 @@ export class GameView {
 			}
 			this.props = null;
 			const open = city?.open;
-			this.terrain = city
-				? new Terrain(
-						open?.dug ?? city.halfSize,
-						groundKeeps(city.structures),
-						open?.cell ?? TERRAIN.cell,
-						indoorGround(city.structures),
-					)
-				: null;
+			this.terrain = city ? groundOf(city) : null;
 			// (Out on the plain, what holds the fight in isn't there to be seen, or dented.)
 			this.walls =
 				city && !open
@@ -1206,13 +1217,17 @@ export class GameView {
 		this.clearance = new Clearance(sim.arena, sim.destruction ?? undefined, sim.props ?? undefined);
 		// The floor is the ground as dug: nobody is drawn inside it, and everybody stands on it.
 		const terrain = this.terrain;
-		this.clearance.ground = terrain ? (x, z) => terrain.heightAt(x, z) : null;
+		this.clearance.ground = terrain;
 		this.effects.realCraters = terrain !== null;
 		this.scraped.fill(null);
 		this.rushed.fill(null);
 		const ground = this.city?.ground;
 		this.effects.ground = ground ? (x, z, out) => ground.colorAt(x, z, out) : null;
-		this.effects.height = this.clearance.ground;
+		this.effects.height = terrain ? (x, z) => terrain.dugAt(x, z) : null;
+		const levels = terrain?.levels ?? null;
+		this.effects.levels = levels;
+		this.shockwaves.levels = levels;
+		layRoads(levels);
 		this.blowLight?.reset();
 		this.sprayed.fill(null);
 		for (const f of this.fighters) {
@@ -1235,7 +1250,8 @@ export class GameView {
 		this.stoodOn.fill(0);
 		// Walls are solid to the camera behind the player: it keeps to the near side of them.
 		const walls = this.city;
-		this.fightCamera.sight = walls ? (from, to) => walls.clearTo(from, to) : null;
+		this.fightCamera.sight = walls ? (from, to, built) => walls.clearTo(from, to, built) : null;
+		this.fightCamera.edge = walls ? sim.arena.halfSize : Number.POSITIVE_INFINITY;
 		this.director.sight = this.fightCamera.sight;
 		this.director.blocked = (from, to) => blockedAlong(from, to, this.blockers, this.blockerCount);
 		if (!sameFight) this.fightCamera.snap();
@@ -1449,7 +1465,7 @@ export class GameView {
 	 */
 	private showDetail(q: Quality): void {
 		for (const ink of INKS) ink.visible = q.outlines;
-		this.sun.shadow.camera.layers.set(q.shadows === "all" ? 0 : BIG);
+		seenBySun(this.sun.shadow.camera.layers, q.shadows === "all");
 	}
 
 	/** The lines round the two of them, each frame as they're wanted: the grade's, or in ink where there's none. */
@@ -1520,7 +1536,7 @@ export class GameView {
 		this.crowdNeeds.fight = this.watched;
 		// (Not while it's still on its way in, or on somebody coming in; and a movie's cuts from place to place.)
 		this.crowdNeeds.eye = this.directing || sim.tick < 60 ? null : this.camera.position;
-		this.crowdNeeds.behind = this.follow;
+		this.crowdNeeds.behind = this.fightCamera.chase ? this.follow : "side";
 		const { destruction } = sim;
 		this.crowdNeeds.stands = destruction
 			? (c) => destruction.state(c) === INTACT && !destruction.masonry?.paneBroken(c)
@@ -1582,7 +1598,11 @@ export class GameView {
 		}
 		// Last: no part of anyone is ever drawn inside the floor, a wall or a block.
 		const t1 = performance.now();
-		if (this.clearance) for (const f of this.fighters) f.keepClear(this.clearance);
+		if (this.clearance) {
+			for (const f of this.fighters) f.keepClear(this.clearance);
+			for (const [i, state] of sim.fighters.entries())
+				this.fighters[i]?.drawScarf(state, alpha, this.fighters[1 - i] ?? null, this.clearance);
+		}
 		this.flourishing(sim);
 		this.comeIn(dt);
 		this.crowdView.update(this.terrain, dt, this.crowdFrame(sim));
@@ -1606,7 +1626,7 @@ export class GameView {
 				];
 			});
 			this.fightCamera.knockout(sim.fighters.some((f) => f.koed));
-			inTheWay = this.fightCamera.chase ? this.obstacles(sim) : 0;
+			inTheWay = this.obstacles(sim);
 			this.fightCamera.held = heldOver(sim.fighters[this.follow], sim.props);
 			this.fightCamera.hurl = hurlOf(sim.fighters, this.follow);
 			this.fightCamera.update(
@@ -1619,19 +1639,25 @@ export class GameView {
 				inTheWay,
 			);
 		}
-		// Each fighter's chest. Side-on (the title screen's fight), a building in the way of either is cut
-		// open. Behind the player nothing is: the camera keeps out of buildings instead, and an opponent a
-		// building hides is marked over their head.
-		const chests = this.fighters.map((f) => ({
-			x: f.root.position.x,
-			y: f.root.position.y + 1.2,
-			z: f.root.position.z,
-		}));
-		// (A movie's camera keeps out of buildings too, and nobody needs marking for it.)
+		// The camera keeps out of buildings: behind the player, side-on and in a movie alike. Behind the player, an
+		// opponent a building hides is marked over their head. Side-on, with nowhere they're both seen from, the building
+		// is cut open for whoever it has hidden for a moment.
 		const chase = this.fightCamera.chase || this.directing;
-		this.city?.update(alpha, this.camera, chase ? NOBODY : chests, realDt);
+		const walled = (i: number) => !chase && this.fightCamera.hides(order.indexOf(i) as 0 | 1);
+		const chests = chase
+			? NOBODY
+			: this.fighters.flatMap((f, i) => {
+					const { x, y, z } = f.root.position;
+					return walled(i) ? [{ x, y: y + 1.2, z }] : [];
+				});
+		this.city?.update(alpha, this.camera, chests, realDt);
 		this.mark(chase && !this.directing ? b : undefined, realDt, inTheWay);
-		this.props?.update(alpha, dt, this.terrain);
+		for (const i of [0, 1] as const) {
+			const f = this.fighters[i];
+			this.hiddenFor[i] = !chase && f && this.covered(f, inTheWay) ? this.hiddenFor[i] + realDt : 0;
+			this.lost[i] = this.hiddenFor[i] > UNSEEN || walled(i);
+		}
+		this.props?.update(alpha, dt, this.terrain, this.fighters);
 		this.fire.update(
 			sim.fires,
 			sim.props,
@@ -1822,7 +1848,7 @@ export class GameView {
 
 	/** (A movie's camera is now here, now there: for the ear it's under a roof as far as the two of them are.) */
 	private get roofed(): number {
-		const under = (p: THREE.Vector3) => (this.city?.clearTo(p, { x: p.x, y: p.y + 4, z: p.z }) ?? 1) < 1;
+		const under = (p: THREE.Vector3) => (this.city?.clearTo(p, { x: p.x, y: p.y + 4, z: p.z }, true) ?? 1) < 1;
 		return this.heads.filter(under).length / 2;
 	}
 

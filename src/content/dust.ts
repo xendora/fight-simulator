@@ -14,7 +14,9 @@ export const DUST = {
 		glass: 0x84888a,
 		wood: 0x83715c,
 		metal: 0x6c6862,
+		tin: 0x6c6862,
 		soft: 0x7f786f,
+		canvas: 0x7f786f,
 	} satisfies Record<Made, number>,
 	/** A building's dust has the plaster of its rooms in it, whatever its walls are built of: this much, from puff to puff. */
 	plaster: [0.15, 0.6],

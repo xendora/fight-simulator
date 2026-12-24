@@ -167,8 +167,9 @@ describe("paving", () => {
 				] as const) {
 					const on = (a: number, b: number) => paving.stoneAt(x + sx * a, z + sz * b);
 					if (on(0.02, 0.02).kind !== "kerb" || on(0.24, 0.24).kind !== "kerb") continue;
-					// (Unless another pavement's kerb crosses it.)
+					// (Unless another pavement's kerb crosses it, or the plaza's goes on past it.)
 					if (paving.pavements.filter((q) => x >= q.x0 && x <= q.x1 && z >= q.z0 && z <= q.z1).length > 1) continue;
+					if (Math.max(Math.abs(x), Math.abs(z)) <= PAVING.plazaHalf) continue;
 					const ids = [on(0.02, 0.02), on(0.24, 0.02), on(0.02, 0.24), on(0.24, 0.24), on(0.12, 0.13)].map((s) => s.id);
 					expect(new Set(ids).size, `corner at ${x}, ${z}`).toBe(1);
 					// The kerb round the corner is another stone.

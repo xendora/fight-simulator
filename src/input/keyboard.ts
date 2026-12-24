@@ -1,7 +1,7 @@
 import { BUTTON_NAMES, Button, type ButtonName } from "../sim/input";
 import { type Bindings, copyTo, give, readInto, written } from "./bindings";
 import { buttonsFor } from "./gamepad";
-import { inHand, renamed } from "./inHand";
+import { type Device, inHand, renamed } from "./inHand";
 import { BACK, padPicture, START, STICK } from "./padPictures";
 
 export interface KeyBindings {
@@ -67,7 +67,7 @@ export const ACTIONS: readonly { action: Action; name: string }[] = [
 	{ action: "Jump", name: "Jump" },
 	{ action: "Dodge", name: "Dodge" },
 	{ action: "Tear", name: "Tear through" },
-	{ action: "Clap", name: "Thunderclap" },
+	{ action: "Clap", name: "Own power" },
 ];
 
 /** What a key that's always the same does: pause the fight, or show the move list while it waits. */
@@ -123,15 +123,19 @@ export function keyName(code: string): string {
 	return code;
 }
 
+/** Whose keys are meant: a keyboard's with this table, or those of this device. (Not said: whatever's in hand.) */
+export type On = KeyBindings | Device;
+const deviceOf = (on?: On): Device => (on === undefined ? inHand() : typeof on === "string" ? on : "keyboard");
+
 /**
  * Everything that does something, one by one: the keys as they're written (two that read the same, as the two Shifts
- * do, once), or with a gamepad in hand, pictures of its buttons (HTML). A table given is a keyboard's.
+ * do, once), or with a gamepad in hand, pictures of its buttons (HTML).
  */
-function namesOf(action: Action | Kept, keys?: KeyBindings): string[] {
+function namesOf(action: Action | Kept, on?: On): string[] {
 	const kept = action === "pause" || action === "moves" ? KEPT[action] : null;
-	const device = keys ? "keyboard" : inHand();
+	const device = deviceOf(on);
 	if (device === "keyboard") {
-		const codes = kept ? [kept.key] : codesOf(keys ?? KEYS, action as Action);
+		const codes = kept ? [kept.key] : codesOf(typeof on === "object" ? on : KEYS, action as Action);
 		return [...new Set(codes.map(keyName))];
 	}
 	if (kept) return [padPicture(kept.button, device)];
@@ -139,24 +143,24 @@ function namesOf(action: Action | Kept, keys?: KeyBindings): string[] {
 }
 
 /** The key for something, for the device in hand: "J", "Shift", or the picture of a button ("RB / RT", if two do it). */
-export function keyFor(action: Action | Kept, keys?: KeyBindings): string {
-	return namesOf(action, keys).join(" / ");
+export function keyFor(action: Action | Kept, on?: On): string {
+	return namesOf(action, on).join(" / ");
 }
 
 /** The first of them alone, where there's room for no more (the power icons). */
-export function oneKeyFor(action: Action | Kept): string {
-	return namesOf(action)[0] ?? "";
+export function oneKeyFor(action: Action | Kept, on?: On): string {
+	return namesOf(action, on)[0] ?? "";
 }
 
 /** What moves, in the usual order: "W A S D", or the stick. */
-export function moveKeys(keys?: KeyBindings): string {
-	if (!keys && inHand() !== "keyboard") return STICK;
-	return (["forward", "left", "back", "right"] as const).map((a) => keyFor(a, keys)).join(" ");
+export function moveKeys(on?: On): string {
+	if (deviceOf(on) !== "keyboard") return STICK;
+	return (["forward", "left", "back", "right"] as const).map((a) => keyFor(a, on)).join(" ");
 }
 
 /** A string's presses, written as the move list has them (P a punch, K a kick), as the keys that make them. */
-export function keysOf(inputs: string, keys?: KeyBindings): string {
-	return inputs.replace(/[PK]/g, (c) => keyFor(c === "P" ? "Punch" : "Kick", keys));
+export function keysOf(inputs: string, on?: On): string {
+	return inputs.replace(/[PK]/g, (c) => keyFor(c === "P" ? "Punch" : "Kick", on));
 }
 
 /** A text with the keys in it as they're set: {Punch} is what punches, {Move} the four that move. */

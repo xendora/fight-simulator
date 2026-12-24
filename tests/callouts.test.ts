@@ -6,6 +6,7 @@ import type { SimEvent } from "../src/sim/events";
 import { Rng } from "../src/sim/rng";
 import { Sim } from "../src/sim/sim";
 import { CALLS, type Call, Callouts, callsOf, staleCall } from "../src/ui/callouts";
+import { PLAYERS } from "../src/ui/seats";
 
 /** What the HUD calls out: long enough to be read, on the side of whoever did it, and said to whoever's playing. */
 
@@ -179,16 +180,37 @@ describe("what a fight's events are called", () => {
 		const refused = (
 			who: 0 | 1,
 			what: "tear" | "clap" | "hurl" | "lift",
-			why: "resting" | "meter" | "air" | "heavy",
+			why: "resting" | "meter" | "once" | "heavy",
 		): SimEvent => ({ type: "refused", tick: 0, who, what, why, left: 30 });
 		expect(says(refused(0, "tear", "resting"))).toEqual(["0: Tear is resting"]);
 		expect(says(refused(0, "clap", "resting"))).toEqual(["0: Clap is resting"]);
 		expect(says(refused(0, "hurl", "resting"))).toEqual(["0: Hurl is resting"]);
 		expect(says(refused(0, "hurl", "meter"))).toEqual(["0: Super isn't full"]);
-		expect(says(refused(0, "clap", "air"))).toEqual(["0: Clap from the ground"]);
+		expect(says(refused(0, "clap", "once"))).toEqual(["0: Clap: once a jump"]);
 		expect(says(refused(0, "lift", "heavy"))).toEqual(["0: Too heavy for Kestrel"]);
 		expect(says(refused(1, "tear", "resting"))).toEqual([]);
 		expect(says(refused(0, "tear", "resting"), false)).toEqual([]);
+	});
+
+	it("with two people playing each other nobody's 'you': what was done is said by name, and each is told of their own presses", () => {
+		const both = (e: SimEvent) => callsOf(e, sim, false, true, true).map((c) => [c.side, c.text, c.by ?? ""]);
+		expect(both(hit(1, { counter: true }))).toEqual([[1, "Counter", ""]]);
+		expect(both(hit(0, { punish: "missed" }))).toEqual([[0, "Punish", ""]]);
+		for (const who of [0, 1] as const) {
+			expect(both(swing(who)).map((c) => c.slice(0, 2))).toEqual([[who, MOVES[technique].technique]]);
+			// (They may both be the same hero: it's which of the two of them that's written.)
+			expect(both({ type: "grabBreak", tick: 0, who, point })).toEqual([[who, "Broke free", PLAYERS[who]]]);
+			const refused: SimEvent = { type: "refused", tick: 0, who, what: "tear", why: "resting", left: 30 };
+			expect(both(refused)).toEqual([[who, "Tear is resting", PLAYERS[who]]]);
+			expect(staleCall(hit(who, { force: 0.5 }), true)).toMatchObject({ side: who, text: "Same again" });
+		}
+		const said = Object.keys(MOVES).flatMap((move) =>
+			([0, 1] as const).flatMap((who) => [
+				...both(hit(who, { move: move as MoveId, counter: true })),
+				...both(hit(who, { move: move as MoveId, punish: "parried" })),
+			]),
+		);
+		expect(said.filter(([, text]) => /\byou/i.test(text as string))).toEqual([]);
 	});
 
 	it("the same thing landed over and over says what it's costing them", () => {

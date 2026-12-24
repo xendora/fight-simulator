@@ -105,8 +105,9 @@ describe("a move that can't be had", () => {
 		expect(sim.fighters[0].action.frame).toBeGreaterThan(30);
 	});
 
-	it("a thunderclap in the air waits for the landing, and is refused if that doesn't come in time", async () => {
-		const sim = await fight();
+	// (Basalt's, which needs the ground. Kestrel's doesn't, but it's once a jump: see clap.test.ts.)
+	it("a fault line in the air waits for the landing, and is refused if that doesn't come in time", async () => {
+		const sim = await fight({ heavy: true });
 		const up = run(sim, 40, (t) => makeInput(0, 0, t < 14 ? Button.Jump : t === 20 ? Button.Clap : 0));
 		expect(up.refused).toEqual([expect.objectContaining({ who: 0, what: "clap", why: "air" })]);
 		expect(up.all.some((e) => e.type === "clapStart")).toBe(false);

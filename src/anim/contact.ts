@@ -4,6 +4,7 @@ import { bodyContact, isInFront, isInvulnerable } from "../sim/combat";
 import type { FighterState } from "../sim/fighter";
 import { DT } from "../sim/time";
 import type { V } from "./ik";
+import type { Levels } from "./kerbs";
 import { type Limb, SOLE_AT, SOLES, strikingLimb } from "./moveAnims";
 import type { Pose } from "./pose";
 import { blowWay, wayOf, zoneOf } from "./reactions";
@@ -15,6 +16,11 @@ export interface Place {
 	y: number;
 	z: number;
 	yaw: number;
+	/** Where the roads lie lower than the pavements: how low is where, and how far down that has them, here (m). */
+	levels?: Levels | null;
+	level?: number;
+	/** How much higher what they hold is drawn than it would be by their own feet, where the ground isn't flat (m). */
+	held?: number;
 }
 
 /** Somebody as they're drawn this frame: how they're posed, and where. */

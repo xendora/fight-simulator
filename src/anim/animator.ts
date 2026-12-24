@@ -2,7 +2,7 @@ import { bodyScale, type HeroLook } from "../content/fighters";
 import { BURST, SPRINT } from "../content/flow";
 import { DRIVE, PLUMMET, SUPER_HURL, smashPath, throwArc } from "../content/grabs";
 import { LIGHT_STOP, MOVES, type MoveDef, type MoveId } from "../content/moves";
-import { CHARGE, CLAP, POUNCE, STOMP, TEAR } from "../content/power";
+import { CHARGE, CLAP, FAULT, GATHER, LASH, POUNCE, range, STOMP, TEAR } from "../content/power";
 import { bulk, HOLD, PUNT, THROW } from "../content/props";
 import { isPost, type SwingGone, type SwingPlace, swingGone, swingOf, swingPlace } from "../content/swings";
 import { caughtGone, sinceCaught } from "../sim/catching";
@@ -102,6 +102,8 @@ const FOLLOW: Partial<Record<ActionKind, number>> = {
 	pounce: 34,
 	tear: 34,
 	clap: 40,
+	fault: 40,
+	lash: 42,
 	burst: 55,
 	pounceMount: 40,
 	pounceMiss: 30,
@@ -120,6 +122,22 @@ const FOLLOW: Partial<Record<ActionKind, number>> = {
  * it once it has gone (1/s).
  */
 const SWUNG_BODY = { hips: 0.42, shoulders: 0.5, weight: 0.06, lean: 6, back: -8, down: 0.25, letGo: 15 } as const;
+/**
+ * His fists in the ground for a fault line: how many frames they stay there (see FAULT); and once it has them, how much
+ * of the way up he is by the time he's free.
+ */
+const FAULT_DOWN = 10;
+const FAULT_UP = 0.6;
+/**
+ * A thunderclap off the ground (see CLAP.air): how far over them he tips while he gathers one as steep as they come
+ * (degrees); how many frames his hands stay together once it has gone, and over how many more it throws him open.
+ */
+const ALOFT = { tips: 24, stays: 3, opens: 6 } as const;
+/**
+ * Her scarf out (see LASH): how many frames her arm stays out after it once it's on its way back; how many it takes her
+ * to haul on it, once it has them; and how many whoever that is takes to leave their arms and legs behind.
+ */
+const LASHED = { stays: 5, hauls: 7, drags: 5 } as const;
 /** Kicking something: the leg swings through over this many frames, goes on up for so many, and the toes are so far past the ankle. */
 const PUNT_SWING = 3;
 const PUNT_UP = 5;
@@ -279,12 +297,23 @@ const STRIKING: ReadonlySet<ActionKind> = new Set<ActionKind>([
 	"superHurl",
 	"held",
 	"clap",
+	"fault",
+	"lash",
 	"burst",
 	"pounce",
 	"throwProp",
 ]);
-/** Seconds over which a new strike's pose is eased into (three ticks). */
+/** Seconds over which a new strike's pose is eased into (three ticks); and what else is. */
 const STRIKE_EASE = 0.05;
+const EASED: ReadonlySet<ActionKind> = new Set<ActionKind>([
+	"duck",
+	"dash",
+	"stomp",
+	"pounce",
+	"pounceMiss",
+	"lift",
+	"getup",
+]);
 /** Fastest the hips move in the body's own frame (m/s). */
 const HIP_SPEED = 6;
 const LIMITED = ["hip", "handL", "handR", "footL", "footR"] as const;
@@ -451,6 +480,7 @@ export class Animator {
 	private outOf: MoveId | null = null;
 	/** The strike being eased into, and how long it has been going (seconds, up to STRIKE_EASE). */
 	private easedFor: FighterState["action"] | null = null;
+	private glided = false;
 	private easeIn = STRIKE_EASE;
 	/** The drawn pose's hands, feet and hips last frame (to limit how fast they move). */
 	private readonly was: Record<(typeof LIMITED)[number], [number, number, number]> = {
@@ -618,13 +648,17 @@ export class Animator {
 		const k = rate + Math.max(0, REACH - rate) * this.reaching;
 		// A strike started out of another (a string, a cancel) or from standing eases into its
 		// wind-up over its first frames: the whole body setting off at full rate in one frame is a jolt.
-		// (So does dropping into a duck or a dash, and coming up out of a dash into whatever it's for.)
-		if (f.action !== this.easedFor) {
-			const into = f.action.kind;
-			const eased = (into === "attack" && !exact) || into === "duck" || into === "dash";
+		// (So does whatever else has them somewhere quite different from one frame to the next: see EASED; but not a catch,
+		// where their hands go with what's in them. And lying down on the air for a glide, and up out of it; and coming up
+		// out of a dash into whatever it's for.)
+		const { kind, caught } = f.action;
+		const glides = kind === "free" && f.gliding !== this.glided;
+		if (f.action !== this.easedFor || glides) {
+			const eased = (kind === "attack" && !exact) || (EASED.has(kind) && !caught) || glides;
 			this.easeIn = eased || this.easedFor?.kind === "dash" ? 0 : STRIKE_EASE;
 			this.easedFor = f.action;
 		}
+		this.glided = f.gliding;
 		this.easeIn = Math.min(STRIKE_EASE, this.easeIn + dt);
 		const share = (1 - Math.exp(-k * dt)) * (this.easeIn / STRIKE_EASE);
 		for (const key of LIMITED) {
@@ -687,7 +721,8 @@ export class Animator {
 		this.out.bodyPitch = this.pitchNow;
 		const here = at ?? { x: this.root.x, y: f.pos.y, z: this.root.z, yaw: f.facing };
 		// (Frozen on a blow, they're frozen on their feet.)
-		this.gait.lay(this.out, this.target, this.footing, here, bodyScale(f.def), frozen ? 0 : dt);
+		const up = f.grounded ? 0 : f.pos.y;
+		this.gait.lay(this.out, this.target, this.footing, here, bodyScale(f.def), frozen ? 0 : dt, up);
 		this.headPitch = this.out.headPitch;
 		this.headYaw = this.out.headYaw;
 		const heed = 1 - (1 - performer.heed) * performer.share;
@@ -759,9 +794,12 @@ export class Animator {
 				}
 				break;
 			}
-			case "pounce":
-				copyPose(t, a.frame < POUNCE.crouch ? poses.pounceCrouch : poses.pounceLeap);
+			case "pounce": {
+				// (Up out of the crouch over a few frames: all in one, the foot it's off leapt half a metre.)
+				const into = Math.max(0, Math.min(1, (frame - POUNCE.crouch + 1) / 4));
+				lerpPose(t, poses.pounceCrouch, poses.pounceLeap, smooth(into));
 				break;
+			}
 			case "tear": {
 				// Gathered for a moment, then flung forward flat out, hands first; and up out of it into guard.
 				// (Eased from each into the next: the dash is fast, but no part of them leaps.)
@@ -776,6 +814,10 @@ export class Animator {
 				break;
 			}
 			case "clap": {
+				if (a.aloft !== undefined) {
+					this.clapAloft(f, frame, a.aloft);
+					break;
+				}
 				// Arms out wide over the wind-up, drawn further back and lower as it's held (shaking with it);
 				// then the hands whipped together in front, held there a beat, and back to guard.
 				const level = Math.min(1, (a.charge ?? 0) / CLAP.max);
@@ -796,6 +838,81 @@ export class Animator {
 					else {
 						const rest = Math.max(1, a.duration - CLAP.startup - CLAP.swing - held);
 						lerpPose(t, poses.clapMeet, poses.guard, smooth(Math.min(1, (into - CLAP.swing - held) / rest)));
+					}
+				}
+				if (f.grounded) this.shoved(f);
+				break;
+			}
+			case "fault": {
+				// Both fists up over the wind-up, drawn back behind his head as it's held (shaking with it); then down
+				// into the ground. He's down there with them while the first of it runs, and up.
+				const level = Math.min(1, (a.charge ?? 0) / FAULT.max);
+				lerpPose(t, poses.faultRaise, poses.faultCoil, smooth(level));
+				if (a.power === undefined) {
+					lerpPose(t, poses.guard, t, smooth(Math.min(1, (frame + 1) / FAULT.startup)));
+					t.hip[0] += 0.012 * level * Math.sin(this.time * 83);
+					t.side += 2 * level * Math.sin(this.time * 61);
+				} else {
+					const into = frame - FAULT.startup;
+					const down = FAULT.swing + FAULT_DOWN;
+					if (into < FAULT.swing) {
+						// The fists lead, down past either side of his head, and his back goes down after them. (What's drawn is
+						// a frame or two behind this: they're in the ground as it breaks.)
+						const k = Math.min(1, (into + 1.5) / FAULT.swing) ** 1.5;
+						const lead = Math.min(1, (into + 2) / (FAULT.swing - 1.5));
+						const out = Math.sin(Math.PI * lead) * 0.3;
+						const from = [t.handL, t.handR].map((h) => [...h] as const);
+						lerpPose(t, t, poses.faultDown, k);
+						for (const [i, h] of [t.handL, t.handR].entries()) {
+							const [a0, b0] = [from[i], i === 0 ? poses.faultDown.handL : poses.faultDown.handR];
+							if (a0) for (let n = 0; n < 3; n++) h[n] = (a0[n] ?? 0) + ((b0[n] ?? 0) - (a0[n] ?? 0)) * lead;
+							h[2] += out;
+						}
+					} else {
+						const rest = Math.max(1, Math.round(range(FAULT.recovery, a.power)) - FAULT_DOWN);
+						const up = (n: number) => smooth(Math.max(0, Math.min(1, (n - down) / rest)));
+						let k = up(into);
+						if (a.landed) {
+							// (It has them: up from there and after them, and only partly up by the time he can do something else,
+							// which has him up the rest of the way.)
+							const since = (frame - a.duration) / FAULT.after + 1;
+							const then = up(into - since * FAULT.after);
+							k = Math.max(k, then + (FAULT_UP - then) * Math.max(0, Math.min(1, since)) ** 2);
+						}
+						lerpPose(t, poses.faultDown, poses.guard, k);
+					}
+				}
+				if (f.grounded) this.shoved(f);
+				break;
+			}
+			case "lash": {
+				// The end of her scarf drawn back past her hip over the wind-up, further and lower as it's held (shaking
+				// with it); then her arm flung out after it, and left there while it's out; and hauling, if it has them.
+				const level = Math.min(1, (a.charge ?? 0) / LASH.max);
+				const { lash } = a;
+				if (a.power === undefined) {
+					lerpPose(t, poses.lashWind, poses.lashCoil, smooth(level));
+					lerpPose(t, poses.guard, t, smooth(Math.min(1, (frame + 1) / LASH.startup)));
+					t.hip[0] += 0.01 * level * Math.sin(this.time * 83);
+					t.side += 2 * level * Math.sin(this.time * 61);
+				} else if (!lash) {
+					// (Slow off the mark, her elbow leading and her hand last: all at once, that elbow leapt half a metre.)
+					const k = Math.max(0, Math.min(1, (frame - LASH.startup) / LASH.swing));
+					lerpPose(t, poses.lashWind, poses.lashCoil, smooth(level));
+					const [x, y, z] = t.elbowR;
+					lerpPose(t, t, poses.lashOut, k ** 1.3);
+					const lead = Math.min(1, k * 2);
+					for (const [i, from] of [x, y, z].entries())
+						t.elbowR[i] = from + ((poses.lashOut.elbowR[i] ?? 0) - from) * lead;
+				} else {
+					copyPose(t, poses.lashOut);
+					const from = lash.has?.frame ?? lash.turned?.frame ?? 0;
+					if (lash.has) lerpPose(t, t, poses.lashHaul, smooth(Math.min(1, (frame - from + 1) / LASHED.hauls)));
+					else if (lash.turned) {
+						if (a.landed) copyPose(t, poses.lashHaul);
+						const stays = a.landed ? 0 : LASHED.stays;
+						const over = Math.max(1, a.duration - from - stays);
+						lerpPose(t, t, poses.guard, smooth(Math.max(0, Math.min(1, (frame - from - stays) / over))));
 					}
 				}
 				if (f.grounded) this.shoved(f);
@@ -1044,6 +1161,11 @@ export class Animator {
 				this.onFoot(f);
 				break;
 			case "blockstun": {
+				if (a.hauled !== undefined && f.hitStop === 0) {
+					// (On the end of a scarf: over the ground on their heels.)
+					lerpPose(t, poses.block, poses.dugIn, smooth(Math.min(1, (frame + 1) / LASHED.drags)));
+					break;
+				}
 				if (!a.thrownOff) {
 					copyPose(t, poses.block);
 					this.shoved(f);
@@ -1066,6 +1188,11 @@ export class Animator {
 			case "hitstun":
 				// (Standing as they stand; what the blow does to that is laid over it: see `rocked`.)
 				copyPose(t, poses.guard);
+				if (a.hauled !== undefined && f.hitStop === 0) {
+					// On the end of a scarf (see LASH): in by the middle, with the rest of them after it.
+					lerpPose(t, t, poses.hauled, smooth(Math.min(1, (frame + 1) / LASHED.drags)));
+					break;
+				}
 				if (a.thrownOff && f.hitStop === 0) {
 					// Run into by a tear, once it lets go of them: driven back over their heels, then swaying where they
 					// stand till they've got hold of themselves.
@@ -1301,6 +1428,42 @@ export class Animator {
 		return ahead * Math.min(1, Math.max(0, (touching + AGAINST - d) / AGAINST));
 	}
 
+	/**
+	 * A thunderclap off the ground, aimed so far down (radians). Hanging there with his arms flung wide and a knee up,
+	 * bent back further as it's held, and tipped over them the more the steeper it is; then his hands whipped together,
+	 * out in front of him or down past his knees; and what leaves them throws him open, and up.
+	 */
+	private clapAloft(f: Readonly<FighterState>, frame: number, down: number): void {
+		const { poses } = this.own;
+		const t = this.target;
+		const a = f.action;
+		const steep = Math.min(1, down / (CLAP.air.steep * DEG));
+		const level = Math.min(1, (a.charge ?? 0) / CLAP.air.holds);
+		const meet = lerpPose(this.scratch, poses.clapAirLevel, poses.clapAirDown, steep);
+		const into = frame - CLAP.startup;
+		if (a.power === undefined || into < CLAP.swing) {
+			lerpPose(t, poses.clapAirWide, poses.clapAirCoil, smooth(level));
+			t.lean += ALOFT.tips * steep;
+			if (a.power === undefined) {
+				lerpPose(t, poses.jump, t, smooth(Math.min(1, (frame + 1) / CLAP.startup)));
+				t.hip[0] += 0.012 * level * Math.sin(this.time * 83);
+				t.side += 2 * level * Math.sin(this.time * 61);
+			} else lerpPose(t, t, meet, Math.min(1, (into + 1) / CLAP.swing) ** 2);
+			this.goingOver(a.power === undefined ? 1 - smooth(Math.min(1, frame / CLAP.startup)) : 0);
+			return;
+		}
+		// (Open, he's as he'd be in any jump, by the time he's over it.)
+		const since = into - CLAP.swing;
+		const open = ramp((since + 1 - ALOFT.stays) / ALOFT.opens);
+		if (open < 1) {
+			lerpPose(t, meet, poses.clapAirOpen, open);
+			return;
+		}
+		const over = Math.max(1, a.duration - CLAP.startup - CLAP.swing - ALOFT.stays - ALOFT.opens);
+		this.airborne(f);
+		lerpPose(t, poses.clapAirOpen, t, ramp((since + 1 - ALOFT.stays - ALOFT.opens) / over));
+	}
+
 	/** In the air on a jump or fall: stretched on the way up, tucked at the top, reaching down on the way down. */
 	private airborne(f: Readonly<FighterState>): void {
 		const { poses } = this.own;
@@ -1332,9 +1495,15 @@ export class Animator {
 			const w = Math.min(1, speed / f.def.runSpeed);
 			leanTo(t, 12 * w * fwd, 8 * w * left);
 		}
+		this.goingOver(1);
+	}
+
+	/** Going over in the air (see AIR_JUMP): turned as far as there still is to go, and so much of the curling up for it. */
+	private goingOver(curled: number): void {
 		if (this.hopLeft <= 0) return;
+		const t = this.target;
 		const open = smooth(Math.max(0, Math.min(1, (this.hopFor - HOP.open) / (HOP.frames - HOP.open))));
-		lerpPose(t, t, poses.flipTuck, smooth(Math.min(1, this.hopFor / HOP.curl)) * (1 - open));
+		lerpPose(t, t, this.own.poses.flipTuck, smooth(Math.min(1, this.hopFor / HOP.curl)) * (1 - open) * curled);
 		t.bodyPitch -= this.hopWay * this.hopLeft;
 	}
 
@@ -1349,12 +1518,20 @@ export class Animator {
 		}
 		this.hops = f.airJumps;
 		if (this.hopLeft <= 0 || f.hitStop > 0) return;
-		const { kind, move, frame } = f.action;
+		const { kind, move, frame, aloft } = f.action;
 		const by = dt * 60;
 		this.hopFor += by;
-		if (f.grounded || (kind !== "free" && kind !== "attack")) this.hopLeft = 0;
-		else if (kind === "free") this.hopLeft = 360 * (1 - smooth(Math.min(1, this.hopFor / HOP.frames)));
-		else this.hopLeft *= 1 - Math.min(1, by / Math.max(1, MOVES[move as MoveId].startup - 1 - frame));
+		if (f.grounded || (kind !== "free" && kind !== "attack" && aloft === undefined)) this.hopLeft = 0;
+		else if (kind === "attack") {
+			this.hopLeft *= 1 - Math.min(1, by / Math.max(1, MOVES[move as MoveId].startup - 1 - frame));
+		} else {
+			// (A thunderclap takes so long to come that it needn't be hurried, or hardly, and not all at once: it's over
+			// as his hands meet.)
+			const due = GATHER.startup + CLAP.swing - frame;
+			const hurry = Math.max(0, (HOP.frames - this.hopFor) / Math.max(1, due) - 1) * Math.min(1, frame / 4);
+			if (aloft !== undefined) this.hopFor += by * hurry;
+			this.hopLeft = 360 * (1 - smooth(Math.min(1, this.hopFor / HOP.frames)));
+		}
 	}
 
 	/** How far through a ballistic flight the fighter is (0 at the start, 1 touching the floor at y = 0). */
@@ -1505,8 +1682,8 @@ export class Animator {
 		if (this.holdOn <= 0) return;
 		grips(kind, at, gone, size, this.gripL, this.gripR);
 		for (let i = 0; i < 3; i++) {
-			// (Drawn, a body stands a hair lower than the simulation has it.)
-			const up = i === 1 ? SKIN : 0;
+			// (Drawn, a body stands a hair lower than the simulation has it; and on a road, maybe, by a kerb.)
+			const up = i === 1 ? SKIN + (this.at?.held ?? 0) : 0;
 			this.gripL[i] = ((this.gripL[i] as number) + up) / size;
 			this.gripR[i] = ((this.gripR[i] as number) + up) / size;
 			t.handL[i] = (t.handL[i] as number) + ((this.gripL[i] as number) - (t.handL[i] as number)) * this.holdOn;
@@ -1542,6 +1719,7 @@ export class Animator {
 		const same = (was[3] as number) * (to[3] as number) + (was[4] as number) * (to[4] as number);
 		const way = same + (was[5] as number) * (to[5] as number) + (was[6] as number) * (to[6] as number) < 0 ? -1 : 1;
 		for (let i = 0; i < 7; i++) o[i] = mix((was[i] as number) * (i < 3 ? 1 : way), to[i] as number, this.alpha);
+		o[1] = (o[1] as number) + (this.at?.held ?? 0);
 		const l = Math.hypot(o[3] as number, o[4] as number, o[5] as number, o[6] as number) || 1;
 		for (let i = 3; i < 7; i++) o[i] = (o[i] as number) / l;
 		return { x: o[0] as number, y: o[1] as number, z: o[2] as number };

@@ -63,7 +63,9 @@ describe("the street's layout, as the shader has it", () => {
 		}
 		const last = pavement(texels[k + 2] as number, x, z);
 		const other = pavement(texels[k + 3] as number, x, z);
-		if (!last.on && !other.on) return null;
+		const ph = PAVING.plazaHalf;
+		const ring = Math.max(Math.abs(x), Math.abs(z)) <= ph;
+		if (!last.on && !other.on && !ring) return null;
 		const K = PAVING.kerb.width;
 		if (last.within || other.within) {
 			const p = last.within ? last : other;
@@ -81,9 +83,11 @@ describe("the street's layout, as the shader has it", () => {
 				slab: cast ? stoneHash(Math.floor(i / by) + first, Math.floor(j / by), SALT.cast) : undefined,
 			};
 		}
-		const axis = Math.min(last.inTo[1], other.inTo[1]) >= K ? 0 : 1;
+		const axis = (ring ? ph - Math.abs(z) : Math.min(last.inTo[1], other.inTo[1])) >= K ? 0 : 1;
 		const p = last.inTo[axis] >= other.inTo[axis] ? other : last;
-		const mid = p.edge[axis] - (p.toward[axis] * K) / 2;
+		// (Round the plaza, its own, whatever pavement comes up to it.)
+		const toward = ring ? Math.sign(axis === 1 ? z : x) : p.toward[axis];
+		const mid = (ring ? toward * ph : p.edge[axis]) - (toward * K) / 2;
 		const i = Math.floor(axis === 1 ? x : z);
 		return {
 			kind: "kerb",

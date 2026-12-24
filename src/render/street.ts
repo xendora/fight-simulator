@@ -29,6 +29,7 @@ import {
 	vec4,
 } from "three/tsl";
 import * as THREE from "three/webgpu";
+import { KERB } from "../anim/kerbs";
 import { PAVING, Paving, SALT } from "../anim/paving";
 import type { CityDef } from "../content/city";
 import { DUST } from "../content/dust";
@@ -123,6 +124,8 @@ const HOLE = { reach: { sett: 0.1, flag: 0.12, plaza: 0.17, kerb: 0.14, cover: 0
  */
 const DUSTY = { pale: 0.62, most: 0.86 };
 const OIL = { color: new THREE.Color(0x0c0b0a), rough: 0.16, most: 0.94 };
+/** How much of a kerb stone's colour the road's dirt has at the foot of its face. */
+const KERB_GRIME = 0.45;
 /** Under a cover: the mouth of the shaft, this wide a rim of its mortar round it (metres). */
 const SHAFT = { color: new THREE.Color(0x100f0d), rim: 0.035 };
 /** Granite's grain: metres a tile covers. Concrete's for the flags, and for the plaza's stone. */
@@ -359,21 +362,31 @@ export function streetMaterial(city: CityDef, dirt: THREE.Color | null): THREE.M
 	const blistered = inset.sub(cover);
 	const ph = PAVING.plazaHalf;
 	const laid = outdoor.sub(inset);
-	const plaza = step(P.x.abs(), ph).mul(step(P.y.abs(), ph)).mul(laid);
+	const slabs = ph - K;
+	const plaza = step(P.x.abs(), slabs).mul(step(P.y.abs(), slabs)).mul(laid);
 	const open = laid.sub(plaza);
+	// (Round its slabs the plaza has a kerb of its own, but where a pavement's flags go over it.)
+	const ring = step(P.x.abs(), ph).mul(step(P.y.abs(), ph));
+	const raised = max(max(last.on, other.on), ring);
 	const flagged = max(last.within, other.within);
 	const flag = flagged.mul(open).add(blistered);
-	const kerb = max(last.on, other.on).sub(flagged).mul(open);
-	const sett = float(1).sub(max(last.on, other.on)).mul(open);
+	const kerb = raised.sub(flagged).mul(open);
+	const sett = float(1).sub(raised).mul(open);
 	const k: Kinds = { sett, flag, plaza, kerb, cover, none };
 
-	// A kerb: the nearer pavement's each way; it runs along x where it's within a kerb's width of an edge that does.
+	// A kerb: the nearer pavement's each way, or the plaza's; it runs along x where it's within a kerb's width of an
+	// edge that does.
 	const byOther = step(other.inTo, last.inTo);
-	const kerbZ = step(K, min(last.inTo.y, other.inTo.y));
+	const kerbZ = step(K, mix(min(last.inTo.y, other.inTo.y), float(ph).sub(P.y.abs()), ring));
 	const alongKerb = (v: V2) => mix(v.y, v.x, kerbZ);
-	const roadEdge = alongKerb(mix(last.edge, other.edge, byOther));
-	const toward = alongKerb(mix(last.toward, other.toward, byOther));
+	const roadEdge = alongKerb(mix(mix(last.edge, other.edge, byOther), P.sign().mul(ph), ring));
+	const toward = alongKerb(mix(mix(last.toward, other.toward, byOther), P.sign(), ring));
 	const kerbMid = roadEdge.sub(toward.mul(K / 2));
+	// (Its stones are really there: `KerbView`. How far down the face of one this is, how upright it is there, and the
+	// way out from it, to the road.)
+	const down = kerb.mul(p.y.negate().max(0));
+	const upright = kerb.mul(float(1).sub(smoothstep(0.35, 0.9, normalWorld.y)));
+	const outOver = vec2(kerbZ, float(1).sub(kerbZ)).mul(toward);
 	// The flags: the last pavement laid's that has the point within its kerbs, from its first corner (`flagLay`); or
 	// the stones of what's let in, from its own.
 	const flagLay = mix(mix(other.flags, last.flags, last.within), vec4(insetIs.yzw, 0), inset);
@@ -491,9 +504,13 @@ export function streetMaterial(city: CityDef, dirt: THREE.Color | null): THREE.M
 	// A slab's edge there is broken (a sett's isn't: a small hard block, it comes out whole or stays; nor is a cover's).
 	// (Each edge has its own number, by the stone it's of and which side of it that is.)
 	const slab = outdoor.sub(sett).sub(cover);
+	// (A kerb stone's edge to the road is a real one, with nothing beside it but air.)
+	const free = kerb.mul(step(0, sideB.mul(toward)));
 	const brokenBy = (out: F, stage: F) => mix(step(1.5, stage).mul(BROKEN.shattered), float(1), out);
 	const deepA = bite(b, id.add(sideA.mul(0.31))).mul(brokenBy(outA, besideA));
-	const deepB = bite(a, id.add(sideB.mul(0.17)).add(0.5)).mul(brokenBy(outB, besideB));
+	const deepB = bite(a, id.add(sideB.mul(0.17)).add(0.5))
+		.mul(brokenBy(outB, besideB))
+		.mul(float(1).sub(free));
 	const cornerOff = id
 		.mul(53.7)
 		.add(sideA.mul(0.21))
@@ -501,7 +518,8 @@ export function streetMaterial(city: CityDef, dirt: THREE.Color | null): THREE.M
 		.fract()
 		.mul(BROKEN.corner[1] - BROKEN.corner[0])
 		.add(BROKEN.corner[0])
-		.mul(outA.mul(outB));
+		.mul(outA.mul(outB))
+		.mul(float(1).sub(free));
 	const acrossCorner = eA.add(eB).add(eA.sub(eB).mul(70).add(id.mul(31)).sin().mul(0.012));
 	// (As sharp as the pixels allow, and fainter where it's finer than one.)
 	const inside = (e: F, deep: F, w: F) =>
@@ -529,7 +547,8 @@ export function streetMaterial(city: CityDef, dirt: THREE.Color | null): THREE.M
 	const moved = grainOf(own);
 	const granite = surface("granite");
 	const concrete = surface("concrete");
-	const gCoord = P.div(GRANITE_TILE);
+	// (Down a kerb stone's face it goes on as it was over the top of it.)
+	const gCoord = P.add(outOver.mul(down)).div(GRANITE_TILE);
 	const cTile = plaza.mul(PLAZA_TILE - FLAG_TILE).add(FLAG_TILE);
 	const cCoord = P.div(cTile);
 	const gMoved = gCoord.add(moved.mul(kept));
@@ -556,7 +575,7 @@ export function streetMaterial(city: CityDef, dirt: THREE.Color | null): THREE.M
 	const within = (n: F, at: F) => step(0.5, n.add(step(0.5, at)).mod(by)).mul(cast);
 	const [withinA, withinB] = [within(i, u), within(j, v)];
 	const widthOf = (hidden: F) => mix(jointed, float(PAVING.cast.joint), cast).mul(float(1).sub(hidden)).add(damage.gap);
-	const [jwA, jwB] = [widthOf(withinA), widthOf(withinB)];
+	const [jwA, jwB] = [widthOf(withinA), widthOf(withinB).mul(float(1).sub(free))];
 	// (A sett's outline is as rough as it was split: the joint wanders with the stone's grain.)
 	const rag = gDetail.w.sub(0.5).mul(sett).mul(0.02);
 	// Setts' joints fade early, as a few pixels a sett (a waffle of dark lines read as a grid from a few metres
@@ -578,7 +597,7 @@ export function streetMaterial(city: CityDef, dirt: THREE.Color | null): THREE.M
 	const rounded = inJoint(edge, pw, min(jwA, jwB)).mul(crispA).mul(crispB);
 	const sharpJoint = max(float(1).sub(float(1).sub(jA).mul(float(1).sub(jB))), rounded);
 	// Where one kind meets another: the gutter between setts and kerb, the kerb and the flags, the plaza's edge.
-	const plazaEdge = max(P.x.abs(), P.y.abs()).sub(ph).abs();
+	const plazaEdge = max(P.x.abs(), P.y.abs()).sub(slabs).abs();
 	// (And where setts laid one way meet setts laid the other: the seam is on a block's side, `layTexture`.)
 	const bit = (k: number) => lay.y.div(k).floor().mod(2);
 	const inBlock = blockAt.fract().mul(blockSize);
@@ -619,16 +638,9 @@ export function streetMaterial(city: CityDef, dirt: THREE.Color | null): THREE.M
 		.add(relB.div(hb).mul(crown).mul(float(1).sub(kerb)))
 		.mul(shaped)
 		.add(hashNode(own.mul(53.3).add(0.1)).sub(0.5).mul(lean));
-	// A kerb's edge on the road side is bevelled: the first few centimetres lean down to the gutter.
-	const bevel = float(1)
-		.sub(smoothstep(0.004, 0.035, b.sub(roadEdge).abs()))
-		.mul(kerb)
-		.mul(float(1).sub(smoothstep(0.03, 0.08, pw)))
-		.mul(0.8);
 	const shapeWorld: V2 = vec2(mix(tiltA, tiltB, swap), mix(tiltB, tiltA, swap))
 		.mul(float(1).sub(joint))
 		.mul(kept)
-		.add(vec2(kerbZ.mul(toward), float(1).sub(kerbZ).mul(toward)).mul(bevel))
 		.add(picture.tilt.mul(kept))
 		.add(damage.tilt)
 		.add(leaning.mul(kept));
@@ -710,6 +722,11 @@ export function streetMaterial(city: CityDef, dirt: THREE.Color | null): THREE.M
 	rough = mix(rough, float(0.98), gone);
 	ao = mix(ao, float(0.95).sub(walled.mul(0.5)), gone);
 
+	// (Down a kerb's face: what the road throws up on it, thicker toward its foot.)
+	const splashed = smoothstep(0.01, KERB.down, down).mul(upright).mul(KERB_GRIME);
+	colour = mix(colour, color(GRIT).mul(0.6), splashed);
+	ao = ao.mul(float(1).sub(splashed.mul(0.5)));
+
 	// (Indoors: the floor as it's laid upstairs, with only a little of the concrete's unevenness, and broken as its
 	// cell is.)
 	const laidOn = groundFloor(floorCell, painted, pw).mul(cDetail.z.sub(0.5).mul(0.12).add(1));
@@ -721,7 +738,8 @@ export function streetMaterial(city: CityDef, dirt: THREE.Color | null): THREE.M
 	const surfaceTilt = grain.mul(outdoor).mul(float(1).sub(joint.mul(sett).mul(0.4)));
 	const bent = vec3(
 		N.x.add(surfaceTilt.x).add(shapeWorld.x.mul(outdoor)).add(floor.tilt.x.mul(none)),
-		N.y,
+		// (Down a face, what leaned out over the road leans to the ground.)
+		N.y.sub(surfaceTilt.dot(outOver).mul(upright)),
 		N.z.add(surfaceTilt.y).add(shapeWorld.y.mul(outdoor)).add(floor.tilt.y.mul(none)),
 	).normalize();
 	// (Worked out in the world, and turned to the view once at the end: the lamps' light needs it in the world.)
@@ -750,7 +768,7 @@ export function streetMaterial(city: CityDef, dirt: THREE.Color | null): THREE.M
 	const lo = float(0.5).sub(sink);
 	// The surface goes flat before it goes glossy, so a puddle's edge never catches the sky as a bright rim.
 	// (None stands on a cover or a grate: it's where it goes.)
-	const holds = outdoor.sub(cover);
+	const holds = outdoor.sub(cover).mul(float(1).sub(upright));
 	let still = smoothstep(lo.sub(0.06), lo.add(0.01), level).mul(holds);
 	let puddle = smoothstep(lo, lo.add(0.07), level).mul(holds);
 	let damp = max(smoothstep(0.12, 0.5, level), WEATHER.wet.mul(0.9)).mul(outdoor);
@@ -829,7 +847,7 @@ export function streetMaterial(city: CityDef, dirt: THREE.Color | null): THREE.M
 	ao = ao.mul(mix(float(1), mix(float(0.5), float(1), WEATHER.wet), puddle));
 	m.colorNode = vec4(colour, 1);
 	m.roughnessNode = rough;
-	asStreet(m, max(damp.mul(MIRROR.stone), puddle));
+	asStreet(m, max(damp.mul(MIRROR.stone).mul(float(1).sub(upright)), puddle));
 	m.normalNode = cameraViewMatrix.mul(vec4(normal, 0)).xyz.normalize();
 	m.aoNode = ao;
 

@@ -96,16 +96,12 @@ test("the lessons, the HUD and the menus name the buttons of whichever's in hand
 		const { lab } = window as unknown as { lab: Lab };
 		const read: Record<string, Read[]> = { gamepad: [], keyboard: [] };
 		for (const [device, seen] of Object.entries(read)) {
-			/** What's to be seen in this part of the page, now: its words, a space between one element's and the next's. */
+			/** What's to be seen in this part of the page, now. */
 			const look = async (where: string, css: string) => {
 				await lab.frames(1);
 				for (const el of document.querySelectorAll(css)) {
 					if (!el.checkVisibility()) continue;
-					const words: string[] = [];
-					const texts = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
-					while (texts.nextNode())
-						if (texts.currentNode.parentElement?.checkVisibility()) words.push(texts.currentNode.textContent ?? "");
-					seen.push({ where, words: words.join(" "), pictures: el.querySelectorAll(".pad-pic").length });
+					seen.push({ where, words: lab.words(el), pictures: el.querySelectorAll(".pad-pic").length });
 				}
 			};
 			const [touch, pause, grab] =

@@ -246,7 +246,7 @@ export const THROW_ONTO = {
  * The super meter: it fills as a fighter deals damage and as they take it
  * (each is the share of the meter gained for taking away, or losing, the
  * whole of a health bar), and it's spent in parts. One part pays for a way out
- * of being hit (see BURST), or for a tear or a thunderclap that's still
+ * of being hit (see BURST), or for a tear or a hero's own power that's still
  * resting; the whole of it, for a super hurl. So there's a choice to make every
  * few seconds, and most of all for whoever is losing. (It once filled in six
  * seconds, bought only the hurl, and then stood full.)

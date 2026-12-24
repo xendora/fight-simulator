@@ -29,6 +29,8 @@ export const CROWD = {
 	enough: 2.5,
 	/** A banner stays up over whoever's going no faster than this: anything short of a run (m/s). */
 	carries: 3,
+	/** And it's down over whoever's under an awning, or this near to being (metres): it's as wide as that each side of them. */
+	cloth: 0.8,
 	/** A fighter this close sends even the curious (and the busy) running. */
 	tooClose: 3.3,
 	/** How long they watch before moving on (seconds), and how long before they drift back. Those with a banner stay. */

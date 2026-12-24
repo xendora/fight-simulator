@@ -53,6 +53,10 @@ export type ActionKind =
 	| "tear"
 	/** The thunderclap: arms wide (and held there while it charges), then the hands together (see CLAP). */
 	| "clap"
+	/** The fault line: both fists up over his head (the same), then into the ground (see FAULT). */
+	| "fault"
+	/** The undertow: her scarf gathered in behind her (the same), then lashed out, and whoever it has hauled in (see LASH). */
+	| "lash"
 	/** Recovering from an air attack that hit the ground. */
 	| "landing"
 	| "ko"
@@ -151,11 +155,13 @@ export interface ActionState {
 	diveOff?: boolean;
 	/** A ground starter that can still be charged: the button that holds it. */
 	chargeButton?: AttackButton;
-	/** Frames held at the wind-up so far, and whether it's being held this tick (the clock stops). A thunderclap's too. */
+	/** Frames held at the wind-up so far, and whether it's being held this tick (the clock stops). A hero's own power too. */
 	charge?: number;
 	charging?: boolean;
-	/** Set when a charged strike (or a thunderclap) is let go: 0 (just charged) to 1 (full power). */
+	/** Set when a charged strike (or a hero's own power) is let go: 0 (just charged) to 1 (full power). */
 	power?: number;
+	/** A hero's own power begun off the ground, and not down yet: how far down from level it's aimed (radians; see CLAP.air). */
+	aloft?: number;
 	/**
 	 * A strike that connected: where it met the opponent's body (world), so
 	 * the striking hand or foot can be drawn touching it.
@@ -210,7 +216,7 @@ export interface ActionState {
 	/** Launched: back off that, once they've been held against it for a moment (see WALL_BACK). */
 	offWall?: boolean;
 	/**
-	 * Launched by a stomp, a tear or a thunderclap: up where a string can meet them. There's no flip out of it till
+	 * Launched by a stomp, a tear or a hero's own power: up where a string can meet them. There's no flip out of it till
 	 * they've been hit again, and a dash goes after them in the air (see STOMP.pop, TEAR.pops, DASH.up).
 	 */
 	popped?: boolean;
@@ -249,8 +255,31 @@ export interface ActionState {
 	swept?: number[];
 	/** Kicking something at them: which prop, and the step they take to be behind it (m/s). */
 	punted?: number;
+	/** The undertow: her scarf, from it leaving her hand (see LASH). */
+	lash?: Lash;
+	/** Caught by one (or tugged by it, behind a guard) and on their way to her: how far from her she lets go of them (metres). */
+	hauled?: number;
 	stepX?: number;
 	stepZ?: number;
+}
+
+/** Her scarf, out of her hand (see LASH). */
+export interface Lash {
+	/** Where it left it, and which way (a unit vector). */
+	x: number;
+	y: number;
+	z: number;
+	dirX: number;
+	dirY: number;
+	dirZ: number;
+	/** How far it gets from there with nothing in its way, and how far out its end is, and was a tick ago (metres). */
+	reach: number;
+	at: number;
+	was: number;
+	/** On its way back, from how far out, and the frame it turned: it has got as far as it goes, or come to something. */
+	turned?: { from: number; frame: number };
+	/** It has them, from this frame: she's hauling them in. How many ticks they've got nowhere for, with something in the way of them. */
+	has?: { frame: number; stuck: number };
 }
 
 /** Where on the body the last blow landed, for hit reactions. */
@@ -286,9 +315,10 @@ export function sentBy(f: Readonly<FighterState>): 0 | 1 | null {
 
 /**
  * Whose doing it is that a fighter is going where they're going: their own, unless they've been knocked about
- * (then it's whoever was behind that; null, nobody) or are in the other one's hands.
+ * (then it's whoever was behind that; null, nobody) or are in the other one's hands, or on the end of her scarf.
  */
 export function movedBy(f: Readonly<FighterState>): 0 | 1 | null {
+	if (f.action.hauled !== undefined) return (1 - f.index) as 0 | 1;
 	switch (f.action.kind) {
 		case "held":
 			return (1 - f.index) as 0 | 1;
@@ -386,8 +416,9 @@ export interface FighterState {
 	airMoves: number;
 	/** Springboards off an opponent since leaving the ground (see SPRINGBOARD). */
 	springs: number;
-	/** Jumps made off the ground since last standing on it (see AIR_JUMP). */
+	/** Jumps made off the ground since last standing on it (see AIR_JUMP), and their own power done up there (see CLAP.air). */
 	airJumps: number;
+	airPowers: number;
 	lastHit: LastHit | null;
 	lastHitTick: number;
 	/** Downed for good. */
@@ -407,7 +438,7 @@ export interface FighterState {
 	clinchRest: number;
 	/** No tearing through before this tick (see TEAR.rest). */
 	tearRest: number;
-	/** No thunderclap before this tick (see CLAP.rest), no super hurl (see SUPER_HURL.rest), and no breaking out (see BURST.rest). */
+	/** None of their own power before this tick (see GATHER.rest), no super hurl (see SUPER_HURL.rest), and no breaking out (see BURST.rest). */
 	clapRest: number;
 	superRest: number;
 	burstRest: number;
@@ -460,6 +491,7 @@ export function createFighter(index: 0 | 1, def: FighterDef, spawn: Vec3, facing
 		airMoves: 0,
 		springs: 0,
 		airJumps: 0,
+		airPowers: 0,
 		lastHit: null,
 		lastHitTick: -1000,
 		koed: false,
@@ -733,6 +765,7 @@ export function finishMove(f: FighterState, desired: Vec3, moved: Vec3, grounded
 		f.airMoves = 0;
 		f.springs = 0;
 		f.airJumps = 0;
+		f.airPowers = 0;
 		f.airTicks = 0;
 		f.wallTicks = 0;
 		f.gliding = false;

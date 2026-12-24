@@ -30,6 +30,7 @@ import {
 import * as THREE from "three/webgpu";
 import { USE_INDEX } from "../anim/floorDamage";
 import { BRICK, type BuildingUse, INTERIOR, type StructureDef, WALL_THICK } from "../content/city";
+import { FRONTS, SKYLIGHTS } from "../content/outside";
 import { SIGN_GLOW, SIGNS, type SignDef } from "../content/signs";
 import { painted } from "../paint/easel";
 import type { Picture } from "../paint/picture";
@@ -106,6 +107,7 @@ const DRESS: Record<string, Partial<Dress>> = {
 	Newsstand: { roof: "felt", paint: 0x2c6b4c, soot: 0.8 },
 	Forecourt: { sheet: 1, roof: "felt", tint: [1.12, 1.11, 1.07], soot: 0.7 },
 	Bank: { sheet: 0, roof: "gravel", tint: [1.04, 1.01, 0.96], soot: 1.1, rustic: true, coping: 0xa39e93 },
+	"Bank wing": { sheet: 0, roof: "felt", tint: [1.04, 1.01, 0.96], soot: 1.1, rustic: true, coping: 0xa39e93 },
 	Offices: { sheet: 0, roof: "pavers", soot: 0.8 },
 	Hotel: { sheet: 1, roof: "pavers", soot: 0.9 },
 	"Bus shelter": { roof: "felt", paint: 0x46514f, soot: 0.6 },
@@ -556,7 +558,6 @@ export function facade(structure: StructureDef): Facade {
 	const rowHeight = uniform(grid.rowHeight);
 	const perStorey = uniform(grid.perStorey);
 	const band = uniform(grid.band);
-	const wallTop = uniform(grid.wallTop + 0.02);
 	const isSteel = structure.palette === "steel";
 	// What a chunk is made of, where it shows: its top, its underside and its ends, once its neighbours are gone.
 	const core = uniform(new THREE.Color(colors.wall).multiplyScalar(0.62));
@@ -565,6 +566,10 @@ export function facade(structure: StructureDef): Facade {
 	const { at, before, now, thin, away } = builtAt();
 	// (A wall on its way down has come away from its rooms, and from whatever lit them and its signs.)
 	const powered = float(1).sub(away);
+	// What stands on its roof (see `TopDef`) is everything over that: with walls, an inside and an edge of its own.
+	const crown = structure.top;
+	const aloft = step(uniform(crown ? crown.base + 0.002 : 1e6), at.y);
+	const wallTop = mix(uniform(grid.wallTop + 0.02), uniform((crown?.wallTop ?? 0) + 0.02), aloft);
 	// (Worn, the wall's normal is bent by its relief: which way a face looks is the face's own.)
 	const face = before(worn ? normalWorldGeometry : normalWorld);
 	const facing = abs(face);
@@ -587,8 +592,18 @@ export function facade(structure: StructureDef): Facade {
 	// the walls outside. (A building with nothing inside has no such space.)
 	const space = structure.inside?.space;
 	const edge = 0.07;
-	const in0 = uniform(new THREE.Vector2(space ? space.min.x - edge : 1e6, space ? space.min.z - edge : 1e6));
-	const in1 = uniform(new THREE.Vector2(space ? space.max.x + edge : -1e6, space ? space.max.z + edge : -1e6));
+	const hollow = (way: "x" | "z", side: 1 | -1) =>
+		crown ? crown.center[way] + side * (crown.size[way] / 2 - WALL_THICK + edge) : -side * 1e6;
+	const in0 = mix(
+		uniform(new THREE.Vector2(space ? space.min.x - edge : 1e6, space ? space.min.z - edge : 1e6)),
+		uniform(new THREE.Vector2(hollow("x", -1), hollow("z", -1))),
+		aloft,
+	);
+	const in1 = mix(
+		uniform(new THREE.Vector2(space ? space.max.x + edge : -1e6, space ? space.max.z + edge : -1e6)),
+		uniform(new THREE.Vector2(hollow("x", 1), hollow("z", 1))),
+		aloft,
+	);
 	const here = at.xz;
 	const indoors = step(in0.x, here.x).mul(step(here.x, in1.x)).mul(step(in0.y, here.y)).mul(step(here.y, in1.y));
 	// (A flat face is indoors only well inside: the top of a wall broken off, brick by brick, is what it's made of
@@ -608,9 +623,9 @@ export function facade(structure: StructureDef): Facade {
 	// Where it has broken through: an upright face in the thickness of the outer walls that is none of the faces they
 	// were built with (their outside, their plaster, the sides of the street door); and the ends of a floor or a wall
 	// between rooms, which by where they are would be plaster (its pieces say which way it lies: see `Rest`).
-	const foot = uniform(
-		new THREE.Vector4(structure.center.x, structure.center.z, structure.size.x / 2, structure.size.z / 2),
-	);
+	const footOf = ({ center, size }: Pick<StructureDef, "center" | "size">) =>
+		uniform(new THREE.Vector4(center.x, center.z, size.x / 2, size.z / 2));
+	const foot = mix(footOf(structure), footOf(crown ?? structure), aloft);
 	const inFoot = foot.zw.sub(abs(here.sub(foot.xy)));
 	const street = structure.inside?.door;
 	const [jambs, past] = [(street?.width ?? -1) / 2 + 0.02, street ? WALL_THICK + 0.02 : -1];
@@ -871,7 +886,8 @@ export function facade(structure: StructureDef): Facade {
 	const windowed = mix(odd, float(1), allWindows)
 		.mul(step(1, col))
 		.mul(step(col, nCols.sub(2)))
-		.mul(step(storey.mul(perStorey).add(band).add(0.5), uniform(Math.round(grid.wallTop / grid.rowHeight))));
+		.mul(step(storey.mul(perStorey).add(band).add(0.5), uniform(Math.round(grid.wallTop / grid.rowHeight))))
+		.mul(float(1).sub(aloft));
 	// (Long streaks: the fine surface's variation drawn out long. Under a window, from the row under its sill; from the
 	// roof, from where the variation is low, so the two are different streaks.)
 	const runs = texture(fine.detail, vec2(metres.x.mul(1.7), metres.y.mul(0.06)));
@@ -960,8 +976,12 @@ export function facade(structure: StructureDef): Facade {
 		coping: uniform(new THREE.Color(isSteel ? colors.trim : dress.coping)),
 		seed,
 		across: uniform(structure.size.x >= structure.size.z ? 1 : 0),
+		skylights: Array.from({ length: SKYLIGHTS }, (_, i) => {
+			const [x, z, wide, deep] = FRONTS[structure.name]?.skylights?.[i] ?? [1e6, 1e6, 0, 0];
+			return uniform(new THREE.Vector4(structure.center.x + x, structure.center.z + z, wide / 2, deep / 2));
+		}),
 	};
-	const fromTop = uniform(structure.height).sub(y);
+	const fromTop = mix(uniform(structure.height), uniform(crown?.height ?? 0), aloft).sub(y);
 	const copingFace = step(fromTop, ROOF.copingDrop);
 	const drip = step(fromTop, ROOF.copingDrop + 0.035).sub(copingFace);
 	// (An upright face of the roof inside its edge is where a slab of it has broken out: broken concrete, in shadow.)

@@ -1,11 +1,14 @@
 import { DAMAGE } from "../content/damage";
+import type { FighterDef } from "../content/fighters";
 import { FINISHES } from "../content/grabs";
 import { MOVES } from "../content/moves";
+import { OWN_POWER, POWER_NAMES } from "../content/power";
 import { PUNT } from "../content/props";
 import { SWINGS } from "../content/swings";
 import { runBoost } from "../sim/combat";
 import type { SimEvent } from "../sim/events";
 import type { Sim } from "../sim/sim";
+import { PLAYERS } from "./seats";
 
 /**
  * What the HUD calls out as a fight goes on ("Counter", "Parry", a technique's name), and which of it is up.
@@ -63,30 +66,37 @@ function finishLabel(finish: Extract<SimEvent, { type: "finish" }>["finish"]): s
 	}
 }
 
-/** Why a press came to nothing (see the `refused` event), in a few words; `name` is whoever pressed it. */
-export function refusal(e: Extract<SimEvent, { type: "refused" }>, name: string): string {
+/** Why a press came to nothing (see the `refused` event), in a few words; `def` is whoever pressed it. */
+export function refusal(e: Extract<SimEvent, { type: "refused" }>, def: Readonly<FighterDef>): string {
+	const own = POWER_NAMES[OWN_POWER[def.moveset]].short;
 	switch (e.why) {
 		case "heavy":
-			return `Too heavy for ${name}`;
+			return `Too heavy for ${def.name}`;
 		case "meter":
 			return e.what === "burst" ? "Not enough super" : "Super isn't full";
 		case "caught":
 			return "No way out of that";
 		case "air":
-			return "Clap from the ground";
+			return `${own} from the ground`;
+		case "once":
+			return `${own}: once a jump`;
 		default:
-			return `${{ tear: "Tear", clap: "Clap", hurl: "Hurl", lift: "Lift", burst: "Break-out" }[e.what]} is resting`;
+			return `${{ tear: "Tear", clap: own, hurl: "Hurl", lift: "Lift", burst: "Break-out" }[e.what]} is resting`;
 	}
 }
 
 /**
  * What an event is called, if it's called anything. With somebody playing (`mine`: they're the first fighter) it's
  * said to them: what was done to them says so, and only their own moves are named, or the names of what's coming at
- * them would crowd out what they need to know. (`every`: all of it, as the comic look has it.)
+ * them would crowd out what they need to know. (`every`: all of it, as the comic look has it.) With two people playing
+ * each other (`both`) there's no "you": it's all by name, as with nobody playing, but each is still told what became
+ * of a press of theirs.
  */
-export function callsOf(e: SimEvent, sim: Readonly<Sim>, mine: boolean, every = !mine): Call[] {
+export function callsOf(e: SimEvent, sim: Readonly<Sim>, mine: boolean, every = !mine, both = false): Call[] {
 	const accent = (who: 0 | 1) => sim.fighters[who].def.look.accent;
 	const name = (who: 0 | 1) => sim.fighters[who].def.name;
+	/** Which of them it was, where that has to be written. (They may both be the same hero.) */
+	const which = (who: 0 | 1) => (both ? PLAYERS[who] : name(who));
 	const named = (who: 0 | 1) => every || who === 0;
 	const shout = (side: 0 | 1 | null, text: string, color: number, rank: number, more: Partial<Call> = {}): Call[] => [
 		{ side, text, color, rank, tone: "shout", ...more },
@@ -148,6 +158,10 @@ export function callsOf(e: SimEvent, sim: Readonly<Sim>, mine: boolean, every = 
 			return shout(e.who, named(e.who) ? "Shrugged it off" : "Shrugged you off", accent(e.who), 2, { small: true });
 		case "tear":
 			return named(e.who) ? shout(e.who, "Tear through", accent(e.who), 1, { small: true }) : [];
+		case "clap":
+		case "fault":
+		case "lash":
+			return named(e.who) ? shout(e.who, POWER_NAMES[e.type].name, accent(e.who), 1, { small: true }) : [];
 		case "propSliced":
 			return shout(e.by, "Sliced", COLOURS.steel, 2);
 		case "chargeRelease":
@@ -157,7 +171,7 @@ export function callsOf(e: SimEvent, sim: Readonly<Sim>, mine: boolean, every = 
 		case "stompImpact":
 			return e.power >= 0.2 ? shout(e.who, e.power >= 0.8 ? "Mega stomp" : "Stomp", accent(e.who), 2) : [];
 		case "grabBreak":
-			return shout(e.who, "Broke free", COLOURS.white, 3, { by: name(e.who) });
+			return shout(e.who, "Broke free", COLOURS.white, 3, { by: which(e.who) });
 		case "swing":
 			return named(e.who) ? shout(e.who, SWINGS[e.how].name, accent(e.who), 2) : [];
 		case "propThrow":
@@ -175,7 +189,7 @@ export function callsOf(e: SimEvent, sim: Readonly<Sim>, mine: boolean, every = 
 				: shout(e.by, "Saved one from you", COLOURS.saved, 2);
 		}
 		case "burst":
-			return shout(e.who, "Broke out", COLOURS.white, 3, { by: name(e.who) });
+			return shout(e.who, "Broke out", COLOURS.white, 3, { by: which(e.who) });
 		case "offWall": {
 			// (Said to whoever sent them there: it's an opening, and only for a moment.)
 			const by = (1 - e.who) as 0 | 1;
@@ -184,22 +198,28 @@ export function callsOf(e: SimEvent, sim: Readonly<Sim>, mine: boolean, every = 
 		case "parryWhiff":
 			if (!named(e.who)) return [];
 			return [{ side: e.who, text: "Missed parry", color: COLOURS.quiet, rank: 1, small: true, tone: "mutter" }];
-		case "refused":
+		case "refused": {
 			// (Only ever to whoever pressed it.)
-			if (!mine || e.who !== 0) return [];
-			return [{ side: 0, text: refusal(e, name(0)), color: COLOURS.quiet, rank: 2, small: true, tone: "mutter" }];
+			if (!both && (!mine || e.who !== 0)) return [];
+			const text = refusal(e, sim.fighters[e.who].def);
+			const by = both ? which(e.who) : undefined;
+			return [{ side: e.who, text, by, color: COLOURS.quiet, rank: 2, small: true, tone: "mutter" }];
+		}
 		default:
 			return [];
 	}
 }
 
-/** The player, landing the same thing over and over: what it's costing them (see `DAMAGE.stale`). */
-export function staleCall(e: SimEvent): Call | null {
-	if (e.type !== "hit" || e.attacker !== 0 || e.counter) return null;
+/**
+ * Whoever's playing, landing the same thing over and over: what it's costing them (see `DAMAGE.stale`). (`both`: there
+ * are two people playing, and not only the first of them.)
+ */
+export function staleCall(e: SimEvent, both = false): Call | null {
+	if (e.type !== "hit" || (e.attacker !== 0 && !both) || e.counter) return null;
 	const force = e.force ?? 1;
 	if (force >= DAMAGE.stale.shown) return null;
 	const sub = `${Math.round((1 - force) * 100)}% weaker: mix it up`;
-	return { side: 0, text: "Same again", sub, color: COLOURS.quiet, rank: 1, small: true };
+	return { side: e.attacker, text: "Same again", sub, color: COLOURS.quiet, rank: 1, small: true };
 }
 
 export const CALLS = {

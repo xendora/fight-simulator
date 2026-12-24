@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it } from "vitest";
-import { cityArena, STARTS } from "../src/content/city";
+import { cityArena, STARTS, underAwnings } from "../src/content/city";
 import { CROWD, GATHERED } from "../src/content/crowd";
 import { heroes } from "../src/content/fighters";
 import { ABOUT, SLOGANS, slogansFor } from "../src/content/slogans";
@@ -41,29 +41,31 @@ describe("the crowd a round starts with", () => {
 	/** The street as a round starts in it, at one of its places, with the camera behind one of the two. */
 	const starting = (start: number, seed: number, from: 0 | 1 = 0) => {
 		const arena = cityArena({ start });
-		const c = new Crowd(arena.halfSize, standing(arena), CROWD.count, seed, arena.spawns, [], 0, from);
+		const awnings = underAwnings(arena.structures);
+		const c = new Crowd(arena.halfSize, standing(arena), CROWD.count, seed, arena.spawns, [], 0, from, awnings);
 		const [a, b] = arena.spawns;
 		const [me, them] = from === 0 ? [a, b] : [b, a];
 		const mid = { x: (a.x + b.x) / 2, z: (a.z + b.z) / 2 };
 		const ahead = Math.atan2(them.x - me.x, them.z - me.z);
 		/** How far round from straight ahead of the camera's fighter somebody is, from the middle of it (radians). */
 		const off = (p: { x: number; z: number }) => between(Math.atan2(p.x - mid.x, p.z - mid.z), ahead);
-		return { c, off, there: c.people.filter((p) => p.mood === "watch"), spawns: [a, b], mid };
+		return { c, off, there: c.people.filter((p) => p.mood === "watch"), spawns: [a, b], mid, awnings };
 	};
 	const places = STARTS.map((_, i) => i);
 
 	it("is there already, wherever that is: sixteen to twenty of them, looking on, clear of the two of them", () => {
 		for (const start of places) {
 			for (const seed of [1, 2, 3, 4]) {
-				const { there, spawns, mid } = starting(start, seed);
+				const { there, spawns, mid, awnings } = starting(start, seed);
 				expect(there.length).toBeGreaterThanOrEqual(GATHERED.many[0]);
 				expect(there.length).toBeLessThanOrEqual(GATHERED.many[1]);
 				for (const p of there) {
 					expect(p.nature).toBe("curious");
 					for (const f of spawns) expect(Math.hypot(p.x - f.x, p.z - f.z)).toBeGreaterThan(CROWD.clearOfFight);
 					expect(between(p.heading, Math.atan2(mid.x - p.x, mid.z - p.z))).toBeLessThan(0.01);
-					// Those on a side have their banners up.
-					expect(p.banner).toBe(p.fan >= 0 ? 1 : 0);
+					// Those on a side have their banners up, wherever there's no awning to go up through.
+					const under = awnings.some((a) => Math.abs(p.x - a.x) < a.hx + 0.8 && Math.abs(p.z - a.z) < a.hz + 0.8);
+					expect(p.banner).toBe(p.fan >= 0 && !under ? 1 : 0);
 				}
 				expect(there.filter((p) => p.banner === 1).length).toBeGreaterThanOrEqual(8);
 			}
@@ -113,9 +115,59 @@ describe("the crowd a round starts with", () => {
 			expect(there.filter(ahead).length / there.length).toBeGreaterThan(0.6);
 		}
 	});
+
+	it("and from the side of the two of them, with the first on the left, it's mostly beyond them", async () => {
+		let [beyond, all] = [0, 0];
+		for (let start = 0; start < STARTS.length; start++) {
+			const arena = cityArena({ start, side: true });
+			const sim = await Sim.create({ arena, seed: 4, rules: { seenFrom: "side" } });
+			sims.push(sim);
+			const [a, b] = [sim.fighters[0].pos, sim.fighters[1].pos];
+			// (Looking at them from there, the way to the right is from the first to the second.)
+			const [rx, rz] = [b.x - a.x, b.z - a.z];
+			const past = (p: { x: number; z: number }) => (p.x - (a.x + b.x) / 2) * rz - (p.z - (a.z + b.z) / 2) * rx > 0;
+			const there = (sim.crowd as Crowd).people.filter((p) => p.mood === "watch");
+			all += there.length;
+			beyond += there.filter(past).length;
+		}
+		expect(beyond / all).toBeGreaterThan(0.6);
+	});
 });
 
 describe("people watching a fight", () => {
+	it("hold no banner up through an awning: it comes down as they go in under one, and up again as they come out", () => {
+		const over = { x: 0, z: 12, hx: 0.75, hz: 0.5 };
+		const c = new Crowd(60, [], 1, 5, [], [], 0, 0, [over]);
+		const p = c.people[0] as Crowd["people"][number];
+		const stand = (x: number) => {
+			Object.assign(p, {
+				x,
+				z: over.z,
+				nature: "curious",
+				fan: 0,
+				mood: "watch",
+				settled: true,
+				way: 0,
+				looks: 99,
+				ring: 12,
+			});
+			p.patience = 99;
+			let most = 0;
+			for (let i = 0; i < 120; i++) {
+				p.x = x;
+				p.z = over.z;
+				c.step(1 / 60, fightAt(0, 0));
+				if (i > 40) most = Math.max(most, p.banner);
+			}
+			return { now: p.banner, most };
+		};
+		expect(stand(6).now).toBe(1);
+		expect(stand(0.4).most).toBe(0);
+		// (The cloth is as wide as that to each side of them.)
+		expect(stand(over.hx + 0.7).most).toBe(0);
+		expect(stand(over.hx + 1).now).toBe(1);
+	});
+
 	it("go about their business while there's nothing to see", () => {
 		const c = crowd();
 		run(c, [], 30);

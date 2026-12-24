@@ -1,14 +1,6 @@
 import * as THREE from "three/webgpu";
-import {
-	type FlagLay,
-	type GroundRect,
-	hash,
-	indoors,
-	PAVING,
-	type Paving,
-	pavements,
-	type Stone,
-} from "../anim/paving";
+import { raisedGround } from "../anim/kerbs";
+import { type FlagLay, type GroundRect, hash, indoors, PAVING, Paving, pavements, type Stone } from "../anim/paving";
 import { type CityDef, cityArena } from "../content/city";
 import { PUMPS } from "../content/props";
 import { CAST, type InsetKind, MARKINGS, type MarkStone } from "../content/streetMarks";
@@ -198,9 +190,9 @@ function paintStreet(city: CityDef): THREE.CanvasTexture {
 	const paved = pavements(city);
 	// Grime gathered in the gutter along every kerb.
 	g.fillStyle = "rgba(16,13,10,0.3)";
-	for (const r of paved) rect(r, 0.4);
+	for (const r of raisedGround(city)) rect(r, 0.4);
 	g.fillStyle = "rgba(16,13,10,0.26)";
-	for (const r of paved) rect(r, 0.16);
+	for (const r of raisedGround(city)) rect(r, 0.16);
 	// Kerb stones, then the flags inside them.
 	g.fillStyle = css(C.kerb);
 	for (const r of paved) rect(r);
@@ -251,10 +243,13 @@ function paintStreet(city: CityDef): THREE.CanvasTexture {
 		g.restore();
 	}
 
-	// The plaza: big slabs of warm stone, a few stained or cracked.
+	// The plaza: its kerb, and big slabs of warm stone, a few stained or cracked.
 	const P = PAVING.plazaHalf;
+	g.fillStyle = css(C.kerb);
+	for (const r of new Paving(city).plazaKerb()) rect(r);
 	g.fillStyle = css(C.plaza);
-	g.fillRect(px(-P), px(-P), 2 * P * per, 2 * P * per);
+	const inner = P - PAVING.kerb.width;
+	g.fillRect(px(-inner), px(-inner), 2 * inner * per, 2 * inner * per);
 	for (let k = 0; k < 60; k++) {
 		const x = -P + rand() * 2 * P;
 		const z = -P + rand() * 2 * P;

@@ -14,9 +14,11 @@ async function opened(page: Page, url: string) {
 	});
 }
 
-for (const [look, pictures] of [
-	["comic", 4],
-	["gritty", 31],
+// (And how many of the shaders three.js writes, at the most, come out as one it had: with every shadow written its own
+// way, material by material, it was some 290. See `shortShadows`.)
+for (const [look, pictures, again] of [
+	["comic", 4, 80],
+	["gritty", 31, 80],
 ] as const) {
 	test(`the ${look} look is painted away from the page, and not again on the next visit`, async ({ page, context }) => {
 		// (The gritty one is slow to draw here, and it's opened twice.)
@@ -25,6 +27,8 @@ for (const [look, pictures] of [
 		page.on("pageerror", (e) => errors.push(e.message));
 		const url = `/?look=${look}&seed=1`;
 		expect(await opened(page, url)).toEqual({ ahead: pictures, kept: 0, here: [] });
+		const written = await page.evaluate(() => window.__fight?.app.view.shadersWritten);
+		expect(written?.again).toBeLessThan(again);
 		if (!BUILT) return;
 		// (They're written down once they've all been handed over. Looked for in the browser's own database.)
 		await page.waitForFunction(

@@ -19,6 +19,7 @@ import type { Terrain } from "../anim/terrain";
 import type { Mark } from "../anim/traces";
 import { STAINS } from "../content/stains";
 import { noiseTexture } from "./fireView";
+import { onRoad } from "./roads";
 import { changed } from "./uploads";
 
 /** What each shape's number is, in the shader. */
@@ -42,7 +43,8 @@ export class GroundMarks {
 	private readonly clock = uniform(0);
 	/**
 	 * Each one's half length and width, shape and number (`Mark.seed`); its tone and how much of it; and when it was laid,
-	 * how long it lasts (0: it stays) and how far along its slide it is (`Mark.run`).
+	 * how long it lasts (0: it stays), how far along its slide it is (`Mark.run`), and whether it's up on a pavement (1):
+	 * it stops at the edge of that.
 	 */
 	private readonly shape: THREE.InstancedBufferAttribute;
 	private readonly tone: THREE.InstancedBufferAttribute;
@@ -70,7 +72,7 @@ export class GroundMarks {
 		};
 		this.shape = told("markShape", 4);
 		this.tone = told("markTone", 4);
-		this.times = told("markTimes", 3);
+		this.times = told("markTimes", 4);
 		this.mesh = new THREE.InstancedMesh(geometry, this.material(), STAINS.marks);
 		for (let i = 0; i < STAINS.marks; i++) this.mesh.setMatrixAt(i, GroundMarks.NONE);
 		this.mesh.count = 1;
@@ -96,7 +98,7 @@ export class GroundMarks {
 		m.fog = false;
 		const told = attribute<"vec4">("markShape", "vec4");
 		const tone = varying(attribute<"vec4">("markTone", "vec4"));
-		const times = attribute<"vec3">("markTimes", "vec3");
+		const times = attribute<"vec4">("markTimes", "vec4");
 		const wide = varying(told.y);
 		const shape = varying(told.z);
 		const seed = varying(told.w);
@@ -134,7 +136,8 @@ export class GroundMarks {
 		const left = varying(tone.w.mul(float(1).sub(smoothstep(DRIES, 1, age).mul(step(0.001, times.y)))));
 		const patchy = smoothstep(float(0.62).sub(left.mul(0.6)), float(0.78).sub(left.mul(0.3)), uneven.add(0.18));
 		const far = smoothstep(SEEN[0], SEEN[1], cameraPosition.sub(positionWorld).length());
-		const much = there.mul(patchy).mul(left).mul(float(1).sub(far)).clamp();
+		const over = varying(times.w).mul(onRoad(positionWorld.xz));
+		const much = there.mul(patchy).mul(left).mul(float(1).sub(far)).mul(float(1).sub(over)).clamp();
 		m.colorNode = vec4(mix(vec3(1), tone.xyz, much), 1);
 		return m;
 	}
@@ -149,7 +152,8 @@ export class GroundMarks {
 		const now = this.clock.value as number;
 		this.shape.setXYZW(i, mark.long, mark.wide, SHAPES[mark.shape], mark.seed);
 		this.tone.setXYZW(i, r, g, b, tone.much * mark.much);
-		this.times.setXYZ(i, now, Number.isFinite(mark.lasts) ? mark.lasts : 0, mark.run);
+		const up = terrain.levels?.highAt(mark.x, mark.z) ? 1 : 0;
+		this.times.setXYZW(i, now, Number.isFinite(mark.lasts) ? mark.lasts : 0, mark.run, up);
 		this.at.set([mark.x, mark.z, mark.yaw], i * 3);
 		for (const a of [this.shape, this.tone, this.times]) changed(a, i, 1);
 		this.set(i, terrain);
@@ -176,12 +180,11 @@ export class GroundMarks {
 		changed(this.mesh.instanceMatrix, 0, this.used);
 	}
 
-	/** One of them, flat on the ground where it lies. */
+	/** One of them, flat on the ground where it lies (as that's been dug: a kerb is a step, not a slope). */
 	private set(i: number, terrain: Terrain): void {
 		const [x, z, yaw] = this.at.subarray(i * 3, i * 3 + 3) as unknown as [number, number, number];
 		const d = 0.1;
-		const slope = (dx: number, dz: number) =>
-			(terrain.heightAt(x + dx, z + dz) - terrain.heightAt(x - dx, z - dz)) / (2 * d);
+		const slope = (dx: number, dz: number) => (terrain.dugAt(x + dx, z + dz) - terrain.dugAt(x - dx, z - dz)) / (2 * d);
 		this.n.set(-slope(d, 0), 1, -slope(0, d)).normalize();
 		this.q.setFromUnitVectors(GroundMarks.UP, this.n).multiply(this.turn.setFromAxisAngle(GroundMarks.UP, yaw));
 		this.p.set(x, terrain.heightAt(x, z) + OVER, z);

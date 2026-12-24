@@ -1,8 +1,9 @@
 import type { Blow, Turn } from "../progress/turns";
 import { FINISHES, type GrabFinish } from "./grabs";
 import { MOVES, type MoveId } from "./moves";
+import { isOwnPower, POWER_NAMES } from "./power";
 
-/** What isn't a strike or a grab's finish with a name of its own, as it's said after "Your". */
+/** What isn't a strike, a grab's finish or a hero's own power with a name of its own, as it's said after "Your". */
 const CALLED: Partial<Record<Extract<Blow, { move: unknown }>["move"], string>> = {
 	stomp: "Stomp",
 	pounce: "Pounce",
@@ -13,11 +14,13 @@ const CALLED: Partial<Record<Extract<Blow, { move: unknown }>["move"], string>> 
 	thrownProp: "throw",
 	swing: "swing",
 	tear: "Tear",
-	clap: "Thunderclap",
 };
 
 const nameOf = (move: Extract<Blow, { move: unknown }>["move"]): string =>
-	MOVES[move as MoveId]?.name ?? FINISHES[move as GrabFinish]?.name ?? CALLED[move] ?? "blow";
+	MOVES[move as MoveId]?.name ??
+	FINISHES[move as GrabFinish]?.name ??
+	(isOwnPower(move) ? POWER_NAMES[move].name : CALLED[move]) ??
+	"blow";
 
 /** What it came of, said to whoever's playing (they're the first fighter); `them` is the other one's name. */
 function cameOf(blow: Blow, down: Turn["down"], them: string): string {

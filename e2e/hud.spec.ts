@@ -291,7 +291,7 @@ test("a newcomer is shown the main keys till they've used each, told why a press
 		}
 		for (const [what, why] of [
 			["hurl", "meter"],
-			["clap", "air"],
+			["clap", "once"],
 			["lift", "heavy"],
 		] as const) {
 			lab.say({ type: "refused", tick: app.sim.tick, who: 0, what, why, left: 0 });
@@ -304,7 +304,7 @@ test("a newcomer is shown the main keys till they've used each, told why a press
 		"tear is resting, true, free",
 		"clap is resting, true, free",
 		"super isn't full",
-		"clap from the ground",
+		"clap: once a jump",
 		"too heavy for Kestrel",
 	]);
 	// In a combo with a part of the meter to pay for it, how to break out of it is over their head; done once, it's

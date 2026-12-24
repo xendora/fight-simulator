@@ -12,6 +12,7 @@ import {
 	vec4,
 } from "three/tsl";
 import * as THREE from "three/webgpu";
+import type { Levels } from "../anim/kerbs";
 import { BLAST_LOOK } from "../content/blast";
 import type { Made } from "../content/city";
 import { DAMAGE } from "../content/damage";
@@ -519,8 +520,9 @@ class Motes {
 	 * Move every mote on and write where it's drawn.
 	 * @param e the camera's world matrix (its right, up and position)
 	 * @param light what's near each puff of dust, to light it
+	 * @param levels how low the roads are: a mote over one is drawn as much lower as anybody there is
 	 */
-	update(dt: number, e: ArrayLike<number>, light: Lighting | null = null): void {
+	update(dt: number, e: ArrayLike<number>, light: Lighting | null = null, levels: Levels | null = null): void {
 		const rx = e[0] as number;
 		const ry = e[1] as number;
 		const rz = e[2] as number;
@@ -584,8 +586,9 @@ class Motes {
 			kx /= kl;
 			ky /= kl;
 			kz /= kl;
+			const down = levels?.glide(m.x, m.z) ?? 0;
 			let px = m.x + kx * m.near;
-			let py = m.y + ky * m.near;
+			let py = m.y + ky * m.near + down;
 			let pz = m.z + kz * m.near;
 			let ax: number;
 			let ay: number;
@@ -672,7 +675,7 @@ class Motes {
 				lit.spot.array[c] = px;
 				lit.spot.array[c + 1] = py;
 				lit.spot.array[c + 2] = pz;
-				lit.spot.array[c + 3] = m.low;
+				lit.spot.array[c + 3] = m.low + down;
 				lit.near.array[c] = lamplight.r;
 				lit.near.array[c + 1] = lamplight.g;
 				lit.near.array[c + 2] = lamplight.b;
@@ -716,9 +719,11 @@ const SUN_ASKS = 8;
 class Grit {
 	readonly glows = new Motes(MAX_GLOWS, true);
 	readonly puffs = new Motes(MAX_PUFFS, false);
-	/** What colour the ground is at a spot, and how high (null: there's nothing to ask). */
+	/** What colour the ground is at a spot, and how far it's been dug or thrown up (null: there's nothing to ask). */
 	ground: ((x: number, z: number, out: THREE.Color) => THREE.Color) | null = null;
 	height: ((x: number, z: number) => number) | null = null;
+	/** How low the roads are. (Everything here is where the simulation has it, on its one flat floor.) */
+	levels: Levels | null = null;
 	/** What lights the dust besides the sky (null: nothing does, and the sun's on all of it). */
 	light: Lighting | null = null;
 	/** How much of a building's clouds this graphics setting has. */
@@ -729,12 +734,12 @@ class Grit {
 	update(dt: number, camera: THREE.Camera): void {
 		camera.updateMatrixWorld();
 		const e = camera.matrixWorld.elements;
-		this.glows.update(dt, e);
-		const { light } = this;
+		this.glows.update(dt, e, null, this.levels);
+		const { light, levels } = this;
 		this.asked.times = 0;
 		if (dt > 0) this.smoulderOn(dt);
 		if (dt > 0 && light) this.puffs.resun((x, y, z) => light.sunned(x, y, z));
-		this.puffs.update(dt, e, light);
+		this.puffs.update(dt, e, light, levels);
 	}
 
 	/**
@@ -1472,13 +1477,22 @@ export class Effects {
 	readonly group = new THREE.Group();
 	/** How hot the fight is (0..1, see HEAT): sparks fly further off a blow, and it shakes the picture a little more. */
 	heat = 0;
-	/** What colour the ground is at a spot, and how high: dust off it takes after it (null: there's nothing to ask). */
+	/**
+	 * What colour the ground is at a spot, and how far it's been dug or thrown up: dust off it takes after it (null: there's
+	 * nothing to ask). And how low the roads are (null: they aren't): all that's told of here is where it would be if they
+	 * weren't, and drawn as much lower over one as anybody is.
+	 */
 	set ground(at: ((x: number, z: number, out: THREE.Color) => THREE.Color) | null) {
 		if (this.grit) this.grit.ground = at;
 	}
 	set height(at: ((x: number, z: number) => number) | null) {
 		if (this.grit) this.grit.height = at;
 	}
+	set levels(l: Levels | null) {
+		this.roads = l;
+		if (this.grit) this.grit.levels = l;
+	}
+	private roads: Levels | null = null;
 	/** What dust is lit by besides the sky (see `dust.ts`). */
 	set light(l: Lighting | null) {
 		if (this.grit) this.grit.light = l;
@@ -1794,8 +1808,11 @@ export class Effects {
 					if (this.grit && e.strength >= 0.3) this.grit.ring(e.point, 0.6 + 1.6 * e.strength, 0.3 + 0.5 * e.strength);
 					this.kick(0.03 + 0.15 * e.strength);
 					break;
+				case "fittingLand":
 				case "propLand":
 					this.spawn({ x: e.point.x, y: e.point.y + 0.12, z: e.point.z }, STYLES.dust, 0.5 + 1.2 * e.strength);
+					if (e.type === "fittingLand" && e.strength >= 0.2)
+						this.say(e.point, e.made === "tin" ? ["CLANG!", "CLATTER!"] : ["CRASH!", "WHUMP!"], "#6b7280", 0.6);
 					// (Something big blows it out along the ground all round.)
 					if (this.grit && e.strength >= 0.3) this.grit.ring(e.point, 0.8 + 2 * e.strength, 0.3 + 0.5 * e.strength);
 					this.kick(0.02 + 0.22 * e.strength, e.point);
@@ -1887,14 +1904,16 @@ export class Effects {
 					this.kick(0.2);
 					break;
 				case "clap": {
-					// The hands meeting: a crack of light between them, dust off the ground ahead, and a jolt.
+					// The hands meeting: a crack of light between them, dust off the ground ahead (from off it, that's where it
+					// comes down: `clapLands`), and a jolt.
 					const p = e.power;
 					this.spawn(e.point, STYLES.block, 1 + 0.9 * p);
-					this.spawn(
-						{ x: e.point.x + e.dirX * 1.2, y: Math.max(0.15, e.point.y - 1.1), z: e.point.z + e.dirZ * 1.2 },
-						STYLES.dust,
-						1.2 + 1.6 * p,
-					);
+					if (e.down === undefined)
+						this.spawn(
+							{ x: e.point.x + e.dirX * 1.2, y: Math.max(0.15, e.point.y - 1.1), z: e.point.z + e.dirZ * 1.2 },
+							STYLES.dust,
+							1.2 + 1.6 * p,
+						);
 					this.kick(0.18 + 0.4 * p);
 					this.say(
 						{ x: e.point.x, y: e.point.y + 0.7, z: e.point.z },
@@ -1903,6 +1922,73 @@ export class Effects {
 						0.6 + 0.4 * p,
 					);
 					if (p >= 0.6) this.impact(e.point, p);
+					break;
+				}
+				case "clapLands": {
+					// One from the air come down on the street: the dust of it out all round, low, and a hole.
+					const s = e.strength;
+					this.spawn({ x: e.point.x, y: e.point.y + 0.2, z: e.point.z }, STYLES.dust, 0.8 + 1.2 * s);
+					this.wave(e.point, 1.3 + 1.6 * s, 0.26 + 0.14 * s);
+					this.craterAt(e.point, 0.7 + 1.1 * s);
+					this.kick(0.08 + 0.3 * s, e.point);
+					break;
+				}
+				case "fault": {
+					// His fists going in: the dust of it out all round, low, and a jolt.
+					const p = e.power;
+					this.spawn({ x: e.point.x, y: e.point.y + 0.2, z: e.point.z }, STYLES.dust, 0.9 + 0.9 * p);
+					this.wave(e.point, 1.2 + 1.4 * p, 0.24 + 0.16 * p);
+					this.craterAt(e.point, 0.8 + 0.8 * p);
+					this.kick(0.16 + 0.34 * p, e.point);
+					this.say(
+						{ x: e.point.x, y: e.point.y + 0.9, z: e.point.z },
+						["KRUMP!", "THOOOM!", "KRAKK!"],
+						"#d9822b",
+						0.45 + 0.4 * p,
+					);
+					if (p >= 0.6) this.impact(e.point, p);
+					break;
+				}
+				case "faultRun": {
+					// The street breaking open along it: dust driven up out of the crack and off to both sides, low, a step
+					// at a time (so it's the ground that's seen to go, not a cloud), and more of it where it ends.
+					const s = e.strength;
+					const at = { x: e.point.x, y: e.point.y + 0.12, z: e.point.z };
+					if (this.grit) {
+						const side = { x: e.dirZ, y: 0.55, z: -e.dirX };
+						const other = { x: -e.dirZ, y: 0.55, z: e.dirX };
+						const n = Math.round(1 + 2 * s);
+						const stone = this.grit.street(at);
+						this.grit.dust(at, n, 0.4 + 0.35 * s, 1.6 + 1.6 * s, stone, 0.4, 0.8 + 0.4 * s, side);
+						this.grit.dust(at, n, 0.4 + 0.35 * s, 1.6 + 1.6 * s, stone, 0.4, 0.8 + 0.4 * s, other);
+						if (e.last) this.grit.dust(at, 5, 0.6 + 0.4 * s, 2.2, stone, 0.42, 1.1);
+					}
+					// (A ring at every step is a row of hoops: in the comic look it's the cracks that run, and a puff at the end.)
+					else if (e.last) this.spawn(at, STYLES.dust, 0.9 + 0.6 * s);
+					this.craterAt(e.point, 0.5 + 0.5 * s);
+					this.kick(0.05 + 0.13 * s, e.point);
+					break;
+				}
+				case "lash":
+					// (The scarf's the thing to see, and all there is to it.)
+					this.say(
+						{ x: e.point.x, y: e.point.y + 0.8, z: e.point.z },
+						["FWIPP!", "SHWIP!", "WHIPP!"],
+						"#e9dfc6",
+						0.45 + 0.3 * e.power,
+					);
+					break;
+				case "lashEnd":
+					// Against something hard: what was lying on it, knocked off. (On somebody, nothing's drawn over it.)
+					if (e.how === "solid") this.spawn(e.point, STYLES.dust, 0.5);
+					break;
+				case "lashHauled": {
+					// In front of her, and dug in: the dust off their heels.
+					const v = sim.fighters[e.victim];
+					if (!v.grounded) break;
+					const at = { x: v.pos.x, y: v.pos.y + 0.12, z: v.pos.z };
+					if (this.grit) this.grit.dust(at, 4, 0.4, 1.8, this.grit.street(at), 0.36, 0.8);
+					else this.spawn(at, STYLES.dust, 0.7);
 					break;
 				}
 				case "propSliced":
@@ -1955,7 +2041,7 @@ export class Effects {
 			return;
 		}
 		const b = this.spareBursts.get(style)?.pop() ?? this.buildBurst(style);
-		b.root.position.set(at.x, at.y, at.z);
+		b.root.position.set(at.x, at.y + (this.roads?.glide(at.x, at.z) ?? 0), at.z);
 		// A fresh scatter of rays each time.
 		for (const [i, ray] of b.rays.entries()) {
 			const angle = (i / b.rays.length) * Math.PI * 2 + Math.random() * 0.4;

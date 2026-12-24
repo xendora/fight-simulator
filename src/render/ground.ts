@@ -194,15 +194,30 @@ export function groundTexture(city: CityDef): THREE.CanvasTexture {
 			}
 			g.restore();
 		}
-		// Paved plaza in the middle: big square slabs.
-		const P = PAVING.plazaHalf;
+		// Paved plaza in the middle: big square slabs, with a kerb of its own.
+		const P = PAVING.plazaHalf - K.width;
 		const p0 = px(-P);
 		const p1 = px(P);
+		g.fillStyle = "#9b978f";
+		const edge = paving.plazaKerb();
+		for (const r of edge) g.fillRect(px(r.x0), px(r.z0), (r.x1 - r.x0) * per, (r.z1 - r.z0) * per);
+		g.strokeStyle = "rgba(50,48,44,0.5)";
+		g.beginPath();
+		for (const r of edge) {
+			const alongX = r.x1 - r.x0 > r.z1 - r.z0;
+			const [from, to] = alongX ? [r.x0, r.x1] : [r.z0, r.z1];
+			for (let t = Math.ceil(from / K.length) * K.length; t < to; t += K.length) {
+				g.moveTo(px(alongX ? t : r.x0), px(alongX ? r.z0 : t));
+				g.lineTo(px(alongX ? t : r.x1), px(alongX ? r.z1 : t));
+			}
+		}
+		g.stroke();
 		g.fillStyle = "#a59d8f";
 		g.fillRect(p0, p0, p1 - p0, p1 - p0);
 		g.strokeStyle = "rgba(60,55,50,0.35)";
 		g.lineWidth = 2;
 		for (let m = PAVING.origin; m <= P; m += PAVING.plaza.size) {
+			if (m < -P) continue;
 			g.beginPath();
 			g.moveTo(px(m), p0);
 			g.lineTo(px(m), p1);
@@ -210,6 +225,7 @@ export function groundTexture(city: CityDef): THREE.CanvasTexture {
 			g.lineTo(p1, px(m));
 			g.stroke();
 		}
+		g.strokeRect(p0, p0, p1 - p0, p1 - p0);
 		letIn(g, paving, px, per);
 	});
 }

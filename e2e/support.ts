@@ -31,19 +31,25 @@ export interface Frames {
 	key: (code: string) => Promise<void>;
 	/** Press a button of the menu's, by what it does. */
 	pick: (what: string, arg?: string) => Promise<void>;
+	/** What there is to be read in this part of the page: its words, a space between one element's and the next's. */
+	words: (el: Element) => string;
 }
 
 /**
  * From here on the test runs the page's frames itself, one by one, with nothing drawn: for what's all in the page, not
- * in the picture. A whole round goes by in seconds that way, however slow the computer is.
+ * in the picture. A whole round goes by in seconds that way, however slow the computer is. (`posed`: with everybody
+ * posed and the camera going along with them all the same, for what goes by where that is.)
  */
-export async function byHand(page: Page): Promise<void> {
+export async function byHand(page: Page, posed = false): Promise<void> {
 	await page.waitForFunction(() => window.__fight?.ready === true);
-	await page.evaluate(() => {
+	await page.evaluate((posed) => {
 		const app = window.__fight?.app;
 		if (!app) throw new Error("game not ready");
 		app.view.renderer.setAnimationLoop(null);
-		app.view.render = () => {};
+		const render = app.view.render.bind(app.view);
+		app.view.render = (sim, alpha, dt, realDt) => {
+			if (posed) render(sim, alpha, dt, realDt, false, false, false);
+		};
 		let now = performance.now();
 		const lab: Frames = {
 			frames: async (n) => {
@@ -70,8 +76,15 @@ export async function byHand(page: Page): Promise<void> {
 				b.click();
 				await lab.frames(1);
 			},
+			words: (el) => {
+				const words: string[] = [];
+				const texts = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+				while (texts.nextNode())
+					if (texts.currentNode.parentElement?.checkVisibility()) words.push(texts.currentNode.textContent ?? "");
+				return words.join(" ");
+			},
 		};
 		const w = window as unknown as { lab?: object };
 		w.lab = Object.assign(w.lab ?? {}, lab);
-	});
+	}, posed);
 }

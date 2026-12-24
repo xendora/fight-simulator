@@ -14,6 +14,22 @@ import * as THREE from "three/webgpu";
 /** The layer the sun sees on Low (the picture is drawn from layer 0, and so are the shadows on the other settings). */
 export const BIG = 1;
 
+/** What's only there for the shadow it throws, on every setting but Low: the sun sees it, and the picture doesn't. */
+export const UNSEEN = 2;
+
+/** What the sun sees, on this graphics setting. */
+export function seenBySun(layers: THREE.Layers, all: boolean): void {
+	layers.set(all ? 0 : BIG);
+	if (all) layers.enable(UNSEEN);
+}
+
+/** Something plain in these points, never seen, that throws a shadow for what's drawn there (see `UNSEEN`). */
+export function unseen(geometry: THREE.BufferGeometry): THREE.Mesh {
+	const m = onlyShadow(new THREE.Mesh(geometry, PLAIN));
+	m.layers.set(UNSEEN);
+	return m;
+}
+
 /** This has its own shadow on every setting. */
 export function big<T extends THREE.Object3D>(o: T): T {
 	o.layers.enable(BIG);

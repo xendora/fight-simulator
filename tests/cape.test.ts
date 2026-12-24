@@ -32,7 +32,7 @@ async function wearing(who: FighterDef, foe: FighterDef, seed: number) {
 	sims.push(sim);
 	const drawn = new DrawnPair(sim, arena);
 	const clearance = new Clearance(arena);
-	const cape = capeOf(who.look) as WornCape;
+	const cape = capeOf(who) as WornCape;
 	const place: CapePlace = { x: 0, y: 0, z: 0, yaw: 0, scale: bodyScale(who) };
 	const on = newCapeInputs();
 	const draw = () => {

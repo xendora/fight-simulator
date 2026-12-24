@@ -1,9 +1,12 @@
 import { type InputFrame, makeInput, NEUTRAL } from "../sim/input";
 import { angleDelta } from "../sim/vec";
 import { GamepadSource, makeOf } from "./gamepad";
-import { takeUp } from "./inHand";
+import { type PlaysOn, takeUp } from "./inHand";
 import { boundTo, KEPT_KEYS, KeyboardSource, type PadSample } from "./keyboard";
 import { Latch } from "./latch";
+
+/** What a device that isn't theirs has to say. */
+const NOTHING: PadSample = { x: 0, y: 0, buttons: 0 };
 
 /** What a menu is worked with on a keyboard, besides the keys that write something. */
 const MENU_KEYS: ReadonlySet<string> = new Set(
@@ -34,10 +37,13 @@ const HOLD = { most: Math.PI / 3, same: (15 * Math.PI) / 180, fresh: (40 * Math.
 /** A stick pushed this far has a direction held on it. */
 const PUSHED = 0.3;
 
-/** Keyboard and gamepad merged into the same input frames the AI produces. */
+/**
+ * Keyboard and gamepad merged into the same input frames the AI produces. With two people at the one screen, each has
+ * a device of their own, and one of these that hears nothing else (`on`: see pair.ts).
+ */
 export class HumanController {
 	readonly keyboard: KeyboardSource;
-	readonly gamepad = new GamepadSource();
+	readonly gamepad: GamepadSource;
 	/** Block and running kept up for them, if they've asked for that. */
 	readonly latch = new Latch();
 	/** Is something being done to their fighter just now: a blow on them, or on their guard (see `Latch.give`)? */
@@ -58,13 +64,26 @@ export class HumanController {
 	onPadPress: (() => void) | null = null;
 	/** Has a key the game answers to gone down since the last sample? */
 	keyed = false;
+	/** There are two people playing, each with a controller of their own: all that's asked of this one is the menus. */
+	aside = false;
 	/** The direction being held (on the stick: radians, clockwise from up), if one is; and how far round the camera had gone for a wall as it was pressed. */
 	private way: number | null = null;
 	private round = 0;
 
-	constructor(private readonly target: Window) {
+	/** @param on the one device it hears (null: whatever there is) */
+	constructor(
+		private readonly target: Window,
+		public on: PlaysOn | null = null,
+	) {
 		this.keyboard = new KeyboardSource(target);
+		this.gamepad = new GamepadSource(undefined, typeof on === "number" ? on : null);
 		target.addEventListener("keydown", this.onKey);
+	}
+
+	/** Theirs is another gamepad from now on. */
+	takeOver(index: number): void {
+		this.on = index;
+		this.gamepad.only = index;
 	}
 
 	/**
@@ -112,8 +131,8 @@ export class HumanController {
 	}
 
 	private sample(): PadSample {
-		const k = this.keyboard.sample();
-		const p: PadSample | null = this.gamepad.sample();
+		const k = typeof this.on === "number" ? NOTHING : this.keyboard.sample();
+		const p: PadSample | null = this.on === "keyboard" ? null : this.gamepad.sample();
 		const all = k.buttons | (p?.buttons ?? 0);
 		const fresh = (k.fresh ?? 0) | (p?.fresh ?? 0);
 		this.pressed = !this.menu && fresh !== 0;
@@ -140,7 +159,9 @@ export class HumanController {
 	private pickUp(): void {
 		const pad = this.gamepad.touched ? this.gamepad.pad : null;
 		if (this.gamepad.pressed) this.onPadPress?.();
-		if (this.keyed) {
+		// (With two playing, on two things, there's no one thing in hand: each side of the screen is written for its own.)
+		if (this.on !== null || (this.aside && !this.menu)) this.usedPad ||= pad !== null;
+		else if (this.keyed) {
 			this.onPad = -1;
 			takeUp("keyboard");
 		} else if (pad) {

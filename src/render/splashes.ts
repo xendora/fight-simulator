@@ -17,8 +17,10 @@ import {
 	vec3,
 } from "three/tsl";
 import * as THREE from "three/webgpu";
+import { KERB } from "../anim/kerbs";
 import { OVER_FIGHTERS } from "./heroRig";
 import { lightOnWater, RAIN_CLOCK } from "./rain";
+import { onRoad } from "./roads";
 import { CEILINGS, MOST_BUILDINGS } from "./roomLight";
 import { WEATHER } from "./weather";
 import { STAND } from "./wetMirror";
@@ -102,7 +104,7 @@ export class Splashes {
 			.mod(SPLASH.across)
 			.sub(SPLASH.across / 2)
 			.add(this.round);
-		const at = varying(vec3(place.x, 0, place.y));
+		const at = varying(vec3(place.x, onRoad(place).mul(-KERB.down), place.y));
 		const off = cameraPosition.sub(at);
 		const away = off.length();
 		const there = this.level

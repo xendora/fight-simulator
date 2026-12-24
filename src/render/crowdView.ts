@@ -1,7 +1,7 @@
 import * as THREE from "three/webgpu";
 import { gaitOf, Holds, holdOf, kneelOn, newHold, tipOf } from "../anim/crowdActs";
 import { BannerHeights } from "../anim/crowdBanners";
-import { CrowdFeet, HIPS, newStance, SOLE } from "../anim/crowdFeet";
+import { CrowdFeet, type Going, HIPS, newStance, SOLE } from "../anim/crowdFeet";
 import { bothHands, films, gazeOf, lidsOf, mouthOf, NECK } from "../anim/crowdHeads";
 import { FIGURE, type KeepOut, LimpBodies, POINT } from "../anim/limp";
 import type { Terrain } from "../anim/terrain";
@@ -227,9 +227,15 @@ const HELD = {
 } as const;
 /**
  * Where the camera's going to be as a round starts, while it's still elsewhere: this far back from whoever it follows and to
- * the side of them, and this high (where the chase camera comes to rest at every place a round starts).
+ * the side of them, and this high (where the chase camera comes to rest at every place a round starts); or side-on, this far
+ * off from the middle of the two of them.
  */
-const CAMERA = { back: 5, side: 2.7, up: 4 } as const;
+const CAMERA = { back: 5, side: 2.7, up: 4, off: 10 } as const;
+/**
+ * A banner comes down with the camera this near to it (metres), and goes up again once that's so far off, at this rate
+ * (1/s): one right in front of it was all there was to see. And whoever it's all but inside isn't drawn at all: `body`.
+ */
+const BY_CAMERA = { down: 4, up: 5, rate: 6, body: 1.1 } as const;
 /** The poles' tops: this far in from the cloth's corners. The cloth hangs this far in front of the fists, and of them. */
 const TIED = { in: 0.02, before: 0.06, behind: 0.02 } as const;
 /** A closed hand: shorter than an open one, and thicker. */
@@ -280,16 +286,20 @@ const BUILDS: readonly Build[] = [
 ];
 const buildOf = (look: number): Build => BUILDS[Math.floor(look / 5) % BUILDS.length] as Build;
 
+/** Is the camera all but inside somebody who's on their feet? */
+const insideOf = (p: Readonly<Person>, eye: Readonly<{ x: number; y: number; z: number }>): boolean =>
+	Math.hypot(p.x - eye.x, p.z - eye.z) < BY_CAMERA.body && eye.y < p.y + 2.1 * p.scale;
+
 /** What the crowd's drawing needs from the rest of the frame. */
 export interface CrowdFrame {
 	/** Where the two fighters are, about chest high: what everybody's looking at. */
 	fight?: readonly Readonly<{ x: number; y: number; z: number }>[];
 	/**
-	 * Where the camera is, once it's where it stays in a fight, and which of the two it's behind there: the banners are held
-	 * clear of each other from there.
+	 * Where the camera is, once it's where it stays in a fight, and which of the two it's behind there (or that it's side-on,
+	 * with the first of them on the left): the banners are held clear of each other from there.
 	 */
 	eye?: Readonly<{ x: number; y: number; z: number }> | null;
-	behind?: 0 | 1;
+	behind?: 0 | 1 | "side";
 	/** Is this piece of a building still in its place, any window in it unbroken? */
 	stands?: (chunk: number) => boolean;
 	/** Where the fist is that has someone by the neck (their place in the crowd), if a fighter has them. */
@@ -392,6 +402,9 @@ export class CrowdView {
 	private readonly arms = new Float32Array(MAX_CROWD * ARMS.length);
 	/** How far into a cheer each of them is, into filming it, and into putting a hand to their face: 0 to 1. Whether they've been posed at all, yet. */
 	private readonly cheers = new Float32Array(MAX_CROWD);
+	/** Whose banner the camera's right by (1), and how much of it is down for that. */
+	private readonly close = new Uint8Array(MAX_CROWD);
+	private readonly stowed = new Float32Array(MAX_CROWD);
 	private readonly films = new Float32Array(MAX_CROWD);
 	private readonly covers = new Float32Array(MAX_CROWD);
 	private readonly posed = new Uint8Array(MAX_CROWD);
@@ -422,7 +435,7 @@ export class CrowdView {
 	/** Whether whoever's being drawn is up, or near it (not lying about, limp). */
 	private level = false;
 	private floor = 0;
-	private readonly going = { x: 0, z: 0, heading: 0, vx: 0, vz: 0, scale: 1, bad: -1, look: 0 };
+	private readonly going: Going = { x: 0, z: 0, heading: 0, vx: 0, vz: 0, scale: 1, bad: -1, look: 0 };
 	/** What everybody's doing about whatever has frightened them; how much of it whoever was just posed is at, and what. */
 	private readonly holds = new Holds(MAX_CROWD);
 	private held = 0;
@@ -633,8 +646,8 @@ export class CrowdView {
 		}
 		this.bannerOf.fill(-1);
 		this.heights.reset();
-		const { cheers, films, covers, posed, turns, nods, mouths, faces } = this;
-		for (const each of [cheers, films, covers, posed, turns, nods, mouths, faces]) each.fill(0);
+		const { cheers, films, covers, posed, turns, nods, mouths, faces, close, stowed } = this;
+		for (const each of [cheers, films, covers, posed, turns, nods, mouths, faces, close, stowed]) each.fill(0);
 		this.opened.length = 0;
 		this.panes.count = 0;
 		this.shades.bind(crowd, this.shadeOf);
@@ -863,7 +876,8 @@ export class CrowdView {
 		if (!crowd) return;
 		this.time += dt;
 		const n = Math.min(crowd.people.length, MAX_CROWD);
-		const ground = terrain ? (x: number, z: number) => terrain.heightAt(x, z) : undefined;
+		const ground = terrain ? (x: number, z: number, r: number) => terrain.underBall(x, z, r) : undefined;
+		const levels = terrain?.levels ?? null;
 		for (let i = 0; i < n; i++) {
 			const p = crowd.people[i] as Person;
 			if (p.mood === "away" || (p.shade >= 0 && p.left < 0)) {
@@ -873,7 +887,13 @@ export class CrowdView {
 				continue;
 			}
 			const onStreet = p.mood !== "held" && p.mood !== "peep";
+			if (frame.eye && onStreet && !this.limp.active(i) && p.y < 0.1 && insideOf(p, frame.eye)) {
+				this.vanish(i);
+				continue;
+			}
 			this.build = (this.dressed[i] as Dressed).build;
+			this.going.levels = levels;
+			this.going.level = levels?.glide(p.x, p.z) ?? 0;
 			this.pose(i, p, terrain && onStreet ? terrain.settle(p.x, p.z, p.y) : 0, dt, frame);
 			if (this.gritty && p.shade < 0) this.face(i, p, dt);
 			const limp = p.mood === "fly" || p.mood === "down" || p.mood === "dead" || p.mood === "held";
@@ -891,7 +911,7 @@ export class CrowdView {
 				}
 			} else {
 				if (!this.limp.active(i)) this.limp.begin(i, this.joints, this.left, { x: p.vx, y: p.vy, z: p.vz }, p.scale);
-				this.flop(i, p, dt, frame, ground);
+				this.flop(i, p, dt, frame, ground, terrain?.settleHard(p.x, p.z, p.y) ?? 0);
 			}
 			this.sprawl(i, p.scale);
 		}
@@ -949,13 +969,14 @@ export class CrowdView {
 		return this.limp.active(i);
 	}
 
-	/** A limp body, a frame on: held where the simulation has it, the rest of it following. */
+	/** A limp body, a frame on: held where the simulation has it (`low`: and the ground there), the rest of it following. */
 	private flop(
 		i: number,
 		p: Person,
 		dt: number,
 		frame: Readonly<CrowdFrame>,
-		ground: ((x: number, z: number) => number) | undefined,
+		ground: ((x: number, z: number, radius: number) => number) | undefined,
+		low: number,
 	): void {
 		const s = p.scale;
 		const pin = this.pin;
@@ -984,7 +1005,7 @@ export class CrowdView {
 			// In the air or on the ground: their hips come down from standing height as they go over.
 			const over = Math.min(1, p.tumble / (Math.PI / 2));
 			const lift = FIGURE.hip + ((FIGURE.radius[POINT.pelvis] as number) - FIGURE.hip) * over;
-			pin.y = p.y + lift * s + (ground ? ground(p.x, p.z) : 0);
+			pin.y = p.y + lift * s + low;
 		}
 		this.limp.step(i, dt, { pin: "pelvis", at: pin, ground, keepOut: frame.keepOut });
 	}
@@ -1181,8 +1202,9 @@ export class CrowdView {
 			let tip = stance.tip[k];
 			if (placed > 0) {
 				const foot = hold.feet[k];
-				j.ankle[k].lerp(this.z.set(foot.x, foot.y, foot.z).applyMatrix4(this.root), placed);
-				j.ankle[k].y = Math.max(j.ankle[k].y, this.floor + SOLE * s);
+				const step = stance.step[k];
+				j.ankle[k].lerp(this.z.set(foot.x, foot.y + step / s, foot.z).applyMatrix4(this.root), placed);
+				j.ankle[k].y = Math.max(j.ankle[k].y, this.floor + step + SOLE * s);
 				tip += (tipOf(foot.y) - tip) * placed;
 			}
 			within(j.hip[k], j.ankle[k], FIGURE.leg * s);
@@ -1319,14 +1341,15 @@ export class CrowdView {
 
 	/** How high each banner that's up is held: clear of the others, from where the camera is (or else will be). */
 	private raiseBanners(frame: Readonly<CrowdFrame>, dt: number): void {
-		const behind = frame.behind ?? 0;
-		const me = frame.fight?.[behind] ?? this.pin;
-		const them = frame.fight?.[1 - behind] ?? me;
-		const { eye } = frame;
+		const { behind = 0, eye } = frame;
+		const first = behind === 1 ? 1 : 0;
+		const me = frame.fight?.[first] ?? this.pin;
+		const them = frame.fight?.[1 - first] ?? me;
 		const apart = Math.hypot(me.x - them.x, me.z - them.z) || 1;
 		const [x, z] = [(me.x - them.x) / apart, (me.z - them.z) / apart];
-		const { back, side, up } = CAMERA;
+		const { back, side, up, off } = CAMERA;
 		if (eye) this.heights.from(eye.x, eye.y, eye.z);
+		else if (behind === "side") this.heights.from((me.x + them.x) / 2 + z * off, up, (me.z + them.z) / 2 - x * off);
 		else this.heights.from(me.x + x * back + z * side, up, me.z + z * back - x * side);
 		for (const [k, banner] of this.banners.entries()) {
 			if (!banner.held) continue;
@@ -1474,13 +1497,23 @@ export class CrowdView {
 		if (off) return;
 		// What's in their hands: their banner, a phone; or the sill they're leaning on.
 		const banner = this.banners[this.bannerOf[i] as number];
-		if (banner && p.banner > 0.03) this.holdUp(p, banner, t, cheer);
+		const raised = banner ? p.banner * (1 - this.stow(i, p, frame, dt, fresh)) : 0;
+		if (banner && raised > 0.03) this.holdUp(p, banner, raised, t, cheer);
 		// (A hand to the face, for some: can't look, can't not.)
 		const aghast = stood && !cheering && p.mood === "watch" && !p.act && p.banner <= 0.03 && p.look % 3 === 1;
 		this.covering = this.ease(this.covers, i, aghast ? 1 : 0, 6, dt, fresh);
 		this.filming = this.ease(this.films, i, films(p) ? 1 : 0, 7, dt, fresh);
 		this.filmedBy = bothHands(p) ? 2 : p.look % 4 === 1 ? 0 : 1;
 		if (sill) this.leanOn(sill, way, p.scale, out * (1 - cheer));
+	}
+
+	/** How much of their banner is down again, for the camera's sake (0 to 1: see `BY_CAMERA`). */
+	private stow(i: number, p: Person, frame: Readonly<CrowdFrame>, dt: number, fresh: boolean): number {
+		const { eye } = frame;
+		const up = p.y + (HELD.cloth + BANNER.height / 2) * p.scale;
+		const off = eye ? Math.hypot(p.x - eye.x, up - eye.y, p.z - eye.z) : Number.POSITIVE_INFINITY;
+		this.close[i] = off < (this.close[i] ? BY_CAMERA.up : BY_CAMERA.down) ? 1 : 0;
+		return this.ease(this.stowed, i, this.close[i] as number, BY_CAMERA.rate, dt, fresh);
 	}
 
 	/** A number of theirs toward `to`, `rate` of what's left of the way a second (the first time they're drawn, there). */
@@ -1517,11 +1550,11 @@ export class CrowdView {
 	}
 
 	/**
-	 * Their banner up as far as they've got it, waved a little all the time and shaken as they cheer (`cheer`: 0 to 1): where
+	 * Their banner up as far as this (0 to 1), waved a little all the time and shaken as they cheer (`cheer`: 0 to 1): where
 	 * it is, and their two fists on its poles. It goes with their body, whatever that does, and they with it.
 	 */
-	private holdUp(p: Person, b: Banner, t: number, cheer: number): void {
-		const rise = smooth(p.banner);
+	private holdUp(p: Person, b: Banner, up: number, t: number, cheer: number): void {
+		const rise = smooth(up);
 		const sway = Math.sin(t * 2.1) * 0.06 + cheer * Math.sin(t * 13) * 0.1;
 		const { low, high, apart } = HELD;
 		const y = low.y + (high.y - low.y) * rise;
@@ -1531,7 +1564,7 @@ export class CrowdView {
 		b.frame.multiplyMatrices(this.root, this.local);
 		b.rise = rise;
 		b.scale = p.scale;
-		const there = Math.min(1, p.banner / 0.15);
+		const there = Math.min(1, up / 0.15);
 		for (const k of [0, 1] as const) {
 			const x = k === 0 ? apart : -apart;
 			// (The wrist a little under what the fist's round.)

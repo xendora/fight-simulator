@@ -17,7 +17,8 @@ import { CAST, INSETS, type InsetKind, MARKINGS, type MarkStone, RELAID } from "
  *   is cut to a sliver beside one. (The petrol station's forecourt is cast in
  *   big slabs instead, which break into stones of their own.)
  * - `plaza`: the square in the middle, big square stone slabs.
- * - `kerb`: the band of long kerb stones round the edge of a pavement.
+ * - `kerb`: the band of long kerb stones round the edge of a pavement, and of
+ *   the plaza (their faces go down to the road: see kerbs.ts).
  * - `cover`: an iron cover or a gutter's grate, let into any of them.
  * - `none`: indoors (the floor of a building's ground storey).
  *
@@ -35,7 +36,7 @@ export type StoneKind = "sett" | "flag" | "plaza" | "kerb" | "cover" | "none";
 export const PAVING = {
 	/** How far a pavement reaches out round a building (metres). */
 	pad: 2.5,
-	/** The plaza: half this either way of the middle. */
+	/** The plaza: half this either way of the middle, its kerb and all. */
 	plazaHalf: 11,
 	/** Where the plaza's grid starts (its edge). */
 	origin: -11,
@@ -54,7 +55,10 @@ export const PAVING = {
 	cast: { w: 1.5, d: 1.15, stones: 3, joint: 0.011 },
 	/** Plaza slabs: square. */
 	plaza: { size: 1.5, joint: 0.005 },
-	/** Kerb stones: the band's width, and each stone's length along it (from 0, every `length`). */
+	/**
+	 * Kerb stones: the band's width, and each stone's length along it (from 0, every `length`). Pavements' edges are
+	 * on a grid as fine as the band is wide, which is the ground's own (`TERRAIN.cell`): so it can go down there.
+	 */
 	kerb: { width: 0.25, length: 1, joint: 0.004 },
 	/**
 	 * Which way the setts are laid is decided in square blocks, this many across the block (so a block is 16 of
@@ -150,14 +154,16 @@ export function stoneHash(a: number, b: number, salt: number): number {
 	return (((word >>> 22) ^ word) >>> 8) / 16777216;
 }
 
-/** The pavement round each building (its outer edge is the kerb's). */
+/** The pavement round each building (its outer edge is the kerb's, to the nearest quarter of a metre). */
 export function pavements(city: CityDef): GroundRect[] {
 	const pad = PAVING.pad;
+	const w = PAVING.kerb.width;
+	const near = (v: number) => Math.round(v / w) * w;
 	return city.structures.map((s) => ({
-		x0: s.center.x - s.size.x / 2 - pad,
-		z0: s.center.z - s.size.z / 2 - pad,
-		x1: s.center.x + s.size.x / 2 + pad,
-		z1: s.center.z + s.size.z / 2 + pad,
+		x0: near(s.center.x - s.size.x / 2 - pad),
+		z0: near(s.center.z - s.size.z / 2 - pad),
+		x1: near(s.center.x + s.size.x / 2 + pad),
+		z1: near(s.center.z + s.size.z / 2 + pad),
 	}));
 }
 
@@ -388,10 +394,11 @@ export class Paving {
 	/** And what it was laid with, before anything was let into it. */
 	private laidAt(x: number, z: number): StoneKind {
 		for (const r of this.indoors) if (inside(r, x, z)) return "none";
-		const p = PAVING.plazaHalf;
-		if (Math.abs(x) < p && Math.abs(z) < p) return "plaza";
+		const out = Math.max(Math.abs(x), Math.abs(z));
+		// (Right on the line it's the plaza's, as the shader has it: a pavement whose flags start there has none on it.)
+		if (out <= PAVING.plazaHalf - PAVING.kerb.width) return "plaza";
 		if (this.flagsAt(x, z) >= 0) return "flag";
-		return this.pavements.some((r) => inside(r, x, z)) ? "kerb" : "sett";
+		return out < PAVING.plazaHalf || this.pavements.some((r) => inside(r, x, z)) ? "kerb" : "sett";
 	}
 
 	/** Which way the kerb at a point runs: along x (true) or along z. A corner is the one's that runs along x. */
@@ -454,13 +461,42 @@ export class Paving {
 		return out;
 	}
 
+	/** The plaza's own kerb: its edge all the way round, but for where a pavement's flags go over it. */
+	plazaKerb(): GroundRect[] {
+		const w = PAVING.kerb.width;
+		const p = PAVING.plazaHalf;
+		const strips: GroundRect[] = [];
+		for (const alongX of [true, false]) {
+			// (Along x right to the corners, as any kerb.)
+			const end = alongX ? p : p - w;
+			for (const from of [-p, p - w]) {
+				let last: GroundRect | null = null;
+				for (let t = -end; t < end - w / 2; t += w) {
+					const [x, z] = alongX ? [t, from] : [from, t];
+					if (this.flagsAt(x + w / 2, z + w / 2) >= 0) last = null;
+					else if (last) [last.x1, last.z1] = [x + w, z + w];
+					else {
+						last = { x0: x, z0: z, x1: x + w, z1: z + w };
+						strips.push(last);
+					}
+				}
+			}
+		}
+		return strips;
+	}
+
 	/**
 	 * The kerb a point is on: which way it runs, and the middle of its band (across it). The kerbs that run along x
 	 * go right to the corners, and those along z stop at them: split between the two, a corner stone was cut along
-	 * a diagonal.
+	 * a diagonal. (Round the plaza, it's the plaza's, whatever else comes up to it.)
 	 */
 	private kerbAt(x: number, z: number): { alongX: boolean; mid: number } {
 		const w = PAVING.kerb.width;
+		const p = PAVING.plazaHalf;
+		if (Math.max(Math.abs(x), Math.abs(z)) < p) {
+			const alongX = p - Math.abs(z) < w;
+			return { alongX, mid: ((alongX ? z : x) < 0 ? -1 : 1) * (p - w / 2) };
+		}
 		let toZ = Number.POSITIVE_INFINITY;
 		let toX = Number.POSITIVE_INFINITY;
 		let midZ = 0;

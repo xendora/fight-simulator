@@ -6,7 +6,9 @@ import {
 	type AiFinish,
 	type AiLevel,
 	type AiOption,
+	AS_THEY_RISE,
 	BIG_MOVES,
+	CLAP_ALOFT,
 	COVER,
 	DASH_IN,
 	type Difficulty,
@@ -17,9 +19,14 @@ import {
 	GONE,
 	GUARD_WEAR,
 	HERO_STYLE,
+	HOP,
 	HOP_AGAIN,
 	MEET_IN_AIR,
+	MEET_LASH,
 	METER,
+	OWN_FIRST,
+	OWN_MOVES,
+	OWN_SPOILT,
 	SHADES_HOLD,
 	SHADES_MET,
 	SIGNATURE,
@@ -28,7 +35,7 @@ import {
 	WAY_IN,
 } from "../../content/ai";
 import type { Moveset } from "../../content/fighters";
-import { AIR_JUMP, DASH, DUCK, FLOW, PARRY } from "../../content/flow";
+import { AIR_JUMP, DASH, DUCK, FLOW, PARRY, RECOVER } from "../../content/flow";
 import {
 	CLINCH,
 	FINISHES,
@@ -53,7 +60,20 @@ import {
 	startersOf,
 	totalFrames,
 } from "../../content/moves";
-import { CHARGE, CLAP, POUNCE } from "../../content/power";
+import {
+	CHARGE,
+	CLAP,
+	FAULT,
+	GATHER,
+	isOwnPower,
+	LASH,
+	lashThere,
+	OWN_POWER,
+	type OwnPower,
+	POUNCE,
+	POWER_KINDS,
+	range,
+} from "../../content/power";
 import { FIRE, PROP_SPECS, type PropKind, releaseFrame, THROW } from "../../content/props";
 import { swingOf, swingReach } from "../../content/swings";
 import { canBurst } from "../burst";
@@ -252,7 +272,7 @@ export class Habits {
 
 /** A reaction to something the opponent is doing: when to press what, and until when. */
 interface Defence {
-	kind: "parry" | "block" | "dodge" | "duck" | "jab" | "back";
+	kind: "parry" | "block" | "dodge" | "duck" | "hop" | "jab" | "back";
 	pressAt: number;
 	until: number;
 	dirX: number;
@@ -303,8 +323,8 @@ const SHOW_PIECES = [
 	"dash",
 	"weave",
 ] as const;
-/** The same for whoever has a second jump (see AIR_JUMP). */
-const SHOW_PIECES_HOPS = [...SHOW_PIECES, "airJump"] as const;
+/** The same for whoever has a second jump (see AIR_JUMP), and a power that can be done up there (see CLAP.air). */
+const SHOW_PIECES_HOPS = [...SHOW_PIECES, "airJump", "clap:air"] as const;
 /** And the ways of finishing a grab, each of which it gets round to (the super hurl whenever the meter's full). */
 const SHOW_FINISHES = [
 	"finish:throw",
@@ -336,6 +356,7 @@ function wayToShow(what: string): Option | null {
 	// (A takedown puts them where a floor strike can be thrown at them: see `finishFor`.)
 	if (what.startsWith("finish:") || what.startsWith("floor ")) return "grab";
 	if (what === "swing" || what === "punt") return "fetch";
+	if (what === "clap:air") return "clap";
 	if (/^←?[PK]/.test(what)) return "string";
 	if (what.startsWith("→")) return "rush";
 	return (SHOW_PIECES as readonly string[]).includes(what) ? (what as Option) : null;
@@ -350,6 +371,22 @@ function reachOf(move: MoveDef): number {
 	const lunge = move.lunge ? (move.lunge.speed * (move.lunge.to - move.lunge.from)) / 60 : 0;
 	return move.hitbox.at[2] + move.hitbox.radius + lunge + 0.5;
 }
+
+/**
+ * How many ticks after it's let go of a hero's own power gets to someone so far off, at this strength: a wave or a break
+ * in the street as fast as it runs, a scarf as fast as it goes out. (Never, where it doesn't reach.)
+ */
+function getsThere(what: OwnPower, dist: number, power: number): number {
+	if (what === "lash") {
+		return LASH.swing + lashThere(dist - LASH.hand[0] - LASH.wide - BODY, range(LASH.reach, power));
+	}
+	const clap = what === "clap";
+	const out = Math.max(0, dist - (clap ? CLAP.hands[0] + BODY : FAULT.from));
+	if (out > range(clap ? CLAP.reach : FAULT.reach, power)) return Number.POSITIVE_INFINITY;
+	return (clap ? CLAP.swing : FAULT.swing) + (out / (clap ? CLAP.speed : range(FAULT.speed, power))) * 60;
+}
+/** Roughly how thick anyone is, from their middle to the front of them. */
+const BODY = 0.4;
 
 const totalDamage = (p: ComboPath) => p.moves.reduce((sum, id) => sum + MOVES[id].damage, 0);
 const ends = (p: ComboPath) => MOVES[p.moves[p.moves.length - 1] as MoveId];
@@ -448,12 +485,14 @@ const BUSY: ReadonlySet<ActionKind> = new Set([
 	"throwProp",
 	"swing",
 	"punt",
-	"clap",
+	...POWER_KINDS,
 	"stompLand",
 	"grab",
 ]);
 /** What has them standing there for as long as it takes to come down on them out of the air. */
-const STOOD: ReadonlySet<ActionKind> = new Set(["stunned", "clap"]);
+const STOOD: ReadonlySet<ActionKind> = new Set(["stunned", ...POWER_KINDS]);
+/** Seen doing any of these, they'll still be there when something slow gets to them (a fault line). */
+const TIED: ReadonlySet<ActionKind> = new Set([...STOOD, "hitstun", "lift", "stompLand", "pounceMiss", "parryWhiff"]);
 /**
  * And what's no time to be up there: something about to come round or fly at it (or on its way up into their hands), or
  * they're reeling, and it takes something quicker.
@@ -491,6 +530,7 @@ const HOLD_OFF = [
 	"pounce",
 	"runUp",
 	"tear",
+	"clap",
 	"jumpIn",
 	"aerial",
 	"stomp",
@@ -569,6 +609,14 @@ export class FighterAI {
 	private mountedFor: Readonly<ActionState> | null = null;
 	/** Its own tear it last counted as shown (see `noteShown`). */
 	private tearSeen: Readonly<ActionState> | null = null;
+	/** Someone gathering for their own power, right in front of it, that it has made up its mind about (see `meetPower`). */
+	private gatherSeen: Readonly<ActionState> | null = null;
+	/** They've gone down, and it has thought of breaking the street under them as they get up; it's going to; and since when it's been at it. */
+	private waitThought = false;
+	private waitSoon = false;
+	private waitingAt = -1;
+	/** How often it's been hit out of its own power since one last got to them (see OWN_SPOILT). */
+	private spoilt = 0;
 	/** Its own grab finish it last counted (see `lastFinishes`). */
 	private finishSeen: Readonly<ActionState> | null = null;
 	/**
@@ -617,6 +665,8 @@ export class FighterAI {
 	private armoured = false;
 	/** When its own strike in the air last landed, and whether it has made up its mind about going up again after them. */
 	private airHit = -1000;
+	/** Its own power let go from the air: just gone, or on its way down after it. Null once it's down. */
+	private fromAbove: "gone" | "falling" | null = null;
 	private hopped = false;
 	/** The last strike of theirs it made up its mind about going up over. */
 	private overIt: Readonly<ActionState> | null = null;
@@ -791,8 +841,11 @@ export class FighterAI {
 		const fires = w?.fires;
 		if (!w || !fires?.list.length || w.rules?.harmlessFire) return input;
 		const felt = (w.tick ?? 0) - fires.burnt[self.index] < FIRE.burn.every;
-		// (Gathering a thunderclap in it: let that go, as it is.)
-		if (felt && self.action.kind === "clap") return NEUTRAL;
+		// (Gathering its power in it: let that go, as it is, and have done with it.)
+		if (felt && isOwnPower(self.action.kind)) {
+			this.hands.cancel();
+			return NEUTRAL;
+		}
 		// (Crouched for a jump, it can still walk.)
 		const crouched = input.buttons & Button.Jump;
 		if (self.action.kind !== "free" || !self.grounded || (input.buttons & ~(Button.Dodge | Button.Jump)) !== 0) {
@@ -891,6 +944,8 @@ export class FighterAI {
 		const doing = self.action.kind;
 		if (doing === "throwProp" || doing === "swing" || doing === "punt") this.threwAt = this.tick;
 		if (doing === "swing" && self.action.landed) this.brokeOver = true;
+		// (She has them in front of her, and it was she who brought them there.)
+		if (doing === "lash" && self.action.landed) this.brokeOver = other.action.thrownOff === true;
 		this.noteFinish(self);
 		if (self.super < this.hadMeter - 0.1) this.saving = this.rng.chance(METER.save);
 		this.hadMeter = self.super;
@@ -909,9 +964,11 @@ export class FighterAI {
 		if (self.koed || other.koed) return NEUTRAL;
 		const kind = self.action.kind;
 		if (kind === "free" && KNOCKED.has(this.wasDoing)) this.freedAt = this.tick;
+		if (isOwnPower(this.wasDoing) && (KNOCKED.has(kind) || kind === "launched")) this.spoilt++;
+		else if (isOwnPower(kind) && self.action.connected) this.spoilt = 0;
 		const flipped = kind === "free" && this.wasDoing === "recover";
 		const broke = this.brokeOver && kind === "free";
-		if (kind !== "swing") this.brokeOver = false;
+		if (kind !== "swing" && kind !== "lash") this.brokeOver = false;
 		this.wasDoing = kind;
 		if (kind === "guard" && self.action.connected) this.parriedAt = this.tick;
 		// (A blow either of them is still feeling: it needs no seeing.)
@@ -954,7 +1011,7 @@ export class FighterAI {
 		const pursuing = this.pursue(self, other);
 		if (pursuing) return pursuing;
 		if (this.aerial) return this.aerialStep(self, other);
-		// Something broken over them, and they're left reeling: straight in with a string.
+		// Something broken over them, or a scarf round them, and they're left reeling: straight in with a string.
 		if (broke && other.grounded && this.rng.chance(this.level.comboFinish)) {
 			this.intent = null;
 			this.startFrom(self, this.strings.ground, false);
@@ -965,11 +1022,16 @@ export class FighterAI {
 			this.airString(this.strings.air, 0);
 			return this.hands.play(self, other) ?? NEUTRAL;
 		}
-		const dropping = this.dropOn(self, other, seen) ?? this.hopOver(self, seen) ?? this.hopAfter(self, other);
+		const dropping =
+			this.dropOn(self, other, seen) ??
+			this.hopOver(self, seen) ??
+			this.hopAfter(self, other) ??
+			this.downAfter(self, other, props);
 		if (dropping) return dropping;
 
 		this.mountUp(self);
 		this.afterClinch(self, seen);
+		if (this.waitingAt >= 0 && this.nowUp(self, seen)) this.hands.cancel();
 		const quicker = this.hands.crouching ? this.thinkBetter(self, other, seen, props) : null;
 		if (quicker) return quicker;
 		const playing = this.hands.play(self, other, props);
@@ -1487,13 +1549,8 @@ export class FighterAI {
 			else this.dodgeAt(self, seen, this.tick + Math.max(0, leapIn + 4), true);
 			return;
 		}
-		if (seen.kind === "clap" && !seen.connected && dist < CLAP.reach[1]) {
-			// Arms wide for a thunderclap: hit them out of it from close to, or brace for it (there's no telling when it comes).
-			this.reactedTo = seen.action;
-			if (!this.rng.chance(lv.defend)) return;
-			this.hands.cancel();
-			if (dist < 2.4 && this.rng.chance(0.6)) this.defence = this.press("jab", this.tick, this.tick + 2, 0, 0);
-			else this.defence = this.press("block", this.tick, this.tick + PARRY_TAP + 12, 0, 0);
+		if (isOwnPower(seen.kind)) {
+			this.meetPower(self, seen, seen.kind, dist, late);
 			return;
 		}
 		if (seen.kind === "stomp" && Math.hypot(dx, dz) < 3.2) {
@@ -1510,6 +1567,107 @@ export class FighterAI {
 				this.hands.cancel();
 				this.defence = this.press("jab", this.tick, this.tick + 2, 0, 0);
 			}
+		}
+	}
+
+	/**
+	 * Someone seen at their hero's own power. Gathering for it, from close to: hit them out of it. Arms wide for a
+	 * thunderclap, brace for it (there's no telling when it comes). Fists up for a fault line, watch for them coming
+	 * down: from then on it can be seen coming, and when it gets here goes by how far off they are and how fast it runs.
+	 * Over it, if there's the time to get off the ground, or out of its way on a dodge, or behind a guard (see HOP). (And a
+	 * scarf: `meetLash`.)
+	 */
+	private meetPower(self: Readonly<FighterState>, seen: Seen, what: OwnPower, dist: number, late: number): void {
+		const lv = this.level;
+		// (Its clock stops for as long as it's held, so once it's past there it's been let go.)
+		const loose = seen.frame > GATHER.startup;
+		const near = dist < 2.4 && !loose;
+		if (what === "clap") {
+			if (seen.connected || dist >= CLAP.reach[1]) return;
+			this.reactedTo = seen.action;
+			if (!this.rng.chance(lv.defend)) return;
+			this.hands.cancel();
+			// (Up in the air with it, they're out of a jab's reach.)
+			if (near && seen.grounded && this.rng.chance(0.6)) {
+				this.defence = this.press("jab", this.tick, this.tick + 2, 0, 0);
+			} else this.defence = this.press("block", this.tick, this.tick + PARRY_TAP + 12, 0, 0);
+			return;
+		}
+		if (what === "lash") {
+			this.meetLash(self, seen, dist, near, loose, late);
+			return;
+		}
+		if (!loose) {
+			if (seen.action === this.gatherSeen) return;
+			this.gatherSeen = seen.action;
+			if (near) {
+				if (!this.rng.chance(lv.defend * 0.6)) return;
+				this.hands.cancel();
+				this.defence = this.press("jab", this.tick, this.tick + 2, 0, 0);
+				return;
+			}
+			const soon = Math.round(FAULT.startup + getsThere("fault", dist, 0) - seen.frame - late);
+			if (soon < HOP.lead[0] || soon > 60 || !this.rng.chance(lv.defend * HOP.guess)) return;
+			this.hands.cancel();
+			this.defence = this.press("hop", this.tick + soon - this.rng.int(...HOP.lead), this.tick + 60, 0, 0);
+			return;
+		}
+		this.reactedTo = seen.action;
+		const power = seen.action.power ?? 0;
+		const gets = getsThere("fault", dist, power);
+		// (Out of its reach, or well to one side of the way it's going.)
+		const off = (seen.pos.x - self.pos.x) * Math.cos(seen.facing) - (seen.pos.z - self.pos.z) * Math.sin(seen.facing);
+		if (gets === Number.POSITIVE_INFINITY || Math.abs(off) > FAULT.half + self.def.radius + 0.4) return;
+		const until = Math.round(FAULT.startup + gets - seen.frame - late);
+		if (until < 0 || !this.rng.chance(lv.defend)) return;
+		this.hands.cancel();
+		if (until >= HOP.lead[0] && this.rng.chance(HOP.over)) {
+			this.defence = this.press("hop", this.tick + until - this.rng.int(...HOP.lead), this.tick + 60, 0, 0);
+		} else if (power >= FAULT.guardBreak || this.rng.chance(HOP.aside)) {
+			this.dodgeAt(self, seen, this.tick + Math.max(0, until - this.rng.int(3, 7)), true);
+		} else {
+			this.defence = this.press("block", this.tick, this.tick + Math.max(PARRY_TAP + 2, until + 10), 0, 0);
+		}
+	}
+
+	/**
+	 * A scarf on its way, or about to be (see MEET_LASH). It's quick: tapped, it's here before much more has been seen than
+	 * her hand going back, so it's answered for the moment it would come then; a longer one, as it's let go of, by
+	 * whoever sees that in time.
+	 */
+	private meetLash(
+		self: Readonly<FighterState>,
+		seen: Seen,
+		dist: number,
+		near: boolean,
+		loose: boolean,
+		late: number,
+	): void {
+		const lv = this.level;
+		if (!loose && seen.action === this.gatherSeen) return;
+		if (loose) this.reactedTo = seen.action;
+		else this.gatherSeen = seen.action;
+		const gets = getsThere("lash", dist, loose ? (seen.action.power ?? 0) : 0);
+		const never = gets === Number.POSITIVE_INFINITY;
+		const off = (seen.pos.x - self.pos.x) * Math.cos(seen.facing) - (seen.pos.z - self.pos.z) * Math.sin(seen.facing);
+		// (Out of its reach, or well to one side of the way it's going.)
+		if (loose ? never || Math.abs(off) > LASH.wide + self.def.radius + 0.4 : dist > LASH.reach[1] + 1) return;
+		if (!this.rng.chance(lv.defend)) return;
+		const until = never ? 0 : Math.round(LASH.startup + gets - seen.frame - late);
+		if (until < 0) return;
+		this.hands.cancel();
+		if (near && this.rng.chance(MEET_LASH.jab)) {
+			this.defence = this.press("jab", this.tick, this.tick + 2, 0, 0);
+		} else if (until >= DUCK.low[0] && this.rng.chance(lv.duck)) {
+			const lead = this.rng.int(DUCK.low[0] + 1, DUCK.low[0] + 6);
+			this.defence = this.press("duck", this.tick + Math.max(0, until - lead), this.tick + 60, 0, 0);
+		} else if (until > 0 && this.rng.chance(lv.parry)) {
+			const at = this.tick + Math.max(0, until - this.rng.int(1, PARRY_WINDOW - 3));
+			this.defence = this.press("parry", at, at + PARRY_TAP + 4, 0, 0);
+		} else if (until > 0 && this.rng.chance(MEET_LASH.aside)) {
+			this.dodgeAt(self, seen, this.tick + Math.max(0, until - this.rng.int(2, 6)), true);
+		} else {
+			this.defence = this.press("block", this.tick, this.tick + (loose ? until + 10 : MEET_LASH.braced), 0, 0);
 		}
 	}
 
@@ -1565,7 +1723,7 @@ export class FighterAI {
 			this.defence = this.press("jab", at(jab + this.rng.int(0, 2)), this.tick + 60, 0, 0);
 		} else if (there >= DUCK.low[0] && this.rng.chance(lv.duck)) {
 			this.defence = this.press("duck", at(this.rng.int(2, 5)), this.tick + 60, 0, 0);
-		} else if (this.rng.chance(DASH_IN.aside)) {
+		} else if (there >= DASH_IN.time && this.rng.chance(DASH_IN.aside)) {
 			this.dodgeAt(self, seen, at(this.rng.int(4, 7)), true);
 		} else if (this.rng.chance(lv.parry)) {
 			const from = at(this.rng.int(0, PARRY_WINDOW - 2));
@@ -1666,6 +1824,8 @@ export class FighterAI {
 	 */
 	private changeLevel(self: Readonly<FighterState>, other: Readonly<FighterState>, seen: Seen): InputFrame | null {
 		if (self.action.kind !== "free") return null;
+		// (Someone it has knocked up in the air is on their way down again, and there's meeting them: see `meetInAir`.)
+		if (seen.kind === "launched" && seen.action.popped) return null;
 		const up = seen.pos.y - self.pos.y;
 		const dx = seen.pos.x - self.pos.x;
 		const dz = seen.pos.z - self.pos.z;
@@ -1839,8 +1999,8 @@ export class FighterAI {
 					this.defence = null;
 					return d.shade ? NEUTRAL : this.punishParry(self, other);
 				}
-				// (A thunderclap being gathered is still coming for as long as it's held.)
-				const stillComing = (seen.kind === "attack" || seen.kind === "clap") && !seen.connected;
+				// (A power being gathered is still coming for as long as it's held.)
+				const stillComing = (seen.kind === "attack" || isOwnPower(seen.kind)) && !seen.connected;
 				if (this.tick >= d.until && this.tick >= this.guardTill && (!stillComing || d.kind === "parry")) {
 					this.defence = null;
 					return NEUTRAL;
@@ -1859,6 +2019,11 @@ export class FighterAI {
 						this.strings.ground.filter((p) => this.quick(p)),
 					);
 				return makeInput(0, 0, Button.Dodge);
+			case "hop":
+				// Up over it, and down at them with something if that brings them into reach.
+				this.defence = null;
+				this.airString(this.strings.air, 1);
+				return this.hands.play(self, other) ?? NEUTRAL;
 			case "jab":
 				this.defence = null;
 				return makeInput(0, 0, Button.Punch);
@@ -1921,6 +2086,11 @@ export class FighterAI {
 		// (Its tear has run into them, and left them reeling: see TEAR.reels.)
 		if (k === "hitstun") return seen.action.thrownOff === true && seen.action.duration - seen.frame - late > QUICK;
 		if (k === "grab" && seen.frame + late > 12) return dist < this.wayIn.rush;
+		// (Her scarf has been all the way out, and found nobody.)
+		if (k === "lash") {
+			const now = seen.frame + late;
+			return now > LASH.startup + LASH.swing + LASH.out && seen.action.duration - now > QUICK;
+		}
 		if (k === "attack" && seen.move && !seen.connected) {
 			const move = MOVES[seen.move];
 			const now = seen.frame + late;
@@ -1950,6 +2120,8 @@ export class FighterAI {
 		if (met) return met;
 		const landing = this.dropAsTheyLand(self, other, seen, dist);
 		if (landing) return landing;
+		const waiting = this.lieInWait(self, other, seen, props);
+		if (waiting) return waiting;
 		const armed = this.armUp(self, other, seen, dist, props);
 		if (armed) return armed;
 		if (seen.kind === "knockdown" || seen.kind === "getup" || seen.kind === "roll") {
@@ -2184,12 +2356,30 @@ export class FighterAI {
 				w.tear = 0.5 + agg;
 			}
 		}
-		// A thunderclap: from a little way off, more with a building behind them to send them through, or
-		// something in their hands to knock out of them; and up close with our back to a wall, to make room.
+		// Its hero's own power, from where that gets to them, and more with something in their hands to knock out of them:
+		// a thunderclap from a little way off or down at them out of a jump (see `clapsNow`), and up close with our back to a
+		// wall, to make room; a fault line with their feet on the ground and no wall between; a scarf wherever they are,
+		// with nothing at all between.
 		if (self.grounded && this.canClap(self)) {
-			if (dist > 3 && dist < CLAP.reach[1] * 0.75) {
-				w.clap = BIG_MOVES.clap * (0.5 + agg) * (drive ? 1.5 : 1) * (under ? 0.3 : theyCarry ? 2 : 1) * chance;
-			} else if (close && cornered) w.clap = 0.3;
+			const what = OWN_POWER[self.def.moveset];
+			const own = OWN_MOVES[what];
+			const first = this.showcase || this.tick > OWN_FIRST ? 1 : own.first;
+			const more = (0.5 + agg) * first * (under ? 0.3 : theyCarry ? own.armed : 1) * this.wary;
+			if (what === "clap") {
+				const { along, down } = this.clapsNow(self, seen, dist);
+				w.clap = (along + down) * more * against;
+				if (close && cornered) w.clap = Math.max(w.clap, 0.3);
+			} else if (
+				dist > own.from &&
+				dist < own.to &&
+				(what === "fault" ? this.runsTo(self, seen, dist) : this.clearTo(self, seen.pos, dist))
+			) {
+				// (They're a while coming, those two: for someone who'll be a while at what they're doing, and not with
+				// something they've just thrown on its way here, nor with them on theirs, or swinging at it already.)
+				const thrown = seen.kind === "throwProp" || seen.kind === "punt";
+				const at = !this.showcase && (this.hands.rushed || seen.kind === "attack");
+				w.clap = thrown || at ? 0 : own.keen * more * against * (TIED.has(seen.kind) ? BIG_MOVES.busy : 1);
+			}
 		}
 		// From some way off, up in the air: off a wall at them, or gliding in to swoop on them, now and then.
 		if (!this.showcase && self.grounded && dist > 5.5 && dist < 14)
@@ -2297,12 +2487,92 @@ export class FighterAI {
 			for (const [o, x] of Object.entries(w) as [Option, number][]) w[o] = x * (hero?.[o] ?? 1) * (style?.[o] ?? 1);
 		}
 		// Its shades at them (survival): they do the work, and it comes in once they're down.
-		const minions = this.showcase ? 0 : (this.world?.crowd?.shades.up((1 - self.index) as 0 | 1) ?? 0);
-		if (minions >= SHADES_HOLD.from) {
+		if (this.leavesItToShades(self)) {
 			for (const o of HOLD_OFF) if (w[o] !== undefined) w[o] *= SHADES_HOLD.attack;
 			for (const o of ["hover", "back"] as const) if (w[o] !== undefined) w[o] *= SHADES_HOLD.wait;
 		} else this.signatureDue(w, dist);
 		return this.weighted(Object.entries(w) as [Option, number][]);
+	}
+
+	/** Has it enough shades of its own at them to hold off meanwhile? (See `SHADES_HOLD`.) */
+	private leavesItToShades(self: Readonly<FighterState>): boolean {
+		if (this.showcase) return false;
+		return (this.world?.crowd?.shades.up((1 - self.index) as 0 | 1) ?? 0) >= SHADES_HOLD.from;
+	}
+
+	/**
+	 * They're off their feet some way off, and its power gets to them there: gathered while they're down (see
+	 * AS_THEY_RISE). When it's let go of goes by how they get up: `nowUp`.
+	 */
+	private lieInWait(
+		self: Readonly<FighterState>,
+		other: Readonly<FighterState>,
+		seen: Seen,
+		props?: Readonly<Props>,
+	): InputFrame | null {
+		if (!offFeet(seen.kind)) {
+			this.waitThought = false;
+			this.waitSoon = false;
+			return null;
+		}
+		const what = OWN_POWER[self.def.moveset];
+		const best = AS_THEY_RISE[what];
+		if (this.waitThought && !this.waitSoon) return null;
+		if (this.showcase || seen.action.popped || !self.grounded || !this.canClap(self)) return null;
+		// Where they'll come down, and when.
+		const g = other.def.gravity;
+		const up = Math.max(0, seen.pos.y - self.pos.y);
+		const t = seen.kind === "launched" ? (seen.vel.y + Math.sqrt(seen.vel.y ** 2 + 2 * g * up)) / g : 0;
+		const to = { x: seen.pos.x + seen.vel.x * t, y: self.pos.y, z: seen.pos.z + seen.vel.z * t };
+		const dist = Math.hypot(to.x - self.pos.x, to.z - self.pos.z) || 1;
+		const open = what === "lash" ? this.clearTo(self, to, dist) : this.openGround(self, to, dist);
+		if (dist < best.from || dist > best.to || !open) {
+			this.waitSoon = false;
+			return null;
+		}
+		if (!this.waitThought) {
+			this.waitThought = true;
+			this.waitSoon = this.rng.chance(best.often * this.wary * (this.leavesItToShades(self) ? SHADES_HOLD.attack : 1));
+			if (!this.waitSoon) return null;
+		}
+		this.note = "lie in wait";
+		const down = seen.kind === "launched" ? t * 60 + seen.still : -seen.frame;
+		if (down - (this.tick - seen.tick) > best.before) return NEUTRAL;
+		this.waitSoon = false;
+		if (this.level.signature?.options.includes("clap")) this.sigAt = this.tick;
+		this.intent = null;
+		this.waitingAt = this.tick;
+		this.did.add("clap");
+		this.hands.chargeUp(Button.Clap, GATHER.startup + GATHER.max + 4);
+		return this.hands.play(self, other, props) ?? NEUTRAL;
+	}
+
+	/** Gathered, and them on their way up again: time to let go, for it to be there as they are? */
+	private nowUp(self: Readonly<FighterState>, seen: Seen): boolean {
+		const a = self.action;
+		const what = OWN_POWER[self.def.moveset];
+		if (a.kind !== what || a.power !== undefined) {
+			// (Not up yet, on the first tick or two; otherwise it's gone, or been knocked out of it.)
+			if (this.tick > this.waitingAt + 2) this.waitingAt = -1;
+			return false;
+		}
+		if (a.frame < GATHER.startup) return false;
+		// (Still lying there or in the air, there's no telling yet.)
+		if (seen.kind === "launched" || seen.kind === "knockdown") return false;
+		const now = seen.frame + this.tick - seen.tick;
+		const left =
+			seen.kind === "getup"
+				? seen.action.duration - now
+				: seen.kind === "roll"
+					? RECOVER.roll.safe - now
+					: seen.kind === "recover"
+						? RECOVER.flip.frames - now
+						: 0;
+		const dist = Math.hypot(seen.pos.x - self.pos.x, seen.pos.z - self.pos.z);
+		const gets = getsThere(what, dist, (a.charge ?? 0) / GATHER.max);
+		// (Not before it would reach them, unless they're nearly here.)
+		if (gets === Number.POSITIVE_INFINITY) return left <= 0 && dist <= this.wayIn.rush;
+		return gets >= left + AS_THEY_RISE[what].after;
 	}
 
 	/**
@@ -2508,16 +2778,30 @@ export class FighterAI {
 			case "tear":
 				return this.tearAt(self, (seen.pos.x - self.pos.x) / dist, (seen.pos.z - self.pos.z) / dist);
 			case "clap": {
-				// Up close it's a tap, to get them off us. From further off: held longer the further they are,
-				// and to full power (more often the better it is) when there's a building to put them through.
-				const drive = this.buildingBehind(seen.pos, seen.pos.x - self.pos.x, seen.pos.z - self.pos.z) < AI_RANGE.drive;
-				const full = dist > 3 && (drive || this.rng.chance(0.2 + 0.5 * lv.comboFinish));
-				const least = Math.min(
-					CLAP.max,
-					Math.max(0, Math.round(((dist - CLAP.reach[0] + 1.5) / (CLAP.reach[1] - CLAP.reach[0])) * CLAP.max)),
-				);
-				const hold = dist <= 3 ? 0 : full ? CLAP.max + 4 : this.rng.int(least, Math.max(least, CLAP.max - 8));
-				this.hands.chargeUp(Button.Clap, CLAP.startup + hold + 1);
+				// Up close it's a tap, to get them off us. From further off: held longer the further they are, and now and
+				// then to full power (more often the better it is, and a clap when there's a building to put them through).
+				const what = OWN_POWER[self.def.moveset];
+				const own = OWN_MOVES[what];
+				const { reach } = what === "fault" ? FAULT : what === "lash" ? LASH : CLAP;
+				const drive =
+					what === "clap" &&
+					this.buildingBehind(seen.pos, seen.pos.x - self.pos.x, seen.pos.z - self.pos.z) < AI_RANGE.drive;
+				if (what === "clap") {
+					// Or from the air, down at them: whichever of the two is the more called for, the likelier.
+					const { along, down } = this.clapsNow(self, seen, dist);
+					if (down > 0 && this.rng.chance(down / (along + down))) {
+						const { crouch, hold } = CLAP_ALOFT;
+						this.hands.takeOff({ clap: this.rng.int(...hold), crouch: this.rng.int(...crouch) });
+						return this.hands.play(self, other, props) ?? NEUTRAL;
+					}
+				}
+				const near = dist <= own.from;
+				const full = !near && (drive || this.rng.chance(own.full[0] + own.full[1] * lv.comboFinish));
+				const least = Math.round(((dist + own.spare - reach[0]) / (reach[1] - reach[0])) * GATHER.max);
+				const enough = Math.min(GATHER.max, Math.max(0, least));
+				const more = Math.min(GATHER.max - 8, enough + own.over);
+				const hold = near ? 0 : full ? GATHER.max + 4 : this.rng.int(enough, Math.max(enough, more));
+				this.hands.chargeUp(Button.Clap, GATHER.startup + hold + 1);
 				return this.hands.play(self, other, props) ?? NEUTRAL;
 			}
 			case "fetch":
@@ -2540,6 +2824,31 @@ export class FighterAI {
 				if (o === "circle") this.circleDir = this.rng.chance(0.5) ? 1 : -1;
 				return this.moveFor(self, other, seen, dist);
 		}
+	}
+
+	/**
+	 * How much it fancies a thunderclap now, from the ground and from the air (see CLAP_ALOFT). Neither with something
+	 * they've thrown on its way here. From the ground, not with them on their way in, or at a power of their own, which
+	 * would be here first; and more with a building behind them to send them through, or with them busy. In the air it's
+	 * over all of that but a scarf, which would have it down, and whatever they've got in their hands to throw: there's no
+	 * getting out of the way up there.
+	 */
+	private clapsNow(self: Readonly<FighterState>, seen: Seen, dist: number): { along: number; down: number } {
+		if (seen.kind === "throwProp" || seen.kind === "punt") return { along: 0, down: 0 };
+		const own = OWN_MOVES.clap;
+		const dx = seen.pos.x - self.pos.x;
+		const dz = seen.pos.z - self.pos.z;
+		const coming = -(seen.vel.x * dx + seen.vel.z * dz) / dist > RUSHED;
+		const busy = BUSY.has(seen.kind);
+		const drive = this.buildingBehind(seen.pos, dx, dz) < AI_RANGE.drive;
+		const stands = dist > own.from && dist < own.to && !coming && !isOwnPower(seen.kind);
+		const over = dist < CLAP_ALOFT.to && seen.kind !== "lash" && seen.kind !== "lift" && seen.holding < 0;
+		// (Showing off, the one still to be seen.)
+		const show = (what: string) => (this.unseen(what) ? 4 : 1);
+		return {
+			along: stands ? own.keen * (busy ? BIG_MOVES.busy : 1) * (drive ? 1.5 : 1) * show("clap") : 0,
+			down: over ? CLAP_ALOFT.keen * (coming || busy ? CLAP_ALOFT.caught : 1) * show("clap:air") : 0,
+		};
 	}
 
 	/** In at them on a dash, with a string for them when it gets there, or a grab (more against someone who guards a lot). */
@@ -2615,9 +2924,34 @@ export class FighterAI {
 		return x;
 	}
 
-	/** Could it clap right now (the last one was long enough ago, or it means to pay for it)? */
+	/** How much less it fancies its own power for having been hit out of it (1: not at all). In a show it hasn't the time to mind. */
+	private get wary(): number {
+		return this.showcase ? 1 : OWN_SPOILT ** this.spoilt;
+	}
+
+	/** Could it use its hero's own power right now (the last one was long enough ago, or it means to pay for it)? */
 	private canClap(self: Readonly<FighterState>): boolean {
 		return self.action.kind === "free" && (this.now >= self.clapRest || this.pays(self, "clap", self.clapRest));
+	}
+
+	/** Would a break in the street get to them, as it last saw them: on the ground there, level, and no wall in its way? */
+	private runsTo(self: Readonly<FighterState>, seen: Seen, dist: number): boolean {
+		if (!seen.grounded || Math.abs(seen.pos.y - self.pos.y) > FAULT.climbs) return false;
+		return this.openGround(self, seen.pos, dist);
+	}
+
+	/** Would a scarf: nothing solid in the way of it at all? */
+	private clearTo(self: Readonly<FighterState>, to: Readonly<Vec3>, dist: number): boolean {
+		const x = (to.x - self.pos.x) / dist;
+		const z = (to.z - self.pos.z) / dist;
+		return (this.world?.solidAlong(self.pos, x, z, dist) ?? dist) >= dist - 0.6;
+	}
+
+	/** No building's wall between here and there? */
+	private openGround(self: Readonly<FighterState>, to: Readonly<Vec3>, dist: number): boolean {
+		const x = (to.x - self.pos.x) / dist;
+		const z = (to.z - self.pos.z) / dist;
+		return (this.world?.buildingAlong?.(self.pos, x, z, dist) ?? dist) >= dist;
 	}
 
 	/** Could it tear through right now (the last one was long enough ago, or it means to pay for it)? */
@@ -2678,7 +3012,7 @@ export class FighterAI {
 			// (On or off the ground as it's started: a dash along the street can run off a ledge.)
 			this.tearSeen = a;
 			shown.add(self.grounded ? "tear" : "tear:air");
-		} else if (a.kind === "clap" && a.connected) shown.add("clap");
+		} else if (isOwnPower(a.kind) && a.connected) shown.add(a.aloft !== undefined ? "clap:air" : "clap");
 		else if (a.kind === "plummet") shown.add("plummet");
 		else if (a.kind === "duck") shown.add("weave");
 		else if (a.kind === "dash") shown.add("dash");
@@ -3319,7 +3653,7 @@ export class FighterAI {
 
 	/**
 	 * Up in the air where a string can meet them, as it last saw them: coming back off a wall it put them into (see
-	 * WALL_BACK), or knocked up by its stomp, its tear or its thunderclap (`popped`). To where they're coming down (on a
+	 * WALL_BACK), or knocked up by its stomp, its tear or its own power (`popped`). To where they're coming down (on a
 	 * dash, if that's some way off), and a string started so that its first blow meets them on the way.
 	 */
 	private meetInAir(
@@ -3615,6 +3949,39 @@ export class FighterAI {
 		if (!this.rng.chance(this.level.comboFinish)) return null;
 		this.airString(this.strings.air, 0);
 		return makeInput(dx / d, dz / d, Button.Jump);
+	}
+
+	/**
+	 * Off the ground, with its own power let go from up there and them sent up by it (it knows its own blow): in after
+	 * them. A swoop, out of a glide, now and then; otherwise down as fast as it falls, their way, and in on a dash from
+	 * there while they're still up (see `meetInAir`). It makes up its mind once each time.
+	 */
+	private downAfter(
+		self: Readonly<FighterState>,
+		other: Readonly<FighterState>,
+		props?: Readonly<Props>,
+	): InputFrame | null {
+		const a = self.action;
+		if (self.grounded) this.fromAbove = null;
+		else if (isOwnPower(a.kind) && a.aloft !== undefined) this.fromAbove = "gone";
+		if (!this.fromAbove || a.kind !== "free" || this.hands.busy) return null;
+		if (other.action.kind !== "launched" || !other.action.popped) return null;
+		const dx = other.pos.x - self.pos.x;
+		const dz = other.pos.z - self.pos.z;
+		const d = Math.hypot(dx, dz) || 1;
+		this.note = "after it";
+		if (this.fromAbove === "gone") {
+			this.fromAbove = "falling";
+			this.intent = null;
+			const swoop = this.strings.glide[0];
+			const { often, within } = CLAP_ALOFT.swoop;
+			if (swoop && d < within && this.rng.chance(often)) {
+				this.hands.takeOff({ path: swoop, crouch: 0 });
+				this.noteString(swoop);
+				return this.hands.play(self, other, props) ?? NEUTRAL;
+			}
+		}
+		return makeInput(dx / d, dz / d, 0);
 	}
 
 	/**

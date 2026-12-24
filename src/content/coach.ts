@@ -1,6 +1,7 @@
 import type { Opened } from "../progress/coach";
 import { LESSONS, type Lesson, type LessonCheck } from "./lessons";
 import { MOVES, type MoveId } from "./moves";
+import { isOwnPower, POWER_NAMES } from "./power";
 
 /**
  * What beats a player, and what to do about it: a line on the card of a round
@@ -192,12 +193,11 @@ export function adviceOn(o: Readonly<Opened>): { what: string; answer: string } 
 	return { what: what.replace("{own}", own).replace("{times}", often(o.times)), answer };
 }
 
-/** What isn't a strike with a name of its own. */
+/** What isn't a strike or a hero's own power with a name of its own. */
 const CALLED: Partial<Record<keyof Opened["by"], string>> = {
 	stomp: "stomp",
 	pounce: "pounce",
 	tear: "tear-through",
-	clap: "thunderclap",
 };
 
 /** What it started with most of the times, if there's one thing: "a Jab" (a grab needs no saying). */
@@ -206,6 +206,7 @@ export function mostly(o: Readonly<Opened>): string | null {
 	const [by, n] = all.sort((a, b) => b[1] - a[1])[0] ?? ["grab", 0];
 	if (n < 2 || n * 2 <= o.times) return null;
 	const strike = by in MOVES ? MOVES[by as MoveId] : null;
-	const name = strike ? (strike.technique ?? strike.name) : CALLED[by];
+	const power = isOwnPower(by) ? POWER_NAMES[by].name.toLowerCase() : undefined;
+	const name = strike ? (strike.technique ?? strike.name) : (power ?? CALLED[by]);
 	return name ? `${/^[AEIOU]/.test(name) ? "an" : "a"} ${name}` : null;
 }

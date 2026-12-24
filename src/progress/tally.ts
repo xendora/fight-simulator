@@ -1,4 +1,4 @@
-import type { StructureDef } from "../content/city";
+import { type StructureDef, tallest } from "../content/city";
 import type { Moveset } from "../content/fighters";
 import { type ComboPath, comboPaths, KICKING_PARTS, MOVES, MOVESETS, type MoveId, pathKey } from "../content/moves";
 import { noToll, type Toll } from "../content/paper";
@@ -526,16 +526,18 @@ export class FightTally {
 			(b) =>
 				Math.abs(at.x - b.center.x) <= b.size.x / 2 + 1 &&
 				Math.abs(at.z - b.center.z) <= b.size.z / 2 + 1 &&
-				at.y <= b.height + 1,
+				at.y <= tallest(b) + 1,
 		);
 		if (!b) return;
-		const last = this.lastTrip.get(b.name);
-		this.lastTrip.set(b.name, tick);
+		// (A wing is the building it's a wing of.)
+		const name = b.partOf ?? b.name;
+		const last = this.lastTrip.get(name);
+		this.lastTrip.set(name, tick);
 		if (last !== undefined && tick - last < SAME_TRIP) return;
-		this.s.buildings.push(b.name);
+		this.s.buildings.push(name);
 		if (this.s.buildings.length <= SCORE.buildingsPaid) this.points(SCORE.building);
 		this.gain(STYLE.building, tick);
-		this.news.push({ kind: "building", name: b.name });
+		this.news.push({ kind: "building", name });
 	}
 
 	/** Something has happened after all to one of the crowd who'd been saved: they aren't counted as that. */

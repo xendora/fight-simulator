@@ -1,4 +1,5 @@
 import * as THREE from "three/webgpu";
+import { KERB } from "../anim/kerbs";
 import { type RebarPatch, rebarRuns, type Scar, WALL_DENTS, type WallDents, type WallFace } from "../anim/wallDents";
 import type { Debris, Throw } from "./debris";
 import { craterTexture } from "./effects";
@@ -116,7 +117,9 @@ export class WallView {
 				for (let i = 0; i <= face.nu; i++) {
 					const k = j * row + i;
 					const u = -face.length / 2 + (i / face.nu) * face.length;
-					position.setXYZ(k, face.x + face.tx * u, face.base + (j / face.nv) * face.height, face.z + face.tz * u);
+					// (Its foot goes on down to the road, which is drawn a kerb lower than the floor the wall stands on.)
+					const y = face.base + (j === 0 ? -KERB.down - 0.02 : (j / face.nv) * face.height);
+					position.setXYZ(k, face.x + face.tx * u, y, face.z + face.tz * u);
 					normal.setXYZ(k, face.nx, 0, face.nz);
 				}
 			}

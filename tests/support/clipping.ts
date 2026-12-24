@@ -1,15 +1,19 @@
 import { expect, it } from "vitest";
 import { Animator } from "../../src/anim/animator";
 import { CAPE_COLS, CAPE_ROWS, type Cape, type CapePlace } from "../../src/anim/cape";
-import { capeOf } from "../../src/anim/capeSheet";
+import { capeOf, type WornCape } from "../../src/anim/capeSheet";
 import { CLEAR_TOLERANCE, Clearance } from "../../src/anim/clearance";
+import { groundOf } from "../../src/anim/groundOf";
 import { posePair, SKIN } from "../../src/anim/pair";
 import { limpFrame, Ragdoll } from "../../src/anim/ragdoll";
+import { caughtIn, newCaught } from "../../src/anim/scarf";
 import { type Joints, newJoints, rotateBy } from "../../src/anim/skeleton";
+import type { Terrain } from "../../src/anim/terrain";
 import { type ArenaDef, testArena } from "../../src/content/arena";
-import { cityArena } from "../../src/content/city";
+import { cityArena, isCity } from "../../src/content/city";
 import { bodyScale, type FighterDef, heroes } from "../../src/content/fighters";
 import { TrainingDummy } from "../../src/sim/ai/trainingDummy";
+import type { FighterState } from "../../src/sim/fighter";
 import { NEUTRAL } from "../../src/sim/input";
 import { Rng } from "../../src/sim/rng";
 import { Sim } from "../../src/sim/sim";
@@ -59,6 +63,16 @@ export const PLACES = {
 		["in the city, in the bus shelter", [9, 2.9], [9, 4.3]],
 		["in the city, in the newsstand", [-7.6, 5.7], [-6.7, 6.4]],
 	],
+	// Along fronts with things on them: under awnings, and by drainpipes.
+	fronts: [
+		["in the city, along the corner shop's front, under its awnings", [-20.6, -14.2], [-22, -13.6]],
+		["in the city, along the diner's front, by its drainpipe", [16.1, -3.4], [16.4, -5.2]],
+	],
+	// Where the ground isn't all on one level: on the road and off it, over a kerb and back.
+	kerbs: [
+		["in the city, across the kerb between the plaza and the road", [1, -10.4], [1.4, -11.7]],
+		["in the city, round a corner of a pavement, a barrier across its kerb", [3.2, -25.8], [4.2, -26.6]],
+	],
 } satisfies Record<string, Place[]>;
 
 /** Every place there is, in order: which one it is has a say in who fights there. */
@@ -73,6 +87,12 @@ function lineup(seed: number, at: number): [FighterDef, FighterDef] {
 	const [kestrel, basalt, vesper] = heroes() as [FighterDef, FighterDef, FighterDef];
 	if (seed === 1) return [kestrel, basalt];
 	return (seed + at) % 2 === 0 ? [vesper, kestrel] : [basalt, vesper];
+}
+
+/** Where somebody's drawn (as `FighterView` has it): on the ground as that is under them. */
+function placeOf(f: Readonly<FighterState>, ground: Terrain | null): CapePlace {
+	const down = ground?.settle(f.pos.x, f.pos.z, f.pos.y) ?? 0;
+	return { x: f.pos.x, y: f.pos.y - SKIN + down, z: f.pos.z, yaw: f.facing, scale: bodyScale(f.def) };
 }
 
 /** What a scene needs done to it before the fight: a car cut corner to corner, its halves where they came to rest. */
@@ -137,6 +157,39 @@ function downTheChest(cape: Cape, j: Readonly<Joints>, place: Readonly<CapePlace
 	return front > 0.05 && aside < 0.3;
 }
 
+const push = { x: 0, y: 0, z: 0 };
+/** How deep in anything solid the worst of these points is (metres). */
+export function deepest(points: ArrayLike<number>, clearance: Clearance): number {
+	let worst = 0;
+	for (let i = 0; i < points.length; i += 3) {
+		const p = { x: points[i] as number, y: points[i + 1] as number, z: points[i + 2] as number };
+		if (clearance.pushOut(p, 0, push)) worst = Math.max(worst, Math.hypot(push.x, push.y, push.z));
+	}
+	return worst;
+}
+
+const caught = newCaught();
+/**
+ * Whatever one of them has lashed out of her hand (see LASH), drawn once both of them are where they'll be drawn, as the
+ * game does: how deep in anything solid the worst of it is (metres), or null, there's none out.
+ */
+export function scarfIn(
+	who: 0 | 1,
+	fighters: Sim["fighters"],
+	capes: readonly (WornCape | null)[],
+	joints: readonly Joints[],
+	places: readonly CapePlace[],
+	clearance: Clearance,
+): number | null {
+	const cape = capes[who];
+	const them = fighters[1 - who] as (typeof fighters)[0];
+	const there = joints[1 - who];
+	const at = places[1 - who];
+	if (!cape?.scarf || !there || !at) return null;
+	caughtIn(there, at, them.def.look.bulk, caught);
+	return cape.lash(DT, 1, fighters[who], caught, clearance) ? deepest(cape.scarf.points, clearance) : null;
+}
+
 /** Long fights in each of a group's places, and the limp body of someone knocked out there: neither is ever inside anything. */
 export function neverClip(group: keyof typeof PLACES): void {
 	const places: Place[] = PLACES[group];
@@ -151,6 +204,8 @@ export function neverClip(group: keyof typeof PLACES): void {
 				{ x: a[0], y: up, z: a[1] },
 				{ x: b[0], y: up, z: b[1] },
 			];
+			// (What they're drawn on, as in the game: a city's roads lie lower than its pavements.)
+			const ground = isCity(arena) ? groundOf(arena) : null;
 			// (Each fighter's own, as in the game: a limb's bend is kept from one frame to the next.)
 			const bothJoints = [newJoints(), newJoints()];
 			const shifts = [
@@ -171,12 +226,13 @@ export function neverClip(group: keyof typeof PLACES): void {
 				prepare(where, sim);
 				// Buildings count as solid while intact, and stop counting as they break.
 				const clearance = new Clearance(arena, sim.destruction ?? undefined, sim.props ?? undefined);
+				clearance.ground = ground;
 				const dummies = [new TrainingDummy(seed * 7, sim), new TrainingDummy(seed * 13, sim)];
 				for (const d of dummies) d.mode = "attack";
 				const animators = [new Animator(), new Animator()] as const;
 				// Capes are part of the fighter: they're kept out of everything too.
-				const capes = sim.fighters.map((f) => capeOf(f.def.look));
-				const push = { x: 0, y: 0, z: 0 };
+				const capes = sim.fighters.map((f) => capeOf(f.def));
+				const drawnAt: CapePlace[] = [];
 				for (let t = 0; t < 60 * 40; t++) {
 					const [f0, f1] = sim.fighters;
 					const props = sim.props ?? undefined;
@@ -203,10 +259,10 @@ export function neverClip(group: keyof typeof PLACES): void {
 						if (left) break;
 						indoors++;
 					}
-					const poses = posePair(sim.fighters, animators, DT, shifts);
+					const poses = posePair(sim.fighters, animators, DT, shifts, null, ground);
 					for (const f of sim.fighters) {
 						const pose = poses[f.index];
-						const at = { x: f.pos.x, y: f.pos.y - SKIN, z: f.pos.z, yaw: f.facing, scale: bodyScale(f.def) };
+						const at = placeOf(f, ground);
 						const joints = bothJoints[f.index] as ReturnType<typeof newJoints>;
 						const shift = shifts[f.index];
 						const depth = clearance.fit(pose, f.def.look.bulk, at, joints, shift);
@@ -216,26 +272,16 @@ export function neverClip(group: keyof typeof PLACES): void {
 								`seed ${seed} tick ${t}: ${what}: ${clearance.deepestPart} ${(depth * 100).toFixed(1)} cm inside`,
 							);
 						}
+						const placed = { ...at, x: at.x + shift.x, y: at.y + shift.y, z: at.z + shift.z };
+						drawnAt[f.index] = placed;
 						const cape = capes[f.index];
 						if (cape) {
-							const placed = { ...at, x: at.x + shift.x, y: at.y + shift.y, z: at.z + shift.z };
-							cape.update(DT, joints, placed, clearance);
+							cape.update(DT, joints, placed, clearance, f);
 							worn.ticks++;
 							if (downTheChest(cape.cloth, joints, placed)) worn.inFront++;
-							const { points } = cape.sheet;
-							for (let i = 0; i < points.length; i += 3) {
-								const p = {
-									x: points[i] as number,
-									y: points[i + 1] as number,
-									z: points[i + 2] as number,
-								};
-								if (!clearance.pushOut(p, 0, push)) continue;
-								const deep = Math.hypot(push.x, push.y, push.z);
-								if (deep > CLEAR_TOLERANCE) {
-									problems.push(`seed ${seed} tick ${t}: ${what}: cape ${(deep * 100).toFixed(1)} cm inside`);
-									break;
-								}
-							}
+							const deep = deepest(cape.sheet.points, clearance);
+							if (deep > CLEAR_TOLERANCE)
+								problems.push(`seed ${seed} tick ${t}: ${what}: cape ${(deep * 100).toFixed(1)} cm inside`);
 						}
 						const moved = Math.hypot(shift.x, shift.y, shift.z);
 						// (Hurled into a boundary wall, a body is against a wall, not on open ground: being kept out
@@ -253,6 +299,13 @@ export function neverClip(group: keyof typeof PLACES): void {
 								`seed ${seed} tick ${t}: ${what}: needed moving ${(moved * 100).toFixed(0)} cm on open ground`,
 							);
 						}
+					}
+					for (const f of sim.fighters) {
+						const deep = scarfIn(f.index, sim.fighters, capes, bothJoints, drawnAt, clearance);
+						if (deep !== null && deep > CLEAR_TOLERANCE)
+							problems.push(
+								`seed ${seed} tick ${t}: ${f.def.name} ${f.action.kind} frame ${f.action.frame}: scarf ${(deep * 100).toFixed(1)} cm inside`,
+							);
 					}
 				}
 				sim.dispose();
@@ -274,6 +327,7 @@ export function neverClip(group: keyof typeof PLACES): void {
 				{ x: a[0], y: up, z: a[1] },
 				{ x: b[0], y: up, z: b[1] },
 			];
+			const ground = isCity(arena) ? groundOf(arena) : null;
 			const problems: string[] = [];
 			let knockouts = 0;
 			const at = ALL.findIndex((p) => p[0] === where);
@@ -281,6 +335,7 @@ export function neverClip(group: keyof typeof PLACES): void {
 				const sim = await Sim.create({ arena, seed, rules: { freeSuper: true }, fighters: lineup(seed, at) });
 				prepare(where, sim);
 				const clearance = new Clearance(arena, sim.destruction ?? undefined, sim.props ?? undefined);
+				clearance.ground = ground;
 				const dummies = [new TrainingDummy(seed * 7, sim), new TrainingDummy(seed * 13, sim)];
 				for (const d of dummies) d.mode = "attack";
 				const animators = [new Animator(), new Animator()] as const;
@@ -312,9 +367,10 @@ export function neverClip(group: keyof typeof PLACES): void {
 						DT,
 						limpShifts,
 						down && { ...down, joints: joints[down.who], place },
+						ground,
 					);
 					for (const f of sim.fighters) {
-						const at = { x: f.pos.x, y: f.pos.y - SKIN, z: f.pos.z, yaw: f.facing, scale: bodyScale(f.def) };
+						const at = placeOf(f, ground);
 						const j = joints[f.index];
 						const shift = limpShifts[f.index];
 						if (limp && limp.who === f.index) {

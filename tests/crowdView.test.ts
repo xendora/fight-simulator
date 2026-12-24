@@ -211,6 +211,38 @@ describe("what they hold", () => {
 		}
 	});
 
+	it("a banner comes down with the camera right in front of it, and goes up again once that's gone", () => {
+		const crowd = new Crowd(200, [], 1, 5, [], []);
+		const p = crowd.people[0] as Person;
+		Object.assign(p, {
+			x: 0,
+			y: 0,
+			z: 0,
+			heading: 0,
+			scale: 1,
+			look: 2,
+			mood: "watch",
+			settled: true,
+			fan: 0,
+			banner: 1,
+		});
+		view.bind(crowd, sides);
+		/** How tall the cloth is drawn, with the camera this far off for so long (0: it's put away). */
+		const tall = (away: number, seconds: number) => {
+			for (let n = 0; n < seconds * 60; n++) view.update(null, DT, { eye: { x: 0, y: 2.3, z: away } });
+			const [cloth] = of(view.drawn(0), "cloth");
+			if (!cloth) return 0;
+			const ys = points(cloth).map((q) => q.y);
+			return Math.max(...ys) - Math.min(...ys);
+		};
+		expect(tall(9, 1)).toBeGreaterThan(0.7);
+		expect(tall(2.5, 1)).toBe(0);
+		// (Not up and down again for a step the camera takes.)
+		expect(tall(4.5, 1)).toBe(0);
+		expect(tall(6, 1)).toBeGreaterThan(0.7);
+		expect(tall(4.5, 1)).toBeGreaterThan(0.7);
+	});
+
 	it("a banner's held clear of whichever's across it, and stays there", () => {
 		// A row of seven, nearer each other than their cloths are wide, and two behind them.
 		const row = [...Array(7).keys()].map((n) => ({ x: (n - 3) * 1.1, z: 10 }));
@@ -427,6 +459,21 @@ describe("their faces", () => {
 });
 
 describe("their bodies", () => {
+	it("aren't drawn with the camera all but inside them, and are again once it has gone by, or up over them", () => {
+		const crowd = new Crowd(200, [], 1, 5, [], []);
+		const p = crowd.people[0] as Person;
+		Object.assign(p, { x: 0, y: 0, z: 0, heading: 0, scale: 1, look: 2, mood: "watch", settled: true, fan: -1 });
+		view.bind(crowd, []);
+		const seen = (eye: { x: number; y: number; z: number }) => {
+			view.update(null, DT, { eye });
+			return view.drawn(0).some((q) => new THREE.Vector3().setFromMatrixColumn(q.at, 0).length() > 0.1);
+		};
+		expect(seen({ x: 0, y: 1.8, z: 3 })).toBe(true);
+		expect(seen({ x: 0.4, y: 1.8, z: 0.4 })).toBe(false);
+		expect(seen({ x: 0.4, y: 3.5, z: 0.4 })).toBe(true);
+		expect(seen({ x: 0, y: 1.8, z: -2 })).toBe(true);
+	});
+
 	it("cost no more to draw than they did before they had thumbs", () => {
 		// (Triangles a person, by what they wear, with short hair, a long cut, a cap and a beanie.)
 		const most: Record<Wear, number> = { shirt: 1102, jacket: 1150, coat: 1150, dress: 1122, hoodie: 1182 };

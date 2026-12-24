@@ -117,9 +117,44 @@ describe("what happened can be told by its sound", () => {
 		const sim = await fight();
 		expect(heard(sim, [{ type: "grab", tick: 0, who: 1 }]).map((c) => c.name)).toEqual(["reach"]);
 		const strike = heard(sim, [{ type: "chargeStart", tick: 0, who: 0, move: "jab" }])[0];
-		const clap = heard(sim, [{ type: "clapCharge", tick: 0, who: 0 }])[0];
+		const clap = heard(sim, [{ type: "clapCharge", tick: 0, who: 0, what: "clap" }])[0];
 		expect([strike?.name, strike?.args[1] ?? false]).toEqual(["charge", false]);
 		expect([clap?.name, clap?.args[1]]).toEqual(["charge", true]);
+	});
+
+	it("a fault line is the ground: grinding while it's gathered, struck, splitting as it runs, and coming up under them", async () => {
+		const sim = await fight();
+		const names = (e: object) => heard(sim, [{ tick: 0, who: 1, ...e } as SimEvent]).map((c) => c.name);
+		expect(names({ type: "clapCharge", what: "fault" })).toEqual(["charge", "grind"]);
+		expect(names({ type: "clapCharge", what: "clap" })).toEqual(["charge"]);
+		const line = { point: HERE, dirX: 1, dirZ: 0 };
+		expect(names({ type: "fault", ...line, power: 1, reach: 14, speed: 18 })[0]).toBe("pound");
+		expect(names({ type: "faultRun", ...line, strength: 0.6, last: false })).toEqual(["split"]);
+		// (Not a blast's air, nor a fist.)
+		expect(heard(sim, [hit("fault")])[0]?.name).toBe("heaved");
+	});
+
+	it("a thunderclap from the air is heard twice: as it goes off, and as it comes down on the street", async () => {
+		const sim = await fight();
+		const names = (e: object) => heard(sim, [{ tick: 0, who: 1, ...e } as SimEvent]).map((c) => c.name);
+		const way = { point: HERE, dirX: 1, dirZ: 0 };
+		expect(names({ type: "clap", ...way, power: 0.2, reach: 8, speed: 28, height: 2, down: 0.8 })[0]).toBe(
+			"thunderclap",
+		);
+		expect(names({ type: "clapLands", ...way, strength: 0.4 })).toEqual(["comesDown"]);
+	});
+
+	it("a scarf is cloth: wound up, let fly, round them or cracked on nothing, and their heels dug in", async () => {
+		const sim = await fight();
+		const names = (e: object) => heard(sim, [{ tick: 0, who: 1, ...e } as SimEvent]).map((c) => c.name);
+		expect(names({ type: "clapCharge", what: "lash" })).toEqual(["charge", "windUp"]);
+		expect(names({ type: "lash", point: HERE, dirX: 1, dirY: 0, dirZ: 0, reach: 7.6, power: 1 })).toEqual(["lashed"]);
+		// (Not a fist landing: it's only wrapped round them.)
+		expect(heard(sim, [hit("lash")])[0]?.name).toBe("wrapped");
+		const end = (how: string) => names({ type: "lashEnd", how, point: HERE, far: 6 });
+		expect([end("guard"), end("air"), end("solid")]).toEqual([["wrapped"], ["snapped"], ["snapped"]]);
+		// (The other one's heels: whoever was hauled in.)
+		expect(names({ type: "lashHauled", victim: 0, point: HERE, short: false })).toEqual(["dugIn"]);
 	});
 
 	it("a building breaks in the sound of what it's made of, with glass only where there was some", async () => {
@@ -164,6 +199,37 @@ describe("what happened can be told by its sound", () => {
 		expect(materials(smash("brick", false, 5))).toEqual(["material brick true"]);
 		expect(materials(smash("brick", true, 5))).toEqual(["material brick true", "material glass undefined"]);
 		expect(materials(smash("wood", false, 0))).toEqual(["material wood false"]);
+	});
+
+	it("what comes off the outside of a building is heard for what it is: knocked off, on somebody, and landing", async () => {
+		const sim = await fight();
+		const land = (made: "tin" | "canvas" | "wood", strength: number): SimEvent => ({
+			...{ type: "fittingLand", tick: 0, point: HERE, made, strength, by: 0 },
+		});
+		const named = (e: SimEvent) => heard(sim, [e]).map((c) => [c.name, ...(c.name === "material" ? [c.args[1]] : [])]);
+		for (const made of ["tin", "canvas", "wood"] as const) {
+			expect(named(land(made, 0.3)), made).toEqual([["thud"], ["material", made]]);
+			// (On somebody: a knock, and the thing; never falling masonry.)
+			const on = { ...hit("debris"), made } as SimEvent;
+			expect(named(on), made).toContainEqual(["material", made]);
+			expect(named(on).flat(), made).not.toContain("masonry");
+			const off = {
+				type: "smash",
+				tick: 0,
+				point: HERE,
+				strength: 0.15,
+				chunks: 0,
+				made,
+				glass: false,
+				by: 0,
+			} as SimEvent;
+			expect(named(off), made).toEqual([["material", made]]);
+		}
+		// The harder, the louder.
+		const loud = (s: number) =>
+			heard(sim, [land("tin", s)]).map((c) => c.args[c.name === "material" ? 2 : 1] as number);
+		const [soft, hard] = [loud(0.15), loud(0.9)];
+		for (const [k, v] of hard.entries()) expect(v).toBeGreaterThan(1.5 * (soft[k] as number));
 	});
 
 	it("walking into a room's furniture is the furniture, not masonry", async () => {
@@ -292,6 +358,31 @@ describe("what the player's told by ear", () => {
 		expect(clock.map((g) => g.cue)).toEqual([...Array(7).fill("tick"), ...Array(3).fill("last")]);
 		for (const [i, g] of clock.entries()) if (i > 0) expect(g.at - (clock[i - 1]?.at ?? 0)).toBeCloseTo(1);
 		expect(names()).toContain("heart");
+	});
+
+	it("with two people playing at the one pair of speakers, only what's as much for one as for the other", () => {
+		const { me, foe, sim, cues } = stage();
+		const got: Cue[] = [];
+		const run = (seconds: number, clock: (t: number) => number | null = () => null) => {
+			for (let i = 0; i < Math.round(seconds * 60); i++) {
+				sim.tick++;
+				const cue = cues.frame(sim as unknown as Sim, 1 / 60, clock(i / 60), true);
+				if (cue) got.push(cue);
+			}
+		};
+		run(1);
+		for (const f of [me, foe]) {
+			f.tearRest = sim.tick + 30;
+			f.super = 1;
+			f.action = { kind: "stunned" };
+			f.hp = 100;
+		}
+		run(4);
+		expect(got).toEqual([]);
+		cues.refuse();
+		run(1);
+		run(14, (t) => Math.max(0, Math.ceil(12 - t)));
+		expect(got).toEqual(["refused", ...Array(7).fill("tick"), ...Array(3).fill("last")]);
 	});
 
 	it("their heart, once they've little left, quicker the less it is; and nothing once it's over", () => {

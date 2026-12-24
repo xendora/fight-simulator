@@ -1,5 +1,6 @@
 import { float, sin, smoothstep, uniform, uv } from "three/tsl";
 import * as THREE from "three/webgpu";
+import type { Levels } from "../anim/kerbs";
 import { BURST } from "../content/flow";
 import { CLAP } from "../content/power";
 import type { SimEvent } from "../sim/events";
@@ -24,6 +25,13 @@ interface Ring {
 const BROKE_OUT: Ring = { reach: BURST.apart, speed: 17, height: 0.45, power: 0.25 };
 /** The air under a second jump, kicked down and out (see AIR_JUMP): small, and gone as soon as it's seen. */
 const KICKED_OFF: Ring = { reach: 1.5, speed: 9, height: 0.16, power: 0 };
+/** One aimed down come to the ground: out along it all round, further the stronger it still is (weakest, strongest). */
+const LANDED = { reach: [2.2, 4.2], speed: 15, height: 0.5, power: 0.2 } as const;
+/**
+ * One aimed straight down: how tall it is for every metre it has come (as much as it's wide), and how much of it there is
+ * to see: from behind him it lies face on, over whoever it's for.
+ */
+const DOWN = { tall: 1.35, seen: 0.6 } as const;
 /** Ripples: each is this share of the front's distance out, and this bright. */
 const RIPPLES: readonly (readonly [number, number])[] = [
 	[1, 1],
@@ -40,6 +48,10 @@ interface Shown {
 	speed: number;
 	power: number;
 	height: number;
+	/** Where it left the hands, the way it goes, and how far down from level (radians). */
+	from: THREE.Vector3;
+	way: THREE.Vector3;
+	down: number;
 	/** Whose it is, and whether it has reached the one it was for. */
 	who: 0 | 1;
 	past: boolean;
@@ -58,7 +70,9 @@ const strength = uniform(0).onObjectUpdate(({ object }) => (object?.userData.str
  * wave (`Sim.shockwaves`) is what hurls things; this is drawn where that is,
  * from the same numbers (the `clap` event's speed, reach and height). Where it
  * hits someone it has mostly spent itself on them, and goes on thin: as strong
- * as ever, they were lost in the light of it.
+ * as ever, they were lost in the light of it. One aimed down is tipped over
+ * after its line, and opens out round it; where that comes to the ground it
+ * goes off along it, a low ring.
  *
  * Pooled: a few are built at the start and shown again, so a clap makes
  * nothing mid-fight.
@@ -120,8 +134,15 @@ export class Shockwaves {
 		mesh.renderOrder = 6;
 		mesh.userData.strength = 0;
 		this.group.add(mesh);
-		return { mesh, age: 0, life: 0, reach: 1, speed: 1, power: 0, height: 1, who: 0, past: false };
+		// (Turned to the way it goes, and then tipped down.)
+		mesh.rotation.order = "YXZ";
+		const from = new THREE.Vector3();
+		const way = new THREE.Vector3(0, 0, 1);
+		return { mesh, age: 0, life: 0, reach: 1, speed: 1, power: 0, height: 1, from, way, down: 0, who: 0, past: false };
 	}
+
+	/** How low the roads are where: one that starts out over a road is drawn as much lower as whoever's there. */
+	levels: Levels | null = null;
 
 	/** (`feet`: the two of them, for how high the ground is under one who breaks out.) */
 	handle(events: readonly SimEvent[], feet: readonly Readonly<{ pos: { y: number } }>[]): void {
@@ -131,6 +152,17 @@ export class Shockwaves {
 			}
 			if (e.type === "burst") this.ring(e.who, e.point, e.air ? null : (feet[e.who]?.pos.y ?? 0), BROKE_OUT);
 			if (e.type === "airJump") this.ring(e.who, e.point, e.point.y, KICKED_OFF);
+			if (e.type === "clapLands") {
+				const { reach, speed, height, power } = LANDED;
+				const far = reach[0] + (reach[1] - reach[0]) * e.strength;
+				this.ring(e.who, e.point, e.point.y, { reach: far, speed, height, power: power + e.strength });
+				// (And that's as far as it goes as it was.)
+				for (const w of this.waves) {
+					if (w.who !== e.who || w.down === 0 || w.age >= w.life) continue;
+					w.reach = Math.max(0.3, w.age * w.speed);
+					w.life = w.age;
+				}
+			}
 			if (e.type !== "clap") continue;
 			// One that's free, or else the one furthest gone.
 			let w = this.waves.find((x) => !x.mesh.visible);
@@ -143,8 +175,10 @@ export class Shockwaves {
 			w.life = e.reach / e.speed;
 			w.power = e.power;
 			w.height = e.height + BELOW;
-			w.mesh.position.set(e.point.x, e.point.y - BELOW, e.point.z);
-			w.mesh.rotation.y = Math.atan2(e.dirX, e.dirZ);
+			w.from.set(e.point.x, e.point.y, e.point.z);
+			w.way.set(e.dirX, 0, e.dirZ);
+			w.down = e.down ?? 0;
+			w.mesh.rotation.set(w.down, Math.atan2(e.dirX, e.dirZ), 0);
 			w.mesh.visible = true;
 			this.place(w);
 		}
@@ -165,7 +199,7 @@ export class Shockwaves {
 		w.life = reach / speed;
 		w.power = power;
 		w.height = height;
-		w.mesh.position.set(at.x, ground ?? at.y - height / 2, at.z);
+		w.from.set(at.x, (ground ?? at.y - height / 2) + BELOW, at.z);
 		w.mesh.visible = true;
 		this.place(w);
 	}
@@ -185,8 +219,14 @@ export class Shockwaves {
 
 	private place(w: Shown): void {
 		const out = Math.min(w.reach, Math.max(0.3, w.age * w.speed));
-		w.mesh.scale.set(out, w.height, out);
-		const left = 1 - (1 - CLAP.edge) * (out / w.reach);
+		// (A level one stands on the street; the further down one is aimed, the more it's round its line instead.)
+		const steep = Math.sin(w.down);
+		const tall = w.height + (DOWN.tall * out - w.height) * steep;
+		const under = BELOW + (tall / 2 - BELOW) * steep;
+		w.mesh.scale.set(out, tall, out);
+		w.mesh.position.copy(w.from).addScaledVector(w.way, -under * steep);
+		w.mesh.position.y += (this.levels?.glide(w.from.x, w.from.z) ?? 0) - under * Math.cos(w.down);
+		const left = (1 - (1 - CLAP.edge) * (out / w.reach)) * (1 - (1 - DOWN.seen) * steep);
 		const fade = w.age <= w.life ? 1 : Math.max(0, 1 - (w.age - w.life) / FADE);
 		// (Snaps in over the first few centimetres, so it doesn't start as a blob at the hands.)
 		const start = Math.min(1, out / 0.8);

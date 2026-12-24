@@ -1,4 +1,5 @@
 import type { ArenaBlock, ArenaDef } from "./arena";
+import { hangOutside, outOf, type Wall } from "./outside";
 import { cityProps, type PropDef } from "./props";
 import { type FittingSet, KIT_OF, KITS, type Kit, type Piece, ROOMS, type RoomKind, SETS, STOCKED } from "./rooms";
 
@@ -13,7 +14,8 @@ import { type FittingSet, KIT_OF, KITS, type Kit, type Piece, ROOMS, type RoomKi
  * stairwell up through the floors, and furniture. A chunk is a box that
  * stays put until something breaks it loose, or until what holds it up has
  * gone (see sim/destruction.ts). Most roofs are low enough for a full jump
- * (8 m), so fights can go up onto them.
+ * (8 m), so fights can go up onto them. What stands out from one (awnings,
+ * drainpipes, what's on its roof) is in content/outside.ts.
  */
 
 /**
@@ -28,7 +30,8 @@ export type ChunkKind = "wall" | "window" | "roof" | "trim" | "floor" | "partiti
 /**
  * The things a building has in it (which goes where: see `rooms.ts`): doors, and the window over a street door (a
  * transom: see `STREET_DOOR`); a home's; a shop's; a diner's; an office's, a bank's and a warehouse's; and out in the
- * street, a bus shelter's bench, a newsstand's racks of magazines, and its stall with the papers on it.
+ * street, a bus shelter's bench, a newsstand's racks of magazines, and its stall with the papers on it. The last nine
+ * are on the outside of buildings (see `outside.ts`).
  */
 export type FittingKind =
 	| "door"
@@ -76,7 +79,17 @@ export type FittingKind =
 	| "jack"
 	| "bench"
 	| "rack"
-	| "stall";
+	| "stall"
+	// (A flue is a cooker's or a boiler's; the hatch, the door of what stands on a roof.)
+	| "awning"
+	| "aircon"
+	| "pipe"
+	| "fan"
+	| "vent"
+	| "flue"
+	| "tank"
+	| "aerial"
+	| "hatch";
 
 export interface ChunkDef {
 	center: { x: number; y: number; z: number };
@@ -99,10 +112,18 @@ export interface ChunkDef {
 	fitting?: FittingKind;
 	turn?: number;
 	tint?: number;
+	/**
+	 * A fitting on the outside of its building (see content/outside.ts): hung on a wall, whose way out it faces, and held
+	 * by what's behind both ends of it; or stood on its roof.
+	 */
+	outside?: "hung" | "stood";
 }
 
-/** What something that breaks is made of, for the sound it makes. */
-export type Made = "brick" | "concrete" | "plaster" | "glass" | "wood" | "metal" | "soft";
+/**
+ * What something that breaks is made of, for the sound it makes. (Tin is thin sheet and hollow tube: a duct, a drainpipe.
+ * Canvas is on a frame.)
+ */
+export type Made = "brick" | "concrete" | "plaster" | "glass" | "wood" | "metal" | "tin" | "soft" | "canvas";
 
 /** What a building's walls are made of, by its look; and what each thing in its rooms is. */
 export const WALL_MADE: Record<StructureDef["palette"], Made> = {
@@ -156,6 +177,15 @@ const FITTING_MADE: Record<FittingKind, Made> = {
 	bench: "wood",
 	rack: "metal",
 	stall: "wood",
+	awning: "canvas",
+	aircon: "tin",
+	pipe: "tin",
+	fan: "tin",
+	vent: "tin",
+	flue: "tin",
+	tank: "wood",
+	aerial: "tin",
+	hatch: "metal",
 };
 
 /** What a chunk of a building is made of. */
@@ -230,12 +260,28 @@ export interface StructureDef {
 	grid: StructureGrid;
 	/** Its rooms and floors, or null for something with no inside of its own (a canopy, a newsstand, a bus shelter). */
 	inside: Inside | null;
+	/** What stands on its roof: a block of plain wall with a roof of its own, and nothing in it. */
+	top?: TopDef;
+	/** It's a part of another building (its wing, by the other's name), and the same place as that to anyone in it. */
+	partOf?: string;
 	/**
 	 * Open to the street: a roof on posts (a petrol station's canopy; a
 	 * newsstand, a bus shelter). The ground under it is street: it's paved, and
 	 * blasts dig it. Everything else stands on a footprint that is closed off.
 	 */
 	open?: boolean;
+}
+
+/**
+ * A block on a building's roof (a hotel's crown, a stair hut), as wide as some of the roof's own squares: its middle and
+ * its size on the ground, the roof it stands on (`base`), how high its walls go, and how high the top of it is.
+ */
+export interface TopDef {
+	center: { x: number; z: number };
+	size: { x: number; z: number };
+	base: number;
+	wallTop: number;
+	height: number;
 }
 
 export interface CityDef extends ArenaDef {
@@ -338,6 +384,16 @@ export const FITTINGS: Record<FittingKind, { w: number; h: number; d: number }> 
 	bench: { w: 2.4, h: 0.46, d: 0.4 },
 	rack: { w: 1, h: 1.75, d: 0.32 },
 	stall: { w: 1.7, h: 0.8, d: 0.56 },
+	// (An awning is as low as this only over a shop's window: see `FRONTS`. And a pipe comes in lengths.)
+	awning: { w: 1.5, h: 0.72, d: 0.95 },
+	aircon: { w: 0.78, h: 0.5, d: 0.42 },
+	pipe: { w: 0.13, h: 3, d: 0.13 },
+	fan: { w: 1.3, h: 0.86, d: 0.9 },
+	vent: { w: 0.46, h: 0.72, d: 0.46 },
+	flue: { w: 0.5, h: 1.7, d: 0.5 },
+	tank: { w: 1.9, h: 2.9, d: 1.9 },
+	aerial: { w: 1.2, h: 2.2, d: 0.5 },
+	hatch: { w: 0.94, h: 1.95, d: 0.07 },
 };
 
 /**
@@ -377,13 +433,25 @@ export function storeys(height: number): { rows: number; rowHeight: number; perS
 	return { rows, rowHeight, perStorey, band: Math.min(perStorey, rows) - 1 };
 }
 
+/** What a building has that others haven't. */
+export interface Extras {
+	/** Its street door is this many columns wide, whatever the width of its front. */
+	door?: number;
+	/** Another building stands against one of its walls, this high: there are no windows in it up to there. */
+	against?: { wall: Wall; to: number };
+	/** A block on its roof: over so many of the roof's squares from `at` (counted from its low x and low z), so many rows tall. */
+	top?: { at: readonly [i: number, k: number]; of: readonly [nx: number, nz: number]; rows: number };
+	/** It's a wing of this one (see `StructureDef.partOf`). */
+	partOf?: string;
+}
+
 /**
  * A building of chunks. Each storey is a row of wall with a band of windows
  * above it, the windows a chunk wide and the band tall, with a pier of wall
  * between one window and the next (glass buildings are all window). Corners
  * and the ground row are plain wall, but for a doorway on the side that
  * faces the middle of the block. Inside (see `furnish`): floors, rooms,
- * a stairwell and what's in them.
+ * a stairwell and what's in them. And on the outside, what's in `FRONTS`.
  */
 export function building(
 	name: string,
@@ -395,6 +463,7 @@ export function building(
 	palette: StructureDef["palette"],
 	use: BuildingUse = "home",
 	kit: Kit = KIT_OF[use],
+	extras: Extras = {},
 ): StructureDef {
 	const chunks: ChunkDef[] = [];
 	const nx = Math.max(2, Math.round(sx / CHUNK));
@@ -402,9 +471,17 @@ export function building(
 	const { rows: ny, rowHeight: ch, perStorey, band } = storeys(height);
 	const cw = sx / nx;
 	const cd = sz / nz;
-	const kindAt = (row: number, col: number, cols: number): ChunkKind => {
+	/** Is that window's storey up against the building next door? */
+	const shut = (row: number, side: number, sideWall: boolean) => {
+		if (!extras.against) return false;
+		const [ox, oz] = outOf(extras.against.wall);
+		const storeyUp = (row - (row % perStorey) + 1) * ch;
+		return (sideWall ? ox : oz) === side && storeyUp < extras.against.to;
+	};
+	const kindAt = (row: number, col: number, cols: number, side: number, sideWall: boolean): ChunkKind => {
 		if (col === 0 || col === cols - 1) return "wall";
 		if (palette !== "glass" && col % 2 === 0) return "wall";
+		if (shut(row, side, sideWall)) return "wall";
 		// A window only where the whole of it fits under the roof.
 		const inStorey = row % perStorey;
 		return inStorey >= 1 && inStorey <= band && row - inStorey + band < ny ? "window" : "wall";
@@ -418,13 +495,13 @@ export function building(
 			row < perStorey &&
 			col >= doorFrom &&
 			col < doorFrom + doorWide;
-		return over && palette !== "glass" ? "wall" : kindAt(row, col, cols);
+		return over && palette !== "glass" ? "wall" : kindAt(row, col, cols, side, sideWall);
 	};
 	const inner = sz - 2 * WALL_THICK;
 	const nzi = Math.max(1, Math.round(inner / CHUNK));
 	const cdi = inner / nzi;
-	const sillAt = (row: number, col: number, cols: number) =>
-		row % perStorey === 1 && kindAt(row, col, cols) === "window";
+	const sillAt = (row: number, col: number, cols: number, side: number, sideWall: boolean) =>
+		row % perStorey === 1 && kindAt(row, col, cols, side, sideWall) === "window";
 	const roomy = sx - 2 * WALL_THICK >= INTERIOR.least && inner >= INTERIOR.least;
 	// The way in: on the wall that looks toward the middle of the block (the front or back wall, if it's
 	// no further round than a side wall), off to one side of its middle, two rows tall.
@@ -432,7 +509,7 @@ export function building(
 	const doorRows = Math.ceil(1.98 / ch);
 	const onSide = Math.abs(cx) > Math.abs(cz);
 	const doorCols = onSide ? nzi + 2 : nx;
-	const doorWide = doorCols >= 8 ? 2 : 1;
+	const doorWide = extras.door ?? (doorCols >= 8 ? 2 : 1);
 	const doorFrom = Math.min(doorCols - 1 - doorWide, Math.round(doorCols * 0.62));
 	const doorSide = onSide ? (cx > 0 ? -1 : 1) : cz > 0 ? -1 : 1;
 	const hasDoor = roomy && doorRows <= ny && doorFrom >= 1;
@@ -454,7 +531,7 @@ export function building(
 					center: { x, y, z: cz + side * (sz / 2 - WALL_THICK / 2) },
 					half: { x: cw / 2, y: ch / 2, z: WALL_THICK / 2 },
 					kind: besideDoor(row, i, nx, side, false),
-					sill: sillAt(row, i, nx),
+					sill: sillAt(row, i, nx, side, false),
 				});
 			}
 		}
@@ -467,7 +544,7 @@ export function building(
 					center: { x: cx + side * (sx / 2 - WALL_THICK / 2), y, z },
 					half: { x: WALL_THICK / 2, y: ch / 2, z: cdi / 2 },
 					kind: besideDoor(row, k + 1, nzi + 2, side, true),
-					sill: sillAt(row, k + 1, nzi + 2),
+					sill: sillAt(row, k + 1, nzi + 2, side, true),
 				});
 			}
 		}
@@ -481,6 +558,19 @@ export function building(
 				kind: i === 0 || k === 0 || i === nx - 1 || k === nz - 1 ? "trim" : "roof",
 			});
 		}
+	}
+	let top: TopDef | undefined;
+	if (extras.top) {
+		const { at, of, rows } = extras.top;
+		const size = { x: of[0] * cw, z: of[1] * cd };
+		top = {
+			center: { x: cx - sx / 2 + at[0] * cw + size.x / 2, z: cz - sz / 2 + at[1] * cd + size.z / 2 },
+			size,
+			base: height,
+			wallTop: height + rows * CHUNK,
+			height: height + rows * CHUNK + ROOF_THICK,
+		};
+		block(chunks, top, rows, of);
 	}
 	const grid: StructureGrid = {
 		x0: cx - sx / 2,
@@ -517,7 +607,67 @@ export function building(
 					};
 		inside = furnish(chunks, name, { cx, cz, sx, sz }, { rows: ny, rowHeight: ch, perStorey }, use, kit, door);
 	}
-	return { name, center: { x: cx, z: cz }, size: { x: sx, z: sz }, height, palette, use, chunks, grid, inside };
+	const made: StructureDef = {
+		name,
+		center: { x: cx, z: cz },
+		size: { x: sx, z: sz },
+		height,
+		palette,
+		use,
+		chunks,
+		grid,
+		inside,
+		...(top && { top }),
+		...(extras.partOf && { partOf: extras.partOf }),
+	};
+	chunks.push(...hangOutside(made, FITTINGS, (x, z) => (underTop(made, x, z) ? tallest(made) : height)));
+	return made;
+}
+
+/**
+ * A block on a roof: plain walls as thick as any (the front and the back full width, the sides between them), so many
+ * rows of them, and a roof over them, a chunk to each of the squares it stands on. Nobody can get in, so there's no floor
+ * laid in it nor anything to see: only the roof it stands on.
+ */
+function block(chunks: ChunkDef[], top: TopDef, rows: number, [nx, nz]: readonly [number, number]): void {
+	const { center: c, size, base } = top;
+	const cw = size.x / nx;
+	const cd = size.z / nz;
+	const inner = size.z - 2 * WALL_THICK;
+	const nzi = Math.max(1, Math.round(inner / CHUNK));
+	const t = WALL_THICK / 2;
+	for (let row = 0; row < rows; row++) {
+		const y = base + (row + 0.5) * CHUNK;
+		for (const side of [-1, 1]) {
+			for (let i = 0; i < nx; i++) {
+				chunks.push({
+					center: { x: c.x - size.x / 2 + (i + 0.5) * cw, y, z: c.z + side * (size.z / 2 - t) },
+					half: { x: cw / 2, y: CHUNK / 2, z: t },
+					kind: "wall",
+				});
+			}
+			for (let k = 0; k < nzi; k++) {
+				chunks.push({
+					center: { x: c.x + side * (size.x / 2 - t), y, z: c.z - inner / 2 + ((k + 0.5) * inner) / nzi },
+					half: { x: t, y: CHUNK / 2, z: inner / nzi / 2 },
+					kind: "wall",
+				});
+			}
+		}
+	}
+	for (let i = 0; i < nx; i++) {
+		for (let k = 0; k < nz; k++) {
+			chunks.push({
+				center: {
+					x: c.x - size.x / 2 + (i + 0.5) * cw,
+					y: (top.wallTop + top.height) / 2,
+					z: c.z - size.z / 2 + (k + 0.5) * cd,
+				},
+				half: { x: cw / 2, y: ROOF_THICK / 2, z: cd / 2 },
+				kind: i === 0 || k === 0 || i === nx - 1 || k === nz - 1 ? "trim" : "roof",
+			});
+		}
+	}
 }
 
 /**
@@ -689,6 +839,24 @@ export function footprints(structures: readonly StructureDef[]): { x: number; z:
 export function keptOut(structures: readonly StructureDef[]): { x: number; z: number; hx: number; hz: number }[] {
 	return structures.filter((b) => !b.open || b.chunks.some((c) => c.pane || c.fitting)).map(footOf);
 }
+
+/** The ground under each of the buildings' awnings. */
+export function underAwnings(structures: readonly StructureDef[]): ReturnType<typeof keptOut> {
+	return structures.flatMap((b) =>
+		b.chunks
+			.filter((c) => c.fitting === "awning")
+			.map(({ center, half }) => ({ x: center.x, z: center.z, hx: half.x, hz: half.z })),
+	);
+}
+
+/** Is a point on the ground under the block on a building's roof (see `TopDef`)? */
+export const underTop = (b: Readonly<StructureDef>, x: number, z: number): boolean =>
+	b.top !== undefined &&
+	Math.abs(x - b.top.center.x) < b.top.size.x / 2 &&
+	Math.abs(z - b.top.center.z) < b.top.size.z / 2;
+
+/** How high the highest part of a building is: its roof, or what stands on it. */
+export const tallest = (b: Readonly<StructureDef>): number => b.top?.height ?? b.height;
 
 const footOf = (b: StructureDef) => ({ x: b.center.x, z: b.center.z, hx: b.size.x / 2, hz: b.size.z / 2 });
 
@@ -1127,12 +1295,18 @@ function fitOut(
 	}
 }
 
+/** How high the bank's wing is: two of the storeys that the rest of it has three of. */
+const WING = 6.2;
+
 /**
  * Where the petrol station's canopy stands on the ground: three posts down
  * each island of pumps (a pump either side of the middle one), so no panel
  * of its roof is more than a roof can carry from one.
  */
 const FORECOURT_POSTS = [-3, 0, 3].flatMap((x) => [17, 20].map((z) => ({ x, z })));
+
+/** Where the two of them stand on the ground as a round starts, the first of them first. */
+type Standing = readonly [{ x: number; z: number }, { x: number; z: number }];
 
 /**
  * Where a round can start. Each is on clear ground, the two of them seven
@@ -1146,13 +1320,22 @@ const FORECOURT_POSTS = [-3, 0, 3].flatMap((x) => [17, 20].map((z) => ({ x, z })
  *
  * The first is where everything that isn't a round starts (training, trials,
  * most tests). A round's is `startFor` its seed.
+ *
+ * `side` is where they stand instead for a fight that's seen from the side of
+ * them (two people playing each other), with the first of them on the left:
+ * for where that would otherwise look at a wall, with the street and everybody
+ * watching behind the camera.
  */
-export const STARTS: readonly { by: string; at: readonly [{ x: number; z: number }, { x: number; z: number }] }[] = [
+export const STARTS: readonly { by: string; at: Standing; side?: Standing }[] = [
 	{
 		by: "Kiosk",
 		at: [
 			{ x: -3.5, z: -16 },
 			{ x: 3.5, z: -16 },
+		],
+		side: [
+			{ x: 0, z: -9 },
+			{ x: 0, z: -15.5 },
 		],
 	},
 	{
@@ -1175,12 +1358,20 @@ export const STARTS: readonly { by: string; at: readonly [{ x: number; z: number
 			{ x: -24.9, z: -8.4 },
 			{ x: -20.2, z: -13.6 },
 		],
+		side: [
+			{ x: -20.2, z: -13.6 },
+			{ x: -24.9, z: -8.4 },
+		],
 	},
 	{
 		by: "Bank",
 		at: [
 			{ x: -24.7, z: 10.6 },
 			{ x: -19.1, z: 6.4 },
+		],
+		side: [
+			{ x: -24.7, z: 6.4 },
+			{ x: -19.1, z: 10.6 },
 		],
 	},
 	{
@@ -1213,8 +1404,11 @@ export const STARTS: readonly { by: string; at: readonly [{ x: number; z: number
  */
 export const startFor = (seed: number): number => (Math.abs(Math.trunc(seed)) * 5) % STARTS.length;
 
-/** The city block the fights happen in (`brickwork`: brick walls laid brick by brick; `start`: which of the STARTS). */
-export function cityArena(options: { brickwork?: boolean; start?: number } = {}): CityDef {
+/**
+ * The city block the fights happen in (`brickwork`: brick walls laid brick by brick; `start`: which of the STARTS;
+ * `side`: as it's best seen from the side of them).
+ */
+export function cityArena(options: { brickwork?: boolean; start?: number; side?: boolean } = {}): CityDef {
 	const blocks: ArenaBlock[] = [
 		{
 			kind: "ground",
@@ -1231,25 +1425,34 @@ export function cityArena(options: { brickwork?: boolean; start?: number } = {})
 	// (The first five keep their order: tests find them by it.)
 	const structures = [
 		building("Corner shop", -19, -19, 10, 8, 4.6, "brick", "shop", "grocer"),
-		building("Apartments", 19, -19, 9, 10, 12.4, "brick", "home", "flats"),
+		// (Its stairs come up in a hut on the roof.)
+		building("Apartments", 19, -19, 9, 10, 12.4, "brick", "home", "flats", {
+			top: { at: [1, 6], of: [3, 3], rows: 2 },
+		}),
 		building("Offices", -19, 19, 9, 9, 7.6, "glass", "office", "offices"),
 		building("Warehouse", 19, 19, 12, 9, 6.1, "brick", "store", "depot"),
 		building("Kiosk", 0, -21, 6, 5, 3.1, "stucco", "shop", "kiosk"),
-		// Along the sides of the block, between the corners: the streets are walled in.
-		building("Bank", -21, 0, 8, 10, 9.1, "concrete", "office", "bank"),
+		// Along the sides of the block, between the corners: the streets are walled in. (The bank has a lower wing up
+		// against it: a building of its own, the last of these.)
+		building("Bank", -21, 2, 8, 6, 9.1, "concrete", "office", "bank", { door: 2, against: { wall: 2, to: WING } }),
 		building("Diner", 21, 0, 8, 9, 4.6, "brick", "shop", "diner"),
 		// A petrol station: its shop at the back, and the forecourt's canopy over four pumps (see `cityProps`).
 		building("Petrol station", 0, 24, 8, 4, 3.6, "stucco", "shop", "station"),
-		// A thin tower and a bookshop either side of the kiosk, by where fights start.
-		building("Hotel", 8.5, -22.5, 5, 5, 15.4, "glass", "home", "hotel"),
+		// A thin tower, stepped back at the top, and a bookshop either side of the kiosk, by where fights start.
+		building("Hotel", 8.5, -22.5, 5, 5, 15.4, "glass", "home", "hotel", { top: { at: [0, 0], of: [3, 3], rows: 3 } }),
 		building("Bookshop", -9, -23, 5, 4, 6.1, "brick", "shop", "books"),
 		// And in the plaza itself, open to it: a newsstand, and a bus shelter with its back to it.
 		newsstand("Newsstand", -7, 6, 3, 2.4, 2.8),
 		busShelter("Bus shelter", 8.5, 4, 1.6, 4.5, 2.6),
 		// The petrol station's canopy, on posts down its two islands of pumps.
 		canopy("Forecourt", 0, 18.5, 9, 6, 4.6, "stucco", FORECOURT_POSTS),
+		building("Bank wing", -21, -3, 8, 4, WING, "concrete", "office", "strongroom", {
+			against: { wall: 0, to: WING },
+			partOf: "Bank",
+		}),
 	];
-	const [first, second] = (STARTS[options.start ?? 0] ?? (STARTS[0] as (typeof STARTS)[number])).at;
+	const place = STARTS[options.start ?? 0] ?? (STARTS[0] as (typeof STARTS)[number]);
+	const [first, second] = (options.side ? place.side : undefined) ?? place.at;
 	return {
 		name: "City block",
 		halfSize: HALF,

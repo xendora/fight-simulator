@@ -245,9 +245,10 @@ describe("what's drawn in the rubble's material", () => {
 			let furniture = 0;
 			for (const f of v.fittings) {
 				if (f.pane >= 0) continue;
-				const open = (city.structures[f.home] as StructureDef).open;
+				// (What's in what's open to the street, or on the outside of a building, is in the street's light.)
+				const out = (city.structures[f.home] as StructureDef).open || f.def.outside !== undefined;
 				for (let k = 0; k < f.parts.length; k++) {
-					expect(told(stuffOf(f.on.mesh), f.index + k).building).toBe(open ? -1 : f.home);
+					expect(told(stuffOf(f.on.mesh), f.index + k).building).toBe(out ? -1 : f.home);
 					furniture++;
 				}
 			}

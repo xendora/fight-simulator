@@ -91,7 +91,8 @@ export function makeOf(id: string | undefined): PadMake {
 	return "xbox";
 }
 
-const connected = (): Gamepad[] =>
+/** The gamepads there are. */
+export const connected = (): Gamepad[] =>
 	(typeof navigator.getGamepads === "function" ? navigator.getGamepads() : []).filter(
 		(p): p is Gamepad => p?.connected === true,
 	);
@@ -103,7 +104,10 @@ export function heldOn(pad: Gamepad): number {
 	return held;
 }
 
-/** Reads the gamepad being played with: of those there are, the one last touched (the first, till one has been). */
+/**
+ * Reads the gamepad being played with: of those there are, the one last touched (the first, till one has been). Or only
+ * ever the one (`only`, by its index), for whoever has one of their own (see pair.ts).
+ */
 export class GamepadSource {
 	/** Which it was that was last read. */
 	index = -1;
@@ -118,11 +122,20 @@ export class GamepadSource {
 	/** The left stick was clicked by being pushed hard, and hasn't been let go of since (see `SLIP`). */
 	private slipped = false;
 
-	constructor(private readonly table: PadBindings = PAD) {}
+	constructor(
+		private readonly table: PadBindings = PAD,
+		public only: number | null = null,
+	) {}
 
 	/** The one being played with, as it is now (null: there's none). */
 	get pad(): Gamepad | null {
-		return this.among(connected());
+		return this.among(this.there());
+	}
+
+	/** Those it can read. */
+	private there(): Gamepad[] {
+		const all = connected();
+		return this.only === null ? all : all.filter((p) => p.index === this.only);
 	}
 
 	private among(pads: readonly Gamepad[]): Gamepad | null {
@@ -148,7 +161,7 @@ export class GamepadSource {
 	}
 
 	sample(): PadSample | null {
-		const pads = connected();
+		const pads = this.there();
 		this.look(pads);
 		const pad = this.among(pads);
 		if (!pad) {

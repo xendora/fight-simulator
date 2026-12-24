@@ -53,7 +53,7 @@ describe("a foot on the ground", () => {
 			] as const) {
 				for (const way of WAYS) {
 					const what = `${pace}${held ? ", sprinting" : ""}, ${way} degrees`;
-					const { sim, pair, start, step } = await field(def);
+					const { pair, start, step } = await field(def);
 					const s = Math.sin(way * DEG);
 					const c = Math.cos(way * DEG);
 					// (As much room as there is, the way they're going.)
@@ -65,7 +65,7 @@ describe("a foot on the ground", () => {
 						step(makeInput(s * pace, c * pace, held));
 						// (A sprint starts with a dodge, which is looked at below.)
 						if (t < 36) continue;
-						prints.look(soles(pair, sim));
+						prints.look(soles(pair));
 						shins = Math.min(shins, between(pair.joints[0], ["kneeL", "ankleL"], ["kneeR", "ankleR"]));
 					}
 					expect(prints.slides.length, what).toBeGreaterThanOrEqual(2);
@@ -86,7 +86,7 @@ describe("a foot on the ground", () => {
 				[0, 0],
 			] as const) {
 				const what = `${def.name}, ${x}, ${z}`;
-				const { sim, pair, me, start, step } = await field(def);
+				const { pair, me, start, step } = await field(def);
 				start(0, 0);
 				for (let t = 0; t < 12; t++) step();
 				const prints = new Prints();
@@ -94,7 +94,7 @@ describe("a foot on the ground", () => {
 					const c = Math.cos(me.facing);
 					const s = Math.sin(me.facing);
 					step(makeInput(x * c + z * s, z * c - x * s, 0), 2 * t);
-					prints.look(soles(pair, sim));
+					prints.look(soles(pair));
 				}
 				// (It steps round, and doesn't turn like a figure on a stand.)
 				expect(prints.slides.length, what).toBeGreaterThan(5);
@@ -112,14 +112,14 @@ describe("a foot on the ground", () => {
 				[180, 3],
 			] as const) {
 				const what = `${def.name}, ${way} degrees`;
-				const { sim, pair, start, step } = await field(def);
+				const { pair, start, step } = await field(def);
 				start(0, 0);
 				const prints = new Prints();
 				for (let t = 0; t < 110; t++) {
 					const round = (turning * t) / 60 / DEG;
 					const to = (round + way) * DEG;
 					step(t < 12 ? NEUTRAL : makeInput(Math.sin(to), Math.cos(to), Button.Dodge), round);
-					if (t >= 36) prints.look(soles(pair, sim));
+					if (t >= 36) prints.look(soles(pair));
 				}
 				expect(prints.slides.length, what).toBeGreaterThan(3);
 				expect(Math.max(...prints.all()), what).toBeLessThan(0.03);
@@ -198,7 +198,7 @@ describe("a dodge", () => {
 		for (const def of heroes()) {
 			for (const way of [90, 180, 270]) {
 				const what = `${def.name}, ${way} degrees`;
-				const { sim, pair, me, start, step } = await field(def);
+				const { pair, me, start, step } = await field(def);
 				start(0, 0);
 				// (Stood long enough to have settled on their feet.)
 				for (let t = 0; t < 12; t++) step();
@@ -206,7 +206,7 @@ describe("a dodge", () => {
 				const down: number[] = [];
 				for (let t = 0; t < 24; t++) {
 					step(t === 0 ? makeInput(Math.sin(way * DEG), Math.cos(way * DEG), Button.Dodge) : NEUTRAL);
-					prints.look(soles(pair, sim));
+					prints.look(soles(pair));
 					for (const _ of pair.steps().filter((s) => s.who === 0)) down.push(t);
 				}
 				expect(me.action.kind, what).toBe("free");

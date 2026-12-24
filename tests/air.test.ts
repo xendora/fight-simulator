@@ -749,13 +749,14 @@ describe("Plummet", () => {
 
 	it("in the city, driven down from high enough onto a floor slab, they go through it", async () => {
 		// (A room is 2.7 m from floor to ceiling: caught in one, nobody is driven down fast enough to go
-		// through its floor. From over the roof, they are: through the roof, and on through the floor below.)
+		// through its floor. From over the roof, they are: through the roof, and on through the floor below. Clear of the
+		// hut at the head of the stairs, and the tank.)
 		const city = cityArena();
 		const apartments = city.structures.find((s) => s.name === "Apartments") as StructureDef;
 		const floors = apartments.inside?.floors as readonly number[];
 		const top = floors[floors.length - 1] as number;
 		const roof = apartments.height;
-		const sim = await place([16.2, -17, roof], [17.1, -17, roof], true);
+		const sim = await place([20.2, -20.5, roof], [21.1, -20.5, roof], true);
 		const d = sim.destruction;
 		if (!d) throw new Error("no city");
 		const [g, v] = sim.fighters;

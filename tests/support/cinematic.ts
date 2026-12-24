@@ -3,6 +3,7 @@ import { cityArena } from "../../src/content/city";
 import { type FighterDef, heroes, type Moveset } from "../../src/content/fighters";
 import { isOwnFinish } from "../../src/content/grabs";
 import { comboPaths, followsOf, hasMove, MOVES, type MoveId } from "../../src/content/moves";
+import { OWN_POWER } from "../../src/content/power";
 import { CINEMATIC } from "../../src/match";
 import { FighterAI } from "../../src/sim/ai/fighterAI";
 import type { FighterState } from "../../src/sim/fighter";
@@ -94,6 +95,8 @@ export async function round(seed: number, before?: Shown, deciding = false, who:
 			else if (e.type === "finish" && e.finish === "drive") did[e.who].add("wall drive");
 			else if (e.type === "springboard") did[e.who].add("springboard");
 			else if (e.type === "airJump") did[e.who].add("second jump");
+			else if (e.type === "clap" && e.down !== undefined) did[e.who].add("a thunderclap from the air");
+			else if (e.type === "clap" || e.type === "fault" || e.type === "lash") did[e.who].add("their own power");
 			else if (e.type === "ko") ko = e.tick;
 		}
 	}
@@ -158,6 +161,8 @@ const everythingFor = (set: Moveset) => [
 	"headbutt",
 	"their own finish to a grab",
 	"wall drive",
+	"their own power",
+	...(OWN_POWER[set] === "clap" ? ["a thunderclap from the air"] : []),
 	...(heroes().find((h) => h.moveset === set)?.airJump ? ["second jump"] : []),
 ];
 

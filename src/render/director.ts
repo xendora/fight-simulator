@@ -56,7 +56,7 @@ export const DIRECTING = {
 	impactEvery: 2.5,
 	/** Someone knocked down: a low shot on them, this long. */
 	downFor: 1.8,
-	/** A blast, a building coming down, a thunderclap: wide, this long. */
+	/** A blast, a building coming down, a thunderclap, a fault line: wide, this long. */
 	wideFor: 2.2,
 	/** After a flight ends, it stays behind the one who flew this long. */
 	flightAfter: 1,
@@ -105,7 +105,7 @@ export interface Cutting {
 	/** Someone knocked down: this shot of them, this long. */
 	downShot: ShotKind;
 	downFor: number;
-	/** A blast, a building coming down, a thunderclap. */
+	/** A blast, a building coming down, a thunderclap, a fault line. */
 	wideShot: ShotKind;
 	wideFor: number;
 	minShot: number;
@@ -792,7 +792,10 @@ export class Director {
 				this.cut({ kind: this.cutting.downShot, on: e.who, hold: this.cutting.downFor, scripted: false });
 			} else if (
 				free &&
-				(e.type === "explosion" || e.type === "clap" || (e.type === "collapse" && e.landed && e.strength >= 0.5))
+				(e.type === "explosion" ||
+					e.type === "clap" ||
+					e.type === "fault" ||
+					(e.type === "collapse" && e.landed && e.strength >= 0.5))
 			) {
 				this.cut({ kind: this.cutting.wideShot, on: this.striker, hold: this.cutting.wideFor, scripted: false });
 			}

@@ -16,6 +16,9 @@ export const RIGHT_STICK = 11;
 export const DPAD: readonly number[] = [12, 13, 14, 15];
 /** The one in the middle, with the maker's mark on it. */
 export const GUIDE = 16;
+/** What picks and what goes back in the menus (Xbox's A and B), whatever they do in a fight. */
+export const PAD_PICK = 0;
+export const PAD_BACK = 1;
 
 const DARK = "#15181e";
 const PALE = "#e9e9e3";

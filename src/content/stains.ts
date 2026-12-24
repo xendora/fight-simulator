@@ -18,10 +18,17 @@ export const STAINS = {
 		broke: { reach: [1, 1.9], much: 0.17, up: 3.2 },
 		wall: { reach: [0.7, 1.3], much: 0.5, out: 0.7 },
 		/** What there is of it in each stuff, next to stone; and how red brick's is (the rest of it is plaster). */
-		of: { brick: 1, concrete: 1, plaster: 1, glass: 0.25, wood: 0.35, metal: 0.1, soft: 0.3 } satisfies Record<
-			Made,
-			number
-		>,
+		of: {
+			brick: 1,
+			concrete: 1,
+			plaster: 1,
+			glass: 0.25,
+			wood: 0.35,
+			metal: 0.1,
+			tin: 0.1,
+			soft: 0.3,
+			canvas: 0.2,
+		} satisfies Record<Made, number>,
 		brick: 0.75,
 	},
 	/**

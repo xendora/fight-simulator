@@ -10,8 +10,10 @@ import {
 	SMASH,
 	STREET_DOOR,
 	type StructureDef,
+	tallest,
 } from "../content/city";
 import type { CloudKind } from "../content/dust";
+import { isOutside, OUTSIDE } from "../content/outside";
 import { type Destruction, FITTED, GONE, INTACT, LOOSE } from "../sim/destruction";
 import type { Rect } from "../sim/masonry";
 import type { Vec3 } from "../sim/vec";
@@ -20,7 +22,7 @@ import { walled } from "./ear";
 import type { Dusty } from "./effects";
 import { coloursOf, FLOORS, facade, indoor, PLASTER, paletteOf, SLAB } from "./facade";
 import { fractured } from "./fracture";
-import { type FittingPart, fittingParts, fittingTint, partColour, TINTED } from "./furniture";
+import { type FittingPart, fittingParts, fittingTint, partColour, TINTED, wreckParts } from "./furniture";
 import { flatGround, surrounds } from "./ground";
 import { look } from "./look";
 import { Panes } from "./panes";
@@ -146,10 +148,14 @@ interface Boxes {
 	dress: Dress;
 }
 
-/** A piece of furniture, a door, or a sheet of glass standing in the street, as drawn. */
+/** A piece of furniture, a door, what's on the outside of a building, or a sheet of glass standing in the street, as drawn. */
 interface Fitting {
-	/** The boxes it's made of, which mesh they're in, and the first of them there (-1 until its building is opened). */
+	/**
+	 * The boxes it's made of (and as they lie once it's off the outside of its building), which mesh they're in, and the
+	 * first of them there (-1 until its building is opened).
+	 */
 	parts: readonly FittingPart[];
+	wreck: readonly FittingPart[];
 	on: Boxes;
 	index: number;
 	/** The building it's in (an index into `buildings`), and its own colour. */
@@ -157,7 +163,7 @@ interface Fitting {
 	tint: number;
 	/**
 	 * Seen from outside, so drawn whether the building has been opened or not: a street door (or the window over one),
-	 * and everything in what's open to the street.
+	 * what's on the outside of it, and everything in what's open to the street.
 	 */
 	street: boolean;
 	/** Which of the street's sheets of glass it is (see `Panes`), or -1. */
@@ -168,6 +174,8 @@ interface Fitting {
 	grounded: boolean;
 	/** How it was last drawn: in its place, knocked loose, or not at all. */
 	shown: number;
+	/** How far it's cut away with the wall in front of it (see `cutAway`): 0 (whole) to 1 (gone). */
+	cut: number;
 }
 
 interface BuildingMeshes {
@@ -183,6 +191,9 @@ interface BuildingMeshes {
 	slotOf: Int32Array;
 	first: number;
 	box: THREE.Box3;
+	/** What's on the outside of it that hides what's behind it (`OutsideDef.hides`), and the box round it and those. */
+	hiding: Fitting[];
+	reach: THREE.Box3;
 	/** How far each chunk is cut away so a fighter behind it can be seen: 0 (whole) to 1 (gone). */
 	cut: Float32Array;
 	/** Some chunk is cut away (so there's easing back to do). */
@@ -263,24 +274,42 @@ function enters(
 ): number {
 	let t0 = Number.NEGATIVE_INFINITY;
 	let t1 = Number.POSITIVE_INFINITY;
-	const axes = [
-		[from.x - cx, dx, hx],
-		[from.y - cy, dy, hy],
-		[from.z - cz, dz, hz],
-	] as const;
-	for (const [p, d, h] of axes) {
-		if (Math.abs(d) < 1e-9) {
-			if (Math.abs(p) > h) return 1;
-			continue;
-		}
-		const u = (-h - p) / d;
-		const v = (h - p) / d;
+	// (An axis at a time, written out: it's asked some ten thousand times a frame, and mostly answers by the first of them.)
+	const px = from.x - cx;
+	if (Math.abs(dx) < 1e-9) {
+		if (Math.abs(px) > hx) return 1;
+	} else {
+		const u = (-hx - px) / dx;
+		const v = (hx - px) / dx;
+		t0 = Math.min(u, v);
+		t1 = Math.max(u, v);
+		if (t1 <= 0 || t0 >= 1) return 1;
+	}
+	const pz = from.z - cz;
+	if (Math.abs(dz) < 1e-9) {
+		if (Math.abs(pz) > hz) return 1;
+	} else {
+		const u = (-hz - pz) / dz;
+		const v = (hz - pz) / dz;
+		t0 = Math.max(t0, Math.min(u, v));
+		t1 = Math.min(t1, Math.max(u, v));
+		if (t1 < t0 || t1 <= 0 || t0 >= 1) return 1;
+	}
+	const py = from.y - cy;
+	if (Math.abs(dy) < 1e-9) {
+		if (Math.abs(py) > hy) return 1;
+	} else {
+		const u = (-hy - py) / dy;
+		const v = (hy - py) / dy;
 		t0 = Math.max(t0, Math.min(u, v));
 		t1 = Math.min(t1, Math.max(u, v));
 	}
 	if (t1 < t0 || t1 <= 0 || t0 >= 1) return 1;
 	return t0 <= 0 ? (inside ? 0 : 1) : t0;
 }
+
+/** Is a fitting out in the street: in what's open to it, or on the outside of a building? */
+const inStreet = (s: Readonly<StructureDef>, c: Readonly<ChunkDef>) => s.open === true || c.outside !== undefined;
 
 /** As far as anything in the block can lie in the shade of anything else in it (metres, along the way the sun comes). */
 const SUN_REACH = 70;
@@ -351,7 +380,7 @@ export class CityView {
 	private bricksDrawn = 0;
 	/** What's in the rooms, and what stands in the open under a roof. */
 	private readonly fittings: Fitting[] = [];
-	/** Every box of them (see `furnitureParts`): one mesh for what's indoors, and one for what's out in the street. */
+	/** Every box of them (see `furnitureParts`): one mesh for what's indoors, and one for what's out in the street, or on the outside of a building. */
 	private readonly furniture: Boxes;
 	private readonly street: Boxes;
 	/** The sheets of glass standing in the street (none, in a city with none). */
@@ -400,7 +429,7 @@ export class CityView {
 		const boxes = (open: boolean): Boxes => {
 			let n = 0;
 			for (const s of city.structures) {
-				if (Boolean(s.open) === open) for (const c of s.chunks) n += fittingParts(c).length;
+				for (const c of s.chunks) if (inStreet(s, c) === open) n += fittingParts(c).length;
 			}
 			// (One more than there are: the first is never anything, so the mesh is always drawn, whatever is shut.)
 			const mesh = new THREE.InstancedMesh(unit.toNonIndexed(), rubbleMat, n + 1);
@@ -477,10 +506,11 @@ export class CityView {
 			let wi = 0;
 			for (const [k, def] of structure.chunks.entries()) {
 				if (def.fitting || def.pane) {
-					const outside = structure.open === true;
+					const outside = inStreet(structure, def);
 					const tinted = def.fitting !== undefined && TINTED.has(def.fitting);
 					const fitting: Fitting = {
 						parts: fittingParts(def),
+						wreck: wreckParts(def),
 						on: outside ? this.street : this.furniture,
 						index: -1,
 						home: this.buildings.length,
@@ -494,8 +524,9 @@ export class CityView {
 						pane: def.pane ? sheets.indexOf(def) : -1,
 						chunk: first + k,
 						def,
-						grounded: def.center.y - def.half.y < 0.2,
+						grounded: !def.outside && def.center.y - def.half.y < 0.2,
 						shown: 0,
+						cut: 0,
 					};
 					this.fittings.push(fitting);
 					fittings.push(fitting);
@@ -537,8 +568,9 @@ export class CityView {
 							? new THREE.Color(colors.trim).multiplyScalar(darker * shade)
 							: broken;
 				const lie = lieOf(def.half);
-				// (A wall's outer face looks out of the building; a floor's or a roof's, up.)
-				const out = lie.n === "y" || def.center[lie.n] >= structure.center[lie.n] ? 1 : -1;
+				// (A wall's outer face looks out of the building, or of what stands on its roof; a floor's or a roof's, up.)
+				const middle = structure.top && def.center.y > structure.top.base ? structure.top.center : structure.center;
+				const out = lie.n === "y" || def.center[lie.n] >= middle[lie.n] ? 1 : -1;
 				const h = def.half;
 				const turn = isWindow && opens && lie.n !== "y" ? windowTurn(lie.n, out, !def.sill) : null;
 				const slot: Slot = {
@@ -575,10 +607,18 @@ export class CityView {
 				new THREE.Vector3(structure.center.x - structure.size.x / 2, 0, structure.center.z - structure.size.z / 2),
 				new THREE.Vector3(
 					structure.center.x + structure.size.x / 2,
-					structure.height,
+					tallest(structure),
 					structure.center.z + structure.size.z / 2,
 				),
 			);
+			const hiding = fittings.filter((f) => isOutside(f.def.fitting) && OUTSIDE[f.def.fitting].hides);
+			const reach = box.clone();
+			for (const { def } of hiding) {
+				const h = new THREE.Vector3(def.half.x, def.half.y, def.half.z);
+				reach.union(
+					new THREE.Box3().setFromCenterAndSize(this.p.copy(def.center as THREE.Vector3), h.multiplyScalar(2)),
+				);
+			}
 			const beside = neighbours(structure);
 			const ends: BuildingMeshes["ends"] = beside.map(() => []);
 			for (const [k, list] of beside.entries()) {
@@ -594,6 +634,8 @@ export class CityView {
 				slotOf,
 				first,
 				box,
+				hiding,
+				reach,
 				cut: new Float32Array(slots.length),
 				cutting: false,
 				fittings,
@@ -748,7 +790,7 @@ export class CityView {
 		// about this far below its middle.)
 		const size = this.destruction.size(i);
 		const under = 0.9 * Math.max(size.x, size.y, size.z);
-		if (this.terrain) this.p.y += this.terrain.settle(this.p.x, this.p.z, this.p.y - under);
+		if (this.terrain) this.p.y += this.terrain.settleHard(this.p.x, this.p.z, this.p.y - under);
 		this.q.set(was[o + 3] as number, was[o + 4] as number, was[o + 5] as number, was[o + 6] as number);
 		this.qb.set(now[o + 3] as number, now[o + 4] as number, now[o + 5] as number, now[o + 6] as number);
 		this.q.slerp(this.qb, alpha);
@@ -843,7 +885,7 @@ export class CityView {
 			const lerp = (j: number) => (was[o + j] as number) + ((now[o + j] as number) - (was[o + j] as number)) * alpha;
 			this.p.set(lerp(0), lerp(1), lerp(2));
 			const h = d.def(i).half;
-			if (this.terrain) this.p.y += this.terrain.settle(this.p.x, this.p.z, this.p.y - h.y);
+			if (this.terrain) this.p.y += this.terrain.settleHard(this.p.x, this.p.z, this.p.y - h.y);
 			this.q.set(was[o + 3] as number, was[o + 4] as number, was[o + 5] as number, was[o + 6] as number);
 			this.qb.set(now[o + 3] as number, now[o + 4] as number, now[o + 5] as number, now[o + 6] as number);
 			this.q.slerp(this.qb, alpha);
@@ -938,8 +980,9 @@ export class CityView {
 	}
 
 	/**
-	 * Every building shut: only its shell is drawn, and of all the furniture
-	 * only the street doors. What is in a building can't be seen until it is
+	 * Every building shut: only its shell is drawn, with what's on the outside
+	 * of it, and of all the furniture only the street doors. What is in a
+	 * building can't be seen until it is
 	 * opened, so it isn't drawn until then: `open` gives each piece of
 	 * furniture its place in its mesh, and draws the floors and inner walls.
 	 * (Nothing is made for it. The meshes are there, and drawn, from the start.)
@@ -951,6 +994,7 @@ export class CityView {
 			if (f.pane >= 0 && f.shown !== 0) this.panes?.show(f.pane, true);
 			f.index = -1;
 			f.shown = 0;
+			f.cut = 0;
 		}
 		for (const b of this.buildings) {
 			b.open = false;
@@ -989,30 +1033,30 @@ export class CityView {
 	/** Stand a fitting where it belongs (down in a crater, if one has been dug under it). */
 	private stand(f: Fitting): void {
 		if (f.index < 0) return;
-		this.put(f, this.placeOf(f));
+		this.put(f, f.cut >= 1 ? this.hidden : this.placeOf(f, 1 - f.cut));
 		f.shown = 0;
 	}
 
-	/** Where a fitting stands, turned as it is and at its size (in `m`). */
-	private placeOf(f: Fitting): THREE.Matrix4 {
+	/** Where a fitting stands, turned as it is and at its size, or a share of that (in `m`). */
+	private placeOf(f: Fitting, size = 1): THREE.Matrix4 {
 		const c = f.def.center;
 		const h = f.def.half;
 		const turn = f.def.turn ?? 0;
 		const along = turn % 2 === 0;
 		let y = c.y;
 		// (A sheet of glass is held by its posts, whatever becomes of the ground.)
-		if (f.grounded && f.pane < 0 && this.terrain) y += this.terrain.settle(c.x, c.z, c.y - h.y);
+		if (f.grounded && f.pane < 0 && this.terrain) y += this.terrain.settleHard(c.x, c.z, c.y - h.y);
 		return this.m.compose(
 			this.p.set(c.x, y, c.z),
 			this.q.setFromAxisAngle(this.o.set(0, 1, 0), (turn * Math.PI) / 2),
-			this.s.set((along ? h.x : h.z) * 2, h.y * 2, (along ? h.z : h.x) * 2),
+			this.s.set((along ? h.x : h.z) * 2, h.y * 2, (along ? h.z : h.x) * 2).multiplyScalar(size),
 		);
 	}
 
-	/** Each of a fitting's boxes, with the whole of it at `whole`; or, knocked over, without the paper that was on it. */
+	/** Each of a fitting's boxes, with the whole of it at `whole`; or, knocked over, as its wreck, without the paper that was on it. */
 	private put(f: Fitting, whole: THREE.Matrix4, bare = false): void {
 		const { mesh } = f.on;
-		for (const [k, part] of f.parts.entries()) {
+		for (const [k, part] of (bare ? f.wreck : f.parts).entries()) {
 			const gone = bare && part.sheets !== null;
 			mesh.setMatrixAt(f.index + k, gone ? this.hidden : this.part.multiplyMatrices(whole, part.place));
 		}
@@ -1031,12 +1075,14 @@ export class CityView {
 				if (f.shown !== 0 || (redig && f.grounded)) this.stand(f);
 				continue;
 			}
-			// (Knocked or flattened: a door off its hinges, or something reached it. The building is open.)
-			if (f.index < 0 || !(this.buildings[f.home] as BuildingMeshes).open) {
+			// (Knocked or flattened: a door off its hinges, or something reached it. The building is open. But not for the
+			// loss of a drainpipe.)
+			if (f.index < 0 || !(f.def.outside || (this.buildings[f.home] as BuildingMeshes).open)) {
 				this.open(this.buildings[f.home] as BuildingMeshes);
 			}
-			// (Just now: bits of it fly.)
-			if (f.shown === 0) this.splinter(f);
+			// (Just now: bits of it fly. And where it went to pieces as it landed: what it was made of.)
+			if (f.shown === 0) this.splinter(f, f.def.center);
+			else if (f.shown === 1 && d.inPieces(f.chunk)) this.staved(f);
 			if (state === GONE) {
 				if (f.shown === 2) continue;
 				this.put(f, this.hidden);
@@ -1047,11 +1093,12 @@ export class CityView {
 			const now = d.now;
 			const was = d.before;
 			const lerp = (k: number) => (was[o + k] as number) + ((now[o + k] as number) - (was[o + k] as number)) * alpha;
-			const h = f.def.half;
+			// (Off the outside of a building, it's drawn as the wreck of it is.)
+			const h = d.size(f.chunk);
 			const turn = f.def.turn ?? 0;
 			const along = turn % 2 === 0;
 			this.p.set(lerp(0), lerp(1), lerp(2));
-			if (this.terrain) this.p.y += this.terrain.settle(this.p.x, this.p.z, this.p.y - 0.45);
+			if (this.terrain) this.p.y += this.terrain.settleHard(this.p.x, this.p.z, this.p.y - 0.45);
 			this.q.set(was[o + 3] as number, was[o + 4] as number, was[o + 5] as number, was[o + 6] as number);
 			this.qb.set(now[o + 3] as number, now[o + 4] as number, now[o + 5] as number, now[o + 6] as number);
 			this.q.slerp(this.qb, alpha);
@@ -1169,11 +1216,17 @@ export class CityView {
 		}
 	}
 
+	/** A tank that has gone to pieces where it came down: its staves and its hoops, thrown about. */
+	private staved(f: Fitting): void {
+		const [x, y, z] = this.destruction.now.subarray(f.chunk * 7) as unknown as [number, number, number];
+		for (let k = 0; k < 4; k++) this.splinter(f, { x, y: y - 0.3 + 0.2 * k, z });
+	}
+
 	/**
 	 * A piece of furniture knocked loose or flattened: bits of what it's made of (splinters, scraps of cloth) fly off
 	 * it, and the papers on it.
 	 */
-	private splinter(f: Fitting): void {
+	private splinter(f: Fitting, at: Readonly<Vec3>): void {
 		if (f.pane >= 0) {
 			this.shards(f);
 			return;
@@ -1190,7 +1243,7 @@ export class CityView {
 			// (Out in the street, what's painted is sheet steel.)
 			const strips = part.made === "wood" || part.made === "metal" || (part.made === "paint" && f.street);
 			this.debris.burst(
-				f.def.center,
+				at,
 				this.spray.set(0, 0.3, 0),
 				Math.round(3 + 8 * much),
 				2.5,
@@ -1224,10 +1277,12 @@ export class CityView {
 	 * standing walls: 1 for all of it, less for the share of the way to the
 	 * first chunk still in its building, or to the wall round the block.
 	 * (Holes are holes: what's broken away is no longer in the way. Nor is a
-	 * sheet of glass in the street, nor the slim posts it stands between.) The
+	 * sheet of glass in the street, nor the slim posts it stands between; nor
+	 * a drainpipe. An awning is, for as long as it's up: it would fill the
+	 * picture. But it's no ceiling: `built`, only the building counts.) The
 	 * camera keeps to the near side of walls by this.
 	 */
-	clearTo(from: Readonly<Vec3>, to: Readonly<Vec3>): number {
+	clearTo(from: Readonly<Vec3>, to: Readonly<Vec3>, built = false): number {
 		const d = this.destruction;
 		const dx = to.x - from.x;
 		const dy = to.y - from.y;
@@ -1240,17 +1295,28 @@ export class CityView {
 			const c = w.center;
 			clear = Math.min(clear, enters(from, dx, dy, dz, c.x, c.y, c.z, w.half.x, 1000, w.half.z, false));
 		}
+		const misses = ({ min: lo, max: hi }: THREE.Box3) =>
+			enters(
+				from,
+				dx,
+				dy,
+				dz,
+				(lo.x + hi.x) / 2,
+				(lo.y + hi.y) / 2,
+				(lo.z + hi.z) / 2,
+				(hi.x - lo.x) / 2,
+				(hi.y - lo.y) / 2,
+				(hi.z - lo.z) / 2,
+				true,
+			) >= clear;
 		for (const b of this.buildings) {
-			const lo = b.box.min;
-			const hi = b.box.max;
-			const cx = (lo.x + hi.x) / 2;
-			const cy = (lo.y + hi.y) / 2;
-			const cz = (lo.z + hi.z) / 2;
-			if (
-				enters(from, dx, dy, dz, cx, cy, cz, (hi.x - lo.x) / 2, (hi.y - lo.y) / 2, (hi.z - lo.z) / 2, true) >= clear
-			) {
-				continue;
+			if (misses(b.reach)) continue;
+			for (const { chunk, def } of b.hiding) {
+				if (built || d.state(chunk) !== FITTED) continue;
+				const { center: c, half: h } = def;
+				clear = Math.min(clear, enters(from, dx, dy, dz, c.x, c.y, c.z, h.x, h.y, h.z, false));
 			}
+			if (misses(b.box)) continue;
 			for (const slot of b.slots) {
 				if (d.state(slot.chunk) !== INTACT) continue;
 				const def = d.def(slot.chunk);
@@ -1361,9 +1427,8 @@ export class CityView {
 	 * Follow the simulation: loose chunks move (between the last two ticks),
 	 * cleared ones vanish. A building between the camera and any of
 	 * `fighters` is cut open so they stay in view. (Only the side-on view
-	 * asks for that, of the fight on the title screen: the view from behind
-	 * the player passes none, keeps out of buildings itself, and leaves them
-	 * whole.)
+	 * asks for that, for whoever it has lost behind one with nowhere better to
+	 * go: the view from behind the player passes none, and leaves them whole.)
 	 */
 	update(alpha: number, camera: THREE.Camera, fighters: readonly Vec3[], dt: number): void {
 		this.ground?.update();
@@ -1515,7 +1580,8 @@ export class CityView {
 	/**
 	 * A building between the camera and a fighter is cut away just where it
 	 * hides them: the chunks along that line of sight shrink out of the way,
-	 * and the rest of the building (and any hole smashed through it) stays.
+	 * and what stands in its rooms there; and the rest of the building (and
+	 * any hole smashed through it) stays.
 	 */
 	private cutAway(b: BuildingMeshes, camera: THREE.Camera, fighters: readonly Vec3[], dt: number): void {
 		const d = this.destruction;
@@ -1527,39 +1593,47 @@ export class CityView {
 			this.ray.direction.set(f.x, f.y, f.z).sub(cam);
 			const len = this.ray.direction.length();
 			this.ray.direction.normalize();
-			const hit = this.ray.intersectBox(b.box, this.p);
+			// (What stands out from it can hide somebody by itself: an awning, over whoever's under it.)
+			const hit = this.ray.intersectBox(b.reach, this.p);
 			if (hit !== null && hit.distanceTo(cam) < len - 0.3) {
 				lines.push({ dx: this.ray.direction.x, dy: this.ray.direction.y, dz: this.ray.direction.z, len });
 			}
 		}
 		if (lines.length === 0 && !b.cutting) return;
 		const ease = 1 - Math.exp(-CUT_RATE * dt);
+		const hides = ({ center, half }: ChunkDef) =>
+			lines.some((l) => {
+				const ox = center.x - cam.x;
+				const oy = center.y - cam.y;
+				const oz = center.z - cam.z;
+				const t = ox * l.dx + oy * l.dy + oz * l.dz;
+				// Only what's in front of the fighter, not behind them.
+				if (t < 0 || t > l.len + 0.4) return false;
+				const off = Math.hypot(ox - l.dx * t, oy - l.dy * t, oz - l.dz * t);
+				return off < CUT_RADIUS + Math.max(half.x, half.y, half.z) * 0.5;
+			});
+		/** How far something is cut away now, that was so far a frame ago. */
+		const eased = (was: number, want: number) => {
+			const now = was + (want - was) * ease;
+			return Math.abs(now - want) < 0.02 ? want : now;
+		};
 		let any = false;
 		for (const [k, slot] of b.slots.entries()) {
 			if (d.state(slot.chunk) !== INTACT) continue;
-			const def = d.def(slot.chunk);
-			let want = 0;
-			for (const l of lines) {
-				const ox = def.center.x - cam.x;
-				const oy = def.center.y - cam.y;
-				const oz = def.center.z - cam.z;
-				const t = ox * l.dx + oy * l.dy + oz * l.dz;
-				// Only what's in front of the fighter, not behind them.
-				if (t < 0 || t > l.len + 0.4) continue;
-				const off = Math.hypot(ox - l.dx * t, oy - l.dy * t, oz - l.dz * t);
-				const reach = CUT_RADIUS + Math.max(def.half.x, def.half.y, def.half.z) * 0.5;
-				if (off < reach) want = 1;
-			}
 			const was = b.cut[k] as number;
-			if (was === want) {
-				if (want > 0) any = true;
-				continue;
-			}
-			let now = was + (want - was) * ease;
-			if (Math.abs(now - want) < 0.02) now = want;
-			b.cut[k] = now;
+			const now = eased(was, hides(d.def(slot.chunk)) ? 1 : 0);
 			if (now > 0) any = true;
+			if (now === was) continue;
+			b.cut[k] = now;
 			this.place(b, slot, now);
+		}
+		for (const f of b.fittings) {
+			if (f.shown !== 0 || f.index < 0) continue;
+			const now = eased(f.cut, hides(f.def) ? 1 : 0);
+			if (now > 0) any = true;
+			if (now === f.cut) continue;
+			f.cut = now;
+			this.stand(f);
 		}
 		b.cutting = any;
 	}

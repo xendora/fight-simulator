@@ -1,4 +1,5 @@
 import { MOVES } from "../content/moves";
+import { LASH } from "../content/power";
 import type { SimEvent } from "../sim/events";
 import type { Sim } from "../sim/sim";
 import { type Around, Loops } from "./around";
@@ -241,6 +242,13 @@ export class MovieSound {
 				case "clap":
 					s.thunderclap(locate(e.point), e.power);
 					s.impact(locate(e.point), 0.6 + 0.4 * e.power);
+					break;
+				case "fault":
+					s.pound(locate(e.point), e.power);
+					s.impact(locate(e.point), 0.5 + 0.4 * e.power);
+					break;
+				case "lash":
+					s.lashed(locate(e.point), e.power, LASH.out / 60);
 					break;
 				case "land":
 				case "slam":

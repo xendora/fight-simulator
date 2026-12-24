@@ -1,4 +1,5 @@
 import { MOVES, type MoveId } from "../content/moves";
+import { POWER_KINDS } from "../content/power";
 import type { SimEvent } from "../sim/events";
 import type { ActionKind, FighterState } from "../sim/fighter";
 
@@ -47,7 +48,7 @@ const STUCK: ReadonlySet<ActionKind> = new Set<ActionKind>([
 const THROWING: ReadonlySet<ActionKind> = new Set<ActionKind>([
 	"attack",
 	"tear",
-	"clap",
+	...POWER_KINDS,
 	"pounce",
 	"pounceMount",
 	"throw",

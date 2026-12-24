@@ -2,18 +2,19 @@ import type { App } from "../app";
 import { DIFFICULTIES, type Difficulty } from "../content/ai";
 import { STARTS } from "../content/city";
 import { CAUSES, type CauseId } from "../content/coach";
-import type { FighterDef } from "../content/fighters";
+import { type FighterDef, heroes } from "../content/fighters";
 import { opponentById, ROSTER } from "../content/ladder";
 import { LEVEL_NOTE, levelNumber, levelSaid } from "../content/levels";
 import { CHOICE_NAMES, LIGHT_CHOICES } from "../content/lights";
 import { LOOK_NAMES, type LookName } from "../content/looks";
 import { OUTLINES } from "../content/outlines";
 import { tollOf } from "../content/paper";
+import { OWN_POWER, POWER_NAMES } from "../content/power";
 import { SCENES, type Scene, sceneById } from "../content/scenes";
 import { wearing } from "../content/suits";
 import { isBent, PLAIN_TERMS, readTerms, type Terms } from "../content/terms";
-import { heldOn, PAD, padBoundTo, padToSave, rebindPad, resetPad } from "../input/gamepad";
-import { inHand } from "../input/inHand";
+import { connected, heldOn, PAD, padBoundTo, padToSave, rebindPad, resetPad } from "../input/gamepad";
+import { inHand, type PlaysOn } from "../input/inHand";
 import {
 	ACTIONS,
 	type Action,
@@ -27,7 +28,7 @@ import {
 	rebind,
 	resetKeys,
 } from "../input/keyboard";
-import { BACK, CROSS, DPAD, padPicture, START, STICK } from "../input/padPictures";
+import { BACK, CROSS, DPAD, PAD_BACK, PAD_PICK, padPicture, START, STICK } from "../input/padPictures";
 import type { Keeper } from "../progress/keeper";
 import { browserStore, exportCode, importCode, readSetting, writeSetting } from "../progress/profile";
 import { TRIALS } from "../progress/trial";
@@ -57,14 +58,17 @@ import {
 	titleGreeting,
 	whatBeatThem,
 } from "./progressScreens";
+import { PLAYERS, type SeatKey, Seats } from "./seats";
 import { fitPage, SIZE } from "./size";
 import { namedRow, termsBox, termsScreen } from "./termsScreen";
+import { padGone, twoScreen, versusSaid } from "./twoScreen";
 
 type Screen =
 	| "none"
 	| "title"
 	| "select"
 	| "terms"
+	| "two"
 	| "controls"
 	| "moves"
 	| "keys"
@@ -89,9 +93,24 @@ const remember = (key: string, value: string) => writeSetting(browserStore(), ke
 
 /** Seconds a held direction on a gamepad waits before it repeats, and between repeats. */
 const PAD_REPEAT = { first: 0.4, next: 0.14 };
-/** What picks and what goes back on a gamepad (A and B), whatever they do in a fight. */
-const PAD_PICK = 0;
-const PAD_BACK = 1;
+
+/** A gamepad as last read: which way it was pushed, what was held (a bit a button), and when a held direction next repeats. */
+interface PadRead {
+	dir: "" | "up" | "down" | "left" | "right";
+	buttons: number;
+	repeatAt: number;
+}
+
+/** The keyboard's keys for two people sitting down to a fight (see `Seats`): the menus' own, whatever is set for one. */
+const SEAT_KEYS: Readonly<Record<string, SeatKey>> = {
+	ArrowLeft: "left",
+	KeyA: "left",
+	ArrowRight: "right",
+	KeyD: "right",
+	KeyJ: "pick",
+	Enter: "pick",
+	NumpadEnter: "pick",
+};
 
 /** How long a screen that comes up by itself, over a fight, answers to nothing but the mouse (ms). */
 const SETTLE = 500;
@@ -179,6 +198,7 @@ export function controls(): [string, string][] {
 		keyFor("Clap"),
 		moveKeys(),
 	];
+	const powers = heroes().map((h) => `${h.name}'s ${POWER_NAMES[OWN_POWER[h.moveset]].name.toLowerCase()}`);
 	return [
 		[MV, inHand() === "keyboard" ? "Move" : `Move (or ${CROSS})`],
 		[J, "Jump (hold to leap higher, up to 8 m)"],
@@ -218,7 +238,7 @@ export function controls(): [string, string][] {
 		],
 		[`${P} / ${K}, sprinting`, "Running strike: Battering Ram / Comet Knee (the longer the run, the harder it lands)"],
 		[T, "Tear through: a dash through whatever is in the way (walls, cars), on the ground or in the air"],
-		[C, "Thunderclap: a shockwave that hurls everything in front of you (hold to charge it)"],
+		[C, `Your hero's own power (hold to gather it): ${powers.join(", ")}`],
 		[keyFor("moves"), "Full move list"],
 		[keyFor("pause"), "Pause"],
 	];
@@ -256,8 +276,11 @@ export class Menu {
 	private readonly teller: HTMLElement | null;
 	private told = "";
 	private telling = 0;
-	/** The gamepad as last read: which way it was pushed, what was held (a bit a button), and when a held direction next repeats. */
-	private pad = { dir: "", buttons: 0, repeatAt: 0 };
+	/** Each gamepad as last read, by its index. */
+	private readonly pads = new Map<number, PadRead>();
+	/** Two people sitting down to play each other (null: nobody has, yet), and whose gamepad the pause menu says has gone. */
+	private seats: Seats | null = null;
+	private goneShown: 0 | 1 | null = null;
 	/** This screen as it was written, and what the keys were called then (see `keysVersion`). */
 	private written = "";
 	private namedAt = -1;
@@ -382,7 +405,7 @@ export class Menu {
 		this.namedAt = keysVersion;
 		this.deafUntil = 0;
 		// (What's pressed from here on is the menu's, or the fight's again.)
-		this.app.human.inMenu = screen !== "none";
+		this.app.inMenu = screen !== "none";
 		if (this.pauseButton) this.pauseButton.hidden = screen !== "none" || !touchOnly();
 		this.el.hidden = screen === "none";
 		this.el.dataset.screen = screen;
@@ -476,10 +499,15 @@ export class Menu {
 
 	/** Called every frame: brings up the result when a match ends. */
 	update(): void {
+		// (One of two people's gamepads has gone, or is back; or they've taken up another, which is all that press does.
+		// Asked before the screen is written again for what's in hand, which would have it as nothing new.)
+		const gone = this.screen === "pause" && (this.app.pair?.missing ?? null) !== this.goneShown;
 		// (Where it's the keys that are being changed, picking up the gamepad is all that press does: what was chosen was a key.)
 		const other = this.open && this.namedAt !== keysVersion;
 		if (other) this.changeOver();
-		this.readPad(other && this.screen === "keys");
+		this.readPads(gone || (other && this.screen === "keys"));
+		if (gone) this.show("pause");
+		else if (this.screen === "two") this.seated();
 		const over = this.app.match?.phase === "matchOver";
 		if (over && !this.shownResult) this.bringResult();
 		if (!over) this.shownResult = false;
@@ -544,6 +572,8 @@ export class Menu {
 			this.app.settings.paused = true;
 			this.show("pause");
 		} else if (this.settling) return;
+		// (Sitting down to a fight, whoever has the keyboard takes back that they're ready, and then gets up.)
+		else if (this.screen === "two" && this.seatPress("keyboard", "back")) return;
 		else if (this.screen === "pause") this.act("resume");
 		else if (this.screen === "sure") this.act("notSure");
 		else if (this.screen === "moves") this.act("closeMoves");
@@ -555,7 +585,7 @@ export class Menu {
 		else if (this.screen === "terms") this.act("select");
 		else if (this.screen === "controls" || this.screen === "options") this.act("back");
 		else if (
-			["select", "daily", "ladder", "survival", "challenges", "records", "movie", "learned", "drilled"].includes(
+			["select", "two", "daily", "ladder", "survival", "challenges", "records", "movie", "learned", "drilled"].includes(
 				this.screen,
 			)
 		)
@@ -578,8 +608,9 @@ export class Menu {
 			this.act("moves");
 	}
 
+	/** (Without the few that are only there for the mouse, where the keys do the same another way.) */
 	private buttons(): HTMLButtonElement[] {
-		return [...this.el.querySelectorAll<HTMLButtonElement>("button:not([disabled])")];
+		return [...this.el.querySelectorAll<HTMLButtonElement>('button:not([disabled]):not([tabindex="-1"])')];
 	}
 
 	/**
@@ -691,6 +722,12 @@ export class Menu {
 			this.takeKey(this.waiting, e.code);
 			return;
 		}
+		const seat = this.screen === "two" ? SEAT_KEYS[e.code] : undefined;
+		// (What picks, held down, picks once: the press that sat them down would say they were ready as well.)
+		if (seat && ((seat === "pick" && e.repeat) || this.seatPress("keyboard", seat))) {
+			e.preventDefault();
+			return;
+		}
 		if (e.code === "ArrowDown" || e.code === "KeyS") this.step(1, false);
 		else if (e.code === "ArrowUp" || e.code === "KeyW") this.step(-1, false);
 		else if (e.code === "ArrowRight" || e.code === "KeyD") this.step(1, true);
@@ -738,32 +775,109 @@ export class Menu {
 	}
 
 	/**
-	 * The gamepad, read once a frame: the stick or D-pad moves the choice (repeating while held), A picks, B goes
-	 * back, Start pauses and resumes, and View shows the move list. Changing its buttons, the next to go down is the
-	 * one that's wanted (Start: not now). `deaf`: what's pressed this frame is nothing to it.
+	 * The gamepads, once a frame: the one being played with, or with two people playing, each one's own (and as they sit
+	 * down to it, whatever there is).
 	 */
-	private readPad(deaf = false): void {
-		const pad = this.app.human.gamepad.pad;
-		if (!pad) return;
+	private readPads(deaf = false): void {
+		const { human, pair } = this.app;
+		if (this.screen === "two") for (const pad of connected()) this.readSeat(pad);
+		else if (pair) for (const pad of connected().filter((p) => pair.has(p.index))) this.readPad(pad, deaf);
+		else if (human.gamepad.pad) this.readPad(human.gamepad.pad, deaf);
+	}
+
+	/** What has gone down on this one since it was last read (a bit a button), which way it's pushed, and whether that's a step that way. */
+	private look(pad: Gamepad): { fresh: number; dir: PadRead["dir"]; move: boolean } {
+		const was = this.pads.get(pad.index) ?? { dir: "", buttons: 0, repeatAt: 0 };
+		this.pads.set(pad.index, was);
 		const buttons = heldOn(pad);
-		const fresh = deaf ? 0 : buttons & ~this.pad.buttons;
-		this.pad.buttons = buttons;
+		const fresh = buttons & ~was.buttons;
+		was.buttons = buttons;
 		const held = (i: number) => (buttons >> i) & 1;
-		const pressed = (i: number) => ((fresh >> i) & 1) === 1;
 		const [up, down, left, right] = DPAD.map(held) as [number, number, number, number];
 		const x = (pad.axes[0] ?? 0) + right - left;
 		const y = (pad.axes[1] ?? 0) + down - up;
 		const dir = Math.abs(y) > 0.55 ? (y > 0 ? "down" : "up") : Math.abs(x) > 0.55 ? (x > 0 ? "right" : "left") : "";
 		const now = performance.now() / 1000;
 		let move = false;
-		if (dir !== this.pad.dir) {
-			this.pad.dir = dir;
-			this.pad.repeatAt = now + PAD_REPEAT.first;
+		if (dir !== was.dir) {
+			was.dir = dir;
+			was.repeatAt = now + PAD_REPEAT.first;
 			move = dir !== "";
-		} else if (dir !== "" && now >= this.pad.repeatAt) {
-			this.pad.repeatAt = now + PAD_REPEAT.next;
+		} else if (dir !== "" && now >= was.repeatAt) {
+			was.repeatAt = now + PAD_REPEAT.next;
 			move = true;
 		}
+		return { fresh, dir, move };
+	}
+
+	/**
+	 * Two people sitting down: any button on a gamepad that's nobody's takes the first side there is (but the one that goes
+	 * back, which is out of here), and from then on it's theirs.
+	 */
+	private readSeat(pad: Gamepad): void {
+		const { seats } = this;
+		// (Whoever presses first, if they both do at once: the other's is for the screen as it is then.)
+		const { fresh, dir, move } = this.look(pad);
+		if (!seats || (!fresh && !move)) return;
+		const back = ((fresh >> PAD_BACK) & 1) === 1;
+		if (seats.side(pad.index) !== null) {
+			// (The D-pad chooses, as the stick does.)
+			if (DPAD.reduce((left, i) => left & ~(1 << i), fresh)) this.seatPress(pad.index, back ? "back" : "pick");
+			else if (move && (dir === "left" || dir === "right")) this.seatPress(pad.index, dir);
+		} else if (back) this.act("title");
+		else if (fresh && seats.free !== null) this.sit(pad.index, seats.free);
+	}
+
+	/** Somebody takes this side, with what they've got. */
+	private sit(on: PlaysOn, side: 0 | 1): void {
+		if (!this.seats?.sit(on, side)) return;
+		this.onSound?.("pick");
+		this.show("two");
+	}
+
+	/** Something pressed on this by whoever has sat down with it: true if somebody has. */
+	private seatPress(on: PlaysOn, key: SeatKey): boolean {
+		const did = this.seats?.press(on, key) ?? null;
+		if (!did) return false;
+		this.onSound?.(did);
+		this.seatsStand();
+		return true;
+	}
+
+	/** How it stands with the two of them: the fight, if they're both ready, or else on the screen. */
+	private seatsStand(): void {
+		const set = this.seats?.set;
+		if (!set) {
+			this.show("two");
+			return;
+		}
+		this.show("none");
+		void this.app.startVersus(set.heroes, set.on);
+	}
+
+	/** Anybody whose gamepad has gone isn't sat down any more. */
+	private seated(): void {
+		const { seats } = this;
+		if (!seats) return;
+		const there = connected();
+		for (const i of [0, 1] as const) {
+			const { on } = seats.seats[i];
+			if (typeof on !== "number" || there.some((p) => p.index === on)) continue;
+			seats.leave(i);
+			this.show("two");
+		}
+	}
+
+	/**
+	 * A gamepad: the stick or D-pad moves the choice (repeating while held), A picks, B goes back, Start pauses and
+	 * resumes, and View shows the move list. Changing its buttons, the next to go down is the one that's wanted (Start:
+	 * not now). `deaf`: what's pressed this frame is nothing to it.
+	 */
+	private readPad(pad: Gamepad, deaf: boolean): void {
+		const seen = this.look(pad);
+		const { dir, move } = seen;
+		const fresh = deaf ? 0 : seen.fresh;
+		const pressed = (i: number) => ((fresh >> i) & 1) === 1;
 		if (pressed(START)) {
 			this.escape();
 			return;
@@ -832,6 +946,34 @@ export class Menu {
 				this.show("select");
 				this.el.querySelector<HTMLButtonElement>(`button[data-do="against"][data-arg="${this.against}"]`)?.focus();
 				break;
+			case "two":
+				// (From a fight of theirs they're both still there, to choose again; from the title it may be anybody, with
+				// anything, so nobody is yet, as the heroes chosen last. What's held on a gamepad now, to get here, takes no side.)
+				if (this.screen === "title" || !this.seats) {
+					const [one, two] = this.seats?.seats.map((s) => s.hero) ?? [];
+					this.seats = new Seats(app.fighterDefs.length, one ?? this.hero, two ?? this.hero + 1);
+				}
+				this.seats.again();
+				for (const pad of connected()) this.look(pad);
+				this.seated();
+				this.show("two");
+				break;
+			case "sit":
+				// (A button on the screen: whoever has the keyboard, or the mouse that goes with it.)
+				this.sit("keyboard", arg === "1" ? 1 : 0);
+				break;
+			case "ready": {
+				const seat = this.seats?.seats[arg === "1" ? 1 : 0];
+				if (seat) seat.ready = !seat.ready;
+				this.seatsStand();
+				break;
+			}
+			case "seatHero": {
+				const [side, hero] = (arg ?? "").split(":");
+				this.seats?.choose(side === "1" ? 1 : 0, this.heroAt(hero));
+				this.show("two");
+				break;
+			}
 			case "terms":
 				this.show("terms");
 				break;
@@ -1259,6 +1401,8 @@ export class Menu {
 					${touch ? '<p class="menu-hint warn needs">This game is played with a keyboard or a gamepad. With only a touch screen you can watch it: the movies and cinematic mode.</p>' : ""}
 					${keeper ? titleGreeting(keeper) : ""}
 					<nav>${touch ? films + show : ""}${learned ? "" : learn}${keeper ? btn("Today's fight", "daily", { first: learned && !touch }) : ""}${btn("Fight", "select", { first: learned && !keeper && !touch })}${
+						touch ? "" : btn("Two players", "two")
+					}${
 						keeper ? `${btn("Ladder", "ladder")}${btn("Survival", "survival")}${btn("Challenges", "challenges")}` : ""
 					}${btn("Training", "training")}${learned ? learn : ""}${touch ? "" : show + films}${keeper ? btn("Records", "records") : ""}${btn("Controls", "controls")}${btn("Options", "options")}</nav>
 					${touch ? "" : `<p class="menu-hint">${this.waysRound()}</p>`}</div>`;
@@ -1309,6 +1453,8 @@ export class Menu {
 					keeper ? "wide" : "",
 				);
 			}
+			case "two":
+				return this.seats ? twoScreen(this.seats, (def) => wearing(def, keeper?.suitOf(def.name)), btn) : "";
 			case "terms":
 				return termsScreen(this.terms, btn);
 			case "controls": {
@@ -1421,7 +1567,7 @@ export class Menu {
 							? `${btn("Show me", "showTrial")}${btn("Next trial", "nextTrial")}`
 							: app.mode === "movie"
 								? btn("Watch from the start", "rematch")
-								: app.mode === "cinematic" || (app.mode === "match" && app.kind === "match")
+								: app.mode === "cinematic" || app.versus || (app.mode === "match" && app.kind === "match")
 									? btn("Restart match", "rematch")
 									: app.atStake
 										? {
@@ -1430,8 +1576,9 @@ export class Menu {
 												survival: btn("Give up this run", "leave"),
 											}[app.atStake]
 										: "";
+				this.goneShown = app.pair?.missing ?? null;
 				return panel(
-					`<h2>Paused</h2>
+					`<h2>Paused</h2>${padGone(this.goneShown)}
 					<nav>${btn("Resume", "resume", { first: true })}${restart}${app.mode === "movie" ? "" : btn("Move list", "moves")}${btn("Controls", "controls")}${btn("Options", "options")}${btn("Quit to title", "title")}</nav>`,
 					"",
 					"narrow",
@@ -1482,17 +1629,22 @@ export class Menu {
 				const m = app.match;
 				if (!m) return "";
 				const [one, two] = app.sim.fighters;
-				const names: [string, string] = [one.def.name, two.def.name];
+				// (Two people playing: it's between the two of them, and nothing of it is the player's own to be told.)
+				const { versus } = app;
+				const same = one.def.name === two.def.name;
+				const names: [string, string] = versus && same ? [...PLAYERS] : [one.def.name, two.def.name];
 				// (In cinematic mode nobody is playing: it's whoever won.)
-				const watching = app.mode === "cinematic";
+				const watching = app.mode === "cinematic" || versus !== null;
+				const between = versus && versusSaid(versus, m.winner);
 				const head =
-					m.winner === null
+					between?.head ??
+					(m.winner === null
 						? "DRAW"
 						: watching
 							? `${(names[m.winner] ?? "").toUpperCase()} WINS`
 							: m.winner === 0
 								? "YOU WIN"
-								: "YOU LOSE";
+								: "YOU LOSE");
 				const rounds = m.results
 					.map((r, i) => {
 						const who = r.winner === null ? "Draw" : names[r.winner];
@@ -1518,7 +1670,7 @@ export class Menu {
 				const run = app.ladder;
 				const lasting = app.survival;
 				const go = watching
-					? btn("Watch again", "rematch", { first: true })
+					? btn(versus ? "Rematch" : "Watch again", "rematch", { first: true })
 					: app.kind === "daily"
 						? btn("Try again", "rematch", { first: true })
 						: app.kind === "ladder" && run
@@ -1530,7 +1682,11 @@ export class Menu {
 									? btn(`Wave ${lasting.wave.n + 1}`, "nextWave", { first: true })
 									: btn("New run", "rematch", { first: true })
 								: btn("Rematch", "rematch", { first: true });
-				const change = watching || app.kind !== "match" ? "" : btn("Change fighter", "select");
+				const change = versus
+					? btn("Change fighters", "two")
+					: watching || app.kind !== "match"
+						? ""
+						: btn("Change fighter", "select");
 				// (Ended by a knockout, in a fight of the player's own: a clip of it, to keep or to share.)
 				const clip =
 					this.onClip && app.finalKnockout
@@ -1544,7 +1700,7 @@ export class Menu {
 				return panel(
 					`<div class="spread"><div>
 					<h1>${head}</h1>
-					<p class="menu-note">${names[0]} ${m.wins[0]} – ${m.wins[1]} ${names[1]} · ${watching ? "cinematic mode" : against}</p>
+					<p class="menu-note">${names[0]} ${m.wins[0]} – ${m.wins[1]} ${names[1]}${between ? between.tally : ` · ${watching ? "cinematic mode" : against}`}</p>
 					${beaten.body}${extras.body}
 					<table>${rounds}</table>
 					${keeper && !watching ? goalsBox(keeper, false) : ""}

@@ -7,6 +7,7 @@ import { type CityDef, footprints } from "../content/city";
 import { STAINS } from "../content/stains";
 import { craterTexture } from "./effects";
 import { groundTexture } from "./ground";
+import { KerbView } from "./kerbView";
 import { look } from "./look";
 import { PavingPieces } from "./pavingPieces";
 import { plainMaterial, plainSheet } from "./plain";
@@ -56,6 +57,9 @@ interface Crack {
  * and breaks out each stone from the sheet it keeps, the slabs heaved up out
  * of their beds are real pieces (`pieces`), and there's no patch of cracks
  * over a crater, nor bare earth but where the stones are gone.
+ *
+ * The roads lie a kerb lower than the pavements and the plaza, and the kerb
+ * stones between them are drawn as what they are (`kerbs`).
  */
 export class TerrainView {
 	readonly group = new THREE.Group();
@@ -77,6 +81,8 @@ export class TerrainView {
 	readonly paving: PavingDamage | null = null;
 	/** The paving lying out of its bed. */
 	private readonly pieces: PavingPieces | null = null;
+	/** The kerb stones (null where the ground was laid all on one level). */
+	private readonly kerbs: KerbView | null = null;
 	private sheetSeen = -1;
 	/** What lies on the ground (null out on the plain), as the mesh carries it: see src/anim/stains.ts. */
 	readonly stains: Stains | null = null;
@@ -120,6 +126,15 @@ export class TerrainView {
 			this.paving = new PavingDamage(new Paving(city), terrain, data, footprints(city.structures));
 			this.pieces = new PavingPieces(this.paving, terrain, city);
 			this.group.add(this.pieces.group);
+		}
+		const { levels } = terrain;
+		if (levels) {
+			const laid = this.paving?.paving ?? new Paving(city);
+			this.kerbs = new KerbView(terrain, levels, laid, material, this.lit, this.lit);
+			this.kerbs.group.position.y = this.ground.position.y;
+			this.group.add(this.kerbs.group);
+			// (Laid as low as it is before anything has happened to it.)
+			this.reshape([0, terrain.n, 0, terrain.n]);
 		}
 
 		// Cracked patches: flat discs whose points are set down onto the ground wherever they're laid.
@@ -288,8 +303,10 @@ export class TerrainView {
 		if (!stains?.dirty || !lain) return;
 		const [, , from, to] = stains.dirty;
 		const row = this.terrain.n + 1;
-		if (this.lit) changed(lain, from * row, (to - from + 1) * row);
-		else this.reshape(stains.dirty);
+		if (this.lit) {
+			changed(lain, from * row, (to - from + 1) * row);
+			this.kerbs?.take(stains.dirty, null, stains.bytes);
+		} else this.reshape(stains.dirty);
 		stains.clean();
 	}
 
@@ -314,7 +331,10 @@ export class TerrainView {
 		return s;
 	}
 
-	/** Take the terrain's heights (and how scorched it is) for a patch of the mesh, and relight it. */
+	/**
+	 * Take the terrain's heights (and how scorched it is) for a patch of the mesh, and relight it: by how it's been dug,
+	 * not by how it was laid, as what slopes down to a road is under the kerb stones.
+	 */
 	private reshape([i0, i1, j0, j1]: [number, number, number, number]): void {
 		const t = this.terrain;
 		const row = t.n + 1;
@@ -322,6 +342,7 @@ export class TerrainView {
 		const nor = this.normal.array as Float32Array;
 		const col = this.color.array as Float32Array;
 		const h = t.heights;
+		const laid = t.levels?.base;
 		const at = (i: number, j: number) =>
 			h[Math.max(0, Math.min(t.n, j)) * row + Math.max(0, Math.min(t.n, i))] as number;
 		const from = Math.max(0, j0 - 1);
@@ -329,7 +350,7 @@ export class TerrainView {
 		for (let j = from; j <= to; j++) {
 			for (let i = Math.max(0, i0 - 1); i <= Math.min(t.n, i1 + 1); i++) {
 				const k = j * row + i;
-				pos[k * 3 + 1] = h[k] as number;
+				pos[k * 3 + 1] = (h[k] as number) + (laid ? (laid[k] as number) : 0);
 				// The slope, from the neighbours either side.
 				const sx = (at(i + 1, j) - at(i - 1, j)) / (2 * t.cell);
 				const sz = (at(i, j + 1) - at(i, j - 1)) / (2 * t.cell);
@@ -356,6 +377,7 @@ export class TerrainView {
 		}
 		// (Only the rows that changed are sent to the graphics card: whole, it's 2 MB.)
 		for (const a of [this.position, this.normal, this.color]) changed(a, from * row, (to - from + 1) * row);
+		this.kerbs?.take([i0 - 1, i1 + 1, from, to], col, null);
 	}
 
 	/**

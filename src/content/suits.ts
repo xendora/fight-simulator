@@ -1,4 +1,5 @@
 import type { FighterDef, HeroLook, Smear } from "./fighters";
+import { unlike } from "./sight";
 
 /**
  * Suits a player can earn for their hero: new colours for the suit and the
@@ -347,4 +348,29 @@ export function wearing(def: FighterDef, suit: Suit | undefined): FighterDef {
 		smear: c.smear,
 	};
 	return { ...def, look };
+}
+
+/** What's seen of a hero, in both looks: most of the body, and then the rest of their suit and their cape. */
+function seen({ look }: FighterDef): { most: number[]; rest: number[] } {
+	const cape = (c: { color: number } | undefined) => c?.color ?? look.primary;
+	const plain = look.gritty ?? look;
+	return {
+		most: [look.primary, plain.primary],
+		rest: [look.secondary, cape(look.cape), plain.secondary, cape(plain.cape)],
+	};
+}
+
+/**
+ * The same hero in the suit least like the one they have on, whether anybody has earned it or not: for when two people
+ * have both chosen them, and each has to know which is theirs (whatever colours they can tell apart: see sight.ts).
+ */
+export function wornApart(def: FighterDef, hero: FighterDef): FighterDef {
+	const on = seen(def);
+	const apart = (other: FighterDef) => {
+		const { most, rest } = seen(other);
+		const trim = rest.map((c, i) => unlike(c, on.rest[i] ?? c)).reduce((sum, d) => sum + d, 0) / rest.length;
+		return Math.min(...most.map((c, i) => unlike(c, on.most[i] ?? c))) + 0.2 * trim;
+	};
+	const others = suitsFor(hero.name).map((suit) => wearing(hero, suit));
+	return others.reduce((best, other) => (apart(other) > apart(best) ? other : best), def);
 }

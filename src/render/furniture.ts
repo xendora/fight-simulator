@@ -1,5 +1,6 @@
 import * as THREE from "three/webgpu";
 import { type ChunkDef, FITTING_WAYS, FITTINGS, type FittingKind, INTERIOR, STREET_DOOR } from "../content/city";
+import { CANVAS, OUTSIDE } from "../content/outside";
 import { STOCKED } from "../content/rooms";
 import { look, muted } from "./look";
 import type { Stuff } from "./rubble";
@@ -9,7 +10,9 @@ import type { Stuff } from "./rubble";
  * content/rooms.ts): a home's sofa, bed and cooker, a shop's shelves and its
  * till, a diner's booths, a bank's tellers, desks, racks of cartons, doors.
  * And what stands in the open: a shelter's bench and what holds its glass, a
- * newsstand's racks and its stall. Each is a few boxes, each box a colour,
+ * newsstand's racks and its stall; and what's on the outside of the buildings
+ * (content/outside.ts), their awnings and drainpipes, and the plant and the
+ * tanks on their roofs. Each is a few boxes, each box a colour,
  * and fills a unit box (so the same shape is drawn at whatever size its
  * fitting is): its width along x, its back at −z (against the wall) and its
  * front at +z. Most are written in centimetres (`cm`).
@@ -27,7 +30,11 @@ function tone(hex: number): number {
 	return look().shading === "pbr" ? muted(hex, 1.2) : hex;
 }
 
-/** (`sheets`: not fixed to it, so gone when it's knocked. Paper, so many sheets of it flying; or 0, none.) */
+/**
+ * (`sheets`: not fixed to it, so gone when it's knocked. Paper, so many sheets of it flying; or 0, none. `drop`: its
+ * front is so much lower than its back, which is where it says: a sloping canvas. `turn`: turned about its own middle,
+ * so far round, looking down: only in something as deep as it's wide.)
+ */
 type Part = readonly [
 	x0: number,
 	x1: number,
@@ -37,6 +44,8 @@ type Part = readonly [
 	z1: number,
 	color: number,
 	sheets?: number,
+	drop?: number,
+	turn?: number,
 ];
 
 /** What's drawn of boxes: the fittings, and what holds a shelter's sheet of glass (`ChunkDef.pane`). */
@@ -74,6 +83,11 @@ const LIT = 0x86b8de;
 const CARD = 0xb58d5c;
 const CARD_DARK = 0x9b7547;
 const TAPE = 0xdcc691;
+/** What's on the outside of a building: painted iron, galvanised steel, a casing out in the weather for years. */
+const IRON = 0x39443f;
+const ZINC = 0x9fa5a6;
+const ZINC_DARK = 0x6c7274;
+const CASINGS = [0xc9c4b4, 0xb4b6b2, 0xbfae8c];
 const LEAF = 0x4f7f42;
 const LEAF_DARK = 0x376232;
 const POT = 0x9c5c40;
@@ -102,9 +116,20 @@ function legs(top: number, thick: number, color: number, inset = 0.03): Part[] {
 /** Boxes given in centimetres, from a fitting's left side, the floor and its back, as shares of its size. */
 function cm(kind: FittingKind, boxes: readonly Part[]): Part[] {
 	const { w, h, d } = FITTINGS[kind];
-	return boxes.map(([x0, x1, y0, y1, z0, z1, ...rest]) => {
+	return boxes.map(([x0, x1, y0, y1, z0, z1, color, sheets, drop, turn]) => {
 		const [x, y, z] = [0.01 / w, 0.01 / h, 0.01 / d];
-		return [x0 * x, x1 * x, y0 * y, y1 * y, z0 * z, z1 * z, ...rest] as const;
+		return [x0 * x, x1 * x, y0 * y, y1 * y, z0 * z, z1 * z, color, sheets, drop && drop * y, turn] as const;
+	});
+}
+
+/** Something round, as near as boxes get to it: eight-sided, `wide` across, about the middle of its fitting (centimetres). */
+function drum(middle: number, wide: number, y0: number, y1: number, color: number): Part[] {
+	const [half, side] = [wide / 2, wide * 0.2071];
+	return [0, 1, 2, 3].map((k): Part => {
+		// (Each a hair lower than the last, so that no two of their tops are in one plane.)
+		const top = y1 - 0.3 * k;
+		const [a, b, c, d] = [middle - half, middle + half, middle - side, middle + side];
+		return [a, b, y0, top, c, d, color, undefined, undefined, (k * Math.PI) / 4];
 	});
 }
 
@@ -743,8 +768,129 @@ function parts(kind: Boxed, variant: number): Part[] {
 				...lines,
 			];
 		}
+		case "awning": {
+			// Canvas from under its rail down to the bar in front, and a valance hanging from that; its stripes sewn on, a
+			// little longer than the rest of it.
+			const { cloth, other, stripes } = CANVAS[variant % CANVAS.length] as (typeof CANVAS)[number];
+			const out: Part[] = [
+				[0, 150, 66, 72, 0, 5, STEEL],
+				[0, 150, 16, 19, 88, 91, STEEL],
+				[1, 4, 16, 18.5, 0, 90, STEEL],
+				[146, 149, 16, 18.5, 0, 90, STEEL],
+				[0, 150, 70, 71.2, 1, 93, cloth, undefined, 51],
+				[0, 150, 3, 20, 92, 93.2, cloth],
+			];
+			if (stripes === 0) out.push([0, 150, 2, 5.5, 91.4, 93.8, other]);
+			const band = 150 / (2 * stripes + 1);
+			for (let k = 0; k < stripes; k++) {
+				const x = band * (2 * k + 1);
+				out.push([x, x + band, 69.4, 71.8, 1.2, 93.2, other, undefined, 51], [x, x + band, 0, 20, 91.4, 93.8, other]);
+			}
+			return cm(kind, out);
+		}
+		case "aircon": {
+			const casing = CASINGS[variant % CASINGS.length] as number;
+			const louvres = [13, 21, 29, 37].map((y): Part => [5, 47, y, y + 4, 38.6, 40.4, casing]);
+			return cm(kind, [
+				[0, 78, 5, 50, 0, 39, casing],
+				[4, 48, 9, 46, 38, 39.6, BLACK],
+				...louvres,
+				[52, 74, 9, 46, 38, 39.8, ZINC_DARK],
+				[55, 71, 33, 42, 39, 40.6, BLACK],
+				[9, 13, 0, 5, 0, 36, STEEL],
+				[65, 69, 0, 5, 0, 36, STEEL],
+			]);
+		}
+		case "pipe": {
+			// (Its foot turns out over the pavement; at its head is the box the gutter runs into.)
+			const out: Part[] = [
+				[2.5, 10.5, 0, 300, 3, 11, IRON],
+				[1, 12, 287, 299, 1.5, 12.5, IRON],
+				[0, 13, 146, 152, 0, 5, IRON],
+			];
+			if (variant === 0) out.push([2.5, 10.5, 0, 12, 7, 17, IRON, undefined, 7]);
+			if (variant === 2) out.push([-6, 19, 278, 300, 0, 17, IRON], [-3, 16, 268, 278, 1, 14, IRON]);
+			return cm(kind, out);
+		}
+		case "fan": {
+			// Plant: louvres back and front, and a fan in the top of it.
+			const louvres = [20, 32, 44, 56].flatMap((y): Part[] => [
+				[7, 123, y, y + 6, 88, 90.8, ZINC],
+				[7, 123, y, y + 6, -0.8, 2, ZINC],
+			]);
+			return cm(kind, [
+				[4, 126, 0, 9, 8, 18, STEEL],
+				[4, 126, 0, 9, 72, 82, STEEL],
+				[0, 130, 9, 76, 0, 90, ZINC],
+				[5, 125, 14, 70, -0.4, 90.4, BLACK],
+				...louvres,
+				[22, 108, 76, 85, 6, 84, ZINC_DARK],
+				[28, 102, 84, 85.6, 12, 78, BLACK],
+				[28, 102, 85, 86, 43, 47, ZINC],
+				[63, 67, 85, 86.4, 12, 78, ZINC],
+			]);
+		}
+		case "vent":
+			return cm(kind, [
+				[3, 43, 0, 4, 3, 43, ZINC_DARK],
+				[13, 33, 4, 54, 13, 33, ZINC],
+				[1, 45, 52, 61, 1, 45, ZINC],
+				[8, 38, 61, 72, 8, 38, ZINC],
+			]);
+		case "flue":
+			return cm(kind, [
+				[4, 46, 0, 9, 4, 46, ZINC_DARK],
+				[13, 37, 9, 152, 13, 37, CHROME],
+				[11.5, 38.5, 48, 53, 11.5, 38.5, ZINC_DARK],
+				[11.5, 38.5, 100, 105, 11.5, 38.5, ZINC_DARK],
+				[15, 35, 152, 161, 23, 27, BLACK],
+				[6, 44, 161, 165, 6, 44, ZINC],
+				[14, 36, 165, 170, 14, 36, ZINC],
+			]);
+		case "tank": {
+			// A water tank of staves and hoops, under a hat, on a frame of steel. (Its wreck's lies folded under it.)
+			const wreck = variant === WRECKED;
+			const at = wreck ? 16 : 97;
+			const out: Part[] = [
+				...posts(190, 190, 0, at - 9, 9, STEEL, 16),
+				[12, 178, at - 9, at, 22, 32, STEEL],
+				[12, 178, at - 9, at, 158, 168, STEEL],
+				[14, 176, at * 0.42, at * 0.42 + 5, 18, 23, STEEL],
+				[14, 176, at * 0.42, at * 0.42 + 5, 167, 172, STEEL],
+				...drum(95, 172, at, at + 158, WOOD),
+				...drum(95, 175, at + 26, at + 31, STEEL),
+				...drum(95, 175, at + 76, at + 81, STEEL),
+				...drum(95, 175, at + 126, at + 131, STEEL),
+				...drum(95, 184, at + 158, at + 168, WOOD_DARK),
+				...drum(95, 128, at + 168, at + 178, WOOD_DARK),
+				...drum(95, 66, at + 178, at + 187, WOOD_DARK),
+			];
+			return cm(kind, out).map(([x0, x1, y0, y1, ...rest]) => {
+				const k = wreck ? 1 / OUTSIDE.tank.wreck[1] : 1;
+				return [x0, x1, y0 * k, y1 * k, ...rest] as const;
+			});
+		}
+		case "aerial": {
+			const rods = [12, 31, 50, 69, 88, 107].map((x, k): Part => [x, x + 2, 187, 189, 6 - k, 44 + k, CHROME]);
+			return cm(kind, [
+				[48, 72, 0, 4, 13, 37, STEEL],
+				[58.5, 61.5, 4, 220, 23.5, 26.5, ZINC],
+				[8, 112, 189, 191.5, 24, 26.5, CHROME],
+				...rods,
+				[36, 84, 212, 214, 24, 26, CHROME],
+			]);
+		}
+		case "hatch":
+			return cm(kind, [
+				[0, 94, 0, 195, 0, 4, STEEL],
+				[7, 87, 1, 188, 3, 6, IRON],
+				[76, 80, 92, 108, 6, 7, CHROME],
+			]);
 	}
 }
+
+/** The way a kind that has one of its own for it is drawn once it's off its building. */
+const WRECKED = 99;
 
 /** One box of a fitting: where it goes in the fitting's unit box (about the origin), its colour, and what it's made of. */
 export interface FittingPart {
@@ -787,8 +933,10 @@ const SOFT: ReadonlySet<Boxed> = new Set([
 	"shelf",
 	"display",
 	"swivel",
+	"awning",
 ]);
 
+const UP = new THREE.Vector3(0, 1, 0);
 const made = new Map<string, readonly FittingPart[]>();
 
 /**
@@ -802,17 +950,22 @@ export function furnitureParts(kind: Boxed, variant = 0): readonly FittingPart[]
 	const key = `${kind}:${variant}`;
 	let list = made.get(key);
 	if (!list) {
-		list = parts(kind, variant).map(([x0, x1, y0, y1, z0, z1, hex, sheets]) => ({
-			place: new THREE.Matrix4().compose(
-				new THREE.Vector3((x0 + x1) / 2 - 0.5, (y0 + y1) / 2 - 0.5, (z0 + z1) / 2 - 0.5),
-				new THREE.Quaternion(),
+		list = parts(kind, variant).map(([x0, x1, y0, y1, z0, z1, hex, sheets, drop = 0, turn = 0]) => {
+			const place = new THREE.Matrix4().compose(
+				new THREE.Vector3((x0 + x1) / 2 - 0.5, (y0 + y1 - drop) / 2 - 0.5, (z0 + z1) / 2 - 0.5),
+				new THREE.Quaternion().setFromAxisAngle(UP, turn),
 				new THREE.Vector3(x1 - x0, y1 - y0, z1 - z0),
-			),
-			// (Print is bright, or it doesn't read as print.)
-			color: new THREE.Color(sheets === undefined ? tone(hex) : look().shading === "pbr" ? muted(hex, 0.8) : hex),
-			made: madeOf(kind, hex),
-			sheets: sheets ?? null,
-		}));
+			);
+			// (Sloping: sheared, so its ends stay upright.)
+			place.elements[9] = -drop;
+			return {
+				place,
+				// (Print is bright, or it doesn't read as print.)
+				color: new THREE.Color(sheets === undefined ? tone(hex) : look().shading === "pbr" ? muted(hex, 0.8) : hex),
+				made: madeOf(kind, hex),
+				sheets: sheets ?? null,
+			};
+		});
 		made.set(key, list);
 	}
 	return list;
@@ -824,7 +977,16 @@ export function fittingParts(def: Readonly<ChunkDef>): readonly FittingPart[] {
 	if (!def.fitting) return [];
 	// (A door is one on the street, or one between two rooms, in its frame.)
 	const street = def.tint === STREET_DOOR.tint;
-	return furnitureParts(def.fitting, STOCKED.has(def.fitting) || street ? def.tint : 0);
+	const own = STOCKED.has(def.fitting) || street || def.outside !== undefined;
+	return furnitureParts(def.fitting, own ? def.tint : 0);
+}
+
+/**
+ * The same boxes, one for one, as they lie in it once it's off its building, filling the wreck of it (`OUTSIDE.wreck`):
+ * squashed as it is, or with a way of its own.
+ */
+export function wreckParts(def: Readonly<ChunkDef>): readonly FittingPart[] {
+	return def.fitting === "tank" ? furnitureParts("tank", WRECKED) : fittingParts(def);
 }
 
 /** The colours what's in a room comes in (`ChunkDef.tint`: `FITTING_WAYS` of them). */
@@ -837,6 +999,7 @@ export const STREET_DOORS: Readonly<Record<string, number>> = {
 	Warehouse: 0x8a6a2f,
 	Kiosk: 0x2f6a5a,
 	Bank: 0x5a3f2a,
+	"Bank wing": 0x3f4a3a,
 	Diner: 0x9a3434,
 	"Petrol station": 0x37597f,
 	Hotel: 0x5c2436,

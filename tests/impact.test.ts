@@ -1,13 +1,14 @@
-import { type InstancedMesh, PerspectiveCamera } from "three/webgpu";
+import { type InstancedMesh, PerspectiveCamera, Vector3 } from "three/webgpu";
 import { afterEach, beforeAll, describe, expect, it } from "vitest";
 import { Animator } from "../src/anim/animator";
 import { poseOrder } from "../src/anim/pair";
 import { newJoints, solveSkeleton } from "../src/anim/skeleton";
 import { testArena } from "../src/content/arena";
 import { strengthOf } from "../src/content/damage";
+import { type FighterDef, heroes } from "../src/content/fighters";
 import { FLOW } from "../src/content/flow";
 import { LIGHT_STOP, MOVES, type MoveDef, type MoveId, totalFrames } from "../src/content/moves";
-import { CLAP } from "../src/content/power";
+import { CLAP, OWN_POWER } from "../src/content/power";
 import { Effects } from "../src/render/effects";
 import { FighterView } from "../src/render/fighterView";
 import { type Blow, driven, heft, IMPACTS, Impact, REST, SEEN } from "../src/render/impact";
@@ -27,13 +28,13 @@ afterEach(() => {
 	useLook("gritty");
 });
 
-async function duel(gap = 1.2): Promise<Sim> {
+async function duel(gap = 1.2, fighters?: [FighterDef, FighterDef]): Promise<Sim> {
 	const arena = testArena();
 	arena.spawns = [
 		{ x: -gap / 2, y: 0, z: 0 },
 		{ x: gap / 2, y: 0, z: 0 },
 	];
-	const sim = await Sim.create({ arena });
+	const sim = await Sim.create({ arena, fighters });
 	sims.push(sim);
 	for (let i = 0; i < 10; i++) sim.step([NEUTRAL, NEUTRAL]);
 	sim.drainEvents();
@@ -432,6 +433,34 @@ describe("nothing is drawn over a blow that lands", () => {
 				}
 				expect(landed, name).toBeGreaterThan(0);
 				expect(before, name).toBe(true);
+			}
+	});
+
+	it("the light gathered for a power goes on with the hands it's in, let go of, till it's out", async () => {
+		for (const name of ["gritty", "comic"] as const)
+			for (const def of heroes()) {
+				useLook(name);
+				const sim = await duel(9, [def, def]);
+				const [me] = sim.fighters;
+				const view = new FighterView(me);
+				let [held, after] = [0, 0];
+				for (let t = 0; t < 70; t++) {
+					sim.step([makeInput(0, 0, t < 30 ? Button.Clap : 0), NEUTRAL]);
+					sim.drainEvents();
+					view.place(me, 1);
+					view.update(me, 1, TICK);
+					const fists = (["fistL", "fistR"] as const).map((f) => view.rig.localPosition(f, new Vector3()));
+					for (const c of view.root.children) {
+						if (c.name !== "chargeGlow" || !c.visible) continue;
+						const off = Math.min(...fists.map((f) => f.distanceTo(c.position)));
+						expect(off, `${name}, ${def.name}, ${t}: ${me.action.kind} ${me.action.frame}`).toBeLessThan(0.02);
+						if (me.action.connected) after++;
+						else held++;
+					}
+				}
+				expect(held, `${name}, ${def.name}`).toBeGreaterThan(20);
+				// (His goes into the ground with his fists, and is out there and then.)
+				if (OWN_POWER[def.moveset] !== "fault") expect(after, `${name}, ${def.name}`).toBeGreaterThan(5);
 			}
 	});
 

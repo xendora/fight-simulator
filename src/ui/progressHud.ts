@@ -1,8 +1,9 @@
 import type { App } from "../app";
 import { adviceOn } from "../content/coach";
+import { wordsOf } from "../content/lessons";
 import { MOVES, type MoveId } from "../content/moves";
 import { rankName } from "../content/score";
-import { type Action, keyFor, keysOf, keysVersion, withKeys } from "../input/keyboard";
+import { type Action, keyFor, keysOf, keysVersion, oneKeyFor, withKeys } from "../input/keyboard";
 import type { Match } from "../match";
 import { doesGoal, GOAL_KINDS, goalWords } from "../progress/goals";
 import type { Keeper } from "../progress/keeper";
@@ -28,7 +29,8 @@ export { keysOf };
 /**
  * The HUD's share of the player's progress: the score and style rank while
  * they fight, a call-out when a body goes through a building, a card with the
- * round's numbers between rounds, and the panel of a combo trial.
+ * round's numbers between rounds, and the panel of a combo trial. (Two people
+ * playing each other have no score: nothing of it is kept for either.)
  */
 export class ProgressHud {
 	private readonly score: HTMLElement;
@@ -97,7 +99,7 @@ export class ProgressHud {
 			this.toast.classList.remove("show");
 		}
 		for (const n of app.tally.takeNews()) {
-			if (n.kind === "building" && app.mode === "match" && !over) {
+			if (n.kind === "building" && app.mode === "match" && !over && !app.forTwo) {
 				this.say(this.plain ? `Through the ${n.name.toLowerCase()}` : `THROUGH THE ${n.name.toUpperCase()}!`);
 			}
 		}
@@ -127,7 +129,7 @@ export class ProgressHud {
 	update(dt: number): void {
 		const app = this.app;
 		const m = app.match;
-		const fighting = app.mode === "match" && m !== null;
+		const fighting = app.mode === "match" && m !== null && !app.forTwo;
 		if (this.score.hidden === fighting) this.score.hidden = !fighting;
 		if (fighting) {
 			// The score counts up to what it is, quickly.
@@ -167,6 +169,14 @@ export class ProgressHud {
 		const key = show && m ? `${m.round}:${keysVersion}` : "";
 		if (key === this.cardKey) return;
 		this.cardKey = key;
+		const { pair } = this.app;
+		// (For two there's only what to press for the next one, on what each of them has.)
+		if (pair && show && m) {
+			this.card.hidden = m.decided;
+			const keys = ([0, 1] as const).map((side) => `<kbd>${oneKeyFor(NEXT_ROUND, pair.device(side))}</kbd>`);
+			this.card.innerHTML = `<p class="hint">${keys.join(" or ")} Next round</p>`;
+			return;
+		}
 		this.card.hidden = !show;
 		const s = r?.stats;
 		if (!show || !s || !m) return;
@@ -213,14 +223,15 @@ export class ProgressHud {
 		this.lessonKey = key;
 		const drill = this.app.drill !== null;
 		const what = this.app.situations ? "Situation" : "Lesson";
+		const { title, say } = wordsOf(lesson, this.app.sim.fighters[0].def.moveset);
 		const pips =
 			lesson.check === "move"
 				? `<p class="lesson-count">${run.count} of ${lesson.need} m</p>`
 				: `<p class="lesson-count">${"<b>●</b>".repeat(run.count)}${"○".repeat(lesson.need - run.count)}</p>`;
 		this.lesson.classList.toggle("done", done);
 		this.lesson.innerHTML = `<h3>${drill ? "Practice" : `${what} ${run.step + 1} of ${run.lessons.length}`}</h3>
-			<p class="lesson-title">${done ? "✓ " : ""}${lesson.title}</p>
-			<p class="lesson-say">${withKeys(lesson.say)}</p>${pips}
+			<p class="lesson-title">${done ? "✓ " : ""}${title}</p>
+			<p class="lesson-say">${withKeys(say)}</p>${pips}
 			<p class="hint">${
 				done
 					? "Done."

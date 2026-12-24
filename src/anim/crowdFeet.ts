@@ -1,3 +1,4 @@
+import type { Levels } from "./kerbs";
 import { FIGURE } from "./limp";
 
 /**
@@ -100,6 +101,10 @@ interface Foot {
 	/** Up on its toes (over 0) or its heel, and off the ground. */
 	tip: number;
 	up: number;
+	/** Where it's to come down, off the ground; and how low the ground is under it, down off a kerb (m). */
+	toX: number;
+	toZ: number;
+	low: number;
 }
 
 interface Walker {
@@ -131,18 +136,22 @@ export interface Going {
 	bad: number;
 	/** Theirs: which foot's the forward one, standing. */
 	look: number;
+	/** Where the roads lie lower than the pavements, how low is where, and how far down that has them (m). */
+	levels?: Levels | null;
+	level?: number;
 }
 
 /** How they're stood, or going, this frame. All lengths in the world's metres. */
 export interface Stance {
-	/** Left, then right: where the ankle is (x and z in the world, y over flat ground), the way the foot points, and up on its toes. */
+	/** Left, then right: where the ankle is (x and z in the world, y over where they stand), the way the foot points, and up on its toes. */
 	x: [number, number];
 	y: [number, number];
 	z: [number, number];
 	yaw: [number, number];
 	tip: [number, number];
-	/** Is it on the ground? */
+	/** Is it on the ground? And how much higher that is under it than where they stand (one's on a kerb and the other isn't). */
 	down: [boolean, boolean];
+	step: [number, number];
 	/** How high the hips are (for the standard figure), and the way the legs go (world). */
 	hips: number;
 	legs: number;
@@ -160,6 +169,7 @@ export const newStance = (): Stance => ({
 	yaw: [0, 0],
 	tip: [0, 0],
 	down: [true, true],
+	step: [0, 0],
 	hips: HIPS,
 	legs: 0,
 	going: false,
@@ -179,6 +189,9 @@ const newFoot = (): Foot => ({
 	quick: false,
 	tip: 0,
 	up: 0,
+	toX: 0,
+	toZ: 0,
+	low: 0,
 });
 
 const clamp = (v: number, lo: number, hi: number) => Math.max(lo, Math.min(hi, v));
@@ -245,8 +258,19 @@ export class CrowdFeet {
 			if (goes) this.go(w, p, moved, dt);
 			else this.stand(w, p, dt);
 			w.going = goes;
+			for (const f of w.feet) f.low = toward(f.low, this.under(f, p), UP * dt);
 		}
 		return this.stance(w, p, dt, out);
+	}
+
+	/**
+	 * How high the ground is that a foot goes by: the highest there is under any of it, and on its way, where it's to come
+	 * down too. So it's up over a kerb before it gets there, and down from one once it's clear.
+	 */
+	private under(f: Readonly<Foot>, p: Readonly<Going>): number {
+		if (!p.levels) return 0;
+		const own = p.levels.underFoot(f.x, f.z, f.yaw, p.scale);
+		return f.air < 0 ? own : Math.max(own, p.levels.underFoot(f.toX, f.toZ, f.yaw, p.scale));
 	}
 
 	/** Put somewhere: stood there, both feet under them. */
@@ -266,6 +290,7 @@ export class CrowdFeet {
 			f.air = -1;
 			f.quick = false;
 			f.tip = f.up = 0;
+			f.low = this.under(f, p);
 		}
 	}
 
@@ -347,6 +372,8 @@ export class CrowdFeet {
 	/** On its way from where it left the ground to `to`, `u` of the way there. */
 	private carry(f: Foot, to: Readonly<{ x: number; z: number; yaw: number }>, u: number): void {
 		const e = ease(u);
+		f.toX = to.x;
+		f.toZ = to.z;
 		f.x = f.fromX + (to.x - f.fromX) * e;
 		f.z = f.fromZ + (to.z - f.fromZ) * e;
 		f.yaw = f.fromYaw + wrap(to.yaw - f.fromYaw) * e;
@@ -475,7 +502,8 @@ export class CrowdFeet {
 			const ahead = over - over * tc + SOLE * ts;
 			out.x[k] = f.x + Math.sin(f.yaw) * ahead * s;
 			out.z[k] = f.z + Math.cos(f.yaw) * ahead * s;
-			out.y[k] = (f.up + Math.max(SOLE * tc + over * ts, TOE.under * tc + TOE.ahead * ts)) * s;
+			out.step[k] = f.low - (p.level ?? 0);
+			out.y[k] = (f.up + Math.max(SOLE * tc + over * ts, TOE.under * tc + TOE.ahead * ts)) * s + out.step[k];
 			out.yaw[k] = f.yaw;
 			out.tip[k] = f.tip;
 			out.down[k] = f.air < 0;

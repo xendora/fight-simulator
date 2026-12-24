@@ -14,7 +14,7 @@ export const MATCH = {
 	/** A round's time limit, seconds. */
 	roundSeconds: 90,
 	/**
-	 * Every blow does this share of its damage (see `Rules.damageScale`), so that a round lasts: 25 seconds
+	 * Every blow does this share of its damage (see `Rules.damageScale`), so that a round lasts: half a minute
 	 * or so between two of the AI, where at full damage it was 14, and over before a fighter had filled their
 	 * meter, found a building or used a third of what they have. (Cinematic mode and the movies have their own.)
 	 */

@@ -1,4 +1,6 @@
 import type { DummyMode } from "../sim/ai/trainingDummy";
+import type { Moveset } from "./fighters";
+import { OWN_POWER, type OwnPower, POWER_NAMES } from "./power";
 
 /** What counts toward a lesson: something the player does, seen in the fight's events (see `LessonRun`). */
 export type LessonCheck =
@@ -44,9 +46,17 @@ export type LessonCheck =
 export interface Lesson {
 	title: string;
 	say: string;
+	/** What to do where that's each hero's own to know: said to whoever plays them, under its own name (see `wordsOf`). */
+	own?: Readonly<Record<OwnPower, string>>;
 	check: LessonCheck;
 	need: number;
 	dummy: DummyMode;
+}
+
+/** What a lesson is called and says to whoever's playing with this set of moves. */
+export function wordsOf(lesson: Lesson, set: Moveset): { title: string; say: string } {
+	const power = OWN_POWER[set];
+	return lesson.own ? { title: POWER_NAMES[power].name, say: lesson.own[power] } : lesson;
 }
 
 /**
@@ -129,8 +139,14 @@ export const LESSONS: readonly Lesson[] = [
 		dummy: "stand",
 	},
 	{
-		title: "Thunderclap",
-		say: "Hold {Clap}, then let go: a shockwave goes out the way you face, further the longer you held it. Hit the dummy with one.",
+		title: "Your own power",
+		say: "Hold {Clap}, then let go: it's your hero's own power, and stronger the longer you held it. Hit the dummy with it.",
+		own: {
+			clap: "Hold {Clap}, then let go: a shockwave goes out the way you face, further the longer you held it. Hit the dummy with one.",
+			fault:
+				"Hold {Clap}, then let go: your fists go into the ground, and the street breaks open in a line, straight ahead, further the longer you held it. Catch the dummy with one.",
+			lash: "Hold {Clap}, then let go: your scarf lashes out straight ahead, further the longer you held it, and hauls in whoever it finds. Catch the dummy with it.",
+		},
 		check: "clap",
 		need: 1,
 		dummy: "stand",

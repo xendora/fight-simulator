@@ -1,8 +1,10 @@
+import { attribute, float, materialOpacity, positionWorld, varying } from "three/tsl";
 import * as THREE from "three/webgpu";
 import { BLOOD, type Blood, STAIN } from "../anim/blood";
 import type { Terrain } from "../anim/terrain";
 import { asFighter } from "./heroRig";
 import { look } from "./look";
+import { onRoad } from "./roads";
 
 /** A splash of blood as seen from above: a ragged blot with a few spots thrown off it. Drawn once. */
 function splatTexture(): THREE.CanvasTexture {
@@ -54,6 +56,8 @@ export class BloodView {
 	readonly group = new THREE.Group();
 	private readonly drops: THREE.InstancedMesh;
 	private readonly stains: THREE.InstancedMesh;
+	/** Which of the stains are up on a pavement (1): one stops at the edge of that. */
+	private readonly up = new THREE.InstancedBufferAttribute(new Float32Array(BLOOD.maxStains), 1);
 	private seen = -1;
 	private ground = -1;
 	private readonly m = new THREE.Matrix4();
@@ -85,13 +89,13 @@ export class BloodView {
 			BLOOD.maxDrops,
 		);
 		const flat = new THREE.PlaneGeometry(2, 2).rotateX(-Math.PI / 2);
-		this.stains = new THREE.InstancedMesh(
-			flat,
-			gore.lit
-				? new THREE.MeshStandardMaterial({ ...stain, roughness: gore.roughness, metalness: 0 })
-				: new THREE.MeshBasicMaterial(stain),
-			BLOOD.maxStains,
-		);
+		flat.setAttribute("up", this.up);
+		const material = gore.lit
+			? new THREE.MeshStandardNodeMaterial({ ...stain, roughness: gore.roughness, metalness: 0 })
+			: new THREE.MeshBasicNodeMaterial(stain);
+		const over = varying(attribute<"float">("up", "float")).mul(onRoad(positionWorld.xz));
+		material.opacityNode = materialOpacity.mul(float(1).sub(over));
+		this.stains = new THREE.InstancedMesh(flat, material, BLOOD.maxStains);
 		this.stains.receiveShadow = gore.lit;
 		this.stains.renderOrder = 2;
 		// (One of each is always drawn, out of sight, so their shaders are ready before the first blow.)
@@ -143,9 +147,11 @@ export class BloodView {
 			const z = st[o + 1] as number;
 			const floor = st[o + 2] as number;
 			const size = st[o + 3] as number;
+			const street = floor < 0.6 ? terrain : null;
+			this.up.setX(i, street?.levels?.highAt(x, z) ? 1 : 0);
 			this.q.setFromEuler(this.e.set(0, st[o + 4] as number, 0));
 			this.m.compose(
-				this.v.set(x, floor + (terrain && floor < 0.6 ? terrain.heightAt(x, z) : 0) + 0.03, z),
+				this.v.set(x, floor + (street?.heightAt(x, z) ?? 0) + 0.03, z),
 				this.q,
 				this.s.set(size, 1, size * (st[o + 5] as number)),
 			);
@@ -157,5 +163,6 @@ export class BloodView {
 		}
 		this.stains.count = Math.max(1, b.stainCount);
 		this.stains.instanceMatrix.needsUpdate = true;
+		this.up.needsUpdate = true;
 	}
 }

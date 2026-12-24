@@ -30,11 +30,11 @@ import {
 	totalFrames,
 	type V3,
 } from "../content/moves";
-import { CHARGE, POUNCE, range, STOMP } from "../content/power";
+import { CHARGE, CLAP, isOwnPower, POUNCE, POWER_KINDS, range, STOMP } from "../content/power";
 import { carrySpeed, LIFT, liftFrames, PUNT, releaseFrame, THROW } from "../content/props";
 import { swingOf } from "../content/swings";
 import { breakOutOfIt, burstMove } from "./burst";
-import { gathering, holdClap, startClap } from "./clap";
+import { hang } from "./clap";
 import type { SimEvent } from "./events";
 import {
 	ACTION_BUFFER_TICKS,
@@ -55,6 +55,7 @@ import type { Fires } from "./fires";
 import { guardGone, mendGuard, renewGuard, throughGuard, wearGuard } from "./guard";
 import { Button, type InputFrame, isHeld } from "./input";
 import { type Lifted, stepsTo } from "./lifting";
+import { gathering, holdPower, startPower } from "./ownPower";
 import { startSwing, swingDone, swingMove } from "./swing";
 import { startTear, tearMove } from "./tear";
 import { DT } from "./time";
@@ -119,6 +120,8 @@ export interface CombatContext {
 	room?: (from: Vec3, dirX: number, dirZ: number, max: number) => number;
 	/** ...and how far the first thing worth throwing someone into is, with nothing in the way of it (see THROW_ONTO). */
 	onto?: (from: Vec3, dirX: number, dirZ: number, max: number) => number;
+	/** How far along a line that needn't be level (a unit vector) the first solid thing is (up to max), if known. */
+	line?: (from: Vec3, dir: Vec3, max: number) => number;
 	/** What's burning in the street, if it burns anyone. */
 	fires?: Readonly<Fires>;
 	/** How far a fighter could rise straight up before the top of them met anything solid (up to max), if known. */
@@ -355,13 +358,13 @@ function startPunt(f: FighterState, opp: FighterState, moveX: number, moveZ: num
 }
 
 /**
- * A buffered tear or thunderclap: true if it began. (Refused, or kept for a moment until it can be had, what they're
- * doing goes on as if nothing had been pressed.)
+ * A buffered tear, or the hero's own power: true if it began. (Refused, or kept for a moment until it can be had, what
+ * they're doing goes on as if nothing had been pressed.)
  */
 function bigFromBuffer(f: FighterState, ctx: CombatContext): boolean {
 	const b = f.buffer;
 	if (b?.button === "Tear") return startTear(f, b.moveX, b.moveZ, ctx);
-	return b?.button === "Clap" && startClap(f, ctx);
+	return b?.button === "Clap" && startPower(f, ctx);
 }
 
 /**
@@ -567,7 +570,9 @@ export function decide(f: FighterState, opp: FighterState, input: InputFrame, ct
 			}
 			break;
 		case "clap":
-			holdClap(f, isHeld(input, Button.Clap), ctx);
+		case "fault":
+		case "lash":
+			holdPower(f, isHeld(input, Button.Clap), ctx);
 			break;
 		case "dash":
 			dashOn(f, opp, input, ctx);
@@ -714,6 +719,7 @@ function startFlip(f: FighterState, input: InputFrame, ctx: CombatContext): void
 	f.airMoves = 0;
 	f.springs = 0;
 	f.airJumps = 0;
+	f.airPowers = 0;
 	f.wallTicks = 0;
 	f.stompRest = ctx.tick + r.frames + r.calm;
 	ctx.events.push({ type: "recover", tick: ctx.tick, who: f.index, how: "flip", point: { ...f.pos } });
@@ -1297,8 +1303,10 @@ export function act(f: FighterState, input: InputFrame): Vec3 {
 		case "tear":
 			return tearMove(f);
 		case "clap":
-			// Planted where they stand.
-			return coast(f, 60);
+		case "fault":
+		case "lash":
+			// Planted where they stand; or hanging in the air.
+			return a.aloft === undefined ? coast(f, 60) : hang(f);
 		case "burst":
 			return burstMove(f);
 		case "launched":
@@ -1475,6 +1483,11 @@ export function afterMove(f: FighterState, ctx: CombatContext, input?: InputFram
 			// (Dropped on someone lying down: a miss leaves them sprawled; a hit, just getting up off them.)
 			setAction(f, "landing", move.downed && a.landed ? DOWNED_HIT_LANDING : (move.landing ?? 6));
 		}
+	} else if (a.aloft !== undefined && f.grounded) {
+		// Their own power, begun in the air: down before it has gone off, they go on with it from there; after, that's the
+		// rest of getting over it.
+		if (a.connected) setAction(f, "landing", Math.max(CLAP.air.landing, a.duration - a.frame));
+		else a.aloft = undefined;
 	}
 }
 
@@ -1488,8 +1501,8 @@ export function tracksOpponent(f: FighterState): boolean {
 	// (Rolling, once they're over: they come up facing them.)
 	if (a.kind === "roll") return a.frame >= RECOVER.roll.safe;
 	if (a.charging) return true;
-	// (A thunderclap is aimed while it's gathered; once the hands are on their way in, it goes where it goes.)
-	if (a.kind === "clap") return gathering(f);
+	// (A hero's own power is aimed while it's gathered; once it's let go, it goes where it goes.)
+	if (isOwnPower(a.kind)) return gathering(f);
 	if (a.kind === "attack") {
 		const m = MOVES[a.move as MoveId];
 		// (Off a wall it turns by its own measure; a swoop keeps the line of the glide unless it aims.)
@@ -1515,7 +1528,7 @@ const AT_THEM: ReadonlySet<ActionKind> = new Set<ActionKind>([
 	"pounce",
 	"dash",
 	"tear",
-	"clap",
+	...POWER_KINDS,
 	"stomp",
 	"swing",
 	"throwProp",
@@ -1780,14 +1793,14 @@ function applyParry({ attacker, victim, move, point }: Contact, ctx: CombatConte
 export function turnAside(
 	attacker: FighterState,
 	victim: FighterState,
-	move: MoveId | "swing",
+	move: MoveId | "swing" | "lash",
 	strength: number,
 	point: Vec3,
 	ctx: CombatContext,
 ): void {
 	const reeling = victim.action.kind === "hitstun";
 	// (Which strike it was goes with them: it's that arm or leg that's knocked aside.)
-	setAction(attacker, "deflected", Math.round(range(PARRY.open, strength)), move === "swing" ? null : move);
+	setAction(attacker, "deflected", Math.round(range(PARRY.open, strength)), move in MOVES ? (move as MoveId) : null);
 	const fwd = forwardOf(attacker);
 	attacker.vel.x = -fwd.x * PARRY.apart;
 	attacker.vel.z = -fwd.z * PARRY.apart;

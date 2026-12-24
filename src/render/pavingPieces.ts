@@ -120,7 +120,7 @@ export class PavingPieces {
 		this.turn.setFromAxisAngle(PavingPieces.UP, p.yaw);
 		this.q.multiply(this.turn);
 		// (The middle of the box is half its thickness under the middle of its top, square to it.)
-		this.p.set(p.x, p.top, p.z).addScaledVector(this.n, -p.thick / 2);
+		this.p.set(p.x, p.top + this.terrain.laidAt(p.x, p.z), p.z).addScaledVector(this.n, -p.thick / 2);
 		this.m.compose(this.p, this.q, this.s.set(p.hx * 2, p.thick, p.hz * 2));
 		mesh.setMatrixAt(i, this.m);
 		// Which stone it is, for the shader to draw it as it was; a broken piece dirtier, one a blast has burnt black, and

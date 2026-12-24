@@ -1,5 +1,5 @@
 import { MOVES, type MoveId } from "../content/moves";
-import { TEAR } from "../content/power";
+import { isOwnPower, POWER_KINDS, TEAR } from "../content/power";
 import type { SimEvent } from "./events";
 import type { ActionKind, FighterState } from "./fighter";
 
@@ -12,7 +12,7 @@ const AT_IT: ReadonlySet<ActionKind> = new Set<ActionKind>([
 	"deflected",
 	"landing",
 	"tear",
-	"clap",
+	...POWER_KINDS,
 	"stomp",
 	"stompLand",
 	"pounce",
@@ -23,7 +23,7 @@ type Struck = Extract<SimEvent, { type: "hit" }>["move"];
 
 /** Something of a fighter's own, that they're a while getting over? */
 const isBlow = (move: Struck): boolean =>
-	move in MOVES || move === "tear" || move === "clap" || move === "stomp" || move === "pounce";
+	move in MOVES || move === "tear" || isOwnPower(move) || move === "stomp" || move === "pounce";
 
 /** ...or something else they did to the other one: not a blast, a wall, falling masonry or a shade. */
 const isTheirDoing = (move: Struck): boolean => isBlow(move) || move === "swing" || move === "thrownProp";
@@ -31,6 +31,9 @@ const isTheirDoing = (move: Struck): boolean => isBlow(move) || move === "swing"
 /** Past the blow itself, with the rest of it still to get over? */
 function recovering(f: Readonly<FighterState>): boolean {
 	const a = f.action;
+	// (A scarf that has left her hand has still to get somewhere: it's over once it's on its way back.)
+	if (a.kind === "lash") return a.lash?.turned !== undefined;
+	if (isOwnPower(a.kind)) return a.power !== undefined && a.connected;
 	switch (a.kind) {
 		case "attack": {
 			const move = MOVES[a.move as MoveId];
@@ -38,8 +41,6 @@ function recovering(f: Readonly<FighterState>): boolean {
 		}
 		case "tear":
 			return a.frame >= TEAR.startup + TEAR.frames;
-		case "clap":
-			return a.power !== undefined && a.connected;
 		case "deflected":
 		case "landing":
 		case "stompLand":

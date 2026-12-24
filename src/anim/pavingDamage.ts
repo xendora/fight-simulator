@@ -537,6 +537,7 @@ export class PavingDamage {
 	 * Says whether that's any different from what the sheet had.
 	 */
 	private write(s: StoneState): boolean {
+		if (s.stage >= STAGE.lifted && s.stone.kind === "kerb") this.uncover(s.stone, s.key);
 		const r = Math.round(clamp01(s.crack) * 255);
 		const g = Math.round((s.stage / 4) * 255);
 		const b = Math.round((s.dir / TAU) * 256) % 256;
@@ -785,6 +786,17 @@ export class PavingDamage {
 		}
 		this.pieces.length = k;
 		if (any) this.moved = true;
+	}
+
+	/** A kerb stone is out of its bed: there's the ground it lay on there now, down to the road. */
+	private uncover(stone: Stone, key: string): void {
+		const t = this.terrain;
+		if (!t?.levels) return;
+		const c = t.cell;
+		const from = (v: number) => (Math.floor(v / c + 1e-6) + 0.5) * c;
+		for (let z = from(stone.cz - stone.hz); z < stone.cz + stone.hz; z += c)
+			for (let x = from(stone.cx - stone.hx); x < stone.cx + stone.hx; x += c)
+				if (keyOf(this.paving.stoneAt(x, z)) === key) t.openKerb(x, z);
 	}
 
 	/** Settle a piece onto the ground as it is: a heaved slab rests on its far edge, clear of the ground all over; a sunk piece lies in it. */

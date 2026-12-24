@@ -3,14 +3,14 @@ import { testArena } from "../src/content/arena";
 import { heroes } from "../src/content/fighters";
 import { DASH, FLOW, RECOVER } from "../src/content/flow";
 import { SUPER } from "../src/content/grabs";
-import { CLAP, STOMP, TEAR } from "../src/content/power";
+import { GATHER, OWN_POWER, STOMP, TEAR } from "../src/content/power";
 import { canDash } from "../src/sim/combat";
 import type { SimEvent } from "../src/sim/events";
 import { setAction } from "../src/sim/fighter";
 import { Button, type InputFrame, makeInput, NEUTRAL } from "../src/sim/input";
 import { Sim } from "../src/sim/sim";
 
-/** The big moves start something: what a tear, a strong stomp and a thunderclap leave whoever they catch open to. */
+/** The big moves start something: what a tear, a strong stomp and each hero's own power leave whoever they catch open to. */
 
 const sims: Sim[] = [];
 afterEach(() => {
@@ -164,9 +164,36 @@ describe("a stomp", () => {
 	});
 });
 
-describe("a thunderclap", () => {
-	/** A clap held so long, then a dash in with something pressed on the way, as soon as there's the chance. */
-	const clapThenDash = (held: number, button: number): Script => {
+describe("a scarf round them", () => {
+	it("leaves them reeling in front of her: anything started after it lands, and it's one combo", async () => {
+		for (const [them, gap, held] of [
+			[0, 2.6, 1],
+			[1, 5, 1],
+			[0, 7.4, GATHER.startup + GATHER.max],
+		] as const)
+			for (const [name, button, x] of STARTS) {
+				const sim = await apart(gap, [2, them]);
+				const [me, victim] = sim.fighters;
+				expect(OWN_POWER[me.def.moveset]).toBe("lash");
+				const hold: Script = (t) => (t < held ? makeInput(0, 0, Button.Clap) : NEUTRAL);
+				const caught = play(sim, held + 90, hold, nothing, () => !!victim.action.thrownOff);
+				expect(hitBy(caught, "lash")).toHaveLength(1);
+				expect(victim.grounded).toBe(true);
+				play(sim, 60, nothing, nothing, free);
+				// (With as long as it takes to see it, and press something.)
+				play(sim, 10, nothing);
+				const then = play(sim, 40, press(button, x));
+				expect(of(then, "hit")[0]?.combo, `${victim.def.name} from ${gap} m, then ${name}`).toBe(2);
+			}
+	});
+});
+
+/** The two whose own puts them up in the air. */
+const UP = PAIRS.filter(([a]) => OWN_POWER[heroes()[a]?.moveset ?? "kestrel"] !== "lash");
+
+describe("a hero's own power", () => {
+	/** Held so long, then a dash in with something pressed on the way, as soon as there's the chance. */
+	const thenDash = (held: number, button: number): Script => {
 		let from = -1;
 		return (t, sim) => {
 			if (t < held) return makeInput(0, 0, Button.Clap);
@@ -179,25 +206,52 @@ describe("a thunderclap", () => {
 	};
 
 	it("sends them up where a dash in can meet them", async () => {
-		for (const pair of PAIRS) {
+		expect(UP).toHaveLength(2);
+		for (const pair of UP) {
 			const sim = await apart(5, pair);
-			const events = play(sim, 160, clapThenDash(1, Button.Punch));
-			expect(hitBy(events, "clap")).toHaveLength(1);
-			expect(of(events, "dash")).toHaveLength(1);
-			expect(of(events, "hit")[1]?.combo, `${sim.fighters[0].def.name}: a tap, a dash and a punch`).toBe(2);
+			const { name, moveset } = sim.fighters[0].def;
+			const events = play(sim, 160, thenDash(1, Button.Punch));
+			expect(hitBy(events, OWN_POWER[moveset]), name).toHaveLength(1);
+			expect(of(events, "dash"), name).toHaveLength(1);
+			expect(of(events, "hit")[1]?.combo, `${name}: a tap, a dash and a punch`).toBe(2);
 		}
 	});
 
-	it("held to the full, too, and whoever clapped is soon free to go after them", async () => {
-		const sim = await apart(6);
-		const [me, them] = sim.fighters;
-		const hold: Script = () => makeInput(0, 0, Button.Clap);
-		play(sim, CLAP.startup + CLAP.max + 60, hold, nothing, () => !!them.action.popped);
-		play(sim, 60, nothing, nothing, free);
-		expect(me.action.kind).toBe("free");
-		// (Still on their way up.)
-		expect(them.grounded).toBe(false);
-		expect(them.vel.y).toBeGreaterThan(4);
+	it("from the air, too: he's down and in at them on a dash before they've come down", async () => {
+		const kestrel = heroes().findIndex((h) => OWN_POWER[h.moveset] === "clap");
+		for (const foe of [1, 2]) {
+			for (const gap of [2.5, 4, 6]) {
+				const sim = await apart(gap, [kestrel, foe]);
+				const [me, them] = sim.fighters;
+				let pressed = false;
+				// (A tap, at the top of a jump; and then as after one from the ground.)
+				const after = thenDash(0, Button.Punch);
+				const events = play(sim, 200, (t) => {
+					if (t < 28) return makeInput(0, 0, Button.Jump);
+					if (pressed) return me.grounded || me.action.kind === "attack" ? after(t, sim) : NEUTRAL;
+					pressed = !me.grounded && me.vel.y < 1.5;
+					return makeInput(0, 0, pressed ? Button.Clap : 0);
+				});
+				const what = `${them.def.name} from ${gap} m`;
+				expect(of(events, "clap")[0]?.down, what).toBeGreaterThan(0);
+				expect(hitBy(events, "clap"), what).toHaveLength(1);
+				expect(of(events, "hit")[1]?.combo, `${what}: a tap, a dash and a punch`).toBe(2);
+			}
+		}
+	});
+
+	it("held to the full, too, and whoever let it go is soon free to go after them", async () => {
+		for (const pair of UP) {
+			const sim = await apart(6, pair);
+			const [me, them] = sim.fighters;
+			const hold: Script = () => makeInput(0, 0, Button.Clap);
+			play(sim, GATHER.startup + GATHER.max + 60, hold, nothing, () => !!them.action.popped);
+			play(sim, 60, nothing, nothing, free);
+			expect(me.action.kind).toBe("free");
+			// (Still on their way up.)
+			expect(them.grounded, me.def.name).toBe(false);
+			expect(them.vel.y, me.def.name).toBeGreaterThan(4);
+		}
 	});
 });
 

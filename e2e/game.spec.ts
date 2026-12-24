@@ -437,15 +437,21 @@ test("the gritty look loads cleanly and draws a fight, in the rain too", async (
 
 	// On a wet night, held still: the street gives back the lamps and windows over it (see wetMirror.ts). The lower half
 	// of the picture with that and without, and how unlike they are beside two of the same (which have only their grain).
+	// (Stood in the street by the offices: left to themselves, the two of them may have gone indoors by now.)
 	const programs = () => page.evaluate(() => window.__fight?.app.view.shaderPrograms ?? -1);
 	const before = await programs();
+	await page.evaluate(async () => {
+		const app = window.__fight?.app;
+		if (!app) throw new Error("game not ready");
+		app.settings.timeScale = 0;
+		await app.trainAt(7);
+	});
 	const picture = async (mirrored: number) => {
 		await page.evaluate(
 			(on) =>
 				new Promise<void>((drawn) => {
 					const app = window.__fight?.app;
 					if (!app) throw new Error("game not ready");
-					app.settings.timeScale = 0;
 					app.view.setLight("nightRain");
 					(app.view as unknown as { grade: { mirrored: { value: number } } }).grade.mirrored.value = on;
 					let frames = 0;
@@ -710,7 +716,7 @@ test("the camera stays behind the player, and pushing forward goes at the oppone
 	expect(after.apart).toBeLessThan(before.apart - 2);
 	expect(after.toPlayer).toBeLessThan(after.toOpponent);
 	expect((await state(page)).onScreen).toBe(true);
-	// The side-on view is still there for the asking (and is what the title screen's fight uses).
+	// The side-on view is still there for the asking (and is how two people play each other).
 	await page.evaluate(() => {
 		const app = window.__fight?.app;
 		if (app) app.settings.camera = "side";

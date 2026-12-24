@@ -4,8 +4,8 @@
  * the wall (`signNodes` in src/render/facade.ts; where on it is `signPlans` in src/render/signPlans.ts), so they
  * break with it, and their letters light up as the street lamps do (`WEATHER.lamps`), a little by day.
  *
- * Every sign is flat on its wall: one standing out from it would be in the way of anyone running up the wall,
- * and nothing in the fight would know it was there.
+ * Every sign is flat on its wall: painted, it's in nobody's way and costs next to nothing. What does stand out from
+ * a front (awnings, air conditioners, drainpipes: content/outside.ts) hangs clear of them.
  */
 export interface SignDef {
 	/** The board's words. */

@@ -1,7 +1,7 @@
 import { DASH } from "../../content/flow";
 import { isOwnFinish } from "../../content/grabs";
 import { type ComboPath, MOVES, type MoveId, startersOf } from "../../content/moves";
-import { CHARGE, CLAP, POUNCE } from "../../content/power";
+import { CHARGE, CLAP, GATHER, OWN_POWER, POUNCE } from "../../content/power";
 import { THROW } from "../../content/props";
 import { lyingOpen, MAX_AIR_MOVES } from "../combat";
 import type { FighterState } from "../fighter";
@@ -148,7 +148,7 @@ export class TrainingDummy {
 	private cooldown = 60;
 	/** Attack mode: ticks it could have torn through before it next does. */
 	private tearIn = 120;
-	/** Attack mode: the same for a thunderclap, and how many it has done (a tap, a half, a full one in turn). */
+	/** Attack mode: the same for its hero's own power, and how many it has done (a tap, a half, a full one in turn). */
 	private clapIn = 200;
 	private claps = 0;
 	/** Attack mode: how many times it has finished a grab each way, and the finish it last counted. */
@@ -440,11 +440,17 @@ export class TrainingDummy {
 			return makeInput(dx / dist, dz / dist, Button.Tear);
 		}
 		if (this.cooldown === 0 && self.grounded && dist > 2 && dist < 9 && --this.clapIn <= 0) {
-			// A thunderclap, every so often: a tap, a half-held one, one held to full power.
+			// Its hero's own power, every so often: a tap, a half-held one, one held to full power.
+			// (And every other one from the air, by the one who can.)
 			this.clapIn = 420;
 			this.cooldown = 80;
-			const hold = [0, CLAP.max / 2, CLAP.max + 4][this.claps++ % 3] as number;
-			this.hands.chargeUp(Button.Clap, CLAP.startup + hold + 1);
+			const turn = this.claps++;
+			if (OWN_POWER[self.def.moveset] === "clap" && turn % 2 === 1) {
+				this.hands.takeOff({ clap: turn % 4 === 1 ? 0 : CLAP.air.holds, crouch: this.rng.int(4, 16) });
+				return this.hands.play(self, other) ?? NEUTRAL;
+			}
+			const hold = [0, GATHER.max / 2, GATHER.max + 4][turn % 3] as number;
+			this.hands.chargeUp(Button.Clap, GATHER.startup + hold + 1);
 			return this.hands.play(self, other) ?? NEUTRAL;
 		}
 		if (this.cooldown === 0 && dist < 1.5 && this.rng.chance(guarding ? 0.35 : 0.06)) {

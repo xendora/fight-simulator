@@ -5,7 +5,7 @@ import { heroes } from "../src/content/fighters";
 import { SUPER } from "../src/content/grabs";
 import { noToll, storyOf, type Toll, tollOf } from "../src/content/paper";
 import { plainArena } from "../src/content/plain";
-import { CLAP } from "../src/content/power";
+import { CLAP, FAULT, LASH } from "../src/content/power";
 import type { PropDef } from "../src/content/props";
 import { SCORE, STYLE } from "../src/content/score";
 import { FightTally } from "../src/progress/tally";
@@ -41,14 +41,14 @@ async function scene(
 	side: Side,
 	one: Spot,
 	other: Spot,
-	{ props = [], freeSuper = false }: { props?: PropDef[]; freeSuper?: boolean } = {},
+	{ props = [], freeSuper = false, hero = 0 }: { props?: PropDef[]; freeSuper?: boolean; hero?: number } = {},
 ): Promise<{ sim: Sim; people: readonly Person[]; street: number }> {
 	const arena = cityArena();
 	arena.props = props;
 	const at = ([x, z]: Spot) => ({ x, y: 0, z });
 	arena.spawns = side === 0 ? [at(one), at(other)] : [at(other), at(one)];
-	const [kestrel] = heroes();
-	const sim = await Sim.create({ arena, seed: 2, fighters: [kestrel, kestrel], rules: { freeSuper } });
+	const def = heroes()[hero] ?? heroes()[0];
+	const sim = await Sim.create({ arena, seed: 2, fighters: [def, def], rules: { freeSuper } });
 	sims.push(sim);
 	const { crowd } = sim;
 	if (!crowd) throw new Error("no crowd");
@@ -72,6 +72,8 @@ interface Way {
 	/** What's in the street (nothing, if not said). */
 	props?: PropDef[];
 	freeSuper?: boolean;
+	/** Which hero they both are (the first, if not said). */
+	hero?: number;
 	/** What whoever does it presses, by the tick and by how things stand with them. */
 	press: (t: number, me: FighterState) => InputFrame;
 	/** That it came about the way it's meant to. */
@@ -219,6 +221,51 @@ const WAYS: Record<string, () => Way> = {
 		press: (t) => (t < CLAP.startup + CLAP.max + 10 ? makeInput(0, 0, Button.Clap) : NEUTRAL),
 		was: (e) => of(e, "clap").length === 1,
 	}),
+	// (Down at the other one, with the bystander between the two of them.)
+	"their thunderclap from the air": () => ({
+		comes: "hurt",
+		doer: [-8, 1],
+		other: [-3, 1],
+		who: [-5.5, 1.3],
+		press: (t, me) => {
+			if (t < 30) return makeInput(0, 0, Button.Jump);
+			return makeInput(0, 0, !me.grounded && me.vel.y < 1.5 ? Button.Clap : 0);
+		},
+		was: (e) => of(e, "clap").length === 1 && (of(e, "clap")[0]?.down ?? 0) > 0,
+	}),
+	"their fault line": () => ({
+		comes: "hurt",
+		hero: 1,
+		doer: [-8, 1],
+		other: [10, 1],
+		who: [-3, 1.3],
+		press: (t) => (t < FAULT.startup + FAULT.max + 10 ? makeInput(0, 0, Button.Clap) : NEUTRAL),
+		was: (e) => of(e, "fault").length === 1,
+	}),
+	"right in front of it": () => ({
+		...(WAYS["their fault line"] as () => Way)(),
+		comes: "killed",
+		who: [-6.6, 1.2],
+	}),
+	"their scarf": () => ({
+		comes: "hurt",
+		hero: 2,
+		doer: [-8, 1],
+		other: [10, 1],
+		who: [-3, 1.2],
+		press: (t) => (t < LASH.startup + LASH.max + 10 ? makeInput(0, 0, Button.Clap) : NEUTRAL),
+		was: (e) => of(e, "lash").length === 1,
+	}),
+	// (Out of the way of the scarf itself.)
+	"the other one, hauled in on the end of it": () => ({
+		comes: "killed",
+		hero: 2,
+		doer: [-8, 1],
+		other: [-2.6, 1],
+		who: [-5, 1.72],
+		press: (t) => at(t, 2, 0, 0, Button.Clap),
+		was: (e) => of(e, "lashHauled").length === 1,
+	}),
 	"sprinting into them": () => ({
 		comes: "hurt",
 		doer: [-10, 1],
@@ -248,11 +295,12 @@ const WAYS: Record<string, () => Way> = {
 	// (Behind the wall of the corner shop, well off the line of the dash that comes through it.)
 	"masonry they've sent flying": () => ({
 		comes: "hurt",
-		doer: [-11.5, -19],
+		doer: [-11.5, -18],
 		other: [20, 20],
-		who: [-16.6, -16.3],
+		who: [-16.2, -20.7],
 		press: (t) => at(t, 2, -1, 0, Button.Tear),
-		was: (e) => of(e, "smash").every((s) => Math.hypot(s.point.x + 16.6, s.point.z + 16.3) > 2.5),
+		// (The wall, that is: what was hanging on it comes down wherever it was.)
+		was: (e) => of(e, "smash").every((s) => s.chunks === 0 || Math.hypot(s.point.x + 16.2, s.point.z + 20.7) > 2.5),
 	}),
 	// (Along a row of the posts under the petrol station's roof. It takes a second to come down, and by then they're under it.)
 	"a roof they've brought down": () => ({
@@ -263,6 +311,15 @@ const WAYS: Record<string, () => Way> = {
 		from: 60,
 		press: (t) => at(t, 2, 1, 0, Button.Tear),
 		was: (e) => of(e, "collapse").some((c) => c.landed && c.strength > 0.2),
+	}),
+	// (Off the apartments' front, a floor up: jumped into, it comes down out in front of the wall.)
+	"an air conditioner they've knocked off a wall": () => ({
+		comes: "hurt",
+		doer: [15.2, -13.3],
+		other: [0, 14],
+		who: [16.2, -9.6],
+		press: (t) => (t > 4 && t < 60 ? makeInput(0, 0, Button.Jump) : NEUTRAL),
+		was: (e) => of(e, "fittingLand").length === 1,
 	}),
 };
 

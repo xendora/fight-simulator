@@ -42,6 +42,7 @@ test("every screen leads back to where it was opened from: the title, or a fight
 			"today's fight": () => app.startDaily(keeper.daily),
 			ladder: () => app.startLadder(0),
 			survival: () => app.startSurvival(0),
+			"two players": () => app.startVersus([0, 1], ["keyboard", 0]),
 			training: () => app.startTraining(),
 			lessons: () => app.startLesson(),
 			drill: () => app.startDrill("after"),
@@ -56,7 +57,9 @@ test("every screen leads back to where it was opened from: the title, or a fight
 		// Buttons that open another screen (the rest start something, change a setting, or reload the page).
 		// ("Leave" asks whether they're sure, as quitting a fight that counts does.)
 		const opens = new Set(
-			"select terms daily ladder survival challenges records movie controls options access moves keys leave".split(" "),
+			"select two terms daily ladder survival challenges records movie controls options access moves keys leave".split(
+				" ",
+			),
 		);
 		const wrong: string[] = [];
 		let walked = 0;
@@ -132,7 +135,8 @@ test("every button can be reached by the keys, with the one chosen in view, what
 			const wrong: string[] = [];
 			const check = (name: string) => {
 				if (menu.dataset.screen !== name) return wrong.push(`${name} isn't up: ${menu.dataset.screen} is`);
-				const all = [...menu.querySelectorAll<HTMLButtonElement>("button:not([disabled])")];
+				// (But for what's only there for the mouse, where the keys do the same without going to it.)
+				const all = [...menu.querySelectorAll<HTMLButtonElement>('button:not([disabled]):not([tabindex="-1"])')];
 				const body = menu.querySelector(".menu-body");
 				const met = new Set<Element | null>();
 				/** The most of the text that's been in view, from the top down, with nothing left out. */
@@ -174,6 +178,7 @@ test("every button can be reached by the keys, with the one chosen in view, what
 				"",
 				"select",
 				"select terms",
+				"two",
 				"daily",
 				"ladder",
 				"survival",
@@ -191,6 +196,17 @@ test("every button can be reached by the keys, with the one chosen in view, what
 				for (const p of ways) press(p);
 				check(ways.at(-1) ?? "title");
 			}
+			// Two people sitting down, one of them at the keyboard: left and right choose their hero (which writes the
+			// screen again), and what says they're ready is still what's chosen, and in view.
+			title();
+			press("two");
+			press("sit");
+			for (const code of ["ArrowRight", "ArrowDown", "ArrowUp", "ArrowRight", "ArrowLeft"]) key(code);
+			const [ready, seats] = [document.activeElement as HTMLElement, menu.querySelector(".menu-body")];
+			const [r, view] = [ready.getBoundingClientRect(), seats?.getBoundingClientRect()];
+			if (ready.dataset.do !== "ready" || !view || r.top < view.top - 1 || r.bottom > view.bottom + 1)
+				wrong.push(`two, sat down: ${ready.textContent?.trim().slice(0, 20)} is chosen, or it's out of view`);
+			key("Escape");
 			// Practice, paused: training (what the dummy does, and where), a trial and a situation.
 			title();
 			for (const ways of ["training", "challenges trial", "challenges situation"]) {
@@ -233,6 +249,21 @@ test("every button can be reached by the keys, with the one chosen in view, what
 				check("result");
 			};
 			await over(0);
+			press("title");
+			app.frame(performance.now());
+			press("training");
+			// Two people's: paused, with the gamepad of one of them gone; and over.
+			await app.startVersus([0, 2], ["keyboard", 0]);
+			key("Escape");
+			app.frame(performance.now());
+			check("pause");
+			press("resume");
+			if (!app.match) throw new Error("no match");
+			app.match.phase = "matchOver";
+			app.match.winner = 1;
+			app.frame(performance.now());
+			await new Promise((r) => setTimeout(r, 700));
+			check("result");
 			press("title");
 			app.frame(performance.now());
 			press("training");

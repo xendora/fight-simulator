@@ -9,6 +9,7 @@ import {
 	STREET_DOOR,
 	type StructureDef,
 } from "../src/content/city";
+import { isOutside } from "../src/content/outside";
 import { KITS, type Kit, ROOMS, type RoomKind, SETS, STOCKED } from "../src/content/rooms";
 import { CityView } from "../src/render/cityView";
 import { fittingParts, furnitureParts } from "../src/render/furniture";
@@ -21,7 +22,8 @@ import { WHOLE_CITY } from "./support/limits";
 /**
  * Each kind of building can be told from inside, by what's in its rooms: what
  * there is of it, how it's laid out, and what's drawn of it. (That none of it
- * is in anything else, or in a doorway, is in buildings.test.ts.)
+ * is in anything else, or in a doorway, is in buildings.test.ts; and what's
+ * on the outside of a building, in outside.test.ts.)
  */
 
 const city = cityArena();
@@ -65,6 +67,7 @@ const KIT: Record<string, Kit> = {
 	"Petrol station": "station",
 	Hotel: "hotel",
 	Bookshop: "books",
+	"Bank wing": "strongroom",
 };
 
 /** What's found in these buildings, and nowhere else in the city: between them, enough to say which one you're in. */
@@ -83,8 +86,8 @@ const FOUND: Partial<Record<FittingKind, readonly string[]>> = {
 	bar: ["Diner"],
 	grill: ["Diner"],
 	teller: ["Bank"],
-	safe: ["Bank"],
-	desk: ["Bank", "Offices", "Warehouse"],
+	safe: ["Bank wing"],
+	desk: ["Bank", "Bank wing", "Offices", "Warehouse"],
 	racking: ["Warehouse"],
 	jack: ["Warehouse"],
 };
@@ -186,6 +189,7 @@ describe("what's in a building's rooms", () => {
 		// Indoors the camera comes no nearer than half a metre to the wall behind it. So what's over chest height is no
 		// deeper than that, and a hand's breadth.
 		for (const kind of Object.keys(FITTINGS) as FittingKind[]) {
+			if (isOutside(kind)) continue;
 			const { h, d } = FITTINGS[kind];
 			for (const part of furnitureParts(kind)) {
 				const e = part.place.elements;
@@ -223,7 +227,7 @@ describe("what's in a building's rooms", () => {
 describe("the furniture, as it's drawn", () => {
 	it("fits what it takes up, and stands against its wall, not in it", () => {
 		for (const kind of Object.keys(FITTINGS) as FittingKind[]) {
-			if (kind === "door" || kind === "transom") continue;
+			if (kind === "door" || kind === "transom" || isOutside(kind)) continue;
 			const { w, h, d } = FITTINGS[kind];
 			for (let variant = 0; variant < 8; variant++) {
 				for (const { place } of furnitureParts(kind, variant)) {
@@ -275,7 +279,7 @@ describe("the furniture, as it's drawn", () => {
 			let seen = 0;
 			for (const f of v.fittings) {
 				const def = f.def as ChunkDef;
-				if (!def.fitting || isDoor(def)) continue;
+				if (!def.fitting || isDoor(def) || def.outside) continue;
 				const { center: c, half: h } = def;
 				for (const [k, { place }] of fittingParts(def).entries()) {
 					(f.on.mesh as THREE.InstancedMesh).getMatrixAt(f.index + k, m);

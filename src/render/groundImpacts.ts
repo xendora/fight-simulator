@@ -78,6 +78,17 @@ export const GROUND_MARKS = {
 	slide: 0.35,
 	/** A knockout's burst of dust off the ground under them: a shallow hole. */
 	knockout: { radius: 0.8, depth: 0.04, scorch: 0.3, power: 0.45 },
+	/** Where a thunderclap from the air comes down on it: a hole blown in it, and what comes out of that thrown on ahead (m/s). */
+	clapLands: { radius: [0.7, 1.35], depth: [0.07, 0.24], scorch: 0.35, goes: 4, power: [0.4, 0.9] },
+	/**
+	 * A fault line: where the fists went in, and the trench it breaks as it runs, a hole a step, each overlapping the one
+	 * before, by how strong it still is there. It wanders this far to either side of the way it's going (metres).
+	 */
+	fault: {
+		in: { radius: [0.6, 0.95], depth: [0.1, 0.26], power: [0.5, 0.85] },
+		run: { radius: [0.48, 0.78], depth: [0.09, 0.24], power: [0.46, 0.82], scorch: 0.3, goes: 3 },
+		wanders: 0.17,
+	},
 	/**
 	 * What blows up digs a hole and burns the ground round it (shares of the blast's own radius), if it was no
 	 * higher over it than `up` (metres). A blast is at the middle of whatever blew up, so a van standing in the
@@ -89,6 +100,12 @@ export const GROUND_MARKS = {
 /** Somewhere at street level, as a body or an impact stands (a floor upstairs, a roof, a car's top isn't). */
 const streetLevel = (y: number) => y < 0.6;
 const range = (r: readonly [number, number], k: number) => r[0] + (r[1] - r[0]) * Math.max(0, Math.min(1, k));
+
+/** To one side or the other (−1..1), by where it is: no chance about it, so it's the same each time a fight is played. */
+function wander(x: number, z: number): number {
+	const n = Math.sin(x * 12.9898 + z * 78.233) * 43758.5453;
+	return (n - Math.floor(n)) * 2 - 1;
+}
 
 /** How much of a slam's crater a strike from the ground on someone lying there digs (see `floorStrike`). */
 export const FLOOR_STRIKE_DIG = 0.5;
@@ -243,6 +260,13 @@ export function groundImpacts(
 				else crack(e.point.x, e.point.z, M.pushOff, -5 * e.dirX, -5 * e.dirZ);
 				break;
 			}
+			case "lashHauled": {
+				// Hauled in by a scarf, and dug in at the end of it: the dust off their heels, and the stone under them.
+				const v = f(e.victim);
+				y = v.pos.y;
+				if (v.grounded && street(y)) crack(v.pos.x, v.pos.z, M.pushOff, 0, 0);
+				break;
+			}
 			case "recover":
 				// Rolling up out of a fall: the dust of it, and the stone they came down on.
 				y = e.point.y;
@@ -272,9 +296,9 @@ export function groundImpacts(
 				break;
 			case "clap":
 				// The street in front of a thunderclap is scoured: shallow, and longer the harder it was; what's
-				// scoured out goes with the wave.
+				// scoured out goes with the wave. (One from the air goes over it, till it comes down: `clapLands`.)
 				y = e.point.y;
-				if (upstairs ? e.point.y >= 0.6 : e.point.y < 2.4) {
+				if (e.down === undefined && (upstairs ? e.point.y >= 0.6 : e.point.y < 2.4)) {
 					const v = 4 + 8 * e.power;
 					for (let k = 1; k <= Math.round(1 + 3 * e.power); k++) {
 						const out = 0.7 + k * 1.1;
@@ -284,6 +308,43 @@ export function groundImpacts(
 					}
 				}
 				break;
+			case "clapLands": {
+				y = e.point.y;
+				const { radius, depth, scorch, goes, power } = M.clapLands;
+				const s = e.strength;
+				if (!street(y)) break;
+				dig(
+					e.point.x,
+					e.point.z,
+					range(radius, s),
+					range(depth, s),
+					scorch,
+					e.dirX * goes,
+					e.dirZ * goes,
+					range(power, s),
+				);
+				break;
+			}
+			case "fault": {
+				// His fists going into the ground.
+				y = e.point.y;
+				const { radius, depth, power } = M.fault.in;
+				const p = e.power;
+				if (street(y)) dig(e.point.x, e.point.z, range(radius, p), range(depth, p), 0.35, 0, 0, range(power, p));
+				break;
+			}
+			case "faultRun": {
+				// And the street breaking open ahead of them, a step at a time.
+				y = e.point.y;
+				if (!street(y)) break;
+				const { radius, depth, power, scorch, goes } = M.fault.run;
+				const s = e.strength;
+				const off = M.fault.wanders * wander(e.point.x, e.point.z);
+				const x = e.point.x + e.dirZ * off;
+				const z = e.point.z - e.dirX * off;
+				dig(x, z, range(radius, s), range(depth, s), scorch, e.dirX * goes, e.dirZ * goes, range(power, s));
+				break;
+			}
 			case "slam":
 				y = e.point.y;
 				if (street(e.point.y)) {
@@ -301,7 +362,8 @@ export function groundImpacts(
 					else crack(e.point.x, e.point.z, range(M.land.size, s / M.land.dig), v.x, v.z);
 				}
 				break;
-			case "propLand": {
+			case "propLand":
+			case "fittingLand": {
 				y = e.point.y;
 				if (!street(e.point.y)) break;
 				const s = e.strength;

@@ -78,8 +78,8 @@ export interface LimpStep {
 	pin: Pin;
 	/** Where the held point is (world). */
 	at: Readonly<V>;
-	/** The ground's height at a spot. */
-	ground?: (x: number, z: number) => number;
+	/** How low the underside of a ball so big can be at a spot, by the ground there. */
+	ground?: (x: number, z: number, radius: number) => number;
 	keepOut?: KeepOut;
 	/** In a fist: where whoever has them stands, from the body (a level unit vector). They clutch at the arm and kick. */
 	holder?: Readonly<{ x: number; z: number }> | null;
@@ -367,8 +367,8 @@ export class LimpBodies {
 			// Nothing goes into the ground: and what lies on it scrapes to a stop.
 			for (let k = 0; k < POINTS; k++) {
 				const a = o + k * 3;
-				const floor =
-					(how.ground ? how.ground(P[a] as number, P[a + 2] as number) : 0) + (FIGURE.radius[k] as number) * s;
+				const r = (FIGURE.radius[k] as number) * s;
+				const floor = (how.ground ? how.ground(P[a] as number, P[a + 2] as number, r) : 0) + r;
 				if ((P[a + 1] as number) >= floor) continue;
 				P[a + 1] = floor;
 				if (pass > 0) continue;
@@ -377,7 +377,8 @@ export class LimpBodies {
 				B[a + 2] = (P[a + 2] as number) - ((P[a + 2] as number) - (B[a + 2] as number)) * grip;
 			}
 		}
-		set(held, hx, Math.max(hy, (how.ground ? how.ground(hx, hz) : 0) + (FIGURE.radius[held] as number) * s), hz);
+		const r = (FIGURE.radius[held] as number) * s;
+		set(held, hx, Math.max(hy, (how.ground ? how.ground(hx, hz, r) : 0) + r), hz);
 
 		// Walls, cars and the rest have the last word (but not over where the body is held).
 		if (how.keepOut) {

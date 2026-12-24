@@ -9,7 +9,8 @@ import { big } from "./shadows";
 
 /**
  * A cape, drawn: one sheet of cloth (see `CapeSheet`, whose points are in the
- * world, so this mesh sits in the scene itself, not on the hero).
+ * world, so this mesh sits in the scene itself, not on the hero). And what
+ * there is of one past its wearer's hand (see `Scarf`), in the same cloth.
  */
 export class CapeView {
 	readonly mesh: THREE.Mesh;
@@ -17,7 +18,7 @@ export class CapeView {
 	private readonly normal: THREE.BufferAttribute;
 
 	constructor(
-		sheet: CapeSheet,
+		sheet: Readonly<Pick<CapeSheet, "rows" | "cols" | "points" | "normals">>,
 		color: number,
 		lining: number,
 		/** The colours are the gritty look's own (use them as they are). */

@@ -639,7 +639,7 @@ export class Synth {
 		this.tone(to, "triangle", 420, 300, 0.16, 0.06);
 	}
 
-	/** Power building for a charged strike or jump: a rising whine. `deep`: a thunderclap's, an octave down and rumbling. */
+	/** Power building for a charged strike or jump: a rising whine. `deep`: for a hero's own power, an octave down and rumbling. */
 	charge(v: Voice, deep = false): void {
 		const to = this.at(v);
 		const k = deep ? 0.5 : 1;
@@ -663,6 +663,149 @@ export class Synth {
 		this.tone(to, "triangle", 75, 34, 0.2 + 0.3 * p, 0.3 + 0.2 * p);
 		// And the wave leaving: air, falling away.
 		this.burst(to, "lowpass", 1400, 0.3 + 0.4 * p, 0.3 + 0.5 * p, { sweepTo: 160, attack: 0.02, delay: 0.02 });
+	}
+
+	/** One of those come down on the street from over it: a slap of air on stone, the weight of it, and grit thrown out. Strength 0..1. */
+	comesDown(v: Voice, strength: number): void {
+		const to = this.at(v);
+		const s = Math.max(0, Math.min(1, strength));
+		this.tone(to, "sine", 96 - 20 * s, 32, 0.34 + 0.4 * s, 0.2 + 0.2 * s);
+		this.tone(to, "triangle", 260, 110, 0.16 + 0.16 * s, 0.1);
+		this.burst(to, "bandpass", 620, 0.95 + 0.75 * s, 0.1, { q: 0.7 });
+		this.burst(to, "lowpass", 1100, 0.2 + 0.3 * s, 0.26 + 0.3 * s, { sweepTo: 240, attack: 0.012 });
+		for (let i = 0; i < 3 + Math.round(5 * s); i++) {
+			this.burst(to, "bandpass", rand(900, 2600), rand(0.08, 0.22) * (0.5 + 0.5 * s), rand(0.012, 0.034), {
+				q: 2.8,
+				delay: rand(0.03, 0.38),
+			});
+		}
+	}
+
+	/** Power gathering for a fault line, under the rest of it (see `charge`): stone leaning on stone, and grit running off. */
+	grind(v: Voice): void {
+		const to = this.at(v);
+		this.burst(to, "lowpass", 230, 0.4, 0.7, { sweepTo: 460, attack: 0.42 });
+		for (let i = 0; i < 10; i++) {
+			this.burst(to, "bandpass", rand(700, 1700), rand(0.1, 0.2) * (0.5 + 0.08 * i), rand(0.014, 0.034), {
+				q: 3,
+				delay: 0.06 * i + rand(0, 0.05),
+			});
+		}
+	}
+
+	/** Both fists driven into the street: the weight going in, the stone under them splitting, bits of it coming down. Power 0..1. */
+	pound(v: Voice, power: number): void {
+		const to = this.at(v);
+		const p = Math.max(0, Math.min(1, power));
+		this.tone(to, "sine", 108 - 26 * p, 28, 0.5 + 0.4 * p, 0.28 + 0.3 * p);
+		this.tone(to, "triangle", 330, 118, 0.3 + 0.16 * p, 0.12);
+		this.burst(to, "bandpass", 620, 1.15 + 0.75 * p, 0.1, { q: 0.8 });
+		this.burst(to, "bandpass", 1750, 0.6 + 0.5 * p, 0.034, { q: 1.3 });
+		for (let i = 0; i < 4 + Math.round(6 * p); i++) {
+			this.burst(to, "bandpass", rand(800, 2600), rand(0.12, 0.3) * (0.6 + 0.4 * p), rand(0.014, 0.04), {
+				q: 2.8,
+				delay: rand(0.04, 0.45),
+			});
+		}
+	}
+
+	/** A step more of the street breaking open, off along it: a stone cracked through, dull and short. No two alike. Strength 0..1. */
+	split(v: Voice, strength: number): void {
+		const to = this.at(v);
+		const s = Math.max(0.15, Math.min(1, strength));
+		this.tone(to, "sine", vary(92, 0.12), 42, 0.2 + 0.24 * s, 0.09);
+		this.burst(to, "bandpass", vary(560, 0.18), 0.62 + 0.6 * s, 0.055, { q: 1 });
+		this.burst(to, "bandpass", vary(1550, 0.25), 0.4 + 0.44 * s, 0.022, { q: 2.2, delay: rand(0, 0.012) });
+		for (let i = 0; i < 1 + Math.round(2 * s); i++) {
+			this.burst(to, "bandpass", rand(1300, 3200), rand(0.07, 0.16) * (0.5 + 0.5 * s), rand(0.012, 0.026), {
+				q: 3,
+				delay: rand(0.05, 0.3),
+			});
+		}
+	}
+
+	/** The ground coming up under somebody: shoved from below (it goes up, where a blow comes down), and stones up with them. Strength 0..1. */
+	heaved(v: Voice, strength: number): void {
+		const to = this.at(v);
+		const s = Math.max(0.2, Math.min(1, strength));
+		this.tone(to, "sine", 48, 122, 0.46 + 0.32 * s, 0.16 + 0.08 * s);
+		this.tone(to, "triangle", 190, 390, 0.3 + 0.2 * s, 0.12);
+		this.burst(to, "lowpass", 420, 0.9 + 0.5 * s, 0.18 + 0.1 * s, { sweepTo: 1400, attack: 0.006 });
+		for (let i = 0; i < 5 + Math.round(4 * s); i++) {
+			this.burst(to, "bandpass", rand(700, 2100), rand(0.4, 0.8) * (0.6 + 0.4 * s), rand(0.014, 0.034), {
+				q: 2.8,
+				delay: rand(0.005, 0.2),
+			});
+		}
+	}
+
+	/** Power gathering for a scarf, under the rest of it (see `charge`): cloth whirled round, quicker and quicker. */
+	windUp(v: Voice): void {
+		const to = this.at(v);
+		let at = 0;
+		for (let i = 0; i < 6; i++) {
+			const round = 0.15 - 0.014 * i;
+			this.burst(to, "bandpass", vary(330 + 50 * i, 0.08), 0.52 + 0.08 * i, round, {
+				q: 1.3,
+				sweepTo: 820 + 130 * i,
+				attack: round * 0.6,
+				delay: at,
+			});
+			at += round * 0.86;
+		}
+	}
+
+	/**
+	 * It's let go: a rope of cloth cutting the air, thinner and higher as it goes, for as long as it takes to get out
+	 * there (`until`, seconds). What it comes to at the end is another matter: `wrapped`, or `snapped`. Power 0..1.
+	 */
+	lashed(v: Voice, power: number, until: number): void {
+		const to = this.at(v);
+		const p = Math.max(0, Math.min(1, power));
+		this.burst(to, "bandpass", 520, 0.32 + 0.12 * p, until + 0.03, { q: 1.1, sweepTo: 2300, attack: until, from: 0.3 });
+		this.burst(to, "bandpass", 300, 0.5 + 0.3 * p, 0.09, { q: 0.9, sweepTo: 760, attack: 0.012 });
+		this.tone(to, "triangle", 210, 480, 0.08 + 0.05 * p, until, 0, until * 0.8);
+	}
+
+	/**
+	 * Round somebody: a heavy slap of cloth, and another as the end of it comes round, and the creak of it pulled tight.
+	 * Strength 0..1.
+	 */
+	wrapped(v: Voice, strength: number): void {
+		const to = this.at(v);
+		const s = Math.max(0.2, Math.min(1, strength));
+		this.tone(to, "sine", vary(168, 0.08), 62, 0.42 + 0.34 * s, 0.11);
+		this.tone(to, "triangle", vary(340, 0.08), 170, 0.22 + 0.16 * s, 0.06);
+		this.burst(to, "bandpass", vary(1050, 0.12), 0.95 + 0.45 * s, 0.05, { q: 0.8 });
+		this.burst(to, "bandpass", vary(1900, 0.12), 0.6 + 0.3 * s, 0.022, { q: 1.4, delay: vary(0.052, 0.15) });
+		this.burst(to, "bandpass", vary(760, 0.1), 0.34 + 0.2 * s, 0.26, {
+			q: 3.4,
+			delay: 0.07,
+			attack: 0.06,
+			sweepTo: 1500,
+		});
+	}
+
+	/** Come to its end on nobody: the crack of it. Against something hard (`solid`), the flat slap it gives it. */
+	snapped(v: Voice, solid = false): void {
+		const to = this.at(v);
+		if (solid) {
+			this.burst(to, "bandpass", vary(900, 0.12), 1.2, 0.045, { q: 0.8 });
+			this.tone(to, "sine", vary(150, 0.08), 80, 0.34, 0.07);
+			return;
+		}
+		this.burst(to, "bandpass", vary(3000, 0.12), 0.95, 0.018, { q: 0.7 });
+		this.burst(to, "bandpass", vary(1400, 0.12), 0.8, 0.03, { q: 0.9, delay: 0.004 });
+		this.burst(to, "bandpass", vary(620, 0.1), 0.24, 0.2, { q: 0.8, delay: 0.03, attack: 0.02, sweepTo: 300 });
+	}
+
+	/** Hauled over the ground and stopped: heels scraping in, and their weight coming down on them. `heavy` 0..1. */
+	dugIn(v: Voice, heavy: number): void {
+		const to = this.at(v);
+		const low = vary(1 - 0.15 * heavy, 0.06);
+		this.burst(to, "bandpass", 1250 * low, 0.5, 0.17, { q: 0.9, sweepTo: 520, attack: 0.02 });
+		this.tone(to, "sine", 118 * low, 58, 0.34 * (1 + 0.4 * heavy), 0.09, 0.05);
+		this.burst(to, "bandpass", 640 * low, 0.45, 0.03, { q: 1.2, delay: 0.06 });
 	}
 
 	/** A body hitting the floor, or a hard landing. */
@@ -1129,6 +1272,28 @@ export class Synth {
 				}
 				break;
 			}
+			case "tin": {
+				// Thin sheet and hollow tube (a duct, a drainpipe): it booms a little, rings, and rattles as it goes over.
+				const base = rand(320, 460);
+				for (const [mult, peak, dur] of [
+					[1, 0.2, 0.2],
+					[1.72, 0.16, 0.28],
+					[2.91, 0.12, 0.34],
+					[4.37, 0.07, 0.22],
+				] as const) {
+					this.tone(to, "sine", base * mult, base * mult * 0.975, peak * s, dur * (0.6 + 0.6 * s));
+				}
+				this.burst(to, "bandpass", 1900, 0.4 * s, 0.05, { q: 1.1 });
+				this.burst(to, "lowpass", 520, 0.34 * s, 0.1);
+				const rattles = breaking ? 10 : 5;
+				for (let i = 0; i < rattles; i++) {
+					this.burst(to, "bandpass", rand(1700, 4200), rand(0.1, 0.26) * s, rand(0.012, 0.03), {
+						q: 4,
+						delay: rand(0.05, breaking ? 0.6 : 0.36),
+					});
+				}
+				break;
+			}
 			case "glass": {
 				// A splash of high noise, and shards ringing as they scatter.
 				this.burst(to, "highpass", 4200, 0.28 * s, 0.22);
@@ -1185,6 +1350,21 @@ export class Synth {
 				this.tone(to, "sine", 118, 58, 0.3 * s, 0.13);
 				this.burst(to, "lowpass", 460, 0.6 * s, 0.15);
 				this.burst(to, "bandpass", 1300, 0.1 * s, 0.2, { q: 0.7, attack: 0.03 });
+				break;
+			}
+			case "canvas": {
+				// An awning: the rip of it, a flap or two as it takes the air, and the light rattle of its frame.
+				this.burst(to, "bandpass", 1300, s, 0.11, { q: 0.7, attack: 0.012, sweepTo: 3400 });
+				for (let i = 0; i < 3; i++) {
+					this.burst(to, "lowpass", rand(520, 860), (1.2 - 0.26 * i) * s, 0.075, {
+						attack: 0.018,
+						delay: 0.09 + 0.12 * i + rand(0, 0.04),
+					});
+				}
+				for (let i = 0; i < 4; i++) {
+					const f = rand(900, 1900);
+					this.tone(to, "sine", f, f * 0.98, rand(0.08, 0.16) * s, rand(0.06, 0.14), rand(0.04, 0.34));
+				}
 				break;
 			}
 			case "concrete": {

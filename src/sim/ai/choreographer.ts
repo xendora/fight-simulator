@@ -1,6 +1,6 @@
 import type { Moveset } from "../../content/fighters";
 import { MOVES, startersOf } from "../../content/moves";
-import { CHARGE, CLAP } from "../../content/power";
+import { CHARGE, GATHER, isOwnPower } from "../../content/power";
 import { type Act, type Beat, type Finish, MOVIE, type Scene, type Shot } from "../../content/scenes";
 import { lyingOpen } from "../combat";
 import type { FighterState } from "../fighter";
@@ -421,7 +421,7 @@ export class Choreography {
 				return null;
 			}
 			case "call":
-				hands.chargeUp(Button.Clap, CLAP.startup + 1);
+				hands.chargeUp(Button.Clap, GATHER.startup + 1);
 				return null;
 			case "fell":
 				this.world?.crowd?.shades.charge();
@@ -465,7 +465,7 @@ export class Choreography {
 				hands.stomp(50, 20);
 				return null;
 			case "clap":
-				hands.chargeUp(Button.Clap, CLAP.startup + Math.round(Math.max(0, Math.min(1, a.power)) * CLAP.max) + 1);
+				hands.chargeUp(Button.Clap, GATHER.startup + Math.round(Math.max(0, Math.min(1, a.power)) * GATHER.max) + 1);
 				return null;
 			case "lift": {
 				const prop = props ? hands.nearestLiftable(self, props, 12) : -1;
@@ -506,7 +506,7 @@ export class Choreography {
 		if (facing < 0.8) return NEUTRAL;
 		this.felling++;
 		if (next === "tear") return makeInput(dx / d, dz / d, Button.Tear);
-		if (next === "clap") hands.chargeUp(Button.Clap, CLAP.startup + Math.round(CLAP.max * 0.7));
+		if (next === "clap") hands.chargeUp(Button.Clap, GATHER.startup + Math.round(GATHER.max * 0.7));
 		else if (next === "stomp") hands.stomp(16, 10, Number.POSITIVE_INFINITY);
 		else {
 			const path = stringNamed(self.def.moveset, next);
@@ -523,8 +523,8 @@ export class Choreography {
 			const d = Math.hypot(dx, dz) || 1;
 			return makeInput((dx / d) * 0.28, (dz / d) * 0.28, 0);
 		}
-		if (a.do === "call" && self.action.kind === "clap" && self.action.connected && !this.pressed) {
-			// The hands have met: there they are.
+		if (a.do === "call" && isOwnPower(self.action.kind) && self.action.connected && !this.pressed) {
+			// It has gone off: there they are.
 			this.pressed = true;
 			this.world?.crowd?.shades.summon(
 				a.shades,

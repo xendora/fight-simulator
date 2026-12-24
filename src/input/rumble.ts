@@ -23,6 +23,8 @@ function feltOf(e: SimEvent, me: 0 | 1): [Felt, number] | null {
 			return e.who === me ? ["landed", e.strength] : null;
 		case "stompImpact":
 			return e.who === me ? ["landed", e.power] : null;
+		case "fault":
+			return e.who === me ? ["landed", 0.3 + 0.7 * e.power] : null;
 		case "burst":
 			return e.who === me ? ["burst", 1] : null;
 		case "ko":

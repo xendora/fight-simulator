@@ -402,7 +402,8 @@ describe("tearing through", () => {
 			events.push(...sim.drainEvents());
 		}
 		expect(Math.abs(spot.z + 19)).toBeGreaterThan(TEAR.hole * 0.8 + CROWD.radius * one.scale + 0.3);
-		for (const e of of(events, "smash")) {
+		// (What broke something: a vent that comes off the roof over them says so too, and throws nobody.)
+		for (const e of of(events, "smash").filter((e) => e.chunks > 0)) {
 			expect(Math.hypot(e.point.x - spot.x, e.point.z - spot.z)).toBeGreaterThan(1.7);
 		}
 		// (Hurt or killed goes by how fast the piece was going, and here it's about as fast as it takes: see `HARM`.)

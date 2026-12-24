@@ -211,6 +211,35 @@ describe("the tally", () => {
 		expect(t.score).toBe(before);
 	});
 
+	it("counts a way through the bank's lower wing as through the bank, the once", () => {
+		const city = cityArena();
+		const wing = city.structures.find((s) => s.partOf === "Bank");
+		if (!wing) throw new Error("no wing");
+		const t = new FightTally(0, city.structures);
+		t.reset(0);
+		// (In at the street wall of the wing, and out at the back of the bank itself.)
+		for (const [k, z] of [wing.center.z - wing.size.z / 2, wing.center.z, 5].entries()) {
+			const point = { x: wing.center.x, y: 1.5, z };
+			t.watch(
+				[
+					{
+						type: "smash",
+						tick: 10 + k,
+						point,
+						strength: 1,
+						chunks: 4,
+						made: "concrete",
+						glass: false,
+						by: 0,
+						through: 1,
+					},
+				],
+				10 + k,
+			);
+		}
+		expect(t.stats.buildings).toEqual(["Bank"]);
+	});
+
 	it("knows a string landed whole, and what kind of blow each was", () => {
 		const path = FULL_STRINGS.find((p) => p.inputs === "P P P P");
 		if (!path) throw new Error("no P P P P");
@@ -327,9 +356,10 @@ describe("what the player did, and what they didn't", () => {
 		const bank = arena.structures.find((b) => b.name === "Bank");
 		if (!bank) throw new Error("no bank");
 		const x = bank.center.x;
-		const z = bank.center.z - bank.size.z / 2 - 2.5;
+		// (From the street side of it: on the other is its wing.)
+		const z = bank.center.z + bank.size.z / 2 + 2.5;
 		arena.spawns = [
-			{ x, y: 0, z: z - 6 },
+			{ x, y: 0, z: z + 6 },
 			{ x, y: 0, z },
 		];
 		arena.props = [];
@@ -338,9 +368,9 @@ describe("what the player did, and what they didn't", () => {
 		for (let i = 0; i < 10; i++) sim.step([NEUTRAL, NEUTRAL]);
 		sim.drainEvents();
 		const them = sim.fighters[1];
-		them.lastHit = { tick: sim.tick, dirX: 0, dirZ: 1, strength: 1, height: 1, blocked: false, by };
+		them.lastHit = { tick: sim.tick, dirX: 0, dirZ: -1, strength: 1, height: 1, blocked: false, by };
 		setAction(them, "launched");
-		them.vel.z = 22;
+		them.vel.z = -22;
 		them.vel.y = 3;
 		them.grounded = false;
 		for (let i = 0; i < 40; i++) {

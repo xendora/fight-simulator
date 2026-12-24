@@ -277,7 +277,8 @@ export class Crowd {
 	 * @param buildings where the buildings stand (nobody is put, or sent, inside one)
 	 * @param fight where the fight starts (they begin away from it, and some of them round it: see GATHERED)
 	 * @param windows the windows people might watch from (some of them get somebody)
-	 * @param seenFrom which of the two the camera starts behind
+	 * @param seenFrom which of the two the camera starts behind, or that it's side-on, with the first on the left
+	 * @param awnings where there's an awning over the pavement (nobody holds a banner up through one)
 	 */
 	constructor(
 		private readonly halfSize: number,
@@ -287,7 +288,8 @@ export class Crowd {
 		fight: readonly { x: number; z: number }[] = [],
 		windows: readonly WindowSpot[] = [],
 		shades = 0,
-		private readonly seenFrom: 0 | 1 = 0,
+		private readonly seenFrom: 0 | 1 | "side" = 0,
+		private readonly awnings: readonly Footprint[] = [],
 	) {
 		this.rng = new Rng(seed);
 		this.after = new Rng(seed ^ 0x2545f491);
@@ -324,9 +326,9 @@ export class Crowd {
 				...this.temper(),
 			});
 		}
-		const [me, them] = [fight[seenFrom], fight[1 - seenFrom]];
-		this.back = me && them ? Math.atan2(me.x - them.x, me.z - them.z) : 0;
-		if (me && them) this.gather(me, them);
+		const [a, b] = fight;
+		this.back = a && b ? this.eyes(a, b) : 0;
+		if (a && b) this.gather(a, b);
 		// At the windows: a different one each, as many as there are (up to the number wanted).
 		const free = windows.slice();
 		for (let n = 0; n < CROWD.peepers && free.length > 0; n++) {
@@ -386,9 +388,16 @@ export class Crowd {
 		}
 	}
 
+	/** Which way the camera is from the two of them (a turn): behind one of them, or square to them with the first on the left. */
+	private eyes(a: Readonly<{ x: number; z: number }>, b: Readonly<{ x: number; z: number }>): number {
+		if (this.seenFrom === "side") return Math.atan2(a.z - b.z, b.x - a.x);
+		const s = this.seenFrom === 0 ? 1 : -1;
+		return Math.atan2((a.x - b.x) * s, (a.z - b.z) * s);
+	}
+
 	/**
 	 * Those who are there already, as a round starts: round the two of them and looking on, banners up, most of them where
-	 * the camera looks from behind `me` (see GATHERED).
+	 * the camera looks (see GATHERED).
 	 */
 	private gather(me: Readonly<{ x: number; z: number }>, them: Readonly<{ x: number; z: number }>): void {
 		const G = GATHERED;
@@ -424,11 +433,17 @@ export class Crowd {
 				p.way = way;
 				p.looks = this.rng.range(PLACES.again[0], PLACES.again[1]);
 				p.notice = 0;
-				p.banner = p.fan >= 0 ? 1 : 0;
+				p.banner = p.fan >= 0 && !this.roofed(p) ? 1 : 0;
 				there.push(p);
 				break;
 			}
 		}
+	}
+
+	/** Is there an awning in the way of a banner over them? */
+	private roofed(p: Readonly<{ x: number; z: number }>): boolean {
+		const near = CROWD.cloth;
+		return this.awnings.some((a) => Math.abs(p.x - a.x) < a.hx + near && Math.abs(p.z - a.z) < a.hz + near);
 	}
 
 	/** Is this spot in a building, or behind one from there? */
@@ -970,10 +985,12 @@ export class Crowd {
 		const together = between > 0 && between <= CROWD.together;
 		if (a && b && together) {
 			this.sights.push({ x: (a.x + b.x) / 2, y: Math.min(a.y, b.y), z: (a.z + b.z) / 2, speed: 0 });
-			const s = this.seenFrom === 0 ? 1 : -1;
-			const turn = Math.atan2((a.x - b.x) * s, (a.z - b.z) * s) - this.back;
+			const turn = this.eyes(a, b) - this.back;
 			const most = between > 0.5 ? PLACES.turns * dt : 0;
-			this.back += Math.max(-most, Math.min(most, Math.atan2(Math.sin(turn), Math.cos(turn))));
+			let round = Math.atan2(Math.sin(turn), Math.cos(turn));
+			// (Side-on, it stays on whichever side of them it's on.)
+			if (this.seenFrom === "side" && Math.abs(round) > Math.PI / 2) round -= Math.sign(round) * Math.PI;
+			this.back += Math.max(-most, Math.min(most, round));
 			this.viewsIn -= dt;
 			if (this.viewsIn <= 0) this.viewsOf(this.sights[0] as Threat);
 		} else for (const t of threats) this.sights.push(t);
@@ -1230,12 +1247,12 @@ export class Crowd {
 				p.stride += speed * dt * 3.2;
 			}
 			// A banner goes up as its owner comes to watch, and stays up while they shuffle about or back away. It comes down
-			// when they run, or want their hands (they hold on to it through a flinch); and so it does, and there's no
-			// cheering, near somebody who's just been killed.
+			// when they run, or want their hands (they hold on to it through a flinch), and in under an awning; and so it
+			// does, and there's no cheering, near somebody who's just been killed.
 			const quiet = (p.banner > 0 || p.cheer > 0 || p.mood === "watch") && this.hushed(p);
 			const slow = Math.hypot(p.vx, p.vz) < CROWD.carries;
 			const holds = p.mood === "watch" ? slow : p.act === "flinch" && p.banner > 0.5;
-			const up = holds && p.fan >= 0 && !quiet ? 1 : 0;
+			const up = holds && p.fan >= 0 && !quiet && !this.roofed(p) ? 1 : 0;
 			p.banner += Math.max(-2.5 * dt, Math.min(1.3 * dt, up - p.banner));
 			if (p.cheer > 0) p.cheer = quiet ? 0 : p.cheer - dt;
 

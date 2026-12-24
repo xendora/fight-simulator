@@ -2,6 +2,8 @@
 export type PadMake = "xbox" | "playstation" | "nintendo";
 /** What the game's being played with. */
 export type Device = "keyboard" | PadMake;
+/** What one of two people at the same screen has to play with: the keyboard, or a gamepad, by its index. */
+export type PlaysOn = "keyboard" | number;
 
 let device: Device = "keyboard";
 

@@ -4,10 +4,11 @@ import { cityArena, STARTS, startFor } from "../src/content/city";
 import { DASH } from "../src/content/flow";
 import { MATCH, Match, type RoundResult } from "../src/match";
 import { canDash } from "../src/sim/combat";
+import type { Crowd } from "../src/sim/crowd";
 import type { SimEvent } from "../src/sim/events";
 import { NEUTRAL } from "../src/sim/input";
 import { Sim } from "../src/sim/sim";
-import { ChaseShot } from "./support/camera";
+import { ChaseShot, citySight, SideShot } from "./support/camera";
 
 const sims: Sim[] = [];
 afterEach(() => {
@@ -288,6 +289,39 @@ describe("where a round starts", () => {
 					const from = `behind the ${who === 0 ? "first" : "second"}, from the ${side < 0 ? "left" : "right"}`;
 					expect(steepest, from).toBeLessThan(25);
 				}
+			}
+		},
+	);
+
+	// (For two people playing each other: neither may have to look for themselves as it starts, and there's a crowd.)
+	it.each(STARTS.map((s, i) => [s.by, i] as const))(
+		"by the %s: seen from the side, both of them are in it, the first on the left, with people watching behind them",
+		async (_, start) => {
+			const arena = cityArena({ start, side: true });
+			const sim = await Sim.create({ arena, seed: 3, rules: { seenFrom: "side" } });
+			sims.push(sim);
+			const sight = citySight(arena, sim);
+			const [a, b] = [sim.fighters[0].pos, sim.fighters[1].pos];
+			expect(Math.hypot(a.x - b.x, a.z - b.z)).toBeGreaterThan(6);
+			for (const side of [-1, 1]) {
+				const shot = new SideShot(sim, arena);
+				shot.cam.sweepIn(side);
+				let hidden = 0;
+				for (let t = 0; t < (MATCH.announce + MATCH.ready) * 60; t++) {
+					shot.frame();
+					if (shot.cam.hides(0) || shot.cam.hides(1)) hidden++;
+				}
+				expect(hidden, `from the ${side < 0 ? "left" : "right"}`).toBe(0);
+				expect(shot.tilt).toBeLessThan(20);
+				const [left, right] = [shot.where(a), shot.where(b)];
+				expect(left?.x).toBeLessThan(0.45);
+				expect(right?.x).toBeGreaterThan(0.55);
+				const eye = shot.camera.position;
+				const seen = (sim.crowd as Crowd).people.filter((p) => {
+					const head = { x: p.x, y: p.y + 1.6, z: p.z };
+					return p.mood === "watch" && shot.where(head) && sight(head, eye) >= 1;
+				});
+				expect(seen.length).toBeGreaterThan(5);
 			}
 		},
 	);

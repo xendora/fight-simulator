@@ -1,16 +1,10 @@
-import type { HeroLook } from "../content/fighters";
-import {
-	CAPE_COLS,
-	CAPE_ROWS,
-	Cape,
-	type CapePlace,
-	type CapeSpec,
-	capeInputs,
-	type KeepOut,
-	newCapeInputs,
-} from "./cape";
+import type { FighterDef } from "../content/fighters";
+import { OWN_POWER } from "../content/power";
+import type { FighterState } from "../sim/fighter";
+import { CAPE_COLS, CAPE_ROWS, Cape, type CapePlace, type CapeSpec, type KeepOut } from "./cape";
 import type { Clearance } from "./clearance";
 import type { V } from "./ik";
+import { type Caught, caughtIn, newCaught, Scarf } from "./scarf";
 import type { Joints } from "./skeleton";
 
 /**
@@ -26,6 +20,9 @@ const LIES = 0.008;
 const THIN = [0.007, 0.0068, 0.003, 0.001] as const;
 /** How deep its folds are at the hem (metres, for an ordinary body), and no more than this share of how wide each is there, or a narrow cape's would be pleats. */
 const DEEP = { most: 0.028, wide: 0.27 } as const;
+
+/** Of the balls their ends are (see `capeInputs`), the hand a scarf is lashed out with. */
+const RIGHT_FIST = 5;
 
 /** Points along a smooth curve by a row of others: for each, the first of the four of those it's made of, and how much of each. */
 interface Along {
@@ -80,26 +77,43 @@ function foldAt(u: number, v: number, folds: number): number {
 export class WornCape {
 	readonly cloth: Cape;
 	readonly sheet: CapeSheet;
-	private readonly on = newCapeInputs();
+	/** What there is of it past their hand, for whoever lashes it out (see LASH). */
+	readonly scarf: Scarf | null;
+	/** Whose it is: their body, as last drawn. */
+	private readonly them = newCaught();
 	private readonly middle: V = { x: 0, y: 0, z: 0 };
 
 	constructor(
 		spec: CapeSpec,
 		private readonly bulk: number,
+		lashes = false,
 	) {
 		this.cloth = new Cape(spec);
 		this.sheet = new CapeSheet(this.cloth);
+		this.scarf = lashes ? new Scarf() : null;
 	}
 
 	/** Forget how it hung: the next frame hangs it afresh. */
 	reset(): void {
 		this.cloth.reset();
+		this.cloth.held.much = 0;
+		this.scarf?.reset();
 	}
 
-	/** On by `dt` seconds, on a body whose joints are these and which is drawn there; kept out of everything solid. */
-	update(dt: number, joints: Readonly<Joints>, at: Readonly<CapePlace>, clearance: Clearance): void {
-		const { on, cloth, middle } = this;
-		capeInputs(joints, at, this.bulk, on);
+	/**
+	 * On by `dt` seconds, on a body whose joints are these and which is drawn there; kept out of everything solid. `f`:
+	 * whose it is, for whoever can have the end of it in their hand.
+	 */
+	update(
+		dt: number,
+		joints: Readonly<Joints>,
+		at: Readonly<CapePlace>,
+		clearance: Clearance,
+		f: Readonly<FighterState> | null = null,
+	): void {
+		const { cloth, middle } = this;
+		const { on } = caughtIn(joints, at, this.bulk, this.them);
+		if (f) this.scarf?.takeHold(dt, f, on.balls[RIGHT_FIST] as V, cloth);
 		middle.x = (on.left.x + on.right.x) / 2;
 		middle.y = (on.left.y + on.right.y) / 2;
 		middle.z = (on.left.z + on.right.z) / 2;
@@ -108,11 +122,27 @@ export class WornCape {
 		cloth.step(dt, on, at.scale, keepOut);
 		this.sheet.update(at.scale, keepOut);
 	}
+
+	/**
+	 * And whatever there is of it past their hand, once both of them are as they'll be drawn (`other`: whoever it may be
+	 * round; `alpha`: how far between the last two ticks). Is there any?
+	 */
+	lash(
+		dt: number,
+		alpha: number,
+		f: Readonly<FighterState>,
+		other: Readonly<Caught> | null,
+		clearance: Clearance,
+	): boolean {
+		this.scarf?.update(dt, alpha, f, this.sheet, this.them, other, clearance);
+		return this.scarf?.out ?? false;
+	}
 }
 
-/** The cape a hero wears, if they wear one. */
-export function capeOf(look: Readonly<HeroLook>): WornCape | null {
-	return look.cape ? new WornCape({ ...look.cape, bulk: look.bulk }, look.bulk) : null;
+/** The cape a hero wears, if they wear one (and what they lash out of it, if that's their own power: see LASH). */
+export function capeOf({ look, moveset }: Readonly<FighterDef>): WornCape | null {
+	const { cape, bulk } = look;
+	return cape ? new WornCape({ ...cape, bulk }, bulk, OWN_POWER[moveset] === "lash") : null;
 }
 
 export class CapeSheet {

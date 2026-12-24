@@ -1,11 +1,12 @@
 import { Animator } from "../src/anim/animator";
 import { Clearance } from "../src/anim/clearance";
+import { groundOf } from "../src/anim/groundOf";
 import { posePair, SKIN } from "../src/anim/pair";
 import { type Joints, newJoints } from "../src/anim/skeleton";
 import type { Difficulty } from "../src/content/ai";
 import type { ArenaDef } from "../src/content/arena";
 import { testArena } from "../src/content/arena";
-import { cityArena, startFor } from "../src/content/city";
+import { cityArena, isCity, startFor } from "../src/content/city";
 import { bodyScale, defaultPair, type FighterDef } from "../src/content/fighters";
 import { MOVES, type MoveId, STARTERS } from "../src/content/moves";
 import { MATCH } from "../src/match";
@@ -169,13 +170,14 @@ const MOUNTED: ReadonlySet<MoveId> = new Set(Object.values(STARTERS.mount));
 type P = { x: number; y: number; z: number };
 type Walled = { on?: FighterState["action"]["wall"]; for: number };
 
-function toWorld(j: P, f: Readonly<FighterState>, shift: P): P {
+/** `down`: how low the ground there has them, on a road. */
+function toWorld(j: P, f: Readonly<FighterState>, shift: P, down: number): P {
 	const c = Math.cos(f.facing);
 	const s = Math.sin(f.facing);
 	const k = bodyScale(f.def);
 	return {
 		x: f.pos.x + shift.x + (j.x * c + j.z * s) * k,
-		y: f.pos.y - SKIN + shift.y + j.y * k,
+		y: f.pos.y - SKIN + down + shift.y + j.y * k,
 		z: f.pos.z + shift.z + (-j.x * s + j.z * c) * k,
 	};
 }
@@ -206,6 +208,8 @@ export async function spar(o: SparOptions): Promise<MatchResult> {
 	const feel = o.feel ?? false;
 	const animators = [new Animator(), new Animator()] as const;
 	const clearance = feel ? new Clearance(arena, sim.destruction ?? undefined, sim.props ?? undefined) : null;
+	const ground = feel && isCity(arena) ? groundOf(arena) : null;
+	if (clearance) clearance.ground = ground;
 	const joints = [newJoints(), newJoints()];
 	const prevWorld: (Record<string, P> | null)[] = [null, null];
 	const prevStep: Record<string, number>[] = [{}, {}];
@@ -411,16 +415,17 @@ export async function spar(o: SparOptions): Promise<MatchResult> {
 
 		if (feel && clearance) {
 			const world: Record<string, P>[] = [{}, {}];
-			const poses = posePair(sim.fighters, animators, DT, shift);
+			const poses = posePair(sim.fighters, animators, DT, shift, null, ground);
 			for (const f of sim.fighters) {
 				const i = f.index;
 				const pose = poses[i];
-				const at = { x: f.pos.x, y: f.pos.y - SKIN, z: f.pos.z, yaw: f.facing, scale: bodyScale(f.def) };
+				const down = ground?.settle(f.pos.x, f.pos.z, f.pos.y) ?? 0;
+				const at = { x: f.pos.x, y: f.pos.y - SKIN + down, z: f.pos.z, yaw: f.facing, scale: bodyScale(f.def) };
 				clearance.fit(pose, f.def.look.bulk, at, joints[i] as Joints, shift[i] as P);
 				const j = joints[i] as Joints;
 				const w = world[i] as Record<string, P>;
-				for (const n of ALL) w[n] = toWorld(j[n], f, shift[i] as P);
-				for (const n of REST) w[n] = toWorld(j[n], f, shift[i] as P);
+				for (const n of ALL) w[n] = toWorld(j[n], f, shift[i] as P, down);
+				for (const n of REST) w[n] = toWorld(j[n], f, shift[i] as P, down);
 				// (When the whole drawn body has been moved clear of something, say so: that's the cause to look at.)
 				const cleared = (who: number) => {
 					const sh = shift[who] as P;

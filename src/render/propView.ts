@@ -1,7 +1,7 @@
 import { mergeGeometries } from "three/addons/utils/BufferGeometryUtils.js";
 import { float, materialColor, materialMetalness, materialRoughness, mix, smoothstep, vec3, vec4 } from "three/tsl";
 import * as THREE from "three/webgpu";
-import { TERRAIN, type Terrain } from "../anim/terrain";
+import { Lying, type Terrain } from "../anim/terrain";
 import { PROP_SPECS, type PropKind, type PropMaterial } from "../content/props";
 import type { Props } from "../sim/props";
 import type { Vec3 } from "../sim/vec";
@@ -403,8 +403,18 @@ export class PropView {
 		return null;
 	}
 
-	/** Follow the simulation (between its last two ticks), and show each car's damage. */
-	update(alpha: number, dt = 0, terrain: Terrain | null = null): void {
+	private readonly lying = new Lying();
+
+	/**
+	 * Follow the simulation (between its last two ticks), and show each car's damage. `holds`: the two of them, for what
+	 * they have in their hands (how low the road has each: `level`).
+	 */
+	update(
+		alpha: number,
+		dt = 0,
+		terrain: Terrain | null = null,
+		holds: readonly { readonly drawn: { readonly level?: number } }[] = [],
+	): void {
 		const s = this.props;
 		for (const [i, m] of this.meshes.entries()) {
 			const present = s.present(i);
@@ -431,15 +441,10 @@ export class PropView {
 			this.qb.set(now[o + 3] as number, now[o + 4] as number, now[o + 5] as number, now[o + 6] as number);
 			const q = this.q.slerp(this.qb, alpha);
 			if (terrain) {
-				// Set down onto the ground as it now is: resting on the highest of it under them
-				// (a car straddles a crater, it doesn't sink into its lip).
-				const half = PROP_SPECS[m.kind].half;
-				const base = at.y - half.y;
-				if (base < TERRAIN.settleBelow) {
-					const yaw = Math.atan2(2 * (q.w * q.y + q.x * q.z), 1 - 2 * (q.y * q.y + q.x * q.x));
-					const top = terrain.highestUnder(at.x, at.z, half.x, half.z, yaw);
-					at.y += top * (1 - Math.max(0, base) / TERRAIN.settleBelow);
-				}
+				// Set down onto the ground as it now is.
+				const lie = this.lying.of(i, terrain, at, PROP_SPECS[m.kind].half, q, holds[s.heldBy(i)]?.drawn.level);
+				at.y += lie.up;
+				q.copy(lie.q);
 			}
 			m.placed.compose(at, q, ONE);
 			if (m.batch) {

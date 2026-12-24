@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { Animator } from "../src/anim/animator";
+import type { CapePlace } from "../src/anim/cape";
 import { capeOf } from "../src/anim/capeSheet";
 import { CLEAR_TOLERANCE, Clearance } from "../src/anim/clearance";
 import { posePair, SKIN } from "../src/anim/pair";
@@ -8,10 +9,12 @@ import { type ArenaDef, testArena } from "../src/content/arena";
 import { cityArena } from "../src/content/city";
 import { bodyScale, type FighterDef, heroes } from "../src/content/fighters";
 import { MOVES, totalFrames } from "../src/content/moves";
+import { GATHER, OWN_POWER } from "../src/content/power";
 import { setAction } from "../src/sim/fighter";
 import { Button, type InputFrame, makeInput, NEUTRAL } from "../src/sim/input";
 import { Sim } from "../src/sim/sim";
 import { DT } from "../src/sim/time";
+import { deepest, scarfIn } from "./support/clipping";
 import { WHOLE_ROUNDS } from "./support/limits";
 
 /**
@@ -275,6 +278,8 @@ describe("a dash never draws anyone inside anything", () => {
 	);
 });
 
+/** How many times a scarf has been seen out of her hand (see `watch`). */
+const scarves = { seen: 0 };
 /** Both fighters and their capes, posed as the game draws them each time it's called: whatever of them is inside anything is noted. */
 function watch(sim: Sim, arena: ArenaDef, problems: string[]): (t: number) => void {
 	const clearance = new Clearance(arena, sim.destruction ?? undefined, sim.props ?? undefined);
@@ -284,8 +289,8 @@ function watch(sim: Sim, arena: ArenaDef, problems: string[]): (t: number) => vo
 		{ x: 0, y: 0, z: 0 },
 		{ x: 0, y: 0, z: 0 },
 	] as const;
-	const capes = sim.fighters.map((f) => capeOf(f.def.look));
-	const push = { x: 0, y: 0, z: 0 };
+	const capes = sim.fighters.map((f) => capeOf(f.def));
+	const places: CapePlace[] = [];
 	return (t) => {
 		const poses = posePair(sim.fighters, animators, DT, shifts);
 		for (const f of sim.fighters) {
@@ -298,20 +303,20 @@ function watch(sim: Sim, arena: ArenaDef, problems: string[]): (t: number) => vo
 			if (depth > CLEAR_TOLERANCE) {
 				problems.push(`tick ${t}: ${what}: ${clearance.deepestPart} ${(depth * 100).toFixed(1)} cm inside`);
 			}
+			const placed = { ...at, x: at.x + shift.x, y: at.y + shift.y, z: at.z + shift.z };
+			places[f.index] = placed;
 			const cape = capes[f.index];
 			if (!cape) continue;
-			const placed = { ...at, x: at.x + shift.x, y: at.y + shift.y, z: at.z + shift.z };
-			cape.update(DT, joints, placed, clearance);
-			const { points } = cape.sheet;
-			for (let i = 0; i < points.length; i += 3) {
-				const p = { x: points[i] as number, y: points[i + 1] as number, z: points[i + 2] as number };
-				if (!clearance.pushOut(p, 0, push)) continue;
-				const deep = Math.hypot(push.x, push.y, push.z);
-				if (deep > CLEAR_TOLERANCE) {
-					problems.push(`tick ${t}: ${what}: cape ${(deep * 100).toFixed(1)} cm inside`);
-					break;
-				}
-			}
+			cape.update(DT, joints, placed, clearance, f);
+			const deep = deepest(cape.sheet.points, clearance);
+			if (deep > CLEAR_TOLERANCE) problems.push(`tick ${t}: ${what}: cape ${(deep * 100).toFixed(1)} cm inside`);
+		}
+		for (const f of sim.fighters) {
+			const deep = scarfIn(f.index, sim.fighters, capes, bothJoints, places, clearance);
+			if (deep === null) continue;
+			scarves.seen++;
+			if (deep > CLEAR_TOLERANCE)
+				problems.push(`tick ${t}: ${f.def.name} ${f.action.kind}: scarf ${(deep * 100).toFixed(1)} cm inside`);
 		}
 	};
 }
@@ -472,6 +477,160 @@ describe("being flung into a wall never draws anyone inside anything", () => {
 			}
 			expect(problems.slice(0, 10)).toEqual([]);
 			expect(flat, `times flat against ${where}`).toBeGreaterThan(city ? 8 : 20);
+		},
+		WHOLE_ROUNDS,
+	);
+});
+
+/**
+ * Each hero's own power, scripted: with a wall, a corner or a car right in front of them, behind them and beside
+ * them, and in a room, tapped and held to the full; and whoever it catches there with them.
+ */
+describe("a hero's own power never draws anyone inside anything", () => {
+	// (Where whoever does it stands, then the other one, toward whom they face.)
+	const spots: [string, boolean, [number, number], [number, number], number?][] = [
+		["in the open", false, [-3, 0], [0.4, 0]],
+		["with a boundary wall behind them", false, [-28.9, 4], [-26, 4]],
+		["with a boundary wall behind the other", false, [25.6, 4], [28.6, 4]],
+		["along a boundary wall", false, [24, 28.9], [27.4, 28.9]],
+		["out of a corner", false, [-28.8, -28.8], [-26.6, -26.6]],
+		["beside a block", false, [-10.8, -4.3], [-8, -4.3]],
+		["in the street, with a parked car behind the other", true, [12.5, 0.6], [12.5, -2.7]],
+		["in the street, with a parked car behind them", true, [12.5, -2.7], [12.5, 0.6]],
+		["with the apartments' wall behind the other", true, [9.8, -19], [12.9, -19]],
+		["in a ground-floor room", true, [16.2, -17.4], [18.4, -16.8]],
+		["upstairs on a floor slab", true, [16.2, -17.4], [18.4, -16.8], 3.4],
+	];
+
+	it.each(spots)(
+		"%s",
+		async (_where, city, a, b, up = 0) => {
+			const problems: string[] = [];
+			for (const [n, def] of heroes().entries()) {
+				for (const held of [1, GATHER.startup + GATHER.max + 10]) {
+					const arena: ArenaDef = city ? cityArena() : testArena();
+					arena.spawns = [
+						{ x: a[0], y: up, z: a[1] },
+						{ x: b[0], y: up, z: b[1] },
+					];
+					const them = heroes()[(n + 1) % heroes().length] as FighterDef;
+					const sim = await Sim.create({ arena, seed: 1, fighters: [def, them] });
+					const look = watch(sim, arena, problems);
+					scarves.seen = 0;
+					let went = 0;
+					for (let t = 0; t < 12 + held + 100; t++) {
+						sim.step([t >= 12 && t < 12 + held ? makeInput(0, 0, Button.Clap) : NEUTRAL, NEUTRAL]);
+						went += sim.drainEvents().filter((e) => e.type === OWN_POWER[def.moveset]).length;
+						look(t);
+					}
+					sim.dispose();
+					expect(went, `${def.name}, held ${held}`).toBe(1);
+					// (Hers is watched for as long as there's any of it to be seen: what's drawn of it, like a cape.)
+					expect(scarves.seen > 15, `${def.name}, held ${held}`).toBe(OWN_POWER[def.moveset] === "lash");
+				}
+			}
+			expect(problems.slice(0, 10)).toEqual([]);
+		},
+		WHOLE_ROUNDS,
+	);
+
+	/** And the one that can be done off the ground: off a hop and a proper jump, tapped and held (which a hop is over before). */
+	it.each(spots)(
+		"%s, from the air",
+		async (_where, city, a, b, up = 0) => {
+			const problems: string[] = [];
+			const all = heroes();
+			const n = all.findIndex((h) => OWN_POWER[h.moveset] === "clap");
+			for (const [crouch, held, aloft] of [
+				[4, 1, true],
+				[4, 60, false],
+				[30, 1, true],
+				[30, 60, true],
+			] as const) {
+				const arena: ArenaDef = city ? cityArena() : testArena();
+				arena.spawns = [
+					{ x: a[0], y: up, z: a[1] },
+					{ x: b[0], y: up, z: b[1] },
+				];
+				const pair = [all[n], all[(n + 1) % all.length]] as [FighterDef, FighterDef];
+				const sim = await Sim.create({ arena, seed: 1, fighters: pair });
+				const look = watch(sim, arena, problems);
+				const me = sim.fighters[0];
+				let pressed = -1;
+				const went: boolean[] = [];
+				for (let t = 0; t < 12 + crouch + 150; t++) {
+					if (pressed < 0 && t > 12 + crouch && !me.grounded && me.vel.y < 1.5) pressed = t;
+					const jump = t >= 12 && t < 12 + crouch ? Button.Jump : 0;
+					sim.step([makeInput(0, 0, pressed >= 0 && t < pressed + held ? Button.Clap : jump), NEUTRAL]);
+					for (const e of sim.drainEvents()) if (e.type === "clap") went.push((e.down ?? 0) > 0);
+					look(t);
+				}
+				sim.dispose();
+				expect(went, `a crouch of ${crouch}, held ${held}`).toEqual([aloft]);
+			}
+			expect(problems.slice(0, 10)).toEqual([]);
+		},
+		WHOLE_ROUNDS,
+	);
+});
+
+/**
+ * Along a front with things standing out from it (see content/outside.ts), scripted. They block nobody, and each comes off
+ * as somebody gets to it: which has to be before any of them is drawn in it, however fast they come and whichever way
+ * they're turned.
+ */
+describe("going along a front with things on it never draws anyone inside them", () => {
+	/** Where they start, and what's done to them there: flung so fast (m/s, x, y and z), or these buttons pressed by them. */
+	type Way = { from: [number, number]; flung?: [number, number, number]; pressed?: (t: number) => InputFrame };
+	const upTheWall = (t: number) => makeInput(0, -1, t > 8 && t < 40 ? Button.Jump : 0);
+	const ways: [string, Way[], number][] = [
+		[
+			"flung under the corner shop's awnings, and into its drainpipe",
+			[9, 17].map((speed) => ({ from: [-15.8, -14.1], flung: [-speed, 7, -0.4] })),
+			3,
+		],
+		["flung along the diner's", [9, 17].map((speed) => ({ from: [16.1, -6.4], flung: [0.4, 7, speed] })), 3],
+		[
+			"run up the tall wall, past its air conditioners",
+			[16, 20, 22].map((x) => ({ from: [x, -12.4], pressed: upTheWall })),
+			1,
+		],
+	];
+
+	it.each(ways)(
+		"%s",
+		async (_where, each, least) => {
+			const problems: string[] = [];
+			for (const { from, flung, pressed } of each) {
+				let off = 0;
+				for (const def of heroes()) {
+					for (const turn of flung ? [0, 0.5, 1, 1.5] : [0]) {
+						const arena = cityArena();
+						arena.spawns = [
+							{ x: 0, y: 0, z: 0 },
+							{ x: from[0], y: 0, z: from[1] },
+						];
+						const other = heroes().find((h) => h !== def) as FighterDef;
+						const sim = await Sim.create({ arena, seed: 1, fighters: [other, def] });
+						const look = watch(sim, arena, problems);
+						const them = sim.fighters[1];
+						for (let t = 0; t < 100; t++) {
+							if (t === 6 && flung) {
+								setAction(them, "launched");
+								[them.vel.x, them.vel.y, them.vel.z] = flung;
+								them.facing = Math.atan2(-flung[0], -flung[2]) + turn * Math.PI;
+								them.prevFacing = them.facing;
+							}
+							sim.step([NEUTRAL, pressed?.(t) ?? NEUTRAL]);
+							off += sim.drainEvents().filter((e) => e.type === "smash" && e.chunks === 0).length;
+							look(t);
+						}
+						sim.dispose();
+					}
+				}
+				expect(off, `things knocked off, from ${from}`).toBeGreaterThanOrEqual(least);
+			}
+			expect(problems.slice(0, 10)).toEqual([]);
 		},
 		WHOLE_ROUNDS,
 	);

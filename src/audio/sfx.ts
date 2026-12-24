@@ -5,7 +5,7 @@ import type { FighterDef } from "../content/fighters";
 import { isOwnFinish } from "../content/grabs";
 import { HEAT } from "../content/heat";
 import { MOVES, type MoveId } from "../content/moves";
-import { CHARGE } from "../content/power";
+import { CHARGE, LASH } from "../content/power";
 import { bulk, PROP_SPECS } from "../content/props";
 import { swingOf } from "../content/swings";
 import { heatOver } from "../heat";
@@ -116,8 +116,11 @@ export class Sfx {
 	private told = false;
 	/** How hot the fight is (0..1, see HEAT): its blows sound the heavier for it. */
 	heat = 0;
-	/** Player 1's own fight, while there is one, and its clock (whole seconds left): they're told things (see Cues). */
-	mine: { timeLeft: number | null } | null = null;
+	/**
+	 * Player 1's own fight, while there is one, and its clock (whole seconds left): they're told things (see Cues). Or
+	 * `both`: there are two people playing it.
+	 */
+	mine: { timeLeft: number | null; both: boolean } | null = null;
 	private readonly cues = new Cues();
 	/** What each fighter has to say, and when. */
 	private readonly voices = new Voices();
@@ -577,7 +580,7 @@ export class Sfx {
 		if (dt <= 0) return;
 		// (A film has none of these: they're the player's, not the fight's.)
 		const mine = this.recording ? null : this.mine;
-		const cue = this.cues.frame(mine ? sim : null, dt, mine?.timeLeft ?? null);
+		const cue = this.cues.frame(mine ? sim : null, dt, mine?.timeLeft ?? null, mine?.both);
 		if (cue) {
 			this.count(`cue:${cue}`);
 			synth?.cue(cue);
@@ -628,7 +631,12 @@ export class Sfx {
 				const at = ([from, to]: readonly [number, number]) => from + (to - from) * Math.min(1, e.strength);
 				band.dip(at(blow.deep), at(blow.hold));
 			} else if (e.type === "block") band.dip(guard.deep, guard.hold);
-			else if (e.type === "explosion" || e.type === "clap" || (e.type === "collapse" && e.landed && e.strength > 0.3))
+			else if (
+				e.type === "explosion" ||
+				e.type === "clap" ||
+				e.type === "fault" ||
+				(e.type === "collapse" && e.landed && e.strength > 0.3)
+			)
 				band.dip(blast.deep, blast.hold);
 		}
 	}
@@ -654,7 +662,7 @@ export class Sfx {
 				synth?.groan(locate(e.point));
 			}
 			// (A press of the player's that came to nothing: see `Cues`, which says it if there's somebody playing.)
-			else if (e.type === "refused" && e.who === 0) this.cues.refuse();
+			else if (e.type === "refused" && (e.who === 0 || this.mine?.both)) this.cues.refuse();
 			this.speak(this.voices.hear(e, sim), sim, locate, synth);
 			if (!synth) continue;
 			switch (e.type) {
@@ -686,10 +694,18 @@ export class Sfx {
 						synth.hit(locate(e.point), Math.max(0.6, e.strength), { ...how, part: "shoulder" });
 						synth.thud(locate(e.point), e.strength);
 					}
-					// A blast, or a thunderclap's wave: air, all of it at once. Masonry: the weight of it, and chips
-					// off it. A shade's claw: the tear of it, and little behind it. None of them is a fist.
+					// A blast, or a thunderclap's wave: air, all of it at once. A fault line: the ground, from under them.
+					// Masonry: the weight of it, and chips off it. A shade's claw: the tear of it, and little behind it.
+					// None of them is a fist.
 					else if (e.move === "explosion" || e.move === "clap") synth.blasted(locate(e.point), e.strength);
-					else if (e.move === "collapse" || e.move === "debris") synth.masonry(locate(e.point), e.strength);
+					else if (e.move === "fault") synth.heaved(locate(e.point), e.strength);
+					// (A scarf round them: a slap of cloth, and it's pulled tight.)
+					else if (e.move === "lash") synth.wrapped(locate(e.point), 0.4 + e.strength);
+					// (But off the outside of a building it's an awning, or a length of pipe.)
+					else if (e.made) {
+						synth.thud(locate(e.point), 0.3 + 0.5 * e.strength);
+						synth.material(locate(e.point), e.made, 0.4 + 0.6 * e.strength);
+					} else if (e.move === "collapse" || e.move === "debris") synth.masonry(locate(e.point), e.strength);
 					// (A big one's shoulder is a body going into them; a ball of fire bursts on them.)
 					else if (e.move === "shade" && e.shade === "brute") {
 						synth.hit(locate(e.point), 0.75, { ...how, part: "shoulder" });
@@ -863,6 +879,11 @@ export class Sfx {
 						synth.material(locate(e.point), "concrete", 0.4 + 0.6 * e.strength, e.strength >= 0.3);
 					}
 					break;
+				case "fittingLand":
+					// What was up on the front of a building, down on the pavement.
+					synth.thud(locate(e.point), 0.1 + 0.8 * e.strength);
+					synth.material(locate(e.point), e.made, 0.25 + 0.6 * e.strength, e.strength >= 0.5);
+					break;
 				case "wallCrack":
 					// A wall that holds: the thud of it, and the concrete cracking.
 					synth.thud(locate(e.point), 0.5 + 0.5 * e.strength);
@@ -904,9 +925,34 @@ export class Sfx {
 				case "clapCharge":
 					// Held: the power gathering in it, an octave under a strike's.
 					synth.charge(feet(e.who), true);
+					if (e.what === "fault") synth.grind(feet(e.who));
+					if (e.what === "lash") synth.windUp(feet(e.who));
 					break;
 				case "clap":
 					synth.thunderclap(locate(e.point), e.power);
+					break;
+				case "clapLands":
+					// One from the air, as it comes down on the street.
+					synth.comesDown(locate(e.point), e.strength);
+					break;
+				case "fault":
+					synth.pound(locate(e.point), e.power);
+					break;
+				case "faultRun":
+					synth.split(locate(e.point), e.strength);
+					break;
+				case "lash":
+					synth.lashed(locate(e.point), e.power, LASH.out / 60);
+					break;
+				case "lashEnd":
+					// On nobody, it cracks as it comes to its end; against something hard, a slap. (On somebody, that has a
+					// sound of its own: their guard's, and it's pulled tight all the same.)
+					if (e.how === "guard") synth.wrapped(locate(e.point), 0.25);
+					else if (e.how !== "them") synth.snapped(locate(e.point), e.how === "solid");
+					break;
+				case "lashHauled":
+					// Heels dug in, in front of her.
+					synth.dugIn(locate(e.point), heft(sim.fighters[e.victim]?.def));
 					break;
 				case "propSliced":
 					// Metal parting: the clang of it, and the thud of the halves dropping.

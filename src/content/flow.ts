@@ -255,8 +255,8 @@ export const DASH = {
 	/** How squarely the stick points at them (cosine). */
 	toward: 0.8,
 	/**
-	 * They're about level (metres). But someone sent up by a stomp, a tear or a thunderclap is gone after wherever they
-	 * are, up to this high: a strike pressed on the way waits till they've come down to where it can meet them.
+	 * They're about level (metres). But someone sent up by a stomp, a tear or a hero's own power is gone after wherever
+	 * they are, up to this high: a strike pressed on the way waits till they've come down to where it can meet them.
 	 */
 	level: 1,
 	up: 6,

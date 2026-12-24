@@ -514,7 +514,7 @@ describe("changing the keys", () => {
 			}
 			for (const row of controls()) expect(row.flatMap(named), row[0]).toEqual([]);
 			const told = [
-				...[...LESSONS, ...SITUATIONS].map((l) => l.say),
+				...[...LESSONS, ...SITUATIONS].flatMap((l) => [l.say, ...Object.values(l.own ?? {})]),
 				...Object.values(CAUSES).flatMap((c) => [c.answer, c.drill.say]),
 			];
 			for (const text of told) expect(named(withKeys(text)), text).toEqual([]);

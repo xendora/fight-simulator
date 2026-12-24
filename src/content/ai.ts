@@ -8,6 +8,7 @@
  */
 
 import type { Moveset } from "./fighters";
+import type { OwnPower } from "./power";
 
 /** How good it is: eight levels, from the gentlest up (as the player meets them: `src/content/levels.ts`). */
 export type Difficulty = "gentle" | "easy" | "mild" | "fair" | "normal" | "tough" | "hard" | "savage";
@@ -91,7 +92,7 @@ export const METER = {
 	desperate: 1.6,
 	/** It lets this many blows of a combo land first, at least and at most: it's the string it wants out of, not a jab. */
 	after: [2, 4] as readonly [number, number],
-	/** Not saving, the chance it pays for a tear (or a thunderclap) that's still resting when it next has a use for one: decided once a rest. */
+	/** Not saving, the chance it pays for a tear (or its hero's own power) that's still resting when it next has a use for one: decided once a rest. */
 	buy: 0.5,
 	/** With all of it there it wants hold of them, since that's what a super hurl comes out of: up close it fancies a grab this much more, and this often it has one for them off a dash. */
 	grab: 4,
@@ -104,7 +105,7 @@ export const SIGNATURE = {
 	push: 3,
 	least: 0.6,
 	/**
-	 * What needs room, and how much (metres): a run, a dash through, the air, a thunderclap's wave, the time to
+	 * What needs room, and how much (metres): a run, a dash through, the air, its hero's own power, the time to
 	 * pick something up. Nearer than that, due, it hops back first.
 	 */
 	room: { runUp: 5.2, tear: 3.4, aerial: 6, clap: 3.2, fetch: 4 } as Readonly<Partial<Record<AiOption, number>>>,
@@ -249,7 +250,7 @@ export const AI_LEVELS: Readonly<Record<Difficulty, AiLevel>> = {
 	mild: between(NAMED.easy, NAMED.normal, 0.28),
 	fair: between(NAMED.easy, NAMED.normal, 0.57),
 	normal: NAMED.normal,
-	tough: between(NAMED.normal, NAMED.hard, 0.45),
+	tough: between(NAMED.normal, NAMED.hard, 0.5),
 	hard: NAMED.hard,
 	savage: between(NAMED.normal, NAMED.hard, 1.65),
 };
@@ -375,16 +376,16 @@ export const GONE = {
 } as const;
 
 /**
- * How much it fancies the big moves from out of reach (against about 1 for walking in, before how aggressive it is),
- * now that each of them starts something: a tear leaves them reeling in front of it, a strong stomp and a thunderclap
- * put them up in the air to be met (see MEET_IN_AIR), and a pounce puts it on top of them. They're all things to be
- * caught out by, so it's that much likelier (`busy`) while they're in the middle of something, and less at a guard.
+ * How much it fancies the big moves from out of reach (against about 1 for walking in, before how aggressive it is;
+ * its hero's own power is in OWN_MOVES), now that each of them starts something: a tear leaves them reeling in front of
+ * it, a strong stomp puts them up in the air to be met (see MEET_IN_AIR), and a pounce puts it on top
+ * of them. They're all things to be caught out by, so it's that much likelier (`busy`) while they're in the middle of
+ * something, and less at a guard.
  * One it hasn't done yet this round is the more `due` the longer it's gone without it: from `after` seconds in, up to
  * `much` times as likely `by` so many. (Showing off, once it's been `shown` it makes way for what hasn't.)
  */
 export const BIG_MOVES = {
 	tear: 0.5,
-	clap: 0.3,
 	stomp: 1.85,
 	pounce: 0.28,
 	busy: 2,
@@ -397,8 +398,92 @@ export const BIG_MOVES = {
 } as const;
 
 /**
+ * And its hero's own power (see OWN_POWER): how much it fancies that, from how far off to how far (metres), and how
+ * often it's held for all it's worth, the least and as much again by how well it finishes what it starts. Otherwise
+ * it's held for as long as it takes to reach them, with so many metres to `spare` (none for a scarf: it's a surprise, or
+ * it isn't much), and up to so many ticks more (`over`). With something up in their hands it's so many times as likely
+ * (`armed`: a clap or a scarf knocks it out of them; a fault line only stands there for it to be thrown at); and for the
+ * first three seconds of a fight, so many (`first`: or every one of his would open with it).
+ */
+export interface OwnMove {
+	keen: number;
+	from: number;
+	to: number;
+	full: readonly [number, number];
+	spare: number;
+	over: number;
+	armed: number;
+	first: number;
+}
+export const OWN_MOVES: Readonly<Record<OwnPower, OwnMove>> = {
+	clap: { keen: 0.6, from: 3.5, to: 11.25, full: [0.2, 0.5], spare: 1.5, over: 46, armed: 2, first: 1 },
+	fault: { keen: 0.9, from: 2.6, to: 10, full: [0.05, 0.1], spare: 1.5, over: 10, armed: 0.3, first: 0.2 },
+	lash: { keen: 0.6, from: 2.6, to: 7.2, full: [0, 0], spare: -0.5, over: 6, armed: 1.5, first: 0.5 },
+};
+export const OWN_FIRST = 180;
+/**
+ * They all want standing still for, so none is for somebody on their way in, or swinging at it: started then, nine in ten
+ * were knocked out of its hands. And each time it's been hit out of one, it fancies the next so many times as much, till
+ * one gets to them.
+ */
+export const OWN_SPOILT = 0.5;
+
+/**
+ * A thunderclap from the ground wants standing still for, and takes a while: it's for someone a way off (OWN_MOVES), who
+ * isn't on their way in. (Started from any nearer, or with them coming, it was knocked out of him three times in four.)
+ * From the air (see CLAP.air), by the one who can, he's up over all that. So that's how much he fancies one: at someone
+ * standing there with nothing better to do than guard (`keen`), and so many times as much (`caught`) with them on their
+ * way in, or in the middle of something; no further off than `to` (metres). Up on a jump of so many ticks' `crouch`, and
+ * on a second as that runs out; back from them on the way if they're nearer than `near`, and after them if they're
+ * further off than `far` (along the ground): from there he's down, and in at them on a dash, before they are. And held
+ * for so many ticks (`hold`). Having sent them up with it, he's mostly down after them like that, or else (`swoop`: this
+ * often, no further off than `within`) he glides, and swoops on them from up there.
+ */
+export const CLAP_ALOFT = {
+	keen: 0.25,
+	caught: 3,
+	to: 8,
+	crouch: [4, 14],
+	near: 2.6,
+	far: 4.4,
+	hold: [0, 22],
+	swoop: { often: 0.4, within: 4.6 },
+} as const;
+
+/**
+ * What all of them are best for, a break in the street most of all (see FAULT): they're sent flying, or lying there,
+ * that far off, and it's there as they get up again. So often, once each time they go down; it starts on it so many
+ * ticks before they land (`before`; or after they have, where it's less than none: any sooner, and there's no holding it
+ * till somebody who lies there is up), and lets it go so that it gets to them at least so many after they can be touched
+ * again (`after`), by what it has seen of them getting up.
+ */
+export const AS_THEY_RISE: Readonly<
+	Record<OwnPower, { often: number; from: number; to: number; before: number; after: number }>
+> = {
+	clap: { often: 0.35, from: 3, to: 11, before: -4, after: 2 },
+	fault: { often: 0.6, from: 2.2, to: 11, before: 12, after: 2 },
+	lash: { often: 0.5, from: 2.4, to: 7.4, before: -9, after: 3 },
+};
+
+/**
+ * A break in the street running at it (see FAULT): over it, so often (`over`), pressed so many ticks before it's there
+ * (`lead`: held for a few, so it's a proper jump); out of its way on a dodge (`aside`), or behind a guard. By the time a
+ * quick one has been seen let go of it's nearly here: so often (`guess`, of the times it would answer it at all), it goes
+ * up as if his fists were coming straight down, and if they don't, that was a jump.
+ */
+export const HOP = { lead: [8, 12], over: 0.65, aside: 0.7, guess: 0.45 } as const;
+
+/**
+ * A scarf about to be lashed at it (see LASH), from as near as a strike: a jab, so often (`jab`). Otherwise down under it
+ * or turned aside, as often as it does either to anything; out of its way, so often (`aside`); or a guard, which is
+ * only tugged at. It can't be seen how long it'll be held: it's answered as if it were let go of at once, with a guard
+ * kept up so many ticks (`braced`) in case it isn't.
+ */
+export const MEET_LASH = { jab: 0.5, aside: 0.35, braced: 24 } as const;
+
+/**
  * Its blow sent them into a wall that held, and they're coming back off it to it (see WALL_BACK); or its stomp, its
- * tear or its thunderclap has knocked them up in the air (see STOMP.pop). As often as it finishes a combo, times this,
+ * tear or its own power has knocked them up in the air (see STOMP.pop). As often as it finishes a combo, times this,
  * it's ready for them. It gets to where they're coming down, and throws the first blow of a string to meet them once
  * they're this low (metres off its own ground) and this near.
  */
@@ -501,9 +586,14 @@ export const DASH_IN = {
 	/** The chance it has a grab for them when it gets there, and how much likelier against someone who guards a lot. */
 	grab: 0.15,
 	guarded: 1.2,
-	/** One seen coming in at it: of the times it does something about that, how often it meets it with a blow, or steps round it. */
+	/**
+	 * One seen coming in at it: of the times it does something about that, how often it meets it with a blow, or steps
+	 * round it. That wants so many ticks (`time`) before they're there: later than that, a step only took it out from
+	 * behind its guard, and it was hit coming out of it. (On normal, most dashes are nearly there by the time it sees one.)
+	 */
 	meet: 0.35,
 	aside: 0.3,
+	time: 5,
 } as const;
 
 /**

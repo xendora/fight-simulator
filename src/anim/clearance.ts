@@ -3,6 +3,7 @@ import type { V } from "./ik";
 import { FOOT, type FootRoom } from "./limbs";
 import type { Pose } from "./pose";
 import { type Joints, type Limb, type Q, rotateBy, solveSkeleton } from "./skeleton";
+import { type Lays, Lying } from "./terrain";
 
 /**
  * Keeps a drawn body out of the arena's solid geometry: the floor, walls,
@@ -28,14 +29,18 @@ export interface Placement {
 	scale: number;
 }
 
-/** Destructible building chunks: those still intact count as solid. */
+/**
+ * Destructible building chunks: those still intact count as solid. So does what's on the outside of a building
+ * (`outside`: an awning, a drainpipe) for as long as it's up. In the fight it isn't, but it comes off at a touch, and
+ * till then no hand nor cape may be drawn in it.
+ */
 export interface ChunkSource {
 	readonly count: number;
-	/** Changes whenever a chunk stops being intact. */
+	/** Changes whenever a chunk stops being intact, or anything's knocked from where it was put. */
 	readonly version: number;
-	def(i: number): { center: V; half: V };
+	def(i: number): { center: V; half: V; outside?: "hung" | "stood" };
 	structureOf(i: number): number;
-	/** 0 while intact. */
+	/** 0 while intact, 3 for a fitting that's where it was put (see sim/destruction.ts). */
 	state(i: number): number;
 	/** What's left of a wall with bricks out of it, as boxes (null: the chunk is all there, or isn't laid in brick). */
 	parts?(i: number): readonly { center: V; half: V }[] | null;
@@ -119,6 +124,17 @@ export interface MovingSolids {
 	solidBoxes(out: MovingBox[], past?: boolean): number;
 }
 
+/**
+ * The ground as it's drawn, where that isn't flat and at nought: dug into, or its roads lower than its pavements (`Terrain`
+ * is one). What's solid and stands on it is drawn moved onto it, so it's looked for where that has it.
+ */
+export interface DrawnGround extends Lays {
+	/** How low the underside of a ball so big can be at a spot. */
+	underBall(x: number, z: number, radius: number): number;
+	/** How far something small, its underside at `y` over the flat floor, is moved to be on it. */
+	settleHard(x: number, z: number, y: number): number;
+}
+
 /** A body part as a sphere in the rig's space, standard body. */
 interface Part {
 	name: string;
@@ -148,6 +164,8 @@ const ESCAPE_WAYS: readonly (readonly [number, number, number])[] = [
 const NOWHERE: Readonly<V> = { x: 0, y: 0, z: 0 };
 /** A solid whose underside is this close to the floor (or below it) stands on the floor. */
 const GROUNDED = 0.05;
+/** And what's built on it goes on down so far below it (m): the road at its foot may be drawn that much lower. */
+const FOOTING = 0.1;
 
 export class Clearance {
 	private readonly boxes: Box[];
@@ -160,6 +178,7 @@ export class Clearance {
 	/** Moving solids, read fresh for each body fitted. */
 	private readonly movingRaw: MovingBox[] = [];
 	private readonly movingBoxes: Box[] = [];
+	private readonly lying = new Lying();
 	private movingCount = 0;
 	private chunksVersion = -1;
 	/** Loose bricks, as boxes, by the square of ground they're over; and the tick they were read on. */
@@ -169,27 +188,28 @@ export class Clearance {
 	/** The part found deepest by the last deepest() (for test messages). */
 	deepestPart = "";
 
-	/**
-	 * How high the ground is at a spot, where it's been dug into craters (0:
-	 * untouched). With this set, the floor is that surface, not a flat one.
-	 */
-	ground: ((x: number, z: number) => number) | null = null;
+	/** The ground as it's drawn. With this set, the floor is that surface, not a flat one. */
+	ground: DrawnGround | null = null;
 
 	constructor(
 		arena: Readonly<ArenaDef>,
 		private readonly chunks?: ChunkSource,
 		private readonly moving?: MovingSolids,
 	) {
-		this.boxes = arena.blocks.map((b) => ({
-			cx: b.center.x,
-			cy: b.center.y,
-			cz: b.center.z,
-			hx: b.half.x,
-			hy: b.half.y,
-			hz: b.half.z,
-			m: tiltX(b.tiltX ?? 0),
-			floor: b.kind === "ground" && !b.tiltX,
-		}));
+		this.boxes = arena.blocks.map((b) => {
+			const floor = b.kind === "ground" && !b.tiltX;
+			const more = !floor && !b.tiltX && Math.abs(b.center.y - b.half.y) <= GROUNDED ? FOOTING : 0;
+			return {
+				cx: b.center.x,
+				cy: b.center.y - more / 2,
+				cz: b.center.z,
+				hx: b.half.x,
+				hy: b.half.y + more / 2,
+				hz: b.half.z,
+				m: tiltX(b.tiltX ?? 0),
+				floor,
+			};
+		});
 		for (let i = 0; i < 40; i++) this.parts.push({ name: "", at: { x: 0, y: 0, z: 0 }, radius: 0 });
 	}
 
@@ -444,7 +464,7 @@ export class Clearance {
 		const x = p.x + out.x;
 		const z = p.z + out.z;
 		if (!this.ground || Math.abs(x - b.cx) > b.hx || Math.abs(z - b.cz) > b.hz) return false;
-		const top = b.cy + b.hy + this.ground(x, z);
+		const top = b.cy + b.hy + this.ground.underBall(x, z, radius);
 		const low = p.y + out.y - radius;
 		if (low >= top) return false;
 		out.y += top - low;
@@ -466,7 +486,10 @@ export class Clearance {
 			b.hy = r.half.y;
 			b.hz = r.half.z;
 			b.cut = r.cut ?? null;
-			fromQuat(r.q, b.m);
+			// (Where the ground has it, and leant as that has it: as it's drawn, see `PropView`.)
+			const lie = this.ground && this.lying.of(i, this.ground, r.center, r.half, r.q);
+			if (lie) b.cy += lie.up;
+			fromQuat(lie ? lie.q : r.q, b.m);
 		}
 	}
 
@@ -492,6 +515,8 @@ export class Clearance {
 			b.hx = h.x;
 			b.hy = h.y;
 			b.hz = h.z;
+			// (Drawn where the ground has it, too: see `CityView`.)
+			if (this.ground) b.cy += this.ground.settleHard(b.cx, b.cz, b.cy - h.y);
 			fromQuat(
 				{ x: now[o + 3] as number, y: now[o + 4] as number, z: now[o + 5] as number, w: now[o + 6] as number },
 				b.m,
@@ -503,15 +528,16 @@ export class Clearance {
 		}
 	}
 
-	/** Rebuild the solid building chunks when any have broken since last time. */
+	/** Rebuild the solid building chunks, and what's still up on the outside, when any have broken since last time. */
 	private refreshChunks(): void {
 		const c = this.chunks;
 		if (!c || c.version === this.chunksVersion) return;
 		this.chunksVersion = c.version;
 		const byStructure = new Map<number, ChunkGroup>();
 		for (let i = 0; i < c.count; i++) {
-			if (c.state(i) !== 0) continue;
+			const state = c.state(i);
 			const d = c.def(i);
+			if (state !== 0 && !(state === 3 && d.outside)) continue;
 			let g = byStructure.get(c.structureOf(i));
 			if (!g) {
 				g = {

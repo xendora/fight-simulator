@@ -354,9 +354,11 @@ describe("Basalt coming on through a light blow", () => {
 	it(
 		"the AI makes use of it: he starts a heavy one into theirs, and comes through a jab in most fights",
 		async () => {
+			// (He does in two fights in five: over only a dozen or two of them, it was luck whether it came to a third.)
+			const FIGHTS = 40;
 			let fights = 0;
 			let shrugged = 0;
-			for (let seed = 1; seed <= 12; seed++) {
+			for (let seed = 1; seed <= FIGHTS; seed++) {
 				let here = 0;
 				await spar({
 					seed,
@@ -370,8 +372,8 @@ describe("Basalt coming on through a light blow", () => {
 				shrugged += here;
 				if (here > 0) fights++;
 			}
-			expect(fights).toBeGreaterThanOrEqual(4);
-			expect(shrugged).toBeGreaterThan(5);
+			expect(fights).toBeGreaterThanOrEqual(FIGHTS / 3);
+			expect(shrugged).toBeGreaterThan(FIGHTS * 0.45);
 		},
 		WHOLE_ROUNDS,
 	);

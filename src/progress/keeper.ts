@@ -241,8 +241,9 @@ export class Keeper {
 				: {};
 		this.change((p) => {
 			p.last.begun++;
-			// (The goals as they were read a moment ago: one is for whoever isn't being played, which is about to change.)
-			p.goals.now = goalsNow(p);
+			// (The goals as they were read a moment ago: one is for whoever isn't being played, which is about to change.
+			// With two people playing there are none.)
+			if (app.kind !== "versus") p.goals.now = goalsNow(p);
 			Object.assign(p.last, { lights, ...chosen });
 		});
 	}
@@ -255,7 +256,8 @@ export class Keeper {
 	private matchOver(): void {
 		const app = this.app;
 		const m = app.match;
-		if (!m || app.mode !== "match") return;
+		// (Two people playing each other: it's between the two of them.)
+		if (!m || app.mode !== "match" || app.kind === "versus") return;
 		const rounds = m.results.flatMap((r) => (r.stats ? [r.stats] : []));
 		const score = rounds.reduce((sum, r) => sum + r.score, 0);
 		const level: Difficulty = app.foe?.rating ?? app.settings.difficulty;

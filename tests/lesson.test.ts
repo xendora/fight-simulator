@@ -48,7 +48,8 @@ describe("the guided first fight", () => {
 			expect(checks).toContain(c);
 		expect(checks.at(-1)).toBe("superHurl");
 		// (Each says what to press, in the keys as they're set: no key written in by hand.)
-		for (const l of LESSONS) expect(l.say).not.toMatch(/\b[JKILUN]\b|Shift|Space/);
+		for (const l of LESSONS)
+			for (const say of [l.say, ...Object.values(l.own ?? {})]) expect(say).not.toMatch(/\b[JKILUN]\b|Shift|Space/);
 	});
 
 	it("counts only what the player does, and what the lesson asks for", () => {

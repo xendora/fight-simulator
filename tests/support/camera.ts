@@ -1,6 +1,7 @@
 import { PerspectiveCamera, Quaternion, Vector3 } from "three";
 import type { ArenaDef } from "../../src/content/arena";
-import { isCity } from "../../src/content/city";
+import { type ChunkDef, isCity } from "../../src/content/city";
+import { isOutside, OUTSIDE } from "../../src/content/outside";
 import {
 	FightCamera,
 	heldOver,
@@ -9,7 +10,7 @@ import {
 	type Sight,
 	streetObstacles,
 } from "../../src/render/fightCamera";
-import { INTACT } from "../../src/sim/destruction";
+import { FITTED, INTACT } from "../../src/sim/destruction";
 import { centreOffset } from "../../src/sim/fighter";
 import type { PropBox } from "../../src/sim/props";
 import type { Sim } from "../../src/sim/sim";
@@ -53,9 +54,13 @@ function touches(from: Vec3, to: Vec3, c: Vec3, h: Vec3): boolean {
 	return within || meets(from, to, c, h) < 1;
 }
 
-/** What `CityView.clearTo` sees: the walls round the block, and every chunk still standing. */
+/** What `CityView.clearTo` sees: the walls round the block, every chunk still standing, and what's hung out on them. */
 export function citySight(arena: ArenaDef, sim: Sim): Sight {
 	if (!isCity(arena)) return () => 1;
+	const inTheWay = (i: number, c: ChunkDef, built: boolean) => {
+		const state = sim.destruction?.state(i);
+		return state === INTACT || (!built && state === FITTED && isOutside(c.fitting) && OUTSIDE[c.fitting].hides);
+	};
 	const walls = arena.blocks
 		.filter((b) => b.kind === "wall")
 		.map((b) => ({ center: b.center, half: { x: b.half.x, y: 1000, z: b.half.z } }));
@@ -77,13 +82,13 @@ export function citySight(arena: ArenaDef, sim: Sim): Sight {
 			half: { x: (hi.x - lo.x) / 2, y: (hi.y - lo.y) / 2, z: (hi.z - lo.z) / 2 },
 		};
 	});
-	return (from, to) => {
+	return (from, to, built = false) => {
 		let clear = 1;
 		for (const w of walls) clear = Math.min(clear, meets(from, to, w.center, w.half));
 		for (const b of buildings) {
 			if (!touches(from, to, b.center, b.half)) continue;
 			for (const [i, c] of b.chunks.entries())
-				if (sim.destruction?.state(b.from + i) === INTACT) clear = Math.min(clear, meets(from, to, c.center, c.half));
+				if (inTheWay(b.from + i, c, built)) clear = Math.min(clear, meets(from, to, c.center, c.half));
 		}
 		return clear;
 	};
@@ -103,6 +108,7 @@ export class ChaseShot {
 	) {
 		this.cam.chase = true;
 		this.cam.sight = citySight(arena, sim);
+		if (isCity(arena)) this.cam.edge = arena.halfSize;
 	}
 
 	/** One frame of the fight as it stands. */
@@ -120,10 +126,48 @@ export class ChaseShot {
 		this.cam.update(this.camera, a, b, points, dt, this.obstacles, count);
 	}
 
+	/** Where a point is in the picture (0..1 across and down), or null if it's out of it. */
+	where(p: Vec3): { x: number; y: number } | null {
+		this.camera.updateMatrixWorld();
+		const v = new Vector3(p.x, p.y, p.z).project(this.camera);
+		return v.z < 1 && Math.max(Math.abs(v.x), Math.abs(v.y)) < 1 ? { x: (v.x + 1) / 2, y: (1 - v.y) / 2 } : null;
+	}
+
 	/** How far down it looks (degrees). */
 	get tilt(): number {
 		this.camera.updateMatrixWorld();
 		const down = this.camera.getWorldDirection(new Vector3()).y;
 		return (Math.asin(-down) * 180) / Math.PI;
 	}
+}
+
+/** The same fight from the side, both of them in the picture: the view for two people at one screen. */
+export class SideShot extends ChaseShot {
+	constructor(sim: Sim, arena: ArenaDef) {
+		super(sim, arena);
+		this.cam.chase = false;
+	}
+}
+
+/** A box a camera may not go through, or see through. */
+export interface Solid {
+	min: Vec3;
+	max: Vec3;
+}
+
+/** Sight for a few boxes: how far along the line the first of them is (1: none in the way, or it starts inside it). */
+export function boxSight(boxes: readonly Solid[]): Sight {
+	const all = boxes.map(({ min, max }) => ({
+		c: { x: (min.x + max.x) / 2, y: (min.y + max.y) / 2, z: (min.z + max.z) / 2 },
+		h: { x: (max.x - min.x) / 2, y: (max.y - min.y) / 2, z: (max.z - min.z) / 2 },
+	}));
+	return (from, to) => all.reduce((clear, b) => Math.min(clear, meets(from, to, b.c, b.h)), 1);
+}
+
+/** How deep inside any of the boxes a point is (metres; 0 or less: in none of them). */
+export function deepIn(p: Vec3, boxes: readonly Solid[]): number {
+	let most = Number.NEGATIVE_INFINITY;
+	for (const { min, max } of boxes)
+		most = Math.max(most, Math.min(p.x - min.x, max.x - p.x, p.y - min.y, max.y - p.y, p.z - min.z, max.z - p.z));
+	return most;
 }

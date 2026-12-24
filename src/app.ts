@@ -8,12 +8,14 @@ import type { ComboPath } from "./content/moves";
 import { MOVIE, SCENES, type Scene, type Shot, type Show } from "./content/scenes";
 import { SITUATIONS, type Situation } from "./content/situations";
 import { castFor, movieRules } from "./content/stage";
-import { type Suit, wearing } from "./content/suits";
+import { type Suit, wearing, wornApart } from "./content/suits";
 import { SURVIVAL, type Wave, waveOf } from "./content/survival";
 import { lightOf, PLAIN_TERMS, placeOf, type Terms } from "./content/terms";
 import { type Twist, twistById } from "./content/twists";
 import { Heat } from "./heat";
 import { HumanController } from "./input/humanController";
+import type { PlaysOn } from "./input/inHand";
+import { Pair } from "./input/pair";
 import { CINEMATIC, MATCH, Match } from "./match";
 import { Coach } from "./progress/coach";
 import type { Daily } from "./progress/daily";
@@ -102,10 +104,18 @@ function unplayed(): Omit<MovieRun, "scene" | "play"> {
 
 /**
  * What a match is for: a plain match against the AI at a level, today's
- * fight (one round, the same for everyone), a rung of the ladder, or a wave
- * of survival.
+ * fight (one round, the same for everyone), a rung of the ladder, a wave
+ * of survival, or two people against each other.
  */
-export type FightKind = "match" | "daily" | "ladder" | "survival";
+export type FightKind = OwnKind | "versus";
+/** Those of them that are the player's own, against the AI. */
+export type OwnKind = "match" | "daily" | "ladder" | "survival";
+
+/** Two people playing each other: the hero each has chosen, and how many matches each has won since they sat down. */
+export interface Versus {
+	heroes: readonly [number, number];
+	won: [number, number];
+}
 
 /** A survival run: who's lasting it, the wave they're on, and how it's gone so far. */
 export interface SurvivalRun {
@@ -288,13 +298,16 @@ export class App {
 	ladder: LadderRun | null = null;
 	/** The survival run (kind "survival"). */
 	survival: SurvivalRun | null = null;
+	/** The two people playing each other (kind "versus"), and what each of them has in their hands. */
+	versus: Versus | null = null;
+	pair: Pair | null = null;
 	/** The guided first fight being played (mode "lesson"). */
 	lesson: LessonRun | null = null;
 	/**
 	 * A drill, if that's what the lesson is: for what beat them (see CAUSES), and the kind of fight it did it in, to go
 	 * back to (see `rematch`).
 	 */
-	drill: { cause: CauseId; kind: FightKind; daily: Daily | null } | null = null;
+	drill: { cause: CauseId; kind: OwnKind; daily: Daily | null } | null = null;
 	/** The combo trial being played (mode "trial"). */
 	trial: TrialRun | null = null;
 	/** Its string being shown, by the player's own fighter ("Show me"; null: the fighter's theirs). */
@@ -414,6 +427,13 @@ export class App {
 	/** The two fighters in play order: the player's hero (in their suit) first, then the opponent. */
 	private lineup(): [FighterDef, FighterDef] {
 		const defs = this.fighterDefs;
+		if (this.versus) {
+			// (Each in the suit they've been wearing; and told apart, if they've both chosen the same one.)
+			const [one, two] = this.versus.heroes;
+			const worn = (def: FighterDef) => wearing(def, this.suits.get(def.name));
+			const first = worn(this.heroDef(one));
+			return [first, one === two ? wornApart(first, this.heroDef(two)) : worn(this.heroDef(two))];
+		}
 		const playing =
 			this.mode === "match" || this.mode === "trial" || this.mode === "training" || this.mode === "lesson";
 		// A match is played as the hero chosen, against the one chosen for them or else the next in the list; a trial
@@ -501,6 +521,24 @@ export class App {
 		await this.restart(this.seed + 1);
 	}
 
+	/**
+	 * Two people against each other: each as the hero of their choice, on what they have in their hands, and seen from the
+	 * side, with both of them always in the picture. Best of three, somewhere new each round, in the lights as they come.
+	 * It's between the two of them: nothing of it goes down as the player's own.
+	 */
+	async startVersus(chosen: readonly [number, number], on: readonly [PlaysOn, PlaysOn]): Promise<void> {
+		// (Again, or with others chosen: what each has won goes on from there.)
+		const won = this.versus?.won ?? [0, 0];
+		this.forMatch("versus", this.playerHero);
+		this.pair = new Pair(window, on);
+		this.human.aside = true;
+		this.versus = { heroes: chosen, won };
+		this.matchLight = this.nextLight();
+		this.match = new Match();
+		this.begin();
+		await this.restart(this.seed + 1);
+	}
+
 	/** Today's fight: one round, the hero, opponent, twist and seed the day gives. */
 	async startDaily(daily: Daily): Promise<void> {
 		this.forMatch("daily", daily.hero);
@@ -573,7 +611,8 @@ export class App {
 	 */
 	async rematch(): Promise<void> {
 		const { kind, daily } = this.drill ?? this;
-		if (this.mode === "movie" && this.movie) await this.startMovie(this.movie.scene);
+		if (this.versus && this.pair) await this.startVersus(this.versus.heroes, this.pair.on);
+		else if (this.mode === "movie" && this.movie) await this.startMovie(this.movie.scene);
 		else if (this.mode === "cinematic") await this.startCinematic();
 		else if (kind === "daily" && daily) await this.startDaily(daily);
 		else if (kind === "ladder") await this.startLadder(this.playerHero);
@@ -635,7 +674,7 @@ export class App {
 		// (Started again, it still leads back to the fight it came from.)
 		const { kind, daily } = this.drill ?? this;
 		this.leaveMatch();
-		this.drill = { cause, kind, daily };
+		this.drill = { cause, kind: kind === "versus" ? "match" : kind, daily };
 		await this.learn(new LessonRun([CAUSES[cause].drill]));
 	}
 
@@ -758,6 +797,10 @@ export class App {
 		this.daily = null;
 		this.ladder = null;
 		this.survival = null;
+		this.versus = null;
+		this.pair?.dispose();
+		this.pair = null;
+		this.human.aside = false;
 		this.trial = null;
 		this.showing = null;
 		this.lesson = null;
@@ -849,15 +892,29 @@ export class App {
 		}
 	};
 
-	/** Is this a fight of the player's own, decided or not (not one between two of the AI, nor a movie)? */
+	/**
+	 * Is this a fight of the player's own, decided or not (not one between two of the AI, nor a movie)? Whatever's said to
+	 * "you" goes by it: so it isn't one, either, if there are two people playing each other.
+	 */
 	get theirs(): boolean {
 		const theirs = this.mode === "match" || this.mode === "training" || this.mode === "trial" || this.mode === "lesson";
-		return theirs && !this.settings.watch;
+		return theirs && !this.settings.watch && !this.forTwo;
 	}
 
-	/** Is somebody at the controls: a fight of their own, not decided yet? */
+	/** Are there two people playing, each other? */
+	get forTwo(): boolean {
+		return this.pair !== null;
+	}
+
+	/** Is somebody at the controls: a fight of their own (or of the two of them), not decided yet? */
 	get played(): boolean {
-		return this.theirs && !this.match?.decided;
+		return (this.theirs || this.forTwo) && !this.match?.decided;
+	}
+
+	/** A menu has come up, or gone: what's pressed for it is no move of anybody's (see `HumanController.inMenu`). */
+	set inMenu(up: boolean) {
+		this.human.inMenu = up;
+		if (this.pair) this.pair.inMenu = up;
 	}
 
 	/** The buttons the player has had down in a fight of their own since this was last asked. */
@@ -867,7 +924,7 @@ export class App {
 		return presses;
 	}
 
-	/** Can a press get on to the next round, or the result? (In a fight of the player's own, not one they're watching.) */
+	/** Can a press get on to the next round, or the result? (In a fight somebody's playing, not one they're watching.) */
 	get skips(): boolean {
 		return this.mode === "match" && !this.settings.watch;
 	}
@@ -899,7 +956,7 @@ export class App {
 	private async build(seed: number): Promise<void> {
 		this.busy = true;
 		// (A guard kept up, or a run, was the last fight's.)
-		this.human.latch.drop();
+		for (const p of this.controllers) p.latch.drop();
 		try {
 			this.seed = seed;
 			const cinematic = this.mode === "cinematic";
@@ -913,7 +970,7 @@ export class App {
 			const twisted = this.mode === "match" ? this.twist : null;
 			const rules = {
 				timeLimit,
-				seenFrom: follow,
+				seenFrom: this.forTwo ? ("side" as const) : follow,
 				freeSuper:
 					this.mode === "training" || this.mode === "trial" || this.mode === "lesson" || Boolean(twisted?.freeSuper),
 				damageScale: cinematic ? CINEMATIC.damage : MATCH.damage * (twisted?.damageScale ?? 1),
@@ -1073,13 +1130,16 @@ export class App {
 			this.keepUp();
 			const human = this.human.read(yaw, round);
 			if (this.theirs) this.presses |= human.buttons;
-			// (Between rounds, a press is for the next one; as they come in, it's enough of that.)
+			// (Between rounds, a press is for the next one; as they come in, it's enough of that. With two playing, either's.)
 			if (this.human.pressed && this.skips) this.match?.press();
 			if (this.human.pressed && this.match?.phase === "intro") this.view.leaveOff();
 			// (But a key only tapped is a press for the first of them, not a hold through them all.)
 			const held = ticks > 1 ? this.human.held(human) : human;
+			// (Two people playing: each has what they've pressed themselves, and neither what the other has.)
+			const both = this.pair?.read(yaw) ?? null;
+			const bothHeld = both && ticks > 1 ? (this.pair?.held(both) ?? both) : both;
 			for (let i = 0; i < ticks; i++) {
-				const inputs = this.nextInputs(i === 0 ? human : held);
+				const inputs = this.nextInputs(i === 0 ? human : held, i === 0 ? both : bothHeld);
 				if (this.mode === "match") this.coach.look(this.sim.tick, this.sim.fighters);
 				if (this.mode === "lesson") this.lesson?.look(this.sim.tick, this.sim.fighters[1]);
 				const t0 = performance.now();
@@ -1125,8 +1185,8 @@ export class App {
 
 		const r0 = performance.now();
 		// From behind a fighter (the title screen's fight too: behind one of them, a fight about); or
-		// side-on, with both framed, if that's what the player has asked for their own fights.
-		this.view.fightCamera.chase = this.mode === "attract" || this.settings.camera === "chase";
+		// side-on, with both framed, if that's what the player has asked for their own fights, or there are two playing.
+		this.view.fightCamera.chase = !this.forTwo && (this.mode === "attract" || this.settings.camera === "chase");
 		this.view.flashes = this.settings.flashes;
 		this.view.outlines = this.settings.outlines;
 		this.view.shake = this.settings.shake;
@@ -1250,6 +1310,7 @@ export class App {
 				lasting.health = Math.min(1, me.hp / me.def.maxHp + SURVIVAL.heal);
 			} else lasting.over = true;
 		}
+		if (m && this.versus && m.winner !== null) this.versus.won[m.winner]++;
 		for (const l of this.matchOverListeners) l(this);
 	}
 
@@ -1258,15 +1319,22 @@ export class App {
 		return this.ai.habits.snapshot();
 	}
 
-	/** What's to be kept up for the player, if they've asked (see `Latch`), and whether a blow's being felt just now. */
-	private keepUp(): void {
-		const { latch } = this.human;
-		latch.block = this.settings.tapBlock;
-		latch.run = this.settings.tapRun;
-		this.human.felt = FELT.has(this.sim.fighters[0].action.kind);
+	/** Whoever is playing, each with the fighter that's theirs (the first of them's is the first). */
+	private get controllers(): readonly HumanController[] {
+		return this.pair?.players ?? [this.human];
 	}
 
-	private nextInputs(human: InputFrame): InputPair {
+	/** What's to be kept up for the player, if they've asked (see `Latch`), and whether a blow's being felt just now. */
+	private keepUp(): void {
+		for (const [i, p] of this.controllers.entries()) {
+			p.latch.block = this.settings.tapBlock;
+			p.latch.run = this.settings.tapRun;
+			p.felt = FELT.has(this.sim.fighters[i as 0 | 1].action.kind);
+		}
+	}
+
+	/** What the two of them do this tick: the player's `human` and the AI's, or with two playing, `both` of theirs. */
+	private nextInputs(human: InputFrame, both: InputPair | null): InputPair {
 		const recorded = this.replay?.log[this.sim.tick];
 		if (recorded) return recorded;
 		const movie = this.movie;
@@ -1284,6 +1352,7 @@ export class App {
 		const props = this.sim.props ?? undefined;
 		const s = this.settings;
 		this.sim.rules.refillHealth = s.refillHealth;
+		if (both) return both;
 		const level = this.foeLevel;
 		// A cinematic match isn't allowed to end with things unshown: in a round that could decide it, nobody
 		// is knocked out while either of them still has something on their list (the round's clock still runs).

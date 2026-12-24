@@ -1,9 +1,10 @@
-import { AI_RANGE, HOP_AGAIN, LET_FLY } from "../../content/ai";
+import { AI_RANGE, CLAP_ALOFT, HOP_AGAIN, LET_FLY } from "../../content/ai";
 import { units } from "../../content/damage";
 import { bodyScale, type Moveset } from "../../content/fighters";
 import { DASH, DUCK, FLOW, MOBILITY, SPRINGBOARD, SPRINT } from "../../content/flow";
 import { DRIVE, GRAB, isOwnFinish, LEG_SMASH, PLUMMET } from "../../content/grabs";
 import { type ComboPath, comboPaths, followsOf, MOVES, type MoveDef, type MoveId, STARTERS } from "../../content/moves";
+import { GATHER, isOwnPower } from "../../content/power";
 import { canLift, PROP_SPECS, PUNT, THROW } from "../../content/props";
 import { swingOf, swingReach } from "../../content/swings";
 import { canDash, canJumpAgain, lyingOpen, MAX_AIR_MOVES } from "../combat";
@@ -71,8 +72,10 @@ export type SpringThen = ComboPath | "grab";
  */
 interface Sky {
 	t: number;
-	/** What it's for: an air string, a glide's, a wall's, one over someone lying down, or an air grab. */
-	then: "air" | "glide" | "wall" | "downed" | "grab";
+	/** What it's for: an air string, a glide's, a wall's, one over someone lying down, an air grab, or its hero's own power. */
+	then: "air" | "glide" | "wall" | "downed" | "grab" | "clap";
+	/** That power: held for so many ticks. */
+	hold: number;
 	path: ComboPath | null;
 	keep: number;
 	confirm: boolean;
@@ -240,6 +243,11 @@ export function inSwoop(self: Readonly<FighterState>, other: Readonly<FighterSta
  */
 function glideWay(across: number): number {
 	return across > 4.5 ? 1 : across > 3.4 ? 0 : -1;
+}
+
+/** Going up to clap down at them from `across` metres off: after them (1), back from them (−1), or where it is (see CLAP_ALOFT). */
+function clapWay(across: number): number {
+	return across > CLAP_ALOFT.far ? 1 : across < CLAP_ALOFT.near ? -1 : 0;
 }
 
 /**
@@ -516,7 +524,8 @@ export class Hands {
 	 * Something done off the ground: an air string (`path` in the "air"
 	 * context), a swoop out of a glide ("glide"), a kick off a building's
 	 * wall ("wall"), a drop onto someone lying down ("downed"), or with
-	 * `grab`, an air grab. It crouches `crouch` ticks and jumps their way
+	 * `grab`, an air grab, or with `clap`, its hero's own power held for so
+	 * many ticks (for one that can be done up there). It crouches `crouch` ticks and jumps their way
 	 * (`still`: straight up), or with `wall`, runs that way to a wall, hops
 	 * onto it and runs up it `climb` ticks; then waits until they're where
 	 * that can reach them, and presses it. (With `crouch` 0 it's already on
@@ -527,6 +536,7 @@ export class Hands {
 	takeOff(o: {
 		path?: ComboPath;
 		grab?: boolean;
+		clap?: number;
 		crouch?: number;
 		still?: boolean;
 		wall?: { x: number; z: number } | null;
@@ -538,10 +548,12 @@ export class Hands {
 	}): void {
 		this.cancel();
 		const c = o.path?.context;
-		const then = o.grab || !o.path ? "grab" : c === "glide" || c === "wall" || c === "downed" ? c : "air";
+		const own = o.clap !== undefined ? "clap" : null;
+		const then = own ?? (o.grab || !o.path ? "grab" : c === "glide" || c === "wall" || c === "downed" ? c : "air");
 		this.sky = {
 			t: 0,
 			then,
+			hold: o.clap ?? 0,
 			path: o.path ?? null,
 			keep: o.keep ?? Number.POSITIVE_INFINITY,
 			confirm: o.confirm ?? false,
@@ -604,7 +616,7 @@ export class Hands {
 		if (next) next.aim = aim;
 	}
 
-	/** Hold an attack button this many ticks to charge it (or Clap, for a thunderclap); with `walk`, creep toward them meanwhile. */
+	/** Hold an attack button this many ticks to charge it (or Clap, for the hero's own power); with `walk`, creep toward them meanwhile. */
 	chargeUp(button: number, ticks: number, walk = false): void {
 		this.charge = { button, ticks, walk };
 	}
@@ -923,7 +935,7 @@ export class Hands {
 	private charging(self: Readonly<FighterState>, other: Readonly<FighterState>): InputFrame {
 		const c = this.charge;
 		const k = self.action.kind;
-		if (!c || c.ticks-- <= 0 || (k !== "attack" && k !== "free" && k !== "clap")) {
+		if (!c || c.ticks-- <= 0 || (k !== "attack" && k !== "free" && !isOwnPower(k))) {
 			this.charge = null;
 			return NEUTRAL;
 		}
@@ -1003,7 +1015,7 @@ export class Hands {
 			}
 			// Crouch for the jump (creeping their way, unless it's to stay put), then let go.
 			if (s.t > s.crouch + 4) return end();
-			const creep = s.still ? 0 : s.then === "glide" ? glideWay(across) : 1;
+			const creep = s.still ? 0 : s.then === "glide" ? glideWay(across) : s.then === "clap" ? clapWay(across) : 1;
 			return makeInput(x * creep, z * creep, s.t <= s.crouch ? Button.Jump : 0);
 		}
 		// (Whoever has a second jump in them, off the ground and short of them: up again. Or over their head with it.)
@@ -1041,6 +1053,15 @@ export class Hands {
 				if (inSwoop(self, other)) return this.pressFromSky(self, other);
 				if (self.vel.y > 0) return s.still ? NEUTRAL : makeInput(x * glideWay(across), z * glideWay(across), 0);
 				return makeInput(x, z, Button.Jump);
+			case "clap": {
+				// As high as it goes, on both its jumps, and to where it wants to be from them; and there, down at them.
+				const way = clapWay(across);
+				if (self.vel.y >= HOP_AGAIN.rising) return makeInput(x * way, z * way, 0);
+				if (canJumpAgain(self)) return makeInput(x * way, z * way, Button.Jump);
+				this.sky = null;
+				this.chargeUp(Button.Clap, GATHER.startup + s.hold + 1);
+				return this.charging(self, other);
+			}
 			case "downed":
 				// Over them (or, near the top of the hop, as near over them as it's going to be): down onto them. (Up
 				// again, or never down: that's that.)

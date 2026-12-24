@@ -264,7 +264,7 @@ describe("what a key is called, for the device in hand", () => {
 			...controls().flat(),
 			...ACTIONS.map((a) => keyFor(a.action)),
 			// (What the lessons and the drills say to do, and what's said of a round that was lost.)
-			...LESSONS.map((l) => withKeys(l.say)),
+			...LESSONS.flatMap((l) => [l.say, ...Object.values(l.own ?? {})].map(withKeys)),
 			...Object.values(CAUSES).flatMap((c) => [c.what, withKeys(c.answer), withKeys(c.drill.say)]),
 			keyFor("pause"),
 			keyFor("moves"),
