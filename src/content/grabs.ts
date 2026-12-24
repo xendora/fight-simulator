@@ -1,3 +1,4 @@
+import * as maths from "../maths";
 import type { Moveset } from "./fighters";
 
 /**
@@ -556,9 +557,9 @@ export function smashPath(frame: number): SmashPoint {
 	// at the start they reach down to the ankle on the floor and pick it up.
 	const pickup = Math.min(1, frame / 8);
 	// (1.8 m is about as high as arms reach overhead.)
-	const swingUp = 0.9 + 0.9 * Math.max(0, Math.cos(r));
-	const hand = { fwd: 0.2 - 0.4 * Math.sin(r), up: 0.2 + (swingUp - 0.2) * pickup * pickup * (3 - 2 * pickup) };
+	const swingUp = 0.9 + 0.9 * Math.max(0, maths.cos(r));
+	const hand = { fwd: 0.2 - 0.4 * maths.sin(r), up: 0.2 + (swingUp - 0.2) * pickup * pickup * (3 - 2 * pickup) };
 	// The held fighter faces the grabber, so their "forward" is the grabber's backward.
-	const pelvis = { fwd: hand.fwd - Math.sin(r) * LEG_SMASH.leg, up: hand.up + Math.cos(r) * LEG_SMASH.leg };
+	const pelvis = { fwd: hand.fwd - maths.sin(r) * LEG_SMASH.leg, up: hand.up + maths.cos(r) * LEG_SMASH.leg };
 	return { pitch, hand, pelvis };
 }

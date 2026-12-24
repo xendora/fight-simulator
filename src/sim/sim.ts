@@ -37,6 +37,7 @@ import {
 } from "../content/props";
 import { BRUTE, SHADE, type ShadeKind, SLINGER } from "../content/shades";
 import { between, carriedAs, isPost, type Quat, SWUNG, swingOf, turnBetween } from "../content/swings";
+import * as maths from "../maths";
 import { caughtAt, caughtGone, sinceCaught } from "./catching";
 import { clapHits, letClap, type Wave } from "./clap";
 import {
@@ -345,7 +346,7 @@ export class Sim {
 		this.jets = new Jets(this.props);
 
 		const [s0, s1] = this.arena.spawns.map(lifted) as [Vec3, Vec3];
-		const face0 = Math.atan2(s1.x - s0.x, s1.z - s0.z);
+		const face0 = maths.atan2(s1.x - s0.x, s1.z - s0.z);
 		this.fighters = [createFighter(0, defs[0], s0, face0), createFighter(1, defs[1], s1, face0 + Math.PI)];
 		for (const f of this.fighters) {
 			const body = this.world.createRigidBody(
@@ -478,7 +479,7 @@ export class Sim {
 				if (tracksOpponent(f) && !(wasOnWall && f.action.kind === "free")) {
 					const shade = this.minds(f, other);
 					const away = this.rules.atEase && other.koed ? inputs[i] : null;
-					if (away && Math.hypot(away.moveX, away.moveZ) > 0.1)
+					if (away && maths.hypot(away.moveX, away.moveZ) > 0.1)
 						faceToward(f, { x: f.pos.x + away.moveX, y: f.pos.y, z: f.pos.z + away.moveZ });
 					else if (!away) faceToward(f, shade ?? other.pos);
 				}
@@ -583,8 +584,8 @@ export class Sim {
 		const rocket = f.action.kind === "launched" && f.action.rocket === true;
 		if (hits.length === 0) {
 			// A super hurl stopped dead by something that isn't on record: that's the end of it all the same.
-			const asked = Math.hypot(m.asked.x, m.asked.z);
-			if (rocket && f.action.frame >= SUPER_HURL.ramp && Math.hypot(m.moved.x, m.moved.z) < asked * 0.3) {
+			const asked = maths.hypot(m.asked.x, m.asked.z);
+			if (rocket && f.action.frame >= SUPER_HURL.ramp && maths.hypot(m.moved.x, m.moved.z) < asked * 0.3) {
 				const dir = { x: f.action.dirX ?? 0, z: f.action.dirZ ?? 0 };
 				const r = f.def.radius;
 				const point = { x: f.pos.x + dir.x * r, y: f.pos.y + centreOffset(f.def), z: f.pos.z + dir.z * r };
@@ -610,7 +611,7 @@ export class Sim {
 			return;
 		}
 		// Flying, or skidding along the floor after a hard knock.
-		const skidding = (f.action.kind === "knockdown" || f.action.kind === "ko") && Math.hypot(vel.x, vel.z) > 1;
+		const skidding = (f.action.kind === "knockdown" || f.action.kind === "ko") && maths.hypot(vel.x, vel.z) > 1;
 		const thrown = f.action.kind === "launched" || skidding;
 		const flying = thrown || f.action.kind === "pounce" || (f.action.kind === "stomp" && f.action.plunging);
 		let broke = 0;
@@ -708,7 +709,7 @@ export class Sim {
 			this.daze(f, 1, ctx);
 			return;
 		}
-		const skidding = (a.kind === "knockdown" || a.kind === "ko") && Math.hypot(f.vel.x, f.vel.z) > 1;
+		const skidding = (a.kind === "knockdown" || a.kind === "ko") && maths.hypot(f.vel.x, f.vel.z) > 1;
 		// (Only a wall's face: coming down on top of a block is a landing.)
 		if (Math.abs(hit.normal.y) > 0.5 || into < SMASH.slamSpeed || a.slammed) return;
 		if (a.kind !== "launched" && !skidding) return;
@@ -753,7 +754,7 @@ export class Sim {
 	 */
 	private flatten(f: FighterState, hit: ChunkHit, hard: number): void {
 		const { x, y, z } = hit.normal;
-		const l = Math.hypot(x, z);
+		const l = maths.hypot(x, z);
 		if (f.action.kind !== "launched" || Math.abs(y) > 0.5 || l === 0) return;
 		// (`solidAlong` looks along a line a metre up from where it's asked from.)
 		const chest = { x: f.pos.x, y: f.pos.y + 1.35 * bodyScale(f.def) - 1, z: f.pos.z };
@@ -774,7 +775,7 @@ export class Sim {
 		const w = WALL_BACK;
 		let x = other.pos.x - f.pos.x;
 		let z = other.pos.z - f.pos.z;
-		const far = Math.hypot(x, z);
+		const far = maths.hypot(x, z);
 		const down = f.pos.y - f.stoodAt;
 		if (sentBy(f) !== other.index || far > w.near || Math.abs(other.pos.y - f.stoodAt) > w.level) return false;
 		// Toward them, but clear of the wall whatever it's an angle to.
@@ -782,9 +783,9 @@ export class Sim {
 		const more = Math.max(0, w.out - straight) * far;
 		x += wall.x * more;
 		z += wall.z * more;
-		const l = Math.hypot(x, z) || 1;
+		const l = maths.hypot(x, z) || 1;
 		const g = f.def.gravity;
-		const falls = (w.lift + Math.sqrt(w.lift ** 2 + 2 * g * Math.max(0, down))) / g;
+		const falls = (w.lift + Math.sqrt(maths.pow(w.lift, 2) + 2 * g * Math.max(0, down))) / g;
 		const speed = Math.min(w.speed[1], Math.max(w.speed[0], (far - w.to) / falls));
 		setAction(f, "launched");
 		f.action.wall = wall;
@@ -1077,7 +1078,7 @@ export class Sim {
 				if (inFront(front, at.x, y, at.z, Math.max(half.x, half.z)) < 0) continue;
 				const rx = at.x - w.x;
 				const rz = at.z - w.z;
-				const flat = Math.hypot(rx, rz) || 1;
+				const flat = maths.hypot(rx, rz) || 1;
 				// (A car is shoved; a crate flies.)
 				const heft = Math.max(P.least, Math.min(1, P.heavy / props.mass(i)));
 				const vel = {
@@ -1354,7 +1355,7 @@ export class Sim {
 			if (!again && !props.gonePast(i) && !props.inTheWay(i)) continue;
 			const p = props.position(i);
 			const half = props.half(i);
-			const reach = Math.hypot(half.x, half.y, half.z);
+			const reach = maths.hypot(half.x, half.y, half.z);
 			let falling = -1;
 			let on = false;
 			let awayX = 0;
@@ -1365,7 +1366,7 @@ export class Sim {
 				const height = 2 * centreOffset(f.def);
 				const dx = p.x - f.pos.x;
 				const dz = p.z - f.pos.z;
-				if (Math.hypot(dx, dz) > reach + r || Math.abs(p.y - f.pos.y - height / 2) > reach + height) continue;
+				if (maths.hypot(dx, dz) > reach + r || Math.abs(p.y - f.pos.y - height / 2) > reach + height) continue;
 				// (What it falls in the next tick or two counts as there already: it's caught before it's deep.)
 				if (falling < 0) falling = Math.max(0, -props.velocity(i).y) * DT * 2;
 				at.x = f.pos.x;
@@ -1390,7 +1391,7 @@ export class Sim {
 			if (!on) continue;
 			// Off sideways (a car across its width: the short way), to the side further from them; dead over
 			// them, the way it's going already (out of the hands of whoever was carrying it: forward).
-			if (Math.hypot(awayX, awayZ) < 0.2) {
+			if (maths.hypot(awayX, awayZ) < 0.2) {
 				const v = props.velocity(i);
 				awayX = v.x;
 				awayZ = v.z;
@@ -1485,8 +1486,8 @@ export class Sim {
 		// (Every third of a metre or so: nothing heavy enough to matter is narrower.)
 		for (let n = -3; n <= 3; n++) {
 			const along = (n / 3) * BODY_HALF_LENGTH * scale;
-			at.x = f.pos.x + Math.sin(f.facing) * along;
-			at.z = f.pos.z + Math.cos(f.facing) * along;
+			at.x = f.pos.x + maths.sin(f.facing) * along;
+			at.z = f.pos.z + maths.cos(f.facing) * along;
 			least = Math.min(least, props.distanceTo(i, at));
 		}
 		return least;
@@ -1514,7 +1515,7 @@ export class Sim {
 			const vx = (x - (d.before[o] as number)) / DT;
 			const vy = (y - (d.before[o + 1] as number)) / DT;
 			const vz = (z - (d.before[o + 2] as number)) / DT;
-			const speed = Math.hypot(vx, vy, vz);
+			const speed = maths.hypot(vx, vy, vz);
 			// (Spent: lying about, or as good as.)
 			if (speed < TEAR.debris.speed) {
 				if (ctx.tick > s.until - TEAR.debris.frames + 20) this.shrapnel.splice(n, 1);
@@ -1523,7 +1524,7 @@ export class Sim {
 			if (outOfTheWay(victim) || tearing(victim)) continue;
 			const top = victim.pos.y + 2 * centreOffset(victim.def) - victim.def.radius;
 			const at = Math.max(victim.pos.y + victim.def.radius, Math.min(top, y));
-			if (Math.hypot(x - victim.pos.x, y - at, z - victim.pos.z) > victim.def.radius + TEAR.debris.reach) continue;
+			if (maths.hypot(x - victim.pos.x, y - at, z - victim.pos.z) > victim.def.radius + TEAR.debris.reach) continue;
 			this.shrapnel.splice(n, 1);
 			const count = this.struckByDebris[s.by] ?? { tick: -1000, hits: 0 };
 			// (Counted afresh for each dash.)
@@ -1533,7 +1534,7 @@ export class Sim {
 			count.tick = ctx.tick;
 			this.struckByDebris[s.by] = count;
 			const by = this.fighters[s.by] as FighterState;
-			const flat = Math.hypot(vx, vz) || 1;
+			const flat = maths.hypot(vx, vz) || 1;
 			const dir = { x: vx / flat, z: vz / flat };
 			const point = { x, y, z };
 			const damage = units(TEAR.debris.damage) * by.def.power;
@@ -1631,7 +1632,7 @@ export class Sim {
 			const move = MOVES[a.move as MoveId];
 			const boost = a.power === undefined ? 1 : 1 + a.power;
 			const damage = units(move.damage) * f.def.power * boost;
-			const fwd = { x: Math.sin(f.facing), z: Math.cos(f.facing) };
+			const fwd = { x: maths.sin(f.facing), z: maths.cos(f.facing) };
 			// A shove that a crate feels and a car barely does.
 			const push = Math.min(STRIKE_SHOVE * move.damage * boost, props.mass(i) * MAX_SHOVE_SPEED);
 			const hard = met ? Math.max(damage, props.health(i)) : damage;
@@ -1679,7 +1680,7 @@ export class Sim {
 			const p = props.position(i);
 			const dx = p.x - point.x;
 			const dz = p.z - point.z;
-			const d = Math.hypot(dx, dz);
+			const d = maths.hypot(dx, dz);
 			if (d > radius || Math.abs(p.y - point.y) > 3) continue;
 			const falloff = 1 - 0.5 * (d / radius);
 			const m = props.mass(i);
@@ -1897,7 +1898,7 @@ export class Sim {
 			const o = it.chunk * 7;
 			const at = { x: d.now[o] as number, y: d.now[o + 1] as number, z: d.now[o + 2] as number };
 			const vy = (at.y - (d.before[o + 1] as number)) / DT;
-			const across = Math.hypot(at.x - (d.before[o] as number), at.z - (d.before[o + 2] as number)) / DT;
+			const across = maths.hypot(at.x - (d.before[o] as number), at.z - (d.before[o + 2] as number)) / DT;
 			const q = {
 				x: d.now[o + 3] as number,
 				y: d.now[o + 4] as number,
@@ -1919,7 +1920,7 @@ export class Sim {
 				continue;
 			}
 			it.vy = vy;
-			const speed = Math.hypot(across, vy);
+			const speed = maths.hypot(across, vy);
 			if (speed < C.hurts) continue;
 			for (const f of this.fighters) {
 				if (f.index === it.by || f.index === it.spares) continue;
@@ -1928,7 +1929,7 @@ export class Sim {
 				const top = f.pos.y + 2 * centreOffset(f.def) - radius;
 				const p = { x: f.pos.x, y: Math.max(f.pos.y + radius, Math.min(top, at.y)), z: f.pos.z };
 				const on = nearestOn(half, at, q, p);
-				if (Math.hypot(on.x - p.x, on.y - p.y, on.z - p.z) > radius + C.touch) continue;
+				if (maths.hypot(on.x - p.x, on.y - p.y, on.z - p.z) > radius + C.touch) continue;
 				const worth = Math.max(C.least, Math.min(C.most, ((weightOf(fitting) ?? 0) * speed) / C.per));
 				if (
 					this.comesDownOn(f, worth, it.by, at, worth >= C.fells, { move: "debris", made: this.madeOf(it.chunk) }, ctx)
@@ -1989,7 +1990,7 @@ export class Sim {
 		// Thrown down, and out from under it the way they were facing away from its middle.
 		let dx = f.pos.x - from.x;
 		let dz = f.pos.z - from.z;
-		const flat = Math.hypot(dx, dz);
+		const flat = maths.hypot(dx, dz);
 		if (flat > 1e-3) {
 			dx /= flat;
 			dz /= flat;
@@ -2112,14 +2113,14 @@ export class Sim {
 				let nx = hb.center.x - point.x;
 				let ny = hb.center.y - point.y;
 				let nz = hb.center.z - point.z;
-				let gap = Math.hypot(nx, ny, nz);
+				let gap = maths.hypot(nx, ny, nz);
 				if (gap > hb.radius) continue;
 				if (gap < 1e-6) {
 					// The blow reached right into the wall: it's cracked where it went in, facing back at whoever struck it.
 					nx = f.pos.x - point.x;
 					ny = 0;
 					nz = f.pos.z - point.z;
-					gap = Math.hypot(nx, nz) || 1;
+					gap = maths.hypot(nx, nz) || 1;
 				}
 				a.brokeWall = true;
 				const k = Math.min(1, (worth - SMASH.strikeBreaks) / (SMASH.fullStrike - SMASH.strikeBreaks));
@@ -2150,8 +2151,8 @@ export class Sim {
 			const scale = bodyScale(f.def);
 			// The body, laid out along the way it faces: about a metre either side of its middle.
 			const reach = BODY_HALF_LENGTH * scale;
-			const fx = Math.sin(f.facing);
-			const fz = Math.cos(f.facing);
+			const fx = maths.sin(f.facing);
+			const fz = maths.cos(f.facing);
 			for (let i = 0; i < props.count; i++) {
 				if (!props.light(i)) continue;
 				const p = props.position(i);
@@ -2163,8 +2164,8 @@ export class Sim {
 				const along = Math.max(-reach, Math.min(reach, rx * fx + rz * fz));
 				const ox = rx - fx * along;
 				const oz = rz - fz * along;
-				const off = Math.hypot(ox, oz);
-				if (off >= Math.hypot(half.x, half.z) + BODY_HALF_WIDTH * scale) continue;
+				const off = maths.hypot(ox, oz);
+				if (off >= maths.hypot(half.x, half.z) + BODY_HALF_WIDTH * scale) continue;
 				// Out sideways from the body (or, dead on its line, to one side of it).
 				if (off > 1e-3) props.nudge(i, ox / off, oz / off, KNOCK_ASIDE);
 				else props.nudge(i, -fz, fx, KNOCK_ASIDE);
@@ -2179,14 +2180,14 @@ export class Sim {
 	 */
 	private wallFor(f: FighterState, hits: readonly ChunkHit[], input: InputFrame): { x: number; z: number } | null {
 		if (f.grounded || f.action.kind !== "free" || f.wallTicks >= MOBILITY.wallRun.max) return null;
-		const stick = Math.hypot(input.moveX, input.moveZ);
+		const stick = maths.hypot(input.moveX, input.moveZ);
 		if (stick < 0.5) return null;
 		for (const h of hits) {
 			// A wall, not a roof's edge or a car: a building chunk met side on.
 			if (h.prop !== undefined || Math.abs(h.normal.y) > 0.3) continue;
 			const nx = h.normal.x;
 			const nz = h.normal.z;
-			const len = Math.hypot(nx, nz);
+			const len = maths.hypot(nx, nz);
 			if (len < 1e-3) continue;
 			// Whichever way the normal is given, "into the wall" is the way the stick is pushing.
 			const dot = (input.moveX * nx + input.moveZ * nz) / (len * stick);
@@ -2210,8 +2211,8 @@ export class Sim {
 		if (!props || (k !== "launched" && k !== "knockdown" && k !== "ko")) return null;
 		const scale = bodyScale(f.def);
 		const reach = BODY_HALF_LENGTH * scale;
-		const fx = Math.sin(f.facing);
-		const fz = Math.cos(f.facing);
+		const fx = maths.sin(f.facing);
+		const fz = maths.cos(f.facing);
 		for (let i = 0; i < props.count; i++) {
 			if (!props.standing(i)) continue;
 			const p = props.position(i);
@@ -2223,8 +2224,8 @@ export class Sim {
 			if (Math.abs(along) > reach + half.x) continue;
 			const ox = rx - fx * along;
 			const oz = rz - fz * along;
-			const off = Math.hypot(ox, oz);
-			const short = Math.hypot(half.x, half.z) + BODY_HALF_WIDTH * scale - off;
+			const off = maths.hypot(ox, oz);
+			const short = maths.hypot(half.x, half.z) + BODY_HALF_WIDTH * scale - off;
 			if (short <= 0) continue;
 			const step = Math.min(short, SLIDE_OFF * DT);
 			// Away from the post (dead on the body's line: to one side of it).
@@ -2273,14 +2274,14 @@ export class Sim {
 			const vx = (x - (d.before[o] as number)) / DT;
 			const vy = (y - (d.before[o + 1] as number)) / DT;
 			const vz = (z - (d.before[o + 2] as number)) / DT;
-			if (Math.hypot(vx, vy, vz) < CROWD.debrisSpeed) continue;
+			if (maths.hypot(vx, vy, vz) < CROWD.debrisSpeed) continue;
 			// (Knocked the way it's going across the ground; straight down, away from under it.)
-			const across = Math.hypot(vx, vz);
+			const across = maths.hypot(vx, vz);
 			const size = d.size(piece.chunk);
 			const reach = Math.max(size.x, size.z) + 0.1;
 			const weighs = weightOf(d.def(piece.chunk).fitting) ?? size.x * size.y * size.z * SMASH.density;
 			// (Only as it comes down has it the ground to crush them against.)
-			const hard = Math.hypot(vx, vy < 0 ? vy * HARM.under : vy, vz);
+			const hard = maths.hypot(vx, vy < 0 ? vy * HARM.under : vy, vz);
 			crowd.strike(
 				{ x, y, z },
 				reach,
@@ -2334,7 +2335,7 @@ export class Sim {
 			// ...by whatever is being swung, all along it...
 			if (f.action.kind === "swing" && f.holding >= 0 && f.holdingKind && swingLands(f.holdingKind, swingFrame(f))) {
 				const { at, way, out } = swungAt(f, f.holdingKind, swingFrame(f));
-				const l = Math.hypot(way.x, way.z) || 1;
+				const l = maths.hypot(way.x, way.z) || 1;
 				const { half, mass } = PROP_SPECS[f.holdingKind];
 				const long = Math.max(half.x, half.y, half.z);
 				const harm = harmOf(HARM.swing, mass);
@@ -2347,7 +2348,7 @@ export class Sim {
 			const { lash } = f.action;
 			if (f.action.kind === "lash" && lash && !lash.turned && lash.at > lash.was) {
 				const { dirX, dirZ } = lash;
-				const l = Math.hypot(dirX, dirZ) || 1;
+				const l = maths.hypot(dirX, dirZ) || 1;
 				const parts = Math.max(1, Math.ceil((lash.at - lash.was) / 0.5));
 				for (let k = 1; k <= parts; k++) {
 					const p = alongLash(lash, lash.was + ((lash.at - lash.was) * k) / parts);
@@ -2374,7 +2375,7 @@ export class Sim {
 			const by = flying.threw(i);
 			if (by < 0 || !flying.present(i)) continue;
 			const v = flying.velocity(i);
-			const speed = Math.hypot(v.x, v.z);
+			const speed = maths.hypot(v.x, v.z);
 			if (speed < CROWD.bowlSpeed) {
 				flying.settled(i);
 				continue;
@@ -2410,7 +2411,7 @@ export class Sim {
 				x: f.pos.x,
 				y: f.pos.y,
 				z: f.pos.z,
-				speed: Math.hypot(f.vel.x, f.vel.z),
+				speed: maths.hypot(f.vel.x, f.vel.z),
 				by: movedBy(f),
 				radius: f.def.radius,
 				tall: 2 * centreOffset(f.def),
@@ -2426,9 +2427,9 @@ export class Sim {
 					const b = this.crowdBoxes[i] as PropBox;
 					// (Only what's at their height; and flat on the ground is near enough: its turn about up.)
 					if (Math.abs(p.y - b.center.y) > b.half.y + r) continue;
-					const yaw = Math.atan2(2 * (b.q.w * b.q.y + b.q.x * b.q.z), 1 - 2 * (b.q.y * b.q.y + b.q.x * b.q.x));
-					const c = Math.cos(yaw);
-					const s = Math.sin(yaw);
+					const yaw = maths.atan2(2 * (b.q.w * b.q.y + b.q.x * b.q.z), 1 - 2 * (b.q.y * b.q.y + b.q.x * b.q.x));
+					const c = maths.cos(yaw);
+					const s = maths.sin(yaw);
 					const dx = p.x + out.x - b.center.x;
 					const dz = p.z + out.z - b.center.z;
 					const lx = dx * c - dz * s;
@@ -2441,7 +2442,7 @@ export class Sim {
 					let pz = ox < oz ? 0 : Math.sign(lz || 1) * oz;
 					// (What's left of a car cut in two: only the part that's there, and out past the cut if that's nearer.)
 					const cut = b.cut;
-					const level = cut ? Math.hypot(cut.x, cut.z) : 0;
+					const level = cut ? maths.hypot(cut.x, cut.z) : 0;
 					if (cut && level > 0.3) {
 						const past = (cut.x * lx + cut.z * lz + cut.d) / level + r;
 						if (past <= 0) continue;
@@ -2459,7 +2460,7 @@ export class Sim {
 					if (b.prop >= 0 || p.y > 1) continue;
 					const dx = p.x + out.x - b.at.x;
 					const dz = p.z + out.z - b.at.z;
-					const d = Math.hypot(dx, dz) || 1e-3;
+					const d = maths.hypot(dx, dz) || 1e-3;
 					const past = FIRE.fuel.radius + r - d;
 					if (past <= 0) continue;
 					out.x += (dx / d) * past;
@@ -2514,7 +2515,7 @@ export class Sim {
 		const other = this.fighters[f.index === 0 ? 1 : 0];
 		const x = other.pos.x - f.pos.x;
 		const z = other.pos.z - f.pos.z;
-		const d = Math.hypot(x, z) || 1;
+		const d = maths.hypot(x, z) || 1;
 		return { x: x / d, z: z / d };
 	}
 
@@ -2528,13 +2529,13 @@ export class Sim {
 		if (!shades) return null;
 		const near = shades.nearest(f.index, f.pos, SHADE.minds);
 		if (!this.rules.shades) return near;
-		const far = Math.hypot(other.pos.x - f.pos.x, other.pos.z - f.pos.z);
+		const far = maths.hypot(other.pos.x - f.pos.x, other.pos.z - f.pos.z);
 		const k = f.action.kind;
 		if ((k === "guard" || k === "blockstun") && !(far < SHADE.minds && isAttacking(other))) {
 			const next = shades.coming(f.index, f.pos, SHADE.looks);
 			if (next) return { x: next.x, y: f.pos.y, z: next.z };
 		}
-		return near && Math.hypot(near.x - f.pos.x, near.z - f.pos.z) <= far - 0.3 ? near : null;
+		return near && maths.hypot(near.x - f.pos.x, near.z - f.pos.z) <= far - 0.3 ? near : null;
 	}
 
 	/**
@@ -2568,7 +2569,7 @@ export class Sim {
 		const by = rule.caller;
 		const chest = foe.pos.y + centreOffset(foe.def) * 1.3;
 		for (const { k, kind, x, z, ...way } of blows) {
-			const d = Math.hypot(foe.pos.x - x, foe.pos.z - z) || 1;
+			const d = maths.hypot(foe.pos.x - x, foe.pos.z - z) || 1;
 			const claw = kind === "claw";
 			// (By the time it's home they may have gone; and anyone tearing through goes through these too.)
 			if ((claw && d > SHADE.reach + foe.def.radius) || foe.pos.y > 1.2 || tearing(foe)) continue;
@@ -2585,7 +2586,7 @@ export class Sim {
 		for (const b of [...shades.bolts]) {
 			const f = b.back ? caller : foe;
 			const top = topOf(f);
-			const near = Math.hypot(f.pos.x - b.x, f.pos.z - b.z) < SLINGER.radius + f.def.radius;
+			const near = maths.hypot(f.pos.x - b.x, f.pos.z - b.z) < SLINGER.radius + f.def.radius;
 			if (!near || b.y < f.pos.y || tearing(f)) continue;
 			const point = { x: b.x, y: b.y, z: b.z };
 			if (b.y > top) {
@@ -2595,7 +2596,7 @@ export class Sim {
 				b.over = true;
 				continue;
 			}
-			const speed = Math.hypot(b.vx, b.vz) || 1;
+			const speed = maths.hypot(b.vx, b.vz) || 1;
 			const from = (b.back ? foe : caller).index;
 			const on = { kind: "slinger", by: from, dirX: b.vx / speed, dirZ: b.vz / speed, point, back: b.back } as const;
 			const met = shadeLands(f, on, rule, ctx);
@@ -2703,8 +2704,8 @@ export class Sim {
 		const mid = f.pos.y + centreOffset(f.def);
 		let dx = f.pos.x - point.x;
 		let dz = f.pos.z - point.z;
-		const flat = Math.hypot(dx, dz);
-		const d = Math.hypot(flat, mid - point.y);
+		const flat = maths.hypot(dx, dz);
+		const d = maths.hypot(flat, mid - point.y);
 		if (d > radius + f.def.radius) return;
 		if (flat > 1e-3) {
 			dx /= flat;
@@ -2805,7 +2806,7 @@ export class Sim {
 		if (within === undefined) {
 			if (this.nearEnoughToGrab(f, opp)) return -1;
 			// (On their way at the opponent, it would be a pounce.)
-			const pace = Math.hypot(f.vel.x, f.vel.z);
+			const pace = maths.hypot(f.vel.x, f.vel.z);
 			if (pace > 1 && wantsPounce(f, opp, f.vel.x / pace, f.vel.z / pace)) return -1;
 		}
 		const { best } = this.nearestLift(f, within ?? THROW.reach);
@@ -2815,7 +2816,7 @@ export class Sim {
 	/** Is Grab for the opponent, from there, and not for whatever's lying about? (Lying there, if it's to be the ankle.) */
 	private nearEnoughToGrab(f: FighterState, opp: FighterState): boolean {
 		if (opp.action.kind === "knockdown") return byTheAnkle(f, opp, (p, x, z, max) => this.solidAlong(p, x, z, max));
-		return Math.hypot(opp.pos.x - f.pos.x, opp.pos.z - f.pos.z) < THROW.clearOf;
+		return maths.hypot(opp.pos.x - f.pos.x, opp.pos.z - f.pos.z) < THROW.clearOf;
 	}
 
 	/**
@@ -2918,7 +2919,7 @@ export class Sim {
 			const { lifted } = f.action;
 			if (k === "lift" && lifted) {
 				const { x, y, z } = f.pos;
-				faceToward(f, { x: x + Math.sin(lifted.way), y, z: z + Math.cos(lifted.way) });
+				faceToward(f, { x: x + maths.sin(lifted.way), y, z: z + maths.cos(lifted.way) });
 			}
 			const who = this.crowd?.people[props.personOf(i)];
 			if (k !== "lift" && k !== "carry" && k !== "throwProp") this.putDown(f, this.stoppedBy(f));
@@ -3138,7 +3139,7 @@ export class Sim {
 		a.connected = true;
 		if (wall) {
 			const back = { x: -way.x, y: 0, z: -way.z };
-			const l = Math.hypot(back.x, back.z) || 1;
+			const l = maths.hypot(back.x, back.z) || 1;
 			const normal = { x: back.x / l, y: 0, z: back.z / l };
 			this.events.push({
 				type: "wallCrack",
@@ -3301,7 +3302,7 @@ export class Sim {
 			);
 			if (!inTheWay) lay = next;
 		}
-		const off = Math.hypot(at.x - pos.x, at.z - pos.z);
+		const off = maths.hypot(at.x - pos.x, at.z - pos.z);
 		if (off > this.carrySlack(i) + CARRY.lost || Math.abs(at.y - pos.y) > CARRY.low + CARRY.lost) return false;
 		props.place(i, pos, lay);
 		return true;
@@ -3322,7 +3323,7 @@ export class Sim {
 		const dx = x - pos.x;
 		const dy = y - pos.y;
 		const dz = z - pos.z;
-		const far = Math.hypot(dx, dy, dz);
+		const far = maths.hypot(dx, dy, dz);
 		// (One already in a wall, lifted from beside it, can still come out of it: only going in is stopped.)
 		const hit =
 			far < 1e-6
@@ -3378,7 +3379,7 @@ export class Sim {
 		const p = props.position(i);
 		const lx = f.pos.x - p.x;
 		const lz = f.pos.z - p.z;
-		const off = Math.hypot(lx, lz);
+		const off = maths.hypot(lx, lz);
 		if (off < this.carrySlack(i)) return want;
 		const further = (want.x * lx + want.z * lz) / off;
 		if (further <= 0) return want;
@@ -3404,7 +3405,7 @@ export class Sim {
 		} else if (mass <= CATCH.mass && !f.holdingPerson) {
 			// At the head, with the light things, so that they go over someone who ducks (see CATCH): clear of all of them,
 			// to their far side. (It goes over and over as it flies, so it's as deep as it is from corner to corner.)
-			const deep = Math.hypot(half.y, half.z);
+			const deep = maths.hypot(half.y, half.z);
 			to.y = Math.max(to.y, opp.pos.y + DUCK.tall * bodyScale(opp.def) + deep + CATCH.clear);
 			past = opp.def.radius + deep;
 		}
@@ -3423,7 +3424,7 @@ export class Sim {
 		const props = this.props;
 		const tx = opp.pos.x - f.pos.x;
 		const tz = opp.pos.z - f.pos.z;
-		const far = Math.hypot(tx, tz);
+		const far = maths.hypot(tx, tz);
 		if (!props || far < PUNT.clearOf) return null;
 		const feet = { x: f.pos.x, y: f.pos.y + 0.3, z: f.pos.z };
 		let best = -1;
@@ -3435,10 +3436,10 @@ export class Sim {
 			const p = props.position(i);
 			const x = p.x - f.pos.x;
 			const z = p.z - f.pos.z;
-			const l = Math.hypot(x, z);
+			const l = maths.hypot(x, z);
 			// (On the way to them, and not past them. Right on top of it, any way will do.)
 			if (l > 0.1 && (x * tx + z * tz) / (l * far) < PUNT.toward) continue;
-			if (Math.hypot(opp.pos.x - p.x, opp.pos.z - p.z) < 0.6) continue;
+			if (maths.hypot(opp.pos.x - p.x, opp.pos.z - p.z) < 0.6) continue;
 			best = i;
 			bestD = d;
 		}
@@ -3447,11 +3448,11 @@ export class Sim {
 		const p = props.position(best);
 		const ax = opp.pos.x - p.x;
 		const az = opp.pos.z - p.z;
-		const a = Math.hypot(ax, az) || 1;
+		const a = maths.hypot(ax, az) || 1;
 		const out = this.reachOf(best, -ax / a, -az / a) + f.def.radius + PUNT.near;
 		const sx = p.x - (ax / a) * out - f.pos.x;
 		const sz = p.z - (az / a) * out - f.pos.z;
-		const speed = Math.min(1, (PUNT.step * PUNT.at * DT) / (Math.hypot(sx, sz) || 1)) / (PUNT.at * DT);
+		const speed = Math.min(1, (PUNT.step * PUNT.at * DT) / (maths.hypot(sx, sz) || 1)) / (PUNT.at * DT);
 		const x = sx * speed;
 		const z = sz * speed;
 		const foot = { x: f.pos.x + x * PUNT.at * DT, y: f.pos.y + 0.24 * bodyScale(f.def), z: f.pos.z + z * PUNT.at * DT };
@@ -3463,7 +3464,7 @@ export class Sim {
 		const props = this.props as Props;
 		const p = props.position(i);
 		const far = props.nearest(i, { x: p.x + x * 5, y: p.y, z: p.z + z * 5 });
-		return Math.hypot(far.x - p.x, far.z - p.z);
+		return maths.hypot(far.x - p.x, far.z - p.z);
 	}
 
 	/** Kick what's at their feet at the opponent (see PUNT): a shot at the middle of them, a little ahead of them on the move. */
@@ -3532,7 +3533,7 @@ export class Sim {
 			// (Kicked, it's held on the foot for a moment first.)
 			if (by < 0 || !props.present(i) || props.waiting(i)) continue;
 			const v = props.velocity(i);
-			const speed = Math.hypot(v.x, v.y, v.z);
+			const speed = maths.hypot(v.x, v.y, v.z);
 			const age = this.tick - props.thrownAt(i);
 			if (age > THROW.deadlyFrames || (age > 6 && speed < THROW.deadlySpeed)) {
 				props.spent(i);
@@ -3594,7 +3595,7 @@ export class Sim {
 		const props = this.props as Props;
 		const a = f.action;
 		const guarding = a.kind === "guard" || a.kind === "blockstun" || a.kind === "hitstun";
-		const len = Math.hypot(v.x, v.z) || 1;
+		const len = maths.hypot(v.x, v.z) || 1;
 		const dir = { x: v.x / len, z: v.z / len };
 		const facing = forwardOf(f);
 		if (!guarding || !a.parryOk || !f.grounded || -(dir.x * facing.x + dir.z * facing.z) <= 0.17) return false;
@@ -3688,7 +3689,7 @@ export class Sim {
 				if (props.lands(i, this.tick, LANDS.rest))
 					this.events.push({ type: "propLand", tick: this.tick, prop: i, point, strength, by });
 			} else if (wall) {
-				const l = Math.hypot(way.x, way.z) || 1;
+				const l = maths.hypot(way.x, way.z) || 1;
 				const normal = { x: way.x / l, y: 0, z: way.z / l };
 				this.events.push({ type: "wallCrack", tick: this.tick, point, normal, strength });
 			}
@@ -3708,7 +3709,7 @@ export class Sim {
 		// (The physics has already had the one shove the other, but not what's planted in the ground: it goes with it as it snaps.)
 		const to = props.position(j);
 		const from = props.position(i);
-		const l = Math.hypot(to.x - from.x, to.z - from.z) || 1;
+		const l = maths.hypot(to.x - from.x, to.z - from.z) || 1;
 		const push = props.standing(j) ? Math.min(props.mass(i), props.mass(j)) * spec.throwSpeed * 0.5 : 0;
 		const shove = { x: ((to.x - from.x) / l) * push, y: 0, z: ((to.z - from.z) / l) * push };
 		const does = against(props.kind(i));
@@ -3749,8 +3750,8 @@ export class Sim {
 		const high = f.pos.y + tall - f.def.radius;
 		const half = props.half(i);
 		const p = props.position(i);
-		const most = Math.hypot(half.x, half.y, half.z) + (high - low) / 2 + r + Math.hypot(v.x, v.y, v.z) * DT;
-		if (Math.hypot(p.x - f.pos.x, p.y - (low + high) / 2, p.z - f.pos.z) > most) return null;
+		const most = maths.hypot(half.x, half.y, half.z) + (high - low) / 2 + r + maths.hypot(v.x, v.y, v.z) * DT;
+		if (maths.hypot(p.x - f.pos.x, p.y - (low + high) / 2, p.z - f.pos.z) > most) return null;
 		const w = props.spin(i);
 		const turned = this.probe;
 		const touching = (k: number): boolean => {
@@ -3811,7 +3812,7 @@ export class Sim {
 		const spec = PROP_SPECS[kind];
 		const k = Math.min(1, speed / spec.throwSpeed);
 		const damage = units(spec.weight) * range(THROW.speedFactor, k) * thrower.def.power * props.force(i);
-		const len = Math.hypot(v.x, v.z) || 1;
+		const len = maths.hypot(v.x, v.z) || 1;
 		const dir = { x: v.x / len, z: v.z / len };
 		// Where it touches them: its nearest point to their chest.
 		const moved = { x: v.x * on, y: v.y * on, z: v.z * on };
@@ -3820,7 +3821,7 @@ export class Sim {
 		const at = props.position(i);
 		const backX = victim.pos.x - at.x - moved.x;
 		const backZ = victim.pos.z - at.z - moved.z;
-		const back = Math.hypot(backX, backZ);
+		const back = maths.hypot(backX, backZ);
 		if (back > 0.1 && backX * dir.x + backZ * dir.z < 0) {
 			dir.x = backX / back;
 			dir.z = backZ / back;
@@ -3841,7 +3842,7 @@ export class Sim {
 		const keeps = weighs * (THROW.roll + THROW.bounce) - THROW.bounce;
 		// (Not straight back, but off to the side of them it's on: whoever threw it is coming in after it.)
 		const side = (at.x - victim.pos.x) * dir.z - (at.z - victim.pos.z) * dir.x < 0 ? -1 : 1;
-		const [c, s] = keeps < 0 ? [Math.cos(THROW.aside), Math.sin(THROW.aside) * side] : [1, 0];
+		const [c, s] = keeps < 0 ? [maths.cos(THROW.aside), maths.sin(THROW.aside) * side] : [1, 0];
 		const after = {
 			x: (v.x * c - v.z * s) * keeps,
 			y: THROW.hop * (1 - weighs),
@@ -3883,7 +3884,7 @@ export class Sim {
 			victim.vel.y = range(THROW.up, weighs) / victim.def.weight;
 			victim.grounded = false;
 		} else {
-			const off = Math.hypot(victim.pos.x - thrower.pos.x, victim.pos.z - thrower.pos.z);
+			const off = maths.hypot(victim.pos.x - thrower.pos.x, victim.pos.z - thrower.pos.z);
 			const far = Math.min(1, Math.max(0, (off - THROW.from[0]) / (THROW.from[1] - THROW.from[0])));
 			setAction(victim, "hitstun", Math.round(range(THROW.stagger, far)));
 			victim.vel.x = (dir.x * 4) / victim.def.weight;
@@ -4157,7 +4158,7 @@ export class Sim {
 	 * chest, and what goes over it by a finger's breadth hasn't gone over it.
 	 */
 	private clearAlong(from: Readonly<Vec3>, dir: Readonly<Vec3>, max: number): number {
-		const flat = Math.hypot(dir.x, dir.z) || 1;
+		const flat = maths.hypot(dir.x, dir.z) || 1;
 		let first = max;
 		for (const [down, aside] of UNDER) {
 			const at = { x: from.x - (dir.z / flat) * aside, y: from.y - down, z: from.z + (dir.x / flat) * aside };
@@ -4203,7 +4204,7 @@ export class Sim {
 		max: number,
 		stops: (handle: number) => boolean,
 	): number {
-		const len = Math.hypot(dirX, dirZ);
+		const len = maths.hypot(dirX, dirZ);
 		if (len < 1e-6) return max;
 		const x = dirX / len;
 		const z = dirZ / len;
@@ -4298,16 +4299,16 @@ function aim(
 	facing = 0,
 	past = 0,
 ): { dir: { x: number; z: number }; vel: Vec3 } {
-	const pace = Math.hypot(at.vel.x, at.vel.z);
+	const pace = maths.hypot(at.vel.x, at.vel.z);
 	if (pace > 0.5) {
-		const there = Math.hypot(to.x - from.x, to.z - from.z) / speed;
+		const there = maths.hypot(to.x - from.x, to.z - from.z) / speed;
 		const lead = Math.min(THROW.lead, pace * there) / pace;
 		to.x += at.vel.x * lead;
 		to.z += at.vel.z * lead;
 	}
-	const d = Math.hypot(to.x - from.x, to.z - from.z);
+	const d = maths.hypot(to.x - from.x, to.z - from.z);
 	const dir =
-		d < 0.5 ? { x: Math.sin(facing), z: Math.cos(facing) } : { x: (to.x - from.x) / d, z: (to.z - from.z) / d };
+		d < 0.5 ? { x: maths.sin(facing), z: maths.cos(facing) } : { x: (to.x - from.x) / d, z: (to.z - from.z) / d };
 	return { dir, vel: { x: dir.x * speed, y: lob(d + past, to.y - from.y, speed, 1.2), z: dir.z * speed } };
 }
 
@@ -4342,7 +4343,7 @@ function windowSpots(structures: readonly StructureDef[]): WindowSpot[] {
 			if (nx * -c.center.x + nz * -c.center.z <= 0) continue;
 			// (Nor where there's an air conditioner or an awning in front of them.)
 			const taken = ({ center: at }: ChunkDef) =>
-				Math.hypot(at.x - c.center.x, at.z - c.center.z) < 0.9 && Math.abs(at.y - c.center.y) < 1.2;
+				maths.hypot(at.x - c.center.x, at.z - c.center.z) < 0.9 && Math.abs(at.y - c.center.y) < 1.2;
 			if (hung.some(taken)) continue;
 			spots.push({
 				chunk: first + k,
@@ -4444,7 +4445,7 @@ const EASE_APART = 0.1;
 function easeApart(c: Contact | null, a: FighterState, b: FighterState): Contact | null {
 	if (!c) return null;
 	const reach = a.def.radius + b.def.radius;
-	const was = Math.max(0, reach - Math.hypot(b.pos.x - a.pos.x, b.pos.z - a.pos.z));
+	const was = Math.max(0, reach - maths.hypot(b.pos.x - a.pos.x, b.pos.z - a.pos.z));
 	const keep = Math.max(0, was - EASE_APART);
 	const depth = c.depth - keep;
 	return depth > 1e-4 ? { ...c, depth } : null;
@@ -4503,8 +4504,8 @@ const UNDERFOOT: readonly (readonly [number, number])[] = [
 	[0, 0],
 	...[0.55, 0.9].flatMap((r) =>
 		Array.from({ length: 8 }, (_, k): [number, number] => [
-			r * Math.cos((k * Math.PI) / 4),
-			r * Math.sin((k * Math.PI) / 4),
+			r * maths.cos((k * Math.PI) / 4),
+			r * maths.sin((k * Math.PI) / 4),
 		]),
 	),
 ];
@@ -4535,11 +4536,11 @@ export function contactDepth(a: FighterState, b: FighterState, da: Vec3, db: Vec
 
 	let nx = b.pos.x - a.pos.x;
 	let nz = b.pos.z - a.pos.z;
-	const d = Math.hypot(nx, nz);
+	const d = maths.hypot(nx, nz);
 	if (d < 1e-6) {
 		// Exactly on top of each other: split along a's facing so the result is deterministic.
-		nx = Math.sin(a.facing);
-		nz = Math.cos(a.facing);
+		nx = maths.sin(a.facing);
+		nz = maths.cos(a.facing);
 	} else {
 		nx /= d;
 		nz /= d;

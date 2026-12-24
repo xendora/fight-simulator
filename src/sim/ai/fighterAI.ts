@@ -76,6 +76,7 @@ import {
 } from "../../content/power";
 import { FIRE, PROP_SPECS, type PropKind, releaseFrame, THROW } from "../../content/props";
 import { swingOf, swingReach } from "../../content/swings";
+import * as maths from "../../maths";
 import { canBurst } from "../burst";
 import { canJumpAgain, dashSpeed, KNOCKDOWN, MAX_AIR_MOVES, PARRY_TAP, PARRY_WINDOW } from "../combat";
 import { type ActionKind, type ActionState, type FighterState, fullJumpTicks, runUp, superParts } from "../fighter";
@@ -853,35 +854,35 @@ export class FighterAI {
 		}
 		const near = (x: number, z: number) => this.fireAt(self, x, z, felt);
 		const { x, z } = self.pos;
-		const going = Math.hypot(input.moveX, input.moveZ);
-		const want = Math.atan2(input.moveX, input.moveZ);
+		const going = maths.hypot(input.moveX, input.moveZ);
+		const want = maths.atan2(input.moveX, input.moveZ);
 		const blocked = (a: number) =>
-			w.solidAlong(self.pos, Math.sin(a), Math.cos(a), FIRE_SHY.room + self.def.radius) < FIRE_SHY.room;
+			w.solidAlong(self.pos, maths.sin(a), maths.cos(a), FIRE_SHY.room + self.def.radius) < FIRE_SHY.room;
 		if (near(x, z) <= 0) {
 			// (The way it set off in, till it's out: from the middle of one, they're all as good as each other.)
 			const out = this.fireOut;
 			this.note = "burning";
 			if (out && this.tick - out.tick <= 2 && !blocked(out.way)) {
 				out.tick = this.tick;
-				return makeInput(Math.sin(out.way), Math.cos(out.way), crouched);
+				return makeInput(maths.sin(out.way), maths.cos(out.way), crouched);
 			}
 			let best = 0;
 			let most = Number.NEGATIVE_INFINITY;
 			for (let k = 0; k < 16; k++) {
 				const a = (k / 16) * Math.PI * 2;
 				// (Whichever way is shortest, and of two as short, the way it was going.)
-				const off = Math.min(FIRE_SHY.near, near(x + 0.9 * Math.sin(a), z + 0.9 * Math.cos(a)));
-				const worth = (blocked(a) ? -1 : 0) + off + (going > 0.1 ? 0.2 * Math.cos(a - want) : 0);
+				const off = Math.min(FIRE_SHY.near, near(x + 0.9 * maths.sin(a), z + 0.9 * maths.cos(a)));
+				const worth = (blocked(a) ? -1 : 0) + off + (going > 0.1 ? 0.2 * maths.cos(a - want) : 0);
 				if (worth <= most) continue;
 				most = worth;
 				best = a;
 			}
 			this.fireOut = { way: best, tick: this.tick };
-			return makeInput(Math.sin(best), Math.cos(best), crouched);
+			return makeInput(maths.sin(best), maths.cos(best), crouched);
 		}
 		if (going < 0.1) return input;
 		const steps = (input.buttons & Button.Dodge) !== 0 ? FIRE_SHY.dodge : FIRE_SHY.ahead;
-		const clear = (a: number) => steps.every((d) => near(x + d * Math.sin(a), z + d * Math.cos(a)) >= FIRE_SHY.near);
+		const clear = (a: number) => steps.every((d) => near(x + d * maths.sin(a), z + d * maths.cos(a)) >= FIRE_SHY.near);
 		if (clear(want)) return input;
 		for (let k = 1; k * FIRE_SHY.turn < Math.PI; k++)
 			for (const side of [this.fireSide, -this.fireSide]) {
@@ -889,7 +890,7 @@ export class FighterAI {
 				if (!clear(a) || blocked(a)) continue;
 				// (Round the same side of it from one tick to the next.)
 				this.fireSide = side;
-				return makeInput(going * Math.sin(a), going * Math.cos(a), input.buttons);
+				return makeInput(going * maths.sin(a), going * maths.cos(a), input.buttons);
 			}
 		return makeInput(0, 0, crouched);
 	}
@@ -915,7 +916,7 @@ export class FighterAI {
 		if (!this.world?.fires?.list.length || this.world.rules?.harmlessFire) return false;
 		const x = to.x - self.pos.x;
 		const z = to.z - self.pos.z;
-		const steps = Math.ceil(Math.hypot(x, z) / FIRE_SHY.near);
+		const steps = Math.ceil(maths.hypot(x, z) / FIRE_SHY.near);
 		for (let k = 1; k <= steps; k++) {
 			if (this.fireAt(self, self.pos.x + (x * k) / steps, self.pos.z + (z * k) / steps) < FIRE_SHY.near) return true;
 		}
@@ -935,7 +936,7 @@ export class FighterAI {
 		this.lastSeen = seen;
 		this.habits.observe(seen);
 		this.hands.throwChance = 0.04 + 0.06 * this.level.aggression;
-		const away = Math.hypot(seen.pos.x - self.pos.x, seen.pos.z - self.pos.z) || 1;
+		const away = maths.hypot(seen.pos.x - self.pos.x, seen.pos.z - self.pos.z) || 1;
 		const pace = seen.vel.x * (self.pos.x - seen.pos.x) + seen.vel.z * (self.pos.z - seen.pos.z);
 		this.hands.rushed = pace / away > RUSHED;
 		this.hands.busyThem = BUSY.has(seen.kind);
@@ -1060,7 +1061,7 @@ export class FighterAI {
 			this.sprintedAt = this.tick;
 			const dx = seen.pos.x - self.pos.x;
 			const dz = seen.pos.z - self.pos.z;
-			const d = Math.hypot(dx, dz) || 1;
+			const d = maths.hypot(dx, dz) || 1;
 			return makeInput(dx / d, dz / d, Button.Dodge);
 		}
 		if (self.action.kind !== "free" && self.action.kind !== "guard") {
@@ -1124,14 +1125,14 @@ export class FighterAI {
 				const keen = this.unseen("flip", "roll") ? 1 : lv.recover;
 				this.flipAt = this.rng.chance(keen) ? this.tick + this.rng.int(lv.reaction[0], lv.reaction[1] + 4) : -1;
 				// (With them right underneath, away: turning over only to come down on their fists is no way out.)
-				const under = Math.hypot(other.pos.x - self.pos.x, other.pos.z - self.pos.z) < AI_RANGE.rush;
+				const under = maths.hypot(other.pos.x - self.pos.x, other.pos.z - self.pos.z) < AI_RANGE.rush;
 				this.flipWay = this.rng.chance(lv.aggression * (under ? 0.25 : 1)) ? 1 : -1;
 			}
 			this.note = "flying";
 			if (this.flipAt < 0 || this.tick < this.flipAt) return NEUTRAL;
 			const dx = other.pos.x - self.pos.x;
 			const dz = other.pos.z - self.pos.z;
-			const d = Math.hypot(dx, dz) || 1;
+			const d = maths.hypot(dx, dz) || 1;
 			return makeInput((dx / d) * this.flipWay, (dz / d) * this.flipWay, a.riseAsked ? 0 : Button.Dodge);
 		}
 		if (a.kind === "hitstun") {
@@ -1270,7 +1271,7 @@ export class FighterAI {
 		seen: Seen,
 		often: number,
 	): InputFrame | null {
-		const dist = Math.hypot(seen.pos.x - self.pos.x, seen.pos.z - self.pos.z);
+		const dist = maths.hypot(seen.pos.x - self.pos.x, seen.pos.z - self.pos.z);
 		const can = this.armoured && !this.showcase && dist < COVER.within && self.grounded;
 		if (!can || (self.action.kind !== "free" && self.action.kind !== "guard")) return null;
 		if (!this.rng.chance(often * (0.4 + this.level.aggression))) return null;
@@ -1365,7 +1366,7 @@ export class FighterAI {
 		this.answerIn = 0;
 		const k = self.action.kind;
 		if ((k !== "free" && k !== "guard") || !self.grounded) return null;
-		const dist = Math.hypot(seen.pos.x - self.pos.x, seen.pos.z - self.pos.z);
+		const dist = maths.hypot(seen.pos.x - self.pos.x, seen.pos.z - self.pos.z);
 		const near = dist < AI_RANGE.close * 1.2;
 		const pool = this.strings.ground.filter(
 			(p) =>
@@ -1434,7 +1435,7 @@ export class FighterAI {
 		const x = seen.pos.x + seen.vel.x * since - self.pos.x;
 		const z = seen.pos.z + seen.vel.z * since - self.pos.z;
 		const reach = move.dive ? GONE.dive : reachOf(move);
-		return Math.hypot(x, z) > reach + GONE.past && this.rng.chance(this.level.letGo);
+		return maths.hypot(x, z) > reach + GONE.past && this.rng.chance(this.level.letGo);
 	}
 
 	/** A string that starts with something quick, from where it stands. */
@@ -1459,7 +1460,7 @@ export class FighterAI {
 		if (!canAct || !self.grounded) return;
 		const dx = seen.pos.x - self.pos.x;
 		const dz = seen.pos.z - self.pos.z;
-		const dist = Math.hypot(dx, dz) || 1;
+		const dist = maths.hypot(dx, dz) || 1;
 		const lv = this.level;
 		const late = this.tick - seen.tick;
 
@@ -1553,7 +1554,7 @@ export class FighterAI {
 			this.meetPower(self, seen, seen.kind, dist, late);
 			return;
 		}
-		if (seen.kind === "stomp" && Math.hypot(dx, dz) < 3.2) {
+		if (seen.kind === "stomp" && maths.hypot(dx, dz) < 3.2) {
 			this.reactedTo = seen.action;
 			if (!this.rng.chance(lv.defend)) return;
 			this.hands.cancel();
@@ -1616,7 +1617,7 @@ export class FighterAI {
 		const power = seen.action.power ?? 0;
 		const gets = getsThere("fault", dist, power);
 		// (Out of its reach, or well to one side of the way it's going.)
-		const off = (seen.pos.x - self.pos.x) * Math.cos(seen.facing) - (seen.pos.z - self.pos.z) * Math.sin(seen.facing);
+		const off = (seen.pos.x - self.pos.x) * maths.cos(seen.facing) - (seen.pos.z - self.pos.z) * maths.sin(seen.facing);
 		if (gets === Number.POSITIVE_INFINITY || Math.abs(off) > FAULT.half + self.def.radius + 0.4) return;
 		const until = Math.round(FAULT.startup + gets - seen.frame - late);
 		if (until < 0 || !this.rng.chance(lv.defend)) return;
@@ -1649,7 +1650,7 @@ export class FighterAI {
 		else this.gatherSeen = seen.action;
 		const gets = getsThere("lash", dist, loose ? (seen.action.power ?? 0) : 0);
 		const never = gets === Number.POSITIVE_INFINITY;
-		const off = (seen.pos.x - self.pos.x) * Math.cos(seen.facing) - (seen.pos.z - self.pos.z) * Math.sin(seen.facing);
+		const off = (seen.pos.x - self.pos.x) * maths.cos(seen.facing) - (seen.pos.z - self.pos.z) * maths.sin(seen.facing);
 		// (Out of its reach, or well to one side of the way it's going.)
 		if (loose ? never || Math.abs(off) > LASH.wide + self.def.radius + 0.4 : dist > LASH.reach[1] + 1) return;
 		if (!this.rng.chance(lv.defend)) return;
@@ -1796,10 +1797,10 @@ export class FighterAI {
 		this.hands.cancel();
 		const dx = on.x - self.pos.x;
 		const dz = on.z - self.pos.z;
-		const d = Math.hypot(dx, dz) || 1;
+		const d = maths.hypot(dx, dz) || 1;
 		const at = (before: number) => this.tick + Math.max(0, lands - before);
 		// (With their back to it there's only the guard, held long enough to come round.)
-		const front = (Math.sin(self.facing) * dx + Math.cos(self.facing) * dz) / d > 0.5;
+		const front = (maths.sin(self.facing) * dx + maths.cos(self.facing) * dz) / d > 0.5;
 		if (front && this.rng.chance(lv.parry)) {
 			const from = at(this.rng.int(1, PARRY_WINDOW - 3));
 			this.defence = this.press("parry", from, from + PARRY_TAP + 4, 0, 0);
@@ -1829,7 +1830,7 @@ export class FighterAI {
 		const up = seen.pos.y - self.pos.y;
 		const dx = seen.pos.x - self.pos.x;
 		const dz = seen.pos.z - self.pos.z;
-		const d = Math.hypot(dx, dz) || 1;
+		const d = maths.hypot(dx, dz) || 1;
 		const x = dx / d;
 		const z = dz / d;
 		if (!self.grounded) {
@@ -1877,7 +1878,7 @@ export class FighterAI {
 			this.hands.cancel();
 			this.intent = null;
 			this.note = "descend";
-			return makeInput(Math.sin(self.facing), Math.cos(self.facing), this.canTear(self) ? Button.Tear : 0);
+			return makeInput(maths.sin(self.facing), maths.cos(self.facing), this.canTear(self) ? Button.Tear : 0);
 		}
 		if (up < -LEVEL_GAP && d > 1) {
 			this.hands.cancel();
@@ -1893,7 +1894,7 @@ export class FighterAI {
 		const at = this.levelFrom;
 		if (this.tick - at.tick < 60) return false;
 		const moved =
-			this.tick - at.tick < 90 ? Math.hypot(self.pos.x - at.x, self.pos.z - at.z) : Number.POSITIVE_INFINITY;
+			this.tick - at.tick < 90 ? maths.hypot(self.pos.x - at.x, self.pos.z - at.z) : Number.POSITIVE_INFINITY;
 		this.levelFrom = { x: self.pos.x, z: self.pos.z, tick: this.tick };
 		return moved < 0.3;
 	}
@@ -1933,7 +1934,7 @@ export class FighterAI {
 		const p = props.position(fire);
 		let x = self.pos.x - p.x;
 		let z = self.pos.z - p.z;
-		const d = Math.hypot(x, z) || 1;
+		const d = maths.hypot(x, z) || 1;
 		x /= d;
 		z /= d;
 		// Not into a wall: along it instead.
@@ -1972,7 +1973,7 @@ export class FighterAI {
 	private dodgeWay(self: Readonly<FighterState>, seen: Seen, sideways: boolean): { x: number; z: number } {
 		const dx = seen.pos.x - self.pos.x;
 		const dz = seen.pos.z - self.pos.z;
-		const d = Math.hypot(dx, dz) || 1;
+		const d = maths.hypot(dx, dz) || 1;
 		let x = sideways ? -dz / d : -dx / d;
 		let z = sideways ? dx / d : -dz / d;
 		if (sideways && this.rng.chance(0.5)) {
@@ -2065,7 +2066,7 @@ export class FighterAI {
 		props?: Readonly<Props>,
 	): InputFrame | null {
 		if (this.showcase || seen.action === this.openingSeen) return null;
-		const dist = Math.hypot(seen.pos.x - self.pos.x, seen.pos.z - self.pos.z);
+		const dist = maths.hypot(seen.pos.x - self.pos.x, seen.pos.z - self.pos.z);
 		const armed = seen.kind === "lift" || seen.kind === "carry";
 		if (!armed && seen.kind !== "hitstun" && !this.opening(seen, dist)) return null;
 		const left = seen.action.duration - seen.frame - (this.tick - seen.tick);
@@ -2110,7 +2111,7 @@ export class FighterAI {
 	): InputFrame {
 		const dx = seen.pos.x - self.pos.x;
 		const dz = seen.pos.z - self.pos.z;
-		const dist = Math.hypot(dx, dz) || 1;
+		const dist = maths.hypot(dx, dz) || 1;
 		const lv = this.level;
 
 		// They're down: stomp them, take a leg, drop on them, or wait by them for when they get up. (Seen
@@ -2329,7 +2330,7 @@ export class FighterAI {
 		// A building's wall a few steps off with them not far: up it, and off it down on them (a Ricochet). The
 		// more so backed against it.
 		if (!this.showcase && self.grounded && dist > 2 && dist < 7) {
-			const wall = this.hands.findWall(self, Math.atan2(self.pos.x - seen.pos.x, self.pos.z - seen.pos.z), 4);
+			const wall = this.hands.findWall(self, maths.atan2(self.pos.x - seen.pos.x, self.pos.z - seen.pos.z), 4);
 			if (wall) w.aerial = Math.max(w.aerial ?? 0, 0.3 * (0.5 + agg));
 		}
 		if (
@@ -2405,7 +2406,7 @@ export class FighterAI {
 			// (A kick off a wall still to be seen, and a wall to run up not far off: that, from nearer too.)
 			const kick = this.strings.wall[0];
 			if (self.grounded && dist > 2.5 && kick && !this.everShown.has(kick.inputs)) {
-				const toward = Math.atan2(seen.pos.x - self.pos.x, seen.pos.z - self.pos.z);
+				const toward = maths.atan2(seen.pos.x - self.pos.x, seen.pos.z - self.pos.z);
 				if (this.hands.findWall(self, toward, 10)) w.aerial = Math.max(w.aerial ?? 0, 1.2);
 			}
 			// The meter's full: a grab now is the super hurl.
@@ -2522,9 +2523,9 @@ export class FighterAI {
 		// Where they'll come down, and when.
 		const g = other.def.gravity;
 		const up = Math.max(0, seen.pos.y - self.pos.y);
-		const t = seen.kind === "launched" ? (seen.vel.y + Math.sqrt(seen.vel.y ** 2 + 2 * g * up)) / g : 0;
+		const t = seen.kind === "launched" ? (seen.vel.y + Math.sqrt(maths.pow(seen.vel.y, 2) + 2 * g * up)) / g : 0;
 		const to = { x: seen.pos.x + seen.vel.x * t, y: self.pos.y, z: seen.pos.z + seen.vel.z * t };
-		const dist = Math.hypot(to.x - self.pos.x, to.z - self.pos.z) || 1;
+		const dist = maths.hypot(to.x - self.pos.x, to.z - self.pos.z) || 1;
 		const open = what === "lash" ? this.clearTo(self, to, dist) : this.openGround(self, to, dist);
 		if (dist < best.from || dist > best.to || !open) {
 			this.waitSoon = false;
@@ -2568,7 +2569,7 @@ export class FighterAI {
 					: seen.kind === "recover"
 						? RECOVER.flip.frames - now
 						: 0;
-		const dist = Math.hypot(seen.pos.x - self.pos.x, seen.pos.z - self.pos.z);
+		const dist = maths.hypot(seen.pos.x - self.pos.x, seen.pos.z - self.pos.z);
 		const gets = getsThere(what, dist, (a.charge ?? 0) / GATHER.max);
 		// (Not before it would reach them, unless they're nearly here.)
 		if (gets === Number.POSITIVE_INFINITY) return left <= 0 && dist <= this.wayIn.rush;
@@ -2682,7 +2683,7 @@ export class FighterAI {
 		const sharp = 1 + (1 - Math.min(1, this.level.whim)) * 2;
 		let total = 0;
 		const ws = entries.map(([o, x]) => {
-			const v = Math.max(0, x) ** sharp;
+			const v = maths.pow(Math.max(0, x), sharp);
 			total += v;
 			return [o, v] as const;
 		});
@@ -2884,7 +2885,7 @@ export class FighterAI {
 			const last = ends(p);
 			// (Damage counts, but not so much that the longest string always wins: see VARIETY.greed.)
 			const worth = totalDamage(p) * comboPays(p.moves[0] as MoveId);
-			let s = worth ** VARIETY.greed * lv.comboFinish ** (p.moves.length - 1);
+			let s = maths.pow(worth, VARIETY.greed) * maths.pow(lv.comboFinish, p.moves.length - 1);
 			// (A spike puts them into the floor where they stand, at its feet to be stomped on: no use for a wall
 			// behind them, but as good as anything without one.)
 			if (last.spike) s *= 1.5;
@@ -2926,7 +2927,7 @@ export class FighterAI {
 
 	/** How much less it fancies its own power for having been hit out of it (1: not at all). In a show it hasn't the time to mind. */
 	private get wary(): number {
-		return this.showcase ? 1 : OWN_SPOILT ** this.spoilt;
+		return this.showcase ? 1 : maths.pow(OWN_SPOILT, this.spoilt);
 	}
 
 	/** Could it use its hero's own power right now (the last one was long enough ago, or it means to pay for it)? */
@@ -3133,8 +3134,8 @@ export class FighterAI {
 		let aim: { x: number; z: number } | null = null;
 		for (let i = 0; i < 24; i++) {
 			const a = (i / 24) * Math.PI * 2;
-			const x = Math.sin(a);
-			const z = Math.cos(a);
+			const x = maths.sin(a);
+			const z = maths.cos(a);
 			const far = world.ontoAlong(self.pos, x, z, near);
 			if (far >= near) continue;
 			near = far;
@@ -3145,7 +3146,7 @@ export class FighterAI {
 		for (const f of world.fires?.list ?? []) {
 			const x = f.at.x - self.pos.x;
 			const z = f.at.z - self.pos.z;
-			const d = Math.hypot(x, z);
+			const d = maths.hypot(x, z);
 			if (f.prop >= 0 || f.age < this.delay || Math.abs(d - HIP_THROW.lands) > FIRE.fuel.radius * 0.8) continue;
 			return { x: x / d, z: z / d };
 		}
@@ -3169,8 +3170,8 @@ export class FighterAI {
 		let sides = 0;
 		for (let i = 0; i < 16; i++) {
 			const ang = (i / 16) * Math.PI * 2;
-			const x = Math.sin(ang);
-			const z = Math.cos(ang);
+			const x = maths.sin(ang);
+			const z = maths.cos(ang);
 			const d = world.solidAlong(self.pos, x, z, DRIVE_REACH);
 			const b = world.buildingAlong?.(self.pos, x, z, DRIVE_REACH) ?? DRIVE_REACH;
 			// (A quarter of the way round: one of four sides.)
@@ -3240,14 +3241,14 @@ export class FighterAI {
 	private startAerial(self: Readonly<FighterState>, seen: Seen): void {
 		this.hands.cancel();
 		this.intent = null;
-		const dist = Math.hypot(seen.pos.x - self.pos.x, seen.pos.z - self.pos.z);
+		const dist = maths.hypot(seen.pos.x - self.pos.x, seen.pos.z - self.pos.z);
 		const kick = this.strings.wall[0];
 		const swoop = this.strings.glide[0];
 		const fresh = (p: ComboPath | undefined): p is ComboPath => p !== undefined && !this.shown.has(p.inputs);
 		// Showing off, with a kick off a wall (or a run up one) still to be seen: it goes further for a wall.
 		const wallWanted = this.showcase && (fresh(kick) || !this.everShown.has("wallRun"));
 		// A building's wall within a short run, the nearest of the ways there are to look: up it first.
-		const toward = Math.atan2(seen.pos.x - self.pos.x, seen.pos.z - self.pos.z);
+		const toward = maths.atan2(seen.pos.x - self.pos.x, seen.pos.z - self.pos.z);
 		const found = this.hands.findWall(self, toward, wallWanted ? 14 : 7);
 		let wall = found && found.d < 7 ? { x: found.x, z: found.z } : null;
 		const ricochet = (climb: number) => {
@@ -3317,7 +3318,7 @@ export class FighterAI {
 		plan.t++;
 		const dx = other.pos.x - self.pos.x;
 		const dz = other.pos.z - self.pos.z;
-		const d = Math.hypot(dx, dz) || 1;
+		const d = maths.hypot(dx, dz) || 1;
 		const k = self.action.kind;
 		const landed = plan.leapt && self.grounded && self.airTicks === 0;
 		if (plan.t > 480 || (k !== "free" && k !== "stomp") || landed) {
@@ -3365,9 +3366,9 @@ export class FighterAI {
 	 * a dash doesn't swing off a few degrees for where they were a moment ago.
 	 */
 	private tearAt(self: Readonly<FighterState>, x: number, z: number): InputFrame {
-		const fx = Math.sin(self.facing);
-		const fz = Math.cos(self.facing);
-		return fx * x + fz * z > Math.cos(0.6) ? makeInput(fx, fz, Button.Tear) : makeInput(x, z, Button.Tear);
+		const fx = maths.sin(self.facing);
+		const fz = maths.cos(self.facing);
+		return fx * x + fz * z > maths.cos(0.6) ? makeInput(fx, fz, Button.Tear) : makeInput(x, z, Button.Tear);
 	}
 
 	/** Could it tear through right now, from the air or the ground? */
@@ -3390,7 +3391,7 @@ export class FighterAI {
 		const fz = dz / dist;
 		// Stuck against something: through it, if it's on the way to them and that can be done; or round it.
 		if (this.tick - this.stuckAt.tick > 40) {
-			const moved = Math.hypot(self.pos.x - this.stuckAt.x, self.pos.z - this.stuckAt.z);
+			const moved = maths.hypot(self.pos.x - this.stuckAt.x, self.pos.z - this.stuckAt.z);
 			this.stuckAt = { x: self.pos.x, z: self.pos.z, tick: this.tick };
 			if (moved < 0.15 && (intent.kind === "approach" || intent.kind === "back")) {
 				if (intent.kind === "approach" && self.grounded && this.canTear(self)) {
@@ -3517,9 +3518,9 @@ export class FighterAI {
 			// (But a leg smash before anything, once, as soon as there's the time to get to their feet for it. It needs
 			// someone who stays down till it's there, so it can't be promised, and isn't on the list a round waits for:
 			// left till after the rest, whole matches went without.)
-			const feet = Math.hypot(
-				seen.pos.x + Math.sin(seen.facing) * (LEG_SMASH.leg + 0.4) - self.pos.x,
-				seen.pos.z + Math.cos(seen.facing) * (LEG_SMASH.leg + 0.4) - self.pos.z,
+			const feet = maths.hypot(
+				seen.pos.x + maths.sin(seen.facing) * (LEG_SMASH.leg + 0.4) - self.pos.x,
+				seen.pos.z + maths.cos(seen.facing) * (LEG_SMASH.leg + 0.4) - self.pos.z,
 			);
 			const ankle = this.showcase && !seen.floorPunished && !this.everShown.has("legSmash") && this.roomToSwing(seen);
 			if (ankle && KNOCKDOWN - down > (feet / self.def.runSpeed) * 60 + ANKLE) this.downPlan = "leg";
@@ -3618,9 +3619,9 @@ export class FighterAI {
 		// Wait close by, off their feet (lying on their back, the feet point the way they face),
 		// clear of the body that's about to get up.
 		const want = w?.kind === "meaty" || w?.kind === "grab" ? 1.25 : 1.75;
-		const sx = seen.pos.x + Math.sin(seen.facing) * want - self.pos.x;
-		const sz = seen.pos.z + Math.cos(seen.facing) * want - self.pos.z;
-		const off = Math.hypot(sx, sz);
+		const sx = seen.pos.x + maths.sin(seen.facing) * want - self.pos.x;
+		const sz = seen.pos.z + maths.cos(seen.facing) * want - self.pos.z;
+		const off = maths.hypot(sx, sz);
 		if (off < 0.2) return NEUTRAL;
 		// Going round them, not over them.
 		const across = dist < want * 0.9 ? 1 : 0;
@@ -3679,7 +3680,7 @@ export class FighterAI {
 		const x = seen.pos.x + seen.vel.x * t - self.pos.x;
 		const y = seen.pos.y + seen.vel.y * t - (other.def.gravity * t * t) / 2 - self.pos.y;
 		const z = seen.pos.z + seen.vel.z * t - self.pos.z;
-		const d = Math.hypot(x, z) || 1;
+		const d = maths.hypot(x, z) || 1;
 		if (y < -0.4) {
 			// Too late for it: they're down.
 			this.meetingWith = null;
@@ -3705,7 +3706,7 @@ export class FighterAI {
 			this.hands.cancel();
 			this.defence = null;
 			const lv = this.level;
-			const near = Math.hypot(seen.pos.x - self.pos.x, seen.pos.z - self.pos.z) < 2.2;
+			const near = maths.hypot(seen.pos.x - self.pos.x, seen.pos.z - self.pos.z) < 2.2;
 			const kind = near
 				? this.weighted([
 						["guard", 0.8 * (1.3 - lv.aggression) * (1 + this.habits.strike)],
@@ -3729,7 +3730,7 @@ export class FighterAI {
 		if (!r) return NEUTRAL;
 		const dx = seen.pos.x - self.pos.x;
 		const dz = seen.pos.z - self.pos.z;
-		const d = Math.hypot(dx, dz) || 1;
+		const d = maths.hypot(dx, dz) || 1;
 		switch (r.kind) {
 			case "guard":
 				return makeInput(0, 0, Button.Block);
@@ -3925,7 +3926,7 @@ export class FighterAI {
 		if (!canJumpAgain(self)) return null;
 		const dx = seen.pos.x - self.pos.x;
 		const dz = seen.pos.z - self.pos.z;
-		const d = Math.hypot(dx, dz) || 1;
+		const d = maths.hypot(dx, dz) || 1;
 		if (d > HOP_AGAIN.over || Math.abs(seen.pos.y - self.pos.y) > HOP_AGAIN.over) return null;
 		this.overIt = seen.action;
 		return this.rng.chance(this.level.defend) ? makeInput(dx / d, dz / d, Button.Jump) : null;
@@ -3943,7 +3944,7 @@ export class FighterAI {
 		if (other.action.kind !== "launched") return null;
 		const dx = other.pos.x - self.pos.x;
 		const dz = other.pos.z - self.pos.z;
-		const d = Math.hypot(dx, dz) || 1;
+		const d = maths.hypot(dx, dz) || 1;
 		if (d > HOP_AGAIN.near || other.pos.y < self.pos.y - 0.5) return null;
 		this.hopped = true;
 		if (!this.rng.chance(this.level.comboFinish)) return null;
@@ -3968,7 +3969,7 @@ export class FighterAI {
 		if (other.action.kind !== "launched" || !other.action.popped) return null;
 		const dx = other.pos.x - self.pos.x;
 		const dz = other.pos.z - self.pos.z;
-		const d = Math.hypot(dx, dz) || 1;
+		const d = maths.hypot(dx, dz) || 1;
 		this.note = "after it";
 		if (this.fromAbove === "gone") {
 			this.fromAbove = "falling";
@@ -4093,8 +4094,8 @@ export class FighterAI {
 				let near: number = HURL.reach;
 				for (let i = 0; i < 16; i++) {
 					const ang = (i / 16) * Math.PI * 2;
-					const x = Math.sin(ang);
-					const z = Math.cos(ang);
+					const x = maths.sin(ang);
+					const z = maths.cos(ang);
 					const d = this.world.buildingAlong(self.pos, x, z, HURL.reach);
 					if (d < near) {
 						near = d;
@@ -4107,8 +4108,8 @@ export class FighterAI {
 				let best = 3.5;
 				for (let i = 0; i < 8; i++) {
 					const ang = (i / 8) * Math.PI * 2;
-					const x = Math.sin(ang);
-					const z = Math.cos(ang);
+					const x = maths.sin(ang);
+					const z = maths.cos(ang);
 					// A building wall counts for more than a car or lamp.
 					const b = this.world.buildingAlong?.(self.pos, x, z, 3.5) ?? 3.5;
 					const d = Math.min(this.world.solidAlong(self.pos, x, z, 3.5) + 1, b);
@@ -4123,8 +4124,8 @@ export class FighterAI {
 		if (this.superHurling) return makeInput(0, 0, a.frame >= 3 && a.frame % 2 === 1 ? Button.Jump : 0);
 		if (!this.aim) return null;
 		// Facing away from where the stick points: the hip throw lands them that way.
-		const want = Math.atan2(-this.aim.x, -this.aim.z);
-		const off = Math.abs(Math.atan2(Math.sin(want - self.facing), Math.cos(want - self.facing)));
+		const want = maths.atan2(-this.aim.x, -this.aim.z);
+		const off = Math.abs(maths.atan2(maths.sin(want - self.facing), maths.cos(want - self.facing)));
 		// Lined up (or out of time): a hurl is let go with Grab; otherwise the hands finish as they'd planned.
 		if (off < 0.25 || a.frame > 24) return this.hurling ? makeInput(this.aim.x, this.aim.z, Button.Grab) : null;
 		return makeInput(this.aim.x, this.aim.z, 0);
@@ -4144,8 +4145,8 @@ export class FighterAI {
 			let at: { x: number; z: number } | null = null;
 			for (let i = 0; i < 16; i++) {
 				const ang = (i / 16) * Math.PI * 2;
-				const x = Math.sin(ang);
-				const z = Math.cos(ang);
+				const x = maths.sin(ang);
+				const z = maths.cos(ang);
 				const d = along(x, z);
 				if (d < best) {
 					best = d;
@@ -4165,7 +4166,7 @@ export class FighterAI {
 		const cross = ux * target.z - uz * target.x;
 		const dot = ux * target.x + uz * target.z;
 		// Lined up: hold the line (no circling).
-		if (dot > 0 && Math.abs(cross) < 0.25 * Math.hypot(ux, uz)) return 0;
+		if (dot > 0 && Math.abs(cross) < 0.25 * maths.hypot(ux, uz)) return 0;
 		// Circling sideways (perpendicular, by circleDir) moves us; moving us one way turns the line the other.
 		return cross > 0 ? -1 : 1;
 	}
@@ -4173,8 +4174,8 @@ export class FighterAI {
 	/** Room to swing someone lying here by the leg: clear both ways along the line they lie on. */
 	private roomToSwing(seen: Seen): boolean {
 		if (!this.world) return true;
-		const x = Math.sin(seen.facing);
-		const z = Math.cos(seen.facing);
+		const x = maths.sin(seen.facing);
+		const z = maths.cos(seen.facing);
 		const need = LEG_SMASH.room + LEG_SMASH.leg + 0.4;
 		return this.world.solidAlong(seen.pos, x, z, need) >= need && this.world.solidAlong(seen.pos, -x, -z, need) >= need;
 	}

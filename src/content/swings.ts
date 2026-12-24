@@ -1,3 +1,4 @@
+import * as maths from "../maths";
 import { HOLD, PROP_SPECS, type PropKind } from "./props";
 
 /**
@@ -235,10 +236,10 @@ export function swingPlace(
 	const ahead = c.ahead * size + (heavy ? half.z : half.y);
 	const arc = strike * (Math.PI / 2);
 	out.into = w;
-	out.z = mix(mix(HOLD.ahead * size, backTo, w), ahead, Math.sin(arc));
-	out.y = mix(carried, lies, 1 - Math.cos(arc));
+	out.z = mix(mix(HOLD.ahead * size, backTo, w), ahead, maths.sin(arc));
+	out.y = mix(carried, lies, 1 - maths.cos(arc));
 	out.tip = heavy
-		? HEAVY.tip * w * (1 - strike) + HEAVY.nose * Math.sin(Math.PI * strike)
+		? HEAVY.tip * w * (1 - strike) + HEAVY.nose * maths.sin(Math.PI * strike)
 		: mix(OVERHEAD.tip * w, Math.PI / 2, smooth(strike));
 	return out;
 }
@@ -276,7 +277,7 @@ export interface Quat {
 }
 
 /** Turned so far round, standing up. */
-const about = (yaw: number): Quat => ({ x: 0, y: Math.sin(yaw / 2), z: 0, w: Math.cos(yaw / 2) });
+const about = (yaw: number): Quat => ({ x: 0, y: maths.sin(yaw / 2), z: 0, w: maths.cos(yaw / 2) });
 
 const HALF = Math.SQRT1_2;
 /** A post laid level, its top end forward. */
@@ -294,7 +295,7 @@ export function carriedAs(kind: PropKind, yaw: number): Quat {
  * hands: `FighterState.holdingTurn`).
  */
 export function swungAs(kind: PropKind, at: Readonly<SwingPlace>, facing: number, held = 0): Quat {
-	const tipped = turned(about(facing + at.turn), { x: Math.sin(at.tip / 2), y: 0, z: 0, w: Math.cos(at.tip / 2) });
+	const tipped = turned(about(facing + at.turn), { x: maths.sin(at.tip / 2), y: 0, z: 0, w: maths.cos(at.tip / 2) });
 	if (isPost(kind)) return turned(turned(tipped, about(held)), LAID);
 	if (PROP_SPECS[kind].swing?.how !== "round") return turned(tipped, about(held));
 	return turned(tipped, between(about(held), BAT, at.into));
@@ -302,7 +303,7 @@ export function swungAs(kind: PropKind, at: Readonly<SwingPlace>, facing: number
 
 /** How far it is from one way of lying to another, the short way round (radians). */
 export const turnBetween = (a: Readonly<Quat>, b: Readonly<Quat>): number =>
-	2 * Math.acos(Math.min(1, Math.abs(a.x * b.x + a.y * b.y + a.z * b.z + a.w * b.w)));
+	2 * maths.acos(Math.min(1, Math.abs(a.x * b.x + a.y * b.y + a.z * b.z + a.w * b.w)));
 
 /** Part of the way from one way of lying to another, the short way round. */
 export function between(a: Readonly<Quat>, b: Readonly<Quat>, t: number): Quat {
@@ -314,6 +315,6 @@ export function between(a: Readonly<Quat>, b: Readonly<Quat>, t: number): Quat {
 		z: a.z + (b.z * way - a.z) * t,
 		w: a.w + (b.w * way - a.w) * t,
 	};
-	const l = Math.hypot(q.x, q.y, q.z, q.w) || 1;
+	const l = maths.hypot(q.x, q.y, q.z, q.w) || 1;
 	return { x: q.x / l, y: q.y / l, z: q.z / l, w: q.w / l };
 }

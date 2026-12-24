@@ -1,20 +1,4 @@
-import {
-	abs,
-	clamp,
-	float,
-	floor,
-	fract,
-	max,
-	min,
-	mix,
-	sin,
-	smoothstep,
-	step,
-	texture,
-	uniform,
-	vec2,
-	vec3,
-} from "three/tsl";
+import { abs, clamp, float, floor, fract, max, min, mix, sin, smoothstep, step, uniform, vec2, vec3 } from "three/tsl";
 import * as THREE from "three/webgpu";
 import { WEATHER } from "./weather";
 
@@ -91,10 +75,10 @@ export function roofNodes(
 	gx: V2,
 	gy: V2,
 	R: RoofUniforms,
-	detailMap: THREE.Texture,
+	detail: THREE.TextureNode,
 ): { colour: V3; rough: F; slope: V2 } {
 	const read = (k: number, offset: V2 | null = null) =>
-		texture(detailMap, offset ? p.mul(k).add(offset) : p.mul(k)).grad(gx.mul(k), gy.mul(k));
+		detail.sample(offset ? p.mul(k).add(offset) : p.mul(k)).grad(gx.mul(k), gy.mul(k));
 	const rel = p.sub(R.foot.xy);
 	const inX = R.foot.z.sub(abs(rel.x));
 	const inZ = R.foot.w.sub(abs(rel.y));

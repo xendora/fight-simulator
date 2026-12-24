@@ -3,8 +3,9 @@ import { cityArena, isCity, STARTS, startFor } from "./content/city";
 import { CAUSES, type CauseId } from "./content/coach";
 import { type FighterDef, heroes, type Roster } from "./content/fighters";
 import { type Opponent as Named, opponentById, opponentDef, ROSTER } from "./content/ladder";
-import { type LightChoice, MATCH_LIGHTS } from "./content/lights";
+import { CITY_LIGHTS, type LightChoice, MATCH_LIGHTS } from "./content/lights";
 import type { ComboPath } from "./content/moves";
+import { WATCHED_FROM, type WatchedFrom } from "./content/replays";
 import { MOVIE, SCENES, type Scene, type Shot, type Show } from "./content/scenes";
 import { SITUATIONS, type Situation } from "./content/situations";
 import { castFor, movieRules } from "./content/stage";
@@ -27,7 +28,9 @@ import { CUTTING } from "./render/director";
 import type { GameView } from "./render/gameView";
 import { type LightName, type LookName, look } from "./render/look";
 import type { QualityChoice } from "./render/quality";
-import { buildRound, type Knockout, knockoutIn, type RoundStart } from "./round";
+import { cameOut, pressedAt } from "./replay/play";
+import type { Tape, TapedRound } from "./replay/tape";
+import { buildRound, type Ending, endIn, type Knockout, type RoundStart, STILL } from "./round";
 import { Choreography } from "./sim/ai/choreographer";
 import { Demonstration } from "./sim/ai/demonstration";
 import type { HabitsSnapshot } from "./sim/ai/fighterAI";
@@ -35,7 +38,7 @@ import { FighterAI } from "./sim/ai/fighterAI";
 import { DUMMY_MODES, type DummyMode, TrainingDummy } from "./sim/ai/trainingDummy";
 import type { SimEvent } from "./sim/events";
 import type { ActionKind, FighterState } from "./sim/fighter";
-import { type InputFrame, NEUTRAL } from "./sim/input";
+import { Button, type InputFrame } from "./sim/input";
 import { FixedStepLoop } from "./sim/loop";
 import type { InputPair, Sim } from "./sim/sim";
 import { SlowMotion } from "./slowmo";
@@ -48,9 +51,23 @@ export type ReplayState = "none" | "running" | "match" | "mismatch";
  * against the practice dummy with the debug keys, or cinematic: a match
  * between the two AIs, made to last, in which they show all they can do
  * (see CINEMATIC); or a movie: a fight played to a script and shot by the
- * director (see `src/content/scenes.ts`).
+ * director (see `src/content/scenes.ts`); or watching: a fight there has
+ * been, played again from what was pressed in it (see `src/replay/tape.ts`).
  */
-export type Mode = "attract" | "match" | "training" | "cinematic" | "trial" | "lesson" | "movie";
+export type Mode = "attract" | "match" | "training" | "cinematic" | "trial" | "lesson" | "movie" | "watch";
+
+/** A fight being watched again (mode "watch"). */
+export interface WatchRun {
+	readonly tape: Tape;
+	/** Which of its rounds is on (its place among them). */
+	at: number;
+	/** Where it's watched from. */
+	from: WatchedFrom;
+	/** Every round of it so far has come out as it did when it was fought. (Mostly it couldn't do otherwise.) */
+	same: boolean;
+	/** It has run out: all there is of it has been seen. */
+	over: boolean;
+}
 
 /** A movie being played (mode "movie"). Times are real seconds, not the fight's (slow motion doesn't slow them). */
 export interface MovieRun {
@@ -301,6 +318,12 @@ export class App {
 	/** The two people playing each other (kind "versus"), and what each of them has in their hands. */
 	versus: Versus | null = null;
 	pair: Pair | null = null;
+	/** The fight being watched again (mode "watch"). */
+	watching: WatchRun | null = null;
+	/** The match's rounds so far, each written down as it ended: all there is to playing them again (see `tapeOf`). */
+	private taped: TapedRound[] = [];
+	/** The buttons that were down when the last frame was watched (see `watchKeys`). */
+	private watchHeld = 0;
 	/** The guided first fight being played (mode "lesson"). */
 	lesson: LessonRun | null = null;
 	/**
@@ -353,6 +376,8 @@ export class App {
 	 * again, and checks it comes to the same (see movie/clip.ts).
 	 */
 	knockout: Knockout | null = null;
+	/** And its end, however it came: how, how many ticks there were to the round, and the fight just after it. */
+	private ending: (Ending & Knockout) | null = null;
 
 	private dummy: TrainingDummy;
 	private ai: FighterAI;
@@ -457,6 +482,7 @@ export class App {
 	/** How long a round is in this mode (seconds). */
 	get roundSeconds(): number {
 		if (this.mode === "cinematic") return CINEMATIC.roundSeconds;
+		if (this.taping) return ((this.taping.start.rules.timeLimit ?? 0) - INTRO_TICKS) / 60;
 		return (this.mode === "match" ? this.twist.roundSeconds : undefined) ?? MATCH.roundSeconds;
 	}
 
@@ -469,7 +495,7 @@ export class App {
 		if (this.mode === "movie" && this.movie) return this.movie.scene.light ?? null;
 		if (this.light) return this.light;
 		if (this.mode === "match" && this.kind !== "match" && this.foe) return this.foe.light;
-		if (this.mode === "match" || this.mode === "cinematic") return this.matchLight;
+		if (this.mode === "match" || this.mode === "cinematic" || this.mode === "watch") return this.matchLight;
 		return null;
 	}
 
@@ -612,6 +638,7 @@ export class App {
 	async rematch(): Promise<void> {
 		const { kind, daily } = this.drill ?? this;
 		if (this.versus && this.pair) await this.startVersus(this.versus.heroes, this.pair.on);
+		else if (this.watching) await this.watch(this.watching.tape, this.watching.from);
 		else if (this.mode === "movie" && this.movie) await this.startMovie(this.movie.scene);
 		else if (this.mode === "cinematic") await this.startCinematic();
 		else if (kind === "daily" && daily) await this.startDaily(daily);
@@ -791,6 +818,7 @@ export class App {
 	private leaveMatch(): void {
 		this.movie = null;
 		this.view.directing = false;
+		this.view.filmed = false;
 		this.kind = "match";
 		this.foe = null;
 		this.twist = twistById("straight");
@@ -806,6 +834,9 @@ export class App {
 		this.lesson = null;
 		this.drill = null;
 		this.match = null;
+		// (However slowly it was being watched, what's next is at the usual pace.)
+		if (this.watching) this.settings.timeScale = 1;
+		this.watching = null;
 	}
 
 	/** Cinematic mode: the two AIs fight a match and show everything they have. Nobody plays. */
@@ -841,6 +872,79 @@ export class App {
 			...unplayed(),
 		};
 		await this.restart(scene.seed);
+	}
+
+	/**
+	 * Watch a fight again: every round of it built as it was and played from what was pressed, called and scored as a match
+	 * is, in the light it was fought in. Nobody plays, and nothing of it is counted.
+	 */
+	async watch(tape: Tape, from: WatchedFrom = "one"): Promise<void> {
+		const first = tape.rounds[0];
+		if (!first) return;
+		this.leaveMatch();
+		this.mode = "watch";
+		this.watching = { tape, at: 0, from, same: true, over: false };
+		this.watchHeld = ~0;
+		this.matchLight = tape.light;
+		this.settings.opponent = "ai";
+		this.settings.watch = false;
+		this.settings.refillHealth = false;
+		this.settings.paused = false;
+		this.match = new Match(tape.toWin, { round: first.start.round, wins: tape.before });
+		await this.restart(first.start.seed);
+	}
+
+	/** Watch it from somewhere else, from this moment on. */
+	watchFrom(from: WatchedFrom): void {
+		if (!this.watching) return;
+		this.watching.from = from;
+		this.view.watchedFrom(from === "two" ? 1 : 0, from === "film");
+	}
+
+	/** The round being watched, as it was written down (null: nothing's being watched). */
+	private get taping(): TapedRound | null {
+		return this.watching?.tape.rounds[this.watching.at] ?? null;
+	}
+
+	/** The next round of what's being watched; or that was all there is of it. */
+	private async watchOn(): Promise<void> {
+		const run = this.watching;
+		const next = run?.tape.rounds[run.at + 1];
+		if (!run) return;
+		if (next) {
+			run.at++;
+			await this.restart(next.start.seed);
+		} else run.over = true;
+	}
+
+	/** Watching, one button does something: Punch goes on to the next place to see it from. */
+	private watchKeys(buttons: number): void {
+		const pressed = buttons & ~this.watchHeld;
+		this.watchHeld = buttons;
+		if (!this.watching || !(pressed & Button.Punch)) return;
+		const next = WATCHED_FROM.indexOf(this.watching.from) + 1;
+		this.watchFrom(WATCHED_FROM[next % WATCHED_FROM.length] as WatchedFrom);
+	}
+
+	/**
+	 * The match just fought (one of the player's own, or between two people), written down to be watched again: null if
+	 * there's nothing whole to it, or it isn't over yet.
+	 */
+	tapeOf(day: string): Tape | null {
+		const m = this.match;
+		const all = this.taped.length > 0 && this.taped.length === m?.results.length;
+		if (this.mode !== "match" || !m?.decided || m.last?.how === "given" || !all) return null;
+		const light = this.lightFor();
+		return {
+			kind: this.kind,
+			n: this.ladder ? this.ladder.rung + 1 : (this.survival?.wave.n ?? 0),
+			day,
+			level: this.foe?.rating ?? this.settings.difficulty,
+			light: CITY_LIGHTS.find((l) => l === light) ?? null,
+			toWin: m.roundsToWin,
+			before: [0, 0],
+			rounds: [...this.taped],
+		};
 	}
 
 	/** Train against the practice dummy: no rounds, and the debug keys work. */
@@ -899,6 +1003,11 @@ export class App {
 	get theirs(): boolean {
 		const theirs = this.mode === "match" || this.mode === "training" || this.mode === "trial" || this.mode === "lesson";
 		return theirs && !this.settings.watch && !this.forTwo;
+	}
+
+	/** Is nobody playing, but somebody watching: a match between two of the AI, or one that has been fought? */
+	get watched(): boolean {
+		return this.mode === "cinematic" || this.mode === "watch";
 	}
 
 	/** Are there two people playing, each other? */
@@ -962,9 +1071,11 @@ export class App {
 			const cinematic = this.mode === "cinematic";
 			const movie = this.mode === "movie" ? this.movie : null;
 			const timeLimit = this.match ? INTRO_TICKS + this.roundSeconds * 60 : 0;
-			// (Nobody playing, the camera is behind one of them for a fight, then the other.)
+			// (Nobody playing, the camera is behind one of them for a fight, then the other; or where it's been asked to be.)
 			const turnAbout =
-				cinematic && this.match ? this.match.round % 2 === 0 : this.mode === "attract" && seed % 2 === 1;
+				cinematic && this.match
+					? this.match.round % 2 === 0
+					: (this.mode === "attract" && seed % 2 === 1) || this.watching?.from === "two";
 			const follow: 0 | 1 = turnAbout ? 1 : 0;
 			// (In training the super hurl is always there to practise. A cinematic round is made to last.)
 			const twisted = this.mode === "match" ? this.twist : null;
@@ -1002,8 +1113,8 @@ export class App {
 			const chosen = this.mode === "match" && this.kind === "match" ? placeOf(this.terms) : null;
 			const corner = this.mode === "match" && this.foe && (this.match?.round ?? 1) === 1 ? this.foe.corner : null;
 			const theirs = chosen ?? corner;
-			// Everything the round is built from, kept: the same round can be built again from it.
-			const plan: RoundStart = {
+			// Everything the round is built from, kept: the same round can be built again from it. (One being watched has it.)
+			const plan: RoundStart = this.taping?.start ?? {
 				seed,
 				fighters: movie ? castFor(movie.scene, this.fighterDefs) : this.lineup(),
 				rules,
@@ -1018,7 +1129,9 @@ export class App {
 			this.sim.dispose();
 			this.sim = next;
 			this.roundStart = plan;
+			this.ending = null;
 			this.knockout = null;
+			if ((this.match?.results.length ?? 0) === 0) this.taped = [];
 			// (Given the world, it can find a wall to run up.)
 			this.dummy = new TrainingDummy(seed, next);
 			// (In a cinematic match each carries on down its list from where it had got to the round before.)
@@ -1044,15 +1157,17 @@ export class App {
 			const style = movie?.scene.style ?? "action";
 			this.view.director.cutting = CUTTING[style];
 			this.slow.everyHit = style === "duel" ? MOVIE.hitStop : null;
-			this.view.directing = movie !== null;
+			// (A fight being watched can be shot as a film is, too.)
+			this.view.filmed = movie !== null || this.watching?.from === "film";
+			this.view.directing = this.view.filmed;
+			this.view.follow = follow;
 			this.view.flourishes = movie === null;
-			this.view.effects.showNumbers = movie === null;
+			this.view.effects.showNumbers = !this.view.filmed;
 			this.view.unmarked = movie?.scene.unmarked ?? false;
 			this.ai.showcase = cinematic;
 			this.stand.showcase = cinematic;
 			for (const [k, was] of carried.entries())
 				(k === 0 ? this.ai : this.stand).resume(was.shownSoFar, ...was.turnsTaken);
-			this.view.follow = follow;
 			this.replay = null;
 			this.replayState = "none";
 			this.slow.reset();
@@ -1130,6 +1245,7 @@ export class App {
 			this.keepUp();
 			const human = this.human.read(yaw, round);
 			if (this.theirs) this.presses |= human.buttons;
+			if (this.watching) this.watchKeys(human.buttons);
 			// (Between rounds, a press is for the next one; as they come in, it's enough of that. With two playing, either's.)
 			if (this.human.pressed && this.skips) this.match?.press();
 			if (this.human.pressed && this.match?.phase === "intro") this.view.leaveOff();
@@ -1147,7 +1263,7 @@ export class App {
 				simMs += performance.now() - t0;
 				if (this.tellsTurns) this.turns.watch(this.sim.tick - 1, this.sim.fighters, this.sim.peekEvents());
 				this.checkReplay();
-				this.noteKnockout();
+				this.noteEnd();
 			}
 		}
 
@@ -1179,14 +1295,18 @@ export class App {
 			if (this.restartIn <= 0) void this.restart(this.mode === "attract" ? this.seed + 1 : this.seed);
 		}
 		if (this.match && !this.settings.paused) {
-			// The next round is a fresh fight. (The result is the menu's to show.)
-			if (this.match.update(dt) === "startRound") void this.restart(this.seed + 1);
+			// The next round is a fresh fight, or the next of what's being watched (at whatever pace: its calls keep to it).
+			// (The result is the menu's to show.)
+			const step = this.match.update(this.watching ? dt * this.settings.timeScale : dt);
+			if (step === "startRound") void (this.watching ? this.watchOn() : this.restart(this.seed + 1));
 		}
 
 		const r0 = performance.now();
 		// From behind a fighter (the title screen's fight too: behind one of them, a fight about); or
 		// side-on, with both framed, if that's what the player has asked for their own fights, or there are two playing.
-		this.view.fightCamera.chase = !this.forTwo && (this.mode === "attract" || this.settings.camera === "chase");
+		this.view.fightCamera.chase = this.watching
+			? this.watching.from !== "side"
+			: !this.forTwo && (this.mode === "attract" || this.settings.camera === "chase");
 		this.view.flashes = this.settings.flashes;
 		this.view.outlines = this.settings.outlines;
 		this.view.shake = this.settings.shake;
@@ -1250,14 +1370,16 @@ export class App {
 
 	/** A knockout or the clock running out: score the round, or (outside a match) just go again. */
 	private roundEvents(events: readonly SimEvent[]): void {
-		const ko = events.find((e) => e.type === "ko");
-		const time = events.find((e) => e.type === "timeUp");
-		if (!ko && !time) return;
+		// (Of a round being watched, how it ended is known: should it ever not come out so, it ends there all the same.)
+		const taped = this.taping;
+		const end = endIn(events) ?? (taped && this.sim.tick >= taped.log.length ? taped.end : null);
+		if (!end) return;
+		const ko = end.how === "ko";
 		if (this.movie) {
 			// The end of the movie's fight: in slow motion, and the director's last shot round the one who's down.
-			if (ko && ko.type === "ko" && this.movie.koAt === null) {
+			if (ko && this.movie.koAt === null) {
 				this.movie.koAt = this.movie.seconds;
-				this.movie.winner = ko.winner;
+				this.movie.winner = end.winner;
 				this.slow.knockout(true);
 			}
 			return;
@@ -1270,9 +1392,8 @@ export class App {
 			}
 			return;
 		}
-		const winner = ko && ko.type === "ko" ? ko.winner : time && time.type === "timeUp" ? time.winner : null;
+		const { winner, how } = end;
 		const w = winner === null ? null : this.sim.fighters[winner];
-		const how = ko ? "ko" : winner === null ? "draw" : "time";
 		const perfect = w !== null && w !== undefined && w.hp >= w.def.maxHp;
 		if (match.phase === "fight" || match.phase === "intro") {
 			// The round as the player played it, with what its end is worth (a knockout pays for the time left).
@@ -1281,13 +1402,17 @@ export class App {
 			// (And lost, what it was that beat them.)
 			const beaten = winner === 1 && this.theirs ? { beaten: this.coach.report() } : {};
 			match.endRound({ winner, how, perfect, stats, ...beaten });
+			if (this.ending && this.mode === "match") {
+				const { tick, hash } = this.ending;
+				this.taped.push({ start: this.roundStart, end: { how, winner, hash }, log: this.sim.inputLog.slice(0, tick) });
+			}
 			if (match.decided) {
 				// (Drawn, it can be won by somebody who didn't win the last of it: nobody makes anything of that.)
 				this.view.victor = match.winner === winner ? winner : null;
 				this.matchOver();
 			}
 		}
-		if (ko) this.slow.knockout(match.decided);
+		if (events.some((e) => e.type === "ko")) this.slow.knockout(match.decided);
 	}
 
 	/** The match is decided: the ladder moves on (or ends), and whoever keeps the score hears of it. */
@@ -1337,6 +1462,7 @@ export class App {
 	private nextInputs(human: InputFrame, both: InputPair | null): InputPair {
 		const recorded = this.replay?.log[this.sim.tick];
 		if (recorded) return recorded;
+		if (this.taping) return pressedAt(this.taping, this.sim.tick);
 		const movie = this.movie;
 		if (movie) {
 			// The script plays both; blows knock out only once its finish has come (see `Choreography.mayKnockOut`).
@@ -1345,7 +1471,7 @@ export class App {
 			return movie.play.think(this.sim.tick, a, b, this.sim.props ?? undefined);
 		}
 		// Held still while the round is announced, and once it's decided.
-		if (this.match && !this.match.fighting) return [NEUTRAL, NEUTRAL];
+		if (this.match && !this.match.fighting) return STILL;
 		// (The round's own time, for the tally, runs from the first tick they're let go.)
 		if (this.match) this.tally.begin(this.sim.tick);
 		const [me, them] = this.sim.fighters;
@@ -1387,11 +1513,25 @@ export class App {
 		this.replay = null;
 	}
 
-	/** A knockout in the player's own match, just now: the tick it came on, and the fight then (to know a clip of it by). */
-	private noteKnockout(): void {
-		if (this.knockout || this.mode !== "match") return;
-		const ko = knockoutIn(this.sim.peekEvents());
-		if (ko) this.knockout = { tick: ko.tick, hash: this.sim.hash() };
+	/**
+	 * The end of a round of a match, just now: how many ticks there were to it, and the fight then, to know it by when it's
+	 * played again (a clip of a knockout, or all of it). Or one being watched has come to where it ended: as it did?
+	 */
+	private noteEnd(): void {
+		const { sim } = this;
+		if (this.watching) {
+			const r = this.taping;
+			if (r && sim.tick === r.log.length && !cameOut(r, sim)) this.watching.same = false;
+			return;
+		}
+		if (this.ending || this.mode !== "match") return;
+		const events = sim.peekEvents();
+		const end = endIn(events);
+		if (!end) return;
+		const hash = sim.hash();
+		this.ending = { ...end, tick: sim.tick, hash };
+		const ko = events.find((e) => e.type === "ko");
+		if (ko) this.knockout = { tick: ko.tick, hash };
 	}
 
 	/**
@@ -1415,7 +1555,7 @@ export class App {
 	adopt(twin: Sim): boolean {
 		if (this.match?.phase !== "matchOver" || twin === this.sim) return false;
 		// (A twin that has gone further: this one goes on to meet it, as it would have, both held still now it's over.)
-		while (this.sim.tick < twin.tick) this.sim.step([NEUTRAL, NEUTRAL]);
+		while (this.sim.tick < twin.tick) this.sim.step(STILL);
 		if (twin.tick !== this.sim.tick || twin.hash() !== this.sim.hash()) return false;
 		this.sim.dispose();
 		this.sim = twin;

@@ -22,7 +22,8 @@ test("lost, it says what beat them, has a drill for it, and the drill leads back
 			const menu = document.getElementById("menu") as HTMLElement;
 			const said = (css: string) =>
 				[...document.querySelectorAll(css)].filter((e) => e.checkVisibility()).map((e) => e.textContent ?? "");
-			const buttons = () => said("#menu nav button");
+			// (What the screen is for, and not the row that's for keeping or watching the fight itself.)
+			const buttons = () => said("#menu nav:not(.fought) button");
 			// (A screen that has come up by itself takes no press for a moment.)
 			const settled = () => new Promise((r) => setTimeout(r, 600));
 			const at = (screen: string) => () => menu.dataset.screen === screen;

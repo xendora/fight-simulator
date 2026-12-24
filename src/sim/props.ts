@@ -1,6 +1,7 @@
 import { CUT } from "../content/power";
 import { CATCH, PROP_SPECS, type PropDef, type PropSpec, PUNT, THROW } from "../content/props";
 import { carriedAs, isPost, type Quat, SWUNG } from "../content/swings";
+import * as maths from "../maths";
 import type { Crowd } from "./crowd";
 import { DRAG, RAPIER, WORLD_GRAVITY } from "./physics";
 import { DT } from "./time";
@@ -126,7 +127,7 @@ export class Props {
 			const spec = PROP_SPECS[def.kind];
 			const desc = (spec.anchored ? RAPIER.RigidBodyDesc.fixed() : RAPIER.RigidBodyDesc.dynamic())
 				.setTranslation(def.at.x, spec.half.y + 0.01, def.at.z)
-				.setRotation({ x: 0, y: Math.sin(def.yaw / 2), z: 0, w: Math.cos(def.yaw / 2) })
+				.setRotation({ x: 0, y: maths.sin(def.yaw / 2), z: 0, w: maths.cos(def.yaw / 2) })
 				.setLinearDamping(DRAG)
 				.setAngularDamping(0.4)
 				.setCanSleep(true);
@@ -436,8 +437,8 @@ export class Props {
 		const az = 2 * (qx * qz - qw * qy);
 		const bx = 2 * (qx * qz + qw * qy);
 		const bz = 1 - 2 * (qx * qx + qy * qy);
-		const a = Math.hypot(ax, az);
-		const b = Math.hypot(bx, bz);
+		const a = maths.hypot(ax, az);
+		const b = maths.hypot(bx, bz);
 		let across: boolean;
 		if (a < 0.5 || b < 0.5) {
 			// (Tipped up, one of its sides points at the sky: the other will do.)
@@ -638,13 +639,13 @@ export class Props {
 		const b = (this.list[i] as Prop).body;
 		if (!b?.isDynamic()) return false;
 		const v = b.linvel();
-		return Math.hypot(v.x, v.y, v.z) < slow;
+		return maths.hypot(v.x, v.y, v.z) < slow;
 	}
 
 	/** Distance from a point to the prop (its box, or what's left of it once cut): 0 inside. */
 	distanceTo(i: number, p: Vec3): number {
 		const who = this.bystander(i);
-		if (who) return Math.max(0, Math.hypot(who.x - p.x, who.z - p.z) - 0.3);
+		if (who) return Math.max(0, maths.hypot(who.x - p.x, who.z - p.z) - 0.3);
 		const prop = this.list[i] as Prop;
 		return boxDistance(this.now, i * 7, prop.spec.half, p, prop.cut);
 	}
@@ -728,8 +729,8 @@ export class Props {
 		const qy = this.now[o + 4] as number;
 		const qz = this.now[o + 5] as number;
 		const qw = this.now[o + 6] as number;
-		if (isPost((this.list[i] as Prop).spec.kind)) return Math.atan2(2 * (qx * qy - qw * qz), 2 * (qy * qz + qw * qx));
-		return Math.atan2(2 * (qx * qz + qw * qy), 1 - 2 * (qx * qx + qy * qy));
+		if (isPost((this.list[i] as Prop).spec.kind)) return maths.atan2(2 * (qx * qy - qw * qz), 2 * (qy * qz + qw * qx));
+		return maths.atan2(2 * (qx * qz + qw * qy), 1 - 2 * (qx * qx + qy * qy));
 	}
 
 	/** Half of its size as it's carried: a post lies level, its length forward. */
@@ -814,14 +815,14 @@ export class Props {
 		// (Something long turns end over end more slowly: a car that spun like a crate put its nose in the road on the
 		// way, and bounced over whoever it was thrown at.)
 		const { half, mass } = p.spec;
-		const over = thrown ? Math.min(0.3, 0.2 / Math.hypot(half.x, half.y, half.z)) : 0;
+		const over = thrown ? Math.min(0.3, 0.2 / maths.hypot(half.x, half.y, half.z)) : 0;
 		const spin = { x: vel.z * over, y: thrown ? 2 : 0, z: -vel.x * over };
-		if (thrown && mass <= CATCH.mass && half.x > Math.hypot(half.y, half.z)) {
+		if (thrown && mass <= CATCH.mass && half.x > maths.hypot(half.y, half.z)) {
 			// (A bench goes over and over about its own length, whichever way that points, and stays level: end over end, an
 			// end of it came down on whoever had ducked for it to go over them.)
 			const { x, y, z, w } = p.body.rotation();
 			const long = unrotate({ x: -x, y: -y, z: -z, w }, { x: 1, y: 0, z: 0 });
-			const turns = Math.hypot(spin.x, spin.z) * (spin.x * long.x + spin.z * long.z < 0 ? -1 : 1);
+			const turns = maths.hypot(spin.x, spin.z) * (spin.x * long.x + spin.z * long.z < 0 ? -1 : 1);
 			spin.x = long.x * turns;
 			spin.y = long.y * turns;
 			spin.z = long.z * turns;
@@ -869,7 +870,7 @@ export class Props {
 		p.body.setTranslation({ x: at.x + v.x * on, y: at.y + v.y * on, z: at.z + v.z * on }, true);
 		p.body.setRotation(turnedOn(q, w, on), true);
 		if (this.personOf(i) >= 0) {
-			this.bumped(i, Math.hypot(v.x - vel.x, v.y - vel.y, v.z - vel.z));
+			this.bumped(i, maths.hypot(v.x - vel.x, v.y - vel.y, v.z - vel.z));
 			p.body.setLinvel(vel, true);
 			return;
 		}
@@ -1120,7 +1121,7 @@ export class Props {
 		way.x = v.x - (this.going[o] as number);
 		way.y = v.y - (this.going[o + 1] as number) - WORLD_GRAVITY * DT;
 		way.z = v.z - (this.going[o + 2] as number);
-		const lost = Math.hypot(way.x, way.y, way.z);
+		const lost = maths.hypot(way.x, way.y, way.z);
 		if (lost < 1e-3) return 0;
 		way.x /= lost;
 		way.y /= lost;
@@ -1132,7 +1133,7 @@ export class Props {
 	wentAt(i: number): number {
 		const o = i * 3;
 		if (Number.isNaN(this.going[o])) return 0;
-		return Math.hypot(this.going[o] as number, this.going[o + 1] as number, this.going[o + 2] as number);
+		return maths.hypot(this.going[o] as number, this.going[o + 1] as number, this.going[o + 2] as number);
 	}
 
 	/** Its collider, for asking the physics what it's up against (undefined: it's not there). */
@@ -1187,7 +1188,7 @@ export class Props {
 			this.now.set([t.x, t.y, t.z, r.x, r.y, r.z, r.w], i * 7);
 			// A bystander in hand or in the air: the crowd is told where they are.
 			if (i >= this.firstPerson && i < this.firstHalf) {
-				const yaw = Math.atan2(2 * (r.w * r.y + r.x * r.z), 1 - 2 * (r.y * r.y + r.x * r.x));
+				const yaw = maths.atan2(2 * (r.w * r.y + r.x * r.z), 1 - 2 * (r.y * r.y + r.x * r.x));
 				this.crowd?.carried(i - this.firstPerson, t, yaw, p.heldBy >= 0);
 			}
 		}
@@ -1206,7 +1207,7 @@ function turnedOn(q: { x: number; y: number; z: number; w: number }, w: Readonly
 	const y = q.y + (w.y * q.w + w.z * q.x - w.x * q.z) * h;
 	const z = q.z + (w.z * q.w + w.x * q.y - w.y * q.x) * h;
 	const u = q.w - (w.x * q.x + w.y * q.y + w.z * q.z) * h;
-	const len = Math.hypot(x, y, z, u);
+	const len = maths.hypot(x, y, z, u);
 	return { x: x / len, y: y / len, z: z / len, w: u / len };
 }
 
@@ -1277,6 +1278,6 @@ function boxDistance(now: Float32Array, o: number, half: Vec3, p: Vec3, cut: Cut
 	const dx = Math.max(0, Math.abs(lx) - half.x);
 	const dy = Math.max(0, Math.abs(ly) - half.y);
 	const dz = Math.max(0, Math.abs(lz) - half.z);
-	const box = Math.hypot(dx, dy, dz);
+	const box = maths.hypot(dx, dy, dz);
 	return cut ? Math.max(box, -(cut.x * lx + cut.y * ly + cut.z * lz + cut.d)) : box;
 }

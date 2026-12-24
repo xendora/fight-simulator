@@ -11,6 +11,7 @@ import {
 	WALL_MADE,
 } from "../content/city";
 import { COMES_OFF, isOutside, OUTSIDE, outOf, weightOf } from "../content/outside";
+import * as maths from "../maths";
 import { type Brick, Masonry, type Rect } from "./masonry";
 import { RAPIER } from "./physics";
 import type { Rng } from "./rng";
@@ -827,7 +828,7 @@ export class Destruction {
 		if (speed < SMASH.breakSpeed) return 0;
 		const k = Math.min(1, (speed - SMASH.breakSpeed) / (SMASH.fullSpeed - SMASH.breakSpeed));
 		const radius = hole ?? SMASH.radius[0] + (SMASH.radius[1] - SMASH.radius[0]) * k;
-		const len = Math.hypot(dir.x, dir.y, dir.z) || 1;
+		const len = maths.hypot(dir.x, dir.y, dir.z) || 1;
 		const level = radius * (0.35 + 0.65 * Math.abs(dir.y / len));
 		const fly = speed * SMASH.carry;
 		let broke = 0;
@@ -908,7 +909,7 @@ export class Destruction {
 				const dx = c.def.center.x - point.x;
 				const dy = c.def.center.y - point.y;
 				const dz = c.def.center.z - point.z;
-				const len = Math.hypot(dx, dy, dz) || 1;
+				const len = maths.hypot(dx, dy, dz) || 1;
 				const fly = speed * (1 - 0.5 * (d / radius));
 				this.note(c.def, s);
 				if (holds && this.holds(i, s)) continue;
@@ -926,7 +927,7 @@ export class Destruction {
 					const dx = b.x - point.x;
 					const dy = b.y - point.y;
 					const dz = b.z - point.z;
-					const len = Math.hypot(dx, dy, dz) || 1;
+					const len = maths.hypot(dx, dy, dz) || 1;
 					const fly = speed * (1 - 0.5 * Math.min(1, len / radius));
 					return {
 						x: (dx / len) * fly + rng.range(-1, 1) * SMASH.scatter,
@@ -960,7 +961,7 @@ export class Destruction {
 		const fly = (x: number, z: number): Vec3 => {
 			const rx = x - w.x;
 			const rz = z - w.z;
-			const d = Math.hypot(rx, rz) || 1;
+			const d = maths.hypot(rx, rz) || 1;
 			return {
 				x: (rx / d) * speed + rng.range(-1, 1) * SMASH.scatter,
 				y: up + rng.range(0, 1) * SMASH.scatter,
@@ -1056,7 +1057,7 @@ export class Destruction {
 		const dx = b.x - a.x;
 		const dy = b.y - a.y;
 		const dz = b.z - a.z;
-		const reach = Math.hypot(dx, dz);
+		const reach = maths.hypot(dx, dz);
 		for (let s = 0; s < this.first.length; s++) {
 			if (!this.near(s, a, reach)) continue;
 			const end = (this.first[s] as number) + (this.frames[s] as Frame).footing.length;
@@ -1127,14 +1128,14 @@ export class Destruction {
 				if (feet.y + height < d.center.y - d.half.y || feet.y > d.center.y + d.half.y) continue;
 				const dx = Math.max(0, Math.abs(feet.x - d.center.x) - d.half.x);
 				const dz = Math.max(0, Math.abs(feet.z - d.center.z) - d.half.z);
-				if (Math.hypot(dx, dz) > radius) continue;
+				if (maths.hypot(dx, dz) > radius) continue;
 				// The way they're going, or straight away from them if they're hardly moving.
 				let vx = vel.x * K.carry;
 				let vz = vel.z * K.carry;
-				if (Math.hypot(vx, vz) < K.least) {
+				if (maths.hypot(vx, vz) < K.least) {
 					const ax = d.center.x - feet.x;
 					const az = d.center.z - feet.z;
-					const far = Math.hypot(ax, az);
+					const far = maths.hypot(ax, az);
 					const [ux, uz] = far > 1e-3 ? [ax / far, az / far] : [1, 0];
 					vx = ux * K.least;
 					vz = uz * K.least;
@@ -1161,7 +1162,7 @@ export class Destruction {
 		this.broken.clear();
 		const C = COMES_OFF;
 		const on = C.ahead / 60;
-		const far = Math.hypot(vel.x, vel.y, vel.z) * on;
+		const far = maths.hypot(vel.x, vel.y, vel.z) * on;
 		const steps = Math.ceil(far / 0.25);
 		for (let s = 0; s < this.first.length; s++) {
 			const { outside } = this.frames[s] as Frame;
@@ -1390,7 +1391,7 @@ export class Destruction {
 			}
 			sec.vy = vy;
 			const v = sec.body.linvel();
-			sec.still = Math.hypot(v.x, v.y, v.z) < 0.4 ? sec.still + 1 : 0;
+			sec.still = maths.hypot(v.x, v.y, v.z) < 0.4 ? sec.still + 1 : 0;
 		}
 	}
 
@@ -1404,7 +1405,7 @@ export class Destruction {
 			const d = (this.chunks[i] as Chunk).def;
 			const o = i * 7;
 			const reach = Math.max(d.half.x, d.half.z) * 0.8 + radius;
-			if (Math.hypot((this.now[o] as number) - feet.x, (this.now[o + 2] as number) - feet.z) > reach) continue;
+			if (maths.hypot((this.now[o] as number) - feet.x, (this.now[o + 2] as number) - feet.z) > reach) continue;
 			const y = this.now[o + 1] as number;
 			const tall = Math.max(d.half.y, Math.min(d.half.x, d.half.z));
 			if (y - tall <= feet.y + height + 0.25 && y + tall >= feet.y + 0.3) return true;
@@ -1432,7 +1433,7 @@ export class Destruction {
 		for (const i of sec.members) {
 			if (i < 0) continue;
 			const d = (this.chunks[i] as Chunk).def;
-			const far = Math.hypot((this.now[i * 7] as number) - out.x, (this.now[i * 7 + 2] as number) - out.z);
+			const far = maths.hypot((this.now[i * 7] as number) - out.x, (this.now[i * 7 + 2] as number) - out.z);
 			out.radius = Math.max(out.radius, far + Math.max(d.half.x, d.half.z));
 		}
 	}
@@ -1495,7 +1496,7 @@ export class Destruction {
 				z += c.z;
 			}
 			const n = section.length;
-			const far = Math.hypot(x / n - point.x, y / n - point.y, z / n - point.z);
+			const far = maths.hypot(x / n - point.x, y / n - point.y, z / n - point.z);
 			const { kind, outside } = (chunks[first + start] as Chunk).def;
 			const wait = flat(kind) || (kind === "fitting" && !outside) ? STRUCTURE.floorWait : STRUCTURE.wait;
 			const due = this.clock + wait + Math.round(far * STRUCTURE.spread + rng.range(0, STRUCTURE.jitter));
@@ -2066,5 +2067,5 @@ function boxDistance(def: Rect, p: Vec3): number {
 	const dx = Math.max(0, Math.abs(p.x - def.center.x) - def.half.x);
 	const dy = Math.max(0, Math.abs(p.y - def.center.y) - def.half.y);
 	const dz = Math.max(0, Math.abs(p.z - def.center.z) - def.half.z);
-	return Math.hypot(dx, dy, dz);
+	return maths.hypot(dx, dy, dz);
 }

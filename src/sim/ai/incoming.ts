@@ -1,6 +1,7 @@
 import { bodyScale } from "../../content/fighters";
 import { DUCK } from "../../content/flow";
 import { CATCH, type PropKind } from "../../content/props";
+import * as maths from "../../maths";
 import type { FighterState } from "../fighter";
 import { WORLD_GRAVITY } from "../physics";
 import type { Props } from "../props";
@@ -32,11 +33,11 @@ export function incoming(f: Readonly<FighterState>, props: Readonly<Props>): Inc
 		const v = props.velocity(i);
 		const x = f.pos.x - p.x;
 		const z = f.pos.z - p.z;
-		const pace = Math.hypot(v.x, v.z);
+		const pace = maths.hypot(v.x, v.z);
 		if (pace < 1) continue;
 		// (When it's alongside them, and how far off it is then.)
 		const t = (x * v.x + z * v.z) / (pace * pace);
-		if (t < 0 || t > AHEAD || Math.hypot(x - v.x * t, z - v.z * t) > WIDE) continue;
+		if (t < 0 || t > AHEAD || maths.hypot(x - v.x * t, z - v.z * t) > WIDE) continue;
 		const gap = Math.max(0, props.distanceTo(i, chest) - f.def.radius);
 		const { y: hy, z: hz } = props.half(i);
 		const up = p.y + v.y * t + 0.5 * WORLD_GRAVITY * t * t - f.pos.y;
@@ -47,7 +48,7 @@ export function incoming(f: Readonly<FighterState>, props: Readonly<Props>): Inc
 			thrown: props.thrownAt(i),
 			lands: Math.round((gap / pace) * 60),
 			light,
-			high: light && up - Math.hypot(hy, hz) >= DUCK.tall * bodyScale(f.def),
+			high: light && up - maths.hypot(hy, hz) >= DUCK.tall * bodyScale(f.def),
 		};
 	}
 	return null;

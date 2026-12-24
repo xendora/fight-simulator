@@ -1,5 +1,6 @@
 import { BURST, RECOVER } from "../content/flow";
 import { SUPER } from "../content/grabs";
+import * as maths from "../maths";
 import type { CombatContext } from "./combat";
 import { centreOffset, coast, type FighterState, forwardOf, setAction, spendSuper, superParts } from "./fighter";
 import { refuse } from "./refused";
@@ -50,10 +51,10 @@ export function breakOutOfIt(f: FighterState, opp: FighterState, ctx: CombatCont
 	// Which way the other is, and how much there is between them.
 	const dx = opp.pos.x - f.pos.x;
 	const dz = opp.pos.z - f.pos.z;
-	const far = Math.hypot(dx, dz);
+	const far = maths.hypot(dx, dz);
 	const fwd = forwardOf(f);
 	const way = far > 1e-3 ? { x: dx / far, z: dz / far } : { x: fwd.x, z: fwd.z };
-	const near = Math.hypot(far, opp.pos.y - f.pos.y) <= BURST.reach;
+	const near = maths.hypot(far, opp.pos.y - f.pos.y) <= BURST.reach;
 	const need = near ? Math.max(0, BURST.apart - far) : 0;
 	// (Both of them breaking out on the same tick: each goes half the way, whichever of them is asked first.)
 	const both = opp.action.kind === "burst" || (opp.burstAsk > 0 && canBurst(opp, ctx));

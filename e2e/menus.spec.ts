@@ -1,4 +1,7 @@
 import { expect, type Page, test } from "@playwright/test";
+import { REPLAYS } from "../src/content/replays";
+import { writeTape } from "../src/replay/tape";
+import { unfought } from "../tests/support/fights";
 
 /**
  * The menus: every screen leads back to where it was opened from, fits the window it's in with all of its buttons in
@@ -57,7 +60,7 @@ test("every screen leads back to where it was opened from: the title, or a fight
 		// Buttons that open another screen (the rest start something, change a setting, or reload the page).
 		// ("Leave" asks whether they're sure, as quitting a fight that counts does.)
 		const opens = new Set(
-			"select two terms daily ladder survival challenges records movie controls options access moves keys leave".split(
+			"select two terms daily ladder survival challenges records movie fights controls options access moves keys leave".split(
 				" ",
 			),
 		);
@@ -119,169 +122,212 @@ const SIZES = [
 test("every button can be reached by the keys, with the one chosen in view, whatever the window's size", async ({
 	page,
 }) => {
+	// (As many fights as there's room for, of every kind, the last of them from a game that wrote them another way.)
+	const fights = Array.from({ length: REPLAYS.last + REPLAYS.kept }, (_, i) => writeTape(unfought(i, 1 + (i % 3))));
+	fights.push(`0${fights.pop()?.slice(1)}`);
+	await page.addInitScript(
+		({ fights, last }) =>
+			localStorage.setItem("fight.fights", JSON.stringify(fights.map((f, i) => [f, i < last ? "" : "k"]))),
+		{ fights, last: REPLAYS.last },
+	);
 	await load(page, "&look=gritty");
 	await still(page);
 	for (const [width, height, size] of SIZES) {
 		await page.setViewportSize({ width, height });
-		const wrong = await page.evaluate(async (size) => {
-			const { app, keeper } = window.__fight as Handle;
-			app.settings.size = size;
-			app.frame(performance.now());
-			// (Everybody there is to meet beaten, so that they're all there to be chosen from.)
-			keeper.profile.beaten = "tinder magpie bulwark clamp comet heron rampart nightjar".split(" ");
-			const menu = document.getElementById("menu") as HTMLElement;
-			const key = (code: string) => window.dispatchEvent(new KeyboardEvent("keydown", { code }));
-			const press = (what: string) => menu.querySelector<HTMLButtonElement>(`button[data-do="${what}"]`)?.click();
-			const wrong: string[] = [];
-			const check = (name: string) => {
-				if (menu.dataset.screen !== name) return wrong.push(`${name} isn't up: ${menu.dataset.screen} is`);
-				// (But for what's only there for the mouse, where the keys do the same without going to it.)
-				const all = [...menu.querySelectorAll<HTMLButtonElement>('button:not([disabled]):not([tabindex="-1"])')];
-				const body = menu.querySelector(".menu-body");
-				const met = new Set<Element | null>();
-				/** The most of the text that's been in view, from the top down, with nothing left out. */
-				let read = body?.clientHeight ?? 0;
-				const look = (after: string) => {
-					const b = document.activeElement as HTMLElement;
-					met.add(b);
-					const r = b.getBoundingClientRect();
-					const view = b.closest(".menu-body")?.getBoundingClientRect() ?? { top: 0, bottom: innerHeight };
-					const seen =
-						r.top >= Math.max(0, view.top) - 1 &&
-						r.bottom <= Math.min(innerHeight, view.bottom) + 1 &&
-						r.left >= 0 &&
-						r.right <= innerWidth + 1;
-					if (!all.includes(b as HTMLButtonElement) || !seen)
-						wrong.push(`${name}, ${after}: ${b.textContent?.trim().slice(0, 20)} is chosen, and out of view`);
-					if (body && body.scrollTop <= read + 1) read = Math.max(read, body.scrollTop + body.clientHeight);
-				};
-				look("as it opens");
-				if (body && body.scrollTop > 0) wrong.push(`${name} doesn't open at its top`);
-				for (let i = 0; i < 80; i++)
-					for (const code of ["ArrowDown", ...Array<string>(8).fill("ArrowRight")]) {
-						key(code);
-						look(`after ${code}`);
+		const wrong = await page.evaluate(
+			async ({ size, sent, tape }) => {
+				const { app, keeper } = window.__fight as Handle;
+				app.settings.size = size;
+				app.frame(performance.now());
+				// (Everybody there is to meet beaten, so that they're all there to be chosen from.)
+				keeper.profile.beaten = "tinder magpie bulwark clamp comet heron rampart nightjar".split(" ");
+				const menu = document.getElementById("menu") as HTMLElement;
+				const key = (code: string) => window.dispatchEvent(new KeyboardEvent("keydown", { code }));
+				const press = (what: string) => menu.querySelector<HTMLButtonElement>(`button[data-do="${what}"]`)?.click();
+				const wrong: string[] = [];
+				const check = (name: string) => {
+					if (menu.dataset.screen !== name) return wrong.push(`${name} isn't up: ${menu.dataset.screen} is`);
+					// (But for what's only there for the mouse, where the keys do the same without going to it.)
+					const all = [...menu.querySelectorAll<HTMLButtonElement>('button:not([disabled]):not([tabindex="-1"])')];
+					const body = menu.querySelector(".menu-body");
+					const met = new Set<Element | null>();
+					/** The most of the text that's been in view, from the top down, with nothing left out. */
+					let read = body?.clientHeight ?? 0;
+					const look = (after: string) => {
+						const b = document.activeElement as HTMLElement;
+						met.add(b);
+						const r = b.getBoundingClientRect();
+						const view = b.closest(".menu-body")?.getBoundingClientRect() ?? { top: 0, bottom: innerHeight };
+						const seen =
+							r.top >= Math.max(0, view.top) - 1 &&
+							r.bottom <= Math.min(innerHeight, view.bottom) + 1 &&
+							r.left >= 0 &&
+							r.right <= innerWidth + 1;
+						if (!all.includes(b as HTMLButtonElement) || !seen)
+							wrong.push(`${name}, ${after}: ${b.textContent?.trim().slice(0, 20)} is chosen, and out of view`);
+						if (body && body.scrollTop <= read + 1) read = Math.max(read, body.scrollTop + body.clientHeight);
+					};
+					look("as it opens");
+					if (body && body.scrollTop > 0) wrong.push(`${name} doesn't open at its top`);
+					for (let i = 0; i < 80; i++)
+						for (const code of ["ArrowDown", ...Array<string>(8).fill("ArrowRight")]) {
+							key(code);
+							look(`after ${code}`);
+						}
+					for (let i = 0; i < 60; i++) {
+						key("ArrowUp");
+						look("after ArrowUp");
 					}
-				for (let i = 0; i < 60; i++) {
-					key("ArrowUp");
-					look("after ArrowUp");
+					const missed = all.filter((b) => !met.has(b)).map((b) => b.textContent?.trim().slice(0, 20));
+					if (missed.length > 0) wrong.push(`${name}: the keys never come to ${missed.join(", ")}`);
+					if (body && read < body.scrollHeight - 13)
+						wrong.push(`${name}: read to ${Math.round(read)} of ${body.scrollHeight}`);
+				};
+				const title = () => {
+					for (let i = 0; i < 4 && menu.dataset.screen !== "title"; i++) key("Escape");
+				};
+				for (const path of [
+					"",
+					"select",
+					"select terms",
+					"two",
+					"daily",
+					"ladder",
+					"survival",
+					"challenges",
+					"records",
+					"records fights",
+					"movie",
+					"movie fights",
+					"controls",
+					"controls moves",
+					"controls keys",
+					"options",
+					"options access",
+				]) {
+					title();
+					const ways = path.split(" ").filter(Boolean);
+					for (const p of ways) press(p);
+					check(ways.at(-1) ?? "title");
 				}
-				const missed = all.filter((b) => !met.has(b)).map((b) => b.textContent?.trim().slice(0, 20));
-				if (missed.length > 0) wrong.push(`${name}: the keys never come to ${missed.join(", ")}`);
-				if (body && read < body.scrollHeight - 13)
-					wrong.push(`${name}: read to ${Math.round(read)} of ${body.scrollHeight}`);
-			};
-			const title = () => {
-				for (let i = 0; i < 4 && menu.dataset.screen !== "title"; i++) key("Escape");
-			};
-			for (const path of [
-				"",
-				"select",
-				"select terms",
-				"two",
-				"daily",
-				"ladder",
-				"survival",
-				"challenges",
-				"records",
-				"movie",
-				"controls",
-				"controls moves",
-				"controls keys",
-				"options",
-				"options access",
-			]) {
+				// Two people sitting down, one of them at the keyboard: left and right choose their hero (which writes the
+				// screen again), and what says they're ready is still what's chosen, and in view.
 				title();
-				const ways = path.split(" ").filter(Boolean);
-				for (const p of ways) press(p);
-				check(ways.at(-1) ?? "title");
-			}
-			// Two people sitting down, one of them at the keyboard: left and right choose their hero (which writes the
-			// screen again), and what says they're ready is still what's chosen, and in view.
-			title();
-			press("two");
-			press("sit");
-			for (const code of ["ArrowRight", "ArrowDown", "ArrowUp", "ArrowRight", "ArrowLeft"]) key(code);
-			const [ready, seats] = [document.activeElement as HTMLElement, menu.querySelector(".menu-body")];
-			const [r, view] = [ready.getBoundingClientRect(), seats?.getBoundingClientRect()];
-			if (ready.dataset.do !== "ready" || !view || r.top < view.top - 1 || r.bottom > view.bottom + 1)
-				wrong.push(`two, sat down: ${ready.textContent?.trim().slice(0, 20)} is chosen, or it's out of view`);
-			key("Escape");
-			// Practice, paused: training (what the dummy does, and where), a trial and a situation.
-			title();
-			for (const ways of ["training", "challenges trial", "challenges situation"]) {
-				for (const p of ways.split(" ")) press(p);
-				await new Promise((r) => setTimeout(r, 0));
+				press("two");
+				press("sit");
+				for (const code of ["ArrowRight", "ArrowDown", "ArrowUp", "ArrowRight", "ArrowLeft"]) key(code);
+				const [ready, seats] = [document.activeElement as HTMLElement, menu.querySelector(".menu-body")];
+				const [r, view] = [ready.getBoundingClientRect(), seats?.getBoundingClientRect()];
+				if (ready.dataset.do !== "ready" || !view || r.top < view.top - 1 || r.bottom > view.bottom + 1)
+					wrong.push(`two, sat down: ${ready.textContent?.trim().slice(0, 20)} is chosen, or it's out of view`);
+				key("Escape");
+				// Practice, paused: training (what the dummy does, and where), a trial and a situation.
+				title();
+				for (const ways of ["training", "challenges trial", "challenges situation"]) {
+					for (const p of ways.split(" ")) press(p);
+					await new Promise((r) => setTimeout(r, 0));
+					key("Escape");
+					check("pause");
+					press("title");
+					app.frame(performance.now());
+				}
+				// And a fight's own: paused, and over (which answers to no key for a moment).
+				title();
+				press("training");
+				await app.startMatch(0, "normal", 1);
 				key("Escape");
 				check("pause");
+				press("resume");
+				press("training");
+				await app.startLadder(0);
+				key("Escape");
+				press("title");
+				check("sure");
+				press("notSure");
+				press("resume");
+				/** The match over, and its result up. */
+				const over = async (winner: 0 | 1) => {
+					await app.startMatch(0, "normal", 1);
+					if (!app.match) throw new Error("no match");
+					// (Lost, with the longest there is to say of what beat them.)
+					const once = { damage: 400, punches: 0, kicks: 0, by: { skywardElbow: 12 } };
+					const beaten = [
+						{ cause: "through", times: 12, ...once } as const,
+						{ cause: "down", times: 12, ...once } as const,
+					];
+					if (winner === 1) app.match.results.push({ winner, how: "ko", perfect: false, beaten });
+					// (And written down, so that it can be watched, kept and sent from there.)
+					else app.match.results.push({ winner, how: "ko", perfect: false });
+					Object.assign(app, { taped: tape.rounds.slice(0, 1) });
+					app.match.phase = "matchOver";
+					app.match.winner = winner;
+					app.frame(performance.now());
+					await new Promise((r) => setTimeout(r, 700));
+					check("result");
+				};
+				await over(0);
 				press("title");
 				app.frame(performance.now());
-			}
-			// And a fight's own: paused, and over (which answers to no key for a moment).
-			title();
-			press("training");
-			await app.startMatch(0, "normal", 1);
-			key("Escape");
-			check("pause");
-			press("resume");
-			press("training");
-			await app.startLadder(0);
-			key("Escape");
-			press("title");
-			check("sure");
-			press("notSure");
-			press("resume");
-			/** The match over, and its result up. */
-			const over = async (winner: 0 | 1) => {
-				await app.startMatch(0, "normal", 1);
+				press("training");
+				// Two people's: paused, with the gamepad of one of them gone; and over.
+				await app.startVersus([0, 2], ["keyboard", 0]);
+				key("Escape");
+				app.frame(performance.now());
+				check("pause");
+				press("resume");
 				if (!app.match) throw new Error("no match");
-				// (Lost, with the longest there is to say of what beat them.)
-				const once = { damage: 400, punches: 0, kicks: 0, by: { skywardElbow: 12 } };
-				const beaten = [
-					{ cause: "through", times: 12, ...once } as const,
-					{ cause: "down", times: 12, ...once } as const,
-				];
-				if (winner === 1) app.match.results.push({ winner, how: "ko", perfect: false, beaten });
 				app.match.phase = "matchOver";
-				app.match.winner = winner;
+				app.match.winner = 1;
 				app.frame(performance.now());
 				await new Promise((r) => setTimeout(r, 700));
 				check("result");
-			};
-			await over(0);
-			press("title");
-			app.frame(performance.now());
-			press("training");
-			// Two people's: paused, with the gamepad of one of them gone; and over.
-			await app.startVersus([0, 2], ["keyboard", 0]);
-			key("Escape");
-			app.frame(performance.now());
-			check("pause");
-			press("resume");
-			if (!app.match) throw new Error("no match");
-			app.match.phase = "matchOver";
-			app.match.winner = 1;
-			app.frame(performance.now());
-			await new Promise((r) => setTimeout(r, 700));
-			check("result");
-			press("title");
-			app.frame(performance.now());
-			press("training");
-			// The drill for what beat them: its pause menu, and what it says once it's done.
-			await over(1);
-			press("drill");
-			await new Promise((r) => setTimeout(r, 0));
-			key("Escape");
-			check("pause");
-			press("resume");
-			app.lesson?.next();
-			app.frame(performance.now());
-			await new Promise((r) => setTimeout(r, 700));
-			check("drilled");
-			press("title");
-			app.frame(performance.now());
-			return wrong;
-		}, size);
+				press("title");
+				app.frame(performance.now());
+				press("training");
+				// A fight somebody has sent; it's from another game, so being played through first; and one being watched, paused
+				// and over.
+				key("Escape");
+				press("title");
+				app.frame(performance.now());
+				location.hash = `fight=${sent}`;
+				for (let i = 0; i < 100 && menu.dataset.screen !== "sent"; i++) await new Promise((r) => setTimeout(r, 10));
+				check("sent");
+				press("watchFight");
+				check("checking");
+				press("stopFilm");
+				await new Promise((r) => setTimeout(r, 50));
+				press("title");
+				press("training");
+				await app.watch(tape as never);
+				key("Escape");
+				check("pause");
+				press("resume");
+				if (!app.match) throw new Error("no match");
+				app.match.phase = "matchOver";
+				app.match.winner = 1;
+				app.frame(performance.now());
+				await new Promise((r) => setTimeout(r, 700));
+				check("watched");
+				press("title");
+				app.frame(performance.now());
+				press("training");
+				// The drill for what beat them: its pause menu, and what it says once it's done.
+				await over(1);
+				press("drill");
+				await new Promise((r) => setTimeout(r, 0));
+				key("Escape");
+				check("pause");
+				press("resume");
+				app.lesson?.next();
+				app.frame(performance.now());
+				await new Promise((r) => setTimeout(r, 700));
+				check("drilled");
+				press("title");
+				app.frame(performance.now());
+				return wrong;
+			},
+			{ size, sent: fights[0] as string, tape: unfought(4, 3) },
+		);
 		expect(wrong, `${width} × ${height}, words at ${100 + 50 * size}%`).toEqual([]);
 	}
 });

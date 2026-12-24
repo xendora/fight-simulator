@@ -27,6 +27,9 @@ import {
 	type QualityName,
 	startAt,
 } from "./render/quality";
+import { fightIn } from "./replay/link";
+import { Shelf } from "./replay/shelf";
+import { glanceAt } from "./replay/tape";
 import { UNREPLAYED } from "./round";
 import { DUMMY_MODES } from "./sim/ai/trainingDummy";
 import type { SimEvent } from "./sim/events";
@@ -40,6 +43,7 @@ import { Menu } from "./ui/menu";
 import { MovieFrame, movieCard } from "./ui/movieFrame";
 import { ProgressHud } from "./ui/progressHud";
 import { fitPage } from "./ui/size";
+import { WatchTag } from "./ui/watchTag";
 
 declare global {
 	interface Window {
@@ -100,8 +104,13 @@ export async function startGame(progress: (done: number, doing: string) => void)
 		painted: () => paintingsReady((share) => progress(0.52 + 0.13 * share, "Painting the city")),
 	});
 	progress(0.65, "Building the city");
-	// Brickwork: ?bricks=1 or 0, otherwise the player's choice, otherwise off. Fixed for the page.
-	const bricks = params.get("bricks") ?? readSetting(store, "fight.bricks");
+	// A fight somebody has sent, if that's what the address is of (see src/replay/link.ts).
+	const sent = fightIn(location.hash);
+	const seen = sent && glanceAt(sent);
+	const laid = seen && typeof seen !== "string" ? seen.rounds[0]?.start.brickwork : undefined;
+	// Brickwork: ?bricks=1 or 0, otherwise as a fight that was sent had it, otherwise the player's choice, otherwise off.
+	// Fixed for the page.
+	const bricks = params.get("bricks") ?? (laid === undefined ? readSetting(store, "fight.bricks") : laid ? "1" : "0");
 	// Each visit starts somewhere new, by how many fights have been begun on this browser (or from ?seed=7).
 	const last = loadProfile(store).last;
 	const given = Number(params.get("seed"));
@@ -290,8 +299,10 @@ export async function startGame(progress: (done: number, doing: string) => void)
 		day && /^\d{4}-\d{2}-\d{2}$/.test(day) ? () => new Date(`${day}T12:00:00Z`) : undefined,
 	);
 	menu.meet(keeper);
+	menu.shelf = new Shelf(store);
 	const progressHud = new ProgressHud(element("hud"), app, keeper, hud);
 	const keyStrip = new KeyStrip(element("hud"), app, keeper);
+	const watchTag = new WatchTag(element("hud"), app);
 	hud.knows = (what) => keeper.profile.tried.includes(what);
 	hud.onLearned = (what) => keeper.used(what);
 	menu.onSound = (what) => sfx.ui(what);
@@ -366,6 +377,7 @@ export async function startGame(progress: (done: number, doing: string) => void)
 		hud.update(app.sim, gameDt);
 		progressHud.update(gameDt);
 		keyStrip.update();
+		watchTag.update();
 		// (While a film is made, its frames get the titles drawn in: none over the page.)
 		movieFrame.update(filming ? null : movieCard(app));
 		menu.update();
@@ -408,8 +420,8 @@ export async function startGame(progress: (done: number, doing: string) => void)
 					: MUSIC_LEVELS.floor + (1 - MUSIC_LEVELS.floor) * app.heat.level;
 		const scored = style === "action";
 		sfx.setMusic(scored && !app.settings.paused, intensity, owner ? piece : piece + 1, !owner);
-		// (Nobody's playing in cinematic mode, or there are two who are: whoever wins, it's won.)
-		calls.frame(m, over && scored, app.mode === "cinematic" || app.forTwo);
+		// (Nobody's playing, but watching, or there are two who are: whoever wins, it's won.)
+		calls.frame(m, over && scored, app.watched || app.forTwo);
 		sfx.setMovie(movie ? style : null);
 		if (movie && !app.settings.paused)
 			sfx.movieFrame({
@@ -514,6 +526,12 @@ export async function startGame(progress: (done: number, doing: string) => void)
 	else if (params.has("cinematic")) await app.startCinematic();
 	else if (params.has("movie")) await app.startMovie(sceneById(params.get("movie")) ?? SCENES[0]);
 	else menu.show("title");
+	// A fight that was sent: opened on, or (an address changed for another in the same page) told of when there's a moment.
+	if (sent) menu.openLink(sent);
+	window.addEventListener("hashchange", () => {
+		const text = fightIn(location.hash);
+		if (text) menu.openLink(text);
+	});
 	app.start();
 	progress(1, "Ready");
 	window.__fight = {

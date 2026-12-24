@@ -10,6 +10,7 @@ import { LOOK_NAMES, type LookName } from "../content/looks";
 import { OUTLINES } from "../content/outlines";
 import { tollOf } from "../content/paper";
 import { OWN_POWER, POWER_NAMES } from "../content/power";
+import { REPLAYS, type WatchedFrom } from "../content/replays";
 import { SCENES, type Scene, sceneById } from "../content/scenes";
 import { wearing } from "../content/suits";
 import { isBent, PLAIN_TERMS, readTerms, type Terms } from "../content/terms";
@@ -34,8 +35,13 @@ import { browserStore, exportCode, importCode, readSetting, writeSetting } from 
 import { TRIALS } from "../progress/trial";
 import { look } from "../render/look";
 import { QUALITY_CHOICES } from "../render/quality";
+import { linkTo } from "../replay/link";
+import { holds } from "../replay/play";
+import type { Shelf } from "../replay/shelf";
+import { glanceAt, readTape, sameRules, type TapedRound, writeTape } from "../replay/tape";
 import { DUMMY_MODES, type DummyMode } from "../sim/ai/trainingDummy";
 import type { ButtonName } from "../sim/input";
+import { CANT, checkingScreen, fightsScreen, sentScreen, watchedScreen, watchPause } from "./fightsScreen";
 import { frontPage } from "./frontPage";
 import { moveListHtml } from "./hud";
 import {
@@ -86,7 +92,11 @@ type Screen =
 	| "records"
 	| "movie"
 	| "filming"
-	| "clip";
+	| "clip"
+	| "fights"
+	| "sent"
+	| "checking"
+	| "watched";
 
 /** Remember a setting, if this browser keeps anything. */
 const remember = (key: string, value: string) => writeSetting(browserStore(), key, value);
@@ -324,6 +334,18 @@ export class Menu {
 	 * that's been made (a share has to come straight from a press of a button, and making one takes longer than that).
 	 */
 	onClip: ((how: "make" | "share" | "save") => void) | null = null;
+	/** The fights there have been, to watch again (null: there's nowhere for them). */
+	shelf: Shelf | null = null;
+	/** As text (see replay/tape.ts): the one whose result is up, the one being watched, and one somebody has sent. */
+	private fought: string | null = null;
+	private watched: string | null = null;
+	private sent: string | null = null;
+	/** The one whose last round a link has just been copied to, as all of it's a long one. */
+	private cutShort: string | null = null;
+	/** One from another version of the game, being played through unseen: to stop it. */
+	private checking: AbortController | null = null;
+	/** Where the list of them was opened from. */
+	private fightsFrom: "records" | "movie" = "records";
 	/** A word on the clip for the result screen (saved, shared, or what went wrong), and whether one waits to be shared. */
 	clipNote = "";
 	clipWaiting = false;
@@ -508,7 +530,8 @@ export class Menu {
 		this.readPads(gone || (other && this.screen === "keys"));
 		if (gone) this.show("pause");
 		else if (this.screen === "two") this.seated();
-		const over = this.app.match?.phase === "matchOver";
+		// (Or all there is of one being watched has been.)
+		const over = this.app.match?.phase === "matchOver" || this.app.watching?.over === true;
 		if (over && !this.shownResult) this.bringResult();
 		if (!over) this.shownResult = false;
 		// Every lesson done (or skipped): said so, and remembered, so the title stops putting the lessons first. (A drill
@@ -532,7 +555,11 @@ export class Menu {
 		this.byHand = "";
 		this.clipNote = "";
 		this.clipWaiting = false;
-		this.bringUp("result");
+		// (Written down now, with nothing going on, not as its last blow landed.)
+		const tape = this.app.tapeOf(this.keeper?.today ?? new Date().toISOString().slice(0, 10));
+		this.fought = tape && writeTape(tape);
+		if (this.fought) this.shelf?.put(this.fought);
+		this.bringUp(this.app.mode === "watch" ? "watched" : "result");
 		if (this.app.mode !== "match") return;
 		this.keeper?.told();
 		// (The next match is at the level this one has moved to, unless they choose another.)
@@ -570,6 +597,8 @@ export class Menu {
 				return;
 			}
 			this.app.settings.paused = true;
+			this.note = "";
+			this.byHand = "";
 			this.show("pause");
 		} else if (this.settling) return;
 		// (Sitting down to a fight, whoever has the keyboard takes back that they're ready, and then gets up.)
@@ -585,11 +614,24 @@ export class Menu {
 		else if (this.screen === "terms") this.act("select");
 		else if (this.screen === "controls" || this.screen === "options") this.act("back");
 		else if (
-			["select", "two", "daily", "ladder", "survival", "challenges", "records", "movie", "learned", "drilled"].includes(
-				this.screen,
-			)
+			[
+				"select",
+				"two",
+				"daily",
+				"ladder",
+				"survival",
+				"challenges",
+				"records",
+				"movie",
+				"learned",
+				"drilled",
+				"sent",
+				"watched",
+			].includes(this.screen)
 		)
 			this.act("title");
+		else if (this.screen === "fights") this.act("fightsBack");
+		else if (this.screen === "checking") this.act("stopFilm");
 	}
 
 	/** Whoever was playing isn't there (another window has the keyboard, or the gamepad has gone): the fight waits. */
@@ -898,9 +940,10 @@ export class Menu {
 
 	/**
 	 * Copy something, and say so once the browser has (it can refuse, and takes a moment to say). If it won't, the
-	 * thing itself is shown, to be copied by hand. `button` is the one that was pressed, which keeps the focus.
+	 * thing itself is shown, to be copied by hand. `button` is the one that was pressed (what it does, and after a colon
+	 * what with), which keeps the focus.
 	 */
-	private copy(text: string | null | undefined, button: string): void {
+	private copy(text: string | null | undefined, button: string, done = "Copied."): void {
 		if (!text) return;
 		const screen = this.screen;
 		const say = (note: string, byHand = "") => {
@@ -908,14 +951,88 @@ export class Menu {
 			this.note = note;
 			this.byHand = byHand;
 			this.show(screen);
-			const at = byHand ? "textarea" : `button[data-do="${button}"]`;
+			const at = byHand ? "textarea" : `button[data-do="${button.replace(":", '"][data-arg="')}"]`;
 			this.el.querySelector<HTMLElement>(at)?.focus();
 			this.el.querySelector("textarea")?.select();
 		};
 		const copied = navigator.clipboard?.writeText(text);
 		const wont = () => say("This browser won't copy it for you. Here it is, to copy by hand:", text);
-		if (copied) copied.then(() => say("Copied."), wont);
+		if (copied) copied.then(() => say(done), wont);
 		else wont();
+	}
+
+	/**
+	 * A fight, by what a button of its has with it: its place on the shelf, or the one just fought, being watched, or sent.
+	 */
+	private fightAt(arg: string | undefined): string | null {
+		if (arg === "fought") return this.fought;
+		if (arg === "watched") return this.watched;
+		if (arg === "sent") return this.sent;
+		return this.shelf?.fights[Number(arg)]?.text ?? null;
+	}
+
+	/**
+	 * Somebody has sent a fight: the address they gave has it (see `linkTo`). It's told of on a screen of its own, from the
+	 * title: in the middle of something else, once they're back there.
+	 */
+	openLink(text: string): void {
+		this.sent = text;
+		if (this.app.mode === "attract") {
+			this.note = "";
+			this.byHand = "";
+			this.show("sent");
+		}
+	}
+
+	/** What was sent has been seen to: the address is the game's own again. */
+	private linkDone(): void {
+		this.sent = null;
+		if (location.hash) history.replaceState(null, "", location.pathname + location.search);
+	}
+
+	/** Watch a fight again: at once, if it was fought by this very game's rules; otherwise once it's found to come out right. */
+	private async watchFight(text: string): Promise<void> {
+		const { app } = this;
+		const from = this.screen;
+		const cant = (why: keyof typeof CANT) => {
+			this.note = CANT[why];
+			this.show(from);
+		};
+		const tape = readTape(text);
+		if (typeof tape === "string") {
+			cant(tape);
+			return;
+		}
+		// (Brick walls are laid as the page is made, or not: it's made again, on this fight, if that's not as it had them.)
+		const { brickwork } = (tape.rounds[0] as TapedRound).start;
+		if (brickwork !== app.settings.brickwork) {
+			const url = new URL(linkTo(tape, location.href).link);
+			url.search = location.search;
+			url.searchParams.set("bricks", brickwork ? "1" : "0");
+			url.hash = `fight=${text}`;
+			location.assign(url);
+			return;
+		}
+		if (!sameRules(text)) {
+			this.show("checking");
+			this.checking = new AbortController();
+			const { signal } = this.checking;
+			const same = await holds(tape, {
+				signal,
+				onProgress: (done) => this.filmProgress(done),
+				breathe: () => new Promise((r) => setTimeout(r, 0)),
+			}).catch(() => false);
+			this.checking = null;
+			if (!same) {
+				if (signal.aborted) this.show(from);
+				else cant("changed");
+				return;
+			}
+		}
+		this.linkDone();
+		this.watched = text;
+		this.show("none");
+		await app.watch(tape);
 	}
 
 	private act(what: string, arg?: string): void {
@@ -1142,12 +1259,84 @@ export class Menu {
 				void app.startMovie(scene);
 				break;
 			}
+			case "fights":
+				this.fightsFrom = this.screen === "movie" ? "movie" : "records";
+				this.note = "";
+				this.byHand = "";
+				this.show("fights");
+				break;
+			case "fightsBack":
+				this.show(this.fightsFrom);
+				break;
+			case "leaveFight":
+				// (Done with watching this one: back to the list, over the title's own fight.)
+				this.note = "";
+				this.byHand = "";
+				this.fightsFrom = "records";
+				this.show("fights");
+				void app.toTitle();
+				break;
+			case "watchFight": {
+				const text = this.fightAt(arg);
+				if (text) void this.watchFight(text);
+				break;
+			}
+			case "sendFight": {
+				const text = this.fightAt(arg);
+				const tape = text && readTape(text);
+				if (!tape || typeof tape === "string") break;
+				// (Too long for a chat message, it's the last round of it first, and all of it if that's asked for.)
+				const again = this.cutShort === text;
+				const { link, whole } = linkTo(tape, location.href, again);
+				this.cutShort = whole ? null : text;
+				const said = again
+					? "Copied: all of it. It's a long link, and some chats won't take it."
+					: whole
+						? "Copied. Whoever opens the link can watch it."
+						: "Copied: a link to its last round, short enough for any chat. Press again for all of it.";
+				this.copy(link, `${what}:${arg}`, said);
+				break;
+			}
+			case "keepFight": {
+				const text = this.fightAt(arg);
+				if (!text || !this.shelf) break;
+				const keep = !this.shelf.find(text)?.kept;
+				// (One of the player's own is there already. What isn't is somebody else's.)
+				if (keep && !this.shelf.find(text)) this.shelf.put(text, arg !== "fought");
+				const done = this.shelf.keep(text, keep);
+				this.byHand = "";
+				this.note = !done
+					? `There's room to keep ${REPLAYS.kept}: let one of them go first.`
+					: keep
+						? "Kept. It's with your fights, in Records."
+						: "";
+				this.show(this.screen);
+				this.el.querySelector<HTMLButtonElement>(`button[data-do="${what}"][data-arg="${arg}"]`)?.focus();
+				break;
+			}
+			case "dropFight": {
+				const text = this.fightAt(arg);
+				if (text) this.shelf?.drop(text);
+				this.show(this.screen);
+				break;
+			}
+			case "watchFrom":
+				app.watchFrom((arg as WatchedFrom | undefined) ?? "one");
+				this.show(this.screen);
+				this.el.querySelector<HTMLButtonElement>(`button[data-do="${what}"][data-arg="${arg}"]`)?.focus();
+				break;
+			case "pace":
+				app.settings.timeScale = Number(arg) || 1;
+				this.show(this.screen);
+				this.el.querySelector<HTMLButtonElement>(`button[data-do="${what}"][data-arg="${arg}"]`)?.focus();
+				break;
 			case "film": {
 				const scene = sceneById(arg);
 				if (scene) this.onFilm?.(scene);
 				break;
 			}
 			case "stopFilm":
+				this.checking?.abort();
 				this.onStopFilm?.();
 				break;
 			case "clip":
@@ -1312,11 +1501,13 @@ export class Menu {
 
 	/** Back to the title (the page loaded again, if a look or brickwork chosen in the middle of a fight is waiting for it). */
 	private toTitle(): void {
+		// (A fight sent in the middle of something else has waited for this. One that has been seen to is done with.)
+		if (this.screen === "sent") this.linkDone();
 		if (this.reloadDue) {
 			location.reload();
 			return;
 		}
-		this.show("title");
+		this.show(this.sent ? "sent" : "title");
 		void this.app.toTitle();
 	}
 
@@ -1372,7 +1563,7 @@ export class Menu {
 			`<h2>Movies</h2>
 			<table>${rows}</table>
 			<p class="menu-note">A fight played to a script, shot by a director: the script's own shots where it gives them, the director's where it doesn't. Making a film plays it again frame by frame and saves it as an MP4 (1920 × 800, 30 frames a second, with its sound); it takes a few minutes.</p>`,
-			`${note}<nav class="row">${btn("Back", "title", { row: "go" })}</nav>`,
+			`${note}<nav class="row">${btn("Back", "title", { row: "go" })}${this.shelf ? btn("Your fights", "fights", { row: "go" }) : ""}</nav>`,
 		);
 	}
 
@@ -1556,6 +1747,7 @@ export class Menu {
 			}
 			case "pause": {
 				if (app.mode === "training") return this.practiceScreen(btn);
+				if (app.watching) return watchPause(app, btn, said(this.note, this.byHand));
 				const restart =
 					app.mode === "lesson"
 						? app.drill
@@ -1588,6 +1780,24 @@ export class Menu {
 				return sureScreen(app, keeper, this.leaving.how, btn);
 			case "movie":
 				return this.movieScreen(btn);
+			case "fights":
+				return this.shelf ? fightsScreen(this.shelf, btn, said(this.note, this.byHand)) : "";
+			case "sent":
+				return sentScreen(
+					this.sent ? glanceAt(this.sent) : "broken",
+					Boolean(this.sent && this.shelf?.find(this.sent)?.kept),
+					btn,
+					said(this.note, this.byHand),
+				);
+			case "checking":
+				return checkingScreen(btn);
+			case "watched":
+				return watchedScreen(
+					app,
+					Boolean(this.watched && this.shelf?.find(this.watched)?.kept),
+					btn,
+					said(this.note, this.byHand),
+				);
 			case "learned":
 				return panel(
 					`<h1>${look().hud === "plain" ? "Ready" : "READY!"}</h1>
@@ -1695,6 +1905,10 @@ export class Menu {
 							: btn("Save the knockout", "clip", { arg: "make" })
 						: "";
 				const clipped = this.clipNote ? `<p class="menu-note" data-said>${this.clipNote}</p>` : "";
+				// (All of it, to watch again or to send: it's on the shelf by itself till others have come.)
+				const replay = this.fought
+					? `<nav class="row fought">${app.atStake || versus ? "" : btn("Watch it", "watchFight", { arg: "fought", row: "fought" })}${btn(this.shelf?.find(this.fought)?.kept ? "Kept" : "Keep it", "keepFight", { arg: "fought", row: "fought", on: this.shelf?.find(this.fought)?.kept === true })}${btn("Copy a link", "sendFight", { arg: "fought", row: "fought" })}</nav>`
+					: "";
 				// (What it did to the street's people. The same page however often this is written out.)
 				const toll = tollOf(m.results.flatMap((r) => (r.stats ? [r.stats.toll] : [])));
 				return panel(
@@ -1702,7 +1916,7 @@ export class Menu {
 					<h1>${head}</h1>
 					<p class="menu-note">${names[0]} ${m.wins[0]} – ${m.wins[1]} ${names[1]}${between ? between.tally : ` · ${watching ? "cinematic mode" : against}`}</p>
 					${beaten.body}${extras.body}
-					<table>${rounds}</table>
+					<table>${rounds}</table>${replay}
 					${keeper && !watching ? goalsBox(keeper, false) : ""}
 					</div>${frontPage(toll, names, app.roundStart.seed)}</div>`,
 					`${noted}${clipped}<nav>${go}${beaten.nav}${clip}${extras.nav}${change}${btn("Title", "title")}</nav>`,

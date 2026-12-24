@@ -5,6 +5,7 @@ import { LESSONS } from "../src/content/lessons";
 import { OUTLINES } from "../src/content/outlines";
 import { SITUATIONS } from "../src/content/situations";
 import { trialsFor } from "../src/progress/trial";
+import { unfought } from "../tests/support/fights";
 
 /**
  * Accessibility: everything under it works in the middle of a fight, from the pause menu, without the page being
@@ -91,7 +92,7 @@ for (const look of ["gritty", "comic"] as const)
 		await load(page, `&look=${look}`);
 		// What each of them says, as it's written for it (with no fight built for any).
 		const panels = await page.evaluate(
-			async ({ lessons, drills, cause, trials }) => {
+			async ({ lessons, drills, cause, trials, tape }) => {
 				const { app } = window.__fight as Handle;
 				app.view.renderer.setAnimationLoop(null);
 				app.restart = async () => true;
@@ -115,6 +116,9 @@ for (const look of ["gritty", "comic"] as const)
 					await app.startTrial(path);
 					write(".hud-trial", path.inputs);
 				}
+				// (And what's along the foot of a fight that's watched again.)
+				await app.watch(tape as never);
+				write(".hud-watch", "a fight watched again");
 				return written;
 			},
 			{
@@ -122,6 +126,7 @@ for (const look of ["gritty", "comic"] as const)
 				drills: Object.values(CAUSES).map((c) => c.drill),
 				cause: Object.keys(CAUSES)[0] as CauseId,
 				trials: heroes().flatMap((h) => trialsFor(h.moveset)),
+				tape: unfought(4),
 			},
 		);
 		expect(new Set(panels.map((p) => p.html)).size).toBeGreaterThan(40);

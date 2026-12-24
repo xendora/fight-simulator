@@ -85,10 +85,10 @@ const frameOf = (s: StructureDef): [THREE.Vector4, THREE.Vector4, THREE.Vector4]
 	];
 };
 
-/** One building's, for a material of its own. */
-export function roomFrame(s: StructureDef): RoomFrame {
+/** One building's, for a material of its own (`value`: what each is asked for with, if that's shared: see `Alike`). */
+export function roomFrame(s: StructureDef, value = uniform): RoomFrame {
 	const [foot, cells, rows] = frameOf(s);
-	return { foot: uniform(foot), cells: uniform(cells), rows: uniform(rows) };
+	return { foot: value(foot), cells: value(cells), rows: value(rows) };
 }
 
 /** How much taller a top storey can be than the ones under it (metres). */

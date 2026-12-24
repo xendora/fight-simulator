@@ -1,6 +1,7 @@
 import { DASH, DUCK } from "../../content/flow";
 import { MOVES, type MoveId } from "../../content/moves";
 import type { Go } from "../../content/scenes";
+import * as maths from "../../maths";
 import { PARRY_WINDOW } from "../combat";
 import type { FighterState } from "../fighter";
 import { Button, type InputFrame, makeInput, NEUTRAL } from "../input";
@@ -124,7 +125,7 @@ export class Trade {
 			}
 			const dx = other.pos.x - self.pos.x;
 			const dz = other.pos.z - self.pos.z;
-			const d = Math.hypot(dx, dz) || 1;
+			const d = maths.hypot(dx, dz) || 1;
 			const dash = go.dash && d > DASH.from + 0.1;
 			const run = go.inputs.startsWith("run");
 			if (!dash && !run && d > CLOSE * (go.inputs.startsWith("→") ? 1.35 : 1)) return makeInput(dx / d, dz / d, 0);
@@ -167,7 +168,7 @@ export class Trade {
 		const how = this.meant(go, striking || this.blow < 0 ? this.blow : this.blow + 1);
 		const dx = them.pos.x - self.pos.x;
 		const dz = them.pos.z - self.pos.z;
-		const d = Math.hypot(dx, dz) || 1;
+		const d = maths.hypot(dx, dz) || 1;
 		// (A guard put up just as a blow lands is a parry: so it's up well before, and kept up.)
 		if (how === "b") {
 			const held = self.action.kind === "guard" || self.action.kind === "blockstun";

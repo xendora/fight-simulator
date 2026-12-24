@@ -1,3 +1,5 @@
+import * as maths from "../maths";
+
 /**
  * The front of a shockwave as it stood for one tick: the band it crossed
  * (`from` to `to` metres out from where it began), spreading as it goes.
@@ -48,7 +50,7 @@ export function inFront(w: Readonly<Front>, x: number, y: number, z: number, pad
 
 /** How far out a point is from where a wave began: along the ground, or straight there for one that's aimed down. */
 export function outTo(w: Readonly<Pick<Front, "x" | "y" | "z" | "dirY">>, x: number, y: number, z: number): number {
-	return w.dirY < 0 ? Math.hypot(x - w.x, y - w.y, z - w.z) : Math.hypot(x - w.x, z - w.z);
+	return w.dirY < 0 ? maths.hypot(x - w.x, y - w.y, z - w.z) : maths.hypot(x - w.x, z - w.z);
 }
 
 /** How much of the way a wave goes is along the ground: 1 for a level one, less the further down it's aimed. */

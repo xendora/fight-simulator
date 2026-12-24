@@ -1,5 +1,6 @@
 import { CROWD } from "../content/crowd";
 import { BOLTS, BRUTE, SHADE, type ShadeKind, SLINGER } from "../content/shades";
+import * as maths from "../maths";
 import type { Person, Threat } from "./crowd";
 import type { Rng } from "./rng";
 import type { Vec3 } from "./vec";
@@ -122,7 +123,7 @@ export function threatens(p: Readonly<Person>): boolean {
 function inSight(p: Readonly<Person>, foe: Readonly<Threat>): boolean {
 	const dx = p.x - foe.x;
 	const dz = p.z - foe.z;
-	const d = Math.hypot(dx, dz) || 1;
+	const d = maths.hypot(dx, dz) || 1;
 	const { facing, ahead } = foe;
 	if (facing && dx * facing.x + dz * facing.z <= SHADE.front * d) return false;
 	return !ahead || dx * ahead.x + dz * ahead.z > 0;
@@ -166,7 +167,7 @@ export class Shades {
 		brutes = 0,
 		slingers = 0,
 	): void {
-		const l = Math.hypot(dirX, dirZ) || 1;
+		const l = maths.hypot(dirX, dirZ) || 1;
 		const fx = dirX / l;
 		const fz = dirZ / l;
 		let placed = 0;
@@ -184,7 +185,7 @@ export class Shades {
 			p.vy = 0;
 			p.vz = 0;
 			p.tumble = 0;
-			p.heading = Math.atan2(fx, fz);
+			p.heading = maths.atan2(fx, fz);
 			p.shade = foe;
 			p.doomed = false;
 			p.doomedBy = null;
@@ -226,7 +227,7 @@ export class Shades {
 		let nearest = range;
 		for (const p of this.people) {
 			if (p.mood !== "rush" || p.shade !== foe) continue;
-			const d = Math.hypot(p.x - at.x, p.z - at.z);
+			const d = maths.hypot(p.x - at.x, p.z - at.z);
 			if (d < nearest) {
 				nearest = d;
 				best = p;
@@ -244,7 +245,7 @@ export class Shades {
 		for (const [k, p] of this.people.entries()) {
 			const h = p.haunt;
 			if (!h || p.mood !== "rush" || p.shade !== foe) continue;
-			const d = Math.hypot(p.x - at.x, p.z - at.z);
+			const d = maths.hypot(p.x - at.x, p.z - at.z);
 			if (p.swing > HOME && d <= SHADE.reach + 0.6) say(k, p.x, p.z, "claw", p.swing - HOME, h.since);
 			if (h.kind !== "brute" || (h.spent && h.charge > 0)) continue;
 			if (h.charge > 0) {
@@ -255,7 +256,7 @@ export class Shades {
 		}
 		for (const b of this.bolts) {
 			if (b.back || b.foe !== foe) continue;
-			const d = Math.hypot(b.x - at.x, b.z - at.z);
+			const d = maths.hypot(b.x - at.x, b.z - at.z);
 			if ((at.x - b.x) * b.vx + (at.z - b.z) * b.vz > 0)
 				say(b.from, b.x, b.z, "slinger", d / SLINGER.speed, SLINGER.gather + SLINGER.lasts - b.left);
 		}
@@ -346,12 +347,12 @@ export class Shades {
 		const speed = SLINGER.speed * SLINGER.back;
 		if (from?.haunt && from.mood === "rush") {
 			// (Where it'll have got to by then.)
-			const soon = Math.hypot(from.x - b.x, from.z - b.z) / speed;
+			const soon = maths.hypot(from.x - b.x, from.z - b.z) / speed;
 			x = from.x + from.vx * soon - b.x;
 			y = from.y + 1.1 * from.scale - b.y;
 			z = from.z + from.vz * soon - b.z;
 		}
-		const l = Math.hypot(x, y, z) || 1;
+		const l = maths.hypot(x, y, z) || 1;
 		b.vx = (x / l) * speed;
 		b.vy = (y / l) * speed;
 		b.vz = (z / l) * speed;
@@ -373,7 +374,7 @@ export class Shades {
 		let crowding = 0;
 		for (const p of this.people) {
 			const foe = p.mood === "rush" && p.haunt?.kind === "claw" ? threats[p.shade] : undefined;
-			if (foe && Math.hypot(foe.x - p.x, foe.z - p.z) < SHADE.reach + 0.35) crowding++;
+			if (foe && maths.hypot(foe.x - p.x, foe.z - p.z) < SHADE.reach + 0.35) crowding++;
 		}
 		for (let k = 0; k < Math.min(active, this.people.length); k++) {
 			const p = this.people[k] as Person;
@@ -384,7 +385,7 @@ export class Shades {
 			// (One more on its way in: the next waits its turn.)
 			if (coming && crowding < SHADE.most) {
 				const foe = threats[p.shade];
-				if (foe && Math.hypot(foe.x - p.x, foe.z - p.z) < SHADE.wait + 0.5) crowding++;
+				if (foe && maths.hypot(foe.x - p.x, foe.z - p.z) < SHADE.wait + 0.5) crowding++;
 			}
 		}
 		for (let i = this.bolts.length - 1; i >= 0; i--) this.fly(this.bolts[i] as Bolt, dt);
@@ -435,7 +436,7 @@ export class Shades {
 		}
 		const dx = foe.x - p.x;
 		const dz = foe.z - p.z;
-		const d = Math.hypot(dx, dz) || 1;
+		const d = maths.hypot(dx, dz) || 1;
 		if (d < CROWD.bowlRange && foe.speed > CROWD.killSpeed) {
 			this.down(p, (-dx / d) * 6, 4.5, (-dz / d) * 6, foe.by ?? null);
 			return;
@@ -499,7 +500,7 @@ export class Shades {
 			const ga =
 				(across && Math.abs(aside) < SHADE.round * 0.7 && Math.abs(along) < SHADE.round ? along : off * p.side) - along;
 			const gb = wide - aside;
-			const gl = Math.hypot(ga, gb);
+			const gl = maths.hypot(ga, gb);
 			const speed = Math.min(p.patience, gl * 6);
 			if (gl > 0.05) {
 				vx = ((ga * ux - gb * uz) / gl) * speed;
@@ -518,7 +519,7 @@ export class Shades {
 			if (o === p || o.mood !== "rush") continue;
 			const ox = p.x - o.x;
 			const oz = p.z - o.z;
-			const od = Math.hypot(ox, oz);
+			const od = maths.hypot(ox, oz);
 			if (od >= 0.75 || od < 1e-4) continue;
 			vx += (ox / od) * (0.75 - od) * 8;
 			vz += (oz / od) * (0.75 - od) * 8;
@@ -527,12 +528,12 @@ export class Shades {
 		p.vz = vz;
 		p.x += vx * dt;
 		p.z += vz * dt;
-		const after = Math.hypot(foe.x - p.x, foe.z - p.z) || 1;
+		const after = maths.hypot(foe.x - p.x, foe.z - p.z) || 1;
 		if (after < SHADE.least && Math.abs(foe.y - p.y) < 1.6) {
 			p.x = foe.x + ((p.x - foe.x) / after) * SHADE.least;
 			p.z = foe.z + ((p.z - foe.z) / after) * SHADE.least;
 		}
-		p.stride += Math.hypot(vx, vz) * dt * 2.4;
+		p.stride += maths.hypot(vx, vz) * dt * 2.4;
 	}
 
 	/** Stands off, puts its head down, and charges. */
@@ -549,7 +550,7 @@ export class Shades {
 		if (h.reel > 0) {
 			// On its heels: sliding to a stop, and nothing more.
 			h.reel -= dt;
-			const slow = Math.exp(-5 * dt);
+			const slow = maths.exp(-5 * dt);
 			p.vx *= slow;
 			p.vz *= slow;
 			p.x += p.vx * dt;
@@ -573,7 +574,7 @@ export class Shades {
 			p.x += p.vx * dt;
 			p.z += p.vz * dt;
 			p.stride += BRUTE.run * dt * 1.7;
-			if (!h.spent && Math.hypot(foe.x - p.x, foe.z - p.z) < BRUTE.reach + (foe.radius ?? 0.4))
+			if (!h.spent && maths.hypot(foe.x - p.x, foe.z - p.z) < BRUTE.reach + (foe.radius ?? 0.4))
 				this.blows.push({
 					k,
 					kind: "brute",
@@ -592,8 +593,8 @@ export class Shades {
 			p.vz = 0;
 			if (h.gather > BRUTE.gather * (1 - BRUTE.aims)) turnTo(p, nx, nz, 5, dt);
 			if (h.gather > 0) return;
-			p.goalX = Math.sin(p.heading);
-			p.goalZ = Math.cos(p.heading);
+			p.goalX = maths.sin(p.heading);
+			p.goalZ = maths.cos(p.heading);
 			h.gather = 0;
 			h.charge = d + BRUTE.past;
 			h.spent = false;
@@ -638,7 +639,7 @@ export class Shades {
 			h.rest = SLINGER.rest;
 			const from = { x: p.x + nx * 0.45, y: p.y + 1.32 * p.scale, z: p.z + nz * 0.45 };
 			const to = { x: foe.x, y: foe.y + (foe.tall ?? 1.8) * SLINGER.at, z: foe.z };
-			const l = Math.hypot(to.x - from.x, to.y - from.y, to.z - from.z) || 1;
+			const l = maths.hypot(to.x - from.x, to.y - from.y, to.z - from.z) || 1;
 			this.bolts.push({
 				...from,
 				vx: ((to.x - from.x) / l) * SLINGER.speed,
@@ -684,7 +685,7 @@ export class Shades {
 	/** Its fire a tick on: till it goes out, against something solid or (sent back) against one of them. */
 	private fly(b: Bolt, dt: number): void {
 		b.left -= dt;
-		const speed = Math.hypot(b.vx, b.vz) || 1;
+		const speed = maths.hypot(b.vx, b.vz) || 1;
 		const on = speed * dt;
 		const low = { x: b.x, y: b.y - 1, z: b.z };
 		const met = this.along(low, b.vx / speed, b.vz / speed, on + SLINGER.radius) < on + SLINGER.radius;
@@ -699,7 +700,7 @@ export class Shades {
 		if (!b.back) return;
 		for (const p of this.people) {
 			if (!p.haunt || (p.mood !== "rush" && p.mood !== "rank") || p.left < 0 || p.shade !== b.foe) continue;
-			if (Math.hypot(p.x - b.x, p.z - b.z) > SLINGER.radius + CROWD.radius * p.scale) continue;
+			if (maths.hypot(p.x - b.x, p.z - b.z) > SLINGER.radius + CROWD.radius * p.scale) continue;
 			if (b.y < p.y || b.y > p.y + 1.9 * p.scale) continue;
 			this.down(p, (b.vx / speed) * 6, 4, (b.vz / speed) * 6, b.foe);
 			this.spend(b, true);
@@ -710,8 +711,8 @@ export class Shades {
 
 /** Turned toward that way, no faster than `rate` (radians a second). */
 function turnTo(p: Person, nx: number, nz: number, rate: number, dt: number): void {
-	const turn = Math.atan2(nx, nz) - p.heading;
-	p.heading += Math.max(-rate * dt, Math.min(rate * dt, Math.atan2(Math.sin(turn), Math.cos(turn))));
+	const turn = maths.atan2(nx, nz) - p.heading;
+	p.heading += Math.max(-rate * dt, Math.min(rate * dt, maths.atan2(maths.sin(turn), maths.cos(turn))));
 }
 
 /** Everything in one list, handed over into another. */

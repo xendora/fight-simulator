@@ -1,6 +1,7 @@
 import { bodyScale } from "../content/fighters";
 import { HOLD, LIFT, liftTip, PROP_SPECS, type PropKind } from "../content/props";
 import { between, carriedAs, heldHigh, isPost, type Quat, turned } from "../content/swings";
+import * as maths from "../maths";
 import { type FighterState, forwardOf } from "./fighter";
 import type { Vec3 } from "./vec";
 
@@ -65,23 +66,23 @@ export function squareOn(
 ): number {
 	let dx = near.x - pos.x;
 	let dz = near.z - pos.z;
-	if (Math.hypot(dx, dz) < 0.05) {
+	if (maths.hypot(dx, dz) < 0.05) {
 		dx = at.x - pos.x;
 		dz = at.z - pos.z;
 	}
-	const far = Math.hypot(dx, dz) || 1;
+	const far = maths.hypot(dx, dz) || 1;
 	let best = 0;
-	let way = Math.atan2(dx, dz);
+	let way = maths.atan2(dx, dz);
 	const { half, round } = PROP_SPECS[kind];
 	if (round || upright(kind, lay) || Math.max(half.x, half.y, half.z) < LIFT.broad)
-		return Math.atan2(at.x - pos.x, at.z - pos.z);
+		return maths.atan2(at.x - pos.x, at.z - pos.z);
 	for (const a of axes(lay)) {
-		const flat = Math.hypot(a.x, a.z);
+		const flat = maths.hypot(a.x, a.z);
 		if (flat < 0.7) continue;
 		const along = (a.x * dx + a.z * dz) / (flat * far);
 		if (Math.abs(along) <= best) continue;
 		best = Math.abs(along);
-		way = Math.atan2(a.x * Math.sign(along), a.z * Math.sign(along));
+		way = maths.atan2(a.x * Math.sign(along), a.z * Math.sign(along));
 	}
 	return way;
 }
@@ -105,7 +106,7 @@ export function heldTurn(kind: PropKind, lay: Readonly<Quat>, heading: number, w
 		least = same;
 		best = start + t;
 	}
-	return Math.atan2(Math.sin(best), Math.cos(best));
+	return maths.atan2(maths.sin(best), maths.cos(best));
 }
 
 /**
@@ -113,8 +114,8 @@ export function heldTurn(kind: PropKind, lay: Readonly<Quat>, heading: number, w
  * from it, too near to bend for it), and along that till they're in front of it.
  */
 export function stepsTo(f: Readonly<FighterState>, from: Readonly<Lifted>): { x: number; z: number } {
-	const x = Math.sin(from.way);
-	const z = Math.cos(from.way);
+	const x = maths.sin(from.way);
+	const z = maths.cos(from.way);
 	const { half } = PROP_SPECS[f.holdingKind ?? "crate"];
 	const dx = from.x - f.pos.x;
 	const dz = from.z - f.pos.z;
@@ -153,8 +154,8 @@ export function liftGone(gone: number): {
 function postAt(f: Readonly<FighterState>, from: Readonly<Lifted>, gone: number): { at: Vec3; q: Quat } {
 	const kind = f.holdingKind ?? "lamp";
 	const size = bodyScale(f.def);
-	const x = Math.sin(from.way);
-	const z = Math.cos(from.way);
+	const x = maths.sin(from.way);
+	const z = maths.cos(from.way);
 	const { near, over, s } = liftGone(gone);
 	const part = ([a, b]: readonly [number, number]) => smooth(clamp((s - a) / (b - a)));
 	const along = axes(from.lay)[1];
@@ -194,8 +195,8 @@ export function liftedAt(f: Readonly<FighterState>, from: Readonly<Lifted>, gone
 	if (isPost(kind)) return postAt(f, from, gone);
 	const { half } = PROP_SPECS[kind];
 	const size = bodyScale(f.def);
-	const x = Math.sin(from.way);
-	const z = Math.cos(from.way);
+	const x = maths.sin(from.way);
+	const z = maths.cos(from.way);
 	const { near, far, over, round } = liftGone(gone);
 	const held = carriedAs(kind, from.way + f.holdingTurn);
 	const lies = between(from.lay, held, round);
@@ -205,21 +206,21 @@ export function liftedAt(f: Readonly<FighterState>, from: Readonly<Lifted>, gone
 	const stood = from.y - stands(half, from.lay);
 	const up = f.pos.y + heldHigh(kind, size) - stands(half, held);
 	const high = mix(stood, up, near);
-	const tip = Math.min(liftTip(kind), Math.asin(clamp((high - mix(stood, up, far)) / (2 * deep))));
+	const tip = Math.min(liftTip(kind), maths.asin(clamp((high - mix(stood, up, far)) / (2 * deep))));
 	// How far ahead of them that side of it is: up to them as it comes up, and over their head.
 	const off = (from.x - f.pos.x) * x + (from.z - f.pos.z) * z - reaches(half, from.lay, x, z);
 	const close = mix(off, Math.min(off, LIFT.close * size), near);
-	const ahead = mix(close + deep * Math.cos(tip) + tall * Math.sin(tip), HOLD.ahead * size, over);
+	const ahead = mix(close + deep * maths.cos(tip) + tall * maths.sin(tip), HOLD.ahead * size, over);
 	// (And to one side of them, picked up by one end of its side.)
 	const aside = ((from.x - f.pos.x) * z - (from.z - f.pos.z) * x) * (1 - smooth(clamp((near + over) / 2)));
 	const at = {
 		x: f.pos.x + x * ahead + z * aside,
-		y: high + tall * Math.cos(tip) - deep * Math.sin(tip),
+		y: high + tall * maths.cos(tip) - deep * maths.sin(tip),
 		z: f.pos.z + z * ahead - x * aside,
 	};
 	// (Tipped about the line across them: its near side up, its top away.)
-	const s = Math.sin(tip / 2);
-	return { at, q: turned({ x: z * s, y: 0, z: -x * s, w: Math.cos(tip / 2) }, lies) };
+	const s = maths.sin(tip / 2);
+	return { at, q: turned({ x: z * s, y: 0, z: -x * s, w: maths.cos(tip / 2) }, lies) };
 }
 
 /**

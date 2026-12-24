@@ -82,8 +82,8 @@ export type MatchStep = "startRound" | "showResult" | null;
 export class Match {
 	/** Rounds needed to win it: best of three, or a single round (today's fight, most of the ladder). */
 	readonly roundsToWin: number;
-	round = 1;
-	readonly wins: [number, number] = [0, 0];
+	round: number;
+	readonly wins: [number, number];
 	phase: MatchPhase = "intro";
 	/** Seconds spent in the current phase. */
 	clock = 0;
@@ -94,8 +94,14 @@ export class Match {
 	/** Seconds since the player last pressed anything (see `MATCH.skip`). */
 	private quiet = 0;
 
-	constructor(roundsToWin: number = MATCH.roundsToWin) {
+	/** @param from where it's taken up from, if that isn't the start (its last round, watched on its own) */
+	constructor(
+		roundsToWin: number = MATCH.roundsToWin,
+		from: { round: number; wins: readonly [number, number] } = { round: 1, wins: [0, 0] },
+	) {
 		this.roundsToWin = Math.max(1, roundsToWin);
+		this.round = from.round;
+		this.wins = [...from.wins];
 	}
 
 	/** Are the fighters free to fight? (Not during the intro, or after the round is decided.) */

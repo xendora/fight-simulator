@@ -1,3 +1,4 @@
+import * as maths from "../maths";
 import { AI_LEVELS, type AiLevel, type AiStyle, type Difficulty, type Signature } from "./ai";
 import { type FighterDef, type HeroLook, heroes, type Smear } from "./fighters";
 import type { CityLight } from "./lights";
@@ -467,6 +468,10 @@ export function opponentDef(o: Opponent): FighterDef {
 		gritty: base.look.gritty ? { ...base.look.gritty, ...c.gritty } : undefined,
 		smear: c.smear,
 	};
-	const voice = { ...base.voice, pitch: base.voice.pitch * o.voice, mouth: base.voice.mouth * o.voice ** -0.3 };
+	const voice = {
+		...base.voice,
+		pitch: base.voice.pitch * o.voice,
+		mouth: base.voice.mouth * maths.pow(o.voice, -0.3),
+	};
 	return { ...base, name: o.name, look, voice };
 }

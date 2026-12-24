@@ -1,5 +1,37 @@
+import { createHash } from "node:crypto";
+import { existsSync, readFileSync } from "node:fs";
+import { dirname, join } from "node:path";
 import { gzipSync } from "node:zlib";
 import { defineConfig, type Plugin } from "vite";
+
+/**
+ * Four letters for the rules a fight goes by: worked out from all the code there is to a round (whatever src/round.ts
+ * needs to build one and play it, but for what's said of it in comments), and the physics engine's version. A fight kept
+ * or sent as what was pressed in it (src/replay/tape.ts) comes out the same by these rules, and by no others.
+ */
+function rulesOf(root: string): string {
+	const code = new Map<string, string>();
+	const add = (path: string) => {
+		if (code.has(path) || !existsSync(path)) return;
+		const text = readFileSync(path, "utf8")
+			.replace(/\/\*[\s\S]*?\*\//g, "")
+			.replace(/^\s*\/\/.*$|(?<=\s)\/\/ .*$/gm, "")
+			.replace(/import type [^;]*;/g, "")
+			.replace(/\s+/g, " ");
+		code.set(path, text);
+		for (const m of text.matchAll(/(?:import|export) [^'"()]*?from ?["'](\.[^"']+)["']/g)) {
+			add(`${join(dirname(path), m[1] as string)}.ts`);
+		}
+	};
+	add(join(root, "src/round.ts"));
+	const lock = JSON.parse(readFileSync(join(root, "package-lock.json"), "utf8"));
+	const physics = Object.entries(lock.packages).filter(([name]) => name.includes("@dimforge/"));
+	const all = [...code].map(([path, text]) => path.slice(root.length) + text).sort();
+	return createHash("sha256")
+		.update(all.join("\n") + JSON.stringify(physics))
+		.digest("base64url")
+		.slice(0, 4);
+}
 
 /**
  * The physics engine has its WebAssembly written out as text inside its script, which is what lets the unit tests run it
@@ -69,6 +101,7 @@ function fetchedAtOnce(): Plugin {
 
 export default defineConfig({
 	plugins: [physicsFile(), fetchedAtOnce()],
+	define: { __RULES__: JSON.stringify(rulesOf(import.meta.dirname)) },
 	// The painters (src/paint/studio.ts) are modules, as the rest of the game is.
 	worker: { format: "es" },
 	// Relative paths, so the built game works from any folder of any site.

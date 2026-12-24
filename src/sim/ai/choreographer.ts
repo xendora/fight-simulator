@@ -2,6 +2,7 @@ import type { Moveset } from "../../content/fighters";
 import { MOVES, startersOf } from "../../content/moves";
 import { CHARGE, GATHER, isOwnPower } from "../../content/power";
 import { type Act, type Beat, type Finish, MOVIE, type Scene, type Shot } from "../../content/scenes";
+import * as maths from "../../maths";
 import { lyingOpen } from "../combat";
 import type { FighterState } from "../fighter";
 import { Button, type InputFrame, makeInput, NEUTRAL } from "../input";
@@ -334,7 +335,7 @@ export class Choreography {
 			case "meet": {
 				if (other.action.kind !== "free") return NEUTRAL;
 				if (a.inputs[0].startsWith("run")) return true;
-				const d = Math.hypot(other.pos.x - self.pos.x, other.pos.z - self.pos.z);
+				const d = maths.hypot(other.pos.x - self.pos.x, other.pos.z - self.pos.z);
 				return a.dash && d > MEET_DASH ? true : this.walkTo(self, other, START_AT.close, 1);
 			}
 			case "string": {
@@ -375,7 +376,7 @@ export class Choreography {
 	): InputFrame | true {
 		const dx = other.pos.x - self.pos.x;
 		const dz = other.pos.z - self.pos.z;
-		const d = Math.hypot(dx, dz) || 1;
+		const d = maths.hypot(dx, dz) || 1;
 		const off = d - to;
 		if (Math.abs(off) < THERE || (only === 1 && off < 0) || (only === -1 && off > 0)) return true;
 		// (Not for ever: a wall in the way, and it starts from where it is.)
@@ -395,7 +396,7 @@ export class Choreography {
 		const set = self.def.moveset;
 		const dx = other.pos.x - self.pos.x;
 		const dz = other.pos.z - self.pos.z;
-		const d = Math.hypot(dx, dz) || 1;
+		const d = maths.hypot(dx, dz) || 1;
 		switch (a.do) {
 			case "string": {
 				const path = stringNamed(set, a.inputs);
@@ -440,7 +441,7 @@ export class Choreography {
 				return null;
 			}
 			case "wall": {
-				const at = hands.findWall(self, Math.atan2(-dx, -dz), 7);
+				const at = hands.findWall(self, maths.atan2(-dx, -dz), 7);
 				const path = stringNamed(set, at ? "wall K" : "air K");
 				if (path) hands.takeOff(at ? { path, wall: at, climb: 8 } : { path, crouch: 18 });
 				return null;
@@ -498,10 +499,10 @@ export class Choreography {
 		if (!near) return NEUTRAL;
 		const dx = near.x - self.pos.x;
 		const dz = near.z - self.pos.z;
-		const d = Math.hypot(dx, dz) || 1;
+		const d = maths.hypot(dx, dz) || 1;
 		const next = a.strings[this.felling % a.strings.length] as string;
 		// (Facing it first: a strike goes the way they face.)
-		const facing = (Math.sin(self.facing) * dx + Math.cos(self.facing) * dz) / d;
+		const facing = (maths.sin(self.facing) * dx + maths.cos(self.facing) * dz) / d;
 		if (d > (next === "tear" ? FELL.after : next === "clap" ? 4 : FELL.reach)) return makeInput(dx / d, dz / d, 0);
 		if (facing < 0.8) return NEUTRAL;
 		this.felling++;
@@ -520,7 +521,7 @@ export class Choreography {
 		if (a.do === "leave" && this.t <= a.seconds * TICKS) {
 			const dx = self.pos.x - other.pos.x;
 			const dz = self.pos.z - other.pos.z;
-			const d = Math.hypot(dx, dz) || 1;
+			const d = maths.hypot(dx, dz) || 1;
 			return makeInput((dx / d) * 0.28, (dz / d) * 0.28, 0);
 		}
 		if (a.do === "call" && isOwnPower(self.action.kind) && self.action.connected && !this.pressed) {
@@ -537,7 +538,7 @@ export class Choreography {
 		if (a.do === "circle" && this.t <= a.seconds * TICKS) {
 			const dx = other.pos.x - self.pos.x;
 			const dz = other.pos.z - self.pos.z;
-			const d = Math.hypot(dx, dz) || 1;
+			const d = maths.hypot(dx, dz) || 1;
 			const way = a.way ?? 1;
 			// Across, and a little in or out to keep the distance it started at.
 			return makeInput((-dz / d) * way * 0.7, (dx / d) * way * 0.7, 0);
@@ -571,13 +572,13 @@ export class Choreography {
 			if (a.kind === "attack" && !a.connected && a.move) {
 				const move = MOVES[a.move as keyof typeof MOVES];
 				const coming = move.startup - a.frame;
-				const near = Math.hypot(them.pos.x - self.pos.x, them.pos.z - self.pos.z) < 3.2;
+				const near = maths.hypot(them.pos.x - self.pos.x, them.pos.z - self.pos.z) < 3.2;
 				if (near && coming >= 2 && coming <= 6) {
 					this.dodged = true;
 					// Back and to one side, away from it.
 					const dx = self.pos.x - them.pos.x;
 					const dz = self.pos.z - them.pos.z;
-					const d = Math.hypot(dx, dz) || 1;
+					const d = maths.hypot(dx, dz) || 1;
 					return makeInput((dx - dz * 0.8) / d, (dz + dx * 0.8) / d, Button.Dodge);
 				}
 			}
@@ -592,8 +593,8 @@ export class Choreography {
 		let best: { x: number; z: number } | null = null;
 		let near = DRIVE_REACH;
 		for (let k = 0; k < 8; k++) {
-			const x = Math.sin((k * Math.PI) / 4);
-			const z = Math.cos((k * Math.PI) / 4);
+			const x = maths.sin((k * Math.PI) / 4);
+			const z = maths.cos((k * Math.PI) / 4);
 			const d = world.solidAlong(self.pos, x, z, DRIVE_REACH);
 			if (d < near) {
 				near = d;

@@ -1,5 +1,6 @@
 import { bodyScale } from "../content/fighters";
 import { CLAP, lerp, range } from "../content/power";
+import * as maths from "../maths";
 import { type CombatContext, outOfTheWay } from "./combat";
 import { centreOffset, coast, type FighterState, forwardOf } from "./fighter";
 import { reached } from "./ownPower";
@@ -52,7 +53,7 @@ function downTo(f: Readonly<FighterState>, foe: Readonly<FighterState>): number 
 	const fwd = forwardOf(f);
 	const ahead = (foe.pos.x - f.pos.x) * fwd.x + (foe.pos.z - f.pos.z) * fwd.z;
 	const under = f.pos.y + CLAP.hands[1] * bodyScale(f.def) - foe.pos.y - centreOffset(foe.def);
-	return Math.max(0, Math.min(STEEP, Math.atan2(under, Math.max(0, ahead))));
+	return Math.max(0, Math.min(STEEP, maths.atan2(under, Math.max(0, ahead))));
 }
 
 /** Off the ground, gathering for it: he hangs there, the speed going out of him, till his hands meet; and then he falls. */
@@ -90,7 +91,7 @@ export function letClap(f: FighterState, foe: Readonly<FighterState>, ctx: Comba
 		z: f.pos.z + fwd.z * out,
 		dirX: fwd.x,
 		dirZ: fwd.z,
-		dirY: aloft > 0 ? -Math.sin(aloft) : 0,
+		dirY: aloft > 0 ? -maths.sin(aloft) : 0,
 		power,
 		reach: range(CLAP.reach, power),
 		at: 0,
@@ -134,7 +135,7 @@ export function clapHits(g: FighterState, v: FighterState, w: Readonly<Wave>, d:
 	if (outOfTheWay(v) || tearing(v)) return false;
 	let dirX = v.pos.x - w.x;
 	let dirZ = v.pos.z - w.z;
-	const flat = Math.hypot(dirX, dirZ);
+	const flat = maths.hypot(dirX, dirZ);
 	if (flat > 1e-3) {
 		dirX /= flat;
 		dirZ /= flat;

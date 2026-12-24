@@ -12,6 +12,7 @@ import {
 	type Reaction,
 } from "../content/crowd";
 import { BRUTE } from "../content/shades";
+import * as maths from "../maths";
 import { Rng } from "./rng";
 import { type Along, type Haunt, hand, risen, Shades } from "./shades";
 import type { Vec3 } from "./vec";
@@ -213,7 +214,7 @@ const CALM = { left: 0, why: null, act: null, near: false, step: 0, fromX: 0, fr
 function awayFrom(p: Readonly<Person>, x: number, z: number, within: number, out: V): void {
 	const dx = p.x - x;
 	const dz = p.z - z;
-	const d = Math.hypot(dx, dz);
+	const d = maths.hypot(dx, dz);
 	if (d > within || d < 1e-3) return;
 	out.x += dx / (d * d);
 	out.z += dz / (d * d);
@@ -224,7 +225,7 @@ function nearestTo(p: Readonly<Person>, list: readonly Readonly<V>[], within: nu
 	let best: Readonly<V> | null = null;
 	let least = within;
 	for (const o of list) {
-		const d = Math.hypot(o.x - p.x, o.z - p.z);
+		const d = maths.hypot(o.x - p.x, o.z - p.z);
 		if (d >= least || Math.abs(o.y - p.y) > 3) continue;
 		least = d;
 		best = o;
@@ -233,7 +234,7 @@ function nearestTo(p: Readonly<Person>, list: readonly Readonly<V>[], within: nu
 }
 
 /** From one way round to another, the short way (radians). */
-const angleTo = (to: number, from: number): number => Math.atan2(Math.sin(to - from), Math.cos(to - from));
+const angleTo = (to: number, from: number): number => maths.atan2(maths.sin(to - from), maths.cos(to - from));
 
 /** On their own feet, with nothing much the matter; and on their own feet at all. */
 const calm = (m: Mood): boolean => m === "walk" || m === "watch" || m === "mourn";
@@ -300,7 +301,7 @@ export class Crowd {
 		for (let i = 0; i < count; i++) {
 			let at = this.somewhere();
 			for (let tries = 0; tries < 20; tries++) {
-				if (fight.every((f) => Math.hypot(f.x - at.x, f.z - at.z) >= CROWD.clearOfFight)) break;
+				if (fight.every((f) => maths.hypot(f.x - at.x, f.z - at.z) >= CROWD.clearOfFight)) break;
 				at = this.somewhere();
 			}
 			const goal = this.somewhere();
@@ -342,7 +343,7 @@ export class Crowd {
 				vx: 0,
 				vy: 0,
 				vz: 0,
-				heading: Math.atan2(w.nx, w.nz),
+				heading: maths.atan2(w.nx, w.nz),
 				mood: "peep",
 				...CALM,
 				stride: this.rng.range(0, 6),
@@ -390,9 +391,9 @@ export class Crowd {
 
 	/** Which way the camera is from the two of them (a turn): behind one of them, or square to them with the first on the left. */
 	private eyes(a: Readonly<{ x: number; z: number }>, b: Readonly<{ x: number; z: number }>): number {
-		if (this.seenFrom === "side") return Math.atan2(a.z - b.z, b.x - a.x);
+		if (this.seenFrom === "side") return maths.atan2(a.z - b.z, b.x - a.x);
 		const s = this.seenFrom === 0 ? 1 : -1;
-		return Math.atan2((a.x - b.x) * s, (a.z - b.z) * s);
+		return maths.atan2((a.x - b.x) * s, (a.z - b.z) * s);
 	}
 
 	/**
@@ -418,16 +419,16 @@ export class Crowd {
 				const spot = { x: 0, z: 0 };
 				let clear = false;
 				for (let r = squeezed ? CROWD.clearOfFight : p.ring; r < CROWD.ring[1] + 3 && !clear; r += 0.25) {
-					spot.x = mid.x + Math.sin(way) * r;
-					spot.z = mid.z + Math.cos(way) * r;
-					clear = [me, them].every((f) => Math.hypot(f.x - spot.x, f.z - spot.z) > CROWD.clearOfFight + 0.1);
+					spot.x = mid.x + maths.sin(way) * r;
+					spot.z = mid.z + maths.cos(way) * r;
+					clear = [me, them].every((f) => maths.hypot(f.x - spot.x, f.z - spot.z) > CROWD.clearOfFight + 0.1);
 				}
 				if (!clear || Math.max(Math.abs(spot.x), Math.abs(spot.z)) > reach || this.screened(spot, mid)) continue;
 				const apart = squeezed ? CROWD.elbowRoom : G.apart;
-				if (there.some((o) => Math.hypot(o.x - spot.x, o.z - spot.z) < apart)) continue;
+				if (there.some((o) => maths.hypot(o.x - spot.x, o.z - spot.z) < apart)) continue;
 				p.x = spot.x;
 				p.z = spot.z;
-				p.heading = Math.atan2(mid.x - p.x, mid.z - p.z);
+				p.heading = maths.atan2(mid.x - p.x, mid.z - p.z);
 				p.mood = "watch";
 				p.settled = true;
 				p.way = way;
@@ -549,7 +550,7 @@ export class Crowd {
 	fall(k: number, by: 0 | 1 | null = null): void {
 		const p = this.people[k];
 		if (p?.mood !== "peep") return;
-		const out = { x: Math.sin(p.heading), z: Math.cos(p.heading) };
+		const out = { x: maths.sin(p.heading), z: maths.cos(p.heading) };
 		p.perch = -1;
 		p.lean = 0;
 		// (Whatever broke the wall is coming through it: clear of the wall, and down, as hard as it's high. From a floor
@@ -592,7 +593,7 @@ export class Crowd {
 			if (point.y < p.y - radius || point.y > p.y + height + radius) continue;
 			const dx = p.x - point.x;
 			const dz = p.z - point.z;
-			const d = Math.hypot(dx, dz);
+			const d = maths.hypot(dx, dz);
 			if (d > radius + CROWD.radius * p.scale) continue;
 			if (this.shades.bears(p, dirX, dirZ, hard)) continue;
 			// Mostly the way it was going, and a little away from where it hit.
@@ -619,7 +620,7 @@ export class Crowd {
 			if (inFront(w, p.x, p.y + mid, p.z, CROWD.radius * p.scale) < 0) continue;
 			const dx = p.x - w.x;
 			const dz = p.z - w.z;
-			const d = Math.hypot(dx, dz) || 1;
+			const d = maths.hypot(dx, dz) || 1;
 			this.throwOff(p, (dx / d) * speed, 3 + speed * 0.3, (dz / d) * speed, speed, by);
 			hit++;
 		}
@@ -719,7 +720,7 @@ export class Crowd {
 		for (const p of this.people) {
 			const dx = p.x - point.x;
 			const dz = p.z - point.z;
-			const d = Math.hypot(dx, dz);
+			const d = maths.hypot(dx, dz);
 			if (p.mood === "dead" || p.mood === "away") continue;
 			if (p.mood === "peep") {
 				// At a window: back inside for a bit.
@@ -839,13 +840,13 @@ export class Crowd {
 		this.bodies.push({ x: p.x, z: p.z, age: 0, hush, mourners, next });
 		// (Those at the windows go back in from the sight.)
 		for (const o of this.people)
-			if (o.mood === "peep" && Math.hypot(o.x - p.x, o.z - p.z) <= CROWD.horror * 1.5)
+			if (o.mood === "peep" && maths.hypot(o.x - p.x, o.z - p.z) <= CROWD.horror * 1.5)
 				o.duck = Math.max(o.duck, this.rng.range(1.5, 4.5));
 	}
 
 	/** Has somebody just been killed near here (or are they lying there hurt)? */
 	private hushed(p: Readonly<{ x: number; z: number }>): boolean {
-		for (const b of this.bodies) if (b.hush > 0 && Math.hypot(p.x - b.x, p.z - b.z) < FEAR.hush.within) return true;
+		for (const b of this.bodies) if (b.hush > 0 && maths.hypot(p.x - b.x, p.z - b.z) < FEAR.hush.within) return true;
 		return false;
 	}
 
@@ -861,7 +862,7 @@ export class Crowd {
 			if (p.shade >= 0 && p.shade !== by) continue;
 			const dx = p.x - point.x;
 			const dz = p.z - point.z;
-			const d = Math.hypot(dx, dz);
+			const d = maths.hypot(dx, dz);
 			if (d > reach || Math.abs(point.y - p.y) > 3) continue;
 			const nx = d > 1e-3 ? dx / d : 1;
 			const nz = d > 1e-3 ? dz / d : 0;
@@ -883,15 +884,15 @@ export class Crowd {
 		else p.lean = Math.min(1, p.lean + 1.1 * dt);
 		if (p.cheer > 0) p.cheer -= dt;
 		// The way the window faces, turned toward the fight as far as a neck and shoulders go.
-		const out = Math.atan2(p.goalX - p.x, p.goalZ - p.z);
+		const out = maths.atan2(p.goalX - p.x, p.goalZ - p.z);
 		const sight = this.sightFor(p, 60);
 		let want = out;
 		if (sight) {
-			const to = Math.atan2(sight.x - p.x, sight.z - p.z);
-			const off = Math.atan2(Math.sin(to - out), Math.cos(to - out));
+			const to = maths.atan2(sight.x - p.x, sight.z - p.z);
+			const off = maths.atan2(maths.sin(to - out), maths.cos(to - out));
 			want = out + Math.max(-0.9, Math.min(0.9, off));
 		}
-		const turn = Math.atan2(Math.sin(want - p.heading), Math.cos(want - p.heading));
+		const turn = maths.atan2(maths.sin(want - p.heading), maths.cos(want - p.heading));
 		p.heading += Math.max(-2 * dt, Math.min(2 * dt, turn));
 		p.stride += dt * 2;
 	}
@@ -901,7 +902,7 @@ export class Crowd {
 		let best: Threat | null = null;
 		let nearest = range;
 		for (const s of this.sights) {
-			const d = Math.hypot(s.x - p.x, s.z - p.z);
+			const d = maths.hypot(s.x - p.x, s.z - p.z);
 			if (d < nearest) {
 				nearest = d;
 				best = s;
@@ -944,12 +945,12 @@ export class Crowd {
 			const at = this.somewhere(this.after);
 			const wayX = at.x - p.x;
 			const wayZ = at.z - p.z;
-			const way = Math.hypot(wayX, wayZ) || 1;
+			const way = maths.hypot(wayX, wayZ) || 1;
 			let worth = -0.3 * way;
 			for (const s of this.sights) {
-				worth += Math.min(HARM.away, Math.hypot(at.x - s.x, at.z - s.z));
+				worth += Math.min(HARM.away, maths.hypot(at.x - s.x, at.z - s.z));
 				// (Toward it, first: only if there's nowhere else.)
-				const toward = (wayX * (s.x - p.x) + wayZ * (s.z - p.z)) / (way * (Math.hypot(s.x - p.x, s.z - p.z) || 1));
+				const toward = (wayX * (s.x - p.x) + wayZ * (s.z - p.z)) / (way * (maths.hypot(s.x - p.x, s.z - p.z) || 1));
 				if (toward > 0) worth -= HARM.away * toward;
 			}
 			if (worth <= best) continue;
@@ -981,13 +982,13 @@ export class Crowd {
 		// What there is to watch: the two of them as one fight when they're together, each alone when they're apart.
 		this.sights.length = 0;
 		const [a, b] = threats;
-		const between = a && b ? Math.hypot(a.x - b.x, a.z - b.z) : 0;
+		const between = a && b ? maths.hypot(a.x - b.x, a.z - b.z) : 0;
 		const together = between > 0 && between <= CROWD.together;
 		if (a && b && together) {
 			this.sights.push({ x: (a.x + b.x) / 2, y: Math.min(a.y, b.y), z: (a.z + b.z) / 2, speed: 0 });
 			const turn = this.eyes(a, b) - this.back;
 			const most = between > 0.5 ? PLACES.turns * dt : 0;
-			let round = Math.atan2(Math.sin(turn), Math.cos(turn));
+			let round = maths.atan2(maths.sin(turn), maths.cos(turn));
 			// (Side-on, it stays on whichever side of them it's on.)
 			if (this.seenFrom === "side" && Math.abs(round) > Math.PI / 2) round -= Math.sign(round) * Math.PI;
 			this.back += Math.max(-most, Math.min(most, round));
@@ -1008,7 +1009,7 @@ export class Crowd {
 			let near: Threat | null = null;
 			let nearD = Number.POSITIVE_INFINITY;
 			for (const t of threats) {
-				const d = Math.hypot(t.x - p.x, t.z - p.z);
+				const d = maths.hypot(t.x - p.x, t.z - p.z);
 				if (d < nearD && Math.abs(t.y - p.y) < 3) {
 					near = t;
 					nearD = d;
@@ -1090,8 +1091,8 @@ export class Crowd {
 					p.patience -= dt;
 					const dx = p.x - sight.x;
 					const dz = p.z - sight.z;
-					const d = Math.hypot(dx, dz) || 1;
-					const toward = Math.atan2(-dx, -dz);
+					const d = maths.hypot(dx, dz) || 1;
+					const toward = maths.atan2(-dx, -dz);
 					// How far it is to their place: round the fight to it, and out from the fight (or in).
 					let round = 0;
 					let out = p.ring - d;
@@ -1100,12 +1101,12 @@ export class Crowd {
 						if (p.looks <= 0) this.findPlace(p, sight);
 						const view = this.viewAt(p.way);
 						if (view >= PLACES.least) {
-							round = angleTo(p.way, Math.atan2(dx, dz)) * d;
+							round = angleTo(p.way, maths.atan2(dx, dz)) * d;
 							out = Math.min(p.ring, view) - d;
 						}
 					}
 					if (nearD < CROWD.shy) out = Math.max(out, CROWD.shy - nearD);
-					const far = Math.hypot(round, out);
+					const far = maths.hypot(round, out);
 					if (p.settled ? far > CROWD.ringSlack || out > CROWD.stepBack : far < 0.4) p.settled = !p.settled;
 					wantX = (out * dx + round * dz) / (d * (far || 1));
 					wantZ = (out * dz - round * dx) / (d * (far || 1));
@@ -1131,7 +1132,7 @@ export class Crowd {
 						if (o === p || o.mood !== "watch") continue;
 						const ox = p.x - o.x;
 						const oz = p.z - o.z;
-						const od = Math.hypot(ox, oz);
+						const od = maths.hypot(ox, oz);
 						if (od >= CROWD.elbowRoom || od < 1e-4) continue;
 						px += (ox / od) * (CROWD.elbowRoom - od) * 2.2;
 						pz += (oz / od) * (CROWD.elbowRoom - od) * 2.2;
@@ -1140,7 +1141,7 @@ export class Crowd {
 						// A shuffle sideways, as well as wherever else they were going.
 						wantX = wantX * speed + px;
 						wantZ = wantZ * speed + pz;
-						speed = Math.min(2, Math.hypot(wantX, wantZ));
+						speed = Math.min(2, maths.hypot(wantX, wantZ));
 						wantX /= speed || 1;
 						wantZ /= speed || 1;
 					}
@@ -1149,44 +1150,44 @@ export class Crowd {
 					// Away from what they're running from, and from a fighter who's near: the nearer, the more. (Nothing near:
 					// straight on.)
 					const way = this.push;
-					way.x = Math.sin(p.heading) * 1e-3;
-					way.z = Math.cos(p.heading) * 1e-3;
+					way.x = maths.sin(p.heading) * 1e-3;
+					way.z = maths.cos(p.heading) * 1e-3;
 					awayFrom(p, p.fromX, p.fromZ, FEAR.from, way);
 					if (near) awayFrom(p, near.x, near.z, CROWD.scareRange * 1.6, way);
-					const l = Math.hypot(way.x, way.z);
+					const l = maths.hypot(way.x, way.z);
 					wantX = way.x / l;
 					wantZ = way.z / l;
 					// (They turn, and then they're off.)
-					speed = CROWD.runSpeed * Math.max(0, wantX * Math.sin(p.heading) + wantZ * Math.cos(p.heading));
+					speed = CROWD.runSpeed * Math.max(0, wantX * maths.sin(p.heading) + wantZ * maths.cos(p.heading));
 					// (The curious no further than they need: they want to see.)
-					const far = Math.min(nearD, Math.hypot(p.x - p.fromX, p.z - p.fromZ)) > p.ring + CROWD.enough;
+					const far = Math.min(nearD, maths.hypot(p.x - p.fromX, p.z - p.fromZ)) > p.ring + CROWD.enough;
 					if (p.left <= 0 || (p.nature === "curious" && far)) this.next(p);
 				} else if (p.mood === "fright") {
 					p.left -= dt;
 					const dx = p.x - p.fromX;
 					const dz = p.z - p.fromZ;
-					const d = Math.hypot(dx, dz) || 1;
+					const d = maths.hypot(dx, dz) || 1;
 					wantX = dx / d;
 					wantZ = dz / d;
 					speed = this.doing(p)?.backs ?? 0;
 					// (Down with their arms over their heads, they don't look.)
-					face = p.act === "duck" || p.act === "crouch" ? p.heading : Math.atan2(-dx, -dz);
+					face = p.act === "duck" || p.act === "crouch" ? p.heading : maths.atan2(-dx, -dz);
 					if (p.left <= 0) this.next(p);
 				} else if (p.mood === "mourn") {
 					wantX = p.goalX - p.x;
 					wantZ = p.goalZ - p.z;
-					const far = Math.hypot(wantX, wantZ);
+					const far = maths.hypot(wantX, wantZ);
 					wantX /= far || 1;
 					wantZ /= far || 1;
 					speed = p.act === "kneel" ? 0 : Math.min(FEAR.mourn.speed, 0.4 + far * 1.5);
 					// (With something in the way of the very spot, about as near them as that will do.)
-					const beside = Math.abs(Math.hypot(p.fromX - p.x, p.fromZ - p.z) - FEAR.mourn.beside) < 0.35;
+					const beside = Math.abs(maths.hypot(p.fromX - p.x, p.fromZ - p.z) - FEAR.mourn.beside) < 0.35;
 					if (p.act === "kneel") p.left -= dt;
 					else if (far < 0.15 || (p.sidestep > 0 && beside)) {
 						p.act = "kneel";
 						p.left = this.after.range(FEAR.mourn.lasts[0], FEAR.mourn.lasts[1]);
 					} else p.goalAge += dt;
-					if (p.act === "kneel" || far < 0.5) face = Math.atan2(p.fromX - p.x, p.fromZ - p.z);
+					if (p.act === "kneel" || far < 0.5) face = maths.atan2(p.fromX - p.x, p.fromZ - p.z);
 					// (That's enough; or they can't get to them. They've no more heart for the fight for a while.)
 					if (p.left <= 0 || p.goalAge > 12) {
 						p.notice = this.after.range(CROWD.away[0], CROWD.away[1]);
@@ -1195,11 +1196,11 @@ export class Crowd {
 				} else if (p.mood === "hobble") {
 					p.goalAge += dt;
 					const close = near !== null && nearD < CROWD.scareRange;
-					let far = Math.hypot(p.goalX - p.x, p.goalZ - p.z);
+					let far = maths.hypot(p.goalX - p.x, p.goalZ - p.z);
 					// (The fight has come after them where they were stood, or it has taken them for ever: somewhere else.)
 					if ((close && far < 0.8) || p.goalAge > 45) {
 						this.limpOff(p);
-						far = Math.hypot(p.goalX - p.x, p.goalZ - p.z);
+						far = maths.hypot(p.goalX - p.x, p.goalZ - p.z);
 					}
 					wantX = (p.goalX - p.x) / (far || 1);
 					wantZ = (p.goalZ - p.z) / (far || 1);
@@ -1211,11 +1212,11 @@ export class Crowd {
 					}
 					// On their feet first; and there, they stay, as they came, looking back at it.
 					speed = p.tumble > 0 || far < 0.8 ? 0 : HARM.limp;
-					if (speed === 0) face = p.tumble > 0 || !sight ? p.heading : Math.atan2(sight.x - p.x, sight.z - p.z);
+					if (speed === 0) face = p.tumble > 0 || !sight ? p.heading : maths.atan2(sight.x - p.x, sight.z - p.z);
 				} else {
 					const gx = p.goalX - p.x;
 					const gz = p.goalZ - p.z;
-					const gd = Math.hypot(gx, gz);
+					const gd = maths.hypot(gx, gz);
 					p.goalAge += dt;
 					if (gd < 0.8 || p.goalAge > 14 || this.tooHot(p, gx, gz, fires)) this.newGoal(p);
 					wantX = gx / (gd || 1);
@@ -1229,19 +1230,19 @@ export class Crowd {
 					const sz = wantX * p.side;
 					wantX = wantX * 0.25 + sx;
 					wantZ = wantZ * 0.25 + sz;
-					const l = Math.hypot(wantX, wantZ) || 1;
+					const l = maths.hypot(wantX, wantZ) || 1;
 					wantX /= l;
 					wantZ /= l;
 				}
 				// Turn toward where they're going (or what they're watching), and step.
-				const want = face ?? Math.atan2(wantX, wantZ);
+				const want = face ?? maths.atan2(wantX, wantZ);
 				let turn = want - p.heading;
-				turn = Math.atan2(Math.sin(turn), Math.cos(turn));
+				turn = maths.atan2(maths.sin(turn), maths.cos(turn));
 				const most = (p.mood === "flee" ? 9 : p.mood === "hobble" ? 1.5 : 4) * dt;
 				p.heading += Math.max(-most, Math.min(most, turn));
 				// (Watching, they step the way they mean to go, facing the fight; otherwise the way they face.)
-				p.vx = (face === null ? Math.sin(p.heading) : wantX) * speed;
-				p.vz = (face === null ? Math.cos(p.heading) : wantZ) * speed;
+				p.vx = (face === null ? maths.sin(p.heading) : wantX) * speed;
+				p.vz = (face === null ? maths.cos(p.heading) : wantZ) * speed;
 				p.x += p.vx * dt;
 				p.z += p.vz * dt;
 				p.stride += speed * dt * 3.2;
@@ -1250,7 +1251,7 @@ export class Crowd {
 			// when they run, or want their hands (they hold on to it through a flinch), and in under an awning; and so it
 			// does, and there's no cheering, near somebody who's just been killed.
 			const quiet = (p.banner > 0 || p.cheer > 0 || p.mood === "watch") && this.hushed(p);
-			const slow = Math.hypot(p.vx, p.vz) < CROWD.carries;
+			const slow = maths.hypot(p.vx, p.vz) < CROWD.carries;
 			const holds = p.mood === "watch" ? slow : p.act === "flinch" && p.banner > 0.5;
 			const up = holds && p.fan >= 0 && !quiet && !this.roofed(p) ? 1 : 0;
 			p.banner += Math.max(-2.5 * dt, Math.min(1.3 * dt, up - p.banner));
@@ -1280,7 +1281,7 @@ export class Crowd {
 					p.x += this.push.x;
 					p.z += this.push.z;
 					if (p.mood === "fly" || p.mood === "down") p.y = Math.max(0, p.y + this.push.y);
-					else if (p.sidestep <= 0 && Math.hypot(this.push.x, this.push.z) > 1e-4) p.sidestep = 0.9;
+					else if (p.sidestep <= 0 && maths.hypot(this.push.x, this.push.z) > 1e-4) p.sidestep = 0.9;
 				}
 			}
 		}
@@ -1305,7 +1306,7 @@ export class Crowd {
 		for (const f of fires) {
 			const dx = f.x - p.x;
 			const dz = f.z - p.z;
-			if (Math.abs(f.y - p.y) < 3 && Math.hypot(dx, dz) < CROWD.heat + 0.7 && dx * x + dz * z > 0) return true;
+			if (Math.abs(f.y - p.y) < 3 && maths.hypot(dx, dz) < CROWD.heat + 0.7 && dx * x + dz * z > 0) return true;
 		}
 		return false;
 	}
@@ -1319,7 +1320,7 @@ export class Crowd {
 		if (fire) this.frighten(p, "fire", fire.x, fire.z, true);
 		if (p.shock > 0 || p.mood === "mourn") return;
 		for (const b of this.bodies) {
-			const d = Math.hypot(b.x - p.x, b.z - p.z);
+			const d = maths.hypot(b.x - p.x, b.z - p.z);
 			if (b.hush > 0 && d < CROWD.horror) this.frighten(p, "death", b.x, b.z, d < CROWD.horror * FEAR.near);
 		}
 	}
@@ -1337,12 +1338,12 @@ export class Crowd {
 			b.next -= dt;
 			if (b.hush <= 0 && (b.mourners <= 0 || b.age > M.till)) this.bodies.splice(n, 1);
 			if (b.mourners <= 0 || b.next > 0 || b.age > M.till) continue;
-			if (threats.some((t) => Math.hypot(t.x - b.x, t.z - b.z) < M.clear)) continue;
+			if (threats.some((t) => maths.hypot(t.x - b.x, t.z - b.z) < M.clear)) continue;
 			let who: Person | null = null;
 			let nearest: number = M.from;
 			for (const p of this.people) {
 				if (p.haunt || p.nature === "nervous" || (p.mood !== "walk" && p.mood !== "watch")) continue;
-				const d = Math.hypot(p.x - b.x, p.z - b.z);
+				const d = maths.hypot(p.x - b.x, p.z - b.z);
 				if (d >= nearest) continue;
 				nearest = d;
 				who = p;
@@ -1351,11 +1352,11 @@ export class Crowd {
 			b.mourners--;
 			b.next = this.after.range(M.next[0], M.next[1]);
 			// To the side of them they come from (or round from it, if there's someone there).
-			let way = Math.atan2(who.x - b.x, who.z - b.z);
+			let way = maths.atan2(who.x - b.x, who.z - b.z);
 			for (const o of this.people) {
 				if (o.mood !== "mourn" || o.fromX !== b.x || o.fromZ !== b.z) continue;
-				const there = way - Math.atan2(o.goalX - b.x, o.goalZ - b.z);
-				const off = Math.atan2(Math.sin(there), Math.cos(there));
+				const there = way - maths.atan2(o.goalX - b.x, o.goalZ - b.z);
+				const off = maths.atan2(maths.sin(there), maths.cos(there));
 				if (Math.abs(off) < 1.2) way += Math.sign(off || 1) * 1.2 - off;
 			}
 			who.mood = "mourn";
@@ -1367,8 +1368,8 @@ export class Crowd {
 			who.settled = false;
 			who.fromX = b.x;
 			who.fromZ = b.z;
-			who.goalX = b.x + Math.sin(way) * M.beside;
-			who.goalZ = b.z + Math.cos(way) * M.beside;
+			who.goalX = b.x + maths.sin(way) * M.beside;
+			who.goalZ = b.z + maths.cos(way) * M.beside;
 			who.goalAge = 0;
 		}
 	}
@@ -1381,8 +1382,8 @@ export class Crowd {
 			const way = (n / PLACES.ways) * 2 * Math.PI;
 			let far = 0;
 			while (far < CROWD.ring[1] + 4) {
-				const x = sight.x + Math.sin(way) * (far + 0.5);
-				const z = sight.z + Math.cos(way) * (far + 0.5);
+				const x = sight.x + maths.sin(way) * (far + 0.5);
+				const z = sight.z + maths.cos(way) * (far + 0.5);
 				if (Math.abs(x) > reach || Math.abs(z) > reach || this.indoors(x, z, 0.5)) break;
 				far += 0.5;
 			}
@@ -1406,14 +1407,14 @@ export class Crowd {
 	/** Somewhere to watch from: where they are now, if there's nowhere a good deal better (see PLACES). */
 	private findPlace(p: Person, sight: Readonly<{ x: number; z: number }>): void {
 		p.looks = PLACES.again[0] + (PLACES.again[1] - PLACES.again[0]) * ((p.look % 100) / 100);
-		const here = Math.atan2(p.x - sight.x, p.z - sight.z);
+		const here = maths.atan2(p.x - sight.x, p.z - sight.z);
 		const worth = (way: number): number => {
 			if (this.viewAt(way) < PLACES.least) return -9;
 			let room: number = PLACES.room;
 			for (const o of this.people)
 				if (o !== p && o.mood === "watch" && Number.isFinite(o.way))
 					room = Math.min(room, Math.abs(angleTo(o.way, way)));
-			const behind = 0.5 + 0.5 * Math.cos(angleTo(way, this.back));
+			const behind = 0.5 + 0.5 * maths.cos(angleTo(way, this.back));
 			return room / PLACES.room - PLACES.far * Math.abs(angleTo(way, here)) - PLACES.behind * behind;
 		};
 		// (Newly come, they've no place yet: from where they are.)

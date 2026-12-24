@@ -1,3 +1,4 @@
+import * as maths from "../maths";
 import type { Moveset } from "./fighters";
 
 /**
@@ -457,12 +458,12 @@ export const LASH = {
 
 /** How far out its end is, so many frames after it left her hand (whole or part): fast off it, and snapping to a stop. */
 export function lashOut(t: number, reach: number): number {
-	return reach * (1 - (1 - Math.max(0, Math.min(1, t / LASH.out))) ** 1.5);
+	return reach * (1 - maths.pow(1 - Math.max(0, Math.min(1, t / LASH.out)), 1.5));
 }
 
 /** And how many frames it takes to get so far out (metres): no end of them, further than it reaches. */
 export function lashThere(out: number, reach: number): number {
-	return out > reach ? Number.POSITIVE_INFINITY : LASH.out * (1 - (1 - Math.max(0, out) / reach) ** (1 / 1.5));
+	return out > reach ? Number.POSITIVE_INFINITY : LASH.out * (1 - maths.pow(1 - Math.max(0, out) / reach, 1 / 1.5));
 }
 
 /** And on its way back to her hand, so many frames after it turned `from` metres out. */

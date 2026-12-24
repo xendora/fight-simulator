@@ -25,6 +25,7 @@ import {
 } from "../content/grabs";
 import { POUNCE } from "../content/power";
 import { FIRE } from "../content/props";
+import * as maths from "../maths";
 import { type CombatContext, hurt, isInFront, isInvulnerable } from "./combat";
 import {
 	type FighterState,
@@ -103,7 +104,7 @@ function reaching(f: FighterState): boolean {
 }
 
 function inReach(g: FighterState, v: FighterState): boolean {
-	const d = Math.hypot(v.pos.x - g.pos.x, v.pos.z - g.pos.z);
+	const d = maths.hypot(v.pos.x - g.pos.x, v.pos.z - g.pos.z);
 	return (
 		d <= g.def.radius + v.def.radius + GRAB.reach * bodyScale(g.def) &&
 		Math.abs(v.pos.y - g.pos.y) < 0.5 &&
@@ -171,7 +172,7 @@ function airCatchable(v: FighterState): boolean {
 }
 
 function inAirReach(g: FighterState, v: FighterState): boolean {
-	const d = Math.hypot(v.pos.x - g.pos.x, v.pos.z - g.pos.z);
+	const d = maths.hypot(v.pos.x - g.pos.x, v.pos.z - g.pos.z);
 	return (
 		d <= g.def.radius + v.def.radius + PLUMMET.reach * bodyScale(g.def) &&
 		Math.abs(v.pos.y - g.pos.y) <= PLUMMET.reachUp * bodyScale(g.def) &&
@@ -330,11 +331,11 @@ export function decideGrab(f: FighterState, opp: FighterState, ctx: CombatContex
  */
 export function actGrab(f: FighterState, opp: FighterState, input: InputFrame): Vec3 | null {
 	const a = f.action;
-	if (a.kind === "hold" && Math.hypot(input.moveX, input.moveZ) > 0.3) {
-		const want = Math.atan2(-input.moveX, -input.moveZ);
+	if (a.kind === "hold" && maths.hypot(input.moveX, input.moveZ) > 0.3) {
+		const want = maths.atan2(-input.moveX, -input.moveZ);
 		const step = f.def.turnRate * GRAB.holdTurn * DT;
 		f.facing += Math.max(-step, Math.min(step, angleDelta(f.facing, want)));
-		f.facing = Math.atan2(Math.sin(f.facing), Math.cos(f.facing));
+		f.facing = maths.atan2(maths.sin(f.facing), maths.cos(f.facing));
 	}
 	if (a.kind === "throw") return throwerMove(f);
 	if (a.kind === "legSmash") return swingerMove(f);
@@ -351,12 +352,12 @@ export function actGrab(f: FighterState, opp: FighterState, input: InputFrame): 
 	const gap = ((hugged ? VICE.gap : GRAB.holdGap) * (bodyScale(opp.def) + bodyScale(f.def))) / 2;
 	let dx = opp.pos.x + fwd.x * gap - f.pos.x;
 	let dz = opp.pos.z + fwd.z * gap - f.pos.z;
-	const d = Math.hypot(dx, dz);
+	const d = maths.hypot(dx, dz);
 	if (d > PULL) {
 		dx *= PULL / d;
 		dz *= PULL / d;
 	}
-	f.facing = Math.atan2(-fwd.x, -fwd.z);
+	f.facing = maths.atan2(-fwd.x, -fwd.z);
 	f.vel.x = 0;
 	f.vel.z = 0;
 	const m = fall(f);
@@ -376,8 +377,8 @@ function throwerMove(g: FighterState): Vec3 {
 	const h = HIP_THROW;
 	const step = h.stepIn * bodyScale(g.def) * smoothstep(clamp01(a.frame / h.stepEnd));
 	const turn = smoothstep(clamp01((a.frame - h.turnFrom) / (h.turnTo - h.turnFrom)));
-	const facing = Math.atan2(-dx, -dz) + Math.PI * turn;
-	g.facing = Math.atan2(Math.sin(facing), Math.cos(facing));
+	const facing = maths.atan2(-dx, -dz) + Math.PI * turn;
+	g.facing = maths.atan2(maths.sin(facing), maths.cos(facing));
 	g.vel.x = 0;
 	g.vel.z = 0;
 	const m = fall(g);
@@ -404,7 +405,7 @@ const THROW_EASE_IN = 4;
 
 function thrownMove(v: FighterState, g: FighterState): Vec3 {
 	const spot = thrownSpot(g, v, g.action.frame);
-	v.facing = Math.atan2(g.action.dirX ?? 0, g.action.dirZ ?? 0);
+	v.facing = maths.atan2(g.action.dirX ?? 0, g.action.dirZ ?? 0);
 	v.vel.x = 0;
 	v.vel.z = 0;
 	const m = fall(v);
@@ -417,14 +418,14 @@ function thrownMove(v: FighterState, g: FighterState): Vec3 {
 function findOnto(g: FighterState, v: FighterState, ctx: CombatContext): number | undefined {
 	if (!ctx.onto) return undefined;
 	const o = THROW_ONTO;
-	const way = Math.atan2(g.action.dirX ?? 0, g.action.dirZ ?? 0);
+	const way = maths.atan2(g.action.dirX ?? 0, g.action.dirZ ?? 0);
 	const r = v.def.radius;
 	let best: number | undefined;
 	let least = Number.POSITIVE_INFINITY;
 	for (let k = 0; k * o.step <= o.off; k++) {
 		for (const side of k === 0 ? [1] : [1, -1]) {
 			const at = way + side * k * o.step;
-			const far = ctx.onto(g.pos, Math.sin(at), Math.cos(at), o.near + r) - r;
+			const far = ctx.onto(g.pos, maths.sin(at), maths.cos(at), o.near + r) - r;
 			const cost = far + k * o.step * o.fancy;
 			if (far >= o.near || cost >= least - 1e-6) continue;
 			least = cost;
@@ -436,16 +437,16 @@ function findOnto(g: FighterState, v: FighterState, ctx: CombatContext): number 
 
 /** With nothing solid to finish on: fuel burning where the throw will put them down, and nothing in the way of it. */
 function findFire(g: FighterState, v: FighterState, ctx: CombatContext): number | undefined {
-	const way = Math.atan2(g.action.dirX ?? 0, g.action.dirZ ?? 0);
+	const way = maths.atan2(g.action.dirX ?? 0, g.action.dirZ ?? 0);
 	const lands = HIP_THROW.lands * pairScale(g, v);
 	let best: number | undefined;
 	let least: number = THROW_ONTO.off;
 	for (const f of ctx.fires?.list ?? []) {
 		const dx = f.at.x - g.pos.x;
 		const dz = f.at.z - g.pos.z;
-		const d = Math.hypot(dx, dz);
+		const d = maths.hypot(dx, dz);
 		if (f.prop >= 0 || Math.abs(d - lands) > FIRE.fuel.radius || Math.abs(f.at.y - g.pos.y) > FIRE.fuel.up) continue;
-		const at = Math.atan2(dx, dz);
+		const at = maths.atan2(dx, dz);
 		const off = Math.abs(angleDelta(way, at));
 		if (off >= least || (ctx.room?.(g.pos, dx / d, dz / d, lands) ?? lands) < lands) continue;
 		least = off;
@@ -458,11 +459,11 @@ function findFire(g: FighterState, v: FighterState, ctx: CombatContext): number 
 function turnOnto(g: FighterState): void {
 	const a = g.action;
 	if (a.onto === undefined || a.frame > HIP_THROW.loaded) return;
-	const way = Math.atan2(a.dirX ?? 0, a.dirZ ?? 0);
+	const way = maths.atan2(a.dirX ?? 0, a.dirZ ?? 0);
 	const turn = angleDelta(way, a.onto);
 	const at = way + Math.max(-THROW_ONTO.turn, Math.min(THROW_ONTO.turn, turn));
-	a.dirX = Math.sin(at);
-	a.dirZ = Math.cos(at);
+	a.dirX = maths.sin(at);
+	a.dirZ = maths.cos(at);
 }
 
 function startFinish(g: FighterState, v: FighterState, finish: GrabFinish, ctx: CombatContext, hurl = false): void {
@@ -627,9 +628,9 @@ function hitFloor(
 function legGrabbable(g: FighterState, v: FighterState): boolean {
 	if (v.action.kind !== "knockdown" || v.action.floorPunished || v.koed || !g.grounded) return false;
 	// Lying on their back, their feet are toward the way they face.
-	const fx = v.pos.x + Math.sin(v.facing) * LEG_SMASH.leg * bodyScale(v.def);
-	const fz = v.pos.z + Math.cos(v.facing) * LEG_SMASH.leg * bodyScale(v.def);
-	return Math.hypot(fx - g.pos.x, fz - g.pos.z) <= g.def.radius + LEG_SMASH.reach * bodyScale(g.def);
+	const fx = v.pos.x + maths.sin(v.facing) * LEG_SMASH.leg * bodyScale(v.def);
+	const fz = v.pos.z + maths.cos(v.facing) * LEG_SMASH.leg * bodyScale(v.def);
+	return maths.hypot(fx - g.pos.x, fz - g.pos.z) <= g.def.radius + LEG_SMASH.reach * bodyScale(g.def);
 }
 
 /**
@@ -641,7 +642,7 @@ function roomToSwing(g: FighterState, v: FighterState, room: CombatContext["room
 	if (!room) return true;
 	let dx = v.pos.x - g.pos.x;
 	let dz = v.pos.z - g.pos.z;
-	const d = Math.hypot(dx, dz) || 1;
+	const d = maths.hypot(dx, dz) || 1;
 	dx /= d;
 	dz /= d;
 	const need = LEG_SMASH.room * pairScale(g, v);
@@ -666,13 +667,13 @@ export function byTheAnkle(g: FighterState, v: FighterState, room: CombatContext
 function startLegSmash(g: FighterState, v: FighterState, ctx: CombatContext): void {
 	let dx = v.pos.x - g.pos.x;
 	let dz = v.pos.z - g.pos.z;
-	const d = Math.hypot(dx, dz);
+	const d = maths.hypot(dx, dz);
 	if (d > 1e-3) {
 		dx /= d;
 		dz /= d;
 	} else {
-		dx = Math.sin(g.facing);
-		dz = Math.cos(g.facing);
+		dx = maths.sin(g.facing);
+		dz = maths.cos(g.facing);
 	}
 	const start = smashPath(0).pelvis.fwd * pairScale(g, v);
 	setAction(g, "legSmash", LEG_SMASH.duration);
@@ -680,11 +681,11 @@ function startLegSmash(g: FighterState, v: FighterState, ctx: CombatContext): vo
 	g.action.dirZ = dz;
 	g.action.originX = v.pos.x - dx * start;
 	g.action.originZ = v.pos.z - dz * start;
-	g.facing = Math.atan2(dx, dz);
+	g.facing = maths.atan2(dx, dz);
 	setAction(v, "held");
 	v.action.finish = "legSmash";
 	v.action.finishFrom = 0;
-	v.facing = Math.atan2(-dx, -dz);
+	v.facing = maths.atan2(-dx, -dz);
 	for (const f of [g, v]) {
 		f.vel.x = 0;
 		f.vel.z = 0;
@@ -697,13 +698,13 @@ function startLegSmash(g: FighterState, v: FighterState, ctx: CombatContext): vo
 /** The swinger plants at the swing's spot, facing along it. */
 function swingerMove(g: FighterState): Vec3 {
 	const a = g.action;
-	g.facing = Math.atan2(a.dirX ?? 0, a.dirZ ?? 0);
+	g.facing = maths.atan2(a.dirX ?? 0, a.dirZ ?? 0);
 	g.vel.x = 0;
 	g.vel.z = 0;
 	const m = fall(g);
 	let dx = (a.originX ?? g.pos.x) - g.pos.x;
 	let dz = (a.originZ ?? g.pos.z) - g.pos.z;
-	const d = Math.hypot(dx, dz);
+	const d = maths.hypot(dx, dz);
 	if (d > 0.2) {
 		dx *= 0.2 / d;
 		dz *= 0.2 / d;
@@ -717,7 +718,7 @@ function swungMove(v: FighterState, g: FighterState): Vec3 {
 	const dx = a.dirX ?? 0;
 	const dz = a.dirZ ?? 0;
 	const p = smashPath(g.action.frame).pelvis.fwd * pairScale(g, v);
-	v.facing = Math.atan2(-dx, -dz);
+	v.facing = maths.atan2(-dx, -dz);
 	v.vel.x = 0;
 	v.vel.z = 0;
 	const m = fall(v);
@@ -828,7 +829,7 @@ export function farWall(x: number, z: number, half: number | undefined): { x: nu
 function startSuperHurl(g: FighterState, v: FighterState, ctx: CombatContext): void {
 	const fwd = forwardOf(g);
 	const way = farWall(g.pos.x, g.pos.z, ctx.arenaHalf) ?? fwd;
-	const turn = angleDelta(g.facing, Math.atan2(way.x, way.z));
+	const turn = angleDelta(g.facing, maths.atan2(way.x, way.z));
 	const from = g.facing;
 	setAction(g, "superHurl", SUPER_HURL.duration);
 	g.buffer = null;
@@ -846,14 +847,14 @@ function startSuperHurl(g: FighterState, v: FighterState, ctx: CombatContext): v
 
 /** How far through its turn the swing is on a frame, 0 to 1: slow at first, fastest as they're let go. */
 export function swingTurn(frame: number): number {
-	return clamp01(frame / SUPER_HURL.release) ** SUPER_HURL.whip;
+	return maths.pow(clamp01(frame / SUPER_HURL.release), SUPER_HURL.whip);
 }
 
 /** The swinger turns on the spot. */
 function spinnerMove(g: FighterState): Vec3 {
 	const a = g.action;
 	const facing = (a.turnFrom ?? g.facing) + (a.turnBy ?? 0) * swingTurn(a.frame);
-	g.facing = Math.atan2(Math.sin(facing), Math.cos(facing));
+	g.facing = maths.atan2(maths.sin(facing), maths.cos(facing));
 	return coastStill(g);
 }
 
@@ -870,7 +871,7 @@ function spunMove(v: FighterState, g: FighterState): Vec3 {
 	const t = clamp01(g.action.frame / SUPER_HURL.release);
 	const arm = SUPER_HURL.arm[0] + (SUPER_HURL.arm[1] - SUPER_HURL.arm[0]) * smoothstep(t);
 	const gap = ((GRAB.holdGap * (bodyScale(g.def) + bodyScale(v.def))) / 2) * arm;
-	v.facing = Math.atan2(-fwd.x, -fwd.z);
+	v.facing = maths.atan2(-fwd.x, -fwd.z);
 	v.vel.x = 0;
 	v.vel.z = 0;
 	const m = fall(v);
@@ -878,15 +879,15 @@ function spunMove(v: FighterState, g: FighterState): Vec3 {
 	// frames: never in one leap.)
 	const dx = g.pos.x + fwd.x * gap - v.pos.x;
 	const dz = g.pos.z + fwd.z * gap - v.pos.z;
-	const step = Math.hypot(dx, dz);
+	const step = maths.hypot(dx, dz);
 	const k = step > SUPER_HURL.catchUp ? SUPER_HURL.catchUp / step : 1;
 	return { x: dx * k, y: m.y, z: dz * k };
 }
 
 /** Let go: they fly level at the far wall (see rocketMove), hurt a little already. */
 function letFly(g: FighterState, v: FighterState, ctx: CombatContext): void {
-	const dx = g.action.dirX ?? Math.sin(g.facing);
-	const dz = g.action.dirZ ?? Math.cos(g.facing);
+	const dx = g.action.dirX ?? maths.sin(g.facing);
+	const dz = g.action.dirZ ?? maths.cos(g.facing);
 	const sv = bodyScale(v.def);
 	// Paid for now, as they go (if they'd broken free of the swing, the meter would still be there).
 	if (!ctx.freeSuper) spendSuper(g, "hurl");
@@ -904,7 +905,7 @@ function letFly(g: FighterState, v: FighterState, ctx: CombatContext): void {
 	v.vel.z = 0;
 	v.grounded = false;
 	// Back first, the way they were held: facing the one who threw them.
-	v.facing = Math.atan2(-dx, -dz);
+	v.facing = maths.atan2(-dx, -dz);
 	const point = { x: v.pos.x, y: v.pos.y + 1, z: v.pos.z };
 	ctx.events.push({ type: "superHurl", tick: ctx.tick, who: g.index, victim: v.index, point, dirX: dx, dirZ: dz });
 	rocketHit(v, SUPER_HURL.damage.release * g.def.power, point, 0.5, ctx);
@@ -965,7 +966,7 @@ function rocketMove(v: FighterState): Vec3 {
 function breakFree(who: FighterState, other: FighterState, ctx: CombatContext): void {
 	let nx = who.pos.x - other.pos.x;
 	let nz = who.pos.z - other.pos.z;
-	const d = Math.hypot(nx, nz) || 1;
+	const d = maths.hypot(nx, nz) || 1;
 	nx /= d;
 	nz /= d;
 	for (const [f, sign] of [
@@ -1073,7 +1074,7 @@ function farewell(g: FighterState, v: FighterState, ctx: CombatContext): void {
 
 function startDrive(g: FighterState, v: FighterState, mx: number, mz: number, ctx: CombatContext): void {
 	setAction(g, "drive", DRIVE.windup + DRIVE.run + DRIVE.follow);
-	const len = Math.hypot(mx, mz);
+	const len = maths.hypot(mx, mz);
 	const fwd = forwardOf(g);
 	g.action.dirX = len > 0.3 ? mx / len : fwd.x;
 	g.action.dirZ = len > 0.3 ? mz / len : fwd.z;
@@ -1091,11 +1092,11 @@ function driving(g: FighterState, v: FighterState, ctx: CombatContext): void {
 	const holding = v.action.kind === "held" && v.action.finish === "drive";
 	if (a.frame < DRIVE.windup) {
 		// Turning to the way it goes, the one held swung round in front.
-		const d = angleDelta(g.facing, Math.atan2(dx, dz));
+		const d = angleDelta(g.facing, maths.atan2(dx, dz));
 		g.facing += Math.max(-DRIVE.turn, Math.min(DRIVE.turn, d));
-		g.facing = Math.atan2(Math.sin(g.facing), Math.cos(g.facing));
+		g.facing = maths.atan2(maths.sin(g.facing), maths.cos(g.facing));
 	} else if (holding) {
-		g.facing = Math.atan2(dx, dz);
+		g.facing = maths.atan2(dx, dz);
 		// Something solid just ahead of the one carried (or already holding them back): into it they go.
 		if (solidAhead(g, v, dx, dz, ctx)) slamAhead(g, v, ctx);
 		else if (a.frame >= DRIVE.windup + DRIVE.run) tackleDown(g, v, ctx);
@@ -1104,7 +1105,7 @@ function driving(g: FighterState, v: FighterState, ctx: CombatContext): void {
 	if (a.hits > 0 && (v.action.kind === "knockdown" || v.action.kind === "ko")) {
 		const ax = v.pos.x - g.pos.x;
 		const az = v.pos.z - g.pos.z;
-		if (ax * dx + az * dz > 0 && Math.hypot(ax, az) < g.def.radius + v.def.radius + 0.5) a.duration = a.frame;
+		if (ax * dx + az * dz > 0 && maths.hypot(ax, az) < g.def.radius + v.def.radius + 0.5) a.duration = a.frame;
 	}
 	// (Done: run its course, or the one held got away before being let go.)
 	if (g.action.kind === "drive" && (a.frame >= a.duration || (!holding && a.hits === 0))) {
@@ -1121,7 +1122,7 @@ function driving(g: FighterState, v: FighterState, ctx: CombatContext): void {
 function solidAhead(g: FighterState, v: FighterState, dx: number, dz: number, ctx: CombatContext): boolean {
 	const fwd = forwardOf(g);
 	const gap = (GRAB.holdGap * (bodyScale(g.def) + bodyScale(v.def))) / 2;
-	const behind = Math.hypot(g.pos.x + fwd.x * gap - v.pos.x, g.pos.z + fwd.z * gap - v.pos.z);
+	const behind = maths.hypot(g.pos.x + fwd.x * gap - v.pos.x, g.pos.z + fwd.z * gap - v.pos.z);
 	if (g.action.frame > DRIVE.windup + 2 && behind > DRIVE.held) return true;
 	if (!ctx.room) return false;
 	const near = DRIVE.near * bodyScale(v.def) + v.def.radius;
@@ -1175,7 +1176,7 @@ function tackleDown(g: FighterState, v: FighterState, ctx: CombatContext): void 
 	const dealt = hurt(v, units(DRIVE.tackle) * g.def.power, ctx);
 	v.koed = v.hp <= 0;
 	// Bowled over backward, away from the driver.
-	v.facing = Math.atan2(-dx, -dz);
+	v.facing = maths.atan2(-dx, -dz);
 	v.vel.x = 0;
 	v.vel.z = 0;
 	if (v.koed) {
@@ -1190,7 +1191,7 @@ function tackleDown(g: FighterState, v: FighterState, ctx: CombatContext): void 
 	g.vel.z = 0;
 	g.action.originX = v.pos.x - dx * 0.15;
 	g.action.originZ = v.pos.z - dz * 0.15;
-	g.facing = Math.atan2(dx, dz);
+	g.facing = maths.atan2(dx, dz);
 	g.hitStop = DRIVE.hitStop;
 	v.hitStop = DRIVE.hitStop;
 	const strength = strengthOf(DRIVE.tackle);
@@ -1232,12 +1233,12 @@ function drivenMove(v: FighterState, g: FighterState): Vec3 {
 	const gap = (GRAB.holdGap * (bodyScale(g.def) + bodyScale(v.def))) / 2;
 	let dx = g.pos.x + fwd.x * gap - v.pos.x;
 	let dz = g.pos.z + fwd.z * gap - v.pos.z;
-	const d = Math.hypot(dx, dz);
+	const d = maths.hypot(dx, dz);
 	if (d > DRIVEN_PULL) {
 		dx *= DRIVEN_PULL / d;
 		dz *= DRIVEN_PULL / d;
 	}
-	v.facing = Math.atan2(-fwd.x, -fwd.z);
+	v.facing = maths.atan2(-fwd.x, -fwd.z);
 	v.vel.x = 0;
 	v.vel.z = 0;
 	const m = fall(v);

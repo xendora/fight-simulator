@@ -1,5 +1,6 @@
 import { expect, type Page, test } from "@playwright/test";
 import { Button } from "../src/sim/input";
+import { unfought } from "../tests/support/fights";
 import { byHand, type Frames } from "./support";
 
 /**
@@ -91,168 +92,177 @@ test("the lessons, the HUD and the menus name the buttons of whichever's in hand
 	page,
 }) => {
 	await begin(page);
-	const read = await page.evaluate(async (GRAB) => {
-		const { app, keeper } = window.__fight as Handle;
-		const { lab } = window as unknown as { lab: Lab };
-		const read: Record<string, Read[]> = { gamepad: [], keyboard: [] };
-		for (const [device, seen] of Object.entries(read)) {
-			/** What's to be seen in this part of the page, now. */
-			const look = async (where: string, css: string) => {
-				await lab.frames(1);
-				for (const el of document.querySelectorAll(css)) {
-					if (!el.checkVisibility()) continue;
-					seen.push({ where, words: lab.words(el), pictures: el.querySelectorAll(".pad-pic").length });
+	const read = await page.evaluate(
+		async ({ GRAB, tape }) => {
+			const { app, keeper } = window.__fight as Handle;
+			const { lab } = window as unknown as { lab: Lab };
+			const read: Record<string, Read[]> = { gamepad: [], keyboard: [] };
+			for (const [device, seen] of Object.entries(read)) {
+				/** What's to be seen in this part of the page, now. */
+				const look = async (where: string, css: string) => {
+					await lab.frames(1);
+					for (const el of document.querySelectorAll(css)) {
+						if (!el.checkVisibility()) continue;
+						seen.push({ where, words: lab.words(el), pictures: el.querySelectorAll(".pad-pic").length });
+					}
+				};
+				const [touch, pause, grab] =
+					device === "gamepad"
+						? [() => lab.press(13), () => lab.press(9), () => lab.press(1, 1)]
+						: [() => lab.key("ArrowDown"), () => lab.key("Escape"), () => lab.key("KeyI")];
+				const home = async () => {
+					await pause();
+					await lab.pick("title");
+					await lab.frames(2);
+				};
+				await touch();
+				await look("the title's hint", "#menu .menu-hint");
+				await lab.pick("controls");
+				await look("Controls", "#menu");
+				await lab.pick("moves");
+				await look("the move list", "#menu");
+				await lab.pick("closeMoves");
+				await lab.pick("keys");
+				await look("changing keys", "#menu");
+				await lab.pick("rebind", "Clap");
+				await look("changing one", "#menu");
+				await lab.pick("rebind", "Clap");
+				await lab.pick("controls");
+				await lab.pick("back");
+				await lab.pick("options");
+				await lab.pick("access");
+				await look("blocking and running without holding a button", "#menu .told");
+				await lab.pick("options");
+				await lab.pick("back");
+				await lab.pick("challenges");
+				// (The situations under them are only their titles: what each has pressed is said in it, below.)
+				await look("the trials", "#menu .trials:not(.situations)");
+				await lab.pick("title");
+				await lab.pick("select");
+				await look("the goals, before a fight", "#menu .goals");
+				await lab.pick("title");
+				await lab.pick("challenges");
+				await lab.pick("trial");
+				await lab.frames(2);
+				await look("a trial", ".hud-trial .keys");
+				await look("a trial's hint", ".hud-trial .hint");
+				await home();
+				// The situations, one after another: at the end of them it's back to the list they're on.
+				await lab.pick("challenges");
+				await lab.pick("situation");
+				while (app.lesson && !app.lesson.over) {
+					await look(`a situation: ${app.situation?.title}`, ".hud-lesson");
+					app.skipLesson();
 				}
-			};
-			const [touch, pause, grab] =
-				device === "gamepad"
-					? [() => lab.press(13), () => lab.press(9), () => lab.press(1, 1)]
-					: [() => lab.key("ArrowDown"), () => lab.key("Escape"), () => lab.key("KeyI")];
-			const home = async () => {
-				await pause();
+				await lab.till("the list", () => document.getElementById("menu")?.dataset.screen === "challenges");
+				// (A screen that came up by itself takes a moment.)
+				await new Promise((r) => setTimeout(r, 600));
 				await lab.pick("title");
 				await lab.frames(2);
-			};
-			await touch();
-			await look("the title's hint", "#menu .menu-hint");
-			await lab.pick("controls");
-			await look("Controls", "#menu");
-			await lab.pick("moves");
-			await look("the move list", "#menu");
-			await lab.pick("closeMoves");
-			await lab.pick("keys");
-			await look("changing keys", "#menu");
-			await lab.pick("rebind", "Clap");
-			await look("changing one", "#menu");
-			await lab.pick("rebind", "Clap");
-			await lab.pick("controls");
-			await lab.pick("back");
-			await lab.pick("options");
-			await lab.pick("access");
-			await look("blocking and running without holding a button", "#menu .told");
-			await lab.pick("options");
-			await lab.pick("back");
-			await lab.pick("challenges");
-			// (The situations under them are only their titles: what each has pressed is said in it, below.)
-			await look("the trials", "#menu .trials:not(.situations)");
-			await lab.pick("title");
-			await lab.pick("select");
-			await look("the goals, before a fight", "#menu .goals");
-			await lab.pick("title");
-			await lab.pick("challenges");
-			await lab.pick("trial");
-			await lab.frames(2);
-			await look("a trial", ".hud-trial .keys");
-			await look("a trial's hint", ".hud-trial .hint");
-			await home();
-			// The situations, one after another: at the end of them it's back to the list they're on.
-			await lab.pick("challenges");
-			await lab.pick("situation");
-			while (app.lesson && !app.lesson.over) {
-				await look(`a situation: ${app.situation?.title}`, ".hud-lesson");
+				// The lessons, one after another, and what's said once they're through.
+				await lab.pick("lesson");
+				while (app.lesson && !app.lesson.over) {
+					await look(app.lesson.lesson?.title ?? "", ".hud-lesson");
+					app.skipLesson();
+				}
+				await look("the lessons done", "#menu .menu-note");
+				await look("the power icons", ".hud-side.p1 .hud-powers");
+				// Holding them, with the super hurl there; and being held. (A screen that came up by itself takes a moment.)
+				await new Promise((r) => setTimeout(r, 600));
+				keeper.profile.last.begun = 0;
+				await lab.pick("training");
+				await lab.frames(2);
+				await look("training", "#help");
+				await look("the main keys", ".hud-keys");
+				const [me, them] = app.sim.fighters;
+				const close = () => {
+					me.pos = { ...them.pos, z: them.pos.z - 0.9 };
+				};
+				close();
+				await lab.frames(2);
+				await grab();
+				await lab.till("holding them", () => me.action.kind === "hold", 40);
+				await lab.frames(1);
+				await look("holding them", ".hud-prompt");
+				await app.startTraining();
+				await lab.frames(2);
+				const { dummy } = app as unknown as { dummy: { think: () => unknown } };
+				dummy.think = () => ({ moveX: 0, moveZ: 0, buttons: app.sim.tick % 40 === 0 ? GRAB : 0 });
+				const [you] = app.sim.fighters;
+				you.pos = { ...app.sim.fighters[1].pos, z: app.sim.fighters[1].pos.z - 0.9 };
+				await lab.till("being held", () => you.action.kind === "held", 90);
+				await lab.frames(1);
+				await look("being held", ".hud-break");
+				// By something they could pick up; and with it in their hands.
+				await app.startTraining();
+				await lab.frames(2);
+				const { props, fighters } = app.sim;
+				const crate = props
+					? Array.from({ length: props.count }, (_, i) => i).find((i) => props.kind(i) === "crate")
+					: -1;
+				if (!props || crate === undefined || crate < 0) throw new Error("no crate");
+				const at = props.position(crate);
+				fighters[1].pos = { x: at.x, y: 0, z: at.z + 9 };
+				fighters[0].pos = { x: at.x, y: 0, z: at.z + 0.95 };
+				// (With nothing drawn the camera stays where it was, and it's only said of something in the picture.)
+				const { camera } = app.view;
+				camera.position.set(at.x, 2, at.z + 6);
+				camera.lookAt(at.x, 0.5, at.z);
+				camera.updateMatrixWorld();
+				await lab.till("something to pick up", () => document.querySelector(".hud-lift:not([hidden])") !== null, 40);
+				await look("something to pick up", ".hud-lift");
+				await grab();
+				await lab.till("it's in their hands", () => fighters[0].action.kind === "carry", 40);
+				await lab.frames(1);
+				await look("with it in hand", ".hud-prompt");
+				// A match: the super hurl ready, and the card between its rounds.
+				await app.startMatch(0, "easy", 1);
+				for (let i = 0; i < 400 && app.match?.phase !== "fight"; i++) await lab.frames(1);
+				app.sim.fighters[0].super = 1;
+				await look("the super hurl ready", ".hud-prompt");
+				const m = app.match;
+				if (!m) throw new Error("no match");
+				const end = { winner: 1, how: "time", perfect: false } as const;
+				const once = { times: 1, punches: 0, kicks: 0, by: {} };
+				const beaten = [
+					{ cause: "grabbed", damage: 90, ...once } as const,
+					{ cause: "open", damage: 40, ...once } as const,
+				];
+				const lose = () => m.endRound({ ...end, stats: app.tally.finish(end, app.sim.tick), beaten });
+				lose();
+				await lab.till("the card", () => document.querySelector(".hud-card:not([hidden])") !== null);
+				await look("the round's card", ".hud-card");
+				await look("what beat them, on it", ".hud-card .coach");
+				await look("the goals, on it", ".hud-card .goals");
+				// Lost: what beat them, the drill for it, and what's said once it's done.
+				await lab.till("the next round", () => m.phase === "fight");
+				lose();
+				const on = (screen: string) => () => document.getElementById("menu")?.dataset.screen === screen;
+				await lab.till("the result", on("result"));
+				await look("what beat them, on the result", "#menu .beaten");
+				await look("the goals, on the result", "#menu .goals");
+				await new Promise((r) => setTimeout(r, 600));
+				await lab.pick("drill");
+				await look("a drill", ".hud-lesson");
 				app.skipLesson();
+				await lab.till("the drill's end", on("drilled"));
+				await look("the drill done", "#menu .menu-note");
+				await new Promise((r) => setTimeout(r, 600));
+				await lab.pick("title");
+				await lab.frames(2);
+				// A fight being watched again.
+				await lab.pick("training");
+				await app.watch(tape as never);
+				await lab.frames(2);
+				await look("a fight watched again", ".hud-watch");
+				await home();
 			}
-			await lab.till("the list", () => document.getElementById("menu")?.dataset.screen === "challenges");
-			// (A screen that came up by itself takes a moment.)
-			await new Promise((r) => setTimeout(r, 600));
-			await lab.pick("title");
-			await lab.frames(2);
-			// The lessons, one after another, and what's said once they're through.
-			await lab.pick("lesson");
-			while (app.lesson && !app.lesson.over) {
-				await look(app.lesson.lesson?.title ?? "", ".hud-lesson");
-				app.skipLesson();
-			}
-			await look("the lessons done", "#menu .menu-note");
-			await look("the power icons", ".hud-side.p1 .hud-powers");
-			// Holding them, with the super hurl there; and being held. (A screen that came up by itself takes a moment.)
-			await new Promise((r) => setTimeout(r, 600));
-			keeper.profile.last.begun = 0;
-			await lab.pick("training");
-			await lab.frames(2);
-			await look("training", "#help");
-			await look("the main keys", ".hud-keys");
-			const [me, them] = app.sim.fighters;
-			const close = () => {
-				me.pos = { ...them.pos, z: them.pos.z - 0.9 };
-			};
-			close();
-			await lab.frames(2);
-			await grab();
-			await lab.till("holding them", () => me.action.kind === "hold", 40);
-			await lab.frames(1);
-			await look("holding them", ".hud-prompt");
-			await app.startTraining();
-			await lab.frames(2);
-			const { dummy } = app as unknown as { dummy: { think: () => unknown } };
-			dummy.think = () => ({ moveX: 0, moveZ: 0, buttons: app.sim.tick % 40 === 0 ? GRAB : 0 });
-			const [you] = app.sim.fighters;
-			you.pos = { ...app.sim.fighters[1].pos, z: app.sim.fighters[1].pos.z - 0.9 };
-			await lab.till("being held", () => you.action.kind === "held", 90);
-			await lab.frames(1);
-			await look("being held", ".hud-break");
-			// By something they could pick up; and with it in their hands.
-			await app.startTraining();
-			await lab.frames(2);
-			const { props, fighters } = app.sim;
-			const crate = props
-				? Array.from({ length: props.count }, (_, i) => i).find((i) => props.kind(i) === "crate")
-				: -1;
-			if (!props || crate === undefined || crate < 0) throw new Error("no crate");
-			const at = props.position(crate);
-			fighters[1].pos = { x: at.x, y: 0, z: at.z + 9 };
-			fighters[0].pos = { x: at.x, y: 0, z: at.z + 0.95 };
-			// (With nothing drawn the camera stays where it was, and it's only said of something in the picture.)
-			const { camera } = app.view;
-			camera.position.set(at.x, 2, at.z + 6);
-			camera.lookAt(at.x, 0.5, at.z);
-			camera.updateMatrixWorld();
-			await lab.till("something to pick up", () => document.querySelector(".hud-lift:not([hidden])") !== null, 40);
-			await look("something to pick up", ".hud-lift");
-			await grab();
-			await lab.till("it's in their hands", () => fighters[0].action.kind === "carry", 40);
-			await lab.frames(1);
-			await look("with it in hand", ".hud-prompt");
-			// A match: the super hurl ready, and the card between its rounds.
-			await app.startMatch(0, "easy", 1);
-			for (let i = 0; i < 400 && app.match?.phase !== "fight"; i++) await lab.frames(1);
-			app.sim.fighters[0].super = 1;
-			await look("the super hurl ready", ".hud-prompt");
-			const m = app.match;
-			if (!m) throw new Error("no match");
-			const end = { winner: 1, how: "time", perfect: false } as const;
-			const once = { times: 1, punches: 0, kicks: 0, by: {} };
-			const beaten = [
-				{ cause: "grabbed", damage: 90, ...once } as const,
-				{ cause: "open", damage: 40, ...once } as const,
-			];
-			const lose = () => m.endRound({ ...end, stats: app.tally.finish(end, app.sim.tick), beaten });
-			lose();
-			await lab.till("the card", () => document.querySelector(".hud-card:not([hidden])") !== null);
-			await look("the round's card", ".hud-card");
-			await look("what beat them, on it", ".hud-card .coach");
-			await look("the goals, on it", ".hud-card .goals");
-			// Lost: what beat them, the drill for it, and what's said once it's done.
-			await lab.till("the next round", () => m.phase === "fight");
-			lose();
-			const on = (screen: string) => () => document.getElementById("menu")?.dataset.screen === screen;
-			await lab.till("the result", on("result"));
-			await look("what beat them, on the result", "#menu .beaten");
-			await look("the goals, on the result", "#menu .goals");
-			await new Promise((r) => setTimeout(r, 600));
-			await lab.pick("drill");
-			await look("a drill", ".hud-lesson");
-			app.skipLesson();
-			await lab.till("the drill's end", on("drilled"));
-			await look("the drill done", "#menu .menu-note");
-			await new Promise((r) => setTimeout(r, 600));
-			await lab.pick("title");
-			await lab.frames(2);
-		}
-		return read;
-	}, Button.Grab);
+			return read;
+		},
+		{ GRAB: Button.Grab, tape: unfought(0) },
+	);
 	const places = (r: Read[]) => [...new Set(r.map((x) => x.where))];
-	expect(places(read.gamepad ?? [])).toHaveLength(44);
+	expect(places(read.gamepad ?? [])).toHaveLength(45);
 	expect(places(read.keyboard ?? [])).toEqual(places(read.gamepad ?? []));
 	for (const { where, words, pictures } of read.gamepad ?? []) {
 		expect(words.match(KEYS) ?? [], `${where}, with a gamepad: ${words}`).toEqual([]);

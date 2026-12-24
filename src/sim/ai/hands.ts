@@ -7,6 +7,7 @@ import { type ComboPath, comboPaths, followsOf, MOVES, type MoveDef, type MoveId
 import { GATHER, isOwnPower } from "../../content/power";
 import { canLift, PROP_SPECS, PUNT, THROW } from "../../content/props";
 import { swingOf, swingReach } from "../../content/swings";
+import * as maths from "../../maths";
 import { canDash, canJumpAgain, lyingOpen, MAX_AIR_MOVES } from "../combat";
 import type { Crowd } from "../crowd";
 import { type FighterState, runUp } from "../fighter";
@@ -219,7 +220,7 @@ export function runReach(move: MoveDef): number {
 function apart(self: Readonly<FighterState>, other: Readonly<FighterState>) {
 	const dx = other.pos.x - self.pos.x;
 	const dz = other.pos.z - self.pos.z;
-	return { dx, dz, across: Math.hypot(dx, dz), up: other.pos.y - self.pos.y };
+	return { dx, dz, across: maths.hypot(dx, dz), up: other.pos.y - self.pos.y };
 }
 
 /**
@@ -231,9 +232,9 @@ export function inSwoop(self: Readonly<FighterState>, other: Readonly<FighterSta
 	if (!self.gliding) return false;
 	const { dx, dz, across, up } = apart(self, other);
 	if (across < 1 || across > 5.2) return false;
-	const ahead = (dx * Math.sin(self.facing) + dz * Math.cos(self.facing)) / across;
+	const ahead = (dx * maths.sin(self.facing) + dz * maths.cos(self.facing)) / across;
 	// (Their middle, from the shoulder it leads with.)
-	const below = (Math.atan2(-(up - 0.2), across) * 180) / Math.PI;
+	const below = (maths.atan2(-(up - 0.2), across) * 180) / Math.PI;
 	return ahead > 0.85 && below > -25 && below < 45;
 }
 
@@ -279,7 +280,7 @@ export function dashTo(
 	world?: Surroundings,
 	up: number = DASH.level,
 ): boolean {
-	if (Math.hypot(at.x - self.pos.x, at.z - self.pos.z) > DASH.most) return false;
+	if (maths.hypot(at.x - self.pos.x, at.z - self.pos.z) > DASH.most) return false;
 	return canDash(self, at, world && ((from, x, z, max) => world.solidAlong(from, x, z, max)), up);
 }
 
@@ -293,7 +294,7 @@ export function airGrabReach(self: Readonly<FighterState>, other: Readonly<Fight
 	const up = other.pos.y - self.pos.y + (other.vel.y - self.vel.y) * t;
 	const s = bodyScale(self.def);
 	return (
-		Math.hypot(dx, dz) < self.def.radius + other.def.radius + PLUMMET.reach * s - 0.1 &&
+		maths.hypot(dx, dz) < self.def.radius + other.def.radius + PLUMMET.reach * s - 0.1 &&
 		Math.abs(up) < PLUMMET.reachUp * s - 0.2
 	);
 }
@@ -470,7 +471,7 @@ export class Hands {
 		}
 		if (++w.ticks < 45) return false;
 		w.ticks = 0;
-		return Math.hypot(self.pos.x - w.x, self.pos.z - w.z) < 0.25;
+		return maths.hypot(self.pos.x - w.x, self.pos.z - w.z) < 0.25;
 	}
 
 	/**
@@ -581,8 +582,8 @@ export class Hands {
 		let best: { x: number; z: number; d: number } | null = null;
 		for (let k = 0; k < 8; k++) {
 			const way = toward + (k * Math.PI) / 4;
-			const x = Math.sin(way);
-			const z = Math.cos(way);
+			const x = maths.sin(way);
+			const z = maths.cos(way);
 			const d = world.buildingAlong(self.pos, x, z, within);
 			if (d < (best?.d ?? within) && world.solidAlong(self.pos, x, z, within) >= d - 0.3) best = { x, z, d };
 		}
@@ -692,7 +693,7 @@ export class Hands {
 			const blast = blastOf(props, i);
 			if (them && blast > 0) {
 				const p = props.position(i);
-				const far = Math.hypot(them.x - p.x, them.z - p.z) - COMING * (off / self.def.runSpeed + UP_IN);
+				const far = maths.hypot(them.x - p.x, them.z - p.z) - COMING * (off / self.def.runSpeed + UP_IN);
 				if (far < blast + OUTSIDE) continue;
 			}
 			const d = off * (PROP_SPECS[kind].explodes ? 0.6 : kind === "person" ? 1.5 : 1);
@@ -714,7 +715,7 @@ export class Hands {
 		props: Readonly<Props>,
 		within = KICK_WALK,
 	): number {
-		if (Math.hypot(them.x - self.pos.x, them.z - self.pos.z) < PUNT.clearOf + 1.2) return -1;
+		if (maths.hypot(them.x - self.pos.x, them.z - self.pos.z) < PUNT.clearOf + 1.2) return -1;
 		let best = -1;
 		let bestD = within;
 		for (let i = 0; i < props.count; i++) {
@@ -722,9 +723,9 @@ export class Hands {
 			// (Not one that would blow up in its own face.)
 			const p = props.position(i);
 			const blast = PROP_SPECS[props.kind(i)].explodes?.radius ?? 0;
-			if (Math.hypot(them.x - p.x, them.z - p.z) < Math.max(PUNT.clearOf, blast + 1.5)) continue;
+			if (maths.hypot(them.x - p.x, them.z - p.z) < Math.max(PUNT.clearOf, blast + 1.5)) continue;
 			const at = this.kickFrom(self, them, props, i);
-			const d = Math.hypot(at.x - self.pos.x, at.z - self.pos.z);
+			const d = maths.hypot(at.x - self.pos.x, at.z - self.pos.z);
 			if (d < bestD) {
 				best = i;
 				bestD = d;
@@ -750,7 +751,7 @@ export class Hands {
 		const p = props.position(i);
 		const dx = them.x - p.x;
 		const dz = them.z - p.z;
-		const d = Math.hypot(dx, dz) || 1;
+		const d = maths.hypot(dx, dz) || 1;
 		const out = Math.max(props.half(i).x, props.half(i).z) + self.def.radius + PUNT.reach * 0.5;
 		return { x: p.x - (dx / d) * out, z: p.z - (dz / d) * out };
 	}
@@ -766,7 +767,7 @@ export class Hands {
 		const k = self.action.kind;
 		const dx = other.pos.x - self.pos.x;
 		const dz = other.pos.z - self.pos.z;
-		const dist = Math.hypot(dx, dz) || 1;
+		const dist = maths.hypot(dx, dz) || 1;
 		if (!props || k !== "free" || !self.grounded || !props.kickable(i) || dist < PUNT.clearOf) {
 			this.kicking = -1;
 			return null;
@@ -776,7 +777,7 @@ export class Hands {
 		const pz = p.z - self.pos.z;
 		const near = props.distanceTo(i, { x: self.pos.x, y: self.pos.y + 0.3, z: self.pos.z });
 		// (Behind it, near enough, and it's in line with them: a little more so than the kick asks.)
-		const line = (px * dx + pz * dz) / ((Math.hypot(px, pz) || 1) * dist);
+		const line = (px * dx + pz * dz) / ((maths.hypot(px, pz) || 1) * dist);
 		if (near < self.def.radius + PUNT.reach * 0.8 && line > Math.min(0.92, PUNT.toward + 0.35)) {
 			this.kicking = -1;
 			return makeInput(0, 0, Button.Kick);
@@ -784,7 +785,7 @@ export class Hands {
 		const at = this.kickFrom(self, other.pos, props, i);
 		let wx = at.x - self.pos.x;
 		let wz = at.z - self.pos.z;
-		if (this.kickFor === 0) this.kickFor = KICK_AFTER[0] + Math.round(KICK_AFTER[1] * Math.hypot(wx, wz));
+		if (this.kickFor === 0) this.kickFor = KICK_AFTER[0] + Math.round(KICK_AFTER[1] * maths.hypot(wx, wz));
 		if (--this.kickFor <= 0 || this.gotNowhere(self)) {
 			this.outOfReach = i;
 			this.kicking = -1;
@@ -796,7 +797,7 @@ export class Hands {
 			wx += -pz * side * 1.5;
 			wz += px * side * 1.5;
 		}
-		const w = Math.hypot(wx, wz) || 1;
+		const w = maths.hypot(wx, wz) || 1;
 		return makeInput(wx / w, wz / w, 0);
 	}
 
@@ -814,7 +815,7 @@ export class Hands {
 		const k = self.action.kind;
 		const dx = other.pos.x - self.pos.x;
 		const dz = other.pos.z - self.pos.z;
-		const dist = Math.hypot(dx, dz) || 1;
+		const dist = maths.hypot(dx, dz) || 1;
 		if (k === "lift" || k === "throwProp" || k === "swing" || k === "punt") {
 			if (k === "lift") this.lifted = true;
 			this.carried = 0;
@@ -902,7 +903,7 @@ export class Hands {
 		const p = props.position(i);
 		const px = p.x - self.pos.x;
 		const pz = p.z - self.pos.z;
-		const pd = Math.hypot(px, pz) || 1;
+		const pd = maths.hypot(px, pz) || 1;
 		if (
 			props.distanceTo(i, { x: self.pos.x, y: self.pos.y + 0.4, z: self.pos.z }) >
 			self.def.radius + THROW.reach * 0.6
@@ -921,11 +922,11 @@ export class Hands {
 	/** Walk to the fallen opponent's feet and take them by the ankle. */
 	legSmash(self: Readonly<FighterState>, other: Readonly<FighterState>): InputFrame {
 		// Lying on their back, their feet point the way they face.
-		const fx = other.pos.x + Math.sin(other.facing) * (LEG_SMASH.leg + 0.4);
-		const fz = other.pos.z + Math.cos(other.facing) * (LEG_SMASH.leg + 0.4);
+		const fx = other.pos.x + maths.sin(other.facing) * (LEG_SMASH.leg + 0.4);
+		const fz = other.pos.z + maths.cos(other.facing) * (LEG_SMASH.leg + 0.4);
 		const dx = fx - self.pos.x;
 		const dz = fz - self.pos.z;
-		const d = Math.hypot(dx, dz) || 1;
+		const d = maths.hypot(dx, dz) || 1;
 		if (d > 0.35) return makeInput(dx / d, dz / d, 0);
 		// There: grab (every other tick, so each is a fresh press).
 		return makeInput(0, 0, this.tap++ % 2 === 0 ? Button.Grab : 0);
@@ -942,7 +943,7 @@ export class Hands {
 		if (!c.walk) return makeInput(0, 0, c.button);
 		const dx = other.pos.x - self.pos.x;
 		const dz = other.pos.z - self.pos.z;
-		const d = Math.hypot(dx, dz) || 1;
+		const d = maths.hypot(dx, dz) || 1;
 		// Creep in to striking range, no closer.
 		return d > 1.1 ? makeInput(dx / d, dz / d, c.button) : makeInput(0, 0, c.button);
 	}
@@ -957,11 +958,11 @@ export class Hands {
 		plan.t++;
 		const ox = other.pos.x - self.pos.x;
 		const oz = other.pos.z - self.pos.z;
-		const od = Math.hypot(ox, oz) || 1;
+		const od = maths.hypot(ox, oz) || 1;
 		// Aim at them, or at a spot just short of them.
 		const dx = ox - (ox / od) * Math.min(plan.short, od);
 		const dz = oz - (oz / od) * Math.min(plan.short, od);
-		const d = Math.hypot(dx, dz) || 1;
+		const d = maths.hypot(dx, dz) || 1;
 		const k = self.action.kind;
 		const done = k === "stompLand" || k === "launched" || k === "hitstun" || k === "knockdown";
 		const landedWithout = plan.t > plan.crouch + 6 && self.grounded && k !== "stomp";
@@ -1209,7 +1210,7 @@ export class Hands {
 		this.meant = next.move ?? null;
 		const dx = other.pos.x - self.pos.x;
 		const dz = other.pos.z - self.pos.z;
-		const d = Math.hypot(dx, dz) || 1;
+		const d = maths.hypot(dx, dz) || 1;
 		this.starting = 0;
 		if (next.aim) return makeInput(next.aim.x, next.aim.z, next.button);
 		const sign = next.stick === "toward" ? 1 : next.stick === "back" ? -1 : 0;
@@ -1243,13 +1244,13 @@ export class Hands {
 		const s = bodyScale(self.def);
 		if (across <= BESIDE.near * s) return makeInput(-dx / d, -dz / d, 0);
 		// (Beside the body, not at its head or feet: lying on their back, they lie along the way they face.)
-		const fx = Math.sin(other.facing);
-		const fz = Math.cos(other.facing);
+		const fx = maths.sin(other.facing);
+		const fz = maths.cos(other.facing);
 		const side = -dx * fz + dz * fx >= 0 ? 1 : -1;
 		const want = ((BESIDE.near + BESIDE.far) / 2) * s;
 		const tx = other.pos.x + fz * side * want - self.pos.x;
 		const tz = other.pos.z - fx * side * want - self.pos.z;
-		const td = Math.hypot(tx, tz) || 1;
+		const td = maths.hypot(tx, tz) || 1;
 		return makeInput(tx / td, tz / td, 0);
 	}
 
@@ -1327,7 +1328,7 @@ export class Hands {
 		const a = self.action;
 		const dx = other.pos.x - self.pos.x;
 		const dz = other.pos.z - self.pos.z;
-		const d = Math.hypot(dx, dz) || 1;
+		const d = maths.hypot(dx, dz) || 1;
 		const fx = dx / d;
 		const fz = dz / d;
 		// (Held last tick: holding it on isn't a press. Let go, pressing it again would be another dodge.)
@@ -1339,7 +1340,7 @@ export class Hands {
 			const pull = Math.max(-1, Math.min(1, (d - RUN_ROUND) / 2));
 			const x = -fz * this.runSide + fx * pull;
 			const z = fx * this.runSide + fz * pull;
-			const n = Math.hypot(x, z) || 1;
+			const n = maths.hypot(x, z) || 1;
 			return makeInput(x / n, z / n, Button.Dodge);
 		};
 		const giveUp = () => {

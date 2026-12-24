@@ -1,3 +1,5 @@
+import * as maths from "../maths";
+
 /**
  * How colours are seen, and how unlike each other two of them are to everybody who may be looking: one man in twelve
  * can't tell red from green, and what's far apart to everyone else can be the same colour to them.
@@ -36,7 +38,7 @@ const by = (m: readonly [Three, Three, Three], [x, y, z]: Three): Three => {
 
 const linear = (hex: number, shift: number) => {
 	const c = ((hex >> shift) & 255) / 255;
-	return c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4;
+	return c <= 0.04045 ? c / 12.92 : maths.pow((c + 0.055) / 1.055, 2.4);
 };
 
 const XYZ: readonly [Three, Three, Three] = [
@@ -50,7 +52,7 @@ export function seenAs(sight: readonly [Three, Three, Three], hex: number): Thre
 	const [r, g, b] = by(sight, [linear(hex, 16), linear(hex, 8), linear(hex, 0)]);
 	const held = (v: number) => Math.min(1, Math.max(0, v));
 	const [x, y, z] = by(XYZ, [held(r), held(g), held(b)]);
-	const f = (v: number) => (v > 0.008856 ? Math.cbrt(v) : 7.787 * v + 16 / 116);
+	const f = (v: number) => (v > 0.008856 ? maths.cbrt(v) : 7.787 * v + 16 / 116);
 	const [fx, fy, fz] = [f(x / 0.95047), f(y), f(z / 1.08883)];
 	return [116 * fy - 16, 500 * (fx - fy), 200 * (fy - fz)];
 }
@@ -60,7 +62,7 @@ export function unlike(a: number, b: number): number {
 	let least = Number.POSITIVE_INFINITY;
 	for (const sight of Object.values(SIGHTS)) {
 		const [p, q] = [seenAs(sight, a), seenAs(sight, b)];
-		least = Math.min(least, Math.hypot(p[0] - q[0], p[1] - q[1], p[2] - q[2]));
+		least = Math.min(least, maths.hypot(p[0] - q[0], p[1] - q[1], p[2] - q[2]));
 	}
 	return least;
 }

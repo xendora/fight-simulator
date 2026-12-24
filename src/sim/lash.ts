@@ -2,6 +2,7 @@ import { strengthOf, units } from "../content/damage";
 import { bodyScale } from "../content/fighters";
 import { DUCK, FLOW } from "../content/flow";
 import { LASH, lashBack, lashOut, range } from "../content/power";
+import * as maths from "../maths";
 import { bodyContact, type CombatContext, hurt, isInFront, isInvulnerable, turnAside } from "./combat";
 import { centreOffset, type FighterState, fall, forwardOf, type Lash, setAction } from "./fighter";
 import { guardGone, renewGuard, throughGuard, wearGuard } from "./guard";
@@ -38,10 +39,10 @@ function letLash(f: FighterState, v: Readonly<FighterState>, power: number): Las
 		// (Rising or falling, they'll have gone on by the time it's there.)
 		const there = Math.min(1, flat / reach) * LASH.out * 0.6 * DT;
 		const rise = v.pos.y + centreOffset(v.def) + v.vel.y * there - from.y;
-		tilt = Math.max(LASH.aims[0] * DEG, Math.min(LASH.aims[1] * DEG, Math.atan2(rise, flat)));
+		tilt = Math.max(LASH.aims[0] * DEG, Math.min(LASH.aims[1] * DEG, maths.atan2(rise, flat)));
 	}
-	const level = Math.cos(tilt);
-	return { ...from, dirX: fwd.x * level, dirY: Math.sin(tilt), dirZ: fwd.z * level, reach, at: 0, was: 0 };
+	const level = maths.cos(tilt);
+	return { ...from, dirX: fwd.x * level, dirY: maths.sin(tilt), dirZ: fwd.z * level, reach, at: 0, was: 0 };
 }
 
 /** It's on its way back, from where it is. */
@@ -141,7 +142,7 @@ function finds(g: FighterState, v: FighterState, l: Lash, point: Vec3, ctx: Comb
 	const worth = range(LASH.damage, a.power ?? 0);
 	const strength = strengthOf(worth);
 	const near = (LASH.haul.to * (bodyScale(g.def) + bodyScale(v.def))) / 2;
-	const far = Math.hypot(g.pos.x - v.pos.x, g.pos.z - v.pos.z) || 1;
+	const far = maths.hypot(g.pos.x - v.pos.x, g.pos.z - v.pos.z) || 1;
 	const dirX = (g.pos.x - v.pos.x) / far;
 	const dirZ = (g.pos.z - v.pos.z) / far;
 	const base = { tick: ctx.tick, attacker: g.index, victim: v.index, point };
@@ -206,11 +207,11 @@ function haulIn(g: FighterState, v: FighterState, l: Lash, ctx: CombatContext): 
 		a.duration = a.frame + LASH.back;
 		return;
 	}
-	const far = Math.hypot(g.pos.x - v.pos.x, g.pos.z - v.pos.z);
+	const far = maths.hypot(g.pos.x - v.pos.x, g.pos.z - v.pos.z);
 	l.at = Math.min(l.at, far);
 	const has = l.has as NonNullable<Lash["has"]>;
 	const there = far - action.hauled <= 0.06;
-	const went = Math.hypot(v.pos.x - v.prevPos.x, v.pos.y - v.prevPos.y, v.pos.z - v.prevPos.z);
+	const went = maths.hypot(v.pos.x - v.prevPos.x, v.pos.y - v.prevPos.y, v.pos.z - v.prevPos.z);
 	has.stuck = action.frame > LASH.haul.ramp && went < 0.04 ? has.stuck + 1 : 0;
 	if (!there && has.stuck < LASH.haul.stuck && action.frame < LASH.haul.most) return;
 	const guarded = action.kind === "blockstun";
@@ -235,7 +236,7 @@ function haulIn(g: FighterState, v: FighterState, l: Lash, ctx: CombatContext): 
 function loose(v: FighterState): void {
 	v.action.hauled = undefined;
 	v.action.duration = Math.min(v.action.duration, v.action.frame + LASH.short);
-	const speed = Math.hypot(v.vel.x, v.vel.z);
+	const speed = maths.hypot(v.vel.x, v.vel.z);
 	if (speed <= LASH.staggers) return;
 	v.vel.x *= LASH.staggers / speed;
 	v.vel.z *= LASH.staggers / speed;
@@ -247,15 +248,15 @@ export function hauledIn(v: FighterState, g: Readonly<FighterState>): Vec3 | nul
 	if (a.hauled === undefined) return null;
 	const dx = g.pos.x - v.pos.x;
 	const dz = g.pos.z - v.pos.z;
-	const far = Math.hypot(dx, dz) || 1;
+	const far = maths.hypot(dx, dz) || 1;
 	const left = Math.max(0, far - a.hauled);
 	// (Off with a jerk, and slowing as they get there.)
 	const speed = Math.min(LASH.haul.speed * Math.min(1, (a.frame + 1) / LASH.haul.ramp), left / (2 * DT));
 	v.vel.x = (dx / far) * speed;
 	v.vel.z = (dz / far) * speed;
 	const turns = LASH.haul.turn * DT;
-	const facing = v.facing + Math.max(-turns, Math.min(turns, angleDelta(v.facing, Math.atan2(dx, dz))));
-	v.facing = Math.atan2(Math.sin(facing), Math.cos(facing));
+	const facing = v.facing + Math.max(-turns, Math.min(turns, angleDelta(v.facing, maths.atan2(dx, dz))));
+	v.facing = maths.atan2(maths.sin(facing), maths.cos(facing));
 	const up = g.pos.y - v.pos.y;
 	if (v.grounded && up < 0.25) return fall(v);
 	// Down out of the air (or up to her), to be level with her as they get there.

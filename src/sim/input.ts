@@ -1,3 +1,5 @@
+import * as maths from "../maths";
+
 /** One button per bit. The AI and the human both produce these. */
 export const Button = {
 	Punch: 1 << 0,
@@ -31,11 +33,15 @@ export const NEUTRAL: InputFrame = Object.freeze({
 
 const STEPS = 127;
 
-/** Clamp to the unit circle and snap to 1/127 steps so inputs record compactly and replay exactly. */
+/**
+ * Clamp to the unit circle and snap to 1/127 steps so inputs record compactly and replay exactly. (And no minus nought:
+ * written down and read back it's a nought like any other, and the way it points is half a turn from there, `atan2`
+ * says. Two fights in six went another way for it.)
+ */
 export function makeInput(moveX: number, moveZ: number, buttons: number): InputFrame {
 	let x = Number.isFinite(moveX) ? moveX : 0;
 	let z = Number.isFinite(moveZ) ? moveZ : 0;
-	const len = Math.hypot(x, z);
+	const len = maths.hypot(x, z);
 	if (len > 1) {
 		x /= len;
 		z /= len;
@@ -47,7 +53,7 @@ export function makeInput(moveX: number, moveZ: number, buttons: number): InputF
 		qx = Math.trunc(x * STEPS);
 		qz = Math.trunc(z * STEPS);
 	}
-	return { moveX: qx / STEPS, moveZ: qz / STEPS, buttons: buttons & 0xff };
+	return { moveX: qx / STEPS + 0, moveZ: qz / STEPS + 0, buttons: buttons & 0xff };
 }
 
 export function isHeld(input: InputFrame, button: number): boolean {

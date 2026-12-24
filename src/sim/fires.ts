@@ -1,4 +1,5 @@
 import { FIRE } from "../content/props";
+import * as maths from "../maths";
 import type { Props } from "./props";
 import type { Vec3 } from "./vec";
 
@@ -58,7 +59,7 @@ export class Fires {
 		if (f.prop >= 0) return Math.max(0, (this.props as Props).distanceTo(f.prop, p) - FIRE.wreck.reach);
 		const up = p.y - f.at.y;
 		if (up > FIRE.fuel.up || up < -FIRE.fuel.up) return Number.POSITIVE_INFINITY;
-		return Math.max(0, Math.hypot(p.x - f.at.x, p.z - f.at.z) - FIRE.fuel.radius);
+		return Math.max(0, maths.hypot(p.x - f.at.x, p.z - f.at.z) - FIRE.fuel.radius);
 	}
 
 	/** How far someone standing at a point is from being burnt by it (metres; under 0: they are), by how wide they are. */

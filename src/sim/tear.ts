@@ -1,6 +1,7 @@
 import { DAMAGE, strengthOf, units } from "../content/damage";
 import { FLOW } from "../content/flow";
 import { TEAR } from "../content/power";
+import * as maths from "../maths";
 import { type CombatContext, hurt, isInvulnerable } from "./combat";
 import { coast, type FighterState, fall, forwardOf, setAction, spendSuper } from "./fighter";
 import { guardGone, renewGuard, throughGuard, wearGuard } from "./guard";
@@ -35,16 +36,16 @@ export function startTear(f: FighterState, moveX: number, moveZ: number, ctx: Co
 	}
 	if (bought && !ctx.freeSuper) spendSuper(f, "tear");
 	f.buffer = null;
-	const len = Math.hypot(moveX, moveZ);
-	const dx = len < 0.3 ? Math.sin(f.facing) : moveX / len;
-	const dz = len < 0.3 ? Math.cos(f.facing) : moveZ / len;
+	const len = maths.hypot(moveX, moveZ);
+	const dx = len < 0.3 ? maths.sin(f.facing) : moveX / len;
+	const dz = len < 0.3 ? maths.cos(f.facing) : moveZ / len;
 	const air = !f.grounded;
 	setAction(f, "tear", TEAR.startup + TEAR.frames + TEAR.recovery);
 	f.action.dirX = dx;
 	f.action.dirZ = dz;
 	// (Whichever way they were facing, they're round the way it goes by the time it goes: see `tearMove`.)
 	f.action.turnFrom = f.facing;
-	f.action.turnBy = angleDelta(f.facing, Math.atan2(dx, dz));
+	f.action.turnBy = angleDelta(f.facing, maths.atan2(dx, dz));
 	f.tearRest = ctx.tick + TEAR.rest;
 	f.sprint = 0;
 	f.sprintKeep = 0;
@@ -70,7 +71,7 @@ export function tearMove(f: FighterState): Vec3 {
 		// (Eased in and out, or from right behind them the first of it would be a snap.)
 		const k = Math.min(1, (a.frame + 1) / TEAR.startup);
 		const facing = (a.turnFrom ?? 0) + a.turnBy * k * (0.12 + 0.88 * k * (3 - 2 * k));
-		f.facing = Math.atan2(Math.sin(facing), Math.cos(facing));
+		f.facing = maths.atan2(maths.sin(facing), maths.cos(facing));
 	}
 	if (t < 0) {
 		// Gathering: slowing, and hanging where they are if they're in the air.
@@ -102,7 +103,7 @@ export function resolveTear(fighters: readonly [FighterState, FighterState], ctx
 		if (!tearing(g) || a.connected || g.hitStop > 0) continue;
 		const v = fighters[1 - g.index] as FighterState;
 		if (isInvulnerable(v) || Math.abs(v.pos.y - g.pos.y) > 1.6) continue;
-		if (Math.hypot(v.pos.x - g.pos.x, v.pos.z - g.pos.z) > g.def.radius + v.def.radius + TEAR.reach) continue;
+		if (maths.hypot(v.pos.x - g.pos.x, v.pos.z - g.pos.z) > g.def.radius + v.def.radius + TEAR.reach) continue;
 		a.connected = true;
 		const dx = a.dirX ?? 0;
 		const dz = a.dirZ ?? 0;

@@ -3,6 +3,7 @@ import { bodyScale } from "../content/fighters";
 import { DUCK, FLOW } from "../content/flow";
 import type { PropKind } from "../content/props";
 import { type Quat, SWUNG, type SwingPlace, swingOf, swingPlace, swingReach, swungAs } from "../content/swings";
+import * as maths from "../maths";
 import {
 	COUNTER_HITSTOP,
 	COUNTER_HITSTUN,
@@ -42,7 +43,7 @@ export function startSwing(f: FighterState, opp: Readonly<FighterState>, ctx: Co
 /** How fast they have to go to be near enough by the time it comes round (m/s): none, if they are or can't be. */
 function stepIn(f: Readonly<FighterState>, opp: Readonly<FighterState>, kind: PropKind, frames: number): number {
 	if (Math.abs(opp.pos.y - f.pos.y) > 0.8 || isInvulnerable(opp)) return 0;
-	const far = Math.hypot(opp.pos.x - f.pos.x, opp.pos.z - f.pos.z);
+	const far = maths.hypot(opp.pos.x - f.pos.x, opp.pos.z - f.pos.z);
 	const need = (far - swingReach(kind, bodyScale(f.def), opp.def.radius)) / (frames * DT);
 	return need > 0 && need <= FLOW.stepInSpeed ? need : 0;
 }
@@ -99,8 +100,8 @@ export function swungAt(f: Readonly<FighterState>, kind: PropKind, frame: number
 	const place = { x: 0, y: 0, z: 0, turn: 0, tip: 0, into: 0 };
 	swingPlace(kind, frame, bodyScale(f.def), place, f.action.checked);
 	const facing = f.facing + place.turn;
-	const x = Math.sin(facing);
-	const z = Math.cos(facing);
+	const x = maths.sin(facing);
+	const z = maths.cos(facing);
 	const at = {
 		x: f.pos.x + z * place.x + x * place.z,
 		y: f.pos.y + place.y,
@@ -148,7 +149,7 @@ export function swingOnto(
 	const sideways = s.how === "round" ? 0.75 : 0;
 	const fx = swung.out.x + swung.way.x * sideways;
 	const fz = swung.out.z + swung.way.z * sideways;
-	const l = Math.hypot(fx, fz) || 1;
+	const l = maths.hypot(fx, fz) || 1;
 	const dir = { x: fx / l, z: fz / l };
 	const height = point.y - v.pos.y;
 	const lastHit = { tick: ctx.tick, dirX: dir.x, dirZ: dir.z, strength, height, down: s.onto };
@@ -192,7 +193,7 @@ export function swingOnto(
 	if (launch) {
 		setAction(v, "launched");
 		const up = Math.max(s.up, airborne ? 5 : 4.5) / v.def.weight;
-		v.vel.y = airborne ? up * JUGGLE_DECAY ** v.juggles++ : up;
+		v.vel.y = airborne ? up * maths.pow(JUGGLE_DECAY, v.juggles++) : up;
 		v.grounded = false;
 	} else setAction(v, "hitstun", Math.round(((s.reels ?? 0) + (counter ? COUNTER_HITSTUN : 0)) * worn));
 	if (v.hp <= 0) {

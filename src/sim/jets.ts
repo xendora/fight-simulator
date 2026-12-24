@@ -1,4 +1,5 @@
 import { JET } from "../content/props";
+import * as maths from "../maths";
 import type { FighterState } from "./fighter";
 import type { Props } from "./props";
 import { DT } from "./time";
@@ -66,7 +67,7 @@ export class Jets {
 		for (const at of this.open()) {
 			const dx = f.pos.x - at.x;
 			const dz = f.pos.z - at.z;
-			const off = Math.hypot(dx, dz);
+			const off = maths.hypot(dx, dz);
 			const left = JET.lifts - f.pos.y;
 			if (off > JET.clear || left <= -JET.over) continue;
 			const lifts = how === "up" && off <= JET.radius;
@@ -83,7 +84,7 @@ export class Jets {
 			// (On their feet beside it, they stay there.)
 			if (!lifts && f.grounded && how === "up") return false;
 			// Away from the middle of it; from right on top of it, the way they're going, or backwards.
-			const pace = Math.hypot(f.vel.x, f.vel.z);
+			const pace = maths.hypot(f.vel.x, f.vel.z);
 			if (pace < JET.off) {
 				const v = JET.off * DT;
 				if (off > 0.05) {
@@ -93,8 +94,8 @@ export class Jets {
 					aside.x = (f.vel.x / pace) * v;
 					aside.z = (f.vel.z / pace) * v;
 				} else {
-					aside.x = -Math.sin(f.facing) * v;
-					aside.z = -Math.cos(f.facing) * v;
+					aside.x = -maths.sin(f.facing) * v;
+					aside.z = -maths.cos(f.facing) * v;
 				}
 			}
 			return lifts && !was;

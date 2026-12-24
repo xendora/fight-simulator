@@ -322,7 +322,7 @@ export function recordsScreen(app: App, keeper: Keeper, btn: Btn, noted = ""): s
 				? `<p class="menu-note">What this browser had kept before couldn't be read. It's been put by as it was, in case it can be mended.</p><nav class="row">${btn("Copy what was there", "copyUnread", { row: "unread" })}</nav>`
 				: ""
 		}`,
-		`${noted}<nav class="row">${btn("Back", "title", { first: true, row: "go" })}${btn("Copy save code", "copyCode", { row: "go" })}${btn("Load save code", "loadCode", { row: "go" })}</nav>`,
+		`${noted}<nav class="row">${btn("Back", "title", { first: true, row: "go" })}${btn("Your fights", "fights", { row: "go" })}${btn("Copy save code", "copyCode", { row: "go" })}${btn("Load save code", "loadCode", { row: "go" })}</nav>`,
 	);
 }
 

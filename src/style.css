@@ -399,6 +399,18 @@ body:has(#help:not([hidden])) #hud {
 	border-radius: 4px;
 }
 
+/* Watching a fight again: the same place says so, where it's seen from, and the two buttons that do anything. */
+.hud-watch {
+	white-space: nowrap;
+}
+
+/* (Told in keys, which are nothing to somebody with only a screen to touch: theirs is the pause button.) */
+@media (pointer: coarse) and (not (any-pointer: fine)) {
+	.hud-watch .hud-key {
+		display: none;
+	}
+}
+
 /* The moves that rest between uses (tear through, thunderclap, break-out, super hurl): an icon each, under the bars. */
 .hud-powers {
 	display: flex;
@@ -1160,6 +1172,37 @@ body.look-plain .menu .volume {
 .menu .keys-table button {
 	font-size: 16px;
 	padding: 4px 14px;
+}
+
+/* The fights there have been: one to a row, with what can be done with it (see ui/fightsScreen.ts). */
+.menu .fights {
+	width: 100%;
+}
+
+.menu .fights .fight-line {
+	padding-block: 6px;
+	vertical-align: middle;
+}
+
+.menu .fights .does {
+	padding-right: 0;
+	text-align: right;
+	white-space: nowrap;
+}
+
+.menu .fights button,
+.menu .fought button {
+	padding: 4px 12px;
+	font-size: 15px;
+	letter-spacing: 0.06em;
+}
+
+.menu .fights button {
+	margin: 3px 0 3px 6px;
+}
+
+.menu .fought {
+	margin: 2px 0 12px;
 }
 
 /* The AI's eight levels: a number each, its name under it; and whether the level follows the player. */
@@ -3155,7 +3198,7 @@ body .menu .paper tfoot :is(td, th) {
 	margin-top: 22px;
 }
 
-.menu .menu-panel.terms .menu-note + h2 {
+.menu .menu-panel:is(.terms, .practice) .menu-note + h2 {
 	margin-top: 16px;
 }
 

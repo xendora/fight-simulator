@@ -1,6 +1,7 @@
 import { DAMAGE, strengthOf, units } from "../content/damage";
 import { bodyScale } from "../content/fighters";
 import { range, STOMP } from "../content/power";
+import * as maths from "../maths";
 import { type CombatContext, hurt, isInFront, isInvulnerable } from "./combat";
 import { type FighterState, forwardOf, setAction } from "./fighter";
 import { guardGone, renewGuard, throughGuard, wearGuard } from "./guard";
@@ -84,7 +85,7 @@ function stompDowned(
 function shockwave(f: FighterState, v: FighterState, power: number, radius: number, ctx: CombatContext): void {
 	let dx = v.pos.x - f.pos.x;
 	let dz = v.pos.z - f.pos.z;
-	const d = Math.hypot(dx, dz);
+	const d = maths.hypot(dx, dz);
 	// Someone already down can be stomped on, once; otherwise the usual invulnerability holds.
 	const lying = v.action.kind === "knockdown" && !v.action.floorPunished && !v.koed;
 	if (d > radius + v.def.radius || v.pos.y - f.pos.y > STOMP.reachUp || (!lying && isInvulnerable(v))) return;

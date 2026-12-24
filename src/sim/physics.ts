@@ -1,4 +1,5 @@
 import RAPIER from "@dimforge/rapier3d-simd-compat";
+import * as maths from "../maths";
 import { DT } from "./time";
 
 export { RAPIER };
@@ -38,9 +39,9 @@ export function lob(far: number, up: number, speed: number, most: number): numbe
 }
 
 export function yawQuat(yaw: number) {
-	return { x: 0, y: Math.sin(yaw / 2), z: 0, w: Math.cos(yaw / 2) };
+	return { x: 0, y: maths.sin(yaw / 2), z: 0, w: maths.cos(yaw / 2) };
 }
 
 export function tiltXQuat(angle: number) {
-	return { x: Math.sin(angle / 2), y: 0, z: 0, w: Math.cos(angle / 2) };
+	return { x: maths.sin(angle / 2), y: 0, z: 0, w: maths.cos(angle / 2) };
 }

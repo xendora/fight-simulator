@@ -58,8 +58,26 @@ export function knockoutIn(events: readonly SimEvent[]): Extract<SimEvent, { typ
 	return null;
 }
 
+/** How a round ended, and who won it (null: nobody). */
+export interface Ending {
+	how: "ko" | "time" | "draw";
+	winner: 0 | 1 | null;
+}
+
+/**
+ * The end of a round, if it's among some events: a knockout or the clock running out, whichever came first. (There can be
+ * both in a frame of many ticks, where a blow already on its way lands just after time.)
+ */
+export function endIn(events: readonly SimEvent[]): Ending | null {
+	for (const e of events) {
+		if (e.type === "ko") return { how: "ko", winner: e.winner };
+		if (e.type === "timeUp") return { how: e.winner === null ? "draw" : "time", winner: e.winner };
+	}
+	return null;
+}
+
 /** Both held still: how a match has them once it's decided, and so what follows a log that has run out. */
-const STILL: InputPair = [NEUTRAL, NEUTRAL];
+export const STILL: InputPair = [NEUTRAL, NEUTRAL];
 
 /** A replay that doesn't come to its knockout as it was played. */
 export const UNREPLAYED = "The knockout couldn't be replayed";

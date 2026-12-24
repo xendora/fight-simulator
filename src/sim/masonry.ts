@@ -1,4 +1,5 @@
 import { BRICK, type ChunkDef, type StructureDef } from "../content/city";
+import * as maths from "../maths";
 import type { Vec3 } from "./vec";
 
 /**
@@ -275,7 +276,7 @@ export class Masonry {
 				const q = g.alongX ? point.z : point.x;
 				const da = Math.max(0, a0 - p, p - a1);
 				const dq = Math.max(0, Math.abs(q - g.across) - g.thick / 2);
-				if (Math.hypot(da, dy, dq) > radius) continue;
+				if (maths.hypot(da, dy, dq) > radius) continue;
 				if (glass) {
 					taken += this.breakPane(this.paneOf[place.laid] as number);
 					continue;

@@ -113,6 +113,8 @@ export class GameView {
 	/** A movie's camera (see director.ts), in place of the fight's while `directing`. */
 	readonly director = new Director();
 	directing = false;
+	/** It's a movie, or a fight being watched as one: the director has it from start to end (see `watchedFrom`). */
+	filmed = false;
 	/**
 	 * Do they come in as a round's called, and does whoever wins it make something of that (see flourish.ts)? In any fight
 	 * but a movie's, which has its own way with them. And what there was to hear of it as they were last drawn.
@@ -615,7 +617,22 @@ export class GameView {
 			this.director.cue({ kind: "entrance", hold: coming.until }, (1 - this.follow) as 0 | 1);
 		if (coming.at < coming.until) return;
 		this.coming = null;
-		this.directing = false;
+		this.directing = this.filmed;
+		if (this.filmed) this.director.reset();
+	}
+
+	/**
+	 * From now on it's seen from behind this one of them, or (`filmed`) shot as a film is: straight over to that, but where
+	 * the camera's with somebody coming in, or with whoever has won.
+	 */
+	watchedFrom(who: 0 | 1, filmed: boolean): void {
+		this.follow = who;
+		this.filmed = filmed;
+		this.effects.showNumbers = !filmed;
+		if (this.coming || this.crowned) return;
+		this.directing = filmed;
+		this.director.reset();
+		this.fightCamera.snap();
 	}
 
 	/** Somebody has won the round (null: nobody has): one or the other of what they do for it, by turns, once they're free to. */

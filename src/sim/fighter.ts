@@ -5,6 +5,7 @@ import { type GrabFinish, SUPER } from "../content/grabs";
 import type { AttackButton, MoveId } from "../content/moves";
 import type { PropKind } from "../content/props";
 import type { Checked, Quat } from "../content/swings";
+import * as maths from "../maths";
 import { Button, type InputFrame, isHeld } from "./input";
 import { DT, TICK_RATE } from "./time";
 import { angleDelta, type Vec3, vec3 } from "./vec";
@@ -628,7 +629,7 @@ export function locomotion(f: FighterState, input: InputFrame, speedScale = 1, c
 		f.grounded &&
 		f.jumpCharge === 0 &&
 		isHeld(input, Button.Dodge) &&
-		Math.hypot(input.moveX, input.moveZ) >= SPRINT.stick;
+		maths.hypot(input.moveX, input.moveZ) >= SPRINT.stick;
 	if (sprinting) {
 		f.sprint++;
 		f.sprintKeep = SPRINT.keep;
@@ -697,14 +698,14 @@ function glide(f: FighterState, input: InputFrame, held: boolean): boolean {
 	const g = MOBILITY.glide;
 	if (!held || f.vel.y >= 0 || f.airTicks < g.after) return false;
 	f.gliding = true;
-	const stick = Math.hypot(input.moveX, input.moveZ);
-	const dx = stick > 0.3 ? input.moveX / stick : Math.sin(f.facing);
-	const dz = stick > 0.3 ? input.moveZ / stick : Math.cos(f.facing);
+	const stick = maths.hypot(input.moveX, input.moveZ);
+	const dx = stick > 0.3 ? input.moveX / stick : maths.sin(f.facing);
+	const dz = stick > 0.3 ? input.moveZ / stick : maths.cos(f.facing);
 	approachHorizontal(f, dx * g.speed, dz * g.speed, g.accel * DT);
 	// The fall is caught, not stopped dead.
 	if (f.vel.y < -g.sink) f.vel.y += (-g.sink - f.vel.y) * g.ease;
 	// Facing the way they're going (a glide isn't squared up to anyone).
-	const want = Math.atan2(f.vel.x, f.vel.z);
+	const want = maths.atan2(f.vel.x, f.vel.z);
 	const step = f.def.turnRate * DT;
 	f.facing += Math.max(-step, Math.min(step, angleDelta(f.facing, want)));
 	return true;
@@ -736,7 +737,7 @@ export function fall(f: FighterState, sink?: number): Vec3 {
 function approachHorizontal(f: FighterState, tx: number, tz: number, maxDelta: number): void {
 	const dx = tx - f.vel.x;
 	const dz = tz - f.vel.z;
-	const d = Math.hypot(dx, dz);
+	const d = maths.hypot(dx, dz);
 	if (d <= maxDelta) {
 		f.vel.x = tx;
 		f.vel.z = tz;
@@ -780,15 +781,15 @@ export function faceToward(f: FighterState, target: Vec3): void {
 	const dx = target.x - f.pos.x;
 	const dz = target.z - f.pos.z;
 	if (dx * dx + dz * dz < 1e-6) return;
-	const want = Math.atan2(dx, dz);
+	const want = maths.atan2(dx, dz);
 	const step = f.def.turnRate * DT;
 	const delta = angleDelta(f.facing, want);
 	f.facing += Math.max(-step, Math.min(step, delta));
 	// Keep facing in (-π, π] so it never drifts.
-	f.facing = Math.atan2(Math.sin(f.facing), Math.cos(f.facing));
+	f.facing = maths.atan2(maths.sin(f.facing), maths.cos(f.facing));
 }
 
 /** Unit forward vector on the ground plane. */
 export function forwardOf(f: Readonly<FighterState>): { x: number; z: number } {
-	return { x: Math.sin(f.facing), z: Math.cos(f.facing) };
+	return { x: maths.sin(f.facing), z: maths.cos(f.facing) };
 }

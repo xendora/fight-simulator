@@ -22,7 +22,6 @@ import {
 	smoothstep,
 	step,
 	texture,
-	uniform,
 	vec2,
 	vec3,
 	vec4,
@@ -48,6 +47,7 @@ import {
 	SHEETS,
 	type Sheeted,
 } from "../paint/walls";
+import { Alike, type Ask } from "./alike";
 import { boardShiftNode, FLOOR_ROUGH, floorLaid, upperFloorMarks } from "./floorDamageNodes";
 import { look, muted } from "./look";
 import { textureOf } from "./pictures";
@@ -304,8 +304,8 @@ export const GLASS = {
 } as const;
 
 /** A building's rooms, by what it's for (homes curtained, offices with blinds). */
-function roomUniforms(structure: StructureDef): RoomUniforms {
-	const c = (hex: number) => uniform(new THREE.Color(indoor(hex)));
+function roomUniforms(structure: StructureDef, ask: Ask): RoomUniforms {
+	const c = (hex: number) => ask.value(new THREE.Color(indoor(hex)));
 	const use = structure.use;
 	const homely = use === "home";
 	const office = use === "office";
@@ -316,7 +316,7 @@ function roomUniforms(structure: StructureDef): RoomUniforms {
 		floor: c(FLOORS[use].a),
 		ceiling: c(CEILING),
 		stuff: c(office ? 0x4c5056 : use === "shop" ? 0x7a6a58 : 0x5a4436),
-		dressing: uniform(
+		dressing: ask.value(
 			new THREE.Vector4(homely ? 0.22 : office ? 0.38 : 0.3, homely ? 0.36 : 0, homely ? 0.12 : 0.05, rooms),
 		),
 	};
@@ -468,6 +468,7 @@ function signs(): NonNullable<typeof signSheet> {
  */
 function signNodes(
 	structure: StructureDef,
+	ask: Ask,
 	at: THREE.Node<"vec3">,
 	face: THREE.Node<"vec3">,
 	powered: THREE.Node<"float">,
@@ -479,11 +480,11 @@ function signNodes(
 	let colour: THREE.Node<"vec3"> = vec3(0, 0, 0);
 	for (let k = 0; k < 2; k++) {
 		const plan = plans[k];
-		const corner = uniform(new THREE.Vector3(...(plan?.corner ?? [0, -1e4, 0])));
-		const right = uniform(new THREE.Vector2(...(plan?.right ?? [1, 0])));
-		const out = uniform(new THREE.Vector2(...(plan?.out ?? [0, 1])));
-		const size = uniform(new THREE.Vector2(...(plan?.size ?? [1, 1])));
-		const cell = uniform(new THREE.Vector4(...((plan && cells.get(plan.key)) ?? [0, 0, 0, 0])));
+		const corner = ask.value(new THREE.Vector3(...(plan?.corner ?? [0, -1e4, 0])));
+		const right = ask.value(new THREE.Vector2(...(plan?.right ?? [1, 0])));
+		const out = ask.value(new THREE.Vector2(...(plan?.out ?? [0, 1])));
+		const size = ask.value(new THREE.Vector2(...(plan?.size ?? [1, 1])));
+		const cell = ask.value(new THREE.Vector4(...((plan && cells.get(plan.key)) ?? [0, 0, 0, 0])));
 		const rel = at.sub(corner);
 		const u = rel.x.mul(right.x).add(rel.z.mul(right.y)).div(size.x);
 		const v = rel.y.div(size.y);
@@ -534,10 +535,13 @@ function signed(m: THREE.MeshStandardNodeMaterial, sign: ReturnType<typeof signN
 
 export interface Facade {
 	/** For the building's wall, roof and trim chunks. */
-	solid: THREE.Material;
+	solid: THREE.MeshStandardNodeMaterial;
 	/** For its window chunks. */
-	windows: THREE.Material;
+	windows: THREE.MeshStandardNodeMaterial;
 }
+
+/** Every building's walls, by the look they're made for: drawn by one shader, told what's each one's own. */
+const walls = new Map<string, Alike<StructureDef, Facade>>();
 
 /**
  * The two materials a building is drawn with. An instance's colour tints
@@ -545,22 +549,33 @@ export interface Facade {
  * roof's or the trim's own colour for those, which are otherwise plain.
  */
 export function facade(structure: StructureDef): Facade {
+	const { name } = look();
+	const all = walls.get(name) ?? new Alike(wallsOf);
+	walls.set(name, all);
+	return all.of(structure);
+}
+
+/**
+ * As they're made for one building: whatever of this is that building's own (a number, a colour, a sheet) is asked for
+ * through `ask`, and nothing else may differ from one to the next (see `Alike`).
+ */
+export function wallsOf(structure: StructureDef, ask: Ask): Facade {
 	const worn = pbr();
 	const grid = structure.grid;
 	const colors = coloursOf(structure);
 	const dress = dressOf(structure);
 	const made = sheetsFor(sheeted(structure.palette), dress.sheet);
-	const { wall: wallSheet, windows: windowSheet } = made;
-	const x0 = uniform(grid.x0);
-	const z0 = uniform(grid.z0);
-	const cw = uniform(grid.cw);
-	const cd = uniform(grid.cd);
-	const rowHeight = uniform(grid.rowHeight);
-	const perStorey = uniform(grid.perStorey);
-	const band = uniform(grid.band);
+	const [wallSheet, windowSheet] = [ask.picture(made.wall), ask.picture(made.windows)];
+	const x0 = ask.value(grid.x0);
+	const z0 = ask.value(grid.z0);
+	const cw = ask.value(grid.cw);
+	const cd = ask.value(grid.cd);
+	const rowHeight = ask.value(grid.rowHeight);
+	const perStorey = ask.value(grid.perStorey);
+	const band = ask.value(grid.band);
 	const isSteel = structure.palette === "steel";
 	// What a chunk is made of, where it shows: its top, its underside and its ends, once its neighbours are gone.
-	const core = uniform(new THREE.Color(colors.wall).multiplyScalar(0.62));
+	const core = ask.value(new THREE.Color(colors.wall).multiplyScalar(0.62));
 
 	// Everything here is painted by where it was built: for all that still stands, that's where it is (see `Rest`).
 	const { at, before, now, thin, away } = builtAt();
@@ -568,8 +583,8 @@ export function facade(structure: StructureDef): Facade {
 	const powered = float(1).sub(away);
 	// What stands on its roof (see `TopDef`) is everything over that: with walls, an inside and an edge of its own.
 	const crown = structure.top;
-	const aloft = step(uniform(crown ? crown.base + 0.002 : 1e6), at.y);
-	const wallTop = mix(uniform(grid.wallTop + 0.02), uniform((crown?.wallTop ?? 0) + 0.02), aloft);
+	const aloft = step(ask.value(crown ? crown.base + 0.002 : 1e6), at.y);
+	const wallTop = mix(ask.value(grid.wallTop + 0.02), ask.value((crown?.wallTop ?? 0) + 0.02), aloft);
 	// (Worn, the wall's normal is bent by its relief: which way a face looks is the face's own.)
 	const face = before(worn ? normalWorldGeometry : normalWorld);
 	const facing = abs(face);
@@ -581,11 +596,11 @@ export function facade(structure: StructureDef): Facade {
 	const up = at.y.div(rowHeight);
 	const wallAt = vec2(along.mul(0.5), up.div(perStorey));
 	// (Steel is one colour all over, its roof's edge as well: see `Dress.paint`.)
-	const steel = uniform(isSteel ? 1 : 0);
-	const enamel = uniform(new THREE.Color(colors.wall));
-	const wall = mix(texture(wallSheet, wallAt).rgb, enamel, steel);
+	const steel = ask.value(isSteel ? 1 : 0);
+	const enamel = ask.value(new THREE.Color(colors.wall));
+	const wall = mix(wallSheet.sample(wallAt).rgb, enamel, steel);
 	// (And the underside of its roof is lined.)
-	const flat = mix(core, uniform(new THREE.Color(muted(LINING))), steel.mul(step(face.y, 0)));
+	const flat = mix(core, ask.value(new THREE.Color(muted(LINING))), steel.mul(step(face.y, 0)));
 
 	// Indoors: anything within the space the outer walls enclose (their inner faces, and the whole of every
 	// floor slab and wall between rooms) is plaster, skirting, floor and ceiling, laid out in the world like
@@ -595,27 +610,27 @@ export function facade(structure: StructureDef): Facade {
 	const hollow = (way: "x" | "z", side: 1 | -1) =>
 		crown ? crown.center[way] + side * (crown.size[way] / 2 - WALL_THICK + edge) : -side * 1e6;
 	const in0 = mix(
-		uniform(new THREE.Vector2(space ? space.min.x - edge : 1e6, space ? space.min.z - edge : 1e6)),
-		uniform(new THREE.Vector2(hollow("x", -1), hollow("z", -1))),
+		ask.value(new THREE.Vector2(space ? space.min.x - edge : 1e6, space ? space.min.z - edge : 1e6)),
+		ask.value(new THREE.Vector2(hollow("x", -1), hollow("z", -1))),
 		aloft,
 	);
 	const in1 = mix(
-		uniform(new THREE.Vector2(space ? space.max.x + edge : -1e6, space ? space.max.z + edge : -1e6)),
-		uniform(new THREE.Vector2(hollow("x", 1), hollow("z", 1))),
+		ask.value(new THREE.Vector2(space ? space.max.x + edge : -1e6, space ? space.max.z + edge : -1e6)),
+		ask.value(new THREE.Vector2(hollow("x", 1), hollow("z", 1))),
 		aloft,
 	);
 	const here = at.xz;
 	const indoors = step(in0.x, here.x).mul(step(here.x, in1.x)).mul(step(in0.y, here.y)).mul(step(here.y, in1.y));
 	// (A flat face is indoors only well inside: the top of a wall broken off, brick by brick, is what it's made of
 	// right through, not floor along its inner edge.)
-	const inset = uniform(edge + 0.01);
+	const inset = ask.value(edge + 0.01);
 	const flatIn = step(in0.x.add(inset), here.x)
 		.mul(step(here.x, in1.x.sub(inset)))
 		.mul(step(in0.y.add(inset), here.y))
 		.mul(step(here.y, in1.y.sub(inset)));
 	// (And an upright face is plaster only within a couple of centimetres of the room: the broken end of a wall
 	// shows its plaster as the thin skin it is.)
-	const skin = uniform(edge - 0.02);
+	const skin = ask.value(edge - 0.02);
 	const plastered = step(in0.x.add(skin), here.x)
 		.mul(step(here.x, in1.x.sub(skin)))
 		.mul(step(in0.y.add(skin), here.y))
@@ -624,29 +639,29 @@ export function facade(structure: StructureDef): Facade {
 	// were built with (their outside, their plaster, the sides of the street door); and the ends of a floor or a wall
 	// between rooms, which by where they are would be plaster (its pieces say which way it lies: see `Rest`).
 	const footOf = ({ center, size }: Pick<StructureDef, "center" | "size">) =>
-		uniform(new THREE.Vector4(center.x, center.z, size.x / 2, size.z / 2));
+		ask.value(new THREE.Vector4(center.x, center.z, size.x / 2, size.z / 2));
 	const foot = mix(footOf(structure), footOf(crown ?? structure), aloft);
 	const inFoot = foot.zw.sub(abs(here.sub(foot.xy)));
 	const street = structure.inside?.door;
 	const [jambs, past] = [(street?.width ?? -1) / 2 + 0.02, street ? WALL_THICK + 0.02 : -1];
-	const doorway = uniform(
+	const doorway = ask.value(
 		new THREE.Vector4(street?.x ?? 0, street?.z ?? 0, street?.nz ? jambs : past, street?.nz ? past : jambs),
 	);
 	const offDoor = abs(here.sub(doorway.xy));
 	const jamb = step(offDoor.x, doorway.z)
 		.mul(step(offDoor.y, doorway.w))
-		.mul(step(at.y, uniform((street?.height ?? -1) + 0.02)));
+		.mul(step(at.y, ask.value((street?.height ?? -1) + 0.02)));
 	// (A canopy is posts and a roof: it has no walls to break through.)
-	const walled = uniform(structure.open ? 0 : 1);
+	const walled = ask.value(structure.open ? 0 : 1);
 	const cut = step(0.02, mix(inFoot.y, inFoot.x, sideways))
 		.mul(float(1).sub(plastered))
 		.mul(walled);
 	const is = (way: number) => step(abs(thin.sub(way)), 0.5);
 	const end = max(mix(is(THIN.x), is(THIN.z), sideways), is(THIN.y));
 	const broken = upright.mul(max(cut, end)).mul(float(1).sub(jamb));
-	const storeyHeight = uniform(grid.rowHeight * grid.perStorey);
+	const storeyHeight = ask.value(grid.rowHeight * grid.perStorey);
 	// (Some have more wall over their top storey, but no floor up there: it's all the one storey.)
-	const top = uniform(Math.max(0, (structure.inside?.floors.length ?? 1) - 1));
+	const top = ask.value(Math.max(0, (structure.inside?.floors.length ?? 1) - 1));
 	const level = min(floor(at.y.add(0.01).div(storeyHeight)), top);
 	// How far up its storey a point is, and how thick the slab at the bottom of that storey is (none, on the ground).
 	const rise = at.y.sub(level.mul(storeyHeight));
@@ -654,7 +669,7 @@ export function facade(structure: StructureDef): Facade {
 	const inSlab = step(rise, slab.sub(0.004));
 	const skirting = step(rise, slab.add(0.11)).mul(float(1).sub(inSlab));
 	const pick = fract(sin(level.mul(12.9898).add(x0.mul(3.17)).add(z0.mul(1.31))).mul(43758.5453));
-	const colour = (hex: number) => uniform(new THREE.Color(indoor(hex)));
+	const colour = (hex: number) => ask.value(new THREE.Color(indoor(hex)));
 	// (Floors, and the walls between rooms, are concrete whatever the building is.)
 	const inner = step(0.5, thin);
 	const heart = mix(core, colour(SLAB), inner);
@@ -671,10 +686,10 @@ export function facade(structure: StructureDef): Facade {
 	// (What differs from one kind of floor to another is all in uniforms, never in the code: every building's
 	// walls are then one shader program, not one a kind. Each program is time at the start to build.)
 	const F = FLOORS[structure.use];
-	const staggered = uniform(F.stagger ? 1 : 0);
-	const chequered = uniform(F.chequer ? 1 : 0);
-	const seam = uniform(F.seam);
-	const cell = uniform(new THREE.Vector2(F.cell[0], F.cell[1]));
+	const staggered = ask.value(F.stagger ? 1 : 0);
+	const chequered = ask.value(F.chequer ? 1 : 0);
+	const seam = ask.value(F.seam);
+	const cell = ask.value(new THREE.Vector2(F.cell[0], F.cell[1]));
 	const column0 = floor(here.x.div(cell.x));
 	// (Each column of boards moved along as the ground storey's are painted, and as src/anim/floorDamage.ts has them.)
 	const shift = boardShiftNode(column0).mul(staggered);
@@ -683,14 +698,14 @@ export function facade(structure: StructureDef): Facade {
 	const within = fract(laid);
 	const span = fwidth(here);
 	const pw = max(span.x, span.y).max(0.0001);
-	const [a, b] = [uniform(new THREE.Color(F.a)).rgb, uniform(new THREE.Color(F.b)).rgb];
+	const [a, b] = [ask.value(new THREE.Color(F.a)).rgb, ask.value(new THREE.Color(F.b)).rgb];
 	const boards = floorLaid({ tile, within, cell, a, b, chequered, seam, pw });
 	// (Only the top of a slab is floor: the top of a broken wall is what the wall is made of.)
 	const onSlab = step(abs(rise.sub(slab)), 0.03).mul(step(0.5, level));
 	const facingUp = step(0, face.y);
 	// What a fight has done to the floor up here (see floorDamageNodes.ts): only on the top of a slab, indoors.
 	const floorTop = onSlab.mul(facingUp).mul(flatIn);
-	const use = uniform(USE_INDEX[structure.use]);
+	const use = ask.value(USE_INDEX[structure.use]);
 	const marked = upperFloorMarks({ here, level, tile, within, cell, shift, use, base: boards, on: floorTop, pw });
 	const flatIndoors = mix(colour(CEILING), mix(colour(SLAB), marked, onSlab), facingUp);
 
@@ -736,7 +751,7 @@ export function facade(structure: StructureDef): Facade {
 		.mul(step(P.y0 - hair, paneRise))
 		.mul(step(paneRise, P.y1 + hair))
 		.mul(step(deep, SET_BACK + hair))
-		.mul(uniform(setsBack(structure) ? 1 : 0));
+		.mul(ask.value(setsBack(structure) ? 1 : 0));
 	const fromSides = min(across.sub(P.x0), float(P.x1).sub(across)).mul(mix(cw, cd, onSide));
 	const fromHead = float(P.y1).sub(paneRise).mul(band).mul(rowHeight);
 	const inCorner = mix(
@@ -751,14 +766,14 @@ export function facade(structure: StructureDef): Facade {
 	const slope = vec2(own.div(nKinds), up.div(band));
 	const beside = vec2(mix(face.x, face.z, onSide).mul(7 / PANE_W), face.y.mul(14 / PANE_H)).mul(opening);
 	const paneAt = vec2(across.sub(beside.x).add(kind).div(nKinds), paneRise.sub(beside.y));
-	const pane = texture(windowSheet, paneAt).grad(dFdx(slope), dFdy(slope));
+	const pane = windowSheet.sample(paneAt).grad(dFdx(slope), dFdy(slope));
 	// A window block's faces: painted as the front of a wall is, and broken through.
 	const faced = max(upright, opening);
 	const burst = broken.mul(float(1).sub(opening));
 	// From the room it's in, only the window itself is painted: the stone round it, and the dirt off its sill, are the
 	// street's. (All of a glass front's column is window.)
 	const roomSide = plastered.mul(upright).mul(float(1).sub(broken));
-	const inWall = uniform(structure.palette === "glass" ? 0 : 1);
+	const inWall = ask.value(structure.palette === "glass" ? 0 : 1);
 	const hole = step(P.x0, across).mul(step(across, P.x1)).mul(step(P.y0, paneRise)).mul(step(paneRise, P.y1));
 	const isWindow = mix(float(1), hole, roomSide.mul(inWall));
 
@@ -783,7 +798,7 @@ export function facade(structure: StructureDef): Facade {
 		const day = float(1).sub(WEATHER.lamps).mul(COMIC_DAY);
 		windows.emissiveNode = mix(lamp, pane.rgb.mul(day), through);
 		windows.roughnessNode = mix(float(0.85), float(0.32), pane.a.mul(faced).mul(float(1).sub(burst)));
-		const sign = signNodes(structure, at, face, powered);
+		const sign = signNodes(structure, ask, at, face, powered);
 		signed(solid, sign, 0.6);
 		signed(windows, sign, 0.6);
 		return { solid, windows };
@@ -791,7 +806,11 @@ export function facade(structure: StructureDef): Facade {
 
 	// ---- Worn: relief, a fine surface up close, grime, roofs, and rooms behind the glass. ----
 	const micro = MICRO[structure.palette];
-	const fine = surface(micro.kind);
+	const [fine, fineBumps] = [ask.picture(surface(micro.kind).detail), ask.picture(surface(micro.kind).normal)];
+	const [wallRelief, windowsRelief] = [
+		ask.picture(made.wallRelief as THREE.DataTexture),
+		ask.picture(made.windowsRelief as THREE.DataTexture),
+	];
 	const outdoors = float(1).sub(indoors);
 	const roofed = step(wallTop, at.y);
 	/** The line of sight to a point, as it was before its block was moved. */
@@ -803,14 +822,14 @@ export function facade(structure: StructureDef): Facade {
 	const outside = upright.mul(outdoors).mul(float(1).sub(broken));
 	// Where a point is in metres: along and up an upright face, or across a flat one.
 	const metres = mix(at.xz, vec2(mix(at.x, at.z, sideways), at.y), upright);
-	const microTile = uniform(micro.tile);
+	const microTile = ask.value(micro.tile);
 	const fineAt = metres.div(mix(microTile, float(BROKEN.tile), raw));
-	const detail = texture(fine.detail, fineAt);
-	const fineNormal = texture(fine.normal, fineAt).xy.mul(2).sub(1);
-	const relief = texture(made.wallRelief as THREE.DataTexture, wallAt);
-	const reliefStrength = uniform(isSteel ? 0 : GRIME.relief);
-	const microRelief = uniform(micro.relief);
-	const microColour = uniform(micro.colour);
+	const detail = fine.sample(fineAt);
+	const fineNormal = fineBumps.sample(fineAt).xy.mul(2).sub(1);
+	const relief = wallRelief.sample(wallAt);
+	const reliefStrength = ask.value(isSteel ? 0 : GRIME.relief);
+	const microRelief = ask.value(micro.relief);
+	const microColour = ask.value(micro.colour);
 	// The face's own frame: along it (as `along` runs), and up it; across a flat face, x and z.
 	const tangent = mix(vec3(1, 0, 0), mix(vec3(1, 0, 0), vec3(0, 0, 1), sideways), upright);
 	const bitangent = mix(vec3(0, 0, 1), vec3(0, 1, 0), upright);
@@ -819,16 +838,17 @@ export function facade(structure: StructureDef): Facade {
 		return cameraViewMatrix.mul(vec4(now(n), 0)).xyz.normalize();
 	};
 	const y = at.y;
-	const soot = uniform(dress.soot);
-	const seed = uniform(new THREE.Vector2(nameRoll(structure.name, 2) * 17, nameRoll(structure.name, 3) * 17));
+	const soot = ask.value(dress.soot);
+	const seed = ask.value(new THREE.Vector2(nameRoll(structure.name, 2) * 17, nameRoll(structure.name, 3) * 17));
 
 	// Its ground storey grooved (rusticated): a V cut every `WEAR.rustic` metres, lit along its lower lip.
-	const rustic = uniform(dress.rustic ? 1 : 0)
+	const rustic = ask
+		.value(dress.rustic ? 1 : 0)
 		.mul(step(0.3, y))
 		.mul(step(y, storeyHeight.sub(0.2)))
 		.mul(outside)
 		.mul(float(1).sub(roofed));
-	const course = uniform(WEAR.rustic);
+	const course = ask.value(WEAR.rustic);
 	const inCourse = fract(y.div(course)).mul(course);
 	const grooveTop = float(1).sub(smoothstep(0, 0.016, inCourse));
 	const grooveFoot = smoothstep(course.sub(0.016), course, inCourse);
@@ -848,99 +868,99 @@ export function facade(structure: StructureDef): Facade {
 	// the wall and damp above it, up to a ragged tide line with salt left along it, moss at the very foot; the
 	// top of every storey darker under the band of the one above; dirt run down from each window's sill, and
 	// from the roof's edge; and over all of it a broad cloud of weathering, a building's own.
-	const cloudy = texture(fine.detail, metres.div(uniform(WEAR.cloud)).add(seed)).z;
+	const cloudy = fine.sample(metres.div(ask.value(WEAR.cloud)).add(seed)).z;
 	const blotch = detail.z.mul(2.2).sub(0.6).clamp(0.15, 1.3);
 	const splash = float(1)
-		.sub(smoothstep(0, uniform(GRIME.splashHeight), y))
-		.mul(uniform(GRIME.splash * (isSteel ? GRIME.splashPaint : 1)))
+		.sub(smoothstep(0, ask.value(GRIME.splashHeight), y))
+		.mul(ask.value(GRIME.splash * (isSteel ? GRIME.splashPaint : 1)))
 		.mul(blotch);
-	const tideAt = uniform(WEAR.damp).mul(soot).add(cloudy.sub(0.5).mul(0.7)).add(detail.z.sub(0.5).mul(0.16));
+	const tideAt = ask.value(WEAR.damp).mul(soot).add(cloudy.sub(0.5).mul(0.7)).add(detail.z.sub(0.5).mul(0.16));
 	// (Glass is no wall, nor is steel: it draws up no damp, and nothing grows on it.)
-	const drawsUp = uniform(structure.palette === "glass" || isSteel ? 0 : 1);
+	const drawsUp = ask.value(structure.palette === "glass" || isSteel ? 0 : 1);
 	const damp = float(1)
 		.sub(smoothstep(tideAt.sub(0.1), tideAt, y))
-		.mul(uniform(WEAR.dampDark))
+		.mul(ask.value(WEAR.dampDark))
 		.mul(drawsUp);
 	// (The salt comes and goes along the wall: a line of it unbroken round every building was a pattern, not weather.)
-	const salted = texture(fine.detail, vec2(metres.x.div(uniform(WEAR.saltPatch)), 0.37).add(seed.mul(1.7))).z;
+	const salted = fine.sample(vec2(metres.x.div(ask.value(WEAR.saltPatch)), 0.37).add(seed.mul(1.7))).z;
 	const tide = float(1)
 		.sub(smoothstep(0, 0.06, abs(y.sub(tideAt).sub(0.03))))
 		.mul(smoothstep(0.485, 0.53, salted))
-		.mul(uniform(WEAR.salt))
+		.mul(ask.value(WEAR.salt))
 		.mul(soot)
 		.mul(drawsUp);
 	const upWall = y.sub(storey.mul(storeyHeight));
-	const underBand = smoothstep(storeyHeight.mul(0.72), storeyHeight, upWall).mul(uniform(GRIME.underBand));
+	const underBand = smoothstep(storeyHeight.mul(0.72), storeyHeight, upWall).mul(ask.value(GRIME.underBand));
 	// (Which columns have windows: every other one but the corners, every one but the corners on a glass building;
 	// and a storey has them only if they fit under the roof. Steel posts have none.)
-	const cols = uniform(
+	const cols = ask.value(
 		new THREE.Vector2(
 			isSteel ? 0 : Math.round(structure.size.x / grid.cw),
 			isSteel ? 0 : Math.round((2 * (structure.center.z - grid.z0)) / grid.cd) + 2,
 		),
 	);
-	const allWindows = uniform(structure.palette === "glass" ? 1 : 0);
+	const allWindows = ask.value(structure.palette === "glass" ? 1 : 0);
 	const col = column.add(sideways);
 	const nCols = mix(cols.x, cols.y, sideways);
 	const odd = step(0.25, fract(col.mul(0.5)));
 	const windowed = mix(odd, float(1), allWindows)
 		.mul(step(1, col))
 		.mul(step(col, nCols.sub(2)))
-		.mul(step(storey.mul(perStorey).add(band).add(0.5), uniform(Math.round(grid.wallTop / grid.rowHeight))))
+		.mul(step(storey.mul(perStorey).add(band).add(0.5), ask.value(Math.round(grid.wallTop / grid.rowHeight))))
 		.mul(float(1).sub(aloft));
 	// (Long streaks: the fine surface's variation drawn out long. Under a window, from the row under its sill; from the
 	// roof, from where the variation is low, so the two are different streaks.)
-	const runs = texture(fine.detail, vec2(metres.x.mul(1.7), metres.y.mul(0.06)));
+	const runs = fine.sample(vec2(metres.x.mul(1.7), metres.y.mul(0.06)));
 	const underSill = windowed
 		.mul(step(upWall, rowHeight))
 		.mul(smoothstep(rowHeight.mul(0.1), rowHeight, upWall))
 		.mul(smoothstep(0.42, 0.62, runs.z))
-		.mul(uniform(GRIME.underSill));
+		.mul(ask.value(GRIME.underSill));
 	const fromRoof = wallTop.sub(y);
 	const roofRun = float(1)
 		.sub(smoothstep(0.38, 0.62, runs.z))
-		.mul(clamp(float(1).sub(fromRoof.div(runs.w.mul(uniform(WEAR.runLength)).add(0.6))), 0, 1))
+		.mul(clamp(float(1).sub(fromRoof.div(runs.w.mul(ask.value(WEAR.runLength)).add(0.6))), 0, 1))
 		.mul(step(0, fromRoof))
-		.mul(uniform(WEAR.roofRun))
+		.mul(ask.value(WEAR.roofRun))
 		.mul(soot);
 	const dirt = clamp(splash.add(underBand).add(underSill).add(roofRun).add(damp).add(grooved.mul(0.3)), 0, 0.88).mul(
 		outside,
 	);
 	const moss = float(1)
-		.sub(smoothstep(0, uniform(GRIME.mossHeight), y))
-		.mul(uniform(GRIME.moss))
+		.sub(smoothstep(0, ask.value(GRIME.mossHeight), y))
+		.mul(ask.value(GRIME.moss))
 		.mul(smoothstep(0.38, 0.62, detail.z))
 		.mul(outside)
 		.mul(drawsUp);
 	const weathering = float(1).sub(
-		cloudy.sub(0.45).mul(uniform(WEAR.cloudDark)).mul(soot).clamp(-0.06, 0.3).mul(outside),
+		cloudy.sub(0.45).mul(ask.value(WEAR.cloudDark)).mul(soot).clamp(-0.06, 0.3).mul(outside),
 	);
 	// Rain darkens a wall, and gives it a sheen.
-	const wetWall = WEATHER.wet.mul(uniform(WEAR.wet)).mul(outside);
+	const wetWall = WEATHER.wet.mul(ask.value(WEAR.wet)).mul(outside);
 	const weathered = (c: THREE.Node<"vec3">) =>
 		mix(
 			mix(
 				c.mul(weathering).mul(float(1).sub(dirt)).mul(float(1).sub(wetWall)),
-				uniform(new THREE.Color(WEAR.saltColor)),
+				ask.value(new THREE.Color(WEAR.saltColor)),
 				tide.mul(outside),
 			),
-			uniform(new THREE.Color(GRIME.mossColor)),
+			ask.value(new THREE.Color(GRIME.mossColor)),
 			moss,
 		);
 	// A concrete building's panels, each cast a shade of its own; its walls in the building's own colour.
-	const panelled = uniform(structure.palette === "concrete" ? WEAR.panels : 0);
+	const panelled = ask.value(structure.palette === "concrete" ? WEAR.panels : 0);
 	const panel = vec2(floor(along.sub(0.5).mul(0.5)), floor(up.div(perStorey).sub(0.03).mul(2)));
 	const panelShade = float(1).add(
 		fract(sin(panel.x.mul(12.9898).add(panel.y.mul(78.233)).add(seed.x)).mul(43758.5453))
 			.sub(0.5)
 			.mul(panelled),
 	);
-	const tint = uniform(new THREE.Color(dress.tint[0], dress.tint[1], dress.tint[2]));
+	const tint = ask.value(new THREE.Color(dress.tint[0], dress.tint[1], dress.tint[2]));
 	const wallFace = weathered(mix(wall.mul(tint).mul(panelShade), room, plastered));
 	// Broken: lumps and pits as big as a fist, the pits dark; and in a brick wall, what's left of its courses, each
 	// brick end a shade of its own with mortar between them (their joints wandering with the lumps, as nothing is square
 	// any more).
-	const courses = uniform(structure.palette === "brick" ? 1 : 0).mul(float(1).sub(inner));
+	const courses = ask.value(structure.palette === "brick" ? 1 : 0).mul(float(1).sub(inner));
 	const inCourses = y.div(rowHeight.div(BRICK.courses)).add(detail.z.sub(0.5).mul(BROKEN.wander));
 	const joint = smoothstep(0.7, 0.9, abs(fract(inCourses).sub(0.5)).mul(2)).mul(courses);
 	const brickEnd = floor(vec2(metres.x.div(BROKEN.brick).add(floor(inCourses).mul(0.37)), inCourses));
@@ -948,7 +968,7 @@ export function facade(structure: StructureDef): Facade {
 	const breakShade = mix(float(BROKEN.dark), float(1), detail.x)
 		.mul(detail.z.sub(0.5).mul(BROKEN.lumps).add(1))
 		.mul(brickShade.sub(0.5).mul(BROKEN.bricks).mul(courses).add(1));
-	const mortar = uniform(new THREE.Color(BROKEN.mortar));
+	const mortar = ask.value(new THREE.Color(BROKEN.mortar));
 	const breakFace = mix(heart, mortar, joint.mul(0.75)).mul(breakShade);
 
 	// Rough by the painted sheet outside (and a little by the fine surface); indoors and on the broken tops, matt.
@@ -966,22 +986,22 @@ export function facade(structure: StructureDef): Facade {
 	// building is dressed (see `roofNodes`), worked out only where there's roof.
 	const R: RoofUniforms = {
 		foot,
-		cover: uniform(
+		cover: ask.value(
 			new THREE.Vector3(
 				dress.roof === "felt" ? 1 : 0,
 				dress.roof === "gravel" ? 1 : 0,
 				dress.roof === "pavers" ? 1 : 0,
 			),
 		),
-		coping: uniform(new THREE.Color(isSteel ? colors.trim : dress.coping)),
+		coping: ask.value(new THREE.Color(isSteel ? colors.trim : dress.coping)),
 		seed,
-		across: uniform(structure.size.x >= structure.size.z ? 1 : 0),
+		across: ask.value(structure.size.x >= structure.size.z ? 1 : 0),
 		skylights: Array.from({ length: SKYLIGHTS }, (_, i) => {
 			const [x, z, wide, deep] = FRONTS[structure.name]?.skylights?.[i] ?? [1e6, 1e6, 0, 0];
-			return uniform(new THREE.Vector4(structure.center.x + x, structure.center.z + z, wide / 2, deep / 2));
+			return ask.value(new THREE.Vector4(structure.center.x + x, structure.center.z + z, wide / 2, deep / 2));
 		}),
 	};
-	const fromTop = mix(uniform(structure.height), uniform(crown?.height ?? 0), aloft).sub(y);
+	const fromTop = mix(ask.value(structure.height), ask.value(crown?.height ?? 0), aloft).sub(y);
 	const copingFace = step(fromTop, ROOF.copingDrop);
 	const drip = step(fromTop, ROOF.copingDrop + 0.035).sub(copingFace);
 	// (An upright face of the roof inside its edge is where a slab of it has broken out: broken concrete, in shadow.)
@@ -999,7 +1019,7 @@ export function facade(structure: StructureDef): Facade {
 		const gx = dFdx(p).toVar();
 		const gy = dFdy(p).toVar();
 		If(on.greaterThan(0.5), () => {
-			const r = roofNodes(p, gx, gy, R, fine.detail);
+			const r = roofNodes(p, gx, gy, R, fine);
 			out.assign(vec4(r.colour, r.rough));
 		});
 		return out;
@@ -1011,16 +1031,16 @@ export function facade(structure: StructureDef): Facade {
 		const gx = dFdx(p).toVar();
 		const gy = dFdy(p).toVar();
 		If(on.greaterThan(0.5), () => {
-			out.assign(roofNodes(p, gx, gy, R, fine.detail).slope);
+			out.assign(roofNodes(p, gx, gy, R, fine).slope);
 		});
 		return out;
 	})();
 
 	// A glass front's panes (see `GLASS`): what each gives back, as the light it's lit by sees it (a metal does just
 	// that: gives back the colour it has, and nothing of its own), where the sheets have glass and no sign's over it.
-	const sign = signNodes(structure, at, face, powered);
-	const glazed = uniform(structure.palette === "glass" ? 1 : 0).mul(sign.bare);
-	const coat = uniform(new THREE.Color(SHEETS.glass[dress.sheet]?.coat ?? 0xffffff).multiplyScalar(GLASS.mirror));
+	const sign = signNodes(structure, ask, at, face, powered);
+	const glazed = ask.value(structure.palette === "glass" ? 1 : 0).mul(sign.bare);
+	const coat = ask.value(new THREE.Color(SHEETS.glass[dress.sheet]?.coat ?? 0xffffff).multiplyScalar(GLASS.mirror));
 	/**
 	 * The pane in this row of them: which way it gives the light back (`slope`), how much of it (`colour`), and the
 	 * lit windows in it (`light`). Worked out only on a glass building: in a branch on a uniform, so the others, all in
@@ -1071,7 +1091,7 @@ export function facade(structure: StructureDef): Facade {
 	solid.colorNode = mix(mix(plainFace, mix(roofTop.xyz, parapet, upright), roofed), panel0.colour, wallGlass);
 	solid.metalnessNode = mix(float(0.02), float(1), wallGlass);
 	// (In a branch: the most of a building that's seen is its outside.)
-	const frame = roomFrame(structure);
+	const frame = roomFrame(structure, ask.value);
 	const shone = Fn(() => {
 		const out = vec3(0, 0, 0).toVar();
 		const [there, looks, up, own] = [at.toVar(), face.toVar(), rise.toVar(), ownLight.toVar()];
@@ -1092,7 +1112,7 @@ export function facade(structure: StructureDef): Facade {
 	);
 
 	// The window's relief, sampled as its colours are: its slope, roughness, and where its glass can be seen through.
-	const paneRelief = texture(made.windowsRelief as THREE.DataTexture, paneAt).grad(dFdx(slope), dFdy(slope));
+	const paneRelief = windowsRelief.sample(paneAt).grad(dFdx(slope), dFdy(slope));
 	const inPane = pane.a.mul(faced).mul(float(1).sub(burst)).mul(isWindow);
 	const front = wallFace
 		.mul(grain)
@@ -1101,7 +1121,7 @@ export function facade(structure: StructureDef): Facade {
 	// What's seen through the glass from outside: a room, worked out window by window (see `roomNodes`).
 	const see = paneRelief.w.mul(inPane).mul(float(1).sub(plastered)).mul(outdoors);
 	const paneGlass = glazed.mul(see);
-	const lights = uniform(SHEETS.glass[dress.sheet]?.frames === "bands" ? 3 : 2);
+	const lights = ask.value(SHEETS.glass[dress.sheet]?.frames === "bands" ? 3 : 2);
 	const pane0 = paneOf(
 		storey
 			.mul(3)
@@ -1114,7 +1134,7 @@ export function facade(structure: StructureDef): Facade {
 	const looksOut = roomSide.mul(isWindow).mul(powered);
 	windows.colorNode = mix(windowFace, pane0.colour, paneGlass).mul(float(1).sub(looksOut));
 	windows.metalnessNode = mix(float(0.02), float(1), paneGlass);
-	const W: RoomUniforms = roomUniforms(structure);
+	const W: RoomUniforms = roomUniforms(structure, ask);
 	const behind = Fn(() => {
 		const out = vec3(0, 0, 0).toVar();
 		// (Come away with its wall, it has no room behind it: it's dark glass.)
@@ -1147,7 +1167,7 @@ export function facade(structure: StructureDef): Facade {
 		});
 		return out;
 	})();
-	const deepIn = uniform(setsBack(structure) ? WALL_THICK - SET_BACK : 0.05);
+	const deepIn = ask.value(setsBack(structure) ? WALL_THICK - SET_BACK : 0.05);
 	const from0 = mix(vec2(0, 0), vec2(P.x0, P.y0), inWall);
 	const over = mix(vec2(1, 1), vec2(P.x1 - P.x0, P.y1 - P.y0), inWall);
 	const ahead = Fn(() => {
@@ -1178,8 +1198,8 @@ export function facade(structure: StructureDef): Facade {
 						sheet: (u, v) => {
 							const place = vec2(u, v).mul(over).add(from0);
 							const spot = vec2(place.x.add(kind).div(nKinds), place.y);
-							const relief = texture(made.windowsRelief as THREE.DataTexture, spot).grad(gx, gy);
-							return vec4(texture(windowSheet, spot).grad(gx, gy).rgb, relief.w);
+							const relief = windowsRelief.sample(spot).grad(gx, gy);
+							return vec4(windowSheet.sample(spot).grad(gx, gy).rgb, relief.w);
 						},
 					},
 					W.dressing,

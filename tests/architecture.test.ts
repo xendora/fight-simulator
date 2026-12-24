@@ -46,6 +46,18 @@ describe("architecture", () => {
 		});
 	}
 
+	it("the simulation works out its own sines and powers, never the browser's, which differ in the last digit", () => {
+		const own =
+			/\bMath\.(a?sinh?|a?cosh?|a?tanh?|atan2|exp|expm1|pow|log|log2|log10|log1p|hypot|cbrt)\b|\*\*|\bMath\.random\b/g;
+		const problems: string[] = [];
+		for (const file of [...files(join(root, "sim")), ...files(join(root, "content")), join(root, "maths.ts")]) {
+			for (const m of stripComments(readFileSync(file, "utf8")).matchAll(own)) {
+				problems.push(`${relative(root, file)} uses ${m[0]}: use src/maths.ts's`);
+			}
+		}
+		expect(problems).toEqual([]);
+	});
+
 	/** All that a file needs to run: what it imports, and what those import (not what it fetches later). */
 	const needs = (path: string, seen = new Set<string>()): Set<string> => {
 		if (seen.has(path)) return seen;

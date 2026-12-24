@@ -1,3 +1,4 @@
+import * as maths from "../maths";
 import type { ArenaBlock, ArenaDef } from "./arena";
 import { hangOutside, outOf, type Wall } from "./outside";
 import { cityProps, type PropDef } from "./props";
@@ -1161,7 +1162,7 @@ function onFloor(room: Rect, deep: number): Spot[] {
 			for (const turn of [0, 1]) {
 				const across = (turn === 0) === wide < long;
 				const at = { x: cx + x - (turn * deep) / 2, z: cz + z - ((1 - turn) * deep) / 2 };
-				out.push({ ...at, turn, wall: 0, off: Math.hypot(x, z) + (across ? 1 : 0), end: 0 });
+				out.push({ ...at, turn, wall: 0, off: maths.hypot(x, z) + (across ? 1 : 0), end: 0 });
 			}
 		}
 	}
@@ -1188,7 +1189,7 @@ function fitOut(
 	const plan: readonly (readonly RoomKind[])[] = KITS[kit];
 	/** How far a room is from the street door. (Upstairs they're as they come.) */
 	const from = (r: RoomDef) =>
-		r.storey > 0 || !door ? 0 : Math.hypot((r.min.x + r.max.x) / 2 - door.x, (r.min.z + r.max.z) / 2 - door.z);
+		r.storey > 0 || !door ? 0 : maths.hypot((r.min.x + r.max.x) / 2 - door.x, (r.min.z + r.max.z) / 2 - door.z);
 	const order = rooms
 		.map((room, n) => ({ room, n }))
 		.sort((a, b) => a.room.storey - b.room.storey || from(a.room) - from(b.room) || a.n - b.n);

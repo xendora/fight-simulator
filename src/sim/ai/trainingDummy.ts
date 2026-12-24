@@ -3,6 +3,7 @@ import { isOwnFinish } from "../../content/grabs";
 import { type ComboPath, MOVES, type MoveId, startersOf } from "../../content/moves";
 import { CHARGE, CLAP, GATHER, OWN_POWER, POUNCE } from "../../content/power";
 import { THROW } from "../../content/props";
+import * as maths from "../../maths";
 import { lyingOpen, MAX_AIR_MOVES } from "../combat";
 import type { FighterState } from "../fighter";
 import { Button, type InputFrame, makeInput, NEUTRAL } from "../input";
@@ -301,7 +302,7 @@ export class TrainingDummy {
 		const dashing = other.action.kind === "dash";
 		if (dashing) this.owes = true;
 		if (!this.owes || self.action.kind !== "free") return NEUTRAL;
-		if (dashing && Math.hypot(other.pos.x - self.pos.x, other.pos.z - self.pos.z) > MEET_AT) return NEUTRAL;
+		if (dashing && maths.hypot(other.pos.x - self.pos.x, other.pos.z - self.pos.z) > MEET_AT) return NEUTRAL;
 		const closer = dashing ? null : this.walkUp(self, other);
 		if (closer) return closer;
 		this.owes = false;
@@ -336,7 +337,7 @@ export class TrainingDummy {
 	): InputFrame | null {
 		const dx = other.pos.x - self.pos.x;
 		const dz = other.pos.z - self.pos.z;
-		const d = Math.hypot(dx, dz);
+		const d = maths.hypot(dx, dz);
 		return d > near + 0.4 ? makeInput(dx / d, dz / d, 0) : null;
 	}
 
@@ -366,7 +367,7 @@ export class TrainingDummy {
 		if (a.kind === "attack" && !a.connected && !a.charging) {
 			const move = MOVES[a.move as MoveId];
 			const untilActive = move.startup - a.frame;
-			const near = Math.hypot(other.pos.x - self.pos.x, other.pos.z - self.pos.z) < 2.6;
+			const near = maths.hypot(other.pos.x - self.pos.x, other.pos.z - self.pos.z) < 2.6;
 			if (near && untilActive >= 1 && untilActive <= 4) {
 				this.blockTicks = 20;
 				return makeInput(0, 0, Button.Block);
@@ -397,7 +398,7 @@ export class TrainingDummy {
 		if (playing) return playing;
 		const dx = other.pos.x - self.pos.x;
 		const dz = other.pos.z - self.pos.z;
-		const dist = Math.hypot(dx, dz) || 1;
+		const dist = maths.hypot(dx, dz) || 1;
 		if (this.cooldown > 0) this.cooldown--;
 		if (this.runIn > 0) this.runIn--;
 		if (this.dashIn > 0) this.dashIn--;
@@ -536,7 +537,7 @@ export class TrainingDummy {
 		if (this.upAt < 0 || a.frame < this.upAt) return NEUTRAL;
 		const dx = other.pos.x - self.pos.x;
 		const dz = other.pos.z - self.pos.z;
-		const d = (Math.hypot(dx, dz) || 1) * (this.upAt % 2 === 0 ? 1 : -1);
+		const d = (maths.hypot(dx, dz) || 1) * (this.upAt % 2 === 0 ? 1 : -1);
 		return makeInput(dx / d, dz / d, a.riseAsked ? 0 : Button.Dodge);
 	}
 
@@ -580,7 +581,7 @@ export class TrainingDummy {
 		}
 		const off = MOVES[a.move as MoveId].startup - a.frame;
 		if (this.answer === "none" || off < 1 || off > 4) return null;
-		if (Math.hypot(other.pos.x - self.pos.x, other.pos.z - self.pos.z) > 2.4) return null;
+		if (maths.hypot(other.pos.x - self.pos.x, other.pos.z - self.pos.z) > 2.4) return null;
 		this.hands.cancel();
 		if (this.answer === "parry") this.holdBlock = 16;
 		const button = this.answer === "parry" ? Button.Block : Button.Dodge;
@@ -621,8 +622,8 @@ export class TrainingDummy {
 		let best: { x: number; z: number } | null = null;
 		let near = DRIVE_REACH;
 		for (let k = 0; k < 8; k++) {
-			const x = Math.sin((k * Math.PI) / 4);
-			const z = Math.cos((k * Math.PI) / 4);
+			const x = maths.sin((k * Math.PI) / 4);
+			const z = maths.cos((k * Math.PI) / 4);
 			const d = world.solidAlong(self.pos, x, z, DRIVE_REACH);
 			if (d < near) {
 				near = d;
@@ -638,7 +639,7 @@ export class TrainingDummy {
 	 * on its move list, and goes on throwing all of it.
 	 */
 	private leastUsed(pool: readonly ComboPath[]): ComboPath {
-		const weights = pool.map((p) => 1 / (1 + Math.min(...p.moves.map((m) => this.used.get(m) ?? 0))) ** 2);
+		const weights = pool.map((p) => 1 / maths.pow(1 + Math.min(...p.moves.map((m) => this.used.get(m) ?? 0)), 2));
 		let r = this.rng.next() * weights.reduce((a, b) => a + b, 0);
 		for (const [i, p] of pool.entries()) {
 			r -= weights[i] as number;
@@ -746,7 +747,7 @@ export class TrainingDummy {
 		// A building's wall near, and them not far: up it, and off it at them. (It looks for one now and then.)
 		const wall = strings.wall[0];
 		if (this.wallIn <= 0 && dist > 1.5 && dist < 7 && wall) {
-			const at = this.hands.findWall(self, Math.atan2(-dx, -dz), 6);
+			const at = this.hands.findWall(self, maths.atan2(-dx, -dz), 6);
 			if (!at) {
 				this.wallIn = 30;
 				return null;

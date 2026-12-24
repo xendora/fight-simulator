@@ -1,11 +1,10 @@
 import type { App } from "../app";
 import { CUES } from "../audio/cues";
-import type { Difficulty } from "../content/ai";
 import { DAMAGE } from "../content/damage";
 import { type FighterDef, fighterHeight, type Moveset } from "../content/fighters";
 import { BURST, GUARD } from "../content/flow";
 import { FINISHES, OWN_FINISH, type OwnFinish, SUPER, SUPER_HURL } from "../content/grabs";
-import { levelNumber } from "../content/levels";
+import { atLevel } from "../content/levels";
 import {
 	type ComboPath,
 	comboPaths,
@@ -37,7 +36,6 @@ import { pageSize } from "./size";
 
 const hex = (c: number) => `#${c.toString(16).padStart(6, "0")}`;
 /** Who one of the AI is, under their name. */
-const atLevel = (level: Difficulty) => `AI · level ${levelNumber(level)}`;
 
 /** Seconds before the player's told again that they're landing the same thing over and over. */
 const STALE_AGAIN = 5;
@@ -544,6 +542,21 @@ export class Hud {
 		el.style.width = `${at}%`;
 	}
 
+	/** What each of the two is called, over their name: the player, the AI at its level, or the dummy at what it's doing. */
+	private get calledWhat(): readonly [string, string] {
+		const { mode, settings, watching, foe, forTwo } = this.app;
+		// (To somebody watching a fight again, whoever fought it is one of its players.)
+		if (forTwo || watching?.tape.kind === "versus") return PLAYERS;
+		if (watching) return ["Player", atLevel(watching.tape.level)];
+		if (mode === "cinematic") return ["AI", "AI"];
+		const { opponent, difficulty } = settings;
+		const dummy = opponent !== "ai" && (mode === "training" || mode === "trial" || mode === "lesson");
+		return [
+			settings.watch || mode === "attract" ? atLevel(difficulty) : "You",
+			dummy ? `Dummy · ${opponent}` : atLevel(foe?.rating ?? difficulty),
+		];
+	}
+
 	/** Called every frame. */
 	update(sim: Sim, dt: number): void {
 		const set = this.app.settings;
@@ -556,22 +569,7 @@ export class Hud {
 		this.root.classList.toggle("attract", mode === "attract");
 		// (A movie has bars, titles and captions of its own: see MovieFrame.)
 		this.root.classList.toggle("movie", mode === "movie");
-		const who = [
-			forTwo
-				? PLAYERS[0]
-				: mode === "cinematic"
-					? "AI"
-					: set.watch || mode === "attract"
-						? atLevel(set.difficulty)
-						: "You",
-			forTwo
-				? PLAYERS[1]
-				: mode === "cinematic"
-					? "AI"
-					: set.opponent === "ai" || (mode !== "training" && mode !== "trial" && mode !== "lesson")
-						? atLevel(this.app.foe?.rating ?? set.difficulty)
-						: `Dummy · ${set.opponent}`,
-		];
+		const who = this.calledWhat;
 		const left = this.app.timeLeft;
 		const time = left === null ? "" : String(left);
 		if (this.timer.textContent !== time) this.timer.textContent = time;

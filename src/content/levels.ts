@@ -20,6 +20,9 @@ export const LEVEL_NOTE: Readonly<Record<Difficulty, string>> = {
 /** Its number, from 1. */
 export const levelNumber = (level: Difficulty): number => DIFFICULTIES.indexOf(level) + 1;
 
+/** What whoever plays at it is called, with no name of their own. */
+export const atLevel = (level: Difficulty): string => `AI · level ${levelNumber(level)}`;
+
 /** Is this level as good as that one, or better? */
 export const atLeast = (level: Difficulty, that: Difficulty): boolean => levelNumber(level) >= levelNumber(that);
 

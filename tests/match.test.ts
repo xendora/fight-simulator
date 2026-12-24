@@ -38,6 +38,19 @@ describe("a match", () => {
 		expect(m.fighting).toBe(true);
 	});
 
+	it("can be taken up at a later round, with what each had won by then", () => {
+		const m = new Match(2, { round: 3, wins: [1, 1] });
+		expect(m.phase).toBe("intro");
+		expect(m.round).toBe(3);
+		expect(m.decided).toBe(false);
+		wait(m, 3);
+		m.endRound({ winner: 1, how: "ko", perfect: false });
+		expect(m.decided).toBe(true);
+		expect(m.winner).toBe(1);
+		expect(m.wins).toEqual([1, 2]);
+		expect(wait(m)).toBe("showResult");
+	});
+
 	it("a press gets on to the next round once the knockout has been seen, and waiting does as it always did", () => {
 		const step = (m: Match, seconds: number) => {
 			let got: string | null = null;

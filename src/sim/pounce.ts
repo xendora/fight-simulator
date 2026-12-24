@@ -1,6 +1,7 @@
 import { strengthOf, units } from "../content/damage";
 import { bodyScale } from "../content/fighters";
 import { POUNCE } from "../content/power";
+import * as maths from "../maths";
 import { type CombatContext, hurt, isInvulnerable, runBoost } from "./combat";
 import { type FighterState, setAction } from "./fighter";
 
@@ -17,7 +18,7 @@ export function resolvePounce(fighters: readonly [FighterState, FighterState], c
 		if (a.kind !== "pounce" || a.frame <= POUNCE.crouch || g.grounded || g.hitStop > 0) continue;
 		const v = fighters[1 - g.index] as FighterState;
 		if (isInvulnerable(v) || v.pos.y - g.pos.y > POUNCE.reachUp || g.pos.y - v.pos.y > POUNCE.reachUp) continue;
-		const d = Math.hypot(v.pos.x - g.pos.x, v.pos.z - g.pos.z);
+		const d = maths.hypot(v.pos.x - g.pos.x, v.pos.z - g.pos.z);
 		if (d > g.def.radius + v.def.radius + POUNCE.reach * bodyScale(g.def)) continue;
 		tackle(g, v, ctx);
 		return;
@@ -34,15 +35,15 @@ export function landPounce(f: FighterState): void {
 }
 
 function tackle(g: FighterState, v: FighterState, ctx: CombatContext): void {
-	const dx = g.action.dirX ?? Math.sin(g.facing);
-	const dz = g.action.dirZ ?? Math.cos(g.facing);
+	const dx = g.action.dirX ?? maths.sin(g.facing);
+	const dz = g.action.dirZ ?? maths.cos(g.facing);
 	// (Off a sprint it hits harder, by how long the run was.)
 	const run = g.action.runUp;
 	const worth = POUNCE.damage * runBoost(run ?? 0).damage;
 	const damage = hurt(v, units(worth) * g.def.power, ctx);
 	v.koed = v.hp <= 0;
 	// Bowled over backward, away from the pouncer, who lands on top of them.
-	v.facing = Math.atan2(-dx, -dz);
+	v.facing = maths.atan2(-dx, -dz);
 	v.vel.x = 0;
 	v.vel.z = 0;
 	// (Never into a boundary wall: a body put inside one is thrown back out the next tick.)
@@ -65,7 +66,7 @@ function tackle(g: FighterState, v: FighterState, ctx: CombatContext): void {
 	// Onto them: the pouncer glides the last of the way over the first frames on top (see act()).
 	g.action.originX = v.pos.x - dx * 0.15;
 	g.action.originZ = v.pos.z - dz * 0.15;
-	g.facing = Math.atan2(dx, dz);
+	g.facing = maths.atan2(dx, dz);
 	g.hitStop = POUNCE.hitStop;
 	v.hitStop = POUNCE.hitStop;
 	const point = { x: v.pos.x, y: v.pos.y + 0.6, z: v.pos.z };

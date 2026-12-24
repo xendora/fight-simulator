@@ -4,6 +4,7 @@
  * health is in health points (like fighters'), mass in kg.
  */
 
+import * as maths from "../maths";
 import type { SwingId } from "./swings";
 
 export type PropKind =
@@ -525,7 +526,7 @@ export const CATCH = {
 /** Between what the lightest and the heaviest things take in the hands: a bin's, and a car's (see THROW). */
 function handled(kind: PropKind, [light, heavy]: readonly [number, number]): number {
 	const { bin, car } = PROP_SPECS;
-	const k = Math.log(PROP_SPECS[kind].mass / bin.mass) / Math.log(car.mass / bin.mass);
+	const k = maths.log(PROP_SPECS[kind].mass / bin.mass) / maths.log(car.mass / bin.mass);
 	return light + (heavy - light) * Math.min(1, Math.max(0, k));
 }
 
@@ -544,7 +545,7 @@ export const carrySpeed = (kind: PropKind): number => handled(kind, THROW.carryS
 /** How heavy a kind of thing is, for what it looks and sounds like landing: 0 (a litter bin) to 1 (a van). */
 export function bulk(kind: PropKind): number {
 	const { bin, van } = PROP_SPECS;
-	const k = Math.log(PROP_SPECS[kind].mass / bin.mass) / Math.log(van.mass / bin.mass);
+	const k = maths.log(PROP_SPECS[kind].mass / bin.mass) / maths.log(van.mass / bin.mass);
 	return Math.min(1, Math.max(0, k));
 }
 
@@ -564,7 +565,8 @@ export const LANDS = {
 } as const;
 
 /** What something of this kind does to another it's thrown into (units of X), by its weight: a car sets a petrol pump off, a crate doesn't snap a post. */
-export const against = (kind: PropKind): number => LANDS.things * (PROP_SPECS[kind].mass / PROP_SPECS.car.mass) ** 0.4;
+export const against = (kind: PropKind): number =>
+	LANDS.things * maths.pow(PROP_SPECS[kind].mass / PROP_SPECS.car.mass, 0.4);
 
 /** How big a thing it is, something of this kind landing `hard` (0 to 1): 0 (nothing much) to 1 (a van, from high up). */
 export const landsAs = (kind: PropKind, hard: number): number => (0.5 + 0.5 * hard) * (0.25 + 0.75 * bulk(kind));

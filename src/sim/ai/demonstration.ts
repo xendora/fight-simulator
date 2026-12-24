@@ -1,4 +1,5 @@
 import type { ComboPath } from "../../content/moves";
+import * as maths from "../../maths";
 import type { FighterState } from "../fighter";
 import { type InputFrame, makeInput, NEUTRAL } from "../input";
 import { Rng } from "../rng";
@@ -32,7 +33,7 @@ export class Demonstration {
 		if (!this.begun) {
 			const dx = other.pos.x - self.pos.x;
 			const dz = other.pos.z - self.pos.z;
-			const d = Math.hypot(dx, dz);
+			const d = maths.hypot(dx, dz);
 			if (d > FROM.near) return makeInput(dx / d, dz / d, 0);
 			if (++this.waited < FROM.wait) return NEUTRAL;
 			this.begun = true;
