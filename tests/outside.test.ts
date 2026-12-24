@@ -432,10 +432,11 @@ describe("what holds it up", () => {
 			d.smash({ x, y: mid, z }, { x: c.x - x, y: 0, z: c.z - z }, 14, sim.rng, 1.4);
 		const { off, events } = play(sim, 300);
 		expect(off).toContain(tank.i);
-		// (Down from its height it's in splinters, and it's heard.)
+		// (Down from its height it's in splinters, and it's heard: from there it's 6.9 m/s at the most, and less where it
+		// comes down among what's left of the hut.)
 		expect(d.state(tank.i)).toBe(GONE);
 		expect(d.inPieces(tank.i)).toBe(true);
-		expect(of(events, "fittingLand").some((e) => e.made === "wood" && e.strength > 0.6)).toBe(true);
+		expect(of(events, "fittingLand").some((e) => e.made === "wood" && e.strength > 0.4)).toBe(true);
 	});
 });
 

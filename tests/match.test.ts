@@ -262,8 +262,24 @@ describe("where a round starts", () => {
 				}
 			}
 			// What the place is named for: near, and (but for the kiosk, beside them both) behind the second of them.
-			const b = arena.structures.find((s) => s.name === by);
+			const { roof } = STARTS[start] as (typeof STARTS)[number];
+			const b = arena.structures.find((s) => s.name === (roof?.of ?? by));
 			if (!b) throw new Error(`no ${by}`);
+			if (roof) {
+				// (Or they're up on it, a few steps in from the edge that's behind each of them, and nobody's to be dropped onto it.)
+				expect(roof.up).toBe(b.height);
+				for (const f of [me, them]) {
+					expect(f.pos.y).toBeCloseTo(b.height, 1);
+					const inside = (out: number) => {
+						const way = f === them ? 1 : -1;
+						const x = f.pos.x + ((them.pos.x - me.pos.x) / far) * way * out - b.center.x;
+						const z = f.pos.z + ((them.pos.z - me.pos.z) / far) * way * out - b.center.z;
+						return Math.abs(x) < b.size.x / 2 && Math.abs(z) < b.size.z / 2;
+					};
+					expect([inside(1.5), inside(5)]).toEqual([true, false]);
+				}
+				return;
+			}
 			const off = (x: number, z: number) =>
 				Math.hypot(
 					Math.max(0, Math.abs(x - b.center.x) - b.size.x / 2),
@@ -329,6 +345,8 @@ describe("where a round starts", () => {
 				const [left, right] = [shot.where(a), shot.where(b)];
 				expect(left?.x).toBeLessThan(0.45);
 				expect(right?.x).toBeGreaterThan(0.55);
+				// (Behind the two of them up on a roof there's only the city: whoever's watching is down in the street.)
+				if (STARTS[start]?.roof) continue;
 				const eye = shot.camera.position;
 				const seen = (sim.crowd as Crowd).people.filter((p) => {
 					const head = { x: p.x, y: p.y + 1.6, z: p.z };

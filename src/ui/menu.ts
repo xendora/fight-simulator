@@ -1574,7 +1574,7 @@ export class Menu {
 		).join("");
 		const ai = levelButtons(btn, "dummyAI", "ai", (d) => settings.opponent === "ai" && settings.difficulty === d);
 		const places = STARTS.map(({ by }, i) =>
-			btn(by, "place", { arg: String(i), on: i === trainingAt, row: `place${Math.floor(i / 4)}` }),
+			btn(by, "place", { arg: String(i), on: i === trainingAt, row: "place" }),
 		).join("");
 		return panel(
 			`<h2>Paused</h2>

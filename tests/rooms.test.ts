@@ -10,7 +10,7 @@ import {
 	type StructureDef,
 } from "../src/content/city";
 import { isOutside } from "../src/content/outside";
-import { KITS, type Kit, ROOMS, type RoomKind, SETS, STOCKED } from "../src/content/rooms";
+import { BY_STAIRS, KITS, type Kit, ROOMS, type RoomKind, SETS, STOCKED } from "../src/content/rooms";
 import { CityView } from "../src/render/cityView";
 import { fittingParts, furnitureParts } from "../src/render/furniture";
 import { type Destruction, FITTED, LOOSE } from "../src/sim/destruction";
@@ -113,8 +113,13 @@ describe("what's in a building's rooms", () => {
 			for (let k = 0; k < inside(s).floors.length; k++) {
 				const here = plan[Math.min(k, plan.length - 1)] as readonly RoomKind[];
 				const on = rooms.filter((r) => r.storey === k);
-				// (A building with fewer rooms than its kit has the first of them.)
-				const due = (plan.length === 1 && on.length === here.length ? here : here.slice(0, on.length)).map(first);
+				// (The one with the stairs in it may be something else. A building with fewer rooms than its kit has the first
+				// of them; and where every storey's alike, it's one place on at each.)
+				const stairs = inside(s).flights.length > 0 ? BY_STAIRS[KIT[s.name] as Kit] : undefined;
+				const others = on.length - (stairs ? 1 : 0);
+				const from = plan.length === 1 ? k : 0;
+				const due = Array.from({ length: others }, (_, n) => first(here[(from + n) % here.length] as RoomKind));
+				if (stairs) due.push(first(stairs));
 				for (const kind of new Set(due)) {
 					const having = on.filter((r) => r.things.some((c) => c.fitting === kind)).length;
 					expect(having, `${s.name} storey ${k}: ${kind}`).toBeGreaterThanOrEqual(due.filter((d) => d === kind).length);

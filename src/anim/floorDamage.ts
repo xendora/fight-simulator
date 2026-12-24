@@ -281,10 +281,13 @@ export function groundKeeps(structures: readonly StructureDef[]): Keep[] {
 		strip(space.max.x, x1, z0, z1);
 		strip(space.min.x, space.max.x, z0, space.min.z);
 		strip(space.min.x, space.max.x, space.max.z, z1);
-		// What stands on the ground storey's floor: the walls between rooms, columns, and the doors in the doorways.
+		// What stands on the ground storey's floor: the walls between rooms, columns, the foot of the stairs, and the doors
+		// in the doorways.
 		for (const c of s.chunks) {
 			if (c.center.y - c.half.y > 0.3) continue;
-			const standing = c.kind === "partition" || c.kind === "column" || c.kind === "wall" || c.kind === "window";
+			const { kind } = c;
+			const wall = kind === "partition" || kind === "wall" || kind === "window";
+			const standing = wall || kind === "column" || kind === "stair";
 			if (standing || (c.kind === "fitting" && c.fitting === "door")) out.push(rectOf(c));
 		}
 	}
@@ -373,10 +376,10 @@ export class FloorDamage {
 		return null;
 	}
 
-	/** Is there floor slab at a point of a storey (not the stairwell, and not broken out)? */
+	/** Is there floor slab at a point of a storey (not the opening for the stairs, and not broken out)? */
 	onSlab(building: number, storey: number, x: number, z: number): boolean {
-		const well = (this.structures[building] as StructureDef).inside?.well;
-		if (well && x > well.min.x && x < well.max.x && z > well.min.z && z < well.max.z) return false;
+		const hole = (this.structures[building] as StructureDef).inside?.openings[storey - 1];
+		if (hole && x > hole.min.x && x < hole.max.x && z > hole.min.z && z < hole.max.z) return false;
 		return this.standing(building, storey, x, z);
 	}
 

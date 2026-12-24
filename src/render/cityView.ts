@@ -81,7 +81,7 @@ function madeOf(def: ChunkDef, structure: StructureDef): { stuff: Stuff; skin: S
 	if (def.kind === "floor") return { stuff: "screed", skin: FINISH[structure.use], thin: [0.3, 1] };
 	if (def.kind === "partition") return { stuff: "render", skin: "render", thin: [1, 1] };
 	if (structure.palette === "steel") return { stuff: "metal", skin: "paint", thin: [0.4, 0.25] };
-	if (def.kind === "column" || def.kind === "roof" || def.kind === "trim") {
+	if (def.kind === "column" || def.kind === "roof" || def.kind === "trim" || def.kind === "stair") {
 		return { stuff: "concrete", skin: "concrete", thin: [1, 1] };
 	}
 	if (structure.palette === "glass") return { stuff: "glass", skin: "metal", thin: [0.6, 0.15] };
@@ -472,7 +472,7 @@ export class CityView {
 			// (The shell first, then what's inside it: so a building that is shut draws only the first of them.)
 			// (A canopy's posts stand outside, in the open: they're its shell.)
 			const indoors = (k: ChunkKind) =>
-				structure.inside !== null && (k === "floor" || k === "partition" || k === "column");
+				structure.inside !== null && (k === "floor" || k === "partition" || k === "column" || k === "stair");
 			// (Spares: see `SPARES_LAID` and `SPARES_RAGGED`.)
 			const spare = (kind: "wall" | "window", blocks: number) => {
 				const laid = structure.chunks.filter((c, k) => c.kind === kind && destruction.masonry?.laid(first + k)).length;
@@ -554,7 +554,7 @@ export class CityView {
 						? FLOORS[structure.use].a
 						: def.kind === "partition"
 							? indoor(PLASTER[0])
-							: def.kind === "column"
+							: def.kind === "column" || def.kind === "stair"
 								? indoor(SLAB)
 								: isWindow
 									? colors.wall

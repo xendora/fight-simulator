@@ -20,7 +20,7 @@ import { NEUTRAL } from "../src/sim/input";
 import type { Props } from "../src/sim/props";
 import { Rng } from "../src/sim/rng";
 import { Sim } from "../src/sim/sim";
-import { LAIN, layOf, lieOf, TURNS, type Wreck, wreckOf } from "../src/sim/wreck";
+import { LAIN, layOf, lieOf, startIn, TURNS, type Wreck, wreckOf } from "../src/sim/wreck";
 import { standInCanvas } from "./support/canvas";
 import { everyKind, unfought } from "./support/fights";
 import { WHOLE_ROUNDS } from "./support/limits";
@@ -58,16 +58,18 @@ async function round(start: number, wreck: Wreck | null = null, brickwork = fals
 	return { sim, d: sim.destruction as Destruction, props, one };
 }
 
+/** A hole knocked in a wall, that way. */
+const hole = (d: Destruction, sim: Sim, x: number, y: number, z: number, dx: number, dz: number) =>
+	d.smash({ x, y, z }, { x: dx, y: 0, z: dz }, 20, sim.rng);
+
 /** Holes in a few buildings, a floor and all it held brought down, and most of what can happen to a thing in the street. */
 async function wrecked(brickwork = false): Promise<Street> {
 	const street = await round(0, null, brickwork);
 	const { sim, d, props, one } = street;
-	const hole = (x: number, y: number, z: number, dx: number, dz: number) =>
-		d.smash({ x, y, z }, { x: dx, y: 0, z: dz }, 20, sim.rng);
-	hole(-19, 1.6, -15, 0, -1);
-	hole(-14, 1.6, -19, -1, 0);
-	for (let x = 15; x < 23; x += 1.2) hole(x, 1.2, -14, 0, -1);
-	hole(19, 1.6, 14.5, 0, 1);
+	hole(d, sim, -19, 1.6, -15, 0, -1);
+	hole(d, sim, -14, 1.6, -19, -1, 0);
+	for (let x = 15; x < 23; x += 1.2) hole(d, sim, x, 1.2, -14, 0, -1);
+	hole(d, sim, 19, 1.6, 14.5, 0, 1);
 	const at = (i: number) => ({ ...props.position(i) });
 	const push = (i: number, x: number, z: number) =>
 		props.hit(i, at(i), { x: x * props.mass(i), y: 0, z: z * props.mass(i) }, 1);
@@ -218,7 +220,7 @@ describe("what a round leaves of the street", () => {
 			const rng = new Rng(3);
 			const some = <T>(most: number, of: () => T) => Array.from({ length: rng.int(0, most) }, of);
 			const any = (most: number) => rng.int(-most, most);
-			for (let n = 0; n < 8; n++) {
+			for (let n = 0; n < STARTS.length; n++) {
 				const chunk = () => rng.int(0, 4500);
 				const lump = () => ({
 					chunk: chunk(),
@@ -256,6 +258,46 @@ describe("what a round leaves of the street", () => {
 		},
 		WHOLE_ROUNDS,
 	);
+
+	it("starts beside a building, and not up on the roof of it, once that isn't all there where they'd be", async () => {
+		const place = STARTS.findIndex((s) => s.roof);
+		const { of, up, gone } = STARTS[place]?.roof ?? { of: "", up: 0, gone: 0 };
+		const [one, two] = standingAt(place);
+		const down = { x: 0, y: -1, z: 0 };
+		const { sim, d } = await round(place);
+		const s = d.structures.find((b) => b.name === of) as (typeof d.structures)[number];
+		expect(startIn(sim, place)).toBe(place);
+		// (A hole in the far corner of it, or all the walls of another building down, is nothing to them.)
+		const corner = {
+			x: s.center.x + (one.x > two.x ? -1 : 1) * (s.size.x / 2 - 0.8),
+			z: s.center.z + (one.z > two.z ? 1 : -1) * (s.size.z / 2 - 0.8),
+		};
+		d.smash({ ...corner, y: up }, down, 20, sim.rng);
+		hole(d, sim, -19, 1.6, -15, 0, -1);
+		expect(startIn(sim, place)).toBe(place);
+		// (Nor is it to a round anywhere else.)
+		for (const n of STARTS.keys()) if (n !== place) expect(startIn(sim, n)).toBe(n);
+		// Between them, or under one of them, and it's the street by it.
+		for (const at of [one, { x: (one.x + two.x) / 2, z: (one.z + two.z) / 2 }]) {
+			const street = await round(place);
+			street.d.smash({ x: at.x, y: up, z: at.z }, down, 20, street.sim.rng);
+			expect(startIn(street.sim, place)).toBe(gone);
+			// (And there it's as any round is: on the ground, and what's come down is down.)
+			const next = await round(gone, wreckOf(street.sim, standingAt(gone)));
+			wait(next.sim, 60);
+			for (const f of next.sim.fighters) expect([f.action.kind, f.pos.y < 0.05]).toEqual(["free", true]);
+		}
+		// With what holds it up gone it's all on its way down, though none of it has moved yet.
+		const falls = await round(place);
+		for (let x = s.center.x - 5.6; x < s.center.x + 6; x += 1.1)
+			for (const z of [-1, 1])
+				falls.d.smash({ x, y: 1.2, z: s.center.z + (z * s.size.z) / 2 }, { x: 0, y: 0, z: -z }, 20, falls.sim.rng);
+		for (let z = s.center.z - 4; z < s.center.z + 4.5; z += 1.1)
+			for (const x of [-1, 1])
+				falls.d.smash({ x: s.center.x + (x * s.size.x) / 2, y: 1.2, z }, { x: -x, y: 0, z: 0 }, 20, falls.sim.rng);
+		wait(falls.sim, 2);
+		expect(startIn(falls.sim, place)).toBe(gone);
+	});
 
 	it("is told near enough by the side that's up and how far round it is", () => {
 		for (let up = 0; up < 6; up++)

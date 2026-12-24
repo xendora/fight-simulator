@@ -6,10 +6,16 @@ import { heldUp } from "./grip";
 import type { V } from "./ik";
 import type { Pose } from "./pose";
 import type { Joints } from "./skeleton";
-import type { Terrain } from "./terrain";
+import { newStand, type Stand, type Terrain } from "./terrain";
 
 /** The character controller keeps bodies this far off the ground; they're drawn lower by the same. */
 export const SKIN = 0.02;
+
+/** How somebody's drawn on the ground (or the stairs) under them, as the simulation has them now. */
+export function standOn(ground: Terrain | null | undefined, { pos, def }: Readonly<FighterState>): Readonly<Stand> {
+	const stand = newStand();
+	return ground ? ground.stand(pos.x, pos.y, pos.z, def.radius, stand) : stand;
+}
 
 type Two = readonly [Readonly<FighterState>, Readonly<FighterState>];
 const FIRST = [0, 1] as const;
@@ -45,11 +51,9 @@ export function posePair(
 		const { pos } = state;
 		const { x, y, z } = shifts?.[i] ?? { x: 0, y: 0, z: 0 };
 		const yaw = state.facing + animators[i].yawed;
-		const down = ground?.settle(pos.x, pos.z, pos.y) ?? 0;
-		const levels = ground?.levels ?? null;
-		const level = levels?.glide(pos.x, pos.z) ?? 0;
-		const held = ground ? heldUp(state, 1, ground, down, level) : 0;
-		return { ...body, x: pos.x + x, y: pos.y - SKIN + down + y, z: pos.z + z, yaw, levels, level, held };
+		const { down, levels, level, low } = standOn(ground, state);
+		const held = ground ? heldUp(state, 1, ground, down, low) : 0;
+		return { ...body, x: pos.x + x, y: pos.y - SKIN + down + y, z: pos.z + z, yaw, levels, level, low, held };
 	};
 	for (const i of poseOrder(fighters)) {
 		if (limp?.who !== i) animators[i].update(fighters[i], 1, dt, drawn(i), drawn(i === 0 ? 1 : 0));

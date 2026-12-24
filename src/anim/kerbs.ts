@@ -26,6 +26,9 @@ export const KERB = {
 	lead: 0.06,
 	/** Higher than this off the ground, a thing goes over a kerb as smoothly as anybody (m): it isn't on it. */
 	clear: 0.5,
+	/** How quickly a foot's picked up over one (m/s), and how long before it's there, where it's the pose that has it (s). */
+	rises: 3,
+	soon: 0.045,
 	/** Something half as long as the first of these (m) is a car: upright, it's on its wheels, so much of the way out along it. */
 	wheels: { from: 1.5, at: 0.65 },
 	/**
@@ -42,6 +45,10 @@ export function raisedGround(city: CityDef): GroundRect[] {
 	const p = PAVING.plazaHalf;
 	return [...pavements(city), { x0: -p, z0: -p, x1: p, z1: p }];
 }
+
+/** Up on a pavement, or down on the road (`Levels.choices`). */
+const UP_FIRST: readonly number[] = [0, -KERB.down];
+const DOWN_FIRST: readonly number[] = [-KERB.down, 0];
 
 /** The ways a foot's moved to come down clear of a kerb: straight off it, or on. */
 const WAYS = [
@@ -65,8 +72,49 @@ export interface Lean {
 
 type Way = readonly [number, number, number];
 
+/**
+ * What's underfoot as somebody's own feet find it, where it isn't all on one level: a street with its kerbs (`Levels`),
+ * or a flight of stairs (treads.ts). How high it is anywhere is against the same nought as how high it has the body
+ * (`Place.level`).
+ */
+export interface Underfoot {
+	/** How quickly a foot's picked up over an edge of it (m/s), and how long before it's there (s). */
+	readonly rises: number;
+	readonly soon: number;
+	/** Stairs: how steep they are there, that way (a unit long): so much up for each metre. */
+	climb?(x: number, z: number, wayX: number, wayZ: number): number;
+	/** ...and a stride about this long, in whole steps (m). */
+	steps?(stride: number): number;
+	/** How high it is at a point, and under somebody's middle on their way over an edge. */
+	at(x: number, z: number): number;
+	glide(x: number, z: number): number;
+	/** Whether there's an edge within a step of a point. */
+	nearAt(x: number, z: number): boolean;
+	/** The highest it is under a foot whose ankle's here, pointing this way, so big, or no further from it than `round`. */
+	underFoot(x: number, z: number, yaw: number, scale: number, round?: number): number;
+	/** Whether a foot there is all on the one level or another (or on the one that's asked for), not across an edge. */
+	firm(x: number, z: number, yaw: number, scale: number, level?: number): boolean;
+	/** Which levels a foot that's to come down there might be put on: the one it's on its way to (`own`) first. */
+	choices(x: number, z: number, own: number): readonly number[];
+	/**
+	 * How far to move a foot that's to come down there for it to be firm on this level: as little as will do, and to
+	 * somewhere it `reaches`. Says whether there's anywhere.
+	 */
+	beside(
+		x: number,
+		z: number,
+		yaw: number,
+		scale: number,
+		level: number,
+		reaches: (dx: number, dz: number) => boolean,
+		out: { x: number; z: number },
+	): boolean;
+}
+
 /** How low the ground was laid, square by square of the terrain's grid. */
-export class Levels {
+export class Levels implements Underfoot {
+	readonly rises = KERB.rises;
+	readonly soon = KERB.soon;
 	/** Squares along a side. */
 	readonly n: number;
 	/**
@@ -325,8 +373,9 @@ export class Levels {
 	 * Whether a foot there stands on the one or the other: all of it on the road, or its weight well on the pavement (or on
 	 * the one of them that's asked for).
 	 */
-	firm(x: number, z: number, yaw: number, scale: number, high?: boolean): boolean {
+	firm(x: number, z: number, yaw: number, scale: number, level?: number): boolean {
 		const top = this.underFoot(x, z, yaw, scale, KERB.foot.clear);
+		const high = level === undefined ? undefined : level > -KERB.down / 2;
 		if (top <= -KERB.down) return high !== true;
 		if (high === false) return false;
 		const m = KERB.foot.on * scale;
@@ -337,16 +386,18 @@ export class Levels {
 		return top - own < KERB.down * 0.75;
 	}
 
-	/**
-	 * How far to move a foot that's to come down there for it to be firm, on a pavement (`high`) or on the road: as little
-	 * as will do, and to somewhere it `reaches`. Says whether there's anywhere.
-	 */
+	/** The pavement and the road, or the other way about: it's one of the two, wherever there's a kerb. */
+	choices(_x: number, _z: number, own: number): readonly number[] {
+		return own > -KERB.down / 2 ? UP_FIRST : DOWN_FIRST;
+	}
+
+	/** How far to move a foot for it to be firm on a pavement, or on the road: straight off the kerb, or on. */
 	beside(
 		x: number,
 		z: number,
 		yaw: number,
 		scale: number,
-		high: boolean,
+		level: number,
 		reaches: (dx: number, dz: number) => boolean,
 		out: { x: number; z: number },
 	): boolean {
@@ -354,7 +405,7 @@ export class Levels {
 			for (const [wx, wz] of WAYS) {
 				out.x = wx * far * scale;
 				out.z = wz * far * scale;
-				if (this.firm(x + out.x, z + out.z, yaw, scale, high) && reaches(out.x, out.z)) return true;
+				if (this.firm(x + out.x, z + out.z, yaw, scale, level) && reaches(out.x, out.z)) return true;
 				if (far === 0) break;
 			}
 		}

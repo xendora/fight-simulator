@@ -14,7 +14,7 @@ import {
 } from "../src/anim/floorDamage";
 import { DAMAGE_GRID, STAGE } from "../src/anim/pavingDamage";
 import { Terrain } from "../src/anim/terrain";
-import { type BuildingUse, cityArena, footprints, type StructureDef } from "../src/content/city";
+import { type BuildingUse, cityArena, footprints, type Rect, type StructureDef } from "../src/content/city";
 import { FLOORS } from "../src/render/facade";
 
 const city = cityArena();
@@ -161,13 +161,11 @@ describe("floors indoors breaking", () => {
 			}
 		}
 		expect(marked).toBeGreaterThan(20);
-		// Not on the storey under it, nor in the stairwell.
+		// Not on the storey under it, nor in the opening over the stairs.
 		expect(floors.stateAt(m.x + 1, (s.inside as NonNullable<StructureDef["inside"]>).floors[1] as number, m.z)).toBe(
 			undefined,
 		);
-		const well = (s.inside as NonNullable<StructureDef["inside"]>).well as NonNullable<
-			NonNullable<StructureDef["inside"]>["well"]
-		>;
+		const well = (s.inside as NonNullable<StructureDef["inside"]>).openings[1] as Rect;
 		expect(floors.hit((well.min.x + well.max.x) / 2, top, (well.min.z + well.max.z) / 2, 0.3, 0.5)).toBeNull();
 		// The slab breaks: its marks go with it.
 		standing = false;

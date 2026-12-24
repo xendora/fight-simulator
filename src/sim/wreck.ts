@@ -1,5 +1,7 @@
+import { STARTS, standingAt } from "../content/city";
 import { WRECK } from "../content/wreck";
 import * as maths from "../maths";
+import { INTACT } from "./destruction";
 import { Rng } from "./rng";
 import type { Sim } from "./sim";
 import type { Vec3 } from "./vec";
@@ -116,6 +118,25 @@ function offLine(x: number, z: number, a: Readonly<Vec3>, b: Readonly<Vec3>): nu
 	const long = dx * dx + dz * dz;
 	const t = long > 0 ? Math.min(1, Math.max(0, ((x - a.x) * dx + (z - a.z) * dz) / long)) : 0;
 	return maths.hypot(x - a.x - dx * t, z - a.z - dz * t);
+}
+
+/**
+ * Where a round starts that goes on in this street, when it would have been at `start` (one of STARTS): there; or, if
+ * that's up on a roof that isn't all there any more where the two of them would be, in the street beside it.
+ */
+export function startIn(sim: Sim, start: number): number {
+	const { destruction: d } = sim;
+	const roof = STARTS[start]?.roof;
+	if (!roof || !d) return start;
+	const [one, two] = standingAt(start);
+	const [first, count] = d.chunksOf(d.structures.findIndex((s) => s.name === roof.of));
+	for (let i = first; i < first + count; i++) {
+		const { kind, center: c, half: h } = d.def(i);
+		if ((kind !== "roof" && kind !== "trim") || c.y + h.y < roof.up - 0.1) continue;
+		if (offLine(c.x, c.z, one, two) > WRECK.clear.roof + Math.max(h.x, h.z)) continue;
+		if (d.state(i) !== INTACT || d.failing(i)) return roof.gone;
+	}
+	return start;
 }
 
 /**

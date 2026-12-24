@@ -1,7 +1,7 @@
 import { Animator } from "../src/anim/animator";
 import { Clearance } from "../src/anim/clearance";
 import { groundOf } from "../src/anim/groundOf";
-import { posePair, SKIN } from "../src/anim/pair";
+import { posePair, SKIN, standOn } from "../src/anim/pair";
 import { type Joints, newJoints } from "../src/anim/skeleton";
 import type { Difficulty } from "../src/content/ai";
 import type { ArenaDef } from "../src/content/arena";
@@ -419,7 +419,7 @@ export async function spar(o: SparOptions): Promise<MatchResult> {
 			for (const f of sim.fighters) {
 				const i = f.index;
 				const pose = poses[i];
-				const down = ground?.settle(f.pos.x, f.pos.z, f.pos.y) ?? 0;
+				const { down } = standOn(ground, f);
 				const at = { x: f.pos.x, y: f.pos.y - SKIN + down, z: f.pos.z, yaw: f.facing, scale: bodyScale(f.def) };
 				clearance.fit(pose, f.def.look.bulk, at, joints[i] as Joints, shift[i] as P);
 				const j = joints[i] as Joints;

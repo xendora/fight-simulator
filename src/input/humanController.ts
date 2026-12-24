@@ -31,9 +31,10 @@ export function screenToWorld(x: number, y: number, viewYaw: number): { x: numbe
  * Forward stays where it was for as long as a direction's held, though the camera goes round for a wall meanwhile
  * (radians): up to `most` off what the picture says it is, and from there on it goes along with it. A direction as far
  * as `fresh` off the one that was pressed is a new one, and goes by the picture as it is then; as the stick is moved
- * from `same` to there it comes over to that bit by bit.
+ * from `same` to there it comes over to that bit by bit. And it stays where it was through a cut (as much as `cut` from
+ * one frame to the next), however far round that went: otherwise it turned them round and back the way they'd come.
  */
-const HOLD = { most: Math.PI / 3, same: (15 * Math.PI) / 180, fresh: (40 * Math.PI) / 180 };
+const HOLD = { most: Math.PI / 3, same: (15 * Math.PI) / 180, fresh: (40 * Math.PI) / 180, cut: Math.PI / 6 };
 
 /** A stick pushed this far has a direction held on it. */
 const PUSHED = 0.3;
@@ -72,6 +73,9 @@ export class HumanController {
 	/** The direction being held (on the stick: radians, clockwise from up), if one is; and how far round the camera had gone for a wall as it was pressed. */
 	private way: number | null = null;
 	private round = 0;
+	/** How far round it was in the frame before, and how much of that it went by cuts since the direction was pressed. */
+	private was = 0;
+	private cut = 0;
 
 	/** @param on the one device it hears (null: whatever there is) */
 	constructor(
@@ -125,14 +129,21 @@ export class HumanController {
 	private steady(x: number, y: number, round: number): number {
 		const way = Math.hypot(x, y) > 0.1 ? Math.atan2(x, y) : null;
 		const moved = way === null || this.way === null ? HOLD.fresh : Math.abs(angleDelta(this.way, way));
+		const went = angleDelta(this.was, round);
+		this.was = round;
+		if (Math.abs(went) > HOLD.cut) {
+			this.cut += went;
+			this.round += went;
+		}
 		if (moved >= HOLD.fresh) {
 			this.way = way;
 			this.round = round;
+			this.cut = 0;
 		}
 		const off = angleDelta(round, this.round);
 		const kept = Math.sign(off) * Math.min(Math.abs(off), HOLD.most);
 		this.round = round + kept;
-		return round + kept * Math.min(1, Math.max(0, (HOLD.fresh - moved) / (HOLD.fresh - HOLD.same)));
+		return round + (kept - this.cut) * Math.min(1, Math.max(0, (HOLD.fresh - moved) / (HOLD.fresh - HOLD.same)));
 	}
 
 	private sample(): PadSample {

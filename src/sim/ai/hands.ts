@@ -1,7 +1,7 @@
 import { AI_RANGE, CLAP_ALOFT, HOP_AGAIN, LET_FLY } from "../../content/ai";
 import { units } from "../../content/damage";
 import { bodyScale, type Moveset } from "../../content/fighters";
-import { DASH, DUCK, FLOW, MOBILITY, SPRINGBOARD, SPRINT } from "../../content/flow";
+import { AIR_JUMP, DASH, DUCK, FLOW, MOBILITY, SPRINGBOARD, SPRINT } from "../../content/flow";
 import { DRIVE, GRAB, isOwnFinish, LEG_SMASH, PLUMMET } from "../../content/grabs";
 import { type ComboPath, comboPaths, followsOf, MOVES, type MoveDef, type MoveId, STARTERS } from "../../content/moves";
 import { GATHER, isOwnPower } from "../../content/power";
@@ -10,6 +10,7 @@ import { swingOf, swingReach } from "../../content/swings";
 import * as maths from "../../maths";
 import { canDash, canJumpAgain, lyingOpen, MAX_AIR_MOVES } from "../combat";
 import type { Crowd } from "../crowd";
+import type { Destruction } from "../destruction";
 import { type FighterState, runUp } from "../fighter";
 import type { Fires } from "../fires";
 import { Button, type InputFrame, makeInput, NEUTRAL } from "../input";
@@ -35,6 +36,9 @@ export interface Surroundings {
 	readonly crowd?: Crowd | null;
 	/** Put someone knocked out back on their feet (see `Sim.revive`). */
 	revive?(who: 0 | 1): void;
+	/** The buildings, as they stand; and the block they're in (for the way through them: see `Ways`). */
+	readonly destruction?: Destruction | null;
+	readonly arena?: { readonly halfSize: number };
 }
 
 interface Press {
@@ -238,6 +242,9 @@ export function inSwoop(self: Readonly<FighterState>, other: Readonly<FighterSta
 	return ahead > 0.85 && below > -25 && below < 45;
 }
 
+/** No higher over them than this, there's a swoop down at them from as far off as it reaches (metres). */
+const SWOOP_FROM = 6;
+
 /**
  * On the way up into a glide at them from `across` metres off: toward them (1), or back from them if they've come in
  * under it (a swoop needs them a few metres ahead by the time it's coming down, not below).
@@ -405,6 +412,8 @@ export class Hands {
 		short: number;
 		high: boolean;
 		again: boolean;
+		/** Off something high: how far over them it's left till, if it isn't over them before (metres; 0: not off one). */
+		low: number;
 	} | null = null;
 	/**
 	 * A running strike is started (Dodge pressed for the sprint) only from
@@ -630,7 +639,12 @@ export class Hands {
 	 * `again`, whoever has a second jump goes up on that first.
 	 */
 	stomp(crouch: number, hold: number, short = 0, high = false, again = false): void {
-		this.stompPlan = { t: 0, crouch, hold, held: -1, short, high, again };
+		this.stompPlan = { t: 0, crouch, hold, held: -1, short, high, again, low: 0 };
+	}
+
+	/** A stomp off something high: off it at them, and the stomp once it's over them, or no more than so far (metres) above. */
+	stompFrom(crouch: number, hold: number, low: number): void {
+		this.stompPlan = { t: 0, crouch, hold, held: -1, short: 0, high: false, again: false, low };
 	}
 
 	/**
@@ -982,7 +996,8 @@ export class Hands {
 			}
 			// In the air: start the stomp near the top of the jump, or once over them (a strong one waits for the top).
 			const over = d < 1.1 - Math.min(1, plan.short);
-			if (!self.grounded && (self.vel.y < 1.5 || (over && !plan.high))) plan.held = 0;
+			const time = plan.low > 0 ? self.pos.y - other.pos.y < plan.low : self.vel.y < 1.5;
+			if (!self.grounded && (time || (over && !plan.high))) plan.held = 0;
 			else return over ? NEUTRAL : makeInput(dx / d, dz / d, 0);
 		}
 		if (plan.held++ <= plan.hold) return makeInput(dx / d, dz / d, Button.Dodge);
@@ -1053,7 +1068,13 @@ export class Hands {
 				// Rising: as it was. Falling: gliding their way, and swooping once they're in reach.
 				if (inSwoop(self, other)) return this.pressFromSky(self, other);
 				if (self.vel.y > 0) return s.still ? NEUTRAL : makeInput(x * glideWay(across), z * glideWay(across), 0);
-				return makeInput(x, z, Button.Jump);
+				// (Over their heads, there's no swoop at them: off from there again. And from higher up than one goes down from,
+				// off a roof say, it drops to where it does; lower yet, for whoever goes up again first on that press.)
+				return makeInput(
+					x * glideWay(across),
+					z * glideWay(across),
+					self.pos.y - other.pos.y > SWOOP_FROM - (canJumpAgain(self) ? AIR_JUMP.height : 0) ? 0 : Button.Jump,
+				);
 			case "clap": {
 				// As high as it goes, on both its jumps, and to where it wants to be from them; and there, down at them.
 				const way = clapWay(across);

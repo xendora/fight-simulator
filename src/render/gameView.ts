@@ -69,6 +69,7 @@ import { Jolt, joltOf } from "./shake";
 import { Shockwaves } from "./shockwave";
 import { fogNode, Sky } from "./sky";
 import { Splashes } from "./splashes";
+import { flightUnder } from "./stairView";
 import { Trails } from "./trails";
 import { Underfeet } from "./underfoot";
 import { spall } from "./wallView";
@@ -1679,6 +1680,7 @@ export class GameView {
 			inTheWay = this.obstacles(sim);
 			this.fightCamera.held = heldOver(sim.fighters[this.follow], sim.props);
 			this.fightCamera.hurl = hurlOf(sim.fighters, this.follow);
+			this.fightCamera.climbing = flightUnder(sim.fighters[this.follow], sim.destruction, this.fightCamera.onStairs);
 			this.fightCamera.update(
 				this.camera,
 				a.root.position,

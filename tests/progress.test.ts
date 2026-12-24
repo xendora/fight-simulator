@@ -3,7 +3,7 @@ import type { App } from "../src/app";
 import { AI_LEVELS } from "../src/content/ai";
 import { testArena } from "../src/content/arena";
 import { CHALLENGES, goalText, medalFor } from "../src/content/challenges";
-import { cityArena, startFor } from "../src/content/city";
+import { cityArena, STARTS, startFor } from "../src/content/city";
 import { type FighterDef, heroes } from "../src/content/fighters";
 import { GOALS } from "../src/content/goals";
 import { OWN_FINISH } from "../src/content/grabs";
@@ -834,9 +834,9 @@ describe("the keeper", () => {
 		// (The next in the list, chosen as whoever that is.)
 		third.begin({ mode: "match", kind: "match", playerHero: 1, foeHero: null });
 		expect(tab(shelf).app.foeHero).toBe(null);
-		// One match a visit, the first round of it is fought in all eight places before any again.
-		const places = Array.from({ length: 8 }, (_, begun) => startFor(visitSeed({ ...shelf.profile.last, begun }) + 1));
-		expect(new Set(places).size).toBe(8);
+		// One match a visit, the first round of it is fought in every place there is before any again.
+		const places = STARTS.map((_, begun) => startFor(visitSeed({ ...shelf.profile.last, begun }) + 1));
+		expect(new Set(places).size).toBe(STARTS.length);
 	});
 
 	it("a hero, a level or an opponent that isn't there any more is let go of", () => {

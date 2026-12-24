@@ -37,6 +37,7 @@ export type AiOption =
 	| "tear"
 	| "clap"
 	| "aerial"
+	| "roof"
 	| "runUp"
 	| "approach"
 	| "hover"
@@ -374,6 +375,15 @@ export const GONE = {
 	/** How far a dive goes: a kick off a wall, a swoop, a stamp down on them (metres across). */
 	dive: 6.5,
 } as const;
+
+/**
+ * Up the nearest building, and down off the roof of it at them (a stomp, or a glide and a swoop): how much it fancies that
+ * by how aggressive it is, with them out in the street from so far off to so far, a wall to go up no further off than so
+ * far (and, unless they're busy, so much nearer to it than they are, not to be pulled down off it), and the roof of it no
+ * higher than so much (metres); and how long before it thinks of it again (seconds). In a fight it once went up on one
+ * for a tenth of a second in a hundred.
+ */
+export const ROOF = { keen: 2.2, from: 2.4, to: 12, within: 7, hurry: 1.8, high: 8, rest: 9 } as const;
 
 /**
  * How much it fancies the big moves from out of reach (against about 1 for walking in, before how aggressive it is;

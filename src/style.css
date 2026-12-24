@@ -1358,8 +1358,6 @@ body.look-plain .menu .volume {
 }
 
 .menu .practice .places {
-	display: grid;
-	grid-template-columns: repeat(4, 1fr);
 	margin-bottom: 0;
 }
 

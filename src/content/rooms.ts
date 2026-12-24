@@ -176,6 +176,7 @@ export const ROOMS = {
 	bedroom: ["double", "wardrobe", "lamp"],
 	kitchen: ["units", "dining", "counter"],
 	bathroom: ["bath", "basin", "toilet"],
+	landing: ["wardrobe", "shelf", "chair", "plant", "lamp", "cartons"],
 	// A hotel's.
 	lobby: ["reception", "lounge", "plant", "lamp"],
 	guest: ["double", "telly", "wardrobe", "lamp"],
@@ -184,7 +185,7 @@ export const ROOMS = {
 	aisles: ["gondola", "goods", "chiller", "goods", "goods"],
 	stock: ["cartons", "goods", "cartons", "pallet", "counter"],
 	kiosk: ["till", "rack", "chiller", "rack", "goods", "gondola"],
-	books: ["shelf", "shelf", "till", "display", "shelf"],
+	books: ["display", "till", "shelf", "shelf", "shelf"],
 	reading: ["shelf", "lounge", "shelf", "lamp", "shelf"],
 	// A diner's.
 	booths: ["booth", "booth", "booth", "plant"],
@@ -196,6 +197,7 @@ export const ROOMS = {
 	// An office's.
 	desks: ["workplace", "workplace", "cabinet", "plant"],
 	meeting: ["conference", "plant", "cabinet", "telly"],
+	foyer: ["waiting", "cabinet", "plant", "cartons"],
 	// A warehouse's hall.
 	depot: ["bays", "bays", "loads", "bays", "workplace", "bays", "jack", "cartons", "pallet", "cartons"],
 } as const satisfies Record<string, readonly (keyof typeof SETS | FittingKind)[]>;
@@ -218,6 +220,7 @@ export const KITS = {
 	bank: [
 		["banking", "banking", "desks", "vault"],
 		["desks", "meeting", "desks", "desks"],
+		["meeting", "desks", "desks", "desks"],
 	],
 	// (The bank's lower wing: the vault, and more offices.)
 	strongroom: [
@@ -229,6 +232,9 @@ export const KITS = {
 } as const satisfies Record<string, readonly (readonly RoomKind[])[]>;
 
 export type Kit = keyof typeof KITS;
+
+/** What the room with the stairs in it is instead, in a building with others on the same storey for all of that. */
+export const BY_STAIRS: Partial<Record<Kit, RoomKind>> = { flats: "landing", bank: "foyer", offices: "foyer" };
 
 /** What a building has in it if nobody says otherwise, by what it's for. */
 export const KIT_OF: Record<BuildingUse, Kit> = { home: "flats", office: "offices", shop: "grocer", store: "depot" };

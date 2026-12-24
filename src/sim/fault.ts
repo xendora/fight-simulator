@@ -50,11 +50,13 @@ export function letFault(f: FighterState, ctx: CombatContext): Fault | null {
 	const fwd = forwardOf(f);
 	const out = FAULT.from * bodyScale(f.def);
 	const { power } = a;
+	const [x, z] = [f.pos.x + fwd.x * out, f.pos.z + fwd.z * out];
 	const fault: Fault = {
 		by: f.index,
-		x: f.pos.x + fwd.x * out,
-		y: f.pos.y,
-		z: f.pos.z + fwd.z * out,
+		x,
+		// (On some stairs, it's higher there than where they stand, or lower.)
+		y: ctx.slope?.(x, f.pos.y, z) ?? f.pos.y,
+		z,
 		dirX: fwd.x,
 		dirZ: fwd.z,
 		power,

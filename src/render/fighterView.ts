@@ -13,7 +13,7 @@ import type { Pose } from "../anim/pose";
 import { limpFrame, Ragdoll } from "../anim/ragdoll";
 import { type Caught, caughtIn, newCaught } from "../anim/scarf";
 import { newJoints } from "../anim/skeleton";
-import type { Terrain } from "../anim/terrain";
+import { newStand, type Terrain } from "../anim/terrain";
 import { bodyScale, type HeroLook } from "../content/fighters";
 import type { MoveId } from "../content/moves";
 import { CHARGE, GATHER, isOwnPower, LASH, STOMP } from "../content/power";
@@ -189,9 +189,9 @@ export class FighterView {
 		root.rotation.y = state.prevFacing + angleDelta(state.prevFacing, state.facing) * alpha + this.animator.yawed;
 		// Standing (or lying) on the ground as it now is: down in a crater, up on its lip, lower on a road.
 		const { x, y, z } = root.position;
-		const levels = this.terrain?.levels ?? null;
-		const down = this.terrain?.settle(x, z, y + SKIN) ?? 0;
-		root.position.y += down;
+		const { stand } = this;
+		this.terrain?.stand(x, y + SKIN, z, state.def.radius, stand);
+		root.position.y += stand.down;
 		// (Where clearance had moved them to is about where it'll move them to again.)
 		const d = this.drawn;
 		d.state = state;
@@ -203,10 +203,12 @@ export class FighterView {
 		d.z = at.z + shift.z;
 		d.yaw = root.rotation.y;
 		d.scale = root.scale.x;
-		d.levels = levels;
-		d.level = levels?.glide(x, z) ?? 0;
-		d.held = this.terrain ? heldUp(state, alpha, this.terrain, down, d.level) : 0;
+		d.levels = stand.levels;
+		d.level = stand.level;
+		d.low = stand.low;
+		d.held = this.terrain ? heldUp(state, alpha, this.terrain, stand.down, stand.low) : 0;
 	}
+	private readonly stand = newStand();
 
 	/**
 	 * Pose the body, once both have been placed. `foe` is the other of them as drawn, so blows land where they

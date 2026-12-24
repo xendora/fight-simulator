@@ -27,6 +27,7 @@ import {
 	OWN_FIRST,
 	OWN_MOVES,
 	OWN_SPOILT,
+	ROOF,
 	SHADES_HOLD,
 	SHADES_MET,
 	SIGNATURE,
@@ -101,6 +102,7 @@ import {
 	stringsFor,
 } from "./hands";
 import { type Incoming, incoming } from "./incoming";
+import { type Foot, LEVELS, UpAndDown } from "./upAndDown";
 
 export type { Surroundings } from "./hands";
 
@@ -227,9 +229,11 @@ export class Habits {
 
 	observe(s: Seen): void {
 		if (s.action !== this.last) {
+			// (Out of a broken grab they stand on guard for a moment: that's none of their choosing.)
+			const apart = this.last?.apart;
 			this.last = s.action;
 			const k = s.kind;
-			if (k === "guard") this.bump("guard");
+			if (k === "guard" && !apart) this.bump("guard");
 			else if (k === "attack" && s.grounded) this.bump("strike");
 			else if (k === "grab") this.bump("grab");
 			else if (k === "dodge" || k === "duck") this.bump("dodge");
@@ -414,6 +418,7 @@ const ATTACKS: ReadonlySet<Option> = new Set<Option>([
 	"tear",
 	"clap",
 	"aerial",
+	"roof",
 	"runUp",
 ]);
 
@@ -460,8 +465,6 @@ const QUICK = 9;
 /** Or this many, for a heavy blow of someone who comes on through a light one with it (see ARMOUR): no jab gets in first. */
 const QUICK_THROUGH = 12;
 
-/** An opponent this much higher or lower (metres) is on another level: something to climb to, or come down from. */
-const LEVEL_GAP = 2.2;
 /** Off their feet, or only just getting back on them. */
 const offFeet = (kind: ActionKind) => kind === "launched" || kind === "knockdown" || kind === "getup";
 /**
@@ -469,6 +472,8 @@ const offFeet = (kind: ActionKind) => kind === "launched" || kind === "knockdown
  * least this much between their feet, and no more than this across, nothing either throws reaches the other.
  */
 const STACKED = { up: 1.2, across: 1.3 } as const;
+/** Down off a roof at them: into a stomp no further over them than this (metres), or crouched so long for a glide (ticks). */
+const OFF_ROOF = { low: 3, crouch: [4, 10] } as const;
 /** Something thrown at it that it won't catch or duck: how often it steps aside from it, and doesn't only guard. */
 const ASIDE = 0.65;
 /** With a hold of someone and a car, a post or a window right there, how much it fancies a hip throw into it (against about 1 for each other way of finishing). */
@@ -723,8 +728,10 @@ export class FighterAI {
 	private note = "";
 	/** The opponent was within reach last tick. */
 	private wasInReach = false;
-	/** Going up or down to them: where it was a second or so ago (to notice getting nowhere). */
-	private levelFrom: { x: number; z: number; tick: number } = { x: 0, z: 0, tick: 0 };
+	/** Getting up or down to them, when they're on another level than it. */
+	private readonly levels: UpAndDown;
+	/** When it last went up on a roof to come down on them from (see ROOF). */
+	private roofAt = -10000;
 	/** Which side of a fire it goes round by (1: it turns left). */
 	private fireSide = 1;
 	/** Standing in one: the way it's getting out, and when it last was. */
@@ -744,6 +751,7 @@ export class FighterAI {
 		this.habits = new Habits(this.level.learn);
 		this.delay = this.rng.int(this.level.reaction[0], this.level.reaction[1]);
 		this.saving = this.rng.chance(METER.save);
+		this.levels = new UpAndDown(world, new Rng(seed ^ 0x3c6ef372));
 	}
 
 	/** What it's up to, for debugging and the sparring report. */
@@ -1816,37 +1824,21 @@ export class FighterAI {
 	}
 
 	/**
-	 * An opponent up on a roof, or down in the street from one: get to them.
-	 * Going up, it walks to the wall, hops, and pushes into it (which runs up
-	 * it, and over the top). Coming down, it walks off the edge toward them
-	 * and glides in. One of them on top of something and the other right under
-	 * it, they come apart (see STACKED). Null when they're near enough its own
-	 * height.
+	 * An opponent on another level: up on a roof, upstairs, or down in the street from one. Get to them (see `UpAndDown`).
+	 * One of them on top of something and the other right under it, they come apart (see STACKED). Null when they're near
+	 * enough its own height.
 	 */
 	private changeLevel(self: Readonly<FighterState>, other: Readonly<FighterState>, seen: Seen): InputFrame | null {
-		if (self.action.kind !== "free") return null;
+		if (self.action.kind !== "free") {
+			this.levels.stop();
+			return null;
+		}
 		// (Someone it has knocked up in the air is on their way down again, and there's meeting them: see `meetInAir`.)
 		if (seen.kind === "launched" && seen.action.popped) return null;
 		const up = seen.pos.y - self.pos.y;
-		const dx = seen.pos.x - self.pos.x;
-		const dz = seen.pos.z - self.pos.z;
-		const d = maths.hypot(dx, dz) || 1;
-		const x = dx / d;
-		const z = dz / d;
-		if (!self.grounded) {
-			// On the wall, or in the air below them: keep pushing their way.
-			if (self.wallRun || up > LEVEL_GAP) {
-				this.note = "climb";
-				return makeInput(x, z, 0);
-			}
-			// Falling, with them well below and some way off: glide.
-			if (self.vel.y < -1 && up < -LEVEL_GAP && d > 4) {
-				this.note = "glide";
-				return makeInput(x, z, Button.Jump);
-			}
-			return null;
-		}
-		if (Math.abs(up) > STACKED.up && Math.abs(up) < LEVEL_GAP && d < STACKED.across && seen.grounded) {
+		const d = maths.hypot(seen.pos.x - self.pos.x, seen.pos.z - self.pos.z) || 1;
+		const stacked = Math.abs(up) > STACKED.up && Math.abs(up) < LEVELS.gap && d < STACKED.across;
+		if (stacked && self.grounded && seen.grounded && !this.levels.onStairs(self.pos)) {
 			// Up there, it comes down on them; down here, it gives them the room to come down.
 			this.note = "stacked";
 			if (up < 0) {
@@ -1857,46 +1849,28 @@ export class FighterAI {
 			this.nextThink = this.tick + 40;
 			return this.moveFor(self, other, seen, d);
 		}
-		const stuck = (up > LEVEL_GAP || (up < -LEVEL_GAP && d > 1)) && this.stuckChangingLevel(self);
-		if (stuck) {
-			// Got nowhere for a while (a wall in the way it can't get up or round, a floor it can't find the way off):
-			// straight through it at them, if it can; otherwise a hop their way.
-			this.note = "unstick";
-			return makeInput(x, z, this.canTear(self) ? Button.Tear : Button.Jump);
+		const tears = this.canTear(self);
+		const down = offFeet(seen.kind);
+		const next = this.levels.next({ self, seen, down, tick: this.tick, tears, keen: this.level.aggression });
+		if (!next) return null;
+		this.hands.cancel();
+		this.intent = null;
+		if (next === "stomp") this.hands.stompFrom(this.rng.int(2, 6), this.rng.int(10, 24), OFF_ROOF.low);
+		else if (next === "leap") this.airString(this.strings.air, this.rng.int(...OFF_ROOF.crouch));
+		else if (next === "swoop") {
+			this.hands.takeOff({ path: this.strings.glide[0], crouch: this.rng.int(...OFF_ROOF.crouch) });
+		} else {
+			this.note = this.levels.note;
+			return next;
 		}
-		if (up > LEVEL_GAP) {
-			this.hands.cancel();
-			this.intent = null;
-			this.note = "climb";
-			// At the wall (or under them): a hop, two ticks of Jump and let go, and keep pushing.
-			const atWall = this.world ? this.world.solidAlong(self.pos, x, z, 2) < 1.1 : d < 2;
-			return makeInput(x, z, (atWall || d < 1.5) && this.tick % 30 < 2 ? Button.Jump : 0);
-		}
-		if (up < -LEVEL_GAP && d <= 1 && seen.grounded) {
-			// Right over them, with a floor between, there's no way down to them from here: out through the wall,
-			// and down into the street.
-			this.hands.cancel();
-			this.intent = null;
-			this.note = "descend";
-			return makeInput(maths.sin(self.facing), maths.cos(self.facing), this.canTear(self) ? Button.Tear : 0);
-		}
-		if (up < -LEVEL_GAP && d > 1) {
-			this.hands.cancel();
-			this.intent = null;
-			this.note = "descend";
-			return makeInput(x, z, 0);
-		}
-		return null;
+		return this.hands.play(self, other) ?? NEUTRAL;
 	}
 
-	/** Going up or down to them on the ground: has it got nowhere for a while (checked every second or so)? */
-	private stuckChangingLevel(self: Readonly<FighterState>): boolean {
-		const at = this.levelFrom;
-		if (this.tick - at.tick < 60) return false;
-		const moved =
-			this.tick - at.tick < 90 ? maths.hypot(self.pos.x - at.x, self.pos.z - at.z) : Number.POSITIVE_INFINITY;
-		this.levelFrom = { x: self.pos.x, z: self.pos.z, tick: this.tick };
-		return moved < 0.3;
+	/** The way to the wall of a building to go up, and down off the roof of it at them, if there's one for that (see ROOF). */
+	private roofBy(self: Readonly<FighterState>, seen: Seen): Foot | null {
+		if (this.tick - this.roofAt < ROOF.rest * 60 || !seen.grounded) return null;
+		const hurry = offFeet(seen.kind) || BUSY.has(seen.kind) ? 0 : ROOF.hurry;
+		return this.levels.wallBy(self.pos, seen.pos, ROOF.within, ROOF.high, hurry);
 	}
 
 	/**
@@ -2213,7 +2187,9 @@ export class FighterAI {
 		const lv = this.level;
 		const h = this.habits;
 		const agg = lv.aggression * (self.hp < self.def.maxHp * 0.3 ? 0.75 : 1) * (seen.hp < seen.maxHp * 0.3 ? 1.25 : 1);
-		const theyGuard = seen.kind === "guard" || seen.kind === "blockstun";
+		// (Staggering out of a grab isn't guarding. Taken for it, by both of two whose grabs had met, a grab was the answer
+		// every time, and they went on at that till the clock ran out.)
+		const theyGuard = seen.kind === "guard" || (seen.kind === "blockstun" && !seen.action.apart);
 		const theyCarry = seen.holding >= 0;
 		// (A string at a guard: seldom, unless there's little left of it.)
 		const at = theyGuard ? 0.4 + (GUARD_WEAR.press - 0.4) * seen.worn : 1;
@@ -2340,6 +2316,16 @@ export class FighterAI {
 			this.buildingBehind(self.pos, self.pos.x - seen.pos.x, self.pos.z - seen.pos.z) < 2
 		) {
 			w.aerial = 0.5 * (0.5 + agg);
+		}
+		// Up a building close by, and down off the roof of it at them.
+		if (
+			!this.showcase &&
+			self.action.kind === "free" &&
+			dist > ROOF.from &&
+			dist < ROOF.to &&
+			this.roofBy(self, seen)
+		) {
+			w.roof = ROOF.keen * (0.5 + agg) * (theyCarry ? 0.5 : 1);
 		}
 		// A running strike: from far enough off for the run to count before it gets there (from not so far,
 		// it runs out round them and in), more with a building behind them to put them through, or something
@@ -2723,6 +2709,13 @@ export class FighterAI {
 			this.startAerial(self, seen);
 			return this.aerialStep(self, other);
 		}
+		if (o === "roof") {
+			const way = this.roofBy(self, seen);
+			this.roofAt = this.tick;
+			this.hands.cancel();
+			if (way) this.levels.toRoof(this.tick, way);
+			return this.changeLevel(self, other, seen) ?? NEUTRAL;
+		}
 		if (o === "runUp") {
 			// (The hands see to the sprint: Dodge pressed from here, far off, and held until the strike.)
 			this.hands.cancel();
@@ -2880,7 +2873,8 @@ export class FighterAI {
 	private pickString(pool: readonly ComboPath[], wall: boolean, drive = false): ComboPath {
 		if (pool.length === 0) return this.strings.ground[0] as ComboPath;
 		const lv = this.level;
-		const guarded = this.lastSeen?.kind === "guard" || this.lastSeen?.kind === "blockstun";
+		const last = this.lastSeen;
+		const guarded = last?.kind === "guard" || (last?.kind === "blockstun" && !last.action.apart);
 		const scored = pool.map((p) => {
 			const last = ends(p);
 			// (Damage counts, but not so much that the longest string always wins: see VARIETY.greed.)

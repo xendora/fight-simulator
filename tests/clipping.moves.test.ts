@@ -206,7 +206,7 @@ describe("a dash never draws anyone inside anything", () => {
 		["past a parked car", true, [8.5, -2.4], [17, -2.4]],
 		["at someone against the apartments", true, [4, -19], [12.9, -19]],
 		["down a ground-floor room", true, [14, -23], [14, -18.6]],
-		["upstairs, along a floor slab", true, [16, -20], [16, -16], 3.4],
+		["upstairs, along a floor slab and through a doorway", true, [17, -20], [17, -16], 3.4],
 	];
 
 	it.each(ways)(

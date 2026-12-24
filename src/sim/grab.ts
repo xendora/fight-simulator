@@ -25,6 +25,7 @@ import {
 } from "../content/grabs";
 import { POUNCE } from "../content/power";
 import { FIRE } from "../content/props";
+import { STAIRS } from "../content/stairs";
 import * as maths from "../maths";
 import { type CombatContext, hurt, isInFront, isInvulnerable } from "./combat";
 import {
@@ -103,11 +104,12 @@ function reaching(f: FighterState): boolean {
 	return a.kind === "grab" && a.frame >= GRAB.startup && a.frame < GRAB.startup + GRAB.active;
 }
 
-function inReach(g: FighterState, v: FighterState): boolean {
+function inReach(g: FighterState, v: FighterState, ctx: CombatContext): boolean {
 	const d = maths.hypot(v.pos.x - g.pos.x, v.pos.z - g.pos.z);
+	const high = ctx.stairs?.(g) || ctx.stairs?.(v) ? STAIRS.grabs : 0.5;
 	return (
 		d <= g.def.radius + v.def.radius + GRAB.reach * bodyScale(g.def) &&
-		Math.abs(v.pos.y - g.pos.y) < 0.5 &&
+		Math.abs(v.pos.y - g.pos.y) < high &&
 		isInFront(g, v)
 	);
 }
@@ -135,7 +137,7 @@ export function resolveGrabs(fighters: readonly [FighterState, FighterState], ct
 	}
 	const catches = fighters.filter((g) => {
 		const v = fighters[1 - g.index] as FighterState;
-		return g.hitStop === 0 && reaching(g) && catchable(v) && inReach(g, v);
+		return g.hitStop === 0 && reaching(g) && catchable(v) && inReach(g, v, ctx);
 	});
 	if (catches.length === 2) {
 		breakFree(fighters[0], fighters[1], ctx);
@@ -226,6 +228,13 @@ export function decideGrab(f: FighterState, opp: FighterState, ctx: CombatContex
 		case "hold": {
 			if (opp.action.kind !== "held") {
 				f.action = freeAction();
+				return;
+			}
+			// On a flight of stairs there's no standing and holding anybody: once they've had their chance to break out of
+			// it, they're thrown down it, whatever's pressed.
+			const down = ctx.stairs?.(f) ?? ctx.stairs?.(opp);
+			if (down) {
+				if (a.frame > GRAB.breakWindow) throwDown(f, opp, down, ctx);
 				return;
 			}
 			const b = f.buffer;
@@ -527,7 +536,8 @@ function release(g: FighterState, v: FighterState, ctx: CombatContext): void {
 	const damage = hurl ? units(HURL.damage) * g.def.power : finishDamage(g, FINISHES.throw);
 	const speed = hurl ? HURL.speed : a.onto !== undefined && !a.ontoFire ? THROW_ONTO.speed : h.speed;
 	const { fwd, up } = speed;
-	lift(v, rise, ctx);
+	// (Down some stairs, the underside of the flight over them comes down along with them.)
+	lift(v, rise, ctx, ctx.stairs?.(v) ? LIFT_SPARE + fwd * s * DT : LIFT_SPARE);
 	setAction(v, "launched");
 	v.action.finish = "throw";
 	v.action.dirX = dx;
@@ -541,6 +551,31 @@ function release(g: FighterState, v: FighterState, ctx: CombatContext): void {
 	v.vel.z = dz * fwd * s;
 	v.vel.y = up * sv;
 	v.grounded = false;
+}
+
+/** Down the stairs they're both on (`way`): over the hip if they're further up it, and otherwise just let go of, hard. */
+function throwDown(
+	g: FighterState,
+	v: FighterState,
+	way: Readonly<{ x: number; z: number }>,
+	ctx: CombatContext,
+): void {
+	const fwd = forwardOf(g);
+	startFinish(g, v, "throw", ctx, true);
+	const from = HIP_THROW.stepIn * bodyScale(g.def);
+	const over = fwd.x * way.x + fwd.z * way.z < 0;
+	for (const a of [g.action, v.action]) {
+		a.dirX = way.x;
+		a.dirZ = way.z;
+		// (They've done with stepping in to them already.)
+		if (!over) {
+			a.originX = g.pos.x + way.x * from;
+			a.originZ = g.pos.z + way.z * from;
+		}
+	}
+	if (over) return;
+	g.action.frame = HIP_THROW.release + 1;
+	release(g, v, ctx);
 }
 
 /** A thrown fighter hitting the floor: that's where a throw hurts. Run after the move, before afterMove(). */
@@ -755,21 +790,22 @@ function smash(g: FighterState, v: FighterState, ctx: CombatContext): void {
 	}
 }
 
-/** Let go at the top of the last swing: they fly off the way the grabber faces and land on their back. */
 /**
  * Up to where a throw has them as it lets go: as far as that, or as far as there's room over them (less a hand's
- * breadth), whichever is less. A height set directly has to leave the body somewhere it fits: let go under a roof
- * as high as in the open, they were inside it, and stuck there.
+ * breadth, or `spare`), whichever is less. A height set directly has to leave the body somewhere it fits: let go under
+ * a roof as high as in the open, they were inside it, and stuck there.
  */
-function lift(v: FighterState, rise: number, ctx: CombatContext): void {
-	const room = ctx.headroom ? ctx.headroom(v, rise + LIFT_SPARE) - LIFT_SPARE : rise;
+function lift(v: FighterState, rise: number, ctx: CombatContext, spare: number = LIFT_SPARE): void {
+	const room = ctx.headroom ? ctx.headroom(v, rise + spare) - spare : rise;
 	const up = Math.max(0, Math.min(rise, room));
 	v.pos.y += up;
 	v.prevPos.y += up;
+	ctx.placed?.(v);
 }
 /** What a lift leaves between the top of them and a ceiling. */
 const LIFT_SPARE = 0.05;
 
+/** Let go at the top of the last swing: they fly off the way the grabber faces and land on their back. */
 function toss(g: FighterState, v: FighterState, ctx: CombatContext): void {
 	const a = g.action;
 	const dx = a.dirX ?? 0;
@@ -974,6 +1010,7 @@ function breakFree(who: FighterState, other: FighterState, ctx: CombatContext): 
 		[other, -1],
 	] as const) {
 		setAction(f, "blockstun", GRAB.breakStagger);
+		f.action.apart = true;
 		f.buffer = null;
 		f.vel.x = (nx * sign * GRAB.breakPush) / f.def.weight;
 		f.vel.z = (nz * sign * GRAB.breakPush) / f.def.weight;

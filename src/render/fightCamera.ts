@@ -1,6 +1,7 @@
 import type { PerspectiveCamera } from "three/webgpu";
 import { bodyScale } from "../content/fighters";
 import { SUPER_HURL } from "../content/grabs";
+import type { Flight } from "../content/stairs";
 import { heldHigh } from "../content/swings";
 import { centreOffset, type FighterState } from "../sim/fighter";
 import type { PropBox, Props } from "../sim/props";
@@ -19,6 +20,7 @@ import {
 	takeIn,
 } from "./framing";
 import { type Drama, SideView } from "./sideView";
+import { STAIR_VIEW, StairView } from "./stairView";
 
 export type { Obstacle, Sight } from "./framing";
 
@@ -146,7 +148,19 @@ export const CHASE = {
 		hold: 0.8,
 		/** Gone further round than their shoulder by this much (radians), forward on the stick is into the picture; nearer, it's toward the opponent. */
 		forward: 0.5,
+		/** Indoors, where it can't go up over their head instead, there's no use in a place with less room than `some` (metres): up to `none` more is wrong with it. */
+		none: 2.5,
+		some: 1.3,
+		/** ...and up to this much with one that's out through a doorway: it would rather be in the room they're in. */
+		door: 0.8,
 	},
+	/**
+	 * Indoors, shut in with less room than this (metres) and `least` or more to be had somewhere, it looks all round for
+	 * the best place there is and is there by a cut. It once swung round to it, for a second or more through the player's
+	 * own body. One cut may turn out no good a moment later (as they come in at a door), so it has `spare` of them in hand,
+	 * and another every `hold` seconds.
+	 */
+	shut: { room: 1, least: 1.4, hold: 1.2, spare: 2 },
 	/**
 	 * With no room anywhere (a corner) it comes in closer, keeping this far clear of the wall
 	 * (metres), and looks down a little more: `crampedPitch` by the time it is as near its fighter as
@@ -156,6 +170,8 @@ export const CHASE = {
 	margin: 0.5,
 	nearest: 2.4,
 	closest: 0.9,
+	/** (But never past a wall that's nearer than that: it stays this far off it, in metres, inside their own body if need be.) */
+	skin: 0.15,
 	crampedPitch: (33 * Math.PI) / 180,
 	overhead: 1.7,
 	overheadPitch: (76 * Math.PI) / 180,
@@ -168,7 +184,7 @@ export const CHASE = {
 	 * for them than leaves what it looks at within this share of the way to the edges, and no faster than this (radians a
 	 * second). (Under a metre from someone rolling over, it once whipped round from their head to their feet and back.)
 	 */
-	squeezed: { within: 0.85, turn: 2.2 },
+	squeezed: { within: 0.85, turn: 2 },
 	/** Once there's room again it draws back out at this rate (1/s). It comes in at once. */
 	backOut: 3,
 	/**
@@ -184,8 +200,8 @@ export const CHASE = {
 	indoorPitch: (30 * Math.PI) / 180,
 	indoorMinPitch: (-4 * Math.PI) / 180,
 	/**
-	 * Indoors it takes itself to be this much wider either side (metres), along lines that run parallel
-	 * from beside the player: so it stays in the player's room, not off through a doorway into the next.
+	 * Indoors a way with something this much nearer either side of it (metres) counts for less than what's
+	 * open straight down it (`broad`): so it stays in the player's room, not off through a doorway into the next.
 	 */
 	indoorWidth: 0.3,
 	/** And however close it is, it looks at least this share of the way from the player to where it would look in the open. */
@@ -417,6 +433,17 @@ export class FightCamera {
 	/** How much it is under that (0 to 1), and the most it can look down and see them there (radians). */
 	private lid = 0;
 	private lidTilt = 0;
+	/** The flight of stairs they're on, if they are (see `flightUnder`): to be set before each `update`. And the view they have there. */
+	climbing: Flight | null = null;
+	private readonly stairs = new StairView();
+	get onStairs(): boolean {
+		return this.stairs.on;
+	}
+	/** How much of the picture's width is that one's (0 to 1). */
+	private stairing = 0;
+	/** Where the picture was taken from a frame ago; and how far off where it should be it still is, coming to that place or away. */
+	private readonly last: Vec3 = { x: 0, y: 0, z: 0 };
+	private readonly slip: Vec3 = { x: 0, y: 0, z: 0 };
 
 	/** The super hurl under way, if there is one (see `hurlOf`): to be set before each `update`. */
 	hurl: Hurl | null = null;
@@ -461,6 +488,7 @@ export class FightCamera {
 	private betterFor = 0;
 	/** At each bearing: how far off it could sit (metres), how much of the opponent it has seen from there lately (0 to 1), and how far down it would have to look to see over a car (radians). The next to try. */
 	private readonly rooms: number[] = new Array(CHASE.walls.bearings).fill(0);
+	private readonly wide: number[] = new Array(CHASE.walls.bearings).fill(1);
 	private readonly sees: number[] = new Array(CHASE.walls.bearings).fill(1);
 	private readonly overs: number[] = new Array(CHASE.walls.bearings).fill(0);
 	private probe = 0;
@@ -493,6 +521,8 @@ export class FightCamera {
 	private pullBack = 0;
 	/** A sweep in just asked for, from this side (0: none): how much of it there's room for is still to be seen. */
 	private sweep = 0;
+	/** How many cuts it has in hand for getting out of being shut in (see CHASE.shut). */
+	private cuts: number = CHASE.shut.spare;
 
 	/** Jump straight to the ideal framing on the next update (after a restart, for instance). */
 	snap(): void {
@@ -516,6 +546,8 @@ export class FightCamera {
 		this.steep = 0;
 		this.indoors = 0;
 		this.lid = 0;
+		this.stairs.stop();
+		Object.assign(this.slip, { x: 0, y: 0, z: 0 });
 		this.headroom = CHASE.roofProbe;
 		this.aside = 0;
 		this.side = 1;
@@ -577,6 +609,13 @@ export class FightCamera {
 		}
 		this.opens(camera);
 		const fresh = !this.snapped;
+		// On a flight of stairs it has a view of its own, and goes on from there as they come off it.
+		const { stairs, last } = this;
+		Object.assign(last, { x: camera.position.x, y: camera.position.y, z: camera.position.z });
+		const climbed = stairs.on;
+		stairs.update(fresh || this.hurl ? null : this.climbing, a, b, last, this.sight, dt);
+		if (climbed && !stairs.on) this.goOnFrom(last, a);
+		this.stairing += ((stairs.on ? 1 : 0) - this.stairing) * (stairs.cut ? 1 : ease(STAIR_VIEW.goes, dt));
 		const dx = b.x - a.x;
 		const dz = b.z - a.z;
 		const sep = Math.hypot(dx, dz);
@@ -626,7 +665,7 @@ export class FightCamera {
 		// (Well round to one side of them, forward goes with the picture; over a shoulder, it's to the opponent.)
 		const round = angleDelta(back, wantView);
 		this.aside = round * smooth(clamp((Math.abs(round) - this.over) / CHASE.walls.forward, 0, 1));
-		const wantYaw = this.behind + (back === this.behind ? this.aside : 0);
+		const wantYaw = stairs.on ? stairs.round(a) : this.behind + (back === this.behind ? this.aside : 0);
 		const turnRate = lerp(CHASE.turn * clamp(sep / 3, 0.3, 1), h.turn, shot);
 		// (Seen past the player's own back, as the picture has them.)
 		const swing = angleDelta(this.view, wantView);
@@ -654,12 +693,7 @@ export class FightCamera {
 		);
 		const under = Math.max(this.indoors, shot);
 		if (under > 0) {
-			// Over their head at the distance it has, and never higher than the ceiling lets it be.
-			const reach = Math.max(CHASE.closest, Math.min(this.distance, this.arm));
-			const slope = (rise: number) => Math.asin(clamp(rise / reach, -1, 1));
-			const over = clamp(slope(CHASE.indoorRise), CHASE.indoorMinPitch, CHASE.indoorPitch);
-			const ceiling = Math.max(CHASE.indoorMinPitch, slope(this.headroom - CHASE.ceilingGap));
-			const indoor = Math.min(Math.max(wantPitch, over), ceiling);
+			const indoor = this.lowUnder(wantPitch, Math.max(CHASE.closest, Math.min(this.distance, this.arm)));
 			wantPitch += (indoor - wantPitch) * under;
 		}
 		// (With a car over their head it stays down where it can see them under it, whatever else is in the way.)
@@ -701,10 +735,10 @@ export class FightCamera {
 			const round = Math.abs(angleDelta(this.behind, this.view));
 			const off = smooth(clamp((Math.abs(round - this.over) - 0.5) / 0.7, 0, 1));
 			const by = 1 - smooth(clamp((sep - CHASE.hurry[0]) / (CHASE.hurry[1] - CHASE.hurry[0]), 0, 1));
-			const hurry = Math.max(Math.max(off, this.misses(camera, b) ? 1 : 0) * by, this.tight, shot);
+			const hurry = Math.max(Math.max(off, this.misses(camera, b) ? 1 : 0) * by, this.tight, shot, stairs.on ? 1 : 0);
 			const most = lerp(CHASE.easyTurn, CHASE.maxTurn, hurry) * dt;
 			const turned = (off: number) => (waiting ? 0 : clamp(off * ease(turnRate, dt), -most, most));
-			this.yaw += turned(angleDelta(this.yaw, wantYaw));
+			this.yaw += stairs.cut ? angleDelta(this.yaw, wantYaw) : turned(angleDelta(this.yaw, wantYaw));
 			this.straight += turned(angleDelta(this.straight, this.behind));
 			const went = turned(angleDelta(this.view, wantView));
 			this.view += went;
@@ -773,16 +807,39 @@ export class FightCamera {
 		let lx = this.target.x;
 		let ly = this.target.y;
 		let lz = this.target.z;
+		// How much of where it sits is by the room there is indoors: straight back from them (see `room`).
+		let inside = 0;
 		if (this.sight) {
 			const wanted = far;
 			far = this.within(a, far, view, bx, by, bz, dt);
+			// Shut in, right up against its own fighter: from the start again, wherever that puts it.
+			const c = CHASE.shut;
+			this.cuts = Math.min(c.spare, this.cuts + dt / c.hold);
+			if (
+				!fresh &&
+				this.indoors > 0.5 &&
+				far < c.room &&
+				this.cuts >= 1 &&
+				this.rooms.some((r) => r >= c.least) &&
+				!stairs.on &&
+				!climbed &&
+				shot < 0.5
+			) {
+				this.cuts--;
+				this.snap();
+				this.update(camera, a, b, points, 0, obstacles, count);
+				return;
+			}
 			this.opens(camera);
 			// Brought in by a wall all at once (swung round into one), it's up over its fighter and seeing wide in
 			// the same frame: come in at the old, low tilt, it lost them off the top and bottom of the picture
 			// until the tilt caught up. (Its tilt and width were worked out before it found the wall.)
 			// (From no more than the tilt it would have with room: from the one it has, already up for want of it, it went
 			// up again by as much every frame.)
-			const up = this.cramped(Math.min(this.pitch, this.flat));
+			const up =
+				fresh && this.indoors > 0.5
+					? this.lowUnder(this.flat, Math.max(CHASE.closest, far))
+					: this.cramped(Math.min(this.pitch, this.flat));
 			if (up > this.pitch + 0.01) {
 				this.pitch = up;
 				bx = Math.sin(view) * Math.cos(up);
@@ -799,6 +856,7 @@ export class FightCamera {
 			lx = this.chest.x + (lx - this.chest.x) * share;
 			ly = this.chest.y + (ly - this.chest.y) * share;
 			lz = this.chest.z + (lz - this.chest.z) * share;
+			inside = this.indoors * (1 - shot);
 		} else {
 			this.arm = Number.POSITIVE_INFINITY;
 			this.roomy = 1;
@@ -813,7 +871,30 @@ export class FightCamera {
 		ly += this.knocked.y;
 		lz += this.knocked.z;
 		const eye = camera.position;
-		eye.set(lx + bx * far, ly + by * far, lz + bz * far);
+		const { chest, knocked } = this;
+		eye.set(
+			lerp(lx, chest.x + knocked.x, inside) + bx * far,
+			lerp(ly, chest.y + knocked.y, inside) + by * far,
+			lerp(lz, chest.z + knocked.z, inside) + bz * far,
+		);
+		if (stairs.on) {
+			eye.set(stairs.eye.x + knocked.x, stairs.eye.y + knocked.y, stairs.eye.z + knocked.z);
+			lx = stairs.look.x + knocked.x;
+			ly = stairs.look.y + knocked.y;
+			lz = stairs.look.z + knocked.z;
+		} else if (climbed || this.slip.x !== 0 || this.slip.y !== 0 || this.slip.z !== 0) {
+			// (Off them again, it comes over to where it should be from where it was.)
+			const { slip } = this;
+			if (climbed) Object.assign(slip, { x: last.x - eye.x, y: last.y - eye.y, z: last.z - eye.z });
+			const left = Math.exp(-STAIR_VIEW.goes * dt);
+			slip.x *= left;
+			slip.y *= left;
+			slip.z *= left;
+			const at = { x: eye.x + slip.x, y: eye.y + slip.y, z: eye.z + slip.z };
+			if (Math.hypot(slip.x, slip.y, slip.z) < 0.01 || (this.sight?.(this.chest, at) ?? 1) < 1)
+				Object.assign(slip, { x: 0, y: 0, z: 0 });
+			else eye.set(at.x, at.y, at.z);
+		}
 		// Now that it's where there's room for it: whatever it still takes for its own fighter to be in the picture, head
 		// and feet, is done by turning it where it stands. (And for whoever they've hurled, as far as leaves them in it.)
 		const look = this.look;
@@ -841,6 +922,19 @@ export class FightCamera {
 		look.tilt = clamp(tilt + lean.tilt, -1.5, 1.5);
 		const flat = Math.cos(look.tilt);
 		camera.lookAt(eye.x + Math.sin(look.turn) * flat, eye.y + Math.sin(look.tilt), eye.z + Math.cos(look.turn) * flat);
+	}
+
+	/** Off a flight of stairs: over their shoulder, or wherever there's room, from where that view of them was. */
+	private goOnFrom(eye: Readonly<Vec3>, a: Readonly<Vec3>): void {
+		const [x, y, z] = [eye.x - a.x, eye.y - a.y - 1.3, eye.z - a.z];
+		const off = Math.max(Math.hypot(x, y, z), 0.1);
+		this.view = this.bearing = Math.atan2(x, z);
+		this.pitch = clamp(Math.asin(y / off), CHASE.indoorMinPitch, CHASE.maxPitch);
+		this.arm = off;
+		this.past = 0;
+		this.walled = true;
+		this.stayed = 0;
+		this.betterFor = 0;
 	}
 
 	/** What heavy blows, a knockout and the start of a round do to the picture, a frame further on: `turning` is how much of a knockout's drift round there's to be. */
@@ -904,7 +998,7 @@ export class FightCamera {
 	private opens(camera: PerspectiveCamera): void {
 		const wide = this.fov + (CHASE.wideFov - this.fov) * (1 - this.roomy);
 		const narrow = Math.min(wide, Math.max(CHASE.hurl.fov, this.both));
-		const fov = lerp(wide, narrow, this.zoom);
+		const fov = lerp(lerp(wide, narrow, this.zoom), STAIR_VIEW.fov, this.stairing);
 		if (Math.abs(fov - camera.fov) < 0.01) return;
 		camera.fov = fov;
 		camera.updateProjectionMatrix();
@@ -953,10 +1047,12 @@ export class FightCamera {
 			const round = angleDelta(behind, at);
 			const off = Math.min(Math.abs(round - shoulder), Math.abs(round + shoulder) + left);
 			if (!sight) return off;
-			const room = this.felt(this.rooms, at, true);
+			// (Indoors they're as wide as it needs already.)
+			const room = this.felt(this.rooms, at, this.indoors <= 0.5);
 			const over = this.felt(this.overs, at, false);
 			return (
 				off +
+				this.indoors * (c.none * clamp(1 - room / c.some, 0, 1) + c.door * (1 - this.felt(this.wide, at, false))) +
 				c.beyond * Math.max(0, Math.abs(round) - c.most) +
 				c.worth * clamp(1 - room / enough, 0, 1) ** 2 +
 				c.more * clamp(1 - room / this.least, 0, 1) * (1 - this.indoors) +
@@ -1017,7 +1113,9 @@ export class FightCamera {
 		them.y = b.y + 1.3;
 		them.z = b.z;
 		const reach = CHASE.minDistance + CHASE.margin;
-		for (let i = this.snapped ? probes : bearings; i > 0; i--) {
+		const inside = this.indoors > 0.5;
+		if (inside) tilt = this.lowUnder(tilt, CHASE.walls.indoors);
+		for (let i = this.snapped ? (inside ? probes / 2 : probes) : bearings; i > 0; i--) {
 			const k = this.probe;
 			this.probe = (k + 1) % bearings;
 			const at = (k * 2 * Math.PI) / bearings;
@@ -1025,10 +1123,19 @@ export class FightCamera {
 			const y = Math.sin(tilt);
 			const z = Math.cos(at) * Math.cos(tilt);
 			const spot = this.spot;
-			spot.x = chest.x + x * reach;
-			spot.y = chest.y + y * reach;
-			spot.z = chest.z + z * reach;
-			const room = Math.max(0.3, sight(chest, spot) * reach - CHASE.margin);
+			let room: number;
+			if (inside) {
+				// (By the very measure it will go by there. By a line on its own there was room where there turned out to be
+				// none, and it stood there for seconds on end, right up against their chest.)
+				room = Math.min(this.room(a, reach, x, y, z), CHASE.minDistance);
+				this.wide[k] = this.broad(room, x, y, z);
+			} else {
+				spot.x = chest.x + x * reach;
+				spot.y = chest.y + y * reach;
+				spot.z = chest.z + z * reach;
+				room = Math.max(0.3, sight(chest, spot) * reach - CHASE.margin);
+				this.wide[k] = 1;
+			}
 			this.rooms[k] = room;
 			spot.x = chest.x + x * room;
 			spot.y = chest.y + y * room;
@@ -1238,35 +1345,58 @@ export class FightCamera {
 		chest.x = a.x;
 		chest.y = a.y + 1.3;
 		chest.z = a.z;
+		// It goes back from what it looks at, which is out past them; indoors from their own chest, along the very line that
+		// has been felt out. (With two metres behind them in a room the other had it half a metre off their back.)
+		const from = this.indoors > 0.5 ? chest : this.target;
 		// The line from their chest to where it would sit, and one either side of it (it has some width).
 		const sx = bz * CHASE.width;
 		const sz = -bx * CHASE.width;
 		let clear = 1;
 		for (const side of [0, -1, 1]) {
-			this.spot.x = this.target.x + bx * far + sx * side;
-			this.spot.y = this.target.y + by * far;
-			this.spot.z = this.target.z + bz * far + sz * side;
+			this.spot.x = from.x + bx * far + sx * side;
+			this.spot.y = from.y + by * far;
+			this.spot.z = from.z + bz * far + sz * side;
 			clear = Math.min(clear, sight(chest, this.spot));
 		}
-		// Indoors, wider, and from beside the player: a doorway is not room enough for it.
-		if (this.indoors > 0.5) {
-			const wide = (CHASE.width + CHASE.indoorWidth) / CHASE.width;
-			for (const side of [-1, 1]) {
-				this.beside.x = chest.x + sx * side * wide;
-				this.beside.y = chest.y;
-				this.beside.z = chest.z + sz * side * wide;
-				this.spot.x = this.target.x + bx * far + sx * side * wide;
-				this.spot.y = this.target.y + by * far;
-				this.spot.z = this.target.z + bz * far + sz * side * wide;
-				clear = Math.min(clear, sight(this.beside, this.spot));
-			}
+		if (clear >= 1) return Number.POSITIVE_INFINITY;
+		const whole = Math.hypot(from.x + bx * far - chest.x, from.y + by * far - chest.y, from.z + bz * far - chest.z);
+		const wall = whole * clear;
+		return Math.max(Math.min(CHASE.closest, Math.max(0, wall - CHASE.skin)), wall - CHASE.margin);
+	}
+
+	/**
+	 * Indoors: how much of the `room` there is that way is wide enough to be in the same room as them (0 to 1). A doorway
+	 * isn't. (Felt from beside them, or from this side of a wall that's nearer there.)
+	 */
+	private broad(room: number, bx: number, by: number, bz: number): number {
+		const sight = this.sight as Sight;
+		const { chest, beside, spot } = this;
+		const wide = CHASE.width + CHASE.indoorWidth;
+		const flat = Math.max(Math.hypot(bx, bz), 1e-6);
+		let least = 1;
+		for (const side of [-1, 1]) {
+			const sx = (bz / flat) * side;
+			const sz = (-bx / flat) * side;
+			beside.x = chest.x + sx * (wide + CHASE.skin);
+			beside.y = chest.y;
+			beside.z = chest.z + sz * (wide + CHASE.skin);
+			const out = Math.max(0, sight(chest, beside) * (wide + CHASE.skin) - CHASE.skin);
+			beside.x = chest.x + sx * out;
+			beside.z = chest.z + sz * out;
+			spot.x = beside.x + bx * room;
+			spot.y = beside.y + by * room;
+			spot.z = beside.z + bz * room;
+			least = Math.min(least, sight(beside, spot));
 		}
-		const whole = Math.hypot(
-			this.target.x + bx * far - chest.x,
-			this.target.y + by * far - chest.y,
-			this.target.z + bz * far - chest.z,
-		);
-		return clear >= 1 ? Number.POSITIVE_INFINITY : Math.max(CHASE.closest, whole * clear - CHASE.margin);
+		return least;
+	}
+
+	/** The tilt it has indoors: over their head from as far as it is (`reach`), and never higher than the ceiling lets it be. */
+	private lowUnder(pitch: number, reach: number): number {
+		const slope = (rise: number) => Math.asin(clamp(rise / reach, -1, 1));
+		const over = clamp(slope(CHASE.indoorRise), CHASE.indoorMinPitch, CHASE.indoorPitch);
+		const ceiling = Math.max(CHASE.indoorMinPitch, slope(this.headroom - CHASE.ceilingGap));
+		return Math.min(Math.max(pitch, over), ceiling);
 	}
 }
 

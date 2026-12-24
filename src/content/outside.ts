@@ -38,7 +38,7 @@ export const OUTSIDE: Readonly<Record<OutsideKind, OutsideDef>> = {
 	vent: { weighs: 14, wreck: [1, 1, 1], hides: true },
 	flue: { weighs: 26, wreck: [1, 1, 1], hides: true },
 	// (An empty one, of cedar, on legs that fold under it.)
-	tank: { weighs: 190, wreck: [1, 0.72, 1], hides: true, breaks: 6 },
+	tank: { weighs: 190, wreck: [1, 0.72, 1], hides: true, breaks: 4.5 },
 	aerial: { weighs: 8, wreck: [1, 1, 1], hides: false },
 	hatch: { weighs: 45, wreck: [1, 1, 1], hides: false },
 };

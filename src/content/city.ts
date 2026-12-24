@@ -3,7 +3,19 @@ import type { Vec3 } from "../sim/vec";
 import type { ArenaBlock, ArenaDef } from "./arena";
 import { hangOutside, outOf, type Wall } from "./outside";
 import { cityProps, type PropDef } from "./props";
-import { type FittingSet, KIT_OF, KITS, type Kit, type Piece, ROOMS, type RoomKind, SETS, STOCKED } from "./rooms";
+import {
+	BY_STAIRS,
+	type FittingSet,
+	KIT_OF,
+	KITS,
+	type Kit,
+	type Piece,
+	ROOMS,
+	type RoomKind,
+	SETS,
+	STOCKED,
+} from "./rooms";
+import { type Flight, planStairs, roomFor, STAIRS, stepsOf } from "./stairs";
 
 /**
  * The city: a block of streets around an open plaza, with destructible
@@ -12,8 +24,8 @@ import { type FittingSet, KIT_OF, KITS, type Kit, type Piece, ROOMS, type RoomKi
  *
  * A building is a shell of chunks (walls one chunk thick, and a roof) with a
  * home inside it: a floor slab at every storey, interior walls dividing each
- * storey into rooms with doorways between them, a way in from the street, a
- * stairwell up through the floors, and furniture. A chunk is a box that
+ * storey into rooms with doorways between them, a way in from the street,
+ * stairs from each floor to the next, and furniture. A chunk is a box that
  * stays put until something breaks it loose, or until what holds it up has
  * gone (see sim/destruction.ts). Most roofs are low enough for a full jump
  * (8 m), so fights can go up onto them. What stands out from one (awnings,
@@ -22,12 +34,23 @@ import { type FittingSet, KIT_OF, KITS, type Kit, type Piece, ROOMS, type RoomKi
 
 /**
  * What a chunk is. Walls, windows, partitions (interior walls) and columns
- * stand and carry; floors, roofs and a roof's trim span between them;
- * fittings (furniture, doors) are what a home has in it. A brick is one
+ * stand and carry; floors, roofs and a roof's trim span between them; a
+ * stair is one step of a flight (see `stairs.ts`); fittings (furniture,
+ * doors) are what a home has in it. A brick is one
  * that has come out of a wall laid in brick (see `BRICK`): loose from the
  * start, never part of a building.
  */
-export type ChunkKind = "wall" | "window" | "roof" | "trim" | "floor" | "partition" | "column" | "fitting" | "brick";
+export type ChunkKind =
+	| "wall"
+	| "window"
+	| "roof"
+	| "trim"
+	| "floor"
+	| "partition"
+	| "column"
+	| "stair"
+	| "fitting"
+	| "brick";
 
 /**
  * The things a building has in it (which goes where: see `rooms.ts`): doors, and the window over a street door (a
@@ -119,6 +142,11 @@ export interface ChunkDef {
 	 * by what's behind both ends of it; or stood on its roof.
 	 */
 	outside?: "hung" | "stood";
+	/**
+	 * A step of a flight of stairs: which flight (by the storey it goes up from), which step of it (the lowest is 1), and
+	 * how high each of them is. (`turn` is the way up.)
+	 */
+	stair?: { flight: number; step: number; rise: number };
 }
 
 /**
@@ -242,8 +270,12 @@ export interface Inside {
 	rooms: RoomDef[];
 	/** The way in from the street: the middle of the doorway on the wall's outer face, which way is out, and how wide it is. */
 	door: { x: number; z: number; nx: number; nz: number; width: number; height: number } | null;
-	/** The stairwell: an opening left in every floor slab, one above the other. */
-	well: Rect | null;
+	/** Every doorway there is, that one among them: the middle of it (in the wall), its storey, and which way the wall runs. */
+	doorways: { storey: number; x: number; z: number; alongX: boolean; width: number }[];
+	/** The openings left in its floors for the way up, one above another: the first floor's, then the next one's... */
+	openings: Rect[];
+	/** The stairs up through them, a flight from each storey to the next (none: there's no room, and there's only the opening). */
+	flights: Flight[];
 }
 
 /** What a building is for: it decides how it's divided up and what its floors are. (What's in it goes by its `Kit`.) */
@@ -453,7 +485,7 @@ export interface Extras {
  * between one window and the next (glass buildings are all window). Corners
  * and the ground row are plain wall, but for a doorway on the side that
  * faces the middle of the block. Inside (see `furnish`): floors, rooms,
- * a stairwell and what's in them. And on the outside, what's in `FRONTS`.
+ * stairs and what's in them. And on the outside, what's in `FRONTS`.
  */
 export function building(
 	name: string,
@@ -829,21 +861,32 @@ function newsstand(name: string, cx: number, cz: number, sx: number, sz: number,
 	return s;
 }
 
-/** Where buildings stand closed off on the ground (centre and half-size): not where one's open to the street. */
-export function footprints(structures: readonly StructureDef[]): { x: number; z: number; hx: number; hz: number }[] {
+/** The ground something stands on: its centre and half-size. */
+interface Foot {
+	x: number;
+	z: number;
+	hx: number;
+	hz: number;
+}
+
+/** Where buildings stand closed off on the ground: not where one's open to the street. */
+export function footprints(structures: readonly StructureDef[]): Foot[] {
 	return structures.filter((b) => !b.open).map(footOf);
 }
 
 /**
  * Where people in the street don't go: into a building, nor into a shelter or a stand, open as it is (they'd be walking
- * through its glass and its racks). Only under a canopy that's no more than posts and a roof.
+ * through its glass and its racks). Only under a canopy that's no more than posts and a roof. (`top`: how high its roof
+ * is, for a fight that's up there.)
  */
-export function keptOut(structures: readonly StructureDef[]): { x: number; z: number; hx: number; hz: number }[] {
-	return structures.filter((b) => !b.open || b.chunks.some((c) => c.pane || c.fitting)).map(footOf);
+export function keptOut(structures: readonly StructureDef[]): (Foot & { top: number })[] {
+	return structures
+		.filter((b) => !b.open || b.chunks.some((c) => c.pane || c.fitting))
+		.map((b) => ({ ...footOf(b), top: b.height }));
 }
 
 /** The ground under each of the buildings' awnings. */
-export function underAwnings(structures: readonly StructureDef[]): ReturnType<typeof keptOut> {
+export function underAwnings(structures: readonly StructureDef[]): Foot[] {
 	return structures.flatMap((b) =>
 		b.chunks
 			.filter((c) => c.fitting === "awning")
@@ -863,6 +906,11 @@ export const tallest = (b: Readonly<StructureDef>): number => b.top?.height ?? b
 const footOf = (b: StructureDef) => ({ x: b.center.x, z: b.center.z, hx: b.size.x / 2, hz: b.size.z / 2 });
 
 /** An interior wall to build: along x or z at a fixed place on the other, from `a` to `b`. */
+/** Somewhere in a room that's kept clear: all the way up, or only of what's higher than so (a step, with room under it). */
+interface Kept extends Rect {
+	under?: number;
+}
+
 interface Run {
 	alongX: boolean;
 	at: number;
@@ -872,7 +920,7 @@ interface Run {
 
 /**
  * The inside of a building, added to its chunks: a floor slab at every
- * storey above the first (with the stairwell left open in one corner),
+ * storey above the first (with an opening in one corner, for the stairs),
  * interior walls with a doorway in each stretch between two rooms (or
  * columns, in an open hall), a door in every doorway and the street door,
  * and in every room what a building of its kind has in it.
@@ -914,37 +962,64 @@ function furnish(
 	const s0 = longX ? space.min.z : space.min.x;
 	const across = hall ? 1 : Math.max(1, Math.min(3, Math.round(long / I.room)));
 	const spine = !hall && short >= I.spine;
-	const cuts: number[] = [];
-	for (let j = 1; j < across; j++) cuts.push(l0 + (long * j) / across);
-	const mid = s0 + short / 2;
 	const t = I.partition / 2;
+	// (The wall that the foot of the stairs faces stands back far enough for them.)
+	const back = count > 1 && !hall ? space.min.z + roomFor((floors[1] as number) - (floors[0] as number)) + t : 0;
+	const cuts: number[] = [];
+	for (let j = 1; j < across; j++) {
+		const at = l0 + (long * j) / across;
+		cuts.push(j === 1 && !longX && count > 1 ? Math.max(at, back) : at);
+	}
+	const mid = longX && spine && count > 1 ? Math.max(s0 + short / 2, back) : s0 + short / 2;
 
-	// The floor slabs' panels, and the stairwell: the corner panel (and the next along, if no wall stands over it).
+	// The stairs, in the corner room, and the floor slabs' panels round the opening for them. (Where there's no room for a
+	// flight, there's only the opening: a panel of the floor left out of the corner.)
 	const npx = Math.max(1, Math.round(ix / I.panel));
 	const npz = Math.max(1, Math.round(iz / I.panel));
-	const pw = ix / npx;
-	const pd = iz / npz;
-	let wellDeep = 0;
-	if (count > 1 && npx >= 2 && npz >= 2) {
-		const firstWall = Math.min(
-			longX ? (spine ? mid - t : space.max.z) : (cuts[0] ?? space.max.z) - t,
-			space.max.z - pd + 0.01,
-		);
-		wellDeep = Math.max(1, Math.min(2, Math.floor((firstWall - space.min.z + 0.01) / pd)));
+	const corner = {
+		x: (longX ? (cuts[0] ?? space.max.x + t) - t : spine ? mid - t : space.max.x) - space.min.x,
+		z: (longX ? (spine ? mid - t : space.max.z) : (cuts[0] ?? space.max.z + t) - t) - space.min.z,
+	};
+	const stairs = planStairs(space, corner, floors, ix / npx, I.slab);
+	const flights = stairs?.flights ?? [];
+	const openings: Rect[] = stairs?.openings ?? [];
+	if (!stairs && npx >= 2 && npz >= 2) {
+		const max = { x: space.min.x + ix / npx, z: space.min.z + iz / npz };
+		for (let k = 1; k < count; k++) openings.push({ min: { ...space.min }, max });
 	}
-	const well: Rect | null =
-		wellDeep > 0 ? { min: { ...space.min }, max: { x: space.min.x + pw, z: space.min.z + wellDeep * pd } } : null;
+	for (const f of flights) chunks.push(...stepsOf(f));
 	for (let k = 1; k < count; k++) {
 		const y = (floors[k] as number) - I.slab / 2;
-		for (let i = 0; i < npx; i++) {
-			for (let j = 0; j < npz; j++) {
-				if (i === 0 && j < wellDeep) continue;
-				chunks.push({
-					center: { x: space.min.x + (i + 0.5) * pw, y, z: space.min.z + (j + 0.5) * pd },
-					half: { x: pw / 2, y: I.slab / 2, z: pd / 2 },
-					kind: "floor",
-				});
+		/** So much of the floor, in panels, about as big as any. */
+		const lay = (r: Readonly<Rect>) => {
+			const [w, d] = [r.max.x - r.min.x, r.max.z - r.min.z];
+			if (w < 0.01 || d < 0.01) return;
+			const [nx, nz] = [Math.max(1, Math.round(w / I.panel)), Math.max(1, Math.round(d / I.panel))];
+			for (let i = 0; i < nx; i++) {
+				for (let j = 0; j < nz; j++) {
+					chunks.push({
+						center: { x: r.min.x + ((i + 0.5) * w) / nx, y, z: r.min.z + ((j + 0.5) * d) / nz },
+						half: { x: w / nx / 2, y: I.slab / 2, z: d / nz / 2 },
+						kind: "floor",
+					});
+				}
 			}
+		};
+		const hole = openings[k - 1];
+		if (!hole) {
+			lay(space);
+			continue;
+		}
+		// The strip that the opening's in, either side of it; and the rest of the floor beside that.
+		const { min, max } = space;
+		if (flights[0]?.up === 3) {
+			lay({ min, max: { x: hole.min.x, z: hole.max.z } });
+			lay({ min: { x: hole.max.x, z: min.z }, max: { x: max.x, z: hole.max.z } });
+			lay({ min: { x: min.x, z: hole.max.z }, max });
+		} else {
+			lay({ min, max: { x: hole.max.x, z: hole.min.z } });
+			lay({ min: { x: min.x, z: hole.max.z }, max: { x: hole.max.x, z: max.z } });
+			lay({ min: { x: hole.max.x, z: min.z }, max });
 		}
 	}
 
@@ -981,14 +1056,43 @@ function furnish(
 	}
 
 	const rooms: RoomDef[] = [];
-	/** Where nothing may stand: doorways and the way through them, the stairwell, the columns. */
-	const clear: Rect[][] = [];
+	const doorways: Inside["doorways"] = [];
+	/** Where nothing may stand: doorways and the way through them, the stairs and the way onto them, the columns. */
+	const clear: Kept[][] = [];
 	for (let k = 0; k < count; k++) {
 		const floor = floors[k] as number;
 		const ceiling = ceilings[k] as number;
-		const keep: Rect[] = [];
+		const keep: Kept[] = [];
 		clear.push(keep);
-		if (well) keep.push({ min: { x: well.min.x, z: well.min.z }, max: { x: well.max.x + 0.3, z: well.max.z + 0.3 } });
+		for (const f of flights) {
+			const { min, max } = f.lane;
+			/** So much along from the corner, and so much out from the wall it's built into. */
+			const part = (from: number, to: number, out: number, off: number): Rect =>
+				f.up === 3
+					? { min: { x: min.x + from, z: min.z + out }, max: { x: min.x + to, z: min.z + off } }
+					: { min: { x: min.x + out, z: min.z + from }, max: { x: min.x + off, z: min.z + to } };
+			const long = f.up === 3 ? max.x - min.x : max.z - min.z;
+			if (f.storey === k) {
+				// The one up from here: its steps (there's room under the high ones), and the way to the foot of it.
+				for (const c of stepsOf(f)) {
+					const at = long - ((c.stair as { step: number }).step - 0.5) * f.tread;
+					keep.push({ ...part(at - f.tread / 2, at + f.tread / 2, 0, f.wide + 0.3), under: c.center.y - c.half.y });
+				}
+				keep.push(part(long, long + STAIRS.foot, 0, f.wide));
+				keep.push(part(long - 0.4, long + STAIRS.foot, f.wide, f.wide + STAIRS.way));
+			} else if (f.storey === k - 1) {
+				// The opening over the one that comes up here, and the way off the head of it.
+				const { min: a, max: b } = openings[k - 1] as Rect;
+				keep.push(
+					part(0, (f.up === 3 ? b.x - min.x : b.z - min.z) + 0.3, 0, (f.up === 3 ? b.z - a.z : b.x - a.x) + 0.3),
+				);
+				keep.push(part(0, STAIRS.way, f.wide, f.wide + STAIRS.way));
+			}
+		}
+		if (!stairs && openings[0]) {
+			const { min, max } = openings[0];
+			keep.push({ min, max: { x: max.x + 0.3, z: max.z + 0.3 } });
+		}
 		// Each wall is a stack of rows: two up to the top of a doorway, and the rest above it.
 		const tops = [I.doorHeight / 2, I.doorHeight];
 		const rest = ceiling - floor - I.doorHeight;
@@ -1016,13 +1120,24 @@ function furnish(
 				panel(run, run.a, run.b, 0);
 				continue;
 			}
-			// A doorway somewhere along it (a different place on each storey), with the wall carried over the top.
-			const from = run.a + 0.4 + steady(seed, k, r, 1) * (len - I.doorWidth - 0.8);
+			// A doorway somewhere along it (a different place on each storey), with the wall carried over the top. (Not in
+			// front of the stairs.)
+			const lane = flights[0]?.lane;
+			const across = lane && run.alongX === (flights[0]?.up === 2) && run.a < (run.alongX ? lane.max.x : lane.max.z);
+			const least = Math.max(run.a + 0.4, across ? (run.alongX ? lane.max.x : lane.max.z) + 0.1 : run.a);
+			const from = least + steady(seed, k, r, 1) * (run.b - 0.4 - I.doorWidth - least);
 			const to = from + I.doorWidth;
 			if (from - run.a > 0.05) panel(run, run.a, from, 0);
 			panel(run, from, to, 2);
 			if (run.b - to > 0.05) panel(run, to, run.b, 0);
 			const u = (from + to) / 2;
+			doorways.push({
+				storey: k,
+				x: run.alongX ? u : run.at,
+				z: run.alongX ? run.at : u,
+				alongX: run.alongX,
+				width: I.doorWidth,
+			});
 			const reach = 1;
 			keep.push(
 				run.alongX
@@ -1081,6 +1196,13 @@ function furnish(
 		const { gap, tallest, tint } = STREET_DOOR;
 		const wide = Math.max(1, Math.round(door.width / CHUNK));
 		const alongX = door.nz !== 0;
+		doorways.push({
+			storey: 0,
+			x: door.x - door.nx * (WALL_THICK / 2),
+			z: door.z - door.nz * (WALL_THICK / 2),
+			alongX,
+			width: door.width,
+		});
 		const hang = (fitting: FittingKind, u: number, w: number, from: number, to: number, turn: number) => {
 			const [across, thick] = [w / 2 - gap, leaf.d / 2];
 			chunks.push({
@@ -1108,14 +1230,14 @@ function furnish(
 		const inZ = -door.nz * (WALL_THICK + 1.2);
 		const hx = door.nz !== 0 ? door.width / 2 + 0.1 : 0;
 		const hz = door.nx !== 0 ? door.width / 2 + 0.1 : 0;
-		(clear[0] as Rect[]).push({
+		(clear[0] as Kept[]).push({
 			min: { x: Math.min(door.x, door.x + inX) - hx, z: Math.min(door.z, door.z + inZ) - hz },
 			max: { x: Math.max(door.x, door.x + inX) + hx, z: Math.max(door.z, door.z + inZ) + hz },
 		});
 	}
 
-	fitOut(chunks, kit, seed, rooms, clear, door);
-	return { space, floors, ceilings, rooms, door, well };
+	fitOut(chunks, kit, seed, rooms, clear, door, flights);
+	return { space, floors, ceilings, rooms, door, doorways, openings, flights };
 }
 
 /** A place in a room: the middle of the back of what might stand there, and which way it would face. */
@@ -1183,8 +1305,9 @@ function fitOut(
 	kit: Kit,
 	seed: number,
 	rooms: readonly RoomDef[],
-	clear: readonly Rect[][],
+	clear: readonly Kept[][],
 	door: Inside["door"],
+	flights: readonly Flight[],
 ): void {
 	const windows = chunks.filter((c) => c.kind === "window" && c.sill);
 	const plan: readonly (readonly RoomKind[])[] = KITS[kit];
@@ -1195,13 +1318,16 @@ function fitOut(
 		.map((room, n) => ({ room, n }))
 		.sort((a, b) => a.room.storey - b.room.storey || from(a.room) - from(b.room) || a.n - b.n);
 	const had = clear.map(() => 0);
+	/** The flights are all in the one room of each storey, in the same corner. */
+	const lane = flights[0]?.lane;
 	for (const { room, n } of order) {
 		const k = room.storey;
 		const here = plan[Math.min(k, plan.length - 1)] as readonly RoomKind[];
-		const at = (had[k] as number)++ + (plan.length === 1 ? k : 0);
-		const what: readonly (keyof typeof SETS | FittingKind)[] = ROOMS[here[at % here.length] as RoomKind];
+		const stairs = lane && room.min.x <= lane.min.x && room.min.z <= lane.min.z ? BY_STAIRS[kit] : undefined;
+		const at = stairs ? 0 : (had[k] as number)++ + (plan.length === 1 ? k : 0);
+		const what: readonly (keyof typeof SETS | FittingKind)[] = ROOMS[stairs ?? (here[at % here.length] as RoomKind)];
 		const walls = alongWalls(room);
-		const taken: Rect[] = [...(clear[k] as Rect[])];
+		const taken: Kept[] = [...(clear[k] as Kept[])];
 		const colour = Math.floor(steady(seed, n, 0, 4) * FITTING_WAYS);
 		/** How many of each kind that has things on it there are so far: no two of them alike. */
 		const so: Partial<Record<FittingKind, number>> = {};
@@ -1216,11 +1342,12 @@ function fitOut(
 			const by = x + hx > room.min.x && x - hx < room.max.x && z + hz > room.min.z && z - hz < room.max.z;
 			return by ? [{ up: sill + 0.2 - room.floor, x, z, hx, hz }] : [];
 		});
-		/** Is there room for something there, that much clear of anything else? */
-		const free = (x: number, z: number, hx: number, hz: number, clearOf: number) => {
+		/** Is there room for something so high there, that much clear of anything else? */
+		const free = (x: number, z: number, hx: number, hz: number, high: number, clearOf: number) => {
 			if (x - hx < room.min.x + 0.04 || x + hx > room.max.x - 0.04) return false;
 			if (z - hz < room.min.z + 0.04 || z + hz > room.max.z - 0.04) return false;
 			for (const o of taken) {
+				if (o.under !== undefined && room.floor + high < o.under - 0.05) continue;
 				if (x - hx - clearOf >= o.max.x || x + hx + clearOf <= o.min.x) continue;
 				if (z - hz - clearOf < o.max.z && z + hz + clearOf > o.min.z) return false;
 			}
@@ -1239,7 +1366,7 @@ function fitOut(
 				const hz = (turn % 2 === 0 ? f.d : f.w) / 2;
 				const x = spot.x + along * c + to * s;
 				const z = spot.z - along * s + to * c;
-				if (f.h <= room.ceiling - room.floor - 0.1 && free(x, z, hx, hz, clearOf)) {
+				if (f.h <= room.ceiling - room.floor - 0.1 && free(x, z, hx, hz, f.h, clearOf)) {
 					out ??= [];
 					out.push({ kind, x, z, hx, hz, turn });
 				} else if (!out) return null;
@@ -1299,6 +1426,8 @@ function fitOut(
 
 /** How high the bank's wing is: two of the storeys that the rest of it has three of. */
 const WING = 6.2;
+/** And the warehouse, whose roof a round can start on. */
+const WAREHOUSE = 6.1;
 
 /**
  * Where the petrol station's canopy stands on the ground: three posts down
@@ -1307,8 +1436,18 @@ const WING = 6.2;
  */
 const FORECOURT_POSTS = [-3, 0, 3].flatMap((x) => [17, 20].map((z) => ({ x, z })));
 
-/** Where the two of them stand on the ground as a round starts, the first of them first. */
+/** Where the two of them stand as a round starts, the first of them first. */
 type Standing = readonly [{ x: number; z: number }, { x: number; z: number }];
+
+/** Where a round can start (see STARTS). */
+interface Start {
+	/** The building it's by, which is what it goes by in the menus. */
+	by: string;
+	at: Standing;
+	side?: Standing;
+	/** Up on a roof: whose, how high that is, and which of the STARTS it is instead if there's no longer a roof there. */
+	roof?: { of: string; up: number; gone: number };
+}
 
 /**
  * Where a round can start. Each is on clear ground, the two of them seven
@@ -1327,8 +1466,11 @@ type Standing = readonly [{ x: number; z: number }, { x: number; z: number }];
  * them (two people playing each other), with the first of them on the left:
  * for where that would otherwise look at a wall, with the street and everybody
  * watching behind the camera.
+ *
+ * The last is up on a roof, with its edge behind each of them and the street
+ * six metres down.
  */
-export const STARTS: readonly { by: string; at: Standing; side?: Standing }[] = [
+export const STARTS: readonly Start[] = [
 	{
 		by: "Kiosk",
 		at: [
@@ -1397,6 +1539,14 @@ export const STARTS: readonly { by: string; at: Standing; side?: Standing }[] = 
 			{ x: -12.5, z: 20.7 },
 		],
 	},
+	{
+		by: "Rooftop",
+		roof: { of: "Warehouse", up: WAREHOUSE, gone: 6 },
+		at: [
+			{ x: 22.4, z: 21.2 },
+			{ x: 16.2, z: 17.9 },
+		],
+	},
 ];
 
 /**
@@ -1410,9 +1560,10 @@ export const startFor = (seed: number): number => (Math.abs(Math.trunc(seed)) * 
 export function standingAt(start: number, side = false): [Vec3, Vec3] {
 	const place = STARTS[start] ?? (STARTS[0] as (typeof STARTS)[number]);
 	const [one, two] = (side ? place.side : undefined) ?? place.at;
+	const y = place.roof?.up ?? 0;
 	return [
-		{ x: one.x, y: 0, z: one.z },
-		{ x: two.x, y: 0, z: two.z },
+		{ x: one.x, y, z: one.z },
+		{ x: two.x, y, z: two.z },
 	];
 }
 
@@ -1442,7 +1593,7 @@ export function cityArena(options: { brickwork?: boolean; start?: number; side?:
 			top: { at: [1, 6], of: [3, 3], rows: 2 },
 		}),
 		building("Offices", -19, 19, 9, 9, 7.6, "glass", "office", "offices"),
-		building("Warehouse", 19, 19, 12, 9, 6.1, "brick", "store", "depot"),
+		building("Warehouse", 19, 19, 12, 9, WAREHOUSE, "brick", "store", "depot"),
 		building("Kiosk", 0, -21, 6, 5, 3.1, "stucco", "shop", "kiosk"),
 		// Along the sides of the block, between the corners: the streets are walled in. (The bank has a lower wing up
 		// against it: a building of its own, the last of these.)
@@ -1551,10 +1702,18 @@ export const STRUCTURE = {
 	 * the wall that bears it, a roof. A column stands or falls. (A fitting
 	 * goes with whatever it stands on, however that is held.)
 	 */
-	span: { wall: 2, window: 2, partition: 1, column: 0, floor: 1, roof: 2, trim: 2, fitting: 200, brick: 0 } as Record<
-		ChunkKind,
-		number
-	>,
+	span: {
+		wall: 2,
+		window: 2,
+		partition: 1,
+		column: 0,
+		floor: 1,
+		roof: 2,
+		trim: 2,
+		stair: 1,
+		fitting: 200,
+		brick: 0,
+	} as Record<ChunkKind, number>,
 	/**
 	 * What a building can bear once it's broken (see `settle` in
 	 * sim/destruction.ts). A stretch of it that still holds together comes

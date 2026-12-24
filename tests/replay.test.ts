@@ -103,9 +103,9 @@ describe("a fight written down", () => {
 	it("is known not to have come out the same, where it didn't", { timeout: WHOLE_ROUNDS }, async () => {
 		const was = await tape(1);
 		const r = was.rounds[0] as Tape["rounds"][0];
-		// (A single press left out, half way through.)
-		const at = r.log.findIndex((p, t) => t > r.log.length / 2 && p[1].buttons !== 0);
-		const log = r.log.map((p, t): InputPair => (t === at ? [p[0], NEUTRAL] : p));
+		// (A second of what one of them pressed left out, half way through. A single press can be one that came to nothing.)
+		const from = Math.round(r.log.length / 2);
+		const log = r.log.map((p, t): InputPair => (t >= from && t < from + 60 ? [p[0], NEUTRAL] : p));
 		expect(await holds({ ...was, rounds: [{ ...r, log }] })).toBe(false);
 	});
 
@@ -162,7 +162,7 @@ describe("a fight written down", () => {
 		}
 		// Somebody's own idea of one, with the right check on it: it's either no tape, or one that can be played.
 		let read = 0;
-		for (let i = 0; i < 4000; i++) {
+		for (let i = 0; i < 8000; i++) {
 			const cut = rng.int(9, 60);
 			const rest = text.slice(5, cut) + Array.from({ length: rng.int(0, 300) }, letter).join("");
 			const back = readTape(`${text[0]}${checkOf(rest)}${rest}`);

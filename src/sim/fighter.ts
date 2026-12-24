@@ -205,8 +205,9 @@ export interface ActionState {
 	rocketProps?: number;
 	/** A strike that has already knocked a hole in a wall (it only does once). */
 	brokeWall?: boolean;
-	/** Launched: already bounced off the floor once (the next landing skids). */
+	/** Launched: already bounced off the floor once (the next landing skids); and on their way down a flight of stairs. */
 	bounced?: boolean;
+	onStairs?: boolean;
 	/** Flying: already slammed into something this flight (it only hurts once). */
 	slammed?: boolean;
 	/**
@@ -226,6 +227,8 @@ export interface ActionState {
 	 * TEAR.reels). For the views, and for an AI looking for its chance.
 	 */
 	thrownOff?: boolean;
+	/** Staggered back out of a grab that was broken, or that met another's: stood as if on guard (`blockstun`), with none up. */
+	apart?: boolean;
 	/** Landing: how hard it was, 0 (a drop of about 2 m) to 1 (the highest jump). */
 	impact?: number;
 	/** Knocked down, or flying: they've pressed something, so they get up, or turn it over, as soon as they can (see FLOW.quickRise, RECOVER). */

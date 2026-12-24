@@ -20,7 +20,7 @@ import { Button, makeInput, NEUTRAL } from "../src/sim/input";
 import { Sim } from "../src/sim/sim";
 
 /**
- * Buildings are homes, not shells: floors, rooms, doorways, a stairwell and
+ * Buildings are homes, not shells: floors, rooms, doorways, stairs and
  * furniture (the first half of this file), and they stand and come down as
  * buildings do: by what holds what up (the second half).
  */
@@ -100,14 +100,14 @@ describe("the inside of a building", () => {
 		expect(named("Bus shelter").inside).toBeNull();
 	});
 
-	it("there is a floor slab at every storey above the first, whole but for the stairwell", () => {
+	it("there is a floor slab at every storey above the first, whole but for the opening over the stairs", () => {
 		for (const s of lived) {
 			const i = inside(s);
 			const area = (r: Rect) => (r.max.x - r.min.x) * (r.max.z - r.min.z);
 			for (let k = 1; k < i.floors.length; k++) {
 				const slab = s.chunks.filter((c) => c.kind === "floor" && Math.abs(top(c) - (i.floors[k] as number)) < 1e-6);
 				const covered = slab.reduce((sum, c) => sum + 4 * c.half.x * c.half.z, 0);
-				expect(covered, `${s.name} storey ${k}`).toBeCloseTo(area(i.space) - (i.well ? area(i.well) : 0), 5);
+				expect(covered, `${s.name} storey ${k}`).toBeCloseTo(area(i.space) - area(i.openings[k - 1] as Rect), 5);
 				for (const c of slab) {
 					expect(within(c, i.space, 1e-6), s.name).toBe(true);
 					expect(c.half.y * 2).toBeCloseTo(INTERIOR.slab, 6);
@@ -285,22 +285,23 @@ describe("the inside of a building", () => {
 		expect(INTERIOR.doorHeight).toBeGreaterThan(tallest + 0.2);
 	});
 
-	it("the stairwell is open from the ground to the top floor, on every building with an upstairs", () => {
+	it("each floor above the first has an opening a fighter fits through, with nothing in it but the stairs", () => {
 		for (const s of lived) {
 			const i = inside(s);
-			if (i.floors.length < 2) {
-				expect(i.well, s.name).toBeNull();
-				continue;
+			expect(i.openings, s.name).toHaveLength(i.floors.length - 1);
+			for (const [k, well] of i.openings.entries()) {
+				expect(well.max.x - well.min.x, s.name).toBeGreaterThan(widest + 0.3);
+				expect(well.max.z - well.min.z, s.name).toBeGreaterThan(widest + 0.3);
+				// (What stands under a flight, on the floor below, is well under that.)
+				const floor = i.floors[k + 1] as number;
+				const inWay = s.chunks.filter(
+					(c) => c.kind !== "stair" && crosses(c, well, floor - INTERIOR.slab - 0.3, floor + 1),
+				);
+				expect(
+					inWay.map((c) => c.fitting ?? c.kind),
+					s.name,
+				).toEqual([]);
 			}
-			const well = i.well as Rect;
-			expect(well.max.x - well.min.x, s.name).toBeGreaterThan(widest + 0.3);
-			expect(well.max.z - well.min.z, s.name).toBeGreaterThan(widest + 0.3);
-			const roof = i.ceilings[i.ceilings.length - 1] as number;
-			const inWay = s.chunks.filter((c) => crosses(c, well, 0, roof - 0.05));
-			expect(
-				inWay.map((c) => c.fitting ?? c.kind),
-				s.name,
-			).toEqual([]);
 		}
 	});
 

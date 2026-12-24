@@ -11,6 +11,7 @@ import {
 	WALL_MADE,
 } from "../content/city";
 import { COMES_OFF, isOutside, OUTSIDE, outOf, weightOf } from "../content/outside";
+import { alongFlight, type Flight, feetOn, runOf, STAIRS, upWay } from "../content/stairs";
 import * as maths from "../maths";
 import { type Brick, Masonry, type Rect } from "./masonry";
 import { RAPIER } from "./physics";
@@ -136,6 +137,8 @@ const ADRIFT = 255;
 
 const upright = (k: ChunkKind) => k === "wall" || k === "window" || k === "partition" || k === "column";
 const flat = (k: ChunkKind) => k === "floor" || k === "roof" || k === "trim";
+/** What's walked on. */
+const underfoot = (k: ChunkKind) => flat(k) || k === "stair";
 /** A floor slab ties in the outside wall it meets: the wall holds the floor up, and the floor holds the wall in. */
 const ties = (flatKind: ChunkKind, uprightKind: ChunkKind) =>
 	flatKind === "floor" && (uprightKind === "wall" || uprightKind === "window");
@@ -151,7 +154,8 @@ const ties = (flatKind: ChunkKind, uprightKind: ChunkKind) =>
  * (a hall held up by columns). A sheet of glass (`ChunkDef.pane`) is held by
  * the posts it stands between, either of them, and holds nothing. What's on
  * the outside (`ChunkDef.outside`) is held by all it's fixed to, or not at
- * all.
+ * all. A step of a flight of stairs is built into the wall beside it, rests on
+ * the one below it (the lowest, on the floor), and can hang off the one above.
  */
 export function frameOf(structure: StructureDef): Frame {
 	const chunks = structure.chunks;
@@ -206,7 +210,18 @@ export function frameOf(structure: StructureDef): Frame {
 					if ((chunks[post] as ChunkDef).kind === "column" && oy > lap) (over[post] as number[]).push(glass);
 					continue;
 				}
-				if (Math.abs(oy) <= gap && ox > lap && oz > lap) {
+				if (a.stair && b.stair) {
+					const lower = a.stair.step < b.stair.step ? i : j;
+					const upper = lower === i ? j : i;
+					if (oy > lap && Math.max(ox, oz) > lap) {
+						(over[lower] as number[]).push(upper);
+						(beside[upper] as number[]).push(lower);
+					}
+					continue;
+				}
+				// (A door's leaf is hardly thicker than that, and can stand on the join between two of a floor's panels.)
+				const least = a.kind === "fitting" || b.kind === "fitting" ? lap / 4 : lap;
+				if (Math.abs(oy) <= gap && ox > least && oz > least) {
 					// One on top of the other: the lower holds the upper up. (Nothing rests on furniture. The window
 					// over a street door hangs from what's over it.)
 					const lower = a.center.y < b.center.y ? i : j;
@@ -219,7 +234,13 @@ export function frameOf(structure: StructureDef): Frame {
 				const alongX = Math.abs(ox) <= gap && oz > lap;
 				const alongZ = Math.abs(oz) <= gap && ox > lap;
 				if (oy <= lap || (!alongX && !alongZ)) continue;
-				if (flat(a.kind) && flat(b.kind)) {
+				if (a.stair || b.stair) {
+					// (The last of them, against the landing it goes up to.)
+					const [step, by] = a.stair ? [i, j] : [j, i];
+					const { kind } = chunks[by] as ChunkDef;
+					if (upright(kind)) (over[by] as number[]).push(step);
+					else if (flat(kind)) (beside[by] as number[]).push(step);
+				} else if (flat(a.kind) && flat(b.kind)) {
 					if (Math.abs(a.center.y - b.center.y) > 0.05) continue;
 					(beside[i] as number[]).push(j);
 					(beside[j] as number[]).push(i);
@@ -294,6 +315,7 @@ export function frameOf(structure: StructureDef): Frame {
 		let name: string;
 		if (c.kind === "fitting" || c.pane) name = `${c.kind} ${i}`;
 		else if (c.kind === "column") name = `column ${Math.round(c.center.x * 10)} ${Math.round(c.center.z * 10)}`;
+		else if (c.stair) name = `stair ${c.stair.flight} ${Math.floor((c.stair.step * c.stair.rise * Math.SQRT2) / size)}`;
 		else if (flat(c.kind)) {
 			const u = Math.floor((c.center.x - structure.center.x + structure.size.x / 2) / size);
 			const v = Math.floor((c.center.z - structure.center.z + structure.size.z / 2) / size);
@@ -336,6 +358,33 @@ function fixings(c: ChunkDef): Vec3[] {
 		}
 	}
 	return out;
+}
+
+/**
+ * What a step of a flight of stairs is to whoever goes up it (its collider, while it stands): the block, and over it the
+ * slope from its own edge to the edge of the next, so that all of a flight is one slope (see `STAIRS`). The first has the
+ * way onto it as well, up from the floor in front.
+ */
+function slopeOf(def: Readonly<ChunkDef>): InstanceType<typeof RAPIER.ColliderDesc> | null {
+	const { half, turn = 0, stair } = def;
+	if (!stair) return null;
+	const [ux, uz] = upWay(turn);
+	const { inset } = SMASH;
+	const along = ux === 0 ? half.z : half.x;
+	const across = (ux === 0 ? half.x : half.z) - inset;
+	const [low, high] = [-half.y + inset, half.y - inset];
+	const side = [
+		[-along, low],
+		[-along, high],
+		[along, high + stair.rise],
+		[along, low],
+	];
+	if (stair.step === 1) side.push([-3 * along, low]);
+	const points: number[] = [];
+	for (const [u, y] of side as [number, number][]) {
+		for (const v of [-across, across]) points.push(ux * u - uz * v, y, uz * u + ux * v);
+	}
+	return RAPIER.ColliderDesc.convexHull(new Float32Array(points))?.setFriction(0.8).setRestitution(0.05) ?? null;
 }
 
 /**
@@ -616,6 +665,8 @@ export class Destruction {
 
 	/** Walls laid brick by brick (null: none are). */
 	readonly masonry: Masonry | null = null;
+	/** The flights of stairs, and which chunk each step of one is (the lowest first). */
+	private readonly flights: { flight: Flight; steps: number[] }[] = [];
 	/** Where the loose bricks are among the chunks (they come after every building's), and how many there can be. */
 	readonly brickFirst: number;
 	readonly brickCount: number;
@@ -657,10 +708,14 @@ export class Destruction {
 				}
 			}
 			this.reach.push(all);
+			const flights = (structure.inside?.flights ?? []).map((flight) => ({ flight, steps: [] as number[] }));
+			this.flights.push(...flights);
 			for (const def of structure.chunks) {
+				if (def.stair) flights[def.stair.flight]?.steps.push(this.chunks.length);
 				// (A chunk in its place is a collider with no body of its own: a body each, even one that never
 				// moves, costs the physics step more than twice as much with nothing happening.)
-				const collider = world.createCollider(this.shape(def).setTranslation(def.center.x, def.center.y, def.center.z));
+				const shape = (def.stair && slopeOf(def)) || this.shape(def);
+				const collider = world.createCollider(shape.setTranslation(def.center.x, def.center.y, def.center.z));
 				this.byCollider.set(collider.handle, this.chunks.length);
 				this.chunks.push({
 					def,
@@ -702,6 +757,74 @@ export class Destruction {
 			this.now.set([c.x, c.y, c.z, 0, 0, 0, 1], i * 7);
 		}
 		this.before.set(this.now);
+	}
+
+	/** The flight of stairs that's there, if there is one (its lane, from the floor it stands on up to over the landing). */
+	flightAt(x: number, y: number, z: number): Flight | null {
+		for (const { flight: f } of this.flights) {
+			const { min, max } = f.lane;
+			if (x < min.x || x > max.x || z < min.z || z > max.z) continue;
+			if (y > f.foot.y - 0.1 && y < f.head.y - 0.1) return f;
+		}
+		return null;
+	}
+
+	/** The steps of a flight, the lowest first, as chunks. */
+	private stepsIn(flight: Readonly<Flight>): readonly number[] {
+		return this.flights.find((f) => f.flight === flight)?.steps ?? [];
+	}
+
+	/** Has a flight all its steps yet, to be gone up and down? */
+	canClimb(flight: Readonly<Flight>): boolean {
+		const steps = this.stepsIn(flight);
+		return steps.length > 0 && steps.every(this.standingFn);
+	}
+
+	/** Is a chunk a step of that flight? */
+	isStep(i: number, flight: Readonly<Flight>): boolean {
+		return this.stepsIn(flight).includes(i);
+	}
+
+	/**
+	 * The flight of stairs somebody with their feet there goes up or down: one within reach of them, and by them that's no
+	 * more than so much over their feet or under them. (There's another over it, and one under, and what they're by the
+	 * foot or the head of is on the same floor.)
+	 */
+	flightBy(x: number, y: number, z: number, reach: number): Flight | null {
+		let best: Flight | null = null;
+		let least: number = STAIRS.by;
+		for (const { flight: f } of this.flights) {
+			if (y < f.foot.y - 0.1 || y > f.head.y - 0.02) continue;
+			const { along, out } = alongFlight(f, x, z);
+			const run = runOf(f);
+			if (along < -f.tread - reach || along > run + reach || Math.abs(out) > f.wide / 2 + reach) continue;
+			const high = f.foot.y + (Math.max(-f.tread, Math.min(run, along)) / f.tread + 1) * f.rise;
+			if (Math.abs(high - y) >= least) continue;
+			least = Math.abs(high - y);
+			best = f;
+		}
+		return best;
+	}
+
+	/** The flight of stairs that somebody standing there on the floor it goes up to is at the side of, close by the head of it. */
+	flightDown(x: number, y: number, z: number, radius: number): Flight | null {
+		for (const { flight: f } of this.flights) {
+			if (Math.abs(y - f.head.y) > 0.1 || !this.canClimb(f)) continue;
+			const { along, out } = alongFlight(f, x, z);
+			const [off, run] = [out - f.wide / 2, runOf(f)];
+			if (along < run && along > run - STAIRS.top && off > -radius && off < radius + 0.1) return f;
+		}
+		return null;
+	}
+
+	/** How high somebody's feet are, stood on that flight there (see `feetOn`): null if there's none under them, or that step of it has gone. */
+	stairsUnder(f: Readonly<Flight>, x: number, z: number, radius: number, gap: number): number | null {
+		const { along, out } = alongFlight(f, x, z);
+		const on = feetOn(f, along, out, radius, gap, SMASH.inset);
+		if (!on) return null;
+		const steps = this.stepsIn(f);
+		const step = steps[Math.max(0, Math.min(steps.length, Math.ceil(on.at / f.tread)) - 1)] as number;
+		return (this.chunks[step] as Chunk).state === INTACT ? on.up : null;
 	}
 
 	/** A chunk's collision shape (a little smaller again as part of a section, so the section comes out of its hole without wedging). */
@@ -759,6 +882,11 @@ export class Destruction {
 
 	def(i: number): ChunkDef {
 		return (this.chunks[i] as Chunk).def;
+	}
+
+	/** Which chunks are a building's: the first of them, and how many there are. */
+	chunksOf(structure: number): readonly [first: number, count: number] {
+		return [this.first[structure] ?? 0, this.structures[structure]?.chunks.length ?? 0];
 	}
 
 	structureOf(i: number): number {
@@ -851,7 +979,7 @@ export class Destruction {
 					}
 					continue;
 				}
-				if (boxDistance(c.def, point) > (flat(c.def.kind) ? level : radius)) continue;
+				if (boxDistance(c.def, point) > (underfoot(c.def.kind) ? level : radius)) continue;
 				this.note(c.def, s);
 				if (holds && this.holds(i, s)) continue;
 				if (c.state === INTACT) broke++;
@@ -906,7 +1034,7 @@ export class Destruction {
 				}
 				const d = boxDistance(c.def, point);
 				// (A floor takes more breaking than a wall, unless the blast is right on it.)
-				if (d > (flat(c.def.kind) ? radius * 0.6 : radius)) continue;
+				if (d > (underfoot(c.def.kind) ? radius * 0.6 : radius)) continue;
 				const dx = c.def.center.x - point.x;
 				const dy = c.def.center.y - point.y;
 				const dz = c.def.center.z - point.z;
@@ -989,7 +1117,7 @@ export class Destruction {
 			for (let i = this.first[s] as number; i < end; i++) {
 				const c = this.chunks[i] as Chunk;
 				if (c.state !== INTACT && c.state !== FITTED) continue;
-				if (c.state === INTACT && flat(c.def.kind)) continue;
+				if (c.state === INTACT && underfoot(c.def.kind)) continue;
 				const at = c.def.center;
 				const d = inFront(w, at.x, at.y, at.z, Math.max(c.def.half.x, c.def.half.z));
 				if (d < 0) continue;
@@ -1093,14 +1221,15 @@ export class Destruction {
 		return false;
 	}
 
-	/** Is any intact chunk within `radius` of a point? */
-	touching(point: Vec3, radius: number): boolean {
+	/** Is any intact chunk within `radius` of a point? (`but`: one that isn't a step of that flight of stairs.) */
+	touching(point: Vec3, radius: number, but: Readonly<Flight> | null = null): boolean {
 		for (let s = 0; s < this.first.length; s++) {
 			if (!this.near(s, point, radius)) continue;
 			const end = (this.first[s] as number) + (this.frames[s] as Frame).footing.length;
 			for (let i = this.first[s] as number; i < end; i++) {
 				const c = this.chunks[i] as Chunk;
 				if (c.state !== INTACT || boxDistance(c.def, point) > radius) continue;
+				if (but && this.isStep(i, but)) continue;
 				const parts = this.masonry?.partsOf(i);
 				if (!parts || parts.some((b) => boxDistance(b, point) <= radius)) return true;
 			}
@@ -1661,7 +1790,7 @@ export class Destruction {
 				let any = false;
 				for (let i = this.first[s] as number; i < end; i++) {
 					const c = this.chunks[i] as Chunk;
-					if (c.state !== INTACT || !flat(c.def.kind)) continue;
+					if (c.state !== INTACT || !underfoot(c.def.kind)) continue;
 					const d = c.def;
 					const top = d.center.y + d.half.y;
 					if (top > at.y + 0.25 || top < at.y - P.under) continue;

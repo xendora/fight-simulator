@@ -174,12 +174,13 @@ export interface WindowSpot {
 	nz: number;
 }
 
-/** A building's footprint on the ground: centre and half-size. */
+/** A building's footprint on the ground: centre and half-size; and how high its roof is, for a fight that's up on it. */
 export interface Footprint {
 	x: number;
 	z: number;
 	hx: number;
 	hz: number;
+	top?: number;
 }
 
 /** Something to keep clear of: where it is, and how fast it's moving (m/s). */
@@ -236,6 +237,12 @@ function nearestTo(p: Readonly<Person>, list: readonly Readonly<V>[], within: nu
 /** From one way round to another, the short way (radians). */
 const angleTo = (to: number, from: number): number => maths.atan2(maths.sin(to - from), maths.cos(to - from));
 
+/** Is a point in a building, or this near to it? */
+const within = (b: Readonly<Footprint>, x: number, z: number, margin: number): boolean =>
+	Math.abs(x - b.x) < b.hx + margin && Math.abs(z - b.z) < b.hz + margin;
+/** A fight no lower than this under the top of a building it's over is up on its roof, and not in it (m). */
+const ON_ROOF = 0.5;
+
 /** On their own feet, with nothing much the matter; and on their own feet at all. */
 const calm = (m: Mood): boolean => m === "walk" || m === "watch" || m === "mourn";
 export const onFoot = (m: Mood): boolean => calm(m) || m === "fright" || m === "flee" || m === "hobble";
@@ -257,6 +264,8 @@ export class Crowd {
 	private back: number;
 	/** How far off they can stand with a clear view of the fight, each way round it (see PLACES), and seconds until that's worked out again. */
 	private readonly views: number[] = [];
+	/** And how near they can be to one up on a roof, each way round it: clear of the foot of its wall. */
+	private readonly foots: number[] = [];
 	private viewsIn = 0;
 	/** Those who have just died (their places in `people`), until whoever reports it takes them (see `takeFallen`). */
 	private readonly fallen: number[] = [];
@@ -276,7 +285,8 @@ export class Crowd {
 	/**
 	 * @param halfSize half the width of the block (it's square, walled in)
 	 * @param buildings where the buildings stand (nobody is put, or sent, inside one)
-	 * @param fight where the fight starts (they begin away from it, and some of them round it: see GATHERED)
+	 * @param fight where the fight starts, up on a roof it may be (they begin away from it, and some of them round it: see
+	 * GATHERED)
 	 * @param windows the windows people might watch from (some of them get somebody)
 	 * @param seenFrom which of the two the camera starts behind, or that it's side-on, with the first on the left
 	 * @param awnings where there's an awning over the pavement (nobody holds a banner up through one)
@@ -286,7 +296,7 @@ export class Crowd {
 		private readonly buildings: readonly Footprint[],
 		count: number,
 		seed: number,
-		fight: readonly { x: number; z: number }[] = [],
+		fight: readonly { x: number; y?: number; z: number }[] = [],
 		windows: readonly WindowSpot[] = [],
 		shades = 0,
 		private readonly seenFrom: 0 | 1 | "side" = 0,
@@ -400,9 +410,13 @@ export class Crowd {
 	 * Those who are there already, as a round starts: round the two of them and looking on, banners up, most of them where
 	 * the camera looks (see GATHERED).
 	 */
-	private gather(me: Readonly<{ x: number; z: number }>, them: Readonly<{ x: number; z: number }>): void {
+	private gather(
+		me: Readonly<{ x: number; y?: number; z: number }>,
+		them: Readonly<{ x: number; y?: number; z: number }>,
+	): void {
 		const G = GATHERED;
-		const mid = { x: (me.x + them.x) / 2, z: (me.z + them.z) / 2 };
+		const mid = { x: (me.x + them.x) / 2, y: Math.min(me.y ?? 0, them.y ?? 0), z: (me.z + them.z) / 2 };
+		const under = this.roofOf(mid);
 		const on = this.back + Math.PI;
 		const want = Math.round((this.rng.int(G.many[0], G.many[1]) * this.street) / CROWD.count);
 		const reach = this.halfSize - 1.2;
@@ -421,9 +435,12 @@ export class Crowd {
 				for (let r = squeezed ? CROWD.clearOfFight : p.ring; r < CROWD.ring[1] + 3 && !clear; r += 0.25) {
 					spot.x = mid.x + maths.sin(way) * r;
 					spot.z = mid.z + maths.cos(way) * r;
-					clear = [me, them].every((f) => maths.hypot(f.x - spot.x, f.z - spot.z) > CROWD.clearOfFight + 0.1);
+					clear =
+						[me, them].every((f) => maths.hypot(f.x - spot.x, f.z - spot.z) > CROWD.clearOfFight + 0.1) &&
+						!(under && within(under, spot.x, spot.z, PLACES.offWalls));
 				}
-				if (!clear || Math.max(Math.abs(spot.x), Math.abs(spot.z)) > reach || this.screened(spot, mid)) continue;
+				if (!clear || Math.max(Math.abs(spot.x), Math.abs(spot.z)) > reach) continue;
+				if (this.screened(spot, mid, under)) continue;
 				const apart = squeezed ? CROWD.elbowRoom : G.apart;
 				if (there.some((o) => maths.hypot(o.x - spot.x, o.z - spot.z) < apart)) continue;
 				p.x = spot.x;
@@ -447,14 +464,24 @@ export class Crowd {
 		return this.awnings.some((a) => Math.abs(p.x - a.x) < a.hx + near && Math.abs(p.z - a.z) < a.hz + near);
 	}
 
-	/** Is this spot in a building, or behind one from there? */
-	private screened(at: Readonly<{ x: number; z: number }>, from: Readonly<{ x: number; z: number }>): boolean {
+	/** Is this spot in a building, or behind one from there? (`under`: but for that one, whose roof the fight's on.) */
+	private screened(
+		at: Readonly<{ x: number; z: number }>,
+		from: Readonly<{ x: number; z: number }>,
+		under: Footprint | null = null,
+	): boolean {
 		const steps = 16;
 		for (let s = 0; s < steps; s++) {
 			const k = s / steps;
-			if (this.indoors(at.x + (from.x - at.x) * k, at.z + (from.z - at.z) * k, 0.6)) return true;
+			if (this.indoors(at.x + (from.x - at.x) * k, at.z + (from.z - at.z) * k, 0.6, under)) return true;
 		}
 		return false;
+	}
+
+	/** The building a fight's up on the roof of, if it is. */
+	private roofOf(at: Readonly<{ x: number; y: number; z: number }>): Footprint | null {
+		const on = (b: Footprint) => b.top !== undefined && at.y > b.top - ON_ROOF && within(b, at.x, at.z, 0);
+		return this.buildings.find(on) ?? null;
 	}
 
 	/** What a newcomer makes of fights, and whose side they're on if anyone's. */
@@ -687,8 +714,8 @@ export class Crowd {
 	}
 
 	/** Is this spot inside a building (with a margin round it)? */
-	private indoors(x: number, z: number, margin: number): boolean {
-		return this.buildings.some((b) => Math.abs(x - b.x) < b.hx + margin && Math.abs(z - b.z) < b.hz + margin);
+	private indoors(x: number, z: number, margin: number, but: Footprint | null = null): boolean {
+		return this.buildings.some((b) => b !== but && within(b, x, z, margin));
 	}
 
 	/** A spot in the street: inside the block, outside every building. */
@@ -1102,7 +1129,7 @@ export class Crowd {
 						const view = this.viewAt(p.way);
 						if (view >= PLACES.least) {
 							round = angleTo(p.way, maths.atan2(dx, dz)) * d;
-							out = Math.min(p.ring, view) - d;
+							out = Math.min(Math.max(p.ring, this.foots[this.wayOf(p.way)] ?? 0), view) - d;
 						}
 					}
 					if (nearD < CROWD.shy) out = Math.max(out, CROWD.shy - nearD);
@@ -1374,26 +1401,38 @@ export class Crowd {
 		}
 	}
 
-	/** How far off there's a clear view of the fight, each way round it: as far as a building, or the block's wall. */
-	private viewsOf(sight: Readonly<{ x: number; z: number }>): void {
+	/**
+	 * How far off there's a clear view of the fight, each way round it: as far as a building, or the block's wall. One
+	 * that's up on a roof is seen from the street round it, no nearer than a few steps from the foot of its wall.
+	 */
+	private viewsOf(sight: Readonly<{ x: number; y: number; z: number }>): void {
 		this.viewsIn = 0.4;
 		const reach = this.halfSize - 0.8;
+		const under = this.roofOf(sight);
 		for (let n = 0; n < PLACES.ways; n++) {
 			const way = (n / PLACES.ways) * 2 * Math.PI;
 			let far = 0;
+			let foot = 0;
 			while (far < CROWD.ring[1] + 4) {
 				const x = sight.x + maths.sin(way) * (far + 0.5);
 				const z = sight.z + maths.cos(way) * (far + 0.5);
-				if (Math.abs(x) > reach || Math.abs(z) > reach || this.indoors(x, z, 0.5)) break;
+				if (Math.abs(x) > reach || Math.abs(z) > reach || this.indoors(x, z, 0.5, under)) break;
 				far += 0.5;
+				if (under && within(under, x, z, PLACES.offWalls)) foot = far;
 			}
-			this.views[n] = far - PLACES.offWalls;
+			const view = far - PLACES.offWalls;
+			this.foots[n] = foot;
+			this.views[n] = view > foot ? view : 0;
 		}
 	}
 
-	private viewAt(way: number): number {
+	private wayOf(way: number): number {
 		const n = Math.round((way / (2 * Math.PI)) * PLACES.ways);
-		return this.views[((n % PLACES.ways) + PLACES.ways) % PLACES.ways] ?? 0;
+		return ((n % PLACES.ways) + PLACES.ways) % PLACES.ways;
+	}
+
+	private viewAt(way: number): number {
+		return this.views[this.wayOf(way)] ?? 0;
 	}
 
 	/** They stop to watch, from wherever there's a place for them near where they are. */

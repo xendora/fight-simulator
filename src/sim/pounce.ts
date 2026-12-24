@@ -46,12 +46,15 @@ function tackle(g: FighterState, v: FighterState, ctx: CombatContext): void {
 	v.facing = maths.atan2(-dx, -dz);
 	v.vel.x = 0;
 	v.vel.z = 0;
-	// (Never into a boundary wall: a body put inside one is thrown back out the next tick.)
+	// (Never into anything solid: a body put inside a boundary wall is thrown back out the next tick, and one put inside a
+	// building's stays there.)
 	const room = ctx.arenaHalf === undefined ? Number.POSITIVE_INFINITY : ctx.arenaHalf - v.def.radius - 0.02;
 	const shoved = (at: number, by: number) =>
 		Math.abs(at + by) > room ? Math.sign(at) * Math.max(room, Math.abs(at)) : at + by;
-	v.pos.x = shoved(v.pos.x, dx * 0.3);
-	v.pos.z = shoved(v.pos.z, dz * 0.3);
+	const by = ctx.freeWay?.(v, dx, dz, 0.3) ?? 0.3;
+	v.pos.x = shoved(v.pos.x, dx * by);
+	v.pos.z = shoved(v.pos.z, dz * by);
+	ctx.placed?.(v);
 	if (v.koed) {
 		setAction(v, "ko");
 		ctx.events.push({ type: "ko", tick: ctx.tick, victim: v.index, winner: g.index });

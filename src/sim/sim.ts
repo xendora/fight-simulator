@@ -12,7 +12,7 @@ import {
 } from "../content/city";
 import { CROWD, HARM, harmOf } from "../content/crowd";
 import { DAMAGE, strengthOf, units } from "../content/damage";
-import { bodyScale, defaultPair, type FighterDef, fighterHeight } from "../content/fighters";
+import { bodyScale, defaultPair, type FighterDef } from "../content/fighters";
 import { BURST, DUCK, MOBILITY } from "../content/flow";
 import { SUPER, SUPER_HURL, WALL_BACK, WALL_HIT } from "../content/grabs";
 import { MOVES, type MoveId } from "../content/moves";
@@ -36,6 +36,7 @@ import {
 	THROW,
 } from "../content/props";
 import { BRUTE, SHADE, type ShadeKind, SLINGER } from "../content/shades";
+import { alongFlight, type Flight, STAIRS, upWay } from "../content/stairs";
 import { between, carriedAs, isPost, type Quat, SWUNG, swingOf, turnBetween } from "../content/swings";
 import { WRECK } from "../content/wreck";
 import * as maths from "../maths";
@@ -54,9 +55,11 @@ import {
 	isAttacking,
 	landFromFall,
 	outOfTheWay,
+	plungeThrough,
 	resolveHits,
 	runBoost,
 	tracksOpponent,
+	tumbleOn,
 	wantsPounce,
 } from "./combat";
 import { Crowd, type Person, type WindowSpot } from "./crowd";
@@ -179,19 +182,12 @@ const UNDER = [
 ] as const;
 /** Looking for a window to throw someone through, `firstAlong` is asked from this much higher (metres). */
 const WINDOW_UP = 0.6;
-/** The lines `headroom` looks up along: through the middle of the top of a fighter, and four round it. */
-const UP = [
-	[0, 0],
-	[1, 0],
-	[-1, 0],
-	[0, 1],
-	[0, -1],
-] as const;
-
 /** Below this height a fighter is put back at their spawn point. */
 const FALL_LIMIT = -30;
 /** The character controller keeps a fighter this far off whatever it's against (m). */
 const SKIN = 0.02;
+/** Whoever's on the ground stays on it over a drop of no more than this. */
+const SNAP = 0.3;
 
 /**
  * The whole game state and its rules. It has no idea a renderer exists:
@@ -281,6 +277,8 @@ export class Sim {
 	private wallTop: number | undefined;
 	/** A super hurl in flight: the fighter passing through everything, and the props already knocked out of their way. */
 	private passing = false;
+	/** ...and the flight of stairs that somebody's walking on, whose steps don't stop them (see `onStairs`). */
+	private onSteps: Flight | null = null;
 	private readonly bored = new Set<number>();
 
 	private readonly world: InstanceType<typeof RAPIER.World>;
@@ -375,7 +373,7 @@ export class Sim {
 
 		this.controller = this.world.createCharacterController(SKIN);
 		this.controller.enableAutostep(0.35, 0.2, false);
-		this.controller.enableSnapToGround(0.3);
+		this.controller.enableSnapToGround(SNAP);
 		this.controller.setMaxSlopeClimbAngle((50 * Math.PI) / 180);
 		this.controller.setMinSlopeSlideAngle((55 * Math.PI) / 180);
 		this.controller.setApplyImpulsesToDynamicBodies(true);
@@ -405,6 +403,14 @@ export class Sim {
 			line: (p, dir, max) => this.clearAlong(p, dir, max),
 			fires: this.rules.harmlessFire ? undefined : this.fires,
 			headroom: (f, max) => this.headroom(f, max),
+			freeWay: (f, x, z, max) => this.freeWay(f, x, z, max),
+			placed: (f) => {
+				const at = { x: f.pos.x, y: f.pos.y + centreOffset(f.def), z: f.pos.z };
+				this.colliders[f.index]?.setTranslation(at);
+				this.bodies[f.index]?.setNextKinematicTranslation(at);
+			},
+			stairs: (f) => this.downStairs(f),
+			slope: (x, y, z) => this.slopeAt(x, y, z)?.y ?? null,
 			arenaHalf: this.arena.halfSize,
 			wallTop: this.wallTop,
 			freeSuper: this.rules.freeSuper,
@@ -523,6 +529,8 @@ export class Sim {
 		this.faultLines(ctx);
 		resolveLash(fighters, ctx);
 		for (const f of fighters) {
+			// (Put down on a flight of stairs, there's no lying there.)
+			if (f.action.kind === "knockdown" && f.grounded) tumbleOn(f, ctx);
 			if (frozen[f.index]) continue;
 			ageBuffers(f);
 			endTick(f, ctx);
@@ -659,6 +667,7 @@ export class Sim {
 			f.vel.y = vel.y * keeps;
 			f.vel.z = vel.z * keeps;
 			f.grounded = false;
+			plungeThrough(f.action);
 		}
 		if (thrown && fresh && into >= SMASH.slamSpeed && !f.koed) {
 			f.action.slammed = true;
@@ -1228,10 +1237,12 @@ export class Sim {
 			const { dirX, dirZ } = w;
 			this.events.push({ type: "faultRun", tick: this.tick, who: w.by, point, dirX, dirZ, strength, last });
 		};
-		// A building's wall in its way: it breaks the foot of it, and that's where it ends.
+		// (On some stairs it runs up or down the slope of them: their steps are no wall to it.)
 		const d = this.destruction;
-		const foot = { x: at.x, y: w.y + FAULT.walls.at, z: at.z };
-		if (d?.touching(foot, 0.25)) {
+		const slope = this.slopeAt(at.x, w.y, at.z);
+		// A building's wall in its way: it breaks the foot of it, and that's where it ends.
+		const foot = { x: at.x, y: (slope?.y ?? w.y) + FAULT.walls.at, z: at.z };
+		if (d?.touching(foot, 0.25, slope?.flight)) {
 			const into = { x: w.dirX, y: FAULT.walls.up, z: w.dirZ };
 			this.smashAt(foot, into, range(FAULT.walls.speed, p * left), w.by);
 			breaks({ x: w.x + w.dirX * from, y: w.y, z: w.z + w.dirZ * from }, true);
@@ -1240,6 +1251,7 @@ export class Sim {
 		// So does the edge of what it's running along, one of the arena's own blocks, and the boundary wall.
 		// (Looked for a hand's breadth on as well: there's a hair's breadth between one panel of a floor and the next.)
 		const ground =
+			(slope && { y: slope.y, floor: true }) ??
 			this.groundAt(at.x, w.y, at.z) ??
 			this.groundAt(at.x + w.dirX * 0.1 + w.dirZ * 0.05, w.y, at.z + w.dirZ * 0.1 - w.dirX * 0.05);
 		const edge = this.crackAhead(w, w.y + FAULT.walls.at, to, () => p * left, FAULT.cracks);
@@ -1265,7 +1277,9 @@ export class Sim {
 		if (!w.met && along < to) {
 			w.met = true;
 			const off = Math.abs(rx * w.dirZ - rz * w.dirX);
-			const over = foe.pos.y - w.y;
+			// (On some stairs, it's by now that much further up or down than where they are on them.)
+			const theirs = slope && this.slopeAt(foe.pos.x, foe.pos.y, foe.pos.z);
+			const over = foe.pos.y - (theirs?.flight === slope?.flight ? (theirs?.y ?? w.y) : w.y);
 			const on = off < FAULT.half + foe.def.radius && over < FAULT.clears && over > -FAULT.climbs;
 			if (on && along > from - FAULT.catch && faultHits(by, foe, w, Math.max(0, along), ctx) && foe.holding >= 0)
 				this.putDown(foe, w.by);
@@ -1283,6 +1297,14 @@ export class Sim {
 			}
 		}
 		return !last;
+	}
+
+	/** The flight of stairs at a point, for what's about that high there, and how high the slope of it is. */
+	private slopeAt(x: number, y: number, z: number): { flight: Flight; y: number } | null {
+		const d = this.destruction;
+		const flight = d?.flightBy(x, y, z, 0);
+		const on = flight ? d?.stairsUnder(flight, x, z, 0.02, 0) : null;
+		return flight && typeof on === "number" ? { flight, y: on } : null;
 	}
 
 	/** What counts as ground: the arena's own, and any of a building that stands. (Not a prop, nor what's come loose.) */
@@ -2204,9 +2226,13 @@ export class Sim {
 		if (f.grounded || f.action.kind !== "free" || f.wallTicks >= MOBILITY.wallRun.max) return null;
 		const stick = maths.hypot(input.moveX, input.moveZ);
 		if (stick < 0.5) return null;
+		// (Off the edge of a floor and down onto the stairs under it, they land on those: up the wall beside them, there's
+		// only the ceiling.)
+		const flight = this.destruction?.flightAt(f.pos.x, f.pos.y, f.pos.z);
+		if (flight && this.destruction?.canClimb(flight)) return null;
 		for (const h of hits) {
-			// A wall, not a roof's edge or a car: a building chunk met side on.
-			if (h.prop !== undefined || Math.abs(h.normal.y) > 0.3) continue;
+			// A wall, not a roof's edge or a car, nor a floor's: a building chunk met side on.
+			if (h.prop !== undefined || h.edge || Math.abs(h.normal.y) > 0.3) continue;
 			const nx = h.normal.x;
 			const nz = h.normal.z;
 			const len = maths.hypot(nx, nz);
@@ -4002,25 +4028,23 @@ export class Sim {
 		const f = this.fighters[i] as FighterState;
 		if (frozen) return { asked: want, moved: { x: 0, y: 0, z: 0 }, grounded: f.grounded, hits: [], over: false };
 		want = this.tethered(f, want);
-		const collider = this.colliders[i] as InstanceType<typeof RAPIER.Collider>;
 		// Fixed things block fighters, and so do props; loose debris doesn't (fighters shove it aside).
 		const props = this.props;
 		// (Hurled at the far wall, they go through everything on the way: see boreThrough.)
 		// (And so does someone tearing through: what's in their way is broken as they come to it.)
 		this.passing = (f.action.kind === "launched" && f.action.rocket === true) || tearing(f);
+		if (!this.passing) {
+			const stairs = this.onStairs(i, want);
+			if (stairs) return stairs;
+		}
 		// (Only someone on the ground is kept on it: a body in the air isn't to be pulled down onto
 		// whatever is just below it.)
-		if (f.grounded) this.controller.enableSnapToGround(0.3);
-		else this.controller.disableSnapToGround();
-		this.controller.computeColliderMovement(
-			collider,
-			want,
-			RAPIER.QueryFilterFlags.EXCLUDE_KINEMATIC | RAPIER.QueryFilterFlags.EXCLUDE_SENSORS,
-			undefined,
-			// (Answered from our own records: calling into the physics engine here, mid-query, isn't allowed.)
-			(c) => this.blocksFighters(c.handle),
-		);
-		const m = this.controller.computedMovement();
+		let m = this.controlled(i, want, f.grounded);
+		// (Keeping them down on it, it takes no notice of what's up against their side already: with their hip to the edge of
+		// a floor, they were let down into that.)
+		if (f.grounded && m.y < Math.min(0, want.y) - 0.004 && this.wedged(f, m)) m = this.controlled(i, want, false);
+		if (f.grounded && !this.passing) m = this.inByHead(i, want, m) ?? m;
+		const land = this.passing ? null : this.downOnStairs(f, m);
 		this.passing = false;
 		// The world ends at the walls round it, however high up they are: run up one, or glided at off a roof, they once
 		// went over the top, fell for a second and more, and were put back where they had started. (A hair further out
@@ -4028,30 +4052,16 @@ export class Sim {
 		const reach = this.arena.halfSize - f.def.radius - SKIN / 2;
 		const x = keptIn(f.pos.x, m.x, reach);
 		const z = keptIn(f.pos.z, m.z, reach);
-		const hits: ChunkHit[] = [];
-		let clear = true;
-		for (let k = 0; k < this.controller.numComputedCollisions(); k++) {
-			const c = this.controller.computedCollision(k);
-			const handle = c?.collider?.handle;
-			if (handle === undefined || !c) continue;
-			if (!this.grounds.has(handle)) clear = false;
-			const prop = props?.propOf(handle);
-			const wall = this.arenaWalls.has(handle);
-			const chunk = this.destruction?.chunkOf(handle);
-			if (prop === undefined && !wall && chunk === undefined) continue;
-			const hit: ChunkHit = {
-				point: { x: c.witness1.x, y: c.witness1.y, z: c.witness1.z },
-				normal: { x: c.normal1.x, y: c.normal1.y, z: c.normal1.z },
-				prop,
-			};
-			if (wall) hit.wall = true;
-			if (chunk !== undefined && c.normal1.y > 0.5 && this.destruction?.def(chunk).kind === "floor") hit.floor = true;
-			hits.push(hit);
-		}
+		const { hits, clear } = this.met(f);
 		// Against a wall of stacked chunks the controller can call the join between two of them
 		// ground. Landing means something is underfoot: if nothing is, they haven't landed.
 		let grounded = this.controller.computedGrounded();
-		if (grounded && !f.grounded && props) {
+		if (land !== null && grounded) {
+			// (On a flight of stairs it's the slope of it that's underfoot, and nothing over that.)
+			const y = Math.max(land - f.pos.y, Math.min(m.y, want.y));
+			m = { x: m.x, y, z: m.z };
+			grounded = f.pos.y + y <= land + 1e-6;
+		} else if (grounded && !f.grounded && props) {
 			const under = this.underfoot(f, m);
 			const post = under === null ? undefined : props.propOf(under);
 			if (under === null) grounded = false;
@@ -4074,6 +4084,173 @@ export class Sim {
 			grounded = true;
 		}
 		return { asked: want, moved: { x, y: up, z }, grounded, hits, over: x !== m.x || z !== m.z };
+	}
+
+	/**
+	 * In the air by a flight of stairs, once they've made this move, and still over the slope of it: how high that is there.
+	 * Null: they aren't. (With a shoulder to the wall there, the controller had them down a good way over it, and they
+	 * stayed there.)
+	 */
+	private downOnStairs(f: Readonly<FighterState>, moved: Readonly<Vec3>): number | null {
+		const d = this.destruction;
+		if (!d || f.grounded || moved.y > 0) return null;
+		const [x, y, z] = [f.pos.x + moved.x, f.pos.y + moved.y, f.pos.z + moved.z];
+		const flight = d.flightBy(x, y, z, f.def.radius);
+		const on = flight && d.stairsUnder(flight, x, z, f.def.radius, SKIN);
+		return on !== null && y > on + 0.03 ? on : null;
+	}
+
+	/** What the character controller makes of a fighter's move (`kept`: on the ground, over a small drop). */
+	private controlled(i: number, want: Vec3, kept: boolean): Vec3 {
+		if (kept) this.controller.enableSnapToGround(SNAP);
+		else this.controller.disableSnapToGround();
+		this.controller.computeColliderMovement(
+			this.colliders[i] as InstanceType<typeof RAPIER.Collider>,
+			want,
+			RAPIER.QueryFilterFlags.EXCLUDE_KINEMATIC | RAPIER.QueryFilterFlags.EXCLUDE_SENSORS,
+			undefined,
+			// (Answered from our own records: calling into the physics engine here, mid-query, isn't allowed.)
+			(c) => this.blocksFighters(c.handle),
+		);
+		return this.controller.computedMovement();
+	}
+
+	/** Would this move put a fighter into something solid, by more than a graze? */
+	private wedged(f: Readonly<FighterState>, moved: Readonly<Vec3>): boolean {
+		const { halfHeight, radius } = f.def;
+		const inTheWay = this.world.intersectionWithShape(
+			{ x: f.pos.x + moved.x, y: f.pos.y + moved.y + halfHeight + radius, z: f.pos.z + moved.z },
+			{ x: 0, y: 0, z: 0, w: 1 },
+			new RAPIER.Capsule(halfHeight, radius - SKIN / 2),
+			RAPIER.QueryFilterFlags.EXCLUDE_KINEMATIC | RAPIER.QueryFilterFlags.EXCLUDE_SENSORS,
+			undefined,
+			undefined,
+			undefined,
+			(c) => this.blocksFighters(c.handle),
+		);
+		return inTheWay !== null;
+	}
+
+	/** What a fighter came up against in the move just worked out: buildings, props and the world's walls. `clear`: nothing but the ground. */
+	private met(f: Readonly<FighterState>): { hits: ChunkHit[]; clear: boolean } {
+		const hits: ChunkHit[] = [];
+		let clear = true;
+		for (let k = 0; k < this.controller.numComputedCollisions(); k++) {
+			const c = this.controller.computedCollision(k);
+			const handle = c?.collider?.handle;
+			if (handle === undefined || !c) continue;
+			if (!this.grounds.has(handle)) clear = false;
+			const prop = this.props?.propOf(handle);
+			const wall = this.arenaWalls.has(handle);
+			const chunk = this.destruction?.chunkOf(handle);
+			if (prop === undefined && !wall && chunk === undefined) continue;
+			const hit: ChunkHit = {
+				point: { x: c.witness1.x, y: c.witness1.y, z: c.witness1.z },
+				normal: { x: c.normal1.x, y: c.normal1.y, z: c.normal1.z },
+				prop,
+			};
+			if (wall) hit.wall = true;
+			const kind = chunk === undefined ? undefined : this.destruction?.def(chunk).kind;
+			if (kind === "floor" || kind === "stair") {
+				if (c.normal1.y > 0.5) hit.floor = true;
+				else if (kind === "floor" || this.destruction?.flightAt(f.pos.x, f.pos.y, f.pos.z)) hit.edge = true;
+			}
+			hits.push(hit);
+		}
+		return { hits, clear };
+	}
+
+	/**
+	 * Whoever's on their feet by a flight of stairs goes up it, and down it, as they walk: at their own pace along the slope
+	 * from the edge of one step to the edge of the next (`Destruction.stairsUnder`), and onto the foot of it from beside it
+	 * as well. The character controller is asked only about what's round the stairs, never about the steps. (With a shoulder
+	 * along the wall beside them it's the wall that it finds under them, and it left them in the air; and nobody could get on
+	 * from the side.) Null: there's none here to walk on. What's more than a step up of one is a wall, like any other.
+	 */
+	private onStairs(i: number, want: Readonly<Vec3>): Collided | null {
+		const f = this.fighters[i] as FighterState;
+		const d = this.destruction;
+		if (!d || !f.grounded || want.y > 0) return null;
+		const r = f.def.radius;
+		const pace = maths.hypot(want.x, want.z);
+		const flight = d.flightBy(f.pos.x, f.pos.y, f.pos.z, r + SKIN + pace);
+		if (!flight) return null;
+		const { climbs, rises, edge } = STAIRS;
+		const under = (x: number, z: number) => d.stairsUnder(flight, x, z, r, SKIN);
+		const at = alongFlight(flight, f.pos.x, f.pos.z);
+		const [ux, uz] = upWay(flight.up);
+		const [ox, oz] = upWay(flight.off);
+		let along = want.x * ux + want.z * uz;
+		let out = want.x * ox + want.z * oz;
+		const here = under(f.pos.x, f.pos.z);
+		if (here !== null && Math.abs(f.pos.y - here) < 0.05 && here > flight.foot.y + SKIN + 0.01) {
+			along *= flight.tread / maths.hypot(flight.tread, flight.rise);
+		}
+		let to = under(f.pos.x + ux * along + ox * out, f.pos.z + uz * along + oz * out);
+		// With their head coming up to the floor over it, they keep in by the wall till they're up through that.
+		const next = to ?? here;
+		const crown = f.pos.y + 2 * centreOffset(f.def);
+		if (next !== null && next + crown - f.pos.y + SKIN > flight.lid && next < flight.head.y - climbs) {
+			const past = at.out + out - (flight.wide / 2 - r - SKIN);
+			if (past > 0) {
+				const step = Math.min(past, Math.max(pace, 0.04));
+				out -= step;
+				if (past > step + 1e-6 && along > 0) along = 0;
+				to = under(f.pos.x + ux * along + ox * out, f.pos.z + uz * along + oz * out);
+			}
+		}
+		if (to === null || to - f.pos.y > climbs || to - f.pos.y < -SNAP) return null;
+		// (Out over the edge of it, they go off that.)
+		if (to < f.pos.y - 0.001 && Math.abs(at.out + out) > flight.wide / 2 + r * edge) return null;
+		let rise = Math.min(to - f.pos.y, rises + Math.max(0, along) * (flight.rise / flight.tread));
+		// (Off to the side by the head of it, onto the floor there: a step up, as it is on from beside it at the foot.)
+		const over = flight.head.y + SKIN - f.pos.y;
+		if (out > 0 && over <= climbs && at.out + out + r > flight.wide / 2) rise = Math.max(rise, Math.min(over, rises));
+		this.onSteps = flight;
+		const m = this.controlled(i, { x: ux * along + ox * out, y: rise, z: uz * along + oz * out }, false);
+		const { hits } = this.met(f);
+		const on = under(f.pos.x + m.x, f.pos.z + m.z);
+		let y = f.pos.y + m.y;
+		// (Let down onto it, there may be something against their side there: the edge of the floor they're getting off to.)
+		const lip = on !== null && on < y - 0.004 && this.wedged(f, { x: m.x, y: on - f.pos.y, z: m.z });
+		this.onSteps = null;
+		if (on === null) return null;
+		// (Something over them keeps them down: then there's no going on up.)
+		if (m.y < rise - 0.01 && y < on - 0.02) {
+			return { asked: want, moved: { x: 0, y: 0, z: 0 }, grounded: true, hits, over: false };
+		}
+		// (Stood on something that's lying on the stairs, or stepping up off them to the floor, that's what they're on.)
+		if (m.y < rise + 0.01 && !lip) y = Math.min(on, f.pos.y + Math.max(rise, 0));
+		return { asked: want, moved: { x: m.x, y: y - f.pos.y, z: m.z }, grounded: true, hits, over: false };
+	}
+
+	/**
+	 * Stepping off the floor onto the stairs down from it, with the next flight up over them, there's only room for a head
+	 * by the top: so whoever that's holding up goes straight in there, or along to it first. Null: they aren't held up.
+	 */
+	private inByHead(i: number, want: Readonly<Vec3>, moved: Readonly<Vec3>): Vec3 | null {
+		const f = this.fighters[i] as FighterState;
+		const pace = maths.hypot(want.x, want.z);
+		if (pace < 0.01 || maths.hypot(moved.x, moved.z) > pace / 4) return null;
+		const flight = this.destruction?.flightDown(f.pos.x, f.pos.y, f.pos.z, f.def.radius);
+		if (!flight) return null;
+		const [ox, oz] = upWay(flight.off);
+		if (-(want.x * ox + want.z * oz) < pace / 3) return null;
+		const m = this.controlled(i, { x: -ox * pace, y: want.y, z: -oz * pace }, false);
+		if (maths.hypot(m.x, m.z) > pace / 2) return m;
+		const [ux, uz] = upWay(flight.up);
+		return this.controlled(i, { x: ux * pace, y: want.y, z: uz * pace }, false);
+	}
+
+	/** The way down the flight of stairs that a fighter's on, if they're any way up one, and how high they are there (`y`). */
+	private downStairs(f: Readonly<FighterState>): { x: number; y: number; z: number } | null {
+		const d = this.destruction;
+		const flight = d?.flightAt(f.pos.x, f.pos.y, f.pos.z);
+		if (!d || !flight || f.pos.y < flight.foot.y + STAIRS.tumble.from) return null;
+		const on = d.stairsUnder(flight, f.pos.x, f.pos.z, f.def.radius, SKIN);
+		if (on === null || f.pos.y > on + SNAP) return null;
+		const [x, z] = upWay(flight.up);
+		return { x: -x, y: on, z: -z };
 	}
 
 	/**
@@ -4108,7 +4285,9 @@ export class Sim {
 	private blocksFighters(handle: number): boolean {
 		const d = this.destruction;
 		const chunk = d?.chunkOf(handle);
-		if (d && chunk !== undefined) return !this.passing && d.state(chunk) === INTACT;
+		if (d && chunk !== undefined) {
+			return !this.passing && d.state(chunk) === INTACT && !(this.onSteps && d.isStep(chunk, this.onSteps));
+		}
 		const prop = this.props?.propOf(handle);
 		if (this.props && prop !== undefined) return !this.passing && this.props.blocks(handle);
 		return true;
@@ -4150,28 +4329,47 @@ export class Sim {
 
 	/**
 	 * How far a fighter could rise straight up from where they are before the top of them met anything solid to
-	 * fighters (a ceiling, a roof, a car's underside), up to `max`: along five lines up from the top of them, its
-	 * middle and round it. For setting someone's height directly (a throw letting go): never into a roof.
+	 * fighters (a ceiling, a roof, a car's underside, the flight of stairs over this one), up to `max`: all of them, but
+	 * for a few centimetres off their sides, so that what they're up against doesn't count. For setting someone's height
+	 * directly (a throw letting go): never into a roof.
 	 */
 	headroom(f: Readonly<FighterState>, max: number): number {
-		const top = f.pos.y + fighterHeight(f.def);
 		const r = f.def.radius * 0.85;
-		let first = max;
-		for (const [x, z] of UP) {
-			const ray = new RAPIER.Ray({ x: f.pos.x + x * r, y: top, z: f.pos.z + z * r }, { x: 0, y: 1, z: 0 });
-			const hit = this.world.castRay(
-				ray,
-				first,
-				true,
-				RAPIER.QueryFilterFlags.EXCLUDE_KINEMATIC | RAPIER.QueryFilterFlags.EXCLUDE_SENSORS,
-				undefined,
-				undefined,
-				undefined,
-				(c) => this.blocksFighters(c.handle),
-			);
-			if (hit) first = Math.min(first, hit.timeOfImpact);
-		}
-		return first;
+		const hit = this.world.castShape(
+			{ x: f.pos.x, y: f.pos.y + centreOffset(f.def) + f.def.radius - r, z: f.pos.z },
+			{ x: 0, y: 0, z: 0, w: 1 },
+			{ x: 0, y: 1, z: 0 },
+			new RAPIER.Capsule(f.def.halfHeight, r),
+			0,
+			max,
+			false,
+			RAPIER.QueryFilterFlags.EXCLUDE_KINEMATIC | RAPIER.QueryFilterFlags.EXCLUDE_SENSORS,
+			undefined,
+			undefined,
+			undefined,
+			(c) => this.blocksFighters(c.handle),
+		);
+		return hit ? hit.time_of_impact : max;
+	}
+
+	/** How far a fighter could go this way along the ground before any of them came up against something solid, up to `max`. */
+	private freeWay(f: Readonly<FighterState>, dirX: number, dirZ: number, max: number): number {
+		// (A little narrower than they are, and off whatever they're standing on.)
+		const hit = this.world.castShape(
+			{ x: f.pos.x, y: f.pos.y + centreOffset(f.def) + SKIN, z: f.pos.z },
+			{ x: 0, y: 0, z: 0, w: 1 },
+			{ x: dirX, y: 0, z: dirZ },
+			new RAPIER.Capsule(f.def.halfHeight - SKIN, f.def.radius - SKIN),
+			SKIN,
+			max,
+			false,
+			RAPIER.QueryFilterFlags.EXCLUDE_KINEMATIC | RAPIER.QueryFilterFlags.EXCLUDE_SENSORS,
+			undefined,
+			undefined,
+			undefined,
+			(c) => this.blocksFighters(c.handle),
+		);
+		return hit ? Math.max(0, hit.time_of_impact) : max;
 	}
 
 	/**
@@ -4449,6 +4647,8 @@ function isSolid(f: FighterState): boolean {
 	if (k === "launched" && f.action.landDamage !== undefined && f.action.frame < 12) return false;
 	// (Hurled at the far wall, they go through everything: the one who threw them too.)
 	if (k === "launched" && f.action.rocket) return false;
+	// (On down the stairs, they go past whoever's on them. Stood against, they were held there, bouncing.)
+	if (k === "launched" && f.action.onStairs) return false;
 	// (Tearing through, the opponent is knocked out of the way, not run up against.)
 	if (tearing(f)) return false;
 	// Getting up is solid: someone standing over them gets eased aside as they rise.
@@ -4494,6 +4694,8 @@ interface ChunkHit {
 	wall?: boolean;
 	/** Set when it was a floor inside a building, come down onto. */
 	floor?: boolean;
+	/** Set when it was the edge of a floor, or the side of a step of the stairs they're on. */
+	edge?: boolean;
 }
 
 /** A fighter's mass for shoving things, kg (times their weight). */

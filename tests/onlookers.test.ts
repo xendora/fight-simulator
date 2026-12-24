@@ -12,7 +12,7 @@ const city = cityArena();
 const standing = (arena: typeof city): Footprint[] =>
 	arena.structures
 		.filter((b) => !b.open)
-		.map((b) => ({ x: b.center.x, z: b.center.z, hx: b.size.x / 2, hz: b.size.z / 2 }));
+		.map((b) => ({ x: b.center.x, z: b.center.z, hx: b.size.x / 2, hz: b.size.z / 2, top: b.height }));
 const buildings = standing(city);
 
 /** The angle between two ways round (radians). */
@@ -88,6 +88,33 @@ describe("the crowd a round starts with", () => {
 				expect(there.filter((p) => off(p) <= GATHERED.ahead + 0.01).length / there.length).toBeGreaterThan(0.6);
 			}
 		}
+	});
+
+	it("watches a fight up on a roof from the street round it, a few steps out from its wall, and goes round with it", () => {
+		const place = STARTS.findIndex((s) => s.roof);
+		const { c, spawns } = starting(place, 3);
+		const [first = { x: 0, y: 0, z: 0 }] = spawns;
+		const under = buildings.find((b) => Math.abs(first.x - b.x) < b.hx && Math.abs(first.z - b.z) < b.hz);
+		if (!under) throw new Error("nobody's up on anything");
+		const off = (p: { x: number; z: number }) =>
+			Math.hypot(Math.max(0, Math.abs(p.x - under.x) - under.hx), Math.max(0, Math.abs(p.z - under.z) - under.hz));
+		const threats = spawns.map((s) => ({ x: s.x, y: s.y, z: s.z, speed: 0 }));
+		run(c, threats, 12);
+		const there = c.people.filter((p) => p.mood === "watch" && p.settled);
+		expect(there.length).toBeGreaterThan(12);
+		for (const p of there) {
+			expect(off(p)).toBeGreaterThan(1);
+			expect(off(p)).toBeLessThan(CROWD.ring[1] + 1);
+		}
+		// (On more than one side of it: there's one with next to no street, along the block's wall.)
+		const sides = new Set(
+			there.map((p) =>
+				Math.abs(p.x - under.x) - under.hx > Math.abs(p.z - under.z) - under.hz
+					? Math.sign(p.x - under.x)
+					: 2 * Math.sign(p.z - under.z),
+			),
+		);
+		expect(sides.size).toBeGreaterThan(1);
 	});
 
 	it("is the same every time, and goes on watching once the fight's on", () => {

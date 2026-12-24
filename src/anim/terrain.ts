@@ -1,6 +1,7 @@
 import type { V } from "./ik";
 import { keptArrays, type PutBack } from "./kept";
-import type { Levels } from "./kerbs";
+import type { Levels, Underfoot } from "./kerbs";
+import type { Flights } from "./treads";
 
 /**
  * The ground as something that breaks: a grid of heights that impacts dig
@@ -104,6 +105,7 @@ export class Terrain {
 	 * @param keep where buildings stand
 	 * @param soft ground that takes only a share (`give`) of a crater's depth: a building's ground floor
 	 * @param levels how low the roads lie under the pavements, square by square of the same grid (null: it's all one)
+	 * @param flights the stairs there are to go up from it
 	 */
 	constructor(
 		readonly half: number,
@@ -111,6 +113,7 @@ export class Terrain {
 		cell: number = TERRAIN.cell,
 		soft: readonly (Keep & { give: number })[] = [],
 		readonly levels: Levels | null = null,
+		readonly flights: Flights | null = null,
 	) {
 		this.cell = cell;
 		this.n = Math.round((half * 2) / cell);
@@ -443,6 +446,19 @@ export class Terrain {
 		return this.levels ? this.levels.glide(x, z) + this.dugFor(x, z, y) : this.dugFor(x, z, y);
 	}
 
+	/**
+	 * The same for either of the two of them, their feet at `y` as the simulation has them and so big round, with what's
+	 * underfoot there: the ground, or a flight of stairs.
+	 */
+	stand(x: number, y: number, z: number, radius: number, out: Stand): Stand {
+		const on = this.flights?.under(x, y, z, radius) ?? null;
+		out.levels = on ? on.treads : this.levels;
+		out.down = on ? on.down : this.settle(x, z, y);
+		out.level = on ? on.level : (this.levels?.glide(x, z) ?? 0);
+		out.low = on ? on.down : out.level;
+		return out;
+	}
+
 	/** The same for something hard, its underside at `y`: it goes over a kerb on its edge (`Levels.lead`), not by its middle. */
 	settleHard(x: number, z: number, y: number): number {
 		return this.levels ? this.levels.hard(x, z, y) + this.dugFor(x, z, y) : this.dugFor(x, z, y);
@@ -510,6 +526,18 @@ export class Terrain {
 		return top;
 	}
 }
+
+/** How somebody's drawn on what they stand on (see `Terrain.stand`; all m). */
+export interface Stand {
+	/** How much lower (or, on the lip of a crater, higher) than the simulation has them. */
+	down: number;
+	/** What's underfoot where that isn't all on one level, and how high it has them, against its own nought. */
+	levels: Underfoot | null;
+	level: number;
+	/** How much of `down` whatever they have in their hands goes down with them. */
+	low: number;
+}
+export const newStand = (): Stand => ({ down: 0, levels: null, level: 0, low: 0 });
 
 interface Turned extends V {
 	w: number;

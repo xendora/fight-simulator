@@ -42,7 +42,7 @@ import type { ActionKind, FighterState } from "./sim/fighter";
 import { Button, type InputFrame } from "./sim/input";
 import { FixedStepLoop } from "./sim/loop";
 import type { InputPair, Sim } from "./sim/sim";
-import { wreckOf } from "./sim/wreck";
+import { startIn, wreckOf } from "./sim/wreck";
 import { SlowMotion } from "./slowmo";
 
 export type ReplayState = "none" | "running" | "match" | "mismatch";
@@ -1136,8 +1136,10 @@ export class App {
 			const chosen = this.mode === "match" && this.kind === "match" ? placeOf(this.terms) : null;
 			const corner = this.mode === "match" && this.foe && (this.match?.round ?? 1) === 1 ? this.foe.corner : null;
 			const theirs = chosen ?? corner;
-			const start = this.mode === "training" ? this.trainingAt : settled ? 0 : (theirs ?? startFor(seed));
 			const goesOn = this.goesOn;
+			const asked = this.mode === "training" ? this.trainingAt : settled ? 0 : (theirs ?? startFor(seed));
+			// (Up on a roof, in a street that goes on from the round before, only if there's still a roof there.)
+			const start = goesOn ? startIn(this.sim, asked) : asked;
 			// Everything the round is built from, kept: the same round can be built again from it. (One being watched has it.)
 			const plan: RoundStart = this.taping?.start ?? {
 				seed,

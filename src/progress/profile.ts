@@ -231,8 +231,8 @@ export function loadProfile(store: Store | null): Profile {
 
 /**
  * The seed a visit starts from: the first is 1, and every fight begun since moves it on. (Five at a time: a match's
- * rounds have the seeds after it, so nothing comes round again next visit, and eight visits start in the eight places
- * a round can: see `startFor`. By the fights and not the clock: only the keeper reads the date.)
+ * rounds have the seeds after it, so nothing comes round again next visit, and as many visits as there are places a round
+ * can start in go through all of them: see `startFor`. By the fights and not the clock: only the keeper reads the date.)
  */
 export const visitSeed = (last: Readonly<LeftOff>): number => 1 + 5 * Math.max(0, Math.floor(last.begun));
 

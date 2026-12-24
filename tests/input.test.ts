@@ -429,6 +429,21 @@ describe("forward on the stick, as the camera goes round", () => {
 		expect(before).toBeGreaterThan(1.8);
 	});
 
+	it("stays where it was through a cut, however far round that went: they don't turn and run back the way they came", () => {
+		const p = player();
+		p.down("KeyW");
+		expect(ahead(p.frame(0.2, 0))).toBeCloseTo(0.2, 1);
+		for (let t = 0; t < 30; t++) expect(ahead(p.frame(0.2 + 2.6, 2.6))).toBeCloseTo(0.2, 1);
+		// (From there it's held as before, as the camera goes on round for a wall; and another cut's no different.)
+		for (let round = 2.6; round < 3.1; round += 0.05) expect(ahead(p.frame(0.2 + round, round))).toBeCloseTo(0.2, 1);
+		expect(ahead(p.frame(0.2 - 1.2, -1.2))).toBeCloseTo(0.2, 1);
+		// Let go of and pressed again, it's as the picture has it.
+		p.up("KeyW");
+		p.frame(0.2 - 1.2, -1.2);
+		p.down("KeyW");
+		expect(ahead(p.frame(0.2 - 1.2, -1.2))).toBeCloseTo(-1, 1);
+	});
+
 	it("goes by the picture again for another direction; a stick that's only not quite still is the same one", () => {
 		const p = player();
 		/** With the stick this far round from straight up (degrees, clockwise), and the camera gone round by 45. */

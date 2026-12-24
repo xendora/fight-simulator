@@ -416,13 +416,13 @@ export class PropView {
 
 	/**
 	 * Follow the simulation (between its last two ticks), and show each car's damage. `holds`: the two of them, for what
-	 * they have in their hands (how low the road has each: `level`).
+	 * they have in their hands (how low the road, or a flight of stairs, has each: `low`).
 	 */
 	update(
 		alpha: number,
 		dt = 0,
 		terrain: Terrain | null = null,
-		holds: readonly { readonly drawn: { readonly level?: number } }[] = [],
+		holds: readonly { readonly drawn: { readonly low?: number } }[] = [],
 	): void {
 		const s = this.props;
 		for (const [i, m] of this.meshes.entries()) {
@@ -451,7 +451,7 @@ export class PropView {
 			const q = this.q.slerp(this.qb, alpha);
 			if (terrain) {
 				// Set down onto the ground as it now is.
-				const lie = this.lying.of(i, terrain, at, PROP_SPECS[m.kind].half, q, holds[s.heldBy(i)]?.drawn.level);
+				const lie = this.lying.of(i, terrain, at, PROP_SPECS[m.kind].half, q, holds[s.heldBy(i)]?.drawn.low);
 				at.y += lie.up;
 				q.copy(lie.q);
 			}

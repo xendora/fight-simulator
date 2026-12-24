@@ -426,7 +426,7 @@ export function neighbours(structure: StructureDef): { chunk: number; side: numb
 	const beside: { chunk: number; side: number }[][] = chunks.map(() => []);
 	const p = { x: 0, y: 0, z: 0 };
 	for (const [i, c] of chunks.entries()) {
-		if (c.kind === "fitting" || c.kind === "column" || c.pane) continue;
+		if (c.kind === "fitting" || c.kind === "column" || c.kind === "stair" || c.pane) continue;
 		const lie = lieOf(c.half);
 		for (const side of SIDES) {
 			const across = side === SIDE.back || side === SIDE.on ? lie.u : lie.v;

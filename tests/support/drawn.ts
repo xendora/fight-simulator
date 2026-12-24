@@ -1,7 +1,7 @@
 import { Animator } from "../../src/anim/animator";
 import { Clearance } from "../../src/anim/clearance";
 import type { Step } from "../../src/anim/gait";
-import { posePair, SKIN } from "../../src/anim/pair";
+import { posePair, SKIN, standOn } from "../../src/anim/pair";
 import { type Joints, newJoints } from "../../src/anim/skeleton";
 import type { Terrain } from "../../src/anim/terrain";
 import type { ArenaDef } from "../../src/content/arena";
@@ -62,7 +62,7 @@ export class DrawnPair {
 		const poses = posePair(this.sim.fighters, this.animators, dt, this.shifts, null, this.ground);
 		for (const f of this.sim.fighters) {
 			const yaw = f.facing + this.animators[f.index].yawed;
-			const down = this.ground?.settle(f.pos.x, f.pos.z, f.pos.y) ?? 0;
+			const { down } = standOn(this.ground, f);
 			const at = { x: f.pos.x, y: f.pos.y - SKIN + down, z: f.pos.z, yaw, scale: bodyScale(f.def) };
 			const j = this.joints[f.index];
 			const shift = this.shifts[f.index];

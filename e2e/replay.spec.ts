@@ -231,9 +231,11 @@ test("one from a game with other rules is played through first, and watched only
 	const { same, rounds } = await seen(page);
 	expect(same).toBe(true);
 	expect(rounds).toEqual([{ winner: round.end.winner, how: round.end.how }]);
-	// One where the presses don't come to what they did: a press of theirs has gone, half way through.
+	// One where the presses don't come to what they did: a second of theirs has gone, half way through. (One press by
+	// itself may have come to nothing as it was.)
 	const at = round.log.findIndex((p, t) => t > round.log.length / 2 && p[1].buttons !== 0);
-	const log = round.log.map((p, t): InputPair => (t === at ? [p[0], { moveX: 0, moveZ: 0, buttons: 0 }] : p));
+	const none = { moveX: 0, moveZ: 0, buttons: 0 };
+	const log = round.log.map((p, t): InputPair => (t >= at && t < at + 60 ? [p[0], none] : p));
 	const changed: Tape = { ...tape, rounds: [{ ...round, log }] };
 	await page.evaluate(async (text) => {
 		const { lab } = window as unknown as { lab: Lab };

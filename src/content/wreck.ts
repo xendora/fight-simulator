@@ -6,8 +6,11 @@
 export const WRECK = {
 	/** The share of the rubble, and of the furniture that's been knocked about, that's left lying there after each round. */
 	left: 0.5,
-	/** What isn't where it was put is cleared away this near to either fighter's start, or to the line between them. */
-	clear: { rubble: 1.4, things: 1.6 },
+	/**
+	 * What isn't where it was put is cleared away this near to either fighter's start, or to the line between them. And up
+	 * on a roof there has to be all of it this near to that, or the round starts down beside it.
+	 */
+	clear: { rubble: 1.4, things: 1.6, roof: 0.8 },
 	/** A thing that has only been pushed about there goes back to its place, if there's this much room round it. */
 	room: 0.15,
 	/** How long it's all left to come to rest before anybody sees it, at most (ticks), and how still is still (m/s). */

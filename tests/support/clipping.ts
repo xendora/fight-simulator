@@ -4,7 +4,7 @@ import { CAPE_COLS, CAPE_ROWS, type Cape, type CapePlace } from "../../src/anim/
 import { capeOf, type WornCape } from "../../src/anim/capeSheet";
 import { CLEAR_TOLERANCE, Clearance } from "../../src/anim/clearance";
 import { groundOf } from "../../src/anim/groundOf";
-import { posePair, SKIN } from "../../src/anim/pair";
+import { posePair, SKIN, standOn } from "../../src/anim/pair";
 import { limpFrame, Ragdoll } from "../../src/anim/ragdoll";
 import { caughtIn, newCaught } from "../../src/anim/scarf";
 import { type Joints, newJoints, rotateBy } from "../../src/anim/skeleton";
@@ -24,8 +24,17 @@ import { WHOLE_ROUNDS } from "./limits";
 /** On open ground, clearance should only ever need small corrections; a big one means a pose or move is badly made. */
 const OPEN_GROUND_MAX_SHIFT = 0.35;
 
-/** A place to fight in: what it is, where each of the two starts (x and z), and how far up. */
-type Place = [string, [number, number], [number, number], number?];
+/** A place to fight in: what it is, where each of the two starts (x and z), and how far up: both of them, or each. */
+type Place = [string, [number, number], [number, number], (number | [number, number])?];
+
+/** Where a scene's two start. */
+const spawnsOf = ([, a, b, up = 0]: Place): [Vec3, Vec3] => {
+	const [ya, yb] = typeof up === "number" ? [up, up] : up;
+	return [
+		{ x: a[0], y: ya, z: a[1] },
+		{ x: b[0], y: yb, z: b[1] },
+	];
+};
 
 /**
  * Where the fights are. Each group is played by a file of its own, `clipping.<group>.test.ts` (the arena's by
@@ -73,6 +82,11 @@ export const PLACES = {
 		["in the city, across the kerb between the plaza and the road", [1, -10.4], [1.4, -11.7]],
 		["in the city, round a corner of a pavement, a barrier across its kerb", [3.2, -25.8], [4.2, -26.6]],
 	],
+	// On a flight of stairs, one of them a few steps up from the other: off the ground floor, and with a flight over it.
+	stairs: [
+		["in the city, on the stairs of the offices", [-22.33, 17.3], [-22.33, 16.1], [1.9, 3]],
+		["in the city, on the stairs of the hotel, two storeys up", [7.17, -23.4], [7.17, -22.2], [8.7, 7.75]],
+	],
 } satisfies Record<string, Place[]>;
 
 /** Every place there is, in order: which one it is has a say in who fights there. */
@@ -91,7 +105,7 @@ function lineup(seed: number, at: number): [FighterDef, FighterDef] {
 
 /** Where somebody's drawn (as `FighterView` has it): on the ground as that is under them. */
 function placeOf(f: Readonly<FighterState>, ground: Terrain | null): CapePlace {
-	const down = ground?.settle(f.pos.x, f.pos.z, f.pos.y) ?? 0;
+	const { down } = standOn(ground, f);
 	return { x: f.pos.x, y: f.pos.y - SKIN + down, z: f.pos.z, yaw: f.facing, scale: bodyScale(f.def) };
 }
 
@@ -196,14 +210,12 @@ export function neverClip(group: keyof typeof PLACES): void {
 
 	it.each(places)(
 		"a long fight %s never draws anyone inside anything",
-		async (where, a, b, up = 0) => {
+		async (...place) => {
+			const [where] = place;
 			const arena: ArenaDef = where.startsWith("in the city")
 				? cityArena({ brickwork: where.includes("brickwork") })
 				: testArena();
-			arena.spawns = [
-				{ x: a[0], y: up, z: a[1] },
-				{ x: b[0], y: up, z: b[1] },
-			];
+			arena.spawns = spawnsOf(place as Place);
 			// (What they're drawn on, as in the game: a city's roads lie lower than its pavements.)
 			const ground = isCity(arena) ? groundOf(arena) : null;
 			// (Each fighter's own, as in the game: a limb's bend is kept from one frame to the next.)
@@ -214,14 +226,19 @@ export function neverClip(group: keyof typeof PLACES): void {
 			] as const;
 			const open = where === "in the open";
 			const problems: string[] = [];
-			// Indoors, a fight is watched for as long as it stays in the building it started in (out in the
-			// street it is one of the fights above): more of them, so there's enough of it.
-			const home = where.includes("the apartments") ? (cityArena().structures[1]?.inside?.space ?? null) : null;
+			// Indoors, a fight is watched for as long as it stays in the building it started in, and upstairs on that floor
+			// (out in the street it is one of the fights above): more of them, so there's enough of it. One begun on some
+			// stairs, only while it's still somewhere near them: more again.
+			const stairs = where.includes("on the stairs");
+			const [, within] = /(?:room of|upstairs in|stairs of) the (\w+)/.exec(where) ?? [];
+			const home = cityArena().structures.find((s) => s.name.toLowerCase() === within)?.inside ?? null;
+			const least = stairs ? -1 : Math.min(...arena.spawns.map((s) => s.y)) - 1.5;
 			let indoors = 0;
+			let climbing = 0;
 			// How long capes were watched, and for how much of it one hung down the chest, not the back.
 			const worn = { ticks: 0, inFront: 0 };
 			const at = ALL.findIndex((p) => p[0] === where);
-			for (const seed of home ? [1, 2, 3, 4, 5, 6] : [1, 2]) {
+			for (const seed of Array.from({ length: stairs ? 16 : home ? 6 : 2 }, (_, i) => i + 1)) {
 				const sim = await Sim.create({ arena, seed, rules: { freeSuper: true }, fighters: lineup(seed, at) });
 				prepare(where, sim);
 				// Buildings count as solid while intact, and stop counting as they break.
@@ -233,7 +250,7 @@ export function neverClip(group: keyof typeof PLACES): void {
 				// Capes are part of the fighter: they're kept out of everything too.
 				const capes = sim.fighters.map((f) => capeOf(f.def));
 				const drawnAt: CapePlace[] = [];
-				for (let t = 0; t < 60 * 40; t++) {
+				for (let t = 0; t < 60 * (stairs ? 10 : 40); t++) {
 					const [f0, f1] = sim.fighters;
 					const props = sim.props ?? undefined;
 					sim.step([
@@ -248,16 +265,13 @@ export function neverClip(group: keyof typeof PLACES): void {
 					}
 					sim.winner = null;
 					if (home) {
+						const { min, max } = home.space;
 						const left = sim.fighters.some(
-							(f) =>
-								f.pos.x < home.min.x ||
-								f.pos.x > home.max.x ||
-								f.pos.z < home.min.z ||
-								f.pos.z > home.max.z ||
-								f.pos.y < up - 1.5,
+							({ pos: { x, y, z } }) => x < min.x || x > max.x || z < min.z || z > max.z || y < least,
 						);
 						if (left) break;
 						indoors++;
+						if (sim.fighters.some((f) => sim.destruction?.flightAt(f.pos.x, f.pos.y, f.pos.z))) climbing++;
 					}
 					const poses = posePair(sim.fighters, animators, DT, shifts, null, ground);
 					for (const f of sim.fighters) {
@@ -313,20 +327,19 @@ export function neverClip(group: keyof typeof PLACES): void {
 			expect(problems.slice(0, 10)).toEqual([]);
 			expect(worn.inFront / worn.ticks, "of the time, a cape hung down its wearer's chest").toBeLessThan(0.01);
 			if (home) expect(indoors).toBeGreaterThan(60 * 20);
+			if (stairs) expect(climbing).toBeGreaterThan(60 * 15);
 		},
 		WHOLE_ROUNDS,
 	);
 
 	it.each(places)(
 		"a knocked-out body gone limp %s stays out of everything",
-		async (where, a, b, up = 0) => {
+		async (...place) => {
+			const [where] = place;
 			const arena: ArenaDef = where.startsWith("in the city")
 				? cityArena({ brickwork: where.includes("brickwork") })
 				: testArena();
-			arena.spawns = [
-				{ x: a[0], y: up, z: a[1] },
-				{ x: b[0], y: up, z: b[1] },
-			];
+			arena.spawns = spawnsOf(place as Place);
 			const ground = isCity(arena) ? groundOf(arena) : null;
 			const problems: string[] = [];
 			let knockouts = 0;

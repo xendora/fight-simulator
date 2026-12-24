@@ -3,7 +3,7 @@ import { CLEAR_TOLERANCE } from "../src/anim/clearance";
 import type { Flourish, FlourishKey, FlourishMark } from "../src/anim/flourish";
 import { libraryOf } from "../src/anim/library";
 import { type ArenaDef, testArena } from "../src/content/arena";
-import { cityArena, STARTS } from "../src/content/city";
+import { cityArena, STARTS, standingAt } from "../src/content/city";
 import { type FighterDef, heroes } from "../src/content/fighters";
 import { plainArena } from "../src/content/plain";
 import { MATCH } from "../src/match";
@@ -220,16 +220,13 @@ describe("coming in, and having won", () => {
 				}
 			};
 			const all = heroes();
-			for (const [n, { by, at }] of STARTS.entries()) {
+			for (const [n, { by }] of STARTS.entries()) {
 				const pairing: [FighterDef, FighterDef] = [
 					all[n % all.length] as FighterDef,
 					all[(n + 1) % all.length] as FighterDef,
 				];
 				for (const fighters of [pairing, [pairing[1], pairing[0]] as [FighterDef, FighterDef]])
-					await watch(`by the ${by}`, fighters, cityArena(), [
-						{ x: at[0].x, y: 0, z: at[0].z },
-						{ x: at[1].x, y: 0, z: at[1].z },
-					]);
+					await watch(`by the ${by}`, fighters, cityArena(), standingAt(n));
 			}
 			for (const [n, def] of all.entries()) {
 				const other = all[(n + 1) % all.length] as FighterDef;

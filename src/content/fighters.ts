@@ -209,7 +209,7 @@ export function heroes(): Roster {
 			// his weight, his reach, blows that land for a third more than anyone's all the same, and nothing light to stop
 			// them, are worth a good deal already. At 1 he won 56 fights in a hundred, from each of the others.)
 			maxHp: 1050,
-			power: 0.93,
+			power: 0.95,
 			weight: 1.25,
 			strong: true,
 			armour: true,

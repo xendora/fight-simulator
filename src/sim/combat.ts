@@ -32,6 +32,7 @@ import {
 } from "../content/moves";
 import { CHARGE, CLAP, isOwnPower, POUNCE, POWER_KINDS, range, STOMP } from "../content/power";
 import { carrySpeed, LIFT, liftFrames, PUNT, releaseFrame, THROW } from "../content/props";
+import { STAIRS } from "../content/stairs";
 import { swingOf } from "../content/swings";
 import * as maths from "../maths";
 import { breakOutOfIt, burstMove } from "./burst";
@@ -127,6 +128,14 @@ export interface CombatContext {
 	fires?: Readonly<Fires>;
 	/** How far a fighter could rise straight up before the top of them met anything solid (up to max), if known. */
 	headroom?: (f: Readonly<FighterState>, max: number) => number;
+	/** How far a fighter could go along the ground (a unit vector) before the whole of them came up against anything solid (up to max), if known. */
+	freeWay?: (f: Readonly<FighterState>, dirX: number, dirZ: number, max: number) => number;
+	/** A fighter's been put somewhere (a throw letting go of them, a tackle), not moved there: that's where they go on from. */
+	placed?: (f: Readonly<FighterState>) => void;
+	/** The way down the flight of stairs a fighter's on, along the ground, and how high their feet are there; null if they aren't on one. */
+	stairs?: (f: Readonly<FighterState>) => Vec3 | null;
+	/** How high the slope of the stairs there is, by somebody whose feet are at `y`; null if there are none. */
+	slope?: (x: number, y: number, z: number) => number | null;
 	/** Half the width of the (square) arena, for moves that aim at its walls. */
 	arenaHalf?: number;
 	/** The height of the top of the arena's boundary walls. */
@@ -1416,6 +1425,14 @@ const MIN_LIFT = 4.5;
 /** Frames a stomp takes to reach full plunging speed. */
 const PLUNGE_RAMP = 3;
 
+/**
+ * What a stomp has just broken its way through costs it a frame, on its way up to speed: one begun with a roof right
+ * underfoot was stopped by it, and then went from a crawl to two thirds of its speed in a tick.
+ */
+export function plungeThrough(a: FighterState["action"]): void {
+	if (a.kind === "stomp" && a.plungeFrom !== undefined && a.frame - a.plungeFrom < PLUNGE_RAMP - 1) a.plungeFrom++;
+}
+
 /** Frames a pouncer takes to settle on top of the one they tackled. */
 const MOUNT_GLIDE = 6;
 
@@ -1440,6 +1457,27 @@ export function landFromFall(f: FighterState, wasGrounded: boolean, fallSpeed: n
 	ctx.events.push({ type: "land", tick: ctx.tick, who: f.index, point: { ...f.pos }, strength: impact });
 }
 
+/**
+ * Nobody lies on a flight of stairs: whoever's put down on one, or comes down on it off their feet, goes on down it to the
+ * foot, a bounce at a time (see `STAIRS.tumble`). True if that's what they're doing.
+ */
+export function tumbleOn(f: FighterState, ctx: CombatContext): boolean {
+	const way = ctx.stairs?.(f);
+	if (!way) return false;
+	const { along, up } = STAIRS.tumble;
+	const again = f.action.kind === "launched" && f.action.onStairs;
+	setAction(f, "launched");
+	f.action.bounced = true;
+	f.action.onStairs = true;
+	f.vel.x = way.x * along;
+	f.vel.z = way.z * along;
+	f.vel.y = up;
+	f.pos.y = Math.max(f.pos.y, way.y);
+	f.grounded = false;
+	ctx.events.push({ type: "land", tick: ctx.tick, who: f.index, point: { ...f.pos }, strength: again ? 0.25 : 0.45 });
+	return true;
+}
+
 /** Changes that depend on where the move put the fighter (landing). `input`: what they're pressing, to steer a roll by. */
 export function afterMove(f: FighterState, ctx: CombatContext, input?: InputFrame): void {
 	const a = f.action;
@@ -1451,6 +1489,7 @@ export function afterMove(f: FighterState, ctx: CombatContext, input?: InputFram
 			startRoll(f, input, ctx);
 			return;
 		}
+		if (tumbleOn(f, ctx)) return;
 		const speed = maths.hypot(f.vel.x, f.vel.z);
 		// Knocked flying hard: bounce once off the floor and carry on...
 		if (a.landDamage === undefined && !a.bounced && speed >= TUMBLE.bounceFrom) {
