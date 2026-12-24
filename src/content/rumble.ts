@@ -30,3 +30,10 @@ export const RUMBLE = {
 } as const satisfies Record<string, { light: Shake; heavy: Shake }>;
 
 export type Felt = keyof typeof RUMBLE;
+
+/**
+ * A phone has the one motor, and it's either on or off: so how hard a blow was is how long it's on for (ms), from the
+ * least it can be told to do to a knockout. (By a shake's own strength, from a jab's 0.3 to 1.5. Much longer than this
+ * and it's a phone ringing.)
+ */
+export const BUZZ = { least: 12, more: 44 } as const;

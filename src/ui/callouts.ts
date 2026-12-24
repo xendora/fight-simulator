@@ -247,6 +247,8 @@ export class Callouts {
 		Array(CALLS.rows).fill(null),
 		Array(CALLS.rows).fill(null),
 	];
+	/** How many of those places there's room for on each side: with buttons on the screen there may not be for all of them. */
+	room: readonly [number, number] = [CALLS.rows, CALLS.rows];
 	private readonly next: [{ call: Call; left: number } | null, { call: Call; left: number } | null] = [null, null];
 	private said = 0;
 
@@ -263,7 +265,7 @@ export class Callouts {
 
 	/** Find it a place: false if there's none to be had. */
 	private put(call: Call, side: 0 | 1): boolean {
-		const rows = this.up[side];
+		const rows = this.up[side].slice(0, this.room[side]);
 		// (The same again is up for longer, not twice.)
 		let at = rows.findIndex((r) => r?.call.text === call.text);
 		if (at < 0) at = rows.indexOf(null);
@@ -279,7 +281,7 @@ export class Callouts {
 			}
 		}
 		if (at < 0) return false;
-		rows[at] = { call, age: 0, id: ++this.said };
+		this.up[side][at] = { call, age: 0, id: ++this.said };
 		return true;
 	}
 

@@ -11,7 +11,7 @@ export interface Quality {
 	 * menus are the page's own, and stay sharp.)
 	 */
 	pixelRatio: number;
-	/** The most pixels it draws, however big the window is (see `pixelRatioFor`). */
+	/** The most pixels it draws, however big the window is (see `pixelRatioFor`; and `FEWEST_PIXELS`, however small). */
 	pixels: number;
 	/** Width of the sun's shadow map in pixels. */
 	shadowMap: number;
@@ -61,13 +61,22 @@ export const QUALITIES: Record<QualityName, Quality> = {
 };
 
 /**
+ * The fewest pixels worth drawing, on any setting, where the screen has them. (A phone's page is a small one, and its
+ * screen three times as sharp: at three-quarters of the page the whole fight was 633 pixels across, and in blocks. This
+ * is still well under what the next setting up draws on the smallest there are.)
+ */
+export const FEWEST_PIXELS = 300_000;
+
+/**
  * How many pixels to draw across for each of the page's own, on a screen that has `screen` of them: the setting's, or
- * fewer in a window so big that it'd come to more than the setting draws at all. (A 4K screen's page can be as many
- * pixels as the screen: without that, medium drew just as many there as high did, and low more than high does on most.)
+ * fewer in a window so big that it'd come to more than the setting draws at all, or more in one so small that there'd be
+ * next to nothing of it. (A 4K screen's page can be as many pixels as the screen: without that, medium drew just as many
+ * there as high did, and low more than high does on most.)
  */
 export function pixelRatioFor(q: Quality, width: number, height: number, screen: number): number {
-	const most = Math.sqrt(q.pixels / Math.max(1, width * height));
-	return Math.min(screen, q.pixelRatio, most);
+	const page = Math.max(1, width * height);
+	const wanted = Math.max(q.pixelRatio, Math.sqrt(FEWEST_PIXELS / page));
+	return Math.min(screen, wanted, Math.sqrt(q.pixels / page));
 }
 
 /** What the player picked: one of the settings, or leave it to the game. */

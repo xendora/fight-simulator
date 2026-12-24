@@ -4,6 +4,7 @@ import { GamepadSource, makeOf } from "./gamepad";
 import { type PlaysOn, takeUp } from "./inHand";
 import { boundTo, KEPT_KEYS, KeyboardSource, type PadSample } from "./keyboard";
 import { Latch } from "./latch";
+import { TouchSource } from "./touch";
 
 /** What a device that isn't theirs has to say. */
 const NOTHING: PadSample = { x: 0, y: 0, buttons: 0 };
@@ -38,12 +39,14 @@ const HOLD = { most: Math.PI / 3, same: (15 * Math.PI) / 180, fresh: (40 * Math.
 const PUSHED = 0.3;
 
 /**
- * Keyboard and gamepad merged into the same input frames the AI produces. With two people at the one screen, each has
- * a device of their own, and one of these that hears nothing else (`on`: see pair.ts).
+ * Keyboard, gamepad and touch screen merged into the same input frames the AI produces. With two people at the one
+ * screen, each has a device of their own, and one of these that hears nothing else (`on`: see pair.ts).
  */
 export class HumanController {
 	readonly keyboard: KeyboardSource;
 	readonly gamepad: GamepadSource;
+	/** The buttons on the screen, for whoever has nothing else (ui/touchPad.ts tells it what the fingers do). */
+	readonly touch = new TouchSource();
 	/** Block and running kept up for them, if they've asked for that. */
 	readonly latch = new Latch();
 	/** Is something being done to their fighter just now: a blow on them, or on their guard (see `Latch.give`)? */
@@ -54,9 +57,9 @@ export class HumanController {
 	private menu = false;
 	/** Buttons pressed for a menu and still held: nothing to the fight until they're let go of. */
 	private spent = 0;
-	/** Did a button go down in the last sample (with no menu up)? */
+	/** Did a button go down in the last sample (with no menu up)? (Or a finger, anywhere but on the stick.) */
 	pressed = false;
-	/** The gamepad last played with (its index), or -1 if the last thing pressed was on the keyboard. */
+	/** The gamepad last played with (its index), or -1 if the last thing pressed wasn't on one. */
 	onPad = -1;
 	/** Has one been played with at all, this visit? */
 	usedPad = false;
@@ -95,6 +98,8 @@ export class HumanController {
 	set inMenu(up: boolean) {
 		// (Going, by a press: that was the menu's too, and may not have been read yet.)
 		if (this.menu && !up) this.sample();
+		// (Coming up, it's over the buttons: no finger's on one any more.)
+		if (up && !this.menu) this.touch.drop();
 		this.menu = up;
 	}
 
@@ -133,16 +138,18 @@ export class HumanController {
 	private sample(): PadSample {
 		const k = typeof this.on === "number" ? NOTHING : this.keyboard.sample();
 		const p: PadSample | null = this.on === "keyboard" ? null : this.gamepad.sample();
-		const all = k.buttons | (p?.buttons ?? 0);
-		const fresh = (k.fresh ?? 0) | (p?.fresh ?? 0);
-		this.pressed = !this.menu && fresh !== 0;
+		const t = this.on === null ? this.touch.sample() : NOTHING;
+		const all = k.buttons | (p?.buttons ?? 0) | t.buttons;
+		const fresh = (k.fresh ?? 0) | (p?.fresh ?? 0) | (t.fresh ?? 0);
+		this.pressed = !this.menu && (fresh !== 0 || this.touch.pressed);
 		// (Let go of, or pressed again for the fight, a button is the fight's again.)
 		this.spent = this.menu ? (this.spent | fresh) & all : this.spent & all & ~fresh;
 		this.pickUp();
-		// (A button the gamepad still holds is held, whatever the keyboard did.)
-		this.taps = this.menu ? 0 : (k.taps ?? 0) & ~(p?.buttons ?? 0);
-		const x = k.x + (p?.x ?? 0);
-		const y = k.y + (p?.y ?? 0);
+		// (A button that one of them still holds is held, whatever was done on another.)
+		const held = (k.buttons & ~(k.taps ?? 0)) | (p?.buttons ?? 0) | (t.buttons & ~(t.taps ?? 0));
+		this.taps = this.menu ? 0 : all & ~held;
+		const x = k.x + (p?.x ?? 0) + t.x;
+		const y = k.y + (p?.y ?? 0) + t.y;
 		let buttons = all & ~this.spent;
 		if (!this.menu) {
 			// (With a menu up it's left as it is, like a guard they hold themselves: it's still there after.)
@@ -153,8 +160,8 @@ export class HumanController {
 	}
 
 	/**
-	 * Which of the two is in their hands: the one touched last, so what's held on one doesn't take it back from the
-	 * other. Everything on screen that names a key goes by it (see inHand.ts).
+	 * Which of them is in their hands: the one touched last, so what's held on one doesn't take it back from another.
+	 * Everything on screen that names a key goes by it (see inHand.ts), and whether there are buttons on the screen.
 	 */
 	private pickUp(): void {
 		const pad = this.gamepad.touched ? this.gamepad.pad : null;
@@ -168,8 +175,14 @@ export class HumanController {
 			this.onPad = pad.index;
 			this.usedPad = true;
 			takeUp(makeOf(pad.id));
-		}
+		} else if (this.touch.touched) this.byTouch();
 		this.keyed = false;
+	}
+
+	/** It's the screen they're playing with. */
+	byTouch(): void {
+		this.onPad = -1;
+		takeUp("touch");
 	}
 
 	/** (A key that's nothing to the game, one that turns the sound up, say, isn't playing with the keyboard.) */

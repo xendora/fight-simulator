@@ -24,7 +24,8 @@ const MAIN: readonly (readonly [Action, string])[] = [
 	["Dodge", "dodge"],
 ];
 
-const deviceOf = (on: PlaysOn): Device =>
+/** (Two people never have the one touch screen between them.) */
+const deviceOf = (on: PlaysOn): Exclude<Device, "touch"> =>
 	on === "keyboard" ? on : makeOf(connected().find((p) => p.index === on)?.id);
 
 /** What they've got: "keyboard", "gamepad", or with one each, "gamepad 2". */

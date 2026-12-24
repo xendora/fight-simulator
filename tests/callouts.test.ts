@@ -63,6 +63,25 @@ describe("which call-outs are up", () => {
 		expect(up(c)).toEqual(["Guard break", "Parry"]);
 	});
 
+	it("with buttons on the screen there's room for one on that side: one after another, and as many as ever on the other", () => {
+		const c = new Callouts();
+		c.room = [2, 1];
+		for (const side of [0, 1] as const) for (const text of ["Ducked", "Dodged"]) c.say(call(text, 1, side));
+		expect([up(c, 0), up(c, 1)]).toEqual([
+			["Ducked", "Dodged"],
+			["Ducked", ""],
+		]);
+		// (What matters more takes the one place there is, once that's been up long enough to be read.)
+		run(c, CALLS.least - 0.1);
+		c.say(call("Counter", 3, 1));
+		expect(up(c, 1)).toEqual(["Ducked", ""]);
+		run(c, 0.2);
+		expect(up(c, 1)).toEqual(["Counter", ""]);
+		c.room = [2, 2];
+		c.say(call("Parry", 2, 1));
+		expect(up(c, 1)).toEqual(["Counter", "Parry"]);
+	});
+
 	it("one there's no room for waits a moment for some, and is then let go", () => {
 		const c = new Callouts();
 		c.say(call("Counter", 3));

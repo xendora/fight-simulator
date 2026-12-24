@@ -12,7 +12,8 @@ import { StatsOverlay } from "./dev/statsOverlay";
 import { loadPad } from "./input/gamepad";
 import { inHand } from "./input/inHand";
 import { boundTo, keyFor, keysVersion, loadKeys } from "./input/keyboard";
-import { PadRumble, shakeOf } from "./input/rumble";
+import { PadRumble, PhoneBuzz, shakeOf } from "./input/rumble";
+import { touchOnly } from "./input/touchScreen";
 import { chosenLook } from "./lookChoice";
 import { paintedBy, paintingsReady } from "./paint/easel";
 import { Keeper } from "./progress/keeper";
@@ -41,8 +42,11 @@ import { ImpactFrame } from "./ui/impactFrame";
 import { KeyStrip } from "./ui/keyStrip";
 import { Menu } from "./ui/menu";
 import { MovieFrame, movieCard } from "./ui/movieFrame";
+import { onLeaving } from "./ui/phone";
 import { ProgressHud } from "./ui/progressHud";
 import { fitPage } from "./ui/size";
+import { TouchPad } from "./ui/touchPad";
+import { Upright } from "./ui/upright";
 import { WatchTag } from "./ui/watchTag";
 
 declare global {
@@ -144,14 +148,19 @@ export async function startGame(progress: (done: number, doing: string) => void)
 	};
 	app.eventListeners.push((events, a) => hear(events, a.sim));
 	app.restartListeners.push(() => sfx.reset());
-	// The gamepad shakes by them too, in the hands of whoever's fighting this one with it (with two playing, each one's own).
+	// The gamepad (or the phone) shakes by them too, in the hands of whoever's fighting this one with it (with two playing,
+	// each one's own).
 	const rumble = new PadRumble();
 	const rumbles = [rumble, new PadRumble()] as const;
+	const buzz = new PhoneBuzz();
 	app.eventListeners.push((events, a) => {
 		if (!a.settings.rumble) return;
 		if (a.pair) for (const i of [0, 1] as const) rumbles[i].shake(a.pair.pad(i), shakeOf(events, i));
 		else if (a.theirs && a.human.onPad >= 0) rumble.shake(a.human.gamepad.pad, shakeOf(events));
+		else if (a.theirs && inHand() === "touch") buzz.shake(shakeOf(events));
 	});
+	// (A phone has nothing but its screen, till something else is touched.)
+	if (touchOnly()) app.human.byTouch();
 	const menu = new Menu(element("menu"), app);
 	const movieFrame = new MovieFrame(document.body);
 	const makeFilm = async (scene: Scene, options: import("./movie/film").FilmOptions = {}): Promise<Blob> => {
@@ -303,6 +312,8 @@ export async function startGame(progress: (done: number, doing: string) => void)
 	const progressHud = new ProgressHud(element("hud"), app, keeper, hud);
 	const keyStrip = new KeyStrip(element("hud"), app, keeper);
 	const watchTag = new WatchTag(element("hud"), app);
+	const upright = new Upright(element("upright"), app);
+	const touchPad = new TouchPad(element("touch"), app, hud);
 	hud.knows = (what) => keeper.profile.tried.includes(what);
 	hud.onLearned = (what) => keeper.used(what);
 	menu.onSound = (what) => sfx.ui(what);
@@ -312,7 +323,9 @@ export async function startGame(progress: (done: number, doing: string) => void)
 	};
 	// (Turned on, it shakes once: that's what it's like, or this one can't.)
 	menu.onRumble = () => {
-		if (app.settings.rumble) rumble.shake(app.human.gamepad.pad, RUMBLE.given.heavy);
+		if (!app.settings.rumble) return;
+		if (inHand() === "touch") buzz.shake(RUMBLE.given.heavy);
+		else rumble.shake(app.human.gamepad.pad, RUMBLE.given.heavy);
 	};
 	// How loud the sound and the music are, remembered between visits. (They were once only on or off.)
 	const level = (key: string): number | null => {
@@ -340,8 +353,11 @@ export async function startGame(progress: (done: number, doing: string) => void)
 	const turnedOn = (key: string) => readSetting(store, key) === "on";
 	app.settings.size = level("fight.size") ?? 0;
 	app.settings.tapBlock = turnedOn("fight.tapBlock");
-	app.settings.tapRun = turnedOn("fight.tapRun");
+	// (On a phone, running is two taps of Dodge unless they've said otherwise: held down, it has the thumb that hits.)
+	app.settings.tapRun = readSetting(store, "fight.tapRun") === null ? touchOnly() : turnedOn("fight.tapRun");
 	app.settings.outlines = turnedOn("fight.outlines");
+	app.settings.touchBig = turnedOn("fight.touchBig");
+	app.settings.touchLeft = turnedOn("fight.touchLeft");
 	fitPage(app.settings.size);
 	const calls = new Calls(sfx);
 	/** The match (or movie) the music is playing for, and which piece of music that is. */
@@ -381,6 +397,8 @@ export async function startGame(progress: (done: number, doing: string) => void)
 		// (While a film is made, its frames get the titles drawn in: none over the page.)
 		movieFrame.update(filming ? null : movieCard(app));
 		menu.update();
+		upright.update(app.frameDt);
+		touchPad.update(upright.waits);
 		// The match's music, and its calls: driving while they fight, flat out in a deciding round or near the end.
 		const m = app.match;
 		const tense =
@@ -395,6 +413,7 @@ export async function startGame(progress: (done: number, doing: string) => void)
 		// (Played with a gamepad alone, the browser may not have let the sound start: the menus say what will.)
 		const silent = menu.open && sfx.refused && (sfx.soundOn || sfx.musicOn);
 		if (quiet.hidden === silent) quiet.hidden = !silent;
+		if (silent) quiet.textContent = inHand() === "touch" ? "Tap for sound" : "Press any key for sound";
 		const movie = app.movie;
 		const playing = m !== null && m.phase === "fight";
 		// The music carries on through a match: quieter between rounds, then building again with the fight. A new
@@ -489,6 +508,9 @@ export async function startGame(progress: (done: number, doing: string) => void)
 	// Still to be seen, but nobody's at the controls: another window has the keyboard, or the gamepad they were playing
 	// with has gone. The fight waits, if it's one somebody was playing (not one to watch).
 	window.addEventListener("blur", () => menu.away());
+	onLeaving(() => {
+		if (!menu.open) menu.escape();
+	});
 	window.addEventListener("gamepaddisconnected", (e) => {
 		if (app.pair ? app.pair.has(e.gamepad.index) : e.gamepad.index === app.human.onPad) menu.away();
 	});

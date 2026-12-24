@@ -1,4 +1,4 @@
-import { type Felt, RUMBLE, type Shake } from "../content/rumble";
+import { BUZZ, type Felt, RUMBLE, type Shake } from "../content/rumble";
 import { showWeight } from "../render/impact";
 import type { SimEvent } from "../sim/events";
 
@@ -56,30 +56,63 @@ export function shakeOf(events: readonly SimEvent[], me: 0 | 1 = 0): Shake | nul
 	return hardest;
 }
 
+/** What's being shaken does one at a time, and the last it's asked for: so a lighter one never cuts a harder one short. */
+class Turn {
+	/** The shake that's on: how hard, and till when. */
+	private on = { force: 0, until: 0 };
+
+	/** @param now a clock (ms) */
+	constructor(private readonly now: () => number) {}
+
+	/** May this one be asked for, for so long? (It's taken to be, then.) */
+	take(s: Shake, ms: number): boolean {
+		const t = this.now();
+		if (t < this.on.until && force(s) < this.on.force) return false;
+		this.on = { force: force(s), until: t + ms };
+		return true;
+	}
+}
+
 /**
  * The gamepad shaking in the player's hands. It goes by the fight's events and nothing else, and only in a fight of
  * their own that they're playing with one (game.ts sees to that). Not every gamepad can, nor every browser: then
  * nothing comes of it, and nobody's told.
  */
 export class PadRumble {
-	/** The shake that's on: how hard, and till when. */
-	private on = { force: 0, until: 0 };
+	private readonly turn: Turn;
 
 	/** @param now a clock (ms) */
-	constructor(private readonly now: () => number = () => performance.now()) {}
+	constructor(now: () => number = () => performance.now()) {
+		this.turn = new Turn(now);
+	}
 
-	/** Shake it. A lighter one never cuts a harder one short: a pad does one at a time, and the last it's asked for. */
+	/** Shake it. */
 	shake(pad: Gamepad | null, s: Shake | null): void {
-		if (!pad || !s) return;
-		const t = this.now();
-		if (t < this.on.until && force(s) < this.on.force) return;
-		const actuator: GamepadHapticActuator | null | undefined = pad.vibrationActuator;
-		if (typeof actuator?.playEffect !== "function") return;
-		this.on = { force: force(s), until: t + s.ms };
+		const actuator: GamepadHapticActuator | null | undefined = pad?.vibrationActuator;
+		if (!s || typeof actuator?.playEffect !== "function" || !this.turn.take(s, s.ms)) return;
 		try {
 			const params = { startDelay: 0, duration: s.ms, strongMagnitude: s.strong, weakMagnitude: s.weak };
 			// (It may say no only later: the pad has gone, or can't.)
 			Promise.resolve(actuator.playEffect("dual-rumble", params)).catch(() => {});
 		} catch {}
+	}
+}
+
+/** Can this one buzz in the hand at all? (An iPhone's browser won't.) */
+export const canBuzz = (): boolean => typeof navigator.vibrate === "function";
+
+/** The phone they're playing on, shaking in their hands: by the same events, under the same switch, as long as it's hard. */
+export class PhoneBuzz {
+	private readonly turn: Turn;
+
+	/** @param now a clock (ms) */
+	constructor(now: () => number = () => performance.now()) {
+		this.turn = new Turn(now);
+	}
+
+	shake(s: Shake | null): void {
+		if (!s || !canBuzz()) return;
+		const ms = Math.round(BUZZ.least + BUZZ.more * force(s));
+		if (this.turn.take(s, ms)) navigator.vibrate(ms);
 	}
 }

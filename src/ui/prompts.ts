@@ -1,19 +1,24 @@
 import type { App } from "../app";
 import { fighterHeight } from "../content/fighters";
 import { swingOf } from "../content/swings";
-import type { Device } from "../input/inHand";
-import { type Action, keyFor } from "../input/keyboard";
+import { type Device, inHand } from "../input/inHand";
+import { type Action, breakKeys, hurlKeys, keyFor } from "../input/keyboard";
+import { roomAt, type TouchLayout } from "../input/touch";
 import { canBurst } from "../sim/burst";
 import type { SimEvent } from "../sim/events";
 import type { FighterState } from "../sim/fighter";
 import { canBreak } from "../sim/grab";
 import type { Sim } from "../sim/sim";
 import { pop } from "./pop";
+import { pageSize } from "./size";
 
 /** How far off something to pick up is pointed out, in the lesson on it (metres). */
 const LIFT_FROM = 14;
 /** What's said over it goes over their own head too, if they're no further to one side of it than this (a share of the picture's width). */
 const LIFT_CLEAR = 0.08;
+
+/** How high one of these lines is, at most (px). */
+const LINE = 28;
 
 /** What whoever's playing is told how to do, till they've done it once (`Profile.tried`). */
 export type Taught = "Burst" | "Lift" | "Throw" | "Swing";
@@ -27,9 +32,24 @@ export function taught(e: Readonly<SimEvent>): { who: 0 | 1; what: Taught } | nu
 	return null;
 }
 
+/** What there is to get out of just now, if anything: somebody's hands (while there's still time), or being hit. */
+export function wayOut(sim: Sim, who: 0 | 1): "hold" | "combo" | null {
+	const me = sim.fighters[who];
+	if (canBreak(me, sim.fighters[(1 - who) as 0 | 1])) return "hold";
+	return canBurst(me, { tick: sim.tick, freeSuper: sim.rules.freeSuper === true }) ? "combo" : null;
+}
+
+/** Is there all it takes for a super hurl, but for somebody to throw? */
+export function hurlReady(sim: Sim, who: 0 | 1): boolean {
+	const me = sim.fighters[who];
+	return (sim.rules.freeSuper === true || me.super >= 1) && sim.tick >= me.superRest;
+}
+
 /** A line somewhere in the picture, there while it says something. (The page is only touched when what it says changes.) */
 class Line {
 	private text = "";
+	/** Half as wide as it's drawn (px). */
+	private half = 0;
 
 	constructor(readonly el: HTMLElement) {}
 
@@ -43,12 +63,18 @@ class Line {
 		this.el.hidden = html === "";
 		if (!html) return;
 		this.el.innerHTML = html;
+		this.half = (this.el.offsetWidth / 2) * pageSize();
 		pop(this.el);
 	}
 
-	/** Its place in the picture (shares of it, from the top left). */
-	at(x: number, y: number): void {
-		this.el.style.left = `${x * 100}%`;
+	/** Its place in the picture (shares of it, from the top left): beside the buttons on the screen, where they'd be over it. */
+	at(x: number, y: number, page: TouchLayout | null): void {
+		let across = x;
+		if (page) {
+			const [from, to] = roomAt(page, y * page.height - LINE / 2, LINE / 2);
+			across = Math.max(from + this.half, Math.min(to - this.half, x * page.width)) / page.width;
+		}
+		this.el.style.left = `${across * 100}%`;
 		this.el.style.top = `${y * 100}%`;
 	}
 }
@@ -105,14 +131,13 @@ export class Prompts {
 	update(sim: Sim, playing: boolean, dt: number, on?: Device): void {
 		this.on = on;
 		const me = sim.fighters[this.who];
-		const them = sim.fighters[(1 - this.who) as 0 | 1];
 		if (!playing) {
-			this.ready(sim, me, dt);
+			this.ready(sim, dt);
 			for (const l of this.all) l.write("");
 			return;
 		}
 		this.line.write(this.forSuper(sim, me, dt));
-		this.breakOut(sim, me, them);
+		this.breakOut(sim, me);
 		this.pickUp(sim, me);
 	}
 
@@ -121,10 +146,9 @@ export class Prompts {
 	}
 
 	/** Is the super hurl there? (And for a few seconds from when the meter fills, that's worth saying.) */
-	private ready(sim: Sim, me: Readonly<FighterState>, dt: number): boolean {
-		const free = sim.rules.freeSuper === true;
-		const ready = (free || me.super >= 1) && sim.tick >= me.superRest;
-		if (ready && !this.wasReady && !free) this.superFor = 4;
+	private ready(sim: Sim, dt: number): boolean {
+		const ready = hurlReady(sim, this.who);
+		if (ready && !this.wasReady && !sim.rules.freeSuper) this.superFor = 4;
 		this.wasReady = ready;
 		this.superFor = Math.max(0, this.superFor - dt);
 		return ready;
@@ -136,11 +160,14 @@ export class Prompts {
 	 * second.) With something in their hands, what can be done with that.
 	 */
 	private forSuper(sim: Sim, me: Readonly<FighterState>, dt: number): string {
-		const ready = this.ready(sim, me, dt);
+		const ready = this.ready(sim, dt);
 		if (me.action.kind === "carry") return this.inHands(me);
 		if (!ready) return "";
-		if (me.action.kind === "hold") return `${this.key("Jump")} super hurl`;
-		return this.superFor > 0 ? `Super hurl ready · ${this.key("Grab")} grab them, then ${this.key("Jump")}` : "";
+		const [hold, hurl] = hurlKeys(this.on).map((k) => `<kbd>${k}</kbd>`);
+		if (me.action.kind === "hold") return `${hurl} super hurl`;
+		if (this.superFor <= 0) return "";
+		// (On a touch screen it's the same button both times, and there's less room to say so.)
+		return hold === hurl ? `Super hurl: ${hold} twice` : `Super hurl ready · ${hold} grab them, then ${hurl}`;
 	}
 
 	/** With something overhead: what can be done with it, each till they've done it once. */
@@ -156,23 +183,27 @@ export class Prompts {
 	 * meter to break out of that, the same: but only till they've done it, or it would be there for a quarter of every
 	 * fight.
 	 */
-	private breakOut(sim: Sim, me: Readonly<FighterState>, them: Readonly<FighterState>): void {
-		const text = canBreak(me, them)
-			? `${this.key("Grab")} break free`
-			: this.outOfCombo(sim, me)
-				? `${this.key("Block")}+${this.key("Grab")} break out`
-				: "";
+	private breakOut(sim: Sim, me: Readonly<FighterState>): void {
+		const way = wayOut(sim, this.who);
+		const keys = breakKeys(this.on);
+		// (Out of somebody's hands it's Grab alone. On a touch screen the one button's for either.)
+		const text =
+			way === "hold"
+				? `<kbd>${keys.at(-1)}</kbd> break free`
+				: // (And in a combo from its second blow: one is no combo.)
+					way === "combo" && me.comboHits >= 2 && !this.knows("Burst")
+					? `${keys.map((k) => `<kbd>${k}</kbd>`).join("+")} break out`
+					: "";
+		this.breaker.write(text);
 		if (text) {
 			const at = this.app.view.toScreen({ ...me.pos, y: me.pos.y + fighterHeight(me.def) + 0.35 });
-			this.breaker.at(at.x, at.y);
+			this.breaker.at(at.x, at.y, this.page);
 		}
-		this.breaker.write(text);
 	}
 
-	/** Is this the moment to tell them about breaking out of a combo? (From its second blow: one is no combo.) */
-	private outOfCombo(sim: Sim, me: Readonly<FighterState>): boolean {
-		if (me.comboHits < 2 || this.knows("Burst")) return false;
-		return canBurst(me, { tick: sim.tick, freeSuper: sim.rules.freeSuper === true });
+	/** Where the buttons are, if they're what's played on. */
+	private get page(): TouchLayout | null {
+		return inHand() === "touch" ? this.app.human.touch.layout : null;
 	}
 
 	/**
@@ -190,13 +221,11 @@ export class Prompts {
 		}
 		const at = i >= 0 ? sim.props?.position(i) : null;
 		const on = at && this.app.view.inPicture({ ...at, y: (sim.props?.top(i) ?? at.y) + 0.2 });
-		if (!on) text = "";
-		else {
-			// (Never over whoever it's for, standing on this side of it: over their head, then.)
-			const head = this.app.view.toScreen({ ...me.pos, y: me.pos.y + fighterHeight(me.def) + 0.1 });
-			const across = Math.abs(on.x - head.x) < LIFT_CLEAR;
-			this.lifter.at(on.x, across ? Math.min(on.y, head.y) : on.y);
-		}
-		this.lifter.write(text);
+		this.lifter.write(on ? text : "");
+		if (!on) return;
+		// (Never over whoever it's for, standing on this side of it: over their head, then.)
+		const head = this.app.view.toScreen({ ...me.pos, y: me.pos.y + fighterHeight(me.def) + 0.1 });
+		const across = Math.abs(on.x - head.x) < LIFT_CLEAR;
+		this.lifter.at(on.x, across ? Math.min(on.y, head.y) : on.y, this.page);
 	}
 }

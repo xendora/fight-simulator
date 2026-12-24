@@ -3,6 +3,7 @@ import { adviceOn } from "../content/coach";
 import { wordsOf } from "../content/lessons";
 import { MOVES, type MoveId } from "../content/moves";
 import { rankName } from "../content/score";
+import { inHand } from "../input/inHand";
 import { type Action, keyFor, keysOf, keysVersion, oneKeyFor, withKeys } from "../input/keyboard";
 import type { Match } from "../match";
 import { doesGoal, GOAL_KINDS, goalWords } from "../progress/goals";
@@ -189,9 +190,11 @@ export class ProgressHud {
 		].join("");
 		const worst = r?.beaten?.[0];
 		const advice = worst ? adviceOn(worst) : null;
+		// (On a touch screen, anywhere on it.)
+		const on = inHand() === "touch" ? "Tap for the next round" : `<kbd>${keyFor(NEXT_ROUND)}</kbd> Next round`;
 		this.card.innerHTML = `<h3>Round ${m.round}</h3><b>${points(s.score)}</b><em>${
 			s.bestRank > 0 ? rankName(s.bestRank) : "no style rank"
-		}</em><table>${rows}</table>${advice ? `<p class="coach">${advice.what} ${withKeys(advice.answer)}</p>` : ""}${m.decided ? "" : this.goals(m.results)}${this.app.skips && !m.decided ? `<p class="hint"><kbd>${keyFor(NEXT_ROUND)}</kbd> Next round</p>` : ""}`;
+		}</em><table>${rows}</table>${advice ? `<p class="coach">${advice.what} ${withKeys(advice.answer)}</p>` : ""}${m.decided ? "" : this.goals(m.results)}${this.app.skips && !m.decided ? `<p class="hint">${on}</p>` : ""}`;
 	}
 
 	/** The goals up, with those a round of this match has done already. (They're paid for, and others set, once it's over.) */
@@ -223,7 +226,7 @@ export class ProgressHud {
 		this.lessonKey = key;
 		const drill = this.app.drill !== null;
 		const what = this.app.situations ? "Situation" : "Lesson";
-		const { title, say } = wordsOf(lesson, this.app.sim.fighters[0].def.moveset);
+		const { title, say } = wordsOf(lesson, this.app.sim.fighters[0].def.moveset, inHand() === "touch");
 		const pips =
 			lesson.check === "move"
 				? `<p class="lesson-count">${run.count} of ${lesson.need} m</p>`

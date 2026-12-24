@@ -6,7 +6,7 @@ import { unfought } from "../tests/support/fights";
 /**
  * The menus: every screen leads back to where it was opened from, fits the window it's in with all of its buttons in
  * reach of the keys, and is kept apart from the fight behind it; and with only a touch screen there's a way out of
- * everything. (Most of it needs no fight, so none is built: see `still`.)
+ * everything. (Most of it needs no fight, so none is built: see `still`. A fight on one is touch.spec.ts's.)
  */
 
 type Handle = NonNullable<Window["__fight"]>;
@@ -531,16 +531,17 @@ test("a gamepad alone starts the sound, or the menu says what will", async ({ pa
 test.describe("with nothing but a touch screen", () => {
 	test.use({ hasTouch: true, isMobile: true, viewport: { width: 844, height: 390 } });
 
-	test("the title says first what can be done, and there's a way back to it from everything", async ({ page }) => {
+	test("the title leads with playing, as anywhere else, and there's a way back to it from everything", async ({
+		page,
+	}) => {
 		await load(page, "&look=gritty");
 		await still(page);
-		// Opened at its top, the line's in view over the list, and the list starts with what there is to watch.
-		const notice = await page.getByText("This game is played with a keyboard or a gamepad").boundingBox();
-		const list = await page.locator("#menu nav").boundingBox();
-		if (!notice || !list) throw new Error("no title");
-		expect(notice.y).toBeGreaterThanOrEqual(0);
-		expect(notice.y + notice.height).toBeLessThanOrEqual(list.y);
-		expect(await page.locator("#menu nav button").first().textContent()).toBe("Movies");
+		// (All there is on it, but what takes two things to play with; and nothing about keys.)
+		const list = await page.locator("#menu nav button").allTextContents();
+		expect(list.slice(0, 3)).toEqual(["Learn to fight", "Today's fight", "Fight"]);
+		expect(list).toHaveLength(12);
+		expect(list).not.toContain("Two players");
+		await expect(page.locator("#menu .menu-hint")).toHaveCount(0);
 		const pause = page.getByRole("button", { name: "Pause", exact: true });
 		await expect(pause).toBeHidden();
 		const modes: [string, string[]][] = [
@@ -551,7 +552,7 @@ test.describe("with nothing but a touch screen", () => {
 			["match", ["Fight", "Fight!"]],
 			["match", ["Ladder", "Start the climb"]],
 			["match", ["Survival", "Start"]],
-			["trial", ["Challenges", "J J J K"]],
+			["trial", ["Challenges", "Punch Punch Punch Kick"]],
 			["lesson", ["Challenges", "Parry the second blow"]],
 			["training", ["Training"]],
 		];

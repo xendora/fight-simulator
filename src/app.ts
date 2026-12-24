@@ -17,6 +17,7 @@ import { Heat } from "./heat";
 import { HumanController } from "./input/humanController";
 import type { PlaysOn } from "./input/inHand";
 import { Pair } from "./input/pair";
+import { plightOf } from "./input/touch";
 import { CINEMATIC, MATCH, Match } from "./match";
 import { Coach } from "./progress/coach";
 import type { Daily } from "./progress/daily";
@@ -211,13 +212,16 @@ export interface DevSettings {
 	flashes: boolean;
 	/** How much blows shake the camera, 0 (they leave it alone) to 1 (Options' slider). */
 	shake: number;
-	/** Does a gamepad shake as blows land (see content/rumble.ts)? */
+	/** Does a gamepad (or a phone) shake as blows land (see content/rumble.ts)? */
 	rumble: boolean;
 	/** How big the words and bars are, on the menus and over the fight: 0 (as ever) to 1 (half as big again: `sizeOf`). */
 	size: number;
 	/** Block, tapped, stays up; and Dodge, tapped twice, is a run (see input/latch.ts). */
 	tapBlock: boolean;
 	tapRun: boolean;
+	/** The buttons on a touch screen: bigger, and under the left thumb with the stick under the right (see input/touch.ts). */
+	touchBig: boolean;
+	touchLeft: boolean;
 	/** A line round each fighter in their side's own colour (see content/outlines.ts). */
 	outlines: boolean;
 	/** The light plain matches and cinematic mode are fought in: changing from match to match, or one (see content/lights.ts). */
@@ -280,6 +284,8 @@ export class App {
 		size: 0,
 		tapBlock: false,
 		tapRun: false,
+		touchBig: false,
+		touchLeft: false,
 		outlines: false,
 		light: "changes",
 	};
@@ -923,7 +929,12 @@ export class App {
 	private watchKeys(buttons: number): void {
 		const pressed = buttons & ~this.watchHeld;
 		this.watchHeld = buttons;
-		if (!this.watching || !(pressed & Button.Punch)) return;
+		if (pressed & Button.Punch) this.watchNext();
+	}
+
+	/** Watch the fight from the next place there is to. */
+	watchNext(): void {
+		if (!this.watching) return;
 		const next = WATCHED_FROM.indexOf(this.watching.from) + 1;
 		this.watchFrom(WATCHED_FROM[next % WATCHED_FROM.length] as WatchedFrom);
 	}
@@ -1464,12 +1475,15 @@ export class App {
 		return this.pair?.players ?? [this.human];
 	}
 
-	/** What's to be kept up for the player, if they've asked (see `Latch`), and whether a blow's being felt just now. */
+	/** What's to be kept up for the player, if they've asked (see `Latch`), whether a blow's being felt just now, and what a button on the screen goes by. */
 	private keepUp(): void {
 		for (const [i, p] of this.controllers.entries()) {
 			p.latch.block = this.settings.tapBlock;
 			p.latch.run = this.settings.tapRun;
-			p.felt = FELT.has(this.sim.fighters[i as 0 | 1].action.kind);
+			const { kind } = this.sim.fighters[i as 0 | 1].action;
+			p.felt = FELT.has(kind);
+			p.touch.plight = plightOf(kind);
+			p.touch.anywhere = this.match?.phase === "roundOver";
 		}
 	}
 

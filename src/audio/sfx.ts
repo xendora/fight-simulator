@@ -167,8 +167,9 @@ export class Sfx {
 	} | null = null;
 
 	constructor(target: Window) {
-		target.addEventListener("keydown", this.wake);
-		target.addEventListener("pointerdown", this.wake);
+		// (A mouse's button counts as it goes down, and a finger only as it comes up.)
+		for (const pressed of ["keydown", "pointerdown", "pointerup", "touchend", "click"])
+			target.addEventListener(pressed, this.wake);
 	}
 
 	/**

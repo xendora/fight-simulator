@@ -20,6 +20,8 @@ import {
 	ACTIONS,
 	type Action,
 	boundTo,
+	breakKeys,
+	hurlKeys,
 	keyFor,
 	keyName,
 	keysToSave,
@@ -30,6 +32,8 @@ import {
 	resetKeys,
 } from "../input/keyboard";
 import { BACK, CROSS, DPAD, PAD_BACK, PAD_PICK, padPicture, START, STICK } from "../input/padPictures";
+import { canBuzz } from "../input/rumble";
+import { touchOnly } from "../input/touchScreen";
 import type { Keeper } from "../progress/keeper";
 import { browserStore, exportCode, importCode, readSetting, writeSetting } from "../progress/profile";
 import { TRIALS } from "../progress/trial";
@@ -44,6 +48,7 @@ import type { ButtonName } from "../sim/input";
 import { CANT, checkingScreen, fightsScreen, sentScreen, watchedScreen, watchPause } from "./fightsScreen";
 import { frontPage } from "./frontPage";
 import { moveListHtml } from "./hud";
+import { intoFight } from "./phone";
 import {
 	type Btn,
 	challengesScreen,
@@ -67,6 +72,7 @@ import {
 import { PLAYERS, type SeatKey, Seats } from "./seats";
 import { fitPage, SIZE } from "./size";
 import { namedRow, termsBox, termsScreen } from "./termsScreen";
+import { touchDrawing } from "./touchDrawing";
 import { padGone, twoScreen, versusSaid } from "./twoScreen";
 
 type Screen =
@@ -162,16 +168,6 @@ function slider(which: keyof typeof LEVELS, level: number): string {
 	return `<div class="volume"><span>${label}</span>${step(-1, "−", less)}<i class="meter" role="meter" aria-label="${label}" aria-valuemin="${from}" aria-valuemax="${to}" aria-valuenow="${now}"><b style="width:${Math.round(level * 100)}%"></b></i>${step(1, "+", more)}<span class="num">${now === 0 ? "off" : `${now}%`}</span></div>`;
 }
 
-/** A touch screen and nothing else to play with: no keyboard (no fine pointer to go with one) and no gamepad. */
-function touchOnly(): boolean {
-	const pads = typeof navigator.getGamepads === "function" ? navigator.getGamepads() : [];
-	return (
-		matchMedia("(pointer: coarse)").matches &&
-		!matchMedia("(any-pointer: fine)").matches &&
-		!pads.some((p) => p?.connected)
-	);
-}
-
 /** What the practice dummy can be told to do, in training. */
 const DUMMY_DOES: Partial<Record<DummyMode, string>> = {
 	stand: "Stands still",
@@ -209,8 +205,17 @@ export function controls(): [string, string][] {
 		moveKeys(),
 	];
 	const powers = heroes().map((h) => `${h.name}'s ${POWER_NAMES[OWN_POWER[h.moveset]].name.toLowerCase()}`);
+	const touch = inHand() === "touch";
+	const [hold, hurl] = hurlKeys();
 	return [
-		[MV, inHand() === "keyboard" ? "Move" : `Move (or ${CROSS})`],
+		[
+			MV,
+			touch
+				? "Move: put a thumb down anywhere on that side, and slide it the way you want to go"
+				: inHand() === "keyboard"
+					? "Move"
+					: `Move (or ${CROSS})`,
+		],
 		[J, "Jump (hold to leap higher, up to 8 m)"],
 		[`${P} / ${K}`, "Punch / kick (hold to charge; → or ← with it for other starters)"],
 		[G, `Grab, then ${P} throw, ${K} takedown or ${G} again to hurl them into a building · → ${G} pounce`],
@@ -219,8 +224,14 @@ export function controls(): [string, string][] {
 			`${G}, then ${(["Tear", "Clap", "Dodge"] as const).map((a) => oneKeyFor(a)).join(" / ")}`,
 			`In the clinch: headbutt (dazes) / your hero's own / drive them into a wall (aim with ${MV})`,
 		],
-		[`${G}, then ${J}`, "Super hurl, for the whole SUPER bar: through everything, to the far wall"],
-		[`${L} + ${G}, being hit`, "Break out of a combo, for a third of the SUPER bar"],
+		[
+			`${hold}, then ${touch ? "again" : hurl}`,
+			"Super hurl, for the whole SUPER bar: through everything, to the far wall",
+		],
+		[
+			`${breakKeys().join(" + ")}, being hit`,
+			`Break out of a combo, for a third of the SUPER bar${touch ? " (or straight away, out of a grab)" : ""}`,
+		],
 		[
 			`${G}, then ${P} / ${K}`,
 			"By a crate, a bench, a car or a bystander: pick it up, then swing it / throw it (a van takes Basalt)",
@@ -249,8 +260,9 @@ export function controls(): [string, string][] {
 		[`${P} / ${K}, sprinting`, "Running strike: Battering Ram / Comet Knee (the longer the run, the harder it lands)"],
 		[T, "Tear through: a dash through whatever is in the way (walls, cars), on the ground or in the air"],
 		[C, `Your hero's own power (hold to gather it): ${powers.join(", ")}`],
-		[keyFor("moves"), "Full move list"],
-		[keyFor("pause"), "Pause"],
+		// (On a touch screen it's in the pause menu.)
+		...(touch ? [] : [[keyFor("moves"), "Full move list"] satisfies [string, string]]),
+		[keyFor("pause"), touch ? "Pause, and the full move list" : "Pause"],
 	];
 }
 
@@ -280,7 +292,9 @@ export class Menu {
 	/** The key last pressed, while it's down; and one still down from before such a screen came up, which is nothing to it. */
 	private down = "";
 	private heldOver = "";
-	/** With nothing but a touch screen, the way out of a fight: up whenever no menu is. */
+	/** Was it a finger that was last put down on the page (and not a mouse)? */
+	private byFinger = false;
+	/** On a touch screen, the way out of a fight: up whenever no menu is. */
 	private readonly pauseButton: HTMLElement | null;
 	/** What a button did, for a screen reader (see `tell`): what it was last told, and when it's to be told what's new. */
 	private readonly teller: HTMLElement | null;
@@ -371,11 +385,20 @@ export class Menu {
 		this.el = el;
 		this.level = app.settings.difficulty;
 		this.chosen = { look: app.settings.look, bricks: app.settings.brickwork };
+		window.addEventListener("pointerdown", (e) => (this.byFinger = e.pointerType !== "mouse"), true);
 		el.addEventListener("click", (e) => {
-			// (A button pressed by a key or the gamepad is a click with no count to it; the mouse's always has one.)
-			if (e.detail === 0 && this.settling) return;
-			const b = (e.target as HTMLElement).closest("button");
-			if (b?.dataset.do) this.act(b.dataset.do, b.dataset.arg);
+			// (A button pressed by a key or the gamepad is a click with no count to it; a mouse's or a finger's has one, but
+			// only the mouse is never still in the fight that a screen came up over.)
+			if ((e.detail === 0 || this.byFinger) && this.settling) return;
+			const what = (e.target as HTMLElement).closest("button")?.dataset;
+			if (!what?.do) return;
+			const by = e.detail > 0 && this.byFinger;
+			this.act(what.do, what.arg);
+			if (!by) return;
+			// (Into a fight: a phone has the whole of its screen for it, held sideways.)
+			if (!this.open) intoFight();
+			// (Said once it's done: what's written here goes by it, and may be written again.)
+			app.human.byTouch();
 		});
 		// (Heard before anything else hears it, `key` included: a key still held from the fight repeats, and picks
 		// nothing by it.)
@@ -400,6 +423,11 @@ export class Menu {
 		this.teller = document.getElementById("menu-said");
 		this.pauseButton = document.getElementById("touch-pause");
 		this.pauseButton?.addEventListener("click", () => this.escape());
+		// (To the browser, a tap with another finger down, on the stick, is no click: so a finger's is told by its coming up.)
+		this.pauseButton?.addEventListener("touchstart", (e) => e.preventDefault(), { passive: false });
+		this.pauseButton?.addEventListener("pointerup", (e) => {
+			if (e.pointerType !== "mouse") this.escape();
+		});
 	}
 
 	/** The player's progress, now it's loaded: a match is chosen starting from the last one's hero, opponent and level. */
@@ -428,7 +456,7 @@ export class Menu {
 		this.deafUntil = 0;
 		// (What's pressed from here on is the menu's, or the fight's again.)
 		this.app.inMenu = screen !== "none";
-		if (this.pauseButton) this.pauseButton.hidden = screen !== "none" || !touchOnly();
+		this.showPause();
 		this.el.hidden = screen === "none";
 		this.el.dataset.screen = screen;
 		this.written = this.html(screen);
@@ -448,6 +476,12 @@ export class Menu {
 		const more = () => body.classList.toggle("more", this.unread(body, 1) > READ.end);
 		body.addEventListener("scroll", more, { passive: true });
 		more();
+	}
+
+	/** The pause button's there with no menu up and the screen in hand. */
+	private showPause(): void {
+		const on = !this.open && inHand() === "touch";
+		if (this.pauseButton && this.pauseButton.hidden === on) this.pauseButton.hidden = !on;
 	}
 
 	/**
@@ -527,6 +561,7 @@ export class Menu {
 		// (Where it's the keys that are being changed, picking up the gamepad is all that press does: what was chosen was a key.)
 		const other = this.open && this.namedAt !== keysVersion;
 		if (other) this.changeOver();
+		this.showPause();
 		this.readPads(gone || (other && this.screen === "keys"));
 		if (gone) this.show("pause");
 		else if (this.screen === "two") this.seated();
@@ -813,7 +848,7 @@ export class Menu {
 	/** A button of the gamepad in hand, as it's drawn. */
 	private padName(button: number): string {
 		const make = inHand();
-		return make === "keyboard" ? "" : padPicture(button, make);
+		return make === "keyboard" || make === "touch" ? "" : padPicture(button, make);
 	}
 
 	/**
@@ -1462,6 +1497,8 @@ export class Menu {
 			case "tapRun":
 			case "outlines":
 			case "rumble":
+			case "touchBig":
+			case "touchLeft":
 				app.settings[what] = !app.settings[what];
 				remember(`fight.${what}`, app.settings[what] ? "on" : "off");
 				if (what === "rumble") this.onRumble?.();
@@ -1567,8 +1604,9 @@ export class Menu {
 		);
 	}
 
-	/** How to get about the menus, on the device in hand. */
+	/** How to get about the menus, on the device in hand (nothing: on a touch screen they're pressed). */
 	private waysRound(): string {
+		if (inHand() === "touch") return "";
 		if (inHand() === "keyboard") return "W S or ↑ ↓ to choose · Enter or J to pick · or use a gamepad";
 		return `${STICK} or ${CROSS} to choose · ${this.padName(PAD_PICK)} to pick · ${this.padName(PAD_BACK)} to go back`;
 	}
@@ -1582,21 +1620,18 @@ export class Menu {
 			case "title": {
 				// (The lessons first for someone who hasn't been through them; after Training once they have.)
 				const learned = readSetting(browserStore(), "fight.learned") === "1";
-				// (With only a touch screen, what there is to do is watch: that first, and why said over it.)
-				const touch = touchOnly();
-				const learn = btn("Learn to fight", "lesson", { first: !learned && !touch });
-				const films = btn("Movies", "movie", { first: touch });
-				const show = btn("Cinematic mode", "cinematic");
+				const learn = btn("Learn to fight", "lesson", { first: !learned });
+				const ways = this.waysRound();
 				return `<div class="menu-title"><h1>FIGHT<br><span>SIMULATOR</span></h1>
 					${this.titleNote ? `<p class="menu-hint warn" role="alert">${this.titleNote}</p>` : ""}
-					${touch ? '<p class="menu-hint warn needs">This game is played with a keyboard or a gamepad. With only a touch screen you can watch it: the movies and cinematic mode.</p>' : ""}
 					${keeper ? titleGreeting(keeper) : ""}
-					<nav>${touch ? films + show : ""}${learned ? "" : learn}${keeper ? btn("Today's fight", "daily", { first: learned && !touch }) : ""}${btn("Fight", "select", { first: learned && !keeper && !touch })}${
-						touch ? "" : btn("Two players", "two")
+					<nav>${learned ? "" : learn}${keeper ? btn("Today's fight", "daily", { first: learned }) : ""}${btn("Fight", "select", { first: learned && !keeper })}${
+						// (Two people need two things to play with: a phone alone has one.)
+						touchOnly() ? "" : btn("Two players", "two")
 					}${
 						keeper ? `${btn("Ladder", "ladder")}${btn("Survival", "survival")}${btn("Challenges", "challenges")}` : ""
-					}${btn("Training", "training")}${learned ? learn : ""}${touch ? "" : show + films}${keeper ? btn("Records", "records") : ""}${btn("Controls", "controls")}${btn("Options", "options")}</nav>
-					${touch ? "" : `<p class="menu-hint">${this.waysRound()}</p>`}</div>`;
+					}${btn("Training", "training")}${learned ? learn : ""}${btn("Cinematic mode", "cinematic")}${btn("Movies", "movie")}${keeper ? btn("Records", "records") : ""}${btn("Controls", "controls")}${btn("Options", "options")}</nav>
+					${ways ? `<p class="menu-hint">${ways}</p>` : ""}</div>`;
 			}
 			case "select": {
 				const bar = (label: string, n: number) =>
@@ -1649,18 +1684,39 @@ export class Menu {
 			case "terms":
 				return termsScreen(this.terms, btn);
 			case "controls": {
-				const [other, change] = inHand() === "keyboard" ? ["a gamepad's", "keys"] : ["the keyboard's", "buttons"];
+				const touch = inHand() === "touch";
+				const keys = inHand() === "keyboard";
+				const other = touch
+					? "A gamepad will do as well, or a keyboard"
+					: `For ${keys ? "a gamepad's" : "the keyboard's"}, press something on it`;
 				return panel(
 					`<h2>Controls</h2>
+					<div class="drawn">${touch ? touchDrawing(app.settings.touchLeft) : ""}
 					<table>${controls()
 						.map(([k, v]) => `<tr><td class="keys">${k}</td><td>${v}</td></tr>`)
-						.join("")}</table>
-					<p class="menu-note">For ${other}, press something on it: what's written here, and everywhere else, goes by whichever you last touched.</p>
+						.join("")}</table></div>
+					<p class="menu-note">${other}: what's written here, and everywhere else, goes by whichever you last touched.</p>
 					<p class="menu-note">A block beats a strike, until it's worn through. A grab beats a block, and a slower strike close up. A quick punch beats a grab. Two or more hits in a row pay a combo bonus, and the riskier the blow that opens them, the more.</p>`,
-					`<nav class="row">${btn("Back", "back", { first: true, row: "go" })}${btn("Full move list", "moves", { row: "go" })}${btn(`Change ${change}`, "keys", { row: "go" })}</nav>`,
+					`<nav class="row">${btn("Back", "back", { first: true, row: "go" })}${btn("Full move list", "moves", { row: "go" })}${btn(touch ? "Buttons" : `Change ${keys ? "keys" : "buttons"}`, "keys", { row: "go" })}</nav>`,
 				);
 			}
 			case "keys": {
+				// (There's nothing to set on a screen but how big its buttons are, and which thumb they're under.)
+				if (inHand() === "touch") {
+					const { touchBig, touchLeft } = app.settings;
+					return panel(
+						`<h2>Buttons</h2>
+						<nav class="row">${btn(`Size: ${touchBig ? "bigger" : "usual"}`, "touchBig", { row: "buttons" })}${btn(
+							`Under your ${touchLeft ? "left" : "right"} thumb`,
+							"touchLeft",
+							{ row: "buttons" },
+						)}</nav>
+						${touchDrawing(touchLeft)}
+						<p class="menu-note">Bigger is as much bigger as your screen has room for. The stick's wherever you put your other thumb down.</p>`,
+						`<nav class="row">${btn("Back", "controls", { first: true, row: "go" })}</nav>`,
+						"narrow",
+					);
+				}
 				const pad = inHand() !== "keyboard";
 				const one = pad ? "button" : "key";
 				const rows = (pad ? ACTIONS.filter((a) => a.action in PAD) : ACTIONS)
@@ -1701,6 +1757,8 @@ export class Menu {
 			case "options": {
 				const q = app.settings.quality;
 				const graphics = q === "auto" ? `auto (${app.view.quality.name})` : q;
+				// (What shakes as blows land: the gamepad, once there's been one, or a phone, where the browser can.)
+				const shakes = app.human.usedPad ? "Gamepad rumble" : inHand() === "touch" && canBuzz() ? "Vibration" : "";
 				return panel(
 					`<h2>Options</h2>
 					<nav>${btn(`Graphics: ${graphics}`, "quality", { first: true })}${btn(
@@ -1710,7 +1768,7 @@ export class Menu {
 						`Camera: ${app.settings.camera === "chase" ? "behind you" : "side on"}`,
 						"camera",
 					)}${
-						app.human.usedPad ? btn(`Gamepad rumble: ${app.settings.rumble ? "on" : "off"}`, "rumble") : ""
+						shakes ? btn(`${shakes}: ${app.settings.rumble ? "on" : "off"}`, "rumble") : ""
 					}${btn("Accessibility", "access")}</nav>
 					${this.reloadDue ? `<p class="menu-note" data-said><b>That changes once you're back at the title:</b> it restarts the game, and this fight counts.</p>` : ""}
 					${slider("sound", app.settings.soundVolume)}${slider("music", app.settings.musicVolume)}

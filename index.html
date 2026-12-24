@@ -2,7 +2,7 @@
 <html lang="en">
 	<head>
 		<meta charset="utf-8" />
-		<meta name="viewport" content="width=device-width, initial-scale=1" />
+		<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
 		<title>Fight Simulator</title>
 		<meta name="description" content="A superhero fighting game in the browser: smash through a city, one on one against the AI." />
 		<meta name="theme-color" content="#0b0d14" />
@@ -195,6 +195,8 @@
 		<div id="game"></div>
 		<div id="impact" class="impact"></div>
 		<div id="hud"></div>
+		<div id="touch" class="touch" hidden></div>
+		<p id="upright" class="upright" role="status" hidden>Turn your phone sideways to play</p>
 		<button id="touch-pause" class="touch-pause" type="button" aria-label="Pause" hidden></button>
 		<div id="menu" class="menu" hidden></div>
 		<p id="menu-said" class="unseen" role="status"></p>

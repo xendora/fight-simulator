@@ -1,8 +1,8 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { testArena } from "../src/content/arena";
 import { MOVES, type MoveId, totalFrames } from "../src/content/moves";
-import { RUMBLE, type Shake } from "../src/content/rumble";
-import { PadRumble, shakeOf } from "../src/input/rumble";
+import { BUZZ, RUMBLE, type Shake } from "../src/content/rumble";
+import { PadRumble, PhoneBuzz, shakeOf } from "../src/input/rumble";
 import type { SimEvent } from "../src/sim/events";
 import { setAction } from "../src/sim/fighter";
 import { Button, makeInput, NEUTRAL } from "../src/sim/input";
@@ -182,5 +182,48 @@ describe("the gamepad in their hands", () => {
 		} finally {
 			process.off("unhandledRejection", failed);
 		}
+	});
+});
+
+describe("the phone in their hands", () => {
+	const light: Shake = { strong: 0.1, weak: 0.2, ms: 60 };
+	const heavy: Shake = { strong: 1, weak: 0.8, ms: 300 };
+	afterEach(() => vi.unstubAllGlobals());
+
+	it("has the one motor, on or off: how hard a blow was is how long for, and never long", () => {
+		const buzzed: number[] = [];
+		vi.stubGlobal("navigator", { vibrate: (ms: number) => buzzed.push(ms) });
+		let now = 0;
+		const phone = new PhoneBuzz(() => now);
+		const all = Object.values(RUMBLE).flatMap(({ light, heavy }) => [light, heavy]);
+		for (const s of [light, heavy, ...all]) {
+			now += 1000;
+			phone.shake(s);
+		}
+		expect(buzzed).toHaveLength(2 + all.length);
+		expect(buzzed[1]).toBeGreaterThan(2 * (buzzed[0] as number));
+		expect(Math.min(...buzzed)).toBeGreaterThanOrEqual(BUZZ.least);
+		expect(Math.max(...buzzed)).toBeLessThanOrEqual(90);
+	});
+
+	it("a light blow never cuts a heavy one short, and one with nothing to do says nothing", () => {
+		const buzzed: number[] = [];
+		vi.stubGlobal("navigator", { vibrate: (ms: number) => buzzed.push(ms) });
+		let now = 0;
+		const phone = new PhoneBuzz(() => now);
+		phone.shake(null);
+		expect(buzzed).toEqual([]);
+		phone.shake(heavy);
+		now += 10;
+		phone.shake(light);
+		expect(buzzed).toHaveLength(1);
+		now += 500;
+		phone.shake(light);
+		expect(buzzed).toHaveLength(2);
+	});
+
+	it("an iPhone's browser won't: nothing's asked of it", () => {
+		vi.stubGlobal("navigator", {});
+		expect(() => new PhoneBuzz(() => 0).shake(heavy)).not.toThrow();
 	});
 });

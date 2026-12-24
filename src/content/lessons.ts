@@ -38,8 +38,9 @@ export type LessonCheck =
 /**
  * One step of the guided first fight: one button at a time, against the
  * practice dummy. What it's called, what to do (a key written as its
- * action's name in braces, {Punch}, and {Move} for the four that move: each
- * shown as it's set), what counts and how many of it, and what the dummy does
+ * action's name in braces, {Punch}, {Move} for the four that move, and {Break}
+ * for whatever breaks out of being hit: each shown as it's set), what counts
+ * and how many of it, and what the dummy does
  * meanwhile. (A drill is one of these on its own: see `src/content/coach.ts`.
  * The situations are a list of their own: see `src/content/situations.ts`.)
  */
@@ -48,15 +49,18 @@ export interface Lesson {
 	say: string;
 	/** What to do where that's each hero's own to know: said to whoever plays them, under its own name (see `wordsOf`). */
 	own?: Readonly<Record<OwnPower, string>>;
+	/** What to do on a touch screen, where that's something else ({Hurl} is a button there). */
+	touch?: string;
 	check: LessonCheck;
 	need: number;
 	dummy: DummyMode;
 }
 
-/** What a lesson is called and says to whoever's playing with this set of moves. */
-export function wordsOf(lesson: Lesson, set: Moveset): { title: string; say: string } {
+/** What a lesson is called and says to whoever's playing with this set of moves (`touch`: on a touch screen). */
+export function wordsOf(lesson: Lesson, set: Moveset, touch = false): { title: string; say: string } {
 	const power = OWN_POWER[set];
-	return lesson.own ? { title: POWER_NAMES[power].name, say: lesson.own[power] } : lesson;
+	if (lesson.own) return { title: POWER_NAMES[power].name, say: lesson.own[power] };
+	return touch && lesson.touch ? { title: lesson.title, say: lesson.touch } : lesson;
 }
 
 /**
@@ -70,6 +74,8 @@ export const LESSONS: readonly Lesson[] = [
 	{
 		title: "Move",
 		say: "{Move} to walk. Forward is always toward the dummy, wherever the camera is. Walk up to it.",
+		touch:
+			"Put a thumb down by {Move}, anywhere on that side, and slide it: you walk that way. Up is always toward the dummy. Walk up to it.",
 		check: "move",
 		need: 4,
 		dummy: "stand",
@@ -153,7 +159,9 @@ export const LESSONS: readonly Lesson[] = [
 	},
 	{
 		title: "Break out",
-		say: "The dummy throws strings now. In the middle of being hit, press {Block} and {Grab} together: it throws the two of you apart, for one of the three parts of the SUPER bar under your health. Break out twice.",
+		say: "The dummy throws strings now. In the middle of being hit, press {Break}: it throws the two of you apart, for one of the three parts of the SUPER bar under your health. Break out twice.",
+		touch:
+			"The dummy throws strings now. In the middle of being hit, press {Break}: it throws the two of you apart, for a third of the SUPER bar. Break out twice.",
 		check: "breakOut",
 		need: 2,
 		dummy: "string",
@@ -161,6 +169,8 @@ export const LESSONS: readonly Lesson[] = [
 	{
 		title: "Super hurl",
 		say: "All three parts of the SUPER bar are a super hurl: grab them with {Grab} and press {Jump}. You swing them round and throw them through everything, to the far wall. It's full now.",
+		touch:
+			"All three parts of the SUPER bar are a super hurl: {Hurl} beside them takes hold of them, and pressed again throws them through everything, to the far wall. It's full now.",
 		check: "superHurl",
 		need: 1,
 		dummy: "stand",

@@ -5,8 +5,9 @@ import { byHand, type Frames } from "./support";
 
 /**
  * Playing with a gamepad (a made-up one, an Xbox one by what it says it is): everything on screen names its buttons,
- * and none of the keyboard's keys; they're changed with it alone; and it shakes as blows land. The frames are run one
- * by one here with nothing drawn, since what's looked at is all in the page.
+ * and none of the keyboard's keys (nor either's, on a phone: the buttons there are on that); they're changed with it
+ * alone; and it shakes as blows land. The frames are run one by one here with nothing drawn, since what's looked at is
+ * all in the page.
  */
 
 type Handle = NonNullable<Window["__fight"]>;
@@ -84,30 +85,44 @@ const KEYS = /(?<![\w'â€™.])(J|K|I|L|U|N|M|W|S|D|Esc|Enter|Space|Shift)(?![\w'â€
 interface Read {
 	where: string;
 	words: string;
-	/** How many of a gamepad's buttons are pictured in it. */
-	pictures: number;
+	/** The buttons pictured in it, by what a screen reader calls them. */
+	pictures: string[];
 }
 
-test("the lessons, the HUD and the menus name the buttons of whichever's in hand, and nothing of the other's", async ({
-	page,
-}) => {
-	await begin(page);
-	const read = await page.evaluate(
-		async ({ GRAB, tape }) => {
+/** Everything there is to be read that names what to press, place by place, with each of these in hand. */
+async function everywhere(page: Page, devices: ("gamepad" | "keyboard" | "phone")[]): Promise<Record<string, Read[]>> {
+	return page.evaluate(
+		async ({ devices, GRAB, tape }) => {
 			const { app, keeper } = window.__fight as Handle;
 			const { lab } = window as unknown as { lab: Lab };
-			const read: Record<string, Read[]> = { gamepad: [], keyboard: [] };
+			const read: Record<string, Read[]> = Object.fromEntries(devices.map((d) => [d, []]));
 			for (const [device, seen] of Object.entries(read)) {
 				/** What's to be seen in this part of the page, now. */
 				const look = async (where: string, css: string) => {
 					await lab.frames(1);
 					for (const el of document.querySelectorAll(css)) {
 						if (!el.checkVisibility()) continue;
-						seen.push({ where, words: lab.words(el), pictures: el.querySelectorAll(".pad-pic").length });
+						const pictures = [...el.querySelectorAll(".pad-pic")].map((p) => p.getAttribute("aria-label") ?? "");
+						seen.push({ where, words: lab.words(el), pictures });
 					}
 				};
-				const [touch, pause, grab] =
-					device === "gamepad"
+				/** A finger put down on something, and taken off it. */
+				const tap = async (what: string) => {
+					const all = [...document.querySelectorAll("#touch-pause, #touch .touch-button")];
+					const at = all.find((b) => b.textContent === what)?.getBoundingClientRect();
+					if (!at) throw new Error(`nothing says ${what || "pause"}`);
+					const [clientX, clientY] = [at.x + at.width / 2, at.y + at.height / 2];
+					const on = document.elementFromPoint(clientX, clientY);
+					for (const type of ["pointerdown", "pointerup"]) {
+						const finger = { pointerId: 3, pointerType: "touch", bubbles: true, clientX, clientY };
+						on?.dispatchEvent(new PointerEvent(type, finger));
+						await lab.frames(1);
+					}
+				};
+				const phone = device === "phone";
+				const [touch, pause, grab] = phone
+					? [() => lab.frames(1), () => tap(""), () => tap("Grab")]
+					: device === "gamepad"
 						? [() => lab.press(13), () => lab.press(9), () => lab.press(1, 1)]
 						: [() => lab.key("ArrowDown"), () => lab.key("Escape"), () => lab.key("KeyI")];
 				const home = async () => {
@@ -124,9 +139,12 @@ test("the lessons, the HUD and the menus name the buttons of whichever's in hand
 				await lab.pick("closeMoves");
 				await lab.pick("keys");
 				await look("changing keys", "#menu");
-				await lab.pick("rebind", "Clap");
-				await look("changing one", "#menu");
-				await lab.pick("rebind", "Clap");
+				// (On a screen there's only how big they are, and which thumb they're under.)
+				if (!phone) {
+					await lab.pick("rebind", "Clap");
+					await look("changing one", "#menu");
+					await lab.pick("rebind", "Clap");
+				}
 				await lab.pick("controls");
 				await lab.pick("back");
 				await lab.pick("options");
@@ -259,19 +277,62 @@ test("the lessons, the HUD and the menus name the buttons of whichever's in hand
 			}
 			return read;
 		},
-		{ GRAB: Button.Grab, tape: unfought(0) },
+		{ devices, GRAB: Button.Grab, tape: unfought(0) },
 	);
-	const places = (r: Read[]) => [...new Set(r.map((x) => x.where))];
+}
+
+const places = (r: Read[]) => [...new Set(r.map((x) => x.where))];
+
+test("the lessons, the HUD and the menus name the buttons of whichever's in hand, and nothing of the other's", async ({
+	page,
+}) => {
+	await begin(page);
+	const read = await everywhere(page, ["gamepad", "keyboard"]);
 	expect(places(read.gamepad ?? [])).toHaveLength(45);
 	expect(places(read.keyboard ?? [])).toEqual(places(read.gamepad ?? []));
 	for (const { where, words, pictures } of read.gamepad ?? []) {
 		expect(words.match(KEYS) ?? [], `${where}, with a gamepad: ${words}`).toEqual([]);
-		expect(pictures, `${where}, with a gamepad: ${words}`).toBeGreaterThan(0);
+		expect(pictures.length, `${where}, with a gamepad: ${words}`).toBeGreaterThan(0);
 	}
 	for (const { where, words, pictures } of read.keyboard ?? []) {
-		expect(pictures, `${where}, with the keyboard`).toBe(0);
+		expect(pictures, `${where}, with the keyboard`).toEqual([]);
 		expect(words.match(KEYS) ?? [], `${where}, with the keyboard: ${words}`).not.toEqual([]);
 	}
+});
+
+test.describe("on a phone", () => {
+	test.use({ hasTouch: true, isMobile: true, viewport: { width: 844, height: 390 } });
+
+	test("they name the buttons there are on the screen, and nothing that isn't there", async ({ page }) => {
+		await page.goto("/?quality=low&look=comic");
+		await ready(page);
+		const read = (await everywhere(page, ["phone"])).phone ?? [];
+		// (What there isn't on one: a hint in the menus, keys to change, the strip of the main keys, training's debug keys.)
+		expect(places(read)).toHaveLength(38);
+		const there = new Set([
+			"Punch",
+			"Kick",
+			"Grab",
+			"Block",
+			"Jump",
+			"Dodge",
+			"Tear",
+			"Clap",
+			"Break",
+			"Hurl",
+			"Pause",
+		]);
+		there.add("the stick");
+		// (And with nothing on them to press: what's to be set of the buttons, and a fight that's only being watched.)
+		const bare = ["changing keys", "a fight watched again"];
+		for (const { where, words, pictures } of read) {
+			expect(words.match(KEYS) ?? [], `${where}: ${words}`).toEqual([]);
+			for (const p of pictures) expect(there, where).toContain(p);
+			expect(pictures.length === 0, `${where}: ${words}`).toBe(bare.includes(where));
+		}
+		expect(new Set(read.flatMap((r) => r.pictures))).toEqual(there);
+		expect(read.find((r) => r.where === "the round's card")?.words).toMatch(/Tap for the next round$/);
+	});
 });
 
 test("a button changed with the gamepad alone plays, is named, and is still set on the next visit", async ({

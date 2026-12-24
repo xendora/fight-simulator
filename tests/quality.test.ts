@@ -1,5 +1,13 @@
 import { describe, expect, it } from "vitest";
-import { AutoQuality, pixelRatioFor, QUALITIES, QUALITY_NAMES, type QualityName, startAt } from "../src/render/quality";
+import {
+	AutoQuality,
+	FEWEST_PIXELS,
+	pixelRatioFor,
+	QUALITIES,
+	QUALITY_NAMES,
+	type QualityName,
+	startAt,
+} from "../src/render/quality";
 
 /** Feed `n` frames, each as long as `ms` says for the setting it's on; returns every setting it changed to. */
 function run(auto: AutoQuality, n: number, ms: number | Record<QualityName, number>): string[] {
@@ -57,6 +65,22 @@ describe("how many pixels are drawn", () => {
 			expect(low, name).toBeLessThan(medium * 0.6);
 			if (high > 5e6) expect(medium, name).toBeLessThan(high * 0.6);
 		}
+	});
+
+	it("on a phone, a small page on a very sharp screen, low is a saving and still a picture", () => {
+		for (const [w, h, screen] of [
+			[640, 360, 2],
+			[667, 375, 2],
+			[844, 390, 3],
+			[932, 430, 3],
+		] as const) {
+			const [low, medium, high] = QUALITY_NAMES.map((q) => drawn(q, w, h, screen)) as [number, number, number];
+			expect(low, `${w} by ${h}`).toBeGreaterThan(FEWEST_PIXELS - 1);
+			expect(low, `${w} by ${h}`).toBeLessThan(medium * 0.6);
+			expect(medium, `${w} by ${h}`).toBeLessThan(high * 0.6);
+		}
+		// (Never more than the screen has.)
+		expect(pixelRatioFor(QUALITIES.low, 640, 360, 1)).toBe(1);
 	});
 });
 

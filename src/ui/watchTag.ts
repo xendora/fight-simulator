@@ -1,4 +1,5 @@
 import type { App } from "../app";
+import { inHand } from "../input/inHand";
 import { keyFor, keysVersion } from "../input/keyboard";
 import { fromWhere } from "./fightsScreen";
 
@@ -17,6 +18,11 @@ export class WatchTag {
 		this.el = document.createElement("div");
 		this.el.className = "hud-keys hud-watch";
 		this.el.hidden = true;
+		this.el.addEventListener("click", (e) => {
+			if (!(e.target as HTMLElement).closest("button")) return;
+			app.watchNext();
+			app.human.byTouch();
+		});
 		root.append(this.el);
 	}
 
@@ -31,6 +37,11 @@ export class WatchTag {
 		if (this.at === at) return;
 		this.at = at;
 		const key = (k: string, what: string) => `<span class="hud-key"><kbd>${k}</kbd> ${what}</span>`;
-		this.el.innerHTML = `<span><b>Replay</b> · ${fromWhere(run.from, run.tape)}</span>${key(keyFor("Punch"), "Next view")}${key(keyFor("pause"), "More")}`;
+		// (On a touch screen it's a button itself, and the rest is the pause button's.)
+		const does =
+			inHand() === "touch"
+				? '<button type="button">Next view</button>'
+				: `${key(keyFor("Punch"), "Next view")}${key(keyFor("pause"), "More")}`;
+		this.el.innerHTML = `<span><b>Replay</b> · ${fromWhere(run.from, run.tape)}</span>${does}`;
 	}
 }

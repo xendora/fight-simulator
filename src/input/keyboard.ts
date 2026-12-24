@@ -3,6 +3,7 @@ import { type Bindings, copyTo, give, readInto, written } from "./bindings";
 import { buttonsFor } from "./gamepad";
 import { type Device, inHand, renamed } from "./inHand";
 import { BACK, padPicture, START, STICK } from "./padPictures";
+import { PAUSE, THUMB_STICK, thumbPicture } from "./touchPictures";
 
 export interface KeyBindings {
 	forward: string[];
@@ -129,7 +130,8 @@ const deviceOf = (on?: On): Device => (on === undefined ? inHand() : typeof on =
 
 /**
  * Everything that does something, one by one: the keys as they're written (two that read the same, as the two Shifts
- * do, once), or with a gamepad in hand, pictures of its buttons (HTML).
+ * do, once), or with a gamepad or a touch screen in hand, pictures of its buttons (HTML). (On a screen the move list
+ * hasn't a button of its own: it's in the pause menu.)
  */
 function namesOf(action: Action | Kept, on?: On): string[] {
 	const kept = action === "pause" || action === "moves" ? KEPT[action] : null;
@@ -137,6 +139,9 @@ function namesOf(action: Action | Kept, on?: On): string[] {
 	if (device === "keyboard") {
 		const codes = kept ? [kept.key] : codesOf(typeof on === "object" ? on : KEYS, action as Action);
 		return [...new Set(codes.map(keyName))];
+	}
+	if (device === "touch") {
+		return [kept ? PAUSE : MOVES_WAY.has(action) ? THUMB_STICK : thumbPicture(action as ButtonName)];
 	}
 	if (kept) return [padPicture(kept.button, device)];
 	return MOVES_WAY.has(action) ? [STICK] : buttonsFor(action as ButtonName, device);
@@ -154,7 +159,8 @@ export function oneKeyFor(action: Action | Kept, on?: On): string {
 
 /** What moves, in the usual order: "W A S D", or the stick. */
 export function moveKeys(on?: On): string {
-	if (deviceOf(on) !== "keyboard") return STICK;
+	const device = deviceOf(on);
+	if (device !== "keyboard") return device === "touch" ? THUMB_STICK : STICK;
 	return (["forward", "left", "back", "right"] as const).map((a) => keyFor(a, on)).join(" ");
 }
 
@@ -163,12 +169,27 @@ export function keysOf(inputs: string, on?: On): string {
 	return inputs.replace(/[PK]/g, (c) => keyFor(c === "P" ? "Punch" : "Kick", on));
 }
 
-/** A text with the keys in it as they're set: {Punch} is what punches, {Move} the four that move. */
+/** What breaks out of being hit: Block and Grab, together. (On a touch screen there's one button for the two of them.) */
+export function breakKeys(on?: On): string[] {
+	return deviceOf(on) === "touch" ? [thumbPicture("Break")] : [keyFor("Block", on), keyFor("Grab", on)];
+}
+
+/** What a super hurl takes, one after the other: hold of them, and then the throw. (There, too, the one button is both.) */
+export function hurlKeys(on?: On): readonly [string, string] {
+	const hurl = thumbPicture("Hurl");
+	return deviceOf(on) === "touch" ? [hurl, hurl] : [keyFor("Grab", on), keyFor("Jump", on)];
+}
+
+/**
+ * A text with the keys in it as they're set: {Punch} is what punches, {Move} the four that move, and {Break} all it
+ * takes to break out of being hit ("L and I together").
+ */
 export function withKeys(text: string): string {
-	return text.replace(
-		/\{(\w+)\}/g,
-		(_, a: string) => `<kbd>${a === "Move" ? moveKeys() : keyFor(a as Action | Kept)}</kbd>`,
-	);
+	const boxed = (key: string) => `<kbd>${key}</kbd>`;
+	return text.replace(/\{(\w+)\}/g, (_, a: string) => {
+		if (a === "Break") return `${breakKeys().map(boxed).join(" and ")}${breakKeys().length > 1 ? " together" : ""}`;
+		return boxed(a === "Move" ? moveKeys() : keyFor(a as Action | Kept));
+	});
 }
 
 /** What a key does in a fight, if anything. */

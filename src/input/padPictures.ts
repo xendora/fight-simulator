@@ -20,8 +20,8 @@ export const GUIDE = 16;
 export const PAD_PICK = 0;
 export const PAD_BACK = 1;
 
-const DARK = "#15181e";
-const PALE = "#e9e9e3";
+export const DARK = "#15181e";
+export const PALE = "#e9e9e3";
 const GREEN = "#7fd66c";
 const RED = "#f4695f";
 const BLUE = "#6bb4f7";
@@ -30,7 +30,7 @@ const PINK = "#ec9bd3";
 const TEAL = "#62d2b1";
 
 /** The writing on them, as strokes in a box 8 wide and 10 high. */
-const LETTERS: Readonly<Record<string, string>> = {
+export const LETTERS: Readonly<Record<string, string>> = {
 	A: "M0 10L4 0L8 10M1.4 6.6H6.6",
 	B: "M.8 0V10H4.7A2.75 2.75 0 0 0 4.7 4.5H.8M4.4 4.5A2.25 2.25 0 0 0 4.4 0H.8",
 	X: "M.4 0L7.6 10M7.6 0L.4 10",
@@ -39,12 +39,17 @@ const LETTERS: Readonly<Record<string, string>> = {
 	R: "M1 10V0H4.6A2.8 2.8 0 0 1 4.6 5.6H1M4.4 5.6L7.6 10",
 	T: "M0 0H8M4 0V10",
 	Z: "M.6 0H7.4L.6 10H7.4",
+	P: "M1 10V0H4.6A2.9 2.9 0 0 1 4.6 5.8H1",
+	K: "M1 0V10M7.3 0L1.2 6.3M3.6 4L7.6 10",
+	G: "M7.1 2A4 5 0 1 0 7.4 7.4V5.4H4.4",
+	J: "M6.6 0V6.9A2.9 3.1 0 0 1 .8 7.4",
+	D: "M1 0V10H3.2A4.4 5 0 0 0 3.2 0H.2",
 	"1": "M1.6 2.2L4.6 0V10",
 	"2": "M.9 2.8A3.1 2.8 0 0 1 7.1 2.8C7.1 5.4 .9 7.2 .9 10H7.4",
 };
 
 /** Some of them side by side, with their middle here. */
-function writing(text: string, x: number, y: number, size = 1, colour = PALE): string {
+export function writing(text: string, x: number, y: number, size = 1, colour = PALE): string {
 	const from = x - ((text.length * 11 - 3) / 2) * size;
 	return [...text]
 		.map((c, i) => {
@@ -56,15 +61,15 @@ function writing(text: string, x: number, y: number, size = 1, colour = PALE): s
 
 const line = (d: string, colour = PALE, width = 2.3) =>
 	`<path d="${d}" fill="none" stroke="${colour}" stroke-width="${width}" stroke-linejoin="round" stroke-linecap="round"/>`;
-const solid = (d: string) => `<path d="${d}" fill="${PALE}" stroke="none"/>`;
+export const solid = (d: string) => `<path d="${d}" fill="${PALE}" stroke="none"/>`;
 const plate = (d: string) => `<path d="${d}" fill="${DARK}" stroke="${PALE}" stroke-width="1.5"/>`;
 const disc = (r: number, y = 12) =>
 	`<circle cx="12" cy="${y}" r="${r}" fill="${DARK}" stroke="${PALE}" stroke-width="1.5"/>`;
 
-const picture = (label: string, wide: number, drawn: string) =>
+export const picture = (label: string, wide: number, drawn: string) =>
 	`<svg class="pad-pic" viewBox="0 0 ${wide} 24" role="img" aria-label="${label}">${drawn}</svg>`;
 
-const face = (label: string, mark: string) => picture(label, 24, disc(11) + mark);
+export const face = (label: string, mark: string) => picture(label, 24, disc(11) + mark);
 const lettered = (letter: string, colour: string) => face(letter, writing(letter, 12, 12, 1, colour));
 
 /** The four under the right thumb: the nearest, the right, the left and the far one. */

@@ -3,6 +3,9 @@ body {
 	margin: 0;
 	height: 100%;
 	overflow: hidden;
+	/* (On a phone: not dragged down to load the page again, nor zoomed in on by two taps in a fight.) */
+	overscroll-behavior: none;
+	touch-action: manipulation;
 	background: #1b1e24;
 	font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
 }
@@ -404,11 +407,21 @@ body:has(#help:not([hidden])) #hud {
 	white-space: nowrap;
 }
 
-/* (Told in keys, which are nothing to somebody with only a screen to touch: theirs is the pause button.) */
-@media (pointer: coarse) and (not (any-pointer: fine)) {
-	.hud-watch .hud-key {
-		display: none;
-	}
+/* (On a touch screen the first is a button, here; and the other's the pause button, up in the corner.) */
+.hud-watch:has(button) {
+	align-items: center;
+}
+
+.hud-watch button {
+	min-height: 44px;
+	padding: 0 18px;
+	font: inherit;
+	color: inherit;
+	background: rgb(9 11 12 / 40%);
+	border: 1.5px solid rgb(236 236 230 / 50%);
+	border-radius: 22px;
+	pointer-events: auto;
+	touch-action: manipulation;
 }
 
 /* The moves that rest between uses (tear through, thunderclap, break-out, super hurl): an icon each, under the bars. */
@@ -795,9 +808,15 @@ body:has(#help:not([hidden])) #hud {
 /* Menus. */
 
 .menu {
+	--notch-left: calc(env(safe-area-inset-left) / var(--size));
+	--notch-right: calc(env(safe-area-inset-right) / var(--size));
+
 	position: fixed;
 	inset: 0;
 	z-index: 20;
+	box-sizing: border-box;
+	padding: 0 var(--notch-right) calc(env(safe-area-inset-bottom) / var(--size)) var(--notch-left);
+	touch-action: pan-y;
 	display: grid;
 	grid-template: minmax(0, 1fr) / minmax(0, 1fr);
 	place-items: center;
@@ -813,12 +832,13 @@ body:has(#help:not([hidden])) #hud {
 .menu[data-screen="title"] {
 	background: linear-gradient(90deg, rgb(8 10 16 / 82%) 0%, rgb(8 10 16 / 45%) 42%, rgb(8 10 16 / 0%) 70%);
 	place-items: start;
+	padding-left: 0;
 }
 
 /* (In the middle by its margins: taller than the window, it then starts at the top, where centring cut both ends off.) */
 .menu-title {
 	margin: auto 0;
-	padding: 8px 0 8px calc(8 * var(--vw));
+	padding: 8px 0 8px max(calc(8 * var(--vw)), var(--notch-left));
 }
 
 .menu h1 {
@@ -895,6 +915,7 @@ body:has(#help:not([hidden])) #hud {
 	flex-direction: column;
 	box-sizing: border-box;
 	width: min(820px, 96 * var(--vw));
+	max-width: 100%;
 	max-height: 96%;
 	padding: 22px var(--pad);
 	background: rgb(10 12 18 / 88%);
@@ -935,25 +956,49 @@ body:has(#help:not([hidden])) #hud {
 	flex-wrap: wrap;
 }
 
-/* With nothing but a touch screen: the way out of a fight, or of anything there is to watch. */
+/* On a touch screen: the way out of a fight, or of anything there is to watch. Up where no thumb is, clear of the bars. */
 .touch-pause {
 	position: fixed;
-	right: 12px;
-	bottom: 12px;
+	top: calc(8px + env(safe-area-inset-top));
+	right: calc(12px + env(safe-area-inset-right));
 	z-index: 6;
-	width: 52px;
-	height: 52px;
+	width: 48px;
+	height: 48px;
 	padding: 0;
-	border: 1px solid rgb(255 255 255 / 45%);
+	border: 1.5px solid rgb(236 236 230 / 46%);
 	border-radius: 50%;
 	background:
-		linear-gradient(#fff, #fff) 19px 50% / 4px 18px no-repeat,
-		linear-gradient(#fff, #fff) 29px 50% / 4px 18px no-repeat,
-		rgb(8 10 16 / 55%);
+		linear-gradient(#fff, #fff) 16.5px 50% / 4px 17px no-repeat,
+		linear-gradient(#fff, #fff) 24.5px 50% / 4px 17px no-repeat,
+		rgb(8 10 16 / 45%);
 	cursor: pointer;
+	touch-action: manipulation;
+	-webkit-tap-highlight-color: transparent;
 }
 
 .touch-pause[hidden] {
+	display: none;
+}
+
+/* A phone held upright, with a fight on: nothing else is to be done but turn it (or, by the button up there, leave). */
+.upright {
+	position: fixed;
+	inset: 0;
+	z-index: 5;
+	display: grid;
+	place-content: center;
+	margin: 0;
+	padding: 24px;
+	font:
+		600 20px / 1.5 ui-sans-serif,
+		system-ui,
+		sans-serif;
+	text-align: center;
+	color: #ecece6;
+	background: rgb(9 11 12 / 82%);
+}
+
+.upright[hidden] {
 	display: none;
 }
 
@@ -986,7 +1031,7 @@ body:has(#help:not([hidden])) #hud {
 	margin: 14px 0 0;
 }
 
-/* Said instead of the hint where nothing can play: a touch screen alone. */
+/* What's gone wrong, on the title. */
 .menu-hint.warn,
 body.look-plain .menu-hint.warn {
 	color: #ffd34d;
@@ -1038,6 +1083,7 @@ body.look-plain .menu-hint.warn {
 
 .menu .stat {
 	display: flex;
+	gap: 8px;
 	justify-content: space-between;
 	align-items: center;
 	font:
@@ -1114,6 +1160,62 @@ body.look-plain .menu-hint.warn {
 	white-space: nowrap;
 	font-family: ui-monospace, Menlo, monospace;
 	color: #ffd34d;
+}
+
+/* What there is on a touch screen, drawn, in the Controls (see ui/touchDrawing.ts). (No smaller than life: there are words in it.) */
+.touch-drawing {
+	display: block;
+	flex: none;
+	width: min(436px, 100%);
+	height: auto;
+	margin: 0 0 12px;
+	color: #ecece6;
+
+	& > circle {
+		fill: rgb(236 236 230 / 6%);
+		stroke: rgb(236 236 230 / 55%);
+		stroke-width: 1.5;
+	}
+
+	& > .knob {
+		fill: rgb(236 236 230 / 40%);
+		stroke: none;
+	}
+
+	& .icon {
+		fill: none;
+		stroke: currentcolor;
+		stroke-width: 1.9;
+		stroke-linecap: round;
+		stroke-linejoin: round;
+	}
+
+	& text {
+		font:
+			600 12.5px ui-sans-serif,
+			system-ui,
+			sans-serif;
+		fill: currentcolor;
+	}
+}
+
+/* (And beside it, where there's room, what each is for.) */
+:where(.wide-800) .drawn {
+	display: flex;
+	gap: 18px;
+	align-items: flex-start;
+
+	& .touch-drawing + table {
+		flex: 1;
+		min-width: 0;
+	}
+
+	& .touch-drawing + table .keys {
+		width: 76px;
+		padding-right: 8px;
+		line-height: 1.7;
+		white-space: normal;
+	}
 }
 
 /* What each of the settings on a screen is, one after another. */
@@ -3564,8 +3666,8 @@ body.look-plain .menu[data-screen="title"] .menu-hint {
 }
 
 :where(.short-500) {
-	/* (Beside a lesson's panel, or a trial's, which comes down as far as where it is.) */
-	body.look-plain #hud:has(.hud-lesson:not([hidden]), .hud-trial:not([hidden])) .hud-prompt {
+	/* (Beside a lesson's panel, or a trial's, which comes down as far as where it is; but not on a touch screen.) */
+	body.look-plain:not(.thumbs) #hud:has(.hud-lesson:not([hidden]), .hud-trial:not([hidden])) .hud-prompt {
 		left: 28%;
 	}
 
@@ -3613,29 +3715,52 @@ body.look-plain .menu[data-screen="title"] .menu-hint {
 	}
 }
 
-/* (Why there's nothing to play, on a touch screen: said first, over what there is to watch.) */
-body .menu[data-screen="title"] .menu-hint.needs {
-	max-width: 46em;
-	margin: 0 0 14px;
-	letter-spacing: 0.02em;
-}
-
-.menu-hint.needs + .menu-greet {
-	margin-top: 0;
-}
-
 @media (pointer: coarse) {
 	.menu button {
 		min-height: 44px;
 	}
+}
 
-	/* (Clear of the pause button.) */
-	.help {
-		right: 76px;
+/* (A phone held upright: a fight has to wait for it to be turned, but a menu's as good that way.) */
+:where(.thin-480) {
+	/* (What it says of the day goes from side to side: so does the shade behind it.) */
+	body.look-plain .menu[data-screen="title"] {
+		background: linear-gradient(90deg, rgb(8 9 10 / 84%), rgb(8 9 10 / 62%));
+	}
+
+	body .menu-title {
+		padding-right: calc(4 * var(--vw));
+	}
+
+	body .menu .heroes button.hero strong {
+		letter-spacing: 0.02em;
+	}
+
+	body .menu .menu-foot .levels {
+		flex-wrap: wrap;
+	}
+
+	body .menu td.keys {
+		white-space: normal;
+	}
+
+	body .menu .volume .meter {
+		visibility: hidden;
 	}
 }
 
 :where(.short-590) {
+	/* (In columns, its list goes most of the way across the picture: so does the shade behind it, as far as they do.) */
+	body.look-plain .menu[data-screen="title"] {
+		background: linear-gradient(
+			90deg,
+			rgb(8 9 10 / 84%),
+			rgb(8 9 10 / 66%) 300px,
+			rgb(8 9 10 / 62%) 640px,
+			rgb(8 9 10 / 20%)
+		);
+	}
+
 	body .menu[data-screen="title"] nav {
 		display: grid;
 		grid-auto-flow: column;
@@ -3729,3 +3854,465 @@ body .menu[data-screen="title"] .menu-hint.needs {
 }
 
 /* biome-ignore-end lint/style/noDescendingSpecificity: (end of the plain look's progress overrides) */
+
+/* biome-ignore-start lint/style/noDescendingSpecificity: these come after either look's own rules, and what's here for the HUD is over those for as long as the buttons are there. */
+/*
+ * The stick and the buttons on a touch screen (see ui/touchPad.ts, which puts each where it goes). They're over the
+ * picture for as long as somebody's playing with them, so they're as quiet as can be and still be found: thin lines,
+ * hardly any plate to them, and brighter with a finger on them.
+ */
+.touch {
+	--edge: rgb(236 236 230 / 46%);
+	--plate: rgb(9 11 12 / 30%);
+	--mark: rgb(246 246 240 / 90%);
+	--lit: rgb(236 236 230 / 40%);
+	--way: #ffd34d;
+
+	position: fixed;
+	inset: 0;
+	z-index: 3;
+	box-sizing: border-box;
+	/* (What the notch and the home bar keep for themselves: `layTouch` goes by it.) */
+	padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left);
+	font-family: ui-sans-serif, system-ui, sans-serif;
+	touch-action: none;
+	user-select: none;
+	-webkit-user-select: none;
+	-webkit-touch-callout: none;
+}
+
+.touch[hidden],
+body:not(.thumbs) .touch > * {
+	display: none;
+}
+
+.touch > *,
+.touch .hud-power {
+	pointer-events: none;
+	transition: opacity 0.2s;
+}
+
+/* (The round's over: there's only the picture to press, to get on.) */
+.touch.away > *,
+.touch.away .hud-power {
+	opacity: 0;
+}
+
+.touch-stick,
+.touch-button,
+#touch .hud-power {
+	position: absolute;
+	box-sizing: border-box;
+	border: 1.5px solid var(--edge);
+	border-radius: 50%;
+	background: var(--plate);
+}
+
+.touch-stick {
+	opacity: 0.6;
+}
+
+.touch-stick.held {
+	opacity: 1;
+}
+
+.touch-stick i {
+	position: absolute;
+	inset: 26%;
+	border-radius: 50%;
+	background: var(--lit);
+}
+
+.touch-stick.held i {
+	background: rgb(236 236 230 / 62%);
+}
+
+.touch-button {
+	display: grid;
+	place-content: center;
+	justify-items: center;
+	gap: 1px;
+	color: var(--mark);
+	text-shadow: 0 0 3px rgb(0 0 0 / 80%);
+}
+
+.touch-button svg {
+	width: auto;
+	height: 21px;
+	fill: none;
+	stroke: currentcolor;
+	stroke-width: 2;
+	stroke-linejoin: round;
+	filter: drop-shadow(0 0 1.5px rgb(0 0 0 / 70%));
+}
+
+.touch-button small,
+#touch .hud-power-name {
+	font-family: ui-sans-serif, system-ui, sans-serif;
+	font-size: 12px;
+	font-weight: 600;
+	line-height: 1;
+	letter-spacing: 0;
+	text-transform: none;
+}
+
+/* The powers' icons, with how long each has to rest on them, are buttons here. */
+#touch .hud-powers {
+	display: contents;
+}
+
+#touch .hud-power {
+	align-content: center;
+	gap: 0;
+	color: var(--mark);
+	text-shadow: 0 0 3px rgb(0 0 0 / 80%);
+	box-shadow: none;
+}
+
+#touch .hud-power svg {
+	width: 22px;
+	height: 22px;
+	stroke-width: 1.9;
+	filter: drop-shadow(0 0 1.5px rgb(0 0 0 / 70%));
+}
+
+#touch .hud-power kbd {
+	display: none;
+}
+
+#touch .hud-power-name {
+	position: static;
+	color: inherit;
+	text-shadow: inherit;
+	transform: none;
+}
+
+#touch :is(.hud-power-rest, .hud-power-fill) {
+	border-radius: 50%;
+}
+
+/* (Rising in a circle, it's cut to it.) */
+#touch .hud-power-fill {
+	inset: 0;
+	height: auto;
+	clip-path: inset(calc((1 - var(--fill)) * 100%) 0 0);
+}
+
+#touch .hud-power-n {
+	inset: 0 0 12px;
+	font-size: 20px;
+	font-weight: 700;
+	color: #fff;
+}
+
+#touch .hud-power:is(.resting, .locked) {
+	color: rgb(214 216 210 / 70%);
+	border-color: rgb(236 236 230 / 26%);
+}
+
+#touch .hud-power.pays {
+	border-color: #f2b632;
+}
+
+/* What there's a use for at this very moment: the way out of being hit, and the hurl with them in hand. */
+#touch .hud-power.now,
+.touch .named {
+	border-color: var(--way);
+	box-shadow: 0 0 0 2.5px var(--way);
+}
+
+#touch .hud-power.now:not(.known) {
+	color: #14161a;
+	text-shadow: none;
+	background: var(--way);
+}
+
+#touch .hud-power.now:not(.known) svg {
+	filter: none;
+}
+
+.touch-button.on,
+#touch .hud-power.on {
+	background: var(--lit);
+	border-color: #fff;
+}
+
+/*
+ * What's over the fight keeps out from under the thumbs. The bars go in as far as the pause button does, the same at
+ * either end; the rounds won are by the clock, for a line fewer under the names; and what's called out on the buttons'
+ * side is beside the topmost of them (`TouchPad.makeRoom` says how far in from each side that is, and what there is
+ * between them along the foot). The buttons say themselves what they are, so the line of keys isn't there, nor are the
+ * opponent's icons, which would be under a thumb.
+ */
+.hud-line {
+	display: contents;
+}
+
+body.thumbs {
+	--in: calc(68px + max(env(safe-area-inset-left), env(safe-area-inset-right)));
+}
+
+body.thumbs .hud-bars {
+	width: calc(100 * var(--vw) - 2 * var(--in) / var(--size));
+}
+
+body.thumbs .hud-side {
+	position: relative;
+}
+
+body.thumbs .hud-line {
+	position: absolute;
+	top: 0;
+	right: 0;
+	display: flex;
+	gap: 8px;
+	align-items: center;
+	height: 20px;
+}
+
+body.thumbs .p2 .hud-line {
+	right: auto;
+	left: 0;
+	flex-direction: row-reverse;
+}
+
+/* (Held upright, behind the word to turn it: no room beside the names.) */
+:where(.thin-480) {
+	body.thumbs .hud-line {
+		display: none;
+	}
+}
+
+/* (No room for it beside the longer names.) */
+:where(.thin-720) {
+	body.thumbs .hud-who {
+		display: none;
+	}
+}
+
+body.thumbs :is(.hud-keys, .help, .p2 .hud-powers) {
+	display: none;
+}
+
+body.thumbs .p1 :is(.hud-combo, .hud-calls) {
+	margin-left: max(0px, calc((var(--off-left) - var(--in)) / var(--size)));
+}
+
+body.thumbs .p2 :is(.hud-combo, .hud-calls) {
+	margin-right: max(0px, calc((var(--off-right) - var(--in)) / var(--size)));
+}
+
+/*
+ * As a round's called: in the middle, as ever, and no wider than there's room for there; or, shouted (the comic look's:
+ * see below), in the middle of what room there is.
+ */
+body.thumbs {
+	--call: calc(100 * var(--vw) - 2 * max(var(--call-left), var(--call-right)) / var(--size));
+}
+
+/* (Whatever's called out of the fight itself takes its place: it has begun.) */
+body.thumbs #hud:has(:is(.hud-call, .hud-callout).show) .hud-banner:not(.low) {
+	display: none;
+}
+
+body.thumbs .hud-banner:not(.low) {
+	font-size: min(calc(56 * var(--u)), calc(var(--call) / 5.4));
+	letter-spacing: 0.4em;
+	text-indent: 0.4em;
+}
+
+body.thumbs .hud-banner.calm:not(.low) {
+	font-size: min(calc(40 * var(--u)), calc(var(--call) / 9.4));
+	letter-spacing: 0.2em;
+	text-indent: 0.2em;
+}
+
+/* The round's card has the top of the picture, where the buttons were: how it ended is said along the foot of it. */
+body.thumbs #hud .hud-card {
+	top: 66px;
+	right: calc(max(14px, env(safe-area-inset-right)) / var(--size));
+	bottom: auto;
+}
+
+/* What there is to press, between the stick and the buttons. */
+body.thumbs #hud .hud-prompt {
+	left: calc((var(--foot-from) + var(--foot-to)) / 2 / var(--size));
+	bottom: 10px;
+	box-sizing: border-box;
+	width: max-content;
+	max-width: calc((var(--foot-to) - var(--foot-from)) / var(--size));
+	padding: 4px 14px;
+	line-height: 1.6;
+	translate: -50% 0;
+}
+
+/*
+ * A lesson's panel, or a trial's, is on the stick's side, up out of its way; and what the player does is called out on
+ * the other, where nothing the opponent does is meanwhile.
+ */
+body.thumbs #hud :is(.hud-lesson, .hud-trial) {
+	top: 64px;
+	right: auto;
+	left: calc(max(14px, env(safe-area-inset-left)) / var(--size));
+}
+
+/* (How many of it there have been is up beside which lesson it is: a line fewer, so it stays clear of the two of them.) */
+body.thumbs #hud .hud-lesson .lesson-count {
+	position: absolute;
+	top: 7px;
+	right: 14px;
+	margin: 0;
+	font-size: 14px;
+	line-height: 1.4;
+	letter-spacing: 2px;
+}
+
+/* (Nor does a button's picture make the line it's in any higher.) */
+body.thumbs #hud .lesson-say .pad-pic {
+	margin-block: -0.35em;
+}
+
+body.thumbs-left.thumbs #hud :is(.hud-lesson, .hud-trial) {
+	right: calc(max(14px, env(safe-area-inset-right)) / var(--size));
+	left: auto;
+}
+
+body.thumbs:not(.thumbs-left) #hud:has(:is(.hud-lesson, .hud-trial):not([hidden])) .hud-side.p1 {
+	position: static;
+
+	/* (Who they are goes without saying there.) */
+	& .hud-line {
+		display: none;
+	}
+
+	& :is(.hud-combo, .hud-calls) {
+		position: absolute;
+		top: 44px;
+		right: calc((var(--off-right) - var(--in)) / var(--size));
+		left: auto;
+		margin: 0;
+	}
+
+	& .hud-calls {
+		top: 78px;
+		place-items: start end;
+	}
+}
+
+/*
+ * The comic look's: its combos are up by the bars too, and what it shouts is between the edge and the topmost buttons,
+ * no bigger than there's room for. (Not over a panel that says what's to be done: that shows it done.)
+ */
+body.thumbs:not(.look-plain) {
+	& .hud-combo {
+		top: 90px;
+		font-size: 28px;
+	}
+
+	& .hud-combo small {
+		font-size: 13px;
+	}
+
+	& .hud-combo.p1 {
+		left: calc(max(var(--in), var(--off-left)) / var(--size));
+	}
+
+	& .hud-combo.p2 {
+		right: calc(max(var(--in), var(--off-right)) / var(--size));
+	}
+
+	& .hud-callout {
+		top: 134px;
+		right: calc(var(--call-right) / var(--size));
+		left: calc(var(--call-left) / var(--size));
+		width: auto;
+		font-size: 28px;
+		line-height: 1.1;
+		letter-spacing: 1px;
+	}
+
+	& .hud-callout.small {
+		font-size: 18px;
+	}
+
+	& .hud-banner:is(.show, .calm):not(.low) {
+		--room: calc(100 * var(--vw) - (var(--call-left) + var(--call-right)) / var(--size));
+
+		top: 136px;
+		right: calc(var(--call-right) / var(--size));
+		left: calc(var(--call-left) / var(--size));
+		width: auto;
+		font-size: min(64px, calc(var(--room) / 7.2));
+		line-height: 1.1;
+		letter-spacing: normal;
+		text-indent: 0;
+	}
+
+	& .hud-banner.low {
+		font-size: 56px;
+	}
+
+	& .hud-banner.low.calm {
+		font-size: 44px;
+	}
+
+	& #hud .hud-banner small {
+		font-size: 20px;
+	}
+
+	/* (What there is of the score is on the card; and the last of what was said of the fight would be behind it.) */
+	& #hud .hud-card {
+		top: 86px;
+	}
+
+	& #hud:has(.hud-card:not([hidden])) :is(.hud-score, .hud-combo.p2, .hud-callout) {
+		display: none;
+	}
+
+	/* (The bar's too thin for a word that could be read: the button for it is lit, too.) */
+	& .hud-super .hud-super-label {
+		display: none;
+	}
+
+	& #hud .hud-prompt {
+		padding-inline: 0;
+		font-size: 15px;
+	}
+
+	& .hud-callout small {
+		font-size: 14px;
+	}
+
+	& #hud:has(:is(.hud-lesson, .hud-trial):not([hidden])) :is(.hud-callout, .hud-combo.p2) {
+		display: none;
+	}
+
+	&:not(.thumbs-left) #hud:has(:is(.hud-lesson, .hud-trial):not([hidden])) .hud-combo.p1 {
+		right: calc(max(var(--in), var(--off-right)) / var(--size));
+		left: auto;
+		text-align: right;
+	}
+
+	/* (Not as far as the middle of the picture, where the two of them are.) */
+	& #hud :is(.hud-lesson, .hud-trial) {
+		top: 85px;
+		width: min(320px, calc(42 * var(--vw)));
+		padding: 5px 12px;
+	}
+
+	& :is(.hud-lesson, .hud-trial) h3 {
+		margin-bottom: 1px;
+	}
+
+	& .hud-lesson .lesson-title {
+		margin-bottom: 0;
+		font-size: 16px;
+	}
+
+	& .hud-lesson .lesson-say,
+	& .hud-trial li {
+		font-size: 12px;
+		line-height: 1.3;
+	}
+}
+/* biome-ignore-end lint/style/noDescendingSpecificity: (end of what's there with the buttons) */

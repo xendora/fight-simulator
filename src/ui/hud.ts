@@ -16,11 +16,24 @@ import {
 } from "../content/moves";
 import { OUTLINES } from "../content/outlines";
 import { GATHER, isOwnPower, OWN_POWER, type OwnPower, POWER_NAMES, TEAR } from "../content/power";
+import { OWN_ICONS, POWERS } from "../content/powerIcons";
 import { PUNT } from "../content/props";
 import { SWINGS } from "../content/swings";
 import { turnLine } from "../content/turns";
-import type { Device } from "../input/inHand";
-import { type Action, keyFor, keysOf, keysVersion, moveKeys, oneKeyFor, withKeys } from "../input/keyboard";
+import { type Device, inHand } from "../input/inHand";
+import {
+	type Action,
+	breakKeys,
+	hurlKeys,
+	keyFor,
+	keysOf,
+	keysVersion,
+	moveKeys,
+	oneKeyFor,
+	withKeys,
+} from "../input/keyboard";
+import { roomAt } from "../input/touch";
+import { setOwnPower, thumbPicture } from "../input/touchPictures";
 import type { ScreenBox } from "../render/damageNumbers";
 import { KO_CLEAR } from "../render/impact";
 import { look, muted } from "../render/look";
@@ -88,6 +101,8 @@ export class Hud {
 	private readonly sides: [Side, Side];
 	/** What's called out, on the side of whoever did it (the plain look; the comic one shouts it all in the middle). */
 	private readonly calls = new Callouts();
+	/** Where the buttons on a touch screen are, while they're there (see `room`). */
+	private buttons: readonly ScreenBox[] = [];
 	private readonly callout: HTMLElement;
 	private readonly banner: HTMLElement;
 	private readonly timer: HTMLElement;
@@ -126,7 +141,7 @@ export class Hud {
 		const combo = (cls: string) => `<div class="hud-combo ${cls}"></div>`;
 		const calls = `<div class="hud-calls">${`<div class="hud-call"></div>`.repeat(CALLS.rows)}</div>`;
 		const sideHtml = (cls: string) =>
-			`<div class="hud-side ${cls}"><span class="hud-name"></span><div class="hud-track"><div class="hud-ghost"></div><div class="hud-fill"></div></div><div class="hud-row"><div class="hud-super"><div class="hud-super-fill"></div><div class="hud-super-parts"></div><span class="hud-super-label">SUPER</span></div><div class="hud-guard"><span class="hud-guard-label">GUARD</span><div class="hud-guard-bar"><div class="hud-guard-fill"></div></div></div></div><span class="hud-who"></span><span class="hud-pips"></span>${powersHtml()}${this.plain ? combo(cls) + calls : ""}</div>`;
+			`<div class="hud-side ${cls}"><span class="hud-name"></span><div class="hud-track"><div class="hud-ghost"></div><div class="hud-fill"></div></div><div class="hud-row"><div class="hud-super"><div class="hud-super-fill"></div><div class="hud-super-parts"></div><span class="hud-super-label">SUPER</span></div><div class="hud-guard"><span class="hud-guard-label">GUARD</span><div class="hud-guard-bar"><div class="hud-guard-fill"></div></div></div></div><span class="hud-line"><span class="hud-who"></span><span class="hud-pips"></span></span>${powersHtml()}${this.plain ? combo(cls) + calls : ""}</div>`;
 		el.innerHTML = `
 			<div class="hud-bars">
 				${sideHtml("p1")}
@@ -192,6 +207,21 @@ export class Hud {
 		app.eventListeners.push((events, a) => this.handle(events, a.sim));
 	}
 
+	/** The player's own power icons: on a touch screen they're buttons (see `TouchPad`). */
+	get mine(): HTMLElement {
+		return this.sides[0].powers;
+	}
+
+	/**
+	 * What the buttons on a touch screen leave of it (null: they're not there): how many call-outs there's room for on
+	 * each side, and where the buttons are, the furthest over first (the damage numbers go beside them).
+	 */
+	set room(left: { rows: readonly [number, number]; buttons: readonly ScreenBox[] } | null) {
+		this.calls.room = left?.rows ?? [CALLS.rows, CALLS.rows];
+		this.buttons = left?.buttons ?? [];
+		this.keepClear();
+	}
+
 	private reset(sim: Sim): void {
 		for (const [i, s] of this.sides.entries()) {
 			const def = sim.fighters[i]?.def;
@@ -205,6 +235,8 @@ export class Hud {
 			s.combo.textContent = "";
 			// (One of the icons is the hero's own power: its drawing and its name go with who they are.)
 			const own = OWN_POWER[def.moveset];
+			// (The player's own is named for it on a touch screen, too. Behind the title nobody is playing.)
+			if (i === 0 && this.app.mode !== "attract") setOwnPower(own);
 			if (own === s.own) continue;
 			s.own = own;
 			const icon = s.powers.querySelector(".hud-power.clap") as HTMLElement;
@@ -355,16 +387,19 @@ export class Hud {
 		const all = this.root.getBoundingClientRect();
 		// (What's measured as laid out isn't as big as it's drawn: see `pageSize`.)
 		const z = pageSize();
-		const boxes: ScreenBox[] = [];
-		for (const [i, s] of this.sides.entries()) {
+		const boxes: ScreenBox[] = [...this.buttons];
+		for (const s of this.sides) {
 			for (const { el } of s.calls) {
-				if (!el.classList.contains("show") || !el.parentElement) continue;
+				const inside = el.parentElement;
+				if (!el.classList.contains("show") || !inside) continue;
 				// (Measured as laid out: one that has only just come up is still popping in.)
-				const side = el.parentElement.getBoundingClientRect();
-				const top = side.top + (el.offsetTop - el.parentElement.offsetTop) * z;
+				const side = inside.getBoundingClientRect();
+				const from = el.offsetParent === inside ? { offsetLeft: 0, offsetTop: 0 } : inside;
+				const left = side.left + (el.offsetLeft - from.offsetLeft) * z;
+				const top = side.top + (el.offsetTop - from.offsetTop) * z;
 				boxes.push({
-					left: (i === 0 ? side.left : side.right - el.offsetWidth * z) / all.width,
-					right: (i === 0 ? side.left + el.offsetWidth * z : side.right) / all.width,
+					left: left / all.width,
+					right: (left + el.offsetWidth * z) / all.width,
 					top: top / all.height,
 					bottom: (top + el.offsetHeight * z) / all.height,
 				});
@@ -513,7 +548,7 @@ export class Hud {
 		}
 	}
 
-	/** Point to the opponent when they're out of the picture, from the edge of it that they're past. */
+	/** Point to the opponent when they're out of the picture, from the edge of it that they're past (or this side of a thumb). */
 	private pointOut(wanted: boolean): void {
 		const { shown, x, y } = this.app.view.pointer;
 		const on = wanted && shown;
@@ -528,8 +563,10 @@ export class Hud {
 		const aside = Math.abs(x) * h > Math.abs(y) * w;
 		const k = aside ? w / Math.abs(x) : h / Math.max(1e-6, Math.abs(y));
 		const most = w - (aside || y > 0 ? EDGE.side : EDGE.bars) * u;
-		const px = Math.max(-most, Math.min(most, x * k));
 		const py = Math.max(EDGE.top * u - h, Math.min(h - EDGE.foot * u, y * k));
+		const page = inHand() === "touch" ? this.app.human.touch.layout : null;
+		const [from, to] = page ? roomAt(page, (h + py) * z, EDGE.side * u * z) : [0, 2 * w * z];
+		const px = Math.max(-most, from / z - w + EDGE.side * u, Math.min(most, to / z - w - EDGE.side * u, x * k));
 		const turn = Math.atan2(y, x);
 		this.pointer.style.transform = `translate(${px.toFixed(1)}px, ${py.toFixed(1)}px) rotate(${turn.toFixed(3)}rad)`;
 	}
@@ -663,44 +700,6 @@ interface PowerIcon {
 	pays: boolean;
 }
 
-/** Each hero's own power, drawn as the rest of them are (see `POWERS`). */
-const OWN_ICONS: Readonly<Record<OwnPower, string>> = {
-	// Two hands meeting, and what comes off them.
-	clap: `<path d="M3 7l6.5 5L3 17M21 7l-6.5 5L21 17"/><path d="M12 2v4.5M12 17.5V22M7.5 3l1.2 2.6M16.5 3l-1.2 2.6M7.5 21l1.2-2.6M16.5 21l-1.2-2.6"/>`,
-	// Down into the ground, and the crack that runs off from there.
-	fault: `<path d="M5 2v9M1.8 8L5 11.2 8.2 8"/><path d="M1 15h4.5l2 4.5 3-6 3 7 3-6 2.2 4 1.8-3.5H23"/><path d="M12 8.5V5M16.5 10l1.4-3.2M20.8 11.2l2-2.2"/>`,
-	// Out in a wave, a loop at the end of it, and back the way it came.
-	lash: `<path d="M1.5 12.5C4 5.5 7 5.5 9.5 10s5 4.5 7.5-.5"/><path d="M17 9.5c1.2-3.6 5.4-3.6 5.4-.3s-4.6 3.9-5.6.9"/><path d="M17 19H4.5M8.5 15.2l-4 3.8 4 3.8"/>`,
-};
-
-/**
- * The moves that have to rest between uses, as the HUD shows them: a name,
- * the key (shown on the side a person plays), and a drawing (24 × 24, in
- * lines). In this order on the left side; mirrored on the right. (The Clap
- * button's name and drawing are the hero's own: see `Hud.reset`.)
- */
-const POWERS: readonly { id: string; name: string; icon: string }[] = [
-	{
-		// A dash, through a wall that's breaking.
-		id: "tear",
-		name: "Tear",
-		icon: `<path d="M2 12h12M10 7l5 5-5 5"/><path d="M19 2v5l2.5 2.5L19 13v4l2 2v3"/>`,
-	},
-	{ id: "clap", name: "", icon: "" },
-	{
-		// Arms flung wide, and what was round them flung back.
-		id: "burst",
-		name: "Break",
-		icon: `<circle cx="12" cy="7" r="2.3"/><path d="M12 10.5V16M12 11.5L7 8.5M12 11.5l5-3M12 16l-3 5M12 16l3 5"/><path d="M4.5 17a10 10 0 0 1-1.7-9.5M19.5 17a10 10 0 0 0 1.7-9.5M1 4l3 1.4M23 4l-3 1.4"/>`,
-	},
-	{
-		// A body let go, and the streaks behind it.
-		id: "hurl",
-		name: "Hurl",
-		icon: `<circle cx="16.5" cy="7.5" r="3.6"/><path d="M2.5 20.5c3.6-1.2 6.8-3.6 9.6-7.3M2.5 14c2.2-.6 4.2-2 6-4M9 21.5c2.4-1.2 4.6-3.4 6.4-6.4"/>`,
-	},
-];
-
 function powersHtml(): string {
 	const icon = (p: (typeof POWERS)[number]) =>
 		`<div class="hud-power ${p.id} ready"><i class="hud-power-fill"></i><svg viewBox="0 0 24 24" aria-hidden="true">${p.icon}</svg><i class="hud-power-rest"></i><b class="hud-power-n"></b><kbd></kbd><span class="hud-power-name">${p.name}</span></div>`;
@@ -797,7 +796,8 @@ export function moveListHtml(def: Readonly<FighterDef>): string {
 		const m = MOVES[id];
 		return m.technique ? `<b>${m.technique}</b>` : m.name;
 	};
-	// (Every key as it's set now: see `KEYS`.)
+	// (Every key as it's set now: see `KEYS`. A touch screen's button for this hero's own power is drawn as they have it.)
+	const drawn = inHand() === "touch" ? thumbPicture("Clap", power) : null;
 	const [P, K, G, L, J, D, T, C, MV] = [
 		keyFor("Punch"),
 		keyFor("Kick"),
@@ -806,7 +806,7 @@ export function moveListHtml(def: Readonly<FighterDef>): string {
 		keyFor("Jump"),
 		keyFor("Dodge"),
 		keyFor("Tear"),
-		keyFor("Clap"),
+		drawn ?? keyFor("Clap"),
 		moveKeys(),
 	];
 	const line = (p: ComboPath, inputs = p.inputs) =>
@@ -852,13 +852,13 @@ export function moveListHtml(def: Readonly<FighterDef>): string {
 		want a throw to land. Caught? Tap ${G} straight away to break free, before the first blow lands. Anyone sent flying into a wall that holds
 		(the walls round the block always do) comes back off it to you, once a combo, if you're near enough to go on hitting them. If you aren't, they
 		get up dazed.</p>
-		<table>${row(`${G} ${P}`, "Grab › <b>Throw</b> (hip throw: over your back, they land behind you). With a car, a post or a window that way, they're thrown into it")}${row(`${G} ${K}`, "Grab › <b>Takedown</b> (slam them down in front of you, more damage)")}${row(`${G} ${G}`, "Grab › <b>Hurl</b>: the throw let go far harder. Little damage in the open, but they go through walls, and every wall hurts: aim it at a building")}${row(`${G} ${T}`, `Grab › <b>${FINISHES.headbutt.name}</b>: a headbutt in the clinch. They're let go on their feet, dazed (a second one soon after only staggers them)`)}${row(`${G} ${oneKeyFor("Clap")}`, `Grab › <b>${FINISHES[own].name}</b>: ${OWN_SAID[own]}`)}${row(`${G} ${D}`, `Grab › <b>Wall Drive</b>: push ${MV} to aim, and run them into whatever is there: a building wall (through it), a car, the wall round the block. Nothing there, a tackle, and you land on top of them`)}${row(`${G} ${J}`, "Grab › <b>Super hurl</b>, for the whole of your SUPER bar. You swing them round and let go at the far wall: they go through every building, car and crate on the way, each one hurting, hit the wall hardest of all, and get up dazed")}${row(`air ${G}`, `<b>Plummet</b>: ${G} in the air, beside someone off the ground (jumping, striking in the air, or flying from a launcher): catch them and drive them down onto their back, harder the faster they hit. Caught a couple of metres or more over an upper floor, they go through it`)}${row(`→ ${G}`, "<b>Pounce</b> from 2–6 m away: leap at them and tackle them flat. Goes through a block; a strike or dodge stops it, and a miss leaves you sprawled")}${row(`${G} at their feet`, "<b>Leg smash</b> on a fallen opponent: smash them down behind you, then in front, then throw them away (once per knockdown)")}</table>
+		<table>${row(`${G} ${P}`, "Grab › <b>Throw</b> (hip throw: over your back, they land behind you). With a car, a post or a window that way, they're thrown into it")}${row(`${G} ${K}`, "Grab › <b>Takedown</b> (slam them down in front of you, more damage)")}${row(`${G} ${G}`, "Grab › <b>Hurl</b>: the throw let go far harder. Little damage in the open, but they go through walls, and every wall hurts: aim it at a building")}${row(`${G} ${T}`, `Grab › <b>${FINISHES.headbutt.name}</b>: a headbutt in the clinch. They're let go on their feet, dazed (a second one soon after only staggers them)`)}${row(`${G} ${drawn ?? oneKeyFor("Clap")}`, `Grab › <b>${FINISHES[own].name}</b>: ${OWN_SAID[own]}`)}${row(`${G} ${D}`, `Grab › <b>Wall Drive</b>: push ${MV} to aim, and run them into whatever is there: a building wall (through it), a car, the wall round the block. Nothing there, a tackle, and you land on top of them`)}${row(hurlKeys().join(" "), "Grab › <b>Super hurl</b>, for the whole of your SUPER bar. You swing them round and let go at the far wall: they go through every building, car and crate on the way, each one hurting, hit the wall hardest of all, and get up dazed")}${row(`air ${G}`, `<b>Plummet</b>: ${G} in the air, beside someone off the ground (jumping, striking in the air, or flying from a launcher): catch them and drive them down onto their back, harder the faster they hit. Caught a couple of metres or more over an upper floor, they go through it`)}${row(`→ ${G}`, "<b>Pounce</b> from 2–6 m away: leap at them and tackle them flat. Goes through a block; a strike or dodge stops it, and a miss leaves you sprawled")}${row(`${G} at their feet`, "<b>Leg smash</b> on a fallen opponent: smash them down behind you, then in front, then throw them away (once per knockdown)")}</table>
 		<h2>Whatever's lying about</h2>
 		<p>The street's full of things to hit them with. While you're carrying one, any blow that lands on you knocks it out of your hands.</p>
 		<table>${row(`${G} by a crate`, `<b>Pick it up</b>: crates, bins, benches, barriers, fuel drums, a lamp post that's been snapped off, and cars (Basalt can lift a van too). ${G} again sets it down`)}${row(`carrying it, ${P}`, `<b>Swing it</b>, stepping in to reach them. A crate or a bin is broken over them and leaves them reeling (<b>${SWINGS.over.name}</b>); a bench or a post is swept round, and they can duck it (<b>${SWINGS.round.name}</b>); a barrier, a car or a van is brought down on them and left where it lands (<b>${SWINGS.down.name}</b>). A guard holds all of them, and a parry knocks it out of your hands`)}${row(`carrying it, ${K}`, "<b>Throw it</b>. They can block it or dodge it, and whatever else is in its way takes it: a car sets off a petrol pump. A fuel drum blows up on the first thing it meets")}${row(`${K} by a crate`, `<b>${PUNT.name}</b>: with them out of reach and something light at your feet (a crate, a bin, a bench, a fuel drum), kick it at them. Quicker than picking it up, and it does a little less`)}${row(`${G} by a bystander`, `<b>Pick them up</b>, then ${P} or ${K} to throw them: it leaves your opponent dazed where they stand`)}</table>
 		<h2>The SUPER bar</h2>
 		<p>It fills as you deal damage and, a little faster, as you take it, and it's in three parts to spend as you like (in training it's always full).</p>
-		<table>${row(`${L}+${G}, being hit`, "One part: <b>Break out</b> of a combo. It throws the two of you apart, on the ground or in the air, and their combo pays no bonus. Not out of a hold, a throw or a daze, and it rests 4 s before the next")}${row(`${T} / ${C}, too soon`, `One part: a tear or your ${theirs} <b>again at once</b>, while it's still resting: press for it all the same. A gold edge along its icon says you can`)}${row(`${G} ${J}`, "All three: the <b>super hurl</b>")}</table>
+		<table>${row(`${breakKeys().join("+")}, being hit`, "One part: <b>Break out</b> of a combo. It throws the two of you apart, on the ground or in the air, and their combo pays no bonus. Not out of a hold, a throw or a daze, and it rests 4 s before the next")}${row(`${T} / ${C}, too soon`, `One part: a tear or your ${theirs} <b>again at once</b>, while it's still resting: press for it all the same. A gold edge along its icon says you can`)}${row(hurlKeys().join(" "), "All three: the <b>super hurl</b>")}</table>
 		<h2>Getting out of trouble</h2>
 		<p>Nothing here needs any of the bar, or a rest. It's all timing.</p>
 		<table>${row(`${L}, just in time`, "<b>Parry</b>: press as a strike is about to land, and hold it there, and it's turned aside. Behind a guard, one try for each blow. They're left open for a moment, longer the heavier the blow: strike into it at once, because late in it they can guard again")}${row(`${L}, being hit`, "<b>Turn a string</b>: time it to meet the next blow and that one is parried instead. One try a combo")}${row(`${D}, behind a guard`, "<b>Get out from behind it</b>, pushing away. A guard wears: about two whole strings are through it, and overheads wear it twice as fast. What's left of yours shows by the SUPER bar once something has hit it, orange when it's nearly gone. Two seconds with nothing on it and it's whole")}${row(`${D}, no direction`, `<b>Duck</b>: under punches and high kicks. ${P} or ${K} comes straight up out of it. A kick to the body, a sweep, a knee, an overhead or a grab catches you down there`)}${row(`${D}, knocked flying`, `<b>Flip out of it</b> (${J} does too): press at any point and you turn over and come out upright in the air, with your air moves to spend. Too low for that, and you <b>roll</b> as you land: push away to go further, toward them to stay close. Put up there by a strong stomp, a tear, a thunderclap or a fault line, you can't turn over till something hits you again`)}${row("any button, down", "<b>Spring up</b> off your back. A throw, or a blow that drives you into the ground, always puts you down first")}${row("their own power", `${Object.values(POWER_ANSWERED).map(withKeys).join(". ")}. Whichever it is, hit them while they gather it and it never comes`)}${row(`${P} / ${K}, together`, "<b>Clash</b>: two strikes about as heavy, thrown at once, meet and stop each other (as they will if you both dash in). Keep going: the next of your string follows straight on")}</table>

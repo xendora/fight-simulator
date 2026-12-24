@@ -13,7 +13,7 @@ export const SIZE = {
 	room: [640, 360],
 	/** What `style.css` asks of the window: no higher than so many pixels, no wider, and at least so wide. */
 	short: [680, 590, 560, 500, 400],
-	thin: [720, 900],
+	thin: [480, 720, 900],
 	wide: [800, 1160],
 	/** Bigger than so many times what it was, everything on the screen in a fight is short of room, however big the window. */
 	large: 1.25,
