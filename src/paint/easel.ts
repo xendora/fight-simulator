@@ -17,6 +17,9 @@ import type { Picture } from "./picture";
 /** What each look has painted ahead, the longest to paint first (so they're dealt out evenly). */
 export const WANTED: Readonly<Record<LookName, readonly string[]>> = {
 	gritty: [
+		"body diamond",
+		"body chevron",
+		"body star",
 		"street mask",
 		"rubble",
 		"street insets",
@@ -33,13 +36,14 @@ export const WANTED: Readonly<Record<LookName, readonly string[]>> = {
 		"wall detail",
 		"wall fracture",
 		"surface brick",
-		"suit scale",
 		"suit rib",
 		"surface wood",
+		"suit wounds",
 		"suit grime",
 		"surface granite",
 		"surface rust",
 		"suit weave",
+		"suit paint",
 		"surface paint",
 		"suit leather",
 		"suit grip",
@@ -47,7 +51,6 @@ export const WANTED: Readonly<Record<LookName, readonly string[]>> = {
 		"surface cloth",
 		"surface rubber",
 		"suit rubber",
-		"suit plate",
 	],
 	comic: ["walls brick", "walls stucco", "walls concrete", "walls glass"],
 };

@@ -18,7 +18,7 @@ async function opened(page: Page, url: string) {
 // way, material by material, and every building's walls theirs, it was some 290. See `shortShadows` and `Alike`.)
 for (const [look, pictures, again] of [
 	["comic", 4, 40],
-	["gritty", 31, 55],
+	["gritty", 34, 55],
 ] as const) {
 	test(`the ${look} look is painted away from the page, and not again on the next visit`, async ({ page, context }) => {
 		// (The gritty one is slow to draw here, and it's opened twice.)

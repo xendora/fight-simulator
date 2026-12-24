@@ -17,7 +17,7 @@ import { Button, type InputFrame } from "../src/sim/input";
 import { Sim } from "../src/sim/sim";
 import { DT } from "../src/sim/time";
 import { angleDelta } from "../src/sim/vec";
-import { airBetween, insideEachOther } from "./touch";
+import { airBetween, insideEachOther, turnOf } from "./touch";
 
 /**
  * Sparring: AI-vs-AI fights with no graphics, measuring how the combat
@@ -433,6 +433,7 @@ export async function spar(o: SparOptions): Promise<MatchResult> {
 				const w = world[i] as Record<string, P>;
 				for (const n of ALL) w[n] = toWorld(j[n], f, shift[i] as P, down);
 				for (const n of REST) w[n] = toWorld(j[n], f, shift[i] as P, down);
+				for (const [n, p] of Object.entries(turnOf(j))) w[n] = toWorld(p, f, shift[i] as P, down);
 				// (When the whole drawn body has been moved clear of something, say so: that's the cause to look at.)
 				const cleared = (who: number) => {
 					const sh = shift[who] as P;

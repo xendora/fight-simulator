@@ -160,8 +160,19 @@ const ESCAPE_WAYS: readonly (readonly [number, number, number])[] = [
 	[0, 0.6, 0],
 ];
 
+/** How many balls a body is, with a few to spare; how big a fist is, by their build (metres); and the left and the right of the middle. */
+const PARTS = 64;
+const FIST = 0.065;
+/** How far behind the middle of their chest what's over the top of their back goes (metres). */
+const BACK = 0.14;
+const SIDES = [1, -1] as const;
+
 /** (Not moved at all.) */
 const NOWHERE: Readonly<V> = { x: 0, y: 0, z: 0 };
+/** Nothing of a body is further than this from its middle, 0.9 m up from its feet (metres, a body of ordinary size). */
+const REACH = 1.4;
+/** What's near a spot is what's within reach of it, and so much further (metres). */
+const NEAR_BY = 0.5;
 /** A solid whose underside is this close to the floor (or below it) stands on the floor. */
 const GROUNDED = 0.05;
 /** And what's built on it goes on down so far below it (m): the road at its foot may be drawn that much lower. */
@@ -210,7 +221,7 @@ export class Clearance {
 				floor,
 			};
 		});
-		for (let i = 0; i < 40; i++) this.parts.push({ name: "", at: { x: 0, y: 0, z: 0 }, radius: 0 });
+		for (let i = 0; i < PARTS; i++) this.parts.push({ name: "", at: { x: 0, y: 0, z: 0 }, radius: 0 });
 	}
 
 	/**
@@ -256,9 +267,23 @@ export class Clearance {
 		shift.x = tiny ? 0 : fromX;
 		shift.y = tiny ? 0 : fromY;
 		shift.z = tiny ? 0 : fromZ;
+		// Only what's near is gone through for each part of them, and that's worked out once: as far as any of them
+		// reaches, and as they're moved; and again with more round it for whoever has to go further.
+		const started = Math.hypot(shift.x, shift.y, shift.z);
+		let within = REACH * s + started;
+		const wider = (more: number) => {
+			within = REACH * s + started + more;
+			this.around(this.open, within);
+		};
+		const gone = () => Math.hypot(shift.x, shift.y, shift.z) + REACH * s - within;
+		this.around(this.open, within);
 		// (Up to eight rounds: a body lying in a corner can touch the floor and both walls at once.)
 		this.relax(count, at, shift, s, 8);
-		let depth = this.deepest(joints, bulk, at, shift);
+		if (gone() > NEAR_BY) {
+			wider(gone() + 0.5);
+			this.relax(count, at, shift, s, 8);
+		}
+		let depth = this.deepestNear(count, at, shift);
 		if (depth <= CLEAR_TOLERANCE) return depth;
 		// Still caught: squeezed between things that push opposite ways (a wall and a crate, a floor and
 		// an overhang), where easing out a little at a time gets nowhere. Look for room nearby instead:
@@ -266,6 +291,7 @@ export class Clearance {
 		// (And with none of those clear, once more from the best of them: a body slid round the corner of a
 		// car, its feet now behind it, has further to go than one look reaches.)
 		const best = { x: shift.x, y: shift.y, z: shift.z, depth };
+		wider(Math.max(0, gone()) + 2 * (ESCAPE_DISTANCES.at(-1) as number));
 		for (let look = 0; look < 2; look++) {
 			const from = { x: best.x, y: best.y, z: best.z };
 			for (const far of ESCAPE_DISTANCES) {
@@ -274,7 +300,7 @@ export class Clearance {
 					shift.y = from.y + dy * far;
 					shift.z = from.z + dz * far;
 					this.relax(count, at, shift, s, 3);
-					depth = this.deepest(joints, bulk, at, shift);
+					depth = this.deepestNear(count, at, shift);
 					if (depth < best.depth - 1e-6) {
 						best.x = shift.x;
 						best.y = shift.y;
@@ -288,13 +314,13 @@ export class Clearance {
 		shift.x = best.x;
 		shift.y = best.y;
 		shift.z = best.z;
-		return this.deepest(joints, bulk, at, shift);
+		return this.deepestNear(count, at, shift);
 	}
 
 	/**
 	 * Ease a body out of what it overlaps: each round, move it along each
 	 * axis by the most any part needs (both ways, if squeezed). `count` is
-	 * how many parts `bodyParts` laid out.
+	 * how many parts `bodyParts` laid out, and it goes by what's `around`.
 	 */
 	private relax(count: number, at: Readonly<Placement>, shift: V, s: number, rounds: number): void {
 		for (let round = 0; round < rounds; round++) {
@@ -307,7 +333,7 @@ export class Clearance {
 			for (let i = 0; i < count; i++) {
 				const part = this.parts[i] as Part;
 				this.toWorld(part.at, at, shift);
-				if (!this.pushOut(this.world, part.radius * s, this.push, this.open)) continue;
+				if (!this.pushNear(this.world, part.radius * s, this.push, this.open)) continue;
 				px = Math.max(px, this.push.x);
 				nx = Math.min(nx, this.push.x);
 				py = Math.max(py, this.push.y);
@@ -327,12 +353,18 @@ export class Clearance {
 		const count = this.bodyParts(joints, bulk);
 		this.setOpen(at);
 		this.refreshMoving();
+		this.around(this.open, REACH * at.scale + Math.hypot(shift.x, shift.y, shift.z));
+		return this.deepestNear(count, at, shift);
+	}
+
+	/** The same, of the parts as they're laid out already, in what's `around`. */
+	private deepestNear(count: number, at: Readonly<Placement>, shift: Readonly<V>): number {
 		let worst = 0;
 		this.deepestPart = "";
 		for (let i = 0; i < count; i++) {
 			const part = this.parts[i] as Part;
 			this.toWorld(part.at, at, shift);
-			if (this.pushOut(this.world, part.radius * at.scale, this.push, this.open)) {
+			if (this.pushNear(this.world, part.radius * at.scale, this.push, this.open)) {
 				const d = Math.hypot(this.push.x, this.push.y, this.push.z);
 				if (d > worst) {
 					worst = d;
@@ -416,7 +448,7 @@ export class Clearance {
 		const { near } = this;
 		near.length = 0;
 		// (A point pushed out of one thing can come up against the next, so a little further than it's asked.)
-		const far = reach + 0.5;
+		const far = reach + NEAR_BY;
 		const add = (b: Box) => {
 			const x = at.x - b.cx;
 			const y = at.y - b.cy;
@@ -620,7 +652,11 @@ export class Clearance {
 				ty = m[1] * ox + m[4] * oy + m[7] * oz;
 				tz = m[2] * ox + m[5] * oy + m[8] * oz;
 			}
-			const open = (t: number, h: number) => !toward || Math.abs(t) > h;
+			// (Something thrown, or driven, can have come so far onto them that the open point is in it itself. Then all of
+			// them goes out by the one face, whichever that's nearest to.)
+			const [ix, iy, iz] = [b.hx - Math.abs(tx), b.hy - Math.abs(ty), b.hz - Math.abs(tz)];
+			const nearest = toward && ix >= 0 && iy >= 0 && iz >= 0 ? Math.min(ix, iy, iz) : -1;
+			const open = (t: number, h: number) => !toward || Math.abs(t) > h || h - Math.abs(t) === nearest;
 			const best = { size: Number.POSITIVE_INFINITY, x: 0, y: 0, z: 0 };
 			const consider = (t: number, d: number, h: number, axisIndex: 0 | 1 | 2, under: boolean) => {
 				if (!open(t, h)) return;
@@ -685,7 +721,7 @@ export class Clearance {
 	private fixLimb(limb: Limb, target: V, bulk: number, at: Readonly<Placement>): void {
 		const hand = limb === "handL" || limb === "handR";
 		// A fist is a ball; a foot hangs below the ankle, so the ankle keeps its height above the floor.
-		const radius = (hand ? 0.062 * bulk : 0.08) * at.scale;
+		const radius = (hand ? FIST * bulk : 0.08) * at.scale;
 		this.toWorld(target, at, { x: 0, y: 0, z: 0 });
 		if (!this.pushOut(this.world, radius, this.push)) return;
 		// Back into the rig's space (undo the facing and size).
@@ -723,8 +759,9 @@ export class Clearance {
 			if (label) name = label;
 			put(p.x, p.y, p.z, radius);
 		};
-		const mid = (a: Readonly<V>, c: Readonly<V>, radius: number) =>
-			put((a.x + c.x) / 2, (a.y + c.y) / 2, (a.z + c.z) / 2, radius);
+		// So much of the way from one joint to the next.
+		const on = (a: Readonly<V>, c: Readonly<V>, t: number, radius: number) =>
+			put(a.x + (c.x - a.x) * t, a.y + (c.y - a.y) * t, a.z + (c.z - a.z) * t, radius);
 		const tmp: V = { x: 0, y: 0, z: 0 };
 		const off = (q: Joints["qBody"], base: Readonly<V>, x: number, y: number, z: number, radius: number) => {
 			rotateBy(q, x, y, z, tmp, base);
@@ -733,12 +770,28 @@ export class Clearance {
 
 		at(j.head, 0.125, "head");
 		at(j.neck, 0.05 * b, "neck");
-		// Chest: a flattened, tapered barrel; its thinnest half-depth front to back.
+		// Chest: a flattened, tapered barrel, its half-depth front to back; its ribs either side, and the blades of the
+		// shoulders with what lies over them.
 		name = "chest";
 		off(j.qChest, j.chest, 0, -0.08, 0, 0.12 * b);
-		off(j.qChest, j.chest, 0, 0.14, 0, 0.136 * b);
-		at(j.abs, 0.105 * b, "abs");
+		// (The line their cape hangs from, and what's over it, is as far behind whatever their build: see `Lies`.)
+		off(j.qChest, j.chest, 0, 0.14, Math.min(0, 0.136 * b - BACK), 0.136 * b);
+		// (Nor is there room between any of these for a brick, or the edge of a slab.)
+		for (const s of SIDES) {
+			off(j.qChest, j.chest, 0.09 * b * s, -0.02, -0.012, 0.09 * b);
+			off(j.qChest, j.chest, 0.07 * b * s, 0.055, 0.032, 0.093 * b);
+			off(j.qChest, j.chest, 0.1 * b * s, 0.06, -0.03, 0.09 * b);
+			off(j.qChest, j.chest, 0.13 * b * s, 0.15, -0.055, 0.08 * b);
+		}
+		name = "abs";
+		for (const s of SIDES) off(j.qSpine, j.abs, 0.045 * b * s, 0, 0.004, 0.09 * b);
+		// The hips, the waist over them and the seat.
 		at(j.pelvis, 0.12 * b, "pelvis");
+		off(j.qPelvis, j.pelvis, 0, -0.09, -0.004, 0.066 * b);
+		for (const s of SIDES) {
+			off(j.qPelvis, j.pelvis, 0.08 * b * s, 0.07, 0.008, 0.092 * b);
+			off(j.qPelvis, j.pelvis, 0.085 * b * s, -0.048, -0.05, 0.078 * b);
+		}
 		for (const s of ["L", "R"] as const) {
 			const shoulder = s === "L" ? j.shoulderL : j.shoulderR;
 			const elbow = s === "L" ? j.elbowL : j.elbowR;
@@ -746,20 +799,33 @@ export class Clearance {
 			const hip = s === "L" ? j.hipL : j.hipR;
 			const knee = s === "L" ? j.kneeL : j.kneeR;
 			const ankle = s === "L" ? j.ankleL : j.ankleR;
-			at(shoulder, 0.075 * b, `arm${s}`);
-			mid(shoulder, elbow, 0.058 * b);
-			at(elbow, 0.055 * b, `elbow${s}`);
-			mid(elbow, fist, 0.052 * b);
-			at(fist, 0.062 * b, `fist${s}`);
-			at(hip, 0.08 * b, `leg${s}`);
-			mid(hip, knee, 0.08 * b);
+			at(shoulder, 0.082 * b, `arm${s}`);
+			on(shoulder, elbow, 0.36, 0.076 * b);
+			on(shoulder, elbow, 0.7, 0.066 * b);
+			at(elbow, 0.062 * b, `elbow${s}`);
+			on(elbow, fist, 0.3, 0.07 * b);
+			on(elbow, fist, 0.65, 0.058 * b);
+			at(fist, FIST * b, `fist${s}`);
+			at(hip, 0.086 * b, `leg${s}`);
+			on(hip, knee, 0.25, 0.09 * b);
+			on(hip, knee, 0.5, 0.084 * b);
+			on(hip, knee, 0.75, 0.075 * b);
 			at(knee, 0.07 * b, `knee${s}`);
-			mid(knee, ankle, 0.065 * b);
-			at(ankle, 0.06 * b, `ankle${s}`);
-			// The foot: heel and toe along its sole.
+			// (A calf's behind the shin, which is what they kneel on.)
+			const shin = s === "L" ? j.qShinL : j.qShinR;
+			const long = Math.hypot(ankle.x - knee.x, ankle.y - knee.y, ankle.z - knee.z);
+			off(shin, knee, 0, 0.25 * long, 0.018 * b, 0.064 * b);
+			off(shin, knee, 0, 0.5 * long, 0.01 * b, 0.065 * b);
+			on(knee, ankle, 0.75, 0.06 * b);
+			at(ankle, 0.055 * b, `ankle${s}`);
+			// The foot: its heel and the ball of it, each from edge to edge, its arch between them, and its toes, along its sole.
 			name = `foot${s}`;
 			const foot = s === "L" ? j.qFootL : j.qFootR;
-			off(foot, ankle, 0, -FOOT.down, FOOT.heel, FOOT.round);
+			for (const e of SIDES) {
+				off(foot, ankle, 0.011 * b * e, -FOOT.down, FOOT.heel, FOOT.round);
+				off(foot, ankle, 0.024 * b * e, -FOOT.down, 0.085, FOOT.round);
+			}
+			off(foot, ankle, 0, -FOOT.down, 0.02, FOOT.round);
 			off(foot, ankle, 0, -FOOT.down, FOOT.toe, FOOT.round);
 		}
 		return n;

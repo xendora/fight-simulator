@@ -184,19 +184,25 @@ describe("smashing through buildings", () => {
 		const sim = await city([-4, 0], [4, 0]);
 		const d = sim.destruction;
 		if (!d) throw new Error("no city");
+		// By what the same city costs with everything standing, on this computer and as busy as it is now: in milliseconds
+		// it was the computer that was judged. (It's two to three and a half times as much, busy or not.)
+		const cost = () => {
+			const from = process.cpuUsage();
+			run(sim, 120);
+			const { user, system } = process.cpuUsage(from);
+			return user + system;
+		};
+		run(sim, 60);
+		const standing = cost();
 		// Bring the warehouse down: break its whole ground row.
 		for (let i = 0; i < d.count; i++) {
 			const def = d.def(i);
 			if (d.structureOf(i) === 3 && def.center.y - def.half.y < 0.05)
 				d.smash(def.center, { x: 1, y: 0, z: 0 }, SMASH.breakSpeed + 0.5, sim.rng);
 		}
-		// (By the processor's own time, in milliseconds, not the clock's: what else is running beside it isn't its doing.)
-		const from = process.cpuUsage();
-		run(sim, 120);
-		const { user, system } = process.cpuUsage(from);
-		const perTick = (user + system) / 1000 / 120;
+		const falling = cost();
 		expect(count(sim, LOOSE)).toBeGreaterThan(100);
-		expect(perTick).toBeLessThan(8);
+		expect(falling / standing).toBeLessThan(6);
 	});
 });
 

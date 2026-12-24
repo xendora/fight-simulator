@@ -552,7 +552,7 @@ export class GameView {
 				const victim = sim.fighters[e.victim];
 				const hit = victim.lastHit;
 				this.blood.spill(e.point, hit?.dirX ?? 0, hit?.dirZ ?? 0, e.damage, this.stoodOn[e.victim] ?? 0);
-				this.fighters[e.victim]?.injure(victim, e.damage, !this.unmarked);
+				this.fighters[e.victim]?.injure(victim, e.damage, showWeight(e.move, e.strength), !this.unmarked);
 			}
 			// A bystander killed: blood thrown up as they land, and the pool they lie in. (Only hurt, a few drops.)
 			if (e.type === "bystanderDown" || e.type === "bystanderHurt") {

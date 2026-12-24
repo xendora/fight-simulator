@@ -34,27 +34,50 @@ const NAMES = [
 type Name = (typeof NAMES)[number];
 const INDEX = Object.fromEntries(NAMES.map((n, i) => [n, i])) as Record<Name, number>;
 
-/** How big each joint is for keeping it out of things (standard body; the torso and limbs widen with bulk). */
+/**
+ * How big each joint is for keeping it out of things (standard body; the torso and limbs widen with bulk): so that what's
+ * between them lies on the ground too, as clearance has it. (With their thighs a centimetre into it, they were lifted that far
+ * out of it every frame, and one body in ten sat up again.)
+ */
 const RADIUS: Record<Name, [number, boolean]> = {
 	pelvis: [0.14, true],
 	abs: [0.12, true],
 	chest: [0.15, true],
 	neck: [0.06, true],
 	head: [0.13, false],
-	shoulderL: [0.08, true],
-	shoulderR: [0.08, true],
-	elbowL: [0.06, true],
-	elbowR: [0.06, true],
+	shoulderL: [0.086, true],
+	shoulderR: [0.086, true],
+	elbowL: [0.072, true],
+	elbowR: [0.072, true],
 	fistL: [0.066, true],
 	fistR: [0.066, true],
-	hipL: [0.085, true],
-	hipR: [0.085, true],
-	kneeL: [0.075, true],
-	kneeR: [0.075, true],
+	hipL: [0.094, true],
+	hipR: [0.094, true],
+	kneeL: [0.079, true],
+	kneeR: [0.079, true],
 	// (The foot hangs below the ankle.)
 	ankleL: [0.09, false],
 	ankleR: [0.09, false],
 };
+
+/**
+ * What of their back isn't at any joint, for them to lie on it: how much of the way it is from one of them to another, how far
+ * behind that, and how thick it is there, by their build but never less than the least (metres, a body of ordinary size: see
+ * `Clearance`); and which joints are held when it is. The top of it, with what's over that, and the blade of each shoulder.
+ */
+const BACK: readonly {
+	from: Name;
+	to: Name;
+	along: number;
+	behind: number;
+	round: number;
+	least: number;
+	held: Name[];
+}[] = [
+	{ from: "chest", to: "neck", along: 0.7, behind: 0, round: 0.136, least: 0.14, held: ["chest", "neck"] },
+	{ from: "shoulderL", to: "shoulderR", along: 0.16, behind: 0.055, round: 0.082, least: 0, held: ["shoulderL"] },
+	{ from: "shoulderR", to: "shoulderL", along: 0.16, behind: 0.055, round: 0.082, least: 0, held: ["shoulderR"] },
+];
 
 /** Bones and braces: pairs of joints that keep their distance. */
 const STICKS: [Name, Name][] = [
@@ -108,6 +131,18 @@ const APART: [Name, Name, number][] = [
 ];
 
 /**
+ * Pairs that go no further apart than this (metres, a body of ordinary size), or are soon drawn back to it: hips don't do
+ * the splits. (One body in nine lay with its feet more than 1.4 m apart, and one was wedged so, a foot against a car and
+ * the other against a wall.)
+ */
+const SPREAD: [Name, Name, number][] = [
+	["kneeL", "kneeR", 0.7],
+	["ankleL", "ankleR", 1.12],
+];
+/** How much of what's over is taken back each round: some tenth of a second for most of it, never a jerk. */
+const TENDON = 0.03;
+
+/**
  * Knees and elbows only bend one way. Each: the bone above the joint, the
  * joint, the end of the bone below it, the two points that give the body's
  * left-to-right line there (the hinge's axis), and which way the lower bone
@@ -149,8 +184,16 @@ export class Ragdoll {
 	private readonly before = new Float32Array(NAMES.length * 3);
 	private readonly rest: number[] = [];
 	private readonly apart: number[] = [];
+	private readonly spread: number[];
+	/** Which of the joints were up against something, last time they were looked at. */
+	private readonly on: boolean[] = NAMES.map(() => false);
 	private readonly radius: number[] = [];
+	/** The same of each of `BACK`, and how big they are for a body of ordinary size. */
+	private readonly back: number[];
+	private readonly size: number;
 	private carry = 0;
+	/** How many steps the last frame took. */
+	private steps = 1;
 	age = 0;
 	private readonly p: V = { x: 0, y: 0, z: 0 };
 	private readonly push: V = { x: 0, y: 0, z: 0 };
@@ -181,6 +224,8 @@ export class Ragdoll {
 			const [r, wide] = RADIUS[n];
 			this.radius.push(r * (wide ? bulk : 1) * k);
 		}
+		this.back = BACK.map((b) => Math.max(b.least, b.round * bulk) * k);
+		this.size = k;
 		// Higher parts get more of the blow's spin.
 		const low = Math.min(...NAMES.map((_, i) => pts[i * 3 + 1] as number));
 		const high = Math.max(...NAMES.map((_, i) => pts[i * 3 + 1] as number));
@@ -192,6 +237,7 @@ export class Ragdoll {
 		}
 		for (const [a, b] of STICKS) this.rest.push(this.gap(INDEX[a], INDEX[b]));
 		for (const [a, b, share] of APART) this.apart.push(this.gap(INDEX[a], INDEX[b]) * share);
+		this.spread = SPREAD.map(([, , most]) => most * k);
 	}
 
 	private gap(a: number, b: number): number {
@@ -220,8 +266,10 @@ export class Ragdoll {
 		this.carry = Math.min(this.carry + dt, SUBSTEP * MAX_SUBSTEPS);
 		const pts = this.points;
 		const was = this.before;
+		this.steps = 0;
 		while (this.carry >= SUBSTEP) {
 			this.carry -= SUBSTEP;
+			this.steps++;
 			for (let i = 0; i < pts.length; i += 3) {
 				for (let a = 0; a < 3; a++) {
 					const now = pts[i + a] as number;
@@ -250,24 +298,36 @@ export class Ragdoll {
 	/** Bones keep their length; limbs keep from folding flat. */
 	private hold(): void {
 		const pts = this.points;
-		const pull = (a: number, b: number, rest: number, onlyApart: boolean) => {
+		const was = this.before;
+		/** Two joints to so far apart; `only` if they're nearer than that (1) or further (−1); and how much of it at a time. */
+		const pull = (a: number, b: number, rest: number, only: -1 | 0 | 1, much = 1) => {
 			const ia = a * 3;
 			const ib = b * 3;
 			const dx = (pts[ib] as number) - (pts[ia] as number);
 			const dy = (pts[ib + 1] as number) - (pts[ia + 1] as number);
 			const dz = (pts[ib + 2] as number) - (pts[ia + 2] as number);
 			const d = Math.hypot(dx, dy, dz) || 1e-6;
-			if (onlyApart && d >= rest) return;
-			const off = ((d - rest) / d) * 0.5;
-			pts[ia] = (pts[ia] as number) + dx * off;
-			pts[ia + 1] = (pts[ia + 1] as number) + dy * off;
-			pts[ia + 2] = (pts[ia + 2] as number) + dz * off;
-			pts[ib] = (pts[ib] as number) - dx * off;
-			pts[ib + 1] = (pts[ib + 1] as number) - dy * off;
-			pts[ib + 2] = (pts[ib + 2] as number) - dz * off;
+			if ((rest - d) * only < 0) return;
+			const off = ((d - rest) / d) * 0.5 * much;
+			for (const [i, k] of [
+				[ia, off],
+				[ib, -off],
+			] as const) {
+				pts[i] = (pts[i] as number) + dx * k;
+				pts[i + 1] = (pts[i + 1] as number) + dy * k;
+				pts[i + 2] = (pts[i + 2] as number) + dz * k;
+				// (A bone swings what's on the end of it; the end of how far a joint goes only stops it, and throws nothing back.)
+				if (only === 0) continue;
+				was[i] = (was[i] as number) + dx * k;
+				was[i + 1] = (was[i + 1] as number) + dy * k;
+				was[i + 2] = (was[i + 2] as number) + dz * k;
+			}
 		};
-		for (const [k, [a, b]] of STICKS.entries()) pull(INDEX[a], INDEX[b], this.rest[k] as number, false);
-		for (const [k, [a, b]] of APART.entries()) pull(INDEX[a], INDEX[b], this.apart[k] as number, true);
+		for (const [k, [a, b]] of STICKS.entries()) pull(INDEX[a], INDEX[b], this.rest[k] as number, 0);
+		for (const [k, [a, b]] of APART.entries()) pull(INDEX[a], INDEX[b], this.apart[k] as number, 1);
+		// (Not once they're on something: drawn in along the ground, they'd have the rest of the body up off it.)
+		for (const [k, [a, b]] of SPREAD.entries())
+			if (!this.on[INDEX[a]] && !this.on[INDEX[b]]) pull(INDEX[a], INDEX[b], this.spread[k] as number, -1, TENDON);
 		for (const h of HINGES) this.hinge(h);
 	}
 
@@ -307,12 +367,24 @@ export class Ragdoll {
 		const wrong = -way * (fx * nx + fy * ny + fz * nz);
 		if (wrong <= 0) return;
 		const k = wrong * HINGE_STIFF * 0.5 * way;
-		pts[e] = (pts[e] as number) + nx * k;
-		pts[e + 1] = (pts[e + 1] as number) + ny * k;
-		pts[e + 2] = (pts[e + 2] as number) + nz * k;
-		pts[m] = (pts[m] as number) - nx * k;
-		pts[m + 1] = (pts[m + 1] as number) - ny * k;
-		pts[m + 2] = (pts[m + 2] as number) - nz * k;
+		// (It's stopped there, and not thrown back: or a leg that had come to lie the wrong way kicked as it was put right.)
+		const was = this.before;
+		const going = (i: number) =>
+			((pts[i] as number) - (was[i] as number)) * nx +
+			((pts[i + 1] as number) - (was[i + 1] as number)) * ny +
+			((pts[i + 2] as number) - (was[i + 2] as number)) * nz;
+		const further = Math.max(0, -way * (going(e) - going(m))) * 0.5 * way;
+		for (const [p, by] of [
+			[pts, k],
+			[was, k - further],
+		] as const) {
+			p[e] = (p[e] as number) + nx * by;
+			p[e + 1] = (p[e + 1] as number) + ny * by;
+			p[e + 2] = (p[e + 2] as number) + nz * by;
+			p[m] = (p[m] as number) - nx * by;
+			p[m + 1] = (p[m + 1] as number) - ny * by;
+			p[m + 2] = (p[m + 2] as number) - nz * by;
+		}
 	}
 
 	/**
@@ -339,7 +411,6 @@ export class Ragdoll {
 	/** Out of the floor, walls and props, dragging against whatever it touches. */
 	private offSolids(keepOut: KeepOut): void {
 		const pts = this.points;
-		const was = this.before;
 		// Open space: the middle of the body, a little above it.
 		const c = INDEX.chest * 3;
 		this.open.x = pts[c] as number;
@@ -350,34 +421,73 @@ export class Ragdoll {
 			this.p.x = pts[i] as number;
 			this.p.y = pts[i + 1] as number;
 			this.p.z = pts[i + 2] as number;
-			if (!keepOut(this.p, this.radius[n] as number, this.push, this.open)) continue;
-			pts[i] = this.p.x + this.push.x;
-			pts[i + 1] = this.p.y + this.push.y;
-			pts[i + 2] = this.p.z + this.push.z;
-			// No bounce off it, and it grips: only the slide along the surface is kept, and that soon stops.
-			const pl = Math.hypot(this.push.x, this.push.y, this.push.z) || 1;
-			const nx = this.push.x / pl;
-			const ny = this.push.y / pl;
-			const nz = this.push.z / pl;
-			const vx = this.p.x - (was[i] as number);
-			const vy = this.p.y - (was[i + 1] as number);
-			const vz = this.p.z - (was[i + 2] as number);
-			const into = vx * nx + vy * ny + vz * nz;
-			was[i] = (pts[i] as number) - (vx - nx * into) * GRIP;
-			was[i + 1] = (pts[i + 1] as number) - (vy - ny * into) * GRIP;
-			was[i + 2] = (pts[i + 2] as number) - (vz - nz * into) * GRIP;
+			this.on[n] = keepOut(this.p, this.radius[n] as number, this.push, this.open);
+			if (this.on[n]) this.held(i);
+		}
+		// Out of their back: square to the line from shoulder to shoulder, and to the spine.
+		const line = (from: Name, to: Name, a: number) =>
+			(pts[INDEX[to] * 3 + a] as number) - (pts[INDEX[from] * 3 + a] as number);
+		const ax = line("shoulderL", "shoulderR", 0);
+		const ay = line("shoulderL", "shoulderR", 1);
+		const az = line("shoulderL", "shoulderR", 2);
+		const ux = line("abs", "neck", 0);
+		const uy = line("abs", "neck", 1);
+		const uz = line("abs", "neck", 2);
+		const bx = ay * uz - az * uy;
+		const by = az * ux - ax * uz;
+		const bz = ax * uy - ay * ux;
+		const out = this.size / (Math.hypot(bx, by, bz) || 1);
+		for (const [i, b] of BACK.entries()) {
+			const from = INDEX[b.from] * 3;
+			this.p.x = (pts[from] as number) + line(b.from, b.to, 0) * b.along + bx * out * b.behind;
+			this.p.y = (pts[from + 1] as number) + line(b.from, b.to, 1) * b.along + by * out * b.behind;
+			this.p.z = (pts[from + 2] as number) + line(b.from, b.to, 2) * b.along + bz * out * b.behind;
+			if (keepOut(this.p, this.back[i] as number, this.push, this.open))
+				for (const n of b.held) this.held(INDEX[n] * 3);
 		}
 	}
 
-	/** Move the whole body (when clearance has had to shift what's drawn). */
+	/** A joint moved by `push`, off something: no bounce, and it grips, so only the slide along it is kept, and that soon stops. */
+	private held(i: number): void {
+		const pts = this.points;
+		const was = this.before;
+		const { x, y, z } = this.push;
+		const pl = Math.hypot(x, y, z) || 1;
+		const nx = x / pl;
+		const ny = y / pl;
+		const nz = z / pl;
+		const vx = (pts[i] as number) - (was[i] as number);
+		const vy = (pts[i + 1] as number) - (was[i + 1] as number);
+		const vz = (pts[i + 2] as number) - (was[i + 2] as number);
+		const into = vx * nx + vy * ny + vz * nz;
+		pts[i] = (pts[i] as number) + x;
+		pts[i + 1] = (pts[i + 1] as number) + y;
+		pts[i + 2] = (pts[i + 2] as number) + z;
+		was[i] = (pts[i] as number) - (vx - nx * into) * GRIP;
+		was[i + 1] = (pts[i + 1] as number) - (vy - ny * into) * GRIP;
+		was[i + 2] = (pts[i + 2] as number) - (vz - nz * into) * GRIP;
+	}
+
+	/**
+	 * Move the whole body (when clearance has had to shift what's drawn). Whatever holds it up there stops it as well: as much
+	 * of how it was going as took it in there. (Or it falls faster every frame it's held, till it throws itself about.)
+	 */
 	shift(dx: number, dy: number, dz: number): void {
+		const far = Math.hypot(dx, dy, dz) || 1;
+		const [nx, ny, nz] = [dx / far, dy / far, dz / far];
+		const most = far / Math.max(1, this.steps);
 		for (let i = 0; i < this.points.length; i += 3) {
+			const into =
+				((this.before[i] as number) - (this.points[i] as number)) * nx +
+				((this.before[i + 1] as number) - (this.points[i + 1] as number)) * ny +
+				((this.before[i + 2] as number) - (this.points[i + 2] as number)) * nz;
+			const stopped = Math.max(0, Math.min(most, into));
 			this.points[i] = (this.points[i] as number) + dx;
 			this.points[i + 1] = (this.points[i + 1] as number) + dy;
 			this.points[i + 2] = (this.points[i + 2] as number) + dz;
-			this.before[i] = (this.before[i] as number) + dx;
-			this.before[i + 1] = (this.before[i + 1] as number) + dy;
-			this.before[i + 2] = (this.before[i + 2] as number) + dz;
+			this.before[i] = (this.before[i] as number) + dx - nx * stopped;
+			this.before[i + 1] = (this.before[i + 1] as number) + dy - ny * stopped;
+			this.before[i + 2] = (this.before[i + 2] as number) + dz - nz * stopped;
 		}
 	}
 

@@ -17,207 +17,48 @@ import * as THREE from "three/webgpu";
 import type { Emblem } from "../content/fighters";
 import { painted } from "../paint/easel";
 import type { Picture } from "../paint/picture";
-import { paintGrime, paintSuitCloth } from "../paint/suits";
+import { paintGrime, paintSuitCloth, paintWounds, WOUNDS_SPAN } from "../paint/suits";
 import type { SurfaceKind } from "../paint/surfaces";
 import { fighterLight } from "./fighterLight";
-import { intoOpening } from "./heroShapes";
 import { look } from "./look";
 import { textureOf } from "./pictures";
 
 /**
  * What a hero's suit is made of, in the gritty look: not one cloth all over
- * but a suit as it's made, in panels. A woven or technical fabric, ribbed
- * stretch panels down the sides, moulded armour where it fits the hero,
- * rubberised grips on the palms and boots, seams with stitching along every
- * panel's edge, piping, wear where a suit rubs (knees, elbows, knuckles,
- * shoulders, toes), and what the fight leaves on it (dust, scuffs, sweat,
- * blood, and rips), growing with a uniform.
+ * but a suit as it's made. A woven or technical fabric, ribbed stretch
+ * panels down the sides, leather with rubber grips, seams with stitching
+ * along every panel's edge, piping, wear where a suit rubs (knees, elbows,
+ * knuckles, shoulders, toes), what the fight leaves on it (dust, scuffs,
+ * sweat, blood, and rips), growing with a uniform, and the marks of the
+ * blows themselves (`onBody`).
  *
- * Where the panels and the wear are is painted onto each part's points as
- * it's made (`paintSuit`: an attribute, `suit`), as distances in metres, so
- * a seam lands exactly between two points; what each hero's suit does with
- * them is all uniforms (`SuitSpec`). So every part of every hero, in every
- * colour, is drawn by one shader program (one more for a cape's lining,
- * which faces the other way). Nothing about a shape changes: only how it's
+ * Where the panels and the wear are goes with each point (an attribute,
+ * `suit`: src/paint/body gives a body's its own, `paintCape` a cape's), as
+ * distances in metres, so a seam lands exactly between two points; what each
+ * hero's suit does with them is all uniforms (`SuitSpec`). So a body, in
+ * every colour, is drawn by one shader program, and a cape by two more (its
+ * lining faces the other way). Nothing about a shape changes: only how it's
  * coloured, how rough it is, and its relief.
  */
 
-/** The attribute every part drawn in a suit material carries. */
+/**
+ * The attribute everything drawn in a suit material carries. For each point: x the distance round it to the nearest side
+ * line (metres), y to the front line, z how much it's rubbed (0..1), and w how far inside the second panel (a grip, a hem:
+ * less than 0 is outside it).
+ */
 export const SUIT_ATTRIBUTE = "suit";
 /** "Nowhere near": a distance no seam is at. */
 const FAR = 1;
-/** Added to a part's `w` where its plates are in rows (every `w` is otherwise from −FAR to well under it). */
-const SEGMENTED = 2 * FAR;
-
-/**
- * Where a part's panels and wear are (each point: x the distance round it
- * to the nearest side line, y the distance round it to its front line, z how
- * much it's rubbed (0..1), w how far inside its second panel (an armour
- * plate, a grip, a hem: less than 0 is outside it), plus `SEGMENTED` where
- * that panel is made in rows (the plates over the stomach and thighs)).
- */
-export type SuitPart =
-	| "chest"
-	| "abs"
-	| "hips"
-	| "belt"
-	| "neck"
-	| "head"
-	| "hood"
-	| "shoulder"
-	| "shoulderPad"
-	| "upperArm"
-	| "forearm"
-	| "elbowPad"
-	| "fist"
-	| "thigh"
-	| "shin"
-	| "kneePad"
-	| "foot";
 
 const smooth = (a: number, b: number, v: number) => {
 	const t = Math.min(1, Math.max(0, (v - a) / (b - a)));
 	return t * t * (3 - 2 * t);
 };
 
-/** The angle between two angles (radians, 0..π). */
-const apart = (a: number, b: number) => {
-	const d = Math.abs(a - b) % (Math.PI * 2);
-	return d > Math.PI ? Math.PI * 2 - d : d;
-};
-
 /**
- * Paint where a part's panels and wear are onto its points (see `SuitPart`).
- * `side` is which side of the body a limb is on (+1 left, −1 right), `b` the
- * build. The shapes are as `heroShapes.ts` makes them: a torso part's front
- * is +z; a limb's x is the body's, its y along it, so its front is −z.
- */
-export function paintSuit(geo: THREE.BufferGeometry, part: SuitPart, b: number, side = 1): THREE.BufferGeometry {
-	const pos = geo.getAttribute("position") as THREE.BufferAttribute;
-	const nor = geo.getAttribute("normal") as THREE.BufferAttribute;
-	const uvs = geo.getAttribute("uv") as THREE.BufferAttribute | undefined;
-	const out = new Float32Array(pos.count * 4);
-	const torso = part === "chest" || part === "abs" || part === "hips" || part === "neck" || part === "belt";
-	const frontAngle = torso || part === "foot" ? Math.PI / 2 : -Math.PI / 2;
-	const outerAngle = side > 0 ? 0 : Math.PI;
-	// (A ball's texture coordinates run 0..1: in metres, as every other part's are.)
-	if (part === "shoulder" && uvs) {
-		const r = 0.066 * b;
-		for (let i = 0; i < uvs.count; i++) uvs.setXY(i, uvs.getX(i) * Math.PI * 2 * r, uvs.getY(i) * Math.PI * r);
-	}
-	for (let i = 0; i < pos.count; i++) {
-		const x = pos.getX(i);
-		const y = pos.getY(i);
-		const z = pos.getZ(i);
-		const r = Math.hypot(x, z);
-		const theta = Math.atan2(z, x);
-		const sideDist = r * Math.min(Math.abs(theta), Math.PI - Math.abs(theta));
-		const frontDist = r * apart(theta, frontAngle);
-		const outerDist = r * apart(theta, outerAngle);
-		let s = sideDist;
-		let f = frontDist;
-		let wear = 0;
-		let w = -FAR;
-		switch (part) {
-			case "chest":
-				// The breastplate: over the pectorals, either side of the breastbone.
-				w = Math.min(0.15 * b - frontDist, y + 0.06, 0.15 - y);
-				wear = 0.15 * smooth(0.1, 0.17, y);
-				break;
-			case "abs":
-				w = Math.min(0.1 * b - frontDist, y + 0.085, 0.09 - y) + SEGMENTED;
-				break;
-			case "hips":
-				// The seat and the inside of the hips rub.
-				wear = 0.5 * smooth(0, -0.08, z) * smooth(0.02, -0.06, y);
-				break;
-			case "belt":
-				wear = 0.45;
-				s = FAR;
-				f = FAR;
-				break;
-			case "neck":
-				s = FAR;
-				break;
-			case "head":
-			case "hood": {
-				// A seam over the top from the brow to the nape; a hood's opening hemmed.
-				s = Math.abs(x) + 0.004;
-				f = FAR;
-				if (part === "hood" && uvs) {
-					const phi = (1 - uvs.getY(i) / 0.36) * Math.PI;
-					const t = (uvs.getX(i) / 0.72) * Math.PI * 2;
-					const into = intoOpening(Math.sin(phi) * Math.cos(t), Math.cos(phi), Math.sin(phi) * Math.sin(t));
-					w = 0.016 - Math.abs((into * Math.PI) / 180) * 0.12;
-				}
-				wear = 0.15 * smooth(0.06, 0.12, y);
-				break;
-			}
-			case "shoulder":
-				s = FAR;
-				wear = 0.3 * smooth(0.02, 0.06, y);
-				break;
-			case "shoulderPad":
-			case "elbowPad":
-			case "kneePad": {
-				// Rubbed most at the point of the pad.
-				const dir =
-					part === "shoulderPad"
-						? new THREE.Vector3(side * 0.55, 0.85, 0).normalize()
-						: new THREE.Vector3(0, 0, part === "elbowPad" ? 1 : -1);
-				const facing = nor.getX(i) * dir.x + nor.getY(i) * dir.y + nor.getZ(i) * dir.z;
-				wear = smooth(0.55, 0.95, facing);
-				s = FAR;
-				f = FAR;
-				break;
-			}
-			case "upperArm":
-				// A plate over the outside of the arm, under the shoulder.
-				w = Math.min(0.045 * b - outerDist, y + 0.1, 0.04 - y);
-				break;
-			case "forearm":
-				// The gauntlet: a guard down the outside of it, and the point of the elbow rubbed.
-				w = Math.min(0.03 * b - outerDist, y + 0.03, 0.12 - y);
-				wear = 0.6 * smooth(-0.07, -0.12, y) * smooth(0, 0.03, z);
-				s = FAR;
-				break;
-			case "fist":
-				// A grip on the palm and the curled fingers; the knuckles scuffed.
-				w = z - 0.008 * b;
-				wear = smooth(0.012, 0.04, y) * (0.45 + 0.55 * smooth(0.005, -0.02, z));
-				s = FAR;
-				f = FAR;
-				break;
-			case "thigh":
-				w = Math.min(0.05 * b - frontDist, y + 0.11, 0.1 - y) + SEGMENTED;
-				wear = 0.35 * smooth(0.08, 0.18, y) * smooth(0, -0.03, z);
-				break;
-			case "shin": {
-				// The knee (its top, in front) rubbed through; no plate on a boot.
-				wear = smooth(-0.1, -0.18, y) * smooth(0, -0.04, z) + 0.25 * smooth(0.1, 0.2, y) * smooth(0, -0.03, z);
-				break;
-			}
-			case "foot":
-				// A rubber toe cap, heel and rand; the toe scuffed.
-				w = Math.max(z - 0.1, -0.035 - z, -0.052 - y);
-				wear = smooth(0.1, 0.15, z) + 0.6 * smooth(-0.03, -0.055, z);
-				s = FAR;
-				f = FAR;
-				break;
-		}
-		out[i * 4] = s;
-		out[i * 4 + 1] = f;
-		out[i * 4 + 2] = Math.min(1, wear);
-		out[i * 4 + 3] = w;
-	}
-	geo.setAttribute(SUIT_ATTRIBUTE, new THREE.Float32BufferAttribute(out, 4));
-	return geo;
-}
-
-/**
- * The same for a cape (or scarf): its texture coordinates are metres across
- * and up from the hem. A hem round its free edges (sides and bottom), worn
- * along the bottom.
+ * A cape's (or a scarf's) hem and wear, painted onto its points: its texture
+ * coordinates are metres across and up from the hem. A hem round its free
+ * edges (sides and bottom), worn along the bottom.
  */
 export function paintCape(geo: THREE.BufferGeometry, width: number): THREE.BufferGeometry {
 	const uvs = geo.getAttribute("uv") as THREE.BufferAttribute;
@@ -260,7 +101,7 @@ export interface SuitSpec {
 	panel: { width: number; color: number; layer: SuitLayer };
 	/** Piping along the side panels' seams: its width (metres, 0 for none) and colour. */
 	pipe: { width: number; color: number };
-	/** The second panel (where a part has one): plates, grips, a hem. */
+	/** The second panel (where there is one): a grip, a hem. */
 	alt: {
 		on: boolean;
 		color: number;
@@ -268,9 +109,6 @@ export interface SuitSpec {
 		metalness: number;
 		/** How high it stands off the suit (metres: its bevel shows it). */
 		raised: number;
-		/** Plates in rows this far apart (metres, 0: one piece), and a gap down the middle (metres, 0: none). */
-		rows: number;
-		gap: number;
 	};
 	/** The thread the seams are sewn with, and how much it shows (0: not sewn). */
 	stitch: { color: number; strength: number };
@@ -288,6 +126,13 @@ let grimeMap: THREE.Texture | null = null;
 export function grimeTexture(): THREE.Texture {
 	grimeMap ??= textureOf(painted("suit grime", paintGrime)[0] as Picture, { repeats: true });
 	return grimeMap;
+}
+
+let woundsMap: THREE.Texture | undefined;
+/** What wounds look like: tears, grazes and blood (see `bakeWounds`). */
+function woundsTexture(): THREE.Texture {
+	woundsMap ??= textureOf(painted("suit wounds", paintWounds)[0] as Picture, { repeats: true, anisotropy: 4 });
+	return woundsMap;
 }
 
 /** Metres one grime tile covers. */
@@ -331,9 +176,67 @@ function line(dist: F, half: F, px: F): F {
 /** The colour of a hex number, as a uniform. */
 const rgb = (hex: number) => uniform(new THREE.Color(hex));
 
+/** What's at a point of a body once its suit's been worked out (see `suitMaterial`). */
+interface Skin {
+	color: V3;
+	rough: F;
+	metal: F;
+	/** How far its surface stands off (metres), for its relief. */
+	height: F;
+}
+
+/** For a body's own points. */
+export interface Worn {
+	/** What's under a stuff where it's torn (null: it doesn't tear, it's only stained and scuffed). */
+	under: number | null;
+	/** What it's the colour of where it's scuffed, if it isn't dust. */
+	scuffed?: number;
+}
+const SCUFFED = 0x9b9588;
+
+/** What a body's own points say of them besides (see `BodySkin`), and what the fight has done there (`HeroBody.mark`). */
+function onBody(s: Skin, worn: Worn): Skin & { sky: F } {
+	const torn = uniform(worn.under === null ? 0 : 1);
+	const tint = attribute("tint", "vec4");
+	const hurt = attribute("hurt", "vec4");
+	// (What it looks like is on a sheet, much finer than the points are: they say only how bad it is there.)
+	const open = texture(woundsTexture(), uv().div(WOUNDS_SPAN));
+	const sky = tint.w as F;
+	let { color, rough, metal, height } = s;
+	color = color.mul(tint.xyz);
+	// Scuffed: rubbed pale and dull, in scratches. (Bare skin bruises.)
+	const scuff = smoothstep(0, 0.4, hurt.z.add(open.y).sub(1)) as F;
+	color = mix(color, mix(color, rgb(worn.scuffed ?? SCUFFED), 0.6), scuff.mul(0.75));
+	rough = mix(rough, float(0.92), scuff.mul(0.8));
+	// Torn: through to what's under it, its edge frayed and standing up a little, and cut itself down the middle.
+	const tear = hurt.y.mul(torn).add(open.x).sub(1) as F;
+	const hole = smoothstep(0.3, 0.34, tear) as F;
+	const fray = smoothstep(0.2, 0.3, tear).sub(hole).mul(open.w.mul(0.8).add(0.4)) as F;
+	color = mix(color, color.mul(1.6).add(0.035), fray);
+	color = mix(color, rgb(worn.under ?? 0).mul(smoothstep(0.3, 0.5, tear).mul(0.55).add(0.45)), hole);
+	rough = mix(rough, float(0.62), hole);
+	metal = mix(metal, float(0), hole);
+	// (Down into it over a few millimetres: any steeper, its relief sparkles.)
+	height = height.add(fray.mul(0.0004)).sub(smoothstep(0.18, 0.55, tear).mul(0.0013)) as F;
+	// Blood: soaked in, wet in the middle, and down the middle of a deep tear.
+	const gore = hurt.x
+		.add(open.z)
+		.sub(1)
+		.max(smoothstep(0.55, 0.95, tear)) as F;
+	const soaked = smoothstep(0.08, 0.24, gore) as F;
+	const wet = smoothstep(0.35, 0.7, gore) as F;
+	color = mix(color, rgb(look().blood.stain).mul(mix(float(1.7), float(0.9), wet)), soaked.mul(0.92));
+	rough = mix(rough, mix(float(0.55), float(0.24), wet), soaked);
+	metal = mix(metal, float(0), soaked);
+	// (A crease holds the dark, and the dirt: a little of it in the colour itself, the rest only in what light it gets.)
+	color = color.mul(mix(float(0.42), float(1), smoothstep(0.25, 0.95, sky)));
+	return { color, rough, metal, height, sky };
+}
+
 /**
  * The suit's material (gritty look). `wear` is how far on the fight is
- * (a uniform, 0..1).
+ * (a uniform, 0..1); `side` which way it faces; and `body` for a body's
+ * (see `HeroBody`), whose points say more than a cape's do.
  * Every suit material is built the same way, whatever it's made of and
  * whatever the hero: what differs is in uniforms, so they're one program.
  */
@@ -341,6 +244,7 @@ export function suitMaterial(
 	spec: SuitSpec,
 	wear: THREE.Node<"float">,
 	side: THREE.Side = THREE.FrontSide,
+	body: Worn | null = null,
 ): THREE.MeshStandardNodeMaterial {
 	const m = new THREE.MeshStandardNodeMaterial({ color: spec.color, side });
 	const field = attribute(SUIT_ATTRIBUTE, "vec4");
@@ -360,18 +264,9 @@ export function suitMaterial(
 		.sub(smoothstep(panelWidth.sub(px.mul(0.5)), panelWidth.add(px.mul(0.5)), field.x))
 		.mul(hasPanel);
 
-	// The second panel: plates (in rows, a gap down the middle), a grip, a hem.
+	// The second panel: a grip, a hem.
 	const altOn = uniform(spec.alt.on ? 1 : 0);
-	const rows = uniform(spec.alt.rows);
-	const gap = uniform(spec.alt.gap);
-	const segmented = field.w.greaterThan(FAR * 1.5);
-	const plate = segmented.select(field.w.sub(SEGMENTED), field.w);
-	const rowDist = rows
-		.greaterThan(0.001)
-		.and(segmented)
-		.select(coord.y.div(rows.max(0.001)).fract().sub(0.5).abs().mul(rows).sub(0.0025), float(FAR));
-	const midDist = gap.greaterThan(0.0005).select(field.y.sub(gap), float(FAR));
-	const inside = plate.min(rowDist).min(midDist) as F;
+	const inside = field.w as F;
 	const inAlt = smoothstep(px.mul(-0.5), px.mul(0.5), inside).mul(altOn) as F;
 	const toAltSeam = inside.abs() as F;
 
@@ -408,7 +303,7 @@ export function suitMaterial(
 	// Raised (a plate's bevel, a piping's cord) and sunk (the grooves): as relief, worked out on the screen.
 	const fade = float(0.004).div(px).min(1);
 	const raised = uniform(spec.alt.raised);
-	const height = smoothstep(0, 0.004, inside)
+	let height = smoothstep(0, 0.004, inside)
 		.mul(raised)
 		.mul(altOn)
 		.add(pipe.mul(0.0008))
@@ -452,11 +347,19 @@ export function suitMaterial(
 	const facing = normalViewGeometry.dot(positionViewDirection).abs();
 	col = col.mul(float(1).sub(facing).pow(3).mul(uniform(spec.sheen)).add(1));
 
+	let rim: F = uniform(spec.rim);
+	if (body) {
+		const own = onBody({ color: col, rough, metal, height }, body);
+		({ color: col, rough, metal, height } = own);
+		m.aoNode = own.sky;
+		// (Nor does the light round their edge get down into a crease.)
+		rim = rim.mul(smoothstep(0.5, 0.95, own.sky)) as F;
+	}
 	m.colorNode = vec4(col, 1);
 	m.roughnessNode = rough;
 	m.metalnessNode = metal;
 	m.normalNode = bumped(new THREE.NormalMapNode(tangent.mul(0.5).add(0.5)), height);
-	m.emissiveNode = materialEmissive.add(fighterLight(col, uniform(spec.rim)));
+	m.emissiveNode = materialEmissive.add(fighterLight(col, rim));
 	return m;
 }
 
@@ -475,7 +378,7 @@ function bumped(normal: V3, height: F): V3 {
 	return det.abs().mul(normal).sub(grad).normalize();
 }
 
-/** How a hero's suit is cut: which panels, plates and cloths (by the body it's on, so a suit or a named opponent keeps it). */
+/** How a hero's suit is cut: which panels and cloths (by the body it's on, so a suit or a named opponent keeps it). */
 export interface SuitCut {
 	/** The suit's cloth. */
 	cloth: SuitLayer;
@@ -484,10 +387,6 @@ export interface SuitCut {
 	panel: number;
 	panelLayer: SuitLayer;
 	pipe: number;
-	/** Armour plates on the chest, stomach, thighs and arms (moulded, in rows). */
-	plates: boolean;
-	/** Pads: smooth plate or moulded scales. */
-	pad: SurfaceKind;
 	/** Seams sewn in the trim's colour, or the suit's own a shade lighter. */
 	topstitch: boolean;
 	/** The cape's cloth. */
@@ -512,20 +411,16 @@ export const SUIT_CUTS: Record<Emblem, SuitCut> = {
 		panel: 0.034,
 		panelLayer: layer("rib", 3, [0.55, 0.85], 0.65, 0.2, 0.35),
 		pipe: 0.004,
-		plates: false,
-		pad: "plate",
 		topstitch: true,
 		cape: layer("weave", 3, [0.6, 0.9], 0.7, 0.3, 0.35),
 	},
-	// Basalt: armoured, a heavy ballistic weave under moulded plates in rows, narrow ribbed sides.
+	// Basalt: a heavy ballistic weave, narrow ribbed sides.
 	diamond: {
 		cloth: layer("weave", 4, [0.55, 0.88], 0.75, 0.25, 0.4),
 		sheen: 0.12,
 		panel: 0.018,
 		panelLayer: layer("rib", 2.5, [0.6, 0.9], 0.8, 0.2, 0.4),
 		pipe: 0,
-		plates: true,
-		pad: "scale",
 		topstitch: false,
 		cape: layer("cloth", 2.6, [0.7, 0.95], 0.6, 0.35, 0.4),
 	},
@@ -536,8 +431,6 @@ export const SUIT_CUTS: Record<Emblem, SuitCut> = {
 		panel: 0.012,
 		panelLayer: layer("weave", 6, [0.5, 0.8], 0.7, 0.15, 0.3),
 		pipe: 0.0025,
-		plates: false,
-		pad: "plate",
 		topstitch: false,
 		cape: layer("cloth", 4.5, [0.72, 0.96], 0.5, 0.3, 0.35),
 	},
@@ -563,7 +456,7 @@ export function plainSpec(color: number, base: SuitLayer, more: Partial<SuitSpec
 		sheen: 0,
 		panel: { width: 0, color, layer: base },
 		pipe: { width: 0, color },
-		alt: { on: false, color, layer: base, metalness: 0, raised: 0, rows: 0, gap: 0 },
+		alt: { on: false, color, layer: base, metalness: 0, raised: 0 },
 		stitch: { color, strength: 0 },
 		worn: { roughness: 0.9, metalness: 0, amount: 0 },
 		dirt: 1,

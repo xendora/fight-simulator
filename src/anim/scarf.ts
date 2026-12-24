@@ -4,6 +4,7 @@ import type { FighterState } from "../sim/fighter";
 import { type Cape, type CapeInputs, type CapePlace, capeInputs, type KeepOut, newCapeInputs } from "./cape";
 import type { CapeSheet } from "./capeSheet";
 import type { Clearance } from "./clearance";
+import type { Flesh } from "./flesh";
 import type { V } from "./ik";
 import type { Joints } from "./skeleton";
 
@@ -105,8 +106,8 @@ const cross = (a: Readonly<V>, b: Readonly<V>, out: V): V => {
 };
 
 /** Somebody's body, as a scarf goes round it: from their joints, and where they're drawn. */
-export function newCaught(): Caught {
-	return { on: newCapeInputs(), scale: 1, bulk: 1 };
+export function newCaught(flesh?: Flesh): Caught {
+	return { on: newCapeInputs(flesh), scale: 1, bulk: 1 };
 }
 export function caughtIn(j: Readonly<Joints>, at: Readonly<CapePlace>, bulk: number, out: Caught): Caught {
 	capeInputs(j, at, bulk, out.on);
@@ -154,13 +155,13 @@ function offThem(p: V, { on, scale, bulk }: Readonly<Caught>, but = -1): void {
 		p.z += dz * (1 / how - 1);
 	}
 	for (let n = 0; n < on.rods.length; n++) {
-		const { a, b, r } = on.rods[n] as CapeInputs["rods"][number];
+		const { a, b, r, to } = on.rods[n] as CapeInputs["rods"][number];
 		const lx = b.x - a.x;
 		const ly = b.y - a.y;
 		const lz = b.z - a.z;
 		const k = ((p.x - a.x) * lx + (p.y - a.y) * ly + (p.z - a.z) * lz) / (lx * lx + ly * ly + lz * lz || 1);
 		const along = Math.max(0, Math.min(1, k));
-		outOfBall(p, a.x + lx * along, a.y + ly * along, a.z + lz * along, r + LIES.on);
+		outOfBall(p, a.x + lx * along, a.y + ly * along, a.z + lz * along, r + (to - r) * along + LIES.on);
 	}
 	for (let n = 0; n < on.balls.length; n++) {
 		const { x, y, z, r } = on.balls[n] as CapeInputs["balls"][number];

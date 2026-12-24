@@ -24,6 +24,7 @@ import { liftGone } from "../sim/lifting";
 import { DT } from "../sim/time";
 import { Contact, type Drawn, type Inside, type Place } from "./contact";
 import { dodgePose } from "./dodge";
+import type { Flesh } from "./flesh";
 import { type FlourishMark, Performer, SECOND } from "./flourish";
 import { type Footing, Gait } from "./gait";
 import { Gaze } from "./gaze";
@@ -327,7 +328,7 @@ const EASED: ReadonlySet<ActionKind> = new Set<ActionKind>([
 	"getup",
 ]);
 /** Fastest the hips move in the body's own frame (m/s). */
-const HIP_SPEED = 6;
+const HIP_SPEED = 7;
 const LIMITED = ["hip", "handL", "handR", "footL", "footR"] as const;
 const ENDS = ["handL", "handR", "footL", "footR"] as const;
 /** Signed difference b − a in degrees, the short way round. */
@@ -459,7 +460,7 @@ export class Animator {
 	private loose = Number.POSITIVE_INFINITY;
 	private heldFor = 0;
 	/** Where on the other of them a strike of theirs is touching, and the other as drawn this frame. */
-	private readonly contact = new Contact();
+	private readonly contact: Contact;
 	private foe: Readonly<Drawn> | null = null;
 	private at: Readonly<Place> | null = null;
 	/** Where they'd be drawn with nothing in the way of them. */
@@ -559,7 +560,9 @@ export class Animator {
 	private blowLimb: Limb = "fistL";
 
 	/** @param look whose it is (left out: whoever it's first asked to pose). */
-	constructor(look?: Readonly<HeroLook>) {
+	/** @param flesh the body they're drawn with (the gritty look's skin, if it isn't said) */
+	constructor(look?: Readonly<HeroLook>, flesh?: Flesh) {
+		this.contact = new Contact(flesh);
 		if (look) this.be(look);
 	}
 

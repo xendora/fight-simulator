@@ -85,7 +85,10 @@ describe("a knocked-out body", () => {
 				up = Math.max(up, high - low);
 			}
 			if (up > 0.1) rose.push(`${n}: ${(up * 100).toFixed(0)} cm`);
+			// (Nobody limp does the splits: the feet of some once lay 1.8 m apart.)
+			const [l, r] = [joints.ankleL, joints.ankleR];
+			expect(Math.hypot(l.x - r.x, l.y - r.y, l.z - r.z), `${n}: from one foot to the other`).toBeLessThan(1.2);
 		}
-		expect(rose.length, rose.join(", ")).toBeLessThanOrEqual(2);
+		expect(rose).toEqual([]);
 	});
 });

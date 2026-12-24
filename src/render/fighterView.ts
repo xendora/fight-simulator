@@ -5,6 +5,7 @@ import { capeOf, type WornCape } from "../anim/capeSheet";
 import type { Clearance } from "../anim/clearance";
 import type { Drawn } from "../anim/contact";
 import { Ease } from "../anim/ease";
+import type { Flesh } from "../anim/flesh";
 import type { Step } from "../anim/gait";
 import { heldUp } from "../anim/grip";
 import { strikingLimb } from "../anim/moveAnims";
@@ -73,14 +74,16 @@ export class FighterView {
 	readonly loose: THREE.Object3D[] = [];
 	/** Drawing offset that puts a held body in the grabber's hands. */
 	private readonly attach = new THREE.Vector3();
-	private readonly caught = newCaught();
+	/** Which body it is, for whatever goes by how thick they are. */
+	private readonly flesh: Flesh = look().shading === "pbr" ? "skin" : "shapes";
+	private readonly caught = newCaught(this.flesh);
 	private readonly va = new THREE.Vector3();
 	private readonly vb = new THREE.Vector3();
 	private readonly vc = new THREE.Vector3();
 
 	constructor(state: Readonly<FighterState>) {
 		this.look = state.def.look;
-		this.animator = new Animator(this.look);
+		this.animator = new Animator(this.look, this.flesh);
 		const pose = this.animator.out;
 		this.drawn = { state, pose, x: 0, y: 0, z: 0, yaw: 0, scale: bodyScale(state.def), limp: null };
 		this.rig = new HeroRig(state.def.look);
@@ -92,7 +95,7 @@ export class FighterView {
 		this.glowL = new ChargeGlow(state.def.look.accent);
 		this.rig.root.add(this.glow.group, this.glowL.group);
 		const cape = state.def.look.cape;
-		this.cape = capeOf(state.def);
+		this.cape = capeOf(state.def, this.flesh);
 		if (cape && this.cape) {
 			// (The gritty look has its own colours for it.)
 			const tone = look().shading === "pbr" ? (state.def.look.gritty?.cape ?? null) : null;
@@ -138,9 +141,9 @@ export class FighterView {
 
 	/**
 	 * A blow landed on them: it shows. The wound is where the blow hit (by
-	 * its height) on the side it came from, bigger for a harder one.
+	 * its height) on the side it came from, worse for a heavier one (`weight`, 0 to 1).
 	 */
-	injure(state: Readonly<FighterState>, damage: number, marked = true): void {
+	injure(state: Readonly<FighterState>, damage: number, weight: number, marked = true): void {
 		const hit = state.lastHit;
 		if (!hit || damage <= 0) return;
 		// The way to whoever struck is back along the blow, turned into the body's own frame.
@@ -148,7 +151,7 @@ export class FighterView {
 		const s = Math.sin(state.facing);
 		const fromX = -hit.dirX * c + hit.dirZ * s;
 		const fromZ = -hit.dirX * s - hit.dirZ * c;
-		if (marked) this.rig.wound(hit.height / bodyScale(state.def), fromX, fromZ, damage);
+		if (marked) this.rig.wound(hit.height / bodyScale(state.def), fromX, fromZ, damage, weight);
 		// The suit wears it too: dust, scuffs and blood, more the more they've taken.
 		this.rig.grime += (damage / state.def.maxHp) * GRIME_PER_HEALTH;
 	}
@@ -158,7 +161,7 @@ export class FighterView {
 	 * (not the pose, the limp body, the cape's swing, a grip or a glow).
 	 */
 	reset(state: Readonly<FighterState>): void {
-		this.animator = new Animator(state.def.look);
+		this.animator = new Animator(state.def.look, this.flesh);
 		this.ease.set(0);
 		this.pose = null;
 		this.ragdoll = null;

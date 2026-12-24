@@ -1,3 +1,4 @@
+import type { Flesh } from "./flesh";
 import type { V } from "./ik";
 import { type Joints, type Q, rotateBy } from "./skeleton";
 
@@ -20,6 +21,8 @@ export interface CapeSpec {
 	folds: number;
 	/** Its wearer's build (`HeroLook.bulk`): how broad and how deep the back it lies on is. */
 	bulk: number;
+	/** Which body that is (the gritty look's skin, if it isn't said). */
+	flesh?: Flesh;
 }
 
 /** Where the body is drawn: its feet, its turn, and its size. */
@@ -36,11 +39,12 @@ export interface Ball extends V {
 	r: number;
 }
 
-/** A limb the cloth can't pass through: from one joint to the next, world space. */
+/** A limb the cloth can't pass through: from one joint to the next, world space, this thick at the first and at the second. */
 export interface Rod {
 	a: V;
 	b: V;
 	r: number;
+	to: number;
 }
 
 export const CAPE_COLS = 7;
@@ -67,23 +71,90 @@ const WIND = 0.9;
 const STIFF = { across: 0.86, down: 0.9 } as const;
 /** How much of the way a point goes to where its neighbours corner to corner would have it, each time round. */
 const SHEAR = 0.5;
+/** Half the way from one shoulder to the other (metres, for an ordinary build). */
+const JOINT = 0.19;
+/** A place on its top edge: how far behind the line between the shoulders, and how high over it (metres, an ordinary body). */
+interface On {
+	back: number;
+	up: number;
+}
+/** The back it lies on (metres, for an ordinary body), by its wearer's build. */
+interface Lies {
+	/** How wide its top edge is, as a share of the line between the shoulders, for a cape this wide. */
+	wide: (width: number) => number;
+	/** Where its top edge goes, so far out toward an end of it (0 to 1). */
+	edge: (out: number, spec: Readonly<CapeSpec>) => On;
+	/** How deep their back is behind that line at the shoulders and at the hips, and how wide (half of it). */
+	deep: (bulk: number) => readonly [number, number];
+	half: (bulk: number) => readonly [number, number];
+	/** How square it is across: an oval, or nearly flat with round corners. */
+	flat: boolean;
+	/** Over the line it's shallower, by so much for each metre, and there's none of it over `top`. */
+	slopes: number;
+	top: number;
+	/** Each shoulder's own size; and each limb's at its two ends: upper arms, forearms, thighs and shins (by their build). */
+	pad: number;
+	limbs: Record<"arm" | "fore" | "thigh" | "shin", readonly [number, number]>;
+}
+
 /**
- * What it lies on (metres, for an ordinary body, across by its build). Its top edge goes round the back of the neck, so
- * high over the line between the shoulders and so far behind it at the nape, to the top of a shoulder at each end: on
- * the pad there (`pad` from the joint), a little behind the middle of it. (At the nape that's on top of their back as
- * it's drawn, and out near the edge of it: any lower or further in, and the cloth went down through their shoulders and
- * came out of the middle of their back.) Their back is this deep behind that line at the shoulders and at the hips, and
- * this wide (half of it); over the line it's shallower, by `slopes` for each metre, and there's none of it over `top`.
+ * On the comic look's chest, a drum: round the back of the neck, to the top of a shoulder at each end, on the pad there, a
+ * little behind the middle of it. (At the nape that's on top of their back as it's drawn, and out near the edge of it: any
+ * lower or further in, and the cloth went down through their shoulders and came out of the middle of their back.)
  */
-const SITS = {
-	nape: { up: 0.084, back: 0.13 },
-	ends: { pad: 0.09, back: 0.045 },
-	joint: 0.19,
-	deep: [0.13, 0.124],
-	half: [0.2, 0.168],
+const NAPE = { up: 0.084, back: 0.13, half: 0.2 } as const;
+const ENDS = { pad: 0.09, back: 0.045 } as const;
+const round = (out: number, width: number) => {
+	const x = (JOINT * width * out) / NAPE.half;
+	return Math.max(ENDS.back, NAPE.back * Math.sqrt(Math.max(0, 1 - x * x)));
+};
+const ON_SHAPES: Lies = {
+	wide: (width) => width,
+	edge: (out, { bulk, width }) => {
+		const aside = JOINT * (1 - width) * bulk;
+		const end = Math.sqrt(Math.max(NAPE.up ** 2, (ENDS.pad ** 2 - round(1, width) ** 2) * bulk ** 2 - aside ** 2));
+		return { back: round(out, width) * bulk, up: NAPE.up + (end - NAPE.up) * out * out };
+	},
+	deep: (bulk) => [0.13 * bulk, 0.124 * bulk],
+	half: (bulk) => [NAPE.half * bulk, 0.168 * bulk],
+	flat: false,
 	slopes: 0.1,
 	top: 0.075,
-} as const;
+	pad: 0.084,
+	limbs: { arm: [0.06, 0.06], fore: [0.055, 0.055], thigh: [0.081, 0.081], shin: [0.067, 0.067] },
+};
+/**
+ * On the gritty look's skin: along under the edge of the yoke that's part of it, or of a hood's cloth, which goes over the
+ * shoulders and down to hide it (`capeLine` in `src/paint/body/kit.ts` is this same line). Their backs are broad and
+ * nearly flat, with the blades of the shoulders on them, and about as deep whatever their build.
+ */
+const WIDEST = 0.96;
+const ON_SKIN: Lies = {
+	wide: (width) => Math.min(width, WIDEST),
+	edge: (out, { width }) => {
+		// (It goes round as their back does, however wide it is.)
+		const x = (out * Math.min(width, WIDEST)) / WIDEST;
+		return { back: Math.max(0.058, 0.0985 * Math.max(0, 1 - x ** 8) ** (1 / 8)), up: 0.034 - 0.006 * out ** 8 };
+	},
+	deep: (bulk) => [0.109 + 0.021 * bulk, 0.109 + 0.021 * bulk],
+	half: (bulk) => [0.215 * bulk, 0.19 * bulk],
+	flat: true,
+	slopes: 0.3,
+	top: 0.075,
+	pad: 0.09,
+	limbs: { arm: [0.081, 0.06], fore: [0.073, 0.05], thigh: [0.095, 0.07], shin: [0.083, 0.05] },
+};
+const liesOn = (flesh: Flesh | undefined): Lies => (flesh === "shapes" ? ON_SHAPES : ON_SKIN);
+
+/** Its top edge, at each of its columns: how far to the left of the middle of the shoulders, behind them and over them (metres, an ordinary body). */
+export function topEdge(spec: Readonly<CapeSpec>, columns = CAPE_COLS): readonly (On & { side: number })[] {
+	const on = liesOn(spec.flesh);
+	return Array.from({ length: columns }, (_, c) => {
+		// (From the left shoulder to the right.)
+		const out = (2 * c) / (columns - 1) - 1;
+		return { side: -JOINT * spec.bulk * on.wide(spec.width) * out, ...on.edge(Math.abs(out), spec) };
+	});
+}
 /**
  * Keeping it down the back (see `offTrunk`; metres, for a body of ordinary size): where past the hips it may begin to
  * swing forward and how much for each metre, and the most it's moved at a time.
@@ -146,12 +217,15 @@ export interface CapeInputs {
 	balls: Ball[];
 	/** Each arm's two halves, and each leg's. */
 	rods: Rod[];
+	/** Which body it is. */
+	flesh: Flesh;
 }
 
 const v = (): V => ({ x: 0, y: 0, z: 0 });
 
-export function newCapeInputs(): CapeInputs {
+export function newCapeInputs(flesh: Flesh = "skin"): CapeInputs {
 	return {
+		flesh,
 		left: v(),
 		right: v(),
 		back: v(),
@@ -160,7 +234,7 @@ export function newCapeInputs(): CapeInputs {
 		belly: v(),
 		hips: v(),
 		balls: Array.from({ length: BALLS }, () => ({ ...v(), r: 0 })),
-		rods: Array.from({ length: RODS }, () => ({ a: v(), b: v(), r: 0 })),
+		rods: Array.from({ length: RODS }, () => ({ a: v(), b: v(), r: 0, to: 0 })),
 	};
 }
 const BALLS = 6;
@@ -198,26 +272,28 @@ export function capeInputs(j: Readonly<Joints>, place: Readonly<CapePlace>, bulk
 		world(p, b);
 		b.r = r * k;
 	};
+	const { pad, limbs } = liesOn(out.flesh);
 	ball(0, j.head, 0.14);
 	ball(1, j.neck, 0.06 * bulk);
-	ball(2, j.shoulderL, 0.084 * bulk);
-	ball(3, j.shoulderR, 0.084 * bulk);
-	ball(4, j.fistL, 0.064 * bulk);
-	ball(5, j.fistR, 0.064 * bulk);
-	const rod = (i: number, a: Readonly<V>, b: Readonly<V>, r: number) => {
+	ball(2, j.shoulderL, pad * bulk);
+	ball(3, j.shoulderR, pad * bulk);
+	ball(4, j.fistL, 0.065 * bulk);
+	ball(5, j.fistR, 0.065 * bulk);
+	const rod = (i: number, a: Readonly<V>, b: Readonly<V>, [r, to]: readonly [number, number]) => {
 		const o = out.rods[i] as Rod;
 		world(a, o.a);
 		world(b, o.b);
 		o.r = r * bulk * k;
+		o.to = to * bulk * k;
 	};
-	rod(0, j.shoulderL, j.elbowL, 0.06);
-	rod(1, j.shoulderR, j.elbowR, 0.06);
-	rod(2, j.elbowL, j.fistL, 0.055);
-	rod(3, j.elbowR, j.fistR, 0.055);
-	rod(4, j.hipL, j.kneeL, 0.081);
-	rod(5, j.hipR, j.kneeR, 0.081);
-	rod(6, j.kneeL, j.ankleL, 0.067);
-	rod(7, j.kneeR, j.ankleR, 0.067);
+	rod(0, j.shoulderL, j.elbowL, limbs.arm);
+	rod(1, j.shoulderR, j.elbowR, limbs.arm);
+	rod(2, j.elbowL, j.fistL, limbs.fore);
+	rod(3, j.elbowR, j.fistR, limbs.fore);
+	rod(4, j.hipL, j.kneeL, limbs.thigh);
+	rod(5, j.hipR, j.kneeR, limbs.thigh);
+	rod(6, j.kneeL, j.ankleL, limbs.shin);
+	rod(7, j.kneeR, j.ankleR, limbs.shin);
 	return out;
 }
 
@@ -293,7 +369,8 @@ export class Cape {
 	private readonly is = new Float32Array(ALL);
 	private readonly on = new Float32Array(ALL);
 	private readonly ballR = new Float32Array(BALLS);
-	private readonly rodR = new Float32Array(RODS);
+	/** A limb's thickness at its first joint and at its second, two numbers each. */
+	private readonly rodR = new Float32Array(RODS * 2);
 	private scale = 1;
 	private readonly p: V = v();
 	private readonly push: V = v();
@@ -305,9 +382,11 @@ export class Cape {
 	/** Its hem in their fist (a scarf about to be lashed out: see scarf.ts): where that is, and how far it has been taken into it (0: it hangs, to 1). */
 	readonly held = { x: 0, y: 0, z: 0, much: 0 };
 	private readonly handWas = { x: 0, y: 0, z: 0 };
-	/** How far back its top edge is at each column (it goes round as their back does), and how high over the line of the shoulders its two corners are: on the pads. */
-	private readonly round: number[] = [];
-	private readonly ends: number;
+	/** The back it lies on: its top edge, at each column, and how deep and how wide that back is. */
+	private readonly lies: Lies;
+	private readonly top: ReturnType<typeof topEdge>;
+	private readonly deep: readonly [number, number];
+	private readonly half: readonly [number, number];
 	/** Spacing down the cloth and across each row (standard body; scaled by the wearer's size). */
 	private readonly down: number;
 	private readonly across: number[];
@@ -319,15 +398,10 @@ export class Cape {
 
 	constructor(readonly spec: CapeSpec) {
 		this.down = spec.length / (CAPE_ROWS - 1);
-		const half = SITS.joint * spec.width;
-		for (let c = 0; c < CAPE_COLS; c++) {
-			const x = (half * ((2 * c) / (CAPE_COLS - 1) - 1)) / SITS.half[0];
-			this.round.push(Math.max(SITS.ends.back, SITS.nape.back * Math.sqrt(Math.max(0, 1 - x * x))));
-		}
-		const { pad } = SITS.ends;
-		const back = this.round[0] as number;
-		const aside = SITS.joint * (1 - spec.width) * spec.bulk;
-		this.ends = Math.sqrt(Math.max(SITS.nape.up ** 2, (pad ** 2 - back ** 2) * spec.bulk ** 2 - aside ** 2));
+		this.lies = liesOn(spec.flesh);
+		this.top = topEdge(spec);
+		this.deep = this.lies.deep(spec.bulk);
+		this.half = this.lies.half(spec.bulk);
 		this.across = [];
 		for (let r = 0; r < CAPE_ROWS; r++) this.across.push(this.wideAt(r / (CAPE_ROWS - 1)) / (CAPE_COLS - 1));
 		for (let r = 1; r < CAPE_ROWS; r++) {
@@ -349,7 +423,9 @@ export class Cape {
 
 	/** How wide it is this far down it (0 to 1; metres, an ordinary body). */
 	wideAt(down: number): number {
-		return 2 * SITS.joint * this.spec.bulk * this.spec.width * (1 + (this.spec.flare - 1) * down);
+		const { bulk, width, flare } = this.spec;
+		const top = this.lies.wide(width);
+		return 2 * JOINT * bulk * (top + (width * flare - top) * down);
 	}
 
 	/** Forget where the cloth was: the next step hangs it afresh from wherever the wearer now is. */
@@ -365,7 +441,10 @@ export class Cape {
 		const { points: pts, was, is, on } = this;
 		this.scale = scale;
 		for (let i = 0; i < BALLS; i++) this.ballR[i] = (inp.balls[i] as Ball).r;
-		for (let i = 0; i < RODS; i++) this.rodR[i] = (inp.rods[i] as Rod).r;
+		for (let i = 0; i < RODS; i++) {
+			this.rodR[i * 2] = (inp.rods[i] as Rod).r;
+			this.rodR[i * 2 + 1] = (inp.rods[i] as Rod).to;
+		}
 		pack(inp, is);
 		// A fresh cape, or the wearer has jumped somewhere else entirely: hang it afresh.
 		const far = Math.hypot(
@@ -494,13 +573,12 @@ export class Cape {
 	/** Its top edge lies round the back of the neck, from the top of one shoulder to the other. */
 	private pin(): void {
 		const { points: pts, on, scale, t } = this;
-		const { bulk, width } = this.spec;
+		const wide = 2 * JOINT * this.spec.bulk;
 		for (let c = 0; c < CAPE_COLS; c++) {
-			// (From the left shoulder to the right.)
-			const out = (2 * c) / (CAPE_COLS - 1) - 1;
-			const side = -0.5 * width * out;
-			const back = (this.round[c] as number) * bulk * scale;
-			const up = (SITS.nape.up + (this.ends - SITS.nape.up) * out * out) * scale;
+			const at = this.top[c] as (typeof this.top)[number];
+			const side = at.side / wide;
+			const back = at.back * scale;
+			const up = at.up * scale;
 			const i = c * 3;
 			pts[i] = t.x + t.sx * side + (on[AT.back] as number) * back - t.ax * up;
 			pts[i + 1] = t.y + t.sy * side + (on[AT.back + 1] as number) * back - t.ay * up;
@@ -513,7 +591,8 @@ export class Cape {
 		this.pin();
 		const { points: pts, on, scale, t } = this;
 		const wide = Math.sqrt(t.sx * t.sx + t.sz * t.sz) || 1;
-		const clear = ((SITS.deep[0] - SITS.nape.back) * this.spec.bulk + ON_THEM) * scale;
+		const middle = this.top[(CAPE_COLS - 1) / 2] as On;
+		const clear = (this.deep[0] - middle.back + ON_THEM) * scale;
 		for (let r = 1; r < CAPE_ROWS; r++) {
 			for (let c = 0; c < CAPE_COLS; c++) {
 				const i = (r * CAPE_COLS + c) * 3;
@@ -634,7 +713,10 @@ export class Cape {
 		balls.length = 0;
 		rods.length = 0;
 		for (let n = 0; n < BALLS; n++) if (near(AT.balls + n * 3, AT.balls + n * 3, ballR[n] as number)) balls.push(n);
-		for (let n = 0; n < RODS; n++) if (near(AT.rods + n * 6, AT.rods + n * 6 + 3, rodR[n] as number)) rods.push(n);
+		for (let n = 0; n < RODS; n++) {
+			const r = Math.max(rodR[n * 2] as number, rodR[n * 2 + 1] as number);
+			if (near(AT.rods + n * 6, AT.rods + n * 6 + 3, r)) rods.push(n);
+		}
 	}
 
 	/** One point (of the cloth, or of the sheet drawn from it) out of the wearer's own body, by this much; whether that moved it. */
@@ -670,7 +752,7 @@ export class Cape {
 	 * over the head. Past the hips it may swing forward again, further the lower it is.
 	 */
 	private offTrunk(pts: Float32Array, i: number, skin: number): void {
-		const { on, scale, t } = this;
+		const { on, scale, t, lies } = this;
 		const { bulk } = this.spec;
 		let x = (pts[i] as number) - t.x;
 		let y = (pts[i + 1] as number) - t.y;
@@ -721,13 +803,14 @@ export class Cape {
 				over -= k;
 			}
 			// (Over the top of the shoulders, there's only the neck: see `offBalls`.)
-			if (over > SITS.top * scale + skin) return;
+			if (over > lies.top * scale + skin) return;
 		}
-		const half = (SITS.half[0] + (SITS.half[1] - SITS.half[0]) * u) * bulk * scale + skin;
-		const aside = (x * x + y * y + z * z - off * off) / (half * half);
+		const half = (this.half[0] + (this.half[1] - this.half[0]) * u) * scale + skin;
+		const aside = Math.max(0, x * x + y * y + z * z - off * off) / (half * half);
 		if (aside >= 1) return;
-		const deep = ((SITS.deep[0] + (SITS.deep[1] - SITS.deep[0]) * u) * scale - SITS.slopes * over) * bulk + skin;
-		const short = deep * Math.sqrt(1 - Math.max(0, aside)) - past * BEHIND.swing - off;
+		const deep = (this.deep[0] + (this.deep[1] - this.deep[0]) * u) * scale - lies.slopes * over * bulk + skin;
+		const round = lies.flat ? Math.sqrt(Math.sqrt(1 - aside * aside)) : Math.sqrt(1 - aside);
+		const short = deep * round - past * BEHIND.swing - off;
 		if (short <= 0) return;
 		const k = Math.min(BEHIND.most * scale, short);
 		pts[i] = (pts[i] as number) + nx * k;
@@ -782,7 +865,8 @@ export class Cape {
 			const dx = px - lx * along;
 			const dy = py - ly * along;
 			const dz = pz - lz * along;
-			const reach = (rodR[n] as number) + skin;
+			const r = rodR[n * 2] as number;
+			const reach = r + ((rodR[n * 2 + 1] as number) - r) * along + skin;
 			const d2 = dx * dx + dy * dy + dz * dz;
 			if (d2 >= reach * reach) continue;
 			const d = Math.sqrt(d2) || 1e-6;

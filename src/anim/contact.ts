@@ -4,13 +4,14 @@ import { onTheArm, PROP_SPECS } from "../content/props";
 import { bodyContact, isInFront, isInvulnerable } from "../sim/combat";
 import type { FighterState } from "../sim/fighter";
 import { DT } from "../sim/time";
+import { type Flesh, THICK, type Thick } from "./flesh";
 import { faceOf } from "./grip";
 import type { V } from "./ik";
 import type { Underfoot } from "./kerbs";
 import { type Limb, SOLE_AT, SOLES, strikingLimb } from "./moveAnims";
 import type { Pose } from "./pose";
 import { blowWay, wayOf, zoneOf } from "./reactions";
-import { type Joints, newJoints, solveSkeleton } from "./skeleton";
+import { type Joints, newJoints, type Q, rotateBy, solveSkeleton } from "./skeleton";
 
 /** Where somebody is drawn: their feet, and the way they're turned. */
 export interface Place {
@@ -36,41 +37,41 @@ export interface Drawn extends Place {
 	limp?: Readonly<Joints> | null;
 }
 
-/** A stretch of the body between two joints, this thick (standard body, m); `bulk` widens it, but not a head. */
+/** A stretch of the body between two joints, and which of its thicknesses it is (see `Thick`). */
 interface Bone {
 	from: keyof Joints;
 	to: keyof Joints;
-	round: number;
+	round: keyof Thick;
 }
-const HEAD: Bone = { from: "head", to: "head", round: 0.12 };
+const HEAD: Bone = { from: "head", to: "head", round: "head" };
 const TRUNK: readonly Bone[] = [
-	{ from: "neck", to: "chest", round: 0.1 },
-	{ from: "chest", to: "abs", round: 0.125 },
-	{ from: "abs", to: "pelvis", round: 0.115 },
+	{ from: "neck", to: "chest", round: "throat" },
+	{ from: "chest", to: "abs", round: "ribs" },
+	{ from: "abs", to: "pelvis", round: "belly" },
 ];
 const LEGS: readonly Bone[] = [
-	{ from: "hipL", to: "kneeL", round: 0.08 },
-	{ from: "kneeL", to: "ankleL", round: 0.065 },
-	{ from: "hipR", to: "kneeR", round: 0.08 },
-	{ from: "kneeR", to: "ankleR", round: 0.065 },
+	{ from: "hipL", to: "kneeL", round: "thigh" },
+	{ from: "kneeL", to: "ankleL", round: "shin" },
+	{ from: "hipR", to: "kneeR", round: "thigh" },
+	{ from: "kneeR", to: "ankleR", round: "shin" },
 ];
 const FOREARMS: readonly Bone[] = [
-	{ from: "elbowL", to: "fistL", round: 0.055 },
-	{ from: "elbowR", to: "fistR", round: 0.055 },
+	{ from: "elbowL", to: "fistL", round: "forearm" },
+	{ from: "elbowR", to: "fistR", round: "forearm" },
 ];
 const GUARD = [...FOREARMS, ...LEGS];
 const ALL: readonly Bone[] = [HEAD, ...TRUNK];
 const LYING = [...ALL, ...LEGS];
 
-/** The middle of a body, head to hips, as balls along it: at a joint, or halfway between two, so big round (as `Bone.round`). */
+/** The middle of a body, head to hips, as balls along it: at a joint, or halfway between two. */
 const MIDDLE: readonly Bone[] = [
 	HEAD,
-	{ from: "neck", to: "chest", round: 0.1 },
-	{ from: "chest", to: "chest", round: 0.13 },
-	{ from: "chest", to: "abs", round: 0.125 },
-	{ from: "abs", to: "abs", round: 0.12 },
-	{ from: "abs", to: "pelvis", round: 0.115 },
-	{ from: "pelvis", to: "pelvis", round: 0.12 },
+	{ from: "neck", to: "chest", round: "throat" },
+	{ from: "chest", to: "chest", round: "chest" },
+	{ from: "chest", to: "abs", round: "ribs" },
+	{ from: "abs", to: "abs", round: "abs" },
+	{ from: "abs", to: "pelvis", round: "belly" },
+	{ from: "pelvis", to: "pelvis", round: "pelvis" },
 ];
 
 /** Somebody drawn inside somebody else: how far back from them they'd have to be (m), and what of them it is (their own frame). */
@@ -79,13 +80,13 @@ export interface Inside {
 	part: V;
 }
 
-/** How much of what strikes there is round its own joint (standard body, m; as `Bone.round`). */
-const STRIKER = { fist: 0.062, foot: 0.06, elbow: 0.055, knee: 0.07, shoulder: 0.08, head: 0.12 } as const;
-const partOf = (limb: Limb) => (limb === "head" ? limb : limb.slice(0, -1)) as keyof typeof STRIKER;
+/** What strikes, by the limb that does. */
+const partOf = (limb: Limb) =>
+	(limb === "head" ? limb : limb.slice(0, -1)) as "head" | "fist" | "foot" | "elbow" | "knee" | "shoulder";
 /** A blow lands no nearer the rim of a cover held up than this share of the way out to it. */
 const WELL_IN = 0.75;
 /** And how far it's pressed into them (m). */
-const GIVE = 0.012;
+const GIVE = 0.015;
 /** Two bodies may be pressed this far into each other, head against head (m). */
 const PRESSED = 0.015;
 /** A blow up at the head comes in no steeper than this (its rise against what it goes along): under the chin, not up through the neck. */
@@ -128,6 +129,14 @@ export class Contact {
 	private readonly plate: V = { x: 0, y: 0, z: 0 };
 	private nearest = 0;
 	private readonly spot: V = { x: 0, y: 0, z: 0 };
+	/** How thick the two of them are, as they're drawn. */
+	private readonly thick: Thick;
+	private readonly undone: Q = [0, 0, 0, 1];
+	private readonly along3: V = { x: 0, y: 0, z: 0 };
+
+	constructor(flesh: Flesh = "skin") {
+		this.thick = THICK[flesh];
+	}
 
 	/**
 	 * Where the joint of what struck them goes (world) for the last blow that landed, or null where it met no
@@ -226,10 +235,10 @@ export class Contact {
 		out.far = 0;
 		for (const mine of MIDDLE) {
 			const p = this.middle(me, joints, mine, this.p);
-			const own = mine.round * me.scale * (mine === HEAD ? 1 : by.def.look.bulk);
+			const own = this.about(mine, by.def.look.bulk) * me.scale;
 			for (const theirs of MIDDLE) {
 				const q = this.middle(on, this.joints, theirs, this.q);
-				const clear = own + theirs.round * on.scale * (theirs === HEAD ? 1 : on.state.def.look.bulk) - PRESSED;
+				const clear = own + this.about(theirs, on.state.def.look.bulk) * on.scale - PRESSED;
 				const x = p.x - q.x;
 				const y = p.y - q.y;
 				const z = p.z - q.z;
@@ -258,6 +267,43 @@ export class Contact {
 		this.at.y = (from.y + to.y) / 2;
 		this.at.z = (from.z + to.z) / 2;
 		return this.world(on, this.at, out);
+	}
+
+	/** About how thick somebody is there, whichever way it's looked at (m, a body of ordinary size). */
+	private about(b: Bone, bulk: number): number {
+		if (b.round !== "head") return this.thick[b.round] * bulk;
+		const [across, up, deep] = this.thick.head;
+		return (across + up + deep) / 3;
+	}
+
+	/** How far it is from the middle of their head to the outside of it on the side a blow (`way`) comes from (m, an ordinary body). */
+	private headTo(on: Drawn): number {
+		const [across, up, deep] = this.thick.head;
+		if (across === up && up === deep) return up;
+		const { way, undone, along3 } = this;
+		const c = Math.cos(on.yaw);
+		const s = Math.sin(on.yaw);
+		const q = this.joints.qHead;
+		undone[0] = -q[0];
+		undone[1] = -q[1];
+		undone[2] = -q[2];
+		undone[3] = q[3];
+		rotateBy(undone, way.x * c - way.z * s, way.y, way.x * s + way.z * c, along3);
+		return 1 / (Math.hypot(along3.x / across, along3.y / up, along3.z / deep) || 1 / up);
+	}
+
+	/** How far the middle of what strikes is from the middle of the part of them it's on, touching. */
+	private between(by: Readonly<FighterState>, on: Drawn, id: MoveId, b: Bone): number {
+		const theirs = b.round === "head" ? this.headTo(on) : this.thick[b.round] * on.state.def.look.bulk;
+		return theirs * on.scale + this.roundOf(by, id) - GIVE;
+	}
+
+	/** How much of what strikes there is round its own joint. */
+	private roundOf(by: Readonly<FighterState>, id: MoveId): number {
+		const part = partOf(strikingLimb(id));
+		// (Butted with the brow.)
+		const own = part === "head" ? this.thick.head[2] : this.thick[part] * by.def.look.bulk;
+		return (SOLES.has(id) ? SOLE_AT : own) * bodyScale(by.def);
 	}
 
 	private solve(on: Drawn): void {
@@ -299,7 +345,7 @@ export class Contact {
 		let near = Number.POSITIVE_INFINITY;
 		const over = tipped(on);
 		for (const b of of) {
-			const d = this.miss(on, b, at, over ? between(by, on, id, b) : 0) - (over ? 0 : b.round);
+			const d = this.miss(on, b, at, over ? this.between(by, on, id, b) : 0) - (over ? 0 : this.about(b, 1));
 			if (d >= near) continue;
 			near = d;
 			this.bone = b;
@@ -371,7 +417,7 @@ export class Contact {
 	private surface(by: Readonly<FighterState>, on: Drawn, id: MoveId): V | null {
 		if (this.onPlate) {
 			const n = this.middleOfPlate(on, this.p);
-			const k = PROP_SPECS.cover.half.y + roundOf(by, id) - GIVE;
+			const k = PROP_SPECS.cover.half.y + this.roundOf(by, id) - GIVE;
 			this.out.x = this.p.x + this.plate.x + n.x * k;
 			this.out.y = this.p.y + this.plate.y + n.y * k;
 			this.out.z = this.p.z + this.plate.z + n.z * k;
@@ -389,7 +435,7 @@ export class Contact {
 		}
 		this.world(on, this.joints[b.from] as V, p);
 		this.world(on, this.joints[b.to] as V, q);
-		const k = between(by, on, id, b);
+		const k = this.between(by, on, id, b);
 		out.x = p.x + (q.x - p.x) * along - way.x * k;
 		out.y = p.y + (q.y - p.y) * along - way.y * k;
 		out.z = p.z + (q.z - p.z) * along - way.z * k;
@@ -404,17 +450,6 @@ export class Contact {
 		out.z = on.z + (-j.x * s + j.z * c) * on.scale;
 		return out;
 	}
-}
-
-/** How far the middle of what strikes is from the middle of the part of them it's on, touching. */
-function between(by: Readonly<FighterState>, on: Drawn, id: MoveId, b: Bone): number {
-	return b.round * (b === HEAD ? 1 : on.state.def.look.bulk) * on.scale + roundOf(by, id) - GIVE;
-}
-
-/** How much of what strikes there is round its own joint. */
-function roundOf(by: Readonly<FighterState>, id: MoveId): number {
-	const part = partOf(strikingLimb(id));
-	return (SOLES.has(id) ? SOLE_AT : STRIKER[part] * (part === "head" ? 1 : by.def.look.bulk)) * bodyScale(by.def);
 }
 
 /** Have they a cover on their arm, up in front of them (see SHIELD)? */

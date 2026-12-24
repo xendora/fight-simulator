@@ -3,6 +3,7 @@ import { OWN_POWER } from "../content/power";
 import type { FighterState } from "../sim/fighter";
 import { CAPE_COLS, CAPE_ROWS, Cape, type CapePlace, type CapeSpec, type KeepOut } from "./cape";
 import type { Clearance } from "./clearance";
+import type { Flesh } from "./flesh";
 import type { V } from "./ik";
 import { type Caught, caughtIn, newCaught, Scarf } from "./scarf";
 import type { Joints } from "./skeleton";
@@ -80,7 +81,7 @@ export class WornCape {
 	/** What there is of it past their hand, for whoever lashes it out (see LASH). */
 	readonly scarf: Scarf | null;
 	/** Whose it is: their body, as last drawn. */
-	private readonly them = newCaught();
+	private readonly them: Caught;
 	private readonly middle: V = { x: 0, y: 0, z: 0 };
 
 	constructor(
@@ -88,6 +89,7 @@ export class WornCape {
 		private readonly bulk: number,
 		lashes = false,
 	) {
+		this.them = newCaught(spec.flesh);
 		this.cloth = new Cape(spec);
 		this.sheet = new CapeSheet(this.cloth);
 		this.scarf = lashes ? new Scarf() : null;
@@ -139,10 +141,10 @@ export class WornCape {
 	}
 }
 
-/** The cape a hero wears, if they wear one (and what they lash out of it, if that's their own power: see LASH). */
-export function capeOf({ look, moveset }: Readonly<FighterDef>): WornCape | null {
+/** The cape a hero wears, if they wear one (and what they lash out of it, if that's their own power: see LASH), on whichever body they're drawn with. */
+export function capeOf({ look, moveset }: Readonly<FighterDef>, flesh: Flesh = "skin"): WornCape | null {
 	const { cape, bulk } = look;
-	return cape ? new WornCape({ ...cape, bulk }, bulk, OWN_POWER[moveset] === "lash") : null;
+	return cape ? new WornCape({ ...cape, bulk, flesh }, bulk, OWN_POWER[moveset] === "lash") : null;
 }
 
 export class CapeSheet {

@@ -125,7 +125,7 @@ function turnArm(
 	along(lower, f, low, 1);
 	mul(j.lowers[which] as Q, undo(j.qChest), lower);
 	// The fist rolls over as the arm goes out: palm in by the chin, palm down at the end of a punch.
-	const a = PALM_IN * s * smooth((bend - OUT_STRAIGHT) / (FOLDED - OUT_STRAIGHT));
+	const a = -PALM_IN * s * smooth((bend - OUT_STRAIGHT) / (FOLDED - OUT_STRAIGHT));
 	rolled(tried, a);
 	mul(fist, lower, tried);
 }

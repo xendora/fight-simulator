@@ -22,9 +22,18 @@ import { Sim } from "../../src/sim/sim";
 import { DT } from "../../src/sim/time";
 import type { Vec3 } from "../../src/sim/vec";
 import { WHOLE_ROUNDS } from "./limits";
+import { DrawnSkin } from "./skins";
 
 /** On open ground, clearance should only ever need small corrections; a big one means a pose or move is badly made. */
 const OPEN_GROUND_MAX_SHIFT = 0.35;
+
+/**
+ * How deep in anything the skin itself may be (metres), as the gritty look draws it. It's kept out by the balls that stand
+ * for it (see `Clearance`), and between two of those, and at the odd fold of a boot, it's a little outside them. And how
+ * many ticks go by between one look at it and the next.
+ */
+const SKIN_DEEP = 0.02;
+const SKIN_EVERY = 3;
 
 /** A place to fight in: what it is, where each of the two starts (x and z), and how far up: both of them, or each. */
 type Place = [string, [number, number], [number, number], (number | [number, number])?];
@@ -285,6 +294,7 @@ export function neverClip(group: keyof typeof PLACES): void {
 				const animators = [new Animator(), new Animator()] as const;
 				// Capes are part of the fighter: they're kept out of everything too.
 				const capes = sim.fighters.map((f) => capeOf(f.def));
+				const skins = sim.fighters.map((f) => new DrawnSkin(f.def));
 				const drawnAt: CapePlace[] = [];
 				// (A motorbike they'd always sling: every other time, it's brought down first.)
 				const down = where.endsWith("a motorbike") && seed % 2 === 0 ? 60 : 0;
@@ -334,6 +344,12 @@ export function neverClip(group: keyof typeof PLACES): void {
 						}
 						const placed = { ...at, x: at.x + shift.x, y: at.y + shift.y, z: at.z + shift.z };
 						drawnAt[f.index] = placed;
+						const skin = skins[f.index] as DrawnSkin;
+						const inIt = t % SKIN_EVERY === 0 ? skin.inside(joints, placed, clearance) : 0;
+						if (inIt > SKIN_DEEP)
+							problems.push(
+								`seed ${seed} tick ${t}: ${what}: ${skin.part}'s skin ${(inIt * 100).toFixed(1)} cm inside`,
+							);
 						const cape = capes[f.index];
 						if (cape) {
 							cape.update(DT, joints, placed, clearance, f);
@@ -404,6 +420,7 @@ export function neverClip(group: keyof typeof PLACES): void {
 				for (const d of dummies) d.mode = "attack";
 				const animators = [new Animator(), new Animator()] as const;
 				const joints = [newJoints(), newJoints()] as const;
+				const skins = sim.fighters.map((f) => new DrawnSkin(f.def));
 				const limpShifts = [
 					{ x: 0, y: 0, z: 0 },
 					{ x: 0, y: 0, z: 0 },
@@ -449,6 +466,12 @@ export function neverClip(group: keyof typeof PLACES): void {
 									`seed ${seed} tick ${t}: limp ${f.def.name} ${limp.ticks} ticks in: ${clearance.deepestPart} ${(depth * 100).toFixed(1)} cm inside`,
 								);
 							}
+							const skin = skins[f.index] as DrawnSkin;
+							const inIt = t % SKIN_EVERY === 0 ? skin.inside(j, place, clearance) : 0;
+							if (inIt > SKIN_DEEP)
+								problems.push(
+									`seed ${seed} tick ${t}: limp ${f.def.name} ${limp.ticks} ticks in: ${skin.part}'s skin ${(inIt * 100).toFixed(1)} cm inside`,
+								);
 							continue;
 						}
 						clearance.fit(poses[f.index], f.def.look.bulk, at, j, shift);

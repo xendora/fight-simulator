@@ -137,6 +137,8 @@ describe("a guard just in time", () => {
 					pair.pose();
 					const { kind: doing, frame } = sim.fighters[1].action;
 					for (const [joint, p] of Object.entries(pair.bodies[1])) {
+						// (These two only say which way their head's turned: see `turnOf`.)
+						if (joint === "crown" || joint === "brow") continue;
 						const deep = inside(sim.props as Props, p);
 						if (deep > worst.deep) Object.assign(worst, { deep, where: `${joint} at frame ${frame} of ${doing}` });
 					}

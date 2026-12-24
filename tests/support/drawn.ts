@@ -1,3 +1,4 @@
+import { turnOf } from "../../spar/touch";
 import { Animator } from "../../src/anim/animator";
 import { Clearance } from "../../src/anim/clearance";
 import type { Step } from "../../src/anim/gait";
@@ -12,7 +13,7 @@ import type { Vec3 } from "../../src/sim/vec";
 
 /** Every joint of a body, in the world. */
 export type Body = Record<
-	Exclude<keyof Joints, "qBody" | "qPelvis" | "qSpine" | "qChest" | "qHead" | "settled" | "step">,
+	Exclude<keyof Joints, "qBody" | "qPelvis" | "qSpine" | "qChest" | "qHead" | "settled" | "step"> | "crown" | "brow",
 	Vec3
 >;
 
@@ -72,7 +73,7 @@ export class DrawnPair {
 			Object.assign(drawn, at, { x: at.x + shift.x, y: at.y + shift.y, z: at.z + shift.z });
 			const c = Math.cos(at.yaw);
 			const s = Math.sin(at.yaw);
-			for (const [name, p] of Object.entries(j)) {
+			for (const [name, p] of Object.entries({ ...j, ...turnOf(j) })) {
 				if (typeof p !== "object" || !("x" in p) || "w" in p) continue;
 				this.bodies[f.index][name as keyof Body] = {
 					x: drawn.x + (p.x * c + p.z * s) * at.scale,
