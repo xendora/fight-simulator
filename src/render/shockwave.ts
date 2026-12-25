@@ -68,7 +68,7 @@ const strength = uniform(0).onObjectUpdate(({ object }) => (object?.userData.str
  * A thunderclap's shockwave, to look at: a curved wall of pressure racing
  * out from the hands the way they faced, spreading as it goes, with ripples
  * following the front, thinning as it runs out of strength. The simulation's
- * wave (`Sim.shockwaves`) is what hurls things; this is drawn where that is,
+ * wave (`shockwaves` in rules/waves.ts) is what hurls things; this is drawn where that is,
  * from the same numbers (the `clap` event's speed, reach and height). Where it
  * hits someone it has mostly spent itself on them, and goes on thin: as strong
  * as ever, they were lost in the light of it. One aimed down is tipped over

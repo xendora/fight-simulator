@@ -34,7 +34,7 @@ export function chip(f: FighterState, through: number): void {
 
 /**
  * A guard has stopped something worth this (units of X), and is the worse for it. Or the shield is (see
- * `Sim.wearShield`): and what would have gone `through` any guard has it out of their hands.
+ * `wearShield` in rules/carrying.ts): and what would have gone `through` any guard has it out of their hands.
  */
 export function wearGuard(f: FighterState, worth: number, tick: number, through = false): void {
 	if (shielded(f)) {

@@ -15,7 +15,7 @@ import {
 import { DAMAGE_GRID, STAGE } from "../src/anim/pavingDamage";
 import { Terrain } from "../src/anim/terrain";
 import { type BuildingUse, cityArena, footprints, type Rect, type StructureDef } from "../src/content/city";
-import { FLOORS } from "../src/render/facade";
+import { FLOORS } from "../src/render/buildingColours";
 
 const city = cityArena();
 const named = (name: string) => {

@@ -12,7 +12,7 @@ import { angleDelta, type Vec3 } from "./vec";
 /**
  * Tearing through (see TEAR): the dash itself. What it does to the walls,
  * cars and street furniture in its way is the simulation's business
- * (`Sim.tearThrough`); starting it and its strike on the opponent are here.
+ * (`tearThrough` in rules/bodies.ts); starting it and its strike on the opponent are here.
  */
 
 /** In the dash itself (not gathering for it, nor coming out of it)? */

@@ -58,6 +58,23 @@ describe("architecture", () => {
 		expect(problems).toEqual([]);
 	});
 
+	it("the whole of the simulation, and of the AI's mind, is for the files their own rules are in, and nobody else", () => {
+		const own = {
+			"sim/works": /^sim\/(sim\.ts|rules\/)/,
+			"sim/ai/mind": /^sim\/ai\/(fighterAI\.ts|mind\/)/,
+		};
+		const problems: string[] = [];
+		for (const file of files(root)) {
+			const path = relative(root, file);
+			for (const spec of imports(file)) {
+				if (!spec.startsWith(".")) continue;
+				const whose = own[relative(root, join(file, "..", spec)) as keyof typeof own];
+				if (whose && !whose.test(path)) problems.push(`${path} imports ${spec}: it has Sim, or FighterAI, for that`);
+			}
+		}
+		expect(problems).toEqual([]);
+	});
+
 	/** All that a file needs to run: what it imports, and what those import (not what it fetches later). */
 	const needs = (path: string, seen = new Set<string>()): Set<string> => {
 		if (seen.has(path)) return seen;

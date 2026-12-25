@@ -6,7 +6,7 @@ import { FEATS, featTier, masteryLevel, masteryTitle } from "../content/mastery"
 import { SUITS, type Suit, type SuitUnlock } from "../content/suits";
 import { PLAIN_TERMS } from "../content/terms";
 import { MATCH } from "../match";
-import type { HabitsSnapshot } from "../sim/ai/fighterAI";
+import type { HabitsSnapshot } from "../sim/ai/habits";
 import { type BlockNews, type PlaceRecord, playPlaces, readPlaces } from "./block";
 import { type Goals, type GoalUp, goalsNow, playGoals } from "./goals";
 import { readSetting, type Store, writeSetting } from "./settings";

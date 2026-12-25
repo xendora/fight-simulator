@@ -239,11 +239,6 @@ export function lampLight(): { pool: THREE.Node<"float">; from: THREE.Node<"vec3
 	return { pool: pool.mul(WEATHER.lamps), from: from.normalize() };
 }
 
-/** The light pooled on the ground under the street lamps, at the point being drawn (0..1 and over, by the lamps). */
-export function lampPools(): THREE.Node<"float"> {
-	return lampLight().pool;
-}
-
 /**
  * A street lamp's light, as it falls on what's near: scattered, with no shine (like a blow's: a point light is a
  * white dot in every puddle).

@@ -70,8 +70,6 @@ export const CELLS = {
 	trestle: cell(1280, 896, 512, 70),
 } as const;
 
-export type CellName = keyof typeof CELLS;
-
 /** Patches of one colour, sixteen to a row in `CELLS.swatches`: [gritty, comic]. */
 export const SWATCHES = {
 	darkPaint: ["#30353a", "#3b4048"],

@@ -15,12 +15,10 @@ export type SurfaceKind =
 	| "rubber"
 	| "cloth"
 	| "leather"
-	| "plate"
 	| "wood"
 	| "granite"
 	| "weave"
 	| "rib"
-	| "scale"
 	| "grip"
 	| "denim"
 	| "knit"
@@ -38,12 +36,10 @@ export const SURFACE_KINDS: readonly SurfaceKind[] = [
 	"rubber",
 	"cloth",
 	"leather",
-	"plate",
 	"wood",
 	"granite",
 	"weave",
 	"rib",
-	"scale",
 	"grip",
 	"denim",
 	"knit",
@@ -327,28 +323,6 @@ export function bakeSurface(kind: SurfaceKind, size = TILE): SurfaceFields {
 			]);
 			break;
 		}
-		case "plate": {
-			// Armour plate: smooth, with a panel line round each tile, and fine scuffs.
-			const scuffs = scratches(size, 70, [15, 60], 0, rand);
-			const mottle = fractal(size, 8, 3, rand);
-			relief = 2.5;
-			fill((i) => {
-				const x = (i % size) / size;
-				const y = Math.floor(i / size) / size;
-				// Two panels a tile each way, a groove round each (the grooves a quarter in, so none lies on the tile's edge).
-				const px = (x * 2 + 0.5) % 1;
-				const py = (y * 2 + 0.5) % 1;
-				const fromGroove = Math.min(Math.min(px, 1 - px), Math.min(py, 1 - py)) / 2;
-				const groove = Math.max(0, 1 - (fromGroove * size) / 1.5);
-				return [
-					0.6 - 0.5 * groove - 0.15 * at(scuffs, i),
-					1 - 0.8 * groove - 0.2 * at(scuffs, i),
-					0.25 + 0.2 * at(mottle, i) + 0.4 * at(scuffs, i),
-					0.5 + 0.12 * (at(mottle, i) - 0.5) + 0.1 * at(scuffs, i) - 0.2 * groove,
-				];
-			});
-			break;
-		}
 		case "wood": {
 			// Weathered planks' grain: long fibres along the tile, knots, and checks.
 			const fibre = fractal(size, 8, 4, rand);
@@ -430,54 +404,6 @@ export function bakeSurface(kind: SurfaceKind, size = TILE): SurfaceFields {
 					0.55 + 0.45 * cord,
 					0.82 + 0.1 * (at(knit, i) - 0.5) - 0.12 * h,
 					0.5 + 0.12 * (h - 0.5) + 0.06 * (at(slub, i) - 0.5),
-				];
-			});
-			break;
-		}
-		case "scale": {
-			// Moulded armour: raised hexagonal cells with bevelled edges in a groove, each cell a touch domed and its own
-			// shade, scuffed. (The lattice is squashed a little up and down so a whole number of rows fits the tile.)
-			const cols = 8;
-			const rows = 10;
-			const shade = new Float32Array(cols * rows);
-			for (let k = 0; k < shade.length; k++) shade[k] = rand();
-			const scuffs = scratches(size, 60, [10, 40], 0, rand);
-			const grain = fractal(size, 64, 2, rand);
-			relief = 3;
-			fill((i) => {
-				const x = ((i % size) + 0.5) / size;
-				const y = (Math.floor(i / size) + 0.5) / size;
-				let d1 = 9;
-				let d2 = 9;
-				let near = 0;
-				const fy = y * rows;
-				const jy = Math.floor(fy);
-				for (let dj = -1; dj <= 1; dj++) {
-					const j = jy + dj;
-					const shift = (((j % rows) + rows) % rows) % 2 === 0 ? 0 : 0.5;
-					const fx = x * cols - shift;
-					const ix = Math.floor(fx);
-					for (let di = -1; di <= 1; di++) {
-						const k = ix + di;
-						const px = (k + 0.5 + shift) / cols;
-						const py = (j + 0.5) / rows;
-						// (Distances in the tile, cells about as wide as they're tall.)
-						const d = Math.hypot((x - px) * cols, ((y - py) * rows * 0.866 * cols) / rows / 0.866);
-						if (d < d1) {
-							d2 = d1;
-							d1 = d;
-							near = ((((j % rows) + rows) % rows) * cols + (((k % cols) + cols) % cols)) as number;
-						} else if (d < d2) d2 = d;
-					}
-				}
-				const edge = (d2 - d1) / 2;
-				const bevel = Math.min(1, edge / 0.09);
-				const dome = 1 - 0.25 * d1;
-				return [
-					0.15 + 0.6 * bevel * dome + 0.04 * (at(grain, i) - 0.5) - 0.12 * at(scuffs, i),
-					1 - 0.85 * (1 - Math.min(1, edge / 0.035)),
-					0.3 + 0.15 * at(grain, i) + 0.45 * at(scuffs, i) + 0.2 * (1 - bevel),
-					0.5 + 0.16 * ((shade[near] as number) - 0.5) + 0.1 * at(scuffs, i) - 0.15 * (1 - bevel),
 				];
 			});
 			break;

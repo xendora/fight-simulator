@@ -3,6 +3,7 @@ import { type CityDef, cityArena, type StructureDef, startFor } from "../src/con
 import { heroes } from "../src/content/fighters";
 import { MATCH } from "../src/match";
 import { FighterAI } from "../src/sim/ai/fighterAI";
+import type { Mind } from "../src/sim/ai/mind";
 import { LEVELS } from "../src/sim/ai/upAndDown";
 import { setAction } from "../src/sim/fighter";
 import { NEUTRAL } from "../src/sim/input";
@@ -46,7 +47,7 @@ async function chase(from: Vec3, them: Vec3, seed: number, seconds: number, firs
 	let up = 0;
 	for (let t = 0; t < seconds * 60 && hit === Number.POSITIVE_INFINITY; t++) {
 		sim.step([ai.think(me, foe, sim.props ?? undefined), NEUTRAL]);
-		notes.add((ai as unknown as { note: string }).note);
+		notes.add((ai as Mind).note);
 		if (me.pos.y > 2) up++;
 		if (level === Number.POSITIVE_INFINITY && Math.abs(me.pos.y - foe.pos.y) < 1) level = t;
 		for (const e of sim.drainEvents()) if (e.type === "hit" && e.attacker === 0) hit = t;

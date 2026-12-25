@@ -983,7 +983,7 @@ export class Props {
 		this.place(i, at, carriedAs((this.list[i] as Prop).spec.kind, yaw));
 	}
 
-	/** Moved by hand to a place, lying a certain way (see `Sim.swingOn`). */
+	/** Moved by hand to a place, lying a certain way (see `swingOn` in rules/swinging.ts). */
 	place(i: number, at: Readonly<Vec3>, lying: Readonly<Quat>): void {
 		const b = (this.list[i] as Prop).body;
 		if (!b) return;
@@ -1021,7 +1021,8 @@ export class Props {
 
 	/**
 	 * Being swung (or not any more): it's moved from place to place too fast for the physics to have it shove things
-	 * about, so what's in its way is worked out by whoever swings it (see `Sim.swingOn`), and it's solid to nothing.
+	 * about, so what's in its way is worked out by whoever swings it (see `swingOn` in rules/swinging.ts), and it's solid
+	 * to nothing.
 	 */
 	swinging(i: number, on: boolean): void {
 		const p = this.list[i] as Prop;

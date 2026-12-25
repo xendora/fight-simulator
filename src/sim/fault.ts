@@ -12,7 +12,7 @@ import { waveLeft } from "./wave";
  * ground, the break that sets off along it from there, and what that does to
  * the opponent. (Gathering for one is the same as for any hero's own:
  * `ownPower.ts`.) How it runs, and what it does to the street on the way, is
- * the simulation's business (`Sim.faultLines`).
+ * the simulation's business (`faultLines` in rules/waves.ts).
  */
 
 /** A break on its way: whose, from where, which way, how strong, and how far it has got. */

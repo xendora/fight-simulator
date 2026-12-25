@@ -14,7 +14,7 @@ import { angleDelta, type Vec3 } from "./vec";
  * The undertow (see LASH), once it's let go: her scarf going out and coming
  * back, whom it finds, and hauling them in. (Gathering for one is the same as
  * for any hero's own: `ownPower.ts`. Whoever of the crowd is in its way is the
- * simulation's business: `Sim.stepCrowd`.)
+ * simulation's business: `stepCrowd` in rules/street.ts.)
  */
 
 const DEG = Math.PI / 180;

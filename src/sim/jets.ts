@@ -27,7 +27,7 @@ function takes(f: Readonly<FighterState>): "up" | "aside" | null {
 
 /**
  * The mains under hydrants that have been knocked off (see JET): each throws up a column of water for the rest of the
- * fight. What it does to whoever's in it is here; what it puts out is `Sim.burn`'s.
+ * fight. What it does to whoever's in it is here; what it puts out is `burn`'s (rules/blasts.ts).
  */
 export class Jets {
 	/** The hydrants there are. */

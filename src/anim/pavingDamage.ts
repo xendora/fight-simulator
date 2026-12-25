@@ -226,9 +226,6 @@ export function crackLines(id: number, dir: number, hx: number, hz: number): Lin
 	return out;
 }
 
-/** How many crack lines a stone cracked this much has. */
-export const linesOf = (crack: number) => (crack > 0.67 ? 3 : crack > 0.34 ? 2 : crack > 0.01 ? 1 : 0);
-
 /** Which piece of a stone a point on it (metres from its middle) is on: a bit for which side of each line it's on. */
 export function regionAt(lines: readonly Line[], count: number, lx: number, lz: number): number {
 	let r = 0;

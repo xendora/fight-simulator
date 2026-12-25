@@ -7,8 +7,9 @@ import type { ChunkDef, Rect } from "./city";
  * that to the side is the floor, and back along the opening's edge the foot of the next.
  *
  * A step is a block like any other of a building's (`ChunkDef`, kind `stair`): solid, and breaks. What's walked up isn't
- * the steps but a slope from the edge of one to the edge of the next (`Destruction.stairsUnder`, `Sim.onStairs`), so
- * nobody goes up in jerks; what's drawn is the steps, and the feet of whoever's on them (see anim/treads.ts).
+ * the steps but a slope from the edge of one to the edge of the next (`Destruction.stairsUnder`, `onStairs` in
+ * rules/moving.ts), so nobody goes up in jerks; what's drawn is the steps, and the feet of whoever's on them (see
+ * anim/treads.ts).
  *
  * A building with no room for a flight (its corner room is shorter than `least` both ways) has only the opening.
  */
@@ -49,7 +50,7 @@ export const STAIRS = {
 	/** One whose steps by them are further over their feet than this, or under them, is another than they're by (m). */
 	by: 1,
 	/**
-	 * Whoever's put down on one goes on down it to the foot, a bounce at a time (`Sim.tumble`): how fast along and up they
+	 * Whoever's put down on one goes on down it to the foot, a bounce at a time (`tumbleOn`): how fast along and up they
 	 * go off each, and how high over the foot of it they are, for that.
 	 */
 	tumble: { along: 4.5, up: 2.6, from: 0.4 },

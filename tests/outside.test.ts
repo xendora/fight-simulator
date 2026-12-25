@@ -13,7 +13,9 @@ import { type Destruction, FITTED, GONE, LOOSE } from "../src/sim/destruction";
 import type { SimEvent } from "../src/sim/events";
 import { centreOffset, setAction } from "../src/sim/fighter";
 import { Button, type InputFrame, makeInput, NEUTRAL } from "../src/sim/input";
+import { noteDebris } from "../src/sim/rules/falling";
 import { Sim } from "../src/sim/sim";
+import type { Works } from "../src/sim/works";
 import { ChaseShot } from "./support/camera";
 import { standInCanvas } from "./support/canvas";
 import { WHOLE_CITY } from "./support/limits";
@@ -73,7 +75,7 @@ function knockOff(sim: Sim, i: number, vel = { x: 0, y: 0, z: 0 }): void {
 	const d = sim.destruction as Destruction;
 	expect(d.brush(d.def(i).center, 0, 0.05, vel, sim.rng)).toBe(1);
 	expect(d.loosened).toEqual([i]);
-	(sim as unknown as { noteDebris(by: 0 | 1, spares: null): void }).noteDebris(0, null);
+	noteDebris(sim as Works, 0, null);
 }
 
 /** How near this fighter comes to anything on the outside of a building that's still up (0: touching it). */

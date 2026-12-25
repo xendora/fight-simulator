@@ -45,7 +45,7 @@ import { CityView } from "./cityView";
 import { type CrowdFrame, CrowdView } from "./crowdView";
 import { openWindow } from "./crowdWindows";
 import { Debris } from "./debris";
-import { type Blocker, blockedAlong, Director } from "./director";
+import { type Blocker, blockedAlong, DIRECTING, Director } from "./director";
 import { type Air as LitAir, NEAR_WHOM, relightAir } from "./dust";
 import { EAR, heardAt } from "./ear";
 import { Effects, type Lighting } from "./effects";
@@ -169,7 +169,7 @@ export class GameView {
 	/** Whoever has won the match, once they have: the camera goes to them as they make something of it (`crowned`: it has). */
 	victor: 0 | 1 | null = null;
 	crowned = false;
-	/** What in the street the director keeps in front of or looks over (cars, crates, bystanders), this frame. */
+	/** What the director keeps in front of or looks over (cars, crates, bystanders, rubble, furniture), this frame. */
 	private readonly blockers: Blocker[] = [];
 	private readonly heads = [new THREE.Vector3(), new THREE.Vector3()];
 	private readonly fists = [new THREE.Vector3(), new THREE.Vector3()];
@@ -2040,6 +2040,20 @@ export class GameView {
 			if (!onFoot(p.mood)) continue;
 			Object.assign(next(), { x: p.x, z: p.z, yaw: 0, halfX: 0.35, halfZ: 0.35, bottom: p.y - 0.2, top: p.y + 1.85 });
 		}
+		// And what's lying about of a building or stands in its rooms, with some room over and beside it: right by the
+		// camera, the line to somebody can go just over a lump of rubble that fills most of the picture.
+		const r = DIRECTING.beside;
+		this.city?.clutter((c, h) =>
+			Object.assign(next(), {
+				x: c.x,
+				z: c.z,
+				yaw: 0,
+				halfX: h.x + r,
+				halfZ: h.z + r,
+				bottom: c.y - h.y,
+				top: c.y + h.y + r,
+			}),
+		);
 		this.blockerCount = n;
 		const height = (i: number) => {
 			const def = sim.fighters[i]?.def;

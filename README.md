@@ -161,4 +161,4 @@ npm run check
 
 runs the typecheck, the linter, the unit tests and the browser tests. `npm run test:release` runs the browser tests against the built game instead of the dev server, and `npm run test:browsers` sees that the game draws and plays in the browsers people have: Chrome on WebGPU, Firefox and Safari's engine (once you've got them: `npx playwright install chromium firefox webkit`).
 
-`npm run spar` has the AI fight itself many times and reports how the combat feels. `CLAUDE.md` describes the layout of the code, the project's rules and the other tools (the benchmark, the dev panel, the URL options).
+`npm run spar` has the AI fight itself many times and reports how the combat feels. `CLAUDE.md` has the project's rules and the other tools (the benchmark, making a film, the URL options), and lists the notes on each part of the game, which are beside its code.

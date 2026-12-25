@@ -38,10 +38,6 @@ export function lob(far: number, up: number, speed: number, most: number): numbe
 	return (up - fell) / Math.max(along, 0.15);
 }
 
-export function yawQuat(yaw: number) {
-	return { x: 0, y: maths.sin(yaw / 2), z: 0, w: maths.cos(yaw / 2) };
-}
-
 export function tiltXQuat(angle: number) {
 	return { x: maths.sin(angle / 2), y: 0, z: 0, w: maths.cos(angle / 2) };
 }

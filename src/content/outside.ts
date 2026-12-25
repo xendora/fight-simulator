@@ -7,9 +7,10 @@ import type { ChunkDef, FittingKind, StructureDef } from "./city";
  *
  * Each is a fitting, as what's in the rooms is (`ChunkDef.outside` says it's one of these): solid to nothing, so a run
  * up a wall, a pounce or a throw along a front goes as it would with nothing there; and **it comes off at a touch**,
- * before anyone can be drawn inside it (`Sim.comesOff`, `Destruction.brush`). A body (on foot, running up the wall,
- * gliding, flung along it), a blow, a thrown thing, a blast or falling masonry does it, and so does losing any of the
- * wall it's fixed to. Then it's falling, and hurts whoever is under it, by what it weighs (`Sim.dropped`).
+ * before anyone can be drawn inside it (`comesOff` in rules/falling.ts, `Destruction.brush`). A body (on foot, running
+ * up the wall, gliding, flung along it), a blow, a thrown thing, a blast or falling masonry does it, and so does losing
+ * any of the wall it's fixed to. Then it's falling, and hurts whoever is under it, by what it weighs (`dropped` in
+ * rules/falling.ts).
  */
 export type OutsideKind = Extract<
 	FittingKind,

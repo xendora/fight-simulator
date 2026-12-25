@@ -1,4 +1,3 @@
-import type { Difficulty } from "../content/ai";
 import { heroes } from "../content/fighters";
 import { type Opponent, ROSTER } from "../content/ladder";
 import { TWISTS, type Twist } from "../content/twists";
@@ -99,9 +98,4 @@ export function shareLine(
 		: "lost";
 	const rank = r.rank ? ` · ${r.rank}` : "";
 	return `Fight Simulator · Day ${d.number} · ${heroName} vs ${d.opponent.name} (${d.twist.name}) · ${r.score.toLocaleString("en")}${rank} · ${how}`;
-}
-
-/** The level today's opponent counts as. */
-export function dailyLevel(d: Daily): Difficulty {
-	return d.opponent.rating;
 }

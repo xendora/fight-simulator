@@ -23,7 +23,7 @@ export const DIFFICULTIES: readonly Difficulty[] = [
 	"savage",
 ];
 
-/** What the AI weighs in open play (see `FighterAI.choose`). */
+/** What the AI weighs in open play (see `choose` in ai/mind/choosing.ts). */
 export type AiOption =
 	| "string"
 	| "rush"
@@ -46,7 +46,7 @@ export type AiOption =
 	| "weave"
 	| "circle";
 
-/** The ways it finishes a grab (see `FighterAI.finishFor`); "own" is its hero's (see OWN_FINISH). */
+/** The ways it finishes a grab (see `finishFor` in ai/mind/grabbing.ts); "own" is its hero's (see OWN_FINISH). */
 export type AiFinish = "throw" | "takedown" | "hurl" | "headbutt" | "own" | "drive";
 
 /**

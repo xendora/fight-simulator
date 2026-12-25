@@ -13,8 +13,10 @@ import type { WorldHooks } from "../src/sim/combat";
 import type { SimEvent } from "../src/sim/events";
 import { type FighterState, movedBy } from "../src/sim/fighter";
 import { Button, type InputFrame, makeInput, NEUTRAL } from "../src/sim/input";
+import { putDown } from "../src/sim/rules/carrying";
 import { shadeLands } from "../src/sim/shadeBlows";
 import { Sim } from "../src/sim/sim";
+import type { Works } from "../src/sim/works";
 import { callsOf } from "../src/ui/callouts";
 import { frontPage } from "../src/ui/frontPage";
 
@@ -567,7 +569,8 @@ describe("saving one of them from the other fighter", () => {
 		const point = { x: me.pos.x, y: 1, z: me.pos.z };
 		const rule = { caller: 1, count: 1, first: 0, every: 0, blow: 1, stun: 10 } as const;
 		// (The simulation is what does it, as in a fight.)
-		const ctx = { tick: shaded.sim.tick, events, world: shaded.sim as unknown as WorldHooks };
+		const world: Partial<WorldHooks> = { putDown: (f) => putDown(shaded.sim as Works, f) };
+		const ctx = { tick: shaded.sim.tick, events, world: world as WorldHooks };
 		expect(shadeLands(me, { kind: "brute", by: 1, dirX: -1, dirZ: 0, point }, rule, ctx)).toBe("landed");
 		shaded.step(NEUTRAL, NEUTRAL);
 		expect(me.holding).toBe(-1);

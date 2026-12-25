@@ -22,9 +22,6 @@ const AIR = 1.4;
 const SETTLE = 0.5;
 const TIP = 0.16;
 
-/** What a bit is: a knocked-about lump, a splinter or shard (long and thin), grit, or a flat piece of slab or paving. */
-export type BitShape = "lump" | "splinter" | "grit" | "slab";
-
 /** One bit to throw: where from, how fast which way, how big, its colour, and its shape. */
 export interface Throw {
 	x: number;

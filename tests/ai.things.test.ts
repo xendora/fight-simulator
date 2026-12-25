@@ -5,6 +5,7 @@ import { plainArena } from "../src/content/plain";
 import { PROP_SPECS, type PropDef, type PropKind } from "../src/content/props";
 import { FighterAI } from "../src/sim/ai/fighterAI";
 import { Hands } from "../src/sim/ai/hands";
+import type { Mind } from "../src/sim/ai/mind";
 import type { SimEvent } from "../src/sim/events";
 import { Button, type InputFrame, makeInput, NEUTRAL } from "../src/sim/input";
 import { Rng } from "../src/sim/rng";
@@ -38,7 +39,7 @@ const of = <T extends SimEvent["type"]>(events: readonly SimEvent[], type: T) =>
 /** An AI some way into a fight (ticks): at the start of one it thinks less of going for things (see FETCH_FIRST). */
 function warmedUp(seed: number, sim: Sim, tick: number = FETCH_FIRST.ticks + 60): FighterAI {
 	const ai = new FighterAI(seed, "normal", sim);
-	(ai as unknown as { tick: number }).tick = tick;
+	(ai as Mind).tick = tick;
 	return ai;
 }
 
@@ -73,15 +74,13 @@ describe("the AI and what's lying about", () => {
 				const sim = await facing(seed, 7, [{ kind: "crate", at: { x: off, z: 7 }, yaw: 0 }]);
 				const [them, self] = sim.fighters;
 				const ai = warmedUp(seed, sim, tick);
-				const mind = ai as unknown as {
-					hands: { fetching: number; kicking: number; busy: boolean };
-					intent: object | null;
-				};
+				const mind = ai as Mind;
+				const hands = mind.hands as unknown as { fetching: number; kicking: number; busy: boolean };
 				for (let t = 0; t < 30; t++) {
 					sim.step([NEUTRAL, ai.think(self, them, sim.props ?? undefined)]);
-					const goes = mind.hands.fetching >= 0 || mind.hands.kicking >= 0;
+					const goes = hands.fetching >= 0 || hands.kicking >= 0;
 					if (goes) n++;
-					if (goes || mind.intent || mind.hands.busy) break;
+					if (goes || mind.intent || hands.busy) break;
 				}
 			}
 			return n;

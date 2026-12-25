@@ -167,7 +167,7 @@ export interface Person {
 	/** Hurt past getting up: when they land, they stay down. And whose doing that was (null: nobody's). */
 	doomed: boolean;
 	doomedBy: 0 | 1 | null;
-	/** Saved from one of the fighters by the other, already (see `Sim.saved`). */
+	/** Saved from one of the fighters by the other, already (see `saved` in rules/carrying.ts). */
 	saved: boolean;
 	/** While `held`: in a fighter's hand, by the neck (false once they've been thrown, and are in the air). */
 	gripped: boolean;

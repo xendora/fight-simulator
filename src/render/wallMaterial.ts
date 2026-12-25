@@ -502,9 +502,6 @@ export function wallMaterial(): THREE.MeshStandardNodeMaterial {
 	return m;
 }
 
-/** The colour of the boundary walls' broken concrete, for what's knocked off them. */
-export const WALL_FRESH = PASTE;
-
 let rebar: THREE.MeshStandardNodeMaterial | null = null;
 
 /**

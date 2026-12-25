@@ -24,7 +24,7 @@ import * as THREE from "three/webgpu";
 import { FLOOR_LAYOUT, FLOOR_SALT, USE_INDEX } from "../anim/floorDamage";
 import { CRACK_LINES, DAMAGE_GRID } from "../anim/pavingDamage";
 import type { BuildingUse, CityDef } from "../content/city";
-import { FLOORS, floorTone } from "./facade";
+import { FLOORS, floorTone } from "./buildingColours";
 import { look, muted } from "./look";
 import { CEILINGS, ROOM_LIGHT, roomLit, roomOf } from "./roomLight";
 import { stoneHashNode } from "./street";

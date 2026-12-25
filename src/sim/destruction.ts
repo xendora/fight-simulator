@@ -91,7 +91,7 @@ export interface Frame {
  * in the high half, and which it is solid to, in the low). Rubble and
  * furniture are in a group of their own, and a section on its way down is
  * solid to neither them nor fighters' bodies: nothing in a room holds a floor
- * up, and whoever it comes down on is hurt by it (`Sim.collapses`), not
+ * up, and whoever it comes down on is hurt by it (`collapses` in rules/falling.ts), not
  * stood on. It lands on what is still part of a building, on the ground, on
  * props, and on other sections.
  */

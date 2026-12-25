@@ -22,7 +22,7 @@ export interface Fire {
  * What's burning in the street after something has blown up (see `FIRE`):
  * the fuel where it stood, and the wreck. There are never more than so many
  * at once: the one that has burned longest goes out for another. What a fire
- * does, to whoever stands in it and to whatever's beside it, is `Sim.burn`'s
+ * does, to whoever stands in it and to whatever's beside it, is `burn`'s (rules/blasts.ts)
  * to say.
  */
 export class Fires {

@@ -596,11 +596,11 @@ export const LIFT = {
 } as const;
 
 /**
- * Something thrown at them has the answers a strike has (see `Sim.meetMissile`). A guard pressed just as it gets there
- * (in the parry's own window) catches anything no heavier than `mass`: it's in their hands, and going up over their
- * head, ready to be swung or thrown back `take` frames on, the catch having pushed them back at `give` m/s. Anything
- * heavier is turned aside: it goes off across the way it came, at `across` of its speed (`least` m/s at the least)
- * with `on` of it left the old way, thrown up at `up`, and they're shoved back as fast as it still comes on. A
+ * Something thrown at them has the answers a strike has (see `meetMissile` in rules/thrown.ts). A guard pressed just as
+ * it gets there (in the parry's own window) catches anything no heavier than `mass`: it's in their hands, and going up
+ * over their head, ready to be swung or thrown back `take` frames on, the catch having pushed them back at `give` m/s.
+ * Anything heavier is turned aside: it goes off across the way it came, at `across` of its speed (`least` m/s at the
+ * least) with `on` of it left the old way, thrown up at `up`, and they're shoved back as fast as it still comes on. A
  * strike that meets one of the light things on its way, or comes within `meet` metres of it, breaks it. And the light
  * things are thrown high enough to go over someone who ducks, `clear` metres over their head at the lowest: all but a
  * drum of fuel, which comes down at their feet and goes off there.
@@ -709,8 +709,8 @@ export function bulk(kind: PropKind): number {
 }
 
 /**
- * Loose things coming up against whatever's there (see `Sim.propsMeet`), by how much speed it costs them at once
- * (m/s): from this much it's seen and heard, and at `hard` it's as hard as they come.
+ * Loose things coming up against whatever's there (see `propsMeet` in rules/thrown.ts), by how much speed it costs them
+ * at once (m/s): from this much it's seen and heard, and at `hard` it's as hard as they come.
  */
 export const LANDS = {
 	from: 2.5,
@@ -760,7 +760,7 @@ export const PUNT = {
 } as const;
 
 /**
- * What a fighter carries is solid to walls, like they are: see `Sim.carryTo`.
+ * What a fighter carries is solid to walls, like they are: see `carryTo` in rules/carrying.ts.
  * Against one it stays where it fits and slides back over their head, and
  * they can't walk on past where their hands would leave it.
  */
@@ -789,7 +789,7 @@ export const CARRY = {
 /**
  * Nothing rests on a fighter. A prop that comes down on one (a van dropped
  * as its carrier is hit, a car a blast tumbles onto them) gives way: see
- * `Sim.offFighters`.
+ * `offFighters` in rules/room.ts.
  */
 export const ON_FIGHTER = {
 	/** It is on them once it's this deep in their body (metres)... */
@@ -885,9 +885,9 @@ export const FIRE = {
 } as const;
 
 /**
- * A hydrant knocked off leaves the main under it open: a column of water for the rest of the fight (`Jets`, `Sim.burn`).
- * It lifts whoever gets into it, on their feet or off them, with a jump's air moves still theirs; and it puts out what's
- * burning near it, a car about to go up too. Metres, m/s, ticks.
+ * A hydrant knocked off leaves the main under it open: a column of water for the rest of the fight (`Jets`, `burn` in
+ * rules/blasts.ts). It lifts whoever gets into it, on their feet or off them, with a jump's air moves still theirs; and
+ * it puts out what's burning near it, a car about to go up too. Metres, m/s, ticks.
  */
 export const JET = {
 	/** In it: this near its middle, through theirs. */

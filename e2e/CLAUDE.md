@@ -1,0 +1,6 @@
+# Browser tests
+
+`npm run check` runs them against the dev server, and `npm run test:release` against the built game. Never two suites at once: they starve each other. They play in the comic look, but for those that are about the other (why is in `src/render/light.md`).
+
+- `npm run test:browsers`: that the game loads, draws the two of them and goes on fighting in the browsers players have (`e2e/browsers.spec.ts`; `playwright.browsers.config.ts` says how each is run): Chrome on WebGPU, which the game tries first and the other browser tests have none of, Firefox, and Safari's engine. For one of them, `-- --project=webgpu` (or `firefox`, `webkit`); on Linux, `xvfb-run -a` before it. Not part of `npm run check`: they have to be installed first (`npx playwright install chromium firefox webkit`). GitHub runs it on every push and pull request. Run it after changing a material, the grade or anything else of three.js's: what draws in one browser can be a blank in the next.
+- `npm run engines`: that a fight comes out the same in Chrome's engine and in Safari's (Bun has it: `BUN=<where it is>`, or it's fetched). Not part of `npm run check`: it takes a couple of minutes. GitHub runs it on every push and pull request, and plays the same fights on a Mac's processor too. Run it after changing the simulation's sums or how a fight's written down.

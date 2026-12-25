@@ -5,6 +5,8 @@ import { HIP_THROW, THROW_ONTO } from "../src/content/grabs";
 import { plainArena } from "../src/content/plain";
 import { FIRE } from "../src/content/props";
 import { FighterAI } from "../src/sim/ai/fighterAI";
+import type { Mind } from "../src/sim/ai/mind";
+import { thingBy } from "../src/sim/ai/mind/grabbing";
 import type { SimEvent } from "../src/sim/events";
 import { Button, type InputFrame, makeInput, NEUTRAL } from "../src/sim/input";
 import { type Rules, Sim } from "../src/sim/sim";
@@ -35,7 +37,7 @@ async function facing(seed: number, far: number, rules: Partial<Rules> = {}, res
 	sims.push(sim);
 	if (resting) sim.fighters[1].clapRest = 10_000;
 	const ai = new FighterAI(seed * 7 + 1, "normal", sim);
-	(ai as unknown as { tick: number }).tick = FETCH_FIRST.ticks + 60;
+	(ai as Mind).tick = FETCH_FIRST.ticks + 60;
 	const events: SimEvent[] = [];
 	const inputs: InputFrame[] = [];
 	const run = (ticks: number, them: InputFrame = NEUTRAL, done: () => boolean = () => false) => {
@@ -142,8 +144,7 @@ describe("the AI and a fire", () => {
 
 	it("finishes a grab with a throw into one, when there's one behind it", async () => {
 		const { sim, ai, burning } = await facing(5, 1.1);
-		const by = () =>
-			(ai as unknown as { thingBy(f: unknown): { x: number; z: number } | null }).thingBy(sim.fighters[1]);
+		const by = () => thingBy(ai as Mind, sim.fighters[1]);
 		expect(by()).toBeNull();
 		burning(0.3, 1.1 + HIP_THROW.lands);
 		const way = by();

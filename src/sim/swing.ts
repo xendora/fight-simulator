@@ -23,7 +23,7 @@ import type { Vec3 } from "./vec";
 /**
  * Swinging what's been picked up (see SWINGS): starting it, stepping in with it, and what it does to the opponent when
  * it comes round or down on them. What it does on its way to everything else (walls, props, whoever is in the street)
- * is the simulation's business (`Sim.swingOn`).
+ * is the simulation's business (`swingOn` in rules/swinging.ts).
  */
 
 /** Punch, with something in hand that can be swung. False (and nothing happens) if it can only be thrown. */

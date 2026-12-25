@@ -8,7 +8,7 @@ import { painted } from "../paint/easel";
 import { INSET_PICTURES } from "../paint/insets";
 import type { Picture } from "../paint/picture";
 import { dice, inset, LANES, MASK_SIZE, paintMask, sheet } from "../paint/street";
-import { floorTone } from "./facade";
+import { floorTone } from "./buildingColours";
 import { textureOf } from "./pictures";
 
 /**

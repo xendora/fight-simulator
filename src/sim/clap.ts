@@ -14,7 +14,7 @@ import { levelOf, waveLeft } from "./wave";
  * hands, and what it does to the opponent. (Gathering for one is the same as
  * for any hero's own: `ownPower.ts`.) What the wave does to the street (walls,
  * rubble, props, bystanders) as it travels is the simulation's business
- * (`Sim.shockwaves`).
+ * (`shockwaves` in rules/waves.ts).
  */
 
 /** A shockwave on its way: whose, from where, which way, how strong, and how far its front has got. */

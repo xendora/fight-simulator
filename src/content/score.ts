@@ -14,7 +14,6 @@ import { DAMAGE } from "./damage";
 
 /** The style ranks, lowest first (below the first: no rank yet). */
 export const RANKS = ["Scrapper", "Bruiser", "Wrecker", "Menace", "Catastrophe"] as const;
-export type RankName = (typeof RANKS)[number];
 
 export const SCORE = {
 	/** Points for each point of damage dealt. */

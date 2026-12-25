@@ -16,8 +16,8 @@ import { ON_IT, soles } from "./support/feet";
 import { WHOLE_CITY } from "./support/limits";
 
 /**
- * Stairs: how anybody gets upstairs on their own two feet (src/content/stairs.ts, `Sim.onStairs`), drawn with each foot
- * on a tread (src/anim/treads.ts), and the way through a building by them (src/sim/ai/ways.ts).
+ * Stairs: how anybody gets upstairs on their own two feet (src/content/stairs.ts, `onStairs` in rules/moving.ts), drawn
+ * with each foot on a tread (src/anim/treads.ts), and the way through a building by them (src/sim/ai/ways.ts).
  */
 
 const city = cityArena();

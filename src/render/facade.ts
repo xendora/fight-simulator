@@ -21,42 +21,38 @@ import {
 	sin,
 	smoothstep,
 	step,
-	texture,
 	vec2,
 	vec3,
 	vec4,
 } from "three/tsl";
 import * as THREE from "three/webgpu";
 import { USE_INDEX } from "../anim/floorDamage";
-import { BRICK, type BuildingUse, INTERIOR, type StructureDef, WALL_THICK } from "../content/city";
+import { BRICK, INTERIOR, type StructureDef, WALL_THICK } from "../content/city";
 import { SEARCH } from "../content/helicopter";
 import { FRONTS, SKYLIGHTS } from "../content/outside";
-import { SIGN_GLOW, SIGNS, type SignDef } from "../content/signs";
-import { painted } from "../paint/easel";
-import type { Picture } from "../paint/picture";
-import {
-	type Colors,
-	css,
-	GRITTY_KINDS,
-	GRITTY_PALETTES,
-	KINDS,
-	PALETTES,
-	PANE_H,
-	PANE_W,
-	type Palette,
-	paintWalls,
-	SHEETS,
-	type Sheeted,
-} from "../paint/walls";
+import { GRITTY_KINDS, KINDS, PANE_H, PANE_W, type Palette, SHEETS } from "../paint/walls";
 import { Alike, type Ask } from "./alike";
+import {
+	CEILING,
+	coloursOf,
+	dressOf,
+	FLOORS,
+	indoor,
+	nameRoll,
+	PLASTER,
+	pbr,
+	SKIRTING,
+	SLAB,
+	sheeted,
+	sheetsFor,
+} from "./buildingColours";
 import { boardShiftNode, FLOOR_ROUGH, floorLaid, upperFloorMarks } from "./floorDamageNodes";
 import { look, muted } from "./look";
-import { textureOf } from "./pictures";
 import { SET_BACK, setsBack } from "./ragged";
 import { builtAt, THIN } from "./rest";
 import { ROOF, type RoofUniforms, roofNodes } from "./roofCover";
 import { DAY, ROOM_LIGHT, roomFrame, roomLight, roomLit } from "./roomLight";
-import { signPlans } from "./signPlans";
+import { signed, signNodes } from "./shopSigns";
 import { type SurfaceKind, surface } from "./surfaces";
 import { beaconWash, searchWash, WEATHER } from "./weather";
 import { ACROSS, dayNodes, ROOMS, type RoomUniforms, roomNodes, rowAcross } from "./windowRooms";
@@ -80,89 +76,6 @@ import { ACROSS, dayNodes, ROOMS, type RoomUniforms, roomNodes, rowAcross } from
  * are still the same two shader programs.
  */
 
-/** How each building is dressed (the gritty look): by name, or else by its palette and its name. */
-interface Dress {
-	/** Which of its palette's sheets. */
-	sheet: number;
-	/** Its walls' colour, as a share of the sheet's (render is painted grey, and coloured by this). */
-	tint: readonly [number, number, number];
-	/** How weathered it is (1: as painted). */
-	soot: number;
-	/** What its roof is covered with, and the stone along its edge. */
-	roof: "felt" | "gravel" | "pavers";
-	coping: number;
-	/** Its ground storey grooved, as a bank's or an old house's render is. */
-	rustic: boolean;
-	/** Steel: what it's painted, as the comic look has it (the gritty one mutes it). */
-	paint: number;
-}
-
-const DRESS: Record<string, Partial<Dress>> = {
-	"Corner shop": { sheet: 0, roof: "felt", soot: 1.1 },
-	Apartments: { sheet: 1, roof: "gravel", soot: 1.2, coping: 0x8f897d },
-	Warehouse: { sheet: 2, roof: "felt", soot: 1.35 },
-	Diner: { sheet: 0, roof: "gravel", soot: 0.85, tint: [1.06, 1, 0.97] },
-	Bookshop: { sheet: 1, roof: "felt", soot: 1 },
-	Kiosk: { sheet: 0, roof: "felt", tint: [1.08, 1, 0.84], soot: 1.05 },
-	"Petrol station": { sheet: 1, roof: "felt", tint: [1.12, 1.11, 1.07], soot: 0.8 },
-	Newsstand: { roof: "felt", paint: 0x2c6b4c, soot: 0.8 },
-	Forecourt: { sheet: 1, roof: "felt", tint: [1.12, 1.11, 1.07], soot: 0.7 },
-	Bank: { sheet: 0, roof: "gravel", tint: [1.04, 1.01, 0.96], soot: 1.1, rustic: true, coping: 0xa39e93 },
-	"Bank wing": { sheet: 0, roof: "felt", tint: [1.04, 1.01, 0.96], soot: 1.1, rustic: true, coping: 0xa39e93 },
-	Offices: { sheet: 0, roof: "pavers", soot: 0.8 },
-	Hotel: { sheet: 1, roof: "pavers", soot: 0.9 },
-	"Bus shelter": { roof: "felt", paint: 0x46514f, soot: 0.6 },
-};
-
-/** A steady number in 0..1 from a name. */
-function nameRoll(name: string, salt = 0): number {
-	let h = 2166136261 ^ salt;
-	for (let i = 0; i < name.length; i++) h = Math.imul(h ^ name.charCodeAt(i), 16777619);
-	return ((h >>> 0) % 10007) / 10007;
-}
-
-function dressOf(structure: StructureDef): Dress {
-	const set = DRESS[structure.name] ?? {};
-	const sheets = SHEETS[sheeted(structure.palette)].length;
-	const roll = nameRoll(structure.name);
-	return {
-		sheet: Math.min(sheets - 1, set.sheet ?? Math.floor(roll * sheets)),
-		tint: set.tint ?? [1, 1, 1],
-		soot: set.soot ?? 0.8 + 0.5 * nameRoll(structure.name, 1),
-		roof: set.roof ?? (roll < 0.5 ? "felt" : "gravel"),
-		coping: set.coping ?? 0x9e998f,
-		rustic: set.rustic ?? false,
-		paint: set.paint ?? 0x55606a,
-	};
-}
-
-/** The sheet a building is drawn with: steel has none of its own, and nothing of the one it's lent (render's) shows. */
-function sheeted(palette: Palette): Sheeted {
-	return palette === "steel" ? "stucco" : palette;
-}
-
-/** Is the look in use physically based (and so worn, with relief)? */
-function pbr(): boolean {
-	return look().shading === "pbr";
-}
-
-/** A palette's colours, in the look in use. */
-export function paletteOf(palette: Sheeted): Colors {
-	return (pbr() ? GRITTY_PALETTES : PALETTES)[palette];
-}
-
-/** A building's own colours, in the look in use: its palette's, or, if it's steel, what it's painted. */
-export function coloursOf(structure: StructureDef): Colors {
-	if (structure.palette !== "steel") return paletteOf(structure.palette);
-	const paint = muted(dressOf(structure).paint);
-	return { wall: paint, trim: paint, roof: paint };
-}
-
-/** A colour of a room (plaster, floor, skirting), in the look in use: muted in the gritty one. */
-export function indoor(hex: number): number {
-	return pbr() ? new THREE.Color(muted(hex, 1.2)).multiplyScalar(0.82).getHex() : hex;
-}
-
 /** A canvas texture drawn once by `paint`. */
 export function canvasTexture(w: number, h: number, paint: (g: CanvasRenderingContext2D) => void): THREE.CanvasTexture {
 	const canvas = document.createElement("canvas");
@@ -177,35 +90,6 @@ export function canvasTexture(w: number, h: number, paint: (g: CanvasRenderingCo
 
 function kinds(): number {
 	return pbr() ? GRITTY_KINDS : KINDS;
-}
-
-interface Sheets {
-	wall: THREE.Texture;
-	windows: THREE.Texture;
-	/** Their relief (in a physically based look). */
-	wallRelief: THREE.Texture | null;
-	windowsRelief: THREE.Texture | null;
-}
-
-const sheets = new Map<string, Sheets>();
-
-/** A palette's wall and its windows (worn: as one of its sheets is painted), made the first time they're asked for. */
-function sheetsFor(palette: Sheeted, variant = 0): Sheets {
-	const worn = pbr();
-	const key = worn ? `${palette}:${variant}` : palette;
-	const made = sheets.get(key);
-	if (made) return made;
-	const [wall, windows, wallRelief, windowsRelief] = painted(`walls ${key}`, () =>
-		paintWalls(palette, worn ? variant : null),
-	) as [Picture, Picture, Picture?, Picture?];
-	const both: Sheets = {
-		wall: textureOf(wall, { colours: true, repeats: true, anisotropy: 8 }),
-		windows: textureOf(windows, { colours: true, anisotropy: 8 }),
-		wallRelief: wallRelief ? textureOf(wallRelief, { repeats: true, anisotropy: 8 }) : null,
-		windowsRelief: windowsRelief ? textureOf(windowsRelief, { anisotropy: 8 }) : null,
-	};
-	sheets.set(key, both);
-	return both;
 }
 
 /** The fine surface laid over each palette's wall up close (the gritty look), and how big its tile is (metres). */
@@ -321,217 +205,6 @@ function roomUniforms(structure: StructureDef, ask: Ask): RoomUniforms {
 			new THREE.Vector4(homely ? 0.22 : office ? 0.38 : 0.3, homely ? 0.36 : 0, homely ? 0.12 : 0.05, rooms),
 		),
 	};
-}
-
-/**
- * What a building's floors are laid with, by what it's for: boards, carpet
- * tiles, a chequer of tiles, bare concrete. Each is a grid of cells (this
- * big, metres), every one a shade between two colours, with a dark line
- * round it this wide (a share of the cell). Boards are laid staggered.
- * (Its colours are the look's: muted in the gritty one.)
- */
-interface Floor {
-	cell: [number, number];
-	readonly a: number;
-	readonly b: number;
-	seam: number;
-	chequer: boolean;
-	stagger: boolean;
-}
-
-function floorOf(f: Omit<Floor, "a" | "b"> & { a: number; b: number }): Floor {
-	const { a, b, ...rest } = f;
-	return {
-		...rest,
-		get a() {
-			return indoor(a);
-		},
-		get b() {
-			return indoor(b);
-		},
-	};
-}
-
-export const FLOORS: Record<BuildingUse, Floor> = {
-	home: floorOf({ cell: [0.16, 1.3], a: 0xa5713f, b: 0x80552f, seam: 0.07, chequer: false, stagger: true }),
-	office: floorOf({ cell: [0.5, 0.5], a: 0x5d6673, b: 0x545c68, seam: 0.03, chequer: false, stagger: false }),
-	shop: floorOf({ cell: [0.45, 0.45], a: 0xd6d0c2, b: 0x8a9698, seam: 0.035, chequer: true, stagger: false }),
-	store: floorOf({ cell: [2.4, 2.4], a: 0x8e8d88, b: 0x83827d, seam: 0.012, chequer: false, stagger: false }),
-};
-
-/** The middle of a floor's two colours: what the street's sheet has a ground storey painted, under its scuffs. */
-export const floorTone = (use: BuildingUse): number =>
-	new THREE.Color(FLOORS[use].a).lerp(new THREE.Color(FLOORS[use].b), 0.5).getHex();
-
-/** What the walls of a building's rooms are painted, a storey at a time; its skirting boards, ceilings, and the concrete of its slabs. (Pass through `indoor` for the look's.) */
-export const PLASTER = [0xe6dcc6, 0xc9d6cf, 0xe3cdb8, 0xd3d0dc] as const;
-export const SKIRTING = 0x5b4a3c;
-export const CEILING = 0xecebe4;
-export const SLAB = 0x8c8a85;
-
-/** The sheet: every sign painted once, the board and its letters in its cell. Its alpha says which of them lights. */
-const SIGN_SHEET = { width: 2048, height: 1024, board: [1024, 112] as const, down: [128, 512] as const };
-/** Alpha on the sheet, of what doesn't light: the board (or, on a lit box, the letters). What does is opaque. */
-const UNLIT = 0.5;
-
-let signSheet: { texture: THREE.CanvasTexture; cells: Map<string, [number, number, number, number]> } | null = null;
-
-/**
- * Every sign, painted once on one sheet (each board in a cell of its own, each sign down a front in a column), as
- * the look has them (muted in the gritty one). The letters are opaque and the board half so (the other way round on
- * a lit box: `SignDef.box`): that's how the shader knows which lights.
- */
-function signs(): NonNullable<typeof signSheet> {
-	if (signSheet) return signSheet;
-	const canvas = document.createElement("canvas");
-	canvas.width = SIGN_SHEET.width;
-	canvas.height = SIGN_SHEET.height;
-	const g = canvas.getContext("2d") as CanvasRenderingContext2D;
-	const cells = new Map<string, [number, number, number, number]>();
-	const tint = (c: number) => css(pbr() ? muted(c, 0.6) : c);
-	const [bw, bh] = SIGN_SHEET.board;
-	const [dw, dh] = SIGN_SHEET.down;
-	let board = 0;
-	let down = 0;
-	const fontOf = (sign: SignDef, size: number) =>
-		sign.serif ? `bold ${size}px Georgia, "Times New Roman", serif` : `900 ${size}px Impact, "Arial Black", sans-serif`;
-	g.textAlign = "center";
-	g.textBaseline = "middle";
-	g.lineWidth = 4;
-	/** One sign in the cell at (x, y), `w` by `h`: its board, then a frame `inset` from its edge and what `letter` draws, in its ink. */
-	const paint = (
-		key: string,
-		sign: SignDef,
-		[x, y, w, h]: [number, number, number, number],
-		inset: number,
-		letter: () => void,
-	) => {
-		const inked = () => {
-			g.strokeRect(x + inset, y + inset, w - 2 * inset, h - 2 * inset);
-			letter();
-		};
-		g.globalAlpha = sign.box ? 1 : UNLIT;
-		g.fillStyle = tint(sign.board);
-		g.fillRect(x + 2, y + 2, w - 4, h - 4);
-		g.globalAlpha = 1;
-		g.fillStyle = tint(sign.ink);
-		g.strokeStyle = tint(sign.ink);
-		inked();
-		if (sign.box) {
-			// (Dark letters on a board that lights: they're the part that doesn't.)
-			g.globalCompositeOperation = "destination-out";
-			g.globalAlpha = 1 - UNLIT;
-			inked();
-			g.globalCompositeOperation = "source-over";
-			g.globalAlpha = 1;
-		}
-		cells.set(key, [
-			x / SIGN_SHEET.width,
-			1 - (y + h) / SIGN_SHEET.height,
-			(x + w) / SIGN_SHEET.width,
-			1 - y / SIGN_SHEET.height,
-		]);
-	};
-	for (const [name, sign] of Object.entries(SIGNS)) {
-		const x = (board % 2) * bw;
-		const y = Math.floor(board / 2) * bh;
-		board++;
-		let size = bh * 0.8;
-		g.font = fontOf(sign, size);
-		const fit = (bw * 0.9) / g.measureText(sign.text).width;
-		if (fit < 1) size *= fit;
-		g.font = fontOf(sign, size);
-		paint(name, sign, [x, y, bw, bh], 7, () => g.fillText(sign.text, x + bw / 2, y + bh * 0.53));
-		if (!sign.down) continue;
-		// Down the front: the letters one over another, on a board of its own.
-		const dx = SIGN_SHEET.width - (down + 1) * dw;
-		const dy = SIGN_SHEET.height - dh;
-		down++;
-		const letters = sign.down.split("");
-		const step = (dh - 24) / letters.length;
-		g.font = fontOf(sign, Math.floor(Math.min(step * 0.82, dw * 0.7)));
-		paint(`${name}:down`, sign, [dx, dy, dw, dh], 8, () => {
-			for (const [i, ch] of letters.entries()) g.fillText(ch, dx + dw / 2, dy + 12 + step * (i + 0.55));
-		});
-	}
-	const texture = new THREE.CanvasTexture(canvas);
-	texture.colorSpace = THREE.SRGBColorSpace;
-	texture.anisotropy = 8;
-	signSheet = { texture, cells };
-	return signSheet;
-}
-
-/**
- * A building's signs, as nodes: how far a point is on a sign (`mask`: 0 or 1, and between the two along its edge) and
- * on what lights of it (`lit`, for as long as it's `powered`: 0 or 1), and the colour there. Per building in uniforms
- * (two signs at the most; one it hasn't is nowhere), so every building's walls stay one program. Where each goes is
- * `signPlans`.
- */
-function signNodes(
-	structure: StructureDef,
-	ask: Ask,
-	at: THREE.Node<"vec3">,
-	face: THREE.Node<"vec3">,
-	powered: THREE.Node<"float">,
-) {
-	const plans = signPlans(structure);
-	const { texture: sheet, cells } = signs();
-	let mask: THREE.Node<"float"> = float(0);
-	let lit: THREE.Node<"float"> = float(0);
-	let colour: THREE.Node<"vec3"> = vec3(0, 0, 0);
-	for (let k = 0; k < 2; k++) {
-		const plan = plans[k];
-		const corner = ask.value(new THREE.Vector3(...(plan?.corner ?? [0, -1e4, 0])));
-		const right = ask.value(new THREE.Vector2(...(plan?.right ?? [1, 0])));
-		const out = ask.value(new THREE.Vector2(...(plan?.out ?? [0, 1])));
-		const size = ask.value(new THREE.Vector2(...(plan?.size ?? [1, 1])));
-		const cell = ask.value(new THREE.Vector4(...((plan && cells.get(plan.key)) ?? [0, 0, 0, 0])));
-		const rel = at.sub(corner);
-		const u = rel.x.mul(right.x).add(rel.z.mul(right.y)).div(size.x);
-		const v = rel.y.div(size.y);
-		// (On the wall's outer face only, looking out: not its inner face, nor anything broken off it.)
-		const depth = abs(rel.x.mul(out.x).add(rel.z.mul(out.y)));
-		const looking = step(0.9, face.x.mul(out.x).add(face.z.mul(out.y)));
-		const on = step(0, u).mul(step(u, 1)).mul(step(0, v)).mul(step(v, 1)).mul(step(depth, 0.03)).mul(looking);
-		// (Read off the sheet only where there's a sign: almost all of a wall has none, and the reading is what costs.
-		// Its slopes are taken outside that, so from far off it's read as small as it's drawn: read at its full size,
-		// a sign's frame broke up into dots.)
-		const t = Fn(() => {
-			const read = vec4(0, 0, 0, 0).toVar();
-			const from = vec2(mix(cell.x, cell.z, u), mix(cell.y, cell.w, v)).toVar();
-			const gx = dFdx(from).toVar();
-			const gy = dFdy(from).toVar();
-			If(on.greaterThan(0.5), () => {
-				read.assign(texture(sheet, from).grad(gx, gy));
-			});
-			return read;
-		})();
-		const here = on.mul(clamp(t.a.div(UNLIT), 0, 1));
-		colour = mix(colour, t.rgb, here);
-		mask = max(mask, here);
-		lit = max(lit, on.mul(clamp(t.a.sub(UNLIT).div(1 - UNLIT), 0, 1)));
-	}
-	// (Lit a little by day; as the lamps are by night.)
-	const glow = WEATHER.lamps
-		.mul(SIGN_GLOW.night - SIGN_GLOW.day)
-		.add(SIGN_GLOW.day)
-		.mul(powered);
-	return { mask, lit, colour, glow, bare: float(1).sub(mask) };
-}
-
-/**
- * Paint a building's signs over what a material draws there, their letters lit. A sign is a board: nothing of the
- * wall behind it shows, not its light (a lit room's) nor, in the gritty look, its relief (which goes by `bare` in
- * `facade`: how far a point isn't on a sign).
- */
-function signed(m: THREE.MeshStandardNodeMaterial, sign: ReturnType<typeof signNodes>, rough: number): void {
-	const col = m.colorNode as THREE.Node<"vec3"> | null;
-	if (col) m.colorNode = mix(col, sign.colour, sign.mask);
-	const glow = sign.colour.mul(sign.lit).mul(sign.glow);
-	const light = m.emissiveNode as THREE.Node<"vec3"> | null;
-	m.emissiveNode = light ? light.mul(sign.bare).add(glow) : glow;
-	const r = m.roughnessNode as THREE.Node<"float"> | null;
-	if (r) m.roughnessNode = mix(r, float(rough), sign.mask);
 }
 
 export interface Facade {

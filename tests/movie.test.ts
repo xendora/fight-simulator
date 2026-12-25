@@ -222,6 +222,71 @@ describe("the director", () => {
 		expect(director.shot?.kind).toBe("alone");
 	});
 
+	it("takes another shot than one that a wall pushes right up against them", () => {
+		// The two of them along an alley: from the side there's no room for the shot that's asked for, only for one along it.
+		const alley = (from: Readonly<Vec3>, to: Readonly<Vec3>) => {
+			const over = Math.max(Math.abs(from.z), Math.abs(to.z)) - 0.9;
+			return over <= 0 ? 1 : 1 - over / Math.abs(to.z - from.z);
+		};
+		const director = new Director();
+		director.reset();
+		director.sight = alley;
+		const camera = new PerspectiveCamera(50, 16 / 9, 0.1, 500);
+		director.cue({ kind: "profile", hold: 2 }, 0);
+		for (let f = 0; f < 60; f++) director.update(camera, { ...subjects, flying: [null, null] }, 1 / 60);
+		expect(director.shot?.kind).toBe("overShoulder");
+		expect(Math.abs(camera.position.z)).toBeLessThan(0.9);
+		for (const { x, z } of subjects.feet)
+			expect(Math.hypot(camera.position.x - x, camera.position.z - z)).toBeGreaterThan(1.1);
+		// (In a room with no room anywhere, it's the one asked for, and it isn't given up again and again for another.)
+		director.reset();
+		director.sight = (from, to) => Math.min(1, 0.7 / Math.hypot(to.x - from.x, to.y - from.y, to.z - from.z));
+		director.cue({ kind: "profile", hold: 2 }, 0);
+		for (let f = 0; f < 110; f++) director.update(camera, { ...subjects, flying: [null, null] }, 1 / 60);
+		expect(director.cuts).toBeLessThan(3);
+	});
+
+	it("looks somebody in the face only with their head up: the script's shot of one waits for that", () => {
+		const up = { x: 2, y: 1.75, z: 0 };
+		const lying = { x: 2.9, y: 0.22, z: 0 };
+		const seen = (head: Vec3) => ({
+			...subjects,
+			heads: [{ x: -2, y: 1.65, z: 0 }, head] as [Vec3, Vec3],
+			flying: [null, null] as [null, null],
+		});
+		const camera = new PerspectiveCamera(50, 16 / 9, 0.1, 500);
+		const director = new Director();
+		const run = (head: Vec3, frames: number) => {
+			for (let f = 0; f < frames; f++) director.update(camera, seen(head), 1 / 60);
+		};
+		const off = (at: Vec3) => Math.hypot(camera.position.x - at.x, camera.position.y - at.y, camera.position.z - at.z);
+		director.reset();
+		director.cutting = CUTTING.duel;
+		director.cue({ kind: "profile", hold: 1 }, 0);
+		run(up, 60);
+		// Flat on their back as it's asked for: it stays side-on till they're up, and then it's their face, for as long as it was to be.
+		director.cue({ kind: "eyes", hold: 1 }, 1);
+		run(lying, 90);
+		expect(director.cuts).toBe(1);
+		expect(off(lying)).toBeGreaterThan(3);
+		run(up, 30);
+		expect(director.cuts).toBe(2);
+		expect(off(up)).toBeLessThan(1.1);
+		// Knocked down in the middle of one, it's another shot of them, and no other of a face.
+		director.cue({ kind: "eyes", hold: 3 }, 1);
+		run(up, 60);
+		run(lying, 90);
+		expect(["eyes", "closeUp"]).not.toContain(director.shot?.kind);
+		expect(off(lying)).toBeGreaterThan(1.1);
+		// (Knocked out, there's a shot of it from over them.)
+		director.reset();
+		const out = { ...seen(lying), gaze: [null, { x: 0, y: 1, z: 0 }] as [null, Vec3] };
+		director.cue({ kind: "eyes", hold: 1 }, 1);
+		for (let f = 0; f < 30; f++) director.update(camera, out, 1 / 60);
+		expect(director.shot?.kind).toBe("eyes");
+		expect(camera.position.y).toBeGreaterThan(0.9);
+	});
+
 	it("comes in front of a car in the way, or rises to look over it", () => {
 		const car: Blocker = { x: 5, z: 0, yaw: 0, halfX: 1, halfZ: 2, bottom: 0, top: 1.5 };
 		const blocked = (from: Readonly<Vec3>, to: Readonly<Vec3>) => blockedAlong(from, to, [car], 1);
@@ -241,6 +306,11 @@ describe("the director", () => {
 		expect(close(near.look, near.eye)).toBe(1);
 		expect(near.eye.x).toBe(7);
 		expect(near.eye.y).toBeGreaterThan(1.5);
+		// So near them, and so tall, that neither will do: it stays, for another shot to be found, and isn't on top of them.
+		const tall = { ...car, x: 0.8, halfX: 0.4, top: 20 };
+		const past = { eye: { x: 7, y: 1, z: 0 }, look: { x: 0, y: 1, z: 0 }, fov: 40, roll: 0 };
+		expect(placeClear(past, null, (from, to) => blockedAlong(from, to, [tall], 1))).toBeLessThan(0.6);
+		expect(past.eye).toEqual({ x: 7, y: 1, z: 0 });
 	});
 });
 

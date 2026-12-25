@@ -17,11 +17,12 @@ import { isOutside, OUTSIDE } from "../content/outside";
 import { type Destruction, FITTED, GONE, INTACT, LOOSE } from "../sim/destruction";
 import type { Rect } from "../sim/masonry";
 import type { Vec3 } from "../sim/vec";
+import { coloursOf, FLOORS, indoor, PLASTER, paletteOf, SLAB } from "./buildingColours";
 import { CanopyLights } from "./canopyLights";
 import type { Debris } from "./debris";
 import { walled } from "./ear";
 import type { Dusty } from "./effects";
-import { coloursOf, FLOORS, facade, indoor, PLASTER, paletteOf, SLAB } from "./facade";
+import { facade } from "./facade";
 import { fractured } from "./fracture";
 import { type FittingPart, fittingParts, fittingTint, partColour, TINTED, wreckParts } from "./furniture";
 import { flatGround, surrounds } from "./ground";
@@ -241,6 +242,12 @@ const POST_CORE = 0.9;
 const POST_PAINT = { hall: 0xc9c6c0, canopy: 0x8f8d87 };
 /** A post no thicker than this hides nobody, any more than a street lamp does (half of it, metres). */
 const SLIM = 0.1;
+/**
+ * A loose piece of a building, or furniture, hides somebody from a film's camera from this big (half of it along its
+ * longest side, metres): lying there or going over, no faster than so far in a tick. What's flying past is gone again
+ * before the camera could do anything but flinch.
+ */
+const BULKY = { half: 0.25, moves: 0.06 } as const;
 /** A magazine that flies off a rack: how fast it falls, at most (m/s), and how thick it is next to how wide. */
 const PAPER = { falls: 1.5, flat: 0.05 };
 /** A chunk that breaks loose is drawn in this many pieces, which come apart as it tumbles. */
@@ -1348,6 +1355,32 @@ export class CityView {
 			}
 		}
 		return clear;
+	}
+
+	/**
+	 * What hides somebody from a film's camera that isn't a wall, nor one of the street's things: what lies loose of a
+	 * building, and what stands in the rooms of any that's been opened, if it's big enough to (see `BULKY`). Each as its
+	 * middle and half the upright box it fits in.
+	 */
+	clutter(each: (middle: Readonly<Vec3>, half: Readonly<Vec3>) => void): void {
+		const { now, before } = this.destruction;
+		const bulky = (h: Readonly<Vec3>) => Math.max(h.x, h.y, h.z) >= BULKY.half;
+		for (const i of this.destruction.strays) {
+			const h = this.destruction.size(i);
+			if (!bulky(h)) continue;
+			const o = i * 7;
+			const was = this.o.fromArray(before, o);
+			if (this.p.fromArray(now, o).distanceTo(was) > BULKY.moves) continue;
+			const e = this.m.makeRotationFromQuaternion(this.q.fromArray(now, o + 3)).elements;
+			const reach = (k: 0 | 1 | 2) =>
+				Math.abs(e[k] as number) * h.x + Math.abs(e[k + 4] as number) * h.y + Math.abs(e[k + 8] as number) * h.z;
+			each(this.p, this.s.set(reach(0), reach(1), reach(2)));
+		}
+		for (const b of this.buildings) {
+			if (!b.open) continue;
+			for (const { chunk, def } of b.fittings)
+				if (!def.outside && bulky(def.half) && this.destruction.state(chunk) === FITTED) each(def.center, def.half);
+		}
 	}
 
 	/** Does the sun get to a point (`to`: which way it is), past what's standing? For what isn't drawn with its shadow. */

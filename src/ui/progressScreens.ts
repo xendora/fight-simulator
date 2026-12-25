@@ -24,7 +24,7 @@ import { earnedSuits, type FightNews, nextSuit, progressToward, streak } from ".
 import { isKept, stringById } from "../progress/tally";
 import { TRIALS, trialsFor } from "../progress/trial";
 import { look } from "../render/look";
-import type { HabitsSnapshot } from "../sim/ai/fighterAI";
+import type { HabitsSnapshot } from "../sim/ai/habits";
 import { keysOf, points } from "./progressHud";
 
 /**

@@ -1,5 +1,5 @@
 import { BRICK, type StructureDef } from "../content/city";
-import { paletteOf } from "./facade";
+import { paletteOf } from "./buildingColours";
 import { look } from "./look";
 import { SET_BACK } from "./ragged";
 
