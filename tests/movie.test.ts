@@ -1,13 +1,18 @@
 import { PerspectiveCamera, type Vector3 } from "three/webgpu";
 import { afterEach, describe, expect, it } from "vitest";
 import { heroes } from "../src/content/fighters";
+import { ROSTER } from "../src/content/ladder";
+import { PIT, pitArena } from "../src/content/pit";
+import { PROP_SPECS } from "../src/content/props";
 import { MOVIE, SCENES, type Scene, SHOT_KINDS } from "../src/content/scenes";
-import { castFor, movieRules, stageFor } from "../src/content/stage";
+import { benchFor, castFor, movieRules, stageFor } from "../src/content/stage";
 import { muxMp4, readBoxes } from "../src/movie/mp4";
-import { type Blocker, blockedAlong, CUTTING, Director, frameShot, placeClear } from "../src/render/director";
+import { type Blocker, blockedAlong, CUTTING, Director, frameShot, keepIn, placeClear } from "../src/render/director";
 import { IMPACTS, Impact } from "../src/render/impact";
 import { Choreography, checkScene } from "../src/sim/ai/choreographer";
+import { INTACT } from "../src/sim/destruction";
 import type { SimEvent } from "../src/sim/events";
+import { LAID } from "../src/sim/rules/laid";
 import { Sim } from "../src/sim/sim";
 import type { Vec3 } from "../src/sim/vec";
 import { WHOLE_ROUNDS } from "./support/limits";
@@ -18,11 +23,12 @@ afterEach(() => {
 });
 
 /** Play a scene as the app does (its rules set each tick by the script); what happened, and how it ended. */
-async function play(scene: Scene) {
+async function play(scene: Scene, each?: (sim: Sim, script: Choreography) => void) {
 	// (As the app sets it up: where the scene is, and who's in it.)
 	const sim = await Sim.create({
 		seed: scene.seed,
 		fighters: castFor(scene, heroes()),
+		bench: benchFor(scene),
 		arena: stageFor(scene),
 		rules: movieRules(scene),
 	});
@@ -34,6 +40,7 @@ async function play(scene: Scene) {
 	while (sim.tick < MOVIE.longest * 60) {
 		script.setRules(sim.rules, sim.fighters, sim.arena.halfSize);
 		sim.step(script.think(sim.tick, sim.fighters[0], sim.fighters[1], sim.props ?? undefined));
+		each?.(sim, script);
 		for (const e of sim.drainEvents()) {
 			events.push(e);
 			if (e.type === "ko" && koTick < 0) {
@@ -50,8 +57,11 @@ async function play(scene: Scene) {
 
 describe("movies", () => {
 	it("every scene asks only for strings its fighters have, and has a finish", () => {
-		const [a, b] = heroes();
-		for (const scene of SCENES) expect(checkScene(scene, [a.moveset, b.moveset]), scene.id).toEqual([]);
+		for (const scene of SCENES) {
+			const [a, b] = castFor(scene, heroes());
+			const bench = benchFor(scene).map((d) => d.moveset);
+			expect(checkScene(scene, [a.moveset, b.moveset], bench), scene.id).toEqual([]);
+		}
 	});
 
 	for (const scene of SCENES) {
@@ -66,12 +76,131 @@ describe("movies", () => {
 			expect(koBeat).toBeGreaterThanOrEqual(finish);
 			// Nobody went down before it.
 			const kos = events.filter((e) => e.type === "ko");
-			expect(kos.length).toBe(1);
+			expect(kos.length).toBe(scene.beats.filter((b) => b.finish).length);
 			// And the strikes it asks for land: most of the beats that attack hit someone.
 			const hits = events.filter((e) => e.type === "hit").length;
 			expect(hits).toBeGreaterThan(scene.beats.length);
 		});
 	}
+
+	it("a rumble: one against one all through, a knockout on the last blow of each fight, and the dead stay where they fell", {
+		timeout: WHOLE_ROUNDS,
+	}, async () => {
+		const scene = SCENES.find((s) => s.cast) as Scene;
+		const names = [...castFor(scene, heroes()), ...benchFor(scene)].map((d) => d.name);
+		// (Everybody there is.)
+		expect(new Set(names).size).toBe(heroes().length + ROSTER.length);
+		const fell = new Map<string, Vec3>();
+		// (How long, in ticks, each of them has been stood on one of the dead.)
+		const on = [0, 0];
+		let longest = 0;
+		const { sim, script, events } = await play(scene, (now) => {
+			expect(now.fighters.length).toBe(2);
+			for (const { def, pos } of now.laid) {
+				const was = fell.get(def.name) ?? { ...pos };
+				fell.set(def.name, was);
+				expect(pos, def.name).toEqual(was);
+			}
+			for (const [i, f] of now.fighters.entries()) {
+				const still = f.action.kind === "free" && f.grounded && f.pos.y < 0.3;
+				const near = now.laid.some(({ pos }) => Math.hypot(f.pos.x - pos.x, f.pos.z - pos.z) < LAID.clear - 0.4);
+				on[i] = still && near ? (on[i] as number) + 1 : 0;
+				longest = Math.max(longest, on[i] as number);
+			}
+		});
+		// Nobody stands on them for more than it takes to step off.
+		expect(longest).toBeLessThan(40);
+		// Whoever's knocked out is, on the last blow of the string that was to do it, and one more comes in after each but the last.
+		const order = events.filter((e) => e.type === "ko" || e.type === "enter").map((e) => e.type);
+		expect(order).toEqual([...Array(names.length - 2)].flatMap(() => ["ko", "enter"]).concat("ko"));
+		const finishes = scene.beats.flatMap((b, i) => (b.finish ? [i] : []));
+		for (const [i, ko] of events.filter((e) => e.type === "ko").entries()) {
+			const beat = script.log.find((l) => l.beat === finishes[i]);
+			expect(ko.tick).toBeGreaterThanOrEqual(beat?.started ?? Number.POSITIVE_INFINITY);
+			expect(ko.tick).toBeLessThanOrEqual((beat?.ended ?? 0) + 1);
+		}
+		// Everybody's lying there but the one who's left.
+		const [last, beaten] = sim.fighters;
+		expect([...sim.laid.map((f) => f.def.name), last.def.name, beaten.def.name].sort()).toEqual([...names].sort());
+		expect(sim.fighters.map((f) => f.koed)).toEqual([false, true]);
+		expect(sim.winner).toBe(0);
+		expect(sim.bench.length).toBe(0);
+		// And they've been through what stands about in the pit: walls down, things thrown and things blown up.
+		const { destruction } = sim;
+		const gone = destruction ? [...Array(destruction.count).keys()].filter((i) => destruction.state(i) !== INTACT) : [];
+		expect(gone.length).toBeGreaterThan(20);
+		for (const type of ["propThrow", "explosion", "collapse"] as const)
+			expect(
+				events.some((e) => e.type === type),
+				type,
+			).toBe(true);
+	});
+
+	it("the pit's things are clear of each other, of its walls, and of the middle", () => {
+		const { structures, props, halfSize } = pitArena();
+		const feet = [
+			...structures.map((b) => {
+				const x = b.chunks.flatMap((c) => [c.center.x - c.half.x, c.center.x + c.half.x]);
+				const z = b.chunks.flatMap((c) => [c.center.z - c.half.z, c.center.z + c.half.z]);
+				return { name: b.name, x: [Math.min(...x), Math.max(...x)], z: [Math.min(...z), Math.max(...z)] };
+			}),
+			...props.map((p, i) => {
+				const { half } = PROP_SPECS[p.kind];
+				const [c, n] = [Math.abs(Math.cos(p.yaw)), Math.abs(Math.sin(p.yaw))];
+				const [hx, hz] = [half.x * c + half.z * n, half.x * n + half.z * c];
+				return { name: `${p.kind} ${i}`, x: [p.at.x - hx, p.at.x + hx], z: [p.at.z - hz, p.at.z + hz] };
+			}),
+		] as { name: string; x: [number, number]; z: [number, number] }[];
+		for (const [i, a] of feet.entries()) {
+			for (const v of [...a.x, ...a.z]) expect(Math.abs(v), a.name).toBeLessThan(halfSize);
+			const near = (r: [number, number]) => Math.max(0, r[0], -r[1]);
+			expect(Math.hypot(near(a.x), near(a.z)), a.name).toBeGreaterThan(PIT.clear - 0.9);
+			for (const b of feet.slice(i + 1)) {
+				const over = (p: [number, number], q: [number, number]) => Math.min(p[1], q[1]) - Math.max(p[0], q[0]);
+				expect(Math.min(over(a.x, b.x), over(a.z, b.z)), `${a.name}, ${b.name}`).toBeLessThan(0.01);
+			}
+		}
+	});
+
+	it("a rumble keeps both of them in the picture, in every shot of the two of them", {
+		timeout: WHOLE_ROUNDS,
+	}, async () => {
+		const scene = SCENES.find((s) => s.cast) as Scene;
+		const director = new Director();
+		director.reset();
+		director.cutting = CUTTING.rumble;
+		const camera = new PerspectiveCamera(50, 1920 / 800, 0.1, 500);
+		const point = camera.position.clone();
+		const seen = { frames: 0, out: 0 };
+		let beat = -1;
+		let past = 0;
+		await play(scene, (sim, script) => {
+			if (script.beat !== beat && script.current) {
+				beat = script.beat;
+				if (script.current.shot) director.cue(script.current.shot, script.current.who);
+			}
+			if (++past % 2 !== 0) return;
+			const [a, b] = sim.fighters;
+			const cuts = director.cuts;
+			director.update(
+				camera,
+				{ feet: [a.pos, b.pos], height: [1.8, 1.8], flying: [null, null], dead: sim.laid.map((l) => l.pos) },
+				1 / 30,
+			);
+			const shot = director.shot?.kind;
+			if (cuts !== director.cuts || !["profile", "orbit", "twoShot", "tracking", "wide", "field"].includes(shot ?? ""))
+				return;
+			camera.updateMatrixWorld();
+			seen.frames++;
+			for (const f of sim.fighters)
+				for (const up of [0, 1.8]) {
+					const { x, y, z } = point.set(f.pos.x, f.pos.y + up, f.pos.z).project(camera);
+					if (Math.abs(x) > 1 || Math.abs(y) > 1 || z > 1) seen.out++;
+				}
+		});
+		expect(seen.frames).toBeGreaterThan(1500);
+		expect(seen.out).toBe(0);
+	});
 
 	it("a trade is both of them at it: several blows a second, met in every way there is, the lead going back and forth", {
 		timeout: WHOLE_ROUNDS,
@@ -193,6 +322,68 @@ describe("the director", () => {
 		placeClear(f, sight);
 		expect(f.eye.x).toBeLessThan(3);
 		expect(f.eye.x).toBeGreaterThan(2);
+	});
+
+	it("turns to whoever a shot must have in it, opens the lens if it has to, and leaves a good shot alone", () => {
+		const shot = () => ({ eye: { x: 0, y: 1, z: 10 }, look: { x: 0, y: 1, z: 0 }, fov: 30, roll: 0 });
+		const inIt = (f: ReturnType<typeof shot>, p: Vec3) => {
+			const camera = new PerspectiveCamera(f.fov, 2.4, 0.1, 100);
+			camera.position.set(f.eye.x, f.eye.y, f.eye.z);
+			camera.lookAt(f.look.x, f.look.y, f.look.z);
+			camera.updateMatrixWorld();
+			const v = camera.position.clone().set(p.x, p.y, p.z).project(camera);
+			return Math.max(Math.abs(v.x), Math.abs(v.y));
+		};
+		const near = [
+			{ x: -1, y: 0, z: 0 },
+			{ x: 1, y: 1.8, z: 0 },
+		];
+		const kept = shot();
+		keepIn(kept, near, 2.4);
+		expect(kept).toEqual(shot());
+		// Off to one side: turned to, through the same lens.
+		const aside = near.map((p) => ({ ...p, x: p.x + 7 }));
+		const turned = shot();
+		keepIn(turned, aside, 2.4);
+		expect(turned.fov).toBe(30);
+		for (const p of aside) expect(inIt(turned, p)).toBeLessThan(0.85);
+		// One of them high over the other: a wider one.
+		const high = [near[0] as Vec3, { x: 1, y: 8, z: 0 }];
+		const wide = shot();
+		keepIn(wide, high, 2.4);
+		expect(wide.fov).toBeGreaterThan(35);
+		for (const p of high) expect(inIt(wide, p)).toBeLessThan(0.85);
+		// And small in it, with so much of it asked to be theirs: a longer one.
+		const long = shot();
+		keepIn(long, near, 2.4, 0.9);
+		expect(long.fov).toBeLessThan(20);
+		for (const p of near) expect(inIt(long, p)).toBeLessThan(0.85);
+	});
+
+	it("goes round to where it sees them both, if there is something in front of one of them", () => {
+		const director = new Director();
+		director.reset();
+		director.cutting = CUTTING.rumble;
+		const camera = new PerspectiveCamera(50, 2.4, 0.1, 100);
+		const feet: [Vec3, Vec3] = [
+			{ x: -1.5, y: 0, z: 0 },
+			{ x: 1.5, y: 0, z: 0 },
+		];
+		const s = { feet, height: [1.8, 1.8] as [number, number], flying: [null, null] as [null, null] };
+		const run = () => {
+			for (let i = 0; i < 60; i++) director.update(camera, s, 1 / 30);
+			return camera.position.clone();
+		};
+		director.cue({ kind: "profile", hold: 60 }, 0);
+		const open = run();
+		// A van's end between it and one of them.
+		const at = open.clone().lerp(camera.position.clone().set(1.5, 1, 0), 0.5);
+		const van: Blocker = { x: at.x, z: at.z, yaw: 0, halfX: 0.7, halfZ: 0.7, bottom: 0, top: 2 };
+		director.blocked = (from, to) => blockedAlong(from, to, [van], 1);
+		const round = run();
+		expect(round.distanceTo(open)).toBeGreaterThan(0.5);
+		for (const f of feet)
+			for (const y of [0.8, 1.6]) expect(blockedAlong({ ...f, y }, round, [van], 1), `${f.x} ${y}`).toBe(1);
 	});
 
 	it("shoots the two of them from one side of the line, whichever of them the shot is on", () => {

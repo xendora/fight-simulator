@@ -59,7 +59,7 @@ export const SEEN = 2 * FRAME;
 
 const HEAVY: Moment = { gone: 3 * FRAME, back: 0.16, whole: false, negative: 0 };
 
-export const IMPACTS: Record<"fight" | "duel" | "exchange", ImpactStyle> = {
+export const IMPACTS: Record<"fight" | "duel" | "exchange" | "rumble", ImpactStyle> = {
 	fight: {
 		from: 0.85,
 		counters: false,
@@ -81,6 +81,14 @@ export const IMPACTS: Record<"fight" | "duel" | "exchange", ImpactStyle> = {
 		heavy: HEAVY,
 		last: { gone: 0.16, back: 0.25, whole: true, negative: FRAME },
 		ko: { gone: 0.7, back: 0.6, whole: true, negative: 2 * FRAME },
+	},
+	/** A rumble: a duel's, on the blows that would stop anybody and not every counter. */
+	rumble: {
+		from: 0.75,
+		counters: false,
+		heavy: HEAVY,
+		last: { gone: 0.16, back: 0.25, whole: true, negative: FRAME },
+		ko: { gone: 0.5, back: 0.5, whole: true, negative: 2 * FRAME },
 	},
 };
 

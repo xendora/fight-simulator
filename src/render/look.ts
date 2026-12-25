@@ -197,8 +197,8 @@ export type Light = Pick<Look, "sky" | "fog" | "fill" | "sun"> & {
 	/** How hard it's raining (left out: not at all). */
 	rain?: number;
 };
-/** A place's light: the plain's dusk (a movie's), or one of the city's (see content/lights.ts). */
-export type LightName = "dusk" | CityLight;
+/** A place's light: the plain's dusk and the pit's floodlights (a movie's each), or one of the city's (see content/lights.ts). */
+export type LightName = "dusk" | "floodlit" | CityLight;
 
 /** A light's name from a string (a URL option), or null if it isn't one. */
 export function lightName(s: string | null | undefined): LightName | null {
@@ -340,6 +340,32 @@ export const LIGHTS: Record<LightName, Record<LookName, Light>> = {
 			fog: { near: 70, far: 260 },
 			fill: { sky: 0xb9b0c8, ground: 0x6b5548, intensity: 1.5 },
 			sun: { color: 0xffe0c4, intensity: 2.0, from: [14, 20, 22] },
+			environment: 0,
+			glow: 0,
+		},
+	},
+	/**
+	 * The pit at night, from the towers at its corners: hard white light from high on one side and a black sky, the
+	 * people round it lost in the haze, so that there's nothing to look at but the two of them.
+	 */
+	floodlit: {
+		gritty: {
+			sky: { zenith: 0x04050a, horizon: 0x12151d, ground: 0x1c1815, haze: 0x181b24 },
+			fog: { near: 24, far: 62 },
+			fill: { sky: 0x8c9bbd, ground: 0x4a3a2c, intensity: 1.5 },
+			sun: { color: 0xfff0da, intensity: 4.6, from: [8, 26, 7] },
+			environment: 1.2,
+			glow: 0,
+			edge: 1.2,
+			lift: 0.14,
+			sting: 0.6,
+			exposure: 1.15,
+		},
+		comic: {
+			sky: { zenith: 0x090b14, horizon: 0x181c28, ground: 0x3a2f26, haze: 0x1c2030 },
+			fog: { near: 26, far: 70 },
+			fill: { sky: 0x93a2cc, ground: 0x4a3c30, intensity: 1.4 },
+			sun: { color: 0xfff2dc, intensity: 2.6, from: [8, 26, 7] },
 			environment: 0,
 			glow: 0,
 		},

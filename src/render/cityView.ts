@@ -25,7 +25,7 @@ import type { Dusty } from "./effects";
 import { facade } from "./facade";
 import { fractured } from "./fracture";
 import { type FittingPart, fittingParts, fittingTint, partColour, TINTED, wreckParts } from "./furniture";
-import { flatGround, surrounds } from "./ground";
+import { barriers, flatGround, surrounds } from "./ground";
 import type { InPicture } from "./inPicture";
 import { look } from "./look";
 import { Panes } from "./panes";
@@ -37,6 +37,7 @@ import { Dress, rubbleMaterial, type Stuff } from "./rubble";
 import { big } from "./shadows";
 import { FAR_CITY } from "./sky";
 import { skyline } from "./skyline";
+import { stands } from "./stands";
 import { TerrainView } from "./terrainView";
 import { changed } from "./uploads";
 import { WALL_RECESS, WallView } from "./wallView";
@@ -1699,6 +1700,10 @@ export class CityView {
 
 	/** The ground (when it isn't a terrain that craters), what lies beyond the block, and the boundary walls. */
 	private buildGround(city: CityDef): void {
+		if (city.open?.stands) {
+			for (const o of [...barriers(city, this.walls ? WALL_RECESS / 2 : 0), ...stands()]) this.group.add(o);
+			return;
+		}
 		if (city.open) {
 			for (const o of plainBeyond(this.terrain?.half ?? 0)) this.group.add(o);
 			return;
@@ -1709,6 +1714,8 @@ export class CityView {
 
 	/** The city beyond the barriers (see `skyline.ts`), and in the sky past it, a far city in the haze. */
 	private buildSkyline(city: CityDef): void {
+		// (From in the pit there's nothing over the stands but the sky.)
+		if (city.open?.stands) return;
 		if (city.open) {
 			this.group.add(plainSkyline());
 			return;

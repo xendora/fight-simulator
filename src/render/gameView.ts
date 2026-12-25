@@ -30,7 +30,7 @@ import { activeHitbox, dashing } from "../sim/combat";
 import { type Crowd, onFoot } from "../sim/crowd";
 import { INTACT } from "../sim/destruction";
 import type { SimEvent } from "../sim/events";
-import { type ActionKind, centreOffset, forwardOf } from "../sim/fighter";
+import { type ActionKind, centreOffset, createFighter, type FighterState, forwardOf } from "../sim/fighter";
 import type { Getaway } from "../sim/getaway";
 import type { PropBox, Props } from "../sim/props";
 import type { Sim } from "../sim/sim";
@@ -79,6 +79,7 @@ import { fogNode, Sky } from "./sky";
 import { Splashes } from "./splashes";
 import { setUp, stageEye, stageShot } from "./stageCamera";
 import { flightUnder } from "./stairView";
+import { rouse, standsOn, standsReset } from "./stands";
 import { Trails } from "./trails";
 import { Underfeet } from "./underfoot";
 import { spall } from "./wallView";
@@ -195,6 +196,9 @@ export class GameView {
 	private arena: THREE.Group | null = null;
 	/** One view per fighter, in sim order. */
 	fighters: FighterView[] = [];
+	/** Whoever's to come in later (a movie's), out of sight till then, and whoever's lying dead, as they were when they fell. */
+	private waiting: FighterView[] = [];
+	private fallen: { view: FighterView; state: Readonly<FighterState> }[] = [];
 	private clearance: Clearance | null = null;
 	/** Scratch lists for the camera: where the solid props are, and which of them could hide a fighter. */
 	private readonly propBoxes: PropBox[] = [];
@@ -442,7 +446,10 @@ export class GameView {
 			true,
 			new THREE.Vector3(this.fightCamera.target.x, this.fightCamera.target.y, this.fightCamera.target.z),
 		);
-		for (const f of this.fighters) f.showExtras(true);
+		// (Whoever's to come in later too.)
+		for (const f of this.waiting) f.root.visible = true;
+		for (const f of this.waiting) for (const o of f.loose) o.visible = true;
+		for (const f of [...this.fighters, ...this.waiting]) f.showExtras(true);
 		this.props?.showExtras(true);
 		this.city?.showExtras(true);
 		this.crowdView.showExtras(true);
@@ -488,7 +495,8 @@ export class GameView {
 		this.shockwaves.showExtras(false);
 		this.blades.showExtras(false);
 		this.trails.showExtras(false);
-		for (const f of this.fighters) f.showExtras(false);
+		for (const f of [...this.fighters, ...this.waiting]) f.showExtras(false);
+		for (const f of this.waiting) hide(f);
 		this.props?.showExtras(false);
 		this.city?.showExtras(false);
 		this.crowdView.showExtras(false);
@@ -574,8 +582,38 @@ export class GameView {
 		return (this.renderer.backend as { isWebGPUBackend?: boolean }).isWebGPUBackend ? "WebGPU" : "WebGL2";
 	}
 
+	/** Somebody new in the place of the one knocked out, who's left lying where they are, and still drawn. */
+	private enters(who: 0 | 1, sim: Sim): void {
+		const out = this.fighters[who];
+		const lying = sim.laid.at(-1);
+		const come = this.waiting.shift();
+		if (!out || !lying || !come) return;
+		out.showExtras(false);
+		this.fallen.push({ view: out, state: lying });
+		come.reset(sim.fighters[who]);
+		come.root.visible = true;
+		// (A cape has its own say in when it's seen, from the first time it's drawn: a scarf let out is only for a lash.)
+		for (const o of come.loose) o.visible = o.name !== "scarf";
+		this.fighters[who] = come;
+		this.stoodOn[who] = 0;
+		this.scraped[who] = null;
+		this.sprayed[who] = null;
+		this.rushed[who] = null;
+	}
+
+	/** The people round a pit, on their feet for what's worth it. */
+	private stirStands(events: readonly SimEvent[]): void {
+		for (const e of events) {
+			if (e.type === "ko") rouse(1);
+			else if (e.type === "enter") rouse(0.85);
+			else if (e.type === "hit" && e.strength >= 0.6) rouse(0.25 + 0.4 * e.strength);
+		}
+	}
+
 	/** World reactions to simulation events: dents in cars, and the camera pushing in on big hits. */
 	handleWorld(events: readonly SimEvent[], sim: Sim): void {
+		for (const e of events) if (e.type === "enter") this.enters(e.who, sim);
+		this.stirStands(events);
 		if (this.directing) this.director.handle(events);
 		this.dig(events, sim);
 		this.blasts(events);
@@ -1277,7 +1315,7 @@ export class GameView {
 			this.terrain = city ? groundOf(city) : null;
 			// (Out on the plain, what holds the fight in isn't there to be seen, or dented.)
 			this.walls =
-				city && !open
+				city && (!open || open.stands)
 					? new WallDents(
 							city.blocks.filter((b) => b.kind === "wall"),
 							city.halfSize,
@@ -1308,7 +1346,7 @@ export class GameView {
 		// Heroes are kept by name and colours (a suit, a named opponent), so a rematch (or the other side of the
 		// same pairing) reuses them.
 		const taken = new Set<FighterView>();
-		const next = sim.fighters.map((state) => {
+		const viewOf = (state: Readonly<FighterState>) => {
 			const key = heroKey(state.def);
 			const kept = this.heroes.get(key);
 			if (kept && !taken.has(kept)) {
@@ -1320,9 +1358,12 @@ export class GameView {
 			if (!kept) this.heroes.set(key, made);
 			taken.add(made);
 			return made;
-		});
+		};
+		const next = sim.fighters.map(viewOf);
+		// (And whoever's to come in, made now and put away: nothing's made in a fight.)
+		const waiting = sim.bench.map((def) => viewOf(createFighter(0, def, { x: 0, y: 0, z: 0 }, 0)));
 		const keptViews = new Set(this.heroes.values());
-		for (const f of this.fighters) {
+		for (const f of [...this.fighters, ...this.waiting, ...this.fallen.map((l) => l.view)]) {
 			this.scene.remove(f.root);
 			for (const o of f.loose) this.scene.remove(o);
 			// (One that isn't kept is finished with.)
@@ -1332,6 +1373,9 @@ export class GameView {
 			}
 		}
 		this.fighters = next;
+		this.waiting = waiting;
+		this.fallen = [];
+		standsReset();
 		this.clearance = new Clearance(sim.arena, sim.destruction ?? undefined, sim.props ?? undefined);
 		// The floor is the ground as dug: nobody is drawn inside it, and everybody stands on it.
 		const terrain = this.terrain;
@@ -1348,11 +1392,13 @@ export class GameView {
 		layRoads(levels);
 		this.blowLight?.reset();
 		this.sprayed.fill(null);
-		for (const f of this.fighters) {
+		for (const f of [...this.fighters, ...this.waiting]) {
 			f.terrain = terrain;
+			f.root.visible = true;
 			this.scene.add(f.root);
 			for (const o of f.loose) this.scene.add(o);
 		}
+		for (const f of this.waiting) hide(f);
 		// The street's people are the simulation's: this only draws them.
 		this.crowd = sim.crowd;
 		// (Shades are called up by the second of the two: they take after them.)
@@ -1770,6 +1816,12 @@ export class GameView {
 		for (const i of poseOrder(sim.fighters)) {
 			this.fighters[i]?.update(sim.fighters[i], alpha, dt, this.fighters[1 - i]?.drawn ?? null, still);
 		}
+		// (Whoever's lying dead: no more happens to them, but they're drawn as everybody is.)
+		for (const { view, state } of this.fallen) {
+			view.place(state, 1);
+			view.update(state, 1, dt, null, still);
+		}
+		if (dt > 0) standsOn(dt);
 		// A held fighter is drawn in the grabber's hands.
 		for (const [i, state] of sim.fighters.entries()) {
 			// (Not in a throw: its path already puts them over the grabber's hip. Nor in Basalt's hug, with his hands
@@ -1786,6 +1838,10 @@ export class GameView {
 			for (const f of this.fighters) f.keepClear(this.clearance);
 			for (const [i, state] of sim.fighters.entries())
 				this.fighters[i]?.drawScarf(state, alpha, this.fighters[1 - i] ?? null, this.clearance);
+			for (const { view, state } of this.fallen) {
+				view.keepClear(this.clearance);
+				view.drawScarf(state, 1, null, this.clearance);
+			}
 		}
 		const t2 = performance.now();
 		this.flourishing(sim);
@@ -2080,6 +2136,7 @@ export class GameView {
 				gaze: [gaze(0), gaze(1)],
 				facing: [forwardOf(sim.fighters[0]), forwardOf(sim.fighters[1])],
 				flying: [flying(0), flying(1)],
+				dead: sim.laid.map((l) => l.pos),
 			},
 			dt,
 			still,
@@ -2176,6 +2233,12 @@ interface Place {
 }
 
 /** What a hero's view is kept under: their name, their colours and what's drawn on them (the same hero in another suit is another view). */
+/** Put a fighter out of sight, cape and all. */
+function hide(f: FighterView): void {
+	f.root.visible = false;
+	for (const o of f.loose) o.visible = false;
+}
+
 function heroKey(def: Readonly<FighterDef>): string {
 	const l = def.look;
 	return `${def.name}:${l.suit?.pattern ?? ""}:${l.primary}:${l.secondary}:${l.accent}:${l.cape?.color ?? ""}:${l.cape?.lining ?? ""}:${l.eyes ?? ""}`;

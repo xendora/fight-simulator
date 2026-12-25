@@ -30,6 +30,8 @@ export interface Subjects {
 	facing?: readonly [{ x: number; z: number }, { x: number; z: number }];
 	/** A fighter flying from a super hurl: the way they're going (null: nobody). */
 	flying: readonly [{ x: number; z: number } | null, { x: number; z: number } | null];
+	/** Anybody else lying dead there (a rumble's). */
+	dead?: readonly Vec3[];
 }
 
 /** How the director shoots. Distances in metres, times in seconds, angles in degrees unless said. */
@@ -105,6 +107,10 @@ export interface Cutting {
 	linger?: number;
 	/** The knockout: this shot of whoever's been sent flying. */
 	koShot?: ShotKind;
+	/** But first the blow itself, from close in, for this long (seconds). */
+	koBlow?: number;
+	/** Whoever a shot is about is kept in the picture whole, whatever it takes: turned to, and if need be a wider lens (see `keepIn`). */
+	keeps?: boolean;
 	impactFor: number;
 	impactEvery: number;
 	/** And from how near (metres), through how tight a lens (degrees). */
@@ -123,7 +129,7 @@ export interface Cutting {
 	shake: number;
 }
 
-export const CUTTING: Record<"action" | "duel" | "exchange", Cutting> = {
+export const CUTTING: Record<"action" | "duel" | "exchange" | "rumble", Cutting> = {
 	action: {
 		lengths: DIRECTING.lengths,
 		rotation: DIRECTING.rotation,
@@ -203,6 +209,34 @@ export const CUTTING: Record<"action" | "duel" | "exchange", Cutting> = {
 		impacts: IMPACTS.exchange,
 		shake: 0.1,
 	},
+	/**
+	 * A rumble: as hard as a duel at the big blows, but never away from the two of them. Every shot of its own has them
+	 * both in it, from nearer than a duel's, and moving; it's in close for the blow that sends somebody flying, and for
+	 * a knockout on the blow and then round the one who's down.
+	 */
+	rumble: {
+		lengths: [3.2, 2.6, 3.6, 2.8],
+		rotation: ["orbit", "twoShot", "tracking", "wide"],
+		fighting: ["profile", "orbit", "twoShot", "tracking"],
+		calmAfter: 2.2,
+		onSwing: null,
+		blockStrength: Number.POSITIVE_INFINITY,
+		impactStrength: 0.72,
+		launch: true,
+		koBlow: 0.9,
+		keeps: true,
+		impactFor: 0.7,
+		impactEvery: 1.8,
+		impactReach: 3,
+		impactLens: 36,
+		downShot: "orbit",
+		downFor: 1.6,
+		wideShot: "wide",
+		wideFor: 1.8,
+		minShot: 0.6,
+		impacts: IMPACTS.rumble,
+		shake: 0.12,
+	},
 };
 
 const DEG = Math.PI / 180;
@@ -227,10 +261,11 @@ const TWO_SHOTS = new Set<ShotKind>([
 	"vista",
 	"twoShot",
 	"top",
+	"field",
 ]);
 
 /** The shots that look down from high up: no good under a ceiling. */
-const FROM_ABOVE = new Set<ShotKind>(["establishing", "overhead", "top"]);
+const FROM_ABOVE = new Set<ShotKind>(["establishing", "overhead", "top", "field"]);
 
 /** What a shot is, while it's on. */
 interface Take {
@@ -249,6 +284,8 @@ interface Take {
 	/** The line between them as the shot started (a dolly keeps to it). */
 	baseX: number;
 	baseZ: number;
+	/** How far round them, and how much higher, it has gone to see them both (see `Director.framed`). */
+	round?: readonly [number, number];
 	/** Scripted (from the shot list), not the director's own. */
 	scripted: boolean;
 	/** As the script asked for it: a shot of a face waits for whoever's lying there to be up (see `faceDown`). */
@@ -457,6 +494,31 @@ export function frameShot(take: Readonly<Take>, s: Readonly<Subjects>): Framing 
 				fov: 40,
 				roll: 0,
 				aside: take.on === 0 ? -0.42 : 0.42,
+			};
+		}
+		case "arrival": {
+			// Down with them, a little lower than they are: the crowd behind them all the way, and not an empty sky.
+			const w = turn(58 * DEG);
+			return {
+				eye: { x: a.x + w.x * 6.4, y: Math.max(0.6, a.y * 0.86), z: a.z + w.z * 6.4 },
+				look: chest(a, ah),
+				fov: 44,
+				roll: 0,
+			};
+		}
+		case "field": {
+			// Over the whole of it: whoever's left, and everybody lying there, coming down a little.
+			const all = [a, b, ...(s.dead ?? [])];
+			const x = all.reduce((sum, p) => sum + p.x, 0) / all.length;
+			const z = all.reduce((sum, p) => sum + p.z, 0) / all.length;
+			const r = Math.max(...all.map((p) => Math.hypot(p.x - x, p.z - z)));
+			const u = smooth(Math.min(1, t / 4));
+			const back = 5 + r * 0.8 - u;
+			return {
+				eye: { x: x + px * back, y: 7.5 + r * 0.5 - 1.5 * u, z: z + pz * back },
+				look: { x, y: 0.4, z },
+				fov: 42,
+				roll: 0,
 			};
 		}
 		case "victor": {
@@ -682,6 +744,130 @@ function keepOutOfWalls(f: Framing, sight: Sight | null): number {
 	return len * keep;
 }
 
+/** Keeping people in the picture: the share of it that's kept clear at each side, and how wide a lens it goes to. */
+const KEEP = { x: 0.1, y: 0.1, lens: 64, passes: 4, long: 9 } as const;
+/** And how much of that room they're to take up at the least: from too far off for it, the lens is a longer one. */
+const FILLS: Partial<Record<ShotKind, number>> = {
+	profile: 0.72,
+	orbit: 0.68,
+	tracking: 0.7,
+	wide: 0.6,
+	twoShot: 0.72,
+	arrival: 0.62,
+	alone: 0.5,
+	field: 0.95,
+};
+/** Coming round to where it should be, it's never nearer the middle of them than this share of how far off that is. */
+const ROUND = 0.8;
+/** How far round them (radians), and how much higher (metres), a shot goes to see them both: the least of them first. */
+const NO_WAY_ROUND = [0, 0] as const;
+/** The shots of one of them that go round as those of both do. */
+const GOES_ROUND: ReadonlySet<ShotKind> = new Set<ShotKind>(["alone", "victor", "lowAngle"]);
+const WAYS_ROUND: readonly (readonly [number, number])[] = [
+	...[0, 0.8].flatMap((rise) => [0.2, -0.2, 0.4, -0.4, 0.65, -0.65].map((turn) => [turn, rise] as const)),
+	...[0, 0.8, 2].flatMap((rise) =>
+		[0.95, -0.95, 1.3, -1.3, 1.75, -1.75, 2.3, -2.3, 3].map((turn) => [turn, rise] as const),
+	),
+	[0, 2],
+	[0, 3.4],
+];
+/** Nearer than this (metres) to either of them is no place to see both from. */
+const TOO_NEAR = 2;
+/** Something's in front of one of them for this long (seconds), and it goes straight to where it sees them both. */
+const BEHIND = 0.2;
+/** A film's shape: a screen that's taller has bars above and below. */
+const FILM = 2.39;
+
+/** What of the two of them a shot has to have in it: both from head to foot, or whoever it's about. */
+export function mustSee(take: Readonly<Pick<Take, "kind" | "on">>, s: Readonly<Subjects>): Vec3[] {
+	const crown = (i: 0 | 1, over = 0.2) => {
+		const f = s.feet[i];
+		const h = s.heads?.[i] ?? { x: f.x, y: f.y + s.height[i] - 0.13, z: f.z };
+		return { x: h.x, y: h.y + over, z: h.z };
+	};
+	const feet = (i: 0 | 1) => {
+		const f = s.feet[i];
+		return { x: f.x, y: f.y, z: f.z };
+	};
+	const hips = (i: 0 | 1) => {
+		const f = s.feet[i];
+		return { x: f.x, y: f.y + s.height[i] * 0.4, z: f.z };
+	};
+	const other = (1 - take.on) as 0 | 1;
+	switch (take.kind) {
+		case "overShoulder":
+			return [crown(other), feet(other), crown(take.on, 0)];
+		case "impact":
+			return [crown(take.on, 0.1), hips(take.on), crown(other, 0.1), hips(other)];
+		case "field":
+			return [crown(0), feet(0), crown(1), feet(1), ...(s.dead ?? [])];
+		case "eyes":
+		case "closeUp":
+			return [crown(take.on, 0.02)];
+		case "victor":
+		case "entrance":
+		case "dutch":
+			return [crown(take.on)];
+		case "feet":
+		case "fist":
+		case "back":
+		case "flight":
+			return [];
+		default:
+			return TWO_SHOTS.has(take.kind)
+				? [crown(take.on), feet(take.on), crown(other), feet(other)]
+				: [crown(take.on), feet(take.on)];
+	}
+}
+
+/**
+ * Turn a shot the least it takes to have all of these in the picture, and if they won't all go in, open the lens. What
+ * it does is as smooth as they are: nothing at all while they're in it, and more the further out they'd be. If they'd
+ * be small in it (under `fills` of the room there is), the lens is a longer one.
+ */
+export function keepIn(f: Framing, points: readonly Readonly<Vec3>[], aspect: number, fills = 0): void {
+	if (points.length === 0) return;
+	const seen = Math.min(1, aspect / FILM);
+	for (let pass = 0; pass < KEEP.passes; pass++) {
+		const { eye, look } = f;
+		const far = lengthOf(f);
+		const [fx, fy, fz] = [(look.x - eye.x) / far, (look.y - eye.y) / far, (look.z - eye.z) / far];
+		const flat = Math.hypot(fx, fz) || 1e-6;
+		// To the right of it, and up it.
+		const [rx, rz] = [-fz / flat, fx / flat];
+		const [ux, uy, uz] = [-rz * fy, flat, rx * fy];
+		let [x0, x1, y0, y1] = [Infinity, -Infinity, Infinity, -Infinity];
+		for (const p of points) {
+			const [dx, dy, dz] = [p.x - eye.x, p.y - eye.y, p.z - eye.z];
+			const deep = Math.max(0.25, dx * fx + dy * fy + dz * fz);
+			const x = (dx * rx + dz * rz) / deep;
+			const y = (dx * ux + dy * uy + dz * uz) / deep;
+			x0 = Math.min(x0, x);
+			x1 = Math.max(x1, x);
+			y0 = Math.min(y0, y);
+			y1 = Math.max(y1, y);
+		}
+		const half = Math.tan((f.fov * DEG) / 2);
+		const wide = half * aspect * (1 - 2 * KEEP.x);
+		const tall = half * seen * (1 - 2 * KEEP.y);
+		// (Too big for it: a wider lens, on the middle of them.)
+		const over = Math.max((x1 - x0) / 2 / wide, (y1 - y0) / 2 / tall);
+		if (pass === 0 && over < fills) f.fov = Math.max(KEEP.long, (2 * Math.atan((half * over) / fills)) / DEG);
+		if (over > 1) f.fov = Math.max(f.fov, Math.min(KEEP.lens, (2 * Math.atan(half * over)) / DEG));
+		const now = Math.tan((f.fov * DEG) / 2) / half;
+		const shift = (lo: number, hi: number, room: number) =>
+			hi - lo > 2 * room ? (lo + hi) / 2 : hi > room ? hi - room : lo < -room ? lo + room : 0;
+		const x = shift(x0, x1, wide * now);
+		const y = shift(y0, y1, tall * now);
+		if (Math.abs(x) < 1e-4 && Math.abs(y) < 1e-4) return;
+		f.look = {
+			x: look.x + (rx * x + ux * y) * far,
+			y: look.y + uy * y * far,
+			z: look.z + (rz * x + uz * y) * far,
+		};
+	}
+}
+
 /**
  * The movie's camera. It frames shots (`frameShot`) and cuts between them:
  * to the shot the script asks for as a beat starts (`cue`), and otherwise
@@ -695,6 +881,8 @@ export class Director {
 	sight: Sight | null = null;
 	/** What in the street hides a fighter (cars, crates, bystanders), if anything. */
 	blocked: Sight | null = null;
+	/** Seconds that something's been in front of one of the two it has to have both of (see `Cutting.keeps`). */
+	private behind = 0;
 	/** How many cuts there have been (for tests, and for the variety). */
 	cuts = 0;
 	/** Seconds since anyone swung, landed or blocked a blow (a fight on, or a stand-off). */
@@ -719,6 +907,8 @@ export class Director {
 	private striker: 0 | 1 = 0;
 	/** A knockout: the rest is one shot round the one who's down. */
 	private ended = false;
+	/** Where the last blow landed, and on whom: a knockout's is seen before the one who's down is. */
+	private blow: { on: 0 | 1; at: Vec3 } | null = null;
 	/** A cut asked for, made at the next update (when the subjects are known). */
 	private pending: Omit<Take, "t" | "side" | "baseX" | "baseZ"> | null = null;
 	/** The camera as it is (eased toward the shot). */
@@ -742,6 +932,7 @@ export class Director {
 		this.sinceImpact = Number.POSITIVE_INFINITY;
 		this.striker = 0;
 		this.ended = false;
+		this.blow = null;
 		this.cuts = 0;
 		this.snap = true;
 		this.shaking = 0;
@@ -772,6 +963,9 @@ export class Director {
 	handle(events: readonly SimEvent[]): void {
 		for (const e of events) {
 			if (e.type === "attack") this.striker = e.who;
+			// (Somebody new: it's a fight again.)
+			if (e.type === "enter") this.ended = false;
+			if (e.type === "hit") this.blow = { on: e.victim, at: { ...e.point } };
 			if (e.type === "attack" || e.type === "hit" || e.type === "block") this.sinceAction = 0;
 			// Someone swings: side-on, to see it all (unless it's already that, or in on a blow, or the script's).
 			const swing = this.cutting.onSwing;
@@ -796,6 +990,13 @@ export class Director {
 			if (e.type === "ko") {
 				this.ended = true;
 				const kind = this.cutting.koShot ?? "orbit";
+				const { koBlow, impactReach, impactLens } = this.cutting;
+				if (koBlow && this.blow?.on === e.victim) {
+					const { at } = this.blow;
+					const close = { at, reach: impactReach, lens: impactLens };
+					this.cut({ kind: "impact", on: e.victim, hold: koBlow, scripted: false, ...close });
+					return;
+				}
 				this.cut({ kind, on: e.victim, hold: Number.POSITIVE_INFINITY, scripted: false });
 				return;
 			}
@@ -869,6 +1070,9 @@ export class Director {
 		if (take?.kind === "flight" && s.flying[take.on]) take.hold = this.since + DIRECTING.flightAfter;
 		// The director's own next shot, once this one has run its length.
 		if (!this.pending && !this.ended && (!take || this.since >= take.hold)) this.next();
+		// (A knockout seen close to: now the one who's down.)
+		if (!this.pending && this.ended && take && this.since >= take.hold)
+			this.cut({ kind: this.cutting.koShot ?? "orbit", on: take.on, hold: Number.POSITIVE_INFINITY, scripted: false });
 		// (No cut sooner than `minShot` after the last, but for the knockout's: a beat over quickly waits a moment for its shot.)
 		// (And the script's shot of a face waits for whoever's lying there to be up again.)
 		const next = this.pending;
@@ -876,7 +1080,7 @@ export class Director {
 		if (next && !waits && (!take || this.ended || this.since >= this.cutting.minShot)) this.start(next, s);
 		const now = this.take;
 		if (!now) return;
-		const want = frameShot(now, s);
+		const want = this.framed(now, s);
 		const far = lengthOf(want);
 		const pushed = isPushed(placeClear(want, this.sight, this.blocked), far) && !this.cramped;
 		// Lost sight of them (gone through a wall, behind a van, off their feet in a shot of their face), or right on top
@@ -890,7 +1094,13 @@ export class Director {
 			else if (!this.ended) this.next();
 			else this.cut({ ...now });
 		}
+		// (On its way round to where it sees them both, and something's in the way for more than a moment: straight there.)
+		if (this.cutting.keeps && TWO_SHOTS.has(now.kind)) {
+			this.behind = this.seesBoth(this.eye, s) ? 0 : this.behind + dt;
+			if (this.behind > BEHIND && this.seesBoth(want.eye, s)) this.snap = true;
+		} else this.behind = 0;
 		if (this.snap) {
+			this.behind = 0;
 			Object.assign(this.eye, want.eye);
 			Object.assign(this.look, want.look);
 			this.fov = want.fov;
@@ -911,11 +1121,28 @@ export class Director {
 			this.look.z += (want.look.z - this.look.z) * l;
 			this.fov += (want.fov - this.fov) * e;
 			this.roll += (want.roll - this.roll) * e;
+			// (Somebody swung right round, or past the lens: it goes round the two of them, never in between.)
+			if (this.cutting.keeps && TWO_SHOTS.has(now.kind)) {
+				const [a, b] = s.feet;
+				const [mx, mz] = [(a.x + b.x) / 2, (a.z + b.z) / 2];
+				const least = ROUND * Math.hypot(want.eye.x - mx, want.eye.z - mz);
+				const off = Math.hypot(this.eye.x - mx, this.eye.z - mz);
+				if (off < least && off > 1e-3) {
+					this.eye.x = mx + ((this.eye.x - mx) * least) / off;
+					this.eye.z = mz + ((this.eye.z - mz) * least) / off;
+				}
+			}
 		}
 		// Eased, it could have swung through a wall's corner: kept out of it again.
 		const placed: Framing = { eye: { ...this.eye }, look: this.look, fov: this.fov, roll: this.roll };
 		placeClear(placed, this.sight);
 		Object.assign(this.eye, placed.eye);
+		// (After the easing, so nobody's ever out of the picture for being quick; and not carried over to the next frame,
+		// so the shot's still the one it was.)
+		if (this.cutting.keeps) {
+			placed.look = { ...this.look };
+			keepIn(placed, mustSee(now, s), camera.aspect, FILLS[now.kind] ?? 0);
+		}
 		// A blow shakes the picture (a few centimetres, gone in a moment).
 		const a = still ? 0 : this.shaking * this.shake;
 		const c = this.clock;
@@ -923,17 +1150,71 @@ export class Director {
 		const jy = a * (Math.sin(c * 59 + 2) + 0.6 * Math.sin(c * 37)) * 0.6;
 		camera.position.set(this.eye.x + jx, this.eye.y + jy, this.eye.z);
 		camera.up.set(0, 1, 0);
-		camera.lookAt(this.look.x + jx * 0.5, this.look.y + jy * 0.5, this.look.z);
+		camera.lookAt(placed.look.x + jx * 0.5, placed.look.y + jy * 0.5, placed.look.z);
 		// (Looking past them, not at them: worked out with them in the middle, so that a wall beside them is nothing to it.)
 		if (this.aside !== 0) {
 			const across = Math.tan((this.fov * DEG) / 2) * camera.aspect;
 			camera.rotateOnWorldAxis(camera.up, Math.atan(this.aside * across));
 		}
 		if (this.roll !== 0) camera.rotateZ(this.roll);
-		if (Math.abs(camera.fov - this.fov) > 0.01) {
-			camera.fov = this.fov;
+		if (Math.abs(camera.fov - placed.fov) > 0.01) {
+			camera.fov = placed.fov;
 			camera.updateProjectionMatrix();
 		}
+	}
+
+	/**
+	 * A shot as it's to be, before what's in the way of it is seen to: or, of two people who have both to be seen
+	 * (`Cutting.keeps`), from as little further round them, and higher, as it takes to see them both. Once it has gone
+	 * round it stays there till something's in the way again.
+	 */
+	private framed(take: Take, s: Readonly<Subjects>): Framing {
+		const f = frameShot(take, s);
+		const both = TWO_SHOTS.has(take.kind);
+		if (!this.cutting.keeps || !(both || GOES_ROUND.has(take.kind))) return f;
+		const a = s.feet[take.on];
+		const b = both ? (s.feet[1 - take.on] as Vec3) : a;
+		const mid = { x: (a.x + b.x) / 2, z: (a.z + b.z) / 2 };
+		const at = ([turn, rise]: readonly [number, number]): Vec3 => {
+			const [c, n] = [Math.cos(turn), Math.sin(turn)];
+			const [x, z] = [f.eye.x - mid.x, f.eye.z - mid.z];
+			return { x: mid.x + x * c + z * n, y: f.eye.y + rise, z: mid.z + z * c - x * n };
+		};
+		const eye = at(take.round ?? NO_WAY_ROUND);
+		// (From where it ends up, that is: brought in from anything that's between it and them.)
+		const sees = (from: Vec3) => {
+			const kept = { ...f, eye: { ...from }, look: { ...f.look } };
+			placeClear(kept, this.sight, this.blocked);
+			return this.seesBoth(kept.eye, s, both ? null : take.on);
+		};
+		if (sees(eye)) return { ...f, eye };
+		// (The way it has gone already, first: not to and fro.)
+		const way = Math.sign(take.round?.[0] ?? 0) || take.side;
+		for (const [turn, rise] of WAYS_ROUND) {
+			const to = [turn * way, rise] as const;
+			const there = at(to);
+			if (!sees(there)) continue;
+			take.round = to;
+			return { ...f, eye: there };
+		}
+		return { ...f, eye };
+	}
+
+	/** Are they both there to be seen from here, head and hips: no wall in between, nor anything in the street? (Or is the `only` one it's about?) */
+	private seesBoth(eye: Readonly<Vec3>, s: Readonly<Subjects>, only: 0 | 1 | null = null): boolean {
+		for (const i of [0, 1] as const) {
+			if (only !== null && i !== only) continue;
+			const f = s.feet[i];
+			// (Right up against one of them, the other's behind them or it's between the two.)
+			if (only === null && Math.hypot(eye.x - f.x, eye.y - f.y - 1, eye.z - f.z) < TOO_NEAR) return false;
+			const head = s.heads?.[i] ?? { x: f.x, y: f.y + s.height[i] - 0.2, z: f.z };
+			const hips = { x: f.x, y: Math.min(f.y + s.height[i] * 0.45, head.y), z: f.z };
+			for (const p of [head, hips]) {
+				if (this.sight && this.sight(eye, p) < 0.97) return false;
+				if (this.blocked && this.blocked(p, eye) < 1) return false;
+			}
+		}
+		return true;
 	}
 
 	/** The next shot in the rotation, on whoever struck last (or now and then the other one). */
@@ -974,7 +1255,7 @@ export class Director {
 			// Under a ceiling there's no shot from high above: one from beside them instead.
 			const k = FROM_ABOVE.has(kind) && this.underRoof(s.feet[on], s.height[on]) ? "lowAngle" : kind;
 			const take: Take = { ...p, kind: k, on, t: 0, side, baseX, baseZ };
-			const f = frameShot(take, s);
+			const f = this.framed(take, s);
 			const want = lengthOf(f);
 			const height = f.eye.y;
 			// (Having to rise over something in the way counts against a side: the shot isn't what was asked.)

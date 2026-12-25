@@ -36,6 +36,8 @@ export interface Surroundings {
 	readonly crowd?: Crowd | null;
 	/** Put someone knocked out back on their feet (see `Sim.revive`). */
 	revive?(who: 0 | 1): void;
+	/** Bring the next one in, in the place of someone knocked out (see `Sim.enter`). */
+	enter?(who: 0 | 1): boolean;
 	/** The buildings, as they stand; and the block they're in (for the way through them: see `Ways`). */
 	readonly destruction?: Destruction | null;
 	readonly arena?: { readonly halfSize: number };

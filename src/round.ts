@@ -25,6 +25,8 @@ export interface RoundStart {
 	brickwork: boolean;
 	/** A movie's scene, which says where it is instead, or a stage of the select screen's (null: the city, as a match has it). */
 	scene: Staging | null;
+	/** Who's to come in after the first two (a movie's: see `Scene.cast`). */
+	bench?: readonly FighterDef[];
 	/** The share of their health player 1 starts with (survival carries it from wave to wave; null: all of it). */
 	health: number | null;
 	/** What the round before it left of the street, if it goes on from one (null: it's all as it was built). */
@@ -44,7 +46,7 @@ export async function buildRound(r: Readonly<RoundStart>): Promise<Sim> {
 	if (r.answer && isCity(arena)) arena.answer = r.answer;
 	// (A copy of the rules each: a round's own can change as it's played.)
 	const rules = { ...r.rules, ...(r.rules.shades ? { shades: { ...r.rules.shades } } : {}) };
-	const sim = await Sim.create({ seed: r.seed, fighters: r.fighters, arena, rules, wreck: r.wreck });
+	const sim = await Sim.create({ seed: r.seed, fighters: r.fighters, arena, rules, wreck: r.wreck, bench: r.bench });
 	if (r.health !== null) {
 		const me = sim.fighters[0];
 		me.hp = Math.max(1, Math.round(me.def.maxHp * r.health));

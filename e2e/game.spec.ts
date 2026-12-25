@@ -101,12 +101,14 @@ test("the opponent moves; the camera never loses the player, and the opponent on
 		page.evaluate(() => {
 			const app = window.__fight?.app;
 			if (!app) throw new Error("game not ready");
-			return { tick: app.sim.tick, mine: app.view.onScreen(app.sim, 0), theirs: app.view.onScreen(app.sim, 1) };
+			const { x, z } = app.sim.fighters[1].pos;
+			return { tick: app.sim.tick, mine: app.view.onScreen(app.sim, 0), theirs: app.view.onScreen(app.sim, 1), x, z };
 		});
 	let lostMine = 0;
 	let away = 0;
 	let longestAway = 0;
 	let last = start.tick;
+	let furthest = 0;
 	await page.keyboard.down("KeyW");
 	// (Every frame, not now and then: the player is never out of the picture at all.)
 	for (let s = await seen(); s.tick < start.tick + 180; s = await seen()) {
@@ -114,10 +116,11 @@ test("the opponent moves; the camera never loses the player, and the opponent on
 		away = s.theirs ? 0 : away + (s.tick - last);
 		longestAway = Math.max(longestAway, away);
 		last = s.tick;
+		furthest = Math.max(furthest, Math.hypot(s.x - start.p2.x, s.z - start.p2.z));
 	}
 	await page.keyboard.up("KeyW");
-	const end = await state(page);
-	expect(Math.hypot(end.p2.x - start.p2.x, end.p2.z - start.p2.z)).toBeGreaterThan(0.5);
+	// (The furthest it got, not where it ended up: wandering, it can be on its way back.)
+	expect(furthest).toBeGreaterThan(0.5);
 	expect(lostMine).toBe(0);
 	// (Half a second at the most: the beat before it swings round, and a little.)
 	expect(longestAway).toBeLessThanOrEqual(30);
@@ -1210,6 +1213,7 @@ test("movies: the Movies menu lists the scenes, and one plays to its script with
 	await expect(page.locator("#menu")).toContainText("Street Justice");
 	await expect(page.locator("#menu")).toContainText("Dust and Thunder");
 	await expect(page.locator("#menu")).toContainText("Ash and Gold");
+	await expect(page.locator("#menu")).toContainText("Last One Standing");
 	await page.getByRole("button", { name: "Watch" }).first().click();
 	await page.waitForFunction(() => window.__fight?.app.mode === "movie" && window.__fight.app.movie !== null);
 	const read = () =>

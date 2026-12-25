@@ -11,7 +11,7 @@ Nothing in here does anything: whoever reads it does. Its notes are with them:
 - `city.ts`, `rooms.ts`, `stairs.ts`, `outside.ts`: `src/sim/buildings.md`. `signs.ts`, `dust.ts`: `src/render/walls.md`. `streetMarks.ts`, `stains.ts`: `src/anim/ground.md`.
 - `crowd.ts`, `slogans.ts`, `paper.ts`: `src/sim/crowd.md`. `answer.ts`, `police.ts`, `helicopter.ts`: `src/answer.md`.
 - `lights.ts`, `looks.ts`: `src/render/light.md`. `heat.ts`: `src/render/blows.md`. (`arena.ts` is the plain arenas the tests use.)
-- `choosing.ts`, `shows.ts`, `wreck.ts`: `src/app.md`. `scenes.ts`, `stage.ts`, `plain.ts`, `shades.ts`, `clip.ts`: `src/movie/CLAUDE.md`. `replays.ts`: `src/replay/CLAUDE.md`.
+- `choosing.ts`, `shows.ts`, `wreck.ts`: `src/app.md`. `scenes.ts`, `stage.ts`, `plain.ts`, `pit.ts`, `shades.ts`, `clip.ts`: `src/movie/CLAUDE.md`. `replays.ts`: `src/replay/CLAUDE.md`.
 - `block.ts`, `challenges.ts`, `coach.ts`, `goals.ts`, `lessons.ts`, `levels.ts`, `mastery.ts`, `score.ts`, `situations.ts`, `survival.ts`, `terms.ts`, `turns.ts`, `twists.ts`: `src/progress/CLAUDE.md`.
 - `rumble.ts`, `touch.ts`: `src/input/CLAUDE.md`.
 

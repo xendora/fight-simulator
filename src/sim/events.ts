@@ -138,6 +138,8 @@ export type SimEvent =
 	/** Put on their back: `by` as for a hit (left out: the other fighter's doing). */
 	| { type: "knockdown"; tick: number; who: 0 | 1; by?: 0 | 1 | null }
 	| { type: "ko"; tick: number; victim: 0 | 1; winner: 0 | 1 }
+	/** Somebody new, out of the sky, in the place of the one knocked out, who stays where they lie: where they'll come down. */
+	| { type: "enter"; tick: number; who: 0 | 1; point: Vec3 }
 	/** The round's time ran out: the winner is whoever has more of their health left (null: a draw). */
 	| { type: "timeUp"; tick: number; winner: 0 | 1 | null }
 	/** Reached out to grab. */

@@ -6,7 +6,7 @@
 
 **Its files, and where their notes are** (read those before you change one):
 
-- `sim.ts`, `works.ts`, `events.ts`, `input.ts`, `loop.ts`, `physics.ts`, `rng.ts`, `time.ts`, `vec.ts`; `rules/moving.ts` (how a fighter gets about, and what blocks them), `rules/apart.ts` (the two of them kept out of each other), `rules/lines.ts` (what's in the way along a line): this page.
+- `sim.ts`, `works.ts`, `events.ts`, `input.ts`, `loop.ts`, `physics.ts`, `rng.ts`, `time.ts`, `vec.ts`; `rules/moving.ts` (how a fighter gets about, and what blocks them), `rules/apart.ts` (the two of them kept out of each other), `rules/laid.ts` (and off the dead, in a movie that has any), `rules/lines.ts` (what's in the way along a line): this page.
 - `combat.ts`, `fighter.ts`, `grab.ts`, `burst.ts`, `guard.ts`, `openings.ts`, `pounce.ts`, `refused.ts`, `stomp.ts`; `rules/strikes.ts` (what a blow does to whatever else it reaches): `src/sim/fighting.md`.
 - `tear.ts`, `ownPower.ts`, `clap.ts`, `wave.ts`, `fault.ts`, `lash.ts`; `rules/waves.ts` (a clap's wave and a fault line on their way): `src/sim/powers.md`.
 - `props.ts`, `lifting.ts`, `swing.ts`, `catching.ts`, `shield.ts`, `getaway.ts`; `rules/carrying.ts`, `rules/swinging.ts`, `rules/thrown.ts`, `rules/room.ts` (what gives way under and on top of a body): `src/sim/props.md`.

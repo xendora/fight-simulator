@@ -13,7 +13,7 @@ import { WATCHED_FROM, type WatchedFrom } from "./content/replays";
 import { MOVIE, SCENES, type Scene, type Shot, type Show } from "./content/scenes";
 import { beatsFor, SHOWN_AT } from "./content/shows";
 import { SITUATIONS, type Situation } from "./content/situations";
-import { castFor, movieRules } from "./content/stage";
+import { benchFor, castFor, movieRules } from "./content/stage";
 import { type Suit, wearing, wornApart } from "./content/suits";
 import { SURVIVAL, type Wave, waveOf } from "./content/survival";
 import { lightOf, PLAIN_TERMS, placeOf, type Terms } from "./content/terms";
@@ -1266,6 +1266,7 @@ export class App {
 				rules,
 				start,
 				brickwork: this.settings.brickwork,
+				...(movie?.scene.cast ? { bench: benchFor(movie.scene) } : {}),
 				scene: movie?.scene ?? (shows ? SHOWN_AT : this.standing ? theStage() : null),
 				// (Survival: what the player has left from the waves before. It changes as a wave ends, so it's kept here.)
 				health: this.survival && this.kind === "survival" ? this.survival.health : null,
@@ -1274,7 +1275,7 @@ export class App {
 				// (Nobody comes to training, the lessons, a film or the fight behind the title.)
 				answer: this.match ? answerFor(this.mode === "match" ? this.kind : "match", this.nth, this.match.round) : 0,
 			};
-			const [next] = await Promise.all([buildRound(plan), this.view.dress(plan.fighters)]);
+			const [next] = await Promise.all([buildRound(plan), this.view.dress([...plan.fighters, ...(plan.bench ?? [])])]);
 			if (turn !== this.building) {
 				next.dispose();
 				return false;
@@ -1309,7 +1310,7 @@ export class App {
 			// A duel gives every blow its moment: a cut in close (the director), and a hit-stop.
 			const style = movie?.scene.style ?? "action";
 			this.view.director.cutting = CUTTING[style];
-			this.slow.everyHit = style === "duel" ? MOVIE.hitStop : null;
+			this.slow.everyHit = style === "duel" || style === "rumble" ? MOVIE.hitStop : null;
 			// (A fight being watched can be shot as a film is, too.)
 			this.view.filmed = movie !== null || this.watching?.from === "film";
 			const beats = shows ? beatsFor(shows, plan.fighters[0].moveset) : null;
@@ -1347,7 +1348,7 @@ export class App {
 			if (movie) Object.assign(movie.show, movie.scene.beats[0]?.show);
 			this.view.show(movie?.show ?? null);
 			if (staged) this.view.present(false);
-			if (fresh || movie?.scene.dressed) await this.view.warmUp(next);
+			if (fresh || movie?.scene.dressed || plan.bench) await this.view.warmUp(next);
 			// A match opens on the two of them as they come in, one and then the other, and it's behind the player as "Fight!"
 			// is called. Each round after that opens with the camera sweeping in (from alternate sides).
 			if (this.match) {
@@ -1550,9 +1551,12 @@ export class App {
 		const ko = end.how === "ko";
 		if (this.movie) {
 			// The end of the movie's fight: in slow motion, and the director's last shot round the one who's down.
+			// (With somebody still to come in, it isn't the end of it; but it's as much of a moment.)
 			if (ko && this.movie.koAt === null) {
-				this.movie.koAt = this.movie.seconds;
-				this.movie.winner = end.winner;
+				if (this.movie.play.last) {
+					this.movie.koAt = this.movie.seconds;
+					this.movie.winner = end.winner;
+				}
 				this.slow.knockout(true);
 			}
 			return;

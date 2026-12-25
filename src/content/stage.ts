@@ -1,5 +1,7 @@
 import { type CityDef, cityArena } from "./city";
-import type { FighterDef } from "./fighters";
+import { type FighterDef, heroes } from "./fighters";
+import { opponentById, opponentDef } from "./ladder";
+import { pitArena } from "./pit";
 import { plainArena } from "./plain";
 import type { Scene } from "./scenes";
 
@@ -8,7 +10,8 @@ export type Staging = Readonly<Pick<Scene, "place" | "crowd" | "shades" | "spawn
 
 /** Where a scene happens: the city or the plain, with its crowd or its shades, and its two where it wants them. */
 export function stageFor(scene: Staging, options: { brickwork?: boolean } = {}): CityDef {
-	const arena = scene.place === "plain" ? plainArena() : cityArena(options);
+	const { place } = scene;
+	const arena = place === "plain" ? plainArena() : place === "pit" ? pitArena() : cityArena(options);
 	if (scene.crowd !== undefined) arena.crowd = scene.crowd;
 	if (scene.shades) arena.shades = scene.shades;
 	const from = scene.spawns;
@@ -31,13 +34,25 @@ export const movieRules = (scene: Scene) => ({
 	harmlessFire: true,
 });
 
+/** Somebody a scene names: a hero, by whose moves they have, or a named opponent. */
+function named(who: string): FighterDef {
+	const opponent = opponentById(who);
+	const def = opponent ? opponentDef(opponent) : heroes().find((h) => h.moveset === who);
+	if (!def) throw new Error(`a scene asks for ${who}, and there's nobody of that name`);
+	return def;
+}
+
+/** Whoever comes into a scene after its first two, in their order (see `Scene.cast`). */
+export const benchFor = (scene: Pick<Scene, "cast">): FighterDef[] => (scene.cast ?? []).slice(2).map(named);
+
 /** The two fighters as a scene dresses them (their own selves in every way a fight reads: only colours change). */
 export function castFor(
 	scene: Scene,
 	defs: readonly [FighterDef, FighterDef, ...FighterDef[]],
 ): [FighterDef, FighterDef] {
-	// (A scene is written for the first two heroes, in their places.)
-	const pair: [FighterDef, FighterDef] = [defs[0], defs[1]];
+	// (A scene is written for the first two heroes, in their places, if it doesn't name others.)
+	const { cast } = scene;
+	const pair: [FighterDef, FighterDef] = cast ? [named(cast[0]), named(cast[1])] : [defs[0], defs[1]];
 	const worn = scene.dressed;
 	if (!worn) return pair;
 	return pair.map((def, i) => {
