@@ -321,6 +321,14 @@ export function surrounds(city: CityDef, back: number): THREE.Object3D[] {
 		strip.position.set(x, -0.01, z);
 		out.push(strip);
 	}
+	out.push(...barriers(city, back));
+	return out;
+}
+
+/** The four walls themselves, `back` behind the faces that take the dents. */
+export function barriers(city: CityDef, back: number): THREE.Object3D[] {
+	const out: THREE.Object3D[] = [];
+	const gritty = look().shading === "pbr";
 	const barrier = gritty ? wallMaterial() : new THREE.MeshStandardMaterial({ color: 0xb8b4ab, roughness: 0.9 });
 	for (const block of city.blocks) {
 		if (block.kind !== "wall") continue;

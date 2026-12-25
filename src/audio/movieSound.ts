@@ -26,8 +26,12 @@ import { type Ending, TRACKS, type Track } from "./tracks";
  * - "exchange": the duel's blows, the light ones lighter (they come six a
  *   second), over a score that drives as hard as the script says (see
  *   `Score`), from a low note in a stand-off to flat out at the end.
+ *
+ * - "rumble": an exchange's, with people all round it: a murmur under
+ *   everything that rises with the fight, an "ooh" at the heavy blows, and
+ *   a roar for a knockout and whoever comes in next.
  */
-export type SoundStyle = "action" | "duel" | "exchange";
+export type SoundStyle = "action" | "duel" | "exchange" | "rumble";
 
 /** The sound that runs on under a movie (0..1 each): wind, a drone, and how muffled it all is (slow motion). */
 export interface Bed {
@@ -36,6 +40,8 @@ export interface Bed {
 	muffle: number;
 	/** How hard the score drives, for a scene that has one. */
 	score?: number;
+	/** How loud the people round it are, for one that has them. */
+	crowd?: number;
 }
 
 /** What a duel's sound needs to know of the movie each frame. */
@@ -67,6 +73,9 @@ export const SCORE = {
 	wind: { calm: 0.55, fighting: 0.2, after: 0.45, alone: 1.4 },
 	/** After the knockout, the ring in the ears lasts this long. */
 	ring: 4,
+	/** How fast the people round it settle again (1/s), and no sooner than this after one "ooh" is there another (s). */
+	settles: 0.35,
+	gaspEvery: 1.4,
 	/** How much of everything goes to the echo. */
 	reverb: 0.3,
 } as const;
@@ -83,7 +92,10 @@ export class MovieSound {
 	/** Seconds since the last blow landed, and since the last heartbeat. */
 	private sinceHit = Number.POSITIVE_INFINITY;
 	private sinceBeat = 0;
+	private sinceGasp = 0;
 	private rang = false;
+	/** How worked up the people round it are (0..1). */
+	private roused = 0;
 	/** Who has a blade out. */
 	private blades: readonly [boolean, boolean] = [false, false];
 
@@ -98,6 +110,11 @@ export class MovieSound {
 		return this.style !== "action";
 	}
 
+	/** Is it the exchange's sound, whatever else it has with it? */
+	private get exchanged(): boolean {
+		return this.style === "exchange" || this.style === "rumble";
+	}
+
 	/** Blade against blade. */
 	private get crossed(): boolean {
 		return this.blades[0] && this.blades[1];
@@ -108,11 +125,19 @@ export class MovieSound {
 		// (The game's own sound has all it needs from the fight.)
 		if (this.style === "action") return;
 		this.blades = m.blades ?? [false, false];
-		if (this.style === "exchange") {
+		this.sinceGasp += m.dt;
+		if (this.exchanged) {
 			// (The score is the script's, start to finish: only the wind comes and goes with it.)
 			const score = m.score ?? 0;
 			const wind = score < 0.05 ? SCORE.wind.alone : score < 0.15 ? SCORE.wind.calm : SCORE.wind.fighting * 0.6;
-			this.bed({ wind, drone: 0, muffle: m.slow < 0.5 ? 0.85 : 0, score });
+			const bed: Bed = { wind, drone: 0, muffle: m.slow < 0.5 ? 0.85 : 0, score };
+			if (this.style === "rumble") {
+				this.roused *= Math.exp(-SCORE.settles * m.dt);
+				// (They hold their breath with everybody else.)
+				bed.crowd = m.finishing && !m.over ? 0.12 : 0.22 + 0.2 * score + 0.58 * this.roused;
+				bed.wind = 0;
+			}
+			this.bed(bed);
 			return;
 		}
 		this.heat *= Math.exp(-SCORE.cool * m.dt);
@@ -158,14 +183,20 @@ export class MovieSound {
 					break;
 				case "hit": {
 					if (e.damage <= 0 && e.move === "superHurl") break;
-					if (this.style === "exchange" && e.strength < 0.6 && !e.ender) {
+					if (this.exchanged && e.strength < 0.6 && !e.ender) {
 						s.hit(locate(e.point), 0.35 + e.strength * 0.6, { counter: e.counter });
 						s.crack(locate(e.point), e.strength);
 						break;
 					}
 					const strength = 0.3 + 0.7 * e.strength;
+					if (this.style === "rumble" && this.sinceGasp > SCORE.gaspEvery) {
+						this.sinceGasp = 0;
+						this.roused = Math.max(this.roused, 0.3 + 0.35 * e.strength);
+						if (e.combo % 2 === 0) s.gasp(CENTRE, e.strength);
+						else s.cheer(CENTRE, e.strength * 0.7);
+					}
 					s.impact(locate(e.point), strength + (e.counter ? 0.15 : 0));
-					if (this.style === "exchange") s.crack(locate(e.point), 1);
+					if (this.exchanged) s.crack(locate(e.point), 1);
 					this.heat = Math.min(1, this.heat + SCORE.heat * strength);
 					this.sinceHit = 0;
 					break;
@@ -176,12 +207,12 @@ export class MovieSound {
 						break;
 					}
 					s.block(locate(e.point), e.strength);
-					if (this.style === "exchange") break;
+					if (this.exchanged) break;
 					s.impact(locate(e.point), 0.2);
 					break;
 				case "parry":
 					if (this.crossed) s.steel(locate(e.point), 0.5 + 0.5 * e.strength);
-					else if (this.style === "exchange") s.block(locate(e.point), 0.6 + 0.4 * e.strength);
+					else if (this.exchanged) s.block(locate(e.point), 0.6 + 0.4 * e.strength);
 					else s.parry(locate(e.point));
 					break;
 				case "clash":
@@ -203,7 +234,19 @@ export class MovieSound {
 					s.thud(body(e.who), 0.8);
 					s.impact(body(e.who), 0.35);
 					break;
+				case "enter":
+					// (Another fight, and another knockout to come.)
+					this.rang = false;
+					this.roused = Math.max(this.roused, 0.8);
+					s.cheer(CENTRE, 1);
+					s.whoosh(locate(e.point), 1);
+					break;
 				case "ko":
+					if (this.style === "rumble") {
+						this.roused = 1;
+						s.cheer(CENTRE, 1);
+						s.cheer(CENTRE, 0.8);
+					}
 					s.impact(body(e.victim), 1);
 					s.knockout(body(e.victim));
 					if (!this.rang) s.ring(CENTRE, SCORE.ring);
@@ -402,6 +445,13 @@ function noiseLoop(ctx: BaseAudioContext, brown: boolean): AudioBufferSourceNode
 /** An exchange's tone (decibels), and how much louder it goes in. Set from what the film it follows measures. */
 const TONE = { low: -3, mid: 3, high: 8, level: 1.25 } as const;
 
+/** The voices of a lot of people at once, in bands: middle (Hz), width, how loud, and how often it swells (Hz). */
+const CROWD_BANDS = [
+	[480, 0.9, 0.1, 0.13],
+	[1050, 1.1, 0.06, 0.21],
+	[2300, 1.3, 0.018, 0.34],
+] as const;
+
 /**
  * The chain a movie's sound goes through, on any audio context (live, or
  * offline for a film): the synth for the blows into an echo, and the bed
@@ -412,7 +462,7 @@ export function movieChain(ctx: BaseAudioContext, out: AudioNode, style: SoundSt
 	const muffle = ctx.createBiquadFilter();
 	muffle.type = "lowpass";
 	muffle.frequency.value = 18000;
-	if (style === "exchange") {
+	if (style === "exchange" || style === "rumble") {
 		// (Close and hard, as the films it follows are mixed: the top brought up, the very bottom held back, and all
 		// of it louder into the limiter.)
 		const low = ctx.createBiquadFilter();
@@ -471,6 +521,29 @@ export function movieChain(ctx: BaseAudioContext, out: AudioNode, style: SoundSt
 	dark.type = "lowpass";
 	dark.frequency.value = 260;
 	dark.connect(drone).connect(muffle);
+	// The people round it: a wash of voices in two bands, each coming and going at its own pace.
+	const crowd = ctx.createGain();
+	crowd.gain.value = 0;
+	crowd.connect(muffle);
+	const people = style === "rumble" ? noiseLoop(ctx, false) : null;
+	const waves: OscillatorNode[] = [];
+	if (people)
+		for (const [hz, q, level, rate] of CROWD_BANDS) {
+			const f = ctx.createBiquadFilter();
+			f.type = "bandpass";
+			f.frequency.value = hz;
+			f.Q.value = q;
+			const g = ctx.createGain();
+			g.gain.value = level;
+			const wave = ctx.createOscillator();
+			wave.frequency.value = rate;
+			const swell = ctx.createGain();
+			swell.gain.value = level * 0.35;
+			wave.connect(swell).connect(g.gain);
+			waves.push(wave);
+			people.connect(f).connect(g).connect(crowd);
+		}
+	const running = [gust, rumble, lfo, ...(people ? [people] : []), ...waves];
 	const oscs = [36.7, 36.9, 55.0].map((f) => {
 		const o = ctx.createOscillator();
 		o.type = "sawtooth";
@@ -480,7 +553,7 @@ export function movieChain(ctx: BaseAudioContext, out: AudioNode, style: SoundSt
 		o.connect(g).connect(dark);
 		return o;
 	});
-	for (const n of [gust, rumble, lfo, ...oscs]) n.start();
+	for (const n of [...running, ...oscs]) n.start();
 	const score = new Score(ctx, muffle);
 	const ramp = (p: AudioParam, v: number, at: number, k: number) => p.setTargetAtTime(v, at, k);
 	return {
@@ -490,6 +563,7 @@ export function movieChain(ctx: BaseAudioContext, out: AudioNode, style: SoundSt
 		set(b: Bed, at: number): void {
 			ramp(wind.gain, b.wind, at, 0.35);
 			ramp(drone.gain, b.drone, at, 0.5);
+			if (people) ramp(crowd.gain, b.crowd ?? 0, at, 0.25);
 			ramp(muffle.frequency, b.muffle > 0 ? 18000 - 17000 * b.muffle : 18000, at, 0.08);
 			if (b.score !== undefined && live) {
 				score.level = b.score;
@@ -499,7 +573,7 @@ export function movieChain(ctx: BaseAudioContext, out: AudioNode, style: SoundSt
 		score,
 		stop(): void {
 			score.stop();
-			for (const n of [gust, rumble, lfo, ...oscs]) n.stop();
+			for (const n of [...running, ...oscs]) n.stop();
 		},
 	};
 }

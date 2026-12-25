@@ -10,6 +10,8 @@ export type InputPair = readonly [InputFrame, InputFrame];
 export interface SimOptions {
 	arena?: ArenaDef;
 	fighters?: [FighterDef, FighterDef];
+	/** Who else there is to come in, one after another, as somebody is knocked out (a movie's: see `Works.enter`). */
+	bench?: readonly FighterDef[];
 	seed?: number;
 	rules?: Partial<Rules>;
 	/** What an earlier round of the same match left of the city (see `wreckOf`): it starts out like that. */
@@ -30,6 +32,8 @@ export interface Rules {
 	damageScale: number;
 	/** Nobody can be knocked out before this tick (0: no such rule): until then, a blow leaves them at least a sliver. */
 	noKoBefore: number;
+	/** A blow now knocks them out, however much they have left: the one a movie's script means to be the last. */
+	fatal?: boolean;
 	/** A strike that knocks someone out sends them off at least this fast (m/s: along, up), for a movie's last blow. */
 	sentOff?: readonly [number, number];
 	/** With the other one knocked out, the winner turns the way they walk (a movie's ending), not to whoever is down. */
@@ -64,6 +68,9 @@ type Open =
 	| "jets"
 	| "step"
 	| "revive"
+	| "enter"
+	| "bench"
+	| "laid"
 	| "show"
 	| "drainEvents"
 	| "peekEvents"

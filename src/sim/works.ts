@@ -3,7 +3,7 @@ import { type ArenaBlock, type ArenaDef, testArena } from "../content/arena";
 import { type ChunkDef, isCity, keptOut, type StructureDef, underAwnings } from "../content/city";
 import { CROWD, MEDIC, PRESS } from "../content/crowd";
 import { DAMAGE } from "../content/damage";
-import { defaultPair } from "../content/fighters";
+import { defaultPair, type FighterDef } from "../content/fighters";
 import { MOBILITY } from "../content/flow";
 import { SUPER } from "../content/grabs";
 import { MOVES, type MoveId, totalFrames } from "../content/moves";
@@ -53,6 +53,7 @@ import { burn, explosions } from "./rules/blasts";
 import { boreThrough, hitBuildings, tearThrough } from "./rules/bodies";
 import { holdProps, liftable, pickUp, putDown } from "./rules/carrying";
 import { collapses, comesOff, type Dropping, dropped, shrapnelHits } from "./rules/falling";
+import { comesDownAt, LAID, offLaid } from "./rules/laid";
 import { buildingAlong, clearAlong, freeWay, headroom, ontoAlong, solidAlong } from "./rules/lines";
 import { type Collided, collide, downStairs, FALL_LIMIT, lifted, respawn, SKIN, SNAP, wallFor } from "./rules/moving";
 import { knockAside, offFighters, offPosts, settleHalves } from "./rules/room";
@@ -173,6 +174,9 @@ export class Works {
 	readonly rng: Rng;
 	readonly arena: ArenaDef;
 	readonly fighters: [FighterState, FighterState];
+	/** Who's still to come in, in their order (see `enter`), and where those they came in after are lying. */
+	readonly bench: FighterDef[];
+	readonly laid: Readonly<FighterState>[] = [];
 	/** Every input the simulation has consumed, one pair per tick. */
 	readonly inputLog: InputPair[] = [];
 	readonly rules: Rules;
@@ -276,6 +280,7 @@ export class Works {
 		this.rng = new Rng(this.seed);
 		this.arena = options.arena ?? testArena();
 		const defs = options.fighters ?? defaultPair();
+		this.bench = [...(options.bench ?? [])];
 		this.rules = {
 			refillHealth: false,
 			timeLimit: 0,
@@ -385,18 +390,7 @@ export class Works {
 		const [s0, s1] = this.arena.spawns.map(lifted) as [Vec3, Vec3];
 		const face0 = maths.atan2(s1.x - s0.x, s1.z - s0.z);
 		this.fighters = [createFighter(0, defs[0], s0, face0), createFighter(1, defs[1], s1, face0 + Math.PI)];
-		for (const f of this.fighters) {
-			const body = this.world.createRigidBody(
-				RAPIER.RigidBodyDesc.kinematicPositionBased().setTranslation(f.pos.x, f.pos.y + centreOffset(f.def), f.pos.z),
-			);
-			// (In a group of their own, so that a thing can be told to ignore fighters: see Props.slice.)
-			const collider = this.world.createCollider(
-				RAPIER.ColliderDesc.capsule(f.def.halfHeight, f.def.radius).setCollisionGroups(FIGHTER_GROUPS),
-				body,
-			);
-			this.bodies.push(body);
-			this.colliders.push(collider);
-		}
+		for (const f of this.fighters) this.embody(f);
 
 		this.controller = this.world.createCharacterController(SKIN);
 		this.controller.enableAutostep(0.35, 0.2, false);
@@ -404,6 +398,19 @@ export class Works {
 		this.controller.setMaxSlopeClimbAngle((50 * Math.PI) / 180);
 		this.controller.setMinSlopeSlideAngle((55 * Math.PI) / 180);
 		this.controller.setApplyImpulsesToDynamicBodies(true);
+	}
+
+	/** Give a fighter their body in the world. */
+	private embody(f: Readonly<FighterState>): void {
+		const body = this.world.createRigidBody(
+			RAPIER.RigidBodyDesc.kinematicPositionBased().setTranslation(f.pos.x, f.pos.y + centreOffset(f.def), f.pos.z),
+		);
+		// (In a group of their own, so that a thing can be told to ignore fighters: see Props.slice.)
+		this.colliders[f.index] = this.world.createCollider(
+			RAPIER.ColliderDesc.capsule(f.def.halfHeight, f.def.radius).setCollisionGroups(FIGHTER_GROUPS),
+			body,
+		);
+		this.bodies[f.index] = body;
 	}
 
 	/** What an earlier round left lying is put down where it lay, and comes to rest there before there's anybody about. */
@@ -443,6 +450,7 @@ export class Works {
 			freeSuper: this.rules.freeSuper,
 			damageScale: this.rules.damageScale,
 			noKoBefore: this.rules.noKoBefore,
+			fatal: this.rules.fatal,
 			sentOff: this.rules.sentOff,
 			world: destruction
 				? {
@@ -488,13 +496,14 @@ export class Works {
 			const other = fighters[1 - f.index] as FighterState;
 			const move = hauledIn(f, other) ?? actGrab(f, other, input) ?? act(f, input);
 			const off = offPosts(this, f);
+			const clear = offLaid(this.laid, f);
 			const aside = this.jets.aside[f.index];
 			// (Up on the car that's fleeing, they go along with it.)
 			const on = (f.grounded && this.getaway?.carries(f.pos)) || { x: 0, z: 0 };
 			return {
-				x: move.x + (off?.x ?? 0) + aside.x + on.x * DT,
+				x: move.x + (off?.x ?? 0) + (clear?.x ?? 0) + aside.x + on.x * DT,
 				y: move.y,
-				z: move.z + (off?.z ?? 0) + aside.z + on.z * DT,
+				z: move.z + (off?.z ?? 0) + (clear?.z ?? 0) + aside.z + on.z * DT,
 			};
 		});
 
@@ -639,6 +648,34 @@ export class Works {
 	}
 
 	/**
+	 * The next off the bench takes the place of someone knocked out, who stays lying where they fell (`laid`): down out of
+	 * the sky, a good way from the one still standing. Only a movie's script asks for this. (Nobody: they weren't out, or
+	 * there's nobody left.)
+	 */
+	enter(who: 0 | 1): boolean {
+		const out = this.fighters[who];
+		const other = this.fighters[1 - who] as FighterState;
+		if (!out.koed || other.koed) return false;
+		const def = this.bench.shift();
+		if (!def) return false;
+		this.laid.push(out);
+		const { x, z } = comesDownAt(this.laid, other.pos, this.arena.halfSize, (x, z) => {
+			const at = { x, y: 1, z };
+			return this.destruction?.touching(at, LAID.about) === true || this.props?.roomAt(at, LAID.about) === false;
+		});
+		const f = createFighter(who, def, { x, y: LAID.from, z }, maths.atan2(other.pos.x - x, other.pos.z - z));
+		f.grounded = false;
+		f.coyote = 0;
+		f.vel.y = -LAID.falling;
+		this.world.removeRigidBody(this.bodies[who] as InstanceType<typeof RAPIER.RigidBody>);
+		this.fighters[who] = f;
+		this.embody(f);
+		this.winner = null;
+		this.events.push({ type: "enter", tick: this.tick, who, point: { x, y: 0, z } });
+		return true;
+	}
+
+	/**
 	 * Somebody throws this blow from where they stand, whatever string it's the last of, at nobody: only the select
 	 * screen asks for it, to be looked at (see src/choosing.ts).
 	 */
@@ -698,6 +735,7 @@ export class Works {
 			nums.push(f.super, f.dazed, f.wallRest, f.sprint, f.sprintKeep, f.tearRest, f.clapRest, f.superRest);
 			nums.push(f.burstRest, f.burstAsk, f.springs, f.airJumps, f.airPowers);
 		}
+		for (const { pos } of this.laid) nums.push(pos.x, pos.y, pos.z);
 		for (const b of this.fires.list) nums.push(b.at.x, b.at.y, b.at.z, b.prop, b.age);
 		mix(new Uint8Array(new Float64Array(nums).buffer));
 		return (h >>> 0).toString(16).padStart(8, "0");

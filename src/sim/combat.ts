@@ -143,6 +143,8 @@ export interface CombatContext {
 	/** Every blow does this share of its damage, and nobody is knocked out before this tick (see Rules). */
 	damageScale?: number;
 	noKoBefore?: number;
+	/** Any blow that does anything is the last (see Rules.fatal). */
+	fatal?: boolean;
 	/** How fast a knockout's strike sends them off, at the least (see Rules.sentOff). */
 	sentOff?: readonly [number, number];
 	/** The super meter is always full, whatever is spent out of it (training). */
@@ -2234,12 +2236,13 @@ function keepDown(
 export function hurt(
 	v: FighterState,
 	hp: number,
-	ctx: Pick<CombatContext, "tick" | "damageScale" | "noKoBefore">,
+	ctx: Pick<CombatContext, "tick" | "damageScale" | "noKoBefore" | "fatal">,
 ): number {
 	const room = Math.max(0, comboCap(v) - v.comboDamage);
 	let dealt = Math.round(Math.min(hp * (ctx.damageScale ?? 1), room));
 	// (A fight that has a while to run yet: nothing finishes them before it has.)
 	if (tooSoon(ctx)) dealt = Math.min(dealt, Math.max(0, v.hp - 1));
+	else if (ctx.fatal && hp > 0) dealt = v.hp;
 	v.hp = Math.max(0, v.hp - dealt);
 	v.comboHits++;
 	v.worn++;

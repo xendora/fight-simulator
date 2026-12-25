@@ -337,9 +337,10 @@ export interface CityDef extends ArenaDef {
 	crowd?: number;
 	/**
 	 * Open country, not a city block (see content/plain.ts): nothing stands on it, what holds the fight in
-	 * isn't drawn, and the ground can be dug within so far of the middle (metres), this finely.
+	 * isn't drawn, and the ground can be dug within so far of the middle (metres), this finely. With `stands`, there are
+	 * walls after all, and rows of people behind them (see content/pit.ts).
 	 */
-	open?: { dug: number; cell: number };
+	open?: { dug: number; cell: number; stands?: boolean };
 	/** How many of one fighter's shades there are to be called up (see `Crowd.summon`): they are the whole of the crowd. */
 	shades?: number;
 	/** The car there's somebody sitting in, who'll have had enough of it before long (see GETAWAY). */
@@ -792,6 +793,76 @@ export function canopy(
  * two of them at a corner are clear of each other. Metres.
  */
 export const STEEL = { post: 0.16, pane: INTERIOR.partition, clear: 0.1 } as const;
+
+/**
+ * A length of wall standing by itself, along x or z, `long` metres of it and `rows` chunks high: brick by brick, if it's
+ * brick (one face of a building that isn't there: see `Masonry`), a chunk at a time if not. Open ground on both sides.
+ */
+export function lengthOfWall(
+	name: string,
+	cx: number,
+	cz: number,
+	alongX: boolean,
+	long: number,
+	rows: number,
+	palette: StructureDef["palette"],
+): StructureDef {
+	const n = Math.max(2, Math.round(long / CHUNK));
+	const wide = long / n;
+	const chunks: ChunkDef[] = [];
+	for (let i = 0; i < n; i++) {
+		// (Broken off lower at one end than the other, so it's a wall that something has been at.)
+		const high = i === n - 1 ? rows - 1 : rows;
+		for (let r = 0; r < high; r++) {
+			const off = -long / 2 + (i + 0.5) * wide;
+			chunks.push({
+				center: { x: cx + (alongX ? off : 0), y: (r + 0.5) * CHUNK, z: cz + (alongX ? 0 : off) },
+				half: { x: (alongX ? wide : WALL_THICK) / 2, y: CHUNK / 2, z: (alongX ? WALL_THICK : wide) / 2 },
+				kind: "wall",
+			});
+		}
+	}
+	// (Its middle is off to one side of it: a wall is on whichever side of its building it's out on.)
+	const deep = WALL_THICK;
+	const size = { x: alongX ? long : 2 * deep, z: alongX ? 2 * deep : long };
+	const center = { x: cx - (alongX ? 0 : deep / 2), z: cz - (alongX ? deep / 2 : 0) };
+	return {
+		name,
+		center,
+		size,
+		height: rows * CHUNK,
+		palette,
+		use: "store",
+		chunks,
+		grid: {
+			x0: center.x - size.x / 2,
+			z0: center.z - size.z / 2,
+			cw: alongX ? wide : size.x,
+			cd: alongX ? size.z : wide,
+			rowHeight: CHUNK,
+			perStorey: rows,
+			band: 0,
+			wallTop: rows * CHUNK,
+		},
+		inside: null,
+		open: true,
+	};
+}
+
+/** A sheet of glass in a steel frame, standing by itself: two posts, a rail over them, and glass from one to the other. */
+export function glassScreen(name: string, cx: number, cz: number, alongX: boolean, long: number, height: number) {
+	const e = long / 2 - 0.12;
+	const posts = [-e, 0, e].map((o) => ({ x: cx + (alongX ? o : 0), z: cz + (alongX ? 0 : o) }));
+	const [sx, sz] = alongX ? [long, 0.4] : [0.4, long];
+	const s = canopy(name, cx, cz, sx, sz, height, "steel", posts, { post: STEEL.post, roof: 0.2 });
+	const [mid, at] = alongX ? [cx, cz] : [cz, cx];
+	for (const [a, b] of [
+		[-e, 0],
+		[0, e],
+	] as const)
+		s.chunks.push(sheet(alongX, at, mid + a, mid + b, s.grid.wallTop));
+	return s;
+}
 
 /** A sheet of glass from the ground up to a roof, between posts at `a` and `b` along x or z (at `at` on the other). */
 function sheet(alongX: boolean, at: number, a: number, b: number, top: number, tint = 0): ChunkDef {

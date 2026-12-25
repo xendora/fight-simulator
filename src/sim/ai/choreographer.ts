@@ -45,6 +45,12 @@ const START_AT = {
 	run: RUN_FROM + 1.2,
 } as const;
 
+/** Walking: looked at every so many ticks, and if it's come less than this far (metres), round to one side for so many. */
+const ROUND = { look: 14, least: 0.25, go: 44 } as const;
+/** What's picked up is thrown so long (ticks) after they're on their feet, from no further off than this (metres); and it isn't walked nearer than that. */
+const THROWS = { wait: 26, far: 11, near: 6 } as const;
+/** Near enough the middle (metres). */
+const MIDDLE = 1.2;
 /** A super hurl's flight this near (metres) the wall it's flying at is at its end: the blow that knocks out. */
 const FLIGHT_END = 3;
 
@@ -94,16 +100,32 @@ function stringsIn(act: Act, by: 0 | 1, who: 0 | 1): string[] {
  * Is every string the scene asks for one its fighter has? Returns what's
  * wrong with it (empty: nothing).
  */
-export function checkScene(scene: Scene, sets: readonly [Moveset, Moveset]): string[] {
+export function checkScene(
+	scene: Scene,
+	fighters: readonly [Moveset, Moveset],
+	bench: readonly Moveset[] = [],
+): string[] {
 	const wrong: string[] = [];
+	const sets: [Moveset, Moveset] = [...fighters];
+	const next = [...bench];
+	let finished = false;
 	for (const [i, beat] of scene.beats.entries()) {
+		if (beat.act.do === "enter") {
+			const set = next.shift();
+			if (set) sets[beat.who] = set;
+			else wrong.push(`beat ${i + 1}: there's nobody left to come in`);
+			if (!finished) wrong.push(`beat ${i + 1}: nobody has been knocked out for them to come in after`);
+			finished = false;
+		}
+		if (beat.finish) finished = true;
 		for (const who of [0, 1] as const) {
 			for (const inputs of stringsIn(beat.act, beat.who, who)) {
 				if (!stringNamed(sets[who], inputs)) wrong.push(`beat ${i + 1}: fighter ${who} has no string "${inputs}"`);
 			}
 		}
 	}
-	if (!scene.beats.some((b) => b.finish)) wrong.push("no beat finishes the fight");
+	if (next.length > 0) wrong.push("somebody never comes in");
+	if (!finished) wrong.push("no beat finishes the fight");
 	return wrong;
 }
 
@@ -131,6 +153,10 @@ export class Choreography {
 	/** Ticks into the current phase. */
 	private t = 0;
 	/** The actor has been doing something other than standing since its act began. */
+	/** How its walk is going (see `step`). */
+	private readonly walked = { x: 0, z: 0, since: 0, until: 0, side: 1 };
+	/** How long they've been on their feet with something held up at them (ticks). */
+	private held = 0;
 	private left = false;
 	/** A press that is the whole of the act (a tear, a pounce): pressed. */
 	private pressed = false;
@@ -168,8 +194,23 @@ export class Choreography {
 
 	/** The finish has begun. */
 	get finishing(): boolean {
-		const at = this.scene.beats.findIndex((b) => b.finish);
-		return at >= 0 && (this.beat > at || (this.beat === at && this.phase === "acting"));
+		return this.ending !== null;
+	}
+
+	/** The finish that has begun, of the fight that's on. (It may be over before its blow lands: a super hurl's flight.) */
+	private get ending(): Beat | null {
+		// (The last there's been of the two: with somebody new in, it's another fight.)
+		for (let at = Math.min(this.beat, this.scene.beats.length - 1); at >= 0; at--) {
+			const beat = this.scene.beats[at] as Beat;
+			if (beat.act.do === "enter") return null;
+			if (beat.finish) return this.beat > at || this.phase === "acting" ? beat : null;
+		}
+		return null;
+	}
+
+	/** Nobody else is to come in: whoever's knocked out now is the last. */
+	get last(): boolean {
+		return !this.scene.beats.some((b, k) => k > this.beat && b.act.do === "enter");
 	}
 
 	/**
@@ -179,9 +220,14 @@ export class Choreography {
 	 * rules are the app's to set from this: see `App.nextInputs`.)
 	 */
 	mayKnockOut(fighters: readonly Readonly<FighterState>[], half: number): boolean {
-		if (!this.finishing) return false;
-		// (Being swung round, and let go: not yet.)
-		if (fighters.some((f) => f.action.kind === "superHurl" || f.action.kind === "held")) return false;
+		if (!this.finishing || !this.lastBlow(fighters)) return false;
+		// (Being swung round, and let go: not yet. Whoever let go may be at it still as they reach the wall, if it's near.)
+		const away = fighters.some((f) => f.action.kind === "launched" && f.action.rocket);
+		if (!away && fighters.some((f) => f.action.kind === "superHurl")) return false;
+		// (Nor in their hands: unless it's there that it's to be done.)
+		const { act } = this.ending as Beat;
+		const there = act.do === "grab" && act.finish === "headbutt";
+		if (!there && fighters.some((f) => f.action.kind === "held")) return false;
 		return fighters.every((f) => {
 			const a = f.action;
 			if (a.kind !== "launched" || !a.rocket) return true;
@@ -194,19 +240,30 @@ export class Choreography {
 		});
 	}
 
+	/** The blow on its way is the last of the finish's string, if the script wants it to be that one (see `Beat.finish`). */
+	private lastBlow(fighters: readonly Readonly<FighterState>[]): boolean {
+		const beat = this.current;
+		if (beat?.finish !== "last") return true;
+		const self = fighters[beat.who] as Readonly<FighterState>;
+		if (beat.act.do !== "string" && beat.act.do !== "air") return true;
+		const path = stringNamed(self.def.moveset, beat.act.inputs);
+		return self.action.kind === "attack" && self.action.move === path?.moves.at(-1);
+	}
+
 	/**
 	 * Set the fight's rules for this tick: the scene's share of the damage and
 	 * nobody knocked out, until the finish may knock out (see `mayKnockOut`);
 	 * then the finish's blows do all a combo can.
 	 */
 	setRules(
-		rules: Pick<Rules, "damageScale" | "noKoBefore" | "sentOff" | "atEase">,
+		rules: Pick<Rules, "damageScale" | "noKoBefore" | "fatal" | "sentOff" | "atEase">,
 		fighters: readonly Readonly<FighterState>[],
 		half: number,
 	): void {
 		const may = this.mayKnockOut(fighters, half);
 		rules.sentOff = this.scene.sentOff;
 		rules.atEase = true;
+		rules.fatal = may && this.ending?.finish === "last";
 		rules.damageScale = may ? MOVIE.finishDamage : this.scene.damage;
 		rules.noKoBefore = may ? 0 : Number.MAX_SAFE_INTEGER;
 	}
@@ -262,6 +319,9 @@ export class Choreography {
 		this.phase = "pause";
 		this.t = 0;
 		this.left = false;
+		this.held = 0;
+		this.walked.since = 0;
+		this.walked.until = 0;
 		this.pressed = false;
 		this.dodged = false;
 		this.beatTick = this.tick;
@@ -288,6 +348,13 @@ export class Choreography {
 			if (this.t > 1 && self.action.kind === "free") this.end(true);
 			return NEUTRAL;
 		}
+		if (a.do === "enter") {
+			// (A breath first, over the one who's out; then the next of them is on the way down.)
+			if (this.t === Math.round((beat.pause ?? 0) * TICKS) + 1 && !this.world?.enter?.(beat.who)) this.end(false);
+			// (Down, and up out of the landing.)
+			else if (!self.koed && self.action.kind === "free" && self.grounded) this.end(true);
+			return NEUTRAL;
+		}
 		if (this.phase === "pause") {
 			// The breath before it, once whoever was busy is back on their feet (or lying where a beat wants them).
 			const settled = self.action.kind === "free" && self.grounded;
@@ -307,16 +374,20 @@ export class Choreography {
 		}
 		if (self.action.kind !== "free" || !self.grounded) this.left = true;
 		if (a.do === "fell") return this.fell(a, self, other);
+		if (a.do === "lift" && a.what && self.action.kind === "carry") return this.letFly(self, other);
 		const playing = hands.play(self, other, props);
 		if (playing) return playing;
 		const frame = this.during(a, self, other);
 		if (frame) return frame;
 		// Over once its fighter is back on its feet with nothing left to press (and was doing something).
-		const busy = hands.busy || hands.fetching >= 0 || self.holding >= 0;
+		// (A finish that has them in the air isn't over till they've come to the end of it.)
+		const flying = beat.finish === "last" && other.action.kind === "launched" && !other.koed;
+		const busy = flying || hands.busy || hands.fetching >= 0 || self.holding >= 0;
 		const still = self.action.kind === "free" && self.grounded;
 		const lasts = a.do === "wait" || a.do === "circle" || a.do === "leave";
 		const long = this.t > (lasts ? a.seconds * TICKS : 0);
-		if (!busy && still && long && (this.left || this.t > 45 || lasts || a.do === "walk")) this.end(true);
+		if (!busy && still && long && (this.left || this.t > 45 || lasts || a.do === "walk" || a.do === "middle"))
+			this.end(true);
 		return NEUTRAL;
 	}
 
@@ -335,10 +406,12 @@ export class Choreography {
 		if (a.do === "wait" || a.do === "circle" || a.do === "lift" || a.do === "leave") return true;
 		if (a.do === "call" || a.do === "fell") return true;
 		if (a.do === "walk") return this.walkTo(self, other, a.to, 0);
+		if (a.do === "middle") return this.walkBack(self);
 		// Everything else is done to someone standing.
 		if (!standing(other)) return NEUTRAL;
 		switch (a.do) {
 			case "trade":
+			case "enter":
 			case "rise":
 				// (Each go of a trade sees to its own distance.)
 				return true;
@@ -392,7 +465,43 @@ export class Choreography {
 		// (Not for ever: a wall in the way, and it starts from where it is.)
 		if (this.t > 4 * TICKS) return true;
 		const sign = off > 0 ? 1 : -1;
-		return makeInput((sign * dx) / d, (sign * dz) / d, 0);
+		return this.step(self, (sign * dx) / d, (sign * dz) / d);
+	}
+
+	/** With something held up: round to them, and once they're up to see it coming, thrown (whatever's in between). */
+	private letFly(self: Readonly<FighterState>, other: Readonly<FighterState>): InputFrame {
+		this.held = standing(other) ? this.held + 1 : 0;
+		const dx = other.pos.x - self.pos.x;
+		const dz = other.pos.z - self.pos.z;
+		const d = maths.hypot(dx, dz) || 1;
+		const go = d > THROWS.near ? 1 : 0.05;
+		const now = this.held > THROWS.wait && d < THROWS.far && this.held % 2 === 0;
+		return makeInput((dx / d) * go, (dz / d) * go, now ? Button.Kick : 0);
+	}
+
+	/** Back to the middle (for as long as a walk may take: something may be in the way). */
+	private walkBack(self: Readonly<FighterState>): InputFrame | true {
+		const d = maths.hypot(self.pos.x, self.pos.z);
+		if (d < MIDDLE || this.t > 2.5 * TICKS) return true;
+		return this.step(self, -self.pos.x / d, -self.pos.z / d);
+	}
+
+	/** A step of a walk that way: or, having got nowhere for a while (a wreck, a post), off to one side for a bit, and then to the other. */
+	private step(self: Readonly<FighterState>, x: number, z: number): InputFrame {
+		const w = this.walked;
+		// (Where it was at the start of the walk, and every so often after.)
+		if (w.since === 0 || this.t < w.since || this.t - w.since >= ROUND.look) {
+			if (w.since > 0 && this.t > w.since && maths.hypot(self.pos.x - w.x, self.pos.z - w.z) < ROUND.least) {
+				// (To the other side only if it's going round this one that has got it nowhere.)
+				if (this.t < w.until) w.side = -w.side;
+				w.until = this.t + ROUND.go;
+			}
+			w.x = self.pos.x;
+			w.z = self.pos.z;
+			w.since = this.t;
+		}
+		if (this.t >= w.until || w.until > this.t + ROUND.go) return makeInput(x, z, 0);
+		return makeInput(0.35 * x - 0.94 * z * w.side, 0.35 * z + 0.94 * x * w.side, 0);
 	}
 
 	/** In place: start it. The first frame of it, if that's a press of its own. */
@@ -479,7 +588,11 @@ export class Choreography {
 				hands.chargeUp(Button.Clap, GATHER.startup + Math.round(Math.max(0, Math.min(1, a.power)) * GATHER.max) + 1);
 				return null;
 			case "lift": {
-				const prop = props ? hands.nearestLiftable(self, props, 12) : -1;
+				// (None of those left: whatever there is.)
+				const near = (only: ((s: { kind: string }) => boolean) | null) =>
+					props ? hands.nearestLiftable(self, props, a.what ? 14 : 12, false, null, only) : -1;
+				const wanted = a.what ? near((s) => s.kind === a.what) : -1;
+				const prop = wanted >= 0 ? wanted : near(null);
 				if (prop >= 0) hands.fetching = prop;
 				return null;
 			}
