@@ -64,6 +64,7 @@ import { InPicture } from "./inPicture";
 import { JetView } from "./jetView";
 import { type LightName, lightNamed, look, muted } from "./look";
 import { nextFrame } from "./nextFrame";
+import { carsIn } from "./oneTake";
 import { INKS } from "./outline";
 import { PhysicsDebugView } from "./physicsDebugView";
 import { PropView } from "./propView";
@@ -801,8 +802,14 @@ export class GameView {
 		return this.effects.shake.amount;
 	}
 
+	/** A film shot in one steady take: nothing shakes it, nor its lens. */
+	private get steady(): boolean {
+		return this.directing && this.director.cutting.oneTake === true;
+	}
+
 	/** The lens jolted by the biggest moments, if they're in the picture and near enough (see shake.ts). */
 	private joltLens(events: readonly SimEvent[]): void {
+		if (this.steady) return;
 		for (const e of events) {
 			const big = joltOf(e);
 			if (!big) continue;
@@ -1949,6 +1956,7 @@ export class GameView {
 			if (f) f.rig.worldPosition("chest", this.scratch);
 			near.value.set(this.scratch.x, this.scratch.y, this.scratch.z, f ? 1 : 0);
 		}
+		if (this.steady) this.effects.shake.amount = 0;
 		this.effects.update(dt, realDt, this.camera);
 		this.struck(sim);
 		this.shockwaves.update(dt);
@@ -2111,6 +2119,7 @@ export class GameView {
 			}),
 		);
 		this.blockerCount = n;
+		if (this.steady) this.director.rig.cars = carsIn(sim.props, this.propBoxes);
 		const height = (i: number) => {
 			const def = sim.fighters[i]?.def;
 			return def ? 2 * centreOffset(def) : 1.8;

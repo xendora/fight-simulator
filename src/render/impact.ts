@@ -59,6 +59,8 @@ export const SEEN = 2 * FRAME;
 
 const HEAVY: Moment = { gone: 3 * FRAME, back: 0.16, whole: false, negative: 0 };
 
+const NOTHING: Moment = { gone: 0, back: 0, whole: false, negative: 0 };
+
 export const IMPACTS: Record<"fight" | "duel" | "exchange" | "rumble", ImpactStyle> = {
 	fight: {
 		from: 0.85,
@@ -82,13 +84,13 @@ export const IMPACTS: Record<"fight" | "duel" | "exchange" | "rumble", ImpactSty
 		last: { gone: 0.16, back: 0.25, whole: true, negative: FRAME },
 		ko: { gone: 0.7, back: 0.6, whole: true, negative: 2 * FRAME },
 	},
-	/** A rumble: a duel's, on the blows that would stop anybody and not every counter. */
+	/** A rumble: nothing at all. Time stops for its blows, and what lands is there to be looked at. */
 	rumble: {
-		from: 0.75,
+		from: Number.POSITIVE_INFINITY,
 		counters: false,
-		heavy: HEAVY,
-		last: { gone: 0.16, back: 0.25, whole: true, negative: FRAME },
-		ko: { gone: 0.5, back: 0.5, whole: true, negative: 2 * FRAME },
+		heavy: NOTHING,
+		last: NOTHING,
+		ko: NOTHING,
 	},
 };
 
@@ -279,6 +281,7 @@ export class Impact {
 		const heavy = !NOT_BLOWS.has(b.move) && (b.weight >= s.from || b.last || (s.counters && b.counter));
 		if (!b.ko && !heavy) return;
 		const next = b.ko ? s.ko : b.last ? s.last : s.heavy;
+		if (next === NOTHING) return;
 		// (One at a time, and a while between them, unless this is a bigger one.)
 		const was = this.moment;
 		if (was && this.t + HAIR < REST.moment && !(next.whole && (!was.whole || b.ko))) return;

@@ -13,7 +13,7 @@ It reacts to the simulation's events (`SimEvent`), and never changes it. There a
 - `street.ts`, `streetPaint.ts`, `streetInsets.ts`, `ground*.ts`, `terrainView.ts`, `kerbView.ts`, `roads.ts`, `tileDamage.ts`, `pavingPieces.ts`, `floorImpacts.ts`, `floorDamageNodes.ts`, `ejecta.ts`, `debris.ts`: `src/anim/ground.md`.
 - `car*.ts`, `bikeShape.ts`: `src/render/cars.md`. `prop*.ts`, `ironShapes.ts`: `src/sim/props.md`.
 - `crowd*.ts`: `src/sim/crowd.md`. `crowdKit.ts`, `helicopterView.ts`: `src/answer.md`.
-- `director.ts`, `plain.ts`, `stands.ts`, `blades.ts`, `shadeView.ts`: `src/movie/CLAUDE.md`. `ear.ts`, `underfoot.ts`: `src/audio/CLAUDE.md`. `pictures.ts`: `src/paint/CLAUDE.md`.
+- `director.ts`, `oneTake.ts`, `plain.ts`, `stands.ts`, `blades.ts`, `shadeView.ts`: `src/movie/CLAUDE.md`. `ear.ts`, `underfoot.ts`: `src/audio/CLAUDE.md`. `pictures.ts`: `src/paint/CLAUDE.md`.
 
 ## No stalls mid-fight
 

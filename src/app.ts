@@ -48,7 +48,7 @@ import { Button, type InputFrame } from "./sim/input";
 import { FixedStepLoop } from "./sim/loop";
 import type { InputPair, Sim } from "./sim/sim";
 import { startIn, wreckOf } from "./sim/wreck";
-import { SlowMotion } from "./slowmo";
+import { BULLET, SlowMotion } from "./slowmo";
 
 export type ReplayState = "none" | "running" | "match" | "mismatch";
 
@@ -1310,7 +1310,10 @@ export class App {
 			// A duel gives every blow its moment: a cut in close (the director), and a hit-stop.
 			const style = movie?.scene.style ?? "action";
 			this.view.director.cutting = CUTTING[style];
-			this.slow.everyHit = style === "duel" || style === "rumble" ? MOVIE.hitStop : null;
+			this.view.director.rig.opens = movie?.scene.opens ?? null;
+			// (Or, shot in one take, bullet time for the ones that matter: nothing's cut to.)
+			this.slow.bullet = CUTTING[style].oneTake === true;
+			this.slow.everyHit = this.slow.bullet ? BULLET.hit : style === "duel" ? MOVIE.hitStop : null;
 			// (A fight being watched can be shot as a film is, too.)
 			this.view.filmed = movie !== null || this.watching?.from === "film";
 			const beats = shows ? beatsFor(shows, plan.fighters[0].moveset) : null;
@@ -1450,6 +1453,7 @@ export class App {
 		);
 		this.answer.update(gameDt, this.heat.level, this.sim.winner !== null || this.sim.timeUp);
 		if (this.movie && !this.settings.paused) this.movieFrame(dt);
+		if (movie?.play.coming(this.sim.fighters)) this.slow.windUp();
 		this.slow.watch(events);
 		this.tally.watch(events, this.sim.tick);
 		this.coach.watch(events);
@@ -1484,6 +1488,7 @@ export class App {
 		this.view.outlines = this.settings.outlines;
 		this.view.shake = this.settings.shake;
 		this.view.heat = this.heat.level;
+		this.view.director.bullet = this.slow.moment;
 		this.view.overhead = this.answer.air;
 		this.view.render(this.sim, alpha, gameDt, dt, this.settings.showPhysics, this.settings.showHitboxes);
 		const renderMs = performance.now() - r0;
