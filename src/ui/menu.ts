@@ -1674,6 +1674,7 @@ export class Menu {
 				this.el.querySelector<HTMLButtonElement>(`button[data-do="slide"][data-arg="${arg}"]`)?.focus();
 				break;
 			}
+			case "optimise":
 			case "flashes":
 			case "tapBlock":
 			case "tapRun":
@@ -1684,6 +1685,7 @@ export class Menu {
 				app.settings[what] = !app.settings[what];
 				remember(`fight.${what}`, app.settings[what] ? "on" : "off");
 				if (what === "rumble") this.onRumble?.();
+				if (what === "optimise") this.onQuality?.();
 				this.show(this.screen);
 				this.el.querySelector<HTMLButtonElement>(`button[data-do="${what}"]`)?.focus();
 				break;
@@ -1905,6 +1907,9 @@ export class Menu {
 				return panel(
 					`<h2>Options</h2>
 					<nav>${btn(`Graphics: ${graphics}`, "quality", { first: true })}${btn(
+						`Auto-optimise: ${app.settings.optimise ? "on" : "off"}`,
+						"optimise",
+					)}${btn(
 						`Look: ${this.chosen.look === "gritty" ? "gritty" : "comic book"}`,
 						"look",
 					)}${btn(`City light: ${CHOICE_NAMES[app.settings.light]}`, "light")}${btn(`Brickwork: ${this.chosen.bricks ? "on" : "off"}`, "bricks")}${btn(
@@ -1915,7 +1920,7 @@ export class Menu {
 					}${btn("Accessibility", "access")}</nav>
 					${this.reloadDue ? `<p class="menu-note" data-said><b>That changes once you're back at the title:</b> it restarts the game, and this fight counts.</p>` : ""}
 					${slider("sound", app.settings.soundVolume)}${slider("music", app.settings.musicVolume)}
-					<p class="menu-note">Graphics on auto finds, in the first few seconds, what this machine can keep up with, and remembers it. Lower settings draw fewer pixels, then plainer shadows and no outlines; the fight itself is the same. Changing the look restarts the game. The city light is the light your matches are fought in, by day, at sundown, at night or in the rain, from the next match on (each opponent on the ladder, in survival and in today's fight has their own). Brickwork lays brick walls brick by brick, to break a brick at a time and leave loose bricks about: it asks more of the machine, and changing it restarts the game too. The camera behind you keeps your fighter in view and forward is toward your opponent; side on frames both fighters. Accessibility has how big the words are, camera shake, impact flashes, blocking and running without holding a button, and a line round each fighter.</p>`,
+					<p class="menu-note">Graphics on auto finds, in the first few seconds, what this machine can keep up with, and remembers it. Lower settings draw fewer pixels, then plainer shadows and no outlines; the fight itself is the same. Auto-optimise keeps the picture smooth on any of them: when it's slow to come, the cars' shadows get plainer, then the picture a little less sharp, and it all comes back between fights once there's room for it. Turned off, you get the setting exactly as it is. Changing the look restarts the game. The city light is the light your matches are fought in, by day, at sundown, at night or in the rain, from the next match on (each opponent on the ladder, in survival and in today's fight has their own). Brickwork lays brick walls brick by brick, to break a brick at a time and leave loose bricks about: it asks more of the machine, and changing it restarts the game too. The camera behind you keeps your fighter in view and forward is toward your opponent; side on frames both fighters. Accessibility has how big the words are, camera shake, impact flashes, blocking and running without holding a button, and a line round each fighter.</p>`,
 					`<nav class="row">${btn("Back", "back", { row: "go" })}</nav>`,
 					"narrow",
 				);

@@ -210,6 +210,8 @@ export interface DevSettings {
 	musicVolume: number;
 	/** How much drawing work to spend, or "auto" to let the game find what this machine manages. */
 	quality: QualityChoice;
+	/** Give up what's hardly missed, then some sharpness, while the frames are slow to come (see render/optimiser.ts). */
+	optimise: boolean;
 	/** The view of a fight: from behind the player ("chase"), or from the side with both fighters framed. */
 	camera: "chase" | "side";
 	/**
@@ -283,6 +285,7 @@ export class App {
 		soundVolume: 1,
 		musicVolume: 1,
 		quality: "auto",
+		optimise: true,
 		camera: "chase",
 		look: look().name,
 		brickwork: false,
