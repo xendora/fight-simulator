@@ -11,7 +11,7 @@ import { everyKind, roundsOf } from "../tests/support/fights";
  * number is; so the simulation works those out for itself (`src/maths.ts`). Here fights of every kind are fought by
  * this engine (Chrome's, in Node) and played by Safari's (in Bun), and the other way round. `npm run engines`.
  *
- * FIGHTS=<file>: some fought on another computer, to be played on this one, by both. (On GitHub, a PC's by a Mac.)
+ * FIGHTS=<file>: some fought on another computer, to be played on this one, by both (a PC's on a Mac, say).
  */
 
 /** Safari's engine, to be had without installing anything for good. */

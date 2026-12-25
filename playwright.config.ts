@@ -13,10 +13,8 @@ export default defineConfig({
 	// take a quarter of a second, and the fight runs several times slower than life.
 	timeout: 120_000,
 	expect: { timeout: 30_000 },
-	// (On GitHub's machines, shared with who knows what, one more go: a test that needed it is reported as flaky.)
-	retries: process.env.CI ? 1 : 0,
 	// One at a time: the software renderer can't run two fights at test speed at once. (Each test stands on its own,
-	// so that the suite can be split into parts of about the same length: `--shard`, on GitHub.)
+	// so that the suite can be split into parts of about the same length: `--shard`.)
 	workers: 1,
 	fullyParallel: true,
 	reporter: "list",

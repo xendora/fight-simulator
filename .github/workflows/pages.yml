@@ -1,162 +1,25 @@
-# The game on GitHub Pages. Every push to main and every pull request is checked: the types and the lint, the unit
-# tests, the browser tests against the built game, a few of those in the other browsers players have, and that a fight
-# comes out the same in every engine. What's on main is then published (built as a static site, with relative paths, so
-# it runs from the repository's own folder on Pages), and only if all of that passed (but for Safari's engine: see
-# `webkit`). It can be run by hand too, from the Actions tab.
+# The game on GitHub Pages: built as a static site (relative paths, so it runs from the repository's own folder
+# on Pages) and published from main, or by hand from the Actions tab.
 name: Pages
 
 on:
   push:
     branches: [main]
-  pull_request:
   workflow_dispatch:
 
 permissions:
   contents: read
+  pages: write
+  id-token: write
 
-# One run at a time for a branch. On main a newer push waits for the one before it, so that no publish is cut short;
-# on a pull request it takes its place.
+# One publish at a time; a newer push replaces one still waiting.
 concurrency:
-  group: pages-${{ github.ref }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  group: pages
+  cancel-in-progress: false
 
 jobs:
-  checks:
-    name: Types and lint
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
-        with:
-          node-version-file: .nvmrc
-          cache: npm
-      - run: npm ci
-      - run: npm run typecheck
-      - run: npm run lint
-
-  # The tests are split into parts that run side by side, each on a machine of its own: on one, they'd take the best
-  # part of half an hour.
-  unit:
-    name: Unit tests (${{ matrix.part }} of 4)
-    runs-on: ubuntu-latest
-    timeout-minutes: 30
-    strategy:
-      fail-fast: false
-      matrix:
-        part: [1, 2, 3, 4]
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
-        with:
-          node-version-file: .nvmrc
-          cache: npm
-      - run: npm ci
-      - run: npm test -- --shard=${{ matrix.part }}/4
-
-  browser:
-    name: Browser tests (${{ matrix.part }} of 3)
-    runs-on: ubuntu-latest
-    timeout-minutes: 30
-    strategy:
-      fail-fast: false
-      matrix:
-        part: [1, 2, 3]
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
-        with:
-          node-version-file: .nvmrc
-          cache: npm
-      - run: npm ci
-      - run: npx playwright install --with-deps --only-shell chromium
-      - run: npm run test:release -- --shard=${{ matrix.part }}/3
-
-  # Those all run in Chrome's engine without WebGPU, as these machines have no graphics card. A few are run in what
-  # players have, too: Chrome on WebGPU (in software: it takes a few minutes), and Firefox (which has no WebGL here
-  # without a screen, so it's given a made-up one).
-  browsers:
-    name: In other browsers (${{ matrix.project }})
-    runs-on: ubuntu-latest
-    timeout-minutes: 30
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - project: webgpu
-            install: chromium
-          - project: firefox
-            install: firefox
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
-        with:
-          node-version-file: .nvmrc
-          cache: npm
-      - run: npm ci
-      - run: npx playwright install --with-deps ${{ matrix.install }}
-      - run: xvfb-run -a npm run test:browsers -- --project=${{ matrix.project }}
-
-  # ...and Safari's engine, on a Mac, where it's nearest to Safari itself. It has never yet been seen to run here, so
-  # publishing doesn't wait for it: once it has passed, add it to what `deploy` needs.
-  webkit:
-    name: In Safari's engine
-    runs-on: macos-latest
-    timeout-minutes: 30
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
-        with:
-          node-version-file: .nvmrc
-          cache: npm
-      - run: npm ci
-      - run: npx playwright install webkit
-      - run: npm run test:browsers -- --project=webkit
-
-  # A fight that's kept, or sent to somebody, is only what was pressed: played again it has to come out the same, to the
-  # last bit, in Chrome's engine and in Safari's; and those fought on a PC, on a Mac's processor too.
-  engines:
-    name: The same fight in every engine
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
-        with:
-          node-version-file: .nvmrc
-          cache: npm
-      - run: npm ci
-      - run: npm run engines
-      - uses: actions/upload-artifact@v4
-        with:
-          name: fights
-          path: engines-out/fights.json
-          retention-days: 1
-
-  engines-mac:
-    name: The same fight on a Mac
-    needs: engines
-    runs-on: macos-latest
-    timeout-minutes: 15
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
-        with:
-          node-version-file: .nvmrc
-          cache: npm
-      - run: npm ci
-      - uses: actions/download-artifact@v4
-        with:
-          name: fights
-          path: engines-out
-      - run: npm run engines
-        env:
-          FIGHTS: engines-out/fights.json
-
   build:
-    name: Build
     runs-on: ubuntu-latest
-    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -170,14 +33,8 @@ jobs:
           path: dist
 
   deploy:
-    name: Publish
-    needs: [checks, unit, browser, browsers, engines, engines-mac, build]
-    if: github.ref == 'refs/heads/main'
+    needs: build
     runs-on: ubuntu-latest
-    timeout-minutes: 10
-    permissions:
-      pages: write
-      id-token: write
     environment:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}

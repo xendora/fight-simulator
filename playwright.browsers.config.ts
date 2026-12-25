@@ -9,8 +9,8 @@ import base from "./playwright.config";
 const linux = process.platform === "linux";
 
 /**
- * With no graphics card (GitHub's machines) Chrome has a WebGPU in software, but it's only shown on the page if all the
- * rest is drawn the same way, by Vulkan: without every one of these it loses the device at the first frame, or hangs.
+ * With no graphics card Chrome has a WebGPU in software, but it's only shown on the page if all the rest is drawn the
+ * same way, by Vulkan: without every one of these it loses the device at the first frame, or hangs.
  */
 const IN_SOFTWARE = [
 	"--use-webgpu-adapter=swiftshader",

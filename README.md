@@ -145,7 +145,7 @@ npm run build
 
 This writes the whole game to `dist/`: an HTML page, a handful of scripts and the physics engine, about 2 MB to download. It's a static site with relative paths, so the folder can be put on any web host, at any address, as it is. `npm run preview` serves it locally on port 5181 to try it.
 
-On GitHub, `.github/workflows/pages.yml` builds it and publishes it to GitHub Pages on every push to `main` (or by hand, from the Actions tab). Pages has to be switched on once, with GitHub Actions as its source, in the repository's settings.
+On GitHub, `.github/workflows/pages.yml` builds it and publishes it to GitHub Pages on every push to `main` (or by hand, from the Actions tab). It runs no tests there, so run `npm run check` before you push. Pages has to be switched on once, with GitHub Actions as its source, in the repository's settings.
 
 The physics engine and the renderer are in files of their own. They make up most of the download and only change when those libraries are updated, so a returning player's browser keeps them. The textures aren't downloaded at all: they're painted in the background as the page opens, and kept in the browser (some 35 MB) so the next visit starts sooner.
 
