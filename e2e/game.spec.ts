@@ -1,4 +1,6 @@
-import { expect, type Page, test } from "@playwright/test";
+import type { Page } from "@playwright/test";
+import { KO_CLEAR } from "../src/render/impact";
+import { expect, playString, test } from "./support";
 
 /** Runs in the page: read some state from the debug handle. */
 async function state(page: Page) {
@@ -19,9 +21,11 @@ async function state(page: Page) {
 
 /** What a fight that's left no mark looks like (see GameView.mess). */
 const CLEAN = {
+	numbers: 0,
 	drops: 0,
 	stains: 0,
 	craters: 0,
+	marks: 0,
 	deepest: 0,
 	wallDents: 0,
 	debris: 0,
@@ -30,33 +34,31 @@ const CLEAN = {
 	wounds: [0, 0],
 };
 
-async function waitTicks(page: Page, ticks: number, timeout = 20_000) {
-	const start = (await state(page)).tick;
-	await expect.poll(async () => (await state(page)).tick, { timeout }).toBeGreaterThanOrEqual(start + ticks);
+/**
+ * Wait for this many ticks of the fight. (Watched for in the page, frame by frame: asked for from here now and then, a
+ * press meant to come eight ticks after the last came thirty after it on a slow machine, and a string was lost.)
+ */
+async function waitTicks(page: Page, ticks: number) {
+	const till = (await state(page)).tick + ticks;
+	await page.waitForFunction((n) => (window.__fight?.app.sim.tick ?? 0) >= n, till);
 }
 
 /**
- * Where the gameplay tests load the game: training, in the comic look. These tests run on a software renderer
- * (no graphics card), which can draw the comic look's toon shading at speed but not the gritty look's physically
- * based materials and grade: there a fight runs too slowly for them. What they test is the fight, which is the
- * same in either look. The looks themselves have tests of their own below (each loads, draws a fight, and
- * builds no shader once it's on).
+ * Where the gameplay tests load the game: training, in the comic look, on the lowest graphics setting. These tests
+ * run on a software renderer (no graphics card), which can draw the comic look's toon shading at some speed, but not
+ * the gritty look's physically based materials and grade, or everything the higher settings add: there a fight runs
+ * too slowly for them. What they test is the fight, which is the same in either look and on every setting. The looks
+ * themselves have tests of their own below (each loads, draws a fight, and builds no shader once it's on, on high),
+ * and so has the setting.
  */
-const PLAY = "/?training&look=comic";
-const TITLE = "/?look=comic";
+const PLAY = "/?training&look=comic&quality=low";
+const TITLE = "/?look=comic&quality=low";
 
 test.beforeEach(async ({ page }) => {
-	const errors: string[] = [];
-	page.on("pageerror", (e) => errors.push(e.message));
-	page.on("console", (m) => {
-		if (m.type() === "error") errors.push(m.text());
-	});
 	await page.goto(PLAY);
 	await page.waitForFunction(() => window.__fight?.ready === true);
 	// Most tests drive player 1 against a still opponent: the standing dummy.
 	await page.keyboard.press("Digit1");
-	test.info().attach("errors", { body: JSON.stringify(errors) });
-	expect(errors).toEqual([]);
 });
 
 test("starts with both fighters on the ground and in view", async ({ page }) => {
@@ -90,9 +92,9 @@ test("the keyboard moves and jumps player 1", async ({ page }) => {
 
 test("the opponent moves; the camera never loses the player, and the opponent only for a moment", async ({ page }) => {
 	// Dummy mode 5: wander. Walking at it, the player pushes past it, and it gets behind them: the camera waits a
-	// beat before swinging round (CHASE.delay), and swung round against something solid (the bus shelter, here) it
-	// comes in close and looks down on the player, the opponent out of the picture for a moment. (Asking for both
-	// in view at every instant, as this once did, failed one run in six or so on just that.)
+	// beat before swinging round (CHASE.delay), and swung round against something solid it comes in close and looks
+	// down on the player, the opponent out of the picture for a moment. (Asking for both in view at every instant, as
+	// this once did, failed one run in six or so on just that.)
 	await page.keyboard.press("Digit5");
 	const start = await state(page);
 	const seen = () =>
@@ -128,7 +130,7 @@ test("replaying the match from the start reproduces it exactly", async ({ page }
 	await waitTicks(page, 60);
 	await page.keyboard.up("KeyA");
 	await page.evaluate(() => window.__fight?.app.replayFromStart());
-	await expect.poll(async () => (await state(page)).replay, { timeout: 30_000 }).toBe("match");
+	await expect.poll(async () => (await state(page)).replay).toBe("match");
 });
 
 async function closeIn(page: Page) {
@@ -146,10 +148,7 @@ async function closeIn(page: Page) {
 
 test("a punch string hits the dummy and the HUD counts the combo", async ({ page }) => {
 	await closeIn(page);
-	for (let i = 0; i < 4; i++) {
-		await page.keyboard.press("KeyJ");
-		await waitTicks(page, 8);
-	}
+	await playString(page, "KeyJ", 4);
 	await expect(page.locator(".hud-combo.p1")).toContainText("HITS");
 	const hp = await page.evaluate(() => {
 		const f = window.__fight?.app.sim.fighters[1];
@@ -164,9 +163,35 @@ test("a knockout shows K.O. and starts a new fight", async ({ page }) => {
 		const f = window.__fight?.app.sim.fighters[1];
 		if (f) f.hp = 10;
 	});
+	// Frame by frame from the blow: what the HUD says, and how many damage numbers are up.
+	await page.evaluate(() => {
+		const app = window.__fight?.app;
+		if (!app) throw new Error("game not ready");
+		const w = window as unknown as { after: { at: number; says: string[]; numbers: number }[] };
+		w.after = [];
+		let at = -1;
+		app.eventListeners.push((events) => {
+			if (events.some((e) => e.type === "ko")) at = 0;
+		});
+		app.onFrameListeners.push(() => {
+			if (at < 0) return;
+			at += app.frameDt;
+			const says = [...document.querySelectorAll("#hud .show")].map((e) => e.textContent ?? "");
+			w.after.push({ at, says, numbers: app.view.mess.numbers });
+		});
+	});
 	await page.keyboard.press("KeyJ");
 	await expect(page.locator(".hud-banner")).toHaveText("K.O.");
-	await expect.poll(async () => (await state(page)).tick, { timeout: 15_000 }).toBeLessThan(60);
+	// It has the picture to itself first: nothing is said for most of a second, and no number floats up over it.
+	const after = await page.evaluate(
+		() => (window as unknown as { after: { at: number; says: string[]; numbers: number }[] }).after,
+	);
+	const called = after.find((f) => f.says.length > 0);
+	expect(called?.says).toEqual(["K.O."]);
+	expect(called?.at).toBeGreaterThan(KO_CLEAR);
+	expect(after.filter((f) => f.numbers > 0)).toEqual([]);
+	// And after it, the next fight.
+	await expect.poll(async () => (await state(page)).tick).toBeLessThan(60);
 });
 
 test("the AI opponent comes and fights", async ({ page }) => {
@@ -184,14 +209,12 @@ test("the AI opponent comes and fights", async ({ page }) => {
 			}
 		});
 	});
-	test.setTimeout(90_000);
-	await waitTicks(page, 60 * 6, 60_000);
+	await waitTicks(page, 60 * 6);
 	const attacks = await page.evaluate(() => (window as unknown as { aiAttacks: number }).aiAttacks);
 	expect(attacks).toBeGreaterThan(0);
 });
 
 test("the title screen leads into a match of rounds", async ({ page }) => {
-	test.setTimeout(120_000);
 	await page.goto(TITLE);
 	await page.waitForFunction(() => window.__fight?.ready === true);
 	// The title, over a fight the AI is having with itself.
@@ -201,31 +224,39 @@ test("the title screen leads into a match of rounds", async ({ page }) => {
 	// Choose Basalt (his card: with three heroes there's a row of whom to fight too), and an easy opponent.
 	await page.locator("#menu button.hero", { hasText: "Basalt" }).click();
 	await page.getByRole("button", { name: "easy" }).click();
+	// What's called, and what the clock says as it is, frame by frame. (The first call is up for a second and a half:
+	// asked for from here, on a slow machine it can have gone by the time it's read.)
+	await page.evaluate(() => {
+		const app = window.__fight?.app;
+		if (!app) throw new Error("game not ready");
+		const w = window as unknown as { calls: string[] };
+		w.calls = [];
+		app.onFrameListeners.push(() => {
+			if (app.mode !== "match") return;
+			const banner = document.querySelector(".hud-banner.show")?.textContent;
+			const call = `${banner} at ${document.querySelector(".hud-timer")?.textContent}`;
+			if (banner && w.calls.at(-1) !== call) w.calls.push(call);
+		});
+	});
 	await page.getByRole("button", { name: "Fight!" }).click();
 	await page.waitForFunction(() => window.__fight?.app.mode === "match" && window.__fight.app.match?.phase === "intro");
-	// (The round's fight is loaded a moment after the match begins.)
-	await page.waitForFunction(() => document.querySelector(".hud-timer")?.textContent === "90");
+	// Then they're let go, the clock runs, and the round's call was sounded.
+	await page.waitForFunction(() => window.__fight?.app.match?.phase === "fight");
 	const start = await page.evaluate(() => {
 		const app = window.__fight?.app;
 		if (!app) throw new Error("game not ready");
 		return {
 			player: app.sim.fighters[0].def.name,
 			level: app.settings.difficulty,
-			timer: document.querySelector(".hud-timer")?.textContent,
-			banner: document.querySelector(".hud-banner")?.textContent,
+			calls: (window as unknown as { calls: string[] }).calls.slice(0, 2),
 			pips: [...document.querySelectorAll(".hud-pips")].map((e) => e.textContent),
 		};
 	});
 	expect(start.player).toBe("Basalt");
 	expect(start.level).toBe("easy");
-	expect(start.timer).toBe("90");
-	expect(start.banner).toBe("ROUND 1");
+	expect(start.calls).toEqual(["ROUND 1 at 90", "FIGHT! at 90"]);
 	expect(start.pips).toEqual(["○○", "○○"]);
-	// Then they're let go, the clock runs, and the round's call was sounded.
-	await page.waitForFunction(() => window.__fight?.app.match?.phase === "fight", undefined, { timeout: 15_000 });
-	await page.waitForFunction(() => Number(document.querySelector(".hud-timer")?.textContent) < 90, undefined, {
-		timeout: 15_000,
-	});
+	await page.waitForFunction(() => Number(document.querySelector(".hud-timer")?.textContent) < 90);
 	const heard = await page.evaluate(() => window.__fight?.sfx.played ?? {});
 	expect(heard["sting:round"]).toBeGreaterThan(0);
 	expect(heard["sting:fight"]).toBeGreaterThan(0);
@@ -302,7 +333,7 @@ test("a new fight puts the city and both fighters back as new", async ({ page })
 	expect(during.displaced).toBeGreaterThan(50);
 
 	await page.keyboard.press("KeyR");
-	await expect.poll(async () => (await state(page)).tick, { timeout: 15_000 }).toBeLessThan(30);
+	await expect.poll(async () => (await state(page)).tick).toBeLessThan(30);
 	await waitTicks(page, 20);
 	const after = await page.evaluate(() => {
 		const app = window.__fight?.app;
@@ -325,9 +356,7 @@ test("a new fight puts the city and both fighters back as new", async ({ page })
 });
 
 test("the graphics setting can be changed, and is remembered", async ({ page }) => {
-	// (The game is loaded twice here, which without a graphics card is most of half a minute.)
-	test.setTimeout(90_000);
-	await page.goto(TITLE);
+	await page.goto("/?look=comic");
 	await page.waitForFunction(() => window.__fight?.ready === true);
 	// The loading screen has gone, and the title is up.
 	await expect(page.locator("#loading")).toHaveCount(0);
@@ -342,15 +371,22 @@ test("the graphics setting can be changed, and is remembered", async ({ page }) 
 	await expect(page.getByRole("button", { name: "Graphics: high" })).toBeVisible();
 	expect(await page.evaluate(() => window.__fight?.app.view.quality.name)).toBe("high");
 	// And the impact flashes, for anyone who wants none.
+	await page.getByRole("button", { name: "Accessibility" }).click();
 	await page.getByRole("button", { name: "Impact flashes: on" }).click();
 	await expect(page.getByRole("button", { name: "Impact flashes: off" })).toBeFocused();
 	await expect.poll(() => page.evaluate(() => window.__fight?.app.view.flashes)).toBe(false);
+	// And how much blows shake the camera.
+	await page.getByRole("button", { name: "Camera shake less" }).click();
+	await expect(page.getByRole("button", { name: "Camera shake less" })).toBeFocused();
+	await expect(page.getByRole("meter", { name: "Camera shake" })).toHaveAttribute("aria-valuenow", "90");
+	await expect.poll(() => page.evaluate(() => window.__fight?.app.view.shake)).toBe(0.9);
 
 	await page.reload();
 	await page.waitForFunction(() => window.__fight?.ready === true);
 	expect(await page.evaluate(() => window.__fight?.app.settings.quality)).toBe("high");
 	expect(await page.evaluate(() => window.__fight?.app.view.quality.name)).toBe("high");
 	expect(await page.evaluate(() => window.__fight?.app.settings.flashes)).toBe(false);
+	expect(await page.evaluate(() => window.__fight?.app.settings.shake)).toBe(0.9);
 });
 
 test("the look can be changed, and is remembered", async ({ page }) => {
@@ -374,24 +410,64 @@ test("the look can be changed, and is remembered", async ({ page }) => {
 	expect(await page.evaluate(() => window.__fight?.app.settings.look)).toBe("gritty");
 });
 
-test("the gritty look loads cleanly and draws a fight", async ({ page }) => {
+test("the gritty look loads cleanly and draws a fight, in the rain too", async ({ page }) => {
 	// (Slow without a graphics card: see PLAY.)
-	test.setTimeout(120_000);
-	const errors: string[] = [];
-	page.on("pageerror", (e) => errors.push(e.message));
-	page.on("console", (m) => {
-		if (m.type() === "error") errors.push(m.text());
-	});
-	await page.goto("/?training&look=gritty");
+	test.setTimeout(240_000);
+	await page.goto("/?training&look=gritty&quality=high");
 	await page.waitForFunction(() => window.__fight?.ready === true, undefined, { timeout: 90_000 });
 	expect(await page.evaluate(() => window.__fight?.app.settings.look)).toBe("gritty");
 	// The AI against itself for a moment: hits, blood, sparks, the grade.
 	await page.keyboard.press("Digit6");
 	await page.keyboard.press("Digit0");
-	await waitTicks(page, 30, 60_000);
+	await waitTicks(page, 30);
 	const s = await state(page);
 	expect(s.onScreen).toBe(true);
-	expect(errors).toEqual([]);
+
+	// On a wet night, held still: the street gives back the lamps and windows over it (see wetMirror.ts). The lower half
+	// of the picture with that and without, and how unlike they are beside two of the same (which have only their grain).
+	// (Stood in the street by the offices: left to themselves, the two of them may have gone indoors by now.)
+	const programs = () => page.evaluate(() => window.__fight?.app.view.shaderPrograms ?? -1);
+	const before = await programs();
+	await page.evaluate(async () => {
+		const app = window.__fight?.app;
+		if (!app) throw new Error("game not ready");
+		app.settings.timeScale = 0;
+		await app.trainAt(7);
+	});
+	const picture = async (mirrored: number) => {
+		await page.evaluate(
+			(on) =>
+				new Promise<void>((drawn) => {
+					const app = window.__fight?.app;
+					if (!app) throw new Error("game not ready");
+					app.view.setLight("nightRain");
+					(app.view as unknown as { grade: { mirrored: { value: number } } }).grade.mirrored.value = on;
+					let frames = 0;
+					app.onFrameListeners.push(() => ++frames === 4 && drawn());
+				}),
+			mirrored,
+		);
+		return (await page.locator("canvas").first().screenshot()).toString("base64");
+	};
+	const shots = [await picture(1), await picture(1), await picture(0)];
+	const [same, without] = await page.evaluate(async (pngs) => {
+		const halves: Uint8ClampedArray[] = [];
+		for (const png of pngs) {
+			const img = new Image();
+			img.src = `data:image/png;base64,${png}`;
+			await img.decode();
+			const g = new OffscreenCanvas(img.width, img.height).getContext("2d");
+			if (!g) throw new Error("no canvas");
+			g.drawImage(img, 0, 0);
+			halves.push(g.getImageData(0, img.height >> 1, img.width, img.height >> 1).data);
+		}
+		const [a, b, c] = halves as [Uint8ClampedArray, Uint8ClampedArray, Uint8ClampedArray];
+		const unlike = (p: Uint8ClampedArray, q: Uint8ClampedArray) =>
+			p.reduce((sum, v, i) => sum + Math.abs(v - (q[i] as number)), 0) / p.length;
+		return [unlike(a, b), unlike(a, c)] as [number, number];
+	}, shots);
+	expect(without, `grain alone: ${same}`).toBeGreaterThan(same * 1.5);
+	expect(await programs()).toBe(before);
 });
 
 test("a fight pauses when its tab is hidden", async ({ page }) => {
@@ -415,11 +491,21 @@ test("a fight pauses when its tab is hidden", async ({ page }) => {
 
 for (const look of ["gritty", "comic"]) {
 	test(`no shaders are built once the fight is on (${look} look)`, async ({ page }) => {
-		// (A city in ruins is slow going without a graphics card, which is how these tests run.)
-		test.setTimeout(120_000);
-		// (With the graphics setting fixed: left on auto it may step down on a slow machine, which
-		// rebuilds the lit materials once, on purpose.)
-		await page.goto(`/?training&quality=high&look=${look}`);
+		// (A city in ruins is slow going without a graphics card, which is how these tests run; the gritty look slowest.)
+		if (look === "gritty") test.setTimeout(240_000);
+		// Every byte of a mesh handed to the graphics card is counted, too (by WebGL 2: the other way has no such call).
+		await page.addInitScript(() => {
+			const gl = WebGL2RenderingContext.prototype;
+			const send = gl.bufferSubData as (...a: unknown[]) => void;
+			const w = window as unknown as { sent: number };
+			w.sent = 0;
+			gl.bufferSubData = function (this: WebGL2RenderingContext, ...a: unknown[]) {
+				const data = a[2] as ArrayBufferView & { BYTES_PER_ELEMENT?: number };
+				w.sent += a[4] ? (a[4] as number) * (data.BYTES_PER_ELEMENT ?? 1) : data.byteLength;
+				send.apply(this, a);
+			} as typeof gl.bufferSubData;
+		});
+		await page.goto(`/?training&webgl&quality=high&look=${look}`);
 		await page.waitForFunction(() => window.__fight?.ready === true);
 		await page.keyboard.press("Digit1");
 		const programs = () => page.evaluate(() => window.__fight?.app.view.shaderPrograms ?? -1);
@@ -476,9 +562,46 @@ for (const look of ["gritty", "comic"]) {
 		});
 		// (The comic look has no light of its own for it: dust.)
 		expect(await page.evaluate(() => window.__fight?.app.view.mess.flares)).toBe(look === "gritty" ? 1 : 0);
-		await waitTicks(page, 60 * 6, 90_000);
+		await page.evaluate(() => {
+			const w = window as unknown as { sent: number; frames: number };
+			w.sent = 0;
+			w.frames = 0;
+			window.__fight?.app.onFrameListeners.push(() => w.frames++);
+		});
+		await waitTicks(page, 60 * 6);
 		expect(await page.evaluate(() => window.__fight?.app.view.impact.moments ?? 0)).toBeGreaterThan(0);
 		expect(await programs()).toBe(before);
+		// Only what's changed is sent: the walls, their bars and the ground were once sent whole every frame, 16 MB.
+		const sent = await page.evaluate(() => {
+			const w = window as unknown as { sent: number; frames: number };
+			return { frames: w.frames, each: w.sent / w.frames / 1e6 };
+		});
+		expect(sent.frames).toBeGreaterThan(5);
+		expect(sent.each).toBeGreaterThan(0);
+		expect(sent.each).toBeLessThan(4);
+	});
+
+	test(`nor is one built when the graphics setting changes as it goes on (${look} look)`, async ({ page }) => {
+		// (Left on auto it changes by itself, on the very machines a stall is worst on.)
+		if (look === "gritty") test.setTimeout(240_000);
+		await page.goto(`/?training&quality=high&look=${look}`);
+		await page.waitForFunction(() => window.__fight?.ready === true);
+		const programs = () => page.evaluate(() => window.__fight?.app.view.shaderPrograms ?? -1);
+		const before = await programs();
+		expect(before).toBeGreaterThan(10);
+		await page.keyboard.press("Digit6");
+		await page.keyboard.press("Digit0");
+		for (const setting of ["auto", "low", "medium", "high"]) {
+			await waitTicks(page, 10);
+			await page.keyboard.press("Escape");
+			await page.getByRole("button", { name: "Options" }).press("Enter");
+			await page.getByRole("button", { name: /Graphics/ }).press("Enter");
+			await expect(page.getByRole("button", { name: `Graphics: ${setting}` })).toBeVisible();
+			await page.keyboard.press("Escape");
+			await page.getByRole("button", { name: "Resume" }).press("Enter");
+			await waitTicks(page, 10);
+			expect(await programs(), setting).toBe(before);
+		}
 	});
 }
 
@@ -498,19 +621,16 @@ test("a wrecked car burns, blows up, and the street runs from it", async ({ page
 		props.hit(0, props.position(0), { x: 0, y: 0, z: 0 }, 9999);
 	});
 	expect(await page.evaluate(() => window.__fight?.app.sim.props?.burning(0))).toBe(true);
-	await expect
-		.poll(() => page.evaluate(() => (window as unknown as { booms: number }).booms), { timeout: 15_000 })
-		.toBe(1);
+	await expect.poll(() => page.evaluate(() => (window as unknown as { booms: number }).booms)).toBe(1);
 	const after = await page.evaluate(() => {
 		const f = window.__fight;
 		if (!f) throw new Error("game not ready");
 		return { moods: f.app.view.crowdMoods, heard: f.sfx.played, exploded: f.app.sim.props?.exploded(0) };
 	});
 	expect(after.exploded).toBe(true);
-	// People near it are down or flying; others are running.
-	expect(
-		(after.moods.flee ?? 0) + (after.moods.fly ?? 0) + (after.moods.down ?? 0) + (after.moods.dead ?? 0),
-	).toBeGreaterThan(0);
+	// People near it are down or flying; others are down on a knee from it, or running.
+	const { flee = 0, fright = 0, fly = 0, down = 0, dead = 0 } = after.moods;
+	expect(flee + fright + fly + down + dead).toBeGreaterThan(0);
 	expect(after.heard.explosion ?? 0).toBeGreaterThan(0);
 });
 
@@ -552,9 +672,9 @@ test("hits draw blood and leave wounds, hard landings dig craters, and a new fig
 	expect(dug.stains).toBeGreaterThanOrEqual(bloodied.stains);
 	// ...and a new fight starts clean and flat.
 	await page.keyboard.press("KeyR");
-	await expect.poll(async () => (await state(page)).tick, { timeout: 15_000 }).toBeLessThan(30);
+	await expect.poll(async () => (await state(page)).tick).toBeLessThan(30);
 	await waitTicks(page, 5);
-	expect(await mess()).toEqual(CLEAN);
+	expect({ ...(await mess()), banners: 0 }).toEqual(CLEAN);
 });
 
 test("the camera stays behind the player, and pushing forward goes at the opponent", async ({ page }) => {
@@ -583,7 +703,7 @@ test("the camera stays behind the player, and pushing forward goes at the oppone
 	expect(after.apart).toBeLessThan(before.apart - 2);
 	expect(after.toPlayer).toBeLessThan(after.toOpponent);
 	expect((await state(page)).onScreen).toBe(true);
-	// The side-on view is still there for the asking (and is what the title screen's fight uses).
+	// The side-on view is still there for the asking (and is how two people play each other).
 	await page.evaluate(() => {
 		const app = window.__fight?.app;
 		if (app) app.settings.camera = "side";
@@ -595,7 +715,6 @@ test("the camera stays behind the player, and pushing forward goes at the oppone
 test("a super hurl sends them through the city to the far wall, cracks it, and leaves them dazed", async ({ page }) => {
 	// (Across the city, up again and a new fight: some 25 seconds on the software renderer with nothing else running,
 	// so the default 30 was lost to anything else the machine was doing.)
-	test.setTimeout(90_000);
 	// In training the meter is always full.
 	await expect(page.locator(".hud-side.p1 .hud-super")).toHaveClass(/full/);
 	await closeIn(page);
@@ -618,19 +737,16 @@ test("a super hurl sends them through the city to the far wall, cracks it, and l
 		});
 	// Grab, and once they're held, Space.
 	await page.keyboard.press("KeyI", { delay: 40 });
-	await expect.poll(async () => (await read()).mine, { timeout: 10_000 }).toBe("hold");
+	await expect.poll(async () => (await read()).mine).toBe("hold");
 	await page.keyboard.press("Space", { delay: 40 });
-	await expect.poll(async () => (await read()).mine, { timeout: 10_000 }).toBe("superHurl");
+	await expect.poll(async () => (await read()).mine).toBe("superHurl");
 	await expect(page.locator(".hud-callout")).toContainText("SUPER HURL");
 	// They end up against one of the boundary walls, a long way off.
 	await expect
-		.poll(
-			async () => {
-				const s = await read();
-				return Math.max(Math.abs(s.x), Math.abs(s.z)) > s.half - 1;
-			},
-			{ timeout: 20_000 },
-		)
+		.poll(async () => {
+			const s = await read();
+			return Math.max(Math.abs(s.x), Math.abs(s.z)) > s.half - 1;
+		})
 		.toBe(true);
 	await waitTicks(page, 20);
 	const hit = await read();
@@ -643,10 +759,10 @@ test("a super hurl sends them through the city to the far wall, cracks it, and l
 	// The blow that mattered slowed time for a beat.
 	expect(hit.slowed).toBeGreaterThan(0);
 	// Up again, they're dazed.
-	await expect.poll(async () => (await read()).theirs, { timeout: 20_000 }).toBe("stunned");
+	await expect.poll(async () => (await read()).theirs).toBe("stunned");
 	// And a new fight starts with the wall whole.
 	await page.keyboard.press("KeyR");
-	await expect.poll(async () => (await state(page)).tick, { timeout: 15_000 }).toBeLessThan(30);
+	await expect.poll(async () => (await state(page)).tick).toBeLessThan(30);
 	await waitTicks(page, 5);
 	const fresh = await read();
 	expect(fresh.mess.wallDents).toBe(0);
@@ -675,7 +791,10 @@ test("people gather to watch the fight, hold banners up, and lean out of windows
 		});
 	const start = await crowd();
 	expect(start.atWindows).toBe(12);
-	// (Speeded up: a crowd takes a while to gather.)
+	// A good many are there from the start, with their banners up.
+	expect(start.watching).toBeGreaterThan(8);
+	expect(start.banners).toBeGreaterThan(4);
+	// (Speeded up: those at the windows take a while to notice.)
 	await page.evaluate(() => {
 		const app = window.__fight?.app;
 		if (app) app.settings.timeScale = 4;
@@ -701,16 +820,14 @@ test("holding Shift with a direction sprints, and the run-up builds", async ({ p
 	// Sideways across the plaza (toward the opponent would end in a strike's reach too soon).
 	await page.keyboard.down("KeyD");
 	await page.keyboard.down("ShiftLeft");
-	await expect.poll(async () => (await read()).sprint, { timeout: 10_000 }).toBeGreaterThan(25);
+	await expect.poll(async () => (await read()).sprint).toBeGreaterThan(25);
 	const running = await read();
 	expect(running.action).toBe("free");
 	// (Well over their own pace, once clear of whatever bench or bin was in the way.)
-	await expect
-		.poll(async () => (await read()).speed, { timeout: 10_000, intervals: [50] })
-		.toBeGreaterThan(running.own * 1.3);
+	await expect.poll(async () => (await read()).speed, { intervals: [50] }).toBeGreaterThan(running.own * 1.3);
 	// Letting go of Shift: back to their own pace, and the run-up goes.
 	await page.keyboard.up("ShiftLeft");
-	await expect.poll(async () => (await read()).sprint, { timeout: 10_000 }).toBe(0);
+	await expect.poll(async () => (await read()).sprint).toBe(0);
 	expect((await read()).speed).toBeLessThan(running.own * 1.1);
 	await page.keyboard.up("KeyD");
 });
@@ -733,11 +850,11 @@ test("Shift tapped at the opponent dashes in, and a punch lands at the end of it
 	// W is toward them (the camera looks past the player at them).
 	await page.keyboard.down("KeyW");
 	await page.keyboard.press("ShiftLeft", { delay: 30 });
-	await expect.poll(seen, { timeout: 10_000 }).toContain("dash:0 from far");
+	await expect.poll(seen).toContain("dash:0 from far");
 	await page.keyboard.up("KeyW");
 	// (At a few frames a second the dash is all but over in one: pressed on the way or at the end of it, it lands.)
 	await page.keyboard.press("KeyJ", { delay: 30 });
-	await expect.poll(seen, { timeout: 10_000 }).toContain("hit:0");
+	await expect.poll(seen).toContain("hit:0");
 });
 
 test("knocked flying, Shift gets you out of it and back on your feet", async ({ page }) => {
@@ -766,13 +883,13 @@ test("knocked flying, Shift gets you out of it and back on your feet", async ({ 
 		};
 	});
 	const seen = () => page.evaluate(() => (window as unknown as { seen: string[] }).seen);
-	await expect.poll(seen, { timeout: 10_000 }).toContain("hit");
+	await expect.poll(seen).toContain("hit");
 	// Mashed, as anyone would: no stomp comes of it.
 	for (let i = 0; i < 6; i++) await page.keyboard.press("ShiftLeft", { delay: 30 });
-	await expect.poll(seen, { timeout: 10_000 }).toContain("recover:0");
+	await expect.poll(seen).toContain("recover:0");
 	expect(await seen()).not.toContain("knockdown");
 	expect(await seen()).not.toContain("stomp");
-	await expect.poll(async () => (await state(page)).p1.grounded, { timeout: 10_000 }).toBe(true);
+	await expect.poll(async () => (await state(page)).p1.grounded).toBe(true);
 });
 
 test("a building behind the player is never cut open: the camera goes round to where there's room", async ({
@@ -861,7 +978,7 @@ test("a bystander thrown dies where they land, in a pool of blood, until the nex
 	});
 	expect((await read()).dead).toBe(0);
 	await page.keyboard.press("KeyI", { delay: 40 });
-	await expect.poll(async () => (await read()).mine, { timeout: 10_000 }).toBe("carry");
+	await expect.poll(async () => (await read()).mine).toBe("carry");
 	// Held up by the neck: feet off the ground, hanging limp from the fist.
 	const held = await read();
 	expect(held.gripped).toBe(true);
@@ -869,7 +986,7 @@ test("a bystander thrown dies where they land, in a pool of blood, until the nex
 	expect(held.feet).toBeLessThan(0.9);
 	expect(held.limp).toBe(true);
 	await page.keyboard.press("KeyJ", { delay: 40 });
-	await expect.poll(async () => (await read()).dead, { timeout: 15_000 }).toBe(1);
+	await expect.poll(async () => (await read()).dead).toBe(1);
 	const after = await read();
 	expect(after.moods.dead).toBe(1);
 	expect(after.stains).toBeGreaterThan(5);
@@ -879,7 +996,7 @@ test("a bystander thrown dies where they land, in a pool of blood, until the nex
 	expect((await read()).dead).toBe(1);
 	// ...until a new fight, which starts with everybody alive and the street clean.
 	await page.keyboard.press("KeyR");
-	await expect.poll(async () => (await state(page)).tick, { timeout: 15_000 }).toBeLessThan(30);
+	await expect.poll(async () => (await state(page)).tick).toBeLessThan(30);
 	await waitTicks(page, 5);
 	const fresh = await read();
 	expect(fresh.dead).toBe(0);
@@ -888,7 +1005,6 @@ test("a bystander thrown dies where they land, in a pool of blood, until the nex
 });
 
 test("cinematic mode: the AIs fight a match that's made to last", async ({ page }) => {
-	test.setTimeout(120_000);
 	await page.goto(TITLE);
 	await page.waitForFunction(() => window.__fight?.ready === true);
 	// (The fight behind the title is watched from behind one of its fighters, as every fight is now.)
@@ -962,23 +1078,33 @@ test("tearing through cuts a car in two and goes through a building's wall", asy
 				broken: app.view.displacedChunks,
 			};
 		});
+	/**
+	 * A tear from (x, z) along x, `way` 1 or −1: put there facing that way with U pressed, all before the page's next
+	 * frame. (They turn back to their opponent, so on a slow machine a key pressed after that came too late.)
+	 */
+	const tear = (x: number, z: number, way: number) =>
+		page.evaluate(
+			([px, pz, to]) => {
+				const app = window.__fight?.app;
+				if (!app) throw new Error("game not ready");
+				const [a, b] = app.sim.fighters;
+				a.pos.x = px;
+				a.pos.z = pz;
+				a.facing = (to * Math.PI) / 2;
+				a.tearRest = 0;
+				// (The opponent well out of the way.)
+				b.pos.x = 0;
+				b.pos.z = 12;
+				for (const type of ["keydown", "keyup"]) window.dispatchEvent(new KeyboardEvent(type, { code: "KeyU" }));
+			},
+			[x, z, way] as const,
+		);
 	await waitTicks(page, 10);
-	// Beside the first car (parked at 12.5, −5.5), the opponent well out of the way; and through it.
-	await page.evaluate(() => {
-		const app = window.__fight?.app;
-		if (!app) throw new Error("game not ready");
-		const [a, b] = app.sim.fighters;
-		a.pos.x = 9.5;
-		a.pos.z = -5.5;
-		b.pos.x = 0;
-		b.pos.z = 12;
-		// (Straight at it, whichever way the camera happens to be looking.)
-		a.facing = Math.PI / 2;
-	});
+	// Beside the first car (parked at 12.5, −5.5); and through it.
 	expect((await read()).apart).toBe(0);
 	expect((await read()).drawnCut).toBe(0);
-	await page.keyboard.press("KeyU", { delay: 40 });
-	await expect.poll(async () => (await read()).sliced, { timeout: 10_000 }).toBe(true);
+	await tear(9.5, -5.5, 1);
+	await expect.poll(async () => (await read()).sliced).toBe(true);
 	await expect(page.locator(".hud-callout")).toContainText(/SLICED|TEAR/);
 	await waitTicks(page, 90);
 	const cut = await read();
@@ -991,22 +1117,8 @@ test("tearing through cuts a car in two and goes through a building's wall", asy
 	expect(cut.inTheWay).toBe(true);
 	expect(cut.burning).toBe(false);
 	// And into the corner shop through its east wall (at x = −14), leaving a hole.
-	await page.evaluate(() => {
-		const app = window.__fight?.app;
-		if (!app) throw new Error("game not ready");
-		const a = app.sim.fighters[0];
-		a.pos.x = -11.5;
-		a.pos.z = -19;
-		a.facing = -Math.PI / 2;
-		a.tearRest = 0;
-	});
-	await waitTicks(page, 5);
-	await page.evaluate(() => {
-		const a = window.__fight?.app.sim.fighters[0];
-		if (a) a.facing = -Math.PI / 2;
-	});
-	await page.keyboard.press("KeyU", { delay: 40 });
-	await expect.poll(async () => (await read()).x, { timeout: 10_000 }).toBeLessThan(-15);
+	await tear(-11.5, -19, -1);
+	await expect.poll(async () => (await read()).x).toBeLessThan(-15);
 	const inside = await read();
 	expect(inside.broken).toBeGreaterThan(3);
 	expect(Math.abs(inside.z + 19)).toBeLessThan(1);
@@ -1027,9 +1139,6 @@ test("N claps: the shockwave hurls the opponent, and the big moves show their re
 				programs: app.view.shaderPrograms,
 			};
 		});
-	// (Without a graphics card a clap's wreckage is slow going: nothing here is in a hurry.)
-	test.setTimeout(120_000);
-	const slow = { timeout: 30_000 };
 	await waitTicks(page, 10);
 	// The dummy four metres in front: in reach of a clap barely held, which breaks little.
 	await page.evaluate(() => {
@@ -1041,44 +1150,60 @@ test("N claps: the shockwave hurls the opponent, and the big moves show their re
 	});
 	await waitTicks(page, 5);
 	const mine = (id: string) => page.locator(`.hud-side.p1 .hud-power.${id}`);
-	// Three icons a side: the player's with their keys, all ready (in training the super meter is always full).
-	for (const id of ["tear", "clap", "hurl"]) await expect(mine(id)).toHaveClass(/ready/);
+	// Four icons a side: the player's with their keys, all ready (in training the super meter is always full).
+	for (const id of ["tear", "clap", "burst", "hurl"]) await expect(mine(id)).toHaveClass(/ready/);
 	await expect(mine("clap").locator("kbd")).toHaveText("N");
 	await expect(mine("clap").locator("kbd")).toBeVisible();
-	await expect(page.locator(".hud-side.p2 .hud-power")).toHaveCount(3);
+	await expect(page.locator(".hud-side.p2 .hud-power")).toHaveCount(4);
 	await expect(page.locator(".hud-side.p2 .hud-power.clap kbd")).toBeHidden();
 
 	// Held: it gathers. Let go: the wave goes out, and the dummy is hurt and hurled.
 	const before = await read();
 	await page.keyboard.down("KeyN");
-	await expect(mine("clap")).toHaveClass(/doing/, slow);
+	await expect(mine("clap")).toHaveClass(/doing/);
 	await waitTicks(page, 14);
 	await page.keyboard.up("KeyN");
-	await expect.poll(async () => (await read()).hp, slow).toBeLessThan(before.hp);
+	await expect.poll(async () => (await read()).hp).toBeLessThan(before.hp);
 	// Now it rests: the icon says so, with the seconds left, and N does nothing.
-	await expect(mine("clap")).toHaveClass(/resting/, slow);
+	await expect(mine("clap")).toHaveClass(/resting/);
 	await expect(mine("clap").locator(".hud-power-n")).toHaveText(/^[1-6]$/);
-	await waitTicks(page, 60, 60_000);
+	await waitTicks(page, 60);
 	const after = await read();
 	expect(Math.hypot(after.x - before.x, after.z - before.z)).toBeGreaterThan(1.5);
 	expect(after.clapRest).toBeGreaterThan(60);
 	const hp = after.hp;
+	/** The super meter as it is in a match, with this much in it. */
+	const meter = (left: number) =>
+		page.evaluate((left) => {
+			const app = window.__fight?.app;
+			if (!app) throw new Error("game not ready");
+			app.sim.rules.freeSuper = false;
+			app.sim.fighters[0].super = left;
+		}, left);
+	await meter(0);
 	await page.keyboard.press("KeyN", { delay: 40 });
-	await waitTicks(page, 40, 60_000);
+	await waitTicks(page, 40);
 	expect((await read()).hp).toBe(hp);
+	expect((await read()).clapRest).toBeLessThan(after.clapRest);
+	// With a part of the super meter to pay for it, it can be had again at once: its icon says so, and it is.
+	await meter(0.5);
+	await expect(mine("clap")).toHaveClass(/pays/);
+	const resting = (await read()).clapRest;
+	await page.keyboard.press("KeyN", { delay: 40 });
+	await expect.poll(async () => (await read()).clapRest).toBeGreaterThan(resting);
+	expect(await page.evaluate(() => window.__fight?.app.sim.fighters[0].super)).toBeLessThan(0.3);
 	// Nothing was built to draw it.
 	expect((await read()).programs).toBe(before.programs);
 	// The tear rests on its own, and its icon shows that too.
 	await expect(mine("tear")).toHaveClass(/ready/);
 	await page.keyboard.press("KeyU", { delay: 40 });
-	await expect.poll(async () => (await read()).tearRest, slow).toBeGreaterThan(0);
-	await expect(mine("tear")).toHaveClass(/doing|resting/, slow);
+	await expect.poll(async () => (await read()).tearRest).toBeGreaterThan(0);
+	await expect(mine("tear")).toHaveClass(/doing|resting/);
 });
 
 test("movies: the Movies menu lists the scenes, and one plays to its script with the director's camera", async ({
 	page,
 }) => {
-	test.setTimeout(120_000);
 	await page.goto(TITLE);
 	await page.waitForFunction(() => window.__fight?.ready === true);
 	await page.getByRole("button", { name: "Movies" }).click();
@@ -1102,13 +1227,13 @@ test("movies: the Movies menu lists the scenes, and one plays to its script with
 			};
 		});
 	// (Its frame goes up with the first picture drawn of it, a moment after it starts.)
-	await expect.poll(async () => (await read()).frame, { timeout: 10_000 }).toBe(true);
+	await expect.poll(async () => (await read()).frame).toBe(true);
 	const start = await read();
 	expect(start.directing).toBe(true);
 	expect(start.hud).toBe(true);
 	// The script's first beat is shot as it says, and nobody can be knocked out before its finish.
 	expect(start.noKo).toBeGreaterThan(1e9);
-	await expect.poll(async () => (await read()).shot, { timeout: 20_000 }).toBe("establishing");
+	await expect.poll(async () => (await read()).shot).toBe("establishing");
 	// It goes on to the next beats.
 	await expect.poll(async () => (await read()).beat, { timeout: 60_000 }).toBeGreaterThanOrEqual(2);
 	// Esc pauses it, and the menu can start it again from the top.

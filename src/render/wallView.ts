@@ -1,9 +1,11 @@
 import * as THREE from "three/webgpu";
+import { KERB } from "../anim/kerbs";
 import { type RebarPatch, rebarRuns, type Scar, WALL_DENTS, type WallDents, type WallFace } from "../anim/wallDents";
 import type { Debris, Throw } from "./debris";
 import { craterTexture } from "./effects";
 import { look } from "./look";
 import { crackMaterial } from "./street";
+import { changed } from "./uploads";
 import { rebarMaterial, wallMaterial } from "./wallMaterial";
 import { wallCracks } from "./wallPaint";
 
@@ -115,7 +117,9 @@ export class WallView {
 				for (let i = 0; i <= face.nu; i++) {
 					const k = j * row + i;
 					const u = -face.length / 2 + (i / face.nu) * face.length;
-					position.setXYZ(k, face.x + face.tx * u, face.base + (j / face.nv) * face.height, face.z + face.tz * u);
+					// (Its foot goes on down to the road, which is drawn a kerb lower than the floor the wall stands on.)
+					const y = face.base + (j === 0 ? -KERB.down - 0.02 : (j / face.nv) * face.height);
+					position.setXYZ(k, face.x + face.tx * u, y, face.z + face.tz * u);
 					normal.setXYZ(k, face.nx, 0, face.nz);
 				}
 			}
@@ -123,7 +127,6 @@ export class WallView {
 			const strips = Math.ceil(face.nu / STRIP);
 			const most = face.nu * face.nv * 6;
 			const index = new THREE.BufferAttribute(count > 65535 ? new Uint32Array(most) : new Uint16Array(most), 1);
-			for (const a of [position, normal, color, index]) a.setUsage(THREE.DynamicDrawUsage);
 			const geo = new THREE.BufferGeometry();
 			geo.setAttribute("position", position);
 			geo.setAttribute("normal", normal);
@@ -332,14 +335,10 @@ export class WallView {
 				}
 			}
 		}
-		// (Only the rows that changed go up to the graphics card: a face is some 47,000 points. The ranges pile up
-		// until it's next drawn, which clears them.)
-		const from = Math.max(0, j0 - 1) * row * 3;
-		const rows = Math.min(face.nv, j1 + 1) - Math.max(0, j0 - 1) + 1;
-		for (const a of [position, normal, color]) {
-			a.addUpdateRange((from / 3) * a.itemSize, rows * row * a.itemSize);
-			a.needsUpdate = true;
-		}
+		// (Only the rows that changed go up to the graphics card: a face is some 47,000 points.)
+		const from = Math.max(0, j0 - 1);
+		const rows = Math.min(face.nv, j1 + 1) - from + 1;
+		for (const a of [position, normal, color]) changed(a, from * row, rows * row);
 		// (Its triangles are laid to follow the breaks, so they're laid again whenever any of it is broken.)
 		if (restitch || sheet.fine.some((f) => f)) this.stitch(sheet);
 	}
@@ -461,7 +460,6 @@ class Bars {
 		this.uv = new THREE.BufferAttribute(new Float32Array(n * 2), 2);
 		// (Fewer than 65,536 points: an index of 16 bits.)
 		this.index = new THREE.BufferAttribute(new Uint16Array(MOST_RINGS * SIDES * 6), 1);
-		for (const a of [this.position, this.normal, this.color, this.uv, this.index]) a.setUsage(THREE.DynamicDrawUsage);
 		const g = this.geometry;
 		g.setAttribute("position", this.position);
 		g.setAttribute("normal", this.normal);
@@ -587,19 +585,11 @@ class Bars {
 				ring += count;
 			}
 		}
-		for (const [a, size] of [
-			[this.position, 3],
-			[this.normal, 3],
-			[this.color, 4],
-			[this.uv, 2],
-		] as const) {
-			a.clearUpdateRanges();
-			if (ring > 0) a.addUpdateRange(0, ring * SIDES * size);
-			a.needsUpdate = true;
+		// (With none bared there's nothing drawn, so nothing to send.)
+		if (n > 0) {
+			for (const a of [this.position, this.normal, this.color, this.uv]) changed(a, 0, ring * SIDES);
+			changed(this.index, 0, n);
 		}
-		this.index.clearUpdateRanges();
-		if (n > 0) this.index.addUpdateRange(0, n);
-		this.index.needsUpdate = true;
 		this.drawn = n;
 		this.geometry.setDrawRange(0, n);
 	}

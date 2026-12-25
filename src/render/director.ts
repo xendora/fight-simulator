@@ -11,6 +11,8 @@ export interface Framing {
 	look: Vec3;
 	fov: number;
 	roll: number;
+	/** What it looks at is this far to one side of the picture's middle (-1: its left edge, 1: its right). */
+	aside?: number;
 }
 
 /** What a shot is framed on: each fighter's feet and height, and anything flying. */
@@ -24,6 +26,8 @@ export interface Subjects {
 	/** The nearer fist of each, as drawn; and for one lying knocked out, the way their face looks. */
 	fists?: readonly [Readonly<Vec3>, Readonly<Vec3>];
 	gaze?: readonly [Readonly<Vec3> | null, Readonly<Vec3> | null];
+	/** The way each faces (if known: else it's toward the other one). */
+	facing?: readonly [{ x: number; z: number }, { x: number; z: number }];
 	/** A fighter flying from a super hurl: the way they're going (null: nobody). */
 	flying: readonly [{ x: number; z: number } | null, { x: number; z: number } | null];
 }
@@ -52,7 +56,7 @@ export const DIRECTING = {
 	impactEvery: 2.5,
 	/** Someone knocked down: a low shot on them, this long. */
 	downFor: 1.8,
-	/** A blast, a building coming down, a thunderclap: wide, this long. */
+	/** A blast, a building coming down, a thunderclap, a fault line: wide, this long. */
 	wideFor: 2.2,
 	/** After a flight ends, it stays behind the one who flew this long. */
 	flightAfter: 1,
@@ -60,8 +64,16 @@ export const DIRECTING = {
 	minShot: 0.9,
 	/** The camera keeps this far in front of a wall (it never goes into one, and nothing is ever cut away). */
 	margin: 0.35,
+	/** And so much room over a lump of rubble or a piece of furniture, and beside it. */
+	beside: 0.15,
 	/** And no nearer its subject than this, if a wall pushes it in: then it tries the other side. */
 	nearest: 1.1,
+	/** To get in front of something in the way it comes nearer than that, but not than this. */
+	least: 0.6,
+	/** Pushed in nearer than `nearest`, and to less than this share of how far off it was to be, it's no shot of them any more. */
+	pushed: 0.7,
+	/** A face is there to be looked at with their head up at least this share of their height: lying there, it isn't. */
+	up: 0.5,
 	/** The lowest it goes (above the street). */
 	floor: 0.3,
 	/** How quickly it follows its subjects within a shot (1/s): where it is, and where it looks. */
@@ -101,7 +113,7 @@ export interface Cutting {
 	/** Someone knocked down: this shot of them, this long. */
 	downShot: ShotKind;
 	downFor: number;
-	/** A blast, a building coming down, a thunderclap. */
+	/** A blast, a building coming down, a thunderclap, a fault line. */
 	wideShot: ShotKind;
 	wideFor: number;
 	minShot: number;
@@ -239,6 +251,8 @@ interface Take {
 	baseZ: number;
 	/** Scripted (from the shot list), not the director's own. */
 	scripted: boolean;
+	/** As the script asked for it: a shot of a face waits for whoever's lying there to be up (see `faceDown`). */
+	waits?: boolean;
 	/** For a blow: the point it landed and the way it was going, and how near and how tight to see it from. */
 	at?: Vec3;
 	reach?: number;
@@ -271,10 +285,10 @@ export function frameShot(take: Readonly<Take>, s: Readonly<Subjects>): Framing 
 	const pz = fx * take.side;
 	const mid = { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2, z: (a.z + b.z) / 2 };
 	const chest = (p: Readonly<Vec3>, h: number) => ({ x: p.x, y: p.y + h * 0.62, z: p.z });
-	const turn = (angle: number) => {
+	const turn = (angle: number, from = { x: fx, z: fz }) => {
 		const c = Math.cos(angle * take.side);
 		const sn = Math.sin(angle * take.side);
-		return { x: fx * c - fz * sn, z: fx * sn + fz * c };
+		return { x: from.x * c - from.z * sn, z: from.x * sn + from.z * c };
 	};
 	const t = take.t;
 	switch (take.kind) {
@@ -433,6 +447,31 @@ export function frameShot(take: Readonly<Take>, s: Readonly<Subjects>): Framing 
 				roll: 0,
 			};
 		}
+		case "entrance": {
+			// (The round's being called across the middle.)
+			const w = turn(26 * DEG);
+			const r = ah * (2.1 - 0.12 * Math.min(1, t));
+			return {
+				eye: { x: a.x + w.x * r, y: a.y + ah * 0.4, z: a.z + w.z * r },
+				look: { x: a.x, y: a.y + ah * 0.62, z: a.z },
+				fov: 40,
+				roll: 0,
+				aside: take.on === 0 ? -0.42 : 0.42,
+			};
+		}
+		case "victor": {
+			// (Whoever they beat may be lying right there: seen over them, not through them. And somewhere else than they
+			// were last seen: it's from in front of the one who's won.)
+			const u = smooth(Math.min(1, t / 3.5));
+			const w = turn((40 - 18 * u) * DEG, s.facing?.[take.on]);
+			const r = ah * (2.35 - 0.35 * u);
+			return {
+				eye: { x: a.x + w.x * r, y: a.y + ah * 0.36, z: a.z + w.z * r },
+				look: { x: a.x, y: a.y + ah * 0.58, z: a.z },
+				fov: 40,
+				roll: 0,
+			};
+		}
 		case "eyes": {
 			const down = s.gaze?.[take.on];
 			if (down && s.heads) {
@@ -514,7 +553,7 @@ export function frameShot(take: Readonly<Take>, s: Readonly<Subjects>): Framing 
 	}
 }
 
-/** Something standing in the street that would hide a fighter: an upright box (a car, a crate, a bystander). */
+/** Something that would hide a fighter and isn't a wall: an upright box (a car, a crate, a bystander, a lump of rubble). */
 export interface Blocker {
 	x: number;
 	z: number;
@@ -601,11 +640,29 @@ export function placeClear(f: Framing, sight: Sight | null, blocked?: Sight | nu
 			return l;
 		}
 	}
-	// (Nothing clear: in front of it, however close.)
+	// (Nothing clear: in front of it, however close. But not on top of them: then it stays, for another shot to be found.)
+	if (keep * len < DIRECTING.least) return keep * len;
 	f.eye.x = f.look.x + (f.eye.x - f.look.x) * keep;
 	f.eye.y = f.look.y + (f.eye.y - f.look.y) * keep;
 	f.eye.z = f.look.z + (f.eye.z - f.look.z) * keep;
 	return keep * len;
+}
+
+/** How far off a shot is from what it looks at. */
+const lengthOf = ({ eye, look }: Readonly<Framing>): number =>
+	Math.hypot(eye.x - look.x, eye.y - look.y, eye.z - look.z) || 1;
+
+/** Has what's in the way pushed a shot right up against who it's about (from `far` off to `len`)? */
+const isPushed = (len: number, far: number): boolean => len < DIRECTING.nearest && len < far * DIRECTING.pushed;
+
+/** Shots of a face, from where it is with them on their feet. */
+const FACES: ReadonlySet<ShotKind> = new Set<ShotKind>(["eyes", "closeUp"]);
+
+/** Is this a shot of a face that isn't up there to be seen? (Of somebody knocked out there's one from over them: see "eyes".) */
+function faceDown(kind: ShotKind, on: 0 | 1, s: Readonly<Subjects>): boolean {
+	const head = s.heads?.[on];
+	if (!head || !FACES.has(kind) || (kind === "eyes" && s.gaze?.[on])) return false;
+	return head.y - s.feet[on].y < s.height[on] * DIRECTING.up;
 }
 
 /** The walls alone (see `placeClear`). */
@@ -648,6 +705,8 @@ export class Director {
 	/** How hard the picture is shaking (metres), and the time it shakes by. */
 	private shaking = 0;
 	private clock = 0;
+	/** How much of it the player wants, 0 to 1 (Options: "Camera shake"). */
+	shake = 1;
 	/** The side a profile is shot from, kept from one to the next (so they don't swap sides on screen). */
 	private axis: 1 | -1 = 1;
 	private take: Take | null = null;
@@ -667,9 +726,12 @@ export class Director {
 	private readonly look: Vec3 = { x: 0, y: 0, z: 0 };
 	private fov = 45;
 	private roll = 0;
+	private aside = 0;
 	private snap = true;
 	/** Seconds the shot has gone without seeing who it's about (it cuts to one that can, before long). */
 	private hidden = 0;
+	/** There was no shot of them to be had but from right on top of them, or from behind something. */
+	private cramped = false;
 
 	/** Back to the start, for a new movie. */
 	reset(): void {
@@ -702,6 +764,7 @@ export class Director {
 			on: shot.on ?? who,
 			hold: (shot.hold ?? MOVIE.hold) + (this.cutting.linger ?? 0),
 			scripted: true,
+			waits: true,
 		});
 	}
 
@@ -760,7 +823,10 @@ export class Director {
 				this.cut({ kind: this.cutting.downShot, on: e.who, hold: this.cutting.downFor, scripted: false });
 			} else if (
 				free &&
-				(e.type === "explosion" || e.type === "clap" || (e.type === "collapse" && e.landed && e.strength >= 0.5))
+				(e.type === "explosion" ||
+					e.type === "clap" ||
+					e.type === "fault" ||
+					(e.type === "collapse" && e.landed && e.strength >= 0.5))
 			) {
 				this.cut({ kind: this.cutting.wideShot, on: this.striker, hold: this.cutting.wideFor, scripted: false });
 			}
@@ -804,16 +870,23 @@ export class Director {
 		// The director's own next shot, once this one has run its length.
 		if (!this.pending && !this.ended && (!take || this.since >= take.hold)) this.next();
 		// (No cut sooner than `minShot` after the last, but for the knockout's: a beat over quickly waits a moment for its shot.)
-		if (this.pending && (!take || this.ended || this.since >= this.cutting.minShot)) this.start(this.pending, s);
+		// (And the script's shot of a face waits for whoever's lying there to be up again.)
+		const next = this.pending;
+		const waits = !!take && !!next?.waits && faceDown(next.kind, next.on, s);
+		if (next && !waits && (!take || this.ended || this.since >= this.cutting.minShot)) this.start(next, s);
 		const now = this.take;
 		if (!now) return;
 		const want = frameShot(now, s);
-		placeClear(want, this.sight, this.blocked);
-		// Lost sight of them (gone through a wall, behind a van) for more than a moment: another shot.
-		this.hidden = this.sees(want.eye, now, s) ? 0 : this.hidden + dt;
+		const far = lengthOf(want);
+		const pushed = isPushed(placeClear(want, this.sight, this.blocked), far) && !this.cramped;
+		// Lost sight of them (gone through a wall, behind a van, off their feet in a shot of their face), or right on top
+		// of them, for more than a moment: another shot.
+		const seen = this.sees(want.eye, now, s) && !faceDown(now.kind, now.on, s);
+		this.hidden = seen && !pushed ? 0 : this.hidden + dt;
 		// (Even the script's own shot: the nearest one that sees them, for what's left of its hold.)
 		if (this.hidden > DIRECTING.lost && !this.pending) {
-			if (this.holding()) this.cut({ ...now, hold: Math.max(this.cutting.minShot, now.hold - this.since) });
+			if (this.holding())
+				this.cut({ ...now, waits: false, hold: Math.max(this.cutting.minShot, now.hold - this.since) });
 			else if (!this.ended) this.next();
 			else this.cut({ ...now });
 		}
@@ -822,6 +895,7 @@ export class Director {
 			Object.assign(this.look, want.look);
 			this.fov = want.fov;
 			this.roll = want.roll;
+			this.aside = want.aside ?? 0;
 			this.snap = false;
 		} else {
 			// (A flight is fast: it keeps right up with it.)
@@ -843,13 +917,18 @@ export class Director {
 		placeClear(placed, this.sight);
 		Object.assign(this.eye, placed.eye);
 		// A blow shakes the picture (a few centimetres, gone in a moment).
-		const a = still ? 0 : this.shaking;
+		const a = still ? 0 : this.shaking * this.shake;
 		const c = this.clock;
 		const jx = a * (Math.sin(c * 71) + 0.6 * Math.sin(c * 43 + 1)) * 0.6;
 		const jy = a * (Math.sin(c * 59 + 2) + 0.6 * Math.sin(c * 37)) * 0.6;
 		camera.position.set(this.eye.x + jx, this.eye.y + jy, this.eye.z);
 		camera.up.set(0, 1, 0);
 		camera.lookAt(this.look.x + jx * 0.5, this.look.y + jy * 0.5, this.look.z);
+		// (Looking past them, not at them: worked out with them in the middle, so that a wall beside them is nothing to it.)
+		if (this.aside !== 0) {
+			const across = Math.tan((this.fov * DEG) / 2) * camera.aspect;
+			camera.rotateOnWorldAxis(camera.up, Math.atan(this.aside * across));
+		}
 		if (this.roll !== 0) camera.rotateZ(this.roll);
 		if (Math.abs(camera.fov - this.fov) > 0.01) {
 			camera.fov = this.fov;
@@ -885,17 +964,25 @@ export class Director {
 			baseX = this.take?.baseX ?? 1;
 			baseZ = this.take?.baseZ ?? 0;
 		}
-		const tryShot = (kind: ShotKind, on: 0 | 1, side: 1 | -1): { take: Take; room: number; seen: boolean } => {
+		interface Choice {
+			take: Take;
+			room: number;
+			seen: boolean;
+			pushed: boolean;
+		}
+		const tryShot = (kind: ShotKind, on: 0 | 1, side: 1 | -1): Choice => {
 			// Under a ceiling there's no shot from high above: one from beside them instead.
 			const k = FROM_ABOVE.has(kind) && this.underRoof(s.feet[on], s.height[on]) ? "lowAngle" : kind;
 			const take: Take = { ...p, kind: k, on, t: 0, side, baseX, baseZ };
 			const f = frameShot(take, s);
-			const want = Math.hypot(f.eye.x - f.look.x, f.eye.y - f.look.y, f.eye.z - f.look.z) || 1;
+			const want = lengthOf(f);
 			const height = f.eye.y;
 			// (Having to rise over something in the way counts against a side: the shot isn't what was asked.)
 			const rose = (y: number) => (y - height > 0.5 ? 0.8 : 1);
-			const room = (placeClear(f, this.sight, this.blocked) / want) * rose(f.eye.y);
-			return { take, room, seen: this.sees(f.eye, take, s) };
+			const len = placeClear(f, this.sight, this.blocked);
+			const room = (len / want) * rose(f.eye.y);
+			const seen = this.sees(f.eye, take, s) && !faceDown(k, on, s);
+			return { take, room, seen, pushed: isPushed(len, want) };
 		};
 		// (Alternate which side is tried first, so the cuts don't all come from one side of the street.)
 		// (A profile keeps to the side the last was shot from: crossing the line would swap them on screen.)
@@ -912,20 +999,23 @@ export class Director {
 			["closeUp", p.on],
 			["lowAngle", other],
 		];
-		type Choice = ReturnType<typeof tryShot>;
 		// Of two sides: the first if it has the room, otherwise the roomier.
 		const better = (one: Choice, two: Choice) => (one.room >= 0.95 || one.room + 0.05 >= two.room ? one : two);
-		let pick: Choice | null = null;
-		let fallback: Choice | null = null;
+		const of = (good: Choice[]) => (good.length === 2 ? better(good[0] as Choice, good[1] as Choice) : good[0]);
+		// (With none that sees them from any way off, from right by them; and with none of those either, the one asked for.)
+		let pick: Choice | undefined;
+		let near: Choice | undefined;
+		let fallback: Choice | undefined;
 		for (const [kind, on] of choices) {
-			const [one, two] = sides.map((side) => tryShot(kind, on, side)) as [Choice, Choice];
-			fallback ??= better(one, two);
-			const seen = [one, two].filter((c) => c.seen);
-			if (seen.length === 0) continue;
-			pick = seen.length === 2 ? better(one, two) : (seen[0] as Choice);
-			break;
+			const both = sides.map((side) => tryShot(kind, on, side));
+			const seen = both.filter((c) => c.seen);
+			fallback ??= of(both);
+			near ??= of(seen);
+			pick = of(seen.filter((c) => !c.pushed));
+			if (pick) break;
 		}
-		this.take = ((pick ?? fallback) as Choice).take;
+		this.cramped = !pick;
+		this.take = ((pick ?? near ?? fallback) as Choice).take;
 		if (this.take.kind === "profile") this.axis = this.take.on === 0 ? this.take.side : (-this.take.side as 1 | -1);
 		this.hidden = 0;
 		this.since = 0;
@@ -936,16 +1026,20 @@ export class Director {
 	/**
 	 * Can a camera at `eye` see who the shot is about (their chest, past walls
 	 * and whatever stands in the street)? Both of them for a shot of the two,
-	 * the one it's on otherwise.
+	 * the one it's on otherwise. (As low as they are just now: somebody lying
+	 * there, or down on a knee, isn't to be seen over what hides them.)
 	 */
 	private sees(eye: Readonly<Vec3>, take: Readonly<Take>, s: Readonly<Subjects>): boolean {
 		const both = TWO_SHOTS.has(take.kind);
 		for (const i of [0, 1] as const) {
 			if (!both && i !== take.on) continue;
 			const f = s.feet[i];
-			const chest = { x: f.x, y: f.y + s.height[i] * 0.62, z: f.z };
+			const up = s.height[i] * 0.62;
+			const head = s.heads?.[i].y ?? Number.POSITIVE_INFINITY;
+			const chest = { x: f.x, y: Math.min(f.y + up, Math.max(f.y + up / 3, head - s.height[i] * 0.2)), z: f.z };
 			if (this.sight && this.sight(eye, chest) < 0.97) return false;
-			if (this.blocked && this.blocked(eye, chest) < 0.97) return false;
+			// (From them to it: what they're up against doesn't hide them, and what the camera's up against does.)
+			if (this.blocked && this.blocked(chest, eye) < 1) return false;
 		}
 		return true;
 	}

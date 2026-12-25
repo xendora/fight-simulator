@@ -1,7 +1,9 @@
 import * as THREE from "three/webgpu";
 import { fractured } from "./fracture";
+import type { InPicture } from "./inPicture";
 import { look, muted } from "./look";
 import { Dress, rubbleMaterial, type Stuff } from "./rubble";
+import { changed } from "./uploads";
 
 /** Bits of debris about at once: the oldest are taken up for the next. (A wall coming down leaves a good many: see `CityView.onDust`.) */
 const MAX_BITS = 2400;
@@ -12,12 +14,13 @@ const DEAD = 0.9;
 /** How hard the ground drags a bit sliding over it (as a share of gravity), and how much of its speed a bounce takes along the ground. */
 const FRICTION = 0.75;
 const SCUFF = 0.72;
+/** The ground higher by so much where it's sliding to (m), and by so much for each metre there: a step, and it's up against it. */
+const STEP = { from: 0.05, steep: 1.5 };
+/** How quickly the air stops a sheet of paper (1/s). */
+const AIR = 1.4;
 /** Slower than this along the ground (m/s), a bit tips over onto its broadest face and lies there; it takes about this long (s). */
 const SETTLE = 0.5;
 const TIP = 0.16;
-
-/** What a bit is: a knocked-about lump, a splinter or shard (long and thin), grit, or a flat piece of slab or paving. */
-export type BitShape = "lump" | "splinter" | "grit" | "slab";
 
 /** One bit to throw: where from, how fast which way, how big, its colour, and its shape. */
 export interface Throw {
@@ -33,6 +36,8 @@ export interface Throw {
 	flat: number;
 	/** How fast it tumbles (rad/s). */
 	spin: number;
+	/** The fastest it falls (m/s), if the air holds it up: a sheet of paper comes down slowly, and not far off. */
+	float?: number;
 	color: THREE.Color;
 	/** What it is (see `rubble.ts`): broken concrete if it doesn't say. */
 	stuff?: Stuff;
@@ -50,15 +55,25 @@ interface Bit {
 	wx: number;
 	wy: number;
 	wz: number;
+	/** The fastest it falls (see `Throw.float`). */
+	float: number;
 	/** Its half sizes along its own axes. */
 	hx: number;
 	hy: number;
 	hz: number;
-	/** In the air, sliding, tipping over onto its broadest face (seconds into it), or lying still. */
-	moving: boolean;
+	/** Tipping over onto its broadest face: seconds into it (less than 0: it isn't yet). */
 	tipping: number;
 	/** The way it lies once it's down (its broadest face on the ground). */
 	rest: THREE.Quaternion | null;
+	/** How it looks. */
+	color: THREE.Color;
+	stuff: Stuff;
+}
+
+/** Which places of the mesh something has changed in since that was last sent: from the first of them to past the last. */
+interface Span {
+	from: number;
+	to: number;
 }
 
 const UP = new THREE.Vector3(0, 1, 0);
@@ -73,7 +88,9 @@ const rnd = (a: number, b: number) => a + Math.random() * (b - a);
  * it). Purely for show: the bits touch nothing but the ground.
  *
  * One instanced mesh, built once; a new burst only moves bits that already
- * exist, so nothing is made when something breaks.
+ * exist, so nothing is made when something breaks. Its instances are those
+ * of them that can be seen just now, or their shadows (`look`): in a street
+ * that has had a good deal knocked down that's not half of what lies there.
  */
 export class Debris {
 	readonly mesh: THREE.InstancedMesh;
@@ -81,6 +98,8 @@ export class Debris {
 	private next = 0;
 	/** How many are still in the air or settling. */
 	private moving = 0;
+	/** Which of them are: in the air, sliding, or tipping over (1), and not lying still (0). */
+	private readonly stirring = new Uint8Array(MAX_BITS);
 	/** The ground as it was when the bits lying on it were last set down on it. */
 	private groundSeen = -1;
 	private readonly m = new THREE.Matrix4();
@@ -90,19 +109,24 @@ export class Debris {
 	private readonly turn = new THREE.Quaternion();
 	private readonly tint = new THREE.Color();
 	private readonly base = new THREE.Color();
-	/** What each bit is made of, how big it is, and its colour (see `rubble.ts`). */
+	/** What each instance is made of, how big it is, and its colour (see `rubble.ts`). */
 	private readonly dress: Dress;
+	/** Where each bit is, and the furthest any of it is from there: what's asked of all of them, every frame (`look`). */
+	private readonly spots = new Float32Array(MAX_BITS * 4);
+	/** Which of the mesh's instances each bit is (-1: none), and which bit each of those is. */
+	private readonly places = new Int16Array(MAX_BITS).fill(-1);
+	private readonly drawn: number[] = [];
+	/** The instances that are somewhere else than they were, and those that are another bit. */
+	private readonly moved: Span = { from: MAX_BITS, to: 0 };
+	private readonly dressed: Span = { from: MAX_BITS, to: 0 };
 
 	constructor() {
 		// (Each bit drawn as what it is (`rubble.ts`: the material rubble and furniture are drawn in, so its shader
 		// program), its colour its own: an instance's colour tints it.)
 		// (A chip of broken stone, sharp-edged: each scaled and turned its own way, no two bits look alike.)
 		this.mesh = new THREE.InstancedMesh(fractured(11, 4), rubbleMaterial(), MAX_BITS);
-		this.dress = new Dress(this.mesh);
-		this.m.makeScale(0, 0, 0);
-		for (let i = 0; i < MAX_BITS; i++) this.mesh.setMatrixAt(i, this.m);
-		// (Always at least one drawn, of no size, so its shader is ready before anything breaks.)
-		this.mesh.count = 1;
+		this.dress = new Dress(this.mesh, true);
+		this.send();
 		this.mesh.castShadow = true;
 		this.mesh.receiveShadow = true;
 		this.mesh.frustumCulled = false;
@@ -122,12 +146,21 @@ export class Debris {
 	/** Sweep it all up (a new fight). */
 	reset(): void {
 		this.bits.length = 0;
+		this.places.fill(-1);
+		this.drawn.length = 0;
 		this.next = 0;
 		this.moving = 0;
-		this.m.makeScale(0, 0, 0);
-		this.mesh.setMatrixAt(0, this.m);
-		this.mesh.count = 1;
-		this.mesh.instanceMatrix.needsUpdate = true;
+		this.send();
+	}
+
+	/** Have one drawn (of no size) with none lying about, so its shader is ready before anything breaks: see `GameView.warmUp`. */
+	showExtras(on: boolean): void {
+		if (this.drawn.length > 0) return;
+		this.mesh.setMatrixAt(0, this.m.makeScale(0, 0, 0));
+		widen(this.moved, 0);
+		this.send();
+		this.mesh.count = on ? 1 : 0;
+		this.mesh.visible = on;
 	}
 
 	/**
@@ -209,12 +242,14 @@ export class Debris {
 			wx: 0,
 			wy: 0,
 			wz: 0,
+			float: t.float ?? Number.POSITIVE_INFINITY,
 			hx: (t.size * t.long) / 2,
 			hy: (t.size * t.flat) / 2,
 			hz: t.size / 2,
-			moving: true,
 			tipping: -1,
 			rest: null,
+			color: t.color.clone(),
+			stuff: t.stuff ?? "concrete",
 		};
 		this.axis.set(rnd(-1, 1), rnd(-1, 1), rnd(-1, 1)).normalize().multiplyScalar(t.spin);
 		bit.wx = this.axis.x;
@@ -228,13 +263,15 @@ export class Debris {
 			const old = this.bits[i] as Bit;
 			// (Reuse the old one's quaternions rather than leave them to be collected.)
 			bit.q = old.q.copy(bit.q);
-			if (old.moving) this.moving--;
+			if (this.stirring[i] === 1) this.moving--;
+			this.hide(i);
 			this.bits[i] = bit;
 		}
+		this.stirring[i] = 1;
 		this.moving++;
-		this.dress.paint(i, t.color);
-		this.dress.set(i, t.stuff ?? "concrete", bit.hx * 2, bit.hy * 2, bit.hz * 2);
-		this.mesh.count = Math.max(1, this.bits.length);
+		this.spots[i * 4 + 3] = Math.hypot(bit.hx, bit.hy, bit.hz);
+		this.show(i);
+		this.send();
 	}
 
 	/**
@@ -247,19 +284,32 @@ export class Debris {
 		const regrade = ground !== undefined && groundVersion !== this.groundSeen;
 		this.groundSeen = groundVersion;
 		if ((this.moving === 0 && !regrade) || (dt <= 0 && !regrade)) return;
-		for (const [i, b] of this.bits.entries()) {
-			if (!b.moving) {
-				if (!regrade || !ground) continue;
-				// The ground under it has moved (a crater dug, a furrow ploughed): it goes with it.
-				b.y = ground(b.x, b.z, b.y) + this.reach(b);
-				this.draw(i, b);
-				continue;
-			}
-			if (dt <= 0) continue;
-			this.move(b, dt, ground);
+		// (It's past all of them, every frame, and hardly any are moving: so it's a list of which are that's read.)
+		for (let i = 0; i < this.bits.length; i++) {
+			const moves = this.stirring[i] === 1;
+			if (moves ? dt <= 0 : !regrade) continue;
+			const b = this.bits[i] as Bit;
+			if (moves) this.move(i, b, dt, ground);
+			// The ground under it has moved (a crater dug, a furrow ploughed): it goes with it.
+			else if (ground) b.y = ground(b.x, b.z, b.y) + this.reach(b);
 			this.draw(i, b);
 		}
-		this.mesh.instanceMatrix.needsUpdate = true;
+		this.send();
+	}
+
+	/** Have only those drawn that can be in this picture, or whose shadow can. */
+	look(picture: InPicture): void {
+		const { spots, places } = this;
+		// (Plain sums, with nothing made on the way: it's all of them, every frame.)
+		for (let i = 0; i < this.bits.length; i++) {
+			const k = i * 4;
+			const y = spots[k + 1] as number;
+			const seen = picture.sees(spots[k] as number, y, spots[k + 2] as number, spots[k + 3] as number, true);
+			if (seen === (places[i] as number) >= 0) continue;
+			if (seen) this.show(i);
+			else this.hide(i);
+		}
+		this.send();
 	}
 
 	/** How far its lowest point is below its middle, as it's turned now. */
@@ -269,7 +319,7 @@ export class Debris {
 		return Math.abs(e[1] as number) * b.hx + Math.abs(e[5] as number) * b.hy + Math.abs(e[9] as number) * b.hz;
 	}
 
-	private move(b: Bit, dt: number, ground?: (x: number, z: number, y: number) => number): void {
+	private move(i: number, b: Bit, dt: number, ground?: (x: number, z: number, y: number) => number): void {
 		if (b.tipping >= 0) {
 			// Tipping over onto its broadest face, where it lies.
 			b.tipping += dt;
@@ -278,12 +328,18 @@ export class Debris {
 			if (b.tipping >= TIP) {
 				b.q.copy(b.rest as THREE.Quaternion);
 				b.y = (ground ? ground(b.x, b.z, b.y) : 0) + this.reach(b);
-				b.moving = false;
+				this.stirring[i] = 0;
 				this.moving--;
 			}
 			return;
 		}
-		b.vy -= GRAVITY * dt;
+		b.vy = Math.max(b.vy - GRAVITY * dt, -b.float);
+		if (b.float < Number.POSITIVE_INFINITY) {
+			// (What the air holds up it stops as well.)
+			const drag = Math.exp(-AIR * dt);
+			b.vx *= drag;
+			b.vz *= drag;
+		}
 		b.x += b.vx * dt;
 		b.y += b.vy * dt;
 		b.z += b.vz * dt;
@@ -293,8 +349,21 @@ export class Debris {
 			this.turn.setFromAxisAngle(this.axis.set(b.wx / w, b.wy / w, b.wz / w), w * dt);
 			b.q.premultiply(this.turn).normalize();
 		}
-		const floor = (ground ? ground(b.x, b.z, b.y) : 0) + this.reach(b);
+		const there = ground ? ground(b.x, b.z, b.y) : 0;
+		const floor = there + this.reach(b);
 		if (b.y > floor) return;
+		if (ground && b.y < there) {
+			// Up against a kerb it comes back off it. (That's a step up in no distance, where the side of a hole is a slope.)
+			const [x, z] = [b.x - b.vx * dt, b.z - b.vz * dt];
+			const up = there - ground(x, z, b.y);
+			if (up > STEP.from && up > STEP.steep * Math.hypot(b.vx, b.vz) * dt) {
+				b.x = x;
+				b.z = z;
+				b.vx *= -BOUNCE;
+				b.vz *= -BOUNCE;
+				return;
+			}
+		}
 		b.y = floor;
 		const along = Math.hypot(b.vx, b.vz);
 		if (b.vy < -DEAD) {
@@ -336,8 +405,57 @@ export class Debris {
 		return level.multiply(b.q).normalize();
 	}
 
-	private draw(i: number, b: Bit): void {
-		this.m.compose(this.p.set(b.x, b.y, b.z), b.q, this.s.set(b.hx * 2, b.hy * 2, b.hz * 2));
-		this.mesh.setMatrixAt(i, this.m);
+	/** Have a bit drawn, from now on, as the next instance there is. */
+	private show(i: number): void {
+		this.wear(this.drawn.push(i) - 1, i);
 	}
+
+	/** And no more: whichever is the last instance is that one from now on. */
+	private hide(i: number): void {
+		const place = this.places[i] as number;
+		if (place < 0) return;
+		const last = this.drawn.pop() as number;
+		if (last !== i) this.wear(place, last);
+		this.places[i] = -1;
+	}
+
+	/** This instance is this bit: it looks like it, and is where it is. */
+	private wear(place: number, i: number): void {
+		const b = this.bits[i] as Bit;
+		this.places[i] = place;
+		this.drawn[place] = i;
+		this.dress.paint(place, b.color);
+		this.dress.set(place, b.stuff, b.hx * 2, b.hy * 2, b.hz * 2);
+		widen(this.dressed, place);
+		this.draw(i, b);
+	}
+
+	private draw(i: number, b: Bit): void {
+		this.spots[i * 4] = b.x;
+		this.spots[i * 4 + 1] = b.y;
+		this.spots[i * 4 + 2] = b.z;
+		const place = this.places[i] as number;
+		if (place < 0) return;
+		this.m.compose(this.p.set(b.x, b.y, b.z), b.q, this.s.set(b.hx * 2, b.hy * 2, b.hz * 2));
+		this.mesh.setMatrixAt(place, this.m);
+		widen(this.moved, place);
+	}
+
+	/** Say how many are to be drawn, and what of them has changed. */
+	private send(): void {
+		const { moved, dressed } = this;
+		this.mesh.count = this.drawn.length;
+		this.mesh.visible = this.drawn.length > 0;
+		if (moved.to > moved.from) changed(this.mesh.instanceMatrix, moved.from, moved.to - moved.from);
+		if (dressed.to > dressed.from) this.dress.send(dressed.from, dressed.to - dressed.from);
+		for (const s of [moved, dressed]) {
+			s.from = MAX_BITS;
+			s.to = 0;
+		}
+	}
+}
+
+function widen(s: Span, place: number): void {
+	s.from = Math.min(s.from, place);
+	s.to = Math.max(s.to, place + 1);
 }

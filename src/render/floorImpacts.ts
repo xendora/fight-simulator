@@ -7,9 +7,10 @@ import { type Destruction, INTACT } from "../sim/destruction";
 import type { SimEvent } from "../sim/events";
 import type { FighterState } from "../sim/fighter";
 import type { Sim } from "../sim/sim";
+import { FLOORS } from "./buildingColours";
 import type { Debris, Throw } from "./debris";
-import { FLOORS } from "./facade";
 import { GROUND_MARKS, type GroundImpact, groundImpacts } from "./groundImpacts";
+import { CEILINGS } from "./roomLight";
 import type { Stuff } from "./rubble";
 
 /**
@@ -20,8 +21,9 @@ import type { Stuff } from "./rubble";
  * by the street's own rule: see `groundImpacts`), a body sliding
  * along one, and what each throws: grit, and a piece of every tile, board,
  * carpet tile or slab it breaks out. It tells the debris where the floors
- * upstairs are (`under`), so what's thrown up there lands on them, and takes
- * a slab's marks away when the slab breaks loose.
+ * upstairs are (`under`), so what's thrown up there lands on them, takes a
+ * slab's marks away when the slab breaks loose, and puts the light out over a
+ * ground storey as its ceiling goes (`CEILINGS`).
  */
 
 /** What's thrown off a floor that breaks: grit (how many at power 0 and 1, how big), and pieces of what broke out. */
@@ -50,6 +52,8 @@ export class FloorImpacts {
 	private terrain: Terrain | null = null;
 	/** Each building's floor slabs, by storey: each panel's chunk and the rectangle it covers. */
 	private panels: { chunk: number; x0: number; x1: number; z0: number; z1: number }[][][] = [];
+	/** The chunks of the ceiling over each building's ground storey: the floor above, or its roof. */
+	private ceilings: number[][] = [];
 	private seen = -1;
 	/** Where each fighter last scraped a floor upstairs while sliding along it (null: not sliding). */
 	private readonly scraped: ({ x: number; z: number } | null)[] = [null, null];
@@ -72,8 +76,17 @@ export class FloorImpacts {
 
 	constructor(private readonly debris: Debris) {}
 
-	/** A new fight (in `city`, its street's damage sheet, its buildings, its ground): every floor whole again. */
-	bind(city: CityDef | null, sheet: Sheet | null, destruction: Destruction | null, terrain: Terrain | null): void {
+	/**
+	 * A new fight (in `city`, its street's damage sheet, its buildings, its ground): every floor whole again, unless it
+	 * goes on from the last one.
+	 */
+	bind(
+		city: CityDef | null,
+		sheet: Sheet | null,
+		destruction: Destruction | null,
+		terrain: Terrain | null,
+		goesOn = false,
+	): void {
 		this.terrain = terrain;
 		this.scraped.fill(null);
 		if (!city || !sheet || !destruction || city.open) {
@@ -81,16 +94,29 @@ export class FloorImpacts {
 			this.city = null;
 			return;
 		}
-		if (city !== this.city || sheet !== this.sheet || destruction !== this.destruction || !this.damage) {
+		this.destruction = destruction;
+		const same = this.damage !== null && sheet === this.sheet && city.name === this.city?.name;
+		if (!same) {
 			this.city = city;
 			this.sheet = sheet;
-			this.destruction = destruction;
 			this.panels = panelsOf(city);
+			this.ceilings = ceilingsOf(city, this.panels);
 			this.damage = new FloorDamage(city.structures, sheet, (b, k, x, z) => this.standing(b, k, x, z));
 		}
-		this.damage.reset();
+		if (!same || !goesOn) this.damage?.reset();
 		this.seen = destruction.version;
 		this.version++;
+		this.light();
+	}
+
+	/** Each building's ground storey lit by as much of its ceiling as still stands. */
+	private light(): void {
+		const d = this.destruction;
+		if (!d) return;
+		for (const [b, of] of this.ceilings.entries()) {
+			const up = of.reduce((n, i) => n + (d.state(i) === INTACT ? 1 : 0), 0);
+			CEILINGS.array[b] = of.length > 0 ? up / of.length : 1;
+		}
 	}
 
 	/** Is the floor slab of a building's storey still there at a point? */
@@ -148,8 +174,18 @@ export class FloorImpacts {
 		if (!this.damage) return;
 		const impacts = groundImpacts(events, fighters, stoodOn, heat, this.impacts, true);
 		for (const g of impacts) {
-			if (g.kind === "dig") this.hit(g.x, g.y, g.z, g.radius, g.power, g.vx, g.vz);
-			else this.mark(g.x, g.y, g.z, g.size, g.vx, g.vz);
+			if (g.kind === "crack") {
+				this.mark(g.x, g.y, g.z, g.size, g.vx, g.vz);
+				continue;
+			}
+			// (A blast is over the floor it breaks, not on it.)
+			let y = g.y;
+			if (g.burn > 0) {
+				const top = this.floorUnder(g.x, g.y, g.z);
+				if (top === null || g.y - top > GROUND_MARKS.blast.up) continue;
+				y = top;
+			}
+			this.hit(g.x, y, g.z, g.radius, g.power, g.vx, g.vz);
 		}
 		impacts.length = 0;
 	}
@@ -167,6 +203,7 @@ export class FloorImpacts {
 			this.seen = d.version;
 			damage.prune();
 			this.version++;
+			this.light();
 		}
 		for (const f of sim.fighters) {
 			const k = f.action.kind;
@@ -305,6 +342,18 @@ const kindOfUse = (use: keyof typeof FLOORS): FloorKind =>
 	use === "home" ? "boards" : use === "office" ? "carpet" : use === "shop" ? "tiles" : "slab";
 
 /** Each building's floor slabs, storey by storey: the chunks (numbered as `Destruction` numbers them) and what each covers. */
+/** The ceiling over each building's ground storey: the panels of the floor above it, or the roof where there's none. */
+function ceilingsOf(city: CityDef, panels: readonly (readonly { chunk: number }[][])[]): number[][] {
+	let first = 0;
+	return city.structures.map((s, b) => {
+		const from = first;
+		first += s.chunks.length;
+		const above = panels[b]?.[1];
+		if (above?.length) return above.map((p) => p.chunk);
+		return s.chunks.flatMap((c, i) => (c.kind === "roof" ? [from + i] : []));
+	});
+}
+
 function panelsOf(city: CityDef): { chunk: number; x0: number; x1: number; z0: number; z1: number }[][][] {
 	const out: { chunk: number; x0: number; x1: number; z0: number; z1: number }[][][] = [];
 	let first = 0;

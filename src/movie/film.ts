@@ -1,8 +1,8 @@
 import type { App } from "../app";
 import { type FilmSound, renderFilmSound } from "../audio/movieSound";
 import { MOVIE, type Scene } from "../content/scenes";
-import { nextFrame } from "../dev/bench";
 import type { GameView } from "../render/gameView";
+import { nextFrame } from "../render/nextFrame";
 import { QUALITIES } from "../render/quality";
 import { drawMovieCard, movieCard } from "../ui/movieFrame";
 import { type Mp4Audio, type Mp4Sample, muxMp4 } from "./mp4";
@@ -201,7 +201,6 @@ export class Pictures {
 export function holdView(view: GameView, width: number, height: number): () => void {
 	const renderer = view.renderer;
 	const quality = view.quality;
-	const pixelRatio = renderer.getPixelRatio();
 	const page = { w: renderer.domElement.clientWidth, h: renderer.domElement.clientHeight };
 	renderer.setAnimationLoop(null);
 	view.setQuality(QUALITIES.high);
@@ -210,7 +209,6 @@ export function holdView(view: GameView, width: number, height: number): () => v
 	view.resize(width, height, true);
 	return () => {
 		view.heldSize = false;
-		renderer.setPixelRatio(pixelRatio);
 		view.setQuality(quality);
 		view.resize(page.w, page.h, true);
 	};

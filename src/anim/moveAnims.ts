@@ -1,7 +1,8 @@
 import { FLOW } from "../content/flow";
-import { CLINCH, FINISHES, GRAB, type GrabFinish, grabFrames, HIP_THROW, PLUMMET } from "../content/grabs";
+import { CLINCH, FINISHES, GRAB, type GrabFinish, grabFrames, HIP_THROW, PLUMMET, VICE } from "../content/grabs";
 import { LIGHT_STOP, MOVES, type MoveDef, type MoveId, type StrikePart, totalFrames } from "../content/moves";
 import type { V } from "./ik";
+import { FOOT } from "./limbs";
 import { POSES, type PoseName } from "./poses";
 import { type Joints, newJoints, solveSkeleton } from "./skeleton";
 
@@ -102,6 +103,9 @@ function flurry(m: MoveDef, left: PoseName, right: PoseName): Key[] {
 
 const M = MOVES;
 
+/** When Windhover has him upside down and curled up (frames), which is where a follow-up of it starts from. */
+const WINDHOVER_OVER = M.windhover.cancelFrom ?? 20;
+
 /** Key poses for every move, timed from the move's own frame data. */
 export const MOVE_ANIMS: Readonly<Record<MoveId, readonly Key[]>> = {
 	jab: strike(M.jab, "jabWind", "jabHit"),
@@ -124,6 +128,7 @@ export const MOVE_ANIMS: Readonly<Record<MoveId, readonly Key[]>> = {
 		[0, "guard"],
 		[M.risingDragon.startup - 2, "dragonWind"],
 		[M.risingDragon.startup, "dragonHit"],
+		[M.risingDragon.startup + Math.floor(M.risingDragon.active / 2), "dragonRise"],
 		[M.risingDragon.startup + M.risingDragon.active - 1, "dragonEnd"],
 		[totalFrames(M.risingDragon) - 6, "jump"],
 		[totalFrames(M.risingDragon), "guard"],
@@ -145,15 +150,45 @@ export const MOVE_ANIMS: Readonly<Record<MoveId, readonly Key[]>> = {
 	avalanche: strikeBack(M.avalanche, "avalancheWind", "avalancheHit", "avalancheEnd", 9, "ramsHeadHit"),
 	cometKnee: rising(M.cometKnee, "cometWind", "cometHit", "cometEnd"),
 	twinComet: rising(M.twinComet, "twinWind", "twinHit", "twinEnd", "cometEnd"),
+	// Down, up off both feet and laid out flat for the kick, then the feet back under him to land on.
+	osprey: [
+		[0, "guard"],
+		[4, "land"],
+		[M.osprey.startup - 4, "ospreyWind"],
+		[M.osprey.startup - 1, "ospreyHit"],
+		[M.osprey.startup + M.osprey.active, "ospreyHit"],
+		[M.osprey.startup + M.osprey.active + 4, "ospreyWind"],
+		[M.osprey.startup + M.osprey.active + 9, "land"],
+		[M.osprey.startup + M.osprey.active + 13, "land"],
+		[totalFrames(M.osprey), "guard"],
+	],
+	// All the way over backward, curled up once the foot has gone through, and opened out to come down.
+	windhover: [
+		[0, "guard"],
+		[M.windhover.startup - 4, "windhoverWind"],
+		[M.windhover.startup, "windhoverHit"],
+		[M.windhover.startup + M.windhover.active - 1, "windhoverEnd"],
+		[WINDHOVER_OVER, "windhoverOver"],
+		[WINDHOVER_OVER + 6, "windhoverRound"],
+		[WINDHOVER_OVER + 11, "jumpFall"],
+		[totalFrames(M.windhover), "guard"],
+	],
+	talon: strike(M.talon, "talonWind", "talonHit"),
+	keystone: strike(M.keystone, "keystoneWind", "keystoneHit", "keystoneEnd"),
+	bedrock: strike(M.bedrock, "bedrockWind", "bedrockHit", "bedrockEnd"),
+	headstone: strike(M.headstone, "headstoneWind", "headstoneHit"),
+	lunge: strike(M.lunge, "lungeWind", "lungeHit"),
+	riposte: strike(M.riposte, "riposteWind", "riposteHit"),
+	longKick: strike(M.longKick, "longKickWind", "longKickHit"),
 	risingKnee: rising(M.risingKnee, "risingKneeWind", "risingKneeHit", "risingKneeEnd", "backfistEnd"),
 	scissorKnee: rising(M.scissorKnee, "scissorWind", "scissorHit", "scissorEnd", "risingKneeEnd"),
 	ramsHead: strikeBack(M.ramsHead, "ramsHeadWind", "ramsHeadHit", "ramsHeadHit", 4, "guard", 1),
 	stoneBrow: strikeBack(M.stoneBrow, "stoneBrowWind", "stoneBrowHit", "stoneBrowEnd", 5, "frontKickHit", 1),
-	// (Off the headbutt, the leg swung up the whole of the wind-up; off the shoulder, the turn away.)
-	nightfall: strikeBack(M.nightfall, "nightfallWind", "nightfallHit", "nightfallEnd", 8, "ramsHeadHit"),
+	// (Off the backfist, the leg swung up the whole of the wind-up; off the shoulder, the turn away.)
+	nightfall: strikeBack(M.nightfall, "nightfallWind", "nightfallHit", "nightfallEnd", 8, "backfistEnd"),
 	longShadow: strikeBack(M.longShadow, "longShadowWind", "longShadowHit", "longShadowEnd", 7, "ramHit"),
 	turningElbow: strikeBack(M.turningElbow, "turningElbowWind", "turningElbowHit", "turningElbowEnd", 6),
-	anvilElbow: strikeBack(M.anvilElbow, "anvilWind", "anvilHit", "anvilEnd", 5, "sweepEnd"),
+	anvilElbow: strikeBack(M.anvilElbow, "anvilWind", "anvilHit", "anvilEnd", 5, "bedrockEnd"),
 	// From under them: curled, then up through them elbow first, rising with it (to the top of its
 	// sweep a frame after the last active one: the hand would otherwise fly up after a hit's freeze).
 	skywardElbow: [
@@ -196,8 +231,19 @@ export const MOVE_ANIMS: Readonly<Record<MoveId, readonly Key[]>> = {
  * keys out of the one that isn't in MOVE_ANIMS.
  */
 const OUT_OF: Readonly<Partial<Record<MoveId, Partial<Record<MoveId, readonly Key[]>>>>> = {
-	// (From leaning into the headbutt, down and off the ground.)
-	scissorKnee: { ramsHead: rising(M.scissorKnee, "scissorWind", "scissorHit", "scissorEnd", "ramsHeadHit") },
+	// (Off the flurry, the last of its hands taking hold of their head.)
+	risingKnee: { mantisFlurry: rising(M.risingKnee, "risingKneeWind", "risingKneeHit", "risingKneeEnd", "mantisL") },
+	// (Out of the flip: on round the rest of the way still curled up, and the foot out of it at them.)
+	ricochet: {
+		windhover: [
+			[0, "windhoverOver"],
+			[5, "windhoverRound"],
+			[M.ricochet.startup - 3, "ricochetCoil"],
+			[M.ricochet.startup, "ricochetHit"],
+			[totalFrames(M.ricochet) - 2, "ricochetHit"],
+			[totalFrames(M.ricochet), "jump"],
+		],
+	},
 };
 
 /** A strike's key poses, out of the strike before it in a string (null: it was started on its own). */
@@ -231,6 +277,8 @@ const H = HIP_THROW;
 const D = FINISHES.takedown;
 const B = FINISHES.headbutt;
 const [K1, K2, K3] = CLINCH.knees;
+const [V1, V2] = VICE.squeezes;
+const F = FINISHES.farewell;
 const reachEnd = GRAB.startup + GRAB.active;
 const P = PLUMMET;
 const airReachEnd = P.startup + P.active;
@@ -304,6 +352,30 @@ export const GRAB_ANIMS: Readonly<{
 			[K3 + 7, "kneeShove"],
 			[FINISHES.knees.duration, "guard"],
 		],
+		// In under their arms and round them, up off their feet with the back leant against it, squeezed, and again;
+		// then set down, and the arms opened.
+		vice: [
+			[0, "grabHold"],
+			[7, "viceRound"],
+			[V1 - 3, "viceLift"],
+			[V1, "viceCrush"],
+			[V1 + 7, "viceLift"],
+			[V2 - 3, "viceLift"],
+			[V2, "viceCrush"],
+			[VICE.release - 1, "viceSet"],
+			[VICE.release + 3, "viceSet"],
+			[FINISHES.vice.duration, "guard"],
+		],
+		// Leaning back from the grip as the knee comes up between them, the sole planted; the leg straightened, and
+		// down in front of her.
+		farewell: [
+			[0, "grabHold"],
+			[F.impact - 2, "farewellPlant"],
+			[F.impact, "farewellPlant"],
+			[F.impact + 3, "farewellKick"],
+			[F.impact + 7, "farewellKick"],
+			[F.duration, "guard"],
+		],
 	},
 	held: {
 		throw: [
@@ -333,6 +405,23 @@ export const GRAB_ANIMS: Readonly<{
 			[K2 + 4, "heldBent"],
 			[K3, "heldKneed"],
 		],
+		// Arms pinned, off their feet, and thrown back by each squeeze; then down, sagging.
+		vice: [
+			[0, "held"],
+			[7, "heldRound"],
+			[V1 - 3, "heldHugged"],
+			[V1, "heldCrushed"],
+			[V1 + 7, "heldHugged"],
+			[V2 - 3, "heldHugged"],
+			[V2, "heldCrushed"],
+			[VICE.release - 1, "heldSet"],
+		],
+		// Pulled in onto the foot, and folded over it.
+		farewell: [
+			[0, "held"],
+			[F.impact - 3, "heldYanked"],
+			[F.impact, "heldBent"],
+		],
 	},
 };
 
@@ -344,6 +433,22 @@ export const GRAB_ANIMS: Readonly<{
 export const ALONG_DIVE: Readonly<Partial<Record<MoveId, { lead: keyof Joints; pitch: number }>>> = {
 	stoop: { lead: "shoulderL", pitch: 72 },
 };
+
+/** Kicks that land with the sole of the foot, driven out along the leg (the rest land with the heel, the instep or the shin). */
+export const SOLES: ReadonlySet<MoveId> = new Set<MoveId>([
+	"frontKick",
+	"sideKick",
+	"flyingKick",
+	"ricochet",
+	"longShadow",
+	"pestle",
+	"osprey",
+	"bedrock",
+	"headstone",
+	"longKick",
+]);
+/** How far the sole is past the ankle (standard body, m). */
+export const SOLE_AT = FOOT.down + FOOT.round;
 
 /** The two keys around a frame and how far between them it is. */
 export function sampleKeys(keys: readonly Key[], frame: number): { a: PoseName; b: PoseName; t: number } {
@@ -399,6 +504,12 @@ const PART_LIMBS: Readonly<Record<StrikePart, readonly (readonly [Limb, keyof Jo
 		["shoulderR", "shoulderR"],
 	],
 };
+
+/** The joint of the solved skeleton that stands for a part. */
+export function jointOf(limb: Limb): keyof Joints {
+	for (const options of Object.values(PART_LIMBS)) for (const [name, joint] of options) if (name === limb) return joint;
+	return "head";
+}
 
 const limbs = new Map<MoveId, Limb>();
 

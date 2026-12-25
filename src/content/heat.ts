@@ -47,6 +47,8 @@ export const BLOW_LIGHT = {
 	bright: 8,
 	reach: 7,
 	decay: 1.4,
+	/** It's at its brightest from here in (metres). */
+	core: 0.4,
 	high: 0.55,
 	out: 0.65,
 	/** How fast it dies down (1/s), and to what share of the flare while blows keep coming (for this long after each). */

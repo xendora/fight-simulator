@@ -1,6 +1,7 @@
 import { DASH, DUCK } from "../../content/flow";
 import { MOVES, type MoveId } from "../../content/moves";
 import type { Go } from "../../content/scenes";
+import * as maths from "../../maths";
 import { PARRY_WINDOW } from "../combat";
 import type { FighterState } from "../fighter";
 import { Button, type InputFrame, makeInput, NEUTRAL } from "../input";
@@ -30,7 +31,7 @@ export interface TradeNote {
  * Plays a trade (see `Act`): both fighters at it at once. Whoever's go it is
  * throws their string; the other one meets each blow as the script says, by
  * pressing what a person would as it comes: nothing, a guard held, a guard
- * tapped for a parry, a duck. The next go begins the tick its fighter can
+ * put up just in time for a parry, a duck. The next go begins the tick its fighter can
  * throw it, so one who has parried or ducked is straight back at them.
  */
 export class Trade {
@@ -44,7 +45,7 @@ export class Trade {
 	private blow = -1;
 	/** How many blows this go's string has. */
 	private length = 0;
-	/** Blocked or ducked already for the strike under way. */
+	/** Ducked already for the strike under way. */
 	private answered = false;
 	readonly notes: TradeNote[] = [];
 	private tick = 0;
@@ -124,7 +125,7 @@ export class Trade {
 			}
 			const dx = other.pos.x - self.pos.x;
 			const dz = other.pos.z - self.pos.z;
-			const d = Math.hypot(dx, dz) || 1;
+			const d = maths.hypot(dx, dz) || 1;
 			const dash = go.dash && d > DASH.from + 0.1;
 			const run = go.inputs.startsWith("run");
 			if (!dash && !run && d > CLOSE * (go.inputs.startsWith("→") ? 1.35 : 1)) return makeInput(dx / d, dz / d, 0);
@@ -167,18 +168,17 @@ export class Trade {
 		const how = this.meant(go, striking || this.blow < 0 ? this.blow : this.blow + 1);
 		const dx = them.pos.x - self.pos.x;
 		const dz = them.pos.z - self.pos.z;
-		const d = Math.hypot(dx, dz) || 1;
+		const d = maths.hypot(dx, dz) || 1;
 		// (A guard put up just as a blow lands is a parry: so it's up well before, and kept up.)
 		if (how === "b") {
 			const held = self.action.kind === "guard" || self.action.kind === "blockstun";
 			if (held || coming > PARRY_WINDOW || !Number.isFinite(coming)) return makeInput(0, 0, Button.Block);
 			return NEUTRAL;
 		}
+		// (Block is held till the blow comes: let go of before it does, a parry is a miss.)
+		if (striking && how === "p" && coming <= PARRY_AT && coming > -MOVES[a.move as MoveId].active)
+			return makeInput(0, 0, Button.Block);
 		if (striking && !this.answered) {
-			if (how === "p" && coming <= PARRY_AT && coming > 0) {
-				this.answered = true;
-				return makeInput(0, 0, Button.Block);
-			}
 			if (how === "d" && coming <= DUCK_AT && coming > 0) {
 				const k = self.action.kind;
 				if (k === "free" || k === "guard") {

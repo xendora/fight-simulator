@@ -3,7 +3,8 @@ import { testArena } from "../src/content/arena";
 import { cityArena } from "../src/content/city";
 import { units } from "../src/content/damage";
 import { type FighterDef, heroes } from "../src/content/fighters";
-import { CLINCH, DRIVE, FINISHES } from "../src/content/grabs";
+import { GUARD } from "../src/content/flow";
+import { CLINCH, DRIVE, FAREWELL, FINISHES, GRAB, OWN_FINISH, type OwnFinish, VICE } from "../src/content/grabs";
 import { MOVES } from "../src/content/moves";
 import { POUNCE } from "../src/content/power";
 import { KNOCKDOWN, lyingOpen, starterFor } from "../src/sim/combat";
@@ -17,8 +18,9 @@ import { MOUNT_FROM } from "./support/strings";
 
 /**
  * Striking someone on the floor (Gavel, Pestle, Hailfall), in the clinch
- * (Skull Bell, Piston Knees) and Wall Drive: see moves.ts STARTERS.floor and
- * .mount, and grabs.ts CLINCH and DRIVE.
+ * (Skull Bell, and each hero's own: Piston Knees, Stone Vice, Long Farewell)
+ * and Wall Drive: see moves.ts STARTERS.floor and .mount, and grabs.ts CLINCH,
+ * OWN_FINISH and DRIVE.
  */
 
 const sims: Sim[] = [];
@@ -26,10 +28,15 @@ afterEach(() => {
 	for (const s of sims.splice(0)) s.dispose();
 });
 
-const [KESTREL, BASALT] = heroes() as [FighterDef, FighterDef];
-type Hero = "Kestrel" | "Basalt";
+const [KESTREL, BASALT, VESPER] = heroes() as [FighterDef, FighterDef, FighterDef];
+type Hero = "Kestrel" | "Basalt" | "Vesper";
+const PAIRS: Record<Hero, [FighterDef, FighterDef]> = {
+	Kestrel: [KESTREL, BASALT],
+	Basalt: [BASALT, KESTREL],
+	Vesper: [VESPER, KESTREL],
+};
 
-/** Player 1 (`first`, Kestrel unless said) at `a`, the other hero at `b` ([x, z]), in the test arena or the city. */
+/** Player 1 (`first`, Kestrel unless said) at `a`, another hero at `b` ([x, z]), in the test arena or the city. */
 async function place(
 	a: readonly [number, number],
 	b: readonly [number, number],
@@ -41,8 +48,7 @@ async function place(
 		{ x: a[0], y: 0, z: a[1] },
 		{ x: b[0], y: 0, z: b[1] },
 	];
-	const fighters: [FighterDef, FighterDef] = first === "Kestrel" ? [KESTREL, BASALT] : [BASALT, KESTREL];
-	const sim = await Sim.create({ arena, fighters, seed: 1 });
+	const sim = await Sim.create({ arena, fighters: PAIRS[first], seed: 1 });
 	sims.push(sim);
 	for (let i = 0; i < 10; i++) sim.step([NEUTRAL, NEUTRAL]);
 	sim.drainEvents();
@@ -255,11 +261,11 @@ describe("strikes on the floor", () => {
 	});
 
 	it("after a sweep, the Gavel lands on them where they lie", async () => {
-		const sim = await duel(1.2);
+		const sim = await duel(1.2, "Vesper");
 		const [me, them] = sim.fighters;
 		let pressed = false;
 		const events = run(sim, 120, (t) => {
-			// Back + Kick: the sweep; then Punch the moment they're lying open and Kestrel can act.
+			// Back + Kick: Vesper's sweep; then Punch the moment they're lying open and she can act.
 			if (t === 0) return makeInput(-1, 0, Button.Kick);
 			if (!pressed && lyingOpen(them) && me.action.kind === "free") {
 				pressed = true;
@@ -284,8 +290,8 @@ describe("strikes on the floor", () => {
 					if (t === 0) return makeInput(1, 0, Button.Grab);
 					return me.action.kind === "pounceMount" && t % 2 === 0 ? makeInput(0, 0, Button.Punch) : NEUTRAL;
 				},
-				// (Pressing to get up all the while: the elbows come too fast for it.)
-				(t) => makeInput(0, 0, t % 2 === 0 ? Button.Jump : 0),
+				// (Pressing to get up all the while they're down: the elbows come too fast for it.)
+				(t) => makeInput(0, 0, t % 2 === 0 && them.action.kind !== "free" ? Button.Jump : 0),
 				() => {
 					if (me.action.kind === "attack" && me.hitStop > 0 && frames.at(-1) !== me.action.frame) {
 						frames.push(me.action.frame);
@@ -494,9 +500,120 @@ describe("Skull Bell in the clinch (Tear while holding)", () => {
 	});
 });
 
-describe("Piston Knees (Clap while holding)", () => {
+/** Grab, and Clap: what landed, on which frames, what it left them in, how far off, and who was free first (ticks). */
+async function own(first: Hero, guard = false) {
+	const sim = await duel(1.2, first);
+	const [me, them] = sim.fighters;
+	const kind = OWN_FINISH[me.def.moveset];
+	const frames: number[] = [];
+	const lifted = { most: 0, near: 9 };
+	let after: FighterState["action"] | null = null;
+	let worn = 0;
+	let [mine, theirs] = [-1, -1];
+	const events = run(sim, 140, clinch(Button.Clap), guard ? () => makeInput(0, 0, Button.Block) : idle, (t) => {
+		if (me.action.kind === kind && me.hitStop > 0 && frames.at(-1) !== me.action.frame) frames.push(me.action.frame);
+		if (them.action.kind === "held" && me.action.kind === kind) lifted.near = Math.min(lifted.near, gapOf(sim));
+		if (!after && them.action.kind !== "held" && t > PRESS) {
+			after = { ...them.action };
+			worn = them.guardWorn;
+		}
+		if (t <= PRESS) return;
+		if (mine < 0 && me.action.kind === "free") mine = t;
+		if (theirs < 0 && ["free", "guard"].includes(them.action.kind)) theirs = t;
+	});
+	return {
+		sim,
+		kind,
+		frames,
+		after: after as FighterState["action"] | null,
+		worn,
+		near: lifted.near,
+		gap: gapOf(sim),
+		first: theirs - mine,
+		hits: of(events, "hit"),
+		finishes: of(events, "finish").map((e) => e.finish),
+	};
+}
+
+describe("each hero's own way of finishing a grab (Clap while holding)", () => {
+	it("is a different one for each of them, and named as it", async () => {
+		const ways = heroes().map((h) => OWN_FINISH[h.moveset]);
+		expect(new Set(ways).size).toBe(heroes().length);
+		for (const first of ["Kestrel", "Basalt", "Vesper"] as const) {
+			const { finishes, hits, kind } = await own(first);
+			expect(finishes, first).toEqual([kind]);
+			expect(new Set(hits.map((h) => h.move)), first).toEqual(new Set([kind]));
+			expect(hits.at(-1)?.ender, first).toBe(true);
+		}
+	});
+
+	it("leaves whoever did it free first, but gives them no blow for nothing", async () => {
+		for (const first of ["Kestrel", "Basalt", "Vesper"] as const) {
+			const r = await own(first);
+			expect(r.after?.kind, first).toBe("hitstun");
+			expect(r.first, `${first}: ticks free before them`).toBeGreaterThan(0);
+			// (Their guard's up before the quickest thing that reaches them from there lands.)
+			const { startup } = MOVES[first === "Vesper" ? "lunge" : "jab"];
+			expect(r.first, `${first}: ticks free before them`).toBeLessThan(startup + 4);
+		}
+	});
+
+	it("Stone Vice: held close, squeezed twice for 1 X each, and set down with half their guard gone", async () => {
+		const r = await own("Basalt", true);
+		const [me, them] = r.sim.fighters;
+		expect(r.frames).toEqual([...VICE.squeezes]);
+		expect(r.hits.map((h) => h.damage)).toEqual(
+			VICE.squeezes.map(() => Math.round(units(FINISHES.vice.damage) * me.def.power)),
+		);
+		// Closer than anyone's held for anything else, and no closer than two bodies can be drawn chest to chest.
+		expect(r.near).toBeLessThan(0.45);
+		expect(r.near).toBeGreaterThan(0.25);
+		expect(r.after?.duration).toBe(VICE.stun);
+		expect(r.worn).toBeCloseTo(GUARD.holds * VICE.guard, 5);
+		// They end up right in front of him, on their feet.
+		expect(them.grounded).toBe(true);
+		expect(r.gap).toBeLessThan(1.6);
+	});
+
+	it("Long Farewell: one blow, and they end up where Vesper's lunge reaches them and nothing of theirs reaches her", async () => {
+		const r = await own("Vesper");
+		expect(r.frames).toEqual([FINISHES.farewell.impact]);
+		expect(r.after?.duration).toBe(FAREWELL.stun);
+		expect(r.gap).toBeGreaterThan(2.6);
+		expect(r.gap).toBeLessThan(3.6);
+		// Pressed as soon as she's free, the lunge gets there.
+		const sim = await duel(1.2, "Vesper");
+		const [me] = sim.fighters;
+		let pressed = false;
+		const events = run(sim, 120, (t) => {
+			if (t <= PRESS) return clinch(Button.Clap)(t);
+			if (!pressed && me.action.kind === "free") {
+				pressed = true;
+				return makeInput(1, 0, Button.Punch);
+			}
+			return NEUTRAL;
+		});
+		expect(of(events, "hit").map((h) => h.move)).toEqual(["farewell", "lunge"]);
+	});
+
+	it("can knock them out, in his arms too", async () => {
+		for (const first of ["Kestrel", "Basalt", "Vesper"] as const) {
+			const sim = await duel(1.2, first);
+			const [me, them] = sim.fighters;
+			them.hp = 10;
+			const events = run(sim, 90, clinch(Button.Clap));
+			expect(of(events, "ko"), first).toHaveLength(1);
+			expect(them.koed, first).toBe(true);
+			expect(me.action.kind, first).toBe("free");
+			expect(them.action.kind, first).toBe("ko");
+		}
+	});
+});
+
+describe("Piston Knees (Clap while holding: Kestrel's)", () => {
 	it("three knees on frames 8, 16 and 24 for 0.6 X each, then a shove into a 20-frame stagger", async () => {
-		for (const first of ["Kestrel", "Basalt"] as const) {
+		{
+			const first = "Kestrel";
 			const sim = await duel(1.2, first);
 			const [me, them] = sim.fighters;
 			const frames: number[] = [];
@@ -681,7 +798,7 @@ describe("Wall Drive (Dodge while holding)", () => {
 		expect(POUNCE.mount).toBeGreaterThan(MOUNT_FROM);
 	});
 
-	it("into a boundary wall: let go into it, 1 X and the slam, the wall cracked, and dazed once up", async () => {
+	it("into a boundary wall: let go into it, 1 X and the slam, the wall cracked, and back off it to the driver", async () => {
 		// The test arena's east wall is at x = 30.
 		const sim = await place([24.4, 0], [25.6, 0]);
 		const [me, them] = sim.fighters;
@@ -696,9 +813,10 @@ describe("Wall Drive (Dodge while holding)", () => {
 		expect(hits[1]?.damage).toBeGreaterThan(0);
 		expect(of(events, "wallCrack")).toHaveLength(1);
 		expect((of(events, "wallCrack")[0]?.point.x ?? 0) > 29).toBe(true);
-		expect(of(events, "dazed").map((e) => e.who)).toEqual([1]);
-		// Thrown, down, up, and standing there dazed.
-		expect(seen.slice(0, 6)).toEqual(["free", "held", "launched", "knockdown", "getup", "stunned"]);
+		// (The driver's right there: see WALL_BACK. From further off, they'd be left dazed.)
+		expect(of(events, "offWall").map((e) => e.who)).toEqual([1]);
+		expect(of(events, "dazed")).toHaveLength(0);
+		expect(seen.slice(0, 4)).toEqual(["free", "held", "launched", "knockdown"]);
 		// The driver ran on behind them, and never into the wall.
 		expect(me.pos.x).toBeGreaterThan(25.6);
 		expect(me.pos.x).toBeLessThan(30 - me.def.radius + 0.01);
@@ -770,57 +888,106 @@ describe("Wall Drive (Dodge while holding)", () => {
 		expect(props.health(car)).toBeLessThan(health);
 		expect(props.position(car).x).toBeGreaterThan(from.x + 0.02);
 	});
+});
 
-	it("can't be broken free of once it has started, as with a leg smash", async () => {
-		const sim = await place([-0.6, 0], [0.6, 0]);
-		const [me, them] = sim.fighters;
-		let pressed = false;
-		const events = run(sim, 100, clinch(Button.Dodge), () => {
-			// (Basalt presses Grab early in being held, well inside the usual window.)
-			if (!pressed && them.action.kind === "held" && them.action.finish === "drive") {
-				pressed = true;
-				return makeInput(0, 0, Button.Grab);
+describe("breaking free", () => {
+	const FINISHED_WITH = {
+		throw: Button.Punch,
+		takedown: Button.Kick,
+		hurl: Button.Grab,
+		"super hurl": Button.Jump,
+		headbutt: Button.Tear,
+		own: Button.Clap,
+		drive: Button.Dodge,
+	};
+
+	/**
+	 * One grabs the other and presses `finish` so many ticks after the catch, and the one held presses Grab so many
+	 * ticks after it. Did they break free, and before anything had landed on them?
+	 */
+	async function held(by: 0 | 1, finish: number, finishAt: number, breakAt: number, hero?: Hero): Promise<boolean> {
+		const sim = await place([-0.6, 0], [0.6, 0], hero);
+		const grabber = sim.fighters[by];
+		const other = sim.fighters[1 - by] as FighterState;
+		grabber.super = 1;
+		let caught = -1;
+		let struck = false;
+		let broke = false;
+		for (let t = 0; t < 60 && !broke; t++) {
+			const since = caught < 0 ? -1 : t - caught;
+			const grabs = t === 0 ? makeInput(0, 0, Button.Grab) : since === finishAt ? makeInput(0, 0, finish) : NEUTRAL;
+			const breaks = since === breakAt ? makeInput(0, 0, Button.Grab) : NEUTRAL;
+			sim.step(by === 0 ? [grabs, breaks] : [breaks, grabs]);
+			for (const e of sim.drainEvents()) {
+				if (e.type === "hit") struck = true;
+				if (e.type === "grabBreak") broke = true;
 			}
-			return NEUTRAL;
-		});
-		expect(pressed).toBe(true);
-		expect(them.action.frame).toBeGreaterThan(0);
-		expect(of(events, "grabBreak")).toEqual([]);
-		expect(of(events, "hit").map((h) => h.move)).toEqual(["drive"]);
-		void me;
+			if (caught < 0 && other.action.kind === "held") caught = t + 1;
+		}
+		expect(caught).toBeGreaterThan(0);
+		if (broke) expect(struck).toBe(false);
+		return broke;
+	}
+
+	it("works out of every finish till its first blow lands, or the time's up; the same whoever is holding whom", async () => {
+		const window = GRAB.catchStop + GRAB.breakWindow;
+		for (const [name, button] of Object.entries(FINISHED_WITH)) {
+			for (const finishAt of [0, 4, 8, 14]) {
+				// (A finish pressed in the catch's freeze starts as that ends.)
+				const starts = Math.max(finishAt, GRAB.catchStop);
+				// The headbutt and the first of a hero's own land before the time's up, if they're started soon enough.
+				const till = (by: 0 | 1) => {
+					const first = name === "headbutt" ? name : name === "own" ? OWN_FINISH[PAIRS.Kestrel[by].moveset] : null;
+					return Math.min(window, first ? starts + FINISHES[first].impact + 1 : 99);
+				};
+				for (let breakAt = 0; breakAt < window + 4; breakAt++) {
+					const what = `${name} pressed ${finishAt} ticks after the catch, Grab ${breakAt} after it`;
+					expect(await held(0, button, finishAt, breakAt), `${what} (player 1 holding)`).toBe(breakAt < till(0));
+					expect(await held(1, button, finishAt, breakAt), `${what} (player 2 holding)`).toBe(breakAt < till(1));
+				}
+			}
+		}
 	});
 });
 
 describe("the clinch replays exactly", () => {
-	it("Skull Bell, the knees, a drive and Hailfall give the same fight every time", async () => {
-		const play = async () => {
-			const sim = await place([20, 0], [21.2, 0], "Basalt");
-			const [me] = sim.fighters;
-			let start = 0;
-			let step = 0;
-			const plan = [Button.Tear, Button.Clap, Button.Dodge];
-			const events = run(sim, 600, (t) => {
-				// Each finish in turn, once both are free; then elbows if on top.
-				if (me.action.kind === "pounceMount") return makeInput(0, 0, t % 2 ? Button.Punch : 0);
-				if (
-					step < plan.length &&
-					me.action.kind === "free" &&
-					sim.fighters[1].action.kind === "free" &&
-					t > start + PRESS
-				) {
-					start = t;
-					step++;
-				}
-				const b = plan[step - 1];
-				if (b === undefined) return NEUTRAL;
-				const k = t - start;
-				return k === 0 ? makeInput(0, 0, Button.Grab) : k === PRESS ? makeInput(1, 0, b) : NEUTRAL;
-			});
-			const hits = of(events, "hit").map((h) => h.move);
-			return { hash: sim.hash(), hits };
-		};
-		const first = await play();
-		expect(first.hits).toEqual(["headbutt", "knees", "knees", "knees", "drive", "hailfall", "hailfall", "hailfall"]);
-		expect((await play()).hash).toBe(first.hash);
-	});
+	it.each([
+		["Kestrel", ["knees", "knees", "knees"]],
+		["Basalt", ["vice", "vice"]],
+		["Vesper", ["farewell"]],
+	] as [Hero, OwnFinish[]][])(
+		"Skull Bell, %s's own, a drive and Hailfall give the same fight every time",
+		async (hero, theirs) => {
+			const play = async () => {
+				const sim = await place([20, 0], [21.2, 0], hero);
+				const [me] = sim.fighters;
+				let start = 0;
+				let step = 0;
+				const plan = [Button.Tear, Button.Clap, Button.Dodge];
+				const events = run(sim, 600, (t) => {
+					// Each finish in turn, once both are free (and back within reach of them); then elbows if on top.
+					if (me.action.kind === "pounceMount") return makeInput(0, 0, t % 2 ? Button.Punch : 0);
+					if (
+						step < plan.length &&
+						me.action.kind === "free" &&
+						sim.fighters[1].action.kind === "free" &&
+						t > start + PRESS
+					) {
+						if (gapOf(sim) > 1.6) return makeInput(1, 0, 0);
+						start = t;
+						step++;
+					}
+					const b = plan[step - 1];
+					if (b === undefined) return NEUTRAL;
+					const k = t - start;
+					return k === 0 ? makeInput(0, 0, Button.Grab) : k === PRESS ? makeInput(1, 0, b) : NEUTRAL;
+				});
+				const hits = of(events, "hit").map((h) => h.move);
+				return { hash: sim.hash(), hits };
+			};
+			const first = await play();
+			expect(first.hits).toEqual(["headbutt", ...theirs, "drive", "hailfall", "hailfall", "hailfall"]);
+			expect((await play()).hash).toBe(first.hash);
+		},
+	);
 });

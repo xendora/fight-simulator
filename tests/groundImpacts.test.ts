@@ -5,8 +5,9 @@ import { Terrain } from "../src/anim/terrain";
 import { cityArena, footprints } from "../src/content/city";
 import { heroes } from "../src/content/fighters";
 import { HEAT } from "../src/content/heat";
+import { PROP_SPECS } from "../src/content/props";
 import { heatOver } from "../src/heat";
-import { blowUnder, GROUND_MARKS, type GroundImpact, groundImpacts } from "../src/render/groundImpacts";
+import { blowUnder, type Dig, GROUND_MARKS, type GroundImpact, groundImpacts } from "../src/render/groundImpacts";
 import type { SimEvent } from "../src/sim/events";
 import { createFighter, type FighterState } from "../src/sim/fighter";
 
@@ -217,8 +218,10 @@ describe("the ground under the fight's dust", () => {
 			[{ type: "land", tick: 1, who: 0, point: at, strength: 0.6 }, "dig"],
 			[{ type: "slam", tick: 1, point: at, strength: 0.5 }, "dig"],
 			[{ type: "stompImpact", tick: 1, who: 0, point: at, power: 0.5, radius: 3 }, "dig"],
+			[{ type: "faultRun", tick: 1, who: 0, point: at, dirX: 0, dirZ: 1, strength: 0.5, last: false }, "dig"],
+			[{ type: "clapLands", tick: 1, who: 0, point: at, dirX: 0, dirZ: 1, strength: 0.5 }, "dig"],
 			[{ type: "knockdown", tick: 1, who: 0 }, "dig"],
-			[{ type: "explosion", tick: 1, prop: 0, point: at, radius: 5, power: 1 }, "dig"],
+			[{ type: "explosion", tick: 1, prop: 0, point: at, radius: 5, power: 1, by: null }, "dig"],
 		];
 		for (const [e, kind] of cases) {
 			const got = above([e], 0);
@@ -249,6 +252,7 @@ describe("the ground under the fight's dust", () => {
 		const cases: [SimEvent, GroundImpact["kind"], number?][] = [
 			[{ type: "dash", tick: 1, who: 0, point: at, dirX: 0, dirZ: 1, far: 4 }, "crack", GROUND_MARKS.pushOff],
 			[{ type: "recover", tick: 1, who: 0, how: "roll", point: at }, "crack", GROUND_MARKS.roll],
+			[{ type: "lashHauled", tick: 1, who: 1, victim: 0, point: at, short: false }, "crack", GROUND_MARKS.pushOff],
 			[{ type: "land", tick: 1, who: 0, point: at, strength: 0 }, "crack", GROUND_MARKS.land.size[0]],
 			[{ type: "land", tick: 1, who: 0, point: at, strength: 0.2 }, "crack"],
 			[{ type: "land", tick: 1, who: 0, point: at, strength: 0.6 }, "dig"],
@@ -258,11 +262,16 @@ describe("the ground under the fight's dust", () => {
 				{ type: "wallCrack", tick: 1, point: { x: 1, y: 1.4, z: 2 }, normal: { x: 0, y: 0, z: 1 }, strength: 0.3 },
 				"crack",
 			],
+			// (An awning off a shop, and a tank off a roof.)
+			[{ type: "fittingLand", tick: 1, point: at, made: "canvas", strength: 0.1, by: 0 }, "crack"],
+			[{ type: "fittingLand", tick: 1, point: at, made: "wood", strength: 1, by: 0 }, "dig"],
 			[{ type: "slam", tick: 1, point: at, strength: 0.5 }, "dig"],
 			[{ type: "stompImpact", tick: 1, who: 0, point: at, power: 0.5, radius: 3 }, "dig"],
+			[{ type: "faultRun", tick: 1, who: 0, point: at, dirX: 0, dirZ: 1, strength: 0.5, last: false }, "dig"],
+			[{ type: "clapLands", tick: 1, who: 0, point: at, dirX: 0, dirZ: 1, strength: 0.5 }, "dig"],
 			[{ type: "knockdown", tick: 1, who: 0 }, "dig"],
 			[{ type: "ko", tick: 1, victim: 1, winner: 0 }, "dig"],
-			[{ type: "explosion", tick: 1, prop: 0, point: at, radius: 5, power: 1 }, "dig"],
+			[{ type: "explosion", tick: 1, prop: 0, point: at, radius: 5, power: 1, by: null }, "dig"],
 		];
 		for (const [e, kind, size] of cases) {
 			const got = impacts([e], 0);
@@ -285,8 +294,61 @@ describe("the ground under the fight's dust", () => {
 			0,
 		)[0] as GroundImpact;
 		expect(foot.z).toBeCloseTo(2 + GROUND_MARKS.wall.out);
+		// A thunderclap scours the street in front of whoever's standing in it; from over it, nothing till it comes down.
+		const clap = {
+			type: "clap",
+			tick: 1,
+			who: 0,
+			dirX: 0,
+			dirZ: 1,
+			power: 0.4,
+			reach: 9,
+			speed: 28,
+			height: 2,
+		} as const;
+		const scoured = (y: number, down?: number) =>
+			impacts([{ ...clap, point: { x: 1, y, z: 2 }, ...(down !== undefined && { down }) }], 0).length;
+		expect([scoured(1.3) > 0, scoured(1.9, 0.8), scoured(2.6, 1.1)]).toEqual([true, 0, 0]);
 		// A flip in the air raises no dust, and breaks nothing.
 		expect(impacts([{ type: "recover", tick: 1, who: 0, how: "flip", point: { x: 0, y: 1.5, z: 0 } }], 0)).toEqual([]);
+	});
+
+	it("whatever blows up standing in the street leaves a hole and a burn under it, as wide as its blast", () => {
+		// (A blast is at the middle of what blew up, so a van's is a metre up: not where feet are.)
+		const kinds = Object.values(PROP_SPECS).filter((s) => s.explodes);
+		expect(kinds.map((s) => s.kind).sort()).toEqual(["barrel", "bike", "car", "pump", "van"]);
+		const blast = (y: number, radius: number): SimEvent => ({
+			type: "explosion",
+			tick: 1,
+			prop: 0,
+			point: { x: 1, y, z: 2 },
+			radius,
+			power: 1,
+			by: null,
+		});
+		let last = 0;
+		for (const s of kinds.sort((a, b) => (a.explodes?.radius ?? 0) - (b.explodes?.radius ?? 0))) {
+			const radius = s.explodes?.radius ?? 0;
+			const got = impacts([blast(s.half.y, radius)], 0);
+			expect(
+				got.map((g) => g.kind),
+				s.kind,
+			).toEqual(["dig"]);
+			const g = got[0] as Dig;
+			expect(g.depth, s.kind).toBeGreaterThan(0.3);
+			expect(g.radius, s.kind).toBeGreaterThan(last);
+			// The burn goes well past the hole's edge, and no further than the blast.
+			expect(g.burn, s.kind).toBeGreaterThan(g.radius * 1.6);
+			expect(g.burn, s.kind).toBeLessThanOrEqual(radius);
+			last = g.radius;
+			// (None of it upstairs.)
+			expect(groundImpacts([blast(s.half.y, radius)], pair(), [0, 0], 0, [], true), s.kind).toEqual([]);
+		}
+		// One going off high in the air, or on a roof, leaves the street alone.
+		expect(impacts([blast(3, 5)], 0)).toEqual([]);
+		// And nothing else burns the ground.
+		const slam: SimEvent = { type: "slam", tick: 1, point: { x: 1, y: 0, z: 2 }, strength: 1 };
+		expect((impacts([slam], 1)[0] as Dig).burn).toBe(0);
 	});
 
 	it("a dash pushing off, hot enough, digs as before", () => {

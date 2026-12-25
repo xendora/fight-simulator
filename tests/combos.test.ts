@@ -2,7 +2,16 @@ import { afterEach, describe, expect, it } from "vitest";
 import { testArena } from "../src/content/arena";
 import { DAMAGE } from "../src/content/damage";
 import { heroes } from "../src/content/fighters";
-import { type ComboPath, comboPaths, MOVES, type MoveId, STARTERS } from "../src/content/moves";
+import {
+	type ComboPath,
+	comboPaths,
+	followsOf,
+	MOVES,
+	MOVESETS,
+	type MoveId,
+	STARTERS,
+	startersOf,
+} from "../src/content/moves";
 import type { SimEvent } from "../src/sim/events";
 import { type FighterState, runUp, setAction } from "../src/sim/fighter";
 import { Button, type InputFrame, makeInput, NEUTRAL } from "../src/sim/input";
@@ -105,6 +114,12 @@ const elsewhere = [
 	...strings("mount"),
 ];
 
+/** Every hero's standing starters. */
+const standing = MOVESETS.flatMap((set) => {
+	const { Punch, Kick } = startersOf(set).ground;
+	return [...Object.values(Punch), ...Object.values(Kick)];
+});
+
 describe("move list", () => {
 	it("every move can be reached from a starter", () => {
 		const reachable = new Set(comboPaths().flatMap((p) => p.moves));
@@ -116,7 +131,9 @@ describe("move list", () => {
 			const has = new Set(comboPaths(hero.moveset).flatMap((p) => p.moves));
 			for (const id of Object.keys(MOVES) as MoveId[]) {
 				const only = MOVES[id].only;
-				expect(has.has(id), `${id} for ${hero.name}`).toBe(only === undefined || only === hero.moveset);
+				// (Vesper's front kick is one of her own.)
+				const theirs = only === undefined ? id !== "frontKick" || hero.moveset !== "vesper" : only === hero.moveset;
+				expect(has.has(id), `${id} for ${hero.name}`).toBe(theirs);
 			}
 		}
 		// (And no string mixes the two.)
@@ -140,16 +157,39 @@ describe("move list", () => {
 		}
 	});
 
-	it("has directional starters for both buttons, and running ones apart from them", () => {
-		expect(new Set(Object.values(STARTERS.ground.Punch)).size).toBe(3);
-		expect(new Set(Object.values(STARTERS.ground.Kick)).size).toBe(3);
-		const standing = new Set([...Object.values(STARTERS.ground.Punch), ...Object.values(STARTERS.ground.Kick)]);
-		const running = Object.values(STARTERS.run);
-		expect(new Set(running).size).toBe(2);
-		for (const id of running) {
-			expect(standing.has(id), id).toBe(false);
-			expect(Object.values(STARTERS.air)).not.toContain(id);
-			expect(MOVES[id].air).toBeFalsy();
+	it("has directional starters for both buttons, and running ones apart from them, whoever's they are", () => {
+		for (const set of MOVESETS) {
+			const { Punch, Kick } = startersOf(set).ground;
+			expect(new Set(Object.values(Punch)).size, set).toBe(3);
+			expect(new Set(Object.values(Kick)).size, set).toBe(3);
+			const standing = new Set([...Object.values(Punch), ...Object.values(Kick)]);
+			const running = Object.values(STARTERS.run);
+			expect(new Set(running).size).toBe(2);
+			for (const id of running) {
+				expect(standing.has(id), `${set} ${id}`).toBe(false);
+				expect(Object.values(STARTERS.air)).not.toContain(id);
+				expect(MOVES[id].air).toBeFalsy();
+			}
+		}
+	});
+
+	it("has three of six standing starters of their own for each hero: toward them with either button, back with Kick", () => {
+		const ways = MOVESETS.map((set) => startersOf(set).ground);
+		for (const [i, set] of MOVESETS.entries()) {
+			const mine = ways[i] as (typeof ways)[number];
+			for (const id of [mine.Punch.toward, mine.Kick.toward, mine.Kick.back]) expect(MOVES[id].only, id).toBe(set);
+		}
+		// (And whoever they are, Punch is a jab: the quickest there is.)
+		for (const w of ways) expect(w.Punch.neutral).toBe("jab");
+	});
+
+	it("leads each strike on to one other for each button at most, and never to another hero's", () => {
+		for (const set of MOVESETS) {
+			for (const id of Object.keys(MOVES) as MoveId[]) {
+				const then = followsOf(set, id);
+				expect(new Set(then.map((c) => c.button)).size, `${set} ${id}`).toBe(then.length);
+				for (const c of then) expect([undefined, set], `${set} ${id}`).toContain(MOVES[c.to].only);
+			}
 		}
 	});
 
@@ -164,7 +204,6 @@ describe("move list", () => {
 		// The air ones, all of them, and none the same as another.
 		for (const id of off) expect(MOVES[id].air, id).toBe(true);
 		expect(new Set(off).size).toBe(off.length);
-		const standing = [...Object.values(STARTERS.ground.Punch), ...Object.values(STARTERS.ground.Kick)];
 		for (const id of [...standing, ...Object.values(STARTERS.run)]) expect(off).not.toContain(id);
 		// Each new starter is a move of its own, for one button.
 		expect(STARTERS.airBack).toEqual({ Punch: "skywardElbow" });
@@ -187,8 +226,7 @@ describe("move list", () => {
 		for (const id of floor) expect(MOVES[id].air, id).toBeFalsy();
 		expect(new Set(floor).size).toBe(floor.length);
 		const others = [
-			...Object.values(STARTERS.ground.Punch),
-			...Object.values(STARTERS.ground.Kick),
+			...standing,
 			...Object.values(STARTERS.run),
 			...Object.values(STARTERS.air),
 			...Object.values(STARTERS.airBack),
@@ -254,7 +292,7 @@ describe("strings in detail", () => {
 	// (Every string landing every hit is covered by connect.test.ts.)
 	it("the Mantis Flurry lands five times", async () => {
 		const sim = await duel();
-		const events = perform(sim, { inputs: "→P P", moves: ["rushElbow", "mantisFlurry"], context: "ground" });
+		const events = perform(sim, { inputs: "→P P", moves: ["talon", "mantisFlurry"], context: "ground" });
 		expect(of(events, "hit").filter((e) => e.move === "mantisFlurry")).toHaveLength(5);
 	});
 
@@ -345,7 +383,7 @@ describe("keeping someone in the air", () => {
 			for (const e of of(sim.drainEvents(), "comboEnd")) most = Math.max(most, e.hits);
 			them.hp = them.def.maxHp;
 		}
-		// (Jab, cross, hook, uppercut; or rushing in, an elbow, a flurry of five and the head. It was nine and more.)
+		// (Jab, cross, hook, uppercut; or rushing in, a talon, a flurry of five and the uppercut. It was nine and more.)
 		expect(most).toBeGreaterThan(3);
 		expect(most).toBeLessThanOrEqual(8);
 	});

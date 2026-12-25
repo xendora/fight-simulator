@@ -1,4 +1,5 @@
 import type { BuildingUse, ChunkDef, StructureDef } from "../content/city";
+import type { PutBack } from "./kept";
 import { hash, stoneHash } from "./paving";
 import { DAMAGE_GRID, STAGE, type Stage } from "./pavingDamage";
 import type { Keep } from "./terrain";
@@ -249,13 +250,20 @@ const rectOf = (c: ChunkDef): Keep => ({ x: c.center.x, z: c.center.z, hx: c.hal
 /**
  * Where the ground can't be dug (see `Terrain`): under the outer walls of
  * everything that can be gone into, and under its walls between rooms, its
- * columns and its doorways (a door's threshold); all of what can't be gone
- * into. (The ground storey's floor between them can be: `indoorGround`.)
+ * columns and its doorways (a door's threshold); under the posts of what's
+ * open to the street, which would hang over the hole; all of anything else.
+ * (The ground storey's floor between them can be: `indoorGround`.)
  */
 export function groundKeeps(structures: readonly StructureDef[]): Keep[] {
 	const out: Keep[] = [];
 	for (const s of structures) {
-		if (s.open) continue;
+		if (s.open) {
+			// (Right at each post, and no wider: the terrain keeps a little way round it as it is.)
+			for (const c of s.chunks) {
+				if (c.kind === "column" && c.center.y - c.half.y < 0.3) out.push({ ...rectOf(c), hx: 0, hz: 0 });
+			}
+			continue;
+		}
 		const x0 = s.center.x - s.size.x / 2;
 		const x1 = s.center.x + s.size.x / 2;
 		const z0 = s.center.z - s.size.z / 2;
@@ -273,10 +281,13 @@ export function groundKeeps(structures: readonly StructureDef[]): Keep[] {
 		strip(space.max.x, x1, z0, z1);
 		strip(space.min.x, space.max.x, z0, space.min.z);
 		strip(space.min.x, space.max.x, space.max.z, z1);
-		// What stands on the ground storey's floor: the walls between rooms, columns, and the doors in the doorways.
+		// What stands on the ground storey's floor: the walls between rooms, columns, the foot of the stairs, and the doors
+		// in the doorways.
 		for (const c of s.chunks) {
 			if (c.center.y - c.half.y > 0.3) continue;
-			const standing = c.kind === "partition" || c.kind === "column" || c.kind === "wall" || c.kind === "window";
+			const { kind } = c;
+			const wall = kind === "partition" || kind === "wall" || kind === "window";
+			const standing = wall || kind === "column" || kind === "stair";
 			if (standing || (c.kind === "fitting" && c.fitting === "door")) out.push(rectOf(c));
 		}
 	}
@@ -325,6 +336,27 @@ export class FloorDamage {
 		this.sheet.version++;
 	}
 
+	/** Every floor as it is now, to be put back so. (What's on the sheet is put back with the street: `PavingDamage.asItIs`.) */
+	asItIs(): PutBack {
+		const copy = (cells: Iterable<CellState>, owners: Iterable<[number, CellState]>) => {
+			const of = new Map([...cells].map((s) => [s, { ...s }]));
+			return {
+				cells: [...of.values()],
+				owners: [...owners].map(([k, s]): [number, CellState] => [k, of.get(s) ?? s]),
+			};
+		};
+		const were = copy(this.cells.values(), this.owners);
+		return () => {
+			const now = copy(were.cells, were.owners);
+			this.cells.clear();
+			for (const s of now.cells) this.cells.set(s.key, s);
+			this.owners.clear();
+			for (const [k, s] of now.owners) this.owners.set(k, s);
+			this.version++;
+			this.sheet.version++;
+		};
+	}
+
 	/** Which building's floor a point is on, and which storey (null: it isn't on one). */
 	where(x: number, y: number, z: number): OnFloor | null {
 		const D = FLOOR_DAMAGE;
@@ -344,10 +376,10 @@ export class FloorDamage {
 		return null;
 	}
 
-	/** Is there floor slab at a point of a storey (not the stairwell, and not broken out)? */
+	/** Is there floor slab at a point of a storey (not the opening for the stairs, and not broken out)? */
 	onSlab(building: number, storey: number, x: number, z: number): boolean {
-		const well = (this.structures[building] as StructureDef).inside?.well;
-		if (well && x > well.min.x && x < well.max.x && z > well.min.z && z < well.max.z) return false;
+		const hole = (this.structures[building] as StructureDef).inside?.openings[storey - 1];
+		if (hole && x > hole.min.x && x < hole.max.x && z > hole.min.z && z < hole.max.z) return false;
 		return this.standing(building, storey, x, z);
 	}
 

@@ -1,17 +1,41 @@
 import { mergeGeometries } from "three/addons/utils/BufferGeometryUtils.js";
-import { float, materialColor, materialMetalness, materialRoughness, mix, smoothstep, vec3, vec4 } from "three/tsl";
+import {
+	float,
+	materialColor,
+	materialMetalness,
+	materialRoughness,
+	mix,
+	positionWorld,
+	smoothstep,
+	step,
+	texture,
+	uv,
+	vec2,
+	vec3,
+	vec4,
+} from "three/tsl";
 import * as THREE from "three/webgpu";
-import { TERRAIN, type Terrain } from "../anim/terrain";
-import { PROP_SPECS, type PropKind } from "../content/props";
+import type { PutBack } from "../anim/kept";
+import { Lying, type Terrain } from "../anim/terrain";
+import { POLICE } from "../content/police";
+import { ALARM, PROP_SPECS, type PropKind, type PropMaterial } from "../content/props";
+import type { Getaway } from "../sim/getaway";
 import type { Props } from "../sim/props";
 import type { Vec3 } from "../sim/vec";
-import { CarModel, cutaway, fromMaterial, inThing } from "./carModel";
+import { CarBits } from "./carBits";
+import { CAR_LAMPS, CarModel, cutaway, fromMaterial, inThing } from "./carModel";
+import type { AtTheWheel } from "./crowdView";
+import type { Air } from "./dust";
+import type { Lighting } from "./effects";
+import { JetView } from "./jetView";
 import { look } from "./look";
 import { INK, inflated, inked } from "./outline";
-import { propAtlas } from "./propPaint";
-import { lampHead, type Piece, type PropMaterials, piecesOf } from "./propShapes";
+import { ATLAS_H, ATLAS_W, CELLS, propAtlas } from "./propPaint";
+import type { Piece, PropMaterials } from "./propPieces";
+import { lampHead, piecesOf } from "./propShapes";
+import { big } from "./shadows";
 import { applySurface, surfaceNodes } from "./surfaces";
-import { LAMP, LAMPS_AT } from "./weather";
+import { BEACONS_AT, BEACONS_TURN, LAMP, LAMPS_AT, type LampHead, lampGlass, SIGNALS } from "./weather";
 
 type F = THREE.Node<"float">;
 
@@ -117,16 +141,10 @@ function painted(
  * colours and markings come from: so the painted ones differ only in their
  * values, and are one shader between them.
  */
-function streetMaterials(gritty: boolean, lampHead: THREE.Material): PropMaterials {
+function streetMaterials(gritty: boolean): PropMaterials {
 	const sheet = propAtlas(gritty);
-	// Lit from inside: the signals' lenses and a pump's display, their glow the sheet's own colours.
-	const lit = new THREE.MeshStandardMaterial({
-		map: sheet,
-		emissive: 0xffffff,
-		emissiveMap: sheet,
-		emissiveIntensity: gritty ? 0.85 : 1,
-		roughness: 0.25,
-	});
+	const lampHead = lampGlass();
+	const lit = signalled(sheet, gritty ? 0.85 : 1);
 	if (!gritty) {
 		const plain = (roughness: number, metalness = 0) =>
 			new THREE.MeshStandardMaterial({ map: sheet, roughness, metalness });
@@ -165,8 +183,30 @@ function streetMaterials(gritty: boolean, lampHead: THREE.Material): PropMateria
 	};
 }
 
-/** How bright a street lamp's head is by day. */
-const LAMP_DAY = 1.2;
+/** How dark a signal's lens is that isn't lit, as a share of what it is lit; and how high up it has to be to be lit at all (metres: up on its post, and no lower than anybody could carry it). */
+const LENS = { dark: 0.09, up: 3 };
+
+/**
+ * What's lit from inside: the signals' lenses and a pump's display, their glow the sheet's own colours. Which of a
+ * signal's three is lit goes by which corner it's on (`SIGNALS`); knocked down, none of them is.
+ */
+function signalled(sheet: THREE.Texture, bright: number): THREE.MeshStandardNodeMaterial {
+	const m = new THREE.MeshStandardNodeMaterial({ map: sheet, roughness: 0.25 });
+	const seen = texture(sheet).rgb;
+	const c = CELLS.lit;
+	const at = uv()
+		.sub(vec2(c.x / ATLAS_W, 1 - (c.y + c.h) / ATLAS_H))
+		.div(vec2(c.w / ATLAS_W, c.h / ATLAS_H));
+	const same = step(0, positionWorld.x.mul(positionWorld.z));
+	const shows = mix(SIGNALS.other, SIGNALS.same, same) as unknown as THREE.Node<"vec3">;
+	// (Red, amber, green, a quarter of the cell each, along the top half of it.)
+	const lens = at.x.mul(4);
+	const which = mix(shows.x, mix(shows.y, shows.z, step(2, lens)), step(1, lens));
+	const on = mix(float(1), which.mul(step(LENS.up, positionWorld.y)), step(0.5, at.y));
+	m.colorNode = vec4(seen.mul(mix(float(LENS.dark), float(1), on)), 1);
+	m.emissiveNode = seen.mul(on).mul(bright);
+	return m;
+}
 
 interface PropMesh {
 	kind: PropKind;
@@ -174,11 +214,13 @@ interface PropMesh {
 	car?: CarModel;
 	/** Anything else: the props of its kind drawn together, and which of them it is. */
 	batch?: Batch;
+	/** What's left standing broken open (a junction box): the same, as they are then. */
+	opened?: Batch;
 	slot: number;
 	/** Where it was drawn this frame (for a lamp's head). */
 	placed: THREE.Matrix4;
 	/** Hydrants: the water that sprays from where it stood once it's broken off. */
-	jet?: THREE.Group;
+	jet?: JetView;
 	maxHealth: number;
 }
 
@@ -192,6 +234,8 @@ interface PropMesh {
 interface Batch {
 	matrices: THREE.InstancedBufferAttribute;
 	meshes: THREE.InstancedMesh[];
+	/** How many of them are there to be drawn, this frame: with none, there's no draw at all. */
+	there: number;
 }
 
 /**
@@ -222,6 +266,10 @@ function merged(pieces: readonly Piece[]): Piece[] {
 /** A matrix that draws a prop at no size: one that isn't there. */
 const NOTHING = new THREE.Matrix4().makeScale(0, 0, 0);
 const ONE = new THREE.Vector3(1, 1, 1);
+/** The front wheels of a car that's driven: how long it is between them and the back ones (metres), how far they turn at most (radians), and how quickly. */
+const STEERS = { long: 2.6, most: 0.5, quick: 9 };
+/** How far over the road the dark of a shaft is drawn (metres), in a look whose road is one painted sheet. */
+const SHAFT_UP = 0.012;
 
 /**
  * Street props, built from simple shapes and following the simulation.
@@ -232,17 +280,16 @@ export class PropView {
 	readonly group = new THREE.Group();
 	private readonly meshes: PropMesh[] = [];
 	private readonly batches: Batch[] = [];
+	/** What's come off the cars, and their smoke (null where there isn't a car). */
+	private readonly carBits: CarBits | null = null;
 	private readonly q = new THREE.Quaternion();
 	private readonly qb = new THREE.Quaternion();
 	private readonly p = new THREE.Vector3();
-	private time = 0;
-	/** The street lamps' heads (lit brighter at night: see `lamps`). */
-	private readonly lampHead = new THREE.MeshStandardMaterial({
-		color: 0xfff4c2,
-		emissive: 0xffe9a0,
-		emissiveIntensity: LAMP_DAY,
-	});
+	/** How lit the street lamps are (0 to 1), which is when a parked car has its side lights on. */
+	private hour = 0;
 	private readonly at = new THREE.Vector3();
+	/** The shafts under the covers that have gone from the road (null: the road's own shader has them). */
+	private shafts: THREE.InstancedMesh | null = null;
 
 	constructor(private props: Props) {
 		this.group.name = "props";
@@ -256,18 +303,11 @@ export class PropView {
 				shadowSide: THREE.BackSide,
 			}),
 		);
-		const water = new THREE.MeshBasicMaterial({
-			color: gritty ? 0x93a6ad : 0xcfeaff,
-			transparent: true,
-			opacity: gritty ? 0.45 : 0.6,
-			depthWrite: false,
-			side: THREE.DoubleSide,
-		});
 		if (gritty) {
 			applySurface(tyre, "rubber", { mapping: "local", tile: 0.5, roughness: [0.72, 0.95], variation: 0.25 });
 			tyre.color.setHex(0x161616);
 		}
-		const materials = streetMaterials(gritty, this.lampHead);
+		const materials = streetMaterials(gritty);
 		// How many of each kind there are (each kind is drawn together).
 		const counts = new Map<PropKind, number>();
 		for (let i = 0; i < props.count; i++) {
@@ -275,15 +315,17 @@ export class PropView {
 			if (kind !== "car" && kind !== "van" && kind !== "person") counts.set(kind, (counts.get(kind) ?? 0) + 1);
 		}
 		const batches = new Map<PropKind, Batch>();
-		for (const [kind, count] of counts) {
+		const opened = new Map<PropKind, Batch>();
+		const together = (kind: PropKind, count: number, open: boolean): Batch => {
 			const h = PROP_SPECS[kind].half;
 			const matrices = new THREE.InstancedBufferAttribute(new Float32Array(count * 16), 16);
 			matrices.setUsage(THREE.DynamicDrawUsage);
-			const batch: Batch = { matrices, meshes: [] };
+			const batch: Batch = { matrices, meshes: [], there: 0 };
 			const draw = (geo: THREE.BufferGeometry, material: THREE.Material, shadow: boolean) => {
 				const mesh = new THREE.InstancedMesh(geo, material, count);
 				mesh.instanceMatrix = matrices;
 				mesh.castShadow = shadow;
+				big(mesh);
 				mesh.receiveShadow = material !== INK;
 				// (They're all over the street, and move: a bounding sphere would have to be worked out every frame.)
 				mesh.frustumCulled = false;
@@ -293,19 +335,44 @@ export class PropView {
 				this.group.add(mesh);
 				return mesh;
 			};
-			for (const piece of merged(piecesOf(kind, h, materials))) {
+			for (const piece of merged(piecesOf(kind, h, materials, open))) {
 				draw(piece.geo, piece.material, piece.shadow);
 				if (piece.ink && inked()) draw(inflated(piece.geo, 0.02), INK, false).name = "outline";
 			}
-			batches.set(kind, batch);
 			this.batches.push(batch);
+			return batch;
+		};
+		for (const [kind, count] of counts) {
+			batches.set(kind, together(kind, count, false));
+			if (PROP_SPECS[kind].shocks) opened.set(kind, together(kind, count, true));
+		}
+		// (Where a cover's gone from the road, in a look whose road is painted: the dark of the shaft. A disc that faces
+		// down, so the ink, which is drawn on the far side of things, is seen from above.)
+		const covers = counts.get("cover") ?? 0;
+		if (covers > 0 && inked()) {
+			const disc = new THREE.CircleGeometry(PROP_SPECS.cover.half.x * 0.94, 20).rotateX(Math.PI / 2);
+			this.shafts = new THREE.InstancedMesh(disc, INK, covers);
+			this.shafts.name = "shafts";
+			this.shafts.frustumCulled = false;
+			this.group.add(this.shafts);
+		}
+		const cars = Array.from({ length: props.count }, (_, i) => props.def(i).kind).some(
+			(k) => k === "car" || k === "van",
+		);
+		if (cars) {
+			this.carBits = new CarBits();
+			this.group.add(this.carBits.group);
 		}
 		const taken = new Map<PropKind, number>();
+		// Each car has a number of its own, and the slot for its other half (should it be cut in two) has the same.
+		const numbers: number[] = [];
+		let numbered = 0;
 		for (let i = 0; i < props.count; i++) {
 			const def = props.def(i);
 			const spec = PROP_SPECS[def.kind];
 			const h = spec.half;
 			const batch = batches.get(def.kind);
+			const other = opened.get(def.kind);
 			const slot = taken.get(def.kind) ?? 0;
 			if (batch) taken.set(def.kind, slot + 1);
 			const mesh: PropMesh = {
@@ -314,29 +381,20 @@ export class PropView {
 				placed: new THREE.Matrix4(),
 				maxHealth: spec.health,
 				...(batch ? { batch } : {}),
+				...(other ? { opened: other } : {}),
 			};
 			// (A bystander in hand or in the air: the crowd draws them, there's nothing to add here.)
 			if (def.kind === "car" || def.kind === "van") {
-				const car = new CarModel(def.color ?? 0x999999, h, tyre, def.kind === "van");
-				car.attachLoose(this.group);
+				const from = props.cutFrom(i);
+				numbers[i] = from >= 0 ? (numbers[from] as number) : numbered++;
+				const car = new CarModel(def.color ?? 0x999999, h, tyre, def.kind === "van", undefined, numbers[i]);
+				if (this.carBits) car.attachLoose(this.carBits);
 				mesh.car = car;
 				this.group.add(car.root);
 			} else if (def.kind === "hydrant") {
-				// What's left when it's knocked off: a column of water, and the spray falling round it.
-				const jet = new THREE.Group();
-				const column = new THREE.Mesh(new THREE.CylinderGeometry(0.34, 0.1, 3.4, 12, 1, true), water);
-				column.position.y = 1.7;
-				const spray = new THREE.Mesh(new THREE.SphereGeometry(0.9, 12, 8), water);
-				spray.scale.set(1, 0.45, 1);
-				spray.position.y = 3.4;
-				const pool = new THREE.Mesh(new THREE.CircleGeometry(1.9, 24), water);
-				pool.rotation.x = -Math.PI / 2;
-				pool.position.y = 0.02;
-				jet.add(column, spray, pool);
-				jet.position.set(def.at.x, 0, def.at.z);
-				jet.visible = false;
-				this.group.add(jet);
-				mesh.jet = jet;
+				// What's left when it's knocked off: the main under it, open. (What lies on the street of it is `Traces`'.)
+				mesh.jet = new JetView(def.at.x, def.at.z);
+				this.group.add(mesh.jet.mesh);
 			}
 			this.meshes.push(mesh);
 		}
@@ -344,13 +402,23 @@ export class PropView {
 
 	/**
 	 * Show (or put away) what's only seen once something breaks: the hydrants'
-	 * spray, and the other halves of cars cut in two. For warming up.
+	 * spray, the other halves of cars cut in two, and what comes off cars. For
+	 * warming up.
 	 */
 	showExtras(on: boolean): void {
+		this.carBits?.showExtras(on);
 		for (const [i, m] of this.meshes.entries()) {
-			if (m.jet) m.jet.visible = on;
+			m.jet?.warm(on);
 			if (m.car && !this.props.present(i)) m.car.root.visible = on;
 		}
+		this.warming = on;
+		this.drawn();
+	}
+	private warming = false;
+
+	/** Only the kinds there's any of just now are drawn (or all of them, warming up). */
+	private drawn(): void {
+		for (const b of this.batches) for (const m of b.meshes) m.visible = this.warming || b.there > 0;
 	}
 
 	/** Can these meshes stand for that fight's props? (The same kinds, in the same order.) */
@@ -358,17 +426,43 @@ export class PropView {
 		return props.count === this.meshes.length && this.meshes.every((m, i) => props.def(i).kind === m.kind);
 	}
 
-	/** How lit the street lamps are (0: as by day, 1: as at night). */
+	/** How lit the street lamps are, and with them the cars' side lights (0: as by day, 1: as at night). */
 	lamps(level: number): void {
-		this.lampHead.emissiveIntensity = LAMP_DAY * (1 + (LAMP.head - 1) * level);
+		lampGlass().emissiveIntensity = LAMP.glass * level;
+		this.hour = level;
+	}
+
+	/** A car's alarm has gone off (see `alarmed`): its lights go on and off for as long as it's heard. */
+	alarm(i: number): void {
+		if (!this.alarms.has(i)) this.alarms.set(i, ALARM.seconds);
+	}
+
+	/** Lights may go on and off (the player can turn it off: see `DevSettings.flashes`). */
+	flashes = true;
+	/** The cars whose alarms are going, and for how many seconds yet. */
+	private readonly alarms = new Map<number, number>();
+
+	/** Is that one of the police's cars, and not the other half of one? */
+	private theirs(i: number, car: CarModel): boolean {
+		return car.kind === "police" && this.props.cutFrom(i) < 0;
+	}
+
+	/** How bright a parked car's lights are: its side lights by night, or its alarm's. */
+	private parked(i: number, dt: number): number {
+		const left = this.alarms.get(i);
+		if (left === undefined) return this.hour;
+		if (left <= dt) this.alarms.delete(i);
+		else this.alarms.set(i, left - dt);
+		// (On for two beats of it and off for two: about once a second.)
+		return !this.flashes || Math.floor((ALARM.seconds - left) / (2 * ALARM.beat)) % 2 === 0 ? ALARM.lit : 0;
 	}
 
 	/**
 	 * Where each street lamp's head is now, and whether it's lit (standing: snapped, it's out), for the light it
 	 * pools on the street (`LAMPS_AT`); and the lit ones' heads into `heads`, for whatever else they light. How many
-	 * of those there are.
+	 * lamps there are, and how many of them are lit.
 	 */
-	lampsAt(heads: readonly THREE.Vector3[]): number {
+	lampsAt(heads: readonly LampHead[]): { lamps: number; lit: number } {
 		let k = 0;
 		let lit = 0;
 		for (const [i, m] of this.meshes.entries()) {
@@ -376,26 +470,84 @@ export class PropView {
 			const on = this.props.present(i) && !this.props.broken(i);
 			this.at.copy(lampHead(PROP_SPECS.lamp.half)).applyMatrix4(m.placed);
 			(LAMPS_AT[k] as (typeof LAMPS_AT)[number]).value.set(this.at.x, on ? 1 : 0, this.at.z);
-			if (on && lit < heads.length) (heads[lit++] as THREE.Vector3).copy(this.at);
+			if (on && lit < heads.length) heads[lit++]?.put(this.at);
 			k++;
 		}
-		return lit;
+		return { lamps: k, lit };
 	}
 
-	/** A new fight with the same props: follow it, everything mended. */
-	rebind(props: Props): void {
+	/** How far round the lamps on the police's cars have gone (a turn), and how lit each of them is: come up as it starts, down once it's broken. */
+	private turned = 0;
+	private readonly lit = new Map<number, number>();
+
+	/**
+	 * The lamps on one of the police's cars: going slowly round, for as long as they aren't broken, and what they lay on
+	 * the street round it (`k`: which of their cars it is).
+	 */
+	private beacons(i: number, k: number, car: CarModel, dt: number): void {
+		const there = this.props.present(i) && !this.props.broken(i) && !car.isCut && !car.dark;
+		const was = this.lit.get(i) ?? 0;
+		const lit = Math.min(1, Math.max(0, was + (there ? dt : -dt) / POLICE.lit));
+		this.lit.set(i, lit);
+		const level = lit * lit * (3 - 2 * lit);
+		const [x, z] = [Math.sin(this.turned), Math.cos(this.turned)];
+		car.beacon.set(x, z, level, this.flashes ? 1 : 0);
+		// (The same way out in the street, by how the car lies.)
+		const { position: at, quaternion: q } = car.root;
+		const way = this.at.set(x, 0, z).applyQuaternion(q);
+		const flat = Math.hypot(way.x, way.z) || 1;
+		const { value } = BEACONS_AT[k] as (typeof BEACONS_AT)[number];
+		if (this.props.present(i)) value.set(at.x, at.z, (way.x / flat) * level, (way.z / flat) * level);
+		else value.set(0, 0, 0, 0);
+	}
+
+	/** A new fight with the same props: follow it, everything mended; or, where one goes on from another, as dented as it was. */
+	rebind(props: Props, goesOn = false): void {
 		this.props = props;
+		this.steer = 0;
+		this.alarms.clear();
+		this.lit.clear();
 		for (const m of this.meshes) {
-			m.car?.reset();
-			if (m.jet) m.jet.visible = false;
+			if (!goesOn) m.car?.reset();
+			m.jet?.update(false, 0, 0, null, null);
 		}
-		this.time = 0;
+		this.carBits?.reset();
 	}
 
-	/** Follow the simulation (between its last two ticks), and show each car's damage. */
-	update(alpha: number, dt = 0, terrain: Terrain | null = null): void {
+	/** The cars as dented as they are now, to be put back so. */
+	asItIs(): PutBack {
+		const all = this.meshes.map((m) => m.car?.asItIs());
+		return () => {
+			for (const back of all) back?.();
+		};
+	}
+
+	/** What the prop is made of that someone with their feet here is up on (null: they aren't on one). */
+	madeUnder(p: Readonly<Vec3>): PropMaterial | null {
 		const s = this.props;
-		this.time += dt;
+		const under = { x: p.x, y: p.y - 0.08, z: p.z };
+		for (let i = 0; i < s.count; i++)
+			if (s.present(i) && s.distanceTo(i, under) < 0.12) return PROP_SPECS[s.kind(i)].material;
+		return null;
+	}
+
+	private readonly lying = new Lying();
+
+	/**
+	 * Follow the simulation (between its last two ticks), and show each car's damage. `holds`: the two of them, for what
+	 * they have in their hands (how low the ground, or a flight of stairs, has each: `down`).
+	 */
+	update(
+		alpha: number,
+		dt = 0,
+		terrain: Terrain | null = null,
+		holds: readonly { readonly drawn: { readonly down?: number } }[] = [],
+	): void {
+		const s = this.props;
+		this.turned = (this.turned + (dt * Math.PI * 2) / POLICE.turn) % (Math.PI * 2);
+		BEACONS_TURN.value = this.flashes ? 1 : 0;
+		for (const b of this.batches) b.there = 0;
+		let police = 0;
 		for (const [i, m] of this.meshes.entries()) {
 			const present = s.present(i);
 			if (m.car) {
@@ -404,14 +556,20 @@ export class PropView {
 				m.car.root.visible = present;
 			}
 			if (m.jet) {
-				// The main sprays on (pulsing) once the hydrant has gone.
-				m.jet.visible = !present;
-				if (terrain) m.jet.position.y = terrain.heightAt(m.jet.position.x, m.jet.position.z);
-				const pulse = 1 + 0.08 * Math.sin(this.time * 23 + i) + 0.05 * Math.sin(this.time * 37);
-				m.jet.scale.set(1, pulse, 1);
+				const { x, z } = s.def(i).at;
+				m.jet.update(!present, terrain?.heightAt(x, z) ?? 0, dt, this.air, this.lighting);
 			}
+			if (m.kind === "cover" && this.shafts) {
+				const { x, z } = s.def(i).at;
+				if (s.isSet(i)) m.placed.copy(NOTHING);
+				else m.placed.makeTranslation(x, (terrain?.heightAt(x, z) ?? 0) + SHAFT_UP, z);
+				this.shafts.setMatrixAt(m.slot, m.placed);
+				this.shafts.instanceMatrix.needsUpdate = true;
+			}
+			if (m.opened) NOTHING.toArray(m.opened.matrices.array, m.slot * 16);
 			if (!present) {
 				if (m.batch) NOTHING.toArray(m.batch.matrices.array, m.slot * 16);
+				if (m.car && this.theirs(i, m.car)) this.beacons(i, police++, m.car, dt);
 				continue;
 			}
 			if (!m.batch && !m.car) continue;
@@ -424,19 +582,17 @@ export class PropView {
 			this.qb.set(now[o + 3] as number, now[o + 4] as number, now[o + 5] as number, now[o + 6] as number);
 			const q = this.q.slerp(this.qb, alpha);
 			if (terrain) {
-				// Set down onto the ground as it now is: resting on the highest of it under them
-				// (a car straddles a crater, it doesn't sink into its lip).
-				const half = PROP_SPECS[m.kind].half;
-				const base = at.y - half.y;
-				if (base < TERRAIN.settleBelow) {
-					const yaw = Math.atan2(2 * (q.w * q.y + q.x * q.z), 1 - 2 * (q.y * q.y + q.x * q.x));
-					const top = terrain.highestUnder(at.x, at.z, half.x, half.z, yaw);
-					at.y += top * (1 - Math.max(0, base) / TERRAIN.settleBelow);
-				}
+				// Set down onto the ground as it now is.
+				const lie = this.lying.of(i, terrain, at, PROP_SPECS[m.kind].half, q, holds[s.heldBy(i)]?.drawn.down);
+				at.y += lie.up;
+				q.copy(lie.q);
 			}
 			m.placed.compose(at, q, ONE);
 			if (m.batch) {
-				m.placed.toArray(m.batch.matrices.array, m.slot * 16);
+				const open = m.opened !== undefined && s.broken(i);
+				(open ? NOTHING : m.placed).toArray(m.batch.matrices.array, m.slot * 16);
+				if (open) m.placed.toArray((m.opened as Batch).matrices.array, m.slot * 16);
+				((open && m.opened) || m.batch).there++;
 				continue;
 			}
 			const car = m.car as CarModel;
@@ -448,10 +604,43 @@ export class PropView {
 			if (cut && !car.isCut && from) car.copyDamage(from);
 			car.setCut(cut);
 			car.place();
+			const drives = this.getaway?.car === i ? this.getaway : null;
+			car.lamps = drives?.running ? CAR_LAMPS.running : CAR_LAMPS.side * this.parked(i, dt);
+			if (drives && !s.broken(i)) {
+				// (Its wheels go round as far as it has gone, and turn into a bend a moment ahead of it, as they're turned.)
+				const to = Math.max(-STEERS.most, Math.min(STEERS.most, Math.atan(drives.bend * STEERS.long)));
+				this.steer += (to - this.steer) * (1 - Math.exp(-STEERS.quick * dt));
+				car.turnWheels(drives.gone(alpha) / car.tyre, this.steer);
+			}
 			// (Cut in two it's battered, not burnt out, unless it had burnt out already: it was sliced, not smashed.)
 			car.setDamage(cut && !s.exploded(i) ? 0.5 : s.broken(i) ? 1 : 1 - s.health(i) / m.maxHealth);
+			if (this.theirs(i, car)) this.beacons(i, police++, car, dt);
 		}
+		this.drawn();
+		this.carBits?.update(dt, terrain);
 		for (const b of this.batches) b.matrices.needsUpdate = true;
+	}
+
+	/** The car there's somebody in, if there is one, and how far its front wheels are turned (radians). */
+	getaway: Readonly<Getaway> | null = null;
+	private steer = 0;
+
+	/** Whoever is at its wheel: where the car's drawn, and in it their seat and the wheel (null: there's nobody). */
+	get atTheWheel(): AtTheWheel | null {
+		const g = this.getaway;
+		const car = g && g.phase !== "empty" ? this.meshes[g.car]?.car : null;
+		if (!car?.root.visible) return null;
+		car.root.updateMatrixWorld();
+		return { car: car.root.matrixWorld, ...car.driver };
+	}
+
+	/** What the water of a broken main is lit by: what's in the air (see `relightAir`), and what's near it. */
+	air: Readonly<Air> | null = null;
+	lighting: Lighting | null = null;
+
+	/** Who draws the smoke of cars that are done for (null: it's balls of it, as in the comic look). */
+	set smoking(draws: CarBits["smoking"]) {
+		if (this.carBits) this.carBits.smoking = draws;
 	}
 
 	/** A hit on a car: a dent where it landed. */

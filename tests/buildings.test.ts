@@ -2,21 +2,25 @@ import { afterEach, describe, expect, it } from "vitest";
 import {
 	type ChunkDef,
 	cityArena,
+	type FittingKind,
 	INTERIOR,
 	type Rect,
 	SMASH,
+	STREET_DOOR,
 	STRUCTURE,
 	type StructureDef,
 } from "../src/content/city";
 import { fighterHeight, heroes } from "../src/content/fighters";
-import { FITTED, frameOf, INTACT, LOOSE, settle, strain } from "../src/sim/destruction";
+import { SUPER_HURL } from "../src/content/grabs";
+import { CHARGE, TEAR } from "../src/content/power";
+import { FITTED, frameOf, INTACT, LOOSE, settle } from "../src/sim/destruction";
 import type { SimEvent } from "../src/sim/events";
 import { type FighterState, setAction } from "../src/sim/fighter";
 import { Button, makeInput, NEUTRAL } from "../src/sim/input";
 import { Sim } from "../src/sim/sim";
 
 /**
- * Buildings are homes, not shells: floors, rooms, doorways, a stairwell and
+ * Buildings are homes, not shells: floors, rooms, doorways, stairs and
  * furniture (the first half of this file), and they stand and come down as
  * buildings do: by what holds what up (the second half).
  */
@@ -27,6 +31,10 @@ const inside = (s: StructureDef) => s.inside as NonNullable<StructureDef["inside
 const lived = city.structures.filter((s) => s.inside);
 const tallest = Math.max(...heroes().map(fighterHeight));
 const widest = Math.max(...heroes().map((h) => h.radius * 2));
+
+/** Doors, and the windows over them: the fittings indoors that aren't furniture. (Those outside: outside.test.ts.) */
+const DOORS: (FittingKind | undefined)[] = ["door", "transom"];
+const furniture = (c: ChunkDef) => c.kind === "fitting" && !c.outside && !DOORS.includes(c.fitting);
 
 const upright = (c: ChunkDef) =>
 	c.kind === "wall" || c.kind === "window" || c.kind === "partition" || c.kind === "column";
@@ -39,6 +47,10 @@ const overlap = (a: ChunkDef, b: ChunkDef) =>
 		a.half.y + b.half.y - Math.abs(a.center.y - b.center.y),
 		a.half.z + b.half.z - Math.abs(a.center.z - b.center.z),
 	);
+const rectOf = (c: ChunkDef): Rect => ({
+	min: { x: c.center.x - c.half.x, z: c.center.z - c.half.z },
+	max: { x: c.center.x + c.half.x, z: c.center.z + c.half.z },
+});
 const within = (c: ChunkDef, r: Rect, slack = 0) =>
 	c.center.x - c.half.x >= r.min.x - slack &&
 	c.center.x + c.half.x <= r.max.x + slack &&
@@ -66,6 +78,7 @@ describe("the inside of a building", () => {
 			"Petrol station",
 			"Hotel",
 			"Bookshop",
+			"Bank wing",
 		]);
 		for (const s of lived) {
 			const i = inside(s);
@@ -76,26 +89,25 @@ describe("the inside of a building", () => {
 				// Room to stand up in, on every storey.
 				expect((i.ceilings[k] as number) - (i.floors[k] as number), s.name).toBeGreaterThan(tallest + 0.5);
 			}
-			const furniture = s.chunks.filter((c) => c.kind === "fitting" && c.fitting !== "door");
-			expect(furniture.length, s.name).toBeGreaterThanOrEqual(i.rooms.length);
+			expect(s.chunks.filter(furniture).length, s.name).toBeGreaterThanOrEqual(i.rooms.length);
 		}
 		// The tall ones have a home on every storey.
 		expect(inside(named("Apartments")).floors).toHaveLength(4);
 		expect(inside(named("Apartments")).rooms).toHaveLength(16);
 		expect(inside(named("Hotel")).floors).toHaveLength(5);
-		// A newsstand and a bus shelter are too small to go into: shells, as before.
+		// A newsstand and a bus shelter are open to the street, with no rooms of their own (see streetStands.test.ts).
 		expect(named("Newsstand").inside).toBeNull();
 		expect(named("Bus shelter").inside).toBeNull();
 	});
 
-	it("there is a floor slab at every storey above the first, whole but for the stairwell", () => {
+	it("there is a floor slab at every storey above the first, whole but for the opening over the stairs", () => {
 		for (const s of lived) {
 			const i = inside(s);
 			const area = (r: Rect) => (r.max.x - r.min.x) * (r.max.z - r.min.z);
 			for (let k = 1; k < i.floors.length; k++) {
 				const slab = s.chunks.filter((c) => c.kind === "floor" && Math.abs(top(c) - (i.floors[k] as number)) < 1e-6);
 				const covered = slab.reduce((sum, c) => sum + 4 * c.half.x * c.half.z, 0);
-				expect(covered, `${s.name} storey ${k}`).toBeCloseTo(area(i.space) - (i.well ? area(i.well) : 0), 5);
+				expect(covered, `${s.name} storey ${k}`).toBeCloseTo(area(i.space) - area(i.openings[k - 1] as Rect), 5);
 				for (const c of slab) {
 					expect(within(c, i.space, 1e-6), s.name).toBe(true);
 					expect(c.half.y * 2).toBeCloseTo(INTERIOR.slab, 6);
@@ -141,6 +153,87 @@ describe("the inside of a building", () => {
 			// And there's a door in it.
 			expect(s.chunks.some((c) => c.fitting === "door" && crosses(c, gap, 0, door.height))).toBe(true);
 		}
+	});
+
+	it("the street door fills its opening, with a window over it where that's too tall for a door", () => {
+		const over: string[] = [];
+		for (const s of lived) {
+			const door = inside(s).door as NonNullable<ReturnType<typeof inside>["door"]>;
+			const alongX = door.nz !== 0;
+			const from = (alongX ? door.x : door.z) - door.width / 2;
+			// (In the wall of the doorway, not a room's.)
+			const filling = s.chunks.filter(
+				(c) =>
+					DOORS.includes(c.fitting) &&
+					Math.abs(alongX ? c.center.z - door.z : c.center.x - door.x) < 0.5 &&
+					Math.abs(alongX ? c.center.x - door.x : c.center.z - door.z) < door.width / 2,
+			);
+			// No point of the opening is more than 5 cm from the door or the window over it: nothing to look in through.
+			let open = 0;
+			for (let u = 0.01; u < door.width; u += 0.02) {
+				for (let y = 0.01; y < door.height; y += 0.02) {
+					const near = filling.some((c) => {
+						const du = Math.abs(from + u - (alongX ? c.center.x : c.center.z)) - (alongX ? c.half.x : c.half.z);
+						const dy = Math.abs(y - c.center.y) - c.half.y;
+						return Math.max(du, dy) < 0.02;
+					});
+					if (!near) open++;
+				}
+			}
+			expect(open, s.name).toBe(0);
+			// A leaf is a door's height, not a barn's; the handles of a pair are together in the middle.
+			const leaves = filling.filter((c) => c.fitting === "door");
+			for (const c of leaves) {
+				expect(bottom(c), s.name).toBe(0);
+				expect(top(c), s.name).toBeGreaterThan(tallest);
+				expect(top(c), s.name).toBeLessThanOrEqual(STREET_DOOR.tallest);
+			}
+			const handles = leaves.map((c) => {
+				// (A leaf's handle is to the right of its middle, looking the way it faces: +x at no turn, −z at one.)
+				const right = [1, -1, -1, 1][(c.turn ?? 0) % 4] as number;
+				return (alongX ? c.center.x - door.x : c.center.z - door.z) + right * 0.3;
+			});
+			if (leaves.length === 2) for (const h of handles) expect(Math.abs(h), s.name).toBeLessThan(0.3);
+			if (filling.some((c) => c.fitting === "transom")) over.push(s.name);
+			// Over it is plain wall, not one half of a window (but on a front that is all glass).
+			if (s.palette === "glass") continue;
+			const above = s.chunks.filter(
+				(c) =>
+					c.kind === "window" &&
+					bottom(c) > door.height - 0.01 &&
+					top(c) < s.grid.perStorey * s.grid.rowHeight + 0.01 &&
+					Math.abs(alongX ? c.center.z - door.z : c.center.x - door.x) < 0.5 &&
+					Math.abs(alongX ? c.center.x - door.x : c.center.z - door.z) < door.width / 2,
+			);
+			expect(above, s.name).toEqual([]);
+		}
+		expect(over).toEqual(["Warehouse", "Kiosk", "Bank", "Bookshop", "Bank wing"]);
+	});
+
+	it("the window over a street door hangs from the wall over it: it stays with the door gone, and goes with the wall", () => {
+		const s = named("Warehouse");
+		const at = s.chunks.findIndex((c) => c.fitting === "transom");
+		const pane = s.chunks[at] as ChunkDef;
+		const frame = frameOf(s);
+		const held = new Uint8Array(s.chunks.length);
+		const gone = new Set<number>();
+		const up = (i: number) => !gone.has(i);
+		const falls = () => {
+			settle(frame, up, held);
+			return held[at] === 255;
+		};
+		expect(falls()).toBe(false);
+		for (const [i, c] of s.chunks.entries()) if (c.fitting === "door") gone.add(i);
+		expect(falls()).toBe(false);
+		// (What it hangs from: the wall just over it.)
+		const above = s.chunks.flatMap((c, i) =>
+			c.kind === "wall" && Math.abs(bottom(c) - top(pane)) < 0.05 && crosses(c, rectOf(pane), 0, 20) ? [i] : [],
+		);
+		expect(above).toHaveLength(2);
+		gone.add(above[0] as number);
+		expect(falls()).toBe(false);
+		gone.add(above[1] as number);
+		expect(falls()).toBe(true);
 	});
 
 	it("every room on a storey can be walked to from every other, through doorways a fighter fits", () => {
@@ -192,22 +285,23 @@ describe("the inside of a building", () => {
 		expect(INTERIOR.doorHeight).toBeGreaterThan(tallest + 0.2);
 	});
 
-	it("the stairwell is open from the ground to the top floor, on every building with an upstairs", () => {
+	it("each floor above the first has an opening a fighter fits through, with nothing in it but the stairs", () => {
 		for (const s of lived) {
 			const i = inside(s);
-			if (i.floors.length < 2) {
-				expect(i.well, s.name).toBeNull();
-				continue;
+			expect(i.openings, s.name).toHaveLength(i.floors.length - 1);
+			for (const [k, well] of i.openings.entries()) {
+				expect(well.max.x - well.min.x, s.name).toBeGreaterThan(widest + 0.3);
+				expect(well.max.z - well.min.z, s.name).toBeGreaterThan(widest + 0.3);
+				// (What stands under a flight, on the floor below, is well under that.)
+				const floor = i.floors[k + 1] as number;
+				const inWay = s.chunks.filter(
+					(c) => c.kind !== "stair" && crosses(c, well, floor - INTERIOR.slab - 0.3, floor + 1),
+				);
+				expect(
+					inWay.map((c) => c.fitting ?? c.kind),
+					s.name,
+				).toEqual([]);
 			}
-			const well = i.well as Rect;
-			expect(well.max.x - well.min.x, s.name).toBeGreaterThan(widest + 0.3);
-			expect(well.max.z - well.min.z, s.name).toBeGreaterThan(widest + 0.3);
-			const roof = i.ceilings[i.ceilings.length - 1] as number;
-			const inWay = s.chunks.filter((c) => crosses(c, well, 0, roof - 0.05));
-			expect(
-				inWay.map((c) => c.fitting ?? c.kind),
-				s.name,
-			).toEqual([]);
 		}
 	});
 
@@ -216,7 +310,7 @@ describe("the inside of a building", () => {
 			const i = inside(s);
 			const doors = s.chunks.filter((c) => c.fitting === "door");
 			for (const c of s.chunks) {
-				if (c.kind !== "fitting" || c.fitting === "door") continue;
+				if (!furniture(c)) continue;
 				const k = i.floors.findIndex((y) => Math.abs(y - bottom(c)) < 1e-6);
 				expect(k, `${s.name} ${c.fitting}`).toBeGreaterThanOrEqual(0);
 				expect(
@@ -345,12 +439,12 @@ describe("what holds a building up", () => {
 			Math.abs(c.center.x - x) < 0.01 && Math.abs(c.center.z - z) < 0.01;
 		// Every post knocked out at its foot but the one at (3, 17).
 		const one = without(roof, (c) => foot(c) && !at(c, 3, 17));
-		const left = roof.chunks.filter((c, i) => !one.lost.has(i) && !one.fell.includes(i));
+		const left = roof.chunks.filter((_c, i) => !one.lost.has(i) && !one.fell.includes(i));
 		// All that's left is the stump of that post.
 		expect(left.map((c) => c.kind)).toEqual(["column"]);
 		// ...and on two side by side, (0, 17) and (3, 17): the part of the roof over them stands, the rest goes.
 		const two = without(roof, (c) => foot(c) && !at(c, 3, 17) && !at(c, 0, 17));
-		const still = roof.chunks.filter((c, i) => !two.lost.has(i) && !two.fell.includes(i));
+		const still = roof.chunks.filter((_c, i) => !two.lost.has(i) && !two.fell.includes(i));
 		expect(still.filter((c) => c.kind === "roof" || c.kind === "trim").length).toBeGreaterThan(8);
 		expect(still.filter(post).length).toBe(8);
 	});
@@ -546,16 +640,73 @@ const backWall = (c: ChunkDef) => (c.kind === "wall" || c.kind === "window") && 
 const floorBehind = (c: ChunkDef) =>
 	c.kind === "floor" && c.center.z - c.half.z < -23.4 && Math.abs(c.center.x - 19.5) < 3.2;
 
+const HALL = 3;
+/** One of the two posts of the warehouse's hall, from the ground to the roof. */
+const HALL_POST = { x: 17.17, z: 19 };
+const hallPost = (c: ChunkDef) =>
+	c.kind === "column" && Math.abs(c.center.x - HALL_POST.x) < 0.01 && Math.abs(c.center.z - HALL_POST.z) < 0.01;
+
 describe("a building coming down", () => {
+	it("a post cracks under one heavy blow, and the next breaks it and brings down the floor it held", async () => {
+		// Up to the post, with the other one on the far side of it.
+		const sim = await fight([HALL_POST.x, HALL_POST.z - 1], [HALL_POST.x, HALL_POST.z + 3]);
+		const d = sim.destruction as NonNullable<Sim["destruction"]>;
+		const post = chunks(sim, HALL, hallPost);
+		const over = (kind: ChunkDef["kind"]) =>
+			chunks(sim, HALL, (c) => c.kind === kind && Math.hypot(c.center.x - HALL_POST.x, c.center.z - HALL_POST.z) < 1.2);
+		expect(post.length).toBeGreaterThan(4);
+		const blow = (rest: number) => run(sim, rest, (t) => (t < CHARGE.max ? makeInput(0, 0, Button.Punch) : NEUTRAL));
+		const first = of(blow(110), "smash");
+		expect(first).toHaveLength(1);
+		expect(first[0]).toMatchObject({ chunks: 0, cracked: true, made: "concrete", by: 0 });
+		// (All of it cracked, and all of it standing.)
+		expect(post.every((i) => d.state(i) === INTACT && d.cracked(i))).toBe(true);
+		const second = of(blow(110), "smash");
+		expect(second.length).toBeGreaterThan(0);
+		expect(second[0]?.chunks).toBeGreaterThan(0);
+		run(sim, 120);
+		// The post (all but a stump of it), the floor it held, and the roof over that.
+		for (const lost of [post.filter((i) => bottom(d.def(i)) > 0.05), over("floor"), over("roof")]) {
+			expect(lost.length).toBeGreaterThan(0);
+			expect(lost.filter((i) => d.state(i) === INTACT)).toEqual([]);
+		}
+	});
+
+	it("a post holds once against a blow or a thing thrown, however long that goes on into it; not a blast, a car or a tear", async () => {
+		const at = { ...HALL_POST, y: 1 };
+		const way = { x: 0, y: 0, z: 1 };
+		const speed = SMASH.postHolds.speed - 1;
+		const tried = async (what: (d: NonNullable<Sim["destruction"]>, sim: Sim) => void) => {
+			const sim = await fight([0, 0], [0, 4]);
+			const d = sim.destruction as NonNullable<Sim["destruction"]>;
+			what(d, sim);
+			return chunks(sim, HALL, hallPost).some((i) => d.state(i) !== INTACT) ? "broken" : "standing";
+		};
+		expect(await tried((d, sim) => d.smash(at, way, speed, sim.rng))).toBe("standing");
+		expect(await tried((d, sim) => [1, 2].map(() => d.smash(at, way, speed, sim.rng)))).toBe("broken");
+		expect(await tried((d, sim) => [1, 2, 3].map(() => d.smash(at, way, speed, sim.rng, undefined, { same: 7 })))).toBe(
+			"standing",
+		);
+		expect(await tried((d, sim) => [7, 8].map((same) => d.smash(at, way, speed, sim.rng, undefined, { same })))).toBe(
+			"broken",
+		);
+		expect(await tried((d, sim) => d.smash(at, way, speed, sim.rng, undefined, { outright: true }))).toBe("broken");
+		expect(await tried((d, sim) => d.smash(at, way, TEAR.speed, sim.rng, TEAR.hole))).toBe("broken");
+		expect(await tried((d, sim) => d.smash(at, way, SUPER_HURL.speed, sim.rng))).toBe("broken");
+		expect(await tried((d, sim) => d.blast({ ...at, z: at.z - 1 }, 2, 12, sim.rng))).toBe("broken");
+	});
+
 	it("what has lost its support hangs a moment, cracked, then comes down in sections that break up where they land", async () => {
 		const sim = await fight([0, 0], [4, 0]);
 		const d = sim.destruction;
 		if (!d) throw new Error("no city");
-		// A gap six chunks wide in the apartments' back wall, and the floors behind it out at every storey.
-		const gap = knockOut(sim, FLATS, (c) => backWall(c) && c.center.y < 2 && Math.abs(c.center.x - 19.5) < 3);
-		expect(gap).toHaveLength(12);
+		// The floors behind the apartments' back wall out at every storey (it stands without them), and then a gap in it at
+		// the bottom, six chunks wide: that's the break, and everything over it is so far from it.
 		knockOut(sim, FLATS, floorBehind);
 		const over = chunks(sim, FLATS, (c) => backWall(c) && c.center.y > 2 && Math.abs(c.center.x - 19.5) < 1.1);
+		for (const i of over) expect(d.failing(i)).toBe(false);
+		const gap = knockOut(sim, FLATS, (c) => backWall(c) && c.center.y < 2 && Math.abs(c.center.x - 19.5) < 3);
+		expect(gap).toHaveLength(12);
 		expect(over).toHaveLength(20);
 		// Still up, for now, and known to be going.
 		for (const i of over) {
@@ -578,7 +729,7 @@ describe("a building coming down", () => {
 		expect(Math.min(...went.values())).toBeGreaterThanOrEqual(STRUCTURE.wait);
 		const lowest = over.reduce((a, b) => (d.def(a).center.y < d.def(b).center.y ? a : b));
 		const highest = over.reduce((a, b) => (d.def(a).center.y > d.def(b).center.y ? a : b));
-		expect(went.get(highest) as number).toBeGreaterThan(went.get(lowest) as number);
+		expect(went.get(highest) as number).toBeGreaterThan((went.get(lowest) as number) + 10);
 		expect(sections).toBeGreaterThan(0);
 		expect(together).toBeGreaterThan(4);
 		// It came away (told once a tick, however much went), and landed, and by the end it has all broken up.

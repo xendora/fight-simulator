@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { cityArena } from "../src/content/city";
 import { units } from "../src/content/damage";
 import { bodyScale } from "../src/content/fighters";
-import { PROP_SPECS, THROW } from "../src/content/props";
+import { PROP_SPECS, releaseFrame, THROW } from "../src/content/props";
 import type { SimEvent } from "../src/sim/events";
 import { Button, type InputFrame, makeInput, NEUTRAL } from "../src/sim/input";
 import { Sim } from "../src/sim/sim";
@@ -55,7 +55,7 @@ const of = <T extends SimEvent["type"]>(events: SimEvent[], type: T) =>
 
 /** Grab (picking the bystander up), then throw once they're overhead. */
 const liftAndThrow = (t: number): InputFrame =>
-	t === 0 ? makeInput(0, 0, Button.Grab) : t === THROW.lift + 12 ? makeInput(0, 0, Button.Punch) : NEUTRAL;
+	t === 0 ? makeInput(0, 0, Button.Grab) : t === THROW.lift[1] + 12 ? makeInput(0, 0, Button.Punch) : NEUTRAL;
 
 describe("bystanders", () => {
 	it("the city has people in the street, and they're the same ones every time", async () => {
@@ -72,7 +72,7 @@ describe("bystanders", () => {
 
 	it("one can be seized off the street and held up by the neck, at arm's length", async () => {
 		const { sim, who } = await withBystander();
-		const events = run(sim, THROW.lift + 6, (t) => (t === 0 ? makeInput(0, 0, Button.Grab) : NEUTRAL));
+		const events = run(sim, THROW.lift[1] + 6, (t) => (t === 0 ? makeInput(0, 0, Button.Grab) : NEUTRAL));
 		const lifted = of(events, "propLift");
 		expect(lifted).toHaveLength(1);
 		const prop = lifted[0]?.prop ?? -1;
@@ -100,7 +100,7 @@ describe("bystanders", () => {
 		const after = (p.x - me.pos.x) * Math.sin(me.facing) + (p.z - me.pos.z) * Math.cos(me.facing);
 		expect(after).toBeCloseTo(THROW.neck.reach * bodyScale(me.def), 1);
 		// Thrown, they're let go of: in the air, not in the fist.
-		run(sim, THROW.release + 4, (t) => (t === 0 ? makeInput(0, 0, Button.Punch) : NEUTRAL));
+		run(sim, releaseFrame("person") + 4, (t) => (t === 0 ? makeInput(0, 0, Button.Punch) : NEUTRAL));
 		expect(p.gripped).toBe(false);
 	});
 
@@ -108,7 +108,7 @@ describe("bystanders", () => {
 		const { sim, who } = await withBystander();
 		const [, them] = sim.fighters;
 		const hp = them.hp;
-		const events = run(sim, THROW.lift + 70, liftAndThrow);
+		const events = run(sim, THROW.lift[1] + 70, liftAndThrow);
 		expect(of(events, "propThrow")).toHaveLength(1);
 		const hit = of(events, "hit").find((e) => e.move === "thrownProp");
 		expect(hit).toBeDefined();
@@ -146,24 +146,53 @@ describe("bystanders", () => {
 
 	it("a guard blocks a thrown bystander, and a dodge lets them sail past", async () => {
 		const guarded = await withBystander();
-		const blocked = run(guarded.sim, THROW.lift + 70, liftAndThrow, () => makeInput(0, 0, Button.Block));
+		const blocked = run(guarded.sim, THROW.lift[1] + 70, liftAndThrow, () => makeInput(0, 0, Button.Block));
 		expect(of(blocked, "block").some((e) => e.move === "thrownProp")).toBe(true);
 		expect(guarded.sim.fighters[1].action.kind).not.toBe("stunned");
 
 		const dodged = await withBystander();
 		const hp = dodged.sim.fighters[1].hp;
-		const throwAt = THROW.lift + 12 + THROW.release;
-		const events = run(dodged.sim, THROW.lift + 70, liftAndThrow, (t) =>
+		const throwAt = THROW.lift[1] + 12 + releaseFrame("person");
+		const events = run(dodged.sim, THROW.lift[1] + 70, liftAndThrow, (t) =>
 			t === throwAt + 20 ? makeInput(0, 1, Button.Dodge) : NEUTRAL,
 		);
 		expect(of(events, "propThrow")).toHaveLength(1);
 		expect(dodged.sim.fighters[1].hp).toBe(hp);
 	});
 
+	it("a guard just in time catches one out of the air, alive; and put down, they run off", async () => {
+		const first = await withBystander();
+		const lands = of(run(first.sim, THROW.lift[1] + 70, liftAndThrow), "hit").find(
+			(e) => e.move === "thrownProp",
+		)?.tick;
+		expect(lands).toBeGreaterThan(0);
+		const { sim, who } = await withBystander();
+		const [, them] = sim.fighters;
+		const started = sim.tick;
+		const until = (lands ?? 0) - started;
+		const events = run(sim, until + 40, liftAndThrow, (t) =>
+			t >= until - 4 && t < until + 4 ? makeInput(0, 0, Button.Block) : NEUTRAL,
+		);
+		expect(of(events, "catch").map((e) => e.who)).toEqual([1]);
+		expect(them.hp).toBe(them.def.maxHp);
+		expect(them.holdingPerson).toBe(true);
+		const p = sim.crowd?.people[who];
+		expect(p?.mood).toBe("held");
+		run(
+			sim,
+			160,
+			() => NEUTRAL,
+			(t) => (t === 5 ? makeInput(0, 0, Button.Grab) : NEUTRAL),
+		);
+		expect(them.holding).toBe(-1);
+		expect(["flee", "walk", "down", "watch"]).toContain(p?.mood);
+		expect(sim.crowd?.dead).toBe(0);
+	});
+
 	it("put down again, they run off unharmed; and it all replays the same", async () => {
 		const play = async () => {
 			const { sim, who } = await withBystander();
-			run(sim, 200, (t) => (t === 0 || t === THROW.lift + 20 ? makeInput(0, 0, Button.Grab) : NEUTRAL));
+			run(sim, 200, (t) => (t === 0 || t === THROW.lift[1] + 20 ? makeInput(0, 0, Button.Grab) : NEUTRAL));
 			return { hash: sim.hash(), mood: sim.crowd?.people[who]?.mood, holding: sim.fighters[0].holding };
 		};
 		const a = await play();
@@ -173,7 +202,7 @@ describe("bystanders", () => {
 	});
 });
 
-describe("the fight kills whoever is in its way", () => {
+describe("the fight hurts whoever is in its way, and its hardest blows kill them", () => {
 	/** A fight in the city with one bystander put where the test wants them, standing still. */
 	async function withSomeoneAt(
 		x: number,
@@ -206,8 +235,9 @@ describe("the fight kills whoever is in its way", () => {
 	}
 
 	const downs = (events: SimEvent[], who: number) => of(events, "bystanderDown").filter((e) => e.who === who);
+	const hurts = (events: SimEvent[], who: number) => of(events, "bystanderHurt").filter((e) => e.who === who);
 
-	it("a strike that lands on a bystander", async () => {
+	it("a strike that lands on a bystander hurts them", async () => {
 		// Stood right in front of player 1, between the two fighters (who are too far apart to hit each other).
 		const { sim, who } = await withSomeoneAt(0.9, 6, [
 			[0, 6],
@@ -224,13 +254,20 @@ describe("the fight kills whoever is in its way", () => {
 			}
 			return t === 2 ? makeInput(0, 0, Button.Kick) : NEUTRAL;
 		});
-		expect(p.mood).toBe("dead");
-		expect(downs(events, who)).toHaveLength(1);
+		expect(p.mood).toBe("down");
+		expect(p.hurt).toBe(true);
+		expect(hurts(events, who)).toHaveLength(1);
+		expect(downs(events, who)).toHaveLength(0);
 		// Knocked away from the one who hit them.
 		expect(p.x).toBeGreaterThan(1.5);
+		// They're up again in a while, and limping away from the two of them.
+		const from = p.x;
+		run(sim, 420, () => NEUTRAL);
+		expect(p.mood).toBe("hobble");
+		expect(Math.hypot(p.x, p.z - 6)).toBeGreaterThan(from);
 	});
 
-	it("a stomp's blast", async () => {
+	it("a stomp's blast kills whoever is right by it", async () => {
 		const { sim, who } = await withSomeoneAt(1.6, 6, [
 			[0, 6],
 			[12, 6],
@@ -253,40 +290,47 @@ describe("the fight kills whoever is in its way", () => {
 		expect(downs(events, who)).toHaveLength(1);
 	});
 
-	it("being in the line of a super hurl", async () => {
-		// The fighters at x = −10 (so the far wall is the one at +x); the bystander on that line, 8 m along.
-		const { sim, who } = await withSomeoneAt(
-			-2,
-			0,
-			[
-				[-10.6, 0],
-				[-9.4, 0],
-			],
-			{ freeSuper: true },
-		);
-		const p = sim.crowd?.people[who];
-		if (!p) throw new Error("nobody");
-		let caught = -1;
-		const events: SimEvent[] = [];
-		for (let t = 0; t < 420; t++) {
-			if (p.mood !== "fly" && p.mood !== "dead") {
-				p.x = -2;
-				p.z = 0;
-				p.mood = "walk";
+	it("being in the line of a super hurl kills, and being close beside it hurts", async () => {
+		// The fighters at x = −10 (so the far wall is the one at +x); the bystander on that line, 8 m along, or by it.
+		for (const [aside, dies] of [
+			[0, true],
+			[1.4, false],
+		] as const) {
+			const { sim, who } = await withSomeoneAt(
+				-2,
+				aside,
+				[
+					[-10.6, 0],
+					[-9.4, 0],
+				],
+				{ freeSuper: true },
+			);
+			const p = sim.crowd?.people[who];
+			if (!p) throw new Error("nobody");
+			let caught = -1;
+			const events: SimEvent[] = [];
+			for (let t = 0; t < 420; t++) {
+				if (p.mood !== "fly" && p.mood !== "dead" && !p.hurt) {
+					p.x = -2;
+					p.z = aside;
+					p.mood = "walk";
+				}
+				const press = t === 0 ? Button.Grab : caught >= 0 && t === caught + 14 ? Button.Jump : 0;
+				sim.step([makeInput(0, 0, press), NEUTRAL]);
+				for (const e of sim.drainEvents()) {
+					events.push(e);
+					if (e.type === "grabbed") caught = t;
+				}
 			}
-			const press = t === 0 ? Button.Grab : caught >= 0 && t === caught + 14 ? Button.Jump : 0;
-			sim.step([makeInput(0, 0, press), NEUTRAL]);
-			for (const e of sim.drainEvents()) {
-				events.push(e);
-				if (e.type === "grabbed") caught = t;
-			}
+			expect(of(events, "superHurl")).toHaveLength(1);
+			expect(p.mood === "dead").toBe(dies);
+			expect(p.hurt).toBe(!dies);
+			expect(downs(events, who)).toHaveLength(dies ? 1 : 0);
+			expect(hurts(events, who)).toHaveLength(dies ? 0 : 1);
 		}
-		expect(of(events, "superHurl")).toHaveLength(1);
-		expect(p.mood).toBe("dead");
-		expect(downs(events, who)).toHaveLength(1);
 	});
 
-	it("a fighter sprinting into them (but not one who only runs into them)", async () => {
+	it("a fighter sprinting into them hurts them (but not one who only runs into them)", async () => {
 		for (const sprint of [true, false]) {
 			// Across the open plaza, the other fighter well out of it.
 			const { sim, who } = await withSomeoneAt(0, 1, [
@@ -304,13 +348,9 @@ describe("the fight kills whoever is in its way", () => {
 				const me = sim.fighters[0];
 				return me.pos.x < 4 ? makeInput(1, 0, sprint ? Button.Dodge : 0) : NEUTRAL;
 			});
-			if (sprint) {
-				expect(p.mood).toBe("dead");
-				expect(downs(events, who)).toHaveLength(1);
-			} else {
-				expect(p.mood).not.toBe("dead");
-				expect(downs(events, who)).toHaveLength(0);
-			}
+			expect(p.hurt).toBe(sprint);
+			expect(hurts(events, who)).toHaveLength(sprint ? 1 : 0);
+			expect(downs(events, who)).toHaveLength(0);
 		}
 	});
 });

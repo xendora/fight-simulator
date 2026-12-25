@@ -147,8 +147,8 @@ describe("leg smash", () => {
 		const end = of(events, "comboEnd").find((e) => e.hits === 3);
 		const raw = units(LEG_SMASH.smash * 2 + LEG_SMASH.land.damage);
 		expect(end?.damage).toBe(raw);
-		expect(end?.bonus).toBe(raw * (DAMAGE.comboBonus - 1));
-		expect(raw * DAMAGE.comboBonus).toBe(units(5.25));
+		expect(end?.bonus).toBe(raw * (DAMAGE.comboBonus.usual - 1));
+		expect(raw * DAMAGE.comboBonus.usual).toBe(units(5.25));
 	});
 
 	it("can't be done twice in one knockdown (no loops)", async () => {

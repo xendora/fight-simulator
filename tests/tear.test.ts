@@ -1,10 +1,10 @@
 import { afterEach, describe, expect, it } from "vitest";
 import { testArena } from "../src/content/arena";
 import { cityArena } from "../src/content/city";
+import { CROWD } from "../src/content/crowd";
 import { DAMAGE } from "../src/content/damage";
 import { CUT, TEAR } from "../src/content/power";
 import { PROP_SPECS } from "../src/content/props";
-import { CROWD } from "../src/sim/crowd";
 import { INTACT } from "../src/sim/destruction";
 import type { SimEvent } from "../src/sim/events";
 import { Button, type InputFrame, makeInput, NEUTRAL } from "../src/sim/input";
@@ -309,7 +309,7 @@ describe("tearing through", () => {
 		expect(p2.parted(other)).toBe(false);
 	});
 
-	it("knocks down an opponent in its way, for what the data says; a guard facing it holds", async () => {
+	it("stops at an opponent in its way, for what the data says; a guard facing it holds", async () => {
 		const sim = await fight(false, [-20, 0], [-17, 0]);
 		const [me, them] = sim.fighters;
 		const hp = them.hp;
@@ -317,9 +317,9 @@ describe("tearing through", () => {
 		const hits = of(events, "hit").filter((e) => e.move === "tear");
 		expect(hits).toHaveLength(1);
 		expect(hp - them.hp).toBe(Math.round(TEAR.damage * DAMAGE.unit * me.def.power));
-		expect(["launched", "knockdown"]).toContain(them.action.kind);
-		// On through, past where they stood.
-		expect(me.pos.x).toBeGreaterThan(-16.5);
+		// (What it leaves them open to is in openers.test.ts.)
+		expect(them.grounded).toBe(true);
+		expect(me.pos.x).toBeLessThan(them.pos.x);
 
 		const guarded = await fight(false, [-20, 0], [-17, 0]);
 		const blocked = run(guarded, whole + 4, tear(1, 0), () => makeInput(0, 0, Button.Block));
@@ -383,7 +383,7 @@ describe("tearing through", () => {
 		expect(me.pos.x).toBeGreaterThan(28.5);
 	});
 
-	it("the pieces of wall it sends flying kill a bystander they land on", async () => {
+	it("the pieces of wall it sends flying do a bystander they land on harm", async () => {
 		// Someone inside the corner shop, behind the wall the dash comes through and well off its line:
 		// out of reach of the dash itself, and of the blast of the wall breaking.
 		const sim = await fight(true, [-11.5, -19], [20, 20]);
@@ -392,7 +392,7 @@ describe("tearing through", () => {
 		const spot = { x: -15.8, z: -17.3 };
 		const events: SimEvent[] = [];
 		for (let t = 0; t < 200; t++) {
-			if (one.mood !== "fly" && one.mood !== "dead") {
+			if (one.mood !== "fly" && one.mood !== "dead" && !one.hurt) {
 				one.x = spot.x;
 				one.z = spot.z;
 				one.y = 0;
@@ -402,12 +402,15 @@ describe("tearing through", () => {
 			events.push(...sim.drainEvents());
 		}
 		expect(Math.abs(spot.z + 19)).toBeGreaterThan(TEAR.hole * 0.8 + CROWD.radius * one.scale + 0.3);
-		for (const e of of(events, "smash")) {
+		// (What broke something: a vent that comes off the roof over them says so too, and throws nobody.)
+		for (const e of of(events, "smash").filter((e) => e.chunks > 0)) {
 			expect(Math.hypot(e.point.x - spot.x, e.point.z - spot.z)).toBeGreaterThan(1.7);
 		}
-		expect(one.mood).toBe("dead");
-		expect(of(events, "bystanderDown").filter((e) => e.who === 0)).toHaveLength(1);
-		// A step further from the hole, the pieces miss, and they live.
+		// (Hurt or killed goes by how fast the piece was going, and here it's about as fast as it takes: see `HARM`.)
+		expect(one.hurt || one.doomed).toBe(true);
+		const told = [...of(events, "bystanderHurt"), ...of(events, "bystanderDown")].filter((e) => e.who === 0);
+		expect(told.map((e) => e.by)).toEqual([0]);
+		// A step further from the hole, the pieces miss, and there's nothing the matter with them.
 		const safe = await fight(true, [-11.5, -19], [20, 20]);
 		const other = safe.crowd?.people[0];
 		if (!other) throw new Error("nobody");
@@ -418,7 +421,7 @@ describe("tearing through", () => {
 			}
 			safe.step([tear(-1, 0)(t), NEUTRAL]);
 		}
-		expect(other.mood).not.toBe("dead");
+		expect([other.hurt, other.doomed]).toEqual([false, false]);
 	});
 
 	it("kills a bystander in its path", async () => {

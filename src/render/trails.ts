@@ -3,7 +3,7 @@ import * as THREE from "three/webgpu";
 import { type Limb, strikingLimb } from "../anim/moveAnims";
 import { MOVES } from "../content/moves";
 import type { FighterState } from "../sim/fighter";
-import type { HeroRig } from "./heroRig";
+import { type HeroRig, OVER_FIGHTERS } from "./heroRig";
 import { look } from "./look";
 
 /**
@@ -204,6 +204,7 @@ export class Trails {
 			transparent: true,
 			depthWrite: false,
 			side: THREE.DoubleSide,
+			...OVER_FIGHTERS,
 			fog: true,
 		});
 		// A pale smear of air: a little warm in the gritty look's sun, white in the comic one.

@@ -1,10 +1,15 @@
 import {
 	abs,
 	attribute,
+	color,
+	dFdx,
+	dFdy,
+	Fn,
 	faceDirection,
 	float,
 	frontFacing,
 	fwidth,
+	If,
 	materialClearcoat,
 	materialClearcoatRoughness,
 	materialColor,
@@ -28,15 +33,20 @@ import {
 	vertexColor,
 } from "three/tsl";
 import * as THREE from "three/webgpu";
+import { keptArrays, type PutBack } from "../anim/kept";
 import type { Vec3 } from "../sim/vec";
+import type { CarBits } from "./carBits";
+import { ON_DOORS, plateCell, plateSheet, WORD_LONG } from "./carPlates";
 import { bodyFor, type CarBody, carAttributes, carShapes, FINISH, type Seams } from "./carShapes";
 import { OVER_FIGHTERS } from "./heroRig";
 import { look, muted } from "./look";
 import { INKS, inked, outline } from "./outline";
+import { onlyShadow, plainShape } from "./shadows";
 import { surfaceNodes } from "./surfaces";
+import { BEACON, beamed } from "./weather";
 
 /**
- * A car (or a van) that shows its damage: one of five kinds (see
+ * A car (or a van) that shows its damage: one of six kinds (see
  * `carShapes`), a body and a cabin with its glass set in it, and wheels.
  *
  * Damage builds up two ways. Each hit leaves a dent where it landed (the
@@ -57,20 +67,6 @@ interface Panel {
 	half: THREE.Vector3;
 	/** Sags as the car is crushed (the cabin and roof). */
 	sags: boolean;
-}
-
-interface Shard {
-	mesh: THREE.Mesh;
-	vel: THREE.Vector3;
-	spin: THREE.Vector3;
-	age: number;
-}
-
-interface Puff {
-	sprite: THREE.Sprite;
-	age: number;
-	life: number;
-	drift: THREE.Vector3;
 }
 
 /** The cut of something that's whole: a plane so far under it that it cuts nothing. */
@@ -211,6 +207,72 @@ function seamNodes(): F {
 	return doors.mul(onSide).add(bonnet.add(boot).mul(onTop)).add(rear.mul(onBack)).min(1);
 }
 
+/** The colours of a number plate: white in front, yellow behind, its letters near black. */
+const PLATES = { front: 0xe4e0d2, back: 0xe3c33a, letters: 0x141416 } as const;
+
+/**
+ * The colour each point carries; and on a number plate, whose points carry where on it they are instead (see
+ * `FINISH.plate`), the plate's: the car's own number, off the sheet of them all (`userData.plate`: which part of it).
+ */
+function ownColour(): V3 {
+	const cell = fromMaterial("plate", plateCell(0));
+	return Fn(() => {
+		const c = vertexColor().rgb.toVar();
+		const at = cell.xy.add(cell.zw.mul(c.xy)).toVar();
+		// (How the letters lie on the screen, worked out for every point: it can't be in a branch.)
+		const gx = dFdx(at).toVar();
+		const gy = dFdy(at).toVar();
+		If(finish.z.lessThan(-0.5), () => {
+			const ground = mix(color(PLATES.front), color(PLATES.back), c.z);
+			c.assign(mix(color(PLATES.letters), ground, texture(plateSheet(), at).grad(gx, gy).r));
+		});
+		return c;
+	})() as unknown as V3;
+}
+
+/** How the police's are painted: the doors and the roof white, and the word on the doors that high up and that tall (metres; see `Seams`). */
+const LIVERY = { white: 0xeceae2, word: { from: 0.42, tall: 0.3 } } as const;
+
+/**
+ * The paint on a car: all one colour; but on one of the police's (`userData.livery`: 1) its doors and its roof are
+ * white, with the word on them, read from front to back on its left and from back to front on its right.
+ */
+function bodyPaint(wear: F): V3 {
+	const theirs = fromMaterial("livery", new THREE.Vector4(0, 0, 0, 0));
+	const door = fromMaterial("seamDoor", new THREE.Vector4(0, 0, 0, 0));
+	const { from, tall } = LIVERY.word;
+	const paint = look().shading === "pbr" ? weatheredPaint(LIVERY.white) : new THREE.Color(LIVERY.white);
+	return Fn(() => {
+		const c = materialColor.rgb.toVar();
+		const p = inThing;
+		const middle = door.z.add(door.w).mul(0.5);
+		const across = p.x
+			.sign()
+			.mul(middle.sub(p.z))
+			.div(tall * WORD_LONG)
+			.add(0.5);
+		const up = p.y.sub(from).div(tall);
+		const at = ON_DOORS_NODE.xy.add(ON_DOORS_NODE.zw.mul(vec2(across, up))).toVar();
+		const gx = dFdx(at).toVar();
+		const gy = dFdy(at).toVar();
+		const n = normalLocal;
+		If(theirs.x.greaterThan(0.5), () => {
+			const onDoor = step(door.z, p.z)
+				.mul(step(p.z, door.w))
+				.mul(step(door.x, p.y))
+				.mul(step(0.5, abs(n.x)));
+			const onRoof = step(1.2, p.y).mul(step(0.5, n.y));
+			const within = step(0, across).mul(step(across, 1)).mul(step(0, up)).mul(step(up, 1));
+			const letters = float(1).sub(texture(plateSheet(), at).grad(gx, gy).r).mul(within).mul(onDoor);
+			const white = onDoor.max(onRoof).mul(float(1).sub(letters));
+			// (Burnt out, it's all the one colour again.)
+			c.assign(mix(c, vec3(paint.r, paint.g, paint.b), white.mul(float(1).sub(wear.mul(wear)))));
+		});
+		return c;
+	})() as unknown as V3;
+}
+const ON_DOORS_NODE = vec4(ON_DOORS.x, ON_DOORS.y, ON_DOORS.z, ON_DOORS.w);
+
 /** The nodes of a car's paint, built once a look and shared by every car (one shader for them all). */
 interface PaintNodes {
 	color: THREE.Node<"vec4">;
@@ -222,8 +284,27 @@ interface PaintNodes {
 }
 let paintNodes: PaintNodes | null = null;
 
-/** What a point of a car is: painted or not, its own roughness and metalness, and whether it's outside. */
+/**
+ * What a point of a car is: painted or not, its own roughness and metalness (below 0, it's on a number plate: see
+ * `ownColour`), and whether it's outside.
+ */
 const finish = attribute("finish", "vec4");
+const ownMetal = finish.z.max(0);
+
+/**
+ * A car's lights: what they're made of, and what they give off (each point has its lamp's own colour). Every car's are
+ * these two. The lamps on the roof of one of the police's are lit by a beam going round behind their glass, and by
+ * themselves, whatever the rest are (`CarModel.beacon`).
+ */
+const lampColour = materialColor.mul(vertexColor());
+const beam = fromMaterial("beacon", new THREE.Vector4(1, 0, 0, 0));
+const facesBeam = abs(normalLocal.xz.normalize().dot(beam.xy)).mul(beam.w);
+const beaconLit = beamed(facesBeam, beam.w).mul(beam.z).mul(BEACON.glass);
+const lampGlow = mix(
+	materialEmissive.mul(vertexColor().rgb),
+	mix(vertexColor().rgb, vec3(1), beaconLit.mul(BEACON.white)).mul(beaconLit),
+	step(finish.z, -1.5),
+);
 /** Bare steel, where the cut has torn the sheet. */
 const STEEL = vec3(0.28, 0.28, 0.29);
 
@@ -248,27 +329,29 @@ function carPaint(): PaintNodes {
 	if (paintNodes) return paintNodes;
 	const painted = finish.x;
 	const outside = finish.w;
-	const own = vertexColor().rgb as V3;
+	const own = ownColour();
 	const front = float(frontFacing);
 	const car = fromMaterial("grime", new THREE.Vector4(2, 0, 0.7, 0.5));
 	const wear = car.y;
 	const charred = float(1).sub(wear.mul(wear).mul(0.7));
 	const seam = seamNodes().mul(painted).mul(front);
+	const paint = bodyPaint(wear);
 	const inside = own.mul(mix(float(0.45), float(1), painted)).mul(charred);
 	const sheet = atCut.mul(max(painted, float(1).sub(front)));
 	if (look().shading !== "pbr") {
-		const outer = mix(own, materialColor.rgb, painted).mul(float(1).sub(seam.mul(0.8)));
+		const outer = mix(own, paint, painted).mul(float(1).sub(seam.mul(0.8)));
 		paintNodes = {
 			color: vec4(mix(mix(inside, outer, front), STEEL, sheet), 1),
 			roughness: mix(float(0.85), mix(finish.y, materialRoughness, painted), front),
-			metalness: mix(float(0), mix(finish.z, materialMetalness, painted), front).mul(float(1).sub(sheet)),
+			metalness: mix(float(0), mix(ownMetal, materialMetalness, painted), front).mul(float(1).sub(sheet)),
 		};
 		return paintNodes;
 	}
 	const s = surfaceNodes("paint", {
 		mapping: "local",
 		tile: 1.4,
-		relief: 0.45,
+		// (Lacquer is smooth, or it doesn't shine: it's the beating it takes that roughens it.)
+		relief: mix(float(0.12), float(0.45), wear),
 		roughness: [0, 1],
 		variation: 0.16,
 		cavity: 0.3,
@@ -289,7 +372,7 @@ function carPaint(): PaintNodes {
 	// Grey primer under the paint; rusted brown once it has burnt.
 	const primer = mix(vec3(0.19, 0.19, 0.18), vec3(0.14, 0.06, 0.03), wear);
 	const dust = vec3(0.13, 0.115, 0.09);
-	const outer = mix(own.mul(charred), mix(materialColor.rgb, primer, chip), painted).mul(s.color);
+	const outer = mix(own.mul(charred), mix(paint, primer, chip), painted).mul(s.color);
 	const exterior = mix(outer, dust.mul(s.color), grime.mul(0.85)).mul(float(1).sub(seam.mul(0.85)));
 	const bare = chip.max(grime);
 	const paintRough = mix(materialRoughness.mul(s.detail.y.mul(0.5).add(0.75)), float(0.9), bare);
@@ -297,7 +380,7 @@ function carPaint(): PaintNodes {
 	const rough = mix(float(0.85), mix(ownRough, paintRough, painted), front).max(seam.mul(0.9));
 	const metal = mix(
 		float(0),
-		mix(finish.z.mul(float(1).sub(grime)), materialMetalness.mul(float(1).sub(bare)), painted),
+		mix(ownMetal.mul(float(1).sub(grime)), materialMetalness.mul(float(1).sub(bare)), painted),
 		front,
 	);
 	const nodes: PaintNodes = {
@@ -350,8 +433,6 @@ INKS.push(CAR_INK);
 /** The deepest any spot can be pushed in, however often it's hit (m). */
 const MAX_DENT = 0.3;
 const WRECKED_PAINT = new THREE.Color(0x231f1c);
-/** Smoke's tint in the gritty look: darker, oily grey-brown. */
-const SOOT = 0x6f6860;
 const SCUFFED = new THREE.Color(0x5b534c);
 
 /** A repeatable pseudo-random value in [-1, 1] for a position, so duplicate vertices move together. */
@@ -443,7 +524,7 @@ function crackTexture(shattered: boolean): THREE.CanvasTexture {
 }
 
 let smokeTex: THREE.CanvasTexture | null = null;
-function smokeTexture(): THREE.CanvasTexture {
+export function smokeTexture(): THREE.CanvasTexture {
 	smokeTex ??= canvasTexture(64, (g) => {
 		const grad = g.createRadialGradient(32, 32, 0, 32, 32, 32);
 		grad.addColorStop(0, "rgba(58,55,52,0.9)");
@@ -483,6 +564,47 @@ export function glassTextures(): THREE.Texture[] {
 	return [plainGlass(), crackedGlass(), shatteredGlass()];
 }
 
+/** A car's paint, and everything else solid on it (see `carPaint`). */
+export function paintMaterial(color: THREE.Color): THREE.MeshStandardNodeMaterial {
+	const nodes = carPaint();
+	const paint =
+		look().shading === "pbr"
+			? new THREE.MeshPhysicalNodeMaterial({ color, ...PAINT })
+			: new THREE.MeshStandardNodeMaterial({ color, roughness: 0.35, metalness: 0.4 });
+	paint.colorNode = nodes.color;
+	paint.roughnessNode = nodes.roughness;
+	paint.metalnessNode = nodes.metalness;
+	if (paint instanceof THREE.MeshPhysicalNodeMaterial) {
+		paint.clearcoatNode = nodes.clearcoat ?? null;
+		paint.clearcoatRoughnessNode = nodes.clearcoatRoughness ?? null;
+	}
+	if (nodes.normal) paint.normalNode = nodes.normal;
+	paint.side = THREE.DoubleSide;
+	paint.shadowSide = THREE.BackSide;
+	return cutaway(paint);
+}
+
+/** A car's glass: tinted, showing the sky, and what's inside through it. */
+export function glassMaterial(): THREE.MeshStandardNodeMaterial {
+	const glass = new THREE.MeshStandardNodeMaterial(
+		look().shading === "pbr"
+			? { map: plainGlass(), color: 0x9aa3aa, roughness: 0.05, metalness: 0.15 }
+			: { map: plainGlass(), roughness: 0.15, metalness: 0.3 },
+	);
+	Object.assign(glass, OVER_FIGHTERS);
+	glass.transparent = true;
+	glass.depthWrite = false;
+	glass.side = THREE.DoubleSide;
+	glass.shadowSide = THREE.BackSide;
+	// (Both faces in one draw: drawn as two, a car's glass would be two more draws.)
+	glass.forceSinglePass = true;
+	glass.opacityNode = glassOpacity();
+	return cutaway(glass);
+}
+
+/** How bright a car's lamps are (over their own colours): its side lights, parked at night, and with its engine running. */
+export const CAR_LAMPS = { side: 1.2, running: 7 };
+
 export class CarModel {
 	readonly root = new THREE.Group();
 	private readonly body = new THREE.Group();
@@ -509,15 +631,22 @@ export class CarModel {
 	/** The four wheels, as one mesh: their shape as made, each vertex's wheel, and each wheel's middle. */
 	private readonly wheels: THREE.Mesh;
 	private readonly wheelBase: Float32Array;
+	private readonly wheelNormal: Float32Array;
 	private readonly wheelOf: Uint8Array;
 	private readonly wheelAt: THREE.Vector3[];
 	private readonly tyreSize: number;
+	/** How far out from the middle of the car their outer sides are (metres). */
+	private readonly wheelsOut: number;
 	private flat = false;
+	/** How far round they've gone, and which way the front ones are turned (radians: to its left, more than 0). */
+	private rolled = 0;
+	private steered = 0;
+	/** Where whoever drives it sits, and the steering wheel (see `CarShapes.driver`). */
+	readonly driver: { readonly seat: Readonly<Vec3>; readonly wheel: Readonly<Vec3> };
 	/** Which kind of car it is. */
 	readonly kind: CarBody;
-	private readonly shards: Shard[] = [];
-	private readonly puffs: Puff[] = [];
-	private readonly sparePuffs: THREE.Sprite[] = [];
+	/** Where what comes off it goes (see `CarBits`). */
+	private bits: CarBits | null = null;
 	private level = -1;
 	private smokeClock = 0;
 	/** Heights in the car's frame: the top of the body, and the top of the roof. */
@@ -528,10 +657,18 @@ export class CarModel {
 
 	/** On fire (wrecked, and about to blow up): flames pour off it. */
 	burning = false;
+	/** How bright its lamps are (0: not lit; see `CAR_LAMPS`). Knocked about badly enough, they're broken. */
+	lamps = 0;
+	/**
+	 * The lamps on the roof of one of the police's: which way the beam behind their glass points, in the car's own frame
+	 * (x, y: across it and along it), how lit they are, and whether it's going round (1) or they're only lit (0).
+	 */
+	readonly beacon = new THREE.Vector4(1, 0, 0, 1);
 
 	/**
 	 * @param long a van
 	 * @param body which kind of car (left out: by whether it's a van and its colour, as `bodyFor` has it)
+	 * @param number which of the numbers there are is on its plates (`PLATE_NUMBERS`)
 	 */
 	constructor(
 		color: number,
@@ -539,29 +676,18 @@ export class CarModel {
 		tyre: THREE.Material,
 		long = false,
 		body: CarBody = bodyFor(long, color),
+		readonly number = 0,
 	) {
 		this.kind = body;
 		const shapes = carShapes(body, h);
 		this.belt = shapes.belt;
 		this.roofTop = shapes.roofTop;
+		this.driver = shapes.driver;
 		this.pbr = look().shading === "pbr";
 		this.baseColor = this.pbr ? weatheredPaint(color) : new THREE.Color(color);
 		// The paint, and everything else solid on the car in its own colour and finish (see `carPaint`): every car
 		// shares its nodes, and so its shader. Both sides of it are drawn: the back is what's inside.
-		const nodes = carPaint();
-		const paint = this.pbr
-			? new THREE.MeshPhysicalNodeMaterial({ color: this.baseColor, ...PAINT })
-			: new THREE.MeshStandardNodeMaterial({ color, roughness: 0.35, metalness: 0.4 });
-		paint.colorNode = nodes.color;
-		paint.roughnessNode = nodes.roughness;
-		paint.metalnessNode = nodes.metalness;
-		if (paint instanceof THREE.MeshPhysicalNodeMaterial) {
-			paint.clearcoatNode = nodes.clearcoat ?? null;
-			paint.clearcoatRoughnessNode = nodes.clearcoatRoughness ?? null;
-		}
-		if (nodes.normal) paint.normalNode = nodes.normal;
-		paint.side = THREE.DoubleSide;
-		paint.shadowSide = THREE.BackSide;
+		const paint = paintMaterial(this.baseColor);
 		// Some cars are dirtier than others (by their colour, so always the same one).
 		const dirt = 0.45 + 0.55 * ((Math.abs(Math.sin(color * 0.000731)) * 7.3) % 1);
 		this.grime = new THREE.Vector4(h.z * 0.62, 0, h.y * 0.6, dirt);
@@ -571,29 +697,25 @@ export class CarModel {
 		paint.userData.seamDoor = seams.door;
 		paint.userData.seamTop = seams.top;
 		paint.userData.seamBack = seams.back;
-		this.paint = cutaway(paint);
-		// Tinted glass that shows the sky, and what's inside through it.
-		this.glass = cutaway(
-			this.pbr
-				? new THREE.MeshStandardNodeMaterial({ map: plainGlass(), color: 0x9aa3aa, roughness: 0.05, metalness: 0.15 })
-				: new THREE.MeshStandardNodeMaterial({ map: plainGlass(), roughness: 0.15, metalness: 0.3 }),
-		);
-		Object.assign(this.glass, OVER_FIGHTERS);
-		this.glass.transparent = true;
-		this.glass.depthWrite = false;
-		this.glass.side = THREE.DoubleSide;
-		this.glass.shadowSide = THREE.BackSide;
-		// (Both faces in one draw: drawn as two, a car's glass would be two more draws.)
-		this.glass.forceSinglePass = true;
-		this.glass.opacityNode = glassOpacity();
+		paint.userData.plate = plateCell(number);
+		if (body === "police") paint.userData.livery = new THREE.Vector4(1, 0, 0, 0);
+		this.paint = paint;
+		this.glass = glassMaterial();
 		// The lights: a headlight warm white, a tail light red (by their vertices' colours: one shader for both).
 		const lights = new THREE.MeshStandardNodeMaterial({ color: 0xfff4c2, emissive: 0xffe9a0, emissiveIntensity: 1.2 });
-		lights.colorNode = materialColor.mul(vertexColor());
-		lights.emissiveNode = materialEmissive.mul(vertexColor());
+		lights.colorNode = lampColour;
+		lights.emissiveNode = lampGlow;
 		lights.side = THREE.DoubleSide;
 		lights.shadowSide = THREE.BackSide;
+		lights.userData.beacon = this.beacon;
 		this.lights = cutaway(lights);
 		this.root.add(this.body);
+		// On Low, two plain blocks throw the whole car's shadow (in its paint, so that a car cut in two throws half; and
+		// made of its shapes as they are now, before each is set about its own middle to be dented).
+		const blocks = onlyShadow(
+			new THREE.Mesh(carAttributes(plainShape([shapes.lower, shapes.cabin], 4), 0, FINISH.paint), this.paint),
+		);
+		blocks.userData.cut = this.clip;
 		// The body and the cabin, each dented as one piece (the glass and the lights with them).
 		this.panel(shapes.lower, [this.paint, this.lights], false);
 		this.panel(shapes.cabin, [this.paint, this.glass, this.lights], true);
@@ -602,14 +724,17 @@ export class CarModel {
 		this.wheels = this.add(new THREE.Mesh(shapes.wheels, [tyre, this.paint]));
 		this.wheels.castShadow = false;
 		this.wheelBase = Float32Array.from((shapes.wheels.getAttribute("position") as THREE.BufferAttribute).array);
+		this.wheelNormal = Float32Array.from((shapes.wheels.getAttribute("normal") as THREE.BufferAttribute).array);
 		this.wheelOf = shapes.wheelOf;
 		this.wheelAt = shapes.wheelAt;
 		this.tyreSize = shapes.tyre;
+		this.wheelsOut = this.wheelBase.reduce((most, x, i) => (i % 3 === 0 ? Math.max(most, Math.abs(x)) : most), 0);
 		const line = outline(this.wheels, 0.02);
 		if (line) {
 			line.material = CAR_INK;
 			line.userData.cut = this.clip;
 		}
+		this.body.add(blocks);
 		// Where each piece sits in the car, from the ground under it (for the grime: see `inThing`).
 		for (const m of this.body.children) m.userData.offset = new THREE.Vector3(0, h.y, 0).add(m.position);
 	}
@@ -654,6 +779,11 @@ export class CarModel {
 		this.setDamage(from.damage);
 	}
 
+	/** Are its lamps broken? */
+	get dark(): boolean {
+		return this.level >= 0.55;
+	}
+
 	/** How damaged it looks, 0 (as new) to 1 (wrecked). */
 	get damage(): number {
 		return Math.max(0, this.level);
@@ -662,6 +792,7 @@ export class CarModel {
 	/** Overall damage, 0 (as new) to 1 (wrecked), from the car's health. */
 	setDamage(level: number): void {
 		const d = Math.min(1, Math.max(0, level));
+		this.lights.emissiveIntensity = d >= 0.55 ? 0 : this.lamps;
 		if (Math.abs(d - this.level) < 1e-4) return;
 		this.level = d;
 		const wrecked = d >= 1;
@@ -687,10 +818,9 @@ export class CarModel {
 		this.glass.map = d >= 0.7 ? shatteredGlass() : d >= 0.3 ? crackedGlass() : plainGlass();
 		if (this.pbr) this.glass.roughness = d >= 0.3 ? 0.2 : 0.07;
 		// Lights die.
-		this.lights.emissiveIntensity = d >= 0.55 ? 0 : 1.2;
 		this.lights.color.set(d >= 0.55 ? 0x3a3a3a : 0xfff4c2);
 		// Flat tyres on a wreck.
-		this.flatten(wrecked);
+		this.turnWheels(this.rolled, this.steered, wrecked);
 		this.reshape();
 	}
 
@@ -736,138 +866,48 @@ export class CarModel {
 			}
 		}
 		this.reshape();
-		if (strength > 0.45) this.knockOff(at, strength);
+		if (strength > 0.45) this.bits?.knockOff(this.paint, this.glass, at, strength);
 	}
 
-	/** Bits flying and smoke rising. */
+	/** Smoke from the engine: a wisp when badly damaged, a column when wrecked, and flames in it while it burns. */
 	update(dt: number): void {
-		for (const s of this.shards) {
-			s.age += dt;
-			s.vel.y -= 9.8 * dt;
-			s.mesh.position.addScaledVector(s.vel, dt);
-			if (s.mesh.position.y < 0.03) {
-				s.mesh.position.y = 0.03;
-				s.vel.multiplyScalar(0.3);
-				s.vel.y = Math.abs(s.vel.y) * 0.2;
-				s.spin.multiplyScalar(0.5);
-			}
-			s.mesh.rotation.x += s.spin.x * dt;
-			s.mesh.rotation.y += s.spin.y * dt;
-			s.mesh.rotation.z += s.spin.z * dt;
-			const fade = Math.max(0, 1 - Math.max(0, s.age - 2.5) / 1);
-			s.mesh.scale.setScalar(fade);
-		}
-		for (const s of this.shards.filter((x) => x.age > 3.5)) {
-			s.mesh.parent?.remove(s.mesh);
-			s.mesh.geometry.dispose();
-		}
-		this.shards.splice(0, this.shards.length, ...this.shards.filter((x) => x.age <= 3.5));
-
-		// Smoke from the engine: a wisp when badly damaged, a column when wrecked.
-		if ((this.level >= 0.6 || this.burning) && dt > 0) {
-			this.smokeClock -= dt;
-			if (this.smokeClock <= 0) {
-				this.smokeClock = this.burning ? 0.035 : this.level >= 1 ? 0.09 : 0.35;
-				this.puff();
-			}
-		}
-		for (const p of this.puffs) {
-			p.age += dt;
-			const t = p.age / p.life;
-			p.sprite.position.addScaledVector(p.drift, dt);
-			p.sprite.scale.setScalar(0.8 + 2.6 * t);
-			(p.sprite.material as THREE.SpriteMaterial).opacity = 0.9 * (1 - t);
-		}
-		for (const p of this.puffs) {
-			if (p.age < p.life) continue;
-			// (Kept to be the next puff: making sprites mid-fight stalls it.)
-			p.sprite.visible = false;
-			this.sparePuffs.push(p.sprite);
-		}
-		this.puffs.splice(0, this.puffs.length, ...this.puffs.filter((x) => x.age < x.life));
+		if ((this.level < 0.6 && !this.burning) || dt <= 0) return;
+		this.smokeClock -= dt;
+		if (this.smokeClock > 0) return;
+		this.smokeClock = this.burning ? 0.035 : this.level >= 1 ? 0.09 : 0.35;
+		// From under the bonnet.
+		this.v.set((Math.random() - 0.5) * this.h.x, this.h.y * 0.4, this.h.z * 0.6);
+		this.bits?.puff(this.root.localToWorld(this.v), this.burning && Math.random() < 0.75);
 	}
 
-	/** As new again, for the next fight: no dents, no bits on the road, no smoke. */
+	/** As new again, for the next fight. (What came off it is the street's: see `CarBits.reset`.) */
 	reset(): void {
 		for (const p of this.panels) p.dent.fill(0);
-		for (const s of this.shards) {
-			s.mesh.parent?.remove(s.mesh);
-			s.mesh.geometry.dispose();
-		}
-		this.shards.length = 0;
-		for (const p of this.puffs) {
-			p.sprite.visible = false;
-			this.sparePuffs.push(p.sprite);
-		}
-		this.puffs.length = 0;
 		this.smokeClock = 0;
 		this.burning = false;
+		this.lamps = 0;
+		this.turnWheels(0, 0);
 		this.cut = null;
 		this.place();
 		this.level = -1;
 		this.setDamage(0);
 	}
 
+	/** Its dents as they are now, and how it's cut, to be put back so. */
+	asItIs(): PutBack {
+		const dents = keptArrays(this.panels.map((p) => p.dent));
+		const { cut } = this;
+		return () => {
+			dents();
+			this.cut = cut;
+			// (Shaped again as soon as it's told how damaged it is.)
+			this.level = -1;
+		};
+	}
+
 	/** Shards and smoke live in the world, not on the car (they mustn't move with it). */
-	attachLoose(world: THREE.Object3D): void {
-		this.loose = world;
-	}
-
-	private loose: THREE.Object3D | null = null;
-
-	private puff(): void {
-		if (!this.loose || this.puffs.length > (this.burning ? 60 : 40)) return;
-		const sprite =
-			this.sparePuffs.pop() ??
-			new THREE.Sprite(
-				new THREE.SpriteMaterial({
-					map: smokeTexture(),
-					transparent: true,
-					depthWrite: false,
-					opacity: 0.75,
-					...OVER_FIGHTERS,
-				}),
-			);
-		sprite.visible = true;
-		// Flames while it burns (bright, and gone quickly); smoke otherwise.
-		const flame = this.burning && Math.random() < 0.75;
-		(sprite.material as THREE.SpriteMaterial).color.setHex(
-			flame ? (Math.random() < 0.5 ? 0xffb02e : 0xff5a1f) : this.pbr ? SOOT : 0xffffff,
-		);
-		// From under the bonnet.
-		this.v.set((Math.random() - 0.5) * this.h.x, this.h.y * 0.4, this.h.z * 0.6);
-		this.root.localToWorld(this.v);
-		sprite.position.copy(this.v);
-		sprite.scale.setScalar(0.5);
-		if (sprite.parent !== this.loose) this.loose.add(sprite);
-		this.puffs.push({
-			sprite,
-			age: 0,
-			life: flame ? 0.35 + Math.random() * 0.3 : 2.2 + Math.random() * 1.2,
-			drift: new THREE.Vector3((Math.random() - 0.5) * 0.4, 1.1 + Math.random() * 0.5, (Math.random() - 0.5) * 0.4),
-		});
-	}
-
-	/** A heavy hit knocks a bit of bodywork off. */
-	private knockOff(at: Vec3, strength: number): void {
-		if (!this.loose) return;
-		const count = strength > 0.8 ? 3 : strength > 0.6 ? 2 : 1;
-		for (let i = 0; i < count; i++) {
-			// (Lit and shadowed exactly as the panels are, with the same attributes, so a shard needs no shader of its
-			// own. It carries no cut.)
-			const shape = new THREE.BoxGeometry(0.25 + Math.random() * 0.35, 0.03, 0.2 + Math.random() * 0.3);
-			const mesh = new THREE.Mesh(carAttributes(shape, 0x3a3a3a, FINISH.paint), i === 0 ? this.paint : this.glass);
-			mesh.castShadow = true;
-			mesh.receiveShadow = true;
-			mesh.position.set(at.x, at.y, at.z);
-			this.loose.add(mesh);
-			this.shards.push({
-				mesh,
-				vel: new THREE.Vector3((Math.random() - 0.5) * 6, 2 + Math.random() * 3, (Math.random() - 0.5) * 6),
-				spin: new THREE.Vector3(Math.random() * 12, Math.random() * 12, Math.random() * 12),
-				age: 0,
-			});
-		}
+	attachLoose(bits: CarBits): void {
+		this.bits = bits;
 	}
 
 	/** Every panel's shape: resting shape, plus its dents, plus the overall crumple for the damage level. */
@@ -934,20 +974,45 @@ export class CarModel {
 		this.panels.push({ mesh, base, dent: new Float32Array(base.length), half: size.multiplyScalar(0.5), sags });
 	}
 
-	/** The tyres flat (a wreck) or as they were: lower and wider where they meet the road. */
-	private flatten(flat: boolean): void {
-		if (flat === this.flat) return;
+	/** How big round its wheels are (metres, from the middle). */
+	get tyre(): number {
+		return this.tyreSize;
+	}
+
+	/**
+	 * The wheels as they are: gone so far round, and the front two turned so much (radians: see `rolled`, `steered`). The
+	 * tyres are flat on a wreck, lower and wider where they meet the road, and it isn't going anywhere.
+	 */
+	turnWheels(rolled: number, steered: number, flat = this.flat): void {
+		if (flat === this.flat && rolled === this.rolled && steered === this.steered) return;
 		this.flat = flat;
+		this.rolled = rolled;
+		this.steered = steered;
 		const pos = this.wheels.geometry.getAttribute("position") as THREE.BufferAttribute;
+		const normal = this.wheels.geometry.getAttribute("normal") as THREE.BufferAttribute;
 		const sink = flat ? this.tyreSize * 0.25 : 0;
+		const [low, wide] = flat ? [0.75, 1.15] : [1, 1];
+		const [s, c] = [Math.sin(rolled), Math.cos(rolled)];
+		const [sin, cos] = [Math.sin(steered), Math.cos(steered)];
+		// (Turned, a wheel would stand out past the side of the car: it goes in under it as far as it takes not to.)
+		const tuck = Math.max(0, this.wheelsOut + this.tyreSize * Math.abs(sin) - this.h.x);
 		for (let i = 0; i < pos.count; i++) {
-			const c = this.wheelAt[this.wheelOf[i] as number] as THREE.Vector3;
-			const x = this.wheelBase[i * 3] as number;
-			const y = (this.wheelBase[i * 3 + 1] as number) - c.y;
-			const z = (this.wheelBase[i * 3 + 2] as number) - c.z;
-			pos.setXYZ(i, x, c.y - sink + y * (flat ? 0.75 : 1), c.z + z * (flat ? 1.15 : 1));
+			const at = this.wheelAt[this.wheelOf[i] as number] as THREE.Vector3;
+			const front = at.z > 0;
+			const [ss, cs] = front ? [sin, cos] : [0, 1];
+			// (Rolling on, their top goes the way the car does.)
+			const lay = (x: number, y: number, z: number) => {
+				const [ry, rz] = [y * c - z * s, y * s + z * c];
+				return this.v.set(x * cs + rz * ss, ry, rz * cs - x * ss);
+			};
+			const b = this.wheelBase;
+			const p = lay((b[i * 3] as number) - at.x, (b[i * 3 + 1] as number) - at.y, (b[i * 3 + 2] as number) - at.z);
+			pos.setXYZ(i, at.x + p.x - (front ? Math.sign(at.x) * tuck : 0), at.y - sink + p.y * low, at.z + p.z * wide);
+			const n = this.wheelNormal;
+			const q = lay(n[i * 3] as number, n[i * 3 + 1] as number, n[i * 3 + 2] as number);
+			normal.setXYZ(i, q.x, q.y, q.z);
 		}
-		pos.needsUpdate = true;
+		pos.needsUpdate = normal.needsUpdate = true;
 		this.wheels.geometry.computeBoundingSphere();
 	}
 

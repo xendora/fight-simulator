@@ -2,7 +2,7 @@ import { PerspectiveCamera, type Vector3 } from "three/webgpu";
 import { afterEach, describe, expect, it } from "vitest";
 import { heroes } from "../src/content/fighters";
 import { MOVIE, SCENES, type Scene, SHOT_KINDS } from "../src/content/scenes";
-import { castFor, stageFor } from "../src/content/stage";
+import { castFor, movieRules, stageFor } from "../src/content/stage";
 import { muxMp4, readBoxes } from "../src/movie/mp4";
 import { type Blocker, blockedAlong, CUTTING, Director, frameShot, placeClear } from "../src/render/director";
 import { IMPACTS, Impact } from "../src/render/impact";
@@ -10,6 +10,7 @@ import { Choreography, checkScene } from "../src/sim/ai/choreographer";
 import type { SimEvent } from "../src/sim/events";
 import { Sim } from "../src/sim/sim";
 import type { Vec3 } from "../src/sim/vec";
+import { WHOLE_ROUNDS } from "./support/limits";
 
 const sims: Sim[] = [];
 afterEach(() => {
@@ -23,7 +24,7 @@ async function play(scene: Scene) {
 		seed: scene.seed,
 		fighters: castFor(scene, heroes()),
 		arena: stageFor(scene),
-		rules: { damageScale: scene.damage, noKoBefore: Number.MAX_SAFE_INTEGER, freeSuper: true },
+		rules: movieRules(scene),
 	});
 	sims.push(sim);
 	const script = new Choreography(scene, scene.seed, sim);
@@ -54,7 +55,9 @@ describe("movies", () => {
 	});
 
 	for (const scene of SCENES) {
-		it(`${scene.id} plays every beat through, and ends in a knockout at its finish`, async () => {
+		it(`${scene.id} plays every beat through, and ends in a knockout at its finish`, {
+			timeout: WHOLE_ROUNDS,
+		}, async () => {
 			const { script, events, koTick, koBeat } = await play(scene);
 			// (Every beat got done: none was given up on for taking too long.)
 			expect(script.log.filter((l) => !l.done).map((l) => l.beat)).toEqual([]);
@@ -67,10 +70,12 @@ describe("movies", () => {
 			// And the strikes it asks for land: most of the beats that attack hit someone.
 			const hits = events.filter((e) => e.type === "hit").length;
 			expect(hits).toBeGreaterThan(scene.beats.length);
-		}, 120_000);
+		});
 	}
 
-	it("a trade is both of them at it: several blows a second, met in every way there is, the lead going back and forth", async () => {
+	it("a trade is both of them at it: several blows a second, met in every way there is, the lead going back and forth", {
+		timeout: WHOLE_ROUNDS,
+	}, async () => {
 		const scene = SCENES.find((s) => s.beats.some((b) => b.act.do === "trade")) as Scene;
 		const { script, events } = await play(scene);
 		const trades = script.log.filter((l) => scene.beats[l.beat]?.act.do === "trade");
@@ -91,9 +96,11 @@ describe("movies", () => {
 		}
 		const who = script.notes.map((n) => n.who);
 		expect(who.filter((w, i) => i > 0 && w !== who[i - 1]).length).toBeGreaterThan(30);
-	}, 120_000);
+	});
 
-	it("shades come when they're called, are fought through to the last, and go back to dust; they hurt nobody", async () => {
+	it("shades come when they're called, are fought through to the last, and go back to dust; they hurt nobody", {
+		timeout: WHOLE_ROUNDS,
+	}, async () => {
 		const scene = SCENES.find((s) => s.shades) as Scene;
 		const { sim, events } = await play(scene);
 		const of = (how: string) => events.filter((e) => e.type === "shade" && e.how === how).length;
@@ -102,12 +109,14 @@ describe("movies", () => {
 		expect(of("rise")).toBe(called);
 		expect(of("hit")).toBe(called);
 		expect(of("gone")).toBe(called);
-		expect(sim.crowd?.shadesUp).toBe(0);
+		expect(sim.crowd?.shades.up()).toBe(0);
 		// (They aren't people: nobody's death is reported, and no blow of theirs is.)
 		expect(events.some((e) => e.type === "bystanderDown")).toBe(false);
-	}, 120_000);
+	});
 
-	it("a scene can go on past the knockout: the winner walks off, and the one who lost is on his feet again", async () => {
+	it("a scene can go on past the knockout: the winner walks off, and the one who lost is on his feet again", {
+		timeout: WHOLE_ROUNDS,
+	}, async () => {
 		const scene = SCENES.find((s) => s.beats.some((b) => b.act.do === "rise")) as Scene;
 		const { sim, script, koTick } = await play(scene);
 		expect(script.over).toBe(true);
@@ -116,25 +125,27 @@ describe("movies", () => {
 		expect(sim.winner).toBe(0);
 		expect(sim.fighters[1].koed).toBe(false);
 		expect(sim.fighters[1].action.kind).toBe("free");
-	}, 120_000);
+	});
 
-	it("nobody goes anywhere near what holds the plain in (it isn't drawn)", async () => {
+	it("nobody goes anywhere near what holds the plain in (it isn't drawn)", { timeout: WHOLE_ROUNDS }, async () => {
 		const scene = SCENES.find((s) => s.place === "plain") as Scene;
 		const { sim, events } = await play(scene);
 		expect(events.some((e) => e.type === "wallCrack")).toBe(false);
 		for (const f of sim.fighters)
 			expect(Math.max(Math.abs(f.pos.x), Math.abs(f.pos.z))).toBeLessThan(sim.arena.halfSize - 20);
-	}, 120_000);
+	});
 
-	it("the same scene plays out the same way every time", async () => {
+	it("the same scene plays out the same way every time", { timeout: WHOLE_ROUNDS }, async () => {
 		const scene = SCENES[0] as Scene;
 		const one = await play(scene);
 		const two = await play(scene);
 		expect(two.koTick).toBe(one.koTick);
 		expect(two.sim.hash()).toBe(one.sim.hash());
-	}, 120_000);
+	});
 
-	it("a super hurl knocks out against the wall at the end of its flight, not as it's let go", async () => {
+	it("a super hurl knocks out against the wall at the end of its flight, not as it's let go", {
+		timeout: WHOLE_ROUNDS,
+	}, async () => {
 		const scene = SCENES.find((s) =>
 			s.beats.some((b) => b.finish && b.act.do === "grab" && b.act.finish === "superHurl"),
 		);
@@ -143,7 +154,7 @@ describe("movies", () => {
 		const hurl = events.find((e) => e.type === "superHurl");
 		expect(hurl).toBeDefined();
 		expect(koTick).toBeGreaterThan((hurl as SimEvent).tick + 10);
-	}, 120_000);
+	});
 });
 
 describe("the director", () => {
@@ -211,6 +222,71 @@ describe("the director", () => {
 		expect(director.shot?.kind).toBe("alone");
 	});
 
+	it("takes another shot than one that a wall pushes right up against them", () => {
+		// The two of them along an alley: from the side there's no room for the shot that's asked for, only for one along it.
+		const alley = (from: Readonly<Vec3>, to: Readonly<Vec3>) => {
+			const over = Math.max(Math.abs(from.z), Math.abs(to.z)) - 0.9;
+			return over <= 0 ? 1 : 1 - over / Math.abs(to.z - from.z);
+		};
+		const director = new Director();
+		director.reset();
+		director.sight = alley;
+		const camera = new PerspectiveCamera(50, 16 / 9, 0.1, 500);
+		director.cue({ kind: "profile", hold: 2 }, 0);
+		for (let f = 0; f < 60; f++) director.update(camera, { ...subjects, flying: [null, null] }, 1 / 60);
+		expect(director.shot?.kind).toBe("overShoulder");
+		expect(Math.abs(camera.position.z)).toBeLessThan(0.9);
+		for (const { x, z } of subjects.feet)
+			expect(Math.hypot(camera.position.x - x, camera.position.z - z)).toBeGreaterThan(1.1);
+		// (In a room with no room anywhere, it's the one asked for, and it isn't given up again and again for another.)
+		director.reset();
+		director.sight = (from, to) => Math.min(1, 0.7 / Math.hypot(to.x - from.x, to.y - from.y, to.z - from.z));
+		director.cue({ kind: "profile", hold: 2 }, 0);
+		for (let f = 0; f < 110; f++) director.update(camera, { ...subjects, flying: [null, null] }, 1 / 60);
+		expect(director.cuts).toBeLessThan(3);
+	});
+
+	it("looks somebody in the face only with their head up: the script's shot of one waits for that", () => {
+		const up = { x: 2, y: 1.75, z: 0 };
+		const lying = { x: 2.9, y: 0.22, z: 0 };
+		const seen = (head: Vec3) => ({
+			...subjects,
+			heads: [{ x: -2, y: 1.65, z: 0 }, head] as [Vec3, Vec3],
+			flying: [null, null] as [null, null],
+		});
+		const camera = new PerspectiveCamera(50, 16 / 9, 0.1, 500);
+		const director = new Director();
+		const run = (head: Vec3, frames: number) => {
+			for (let f = 0; f < frames; f++) director.update(camera, seen(head), 1 / 60);
+		};
+		const off = (at: Vec3) => Math.hypot(camera.position.x - at.x, camera.position.y - at.y, camera.position.z - at.z);
+		director.reset();
+		director.cutting = CUTTING.duel;
+		director.cue({ kind: "profile", hold: 1 }, 0);
+		run(up, 60);
+		// Flat on their back as it's asked for: it stays side-on till they're up, and then it's their face, for as long as it was to be.
+		director.cue({ kind: "eyes", hold: 1 }, 1);
+		run(lying, 90);
+		expect(director.cuts).toBe(1);
+		expect(off(lying)).toBeGreaterThan(3);
+		run(up, 30);
+		expect(director.cuts).toBe(2);
+		expect(off(up)).toBeLessThan(1.1);
+		// Knocked down in the middle of one, it's another shot of them, and no other of a face.
+		director.cue({ kind: "eyes", hold: 3 }, 1);
+		run(up, 60);
+		run(lying, 90);
+		expect(["eyes", "closeUp"]).not.toContain(director.shot?.kind);
+		expect(off(lying)).toBeGreaterThan(1.1);
+		// (Knocked out, there's a shot of it from over them.)
+		director.reset();
+		const out = { ...seen(lying), gaze: [null, { x: 0, y: 1, z: 0 }] as [null, Vec3] };
+		director.cue({ kind: "eyes", hold: 1 }, 1);
+		for (let f = 0; f < 30; f++) director.update(camera, out, 1 / 60);
+		expect(director.shot?.kind).toBe("eyes");
+		expect(camera.position.y).toBeGreaterThan(0.9);
+	});
+
 	it("comes in front of a car in the way, or rises to look over it", () => {
 		const car: Blocker = { x: 5, z: 0, yaw: 0, halfX: 1, halfZ: 2, bottom: 0, top: 1.5 };
 		const blocked = (from: Readonly<Vec3>, to: Readonly<Vec3>) => blockedAlong(from, to, [car], 1);
@@ -230,13 +306,20 @@ describe("the director", () => {
 		expect(close(near.look, near.eye)).toBe(1);
 		expect(near.eye.x).toBe(7);
 		expect(near.eye.y).toBeGreaterThan(1.5);
+		// So near them, and so tall, that neither will do: it stays, for another shot to be found, and isn't on top of them.
+		const tall = { ...car, x: 0.8, halfX: 0.4, top: 20 };
+		const past = { eye: { x: 7, y: 1, z: 0 }, look: { x: 0, y: 1, z: 0 }, fov: 40, roll: 0 };
+		expect(placeClear(past, null, (from, to) => blockedAlong(from, to, [tall], 1))).toBeLessThan(0.6);
+		expect(past.eye).toEqual({ x: 7, y: 1, z: 0 });
 	});
 });
 
 describe("a duel's heaviest blows", () => {
 	const TICK = 1 / 60;
 
-	it("turn the whole picture white and black a few times in the film: the last of an exchange, and the knockout", async () => {
+	it("turn the whole picture white and black a few times in the film: the last of an exchange, and the knockout", {
+		timeout: WHOLE_ROUNDS,
+	}, async () => {
 		const scene = SCENES.find((s) => s.style === "duel") as Scene;
 		const { events, koTick } = await play(scene);
 		const impact = new Impact();
@@ -264,7 +347,7 @@ describe("a duel's heaviest blows", () => {
 		// (A good way apart, all of them. Real time runs no faster than the ticks do.)
 		for (let k = 1; k < white.length; k++)
 			expect(((white[k] as number) - (white[k - 1] as number)) * TICK).toBeGreaterThan(1);
-	}, 120_000);
+	});
 
 	it("are the duel's own: the other style's are a fight's", () => {
 		expect(CUTTING.duel.impacts).toBe(IMPACTS.duel);

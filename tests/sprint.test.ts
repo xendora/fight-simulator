@@ -3,7 +3,7 @@ import { testArena } from "../src/content/arena";
 import { units } from "../src/content/damage";
 import { heroes } from "../src/content/fighters";
 import { SPRINT } from "../src/content/flow";
-import { MOVES, STARTERS } from "../src/content/moves";
+import { MOVES, STARTERS, startersOf } from "../src/content/moves";
 import { runBoost } from "../src/sim/combat";
 import type { SimEvent } from "../src/sim/events";
 import { runUp } from "../src/sim/fighter";
@@ -92,7 +92,7 @@ describe("sprinting", () => {
 		const most = long.hits[0];
 		if (!base || !some || !most) throw new Error("a strike missed");
 		// Walked in, it's the ordinary strike, with nothing of a run in it; off a run, the running one.
-		expect(base.move).toBe(STARTERS.ground.Punch.toward);
+		expect(base.move).toBe(startersOf("kestrel").ground.Punch.toward);
 		expect(base.runUp).toBeUndefined();
 		expect(walked.ran).toBe(0);
 		expect(some.move).toBe(STARTERS.run.Punch);

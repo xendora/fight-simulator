@@ -1,15 +1,33 @@
-import { BRICK, type ChunkDef, type ChunkKind, SMASH, STRUCTURE, type StructureDef } from "../content/city";
+import {
+	BRICK,
+	type ChunkDef,
+	type ChunkKind,
+	type Made,
+	madeFrom,
+	SMASH,
+	STRUCTURE,
+	type StructureDef,
+	tallest,
+	WALL_MADE,
+} from "../content/city";
+import { COMES_OFF, isOutside, OUTSIDE, outOf, weightOf } from "../content/outside";
+import { alongFlight, type Flight, feetOn, runOf, STAIRS, upWay } from "../content/stairs";
+import * as maths from "../maths";
 import { type Brick, Masonry, type Rect } from "./masonry";
 import { RAPIER } from "./physics";
 import type { Rng } from "./rng";
 import type { Vec3 } from "./vec";
 import { type Front, inFront } from "./wave";
+import { LAIN, type Lain, layOf, lieOf, type Wreck } from "./wreck";
 
 /** A chunk is part of its building, breaking loose as debris, or cleared away. */
 export const INTACT = 0;
 export const LOOSE = 1;
 export const GONE = 2;
-/** A fitting (furniture, a door) standing where it was put: there, but solid to nothing. Whoever walks into it sends it flying. */
+/**
+ * A fitting (furniture, a door; an awning, a drainpipe) standing where it was put: there, but solid to nothing. Whoever
+ * walks into it sends it flying.
+ */
 export const FITTED = 3;
 
 type Body = InstanceType<typeof RAPIER.RigidBody>;
@@ -42,6 +60,11 @@ export interface Frame {
 	over: number[][];
 	/** For each chunk, those beside it that it can hang off (and they off it), a chunk further from support. */
 	beside: number[][];
+	/**
+	 * What's on the outside of the building, and what each of those is fixed to: what's behind the corners of something
+	 * hung on a wall, or under the corners of something stood on a roof. It goes with the first of them to go.
+	 */
+	outside: { chunk: number; on: number[] }[];
 	/** Standing on the ground. */
 	footing: Uint8Array;
 	/** How far from support each chunk may be before it falls (STRUCTURE.span, or how far it was as built if that's more). */
@@ -68,7 +91,7 @@ export interface Frame {
  * in the high half, and which it is solid to, in the low). Rubble and
  * furniture are in a group of their own, and a section on its way down is
  * solid to neither them nor fighters' bodies: nothing in a room holds a floor
- * up, and whoever it comes down on is hurt by it (`Sim.collapses`), not
+ * up, and whoever it comes down on is hurt by it (`collapses` in rules/falling.ts), not
  * stood on. It lands on what is still part of a building, on the ground, on
  * props, and on other sections.
  */
@@ -80,17 +103,28 @@ const STILL = 12;
 
 /**
  * Does this chunk leave a lump of rubble when it breaks loose, or only dust (see SMASH.rubble)? The same
- * every fight, and spread evenly: of any few chunks side by side, about `kept` of them leave one.
+ * every fight, and spread evenly: of any few chunks side by side, about `kept` of them leave one. (A sheet of glass
+ * never does: it's shards.)
  */
-function leavesLump(i: number): boolean {
-	return ((i + 1) * 0.6180339887498949) % 1 < SMASH.rubble.kept;
+function leavesLump(def: ChunkDef, i: number): boolean {
+	return !def.pane && ((i + 1) * 0.6180339887498949) % 1 < SMASH.rubble.kept;
 }
 
 /**
  * The lump of rubble a chunk leaves, half its size each way (see SMASH.rubble): most of them small, the odd
- * one big, and the same every fight. Furniture stays as it was: none.
+ * one big, and the same every fight. Furniture stays as it was: none. And what comes off the outside of a building is
+ * the wreck of it (`OutsideDef.wreck`): an awning folds up.
  */
 function lumpOf(def: ChunkDef, i: number): Vec3 | null {
+	if (isOutside(def.fitting)) {
+		const [along, up, out] = OUTSIDE[def.fitting].wreck;
+		const sideways = (def.turn ?? 0) % 2 === 1;
+		return {
+			x: def.half.x * (sideways ? out : along),
+			y: def.half.y * up,
+			z: def.half.z * (sideways ? along : out),
+		};
+	}
 	if (def.kind === "fitting") return null;
 	const [least, most] = SMASH.rubble.size;
 	const u = ((i + 1) * 0.7548776662466927) % 1;
@@ -103,6 +137,8 @@ const ADRIFT = 255;
 
 const upright = (k: ChunkKind) => k === "wall" || k === "window" || k === "partition" || k === "column";
 const flat = (k: ChunkKind) => k === "floor" || k === "roof" || k === "trim";
+/** What's walked on. */
+const underfoot = (k: ChunkKind) => flat(k) || k === "stair";
 /** A floor slab ties in the outside wall it meets: the wall holds the floor up, and the floor holds the wall in. */
 const ties = (flatKind: ChunkKind, uprightKind: ChunkKind) =>
 	flatKind === "floor" && (uprightKind === "wall" || uprightKind === "window");
@@ -115,7 +151,11 @@ const ties = (flatKind: ChunkKind, uprightKind: ChunkKind) =>
  * corner. And a floor slab ties in the outside wall at its edge, so the wall
  * over a hole stands for as long as the floors behind it do: an outside wall
  * comes down once what is behind it has gone, or where there are no floors
- * (a hall held up by columns).
+ * (a hall held up by columns). A sheet of glass (`ChunkDef.pane`) is held by
+ * the posts it stands between, either of them, and holds nothing. What's on
+ * the outside (`ChunkDef.outside`) is held by all it's fixed to, or not at
+ * all. A step of a flight of stairs is built into the wall beside it, rests on
+ * the one below it (the lowest, on the floor), and can hang off the one above.
  */
 export function frameOf(structure: StructureDef): Frame {
 	const chunks = structure.chunks;
@@ -130,7 +170,7 @@ export function frameOf(structure: StructureDef): Frame {
 	const cells = new Map<number, number[]>();
 	const key = (x: number, z: number) => (Math.floor(x / cell) + 512) * 4096 + Math.floor(z / cell) + 512;
 	for (const [i, c] of chunks.entries()) {
-		if (c.center.y - c.half.y < 0.05) footing[i] = 1;
+		if (!c.pane && c.center.y - c.half.y < 0.05) footing[i] = 1;
 		for (
 			let x = Math.floor((c.center.x - c.half.x - gap) / cell);
 			x <= Math.floor((c.center.x + c.half.x + gap) / cell);
@@ -160,21 +200,47 @@ export function frameOf(structure: StructureDef): Frame {
 				seen.add(pair);
 				const a = chunks[i] as ChunkDef;
 				const b = chunks[j] as ChunkDef;
+				if (a.outside || b.outside) continue;
 				const ox = a.half.x + b.half.x - Math.abs(a.center.x - b.center.x);
 				const oy = a.half.y + b.half.y - Math.abs(a.center.y - b.center.y);
 				const oz = a.half.z + b.half.z - Math.abs(a.center.z - b.center.z);
 				if (ox < -gap || oy < -gap || oz < -gap) continue;
-				if (Math.abs(oy) <= gap && ox > lap && oz > lap) {
-					// One on top of the other: the lower holds the upper up. (Nothing rests on furniture.)
+				if (a.pane || b.pane) {
+					const [glass, post] = a.pane ? [i, j] : [j, i];
+					if ((chunks[post] as ChunkDef).kind === "column" && oy > lap) (over[post] as number[]).push(glass);
+					continue;
+				}
+				if (a.stair && b.stair) {
+					const lower = a.stair.step < b.stair.step ? i : j;
+					const upper = lower === i ? j : i;
+					if (oy > lap && Math.max(ox, oz) > lap) {
+						(over[lower] as number[]).push(upper);
+						(beside[upper] as number[]).push(lower);
+					}
+					continue;
+				}
+				// (A door's leaf is hardly thicker than that, and can stand on the join between two of a floor's panels.)
+				const least = a.kind === "fitting" || b.kind === "fitting" ? lap / 4 : lap;
+				if (Math.abs(oy) <= gap && ox > least && oz > least) {
+					// One on top of the other: the lower holds the upper up. (Nothing rests on furniture. The window
+					// over a street door hangs from what's over it.)
 					const lower = a.center.y < b.center.y ? i : j;
 					const upper = lower === i ? j : i;
-					if ((chunks[lower] as ChunkDef).kind !== "fitting") (over[lower] as number[]).push(upper);
+					const low = chunks[lower] as ChunkDef;
+					if (low.kind !== "fitting") (over[lower] as number[]).push(upper);
+					else if (low.fitting === "transom") (over[upper] as number[]).push(lower);
 					continue;
 				}
 				const alongX = Math.abs(ox) <= gap && oz > lap;
 				const alongZ = Math.abs(oz) <= gap && ox > lap;
 				if (oy <= lap || (!alongX && !alongZ)) continue;
-				if (flat(a.kind) && flat(b.kind)) {
+				if (a.stair || b.stair) {
+					// (The last of them, against the landing it goes up to.)
+					const [step, by] = a.stair ? [i, j] : [j, i];
+					const { kind } = chunks[by] as ChunkDef;
+					if (upright(kind)) (over[by] as number[]).push(step);
+					else if (flat(kind)) (beside[by] as number[]).push(step);
+				} else if (flat(a.kind) && flat(b.kind)) {
 					if (Math.abs(a.center.y - b.center.y) > 0.05) continue;
 					(beside[i] as number[]).push(j);
 					(beside[j] as number[]).push(i);
@@ -197,6 +263,19 @@ export function frameOf(structure: StructureDef): Frame {
 			}
 		}
 	}
+	const outside: Frame["outside"] = [];
+	for (const [chunk, c] of chunks.entries()) {
+		if (!c.outside) continue;
+		const on = new Set<number>();
+		for (const p of fixings(c)) {
+			for (const j of cells.get(key(p.x, p.z)) ?? []) {
+				const b = chunks[j] as ChunkDef;
+				if (b.kind !== "fitting" && boxDistance(b, p) === 0) on.add(j);
+			}
+		}
+		for (const j of on) (over[j] as number[]).push(chunk);
+		outside.push({ chunk, on: [...on] });
+	}
 	const built = new Uint8Array(n);
 	const weight = new Float32Array(n);
 	const base = new Float32Array(n);
@@ -205,7 +284,7 @@ export function frameOf(structure: StructureDef): Frame {
 	let ground = 0;
 	for (const [i, c] of chunks.entries()) {
 		at.set([c.center.x, c.center.z, c.half.x, c.half.z], i * 4);
-		if (c.kind === "fitting") continue;
+		if (c.kind === "fitting" || c.pane) continue;
 		weight[i] = 8 * c.half.x * c.half.y * c.half.z;
 		if (footing[i]) base[i] = 4 * c.half.x * c.half.z;
 		total += weight[i] as number;
@@ -214,6 +293,7 @@ export function frameOf(structure: StructureDef): Frame {
 	const frame: Frame = {
 		over,
 		beside,
+		outside,
 		footing,
 		limit: new Uint8Array(n).fill(ADRIFT - 1),
 		built,
@@ -233,8 +313,9 @@ export function frameOf(structure: StructureDef): Frame {
 	const size = STRUCTURE.section;
 	for (const [i, c] of chunks.entries()) {
 		let name: string;
-		if (c.kind === "fitting") name = `fitting ${i}`;
+		if (c.kind === "fitting" || c.pane) name = `${c.kind} ${i}`;
 		else if (c.kind === "column") name = `column ${Math.round(c.center.x * 10)} ${Math.round(c.center.z * 10)}`;
+		else if (c.stair) name = `stair ${c.stair.flight} ${Math.floor((c.stair.step * c.stair.rise * Math.SQRT2) / size)}`;
 		else if (flat(c.kind)) {
 			const u = Math.floor((c.center.x - structure.center.x + structure.size.x / 2) / size);
 			const v = Math.floor((c.center.z - structure.center.z + structure.size.z / 2) / size);
@@ -255,6 +336,55 @@ export function frameOf(structure: StructureDef): Frame {
 		frame.bucket[i] = id;
 	}
 	return frame;
+}
+
+/** Where something on the outside of a building is fixed to it: a hair into it, by each of the corners it has there. */
+function fixings(c: ChunkDef): Vec3[] {
+	const [into, in0] = [0.05, 0.03];
+	const { center: at, half: h } = c;
+	const out: Vec3[] = [];
+	for (const u of [-1, 1]) {
+		for (const v of [-1, 1]) {
+			if (c.outside === "stood") {
+				out.push({ x: at.x + u * (h.x - in0), y: at.y - h.y - into, z: at.z + v * (h.z - in0) });
+				continue;
+			}
+			const [nx, nz] = outOf(c.turn ?? 0);
+			out.push({
+				x: at.x - nx * (h.x + into) + (nx === 0 ? u * (h.x - in0) : 0),
+				y: at.y + v * (h.y - in0),
+				z: at.z - nz * (h.z + into) + (nz === 0 ? u * (h.z - in0) : 0),
+			});
+		}
+	}
+	return out;
+}
+
+/**
+ * What a step of a flight of stairs is to whoever goes up it (its collider, while it stands): the block, and over it the
+ * slope from its own edge to the edge of the next, so that all of a flight is one slope (see `STAIRS`). The first has the
+ * way onto it as well, up from the floor in front.
+ */
+function slopeOf(def: Readonly<ChunkDef>): InstanceType<typeof RAPIER.ColliderDesc> | null {
+	const { half, turn = 0, stair } = def;
+	if (!stair) return null;
+	const [ux, uz] = upWay(turn);
+	const { inset } = SMASH;
+	const along = ux === 0 ? half.z : half.x;
+	const across = (ux === 0 ? half.x : half.z) - inset;
+	const [low, high] = [-half.y + inset, half.y - inset];
+	const side = [
+		[-along, low],
+		[-along, high],
+		[along, high + stair.rise],
+		[along, low],
+	];
+	if (stair.step === 1) side.push([-3 * along, low]);
+	const points: number[] = [];
+	for (const [u, y] of side as [number, number][]) {
+		for (const v of [-across, across]) points.push(ux * u - uz * v, y, uz * u + ux * v);
+	}
+	return RAPIER.ColliderDesc.convexHull(new Float32Array(points))?.setFriction(0.8).setRestitution(0.05) ?? null;
 }
 
 /**
@@ -291,6 +421,8 @@ export function strain(frame: Frame, standing: (i: number) => boolean, out: Uint
 		}
 		level = next;
 	}
+	// (What's on the outside holds nothing up, so it can be looked at last.)
+	for (const { chunk, on } of frame.outside) if (on.some((j) => out[j] === ADRIFT)) out[chunk] = ADRIFT;
 }
 
 /**
@@ -418,6 +550,12 @@ function frameFor(s: StructureDef): Frame {
 	return frame;
 }
 
+/** How a blow goes for a post (see `Destruction.smash`): it breaks at once; and which it is, if it's more of the same one. */
+export interface Smashing {
+	outright?: boolean;
+	same?: number;
+}
+
 /** Chunks that have lost their support and are about to come down together, at tick `due`. */
 interface Pending {
 	due: number;
@@ -427,6 +565,8 @@ interface Pending {
 /** Part of a building coming down in one piece: a section of wall, a slab of floor. */
 export interface Section {
 	body: Body;
+	/** The building it's from. */
+	structure: number;
 	/** The chunks in it (-1 where one has since been cleared away), and where each is in it. */
 	members: number[];
 	offsets: number[];
@@ -445,6 +585,8 @@ export interface Section {
 
 /** Where a section came down, for whatever it landed on. */
 export interface Landing {
+	/** The building it's from. */
+	structure: number;
 	x: number;
 	/** Its underside. */
 	y: number;
@@ -477,10 +619,11 @@ export class Destruction {
 	private readonly byCollider = new Map<number, number>();
 	/** Loose chunks, oldest first (the oldest are cleared when there are too many). */
 	private readonly loose: number[] = [];
-	/** Each building's first chunk, its frame, and the box round it. */
+	/** Each building's first chunk, its frame, the box round it, and the box round it with all that stands out from it. */
 	private readonly first: number[] = [];
 	private readonly frames: Frame[] = [];
-	private readonly bounds: { min: Vec3; max: Vec3 }[] = [];
+	private readonly bounds: Box[] = [];
+	private readonly reach: Box[] = [];
 	/** Scratch for `strain`, one per building. */
 	private readonly held: Uint8Array[] = [];
 	/** Sections waiting to come down: when, and which chunks; and which of them each waiting chunk is in. */
@@ -498,17 +641,32 @@ export class Destruction {
 	readonly swept: number[] = [];
 	/** How many of them were part of an outside wall. */
 	outer = 0;
-	/** How many pieces of furniture have been flattened under falling sections, all told. */
+	/** Posts that have been cracked, chunk by chunk, and by which blow (see SMASH.postHolds); and which blow this is. */
+	private readonly crackedBy = new Map<number, number>();
+	private blow = 0;
+	private blows = 0;
+	/** Did the last smash or blast leave a post cracked that was sound? */
+	cracks = false;
+	/** How much of each thing the last smash, blast, wave or knock broke (see `went`). */
+	private readonly broken = new Map<Made, number>();
+	/** How many pieces of furniture have been flattened under falling sections, all told; and what went to pieces as it landed. */
 	crushed = 0;
-	/** What `step` did this tick: how much came away from its building (and about where), and what landed. */
+	private readonly pieces = new Set<number>();
+	/**
+	 * What `step` did this tick: how much came away from its building (and about where), what landed, and what came off
+	 * the outside of one with what it was fixed to gone.
+	 */
 	readonly fell = { x: 0, y: 0, z: 0, chunks: 0 };
 	readonly landings: Landing[] = [];
+	readonly cameOff: number[] = [];
 	/** Transforms for drawing: position and rotation (x, y, z, qx, qy, qz, qw) per chunk, now and a tick ago. */
 	readonly now: Float32Array;
 	readonly before: Float32Array;
 
 	/** Walls laid brick by brick (null: none are). */
 	readonly masonry: Masonry | null = null;
+	/** The flights of stairs, and which chunk each step of one is (the lowest first). */
+	private readonly flights: { flight: Flight; steps: number[] }[] = [];
 	/** Where the loose bricks are among the chunks (they come after every building's), and how many there can be. */
 	readonly brickFirst: number;
 	readonly brickCount: number;
@@ -535,18 +693,29 @@ export class Destruction {
 			const frame = frameFor(structure);
 			this.frames.push(frame);
 			this.held.push(new Uint8Array(structure.chunks.length));
-			this.bounds.push({
-				min: { x: structure.center.x - structure.size.x / 2, y: 0, z: structure.center.z - structure.size.z / 2 },
-				max: {
-					x: structure.center.x + structure.size.x / 2,
-					y: structure.height,
-					z: structure.center.z + structure.size.z / 2,
-				},
-			});
+			const { center: c, size } = structure;
+			const box: Box = {
+				min: { x: c.x - size.x / 2, y: 0, z: c.z - size.z / 2 },
+				max: { x: c.x + size.x / 2, y: tallest(structure), z: c.z + size.z / 2 },
+			};
+			this.bounds.push(box);
+			const all: Box = { min: { ...box.min }, max: { ...box.max } };
+			for (const { chunk } of frame.outside) {
+				const { center: at, half } = structure.chunks[chunk] as ChunkDef;
+				for (const k of ["x", "y", "z"] as const) {
+					all.min[k] = Math.min(all.min[k], at[k] - half[k]);
+					all.max[k] = Math.max(all.max[k], at[k] + half[k]);
+				}
+			}
+			this.reach.push(all);
+			const flights = (structure.inside?.flights ?? []).map((flight) => ({ flight, steps: [] as number[] }));
+			this.flights.push(...flights);
 			for (const def of structure.chunks) {
+				if (def.stair) flights[def.stair.flight]?.steps.push(this.chunks.length);
 				// (A chunk in its place is a collider with no body of its own: a body each, even one that never
 				// moves, costs the physics step more than twice as much with nothing happening.)
-				const collider = world.createCollider(this.shape(def).setTranslation(def.center.x, def.center.y, def.center.z));
+				const shape = (def.stair && slopeOf(def)) || this.shape(def);
+				const collider = world.createCollider(shape.setTranslation(def.center.x, def.center.y, def.center.z));
 				this.byCollider.set(collider.handle, this.chunks.length);
 				this.chunks.push({
 					def,
@@ -590,14 +759,86 @@ export class Destruction {
 		this.before.set(this.now);
 	}
 
+	/** The flight of stairs that's there, if there is one (its lane, from the floor it stands on up to over the landing). */
+	flightAt(x: number, y: number, z: number): Flight | null {
+		for (const { flight: f } of this.flights) {
+			const { min, max } = f.lane;
+			if (x < min.x || x > max.x || z < min.z || z > max.z) continue;
+			if (y > f.foot.y - 0.1 && y < f.head.y - 0.1) return f;
+		}
+		return null;
+	}
+
+	/** The steps of a flight, the lowest first, as chunks. */
+	private stepsIn(flight: Readonly<Flight>): readonly number[] {
+		return this.flights.find((f) => f.flight === flight)?.steps ?? [];
+	}
+
+	/** Has a flight all its steps yet, to be gone up and down? */
+	canClimb(flight: Readonly<Flight>): boolean {
+		const steps = this.stepsIn(flight);
+		return steps.length > 0 && steps.every(this.standingFn);
+	}
+
+	/** Is a chunk a step of that flight? */
+	isStep(i: number, flight: Readonly<Flight>): boolean {
+		return this.stepsIn(flight).includes(i);
+	}
+
+	/**
+	 * The flight of stairs somebody with their feet there goes up or down: one within reach of them, and by them that's no
+	 * more than so much over their feet or under them. (There's another over it, and one under, and what they're by the
+	 * foot or the head of is on the same floor.)
+	 */
+	flightBy(x: number, y: number, z: number, reach: number): Flight | null {
+		let best: Flight | null = null;
+		let least: number = STAIRS.by;
+		for (const { flight: f } of this.flights) {
+			if (y < f.foot.y - 0.1 || y > f.head.y - 0.02) continue;
+			const { along, out } = alongFlight(f, x, z);
+			const run = runOf(f);
+			if (along < -f.tread - reach || along > run + reach || Math.abs(out) > f.wide / 2 + reach) continue;
+			const high = f.foot.y + (Math.max(-f.tread, Math.min(run, along)) / f.tread + 1) * f.rise;
+			if (Math.abs(high - y) >= least) continue;
+			least = Math.abs(high - y);
+			best = f;
+		}
+		return best;
+	}
+
+	/** The flight of stairs that somebody standing there on the floor it goes up to is at the side of, close by the head of it. */
+	flightDown(x: number, y: number, z: number, radius: number): Flight | null {
+		for (const { flight: f } of this.flights) {
+			if (Math.abs(y - f.head.y) > 0.1 || !this.canClimb(f)) continue;
+			const { along, out } = alongFlight(f, x, z);
+			const [off, run] = [out - f.wide / 2, runOf(f)];
+			if (along < run && along > run - STAIRS.top && off > -radius && off < radius + 0.1) return f;
+		}
+		return null;
+	}
+
+	/** How high somebody's feet are, stood on that flight there (see `feetOn`): null if there's none under them, or that step of it has gone. */
+	stairsUnder(f: Readonly<Flight>, x: number, z: number, radius: number, gap: number): number | null {
+		const { along, out } = alongFlight(f, x, z);
+		const on = feetOn(f, along, out, radius, gap, SMASH.inset);
+		if (!on) return null;
+		const steps = this.stepsIn(f);
+		const step = steps[Math.max(0, Math.min(steps.length, Math.ceil(on.at / f.tread)) - 1)] as number;
+		return (this.chunks[step] as Chunk).state === INTACT ? on.up : null;
+	}
+
 	/** A chunk's collision shape (a little smaller again as part of a section, so the section comes out of its hole without wedging). */
 	private shape(def: ChunkDef, inset: number = SMASH.inset): InstanceType<typeof RAPIER.ColliderDesc> {
-		return RAPIER.ColliderDesc.cuboid(
-			Math.max(0.01, def.half.x - inset),
-			Math.max(0.01, def.half.y - inset),
-			Math.max(0.01, def.half.z - inset),
-		)
-			.setDensity(def.kind === "fitting" ? SMASH.density * 0.3 : SMASH.density)
+		const [x, y, z] = [def.half.x, def.half.y, def.half.z].map((h) => Math.max(0.01, h - inset)) as [
+			number,
+			number,
+			number,
+		];
+		// (What's on the outside of a building weighs what it says, however big it's drawn: see OUTSIDE.)
+		const weighs = weightOf(def.fitting);
+		const dense = def.kind === "fitting" ? SMASH.density * 0.3 : SMASH.density;
+		return RAPIER.ColliderDesc.cuboid(x, y, z)
+			.setDensity(weighs === undefined ? dense : weighs / (8 * x * y * z))
 			.setCollisionGroups(def.kind === "fitting" ? RUBBLE : 0xffffffff)
 			.setFriction(0.8)
 			.setRestitution(0.05);
@@ -618,12 +859,30 @@ export class Destruction {
 
 	/** A chunk as it is now, for its collider: the lump it left, once it has broken loose. */
 	private asIs(c: Chunk): ChunkDef {
-		return c.lump ? { center: c.def.center, half: c.lump, kind: c.def.kind } : c.def;
+		return c.lump ? { center: c.def.center, half: c.lump, kind: c.def.kind, fitting: c.def.fitting } : c.def;
 	}
 
-	/** How many chunks are loose debris right now. */
+	/** How many chunks are loose debris right now, and which, the oldest first. */
 	get looseCount(): number {
 		return this.loose.length;
+	}
+
+	get strays(): readonly number[] {
+		return this.loose;
+	}
+
+	/** Is there anything lying loose within so far of there, along the ground? */
+	litter(x: number, z: number, r: number): boolean {
+		return this.loose.some((i) => {
+			const { x: hx, z: hz } = this.size(i);
+			const [dx, dz] = [(this.now[i * 7] as number) - x, (this.now[i * 7 + 2] as number) - z];
+			return maths.hypot(dx, dz) < r + Math.max(hx, hz);
+		});
+	}
+
+	/** Did the last blow or touch take anything off the outside of a building? */
+	get tookOff(): boolean {
+		return this.loosened.some((i) => this.def(i).outside);
 	}
 
 	state(i: number): number {
@@ -632,6 +891,11 @@ export class Destruction {
 
 	def(i: number): ChunkDef {
 		return (this.chunks[i] as Chunk).def;
+	}
+
+	/** Which chunks are a building's: the first of them, and how many there are. */
+	chunksOf(structure: number): readonly [first: number, count: number] {
+		return [this.first[structure] ?? 0, this.structures[structure]?.chunks.length ?? 0];
 	}
 
 	structureOf(i: number): number {
@@ -649,9 +913,19 @@ export class Destruction {
 		return c.due >= 0 && (c.state === INTACT || c.state === FITTED);
 	}
 
+	/** Part of a post that's cracked, and still standing: the next blow breaks it. */
+	cracked(i: number): boolean {
+		return this.crackedBy.has(i) && (this.chunks[i] as Chunk).state === INTACT;
+	}
+
 	/** Loose, and still joined to the rest of the section it fell as. */
 	joined(i: number): boolean {
-		return (this.chunks[i] as Chunk).section >= 0;
+		return this.sectionOf(i) >= 0;
+	}
+
+	/** Which section it's falling as part of (an index into `sections`), or -1. */
+	sectionOf(i: number): number {
+		return (this.chunks[i] as Chunk).section;
 	}
 
 	/** How far a chunk is from support right now (see `strain`), as of the last time its building was looked at. */
@@ -660,8 +934,9 @@ export class Destruction {
 		return (this.held[c.structure] as Uint8Array)[i - (this.first[c.structure] as number)] as number;
 	}
 
-	private near(s: number, point: Vec3, radius: number): boolean {
-		const b = this.bounds[s] as { min: Vec3; max: Vec3 };
+	/** Is a point within so far of a building? (Or, with all that stands out from it counted, `boxes`: `reach`.) */
+	private near(s: number, point: Vec3, radius: number, boxes: readonly Box[] = this.bounds): boolean {
+		const b = boxes[s] as Box;
 		return (
 			point.x >= b.min.x - radius &&
 			point.x <= b.max.x + radius &&
@@ -678,20 +953,26 @@ export class Destruction {
 	 * from the side than a wall, so a body that goes in through a wall has a
 	 * floor to land on. Whatever that leaves unsupported comes down after
 	 * (see `step`). Returns how many chunks broke (none if it was too slow).
+	 * A post only cracks, unless it's `outright` (see SMASH.postHolds); and
+	 * what keeps coming at it (a thing in flight) is all one blow: `same`.
 	 */
-	smash(point: Vec3, dir: Vec3, speed: number, rng: Rng, hole?: number): number {
+	smash(point: Vec3, dir: Vec3, speed: number, rng: Rng, hole?: number, { same, outright }: Smashing = {}): number {
 		this.loosened.length = 0;
 		this.outer = 0;
+		this.broken.clear();
+		this.cracks = false;
+		this.blow = same === undefined ? ++this.blows : -1 - same;
+		const holds = !outright && hole === undefined && speed < SMASH.postHolds.speed;
 		if (speed < SMASH.breakSpeed) return 0;
 		const k = Math.min(1, (speed - SMASH.breakSpeed) / (SMASH.fullSpeed - SMASH.breakSpeed));
 		const radius = hole ?? SMASH.radius[0] + (SMASH.radius[1] - SMASH.radius[0]) * k;
-		const len = Math.hypot(dir.x, dir.y, dir.z) || 1;
+		const len = maths.hypot(dir.x, dir.y, dir.z) || 1;
 		const level = radius * (0.35 + 0.65 * Math.abs(dir.y / len));
 		const fly = speed * SMASH.carry;
 		let broke = 0;
 		this.flung.clear();
 		for (let s = 0; s < this.first.length; s++) {
-			if (!this.near(s, point, radius)) continue;
+			if (!this.near(s, point, radius, this.reach)) continue;
 			const end = (this.first[s] as number) + (this.frames[s] as Frame).footing.length;
 			let any = false;
 			for (let i = this.first[s] as number; i < end; i++) {
@@ -703,10 +984,13 @@ export class Destruction {
 					if (this.knockBricks(i, point, radius)) {
 						broke++;
 						any = true;
+						this.note(c.def, s);
 					}
 					continue;
 				}
-				if (boxDistance(c.def, point) > (flat(c.def.kind) ? level : radius)) continue;
+				if (boxDistance(c.def, point) > (underfoot(c.def.kind) ? level : radius)) continue;
+				this.note(c.def, s);
+				if (holds && this.holds(i, s)) continue;
 				if (c.state === INTACT) broke++;
 				this.loosen(i, {
 					x: (dir.x / len) * fly + rng.range(-1, 1) * SMASH.scatter,
@@ -730,15 +1014,19 @@ export class Destruction {
 	/**
 	 * A blast: every intact chunk within `radius` of a point is blown away
 	 * from it at `speed` (the nearer, the faster), and whatever that leaves
-	 * unsupported comes down after. Returns how many chunks broke.
+	 * unsupported comes down after. Returns how many chunks broke. (A strike
+	 * is one too, but for it posts only crack: `holds`. See SMASH.postHolds.)
 	 */
-	blast(point: Vec3, radius: number, speed: number, rng: Rng): number {
+	blast(point: Vec3, radius: number, speed: number, rng: Rng, holds = false): number {
 		this.loosened.length = 0;
 		this.outer = 0;
+		this.broken.clear();
+		this.cracks = false;
+		this.blow = ++this.blows;
 		this.flung.clear();
 		let broke = 0;
 		for (let s = 0; s < this.first.length; s++) {
-			if (!this.near(s, point, radius)) continue;
+			if (!this.near(s, point, radius, this.reach)) continue;
 			const end = (this.first[s] as number) + (this.frames[s] as Frame).footing.length;
 			let any = false;
 			for (let i = this.first[s] as number; i < end; i++) {
@@ -749,17 +1037,20 @@ export class Destruction {
 					if (this.knockBricks(i, point, radius)) {
 						broke++;
 						any = true;
+						this.note(c.def, s);
 					}
 					continue;
 				}
 				const d = boxDistance(c.def, point);
 				// (A floor takes more breaking than a wall, unless the blast is right on it.)
-				if (d > (flat(c.def.kind) ? radius * 0.6 : radius)) continue;
+				if (d > (underfoot(c.def.kind) ? radius * 0.6 : radius)) continue;
 				const dx = c.def.center.x - point.x;
 				const dy = c.def.center.y - point.y;
 				const dz = c.def.center.z - point.z;
-				const len = Math.hypot(dx, dy, dz) || 1;
+				const len = maths.hypot(dx, dy, dz) || 1;
 				const fly = speed * (1 - 0.5 * (d / radius));
+				this.note(c.def, s);
+				if (holds && this.holds(i, s)) continue;
 				if (c.state === INTACT) broke++;
 				this.loosen(i, {
 					x: (dx / len) * fly + rng.range(-1, 1) * SMASH.scatter,
@@ -774,7 +1065,7 @@ export class Destruction {
 					const dx = b.x - point.x;
 					const dy = b.y - point.y;
 					const dz = b.z - point.z;
-					const len = Math.hypot(dx, dy, dz) || 1;
+					const len = maths.hypot(dx, dy, dz) || 1;
 					const fly = speed * (1 - 0.5 * Math.min(1, len / radius));
 					return {
 						x: (dx / len) * fly + rng.range(-1, 1) * SMASH.scatter,
@@ -803,11 +1094,12 @@ export class Destruction {
 		this.loosened.length = 0;
 		this.swept.length = 0;
 		this.outer = 0;
+		this.broken.clear();
 		this.flung.clear();
 		const fly = (x: number, z: number): Vec3 => {
 			const rx = x - w.x;
 			const rz = z - w.z;
-			const d = Math.hypot(rx, rz) || 1;
+			const d = maths.hypot(rx, rz) || 1;
 			return {
 				x: (rx / d) * speed + rng.range(-1, 1) * SMASH.scatter,
 				y: up + rng.range(0, 1) * SMASH.scatter,
@@ -828,13 +1120,13 @@ export class Destruction {
 		let broke = 0;
 		const origin = { x: w.x, y: w.y, z: w.z };
 		for (let s = 0; s < this.first.length; s++) {
-			if (!this.near(s, origin, w.to)) continue;
+			if (!this.near(s, origin, w.to, this.reach)) continue;
 			const end = (this.first[s] as number) + (this.frames[s] as Frame).footing.length;
 			let any = false;
 			for (let i = this.first[s] as number; i < end; i++) {
 				const c = this.chunks[i] as Chunk;
 				if (c.state !== INTACT && c.state !== FITTED) continue;
-				if (c.state === INTACT && flat(c.def.kind)) continue;
+				if (c.state === INTACT && underfoot(c.def.kind)) continue;
 				const at = c.def.center;
 				const d = inFront(w, at.x, at.y, at.z, Math.max(c.def.half.x, c.def.half.z));
 				if (d < 0) continue;
@@ -842,6 +1134,7 @@ export class Destruction {
 					if (d > breakWithin || broke >= budget) continue;
 					broke++;
 				}
+				this.note(c.def, s);
 				if (c.state === INTACT && this.masonry?.laid(i)) {
 					// A wall of bricks the wave reaches comes out brick by brick, all of it.
 					this.clearBricks(i);
@@ -859,12 +1152,50 @@ export class Destruction {
 		return broke;
 	}
 
+	/** Does a chunk hold, this blow? A post does the first time, and all of it's cracked by it (see SMASH.postHolds). */
+	private holds(i: number, structure: number): boolean {
+		if ((this.chunks[i] as Chunk).def.kind !== "column") return false;
+		const by = this.crackedBy.get(i);
+		if (by !== undefined) return by === this.blow;
+		const first = this.first[structure] as number;
+		const { bucket } = this.frames[structure] as Frame;
+		const post = bucket[i - first];
+		for (const [k, b] of bucket.entries()) if (b === post) this.crackedBy.set(first + k, this.blow);
+		this.cracks = true;
+		this.version++;
+		return true;
+	}
+
+	/** One more of what the blow has broken, for `went`. */
+	private note(def: Readonly<ChunkDef>, structure: number): void {
+		const made = madeFrom(def, (this.structures[structure] as StructureDef).palette);
+		this.broken.set(made, (this.broken.get(made) ?? 0) + 1);
+	}
+
+	/** What the last smash, blast, wave or knock broke: what most of it was made of, and whether any glass went with it. */
+	went(): { made: Made; glass: boolean } {
+		let made: Made = "concrete";
+		let most = 0;
+		for (const [what, n] of this.broken) {
+			if (n <= most) continue;
+			most = n;
+			made = what;
+		}
+		return { made, glass: this.broken.has("glass") };
+	}
+
+	/** What the walls of the building at (or right by) a point are made of. */
+	madeAt(point: Readonly<Vec3>): Made {
+		const s = this.first.findIndex((_, k) => this.near(k, point, 0.6));
+		return s < 0 ? "concrete" : WALL_MADE[(this.structures[s] as StructureDef).palette];
+	}
+
 	/** Does any standing chunk lie across the straight line between two points? */
 	between(a: Readonly<Vec3>, b: Readonly<Vec3>): boolean {
 		const dx = b.x - a.x;
 		const dy = b.y - a.y;
 		const dz = b.z - a.z;
-		const reach = Math.hypot(dx, dz);
+		const reach = maths.hypot(dx, dz);
 		for (let s = 0; s < this.first.length; s++) {
 			if (!this.near(s, a, reach)) continue;
 			const end = (this.first[s] as number) + (this.frames[s] as Frame).footing.length;
@@ -899,14 +1230,15 @@ export class Destruction {
 		return false;
 	}
 
-	/** Is any intact chunk within `radius` of a point? */
-	touching(point: Vec3, radius: number): boolean {
+	/** Is any intact chunk within `radius` of a point? (`but`: one that isn't a step of that flight of stairs.) */
+	touching(point: Vec3, radius: number, but: Readonly<Flight> | null = null): boolean {
 		for (let s = 0; s < this.first.length; s++) {
 			if (!this.near(s, point, radius)) continue;
 			const end = (this.first[s] as number) + (this.frames[s] as Frame).footing.length;
 			for (let i = this.first[s] as number; i < end; i++) {
 				const c = this.chunks[i] as Chunk;
 				if (c.state !== INTACT || boxDistance(c.def, point) > radius) continue;
+				if (but && this.isStep(i, but)) continue;
 				const parts = this.masonry?.partsOf(i);
 				if (!parts || parts.some((b) => boxDistance(b, point) <= radius)) return true;
 			}
@@ -921,34 +1253,133 @@ export class Destruction {
 	 */
 	knock(feet: Vec3, height: number, radius: number, vel: Vec3, rng: Rng): number {
 		let sent = 0;
+		this.broken.clear();
 		const K = STRUCTURE.knock;
 		for (let s = 0; s < this.first.length; s++) {
 			if (!this.near(s, feet, radius)) continue;
 			const end = (this.first[s] as number) + (this.frames[s] as Frame).footing.length;
 			for (let i = this.first[s] as number; i < end; i++) {
 				const c = this.chunks[i] as Chunk;
-				if (c.state !== FITTED) continue;
+				if (c.state !== FITTED || c.def.outside) continue;
 				const d = c.def;
+				// (A rug is walked over.)
+				if (2 * d.half.y < K.flat) continue;
 				if (feet.y + height < d.center.y - d.half.y || feet.y > d.center.y + d.half.y) continue;
 				const dx = Math.max(0, Math.abs(feet.x - d.center.x) - d.half.x);
 				const dz = Math.max(0, Math.abs(feet.z - d.center.z) - d.half.z);
-				if (Math.hypot(dx, dz) > radius) continue;
+				if (maths.hypot(dx, dz) > radius) continue;
 				// The way they're going, or straight away from them if they're hardly moving.
 				let vx = vel.x * K.carry;
 				let vz = vel.z * K.carry;
-				if (Math.hypot(vx, vz) < K.least) {
+				if (maths.hypot(vx, vz) < K.least) {
 					const ax = d.center.x - feet.x;
 					const az = d.center.z - feet.z;
-					const far = Math.hypot(ax, az);
+					const far = maths.hypot(ax, az);
 					const [ux, uz] = far > 1e-3 ? [ax / far, az / far] : [1, 0];
 					vx = ux * K.least;
 					vz = uz * K.least;
 				}
+				// (Not into a wall it stands against, though: along it, further to the side of them that it's on already.)
+				if (this.backed(d, vx, 0)) [vx, vz] = [0, this.aside(d, vx, vz, d.center.z - feet.z, false)];
+				if (this.backed(d, 0, vz)) [vx, vz] = [this.aside(d, vz, vx, d.center.x - feet.x, true), 0];
 				this.loosen(i, { x: vx + rng.range(-0.6, 0.6), y: K.up + rng.range(0, 1), z: vz + rng.range(-0.6, 0.6) });
+				this.note(d, s);
 				sent++;
 			}
 		}
 		return sent;
+	}
+
+	/**
+	 * Something going by the outside of a building takes with it whatever it touches there (`ChunkDef.outside`): a body
+	 * (standing `tall` from `at` up), a strike, a thing in flight. It has touched what's within `radius` of it, now or
+	 * anywhere on its way in the next few ticks (COMES_OFF.ahead) at `vel`, so nothing's ever drawn inside one. Whatever
+	 * comes off is in `loosened`. Returns how many did.
+	 */
+	brush(at: Readonly<Vec3>, tall: number, radius: number, vel: Readonly<Vec3>, rng: Rng): number {
+		this.loosened.length = 0;
+		this.broken.clear();
+		const C = COMES_OFF;
+		const on = C.ahead / 60;
+		const far = maths.hypot(vel.x, vel.y, vel.z) * on;
+		const steps = Math.ceil(far / 0.25);
+		for (let s = 0; s < this.first.length; s++) {
+			const { outside } = this.frames[s] as Frame;
+			if (outside.length === 0 || !this.near(s, at, radius + far, this.reach)) continue;
+			for (const { chunk } of outside) {
+				const i = (this.first[s] as number) + chunk;
+				const c = this.chunks[i] as Chunk;
+				if (c.state !== FITTED) continue;
+				const { center, half } = c.def;
+				let touched = false;
+				for (let k = 0; k <= steps && !touched; k++) {
+					const t = steps === 0 ? 0 : (on * k) / steps;
+					const dx = Math.max(0, Math.abs(at.x + vel.x * t - center.x) - half.x);
+					const y = at.y + vel.y * t;
+					const dy = Math.max(0, center.y - half.y - (y + tall), y - (center.y + half.y));
+					const dz = Math.max(0, Math.abs(at.z + vel.z * t - center.z) - half.z);
+					touched = dx * dx + dy * dy + dz * dz <= radius * radius;
+				}
+				if (!touched) continue;
+				const light = Math.min(1, C.light / (weightOf(c.def.fitting) ?? 1));
+				const share = C.carry * light;
+				const rise = Math.max(0, vel.y);
+				this.note(c.def, s);
+				const to = {
+					x: vel.x * share + rng.range(-0.4, 0.4),
+					y: Math.min(C.rises, rise * share + C.up * light),
+					z: vel.z * share + rng.range(-0.4, 0.4),
+				};
+				this.loosen(i, to, C.off + C.aside * light * rise);
+			}
+		}
+		return this.loosened.length;
+	}
+
+	/** Something loose goes up no faster than this (m/s) from here on, whatever has got under it. */
+	keepDown(i: number, most: number): void {
+		const { state, body } = this.chunks[i] as Chunk;
+		if (state !== LOOSE || !body) return;
+		const v = body.linvel();
+		if (v.y > most) body.setLinvel({ x: v.x, y: most, z: v.z }, true);
+	}
+
+	/** Something loose goes to pieces where it is: only splinters of it are left (`inPieces`, for whoever draws them). */
+	shatter(i: number): void {
+		const k = this.loose.indexOf(i);
+		const c = this.chunks[i] as Chunk;
+		if (k < 0 || c.section >= 0) return;
+		this.loose.splice(k, 1);
+		this.unhook(c);
+		c.state = GONE;
+		this.pieces.add(i);
+	}
+
+	/** Did it go to pieces where it landed (and wasn't only cleared away)? */
+	inPieces(i: number): boolean {
+		return this.pieces.has(i);
+	}
+
+	/** Is a wall hard up against a piece of furniture, that way along x or z? */
+	private backed(d: ChunkDef, x: number, z: number): boolean {
+		if (Math.abs(x) + Math.abs(z) < 0.5) return false;
+		const past = STRUCTURE.knock.wall;
+		const at = {
+			x: d.center.x + Math.sign(x) * (d.half.x + past),
+			y: d.center.y,
+			z: d.center.z + Math.sign(z) * (d.half.z + past),
+		};
+		return this.touching(at, past);
+	}
+
+	/**
+	 * How fast it goes along x (or z) in place of `into` a wall: on the way it was `going`, or `off` to one side; or back
+	 * the other way, if there's a wall there too.
+	 */
+	private aside(d: ChunkDef, into: number, going: number, off: number, alongX: boolean): number {
+		const side = (Math.abs(going) > 0.5 ? going : off) < 0 ? -1 : 1;
+		const speed = side * Math.max(Math.abs(into), Math.abs(going));
+		return this.backed(d, alongX ? speed : 0, alongX ? 0 : speed) ? -speed : speed;
 	}
 
 	/**
@@ -964,6 +1395,7 @@ export class Destruction {
 		this.fell.z = 0;
 		this.fell.chunks = 0;
 		this.landings.length = 0;
+		this.cameOff.length = 0;
 		for (let n = 0; n < this.sections.length; n++) {
 			const sec = this.sections[n];
 			if (!sec) continue;
@@ -1022,7 +1454,7 @@ export class Destruction {
 				);
 			};
 			for (let s = 0; s < this.first.length; s++) {
-				const b = this.bounds[s] as { min: Vec3; max: Vec3 };
+				const b = this.reach[s] as Box;
 				if (x < b.min.x - 1 || x > b.max.x + 1 || z < b.min.z - 1 || z > b.max.z + 1) continue;
 				const end = (this.first[s] as number) + (this.frames[s] as Frame).footing.length;
 				for (let i = this.first[s] as number; i < end; i++) {
@@ -1098,7 +1530,7 @@ export class Destruction {
 			}
 			sec.vy = vy;
 			const v = sec.body.linvel();
-			sec.still = Math.hypot(v.x, v.y, v.z) < 0.4 ? sec.still + 1 : 0;
+			sec.still = maths.hypot(v.x, v.y, v.z) < 0.4 ? sec.still + 1 : 0;
 		}
 	}
 
@@ -1112,7 +1544,7 @@ export class Destruction {
 			const d = (this.chunks[i] as Chunk).def;
 			const o = i * 7;
 			const reach = Math.max(d.half.x, d.half.z) * 0.8 + radius;
-			if (Math.hypot((this.now[o] as number) - feet.x, (this.now[o + 2] as number) - feet.z) > reach) continue;
+			if (maths.hypot((this.now[o] as number) - feet.x, (this.now[o + 2] as number) - feet.z) > reach) continue;
 			const y = this.now[o + 1] as number;
 			const tall = Math.max(d.half.y, Math.min(d.half.x, d.half.z));
 			if (y - tall <= feet.y + height + 0.25 && y + tall >= feet.y + 0.3) return true;
@@ -1140,7 +1572,7 @@ export class Destruction {
 		for (const i of sec.members) {
 			if (i < 0) continue;
 			const d = (this.chunks[i] as Chunk).def;
-			const far = Math.hypot((this.now[i * 7] as number) - out.x, (this.now[i * 7 + 2] as number) - out.z);
+			const far = maths.hypot((this.now[i * 7] as number) - out.x, (this.now[i * 7 + 2] as number) - out.z);
 			out.radius = Math.max(out.radius, far + Math.max(d.half.x, d.half.z));
 		}
 	}
@@ -1203,9 +1635,9 @@ export class Destruction {
 				z += c.z;
 			}
 			const n = section.length;
-			const far = Math.hypot(x / n - point.x, y / n - point.y, z / n - point.z);
-			const kind = (chunks[first + start] as Chunk).def.kind;
-			const wait = flat(kind) || kind === "fitting" ? STRUCTURE.floorWait : STRUCTURE.wait;
+			const far = maths.hypot(x / n - point.x, y / n - point.y, z / n - point.z);
+			const { kind, outside } = (chunks[first + start] as Chunk).def;
+			const wait = flat(kind) || (kind === "fitting" && !outside) ? STRUCTURE.floorWait : STRUCTURE.wait;
 			const due = this.clock + wait + Math.round(far * STRUCTURE.spread + rng.range(0, STRUCTURE.jitter));
 			const members = section.map((i) => first + i);
 			const entry = { due, chunks: members };
@@ -1224,6 +1656,13 @@ export class Destruction {
 			return state === INTACT || state === FITTED;
 		});
 		if (members.length === 0) return;
+		const [only] = members;
+		if (only !== undefined && this.def(only).outside) {
+			// (Never more than the one: each is a section of its own.)
+			this.cameOff.push(only);
+			this.loosen(only, { x: rng.range(-0.3, 0.3), y: 0, z: rng.range(-0.3, 0.3) });
+			return;
+		}
 		let x = 0;
 		let y = 0;
 		let z = 0;
@@ -1252,12 +1691,14 @@ export class Destruction {
 		if (def.kind === "wall" || def.kind === "window" || def.kind === "partition") {
 			const out =
 				def.kind === "partition" ? rng.range(0.2, 0.5) * (rng.next() < 0.5 ? -1 : 1) : 0.9 + rng.range(0, 0.6);
+			// (Of the building, or of what stands on its roof.)
+			const middle = home.top && def.center.y > home.top.base ? home.top.center : home.center;
 			if (def.half.x < def.half.z) {
-				const side = def.kind === "partition" ? 1 : Math.sign(def.center.x - home.center.x) || 1;
+				const side = def.kind === "partition" ? 1 : Math.sign(def.center.x - middle.x) || 1;
 				push.x = side * out;
 				spin.z = -side * out * 0.5;
 			} else {
-				const side = def.kind === "partition" ? 1 : Math.sign(def.center.z - home.center.z) || 1;
+				const side = def.kind === "partition" ? 1 : Math.sign(def.center.z - middle.z) || 1;
 				push.z = side * out;
 				spin.x = side * out * 0.5;
 			}
@@ -1276,7 +1717,18 @@ export class Destruction {
 		const body = this.world.createRigidBody(
 			RAPIER.RigidBodyDesc.dynamic().setTranslation(x, y, z).setLinvel(push.x, push.y, push.z).setAngvel(spin),
 		);
-		const sec: Section = { body, members, offsets: [], count: n, vy: 0, peak: 0, hit: 0, landed: 0, still: 0 };
+		const sec: Section = {
+			body,
+			structure: lead.structure,
+			members,
+			offsets: [],
+			count: n,
+			vy: 0,
+			peak: 0,
+			hit: 0,
+			landed: 0,
+			still: 0,
+		};
 		let index = this.sections.indexOf(null);
 		if (index < 0) index = this.sections.length;
 		this.sections[index] = sec;
@@ -1347,7 +1799,7 @@ export class Destruction {
 				let any = false;
 				for (let i = this.first[s] as number; i < end; i++) {
 					const c = this.chunks[i] as Chunk;
-					if (c.state !== INTACT || !flat(c.def.kind)) continue;
+					if (c.state !== INTACT || !underfoot(c.def.kind)) continue;
 					const d = c.def;
 					const top = d.center.y + d.half.y;
 					if (top > at.y + 0.25 || top < at.y - P.under) continue;
@@ -1360,7 +1812,16 @@ export class Destruction {
 				if (any) this.assess(s, at, rng);
 			}
 		}
-		this.landings.push({ x: at.x, y: at.y, z: at.z, radius: at.radius, speed, chunks: live.length, broke });
+		this.landings.push({
+			structure: sec.structure,
+			x: at.x,
+			y: at.y,
+			z: at.z,
+			radius: at.radius,
+			speed,
+			chunks: live.length,
+			broke,
+		});
 		// Into its chunks: each goes on from where it is, the way that part of the section was going.
 		const v = sec.body.linvel();
 		const w = sec.body.angvel();
@@ -1396,7 +1857,7 @@ export class Destruction {
 			const pz = (this.now[o + 2] as number) - t.z;
 			if (c.collider) this.byCollider.delete(c.collider.handle);
 			// Each a lump of rubble, or only dust, as a chunk broken loose on its own is (see `loosen`).
-			if (c.def.kind !== "fitting" && !leavesLump(i)) {
+			if (c.def.kind !== "fitting" && !leavesLump(c.def, i)) {
 				c.collider = null;
 				c.section = -1;
 				c.state = GONE;
@@ -1452,15 +1913,24 @@ export class Destruction {
 		c.collider = null;
 	}
 
-	private loosen(i: number, vel: Vec3): void {
+	/** It breaks loose, at this velocity (and what was hung on a wall, off that at `off` at least). */
+	private loosen(i: number, to: Readonly<Vec3>, off: number = COMES_OFF.off): void {
 		const c = this.chunks[i] as Chunk;
 		if (c.state !== INTACT && c.state !== FITTED) return;
+		const vel = { ...to };
+		if (c.def.outside === "hung") {
+			// (Off the wall it was on, whatever struck it: never into it.)
+			const [nx, nz] = outOf(c.def.turn ?? 0);
+			const short = Math.max(0, off - (vel.x * nx + vel.z * nz));
+			vel.x += nx * short;
+			vel.z += nz * short;
+		}
 		if (c.state === INTACT && (c.def.kind === "wall" || c.def.kind === "window")) this.outer++;
 		// (What it held up of the brickwork beside it is looked at again.)
 		this.masonry?.touch(i);
 		// Out of the building, and a body of its own from here on: a lump of what it was, or only dust.
 		this.unhook(c);
-		if (c.def.kind !== "fitting" && !leavesLump(i)) {
+		if (c.def.kind !== "fitting" && !leavesLump(c.def, i)) {
 			c.state = GONE;
 			this.version++;
 			return;
@@ -1495,6 +1965,145 @@ export class Destruction {
 			this.unhook(o);
 			o.state = GONE;
 		}
+	}
+
+	/**
+	 * What a round leaves of the buildings, for the next to be built from (see `Wreck`): every chunk that's out of its
+	 * place, or won't be in it for long; and of those that lie about, or will, the ones that `stay`. (Loose bricks are
+	 * swept up.)
+	 */
+	remains(stays: (chunk: number, x: number, z: number) => boolean): Omit<Wreck, "things"> {
+		const down: number[] = [];
+		const lying: Lain[] = [];
+		const cracked: number[] = [];
+		const laid: { chunk: number; left: string }[] = [];
+		for (let i = 0; i < this.brickFirst; i++) {
+			const c = this.chunks[i] as Chunk;
+			if ((c.state === INTACT || c.state === FITTED) && c.due < 0) {
+				if (this.cracked(i)) cracked.push(i);
+				const left = this.masonry?.remaining(i);
+				if (left) laid.push({ chunk: i, left });
+				continue;
+			}
+			down.push(i);
+			if (c.state === GONE || this.masonry?.laid(i)) continue;
+			if (c.def.kind !== "fitting" && !leavesLump(c.def, i)) continue;
+			const [x, y, z, qx, qy, qz, qw] = this.now.subarray(i * 7, i * 7 + 7) as unknown as Seven;
+			if (!stays(i, x, z)) continue;
+			const { center, half } = c.def;
+			const lie = lieOf({ x: qx, y: qy, z: qz, w: qw });
+			const tall = upward(c.lump ?? lumpOf(c.def, i) ?? half, lie.up);
+			const told = (metres: number) => Math.round(metres * LAIN) + 0;
+			lying.push({ chunk: i, x: told(x - center.x), z: told(z - center.z), y: Math.max(0, told(y - tall)), ...lie });
+		}
+		return { down, lying, cracked, laid };
+	}
+
+	/**
+	 * Take the buildings down to what a round left of them (see `Wreck`), before there's anybody about: what was down is
+	 * down, with whatever only that held up, and what lay about is put back there, to come to rest (but for what's
+	 * `cleared` away since).
+	 */
+	leaveAs(
+		{ down, lying, cracked, laid }: Omit<Wreck, "things">,
+		cleared: (x: number, z: number) => boolean = () => false,
+	): void {
+		const m = this.masonry;
+		const hurt = new Set<number>();
+		const known = (i: number) => i >= 0 && i < this.brickFirst;
+		for (const { chunk, left } of laid) {
+			if (!known(chunk)) continue;
+			m?.put(chunk, left);
+			hurt.add(this.structureOf(chunk));
+		}
+		for (const i of down) {
+			if (!known(i)) continue;
+			this.takeDown(i);
+			hurt.add(this.structureOf(i));
+		}
+		for (let again = true; again; ) {
+			again = false;
+			this.comeApart();
+			for (const s of hurt) {
+				const first = this.first[s] as number;
+				const held = this.held[s] as Uint8Array;
+				const standing = (k: number) => {
+					const { state } = this.chunks[first + k] as Chunk;
+					return state === INTACT || state === FITTED;
+				};
+				settle(this.frames[s] as Frame, standing, held);
+				for (let k = 0; k < held.length; k++) {
+					if (held[k] !== ADRIFT || !standing(k)) continue;
+					this.takeDown(first + k);
+					again = true;
+				}
+			}
+			if (this.emptied.size > 0) again = true;
+		}
+		this.fallen.clear();
+		this.flung.clear();
+		// (No blow is the one that cracked them.)
+		for (const i of cracked) if (known(i)) this.crackedBy.set(i, 0);
+		for (const l of lying) {
+			const c = this.chunks[l.chunk];
+			if (!known(l.chunk) || c?.state !== GONE) continue;
+			const { center, half } = c.def;
+			if (cleared(center.x + l.x / LAIN, center.z + l.z / LAIN)) continue;
+			c.lump = lumpOf(c.def, l.chunk);
+			this.setLoose(
+				l.chunk,
+				{ x: center.x + l.x / LAIN, y: l.y / LAIN + upward(c.lump ?? half, l.up) + 0.01, z: center.z + l.z / LAIN },
+				layOf(l),
+			);
+		}
+		this.version++;
+	}
+
+	/** Out of its building without a trace: no lump, and nobody told. */
+	private takeDown(i: number): void {
+		const c = this.chunks[i] as Chunk;
+		if (c.state !== INTACT && c.state !== FITTED) return;
+		this.masonry?.clear(i, this.fallen);
+		this.masonry?.touch(i);
+		this.unhook(c);
+		c.state = GONE;
+	}
+
+	/** A chunk that has gone lies loose here, like this, going nowhere yet. */
+	private setLoose(i: number, at: Readonly<Vec3>, q: Readonly<{ x: number; y: number; z: number; w: number }>): void {
+		const c = this.chunks[i] as Chunk;
+		c.state = LOOSE;
+		c.body = this.world.createRigidBody(
+			RAPIER.RigidBodyDesc.dynamic()
+				.setLinearDamping(c.lump ? SMASH.rubble.damping : 0)
+				.setAngularDamping(c.lump ? SMASH.rubble.spinDamping : 0)
+				.setTranslation(at.x, at.y, at.z)
+				.setRotation(q),
+		);
+		c.collider = this.world.createCollider(this.shape(this.asIs(c)).setCollisionGroups(RUBBLE), c.body);
+		this.byCollider.set(c.collider.handle, i);
+		this.loose.push(i);
+		this.trim();
+	}
+
+	/** Is everything loose as good as still (no faster than this, m/s)? */
+	atRest(slow: number): boolean {
+		return this.loose.every((i) => {
+			const v = (this.chunks[i] as Chunk).body?.linvel();
+			return !v || maths.hypot(v.x, v.y, v.z) <= slow;
+		});
+	}
+
+	/** Everything loose stops where it is, and is asleep there till something touches it. */
+	rest(): void {
+		for (const i of this.loose) {
+			const { body } = this.chunks[i] as Chunk;
+			body?.setLinvel({ x: 0, y: 0, z: 0 }, false);
+			body?.setAngvel({ x: 0, y: 0, z: 0 }, false);
+			body?.sleep();
+		}
+		this.afterStep();
+		this.before.set(this.now);
 	}
 
 	/** Is this chunk a loose brick's (out of a wall, or waiting to be)? */
@@ -1541,11 +2150,18 @@ export class Destruction {
 	 * for. Determined by the walls alone, so it replays.
 	 */
 	private crumble(rng: Rng, fling: (b: Brick) => Vec3): void {
+		if (!this.masonry) return;
+		this.comeApart();
+		this.throwOut(rng, fling);
+	}
+
+	/** The first part of that: all that comes out does (into `fallen`), and what's left of each wall is reshaped. */
+	private comeApart(): void {
+		this.emptied.clear();
 		const m = this.masonry;
 		if (!m) return;
 		this.fallen.clear();
 		const touched = m.touched;
-		this.emptied.clear();
 		const gone: number[] = [];
 		for (let round = 0; round < 16; round++) {
 			m.settle(this.fallen, this.standingFn);
@@ -1572,7 +2188,6 @@ export class Destruction {
 		}
 		if (touched.size > 0 || gone.length > 0) this.version++;
 		touched.clear();
-		this.throwOut(rng, fling);
 	}
 
 	/**
@@ -1722,6 +2337,17 @@ export class Destruction {
 	}
 }
 
+type Seven = [number, number, number, number, number, number, number];
+
+/** Half how tall something this size is with that side of it up (see `Lie.up`). */
+const upward = (half: Readonly<Vec3>, up: number): number => (up < 2 ? half.x : up < 4 ? half.y : half.z);
+
+/** The box round a building. */
+interface Box {
+	min: Vec3;
+	max: Vec3;
+}
+
 /** How much further than a blow's reach to look at a wall laid in brick (a brick's length: one of its bricks may straddle the next). */
 const LAID_REACH = 0.3;
 
@@ -1730,5 +2356,5 @@ function boxDistance(def: Rect, p: Vec3): number {
 	const dx = Math.max(0, Math.abs(p.x - def.center.x) - def.half.x);
 	const dy = Math.max(0, Math.abs(p.y - def.center.y) - def.half.y);
 	const dz = Math.max(0, Math.abs(p.z - def.center.z) - def.half.z);
-	return Math.hypot(dx, dy, dz);
+	return maths.hypot(dx, dy, dz);
 }

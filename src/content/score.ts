@@ -14,7 +14,6 @@ import { DAMAGE } from "./damage";
 
 /** The style ranks, lowest first (below the first: no rank yet). */
 export const RANKS = ["Scrapper", "Bruiser", "Wrecker", "Menace", "Catastrophe"] as const;
-export type RankName = (typeof RANKS)[number];
 
 export const SCORE = {
 	/** Points for each point of damage dealt. */
@@ -42,6 +41,10 @@ export const SCORE = {
 	/** A stomp's blast catching them (power 0.8 or more counts as a big one). */
 	stomp: 120,
 	bigStomp: 250,
+	/** Survival's shades: each one put down, and as much again for each after the first with the same blow. */
+	shade: 40,
+	/** One of the street's people saved from the other fighter (once for each of them). */
+	saved: 200,
 	/** The knockout, each second left on the clock at it, and a round won without being touched. */
 	knockout: 1000,
 	perSecondLeft: 15,
@@ -79,6 +82,15 @@ export const STYLE = {
 	slice: 25,
 	stomp: 15,
 	thrown: 25,
+	/** A shade put down. */
+	shade: 8,
+	/**
+	 * One of the street's people saved; and one killed by this side's own doing, which costs what being hit does. (No
+	 * more than once in so many ticks: a stomp that does for ten of them is the one thing done.)
+	 */
+	saved: 26,
+	lost: -30,
+	lostRest: 60,
 	/** Being hit: this much, and this much more for the heaviest blows. */
 	hurt: -30,
 	hurtHeavy: -50,

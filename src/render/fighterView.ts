@@ -1,28 +1,38 @@
 import * as THREE from "three/webgpu";
 import { Animator } from "../anim/animator";
-import { Cape, capeInputs, newCapeInputs } from "../anim/cape";
+import type { CapePlace } from "../anim/cape";
+import { capeOf, type WornCape } from "../anim/capeSheet";
 import type { Clearance } from "../anim/clearance";
+import type { Drawn } from "../anim/contact";
 import { Ease } from "../anim/ease";
+import { Face } from "../anim/face";
+import type { Flesh } from "../anim/flesh";
+import type { Step } from "../anim/gait";
+import { heldUp } from "../anim/grip";
 import { strikingLimb } from "../anim/moveAnims";
+import { SKIN } from "../anim/pair";
 import type { Pose } from "../anim/pose";
 import { limpFrame, Ragdoll } from "../anim/ragdoll";
+import { type Caught, caughtIn, newCaught } from "../anim/scarf";
 import { newJoints } from "../anim/skeleton";
-import type { Terrain } from "../anim/terrain";
+import { newStand, type Terrain } from "../anim/terrain";
 import { bodyScale, type HeroLook } from "../content/fighters";
 import type { MoveId } from "../content/moves";
-import { CHARGE, CLAP, STOMP } from "../content/power";
+import { CHARGE, GATHER, isOwnPower, LASH, STOMP } from "../content/power";
 import { type FighterState, fullJumpTicks } from "../sim/fighter";
 import { angleDelta } from "../sim/vec";
 import { CapeView } from "./capeView";
 import { ChargeGlow } from "./chargeGlow";
+import { hitFlash } from "./fighterLight";
 import { HeroRig } from "./heroRig";
 import { look } from "./look";
 import { StunStars } from "./stunStars";
 
-/** The character controller keeps bodies this far off the ground; drop the drawing by the same. */
-const SKIN = 0.02;
+const NOT = { x: 0, y: 0, z: 0 } as const;
 /** How far in front of the shoulders the chest surface is, standard body (a grip lands here). */
 const CHEST_DEPTH = 0.12;
+/** With a hand round it, how far in front of the palm the middle of a neck is, and how far under that its foot (metres). */
+const NECK = { ahead: 0.046, foot: 0.035 } as const;
 /** How much grime a suit gathers for each share of a fighter's health lost (gritty look: 1 is filthy). */
 const GRIME_PER_HEALTH = 1.2;
 /** How fast a held body snaps into the grabber's hands, and eases back to its real place after (1/s). */
@@ -34,9 +44,11 @@ export class FighterView {
 	readonly rig: HeroRig;
 	/** Their colours. */
 	readonly look: HeroLook;
-	animator = new Animator();
+	animator: Animator;
 	/** Standing at ease, when a movie has them so. */
 	readonly ease = new Ease();
+	/** What their face does. */
+	readonly face = new Face();
 	private readonly stars = new StunStars();
 	private readonly glow: ChargeGlow;
 	private readonly glowAt = new THREE.Vector3();
@@ -48,29 +60,39 @@ export class FighterView {
 	private readonly joints = newJoints();
 	private readonly shift = { x: 0, y: 0, z: 0 };
 	private shakeFrame = 0;
-	/** Their cape, if they wear one: the cloth, its drawing, and what it hangs from this frame. */
-	private readonly cape: Cape | null = null;
+	/** Their cape, if they wear one, and its drawing. */
+	private readonly cape: WornCape | null = null;
 	private readonly capeView: CapeView | null = null;
-	private readonly capeIn = newCapeInputs();
+	/** The end of it, for whoever lashes it out (see LASH): made with the rest of them, and hidden till it's in their hand. */
+	private readonly scarfView: CapeView | null = null;
 	private frameDt = 0;
 	/** Knocked out: the body gone limp (it takes over from the animation). */
 	private ragdoll: Ragdoll | null = null;
 	/** Where the simulation has the knocked-out body while it's still carrying it along (null once at rest). */
 	private tow: { x: number; y: number; z: number } | null = null;
-	private readonly place = { x: 0, y: 0, z: 0, yaw: 0, scale: 1 };
+	private readonly limpAt = { x: 0, y: 0, z: 0, yaw: 0, scale: 1 };
+	/** The body as it's drawn, for what the other one does to it (see Contact). */
+	readonly drawn: Drawn;
 	/** The ground they're drawn on, where it can be dug into craters. */
 	terrain: Terrain | null = null;
 	/** Things of this fighter's that are drawn in the world, not on the body (the cape). */
 	readonly loose: THREE.Object3D[] = [];
 	/** Drawing offset that puts a held body in the grabber's hands. */
 	private readonly attach = new THREE.Vector3();
+	/** Which body it is, for whatever goes by how thick they are. */
+	private readonly flesh: Flesh = look().shading === "pbr" ? "skin" : "shapes";
+	private readonly caught = newCaught(this.flesh);
 	private readonly va = new THREE.Vector3();
 	private readonly vb = new THREE.Vector3();
 	private readonly vc = new THREE.Vector3();
 
 	constructor(state: Readonly<FighterState>) {
 		this.look = state.def.look;
+		this.animator = new Animator(this.look, this.flesh);
+		const pose = this.animator.out;
+		this.drawn = { state, pose, x: 0, y: 0, z: 0, yaw: 0, scale: bodyScale(state.def), limp: null };
 		this.rig = new HeroRig(state.def.look);
+		this.armed = false;
 		this.bulk = state.def.look.bulk;
 		this.rig.root.name = state.def.name;
 		this.rig.root.scale.setScalar(bodyScale(state.def));
@@ -79,22 +101,29 @@ export class FighterView {
 		this.glowL = new ChargeGlow(state.def.look.accent);
 		this.rig.root.add(this.glow.group, this.glowL.group);
 		const cape = state.def.look.cape;
-		if (cape) {
-			this.cape = new Cape({ length: cape.length, width: 0.9, flare: cape.flare });
+		this.cape = capeOf(state.def, this.flesh);
+		if (cape && this.cape) {
 			// (The gritty look has its own colours for it.)
 			const tone = look().shading === "pbr" ? (state.def.look.gritty?.cape ?? null) : null;
-			this.capeView = new CapeView(
-				this.cape,
-				tone?.color ?? cape.color,
-				tone?.lining ?? cape.lining,
-				tone !== null,
-				{
-					width: (0.9 * 0.38 * (1 + cape.flare)) / 2,
-					length: cape.length,
-				},
-				{ emblem: state.def.look.emblem, wear: this.rig.wearNode },
-			);
-			this.loose.push(this.capeView.mesh);
+			const drawn = (sheet: ConstructorParameters<typeof CapeView>[0], width: number, length: number) => {
+				const view = new CapeView(
+					sheet,
+					tone?.color ?? cape.color,
+					tone?.lining ?? cape.lining,
+					tone !== null,
+					{ width, length },
+					{ of: state.def.look, length: cape.length, who: this.rig.who },
+				);
+				this.loose.push(view.mesh);
+				return view;
+			};
+			this.capeView = drawn(this.cape.sheet, this.cape.cloth.wideAt(0.5), cape.length);
+			if (this.cape.scarf) {
+				// (The weave on it is as it would be about halfway out.)
+				this.scarfView = drawn(this.cape.scarf, this.cape.cloth.wideAt(1), LASH.reach[0]);
+				this.scarfView.mesh.name = "scarf";
+				this.scarfView.mesh.visible = false;
+			}
 		}
 	}
 
@@ -102,18 +131,32 @@ export class FighterView {
 		return this.rig.root;
 	}
 
-	/** Show (or put away) the parts only seen now and then, the stun stars and the charge glow: for warming up. */
+	/** Whether there's a blade in their right hand (a movie's), which stays closed on it then. */
+	set armed(on: boolean) {
+		// (The comic look's hands are mitts.)
+		const opens = this.flesh === "skin";
+		this.joints.opens = [opens, opens && !on];
+	}
+
+	/** The feet of theirs that came down as they were last drawn. */
+	steps(state: Readonly<FighterState>, out: Step[]): void {
+		if (!this.ragdoll) this.animator.gait.steps(state.index, state.pos.y, out);
+	}
+
+	/** Show (or put away) the parts only seen now and then, the stun stars, the charge glow, the ink: for warming up. */
 	showExtras(on: boolean): void {
+		if (on) this.rig.showInk();
 		this.stars.group.visible = on;
 		this.glow.group.visible = on;
 		this.glowL.group.visible = on;
+		if (this.scarfView) this.scarfView.mesh.visible = on;
 	}
 
 	/**
 	 * A blow landed on them: it shows. The wound is where the blow hit (by
-	 * its height) on the side it came from, bigger for a harder one.
+	 * its height) on the side it came from, worse for a heavier one (`weight`, 0 to 1).
 	 */
-	injure(state: Readonly<FighterState>, damage: number, marked = true): void {
+	injure(state: Readonly<FighterState>, damage: number, weight: number, marked = true): void {
 		const hit = state.lastHit;
 		if (!hit || damage <= 0) return;
 		// The way to whoever struck is back along the blow, turned into the body's own frame.
@@ -121,7 +164,7 @@ export class FighterView {
 		const s = Math.sin(state.facing);
 		const fromX = -hit.dirX * c + hit.dirZ * s;
 		const fromZ = -hit.dirX * s - hit.dirZ * c;
-		if (marked) this.rig.wound(hit.height / bodyScale(state.def), fromX, fromZ, damage);
+		if (marked) this.rig.wound(hit.height / bodyScale(state.def), fromX, fromZ, damage, weight);
 		// The suit wears it too: dust, scuffs and blood, more the more they've taken.
 		this.rig.grime += (damage / state.def.maxHp) * GRIME_PER_HEALTH;
 	}
@@ -131,8 +174,9 @@ export class FighterView {
 	 * (not the pose, the limp body, the cape's swing, a grip or a glow).
 	 */
 	reset(state: Readonly<FighterState>): void {
-		this.animator = new Animator();
+		this.animator = new Animator(state.def.look, this.flesh);
 		this.ease.set(0);
+		this.face.reset();
 		this.pose = null;
 		this.ragdoll = null;
 		this.tow = null;
@@ -154,21 +198,48 @@ export class FighterView {
 		this.cape?.reset();
 	}
 
-	/**
-	 * Place the body between the last two ticks; alpha 0 = previous tick, 1 = latest. `still`: the picture's held
-	 * still for a blow to be seen (see impact.ts), so it doesn't shudder.
-	 */
-	update(state: Readonly<FighterState>, alpha: number, dt: number, still = false): void {
+	/** Place the body between the last two ticks (alpha 0 = previous tick, 1 = latest): both of them, before either is posed. */
+	place(state: Readonly<FighterState>, alpha: number): void {
 		const p = state.prevPos;
 		const c = state.pos;
 		const root = this.rig.root;
 		root.position.set(p.x + (c.x - p.x) * alpha, p.y + (c.y - p.y) * alpha - SKIN, p.z + (c.z - p.z) * alpha);
-		root.rotation.y = state.prevFacing + angleDelta(state.prevFacing, state.facing) * alpha;
-		// Standing (or lying) on the ground as it now is: down in a crater, up on its lip.
-		if (this.terrain) {
-			root.position.y += this.terrain.settle(root.position.x, root.position.z, root.position.y + SKIN);
-		}
+		root.rotation.y = state.prevFacing + angleDelta(state.prevFacing, state.facing) * alpha + this.animator.yawed;
+		// Standing (or lying) on the ground as it now is: down in a crater, up on its lip, lower on a road.
+		const { x, y, z } = root.position;
+		const { stand } = this;
+		this.terrain?.stand(x, y + SKIN, z, state.def.radius, stand);
+		root.position.y += stand.down;
+		// (Where clearance had moved them to is about where it'll move them to again.)
+		const d = this.drawn;
+		d.state = state;
+		d.limp = this.ragdoll ? this.joints : null;
+		const at = d.limp ? this.limpAt : root.position;
+		const shift = d.limp ? NOT : this.shift;
+		d.x = at.x + shift.x;
+		d.y = at.y + shift.y;
+		d.z = at.z + shift.z;
+		d.yaw = root.rotation.y;
+		d.scale = root.scale.x;
+		d.levels = stand.levels;
+		d.level = stand.level;
+		d.down = stand.down;
+		d.held = this.terrain ? heldUp(state, alpha, this.terrain, stand.down) : 0;
+	}
+	private readonly stand = newStand();
 
+	/**
+	 * Pose the body, once both have been placed. `foe` is the other of them as drawn, so blows land where they
+	 * are. `still`: the picture's held still for a blow to be seen (see impact.ts), so it doesn't shudder.
+	 */
+	update(
+		state: Readonly<FighterState>,
+		alpha: number,
+		dt: number,
+		foe: Readonly<Drawn> | null = null,
+		still = false,
+	): void {
+		const root = this.rig.root;
 		// Shudder along the blow while frozen in hit-stop.
 		const hit = state.lastHit;
 		if (state.hitStop > 0 && hit && !still) {
@@ -179,7 +250,8 @@ export class FighterView {
 		}
 
 		this.frameDt = dt;
-		if (state.koed && !this.ragdoll && this.pose) this.goLimp(state);
+		// (Not till what did it lets go of them: held on the blow, they're only rocked by it, like anyone.)
+		if (!this.ragdoll && this.pose && this.animator.limp(state)) this.goLimp(state);
 		else if (!state.koed && this.ragdoll) {
 			// (Up again, as a movie can have him: see `Sim.revive`.)
 			this.ragdoll = null;
@@ -193,15 +265,20 @@ export class FighterView {
 			this.stars.update(false, 0, dt);
 			this.glow.update(0, this.glowAt, dt);
 			this.glowL.update(0, this.glowLAt, dt);
-			const sting = look().overlays;
-			this.rig.flash(state.hitStop > 0 ? sting.bodyFlash : 0, sting.bodyFlashColor);
+			this.rig.flash(state.hitStop > 0 ? hitFlash() : 0, look().overlays.bodyFlashColor);
+			this.face.update(state, dt, true);
+			this.rig.face(this.face.now);
 			return;
 		}
 		const able = state.action.kind === "free" && state.grounded && state.jumpCharge <= 0;
 		const speed = Math.hypot(state.vel.x, state.vel.z);
-		const pose = this.ease.apply(this.animator.update(state, alpha, dt), able, speed, dt);
+		const pose = this.ease.apply(this.animator.update(state, alpha, dt, this.drawn, foe), able, speed, dt);
 		this.pose = pose;
+		this.drawn.pose = pose;
 		this.rig.apply(pose);
+		if (this.animator.marks.includes("roar")) this.face.roar();
+		this.face.update(state, dt, false, this.animator.performing ? "easy" : null);
+		this.rig.face(this.face.now);
 		this.stars.update(state.action.kind === "stunned" && look().overlays.stunStars, pose.hip[1] + 0.78, dt);
 		this.updateGlow(state, dt);
 
@@ -211,16 +288,17 @@ export class FighterView {
 		const kind = state.action.kind;
 		const flashing = state.hitStop > 0 && (kind === "hitstun" || kind === "launched" || kind === "knockdown");
 		// (Comic: a white-out. Gritty: a warm sting across the body, under the sparks.)
-		const sting = look().overlays;
-		this.rig.flash(flashing ? sting.bodyFlash : 0, sting.bodyFlashColor);
+		this.rig.flash(flashing ? hitFlash() : 0, look().overlays.bodyFlashColor);
 	}
 
 	/** Light on what strikes (a fist, foot, elbow, knee, the head or a shoulder) while charging, and through the swing of a charged strike. */
 	private updateGlow(state: Readonly<FighterState>, dt: number): void {
 		const a = state.action;
-		// (What was gathered has all gone into the blow that has just landed, or been knocked out of them. Left to fade
-		// there, and that as slowly as the blow slows time, it would hide what landed.)
-		if (state.hitStop > 0 || (a.kind === "attack" && a.connected)) {
+		// (What was gathered has all gone into the blow that has just landed, or the ground, or been knocked out of
+		// them. Left to fade there, and that as slowly as the blow slows time, it would hide what landed; and left where
+		// his hands met in the air, it would hang there as he's thrown back from it.)
+		const gone = a.kind === "attack" || a.kind === "fault" || a.aloft !== undefined;
+		if (state.hitStop > 0 || (gone && a.connected)) {
 			this.glow.reset();
 			this.glowL.reset();
 			return;
@@ -239,13 +317,14 @@ export class FighterView {
 			// (Fading out, it stays where the limb last was.)
 			if (level > 0) this.rig.localPosition(strikingLimb(a.move as MoveId), this.glowAt);
 		}
-		// A thunderclap gathers in both hands (a little even from a tap), and shows until they've met.
+		// A hero's own power gathers in both hands (a little even from a tap), and shows until it has gone. A scarf, in
+		// the one that has it. (What's left of it goes on with the hands: an arm flung out after a scarf leaves it behind.)
 		let both = 0;
-		if (a.kind === "clap" && !a.connected) {
-			both = 0.25 + 0.75 * (a.power ?? Math.min(1, (a.charge ?? 0) / CLAP.max));
+		if (isOwnPower(a.kind)) {
 			this.rig.localPosition("fistR", this.glowAt);
 			this.rig.localPosition("fistL", this.glowLAt);
-			level = both;
+			if (!a.connected) level = 0.25 + 0.75 * (a.power ?? Math.min(1, (a.charge ?? 0) / GATHER.max));
+			if (a.kind !== "lash") both = level;
 		}
 		this.glowL.update(both, this.glowLAt, dt);
 		this.glow.update(level, this.glowAt, dt);
@@ -272,20 +351,39 @@ export class FighterView {
 	/** The limp body: move it on, keep it clear of everything, and draw the rig round it. */
 	private drawLimp(ragdoll: Ragdoll, clearance: Clearance): void {
 		const root = this.rig.root;
-		const place = this.place;
+		const place = this.limpAt;
 		place.yaw = root.rotation.y;
 		place.scale = root.scale.x;
 		// (The same last word as for a living body: nothing drawn inside anything.)
 		limpFrame(ragdoll, this.frameDt, this.tow, clearance, this.bulk, place, this.joints, this.shift);
 		root.position.set(place.x, place.y, place.z);
 		this.rig.applyJoints(this.joints);
-		if (this.cape && this.capeView) {
-			capeInputs(this.joints, place, this.bulk, this.capeIn);
-			this.cape.step(this.frameDt, this.capeIn, place.scale, (p, r, out, toward) =>
-				clearance.pushOut(p, r, out, toward),
-			);
-			this.capeView.update();
-		}
+		this.rig.keepOut(place, clearance);
+		this.drawCape(clearance, place);
+	}
+
+	/** The cape follows the body as finally drawn, and is kept out of everything solid too. */
+	private drawCape(clearance: Clearance, at: Readonly<CapePlace>): void {
+		this.cape?.update(this.frameDt, this.joints, at, clearance, this.drawn.state);
+		this.capeView?.update();
+	}
+
+	/**
+	 * And the end of it that's out of their hand, once both of them are as they'll be drawn (`foe`: the other, whom it
+	 * may be round; `alpha`: how far between the last two ticks). It's kept out of everything solid too.
+	 */
+	drawScarf(state: Readonly<FighterState>, alpha: number, foe: FighterView | null, clearance: Clearance): void {
+		if (!this.scarfView || !this.cape) return;
+		const out = this.cape.lash(this.frameDt, alpha, state, foe?.asCaught() ?? null, clearance);
+		this.scarfView.mesh.visible = out;
+		if (out) this.scarfView.update();
+	}
+
+	/** Their body as a scarf goes round it. */
+	private asCaught(): Readonly<Caught> {
+		const { position, rotation, scale } = this.rig.root;
+		const at = { x: position.x, y: position.y, z: position.z, yaw: rotation.y, scale: scale.x };
+		return caughtIn(this.joints, at, this.bulk, this.caught);
 	}
 
 	/**
@@ -313,26 +411,23 @@ export class FighterView {
 		root.position.y += this.shift.y;
 		root.position.z += this.shift.z;
 		this.rig.applyJoints(this.joints);
-		// The cape follows the body as finally drawn, and is kept out of everything solid too.
-		if (this.cape && this.capeView) {
-			at.x = root.position.x;
-			at.y = root.position.y;
-			at.z = root.position.z;
-			capeInputs(this.joints, at, this.bulk, this.capeIn);
-			this.cape.step(this.frameDt, this.capeIn, at.scale, (p, r, out, toward) => clearance.pushOut(p, r, out, toward));
-			this.capeView.update();
-		}
+		at.x = root.position.x;
+		at.y = root.position.y;
+		at.z = root.position.z;
+		this.rig.keepOut(at, clearance);
+		this.drawCape(clearance, at);
 	}
 
-	/** World point of the right fist: the one that has a bystander by the neck. */
-	fist(out: THREE.Vector3): THREE.Vector3 {
-		return this.rig.worldPosition("fistR", out);
+	/** World point in the right hand where a bystander's neck is, when it has one by that. */
+	byTheNeck(out: THREE.Vector3): THREE.Vector3 {
+		this.rig.inHand("R", NECK.ahead, out).y -= NECK.foot;
+		return out;
 	}
 
-	/** World point between the fists, where a grab holds on. */
+	/** World point between the hands, where a grab holds on. */
 	gripPoint(out: THREE.Vector3): THREE.Vector3 {
-		this.rig.worldPosition("fistL", out);
-		return out.add(this.rig.worldPosition("fistR", this.vc)).multiplyScalar(0.5);
+		this.rig.inHand("L", 0, out);
+		return out.add(this.rig.inHand("R", 0, this.vc)).multiplyScalar(0.5);
 	}
 
 	/**

@@ -1,12 +1,14 @@
-import { type InstancedMesh, PerspectiveCamera } from "three/webgpu";
+import { type InstancedMesh, PerspectiveCamera, Vector3 } from "three/webgpu";
 import { afterEach, beforeAll, describe, expect, it } from "vitest";
 import { Animator } from "../src/anim/animator";
+import { poseOrder } from "../src/anim/pair";
 import { newJoints, solveSkeleton } from "../src/anim/skeleton";
 import { testArena } from "../src/content/arena";
 import { strengthOf } from "../src/content/damage";
+import { type FighterDef, heroes } from "../src/content/fighters";
 import { FLOW } from "../src/content/flow";
 import { LIGHT_STOP, MOVES, type MoveDef, type MoveId, totalFrames } from "../src/content/moves";
-import { CLAP } from "../src/content/power";
+import { CLAP, OWN_POWER } from "../src/content/power";
 import { Effects } from "../src/render/effects";
 import { FighterView } from "../src/render/fighterView";
 import { type Blow, driven, heft, IMPACTS, Impact, REST, SEEN } from "../src/render/impact";
@@ -26,13 +28,13 @@ afterEach(() => {
 	useLook("gritty");
 });
 
-async function duel(gap = 1.2): Promise<Sim> {
+async function duel(gap = 1.2, fighters?: [FighterDef, FighterDef]): Promise<Sim> {
 	const arena = testArena();
 	arena.spawns = [
 		{ x: -gap / 2, y: 0, z: 0 },
 		{ x: gap / 2, y: 0, z: 0 },
 	];
-	const sim = await Sim.create({ arena });
+	const sim = await Sim.create({ arena, fighters });
 	sims.push(sim);
 	for (let i = 0; i < 10; i++) sim.step([NEUTRAL, NEUTRAL]);
 	sim.drainEvents();
@@ -46,7 +48,8 @@ const TICK = 1 / 60;
 
 describe("how long a blow holds them", () => {
 	it("an ordinary blow hardly at all, a heavy one a good while", () => {
-		const ordinary = all.filter((m) => !floors(m) && m.damage <= 1.5 && m.part !== "head");
+		// (Basalt's own are heavy whatever they do: it's what a light blow can't stop him through. See ARMOUR.)
+		const ordinary = all.filter((m) => !floors(m) && m.damage <= 1.5 && m.part !== "head" && m.only !== "basalt");
 		expect(ordinary.length).toBeGreaterThan(6);
 		for (const m of ordinary) expect(m.hitStop, m.name).toBeLessThanOrEqual(LIGHT_STOP);
 		for (const m of all.filter((m) => m.damage >= 2)) expect(m.hitStop, m.name).toBeGreaterThanOrEqual(9);
@@ -76,7 +79,7 @@ describe("how long a blow holds them", () => {
 			["jab", "cross", Button.Punch],
 			["jab", "lowKick", Button.Kick],
 			["cross", "hook", Button.Punch],
-			["lowKick", "axeKick", Button.Kick],
+			["lowKick", "craneKick", Button.Kick],
 		] as const) {
 			const sim = await duel();
 			setAction(sim.fighters[0], "attack", totalFrames(MOVES[first]), first);
@@ -397,7 +400,7 @@ describe("nothing is drawn over a blow that lands", () => {
 				const sparks = effects.group.getObjectByName("sparks") as InstancedMesh;
 				// (A hundredth of a second at a time: slow motion can hold it there.)
 				for (let f = 0; f < 8; f++) {
-					effects.update(f === 0 ? 0 : 0.01, camera);
+					effects.update(f === 0 ? 0 : 0.01, f === 0 ? 0 : 0.01, camera);
 					for (let i = 0; i < sparks.count; i++) {
 						// Each as it's drawn: so wide, and so long. (A spark's a streak, as thin as a wire.)
 						const m = sparks.instanceMatrix.array.slice(i * 16, i * 16 + 8);
@@ -422,12 +425,42 @@ describe("nothing is drawn over a blow that lands", () => {
 					sim.step([makeInput(0, 0, t < 60 ? button : 0), NEUTRAL]);
 					if (sim.drainEvents().some((e) => e.type === "hit") && landed < 0) landed = t;
 					// (Time as slow as a blow can make it: what fades by the clock hardly fades at all.)
-					for (const [i, f] of sim.fighters.entries()) views[i]?.update(f, 1, landed < 0 ? TICK : TICK / 10);
+					for (const [i, f] of sim.fighters.entries()) views[i]?.place(f, 1);
+					const dt = landed < 0 ? TICK : TICK / 10;
+					for (const i of poseOrder(sim.fighters)) views[i]?.update(sim.fighters[i], 1, dt, views[1 - i]?.drawn);
 					if (landed < 0) before = lit();
 					else expect(lit(), `${name}: ${t - landed} ticks after it landed`).toBe(false);
 				}
 				expect(landed, name).toBeGreaterThan(0);
 				expect(before, name).toBe(true);
+			}
+	});
+
+	it("the light gathered for a power goes on with the hands it's in, let go of, till it's out", async () => {
+		for (const name of ["gritty", "comic"] as const)
+			for (const def of heroes()) {
+				useLook(name);
+				const sim = await duel(9, [def, def]);
+				const [me] = sim.fighters;
+				const view = new FighterView(me);
+				let [held, after] = [0, 0];
+				for (let t = 0; t < 70; t++) {
+					sim.step([makeInput(0, 0, t < 30 ? Button.Clap : 0), NEUTRAL]);
+					sim.drainEvents();
+					view.place(me, 1);
+					view.update(me, 1, TICK);
+					const fists = (["fistL", "fistR"] as const).map((f) => view.rig.localPosition(f, new Vector3()));
+					for (const c of view.root.children) {
+						if (c.name !== "chargeGlow" || !c.visible) continue;
+						const off = Math.min(...fists.map((f) => f.distanceTo(c.position)));
+						expect(off, `${name}, ${def.name}, ${t}: ${me.action.kind} ${me.action.frame}`).toBeLessThan(0.02);
+						if (me.action.connected) after++;
+						else held++;
+					}
+				}
+				expect(held, `${name}, ${def.name}`).toBeGreaterThan(20);
+				// (His goes into the ground with his fists, and is out there and then.)
+				if (OWN_POWER[def.moveset] !== "fault") expect(after, `${name}, ${def.name}`).toBeGreaterThan(5);
 			}
 	});
 
@@ -441,7 +474,7 @@ describe("nothing is drawn over a blow that lands", () => {
 		for (let t = 0; t < 160; t++) {
 			sim.step([makeInput(0, 0, t < CLAP.startup + CLAP.max ? Button.Clap : 0), NEUTRAL]);
 			const events = sim.drainEvents();
-			waves.handle(events);
+			waves.handle(events, sim.fighters);
 			waves.update(TICK);
 			if (events.some((e) => e.type === "hit" && e.move === "clap")) hit = t;
 			seen.push(strength());

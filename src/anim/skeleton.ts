@@ -1,4 +1,6 @@
+import { askHand, COMES_ROUND, type Hand, keepHand, newHand, reachOn } from "./hands";
 import { solveTwoBone, type V } from "./ik";
+import { type FootPose, type FootRoom, turnLimbs } from "./limbs";
 import type { P3, Pose } from "./pose";
 
 /**
@@ -39,6 +41,17 @@ export interface Joints {
 	step: number;
 	/** Where each elbow and knee was from its shoulder or hip, in the body's own frame (left arm, right arm, left leg, right leg). */
 	bends: [V, V, V, V];
+	/**
+	 * The way each of them pointed, and how the bone after it was turned, in the frame of the chest or hips it hangs
+	 * from; and how each foot was turned on its shin (see limbs.ts).
+	 */
+	points: [V, V, V, V];
+	lowers: [Q, Q, Q, Q];
+	feet: [Q, Q];
+	/** Whether each hand opens (left, right). The comic look's don't, nor one with something in it: they're fists whatever a pose says. */
+	opens: [boolean, boolean];
+	/** What shape each hand is in, and how it's turned (left, right: see hands.ts). */
+	hands: [Hand, Hand];
 	pelvis: V;
 	abs: V;
 	chest: V;
@@ -48,6 +61,10 @@ export interface Joints {
 	shoulderR: V;
 	elbowL: V;
 	elbowR: V;
+	/** The end of each forearm's line, as far from the elbow as the middle of a closed fist on it: what goes by where an arm lies asks these. */
+	foreL: V;
+	foreR: V;
+	/** And where each hand is: the same for a fist; for an open one, where a fist would be that rests on what the palm does. */
 	fistL: V;
 	fistR: V;
 	hipL: V;
@@ -62,6 +79,22 @@ export interface Joints {
 	qSpine: Q;
 	qChest: Q;
 	qHead: Q;
+	/**
+	 * And each piece of the arms and legs, turned with the bend of the limb it's in: their own y along them, a foot's and a
+	 * hand's as made. (`qFist` is the end of the forearm, rolled over as its hand has it; an open hand's own is `hands`'.)
+	 */
+	qArmL: Q;
+	qArmR: Q;
+	qForeL: Q;
+	qForeR: Q;
+	qFistL: Q;
+	qFistR: Q;
+	qThighL: Q;
+	qThighR: Q;
+	qShinL: Q;
+	qShinR: Q;
+	qFootL: Q;
+	qFootR: Q;
 }
 
 export type Limb = "handL" | "handR" | "footL" | "footR";
@@ -74,6 +107,11 @@ export function newJoints(): Joints {
 		settled: false,
 		step: 1 / 60,
 		bends: [v(), v(), v(), v()],
+		points: [v(), v(), v(), v()],
+		lowers: [q(), q(), q(), q()],
+		feet: [q(), q()],
+		opens: [true, true],
+		hands: [newHand(), newHand()],
 		pelvis: v(),
 		abs: v(),
 		chest: v(),
@@ -83,6 +121,8 @@ export function newJoints(): Joints {
 		shoulderR: v(),
 		elbowL: v(),
 		elbowR: v(),
+		foreL: v(),
+		foreR: v(),
 		fistL: v(),
 		fistR: v(),
 		hipL: v(),
@@ -96,6 +136,18 @@ export function newJoints(): Joints {
 		qSpine: q(),
 		qChest: q(),
 		qHead: q(),
+		qArmL: q(),
+		qArmR: q(),
+		qForeL: q(),
+		qForeR: q(),
+		qFistL: q(),
+		qFistR: q(),
+		qThighL: q(),
+		qThighR: q(),
+		qShinL: q(),
+		qShinR: q(),
+		qFootL: q(),
+		qFootR: q(),
 	};
 }
 
@@ -159,9 +211,13 @@ function undo(r: Readonly<Q>): Q {
  * After a limb is solved: if its middle joint has gone further from where
  * it was (against the body as it's turned now, so a spin isn't counted)
  * than it can in the time, bring it back to as far as it can have gone,
- * keeping both bones their length. The hand or foot then trails its target
- * for that frame and catches up over the next. Either way, remember where
- * the joint is for next time.
+ * keeping both bones their length. The hand or foot stays where it was put
+ * if there's any way it can: with it and the shoulder (or hip) where they
+ * are, the elbow (or knee) can be anywhere on a circle round the line
+ * between them, so it goes as far round that as there's time for, and the
+ * rest over the next frames. Only when it can't get onto the circle at all
+ * does the hand or foot trail. Either way, remember where the joint is for
+ * next time.
  */
 function steadyLimb(
 	out: Joints,
@@ -176,57 +232,105 @@ function steadyLimb(
 	const kept = out.bends[which] as V;
 	if (out.settled) {
 		rotate(was, out.qBody, kept.x, kept.y, kept.z);
-		let dx = mid.x - root.x - was.x;
-		let dy = mid.y - root.y - was.y;
-		let dz = mid.z - root.z - was.z;
-		const d = Math.hypot(dx, dy, dz);
 		const most = speed * out.step;
-		if (d > most) {
-			// As far toward the new place as there's time for, then back onto the upper bone's reach.
-			dx = was.x + (dx * most) / d;
-			dy = was.y + (dy * most) / d;
-			dz = was.z + (dz * most) / d;
-			const l = Math.hypot(dx, dy, dz) || 1;
-			mid.x = root.x + (dx * upper) / l;
-			mid.y = root.y + (dy * upper) / l;
-			mid.z = root.z + (dz * upper) / l;
-			// The lower bone still points at where the hand or foot was going.
-			let ex = end.x - mid.x;
-			let ey = end.y - mid.y;
-			let ez = end.z - mid.z;
-			const el = Math.hypot(ex, ey, ez) || 1;
-			ex /= el;
-			ey /= el;
-			ez /= el;
-			end.x = mid.x + ex * lower;
-			end.y = mid.y + ey * lower;
-			end.z = mid.z + ez * lower;
+		if (Math.hypot(mid.x - root.x - was.x, mid.y - root.y - was.y, mid.z - root.z - was.z) > most) {
+			round(root, mid, end, upper, lower, most);
 		}
 	}
 	rotate(kept, undo(out.qBody), mid.x - root.x, mid.y - root.y, mid.z - root.z);
 }
 
+const along = v();
+const nearest = v();
+const wanted = v();
+
+/** Bring a limb's middle joint back to within `most` of where it `was` (see `steadyLimb`). */
+function round(root: Readonly<V>, mid: V, end: V, upper: number, lower: number, most: number): void {
+	const reach = Math.hypot(end.x - root.x, end.y - root.y, end.z - root.z) || 1e-6;
+	along.x = (end.x - root.x) / reach;
+	along.y = (end.y - root.y) / reach;
+	along.z = (end.z - root.z) / reach;
+	// The circle it can be on: how far along the line its middle is, and how wide.
+	const middle = Math.max(-upper, Math.min(upper, (upper * upper - lower * lower + reach * reach) / (2 * reach)));
+	const wide = Math.sqrt(Math.max(0, upper * upper - middle * middle));
+	// The way out from the line to where it's wanted, and to where it was: how far out that is, and how far along.
+	outFrom(wanted, mid.x - root.x, mid.y - root.y, mid.z - root.z);
+	const off = outFrom(nearest, was.x, was.y, was.z);
+	if (off < 1e-4) Object.assign(nearest, wanted);
+	const past = was.x * along.x + was.y * along.y + was.z * along.z;
+	const between = Math.hypot(middle - past, wide - off);
+	if (between < most) {
+		// On round it from the nearest place on it, the way it's wanted.
+		const flat = (middle - past) ** 2 + wide * wide + off * off - most * most;
+		const turn = Math.acos(Math.max(-1, Math.min(1, flat / Math.max(1e-9, 2 * wide * off))));
+		const side =
+			along.x * (nearest.y * wanted.z - nearest.z * wanted.y) +
+			along.y * (nearest.z * wanted.x - nearest.x * wanted.z) +
+			along.z * (nearest.x * wanted.y - nearest.y * wanted.x);
+		const c = wide * Math.cos(turn);
+		const s = wide * Math.sin(turn) * (side < 0 ? -1 : 1);
+		mid.x = root.x + along.x * middle + nearest.x * c + (along.y * nearest.z - along.z * nearest.y) * s;
+		mid.y = root.y + along.y * middle + nearest.y * c + (along.z * nearest.x - along.x * nearest.z) * s;
+		mid.z = root.z + along.z * middle + nearest.z * c + (along.x * nearest.y - along.y * nearest.x) * s;
+		return;
+	}
+	// No time even to get onto it: straight for it, and the hand or foot as near where it's going as that leaves it.
+	const k = most / between;
+	let x = was.x + (along.x * middle + nearest.x * wide - was.x) * k;
+	let y = was.y + (along.y * middle + nearest.y * wide - was.y) * k;
+	let z = was.z + (along.z * middle + nearest.z * wide - was.z) * k;
+	let l = Math.hypot(x, y, z) || 1;
+	mid.x = root.x + (x * upper) / l;
+	mid.y = root.y + (y * upper) / l;
+	mid.z = root.z + (z * upper) / l;
+	x = end.x - mid.x;
+	y = end.y - mid.y;
+	z = end.z - mid.z;
+	l = Math.hypot(x, y, z) || 1;
+	end.x = mid.x + (x * lower) / l;
+	end.y = mid.y + (y * lower) / l;
+	end.z = mid.z + (z * lower) / l;
+}
+
+/** The way straight out from the line `along` to a point (both from the line's start), into `out`; how far out it is. */
+function outFrom(out: V, x: number, y: number, z: number): number {
+	const far = x * along.x + y * along.y + z * along.z;
+	out.x = x - along.x * far;
+	out.y = y - along.y * far;
+	out.z = z - along.z * far;
+	const off = Math.hypot(out.x, out.y, out.z);
+	const l = off || 1;
+	out.x /= l;
+	out.y /= l;
+	out.z /= l;
+	return off;
+}
+
 const tmpA: Q = [0, 0, 0, 1];
 const tmpB: Q = [0, 0, 0, 1];
+/** What the pose being solved says of its feet. */
+const feet: [FootPose, FootPose] = [
+	{ toes: 0, down: false, knee: [0, 0, 1] },
+	{ toes: 0, down: false, knee: [0, 0, 1] },
+];
 const pole = v();
 const steady = v();
 const target = v();
+const further = v();
+const fingers = v();
 
-/**
- * Pose → joints. `fixLimb` may move a hand or foot target (in rig space)
- * before the arm or leg is solved: that's how hands and feet are kept out of
- * walls and the floor without bending the rest of the body.
- *
- * @param bulk how broad the hero is (widths scale with it)
- */
-export function solveSkeleton(
-	p: Readonly<Pose>,
-	bulk: number,
-	out: Joints,
-	fixLimb?: (limb: Limb, at: V) => void,
-): Joints {
+/** Body-frame point → rig space, after whole-body pitch, spin and lift (`out.qBody` first). */
+function placeBody(p: Readonly<Pose>, out: Joints, pt: Readonly<P3>, o: V): V {
 	const pivotY = p.hip[1];
 	const pivotZ = p.hip[2];
+	rotate(o, out.qBody, pt[0], pt[1] - pivotY, pt[2] - pivotZ);
+	o.y += pivotY + p.lift;
+	o.z += pivotZ;
+	return o;
+}
+
+/** A pose's hips, spine, chest, neck and head, which the arms and legs hang from (all that's wanted, sometimes: see gaze.ts). */
+export function solveTrunk(p: Readonly<Pose>, out: Joints): Joints {
 	// Whole body: spin about the vertical, then pitch (three.js Euler order "YXZ").
 	mul(out.qBody, axis(tmpA, 0, 1, 0, p.spin * D), axis(tmpB, 1, 0, 0, p.bodyPitch * D));
 	mul(out.qPelvis, out.qBody, axis(tmpA, 0, 1, 0, p.pelvisYaw * D));
@@ -237,19 +341,34 @@ export function solveSkeleton(
 	mul(tmpB, axis(tmpA, 0, 1, 0, p.headYaw * D), axis(tmpB, 1, 0, 0, p.headPitch * D));
 	mul(out.qHead, out.qChest, tmpB);
 
-	/** Body-frame point → rig space (after whole-body pitch, spin and lift). */
-	const place = (pt: Readonly<P3>, o: V): V => {
-		rotate(o, out.qBody, pt[0], pt[1] - pivotY, pt[2] - pivotZ);
-		o.y += pivotY + p.lift;
-		o.z += pivotZ;
-		return o;
-	};
-
-	place(p.hip, out.pelvis);
+	placeBody(p, out, p.hip, out.pelvis);
 	rotate(out.abs, out.qSpine, 0, 0.12, 0, out.pelvis);
 	rotate(out.chest, out.qSpine, 0, BODY.chest, 0, out.pelvis);
 	rotate(out.neck, out.qChest, 0, BODY.neck + 0.03, 0, out.chest);
 	rotate(out.head, out.qChest, 0, BODY.head, 0, out.chest);
+	return out;
+}
+
+/**
+ * Pose → joints. `fixLimb` may move a hand or foot target (in rig space)
+ * before the arm or leg is solved: that's how hands and feet are kept out of
+ * walls and the floor without bending the rest of the body. An open hand is
+ * longer than that knows: `fixHand` says how much further it has to go.
+ *
+ * @param bulk how broad the hero is (widths scale with it)
+ * @param room whether a foot has room, turned some way (left out: on flat ground)
+ */
+export function solveSkeleton(
+	p: Readonly<Pose>,
+	bulk: number,
+	out: Joints,
+	fixLimb?: (limb: Limb, at: V) => void,
+	room?: FootRoom,
+	fixHand?: FixHand,
+): Joints {
+	solveTrunk(p, out);
+	/** Body-frame point → rig space (after whole-body pitch, spin and lift). */
+	const place = (pt: Readonly<P3>, o: V): V => placeBody(p, out, pt, o);
 
 	for (const side of [1, -1] as const) {
 		const L = side === 1;
@@ -264,9 +383,38 @@ export function solveSkeleton(
 		// Elbows otherwise go out to the side (never along an arm hanging down and back).
 		rotate(steady, out.qBody, side, 0, -0.2);
 		const elbow = L ? out.elbowL : out.elbowR;
+		const fore = L ? out.foreL : out.foreR;
 		const fist = L ? out.fistL : out.fistR;
-		solveTwoBone(shoulder, target, BODY.upperArm, BODY.forearm, pole, elbow, fist, steady);
-		steadyLimb(out, L ? 0 : 1, shoulder, elbow, fist, BODY.upperArm, BODY.forearm, ELBOW_SPEED);
+		const hand = out.hands[L ? 0 : 1];
+		const open = out.opens[L ? 0 : 1] ? (L ? p.openL : p.openR) : 0;
+		askHand(hand, open, L ? p.palmL : p.palmR, L ? p.postL : p.postR, out.qBody, side);
+		solveTwoBone(shoulder, target, BODY.upperArm, BODY.forearm, pole, elbow, fore, steady);
+		// (An open hand's arm goes on as far as puts the palm there, which goes by how the forearm comes to it; and then as far
+		// back again as its fingers want room.)
+		if (hand.open > 0) {
+			if (!out.settled) hand.was = false;
+			const turns = COMES_ROUND * out.step;
+			for (let i = 0; ; i++) {
+				reachOn(hand, shoulder, ARM, elbow, fore, target, bulk, out.qBody, turns, further);
+				solveTwoBone(shoulder, further, BODY.upperArm, BODY.forearm, pole, elbow, fore, steady);
+				if (i < 1) continue;
+				if (i > ROOM_FOR_HANDS || !fixHand?.(hand, L, elbow, fore, fingers)) break;
+				target.x += fingers.x;
+				target.y += fingers.y;
+				target.z += fingers.z;
+			}
+		}
+		steadyLimb(out, L ? 0 : 1, shoulder, elbow, fore, BODY.upperArm, BODY.forearm, ELBOW_SPEED);
+		keepHand(hand, out.qBody);
+		if (hand.sure > 0) {
+			fist.x = fore.x - (further.x - target.x);
+			fist.y = fore.y - (further.y - target.y);
+			fist.z = fore.z - (further.z - target.z);
+		} else {
+			fist.x = fore.x;
+			fist.y = fore.y;
+			fist.z = fore.z;
+		}
 
 		const hip = L ? out.hipL : out.hipR;
 		rotate(hip, out.qPelvis, side * BODY.hipOut * bulk, -BODY.hipDown, 0, out.pelvis);
@@ -281,10 +429,24 @@ export function solveSkeleton(
 		solveTwoBone(hip, target, BODY.thigh, BODY.shin, pole, knee, ankle, steady);
 		steadyLimb(out, L ? 2 : 3, hip, knee, ankle, BODY.thigh, BODY.shin, KNEE_SPEED);
 	}
+	feet[0].toes = p.toesL;
+	feet[0].down = p.downL > 0.5;
+	feet[0].knee = p.kneeL;
+	feet[1].toes = p.toesR;
+	feet[1].down = p.downR > 0.5;
+	feet[1].knee = p.kneeR;
+	turnLimbs(out, feet[0], feet[1], room);
 	out.settled = true;
 	return out;
 }
 
+/** How far an open hand has to go for all of it to be clear (rig space, `out`), on a forearm from `elbow` to `end`; or false: it is. */
+export type FixHand = (hand: Hand, left: boolean, elbow: Readonly<V>, end: Readonly<V>, out: V) => boolean;
+/** And how often it's asked: out of one thing it may be in another, and an arm at the end of its reach comes round. */
+const ROOM_FOR_HANDS = 3;
+
+/** An arm as far out as it goes. */
+const ARM = BODY.upperArm + BODY.forearm;
 /**
  * An arm folded flat (the hand almost at the shoulder) has no steady
  * direction: a couple of centimetres of hand movement would swing the elbow

@@ -1,15 +1,22 @@
-import { AI_RANGE } from "../../content/ai";
+import { AI_RANGE, CLAP_ALOFT, HOP_AGAIN, LET_FLY, WITH_COVER } from "../../content/ai";
+import { units } from "../../content/damage";
 import { bodyScale, type Moveset } from "../../content/fighters";
-import { DUCK, MOBILITY, SPRINGBOARD, SPRINT } from "../../content/flow";
-import { DRIVE, GRAB, LEG_SMASH, PLUMMET } from "../../content/grabs";
-import { type ComboPath, comboPaths, hasMove, MOVES, type MoveDef, type MoveId, STARTERS } from "../../content/moves";
-import { canLift, PROP_SPECS, THROW } from "../../content/props";
-import { canDash, lyingOpen, MAX_AIR_MOVES } from "../combat";
+import { AIR_JUMP, DASH, DUCK, FLOW, MOBILITY, SPRINGBOARD, SPRINT } from "../../content/flow";
+import { DRIVE, GRAB, isOwnFinish, LEG_SMASH, PLUMMET } from "../../content/grabs";
+import { type ComboPath, comboPaths, followsOf, MOVES, type MoveDef, type MoveId, STARTERS } from "../../content/moves";
+import { GATHER, isOwnPower } from "../../content/power";
+import { canLift, onTheArm, PROP_SPECS, type PropSpec, PUNT, THROW } from "../../content/props";
+import { swingOf, swingReach } from "../../content/swings";
+import * as maths from "../../maths";
+import { canDash, canJumpAgain, lyingOpen, MAX_AIR_MOVES } from "../combat";
 import type { Crowd } from "../crowd";
+import type { Destruction } from "../destruction";
 import { type FighterState, runUp } from "../fighter";
+import type { Fires } from "../fires";
 import { Button, type InputFrame, makeInput, NEUTRAL } from "../input";
 import type { Props } from "../props";
 import type { Rng } from "../rng";
+import { DT } from "../time";
 import type { Vec3 } from "../vec";
 
 /** What an AI can find out about the place: how far the nearest solid thing is along a line. */
@@ -19,10 +26,19 @@ export interface Surroundings {
 	solidAlong(from: Readonly<Vec3>, dirX: number, dirZ: number, max: number): number;
 	/** The same, counting only building walls that can still be smashed through. */
 	buildingAlong?(from: Readonly<Vec3>, dirX: number, dirZ: number, max: number): number;
+	/** And the first thing worth throwing someone into, if nothing's in the way of it (see THROW_ONTO). */
+	ontoAlong?(from: Readonly<Vec3>, dirX: number, dirZ: number, max: number): number;
+	/** The fight's rules, as far as they change what a fighter can pay for, or has to keep clear of. */
+	readonly rules?: { readonly freeSuper?: boolean; readonly harmlessFire?: boolean };
+	/** What's burning in the street (see `Fires`). */
+	readonly fires?: Readonly<Fires>;
 	/** The people about, and any shades to be called up (see `Crowd.summon`). */
 	readonly crowd?: Crowd | null;
 	/** Put someone knocked out back on their feet (see `Sim.revive`). */
 	revive?(who: 0 | 1): void;
+	/** The buildings, as they stand; and the block they're in (for the way through them: see `Ways`). */
+	readonly destruction?: Destruction | null;
+	readonly arena?: { readonly halfSize: number };
 }
 
 interface Press {
@@ -61,8 +77,10 @@ export type SpringThen = ComboPath | "grab";
  */
 interface Sky {
 	t: number;
-	/** What it's for: an air string, a glide's, a wall's, one over someone lying down, or an air grab. */
-	then: "air" | "glide" | "wall" | "downed" | "grab";
+	/** What it's for: an air string, a glide's, a wall's, one over someone lying down, an air grab, or its hero's own power. */
+	then: "air" | "glide" | "wall" | "downed" | "grab" | "clap";
+	/** That power: held for so many ticks. */
+	hold: number;
 	path: ComboPath | null;
 	keep: number;
 	confirm: boolean;
@@ -76,6 +94,10 @@ interface Sky {
 	climb: number;
 	climbed: number;
 	leapt: boolean;
+	/** For whoever has a second jump: that one goes over their head, and what it's for waits till they're past it. */
+	over: boolean;
+	/** The way it went over them, once it has. */
+	past: { x: number; z: number } | null;
 }
 
 /** The strings a fighter with a set of moves can play, by where they're started (see `stringsFor`). */
@@ -94,16 +116,13 @@ export interface StringPools {
 	whole: readonly ComboPath[];
 }
 
-const POOLS = new Map<Moveset | undefined, StringPools>();
+const POOLS = new Map<Moveset, StringPools>();
 
-/**
- * Every string a fighter with this set of moves can play (none: only the
- * moves everyone has), split by where it's started. Worked out once a set.
- */
-export function stringsFor(set: Moveset | undefined): StringPools {
+/** Every string a fighter with this set of moves can play, split by where it's started. Worked out once a set. */
+export function stringsFor(set: Moveset): StringPools {
 	let pools = POOLS.get(set);
 	if (!pools) {
-		const all = comboPaths(set).filter((p) => p.moves.every((id) => hasMove(set, id)));
+		const all = comboPaths(set);
 		pools = {
 			ground: all.filter((p) => p.context === "ground"),
 			air: all.filter((p) => p.context === "air"),
@@ -120,15 +139,28 @@ export function stringsFor(set: Moveset | undefined): StringPools {
 	return pools;
 }
 
+/**
+ * How far round it something would hurt whoever threw it, going off on what it hit: a drum of fuel always does, a car once
+ * there's hardly anything left of it (0: nothing to fear).
+ */
+function blastOf(props: Readonly<Props>, i: number): number {
+	const { explodes, bursts } = PROP_SPECS[props.kind(i)];
+	return explodes && (bursts || props.health(i) < units(TOUCHY)) ? explodes.radius : 0;
+}
+
+/** Are they lying there, or only just getting up? */
+function lying(them: Readonly<FighterState>): boolean {
+	return them.action.kind === "knockdown" || them.action.kind === "getup";
+}
+
 /** Find a string by its inputs among those this set of moves can play. */
-export function stringNamed(set: Moveset | undefined, inputs: string): ComboPath | undefined {
-	return comboPaths(set).find((p) => p.inputs === inputs && p.moves.every((id) => hasMove(set, id)));
+export function stringNamed(set: Moveset, inputs: string): ComboPath | undefined {
+	return comboPaths(set).find((p) => p.inputs === inputs);
 }
 
 /** Is this the whole of a string, for a fighter with this set of moves (nothing they have follows its last move)? */
-export function isWhole(p: ComboPath, set: Moveset | undefined): boolean {
-	const last = MOVES[p.moves[p.moves.length - 1] as MoveId];
-	return !(last.cancels ?? []).some((c) => hasMove(set, c.to));
+export function isWhole(p: ComboPath, set: Moveset): boolean {
+	return followsOf(set, p.moves[p.moves.length - 1] as MoveId).length === 0;
 }
 
 /**
@@ -144,6 +176,22 @@ export const RUN_NEAR = 4.5;
 const CARRY_GIVE_UP = 600;
 /** With them this near (metres), it throws what it's carrying at once, and doesn't wait for the right range. */
 const CARRY_CLOSE = 3.4;
+/** Going in to hit them with what it's carrying: for so long (ticks), and then it's thrown at them instead. */
+const SWING_AFTER = 150;
+/** A car with less than this left (units of X) is as good as a bomb: a swing or a throw could set it burning. */
+const TOUCHY = 2.5;
+/** One of those is thrown from this far outside its blast (metres), and backed off to there from anyone nearer. */
+const OUTSIDE = 1.5;
+/** Having one up from where it stands takes about this long (seconds), and whoever it's for comes in this fast meanwhile (m/s). */
+const UP_IN = 0.3;
+const COMING = 5;
+/** It starts the swing from as near as this much of the furthest it could step in from. */
+const SWING_FROM = 0.6;
+/** Against someone on their way in, only what's round as soon as this (frames) is swung. */
+const SWING_IN_TIME = 14;
+/** Going round something to kick it at them: only for this short a walk (metres), and given up after so long (ticks, and for each metre of it). */
+export const KICK_WALK = 4;
+const KICK_AFTER = [40, 18] as const;
 /**
  * How far off (metres, from the one holding) something solid can be for a Wall Drive to run the one held into it:
  * the run, and the one held ahead of them at arm's length.
@@ -176,7 +224,7 @@ export function runReach(move: MoveDef): number {
 function apart(self: Readonly<FighterState>, other: Readonly<FighterState>) {
 	const dx = other.pos.x - self.pos.x;
 	const dz = other.pos.z - self.pos.z;
-	return { dx, dz, across: Math.hypot(dx, dz), up: other.pos.y - self.pos.y };
+	return { dx, dz, across: maths.hypot(dx, dz), up: other.pos.y - self.pos.y };
 }
 
 /**
@@ -188,10 +236,26 @@ export function inSwoop(self: Readonly<FighterState>, other: Readonly<FighterSta
 	if (!self.gliding) return false;
 	const { dx, dz, across, up } = apart(self, other);
 	if (across < 1 || across > 5.2) return false;
-	const ahead = (dx * Math.sin(self.facing) + dz * Math.cos(self.facing)) / across;
+	const ahead = (dx * maths.sin(self.facing) + dz * maths.cos(self.facing)) / across;
 	// (Their middle, from the shoulder it leads with.)
-	const below = (Math.atan2(-(up - 0.2), across) * 180) / Math.PI;
+	const below = (maths.atan2(-(up - 0.2), across) * 180) / Math.PI;
 	return ahead > 0.85 && below > -25 && below < 45;
+}
+
+/** No higher over them than this, there's a swoop down at them from as far off as it reaches (metres). */
+const SWOOP_FROM = 6;
+
+/**
+ * On the way up into a glide at them from `across` metres off: toward them (1), or back from them if they've come in
+ * under it (a swoop needs them a few metres ahead by the time it's coming down, not below).
+ */
+function glideWay(across: number): number {
+	return across > 4.5 ? 1 : across > 3.4 ? 0 : -1;
+}
+
+/** Going up to clap down at them from `across` metres off: after them (1), back from them (−1), or where it is (see CLAP_ALOFT). */
+function clapWay(across: number): number {
+	return across > CLAP_ALOFT.far ? 1 : across < CLAP_ALOFT.near ? -1 : 0;
 }
 
 /**
@@ -213,9 +277,18 @@ export function overDowned(self: Readonly<FighterState>, other: Readonly<Fighter
 	return lyingOpen(other) && !self.grounded && -up > 0.85 && across < 2.3;
 }
 
-/** Is there a dash to be had from here at someone standing there (see `canDash`)? */
-export function dashTo(self: Readonly<FighterState>, at: Readonly<Vec3>, world?: Surroundings): boolean {
-	return canDash(self, at, world && ((from, x, z, max) => world.solidAlong(from, x, z, max)));
+/** Crouching for a strong stomp, it creeps no nearer than this (metres: out of the way of a quick blow). */
+const HIGH_STOMP = 2.4;
+
+/** Is there a dash to be had from here that gets to someone there, no more than `up` above or below (see `canDash`; it only carries so far)? */
+export function dashTo(
+	self: Readonly<FighterState>,
+	at: Readonly<Vec3>,
+	world?: Surroundings,
+	up: number = DASH.level,
+): boolean {
+	if (maths.hypot(at.x - self.pos.x, at.z - self.pos.z) > DASH.most) return false;
+	return canDash(self, at, world && ((from, x, z, max) => world.solidAlong(from, x, z, max)), up);
 }
 
 /** In the air, near enough an opponent in the air to catch them with an air grab pressed now (it reaches a few frames on). */
@@ -228,7 +301,7 @@ export function airGrabReach(self: Readonly<FighterState>, other: Readonly<Fight
 	const up = other.pos.y - self.pos.y + (other.vel.y - self.vel.y) * t;
 	const s = bodyScale(self.def);
 	return (
-		Math.hypot(dx, dz) < self.def.radius + other.def.radius + PLUMMET.reach * s - 0.1 &&
+		maths.hypot(dx, dz) < self.def.radius + other.def.radius + PLUMMET.reach * s - 0.1 &&
 		Math.abs(up) < PLUMMET.reachUp * s - 0.2
 	);
 }
@@ -237,6 +310,20 @@ export function airGrabReach(self: Readonly<FighterState>, other: Readonly<Fight
 function airReach(self: Readonly<FighterState>, other: Readonly<FighterState>): boolean {
 	const { across, up } = apart(self, other);
 	return across < 2.2 && Math.abs(up) < 1.5;
+}
+
+/** Coming down fast from over their head: pressed now, does this strike land with it still up there, level with them? */
+function inTime(self: Readonly<FighterState>, other: Readonly<FighterState>, move: MoveDef): boolean {
+	const { across, up } = apart(self, other);
+	const t = (move.startup + 1) / 60;
+	return across < 2.2 && -up + (self.vel.y - other.vel.y) * t - (self.def.gravity * t * t) / 2 < 0.8;
+}
+
+/** Off the ground with the first jump nearly spent, and they're still well above, or well off: up again (whoever can). */
+function hopsAgain(self: Readonly<FighterState>, other: Readonly<FighterState>): boolean {
+	if (!canJumpAgain(self) || self.vel.y > HOP_AGAIN.rising) return false;
+	const { across, up } = apart(self, other);
+	return up > HOP_AGAIN.above || across > HOP_AGAIN.across;
 }
 
 /** The presses of a string. (Its name's first word, when it's where the string is started, isn't a button.) */
@@ -292,6 +379,24 @@ export class Hands {
 	private droppedOf = -1;
 	/** Ticks it has been carrying what it holds without throwing it. */
 	private carried = 0;
+	/** How often it goes in to hit them with what it's picked up, if that can be swung; the rest of the time it's thrown. */
+	swings = 0.5;
+	/** With a manhole cover pulled up: how often it means to hold it up in front of itself, before it throws it. */
+	covers: number = WITH_COVER.means;
+	private meansToCover = false;
+	/** How long it has been behind it (ticks; 0: it isn't), and whether that has stopped anything. */
+	private behindIt = 0;
+	private stopped = false;
+	/** They were coming at it, as it last saw them (the AI's say): a swing with a long wind-up would never get round. */
+	rushed = false;
+	/** They were last seen in the middle of something they can't get out of: the moment to let fly at them. (Said by whoever has the hands, as `rushed` is.) */
+	busyThem = false;
+	/** They were last seen getting out of the way of something: no use swinging at them till they're done. (As `rushed` is.) */
+	slipping = false;
+	private meansToSwing = false;
+	/** Something light lying loose that it's going to kick at them (-1: nothing), and ticks spent getting round to it. */
+	private kicking = -1;
+	private kickFor = 0;
 	/** A prop it set out for and couldn't get to (-1: none): not worth setting out for again. */
 	private outOfReach = -1;
 	/** Walking to a prop, or toward them with one overhead: where it was when it last looked, and ticks since. */
@@ -305,7 +410,17 @@ export class Hands {
 	 * Stomping: ticks into the plan, how long to crouch charging the jump,
 	 * how long to hold the stomp, and ticks it has been held so far (-1: not yet).
 	 */
-	private stompPlan: { t: number; crouch: number; hold: number; held: number; short: number } | null = null;
+	private stompPlan: {
+		t: number;
+		crouch: number;
+		hold: number;
+		held: number;
+		short: number;
+		high: boolean;
+		again: boolean;
+		/** Off something high: how far over them it's left till, if it isn't over them before (metres; 0: not off one). */
+		low: number;
+	} | null = null;
 	/**
 	 * A running strike is started (Dodge pressed for the sprint) only from
 	 * further off than this: from nearer than `RUN_FROM`, it runs round them first.
@@ -313,6 +428,11 @@ export class Hands {
 	runNear = RUN_NEAR;
 	/** Throwing what's held: chance per tick of letting fly once in range. */
 	throwChance = 0.06;
+	/**
+	 * Asked as each strike of a string is about to be thrown: have they gone, so that it would be thrown at nobody?
+	 * Then the rest of the string is let go of. (Whoever has the hands says, by what they have seen. None: never.)
+	 */
+	gone: ((self: Readonly<FighterState>, move: MoveId) => boolean) | null = null;
 	/** Getting off the ground for something done there (see `takeOff`). */
 	private sky: Sky | null = null;
 
@@ -324,12 +444,22 @@ export class Hands {
 	/** Busy with a plan (a string, a charge, a stomp, something in the air, or fetching something). */
 	get busy(): boolean {
 		return (
-			this.queue.length > 0 || this.rest > 0 || this.charge !== null || this.stompPlan !== null || this.sky !== null
+			this.queue.length > 0 ||
+			this.rest > 0 ||
+			this.charge !== null ||
+			this.stompPlan !== null ||
+			this.sky !== null ||
+			this.kicking >= 0
 		);
 	}
 
 	get stomping(): boolean {
 		return this.stompPlan !== null;
+	}
+
+	/** Only crouched for a stomp as yet: any other press now, and it's that instead. */
+	get crouching(): boolean {
+		return this.stompPlan !== null && this.stompPlan.t < this.stompPlan.crouch;
 	}
 
 	/** Drop whatever plan is under way. */
@@ -340,6 +470,7 @@ export class Hands {
 		this.stompPlan = null;
 		this.sky = null;
 		this.fetching = -1;
+		this.kicking = -1;
 		this.pressedDuring = null;
 		this.walkedFrom.ticks = 0;
 		this.detour = 0;
@@ -355,7 +486,7 @@ export class Hands {
 		}
 		if (++w.ticks < 45) return false;
 		w.ticks = 0;
-		return Math.hypot(self.pos.x - w.x, self.pos.z - w.z) < 0.25;
+		return maths.hypot(self.pos.x - w.x, self.pos.z - w.z) < 0.25;
 	}
 
 	/**
@@ -396,11 +527,11 @@ export class Hands {
 	}
 
 	/**
-	 * In the middle of a string: on with it, by these buttons (whatever was still to come of it is off). With
-	 * `confirm`, each after the first only if the one before it hit.
+	 * In the middle of a string: on with it, by these buttons for these moves (whatever was still to come of it is
+	 * off). With `confirm`, each after the first only if the one before it hit.
 	 */
-	carryOn(buttons: readonly number[], confirm = false): void {
-		this.queue = buttons.map((button, i) => ({ button, stick: "neutral", confirm: confirm && i > 0 }));
+	carryOn(steps: readonly { button: number; move: MoveId }[], confirm = false): void {
+		this.queue = steps.map(({ button, move }, i) => ({ button, move, stick: "neutral", confirm: confirm && i > 0 }));
 		this.meant = null;
 		this.starting = 0;
 	}
@@ -409,15 +540,19 @@ export class Hands {
 	 * Something done off the ground: an air string (`path` in the "air"
 	 * context), a swoop out of a glide ("glide"), a kick off a building's
 	 * wall ("wall"), a drop onto someone lying down ("downed"), or with
-	 * `grab`, an air grab. It crouches `crouch` ticks and jumps their way
+	 * `grab`, an air grab, or with `clap`, its hero's own power held for so
+	 * many ticks (for one that can be done up there). It crouches `crouch` ticks and jumps their way
 	 * (`still`: straight up), or with `wall`, runs that way to a wall, hops
 	 * onto it and runs up it `climb` ticks; then waits until they're where
 	 * that can reach them, and presses it. (With `crouch` 0 it's already on
-	 * its way up, or up.) Given up on landing, or if knocked out of it.
+	 * its way up, or up.) With `over`, whoever has a second jump goes over
+	 * their head with it first, to the far side of them. Given up on landing,
+	 * or if knocked out of it.
 	 */
 	takeOff(o: {
 		path?: ComboPath;
 		grab?: boolean;
+		clap?: number;
 		crouch?: number;
 		still?: boolean;
 		wall?: { x: number; z: number } | null;
@@ -425,13 +560,16 @@ export class Hands {
 		keep?: number;
 		confirm?: boolean;
 		spring?: SpringThen | null;
+		over?: boolean;
 	}): void {
 		this.cancel();
 		const c = o.path?.context;
-		const then = o.grab || !o.path ? "grab" : c === "glide" || c === "wall" || c === "downed" ? c : "air";
+		const own = o.clap !== undefined ? "clap" : null;
+		const then = own ?? (o.grab || !o.path ? "grab" : c === "glide" || c === "wall" || c === "downed" ? c : "air");
 		this.sky = {
 			t: 0,
 			then,
+			hold: o.clap ?? 0,
 			path: o.path ?? null,
 			keep: o.keep ?? Number.POSITIVE_INFINITY,
 			confirm: o.confirm ?? false,
@@ -442,6 +580,8 @@ export class Hands {
 			climb: o.climb ?? 10,
 			climbed: 0,
 			leapt: false,
+			over: o.over ?? false,
+			past: null,
 		};
 	}
 
@@ -457,8 +597,8 @@ export class Hands {
 		let best: { x: number; z: number; d: number } | null = null;
 		for (let k = 0; k < 8; k++) {
 			const way = toward + (k * Math.PI) / 4;
-			const x = Math.sin(way);
-			const z = Math.cos(way);
+			const x = maths.sin(way);
+			const z = maths.cos(way);
 			const d = world.buildingAlong(self.pos, x, z, within);
 			if (d < (best?.d ?? within) && world.solidAlong(self.pos, x, z, within) >= d - 0.3) best = { x, z, d };
 		}
@@ -492,7 +632,7 @@ export class Hands {
 		if (next) next.aim = aim;
 	}
 
-	/** Hold an attack button this many ticks to charge it (or Clap, for a thunderclap); with `walk`, creep toward them meanwhile. */
+	/** Hold an attack button this many ticks to charge it (or Clap, for the hero's own power); with `walk`, creep toward them meanwhile. */
 	chargeUp(button: number, ticks: number, walk = false): void {
 		this.charge = { button, ticks, walk };
 	}
@@ -500,10 +640,17 @@ export class Hands {
 	/**
 	 * Crouch-charge a jump for `crouch` ticks, leap at them, and hold the stomp
 	 * `hold` ticks. With `short`, come down that far short of them (someone lying
-	 * down is caught by the shockwave without being stood on).
+	 * down is caught by the shockwave without being stood on). With `high`, it's a strong one that's wanted (see
+	 * STOMP.pop): the jump from out of their reach, and to the top of it before the stomp, over them or not. With
+	 * `again`, whoever has a second jump goes up on that first.
 	 */
-	stomp(crouch: number, hold: number, short = 0): void {
-		this.stompPlan = { t: 0, crouch, hold, held: -1, short };
+	stomp(crouch: number, hold: number, short = 0, high = false, again = false): void {
+		this.stompPlan = { t: 0, crouch, hold, held: -1, short, high, again, low: 0 };
+	}
+
+	/** A stomp off something high: off it at them, and the stomp once it's over them, or no more than so far (metres) above. */
+	stompFrom(crouch: number, hold: number, low: number): void {
+		this.stompPlan = { t: 0, crouch, hold, held: -1, short: 0, high: false, again: false, low };
 	}
 
 	/**
@@ -513,6 +660,8 @@ export class Hands {
 	play(self: Readonly<FighterState>, other: Readonly<FighterState>, props?: Readonly<Props>): InputFrame | null {
 		const carried = this.carrying(self, other, props);
 		if (carried) return carried;
+		const kicked = this.kickStep(self, other, props);
+		if (kicked) return kicked;
 		if (this.charge) return this.charging(self, other);
 		if (this.stompPlan) return this.stompStep(self, other);
 		if (this.sky) return this.skyStep(self, other);
@@ -540,16 +689,37 @@ export class Hands {
 		return a.frame === this.breakAt ? makeInput(0, 0, Button.Grab) : NEUTRAL;
 	}
 
-	/** The nearest prop it could lift within `within` metres (-1: none). */
-	nearestLiftable(self: Readonly<FighterState>, props: Readonly<Props>, within: number): number {
+	/**
+	 * The nearest prop it could lift within `within` metres (-1: none). `toSwing`: and one to hit them with, not to throw.
+	 * `them`: where they are, if they're free to come at it meanwhile (nothing then that would blow up on both of them).
+	 * `only`: of these kinds.
+	 */
+	nearestLiftable(
+		self: Readonly<FighterState>,
+		props: Readonly<Props>,
+		within: number,
+		toSwing = false,
+		them: Readonly<Vec3> | null = null,
+		only: ((spec: Readonly<PropSpec>) => boolean) | null = null,
+	): number {
 		let best = -1;
 		let bestD = within;
 		for (let i = 0; i < props.count; i++) {
-			if (i === this.outOfReach || !props.loose(i) || !canLift(props.kind(i), self.def.power)) continue;
+			if (i === this.outOfReach || !props.loose(i) || !canLift(props.kind(i), self.def)) continue;
 			// Something that blows up is worth going further for.
 			// (And a bystander, who'll run, less far.)
 			const kind = props.kind(i);
-			const d = props.distanceTo(i, self.pos) * (PROP_SPECS[kind].explodes ? 0.6 : kind === "person" ? 1.5 : 1);
+			if (only && !only(PROP_SPECS[kind])) continue;
+			if (toSwing && (!swingOf(kind) || PROP_SPECS[kind].bursts)) continue;
+			const off = props.distanceTo(i, self.pos);
+			// (But not with them on top of it by the time it's up: it would only be put down again.)
+			const blast = blastOf(props, i);
+			if (them && blast > 0) {
+				const p = props.position(i);
+				const far = maths.hypot(them.x - p.x, them.z - p.z) - COMING * (off / self.def.runSpeed + UP_IN);
+				if (far < blast + OUTSIDE) continue;
+			}
+			const d = off * (PROP_SPECS[kind].explodes ? 0.6 : kind === "person" ? 1.5 : 1);
 			if (d < bestD) {
 				best = i;
 				bestD = d;
@@ -559,8 +729,105 @@ export class Hands {
 	}
 
 	/**
+	 * Something light lying loose, a step or two from where a kick would send it at them (see PUNT; -1: nothing).
+	 * `them` is where they are, or were when last seen.
+	 */
+	nearestKickable(
+		self: Readonly<FighterState>,
+		them: Readonly<Vec3>,
+		props: Readonly<Props>,
+		within = KICK_WALK,
+	): number {
+		if (maths.hypot(them.x - self.pos.x, them.z - self.pos.z) < PUNT.clearOf + 1.2) return -1;
+		let best = -1;
+		let bestD = within;
+		for (let i = 0; i < props.count; i++) {
+			if (i === this.outOfReach || !props.kickable(i)) continue;
+			// (Not one that would blow up in its own face.)
+			const p = props.position(i);
+			const blast = PROP_SPECS[props.kind(i)].explodes?.radius ?? 0;
+			if (maths.hypot(them.x - p.x, them.z - p.z) < Math.max(PUNT.clearOf, blast + 1.5)) continue;
+			const at = this.kickFrom(self, them, props, i);
+			const d = maths.hypot(at.x - self.pos.x, at.z - self.pos.z);
+			if (d < bestD) {
+				best = i;
+				bestD = d;
+			}
+		}
+		return best;
+	}
+
+	/** Go round that and kick it at them. */
+	kickAt(prop: number): void {
+		this.cancel();
+		this.kicking = prop;
+		this.kickFor = 0;
+	}
+
+	/** Where to stand to kick that at them: on the far side of it. */
+	private kickFrom(
+		self: Readonly<FighterState>,
+		them: Readonly<Vec3>,
+		props: Readonly<Props>,
+		i: number,
+	): { x: number; z: number } {
+		const p = props.position(i);
+		const dx = them.x - p.x;
+		const dz = them.z - p.z;
+		const d = maths.hypot(dx, dz) || 1;
+		const out = Math.max(props.half(i).x, props.half(i).z) + self.def.radius + PUNT.reach * 0.5;
+		return { x: p.x - (dx / d) * out, z: p.z - (dz / d) * out };
+	}
+
+	/** Kicking something at them: round to behind it, and through it. Null when not busy with that. */
+	private kickStep(
+		self: Readonly<FighterState>,
+		other: Readonly<FighterState>,
+		props?: Readonly<Props>,
+	): InputFrame | null {
+		const i = this.kicking;
+		if (i < 0) return null;
+		const k = self.action.kind;
+		const dx = other.pos.x - self.pos.x;
+		const dz = other.pos.z - self.pos.z;
+		const dist = maths.hypot(dx, dz) || 1;
+		if (!props || k !== "free" || !self.grounded || !props.kickable(i) || dist < PUNT.clearOf) {
+			this.kicking = -1;
+			return null;
+		}
+		const p = props.position(i);
+		const px = p.x - self.pos.x;
+		const pz = p.z - self.pos.z;
+		const near = props.distanceTo(i, { x: self.pos.x, y: self.pos.y + 0.3, z: self.pos.z });
+		// (Behind it, near enough, and it's in line with them: a little more so than the kick asks.)
+		const line = (px * dx + pz * dz) / ((maths.hypot(px, pz) || 1) * dist);
+		if (near < self.def.radius + PUNT.reach * 0.8 && line > Math.min(0.92, PUNT.toward + 0.35)) {
+			this.kicking = -1;
+			return makeInput(0, 0, Button.Kick);
+		}
+		const at = this.kickFrom(self, other.pos, props, i);
+		let wx = at.x - self.pos.x;
+		let wz = at.z - self.pos.z;
+		if (this.kickFor === 0) this.kickFor = KICK_AFTER[0] + Math.round(KICK_AFTER[1] * maths.hypot(wx, wz));
+		if (--this.kickFor <= 0 || this.gotNowhere(self)) {
+			this.outOfReach = i;
+			this.kicking = -1;
+			return null;
+		}
+		// (On their side of it: round it, not into it.)
+		if (line < 0 && near < self.def.radius + 0.5) {
+			const side = px * dz - pz * dx > 0 ? 1 : -1;
+			wx += -pz * side * 1.5;
+			wz += px * side * 1.5;
+		}
+		const w = maths.hypot(wx, wz) || 1;
+		return makeInput(wx / w, wz / w, 0);
+	}
+
+	/**
 	 * Throwing things: walk to the prop being fetched and lift it; with one
-	 * overhead, get to a good range and let fly. Null when not busy with that.
+	 * overhead, go in and hit them with it, or get to a good range and let fly.
+	 * Null when not busy with that.
 	 */
 	private carrying(
 		self: Readonly<FighterState>,
@@ -571,10 +838,20 @@ export class Hands {
 		const k = self.action.kind;
 		const dx = other.pos.x - self.pos.x;
 		const dz = other.pos.z - self.pos.z;
-		const dist = Math.hypot(dx, dz) || 1;
-		if (k === "lift" || k === "throwProp") {
+		const dist = maths.hypot(dx, dz) || 1;
+		if (k === "lift" || k === "throwProp" || k === "swing" || k === "punt") {
 			if (k === "lift") this.lifted = true;
+			this.carried = 0;
 			return NEUTRAL;
+		}
+		// Behind a cover it has put up: till it has stopped something, or for long enough. Then they get it.
+		if ((k === "guard" || k === "blockstun") && this.behindIt > 0 && onTheArm(self.holdingKind)) {
+			if (k === "blockstun") this.stopped = true;
+			const theirs = this.busyThem && dist < WITH_COVER.from;
+			const enough = k === "guard" && (this.stopped ? !theirs : ++this.behindIt > WITH_COVER.most);
+			if (!enough) return makeInput(0, 0, Button.Block);
+			this.behindIt = 0;
+			return makeInput(0, 0, Button.Kick);
 		}
 		if (k === "carry") {
 			this.fetching = -1;
@@ -584,15 +861,58 @@ export class Hands {
 			// Carried long enough without getting into range (they're somewhere it can't get to): let fly anyway.
 			// (Every other tick, so that each is a fresh press.)
 			const press = (button: number) => makeInput(0, 0, this.carried % 2 === 0 ? button : 0);
-			if (++this.carried > CARRY_GIVE_UP) return press(Button.Punch);
-			// Get into range, then let fly (from outside the blast, if it's going to blow up).
-			const blast = self.holding >= 0 ? PROP_SPECS[props.kind(self.holding)].explodes?.radius : undefined;
+			const kind = self.holding >= 0 ? props.kind(self.holding) : null;
+			const swing = kind && swingOf(kind);
+			if (this.carried === 0) {
+				this.meansToSwing = !!swing && this.rng.chance(this.swings);
+				this.meansToCover = onTheArm(kind) && this.rng.chance(this.covers);
+				this.behindIt = 0;
+			}
+			if (this.meansToCover) {
+				if (dist < WITH_COVER.from && !lying(other)) {
+					this.meansToCover = false;
+					this.stopped = false;
+					this.behindIt = 1;
+					return makeInput(0, 0, Button.Block);
+				}
+				// (In to where they'd come at it.)
+				if (this.carried < WITH_COVER.bored && !this.gotNowhere(self)) {
+					this.carried++;
+					return makeInput(dx / dist, dz / dist, 0);
+				}
+				this.meansToCover = false;
+			}
+			// (Showing off, with a swing still to be seen: nothing else will do.)
+			const only = this.meansToSwing && this.swings >= 1;
+			if (++this.carried > CARRY_GIVE_UP) return press(Button.Kick);
+			// Get into range, then let fly: from outside the blast, if it's going to blow up. (A drum of fuel does, on
+			// whatever it meets; a car or a van only once there's hardly anything left of it.)
+			const spec = kind ? PROP_SPECS[kind] : null;
+			const blast = kind ? blastOf(props, self.holding) : 0;
+			const touchy = blast > 0;
+			// They're where it would reach them, or near enough to step in: round (or down) it comes. Not at someone
+			// lying there, though: when they're up.
+			const down = lying(other);
+			if (kind && swing && Math.abs(other.pos.y - self.pos.y) < 0.8) {
+				const steps = FLOW.stepInSpeed * swing.startup * DT * SWING_FROM;
+				const reach = swingReach(kind, bodyScale(self.def), other.def.radius) + steps;
+				// (With them on their way in, something heavy leaves its hands sooner than it comes down. And what's touchy is
+				// only ever thrown.)
+				if (dist < reach && !touchy) {
+					if (this.slipping && dist > reach - steps) return NEUTRAL;
+					const swung = this.meansToSwing && (only || !this.rushed || swing.startup <= SWING_IN_TIME);
+					return down ? NEUTRAL : press(swung ? Button.Punch : Button.Kick);
+				}
+			}
 			// They've come right up to it, and if it backed off they'd only keep up: at them with it from here, or
 			// if that would blow up in both their faces, down with it and fight.
-			if (blast === undefined && dist < CARRY_CLOSE) return press(Button.Punch);
-			if (blast !== undefined && dist < THROW.clearOf + 0.4) return press(Button.Grab);
-			if (blast !== undefined && dist < blast + 1.5) return makeInput(-dx / dist, -dz / dist, 0);
-			if (dist > 15) {
+			if (!touchy && dist < CARRY_CLOSE && !down && !only) return press(Button.Kick);
+			if (touchy && dist < THROW.clearOf + 0.4 && !down) return press(Button.Grab);
+			if (touchy && dist < blast + OUTSIDE) return makeInput(-dx / dist, -dz / dist, 0);
+			// (No further off than it gets to before they've had all day to see it coming: see LET_FLY.)
+			const flies = spec ? spec.throwSpeed * (this.busyThem ? LET_FLY.caught : LET_FLY.within) : 0;
+			const far = flies + (this.rushed ? LET_FLY.rushed : 0);
+			if (dist > far || (this.meansToSwing && (only || this.carried < SWING_AFTER))) {
 				// Something in the way: sidestep round it a while, then make for them again.
 				if (this.detour > 0) {
 					this.detour--;
@@ -604,7 +924,10 @@ export class Hands {
 				}
 				return makeInput(dx / dist, dz / dist, 0);
 			}
-			return this.rng.chance(this.throwChance) ? makeInput(0, 0, Button.Punch) : NEUTRAL;
+			// (Nor is anything thrown at someone lying there, but what goes off beside them.)
+			if (down && !spec?.bursts) return NEUTRAL;
+			const now = this.rushed ? 1 : this.throwChance * (this.busyThem ? LET_FLY.busy : 1);
+			return this.rng.chance(now) ? makeInput(0, 0, Button.Kick) : NEUTRAL;
 		}
 		this.carried = 0;
 		const i = this.fetching;
@@ -622,7 +945,7 @@ export class Hands {
 				return null;
 			}
 		}
-		if (k !== "free" || !props.loose(i) || dist < THROW.clearOf) {
+		if (k !== "free" || !props.loose(i) || (dist < THROW.clearOf && other.action.kind !== "knockdown")) {
 			this.fetching = -1;
 			return null;
 		}
@@ -630,7 +953,7 @@ export class Hands {
 		const p = props.position(i);
 		const px = p.x - self.pos.x;
 		const pz = p.z - self.pos.z;
-		const pd = Math.hypot(px, pz) || 1;
+		const pd = maths.hypot(px, pz) || 1;
 		if (
 			props.distanceTo(i, { x: self.pos.x, y: self.pos.y + 0.4, z: self.pos.z }) >
 			self.def.radius + THROW.reach * 0.6
@@ -649,11 +972,11 @@ export class Hands {
 	/** Walk to the fallen opponent's feet and take them by the ankle. */
 	legSmash(self: Readonly<FighterState>, other: Readonly<FighterState>): InputFrame {
 		// Lying on their back, their feet point the way they face.
-		const fx = other.pos.x + Math.sin(other.facing) * (LEG_SMASH.leg + 0.4);
-		const fz = other.pos.z + Math.cos(other.facing) * (LEG_SMASH.leg + 0.4);
+		const fx = other.pos.x + maths.sin(other.facing) * (LEG_SMASH.leg + 0.4);
+		const fz = other.pos.z + maths.cos(other.facing) * (LEG_SMASH.leg + 0.4);
 		const dx = fx - self.pos.x;
 		const dz = fz - self.pos.z;
-		const d = Math.hypot(dx, dz) || 1;
+		const d = maths.hypot(dx, dz) || 1;
 		if (d > 0.35) return makeInput(dx / d, dz / d, 0);
 		// There: grab (every other tick, so each is a fresh press).
 		return makeInput(0, 0, this.tap++ % 2 === 0 ? Button.Grab : 0);
@@ -663,14 +986,14 @@ export class Hands {
 	private charging(self: Readonly<FighterState>, other: Readonly<FighterState>): InputFrame {
 		const c = this.charge;
 		const k = self.action.kind;
-		if (!c || c.ticks-- <= 0 || (k !== "attack" && k !== "free" && k !== "clap")) {
+		if (!c || c.ticks-- <= 0 || (k !== "attack" && k !== "free" && !isOwnPower(k))) {
 			this.charge = null;
 			return NEUTRAL;
 		}
 		if (!c.walk) return makeInput(0, 0, c.button);
 		const dx = other.pos.x - self.pos.x;
 		const dz = other.pos.z - self.pos.z;
-		const d = Math.hypot(dx, dz) || 1;
+		const d = maths.hypot(dx, dz) || 1;
 		// Creep in to striking range, no closer.
 		return d > 1.1 ? makeInput(dx / d, dz / d, c.button) : makeInput(0, 0, c.button);
 	}
@@ -685,11 +1008,11 @@ export class Hands {
 		plan.t++;
 		const ox = other.pos.x - self.pos.x;
 		const oz = other.pos.z - self.pos.z;
-		const od = Math.hypot(ox, oz) || 1;
+		const od = maths.hypot(ox, oz) || 1;
 		// Aim at them, or at a spot just short of them.
 		const dx = ox - (ox / od) * Math.min(plan.short, od);
 		const dz = oz - (oz / od) * Math.min(plan.short, od);
-		const d = Math.hypot(dx, dz) || 1;
+		const d = maths.hypot(dx, dz) || 1;
 		const k = self.action.kind;
 		const done = k === "stompLand" || k === "launched" || k === "hitstun" || k === "knockdown";
 		const landedWithout = plan.t > plan.crouch + 6 && self.grounded && k !== "stomp";
@@ -697,11 +1020,21 @@ export class Hands {
 			this.stompPlan = null;
 			return NEUTRAL;
 		}
-		if (plan.t <= plan.crouch) return makeInput(dx / d, dz / d, Button.Jump);
+		if (plan.t <= plan.crouch) {
+			const stay = plan.high && d < HIGH_STOMP;
+			return stay ? makeInput(0, 0, Button.Jump) : makeInput(dx / d, dz / d, Button.Jump);
+		}
 		if (plan.held < 0) {
-			// In the air: start the stomp near the top of the jump, or once over them.
-			if (!self.grounded && (self.vel.y < 1.5 || d < 1.1 - Math.min(1, plan.short))) plan.held = 0;
-			else return makeInput(dx / d, dz / d, 0);
+			// (From higher still, for whoever can: once the first jump's nearly spent.)
+			if (plan.again && canJumpAgain(self) && self.vel.y < HOP_AGAIN.rising) {
+				plan.again = false;
+				return makeInput(dx / d, dz / d, Button.Jump);
+			}
+			// In the air: start the stomp near the top of the jump, or once over them (a strong one waits for the top).
+			const over = d < 1.1 - Math.min(1, plan.short);
+			const time = plan.low > 0 ? self.pos.y - other.pos.y < plan.low : self.vel.y < 1.5;
+			if (!self.grounded && (time || (over && !plan.high))) plan.held = 0;
+			else return over ? NEUTRAL : makeInput(dx / d, dz / d, 0);
 		}
 		if (plan.held++ <= plan.hold) return makeInput(dx / d, dz / d, Button.Dodge);
 		return NEUTRAL;
@@ -734,7 +1067,24 @@ export class Hands {
 			}
 			// Crouch for the jump (creeping their way, unless it's to stay put), then let go.
 			if (s.t > s.crouch + 4) return end();
-			return makeInput(s.still ? 0 : x, s.still ? 0 : z, s.t <= s.crouch ? Button.Jump : 0);
+			const creep = s.still ? 0 : s.then === "glide" ? glideWay(across) : s.then === "clap" ? clapWay(across) : 1;
+			return makeInput(x * creep, z * creep, s.t <= s.crouch ? Button.Jump : 0);
+		}
+		// (Whoever has a second jump in them, off the ground and short of them: up again. Or over their head with it.)
+		if (s.over && self.def.airJump) {
+			if (self.vel.y >= HOP_AGAIN.rising) return makeInput(x, z, 0);
+			s.over = false;
+			if (canJumpAgain(self)) {
+				s.past = { x, z };
+				return makeInput(x, z, Button.Jump);
+			}
+		}
+		if ((s.then === "air" || s.then === "grab") && hopsAgain(self, other)) return makeInput(x, z, Button.Jump);
+		// (On over, slowing as it gets there, so as to come down a step beyond them; or coming down fast, wherever it is.)
+		if (s.past) {
+			const short = dx * s.past.x + dz * s.past.z;
+			const on = short > HOP_AGAIN.slow ? 1 : -1;
+			if (short > 0 && self.vel.y > -HOP_AGAIN.down) return makeInput(s.past.x * on, s.past.z * on, 0);
 		}
 		switch (s.then) {
 			case "wall": {
@@ -753,8 +1103,23 @@ export class Hands {
 			case "glide":
 				// Rising: as it was. Falling: gliding their way, and swooping once they're in reach.
 				if (inSwoop(self, other)) return this.pressFromSky(self, other);
-				if (self.vel.y > 0) return s.still ? NEUTRAL : makeInput(x, z, 0);
-				return makeInput(x, z, Button.Jump);
+				if (self.vel.y > 0) return s.still ? NEUTRAL : makeInput(x * glideWay(across), z * glideWay(across), 0);
+				// (Over their heads, there's no swoop at them: off from there again. And from higher up than one goes down from,
+				// off a roof say, it drops to where it does; lower yet, for whoever goes up again first on that press.)
+				return makeInput(
+					x * glideWay(across),
+					z * glideWay(across),
+					self.pos.y - other.pos.y > SWOOP_FROM - (canJumpAgain(self) ? AIR_JUMP.height : 0) ? 0 : Button.Jump,
+				);
+			case "clap": {
+				// As high as it goes, on both its jumps, and to where it wants to be from them; and there, down at them.
+				const way = clapWay(across);
+				if (self.vel.y >= HOP_AGAIN.rising) return makeInput(x * way, z * way, 0);
+				if (canJumpAgain(self)) return makeInput(x * way, z * way, Button.Jump);
+				this.sky = null;
+				this.chargeUp(Button.Clap, GATHER.startup + s.hold + 1);
+				return this.charging(self, other);
+			}
 			case "downed":
 				// Over them (or, near the top of the hop, as near over them as it's going to be): down onto them. (Up
 				// again, or never down: that's that.)
@@ -768,9 +1133,12 @@ export class Hands {
 					return makeInput(0, 0, Button.Grab);
 				}
 				return makeInput(x, z, 0);
-			case "air":
-				if (airReach(self, other) && self.vel.y < 2) return this.pressFromSky(self, other);
+			case "air": {
+				const first = s.past && s.path ? MOVES[s.path.moves[0] as MoveId] : null;
+				if (first ? inTime(self, other, first) : airReach(self, other) && self.vel.y < 2)
+					return this.pressFromSky(self, other);
 				return makeInput(x, z, 0);
+			}
 		}
 	}
 
@@ -883,9 +1251,13 @@ export class Hands {
 		if (!ready) {
 			// The string was broken (parried, knocked down, grab missed…): give up on it. (Its own blows in the
 			// clinch are over soon enough: what's next comes after.)
-			const own = a.kind === "headbutt" || a.kind === "knees";
+			const own = a.kind === "headbutt" || isOwnFinish(a.kind);
 			if (a.kind !== "attack" && a.kind !== "grab" && a.kind !== "hold" && !own) this.queue = [];
 			if (next.finish && a.kind === "free") this.queue = [];
+			return NEUTRAL;
+		}
+		if (next.move && this.gone?.(self, next.move)) {
+			this.queue = [];
 			return NEUTRAL;
 		}
 		this.queue.shift();
@@ -895,7 +1267,7 @@ export class Hands {
 		this.meant = next.move ?? null;
 		const dx = other.pos.x - self.pos.x;
 		const dz = other.pos.z - self.pos.z;
-		const d = Math.hypot(dx, dz) || 1;
+		const d = maths.hypot(dx, dz) || 1;
 		this.starting = 0;
 		if (next.aim) return makeInput(next.aim.x, next.aim.z, next.button);
 		const sign = next.stick === "toward" ? 1 : next.stick === "back" ? -1 : 0;
@@ -929,13 +1301,13 @@ export class Hands {
 		const s = bodyScale(self.def);
 		if (across <= BESIDE.near * s) return makeInput(-dx / d, -dz / d, 0);
 		// (Beside the body, not at its head or feet: lying on their back, they lie along the way they face.)
-		const fx = Math.sin(other.facing);
-		const fz = Math.cos(other.facing);
+		const fx = maths.sin(other.facing);
+		const fz = maths.cos(other.facing);
 		const side = -dx * fz + dz * fx >= 0 ? 1 : -1;
 		const want = ((BESIDE.near + BESIDE.far) / 2) * s;
 		const tx = other.pos.x + fz * side * want - self.pos.x;
 		const tz = other.pos.z - fx * side * want - self.pos.z;
-		const td = Math.hypot(tx, tz) || 1;
+		const td = maths.hypot(tx, tz) || 1;
 		return makeInput(tx / td, tz / td, 0);
 	}
 
@@ -1013,7 +1385,7 @@ export class Hands {
 		const a = self.action;
 		const dx = other.pos.x - self.pos.x;
 		const dz = other.pos.z - self.pos.z;
-		const d = Math.hypot(dx, dz) || 1;
+		const d = maths.hypot(dx, dz) || 1;
 		const fx = dx / d;
 		const fz = dz / d;
 		// (Held last tick: holding it on isn't a press. Let go, pressing it again would be another dodge.)
@@ -1025,7 +1397,7 @@ export class Hands {
 			const pull = Math.max(-1, Math.min(1, (d - RUN_ROUND) / 2));
 			const x = -fz * this.runSide + fx * pull;
 			const z = fx * this.runSide + fz * pull;
-			const n = Math.hypot(x, z) || 1;
+			const n = maths.hypot(x, z) || 1;
 			return makeInput(x / n, z / n, Button.Dodge);
 		};
 		const giveUp = () => {

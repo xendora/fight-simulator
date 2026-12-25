@@ -1,5 +1,6 @@
 import type { RoundStats } from "../progress/tally";
 import type { Difficulty } from "./ai";
+import { atLeast } from "./levels";
 
 /**
  * Challenges: goals for a round against the AI, in any match, today's fight
@@ -9,8 +10,10 @@ import type { Difficulty } from "./ai";
  *
  * `measure` reads a round as the player played it; the medal is the highest
  * tier the measure reaches (or, for `lower`, gets down to). The marks go with
- * how long a round is (25 seconds or so: `MATCH.damage`): make rounds longer
- * and they all come easier.
+ * how long a round is (half a minute or so: `MATCH.damage`): make rounds longer
+ * and they all come easier. They're set by counting: over 300 rounds of the AI
+ * on normal, a bronze is had in one round in three to one in ten (or it's for
+ * something the AI hardly does), so a first match brings five of them, not all.
  */
 export interface Challenge {
 	id: string;
@@ -21,13 +24,14 @@ export interface Challenge {
 	tiers: readonly [number, number, number];
 	/** Lower is better (a time): 0 or less doesn't count. */
 	lower?: boolean;
-	/** The tiers are the AI's levels (easy, normal, hard): the goal names no number. */
+	/** The tiers are three of the AI's levels (`BY_LEVEL`): the goal names no number. */
 	byLevel?: boolean;
 }
 
-const LEVEL: Record<Difficulty, number> = { easy: 1, normal: 2, hard: 3 };
-/** Done at this level: 1 on easy, 2 on normal, 3 on hard. */
-const onLevel = (done: boolean, level: Difficulty) => (done ? LEVEL[level] : 0);
+/** What bronze, silver and gold ask for, where it goes by the AI's level: this one, or any harder. */
+const BY_LEVEL: readonly Difficulty[] = ["easy", "normal", "hard"];
+/** Done at this level: 1 from easy up, 2 from normal, 3 from hard (and nothing below easy). */
+const onLevel = (done: boolean, level: Difficulty) => (done ? BY_LEVEL.filter((l) => atLeast(level, l)).length : 0);
 
 export const CHALLENGES: readonly Challenge[] = [
 	{
@@ -35,7 +39,7 @@ export const CHALLENGES: readonly Challenge[] = [
 		name: "Urban renewal",
 		goal: "Put them through {n} building{s} in one round",
 		measure: (r) => r.buildings.length,
-		tiers: [1, 3, 5],
+		tiers: [2, 3, 4],
 	},
 	{
 		id: "kicksOnly",
@@ -52,8 +56,9 @@ export const CHALLENGES: readonly Challenge[] = [
 	{
 		id: "cleanHands",
 		name: "Clean hands",
-		goal: "Win a round without a single bystander hurt",
-		measure: (r, level) => onLevel(r.won && r.bystanders === 0, level),
+		goal: "Win a round breaking 10 pieces of the city, with nobody in the crowd hurt or killed by your hand",
+		// (With nothing broken it's no more than winning: nobody's hurt in nearly half of all rounds.)
+		measure: (r, level) => onLevel(r.won && r.bystanders + r.injured === 0 && r.chunks >= 10, level),
 		tiers: [1, 2, 3],
 		byLevel: true,
 	},
@@ -68,16 +73,16 @@ export const CHALLENGES: readonly Challenge[] = [
 	{
 		id: "quickKo",
 		name: "Lights out",
-		goal: "Knock them out within {n} seconds (normal or hard)",
-		measure: (r, level) => (r.ko && level !== "easy" ? r.seconds : 0),
-		tiers: [40, 25, 18],
+		goal: "Knock them out within {n} seconds (normal or harder)",
+		measure: (r, level) => (r.ko && atLeast(level, "normal") ? r.seconds : 0),
+		tiers: [26, 22, 18],
 		lower: true,
 	},
 	{
 		id: "carCrash",
 		name: "Special delivery",
-		goal: "Finish a round with something thrown",
-		measure: (r, level) => onLevel(r.ko && r.finisher === "thrownProp", level),
+		goal: "Finish a round with something thrown or swung",
+		measure: (r, level) => onLevel(r.ko && (r.finisher === "thrownProp" || r.finisher === "swing"), level),
 		tiers: [1, 2, 3],
 		byLevel: true,
 	},
@@ -93,7 +98,7 @@ export const CHALLENGES: readonly Challenge[] = [
 		name: "Beat them to it",
 		goal: "Land {n} counter-hit{s} in one round",
 		measure: (r) => r.counters,
-		tiers: [4, 7, 10],
+		tiers: [6, 8, 10],
 	},
 	{
 		id: "parries",
@@ -107,21 +112,21 @@ export const CHALLENGES: readonly Challenge[] = [
 		name: "Don't let go",
 		goal: "Land a combo of {n} hits",
 		measure: (r) => r.bestCombo,
-		tiers: [6, 8, 10],
+		tiers: [8, 10, 12],
 	},
 	{
 		id: "techniques",
 		name: "Old school",
 		goal: "Land {n} different named techniques in one round",
 		measure: (r) => r.techniques.length,
-		tiers: [5, 7, 9],
+		tiers: [6, 8, 10],
 	},
 	{
 		id: "variety",
 		name: "Full repertoire",
 		goal: "Land {n} different moves in one round",
 		measure: (r) => r.moves.length,
-		tiers: [10, 14, 17],
+		tiers: [15, 17, 19],
 	},
 	{
 		id: "runUp",
@@ -164,7 +169,7 @@ export const CHALLENGES: readonly Challenge[] = [
 		name: "Demolition",
 		goal: "Break {n} pieces of the city in one round",
 		measure: (r) => r.chunks,
-		tiers: [80, 200, 400],
+		tiers: [40, 150, 300],
 	},
 	{
 		id: "style",
@@ -178,7 +183,7 @@ export const CHALLENGES: readonly Challenge[] = [
 		name: "High scorer",
 		goal: "Score {n} in one round",
 		measure: (r) => r.score,
-		tiers: [6000, 12000, 20000],
+		tiers: [8000, 12000, 20000],
 	},
 ];
 
@@ -200,9 +205,12 @@ export function better(c: Challenge, value: number, was: number): boolean {
 
 /** The goal as it reads for one tier (1 to 3), or for the next one up from a medal. */
 export function goalText(c: Challenge, tier: number): string {
-	if (c.byLevel) return `${c.goal} (${["", "easy", "normal", "hard"][tier] ?? "hard"} or harder)`;
-	const n = c.tiers[Math.max(0, Math.min(2, tier - 1))];
-	return c.goal.replace("{n}", String(n)).replace("{s}", n === 1 ? "" : "s");
+	if (c.byLevel) return `${c.goal} (${BY_LEVEL[tier - 1] ?? "hard"} or harder)`;
+	return goalOf(c, c.tiers[Math.max(0, Math.min(2, tier - 1))] as number);
 }
+
+/** The goal as it reads for so much of it (as one of the player's own asks for: see `src/content/goals.ts`). */
+export const goalOf = (c: Challenge, n: number): string =>
+	c.goal.replace("{n}", n.toLocaleString("en")).replace("{s}", n === 1 ? "" : "s");
 
 export const MEDALS = ["", "bronze", "silver", "gold"] as const;

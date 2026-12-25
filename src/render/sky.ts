@@ -52,6 +52,21 @@ const SKY_LAST = 1000;
 /** The highest any far block stands (the sine of how far over the horizon), with a little to spare. */
 const FAR_TOP = 0.14;
 const FAR_LIGHTS = { color: 0xffc58a, strength: 0.55, share: 0.22 };
+/**
+ * The dome's shape, for its shader and for `skyOver`: from the horizon's colour to the zenith's, and to the ground's
+ * below it (by the sine of how far up or down); the haze along the horizon, how deep and how thick; and the glow round
+ * the sun, a wide lobe and a tight one (its power, and how bright).
+ */
+const DOME = {
+	up: [0.02, 0.6],
+	down: [0, 0.18],
+	band: 0.14,
+	haze: 0.55,
+	glow: [
+		{ power: 8, bright: 0.22 },
+		{ power: 96, bright: 0.9 },
+	],
+} as const;
 
 /**
  * The sky of a look that has one: a dome round the camera, darker overhead
@@ -141,17 +156,18 @@ function skyMaterial(colours: ReturnType<typeof skyColours>): THREE.MeshBasicNod
 	const dir = normalize(positionLocal);
 	const y = dir.y;
 	// Up from the horizon to the zenith; down from it to the ground's colour, quickly.
-	const above = mix(horizon, zenith, smoothstep(0.02, 0.6, y));
-	const below = mix(horizon, ground, smoothstep(0.0, 0.18, y.negate()));
+	const above = mix(horizon, zenith, smoothstep(...DOME.up, y));
+	const below = mix(horizon, ground, smoothstep(...DOME.down, y.negate()));
 	const base = mix(below, above, smoothstep(-0.01, 0.01, y));
 	// A band of haze along the horizon.
-	const band = float(1).sub(smoothstep(0.0, 0.14, y.abs()));
-	const hazed = mix(base, haze, band.mul(0.55));
+	const band = float(1).sub(smoothstep(0.0, DOME.band, y.abs()));
+	const hazed = mix(base, haze, band.mul(DOME.haze));
 	// Where the sun is behind the cloud: a wide glow and a brighter middle (no hard disc on an overcast day).
 	const toSun = max(dot(dir, sunDir), 0);
-	const glow = pow(toSun, float(8))
-		.mul(0.22)
-		.add(pow(toSun, float(96)).mul(0.9));
+	const [wide, tight] = DOME.glow;
+	const glow = pow(toSun, float(wide.power))
+		.mul(wide.bright)
+		.add(pow(toSun, float(tight.power)).mul(tight.bright));
 	const sky = hazed.add(sunColor.mul(glow).mul(smoothstep(-0.05, 0.05, y)));
 	const soft = fwidth(y).max(0.0004);
 	// (Worked out only in the band at the horizon it stands in, and only round a city: the most of the sky, above it,
@@ -167,6 +183,36 @@ function skyMaterial(colours: ReturnType<typeof skyColours>): THREE.MeshBasicNod
 	m.colorNode = result;
 	m.fog = false;
 	return m;
+}
+
+/**
+ * What the sky (or, `down`, the ground under it) lays on something flat facing it, as a white one would give it back:
+ * what the environment map does for anything physically based, for what's lit without it (see `dust.ts`). The dome's
+ * own colours, by how much of each is overhead, and the glow round the sun.
+ */
+export function skyOver(l: Light, down: boolean, out: THREE.Color): THREE.Color {
+	const smooth = (a: number, b: number, v: number) => {
+		const t = Math.min(1, Math.max(0, (v - a) / (b - a)));
+		return t * t * (3 - 2 * t);
+	};
+	const [far, horizon, haze] = [new THREE.Color(), new THREE.Color(l.sky.horizon), new THREE.Color(l.sky.haze)];
+	const c = new THREE.Color();
+	const [from, to] = down ? DOME.down : DOME.up;
+	out.setRGB(0, 0, 0);
+	const rings = 32;
+	for (let k = 0; k < rings; k++) {
+		// (As much of what it gets comes from each ring as from any other.)
+		const y = Math.sqrt((k + 0.5) / rings);
+		c.copy(horizon).lerp(far.setHex(down ? l.sky.ground : l.sky.zenith), smooth(from, to, y));
+		c.lerp(haze, (1 - smooth(0, DOME.band, y)) * DOME.haze);
+		out.add(c);
+	}
+	out.multiplyScalar(1 / rings);
+	if (down) return out;
+	const high = Math.max(0, new THREE.Vector3(...l.sun.from).normalize().y);
+	let glow = 0;
+	for (const { power, bright } of DOME.glow) glow += (bright * 2 * high) / (power + 1);
+	return out.add(c.setHex(l.sun.color).multiplyScalar(glow * (l.glow ?? 1)));
 }
 
 /** The far city drawn over the sky's colour `color`, in the band at the horizon. */

@@ -180,5 +180,11 @@ describe("limp bodies", () => {
 		expect(frames).toBe(Math.round(LIMP.rise * 60) - 1);
 		for (let n = 0; n < 21; n++) expect(Math.abs((before[n] as number) - (pose[n] as number))).toBeLessThan(0.12);
 		expect(b.active(0)).toBe(false);
+		// (And as slowly as they're told to: somebody hurt takes a while over it.)
+		b.begin(0, standing(0, 0), LEFT, { x: 0, y: 0, z: 0 }, 1);
+		for (let t = 0; t < 60; t++) b.step(0, DT, { pin: "pelvis", at: { x: 0.2, y: 0.16, z: 0 } });
+		let slowly = 0;
+		while (!b.rise(0, pose, LEFT, DT, 1) && slowly < 200) slowly++;
+		expect(slowly).toBeCloseTo(60, -0.5);
 	});
 });

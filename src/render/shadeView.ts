@@ -22,8 +22,9 @@ import {
 import * as THREE from "three/webgpu";
 import { FIGURE } from "../anim/limp";
 import type { Terrain } from "../anim/terrain";
+import { BOLTS, BRUTE, SHADE, SLINGER } from "../content/shades";
 import type { Crowd, Person } from "../sim/crowd";
-import { SHADE } from "../sim/crowd";
+import type { Bolt, Haunt } from "../sim/shades";
 import { BODY } from "./crowdBodies";
 import { loft, type Ring } from "./heroShapes";
 import { look } from "./look";
@@ -34,7 +35,9 @@ import { look } from "./look";
  * edges are eaten away and stir, their legs go to smoke at the ground, and wisps of them (flakes of ash, burning at the
  * edges) trail off as they run and go up as they burn.
  * They rise out of the ground (the body shown from the feet up, its front burning) and, put down, burn away from
- * the edges into smoke. Times in seconds, sizes in metres.
+ * the edges into smoke. In survival, where their blows land, whatever glows in one swells as a blow of its comes
+ * (`flare`), the big ones are broad as well as tall, and a slinger has its fire in its hand. Times in seconds, sizes
+ * in metres.
  */
 export const SHADE_LOOK = {
 	/** Shown from the feet up over this long, as they rise. */
@@ -56,6 +59,21 @@ export const SHADE_LOOK = {
 	pool: 288,
 	/** How fast their substance stirs (noise scrolled upward, a second). */
 	stir: 1.2,
+	/**
+	 * With a blow on its way, all that glows in one swells till it gets there: a steady swell and never a flicker, no
+	 * faster than so much a second up and down again. For a blow from in front of them, there and gone, only so far.
+	 */
+	flare: { up: 4, down: 2.6, quick: 0.5 },
+	/** A warned-of blow's claw takes this long to get up there, where it's held. */
+	raise: 0.18,
+	/** The big ones are this much broader than their height alone would make them. */
+	bulk: 1.45,
+	/**
+	 * A slinger's fire: a torn ball of its smoke burning at every edge round a bright heart, its size (m, across the
+	 * middle, thrown), the ember of it that's always in its hand (a share of that), how far the smoke round it is burnt
+	 * through (small, and whole), and the wisps it sheds a second as it flies.
+	 */
+	fire: { r: 0.2, ember: 0.4, torn: [1, 0.55] as const, trail: 42 },
 } as const;
 
 /** Where every joint of somebody is, and their body's axes (as `CrowdView` works them out). */
@@ -93,7 +111,10 @@ export interface ShadeSwing {
  * claws low and ready, swaying, in the ranks; running, low and leant in, arms swept back; a blow, a claw raked
  * round (coming home `SHADE.land` of the way through, as the simulation has it).
  */
-export function shadePose(p: Readonly<Person>, t: number, w: ShadeSwing): { lean: number; roll: number; bob: number } {
+export function shadePose(p: Readonly<Person>, t: number, w: ShadeSwing): ShadeSet {
+	const h = p.haunt;
+	if (h && h.kind !== "claw" && p.mood === "rush")
+		return h.kind === "brute" ? brutePose(p, h, t, w) : slingerPose(p, h, t, w);
 	const speed = Math.hypot(p.vx, p.vz);
 	const running = p.mood === "rush" && speed > 3;
 	const stride = running ? Math.sin(p.stride) * 1.0 : 0.25;
@@ -116,24 +137,155 @@ export function shadePose(p: Readonly<Person>, t: number, w: ShadeSwing): { lean
 	}
 	w.kneeL = 0.12 + Math.max(0, -stride) * 1.3;
 	w.kneeR = 0.12 + Math.max(0, stride) * 1.3;
+	let back = 0;
 	if (p.swing > 0) {
 		// A blow: the claw drawn back high, then raked down and round.
-		const u = 1 - p.swing / SHADE.swing;
+		const u = 1 - Math.min(1, p.swing / SHADE.swing);
 		const out = u < 0.45 ? 2.4 + 0.4 * (u / 0.45) : 2.8 - 2.6 * Math.min(1, (u - 0.45) / 0.2);
+		// (One it warns of: up there first, and held, the whole of it drawn up and back.)
+		const warned = h !== null && h.wound > SHADE.swing;
+		const up = warned ? smooth((h.wound - p.swing) / SHADE_LOOK.raise) : 1;
+		if (warned) back = up * (1 - smooth((u - 0.45) / 0.2));
 		if (p.look % 2) {
-			w.armR = out;
-			w.elbowR = 0.5;
+			w.armR += (out - w.armR) * up;
+			w.elbowR += (0.5 - w.elbowR) * up;
 		} else {
-			w.armL = out;
-			w.elbowL = 0.5;
+			w.armL += (out - w.armL) * up;
+			w.elbowL += (0.5 - w.elbowL) * up;
 		}
-		w.out = 0.22;
+		w.out += (0.22 - w.out) * up;
 	}
 	return {
-		lean: running ? 0.5 : 0.08,
+		lean: running ? 0.5 : 0.08 - 0.2 * back,
 		roll: running ? 0 : Math.sin(t * 1.3) * 0.05,
 		bob: running ? Math.abs(Math.cos(p.stride)) * 0.08 : Math.sin(t * 2.2) * 0.015,
 	};
+}
+
+/** How a shade's whole body is set: leant forward, rolled, lifted. */
+interface ShadeSet {
+	lean: number;
+	roll: number;
+	bob: number;
+}
+
+/** 0 to 1 and no further, easing in and out. */
+const smooth = (u: number) => {
+	const c = Math.max(0, Math.min(1, u));
+	return c * c * (3 - 2 * c);
+};
+
+/** Its legs in a walk (by its stride), the knee of the one coming through bent. */
+function walks(w: ShadeSwing, stride: number, wide: number, bend: number): void {
+	const s = Math.sin(stride) * wide;
+	w.legL = s;
+	w.legR = -s;
+	w.kneeL = 0.16 + Math.max(0, -s) * bend;
+	w.kneeR = 0.16 + Math.max(0, s) * bend;
+}
+
+/**
+ * The big one: a slow, rolling walk with its arms hanging; its head down, a foot scraping at the ground; coming, bent
+ * double behind a shoulder; and put back on its heels, flung open.
+ */
+function brutePose(p: Readonly<Person>, h: Readonly<Haunt>, t: number, w: ShadeSwing): ShadeSet {
+	const walking = Math.hypot(p.vx, p.vz) > 0.5;
+	walks(w, p.stride, walking ? 0.62 : 0.2, 1);
+	const sway = walking ? Math.sin(p.stride) * 0.3 : Math.sin(t * 1.6) * 0.06;
+	w.torso = 0.34;
+	w.armL = 0.42 - sway;
+	w.armR = 0.42 + sway;
+	w.out = 0.42;
+	w.elbowL = w.elbowR = 0.6;
+	const set = { lean: 0.1, roll: walking ? Math.sin(p.stride) * 0.06 : 0, bob: -0.03 };
+	if (h.reel > 0) {
+		// (All at once, and back up out of it by the end.)
+		const open = smooth(h.reel / 0.55);
+		w.torso += (-0.3 - w.torso) * open;
+		w.armL += (0.9 - w.armL) * open;
+		w.armR += (1.1 - w.armR) * open;
+		w.out += (1 - w.out) * open;
+		w.legL += (0.5 - w.legL) * open;
+		w.legR += (-0.3 - w.legR) * open;
+		w.kneeL += (0.5 - w.kneeL) * open;
+		w.kneeR += (0.35 - w.kneeR) * open;
+		return { lean: 0.1 - 0.26 * open, roll: Math.sin(t * 2.6) * 0.07 * open, bob: -0.06 };
+	}
+	if (h.charge > 0) {
+		walks(w, p.stride, 1.1, 1.4);
+		const swing = Math.sin(p.stride) * 0.2;
+		// (One shoulder first: that arm across it, the other swept back.)
+		w.torso = 0.35;
+		w.armL = 1.15;
+		w.elbowL = 1.9;
+		w.armR = -0.8 + swing;
+		w.elbowR = 0.7;
+		w.out = 0.3;
+		return { lean: 0.62, roll: 0.1, bob: Math.abs(Math.cos(p.stride)) * 0.1 - 0.05 };
+	}
+	if (h.gather > 0) {
+		const down = smooth((BRUTE.gather - h.gather) / 0.35);
+		const scrape = Math.max(0, Math.sin(h.gather * 9)) * down;
+		w.torso += (0.72 - w.torso) * down;
+		w.legL += (0.62 - w.legL) * down;
+		w.legR += (-0.5 - 0.22 * scrape - w.legR) * down;
+		w.kneeL += (0.85 - w.kneeL) * down;
+		w.kneeR += (0.5 + 0.5 * scrape - w.kneeR) * down;
+		w.armL += (-0.75 - w.armL) * down;
+		w.armR += (-0.75 - w.armR) * down;
+		w.out += (0.62 - w.out) * down;
+		set.lean += 0.22 * down;
+		set.bob -= 0.1 * down;
+	}
+	return set;
+}
+
+/**
+ * The one that throws: it goes about with a hand held out before it, its ember in it; both hands round the fire as it
+ * works it up; then back over its shoulder and thrown, its arm coming on down after it.
+ */
+function slingerPose(p: Readonly<Person>, h: Readonly<Haunt>, t: number, w: ShadeSwing): ShadeSet {
+	const walking = Math.hypot(p.vx, p.vz) > 0.5;
+	walks(w, p.stride, walking ? 0.5 : 0.22, 0.95);
+	w.torso = 0.16;
+	w.armL = 0.3 + Math.sin(t * 1.7) * 0.06;
+	w.armR = 0.75 + Math.sin(t * 1.9) * 0.05;
+	w.out = 0.26;
+	w.elbowL = 0.8;
+	w.elbowR = 1.1;
+	const set = { lean: 0.05, roll: Math.sin(t * 1.3) * 0.04, bob: Math.sin(t * 2.2) * 0.015 };
+	if (h.gather > 0) {
+		const u = 1 - h.gather / SLINGER.gather;
+		const both = smooth(u / 0.25);
+		const { back, over } = drawn(h);
+		w.armL += (1.05 - w.armL) * both;
+		w.armR += (1.05 - w.armR) * both;
+		w.out += (0.02 - w.out) * both;
+		w.elbowL += (1.15 - w.elbowL) * both;
+		w.elbowR += (1.15 - w.elbowR) * both;
+		w.armR += (3 - w.armR) * back;
+		w.elbowR += (1.1 - w.elbowR) * back;
+		w.armR += (1.5 - w.armR) * over;
+		w.elbowR += (0.15 - w.elbowR) * over;
+		w.armL += (0.9 - w.armL) * back;
+		set.lean += -0.16 * back + 0.34 * over;
+		return set;
+	}
+	// (Thrown a moment ago.)
+	const since = SLINGER.rest - h.rest;
+	if (since < 0.5) {
+		const on = 1 - smooth(since / 0.5);
+		w.armR += (1.5 - 1.3 * smooth(since / 0.14) - w.armR) * on;
+		w.elbowR += (0.2 - w.elbowR) * on;
+		set.lean += 0.24 * on;
+	}
+	return set;
+}
+
+/** How far back over its shoulder a slinger has its fire (0 to 1), and how far over again as it throws. */
+function drawn(h: Readonly<Haunt>): { back: number; over: number } {
+	const u = 1 - h.gather / SLINGER.gather;
+	return { back: smooth((u - 0.62) / 0.2), over: smooth((u - 0.86) / 0.14) };
 }
 
 /** The parts a shade is made of, each one instanced mesh for all of them (limbs two to a shade). */
@@ -144,9 +296,12 @@ const PAIRED: ReadonlySet<Part> = new Set(["upper", "fore", "hand", "thigh", "sh
 /** The points wisps come off, kept for each shade as last drawn: head, neck, hands, pelvis, knees, ankles. */
 const POINTS = 9;
 
+/** Balls of a slinger's fire there's room for: all there can be in the air, and one in each slinger's hand. */
+const FIRES = BOLTS + 6;
+
 /**
  * Shades, drawn: their own instanced meshes (one a part for all of them), in one material of their own, and a
- * pool of wisps in it too (one more instanced mesh). `CrowdView` works out their joints as for anyone and hands
+ * pool of wisps in it too, and the slingers' fire (one more instanced mesh each). `CrowdView` works out their joints as for anyone and hands
  * them over (`draw`); the crowd's own parts of a shade are left at no size. Everything is made at the start;
  * nothing is while a fight is on.
  */
@@ -154,6 +309,7 @@ export class ShadeView {
 	readonly group = new THREE.Group();
 	private readonly parts = new Map<Part, THREE.InstancedMesh>();
 	private readonly wisps: THREE.InstancedMesh;
+	private readonly fires: THREE.InstancedMesh;
 	/** Every instanced mesh, and the per-instance numbers its material reads (see `shadeMaterial`). */
 	private readonly data = new Map<
 		THREE.InstancedMesh,
@@ -171,6 +327,12 @@ export class ShadeView {
 	/** Each shade: how long it's been up, how long since it was struck down, and whether it was drawn this frame. */
 	private readonly shown: Float32Array;
 	private readonly dying: Float32Array;
+	/** How far what glows in each has swelled (see `SHADE_LOOK.flare`), and how much broader than its height it is. */
+	private readonly flare: Float32Array;
+	private readonly bulk: Float32Array;
+	/** Wisps owed to the fire in the air (see `owed`), and how many balls of it are drawn this frame. */
+	private trail = 0;
+	private burning = 0;
 	/** Where its points were last drawn (see `POINTS`), and where it stood, and how big it was. */
 	private readonly points: Float32Array;
 	private readonly size: Float32Array;
@@ -202,6 +364,7 @@ export class ShadeView {
 	private readonly y = new THREE.Vector3();
 	private readonly z = new THREE.Vector3();
 	private readonly c = new THREE.Vector3();
+	private readonly at = new THREE.Vector3();
 
 	constructor(max: number) {
 		this.group.name = "shades";
@@ -209,6 +372,8 @@ export class ShadeView {
 		this.who = new Int32Array(max).fill(-1);
 		this.shown = new Float32Array(max);
 		this.dying = new Float32Array(max);
+		this.flare = new Float32Array(max);
+		this.bulk = new Float32Array(max).fill(1);
 		this.owed = new Float32Array(max);
 		this.points = new Float32Array(max * POINTS * 3);
 		this.size = new Float32Array(max).fill(1);
@@ -233,6 +398,8 @@ export class ShadeView {
 		}
 		this.wisps = this.instanced(wispShape(), material, room);
 		this.wisps.castShadow = false;
+		this.fires = this.instanced(fireShape(), material, room);
+		this.fires.castShadow = false;
 	}
 
 	/** An instanced mesh of a shape, with the numbers its material reads for each. */
@@ -272,7 +439,10 @@ export class ShadeView {
 		this.slots = 0;
 		this.shown.fill(0);
 		this.dying.fill(0);
+		this.flare.fill(0);
+		this.bulk.fill(1);
 		this.owed.fill(0);
+		this.trail = 0;
 		this.wisp.age.fill(0);
 		this.wisp.life.fill(0);
 		this.next = 0;
@@ -304,6 +474,7 @@ export class ShadeView {
 	private counts(): void {
 		for (const [part, mesh] of this.parts) mesh.count = PAIRED.has(part) ? this.slots * 2 : this.slots;
 		this.wisps.count = this.slots > 0 ? SHADE_LOOK.pool : 0;
+		this.fires.count = this.slots > 0 ? FIRES : 0;
 	}
 
 	/** Is somebody in the crowd a shade (drawn here, not by the crowd)? */
@@ -316,17 +487,19 @@ export class ShadeView {
 		const slot = this.slotOf[i] as number;
 		if (slot < 0) return;
 		const part = (p: Part) => this.parts.get(p) as THREE.InstancedMesh;
-		this.basis(j.side, j.spine, j.forward, j.pelvis, s, j.neck.distanceTo(j.pelvis) / (FIGURE.spine * s));
+		const wide = this.bulk[slot] as number;
+		this.basis(j.side, j.spine, j.forward, j.pelvis, s, j.neck.distanceTo(j.pelvis) / (FIGURE.spine * s), wide);
 		part("torso").setMatrixAt(slot, this.m);
 		this.basis(j.side, j.spine, j.forward, j.neck, s, 1);
 		part("head").setMatrixAt(slot, this.m);
 		for (const k of [0, 1] as const) {
 			const at = slot * 2 + k;
-			this.limb(part("upper"), at, j.shoulder[k], j.elbow[k], j.side, s, BODY.upperArm);
-			this.limb(part("fore"), at, j.elbow[k], j.wrist[k], j.side, s, BODY.forearm);
-			this.limb(part("hand"), at, j.wrist[k], this.c.copy(j.wrist[k]).sub(j.elbow[k]).add(j.wrist[k]), j.side, s, 0);
-			this.limb(part("thigh"), at, j.hip[k], j.knee[k], j.side, s, BODY.thigh);
-			this.limb(part("shin"), at, j.knee[k], j.ankle[k], j.side, s, BODY.shin);
+			this.limb(part("upper"), at, j.shoulder[k], j.elbow[k], j.side, s, BODY.upperArm, wide);
+			this.limb(part("fore"), at, j.elbow[k], j.wrist[k], j.side, s, BODY.forearm, wide);
+			const hand = this.c.copy(j.wrist[k]).sub(j.elbow[k]).add(j.wrist[k]);
+			this.limb(part("hand"), at, j.wrist[k], hand, j.side, s, 0, wide);
+			this.limb(part("thigh"), at, j.hip[k], j.knee[k], j.side, s, BODY.thigh, wide);
+			this.limb(part("shin"), at, j.knee[k], j.ankle[k], j.side, s, BODY.shin, wide);
 		}
 		const pts = [j.head, j.neck, j.wrist[0], j.wrist[1], j.pelvis, j.knee[0], j.knee[1], j.ankle[0], j.ankle[1]];
 		for (const [n, v] of pts.entries()) v.toArray(this.points, (slot * POINTS + n) * 3);
@@ -353,10 +526,12 @@ export class ShadeView {
 	update(crowd: Crowd | null, dt: number, terrain: Terrain | null): void {
 		if (!crowd || this.slots === 0) return;
 		this.clock.value += dt * SHADE_LOOK.stir;
+		this.burning = 0;
 		for (let slot = 0; slot < this.slots; slot++) {
 			const p = crowd.people[this.who[slot] as number];
-			if (p) this.follow(slot, p, dt, terrain);
+			if (p) this.follow(slot, p, dt, terrain, crowd.shades.fair);
 		}
+		this.fly(crowd.shades.bolts, dt);
 		this.drift(dt);
 		for (const [mesh, { a, b }] of this.data) {
 			mesh.instanceMatrix.needsUpdate = true;
@@ -365,8 +540,68 @@ export class ShadeView {
 		}
 	}
 
-	/** One shade, a frame on. */
-	private follow(slot: number, p: Readonly<Person>, dt: number, terrain: Terrain | null): void {
+	/** A ball of fire at a point, this big across (a share of one thrown), stretched so far along the way it's going. */
+	private fire(at: THREE.Vector3, size: number, seed: number, vx = 0, vy = 0, vz = 0): void {
+		if (this.burning >= FIRES) return;
+		const k = this.burning++;
+		const r = SHADE_LOOK.fire.r * size;
+		const speed = Math.hypot(vx, vy, vz);
+		this.y.set(vx, vy, vz);
+		if (speed < 1e-3) this.y.set(0, 1, 0);
+		else this.y.multiplyScalar(1 / speed);
+		this.x.set(this.y.z, 0, -this.y.x);
+		if (this.x.lengthSq() < 1e-6) this.x.set(1, 0, 0);
+		this.x.normalize();
+		this.z.crossVectors(this.x, this.y);
+		this.m.makeBasis(this.x, this.y, this.z);
+		this.m.scale(this.s.set(r, r * (1 + 0.035 * speed), r));
+		this.m.setPosition(at);
+		this.fires.setMatrixAt(k, this.m);
+		const { a, b } = this.data.get(this.fires) as {
+			a: THREE.InstancedBufferAttribute;
+			b: THREE.InstancedBufferAttribute;
+		};
+		const [small, whole] = SHADE_LOOK.fire.torn;
+		a.setXYZW(k, small + (whole - small) * Math.min(1, size), 1, seed, at.y - 0.5);
+		b.setXYZW(k, at.x, at.z, 0, 0);
+	}
+
+	/** What's in the air, a frame on: where the simulation has it, wisps coming off behind it. */
+	private fly(bolts: readonly Bolt[], dt: number): void {
+		const { trail, r } = SHADE_LOOK.fire;
+		this.trail += trail * bolts.length * dt;
+		for (const [n, bolt] of bolts.entries()) {
+			this.fire(this.c.set(bolt.x, bolt.y, bolt.z), 1, bolt.from * 1.7, bolt.vx, bolt.vy, bolt.vz);
+			for (let owed = Math.floor((this.trail + n) / bolts.length); owed > 0; owed--)
+				this.emit(
+					bolt.x + (this.rnd() - 0.5) * r,
+					bolt.y + (this.rnd() - 0.5) * r,
+					bolt.z + (this.rnd() - 0.5) * r,
+					bolt.vx * 0.1,
+					bolt.vy * 0.1,
+					bolt.vz * 0.1,
+					{ spread: 0.5, up: 0.5, r: 0.032, life: 0.4, drawn: 0.16, dx: bolt.vx, dz: bolt.vz },
+				);
+		}
+		this.trail %= 1;
+		// (And none where there's none.)
+		this.m.makeScale(0, 0, 0);
+		for (let k = this.burning; k < FIRES; k++) this.fires.setMatrixAt(k, this.m);
+	}
+
+	/** How far what glows in one should have swelled by now: with what's on its way of its, till it gets there. */
+	private swells(p: Readonly<Person>): number {
+		const h = p.haunt;
+		if (!h || p.mood !== "rush") return 0;
+		if (h.kind === "brute") return h.charge > 0 ? 1 : h.gather > 0 ? 1 - h.gather / BRUTE.gather : 0;
+		if (h.kind === "slinger") return h.gather > 0 ? 0.8 * (1 - h.gather / SLINGER.gather) : 0;
+		const home = SHADE.swing * (1 - SHADE.land);
+		if (p.swing <= home) return 0;
+		return h.wound > SHADE.swing ? (h.wound - p.swing) / (h.wound - home) : SHADE_LOOK.flare.quick;
+	}
+
+	/** One shade, a frame on. (`fair`: its blows land, and so it warns of them.) */
+	private follow(slot: number, p: Readonly<Person>, dt: number, terrain: Terrain | null, fair: boolean): void {
 		const there = !(p.mood === "away" || p.left < 0);
 		const pts = this.points;
 		const base = slot * POINTS * 3;
@@ -387,8 +622,14 @@ export class ShadeView {
 			}
 			this.shown[slot] = 0;
 			this.dying[slot] = 0;
+			this.flare[slot] = 0;
 			return;
 		}
+		const { up, down } = SHADE_LOOK.flare;
+		const lit = this.flare[slot] as number;
+		const flare = lit + Math.max(-down * dt, Math.min(up * dt, (fair ? this.swells(p) : 0) - lit));
+		this.flare[slot] = flare;
+		this.bulk[slot] = p.haunt?.kind === "brute" ? SHADE_LOOK.bulk : 1;
 		const ground = p.y + (terrain ? terrain.settle(p.x, p.z, p.y) : 0);
 		if (shown === 0) {
 			// Rising out of the ground: smoke off it as it comes.
@@ -455,7 +696,9 @@ export class ShadeView {
 				},
 			);
 		}
-		const footFade = limp ? 0 : 1;
+		if (p.haunt?.kind === "slinger" && p.mood === "rush") this.inHand(slot, p, p.haunt);
+		// (Whether its legs go to smoke, and on top of that how far what glows in it has swelled.)
+		const footFade = limp ? 0 : 1 + flare;
 		const anchorX = p.x;
 		const anchorZ = p.z;
 		const seed = ((p.look % 97) / 97) * 10;
@@ -468,6 +711,26 @@ export class ShadeView {
 				b.setXYZW(k, anchorX, anchorZ, 0, footFade);
 			}
 		}
+	}
+
+	/** The fire a slinger has: an ember in its right hand, or between both and growing, and then in that hand to throw. */
+	private inHand(slot: number, p: Readonly<Person>, h: Readonly<Haunt>): void {
+		const { ember } = SHADE_LOOK.fire;
+		const working = h.gather > 0;
+		const u = working ? 1 - h.gather / SLINGER.gather : 0;
+		// (Just thrown, there's nothing there till it has some more.)
+		const since = SLINGER.rest - h.rest;
+		const size = working ? ember + (1 - ember) * smooth(u / 0.7) : ember * smooth((since - 0.5) / 0.8);
+		if (size < 0.02) return;
+		const wrist = (n: number, out: THREE.Vector3) => out.fromArray(this.points, (slot * POINTS + n) * 3);
+		const both = smooth(u / 0.25) * (1 - (working ? drawn(h).back : 0));
+		const at = wrist(3, this.c).lerp(wrist(2, this.at), both * 0.5);
+		// (Held out past the fingers.)
+		const s = this.size[slot] as number;
+		at.x += Math.sin(p.heading) * 0.13 * s;
+		at.y += (0.04 + 0.05 * both) * s;
+		at.z += Math.cos(p.heading) * 0.13 * s;
+		this.fire(at, size, slot * 1.7);
 	}
 
 	/** A wisp set going (the oldest given up for it, if they're all in use). */
@@ -564,7 +827,7 @@ export class ShadeView {
 		else this.counts();
 	}
 
-	/** `this.m`: these axes (scaled by `s`, the second by `stretch` too), at `at`. */
+	/** `this.m`: these axes (scaled by `s`, the second by `stretch` too and the others by `wide`), at `at`. */
 	private basis(
 		x: THREE.Vector3,
 		y: THREE.Vector3,
@@ -572,9 +835,10 @@ export class ShadeView {
 		at: THREE.Vector3,
 		s: number,
 		stretch: number,
+		wide = 1,
 	): void {
 		this.m.makeBasis(x, y, z);
-		this.m.scale(this.s.set(s, s * stretch, s));
+		this.m.scale(this.s.set(s * wide, s * stretch, s * wide));
 		this.m.setPosition(at);
 	}
 
@@ -587,6 +851,7 @@ export class ShadeView {
 		side: THREE.Vector3,
 		s: number,
 		length: number,
+		wide = 1,
 	): void {
 		const up = this.y.subVectors(from, to);
 		const far = up.length();
@@ -598,7 +863,7 @@ export class ShadeView {
 		this.x.normalize();
 		this.z.crossVectors(this.x, up);
 		const stretch = length > 0 ? Math.min(1.3, Math.max(0.8, far / (length * s))) : 1;
-		this.basis(this.x, up, this.z, from, s, stretch);
+		this.basis(this.x, up, this.z, from, s, stretch, wide);
 		mesh.setMatrixAt(at, this.m);
 	}
 
@@ -618,9 +883,11 @@ const clockUniform = () => uniform(0);
 const tris = (g: THREE.BufferGeometry) => (g.index ? g.index.count : (g.getAttribute("position")?.count ?? 0)) / 3;
 
 /**
- * The one material every shade and wisp is drawn in. What each instance is at is in two numbers a piece (`shadeA`:
- * how far burnt away, how far risen, its seed, the ground it stands on; `shadeB`: where it stands, and whether its
- * legs go to smoke at the ground), and each point of a shape says whether it glows (`lit`: the eyes). Edges, the
+ * The one material every shade and wisp is drawn in, and their fire. What each instance is at is in two numbers a
+ * piece (`shadeA`: how far burnt away, how far risen, its seed, the ground it stands on; `shadeB`: where it stands,
+ * whether it's a wisp, and whether its legs go to smoke at the ground, 1, with how far its glow has swelled on top of
+ * that), and each point of a shape says whether it glows (`lit`: the eyes; twice that, and it never burns through: the
+ * heart of a ball of fire). Edges, the
  * front as it rises and what's burning away are cut out (`maskNode`, shadows too) along stirring noise; its outline
  * ripples. Gritty: lit smoke, near black, the glow round its edges, in veins and in what's burning. Comic: flat ink,
  * a band of the glow inside the outline, the same veins and eyes.
@@ -652,11 +919,12 @@ function shadeMaterial(glow: Glow, clock: Clock): THREE.Material {
 	const facing = abs(dot(normalView, positionViewDirection));
 	const edge = float(1).sub(facing);
 	// Cut away: by how far it's burnt, at its outline, and toward the ground (its legs going to smoke).
-	const toGround = smoothstep(0.34, 0.02, rel.y).mul(B.w);
+	const flare = clamp(B.w.sub(1), 0, 1);
+	const toGround = smoothstep(0.34, 0.02, rel.y).mul(clamp(B.w, 0, 1));
 	const eaten = max(
 		dissolve.mul(1.15).sub(0.04),
 		max(max(pow(edge, 4).mul(0.7), pow(edge, 1.4).mul(wisp)), toGround.mul(0.95)).mul(float(1).sub(lit)),
-	);
+	).mul(float(1).sub(step(1.5, lit)));
 	// Rising: shown from the feet up, its front ragged.
 	const front = rise.mul(2.7).sub(0.35).add(n.sub(0.5).mul(0.5)).sub(rel.y);
 	const kept = n.sub(eaten);
@@ -672,8 +940,10 @@ function shadeMaterial(glow: Glow, clock: Clock): THREE.Material {
 			.sub(smoothstep(0, 0.14, front))
 			.mul(step(rise, 0.999)),
 	);
-	// Veins of the glow through it, moving.
-	const vein = smoothstep(0.05, 0.0, abs(mx_noise_float(rel.mul(5.5).add(flow.mul(1.6))))).mul(body);
+	// Veins of the glow through it, moving; broader as it swells.
+	const vein = smoothstep(flare.mul(0.09).add(0.05), 0.0, abs(mx_noise_float(rel.mul(5.5).add(flow.mul(1.6))))).mul(
+		body,
+	);
 	// (A thin line of it round the outline: a band as wide as the fresnel's would fill a thin limb with it.)
 	const rim = smoothstep(0.72, 0.97, edge).mul(body);
 	const eye = mix(glow, vec3(1, 1, 1), 0.3);
@@ -686,21 +956,21 @@ function shadeMaterial(glow: Glow, clock: Clock): THREE.Material {
 		material.emissiveNode = glow
 			.mul(
 				rim
-					.mul(1.6)
-					.add(vein.mul(facing).mul(0.45))
+					.mul(flare.mul(1.4).add(1.6))
+					.add(vein.mul(facing).mul(flare.mul(3.4).add(0.45)))
 					.add(burning.mul(body.mul(2.2).add(wisp.mul(0.7)))),
 			)
-			.add(eye.mul(lit).mul(4.5));
+			.add(eye.mul(lit).mul(flare.mul(5).add(4.5)));
 	} else {
 		// Ink, a band of the glow inside the outline, an inked line round that.
 		const ink = vec3(0.035, 0.032, 0.05);
-		const band = step(0.64, edge)
+		const band = step(float(0.64).sub(flare.mul(0.12)), edge)
 			.mul(float(1).sub(step(0.9, edge)))
 			.mul(body);
 		let colour = mix(ink, glow.mul(0.85), band);
-		colour = mix(colour, glow.mul(0.6), vein.mul(float(1).sub(band)));
+		colour = mix(colour, glow.mul(flare.mul(0.7).add(0.6)), vein.mul(float(1).sub(band)));
 		colour = mix(colour, glow.mul(1.3), burning);
-		material.colorNode = mix(colour, eye.mul(1.2), lit);
+		material.colorNode = mix(colour, eye.mul(1.2), clamp(lit, 0, 1));
 	}
 	return material;
 }
@@ -828,6 +1098,19 @@ function claw(): THREE.BufferGeometry {
 		parts.push([finger, 0]);
 	}
 	return joined(parts);
+}
+
+/** A ball of a slinger's fire, one across: a shell for the material to tear holes in, and a bright heart inside it. */
+function fireShape(): THREE.BufferGeometry {
+	const ball = (r: number, u: number, v: number) => {
+		const g = new THREE.SphereGeometry(r, u, v);
+		g.deleteAttribute("uv");
+		return g;
+	};
+	return joined([
+		[ball(1, 9, 7), 0],
+		[ball(0.52, 7, 5), 2],
+	]);
 }
 
 /** A wisp: a rough ball (drawn out along the way it's going, and eaten away by the material). */

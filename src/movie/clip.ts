@@ -1,9 +1,10 @@
+import { Answer } from "../answer";
 import type { App } from "../app";
 import type { FilmSound } from "../audio/movieSound";
 import { CLIP } from "../content/clip";
-import { nextFrame } from "../dev/bench";
 import { Heat } from "../heat";
 import { CUTTING } from "../render/director";
+import { nextFrame } from "../render/nextFrame";
 import { buildRound, knockoutIn, Replay } from "../round";
 import type { SimEvent } from "../sim/events";
 import { FixedStepLoop } from "../sim/loop";
@@ -32,6 +33,8 @@ export class ClipClock {
 	readonly slow = new SlowMotion();
 	/** How hot the fight is, which what its blows do to the street (and how they sound) goes by (see heat.ts). */
 	readonly heat = new Heat();
+	/** And how far the city has got to answering it (see answer.ts). */
+	readonly answer = new Answer();
 	/** Frames of the clip so far (this one too, once it's in), and the clip's seconds at the one being made. */
 	frames = 0;
 	at = 0;
@@ -71,14 +74,15 @@ export class ClipClock {
 	}
 }
 
-/** What the sound is told each frame of a clip, besides the fight's events (for what carries on: footsteps, the crowd, the music). */
+/**
+ * What the sound is told each frame of a clip, besides the fight's events (for what carries on: footsteps, the crowd).
+ */
 export interface ClipMoment {
-	/** The clip's seconds this frame, the fight's (fewer in slow motion), and how fast the fight's clock runs. */
-	dt: number;
+	/** The fight's seconds this frame (fewer in slow motion). */
 	gameDt: number;
-	slow: number;
-	/** How hot the fight is (see `Heat`). */
+	/** How hot the fight is (see `Heat`), and how far the city has got to answering it. */
 	heat: number;
+	answer: Readonly<Answer>;
 }
 
 export interface ClipOptions {
@@ -171,9 +175,12 @@ export async function clip(app: App, options: ClipOptions): Promise<Blob> {
 		const replay = new Replay(twin, log, ko);
 		const clock = new ClipClock(clipFrom(ko.tick), fps);
 		clock.heat.reset(start.round);
+		clock.answer.reset(start.answer, start.seed);
 		// Seen as a movie is: by the director, and with no numbers over the blows. (The camera behind the player is
 		// left where it was, for after.)
-		view.setSim(twin, true);
+		view.setSim(twin, "again");
+		// (It's shot as it is, whoever wins.)
+		view.crowned = true;
 		bound = true;
 		view.directing = true;
 		view.director.reset();
@@ -208,6 +215,7 @@ export async function clip(app: App, options: ClipOptions): Promise<Blob> {
 			const events = twin.drainEvents();
 			const [a, b] = twin.fighters;
 			clock.heat.update(step.gameDt, [a.hp / a.def.maxHp, b.hp / b.def.maxHp]);
+			clock.answer.update(step.gameDt, clock.heat.level, twin.winner !== null || twin.timeUp);
 			const part = clock.watch(events, twin.tick);
 			const drawn = part === "in" && !stopped;
 			if (drawn && !recording) {
@@ -223,14 +231,10 @@ export async function clip(app: App, options: ClipOptions): Promise<Blob> {
 			}
 			options.hear(events, twin);
 			view.heat = clock.heat.level;
+			view.overhead = clock.answer.air;
 			if (drawn) nextFrame(view.renderer);
 			view.render(twin, step.alpha, step.gameDt, step.dt, false, false, drawn);
-			options.sound?.frame?.(twin, {
-				dt: step.dt,
-				gameDt: step.gameDt,
-				slow: clock.slow.scale,
-				heat: clock.heat.level,
-			});
+			options.sound?.frame?.(twin, { gameDt: step.gameDt, heat: clock.heat.level, answer: clock.answer });
 			done += drawn ? COST.drawn : ticks;
 			if (drawn) {
 				ctx.drawImage(view.renderer.domElement, 0, 0, width, height);
@@ -261,11 +265,13 @@ export async function clip(app: App, options: ClipOptions): Promise<Blob> {
 		pictures?.close();
 		putBack();
 		view.directing = was.directing;
+		// (If the camera had gone to whoever won, it goes back to them.)
+		view.crowned = false;
 		view.director.cutting = was.cutting;
 		view.effects.showNumbers = was.numbers;
 		// (Not the same fight, or gone wrong: back to the fight itself, as it is, but for the marks it left, which the
 		// picture loses.)
-		if (bound && !adopted) view.setSim(app.sim, true);
+		if (bound && !adopted) view.setSim(app.sim, "again");
 		if (!adopted) twin?.dispose();
 		app.start();
 	}

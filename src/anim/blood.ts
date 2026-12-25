@@ -1,3 +1,5 @@
+import { keptArrays, type PutBack } from "./kept";
+
 /**
  * Blood: every hit throws drops of it from where the blow landed, more for
  * a harder one; they arc away with the blow, fall, and leave stains on the
@@ -151,6 +153,24 @@ export class Blood {
 		this.stains[o + 4] = turn;
 		this.stains[o + 5] = stretch;
 		this.version++;
+	}
+
+	/** Nothing in the air (another round, on the same ground). */
+	settle(): void {
+		this.dropCount = 0;
+	}
+
+	/** The stains there are now, to be put back so. */
+	asItIs(): PutBack {
+		const stains = keptArrays([this.stains]);
+		const { stainCount, nextStain } = this;
+		return () => {
+			stains();
+			this.dropCount = 0;
+			this.stainCount = stainCount;
+			this.nextStain = nextStain;
+			this.version++;
+		};
 	}
 
 	/** Clean ground, nothing in the air (a new fight). */

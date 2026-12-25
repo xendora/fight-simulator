@@ -1,100 +1,30 @@
-import {
-	dot,
-	float,
-	materialColor,
-	materialEmissive,
-	normalViewGeometry,
-	normalWorldGeometry,
-	output,
-	positionViewDirection,
-	uniform,
-	vec4,
-} from "three/tsl";
+import { materialColor, materialEmissive, output, uniform, vec4 } from "three/tsl";
 import * as THREE from "three/webgpu";
+import type { CapePlace } from "../anim/cape";
+import type { Clearance } from "../anim/clearance";
+import type { Expression } from "../anim/face";
+import { FIST } from "../anim/hands";
 import type { V } from "../anim/ik";
 import type { Limb } from "../anim/moveAnims";
 import type { Pose } from "../anim/pose";
 import { BODY, type Joints, newJoints, type Q, solveSkeleton } from "../anim/skeleton";
+import { markOf } from "../anim/wounds";
 import type { Emblem, HeroLook } from "../content/fighters";
-import {
-	beltShape,
-	bootShape,
-	chestShape,
-	emblemPatch,
-	forearmShape,
-	gloveShape,
-	headShape,
-	hipsShape,
-	hoodOpening,
-	jointPad,
-	neckShape,
-	shinShape,
-	shoulderPad,
-	shoulderShape,
-	thighShape,
-	upperArmShape,
-	waistShape,
-} from "./heroShapes";
-import {
-	blend,
-	layer,
-	paintSuit,
-	plainSpec,
-	SUIT_CUTS,
-	type SuitPart,
-	type SuitSpec,
-	shade,
-	suitMaterial,
-} from "./heroSuit";
+import type { Stuff } from "../paint/body/pack";
+import type { SurfaceKind } from "../paint/surfaces";
+import { FIGHTER, fighterLight } from "./fighterLight";
+import { flatSuit, laidOn, toonRamp } from "./flatSuit";
+import { bodyOf, HeroBody, type Spot, stuffsOf, wornOf } from "./heroBody";
+import { HeroFace } from "./heroFace";
+import { chestDrum, headShell } from "./heroShapes";
+import { shade, suitMaterial, type Wearer, wearer } from "./heroSuit";
 import { look, muted } from "./look";
-import { outline } from "./outline";
-import { normalsFromHeight, type SurfaceKind, surfaceNodes } from "./surfaces";
-
-/** Three-step toon shading ramp, generated rather than loaded. */
-export function toonRamp(): THREE.DataTexture {
-	const data = new Uint8Array([90, 90, 90, 255, 170, 170, 170, 255, 255, 255, 255, 255]);
-	const tex = new THREE.DataTexture(data, 3, 1, THREE.RGBAFormat);
-	tex.minFilter = THREE.NearestFilter;
-	tex.magFilter = THREE.NearestFilter;
-	tex.generateMipmaps = false;
-	tex.needsUpdate = true;
-	return tex;
-}
-
-let ramp: THREE.DataTexture | null = null;
+import { BODY_LINE, INK, inked, outline } from "./outline";
+import { plainShadow } from "./shadows";
+import { surfaceNodes } from "./surfaces";
 
 /** A material for a body (a hero's, a cape, the crowd's): toon-shaded or physically based, as the look has it. */
-export type BodyMaterial = THREE.MeshToonMaterial | THREE.MeshStandardNodeMaterial;
-
-let rimNode: ReturnType<typeof rimLight> | null = null;
-
-/**
- * Light round a body's edge (gritty look): strongest where the surface
- * turns away from the camera and faces up, so a hero stands out from a dark
- * street. A term added to whatever the material glows with (a hit's flash
- * still works through its emissive colour). One node, shared.
- */
-function rimLight() {
-	const rim = look().rim;
-	// (By the surface as it's shaped, not as its relief bends it: by that, every thread of a weave caught it.)
-	const edge = float(1).sub(dot(normalViewGeometry, positionViewDirection).abs()).pow(3);
-	const up = normalWorldGeometry.y.mul(0.4).add(0.6).max(0);
-	return uniform(new THREE.Color(rim.color)).mul(edge.mul(up).mul(rimLevel));
-}
-
-/** The light round a body's edge (gritty look): one node, shared by every body. */
-export function bodyRim(): THREE.Node<"vec3"> {
-	rimNode ??= rimLight();
-	return rimNode;
-}
-
-/** How strong that light is (a uniform: a place's own light can have less of it). */
-const rimLevel = uniform(0);
-
-/** Set how strong the light round a body's edge is (the look's own: `Look.rim`). */
-export function setRim(strength: number): void {
-	rimLevel.value = strength;
-}
+export type BodyMaterial = THREE.MeshToonMaterial | THREE.MeshToonNodeMaterial | THREE.MeshStandardNodeMaterial;
 
 /** How a surface is laid on a body (gritty look): by the mesh's texture coordinates, which are in metres on a hero. */
 export interface BodySurface {
@@ -115,7 +45,7 @@ export interface BodyOptions {
 	mute?: number;
 	/** The colour is already the gritty look's own: use it as it is. */
 	authored?: boolean;
-	/** Light round the edge (gritty). */
+	/** In the fighters' own light, too (gritty: see `fighterLight`). */
 	rim?: boolean;
 	surface?: BodySurface;
 }
@@ -130,8 +60,7 @@ export interface BodyOptions {
 export function bodyMaterial(color: number, options: BodyOptions = {}): BodyMaterial {
 	const side = options.side ?? THREE.FrontSide;
 	if (look().shading === "toon") {
-		ramp ??= toonRamp();
-		return new THREE.MeshToonMaterial({ color, gradientMap: ramp, side });
+		return new THREE.MeshToonMaterial({ color, gradientMap: toonRamp(), side });
 	}
 	const m = new THREE.MeshStandardNodeMaterial({
 		color: options.authored ? color : muted(color, options.mute ?? 1),
@@ -154,49 +83,50 @@ export function bodyMaterial(color: number, options: BodyOptions = {}): BodyMate
 		m.normalNode = s.normal;
 	}
 	if (options.rim && look().rim.strength > 0) {
-		rimNode ??= rimLight();
-		m.emissiveNode = materialEmissive.add(rimNode);
+		m.emissiveNode = materialEmissive.add(fighterLight(materialColor.rgb));
 	}
 	return m;
 }
 
-/** What a fighter's materials write as their alpha, which an opaque one has no use for. (More than sparks over each other add up to.) */
-export const FIGHTER = 100;
+/** What's only theirs (blood in the air, a movie's blades) writes this much of it: one of them, but with no outline round it. */
+const THEIRS = 0.85;
 
-/** Marks a material as a fighter's (gritty look), for the grade to tell the two of them from the street: in its alpha, so it's never seen. */
-export function asFighter<M extends THREE.Material>(m: M): M {
-	if (m instanceof THREE.MeshStandardNodeMaterial) m.outputNode = vec4(output.rgb, FIGHTER);
+/**
+ * Marks a material as a fighter's (gritty look), for the grade to tell the two of them from the street: in its alpha, so
+ * it's never seen. `side` is whose it is (`HeroRig.side`); without it, it's only something of theirs.
+ */
+export function asFighter<M extends THREE.Material>(m: M, side?: THREE.Node<"float">): M {
+	if (m instanceof THREE.MeshStandardNodeMaterial) m.outputNode = vec4(output.rgb, side ?? FIGHTER * THEIRS);
 	return m;
 }
 
 /**
  * For anything see-through that can come between them and the camera (dust, smoke): it's laid over them as it
- * ordinarily would be, but leaves their alpha as it is. They're still there behind it.
+ * ordinarily would be, but leaves their alpha as good as it is: they're still there behind it. (How much of the place
+ * it covers is added to it, 1 at the most, against their hundred. So over 1, which is what everything else has, it's how
+ * much stands in front: no dark of a corner is laid on that, see `CONTACT`. And under 1 it's a wet street, which gives
+ * back so much the less through smoke: see `MIRROR`.)
  */
 export const OVER_FIGHTERS = {
 	blending: THREE.CustomBlending,
 	blendSrc: THREE.SrcAlphaFactor,
 	blendDst: THREE.OneMinusSrcAlphaFactor,
-	blendSrcAlpha: THREE.ZeroFactor,
+	blendSrcAlpha: THREE.OneFactor,
 	blendDstAlpha: THREE.OneFactor,
 } as const;
 
-/** The comic look's hood: a ball round the head with the face's opening left out of it (see `hoodOpening`). */
-function hoodShell(radius: number): THREE.BufferGeometry {
-	const ball = new THREE.SphereGeometry(radius, 24, 18);
-	const pos = ball.getAttribute("position") as THREE.BufferAttribute;
-	const index = ball.getIndex() as THREE.BufferAttribute;
-	const kept: number[] = [];
-	for (let i = 0; i < index.count; i += 3) {
-		const [a, b, c] = [index.getX(i), index.getX(i + 1), index.getX(i + 2)];
-		const x = pos.getX(a) + pos.getX(b) + pos.getX(c);
-		const y = pos.getY(a) + pos.getY(b) + pos.getY(c);
-		const z = pos.getZ(a) + pos.getZ(b) + pos.getZ(c);
-		if (hoodOpening(x, y, z) < 0.5) kept.push(a, b, c);
-	}
-	ball.setIndex(kept);
-	return ball;
-}
+/**
+ * And for what's only light (the glow on a fist, a clap's wave): it's added to whatever's behind it and covers none of
+ * it, so it leaves its alpha alone. (Added as three.js would, its whole card counted as something in front, and in a
+ * puddle there was a dark square round every glowing fist, with nothing given back in it.)
+ */
+export const ONLY_LIGHT = {
+	blending: THREE.CustomBlending,
+	blendSrc: THREE.SrcAlphaFactor,
+	blendDst: THREE.OneFactor,
+	blendSrcAlpha: THREE.ZeroFactor,
+	blendDstAlpha: THREE.OneFactor,
+} as const;
 
 /** The emblem's outline, as a canvas path on a square of `size` (drawn at 128). */
 function emblemPath(g: CanvasRenderingContext2D, shape: Emblem, size = 128): void {
@@ -257,122 +187,16 @@ function emblemTexture(shape: Emblem, color: number, edge: number): THREE.Canvas
 	return tex;
 }
 
-/** A canvas of `size`, drawn on. */
-function sheet(size: number, draw: (g: CanvasRenderingContext2D) => void): HTMLCanvasElement {
-	const canvas = document.createElement("canvas");
-	canvas.width = size;
-	canvas.height = size;
-	draw(canvas.getContext("2d", { willReadFrequently: true }) as CanvasRenderingContext2D);
-	return canvas;
-}
-
-/** The size of the emblem's sheets (gritty look). */
-const BADGE = 256;
-
-/**
- * The emblem in the gritty look: a badge with an edge. A field of enamel in
- * the trim's colour, a rim of bare metal round it standing proud (its relief
- * from a height drawn with the outline, blurred into a bevel), and the face
- * of it rubbed and scratched.
- */
-function emblemMaterial(shape: Emblem, color: number, edge: number): THREE.MeshStandardNodeMaterial {
-	const n = BADGE;
-	const rim = 16;
-	// The height: the rim highest, the field a step below it, both bevelled.
-	const height = sheet(n, (g) => {
-		g.fillStyle = "#000";
-		g.fillRect(0, 0, n, n);
-		g.filter = "blur(3px)";
-		emblemPath(g, shape, n);
-		g.lineJoin = "round";
-		g.lineWidth = rim;
-		g.strokeStyle = "#fff";
-		g.stroke();
-		g.fillStyle = "#9a9a9a";
-		g.fill();
-		g.filter = "none";
-	});
-	const h = (height.getContext("2d") as CanvasRenderingContext2D).getImageData(0, 0, n, n).data;
-	const field = new Float32Array(n * n);
-	for (let i = 0; i < n * n; i++) field[i] = (h[i * 4] as number) / 255;
-	const normal = new THREE.DataTexture(normalsFromHeight(field, n, 2.2), n, n, THREE.RGBAFormat);
-	normal.colorSpace = THREE.NoColorSpace;
-	normal.generateMipmaps = true;
-	normal.minFilter = THREE.LinearMipmapLinearFilter;
-	normal.magFilter = THREE.LinearFilter;
-	normal.needsUpdate = true;
-	// The colour: the enamel, its rim metal (the trim's colour, paler), a few scratches through to it.
-	const metal = blend(edge, 0xb8b2a4, 0.55);
-	const paint = sheet(n, (g) => {
-		emblemPath(g, shape, n);
-		g.fillStyle = hex(color);
-		g.fill();
-		g.lineJoin = "round";
-		g.lineWidth = rim;
-		g.strokeStyle = hex(metal);
-		g.stroke();
-		g.save();
-		g.clip();
-		let seed = 7;
-		const rand = () => {
-			seed = (seed * 16807) % 2147483647;
-			return seed / 2147483647;
-		};
-		g.strokeStyle = hex(blend(color, metal, 0.6));
-		g.lineWidth = 1;
-		for (let i = 0; i < 22; i++) {
-			const x = rand() * n;
-			const y = rand() * n;
-			const a = rand() * Math.PI;
-			const l = 6 + rand() * 30;
-			g.globalAlpha = 0.35 + rand() * 0.5;
-			g.beginPath();
-			g.moveTo(x, y);
-			g.lineTo(x + Math.cos(a) * l, y + Math.sin(a) * l);
-			g.stroke();
-		}
-		g.restore();
-	});
-	const map = new THREE.CanvasTexture(paint);
-	map.colorSpace = THREE.SRGBColorSpace;
-	// Roughness (green) and metalness (blue): the rim bare metal, the enamel satin.
-	const finish = sheet(n, (g) => {
-		g.fillStyle = "rgb(0, 150, 20)";
-		g.fillRect(0, 0, n, n);
-		emblemPath(g, shape, n);
-		g.lineJoin = "round";
-		g.lineWidth = rim;
-		g.strokeStyle = "rgb(0, 80, 235)";
-		g.stroke();
-	});
-	const orm = new THREE.CanvasTexture(finish);
-	orm.colorSpace = THREE.NoColorSpace;
-	return new THREE.MeshStandardNodeMaterial({
-		map,
-		normalMap: normal,
-		roughnessMap: orm,
-		metalnessMap: orm,
-		roughness: 1,
-		metalness: 1,
-		alphaTest: 0.5,
-		polygonOffset: true,
-		polygonOffsetFactor: -2,
-		polygonOffsetUnits: -2,
-	});
-}
-
 const OUT = new THREE.Vector3(0, 0, 1);
-
-/** How bright lit eyes are, at the most (well into the bloom). */
-const EYES = 7;
-/** The eyes as they always are, lit white through the cowl (a little into the bloom). */
-const EYE_WHITE = 0xeef3ff;
-const EYES_LIT = 1.2;
 
 /** A wound spreads no wider than this (metres from its middle). */
 const WOUND_MOST = 0.1;
 /** Wounds a body can show at once (after that, the ones it has get bigger). */
 const MAX_WOUNDS = 16;
+/** How high a pelvis is, stood straight (metres). */
+const PELVIS = 0.95;
+/** The parts of a body with a shadow on Low: enough to make a whole one (see src/render/shadows.ts). */
+const SHADOWED = /^(chest|abs|pelvis|head|upperArm|forearm|thigh|shin|foot)/;
 /**
  * Where a wound can sit: the body part, how far its surface is from its
  * middle (sideways and front to back, as shares of the build's bulk where
@@ -389,19 +213,6 @@ const WOUND_PARTS: Record<string, { rx: number; rz: number; span: number; bulk: 
 	shinL: { rx: 0.065, rz: 0.065, span: 0.11, bulk: true },
 	shinR: { rx: 0.065, rz: 0.065, span: 0.11, bulk: true },
 };
-/** The same for the shaped body (gritty look): its surfaces, from `heroShapes.ts`. */
-const SHAPED_WOUND_PARTS: typeof WOUND_PARTS = {
-	head: { rx: 0.11, rz: 0.118, span: 0.06, bulk: false },
-	chest: { rx: 0.175, rz: 0.118, span: 0.12, bulk: true },
-	abs: { rx: 0.124, rz: 0.095, span: 0.07, bulk: true },
-	upperArmL: { rx: 0.054, rz: 0.054, span: 0.08, bulk: true },
-	upperArmR: { rx: 0.054, rz: 0.054, span: 0.08, bulk: true },
-	thighL: { rx: 0.074, rz: 0.074, span: 0.12, bulk: true },
-	thighR: { rx: 0.074, rz: 0.074, span: 0.12, bulk: true },
-	shinL: { rx: 0.06, rz: 0.06, span: 0.1, bulk: true },
-	shinR: { rx: 0.06, rz: 0.06, span: 0.1, bulk: true },
-};
-
 /** The materials a body is made of. */
 interface Suit {
 	primary: BodyMaterial;
@@ -420,7 +231,11 @@ interface Suit {
 export class HeroRig {
 	readonly root = new THREE.Group();
 	readonly materials: BodyMaterial[] = [];
-	private readonly parts: Record<string, THREE.Mesh> = {};
+	private readonly parts: Record<string, THREE.Object3D> = {};
+	/** The body itself, in the gritty look: the parts are only where its joints are. */
+	private readonly body: HeroBody | null = null;
+	/** What a named opponent wears over it, in the comic one. (In the gritty it's part of the body. Nobody else has any: see `wornOf`.) */
+	private worn: HeroBody | null = null;
 
 	/** Where the head is drawn, in the world (a movie's close-up looks it in the eye). */
 	headAt(out: THREE.Vector3): THREE.Vector3 {
@@ -445,39 +260,70 @@ export class HeroRig {
 		fist.getWorldPosition(at);
 		dir.set(0, 1, 0).applyQuaternion(fist.getWorldQuaternion(this.qWorld)).normalize();
 		const off = this.chestForward(this.v).multiplyScalar(0.8);
-		const out = this.w.set(-0.45, 0, 0).applyQuaternion(this.qWorld);
+		const out = this.w.set(-0.45, 0, 0).applyQuaternion(this.part("chest").getWorldQuaternion(this.qWorld));
 		off.add(out).setY(off.y + 0.75);
 		off.addScaledVector(dir, -off.dot(dir));
 		if (off.lengthSq() < 1e-6) return;
 		dir.multiplyScalar(Math.cos(lean)).addScaledVector(off.normalize(), Math.sin(lean)).normalize();
 	}
 
-	/** The lenses over the eyes (gritty look), which a movie can light from behind. */
-	private lens: THREE.MeshStandardNodeMaterial | null = null;
+	/** What moves in their face (gritty look): lids over the lenses, which a movie can light from behind, and the mouth. */
+	private features: HeroFace | null = null;
+	private expression: Readonly<Expression> | null = null;
 
 	/** Light in the eyes: how bright (0: none), and of what colour. (Only uniforms change.) */
 	light(level: number, hex: number): void {
-		if (!this.lens) return;
-		// (Lit white as ever; a movie lights them in a colour of its own, brighter.)
-		this.lens.emissive.setHex(level > 0 ? hex : EYE_WHITE);
-		this.lens.emissiveIntensity = EYES_LIT + level * EYES;
+		this.features?.shine(level, hex);
+	}
+
+	/** Look like this, from when they're next put where their joints are. */
+	face(e: Readonly<Expression>): void {
+		this.expression = e;
+	}
+
+	/**
+	 * A line round them in a colour of their side's (`OUTLINES`; null for none): the grade's, told which of the two they
+	 * are, or the ink of a look that has any, black otherwise; `inked`: whether the graphics setting draws that. (Only
+	 * uniforms and what's shown.)
+	 */
+	lineIn(index: number, colour: number | null, inked: boolean): void {
+		// (With no line round them the two are told alike, as they always were: where one's over the other their edges
+		// are smoothed together, and halfway from one to the other's opposite is neither.)
+		this.who.y = index === 1 && colour !== null ? -FIGHTER : FIGHTER;
+		this.ink.color.setHex(colour ?? INK.color.getHex());
+		this.ink.visible = inked || colour !== null;
+		if (this.worn) this.worn.mesh.visible = this.worn.dressed;
+	}
+
+	/** The ink, whether or not it's to be seen now: for warming up (`lineIn` has the say of it again from the next frame). */
+	showInk(): void {
+		this.ink.visible = true;
+		if (this.worn) this.worn.mesh.visible = true;
 	}
 
 	private readonly wounds: THREE.Mesh[] = [];
 	private woundsShown = 0;
 	private readonly bulk: number;
-	private readonly woundParts: typeof WOUND_PARTS;
-	/** How worn the suit is (gritty look): dust, scuffs and blood, 0..1. */
-	private readonly wear = uniform(0);
+	/**
+	 * What all they've got on is told of them (gritty look): how worn it is, with dust, scuffs and blood (0 to 1); and which
+	 * of the two they are, as the grade's told it (see `FIGHTER`), as the same body can be either.
+	 */
+	readonly who: Wearer = wearer();
+	/** The second of those, for whatever of them isn't in a suit's material (see `asFighter`). */
+	readonly side = uniform(this.who).y as THREE.Node<"float">;
+	/** The ink round them, in a look that draws it: their own, as it can be put in their side's colour (`lineIn`). */
+	private readonly ink = INK.clone();
 
 	// Scratch objects so apply() allocates nothing.
-	private readonly qBody = new THREE.Quaternion();
+	private readonly qLimb = new THREE.Quaternion();
 	private readonly qPelvis = new THREE.Quaternion();
 	private readonly qSpine = new THREE.Quaternion();
 	private readonly qChest = new THREE.Quaternion();
 	private readonly qHead = new THREE.Quaternion();
 	private readonly qWorld = new THREE.Quaternion();
 	private readonly joints: Joints = newJoints();
+	/** The way each palm faces, as far as it's turned to something. */
+	private readonly palms = { L: new THREE.Vector3(), R: new THREE.Vector3() };
 	/** Where the elbows and knees were last placed (they have no part of their own: the arm and leg bend there). */
 	private readonly bends: Record<"elbowL" | "elbowR" | "kneeL" | "kneeR", THREE.Vector3> = {
 		elbowL: new THREE.Vector3(),
@@ -487,24 +333,20 @@ export class HeroRig {
 	};
 	private readonly v = new THREE.Vector3();
 	private readonly w = new THREE.Vector3();
-	private readonly ax = new THREE.Vector3();
-	private readonly ay = new THREE.Vector3();
-	private readonly az = new THREE.Vector3();
-	private readonly basis = new THREE.Matrix4();
 
 	constructor(hero: HeroLook) {
 		this.bulk = hero.bulk;
-		const pbr = look().shading === "pbr";
-		this.woundParts = pbr ? SHAPED_WOUND_PARTS : WOUND_PARTS;
-		if (pbr) this.shaped(hero);
-		else this.simple(hero);
 		this.root.name = "hero";
+		if (look().shading === "pbr") {
+			this.body = this.shaped(hero);
+			return;
+		}
+		// (The comic look's hands are mitts: always fists.)
+		this.joints.opens = [false, false];
+		this.simple(hero);
 
 		// Wounds: made now and kept out of sight, so showing one costs nothing.
-		const gore = look().blood;
-		const blood = gore.lit
-			? asFighter(new THREE.MeshStandardNodeMaterial({ color: gore.stain, roughness: gore.roughness }))
-			: new THREE.MeshBasicMaterial({ color: 0x7c0d11 });
+		const blood = new THREE.MeshBasicMaterial({ color: 0x7c0d11 });
 		const blot = new THREE.SphereGeometry(1, 8, 6);
 		for (let i = 0; i < MAX_WOUNDS; i++) {
 			const wound = new THREE.Mesh(blot, blood);
@@ -516,42 +358,50 @@ export class HeroRig {
 	}
 
 	private mat(color: number, options?: BodyOptions): BodyMaterial {
-		const m = asFighter(bodyMaterial(color, options));
+		const m = asFighter(bodyMaterial(color, options), this.side);
 		this.materials.push(m);
 		return m;
 	}
 
-	/** The comic look's body: simple shapes, toon-shaded and inked. */
+	/** The comic look's body: simple shapes, toon-shaded and inked, with what's drawn on their suit laid on them. */
 	private simple(hero: HeroLook): void {
 		const mat = (color: number) => this.mat(color);
+		const drawn = hero.suit ? { pattern: hero.suit.pattern, inks: hero.suit.inks.comic.body } : null;
+		const suit = (color: number) => {
+			const m = flatSuit({ color, drawn });
+			this.materials.push(m);
+			return m;
+		};
 		const { primary, secondary, accent, skin }: Suit = {
-			primary: mat(hero.primary),
-			secondary: mat(hero.secondary),
+			primary: suit(hero.primary),
+			secondary: suit(hero.secondary),
 			accent: mat(hero.accent),
 			skin: mat(hero.skin),
 		};
 		const b = hero.bulk;
 
-		const capsule = (name: string, radius: number, length: number, m: THREE.Material) =>
-			this.add(name, new THREE.CapsuleGeometry(radius, length, 4, 12), m);
-		const sphere = (name: string, radius: number, m: THREE.Material) =>
-			this.add(name, new THREE.SphereGeometry(radius, 16, 12), m);
+		const capsule = (radius: number, length: number) => new THREE.CapsuleGeometry(radius, length, 4, 12);
+		const sphere = (radius: number) => new THREE.SphereGeometry(radius, 16, 12);
 
-		// Torso: tapered and flattened front to back.
-		const chestGeo = new THREE.CylinderGeometry(0.2 * b, 0.15 * b, 0.36, 16);
-		chestGeo.scale(1, 1, 0.68);
-		this.add("chest", chestGeo, primary);
+		// Torso: tapered and flattened front to back. (How high off the ground the middle of each of its shapes is, stood straight.)
+		const trunk = (name: string, geo: THREE.BufferGeometry, high: number, m: THREE.Material) =>
+			this.add(
+				name,
+				laidOn(geo, "trunk", (x, y, z) => [Math.atan2(x, z), high + y]),
+				m,
+			);
+		trunk("chest", chestDrum(b), PELVIS + BODY.chest + 0.04, primary);
 		const absGeo = new THREE.CylinderGeometry(0.15 * b, 0.15 * b, 0.2, 14);
 		absGeo.scale(1, 1, 0.7);
-		this.add("abs", absGeo, primary);
+		trunk("abs", absGeo, PELVIS + 0.12, primary);
 		const pelvisGeo = new THREE.SphereGeometry(0.17 * b, 16, 10);
 		pelvisGeo.scale(1, 0.62, 0.72);
-		this.add("pelvis", pelvisGeo, secondary);
+		trunk("pelvis", pelvisGeo, PELVIS, secondary);
 		const belt = new THREE.Mesh(new THREE.CylinderGeometry(0.16 * b, 0.16 * b, 0.05, 16), accent);
 		belt.scale.z = 0.72;
 		belt.position.y = 0.06;
 		this.parts.pelvis?.add(belt);
-		outline(belt);
+		outline(belt, BODY_LINE, this.ink);
 
 		const emblem = new THREE.Mesh(
 			new THREE.PlaneGeometry(0.16 * b, 0.16 * b),
@@ -560,249 +410,129 @@ export class HeroRig {
 		emblem.position.set(0, 0.04, 0.2 * b * 0.68 * 0.93 + 0.004);
 		this.parts.chest?.add(emblem);
 
-		capsule("neck", 0.05 * b, 0.08, skin);
+		// What a named opponent wears, each stuff of it in the colour the look has for that. (In plain colours, not a suit's
+		// material: nothing's ever drawn on it, and there's no shader made ready for one that bends as this does.)
+		const made = wornOf(hero.gear);
+		const cloth = hero.cape?.color ?? hero.secondary;
+		const plates = hero.gear?.plates?.color ?? hero.secondary;
+		const colours: Partial<Record<Stuff, number>> = {
+			body: hero.primary,
+			accent: hero.accent,
+			skin: hero.skin,
+			cloak: cloth,
+			lining: hero.cape?.lining,
+			iron: plates,
+		};
+		const stuffs = made.skin.runs.map(({ stuff }) => [stuff, mat(colours[stuff] ?? hero.secondary)] as const);
+		this.worn = new HeroBody(made, b, Object.fromEntries(stuffs), inked() ? this.ink : null);
+		this.root.add(this.worn.mesh);
+
+		this.add("neck", capsule(0.05 * b, 0.08), skin);
+		const kind = hero.gear?.head ?? (hero.hood ? "hood" : "cowl");
+		// (Nothing's drawn on their head, nor on their shoes.)
+		const dark = mat(hero.secondary);
+		const r = BODY.headRadius * (hero.gear?.snug ?? 1);
 		// (In a hood, the face is in its shadow.)
-		sphere("head", BODY.headRadius, hero.hood ? secondary : skin);
-		// Mask over the top of the head, with eye slits; or a hood over all of it but the face, in the scarf's cloth.
-		const mask = new THREE.Mesh(
-			hero.hood
-				? hoodShell(BODY.headRadius * 1.04)
-				: new THREE.SphereGeometry(BODY.headRadius * 1.04, 16, 10, 0, Math.PI * 2, 0, Math.PI * 0.56),
-			hero.hood ? mat(hero.cape?.color ?? hero.secondary) : secondary,
-		);
-		this.parts.head?.add(mask);
-		outline(mask, 0.006);
+		this.add("head", sphere(r), kind === "cowl" ? skin : dark);
+		const over = (geo: THREE.BufferGeometry, m: THREE.Material, line = 0) => {
+			const mesh = new THREE.Mesh(geo, m);
+			this.parts.head?.add(mesh);
+			if (line > 0) outline(mesh, line, this.ink);
+		};
+		// A cowl over all of the head but the jaw, with eye slits; or a hood over all of it but the face, in the scarf's cloth.
+		if (kind === "cowl") over(headShell(r * 1.04, false), dark, 0.006);
+		else if (kind === "hood") over(headShell(r * 1.04, true), mat(cloth), 0.006);
+		else if (kind === "mask") {
+			// All of it, with a stripe through the eyes.
+			over(new THREE.SphereGeometry(r * 1.04, 24, 18), dark, 0.006);
+			over(new THREE.CylinderGeometry(r * 1.06, r * 1.06, 0.034, 20, 1, true, -1, 2).translate(0, 0.015, 0), accent);
+		} else {
+			// Square and flat-topped, with a cross on the front of it.
+			over(new THREE.BoxGeometry(r * 2.1, r * 2.35, r * 2.15).translate(0, r * 0.05, 0), mat(plates), 0.008);
+			over(new THREE.BoxGeometry(r * 2.14, 0.04, r * 2.19).translate(0, 0.015, 0), accent);
+			over(new THREE.BoxGeometry(0.036, r * 2.37, 0.02).translate(0, r * 0.05, r * 1.075), accent);
+		}
 		const eyeMat = new THREE.MeshBasicMaterial({ color: 0xffffff });
+		const front = kind === "helm" ? 1.09 : kind === "mask" ? 1.02 : 0.98;
 		for (const side of [-1, 1]) {
 			const eye = new THREE.Mesh(new THREE.BoxGeometry(0.045, 0.018, 0.02), eyeMat);
-			eye.position.set(side * 0.042, 0.015, BODY.headRadius * 0.98);
+			eye.position.set(side * 0.042, 0.015, r * front);
 			eye.rotation.z = side * -0.25;
 			this.parts.head?.add(eye);
 		}
 
 		for (const s of ["L", "R"]) {
-			sphere(`shoulder${s}`, 0.075 * b, primary);
-			capsule(`upperArm${s}`, 0.058 * b, BODY.upperArm - 0.08, primary);
-			capsule(`forearm${s}`, 0.052 * b, BODY.forearm - 0.12, secondary);
-			sphere(`fist${s}`, 0.062 * b, secondary);
-			capsule(`thigh${s}`, 0.08 * b, BODY.thigh - 0.1, primary);
-			capsule(`shin${s}`, 0.065 * b, BODY.shin - 0.1, secondary);
+			// Down each limb, from the shoulder or the hip to the middle of each of its shapes. (A limb's own y goes down it, and
+			// its front is away from its z; x is to their left, which is the outside of the left one.)
+			const out = s === "L" ? 1 : -1;
+			const limb = (name: string, part: "arm" | "leg", geo: THREE.BufferGeometry, down: number, m: THREE.Material) =>
+				this.add(
+					name + s,
+					laidOn(geo, part, (x, y, z) => [Math.atan2(x * out, -z), down + y]),
+					m,
+				);
+			const { upperArm, forearm, thigh, shin } = BODY;
+			this.add(
+				`shoulder${s}`,
+				laidOn(sphere(0.075 * b), "arm", (x, y, z) => [Math.atan2(x * out, z), -y]),
+				primary,
+			);
+			limb("upperArm", "arm", capsule(0.058 * b, upperArm - 0.08), upperArm / 2, primary);
+			limb("forearm", "arm", capsule(0.052 * b, forearm - 0.12), upperArm + (forearm - 0.05) / 2, secondary);
+			limb("fist", "arm", sphere(0.062 * b), upperArm + forearm, secondary);
+			limb("thigh", "leg", capsule(0.08 * b, thigh - 0.1), thigh / 2, primary);
+			limb("shin", "leg", capsule(0.065 * b, shin - 0.1), thigh + shin / 2, secondary);
 			const footGeo = new THREE.BoxGeometry(0.1 * b, 0.07, 0.22);
 			footGeo.translate(0, -0.045, 0.05);
-			this.add(`foot${s}`, footGeo, secondary);
+			this.add(`foot${s}`, footGeo, dark);
 		}
 	}
 
 	/**
-	 * The gritty look's body: shaped parts (each inside the simple shape it
-	 * stands for, so inside what clearance checks), a suit of woven cloth,
-	 * leather gloves, boots and cowl, plate pads and fittings, and the
-	 * fight's grime on all of it.
+	 * The gritty look's body: one skin over all of the joints (see `HeroBody`), in a suit of woven cloth, leather gauntlets
+	 * and boots, a cowl or a hood, and the fight's grime on all of it. Whatever's asked about a part of it is answered by
+	 * something with no shape, at the joint.
 	 */
-	private shaped(hero: HeroLook): void {
-		const g = hero.gritty;
-		const tone = g ?? hero;
-		// (Colours authored for the comic look are muted for this one; the gritty look's own are used as they are.)
-		const own = (c: number, mute = 1) => (g !== undefined ? c : muted(c, mute));
-		const b = hero.bulk;
-		const cut = SUIT_CUTS[hero.emblem];
-		const rim = bodyRim();
-		const primary = own(tone.primary);
-		const second = own(tone.secondary);
-		const trim = own(tone.accent, 0.6);
-		const skinTone = own(tone.skin, 0.25);
-		const suit = (spec: SuitSpec) => {
-			const m = asFighter(suitMaterial(spec, this.wear, rim));
+	private shaped(hero: HeroLook): HeroBody {
+		const whole = bodyOf(hero.emblem, hero.gear);
+		const { runs } = whole.skin;
+		const made = stuffsOf(hero);
+		// (Their lids are of whatever it is they've got round their eyes.)
+		const mask = (["iron", "veil", "cowl"] as const).find((s) => runs.some((r) => r.stuff === s)) ?? "cowl";
+		this.features = new HeroFace(shade(made[mask].spec.color, 0.5), shade(made.skin.spec.color, 0.3));
+		const stuffs: Partial<Record<Stuff, THREE.Material>> = { lens: asFighter(this.features.material, this.side) };
+		for (const { stuff } of runs) {
+			if (stuff === "lens") continue;
+			const { spec, ...worn } = made[stuff];
+			const m = suitMaterial({ spec, who: this.who, body: worn });
+			m.name = stuff;
 			this.materials.push(m);
-			return m;
-		};
-		const thread = cut.topstitch ? blend(trim, primary, 0.25) : blend(primary, 0xd8d4c8, 0.22);
-		const sewn = { color: thread, strength: cut.topstitch ? 0.9 : 0.6 };
-		const leatherLayer = layer("leather", 2.5, [0.36, 0.62], 0.14, 0.14, 0.12);
-		const gripLayer = layer("grip", 9, [0.75, 0.95], 0.7, 0.12, 0.45);
-		const plateLayer = layer(cut.pad, cut.pad === "scale" ? 14 : 3, [0.28, 0.6], 0.6, 0.3, 0.45);
-		// The suit: its cloth, panels down the sides, and plates where the hero has them.
-		const body = suit({
-			...plainSpec(primary, cut.cloth),
-			sheen: cut.sheen,
-			panel: { width: cut.panel, color: blend(second, primary, 0.18), layer: cut.panelLayer },
-			pipe: { width: cut.pipe, color: trim },
-			alt: {
-				on: cut.plates,
-				color: blend(shade(primary, 0.7), second, 0.25),
-				layer: layer("scale", 16, [0.3, 0.55], 0.75, 0.3, 0.45),
-				metalness: 0.12,
-				raised: 0.0022,
-				// (In rows to go with the stomach's blocks: see `absCarve`.)
-				rows: 0.062,
-				gap: 0.007,
-			},
-			stitch: sewn,
-			worn: { roughness: 0.95, metalness: 0, amount: 1 },
-			rips: 1,
-			sweat: 1,
-		});
-		// Trunks and the neck: the trim's colour, in the suit's cloth.
-		const trunks = suit({
-			...plainSpec(second, cut.cloth),
-			sheen: cut.sheen,
-			stitch: sewn,
-			worn: { roughness: 0.95, metalness: 0, amount: 1 },
-			dirt: 1.1,
-			rips: 0.8,
-			sweat: 0.6,
-		});
-		// Gloves, gauntlets and boots: leather, with rubber grips (palms, a guard down the forearm, toe cap, heel).
-		const leather = suit({
-			...plainSpec(second, leatherLayer),
-			metalness: 0.02,
-			sheen: 0.06,
-			alt: {
-				on: true,
-				color: shade(blend(second, 0x141414, 0.6), 0.9),
-				layer: gripLayer,
-				metalness: 0,
-				raised: 0.0012,
-				rows: 0,
-				gap: 0,
-			},
-			stitch: { color: blend(second, 0xbdb6a6, 0.3), strength: 0.7 },
-			worn: { roughness: 0.25, metalness: 0.02, amount: 1 },
-			dirt: 1.15,
-			rips: 0.3,
-		});
-		// The cowl: the same leather, a seam over the top.
-		const cowl = suit({
-			...plainSpec(second, leatherLayer),
-			metalness: 0.02,
-			sheen: 0.06,
-			panel: { width: 0.004, color: second, layer: leatherLayer },
-			stitch: { color: blend(second, 0xbdb6a6, 0.25), strength: 0.6 },
-			worn: { roughness: 0.25, metalness: 0.02, amount: 1 },
-			dirt: 1.1,
-		});
-		// Pads: plate (smooth or moulded) in the trim's colour, the paint rubbed through to metal.
-		const armour = suit({
-			...plainSpec(second, plateLayer),
-			metalness: 0.25,
-			worn: { roughness: 0.3, metalness: 0.85, amount: 1 },
-			dirt: 0.9,
-		});
-		// Fittings (belt, buckle): a dull metal in the accent, scratched bright.
-		const accent = suit({
-			...plainSpec(trim, layer("plate", 4.8, [0.3, 0.6], 0.6, 0.3, 0.45)),
-			metalness: 0.55,
-			worn: { roughness: 0.22, metalness: 0.95, amount: 0.8 },
-			dirt: 0.8,
-		});
-		const skin = suit({
-			...plainSpec(skinTone, layer("rubber", 9, [0.45, 0.62], 0.25, 0.12, 0.1)),
-			metalness: 0,
-			dirt: 0.7,
-			sweat: 1,
-		});
-		const sole = suit({
-			...plainSpec(0x1c1c1b, layer("rubber", 6, [0.7, 0.95], 0.6, 0.2, 0.4)),
-			rim: 0,
-			dirt: 1.2,
-		});
-
-		const add = (
-			name: string,
-			geo: THREE.BufferGeometry,
-			part: SuitPart,
-			m: THREE.Material | THREE.Material[],
-			side = 1,
-		) => this.add(name, paintSuit(geo, part, b, side), m);
-		const fitted = (geo: THREE.BufferGeometry, part: SuitPart, m: THREE.Material, side = 1) => {
-			const mesh = new THREE.Mesh(paintSuit(geo, part, b, side), m);
-			mesh.castShadow = true;
-			return mesh;
-		};
-
-		add("chest", chestShape(b), "chest", body);
-		add("abs", waistShape(b), "abs", body);
-		add("pelvis", hipsShape(b), "hips", trunks);
-		const belt = fitted(beltShape(b), "belt", accent);
-		belt.position.y = 0.06;
-		this.parts.pelvis?.add(belt);
-
-		// The emblem: a badge on the chest, following its curve, its edge raised.
-		const size = 0.15 * b;
-		const emblem = new THREE.Mesh(emblemPatch(b, size, 0.05), asFighter(emblemMaterial(hero.emblem, trim, second)));
-		emblem.name = "emblem";
-		this.parts.chest?.add(emblem);
-
-		add("neck", neckShape(b), "neck", trunks);
-		// The head: a cowl over the skull, brow and eyes, the eyes lit white; the jaw bare.
-		this.lens = asFighter(
-			new THREE.MeshStandardNodeMaterial({
-				color: EYE_WHITE,
-				emissive: EYE_WHITE,
-				emissiveIntensity: EYES_LIT,
-				roughness: 0.2,
-			}),
-		);
-		// (A hood is the scarf's cloth, hemmed round the face: see `HeroLook.hood`.)
-		const scarf = own((g ? g.cape?.color : hero.cape?.color) ?? tone.secondary, 1.1);
-		const hood = hero.hood
-			? suit({
-					...plainSpec(scarf, cut.cape),
-					sheen: 0.2,
-					panel: { width: 0.004, color: scarf, layer: cut.cape },
-					alt: {
-						on: true,
-						color: shade(scarf, 0.82),
-						layer: cut.cape,
-						metalness: 0,
-						raised: 0.0015,
-						rows: 0,
-						gap: 0,
-					},
-					stitch: { color: shade(scarf, 0.7), strength: 0.7 },
-					worn: { roughness: 0.95, metalness: 0, amount: 0.6 },
-					rips: 0.6,
-				})
-			: null;
-		add(
-			"head",
-			headShape(hero.hood),
-			hero.hood ? "hood" : "head",
-			hood ? [cowl, skin, this.lens, hood] : [cowl, skin, this.lens],
-		);
-
-		for (const [s, side] of [
-			["L", 1],
-			["R", -1],
-		] as const) {
-			const shoulder = add(`shoulder${s}`, shoulderShape(b), "shoulder", body, side);
-			shoulder.add(fitted(shoulderPad(b, side), "shoulderPad", armour, side));
-			add(`upperArm${s}`, upperArmShape(b), "upperArm", body, side);
-			const forearm = add(`forearm${s}`, forearmShape(b), "forearm", leather, side);
-			// (The elbow is (forearm − 0.05) / 2 behind the forearm's middle; its point faces +z.)
-			forearm.add(fitted(jointPad(0.054 * b, -(BODY.forearm - 0.05) / 2, 1), "elbowPad", armour, side));
-			// (The thumb on the inside: +x is the body's left, so the right hand's is at +x.)
-			add(`fist${s}`, gloveShape(b, -side), "fist", leather, side);
-			add(`thigh${s}`, thighShape(b), "thigh", body, side);
-			const shin = add(`shin${s}`, shinShape(b), "shin", [body, leather], side);
-			// (The knee is half the shin above its middle; its front faces −z.)
-			shin.add(fitted(jointPad(0.069 * b, -BODY.shin / 2, -1), "kneePad", armour, side));
-			add(`foot${s}`, bootShape(b), "foot", [leather, sole], side);
+			stuffs[stuff] = m;
 		}
+		const body = new HeroBody(whole, hero.bulk, stuffs);
+		this.root.add(body.mesh);
+		if (body.shadow) this.root.add(body.shadow);
+		for (const name of ["pelvis", "abs", "chest", "neck", "head"]) this.at(name);
+		for (const s of ["L", "R"])
+			for (const name of ["shoulder", "upperArm", "forearm", "fist", "thigh", "shin", "foot"]) this.at(name + s);
+		return body;
 	}
 
-	/** How worn the suit is, as a node (for what else they wear: the cape). */
-	get wearNode(): THREE.Node<"float"> {
-		return this.wear;
+	/** Somewhere on the body with nothing drawn there: a part of it, for whoever asks where that is. */
+	private at(name: string): void {
+		const o = new THREE.Object3D();
+		o.name = name;
+		this.parts[name] = o;
+		this.root.add(o);
 	}
 
 	/** Wear on the suit (gritty look): 0 new, 1 as filthy and bloodied as it gets. Only a uniform changes. */
 	set grime(amount: number) {
-		this.wear.value = Math.max(0, Math.min(1, amount));
+		this.who.x = Math.max(0, Math.min(1, amount));
 	}
 
 	get grime(): number {
-		return this.wear.value;
+		return this.who.x;
 	}
 
 	/** How many wounds are showing. */
@@ -817,8 +547,16 @@ export class HeroRig {
 	 * @param height how high up the body the blow landed (metres above the feet, standard size)
 	 * @param fromX,fromZ the way to whoever struck, in the body's own frame (x left, z forward)
 	 * @param damage health points lost
+	 * @param weight how heavy it was (0 to 1: `showWeight`)
 	 */
-	wound(height: number, fromX: number, fromZ: number, damage: number, random: () => number = Math.random): void {
+	wound(
+		height: number,
+		fromX: number,
+		fromZ: number,
+		damage: number,
+		weight: number,
+		random: () => number = Math.random,
+	): void {
 		const side = fromX >= 0 ? "L" : "R";
 		const name =
 			height > 1.45
@@ -832,6 +570,13 @@ export class HeroRig {
 						: height > 0.48
 							? `thigh${side}`
 							: `shin${side}`;
+		if (this.body) {
+			const angle = Math.atan2(fromX, fromZ) + (random() - 0.5) * 1.2;
+			const spot = name.replace(/[LR]$/, "").replace("upperArm", "arm") as Spot;
+			this.body.mark(spot, side === "L", random(), Math.sin(angle), Math.cos(angle), markOf(weight, random));
+			this.woundsShown++;
+			return;
+		}
 		const size = 0.022 + Math.min(0.07, damage / 2200);
 		if (this.woundsShown >= MAX_WOUNDS) {
 			const old = this.wounds[Math.floor(random() * MAX_WOUNDS)] as THREE.Mesh;
@@ -839,7 +584,7 @@ export class HeroRig {
 			if (Math.max(old.scale.x, old.scale.y) < WOUND_MOST) old.scale.multiplyScalar(1.12);
 			return;
 		}
-		const spot = this.woundParts[name] as (typeof WOUND_PARTS)[string];
+		const spot = WOUND_PARTS[name] as (typeof WOUND_PARTS)[string];
 		const mesh = this.wounds[this.woundsShown++] as THREE.Mesh;
 		const wide = spot.bulk ? this.bulk : 1;
 		// On the part's surface, toward whoever struck (give or take), somewhere along its length.
@@ -860,22 +605,24 @@ export class HeroRig {
 			w.visible = false;
 			this.root.add(w);
 		}
+		this.body?.heal();
 		this.woundsShown = 0;
 	}
 
 	private add(name: string, geo: THREE.BufferGeometry, m: THREE.Material | THREE.Material[]): THREE.Mesh {
 		const mesh = new THREE.Mesh(geo, m);
 		mesh.castShadow = true;
+		if (SHADOWED.test(name)) plainShadow(mesh);
 		mesh.name = name;
 		this.parts[name] = mesh;
 		this.root.add(mesh);
 		// Inked round the edges, comic-book style.
-		outline(mesh);
+		outline(mesh, BODY_LINE, this.ink);
 		return mesh;
 	}
 
-	private part(name: string): THREE.Mesh {
-		return this.parts[name] as THREE.Mesh;
+	private part(name: string): THREE.Object3D {
+		return this.parts[name] as THREE.Object3D;
 	}
 
 	/**
@@ -898,6 +645,15 @@ export class HeroRig {
 		return this.part(name).getWorldPosition(out);
 	}
 
+	/**
+	 * The middle of what's in a hand, in the world: so far in front of the palm (metres, a body of ordinary size) of one
+	 * that's turned to it, and in the middle of any other.
+	 */
+	inHand(side: "L" | "R", before: number, out: THREE.Vector3): THREE.Vector3 {
+		out.copy(this.part(`fist${side}`).position).addScaledVector(this.palms[side], FIST * this.bulk + before);
+		return this.root.localToWorld(out);
+	}
+
 	/** The way the chest faces, in the world. */
 	chestForward(out: THREE.Vector3): THREE.Vector3 {
 		return out.set(0, 0, 1).applyQuaternion(this.part("chest").getWorldQuaternion(this.qWorld));
@@ -908,14 +664,26 @@ export class HeroRig {
 		this.applyJoints(solveSkeleton(p, this.bulk, this.joints));
 	}
 
+	/** What they wear out of whatever's in its way, with the rig drawn at `at`: once its joints are where they'll be drawn. */
+	keepOut(at: Readonly<CapePlace>, clearance: Clearance): void {
+		(this.body ?? this.worn)?.keepOut(at, clearance);
+	}
+
 	/** Place every part from already-solved joints. */
 	applyJoints(j: Readonly<Joints>): void {
+		if (this.body) {
+			const { bones } = this.body;
+			const e = this.expression;
+			if (e) bones.face(e.jaw, e.teeth);
+			this.body.pose(j);
+			if (e) this.features?.wear(e, bones.apart);
+		}
+		if (this.worn?.dressed) this.worn.pose(j);
 		const q = (r: Readonly<Q>, out: THREE.Quaternion) => out.set(r[0], r[1], r[2], r[3]);
 		const qPelvis = q(j.qPelvis, this.qPelvis);
 		const qSpine = q(j.qSpine, this.qSpine);
 		const qChest = q(j.qChest, this.qChest);
 		const qHead = q(j.qHead, this.qHead);
-		const qBody = q(j.qBody, this.qBody);
 		const at = (p: V) => this.v.set(p.x, p.y, p.z);
 		this.set("pelvis", at(j.pelvis), qPelvis);
 		this.set("abs", at(j.abs), qSpine);
@@ -934,22 +702,20 @@ export class HeroRig {
 			const elbow = s === "L" ? j.elbowL : j.elbowR;
 			const fist = s === "L" ? j.fistL : j.fistR;
 			this.set(`shoulder${s}`, at(shoulder), qChest);
-			this.bone(`upperArm${s}`, shoulder, elbow, qChest);
-			this.bone(`forearm${s}`, elbow, fist, qChest, 0.05);
-			// The fist turned with the forearm (the glove's knuckles lead, its thumb on the inside).
-			const hand = this.part(`fist${s}`);
-			hand.position.set(fist.x, fist.y, fist.z);
-			this.frame(hand.quaternion, this.ay.set(fist.x - elbow.x, fist.y - elbow.y, fist.z - elbow.z), qChest);
+			this.bone(`upperArm${s}`, shoulder, elbow, s === "L" ? j.qArmL : j.qArmR);
+			this.bone(`forearm${s}`, elbow, fist, s === "L" ? j.qForeL : j.qForeR, 0.05);
+			// (The glove's knuckles lead, along the forearm.)
+			this.set(`fist${s}`, at(fist), q(s === "L" ? j.qFistL : j.qFistR, this.qLimb));
+			const { palm, sure } = j.hands[s === "L" ? 0 : 1];
+			this.palms[s].set(palm.x, palm.y, palm.z).multiplyScalar(sure);
 			const hip = s === "L" ? j.hipL : j.hipR;
 			const knee = s === "L" ? j.kneeL : j.kneeR;
 			const ankle = s === "L" ? j.ankleL : j.ankleR;
 			this.bends[`elbow${s}`].set(elbow.x, elbow.y, elbow.z);
 			this.bends[`knee${s}`].set(knee.x, knee.y, knee.z);
-			this.bone(`thigh${s}`, hip, knee, qBody);
-			this.bone(`shin${s}`, knee, ankle, qBody);
-			const foot = this.part(`foot${s}`);
-			foot.position.set(ankle.x, ankle.y, ankle.z);
-			foot.quaternion.copy(qBody);
+			this.bone(`thigh${s}`, hip, knee, s === "L" ? j.qThighL : j.qThighR);
+			this.bone(`shin${s}`, knee, ankle, s === "L" ? j.qShinL : j.qShinR);
+			this.set(`foot${s}`, at(ankle), q(s === "L" ? j.qFootL : j.qFootR, this.qLimb));
 		}
 	}
 
@@ -959,36 +725,16 @@ export class HeroRig {
 		m.quaternion.copy(q);
 	}
 
-	/**
-	 * Stretch a limb part between two joints, trimmed at the far end by
-	 * `trim`: its y along the limb, its x as near the body's own x (`ref`)
-	 * as that allows, so it doesn't spin about itself as the limb swings.
-	 */
-	private bone(name: string, a: V, b: V, ref: THREE.Quaternion, trim = 0): void {
+	/** Stretch a limb part between two joints, trimmed at the far end by `trim`, turned as the skeleton has it (see limbs.ts). */
+	private bone(name: string, a: V, b: V, turn: Readonly<Q>, trim = 0): void {
 		const m = this.part(name);
-		const dir = this.ay.set(b.x - a.x, b.y - a.y, b.z - a.z);
-		const len = dir.length();
-		const reach = Math.max(0, len - trim) * 0.5;
-		const k = len > 0 ? reach / len : 0;
-		m.position.set(a.x + dir.x * k, a.y + dir.y * k, a.z + dir.z * k);
-		this.frame(m.quaternion, dir, ref);
-	}
-
-	/** A turn whose y is along `along` (any length) and whose x is the nearest to `ref`'s x square to it. */
-	private frame(out: THREE.Quaternion, along: THREE.Vector3, ref: THREE.Quaternion): void {
-		const y = along.lengthSq() > 1e-12 ? along.normalize() : along.set(0, 1, 0);
-		const x = this.ax.set(1, 0, 0).applyQuaternion(ref);
-		x.addScaledVector(y, -x.dot(y));
-		if (x.lengthSq() < 1e-6) {
-			// (Along the body's own x: use its forward instead.)
-			x.set(0, 0, 1)
-				.applyQuaternion(ref)
-				.addScaledVector(y, -this.az.set(0, 0, 1).applyQuaternion(ref).dot(y));
-		}
-		x.normalize();
-		const z = this.az.crossVectors(x, y);
-		this.basis.makeBasis(x, y, z);
-		out.setFromRotationMatrix(this.basis);
+		const x = b.x - a.x;
+		const y = b.y - a.y;
+		const z = b.z - a.z;
+		const len = Math.hypot(x, y, z);
+		const k = len > 0 ? (Math.max(0, len - trim) * 0.5) / len : 0;
+		m.position.set(a.x + x * k, a.y + y * k, a.z + z * k);
+		m.quaternion.set(turn[0], turn[1], turn[2], turn[3]);
 	}
 
 	/** Flash the whole body (hits) or tint it (parries); 0 turns it off. */

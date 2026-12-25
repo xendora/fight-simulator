@@ -3,6 +3,9 @@ body {
 	margin: 0;
 	height: 100%;
 	overflow: hidden;
+	/* (On a phone: not dragged down to load the page again, nor zoomed in on by two taps in a fight.) */
+	overscroll-behavior: none;
+	touch-action: manipulation;
 	background: #1b1e24;
 	font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
 }
@@ -40,7 +43,7 @@ body {
 	padding: 4px 8px;
 	background: rgb(0 0 0 / 45%);
 	color: #e6edf3;
-	font-size: 12px;
+	font-size: 14px;
 	border-radius: 4px;
 	pointer-events: none;
 }
@@ -92,12 +95,40 @@ body {
 	display: none;
 }
 
+/*
+ * How big everything written is, and what's left of the window at that size: the length of a hundredth of it, each way
+ * (see src/ui/size.ts, which sets them, and the classes that say how short, thin or wide that is).
+ */
+:root {
+	--size: 1;
+	--vw: 1vw;
+	--vh: 1vh;
+}
+
+#hud,
+.menu,
+.help,
+.quiet,
+.touch-pause {
+	zoom: var(--size);
+}
+
 #hud {
+	/* What sizes go by where they grow with the window: a pixel at 1280 × 720, and never so little it can't be read. */
+	--u: clamp(0.72px, var(--size) * min(var(--vh) / 7.2, var(--vw) / 12.8), 3px);
+	/* How far up from the foot of the picture what's along it starts. */
+	--foot: calc(44 * var(--u));
+
 	position: fixed;
 	inset: 0;
 	pointer-events: none;
 	font-family: "Arial Black", Impact, system-ui, sans-serif;
 	color: #fff;
+}
+
+/* (Training has a line of its own there.) */
+body:has(#help:not([hidden])) #hud {
+	--foot: max(76px, calc(44 * var(--u)));
 }
 
 .hud-bars {
@@ -107,11 +138,13 @@ body {
 	transform: translateX(-50%);
 	display: flex;
 	gap: 40px;
-	width: min(900px, 80vw);
+	width: min(900px, 80 * var(--vw));
 }
 
 .hud-side {
 	flex: 1;
+	/* (As wide as each other, whatever's said on one of them.) */
+	min-width: 0;
 	display: flex;
 	flex-direction: column;
 	gap: 4px;
@@ -164,7 +197,80 @@ body {
 	background: #e53935;
 }
 
-/* The super meter: a thin bar under the health bar, lit up when it's full. */
+/* Under the health bar: the super meter at its outer end, and what's left of their guard, when it's worn, at the other. */
+.hud-row {
+	position: relative;
+	display: flex;
+	width: 100%;
+}
+
+.hud-side.p2 .hud-row {
+	flex-direction: row-reverse;
+}
+
+/* (Out of the way of the rest: nothing moves for it as it comes and goes.) */
+.hud-guard {
+	position: absolute;
+	inset: 50% 0 auto auto;
+	translate: 0 -50%;
+	display: flex;
+	align-items: center;
+	gap: 6px;
+	width: 32%;
+	font-size: 12px;
+	line-height: 1;
+	letter-spacing: 1px;
+	text-shadow: 1px 1px 0 #000;
+	opacity: 0;
+	transition: opacity 0.35s;
+}
+
+.hud-guard.shown {
+	opacity: 1;
+	transition: none;
+}
+
+.hud-side.p2 .hud-guard {
+	inset: 50% auto auto 0;
+	flex-direction: row-reverse;
+}
+
+.hud-guard-bar {
+	position: relative;
+	flex: 1;
+	height: 9px;
+	background: #1a1c22;
+	border: 2px solid #000;
+	border-radius: 2px;
+	overflow: hidden;
+	transform: skewX(-12deg);
+}
+
+.hud-side.p2 .hud-guard-bar {
+	transform: skewX(12deg) scaleX(-1);
+}
+
+/* (It goes from the clock outward, as the health over it does.) */
+.hud-guard-fill {
+	position: absolute;
+	inset: 0 auto 0 0;
+	width: 100%;
+	background: #7fc4ff;
+}
+
+.hud-guard.low .hud-guard-fill {
+	background: #ff8a3c;
+}
+
+.hud-guard.broke .hud-guard-bar {
+	background: #e53935;
+}
+
+.hud-guard.broke .hud-guard-label {
+	color: #ff8a80;
+}
+
+/* The super meter: a thin bar under the health bar, in parts. Each is lit once it's whole, and all of it when it's full. */
 .hud-super {
 	position: relative;
 	width: 46%;
@@ -180,11 +286,29 @@ body {
 	transform: skewX(12deg) scaleX(-1);
 }
 
-.hud-super-fill {
+.hud-super-fill,
+.hud-super-parts {
 	position: absolute;
 	inset: 0 auto 0 0;
 	width: 0;
+	background: #8a6a24;
+}
+
+.hud-super-parts {
 	background: #f2b632;
+}
+
+/* (Where one part ends and the next begins: there are three, see SUPER.parts.) */
+.hud-super::after {
+	--gap: 2px;
+	--line: linear-gradient(#000 0 0);
+
+	content: "";
+	position: absolute;
+	inset: 0;
+	background:
+		var(--line) calc(100% / 3) 0 / var(--gap) 100% no-repeat,
+		var(--line) calc(200% / 3) 0 / var(--gap) 100% no-repeat;
 }
 
 .hud-super-label {
@@ -206,7 +330,7 @@ body {
 	box-shadow: 0 0 10px #ffd34d;
 }
 
-.hud-super.full .hud-super-fill {
+.hud-super.full .hud-super-parts {
 	background: #ffe27a;
 }
 
@@ -214,7 +338,93 @@ body {
 	display: block;
 }
 
-/* The moves that rest between uses (tear through, thunderclap, super hurl): an icon each, under the bars. */
+/* The opponent, out of the picture: which way they are, at the edge of it (see Hud.pointOut). */
+.hud-foe {
+	position: absolute;
+	left: 50%;
+	top: 50%;
+	width: calc(60 * var(--u));
+	height: calc(60 * var(--u));
+	margin: calc(-30 * var(--u));
+	color: var(--foe, #fff);
+	background: radial-gradient(closest-side, rgb(6 7 8 / 66%) 50%, rgb(6 7 8 / 0%));
+}
+
+.hud-foe svg {
+	display: block;
+	width: 100%;
+	height: 100%;
+	fill: currentcolor;
+	stroke: rgb(6 7 8 / 80%);
+	stroke-width: 1;
+	stroke-linejoin: round;
+}
+
+/* Which key is which, along the foot of a first few fights: each is there until it has been used (see KeyStrip). */
+.hud-keys {
+	position: absolute;
+	left: 50%;
+	bottom: var(--foot);
+	translate: -50% 0;
+	display: flex;
+	gap: calc(24 * var(--u));
+	width: max-content;
+	font-size: max(12px, calc(17 * var(--u)));
+	text-shadow:
+		2px 2px 0 #000,
+		-1px -1px 0 #000;
+}
+
+.hud-keys[hidden] {
+	display: none;
+}
+
+.hud-key {
+	transition: opacity 0.6s;
+}
+
+/* (It keeps its place, so the rest don't move about.) */
+.hud-key.used {
+	opacity: 0;
+}
+
+.hud-key kbd {
+	display: inline-block;
+	min-width: 1.5em;
+	padding: 0 0.45em;
+	margin-right: 0.2em;
+	font: inherit;
+	line-height: 1.5;
+	text-align: center;
+	color: #111;
+	text-shadow: none;
+	background: #ffd34d;
+	border-radius: 4px;
+}
+
+/* Watching a fight again: the same place says so, where it's seen from, and the two buttons that do anything. */
+.hud-watch {
+	white-space: nowrap;
+}
+
+/* (On a touch screen the first is a button, here; and the other's the pause button, up in the corner.) */
+.hud-watch:has(button) {
+	align-items: center;
+}
+
+.hud-watch button {
+	min-height: 44px;
+	padding: 0 18px;
+	font: inherit;
+	color: inherit;
+	background: rgb(9 11 12 / 40%);
+	border: 1.5px solid rgb(236 236 230 / 50%);
+	border-radius: 22px;
+	pointer-events: auto;
+	touch-action: manipulation;
+}
+
+/* The moves that rest between uses (tear through, thunderclap, break-out, super hurl): an icon each, under the bars. */
 .hud-powers {
 	display: flex;
 	gap: 16px;
@@ -253,7 +463,7 @@ body {
 	stroke-linejoin: round;
 }
 
-/* How full the super meter is, rising in the hurl's icon. */
+/* How near the super meter is to what it takes, rising in the icon of whatever needs some of it. */
 .hud-power-fill {
 	position: absolute;
 	inset: auto 0 0;
@@ -330,6 +540,12 @@ body {
 	opacity: 0.5;
 }
 
+/* Resting, but there's a part of the super meter to have it again with: that part, along its foot. */
+.hud-power.pays {
+	border-bottom-color: #f2b632;
+	box-shadow: 0 3px 0 #f2b632;
+}
+
 .hud-power.doing {
 	color: #fff;
 	background: #c9412b;
@@ -355,9 +571,46 @@ body {
 	}
 }
 
+/* Pressed, and it can't be done yet (or at all): it shakes its head. Never a flash. */
+.hud-power.refused {
+	animation: power-refused 0.28s ease-in-out;
+}
+
+.hud-power.refused .hud-power-n {
+	color: #fff;
+}
+
+@keyframes power-refused {
+	20%,
+	60% {
+		transform: translateX(-3px);
+	}
+
+	40%,
+	80% {
+		transform: translateX(3px);
+	}
+}
+
+/* The player, with little left: their bar goes slowly to red and back (or, for those who'd have nothing pulse, stays red). */
+.hud-side.low .hud-fill {
+	animation: health-low 1.6s ease-in-out infinite;
+}
+
+#hud.steady .hud-side.low .hud-fill {
+	animation: health-low 1.6s ease-in-out -0.8s paused;
+}
+
+@keyframes health-low {
+	50% {
+		background-color: var(--low, #ff2d1a);
+	}
+}
+
 .hud-combo {
 	position: absolute;
-	top: 32%;
+	/* (Under the icons, however short the window is.) */
+	top: max(32%, 206px);
 	font-size: 44px;
 	line-height: 1;
 	text-shadow:
@@ -383,7 +636,8 @@ body {
 
 .hud-callout {
 	position: absolute;
-	top: 20%;
+	/* (And this under the score.) */
+	top: max(20%, 128px);
 	width: 100%;
 	text-align: center;
 	font-size: 46px;
@@ -420,6 +674,26 @@ body {
 	opacity: 1;
 }
 
+/* How a round ended: under the two of them, who are the thing to see. */
+.hud-banner.low {
+	top: auto;
+	bottom: 9%;
+	font-size: 96px;
+}
+
+.hud-banner.low.calm {
+	font-size: 72px;
+}
+
+/* A knockout has the picture to itself for a moment (see KO_CLEAR). */
+#hud.hush .hud-callout,
+#hud.hush .hud-calls,
+#hud.hush .hud-toast,
+#hud.hush .hud-turn,
+#hud.hush .hud-prompt {
+	display: none;
+}
+
 .pop {
 	animation: pop 0.22s ease-out;
 }
@@ -442,54 +716,6 @@ body {
 	font-size: 20px;
 	color: #fff;
 	letter-spacing: 0;
-}
-
-.hud-moves {
-	position: absolute;
-	z-index: 10;
-	top: 70px;
-	right: 12px;
-	max-height: calc(100% - 170px);
-	overflow-y: auto;
-	padding: 10px 14px;
-	background: rgb(10 12 18 / 85%);
-	border: 2px solid #000;
-	border-radius: 6px;
-	font-family: ui-sans-serif, system-ui, sans-serif;
-	font-size: 13px;
-	pointer-events: auto;
-	max-width: 560px;
-}
-
-.hud-moves h2 {
-	margin: 0 0 6px;
-	font-size: 18px;
-}
-
-.hud-moves h2 small {
-	font-size: 12px;
-	color: #9aa4b2;
-	font-weight: normal;
-}
-
-.hud-moves p {
-	margin: 0 0 8px;
-	color: #c9d1d9;
-}
-
-.hud-moves td {
-	padding: 2px 10px 2px 0;
-	vertical-align: top;
-}
-
-.hud-moves td.keys {
-	white-space: nowrap;
-	font-family: ui-monospace, Menlo, monospace;
-	color: #ffd34d;
-}
-
-.hud-moves b {
-	color: #4ff3ff;
 }
 
 .hud-combo small em {
@@ -556,7 +782,7 @@ body {
 }
 
 .menu-progress {
-	width: min(420px, 80vw);
+	width: min(420px, 80 * var(--vw));
 	height: 8px;
 	margin: 18px auto 6px;
 	background: rgb(255 255 255 / 15%);
@@ -568,13 +794,31 @@ body {
 	background: #fff;
 }
 
+/* (For a screen reader alone: see `Menu.tell`.) */
+.unseen {
+	position: absolute;
+	width: 1px;
+	height: 1px;
+	margin: 0;
+	overflow: hidden;
+	clip-path: inset(50%);
+	white-space: nowrap;
+}
+
 /* Menus. */
 
 .menu {
+	--notch-left: calc(env(safe-area-inset-left) / var(--size));
+	--notch-right: calc(env(safe-area-inset-right) / var(--size));
+
 	position: fixed;
 	inset: 0;
 	z-index: 20;
+	box-sizing: border-box;
+	padding: 0 var(--notch-right) calc(env(safe-area-inset-bottom) / var(--size)) var(--notch-left);
+	touch-action: pan-y;
 	display: grid;
+	grid-template: minmax(0, 1fr) / minmax(0, 1fr);
 	place-items: center;
 	font-family: "Arial Black", Impact, system-ui, sans-serif;
 	color: #fff;
@@ -587,16 +831,19 @@ body {
 
 .menu[data-screen="title"] {
 	background: linear-gradient(90deg, rgb(8 10 16 / 82%) 0%, rgb(8 10 16 / 45%) 42%, rgb(8 10 16 / 0%) 70%);
-	place-items: center start;
+	place-items: start;
+	padding-left: 0;
 }
 
+/* (In the middle by its margins: taller than the window, it then starts at the top, where centring cut both ends off.) */
 .menu-title {
-	padding-left: 8vw;
+	margin: auto 0;
+	padding: 8px 0 8px max(calc(8 * var(--vw)), var(--notch-left));
 }
 
 .menu h1 {
 	margin: 0 0 28px;
-	font-size: clamp(56px, 9vw, 120px);
+	font-size: clamp(56px, 9 * var(--vw), 120px);
 	line-height: 0.9;
 	letter-spacing: 2px;
 	color: #ffd34d;
@@ -661,22 +908,119 @@ body {
 	box-shadow: 0 0 0 2px #ffd34d;
 }
 
+/* What a screen says scrolls, over its buttons at the foot, which don't (see `panel` in ui/progressScreens.ts). */
 .menu-panel {
-	width: min(760px, 92vw);
-	max-height: 92vh;
-	overflow-y: auto;
-	padding: 22px 28px;
+	--pad: 28px;
+	display: flex;
+	flex-direction: column;
+	box-sizing: border-box;
+	width: min(820px, 96 * var(--vw));
+	max-width: 100%;
+	max-height: 96%;
+	padding: 22px var(--pad);
 	background: rgb(10 12 18 / 88%);
 	border: 3px solid #000;
 	border-radius: 8px;
 }
 
 .menu-panel.narrow {
-	width: min(460px, 92vw);
+	width: min(520px, 96 * var(--vw));
 }
 
 .menu-panel nav {
 	align-items: stretch;
+}
+
+.menu-body {
+	min-height: 0;
+	margin: 0 calc(-1 * var(--pad));
+	padding: 0 var(--pad);
+	overflow: hidden auto;
+}
+
+/* (More of it below: it fades out, and doesn't just stop.) */
+.menu-body.more {
+	mask-image: linear-gradient(#000 calc(100% - 36px), transparent);
+}
+
+.menu-foot {
+	flex: none;
+	padding-top: 16px;
+}
+
+.menu .menu-foot nav {
+	margin-top: 0;
+}
+
+.menu .menu-foot nav.row {
+	flex-wrap: wrap;
+}
+
+/* On a touch screen: the way out of a fight, or of anything there is to watch. Up where no thumb is, clear of the bars. */
+.touch-pause {
+	position: fixed;
+	top: calc(8px + env(safe-area-inset-top));
+	right: calc(12px + env(safe-area-inset-right));
+	z-index: 6;
+	width: 48px;
+	height: 48px;
+	padding: 0;
+	border: 1.5px solid rgb(236 236 230 / 46%);
+	border-radius: 50%;
+	background:
+		linear-gradient(#fff, #fff) 16.5px 50% / 4px 17px no-repeat,
+		linear-gradient(#fff, #fff) 24.5px 50% / 4px 17px no-repeat,
+		rgb(8 10 16 / 45%);
+	cursor: pointer;
+	touch-action: manipulation;
+	-webkit-tap-highlight-color: transparent;
+}
+
+.touch-pause[hidden] {
+	display: none;
+}
+
+/* A phone held upright, with a fight on: nothing else is to be done but turn it (or, by the button up there, leave). */
+.upright {
+	position: fixed;
+	inset: 0;
+	z-index: 5;
+	display: grid;
+	place-content: center;
+	margin: 0;
+	padding: 24px;
+	font:
+		600 20px / 1.5 ui-sans-serif,
+		system-ui,
+		sans-serif;
+	text-align: center;
+	color: #ecece6;
+	background: rgb(9 11 12 / 82%);
+}
+
+.upright[hidden] {
+	display: none;
+}
+
+/* What will start the sound, where the browser wouldn't let a gamepad's button (see `Sfx.refused`). */
+.quiet {
+	position: fixed;
+	right: 20px;
+	bottom: 16px;
+	z-index: 21;
+	margin: 0;
+	padding: 6px 14px;
+	font:
+		15px ui-sans-serif,
+		system-ui,
+		sans-serif;
+	color: #fff;
+	background: rgb(8 10 16 / 70%);
+	pointer-events: none;
+}
+
+.quiet[hidden] {
+	display: none;
 }
 
 .menu-hint,
@@ -687,56 +1031,15 @@ body {
 	margin: 14px 0 0;
 }
 
-/* Said instead of the hint where nothing can play: a touch screen alone. */
+/* What's gone wrong, on the title. */
 .menu-hint.warn,
 body.look-plain .menu-hint.warn {
 	color: #ffd34d;
 }
 
-.menu .heroes {
-	display: flex;
-	gap: 14px;
-	margin-bottom: 20px;
-}
-
-.menu button.hero {
-	flex: 1;
-	display: flex;
-	flex-direction: column;
-	gap: 6px;
-	align-items: stretch;
-	text-align: left;
-	text-transform: none;
-	transform: none;
-	padding: 14px 16px;
-	border-left: 10px solid var(--c);
-}
-
-.menu button.hero:hover,
-.menu button.hero:focus-visible {
-	transform: scale(1.02);
-	background: rgb(34 40 56 / 95%);
-	color: #fff;
-}
-
-.menu button.hero strong {
-	font-size: 30px;
-	text-transform: uppercase;
-	color: var(--a);
-	text-shadow: 2px 2px 0 #000;
-}
-
-.menu button.hero em {
-	font:
-		normal 14px ui-sans-serif,
-		system-ui,
-		sans-serif;
-	color: #c9d1d9;
-	min-height: 2.6em;
-}
-
 .menu .stat {
 	display: flex;
+	gap: 8px;
 	justify-content: space-between;
 	align-items: center;
 	font:
@@ -749,12 +1052,15 @@ body.look-plain .menu-hint.warn {
 
 .menu .stat i {
 	display: flex;
+	flex: 0 1 auto;
 	gap: 3px;
+	min-width: 0;
 }
 
 .menu .stat b,
 .menu .stat s {
 	display: block;
+	flex: 0 1 auto;
 	width: 22px;
 	height: 9px;
 	background: var(--c);
@@ -770,9 +1076,26 @@ body.look-plain .menu-hint.warn {
 	gap: 10px;
 }
 
-/* Whom they fight, with more than two heroes: room before the choice of how good the AI is. */
-.menu .levels.against {
-	margin-bottom: 18px;
+/*
+ * Whom they fight, with more than two heroes, and under them the named opponents, to meet again once beaten: room
+ * before the choice of how good the AI is.
+ */
+.menu .levels.against,
+.menu .named {
+	margin-bottom: 10px;
+}
+
+.menu .levels.named {
+	flex-wrap: wrap;
+	gap: 4px;
+}
+
+.menu .menu-foot .levels {
+	margin-bottom: 10px;
+}
+
+.menu .menu-foot .menu-note {
+	margin: 0 0 10px;
 }
 
 .menu table {
@@ -795,10 +1118,76 @@ body.look-plain .menu-hint.warn {
 	color: #ffd34d;
 }
 
-/* Options' levels: the sound's and the music's, a tenth at a time. */
+/* What there is on a touch screen, drawn, in the Controls (see ui/touchDrawing.ts). (No smaller than life: there are words in it.) */
+.touch-drawing {
+	display: block;
+	flex: none;
+	width: min(436px, 100%);
+	height: auto;
+	margin: 0 0 12px;
+	color: #ecece6;
+
+	& > circle {
+		fill: rgb(236 236 230 / 6%);
+		stroke: rgb(236 236 230 / 55%);
+		stroke-width: 1.5;
+	}
+
+	& > .knob {
+		fill: rgb(236 236 230 / 40%);
+		stroke: none;
+	}
+
+	& .icon {
+		fill: none;
+		stroke: currentcolor;
+		stroke-width: 1.9;
+		stroke-linecap: round;
+		stroke-linejoin: round;
+	}
+
+	& text {
+		font:
+			600 12.5px ui-sans-serif,
+			system-ui,
+			sans-serif;
+		fill: currentcolor;
+	}
+}
+
+/* (And beside it, where there's room, what each is for.) */
+:where(.wide-800) .drawn {
+	display: flex;
+	gap: 18px;
+	align-items: flex-start;
+
+	& .touch-drawing + table {
+		flex: 1;
+		min-width: 0;
+	}
+
+	& .touch-drawing + table .keys {
+		width: 76px;
+		padding-right: 8px;
+		line-height: 1.7;
+		white-space: normal;
+	}
+}
+
+/* What each of the settings on a screen is, one after another. */
+.menu ul.told {
+	padding: 0;
+	list-style: none;
+}
+
+.menu ul.told li + li {
+	margin-top: 8px;
+}
+
+/* Options' levels (the sound, the music; the size of words and the camera's shake), a step at a time. */
 .menu .volume {
 	display: grid;
-	grid-template-columns: 5.5em auto 1fr auto 3.2em;
+	grid-template-columns: 7em auto 1fr auto 3.2em;
 	align-items: center;
 	gap: 12px;
 	margin-top: 12px;
@@ -843,21 +1232,145 @@ body.look-plain .menu .volume {
 	padding: 4px 14px;
 }
 
+/* The fights there have been: one to a row, with what can be done with it (see ui/fightsScreen.ts). */
+.menu .fights {
+	width: 100%;
+}
+
+.menu .fights .fight-line {
+	padding-block: 6px;
+	vertical-align: middle;
+}
+
+.menu .fights .does {
+	padding-right: 0;
+	text-align: right;
+	white-space: nowrap;
+}
+
+.menu .fights button,
+.menu .fought button {
+	padding: 4px 12px;
+	font-size: 15px;
+	letter-spacing: 0.06em;
+}
+
+.menu .fights button {
+	margin: 3px 0 3px 6px;
+}
+
+.menu .fought {
+	margin: 2px 0 12px;
+}
+
+/* The AI's eight levels: a number each, its name under it; and whether the level follows the player. */
+.menu .levels.eight {
+	flex-wrap: wrap;
+	gap: 6px;
+}
+
+.menu .menu-panel .eight button {
+	padding: 5px 10px;
+	font-size: 16px;
+	letter-spacing: 0.06em;
+	text-align: center;
+}
+
+.menu .eight .level-n,
+.menu .eight .level-name {
+	display: block;
+	line-height: 1.15;
+}
+
+.menu .eight .level-n {
+	font-size: 19px;
+}
+
+.menu .eight .level-name {
+	font-size: 12px;
+}
+
+/* Training, paused (the dummy, the AI and the place), and a match's terms: a row or two of buttons each. */
+.menu .menu-panel:is(.practice, .terms) button {
+	padding-inline: 12px;
+	font-size: 16px;
+	letter-spacing: 0.08em;
+}
+
+.menu :is(.practice, .terms) .levels {
+	flex-wrap: wrap;
+	margin-bottom: 18px;
+}
+
+.menu .terms .levels {
+	margin-bottom: 14px;
+}
+
+/* The named opponents on the select screen, all eight in a row. */
+.menu .menu-panel .named button {
+	padding: 5px 8px;
+	font-size: 16px;
+	letter-spacing: 0.03em;
+}
+
+.menu .practice .places {
+	margin-bottom: 0;
+}
+
 .menu .keys-note,
 body.look-plain .menu .keys-note {
 	color: #ffd34d;
 }
 
-/* The move list, as a menu screen of its own (the same list as the one over a fight: see ui/hud.ts). */
+/* A key in the middle of what a menu says (a gamepad's button is a picture, with no box). */
+.menu kbd:has(.pad-pic) {
+	font: inherit;
+}
+
+.menu kbd:not(:has(.pad-pic)) {
+	padding: 0 6px;
+	font:
+		600 1em ui-monospace,
+		Menlo,
+		monospace;
+	color: #111;
+	background: #ffd34d;
+	border-radius: 3px;
+}
+
+body.look-plain .menu kbd:not(:has(.pad-pic)) {
+	background: var(--accent);
+}
+
+/*
+ * A gamepad's buttons (see input/padPictures.ts), wherever a key's name would be: a little taller than the writing
+ * they stand in. Each is a key by itself, so it goes without the box a key's name has (whatever the place's own is).
+ */
+.pad-pic,
+#hud .pad-pic {
+	width: auto;
+	height: 1.45em;
+	margin: -0.1em 0.07em;
+	vertical-align: -0.26em;
+	opacity: 1;
+}
+
+#hud kbd:has(.pad-pic) {
+	min-width: 0;
+	padding: 0;
+	color: inherit;
+	background: none;
+	border: 0;
+}
+
+#hud .hud-power .pad-pic {
+	height: 17px;
+}
+
+/* The move list (see `moveListHtml` in ui/hud.ts). */
 .menu-moves h2 {
 	font-size: 22px;
 	margin: 18px 0 8px;
-}
-
-#menu .menu-moves h2 small {
-	font-size: 13px;
-	font-weight: normal;
-	opacity: 0.7;
 }
 
 .menu-moves p {
@@ -879,10 +1392,6 @@ body.look-plain .menu-moves p {
 
 .menu .result.lost h1 {
 	color: #ff5a3c;
-}
-
-.menu .result nav {
-	margin-top: 16px;
 }
 
 /* Impact frames: speed lines bursting from a big blow. */
@@ -936,49 +1445,98 @@ body.look-plain {
 }
 
 body.look-plain #hud {
+	/* Words over the street are lighter than those on a menu's panel, and have a dark edge of their own. */
+	--dim: #cfd1ca;
+	--gold: #e6c98c;
+	--shade: 9 11 12;
+	--low: #e0604a;
+
 	font-family: var(--text);
 	font-weight: 500;
 	color: var(--ink);
+	text-shadow:
+		0 0 calc(4 * var(--u)) rgb(var(--shade) / 75%),
+		0 0 2px rgb(var(--shade) / 90%);
 }
 
-/* A faint shade at the top, so the bars and names read against a bright sky. */
-body.look-plain #hud::before {
+/*
+ * The words and icons stand on soft dark plates, gone before their edges can be seen: one behind each side, one in the
+ * middle behind the clock and the score. A shop sign or a bright sky behind them can't take the words away.
+ */
+body.look-plain .hud-side {
+	position: relative;
+	isolation: isolate;
+	gap: calc(6 * var(--u));
+}
+
+body.look-plain .hud-side::before {
 	content: "";
 	position: absolute;
-	inset: 0 0 auto;
-	height: 96px;
-	background: linear-gradient(rgb(6 7 8 / 42%), rgb(6 7 8 / 0%));
+	z-index: -1;
+	top: calc(-20 * var(--u));
+	left: calc(-120 * var(--u));
+	width: calc(720 * var(--u));
+	height: calc(300 * var(--u));
+	background: linear-gradient(
+		90deg,
+		rgb(var(--shade) / 0%),
+		rgb(var(--shade) / 45%) 7%,
+		rgb(var(--shade) / 66%) 15%,
+		rgb(var(--shade) / 64%) 48%,
+		rgb(var(--shade) / 42%) 66%,
+		rgb(var(--shade) / 14%) 86%,
+		rgb(var(--shade) / 0%)
+	);
+	mask-image: linear-gradient(#000 66%, rgb(0 0 0 / 55%) 82%, transparent);
 }
 
-body.look-plain #hud.attract::before {
-	display: none;
+body.look-plain .hud-side.p2::before {
+	left: auto;
+	right: calc(-120 * var(--u));
+	transform: scaleX(-1);
+}
+
+body.look-plain .hud-timer:not(:empty)::before {
+	content: "";
+	position: absolute;
+	z-index: -1;
+	top: calc(-60 * var(--u));
+	left: 50%;
+	width: calc(340 * var(--u));
+	height: calc(260 * var(--u));
+	margin-left: calc(-170 * var(--u));
+	background: radial-gradient(
+		closest-side,
+		rgb(var(--shade) / 66%),
+		rgb(var(--shade) / 58%) 45%,
+		rgb(var(--shade) / 20%) 78%,
+		rgb(var(--shade) / 0%)
+	);
 }
 
 body.look-plain .hud-bars {
-	top: 18px;
-	gap: 28px;
-	width: min(820px, 76vw);
-}
-
-body.look-plain .hud-side {
-	gap: 5px;
+	isolation: isolate;
+	top: calc(18 * var(--u));
+	gap: calc(20 * var(--u));
+	width: min(1120 * var(--u), 87.5 * var(--vw));
 }
 
 body.look-plain .hud-name {
 	display: flex;
 	align-items: center;
-	gap: 7px;
+	gap: calc(8 * var(--u));
 	font-family: var(--head);
-	font-size: 17px;
-	letter-spacing: 0.14em;
+	font-size: calc(22 * var(--u));
+	line-height: 1.2;
+	letter-spacing: 0.12em;
 	color: var(--ink);
-	text-shadow: 0 1px 2px rgb(0 0 0 / 60%);
+	text-shadow: inherit;
 }
 
 /* The hero's own colour, kept to a small mark by the name. */
 body.look-plain .hud-name::before {
 	content: "";
-	width: 3px;
+	width: calc(4 * var(--u));
 	height: 0.8em;
 	background: var(--hero, var(--accent));
 }
@@ -988,19 +1546,20 @@ body.look-plain .hud-side.p2 .hud-name {
 }
 
 body.look-plain .hud-who {
-	font-size: 11px;
-	letter-spacing: 0.16em;
+	font-size: max(12px, calc(15 * var(--u)));
+	line-height: 1.2;
+	letter-spacing: 0.12em;
 	color: var(--dim);
 	opacity: 1;
-	text-shadow: none;
+	text-shadow: inherit;
 }
 
 body.look-plain .hud-track {
-	height: 6px;
-	background: rgb(230 230 224 / 10%);
+	height: calc(14 * var(--u));
+	background: rgb(var(--shade) / 62%);
 	border: none;
 	border-radius: 0;
-	box-shadow: 0 0 0 1px rgb(0 0 0 / 45%);
+	box-shadow: 0 0 0 1px rgb(230 230 224 / 34%);
 	transform: none;
 }
 
@@ -1014,64 +1573,125 @@ body.look-plain .hud-fill {
 }
 
 body.look-plain .hud-ghost {
-	background: var(--hurt);
+	background: #b5402f;
 }
 
 body.look-plain .hud-super {
-	width: 38%;
-	height: 2px;
-	margin-top: 1px;
-	background: rgb(230 230 224 / 10%);
+	width: 46%;
+	height: calc(6 * var(--u));
+	margin-top: calc(1 * var(--u));
+	background: rgb(var(--shade) / 62%);
 	border: none;
 	border-radius: 0;
+	box-shadow: 0 0 0 1px rgb(230 230 224 / 22%);
 	overflow: visible;
 	transform: none;
 }
 
+/* What's left of their guard: steel, and the accent once there's little of it. */
+body.look-plain .hud-guard {
+	gap: calc(9 * var(--u));
+	width: 34%;
+	font-family: var(--text);
+	font-size: max(12px, calc(15 * var(--u)));
+	font-weight: 600;
+	letter-spacing: 0.16em;
+	color: var(--ink);
+	text-shadow: inherit;
+}
+
+/* (Not room for the names of both in a narrow window: the super meter's always there, to be known by.) */
+:where(.thin-900) {
+	body.look-plain .hud-side:has(.hud-guard.shown) .hud-super-label {
+		visibility: hidden;
+	}
+}
+
+body.look-plain .hud-guard-bar {
+	height: calc(6 * var(--u));
+	background: rgb(var(--shade) / 62%);
+	border: none;
+	border-radius: 0;
+	box-shadow: 0 0 0 1px rgb(230 230 224 / 22%);
+	transform: none;
+}
+
+body.look-plain .hud-side.p2 .hud-guard-bar {
+	transform: scaleX(-1);
+}
+
+body.look-plain .hud-guard-fill {
+	background: #8fb0c4;
+}
+
+body.look-plain .hud-guard.low .hud-guard-fill {
+	background: #dd7a3f;
+}
+
+body.look-plain .hud-guard.broke .hud-guard-bar {
+	background: #b5402f;
+	box-shadow: 0 0 0 1px #dd7a3f;
+}
+
+body.look-plain .hud-guard.broke .hud-guard-label {
+	color: #f0a078;
+}
+
 body.look-plain .hud-super-fill {
-	background: rgb(196 161 94 / 55%);
+	background: #75663f;
+}
+
+body.look-plain .hud-super-parts {
+	background: var(--gold);
+}
+
+body.look-plain .hud-super::after {
+	--gap: calc(3 * var(--u));
+	--line: linear-gradient(rgb(var(--shade)) 0 0);
 }
 
 body.look-plain .hud-super.full {
-	box-shadow: none;
+	box-shadow: 0 0 0 1px rgb(230 201 140 / 45%);
 }
 
-body.look-plain .hud-super.full .hud-super-fill {
-	background: var(--accent);
+body.look-plain .hud-super.full .hud-super-parts {
+	background: var(--gold);
 }
 
 /* "SUPER", beside the bar once it's full (outside it: the bar is too thin to hold a word). */
 body.look-plain .hud-super-label {
-	inset: auto auto auto calc(100% + 8px);
-	top: -5px;
+	inset: auto auto auto calc(100% + 9 * var(--u));
+	top: 50%;
+	translate: 0 -50%;
 	font-family: var(--text);
-	font-size: 10px;
+	font-size: max(12px, calc(15 * var(--u)));
 	font-weight: 600;
-	line-height: 12px;
-	letter-spacing: 0.24em;
-	color: var(--accent);
+	line-height: 1;
+	letter-spacing: 0.16em;
+	color: var(--gold);
 }
 
-/* The moves that rest: thin squares, off-white lines, the accent when one is being done. */
+/* The moves that rest: squares, off-white lines, the accent when one is being done. */
 body.look-plain .hud-powers {
-	gap: 18px;
-	margin-top: 10px;
+	gap: calc(24 * var(--u));
+	margin-top: calc(14 * var(--u));
+	padding-bottom: max(16px, calc(20 * var(--u)));
 }
 
 body.look-plain .hud-power {
-	width: 34px;
-	height: 34px;
+	width: calc(48 * var(--u));
+	height: calc(48 * var(--u));
 	color: var(--ink);
-	background: rgb(13 15 16 / 50%);
-	border: 1px solid var(--line);
+	background: rgb(var(--shade) / 62%);
+	border: 1px solid rgb(230 230 224 / 34%);
 	border-radius: 2px;
 	box-shadow: none;
 }
 
 body.look-plain .hud-power svg {
-	width: 21px;
-	height: 21px;
-	stroke-width: 1.5;
+	width: calc(29 * var(--u));
+	height: calc(29 * var(--u));
+	stroke-width: 1.7;
 }
 
 body.look-plain .hud-power-fill,
@@ -1080,7 +1700,7 @@ body.look-plain .hud-power-rest {
 }
 
 body.look-plain .hud-power.locked .hud-power-fill {
-	background: rgb(230 230 224 / 16%);
+	background: rgb(230 230 224 / 20%);
 }
 
 body.look-plain .hud-power-rest {
@@ -1089,23 +1709,64 @@ body.look-plain .hud-power-rest {
 
 body.look-plain .hud-power-n {
 	font-family: var(--head);
-	font-size: 17px;
-	font-weight: 400;
+	font-size: calc(26 * var(--u));
+	font-weight: 500;
 	color: var(--ink);
-	text-shadow: none;
+	text-shadow: inherit;
 }
 
 body.look-plain .hud-power kbd {
-	top: -7px;
+	top: max(-10px, calc(-10 * var(--u)));
+	padding: 0 calc(5 * var(--u));
 	font-family: var(--text);
-	font-size: 9px;
+	font-size: max(12px, calc(14 * var(--u)));
 	font-weight: 600;
-	line-height: 12px;
-	letter-spacing: 0.06em;
+	line-height: 1.25;
+	letter-spacing: 0.02em;
 	color: #0d0f10;
+	text-shadow: none;
 	background: var(--ink);
 	border: 0;
-	border-radius: 1px;
+	border-radius: 2px;
+}
+
+body.look-plain .hud-power-name {
+	top: calc(100% + 3 * var(--u));
+	font-size: max(12px, calc(14 * var(--u)));
+	font-weight: 600;
+	line-height: 1.2;
+	letter-spacing: 0.1em;
+	color: var(--ink);
+	text-shadow: inherit;
+	opacity: 1;
+}
+
+body.look-plain .hud-power.resting,
+body.look-plain .hud-power.locked {
+	color: #b4b6af;
+}
+
+body.look-plain .hud-power.pays {
+	border-bottom-color: var(--gold);
+	box-shadow: 0 calc(3 * var(--u)) 0 var(--gold);
+}
+
+body.look-plain .hud-power.doing {
+	color: #0d0f10;
+	background: var(--gold);
+	border-color: var(--gold);
+	box-shadow: none;
+}
+
+body.look-plain .hud-power.pop {
+	animation: power-ready-plain 0.5s ease-out;
+}
+
+@keyframes power-ready-plain {
+	0% {
+		background: var(--gold);
+		border-color: var(--gold);
+	}
 }
 
 /* What to press for the super hurl, when it's there to use (see Hud.superPrompt). */
@@ -1122,120 +1783,311 @@ body.look-plain .hud-power kbd {
 		-1px -1px 0 #000;
 }
 
+/* (Over the main keys, while they're there.) */
+#hud:has(.hud-keys:not([hidden])) .hud-prompt {
+	bottom: max(15%, calc(var(--foot) + 46 * var(--u)));
+}
+
+/* (In a short window there's only room for one of them, under what's called out: it's where the keys are, while it's up.) */
+:where(.short-500) {
+	#hud .hud-prompt,
+	#hud:has(.hud-keys:not([hidden])) .hud-prompt {
+		bottom: var(--foot);
+	}
+
+	#hud:has(.hud-prompt:not([hidden])) .hud-keys {
+		visibility: hidden;
+	}
+}
+
+/* (Two people playing: each side's own, on its own side.) */
+#hud.two .hud-prompt {
+	box-sizing: border-box;
+	width: 50%;
+	padding-inline: calc(20 * var(--u));
+}
+
+#hud.two .hud-prompt.p2 {
+	left: 50%;
+}
+
+/* Which of the two is whose, with two people playing: over their heads (see Hud.tagThem). */
+.hud-tag {
+	position: absolute;
+	padding: calc(2 * var(--u)) calc(9 * var(--u)) calc(3 * var(--u));
+	transform: translate(-50%, -100%);
+	font-size: max(12px, calc(16 * var(--u)));
+	line-height: 1.25;
+	letter-spacing: 1px;
+	white-space: nowrap;
+	color: #fff;
+	background: rgb(6 7 8 / 72%);
+	border-bottom: calc(3 * var(--u)) solid var(--side);
+	opacity: 0;
+	transition: opacity 0.2s;
+}
+
+.hud-tag.show {
+	opacity: 1;
+}
+
+/* Whose turn it is, in training: under the middle of the bars, over all that goes on (see Hud.turnSaid). */
+.hud-turn {
+	position: absolute;
+	top: 74px;
+	left: 50%;
+	width: max-content;
+	max-width: calc(60 * var(--vw));
+	text-align: center;
+	translate: -50% 0;
+	color: #fff;
+	text-shadow:
+		2px 2px 0 #000,
+		-1px -1px 0 #000;
+}
+
+.hud-turn[hidden] {
+	display: none;
+}
+
+.hud-turn b {
+	display: block;
+	font-size: 22px;
+	font-weight: normal;
+	letter-spacing: 1px;
+}
+
+.hud-turn small {
+	display: block;
+	font-size: 15px;
+}
+
+.hud-turn[data-first="you"] b {
+	color: #ffd34d;
+}
+
+.hud-turn[data-first="them"] b {
+	color: #ff9d8f;
+}
+
+/* (No room between the two sides' icons for what it was: only whose turn it is.) */
+:where(.thin-720) {
+	.hud-turn small {
+		display: none;
+	}
+}
+
+/* Caught: the key that breaks out of it, over the player's head (see Hud.breakPrompt). And over what's there to be picked up, the key for that. */
+.hud-break,
+.hud-lift {
+	position: absolute;
+	transform: translate(-50%, -100%);
+	white-space: nowrap;
+	font-size: 22px;
+	letter-spacing: 1px;
+	color: #fff;
+	text-shadow:
+		2px 2px 0 #000,
+		-1px -1px 0 #000;
+}
+
+.hud-break kbd,
+.hud-lift kbd,
 .hud-prompt kbd {
 	display: inline-block;
 	min-width: 1.4em;
 	padding: 0 8px;
 	margin: 0 2px;
 	font: inherit;
+	text-align: center;
 	color: #111;
 	background: #ffd34d;
 	border-radius: 4px;
 	text-shadow: none;
 }
 
+body.look-plain .help {
+	font-family: var(--text);
+	letter-spacing: 0.02em;
+}
+
+body.look-plain .hud-break,
+body.look-plain .hud-lift,
 body.look-plain .hud-prompt {
 	font-family: var(--text);
-	font-size: 20px;
+	font-size: max(14px, calc(22 * var(--u)));
 	font-weight: 500;
-	letter-spacing: 0.06em;
+	letter-spacing: 0.04em;
 	color: var(--ink);
+	text-shadow: inherit;
 }
 
+/* (On a plate of its own: it's over the street.) */
+body.look-plain .hud-prompt {
+	width: max-content;
+	max-width: calc(92 * var(--vw));
+	left: 50%;
+	margin-left: 0;
+	padding: calc(8 * var(--u)) calc(60 * var(--u));
+	translate: -50% 0;
+	background: linear-gradient(
+		90deg,
+		rgb(var(--shade) / 0%),
+		rgb(var(--shade) / 60%) 16%,
+		rgb(var(--shade) / 60%) 84%,
+		rgb(var(--shade) / 0%)
+	);
+}
+
+body.look-plain #hud.two .hud-prompt {
+	max-width: calc(48 * var(--vw));
+	padding-inline: calc(30 * var(--u));
+	left: 25%;
+}
+
+body.look-plain #hud.two .hud-prompt.p2 {
+	left: 75%;
+}
+
+body.look-plain .hud-tag {
+	font-family: var(--text);
+	font-weight: 600;
+	letter-spacing: 0.06em;
+}
+
+body.look-plain .hud-turn {
+	top: calc(84 * var(--u));
+	padding: calc(7 * var(--u)) calc(56 * var(--u)) calc(8 * var(--u));
+	font-family: var(--text);
+	color: var(--ink);
+	text-shadow: inherit;
+	background: linear-gradient(
+		90deg,
+		rgb(var(--shade) / 0%),
+		rgb(var(--shade) / 60%) 16%,
+		rgb(var(--shade) / 60%) 84%,
+		rgb(var(--shade) / 0%)
+	);
+}
+
+body.look-plain .hud-turn b {
+	font-size: max(14px, calc(20 * var(--u)));
+	font-weight: 600;
+	line-height: 1.2;
+	letter-spacing: 0.02em;
+}
+
+body.look-plain .hud-turn small {
+	font-size: max(12px, calc(15 * var(--u)));
+	line-height: 1.25;
+}
+
+body.look-plain .hud-turn[data-first="you"] b {
+	color: var(--gold);
+}
+
+body.look-plain .hud-turn[data-first="them"] b {
+	color: #f0897a;
+}
+
+body.look-plain .hud-keys {
+	padding: calc(7 * var(--u)) calc(70 * var(--u));
+	font-family: var(--text);
+	font-weight: 500;
+	letter-spacing: 0.04em;
+	text-shadow: inherit;
+	background: linear-gradient(
+		90deg,
+		rgb(var(--shade) / 0%),
+		rgb(var(--shade) / 60%) 12%,
+		rgb(var(--shade) / 60%) 88%,
+		rgb(var(--shade) / 0%)
+	);
+}
+
+body.look-plain .hud-key kbd {
+	font-weight: 600;
+	background: var(--ink);
+	border-radius: 2px;
+}
+
+body.look-plain .hud-break,
+body.look-plain .hud-lift {
+	padding: calc(4 * var(--u)) calc(10 * var(--u));
+	background: rgb(var(--shade) / 60%);
+}
+
+body.look-plain .hud-break kbd,
+body.look-plain .hud-lift kbd,
 body.look-plain .hud-prompt kbd {
 	color: #111;
-	background: var(--accent);
-}
-
-body.look-plain .hud-power-name {
-	font-size: 8px;
-	font-weight: 600;
-	letter-spacing: 0.2em;
-	color: var(--ink);
 	text-shadow: none;
-	opacity: 0.6;
-}
-
-body.look-plain .hud-power.resting,
-body.look-plain .hud-power.locked {
-	color: rgb(230 230 224 / 45%);
-}
-
-body.look-plain .hud-power.doing {
-	color: #0d0f10;
-	background: var(--accent);
-	border-color: var(--accent);
-	box-shadow: none;
-}
-
-body.look-plain .hud-power.pop {
-	animation: power-ready-plain 0.5s ease-out;
-}
-
-@keyframes power-ready-plain {
-	0% {
-		background: var(--accent);
-		border-color: var(--accent);
-	}
-
-	100% {
-		background: rgb(13 15 16 / 50%);
-	}
+	background: var(--gold);
 }
 
 body.look-plain .hud-timer {
-	min-width: 56px;
+	position: relative;
+	min-width: calc(86 * var(--u));
 	font-family: var(--head);
-	font-size: 30px;
+	font-size: calc(46 * var(--u));
 	line-height: 1;
-	letter-spacing: 0.04em;
-	text-shadow: 0 1px 3px rgb(0 0 0 / 60%);
+	letter-spacing: 0.02em;
+	text-shadow: inherit;
+}
+
+body.look-plain .hud-timer:empty {
+	min-width: 0;
 }
 
 body.look-plain .hud-timer.low {
-	color: #c8685a;
+	color: #f0897a;
 }
 
 body.look-plain .hud-pips {
-	font-size: 9px;
-	letter-spacing: 6px;
-	color: var(--accent);
-	text-shadow: none;
+	font-size: max(12px, calc(15 * var(--u)));
+	line-height: 1;
+	letter-spacing: 0.35em;
+	color: var(--gold);
+	text-shadow: inherit;
 }
 
-/* The combo: small and quiet, "7 HITS · 330". */
+/* The combo, under its side's icons: "7 HITS · 330". Its place is kept while there's none, so nothing under it moves. */
 body.look-plain .hud-combo {
-	top: 30%;
-	padding: 5px 10px;
+	position: static;
+	width: max-content;
+	min-height: calc(29 * var(--u));
+	padding: calc(5 * var(--u)) calc(44 * var(--u)) calc(5 * var(--u)) calc(11 * var(--u));
 	font-family: var(--head);
-	font-size: 18px;
-	letter-spacing: 0.12em;
+	font-size: calc(26 * var(--u));
+	line-height: 1.1;
+	letter-spacing: 0.08em;
 	color: var(--ink);
-	text-shadow: none;
-	background: linear-gradient(90deg, rgb(10 12 13 / 55%), rgb(10 12 13 / 0%));
-	border-left: 2px solid var(--accent);
+	text-shadow: inherit;
+	background: linear-gradient(90deg, rgb(var(--shade) / 62%) 45%, rgb(var(--shade) / 0%));
+	border-left: calc(3 * var(--u)) solid var(--gold);
 }
 
 body.look-plain .hud-combo:empty {
-	display: none;
+	visibility: hidden;
 }
 
 body.look-plain .hud-combo.p2 {
-	background: linear-gradient(270deg, rgb(10 12 13 / 55%), rgb(10 12 13 / 0%));
+	padding: calc(5 * var(--u)) calc(11 * var(--u)) calc(5 * var(--u)) calc(44 * var(--u));
+	background: linear-gradient(270deg, rgb(var(--shade) / 62%) 45%, rgb(var(--shade) / 0%));
 	border-left: none;
-	border-right: 2px solid var(--accent);
+	border-right: calc(3 * var(--u)) solid var(--gold);
 }
 
 body.look-plain .hud-combo b {
 	font-weight: inherit;
-	color: var(--accent);
+	color: var(--gold);
 }
 
 body.look-plain .hud-combo small {
-	margin-top: 2px;
+	margin-top: calc(2 * var(--u));
 	font-family: var(--text);
-	font-size: 11px;
-	letter-spacing: 0.1em;
+	font-size: max(12px, calc(15 * var(--u)));
+	letter-spacing: 0.06em;
 	color: var(--dim);
 }
 
@@ -1243,37 +2095,65 @@ body.look-plain .hud-combo small em {
 	color: var(--dim);
 }
 
-/* Call-outs: terse, spaced, with a short line in the colour of whoever made them. */
-body.look-plain .hud-callout {
-	top: 23%;
+/* Call-outs, on the side of whoever they're about: a place each, terse, over a short line in that fighter's colour. */
+body.look-plain .hud-calls {
+	display: grid;
+	grid-auto-rows: calc(68 * var(--u));
+	place-items: start;
+	margin-top: calc(4 * var(--u));
+}
+
+body.look-plain .hud-side.p2 .hud-calls {
+	place-items: start end;
+}
+
+body.look-plain .hud-call {
+	padding: calc(4 * var(--u)) calc(56 * var(--u)) calc(6 * var(--u)) calc(14 * var(--u));
 	font-family: var(--head);
-	font-size: 22px;
-	letter-spacing: 0.32em;
+	font-size: calc(26 * var(--u));
+	line-height: 1.15;
+	letter-spacing: 0.1em;
+	white-space: nowrap;
 	text-transform: uppercase;
 	color: var(--ink);
-	text-shadow: 0 1px 4px rgb(0 0 0 / 70%);
-	transition: opacity 0.35s;
+	background: linear-gradient(90deg, rgb(var(--shade) / 60%) 45%, rgb(var(--shade) / 0%));
+	opacity: 0;
+	transition: opacity 0.3s;
 }
 
-body.look-plain .hud-callout::after {
+body.look-plain .hud-side.p2 .hud-call {
+	padding: calc(4 * var(--u)) calc(14 * var(--u)) calc(6 * var(--u)) calc(56 * var(--u));
+	text-align: right;
+	background: linear-gradient(270deg, rgb(var(--shade) / 60%) 45%, rgb(var(--shade) / 0%));
+}
+
+body.look-plain .hud-call.show {
+	opacity: 1;
+	transition: none;
+}
+
+body.look-plain .hud-call::after {
 	content: "";
 	display: block;
-	width: 26px;
-	height: 2px;
-	margin: 7px auto 0;
-	background: var(--tint, var(--accent));
+	width: calc(28 * var(--u));
+	height: calc(3 * var(--u));
+	margin-top: calc(4 * var(--u));
+	background: var(--tint, var(--gold));
 }
 
-body.look-plain .hud-callout.small {
-	font-size: 15px;
-	letter-spacing: 0.26em;
+body.look-plain .hud-side.p2 .hud-call::after {
+	margin-left: auto;
 }
 
-body.look-plain .hud-callout small {
-	margin-top: 4px;
+body.look-plain .hud-call.small {
+	font-size: calc(20 * var(--u));
+}
+
+body.look-plain .hud-call small {
+	display: block;
 	font-family: var(--text);
-	font-size: 13px;
-	letter-spacing: 0.08em;
+	font-size: max(12px, calc(15 * var(--u)));
+	letter-spacing: 0.04em;
 	text-transform: none;
 	color: var(--dim);
 }
@@ -1282,7 +2162,7 @@ body.look-plain .hud-callout small {
 body.look-plain .hud-banner {
 	top: 38%;
 	font-family: var(--head);
-	font-size: 64px;
+	font-size: calc(64 * var(--u));
 	line-height: 1;
 	letter-spacing: 0.5em;
 	text-indent: 0.5em;
@@ -1291,27 +2171,33 @@ body.look-plain .hud-banner {
 	transition: opacity 0.6s ease-out;
 }
 
+body.look-plain .hud-banner.low {
+	top: auto;
+	bottom: 11%;
+	transition-duration: 0.3s;
+}
+
 body.look-plain .hud-banner.calm {
-	font-size: 40px;
+	font-size: calc(40 * var(--u));
 	color: var(--ink);
 	letter-spacing: 0.42em;
 	text-indent: 0.42em;
 }
 
 body.look-plain #hud .hud-banner small {
-	margin-top: 14px;
+	margin-top: calc(12 * var(--u));
 	font-family: var(--text);
-	font-size: 14px;
-	letter-spacing: 0.4em;
-	color: var(--accent);
+	font-size: max(12px, calc(18 * var(--u)));
+	letter-spacing: 0.3em;
+	color: var(--gold);
 }
 
 body.look-plain .hud-banner::after {
 	content: "";
 	display: block;
-	width: 120px;
+	width: calc(120 * var(--u));
 	height: 1px;
-	margin: 18px auto 0;
+	margin: calc(16 * var(--u)) auto 0;
 	background: linear-gradient(90deg, transparent, rgb(230 230 224 / 55%), transparent);
 }
 
@@ -1347,33 +2233,8 @@ body.look-plain .hud-banner.pop {
 	}
 }
 
-body.look-plain .hud-moves {
-	background: rgb(12 14 15 / 88%);
-	border: 1px solid var(--line);
-	border-radius: 0;
-	font-family: var(--text);
-	color: var(--ink);
-}
-
-body.look-plain .hud-moves h2 {
-	font-family: var(--head);
-	font-weight: 400;
-	letter-spacing: 0.14em;
-	text-transform: uppercase;
-}
-
-body.look-plain .hud-moves h2 small,
-body.look-plain .hud-moves p {
-	color: var(--dim);
-}
-
-body.look-plain .hud-moves td.keys,
 body.look-plain .menu td.keys {
 	color: var(--accent);
-}
-
-body.look-plain .hud-moves b {
-	color: var(--ink);
 }
 
 /* Menus: flat dark panels, thin lines, the chosen button marked by a bar at its left. */
@@ -1392,7 +2253,7 @@ body.look-plain .menu h1 {
 	margin-bottom: 36px;
 	font-family: var(--head);
 	font-weight: 400;
-	font-size: clamp(48px, 7vw, 92px);
+	font-size: clamp(48px, 7 * var(--vw), 92px);
 	line-height: 1;
 	letter-spacing: 0.22em;
 	color: var(--ink);
@@ -1489,39 +2350,6 @@ body.look-plain .menu-hint {
 	letter-spacing: 0.08em;
 }
 
-body.look-plain .menu button.hero {
-	gap: 8px;
-	border-left: 2px solid var(--c);
-	padding: 14px 16px 14px 18px;
-}
-
-body.look-plain .menu button.hero:hover,
-body.look-plain .menu button.hero:focus-visible {
-	background: rgb(230 230 224 / 8%);
-	border-left-color: var(--accent);
-	padding-left: 18px;
-	transform: none;
-}
-
-body.look-plain .menu button.hero.on {
-	box-shadow: inset 0 0 0 1px rgb(230 230 224 / 22%);
-}
-
-body.look-plain .menu button.hero strong {
-	font-family: var(--head);
-	font-weight: 400;
-	font-size: 26px;
-	letter-spacing: 0.14em;
-	color: var(--ink);
-	text-shadow: none;
-}
-
-body.look-plain .menu button.hero em {
-	font-family: var(--text);
-	letter-spacing: 0.02em;
-	color: var(--dim);
-}
-
 body.look-plain .menu .stat {
 	font-family: var(--text);
 	font-size: 12px;
@@ -1539,6 +2367,54 @@ body.look-plain .menu .stat s {
 
 body.look-plain .menu .stat s {
 	background: rgb(230 230 224 / 14%);
+}
+
+body.look-plain .menu .seat {
+	background: rgb(230 230 224 / 4%);
+	border: 1px solid var(--line);
+	border-top: 3px solid var(--side);
+}
+
+body.look-plain .menu button.seat {
+	padding: 14px 18px 14px;
+}
+
+body.look-plain .menu button.seat:is(:hover, :focus-visible) {
+	background: rgb(230 230 224 / 9%);
+}
+
+body.look-plain .menu .seat.ready {
+	border-color: var(--side);
+	background: rgb(230 230 224 / 9%);
+}
+
+body.look-plain .menu .seat-who {
+	font-size: 15px;
+	font-weight: 600;
+	letter-spacing: 0.12em;
+}
+
+body.look-plain .menu .seat strong {
+	font-family: var(--head);
+	font-weight: 400;
+	font-size: 26px;
+	letter-spacing: 0.14em;
+	color: var(--ink);
+	text-shadow: none;
+}
+
+body.look-plain .menu .seat em,
+body.look-plain .menu .seat-keys,
+body.look-plain .menu .seat-ready small {
+	font-family: var(--text);
+	letter-spacing: 0.02em;
+	color: var(--dim);
+}
+
+body.look-plain .menu .seat .levels button {
+	padding: 4px 9px;
+	font-size: 15px;
+	letter-spacing: 0.06em;
 }
 
 body.look-plain .menu table {
@@ -1714,7 +2590,7 @@ body.look-plain .impact {
 }
 
 .hud-card {
-	right: 6vw;
+	right: calc(6 * var(--vw));
 	top: 40%;
 	min-width: 220px;
 }
@@ -1749,17 +2625,63 @@ body.look-plain .impact {
 	padding: 2px 14px 2px 0;
 }
 
+/* The player's goals, and which of them the match has done so far. (A small window has no room for them.) */
+.hud-card h4 {
+	margin: 10px 0 2px;
+	font: inherit;
+	font-weight: 700;
+}
+
+.hud-card .goals {
+	max-width: 19em;
+	margin: 0;
+	padding-left: 1.2em;
+}
+
+.hud-card .goals .done {
+	color: #ffd34d;
+}
+
+:where(.short-560) {
+	.hud-card :is(h4, .goals) {
+		display: none;
+	}
+}
+
+/* (In the comic look it stands over what's said of how the round ended, so it runs out of room sooner.) */
+:where(.short-680) {
+	body:not(.look-plain) .hud-card :is(h4, .goals) {
+		display: none;
+	}
+}
+
+/* A round lost: what cost them the most in it, and what to do about it. */
+.hud-card .coach {
+	max-width: 17em;
+	margin: 10px 0 0;
+	font-size: 15px;
+	line-height: 1.5;
+	color: #fff;
+}
+
+body.look-plain .hud-card .coach {
+	margin-top: calc(10 * var(--u));
+	font-size: max(13px, calc(16 * var(--u)));
+	line-height: 1.4;
+	color: var(--ink);
+}
+
 .hud-trial {
-	left: 3vw;
+	left: calc(3 * var(--vw));
 	top: 190px;
-	width: min(330px, 40vw);
+	width: min(330px, 40 * var(--vw));
 }
 
 /* The guided first fight's panel (see ProgressHud.lessonPanel): over on the left, as a trial's is. */
 .hud-lesson {
-	left: 3vw;
+	left: calc(3 * var(--vw));
 	top: 150px;
-	width: min(380px, 42vw);
+	width: min(380px, 42 * var(--vw));
 }
 
 .hud-lesson .lesson-title {
@@ -1777,6 +2699,8 @@ body.look-plain .impact {
 	color: #e6e6e0;
 }
 
+.hud-card kbd,
+.hud-trial kbd,
 .hud-lesson kbd {
 	display: inline-block;
 	min-width: 1.3em;
@@ -1820,15 +2744,6 @@ body.look-plain .impact {
 	}
 }
 
-body.look-plain .hud-lesson .lesson-title {
-	font-family: var(--text);
-	font-weight: 600;
-}
-
-body.look-plain .hud-lesson kbd {
-	background: var(--accent);
-}
-
 .hud-trial .keys {
 	margin: 0 0 6px;
 	font:
@@ -1860,6 +2775,7 @@ body.look-plain .hud-lesson kbd {
 	color: #fff;
 }
 
+.hud-card .hint,
 .hud-trial .hint,
 .hud-lesson .hint {
 	margin: 8px 0 0;
@@ -1881,15 +2797,127 @@ body.look-plain .hud-lesson kbd {
 	margin: 4px 0;
 }
 
-.menu-greet .today b {
+.menu-greet :is(.today, .block) b {
 	color: #ffd34d;
 	text-transform: uppercase;
 	letter-spacing: 1px;
 	margin-right: 6px;
 }
 
-.menu-greet .warn {
+.menu-greet .warn,
+.menu-note.warn,
+body.look-plain .menu-note.warn {
 	color: #ff9a7a;
+}
+
+/* What the browser wouldn't copy, to be copied by hand. */
+.menu .by-hand {
+	display: block;
+	width: 100%;
+	margin: 8px 0 0;
+	padding: 8px;
+	border: 1px solid #4a5468;
+	background: #0b0d14;
+	color: #c9d1d9;
+	font:
+		12px / 1.4 ui-monospace,
+		monospace;
+	word-break: break-all;
+	resize: none;
+}
+
+/* Two people sitting down to play each other: a side each, in the colour that's theirs in the fight (see ui/twoScreen.ts). */
+.menu .seats {
+	display: grid;
+	grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+	gap: 14px;
+	margin-top: 16px;
+}
+
+.menu .seat {
+	box-sizing: border-box;
+	min-width: 0;
+	min-height: 236px;
+	display: flex;
+	flex-direction: column;
+	gap: 8px;
+	padding: 12px 16px 14px;
+	text-align: left;
+	background: rgb(20 24 34 / 90%);
+	border: 3px solid #000;
+	border-top: 5px solid var(--side);
+}
+
+.menu button.seat {
+	text-transform: none;
+	transform: none;
+}
+
+.menu button.seat:is(:hover, :focus-visible) {
+	color: #fff;
+	background: rgb(34 40 56 / 95%);
+	border-color: var(--side);
+	transform: none;
+}
+
+.menu .seat.ready {
+	border-color: var(--side);
+}
+
+.menu .seat-who {
+	font-size: 16px;
+	letter-spacing: 1px;
+	text-transform: uppercase;
+	color: var(--side);
+}
+
+.menu .seat-who small {
+	margin-left: 6px;
+	font-size: 14px;
+	color: #c9d1d9;
+}
+
+.menu .seat strong {
+	font-size: 28px;
+	line-height: 1.1;
+	text-transform: uppercase;
+	text-shadow: 2px 2px 0 #000;
+	color: var(--a, #fff);
+}
+
+.menu .seat em,
+.menu .seat-keys {
+	margin: 0;
+	font:
+		normal 14px / 1.7 ui-sans-serif,
+		system-ui,
+		sans-serif;
+	color: #c9d1d9;
+}
+
+.menu .seat .levels {
+	flex-wrap: wrap;
+	gap: 6px;
+}
+
+.menu .seat .levels button {
+	padding: 4px 9px;
+	font-size: 14px;
+}
+
+.menu .seat-ready {
+	margin-top: auto;
+}
+
+.menu .seat-ready small {
+	display: block;
+	margin-top: 2px;
+	font:
+		normal 14px ui-sans-serif,
+		system-ui,
+		sans-serif;
+	letter-spacing: 0;
+	text-transform: none;
 }
 
 .menu h2 small {
@@ -1943,6 +2971,7 @@ body.look-plain .hud-lesson kbd {
 }
 
 .menu table.ladder small {
+	font-size: 14px;
 	color: #9aa3ad;
 	text-transform: uppercase;
 	letter-spacing: 1px;
@@ -1983,6 +3012,10 @@ body.look-plain .hud-lesson kbd {
 	gap: 8px;
 }
 
+.menu .trials + h2 {
+	margin-top: 22px;
+}
+
 .menu .trials button,
 .menu .suits button {
 	font-size: 16px;
@@ -2005,15 +3038,6 @@ body.look-plain .hud-lesson kbd {
 	border: 1px solid #000;
 }
 
-.menu .suits {
-	flex-wrap: wrap;
-	margin-bottom: 6px;
-}
-
-.menu .suits + p {
-	margin-bottom: 16px;
-}
-
 .menu ul.news,
 .menu ul.file {
 	margin: 10px 0;
@@ -2026,6 +3050,25 @@ body.look-plain .hud-lesson kbd {
 
 .menu ul.news li.new {
 	color: #ffd34d;
+}
+
+/* What beat them, on a match's result (see `whatBeatThem`). */
+.menu ul.beaten {
+	margin: 4px 0 14px;
+	padding-left: 20px;
+	font:
+		15px / 1.5 ui-sans-serif,
+		system-ui,
+		sans-serif;
+}
+
+.menu ul.beaten li {
+	margin-bottom: 6px;
+}
+
+/* (How much it cost: all on one line, the next if there's no room on this one.) */
+.menu ul.beaten small {
+	display: inline-block;
 }
 
 .menu .result .score {
@@ -2048,6 +3091,130 @@ body.look-plain .hud-lesson kbd {
 	font-variant-numeric: tabular-nums;
 }
 
+/* (A line on how it stands isn't one of the rounds under it.) */
+.menu .result .menu-note + table {
+	margin-top: 8px;
+}
+
+/*
+ * The morning paper beside a match's result (see ui/frontPage.ts). It's a thing on the table, not a part of the menu, so
+ * it's the same in both looks; and beside what the result says where there's the width for it, under it otherwise.
+ */
+.menu .spread {
+	display: grid;
+	gap: 18px 28px;
+	align-items: start;
+}
+
+body .menu .paper {
+	padding: 12px 16px 10px;
+	font:
+		14px / 1.35 Georgia,
+		"Times New Roman",
+		serif;
+	letter-spacing: 0;
+	color: #211e19;
+	background: linear-gradient(100deg, #e9e3d4, #ded7c5);
+	box-shadow: 0 5px 16px rgb(0 0 0 / 50%);
+}
+
+body .menu .paper p {
+	margin: 0;
+}
+
+.menu .paper .masthead {
+	font-size: 25px;
+	line-height: 1.25;
+	text-align: center;
+	border-bottom: 1px solid;
+}
+
+.menu .paper .edition {
+	margin-top: 1px;
+	font-size: 12px;
+	text-align: center;
+	border-block: 1px solid;
+}
+
+body .menu .paper .headline {
+	margin: 12px 0 6px;
+	font-size: 31px;
+	font-weight: 700;
+	line-height: 1.03;
+	text-wrap: balance;
+}
+
+.menu .paper .line {
+	font-style: italic;
+}
+
+body .menu .paper table {
+	width: 100%;
+	margin: 12px 0 0;
+	font: inherit;
+	color: inherit;
+	border-top: 1px solid;
+}
+
+body .menu .paper :is(td, th) {
+	padding: 3px 0;
+	font-weight: 400;
+	text-align: left;
+}
+
+body .menu .paper :is(td, th) ~ :is(td, th) {
+	width: 3.1em;
+	text-align: right;
+	font-variant-numeric: tabular-nums;
+}
+
+body .menu .paper tbody td {
+	font-weight: 700;
+}
+
+body .menu .paper :is(thead, tfoot) :is(td, th) {
+	font-size: 13px;
+	color: #5b5445;
+}
+
+body .menu .paper tfoot :is(td, th) {
+	border-top: 1px solid #a39a85;
+}
+
+:where(.wide-800) {
+	body .menu-panel.narrow.paged {
+		width: min(880px, 96 * var(--vw));
+	}
+
+	body .menu-panel.paged nav {
+		flex-flow: row wrap;
+		gap: 8px;
+	}
+
+	.menu .spread {
+		grid-template-columns: minmax(0, 1fr) 290px;
+	}
+}
+
+/* The player's own goals (see src/content/goals.ts): under what there is to choose on the select screen, and under the rounds on a match's result. */
+.menu .goals ul {
+	margin: 4px 0 10px;
+	padding-left: 18px;
+	font:
+		15px / 1.45 ui-sans-serif,
+		system-ui,
+		sans-serif;
+}
+
+.menu .goals li {
+	margin-bottom: 8px;
+}
+
+/* A match's terms, on their own screen: a line on one of them over the next has room before its heading. */
+.menu .menu-panel:is(.terms, .practice) .menu-note + h2 {
+	margin-top: 16px;
+}
+
 .menu .share {
 	padding: 8px 10px;
 	font:
@@ -2060,22 +3227,27 @@ body.look-plain .hud-lesson kbd {
 }
 
 body.look-plain .hud-score {
-	top: 74px;
-	text-shadow: none;
+	top: calc(76 * var(--u));
+	gap: calc(3 * var(--u));
+	text-shadow: inherit;
 }
 
 body.look-plain .hud-score-n {
 	font-family: var(--head);
-	font-weight: 400;
-	font-size: 22px;
-	letter-spacing: 0.08em;
+	font-weight: 500;
+	font-size: calc(26 * var(--u));
+	line-height: 1.1;
+	letter-spacing: 0.06em;
 }
 
 body.look-plain .hud-rank {
+	gap: calc(4 * var(--u));
 	font-family: var(--text);
-	font-size: 12px;
-	letter-spacing: 0.2em;
-	color: var(--accent);
+	font-size: max(12px, calc(17 * var(--u)));
+	font-weight: 600;
+	line-height: 1.1;
+	letter-spacing: 0.14em;
+	color: var(--gold);
 }
 
 body.look-plain .hud-rank[data-rank="0"] i {
@@ -2083,61 +3255,142 @@ body.look-plain .hud-rank[data-rank="0"] i {
 }
 
 body.look-plain .hud-rank-bar {
-	height: 2px;
+	width: calc(120 * var(--u));
+	height: calc(4 * var(--u));
 	border: 0;
-	background: var(--line);
+	background: rgb(230 230 224 / 26%);
 }
 
 body.look-plain .hud-rank-bar > span {
-	background: var(--accent);
-}
-
-body.look-plain .hud-toast {
-	font-family: var(--head);
-	font-weight: 400;
-	font-size: 22px;
-	letter-spacing: 0.2em;
-	text-transform: uppercase;
-	color: var(--ink);
-	text-shadow: 0 1px 3px rgb(0 0 0 / 60%);
+	background: var(--gold);
 }
 
 body.look-plain .hud-card,
 body.look-plain .hud-trial,
 body.look-plain .hud-lesson {
-	background: var(--panel);
+	--accent: var(--gold);
+
+	padding: calc(13 * var(--u)) calc(20 * var(--u));
+	background: rgb(var(--shade) / 84%);
 	border: 1px solid var(--line);
-	border-left: 2px solid var(--accent);
+	border-left: calc(3 * var(--u)) solid var(--accent);
 	border-radius: 0;
 	font-family: var(--text);
+	font-size: max(12px, calc(16 * var(--u)));
+	line-height: 1.4;
 	color: var(--ink);
+	text-shadow: none;
+}
+
+/*
+ * A lesson's panel, a trial's and the round's card are all over on the right in this look, under the other one's bars:
+ * the left is where what the player does is called out. And what the other does isn't, while one of them is up.
+ */
+body.look-plain .hud-card,
+body.look-plain .hud-trial,
+body.look-plain .hud-lesson {
+	left: auto;
+	right: max(6.25 * var(--vw), 50 * var(--vw) - 560 * var(--u));
+	top: calc(238 * var(--u));
+	bottom: auto;
+}
+
+body.look-plain .hud-trial,
+body.look-plain .hud-lesson {
+	width: min(400 * var(--u), 42 * var(--vw));
+}
+
+body.look-plain
+	#hud:has(.hud-lesson:not([hidden]), .hud-trial:not([hidden]), .hud-card:not([hidden]))
+	.p2
+	:is(.hud-combo, .hud-calls) {
+	visibility: hidden;
+}
+
+/* (Clear of the middle of the picture, where how the round ended is said.) */
+body.look-plain .hud-card {
+	min-width: calc(250 * var(--u));
+	max-width: calc(50 * var(--vw) - max(6.25 * var(--vw), 50 * var(--vw) - 560 * var(--u)) - 170 * var(--u));
+	box-sizing: border-box;
 }
 
 body.look-plain .hud-card h3,
 body.look-plain .hud-trial h3,
 body.look-plain .hud-lesson h3 {
 	font-family: var(--head);
-	font-weight: 400;
-	letter-spacing: 0.18em;
+	font-size: max(12px, calc(17 * var(--u)));
+	font-weight: 500;
+	letter-spacing: 0.12em;
 	color: var(--dim);
 }
 
 body.look-plain .hud-card b {
 	font-family: var(--head);
-	font-weight: 400;
+	font-weight: 500;
+	font-size: calc(36 * var(--u));
+	line-height: 1.15;
 	color: var(--ink);
 }
 
+body.look-plain .hud-card em {
+	letter-spacing: 0.12em;
+}
+
+body.look-plain .hud-lesson .lesson-title {
+	font-family: var(--text);
+	font-size: calc(28 * var(--u));
+	font-weight: 600;
+	line-height: 1.15;
+}
+
+body.look-plain .hud-lesson .lesson-say {
+	font-size: max(13px, calc(18 * var(--u)));
+	color: var(--ink);
+}
+
+body.look-plain .hud-lesson .lesson-count {
+	font-size: calc(23 * var(--u));
+	line-height: 1.2;
+	color: var(--dim);
+}
+
+body.look-plain .hud-lesson .lesson-count b {
+	color: var(--gold);
+}
+
+body.look-plain .hud-card kbd,
+body.look-plain .hud-trial kbd,
+body.look-plain .hud-lesson kbd {
+	font-size: max(12px, 0.95em);
+	background: var(--gold);
+}
+
+body.look-plain .hud-trial .keys {
+	font-size: calc(23 * var(--u));
+}
+
+body.look-plain .hud-trial li {
+	color: var(--dim);
+}
+
+body.look-plain .hud-trial li.next {
+	font-weight: 600;
+	color: var(--ink);
+}
+
+body.look-plain .hud-card .hint,
+body.look-plain .hud-trial .hint,
+body.look-plain .hud-lesson .hint {
+	font-size: max(12px, calc(15 * var(--u)));
+	color: var(--dim);
+}
+
 body.look-plain .hud-trial .keys,
-body.look-plain .menu-greet .today b,
+body.look-plain .menu-greet :is(.today, .block) b,
 body.look-plain .menu .result .score,
 body.look-plain .menu .medal.m3 {
 	color: var(--accent);
 	text-shadow: none;
-}
-
-body.look-plain .hud-trial li.done {
-	color: var(--ink);
 }
 
 body.look-plain .menu-greet {
@@ -2179,23 +3432,1814 @@ body.look-plain .menu .share {
 	background: rgb(230 230 224 / 5%);
 	border: 1px solid var(--line);
 }
-/* The title's list is long: on a short screen it closes up rather than run off the bottom. */
+/*
+ * Short windows. The title's list is long: it closes up rather than run off the bottom, and on a shorter one still
+ * (a phone on its side) goes into three columns, as a panel's list of buttons does into rows.
+ */
 .menu[data-screen="title"] {
 	overflow-y: auto;
 }
 
 body.look-comic .menu[data-screen="title"] h1 {
-	margin-bottom: clamp(10px, 3vh, 28px);
-	font-size: clamp(48px, min(9vw, 13vh), 120px);
+	margin-bottom: clamp(10px, 3 * var(--vh), 28px);
+	font-size: clamp(48px, min(9 * var(--vw), 13 * var(--vh)), 120px);
 }
 
 body.look-comic .menu[data-screen="title"] nav {
-	gap: clamp(4px, 1vh, 10px);
+	gap: clamp(4px, var(--vh), 10px);
 }
 
 body.look-comic .menu[data-screen="title"] nav button {
-	font-size: clamp(16px, 2.7vh, 24px);
-	padding: clamp(3px, 0.7vh, 8px) 22px;
+	font-size: clamp(16px, 2.7 * var(--vh), 24px);
+	padding: clamp(3px, 0.7 * var(--vh), 8px) 22px;
+}
+
+body.look-plain .menu[data-screen="title"] h1 {
+	margin-bottom: clamp(8px, 3.4 * var(--vh), 36px);
+	font-size: clamp(40px, min(7 * var(--vw), 10 * var(--vh)), 92px);
+}
+
+body.look-plain .menu[data-screen="title"] nav button {
+	font-size: clamp(15px, 2.4 * var(--vh), 19px);
+	padding-block: clamp(3px, 0.75 * var(--vh), 7px);
+}
+
+body.look-plain .menu[data-screen="title"] .menu-hint {
+	margin-top: clamp(8px, 3 * var(--vh), 28px);
+}
+
+/*
+ * With the words a good deal bigger (Accessibility), or in as small a window as there is, a fight's own panels have
+ * less of the picture to fit in: a trial's moves go in two columns, the longest of the lessons are set closer, how a
+ * round ended is said in closer letters, clear of its card, and in training what's called out is only the word itself,
+ * clear of the keys along the foot.
+ */
+:where(.large, .short-500) {
+	.hud-trial ol {
+		columns: 2;
+		column-gap: calc(12 * var(--u));
+	}
+
+	.hud-lesson {
+		padding-block: calc(9 * var(--u));
+	}
+
+	body.look-plain .hud-lesson .lesson-title {
+		margin-bottom: 2px;
+		font-size: calc(23 * var(--u));
+	}
+
+	body.look-plain .hud-lesson .lesson-say {
+		margin-bottom: 4px;
+		font-size: max(13px, calc(15 * var(--u)));
+		line-height: 1.35;
+	}
+
+	body.look-plain .hud-lesson .lesson-count {
+		margin-bottom: 0;
+		font-size: calc(19 * var(--u));
+	}
+
+	body.look-plain .hud-banner.low.calm,
+	body.look-plain #hud .hud-banner.low small {
+		letter-spacing: 0.18em;
+		text-indent: 0.18em;
+	}
+
+	.hud-card td {
+		padding-right: calc(8 * var(--u));
+		white-space: nowrap;
+	}
+
+	body:has(#help:not([hidden])) #hud:has(.hud-keys:not([hidden])) .hud-call + .hud-call small {
+		display: none;
+	}
+}
+
+/* (In the smallest of windows they do without their last line, which says where Pause is.) */
+:where(.short-400) {
+	.hud-lesson .hint,
+	.hud-trial .hint {
+		display: none;
+	}
+
+	.hud-lesson .lesson-title {
+		margin-bottom: 2px;
+		font-size: 20px;
+	}
+
+	.hud-lesson .lesson-say {
+		margin-bottom: 4px;
+		font-size: 14px;
+		line-height: 1.35;
+	}
+
+	.hud-lesson .lesson-count {
+		margin-bottom: 0;
+		font-size: 18px;
+	}
+
+	body:not(.look-plain) .hud-lesson {
+		width: calc(47 * var(--vw));
+	}
+}
+
+/* (The round's card, over what's said low in the picture of how it ended.) */
+:where(.short-680) {
+	.hud-card {
+		top: auto;
+		bottom: calc(14% + 90px);
+	}
+}
+
+:where(.short-500) {
+	/* (Beside a lesson's panel, or a trial's, which comes down as far as where it is; but not on a touch screen.) */
+	body.look-plain:not(.thumbs) #hud:has(.hud-lesson:not([hidden]), .hud-trial:not([hidden])) .hud-prompt {
+		left: 28%;
+	}
+
+	.hud-card {
+		padding: 8px 14px;
+		font-size: 12px;
+	}
+
+	.hud-card b,
+	body.look-plain .hud-card b {
+		font-size: 22px;
+	}
+
+	.hud-card em {
+		margin-bottom: 2px;
+	}
+
+	.hud-card td {
+		padding: 0 14px 0 0;
+	}
+
+	/* (No room for both the numbers and what to learn from it.) */
+	.hud-card:has(.coach) table {
+		display: none;
+	}
+
+	.hud-card .coach {
+		max-width: 20em;
+	}
+
+	.hud-card .coach,
+	body.look-plain .hud-card .coach {
+		margin-top: 4px;
+		font-size: 13px;
+	}
+
+	/* (Tight enough for the longest of the drills to end above the window's foot.) */
+	.hud-lesson {
+		padding: 8px 20px;
+	}
+
+	.hud-lesson .lesson-say {
+		font-size: 15px;
+		line-height: 1.4;
+	}
+}
+
+@media (pointer: coarse) {
+	.menu button {
+		min-height: 44px;
+	}
+}
+
+/* (A phone held upright: a fight has to wait for it to be turned, but a menu's as good that way.) */
+:where(.thin-480) {
+	/* (What it says of the day goes from side to side: so does the shade behind it.) */
+	body.look-plain .menu[data-screen="title"] {
+		background: linear-gradient(90deg, rgb(8 9 10 / 84%), rgb(8 9 10 / 62%));
+	}
+
+	body .menu-title {
+		padding-right: calc(4 * var(--vw));
+	}
+
+	body .menu .menu-foot .levels {
+		flex-wrap: wrap;
+	}
+
+	body .menu td.keys {
+		white-space: normal;
+	}
+
+	body .menu .volume .meter {
+		visibility: hidden;
+	}
+}
+
+:where(.short-590) {
+	/* (In columns, its list goes most of the way across the picture: so does the shade behind it, as far as they do.) */
+	body.look-plain .menu[data-screen="title"] {
+		background: linear-gradient(
+			90deg,
+			rgb(8 9 10 / 84%),
+			rgb(8 9 10 / 66%) 300px,
+			rgb(8 9 10 / 62%) 640px,
+			rgb(8 9 10 / 20%)
+		);
+	}
+
+	body .menu[data-screen="title"] nav {
+		display: grid;
+		grid-auto-flow: column;
+		grid-template-rows: repeat(5, auto);
+		gap: 2px 14px;
+		justify-content: start;
+		align-items: stretch;
+	}
+
+	/* (Today's fight and any trouble; the rest is on its own screens.) */
+	.menu-greet p:not(.today, .warn) {
+		display: none;
+	}
+
+	body .menu[data-screen="title"] nav button {
+		text-align: left;
+	}
+
+	body .menu-panel {
+		--pad: 18px;
+		padding-block: 12px;
+	}
+
+	body .menu-panel.narrow {
+		width: min(680px, 96 * var(--vw));
+	}
+
+	body .menu-panel nav {
+		flex-flow: row wrap;
+		gap: 8px;
+	}
+
+	body .menu button {
+		font-size: 16px;
+		padding-block: 5px;
+	}
+
+	body .menu .result h1 {
+		margin-bottom: 8px;
+		font-size: 32px;
+	}
+
+	/* (Side by side, each is as low as it goes: with two gamepads there's no key to read on with.) */
+	body .menu .seats {
+		margin-top: 8px;
+	}
+
+	body .menu .seat {
+		min-height: 0;
+		gap: 4px;
+		padding: 7px 12px 9px;
+	}
+
+	body .menu .seat strong {
+		font-size: 21px;
+	}
+
+	body .menu .seat em,
+	body .menu .seat-keys {
+		font-size: 13px;
+		line-height: 1.55;
+	}
+
+	body .menu-foot {
+		padding-top: 10px;
+	}
+}
+
+/* (Each has to be as tall as a finger there.) */
+@media (pointer: coarse) {
+	:where(.short-590) body .menu[data-screen="title"] nav {
+		grid-template-rows: repeat(4, auto);
+	}
+}
+
+/* (Which hero, the one marked in the row of them says.) */
+:where(.short-400) {
+	body .menu .seat.taken strong {
+		display: none;
+	}
+
+	body .menu .seat .levels button,
+	body.look-plain .menu .seat .levels button {
+		padding: 3px 6px;
+		font-size: 13px;
+	}
+
+	body .menu .seat .seat-ready {
+		padding-inline: 12px;
+	}
+}
+
+/*
+ * Choosing a fighter (src/ui/selectScreen.ts), and the terms of a match: down one side of the window, with whoever's
+ * being chosen in the street beside it, and nothing over them. (With a window that's higher than it's wide, along the
+ * foot of it, and they're over it.)
+ */
+body .menu:has(> .choosing) {
+	place-items: stretch start;
+	background: none;
+}
+
+.menu .menu-panel.choosing {
+	width: clamp(340px, 46 * var(--vw), 640px);
+	max-height: none;
+	padding-left: max(var(--pad), var(--notch-left));
+	border-width: 0 3px 0 0;
+	border-radius: 0;
+}
+
+.tall .menu:has(> .choosing) {
+	place-items: end stretch;
+}
+
+.tall .menu .menu-panel.choosing {
+	width: 100%;
+	height: 58%;
+	border-width: 3px 0 0;
+}
+
+.menu .choosing h2 {
+	margin-bottom: 8px;
+}
+
+/* A hero's a tab to each, in the colours they'll wear. */
+.menu .heroes {
+	display: flex;
+	gap: 6px;
+}
+
+.menu .choosing button.hero {
+	flex: 1 1 0;
+	min-width: 0;
+	padding: 8px 6px;
+	font-size: 20px;
+	letter-spacing: 0.04em;
+	text-align: center;
+	transform: none;
+	border-bottom: 6px solid var(--c);
+}
+
+.menu .choosing button.hero:is(:hover, :focus-visible) {
+	transform: scale(1.02);
+}
+
+.menu .card {
+	margin: 10px 0 18px;
+}
+
+.menu .choosing :is(.card, .picks, .terms) .menu-note {
+	margin: 0;
+}
+
+.menu .card .bars {
+	display: grid;
+	grid-template-columns: repeat(2, minmax(0, 1fr));
+	gap: 5px 22px;
+	margin: 8px 0;
+}
+
+.menu .card .keys {
+	margin-left: 6px;
+	white-space: nowrap;
+	font-family: ui-monospace, Menlo, monospace;
+	color: #ffd34d;
+}
+
+/* What there is to choose, a row to each: what it is beside it, where there's the width. */
+.menu .picks > div {
+	margin-bottom: 16px;
+}
+
+.menu .picks .levels {
+	flex-wrap: wrap;
+	gap: 5px;
+	margin-bottom: 6px;
+}
+
+.menu .menu-panel.choosing .picks button {
+	padding: 5px 10px;
+	font-size: 16px;
+	letter-spacing: 0.04em;
+}
+
+.menu .menu-panel.choosing .picks :is(.eight, .named) button {
+	padding-inline: 7px;
+	letter-spacing: 0.02em;
+}
+
+/* (The levels four and four, with whether they follow the player at the end of both rows.) */
+.menu .picks .levels.eight {
+	display: grid;
+	grid-template-columns: repeat(4, minmax(0, 1fr)) minmax(0, 1.25fr);
+
+	& > :last-child:nth-child(9) {
+		grid-area: 1 / 5 / 3 / 6;
+		font-size: 14px;
+		transform: none;
+	}
+}
+
+/* (With less width, each under its heading.) */
+:where(html:not(.wide-1160)) body .menu .menu-panel.choosing h2 {
+	margin-bottom: 6px;
+	font-size: 15px;
+	letter-spacing: 0.12em;
+}
+
+.wide-1160 .menu .picks {
+	display: grid;
+	grid-template-columns: 112px minmax(0, 1fr);
+
+	& > h2 {
+		margin-top: 8px;
+		font-size: 14px;
+		letter-spacing: 0.06em;
+	}
+
+	/* (Two lines or one, what's under it stays where it is.) */
+	& .suit-said {
+		min-height: 2.45em;
+	}
+}
+
+/* The move list beside somebody who'll show it: what can be shown is a button, its keys on it. */
+.menu .choosing button.show {
+	display: block;
+	width: 100%;
+	padding: 3px 8px 3px 24px;
+	position: relative;
+	font: inherit;
+	letter-spacing: inherit;
+	text-align: left;
+	color: inherit;
+	transform: none;
+	border: 0;
+	border-radius: 2px;
+	background: rgb(230 230 224 / 7%);
+
+	&::before {
+		content: "";
+		position: absolute;
+		left: 9px;
+		top: calc(50% - 5px);
+		width: 8px;
+		height: 10px;
+		background: currentcolor;
+		clip-path: polygon(0 0, 100% 50%, 0 100%);
+		opacity: 0.7;
+	}
+
+	&:is(:hover, :focus-visible) {
+		padding-left: 24px;
+		background: rgb(230 230 224 / 22%);
+		transform: none;
+	}
+
+	&.on {
+		color: #16130b;
+		background: #ffd34d;
+	}
+}
+
+/* (Three heroes and the way back, side by side.) */
+.menu .listed .menu-foot button {
+	padding-inline: 14px;
+	font-size: 18px;
+	letter-spacing: 0.06em;
+}
+
+.menu .listed td {
+	vertical-align: middle;
+}
+
+.menu .listed td.keys {
+	width: 116px;
+	min-width: 116px;
+	padding-left: 0;
+	white-space: normal;
+}
+
+/* One that isn't earned yet: it can be seen, and what it takes is said under them. */
+.menu .suits .lock {
+	display: inline-block;
+	width: 9px;
+	height: 7px;
+	margin-left: 8px;
+	background: currentcolor;
+	border-radius: 1px;
+	box-shadow: none;
+	vertical-align: 0;
+	position: relative;
+}
+
+.menu .suits .lock::before {
+	content: "";
+	position: absolute;
+	left: 1.5px;
+	bottom: 100%;
+	width: 3px;
+	height: 3px;
+	border: 1.5px solid currentcolor;
+	border-bottom: 0;
+	border-radius: 3px 3px 0 0;
+}
+
+.menu button[aria-disabled="true"] {
+	color: rgb(230 230 224 / 55%);
+}
+
+body.look-plain .menu .menu-panel.choosing {
+	border: none;
+	background: linear-gradient(90deg, rgb(8 9 10 / 92%) 82%, rgb(8 9 10 / 72%) 92%, rgb(8 9 10 / 0%));
+	backdrop-filter: none;
+	padding-right: calc(var(--pad) + 26px);
+}
+
+.tall body.look-plain .menu .menu-panel.choosing {
+	background: linear-gradient(0deg, rgb(8 9 10 / 94%) 88%, rgb(8 9 10 / 78%));
+	padding-right: var(--pad);
+}
+
+body.look-plain .menu .choosing button.hero {
+	padding: 8px 6px;
+	font-family: var(--head);
+	font-size: 19px;
+	letter-spacing: 0.1em;
+	text-align: center;
+	color: var(--dim);
+	border-left: none;
+	border-bottom: 2px solid var(--c);
+}
+
+body.look-plain .menu .choosing button.hero:is(:hover, :focus-visible) {
+	background: rgb(230 230 224 / 12%);
+	transform: none;
+}
+
+body.look-plain .menu .choosing button.hero.on {
+	color: var(--ink);
+	background: rgb(230 230 224 / 9%);
+	box-shadow: inset 0 0 0 1px rgb(230 230 224 / 26%);
+}
+
+body.look-plain .menu .choosing .menu-foot button[data-do="fight"] {
+	color: #16130b;
+	background: var(--accent);
+	padding-inline: 30px;
+}
+
+body.look-plain .menu .choosing .menu-foot button[data-do="fight"]:is(:hover, :focus-visible) {
+	background: #fff;
+	border-left-color: transparent;
+}
+
+body.look-plain .menu .card .keys {
+	color: var(--accent);
+}
+
+body.look-plain .menu .choosing button.show.on {
+	color: #16130b;
+	background: var(--accent);
+}
+
+/*
+ * With less width, the names on the tabs are closer set, and on a small screen smaller, so that each stays on its own;
+ * and all there is at the foot is in one row, which leaves the height to what there is to choose.
+ */
+:where(html:not(.wide-1160)) {
+	body .menu .choosing button.hero,
+	body.look-plain .menu .choosing button.hero {
+		font-size: 16px;
+		letter-spacing: 0.04em;
+	}
+}
+
+:where(.thin-900) {
+	body .menu .choosing button.hero,
+	body.look-plain .menu .choosing button.hero {
+		padding-inline: 2px;
+		font-size: 15px;
+		letter-spacing: 0.02em;
+	}
+
+	body .menu .choosing .menu-foot nav.row {
+		gap: 6px;
+	}
+
+	body .menu .choosing .menu-foot button,
+	body.look-plain .menu .choosing .menu-foot button[data-do="fight"] {
+		padding-inline: 8px;
+		font-size: 15px;
+		letter-spacing: 0.02em;
+	}
+
+	body.look-plain .menu .choosing .menu-foot button[data-do="fight"] {
+		padding-inline: 18px;
+	}
+}
+
+/* (All four of the move list's, in the smallest window there is.) */
+:where(.thin-720) {
+	body .menu .listed .menu-foot nav.row {
+		gap: 4px;
+	}
+
+	body .menu .choosing.listed .menu-foot button {
+		padding-inline: 5px;
+		font-size: 13px;
+		letter-spacing: 0;
+	}
+}
+
+.wide-1160 body.look-plain .menu .picks > h2 {
+	font-size: 14px;
+	letter-spacing: 0.12em;
+}
+
+/*
+ * The block (src/ui/blockScreen.ts): a picture of it from above (src/ui/blockMap.ts), a flag over each of its places, and
+ * beside it, or under it where there isn't the width, what there is to know of the one that's picked.
+ */
+.the-block {
+	display: grid;
+	grid-template-areas: "head" "next" "map" "card" "also";
+	gap: 0 24px;
+
+	& > h2 {
+		grid-area: head;
+	}
+
+	& > .block-next {
+		grid-area: next;
+		margin: 0 0 12px;
+		font:
+			600 19px / 1.35 ui-sans-serif,
+			system-ui,
+			sans-serif;
+		color: #ffd34d;
+	}
+
+	& > .block-where {
+		grid-area: map;
+		position: relative;
+		align-self: start;
+	}
+
+	& > .block-card {
+		grid-area: card;
+		min-width: 0;
+		margin-top: 12px;
+	}
+
+	& > .block-also {
+		grid-area: also;
+		margin: 12px 0 0;
+	}
+}
+
+:where(.wide-800) {
+	body .menu-panel.block {
+		width: min(1110px, 96 * var(--vw));
+	}
+
+	/* (The map's as big as leaves nothing on the screen to scroll to, in a window of the usual shape.) */
+	.the-block {
+		grid-template:
+			"head head"
+			"next next"
+			"map card" 1fr
+			"also also"
+			/ min(60%, (96 * var(--vh) - 232px) * 1.365) minmax(0, 1fr);
+	}
+
+	.the-block > .block-card {
+		margin-top: 0;
+	}
+}
+
+/* (Its buttons are more than most screens have, and in one row wherever there's any room for them.) */
+body .menu .menu-panel.block nav button {
+	letter-spacing: 0.06em;
+}
+
+/* (Little height: the map has all there is of it, and stays while what's beside it is read, which alone fades out.) */
+:where(.short-590) {
+	body .menu-panel.block {
+		--map: min(58 * var(--vw), (96 * var(--vh) - 78px) * 1.365);
+		width: min(1110px, 96 * var(--vw));
+	}
+
+	body .menu-panel.block .menu-body.more {
+		mask:
+			linear-gradient(#000, #000) left / calc(var(--pad) + var(--map) + 8px) 100% no-repeat,
+			linear-gradient(#000 calc(100% - 36px), transparent) right / calc(100% - var(--pad) - var(--map) - 8px) 100%
+			no-repeat;
+	}
+
+	body .menu .menu-panel.block nav button {
+		padding-inline: 12px;
+		font-size: 16px;
+		letter-spacing: 0.04em;
+	}
+
+	.the-block {
+		grid-template:
+			"map head"
+			"map next"
+			"map card" 1fr
+			"map also"
+			/ var(--map) minmax(0, 1fr);
+		column-gap: 16px;
+	}
+
+	.the-block > .block-where {
+		position: sticky;
+		top: 0;
+	}
+
+	.the-block > .block-next {
+		margin-bottom: 8px;
+		font-size: 15px;
+	}
+
+	.the-block > .block-card {
+		margin-top: 0;
+	}
+
+	.the-block .block-card h3 {
+		font-size: 20px;
+	}
+}
+
+:where(.thin-720) body .menu .menu-panel.block nav button {
+	padding-inline: 10px;
+	font-size: 15px;
+	letter-spacing: 0.02em;
+}
+
+:where(.thin-480) {
+	body .menu-panel.block {
+		--pad: 14px;
+	}
+
+	body .menu-panel.block .menu-body.more {
+		mask: linear-gradient(#000 calc(100% - 36px), transparent);
+	}
+
+	body .menu .menu-panel.block nav button {
+		padding-inline: 14px;
+		font-size: 16px;
+		letter-spacing: 0.04em;
+	}
+
+	.the-block {
+		grid-template: "head" "next" "map" "card" "also" / minmax(0, 1fr);
+	}
+
+	.the-block > .block-next {
+		font-size: 17px;
+	}
+
+	.the-block > .block-where {
+		position: relative;
+	}
+
+	.the-block > .block-card {
+		margin-top: 12px;
+	}
+}
+
+/* A place: a plate over it, with the flag of whoever has it, on a stem that ends where it is. */
+body .menu button.spot {
+	--in: 5px;
+	position: absolute;
+	display: grid;
+	grid-template: "flag name" auto "flag who" auto / auto auto;
+	align-content: center;
+	column-gap: 5px;
+	min-height: 44px;
+	padding: 3px 8px 3px var(--in);
+	font:
+		600 13px / 1.2 ui-sans-serif,
+		system-ui,
+		sans-serif;
+	letter-spacing: 0;
+	text-align: left;
+	text-transform: none;
+	white-space: nowrap;
+	color: #fff;
+	background: rgb(16 19 26 / 92%);
+	border: 2px solid #000;
+	border-radius: 4px;
+	box-shadow: none;
+	transform: translate(-50%, calc(-100% - 7px));
+	transition: none;
+
+	&::after {
+		content: "";
+		position: absolute;
+		top: 100%;
+		left: calc(50% - 1px);
+		width: 2px;
+		height: 9px;
+		background: #000;
+	}
+
+	& > .flag {
+		grid-area: flag;
+		align-self: center;
+		width: 22px;
+		height: 25px;
+	}
+
+	& > .spot-name {
+		grid-area: name;
+		align-self: end;
+	}
+
+	& > .spot-who {
+		grid-area: who;
+		align-self: start;
+		font-size: 12px;
+		font-weight: 400;
+		color: #c9d1d9;
+	}
+
+	&.mine > .spot-who {
+		color: #ffd34d;
+	}
+
+	& > .spot-tags {
+		position: absolute;
+		right: -4px;
+		bottom: calc(100% - 4px);
+		display: flex;
+		gap: 3px;
+	}
+
+	& > .spot-tags > i {
+		padding: 1px 6px;
+		font-size: 12px;
+		font-style: normal;
+		font-weight: 700;
+		line-height: 1.25;
+		color: #111;
+		background: #ffd34d;
+		border-radius: 3px;
+	}
+}
+
+body .menu button.spot.shut > :is(.flag, .spot-name) {
+	opacity: 0.62;
+}
+
+/* (A tag stands up over its plate's corner, and maybe over the foot of the next.) */
+body .menu button.spot:has(> .spot-tags) {
+	z-index: 1;
+}
+
+/* (The one that's picked; and whichever the keys are on.) */
+body .menu button.spot.on {
+	z-index: 2;
+	border-color: #ffd34d;
+
+	&::after {
+		background: #ffd34d;
+	}
+}
+
+body .menu button.spot:is(:hover, :focus-visible) {
+	z-index: 3;
+	padding-left: var(--in);
+	color: #111;
+	background: #ffd34d;
+	transform: translate(-50%, calc(-100% - 7px));
+
+	& > .spot-who {
+		color: #111;
+	}
+}
+
+/* (A phone held upright has just the room for all nine.) */
+:where(.thin-480) body .menu button.spot {
+	--in: 4px;
+	column-gap: 4px;
+	padding-right: 6px;
+}
+
+:where(.wide-1160) body .menu button.spot {
+	--in: 7px;
+	padding-block: 5px;
+	padding-right: 11px;
+	font-size: 16px;
+	column-gap: 7px;
+
+	& > .flag {
+		width: 28px;
+		height: 32px;
+	}
+
+	& :is(.spot-who, .spot-tags > i) {
+		font-size: 14px;
+	}
+}
+
+.flag {
+	flex: none;
+	overflow: visible;
+
+	& > .pole {
+		fill: none;
+		stroke: #b9bdb8;
+		stroke-width: 2px;
+		stroke-linecap: round;
+	}
+
+	& > .cloth {
+		fill: var(--c);
+		stroke: rgb(0 0 0 / 55%);
+		stroke-width: 1px;
+	}
+
+	& > .band {
+		fill: var(--a);
+	}
+}
+
+/* What there is to know of the place that's picked. */
+.block-card {
+	font:
+		15px / 1.45 ui-sans-serif,
+		system-ui,
+		sans-serif;
+
+	& h3 {
+		display: flex;
+		gap: 10px;
+		align-items: center;
+		margin: 0 0 6px;
+		font:
+			bold 24px / 1.15 "Arial Black",
+			Impact,
+			system-ui,
+			sans-serif;
+		letter-spacing: 1px;
+	}
+
+	& h3 > .flag {
+		width: 28px;
+		height: 32px;
+	}
+
+	& p {
+		margin: 0 0 8px;
+	}
+
+	& .block-line {
+		color: #c9d1d9;
+	}
+
+	& .block-today {
+		padding-left: 10px;
+		border-left: 3px solid #ffd34d;
+	}
+
+	& dl {
+		display: grid;
+		grid-template-columns: auto minmax(0, 1fr);
+		gap: 2px 14px;
+		margin: 0 0 10px;
+
+		& > div {
+			display: contents;
+		}
+	}
+
+	& dt {
+		color: #c9d1d9;
+	}
+
+	& dd {
+		margin: 0;
+	}
+
+	& dd .medal + .medal {
+		margin-left: 8px;
+	}
+}
+
+.block-as {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 6px 10px;
+	align-items: center;
+}
+
+body .menu .block-as button {
+	padding: 4px 10px;
+	font-size: 15px;
+	letter-spacing: 0.04em;
+}
+
+.menu .block-as .levels {
+	flex-wrap: wrap;
+	gap: 6px;
+}
+
+/* (Survival: where it's spent.) */
+.menu .nights {
+	margin: 14px 0;
+
+	& .levels {
+		flex-wrap: wrap;
+		gap: 6px;
+		margin-bottom: 8px;
+	}
+
+	& p {
+		margin: 0;
+	}
+}
+
+body .menu .nights button {
+	padding: 5px 12px;
+	font-size: 16px;
+	letter-spacing: 0.06em;
+}
+
+body.look-plain .the-block > .block-next {
+	font-family: var(--text);
+	font-weight: 500;
+	color: var(--ink);
+}
+
+body.look-plain .menu button.spot {
+	font-family: var(--text);
+	color: var(--ink);
+	background: rgb(17 19 20 / 92%);
+	border: 1px solid rgb(230 230 224 / 30%);
+	border-radius: 2px;
+
+	&::after {
+		background: rgb(230 230 224 / 55%);
+	}
+
+	& > .spot-who {
+		color: var(--dim);
+	}
+
+	&.mine > .spot-who {
+		color: var(--accent);
+	}
+
+	& > .spot-tags > i {
+		background: var(--accent);
+		border-radius: 1px;
+	}
+
+	&.on {
+		border-color: var(--accent);
+		box-shadow: 0 0 0 1px var(--accent);
+
+		&::after {
+			background: var(--accent);
+		}
+	}
+
+	&:is(:hover, :focus-visible) {
+		padding-left: var(--in);
+		color: #14110a;
+		background: var(--ink);
+		border-color: var(--ink);
+
+		& > .spot-who {
+			color: #14110a;
+		}
+	}
+}
+
+body.look-plain .block-card {
+	font-family: var(--text);
+
+	& h3 {
+		font-family: var(--head);
+		font-weight: 400;
+		letter-spacing: 0.1em;
+	}
+
+	& :is(.block-line, dt) {
+		color: var(--dim);
+	}
+
+	& .block-today {
+		border-color: var(--accent);
+	}
+}
+
+/*
+ * The picture itself: everything in it in flat colours, worn in the plain look, bright and inked round in the comic one.
+ */
+.block-map {
+	--ground: #33373a;
+	--walk: #585d60;
+	--square: #6b6961;
+	--paint: #c3c8c6;
+	--ochre: #c39c49;
+	--shade: rgb(0 0 0 / 34%);
+	--pane: #161b1e;
+	--felt: #3f4447;
+	display: block;
+	width: 100%;
+	height: auto;
+	border: 1px solid rgb(0 0 0 / 60%);
+	stroke-linejoin: round;
+
+	& .sky {
+		fill: #23282b;
+	}
+
+	& .far {
+		fill: #31373a;
+	}
+
+	& .road {
+		fill: var(--ground);
+	}
+
+	& .walk {
+		fill: var(--walk);
+	}
+
+	& .plaza {
+		fill: var(--square);
+	}
+
+	& .white {
+		fill: var(--paint);
+		fill-rule: evenodd;
+		opacity: 0.55;
+	}
+
+	& .ochre {
+		fill: var(--ochre);
+		fill-rule: evenodd;
+		opacity: 0.75;
+	}
+
+	& :is(.shade, .under) {
+		fill: var(--shade);
+	}
+
+	& .wall-face {
+		fill: #474c4f;
+	}
+
+	& .wall-top {
+		fill: #7d8283;
+	}
+
+	& g {
+		--wall: #7d4b38;
+		--rim: #a39b8a;
+	}
+
+	& .front {
+		fill: var(--wall);
+	}
+
+	& :is(.coping, .posts) {
+		fill: var(--rim);
+	}
+
+	& .roof {
+		fill: var(--felt);
+	}
+
+	& .panes {
+		fill: var(--pane);
+	}
+
+	& .door {
+		fill: #1d2326;
+	}
+
+	& .skylight {
+		fill: #7d98a3;
+	}
+
+	& .stood {
+		fill: #5f676a;
+	}
+
+	& .lid {
+		fill: #8a9295;
+	}
+
+	& .stood.is-tank {
+		fill: #70533a;
+	}
+
+	& .lid.is-tank {
+		fill: #94714f;
+	}
+
+	& .post {
+		fill: #15181a;
+	}
+
+	& .light {
+		fill: #ffe2a3;
+	}
+
+	& .body {
+		filter: saturate(0.7) brightness(0.9);
+	}
+
+	& .cabin {
+		fill: #1a1e21;
+	}
+
+	& .of-concrete {
+		--wall: #92948f;
+		--rim: #b8b3a6;
+	}
+
+	& .of-stucco {
+		--wall: #c2b089;
+		--rim: #d2c9b1;
+	}
+
+	& .of-glass {
+		--wall: #53666f;
+		--rim: #7d8a8f;
+		--pane: #26404d;
+	}
+
+	& .of-steel {
+		--wall: #2f6a4d;
+		--rim: #3f8763;
+		--felt: #31694d;
+	}
+
+	& :is([data-of="Apartments"], [data-of="Bookshop"]) {
+		--wall: #985c3f;
+		--rim: #b3ab9a;
+	}
+
+	& [data-of="Warehouse"] {
+		--wall: #6d463c;
+	}
+
+	& [data-of="Hotel"] {
+		--wall: #5e564b;
+		--rim: #8d8474;
+		--pane: #2f2a22;
+	}
+
+	& [data-of="Bus shelter"] {
+		--wall: #556462;
+		--rim: #6d7e7b;
+		--felt: #525f5d;
+	}
+
+	& [data-of="Petrol station"] {
+		--wall: #cbc7b8;
+		--rim: #dcd8ca;
+		--felt: #a09d92;
+	}
+}
+
+body.look-comic .block-map {
+	--ground: #5b5f64;
+	--walk: #a9adb1;
+	--square: #cbbf9f;
+	--paint: #fff;
+	--ochre: #ffd34d;
+	--shade: rgb(0 0 0 / 28%);
+	--pane: #27405c;
+	--felt: #757b82;
+	border: 3px solid #000;
+
+	& .sky {
+		fill: #8fc3e6;
+	}
+
+	& .far {
+		fill: #6d93ad;
+	}
+
+	& :is(.front, .coping, .wall-top, .body) {
+		stroke: #000;
+		stroke-width: 0.13px;
+	}
+
+	& .body {
+		filter: none;
+	}
+
+	& .wall-top {
+		fill: #9aa0a6;
+	}
+
+	& g {
+		--wall: #b0563f;
+		--rim: #e0d6c0;
+	}
+
+	& .of-concrete {
+		--wall: #a9adb1;
+		--rim: #d3d6d9;
+	}
+
+	& .of-stucco {
+		--wall: #e6cf9f;
+		--rim: #f4e6c6;
+	}
+
+	& .of-glass {
+		--wall: #7f9fb4;
+		--rim: #b4c8d4;
+		--pane: #2f5d82;
+	}
+
+	& .of-steel {
+		--wall: #1f8a5b;
+		--rim: #2aa872;
+		--felt: #2aa872;
+	}
+
+	& :is([data-of="Apartments"], [data-of="Bookshop"]) {
+		--wall: #c9683f;
+		--rim: #eadfc6;
+	}
 }
 
 /* biome-ignore-end lint/style/noDescendingSpecificity: (end of the plain look's progress overrides) */
+
+/* biome-ignore-start lint/style/noDescendingSpecificity: these come after either look's own rules, and what's here for the HUD is over those for as long as the buttons are there. */
+/*
+ * The stick and the buttons on a touch screen (see ui/touchPad.ts, which puts each where it goes). They're over the
+ * picture for as long as somebody's playing with them, so they're as quiet as can be and still be found: thin lines,
+ * hardly any plate to them, and brighter with a finger on them.
+ */
+.touch {
+	--edge: rgb(236 236 230 / 46%);
+	--plate: rgb(9 11 12 / 30%);
+	--mark: rgb(246 246 240 / 90%);
+	--lit: rgb(236 236 230 / 40%);
+	--way: #ffd34d;
+
+	position: fixed;
+	inset: 0;
+	z-index: 3;
+	box-sizing: border-box;
+	/* (What the notch and the home bar keep for themselves: `layTouch` goes by it.) */
+	padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left);
+	font-family: ui-sans-serif, system-ui, sans-serif;
+	touch-action: none;
+	user-select: none;
+	-webkit-user-select: none;
+	-webkit-touch-callout: none;
+}
+
+.touch[hidden],
+body:not(.thumbs) .touch > * {
+	display: none;
+}
+
+.touch > *,
+.touch .hud-power {
+	pointer-events: none;
+	transition: opacity 0.2s;
+}
+
+/* (The round's over: there's only the picture to press, to get on.) */
+.touch.away > *,
+.touch.away .hud-power {
+	opacity: 0;
+}
+
+.touch-stick,
+.touch-button,
+#touch .hud-power {
+	position: absolute;
+	box-sizing: border-box;
+	border: 1.5px solid var(--edge);
+	border-radius: 50%;
+	background: var(--plate);
+}
+
+.touch-stick {
+	opacity: 0.6;
+}
+
+.touch-stick.held {
+	opacity: 1;
+}
+
+.touch-stick i {
+	position: absolute;
+	inset: 26%;
+	border-radius: 50%;
+	background: var(--lit);
+}
+
+.touch-stick.held i {
+	background: rgb(236 236 230 / 62%);
+}
+
+.touch-button {
+	display: grid;
+	place-content: center;
+	justify-items: center;
+	gap: 1px;
+	color: var(--mark);
+	text-shadow: 0 0 3px rgb(0 0 0 / 80%);
+}
+
+.touch-button svg {
+	width: auto;
+	height: 21px;
+	fill: none;
+	stroke: currentcolor;
+	stroke-width: 2;
+	stroke-linejoin: round;
+	filter: drop-shadow(0 0 1.5px rgb(0 0 0 / 70%));
+}
+
+.touch-button small,
+#touch .hud-power-name {
+	font-family: ui-sans-serif, system-ui, sans-serif;
+	font-size: 12px;
+	font-weight: 600;
+	line-height: 1;
+	letter-spacing: 0;
+	text-transform: none;
+}
+
+/* The powers' icons, with how long each has to rest on them, are buttons here. */
+#touch .hud-powers {
+	display: contents;
+}
+
+#touch .hud-power {
+	align-content: center;
+	gap: 0;
+	color: var(--mark);
+	text-shadow: 0 0 3px rgb(0 0 0 / 80%);
+	box-shadow: none;
+}
+
+#touch .hud-power svg {
+	width: 22px;
+	height: 22px;
+	stroke-width: 1.9;
+	filter: drop-shadow(0 0 1.5px rgb(0 0 0 / 70%));
+}
+
+#touch .hud-power kbd {
+	display: none;
+}
+
+#touch .hud-power-name {
+	position: static;
+	color: inherit;
+	text-shadow: inherit;
+	transform: none;
+}
+
+#touch :is(.hud-power-rest, .hud-power-fill) {
+	border-radius: 50%;
+}
+
+/* (Rising in a circle, it's cut to it.) */
+#touch .hud-power-fill {
+	inset: 0;
+	height: auto;
+	clip-path: inset(calc((1 - var(--fill)) * 100%) 0 0);
+}
+
+#touch .hud-power-n {
+	inset: 0 0 12px;
+	font-size: 20px;
+	font-weight: 700;
+	color: #fff;
+}
+
+#touch .hud-power:is(.resting, .locked) {
+	color: rgb(214 216 210 / 70%);
+	border-color: rgb(236 236 230 / 26%);
+}
+
+#touch .hud-power.pays {
+	border-color: #f2b632;
+}
+
+/* What there's a use for at this very moment: the way out of being hit, and the hurl with them in hand. */
+#touch .hud-power.now,
+.touch .named {
+	border-color: var(--way);
+	box-shadow: 0 0 0 2.5px var(--way);
+}
+
+#touch .hud-power.now:not(.known) {
+	color: #14161a;
+	text-shadow: none;
+	background: var(--way);
+}
+
+#touch .hud-power.now:not(.known) svg {
+	filter: none;
+}
+
+.touch-button.on,
+#touch .hud-power.on {
+	background: var(--lit);
+	border-color: #fff;
+}
+
+/*
+ * What's over the fight keeps out from under the thumbs. The bars go in as far as the pause button does, the same at
+ * either end; the rounds won are by the clock, for a line fewer under the names; and what's called out on the buttons'
+ * side is beside the topmost of them (`TouchPad.makeRoom` says how far in from each side that is, and what there is
+ * between them along the foot). The buttons say themselves what they are, so the line of keys isn't there, nor are the
+ * opponent's icons, which would be under a thumb.
+ */
+.hud-line {
+	display: contents;
+}
+
+body.thumbs {
+	--in: calc(68px + max(env(safe-area-inset-left), env(safe-area-inset-right)));
+}
+
+body.thumbs .hud-bars {
+	width: calc(100 * var(--vw) - 2 * var(--in) / var(--size));
+}
+
+body.thumbs .hud-side {
+	position: relative;
+}
+
+body.thumbs .hud-line {
+	position: absolute;
+	top: 0;
+	right: 0;
+	display: flex;
+	gap: 8px;
+	align-items: center;
+	height: 20px;
+}
+
+body.thumbs .p2 .hud-line {
+	right: auto;
+	left: 0;
+	flex-direction: row-reverse;
+}
+
+/* (Held upright, behind the word to turn it: no room beside the names.) */
+:where(.thin-480) {
+	body.thumbs .hud-line {
+		display: none;
+	}
+}
+
+/* (No room for it beside the longer names.) */
+:where(.thin-720) {
+	body.thumbs .hud-who {
+		display: none;
+	}
+}
+
+body.thumbs :is(.hud-keys, .help, .p2 .hud-powers) {
+	display: none;
+}
+
+body.thumbs .p1 :is(.hud-combo, .hud-calls) {
+	margin-left: max(0px, calc((var(--off-left) - var(--in)) / var(--size)));
+}
+
+body.thumbs .p2 :is(.hud-combo, .hud-calls) {
+	margin-right: max(0px, calc((var(--off-right) - var(--in)) / var(--size)));
+}
+
+/*
+ * As a round's called: in the middle, as ever, and no wider than there's room for there; or, shouted (the comic look's:
+ * see below), in the middle of what room there is.
+ */
+body.thumbs {
+	--call: calc(100 * var(--vw) - 2 * max(var(--call-left), var(--call-right)) / var(--size));
+}
+
+/* (Whatever's called out of the fight itself takes its place: it has begun.) */
+body.thumbs #hud:has(:is(.hud-call, .hud-callout).show) .hud-banner:not(.low) {
+	display: none;
+}
+
+body.thumbs .hud-banner:not(.low) {
+	font-size: min(calc(56 * var(--u)), calc(var(--call) / 5.4));
+	letter-spacing: 0.4em;
+	text-indent: 0.4em;
+}
+
+body.thumbs .hud-banner.calm:not(.low) {
+	font-size: min(calc(40 * var(--u)), calc(var(--call) / 9.4));
+	letter-spacing: 0.2em;
+	text-indent: 0.2em;
+}
+
+/* The round's card has the top of the picture, where the buttons were: how it ended is said along the foot of it. */
+body.thumbs #hud .hud-card {
+	top: 66px;
+	right: calc(max(14px, env(safe-area-inset-right)) / var(--size));
+	bottom: auto;
+}
+
+/* What there is to press, between the stick and the buttons. */
+body.thumbs #hud .hud-prompt {
+	left: calc((var(--foot-from) + var(--foot-to)) / 2 / var(--size));
+	bottom: 10px;
+	box-sizing: border-box;
+	width: max-content;
+	max-width: calc((var(--foot-to) - var(--foot-from)) / var(--size));
+	padding: 4px 14px;
+	line-height: 1.6;
+	translate: -50% 0;
+}
+
+/*
+ * A lesson's panel, or a trial's, is on the stick's side, up out of its way; and what the player does is called out on
+ * the other, where nothing the opponent does is meanwhile.
+ */
+body.thumbs #hud :is(.hud-lesson, .hud-trial) {
+	top: 64px;
+	right: auto;
+	left: calc(max(14px, env(safe-area-inset-left)) / var(--size));
+}
+
+/* (How many of it there have been is up beside which lesson it is: a line fewer, so it stays clear of the two of them.) */
+body.thumbs #hud .hud-lesson .lesson-count {
+	position: absolute;
+	top: 7px;
+	right: 14px;
+	margin: 0;
+	font-size: 14px;
+	line-height: 1.4;
+	letter-spacing: 2px;
+}
+
+/* (Nor does a button's picture make the line it's in any higher.) */
+body.thumbs #hud .lesson-say .pad-pic {
+	margin-block: -0.35em;
+}
+
+body.thumbs-left.thumbs #hud :is(.hud-lesson, .hud-trial) {
+	right: calc(max(14px, env(safe-area-inset-right)) / var(--size));
+	left: auto;
+}
+
+body.thumbs:not(.thumbs-left) #hud:has(:is(.hud-lesson, .hud-trial):not([hidden])) .hud-side.p1 {
+	position: static;
+
+	/* (Who they are goes without saying there.) */
+	& .hud-line {
+		display: none;
+	}
+
+	& :is(.hud-combo, .hud-calls) {
+		position: absolute;
+		top: 44px;
+		right: calc((var(--off-right) - var(--in)) / var(--size));
+		left: auto;
+		margin: 0;
+	}
+
+	& .hud-calls {
+		top: 78px;
+		place-items: start end;
+	}
+}
+
+/*
+ * The comic look's: its combos are up by the bars too, and what it shouts is between the edge and the topmost buttons,
+ * no bigger than there's room for. (Not over a panel that says what's to be done: that shows it done.)
+ */
+body.thumbs:not(.look-plain) {
+	& .hud-combo {
+		top: 90px;
+		font-size: 28px;
+	}
+
+	& .hud-combo small {
+		font-size: 13px;
+	}
+
+	& .hud-combo.p1 {
+		left: calc(max(var(--in), var(--off-left)) / var(--size));
+	}
+
+	& .hud-combo.p2 {
+		right: calc(max(var(--in), var(--off-right)) / var(--size));
+	}
+
+	& .hud-callout {
+		top: 134px;
+		right: calc(var(--call-right) / var(--size));
+		left: calc(var(--call-left) / var(--size));
+		width: auto;
+		font-size: 28px;
+		line-height: 1.1;
+		letter-spacing: 1px;
+	}
+
+	& .hud-callout.small {
+		font-size: 18px;
+	}
+
+	& .hud-banner:is(.show, .calm):not(.low) {
+		--room: calc(100 * var(--vw) - (var(--call-left) + var(--call-right)) / var(--size));
+
+		top: 136px;
+		right: calc(var(--call-right) / var(--size));
+		left: calc(var(--call-left) / var(--size));
+		width: auto;
+		font-size: min(64px, calc(var(--room) / 7.2));
+		line-height: 1.1;
+		letter-spacing: normal;
+		text-indent: 0;
+	}
+
+	& .hud-banner.low {
+		font-size: 56px;
+	}
+
+	& .hud-banner.low.calm {
+		font-size: 44px;
+	}
+
+	& #hud .hud-banner small {
+		font-size: 20px;
+	}
+
+	/* (What there is of the score is on the card; and the last of what was said of the fight would be behind it.) */
+	& #hud .hud-card {
+		top: 86px;
+	}
+
+	& #hud:has(.hud-card:not([hidden])) :is(.hud-score, .hud-combo.p2, .hud-callout) {
+		display: none;
+	}
+
+	/* (The bar's too thin for a word that could be read: the button for it is lit, too.) */
+	& .hud-super .hud-super-label {
+		display: none;
+	}
+
+	& #hud .hud-prompt {
+		padding-inline: 0;
+		font-size: 15px;
+	}
+
+	& .hud-callout small {
+		font-size: 14px;
+	}
+
+	& #hud:has(:is(.hud-lesson, .hud-trial):not([hidden])) :is(.hud-callout, .hud-combo.p2) {
+		display: none;
+	}
+
+	&:not(.thumbs-left) #hud:has(:is(.hud-lesson, .hud-trial):not([hidden])) .hud-combo.p1 {
+		right: calc(max(var(--in), var(--off-right)) / var(--size));
+		left: auto;
+		text-align: right;
+	}
+
+	/* (Not as far as the middle of the picture, where the two of them are.) */
+	& #hud :is(.hud-lesson, .hud-trial) {
+		top: 85px;
+		width: min(320px, calc(42 * var(--vw)));
+		padding: 5px 12px;
+	}
+
+	& :is(.hud-lesson, .hud-trial) h3 {
+		margin-bottom: 1px;
+	}
+
+	& .hud-lesson .lesson-title {
+		margin-bottom: 0;
+		font-size: 16px;
+	}
+
+	& .hud-lesson .lesson-say,
+	& .hud-trial li {
+		font-size: 12px;
+		line-height: 1.3;
+	}
+}
+/* biome-ignore-end lint/style/noDescendingSpecificity: (end of what's there with the buttons) */

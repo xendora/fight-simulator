@@ -5,7 +5,8 @@ import { ROSTER } from "../src/content/ladder";
 import { SURVIVAL, waveOf } from "../src/content/survival";
 import type { SimEvent } from "../src/sim/events";
 import { Button, makeInput, NEUTRAL } from "../src/sim/input";
-import { type ShadeRule, Sim } from "../src/sim/sim";
+import type { ShadeRule } from "../src/sim/shades";
+import { Sim } from "../src/sim/sim";
 
 const sims: Sim[] = [];
 afterAll(() => {
@@ -35,10 +36,11 @@ async function shaded(rule: ShadeRule | undefined, p1 = NEUTRAL, ticks = 600) {
 }
 
 describe("survival", () => {
-	it("goes round the seven and round again, each harder than the last, with more shades each wave", () => {
+	it("goes round the whole ladder and round again, each harder than the last, with more shades each wave", () => {
+		const all = ROSTER.length;
 		expect(waveOf(1).opponent.id).toBe(ROSTER[0]?.id);
-		expect(waveOf(7).opponent.id).toBe(ROSTER[6]?.id);
-		expect(waveOf(8).opponent.id).toBe(ROSTER[0]?.id);
+		expect(waveOf(all).opponent.id).toBe(ROSTER[all - 1]?.id);
+		expect(waveOf(all + 1).opponent.id).toBe(ROSTER[0]?.id);
 		// (Each their own way, as well as the wave says.)
 		for (const n of [1, 6, 12]) {
 			const w = waveOf(n);
@@ -49,7 +51,7 @@ describe("survival", () => {
 		const sharp = [1, 5, 11].map((n) => waveOf(n).opponent.level.defend);
 		expect(sharp[1]).toBeGreaterThan(sharp[0] ?? 1);
 		expect(sharp[2]).toBeGreaterThan(sharp[1] ?? 1);
-		expect(waveOf(8).blow).toBeGreaterThan(waveOf(7).blow);
+		expect(waveOf(all + 1).blow).toBeGreaterThan(waveOf(all).blow);
 		expect(waveOf(2).shades).toBeGreaterThan(waveOf(1).shades);
 		expect(waveOf(40).shades).toBe(SURVIVAL.shades.most);
 	});

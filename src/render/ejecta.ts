@@ -87,9 +87,10 @@ export class Ejecta {
 		private readonly heightAt: (x: number, z: number) => number,
 	) {}
 
-	/** The ground's colours about a spot: its surface, crushed, and the earth under it. */
-	private tones(x: number, z: number, ground: StoneKind | null = null): void {
+	/** The ground's colours about a spot: its surface, crushed, and the earth under it. (Round a cover, the road's.) */
+	private tones(x: number, z: number, at: StoneKind | null = null): void {
 		const pbr = look().shading === "pbr";
+		const ground = at === "cover" ? "sett" : at;
 		// (On paving, its stone's colour: the ground's, read once the hole is dug, is blackened there.)
 		if (pbr && ground && ground !== "none") this.surface.setHex(PAVING_COLOURS[ground]);
 		else if (this.colorAt) this.colorAt(x, z, this.surface);
@@ -102,8 +103,8 @@ export class Ejecta {
 	/**
 	 * The ground has broken under an impact: a hole `radius` across and
 	 * `depth` deep at (x, z), by something going (vx, vz) along the ground,
-	 * as hard as `power` (0 to 1). `ground`: what the street there is laid
-	 * with, stone by stone (null: it isn't).
+	 * as hard as `power` (0 to 1). `at`: what the street there is laid with,
+	 * stone by stone (null: it isn't).
 	 */
 	crater(
 		x: number,
@@ -113,9 +114,10 @@ export class Ejecta {
 		vx: number,
 		vz: number,
 		power: number,
-		ground: StoneKind | null = null,
+		at: StoneKind | null = null,
 	): void {
 		const p = Math.max(0, Math.min(1, power));
+		const ground = at === "cover" ? "sett" : at;
 		this.tones(x, z, ground);
 		const E = EJECTA;
 		this.kind(x, z, radius, vx, vz, p, E.grit, 0.8, 1.4, 0.5, 0.9, this.crushed, 0.4);
@@ -216,6 +218,11 @@ export class Ejecta {
 				t.size = short * 0.95;
 				t.long = long / short;
 				t.flat = thick / short;
+			} else if (s.kind === "cover") {
+				// The lid, whole.
+				t.size = short * 0.85;
+				t.long = long / short;
+				t.flat = thick / t.size;
 			} else {
 				// A piece of it: a slab doesn't come out whole.
 				t.size = Math.min(short, 0.45) * rnd(0.45, 0.75);
@@ -247,8 +254,10 @@ export class Ejecta {
 			else if (this.colorAt) this.colorAt(s.cx, s.cz, t.color);
 			else t.color.setHex(muted(0x8a8580));
 			t.color.multiplyScalar(pbr ? rnd(0.82, 1.06) : rnd(0.9, 1.08));
+			t.stuff = s.kind === "cover" ? "metal" : "concrete";
 			this.debris.fling(t);
 		}
+		t.stuff = "concrete";
 	}
 
 	/**

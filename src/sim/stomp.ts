@@ -1,8 +1,10 @@
 import { DAMAGE, strengthOf, units } from "../content/damage";
 import { bodyScale } from "../content/fighters";
 import { range, STOMP } from "../content/power";
+import * as maths from "../maths";
 import { type CombatContext, hurt, isInFront, isInvulnerable } from "./combat";
 import { type FighterState, forwardOf, setAction } from "./fighter";
+import { chip, guardSays, renewGuard, throughGuard, wearGuard } from "./guard";
 
 /** A stomp breaks building chunks as an impact this fast would (m/s), weakest to strongest. */
 const STOMP_BREAK: readonly [number, number] = [8, 30];
@@ -30,7 +32,7 @@ export function landStomp(f: FighterState, opp: FighterState, ctx: CombatContext
 	ctx.events.push({ type: "stompImpact", tick: ctx.tick, who: f.index, point, power, radius });
 	// It breaks what's under and around it: a roof can give way (and down they go).
 	const breakAs = STOMP_BREAK[0] + (STOMP_BREAK[1] - STOMP_BREAK[0]) * power;
-	ctx.world?.smash({ x: point.x, y: point.y - 0.1, z: point.z }, { x: 0, y: -1, z: 0 }, breakAs);
+	ctx.world?.smash({ x: point.x, y: point.y - 0.1, z: point.z }, { x: 0, y: -1, z: 0 }, breakAs, f.index);
 	ctx.world?.blast(point, radius, power, f);
 	shockwave(f, opp, power, radius, ctx);
 }
@@ -83,7 +85,7 @@ function stompDowned(
 function shockwave(f: FighterState, v: FighterState, power: number, radius: number, ctx: CombatContext): void {
 	let dx = v.pos.x - f.pos.x;
 	let dz = v.pos.z - f.pos.z;
-	const d = Math.hypot(dx, dz);
+	const d = maths.hypot(dx, dz);
 	// Someone already down can be stomped on, once; otherwise the usual invulnerability holds.
 	const lying = v.action.kind === "knockdown" && !v.action.floorPunished && !v.koed;
 	if (d > radius + v.def.radius || v.pos.y - f.pos.y > STOMP.reachUp || (!lying && isInvulnerable(v))) return;
@@ -108,9 +110,11 @@ function shockwave(f: FighterState, v: FighterState, power: number, radius: numb
 	const point = { x: v.pos.x, y: v.pos.y + 0.15, z: v.pos.z };
 	const strength = strengthOf(worth);
 
-	if (guarding && power < STOMP.guardBreak && !direct) {
+	const through = power >= STOMP.guardBreak || direct;
+	if (guarding && !throughGuard(v, worth, through)) {
 		// Braced against it: chip damage and a shove.
-		v.hp = Math.max(1, v.hp - Math.round(units(worth) * DAMAGE.chip * f.def.power * (ctx.damageScale ?? 1)));
+		wearGuard(v, worth, ctx.tick, through);
+		chip(v, units(worth) * DAMAGE.chip * f.def.power * (ctx.damageScale ?? 1));
 		setAction(v, "blockstun", STOMP.blockstun);
 		const push = (range(STOMP.fling, power) * falloff * 0.6) / v.def.weight;
 		v.vel.x = dx * push;
@@ -124,10 +128,15 @@ function shockwave(f: FighterState, v: FighterState, power: number, radius: numb
 			move: "stomp",
 			point,
 			strength,
+			...guardSays(v),
 		});
 		return;
 	}
-	if (guarding) ctx.events.push({ type: "guardBreak", tick: ctx.tick, attacker: f.index, victim: v.index, point });
+	if (guarding) {
+		const base = { tick: ctx.tick, attacker: f.index, victim: v.index, point };
+		ctx.events.push({ ...base, type: "guardBreak", worn: !through });
+		renewGuard(v);
+	}
 	if (lying) {
 		stompDowned(f, v, worth, point, strength, dx, dz, ctx);
 		return;
@@ -135,8 +144,20 @@ function shockwave(f: FighterState, v: FighterState, power: number, radius: numb
 
 	const damage = hurt(v, units(worth) * f.def.power, ctx);
 	v.koed = v.hp <= 0;
+	f.action.landed = true;
+	f.action.landedAt = ctx.tick;
 
-	if (direct && !v.koed) {
+	const { from, lift, out, after } = STOMP.pop;
+	if (power >= from && !v.koed) {
+		// The ground comes up under them: straight up, and whoever did it is out of the crater in time to meet them.
+		setAction(v, "launched");
+		v.action.popped = true;
+		v.vel.x = dx * out;
+		v.vel.z = dz * out;
+		v.vel.y = range(lift, (power - from) / (1 - from));
+		v.grounded = false;
+		f.action.duration = Math.min(f.action.duration, after);
+	} else if (direct && !v.koed) {
 		// Stomped flat.
 		setAction(v, "knockdown", STOMP.knockdown);
 		v.vel.x = 0;

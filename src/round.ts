@@ -1,10 +1,11 @@
+import type { Step } from "./content/answer";
 import { cityArena, isCity } from "./content/city";
 import type { FighterDef } from "./content/fighters";
-import type { Scene } from "./content/scenes";
-import { stageFor } from "./content/stage";
+import { type Staging, stageFor } from "./content/stage";
 import type { SimEvent } from "./sim/events";
 import { NEUTRAL } from "./sim/input";
 import { type InputPair, type Rules, Sim } from "./sim/sim";
+import type { Wreck } from "./sim/wreck";
 
 /**
  * What a round is built from: its seed, who fights, its rules, where it
@@ -22,23 +23,28 @@ export interface RoundStart {
 	/** Which of the city's starts it's fought from (see `STARTS`), and with brickwork or without. */
 	start: number;
 	brickwork: boolean;
-	/** A movie's scene, which says where it is instead (null: the city). */
-	scene: Scene | null;
+	/** A movie's scene, which says where it is instead, or a stage of the select screen's (null: the city, as a match has it). */
+	scene: Staging | null;
 	/** The share of their health player 1 starts with (survival carries it from wave to wave; null: all of it). */
 	health: number | null;
+	/** What the round before it left of the street, if it goes on from one (null: it's all as it was built). */
+	wreck: Wreck | null;
 	/** Which round of the match it is (1 outside a match). */
 	round: number;
+	/** How far the city has got to answering it as it starts (see ANSWER; 0: nobody has noticed). */
+	answer: Step;
 }
 
 /** Build a round from where it starts. */
 export async function buildRound(r: Readonly<RoundStart>): Promise<Sim> {
 	const arena = r.scene
 		? stageFor(r.scene, { brickwork: r.brickwork })
-		: cityArena({ brickwork: r.brickwork, start: r.start });
+		: cityArena({ brickwork: r.brickwork, start: r.start, side: r.rules.seenFrom === "side" });
 	if (r.rules.shades && isCity(arena)) arena.shades = r.rules.shades.count;
+	if (r.answer && isCity(arena)) arena.answer = r.answer;
 	// (A copy of the rules each: a round's own can change as it's played.)
 	const rules = { ...r.rules, ...(r.rules.shades ? { shades: { ...r.rules.shades } } : {}) };
-	const sim = await Sim.create({ seed: r.seed, fighters: r.fighters, arena, rules });
+	const sim = await Sim.create({ seed: r.seed, fighters: r.fighters, arena, rules, wreck: r.wreck });
 	if (r.health !== null) {
 		const me = sim.fighters[0];
 		me.hp = Math.max(1, Math.round(me.def.maxHp * r.health));
@@ -58,8 +64,26 @@ export function knockoutIn(events: readonly SimEvent[]): Extract<SimEvent, { typ
 	return null;
 }
 
+/** How a round ended, and who won it (null: nobody). */
+export interface Ending {
+	how: "ko" | "time" | "draw";
+	winner: 0 | 1 | null;
+}
+
+/**
+ * The end of a round, if it's among some events: a knockout or the clock running out, whichever came first. (There can be
+ * both in a frame of many ticks, where a blow already on its way lands just after time.)
+ */
+export function endIn(events: readonly SimEvent[]): Ending | null {
+	for (const e of events) {
+		if (e.type === "ko") return { how: "ko", winner: e.winner };
+		if (e.type === "timeUp") return { how: e.winner === null ? "draw" : "time", winner: e.winner };
+	}
+	return null;
+}
+
 /** Both held still: how a match has them once it's decided, and so what follows a log that has run out. */
-const STILL: InputPair = [NEUTRAL, NEUTRAL];
+export const STILL: InputPair = [NEUTRAL, NEUTRAL];
 
 /** A replay that doesn't come to its knockout as it was played. */
 export const UNREPLAYED = "The knockout couldn't be replayed";

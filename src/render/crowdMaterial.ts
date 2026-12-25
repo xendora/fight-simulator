@@ -30,7 +30,10 @@ import {
 } from "three/tsl";
 import * as THREE from "three/webgpu";
 import { FIGURE } from "../anim/limp";
-import { bakeSurface, detailBytes, normalsFromHeight, type SurfaceKind } from "./surfaces";
+import { painted } from "../paint/easel";
+import { ACROSS, CELL, FABRICS, type Fabric, PAD, PITCH, paintFabrics, SHEET_H, SHEET_W } from "../paint/fabrics";
+import { LAMP, MIC } from "./crowdKit";
+import { textureOf } from "./pictures";
 
 /**
  * What the crowd is made of, in the gritty look: cloth (cotton, denim, knit, wool, leather), skin and hair,
@@ -38,21 +41,9 @@ import { bakeSurface, detailBytes, normalsFromHeight, type SurfaceKind } from ".
  * shoes, seams, a placket, a zip or a pocket on what's worn, and denim faded where it wears.
  *
  * One material for every part of everyone (it's still one shader program): what each part of each person is made
- * of is in four attributes of its instance (`setFabric`), and all seven fabrics' maps are on one sheet (`fabricAtlas`,
+ * of is in four attributes of its instance (`fabricOf`), and all seven fabrics' maps are on one sheet (`fabricAtlas`,
  * each a seamless surface from `surfaces.ts` with a border of itself round it, so it tiles in its cell).
  */
-
-/** The fabrics, in their places on the sheet. */
-export const FABRICS = [
-	"cloth",
-	"denim",
-	"knit",
-	"wool",
-	"leather",
-	"skin",
-	"hair",
-] as const satisfies readonly SurfaceKind[];
-export type Fabric = (typeof FABRICS)[number];
 
 /** Patterns on cloth (`Look.pattern`). */
 export const PATTERN = {
@@ -86,6 +77,12 @@ export const CUT = {
 	legs: 6,
 	/** A ribbed cuff at the wrist. */
 	cuff: 7,
+	/** A phone: its screen lit, on the side toward whoever's holding it. */
+	phone: 8,
+	/** A camera on a shoulder: the lamp over its lens is lit. */
+	camera: 9,
+	/** A microphone on a pole: its windshield's in its own colour. */
+	boom: 10,
 } as const;
 
 /** How one part of one person looks. */
@@ -112,93 +109,58 @@ const FEEL: Record<Fabric, { tile: number; rough: [number, number]; sheen: numbe
 	skin: { tile: 0.07, rough: [0.42, 0.62], sheen: 0.22, fold: 0 },
 	hair: { tile: 0.1, rough: [0.32, 0.6], sheen: 0.15, fold: 0 },
 };
+/** How bright a phone's screen is, and the lamp on a camera. */
+const SCREEN = 0.9;
+const LIT = 5;
 /** Per fabric (in `FABRICS` order): how far its map's colour varies, how dark its pits are, and how deep its relief. */
 const VARIES = [0.35, 0.55, 0.35, 0.4, 0.3, 0.3, 0.7];
 const CAVITY = [0.3, 0.35, 0.45, 0.3, 0.35, 0.15, 0.4];
 const RELIEF = [0.8, 1, 1.1, 0.7, 0.9, 0.45, 0.9];
 
-/** The sheet: cells `CELL` texels square, each with a border `PAD` wide of itself round it; four across, two down. */
-const CELL = 224;
-const PAD = 16;
-const PITCH = CELL + 2 * PAD;
-const ACROSS = 4;
-const SHEET_W = PITCH * ACROSS;
-const SHEET_H = PITCH * Math.ceil(FABRICS.length / ACROSS);
-
-/** The sheet's bytes: each fabric's normal map and detail map in its cell (pure, for tests). */
-export function atlasBytes(
-	cell = CELL,
-	pad = PAD,
-): { normal: Uint8Array; detail: Uint8Array; width: number; height: number } {
-	const pitch = cell + 2 * pad;
-	const width = pitch * ACROSS;
-	const height = pitch * Math.ceil(FABRICS.length / ACROSS);
-	const normal = new Uint8Array(width * height * 4);
-	const detail = new Uint8Array(width * height * 4);
-	for (const [k, kind] of FABRICS.entries()) {
-		const f = bakeSurface(kind, cell);
-		const n = normalsFromHeight(f.height, cell, f.relief);
-		const d = detailBytes(f);
-		const ox = (k % ACROSS) * pitch;
-		const oy = Math.floor(k / ACROSS) * pitch;
-		for (let y = 0; y < pitch; y++) {
-			const sy = (((y - pad) % cell) + cell) % cell;
-			for (let x = 0; x < pitch; x++) {
-				const sx = (((x - pad) % cell) + cell) % cell;
-				const from = (sy * cell + sx) * 4;
-				const to = ((oy + y) * width + ox + x) * 4;
-				for (let c = 0; c < 4; c++) {
-					normal[to + c] = n[from + c] as number;
-					detail[to + c] = d[from + c] as number;
-				}
-			}
-		}
-	}
-	return { normal, detail, width, height };
-}
-
-let sheet: { normal: THREE.DataTexture; detail: THREE.DataTexture } | null = null;
+let sheet: { normal: THREE.Texture; detail: THREE.Texture } | null = null;
 
 /** The sheet of every fabric's maps (made the first time it's asked for, before any fight). */
-function fabricAtlas(): { normal: THREE.DataTexture; detail: THREE.DataTexture } {
+function fabricAtlas(): { normal: THREE.Texture; detail: THREE.Texture } {
 	if (sheet) return sheet;
-	const bytes = atlasBytes();
-	const made = (data: Uint8Array) => {
-		const t = new THREE.DataTexture(data, bytes.width, bytes.height, THREE.RGBAFormat);
-		t.wrapS = THREE.ClampToEdgeWrapping;
-		t.wrapT = THREE.ClampToEdgeWrapping;
-		t.magFilter = THREE.LinearFilter;
-		t.minFilter = THREE.LinearMipmapLinearFilter;
-		t.generateMipmaps = true;
-		t.colorSpace = THREE.NoColorSpace;
-		t.needsUpdate = true;
-		return t;
-	};
-	sheet = { normal: made(bytes.normal), detail: made(bytes.detail) };
+	const [normal, detail] = painted("fabrics", paintFabrics).map((p) => textureOf(p));
+	sheet = { normal, detail } as { normal: THREE.Texture; detail: THREE.Texture };
 	return sheet;
 }
 
-/** The instance attributes a crowd mesh needs for this material, `count` instances' worth. */
-export function addFabricAttributes(geo: THREE.BufferGeometry, count: number): void {
-	for (const name of ["tint", "trim", "fabric", "feel"]) {
-		geo.setAttribute(name, new THREE.InstancedBufferAttribute(new Float32Array(count * 4), 4));
-	}
+/** The instance attributes that say how a part looks, four numbers each, one after another in one buffer; and how many that is. */
+const LOOKS = ["tint", "trim", "fabric", "feel"] as const;
+export const FABRIC = LOOKS.length * 4;
+
+/** The instance attributes a crowd mesh needs for this material, `count` instances' worth; and the buffer they're in. */
+export function addFabricAttributes(geo: THREE.BufferGeometry, count: number): THREE.InterleavedBuffer {
+	const buffer = new THREE.InstancedInterleavedBuffer(new Float32Array(count * FABRIC), FABRIC);
+	for (const [n, name] of LOOKS.entries())
+		geo.setAttribute(name, new THREE.InterleavedBufferAttribute(buffer, 4, n * 4));
+	return buffer;
 }
 
-/** Say how instance `k` of a crowd mesh looks (its attributes are sent on with the next frame). */
-export function setFabric(mesh: THREE.InstancedMesh, k: number, look: Readonly<Look>): void {
-	const g = mesh.geometry;
+/** How a part looks, as those attributes have it: `FABRIC` numbers, from `at` on. */
+export function fabricOf(look: Readonly<Look>, out: Float32Array, at: number): void {
 	const feel = FEEL[look.fabric];
-	const put = (name: string, a: number, b: number, c: number, d: number) => {
-		const attr = g.getAttribute(name) as THREE.InstancedBufferAttribute;
-		attr.setXYZW(k, a, b, c, d);
-		attr.needsUpdate = true;
-	};
-	put("tint", look.color.r, look.color.g, look.color.b, look.cut);
-	put("trim", look.trim.r, look.trim.g, look.trim.b, look.pattern);
+	out.set([look.color.r, look.color.g, look.color.b, look.cut], at);
+	out.set([look.trim.r, look.trim.g, look.trim.b, look.pattern], at + 4);
 	// (The weave a little bigger or smaller on some.)
-	put("fabric", FABRICS.indexOf(look.fabric), feel.tile * (0.85 + 0.3 * look.seed), look.scale, look.seed);
-	put("feel", feel.rough[0], feel.rough[1], feel.sheen, feel.fold);
+	out.set([FABRICS.indexOf(look.fabric), feel.tile * (0.85 + 0.3 * look.seed), look.scale, look.seed], at + 8);
+	out.set([feel.rough[0], feel.rough[1], feel.sheen, feel.fold], at + 12);
+}
+
+/** How somebody's face is, in the numbers of a head: how open their mouth is and how far shut their eyes, each 0 to 1. */
+export function faceOf(out: Float32Array, at: number, mouth: number, lids: number): void {
+	// (In place of its pattern's scale and its folds: a head has neither.)
+	out[at + 10] = mouth;
+	out[at + 15] = lids;
+}
+
+/** Say how instance `k` of a crowd mesh looks (sent on with the next frame). */
+export function setFabric(mesh: THREE.InstancedMesh, k: number, look: Readonly<Look>): void {
+	const { data } = mesh.geometry.getAttribute("tint") as THREE.InterleavedBufferAttribute;
+	fabricOf(look, data.array as Float32Array, k * FABRIC);
+	data.needsUpdate = true;
 }
 
 type F = THREE.Node<"float">;
@@ -366,21 +328,40 @@ export function fabricMaterial(): THREE.MeshStandardNodeMaterial {
 	);
 
 	// A face (the head's skull is round `FIGURE.neck` up, the face toward +z): the eyes in their sockets, the
-	// brows (their hair's colour), the lips, a little colour in the cheeks, and on some a beard's shadow.
-	const face = at(cut, CUT.face).mul(smoothstep(0.05, 0.075, p.z));
+	// brows (their hair's colour), the lips, a little colour in the cheeks, and on some a beard's shadow. A mouth
+	// opens (`open`: its lips round the dark, a row of teeth at the top of it, the brows up and the eyes wide), and lids
+	// come down over the eyes (`lids`).
+	const isHead = at(cut, CUT.face);
+	const face = isHead.mul(smoothstep(0.05, 0.075, p.z));
+	const open = fab.z.clamp(0, 1).mul(isHead);
+	const lids = feel.w.clamp(0, 1).mul(isHead);
 	const eye = vec2(abs(p.x).sub(0.033), p.y.sub(FIGURE.neck + 0.018));
 	const socket = float(1).sub(smoothstep(0.4, 1.1, length(eye.div(vec2(0.026, 0.017)))));
-	const white = disc(length(eye.div(vec2(0.0135, 0.006))), 1);
-	const iris = disc(length(eye.div(vec2(0.0065, 0.0062))), 1);
+	const lid = smoothstep(-0.0012, 0.0012, eye.y.sub(mix(float(0.0095), float(-0.0065), lids)));
+	const seen = float(1).sub(lid);
+	const white = disc(length(eye.div(vec2(float(0.0135), open.mul(0.002).add(0.006)))), 1).mul(seen);
+	const iris = disc(length(eye.div(vec2(0.0065, 0.0062))), 1).mul(seen);
+	const shut = line(eye.y.add(0.0045).add(eye.x.mul(eye.x).mul(-14)), 0.0022)
+		.mul(step(abs(eye.x), 0.013))
+		.mul(smoothstep(0.8, 1, lids));
 	const brow = disc(
 		length(
-			vec2(abs(p.x).sub(0.034), p.y.sub(FIGURE.neck + 0.042).sub(abs(p.x).sub(0.034).mul(-0.25))).div(
-				vec2(0.021, 0.0045),
-			),
+			vec2(
+				abs(p.x).sub(0.034),
+				p.y
+					.sub(FIGURE.neck + 0.042)
+					.sub(open.mul(0.006))
+					.sub(abs(p.x).sub(0.034).mul(-0.25)),
+			).div(vec2(0.021, 0.0045)),
 		),
 		1,
 	);
-	const lips = disc(length(vec2(p.x, p.y.sub(FIGURE.neck - 0.058)).div(vec2(0.022, 0.0075))), 1);
+	// (The jaw goes down: the lower lip further than the upper one goes up.)
+	const drop = p.y.sub(FIGURE.neck - 0.058).add(open.mul(0.007));
+	const gape = vec2(open.mul(0.004).add(0.012), open.mul(0.0165).max(0.0004));
+	const lips = disc(length(vec2(p.x, drop).div(gape.add(vec2(0.0075, 0.0065)))), 1);
+	const inside = disc(length(vec2(p.x, drop).div(gape)), 1).mul(smoothstep(0.04, 0.16, open));
+	const bite = inside.mul(smoothstep(-0.001, 0.001, drop.sub(gape.y.sub(0.0085)))).mul(smoothstep(0.35, 0.6, open));
 	const cheek = float(1).sub(
 		smoothstep(0.0, 1.0, length(vec2(abs(p.x).sub(0.05), p.y.sub(FIGURE.neck - 0.02)).div(0.03))),
 	);
@@ -392,9 +373,11 @@ export function fabricMaterial(): THREE.MeshStandardNodeMaterial {
 	faceColor = mix(faceColor, skinTone.mul(vec3(1.08, 0.88, 0.86)), cheek.mul(0.35));
 	faceColor = mix(faceColor, skinTone.mul(vec3(0.82, 0.55, 0.55)), lips.mul(0.8));
 	faceColor = mix(faceColor, mix(skinTone, second, 0.75), beard.mul(0.55));
+	faceColor = mix(faceColor, vec3(0.022, 0.008, 0.007), inside);
+	faceColor = mix(faceColor, vec3(0.5, 0.47, 0.42), bite.mul(0.9));
 	faceColor = mix(faceColor, second, brow.mul(0.9));
 	faceColor = mix(faceColor, vec3(0.62, 0.6, 0.56), white.mul(0.85));
-	faceColor = mix(faceColor, vec3(0.03, 0.025, 0.02), iris);
+	faceColor = mix(faceColor, vec3(0.03, 0.025, 0.02), max(iris, shut));
 	// (In the shadow of the jaw and under the nose, and down the neck under the chin.)
 	const under = float(1)
 		.sub(smoothstep(-0.75, -0.2, normalGeometry.y))
@@ -417,6 +400,9 @@ export function fabricMaterial(): THREE.MeshStandardNodeMaterial {
 	toward = mix(toward, second, shoe.mul(max(sole, laces)));
 	toShade = toShade.add(shoe.mul(max(sole, laces)));
 	ink = ink.add(shoe.mul(line(p.y.add(0.058), 0.003)).mul(0.5));
+	const wind = at(cut, CUT.boom).mul(step(MIC, p.z));
+	toward = mix(toward, second, wind);
+	toShade = toShade.add(wind);
 
 	// Trousers: the seams down each side, picked out; denim faded down the front of the thigh and at the knee.
 	const legs = at(cut, CUT.legs);
@@ -428,7 +414,7 @@ export function fabricMaterial(): THREE.MeshStandardNodeMaterial {
 	lighten = lighten.add(legs.mul(denim).mul(fadeFront.mul(0.3).add(whisker.mul(fadeFront).mul(0.15))));
 
 	// Folds: soft ridges down the cloth, crossed near the joints, each person's their own.
-	const fold = feel.w;
+	const fold = feel.w.mul(float(1).sub(isHead));
 	const fu = metric.x.div(0.085).add(sin(metric.y.div(0.31).add(seed.mul(20))).mul(1.6));
 	const fv = metric.y.div(0.05).add(sin(metric.x.div(0.07)).mul(0.8));
 	const slopeU = cos(fu.mul(6.283)).mul(0.22);
@@ -437,7 +423,7 @@ export function fabricMaterial(): THREE.MeshStandardNodeMaterial {
 		.mul(smoothstep(0.75, 0.95, sin(fv.mul(1.3).add(seed.mul(9)))));
 	const foldSlope = vec2(slopeU, slopeV).mul(fold);
 	// (Folds shade the hollows a little, too.)
-	const hollow = sin(fu.mul(6.283)).mul(0.04).mul(fold);
+	const hollow = sin(fu.mul(6.283)).mul(-0.04).mul(fold);
 
 	// The fabric's own colour, roughness and relief.
 	const shade: F = detail.z.sub(0.5).mul(varies).mul(2).mul(weave);
@@ -452,6 +438,17 @@ export function fabricMaterial(): THREE.MeshStandardNodeMaterial {
 	const edge = float(1).sub(abs(normalView.dot(view)).clamp(0, 1));
 	albedo = albedo.mul(float(1).add(edge.mul(edge).mul(edge).mul(feel.z).mul(1.6)));
 	m.colorNode = vec4(albedo, 1);
+	// A phone's screen: a steady glow, toward whoever's holding it.
+	const glass = max(abs(p.x).sub(0.034), abs(p.y).sub(0.07));
+	const lit = at(cut, CUT.phone)
+		.mul(step(0.5, normalGeometry.z.negate()))
+		.mul(float(1).sub(smoothstep(-0.001, 0.001, glass)));
+	// (And the lamp on a camera, toward what it's looking at.)
+	const lamp = at(cut, CUT.camera).mul(step(0.5, normalGeometry.z)).mul(step(LAMP, p.y));
+	m.emissiveNode = vec3(0.62, 0.74, 0.92)
+		.mul(lit)
+		.mul(SCREEN)
+		.add(vec3(1, 0.9, 0.74).mul(lamp).mul(LIT));
 	// (Sole, laces, a beard and the like keep the fabric's roughness; lips and eyes a little glossier.)
 	const rough: F = mix(feel.x, feel.y, mix(float(0.5), detail.y, weave));
 	m.roughnessNode = rough.sub(face.mul(lips.add(iris).mul(0.25))).clamp(0.05, 1);

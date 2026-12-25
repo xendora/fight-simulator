@@ -1,13 +1,14 @@
 import { mergeVertices } from "three/addons/utils/BufferGeometryUtils.js";
 import * as THREE from "three/webgpu";
+import { POLICE } from "../content/police";
 import type { Vec3 } from "../sim/vec";
 
 /**
- * The shapes of the cars and vans, made in code once at the start. Five
+ * The shapes of the cars and vans, made in code once at the start. Six
  * kinds: a saloon, a hatchback, an estate, a taxi (a saloon with its sign on
- * the roof) and a van, each to a real car's proportions and made to the box
- * the simulation gives it, never reaching past it: what's drawn is where the
- * car is.
+ * the roof), one of the police's (the same with a bar of lamps there) and a
+ * van, each to a real car's proportions and made to the box the simulation
+ * gives it, never reaching past it: what's drawn is where the car is.
  *
  * The body is lofted, not extruded: a cross-section at every ring along the
  * car, each worked out from the side profile (how high the top and bottom
@@ -17,17 +18,20 @@ import type { Vec3 } from "../sim/vec";
  * The cabin is lofted over it the same way: its sides lean in (tumblehome),
  * its roof is crowned, and the windscreen and the back window are part of
  * the same skin, raked and curved with it. The glass is flush in it, framed
- * in black; the B-pillars are black. Lights wrap round the corners; grille,
- * plates, handles, mirrors on stalks, wipers, roof rails (on the estate), the
- * taxi's sign, the van's rails and rear doors are set on it. The shut lines
- * are painted by the paint's shader (see `seams`), not built.
+ * in black; the B-pillars are black. The lamps wrap round the corners, each
+ * set into an opening in the skin; grille, plates, handles, mirrors on
+ * stalks, wipers, roof rails (on the estate), the taxi's sign, the van's
+ * rails and rear doors are set on it, everything on the front and the back in
+ * a layer of its own. The shut lines and the plates' numbers are painted by
+ * the paint's shader (see `seams`, `FINISH.plate`), not built.
  *
  * It's not empty: seats with headrests, a dashboard, a steering wheel, the
- * console, the floor, the door cards and the headlining (the inside of the
- * shell: every car material is drawn both sides, the back face in the
- * colour of what's inside, see `CarModel`), an engine under the bonnet, a
- * boot floor, and the van's cargo bay. Coarse, since it's seen through glass
- * or in a cut.
+ * console, the floor, the door cards, the headlining and the van's ply lining
+ * (the inside of the shell: every car material is drawn both sides, the back
+ * face in the colour of what's inside, see `CarModel`), an engine under the
+ * bonnet, a boot floor, and the van's cargo bay. Coarse, since it's seen
+ * through glass or in a cut. Nor is it empty underneath, since a wreck often
+ * ends up on its side: a sump, axles, springs, a tank and the exhaust.
  *
  * Three meshes a car (see `CarModel`): the lower body (paint, lights), the
  * cabin with what's in it (paint, glass, lights) and the four wheels (tyre,
@@ -38,12 +42,13 @@ import type { Vec3 } from "../sim/vec";
  * piece each, so what's set in them goes with them.
  */
 
-export type CarBody = "sedan" | "hatch" | "estate" | "taxi" | "van";
+export type CarBody = "sedan" | "hatch" | "estate" | "taxi" | "police" | "van";
 
-/** A car's kind, by what it is and its colour: a van is a van, a taxi's yellow a taxi; the rest by colour. */
+/** A car's kind, by what it is and its colour: a van is a van, a taxi's yellow a taxi, one in the police's paint is theirs; the rest by colour. */
 export function bodyFor(van: boolean, color: number): CarBody {
 	if (van) return "van";
 	if (color === TAXI) return "taxi";
+	if (color === POLICE.paint) return "police";
 	const kinds: readonly CarBody[] = ["sedan", "hatch", "estate"];
 	return kinds[Math.floor(Math.abs(Math.sin(color * 0.000317) * 9301)) % kinds.length] as CarBody;
 }
@@ -73,6 +78,12 @@ export const FINISH = {
 	cloth: [0, 0.95, 0, 0],
 	vinyl: [0, 0.5, 0, 0],
 	engine: [0, 0.55, 0.6, 0],
+	/** What's underneath: filthy, but not so much that it's all one colour. */
+	under: [0, 0.6, 0.35, 0.45],
+	/** A number plate. Its points carry no colour, but how far across and up it they are, and front (0) or back (1). */
+	plate: [0, 0.38, -1, 1],
+	/** The glass of the lamps on the police's roofs: a light, but lit by a beam that goes round behind it (see `CarModel.beacon`). */
+	beacon: [0, 0.3, -2, 1],
 } as const satisfies Record<string, Finish>;
 
 /** Colours (sRGB). */
@@ -82,11 +93,8 @@ const COL = {
 	black: 0x1b1c1e,
 	well: 0x0a0a0b,
 	chrome: 0xc4c8cc,
-	plate: 0xe4e0d2,
-	rearPlate: 0xe3c33a,
-	letters: 0x141416,
 	amber: 0xc9821f,
-	reverse: 0xd6d6d2,
+	reverse: 0xa9aba8,
 	door: 0x3d3a36,
 	lining: 0x958f85,
 	bay: 0x262626,
@@ -108,10 +116,21 @@ const COL = {
 	caliper: 0x7d1a18,
 	tyre: 0x18181a,
 	head: 0xfff4c2,
-	headDim: 0x8c8676,
+	headEdge: 0xb9ae86,
+	fog: 0x8c8676,
 	tail: 0xd01212,
-	tailDim: 0x5a0d0d,
+	tailEdge: 0x860f0f,
+	sump: 0x515457,
+	exhaust: 0x51473f,
+	tank: 0x1f2022,
+	chassis: 0x2c2b29,
+	beacon: 0x2b58e8,
 } as const;
+
+/** The number plates, front and back (metres). */
+const PLATE = { w: 0.52, h: 0.11 } as const;
+/** How deep a lamp's lens is set into its opening, and how much smaller it is all round. */
+export const LAMP_SET = { deep: 0.03, rim: 0.008 } as const;
 
 export interface CarShapes {
 	lower: THREE.BufferGeometry;
@@ -127,6 +146,8 @@ export interface CarShapes {
 	tyre: number;
 	/** Where the shut lines are, for the paint's shader (see `CarModel`), in the frame `inThing` reads. */
 	seams: Seams;
+	/** Where whoever drives it sits (their hips), and the middle of the steering wheel, in the car's frame. */
+	driver: { seat: Vec3; wheel: Vec3 };
 }
 
 /**
@@ -181,6 +202,19 @@ interface Spec {
 	/** Where the B-pillar is (the seats are set by it). */
 	pillar: number;
 }
+
+/** A pair of lamps, one at each corner of an end (1 the front, -1 the back): the opening for them (see `carShapes`). */
+interface Lamp {
+	end: 1 | -1;
+	from: number;
+	white: number;
+	rings: number[];
+	k0: number;
+	k1: number;
+}
+
+/** Where a van's bulkhead is, behind its seats: the cargo bay's from there back. */
+const bulkhead = (s: Spec) => s.pillar - 0.66;
 
 const CAR_REF: Vec3 = { x: 0.95, y: 0.72, z: 2.15 };
 const VAN_REF: Vec3 = { x: 1.05, y: 1.0, z: 2.5 };
@@ -256,7 +290,8 @@ const HATCH: Spec = {
 const ESTATE: Spec = {
 	...HATCH,
 	roof: [...SCREEN, [-1.8, 1.405], [-1.93, 1.38], [-2.0, 1.28], [-2.04, 1.1], [-2.06, 0.99]],
-	backGlass: [-1.92, -2.05],
+	// (Its foot clear of the end of the cabin, or the two share a ring and leave a slit under it.)
+	backGlass: [-1.92, -2.045],
 	sides: [
 		[0.95, 0.72, "t"],
 		[0.72, -0.2, "g"],
@@ -276,6 +311,8 @@ const TAXI_SPEC: Spec = {
 	roof: SEDAN.roof.map(([z, y]) => [z, y > 1.25 ? 1.25 + (y - 1.25) * 0.5 : y] as Pt),
 	spokes: 0,
 };
+/** One of the police's: the same, for the lamps on its. */
+const POLICE_SPEC: Spec = { ...TAXI_SPEC, spokes: 5 };
 
 const VAN: Spec = {
 	ref: VAN_REF,
@@ -331,7 +368,14 @@ const VAN: Spec = {
 	pillar: 1.0,
 };
 
-const SPECS: Record<CarBody, Spec> = { sedan: SEDAN, hatch: HATCH, estate: ESTATE, taxi: TAXI_SPEC, van: VAN };
+const SPECS: Record<CarBody, Spec> = {
+	sedan: SEDAN,
+	hatch: HATCH,
+	estate: ESTATE,
+	taxi: TAXI_SPEC,
+	police: POLICE_SPEC,
+	van: VAN,
+};
 
 const tint = new THREE.Color();
 const ab = new THREE.Vector3();
@@ -354,12 +398,13 @@ class Shape {
 		this.groups = Array.from({ length: groups }, () => []);
 	}
 
-	v(x: number, y: number, z: number, color: number, finish: Finish): number {
+	/** A point, in a colour (or carrying three numbers of its own in place of one: see `FINISH.plate`). */
+	v(x: number, y: number, z: number, color: number | readonly [number, number, number], finish: Finish): number {
 		this.pos.push(x, y, z);
 		// (Laid across the side and the top alike: only the glass reads it, for its cracks.)
 		this.uv.push((x + z) * 0.9, y * 0.9);
-		tint.setHex(color);
-		this.col.push(tint.r, tint.g, tint.b);
+		if (typeof color === "number") this.col.push(...tint.setHex(color).toArray());
+		else this.col.push(...color);
 		this.fin.push(finish[0], finish[1], finish[2], finish[3]);
 		return this.pos.length / 3 - 1;
 	}
@@ -390,10 +435,19 @@ class Shape {
 	}
 
 	/** A part made by three.js, in one colour and finish; `flip` turns its faces over (a mirrored copy). */
-	add(g: THREE.BufferGeometry, group: number, color: number, finish: Finish, flip = false): void {
+	add(
+		g: THREE.BufferGeometry,
+		group: number,
+		color: number | ((x: number, y: number) => readonly [number, number, number]),
+		finish: Finish,
+		flip = false,
+	): void {
 		const P = g.getAttribute("position") as THREE.BufferAttribute;
 		const first = this.pos.length / 3;
-		for (let i = 0; i < P.count; i++) this.v(P.getX(i), P.getY(i), P.getZ(i), color, finish);
+		for (let i = 0; i < P.count; i++) {
+			const [x, y] = [P.getX(i), P.getY(i)];
+			this.v(x, y, P.getZ(i), typeof color === "number" ? color : color(x, y), finish);
+		}
 		const index = g.index ? Array.from(g.index.array) : Array.from({ length: P.count }, (_, i) => i);
 		const out = this.groups[group] as number[];
 		for (let t = 0; t < index.length; t += 3) {
@@ -441,6 +495,63 @@ export function carAttributes(g: THREE.BufferGeometry, color: number, finish: Fi
 
 const box = (w: number, h: number, d: number, x: number, y: number, z: number) =>
 	new THREE.BoxGeometry(w, h, d).translate(x, y, z);
+
+/** The sides of a box, in the order three.js makes them. */
+const SIDE = { right: 0, left: 1, top: 2, bottom: 3, front: 4, back: 5 } as const;
+
+/** A box with some of its sides left off: the ones nobody sees. */
+function open(g: THREE.BoxGeometry, off: readonly number[]): THREE.BufferGeometry {
+	const P = g.getAttribute("position") as THREE.BufferAttribute;
+	const index = g.index as THREE.BufferAttribute;
+	const pos: number[] = [];
+	const tris: number[] = [];
+	for (let s = 0; s < 6; s++) {
+		if (off.includes(s)) continue;
+		const move = pos.length / 3 - s * 4;
+		for (let v = s * 4; v < s * 4 + 4; v++) pos.push(P.getX(v), P.getY(v), P.getZ(v));
+		for (let t = s * 6; t < s * 6 + 6; t++) tris.push(index.getX(t) + move);
+	}
+	const out = new THREE.BufferGeometry();
+	out.setAttribute("position", new THREE.Float32BufferAttribute(pos, 3));
+	out.setIndex(tris);
+	return out;
+}
+
+/**
+ * A pipe along a line of points, so many sides round, open at its ends (they're in something). Each point is four
+ * numbers in `path`: x, y, z and the pipe's radius there, so that it can swell into a silencer. `flat`: how high it is
+ * for its width.
+ */
+function pipe(path: readonly number[], sides: number, flat = 1): THREE.BufferGeometry {
+	const points = Array.from({ length: path.length / 4 }, (_, i) => new THREE.Vector3().fromArray(path, i * 4));
+	const pos: number[] = [];
+	const tris: number[] = [];
+	const p = new THREE.Vector3();
+	for (const [i, at] of points.entries()) {
+		const along = (points[i + 1] ?? at).clone().sub(points[i - 1] ?? at);
+		// (Up is up, but for a pipe that goes straight up itself.)
+		const up = new THREE.Vector3(0, 1, 0);
+		if (Math.abs(along.y) > 0.9 * along.length()) up.set(0, 0, 1);
+		const across = along.clone().cross(up).normalize();
+		up.crossVectors(across, along).normalize();
+		const r = path[i * 4 + 3] as number;
+		for (let k = 0; k < sides; k++) {
+			const t = ((k + 0.5) / sides) * Math.PI * 2;
+			p.copy(at)
+				.addScaledVector(across, Math.cos(t) * r)
+				.addScaledVector(up, Math.sin(t) * r * flat);
+			pos.push(p.x, p.y, p.z);
+		}
+		for (let k = 0; k < sides && i > 0; k++) {
+			const [a, b] = [(i - 1) * sides + k, (i - 1) * sides + ((k + 1) % sides)];
+			tris.push(a, a + sides, b, b, a + sides, b + sides);
+		}
+	}
+	const g = new THREE.BufferGeometry();
+	g.setAttribute("position", new THREE.Float32BufferAttribute(pos, 3));
+	g.setIndex(tris);
+	return g;
+}
 
 /** A box with rounded edges and corners (a superellipsoid: coarse, for cushions, mirrors, the taxi's sign). */
 function soft(w: number, h: number, d: number, round = 0.35): THREE.BufferGeometry {
@@ -550,7 +661,7 @@ export function carShapes(body: CarBody, half: Readonly<Vec3>): CarShapes {
 			[hw * 0.955, yb + Math.min(0.05, 0.25 * H)],
 			[hw * 0.985, yb + 0.3 * H],
 			[hw, yb + 0.55 * H],
-			[hw * 0.993, yb + 0.8 * H],
+			[hw * 0.994, yb + 0.76 * H],
 			[hw * 0.975, yt - Math.min(0.03, 0.12 * H)],
 			[hw * 0.952, yt - Math.min(0.008, 0.03 * H)],
 			[xF, yt],
@@ -630,6 +741,21 @@ export function carShapes(body: CarBody, half: Readonly<Vec3>): CarShapes {
 	}
 	const inCabin = (z: number) => z <= zf + 1e-6 && z >= zb - 1e-6;
 
+	// The lamps: an opening in the skin at each corner, from so far out across the front (or the back) round onto the
+	// side, as far as the last of `rings`, between two of the section's points (`k0`, `k1`). (On the body's own rings
+	// and points, so the skin is simply left out there.) A car's reversing light is the first of a back lamp (`white`).
+	const lamp = (end: 1 | -1, from: number, deep: number, k0: number, k1: number, white = 0): Lamp => ({
+		end,
+		from,
+		white,
+		rings: zs.filter((z) => Math.abs(z - end * LE) <= deep + 1e-6).sort((p, q) => end * (q - p)),
+		k0,
+		k1,
+	});
+	const lamps = van
+		? [lamp(1, 0.62, 0.3, 5, 7), lamp(-1, 0.8, 0.22, 3, 5)]
+		: [lamp(1, 0.32, 0.3, 5, 7), lamp(-1, 0.36, 0.22, 5, 7, 0.1)];
+
 	const lower = new Shape(2);
 	const cabin = new Shape(3);
 	const from = new THREE.Vector3();
@@ -665,12 +791,40 @@ export function carShapes(body: CarBody, half: Readonly<Vec3>): CarShapes {
 			}
 		}
 	};
-	/** A ring closed over by a flat face (the front, the back), seen from `side` (+1 the front). */
-	const cap = (sh: Shape, z: number, ring: readonly Pt[], cy: number, color: number, side: number) => {
-		const c = sh.v(0, cy, z, color, FINISH.paint);
-		const idx = ring.map((p) => sh.v(p[0], p[1], z, color, FINISH.paint));
-		from.set(0, cy, z - side);
-		for (let i = 0; i < idx.length - 1; i++) sh.tri(LOWER.paint, c, idx[i] as number, idx[i + 1] as number, from);
+	/** The strip between two rows of points of the lower body, each from the middle out, however many each has. */
+	const strip = (a: readonly number[], b: readonly number[]) => {
+		const out = (row: readonly number[], n: number) => Math.abs(lower.pos[(row[n] as number) * 3] as number);
+		for (let i = 0, j = 0; i < a.length - 1 || j < b.length - 1; ) {
+			if (j === b.length - 1 || (i < a.length - 1 && out(a, i + 1) <= out(b, j + 1))) {
+				lower.tri(LOWER.paint, a[i] as number, a[i + 1] as number, b[j] as number, from);
+				i++;
+			} else {
+				lower.tri(LOWER.paint, a[i] as number, b[j + 1] as number, b[j] as number, from);
+				j++;
+			}
+		}
+	};
+	/** The flat face at an end, in a strip for each stretch of the section, but for the lamps' openings. */
+	const endFace = (l: Lamp) => {
+		const z = l.end * LE;
+		const sec = lowerHalf(z);
+		const at = (x: number, y: number) => lower.v(x, y, z, COL.bay, FINISH.paint);
+		const middle = sec.map(([, y]) => at(0, y));
+		from.set(0, lowerMid(z), z - l.end);
+		for (const sx of [1, -1]) {
+			const rows = sec.map(([x, y], k) => {
+				const row = [middle[k] as number];
+				if (k >= l.k0 && k <= l.k1) row.push(at(sx * l.from, y));
+				if (l.white > 0 && (k === l.k0 || k === l.k1)) row.push(at(sx * (l.from + l.white), y));
+				if (x > 0 && (k <= l.k0 || k >= l.k1)) row.push(at(sx * x, y));
+				return row;
+			});
+			for (let k = 0; k < K; k++) {
+				const [a, b] = [rows[k] as number[], rows[k + 1] as number[]];
+				if (k >= l.k0 && k < l.k1) strip(a.slice(0, 2), b.slice(0, 2));
+				else strip(a, b);
+			}
+		}
 	};
 
 	// The lower body: black underneath and up to the sill, painted above (open on top under the cabin).
@@ -689,22 +843,24 @@ export function carShapes(body: CarBody, half: Readonly<Vec3>): CarShapes {
 		() => LOWER.paint,
 	);
 	const sides = Array.from({ length: 2 * K - 3 }, (_, i) => i + 2);
+	// (A van's sides are lined with ply behind the cab: it's the inside of its skin, so it can't come through it.)
+	const lined = (z: number) => van && z < bulkhead(s);
 	loft(
 		lower,
 		zs,
 		lowerLoop,
 		sides,
-		(z) => (inCabin(z) ? COL.door : COL.bay),
+		(z) => (lined(z) ? COL.ply : inCabin(z) ? COL.door : COL.bay),
 		FINISH.paint,
 		lowerMid,
-		(z, c) => (inCabin(z) && Math.min(kOf(sides[c] as number), kOf(sides[c + 1] as number)) >= DECK ? -1 : LOWER.paint),
+		(z, c) => {
+			const k = Math.min(kOf(sides[c] as number), kOf(sides[c + 1] as number));
+			if (inCabin(z) && k >= DECK) return -1;
+			const open = lamps.some((l) => l.end * z > l.end * (l.rings.at(-1) as number) && k >= l.k0 && k < l.k1);
+			return open ? -1 : LOWER.paint;
+		},
 	);
-	{
-		const front = lowerLoop(LE);
-		cap(lower, LE, [...front, front[0] as Pt], lowerMid(LE), COL.bay, 1);
-		const back = lowerLoop(-LE);
-		cap(lower, -LE, [...back, back[0] as Pt], lowerMid(-LE), COL.bay, -1);
-	}
+	for (const l of lamps) endFace(l);
 
 	// The cabin: its glass and their frames in bands down each side, stretch by stretch; and over the top.
 	const cabinRing = (z: number): Pt[] => {
@@ -733,7 +889,7 @@ export function carShapes(body: CarBody, half: Readonly<Vec3>): CarShapes {
 				rings,
 				cabinRing,
 				cols,
-				() => color,
+				(z) => (kind === "p" && lined(z) ? COL.ply : color),
 				finish,
 				cabinFoot,
 				(_, c) => (c === 1 && kind === "g" ? CABIN.glass : CABIN.paint),
@@ -774,73 +930,122 @@ export function carShapes(body: CarBody, half: Readonly<Vec3>): CarShapes {
 		}
 	}
 
-	// Lights: wrapped round the corners and on along the face, brightest in the middle. A grid laid on the body
-	// (stood off it a little), its last row in on the face.
-	for (const sx of [1, -1]) {
-		for (const end of [1, -1]) {
-			const zEnd = end * LE;
-			const deep = end > 0 ? 0.3 : 0.22;
-			const [k0, k1] = van ? (end > 0 ? [5.2, 7.2] : [3.4, 5.4]) : end > 0 ? [4.9, 7.4] : [4.8, 7.3];
-			const xIn = sx * (end > 0 ? (van ? 0.62 : 0.32) : van ? 0.8 : 0.36);
-			const inside = new THREE.Vector3(0, lowerMid(zEnd), zEnd - end * 0.6);
-			const [bright, dim] = end > 0 ? [COL.head, COL.headDim] : [COL.tail, COL.tailDim];
-			// (On the body's own rings and section points, so the lens lies over its skin, never cut through by it.)
-			const along = zs.filter((z) => Math.abs(z - zEnd) <= deep + 1e-6).sort((p, q) => end * (p - q));
-			const ks = [k0, ...Array.from({ length: Math.floor(k1) - Math.ceil(k0) + 1 }, (_, i) => Math.ceil(k0) + i), k1];
-			const cols = ks.filter((k, i) => i === 0 || k - (ks[i - 1] as number) > 0.05);
-			const rows: number[][] = [];
-			for (let i = 0; i <= along.length; i++) {
-				const row: number[] = [];
-				for (const [j, k] of cols.entries()) {
-					const color = i >= 1 && j >= 1 && j < cols.length - 1 ? bright : dim;
-					if (i === along.length) {
-						const edge = onLower(zEnd, k, sx);
-						row.push(lower.v(xIn, edge.y, zEnd + end * 0.005, color, FINISH.plastic));
-						continue;
+	// In each opening a lens, set well into it and a little smaller all round, with a dark bowl from the skin's edge
+	// down to it. Moved in at right angles to the skin, as seen from above, so it goes round the corner with it.
+	for (const l of lamps) {
+		const [bright, edge] = l.end > 0 ? [COL.head, COL.headEdge] : [COL.tail, COL.tailEdge];
+		const across = [l.from, ...(l.white > 0 ? [l.from + l.white] : [])];
+		const points = across.length + l.rings.length;
+		const ks = Array.from({ length: l.k1 - l.k0 + 1 }, (_, j) => l.k0 + j);
+		for (const sx of [1, -1]) {
+			const skin = (i: number, k: number): THREE.Vector3 => {
+				const x = across[i];
+				if (x === undefined) return onLower(l.rings[i - across.length] as number, k, sx);
+				return onLower(l.end * LE, k, sx).setX(sx * x);
+			};
+			const mid = Array.from({ length: points }, (_, i) => skin(i, (l.k0 + l.k1) / 2));
+			/** Along the opening from one point of it to the next, seen from above. */
+			const step = (i: number) =>
+				(mid[i + 1] as THREE.Vector3)
+					.clone()
+					.sub(mid[i] as THREE.Vector3)
+					.setY(0)
+					.normalize();
+			const lens = (i: number, j: number): THREE.Vector3 => {
+				const before = step(Math.max(0, i - 1));
+				const after = step(Math.min(points - 2, i));
+				const way = before.clone().add(after).normalize();
+				const into = new THREE.Vector3(way.z, 0, -way.x).multiplyScalar(sx * l.end);
+				// (As deep on both sides of a corner.)
+				const p = skin(i, ks[j] as number).addScaledVector(into, LAMP_SET.deep / Math.max(0.5, way.dot(after)));
+				if (i === 0) p.addScaledVector(after, LAMP_SET.rim);
+				if (i === points - 1) p.addScaledVector(before, -LAMP_SET.rim);
+				if (j === 0) p.y += LAMP_SET.rim;
+				if (j === ks.length - 1) p.y -= LAMP_SET.rim;
+				return p;
+			};
+			const grid = (i0: number, i1: number, group: number, color: (i: number, j: number) => number) => {
+				const rows: number[][] = [];
+				for (let i = i0; i <= i1; i++)
+					rows.push(
+						ks.map((_, j) => {
+							const p = lens(i, j);
+							return lower.v(p.x, p.y, p.z, color(i, j), FINISH.plastic);
+						}),
+					);
+				from.set(0, lowerMid(l.end * LE), l.end * (LE - 0.6));
+				for (let i = 0; i < rows.length - 1; i++)
+					for (let j = 0; j < ks.length - 1; j++) {
+						const [a, b] = [rows[i] as number[], rows[i + 1] as number[]];
+						lower.quad(group, [a[j], a[j + 1], b[j + 1], b[j]] as number[], from);
 					}
-					const p = onLower(along[i] as number, k, sx);
-					const lift = p.clone().sub(inside).normalize().multiplyScalar(0.005);
-					row.push(lower.v(p.x + lift.x, p.y + lift.y, p.z + lift.z, color, FINISH.plastic));
-				}
-				rows.push(row);
+			};
+			const first = across.length - 1;
+			grid(first, points - 1, LOWER.lights, (i, j) =>
+				i === first || i === points - 1 || j === 0 || j === ks.length - 1 ? edge : bright,
+			);
+			if (first > 0) grid(0, first, LOWER.paint, () => COL.reverse);
+			// The bowl: round the opening's edge, from the skin to the lens.
+			const last = ks.length - 1;
+			const round: [number, number][] = [];
+			for (let i = 0; i < points; i++) round.push([i, 0]);
+			for (let j = 1; j < last; j++) round.push([points - 1, j]);
+			for (let i = points - 1; i >= 0; i--) round.push([i, last]);
+			for (let j = last - 1; j > 0; j--) round.push([0, j]);
+			const well = (p: THREE.Vector3) => lower.v(p.x, p.y, p.z, COL.well, FINISH.black);
+			const rim = round.map(([i, j]) => well(skin(i, ks[j] as number)));
+			const foot = round.map(([i, j]) => well(lens(i, j)));
+			for (let n = 0; n < round.length; n++) {
+				const m = (n + 1) % round.length;
+				// (It faces into the opening: away from a point further out than itself.)
+				const [i, j] = round[n] as [number, number];
+				const p = skin(i, ks[j] as number);
+				from
+					.copy(p)
+					.multiplyScalar(2)
+					.sub(mid[Math.floor(points / 2)] as THREE.Vector3);
+				lower.quad(LOWER.paint, [rim[n], rim[m], foot[m], foot[n]] as number[], from);
 			}
-			for (let i = 0; i < rows.length - 1; i++)
-				for (let j = 0; j < cols.length - 1; j++) {
-					const a = rows[i] as number[];
-					const b = rows[i + 1] as number[];
-					lower.quad(LOWER.lights, [a[j], a[j + 1], b[j + 1], b[j]] as number[], inside);
-				}
 		}
 	}
 
-	// The front: grille, intake, plate, fog lights; the back: plate, diffuser, reverse lights, exhaust.
+	// What's set on the front and the back: grille, intake, plate, fog lights; plate, diffuser, bumper. Each has a
+	// layer of its own (`out`: how far out from the skin its face is, millimetres), and what's over something else
+	// stands clear of that: two colours in one plane show through each other. (None has a back. Nobody sees it, and
+	// the comic look's ink, which is the back faces of a car a little bigger, would cover its front with it.)
 	{
+		const set = (l: Lamp, out: number, w: number, h: number, x: number, y: number, deep = 0.02) =>
+			open(new THREE.BoxGeometry(w, h, deep), [l.end > 0 ? SIDE.back : SIDE.front]).translate(
+				x,
+				y,
+				l.end * (LE + out / 1000 - deep / 2),
+			);
+		const plate = (l: Lamp, y: number) =>
+			lower.add(
+				set(l, 6, PLATE.w, PLATE.h, 0, y),
+				LOWER.paint,
+				// (Read from left to right by someone looking at it: the back one the other way along the car's x.)
+				(px, py) => [0.5 + (l.end * px) / PLATE.w, 0.5 + (py - y) / PLATE.h, l.end > 0 ? 0 : 1],
+				FINISH.plate,
+			);
+		const [front, back] = lamps as [Lamp, Lamp];
 		const yb = bottom(LE);
-		const yt = top(LE);
-		const zF = LE + 0.002;
-		const gw = van ? 0.62 : 0.3;
-		const face = (w: number, h: number, x: number, y: number, color: number, finish: Finish, d = 0.016) =>
-			lower.add(box(w, h, d, x, y, zF - d / 2 + 0.006), LOWER.paint, color, finish);
-		face(gw * 2, van ? 0.2 : 0.1, 0, yt - (van ? 0.14 : 0.075), COL.gloss, FINISH.gloss);
+		const grille = top(LE) - (van ? 0.14 : 0.075);
+		const gw = van ? 1.22 : 0.6;
+		lower.add(set(front, 4, gw, van ? 0.2 : 0.1, 0, grille), LOWER.paint, COL.gloss, FINISH.gloss);
 		for (const dy of van ? [-0.07, 0, 0.07] : [-0.025, 0.025])
-			face(gw * 2 - 0.02, 0.012, 0, yt - (van ? 0.14 : 0.075) + dy, COL.chrome, FINISH.chrome, 0.02);
-		face(van ? 1.3 : 0.86, 0.08, 0, yb + 0.07, COL.black, FINISH.black);
-		face(0.52, 0.11, 0, yb + 0.18, COL.plate, FINISH.plastic, 0.02);
-		face(0.4, 0.035, 0, yb + 0.18, COL.letters, FINISH.plastic, 0.024);
-		for (const sx of [1, -1]) face(0.1, 0.045, sx * (van ? 0.78 : 0.56), yb + 0.08, COL.headDim, FINISH.gloss, 0.02);
+			lower.add(set(front, 8.5, gw - 0.02, 0.012, 0, grille + dy), LOWER.paint, COL.chrome, FINISH.chrome);
+		lower.add(set(front, 4.5, van ? 1.2 : 0.86, 0.08, 0, yb + 0.07), LOWER.paint, COL.black, FINISH.black);
+		plate(front, yb + 0.18);
+		for (const sx of [1, -1])
+			lower.add(set(front, 5, 0.1, 0.045, sx * (van ? 0.67 : 0.54), yb + 0.08), LOWER.paint, COL.fog, FINISH.gloss);
 		const ybk = bottom(-LE);
-		const ytk = top(-LE);
-		const zB = -LE - 0.002;
-		const back = (w: number, h: number, x: number, y: number, color: number, finish: Finish, d = 0.016) =>
-			lower.add(box(w, h, d, x, y, zB + d / 2 - 0.006), LOWER.paint, color, finish);
-		back(0.52, 0.11, 0, van ? ybk + 0.25 : ybk + 0.25, COL.rearPlate, FINISH.plastic, 0.02);
-		back(0.4, 0.035, 0, van ? ybk + 0.25 : ybk + 0.25, COL.letters, FINISH.plastic, 0.024);
-		back(van ? 1.9 : 1.2, 0.07, 0, ybk + 0.045, COL.black, FINISH.black);
-		if (van) back(1.96, 0.12, 0, ybk + 0.14, COL.black, FINISH.black, 0.1);
-		else for (const sx of [1, -1]) back(0.1, 0.04, sx * 0.48, ytk - 0.09, COL.reverse, FINISH.plastic, 0.02);
+		lower.add(set(back, 4, van ? 1.78 : 1.2, 0.07, 0, ybk + 0.045), LOWER.paint, COL.black, FINISH.black);
+		if (van) lower.add(set(back, 8, 1.96, 0.12, 0, ybk + 0.14, 0.1), LOWER.paint, COL.black, FINISH.black);
+		plate(back, ybk + (van ? 0.262 : 0.25));
 		// The exhaust, under the bumper on one side.
-		const pipe = new THREE.CylinderGeometry(0.035, 0.035, 0.16, 8, 1, true).rotateX(Math.PI / 2);
-		lower.add(pipe.translate(van ? 0.5 : 0.42, ybk - 0.03, -L + 0.08), LOWER.paint, COL.chrome, FINISH.chrome);
+		const tail = new THREE.CylinderGeometry(0.035, 0.035, 0.16, 8, 1, true).rotateX(Math.PI / 2);
+		lower.add(tail.translate(van ? 0.5 : 0.42, ybk - 0.03, -L + 0.08), LOWER.paint, COL.chrome, FINISH.chrome);
 	}
 
 	// Along the sides: door handles, indicators, the van's rail.
@@ -874,14 +1079,11 @@ export function carShapes(body: CarBody, half: Readonly<Vec3>): CarShapes {
 	// The wheel wells: a dark wall behind each wheel, so an arch reads as a hole.
 	for (const axle of [s.front, s.rear])
 		for (const sx of [1, -1]) {
+			const wall = new THREE.CircleGeometry(archR * 0.97, 6, 0, Math.PI).rotateY((sx * Math.PI) / 2);
 			const inner = s.body - 0.12 - s.w / 2 - 0.02;
-			lower.add(
-				box(0.24, archR * 0.92, archR * 1.8, sx * (inner - 0.12), s.sill + archR * 0.46, axle),
-				LOWER.paint,
-				COL.well,
-				FINISH.black,
-			);
+			lower.add(wall.translate(sx * inner, s.sill, axle), LOWER.paint, COL.well, FINISH.black);
 		}
+	underneath(s, van, lower);
 
 	// Mirrors on stalks, at the foot of the windscreen; wipers; the scuttle.
 	{
@@ -937,10 +1139,25 @@ export function carShapes(body: CarBody, half: Readonly<Vec3>): CarShapes {
 		cabin.add(box(0.5, 0.025, 0.14, 0, y + 0.01, z), CABIN.paint, COL.black, FINISH.black);
 		cabin.add(soft(0.62, 0.075, 0.18, 0.3).translate(0, y + 0.058, z), CABIN.lights, COL.head, FINISH.plastic);
 	}
+	if (body === "police") {
+		// A bar across it on two feet, a lamp each side.
+		const z = -0.28;
+		const y = roofY(0, z);
+		cabin.add(box(1.12, 0.018, 0.2, 0, y + 0.019, z), CABIN.paint, COL.black, FINISH.black);
+		cabin.add(box(0.16, 0.055, 0.17, 0, y + 0.055, z), CABIN.paint, COL.black, FINISH.black);
+		for (const sx of [1, -1]) {
+			cabin.add(box(0.05, 0.04, 0.12, sx * 0.5, y - 0.005, z), CABIN.paint, COL.black, FINISH.black);
+			cabin.add(
+				soft(0.48, 0.066, 0.2, 0.28).translate(sx * 0.32, y + 0.061, z),
+				CABIN.lights,
+				COL.beacon,
+				FINISH.beacon,
+			);
+		}
+	}
 
 	// Inside.
-	if (van) vanInside(s, lower, cabin, top, roofAt, width);
-	else carInside(s, body, lower, cabin, top, roofAt, width);
+	const driver = van ? vanInside(s, lower, cabin, top, roofAt) : carInside(s, body, lower, cabin, top, roofAt, width);
 
 	// Wheels, in their arches (one geometry for the four: each vertex knows its own).
 	const wheels = new Shape(2);
@@ -969,7 +1186,8 @@ export function carShapes(body: CarBody, half: Readonly<Vec3>): CarShapes {
 		g.computeVertexNormals();
 		return g;
 	};
-	for (const c of wheelAt) c.set(c.x * scale.x, (c.y - s.ref.y) * scale.y, c.z * scale.z);
+	for (const c of [...wheelAt, driver.seat, driver.wheel])
+		Object.assign(c, { x: c.x * scale.x, y: (c.y - s.ref.y) * scale.y, z: c.z * scale.z });
 	const sm = s.seams;
 	const seams: Seams = {
 		side: new THREE.Vector4(...(sm.side.map((v) => v * scale.z) as [number, number, number, number])),
@@ -1004,6 +1222,7 @@ export function carShapes(body: CarBody, half: Readonly<Vec3>): CarShapes {
 		roofTop: (roofMax - s.ref.y) * scale.y,
 		tyre: s.r * scale.y,
 		seams,
+		driver,
 	};
 }
 
@@ -1057,7 +1276,12 @@ function wheel(s: Spec): Part[] {
 			const a = (k / n) * Math.PI * 2;
 			const len = 0.42 * r;
 			const thin = n > 6;
-			const spoke = new THREE.BoxGeometry(0.045, len, (thin ? 0.06 : 0.11) * r);
+			// (Its ends are in the rim and the hub, and its back is to the disc.)
+			const spoke = open(new THREE.BoxGeometry(0.045, len, (thin ? 0.06 : 0.11) * r), [
+				SIDE.left,
+				SIDE.top,
+				SIDE.bottom,
+			]);
 			spoke.translate(0.4 * w, 0.17 * r + len / 2, 0);
 			spoke.rotateX(a);
 			out.push({ geo: spoke, slot: WHEELS.paint, color: COL.alloy, finish: FINISH.alloy });
@@ -1109,23 +1333,86 @@ function wheel(s: Spec): Part[] {
 	return out;
 }
 
+/**
+ * What's underneath, seen when it's on its side or its roof: rails along the floor, a sump and gearbox, arms and
+ * drive shafts, an axle on its springs, a tank, and the exhaust all the way to its tail pipe. Hung close under the
+ * floor, and up in the wheel arches, which go right across.
+ */
+function underneath(s: Spec, van: boolean, lower: Shape): void {
+	const add = (g: THREE.BufferGeometry, color: number) => lower.add(g, LOWER.paint, color, FINISH.under);
+	// (A box with no top: that's up against the floor.)
+	const hung = (w: number, h: number, d: number, x: number, y: number, z: number, color: number) =>
+		add(open(new THREE.BoxGeometry(w, h, d), [SIDE.top]).translate(x, y, z), color);
+	const { front, rear } = s;
+	if (van) {
+		for (const x of [0.42, -0.42]) hung(0.08, 0.05, 2.46, x, 0.275, 0.05, COL.chassis);
+		hung(0.36, 0.25, 0.5, 0, 0.36, front + 0.03, COL.sump);
+		hung(0.26, 0.12, 0.6, 0, 0.27, 1.2, COL.sump);
+		hung(0.42, 0.13, 0.8, -0.66, 0.24, -0.35, COL.tank);
+		// The propeller shaft, and the axle it turns, with the differential in its middle; leaf springs.
+		add(pipe([0, 0.255, 0.9, 0.035, 0, 0.255, -1.15, 0.035, 0, 0.34, -1.5, 0.035], 5), COL.steel);
+		const axle = [-0.72, -0.15, -0.09, 0.09, 0.15, 0.72];
+		add(
+			pipe(
+				axle.flatMap((x) => [x, 0.36, rear, Math.abs(x) < 0.1 ? 0.13 : 0.045]),
+				6,
+			),
+			COL.chassis,
+		);
+		for (const x of [0.58, -0.58])
+			add(pipe([x, 0.29, -1.15, 0.035, x, 0.285, rear, 0.035, x, 0.33, -2.12, 0.035], 4), COL.steel);
+		for (const sx of [1, -1]) add(pipe([sx * 0.25, 0.28, front, 0.03, sx * 0.7, 0.3, front, 0.03], 4), COL.chassis);
+		// The exhaust, its silencer on the way, over to the tail pipe.
+		const head = [0.2, 0.3, 1.5, 0.028, 0.24, 0.23, 1.1, 0.028, 0.24, 0.23, 0.35, 0.028];
+		const silencer = [0.24, 0.23, 0.3, 0.07, 0.24, 0.23, -0.35, 0.07];
+		const rest = [0.24, 0.23, -0.4, 0.028, 0.3, 0.23, -1.1, 0.028, 0.5, 0.26, -1.9, 0.028, 0.5, 0.36, -2.36, 0.028];
+		add(pipe([...head, ...silencer, ...rest], 5), COL.exhaust);
+		return;
+	}
+	for (const x of [0.42, -0.42]) hung(0.07, 0.03, 1.83, x, 0.195, 0.015, COL.chassis);
+	hung(0.4, 0.2, 0.34, 0.04, 0.26, 1.33, COL.sump);
+	hung(0.26, 0.2, 0.3, -0.3, 0.3, 1.36, COL.sump);
+	hung(0.72, 0.07, 0.42, -0.2, 0.185, -0.68, COL.tank);
+	add(pipe([-0.65, 0.3, rear, 0.04, 0.65, 0.3, rear, 0.04], 5), COL.chassis);
+	for (const sx of [1, -1]) {
+		// Behind, an arm and a spring; in front, an arm and the drive shaft.
+		add(pipe([sx * 0.52, 0.215, -0.92, 0.03, sx * 0.6, 0.3, rear, 0.03], 4), COL.chassis);
+		add(pipe([sx * 0.56, 0.3, rear - 0.05, 0.035, sx * 0.56, 0.57, rear - 0.09, 0.035], 5), COL.steel);
+		add(pipe([sx * 0.28, 0.2, front - 0.06, 0.028, sx * 0.64, 0.2, front, 0.028], 4), COL.chassis);
+		add(pipe([sx * 0.24, 0.31, front, 0.02, sx * 0.66, 0.335, front, 0.02], 4), COL.steel);
+	}
+	// The exhaust: down from the engine, a catalyst, on beside the tank and under the axle to a silencer across the
+	// back, and up to the tail pipe.
+	const head = [0.12, 0.25, 1.2, 0.026, 0.12, 0.18, 0.96, 0.026, 0.12, 0.18, 0.82, 0.026];
+	const catalyst = [0.12, 0.18, 0.78, 0.055, 0.12, 0.18, 0.5, 0.055];
+	const rest = [0.12, 0.18, 0.46, 0.026, 0.12, 0.18, -0.3, 0.026, 0.27, 0.18, -0.5, 0.026, 0.27, 0.18, -0.95, 0.026];
+	add(pipe([...head, ...catalyst, ...rest, 0.4, 0.19, -1.84, 0.026], 5), COL.exhaust);
+	const silencer = [-0.14, 0.02, -0.12, 0.07, 0.54, 0.07, 0.56, 0.02];
+	const across = [0, 2, 4, 6].flatMap((i) => [silencer[i] as number, 0.21, -1.88, silencer[i + 1] as number]);
+	add(pipe(across, 7, 0.75), COL.exhaust);
+	add(pipe([0.42, 0.21, -1.92, 0.026, 0.42, 0.29, -2.02, 0.026], 5), COL.exhaust);
+}
+
 type Line = (z: number) => number;
 
 /** A car's inside: seats, dashboard, wheel, console, floor; an engine under the bonnet, a floor in the boot. */
-function carInside(s: Spec, body: CarBody, lower: Shape, cabin: Shape, top: Line, roofAt: Line, width: Line): void {
+function carInside(
+	s: Spec,
+	body: CarBody,
+	lower: Shape,
+	cabin: Shape,
+	top: Line,
+	roofAt: Line,
+	width: Line,
+): CarShapes["driver"] {
 	const zf = (s.roof[0] as Pt)[0];
 	const zp = s.pillar;
 	const seat = body === "taxi" ? COL.taxiSeat : COL.seat;
 	const seatFinish = body === "taxi" ? FINISH.vinyl : FINISH.cloth;
 	const add = (g: THREE.BufferGeometry, color: number, finish: Finish) => cabin.add(g, CABIN.paint, color, finish);
 	const low = (g: THREE.BufferGeometry, color: number, finish: Finish) => lower.add(g, LOWER.paint, color, finish);
-	// Floor (to the rear seats: the rear arches come up behind them).
+	// (Its floor is the inside of the skin: one of its own, just above it, came through that as a wreck buckled.)
 	const rearArch = s.rear + s.r + s.arch;
-	low(
-		box(s.body * 1.72, 0.05, zf - 0.05 - rearArch, 0, s.sill + 0.035, (zf - 0.05 + rearArch) / 2),
-		COL.carpet,
-		FINISH.cloth,
-	);
 	// The front seats: a cushion, a back leaning back, a headrest.
 	for (const sx of [1, -1]) {
 		const x = sx * 0.38;
@@ -1154,9 +1441,9 @@ function carInside(s: Spec, body: CarBody, lower: Shape, cabin: Shape, top: Line
 		const z0 = rz - 0.15;
 		const z1 = (s.roof[s.roof.length - 1] as Pt)[0] + 0.02;
 		low(box(1.5, 0.02, z0 - z1, 0, top(z1) - 0.02, (z0 + z1) / 2), COL.carpet, FINISH.cloth);
-		low(box(1.2, 0.02, 0.6, 0, 0.61, -1.75), COL.carpet, FINISH.cloth);
+		low(box(1.2, 0.02, 0.6, 0, 0.66, -1.75), COL.carpet, FINISH.cloth);
 	} else {
-		low(box(1.4, 0.025, 1.0, 0, 0.61, -1.55), COL.carpet, FINISH.cloth);
+		low(box(1.4, 0.025, 1.0, 0, 0.66, -1.55), COL.carpet, FINISH.cloth);
 	}
 	// The dashboard, the instruments' hood, the wheel and its column, the console and the gear lever.
 	const belt = top(zf);
@@ -1164,7 +1451,7 @@ function carInside(s: Spec, body: CarBody, lower: Shape, cabin: Shape, top: Line
 	add(box(1.56, belt - 0.6, 0.12, 0, (belt + 0.6) / 2, zf - 0.08), COL.dash, FINISH.vinyl);
 	const zd = zf - 0.32;
 	add(box(1.52, screenAt(zf - 0.14) - 0.62, 0.36, 0, (screenAt(zf - 0.14) + 0.62) / 2, zd), COL.dash, FINISH.vinyl);
-	add(box(0.32, 0.06, 0.16, 0.38, screenAt(zd - 0.08) - 0.04, zd - 0.08), COL.dash, FINISH.vinyl);
+	add(box(0.32, 0.06, 0.16, 0.38, screenAt(zd) - 0.035, zd - 0.08), COL.dash, FINISH.vinyl);
 	const wheelZ = zd - 0.28;
 	const wheelY = Math.min(0.92, screenAt(wheelZ) - 0.3);
 	const rim = new THREE.TorusGeometry(0.17, 0.017, 3, 12).rotateX(0.5).translate(0.38, wheelY, wheelZ);
@@ -1202,19 +1489,20 @@ function carInside(s: Spec, body: CarBody, lower: Shape, cabin: Shape, top: Line
 	low(box(1.1, 0.32, 0.06, 0, 0.52, L - 0.22), COL.block, FINISH.engine);
 	low(box(0.22, 0.16, 0.18, 0.47, 0.62, s.front - 0.12), COL.battery, FINISH.engine);
 	low(box(0.04, 0.02, 0.04, 0.42, 0.71, s.front - 0.08), COL.red, FINISH.engine);
-	low(box(1.5, belt - 0.42, 0.03, 0, (belt + 0.42) / 2, zf + 0.015), COL.bay, FINISH.engine);
+	low(box(1.5, belt - 0.42, 0.03, 0, (belt + 0.42) / 2, zf + 0.025), COL.bay, FINISH.engine);
+	// (Sunk well into the seat, for there to be room over their head.)
+	return { seat: { x: 0.38, y: 0.52, z: zp + 0.1 }, wheel: { x: 0.38, y: wheelY, z: wheelZ } };
 }
 
 /** A van's inside: the cab's seats, dashboard and wheel, the bulkhead behind them, and the cargo bay. */
-function vanInside(s: Spec, lower: Shape, cabin: Shape, top: Line, roofAt: Line, width: Line): void {
+function vanInside(s: Spec, lower: Shape, cabin: Shape, top: Line, roofAt: Line): CarShapes["driver"] {
 	const zf = (s.roof[0] as Pt)[0];
 	const zb = (s.roof[s.roof.length - 1] as Pt)[0];
 	const add = (g: THREE.BufferGeometry, color: number, finish: Finish) => cabin.add(g, CABIN.paint, color, finish);
 	const low = (g: THREE.BufferGeometry, color: number, finish: Finish) => lower.add(g, LOWER.paint, color, finish);
 	const zp = s.pillar;
-	const bulk = zp - 0.66;
-	// The cab: floor, the driver's seat and a bench for two.
-	low(box(1.8, 0.05, 0.9, 0, s.sill + 0.04, bulk + 0.5), COL.carpet, FINISH.cloth);
+	const bulk = bulkhead(s);
+	// The cab: the driver's seat and a bench for two.
 	for (const [x, w] of [
 		[0.5, 0.52],
 		[-0.33, 0.8],
@@ -1232,20 +1520,16 @@ function vanInside(s: Spec, lower: Shape, cabin: Shape, top: Line, roofAt: Line,
 	}
 	// The dashboard and the wheel, lying flatter than a car's.
 	const belt = top(zf);
-	add(box(1.86, 0.3, 0.34, 0, belt - 0.1, zf - 0.3), COL.vanDash, FINISH.vinyl);
+	add(box(1.8, 0.3, 0.34, 0, belt - 0.1, zf - 0.3), COL.vanDash, FINISH.vinyl);
 	add(box(0.4, 0.1, 0.2, 0.5, belt + 0.12, zf - 0.55), COL.dash, FINISH.vinyl);
 	add(new THREE.TorusGeometry(0.2, 0.018, 3, 12).rotateX(1.0).translate(0.5, 1.28, zp + 0.36), COL.black, FINISH.vinyl);
 	add(new THREE.BoxGeometry(0.06, 0.06, 0.3).rotateX(1.0).translate(0.5, 1.2, zp + 0.48), COL.black, FINISH.vinyl);
-	// The bulkhead, and behind it the cargo bay: a ply floor, ply lining, the arches, a few boxes.
+	// The bulkhead, and behind it the cargo bay: a ply floor over the wheel arches, and a few boxes. (Its lining is the
+	// inside of its skin.)
 	const roof = roofAt(bulk);
 	add(box(1.8, roof - 0.5, 0.04, 0, (roof + 0.34) / 2, bulk), COL.door, FINISH.black);
-	const floorY = 0.58;
-	low(box(1.86, 0.04, bulk - zb - 0.04, 0, floorY, (bulk + zb) / 2), COL.ply, FINISH.cloth);
-	for (const sx of [1, -1]) {
-		const x = width(-1) * s.shIn - 0.05;
-		add(box(0.02, 0.8, bulk - zb - 0.3, sx * x, floorY + 0.5, (bulk + zb) / 2), COL.ply, FINISH.cloth);
-		low(box(0.3, 0.26, 0.9, sx * (width(s.rear) - 0.28), floorY + 0.13, s.rear), COL.door, FINISH.black);
-	}
+	const floorY = 0.74;
+	low(box(1.8, 0.04, bulk - zb - 0.1, 0, floorY, (bulk + zb) / 2 + 0.03), COL.ply, FINISH.cloth);
 	low(box(0.55, 0.45, 0.5, 0.35, floorY + 0.245, -0.55), COL.card, FINISH.cloth);
 	low(box(0.45, 0.35, 0.4, 0.4, floorY + 0.65, -0.6), COL.card, FINISH.cloth);
 	low(box(0.6, 0.5, 0.5, -0.4, floorY + 0.27, -0.95), COL.card, FINISH.cloth);
@@ -1253,4 +1537,5 @@ function vanInside(s: Spec, lower: Shape, cabin: Shape, top: Line, roofAt: Line,
 	low(box(0.7, 0.38, 0.4, 0, 0.66, zf + 0.25), COL.block, FINISH.engine);
 	low(box(1.5, 0.36, 0.06, 0, 0.66, s.ref.z - 0.12), COL.block, FINISH.engine);
 	low(box(0.26, 0.18, 0.2, 0.6, 0.8, zf + 0.25), COL.battery, FINISH.engine);
+	return { seat: { x: 0.5, y: 0.84, z: zp - 0.14 }, wheel: { x: 0.5, y: 1.28, z: zp + 0.36 } };
 }

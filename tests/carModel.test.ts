@@ -1,7 +1,7 @@
 import * as THREE from "three/webgpu";
 import { beforeAll, describe, expect, it } from "vitest";
 import { PROP_SPECS } from "../src/content/props";
-import { CarModel } from "../src/render/carModel";
+import { CAR_LAMPS, CarModel } from "../src/render/carModel";
 import { standInCanvas } from "./support/canvas";
 
 beforeAll(standInCanvas);
@@ -141,5 +141,82 @@ describe("car damage looks", () => {
 		other.copyDamage(car);
 		expect(moved(bodyShape(car), bodyShape(other))).toBeLessThan(1e-6);
 		expect(other.damage).toBeCloseTo(0.5, 6);
+	});
+});
+
+describe("a car being driven", () => {
+	let car: CarModel;
+	let parked: THREE.Vector3[];
+	/** The middle of each of its wheels. */
+	let middles: THREE.Vector3[];
+	const points = () => {
+		const wheels = pieces(car).children[2] as THREE.Mesh;
+		const pos = wheels.geometry.getAttribute("position") as THREE.BufferAttribute;
+		return Array.from({ length: pos.count }, (_, i) => new THREE.Vector3().fromBufferAttribute(pos, i));
+	};
+	const middleOf = (p: THREE.Vector3) =>
+		middles.reduce((a, b) => (a.distanceToSquared(p) < b.distanceToSquared(p) ? a : b));
+	beforeAll(() => {
+		car = new CarModel(0xaa2222, half, new THREE.MeshStandardMaterial());
+		parked = points();
+		middles = [1, -1].flatMap((sx) =>
+			[1, -1].map((sz) => {
+				const mine = parked.filter((p) => Math.sign(p.x) === sx && Math.sign(p.z) === sz);
+				return new THREE.Box3().setFromPoints(mine).getCenter(new THREE.Vector3());
+			}),
+		);
+	});
+
+	it("has wheels that roll the way it goes, each about its own middle", () => {
+		car.setDamage(0);
+		car.turnWheels(0.2, 0);
+		const now = points();
+		let most = 0;
+		for (const [i, p] of parked.entries()) {
+			const c = middleOf(p);
+			const q = now[i] as THREE.Vector3;
+			expect(q.x).toBeCloseTo(p.x, 5);
+			expect(Math.hypot(q.y - c.y, q.z - c.z)).toBeCloseTo(Math.hypot(p.y - c.y, p.z - c.z), 5);
+			// (What's on top goes forward, and what's on the road goes back.)
+			if (p.y - c.y > car.tyre * 0.9) expect(q.z).toBeGreaterThan(p.z);
+			if (p.y - c.y < -car.tyre * 0.9) expect(q.z).toBeLessThan(p.z);
+			most = Math.max(most, q.distanceTo(p));
+		}
+		expect(most).toBeCloseTo(2 * car.tyre * Math.sin(0.1), 2);
+	});
+
+	it("turns its front ones into a bend, and only those", () => {
+		car.turnWheels(0, 0.4);
+		const now = points();
+		for (const c of middles) {
+			const of = [...parked.entries()].filter(([, p]) => middleOf(p) === c);
+			const mean = (which: typeof of) =>
+				which.reduce((sum, [i]) => sum + (now[i] as THREE.Vector3).x, 0) / which.length;
+			const front = mean(of.filter(([, p]) => p.z - c.z > car.tyre * 0.8));
+			const rear = mean(of.filter(([, p]) => p.z - c.z < -car.tyre * 0.8));
+			// (To its left: what's in front of the axle goes over that way.)
+			if (c.z > 0) expect(front).toBeGreaterThan(rear + 0.15);
+			else for (const [i, p] of of) expect(now[i]?.distanceTo(p)).toBeLessThan(1e-5);
+		}
+		// (And they stay under it.)
+		for (const q of now) expect(Math.abs(q.x)).toBeLessThan(half.x + 0.001);
+	});
+
+	it("has its lamps as bright as they're to be, till they're broken, and is parked again for the next fight", () => {
+		const lamps = () => (car as unknown as { lights: THREE.MeshStandardMaterial }).lights.emissiveIntensity;
+		// (By day, parked, they're off.)
+		car.lamps = 0;
+		car.setDamage(0);
+		expect(lamps()).toBe(0);
+		car.lamps = CAR_LAMPS.running;
+		car.setDamage(0);
+		expect(lamps()).toBe(CAR_LAMPS.running);
+		car.setDamage(0.7);
+		expect(lamps()).toBe(0);
+		car.turnWheels(3, 0.3);
+		car.reset();
+		car.setDamage(0);
+		expect(lamps()).toBe(0);
+		for (const [i, q] of points().entries()) expect(q.distanceTo(parked[i] as THREE.Vector3)).toBeLessThan(1e-5);
 	});
 });

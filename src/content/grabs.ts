@@ -1,3 +1,6 @@
+import * as maths from "../maths";
+import type { Moveset } from "./fighters";
+
 /**
  * Grabs as data. Frame counts are simulation ticks (60 a second); distances
  * are metres for a standard 1.8 m body.
@@ -8,12 +11,29 @@
  * far harder: they fly a long way, low, and go through whatever they meet).
  * With the super meter full, Jump is the super hurl: swung round and let go
  * at the far wall, through everything on the way (see SUPER_HURL). Tear is
- * a headbutt that lets them go dazed on their feet, Clap three knees and a
- * shove (see CLINCH), and Dodge runs them into whatever is ahead (see DRIVE).
- * The one being held can break free by pressing Grab quickly.
+ * a headbutt that lets them go dazed on their feet (see CLINCH), Clap each
+ * hero's own way (see OWN_FINISH), and Dodge runs them into whatever is ahead
+ * (see DRIVE).
+ * The one being held can break free by pressing Grab quickly, out of any of
+ * them, till its first blow lands.
  */
 
-export type GrabFinish = "throw" | "takedown" | "headbutt" | "knees";
+export type GrabFinish = "throw" | "takedown" | "headbutt" | OwnFinish;
+
+/**
+ * What Clap does with someone in their hands: each hero's own. Kestrel's three knees and a shove, over before they
+ * know it (see CLINCH.knees); Basalt's arms round them and squeezed, which keeps them close and takes half their guard
+ * with it (see VICE); and Vesper's foot in the middle of them, which puts them back out at the end of her reach
+ * (see FAREWELL).
+ */
+export type OwnFinish = "knees" | "vice" | "farewell";
+export const OWN_FINISH: Readonly<Record<Moveset, OwnFinish>> = {
+	kestrel: "knees",
+	basalt: "vice",
+	vesper: "farewell",
+};
+/** Is this action (or this blow) one of those? */
+export const isOwnFinish = (what: string): what is OwnFinish => (Object.values(OWN_FINISH) as string[]).includes(what);
 
 export const GRAB = {
 	/** Reaching out: frames before the hands can catch. */
@@ -37,7 +57,7 @@ export const GRAB = {
 	holdMax: 36,
 	/** How quickly the grabber can turn while holding (fraction of their turn rate), to aim the finish. */
 	holdTurn: 0.6,
-	/** Frames after being caught in which pressing Grab breaks free. */
+	/** Frames after being caught (once the catch's freeze is over) in which pressing Grab breaks free, if nothing has landed yet. */
 	breakWindow: 12,
 	/** Both fighters stagger back this long after a break. */
 	breakStagger: 16,
@@ -97,6 +117,23 @@ export const FINISHES: Readonly<Record<GrabFinish, FinishDef>> = {
 		damage: 0.6,
 		hitStop: 6,
 	},
+	vice: {
+		id: "vice",
+		name: "Stone Vice",
+		duration: 46,
+		// The first of two (see VICE.squeezes); each is worth `damage`.
+		impact: 16,
+		damage: 1,
+		hitStop: 8,
+	},
+	farewell: {
+		id: "farewell",
+		name: "Long Farewell",
+		duration: 28,
+		impact: 12,
+		damage: 1.25,
+		hitStop: 9,
+	},
 };
 
 /**
@@ -116,6 +153,29 @@ export const CLINCH = {
 	shove: 8,
 	shoveStun: 20,
 } as const;
+
+/**
+ * Basalt's: both arms round them, up off their feet, and squeezed, twice; then set down in front of him, the breath
+ * out of them, and with this share of a whole guard gone (it mends as any does: see GUARD). He's the first of the two
+ * to be free, but not by enough to hit them for nothing: what it's worth is that they've half a guard to hold up.
+ */
+export const VICE = {
+	/** The frames it's squeezed on, and the one they're let go. */
+	squeezes: [16, 30] as const,
+	release: 37,
+	/** How near he holds them for it (metres: see GRAB.holdGap), chest to chest, till he sets them down. */
+	gap: 0.3,
+	guard: 0.5,
+	/** Frames staggered, let go, and how hard they're put from him (m/s, before their weight). */
+	stun: 13,
+	push: 3,
+} as const;
+
+/**
+ * Vesper's: a foot in the middle of them, and the leg straightened. They go staggering back to where she can reach
+ * them and they can't reach her.
+ */
+export const FAREWELL = { push: 13, stun: 26 } as const;
 
 /**
  * Wall Drive: Dodge while holding. The grabber turns to the way the stick
@@ -164,13 +224,46 @@ export const HURL = {
 } as const;
 
 /**
- * The super meter: it fills as a fighter deals damage and as they take it,
- * and a full one pays for a super hurl. Each is the share of the meter
- * gained for taking away (or losing) the whole of a health bar.
+ * A hip throw finds something to finish on. With a car, a post, a pump or a building's window near the way they'd go,
+ * the grabber turns that way as they load them on the hip and lets go harder, so that's what they're thrown into: it
+ * dents, snaps or gives, and hurts them on top of the landing. With nothing there a throw is as it was, and at a wall
+ * with no window in it, that's what the hurl is for. (Nothing there but fuel burning on the ground about where a throw
+ * puts them down: then it turns for that, and they lie in it.)
+ */
+export const THROW_ONTO = {
+	/** So far off at most, from the edge of whoever's thrown (metres). */
+	near: 2.6,
+	/** And so far round from the way they'd go (radians), looked for every `step`; the further round, the less it's fancied (metres a radian). */
+	off: 1.05,
+	step: 0.07,
+	fancy: 1.2,
+	/** The turn is made while they're pulled off balance, no faster than this (radians a frame). */
+	turn: 0.15,
+	/** The speed they're let go at, along the throw and up (m/s): over what breaks a window. */
+	speed: { fwd: 9.5, up: 4.4 },
+} as const;
+
+/**
+ * The super meter: it fills as a fighter deals damage and as they take it
+ * (each is the share of the meter gained for taking away, or losing, the
+ * whole of a health bar), and it's spent in parts. One part pays for a way out
+ * of being hit (see BURST), or for a tear or a hero's own power that's still
+ * resting; the whole of it, for a super hurl. So there's a choice to make every
+ * few seconds, and most of all for whoever is losing. (It once filled in six
+ * seconds, bought only the hurl, and then stood full.)
  */
 export const SUPER = {
-	dealt: 2,
-	taken: 1.5,
+	dealt: 0.42,
+	taken: 0.5,
+	/** For each of survival's shades put down. */
+	shade: 0.02,
+	/**
+	 * For saving one of the street's people from the other one (see `saved` in rules/carrying.ts): once for each of them.
+	 */
+	saved: 0.1,
+	parts: 3,
+	/** What each thing costs, in parts. */
+	costs: { burst: 1, tear: 1, clap: 1, hurl: 3 },
 } as const;
 
 /**
@@ -232,8 +325,30 @@ export const WALL_HIT = {
 	from: 0.2,
 	/** Frames stunned, from the lightest hit that counts to the hardest. */
 	stun: [36, 60] as const,
-	/** No second wall stun for this long after one (frames), so a wall is not a trap. */
+	/** No second wall stun for this long after one, or after coming back off one (frames), so a wall is not a trap. */
 	rest: 480,
+} as const;
+
+/**
+ * And if whoever sent them is near enough to make something of it, they
+ * aren't left dazed at the foot of it: once a combo, they come back off it.
+ * Flat against it for a moment, and then thrown up and back the way they
+ * came, to land within reach. So a wall that holds behind someone (a
+ * boundary wall, a car, a building's at too slow a speed to break it) is
+ * worth another string, and where the two of them stand matters.
+ */
+export const WALL_BACK = {
+	/** The other one is no further off than this (metres), and about level with them. */
+	near: 7.5,
+	level: 1.5,
+	/** Frames held against it first: time to see it, and to set off. */
+	freeze: 9,
+	/** Then up (m/s), and back as fast as brings them down this far from the other one (metres), but no slower or faster than this (m/s). */
+	lift: 7.5,
+	to: 1.1,
+	speed: [2, 7.5] as const,
+	/** Off the wall, whichever way they're going: at least this share of it straight out. */
+	out: 0.35,
 } as const;
 
 /**
@@ -321,6 +436,8 @@ export const HIP_THROW = {
 	speed: { fwd: 5, up: 4, pitch: 480 },
 	/** Body pitch on landing: a forward three-quarter turn leaves them flat on their back. */
 	landPitch: 270,
+	/** They come down this far from the grabber (metres, between two of ordinary height), and stay there. */
+	lands: 2,
 } as const;
 
 export interface ThrowPoint {
@@ -442,9 +559,9 @@ export function smashPath(frame: number): SmashPoint {
 	// at the start they reach down to the ankle on the floor and pick it up.
 	const pickup = Math.min(1, frame / 8);
 	// (1.8 m is about as high as arms reach overhead.)
-	const swingUp = 0.9 + 0.9 * Math.max(0, Math.cos(r));
-	const hand = { fwd: 0.2 - 0.4 * Math.sin(r), up: 0.2 + (swingUp - 0.2) * pickup * pickup * (3 - 2 * pickup) };
+	const swingUp = 0.9 + 0.9 * Math.max(0, maths.cos(r));
+	const hand = { fwd: 0.2 - 0.4 * maths.sin(r), up: 0.2 + (swingUp - 0.2) * pickup * pickup * (3 - 2 * pickup) };
 	// The held fighter faces the grabber, so their "forward" is the grabber's backward.
-	const pelvis = { fwd: hand.fwd - Math.sin(r) * LEG_SMASH.leg, up: hand.up + Math.cos(r) * LEG_SMASH.leg };
+	const pelvis = { fwd: hand.fwd - maths.sin(r) * LEG_SMASH.leg, up: hand.up + maths.cos(r) * LEG_SMASH.leg };
 	return { pitch, hand, pelvis };
 }

@@ -1,3 +1,4 @@
+import * as maths from "../../maths";
 import type { FighterState } from "../fighter";
 import { Button, type InputFrame, makeInput } from "../input";
 import { Rng } from "../rng";
@@ -22,7 +23,7 @@ export class PlaceholderBot {
 	think(self: Readonly<FighterState>, other: Readonly<FighterState>): InputFrame {
 		const dx = other.pos.x - self.pos.x;
 		const dz = other.pos.z - self.pos.z;
-		const dist = Math.hypot(dx, dz) || 1;
+		const dist = maths.hypot(dx, dz) || 1;
 		const fx = dx / dist;
 		const fz = dz / dist;
 

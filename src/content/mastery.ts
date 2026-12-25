@@ -1,3 +1,4 @@
+import * as maths from "../maths";
 import type { Profile } from "../progress/profile";
 
 /**
@@ -29,7 +30,7 @@ export const MASTERY = {
 };
 
 /** The points a hero needs for level `k`. */
-export const masteryPoints = (k: number): number => Math.round(MASTERY.points * k ** MASTERY.curve);
+export const masteryPoints = (k: number): number => Math.round(MASTERY.points * maths.pow(k, MASTERY.curve));
 
 /** The level these points make. */
 export function masteryLevel(points: number): number {

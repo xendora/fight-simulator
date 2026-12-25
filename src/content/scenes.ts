@@ -57,7 +57,11 @@ export type ShotKind =
 	/** Straight down from very high, as two of them come together. */
 	| "top"
 	/** The subject alone, side-on, the camera keeping level with them wherever they go. */
-	| "alone";
+	| "alone"
+	/** The subject from in front, all of them, to their own side of the picture: somebody coming in as a match's called. */
+	| "entrance"
+	/** The subject from in front and a little below, the camera coming round and in: somebody who has won. */
+	| "victor";
 
 export const SHOT_KINDS: readonly ShotKind[] = [
 	"establishing",
@@ -80,6 +84,8 @@ export const SHOT_KINDS: readonly ShotKind[] = [
 	"fist",
 	"top",
 	"alone",
+	"entrance",
+	"victor",
 ];
 
 export interface Shot {
@@ -91,7 +97,7 @@ export interface Shot {
 }
 
 /** A way to finish a grab (see `Hands.grab`). */
-export type Finish = "throw" | "takedown" | "hurl" | "superHurl" | "headbutt" | "knees" | "drive";
+export type Finish = "throw" | "takedown" | "hurl" | "superHurl" | "headbutt" | "own" | "drive";
 
 /**
  * What the other one does about each blow of a string, in a trade: takes it
@@ -120,8 +126,8 @@ export type Act =
 	| { do: "walk"; to: number }
 	/** Walk round them, this way (1: anticlockwise seen from above), for so long. */
 	| { do: "circle"; seconds: number; way?: 1 | -1 }
-	/** A string on the ground (stepping in first), off a sprint ("run P P"), or beside them lying down ("floor P"). */
-	| { do: "string"; inputs: string; dash?: boolean }
+	/** A string on the ground (stepping in first), off a sprint ("run P P"), or beside them lying down ("floor P"). (`up`: it ends in a launcher, and they go up after them, catch them in the air and drive them down.) */
+	| { do: "string"; inputs: string; dash?: boolean; up?: "plummet" }
 	/** Both at it, blow for blow: each go begins the moment whoever's it is can throw it. */
 	| { do: "trade"; goes: readonly Go[] }
 	/** Both throw at the same moment (in off a dash, if there's room for one): the blows meet. */
@@ -142,6 +148,8 @@ export type Act =
 	| { do: "wall" }
 	/** A knee dropped on them from a hop, while they lie there. */
 	| { do: "drop" }
+	/** Taken by the ankle, while they lie there, and smashed down this way and that. */
+	| { do: "smash" }
 	/** Grab them, and finish it so (a Wall Drive goes at the nearest solid thing). */
 	| { do: "grab"; finish: Finish }
 	/** A charged strike, held to full. */
@@ -152,7 +160,7 @@ export type Act =
 	| { do: "pounce" }
 	/** Tear through, straight at them (and whatever's between). */
 	| { do: "tear" }
-	/** A thunderclap, held for this share of its full power. */
+	/** Their hero's own power (a thunderclap, a fault line), held for this share of all it has. */
 	| { do: "clap"; power: number }
 	/** Pick up the nearest thing that can be thrown, and throw it at them. */
 	| { do: "lift" };
@@ -352,7 +360,7 @@ const DUST_AND_THUNDER: Scene = {
 		// The first exchange.
 		{ who: 0, act: { do: "string", inputs: "→P K" }, other: "guard", shot: { kind: "profile", hold: 1 } },
 		{ who: 1, act: { do: "string", inputs: "K P" }, pause: 0.2 },
-		{ who: 0, act: { do: "string", inputs: "P K P K P" }, pause: 0.3 },
+		{ who: 0, act: { do: "string", inputs: "→P P K K" }, pause: 0.3 },
 		{ who: 1, act: { do: "charge", button: "punch" }, shot: { kind: "eyes", hold: 0.9 }, pause: 0.3 },
 		{ who: 1, act: { do: "string", inputs: "←K K" }, pause: 0.2 },
 		// Down, and up again out of the dust.
@@ -646,7 +654,7 @@ const ASH_AND_GOLD: Scene = {
 					"P P P P",
 					"clap",
 					"→K",
-					"←K P",
+					"→P K",
 					"P P K K",
 					"←P K",
 				],

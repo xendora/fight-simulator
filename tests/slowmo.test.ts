@@ -58,7 +58,9 @@ describe("which blows slow time", () => {
 		expect(beatIn([hit({})])).toBeNull();
 		for (const combo of [2, 3, 4, 6, 9]) expect(beatIn([hit({ combo })]), `hit ${combo}`).toBeNull();
 		expect(beatIn([hit({ counter: true })])).toBeNull();
-		expect(beatIn([{ type: "guardBreak", tick: 0, attacker: 0, victim: 1, point: { x: 0, y: 1, z: 0 } }])).toBeNull();
+		expect(
+			beatIn([{ type: "guardBreak", tick: 0, attacker: 0, victim: 1, point: { x: 0, y: 1, z: 0 }, worn: false }]),
+		).toBeNull();
 	});
 
 	it("only the heaviest blows do", () => {

@@ -1,6 +1,7 @@
 import type { Difficulty } from "../src/content/ai";
 import { type FighterDef, heroes } from "../src/content/fighters";
-import { type MatchResult, type Moment, spar } from "./sparring";
+import type { MoveId } from "../src/content/moves";
+import { FEEL, type MatchResult, type Moment, spar } from "./sparring";
 
 /** Group moments by what happened (numbers stripped), worst first. */
 function groups(list: readonly Moment[], top = 12): string[] {
@@ -25,6 +26,8 @@ function groups(list: readonly Moment[], top = 12): string[] {
 
 export interface ReportOptions {
 	seeds: number;
+	/** The first of them (1 if not given): so many more, and not the same ones again. */
+	from?: number;
 	levels: [Difficulty, Difficulty];
 	place: "open" | "city";
 	feel: boolean;
@@ -48,7 +51,8 @@ export async function run(o: ReportOptions): Promise<{ results: MatchResult[]; t
 	};
 	const tried = (d: FighterDef): FighterDef => ({ ...d, ...(o.tweak?.[d.name] ?? {}) });
 	const defs = (o.heroes ? [named(o.heroes[0]), named(o.heroes[1])] : roster).map(tried);
-	for (let s = 1; s <= o.seeds; s++) {
+	const from = o.from ?? 1;
+	for (let s = from; s < from + o.seeds; s++) {
 		const swap = o.swap && s % 2 === 0;
 		results.push(
 			await spar({
@@ -91,7 +95,7 @@ export async function run(o: ReportOptions): Promise<{ results: MatchResult[]; t
 	for (const r of results) for (const [k, v] of Object.entries(r.counts)) counts[k] = (counts[k] ?? 0) + v;
 	const per = (k: string) => ((counts[k] ?? 0) / minutes).toFixed(1);
 	out.push(
-		`per minute: attacks ${per("attack")}, hits ${per("hit")}, blocks ${per("block")}, parries ${per("parry")}, guard breaks ${per("guardBreak")}, grabs ${per("grabbed")}/${per("grab")}, breaks ${per("grabBreak")}, dodges ${per("dodge")}, stomps ${per("stomp")}, pounces ${per("pounce")}, props thrown ${per("propThrow")}, props hit ${per("propHit")}, slammed to the ground ${per("slam")}, building slams ${per("smash")} (broke through ${per("smashThrough")}), explosions ${per("explosion")}, knockdowns ${per("knockdown")}, super hurls ${per("superHurl")}, wall cracks ${per("wallCrack")}, dazed by a wall ${per("dazed")}`,
+		`per minute: attacks ${per("attack")}, hits ${per("hit")}, blocks ${per("block")}, parries ${per("parry")}, guard breaks ${per("guardBreak")}, grabs ${per("grabbed")}/${per("grab")}, breaks ${per("grabBreak")}, dodges ${per("dodge")}, stomps ${per("stomp")}, pounces ${per("pounce")}, props thrown ${per("propThrow")} (kicked ${per("propKick")}), swung ${per("swing")}, props hit ${per("propHit")}, slammed to the ground ${per("slam")}, building slams ${per("smash")} (broke through ${per("smashThrough")}), explosions ${per("explosion")}, knockdowns ${per("knockdown")}, super hurls ${per("superHurl")}, wall cracks ${per("wallCrack")}, dazed by a wall ${per("dazed")}`,
 	);
 	out.push(
 		`hit while: ${Object.entries(counts)
@@ -149,6 +153,20 @@ export async function run(o: ReportOptions): Promise<{ results: MatchResult[]; t
 			out.push(`${title}: ${list.length}`);
 			out.push(...groups(list));
 		}
+		// Do strikes touch what they hit?
+		const touches = results.flatMap((r) => r.touches);
+		const touching = (list: typeof touches) =>
+			`${((100 * list.filter((t) => t.air < FEEL.touch).length) / Math.max(1, list.length)).toFixed(0)}% of ${list.length}`;
+		const least = new Map<MoveId, typeof touches>();
+		for (const t of touches) if (!t.blocked) least.set(t.move, [...(least.get(t.move) ?? []), t]);
+		const middle = (list: typeof touches) => [...list].sort((a, b) => a.air - b.air)[list.length >> 1]?.air ?? 0;
+		out.push(
+			`strikes touching the body they hit: ${touching(touches.filter((t) => !t.blocked))}; blocked: ${touching(touches.filter((t) => t.blocked))}`,
+			`  (each move, and the air at the middle one in cm; below zero, pressed in) ${[...least]
+				.sort((a, b) => b[1].length - a[1].length)
+				.map(([m, list]) => `${m} ${touching(list)} ${(100 * middle(list)).toFixed(0)}`)
+				.join(", ")}`,
+		);
 		// Impact: does a bigger hit look and feel bigger?
 		const impacts = results.flatMap((r) => r.impacts);
 		const byMove = new Map<string, { n: number; dmg: number; stop: number; kb: number; react: number }>();

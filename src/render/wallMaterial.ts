@@ -24,9 +24,10 @@ import {
 } from "three/tsl";
 import * as THREE from "three/webgpu";
 import { REBAR, WALL_DENTS } from "../anim/wallDents";
+import { FRACTURE_SLOPE } from "../paint/concrete";
 import { surfaceNodes } from "./surfaces";
-import { FRACTURE_SLOPE, MARKS, wallDetail, wallFracture, wallMarks } from "./wallPaint";
-import { WEATHER } from "./weather";
+import { MARKS, wallDetail, wallFracture, wallMarks } from "./wallPaint";
+import { beaconWash, searchWash, WEATHER } from "./weather";
 
 type F = THREE.Node<"float">;
 type V3 = THREE.Node<"vec3">;
@@ -495,12 +496,11 @@ export function wallMaterial(): THREE.MeshStandardNodeMaterial {
 	m.roughnessNode = rough;
 	m.aoNode = sky;
 	m.normalNode = mix(bentView, bumped, broken.mul(step(0.000001, det.abs())));
+	const faces = (to: THREE.Node<"vec3">) => normalWorld.dot(to).max(0) as THREE.Node<"float">;
+	m.emissiveNode = col.mul(sky).mul(beaconWash(faces).add(searchWash(faces)));
 	wall = m;
 	return m;
 }
-
-/** The colour of the boundary walls' broken concrete, for what's knocked off them. */
-export const WALL_FRESH = PASTE;
 
 let rebar: THREE.MeshStandardNodeMaterial | null = null;
 

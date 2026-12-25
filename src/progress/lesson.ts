@@ -1,16 +1,29 @@
+import { GUARD } from "../content/flow";
 import { LESSONS, type Lesson } from "../content/lessons";
 import { KICKING_PARTS, MOVES, type MoveId } from "../content/moves";
+import { isOwnPower } from "../content/power";
 import type { SimEvent } from "../sim/events";
 import type { FighterState } from "../sim/fighter";
 
 /** Seconds a lesson done is shown as done, before the next. */
 export const LESSON_PAUSE = 1.4;
 
+/** Ticks one thing may come after another and still be straight after it (see `leads`): a strike wound up all the way, and a bit. */
+const STRAIGHT_AFTER = 60;
+
+/** How soon after they're up a blow has to land to have met them as they rose (ticks). */
+const AS_THEY_RISE = 15;
+
+/** The hits something out of the street does, whoever sent it. */
+const THINGS: ReadonlySet<string> = new Set(["thrownProp", "swing", "explosion", "shock"]);
+
 /**
- * The guided first fight (see LESSONS): which lesson the player is on, how
- * much of it they've done, and when it's done. It only watches: the fight's
- * own events, and how far player 1 has walked. (Like a combo trial, it's no
- * part of the simulation, and changes nothing in it.)
+ * The guided first fight (see LESSONS), a drill, a lesson on its own (see
+ * CAUSES), or the situations (see SITUATIONS): which lesson the player is on,
+ * how much of it they've done, and when it's done. It only watches: the
+ * fight's own events, how far player 1 has walked, and when the other one got
+ * up. (Like a combo trial, it's no part of the simulation, and changes nothing
+ * in it.)
  */
 export class LessonRun {
 	step = 0;
@@ -21,16 +34,28 @@ export class LessonRun {
 	private from: { x: number; z: number } | null = null;
 	/** Off the ground, as last seen (a jump counts as it comes down: only a hard landing is an event). */
 	private aloft = false;
+	/** The tick of what the next thing has to come straight after, for the lessons in which something does. */
+	private ledAt = Number.NEGATIVE_INFINITY;
+	/** The last tick the other one was seen getting to their feet. */
+	private risingAt = Number.NEGATIVE_INFINITY;
 
-	constructor(readonly me: 0 | 1 = 0) {}
+	constructor(
+		readonly lessons: readonly Lesson[] = LESSONS,
+		readonly me: 0 | 1 = 0,
+	) {}
 
 	get lesson(): Lesson | null {
-		return LESSONS[this.step] ?? null;
+		return this.lessons[this.step] ?? null;
 	}
 
 	/** All of them done. */
 	get over(): boolean {
-		return this.step >= LESSONS.length;
+		return this.step >= this.lessons.length;
+	}
+
+	/** The other one, as they are before each tick: no event says that somebody has got up. */
+	look(tick: number, them: Readonly<FighterState>): void {
+		if (them.action.kind === "getup") this.risingAt = tick;
 	}
 
 	/**
@@ -50,7 +75,16 @@ export class LessonRun {
 			if (this.aloft && me.grounded) this.count = Math.min(lesson.need, this.count + 1);
 			this.aloft = !me.grounded;
 		}
-		for (const e of events) if (this.counts(lesson, e)) this.count = Math.min(lesson.need, this.count + 1);
+		for (const e of events) {
+			if (this.counts(lesson, e)) {
+				this.count = Math.min(lesson.need, this.count + 1);
+				// (What led up to it is used up: one dodge gets them away from one blow, not three.)
+				this.ledAt = Number.NEGATIVE_INFINITY;
+			}
+			if (this.leads(lesson, e)) this.ledAt = e.tick;
+			// (Hit in between, whatever they do next isn't it.)
+			else if (e.type === "hit" && e.victim === this.me) this.ledAt = Number.NEGATIVE_INFINITY;
+		}
 		if (this.count >= lesson.need) {
 			this.doneFor = 0;
 			return "done";
@@ -77,15 +111,76 @@ export class LessonRun {
 				return e.type === "dodge" && e.who === me;
 			case "throw":
 				return e.type === "finish" && e.who === me && (e.finish === "throw" || e.finish === "takedown");
+			case "thing":
+				// (Thrown, kicked or swung at them; or gone off by them.)
+				return e.type === "hit" && e.attacker === me && THINGS.has(e.move);
 			case "tear":
 				return e.type === "hit" && e.attacker === me && e.move === "tear";
 			case "clap":
-				return e.type === "hit" && e.attacker === me && e.move === "clap";
+				return e.type === "hit" && e.attacker === me && isOwnPower(e.move);
+			case "breakOut":
+				return e.type === "burst" && e.who === me;
 			case "superHurl":
 				return e.type === "superHurl" && e.who === me;
+			case "stopAndBlock":
+			case "dashAndBlock":
+				return this.stops(e) && this.straightAfter(e);
+			case "hitBack":
+				return e.type === "hit" && e.attacker === me && e.move in MOVES && this.straightAfter(e);
+			case "strikeAndGo":
+			case "getAway":
+			case "leaveGuard":
+				return e.type === "dodge" && e.who === me && !e.duck && this.straightAfter(e);
+			case "breakFree":
+				return e.type === "grabBreak" && e.who === me;
+			case "recover":
+				return e.type === "recover" && e.who === me;
+			case "parrySecond":
+				return e.type === "parry" && e.victim === me && this.straightAfter(e);
+			case "punishWhirlwind":
+				return e.type === "hit" && e.attacker === me && e.punish === "blocked" && this.straightAfter(e);
+			case "meetRising":
+				return e.type === "hit" && e.attacker === me && e.move in MOVES && e.tick - this.risingAt <= AS_THEY_RISE;
 			default:
 				return false;
 		}
+	}
+
+	/**
+	 * Is this what the lesson's own thing has to come straight after: a strike of their own, a blow blocked (and with
+	 * little left of the guard for it), a dash?
+	 */
+	private leads(lesson: Lesson, e: SimEvent): boolean {
+		const me = this.me;
+		switch (lesson.check) {
+			case "stopAndBlock":
+			case "strikeAndGo":
+				return e.type === "attack" && e.who === me;
+			case "getAway":
+				return e.type === "chargeStart" && e.who !== me;
+			case "hitBack":
+				return this.stops(e);
+			case "leaveGuard":
+				return e.type === "block" && e.victim === me && e.gone >= GUARD.low;
+			case "dashAndBlock":
+				return e.type === "dash" && e.who === me;
+			case "parrySecond":
+				// (On their guard, or on them: either way it's the next that's to be parried.)
+				return (e.type === "block" || e.type === "hit") && e.victim === me;
+			case "punishWhirlwind":
+				return e.type === "block" && e.victim === me && e.move === "whirlwindKick";
+			default:
+				return false;
+		}
+	}
+
+	private straightAfter(e: SimEvent): boolean {
+		return e.tick - this.ledAt <= STRAIGHT_AFTER;
+	}
+
+	/** A blow on their guard (or, with the guard only just up, one parried: that's as good). */
+	private stops(e: SimEvent): boolean {
+		return (e.type === "block" || e.type === "parry") && e.victim === this.me;
 	}
 
 	/** Time going by (real seconds): a lesson done is shown as done for a moment, then it's the next. True when it moved on. */
@@ -105,5 +200,6 @@ export class LessonRun {
 		this.walked = 0;
 		this.from = null;
 		this.aloft = false;
+		this.ledAt = Number.NEGATIVE_INFINITY;
 	}
 }

@@ -202,11 +202,11 @@ describe("breaking walls by hand", () => {
 		expect(intactChunks(jab)).toBe(walls);
 		expect(of(light, "smash")).toHaveLength(0);
 
-		// A side kick (toward + kick) is worth just enough.
+		// Kestrel's Osprey (toward + kick) is worth enough.
 		const kick = await atKiosk();
 		const heavy = run(kick, 40, (t) => (t === 0 ? makeInput(0, TOWARD, Button.Kick) : NEUTRAL));
-		expect(of(heavy, "attack")[0]?.move).toBe("sideKick");
-		expect(MOVES.sideKick.damage).toBeGreaterThanOrEqual(SMASH.strikeBreaks);
+		expect(of(heavy, "attack")[0]?.move).toBe("osprey");
+		expect(MOVES.osprey.damage).toBeGreaterThanOrEqual(SMASH.strikeBreaks);
 		expect(of(heavy, "smash").filter((e) => e.chunks > 0)).toHaveLength(1);
 		expect(intactChunks(kick)).toBeLessThan(walls);
 	});

@@ -1,4 +1,5 @@
 import { afterAll, describe, expect, it } from "vitest";
+import { answerFor } from "../src/answer";
 import type { App } from "../src/app";
 import type { AiLevel, Difficulty } from "../src/content/ai";
 import { STARTS, startFor } from "../src/content/city";
@@ -15,6 +16,7 @@ import { type InputFrame, NEUTRAL } from "../src/sim/input";
 import type { InputPair, Sim } from "../src/sim/sim";
 import { FINISH_SLOWMO } from "../src/slowmo";
 import { drawClipCard } from "../src/ui/movieFrame";
+import { WHOLE_ROUNDS } from "./support/limits";
 
 /** Ticks a round is announced for before they're let go (as the app has them). */
 const INTRO = Math.round((MATCH.announce + MATCH.ready) * 60);
@@ -42,7 +44,9 @@ function matchRound(seed: number, round: number): RoundStart {
 		brickwork: false,
 		scene: null,
 		health: null,
+		wreck: null,
 		round,
+		answer: answerFor("match", 0, round),
 	};
 }
 
@@ -67,7 +71,9 @@ function survivalRound(n: number, health: number): RoundStart {
 		brickwork: false,
 		scene: null,
 		health,
+		wreck: null,
 		round: 1,
+		answer: answerFor("survival", n, 1),
 	};
 }
 
@@ -110,16 +116,18 @@ async function replayed(start: RoundStart, log: readonly InputPair[], ko: Knocko
 }
 
 describe("a round built again from where it started", () => {
-	it("comes to the same knockout, on the same tick, from the same inputs", async () => {
+	it("comes to the same knockout, on the same tick, from the same inputs", { timeout: WHOLE_ROUNDS }, async () => {
 		const start = matchRound(12, 2);
 		const { ko, log } = await play(start, ["hard", "easy"]);
 		expect(ko.tick).toBeGreaterThan(INTRO);
 		const twin = await replayed(start, log, ko);
 		expect(twin.tick).toBe(ko.tick + 1);
 		expect(twin.hash()).toBe(ko.hash);
-	}, 60_000);
+	});
 
-	it("does in survival too, with the player going in hurt and the shades about", async () => {
+	it("does in survival too, with the player going in hurt and the shades about", {
+		timeout: WHOLE_ROUNDS,
+	}, async () => {
 		const start = survivalRound(6, 0.45);
 		const built = await buildRound(start);
 		sims.push(built);
@@ -134,9 +142,9 @@ describe("a round built again from where it started", () => {
 		expect(twin.hash()).toBe(ko.hash);
 		// (What they went in with is part of it: all of it, and it isn't the same fight.)
 		await expect(replayed({ ...start, health: null }, log, ko)).rejects.toThrow(UNREPLAYED);
-	}, 60_000);
+	});
 
-	it("stops if the knockout doesn't come as it was played", async () => {
+	it("stops if the knockout doesn't come as it was played", { timeout: WHOLE_ROUNDS }, async () => {
 		const start = matchRound(12, 2);
 		const { ko, log } = await play(start, ["hard", "easy"]);
 		// Not the same fight there.
@@ -146,7 +154,7 @@ describe("a round built again from where it started", () => {
 		// Not from there: the round started somewhere else.
 		const elsewhere = { ...start, start: (start.start + 1) % STARTS.length };
 		await expect(replayed(elsewhere, log, ko)).rejects.toThrow(UNREPLAYED);
-	}, 60_000);
+	});
 });
 
 /** A clip's clock fed a fight that's knocked out on tick `ko` (and, with `heavy`, has a heavy blow land on that tick): each frame, and its last tick. */
@@ -238,7 +246,18 @@ describe("what a clip is called", () => {
 		expect(clipTagline(of({ kind: "ladder", ladder: ladder(2), match: new Match(1) }), 1)).toBe("Ladder, rung 3");
 		// (The last rung is best of three.)
 		expect(clipTagline(of({ kind: "ladder", ladder: ladder(6) }), 2)).toBe("Ladder, rung 7 · Round 2");
-		const survival = { hero: 1 as const, wave: waveOf(4), score: 0, health: 0.5, felled: 0, cleared: 3, over: false };
+		const survival = {
+			hero: 1 as const,
+			place: "Kiosk",
+			wave: waveOf(4),
+			score: 0,
+			health: 0.5,
+			wreck: null,
+			felled: 0,
+			felledNow: 0,
+			cleared: 3,
+			over: false,
+		};
 		expect(clipTagline(of({ kind: "survival", survival, match: new Match(1) }), 1)).toBe("Survival, wave 4");
 	});
 });

@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it } from "vitest";
 import { Clearance } from "../src/anim/clearance";
-import { BRICK, cityArena, storeys } from "../src/content/city";
+import { BRICK, type CityDef, cityArena, storeys } from "../src/content/city";
 import { TEAR } from "../src/content/power";
 import { type Destruction, GONE, INTACT, LOOSE } from "../src/sim/destruction";
 import { Button, type InputFrame, makeInput, NEUTRAL } from "../src/sim/input";
@@ -185,13 +185,14 @@ describe("brickwork", () => {
 		}
 		run(sim, 300);
 		let lying = 0;
+		const roof = (sim.arena as CityDef).structures.find((s) => s.name === "Apartments")?.height as number;
 		for (let k = 0; k < d.brickCount; k++) {
 			const i = d.brickFirst + k;
 			if (d.state(i) !== LOOSE) continue;
 			const y = d.now[i * 7 + 1] as number;
-			// (On the ground or on each other: never in it.)
+			// (On the ground or on each other: never in it. Or up on the roof, for what comes off the hut that stands there.)
 			expect(y).toBeGreaterThan(0);
-			if (y < 1) lying++;
+			if (y < 1 || (y > roof && y < roof + 1)) lying++;
 		}
 		expect(d.brickCountLoose).toBeLessThanOrEqual(BRICK.live);
 		expect(d.brickCountLoose).toBeGreaterThan(BRICK.live / 2);

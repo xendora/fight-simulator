@@ -1,7 +1,8 @@
 import type { Moveset } from "../../content/fighters";
-import { MOVES, STARTERS } from "../../content/moves";
-import { CHARGE, CLAP } from "../../content/power";
+import { MOVES, type MoveId, startersOf } from "../../content/moves";
+import { CHARGE, GATHER, isOwnPower } from "../../content/power";
 import { type Act, type Beat, type Finish, MOVIE, type Scene, type Shot } from "../../content/scenes";
+import * as maths from "../../maths";
 import { lyingOpen } from "../combat";
 import type { FighterState } from "../fighter";
 import { Button, type InputFrame, makeInput, NEUTRAL } from "../input";
@@ -20,7 +21,7 @@ const FINISH_BUTTON: Record<Finish, number> = {
 	hurl: Button.Grab,
 	superHurl: Button.Jump,
 	headbutt: Button.Tear,
-	knees: Button.Clap,
+	own: Button.Clap,
 	drive: Button.Dodge,
 };
 
@@ -37,6 +38,8 @@ const START_AT = {
 	tear: 4,
 	clap: 4,
 	drop: 2.4,
+	/** Up a wall, for a kick off it at them. */
+	wall: 4.2,
 	/** A glide is started from this far, and a run from `RUN_FROM` and a bit. */
 	glide: 6.2,
 	run: RUN_FROM + 1.2,
@@ -68,6 +71,14 @@ function standing(f: Readonly<FighterState>): boolean {
 	return f.grounded && k !== "knockdown" && k !== "getup" && k !== "launched" && k !== "ko" && k !== "held";
 }
 
+/** The last blow of a string has just sent the other one up, and they can go after them out of it. */
+function launched(self: Readonly<FighterState>, other: Readonly<FighterState>): boolean {
+	const a = self.action;
+	if (a.kind !== "attack" || !a.connected || !self.grounded || other.action.kind !== "launched") return false;
+	const move = MOVES[a.move as MoveId];
+	return move.jumpCancel === true && a.frame >= move.startup + move.active;
+}
+
 /** The strings an act by one of them (`by`) names for one of them (`who`) (to check a scene before it's played). */
 function stringsIn(act: Act, by: 0 | 1, who: 0 | 1): string[] {
 	if (act.do === "string") return who === by ? [act.inputs] : [];
@@ -83,7 +94,7 @@ function stringsIn(act: Act, by: 0 | 1, who: 0 | 1): string[] {
  * Is every string the scene asks for one its fighter has? Returns what's
  * wrong with it (empty: nothing).
  */
-export function checkScene(scene: Scene, sets: readonly [Moveset | undefined, Moveset | undefined]): string[] {
+export function checkScene(scene: Scene, sets: readonly [Moveset, Moveset]): string[] {
 	const wrong: string[] = [];
 	for (const [i, beat] of scene.beats.entries()) {
 		for (const who of [0, 1] as const) {
@@ -141,6 +152,8 @@ export class Choreography {
 	) {
 		const rng = new Rng(seed ^ 0x51ced);
 		this.hands = [new Hands(rng, world), new Hands(rng, world)];
+		// (What a scene has them lift, it has them throw.)
+		for (const h of this.hands) h.swings = 0;
 	}
 
 	/** The beat being played, if any. */
@@ -314,7 +327,7 @@ export class Choreography {
 	 */
 	private getReady(a: Act, self: Readonly<FighterState>, other: Readonly<FighterState>): InputFrame | true {
 		if (self.action.kind !== "free" || !self.grounded) return NEUTRAL;
-		const onFloor = (a.do === "string" && a.inputs.startsWith("floor")) || a.do === "drop";
+		const onFloor = (a.do === "string" && a.inputs.startsWith("floor")) || a.do === "drop" || a.do === "smash";
 		if (onFloor) {
 			if (!lyingOpen(other) && !(other.action.kind === "launched" && !other.koed)) return NEUTRAL;
 			return a.do === "drop" ? this.walkTo(self, other, START_AT.drop, 1) : true;
@@ -332,7 +345,7 @@ export class Choreography {
 			case "meet": {
 				if (other.action.kind !== "free") return NEUTRAL;
 				if (a.inputs[0].startsWith("run")) return true;
-				const d = Math.hypot(other.pos.x - self.pos.x, other.pos.z - self.pos.z);
+				const d = maths.hypot(other.pos.x - self.pos.x, other.pos.z - self.pos.z);
 				return a.dash && d > MEET_DASH ? true : this.walkTo(self, other, START_AT.close, 1);
 			}
 			case "string": {
@@ -345,7 +358,7 @@ export class Choreography {
 			case "glide":
 				return this.walkTo(self, other, START_AT.glide, -1);
 			case "wall":
-				return true;
+				return this.walkTo(self, other, START_AT.wall, 1);
 			case "grab":
 				return this.walkTo(self, other, START_AT.grab, 1);
 			case "charge":
@@ -373,7 +386,7 @@ export class Choreography {
 	): InputFrame | true {
 		const dx = other.pos.x - self.pos.x;
 		const dz = other.pos.z - self.pos.z;
-		const d = Math.hypot(dx, dz) || 1;
+		const d = maths.hypot(dx, dz) || 1;
 		const off = d - to;
 		if (Math.abs(off) < THERE || (only === 1 && off < 0) || (only === -1 && off > 0)) return true;
 		// (Not for ever: a wall in the way, and it starts from where it is.)
@@ -393,7 +406,7 @@ export class Choreography {
 		const set = self.def.moveset;
 		const dx = other.pos.x - self.pos.x;
 		const dz = other.pos.z - self.pos.z;
-		const d = Math.hypot(dx, dz) || 1;
+		const d = maths.hypot(dx, dz) || 1;
 		switch (a.do) {
 			case "string": {
 				const path = stringNamed(set, a.inputs);
@@ -419,10 +432,10 @@ export class Choreography {
 				return null;
 			}
 			case "call":
-				hands.chargeUp(Button.Clap, CLAP.startup + 1);
+				hands.chargeUp(Button.Clap, GATHER.startup + 1);
 				return null;
 			case "fell":
-				this.world?.crowd?.charge();
+				this.world?.crowd?.shades.charge();
 				this.felling = 0;
 				return null;
 			case "air": {
@@ -438,7 +451,7 @@ export class Choreography {
 				return null;
 			}
 			case "wall": {
-				const at = hands.findWall(self, Math.atan2(-dx, -dz), 7);
+				const at = hands.findWall(self, maths.atan2(-dx, -dz), 7);
 				const path = stringNamed(set, at ? "wall K" : "air K");
 				if (path) hands.takeOff(at ? { path, wall: at, climb: 8 } : { path, crouch: 18 });
 				return null;
@@ -455,7 +468,7 @@ export class Choreography {
 			}
 			case "charge": {
 				const button = a.button === "punch" ? Button.Punch : Button.Kick;
-				const move = MOVES[STARTERS.ground[a.button === "punch" ? "Punch" : "Kick"].neutral];
+				const move = MOVES[startersOf(set).ground[a.button === "punch" ? "Punch" : "Kick"].neutral];
 				hands.chargeUp(button, move.startup + CHARGE.max + 2);
 				return null;
 			}
@@ -463,7 +476,7 @@ export class Choreography {
 				hands.stomp(50, 20);
 				return null;
 			case "clap":
-				hands.chargeUp(Button.Clap, CLAP.startup + Math.round(Math.max(0, Math.min(1, a.power)) * CLAP.max) + 1);
+				hands.chargeUp(Button.Clap, GATHER.startup + Math.round(Math.max(0, Math.min(1, a.power)) * GATHER.max) + 1);
 				return null;
 			case "lift": {
 				const prop = props ? hands.nearestLiftable(self, props, 12) : -1;
@@ -484,7 +497,7 @@ export class Choreography {
 		const hands = this.hands[self.index];
 		const crowd = this.world?.crowd;
 		const free = self.action.kind === "free" && self.grounded;
-		if (!crowd || (crowd.shadesUp <= a.left && free)) {
+		if (!crowd || (crowd.shades.up() <= a.left && free)) {
 			hands.cancel();
 			this.end(true);
 			return NEUTRAL;
@@ -492,19 +505,19 @@ export class Choreography {
 		const playing = hands.play(self, other);
 		if (playing) return playing;
 		if (!free) return NEUTRAL;
-		const near = crowd.nearestShade(self.index, self.pos, FELL.after);
+		const near = crowd.shades.nearest(self.index, self.pos, FELL.after);
 		if (!near) return NEUTRAL;
 		const dx = near.x - self.pos.x;
 		const dz = near.z - self.pos.z;
-		const d = Math.hypot(dx, dz) || 1;
+		const d = maths.hypot(dx, dz) || 1;
 		const next = a.strings[this.felling % a.strings.length] as string;
 		// (Facing it first: a strike goes the way they face.)
-		const facing = (Math.sin(self.facing) * dx + Math.cos(self.facing) * dz) / d;
+		const facing = (maths.sin(self.facing) * dx + maths.cos(self.facing) * dz) / d;
 		if (d > (next === "tear" ? FELL.after : next === "clap" ? 4 : FELL.reach)) return makeInput(dx / d, dz / d, 0);
 		if (facing < 0.8) return NEUTRAL;
 		this.felling++;
 		if (next === "tear") return makeInput(dx / d, dz / d, Button.Tear);
-		if (next === "clap") hands.chargeUp(Button.Clap, CLAP.startup + Math.round(CLAP.max * 0.7));
+		if (next === "clap") hands.chargeUp(Button.Clap, GATHER.startup + Math.round(GATHER.max * 0.7));
 		else if (next === "stomp") hands.stomp(16, 10, Number.POSITIVE_INFINITY);
 		else {
 			const path = stringNamed(self.def.moveset, next);
@@ -513,18 +526,24 @@ export class Choreography {
 		return hands.play(self, other) ?? NEUTRAL;
 	}
 
-	/** While it's going on, what the hands don't do: circling, walking off, and the elbows down off a pounce. */
+	/** While it's going on, what the hands don't do by themselves: circling, walking off, to their feet and hold of an ankle, and the elbows down off a pounce. */
 	private during(a: Act, self: Readonly<FighterState>, other: Readonly<FighterState>): InputFrame | null {
+		if (a.do === "smash" && !this.left && lyingOpen(other)) return this.hands[self.index].legSmash(self, other);
+		if (a.do === "string" && a.up && !this.pressed && launched(self, other)) {
+			this.pressed = true;
+			this.hands[self.index].takeOff({ grab: true });
+			return makeInput(0, 0, Button.Jump);
+		}
 		if (a.do === "leave" && this.t <= a.seconds * TICKS) {
 			const dx = self.pos.x - other.pos.x;
 			const dz = self.pos.z - other.pos.z;
-			const d = Math.hypot(dx, dz) || 1;
+			const d = maths.hypot(dx, dz) || 1;
 			return makeInput((dx / d) * 0.28, (dz / d) * 0.28, 0);
 		}
-		if (a.do === "call" && self.action.kind === "clap" && self.action.connected && !this.pressed) {
-			// The hands have met: there they are.
+		if (a.do === "call" && isOwnPower(self.action.kind) && self.action.connected && !this.pressed) {
+			// It has gone off: there they are.
 			this.pressed = true;
-			this.world?.crowd?.summon(
+			this.world?.crowd?.shades.summon(
 				a.shades,
 				self.pos,
 				other.pos.x - self.pos.x,
@@ -535,7 +554,7 @@ export class Choreography {
 		if (a.do === "circle" && this.t <= a.seconds * TICKS) {
 			const dx = other.pos.x - self.pos.x;
 			const dz = other.pos.z - self.pos.z;
-			const d = Math.hypot(dx, dz) || 1;
+			const d = maths.hypot(dx, dz) || 1;
 			const way = a.way ?? 1;
 			// Across, and a little in or out to keep the distance it started at.
 			return makeInput((-dz / d) * way * 0.7, (dx / d) * way * 0.7, 0);
@@ -569,13 +588,13 @@ export class Choreography {
 			if (a.kind === "attack" && !a.connected && a.move) {
 				const move = MOVES[a.move as keyof typeof MOVES];
 				const coming = move.startup - a.frame;
-				const near = Math.hypot(them.pos.x - self.pos.x, them.pos.z - self.pos.z) < 3.2;
+				const near = maths.hypot(them.pos.x - self.pos.x, them.pos.z - self.pos.z) < 3.2;
 				if (near && coming >= 2 && coming <= 6) {
 					this.dodged = true;
 					// Back and to one side, away from it.
 					const dx = self.pos.x - them.pos.x;
 					const dz = self.pos.z - them.pos.z;
-					const d = Math.hypot(dx, dz) || 1;
+					const d = maths.hypot(dx, dz) || 1;
 					return makeInput((dx - dz * 0.8) / d, (dz + dx * 0.8) / d, Button.Dodge);
 				}
 			}
@@ -590,8 +609,8 @@ export class Choreography {
 		let best: { x: number; z: number } | null = null;
 		let near = DRIVE_REACH;
 		for (let k = 0; k < 8; k++) {
-			const x = Math.sin((k * Math.PI) / 4);
-			const z = Math.cos((k * Math.PI) / 4);
+			const x = maths.sin((k * Math.PI) / 4);
+			const z = maths.cos((k * Math.PI) / 4);
 			const d = world.solidAlong(self.pos, x, z, DRIVE_REACH);
 			if (d < near) {
 				near = d;

@@ -3,8 +3,11 @@ import type { FighterDef } from "./fighters";
 import { plainArena } from "./plain";
 import type { Scene } from "./scenes";
 
+/** What a scene says of where it happens. */
+export type Staging = Readonly<Pick<Scene, "place" | "crowd" | "shades" | "spawns">>;
+
 /** Where a scene happens: the city or the plain, with its crowd or its shades, and its two where it wants them. */
-export function stageFor(scene: Scene, options: { brickwork?: boolean } = {}): CityDef {
+export function stageFor(scene: Staging, options: { brickwork?: boolean } = {}): CityDef {
 	const arena = scene.place === "plain" ? plainArena() : cityArena(options);
 	if (scene.crowd !== undefined) arena.crowd = scene.crowd;
 	if (scene.shades) arena.shades = scene.shades;
@@ -16,6 +19,17 @@ export function stageFor(scene: Scene, options: { brickwork?: boolean } = {}): C
 		];
 	return arena;
 }
+
+/**
+ * What a scene's fight goes by, before its script has a say (see `Choreography.setRules`): nobody is knocked out before
+ * the finish, the super hurl is there whenever it's wanted, and a fire is only to look at.
+ */
+export const movieRules = (scene: Scene) => ({
+	damageScale: scene.damage,
+	noKoBefore: Number.MAX_SAFE_INTEGER,
+	freeSuper: true,
+	harmlessFire: true,
+});
 
 /** The two fighters as a scene dresses them (their own selves in every way a fight reads: only colours change). */
 export function castFor(

@@ -1,11 +1,14 @@
 import { afterEach, describe, expect, it } from "vitest";
 import { testArena } from "../src/content/arena";
 import { DAMAGE, units } from "../src/content/damage";
-import { CLINCH, DRIVE, FINISHES } from "../src/content/grabs";
-import { MOVES } from "../src/content/moves";
+import { type FighterDef, heroes } from "../src/content/fighters";
+import { CLINCH, DRIVE, FINISHES, OWN_FINISH, VICE } from "../src/content/grabs";
+import { type ComboPath, comboPaths, comboPays, MOVES, MOVESETS, startersOf } from "../src/content/moves";
+import { MATCH } from "../src/match";
 import type { SimEvent } from "../src/sim/events";
-import { Button, makeInput, NEUTRAL } from "../src/sim/input";
+import { Button, type InputFrame, makeInput, NEUTRAL } from "../src/sim/input";
 import { Sim } from "../src/sim/sim";
+import { play, stage } from "./support/strings";
 
 /** Damage in units of X: one knob, a combo bonus, a cap, and a 1×–2× charge. */
 
@@ -14,13 +17,15 @@ afterEach(() => {
 	for (const s of sims.splice(0)) s.dispose();
 });
 
-async function duel(gap = 1.2): Promise<Sim> {
+/** Player 1 (Kestrel, unless someone else is asked for) and somebody else, `gap` metres apart. */
+async function duel(me: FighterDef = heroes()[0], gap = 1.2): Promise<Sim> {
 	const arena = testArena();
 	arena.spawns = [
 		{ x: -gap / 2, y: 0, z: 0 },
 		{ x: gap / 2, y: 0, z: 0 },
 	];
-	const sim = await Sim.create({ arena });
+	const [kestrel, basalt] = heroes();
+	const sim = await Sim.create({ arena, fighters: [me, me === kestrel ? basalt : kestrel] });
 	sims.push(sim);
 	for (let i = 0; i < 10; i++) sim.step([NEUTRAL, NEUTRAL]);
 	sim.drainEvents();
@@ -54,11 +59,16 @@ describe("damage in units of X", () => {
 	it("the floor strikes, the clinch and Wall Drive are worth what they say", () => {
 		expect([MOVES.gavel.damage, MOVES.pestle.damage, MOVES.hailfall.damage]).toEqual([2, 1.5, 0.5]);
 		expect([FINISHES.headbutt.damage, FINISHES.knees.damage, DRIVE.damage, DRIVE.tackle]).toEqual([1.25, 0.6, 1, 1.5]);
-		for (const n of [FINISHES.headbutt.damage, FINISHES.knees.damage, DRIVE.damage, DRIVE.tackle]) {
+		expect([FINISHES.vice.damage, FINISHES.farewell.damage]).toEqual([1, 1.25]);
+		for (const n of [FINISHES.headbutt.damage, ...Object.values(OWN_FINISH).map((k) => FINISHES[k].damage)]) {
 			expect(n).toBeGreaterThan(0);
 			expect(n).toBeLessThanOrEqual(DAMAGE.heaviest);
 		}
-		expect([CLINCH.knees.length, MOVES.hailfall.hits]).toEqual([3, 3]);
+		for (const n of [DRIVE.damage, DRIVE.tackle]) {
+			expect(n).toBeGreaterThan(0);
+			expect(n).toBeLessThanOrEqual(DAMAGE.heaviest);
+		}
+		expect([CLINCH.knees.length, VICE.squeezes.length, MOVES.hailfall.hits]).toEqual([3, 2, 3]);
 	});
 
 	it("a single hit is just its damage: no combo, no bonus", async () => {
@@ -139,12 +149,72 @@ describe("damage in units of X", () => {
 		const total = units(MOVES.jab.damage + MOVES.cross.damage);
 		const end = of(events, "comboEnd")[0];
 		expect(end?.damage).toBe(total);
-		expect(end?.bonus).toBe(total * (DAMAGE.comboBonus - 1));
-		expect(b.def.maxHp - b.hp).toBe(total * DAMAGE.comboBonus);
+		expect(end?.bonus).toBe(Math.round(total * (comboPays("jab") - 1)));
+		expect(b.def.maxHp - b.hp).toBe(total + (end?.bonus ?? 0));
 		// The bonus arrives once they've recovered, after the last hit.
 		const lastHit = events.indexOf(hits[1] as SimEvent);
 		expect(events.indexOf(end as SimEvent)).toBeGreaterThan(lastHit);
 	});
+
+	it("what opened it says what a combo pays: least for a jab, most for a risk", async () => {
+		const pays = async (press: (t: number) => InputFrame, who?: FighterDef, ticks = 160) => {
+			const sim = await duel(who);
+			const events: SimEvent[] = [];
+			for (let t = 0; t < ticks; t++) {
+				sim.step([press(t), NEUTRAL]);
+				events.push(...sim.drainEvents());
+			}
+			const end = of(events, "comboEnd")[0];
+			if (!end) throw new Error("no combo");
+			expect(end.bonus).toBeGreaterThan(0);
+			// (To the nearest point of health.)
+			const kinds = ["light", "usual", "risky"] as const;
+			const times = kinds.find((k) => end.bonus === Math.round(end.damage * (DAMAGE.comboBonus[k] - 1)));
+			return { opener: of(events, "hit")[0]?.move, times, bold: end.bold === true };
+		};
+		// (Player 1 is at −x: the stick to the left is away from them.)
+		const twice = (x: number, button: number, second: number) => (t: number) =>
+			makeInput(t < 4 ? x : 0, 0, t === 0 || t === second ? button : 0);
+		const vesper = heroes().find((h) => h.moveset === "vesper") as FighterDef;
+		expect(await pays(twice(0, Button.Punch, 10))).toEqual({ opener: "jab", times: "light", bold: false });
+		expect(await pays(twice(0, Button.Kick, 14))).toEqual({ opener: "frontKick", times: "usual", bold: false });
+		expect(await pays(twice(-1, Button.Kick, 18), vesper)).toEqual({ opener: "sweep", times: "risky", bold: true });
+		// A jab that has been held back for is no quick, safe one.
+		const held = (t: number) => makeInput(0, 0, t < 30 || t === 48 ? Button.Punch : 0);
+		expect(await pays(held)).toEqual({ opener: "jab", times: "risky", bold: true });
+		// And it goes by how much of a risk the blow itself is, whoever's it is: every hero's way in with a kick is one.
+		for (const set of MOVESETS) {
+			const { Punch, Kick } = startersOf(set).ground;
+			expect(comboPays(Kick.toward), set).toBe(DAMAGE.comboBonus.risky);
+			expect(comboPays(Punch.toward), set).toBe(DAMAGE.comboBonus.usual);
+			expect(comboPays(Punch.neutral), set).toBe(DAMAGE.comboBonus.light);
+		}
+	});
+
+	it.each(["Kestrel", "Basalt", "Vesper"] as const)(
+		"%s's best string is one of their own, and the best off a jab is worth a fifth less",
+		async (who) => {
+			const worth: { path: ComboPath; hp: number }[] = [];
+			const all = comboPaths(heroes().find((h) => h.name === who)?.moveset).filter((p) => p.context === "ground");
+			for (const path of all) {
+				if (all.some((q) => q !== path && q.inputs.startsWith(`${path.inputs} `))) continue;
+				const sim = await stage("ground", 1.3, who);
+				sim.rules.damageScale = MATCH.damage;
+				play(sim, path, 0);
+				for (let t = 0; t < 120; t++) sim.step([NEUTRAL, NEUTRAL]);
+				const them = sim.fighters[1];
+				worth.push({ path, hp: them.def.maxHp - them.hp });
+			}
+			worth.sort((a, b) => b.hp - a.hp);
+			const [best] = worth;
+			expect(
+				best?.path.moves.some((m) => MOVES[m].only !== undefined),
+				best?.path.inputs,
+			).toBe(true);
+			const jab = worth.find((w) => w.path.moves[0] === "jab");
+			expect(jab?.hp).toBeLessThanOrEqual(0.8 * (best?.hp ?? 0));
+		},
+	);
 
 	it("a blocked string is not a combo and pays no bonus", async () => {
 		const sim = await duel();

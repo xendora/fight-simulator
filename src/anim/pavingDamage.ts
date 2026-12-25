@@ -1,9 +1,10 @@
+import { keptArrays, type PutBack } from "./kept";
 import { hash, type Paving, type Stone, type StoneKind } from "./paving";
 import type { Keep, Terrain } from "./terrain";
 
 /**
  * The street broken stone by stone: what each impact on the ground has done
- * to the setts, flags, plaza slabs and kerb stones it reached. Only to look
+ * to the setts, flags, plaza slabs, kerb stones and covers it reached. Only to look
  * at, and headless: the ground's shader reads it (`stoneDamage` in
  * src/render/tileDamage.ts, from the sheet this writes), and the stones
  * heaved up out of their beds are real pieces (`pieces`, drawn by
@@ -16,11 +17,15 @@ import type { Keep, Terrain } from "./terrain";
  * the hole sunk, the other lifted) → shattered (in pieces between its
  * cracks, each leaning its own way, some broken out) → gone (the bedding
  * showing). A big enough hit heaves the ring of slabs round its middle up out
- * of their beds (`lifted`: a real piece, its edge toward the hole raised).
+ * of their beds (`lifted`: a real piece, its edge toward the hole raised). A
+ * kerb stone is long and stiff: where the ground under one gives way it goes
+ * down with it whole (a real piece too, lying as the ground does under it).
  * Setts are laid loose and small, so they hardly crack: they're knocked
- * loose, tipped, sunk and popped out. A small impact (`mark`: the dust
- * under a blow, a foot pushing off) cracks the stone it lands on, or knocks a
- * sett loose, and no more; one on another in a place, they add up.
+ * loose, tipped, sunk and popped out. An iron cover neither cracks nor bends:
+ * it's lifted, goes down whole as a kerb stone does, or is thrown out. A small
+ * impact (`mark`: the dust under a blow, a foot pushing off) cracks the stone
+ * it lands on, or knocks a sett loose, and no more; one on another in a place,
+ * they add up.
  *
  * Everything comes from where the hit was and the stones' own numbers, never
  * from `Math.random`, so a fight played again (a knockout's clip) breaks the
@@ -52,22 +57,38 @@ export const PAVING_DAMAGE = {
 	 * (`least` of the way to rocking: the bigger the slab, the less it takes
 	 * to lever it up by an edge).
 	 */
-	heave: { from: 0.55, inner: 0.3, least: { sett: Number.POSITIVE_INFINITY, flag: 0.8, plaza: 0.5, kerb: 0.65 } },
-	/** A stone that has taken less than this (a share of the way to rocking) isn't cracked. */
+	heave: {
+		from: 0.55,
+		inner: 0.3,
+		least: { sett: Number.POSITIVE_INFINITY, flag: 0.8, plaza: 0.5, kerb: 0.65, cover: 0.6 },
+	},
+	/**
+	 * A stone that has taken less than this (a share of the way to rocking) isn't cracked, and one that has taken
+	 * `crackAll` has every crack there is.
+	 */
 	crackFrom: 0.25,
+	crackAll: 2.1,
 	/** How high a heaved slab's edge is lifted (metres), by how hard it was hit. */
 	lift: [0.04, 0.1] as const,
 	/** How thick each kind of stone is (metres). */
-	thick: { sett: 0.1, flag: 0.05, plaza: 0.07, kerb: 0.12 } as Record<Exclude<StoneKind, "none">, number>,
+	thick: { sett: 0.1, flag: 0.05, plaza: 0.07, kerb: 0.12, cover: 0.05 } as Record<Exclude<StoneKind, "none">, number>,
 	/** How much it takes (a stone's `level`) to rock, shatter and break out each kind. */
 	stages: {
 		sett: [0.3, 1.4, 2.2],
 		flag: [1, 2, 3],
 		plaza: [1, 2.1, 3.1],
 		kerb: [1, Number.POSITIVE_INFINITY, 3.2],
+		cover: [1, Number.POSITIVE_INFINITY, 2.6],
 	} as Record<Exclude<StoneKind, "none">, readonly [number, number, number]>,
-	/** The share of setts that crack at all (the rest only come loose). */
-	settCracks: 0.12,
+	/** As cracked as a stone gets and still be whole: once across. (See `linesOf`.) */
+	crackOnce: 0.34,
+	/** The share of setts that crack at all. The rest only come loose: any more, and a road that's hit is all ticks. */
+	settCracks: 0.03,
+	/**
+	 * A kerb stone or a cover goes down whole (see `follow`) once the ground anywhere under it has moved this far
+	 * (metres), as it lies from end to end, but no steeper than `steepest`.
+	 */
+	stiff: { from: 0.015, steepest: 0.3 },
 	/** The most pieces lying about at once: whole stones heaved up, and pieces of a shattered slab sunk into the hole. The oldest goes first. */
 	pieces: { lifted: 64, shards: 48 },
 	/**
@@ -95,6 +116,7 @@ export const PAVING_DAMAGE = {
 		flag: [0.45, 0.75],
 		plaza: [0.45, 0.75],
 		kerb: [0.45, 0.75],
+		cover: [0.2, 0.45],
 	} as Record<Exclude<StoneKind, "none">, readonly [number, number]>,
 } as const;
 
@@ -131,16 +153,18 @@ export interface StoneState {
 	dir: number;
 	/** How far into its stage it is (0..1): how far it's tipped, how many of its pieces are gone. */
 	amount: number;
+	/** A kerb stone or a cover lying where the ground under it has gone down (`lifted`, but nothing heaved it up). */
+	sunk: boolean;
 	/** The strongest hit it has taken (it faces that one's hole). */
 	strongest: number;
 	/** The sheet's texels that are this stone (indices into the sheet, a texel each). */
-	readonly texels: number[];
+	texels: number[];
 }
 
 /** A slab lying out of its bed: where, how big, how it lies. */
 export interface Piece {
 	readonly state: StoneState;
-	/** A whole stone heaved up (false: a broken piece of one, sunk into the hole). */
+	/** A whole stone heaved up, or gone down with the ground (false: a broken piece of one, sunk into the hole). */
 	readonly whole: boolean;
 	/** The middle of its top, across the ground. */
 	x: number;
@@ -201,9 +225,6 @@ export function crackLines(id: number, dir: number, hx: number, hz: number): Lin
 	}
 	return out;
 }
-
-/** How many crack lines a stone cracked this much has. */
-export const linesOf = (crack: number) => (crack > 0.67 ? 3 : crack > 0.34 ? 2 : crack > 0.01 ? 1 : 0);
 
 /** Which piece of a stone a point on it (metres from its middle) is on: a bit for which side of each line it's on. */
 export function regionAt(lines: readonly Line[], count: number, lx: number, lz: number): number {
@@ -266,6 +287,8 @@ export class PavingDamage {
 	private readonly texelStone: Int32Array;
 	private readonly layout: Stone[] = [];
 	private readonly indexOf = new Map<string, number>();
+	/** The iron covers whose going the fight has the say of (see `cover`). */
+	private readonly theirs = new Set<string>();
 
 	constructor(
 		readonly paving: Paving,
@@ -290,6 +313,73 @@ export class PavingDamage {
 		this.terrain?.clearRaised();
 		this.version++;
 		this.piecesVersion++;
+	}
+
+	/** Every stone as it is now, to be put back so. */
+	asItIs(): PutBack {
+		const data = keptArrays([this.data]);
+		const { laid, moved } = this;
+		// (The pieces lying about say whose they are: each goes with its own stone's copy.)
+		const copy = (stones: Iterable<StoneState>, pieces: readonly Piece[]) => {
+			const of = new Map([...stones].map((s) => [s, { ...s }]));
+			return { stones: [...of.values()], pieces: pieces.map((p) => ({ ...p, state: of.get(p.state) ?? p.state })) };
+		};
+		const were = copy(this.stones.values(), this.pieces);
+		return () => {
+			data();
+			const now = copy(were.stones, were.pieces);
+			this.stones.clear();
+			for (const s of now.stones) this.stones.set(s.key, s);
+			this.pieces.splice(0, this.pieces.length, ...now.pieces);
+			this.laid = laid;
+			this.moved = moved;
+			this.version++;
+			this.piecesVersion++;
+		};
+	}
+
+	/**
+	 * An iron cover that somebody can pull out of the road, or a blast throw out of it (its middle; `there`: it's in its
+	 * place). That's the fight's to say, and told here every frame: so the street itself never knocks one of these out,
+	 * whatever comes down on it, and under one that has gone is the mouth of the shaft.
+	 */
+	cover(x: number, z: number, there: boolean): void {
+		const stone = this.paving.stoneAt(x, z);
+		if (stone.kind !== "cover") return;
+		const key = keyOf(stone);
+		this.theirs.add(key);
+		const was = this.stones.get(key);
+		if (there === (was?.stage !== STAGE.gone)) return;
+		if (there) {
+			// (Back where it was: the street's been cleared up since.)
+			const state = was as StoneState;
+			state.stage = STAGE.place;
+			state.level = 0;
+			state.crack = 0;
+			state.sunk = false;
+			this.write(state);
+			this.stones.delete(key);
+		} else {
+			// (Found on the sheet first, if nothing has ever landed near it.)
+			this.near(x, z, Math.max(stone.hx, stone.hz));
+			const state = this.stateOf(stone, key);
+			this.drop(state);
+			state.stage = STAGE.place;
+			state.crack = 0;
+			state.amount = 0;
+			this.write(state);
+			// (Only the middle of it, which is where the street looks a stone up: the setts cut short round its frame
+			// have their own middles under it, and they stay, as the frame does.)
+			const G = DAMAGE_GRID;
+			const from = (k: number, c: number) => (k + 0.5) * G.texel - G.half - c;
+			state.texels = state.texels.filter(
+				(k) => Math.hypot(from(k % G.size, stone.cx), from(Math.floor(k / G.size), stone.cz)) < G.texel * 1.1,
+			);
+			state.stage = STAGE.gone;
+			this.write(state);
+		}
+		this.version++;
+		if (this.moved) this.raise();
 	}
 
 	/** What has happened to the stone at a point (undefined: nothing). */
@@ -327,7 +417,8 @@ export class PavingDamage {
 		const heaving = p >= D.heave.from;
 		const lift = D.lift[0] + (D.lift[1] - D.lift[0]) * clamp01((p - D.heave.from) / (1 - D.heave.from));
 		let sheet = false;
-		for (const stone of this.near(cx, cz, reach)) {
+		const near = this.near(cx, cz, reach);
+		for (const stone of near) {
 			if (stone.kind === "none" || this.built(stone, 0)) continue;
 			// How far it is from the middle of the hit: to its nearest edge, and a little in.
 			const ex = Math.max(0, Math.abs(cx - stone.cx) - stone.hx);
@@ -345,21 +436,7 @@ export class PavingDamage {
 				if (had <= STAGE.rocked) add = Math.max(add, floor);
 			}
 			if (add < D.least) continue;
-			let state = this.stones.get(key);
-			if (!state) {
-				state = {
-					key,
-					stone,
-					level: 0,
-					stage: STAGE.place,
-					crack: 0,
-					dir: 0,
-					amount: 0,
-					strongest: 0,
-					texels: this.texelsOf(stone, key),
-				};
-				this.stones.set(key, state);
-			}
+			const state = this.stateOf(stone, key);
 			const from = state.stage;
 			if (from === STAGE.gone) continue;
 			// (Once it's in pieces, or out of its bed, its cracks and its lean stay as they are.)
@@ -386,6 +463,7 @@ export class PavingDamage {
 			// (Only what the sheet shows differently has to go to the graphics card again.)
 			if (this.write(state)) sheet = true;
 		}
+		if (this.follow(near, changes)) sheet = true;
 		if (sheet) this.version++;
 		// The ground under what's lying about may have moved: each settles onto it again.
 		if (this.pieces.length > 0) this.refit(cx, cz, reach * 1.2);
@@ -401,18 +479,80 @@ export class PavingDamage {
 	 */
 	mark(x: number, z: number, size: number, vx = 0, vz = 0): Change[] {
 		const s = clamp01(size);
-		const M = this.paving.kindAt(x, z) === "sett" ? PAVING_DAMAGE.mark.sett : PAVING_DAMAGE.mark;
+		const kind = this.paving.kindAt(x, z);
+		// (Round a cover it's setts, mostly.)
+		const M = kind === "sett" || kind === "cover" ? PAVING_DAMAGE.mark.sett : PAVING_DAMAGE.mark;
 		return this.hit(x, z, range(M.radius, s), range(M.power, s), vx, vz, s);
+	}
+
+	/** What has happened to a stone, from the first time anything does. */
+	private stateOf(stone: Stone, key = keyOf(stone)): StoneState {
+		let state = this.stones.get(key);
+		if (!state) {
+			const texels = this.texelsOf(stone, key);
+			state = {
+				key,
+				stone,
+				level: 0,
+				stage: STAGE.place,
+				crack: 0,
+				dir: 0,
+				amount: 0,
+				sunk: false,
+				strongest: 0,
+				texels,
+			};
+			this.stones.set(key, state);
+		}
+		return state;
+	}
+
+	/**
+	 * A kerb stone doesn't bend, nor does an iron cover: where the ground under
+	 * one of these has been dug (or thrown up), it goes with it whole, a piece
+	 * lying as the ground does from one end of it to the other (`changes`: those
+	 * that do now). Says whether the sheet shows any differently for it.
+	 */
+	private follow(near: readonly Stone[], changes: Change[]): boolean {
+		const t = this.terrain;
+		if (!t) return false;
+		let sheet = false;
+		for (const stone of near) {
+			if ((stone.kind !== "kerb" && stone.kind !== "cover") || this.built(stone, BUILT_MARGIN)) continue;
+			const from = this.stones.get(keyOf(stone))?.stage ?? STAGE.place;
+			if (from > STAGE.rocked) continue;
+			let moved = 0;
+			for (let k = 0; k <= 8; k++) {
+				// (Along the middle of it, end to end; a cover's no longer than it's wide, or hardly: across it, too.)
+				const along = (k / 4 - 1) * 0.96;
+				const at = (x: number, z: number) => Math.abs(t.groundAt(stone.cx + x, stone.cz + z));
+				if (stone.kind === "cover" || stone.hx > stone.hz) moved = Math.max(moved, at(along * stone.hx, 0));
+				if (stone.kind === "cover" || stone.hx <= stone.hz) moved = Math.max(moved, at(0, along * stone.hz));
+			}
+			if (moved < PAVING_DAMAGE.stiff.from) continue;
+			const state = this.stateOf(stone);
+			state.sunk = true;
+			this.settle(state, STAGE.lifted);
+			changes.push({ state, from, to: STAGE.lifted });
+			this.heave(state, 0);
+			if (this.write(state)) sheet = true;
+		}
+		return sheet;
 	}
 
 	/** The stage a stone comes to, having taken `add` more (to `level`). */
 	private stageFor(s: StoneState, from: Stage, add: number, ring: boolean): Stage {
 		const kind = s.stone.kind as Exclude<StoneKind, "none">;
-		const [rock, shatter, gone] = PAVING_DAMAGE.stages[kind];
+		const [rock, shatter, most] = PAVING_DAMAGE.stages[kind];
+		// (Some covers go when the fight says so, and not for anything that lands on them here: see `cover`.)
+		const gone = this.theirs.has(s.key) ? Number.POSITIVE_INFINITY : most;
 		if (from === STAGE.lifted) {
-			// A slab already out of its bed, hit again: it breaks (a kerb stone is knocked out whole).
-			if (add < 0.25) return from;
-			if (s.level >= gone || kind === "kerb") return STAGE.gone;
+			if (gone > most) return from;
+			// A slab already out of its bed, hit again: it breaks (a kerb stone or a cover is knocked out whole; one
+			// that's only gone down with the ground is still bedded in it, and takes as much as it would have where it
+			// was).
+			if (s.sunk ? s.level < gone : add < 0.25) return from;
+			if (s.level >= gone || kind === "kerb" || kind === "cover") return STAGE.gone;
 			s.level = Math.max(s.level, shatter);
 			return STAGE.shattered;
 		}
@@ -440,10 +580,15 @@ export class PavingDamage {
 		if (kind === "sett") {
 			// (Most setts never crack; the few that do, once.)
 			s.crack = hash(s.stone.id * 91.7) < PAVING_DAMAGE.settCracks && s.level >= rock ? 0.3 : 0;
-		} else {
-			// (A line, then two by the time it rocks, then three.)
+		} else if (kind !== "cover") {
+			// (A line, then two by the time it rocks, and the third only once it's nearly in pieces. A slab that's come
+			// up out of its bed whole is whole, and so is a kerb stone: cracked across once at the most, but for what
+			// the slab had already.)
 			const from = rock * PAVING_DAMAGE.crackFrom;
-			s.crack = stage === STAGE.shattered ? 1 : clamp01((s.level - from) / (rock * 1.4 - from));
+			const crack = clamp01((s.level - from) / (rock * PAVING_DAMAGE.crackAll - from));
+			const whole = kind === "kerb" || stage === STAGE.lifted;
+			if (stage === STAGE.shattered) s.crack = 1;
+			else s.crack = Math.max(s.crack, whole ? Math.min(crack, PAVING_DAMAGE.crackOnce) : crack);
 		}
 		if (stage === STAGE.rocked || stage === STAGE.lifted) {
 			const span = Number.isFinite(shatter) ? shatter - rock : 1.5;
@@ -462,6 +607,7 @@ export class PavingDamage {
 	 * Says whether that's any different from what the sheet had.
 	 */
 	private write(s: StoneState): boolean {
+		if (s.stage >= STAGE.lifted && s.stone.kind === "kerb") this.uncover(s.stone, s.key);
 		const r = Math.round(clamp01(s.crack) * 255);
 		const g = Math.round((s.stage / 4) * 255);
 		const b = Math.round((s.dir / TAU) * 256) % 256;
@@ -563,24 +709,53 @@ export class PavingDamage {
 		return k;
 	}
 
-	/** A whole stone heaved up out of its bed, its edge toward the hole lifted. */
+	/**
+	 * The part of a stone that's there: another may be laid over the rest of it (a kerb over the end of a row of
+	 * flags, the next pavement over a kerb), or the ground it's on may end (the plaza's last slabs, a kerb's corner).
+	 */
+	private partOf(s: StoneState): { x: number; z: number; hx: number; hz: number } {
+		const G = DAMAGE_GRID;
+		const st = s.stone;
+		const across = { i0: Number.POSITIVE_INFINITY, i1: -1, j0: Number.POSITIVE_INFINITY, j1: -1 };
+		for (const k of s.texels) {
+			const i = k % G.size;
+			const j = Math.floor(k / G.size);
+			across.i0 = Math.min(across.i0, i);
+			across.i1 = Math.max(across.i1, i);
+			across.j0 = Math.min(across.j0, j);
+			across.j1 = Math.max(across.j1, j);
+		}
+		// (To its own edge where that's within half a texel: a texel goes to whichever stone its middle is on.)
+		const end = (own: number, texel: number) => {
+			const at = texel * G.texel - G.half;
+			return Math.abs(own - at) < G.texel * 0.51 ? own : at;
+		};
+		const x0 = end(st.cx - st.hx, across.i0);
+		const x1 = end(st.cx + st.hx, across.i1 + 1);
+		const z0 = end(st.cz - st.hz, across.j0);
+		const z1 = end(st.cz + st.hz, across.j1 + 1);
+		return { x: (x0 + x1) / 2, z: (z0 + z1) / 2, hx: (x1 - x0) / 2, hz: (z1 - z0) / 2 };
+	}
+
+	/** A whole stone out of its bed: its edge toward the hole lifted, or (`lift` 0) gone down with the ground. */
 	private heave(s: StoneState, lift: number): void {
 		const st = s.stone;
 		const kind = st.kind as Exclude<StoneKind, "none">;
 		const joint = 0.006;
+		const part = this.partOf(s);
 		// Its edge toward the hole raised by `lift` over its far edge, and leaning a little to one side.
 		const ux = Math.cos(s.dir);
 		const uz = Math.sin(s.dir);
-		const across = Math.abs(ux) * st.hx + Math.abs(uz) * st.hz;
+		const across = Math.abs(ux) * part.hx + Math.abs(uz) * part.hz;
 		const rise = lift / (2 * across);
 		const roll = (hash(st.id * 13.1 + 0.3) - 0.5) * 0.04;
 		this.lay({
 			state: s,
 			whole: true,
-			x: st.cx,
-			z: st.cz,
-			hx: st.hx - joint,
-			hz: st.hz - joint,
+			x: part.x,
+			z: part.z,
+			hx: part.hx - joint,
+			hz: part.hz - joint,
 			thick: PAVING_DAMAGE.thick[kind],
 			yaw: 0,
 			top: 0,
@@ -683,6 +858,17 @@ export class PavingDamage {
 		if (any) this.moved = true;
 	}
 
+	/** A kerb stone is out of its bed: there's the ground it lay on there now, down to the road. */
+	private uncover(stone: Stone, key: string): void {
+		const t = this.terrain;
+		if (!t?.levels) return;
+		const c = t.cell;
+		const from = (v: number) => (Math.floor(v / c + 1e-6) + 0.5) * c;
+		for (let z = from(stone.cz - stone.hz); z < stone.cz + stone.hz; z += c)
+			for (let x = from(stone.cx - stone.hx); x < stone.cx + stone.hx; x += c)
+				if (keyOf(this.paving.stoneAt(x, z)) === key) t.openKerb(x, z);
+	}
+
 	/** Settle a piece onto the ground as it is: a heaved slab rests on its far edge, clear of the ground all over; a sunk piece lies in it. */
 	private fit(p: Piece): void {
 		const t = this.terrain;
@@ -693,6 +879,16 @@ export class PavingDamage {
 			// Its middle at the ground, the rest of it as it's tipped: half in, half out.
 			p.top = ground(p.x, p.z) + 0.01;
 			return;
+		}
+		if (p.state.sunk) {
+			// As the ground lies from one end of it to the other, and from side to side.
+			const most = PAVING_DAMAGE.stiff.steepest;
+			const slope = (dx: number, dz: number) => {
+				const rise = ground(p.x + dx, p.z + dz) - ground(p.x - dx, p.z - dz);
+				return Math.max(-most, Math.min(most, rise / (2 * Math.max(1e-3, Math.hypot(dx, dz)))));
+			};
+			p.gx = slope(p.hx * 0.9, 0);
+			p.gz = slope(0, p.hz * 0.9);
 		}
 		// The lowest its top can be and still clear the ground everywhere under it, as it slopes.
 		let top = Number.NEGATIVE_INFINITY;

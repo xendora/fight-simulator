@@ -1,7 +1,8 @@
 import { afterEach, describe, expect, it } from "vitest";
 import { testArena } from "../src/content/arena";
 import { DAMAGE, units } from "../src/content/damage";
-import { MOVES, type MoveId } from "../src/content/moves";
+import { type FighterDef, heroes } from "../src/content/fighters";
+import { comboPays, MOVES, type MoveId } from "../src/content/moves";
 import { PARRY_WHIFF } from "../src/sim/combat";
 import type { SimEvent } from "../src/sim/events";
 import { Button, type InputFrame, makeInput, NEUTRAL } from "../src/sim/input";
@@ -12,14 +13,16 @@ afterEach(() => {
 	for (const s of sims.splice(0)) s.dispose();
 });
 
-/** Two fighters facing each other along x, `gap` metres apart, settled on the ground. */
-async function duel(gap = 1.2): Promise<{ sim: Sim; events: SimEvent[] }> {
+const [KESTREL, , VESPER] = heroes() as [FighterDef, FighterDef, FighterDef];
+
+/** Two fighters (the first two heroes, unless said) facing each other along x, `gap` metres apart, settled on the ground. */
+async function duel(gap = 1.2, fighters?: [FighterDef, FighterDef]): Promise<{ sim: Sim; events: SimEvent[] }> {
 	const arena = testArena();
 	arena.spawns = [
 		{ x: -gap / 2, y: 0, z: 0 },
 		{ x: gap / 2, y: 0, z: 0 },
 	];
-	const sim = await Sim.create({ arena });
+	const sim = await Sim.create({ arena, fighters });
 	sims.push(sim);
 	const events: SimEvent[] = [];
 	for (let i = 0; i < 10; i++) sim.step([NEUTRAL, NEUTRAL]);
@@ -98,7 +101,7 @@ describe("strikes", () => {
 		expect(hits.map((h) => h.ender)).toEqual([false, false, false, true]);
 	});
 
-	it("every hit in a combo does its full damage, and the combo then pays half again", async () => {
+	it("every hit in a combo does its full damage, and the combo then pays its bonus", async () => {
 		const { sim, events } = await duel();
 		const [, b] = sim.fighters;
 		run(sim, events, 140, taps(Button.Punch, 8, 6));
@@ -111,8 +114,8 @@ describe("strikes", () => {
 		const end = of(events, "comboEnd");
 		expect(end).toHaveLength(1);
 		expect(end[0]?.hits).toBe(4);
-		expect(end[0]?.bonus).toBe(Math.round(total * (DAMAGE.comboBonus - 1)));
-		expect(b.def.maxHp - b.hp).toBe(Math.round(total * DAMAGE.comboBonus));
+		expect(end[0]?.bonus).toBe(Math.round(total * (comboPays("jab") - 1)));
+		expect(b.def.maxHp - b.hp).toBe(Math.round(total * comboPays("jab")));
 	});
 
 	it("kung fu: punch, punch, kick, kick becomes Tiger Palm into Whirlwind Kick", async () => {
@@ -129,8 +132,8 @@ describe("strikes", () => {
 		expect(of(events, "attack").map((e) => e.move)).toEqual(["frontKick", "roundhouse", "risingDragon"]);
 	});
 
-	it("back + kick sweeps the opponent off their feet; down there, only one strike for the floor reaches them", async () => {
-		const { sim, events } = await duel();
+	it("Vesper's back + kick sweeps them off their feet; down there, only one strike for the floor reaches them", async () => {
+		const { sim, events } = await duel(1.2, [VESPER, KESTREL]);
 		const [me, them] = sim.fighters;
 		// Fighter 0 stands at −x, so "back" is −x.
 		run(sim, events, 2, { 0: Button.Kick }, {}, { p0Move: [-1, 0] });

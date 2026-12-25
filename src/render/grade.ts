@@ -23,8 +23,12 @@ import {
 } from "three/tsl";
 import * as THREE from "three/webgpu";
 import type { Smear } from "../content/fighters";
-import { FIGHTER } from "./heroRig";
+import { OUTLINES } from "../content/outlines";
+import { CONTACT, contactShade, Eye, lightLeft, seenPast } from "./contactShade";
+import { FIGHTER } from "./fighterLight";
+import type { HalfPass } from "./halfPass";
 import { type Look, look } from "./look";
+import { givenBack, wetMirror } from "./wetMirror";
 
 type GradeSettings = NonNullable<Look["grade"]>;
 
@@ -87,9 +91,10 @@ const STRUCK = {
  * little film grain, to the screen.
  *
  * A heavy blow jolts the picture for a moment, as it would a camera held
- * close to it: the colours part at the edges of the frame (the lens), the
- * exposure kicks up, and the frame closes in (see `blowLanded`). The heaviest
- * knock the colour out of it (`struck`).
+ * close to it: the colours part at the edges of the frame (the lens) and the
+ * exposure kicks up (`jolted`: when and how hard is `Jolt`'s, in shake.ts),
+ * and the frame closes in (see `blowLanded`). The heaviest knock the colour
+ * out of it (`struck`).
  *
  * Two pipelines are built, with bloom and without (for the lowest graphics
  * setting): switching between them builds nothing, as both are drawn in
@@ -98,14 +103,23 @@ const STRUCK = {
 export class Grade {
 	private readonly full: THREE.RenderPipeline;
 	private readonly lean: THREE.RenderPipeline;
+	/** The scene, drawn into a picture of its own for the rest of this to work on. */
+	private readonly scenePass: ReturnType<typeof pass>;
 	/** Bloom on (the higher graphics settings) or off. */
 	bloomOn = true;
+	/** The dark in the corners and under things (see contactShade.ts), and how much of it there is (0..1: a uniform). */
+	private readonly shade: HalfPass;
+	readonly shaded: { value: number };
+	/** What a wet street gives back (see wetMirror.ts), and how much of it there is (0..1: a uniform). */
+	private readonly mirror: HalfPass;
+	readonly mirrored: { value: number };
 	/** How strong the grain is (a uniform: the graphics setting can turn it down). */
 	private readonly grain: { value: number };
 	/** The edges' darkening after a heavy blow, 0..1: it dies away by itself (`step`). */
 	private readonly blow: { value: number };
-	/** The jolt of a heavy blow, 0..1: the colours parting and the exposure kick. Dies away quicker. */
-	private readonly jolt: { value: number };
+	/** The lens's jolt (see shake.ts), 0..1 each: the colours parting, and the exposure's kick. */
+	private readonly fringe: { value: number };
+	private readonly lift: { value: number };
 	/** What a heavy blow is doing to the picture (see `Struck`), `whole` and `negative` each 0 or 1. */
 	private readonly blown: {
 		from: { value: THREE.Vector2 };
@@ -119,11 +133,19 @@ export class Grade {
 		whole: { value: number };
 		negative: { value: number };
 	};
+	/** A line round each of the two of them in their side's colour, if it's been asked for (see `OUTLINES`): 0 or 1. */
+	private readonly lined: { value: number };
 
-	constructor(renderer: THREE.WebGPURenderer, scene: THREE.Scene, camera: THREE.Camera, g: GradeSettings) {
-		const scenePass = pass(scene, camera);
+	constructor(
+		private readonly renderer: THREE.WebGPURenderer,
+		scene: THREE.Scene,
+		camera: THREE.PerspectiveCamera,
+		g: GradeSettings,
+	) {
+		const scenePass = pass(scene, camera, { samples: SMOOTHED });
+		this.scenePass = scenePass;
 		const color = scenePass.getTextureNode("output");
-		const glow = bloom(color, g.bloom.strength, g.bloom.radius, g.bloom.threshold);
+		const glow = bloom(vec4(color.rgb.min(GLARE), 1), g.bloom.strength, g.bloom.radius, g.bloom.threshold);
 		const slope = uniform(new THREE.Vector3(...g.slope));
 		const offset = uniform(new THREE.Vector3(...g.offset));
 		const power = uniform(new THREE.Vector3(...g.power));
@@ -133,8 +155,10 @@ export class Grade {
 		const edge = uniform(g.vignette);
 		const blow = uniform(0);
 		this.blow = blow;
-		const jolt = uniform(0);
-		this.jolt = jolt;
+		const fringe = uniform(0);
+		const lift = uniform(0);
+		this.fringe = fringe;
+		this.lift = lift;
 		const blown = {
 			from: uniform(new THREE.Vector2(0.5, 0.5)),
 			metre: uniform(0.2),
@@ -148,15 +172,46 @@ export class Grade {
 			negative: uniform(0),
 		};
 		this.blown = blown;
+		const lined = uniform(0);
+		this.lined = lined;
 		const darken = uniform(look().overlays.hitDarken);
 		const grain = uniform(g.grain);
 		this.grain = grain;
 
-		const finish = (linear: typeof color.rgb) => {
+		// How much of its light each place in the picture is left with, by what stands close to it.
+		const depth = scenePass.getTextureNode("depth");
+		const eye = new Eye(camera);
+		this.shade = contactShade(depth, eye);
+		this.mirror = wetMirror(color, this.shade, eye);
+		const shaded = uniform(1);
+		this.shaded = shaded;
+		const left = Fn(() => {
+			const here = color.sample(uv());
+			const dark = lightLeft(this.shade, uv(), eye.away(depth.sample(uv()).r)).pow(CONTACT.power);
+			const sun = smoothstep(CONTACT.bright[0], CONTACT.bright[1], luminance(here.rgb)).mul(CONTACT.held);
+			const much = shaded
+				.mul(float(1).sub(sun))
+				.mul(mix(1, CONTACT.them, who(here.a)))
+				.mul(seenPast(here.a));
+			return mix(1, dark, much);
+		})().toVar();
+		// And what a wet street gives back there, in the place of so much of its own.
+		const mirrored = uniform(1);
+		this.mirrored = mirrored;
+		const back = Fn(() =>
+			givenBack(this.mirror, color.sample(uv()).a, uv(), eye.point(uv(), eye.away(depth.sample(uv()).r)), eye),
+		)()
+			.mul(mirrored)
+			.toVar();
+		type Lit = (own: THREE.Node<"vec3">) => THREE.Node<"vec3">;
+		const inPlace: Lit = (own) => own.mul(left).mul(float(1).sub(back.a)).add(back.rgb);
+
+		/** `lit`: the scene's own light there, with what's laid over it. */
+		const finish = (linear: THREE.Node<"vec3">, lit: Lit) => {
 			// Tone mapped and into the screen's colour space first: the grade works on the picture as seen.
 			const seen = renderOutput(vec4(linear, 1), renderer.toneMapping, THREE.SRGBColorSpace);
 			// (A blow's jolt: a kick of exposure, gone in a moment.)
-			const graded = cdl(seen, slope, offset, power, saturation).rgb.mul(jolt.mul(JOLT.exposure).add(1));
+			const graded = cdl(seen, slope, offset, power, saturation).rgb.mul(lift.mul(JOLTED.exposure).add(1));
 			// The shadows take on a little of the tint (the light parts keep their colour).
 			const dark = float(1).sub(smoothstep(0.04, 0.42, luminance(graded)));
 			const tinted = graded.mul(mix(vec3(1), tint, dark.mul(tintAmount)));
@@ -167,21 +222,68 @@ export class Grade {
 			const mid = float(1).sub(luminance(framed).sub(0.5).abs().mul(1.6)).max(0.25);
 			const shown = framed.add(noise.mul(grain).mul(mid));
 
-			// (Skipped altogether but for the moment a heavy blow has.)
+			// (Each skipped altogether but for when it's wanted: the moment a heavy blow has; and the lines round them, for
+			// whoever has those, over everything else.)
 			return Fn(() => {
 				const out = vec3(shown).toVar();
 				If(blown.drained.greaterThan(0), () => {
-					out.assign(struck(shown, noise.mul(grain)));
+					out.assign(struck(shown, noise.mul(grain), lit));
+				});
+				If(lined.greaterThan(0), () => {
+					out.assign(outlined(out));
 				});
 				return vec4(out, 1);
 			})();
 		};
 
+		/**
+		 * A line round each of them, in their side's colour, with a dark edge outside it: on the street behind them, never
+		 * on themselves. Where the two of them are in front of one another it's the first one's, over the second.
+		 */
+		const outlined = (shown: THREE.Node<"vec3">) => {
+			// (Their alpha at so many places round this one, and the most of either of them there: all of a pixel, or it
+			// isn't there. The blood that's flown off them is less than that.)
+			// (In a small picture, the line's two of its pixels at the least: any less, and it's a row of dashes.)
+			const px = vec2(screenSize.y.div(screenSize.x), 1).mul(
+				float(2 / OUTLINES.line)
+					.div(screenSize.y)
+					.max(1 / 720),
+			);
+			const all = (a: THREE.Node<"float">) => smoothstep(0.87 * FIGHTER, 0.99 * FIGHTER, a);
+			const round = (r: number, places: number, seen: (a: THREE.Node<"float">) => void) => {
+				for (let i = 0; i < places; i++) {
+					const turn = ((i + 0.5) / places) * Math.PI * 2;
+					seen(color.sample(uv().add(px.mul(vec2(Math.cos(turn) * r, Math.sin(turn) * r)))).a as THREE.Node<"float">);
+				}
+			};
+			let one: THREE.Node<"float"> = float(0);
+			let two: THREE.Node<"float"> = float(0);
+			let dark: THREE.Node<"float"> = float(0);
+			round(OUTLINES.line, 8, (a) => {
+				one = one.max(all(a));
+				two = two.max(all(a.negate()));
+			});
+			round(OUTLINES.edge, 12, (a) => {
+				dark = dark.max(all(a.abs()));
+			});
+			const here = color.sample(uv()).a;
+			const street = float(1).sub(who(here));
+			const notOne = float(1).sub(smoothstep(0.2 * FIGHTER, 0.8 * FIGHTER, here));
+			const edged = mix(shown, vec3(0), dark.mul(street).mul(OUTLINES.dark));
+			const inColour = (hex: number): THREE.Node<"vec3"> => {
+				const v = new THREE.Vector3();
+				asSeen(hex, v);
+				return vec3(v.x, v.y, v.z);
+			};
+			const [mine, theirs] = OUTLINES.colours;
+			return mix(mix(edged, inColour(theirs), two.mul(street)), inColour(mine), one.mul(notOne));
+		};
+
 		/** The picture with the colour knocked out of it: from the scene without its bloom, so that it's crisp. */
-		const struck = (shown: THREE.Node<"vec3">, speck: THREE.Node<"float">) => {
+		const struck = (shown: THREE.Node<"vec3">, speck: THREE.Node<"float">, lit: Lit) => {
 			const scene = color.sample(uv());
 			const them = who(scene.a);
-			const l = luminance(renderOutput(vec4(scene.rgb, 1), renderer.toneMapping, THREE.SRGBColorSpace).rgb);
+			const l = luminance(renderOutput(vec4(lit(scene.rgb), 1), renderer.toneMapping, THREE.SRGBColorSpace).rgb);
 			const black = mix(STRUCK.street[0], STRUCK.them[0], them);
 			const tone = smoothstep(black, mix(STRUCK.street[1], STRUCK.them[1], them), l);
 			// The two of them as light as they are; the street, where it's the whole picture, falling away into the dark.
@@ -217,20 +319,25 @@ export class Grade {
 		// The lens: red and blue drawn a little out of line with green, further out toward the edges of the
 		// frame, by the jolt (none at rest: then all three come from the same place).
 		const at = uv();
-		const apart = at.sub(0.5).mul(jolt.mul(JOLT.fringe));
+		const apart = at.sub(0.5).mul(fringe.mul(JOLTED.fringe));
 		const parted = vec3(color.sample(at.add(apart)).r, color.g, color.sample(at.sub(apart)).b);
 
 		this.full = new THREE.RenderPipeline(renderer);
 		this.full.outputColorTransform = false;
-		this.full.outputNode = finish(parted.add(glow.rgb));
+		this.full.outputNode = finish(inPlace(parted).add(glow.rgb), inPlace);
 		this.lean = new THREE.RenderPipeline(renderer);
 		this.lean.outputColorTransform = false;
-		this.lean.outputNode = finish(parted);
+		this.lean.outputNode = finish(parted, (own) => own);
 	}
 
 	/** Draw the frame. */
 	render(): void {
 		(this.bloomOn ? this.full : this.lean).render();
+	}
+
+	/** Have every shader the scene needs built for the picture it's drawn into (the warm-up). */
+	async compile(): Promise<void> {
+		await this.scenePass.compileAsync(this.renderer);
 	}
 
 	/** Draw a frame through both pipelines, so neither builds anything later (the warm-up). */
@@ -244,9 +351,10 @@ export class Grade {
 		this.blow.value = Math.max(this.blow.value, Math.min(1, strength));
 	}
 
-	/** A blow jolts the picture (strength 0..1): the lens parts the colours and the exposure kicks, for a moment. */
-	jolted(strength: number): void {
-		this.jolt.value = Math.max(this.jolt.value, Math.min(1, strength));
+	/** How far the lens is jolted this frame, 0..1 each: the colours parted, and the exposure up (see `Jolt`). */
+	jolted(fringe: number, lift: number): void {
+		this.fringe.value = fringe;
+		this.lift.value = lift;
 	}
 
 	/** What a heavy blow is doing to the picture, or nothing (call each frame, with where it is on the picture now). */
@@ -265,10 +373,14 @@ export class Grade {
 		blown.negative.value = s.negative ? 1 : 0;
 	}
 
-	/** Ease the blow's darkening and jolt back (call each frame with the game's seconds). */
+	/** Draw a line round each of them in their side's colour, or don't (only a uniform). */
+	outlined(on: boolean): void {
+		this.lined.value = on ? 1 : 0;
+	}
+
+	/** Ease the blow's darkening back (call each frame, with real seconds: slow motion doesn't draw it out). */
 	step(dt: number): void {
 		this.blow.value *= Math.exp(-6 * dt);
-		this.jolt.value *= Math.exp(-JOLT.fade * dt);
 	}
 
 	/** Set from the graphics setting: bloom and full grain on the higher ones. */
@@ -285,17 +397,31 @@ function asSeen(hex: number, out: THREE.Vector3): void {
 
 /** Is this one of the fighters, by the alpha they're drawn with (0..1: see `FIGHTER`)? */
 function who(alpha: THREE.Node<"float">): THREE.Node<"float"> {
-	return smoothstep(0.2, 0.8, alpha.sub(1).div(FIGHTER - 1));
+	return smoothstep(
+		0.2,
+		0.8,
+		alpha
+			.abs()
+			.sub(1)
+			.div(FIGHTER - 1),
+	);
 }
 
-/** How hard a blow jolts the picture, at its strongest. */
-const JOLT = {
+/** How many times over each pixel at an edge is looked at, to smooth it (four is what every graphics card has). */
+const SMOOTHED = 4;
+
+/**
+ * The most that anything glows for (a lit lamp is about 6). The low sun in a puddle is a thousand times that, and the
+ * glow off it stood over whoever was fighting in front of it.
+ */
+const GLARE = 8;
+
+/** How hard the lens is jolted, at its strongest. */
+const JOLTED = {
 	/** How far the colours part at the very corners of the frame (a share of the picture's size from its middle). */
-	fringe: 0.022,
+	fringe: 0.012,
 	/** How much the exposure kicks up. */
-	exposure: 0.16,
-	/** How fast it dies away (1/s). */
-	fade: 11,
+	exposure: 0.12,
 };
 
 /** The tint as a multiplier that keeps brightness: its brightest channel 1, the others below. */

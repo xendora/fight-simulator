@@ -5,7 +5,17 @@ import { DAMAGE, units } from "../src/content/damage";
 import { type FighterDef, heroes, type Moveset } from "../src/content/fighters";
 import { FLOW, SPRINT } from "../src/content/flow";
 import { opponentDef, ROSTER } from "../src/content/ladder";
-import { type ComboPath, comboPaths, hasMove, MOVES, type MoveId, STARTERS } from "../src/content/moves";
+import {
+	type ComboPath,
+	comboPaths,
+	hasMove,
+	LIGHT_STOP,
+	MOVES,
+	MOVESETS,
+	type MoveId,
+	STARTERS,
+	startersOf,
+} from "../src/content/moves";
 import { runBoost } from "../src/sim/combat";
 import { INTACT } from "../src/sim/destruction";
 import type { SimEvent } from "../src/sim/events";
@@ -15,10 +25,10 @@ import { Sim } from "../src/sim/sim";
 import { type Attacker, duel, play, RUNWAY } from "./support/strings";
 
 /**
- * The strikes that land with something other than a fist or a foot: the
- * running ones (Battering Ram, Comet Knee), the close ones every hero has
- * (Ram's Head, Turning Elbow, Rising Knee, Anvil Elbow), and each hero's own
- * (Basalt's Avalanche and Stone Brow, Kestrel's Twin Comet and Scissor Knee).
+ * Off a run (Battering Ram, Comet Knee), and each hero's own strikes: the
+ * way in each of them has (Talon and Osprey, Rush Elbow and Headstone, Lunge
+ * and Side Kick), what follows it, and their hardest blows (Scissor Knee and
+ * Twin Comet, Avalanche and Stone Brow, Nightfall and Long Shadow).
  */
 
 const sims: Sim[] = [];
@@ -59,11 +69,10 @@ function run(sim: Sim, ticks: number, p1: (t: number) => InputFrame, p2: (t: num
 /** Sprint toward +x (Dodge held, the stick pushed) for so many ticks. */
 const sprintFor = (sim: Sim, ticks: number) => run(sim, ticks, () => makeInput(1, 0, Button.Dodge));
 
-/** A string from the move list, by its inputs: where two heroes have one of their own on the same ones, this hero's. */
+/** A string from the move list, by its inputs: this hero's (the same presses are another string for the next hero). */
 function path(inputs: string, set?: Moveset): ComboPath {
-	const named = comboPaths().filter((c) => c.inputs === inputs);
-	const p = named.find((c) => c.only === set) ?? named[0];
-	if (!p) throw new Error(`no string ${inputs}`);
+	const p = comboPaths(set).find((c) => c.inputs === inputs);
+	if (!p) throw new Error(`no string ${inputs} for ${set}`);
 	return p;
 }
 const setOf = (hero: Attacker) => heroes().find((h) => h.name === hero)?.moveset;
@@ -115,9 +124,9 @@ describe("striking off a run", () => {
 			// Walking at them, then toward + the button.
 			run(sim, 40, () => makeInput(1, 0, 0));
 			const events = run(sim, 2, (t) => makeInput(1, 0, t === 0 ? button : 0));
-			expect(of(events, "attack").map((e) => e.move)).toEqual([STARTERS.ground[name].toward]);
+			expect(of(events, "attack").map((e) => e.move)).toEqual([startersOf("kestrel").ground[name].toward]);
 		}
-		expect(STARTERS.ground.Punch.toward).toBe("rushElbow");
+		expect(startersOf("kestrel").ground.Punch.toward).toBe("talon");
 	});
 
 	it("is ordinary again once the run is lost", async () => {
@@ -131,7 +140,7 @@ describe("striking off a run", () => {
 		// A moment after stopping, still the running strike...
 		expect(await pressAfter(SPRINT.keep - 4)).toBe(STARTERS.run.Punch);
 		// ...and once the run is gone, the ordinary one.
-		expect(await pressAfter(SPRINT.keep)).toBe(STARTERS.ground.Punch.neutral);
+		expect(await pressAfter(SPRINT.keep)).toBe(startersOf("kestrel").ground.Punch.neutral);
 	});
 
 	it("in the air off a run, it's the air strike (carrying the run)", async () => {
@@ -180,15 +189,18 @@ describe("striking off a run", () => {
 		expect(of(events, "chargeStart")).toHaveLength(1);
 	});
 
-	it("Battering Ram carries the run's damage; Ram's Head after it doesn't get the run again", async () => {
-		for (const attacker of ["Kestrel", "Basalt"] as const) {
+	it("Battering Ram carries the run's damage; what follows it doesn't get the run again", async () => {
+		for (const [attacker, next] of [
+			["Basalt", "ramsHead"],
+			["Vesper", "riposte"],
+		] as const) {
 			const { sim, events } = await perform(attacker, "run P P", 2);
 			const [me] = sim.fighters;
 			const hits = of(events, "hit").filter((h) => h.attacker === 0);
 			expect(
 				hits.map((h) => h.move),
 				attacker,
-			).toEqual(["batteringRam", "ramsHead"]);
+			).toEqual(["batteringRam", next]);
 			const [ram, head] = hits as [Hit, Hit];
 			expect(ram.runUp).toBeGreaterThan(0);
 			expect(ram.damage).toBe(
@@ -196,7 +208,7 @@ describe("striking off a run", () => {
 			);
 			expect(head.runUp).toBeUndefined();
 			expect(head.counter).toBe(false);
-			expect(head.damage).toBe(Math.round(units(MOVES.ramsHead.damage) * me.def.power));
+			expect(head.damage).toBe(Math.round(units(MOVES[next].damage) * me.def.power));
 		}
 	});
 
@@ -263,7 +275,7 @@ describe("the close strikes", () => {
 	});
 
 	it("Ram's Head leaves them on their feet in a long stagger, still in reach", async () => {
-		for (const attacker of ["Kestrel", "Basalt"] as const) {
+		for (const attacker of ["Basalt"] as const) {
 			for (const inputs of ["→P P P", "run P P"]) {
 				const sim = await duel(inputs.startsWith("run") ? 2 + RUNWAY : 1.3, attacker);
 				const [me, them] = sim.fighters;
@@ -273,7 +285,7 @@ describe("the close strikes", () => {
 				let farthest = 0;
 				let stagger = 0;
 				let worn = 1;
-				play(sim, path(inputs), 0, inputs.startsWith("run") ? 2 : 0, (events) => {
+				play(sim, path(inputs, "basalt"), 0, inputs.startsWith("run") ? 2 : 0, (events) => {
 					t++;
 					const head = of(events, "hit").find((h) => h.move === "ramsHead");
 					if (head) {
@@ -298,7 +310,7 @@ describe("the close strikes", () => {
 	});
 
 	it("Turning Elbow floors them on a hit", async () => {
-		for (const attacker of ["Kestrel", "Basalt"] as const) {
+		for (const attacker of ["Basalt"] as const) {
 			const { ticks } = await perform(attacker, "P P K P");
 			const at = ticks.findIndex((e) => of(e, "hit").some((h) => h.move === "turningElbow"));
 			expect(at, attacker).toBeGreaterThanOrEqual(0);
@@ -309,7 +321,7 @@ describe("the close strikes", () => {
 	});
 
 	it("Turning Elbow on a guard leaves its fighter free to act before the one blocking", async () => {
-		for (const attacker of ["Kestrel", "Basalt"] as const) {
+		for (const attacker of ["Basalt"] as const) {
 			const sim = await duel(1.3, attacker);
 			const [me, them] = sim.fighters;
 			// Already holding block well before the string (pressing it as the first blow comes in would parry it).
@@ -325,7 +337,7 @@ describe("the close strikes", () => {
 			let t = 0;
 			const step = sim.step.bind(sim);
 			sim.step = (inputs) => step([inputs[0], makeInput(0, 0, Button.Block)]);
-			play(sim, path("P P K P"), 0, 0, (events) => {
+			play(sim, path("P P K P", "basalt"), 0, 0, (events) => {
 				t++;
 				if (of(events, "block").some((b) => b.move === "turningElbow")) blocked = t;
 				if (blocked < 0) return;
@@ -345,8 +357,8 @@ describe("the close strikes", () => {
 		}
 	});
 
-	it("Anvil Elbow drives a swept body down into a knockdown, not away", async () => {
-		for (const attacker of ["Kestrel", "Basalt"] as const) {
+	it("Anvil Elbow drives someone folded over a stamp down into a knockdown, not away", async () => {
+		for (const attacker of ["Basalt"] as const) {
 			const { sim, ticks } = await perform(attacker, "←K P");
 			const [me, them] = sim.fighters;
 			const at = ticks.findIndex((e) => of(e, "hit").some((h) => h.move === "anvilElbow"));
@@ -362,15 +374,124 @@ describe("the close strikes", () => {
 	});
 
 	it("Rising Knee launches, and Comet Knee off a run does too", async () => {
-		for (const attacker of ["Kestrel", "Basalt"] as const) {
-			for (const [inputs, move] of [
-				["←P K", "risingKnee"],
-				["run K", "cometKnee"],
-			] as const) {
-				const { events } = await perform(attacker, inputs, 2);
-				const hit = of(events, "hit").find((h) => h.move === move);
-				expect(hit?.launch, `${attacker} ${inputs}`).toBe(true);
+		for (const [attacker, inputs, move] of [
+			["Kestrel", "←P K", "risingKnee"],
+			["Kestrel", "run K", "cometKnee"],
+			["Basalt", "run K", "cometKnee"],
+			["Vesper", "run K", "cometKnee"],
+		] as const) {
+			const { events } = await perform(attacker, inputs, 2);
+			const hit = of(events, "hit").find((h) => h.move === move);
+			expect(hit?.launch, `${attacker} ${inputs}`).toBe(true);
+		}
+	});
+});
+
+describe("the ways in", () => {
+	/** How far off this strike still catches someone standing still, thrown from where they stand (metres). */
+	async function reaches(attacker: Attacker, id: MoveId): Promise<number> {
+		const inputs = comboPaths(setOf(attacker)).find((p) => p.context === "ground" && p.moves[0] === id)?.inputs;
+		if (!inputs) throw new Error(`${attacker} can't start with ${id}`);
+		let far = 0;
+		for (let gap = 1.2; gap < 5; gap += 0.1) {
+			const sim = await duel(gap, attacker);
+			const press = inputs.split(" ")[0] as string;
+			const way = press.startsWith("→") ? 1 : press.startsWith("←") ? -1 : 0;
+			const button = press.endsWith("P") ? Button.Punch : Button.Kick;
+			const events = run(sim, 40, (t) => (t === 0 ? makeInput(way, 0, button) : NEUTRAL));
+			expect(of(events, "attack")[0]?.move).toBe(id);
+			if (of(events, "hit").length > 0) far = gap;
+		}
+		return far;
+	}
+	const inWith = (set: Moveset) => startersOf(set).ground;
+
+	it("Kestrel's is the quickest, Basalt's comes on through a light blow, and Vesper's gets there from furthest off", async () => {
+		const [k, b, v] = MOVESETS.map((set) => MOVES[inWith(set).Punch.toward]) as [
+			(typeof MOVES)[MoveId],
+			(typeof MOVES)[MoveId],
+			(typeof MOVES)[MoveId],
+		];
+		expect([k.id, b.id, v.id]).toEqual(["talon", "rushElbow", "lunge"]);
+		expect(k.startup).toBeLessThan(Math.min(b.startup, v.startup));
+		expect(b.hitStop).toBeGreaterThan(LIGHT_STOP);
+		expect(Math.max(k.hitStop, v.hitStop)).toBeLessThanOrEqual(LIGHT_STOP);
+		// (A hero's kick that way is slower and heavier than their punch; and none of the three is another's.)
+		for (const set of MOVESETS) {
+			const { Punch, Kick } = inWith(set);
+			expect(MOVES[Kick.toward].startup, set).toBeGreaterThanOrEqual(MOVES[Punch.toward].startup);
+			expect(MOVES[Kick.toward].opens, set).toBe("risky");
+		}
+	});
+
+	it("Vesper has half a metre on the others with the front kick everybody starts with, and as much on the way in", async () => {
+		const kick = await Promise.all(
+			(["Kestrel", "Basalt", "Vesper"] as const).map((a) => reaches(a, inWith(setOf(a) as Moveset).Kick.neutral)),
+		);
+		const lunge = await Promise.all(
+			(["Kestrel", "Basalt", "Vesper"] as const).map((a) => reaches(a, inWith(setOf(a) as Moveset).Punch.toward)),
+		);
+		expect(kick[2] as number, `front kick: ${kick}`).toBeGreaterThan(
+			Math.max(kick[0] as number, kick[1] as number) + 0.4,
+		);
+		expect(lunge[2] as number, `→P: ${lunge}`).toBeGreaterThan(Math.max(lunge[0] as number, lunge[1] as number) + 0.4);
+	});
+
+	it("Talon gets there under a jab's worth of time after it, and leaves them near enough for the flurry", async () => {
+		const { events } = await perform("Kestrel", "→P P", 1.6);
+		const hits = of(events, "hit").map((h) => h.move);
+		expect(hits).toEqual(["talon", ...Array(MOVES.mantisFlurry.hits ?? 1).fill("mantisFlurry")]);
+	});
+
+	it("Osprey, Windhover and Headstone put them off their feet: away, up, and down", async () => {
+		const leaves = async (attacker: Attacker, inputs: string, move: MoveId) => {
+			const { ticks, sim } = await perform(attacker, inputs, 1.5);
+			const hit = of(ticks.flat(), "hit").find((h) => h.move === move) as Hit;
+			expect(hit, `${attacker} ${inputs}`).toBeDefined();
+			const [me, them] = sim.fighters;
+			return { hit, gone: Math.hypot(them.pos.x - me.pos.x, them.pos.z - me.pos.z), events: ticks.flat() };
+		};
+		const away = await leaves("Kestrel", "→K", "osprey");
+		const down = await leaves("Basalt", "→K", "headstone");
+		expect(away.hit.launch).toBe(true);
+		expect(MOVES.windhover.knockback[1]).toBeGreaterThan(2 * MOVES.osprey.knockback[1]);
+		expect(away.gone).toBeGreaterThan(down.gone + 1);
+		expect(of(down.events, "knockdown").filter((k) => k.who === 1)).toHaveLength(1);
+		expect(MOVES.headstone.pins).toBe(true);
+	});
+
+	it("Windhover takes him up over them and back, and Ricochet is there out of the top of it", async () => {
+		const sim = await duel(1.3, "Kestrel");
+		const [me] = sim.fighters;
+		const from = me.pos.x;
+		let high = 0;
+		let back = 0;
+		const events: SimEvent[] = [];
+		play(sim, path("←K K", "kestrel"), 0, 0, (e) => {
+			events.push(...e);
+			if (me.action.move === "windhover") {
+				high = Math.max(high, me.pos.y);
+				back = Math.max(back, from - me.pos.x);
 			}
+		});
+		expect(high).toBeGreaterThan(0.5);
+		expect(back).toBeGreaterThan(0.2);
+		expect(of(events, "attack").map((e) => e.move)).toEqual(["windhover", "ricochet"]);
+		expect(of(events, "hit").map((h) => h.move)).toEqual(["windhover", "ricochet"]);
+	});
+
+	it("Keystone and Bedrock are heavy ones, and leave them where Basalt's next reaches them", async () => {
+		for (const id of ["rushElbow", "keystone", "bedrock", "headstone"] as const)
+			expect(MOVES[id].hitStop, id).toBeGreaterThan(LIGHT_STOP);
+		for (const [inputs, moves] of [
+			["→P P K", ["rushElbow", "keystone", "headstone"]],
+			["←K K", ["bedrock", "headstone"]],
+		] as const) {
+			const { events } = await perform("Basalt", inputs, 1.5);
+			expect(
+				of(events, "hit").map((h) => h.move),
+				inputs,
+			).toEqual(moves);
 		}
 	});
 });
@@ -384,30 +505,44 @@ describe("each hero's own", () => {
 		],
 		kestrel: [
 			{ inputs: "run K K", move: "twinComet" },
-			{ inputs: "run P P K", move: "scissorKnee" },
-			{ inputs: "→P P P K", move: "scissorKnee" },
+			{ inputs: "run P P K K", move: "scissorKnee" },
+			{ inputs: "→P P K K", move: "scissorKnee" },
 			{ inputs: "←P K K", move: "scissorKnee" },
 		],
 		vesper: [
-			{ inputs: "run P P K", move: "nightfall" },
+			{ inputs: "run P P P K", move: "nightfall" },
 			{ inputs: "→P P P K", move: "nightfall" },
+			{ inputs: "←P K", move: "nightfall" },
 			{ inputs: "run P K", move: "longShadow" },
 		],
 	};
-	const named: Record<Moveset, Attacker> = { kestrel: "Kestrel", basalt: "Basalt", vesper: "Vesper" };
 
-	it("are the hardest single blows there are, and only theirs", () => {
+	it("have the hardest single blows there are among them, and only theirs", () => {
 		for (const [set, list] of Object.entries(own)) {
 			for (const { move } of list) {
 				expect(MOVES[move].only).toBe(set);
 				expect(MOVES[move].damage).toBe(DAMAGE.heaviest);
 			}
 		}
+		// (And nothing as hard is everybody's.)
+		const hardest = (Object.keys(MOVES) as MoveId[]).filter((id) => MOVES[id].damage === DAMAGE.heaviest);
+		expect(new Set(hardest)).toEqual(new Set(Object.values(own).flatMap((l) => l.map((o) => o.move))));
 		expect(heroes().map((h) => h.moveset)).toEqual(["kestrel", "basalt", "vesper"]);
 		expect(hasMove("basalt", "avalanche")).toBe(true);
 		expect(hasMove("kestrel", "avalanche")).toBe(false);
-		expect(hasMove(undefined, "avalanche")).toBe(false);
-		expect(hasMove(undefined, "ramsHead")).toBe(true);
+		for (const set of MOVESETS) expect(hasMove(set, "hook"), set).toBe(true);
+	});
+
+	it("are about a third of what there is for each of them, nine a hero, and no strike is left to nobody", () => {
+		const mine = MOVESETS.map((set) => (Object.keys(MOVES) as MoveId[]).filter((id) => MOVES[id].only === set));
+		for (const [i, set] of MOVESETS.entries()) {
+			const all = (Object.keys(MOVES) as MoveId[]).filter((id) => hasMove(set, id));
+			expect(
+				(mine[i] as MoveId[]).filter((id) => hasMove(set, id)),
+				set,
+			).toHaveLength(9);
+			expect(9 / all.length, set).toBeGreaterThan(0.25);
+		}
 	});
 
 	it.each([
@@ -422,14 +557,17 @@ describe("each hero's own", () => {
 		}
 	});
 
-	it("come on the end of the same string for each of them, and from standing never on one button alone", () => {
-		const ends = (set: Moveset) => path("→P P P K", set).moves.at(-1);
-		expect([ends("basalt"), ends("kestrel"), ends("vesper")]).toEqual(["avalanche", "scissorKnee", "nightfall"]);
-		// (Whoever only ever presses Punch, or only Kick, gets everyone's strikes and not these.)
+	it("the hardest come on the end of a string, and from standing never on one button alone", () => {
+		// (Whoever only ever presses Punch, or only Kick, never gets one of these.)
+		let seen = 0;
 		for (const p of comboPaths()) {
-			if (!p.only || p.context !== "ground") continue;
-			expect(/P/.test(p.inputs) && /K/.test(p.inputs), p.inputs).toBe(true);
+			const at = p.moves.findIndex((m) => MOVES[m].damage === DAMAGE.heaviest);
+			if (at < 0) continue;
+			seen++;
+			expect(at, p.inputs).toBe(p.moves.length - 1);
+			if (p.context === "ground") expect(/P/.test(p.inputs) && /K/.test(p.inputs), p.inputs).toBe(true);
 		}
+		expect(seen).toBeGreaterThan(8);
 	});
 
 	it.each([
@@ -440,25 +578,18 @@ describe("each hero's own", () => {
 		["Vesper", "kestrel"],
 		["Vesper", "basalt"],
 	] as const)("%s pressing %s's gets nothing of them", async (attacker, theirs) => {
-		for (const { inputs, move } of own[theirs]) {
-			const { moves, events } = await perform(attacker, inputs, 2);
-			const why = `${attacker} ${inputs}`;
-			expect(moves, why).not.toContain(move);
-			// The string up to it comes out as it would; what the last press does after is a fresh start, if anything.
-			// (Or, where they have one of their own on the same presses, that.)
-			const before = path(inputs, theirs).moves.slice(0, -1);
-			expect(moves.slice(0, before.length), why).toEqual(before);
-			const next = moves[before.length];
-			if (next !== undefined) {
-				const starters: MoveId[] = [...Object.values(STARTERS.ground.Punch), ...Object.values(STARTERS.ground.Kick)];
-				const set = (Object.keys(named) as Moveset[]).find((k) => named[k] === attacker) as Moveset;
-				const mine = own[set].find((o) => o.inputs === inputs)?.move;
-				expect(mine ? [mine] : starters, why).toContain(next);
-			}
-			expect(
-				of(events, "hit").map((h) => h.move),
-				why,
-			).not.toContain(move);
+		const set = setOf(attacker) as Moveset;
+		// (Every string of theirs with one of their own in it, pressed as they'd press it.)
+		for (const p of comboPaths(theirs).filter((q) => q.only && (q.context === "ground" || q.context === "run"))) {
+			const running = p.context === "run";
+			const sim = await duel(running ? 2 + RUNWAY : 1.3, attacker);
+			const moves: MoveId[] = [];
+			play(sim, p, 0, running ? 2 : 0, (events) => {
+				for (const e of of(events, "attack")) if (e.who === 0) moves.push(e.move);
+			});
+			const why = `${attacker} ${p.inputs}: ${moves}`;
+			expect(moves.length, why).toBeGreaterThan(0);
+			for (const m of moves) expect(hasMove(set, m), why).toBe(true);
 		}
 	});
 
@@ -473,7 +604,7 @@ describe("each hero's own", () => {
 		// And in a fight: Stone Brow after a front kick.
 		const sim = await apart(1.3, onBasalt);
 		const events: SimEvent[] = [];
-		play(sim, path("K P"), 0, 0, (e) => events.push(...e));
+		play(sim, path("K P", "basalt"), 0, 0, (e) => events.push(...e));
 		expect(of(events, "attack").map((e) => e.move)).toEqual(["frontKick", "stoneBrow"]);
 	});
 });

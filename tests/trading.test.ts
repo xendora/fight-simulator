@@ -1,7 +1,9 @@
 import { afterEach, describe, expect, it } from "vitest";
 import { testArena } from "../src/content/arena";
+import { heroes } from "../src/content/fighters";
 import { CLASH, DUCK, FLOW, PARRY } from "../src/content/flow";
 import { hasMove, MOVES, type MoveId, totalFrames } from "../src/content/moves";
+import { stringsFor } from "../src/sim/ai/hands";
 import { PARRY_TAP } from "../src/sim/combat";
 import type { SimEvent } from "../src/sim/events";
 import { setAction } from "../src/sim/fighter";
@@ -142,6 +144,82 @@ describe("parrying", () => {
 	});
 });
 
+describe("parrying from behind a guard", () => {
+	/** Every string anyone has on the ground, of two blows or more. */
+	const strings = heroes().flatMap((h) =>
+		stringsFor(h.moveset)
+			.ground.filter((p) => p.moves.length >= 2)
+			.map((p) => ({ hero: h, inputs: p.inputs.split(" ") })),
+	);
+
+	/**
+	 * Player 1 plays a string as fast as it goes into someone whose Block is held on ticks `held` says yes to (told
+	 * how long since the first blow was blocked: null before that). When each blow came, from the first; and which
+	 * was parried (0: none).
+	 */
+	async function into({ hero, inputs }: (typeof strings)[number], held: (since: number | null) => boolean) {
+		const arena = testArena();
+		arena.spawns = [
+			{ x: -0.65, y: 0, z: 0 },
+			{ x: 0.65, y: 0, z: 0 },
+		];
+		const all = heroes();
+		const sim = await Sim.create({ arena, fighters: [hero, hero === all[0] ? all[1] : all[0]] });
+		const [me, them] = sim.fighters;
+		const guard = makeInput(0, 0, Button.Block);
+		for (let t = 0; t < 20; t++) sim.step([NEUTRAL, guard]);
+		sim.drainEvents();
+		const came: number[] = [];
+		let parried = 0;
+		let next = 0;
+		let press = 0;
+		for (let t = 0; t < 160 && parried === 0; t++) {
+			const token = inputs[next];
+			let mine = NEUTRAL;
+			if (token !== undefined && (next === 0 || me.action.kind === "attack")) {
+				const way = token.startsWith("→") ? 1 : token.startsWith("←") ? -1 : 0;
+				const d = Math.hypot(them.pos.x - me.pos.x, them.pos.z - me.pos.z);
+				const [x, z] = [(way * (them.pos.x - me.pos.x)) / d, (way * (them.pos.z - me.pos.z)) / d];
+				mine = makeInput(x, z, press++ % 2 === 0 ? (token.endsWith("P") ? Button.Punch : Button.Kick) : 0);
+			}
+			sim.step([mine, held(came[0] === undefined ? null : t - came[0]) ? guard : NEUTRAL]);
+			for (const e of sim.drainEvents()) {
+				if (e.type === "attack" && e.who === 0) {
+					next++;
+					press = 0;
+				} else if ((e.type === "hit" || e.type === "block") && e.attacker === 0) came.push(t);
+				else if (e.type === "parry") parried = came.length + 1;
+			}
+		}
+		sim.dispose();
+		return { after: came.map((t) => t - (came[0] ?? 0)), parried };
+	}
+
+	it("one press of Block, in time and held on, parries the second blow of any string", async () => {
+		for (const s of strings) {
+			const second = (await into(s, () => true)).after[1] as number;
+			for (const ahead of [1, 4, 7]) {
+				const { parried } = await into(s, (t) => t === null || t >= second - ahead || (t < 2 && second - ahead > 3));
+				expect(parried, `${s.hero.name} ${s.inputs.join(" ")}, ${ahead} ticks ahead`).toBe(2);
+			}
+		}
+	});
+
+	it("but tapping away at it seldom does, whatever the rhythm", async () => {
+		// (Holding Block for the first blow, then tapping it for two ticks in every so many. It was nearly every string.)
+		for (const every of [3, 4, 6, 8, 10, 12]) {
+			let parried = 0;
+			let tried = 0;
+			for (const [n, s] of strings.entries()) {
+				const phase = Math.round(((n % 3) * every) / 3);
+				if ((await into(s, (t) => t === null || (t + phase) % every < 2)).parried > 0) parried++;
+				tried++;
+			}
+			expect(parried / tried, `a tap every ${every} ticks`).toBeLessThan(0.45);
+		}
+	});
+});
+
 describe("parrying out of the middle of a string", () => {
 	/** Player 1 plays jab, cross, hook, uppercut as fast as it goes; player 2 taps Block so many ticks after each of these blows (by number). */
 	async function string(tries: Record<number, number>) {
@@ -177,6 +255,8 @@ describe("parrying out of the middle of a string", () => {
 		const turned = of(events, "parry");
 		expect(turned).toHaveLength(1);
 		expect(turned[0]).toMatchObject({ victim: 1, move: "cross", reeling: true });
+		// (That press is spent: it's no guard put up again, and let go of too soon, once they're free.)
+		expect(events.some((e) => e.type === "parryWhiff")).toBe(false);
 	});
 
 	it("pressed too soon it runs out before the blow comes, and there's only one try a combo", async () => {

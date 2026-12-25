@@ -3,7 +3,7 @@ import { testArena } from "../src/content/arena";
 import { cityArena, type StructureDef } from "../src/content/city";
 import { units } from "../src/content/damage";
 import { type FighterDef, heroes } from "../src/content/fighters";
-import { MOBILITY, SPRINGBOARD } from "../src/content/flow";
+import { AIR_JUMP, MOBILITY, SPRINGBOARD } from "../src/content/flow";
 import { PLUMMET } from "../src/content/grabs";
 import { type AttackButton, comboPaths, MOVES, type MoveId } from "../src/content/moves";
 import { KNOCKDOWN, lyingOpen, MAX_AIR_MOVES, starterFor } from "../src/sim/combat";
@@ -261,7 +261,10 @@ describe("Skyward Elbow", () => {
 });
 
 describe("Stoop", () => {
-	/** Kestrel leaps (a 3.2 m jump) along `dir` and glides on, Jump held; Punch once `press` says. */
+	/**
+	 * Kestrel leaps (a 3.2 m jump) along `dir` and glides on, Jump held; Punch once `press` says. (His second jump
+	 * already gone: Jump in the air is that first, and a glide after it.)
+	 */
 	function glideAt(
 		sim: Sim,
 		dir: readonly [number, number],
@@ -275,6 +278,7 @@ describe("Stoop", () => {
 			220,
 			(t) => {
 				if (t < 48) return makeInput(0, 0, Button.Jump);
+				if (t === 49) me.airJumps = AIR_JUMP.most;
 				let buttons = t > 49 && pressed < 0 ? Button.Jump : 0;
 				if (pressed < 0 && me.gliding && press(me)) {
 					pressed = t;
@@ -688,9 +692,9 @@ describe("Plummet", () => {
 		expect(low).toBeLessThan(units(PLUMMET.damage + 0.25) * power);
 		expect(high).toBeGreaterThan(low + units(0.3) * power);
 		expect(high).toBeLessThanOrEqual(units(PLUMMET.damage + PLUMMET.most) * power + 1e-6);
-		// By the grabber's power.
+		// By the grabber's power (his isn't Kestrel's).
 		const heavy = await landing(1, "Basalt");
-		expect(BASALT.power).toBeGreaterThan(KESTREL.power);
+		expect(BASALT.power).not.toBe(KESTREL.power);
 		// (Health points are whole: within a point or so.)
 		expect(Math.abs(heavy / BASALT.power - low / KESTREL.power)).toBeLessThan(1.5);
 	});
@@ -745,13 +749,14 @@ describe("Plummet", () => {
 
 	it("in the city, driven down from high enough onto a floor slab, they go through it", async () => {
 		// (A room is 2.7 m from floor to ceiling: caught in one, nobody is driven down fast enough to go
-		// through its floor. From over the roof, they are: through the roof, and on through the floor below.)
+		// through its floor. From over the roof, they are: through the roof, and on through the floor below. Clear of the
+		// hut at the head of the stairs, and the tank.)
 		const city = cityArena();
 		const apartments = city.structures.find((s) => s.name === "Apartments") as StructureDef;
 		const floors = apartments.inside?.floors as readonly number[];
 		const top = floors[floors.length - 1] as number;
 		const roof = apartments.height;
-		const sim = await place([16.2, -17, roof], [17.1, -17, roof], true);
+		const sim = await place([20.2, -20.5, roof], [21.1, -20.5, roof], true);
 		const d = sim.destruction;
 		if (!d) throw new Error("no city");
 		const [g, v] = sim.fighters;

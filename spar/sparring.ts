@@ -1,12 +1,14 @@
 import { Animator } from "../src/anim/animator";
 import { Clearance } from "../src/anim/clearance";
+import { groundOf } from "../src/anim/groundOf";
+import { posePair, SKIN, standOn } from "../src/anim/pair";
 import { type Joints, newJoints } from "../src/anim/skeleton";
 import type { Difficulty } from "../src/content/ai";
 import type { ArenaDef } from "../src/content/arena";
 import { testArena } from "../src/content/arena";
-import { cityArena, startFor } from "../src/content/city";
+import { cityArena, isCity, startFor } from "../src/content/city";
 import { bodyScale, defaultPair, type FighterDef } from "../src/content/fighters";
-import { MOVES, type MoveId, STARTERS, type StrikePart } from "../src/content/moves";
+import { MOVES, type MoveId, STARTERS } from "../src/content/moves";
 import { MATCH } from "../src/match";
 import { FighterAI } from "../src/sim/ai/fighterAI";
 import type { SimEvent } from "../src/sim/events";
@@ -15,15 +17,13 @@ import { Button, type InputFrame } from "../src/sim/input";
 import { Sim } from "../src/sim/sim";
 import { DT } from "../src/sim/time";
 import { angleDelta } from "../src/sim/vec";
+import { airBetween, insideEachOther, turnOf } from "./touch";
 
 /**
  * Sparring: AI-vs-AI fights with no graphics, measuring how the combat
  * feels. Each problem found is noted with the seed and tick, so the moment
  * can be replayed and watched.
  */
-
-/** The drawing lifts the body by the character controller's skin; keep in step with render/fighterView.ts. */
-const SKIN = 0.02;
 
 export const FEEL = {
 	/** A hand or foot moving further than this in one tick (in the body's own frame) is a pop, not a motion. */
@@ -36,10 +36,12 @@ export const FEEL = {
 	turnSnap: 0.3,
 	/** No attack from either for this long is a lull (ticks). */
 	lull: 150,
-	/** A striking hand or foot further than this from the body it hit is a hit that didn't touch (metres). */
-	contactGap: 0.25,
-	/** Two bodies closer than this (torso to torso) are drawn inside each other (metres). */
-	overlap: 0.32,
+	/** What struck this near the body it hit (one surface to the other, metres) is touching it... */
+	touch: 0.01,
+	/** ...and further off than this, it's a hit on nobody. */
+	contactGap: 0.15,
+	/** One body's middle further than this into the other's is drawn inside it (metres). */
+	overlap: 0.03,
 	/** Pushing the stick this long without getting anywhere is stuck (ticks). */
 	stuck: 60,
 	/** After a hit, the victim's head and chest should move at least this much within the reaction window (metres). */
@@ -81,6 +83,8 @@ export interface MatchResult {
 	snaps: Moment[];
 	drops: Moment[];
 	gaps: Moment[];
+	/** Every strike that landed or was blocked, and the air there was between it and them at its nearest (see `airBetween`). */
+	touches: { move: MoveId; blocked: boolean; air: number }[];
 	overlaps: Moment[];
 	stuck: Moment[];
 	flatHits: Moment[];
@@ -113,16 +117,8 @@ const LIMBS = ["fistL", "fistR", "ankleL", "ankleR", "elbowL", "elbowR", "kneeL"
 const CORE = ["head", "chest", "pelvis"] as const;
 const TORSO = ["pelvis", "abs", "chest", "head"] as const;
 const ALL = [...LIMBS, ...TORSO] as const;
-/** The joints that stand for each part a strike lands with (either side's). */
-const STRIKERS: Readonly<Record<StrikePart, readonly (keyof Joints)[]>> = {
-	fist: ["fistL", "fistR"],
-	foot: ["ankleL", "ankleR"],
-	elbow: ["elbowL", "elbowR"],
-	knee: ["kneeL", "kneeR"],
-	head: ["head"],
-	shoulder: ["shoulderL", "shoulderR"],
-};
-const SHOULDERS = ["shoulderL", "shoulderR"] as const;
+/** The rest of what a body's surface is worked out from (see `airBetween`). */
+const REST = ["neck", "shoulderL", "shoulderR", "foreL", "foreR", "hipL", "hipR"] as const;
 /** Being hit, launched, dazed: the first frames snap on purpose. */
 const REACTIONS = new Set([
 	"hitstun",
@@ -146,6 +142,8 @@ const HANDS_ON = new Set([
 	"takedown",
 	"headbutt",
 	"knees",
+	"vice",
+	"farewell",
 	"drive",
 	"legSmash",
 	"pounceMount",
@@ -170,14 +168,16 @@ const butting = (f: Readonly<FighterState>) => {
 const MOUNTED: ReadonlySet<MoveId> = new Set(Object.values(STARTERS.mount));
 
 type P = { x: number; y: number; z: number };
+type Walled = { on?: FighterState["action"]["wall"]; for: number };
 
-function toWorld(j: P, f: Readonly<FighterState>, shift: P): P {
+/** `down`: how low the ground there has them, on a road. */
+function toWorld(j: P, f: Readonly<FighterState>, shift: P, down: number): P {
 	const c = Math.cos(f.facing);
 	const s = Math.sin(f.facing);
 	const k = bodyScale(f.def);
 	return {
 		x: f.pos.x + shift.x + (j.x * c + j.z * s) * k,
-		y: f.pos.y - SKIN + shift.y + j.y * k,
+		y: f.pos.y - SKIN + down + shift.y + j.y * k,
 		z: f.pos.z + shift.z + (-j.x * s + j.z * c) * k,
 	};
 }
@@ -206,16 +206,18 @@ export async function spar(o: SparOptions): Promise<MatchResult> {
 	const ais = [new FighterAI(o.seed * 7 + 1, levels[0], sim), new FighterAI(o.seed * 13 + 5, levels[1], sim)] as const;
 	const maxTicks = o.maxTicks ?? 60 * 120;
 	const feel = o.feel ?? false;
-	const animators = [new Animator(), new Animator()];
+	const animators = [new Animator(), new Animator()] as const;
 	const clearance = feel ? new Clearance(arena, sim.destruction ?? undefined, sim.props ?? undefined) : null;
+	const ground = feel && isCity(arena) ? groundOf(arena) : null;
+	if (clearance) clearance.ground = ground;
 	const joints = [newJoints(), newJoints()];
 	const prevWorld: (Record<string, P> | null)[] = [null, null];
 	const prevStep: Record<string, number>[] = [{}, {}];
-	const contacts: { a: 0 | 1; v: 0 | 1; point: P; left: number; best: number; move: string; kind: string }[] = [];
+	const contacts: { a: 0 | 1; v: 0 | 1; left: number; best: number; move: MoveId; kind: "hit" | "block" }[] = [];
 	const shift = [
 		{ x: 0, y: 0, z: 0 },
 		{ x: 0, y: 0, z: 0 },
-	];
+	] as const;
 
 	const r: MatchResult = {
 		seed: o.seed,
@@ -234,6 +236,7 @@ export async function spar(o: SparOptions): Promise<MatchResult> {
 		snaps: [],
 		drops: [],
 		gaps: [],
+		touches: [],
 		overlaps: [],
 		stuck: [],
 		flatHits: [],
@@ -250,7 +253,11 @@ export async function spar(o: SparOptions): Promise<MatchResult> {
 		`${f.action.kind}${f.action.move ? `:${f.action.move}` : ""}${f.action.finish ? `:${f.action.finish}` : ""}@${f.action.frame}`;
 
 	let lastAttack = 0;
-	const lastMoved = [0, 0];
+	/** How far each moved in its last two ticks, the later first (m). */
+	const lastMoved: [number, number][] = [
+		[0, 0],
+		[0, 0],
+	];
 	/** Each fighter's hit-stop as the last tick ended (more than 0: frozen through this one). */
 	const stopped = [0, 0];
 	const lastTurn = [0, 0];
@@ -267,6 +274,8 @@ export async function spar(o: SparOptions): Promise<MatchResult> {
 	/** Hits whose reaction is being watched: victim, the pose before, ticks left. */
 	const watching: { v: 0 | 1; before: P[]; left: number; sample: ImpactSample; peak: number }[] = [];
 	const prevAction: (FighterState["action"] | null)[] = [null, null];
+	/** The wall each has been flung into, and ticks since. */
+	const walled: [Walled, Walled] = [{ for: 0 }, { for: 0 }];
 
 	for (let t = 0; t < maxTicks; t++) {
 		const [f0, f1] = sim.fighters;
@@ -340,7 +349,14 @@ export async function spar(o: SparOptions): Promise<MatchResult> {
 				(r.used[e.who] as Record<string, number>)[e.move] =
 					((r.used[e.who] as Record<string, number>)[e.move] ?? 0) + 1;
 			}
-			if (e.type === "grab" || e.type === "pounce" || e.type === "stomp" || e.type === "propThrow") {
+			if (e.type === "propThrow" && e.kicked) count("propKick");
+			if (
+				e.type === "grab" ||
+				e.type === "pounce" ||
+				e.type === "stomp" ||
+				e.type === "propThrow" ||
+				e.type === "swing"
+			) {
 				lastAttack = sim.tick;
 				const who = "who" in e ? (e.who as number) : -1;
 				if (who === 0 || who === 1)
@@ -375,12 +391,15 @@ export async function spar(o: SparOptions): Promise<MatchResult> {
 			// Teleports and snapped turns.
 			const turnedBefore = lastTurn[f.index] as number;
 			const moved = Math.hypot(f.pos.x - f.prevPos.x, f.pos.y - f.prevPos.y, f.pos.z - f.prevPos.z);
-			const before = lastMoved[f.index] as number;
+			// (How it was moving is the faster of its last two ticks: a stomp is brought up short by a floor for the tick it
+			// breaks it in, and then comes on down as fast as it was.)
+			const lately = lastMoved[f.index] as [number, number];
+			const before = Math.max(...lately);
 			// (Frozen in hit-stop, a body goes on afterwards as fast as it was going: how it was moving is
 			// what it was doing before the freeze. A dash that lands a hit is the one fast enough to show it.)
 			const frozen = (stopped[f.index] as number) > 0;
 			stopped[f.index] = f.hitStop;
-			if (!frozen) lastMoved[f.index] = moved;
+			if (!frozen) lastMoved[f.index] = [moved, lately[0]];
 			// A sudden leap, out of keeping with how it was moving (a fast swing or fall is fine).
 			if (moved > FEEL.snap && moved > 2.5 * Math.max(before, 0.04)) {
 				// (Knocked down or sent flying, the moment it happens: part of the impact, like a turn is.)
@@ -403,15 +422,18 @@ export async function spar(o: SparOptions): Promise<MatchResult> {
 
 		if (feel && clearance) {
 			const world: Record<string, P>[] = [{}, {}];
+			const poses = posePair(sim.fighters, animators, DT, shift, null, ground);
 			for (const f of sim.fighters) {
 				const i = f.index;
-				const pose = (animators[i] as Animator).update(f, 1, DT);
-				const at = { x: f.pos.x, y: f.pos.y - SKIN, z: f.pos.z, yaw: f.facing, scale: bodyScale(f.def) };
+				const pose = poses[i];
+				const { down } = standOn(ground, f);
+				const at = { x: f.pos.x, y: f.pos.y - SKIN + down, z: f.pos.z, yaw: f.facing, scale: bodyScale(f.def) };
 				clearance.fit(pose, f.def.look.bulk, at, joints[i] as Joints, shift[i] as P);
 				const j = joints[i] as Joints;
 				const w = world[i] as Record<string, P>;
-				for (const n of ALL) w[n] = toWorld(j[n], f, shift[i] as P);
-				for (const n of SHOULDERS) w[n] = toWorld(j[n], f, shift[i] as P);
+				for (const n of ALL) w[n] = toWorld(j[n], f, shift[i] as P, down);
+				for (const n of REST) w[n] = toWorld(j[n], f, shift[i] as P, down);
+				for (const [n, p] of Object.entries(turnOf(j))) w[n] = toWorld(p, f, shift[i] as P, down);
 				// (When the whole drawn body has been moved clear of something, say so: that's the cause to look at.)
 				const cleared = (who: number) => {
 					const sh = shift[who] as P;
@@ -427,6 +449,12 @@ export async function spar(o: SparOptions): Promise<MatchResult> {
 				const changed = was !== f.action ? `${was ? `${was.kind}${was.move ? `:${was.move}` : ""}` : "?"} → ` : "";
 				if (prev) {
 					// Relative to the body's own travel (a jump's launch isn't a pop).
+					const wall = walled[i];
+					if (f.action.wall !== wall.on) {
+						wall.on = f.action.wall;
+						wall.for = 0;
+					}
+					const flat = wall.on ? ++wall.for : Number.POSITIVE_INFINITY;
 					const rx = f.pos.x - f.prevPos.x;
 					const ry = f.pos.y - f.prevPos.y;
 					const rz = f.pos.z - f.prevPos.z;
@@ -437,8 +465,9 @@ export async function spar(o: SparOptions): Promise<MatchResult> {
 						const limit = (CORE as readonly string[]).includes(n) ? FEEL.corePop : FEEL.limbPop;
 						const before = steps[n] ?? 0;
 						if (d > limit && d > 2.5 * Math.max(before, 0.04)) {
-							// Snapping into a hit, a launch or a parried daze is the impact itself, on purpose.
-							const struck = REACTIONS.has(f.action.kind) && f.action.frame <= 2;
+							// Snapping into a hit, a launch or a parried daze is the impact itself, on purpose. So is
+							// being flattened against a wall.
+							const struck = (REACTIONS.has(f.action.kind) && f.action.frame <= 2) || flat <= 3;
 							note(
 								struck ? r.impactSnaps : r.pops,
 								f,
@@ -452,8 +481,7 @@ export async function spar(o: SparOptions): Promise<MatchResult> {
 				prevWorld[i] = { ...w };
 				prevAction[i] = f.action;
 			}
-			// Hits that don't touch: the closest what struck (the move's own part, the side nearer the hit)
-			// gets to the body during the freeze.
+			// Hits that don't touch: the nearest what struck gets to the body while it's held on the blow.
 			for (const e of events) {
 				if (e.type !== "hit" && e.type !== "block") continue;
 				if (!(e.move in MOVES)) continue;
@@ -461,57 +489,40 @@ export async function spar(o: SparOptions): Promise<MatchResult> {
 				contacts.push({
 					a: e.attacker,
 					v: e.victim,
-					point: { ...e.point },
 					left: v.hitStop + 1,
 					best: Number.POSITIVE_INFINITY,
-					move: e.move,
+					move: e.move as MoveId,
 					kind: e.type,
 				});
 			}
 			for (let c = contacts.length - 1; c >= 0; c--) {
 				const h = contacts[c] as (typeof contacts)[number];
-				const wa = world[h.a] as Record<string, P>;
-				const wv = world[h.v] as Record<string, P>;
-				const part = STRIKERS[MOVES[h.move as MoveId].part];
-				let striker = wa[part[0] as string] as P;
-				let near = Number.POSITIVE_INFINITY;
-				for (const n of part) {
-					const d = dist3(wa[n] as P, h.point);
-					if (d < near) {
-						near = d;
-						striker = wa[n] as P;
-					}
+				const a = sim.fighters[h.a] as FighterState;
+				const v = sim.fighters[h.v] as FighterState;
+				const air = airBetween(h.move, world[h.a] as Record<string, P>, a, world[h.v] as Record<string, P>, v);
+				h.best = Math.min(h.best, air);
+				if (--h.left > 0) continue;
+				r.touches.push({ move: h.move, blocked: h.kind === "block", air: h.best });
+				if (h.best > FEEL.contactGap) {
+					note(
+						r.gaps,
+						a,
+						`${h.move} ${h.kind} landed with the strike ${(h.best * 100).toFixed(0)} cm off ${v.def.name}`,
+						h.best,
+					);
 				}
-				let gap = Number.POSITIVE_INFINITY;
-				for (const n of ALL) gap = Math.min(gap, dist3(striker, wv[n] as P) - 0.14);
-				h.best = Math.min(h.best, gap);
-				if (--h.left <= 0) {
-					const a = sim.fighters[h.a] as FighterState;
-					const v = sim.fighters[h.v] as FighterState;
-					if (h.best > FEEL.contactGap) {
-						note(
-							r.gaps,
-							a,
-							`${h.move} ${h.kind} landed with the strike ${(h.best * 100).toFixed(0)} cm off ${v.def.name}`,
-							h.best,
-						);
-					}
-					contacts.splice(c, 1);
-				}
+				contacts.splice(c, 1);
 			}
 			// Bodies drawn inside each other.
 			const [a, b] = sim.fighters;
 			if (!HANDS_ON.has(a.action.kind) && !HANDS_ON.has(b.action.kind) && !butting(a) && !butting(b)) {
-				let closest = Number.POSITIVE_INFINITY;
-				const w0 = world[0] as Record<string, P>;
-				const w1 = world[1] as Record<string, P>;
-				for (const n of TORSO) for (const m of TORSO) closest = Math.min(closest, dist3(w0[n] as P, w1[m] as P));
-				if (closest < FEEL.overlap) {
+				const inside = insideEachOther(world[0] as Record<string, P>, a, world[1] as Record<string, P>, b);
+				if (inside > FEEL.overlap) {
 					note(
 						r.overlaps,
 						a,
-						`bodies ${(closest * 100).toFixed(0)} cm apart: ${describe(a)} vs ${describe(b)}`,
-						closest,
+						`bodies ${(inside * 100).toFixed(0)} cm inside each other: ${describe(a)} vs ${describe(b)}`,
+						inside,
 					);
 				}
 			}

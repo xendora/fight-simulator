@@ -50,6 +50,36 @@ export const FLOW = {
 } as const;
 
 /**
+ * Breaking out: Block and Grab pressed together in the middle of being hit
+ * (reeling, or knocked flying). They burst back out of it and throw the two of
+ * them apart, for a part of the super meter (SUPER.costs), and the combo pays
+ * no bonus. It hurts nobody and leaves nobody open: the fight starts again from
+ * a few steps off.
+ *
+ * Not out of everything: not out of someone's hands, a throw or a super hurl,
+ * nor once a wall has dazed them.
+ */
+export const BURST = {
+	/** Frames of it, and for how many of them nothing can touch them. */
+	frames: 26,
+	safe: 21,
+	/** Both held still for this many frames as it goes. */
+	freeze: 7,
+	/** Whoever is within this far of them (metres, middle to middle) is thrown back... */
+	reach: 3.2,
+	/** ...till there's this much between the two of them, */
+	apart: 3.2,
+	/** and can do nothing about it for this many frames: as long as the one who broke out takes to come out of it. */
+	shoved: 26,
+	/** The share of the way apart that the one who broke out goes themselves (and whatever a wall behind the other leaves). */
+	share: 0.25,
+	/** Off the ground, it carries them up this fast (m/s), and whoever was up there with them. */
+	lift: 4,
+	/** Frames from one to the next. */
+	rest: 240,
+} as const;
+
+/**
  * Getting back into it. Knocked flying, Dodge (or Jump) turns the tumble into
  * a flip, and they come out of it upright in the air, free to fight; too low
  * for that, or down before they can, and it's a roll as they land, straight
@@ -99,9 +129,10 @@ export const RECOVER = {
  * once, to strike into it. Late in it the one turned aside can get a guard
  * up, and so parry what comes back.
  *
- * Behind a guard, a fresh press of Block parries the next blow if it comes in
- * time. Someone being hit can do it too, but once a combo: Block, timed to
- * meet the next blow of the string, turns that one aside.
+ * Behind a guard, a fresh press of Block, held on, parries the next blow if it
+ * comes in time: one try for each blow blocked. Someone being hit can do it
+ * too, but once a combo: Block, timed to meet the next blow of the string,
+ * turns that one aside.
  */
 export const PARRY = {
 	/** Frames left open, from the lightest blow there is to the heaviest. */
@@ -114,6 +145,27 @@ export const PARRY = {
 	apart: 1.5,
 	/** In the middle of being hit: frames a press of Block waits for the next blow. */
 	reeling: 7,
+} as const;
+
+/**
+ * A guard wears. Everything it stops counts against it, by how hard it was,
+ * and the blow that takes it past what it holds comes through it (as one
+ * charged all the way does whatever is left of it). So a guard buys time and
+ * is no answer for ever: parry, get out from under it, hit back, or be opened
+ * up. Left alone it mends. Shown under the health bar while it's anything but
+ * whole.
+ */
+export const GUARD = {
+	/** What it holds in all, in units of X stopped without a rest: about two whole strings. */
+	holds: 12,
+	/** A blow that comes down on it from overhead (`MoveDef.pins`) wears it this many times as fast. */
+	over: 2,
+	/** What's always left of it by anything but a blow of the other's own (units of X): the next one of those is through it. */
+	thread: 0.25,
+	/** Frames since it last stopped anything: it starts to come back after so many, and is whole after so many. */
+	mends: [60, 120] as const,
+	/** With this share of it gone, it's shown as going (two or three blows will be through it). */
+	low: 0.6,
 } as const;
 
 /**
@@ -130,6 +182,8 @@ export const DUCK = {
 	strikeFrom: 8,
 	/** A strike this high (metres above the feet it's thrown from, standard body) goes over them. */
 	under: 1.25,
+	/** How tall they are, that low (standard body): what's thrown goes over or it doesn't, by its own shape. */
+	tall: 1.14,
 } as const;
 
 /**
@@ -200,6 +254,12 @@ export const DASH = {
 	most: 13,
 	/** How squarely the stick points at them (cosine). */
 	toward: 0.8,
+	/**
+	 * They're about level (metres). But someone sent up by a stomp, a tear or a hero's own power is gone after wherever
+	 * they are, up to this high: a strike pressed on the way waits till they've come down to where it can meet them.
+	 */
+	level: 1,
+	up: 6,
 	/** Where it stops: this far off them (metres between centres)... */
 	stop: 1.25,
 	/** ...easing up over the last of it: no faster than this (m/s) and so much more for each metre still to go. */
@@ -230,6 +290,34 @@ export const SPRINGBOARD = {
 	back: 2,
 	/** How many a jump allows. */
 	most: 1,
+} as const;
+
+/**
+ * Kestrel's own (`FighterDef.airJump`): a second jump. Jump pressed off the
+ * ground hops him up again from wherever he is, off the way the stick points,
+ * with an air move given back. Once each time off the ground. (Held on, it's
+ * the glide as he comes down, as it is for everyone.)
+ */
+export const AIR_JUMP = {
+	/** How high it takes him from where he is (metres). */
+	height: 2.4,
+	/** How many each time off the ground, and how many frames he has to have been off it. */
+	most: 1,
+	after: 6,
+	/** How fast it sends him the way the stick points (a share of his run); let go of, straight up. */
+	speed: 1,
+} as const;
+
+/**
+ * Basalt's own (`FighterDef.armour`): a light blow doesn't stop a heavy one
+ * of his. From the moment he starts one until it's out, whatever freezes
+ * nobody (`LIGHT_STOP`) hurts him and no more. Once a strike: the next one
+ * stops him, light or not; and so does a heavy one, a launch, one held back
+ * for or off a run, or a grab. Not while he's holding a charge.
+ */
+export const ARMOUR = {
+	/** Both held still for this many frames, so it's seen what it was: it landed, and he's coming on through it. */
+	stop: 4,
 } as const;
 
 /**

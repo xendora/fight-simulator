@@ -1,5 +1,8 @@
+import * as THREE from "three/webgpu";
 import { afterEach, describe, expect, it } from "vitest";
-import { LOOK_NAMES, LOOKS, look, lookNamed, muted, useLook } from "../src/render/look";
+import { LOOK_NAMES, lookNamed } from "../src/content/looks";
+import { headShell } from "../src/render/heroShapes";
+import { LOOKS, look, muted, useLook } from "../src/render/look";
 
 describe("looks", () => {
 	afterEach(() => useLook("gritty"));
@@ -39,6 +42,32 @@ describe("looks", () => {
 		// A grey stays a grey.
 		const grey = muted(0x808080);
 		expect((grey >> 16) & 255).toBe(grey & 255);
+	});
+
+	it("closes the comic look's cowls and hood at the back, where the camera is, with the jaw or the face bare in front", () => {
+		// Whether there's cloth so far round from straight ahead and so far up (degrees), seen from outside.
+		const over = (hood: boolean) => {
+			const shell = new THREE.Mesh(headShell(1, hood), new THREE.MeshBasicMaterial());
+			const ray = new THREE.Raycaster();
+			return (round: number, up: number) => {
+				const [a, b] = [(round * Math.PI) / 180, (up * Math.PI) / 180];
+				const from = new THREE.Vector3(Math.sin(a) * Math.cos(b), Math.sin(b), Math.cos(a) * Math.cos(b));
+				ray.set(from.clone().multiplyScalar(3), from.clone().negate());
+				ray.far = 2.5;
+				return ray.intersectObject(shell).length > 0;
+			};
+		};
+		const [cowl, hood] = [over(false), over(true)];
+		for (let round = 82; round <= 278; round += 14)
+			for (let up = -82; up <= 82; up += 12) {
+				expect(cowl(round, up), `the cowl at ${round}, ${up}`).toBe(true);
+				expect(hood(round, up), `the hood at ${round}, ${up}`).toBe(true);
+			}
+		for (const round of [-50, 3, 50]) {
+			expect(cowl(round, -30)).toBe(false);
+			expect(cowl(round, 12)).toBe(true);
+		}
+		expect(hood(3, -3)).toBe(false);
 	});
 
 	it("keeps the comic look's overlays and the gritty look's restraint", () => {

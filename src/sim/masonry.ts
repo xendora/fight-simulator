@@ -1,4 +1,5 @@
 import { BRICK, type ChunkDef, type StructureDef } from "../content/city";
+import * as maths from "../maths";
 import type { Vec3 } from "./vec";
 
 /**
@@ -211,6 +212,36 @@ export class Masonry {
 		return pane >= 0 && (this.panes[pane] as { gone: boolean }).gone;
 	}
 
+	/**
+	 * Which of a laid chunk's halves are left, course by course, in letters (each four of them, the first the most: see
+	 * `put`); null for one that's all there, or isn't laid.
+	 */
+	remaining(i: number): string | null {
+		const laid = this.places.get(i)?.laid ?? -1;
+		if (laid < 0 || this.whole(laid)) return null;
+		let text = "";
+		for (let k = laid * UNITS; k < (laid + 1) * UNITS; k += 4) {
+			let four = 0;
+			for (let n = 0; n < 4; n++) four = four * 2 + (this.mask[k + n] as number);
+			text += four.toString(16);
+		}
+		return text;
+	}
+
+	/** Leave only those halves in a laid chunk (as `remaining` told them); the rest are out, and thrown nowhere. */
+	put(i: number, remaining: string): void {
+		const place = this.places.get(i);
+		if (!place || place.laid < 0) return;
+		const from = place.laid * UNITS;
+		for (let n = 0; n < UNITS; n++) {
+			const four = Number.parseInt(remaining[n >> 2] ?? "0", 16) || 0;
+			if ((four >> (3 - (n % 4))) & 1 || this.mask[from + n] !== 1) continue;
+			if (this.glass[from + n] === 1) this.breakPane(this.paneOf[place.laid] as number);
+			else this.remove(place.laid, n % HALVES, Math.floor(n / HALVES));
+		}
+		this.changed(place);
+	}
+
 	/** Is a half-brick of a laid chunk still in it? (`h` across, `c` up, in the chunk.) */
 	has(i: number, h: number, c: number): boolean {
 		const laid = this.places.get(i)?.laid ?? -1;
@@ -275,7 +306,7 @@ export class Masonry {
 				const q = g.alongX ? point.z : point.x;
 				const da = Math.max(0, a0 - p, p - a1);
 				const dq = Math.max(0, Math.abs(q - g.across) - g.thick / 2);
-				if (Math.hypot(da, dy, dq) > radius) continue;
+				if (maths.hypot(da, dy, dq) > radius) continue;
 				if (glass) {
 					taken += this.breakPane(this.paneOf[place.laid] as number);
 					continue;
