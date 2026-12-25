@@ -34,7 +34,7 @@ function place(el: HTMLElement, x: number, y: number, r: number): void {
  * player's own and no menu up. They're drawn only once it's the screen they're playing with, so nobody with a keyboard
  * or a gamepad ever sees them; a tap on the picture brings them out, and a key puts them away.
  *
- * The four powers' buttons are the HUD's own icons for them, moved here meanwhile: how long each has to rest, and how
+ * The powers' buttons are the HUD's own icons for them, moved here meanwhile: how long each has to rest, and how
  * near the meter is to it, is on the button itself. The rest of the HUD keeps clear of the lot (`body.thumbs`, and what
  * `makeRoom` tells it), with a menu up as well, so nothing jumps about behind one.
  */
@@ -135,11 +135,14 @@ export class TouchPad {
 	/** Put everything where it goes on the page as it is now (if it isn't there already). */
 	private lay(): void {
 		const { touchBig: big, touchLeft: left } = this.app.settings;
-		const key = `${innerWidth} ${innerHeight} ${big} ${left}`;
+		const slows = Boolean(this.app.sim.rules.bulletTime);
+		const key = `${innerWidth} ${innerHeight} ${big} ${left} ${slows}`;
 		if (this.safe && key === this.laidFor) return;
 		this.laidFor = key;
 		this.safe = insetsOf(this.el);
-		const page = layTouch(innerWidth, innerHeight, this.safe, { big, left });
+		const all = layTouch(innerWidth, innerHeight, this.safe, { big, left });
+		// (With no bullet time in this fight there's no button for it, and nothing where it would be.)
+		const page = slows ? all : { ...all, spots: all.spots.filter((s) => s.button !== "Slow") };
 		this.layout = this.app.human.touch.layout = page;
 		for (const s of page.spots) {
 			const el = this.buttons.get(s.button);

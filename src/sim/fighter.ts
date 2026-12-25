@@ -454,6 +454,10 @@ export interface FighterState {
 	clapRest: number;
 	superRest: number;
 	burstRest: number;
+	/** Bullet time (see BULLET): asked for this tick, ticks of it left, and none before this tick. */
+	slowAsked: boolean;
+	slowLeft: number;
+	slowRest: number;
 	/** Dodge in the air isn't a stomp before this tick: they've just flipped out of a flight with it (see RECOVER.flip.calm). */
 	stompRest: number;
 }
@@ -519,6 +523,9 @@ export function createFighter(index: 0 | 1, def: FighterDef, spawn: Vec3, facing
 		clapRest: 0,
 		superRest: 0,
 		burstRest: 0,
+		slowAsked: false,
+		slowLeft: 0,
+		slowRest: 0,
 		burstAsk: 0,
 		stompRest: 0,
 	};
@@ -570,6 +577,7 @@ export function readInput(f: FighterState, input: InputFrame): void {
 	const pressed = input.buttons & ~f.prevButtons;
 	f.prevButtons = input.buttons;
 	if (pressed & Button.Jump) f.jumpBuffer = JUMP_BUFFER_TICKS;
+	f.slowAsked = (pressed & Button.Slow) !== 0;
 	// Block and Grab together in the middle of being hit, whichever comes second: a way out of it (see BURST).
 	const kind = f.action.kind;
 	if (pressed & OUT && (input.buttons & OUT) === OUT && (kind === "hitstun" || kind === "launched"))

@@ -74,7 +74,7 @@ export function refusal(e: Extract<SimEvent, { type: "refused" }>, def: Readonly
 		case "heavy":
 			return `Too heavy for ${def.name}`;
 		case "meter":
-			return e.what === "burst" ? "Not enough super" : "Super isn't full";
+			return e.what === "burst" || e.what === "slow" ? "Not enough super" : "Super isn't full";
 		case "caught":
 			return "No way out of that";
 		case "air":
@@ -82,7 +82,7 @@ export function refusal(e: Extract<SimEvent, { type: "refused" }>, def: Readonly
 		case "once":
 			return `${own}: once a jump`;
 		default:
-			return `${{ tear: "Tear", clap: own, hurl: "Hurl", lift: "Lift", burst: "Break-out" }[e.what]} is resting`;
+			return `${{ tear: "Tear", clap: own, hurl: "Hurl", lift: "Lift", burst: "Break-out", slow: "Bullet time" }[e.what]} is resting`;
 	}
 }
 

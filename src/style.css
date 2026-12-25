@@ -452,6 +452,10 @@ body:has(#help:not([hidden])) #hud {
 	box-shadow: 2px 2px 0 #000;
 }
 
+.hud-powers:not(.slows) .hud-power.slow {
+	display: none;
+}
+
 .hud-power svg {
 	position: relative;
 	width: 26px;
@@ -1029,6 +1033,50 @@ body:has(#help:not([hidden])) #hud {
 	font-size: 14px;
 	color: #c9d1d9;
 	margin: 14px 0 0;
+}
+
+/* What the level has done to the player's bullet time; and that there's no more of it, which is made to be seen. */
+.bullet-said {
+	margin: 14px 0 0;
+	padding: 10px 14px;
+	font:
+		14px ui-sans-serif,
+		system-ui,
+		sans-serif;
+	color: #c9d1d9;
+	border-left: 3px solid #6b7078;
+	background: rgb(255 255 255 / 5%);
+}
+
+.bullet-said b {
+	margin-right: 6px;
+	color: #fff;
+}
+
+.bullet-said.ends,
+body.look-plain .bullet-said.ends {
+	font-size: 16px;
+	color: #fff;
+	border-left: 5px solid #ffd34d;
+	background: rgb(255 211 77 / 14%);
+}
+
+.bullet-said.ends b {
+	display: block;
+	margin: 0 0 3px;
+	font-size: 20px;
+	color: #ffd34d;
+}
+
+/* (Beside the levels there's room for no more than a line.) */
+.bullet-said.brief {
+	margin: 5px 0 0;
+	padding: 3px 10px;
+}
+
+.bullet-said.brief b {
+	margin: 0;
+	font-size: 15px;
 }
 
 /* What's gone wrong, on the title. */
@@ -4959,7 +5007,7 @@ body:not(.thumbs) .touch > * {
 }
 
 .touch-button.on,
-#touch .hud-power.on {
+#touch .hud-power:is(.on, .slow.doing) {
 	background: var(--lit);
 	border-color: #fff;
 }

@@ -273,6 +273,13 @@ export class Synth {
 		this.burst(to, "bandpass", 2300, 0.28 + 0.2 * strength, 0.055, { q: 0.8 });
 	}
 
+	/** Time slowing down round them, or coming back up to speed (see BULLET): a breath, falling or rising. */
+	slowing(v: Voice, on: boolean): void {
+		const to = this.at(v);
+		this.tone(to, "sine", on ? 190 : 62, on ? 55 : 170, 0.22, on ? 0.6 : 0.3);
+		this.burst(to, "bandpass", on ? 1500 : 320, 0.3, on ? 0.5 : 0.28, { q: 1, sweepTo: on ? 240 : 1500 });
+	}
+
 	/** A shade, gone to dust: a breath of it. */
 	puff(v: Voice): void {
 		this.burst(this.at(v), "lowpass", 900, 0.22, 0.28, { sweepTo: 200, attack: 0.02 });

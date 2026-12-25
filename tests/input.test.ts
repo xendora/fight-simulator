@@ -515,12 +515,12 @@ describe("changing the keys", () => {
 
 	it("no key is written into anything by hand: with every one changed, none of the usual ones is named", () => {
 		// The usual keys, wherever they stand by themselves (with the "W A S D" that move, since "A" is a word too).
-		const usual = /(?<![\w'’.])(J|K|I|L|U|N|Space|Shift|W A S D)(?![\w'’])/g;
+		const usual = /(?<![\w'’.])(J|K|I|L|U|N|O|Space|Shift|W A S D)(?![\w'’])/g;
 		const words = (html: string) => html.replace(/<[^>]*>/g, " ");
 		const named = (html: string) => words(html).match(usual) ?? [];
 		const lists = () => heroes().map((h) => moveListHtml(h));
 		// (As they usually are, all of them are there to be found.)
-		expect(new Set(lists().flatMap(named)).size).toBe(9);
+		expect(new Set(lists().flatMap(named)).size).toBe(10);
 		try {
 			for (const [i, { action }] of ACTIONS.entries()) rebind(action, i < 10 ? `Numpad${i}` : `F${i}`);
 			for (const list of lists()) {
@@ -567,6 +567,13 @@ describe("changing the keys", () => {
 		const clash = fresh();
 		loadKeys(JSON.stringify({ Punch: ["KeyK"] }), clash);
 		expect([keyFor("Punch", clash), keyFor("Kick", clash)]).toEqual(["J", "K"]);
+		// (Kept from before there was bullet time: it goes on its own key, or if they've that on something, on another.)
+		const { Slow: _, ...before } = JSON.parse(saved);
+		const older = fresh();
+		loadKeys(JSON.stringify(before), older);
+		expect([keyFor("Grab", older), keyFor("Slow", older)]).toEqual(["E", "O"]);
+		loadKeys(JSON.stringify({ ...before, Kick: ["KeyO"], Jump: ["KeyY"] }), older);
+		expect(["Grab", "Kick", "Jump", "Slow"].map((a) => keyFor(a as "Grab", older))).toEqual(["E", "O", "Y", "H"]);
 		// (The game's own table is left alone by all of this.)
 		expect(keyFor("Punch", KEYS)).toBe("J");
 	});

@@ -1,5 +1,5 @@
 import * as maths from "../maths";
-import { type InputFrame, makeInput, NEUTRAL } from "../sim/input";
+import { Button, type InputFrame, makeInput, NEUTRAL } from "../sim/input";
 import type { InputPair } from "../sim/sim";
 import { type BitReader, type BitWriter, COUNT } from "./bits";
 
@@ -35,7 +35,11 @@ const STEP_X = COUNT;
 const STEP_Z = 2 * COUNT;
 const TURN = 3 * COUNT;
 const WHICH = 8 * COUNT;
+const SLOWED = 192;
 const EACH = WHICH + 256 * 256;
+
+/** The buttons every fight has, eight of them; and the ninth, that only some do (see `Rules.bulletTime`). */
+const EIGHT = 0xff;
 
 /** How the way they push changed: let go of, so far round from the last way, or anywhere (a stick not pushed all the way). */
 const LET_GO = 0;
@@ -56,7 +60,11 @@ class Hand {
 	/** How long since a button went down or came up. */
 	private since = 0;
 
-	constructor(private readonly base: number) {}
+	/** @param slows can they press for bullet time? (Where there's none, nothing's said of it.) */
+	constructor(
+		private readonly base: number,
+		private readonly slows: boolean,
+	) {}
 
 	/** Write the next tick (`to`), or read it (null). */
 	next(bits: BitWriter | BitReader, to: Readonly<InputFrame> | null): void {
@@ -67,16 +75,22 @@ class Hand {
 		if (moved) this.move(bits, x, z, still);
 		this.lately = ((this.lately << 1) | (moved ? 1 : 0)) & 7;
 		const held = Math.min(7, 32 - Math.clz32(this.since));
+		const eight = this.buttons & EIGHT;
+		const others = this.buttons & ~EIGHT;
 		const changed = bits.bit(
-			this.base + CHANGED + held * 2 + (this.buttons ? 1 : 0),
-			to !== null && to.buttons !== this.buttons,
+			this.base + CHANGED + held * 2 + (eight ? 1 : 0),
+			to !== null && (to.buttons & EIGHT) !== eight,
 		);
 		this.since++;
 		if (changed) {
 			// (By what's held: mostly it's that being let go of.)
-			const which = bits.number(this.base + WHICH + this.buttons * 256, 8, (to?.buttons ?? 0) ^ this.buttons);
-			this.buttons ^= which;
+			const which = bits.number(this.base + WHICH + eight * 256, 8, ((to?.buttons ?? 0) & EIGHT) ^ eight);
+			this.buttons = (eight ^ which) | others;
 			this.since = 0;
+		}
+		if (this.slows) {
+			const on = bits.bit(this.base + SLOWED + (others ? 1 : 0), ((to?.buttons ?? 0) & Button.Slow) !== 0);
+			this.buttons = (this.buttons & EIGHT) | (on ? Button.Slow : 0);
 		}
 	}
 
@@ -115,16 +129,16 @@ class Hand {
 	}
 }
 
-/** Put a round's presses down, both players' of every tick. */
-export function writeInputs(bits: BitWriter, log: readonly InputPair[]): void {
-	const hands = [new Hand(0), new Hand(EACH)] as const;
+/** Put a round's presses down, both players' of every tick. (`slows`: the first of them has bullet time.) */
+export function writeInputs(bits: BitWriter, log: readonly InputPair[], slows = false): void {
+	const hands = [new Hand(0, slows), new Hand(EACH, false)] as const;
 	bits.count(2 * EACH, log.length);
 	for (const pair of log) for (const i of [0, 1] as const) hands[i].next(bits, pair[i]);
 }
 
 /** And read them back (null: what's there is no log of a round). */
-export function readInputs(bits: BitReader, most: number): InputPair[] | null {
-	const hands = [new Hand(0), new Hand(EACH)] as const;
+export function readInputs(bits: BitReader, most: number, slows = false): InputPair[] | null {
+	const hands = [new Hand(0, slows), new Hand(EACH, false)] as const;
 	const ticks = bits.count(2 * EACH);
 	if (ticks > most) return null;
 	const log: InputPair[] = [];

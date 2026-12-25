@@ -226,6 +226,8 @@ export class GameView {
 	outlines = false;
 	/** How hot the fight is (0..1): what a blow does to the street under it grows with it (see HEAT, and `stir`). */
 	heat = 0;
+	/** How much of the player's bullet time there is just now, 0..1 (see `SlowMotion.bullet`). */
+	bullet = 0;
 	/** How long there has been a helicopter over the fight (s; null: there's none): see `Answer.air`. */
 	overhead: number | null = null;
 	readonly helicopter = new HelicopterView();
@@ -1984,6 +1986,7 @@ export class GameView {
 		this.sky?.follow(this.camera);
 		this.splashes.update(this.camera.position, this.camera.getWorldDirection(this.scratch));
 		this.grade?.step(realDt);
+		this.grade?.slowed(this.bullet);
 		this.grade?.jolted(this.jolt.fringe, this.jolt.lift);
 		this.jolt.flashes = this.flashes;
 		this.jolt.update(realDt);

@@ -28,8 +28,11 @@ export const DEFAULT_KEYS: KeyBindings = {
 		Dodge: ["ShiftLeft", "ShiftRight"],
 		Tear: ["KeyU"],
 		Clap: ["KeyN"],
+		Slow: ["KeyO"],
 	},
 };
+/** What bullet time goes on for somebody whose own keys, kept from before there was any, have that one taken: what's free of these. */
+const SPARE_KEYS = [..."YHEQFGCVXZBTR"].map((c) => `Key${c}`);
 
 function copyOf(k: KeyBindings): KeyBindings {
 	return {
@@ -69,6 +72,7 @@ export const ACTIONS: readonly { action: Action; name: string }[] = [
 	{ action: "Dodge", name: "Dodge" },
 	{ action: "Tear", name: "Tear through" },
 	{ action: "Clap", name: "Own power" },
+	{ action: "Slow", name: "Bullet time" },
 ];
 
 /** What a key that's always the same does: pause the fight, or show the move list while it waits. */
@@ -86,6 +90,7 @@ const codesOf = (keys: KeyBindings, action: Action): string[] =>
 const bindings = (keys: KeyBindings): Bindings<Action, string> => ({
 	actions: ACTIONS.map((a) => a.action),
 	of: (a) => codesOf(keys, a),
+	newer: { action: "Slow", spare: SPARE_KEYS },
 });
 
 const NAMED: Record<string, string> = {
@@ -147,7 +152,7 @@ function namesOf(action: Action | Kept, on?: On): string[] {
 	return MOVES_WAY.has(action) ? [STICK] : buttonsFor(action as ButtonName, device);
 }
 
-/** The key for something, for the device in hand: "J", "Shift", or the picture of a button ("RB / RT", if two do it). */
+/** The key for something, for the device in hand: "J", "Shift", or the picture of a button ("RB / X", if two do it). */
 export function keyFor(action: Action | Kept, on?: On): string {
 	return namesOf(action, on).join(" / ");
 }

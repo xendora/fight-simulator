@@ -344,6 +344,7 @@ test.describe("on a phone", () => {
 			"Dodge",
 			"Tear",
 			"Clap",
+			"Slow",
 			"Break",
 			"Hurl",
 			"Pause",
@@ -384,7 +385,7 @@ test("a button changed with the gamepad alone plays, is named, and is still set 
 			await lab.press(1);
 			return { ...controls, first, at: document.getElementById("menu")?.dataset.screen };
 		});
-	expect(await named()).toEqual({ punch: "X Y", block: "RB RT", first: "X X X X", at: "title" });
+	expect(await named()).toEqual({ punch: "X Y", block: "RB", first: "X X X X", at: "title" });
 	// Controls, Change buttons, Punch: then RB, which was Block's.
 	const said = await page.evaluate(async () => {
 		const { lab } = window as unknown as { lab: Lab };
@@ -411,9 +412,9 @@ test("a button changed with the gamepad alone plays, is named, and is still set 
 	});
 	expect(said.kept).toMatch(/^View is kept/);
 	expect(said.waiting).toBe(false);
-	expect(said.changed).toBe("Punch is RB, and Block has RT instead.");
-	expect(JSON.parse(said.saved ?? "")).toMatchObject({ Punch: [5], Block: [7] });
-	const now = { punch: "RB Y", block: "RT", first: "RB RB RB RB", at: "title" };
+	expect(said.changed).toBe("Punch is RB, and Block has X instead.");
+	expect(JSON.parse(said.saved ?? "")).toMatchObject({ Punch: [5], Block: [2] });
+	const now = { punch: "RB Y", block: "X", first: "RB RB RB RB", at: "title" };
 	expect(await named()).toEqual(now);
 	/** Which of these does something in training: the punch, and what it used to be on. */
 	const played = () =>
@@ -436,7 +437,7 @@ test("a button changed with the gamepad alone plays, is named, and is still set 
 			await lab.frames(2);
 			return did;
 		});
-	expect(await played()).toEqual(["attack", "free"]);
+	expect(await played()).toEqual(["attack", "guard"]);
 	await page.reload();
 	await ready(page);
 	expect(await named()).toEqual(now);
@@ -449,7 +450,7 @@ test("a button changed with the gamepad alone plays, is named, and is still set 
 		await lab.press(1);
 		await lab.press(1);
 	});
-	expect(await named()).toEqual({ punch: "X Y", block: "RB RT", first: "X X X X", at: "title" });
+	expect(await named()).toEqual({ punch: "X Y", block: "RB", first: "X X X X", at: "title" });
 	expect(await played()).toEqual(["guard", "attack"]);
 });
 

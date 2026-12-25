@@ -361,11 +361,13 @@ export type SimEvent =
 			type: "refused";
 			tick: number;
 			who: 0 | 1;
-			what: "tear" | "clap" | "hurl" | "lift" | "burst";
+			what: "tear" | "clap" | "hurl" | "lift" | "burst" | "slow";
 			why: "resting" | "meter" | "air" | "once" | "heavy" | "caught";
 			left: number;
 			prop?: number;
 	  }
+	/** Bullet time, begun or over (see BULLET): the clock goes by this (`SlowMotion`). */
+	| { type: "bulletTime"; tick: number; who: 0 | 1; on: boolean }
 	/** Started a stomp in the air. */
 	| { type: "stomp"; tick: number; who: 0 | 1 }
 	/** A stomp hit the ground: power 0..1, shockwave radius in metres. */

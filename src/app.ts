@@ -2,6 +2,7 @@ import { Answer, answerFor } from "./answer";
 import { Choosing, Showing, type Standing, sameStanding } from "./choosing";
 import type { AiLevel, Difficulty } from "./content/ai";
 import { HOME, nightAt, type Place, placeBy } from "./content/block";
+import { bulletTicks } from "./content/bulletTime";
 import { theStage } from "./content/choosing";
 import { cityArena, isCity, STARTS, standingAt, startFor } from "./content/city";
 import { CAUSES, type CauseId } from "./content/coach";
@@ -1216,6 +1217,8 @@ export class App {
 			// (In training the super hurl is always there to practise. A cinematic round is made to last.)
 			const twisted = this.mode === "match" ? this.twist : null;
 			const shows = this.standing?.shows;
+			// (The player's, in a fight at a level: a named opponent, a run or the day's fight has one of its own.)
+			const slows = this.mode === "match" && this.kind === "match" && !this.foe ? this.settings.difficulty : null;
 			const rules = {
 				timeLimit,
 				seenFrom: this.forTwo ? ("side" as const) : follow,
@@ -1231,6 +1234,7 @@ export class App {
 				harmlessFire: this.mode === "trial" || this.mode === "lesson" || this.mode === "choosing",
 				// (A movie's fight goes to its script.)
 				...(movie ? movieRules(movie.scene) : {}),
+				...(slows && bulletTicks(slows) > 0 ? { bulletTime: bulletTicks(slows) } : {}),
 				// Survival's shades, coming for the player, and hurting.
 				...(this.survival && this.kind === "survival"
 					? {
@@ -1484,6 +1488,7 @@ export class App {
 		this.view.outlines = this.settings.outlines;
 		this.view.shake = this.settings.shake;
 		this.view.heat = this.heat.level;
+		this.view.bullet = this.slow.bullet;
 		this.view.overhead = this.answer.air;
 		this.view.render(this.sim, alpha, gameDt, dt, this.settings.showPhysics, this.settings.showHitboxes);
 		const renderMs = performance.now() - r0;

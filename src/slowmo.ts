@@ -1,3 +1,4 @@
+import { BULLET } from "./content/bulletTime";
 import type { SimEvent } from "./sim/events";
 
 /**
@@ -93,15 +94,22 @@ export class SlowMotion {
 	/** How fast everything goes besides (a movie's beat can be slower than life: see `Beat.pace`). */
 	pace = 1;
 
-	/** How fast the game's clock runs right now: 1, or less in slow motion. */
+	/** The player's bullet time is on (see BULLET), and how much of it there is just now, 0..1: it comes on and goes over a moment. */
+	private bulletOn = false;
+	bullet = 0;
+
+	/** How fast the game's clock runs right now: 1, or less in slow motion. (With both, the slower of the two.) */
 	get scale(): number {
-		return (this.left > 0 ? this.slow : 1) * this.pace;
+		const bullet = 1 - (1 - BULLET.scale) * this.bullet;
+		return Math.min(this.left > 0 ? this.slow : 1, bullet) * this.pace;
 	}
 
 	/** Real time passing. */
 	advance(dt: number): void {
 		if (this.left > 0) this.left -= dt;
 		if (this.rest > 0) this.rest -= dt;
+		const step = dt / BULLET.ease;
+		this.bullet = this.bulletOn ? Math.min(1, this.bullet + step) : Math.max(0, this.bullet - step);
 	}
 
 	/** A new fight: time runs as usual. */
@@ -110,6 +118,8 @@ export class SlowMotion {
 		this.rest = 0;
 		this.weight = 0;
 		this.pace = 1;
+		this.bulletOn = false;
+		this.bullet = 0;
 	}
 
 	/** A knockout: the long slow motion, which nothing interrupts. */
@@ -123,6 +133,7 @@ export class SlowMotion {
 
 	/** This frame's events: a blow that matters slows time. Returns the beat, if there was one. */
 	watch(events: readonly SimEvent[]): Beat | null {
+		for (const e of events) if (e.type === "bulletTime") this.bulletOn = e.on;
 		const beat = beatIn(events);
 		// (Every blow a moment of its own, unless something longer is already slowing time.)
 		const stop = this.everyHit;

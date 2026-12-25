@@ -1,5 +1,6 @@
 import type { App } from "../app";
 import { fighterHeight } from "../content/fighters";
+import { SUPER } from "../content/grabs";
 import { PROP_SPECS } from "../content/props";
 import { swingOf } from "../content/swings";
 import { type Device, inHand } from "../input/inHand";
@@ -7,7 +8,7 @@ import { type Action, breakKeys, hurlKeys, keyFor } from "../input/keyboard";
 import { roomAt, type TouchLayout } from "../input/touch";
 import { canBurst } from "../sim/burst";
 import type { SimEvent } from "../sim/events";
-import type { FighterState } from "../sim/fighter";
+import { type FighterState, superParts } from "../sim/fighter";
 import { canBreak } from "../sim/grab";
 import type { Sim } from "../sim/sim";
 import { pop } from "./pop";
@@ -22,11 +23,12 @@ const LIFT_CLEAR = 0.08;
 const LINE = 28;
 
 /** What whoever's playing is told how to do, till they've done it once (`Profile.tried`). */
-export type Taught = "Burst" | "Lift" | "Throw" | "Swing" | "Sling" | "Shield";
+export type Taught = "Burst" | "Lift" | "Throw" | "Swing" | "Sling" | "Shield" | "Slow";
 
 /** Which of those this was, if it was one, and who did it. */
 export function taught(e: Readonly<SimEvent>, sim: Sim): { who: 0 | 1; what: Taught } | null {
 	if (e.type === "burst") return { who: e.who, what: "Burst" };
+	if (e.type === "bulletTime" && e.on) return { who: e.who, what: "Slow" };
 	if (e.type === "propLift") return { who: e.who, what: "Lift" };
 	if (e.type === "propThrow" && !e.kicked) {
 		const slung = sim.props && PROP_SPECS[sim.props.kind(e.prop)].slung;
@@ -48,6 +50,13 @@ export function wayOut(sim: Sim, who: 0 | 1): "hold" | "combo" | null {
 export function hurlReady(sim: Sim, who: 0 | 1): boolean {
 	const me = sim.fighters[who];
 	return (sim.rules.freeSuper === true || me.super >= 1) && sim.tick >= me.superRest;
+}
+
+/** Is there bullet time to be had, this moment (only ever the first player's: see BULLET)? */
+export function bulletReady(sim: Sim, who: 0 | 1): boolean {
+	const me = sim.fighters[who];
+	if (!sim.rules.bulletTime || who !== 0 || me.slowLeft > 0 || sim.tick < me.slowRest) return false;
+	return superParts(me, sim.rules.freeSuper === true) >= SUPER.costs.slow;
 }
 
 /** A line somewhere in the picture, there while it says something. (The page is only touched when what it says changes.) */
@@ -167,12 +176,19 @@ export class Prompts {
 	private forSuper(sim: Sim, me: Readonly<FighterState>, dt: number): string {
 		const ready = this.ready(sim, dt);
 		if (me.action.kind === "carry") return this.inHands(me);
-		if (!ready) return "";
+		if (!ready) return this.slower(sim);
 		const [hold, hurl] = hurlKeys(this.on).map((k) => `<kbd>${k}</kbd>`);
 		if (me.action.kind === "hold") return `${hurl} super hurl`;
 		if (this.superFor <= 0) return "";
 		// (On a touch screen it's the same button both times, and there's less room to say so.)
 		return hold === hurl ? `Super hurl: ${hold} twice` : `Super hurl ready · ${hold} grab them, then ${hurl}`;
+	}
+
+	/** Bullet time, once there's a part of the meter to have it with: said till they've had it once. */
+	private slower(sim: Sim): string {
+		return bulletReady(sim, this.who) && !this.knows("Slow")
+			? `${this.key("Slow")} bullet time: slow the fight down`
+			: "";
 	}
 
 	/** With something in their hands (or on their arm): what can be done with it, each till they've done it once. */
