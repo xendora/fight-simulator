@@ -71,6 +71,18 @@ describe("architecture", () => {
 		return seen;
 	};
 
+	it("every browser test takes its `test` from e2e/support.ts, which hears any error there is in its pages", () => {
+		const e2e = join(root, "..", "e2e");
+		const deaf = files(e2e).filter((file) => {
+			const src = readFileSync(file, "utf8");
+			return (
+				file.endsWith(".spec.ts") && (/import \{[^}]*\} from "@playwright/.test(src) || !/from "\.\/support"/.test(src))
+			);
+		});
+		expect(files(e2e).length).toBeGreaterThan(10);
+		expect(deaf.map((file) => relative(e2e, file))).toEqual([]);
+	});
+
 	it("paint/ runs away from the page: no three.js, nothing of the views, and none of the page's own canvases", () => {
 		for (const file of files(join(root, "paint"))) {
 			const all = [...needs(file)];

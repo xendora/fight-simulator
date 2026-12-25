@@ -1,5 +1,5 @@
-import { expect, type Page, test } from "@playwright/test";
-import { playString } from "./support";
+import type { Page } from "@playwright/test";
+import { expect, playString, test } from "./support";
 
 /**
  * The player's progress: today's fight from the title screen through to a
@@ -10,15 +10,8 @@ import { playString } from "./support";
 const DAY = "2026-12-14";
 
 test.beforeEach(async ({ page }) => {
-	const errors: string[] = [];
-	page.on("pageerror", (e) => errors.push(e.message));
-	page.on("console", (m) => {
-		if (m.type() === "error") errors.push(m.text());
-	});
 	await page.goto(`/?look=comic&quality=low&day=${DAY}`);
 	await page.waitForFunction(() => window.__fight?.ready === true);
-	test.info().attach("errors", { body: JSON.stringify(errors) });
-	expect(errors).toEqual([]);
 });
 
 /** Stand in for a won round: the opponent all but out, in front of us, and we jab until it lands. */

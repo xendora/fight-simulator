@@ -223,14 +223,14 @@ function make(motion: Motion, bulk: number): Library {
 		const theirs = name === "guard" ? own : ways.poses[name];
 		poses[name] = theirs ? sized(theirs, bulk) : carried(name, own, motion.stance, bulk);
 	}
-	const { enter, wins } = FLOURISHES[motion.ways](poses.guard);
+	const { enter, wins, stands } = FLOURISHES[motion.ways](poses.guard);
 	const theirs = <F extends Flourish>(f: F): F => ({
 		...f,
 		keys: f.keys.map((k) => (k.pose === poses.guard ? k : { ...k, pose: sized(k.pose, bulk) })),
 	});
 	return {
 		motion,
-		flourishes: { enter: theirs(enter), wins: [theirs(wins[0]), theirs(wins[1])] },
+		flourishes: { enter: theirs(enter), wins: [theirs(wins[0]), theirs(wins[1])], stands },
 		poses,
 		spent: sized(ways.spent, bulk),
 		aside: {

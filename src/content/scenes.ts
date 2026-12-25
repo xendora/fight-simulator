@@ -126,8 +126,8 @@ export type Act =
 	| { do: "walk"; to: number }
 	/** Walk round them, this way (1: anticlockwise seen from above), for so long. */
 	| { do: "circle"; seconds: number; way?: 1 | -1 }
-	/** A string on the ground (stepping in first), off a sprint ("run P P"), or beside them lying down ("floor P"). */
-	| { do: "string"; inputs: string; dash?: boolean }
+	/** A string on the ground (stepping in first), off a sprint ("run P P"), or beside them lying down ("floor P"). (`up`: it ends in a launcher, and they go up after them, catch them in the air and drive them down.) */
+	| { do: "string"; inputs: string; dash?: boolean; up?: "plummet" }
 	/** Both at it, blow for blow: each go begins the moment whoever's it is can throw it. */
 	| { do: "trade"; goes: readonly Go[] }
 	/** Both throw at the same moment (in off a dash, if there's room for one): the blows meet. */
@@ -148,6 +148,8 @@ export type Act =
 	| { do: "wall" }
 	/** A knee dropped on them from a hop, while they lie there. */
 	| { do: "drop" }
+	/** Taken by the ankle, while they lie there, and smashed down this way and that. */
+	| { do: "smash" }
 	/** Grab them, and finish it so (a Wall Drive goes at the nearest solid thing). */
 	| { do: "grab"; finish: Finish }
 	/** A charged strike, held to full. */

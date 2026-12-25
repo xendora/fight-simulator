@@ -19,7 +19,7 @@ import {
 	smooth,
 	takeIn,
 } from "./framing";
-import { type Drama, SideView } from "./sideView";
+import { type Drama, SIDE, SideView } from "./sideView";
 import { STAIR_VIEW, StairView } from "./stairView";
 
 export type { Obstacle, Sight } from "./framing";
@@ -388,6 +388,11 @@ export class FightCamera {
 	chase = false;
 	/** That view, and whether it's the one there was a frame ago. */
 	private readonly sideOn = new SideView();
+
+	/** Something's being shown off the move list: the side-on view may come nearer for it. */
+	set showing(on: boolean) {
+		this.sideOn.comesTo = on ? SIDE.shown : SIDE.near;
+	}
 	private wasChase = false;
 	/**
 	 * Direction from the target to the camera, as a yaw angle (0 = camera on +z).

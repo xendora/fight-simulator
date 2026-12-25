@@ -601,8 +601,8 @@ export function earnedSuits(p: Profile): Suit[] {
 	return SUITS.filter((s) => meets(p, s.unlock));
 }
 
-/** The suit nearest to being earned (the most of its way along), for the title screen to point at. */
-export function nextSuit(p: Profile): Suit | null {
+/** The suit nearest to being earned (the most of its way along; of this hero's, if one's named), to be pointed at. */
+export function nextSuit(p: Profile, hero?: string): Suit | null {
 	const c = counts(p);
 	const share = (u: SuitUnlock): number => {
 		switch (u.kind) {
@@ -624,7 +624,7 @@ export function nextSuit(p: Profile): Suit | null {
 				return 0.3;
 		}
 	};
-	const left = SUITS.filter((s) => !meets(p, s.unlock));
+	const left = SUITS.filter((s) => (!hero || s.hero === hero) && !meets(p, s.unlock));
 	left.sort((a, b) => share(b.unlock) - share(a.unlock));
 	return left[0] ?? null;
 }

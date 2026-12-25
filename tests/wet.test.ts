@@ -1,15 +1,21 @@
 import * as THREE from "three/webgpu";
-import { describe, expect, it } from "vitest";
+import { beforeAll, describe, expect, it } from "vitest";
 import { cityArena } from "../src/content/city";
+import { Blades } from "../src/render/blades";
+import { ChargeGlow } from "../src/render/chargeGlow";
 import { CONTACT } from "../src/render/contactShade";
 import { FIGHTER } from "../src/render/fighterLight";
 import { OVER_FIGHTERS } from "../src/render/heroRig";
 import { Rain } from "../src/render/rain";
 import { MOST_BUILDINGS } from "../src/render/roomLight";
+import { Shockwaves } from "../src/render/shockwave";
 import { SPLASH, Splashes } from "../src/render/splashes";
+import { Trails } from "../src/render/trails";
 import { asStreet, layMirror, MIRROR, STAND, TALL } from "../src/render/wetMirror";
+import { standInCanvas } from "./support/canvas";
 
 const city = cityArena();
+beforeAll(standInCanvas);
 
 describe("a wet street", () => {
 	it("knows where the block's buildings are, for what isn't in the picture", () => {
@@ -43,6 +49,31 @@ describe("a wet street", () => {
 		expect(1 + 8).toBeLessThan(CONTACT.upTo);
 		expect((FIGHTER + 3) / 4).toBeGreaterThan(CONTACT.upTo);
 		expect(Math.exp(-CONTACT.hidden)).toBeLessThan(0.3);
+	});
+
+	it("is as wet behind a glow: light covers nothing, however big the card it's drawn on", () => {
+		const shown = {
+			"a charging fist": new ChargeGlow(0xff8040).group,
+			"a clap's wave": new Shockwaves().group,
+			"a blade's arc": new Blades().group,
+			"a limb's smear": new Trails(2).group,
+		};
+		for (const [what, group] of Object.entries(shown)) {
+			const through: THREE.Material[] = [];
+			group.traverse((o) => {
+				const m = (o as THREE.Mesh).material as THREE.Material | undefined;
+				if (m?.transparent) through.push(m);
+			});
+			expect(through.length, what).toBeGreaterThan(0);
+			for (const m of through) {
+				expect(m.blending, what).toBe(THREE.CustomBlending);
+				expect(m.blendDstAlpha, what).toBe(THREE.OneFactor);
+				// (Only a smear of air covers anything: as much as it's seen.)
+				const light = m.blendDst === THREE.OneFactor;
+				expect(light, what).toBe(what !== "a limb's smear");
+				expect(m.blendSrcAlpha, what).toBe(light ? THREE.ZeroFactor : THREE.OneFactor);
+			}
+		}
 	});
 });
 

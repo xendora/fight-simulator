@@ -1,5 +1,5 @@
 import type { Moveset } from "../../content/fighters";
-import { MOVES, startersOf } from "../../content/moves";
+import { MOVES, type MoveId, startersOf } from "../../content/moves";
 import { CHARGE, GATHER, isOwnPower } from "../../content/power";
 import { type Act, type Beat, type Finish, MOVIE, type Scene, type Shot } from "../../content/scenes";
 import * as maths from "../../maths";
@@ -38,6 +38,8 @@ const START_AT = {
 	tear: 4,
 	clap: 4,
 	drop: 2.4,
+	/** Up a wall, for a kick off it at them. */
+	wall: 4.2,
 	/** A glide is started from this far, and a run from `RUN_FROM` and a bit. */
 	glide: 6.2,
 	run: RUN_FROM + 1.2,
@@ -67,6 +69,14 @@ function runsFor(a: Act): number {
 function standing(f: Readonly<FighterState>): boolean {
 	const k = f.action.kind;
 	return f.grounded && k !== "knockdown" && k !== "getup" && k !== "launched" && k !== "ko" && k !== "held";
+}
+
+/** The last blow of a string has just sent the other one up, and they can go after them out of it. */
+function launched(self: Readonly<FighterState>, other: Readonly<FighterState>): boolean {
+	const a = self.action;
+	if (a.kind !== "attack" || !a.connected || !self.grounded || other.action.kind !== "launched") return false;
+	const move = MOVES[a.move as MoveId];
+	return move.jumpCancel === true && a.frame >= move.startup + move.active;
 }
 
 /** The strings an act by one of them (`by`) names for one of them (`who`) (to check a scene before it's played). */
@@ -317,7 +327,7 @@ export class Choreography {
 	 */
 	private getReady(a: Act, self: Readonly<FighterState>, other: Readonly<FighterState>): InputFrame | true {
 		if (self.action.kind !== "free" || !self.grounded) return NEUTRAL;
-		const onFloor = (a.do === "string" && a.inputs.startsWith("floor")) || a.do === "drop";
+		const onFloor = (a.do === "string" && a.inputs.startsWith("floor")) || a.do === "drop" || a.do === "smash";
 		if (onFloor) {
 			if (!lyingOpen(other) && !(other.action.kind === "launched" && !other.koed)) return NEUTRAL;
 			return a.do === "drop" ? this.walkTo(self, other, START_AT.drop, 1) : true;
@@ -348,7 +358,7 @@ export class Choreography {
 			case "glide":
 				return this.walkTo(self, other, START_AT.glide, -1);
 			case "wall":
-				return true;
+				return this.walkTo(self, other, START_AT.wall, 1);
 			case "grab":
 				return this.walkTo(self, other, START_AT.grab, 1);
 			case "charge":
@@ -516,8 +526,14 @@ export class Choreography {
 		return hands.play(self, other) ?? NEUTRAL;
 	}
 
-	/** While it's going on, what the hands don't do: circling, walking off, and the elbows down off a pounce. */
+	/** While it's going on, what the hands don't do by themselves: circling, walking off, to their feet and hold of an ankle, and the elbows down off a pounce. */
 	private during(a: Act, self: Readonly<FighterState>, other: Readonly<FighterState>): InputFrame | null {
+		if (a.do === "smash" && !this.left && lyingOpen(other)) return this.hands[self.index].legSmash(self, other);
+		if (a.do === "string" && a.up && !this.pressed && launched(self, other)) {
+			this.pressed = true;
+			this.hands[self.index].takeOff({ grab: true });
+			return makeInput(0, 0, Button.Jump);
+		}
 		if (a.do === "leave" && this.t <= a.seconds * TICKS) {
 			const dx = self.pos.x - other.pos.x;
 			const dz = self.pos.z - other.pos.z;

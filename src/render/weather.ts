@@ -1,5 +1,20 @@
-import { float, normalView, positionWorld, renderGroup, smoothstep, uniform, vec3 } from "three/tsl";
+import {
+	abs,
+	color,
+	Fn,
+	float,
+	If,
+	mix,
+	normalView,
+	positionWorld,
+	renderGroup,
+	smoothstep,
+	uniform,
+	vec2,
+	vec3,
+} from "three/tsl";
 import * as THREE from "three/webgpu";
+import { SEARCH } from "../content/helicopter";
 import type { Vec3 } from "../sim/vec";
 import type { Light } from "./look";
 
@@ -58,6 +73,139 @@ export class LampHead {
  * street's material reads them; `GameView` sets them from the props each frame.
  */
 export const LAMPS_AT = Array.from({ length: LAMP.most }, () => uniform(new THREE.Vector3(0, 0, -1e4)));
+
+/** The lamps on the roofs of the police's cars, and the light they lay on what's round them. */
+export const BEACON = {
+	/** As many cars as there can be of theirs (see `cordonAt`). */
+	most: 2,
+	color: 0x2f5cff,
+	/** How far off it reaches (metres), how bright it is up against the car at night, and how much of that there is by day. */
+	reach: 9,
+	strength: 1.4,
+	day: 0.3,
+	/** How high up it comes from. */
+	up: 1.4,
+	/** How bright their glass is with the beam behind it (into the bloom), and how near white that is, for each of that. */
+	glass: 3.6,
+	white: 0.012,
+	/** How much of it there is between one beam and the next, as a share, and how narrow a beam is (a power). */
+	between: 0.2,
+	narrow: 5,
+} as const;
+
+/**
+ * Where each of those cars stands (x, z), and the way its beam points now (z, w: a direction, as long as its lamps are
+ * lit: 0 if it isn't there, or they're broken). And whether the beams go round (1) or are only lit (0). The ground, the
+ * buildings and the block's walls read them; `PropView` sets them each frame.
+ */
+export const BEACONS_AT = Array.from({ length: BEACON.most }, () => uniform(new THREE.Vector4(0, 0, 0, 0)));
+export const BEACONS_TURN = uniform(1);
+
+/** How lit something is by a beam going round: `faces`, how nearly that's pointing its way (0..1), and whether they're turning at all. */
+export function beamed(faces: THREE.Node<"float">, turns: THREE.Node<"float">): THREE.Node<"float"> {
+	const { between, narrow } = BEACON;
+	// (Not turning, it's as much all round as it is on the whole when they are.)
+	const passing = faces
+		.max(1e-4)
+		.pow(narrow)
+		.mul(1 - between)
+		.add(between);
+	return mix(float(BEACON_MEAN), passing, turns);
+}
+/** Over a whole turn, what `beamed` comes to (the mean of a cosine's fifth power, either way, is 0.34). */
+const BEACON_MEAN = BEACON.between + (1 - BEACON.between) * 0.34;
+
+/**
+ * The light of those lamps where this point is, `facing` them by so much (0..1). With none of them there nothing's
+ * worked out.
+ */
+export function beaconWash(
+	facing: (to: THREE.Node<"vec3">) => THREE.Node<"float"> = () => float(1),
+): THREE.Node<"vec3"> {
+	return Fn(() => {
+		const sum = float(0).toVar();
+		for (const at of BEACONS_AT) {
+			const lit = at.zw.length();
+			If(lit.greaterThan(0.001), () => {
+				const away = positionWorld.xz.sub(at.xy);
+				const far = away.length().max(0.01);
+				const up = positionWorld.y.sub(BEACON.up);
+				const near = float(1).sub(smoothstep(0, BEACON.reach, vec2(far, up).length()));
+				const faces = abs(away.dot(at.zw)).div(far.mul(lit)).min(1);
+				const to = vec3(away.x.negate(), up.negate(), away.y.negate()).normalize();
+				sum.addAssign(near.mul(near).mul(lit).mul(beamed(faces, BEACONS_TURN)).mul(facing(to)));
+			});
+		}
+		return color(BEACON.color)
+			.rgb.mul(sum)
+			.mul(mix(float(BEACON.day), float(1), WEATHER.lamps).mul(BEACON.strength));
+	})() as unknown as THREE.Node<"vec3">;
+}
+
+/** The same, worked out here for one place in the air (how much of `BEACON.color`). */
+export function beaconNear(x: number, y: number, z: number): number {
+	let sum = 0;
+	for (const { value: at } of BEACONS_AT) {
+		const lit = Math.hypot(at.z, at.w);
+		if (lit <= 0.001) continue;
+		const far = Math.max(0.01, Math.hypot(x - at.x, z - at.y));
+		const d = Math.min(1, Math.hypot(far, y - BEACON.up) / BEACON.reach);
+		const near = 1 - d * d * (3 - 2 * d);
+		const faces = Math.min(1, Math.abs((x - at.x) * at.z + (z - at.y) * at.w) / (far * lit));
+		const passing = faces ** BEACON.narrow * (1 - BEACON.between) + BEACON.between;
+		sum += near * near * lit * (BEACON_MEAN + (passing - BEACON_MEAN) * BEACONS_TURN.value);
+	}
+	return sum * BEACON.strength * (BEACON.day + (1 - BEACON.day) * WEATHER.lamps.value);
+}
+
+/**
+ * The helicopter's searchlight: where its lamp is, and how lit it is (w: 0, there's none); and what it's on. The ground,
+ * the buildings and the block's walls read them, and the rain; `HelicopterView` sets them each frame.
+ */
+export const SEARCH_FROM = uniform(new THREE.Vector4(0, 100, 0, 0));
+export const SEARCH_ON = uniform(new THREE.Vector3());
+
+/** It's never on what's further than this under what it's on (metres: from none of it, to all): it's on a roof, and not on the street behind. */
+const BELOW = [5, 2.5] as const;
+
+/** How much of the searchlight there is at a place (0..1, and by how lit it is): all of it in the middle of its beam, and none past its edge. */
+export function searchAt(at: THREE.Node<"vec3">): THREE.Node<"float"> {
+	const axis = SEARCH_ON.sub(SEARCH_FROM.xyz).normalize();
+	const from = at.sub(SEARCH_FROM.xyz);
+	const along = from.dot(axis).max(0.5);
+	const off = from.sub(axis.mul(along)).length().div(along.mul(SEARCH.wide));
+	return smoothstep(1 - SEARCH.soft, 1, off)
+		.oneMinus()
+		.mul(smoothstep(-BELOW[0], -BELOW[1], at.y.sub(SEARCH_ON.y)))
+		.mul(SEARCH_FROM.w);
+}
+
+/** Its light where this point is, `facing` it by so much (0..1). With none of it there, how much of it gets here isn't worked out. */
+export function searchWash(facing: (to: THREE.Node<"vec3">) => THREE.Node<"float">): THREE.Node<"vec3"> {
+	return Fn(() => {
+		const sum = float(0).toVar();
+		// (Which way this faces is worked out before that's asked: it may be wanted again, outside.)
+		const faces = facing(SEARCH_FROM.xyz.sub(positionWorld).normalize()).toVar();
+		If(SEARCH_FROM.w.greaterThan(0.001), () => {
+			sum.assign(searchAt(positionWorld).mul(faces));
+		});
+		return color(SEARCH.color).rgb.mul(sum.mul(SEARCH.strength));
+	})() as unknown as THREE.Node<"vec3">;
+}
+
+/** The same, worked out here for one place in the air (how much of `SEARCH.color`). */
+export function searchNear(x: number, y: number, z: number): number {
+	const { x: fx, y: fy, z: fz, w: lit } = SEARCH_FROM.value;
+	if (lit <= 0.001) return 0;
+	const { x: ox, y: oy, z: oz } = SEARCH_ON.value;
+	const far = Math.hypot(ox - fx, oy - fy, oz - fz) || 1;
+	const [dx, dy, dz] = [x - fx, y - fy, z - fz];
+	const along = Math.max(0.5, (dx * (ox - fx) + dy * (oy - fy) + dz * (oz - fz)) / far);
+	const off = Math.sqrt(Math.max(0, dx * dx + dy * dy + dz * dz - along * along)) / (along * SEARCH.wide);
+	const t = Math.max(0, Math.min(1, (off - 1 + SEARCH.soft) / SEARCH.soft));
+	const under = Math.max(0, Math.min(1, (y - oy + BELOW[0]) / (BELOW[0] - BELOW[1])));
+	return (1 - t * t * (3 - 2 * t)) * under * under * (3 - 2 * under) * lit * SEARCH.strength;
+}
 
 let glass: THREE.MeshStandardMaterial | null = null;
 
@@ -162,9 +310,9 @@ export class StreetLamps {
 	}
 
 	/**
-	 * What the lamps (and a fire one of these is lent to) lay on the air at a point, as a white thing would give it
-	 * back, added to `out`: for dust, which three.js doesn't light (see `dust.ts`). The same sums as `lampLight` and
-	 * `LampLightNode`, with the light taken as coming from all about.
+	 * What the lamps (and a fire one of these is lent to, and the searchlight) lay on the air at a point, as a white
+	 * thing would give it back, added to `out`: for dust, which three.js doesn't light (see `dust.ts`). The same sums as
+	 * `lampLight` and `LampLightNode`, with the light taken as coming from all about.
 	 */
 	near(x: number, y: number, z: number, out: THREE.Color): void {
 		if (this.level > 0) {
@@ -177,6 +325,10 @@ export class StreetLamps {
 			const s = pool * this.level * LAMP.strength;
 			if (s > 0) out.add(lampColor.setHex(LAMP.color).multiplyScalar(s));
 		}
+		const wash = beaconNear(x, y, z);
+		if (wash > 0) out.add(lampColor.setHex(BEACON.color).multiplyScalar(wash));
+		const search = searchNear(x, y, z);
+		if (search > 0) out.add(lampColor.setHex(SEARCH.color).multiplyScalar(search));
 		for (const { position: p, color: c, intensity, near } of this.lights) {
 			if (intensity <= 0) continue;
 			const far = Math.hypot(p.x - x, p.y - y, p.z - z);
@@ -188,7 +340,8 @@ export class StreetLamps {
 
 	/**
 	 * The `lit` heads in `heads`, and the middle of the fight: the two nearest light it. One of the lights is lent to a
-	 * fire near enough (by day both are, as no lamp wants them): it goes down on the one and comes up on the other.
+	 * fire near enough, or to a searchlight (by day both are, as no lamp wants them): it goes down on the one and comes up
+	 * on the other.
 	 */
 	update(lit: number, x: number, z: number, fires: readonly Readonly<Alight>[] = [], dt = 0): void {
 		const near = [-1, -1];
@@ -224,9 +377,10 @@ export class StreetLamps {
 			else if (stays) own.up = Math.min(1, own.up + dt / LENT);
 			const fire = own.fire === null ? null : (best.find((f) => f.key === own.fire) ?? null);
 			if (fire) {
-				light.color.setHex(FIRELIGHT.color);
-				light.intensity = FIRELIGHT.bright * fire.level * heard(away(fire)) * own.up * fire.wavers;
-				light.position.set(fire.at.x, fire.at.y + FIRELIGHT.up, fire.at.z);
+				const { color: c, bright, up } = fire.light ?? FIRELIGHT;
+				light.color.setHex(c);
+				light.intensity = bright * fire.level * heard(away(fire)) * own.up * fire.wavers;
+				light.position.set(fire.at.x, fire.at.y + up, fire.at.z);
 				light.near = LAMP.near;
 				continue;
 			}
@@ -245,12 +399,16 @@ export class StreetLamps {
 export const AROUND = 0.6;
 const lampColor = new THREE.Color();
 
-/** Something burning, for the light it throws: where, which (the same from frame to frame), how strongly, and its wavering (about 1). */
+/**
+ * Something burning, for the light it throws: where, which (the same from frame to frame), how strongly, and its wavering
+ * (about 1). Or the helicopter's searchlight, which is lent one of the lights in the same way (`light`: what sort of one).
+ */
 export interface Alight {
 	at: THREE.Vector3;
 	key: number;
 	level: number;
 	wavers: number;
+	light?: Readonly<{ color: number; bright: number; up: number }>;
 }
 
 /** A fire's light: from this far over it, this bright. */

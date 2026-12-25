@@ -2,11 +2,24 @@ import * as THREE from "three/webgpu";
 import { afterEach, beforeAll, describe, expect, it } from "vitest";
 import { alarmed } from "../src/alarms";
 import { cityArena } from "../src/content/city";
+import { POLICE } from "../src/content/police";
 import { ALARM } from "../src/content/props";
 import { CanopyLights } from "../src/render/canopyLights";
 import { CAR_LAMPS, type CarModel } from "../src/render/carModel";
 import { PropView } from "../src/render/propView";
-import { LAMP, LAMPS_AT, type LampHead, lampGlass, SIGNAL_ROUND, StreetLamps, signalAt } from "../src/render/weather";
+import {
+	BEACON,
+	BEACONS_AT,
+	beaconNear,
+	LAMP,
+	LAMPS_AT,
+	type LampHead,
+	lampGlass,
+	SIGNAL_ROUND,
+	StreetLamps,
+	signalAt,
+	WEATHER,
+} from "../src/render/weather";
 import { type Destruction, INTACT } from "../src/sim/destruction";
 import type { SimEvent } from "../src/sim/events";
 import { NEUTRAL } from "../src/sim/input";
@@ -22,6 +35,7 @@ beforeAll(standInCanvas);
 const sims: Sim[] = [];
 afterEach(() => {
 	for (const s of sims.splice(0)) s.dispose();
+	WEATHER.lamps.value = 0;
 });
 
 async function street(): Promise<Sim> {
@@ -138,6 +152,130 @@ describe("a parked car's lights", () => {
 		const { getaway } = sim;
 		expect(getaway?.phase).toBe("parked");
 		expect(hit(getaway?.car as number, 0.6)).toBe(false);
+	});
+});
+
+describe("the lamps on the police's cars", () => {
+	/** A street they've come to, its view, and how much of their light falls on the ground a little way off a car of theirs. */
+	async function called(answer: 0 | 2 = 2) {
+		const arena = cityArena({ start: 1 });
+		if (answer) arena.answer = answer;
+		const sim = await Sim.create({ arena, seed: 1 });
+		sims.push(sim);
+		const props = sim.props as Props;
+		const view = new PropView(props);
+		const cars = Array.from({ length: props.count }, (_, i) => i).filter(
+			(i) => props.def(i).color === POLICE.paint && props.cutFrom(i) < 0,
+		);
+		const near = (i: number, angle: number) => {
+			const { x, z } = props.position(i);
+			return beaconNear(x + Math.sin(angle) * 3, 0, z + Math.cos(angle) * 3);
+		};
+		const frames = (seconds: number, seen: () => void) => {
+			for (let t = 0; t < seconds; t += DT) {
+				view.update(1, DT);
+				seen();
+			}
+		};
+		return { sim, props, view, cars, near, frames };
+	}
+
+	it("go round slowly and evenly: something near is lit well under once a second, and it comes up and goes down", async () => {
+		const { cars, near, frames } = await called();
+		expect(cars).toHaveLength(BEACON.most);
+		WEATHER.lamps.value = 1;
+		frames(1, () => {});
+		for (const angle of [0, 1, 2.5]) {
+			const seen: number[] = [];
+			const seconds = POLICE.turn * 4;
+			frames(seconds, () => seen.push(near(cars[0] as number, angle)));
+			const [low, high] = [Math.min(...seen), Math.max(...seen)];
+			let peaks = 0;
+			for (let k = 1; k + 1 < seen.length; k++) {
+				const [was, now, next] = [seen[k - 1], seen[k], seen[k + 1]] as [number, number, number];
+				if (now > was && now >= next && now > (low + high) / 2) peaks++;
+				// (From its least to its most takes a fifth of a second and more, however it's asked.)
+				expect(Math.abs(now - was)).toBeLessThan((high - low) / 12);
+			}
+			expect(peaks / seconds).toBeLessThan(0.8);
+			expect(peaks).toBeGreaterThan(4);
+			// And between one and the next there's still some.
+			expect(low).toBeGreaterThan(high * 0.1);
+		}
+	});
+
+	it("are steady for whoever wants nothing that flashes: only lit, all round, and as much as they are on the whole", async () => {
+		const { view, cars, near, frames } = await called();
+		frames(1, () => {});
+		const mean: number[] = [];
+		frames(POLICE.turn * 2, () => mean.push(near(cars[0] as number, 1)));
+		view.flashes = false;
+		const seen: number[] = [];
+		frames(POLICE.turn * 2, () => seen.push(near(cars[0] as number, 1), near(cars[0] as number, 2.4)));
+		expect(Math.max(...seen) - Math.min(...seen)).toBeLessThan(1e-3 * Math.max(...seen));
+		expect(seen[0]).toBeCloseTo(mean.reduce((n, v) => n + v, 0) / mean.length, 1);
+	});
+
+	it("come up as the round starts, go out with a wreck, and aren't there at all till the police are", async () => {
+		const { sim, props, cars, near, frames } = await called();
+		const seen: number[] = [];
+		frames(POLICE.lit, () => seen.push(near(cars[0] as number, 1)));
+		expect(seen[0] as number).toBeLessThan(0.02);
+		frames(POLICE.turn, () => seen.push(near(cars[0] as number, 1)));
+		expect(Math.max(...seen)).toBeGreaterThan(0.2);
+		const car = cars[0] as number;
+		props.hit(car, props.position(car), { x: 0, y: 0, z: 0 }, 9999);
+		sim.step([NEUTRAL, NEUTRAL]);
+		expect(props.broken(car)).toBe(true);
+		frames(POLICE.lit + DT * 2, () => {});
+		expect(near(car, 1)).toBe(0);
+		// (The other one's are its own.)
+		const other: number[] = [];
+		frames(POLICE.turn, () => other.push(near(cars[1] as number, 1)));
+		expect(Math.max(...other)).toBeGreaterThan(0.2);
+		const none = await called(0);
+		none.frames(1, () => {});
+		expect(BEACONS_AT.map(({ value }) => value.toArray())).toEqual([
+			[0, 0, 0, 0],
+			[0, 0, 0, 0],
+		]);
+	});
+
+	it("cost nothing till then, nor do their barriers: nothing's drawn of them but once, in the warm-up", async () => {
+		for (const answer of [0, 2] as const) {
+			const { view, cars, frames } = await called(answer);
+			const { meshes, batches } = view as unknown as {
+				meshes: { kind: string; car?: CarModel; batch?: object }[];
+				batches: { meshes: THREE.Mesh[] }[];
+			};
+			const barriers = batches.filter((b) => meshes.some((m) => m.batch === b && m.kind === "trestle"));
+			expect(barriers).toHaveLength(1);
+			const shown = () => [
+				...cars.map((i) => meshes[i]?.car?.root.visible),
+				...barriers.flatMap((b) => b.meshes.map((m) => m.visible)),
+			];
+			frames(DT, () => {});
+			expect(new Set(shown())).toEqual(new Set([answer > 0]));
+			view.showExtras(true);
+			expect(new Set(shown())).toEqual(new Set([true]));
+			view.showExtras(false);
+			frames(DT, () => {});
+			expect(new Set(shown())).toEqual(new Set([answer > 0]));
+		}
+	});
+
+	it("are drawn by the numbers the car has: the way its beam points now, in its own frame", async () => {
+		const { view, cars, frames } = await called();
+		const { meshes } = view as unknown as { meshes: { car?: CarModel }[] };
+		frames(1, () => {});
+		for (const [k, i] of cars.entries()) {
+			const car = meshes[i]?.car as CarModel;
+			const { value: at } = BEACONS_AT[k] as (typeof BEACONS_AT)[number];
+			const way = new THREE.Vector3(car.beacon.x, 0, car.beacon.y).applyQuaternion(car.root.quaternion);
+			expect(Math.abs(way.x * at.z + way.z * at.w)).toBeCloseTo(1, 2);
+			expect([car.beacon.z, car.beacon.w]).toEqual([1, 1]);
+			expect([at.x, at.y]).toEqual([car.root.position.x, car.root.position.z]);
+		}
 	});
 });
 

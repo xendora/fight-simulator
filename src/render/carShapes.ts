@@ -1,13 +1,14 @@
 import { mergeVertices } from "three/addons/utils/BufferGeometryUtils.js";
 import * as THREE from "three/webgpu";
+import { POLICE } from "../content/police";
 import type { Vec3 } from "../sim/vec";
 
 /**
- * The shapes of the cars and vans, made in code once at the start. Five
+ * The shapes of the cars and vans, made in code once at the start. Six
  * kinds: a saloon, a hatchback, an estate, a taxi (a saloon with its sign on
- * the roof) and a van, each to a real car's proportions and made to the box
- * the simulation gives it, never reaching past it: what's drawn is where the
- * car is.
+ * the roof), one of the police's (the same with a bar of lamps there) and a
+ * van, each to a real car's proportions and made to the box the simulation
+ * gives it, never reaching past it: what's drawn is where the car is.
  *
  * The body is lofted, not extruded: a cross-section at every ring along the
  * car, each worked out from the side profile (how high the top and bottom
@@ -41,12 +42,13 @@ import type { Vec3 } from "../sim/vec";
  * piece each, so what's set in them goes with them.
  */
 
-export type CarBody = "sedan" | "hatch" | "estate" | "taxi" | "van";
+export type CarBody = "sedan" | "hatch" | "estate" | "taxi" | "police" | "van";
 
-/** A car's kind, by what it is and its colour: a van is a van, a taxi's yellow a taxi; the rest by colour. */
+/** A car's kind, by what it is and its colour: a van is a van, a taxi's yellow a taxi, one in the police's paint is theirs; the rest by colour. */
 export function bodyFor(van: boolean, color: number): CarBody {
 	if (van) return "van";
 	if (color === TAXI) return "taxi";
+	if (color === POLICE.paint) return "police";
 	const kinds: readonly CarBody[] = ["sedan", "hatch", "estate"];
 	return kinds[Math.floor(Math.abs(Math.sin(color * 0.000317) * 9301)) % kinds.length] as CarBody;
 }
@@ -80,6 +82,8 @@ export const FINISH = {
 	under: [0, 0.6, 0.35, 0.45],
 	/** A number plate. Its points carry no colour, but how far across and up it they are, and front (0) or back (1). */
 	plate: [0, 0.38, -1, 1],
+	/** The glass of the lamps on the police's roofs: a light, but lit by a beam that goes round behind it (see `CarModel.beacon`). */
+	beacon: [0, 0.3, -2, 1],
 } as const satisfies Record<string, Finish>;
 
 /** Colours (sRGB). */
@@ -120,6 +124,7 @@ const COL = {
 	exhaust: 0x51473f,
 	tank: 0x1f2022,
 	chassis: 0x2c2b29,
+	beacon: 0x2b58e8,
 } as const;
 
 /** The number plates, front and back (metres). */
@@ -306,6 +311,8 @@ const TAXI_SPEC: Spec = {
 	roof: SEDAN.roof.map(([z, y]) => [z, y > 1.25 ? 1.25 + (y - 1.25) * 0.5 : y] as Pt),
 	spokes: 0,
 };
+/** One of the police's: the same, for the lamps on its. */
+const POLICE_SPEC: Spec = { ...TAXI_SPEC, spokes: 5 };
 
 const VAN: Spec = {
 	ref: VAN_REF,
@@ -361,7 +368,14 @@ const VAN: Spec = {
 	pillar: 1.0,
 };
 
-const SPECS: Record<CarBody, Spec> = { sedan: SEDAN, hatch: HATCH, estate: ESTATE, taxi: TAXI_SPEC, van: VAN };
+const SPECS: Record<CarBody, Spec> = {
+	sedan: SEDAN,
+	hatch: HATCH,
+	estate: ESTATE,
+	taxi: TAXI_SPEC,
+	police: POLICE_SPEC,
+	van: VAN,
+};
 
 const tint = new THREE.Color();
 const ab = new THREE.Vector3();
@@ -1124,6 +1138,22 @@ export function carShapes(body: CarBody, half: Readonly<Vec3>): CarShapes {
 		const y = roofY(0, z);
 		cabin.add(box(0.5, 0.025, 0.14, 0, y + 0.01, z), CABIN.paint, COL.black, FINISH.black);
 		cabin.add(soft(0.62, 0.075, 0.18, 0.3).translate(0, y + 0.058, z), CABIN.lights, COL.head, FINISH.plastic);
+	}
+	if (body === "police") {
+		// A bar across it on two feet, a lamp each side.
+		const z = -0.28;
+		const y = roofY(0, z);
+		cabin.add(box(1.12, 0.018, 0.2, 0, y + 0.019, z), CABIN.paint, COL.black, FINISH.black);
+		cabin.add(box(0.16, 0.055, 0.17, 0, y + 0.055, z), CABIN.paint, COL.black, FINISH.black);
+		for (const sx of [1, -1]) {
+			cabin.add(box(0.05, 0.04, 0.12, sx * 0.5, y - 0.005, z), CABIN.paint, COL.black, FINISH.black);
+			cabin.add(
+				soft(0.48, 0.066, 0.2, 0.28).translate(sx * 0.32, y + 0.061, z),
+				CABIN.lights,
+				COL.beacon,
+				FINISH.beacon,
+			);
+		}
 	}
 
 	// Inside.

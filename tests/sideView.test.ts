@@ -391,6 +391,7 @@ describe("the view from the side, in the city", () => {
 				health: null,
 				wreck: null,
 				round: 1,
+				answer: 0,
 			});
 			sims.push(sim);
 			const minds = [new FighterAI(seed, "normal", sim), new FighterAI(seed + 77, "normal", sim)] as const;

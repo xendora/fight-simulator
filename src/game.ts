@@ -193,6 +193,7 @@ export async function startGame(progress: (done: number, doing: string) => void)
 				// (What isn't events: footsteps, the crowd, car alarms, what runs on round them.)
 				frame: (sim: Sim, m: import("./movie/clip").ClipMoment) => {
 					sfx.heat = m.heat;
+					sfx.answer = m.answer;
 					sfx.update(sim, m.gameDt, locate, view.air, view.steps(sim), underfoot);
 					sfx.flourish(view.flourished, sim, locate);
 				},
@@ -428,6 +429,7 @@ export async function startGame(progress: (done: number, doing: string) => void)
 		const style = movie?.scene.style ?? "action";
 		const over = m ? m.phase === "matchOver" : movie !== null && movie.koAt !== null;
 		sfx.heat = app.heat.level;
+		sfx.answer = app.answer;
 		// (From "Fight!" it's driving, and builds with the heat; between rounds, only the chords and a soft kick; and
 		// with the match, or the movie's fight, over, nothing but what it has to say of that: see `Sfx.ended`.)
 		const intensity = over
@@ -525,7 +527,7 @@ export async function startGame(progress: (done: number, doing: string) => void)
 	// Anything else that fails is most likely nothing to the player (a clipboard or a sound the browser won't allow),
 	// and the console has it. What it mustn't do is leave them at the title's fight with no menu over it.
 	const adrift = () => {
-		if (app.mode === "attract" && !menu.open && !app.busy) menu.noStart();
+		if (app.backdrop && !menu.open && !app.busy) menu.noStart();
 	};
 	window.addEventListener("error", adrift);
 	window.addEventListener("unhandledrejection", adrift);

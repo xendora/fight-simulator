@@ -13,6 +13,7 @@ import { type ArenaDef, testArena } from "../../src/content/arena";
 import { cityArena, isCity } from "../../src/content/city";
 import { bodyScale, type FighterDef, heroes } from "../../src/content/fighters";
 import { type Opponent, opponentDef, ROSTER } from "../../src/content/ladder";
+import { POLICE } from "../../src/content/police";
 import { TrainingDummy } from "../../src/sim/ai/trainingDummy";
 import type { FighterState } from "../../src/sim/fighter";
 import { shielded } from "../../src/sim/guard";
@@ -107,6 +108,9 @@ export const PLACES = {
 		["in the city, round a junction box as it goes off", [15.7, -3.3], [15.5, -1.9]],
 		["in the city, in the way of a car that's pulling out", [-10.6, -11.1], [-11.4, -13.7]],
 	],
+	// With the police there: over and round their low barriers, and by one of their cars. (Last, so that who fights in each of
+	// the others stays as it was: see `lineup`.)
+	police: [["in the city, by the police's barriers and one of their cars", [20.1, -13.7], [21.7, -13.9]]],
 } satisfies Record<string, Place[]>;
 
 /** Every place there is, in order: which one it is has a say in who fights there. */
@@ -123,6 +127,15 @@ function lineup(seed: number, at: number): [FighterDef, FighterDef] {
 	const [me, them] = seed === 1 ? [0, 1] : (seed + at) % 2 === 0 ? [2, 0] : [1, 2];
 	const theirs = ROSTER.filter((o) => o.body === them);
 	return [all[me] as FighterDef, opponentDef(theirs[((seed + at) >> 1) % theirs.length] as Opponent)];
+}
+
+/** Is something the police have brought (a barrier, or one of their cars) right by there? */
+function besideTheirs(props: Props, at: Readonly<Vec3>): boolean {
+	for (let i = 0; i < props.count; i++) {
+		if (props.kind(i) !== "trestle" && props.def(i).color !== POLICE.paint) continue;
+		if (props.present(i) && props.distanceTo(i, at) < 0.6) return true;
+	}
+	return false;
 }
 
 /** Where somebody's drawn (as `FighterView` has it): on the ground as that is under them. */
@@ -261,6 +274,7 @@ export function neverClip(group: keyof typeof PLACES): void {
 				? cityArena({ brickwork: where.includes("brickwork") })
 				: testArena();
 			arena.spawns = spawnsOf(place as Place);
+			if (group === "police" && isCity(arena)) arena.answer = 2;
 			// (What they're drawn on, as in the game: a city's roads lie lower than its pavements.)
 			const ground = isCity(arena) ? groundOf(arena) : null;
 			// (Each fighter's own, as in the game: a limb's bend is kept from one frame to the next.)
@@ -277,7 +291,7 @@ export function neverClip(group: keyof typeof PLACES): void {
 			const stairs = where.includes("on the stairs");
 			// (And one begun with something in hand, for as long as it takes to use it: more, and shorter, as well.)
 			const things = group === "things";
-			const used = { covered: 0, let: 0, swung: 0, shocked: 0, driven: 0 };
+			const used = { covered: 0, let: 0, swung: 0, shocked: 0, driven: 0, brought: 0 };
 			const [, within] = /(?:room of|upstairs in|stairs of) the (\w+)/.exec(where) ?? [];
 			const home = cityArena().structures.find((s) => s.name.toLowerCase() === within)?.inside ?? null;
 			const least = stairs ? -1 : Math.min(...arena.spawns.map((s) => s.y)) - 1.5;
@@ -317,6 +331,7 @@ export function neverClip(group: keyof typeof PLACES): void {
 					}
 					for (const f of sim.fighters) if (shielded(f)) used.covered++;
 					if (sim.getaway?.phase === "going") used.driven++;
+					if (props && sim.fighters.some((f) => besideTheirs(props, f.pos))) used.brought++;
 					// Keep the fight going.
 					for (const f of sim.fighters) {
 						f.hp = f.def.maxHp;
@@ -398,6 +413,7 @@ export function neverClip(group: keyof typeof PLACES): void {
 			if (where.endsWith("a motorbike")) expect(Math.min(used.swung, used.let)).toBeGreaterThan(5);
 			if (where.includes("a junction box")) expect(used.shocked).toBeGreaterThan(10);
 			if (where.includes("a car that's pulling out")) expect(used.driven).toBeGreaterThan(60 * 10);
+			if (group === "police") expect(used.brought).toBeGreaterThan(60 * 5);
 		},
 		WHOLE_ROUNDS,
 	);
@@ -410,6 +426,7 @@ export function neverClip(group: keyof typeof PLACES): void {
 				? cityArena({ brickwork: where.includes("brickwork") })
 				: testArena();
 			arena.spawns = spawnsOf(place as Place);
+			if (group === "police" && isCity(arena)) arena.answer = 2;
 			const ground = isCity(arena) ? groundOf(arena) : null;
 			const problems: string[] = [];
 			let knockouts = 0;

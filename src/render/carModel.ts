@@ -36,16 +36,17 @@ import * as THREE from "three/webgpu";
 import { keptArrays, type PutBack } from "../anim/kept";
 import type { Vec3 } from "../sim/vec";
 import type { CarBits } from "./carBits";
-import { plateCell, plateSheet } from "./carPlates";
+import { ON_DOORS, plateCell, plateSheet, WORD_LONG } from "./carPlates";
 import { bodyFor, type CarBody, carAttributes, carShapes, FINISH, type Seams } from "./carShapes";
 import { OVER_FIGHTERS } from "./heroRig";
 import { look, muted } from "./look";
 import { INKS, inked, outline } from "./outline";
 import { onlyShadow, plainShape } from "./shadows";
 import { surfaceNodes } from "./surfaces";
+import { BEACON, beamed } from "./weather";
 
 /**
- * A car (or a van) that shows its damage: one of five kinds (see
+ * A car (or a van) that shows its damage: one of six kinds (see
  * `carShapes`), a body and a cabin with its glass set in it, and wheels.
  *
  * Damage builds up two ways. Each hit leaves a dent where it landed (the
@@ -130,10 +131,6 @@ const pastCut = positionWorld.dot(cut.xyz).add(cut.w).add(tear);
 const stillThere = pastCut.greaterThanEqual(0);
 /** 1 along the cut's edge (the sheet metal's bare edge, a couple of centimetres), 0 elsewhere. */
 const atCut = float(1).sub(smoothstep(0.01, 0.024, pastCut));
-
-/** A car's lights: what they're made of, and what they give off (each point has its lamp's own colour). Every car's are these two. */
-const lampColour = materialColor.mul(vertexColor());
-const lampGlow = materialEmissive.mul(vertexColor());
 
 /** A material for part of a car: drawn only on its own side of the car's cut. */
 export function cutaway<T extends THREE.NodeMaterial>(material: T): T {
@@ -233,6 +230,49 @@ function ownColour(): V3 {
 	})() as unknown as V3;
 }
 
+/** How the police's are painted: the doors and the roof white, and the word on the doors that high up and that tall (metres; see `Seams`). */
+const LIVERY = { white: 0xeceae2, word: { from: 0.42, tall: 0.3 } } as const;
+
+/**
+ * The paint on a car: all one colour; but on one of the police's (`userData.livery`: 1) its doors and its roof are
+ * white, with the word on them, read from front to back on its left and from back to front on its right.
+ */
+function bodyPaint(wear: F): V3 {
+	const theirs = fromMaterial("livery", new THREE.Vector4(0, 0, 0, 0));
+	const door = fromMaterial("seamDoor", new THREE.Vector4(0, 0, 0, 0));
+	const { from, tall } = LIVERY.word;
+	const paint = look().shading === "pbr" ? weatheredPaint(LIVERY.white) : new THREE.Color(LIVERY.white);
+	return Fn(() => {
+		const c = materialColor.rgb.toVar();
+		const p = inThing;
+		const middle = door.z.add(door.w).mul(0.5);
+		const across = p.x
+			.sign()
+			.mul(middle.sub(p.z))
+			.div(tall * WORD_LONG)
+			.add(0.5);
+		const up = p.y.sub(from).div(tall);
+		const at = ON_DOORS_NODE.xy.add(ON_DOORS_NODE.zw.mul(vec2(across, up))).toVar();
+		const gx = dFdx(at).toVar();
+		const gy = dFdy(at).toVar();
+		const n = normalLocal;
+		If(theirs.x.greaterThan(0.5), () => {
+			const onDoor = step(door.z, p.z)
+				.mul(step(p.z, door.w))
+				.mul(step(door.x, p.y))
+				.mul(step(0.5, abs(n.x)));
+			const onRoof = step(1.2, p.y).mul(step(0.5, n.y));
+			const within = step(0, across).mul(step(across, 1)).mul(step(0, up)).mul(step(up, 1));
+			const letters = float(1).sub(texture(plateSheet(), at).grad(gx, gy).r).mul(within).mul(onDoor);
+			const white = onDoor.max(onRoof).mul(float(1).sub(letters));
+			// (Burnt out, it's all the one colour again.)
+			c.assign(mix(c, vec3(paint.r, paint.g, paint.b), white.mul(float(1).sub(wear.mul(wear)))));
+		});
+		return c;
+	})() as unknown as V3;
+}
+const ON_DOORS_NODE = vec4(ON_DOORS.x, ON_DOORS.y, ON_DOORS.z, ON_DOORS.w);
+
 /** The nodes of a car's paint, built once a look and shared by every car (one shader for them all). */
 interface PaintNodes {
 	color: THREE.Node<"vec4">;
@@ -250,6 +290,21 @@ let paintNodes: PaintNodes | null = null;
  */
 const finish = attribute("finish", "vec4");
 const ownMetal = finish.z.max(0);
+
+/**
+ * A car's lights: what they're made of, and what they give off (each point has its lamp's own colour). Every car's are
+ * these two. The lamps on the roof of one of the police's are lit by a beam going round behind their glass, and by
+ * themselves, whatever the rest are (`CarModel.beacon`).
+ */
+const lampColour = materialColor.mul(vertexColor());
+const beam = fromMaterial("beacon", new THREE.Vector4(1, 0, 0, 0));
+const facesBeam = abs(normalLocal.xz.normalize().dot(beam.xy)).mul(beam.w);
+const beaconLit = beamed(facesBeam, beam.w).mul(beam.z).mul(BEACON.glass);
+const lampGlow = mix(
+	materialEmissive.mul(vertexColor().rgb),
+	mix(vertexColor().rgb, vec3(1), beaconLit.mul(BEACON.white)).mul(beaconLit),
+	step(finish.z, -1.5),
+);
 /** Bare steel, where the cut has torn the sheet. */
 const STEEL = vec3(0.28, 0.28, 0.29);
 
@@ -280,10 +335,11 @@ function carPaint(): PaintNodes {
 	const wear = car.y;
 	const charred = float(1).sub(wear.mul(wear).mul(0.7));
 	const seam = seamNodes().mul(painted).mul(front);
+	const paint = bodyPaint(wear);
 	const inside = own.mul(mix(float(0.45), float(1), painted)).mul(charred);
 	const sheet = atCut.mul(max(painted, float(1).sub(front)));
 	if (look().shading !== "pbr") {
-		const outer = mix(own, materialColor.rgb, painted).mul(float(1).sub(seam.mul(0.8)));
+		const outer = mix(own, paint, painted).mul(float(1).sub(seam.mul(0.8)));
 		paintNodes = {
 			color: vec4(mix(mix(inside, outer, front), STEEL, sheet), 1),
 			roughness: mix(float(0.85), mix(finish.y, materialRoughness, painted), front),
@@ -316,7 +372,7 @@ function carPaint(): PaintNodes {
 	// Grey primer under the paint; rusted brown once it has burnt.
 	const primer = mix(vec3(0.19, 0.19, 0.18), vec3(0.14, 0.06, 0.03), wear);
 	const dust = vec3(0.13, 0.115, 0.09);
-	const outer = mix(own.mul(charred), mix(materialColor.rgb, primer, chip), painted).mul(s.color);
+	const outer = mix(own.mul(charred), mix(paint, primer, chip), painted).mul(s.color);
 	const exterior = mix(outer, dust.mul(s.color), grime.mul(0.85)).mul(float(1).sub(seam.mul(0.85)));
 	const bare = chip.max(grime);
 	const paintRough = mix(materialRoughness.mul(s.detail.y.mul(0.5).add(0.75)), float(0.9), bare);
@@ -603,6 +659,11 @@ export class CarModel {
 	burning = false;
 	/** How bright its lamps are (0: not lit; see `CAR_LAMPS`). Knocked about badly enough, they're broken. */
 	lamps = 0;
+	/**
+	 * The lamps on the roof of one of the police's: which way the beam behind their glass points, in the car's own frame
+	 * (x, y: across it and along it), how lit they are, and whether it's going round (1) or they're only lit (0).
+	 */
+	readonly beacon = new THREE.Vector4(1, 0, 0, 1);
 
 	/**
 	 * @param long a van
@@ -637,6 +698,7 @@ export class CarModel {
 		paint.userData.seamTop = seams.top;
 		paint.userData.seamBack = seams.back;
 		paint.userData.plate = plateCell(number);
+		if (body === "police") paint.userData.livery = new THREE.Vector4(1, 0, 0, 0);
 		this.paint = paint;
 		this.glass = glassMaterial();
 		// The lights: a headlight warm white, a tail light red (by their vertices' colours: one shader for both).
@@ -645,6 +707,7 @@ export class CarModel {
 		lights.emissiveNode = lampGlow;
 		lights.side = THREE.DoubleSide;
 		lights.shadowSide = THREE.BackSide;
+		lights.userData.beacon = this.beacon;
 		this.lights = cutaway(lights);
 		this.root.add(this.body);
 		// On Low, two plain blocks throw the whole car's shadow (in its paint, so that a car cut in two throws half; and
@@ -714,6 +777,11 @@ export class CarModel {
 		}
 		this.level = -1;
 		this.setDamage(from.damage);
+	}
+
+	/** Are its lamps broken? */
+	get dark(): boolean {
+		return this.level >= 0.55;
 	}
 
 	/** How damaged it looks, 0 (as new) to 1 (wrecked). */

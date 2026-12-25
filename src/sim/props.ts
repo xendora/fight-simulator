@@ -83,6 +83,12 @@ export interface PropBox {
 
 export type PropHit = { broke: boolean; damage: number };
 
+/** What comes to the street once a fight has gone on for long enough (see `CityDef.cordon`): is it there, this round? */
+export interface Arrivals {
+	defs: readonly PropDef[];
+	here: boolean;
+}
+
 /**
  * Collision groups (membership in the high half, what it collides with in
  * the low). Fighters' bodies are in a group of their own, so that something
@@ -118,6 +124,12 @@ export class Props {
 	private readonly firstPerson: number;
 	/** The first of the slots kept for the other halves of things cut in two (after the bystanders'). */
 	private readonly firstHalf: number;
+	/**
+	 * The first of what comes to the street later on, and how many of those there are: always the last in the list, there
+	 * or not, so that nothing else changes places for them.
+	 */
+	private readonly firstCome: number;
+	private readonly come: number;
 
 	/**
 	 * @param crowd the people in the street: each can be picked up, and is a
@@ -128,33 +140,10 @@ export class Props {
 		private readonly world: World,
 		defs: readonly PropDef[],
 		private readonly crowd: Crowd | null = null,
+		private readonly arrivals: Readonly<Arrivals> = { defs: [], here: false },
 	) {
 		this.firstPerson = defs.length;
-		for (const def of defs) {
-			const spec = PROP_SPECS[def.kind];
-			if (spec.set) {
-				this.list.push({ ...EMPTY, def, spec, met: [], health: spec.health, set: true });
-				continue;
-			}
-			const desc = (spec.anchored ? RAPIER.RigidBodyDesc.fixed() : RAPIER.RigidBodyDesc.dynamic())
-				.setTranslation(def.at.x, spec.half.y + 0.01, def.at.z)
-				.setRotation({ x: 0, y: maths.sin(def.yaw / 2), z: 0, w: maths.cos(def.yaw / 2) })
-				.setLinearDamping(DRAG)
-				.setAngularDamping(0.4)
-				.setCanSleep(true);
-			const body = world.createRigidBody(desc);
-			const collider = world.createCollider(
-				RAPIER.ColliderDesc.cuboid(spec.half.x, spec.half.y, spec.half.z)
-					.setMass(spec.mass)
-					.setFriction(spec.friction)
-					.setRestitution(0.1),
-				body,
-			);
-			// Start at rest.
-			body.sleep();
-			this.byCollider.set(collider.handle, this.list.length);
-			this.list.push({ ...EMPTY, def, spec, body, collider: collider.handle, met: [], health: spec.health });
-		}
+		for (const def of defs) this.stand(def);
 		// A slot for each bystander: empty (no body) until someone picks them up.
 		for (let k = 0; k < (crowd?.people.length ?? 0); k++) {
 			const def: PropDef = { kind: "person", at: { x: 0, z: 0 }, yaw: 0 };
@@ -162,12 +151,15 @@ export class Props {
 		}
 		// And a slot for the other half of anything that can be cut in two: empty until it is.
 		this.firstHalf = this.list.length;
-		for (let i = 0; i < this.firstPerson; i++) {
-			const whole = this.list[i] as Prop;
-			if (whole.spec.breaks !== "wreck") continue;
-			whole.spare = this.list.length;
-			this.list.push({ ...EMPTY, def: whole.def, spec: whole.spec, met: [], health: 0, broken: true, cutFrom: i });
+		for (let i = 0; i < this.firstPerson; i++) this.keepHalf(i);
+		// And what has come since, or a slot for it: empty till a round that has it.
+		this.firstCome = this.list.length;
+		this.come = arrivals.defs.length;
+		for (const def of arrivals.defs) {
+			if (arrivals.here) this.stand(def);
+			else this.list.push({ ...EMPTY, def, spec: PROP_SPECS[def.kind], met: [], health: PROP_SPECS[def.kind].health });
 		}
+		for (let n = 0; n < this.come; n++) this.keepHalf(this.firstCome + n);
 		this.now = new Float32Array(this.list.length * 7);
 		this.going = new Float32Array(this.list.length * 3);
 		this.before = new Float32Array(this.list.length * 7);
@@ -175,6 +167,52 @@ export class Props {
 		for (const [i, p] of this.list.entries()) if (p.set) this.now.set(this.lies(p), i * 7);
 		this.afterStep();
 		this.before.set(this.now);
+	}
+
+	/** One of the street's things, stood where it's put, at rest: the next in the list. */
+	private stand(def: PropDef): void {
+		const spec = PROP_SPECS[def.kind];
+		if (spec.set) {
+			this.list.push({ ...EMPTY, def, spec, met: [], health: spec.health, set: true });
+			return;
+		}
+		const desc = (spec.anchored ? RAPIER.RigidBodyDesc.fixed() : RAPIER.RigidBodyDesc.dynamic())
+			.setTranslation(def.at.x, spec.half.y + 0.01, def.at.z)
+			.setRotation({ x: 0, y: maths.sin(def.yaw / 2), z: 0, w: maths.cos(def.yaw / 2) })
+			.setLinearDamping(DRAG)
+			.setAngularDamping(0.4)
+			.setCanSleep(true);
+		const body = this.world.createRigidBody(desc);
+		const collider = this.world.createCollider(
+			RAPIER.ColliderDesc.cuboid(spec.half.x, spec.half.y, spec.half.z)
+				.setMass(spec.mass)
+				.setFriction(spec.friction)
+				.setRestitution(0.1),
+			body,
+		);
+		body.sleep();
+		this.byCollider.set(collider.handle, this.list.length);
+		this.list.push({ ...EMPTY, def, spec, body, collider: collider.handle, met: [], health: spec.health });
+	}
+
+	/** The next slot in the list is for its other half, if it's a thing that can be cut in two. */
+	private keepHalf(i: number): void {
+		const whole = this.list[i] as Prop;
+		if (whole.spec.breaks !== "wreck") return;
+		whole.spare = this.list.length;
+		this.list.push({ ...EMPTY, def: whole.def, spec: whole.spec, met: [], health: 0, broken: true, cutFrom: i });
+	}
+
+	/** Which of the list one of the street's things is, by the number `Wreck` has it under (-1: it isn't one, or hasn't come). */
+	private listed(thing: number): number {
+		if (thing < this.firstPerson) return thing;
+		const n = thing - this.firstPerson;
+		return this.arrivals.here && n < this.come ? this.firstCome + n : -1;
+	}
+
+	/** ...and the other way about. */
+	private thing(i: number): number {
+		return i >= this.firstCome ? this.firstPerson + i - this.firstCome : i;
 	}
 
 	/** Where something let into the street is, and which way round. */
@@ -187,7 +225,9 @@ export class Props {
 	 * It stays where it has come to lie, unless some of it is in the way of the two of them starting at `one` and `two`:
 	 * then it's cleared away, or if it has only been pushed about, and there's room, stood in its place again. (Someone
 	 * being carried goes back to the street, as at the end of any fight; what's alight has burnt out by then; and what has
-	 * gone over the walls round the street, so far out, isn't coming back.)
+	 * gone over the walls round the street, so far out, isn't coming back. What has only come to it since has no place of
+	 * its own there: in the way, it's towed off, and otherwise, if nothing has been done to it, it goes where the next
+	 * round has it.)
 	 */
 	remains(one: Readonly<Vec3>, two: Readonly<Vec3>, out: number): Shifted[] {
 		const left: Shifted[] = [];
@@ -208,22 +248,24 @@ export class Props {
 			worn: 0,
 			cut: null,
 		});
-		for (let i = 0; i < this.firstPerson; i++) {
+		for (let t = 0; t < this.firstPerson + (this.arrivals.here ? this.come : 0); t++) {
+			const i = this.listed(t);
 			const p = this.list[i] as Prop;
 			if (p.set) continue;
 			const there = this.shifted(i);
 			const halves = p.cut ? [there, this.shifted(p.spare)] : [there];
 			for (const [k, s] of halves.entries()) {
 				if (!s?.at || Math.max(Math.abs(s.at[0]), Math.abs(s.at[2])) > out * SHIFTED) {
-					left.push(gone(i, k > 0));
+					left.push(gone(t, k > 0));
 					continue;
 				}
 				const which = k > 0 ? p.spare : i;
 				const moved = !this.atHome(which);
 				if (!moved && !p.broken && !p.cut && s.health === p.spec.health) continue;
-				if (!moved || !inTheWay(which)) left.push(s);
+				if (i >= this.firstCome) left.push(inTheWay(which) ? gone(t, k > 0) : s);
+				else if (!moved || !inTheWay(which)) left.push(s);
 				// (Nobody puts a manhole cover back where it came from.)
-				else if (p.broken || p.cut || p.spec.set || !this.roomAtHome(i)) left.push(gone(i, k > 0));
+				else if (p.broken || p.cut || p.spec.set || !this.roomAtHome(i)) left.push(gone(t, k > 0));
 				else if (s.health !== p.spec.health) left.push({ ...s, ...this.home(i) });
 			}
 		}
@@ -239,7 +281,7 @@ export class Props {
 		const in32 = (v: number) => Math.round(v * SHIFTED) + 0;
 		const lies = (v: number) => Math.round(v * LAYS) + 0;
 		return {
-			prop: p.cutFrom >= 0 ? p.cutFrom : i,
+			prop: this.thing(p.cutFrom >= 0 ? p.cutFrom : i),
 			half: p.cutFrom >= 0,
 			at: [in32(x), in32(y), in32(z)],
 			lay: [lies(qx), lies(qy), lies(qz), lies(qw)],
@@ -281,9 +323,9 @@ export class Props {
 	/** Leave the street's things as a round left them (see `Wreck`), before there's anybody about. */
 	leaveAs(things: readonly Shifted[]): void {
 		for (const s of things) {
-			const whole = this.list[s.prop];
-			if (!whole || s.prop >= this.firstPerson) continue;
-			const i = s.half ? whole.spare : s.prop;
+			const whole = this.list[this.listed(s.prop)];
+			if (!whole) continue;
+			const i = s.half ? whole.spare : this.listed(s.prop);
 			const p = this.list[i];
 			if (!p) continue;
 			if (!s.at) {
@@ -328,7 +370,44 @@ export class Props {
 			}
 		}
 		this.afterStep();
+		this.makeRoom(things);
 		this.before.set(this.now);
+	}
+
+	/** Whatever of all that lies where something that has come since is to stand is cleared out of its way. */
+	private makeRoom(things: readonly Shifted[]): void {
+		const spot = { x: 0, y: 0, z: 0 };
+		for (let n = 0; this.arrivals.here && n < this.come; n++) {
+			// (One that was here already, and has been moved, lies where it was left.)
+			if (things.some((s) => s.prop === this.firstPerson + n)) continue;
+			const { def, spec } = this.list[this.firstCome + n] as Prop;
+			const [s, c] = [maths.sin(def.yaw), maths.cos(def.yaw)];
+			const near = (i: number): boolean => {
+				const { half } = (this.list[i] as Prop).spec;
+				const thick = Math.min(half.x, half.y, half.z) + WRECK.come.things;
+				if (this.distanceTo(this.firstCome + n, this.position(i)) < thick) return true;
+				for (const along of [-1, -0.5, 0, 0.5, 1])
+					for (const across of [-1, 0, 1])
+						for (const up of [0.2, 1]) {
+							const [x, z] = [across * spec.half.x, along * spec.half.z];
+							Object.assign(spot, {
+								x: def.at.x + x * c + z * s,
+								y: up * 2 * spec.half.y,
+								z: def.at.z - x * s + z * c,
+							});
+							if (this.distanceTo(i, spot) < WRECK.come.things) return true;
+						}
+				return false;
+			};
+			for (const s of things) {
+				const whole = this.list[this.listed(s.prop)];
+				const i = s.half ? (whole?.spare ?? -1) : this.listed(s.prop);
+				const p = this.list[i];
+				if (!p?.body || !near(i)) continue;
+				this.takeAway(p);
+				Object.assign(p, { health: 0, broken: true });
+			}
+		}
 	}
 
 	/** Out of the street, body and all. */
@@ -798,6 +877,26 @@ export class Props {
 		if (who) return Math.max(0, maths.hypot(who.x - p.x, who.z - p.z) - 0.3);
 		const prop = this.list[i] as Prop;
 		return boxDistance(this.now, i * 7, prop.spec.half, p, prop.cut);
+	}
+
+	/** Is there nothing in the street any nearer to there than this? */
+	roomAt(p: Vec3, r: number): boolean {
+		return this.list.every((_, i) => !this.present(i) || this.distanceTo(i, p) >= r);
+	}
+
+	/** Can somebody with their eyes there see that, for all that's standing loose in the street? (Not past a van. `posts`: nor past what's fixed in it.) */
+	inSight(eyes: Vec3, at: Vec3, posts = false): boolean {
+		const far = maths.hypot(at.x - eyes.x, at.z - eyes.z);
+		return this.list.every((p, i) => {
+			if (!p.body || (p.spec.anchored && !posts) || this.top(i) < Math.min(eyes.y, at.y)) return true;
+			for (let d = 0; d < far; d += 0.4) {
+				const k = d / far;
+				const x = eyes.x + (at.x - eyes.x) * k;
+				const z = eyes.z + (at.z - eyes.z) * k;
+				if (this.distanceTo(i, { x, y: eyes.y + (at.y - eyes.y) * k, z }) < 0.05) return false;
+			}
+			return true;
+		});
 	}
 
 	/** The nearest point of its box to a point outside it. */

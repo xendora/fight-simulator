@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import type { Step } from "../src/content/answer";
 import { heroes } from "../src/content/fighters";
 import { opponentDef, ROSTER } from "../src/content/ladder";
 import { suitsFor, wearing } from "../src/content/suits";
@@ -11,7 +12,7 @@ import { endIn } from "../src/round";
 import { Button, makeInput, NEUTRAL } from "../src/sim/input";
 import { Rng } from "../src/sim/rng";
 import type { InputPair } from "../src/sim/sim";
-import { everyKind } from "./support/fights";
+import { everyKind, unfought } from "./support/fights";
 import { WHOLE_ROUNDS } from "./support/limits";
 
 const LETTERS = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
@@ -189,6 +190,38 @@ describe("a fight written down", () => {
 		// (Written another way, by a game before or after this one.)
 		expect(readTape(`1${text.slice(1)}`)).toBe("broken");
 		expect(readTape(`1${other.slice(1)}`)).toBe("old");
+	});
+
+	it("from before the city had an answer (see ANSWER) is read as ever, and has none", () => {
+		// (Written by the game as it was then: three rounds, with five ticks to each.)
+		const text = "2Crp3hereIVK-CosEpc3jKUYMDJRnk_HLvpDKS5TQhB2XnWyMiWEDZZVrESMyuDeyC5ft9i3MJg";
+		const read = readTape(text);
+		if (typeof read === "string") throw new Error(read);
+		expect(read.rounds.map(({ start }) => [start.seed, start.start, start.round, start.answer])).toEqual([
+			[7022, 2, 1, 0],
+			[7023, 3, 2, 0],
+			[7024, 4, 3, 0],
+		]);
+		expect(read.rounds.map((r) => r.log.length)).toEqual([5, 5, 5]);
+	});
+
+	it("says how far the city had got to answering it, and in no room to speak of where that's as it always is", () => {
+		const usual = unfought(2, 3);
+		const at = (answers: readonly Step[]) => {
+			const rounds = usual.rounds.map((r, k) => ({ ...r, start: { ...r.start, answer: answers[k] ?? 0 } }));
+			const text = writeTape({ ...usual, rounds });
+			const read = readTape(text);
+			if (typeof read === "string") throw new Error(read);
+			expect(read.rounds.map((r) => r.start.answer)).toEqual(answers);
+			return text.length;
+		};
+		const least = at(usual.rounds.map((r) => r.start.answer));
+		for (const odd of [
+			[0, 0, 0],
+			[3, 1, 2],
+			[1, 3, 0],
+		] as Step[][])
+			expect(at(odd) - least).toBeLessThan(5);
 	});
 });
 

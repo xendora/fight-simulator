@@ -1,5 +1,5 @@
-import { expect, type Page, test } from "@playwright/test";
-import { byHand, type Frames } from "./support";
+import type { Page } from "@playwright/test";
+import { byHand, expect, type Frames, test } from "./support";
 
 /**
  * Two people playing each other at the one page, on the keyboard and two made-up gamepads (an Xbox one and a PlayStation

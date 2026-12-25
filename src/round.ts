@@ -1,7 +1,7 @@
+import type { Step } from "./content/answer";
 import { cityArena, isCity } from "./content/city";
 import type { FighterDef } from "./content/fighters";
-import type { Scene } from "./content/scenes";
-import { stageFor } from "./content/stage";
+import { type Staging, stageFor } from "./content/stage";
 import type { SimEvent } from "./sim/events";
 import { NEUTRAL } from "./sim/input";
 import { type InputPair, type Rules, Sim } from "./sim/sim";
@@ -23,14 +23,16 @@ export interface RoundStart {
 	/** Which of the city's starts it's fought from (see `STARTS`), and with brickwork or without. */
 	start: number;
 	brickwork: boolean;
-	/** A movie's scene, which says where it is instead (null: the city). */
-	scene: Scene | null;
+	/** A movie's scene, which says where it is instead, or a stage of the select screen's (null: the city, as a match has it). */
+	scene: Staging | null;
 	/** The share of their health player 1 starts with (survival carries it from wave to wave; null: all of it). */
 	health: number | null;
 	/** What the round before it left of the street, if it goes on from one (null: it's all as it was built). */
 	wreck: Wreck | null;
 	/** Which round of the match it is (1 outside a match). */
 	round: number;
+	/** How far the city has got to answering it as it starts (see ANSWER; 0: nobody has noticed). */
+	answer: Step;
 }
 
 /** Build a round from where it starts. */
@@ -39,6 +41,7 @@ export async function buildRound(r: Readonly<RoundStart>): Promise<Sim> {
 		? stageFor(r.scene, { brickwork: r.brickwork })
 		: cityArena({ brickwork: r.brickwork, start: r.start, side: r.rules.seenFrom === "side" });
 	if (r.rules.shades && isCity(arena)) arena.shades = r.rules.shades.count;
+	if (r.answer && isCity(arena)) arena.answer = r.answer;
 	// (A copy of the rules each: a round's own can change as it's played.)
 	const rules = { ...r.rules, ...(r.rules.shades ? { shades: { ...r.rules.shades } } : {}) };
 	const sim = await Sim.create({ seed: r.seed, fighters: r.fighters, arena, rules, wreck: r.wreck });

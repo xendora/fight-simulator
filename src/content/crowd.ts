@@ -103,6 +103,98 @@ export const PLACES = {
 	turns: 1.5,
 } as const;
 
+/** What somebody's there for, if it's their work, once the city has answered a fight (see ANSWER in content/answer.ts). */
+export type Job = "camera" | "sound" | "police" | "medic";
+
+/**
+ * The press: two of those who are watching as a round starts, side by side where the fight's best seen from, one with a
+ * camera on their shoulder and one with a microphone on a pole. They're people like any other to everything else.
+ */
+export const PRESS = {
+	/**
+	 * The one with the camera likes to be this far off (metres), or a little further; and this far round from straight on
+	 * (radians), to either side, or as near that as there's room, a step at a time: no further round than would be `seen`
+	 * from behind whoever the player's own camera's behind, if it can be helped.
+	 */
+	ring: 8,
+	further: [0, 0.8, 1.6, 2.4, 3.2] as const,
+	round: { best: 0.32, step: 0.06, least: 0.08, seen: 1 },
+	/** The one with the microphone goes this far to the side of them, and after them once it's this much further off (metres). */
+	beside: 1.15,
+	slack: 0.7,
+	/** Neither of them starts nearer than this to anything standing in the street (metres), nor where there's a van in the way of it, with their eyes this high. */
+	clear: 0.35,
+	eyes: 1.6,
+	/** They keep to where the camera looks more than most do: what being behind it counts for (see PLACES). */
+	behind: 1.5,
+} as const;
+
+/**
+ * The police, by their cars (see POLICE in content/police.ts): each of them keeps to one spot, watching the fight. They run
+ * from it like anybody else, but only once it's on top of them, and then they come back. Metres, metres a second, seconds.
+ */
+export const OFFICER = {
+	/** They're there once they're this near to it, and go after it again once they've been pushed this far off. */
+	near: 0.3,
+	off: 0.6,
+	/** How fast they go back to it. */
+	speed: 2.2,
+	/** They wait to, for as long as either of the fighters is this near to it; and if they can't get there in this long, where they are will do. */
+	clear: 6,
+	tries: 12,
+} as const;
+
+/**
+ * Somebody hurt before a round began, and a medic with them: sat on the ground a little way back from the fight, and on a
+ * knee beside them. They're two of those who'd only be passing. They stay at it till the fight comes near them; and from
+ * then on the medic's there for whoever is killed. Metres, seconds, metres a second, radians.
+ */
+export const MEDIC = {
+	/**
+	 * Where: from so far off the middle of it to so far, no nearer than this to either of the two (or, with nowhere better
+	 * to be, than the `least`), and with so much room for each of them.
+	 */
+	ring: [7.5, 15] as const,
+	clear: 7.2,
+	least: 5.2,
+	room: 1.15,
+	/**
+	 * ...and where they're seen as the round's called: past the fight, with nothing in the way as `low` down as they are and
+	 * nobody stood in front of them. No more than so many of those who are watching are `moved` along for it.
+	 */
+	low: 0.6,
+	moved: 3,
+	/**
+	 * Of all those places it's the nearest to the camera: with a radian off the middle of the picture as good as so many
+	 * metres further off (and none more than so `wide` of it), and so is being nearer the two of them than they'd like.
+	 */
+	middle: 12,
+	wide: 0.52,
+	close: 9,
+	/**
+	 * Where the picture's taken from: so far back from the middle of the fight, so far over to one side of that and so high
+	 * up. Behind whichever of the two it is; or side on, and from further over where there's a wall in its way.
+	 */
+	eyes: {
+		behind: [{ back: 8.5, aside: 2.7, up: 4.1 }],
+		side: [
+			{ back: 6.8, aside: 0, up: 2.8 },
+			{ back: 6.8, aside: -3.5, up: 2.8 },
+		],
+	},
+	/** The medic's this far from whoever it is, and so far round to one side of them from there, or square to it: not in front of them. */
+	beside: 0.82,
+	off: [0.85, 1.5],
+	/** They're this far to the side of the way a parked car may drive off by (see GETAWAY: from its middle to theirs). */
+	road: 2,
+	/** Whoever's hurt is up and off once either of the two is this near, or after so long. */
+	near: 4.4,
+	lasts: 45,
+	/** The medic goes to somebody killed before anyone who isn't so many times nearer, from as much further off, and this fast. */
+	reach: 2.5,
+	speed: 3.4,
+} as const;
+
 /**
  * What the fight does to one of them that it hits, by how hard it was and nothing else: the speed it puts into them
  * (m/s). From `kills` they don't get up again. Less, it hurts: they lie where they land for a while, get slowly to their
@@ -147,8 +239,19 @@ export const HARM = {
 export const CAUSES = ["fighter", "blast", "shade", "fire", "collapse", "death", "loud", "blow"] as const;
 export type Cause = (typeof CAUSES)[number];
 
-/** What they do about it (how each of them looks: `holdOf` in anim/crowdActs.ts). */
-export type Act = "run" | "crouch" | "duck" | "ward" | "shield" | "mouth" | "ears" | "flinch" | "point" | "kneel";
+/** What they do about it (how each of them looks: `holdOf` in anim/crowdActs.ts). (Sat on the ground, it's that they're hurt: see MEDIC.) */
+export type Act =
+	| "run"
+	| "crouch"
+	| "duck"
+	| "ward"
+	| "shield"
+	| "mouth"
+	| "ears"
+	| "flinch"
+	| "point"
+	| "kneel"
+	| "sit";
 
 /** One thing they do: for how long (seconds: each their own), and backing away from it how fast meanwhile (m/s). */
 export interface Reaction {

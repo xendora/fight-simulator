@@ -17,6 +17,7 @@ import {
 import * as THREE from "three/webgpu";
 import type { PutBack } from "../anim/kept";
 import { Lying, type Terrain } from "../anim/terrain";
+import { POLICE } from "../content/police";
 import { ALARM, PROP_SPECS, type PropKind, type PropMaterial } from "../content/props";
 import type { Getaway } from "../sim/getaway";
 import type { Props } from "../sim/props";
@@ -34,7 +35,7 @@ import type { Piece, PropMaterials } from "./propPieces";
 import { lampHead, piecesOf } from "./propShapes";
 import { big } from "./shadows";
 import { applySurface, surfaceNodes } from "./surfaces";
-import { LAMP, LAMPS_AT, type LampHead, lampGlass, SIGNALS } from "./weather";
+import { BEACONS_AT, BEACONS_TURN, LAMP, LAMPS_AT, type LampHead, lampGlass, SIGNALS } from "./weather";
 
 type F = THREE.Node<"float">;
 
@@ -233,6 +234,8 @@ interface PropMesh {
 interface Batch {
 	matrices: THREE.InstancedBufferAttribute;
 	meshes: THREE.InstancedMesh[];
+	/** How many of them are there to be drawn, this frame: with none, there's no draw at all. */
+	there: number;
 }
 
 /**
@@ -317,7 +320,7 @@ export class PropView {
 			const h = PROP_SPECS[kind].half;
 			const matrices = new THREE.InstancedBufferAttribute(new Float32Array(count * 16), 16);
 			matrices.setUsage(THREE.DynamicDrawUsage);
-			const batch: Batch = { matrices, meshes: [] };
+			const batch: Batch = { matrices, meshes: [], there: 0 };
 			const draw = (geo: THREE.BufferGeometry, material: THREE.Material, shadow: boolean) => {
 				const mesh = new THREE.InstancedMesh(geo, material, count);
 				mesh.instanceMatrix = matrices;
@@ -408,6 +411,14 @@ export class PropView {
 			m.jet?.warm(on);
 			if (m.car && !this.props.present(i)) m.car.root.visible = on;
 		}
+		this.warming = on;
+		this.drawn();
+	}
+	private warming = false;
+
+	/** Only the kinds there's any of just now are drawn (or all of them, warming up). */
+	private drawn(): void {
+		for (const b of this.batches) for (const m of b.meshes) m.visible = this.warming || b.there > 0;
 	}
 
 	/** Can these meshes stand for that fight's props? (The same kinds, in the same order.) */
@@ -430,6 +441,11 @@ export class PropView {
 	flashes = true;
 	/** The cars whose alarms are going, and for how many seconds yet. */
 	private readonly alarms = new Map<number, number>();
+
+	/** Is that one of the police's cars, and not the other half of one? */
+	private theirs(i: number, car: CarModel): boolean {
+		return car.kind === "police" && this.props.cutFrom(i) < 0;
+	}
 
 	/** How bright a parked car's lights are: its side lights by night, or its alarm's. */
 	private parked(i: number, dt: number): number {
@@ -460,11 +476,37 @@ export class PropView {
 		return { lamps: k, lit };
 	}
 
+	/** How far round the lamps on the police's cars have gone (a turn), and how lit each of them is: come up as it starts, down once it's broken. */
+	private turned = 0;
+	private readonly lit = new Map<number, number>();
+
+	/**
+	 * The lamps on one of the police's cars: going slowly round, for as long as they aren't broken, and what they lay on
+	 * the street round it (`k`: which of their cars it is).
+	 */
+	private beacons(i: number, k: number, car: CarModel, dt: number): void {
+		const there = this.props.present(i) && !this.props.broken(i) && !car.isCut && !car.dark;
+		const was = this.lit.get(i) ?? 0;
+		const lit = Math.min(1, Math.max(0, was + (there ? dt : -dt) / POLICE.lit));
+		this.lit.set(i, lit);
+		const level = lit * lit * (3 - 2 * lit);
+		const [x, z] = [Math.sin(this.turned), Math.cos(this.turned)];
+		car.beacon.set(x, z, level, this.flashes ? 1 : 0);
+		// (The same way out in the street, by how the car lies.)
+		const { position: at, quaternion: q } = car.root;
+		const way = this.at.set(x, 0, z).applyQuaternion(q);
+		const flat = Math.hypot(way.x, way.z) || 1;
+		const { value } = BEACONS_AT[k] as (typeof BEACONS_AT)[number];
+		if (this.props.present(i)) value.set(at.x, at.z, (way.x / flat) * level, (way.z / flat) * level);
+		else value.set(0, 0, 0, 0);
+	}
+
 	/** A new fight with the same props: follow it, everything mended; or, where one goes on from another, as dented as it was. */
 	rebind(props: Props, goesOn = false): void {
 		this.props = props;
 		this.steer = 0;
 		this.alarms.clear();
+		this.lit.clear();
 		for (const m of this.meshes) {
 			if (!goesOn) m.car?.reset();
 			m.jet?.update(false, 0, 0, null, null);
@@ -502,6 +544,10 @@ export class PropView {
 		holds: readonly { readonly drawn: { readonly down?: number } }[] = [],
 	): void {
 		const s = this.props;
+		this.turned = (this.turned + (dt * Math.PI * 2) / POLICE.turn) % (Math.PI * 2);
+		BEACONS_TURN.value = this.flashes ? 1 : 0;
+		for (const b of this.batches) b.there = 0;
+		let police = 0;
 		for (const [i, m] of this.meshes.entries()) {
 			const present = s.present(i);
 			if (m.car) {
@@ -523,6 +569,7 @@ export class PropView {
 			if (m.opened) NOTHING.toArray(m.opened.matrices.array, m.slot * 16);
 			if (!present) {
 				if (m.batch) NOTHING.toArray(m.batch.matrices.array, m.slot * 16);
+				if (m.car && this.theirs(i, m.car)) this.beacons(i, police++, m.car, dt);
 				continue;
 			}
 			if (!m.batch && !m.car) continue;
@@ -545,6 +592,7 @@ export class PropView {
 				const open = m.opened !== undefined && s.broken(i);
 				(open ? NOTHING : m.placed).toArray(m.batch.matrices.array, m.slot * 16);
 				if (open) m.placed.toArray((m.opened as Batch).matrices.array, m.slot * 16);
+				((open && m.opened) || m.batch).there++;
 				continue;
 			}
 			const car = m.car as CarModel;
@@ -566,7 +614,9 @@ export class PropView {
 			}
 			// (Cut in two it's battered, not burnt out, unless it had burnt out already: it was sliced, not smashed.)
 			car.setDamage(cut && !s.exploded(i) ? 0.5 : s.broken(i) ? 1 : 1 - s.health(i) / m.maxHealth);
+			if (this.theirs(i, car)) this.beacons(i, police++, car, dt);
 		}
+		this.drawn();
 		this.carBits?.update(dt, terrain);
 		for (const b of this.batches) b.matrices.needsUpdate = true;
 	}

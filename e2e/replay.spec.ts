@@ -1,8 +1,8 @@
-import { expect, type Page, test } from "@playwright/test";
+import type { Page } from "@playwright/test";
 import { type Tape, type TapedRound, writeTape } from "../src/replay/tape";
 import type { InputPair } from "../src/sim/sim";
 import { everyKind } from "../tests/support/fights";
-import { byHand, type Frames } from "./support";
+import { byHand, expect, type Frames, test } from "./support";
 
 /**
  * Fights that have been: each match is put by, to be watched again from wherever one likes, and goes in a link that plays
@@ -53,6 +53,7 @@ test("a match is put by as it ends, and comes out the same watched again, and by
 	page,
 	browser,
 	baseURL,
+	faults,
 }) => {
 	test.setTimeout(240_000);
 	await open(page);
@@ -109,6 +110,7 @@ test("a match is put by as it ends, and comes out the same watched again, and by
 	// By the links, where nobody has played before.
 	for (const link of new Set([played.first, played.second])) {
 		const theirs = await browser.newContext({ baseURL });
+		faults.hear(theirs);
 		const other = await theirs.newPage();
 		await open(other, "", link.slice(link.indexOf("#")));
 		const told = await other.evaluate(async () => {

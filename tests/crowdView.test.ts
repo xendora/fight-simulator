@@ -30,6 +30,7 @@ import { type CrowdFrame, CrowdView } from "../src/render/crowdView";
 import { openWindow, windowPieces } from "../src/render/crowdWindows";
 import { useLook } from "../src/render/look";
 import { SET_BACK } from "../src/render/ragged";
+import { BEACONS_AT } from "../src/render/weather";
 import { Crowd, type Person } from "../src/sim/crowd";
 import { Sim } from "../src/sim/sim";
 import { ChaseShot } from "./support/camera";
@@ -308,6 +309,46 @@ describe("what they hold", () => {
 				const share = (Math.max(0, wide) * Math.max(0, high)) / (2 * u.half * (u.top - u.foot));
 				expect(share, `${i} and ${j}`).toBeLessThan(0.35);
 			}
+	});
+
+	it("one's held clear of the lamps on a police car, too, if that's behind it", () => {
+		const crowd = new Crowd(200, [], 1, 5, [], []);
+		const p = crowd.people[0] as Person;
+		const as = {
+			x: 0,
+			y: 0,
+			z: 0,
+			heading: 0,
+			scale: 1,
+			look: 2,
+			mood: "watch",
+			settled: true,
+			fan: 0,
+			banner: 1,
+		} as const;
+		Object.assign(p, as);
+		const lamps = (BEACONS_AT[0] as (typeof BEACONS_AT)[number]).value;
+		/** How far its foot and its top are over the lamps, along the line from the camera to those (over nought, they're seen under it). */
+		const over = (x: number, z: number, lit: number, up = 4) => {
+			const eye = { x: 0, y: up, z: 14 };
+			lamps.set(x, z, lit, 0);
+			view.bind(crowd, sides);
+			view.update(null, DT, { eye });
+			const [cloth] = of(view.drawn(0), "cloth");
+			const line = eye.y + ((1.5 - eye.y) * eye.z) / (eye.z - z);
+			const ys = points(cloth as Part).map((q) => q.y - line);
+			return [Math.min(...ys), Math.max(...ys)] as const;
+		};
+		// (As it is with none there, that's right behind the cloth: there's something to be done.)
+		const [foot, top] = over(0, -11, 0);
+		expect(foot).toBeLessThan(0);
+		expect(top).toBeGreaterThan(0);
+		expect(over(0, -11, 1)[0]).toBeGreaterThan(0);
+		// Not for one that's off to the side of it, nor one in front of it (which only a low camera sees across it).
+		expect(over(9, -11, 1)[0]).toBeCloseTo(foot, 1);
+		const [near] = over(0, 9, 0, 1);
+		expect(over(0, 9, 1, 1)[0]).toBeCloseTo(near, 1);
+		lamps.set(0, 0, 0, 0);
 	});
 
 	it("no banner goes up and down like a flag being waved, however the camera swings", () => {

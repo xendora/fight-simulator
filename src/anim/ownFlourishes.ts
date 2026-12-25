@@ -10,6 +10,8 @@ import { type Pose, pose } from "./pose";
 export interface Flourishes {
 	enter: Entrance;
 	wins: readonly [Flourish, Flourish];
+	/** Which of those has them as they stand to be chosen (see src/choosing.ts): the one that ends up looking at whoever's looking. */
+	stands: 0 | 1;
 }
 
 /** Kestrel comes down out of the sky onto one hand, and he's up again before the dust is. */
@@ -128,6 +130,7 @@ const kestrel = (stance: Readonly<Pose>): Flourishes => {
 			from: [0, -0.85],
 			again: 0.7,
 		},
+		stands: 0,
 		wins: [
 			// A fist to the sky.
 			{
@@ -281,6 +284,7 @@ const basalt = (stance: Readonly<Pose>): Flourishes => {
 			from: [0.3, -0.7],
 			again: 0.45,
 		},
+		stands: 1,
 		wins: [
 			// Curled up over it, and then the whole street hears him.
 			{
@@ -420,6 +424,7 @@ const vesper = (stance: Readonly<Pose>): Flourishes => {
 			from: [0.45, -0.4],
 			again: 0.6,
 		},
+		stands: 1,
 		wins: [
 			// She turns her back on it, and looks once over her shoulder.
 			{

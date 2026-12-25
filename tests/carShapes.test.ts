@@ -3,7 +3,9 @@ import { describe, expect, it } from "vitest";
 import { PROP_SPECS } from "../src/content/props";
 import { type CarBody, type CarShapes, carShapes, FINISH, LAMP_SET } from "../src/render/carShapes";
 
-const KINDS: readonly CarBody[] = ["sedan", "hatch", "estate", "taxi", "van"];
+const KINDS: readonly CarBody[] = ["sedan", "hatch", "estate", "taxi", "police", "van"];
+/** Those with something lit on their roof. */
+const TOPPED: readonly CarBody[] = ["taxi", "police"];
 const halfOf = (kind: CarBody) => (kind === "van" ? PROP_SPECS.van.half : PROP_SPECS.car.half);
 
 function points(g: THREE.BufferGeometry): THREE.Vector3[] {
@@ -235,9 +237,9 @@ describe("car shapes", () => {
 		});
 
 		it(`a ${kind} is a few draws, every one of them in the car's materials, on a budget`, () => {
-			// The body: paint and lights; the cabin: paint, glass (and the taxi's sign); the wheels: tyres and paint.
+			// The body: paint and lights; the cabin: paint, glass (and what's lit on its roof); the wheels: tyres and paint.
 			expect(s.lower.groups.map((g) => g.materialIndex)).toEqual([0, 1]);
-			expect(s.cabin.groups.map((g) => g.materialIndex)).toEqual(kind === "taxi" ? [0, 1, 2] : [0, 1]);
+			expect(s.cabin.groups.map((g) => g.materialIndex)).toEqual(TOPPED.includes(kind) ? [0, 1, 2] : [0, 1]);
 			expect(s.wheels.groups.map((g) => g.materialIndex)).toEqual([0, 1]);
 			expect(trianglesIn(s.cabin, 1)).toBeGreaterThan(40);
 			// Every point says what it's made of (one shader for all of it: see `CarModel`).
@@ -253,6 +255,26 @@ describe("car shapes", () => {
 			expect(verts).toBeLessThan(5000);
 		});
 	}
+
+	it("has two lamps on the roof of one of the police's, one each side, and on nobody else's", () => {
+		for (const kind of KINDS) {
+			const { lower, cabin } = carShapes(kind, halfOf(kind));
+			const of = (g: THREE.BufferGeometry) => {
+				const finish = g.getAttribute("finish") as THREE.BufferAttribute;
+				return points(g).filter((_, i) => finish.getZ(i) === FINISH.beacon[2]);
+			};
+			expect(of(lower)).toHaveLength(0);
+			const lamps = of(cabin);
+			if (kind !== "police") expect(lamps).toHaveLength(0);
+			else
+				for (const side of [1, -1]) {
+					const one = lamps.filter((p) => p.x * side > 0);
+					expect(one.length).toBeGreaterThan(20);
+					expect(Math.min(...one.map((p) => Math.abs(p.x)))).toBeGreaterThan(0.05);
+					expect(Math.min(...one.map((p) => p.y)) + halfOf(kind).y).toBeGreaterThan(1.3);
+				}
+		}
+	});
 
 	it("puts each wheel's points with its own wheel", () => {
 		const s = carShapes("sedan", PROP_SPECS.car.half);

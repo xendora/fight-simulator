@@ -23,6 +23,7 @@ import { OUTLINES } from "../content/outlines";
 import { PROP_SPECS, SHOCK } from "../content/props";
 import type { Show } from "../content/scenes";
 import { heatOver } from "../heat";
+import type { Below } from "../helicopter";
 import { paintedSoon } from "../paint/easel";
 import { patternPainting } from "../paint/patterns";
 import { activeHitbox, dashing } from "../sim/combat";
@@ -57,6 +58,7 @@ import { FloorImpacts } from "./floorImpacts";
 import { Grade } from "./grade";
 import { blowUnder, type Dig, GROUND_MARKS, type GroundImpact, groundImpacts } from "./groundImpacts";
 import { GroundMarks } from "./groundMarks";
+import { HelicopterView } from "./helicopterView";
 import { type Blow, driven, heft, IMPACTS, Impact, showWeight, weighHit } from "./impact";
 import { InPicture } from "./inPicture";
 import { JetView } from "./jetView";
@@ -75,11 +77,12 @@ import { Jolt, joltOf } from "./shake";
 import { Shockwaves } from "./shockwave";
 import { fogNode, Sky } from "./sky";
 import { Splashes } from "./splashes";
+import { setUp, stageEye, stageShot } from "./stageCamera";
 import { flightUnder } from "./stairView";
 import { Trails } from "./trails";
 import { Underfeet } from "./underfoot";
 import { spall } from "./wallView";
-import { runSignals, StreetLamps, WEATHER, weatherOf } from "./weather";
+import { type Alight, runSignals, StreetLamps, WEATHER, weatherOf } from "./weather";
 
 export interface GameViewOptions {
 	/** Use the WebGL2 backend even where WebGPU is available. */
@@ -107,6 +110,18 @@ const WHEEL_DUST = { ticks: 45, down: 2, puffs: 26, back: 3 };
 const OFF_THEIR_FEET: ReadonlySet<ActionKind> = new Set(["launched", "knockdown", "held", "roll", "recover", "ko"]);
 const FEET = ["footL", "footR"] as const;
 
+/** A part of the window, as shares of it: how far across it and down it begins, and how wide and high it is. */
+export interface Room {
+	readonly x: number;
+	readonly y: number;
+	readonly w: number;
+	readonly h: number;
+}
+const ROOM = ["x", "y", "w", "h"] as const;
+
+/** From the middle of a head to the crown of it, with whatever's on it (m). */
+const CROWN = 0.2;
+
 /**
  * As a match is called the camera's on the one it follows for this much of that, then on the other, and behind the first
  * of them again for "Fight!". Whoever has won stands there for so long before they do anything about it (s); and coming
@@ -133,6 +148,14 @@ export class GameView {
 	/** A movie's camera (see director.ts), in place of the fight's while `directing`. */
 	readonly director = new Director();
 	directing = false;
+	/**
+	 * A screen stands beside the picture, which is made for what that leaves of the window (`room`): somebody's being
+	 * chosen (see src/choosing.ts), and the camera's on them as they stand there (`onStage`; `directing`'s so as well), or
+	 * something's being shown off the move list.
+	 */
+	private besideScreen = false;
+	private onStage = false;
+	private beside: Readonly<Room> | null = null;
 	/** It's a movie, or a fight being watched as one: the director has it from start to end (see `watchedFrom`). */
 	filmed = false;
 	/**
@@ -199,6 +222,9 @@ export class GameView {
 	outlines = false;
 	/** How hot the fight is (0..1): what a blow does to the street under it grows with it (see HEAT, and `stir`). */
 	heat = 0;
+	/** How long there has been a helicopter over the fight (s; null: there's none): see `Answer.air`. */
+	overhead: number | null = null;
+	readonly helicopter = new HelicopterView();
 	/** The lens jolted by the biggest moments (see shake.ts). */
 	readonly jolt = new Jolt();
 	/** The light a blow throws on the ground late in a fight (in a look that has it). */
@@ -220,6 +246,8 @@ export class GameView {
 	};
 	/** The light the street lamps nearest the fight throw on it (in a look with a blow's light: by night). */
 	private readonly streetLamps = look().blowLight ? new StreetLamps() : null;
+	/** What's asking to have one of them lent to it. */
+	private readonly asking: Alight[] = [];
 	/** The light's lamps, wet and rain (see `setLight`). */
 	private weather = weatherOf(look());
 	private readonly debrisColor = new THREE.Color();
@@ -286,6 +314,15 @@ export class GameView {
 	/** Of a puff of dust off a car's wheels: how much of the next is due. */
 	private wheelDust = 0;
 	private readonly toSun = new THREE.Vector3();
+	/** What there is to go by from up in the helicopter (see `Flight`). */
+	private readonly below: Below = {
+		who: [new THREE.Vector3(), new THREE.Vector3()],
+		eye: new THREE.Vector3(),
+		ahead: 0,
+		lamps: 0,
+		sun: this.toSun,
+		open: (from, way) => this.city?.sunned(from.x, from.y, from.z, way) ?? true,
+	};
 	/** Where the last frame's drawing time went, in milliseconds (for the benchmark). */
 	readonly times = { pose: 0, clear: 0, world: 0, draw: 0 };
 	quality: Quality = QUALITIES.high;
@@ -327,7 +364,7 @@ export class GameView {
 		this.scene.add(this.rain.mesh, this.splashes.mesh, this.fire.mesh);
 		this.scene.add(this.physicsDebug.lines);
 		this.scene.add(this.effects.group, this.shockwaves.group, this.trails.group, this.blades.group);
-		this.scene.add(this.crowdView.group);
+		this.scene.add(this.crowdView.group, this.helicopter.group);
 		this.marker.name = "opponent marker";
 		this.marker.renderOrder = 999;
 		this.marker.visible = false;
@@ -413,6 +450,7 @@ export class GameView {
 		this.rain.warm(true);
 		this.splashes.warm(true);
 		this.fire.showExtras(true);
+		this.helicopter.showExtras(true);
 		this.marks.showExtras(true);
 		for (const m of this.hitboxes) m.visible = true;
 		this.marker.visible = true;
@@ -458,6 +496,7 @@ export class GameView {
 		this.rain.warm(false);
 		this.splashes.warm(false);
 		this.fire.showExtras(false);
+		this.helicopter.showExtras(false);
 		this.marks.showExtras(false);
 		for (const m of this.hitboxes) m.visible = false;
 		this.marker.visible = false;
@@ -629,6 +668,17 @@ export class GameView {
 		this.directing = true;
 		this.director.reset();
 		this.director.cue({ kind: "entrance", hold: until }, this.follow);
+	}
+
+	/**
+	 * Whoever's being chosen stands there to be looked at, and looks back: found so; or (`through`) once they've done with
+	 * what they're at, by way of what they do for a win.
+	 */
+	present(through: boolean): void {
+		const hero = this.fighters[0]?.animator;
+		if (!hero) return;
+		hero.eyes = stageEye(this.camera.aspect);
+		hero.present(through);
 	}
 
 	/** That's enough of that: somebody's ready to get on with it. */
@@ -1318,6 +1368,7 @@ export class GameView {
 		if (goesOn) this.began = this.asItIs();
 		else for (const back of this.began ?? []) back();
 		this.fire.reset();
+		this.helicopter.reset();
 		this.stoodOn.fill(0);
 		// Walls are solid to the camera behind the player: it keeps to the near side of them.
 		const walls = this.city;
@@ -1335,6 +1386,21 @@ export class GameView {
 		this.impact.reset();
 		this.jolt.reset();
 		this.grade?.struck(null);
+	}
+
+	/** The helicopter over a fight that has gone on, for as long as there is one: `p` is whoever the picture is behind. */
+	private flyOver(dt: number, p: FighterView, q: FighterView): void {
+		const { below, camera, sun, terrain, weather } = this;
+		if (this.overhead !== null) {
+			const ahead = camera.getWorldDirection(this.scratch);
+			below.ahead = Math.atan2(ahead.x, ahead.z);
+			below.who = [p.root.position, q.root.position];
+			below.eye = camera.position;
+			below.lamps = weather.lamps;
+			below.sun = this.toSun.copy(sun.position).normalize();
+		}
+		const ground = (x: number, z: number) => terrain?.heightAt(x, z) ?? 0;
+		this.helicopter.update(dt, this.overhead, below, { camera, sun: sun.position, rain: weather.rain, ground });
 	}
 
 	/** What is drawn of the place the fight is in now. */
@@ -1579,8 +1645,37 @@ export class GameView {
 		this.height = height;
 		this.sharpen();
 		this.renderer.setSize(width, height, false);
-		this.camera.aspect = width / Math.max(height, 1);
-		this.camera.updateProjectionMatrix();
+		this.reframe();
+	}
+
+	/** There's a screen beside the picture from here on, or it's away again; and whether the camera's on whoever's being chosen. */
+	setBeside(on: boolean, onStage: boolean): void {
+		this.besideScreen = on;
+		this.onStage = onStage;
+		this.fightCamera.showing = on && !onStage;
+		this.reframe();
+	}
+
+	/**
+	 * What that screen leaves of the window (null: hardly any): it's what the picture of whoever's being chosen is made for,
+	 * its middle and its shape. (The rest of it's drawn as well, for the screen to be seen through.)
+	 */
+	set room(room: Readonly<Room> | null) {
+		const was = this.beside;
+		if (room === was || (room && was && ROOM.every((k) => Math.abs(room[k] - was[k]) < 1e-4))) return;
+		this.beside = room;
+		this.reframe();
+	}
+
+	/** The picture's shape, by the window's and what there is of it. */
+	private reframe(): void {
+		const { width, height, camera } = this;
+		if (width <= 0 || height <= 0) return;
+		const room = this.besideScreen ? this.beside : null;
+		camera.clearViewOffset();
+		camera.aspect = width / height;
+		if (room) camera.setViewOffset(width * room.w, height * room.h, -width * room.x, -height * room.y, width, height);
+		else camera.updateProjectionMatrix();
 	}
 
 	private readonly fist = new THREE.Vector3();
@@ -1700,7 +1795,13 @@ export class GameView {
 		const a = this.fighters[order[0] as number];
 		const b = this.fighters[order[1] as number];
 		let inTheWay = 0;
-		if (this.directing && this.fighters.length >= 2) this.direct(sim, realDt, still);
+		if (this.onStage && a) {
+			const { x, y, z } = a.root.position;
+			const top = a.rig.headAt(this.heads[0] as THREE.Vector3);
+			const shot = stageShot({ x, y, z }, { x: top.x, y: top.y + CROWN, z: top.z }, this.camera.aspect);
+			setUp(this.camera, shot);
+			a.animator.eyes = shot.eye;
+		} else if (this.directing && this.fighters.length >= 2) this.direct(sim, realDt, still);
 		else if (a && b) {
 			// Feet and head of each fighter: the camera keeps all of them in frame.
 			const points = order.flatMap((i) => {
@@ -1768,13 +1869,17 @@ export class GameView {
 		);
 		this.effects.burning(this.fire.alight, dt);
 		this.sparks(sim, dt);
-		// The street lamps' light, where they stand now, on the fight (by night), and a fire's near it.
+		if (a && b) this.flyOver(dt, a, b);
+		// The street lamps' light, where they stand now, on the fight (by night), and a fire's near it, or a searchlight's.
 		if (this.streetLamps && this.fighters.length >= 2) {
 			const { heads } = this.streetLamps;
 			const { lamps, lit: up } = this.props?.lampsAt(heads) ?? { lamps: 0, lit: 0 };
 			const lit = this.city?.lampsAt(heads, lamps, up) ?? up;
 			const [p, q] = this.fighters.map((f) => f.root.position) as [THREE.Vector3, THREE.Vector3];
-			this.streetLamps.update(lit, (p.x + q.x) / 2, (p.z + q.z) / 2, this.fire.alight, dt);
+			this.asking.length = 0;
+			this.asking.push(...this.fire.alight);
+			if (this.helicopter.light.level > 0) this.asking.push(this.helicopter.light);
+			this.streetLamps.update(lit, (p.x + q.x) / 2, (p.z + q.z) / 2, this.asking, dt);
 		}
 		// (A movie's shot can be of somewhere else than where they are; a match's of one of them isn't.)
 		const shown = this.flourishes ? this.roofed : 0;
@@ -1991,7 +2096,7 @@ export class GameView {
 	 */
 	get air(): Air {
 		const { rain, wet } = this.weather;
-		return { rain, wet, under: this.directing ? this.roofed : this.fightCamera.under };
+		return { rain, wet, under: this.directing ? this.roofed : this.fightCamera.under, rotor: this.helicopter.at };
 	}
 
 	/** (A movie's camera is now here, now there: for the ear it's under a roof as far as the two of them are.) */

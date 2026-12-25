@@ -1,4 +1,45 @@
-import type { Page } from "@playwright/test";
+import { type BrowserContext, test as base, expect, type Page } from "@playwright/test";
+
+export { expect };
+
+/** What the pages of a test have said is wrong with them. */
+interface Faults {
+	/** Hear these pages, too: another visitor's, who has been let in by hand. */
+	hear(context: BrowserContext): void;
+}
+
+/**
+ * Every browser test's `test`. An error in any of its pages fails it, whenever it comes: one that nobody caught, or one
+ * that's written in the console, which is where the game puts a frame that failed before it goes on with the next. So
+ * a fault in the middle of a fight is seen even by a test that was looking at something else. (Once they were looked
+ * for as the page had loaded, and never again.) A test that breaks something on purpose says what of it is meant to be
+ * heard: `test.use({ meant: /broken on purpose/ })`.
+ */
+export const test = base.extend<{ meant: RegExp | null; faults: Faults }>({
+	meant: [null, { option: true }],
+	faults: [
+		async ({ context, meant }, use) => {
+			const heard: string[] = [];
+			const contexts: BrowserContext[] = [];
+			const hear = (c: BrowserContext) => {
+				contexts.push(c);
+				c.on("weberror", (e) => heard.push(String(e.error())));
+				c.on("console", (m) => {
+					if (m.type() === "error") heard.push(m.text());
+				});
+			};
+			hear(context);
+			await use({ hear });
+			// (What a page has only just said is on its way: asked for something else, it says that first.)
+			for (const c of contexts) for (const page of c.pages()) await page.evaluate(() => 0).catch(() => {});
+			expect(
+				heard.filter((e) => !meant?.test(e)),
+				"errors in the page",
+			).toEqual([]);
+		},
+		{ auto: true },
+	],
+});
 
 /**
  * Play a string on one key: pressed, and pressed again on the very frame each of player 1's blows lands, up to `times`

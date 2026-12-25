@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it } from "vitest";
 import { cityArena } from "../src/content/city";
+import { POLICE } from "../src/content/police";
 import { PROP_SPECS } from "../src/content/props";
 import type { SimEvent } from "../src/sim/events";
 import { type FighterState, setAction } from "../src/sim/fighter";
@@ -64,9 +65,10 @@ describe("street props", () => {
 		expect([...kinds].sort()).toEqual(Object.keys(PROP_SPECS).sort());
 		for (let i = 0; i < (props?.count ?? 0); i++) {
 			// (A bystander is only a prop once someone has picked them up; the other half of a car, once it's cut in two; and
-			// a manhole cover's part of the road till it's pulled out of it.)
+			// a manhole cover's part of the road till it's pulled out of it. And the police haven't come yet.)
 			const kind = props?.kind(i);
-			const there = kind !== "person" && kind !== "cover" && (props?.cutFrom(i) ?? -1) < 0;
+			const police = kind === "trestle" || props?.def(i).color === POLICE.paint;
+			const there = kind !== "person" && kind !== "cover" && (props?.cutFrom(i) ?? -1) < 0 && !police;
 			expect(props?.isSet(i)).toBe(kind === "cover");
 			expect(props?.present(i)).toBe(there);
 			if (there) expect(props?.broken(i)).toBe(false);

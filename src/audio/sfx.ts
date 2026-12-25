@@ -1,6 +1,8 @@
 import { alarmed } from "../alarms";
 import type { Flourished } from "../anim/flourish";
 import type { Step } from "../anim/gait";
+import { Answer } from "../answer";
+import { SIRENS } from "../content/answer";
 import { CLIP } from "../content/clip";
 import type { FighterDef } from "../content/fighters";
 import { isOwnFinish } from "../content/grabs";
@@ -13,7 +15,7 @@ import { heatOver } from "../heat";
 import { IMPACTS, showWeight } from "../render/impact";
 import type { SimEvent } from "../sim/events";
 import type { Sim } from "../sim/sim";
-import { type Air, type Around, capes, DRY, Loops, OF_THINGS, silence, wreckage } from "./around";
+import { type Air, type Around, capes, DRY, Loops, OF_THINGS, overhead, silence, wreckage } from "./around";
 import { Cues } from "./cues";
 import {
 	type Bed,
@@ -27,6 +29,7 @@ import {
 } from "./movieSound";
 import { type Band, MUSIC_LEVEL, Music } from "./music";
 import { Place } from "./place";
+import { sirens } from "./sirens";
 import { Feet, type Tread, WHOLE_FLAGS } from "./steps";
 import { CENTRE, type Locate, Synth, type Voice } from "./synth";
 import { type Ending, TRACKS, type Track } from "./tracks";
@@ -114,6 +117,8 @@ export class Sfx {
 	private told = false;
 	/** How hot the fight is (0..1, see HEAT): its blows sound the heavier for it. */
 	heat = 0;
+	/** How far the city has got to answering it: which sirens there are, and where, goes by it (see sirens.ts). */
+	answer: Readonly<Answer> = new Answer();
 	/**
 	 * Player 1's own fight, while there is one, and its clock (whole seconds left): they're told things (see Cues). Or
 	 * `both`: there are two people playing it.
@@ -323,8 +328,8 @@ export class Sfx {
 
 	/**
 	 * What runs on round the fight, to how it is now: none of it in a movie with a sound of its own (`air` null), and
-	 * nothing burning, spraying or flapping while the fight's stopped (a car about to go up would roar all through a
-	 * pause). And the place it all rings in, out in the street or under a roof.
+	 * nothing burning, spraying, flapping, wailing or flying while the fight's stopped (a car about to go up would roar all
+	 * through a pause). And the place it all rings in, out in the street or under a roof.
 	 */
 	private surround(sim: Sim, dt: number, locate: Locate, air: Readonly<Air> | null): void {
 		const now = this.around;
@@ -337,7 +342,12 @@ export class Sfx {
 			wreckage(sim, locate, now, this.lookIn <= 0);
 			if (this.lookIn <= 0) this.lookIn = LOOK;
 			capes(sim, locate, now);
-		} else for (const what of [...OF_THINGS, "cape"] as const) now[what].level = 0;
+			sirens(this.answer, locate, under, now);
+			overhead(air.rotor, sim, locate, under, now);
+		} else {
+			const quiet = [...OF_THINGS, "cape", "rotor", ...SIRENS.each.map((s) => s.loop)] as const;
+			for (const what of quiet) now[what].level = 0;
+		}
 		const { ringing, recording, ctx } = this;
 		const [street, room] = air ? [1 - under, under] : [0, 0];
 		if (recording) {

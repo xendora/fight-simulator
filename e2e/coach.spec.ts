@@ -1,7 +1,6 @@
-import { expect, test } from "@playwright/test";
 import { CAUSES } from "../src/content/coach";
 import { Button } from "../src/sim/input";
-import { byHand, type Frames } from "./support";
+import { byHand, expect, type Frames, test } from "./support";
 
 /**
  * What a player who loses is told beat them: a line on the round's card, the two things that cost the most on the

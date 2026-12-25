@@ -19,7 +19,7 @@ import { type Btn, panel } from "./progressScreens";
 export function namedRow(keeper: Keeper, chosen: number | string | null, btn: Btn): string {
 	const beaten = (o: Opponent) => keeper.profile.beaten.includes(o.id);
 	if (!ROSTER.some(beaten))
-		return `<p class="menu-note named">Beat any of the ladder's opponents, for their place on the block or anywhere else, and you can meet them here.</p>`;
+		return `<p class="menu-note named">Beat any of the ladder's opponents, on the block or anywhere else, to meet them here.</p>`;
 	const all = ROSTER.map((o) =>
 		btn(o.name, "against", { arg: o.id, on: o.id === chosen, row: "named", disabled: !beaten(o) }),
 	);
@@ -28,8 +28,8 @@ export function namedRow(keeper: Keeper, chosen: number | string | null, btn: Bt
 
 /** The match's terms in a line, and the way to change them (`named`: it's against one of the named opponents). */
 export function termsBox(terms: Readonly<Terms>, named: boolean, btn: Btn): string {
-	return `<section class="terms"><h2>The match</h2><p class="menu-note">${termsSaid(terms, named)}</p>
-		${btn("Where and how", "terms", { row: "terms" })}</section>`;
+	return `<h2>The match</h2><div class="terms"><p class="menu-note">${termsSaid(terms, named)}</p>
+		${btn("Where and how", "terms", { row: "terms" })}</div>`;
 }
 
 /** The screen they're changed on. */
@@ -61,6 +61,6 @@ export function termsScreen(terms: Readonly<Terms>, btn: Btn): string {
 			LENGTHS.map((l) => ({ value: l.wins, name: l.name })),
 		)}`,
 		`<nav class="row">${btn("Fight!", "fight", { row: "go" })}${btn("Back", "select", { row: "go" })}</nav>`,
-		"terms",
+		"terms choosing",
 	);
 }

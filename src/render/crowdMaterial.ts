@@ -32,6 +32,7 @@ import * as THREE from "three/webgpu";
 import { FIGURE } from "../anim/limp";
 import { painted } from "../paint/easel";
 import { ACROSS, CELL, FABRICS, type Fabric, PAD, PITCH, paintFabrics, SHEET_H, SHEET_W } from "../paint/fabrics";
+import { LAMP, MIC } from "./crowdKit";
 import { textureOf } from "./pictures";
 
 /**
@@ -78,6 +79,10 @@ export const CUT = {
 	cuff: 7,
 	/** A phone: its screen lit, on the side toward whoever's holding it. */
 	phone: 8,
+	/** A camera on a shoulder: the lamp over its lens is lit. */
+	camera: 9,
+	/** A microphone on a pole: its windshield's in its own colour. */
+	boom: 10,
 } as const;
 
 /** How one part of one person looks. */
@@ -104,8 +109,9 @@ const FEEL: Record<Fabric, { tile: number; rough: [number, number]; sheen: numbe
 	skin: { tile: 0.07, rough: [0.42, 0.62], sheen: 0.22, fold: 0 },
 	hair: { tile: 0.1, rough: [0.32, 0.6], sheen: 0.15, fold: 0 },
 };
-/** How bright a phone's screen is. */
+/** How bright a phone's screen is, and the lamp on a camera. */
 const SCREEN = 0.9;
+const LIT = 5;
 /** Per fabric (in `FABRICS` order): how far its map's colour varies, how dark its pits are, and how deep its relief. */
 const VARIES = [0.35, 0.55, 0.35, 0.4, 0.3, 0.3, 0.7];
 const CAVITY = [0.3, 0.35, 0.45, 0.3, 0.35, 0.15, 0.4];
@@ -394,6 +400,9 @@ export function fabricMaterial(): THREE.MeshStandardNodeMaterial {
 	toward = mix(toward, second, shoe.mul(max(sole, laces)));
 	toShade = toShade.add(shoe.mul(max(sole, laces)));
 	ink = ink.add(shoe.mul(line(p.y.add(0.058), 0.003)).mul(0.5));
+	const wind = at(cut, CUT.boom).mul(step(MIC, p.z));
+	toward = mix(toward, second, wind);
+	toShade = toShade.add(wind);
 
 	// Trousers: the seams down each side, picked out; denim faded down the front of the thigh and at the knee.
 	const legs = at(cut, CUT.legs);
@@ -434,7 +443,12 @@ export function fabricMaterial(): THREE.MeshStandardNodeMaterial {
 	const lit = at(cut, CUT.phone)
 		.mul(step(0.5, normalGeometry.z.negate()))
 		.mul(float(1).sub(smoothstep(-0.001, 0.001, glass)));
-	m.emissiveNode = vec3(0.62, 0.74, 0.92).mul(lit).mul(SCREEN);
+	// (And the lamp on a camera, toward what it's looking at.)
+	const lamp = at(cut, CUT.camera).mul(step(0.5, normalGeometry.z)).mul(step(LAMP, p.y));
+	m.emissiveNode = vec3(0.62, 0.74, 0.92)
+		.mul(lit)
+		.mul(SCREEN)
+		.add(vec3(1, 0.9, 0.74).mul(lamp).mul(LIT));
 	// (Sole, laces, a beard and the like keep the fabric's roughness; lips and eyes a little glossier.)
 	const rough: F = mix(feel.x, feel.y, mix(float(0.5), detail.y, weave));
 	m.roughnessNode = rough.sub(face.mul(lips.add(iris).mul(0.25))).clamp(0.05, 1);

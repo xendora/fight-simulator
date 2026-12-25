@@ -23,6 +23,7 @@ export type PropKind =
 	| "bike"
 	| "cover"
 	| "junction"
+	| "trestle"
 	| "person";
 
 /** What it's made of: how it sounds, and what flies off it. */
@@ -341,6 +342,23 @@ export const PROP_SPECS: Readonly<Record<PropKind, PropSpec>> = {
 		throwSpeed: 13,
 		friction: 0.7,
 		shocks: { fuse: 40, radius: 2.2, stuns: 66, damage: 0.75 },
+	}),
+	// A low barrier of the police's (see POLICE): a board on two pairs of legs, to be kicked over, or broken over somebody.
+	trestle: spec({
+		kind: "trestle",
+		half: { x: 0.75, y: 0.5, z: 0.24 },
+		mass: 18,
+		health: 45,
+		anchored: false,
+		weight: 1.4,
+		material: "wood",
+		breaks: "smash",
+		lift: "anyone",
+		// (By the foot of the board: the legs hang down past them.)
+		palms: { under: -0.18, apart: 0.34 },
+		swing: { how: "over", damage: 1.3 },
+		throwSpeed: 17,
+		friction: 0.6,
 	}),
 };
 

@@ -50,6 +50,8 @@ const PERFORMED = 30;
 const STANDS = 0.3;
 /** Both of them getting up to face each other, the second's so much behind the first (s): two people don't move as one. */
 const BEHIND = 0.12;
+/** Picked, and the blow they threw for it over, whoever's being chosen has stood there this long before they make anything of it (s). */
+const PRESENTS = 0.08;
 /** Running, their hips are down where a leg reaches the ground at each end of a stride by this speed (as `FULL_RUN`); and a sprint's are this much lower. */
 const LOW_BY = 2.4;
 const SPRINT_LOW = 0.04;
@@ -557,6 +559,8 @@ export class Animator {
 	private readonly palm: V = { x: 0, y: 0, z: 0 };
 	private readonly palmWay: V = { x: 0, y: 0, z: 0 };
 	private readonly bent: V = { x: 0, y: 0, z: 0 };
+	/** What they have their eyes on in place of the other one (a place in the world: whoever's looking at them; null: nothing). */
+	eyes: Readonly<V> | null = null;
 	/** How much of the way to the spot a strike's contact last moved the body and limb (see `landJoint`). */
 	private contactHeld = 0;
 	/** A strike that lands several times: the blows seen so far, the frame of the last and what landed it. */
@@ -592,6 +596,22 @@ export class Animator {
 		const { enter } = this.own.flourishes;
 		if (again) this.performer.start(enter, enter.again - turn * BEHIND);
 		else this.performer.start(enter, enter.from[turn], 0, turn === 1 ? SECOND : 1);
+		this.found();
+	}
+
+	/**
+	 * They stand to be looked at (see src/choosing.ts): as one of their wins leaves them. Found so, however they were; or
+	 * gone through from the start (`through`), once they've nothing else to do.
+	 */
+	present(through: boolean): void {
+		const { wins, stands } = this.own.flourishes;
+		const what = wins[stands];
+		this.performer.start(what, through ? 0 : (what.keys.at(-1)?.at ?? 0), through ? PRESENTS : 0);
+		if (!through) this.found();
+	}
+
+	/** They're as the performance has them from one frame to the next, with nothing gone through on the way. */
+	private found(): void {
 		for (const p of [this.out, this.target, this.before]) copyPose(p, this.performer.pose);
 		this.headPitch = this.out.headPitch;
 		this.headYaw = this.out.headYaw;
@@ -755,8 +775,8 @@ export class Animator {
 		this.gait.lay(this.out, this.target, this.footing, here, bodyScale(f.def), frozen ? 0 : dt, up);
 		this.headPitch = this.out.headPitch;
 		this.headYaw = this.out.headYaw;
-		const heed = 1 - (1 - performer.heed) * performer.share;
-		this.gaze.turn(this.out, f, at, bodyScale(f.def), foe, this.reactions.on, dt, heed);
+		const heed = this.eyes ? 1 : 1 - (1 - performer.heed) * performer.share;
+		this.gaze.turn(this.out, f, at, bodyScale(f.def), this.eyes ?? foe, this.reactions.on, dt, heed);
 		return this.out;
 	}
 

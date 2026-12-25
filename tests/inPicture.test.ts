@@ -16,12 +16,15 @@ function chances(seed: number) {
 	};
 }
 
-/** Cameras such as a fight, a film and a narrow window have, anywhere in the block, looking about level or down. */
+/** Cameras such as a fight, a film, a narrow window and one with a screen beside the picture have, anywhere in the block, looking about level or down. */
 function cameras(rnd: (from: number, to: number) => number, count: number): THREE.PerspectiveCamera[] {
 	return Array.from({ length: count }, (_, k) => {
 		const c = new THREE.PerspectiveCamera([50, 50, 75, 14][k % 4], k % 5 === 4 ? 0.6 : 16 / 9, 0.1, 500);
 		c.position.set(rnd(-28, 28), rnd(0.4, 7), rnd(-28, 28));
 		c.lookAt(c.position.x + rnd(-1, 1), c.position.y + rnd(-0.9, 0.25), c.position.z + rnd(-1, 1));
+		// (Made for the part of the window beside a screen, or over it, and drawn in all of it: see `GameView.room`.)
+		if (k % 6 === 4) c.setViewOffset(704, 720, -576, 0, 1280, 720);
+		if (k % 6 === 5) c.setViewOffset(390, 354, 0, 0, 390, 844);
 		c.updateMatrixWorld();
 		return c;
 	});

@@ -1,7 +1,8 @@
 # The game on GitHub Pages. Every push to main and every pull request is checked: the types and the lint, the unit
-# tests, the browser tests against the built game, and that a fight comes out the same in every engine. What's on main
-# is then published (built as a static site, with relative paths, so it runs from the repository's own folder on Pages),
-# and only if all of that passed. It can be run by hand too, from the Actions tab.
+# tests, the browser tests against the built game, a few of those in the other browsers players have, and that a fight
+# comes out the same in every engine. What's on main is then published (built as a static site, with relative paths, so
+# it runs from the repository's own folder on Pages), and only if all of that passed (but for Safari's engine: see
+# `webkit`). It can be run by hand too, from the Actions tab.
 name: Pages
 
 on:
@@ -71,6 +72,47 @@ jobs:
       - run: npx playwright install --with-deps --only-shell chromium
       - run: npm run test:release -- --shard=${{ matrix.part }}/3
 
+  # Those all run in Chrome's engine without WebGPU, as these machines have no graphics card. A few are run in what
+  # players have, too: Chrome on WebGPU (in software: it takes a few minutes), and Firefox (which has no WebGL here
+  # without a screen, so it's given a made-up one).
+  browsers:
+    name: In other browsers (${{ matrix.project }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - project: webgpu
+            install: chromium
+          - project: firefox
+            install: firefox
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+      - run: npm ci
+      - run: npx playwright install --with-deps ${{ matrix.install }}
+      - run: xvfb-run -a npm run test:browsers -- --project=${{ matrix.project }}
+
+  # ...and Safari's engine, on a Mac, where it's nearest to Safari itself. It has never yet been seen to run here, so
+  # publishing doesn't wait for it: once it has passed, add it to what `deploy` needs.
+  webkit:
+    name: In Safari's engine
+    runs-on: macos-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+      - run: npm ci
+      - run: npx playwright install webkit
+      - run: npm run test:browsers -- --project=webkit
+
   # A fight that's kept, or sent to somebody, is only what was pressed: played again it has to come out the same, to the
   # last bit, in Chrome's engine and in Safari's; and those fought on a PC, on a Mac's processor too.
   engines:
@@ -129,7 +171,7 @@ jobs:
 
   deploy:
     name: Publish
-    needs: [checks, unit, browser, engines, engines-mac, build]
+    needs: [checks, unit, browser, browsers, engines, engines-mac, build]
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 10

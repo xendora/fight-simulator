@@ -1,8 +1,10 @@
 import * as maths from "../maths";
 import type { Vec3 } from "../sim/vec";
+import type { Step } from "./answer";
 import type { ArenaBlock, ArenaDef } from "./arena";
 import { type GetawayWay, getawayFrom } from "./getaway";
 import { hangOutside, outOf, type Wall } from "./outside";
+import { type Cordon, cordonAt } from "./police";
 import { cityProps, type PropDef } from "./props";
 import {
 	BY_STAIRS,
@@ -342,6 +344,10 @@ export interface CityDef extends ArenaDef {
 	shades?: number;
 	/** The car there's somebody sitting in, who'll have had enough of it before long (see GETAWAY). */
 	getaway?: GetawayWay;
+	/** How far the city has got to answering the fight (see ANSWER; left out: not at all): who has come to it goes by this. */
+	answer?: Step;
+	/** What there is of the police, there or not: that goes by how far it has got, too (see POLICE). */
+	cordon?: Cordon;
 }
 
 const HALF = 30;
@@ -1631,6 +1637,7 @@ export function cityArena(options: { brickwork?: boolean; start?: number; side?:
 		structures,
 		props,
 		...(getaway && { getaway }),
+		cordon: cordonAt(options.start ?? 0),
 		brickwork: options.brickwork ?? false,
 		spawns: standingAt(options.start ?? 0, options.side),
 	};

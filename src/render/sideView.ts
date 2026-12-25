@@ -25,6 +25,8 @@ export const SIDE = {
 	 * and goes back no further for two who are far apart.
 	 */
 	near: 6.4,
+	/** (Or for a move that's being shown, off the move list, this near: there's nothing else to be seen.) */
+	shown: 4.6,
 	far: 48,
 	/** How much of the way from the middle of the picture to its edges they take up, and the most they ever may. */
 	fill: 0.62,
@@ -160,6 +162,8 @@ export class SideView {
 	yaw = 0;
 	pitch = SIDE.pitch;
 	distance = SIDE.near;
+	/** It comes no nearer than this (metres): see `SIDE.near`. */
+	comesTo = SIDE.near;
 	readonly target: Vec3 = { x: 0, y: 1, z: 0 };
 	/** What it may not pass through (the city's standing walls), if anything. */
 	sight: Sight | null = null;
@@ -271,7 +275,7 @@ export class SideView {
 			// the line between them, as when they go round each other faster than it does.)
 			const round = Math.abs(angleDelta(this.left, this.yaw));
 			const end = smooth(clamp((Math.min(round, Math.PI - round) - SIDE.walls.slack) / SIDE.ends, 0, 1));
-			const hurry = Math.max(...this.lost) > 0 || this.arm < SIDE.near * 0.6 ? 1 : end;
+			const hurry = Math.max(...this.lost) > 0 || this.arm < this.comesTo * 0.6 ? 1 : end;
 			const most = lerp(SIDE.easy, SIDE.hurry, hurry) * dt;
 			const turned = (off: number) => clamp(off * ease(SIDE.turn, dt), -most, most);
 			this.yaw += turned(angleDelta(this.yaw, this.bearing));
@@ -289,7 +293,7 @@ export class SideView {
 
 		// How far off: enough for both of them, for where it is and not where it's going, so nobody's lost as it turns.
 		const fill = lerp(SIDE.fill, SIDE.most - 0.04, drama.ko);
-		const nearest = lerp(SIDE.near, SIDE.near * 0.7, drama.ko);
+		const nearest = lerp(this.comesTo, this.comesTo * 0.7, drama.ko);
 		const comfort = clamp(distanceToFit(target, points, tanH, tanV, fill, pitch, view), nearest, SIDE.far);
 		const least = clamp(distanceToFit(target, points, tanH, tanV, SIDE.most, pitch, view), nearest, SIDE.far);
 		if (fresh) this.distance = comfort;
@@ -457,7 +461,7 @@ export class SideView {
 		const from = (pitch: number) => {
 			const fits = (more: number, fill: number) =>
 				distanceToFit(this.target, points, tanH * more, tanV * more, fill, pitch, yaw);
-			const want = clamp(fits(1, SIDE.fill), SIDE.near, SIDE.far);
+			const want = clamp(fits(1, SIDE.fill), this.comesTo, SIDE.far);
 			const { reach, seen } = this.place(yaw, pitch, Math.min(want, this.room(yaw, pitch)), a, b, GLANCE);
 			const lacks = clamp(1 - reach / fits(wide, SIDE.keep), 0, 1);
 			const between = !this.sight || this.sight(this.target, this.at(yaw, pitch, reach, this.eye)) >= 1 ? 0 : c.between;

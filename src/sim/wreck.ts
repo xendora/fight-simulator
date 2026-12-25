@@ -1,4 +1,5 @@
 import { STARTS, standingAt } from "../content/city";
+import { PROP_SPECS, type PropDef } from "../content/props";
 import { WRECK } from "../content/wreck";
 import * as maths from "../maths";
 import { INTACT } from "./destruction";
@@ -41,6 +42,7 @@ export interface Lain extends Lie {
 
 /** A thing in the street that has been moved, broken or taken away. */
 export interface Shifted {
+	/** Which: its place in the city's list of them, or after all of those, in the list of what has come since (`CityDef.cordon`). */
 	readonly prop: number;
 	/** The other half of it, cut in two. */
 	readonly half: boolean;
@@ -113,11 +115,24 @@ export function layOf({ up, turn }: Readonly<Lie>): Quat {
 const kept = (chunk: number, seed: number): boolean => new Rng(Math.imul(seed, 0x9e3779b1) + chunk).next() < WRECK.left;
 
 /** How far a point is from the line between two others, along the ground. */
-function offLine(x: number, z: number, a: Readonly<Vec3>, b: Readonly<Vec3>): number {
+export function offLine(
+	x: number,
+	z: number,
+	a: Readonly<{ x: number; z: number }>,
+	b: Readonly<{ x: number; z: number }>,
+): number {
 	const [dx, dz] = [b.x - a.x, b.z - a.z];
 	const long = dx * dx + dz * dz;
 	const t = long > 0 ? Math.min(1, Math.max(0, ((x - a.x) * dx + (z - a.z) * dz) / long)) : 0;
 	return maths.hypot(x - a.x - dx * t, z - a.z - dz * t);
+}
+
+/** How far it is along the ground from there to something that stands where it was put (0: it's under it). */
+export function offStood({ kind, at, yaw }: Readonly<PropDef>, x: number, z: number): number {
+	const { half } = PROP_SPECS[kind];
+	const [s, c] = [maths.sin(yaw), maths.cos(yaw)];
+	const [dx, dz] = [x - at.x, z - at.z];
+	return maths.hypot(Math.max(0, Math.abs(dx * c - dz * s) - half.x), Math.max(0, Math.abs(dx * s + dz * c) - half.z));
 }
 
 /**

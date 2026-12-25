@@ -2,16 +2,30 @@ import { GETAWAY } from "../content/getaway";
 import { PROP_SPECS } from "../content/props";
 import type { Sim } from "../sim/sim";
 import type { Vec3 } from "../sim/vec";
+import { SUNG } from "./sirens";
 import type { Locate } from "./synth";
 
 /**
  * What goes on all the time round a fight: the city's far-off traffic, the murmur of whoever's watching, rain, a wreck
  * on fire, a broken main, a cape in the wind of someone going flat out, metal dragging over the street, live cable in a
- * box that's been broken open, a car's engine. Each is a loop made once, with the audio context, that runs from then on
- * and is silent till there's something to hear: only how loud it is, and where (and how fast an engine turns), ever
- * changes (`Loops.set`).
+ * box that's been broken open, a car's engine, the city's sirens (see sirens.ts), and a helicopter's rotor. Each is a loop
+ * made once, with the audio context, that runs from then on and is silent till there's something to hear: only how loud it
+ * is, and where (and how fast an engine or a siren turns), ever changes (`Loops.set`).
  */
-export type LoopName = "city" | "murmur" | "rain" | "fire" | "water" | "cape" | "drag" | "live" | "engine";
+export type LoopName =
+	| "city"
+	| "murmur"
+	| "rain"
+	| "fire"
+	| "water"
+	| "cape"
+	| "drag"
+	| "live"
+	| "engine"
+	| "wail"
+	| "hilo"
+	| "growl"
+	| "rotor";
 
 /**
  * One of them as it's heard now: how loud (against its own loudest), how far to one side, and how much of it is
@@ -27,12 +41,14 @@ export interface Running {
 export type Around = Record<LoopName, Running>;
 
 /**
- * The air round whoever's listening, as the picture has it (0..1 each): rain falling, the street wet, a roof overhead.
+ * The air round whoever's listening, as the picture has it (0..1 each): rain falling, the street wet, a roof overhead;
+ * and where a helicopter is, if there's one.
  */
 export interface Air {
 	rain: number;
 	wet: number;
 	under: number;
+	rotor?: Readonly<Vec3> | null;
 }
 
 export const DRY: Readonly<Air> = { rain: 0, wet: 0, under: 0 };
@@ -42,7 +58,9 @@ export const DRY: Readonly<Air> = { rain: 0, wet: 0, under: 0 };
  * how long it takes to get to where it's told (s). Measured, after the limiter: rain at -35 LUFS, -40 under a roof,
  * where next to nothing of it is left over 3 kHz; a car on fire near by -36 as it catches and -24 as it goes up; a main
  * near by -33; a cape in a sprint -38; a motorbike on its side at full speed -30; a box of live cable -36 as it's broken
- * open and -28 as it goes off; a car's engine -31 idling and -24 flat out. (A jab landing is -19.)
+ * open and -28 as it goes off; a car's engine -31 idling and -24 flat out; a siren -37 to -38 at a corner of the block,
+ * and -44 to -50 going by beyond it; a helicopter -36 right over the fight, -38 from under a roof, and -56 as it's first
+ * heard, a long way off. (A jab landing is -19.)
  */
 export const AROUND: Readonly<Record<LoopName, { clear: number; dulled: number; ease: number }>> = {
 	city: { clear: 0.05, dulled: 0.025, ease: 0.3 },
@@ -54,6 +72,10 @@ export const AROUND: Readonly<Record<LoopName, { clear: number; dulled: number; 
 	drag: { clear: 0.12, dulled: 0.14, ease: 0.025 },
 	live: { clear: 0.2, dulled: 0.2, ease: 0.015 },
 	engine: { clear: 0.016, dulled: 0.014, ease: 0.07 },
+	wail: { clear: 0.021, dulled: 0.02, ease: 0.12 },
+	hilo: { clear: 0.021, dulled: 0.0145, ease: 0.12 },
+	growl: { clear: 0.022, dulled: 0.019, ease: 0.12 },
+	rotor: { clear: 0.068, dulled: 0.062, ease: 0.15 },
 };
 
 /** A wreck's fire as it catches, against how it is as it blows up: it's the warning there is of that. */
@@ -88,6 +110,10 @@ export const silence = (): Around => {
 		drag: none(),
 		live: none(),
 		engine: none(),
+		wail: none(),
+		hilo: none(),
+		growl: none(),
+		rotor: none(),
 	};
 };
 
@@ -182,6 +208,26 @@ export function capes(sim: Sim, locate: Locate, now: Around): void {
 	}
 }
 
+/**
+ * A helicopter's rotor: as loud as it gets up to so far from the fight (m), and so much quieter the further off it is past
+ * that; and dulled by the way there is to it, from here off to there, where there's only the beat of it. (By where the two
+ * of them are, not the camera: it doesn't come and go as that swings round.)
+ */
+const ROTOR = { near: 36, falls: 1.15, dulls: [50, 220] } as const;
+
+/** The rotor of the helicopter at `at` (null: there's none); `under`: how much of a roof there is over whoever's listening. */
+export function overhead(at: Air["rotor"], sim: Sim, locate: Locate, under: number, now: Around): void {
+	const { rotor } = now;
+	rotor.level = 0;
+	if (!at) return;
+	const [p, q] = [sim.fighters[0].pos, sim.fighters[1].pos];
+	const dist = Math.hypot(at.x - (p.x + q.x) / 2, at.y - (p.y + q.y) / 2, at.z - (p.z + q.z) / 2);
+	const [near, far] = ROTOR.dulls;
+	rotor.level = Math.min(1, (ROTOR.near / Math.max(1, dist)) ** ROTOR.falls);
+	rotor.dull = Math.max(under, Math.min(1, Math.max(0, (dist - near) / (far - near))));
+	rotor.pan = locate(at, true).pan;
+}
+
 /** The loops themselves, on any audio context. */
 export class Loops {
 	private readonly running: Record<LoopName, (now: Running, at: number) => void>;
@@ -205,6 +251,10 @@ export class Loops {
 		far.frequency.value = 500;
 		from(loop(ctx, 4, 1, rumble)).connect(far);
 		const motor = run(loop(ctx, (4 * 16) / FIRES, 1, idling));
+		const siren = (name: keyof typeof SUNG) => {
+			const src = run(SUNG[name](ctx));
+			return put(name, src, src.playbackRate);
+		};
 		this.running = {
 			city: put("city", far),
 			murmur: put("murmur", murmur(ctx, from(loop(ctx, 3, 1, () => noise)))),
@@ -217,6 +267,11 @@ export class Loops {
 			live: put("live", from(loop(ctx, 1.9, 1, buzz), scattered(ctx, 2.6, 1, 30, crackle))),
 			// (As long as so many turns of it, so its end meets its start in step.)
 			engine: put("engine", motor, motor.playbackRate),
+			wail: siren("wail"),
+			hilo: siren("hilo"),
+			growl: siren("growl"),
+			// (So many turns of its blades, likewise.)
+			rotor: put("rotor", from(loop(ctx, 48 / BLADES, 1, chop))),
 		};
 	}
 
@@ -550,6 +605,53 @@ const idling: Written = (rate) => {
 		high += (noise() - high) * top;
 		low += (high - low) * foot;
 		return sum * 0.5 + (high - low) * (0.05 + 0.5 * kick);
+	};
+};
+
+/** How often one of a helicopter's blades comes round (times a second). */
+const BLADES = 13;
+
+/**
+ * A helicopter's rotor: the slap of each blade as it comes round, none quite as hard as the next, down where it's felt and
+ * up where a small speaker plays it; the air it beats down, swelling and sinking with it; and the drone of the little one
+ * on its tail.
+ */
+const chop: Written = (rate) => {
+	const hard = [1, 0.8, 0.94, 0.74];
+	const top = pole(1500, rate);
+	const foot = pole(260, rate);
+	const mid = pole(620, rate);
+	const each = rate / BLADES;
+	const [rise, fall] = [pole(90, rate), Math.exp(-1 / (0.021 * rate))];
+	let i = 0;
+	let n = 0;
+	let kick = 0;
+	let slap = 0;
+	let turned = 0;
+	let tail = 0;
+	let high = 0;
+	let soft = 0;
+	let low = 0;
+	let wash = 0;
+	return () => {
+		if (i-- <= 0) {
+			i += each;
+			kick = (hard[n++ % 4] as number) * (0.95 + 0.1 * Math.random());
+			turned = 0;
+		}
+		kick *= fall;
+		slap += (kick - slap) * rise;
+		// (Its note drops as it goes by.)
+		turned += (2 * Math.PI * (92 + 150 * kick)) / rate;
+		tail = (tail + 118 / rate) % 1;
+		const w = noise();
+		high += (w - high) * top;
+		soft += (high - soft) * top;
+		low += (soft - low) * foot;
+		wash += (w - wash) * mid;
+		const buzz =
+			0.6 * Math.sin(2 * Math.PI * tail) + 0.3 * Math.sin(4 * Math.PI * tail) + 0.2 * Math.sin(6 * Math.PI * tail);
+		return slap * (0.75 * Math.sin(turned) + 2.4 * (soft - low)) + wash * (0.25 + 0.8 * slap) + buzz * 0.05;
 	};
 };
 

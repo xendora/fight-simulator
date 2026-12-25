@@ -1,5 +1,6 @@
-import { expect, type Page, test } from "@playwright/test";
+import type { Page } from "@playwright/test";
 import { suitById } from "../src/content/suits";
+import { expect, test } from "./support";
 
 /** With E2E_BUILD set, these run against the built game, whose paintings are kept (see src/paint/studio.ts). */
 const BUILT = Boolean(process.env.E2E_BUILD);
@@ -24,8 +25,6 @@ for (const [look, pictures, again] of [
 	test(`the ${look} look is painted away from the page, and not again on the next visit`, async ({ page, context }) => {
 		// (The gritty one is slow to draw here, and it's opened twice.)
 		test.setTimeout(240_000);
-		const errors: string[] = [];
-		page.on("pageerror", (e) => errors.push(e.message));
 		const url = `/?look=${look}&seed=1`;
 		expect(await opened(page, url)).toEqual({ ahead: pictures, kept: 0, here: [] });
 		const written = await page.evaluate(() => window.__fight?.app.view.shadersWritten);
@@ -52,9 +51,7 @@ for (const [look, pictures, again] of [
 		);
 		await page.close();
 		const next = await context.newPage();
-		next.on("pageerror", (e) => errors.push(e.message));
 		expect(await opened(next, url)).toEqual({ ahead: 0, kept: pictures, here: [] });
-		expect(errors).toEqual([]);
 	});
 }
 
@@ -63,8 +60,6 @@ for (const look of ["comic", "gritty"]) {
 		page,
 	}) => {
 		test.setTimeout(240_000);
-		const errors: string[] = [];
-		page.on("pageerror", (e) => errors.push(e.message));
 		await opened(page, `/?training&quality=high&look=${look}&seed=1`);
 		const programs = () => page.evaluate(() => window.__fight?.app.view.shaderPrograms ?? -1);
 		const before = await programs();
@@ -101,7 +96,6 @@ for (const look of ["comic", "gritty"]) {
 		const { soon, here } = await page.evaluate(() => window.__fight?.paintedBy ?? { soon: [], here: ["nothing"] });
 		expect([...soon].sort()).toEqual(wanted.sort());
 		expect(here).toEqual([]);
-		expect(errors).toEqual([]);
 	});
 }
 

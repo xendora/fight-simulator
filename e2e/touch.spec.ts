@@ -1,10 +1,10 @@
-import { type CDPSession, expect, type Page, test } from "@playwright/test";
+import type { CDPSession, Page } from "@playwright/test";
 import { heroes } from "../src/content/fighters";
 import { MOVES, type MoveId } from "../src/content/moves";
 import { type TRIALS, trialsFor } from "../src/progress/trial";
 import { writeTape } from "../src/replay/tape";
 import { unfought } from "../tests/support/fights";
-import { byHand, type Frames } from "./support";
+import { byHand, expect, type Frames, test } from "./support";
 
 /**
  * A phone, and nothing else to play with: real fingers on its screen (the browser's own, two at a time), from a link to

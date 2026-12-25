@@ -82,7 +82,7 @@ export function gazeOf(
 
 /** Is somebody filming it? One in three of those with nothing else in their hands, stood there or at a window. */
 export function films(p: Readonly<Person>): boolean {
-	if (p.look % 3 !== 0 || p.banner > 0.03 || p.cheer > 0 || p.act) return false;
+	if (p.look % 3 !== 0 || p.banner > 0.03 || p.cheer > 0 || p.act || p.job) return false;
 	if (p.mood === "peep") return p.lean > 0.7 && p.duck <= 0;
 	return p.mood === "watch" && Math.hypot(p.vx, p.vz) < 1;
 }

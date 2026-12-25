@@ -1,7 +1,7 @@
-import { expect, type Page, test } from "@playwright/test";
+import type { Page } from "@playwright/test";
 import { PLACES } from "../src/content/block";
 import { ROSTER } from "../src/content/ladder";
-import { byHand, type Frames } from "./support";
+import { byHand, expect, type Frames, test } from "./support";
 
 /**
  * The block: the map every kind of fight is joined up by. From it, on its own, a player gets from nothing to all of it;

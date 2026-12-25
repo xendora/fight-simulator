@@ -1,6 +1,6 @@
 import { PerspectiveCamera, Quaternion, Vector3 } from "three";
 import type { ArenaDef } from "../../src/content/arena";
-import { type ChunkDef, isCity } from "../../src/content/city";
+import { type ChunkDef, type CityDef, isCity } from "../../src/content/city";
 import { isOutside, OUTSIDE } from "../../src/content/outside";
 import {
 	FightCamera,
@@ -55,18 +55,10 @@ function touches(from: Vec3, to: Vec3, c: Vec3, h: Vec3): boolean {
 	return within || meets(from, to, c, h) < 1;
 }
 
-/** What `CityView.clearTo` sees: the walls round the block, every chunk still standing, and what's hung out on them. */
-export function citySight(arena: ArenaDef, sim: Sim): Sight {
-	if (!isCity(arena)) return () => 1;
-	const inTheWay = (i: number, c: ChunkDef, built: boolean) => {
-		const state = sim.destruction?.state(i);
-		return state === INTACT || (!built && state === FITTED && isOutside(c.fitting) && OUTSIDE[c.fitting].hides);
-	};
-	const walls = arena.blocks
-		.filter((b) => b.kind === "wall")
-		.map((b) => ({ center: b.center, half: { x: b.half.x, y: 1000, z: b.half.z } }));
+/** The buildings of a city: the box round each, and what it's of (the first of its chunks is `from`). */
+function boxed(city: CityDef) {
 	let first = 0;
-	const buildings = arena.structures.map((s) => {
+	return city.structures.map((s) => {
 		const from = first;
 		first += s.chunks.length;
 		const lo = { x: Number.POSITIVE_INFINITY, y: Number.POSITIVE_INFINITY, z: Number.POSITIVE_INFINITY };
@@ -83,6 +75,34 @@ export function citySight(arena: ArenaDef, sim: Sim): Sight {
 			half: { x: (hi.x - lo.x) / 2, y: (hi.y - lo.y) / 2, z: (hi.z - lo.z) / 2 },
 		};
 	});
+}
+
+/** What `CityView.sunned` says: whether it's open from here, that way, over the walls and past every chunk still standing. */
+export function skyOpen(city: CityDef, sim: Sim): (from: Readonly<Vec3>, way: Readonly<Vec3>) => boolean {
+	const buildings = boxed(city);
+	const walls = city.blocks.filter((b) => b.kind === "wall");
+	return (from, way) => {
+		const to = { x: from.x + way.x * 70, y: from.y + way.y * 70, z: from.z + way.z * 70 };
+		if (walls.some((w) => touches(from, to, w.center, w.half))) return false;
+		return !buildings.some(
+			(b) =>
+				touches(from, to, b.center, b.half) &&
+				b.chunks.some((c, i) => sim.destruction?.state(b.from + i) === INTACT && touches(from, to, c.center, c.half)),
+		);
+	};
+}
+
+/** What `CityView.clearTo` sees: the walls round the block, every chunk still standing, and what's hung out on them. */
+export function citySight(arena: ArenaDef, sim: Sim): Sight {
+	if (!isCity(arena)) return () => 1;
+	const inTheWay = (i: number, c: ChunkDef, built: boolean) => {
+		const state = sim.destruction?.state(i);
+		return state === INTACT || (!built && state === FITTED && isOutside(c.fitting) && OUTSIDE[c.fitting].hides);
+	};
+	const walls = arena.blocks
+		.filter((b) => b.kind === "wall")
+		.map((b) => ({ center: b.center, half: { x: b.half.x, y: 1000, z: b.half.z } }));
+	const buildings = boxed(arena);
 	return (from, to, built = false) => {
 		let clear = 1;
 		for (const w of walls) clear = Math.min(clear, meets(from, to, w.center, w.half));

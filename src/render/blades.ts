@@ -2,7 +2,7 @@ import { attribute, float, vec3 } from "three/tsl";
 import * as THREE from "three/webgpu";
 import type { Clearance } from "../anim/clearance";
 import type { FighterState } from "../sim/fighter";
-import { asFighter, type HeroRig } from "./heroRig";
+import { asFighter, type HeroRig, ONLY_LIGHT } from "./heroRig";
 import { look } from "./look";
 
 /**
@@ -294,7 +294,7 @@ export class Blades {
 			transparent: true,
 			depthWrite: false,
 			side: THREE.DoubleSide,
-			blending: THREE.AdditiveBlending,
+			...ONLY_LIGHT,
 			fog: false,
 		});
 		material.colorNode = vec3(1, 0.98, 0.94);

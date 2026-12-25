@@ -1,4 +1,6 @@
+import { answerFor } from "../answer";
 import { DIFFICULTIES, type Difficulty } from "../content/ai";
+import type { Step } from "../content/answer";
 import { STARTS } from "../content/city";
 import { type FighterDef, heroes } from "../content/fighters";
 import { opponentById, opponentDef, ROSTER } from "../content/ladder";
@@ -61,8 +63,12 @@ declare const __RULES__: string | undefined;
 /** The rules this game fights by: four letters from all the code a round goes by (`rulesOf` in vite.config.ts). */
 export const RULES: string = typeof __RULES__ === "string" ? __RULES__ : "here";
 
-/** The way it's all written: the first letter of every tape. Change anything of what's below, and it's the next one. */
-const FORM = "2";
+/**
+ * The way it's all written: the first letter of every tape. Change anything of what's below, and it's the next one. (One
+ * written the last way is read as well: there was nothing said in it of the city's answer, since there was none.)
+ */
+const FORM = "3";
+const UNANSWERED = "2";
 
 /** No round is longer than this (ticks), no fight has more rounds, and no day is later (from the first of 2026). */
 const LONGEST = 5 * 60 * 60;
@@ -75,6 +81,9 @@ const name = (i: number) => NAMES + i * COUNT;
 const [YES, CHOICE, SMALL, DAY_NUMBER, TIME, SEED, WORD, FIGURE, HASH, WRECKED] = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9].map(
 	name,
 ) as [number, number, number, number, number, number, number, number, number, number];
+
+/** (With room to spare among the yeses and noes: what comes after the last of these is the wreckage's.) */
+const ANSWERED = YES + 8;
 
 const LETTERS = "abcdefghijklmnopqrstuvwxyz0123456789-";
 const FIGURES = "0123456789.-+e";
@@ -165,9 +174,9 @@ function fair(r: Partial<Rules>): boolean {
 
 /**
  * All of a tape, written down, or read back (null: it can't be anything of ours). What it was comes first, and then what
- * was pressed: `whole` is whether to go on to that.
+ * was pressed: `whole` is whether to go on to that. (`answered`: it says how far the city had got: see UNANSWERED.)
  */
-function go(bits: Bits, tape: Tape | null, whole: boolean): Tape | null {
+function go(bits: Bits, tape: Tape | null, whole: boolean, answered = true): Tape | null {
 	const first = tape?.rounds[0]?.start;
 	const kind = oneOf(bits, 1, TAPED_KINDS, tape?.kind);
 	const n = bits.count(SMALL, tape?.n);
@@ -211,12 +220,13 @@ function go(bits: Bits, tape: Tape | null, whole: boolean): Tape | null {
 		});
 		if (start === undefined || how === undefined || winner === undefined || round < 1 || round > MOST_ROUNDS)
 			return null;
+		const answer = answered ? answerOf(bits, answerFor(kind, n, round), r?.start.answer) : 0;
 		if (health !== null && !(health > 0 && health <= 1)) return null;
 		const wreck: Wreck | null | undefined = wreckage(bits, WRECKED, r?.start.wreck ?? null, left);
 		if (wreck === undefined) return null;
 		left = wreck;
 		rounds.push({
-			start: { seed, fighters: [one, two], rules: by, start, brickwork, scene: null, health, wreck, round },
+			start: { seed, fighters: [one, two], rules: by, start, brickwork, scene: null, health, wreck, round, answer },
 			end: { how, winner, hash: hash.join("") },
 			log: r?.log ?? [],
 		});
@@ -231,6 +241,11 @@ function go(bits: Bits, tape: Tape | null, whole: boolean): Tape | null {
 			}
 		}
 	return { kind, n, day: dayOf(day), level, light, toWin, before, rounds };
+}
+
+/** How far the city had got to answering it: as far as it has in any round like it (`usual`), or else how far. */
+function answerOf(bits: Bits, usual: Step, answer: Step = usual): Step {
+	return bits.bit(YES + 6, answer === usual) ? usual : (bits.number(ANSWERED, 2, answer) as Step);
 }
 
 /** Letters a link carries as they are, 64 of them: six bits each. */
@@ -289,9 +304,9 @@ function read(text: string, whole: boolean): Tape | Unreadable {
 	if (checkOf(rest) !== sum) return "broken";
 	// (Somebody who's no longer in the game, say, from one with other rules.)
 	const cant = sameRules(text) ? "broken" : "old";
-	if (form !== FORM) return cant;
+	if (form !== FORM && form !== UNANSWERED) return cant;
 	const bits = new BitReader(unlettered(rest.slice(4)));
-	const tape = go(bits, null, whole);
+	const tape = go(bits, null, whole, form === FORM);
 	return tape && !bits.past ? tape : cant;
 }
 

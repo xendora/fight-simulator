@@ -1,7 +1,8 @@
-import { expect, type Page, test } from "@playwright/test";
+import type { Page } from "@playwright/test";
 import { REPLAYS } from "../src/content/replays";
 import { writeTape } from "../src/replay/tape";
 import { unfought } from "../tests/support/fights";
+import { expect, test } from "./support";
 
 /**
  * The menus: every screen leads back to where it was opened from, fits the window it's in with all of its buttons in
@@ -150,6 +151,9 @@ test("every button can be reached by the keys, with the one chosen in view, what
 					// (But for what's only there for the mouse, where the keys do the same without going to it.)
 					const all = [...menu.querySelectorAll<HTMLButtonElement>('button:not([disabled]):not([tabindex="-1"])')];
 					const body = menu.querySelector(".menu-body");
+					// (A row that's one choice is come to at whichever's chosen, so it takes as many presses as it's long.)
+					const rows = all.map((b) => b.dataset.row).filter(Boolean);
+					const along = Math.max(8, ...rows.map((row) => rows.filter((r) => r === row).length));
 					const met = new Set<Element | null>();
 					/** The most of the text that's been in view, from the top down, with nothing left out. */
 					let read = body?.clientHeight ?? 0;
@@ -169,8 +173,10 @@ test("every button can be reached by the keys, with the one chosen in view, what
 					};
 					look("as it opens");
 					if (body && body.scrollTop > 0) wrong.push(`${name} doesn't open at its top`);
-					for (let i = 0; i < 80; i++)
-						for (const code of ["ArrowDown", ...Array<string>(8).fill("ArrowRight")]) {
+					// (Down till it's all been come to and read: a press goes on to the next button, or by a third of a page.)
+					const done = () => all.every((b) => met.has(b)) && (!body || read >= body.scrollHeight - 13);
+					for (let i = 0; i < 20 || (i < 80 + all.length && !done()); i++)
+						for (const code of ["ArrowDown", ...Array<string>(along).fill("ArrowRight")]) {
 							key(code);
 							look(`after ${code}`);
 						}

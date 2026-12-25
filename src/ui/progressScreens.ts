@@ -12,7 +12,7 @@ import { FEATS, featTier, masteryLevel, masteryPoints, masteryTitle, TIER_NAMES 
 import { type ComboPath, MOVES, type MoveId } from "../content/moves";
 import { rankName } from "../content/score";
 import { SITUATIONS } from "../content/situations";
-import { suitsFor, wearing } from "../content/suits";
+import { suitsFor } from "../content/suits";
 import { waveOf } from "../content/survival";
 import { withKeys } from "../input/keyboard";
 import { isHeld, nextUp, placeRecord } from "../progress/block";
@@ -20,7 +20,7 @@ import { beatenBy } from "../progress/coach";
 import { recentDays } from "../progress/daily";
 import { GOAL_KINDS, goalWords } from "../progress/goals";
 import type { Keeper } from "../progress/keeper";
-import { earnedSuits, type FightNews, meets, nextSuit, progressToward, streak } from "../progress/profile";
+import { earnedSuits, type FightNews, nextSuit, progressToward, streak } from "../progress/profile";
 import { isKept, stringById } from "../progress/tally";
 import { TRIALS, trialsFor } from "../progress/trial";
 import { look } from "../render/look";
@@ -37,7 +37,8 @@ import { keysOf, points } from "./progressHud";
 export type Btn = (
 	label: string,
 	action: string,
-	opts?: { arg?: string; first?: boolean; on?: boolean; row?: string; disabled?: boolean },
+	/** (`locked`: it can be come to, and says what it is, but there's no picking it yet.) */
+	opts?: { arg?: string; first?: boolean; on?: boolean; row?: string; disabled?: boolean; locked?: boolean },
 ) => string;
 
 /**
@@ -345,27 +346,6 @@ export function recordsScreen(app: App, keeper: Keeper, btn: Btn, noted = ""): s
 	);
 }
 
-/** The suits of the hero being chosen: earned ones to pick from, the rest with what earns them. */
-export function suitPicker(keeper: Keeper, def: FighterDef, btn: Btn): string {
-	const p = keeper.profile;
-	const worn = keeper.suitOf(def.name);
-	const suits = suitsFor(def.name);
-	const buttons = suits
-		.map((s) => {
-			const have = meets(p, s.unlock);
-			const look = wearing(def, s).look;
-			return btn(
-				`<i class="swatch" style="--c:${hex(look.primary)};--a:${hex(look.accent)}"></i>${have ? s.name : `${s.name} <small>locked</small>`}`,
-				"suit",
-				{ arg: s.id, on: worn?.id === s.id, row: "suit", disabled: !have },
-			);
-		})
-		.join("");
-	const locked = suits.filter((s) => !meets(p, s.unlock));
-	const how = locked.map((s) => `${s.name}: ${progressToward(p, s.unlock)}`).join(" · ");
-	return `<h2>Suit</h2><div class="levels suits">${buttons}</div>${how ? `<p class="menu-note">${how}</p>` : ""}`;
-}
-
 /** The three goals they have up, to go for in the next fight (see `GOALS`), and with `told`, what doing one brings. */
 export function goalsBox(keeper: Keeper, told: boolean): string {
 	const up = keeper.goals;
@@ -514,6 +494,9 @@ export function resultExtras(app: App, keeper: Keeper, btn: Btn): { body: string
 	}
 	let extra = notWon(app, keeper);
 	let nav = "";
+	// (A suit just won, on whoever it's for: once there's nothing to be lost by going to look.)
+	const suit = last.news.suits.at(-1);
+	if (suit && !app.atStake) nav += btn(`Try on ${suit.name}`, "tryOn", { arg: suit.id, row: "go" });
 	if (last.day) {
 		extra += `<p class="menu-note">${last.day.first ? "Your first try today: it's the one that's kept." : last.day.best ? "Your best today." : ""}</p>
 			<p class="share">${esc(last.day.share)}</p>`;

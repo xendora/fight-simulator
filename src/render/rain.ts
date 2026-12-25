@@ -16,9 +16,10 @@ import {
 	vec3,
 } from "three/tsl";
 import * as THREE from "three/webgpu";
+import { SEARCH } from "../content/helicopter";
 import { OVER_FIGHTERS } from "./heroRig";
 import { DAY } from "./roomLight";
-import { HEAD, LAMP, LAMPS_AT, WEATHER } from "./weather";
+import { HEAD, LAMP, LAMPS_AT, searchAt, WEATHER } from "./weather";
 
 /**
  * The rain: what falls, lit by the sky and by the street lamps near it, and what it does where it lands: splashes on
@@ -71,16 +72,20 @@ export const RAIN = {
 	/** A streak (the way a drop is smeared by a film's shutter): so long, and so wide for each metre off (a pixel or so). */
 	length: 0.6,
 	width: 0.0012,
-	/** A drop bends the sky low down into the eye: that light, this much of it; and a street lamp's, near one. */
+	/** A drop bends the sky low down into the eye: that light, this much of it; and a street lamp's, near one; and a searchlight's, in it. */
 	sky: 1.15,
 	lamp: { bright: 2.6, near: 1.7, reach: 9 },
+	search: 0.55,
 	/** How much of what's behind it a streak covers, at its strongest. */
 	opacity: 0.2,
 	/** None nearer the camera than this, fading in to twice it (close to, a drop is a stick across the picture). */
 	near: 2.5,
 };
 
-/** The light a drop of water in the air (or thrown up off the ground) has in it, at a place in the world: the sky's, and the lamps'. */
+/**
+ * The light a drop of water in the air (or thrown up off the ground) has in it, at a place in the world: the sky's, the
+ * lamps', and a searchlight's.
+ */
 export function lightOnWater(at: V3): V3 {
 	let near: THREE.Node<"float"> = float(0);
 	for (const lamp of LAMPS_AT) {
@@ -91,7 +96,11 @@ export function lightOnWater(at: V3): V3 {
 		const falls = off.div(RAIN.lamp.near).pow(2).add(1).reciprocal();
 		near = near.add(falls.mul(float(1).sub(smoothstep(RAIN.lamp.reach * 0.5, RAIN.lamp.reach, off))).mul(lamp.y));
 	}
-	return DAY.low.rgb.mul(RAIN.sky).add(color(LAMP.color).rgb.mul(near).mul(WEATHER.lamps).mul(RAIN.lamp.bright)) as V3;
+	const lamps = color(LAMP.color).rgb.mul(near).mul(WEATHER.lamps).mul(RAIN.lamp.bright);
+	return DAY.low.rgb
+		.mul(RAIN.sky)
+		.add(lamps)
+		.add(color(SEARCH.color).rgb.mul(searchAt(at)).mul(RAIN.search)) as V3;
 }
 
 /**

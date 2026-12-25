@@ -104,6 +104,7 @@ export class Gaze {
 	/**
 	 * Turn a pose's head to look at the other of them.
 	 * @param at where they're drawn themselves, and `scale` how big
+	 * @param foe the other of them; or a place, if it's something else they look at
 	 * @param rocked how far a blow has thrown the head, as drawn: that goes on top, or a guard would take one unmoved
 	 * @param share how much of it there's to be, besides what goes with what they're doing (0..1)
 	 */
@@ -112,7 +113,7 @@ export class Gaze {
 		f: Readonly<FighterState>,
 		at: Readonly<Place> | null,
 		scale: number,
-		foe: Readonly<Drawn> | null,
+		foe: Readonly<Drawn> | Readonly<V> | null,
 		rocked: { readonly headPitch: number; readonly headYaw: number },
 		dt: number,
 		share = 1,
@@ -127,16 +128,20 @@ export class Gaze {
 	}
 
 	/** Turn toward where their head is; how far it can be done from here (0: they're behind). */
-	private find(p: Readonly<Pose>, at: Readonly<Place>, scale: number, foe: Readonly<Drawn>, dt: number): number {
+	private find(
+		p: Readonly<Pose>,
+		at: Readonly<Place>,
+		scale: number,
+		foe: Readonly<Drawn> | Readonly<V>,
+		dt: number,
+	): number {
 		const { look, way, own, inverse, face, to } = this;
-		const head = (foe.limp ?? solveTrunk(foe.pose, this.theirs)).head;
-		const fc = Math.cos(foe.yaw);
-		const fs = Math.sin(foe.yaw);
 		const k = this.seen ? 1 - Math.exp(-AFTER * dt) : 1;
 		this.seen = true;
-		look.x += (foe.x + (head.x * fc + head.z * fs) * foe.scale - look.x) * k;
-		look.y += (foe.y + head.y * foe.scale - look.y) * k;
-		look.z += (foe.z + (-head.x * fs + head.z * fc) * foe.scale - look.z) * k;
+		this.eyesOf(foe, way);
+		look.x += (way.x - look.x) * k;
+		look.y += (way.y - look.y) * k;
+		look.z += (way.z - look.z) * k;
 
 		// The way there from their own head, as their chest has it.
 		solveTrunk(p, own);
@@ -181,6 +186,22 @@ export class Gaze {
 		pointing(this.yaw, this.pitch, face);
 		this.out(face, q, c, s);
 		return 1 - smooth((Math.abs(side) - BEHIND.from) / (BEHIND.to - BEHIND.from));
+	}
+
+	/** Where the other's head is, or whatever else it is they look at, into `out`. */
+	private eyesOf(foe: Readonly<Drawn> | Readonly<V>, out: V): void {
+		if (!("pose" in foe)) {
+			out.x = foe.x;
+			out.y = foe.y;
+			out.z = foe.z;
+			return;
+		}
+		const head = (foe.limp ?? solveTrunk(foe.pose, this.theirs)).head;
+		const c = Math.cos(foe.yaw);
+		const s = Math.sin(foe.yaw);
+		out.x = foe.x + (head.x * c + head.z * s) * foe.scale;
+		out.y = foe.y + head.y * foe.scale;
+		out.z = foe.z + (-head.x * s + head.z * c) * foe.scale;
 	}
 
 	/** A direction as their chest has it, out into the world. */

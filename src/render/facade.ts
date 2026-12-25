@@ -29,6 +29,7 @@ import {
 import * as THREE from "three/webgpu";
 import { USE_INDEX } from "../anim/floorDamage";
 import { BRICK, type BuildingUse, INTERIOR, type StructureDef, WALL_THICK } from "../content/city";
+import { SEARCH } from "../content/helicopter";
 import { FRONTS, SKYLIGHTS } from "../content/outside";
 import { SIGN_GLOW, SIGNS, type SignDef } from "../content/signs";
 import { painted } from "../paint/easel";
@@ -57,7 +58,7 @@ import { ROOF, type RoofUniforms, roofNodes } from "./roofCover";
 import { DAY, ROOM_LIGHT, roomFrame, roomLight, roomLit } from "./roomLight";
 import { signPlans } from "./signPlans";
 import { type SurfaceKind, surface } from "./surfaces";
-import { WEATHER } from "./weather";
+import { beaconWash, searchWash, WEATHER } from "./weather";
 import { ACROSS, dayNodes, ROOMS, type RoomUniforms, roomNodes, rowAcross } from "./windowRooms";
 
 /**
@@ -1101,7 +1102,14 @@ export function wallsOf(structure: StructureDef, ask: Ask): Facade {
 		return out;
 	})();
 	const lamplit = inRoom.mul(shone);
-	solid.emissiveNode = lamplit.add(panel0.light.mul(wallGlass));
+	// (And outside, what the lamps of the police lay on a wall they're stood by, and their searchlight on that or a roof.)
+	const faces = (to: THREE.Node<"vec3">) => normalWorldGeometry.dot(to).max(0) as THREE.Node<"float">;
+	const search = searchWash(faces);
+	const washed = wallFace.mul(outside).mul(beaconWash(faces).add(search));
+	const roofWashed = roofTop.xyz.mul(onTop).mul(search).mul(SEARCH.roofs);
+	solid.emissiveNode = lamplit
+		.add(panel0.light.mul(wallGlass))
+		.add(washed.add(roofWashed).mul(float(1).sub(wallGlass)));
 	solid.normalNode = bend(
 		mix(mix(wallSlope.add(fineSlope), roofSlope, onTop), wallSlope.add(panel0.slope), wallGlass).mul(sign.bare),
 	);
@@ -1210,7 +1218,14 @@ export function wallsOf(structure: StructureDef, ask: Ask): Facade {
 	})();
 	// (Over a lit room there's no seeing what's in the glass: what's behind it is far the brighter.)
 	const drowned = float(1).sub(smoothstep(0.02, 0.2, max(behind.x, max(behind.y, behind.z))));
-	windows.emissiveNode = mix(lamplit.add(behind).add(pane0.light.mul(paneGlass).mul(drowned)), ahead, looksOut);
+	windows.emissiveNode = mix(
+		lamplit
+			.add(behind)
+			.add(pane0.light.mul(paneGlass).mul(drowned))
+			.add(washed.mul(float(1).sub(inPane))),
+		ahead,
+		looksOut,
+	);
 	const paneSlope = paneRelief.xy.mul(2).sub(1).mul(reliefStrength).mul(upright).mul(float(1).sub(roomSide));
 	// (The glass is smooth: the fine surface only shows round it.)
 	windows.normalNode = bend(

@@ -144,6 +144,41 @@ export const painted = (color: number): Look => look("skin", color);
 /** A phone: dark, but for its screen (see `CUT.phone`). */
 export const phoneLook = (): Look => look("leather", 0x101215, { cut: CUT.phone });
 
+/** What somebody at work is in: a vest, what it says on it, the uniform under it if they've one, and what's in their hands (sRGB). */
+export const AT_WORK = {
+	vest: { PRESS: 0x2d4669, POLICE: 0x141a26, MEDIC: 0xb9cf3a },
+	says: { PRESS: 0xe9e6dc, POLICE: 0xe9e6dc, MEDIC: 0x18301f },
+	uniform: {
+		PRESS: null,
+		POLICE: { shirt: 0x39455c, trousers: 0x1c222e, shoes: 0x0f1012, cap: 0x1a2130 },
+		MEDIC: { shirt: 0x2c5a48, trousers: 0x203c31, shoes: 0x0f1012, cap: null },
+	},
+	kit: 0x17191c,
+	wind: 0x8d8a82,
+} as const;
+/** What it says on a vest, and what they've got in their hands. */
+export const printLook = (word: keyof typeof AT_WORK.says): Look => look("cloth", AT_WORK.says[word]);
+export const cameraLook = (): Look => look("leather", AT_WORK.kit, { cut: CUT.camera });
+export const boomLook = (): Look => look("leather", AT_WORK.kit, { trim: AT_WORK.wind, cut: CUT.boom });
+/** The same outfit with a vest over it. */
+export const vested = (o: Outfit, color: number): Outfit => ({
+	...o,
+	top: look("cloth", color, { cut: CUT.zip, seed: o.top.seed }),
+});
+export type Uniform = Readonly<{ shirt: number; trousers: number; shoes: number; cap: number | null }>;
+/** ...and a uniform under it: the same one on everybody, whoever's in it. */
+export function uniformed(o: Outfit, { shirt, trousers, shoes, cap }: Uniform): Outfit {
+	const { seed } = o.top;
+	return {
+		...o,
+		sleeve: look("cloth", shirt, { seed }),
+		fore: look("cloth", shirt, { cut: CUT.cuff, seed }),
+		legs: look("cloth", trousers, { cut: CUT.legs, seed }),
+		shoe: look("leather", shoes, { cut: CUT.shoe, seed }),
+		...(cap !== null && { hair: look("cloth", cap, { seed }) }),
+	};
+}
+
 /** Are two tops so alike that whoever wears them would be taken for each other's double, all else being the same? */
 export function alike(
 	a: Readonly<Pick<Look, "fabric" | "pattern" | "color">>,

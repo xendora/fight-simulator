@@ -1,12 +1,14 @@
 import type { App } from "../app";
-import { DIFFICULTIES, type Difficulty } from "../content/ai";
+import type { Standing } from "../choosing";
+import type { Difficulty } from "../content/ai";
 import { HOME, type Place, placeBy } from "../content/block";
+import { CHOOSING } from "../content/choosing";
 import { STARTS } from "../content/city";
 import { CAUSES, type CauseId } from "../content/coach";
-import { type FighterDef, heroes } from "../content/fighters";
+import { heroes } from "../content/fighters";
 import { GEAR_NAMES, gearPainting } from "../content/gear";
 import { opponentById, ROSTER } from "../content/ladder";
-import { LEVEL_NOTE, levelNumber, levelSaid } from "../content/levels";
+import { levelNumber, levelSaid } from "../content/levels";
 import { CHOICE_NAMES, LIGHT_CHOICES } from "../content/lights";
 import { LOOK_NAMES, type LookName } from "../content/looks";
 import { OUTLINES } from "../content/outlines";
@@ -14,7 +16,7 @@ import { tollOf } from "../content/paper";
 import { OWN_POWER, POWER_NAMES } from "../content/power";
 import { REPLAYS, type WatchedFrom } from "../content/replays";
 import { SCENES, type Scene, sceneById } from "../content/scenes";
-import { wearing } from "../content/suits";
+import { suitById, suitsFor, wearing } from "../content/suits";
 import { isBent, PLAIN_TERMS, readTerms, type Terms } from "../content/terms";
 import { connected, heldOn, PAD, padBoundTo, padToSave, rebindPad, resetPad } from "../input/gamepad";
 import { inHand, type PlaysOn } from "../input/inHand";
@@ -42,6 +44,7 @@ import { fightOn, isHeld, nextUp, toOpen } from "../progress/block";
 import type { Keeper } from "../progress/keeper";
 import { browserStore, exportCode, importCode, readSetting, writeSetting } from "../progress/profile";
 import { TRIALS } from "../progress/trial";
+import type { Room } from "../render/gameView";
 import { look } from "../render/look";
 import { QUALITY_CHOICES } from "../render/quality";
 import { linkSaid, linkTo } from "../replay/link";
@@ -54,7 +57,7 @@ import { blockScreen } from "./blockScreen";
 import { CANT, checkingScreen, fightsScreen, sentScreen, watchedScreen, watchPause } from "./fightsScreen";
 import { frontPage } from "./frontPage";
 import { moveListHtml } from "./hud";
-import { intoFight } from "./phone";
+import { fingersOff, intoFight } from "./phone";
 import {
 	type Btn,
 	challengesScreen,
@@ -69,15 +72,24 @@ import {
 	recordsScreen,
 	resultExtras,
 	said,
-	suitPicker,
 	sureScreen,
 	survivalScreen,
 	titleGreeting,
 	whatBeatThem,
 } from "./progressScreens";
 import { PLAYERS, type SeatKey, Seats } from "./seats";
-import { fitPage, SIZE } from "./size";
-import { namedRow, termsBox, termsScreen } from "./termsScreen";
+import {
+	type Chosen,
+	heroCard,
+	type Looked,
+	levelButtons,
+	lookedAt,
+	selectScreen,
+	suitSaid,
+	whoStands,
+} from "./selectScreen";
+import { fitPage, pageSize, SIZE } from "./size";
+import { termsScreen } from "./termsScreen";
 import { touchDrawing } from "./touchDrawing";
 import { padGone, twoScreen, versusSaid } from "./twoScreen";
 
@@ -141,8 +153,6 @@ const SETTLE = 500;
 /** Reading a long screen with up and down: how much of what's in view goes by at a press, and how little (px) is no more. */
 const READ = { step: 1 / 3, end: 12 };
 
-const hex = (c: number) => `#${c.toString(16).padStart(6, "0")}`;
-
 /** What the keys (or a gamepad's buttons) that can't be changed do. */
 const keptKeys = () =>
 	`${inHand() === "keyboard" ? "" : `${STICK} and ${CROSS} move you, `}${keyFor("pause")} pauses and ${keyFor("moves")} shows the move list`;
@@ -183,20 +193,6 @@ const DUMMY_DOES: Partial<Record<DummyMode, string>> = {
 	attack: "Attacks",
 	wander: "Wanders",
 };
-
-/** What to tell a player choosing between the heroes: one line, and three bars out of 5. */
-const BLURB: Record<string, { line: string; speed: number; power: number; health: number }> = {
-	Kestrel: { line: "Fast and light: in first, out again, and jumps twice.", speed: 5, power: 3, health: 3 },
-	Basalt: { line: "Hits harder, and nothing light stops it. Can lift a van.", speed: 3, power: 4, health: 4 },
-	Vesper: { line: "The tallest. Hits from half a metre further off.", speed: 4, power: 3, health: 3 },
-};
-
-/** A button for each of the AI's levels: its number, and its name under that. */
-const levelButtons = (btn: Btn, what: string, row: string, on: (level: Difficulty) => boolean): string =>
-	DIFFICULTIES.map((d) => {
-		const label = `<span class="level-n">${levelNumber(d)}</span> <span class="level-name">${d}</span>`;
-		return btn(label, what, { arg: d, on: on(d), row });
-	}).join("");
 
 /** The controls of the device in hand, with its keys or buttons as they're set now (see `KEYS`, `PAD`). */
 export function controls(): [string, string][] {
@@ -293,6 +289,11 @@ export class Menu {
 	/** And on what terms. */
 	private terms: Readonly<Terms> = PLAIN_TERMS;
 	private level: Difficulty = "normal";
+	/** What of those they've come to, or are pointing at, and since when (`performance.now()`): it's shown before it's picked. */
+	private looked: Looked | null = null;
+	/** What's being shown off the move list, as its button has it (null: nothing yet). */
+	private shown: string | null = null;
+	private lookedSince = 0;
 	/** Where "back" from the controls or the options goes: the title, or a fight's pause menu. */
 	private backTo: Screen = "title";
 	/** Where the move list was opened from, to go back there ("none": over a fight, which waits for it, or was waiting). */
@@ -434,11 +435,16 @@ export class Menu {
 			if (e.code === this.heldOver) this.heldOver = "";
 		});
 		window.addEventListener("keydown", (e) => this.key(e));
+		// (Whichever of the two they did last: a mouse left lying on something isn't pointing at it once they use the keys.)
+		el.addEventListener("focusin", (e) => this.comeTo(lookedAt(e.target as Element)));
+		el.addEventListener("pointerover", (e) => {
+			if (e.pointerType === "mouse") this.comeTo(lookedAt((e.target as Element).closest("button")));
+		});
 		this.teller = document.getElementById("menu-said");
 		this.pauseButton = document.getElementById("touch-pause");
 		this.pauseButton?.addEventListener("click", () => this.escape());
 		// (To the browser, a tap with another finger down, on the stick, is no click: so a finger's is told by its coming up.)
-		this.pauseButton?.addEventListener("touchstart", (e) => e.preventDefault(), { passive: false });
+		if (this.pauseButton) fingersOff(this.pauseButton);
 		this.pauseButton?.addEventListener("pointerup", (e) => {
 			if (e.pointerType !== "mouse") this.escape();
 		});
@@ -464,9 +470,64 @@ export class Menu {
 		return this.screen !== "none";
 	}
 
+	/** The hero, opponent, level and terms of a plain match, as they've been chosen. */
+	private get picks(): Chosen {
+		return { hero: this.hero, against: this.against, level: this.level, terms: this.terms };
+	}
+
+	/**
+	 * Something on the select screen's been come to with the keys, or pointed at (null: nothing that can be shown): it's
+	 * said what it is at once, and it's seen beside the screen in a moment (see `stands`).
+	 */
+	private comeTo(at: Looked | null): void {
+		const was = this.looked;
+		if (at?.what === was?.what && at?.arg === was?.arg) return;
+		this.looked = at;
+		this.lookedSince = performance.now();
+		const { app, keeper } = this;
+		const { hero, suit } = whoStands(app, keeper, this.picks, at);
+		const card = this.el.querySelector(".choosing .card");
+		if (card) card.innerHTML = heroCard(wearing(app.heroDef(hero), suit ?? undefined));
+		const said = this.el.querySelector(".suit-said");
+		// (The suits there are to pick from are the chosen hero's, whoever else is looked at.)
+		if (said && keeper && suit?.hero === app.heroDef(this.hero).name) said.innerHTML = suitSaid(keeper, suit);
+	}
+
+	/**
+	 * Whoever's being chosen stands in what the select screen leaves of the window (and while its terms are being set, in
+	 * the light that has it in): whoever's been come to, once that's been for a moment. And beside the move list, opened
+	 * from the menus, whoever's it is. (Every frame.)
+	 */
+	private stands(): void {
+		const { app } = this;
+		app.view.room = this.room();
+		if (performance.now() - this.lookedSince < CHOOSING.pause * 1000) return;
+		void app.choose(this.standing);
+	}
+
+	/** Who that is, by what's chosen; and doing whatever they've been asked to show off their list. */
+	private get standing(): Standing {
+		if (this.screen !== "moves") return whoStands(this.app, this.keeper, this.picks, this.looked);
+		const theirs: Chosen = { ...this.picks, hero: this.movesHero, against: null };
+		const who = { ...whoStands(this.app, this.keeper, theirs, null), light: null };
+		return this.shown === null ? who : { ...who, shows: this.shown };
+	}
+
+	/** What the panel that's up leaves of the window: the side of it, or what's over it (null: not enough of either). */
+	private room(): Room | null {
+		const panel = this.el.querySelector(".menu-panel")?.getBoundingClientRect();
+		if (!panel) return null;
+		const [side, over] = [1 - panel.right / innerWidth, panel.top / innerHeight];
+		if (side >= CHOOSING.room) return { x: 1 - side, y: 0, w: side, h: 1 };
+		return over >= CHOOSING.room ? { x: 0, y: 0, w: 1, h: over } : null;
+	}
+
 	show(screen: Screen): void {
 		// (The same screen again, with something on it changed: as far down it as it was. The move list has a new hero's.)
 		const kept = screen === this.screen && screen !== "moves" ? (this.body?.scrollTop ?? 0) : 0;
+		// (Off to a screen with nobody beside it: the title's fight is behind it again.)
+		if (this.app.mode === "choosing" && !["none", "title", "select", "terms", "moves"].includes(screen))
+			void this.app.toTitle();
 		// (Gone from the keys, a key pressed isn't one being set.)
 		if (screen !== "keys") this.waiting = null;
 		if (screen !== "title") this.titleNote = "";
@@ -493,6 +554,12 @@ export class Menu {
 		const body = this.body;
 		if (!body) return;
 		body.scrollTop = kept;
+		// (What it would open on is further down than there's room for: it's the foot of it, then, which is always in view.)
+		if (first && body.contains(first) && first.getBoundingClientRect().bottom > body.getBoundingClientRect().bottom + 1)
+			(
+				this.el.querySelector<HTMLButtonElement>(".menu-foot button.on") ??
+				this.el.querySelector<HTMLButtonElement>(".menu-foot button")
+			)?.focus({ preventScroll: true });
 		const more = () => body.classList.toggle("more", this.unread(body, 1) > READ.end);
 		body.addEventListener("scroll", more, { passive: true });
 		more();
@@ -506,8 +573,15 @@ export class Menu {
 		const map = screen === "block";
 		const next = map ? this.pickedPlace(keeper).owner?.id : screen === "daily" ? keeper.daily.opponent.id : null;
 		const met = [...GEAR_NAMES.filter((name) => name === next), ...GEAR_NAMES.filter((name) => map && name !== next)];
-		const worn = [...this.app.suits.values()].flatMap(({ make }) => (make ? [patternPainting(make.pattern)] : []));
-		return [...met.map(gearPainting), ...worn];
+		// (Being chosen, a hero's to be seen in any suit of theirs; and one just won is there to be tried on.)
+		const suits =
+			screen === "select"
+				? suitsFor(this.app.heroDef(this.hero).name)
+				: screen === "result"
+					? (keeper.last?.news.suits ?? [])
+					: [];
+		const drawn = [...this.app.suits.values(), ...suits].flatMap(({ make }) => (make ? [make.pattern] : []));
+		return [...met.map(gearPainting), ...drawn.map(patternPainting)];
 	}
 
 	/** The pause button's there with no menu up and the screen in hand. */
@@ -597,6 +671,8 @@ export class Menu {
 		this.readPads(gone || (other && this.screen === "keys"));
 		if (gone) this.show("pause");
 		else if (this.screen === "two") this.seated();
+		else if (this.screen === "select" || this.screen === "terms") this.stands();
+		else if (this.screen === "moves" && this.app.backdrop) this.stands();
 		// (Or all there is of one being watched has been.)
 		const over = this.app.match?.phase === "matchOver" || this.app.watching?.over === true;
 		if (over && !this.shownResult) this.bringResult();
@@ -655,9 +731,8 @@ export class Menu {
 
 	/** Esc: pause a fight, or go back a screen. */
 	escape(): void {
-		const mode = this.app.mode;
 		const m = this.app.match;
-		if (this.screen === "none" && mode !== "attract") {
+		if (this.screen === "none" && !this.app.backdrop) {
 			// (Once it's decided there's nothing left to wait for, or to take back: on to the result.)
 			if (m?.decided) {
 				m.hurry();
@@ -713,7 +788,7 @@ export class Menu {
 	moveList(): void {
 		if (this.screen === "moves") this.act("closeMoves");
 		else if (this.screen === "pause" || this.screen === "controls") this.act("moves");
-		else if (!this.open && !["attract", "movie"].includes(this.app.mode) && this.app.match?.phase !== "matchOver")
+		else if (!this.open && !this.app.backdrop && this.app.mode !== "movie" && this.app.match?.phase !== "matchOver")
 			this.act("moves");
 	}
 
@@ -741,12 +816,15 @@ export class Menu {
 	private choose(b: HTMLButtonElement | undefined): void {
 		if (!b) return;
 		b.focus();
+		// (Again, now it's been come to: what's said of whoever's chosen, further up, may have grown a line by it, and put
+		// it out of view.)
+		b.scrollIntoView({ block: "nearest" });
 		this.onSound?.("move");
 	}
 
 	/**
 	 * The next button that way in the same row as the one at `at`, or else in another; `round`: past the end, from the
-	 * start. (Of rows with columns to them, the one in its own column.)
+	 * start. (Of rows with columns to them, the one in its own column; of a row that's one choice, the one that's chosen.)
 	 */
 	private nextTo(
 		buttons: readonly HTMLButtonElement[],
@@ -766,9 +844,13 @@ export class Menu {
 			if (!round && (i < 0 || i >= buttons.length)) return undefined;
 			const b = buttons[(i + buttons.length) % buttons.length];
 			if (!b || inRow(b) !== sameRow) continue;
-			const { row, col } = b.dataset;
+			if (sameRow) return b;
+			const { row, col, do: what } = b.dataset;
 			const under = (x: HTMLButtonElement) => x.dataset.row === row && x.dataset.col === here.dataset.col;
-			return !sameRow && col && here.dataset.col ? (buttons.find(under) ?? b) : b;
+			if (col && here.dataset.col) return buttons.find(under) ?? b;
+			const alike = buttons.filter((x) => row && x.dataset.row === row && x.dataset.do === what);
+			const chosen = alike.filter((x) => x.getAttribute("aria-pressed") === "true");
+			return chosen.length === 1 ? chosen[0] : b;
 		}
 		return undefined;
 	}
@@ -784,6 +866,9 @@ export class Menu {
 		const here = buttons[at] as HTMLButtonElement;
 		const view = body.getBoundingClientRect();
 		const page = view.height * READ.step;
+		// (A button that a step would bring just into view is come to instead: going by the last pixel, one that was exactly
+		// so far down was read past, and never come to.)
+		const near = page + 2;
 		const foot = buttons.find((b) => !body.contains(b));
 		const more = this.unread(body, by) > READ.end;
 		/** How far out of view a button is, that way (px; not at all if it's 0 or less). */
@@ -792,7 +877,9 @@ export class Menu {
 			return by > 0 ? r.bottom - view.bottom : view.top - r.top;
 		};
 		const read = (then = here) => {
-			body.scrollTop += by * page;
+			// (By the page's own pixels, which are bigger than the window's with the words made bigger: half as far again, it
+			// went past buttons that hadn't been in view yet.)
+			body.scrollTop += (by * page) / pageSize();
 			const r = then.getBoundingClientRect();
 			const seen = !body.contains(then) || (r.top >= view.top && r.bottom <= view.bottom);
 			if (seen && then === here) this.onSound?.("move");
@@ -800,7 +887,7 @@ export class Menu {
 		};
 		const next = this.nextTo(buttons, at, by, false, false);
 		if (next && body.contains(next)) {
-			if (beyond(next) <= page) this.choose(next);
+			if (beyond(next) <= near) this.choose(next);
 			else read();
 			return;
 		}
@@ -813,7 +900,7 @@ export class Menu {
 			// Nothing further that way but what's left to read, or, down from the foot, buttons not yet come to. (By more
 			// than the fraction of a pixel a row at the very end can stick out by: it was come to over and over.)
 			const coming = by > 0 && buttons.find((b) => body.contains(b) && beyond(b) > 1);
-			if (coming && beyond(coming) <= page) this.choose(coming);
+			if (coming && beyond(coming) <= near) this.choose(coming);
 			else if (more) read();
 			else this.choose(this.nextTo(buttons, at, by, false, true));
 		}
@@ -1050,7 +1137,7 @@ export class Menu {
 	 */
 	openLink(text: string): void {
 		this.sent = text;
-		if (this.app.mode === "attract") {
+		if (this.app.backdrop) {
 			this.note = "";
 			this.byHand = "";
 			this.show("sent");
@@ -1120,6 +1207,8 @@ export class Menu {
 				if (this.against === this.hero) this.against = null;
 				this.show("select");
 				this.el.querySelector<HTMLButtonElement>(`button[data-do="hero"][data-arg="${this.hero}"]`)?.focus();
+				// (And they throw the hardest blow they have.)
+				void app.choose(whoStands(app, this.keeper, this.picks, null), true);
 				break;
 			case "level":
 				this.level = (arg as Difficulty) ?? "normal";
@@ -1324,11 +1413,20 @@ export class Menu {
 				this.el.querySelector<HTMLButtonElement>(`button[data-do="${what}"][data-arg="${arg}"]`)?.focus();
 				break;
 			case "suit":
-				if (arg && this.keeper?.wear(arg)) {
-					this.show("select");
-					this.el.querySelector<HTMLButtonElement>(`button[data-do="suit"][data-arg="${arg}"]`)?.focus();
-				}
+				// (One that's locked is only shown: to a finger, too, which hasn't come to it first.)
+				if (arg && this.keeper?.wear(arg)) this.show("select");
+				this.el.querySelector<HTMLButtonElement>(`button[data-do="suit"][data-arg="${arg}"]`)?.focus();
 				break;
+			case "tryOn": {
+				// (Off a result: the suit it won, on whoever it's for, and theirs to fight in from here.)
+				const suit = suitById(arg);
+				if (!suit || !this.keeper?.wear(suit.id)) break;
+				this.hero = this.heroAt(String(this.placeOf(suit.hero)));
+				if (this.against === this.hero) this.against = null;
+				this.show("select");
+				this.el.querySelector<HTMLButtonElement>(`button[data-do="suit"][data-arg="${suit.id}"]`)?.focus();
+				break;
+			}
 			case "share":
 				this.copy(this.keeper?.last?.day?.share, what);
 				break;
@@ -1519,9 +1617,15 @@ export class Menu {
 				this.el.querySelector<HTMLButtonElement>('button[data-do="resetKeys"]')?.focus();
 				break;
 			case "moves":
-				// (Over a fight or its pause menu, the list of whoever player 1 is there; from the title, the hero last chosen.)
-				this.movesHero = app.mode === "attract" ? app.playerHero : this.placeOf(app.sim.fighters[0].def.name);
+				// (Over a fight or its pause menu, the list of whoever player 1 is there; of whoever's being chosen; or, from the
+				// title's, of the hero last chosen.)
+				this.movesHero = !app.backdrop
+					? this.placeOf(app.sim.fighters[0].def.name)
+					: this.screen === "select"
+						? this.hero
+						: app.playerHero;
 				this.movesFrom = this.screen;
+				this.shown = null;
 				if (this.screen === "none") this.wasPaused = app.settings.paused;
 				app.settings.paused ||= this.screen === "none";
 				this.show("moves");
@@ -1532,8 +1636,18 @@ export class Menu {
 				break;
 			case "movesHero":
 				this.movesHero = this.heroAt(arg);
+				this.shown = null;
 				this.show("moves");
 				this.el.querySelector<HTMLButtonElement>(`button[data-do="movesHero"][data-arg="${this.movesHero}"]`)?.focus();
+				break;
+			case "showMove":
+				// (Pressed again, it's shown again.)
+				this.shown = arg ?? null;
+				for (const b of this.el.querySelectorAll<HTMLElement>('button[data-do="showMove"]')) {
+					b.classList.toggle("on", b.dataset.arg === arg);
+					b.setAttribute("aria-pressed", String(b.dataset.arg === arg));
+				}
+				void app.choose(this.standing, true);
 				break;
 			case "back":
 				this.show(this.backTo);
@@ -1682,7 +1796,7 @@ export class Menu {
 	private html(screen: Screen): string {
 		const app = this.app;
 		const btn: Btn = (label, action, opts = {}) =>
-			`<button data-do="${action}"${opts.arg !== undefined ? ` data-arg="${opts.arg}"` : ""}${opts.first ? " data-first" : ""}${opts.row ? ` data-row="${opts.row}"` : ""}${opts.on === undefined ? "" : ` aria-pressed="${opts.on}"`}${opts.on ? ' class="on"' : ""}${opts.disabled ? " disabled" : ""}>${label}</button>`;
+			`<button data-do="${action}"${opts.arg !== undefined ? ` data-arg="${opts.arg}"` : ""}${opts.first ? " data-first" : ""}${opts.row ? ` data-row="${opts.row}"` : ""}${opts.on === undefined ? "" : ` aria-pressed="${opts.on}"`}${opts.on ? ' class="on"' : ""}${opts.disabled ? " disabled" : ""}${opts.locked ? ' aria-disabled="true"' : ""}>${label}</button>`;
 		const keeper = this.keeper;
 		switch (screen) {
 			case "title": {
@@ -1702,52 +1816,8 @@ export class Menu {
 					}${keeper ? btn("Challenges", "challenges") : ""}${btn("Training", "training")}${learned ? learn : ""}${btn("Cinematic mode", "cinematic")}${btn("Movies", "movie")}${keeper ? btn("Records", "records") : ""}${btn("Controls", "controls")}${btn("Options", "options")}</nav>
 					${ways ? `<p class="menu-hint">${ways}</p>` : ""}</div>`;
 			}
-			case "select": {
-				const bar = (label: string, n: number) =>
-					`<div class="stat"><span>${label}</span><i>${"<b></b>".repeat(n)}${"<s></s>".repeat(5 - n)}</i></div>`;
-				const card = (plain: FighterDef, i: number) => {
-					const info = BLURB[plain.name] ?? { line: "", speed: 3, power: 3, health: 3 };
-					// (In the suit they'll wear.)
-					const def = wearing(plain, keeper?.suitOf(plain.name));
-					return `<button class="hero${this.hero === i ? " on" : ""}" aria-pressed="${this.hero === i}" data-do="hero" data-arg="${i}" data-row="hero" style="--c:${hex(def.look.primary)};--a:${hex(def.look.accent)}"${this.hero === i ? " data-first" : ""}>
-						<strong>${def.name}</strong><em>${info.line}</em>
-						${bar("Speed", info.speed)}${bar("Power", info.power)}${bar("Health", info.health)}</button>`;
-				};
-				const named = typeof this.against === "string" ? opponentById(this.against) : undefined;
-				// Whom they meet: with more than two heroes, any of the others (the next in the list unless they choose).
-				const against = () => {
-					const n = app.fighterDefs.length;
-					if (n <= 2) return "";
-					const foe = named ? -1 : (this.against ?? (this.hero + 1) % n);
-					const others = app.fighterDefs
-						.map((def, i) => ({ def, i }))
-						.filter(({ i }) => i !== this.hero)
-						.map(({ def, i }) => btn(def.name, "against", { arg: String(i), on: i === foe, row: "against" }));
-					return `<div class="levels against">${others.join("")}</div>`;
-				};
-				const follows = keeper
-					? btn(`Follows you: ${keeper.follows ? "on" : "off"}`, "follow", { row: "level", on: keeper.follows })
-					: "";
-				const goes = keeper?.follows
-					? "The next is a level up if you win, a level down if you lose."
-					: "It stays at this level till you change it.";
-				// (A named opponent has a level of their own, so there's none to choose.)
-				const level = named
-					? `<p class="menu-note">${named.line} At a level of their own: ${levelNumber(named.rating)}.</p>`
-					: `<div class="levels eight">${levelButtons(btn, "level", "level", (d) => d === this.level)}${follows}</div>
-					<p class="menu-note">${LEVEL_NOTE[this.level]} ${goes}</p>`;
-				return panel(
-					`<div class="beside"><div><h2>Choose your fighter</h2>
-					<div class="heroes">${app.fighterDefs.map(card).join("")}</div>
-					${keeper ? suitPicker(keeper, app.heroDef(this.hero), btn) : ""}
-					<h2>Against</h2>
-					${against()}${keeper ? namedRow(keeper, this.against, btn) : ""}
-					${level}</div>
-					<div>${keeper ? goalsBox(keeper, true) : ""}${termsBox(this.terms, named !== undefined, btn)}</div></div>`,
-					`<nav class="row">${btn("Fight!", "fight", { row: "go" })}${btn("Back", "title", { row: "go" })}</nav>`,
-					keeper ? "wide" : "",
-				);
-			}
+			case "select":
+				return selectScreen(app, keeper, this.picks, btn);
 			case "two":
 				return this.seats ? twoScreen(this.seats, (def) => wearing(def, keeper?.suitOf(def.name)), btn) : "";
 			case "terms":
@@ -1806,23 +1876,27 @@ export class Menu {
 					"narrow",
 				);
 			}
-			case "moves":
-				// (All its buttons in the one row, so up and down are for reading.)
+			case "moves": {
+				// (In a fight, all its buttons are in the one row, so up and down are for reading. From the menus, there's room
+				// for somebody beside it to show whatever's pressed.)
+				const shows = app.backdrop;
 				return panel(
-					`<div class="menu-moves">${moveListHtml(app.heroDef(this.movesHero))}</div>`,
+					`<div class="menu-moves">${moveListHtml(app.heroDef(this.movesHero), shows)}</div>`,
 					`<nav class="row">${app.fighterDefs
 						.map((d, i) =>
 							btn(d.name, "movesHero", {
 								arg: String(i),
 								on: i === this.movesHero,
 								row: "go",
-								first: i === this.movesHero,
+								first: !shows && i === this.movesHero,
 							}),
 						)
 						.join(
 							"",
 						)}${btn(this.movesFrom === "none" ? "Back to the fight" : "Back", "closeMoves", { row: "go" })}</nav>`,
+					shows ? "choosing listed" : "",
 				);
+			}
 			case "options": {
 				const q = app.settings.quality;
 				const graphics = q === "auto" ? `auto (${app.view.quality.name})` : q;

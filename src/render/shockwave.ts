@@ -4,6 +4,7 @@ import type { Levels } from "../anim/kerbs";
 import { BURST } from "../content/flow";
 import { CLAP } from "../content/power";
 import type { SimEvent } from "../sim/events";
+import { ONLY_LIGHT } from "./heroRig";
 import { look } from "./look";
 
 /** How many can be on their way at once (each fighter's, and one still fading). */
@@ -93,7 +94,7 @@ export class Shockwaves {
 			transparent: true,
 			depthWrite: false,
 			side: THREE.DoubleSide,
-			blending: hot ? THREE.AdditiveBlending : THREE.NormalBlending,
+			...(hot ? ONLY_LIGHT : {}),
 			fog: false,
 		});
 		// Across the arc (u) it fades out at both ends; up it (v) it is strongest low down and thins to nothing

@@ -3,8 +3,11 @@ import type { FighterDef } from "./fighters";
 import { plainArena } from "./plain";
 import type { Scene } from "./scenes";
 
+/** What a scene says of where it happens. */
+export type Staging = Readonly<Pick<Scene, "place" | "crowd" | "shades" | "spawns">>;
+
 /** Where a scene happens: the city or the plain, with its crowd or its shades, and its two where it wants them. */
-export function stageFor(scene: Scene, options: { brickwork?: boolean } = {}): CityDef {
+export function stageFor(scene: Staging, options: { brickwork?: boolean } = {}): CityDef {
 	const arena = scene.place === "plain" ? plainArena() : cityArena(options);
 	if (scene.crowd !== undefined) arena.crowd = scene.crowd;
 	if (scene.shades) arena.shades = scene.shades;

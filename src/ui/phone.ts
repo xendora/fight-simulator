@@ -17,6 +17,16 @@ async function fillScreen(): Promise<void> {
 	}
 }
 
+/**
+ * A finger on this is the game's, and nothing of what a phone would do with one: scrolling, zooming at two taps, going
+ * back a page from the edge of the screen, or a magnifying glass or a menu at a long press. (A touch that was a long
+ * time in getting here, on a slow machine, has been let through already: asked to stop it all the same, the browser
+ * only complains in its console.)
+ */
+export function fingersOff(el: HTMLElement): void {
+	el.addEventListener("touchstart", (e) => e.cancelable && e.preventDefault(), { passive: false });
+}
+
 /** Is there a page of our own in the browser's history for Back to go back from? */
 let held = false;
 

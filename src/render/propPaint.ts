@@ -67,6 +67,7 @@ export const CELLS = {
 	bikeTank: cell(1280, 1024, 256, 128),
 	bikeEngine: cell(1280, 1152, 128, 128),
 	bikePlate: cell(1408, 1152, 128, 64),
+	trestle: cell(1280, 896, 512, 70),
 } as const;
 
 export type CellName = keyof typeof CELLS;
@@ -1229,6 +1230,45 @@ function bikePlate(g: G, c: Cell, gritty: boolean): void {
 	worn(g, "M 650", w / 2, h / 2 + 2, 36, "#1b1b1b", { gritty, wear: 0.15, width: w - 22 });
 }
 
+/** The board of the police's barriers: white, slanted bars of dark blue in from each end, and the word between them. */
+function trestle(g: G, c: Cell, gritty: boolean): void {
+	const [ground, ink] = gritty ? ["#cfccc1", "#1d2a4a"] : ["#f2f2ee", "#1f3f8f"];
+	fill(g, ground, 0, 0, c.w, c.h);
+	g.fillStyle = ink;
+	for (const [from, to] of [
+		[0, 0.27],
+		[0.73, 1],
+	] as const) {
+		g.save();
+		g.beginPath();
+		g.rect(from * c.w, 0, (to - from) * c.w, c.h);
+		g.clip();
+		for (let x = -c.h; x < c.w; x += 46) {
+			g.beginPath();
+			g.moveTo(x, c.h);
+			g.lineTo(x + 23, c.h);
+			g.lineTo(x + 23 + c.h * 0.7, 0);
+			g.lineTo(x + c.h * 0.7, 0);
+			g.fill();
+		}
+		g.restore();
+	}
+	g.font = `bold 64px "Arial", "Liberation Sans", "DejaVu Sans", sans-serif`;
+	g.textAlign = "center";
+	g.textBaseline = "alphabetic";
+	const wide = g.measureText("POLICE").width || 240;
+	g.save();
+	g.translate(c.w / 2, c.h * 0.83);
+	g.scale((c.w * 0.4) / wide, 1.02);
+	g.fillText("POLICE", 0, 0);
+	g.restore();
+	if (!gritty) return;
+	blot(g, c.w * 0.2, c.h, c.h * 0.9, "#4a4235", 0.35, 0.5);
+	blot(g, c.w * 0.8, c.h, c.h * 1.1, "#4a4235", 0.3, 0.4);
+	for (let k = 0; k < 14; k++)
+		chip(g, between(0, c.w), rand() < 0.5 ? between(0, 5) : between(c.h - 5, c.h), between(1.5, 4), "#8a7a5e");
+}
+
 let made: { texture: THREE.CanvasTexture; gritty: boolean } | null = null;
 
 /** The sheet, drawn the first time it's asked for (in the look's own style). */
@@ -1275,6 +1315,7 @@ export function propAtlas(gritty: boolean): THREE.CanvasTexture {
 		[C.bikeTank, bikeTank],
 		[C.bikeEngine, bikeEngine],
 		[C.bikePlate, bikePlate],
+		[C.trestle, trestle],
 	];
 	for (const [c, draw] of paint) inCell(g, c, () => draw(g, c, gritty));
 	for (const [name, colors] of Object.entries(SWATCHES)) {

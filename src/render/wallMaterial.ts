@@ -27,7 +27,7 @@ import { REBAR, WALL_DENTS } from "../anim/wallDents";
 import { FRACTURE_SLOPE } from "../paint/concrete";
 import { surfaceNodes } from "./surfaces";
 import { MARKS, wallDetail, wallFracture, wallMarks } from "./wallPaint";
-import { WEATHER } from "./weather";
+import { beaconWash, searchWash, WEATHER } from "./weather";
 
 type F = THREE.Node<"float">;
 type V3 = THREE.Node<"vec3">;
@@ -496,6 +496,8 @@ export function wallMaterial(): THREE.MeshStandardNodeMaterial {
 	m.roughnessNode = rough;
 	m.aoNode = sky;
 	m.normalNode = mix(bentView, bumped, broken.mul(step(0.000001, det.abs())));
+	const faces = (to: THREE.Node<"vec3">) => normalWorld.dot(to).max(0) as THREE.Node<"float">;
+	m.emissiveNode = col.mul(sky).mul(beaconWash(faces).add(searchWash(faces)));
 	wall = m;
 	return m;
 }

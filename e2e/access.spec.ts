@@ -1,4 +1,4 @@
-import { expect, type Page, test } from "@playwright/test";
+import type { Page } from "@playwright/test";
 import { CAUSES, type CauseId } from "../src/content/coach";
 import { heroes } from "../src/content/fighters";
 import { LESSONS } from "../src/content/lessons";
@@ -6,6 +6,7 @@ import { OUTLINES } from "../src/content/outlines";
 import { SITUATIONS } from "../src/content/situations";
 import { trialsFor } from "../src/progress/trial";
 import { unfought } from "../tests/support/fights";
+import { expect, test } from "./support";
 
 /**
  * Accessibility: everything under it works in the middle of a fight, from the pause menu, without the page being

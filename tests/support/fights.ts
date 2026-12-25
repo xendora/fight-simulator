@@ -1,3 +1,4 @@
+import { answerFor } from "../../src/answer";
 import { AI_LEVELS, type Difficulty } from "../../src/content/ai";
 import { standingAt } from "../../src/content/city";
 import { heroes } from "../../src/content/fighters";
@@ -92,6 +93,7 @@ export function unfought(i: number, rounds = 1): Tape {
 			: {}),
 	};
 	const seed = 7000 + i * 11;
+	const n = kind === "ladder" || kind === "survival" ? 1 + (i % 8) : 0;
 	const plan = (r: number): RoundStart => ({
 		seed: seed + r,
 		fighters: [mine, theirs],
@@ -102,10 +104,11 @@ export function unfought(i: number, rounds = 1): Tape {
 		health: kind === "survival" ? 0.7312 : null,
 		wreck: null,
 		round: r + 1,
+		answer: answerFor(kind, n, r + 1),
 	});
 	return {
 		kind,
-		n: kind === "ladder" || kind === "survival" ? 1 + (i % 8) : 0,
+		n,
 		day: "2026-12-24",
 		level: "normal",
 		light: ([null, "night", "rain"] as const)[i % 3] ?? null,

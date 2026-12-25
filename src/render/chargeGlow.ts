@@ -1,5 +1,6 @@
 import * as THREE from "three/webgpu";
 import { glowTexture } from "./effects";
+import { ONLY_LIGHT } from "./heroRig";
 import { look } from "./look";
 
 /**
@@ -35,7 +36,7 @@ export class ChargeGlow {
 					depthWrite: false,
 					// Drawn over the bodies, so a fist or foot behind someone still shows its glow.
 					depthTest: false,
-					blending: THREE.AdditiveBlending,
+					...ONLY_LIGHT,
 					fog: false,
 				});
 			// (The glow texture is grey: additive, so its brightness is the light's.)
@@ -53,7 +54,7 @@ export class ChargeGlow {
 					depthWrite: false,
 					// Drawn over the bodies, so a fist or foot behind someone still shows its glow.
 					depthTest: false,
-					blending: THREE.AdditiveBlending,
+					...ONLY_LIGHT,
 					side: THREE.DoubleSide,
 				});
 			this.coreMat = mat(0xffffff);

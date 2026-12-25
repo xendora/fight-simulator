@@ -25,7 +25,7 @@ export class Upright {
 	update(dt: number): void {
 		const { app } = this;
 		const wrong = innerHeight > innerWidth && innerWidth < SIZE.room[0] && (inHand() === "touch" || touchOnly());
-		const fight = !app.human.inMenu && app.mode !== "attract";
+		const fight = !app.human.inMenu && !app.backdrop;
 		// (With a menu up it's the menu's to say whether it goes on.)
 		if (!fight) this.waits = false;
 		else if (wrong) {

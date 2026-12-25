@@ -1,3 +1,4 @@
+import { Answer } from "../answer";
 import type { App } from "../app";
 import type { FilmSound } from "../audio/movieSound";
 import { CLIP } from "../content/clip";
@@ -32,6 +33,8 @@ export class ClipClock {
 	readonly slow = new SlowMotion();
 	/** How hot the fight is, which what its blows do to the street (and how they sound) goes by (see heat.ts). */
 	readonly heat = new Heat();
+	/** And how far the city has got to answering it (see answer.ts). */
+	readonly answer = new Answer();
 	/** Frames of the clip so far (this one too, once it's in), and the clip's seconds at the one being made. */
 	frames = 0;
 	at = 0;
@@ -77,8 +80,9 @@ export class ClipClock {
 export interface ClipMoment {
 	/** The fight's seconds this frame (fewer in slow motion). */
 	gameDt: number;
-	/** How hot the fight is (see `Heat`). */
+	/** How hot the fight is (see `Heat`), and how far the city has got to answering it. */
 	heat: number;
+	answer: Readonly<Answer>;
 }
 
 export interface ClipOptions {
@@ -171,6 +175,7 @@ export async function clip(app: App, options: ClipOptions): Promise<Blob> {
 		const replay = new Replay(twin, log, ko);
 		const clock = new ClipClock(clipFrom(ko.tick), fps);
 		clock.heat.reset(start.round);
+		clock.answer.reset(start.answer, start.seed);
 		// Seen as a movie is: by the director, and with no numbers over the blows. (The camera behind the player is
 		// left where it was, for after.)
 		view.setSim(twin, "again");
@@ -210,6 +215,7 @@ export async function clip(app: App, options: ClipOptions): Promise<Blob> {
 			const events = twin.drainEvents();
 			const [a, b] = twin.fighters;
 			clock.heat.update(step.gameDt, [a.hp / a.def.maxHp, b.hp / b.def.maxHp]);
+			clock.answer.update(step.gameDt, clock.heat.level, twin.winner !== null || twin.timeUp);
 			const part = clock.watch(events, twin.tick);
 			const drawn = part === "in" && !stopped;
 			if (drawn && !recording) {
@@ -225,9 +231,10 @@ export async function clip(app: App, options: ClipOptions): Promise<Blob> {
 			}
 			options.hear(events, twin);
 			view.heat = clock.heat.level;
+			view.overhead = clock.answer.air;
 			if (drawn) nextFrame(view.renderer);
 			view.render(twin, step.alpha, step.gameDt, step.dt, false, false, drawn);
-			options.sound?.frame?.(twin, { gameDt: step.gameDt, heat: clock.heat.level });
+			options.sound?.frame?.(twin, { gameDt: step.gameDt, heat: clock.heat.level, answer: clock.answer });
 			done += drawn ? COST.drawn : ticks;
 			if (drawn) {
 				ctx.drawImage(view.renderer.domElement, 0, 0, width, height);

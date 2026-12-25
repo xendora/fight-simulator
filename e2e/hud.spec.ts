@@ -1,6 +1,7 @@
-import { expect, type Page, test } from "@playwright/test";
+import type { Page } from "@playwright/test";
 import type { SimEvent } from "../src/sim/events";
 import type { PropBox } from "../src/sim/props";
+import { expect, test } from "./support";
 
 /**
  * The HUD: every word of the plain one can be read, and none is on top of another, whatever the size of the window; and

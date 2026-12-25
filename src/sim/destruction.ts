@@ -871,6 +871,15 @@ export class Destruction {
 		return this.loose;
 	}
 
+	/** Is there anything lying loose within so far of there, along the ground? */
+	litter(x: number, z: number, r: number): boolean {
+		return this.loose.some((i) => {
+			const { x: hx, z: hz } = this.size(i);
+			const [dx, dz] = [(this.now[i * 7] as number) - x, (this.now[i * 7 + 2] as number) - z];
+			return maths.hypot(dx, dz) < r + Math.max(hx, hz);
+		});
+	}
+
 	/** Did the last blow or touch take anything off the outside of a building? */
 	get tookOff(): boolean {
 		return this.loosened.some((i) => this.def(i).outside);
@@ -1992,9 +2001,13 @@ export class Destruction {
 
 	/**
 	 * Take the buildings down to what a round left of them (see `Wreck`), before there's anybody about: what was down is
-	 * down, with whatever only that held up, and what lay about is put back there, to come to rest.
+	 * down, with whatever only that held up, and what lay about is put back there, to come to rest (but for what's
+	 * `cleared` away since).
 	 */
-	leaveAs({ down, lying, cracked, laid }: Omit<Wreck, "things">): void {
+	leaveAs(
+		{ down, lying, cracked, laid }: Omit<Wreck, "things">,
+		cleared: (x: number, z: number) => boolean = () => false,
+	): void {
 		const m = this.masonry;
 		const hurt = new Set<number>();
 		const known = (i: number) => i >= 0 && i < this.brickFirst;
@@ -2034,8 +2047,9 @@ export class Destruction {
 		for (const l of lying) {
 			const c = this.chunks[l.chunk];
 			if (!known(l.chunk) || c?.state !== GONE) continue;
-			c.lump = lumpOf(c.def, l.chunk);
 			const { center, half } = c.def;
+			if (cleared(center.x + l.x / LAIN, center.z + l.z / LAIN)) continue;
+			c.lump = lumpOf(c.def, l.chunk);
 			this.setLoose(
 				l.chunk,
 				{ x: center.x + l.x / LAIN, y: l.y / LAIN + upward(c.lump ?? half, l.up) + 0.01, z: center.z + l.z / LAIN },

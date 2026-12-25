@@ -7,6 +7,8 @@ const built = Boolean(process.env.E2E_BUILD);
 
 export default defineConfig({
 	testDir: "e2e",
+	// (The few that are run in every browser there is have settings of their own: playwright.browsers.config.ts.)
+	testIgnore: "browsers.spec.ts",
 	// Generous, to stop a test that hangs, not to judge how fast the computer is: without a graphics card a frame can
 	// take a quarter of a second, and the fight runs several times slower than life.
 	timeout: 120_000,

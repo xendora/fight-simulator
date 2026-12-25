@@ -51,7 +51,7 @@ import {
 } from "./streetPaint";
 import { surface, surfaceNodes } from "./surfaces";
 import { bite, PAST, stageAt, stoneDamage } from "./tileDamage";
-import { LAMP, lampLight, WEATHER } from "./weather";
+import { beaconWash, LAMP, lampLight, searchWash, WEATHER } from "./weather";
 import { asStreet, MIRROR } from "./wetMirror";
 
 /**
@@ -273,6 +273,9 @@ const freshly = (paint: V3, tone: F, grain: F): V3 =>
  * long reflection in a puddle). As bright as before on flat ground: the shape only moves it about. (Less on a `broken`
  * edge, pale and leaning: square on to the lamp, one was a bright line drawn round a hole.)
  *
+ * The police's lamps lay their own on it, plainly, as they turn (`beaconWash`), and their helicopter's searchlight the
+ * same way (`searchWash`).
+ *
  * And wet or polished stone mirrors the city's glow, low over the roofs, where it faces into it: the far road and each
  * wet sett's rim toward the camera catch it (`mirrors`: how much of it), a dry one hardly at all.
  */
@@ -309,6 +312,12 @@ function byNight(o: { colour: V3; normal: V3; rough: F; ao: F; damp: F; pool: F;
 		.add(glint)
 		.mul(color(LAMP.color))
 		.mul(lamp.pool.mul(o.pool).mul(LAMP.strength))
+		.add(
+			o.colour
+				.mul(ao)
+				.mul(o.pool)
+				.mul(beaconWash().add(searchWash((to) => dot(normal, to).max(0)))),
+		)
 		.add(color(CITY_GLOW).mul(sheen));
 }
 

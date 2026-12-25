@@ -1,3 +1,4 @@
+import { ANSWER } from "../content/answer";
 import { type ArenaBlock, type ArenaDef, testArena } from "../content/arena";
 import {
 	type ChunkDef,
@@ -10,13 +11,13 @@ import {
 	type StructureDef,
 	underAwnings,
 } from "../content/city";
-import { CROWD, HARM, harmOf } from "../content/crowd";
+import { CROWD, HARM, harmOf, MEDIC, PRESS } from "../content/crowd";
 import { DAMAGE, strengthOf, units } from "../content/damage";
 import { bodyScale, defaultPair, type FighterDef } from "../content/fighters";
 import { BURST, DUCK, MOBILITY } from "../content/flow";
 import { GETAWAY } from "../content/getaway";
 import { SUPER, SUPER_HURL, WALL_BACK, WALL_HIT } from "../content/grabs";
-import { MOVES, type MoveId } from "../content/moves";
+import { MOVES, type MoveId, totalFrames } from "../content/moves";
 import { COMES_OFF, isOutside, landsHard, OUTSIDE, weightOf } from "../content/outside";
 import { CLAP, CUT, FAULT, LASH, range, STOMP, TEAR } from "../content/power";
 import {
@@ -110,7 +111,7 @@ import { resolveTear, tearing } from "./tear";
 import { DT } from "./time";
 import type { Vec3 } from "./vec";
 import { type Front, inFront, levelOf, outTo, waveLeft } from "./wave";
-import type { Wreck } from "./wreck";
+import { offLine, offStood, type Wreck } from "./wreck";
 
 export type InputPair = readonly [InputFrame, InputFrame];
 
@@ -344,7 +345,15 @@ export class Sim {
 			const destruction = new Destruction(this.world, this.arena.structures, this.arena.brickwork);
 			this.destruction = destruction;
 			const left = options.wreck ?? null;
-			if (left) destruction.leaveAs(left);
+			const come = this.arena.answer ?? 0;
+			const cordon = this.arena.cordon ?? { things: [], posts: [] };
+			const police = come >= ANSWER.there.police;
+			if (left) {
+				// (What has come to it since stands on clear ground; whatever was here already lies where it was left.)
+				const first = this.arena.props.length;
+				const fresh = police ? cordon.things.filter((_, n) => !left.things.some((t) => t.prop === first + n)) : [];
+				destruction.leaveAs(left, (x, z) => fresh.some((d) => offStood(d, x, z) < WRECK.come.rubble));
+			}
 			// The people in the street (with their own generator: they never touch the fight's).
 			this.crowd = new Crowd(
 				this.arena.halfSize,
@@ -358,10 +367,42 @@ export class Sim {
 				this.rules.seenFrom,
 				underAwnings(this.arena.structures),
 			);
-			this.props = new Props(this.world, this.arena.props, this.crowd);
+			this.props = new Props(this.world, this.arena.props, this.crowd, { defs: cordon.things, here: police });
 			if (left) {
 				this.props.leaveAs(left.things);
 				this.comeToRest(destruction, this.props);
+			}
+			if (come > 0) {
+				const { props } = this;
+				const [a, b] = this.arena.spawns;
+				const fight = { x: (a.x + b.x) / 2, y: PRESS.eyes, z: (a.z + b.z) / 2 };
+				// (Nobody's sat down where the car that may drive off would come by.)
+				const { car = -1, way = [] } = this.arena.getaway ?? {};
+				const parked = this.arena.props[car]?.at;
+				const corners = [...(parked ? [parked] : []), ...way.map(([x, z]) => ({ x, z }))];
+				const onWay = (x: number, z: number) =>
+					corners.some((c, n) => offLine(x, z, corners[n - 1] ?? c, c) < MEDIC.road);
+				this.crowd.answer(
+					{
+						press: come >= ANSWER.there.press,
+						...(police && {
+							police: {
+								posts: cordon.posts,
+								off: (x, z) => Math.min(...cordon.things.map((d) => offStood(d, x, z))),
+							},
+						}),
+						...(come >= ANSWER.there.medics && {
+							medics: {
+								room: (x, z) =>
+									props.roomAt({ x, y: 0.5, z }, MEDIC.room / 2) && !destruction.litter(x, z, 0.3) && !onWay(x, z),
+								seen: (at, from) => props.inSight(at, from, true),
+							},
+						}),
+					},
+					this.arena.spawns,
+					(x, z, r) => props.roomAt({ x, y: 0.9, z }, r),
+					(x, z) => props.inSight({ x, y: PRESS.eyes, z }, fight),
+				);
 			}
 			// (Not where what happens is what's been asked for: a film, a trial, a lesson. Nor in one that isn't where it was
 			// parked any more: the round before this had that.)
@@ -630,6 +671,16 @@ export class Sim {
 		f.vel.x = 0;
 		f.vel.z = 0;
 		setAction(f, "getup", GETUP);
+	}
+
+	/**
+	 * Somebody throws this blow from where they stand, whatever string it's the last of, at nobody: only the select
+	 * screen asks for it, to be looked at (see src/choosing.ts).
+	 */
+	show(who: 0 | 1, move: MoveId): void {
+		const { technique } = MOVES[move];
+		setAction(this.fighters[who], "attack", totalFrames(MOVES[move]), move);
+		this.events.push({ type: "attack", tick: this.tick, who, move, technique });
 	}
 
 	/**

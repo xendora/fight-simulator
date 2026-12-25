@@ -4,7 +4,8 @@
  * that size is laid out as it is in a smaller window, which it has to fit in any case.
  *
  * So in `style.css`, whatever goes by the window goes by what's left of it at this size: `--vw` and `--vh`, not `vw`
- * and `vh`, and the page's own `short-…`, `thin-…`, `wide-…` and `large` classes, not `@media` (`tests/size.test.ts`).
+ * and `vh`, and the page's own `short-…`, `thin-…`, `wide-…`, `large` and `tall` (it's higher than it's wide) classes,
+ * not `@media` (`tests/size.test.ts`).
  */
 export const SIZE = {
 	/** With the slider all the way up, as many times as big as ever. */
@@ -49,4 +50,5 @@ export function fitPage(setting: number, width = window.innerWidth, height = win
 	for (const n of SIZE.thin) page.classList.toggle(`thin-${n}`, w <= n);
 	for (const n of SIZE.wide) page.classList.toggle(`wide-${n}`, w >= n);
 	page.classList.toggle("large", now > SIZE.large);
+	page.classList.toggle("tall", h > w);
 }

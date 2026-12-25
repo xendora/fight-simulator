@@ -7,6 +7,7 @@ import { POWER_ICONS, THUMB_LETTERS, thumbLetter } from "../input/touchPictures"
 import { hasTouch } from "../input/touchScreen";
 import { CALLS } from "./callouts";
 import type { Hud } from "./hud";
+import { fingersOff } from "./phone";
 import { hurlReady, wayOut } from "./prompts";
 
 /** What each edge of the screen keeps for itself, as the page's styles have it on the layer: see `.touch` in style.css. */
@@ -84,9 +85,7 @@ export class TouchPad {
 		hear("pointermove", (e) => touch.move(e.pointerId, e.clientX, e.clientY));
 		hear("pointerup", (e) => touch.up(e.pointerId));
 		hear("pointercancel", (e) => touch.up(e.pointerId));
-		// (What a phone would do with it otherwise: zoom at two taps, go back a page from the edge of the screen, or at a
-		// long press put up a magnifying glass or a menu.)
-		el.addEventListener("touchstart", (e) => e.preventDefault(), { passive: false });
+		fingersOff(el);
 		el.addEventListener("contextmenu", (e) => e.preventDefault());
 		// (Turned right round, the page is the same size, and the notch is at the other end of it.)
 		for (const turned of ["resize", "orientationchange"]) window.addEventListener(turned, () => (this.safe = null));

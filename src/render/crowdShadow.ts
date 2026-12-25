@@ -54,6 +54,8 @@ export const STAND_INS = {
 	upperArm: [{ w: 0.052, d: 0.047, h: 0.376, y: -0.142, z: 0 }],
 	forearm: [{ w: 0.038, d: 0.038, h: 0.424, y: -0.161, z: 0 }],
 	shoe: [{ w: 0.05, d: 0.11, h: 0.06, y: -0.053, z: 0.035 }],
+	// (The camera on somebody's shoulder.)
+	camera: [{ w: 0.055, d: 0.25, h: 0.25, y: 0.11, z: 0.07 }],
 } as const satisfies {
 	torso: Record<Wear, readonly StandIn[]>;
 	skirt: Record<Long, readonly StandIn[]>;
@@ -96,8 +98,8 @@ export function barrel(): THREE.BufferGeometry {
 	return geo;
 }
 
-/** The most stand-ins anyone has: big (torso, a skirt's two, the legs' four), and the rest (head, hair, arms, shoes). */
-const MOST = { big: 7, rest: 8 } as const;
+/** The most stand-ins anyone has: big (torso, a skirt's two, the legs' four), and the rest (head, hair, arms, shoes, a camera). */
+const MOST = { big: 7, rest: 9 } as const;
 
 /** Everybody's stand-ins, laid afresh each frame (`empty`, `put` for each part of each of them, `fill`). */
 export class CrowdShadow {

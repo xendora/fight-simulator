@@ -48,6 +48,8 @@ export class InPicture {
 		const m = camera.matrixWorld.elements as readonly number[];
 		const p = camera.projectionMatrix.elements as readonly number[];
 		const [across, up] = [p[0] as number, p[5] as number];
+		// (Its middle needn't be the window's: see `GameView.room`.)
+		const [right, over] = [p[8] as number, p[9] as number];
 		this.camera.x = m[12] as number;
 		this.camera.y = m[13] as number;
 		this.camera.z = m[14] as number;
@@ -56,10 +58,10 @@ export class InPicture {
 		this.alongZ = -sun.z / sun.y;
 		// (The camera's own axes are the first three columns of its matrix: across, up, and backwards.)
 		this.side(0, m, 0, 0);
-		this.side(1, m, 0, across);
-		this.side(2, m, 0, -across);
-		this.side(3, m, 4, up);
-		this.side(4, m, 4, -up);
+		this.side(1, m, 0, across / (1 - right));
+		this.side(2, m, 0, -across / (1 + right));
+		this.side(3, m, 4, up / (1 - over));
+		this.side(4, m, 4, -up / (1 + over));
 		return this;
 	}
 

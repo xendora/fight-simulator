@@ -115,6 +115,19 @@ export const OVER_FIGHTERS = {
 	blendDstAlpha: THREE.OneFactor,
 } as const;
 
+/**
+ * And for what's only light (the glow on a fist, a clap's wave): it's added to whatever's behind it and covers none of
+ * it, so it leaves its alpha alone. (Added as three.js would, its whole card counted as something in front, and in a
+ * puddle there was a dark square round every glowing fist, with nothing given back in it.)
+ */
+export const ONLY_LIGHT = {
+	blending: THREE.CustomBlending,
+	blendSrc: THREE.SrcAlphaFactor,
+	blendDst: THREE.OneFactor,
+	blendSrcAlpha: THREE.ZeroFactor,
+	blendDstAlpha: THREE.OneFactor,
+} as const;
+
 /** The emblem's outline, as a canvas path on a square of `size` (drawn at 128). */
 function emblemPath(g: CanvasRenderingContext2D, shape: Emblem, size = 128): void {
 	const k = size / 128;

@@ -3,7 +3,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { cityArena } from "../src/content/city";
 import { PLATE_NUMBERS } from "../src/content/plates";
 import type { CarModel } from "../src/render/carModel";
-import { plateCell } from "../src/render/carPlates";
+import { ON_DOORS, plateCell } from "../src/render/carPlates";
 import { useLook } from "../src/render/look";
 import { PropView } from "../src/render/propView";
 import type { Props } from "../src/sim/props";
@@ -39,6 +39,13 @@ describe("number plates", () => {
 				expect(apart).toBeGreaterThan(-1e-9);
 			}
 		}
+	});
+
+	it("have the word on the police's doors under them, clear of them all", () => {
+		const low = Math.min(...PLATE_NUMBERS.map((_, k) => plateCell(k).y));
+		expect(ON_DOORS.y).toBeGreaterThanOrEqual(0);
+		expect(ON_DOORS.y + ON_DOORS.w).toBeLessThan(low);
+		expect([ON_DOORS.x, ON_DOORS.x + ON_DOORS.z]).toEqual([0, 1]);
 	});
 
 	it("are each car's own, but for the two halves of one cut in two, which have the same", () => {

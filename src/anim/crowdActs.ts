@@ -189,7 +189,28 @@ export function holdOf(p: Readonly<Person>, t: number, out: Hold): boolean {
 			set(near, s * 0.15, 0.09 + Math.sin(t * 6) * 0.015, 0.505, s * 0.3, -1, 0);
 			if (p.look % 3 === 0) set(far, -s * 0.05, 0.045, 0.155, -s * 0.6, -1, 0.2, 1);
 			break;
+		case "sit":
+			// Sat on the ground hurt, knees up, bowed over them with an arm round them, and a hand to their head.
+			out.lean = 0.34 + Math.sin(t * 2.3) * 0.02;
+			out.down = 0.69;
+			out.back = 0.12;
+			out.nod = 0.42;
+			out.legs = 1;
+			foot(fore, -s * 0.13, FLAT, 0.42);
+			foot(rear, s * 0.11, FLAT, 0.33);
+			set(near, s * 0.1, 0.17, 0.11, s, -0.55, 0.35);
+			set(far, -s * 0.02, -0.33, 0.3, -s, -0.4, 0.2);
+			break;
 		case "kneel":
+			if (p.job === "medic") {
+				// Both hands to whoever it is, and busy.
+				kneelOn(knee, out);
+				out.lean = 0.42 + Math.sin(t * 1.7) * 0.03;
+				out.nod = 0.4;
+				set(near, s * 0.12, -0.2 + Math.sin(t * 3.7) * 0.025, 0.47, s * 0.8, -1, -0.2);
+				set(far, -s * 0.07, -0.29, 0.44 + Math.sin(t * 2.9) * 0.02, -s * 0.8, -1, -0.2);
+				break;
+			}
 			// On a knee beside them, a hand down to them and the other to their own face, shoulders going.
 			kneelOn(knee, out);
 			out.lean = 0.52 + Math.sin(t * 7) * 0.012;
@@ -253,6 +274,11 @@ export class Holds {
 	/** Nobody at anything (a new fight). */
 	reset(): void {
 		this.share.fill(0);
+	}
+
+	/** How much of a hold somebody has (0: nothing). */
+	at(i: number): number {
+		return this.share[i] as number;
 	}
 
 	/** Not at anything any more, from this very moment (off their feet). */

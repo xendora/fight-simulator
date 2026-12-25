@@ -1,4 +1,5 @@
 import { afterAll, describe, expect, it } from "vitest";
+import { answerFor } from "../src/answer";
 import type { App } from "../src/app";
 import type { AiLevel, Difficulty } from "../src/content/ai";
 import { STARTS, startFor } from "../src/content/city";
@@ -45,6 +46,7 @@ function matchRound(seed: number, round: number): RoundStart {
 		health: null,
 		wreck: null,
 		round,
+		answer: answerFor("match", 0, round),
 	};
 }
 
@@ -71,6 +73,7 @@ function survivalRound(n: number, health: number): RoundStart {
 		health,
 		wreck: null,
 		round: 1,
+		answer: answerFor("survival", n, 1),
 	};
 }
 

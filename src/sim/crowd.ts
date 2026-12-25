@@ -8,7 +8,11 @@ import {
 	GATHERED,
 	HARM,
 	harmOf,
+	type Job,
+	MEDIC,
+	OFFICER,
 	PLACES,
+	PRESS,
 	type Reaction,
 } from "../content/crowd";
 import { BRUTE } from "../content/shades";
@@ -52,6 +56,12 @@ type V = Vec3;
  * A few more watch from windows, leaning out over the sill. If the wall
  * they're leaning out of is smashed, they fall with it into the street,
  * and only from low down does anyone live through that.
+ *
+ * Once the city has answered (`Answered`), a few of them are there for their
+ * work (`job`), and one may be there hurt, with a medic seeing to them. That
+ * only gives some of those who are there already something to do: they're in
+ * the same danger as the rest, and with nobody at work it's the same crowd it
+ * always was.
  *
  * Part of the simulation, so it replays: they have their own seeded
  * generator, and never touch the fight's. (What becomes of the hurt has one
@@ -130,6 +140,8 @@ export interface Person {
 	notice: number;
 	/** Seconds they'll watch before they've seen enough and move on for a while. */
 	patience: number;
+	/** What they're there for, if it's their work: they stay at it. */
+	job: Job | null;
 	/** Watching, and stood where they mean to stand (not on the move). */
 	settled: boolean;
 	/** Whose side they're on: fighter 0 or 1, or -1 for nobody's. */
@@ -183,6 +195,16 @@ export interface Footprint {
 	hx: number;
 	hz: number;
 	top?: number;
+}
+
+/** Who's there for their work as a round starts, once the city has answered (see ANSWER). */
+export interface Answered {
+	/** A camera and a microphone (see PRESS). */
+	press?: boolean;
+	/** The police: each with a post of their own to keep to (see OFFICER), and how far from there it is to anything they've brought. */
+	police?: { posts: readonly Readonly<{ x: number; z: number }>[]; off(x: number, z: number): number };
+	/** Somebody hurt, and a medic (see MEDIC): is there somewhere there to sit somebody down, and can that be seen from there? */
+	medics?: { room(x: number, z: number): boolean; seen(at: Readonly<V>, from: Readonly<V>): boolean };
 }
 
 /** Something to keep clear of: where it is, and how fast it's moving (m/s). */
@@ -253,6 +275,15 @@ const within = (b: Readonly<Footprint>, x: number, z: number, margin: number): b
 	Math.abs(x - b.x) < b.hx + margin && Math.abs(z - b.z) < b.hz + margin;
 /** A fight no lower than this under the top of a building it's over is up on its roof, and not in it (m). */
 const ON_ROOF = 0.5;
+
+/** The middle of the two of them, as low as the lower. */
+const middleOf = (
+	a: Readonly<{ x: number; y?: number; z: number }>,
+	b: Readonly<{ x: number; y?: number; z: number }>,
+): V => ({ x: (a.x + b.x) / 2, y: Math.min(a.y ?? 0, b.y ?? 0), z: (a.z + b.z) / 2 });
+
+/** They've somewhere they keep to, and go back to (see OFFICER, MEDIC). */
+const keepsTo = (job: Job | null): boolean => job === "police" || job === "medic";
 
 /** On their own feet, with nothing much the matter; and on their own feet at all. */
 const calm = (m: Mood): boolean => m === "walk" || m === "watch" || m === "mourn";
@@ -412,6 +443,80 @@ export class Crowd {
 		}
 	}
 
+	/**
+	 * The city has answered, and some of those who are there already are there for their work (see ANSWER). It's asked as a
+	 * round starts, once there's everything in the street that there's going to be.
+	 *
+	 * @param fight where the two of them start
+	 * @param room is there nothing standing in the street within so far of there?
+	 * @param sees can it be seen from there, for all that is?
+	 */
+	answer(
+		{ press = false, police, medics }: Readonly<Answered>,
+		fight: readonly Readonly<{ x: number; y?: number; z: number }>[],
+		room: (x: number, z: number, r: number) => boolean,
+		sees: (x: number, z: number) => boolean,
+	): void {
+		const [a, b] = fight;
+		if (!a || !b) return;
+		if (police) this.officers(police, middleOf(a, b), room);
+		const nobody = (x: number, z: number) =>
+			this.people.every((p) => p.job !== "police" || maths.hypot(p.x - x, p.z - z) > CROWD.elbowRoom);
+		if (press) this.press(a, b, (x, z) => room(x, z, PRESS.clear + CROWD.radius) && nobody(x, z) && sees(x, z));
+		if (medics) this.tend(a, b, medics);
+	}
+
+	/** Those who are about in the street with nothing to stop for and no work to do: whoever would soonest have stopped, last. */
+	private passing(): Person[] {
+		const free = this.people.filter((p, k) => k < this.street && p.mood === "walk" && !p.haunt && !p.job);
+		return [...free.filter((p) => p.nature !== "curious"), ...free.filter((p) => p.nature === "curious")];
+	}
+
+	/**
+	 * Some of those who are about in the street, with nothing to stop for, are the police: each at their post, watching.
+	 * And whoever was where their cars and their barriers are now has made room for them.
+	 */
+	private officers(
+		{ posts, off }: Readonly<NonNullable<Answered["police"]>>,
+		mid: Readonly<{ x: number; z: number }>,
+		room: (x: number, z: number, r: number) => boolean,
+	): void {
+		const them = this.passing();
+		const thick = CROWD.radius + 0.05;
+		for (const [n, post] of posts.entries()) {
+			const p = them[n];
+			if (!p) break;
+			// (Or as near it as there's room, with something the fight left lying there.)
+			const { x, z } = this.nearest(post, (x, z) => off(x, z) > thick && room(x, z, thick));
+			Object.assign(p, { x, z, goalX: x, goalZ: z, settled: true, job: "police", nature: "busy", fan: -1, banner: 0 });
+			p.heading = maths.atan2(mid.x - x, mid.z - z);
+		}
+		const police = this.people.filter((p) => p.job === "police");
+		const clear = (x: number, z: number) =>
+			off(x, z) > thick && police.every((o) => maths.hypot(o.x - x, o.z - z) > CROWD.elbowRoom);
+		for (const p of this.people) {
+			if (p.job || (p.mood !== "walk" && p.mood !== "watch") || clear(p.x, p.z)) continue;
+			const { x, z } = this.nearest(p, (x, z) => clear(x, z) && room(x, z, thick));
+			p.x = x;
+			p.z = z;
+		}
+	}
+
+	/** The nearest to there that somebody can stand, looking further and further round (or there, with nowhere). */
+	private nearest(
+		at: Readonly<{ x: number; z: number }>,
+		clear: (x: number, z: number) => boolean,
+	): { x: number; z: number } {
+		if (clear(at.x, at.z)) return { x: at.x, z: at.z };
+		for (let k = 1; k < 200; k++) {
+			const [way, far] = [k * 2.4, 0.25 * Math.sqrt(k)];
+			const [x, z] = [at.x + maths.sin(way) * far, at.z + maths.cos(way) * far];
+			const inside = Math.max(Math.abs(x), Math.abs(z)) < this.halfSize - 0.8 && !this.indoors(x, z, 0.4);
+			if (inside && clear(x, z)) return { x, z };
+		}
+		return { x: at.x, z: at.z };
+	}
+
 	/** Which way the camera is from the two of them (a turn): behind one of them, or square to them with the first on the left. */
 	private eyes(a: Readonly<{ x: number; z: number }>, b: Readonly<{ x: number; z: number }>): number {
 		if (this.seenFrom === "side") return maths.atan2(a.z - b.z, b.x - a.x);
@@ -428,11 +533,10 @@ export class Crowd {
 		them: Readonly<{ x: number; y?: number; z: number }>,
 	): void {
 		const G = GATHERED;
-		const mid = { x: (me.x + them.x) / 2, y: Math.min(me.y ?? 0, them.y ?? 0), z: (me.z + them.z) / 2 };
+		const mid = middleOf(me, them);
 		const under = this.roofOf(mid);
 		const on = this.back + Math.PI;
 		const want = Math.round((this.rng.int(G.many[0], G.many[1]) * this.street) / CROWD.count);
-		const reach = this.halfSize - 1.2;
 		const there: Person[] = [];
 		for (const p of this.people) {
 			if (there.length >= want) break;
@@ -443,32 +547,236 @@ export class Crowd {
 				// (Those that there's no room for ahead go to one side or the other; and then they squeeze in, wherever there's any.)
 				const squeezed = tries >= 40;
 				const way = on + this.rng.range(-1, 1) * (tries < 24 ? most : wide);
-				const spot = { x: 0, z: 0 };
-				let clear = false;
-				for (let r = squeezed ? CROWD.clearOfFight : p.ring; r < CROWD.ring[1] + 3 && !clear; r += 0.25) {
-					spot.x = mid.x + maths.sin(way) * r;
-					spot.z = mid.z + maths.cos(way) * r;
-					clear =
-						[me, them].every((f) => maths.hypot(f.x - spot.x, f.z - spot.z) > CROWD.clearOfFight + 0.1) &&
-						!(under && within(under, spot.x, spot.z, PLACES.offWalls));
-				}
-				if (!clear || Math.max(Math.abs(spot.x), Math.abs(spot.z)) > reach) continue;
-				if (this.screened(spot, mid, under)) continue;
+				const spot = this.spotAt(way, squeezed ? CROWD.clearOfFight : p.ring, me, them, under);
+				if (!spot) continue;
 				const apart = squeezed ? CROWD.elbowRoom : G.apart;
 				if (there.some((o) => maths.hypot(o.x - spot.x, o.z - spot.z) < apart)) continue;
-				p.x = spot.x;
-				p.z = spot.z;
-				p.heading = maths.atan2(mid.x - p.x, mid.z - p.z);
-				p.mood = "watch";
-				p.settled = true;
-				p.way = way;
+				this.stands(p, spot, way, mid);
 				p.looks = this.rng.range(PLACES.again[0], PLACES.again[1]);
-				p.notice = 0;
 				p.banner = p.fan >= 0 && !this.roofed(p) ? 1 : 0;
 				there.push(p);
 				break;
 			}
 		}
+	}
+
+	/** The first spot there is this way round from two fighters who are about to start, from so far out: clear of both of them, with a clear view. */
+	private spotAt(
+		way: number,
+		from: number,
+		me: Readonly<{ x: number; y?: number; z: number }>,
+		them: Readonly<{ x: number; y?: number; z: number }>,
+		under: Footprint | null,
+	): { x: number; z: number } | null {
+		const mid = middleOf(me, them);
+		const spot = { x: 0, z: 0 };
+		let clear = false;
+		for (let r = from; r < CROWD.ring[1] + 3 && !clear; r += 0.25) {
+			spot.x = mid.x + maths.sin(way) * r;
+			spot.z = mid.z + maths.cos(way) * r;
+			clear =
+				[me, them].every((f) => maths.hypot(f.x - spot.x, f.z - spot.z) > CROWD.clearOfFight + 0.1) &&
+				!(under && within(under, spot.x, spot.z, PLACES.offWalls));
+		}
+		if (!clear || Math.max(Math.abs(spot.x), Math.abs(spot.z)) > this.halfSize - 1.2) return null;
+		return this.screened(spot, mid, under) ? null : spot;
+	}
+
+	/** They're there already, watching, that way round from the middle of it. */
+	private stands(
+		p: Person,
+		at: Readonly<{ x: number; z: number }>,
+		way: number,
+		mid: Readonly<{ x: number; z: number }>,
+	): void {
+		p.x = at.x;
+		p.z = at.z;
+		p.heading = maths.atan2(mid.x - p.x, mid.z - p.z);
+		p.mood = "watch";
+		p.settled = true;
+		p.way = way;
+		p.notice = 0;
+	}
+
+	/**
+	 * Two of those who are there already are there for their work: side by side, where it's best seen from (see PRESS). With
+	 * nowhere free ahead of the camera, whoever's where they'd like to be changes places with them.
+	 */
+	private press(
+		me: Readonly<{ x: number; y?: number; z: number }>,
+		them: Readonly<{ x: number; y?: number; z: number }>,
+		clear: (x: number, z: number) => boolean,
+	): void {
+		const there = this.people.filter((p) => p.mood === "watch");
+		// (Two with nothing to wave, if there are two: nobody's banner comes down for it.)
+		const [camera, sound] = [...there.filter((p) => p.fan < 0), ...there.filter((p) => p.fan >= 0)];
+		if (!camera || !sound) return;
+		camera.job = "camera";
+		sound.job = "sound";
+		for (const p of [camera, sound]) Object.assign(p, { nature: "curious", fan: -1, banner: 0, ring: PRESS.ring });
+		const mid = middleOf(me, them);
+		const under = this.roofOf(mid);
+		const room = CROWD.elbowRoom + 0.05;
+		type Spot = Readonly<{ x: number; z: number }>;
+		const by = (a: Spot, b: Spot) => maths.hypot(a.x - b.x, a.z - b.z) < room;
+		const others = there.filter((p) => p !== camera && p !== sound);
+		const were = [camera, sound].map(({ x, z, way }) => ({ x, z, way }));
+		/** Both of them there, if there's room for them; or with as many of the others `swapped` for it. */
+		const bothAt = (off: number, further: number, swapped: number): boolean => {
+			const way = this.back + Math.PI + off;
+			const at = this.spotAt(way, PRESS.ring + further, me, them, under);
+			if (!at || !clear(at.x, at.z)) return false;
+			// (The microphone on the outside of the two, or else on the inside.)
+			const far = maths.hypot(at.x - mid.x, at.z - mid.z);
+			for (const side of [Math.sign(off), -Math.sign(off)]) {
+				const next = way + (side * PRESS.beside) / far;
+				const beside = this.spotAt(next, far, me, them, under);
+				if (!beside || !clear(beside.x, beside.z)) continue;
+				if (maths.hypot(beside.x - at.x, beside.z - at.z) > PRESS.beside * 1.5) continue;
+				const go = others.filter((o) => by(o, at) || by(o, beside));
+				if (go.length > swapped || (go.length > 0 && were.some((w) => by(w, at) || by(w, beside)))) continue;
+				this.stands(camera, at, way, mid);
+				this.stands(sound, beside, next, mid);
+				for (const [k, o] of go.entries()) {
+					const to = were[k] as (typeof were)[number];
+					this.stands(o, to, to.way, mid);
+					o.banner = o.fan >= 0 && !this.roofed(o) ? 1 : 0;
+				}
+				return true;
+			}
+			return false;
+		};
+		const { best, step, least, seen } = PRESS.round;
+		for (const { to, swapped } of [
+			{ to: seen, swapped: 0 },
+			{ to: seen, swapped: 2 },
+			{ to: Math.PI, swapped: 2 },
+		])
+			for (let on = 0; best + on <= to; on += step)
+				for (const off of on > 0 && best - on >= least ? [best + on, best - on] : [best + on])
+					for (const further of PRESS.further)
+						if (bothAt(off, further, swapped) || bothAt(-off, further, swapped)) return;
+	}
+
+	/**
+	 * Somebody who was hurt before this round began is sat on the ground a little way back from it, with a medic on a knee by
+	 * them, where they'll be seen as it's called (see MEDIC): whoever's watching from in front of there makes room. With
+	 * nowhere to be seen, it's wherever there's room for them.
+	 */
+	private tend(
+		me: Readonly<{ x: number; y?: number; z: number }>,
+		them: Readonly<{ x: number; y?: number; z: number }>,
+		{ room, seen }: Readonly<NonNullable<Answered["medics"]>>,
+	): void {
+		const M = MEDIC;
+		type Spot = Readonly<{ x: number; z: number }>;
+		const [medic, hurt] = this.passing();
+		if (!medic || !hurt) return;
+		const mid = middleOf(me, them);
+		const under = this.roofOf(mid);
+		const [sin, cos] = [maths.sin(this.back), maths.cos(this.back)];
+		const from = (this.seenFrom === "side" ? M.eyes.side : M.eyes.behind).map(
+			({ back, aside, up }): V => ({
+				x: mid.x + sin * back + cos * aside,
+				y: mid.y + up,
+				z: mid.z + cos * back - sin * aside,
+			}),
+		);
+		// (It's never taken from in a building.)
+		const all = from.filter((e) => !this.indoors(e.x, e.z, 0.3, under));
+		const eye = all[0] ?? (from[0] as V);
+		const others = this.people.filter((p) => p !== medic && p !== hurt && p.perch < 0 && p.mood !== "away");
+		const reach = this.halfSize - 1;
+		const apart = (a: Spot, b: Spot) => maths.hypot(a.x - b.x, a.z - b.z);
+		const free = (at: Spot) =>
+			Math.max(Math.abs(at.x), Math.abs(at.z)) < reach &&
+			!this.indoors(at.x, at.z, M.room / 2) &&
+			Math.min(apart(me, at), apart(them, at)) > M.least &&
+			room(at.x, at.z);
+		/** Is somebody stood there between that and the camera (so far to either side of them, and so tall)? It looks down over whoever's well in front. */
+		const before = (eye: V, at: Spot, p: Spot, wide: number, tall: number) => {
+			const [dx, dz] = [eye.x - at.x, eye.z - at.z];
+			const far = maths.hypot(dx, dz);
+			const on = ((p.x - at.x) * dx + (p.z - at.z) * dz) / far;
+			const off = Math.abs((p.x - at.x) * dz - (p.z - at.z) * dx) / far;
+			return on > 0 && on < far && off < wide && M.low + ((eye.y - M.low) * on) / far < tall;
+		};
+		/**
+		 * (Or in the place they're about to go to: they start a little back from it where one of the two's too near. And with
+		 * a banner up, there's more of them.)
+		 */
+		const hides = (eyes: readonly V[], at: Spot, p: Readonly<Person>, from: Spot = p, way = p.way) => {
+			const soon = { x: mid.x + maths.sin(way) * p.ring, z: mid.z + maths.cos(way) * p.ring };
+			return eyes.some((e) =>
+				[from, soon].some((s) => before(e, at, s, 0.45, 1.8 * p.scale) || (p.fan >= 0 && before(e, at, s, 0.8, 3))),
+			);
+		};
+		const open = (eyes: readonly V[], at: Spot) =>
+			eyes.every(
+				(e) => !before(e, at, them, 0.45, 2) && !this.screened(at, e, under) && seen({ x: at.x, y: M.low, z: at.z }, e),
+			);
+		/** Out of their way, round the fight by as little as that takes; or there's nowhere to go. */
+		const makeRoom = (eyes: readonly V[], p: Readonly<Person>, pair: readonly Spot[], gone: readonly Spot[]) => {
+			for (let n = 1; n <= 24; n++)
+				for (const side of [1, -1]) {
+					const way = p.way + n * side * 0.12;
+					const to = this.spotAt(way, p.ring, me, them, under);
+					if (!to || pair.some((at) => apart(at, to) <= M.room || hides(eyes, at, p, to, way))) continue;
+					const near = (o: Spot) => apart(o, to) < CROWD.elbowRoom;
+					if (!others.some((o) => o !== p && near(o)) && !gone.some(near)) return { ...to, way };
+				}
+			return null;
+		};
+		const both = (eyes: readonly V[], at: Spot, round: number): boolean => {
+			const by = { x: at.x + maths.sin(round) * M.beside, z: at.z + maths.cos(round) * M.beside };
+			const pair = [at, by];
+			if (!free(by) || !open(eyes, by)) return false;
+			const go = others.filter((p) =>
+				pair.some((s) => apart(p, s) <= M.room || ((p.job || p.mood === "watch") && hides(eyes, s, p))),
+			);
+			// (Those who are watching will move; nobody at work does, nor anybody who's on their way past.)
+			if (go.length > M.moved || go.some((p) => p.job || p.mood !== "watch")) return false;
+			const to: { x: number; z: number; way: number }[] = [];
+			for (const p of go) {
+				const spot = makeRoom(eyes, p, pair, to);
+				if (!spot) return false;
+				to.push(spot);
+			}
+			for (const [k, p] of go.entries()) {
+				const spot = to[k] as (typeof to)[number];
+				this.stands(p, spot, spot.way, mid);
+				p.banner = p.fan >= 0 && !this.roofed(p) ? 1 : 0;
+			}
+			for (const p of [hurt, medic]) Object.assign(p, { fan: -1, banner: 0, settled: false, left: M.lasts });
+			Object.assign(hurt, { ...at, goalX: at.x, goalZ: at.z, mood: "hobble", hurt: true, act: "sit" });
+			hurt.heading = maths.atan2(mid.x - at.x, mid.z - at.z);
+			Object.assign(medic, { ...by, job: "medic", nature: "busy" });
+			this.kneelBy(medic, at, round, M.beside);
+			Object.assign(medic, { act: "kneel", left: M.lasts });
+			medic.heading = maths.atan2(at.x - by.x, at.z - by.z);
+			return true;
+		};
+		// Everywhere there might be, the best of it first: past the fight, and in the picture.
+		const ahead = maths.atan2(mid.x - eye.x, mid.z - eye.z);
+		const spots: { at: Spot; off: number; ahead: boolean; worth: number }[] = [];
+		for (let r: number = M.ring[0]; r <= M.ring[1]; r += 0.5)
+			for (let n = 0; n < 72; n++) {
+				const way = (n * Math.PI) / 36;
+				const at = { x: mid.x + maths.sin(way) * r, z: mid.z + maths.cos(way) * r };
+				if (!free(at)) continue;
+				const off = angleTo(maths.atan2(at.x - eye.x, at.z - eye.z), ahead);
+				const close = Math.min(apart(me, at), apart(them, at)) < M.clear ? M.close : 0;
+				const past = Math.abs(off) < M.wide && apart(at, eye) > apart(mid, eye);
+				spots.push({ at, off, ahead: past, worth: apart(at, eye) + Math.abs(off) * M.middle + close });
+			}
+		spots.sort((p, q) => Number(q.ahead) - Number(p.ahead) || p.worth - q.worth);
+		for (const eyes of [all, all.slice(0, 1), []])
+			for (const { at, off, ahead } of spots) {
+				if (eyes.length > 0 && !(ahead && open(eyes, at))) continue;
+				const toEye = maths.atan2(eye.x - at.x, eye.z - at.z);
+				const side = off > 0 ? 1 : -1;
+				if (M.off.some((o) => both(eyes, at, toEye + side * o) || both(eyes, at, toEye - side * o))) return;
+			}
 	}
 
 	/** Is there an awning in the way of a banner over them? */
@@ -506,6 +814,7 @@ export class Crowd {
 		| "looks"
 		| "notice"
 		| "patience"
+		| "job"
 		| "settled"
 		| "fan"
 		| "slogan"
@@ -535,6 +844,7 @@ export class Crowd {
 			looks: 0,
 			notice: this.rng.range(CROWD.noticeAfter[0], CROWD.noticeAfter[1]),
 			patience: this.rng.range(CROWD.patience[0], CROWD.patience[1]),
+			job: null,
 			settled: false,
 			fan,
 			slogan: this.rng.int(0, CROWD.slogans - 1),
@@ -628,8 +938,8 @@ export class Crowd {
 			if (beyondHarm(p)) continue;
 			// (A fighter's own shades are never in the way of their blows.)
 			if (by !== undefined && p.shade >= 0 && p.shade !== by) continue;
-			// (Standing, they're 1.7 m of person; lying down, they're on the ground.)
-			const height = p.mood === "down" ? 0.4 : 1.7 * p.scale;
+			// (Standing, they're 1.7 m of person; lying down, or sat there, they're on the ground.)
+			const height = p.mood === "down" ? 0.4 : (p.act === "sit" ? 0.9 : 1.7) * p.scale;
 			if (point.y < p.y - radius || point.y > p.y + height + radius) continue;
 			const dx = p.x - point.x;
 			const dz = p.z - point.z;
@@ -675,7 +985,8 @@ export class Crowd {
 	cheerFor(side: number): void {
 		for (const p of this.people) {
 			if (p.mood !== "watch" && !(p.mood === "peep" && p.lean > 0.5)) continue;
-			if (this.hushed(p)) continue;
+			// (Nor whoever's at work.)
+			if (p.job || this.hushed(p)) continue;
 			if (p.fan === side || (p.fan < 0 && this.rng.chance(0.15))) p.cheer = Math.max(p.cheer, this.rng.range(0.7, 1.6));
 		}
 	}
@@ -808,6 +1119,8 @@ export class Crowd {
 			return;
 		}
 		if (p.mood !== "fright" && !calm(p.mood)) return;
+		// (It's what they're there for: only what's right by them moves the police, or a medic.)
+		if (keepsTo(p.job) && !near) return;
 		if (p.why !== null) {
 			const lesser = CAUSES.indexOf(why) - CAUSES.indexOf(p.why);
 			if (lesser > 0) return;
@@ -881,7 +1194,7 @@ export class Crowd {
 	sitIn(): number {
 		for (let k = this.street - 1; k >= 0; k--) {
 			const p = this.people[k] as Person;
-			if (p.mood !== "walk" || p.haunt) continue;
+			if (p.mood !== "walk" || p.haunt || p.job) continue;
 			Object.assign(p, { mood: "drive", nature: "nervous", fan: -1, banner: 0, settled: false });
 			return k;
 		}
@@ -1168,7 +1481,7 @@ export class Crowd {
 					// A fight in sight: after a moment they turn to watch it.
 					p.notice -= dt;
 					if (p.notice <= 0) this.watch(p);
-				} else if (p.mood === "watch" && (!sight || (p.fan < 0 && p.patience <= 0))) {
+				} else if (p.mood === "watch" && (!sight || (p.fan < 0 && !p.job && p.patience <= 0))) {
 					// It's moved off, or they've seen enough: back to their own business for a while.
 					p.mood = "walk";
 					p.settled = false;
@@ -1185,7 +1498,17 @@ export class Crowd {
 					// How far it is to their place: round the fight to it, and out from the fight (or in).
 					let round = 0;
 					let out = p.ring - d;
-					if (together) {
+					// (With a microphone, it's by the camera, on whichever side of it they are.)
+					const camera = p.job === "sound" ? this.people.find((o) => o.job === "camera" && o.mood === "watch") : null;
+					if (camera) {
+						const cx = camera.x - sight.x;
+						const cz = camera.z - sight.z;
+						const off = maths.hypot(cx, cz) || 1;
+						const from = angleTo(maths.atan2(dx, dz), maths.atan2(cx, cz));
+						p.way = maths.atan2(cx, cz) + ((Math.sign(from) || 1) * PRESS.beside) / off;
+						round = angleTo(p.way, maths.atan2(dx, dz)) * d;
+						out = off - d;
+					} else if (together) {
 						p.looks -= dt;
 						if (p.looks <= 0) this.findPlace(p, sight);
 						const view = this.viewAt(p.way);
@@ -1196,7 +1519,8 @@ export class Crowd {
 					}
 					if (nearD < CROWD.shy) out = Math.max(out, CROWD.shy - nearD);
 					const far = maths.hypot(round, out);
-					if (p.settled ? far > CROWD.ringSlack || out > CROWD.stepBack : far < 0.4) p.settled = !p.settled;
+					const slack = camera ? PRESS.slack : CROWD.ringSlack;
+					if (p.settled ? far > slack || out > CROWD.stepBack : far < 0.4) p.settled = !p.settled;
 					wantX = (out * dx + round * dz) / (d * (far || 1));
 					wantZ = (out * dz - round * dx) / (d * (far || 1));
 					speed = 0;
@@ -1218,7 +1542,8 @@ export class Crowd {
 					let px = 0;
 					let pz = 0;
 					for (const o of this.people) {
-						if (o === p || o.mood !== "watch") continue;
+						// (Nor on somebody who's sat on the ground, nor on a medic.)
+						if (o === p || (o.mood !== "watch" && o.act !== "sit" && o.job !== "medic")) continue;
 						const ox = p.x - o.x;
 						const oz = p.z - o.z;
 						const od = maths.hypot(ox, oz);
@@ -1268,10 +1593,12 @@ export class Crowd {
 					const far = maths.hypot(wantX, wantZ);
 					wantX /= far || 1;
 					wantZ /= far || 1;
-					speed = p.act === "kneel" ? 0 : Math.min(FEAR.mourn.speed, 0.4 + far * 1.5);
+					speed = p.act === "kneel" ? 0 : Math.min(p.job ? MEDIC.speed : FEAR.mourn.speed, 0.4 + far * 1.5);
 					// (With something in the way of the very spot, about as near them as that will do.)
 					const beside = Math.abs(maths.hypot(p.fromX - p.x, p.fromZ - p.z) - FEAR.mourn.beside) < 0.35;
-					if (p.act === "kneel") p.left -= dt;
+					// (A medic's done once whoever it was has gone.)
+					if (p.job && !this.isDown(p.fromX, p.fromZ)) p.left = 0;
+					else if (p.act === "kneel") p.left -= dt;
 					else if (far < 0.15 || (p.sidestep > 0 && beside)) {
 						p.act = "kneel";
 						p.left = this.after.range(FEAR.mourn.lasts[0], FEAR.mourn.lasts[1]);
@@ -1281,6 +1608,17 @@ export class Crowd {
 					if (p.left <= 0 || p.goalAge > 12) {
 						p.notice = this.after.range(CROWD.away[0], CROWD.away[1]);
 						this.overIt(p, false);
+					}
+				} else if (p.act === "sit") {
+					// Sat where they were put, being seen to: till the fight's coming near, or fire is, or that's enough of it.
+					p.left -= dt;
+					wantX = wantZ = speed = 0;
+					face = p.heading;
+					if (p.left <= 0 || nearD < MEDIC.near || nearestTo(p, fires, CROWD.heat)) {
+						p.act = null;
+						// (They're half way up already.)
+						p.tumble = Math.PI / 4;
+						this.limpOff(p);
 					}
 				} else if (p.mood === "hobble") {
 					p.goalAge += dt;
@@ -1302,6 +1640,28 @@ export class Crowd {
 					// On their feet first; and there, they stay, as they came, looking back at it.
 					speed = p.tumble > 0 || far < 0.8 ? 0 : HARM.limp;
 					if (speed === 0) face = p.tumble > 0 || !sight ? p.heading : maths.atan2(sight.x - p.x, sight.z - p.z);
+				} else if (keepsTo(p.job)) {
+					// (A medic's back down by whoever is still sat there.)
+					const sat = p.job === "medic" && p.settled ? this.people.find((o) => o.act === "sit") : undefined;
+					if (sat) this.kneelBy(p, sat, maths.atan2(p.x - sat.x, p.z - sat.z), MEDIC.beside);
+					// At their post, eyes on the fight; or on their way back to it.
+					const gx = p.goalX - p.x;
+					const gz = p.goalZ - p.z;
+					const gd = maths.hypot(gx, gz);
+					if (p.settled ? gd > OFFICER.off : gd < OFFICER.near) {
+						p.settled = !p.settled;
+						p.goalAge = 0;
+					}
+					const waits = p.settled || threats.some((t) => maths.hypot(t.x - p.goalX, t.z - p.goalZ) < OFFICER.clear);
+					p.goalAge = waits ? 0 : p.goalAge + dt;
+					if (p.goalAge > OFFICER.tries || (!waits && this.tooHot(p, gx, gz, fires))) {
+						p.goalX = p.x;
+						p.goalZ = p.z;
+					}
+					wantX = gx / (gd || 1);
+					wantZ = gz / (gd || 1);
+					speed = waits ? 0 : Math.min(OFFICER.speed, 0.5 + gd * 1.5);
+					if (waits) face = sight ? maths.atan2(sight.x - p.x, sight.z - p.z) : p.heading;
 				} else {
 					const gx = p.goalX - p.x;
 					const gz = p.goalZ - p.z;
@@ -1407,7 +1767,7 @@ export class Crowd {
 		if (shade) this.frighten(p, "shade", shade.x, shade.z, true);
 		const fire = nearestTo(p, fires, CROWD.heat);
 		if (fire) this.frighten(p, "fire", fire.x, fire.z, true);
-		if (p.shock > 0 || p.mood === "mourn") return;
+		if (p.shock > 0 || p.mood === "mourn" || p.job === "medic") return;
 		for (const b of this.bodies) {
 			const d = maths.hypot(b.x - p.x, b.z - p.z);
 			if (b.hush > 0 && d < CROWD.horror) this.frighten(p, "death", b.x, b.z, d < CROWD.horror * FEAR.near);
@@ -1431,8 +1791,11 @@ export class Crowd {
 			let who: Person | null = null;
 			let nearest: number = M.from;
 			for (const p of this.people) {
-				if (p.haunt || p.nature === "nervous" || (p.mood !== "walk" && p.mood !== "watch")) continue;
-				const d = maths.hypot(p.x - b.x, p.z - b.z);
+				const medic = p.job === "medic";
+				if (p.haunt || (p.job && !medic) || p.nature === "nervous" || (p.mood !== "walk" && p.mood !== "watch"))
+					continue;
+				// (A medic before anybody who isn't a good deal nearer, and from further off.)
+				const d = maths.hypot(p.x - b.x, p.z - b.z) / (medic ? MEDIC.reach : 1);
 				if (d >= nearest) continue;
 				nearest = d;
 				who = p;
@@ -1448,19 +1811,29 @@ export class Crowd {
 				const off = maths.atan2(maths.sin(there), maths.cos(there));
 				if (Math.abs(off) < 1.2) way += Math.sign(off || 1) * 1.2 - off;
 			}
-			who.mood = "mourn";
-			who.why = "death";
-			who.act = null;
-			who.near = true;
-			who.step = 0;
-			who.left = 1;
-			who.settled = false;
-			who.fromX = b.x;
-			who.fromZ = b.z;
-			who.goalX = b.x + maths.sin(way) * M.beside;
-			who.goalZ = b.z + maths.cos(way) * M.beside;
-			who.goalAge = 0;
+			this.kneelBy(who, b, way, M.beside);
 		}
+	}
+
+	/** Over to somebody who's down there, to that side of them and so far off, and onto a knee. */
+	private kneelBy(who: Person, { x, z }: Readonly<{ x: number; z: number }>, way: number, beside: number): void {
+		who.mood = "mourn";
+		who.why = "death";
+		who.act = null;
+		who.near = true;
+		who.step = 0;
+		who.left = 1;
+		who.settled = false;
+		who.fromX = x;
+		who.fromZ = z;
+		who.goalX = x + maths.sin(way) * beside;
+		who.goalZ = z + maths.cos(way) * beside;
+		who.goalAge = 0;
+	}
+
+	/** Is there somebody lying there who won't get up, or sat there hurt? */
+	private isDown(x: number, z: number): boolean {
+		return this.people.some((o) => (o.mood === "dead" || o.act === "sit") && maths.hypot(o.x - x, o.z - z) < 0.6);
 	}
 
 	/**
@@ -1509,14 +1882,15 @@ export class Crowd {
 	private findPlace(p: Person, sight: Readonly<{ x: number; z: number }>): void {
 		p.looks = PLACES.again[0] + (PLACES.again[1] - PLACES.again[0]) * ((p.look % 100) / 100);
 		const here = maths.atan2(p.x - sight.x, p.z - sight.z);
+		const shut = p.job ? PRESS.behind : PLACES.behind;
 		const worth = (way: number): number => {
 			if (this.viewAt(way) < PLACES.least) return -9;
 			let room: number = PLACES.room;
 			for (const o of this.people)
-				if (o !== p && o.mood === "watch" && Number.isFinite(o.way))
+				if (o !== p && !(p.job && o.job) && o.mood === "watch" && Number.isFinite(o.way))
 					room = Math.min(room, Math.abs(angleTo(o.way, way)));
 			const behind = 0.5 + 0.5 * maths.cos(angleTo(way, this.back));
-			return room / PLACES.room - PLACES.far * Math.abs(angleTo(way, here)) - PLACES.behind * behind;
+			return room / PLACES.room - PLACES.far * Math.abs(angleTo(way, here)) - shut * behind;
 		};
 		// (Newly come, they've no place yet: from where they are.)
 		if (!Number.isFinite(p.way)) p.way = here;
@@ -1531,9 +1905,11 @@ export class Crowd {
 	}
 
 	private newGoal(p: Person): void {
+		// (The police have only the one: back to their post. And so does a medic: where they were last wanted.)
+		p.goalAge = 0;
+		if (keepsTo(p.job)) return;
 		const goal = this.somewhere();
 		p.goalX = goal.x;
 		p.goalZ = goal.z;
-		p.goalAge = 0;
 	}
 }

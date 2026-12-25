@@ -31,20 +31,28 @@ import {
 	WEARS,
 	type Wear,
 } from "./crowdBodies";
-import { DETAIL, Detail, NOT } from "./crowdDetail";
+import { DETAIL, Detail, IN_FULL, NOT, SIMPLY } from "./crowdDetail";
 import * as far from "./crowdFar";
+import * as kit from "./crowdKit";
 import { addFabricAttributes, fabricMaterial, type Look, setFabric } from "./crowdMaterial";
 import { Part, type Placed, Row } from "./crowdParts";
 import { CrowdShadow, STAND_INS, type StandIn } from "./crowdShadow";
 import {
+	AT_WORK,
 	alike,
+	boomLook,
+	cameraLook,
 	type Outfit,
 	outfit,
 	painted,
 	phoneLook,
+	printLook,
 	type TeamColours,
 	type TeamDress,
 	toldApart,
+	type Uniform,
+	uniformed,
+	vested,
 } from "./crowdWardrobe";
 import { type OpenWindow, PIECES, windowPieces } from "./crowdWindows";
 import { bodyMaterial } from "./heroRig";
@@ -52,6 +60,7 @@ import { InPicture } from "./inPicture";
 import { look, luminance, muted } from "./look";
 import { ShadeView, shadePose } from "./shadeView";
 import { applySurface } from "./surfaces";
+import { BEACONS_AT } from "./weather";
 
 /**
  * Everyone is drawn (they're part of the fight: any of them can be picked up): the street's people, those at
@@ -116,6 +125,13 @@ const AGAIN = { times: 60, by: 101 } as const;
 /** The colour of somebody's shirt in the comic look: their side's, more often than not. */
 const shirtOf = (look: number, side: Side | undefined): number =>
 	side && look % 3 !== 0 ? muted(side.primary, 1.2) : (SHIRTS[look % SHIRTS.length] as number);
+
+/** What a uniform is, in the comic look: a colour for each part. */
+function inUniform({ shirt, trousers, shoes, cap }: Uniform): Partial<Record<keyof Outfit, THREE.Color>> {
+	const flat = (c: number) => new THREE.Color(c);
+	const on = { sleeve: flat(shirt), fore: flat(shirt), legs: flat(trousers), shoe: flat(shoes) };
+	return cap === null ? on : { ...on, hair: flat(cap) };
+}
 
 /** What's kept of each person's arms from frame to frame (see `swing`), and the share of the way they go in a second. */
 const ARMS = ["torso", "armL", "armR", "out", "elbowL", "elbowR", "crossL", "crossR"] as const;
@@ -196,8 +212,10 @@ interface Grip {
 	ey: number;
 	ez: number;
 	palm: number;
+	/** It's round something: that's where the middle of the fist is, and not the wrist. */
+	round: boolean;
 }
-const newGrip = (): Grip => ({ there: 0, x: 0, y: 0, z: 0, ex: 0, ey: -1, ez: 0, palm: 0 });
+const newGrip = (): Grip => ({ there: 0, x: 0, y: 0, z: 0, ex: 0, ey: -1, ez: 0, palm: 0, round: false });
 
 /** A part of somebody as it's drawn (for tests). */
 interface Drawn extends Placed {
@@ -215,6 +233,8 @@ const hex = (n: number) => `#${n.toString(16).padStart(6, "0")}`;
 
 /** Getting up hurt: the share of it that's getting from where they lie onto one knee (then they stand up from it). */
 const KNEEL = 0.45;
+/** Up off the ground from where they were sat, it's this share as quick as anybody does anything else (see `Holds`). */
+const UP_OFF = 0.35;
 
 /**
  * How a banner's held (for the standard figure, metres): where the two fists are, down and up (over the street, and in
@@ -234,6 +254,11 @@ const HELD = {
  * off from the middle of the two of them.
  */
 const CAMERA = { back: 5, side: 2.7, up: 4, off: 10 } as const;
+/**
+ * The lamps on a police car's roof and the glass under them, which banners are held clear of (see `BannerHeights`): from
+ * this high up, this tall, and so wide each side.
+ */
+const ROOF_LAMPS = { from: 1.15, tall: 0.45, half: 0.62 } as const;
 /**
  * A banner comes down with the camera this near to it (metres), and goes up again once that's so far off, at this rate
  * (1/s): one right in front of it was all there was to see. And whoever it's all but inside isn't drawn at all: `body`.
@@ -379,6 +404,26 @@ export class CrowdView {
 	private readonly shoes: Part;
 	/** The phones of whoever's filming. */
 	private readonly phones: Part;
+	/** And of whoever's at work: what it says on them, and what's in their hands (see `crowdKit`). */
+	private readonly words = new Map<kit.Word, Part>();
+	private readonly cameras: Part;
+	private readonly booms: Part;
+	/** (The lamp on a camera, in the comic look: in the other it's lit by the material.) */
+	private readonly lamps: Part | null;
+	private readonly lost = new kit.LostKit();
+	/**
+	 * What whoever was just posed has in their hands, how far up it is (0 to 1), to which side of them the camera is (1 their
+	 * left, -1 their right), and where it is, in the body's own frame.
+	 */
+	private works: kit.Carried | null = null;
+	private raised = 0;
+	private beside = 1;
+	private readonly kitAt = new THREE.Matrix4();
+	/** How far up each of them has it, and which side the camera is of each; whether they have it still, and where that last was. */
+	private readonly raises = new Float32Array(MAX_CROWD);
+	private readonly besides = new Float32Array(MAX_CROWD);
+	private readonly holding = new Uint8Array(MAX_CROWD);
+	private readonly kitWas = Array.from({ length: MAX_CROWD }, () => new THREE.Matrix4());
 	/** All of those; what throws their shadows; and who's drawn in full, simply or not at all. */
 	private readonly parts: Part[] = [];
 	private readonly shadow = new CrowdShadow(MAX_CROWD);
@@ -516,7 +561,20 @@ export class CrowdView {
 		this.shoes = part(2, shoe());
 		this.phones = part(1, phone());
 		const phones = gritty ? phoneLook() : new THREE.Color(0x14171b);
-		for (let i = 0; i < MAX_CROWD; i++) this.phones.dress(i, phones);
+		for (const w of kit.WORDS) this.words.set(w, part(1, kit.word(w), kit.wordSimply(w)));
+		this.cameras = part(1, kit.camera(), kit.cameraSimply());
+		this.booms = part(1, kit.boom(), kit.boomSimply());
+		this.lamps = gritty ? null : part(1, kit.lamp());
+		const [cameras, booms] = gritty
+			? [cameraLook(), boomLook()]
+			: [AT_WORK.kit, AT_WORK.kit].map((c) => new THREE.Color(c));
+		for (let i = 0; i < MAX_CROWD; i++) {
+			this.phones.dress(i, phones);
+			for (const [w, part] of this.words) part.dress(i, gritty ? printLook(w) : new THREE.Color(AT_WORK.says[w]));
+			this.cameras.dress(i, cameras as Look | THREE.Color);
+			this.booms.dress(i, booms as Look | THREE.Color);
+			this.lamps?.dress(i, new THREE.Color(0xfffbe8));
+		}
 		this.group.add(this.shadow.big.mesh, this.shadow.rest.mesh);
 		const pane = flat();
 		if (gritty) addFabricAttributes(pane, MAX_CROWD * 2);
@@ -686,6 +744,8 @@ export class CrowdView {
 		for (const each of [cheers, films, covers, posed, turns, nods, mouths, faces, close, stowed]) each.fill(0);
 		this.opened.length = 0;
 		this.panes.count = 0;
+		this.lost.reset();
+		this.holding.fill(0);
 		// (Nobody's drawn till they've been posed.)
 		this.empty();
 		this.fill();
@@ -706,7 +766,14 @@ export class CrowdView {
 				own = this.wornBy(p.look + n * AGAIN.by, sides[p.fan]);
 				if (!worn.some((o) => o.wear === own.wear && o.hair === own.hair && alike(o.top, own.top))) break;
 			}
-			if (!shade) worn.push(own);
+			// (At work, it's all in a vest; and everybody can see whose doubles they are.)
+			const says = p.job && kit.WORD_OF[p.job];
+			if (says) {
+				const uniform = AT_WORK.uniform[says];
+				const o = own.outfit && vested(own.outfit, AT_WORK.vest[says]);
+				const hair = uniform?.cap ? "cap" : own.hair;
+				own = { ...own, wear: kit.VEST, hair, outfit: o && uniform ? uniformed(o, uniform) : o };
+			} else if (!shade) worn.push(own);
 			outfits.push(own.outfit);
 			const { look: by, wear, hair: top } = own;
 			this.dressed.push({ look: by, wear, hair: top, build: shade ? (BUILDS[0] as Build) : buildOf(p.look) });
@@ -721,7 +788,7 @@ export class CrowdView {
 			const side = sides[p.fan];
 			const o = outfits[i];
 			if (o) this.wears(i, d, o);
-			else this.colour(i, d, side);
+			else this.colour(i, d, side, p.job && kit.WORD_OF[p.job]);
 			const over = p.perch >= 0 ? windowAt(p.perch) : null;
 			if (over && (this.opened.length + 1) * PIECES <= MAX_CROWD * 2) this.openUp(i, over);
 			// Whoever's on a side has a banner (as far as the banners go round).
@@ -778,8 +845,8 @@ export class CrowdView {
 		this.panes.instanceMatrix.needsUpdate = true;
 	}
 
-	/** Somebody's colours, in the comic look: flat. */
-	private colour(i: number, d: Dressed, side: Side | undefined): void {
+	/** Somebody's colours, in the comic look: flat. (`says`: the word on the vest they've got over their shirt.) */
+	private colour(i: number, d: Dressed, side: Side | undefined, says: kit.Word | null = null): void {
 		const pick = (from: number[], salt: number) => from[(d.look + salt * 7) % from.length] as number;
 		const shirt = shirtOf(d.look, side);
 		const trousers = pick(TROUSERS, 2);
@@ -791,8 +858,9 @@ export class CrowdView {
 		// (Sleeves: half of those in a shirt wear short ones. Under a dress, bare legs.)
 		const long = d.wear !== "shirt" || d.look % 2 === 1;
 		const flat = (n: number) => new THREE.Color(n);
+		const uniform = says && AT_WORK.uniform[says];
 		this.wears(i, d, {
-			top: flat(shirt),
+			top: flat(says ? AT_WORK.vest[says] : shirt),
 			sleeve: flat(shirt),
 			fore: flat(long ? shirt : skin),
 			hand: flat(skin),
@@ -800,6 +868,7 @@ export class CrowdView {
 			shoe: flat(shoeColour),
 			face: flat(skin),
 			hair: flat(onHead),
+			...(uniform && inUniform(uniform)),
 		});
 	}
 
@@ -856,6 +925,10 @@ export class CrowdView {
 		add("shin", this.shins, 2);
 		add("shoe", this.shoes, 2);
 		add("phone", this.phones);
+		for (const [says, part] of this.words) if (part.of(i).length > 0) add(says, part);
+		if (this.cameras.of(i).length > 0) add("camera", this.cameras);
+		if (this.booms.of(i).length > 0) add("boom", this.booms);
+		if (this.lamps && this.lamps.of(i).length > 0) add("lamp", this.lamps);
 		const banner = this.banners[this.bannerOf[i] as number];
 		if (banner?.cloth.visible) {
 			out.push({ part: "cloth", shape: banner.cloth.geometry, place: 0, at: banner.cloth.matrix.clone() });
@@ -923,7 +996,15 @@ export class CrowdView {
 				if (!this.limp.active(i)) this.limp.begin(i, this.joints, this.left, { x: p.vx, y: p.vy, z: p.vz }, p.scale);
 				this.flop(i, p, dt, frame, ground, terrain?.settleHard(p.x, p.z, p.y) ?? 0);
 			}
+			this.letGo(i, p);
 			this.sprawl(i, p.scale);
+		}
+		this.lost.update(dt, terrain, frame.keepOut);
+		for (const d of this.lost.dropped) {
+			if (!this.picture.sees(d.at.x, d.at.y, d.at.z, DETAIL.reach)) continue;
+			const at = this.lost.placed(d);
+			(d.job === "camera" ? this.cameras : this.booms).put(d.who, IN_FULL, at);
+			if (d.job === "camera") this.shadow.put(at, STAND_INS.camera, this.shadow.rest);
 		}
 		this.fill();
 		this.raiseBanners(frame, dt);
@@ -938,6 +1019,14 @@ export class CrowdView {
 			this.placeWindow(k);
 		}
 		this.shades.update(crowd, dt, terrain);
+	}
+
+	/** Off their feet: what they had in their hands goes where they were going, and they've done with it. */
+	private letGo(i: number, p: Person): void {
+		const carried = kit.carriedBy(p.job);
+		if (!this.holding[i] || !carried) return;
+		this.holding[i] = 0;
+		this.lost.drop(i, carried, this.kitWas[i] as THREE.Matrix4, p.vx, p.vy, p.vz);
 	}
 
 	/** Somebody at the wheel of their car. */
@@ -1113,6 +1202,8 @@ export class CrowdView {
 		j.head.copy(j.neck).addScaledVector(up, FIGURE.neck);
 		if (this.covering > 0) this.cover(j);
 		if (this.filming > 0) this.film(j);
+		if (this.works === "camera") this.shoulder(j, lean);
+		else if (this.works === "sound") this.reachOver(j, lean);
 		const leant = this.q.setFromAxisAngle(this.x.set(1, 0, 0), lean);
 		const arms = [
 			[w.armL, w.out, w.elbowL, w.crossL],
@@ -1142,8 +1233,14 @@ export class CrowdView {
 			this.palms[k] = -this.cheering;
 			const grip = this.grips[k];
 			if (grip.there > 0) {
-				this.x.set(grip.ex, grip.ey, grip.ez);
-				this.reach(j, k, this.z.set(grip.x, grip.y, grip.z), this.x, grip.there, grip.palm);
+				const out = this.x.set(grip.ex, grip.ey, grip.ez);
+				const at = this.z.set(grip.x, grip.y, grip.z);
+				if (grip.round) {
+					// (That's where the middle of the fist goes: the wrist's back from it along the forearm, as that'd be.)
+					bend(j.shoulder[k], at, BODY.upperArm, BODY.forearm, out.normalize(), this.v);
+					at.addScaledVector(this.v.sub(at).normalize(), PALM);
+				}
+				this.reach(j, k, at, out, grip.there, grip.palm);
 			}
 			const hand = hold.hands[k];
 			const there = hand.there * held;
@@ -1216,6 +1313,48 @@ export class CrowdView {
 		this.phoneAt.compose(at, looking, this.s.set(1, 1, 1));
 	}
 
+	/** A camera on their right shoulder, their eye to it, and both hands: it goes with their head as far as it can (in the body's own frame). */
+	private shoulder(j: Joints, lean: number): void {
+		const { x, y, z, turn, tip } = kit.SITS;
+		const { turn: turned, nod } = this.gaze;
+		const looks = this.way2.setFromEuler(this.e.set(clamp(nod, tip) + lean * 0.5, clamp(turned, turn), 0, "YXZ"));
+		const leant = this.q.setFromAxisAngle(this.x.set(1, 0, 0), lean);
+		const at = this.v
+			.set(x * this.build.wide, y, z)
+			.applyQuaternion(leant)
+			.add(j.neck);
+		for (const k of [0, 1] as const) {
+			const on = kit.ON_CAMERA[k];
+			this.z.set(on.x, on.y, on.z).applyQuaternion(looks).add(at);
+			grasp(this.grips[k], this.z, k === 0 ? 0.5 : -0.9, -1, k === 0 ? 0 : -0.3, k === 0 ? 1 : 0);
+			this.grips[k].there = 1;
+		}
+		this.kitAt.compose(at, looks, this.s.set(1, 1, 1));
+	}
+
+	/** A microphone on its pole, as far up as it is (`raised`), and their hands on that (in the body's own frame). */
+	private reachOver(j: Joints, lean: number): void {
+		const { up, down, apart } = kit.HOLD;
+		const u = smooth(this.raised);
+		const s = this.beside;
+		const mix = (n: 0 | 1 | 2, of: "at" | "way") => (down[of][n] + (up[of][n] - down[of][n]) * u) * (n === 0 ? s : 1);
+		const leant = this.q.setFromAxisAngle(this.x.set(1, 0, 0), lean);
+		const at = this.v.set(mix(0, "at"), mix(1, "at"), mix(2, "at")).applyQuaternion(leant).add(j.neck);
+		const way = this.c.set(mix(0, "way"), mix(1, "way"), mix(2, "way")).normalize();
+		// (The hand on the far side from the camera has the foot of it; the other's further along, while it's up.)
+		const far = s > 0 ? 1 : 0;
+		grasp(this.grips[far], at, -s, -0.6, -0.5, 0);
+		this.grips[far].there = 1;
+		const near = (1 - far) as 0 | 1;
+		grasp(this.grips[near], this.z.copy(at).addScaledVector(way, apart), s, -1, 0, 0);
+		this.grips[near].there = u;
+		for (const g of this.grips) g.round = true;
+		// (It's round: which way up it is makes no odds.)
+		this.way2.setFromUnitVectors(this.x.set(0, 0, 1), way);
+		at.addScaledVector(way, -(down.back + (up.back - down.back) * u));
+		this.kitAt.compose(at, this.way2, this.s.set(1, 1, 1));
+	}
+
 	/** The legs of somebody on their feet, in the world: from their hips to where those are, or as far as a hold has them. */
 	private legs(j: Joints): void {
 		const { stance, hold } = this;
@@ -1253,13 +1392,17 @@ export class CrowdView {
 		const { big, rest } = this.shadow;
 		const { x, y, z } = j.pelvis;
 		const as = this.detail.of(i, j.pelvis, s, this.picture);
+		if (this.works) this.carry(i, as, j.pelvis, s);
 		// (Nor is their shadow in it: there's nothing of them to be drawn at all.)
 		if (as === NOT && !this.picture.sees(x, y, z, DETAIL.reach * s, true)) return;
+		if (this.works === "camera") this.shadow.put(this.kitWas[i] as THREE.Matrix4, STAND_INS.camera, rest);
 		// (A phone's out of its pocket by the time it's a little way up. It's too small to be missed from their shadow.)
 		if (this.filming > 0.25 && as !== NOT) this.phones.put(i, as, this.m.multiplyMatrices(this.root, this.phoneAt));
 		// The torso from the pelvis up the spine (as long as the spine is just now), the head on the neck.
 		this.basis(j.side, j.spine, j.forward, j.pelvis, s, j.neck.distanceTo(j.pelvis) / (FIGURE.spine * s), wide, deep);
 		this.lay(this.torsos.get(d.wear), i, as, STAND_INS.torso[d.wear], big);
+		const job = this.crowd?.people[i]?.job;
+		if (job && as !== NOT) this.words.get(kit.WORD_OF[job])?.put(i, as, this.m);
 		const below = this.skirts.get(d.wear as Long);
 		// (At a window it's behind the wall, all of it, and would only come through.)
 		if (below && this.crowd?.people[i]?.mood !== "peep") {
@@ -1294,6 +1437,15 @@ export class CrowdView {
 			this.basis(this.x, j.sole[k], j.toe[k], j.ankle[k], s, 1);
 			this.lay(this.shoes, i, as, STAND_INS.shoe, rest);
 		}
+	}
+
+	/** What's in the hands of somebody at work, drawn where it is (a pole's out a good deal further than any of them is). */
+	private carry(i: number, as: number, from: Readonly<THREE.Vector3>, s: number): void {
+		const at = (this.kitWas[i] as THREE.Matrix4).multiplyMatrices(this.root, this.kitAt);
+		this.holding[i] = 1;
+		if (as === NOT && !this.picture.sees(from.x, from.y, from.z, kit.REACH * s)) return;
+		(this.works === "camera" ? this.cameras : this.booms).put(i, as === NOT ? SIMPLY : as, at);
+		if (this.works === "camera") this.lamps?.put(i, as === NOT ? SIMPLY : as, at);
 	}
 
 	/** A part of somebody where `this.m` has it: drawn as they are, and what throws its shadow, however that is. */
@@ -1394,6 +1546,9 @@ export class CrowdView {
 			const s = banner.scale;
 			this.heights.add(k, at.x, HELD.cloth, at.z, (BANNER.width / 2) * s, BANNER.height * s);
 		}
+		// (And of the lamps on the police's cars, if they're lit: that's what's to be seen of the police from any way off.)
+		for (const [n, { value: car }] of BEACONS_AT.entries())
+			if (car.z || car.w) this.heights.keepClear(n, car.x, ROOF_LAMPS.from, car.y, ROOF_LAMPS.half, ROOF_LAMPS.tall);
 		this.heights.settle(dt);
 	}
 
@@ -1435,6 +1590,7 @@ export class CrowdView {
 	 */
 	private pose(i: number, p: Person, ground: number, dt: number, frame: Readonly<CrowdFrame>): void {
 		this.held = this.fist = this.filming = this.covering = this.cheering = 0;
+		this.works = null;
 		this.onFeet = false;
 		for (const g of this.grips) g.there = 0;
 		if (p.shade >= 0) {
@@ -1463,8 +1619,9 @@ export class CrowdView {
 		if (off) this.holds.drop(i);
 		else {
 			const doing = holdOf(p, t, this.hold);
-			// (Flinching, they keep hold of a banner.)
-			if (doing && p.act === "flinch" && p.banner > 0.03) for (const h of this.hold.hands) h.there = 0;
+			// (Flinching, they keep hold of a banner; and whatever they do, those at work have what they came with in theirs.)
+			if (doing && ((p.act === "flinch" && p.banner > 0.03) || this.atWork(i, p)))
+				for (const h of this.hold.hands) h.there = 0;
 			this.held = this.holds.ease(i, doing ? this.hold : null, dt, this.hold);
 		}
 		const swing = this.stance.swing * (running ? 0.95 : 0.5);
@@ -1534,11 +1691,34 @@ export class CrowdView {
 		const raised = banner ? p.banner * (1 - this.stow(i, p, frame, dt, fresh)) : 0;
 		if (banner && raised > 0.03) this.holdUp(p, banner, raised, t, cheer);
 		// (A hand to the face, for some: can't look, can't not.)
-		const aghast = stood && !cheering && p.mood === "watch" && !p.act && p.banner <= 0.03 && p.look % 3 === 1;
+		const aghast = stood && !cheering && p.mood === "watch" && !p.act && p.banner <= 0.03 && p.look % 3 === 1 && !p.job;
 		this.covering = this.ease(this.covers, i, aghast ? 1 : 0, 6, dt, fresh);
 		this.filming = this.ease(this.films, i, films(p) ? 1 : 0, 7, dt, fresh);
 		this.filmedBy = bothHands(p) ? 2 : p.look % 4 === 1 ? 0 : 1;
 		if (sill) this.leanOn(sill, way, p.scale, out * (1 - cheer));
+		if (this.atWork(i, p)) this.work(i, p, frame, dt, fresh);
+	}
+
+	/** Has somebody who's there for their work still got what they came with, if that was anything to carry? */
+	private atWork(i: number, p: Readonly<Person>): boolean {
+		return kit.carriedBy(p.job) !== null && !this.lost.has(i);
+	}
+
+	/**
+	 * What somebody at work has in their hands: how far up a microphone is (down at their side when they run or duck, or
+	 * with it in front of the player's camera), and to which side of them the camera is that it goes with.
+	 */
+	private work(i: number, p: Person, frame: Readonly<CrowdFrame>, dt: number, fresh: boolean): void {
+		this.works = kit.carriedBy(p.job);
+		this.fist = 1;
+		if (p.job !== "sound") return;
+		const stowed = this.stow(i, p, frame, dt, fresh);
+		this.raised = this.ease(this.raises, i, p.mood === "watch" && !p.act ? 1 - stowed : 0, 5, dt, fresh);
+		const camera = this.crowd?.people.find((o) => o.job === "camera");
+		const left = camera ? (camera.x - p.x) * Math.cos(p.heading) - (camera.z - p.z) * Math.sin(p.heading) : 1;
+		// (Right in front of them or behind, it's whichever side it was.)
+		const side = Math.abs(left) > 0.4 || fresh ? Math.sign(left) || 1 : Math.sign(this.besides[i] as number) || 1;
+		this.beside = this.ease(this.besides, i, side, 4, dt, fresh);
 	}
 
 	/** How much of their banner is down again, for the camera's sake (0 to 1: see `BY_CAMERA`). */
@@ -1672,6 +1852,10 @@ export class CrowdView {
 		this.hold.lean = w.torso + 0.3;
 		this.hold.back = this.hold.turn = this.hold.nod = 0;
 		for (const h of this.hold.hands) h.there = 0;
+		// (Sat on the ground, it's as they sit there; and up off it, it's onto that knee, by degrees.)
+		const sat = holdOf(p, t, this.hold);
+		if (sat || this.holds.at(i) > 0)
+			this.held = this.holds.ease(i, sat || low > 0 ? this.hold : null, dt * (sat ? 1 : UP_OFF), this.hold);
 		w.out = 0.1;
 		// One arm across them, to their ribs on the bad side or holding the other arm; and that one hangs.
 		const high = p.look % 2 === 0 ? 0 : 0.35;
@@ -1724,6 +1908,7 @@ export class CrowdView {
 /** A hand to be put to `at`, its elbow the way of the rest (it's `there` only once that's said). */
 function grasp(g: Grip, at: Readonly<THREE.Vector3>, ex: number, ey: number, ez: number, palm: number): void {
 	g.palm = palm;
+	g.round = false;
 	g.x = at.x;
 	g.y = at.y;
 	g.z = at.z;
@@ -1731,6 +1916,9 @@ function grasp(g: Grip, at: Readonly<THREE.Vector3>, ex: number, ey: number, ez:
 	g.ey = ey;
 	g.ez = ez;
 }
+
+/** No further than this either way. */
+const clamp = (v: number, most: number): number => Math.max(-most, Math.min(most, v));
 
 /** 0 to 1 and no further, easing in and out. */
 const smooth = (u: number): number => {

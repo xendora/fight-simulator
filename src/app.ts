@@ -1,5 +1,8 @@
+import { Answer, answerFor } from "./answer";
+import { Choosing, Showing, type Standing, sameStanding } from "./choosing";
 import type { AiLevel, Difficulty } from "./content/ai";
 import { HOME, nightAt, type Place, placeBy } from "./content/block";
+import { theStage } from "./content/choosing";
 import { cityArena, isCity, STARTS, standingAt, startFor } from "./content/city";
 import { CAUSES, type CauseId } from "./content/coach";
 import { type FighterDef, heroes, type Roster } from "./content/fighters";
@@ -8,6 +11,7 @@ import { CITY_LIGHTS, type LightChoice, MATCH_LIGHTS } from "./content/lights";
 import type { ComboPath } from "./content/moves";
 import { WATCHED_FROM, type WatchedFrom } from "./content/replays";
 import { MOVIE, SCENES, type Scene, type Shot, type Show } from "./content/scenes";
+import { beatsFor, SHOWN_AT } from "./content/shows";
 import { SITUATIONS, type Situation } from "./content/situations";
 import { castFor, movieRules } from "./content/stage";
 import { type Suit, wearing, wornApart } from "./content/suits";
@@ -50,14 +54,15 @@ export type ReplayState = "none" | "running" | "match" | "mismatch";
 
 /**
  * What the game is doing: showing a fight behind the title screen (the AI
- * plays both sides), playing a match of rounds against the AI, training
+ * plays both sides), or whoever's being chosen behind the select screen (see
+ * `src/choosing.ts`); playing a match of rounds against the AI, training
  * against the practice dummy with the debug keys, or cinematic: a match
  * between the two AIs, made to last, in which they show all they can do
  * (see CINEMATIC); or a movie: a fight played to a script and shot by the
  * director (see `src/content/scenes.ts`); or watching: a fight there has
  * been, played again from what was pressed in it (see `src/replay/tape.ts`).
  */
-export type Mode = "attract" | "match" | "training" | "cinematic" | "trial" | "lesson" | "movie" | "watch";
+export type Mode = "attract" | "choosing" | "match" | "training" | "cinematic" | "trial" | "lesson" | "movie" | "watch";
 
 /** A fight being watched again (mode "watch"). */
 export interface WatchRun {
@@ -336,6 +341,14 @@ export class App {
 	private taped: TapedRound[] = [];
 	/** The buttons that were down when the last frame was watched (see `watchKeys`). */
 	private watchHeld = 0;
+	/** Who's to be seen beside the select screen or the move list (mode "choosing"), and the two of them there. */
+	standing: Standing | null = null;
+	private stage: Choosing | Showing | null = null;
+	/** Whoever's on the way there (what they wear may still have to be painted); and how many times it's been somebody else's turn. */
+	private asked: Standing | null = null;
+	private turn = 0;
+	/** Whoever has been picked is to throw their blow as soon as they're there. */
+	private picked = false;
 	/** The guided first fight being played (mode "lesson"). */
 	lesson: LessonRun | null = null;
 	/**
@@ -399,14 +412,17 @@ export class App {
 	private pendingSteps = 0;
 	private lastTime = 0;
 	private presses = 0;
-	/** Building the next fight: frames wait until it's ready. */
+	/** Building the next fight: frames wait until it's ready. And which one it is: one begun on after it goes first. */
 	busy = false;
+	private building = 0;
 	/** Real seconds the last frame covered. */
 	frameDt = 0;
 	/** When time slows: after a knockout, and for a beat when a blow that matters lands (see slowmo.ts). */
 	readonly slow = new SlowMotion();
 	/** How hot the fight is, which how much its blows do to the street (and how heavy they sound) grows with (see heat.ts). */
 	readonly heat = new Heat();
+	/** How far the city has got to answering it, with sirens to begin with (see answer.ts). */
+	readonly answer = new Answer();
 	private restartIn = -1;
 	/** How badly frames have been failing just lately (see `live`). */
 	private failing = 0;
@@ -451,6 +467,7 @@ export class App {
 			health: null,
 			wreck: null,
 			round: 1,
+			answer: 0,
 		};
 		const app = new App(view, await buildRound(start), start, defs, seed);
 		app.shows = begun - 1;
@@ -465,6 +482,7 @@ export class App {
 	/** The two fighters in play order: the player's hero (in their suit) first, then the opponent. */
 	private lineup(): [FighterDef, FighterDef] {
 		const defs = this.fighterDefs;
+		if (this.standing) return this.onStage(this.standing);
 		if (this.versus) {
 			// (Each in the suit they've been wearing; and told apart, if they've both chosen the same one.)
 			const [one, two] = this.versus.heroes;
@@ -492,6 +510,16 @@ export class App {
 		return [me, this.mode === "match" && this.foe ? opponentDef(this.foe) : theirs];
 	}
 
+	/** The two on the stage behind the select screen: whoever's being chosen, as they'd wear it, and whoever they'd meet. */
+	private onStage({ hero, suit, against }: Readonly<Standing>): [FighterDef, FighterDef] {
+		const named = typeof against === "string" ? opponentById(against) : undefined;
+		const next = (hero + 1) % this.fighterDefs.length;
+		const foe = named
+			? opponentDef(named)
+			: this.heroDef(typeof against === "number" && against !== hero ? against : next);
+		return [wearing(this.heroDef(hero), suit ?? undefined), foe];
+	}
+
 	/** How long a round is in this mode (seconds). */
 	get roundSeconds(): number {
 		if (this.mode === "cinematic") return CINEMATIC.roundSeconds;
@@ -507,6 +535,7 @@ export class App {
 	private lightFor(): LightName | null {
 		if (this.mode === "movie" && this.movie) return this.movie.scene.light ?? null;
 		if (this.light) return this.light;
+		if (this.standing) return this.standing.light;
 		if (this.mode === "match" && this.kind !== "match" && this.foe) return this.foe.light;
 		if (this.mode === "match" || this.mode === "cinematic" || this.mode === "watch") return this.matchLight;
 		return null;
@@ -514,10 +543,22 @@ export class App {
 
 	/** A new plain match's light: as the player has chosen it, or, left to change, the next round `MATCH_LIGHTS`. */
 	private nextLight(): LightName | null {
+		const light = this.lightDue;
+		if (this.settings.light === "changes") this.lightTurn++;
+		return light;
+	}
+
+	/** What the next one's would be. */
+	private get lightDue(): LightName | null {
 		const s = this.settings.light;
 		if (s === "afternoon") return null;
-		if (s !== "changes") return s;
-		return MATCH_LIGHTS[this.lightTurn++ % MATCH_LIGHTS.length] ?? null;
+		return s === "changes" ? (MATCH_LIGHTS[this.lightTurn % MATCH_LIGHTS.length] ?? null) : s;
+	}
+
+	/** The light a match on these terms is in, against this opponent of the named ones (null: a hero): theirs, or the next one's. */
+	lightOn(terms: Readonly<Terms>, named: Readonly<Named> | null): LightName | null {
+		const light = lightOf(terms);
+		return light !== undefined ? light : named ? named.light : this.lightDue;
 	}
 
 	/** How good the AI opponent is: a named opponent's own level, or the chosen one (the title's fight has its own). */
@@ -556,8 +597,8 @@ export class App {
 		this.twist = twistById(terms.twist);
 		this.settings.difficulty = this.foe?.rating ?? difficulty;
 		this.nextLevel = null;
-		const light = lightOf(terms);
-		this.matchLight = light !== undefined ? light : this.foe ? this.foe.light : this.nextLight();
+		this.matchLight = this.lightOn(terms, this.foe);
+		if (lightOf(terms) === undefined && !this.foe) this.nextLight();
 		this.match = new Match(terms.wins);
 		this.begin();
 		await this.restart(this.seed + 1);
@@ -870,6 +911,42 @@ export class App {
 		// (However slowly it was being watched, what's next is at the usual pace.)
 		if (this.watching) this.settings.timeScale = 1;
 		this.watching = null;
+		this.standing = null;
+		this.stage = null;
+		this.asked = null;
+		this.turn++;
+		this.picked = false;
+	}
+
+	/**
+	 * Somebody's being chosen: they stand in the street beside the select screen, in place of the title's fight, and
+	 * whoever they'd meet behind them. (Or they show something off the move list, if that's what's asked of them.) What's
+	 * up stays up till whatever they'd wear has been painted. `picked`: they throw the hardest blow they have, too; or
+	 * show it again.
+	 */
+	async choose(who: Readonly<Standing>, picked = false): Promise<void> {
+		const last = this.asked ?? this.standing;
+		const again = picked && who.shows !== undefined && !this.asked;
+		if (last && sameStanding(last, who) && !again) {
+			this.picked ||= picked;
+			return;
+		}
+		const turn = ++this.turn;
+		this.asked = who;
+		this.picked = picked;
+		await this.view.dress(this.onStage(who));
+		// (Somebody else has been come to since, or a fight begun: see `leaveMatch`.)
+		if (turn !== this.turn) return;
+		const due = this.picked;
+		this.leaveMatch();
+		this.mode = "choosing";
+		this.standing = who;
+		this.picked = due;
+		this.settings.opponent = "ai";
+		this.settings.watch = false;
+		this.settings.refillHealth = false;
+		this.settings.paused = false;
+		await this.restart(this.seed);
 	}
 
 	/** Cinematic mode: the two AIs fight a match and show everything they have. Nobody plays. */
@@ -964,6 +1041,11 @@ export class App {
 		this.watchFrom(WATCHED_FROM[next % WATCHED_FROM.length] as WatchedFrom);
 	}
 
+	/** The rung of the ladder or the wave of survival it is (from 1; 0 in any other fight). */
+	private get nth(): number {
+		return this.ladder ? this.ladder.rung + 1 : (this.survival?.wave.n ?? 0);
+	}
+
 	/**
 	 * The match just fought (one of the player's own, or between two people), written down to be watched again: null if
 	 * there's nothing whole to it, or it isn't over yet.
@@ -975,7 +1057,7 @@ export class App {
 		const light = this.lightFor();
 		return {
 			kind: this.kind,
-			n: this.ladder ? this.ladder.rung + 1 : (this.survival?.wave.n ?? 0),
+			n: this.nth,
 			day,
 			level: this.foe?.rating ?? this.settings.difficulty,
 			light: CITY_LIGHTS.find((l) => l === light) ?? null,
@@ -1043,6 +1125,11 @@ export class App {
 		return theirs && !this.settings.watch && !this.forTwo;
 	}
 
+	/** Is it only there to be seen behind a menu: the title's fight, or whoever's being chosen? */
+	get backdrop(): boolean {
+		return this.mode === "attract" || this.mode === "choosing";
+	}
+
 	/** Is nobody playing, but somebody watching: a match between two of the AI, or one that has been fought? */
 	get watched(): boolean {
 		return this.mode === "cinematic" || this.mode === "watch";
@@ -1088,8 +1175,7 @@ export class App {
 	 */
 	async restart(seed = this.seed): Promise<boolean> {
 		try {
-			await this.build(seed);
-			return true;
+			return await this.build(seed);
 		} catch (e) {
 			console.error(e);
 		}
@@ -1110,7 +1196,9 @@ export class App {
 		return (this.match?.round ?? 1) > 1 || (run?.wave.n ?? 1) > 1;
 	}
 
-	private async build(seed: number): Promise<void> {
+	/** (True once it's on; and it never is, if another has been begun on meanwhile.) */
+	private async build(seed: number): Promise<boolean> {
+		const turn = ++this.building;
 		this.busy = true;
 		// (A guard kept up, or a run, was the last fight's.)
 		for (const p of this.controllers) p.latch.drop();
@@ -1127,15 +1215,20 @@ export class App {
 			const follow: 0 | 1 = turnAbout ? 1 : 0;
 			// (In training the super hurl is always there to practise. A cinematic round is made to last.)
 			const twisted = this.mode === "match" ? this.twist : null;
+			const shows = this.standing?.shows;
 			const rules = {
 				timeLimit,
 				seenFrom: this.forTwo ? ("side" as const) : follow,
 				freeSuper:
-					this.mode === "training" || this.mode === "trial" || this.mode === "lesson" || Boolean(twisted?.freeSuper),
+					this.mode === "training" ||
+					this.mode === "trial" ||
+					this.mode === "lesson" ||
+					shows !== undefined ||
+					Boolean(twisted?.freeSuper),
 				damageScale: cinematic ? CINEMATIC.damage : MATCH.damage * (twisted?.damageScale ?? 1),
-				noKoBefore: cinematic ? INTRO_TICKS + CINEMATIC.minSeconds * 60 : 0,
-				// (Nothing in a trial or a lesson is about keeping clear of a fire.)
-				harmlessFire: this.mode === "trial" || this.mode === "lesson",
+				noKoBefore: cinematic ? INTRO_TICKS + CINEMATIC.minSeconds * 60 : shows ? Number.MAX_SAFE_INTEGER : 0,
+				// (Nothing in a trial or a lesson is about keeping clear of a fire; nor in choosing somebody.)
+				harmlessFire: this.mode === "trial" || this.mode === "lesson" || this.mode === "choosing",
 				// (A movie's fight goes to its script.)
 				...(movie ? movieRules(movie.scene) : {}),
 				// Survival's shades, coming for the player, and hurting.
@@ -1173,13 +1266,19 @@ export class App {
 				rules,
 				start,
 				brickwork: this.settings.brickwork,
-				scene: movie?.scene ?? null,
+				scene: movie?.scene ?? (shows ? SHOWN_AT : this.standing ? theStage() : null),
 				// (Survival: what the player has left from the waves before. It changes as a wave ends, so it's kept here.)
 				health: this.survival && this.kind === "survival" ? this.survival.health : null,
 				wreck: goesOn ? wreckOf(this.sim, standingAt(start, this.forTwo)) : null,
 				round: this.match?.round ?? 1,
+				// (Nobody comes to training, the lessons, a film or the fight behind the title.)
+				answer: this.match ? answerFor(this.mode === "match" ? this.kind : "match", this.nth, this.match.round) : 0,
 			};
 			const [next] = await Promise.all([buildRound(plan), this.view.dress(plan.fighters)]);
+			if (turn !== this.building) {
+				next.dispose();
+				return false;
+			}
 			this.sim.dispose();
 			this.sim = next;
 			this.roundStart = plan;
@@ -1213,7 +1312,12 @@ export class App {
 			this.slow.everyHit = style === "duel" ? MOVIE.hitStop : null;
 			// (A fight being watched can be shot as a film is, too.)
 			this.view.filmed = movie !== null || this.watching?.from === "film";
-			this.view.directing = this.view.filmed;
+			const beats = shows ? beatsFor(shows, plan.fighters[0].moveset) : null;
+			this.stage = beats ? new Showing(next, beats) : this.standing ? new Choosing(next) : null;
+			// (What's shown is seen from the side, as a fight for two is.)
+			const staged = this.stage instanceof Choosing;
+			this.view.setBeside(this.stage !== null, staged);
+			this.view.directing = this.view.filmed || staged;
 			this.view.follow = follow;
 			this.view.flourishes = movie === null;
 			this.view.effects.showNumbers = !this.view.filmed;
@@ -1226,6 +1330,7 @@ export class App {
 			this.replayState = "none";
 			this.slow.reset();
 			this.heat.reset(this.match?.round ?? 1);
+			this.answer.reset(this.match ? plan.answer : null, plan.seed);
 			this.tally.reset(this.match ? INTRO_TICKS : 0);
 			// (Only the player's own hero's strings count as played whole.)
 			this.tally.moveset = next.fighters[0].def.moveset;
@@ -1241,6 +1346,7 @@ export class App {
 			this.view.setSim(next, goesOn ? "next" : "new");
 			if (movie) Object.assign(movie.show, movie.scene.beats[0]?.show);
 			this.view.show(movie?.show ?? null);
+			if (staged) this.view.present(false);
 			if (fresh || movie?.scene.dressed) await this.view.warmUp(next);
 			// A match opens on the two of them as they come in, one and then the other, and it's behind the player as "Fight!"
 			// is called. Each round after that opens with the camera sweeping in (from alternate sides).
@@ -1250,8 +1356,9 @@ export class App {
 				this.view.enter(round > 1, MATCH.announce);
 			}
 			for (const l of this.restartListeners) l(next);
+			return true;
 		} finally {
-			this.busy = false;
+			if (turn === this.building) this.busy = false;
 		}
 	}
 
@@ -1308,17 +1415,27 @@ export class App {
 			// (Two people playing: each has what they've pressed themselves, and neither what the other has.)
 			const both = this.pair?.read(yaw) ?? null;
 			const bothHeld = both && ticks > 1 ? (this.pair?.held(both) ?? both) : both;
+			if (this.stage && this.picked && !this.asked) {
+				if (this.stage instanceof Choosing) this.stage.pick();
+				this.picked = false;
+			}
 			for (let i = 0; i < ticks; i++) {
-				const inputs = this.nextInputs(i === 0 ? human : held, i === 0 ? both : bothHeld);
+				const inputs = this.stage ? null : this.nextInputs(i === 0 ? human : held, i === 0 ? both : bothHeld);
 				if (this.mode === "match") this.coach.look(this.sim.tick, this.sim.fighters);
 				if (this.mode === "lesson") this.lesson?.look(this.sim.tick, this.sim.fighters[1]);
 				const t0 = performance.now();
-				this.sim.step(inputs);
+				if (inputs) this.sim.step(inputs);
+				else this.stage?.step();
 				simMs += performance.now() - t0;
 				if (this.tellsTurns) this.turns.watch(this.sim.tick - 1, this.sim.fighters, this.sim.peekEvents());
 				this.checkReplay();
 				this.noteEnd();
 			}
+		}
+
+		if (this.stage instanceof Choosing && this.stage.thrown) {
+			this.stage.thrown = false;
+			this.view.present(true);
 		}
 
 		const events = this.sim.drainEvents();
@@ -1330,6 +1447,7 @@ export class App {
 			// (A movie's fight is scripted: it builds by how far through it is.)
 			movie ? Math.max(0, movie.play.beat) / movie.scene.beats.length : 0,
 		);
+		this.answer.update(gameDt, this.heat.level, this.sim.winner !== null || this.sim.timeUp);
 		if (this.movie && !this.settings.paused) this.movieFrame(dt);
 		this.slow.watch(events);
 		this.tally.watch(events, this.sim.tick);
@@ -1360,11 +1478,12 @@ export class App {
 		// side-on, with both framed, if that's what the player has asked for their own fights, or there are two playing.
 		this.view.fightCamera.chase = this.watching
 			? this.watching.from !== "side"
-			: !this.forTwo && (this.mode === "attract" || this.settings.camera === "chase");
+			: !this.forTwo && !this.stage && (this.mode === "attract" || this.settings.camera === "chase");
 		this.view.flashes = this.settings.flashes;
 		this.view.outlines = this.settings.outlines;
 		this.view.shake = this.settings.shake;
 		this.view.heat = this.heat.level;
+		this.view.overhead = this.answer.air;
 		this.view.render(this.sim, alpha, gameDt, dt, this.settings.showPhysics, this.settings.showHitboxes);
 		const renderMs = performance.now() - r0;
 		this.onFrame?.({ frameMs: dt * 1000, ticks, simMs, renderMs });

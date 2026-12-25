@@ -366,6 +366,8 @@ export function piecesOf(kind: PropKind, h: Vec3, m: PropMaterials, open = false
 		coverPieces(h, m, add);
 	} else if (kind === "junction") {
 		junctionPieces(h, m, add, open);
+	} else if (kind === "trestle") {
+		trestle(h, m, add);
 	} else {
 		crate(h, m, add);
 	}
@@ -426,6 +428,30 @@ function barrier(h: Vec3, m: PropMaterials, add: Add): void {
 	for (const x of [-0.45, 0.45]) {
 		const eye = new THREE.TorusGeometry(0.035, 0.009, 3, 6, Math.PI);
 		add(plain(placed(eye, [x, h.y - 0.005, 0]), "steel"), m.concrete, true, false);
+	}
+}
+
+/** One of the police's low barriers: a painted board to be read from either side, and a plain one under it, on two pairs of splayed legs. */
+function trestle(h: Vec3, m: PropMaterials, add: Add): void {
+	const C = CELLS;
+	const edge = swatch("white");
+	const [thick, tall] = [0.026, 0.2];
+	const sign = new THREE.BoxGeometry(h.x * 2, tall, thick);
+	add(mapped(placed(sign, [0, h.y - tall / 2 - 0.02, 0]), [edge, edge, edge, edge, C.trestle, C.trestle]), m.wood);
+	add(placed(board(h.x * 1.7, 0.09, thick, C.slat), [0, -0.06, 0]), m.wood);
+	const legs = h.x * 0.83;
+	const [top, out] = [0.03, h.z - 0.022];
+	const lean = Math.atan2(out - top, h.y * 2);
+	for (const x of [-legs, legs]) {
+		for (const s of [-1, 1]) {
+			const leg = board(h.y * 2, 0.05, 0.036, C.batten);
+			// (Its grain along it, on end, and splayed.)
+			leg.rotateZ(Math.PI / 2).scale(1, Math.cos(lean), 1);
+			add(placed(leg, [x, 0, (s * (top + out)) / 2], new THREE.Euler(-s * lean, 0, 0)), m.wood);
+		}
+		const tie = board(0.3, 0.045, 0.024, C.batten);
+		tie.rotateY(Math.PI / 2);
+		add(placed(tie, [x * 1.045, -0.24, 0]), m.wood);
 	}
 }
 

@@ -1,6 +1,6 @@
-import { expect, type Page, test } from "@playwright/test";
+import type { Page } from "@playwright/test";
 import { KO_CLEAR } from "../src/render/impact";
-import { playString } from "./support";
+import { expect, playString, test } from "./support";
 
 /** Runs in the page: read some state from the debug handle. */
 async function state(page: Page) {
@@ -55,17 +55,10 @@ const PLAY = "/?training&look=comic&quality=low";
 const TITLE = "/?look=comic&quality=low";
 
 test.beforeEach(async ({ page }) => {
-	const errors: string[] = [];
-	page.on("pageerror", (e) => errors.push(e.message));
-	page.on("console", (m) => {
-		if (m.type() === "error") errors.push(m.text());
-	});
 	await page.goto(PLAY);
 	await page.waitForFunction(() => window.__fight?.ready === true);
 	// Most tests drive player 1 against a still opponent: the standing dummy.
 	await page.keyboard.press("Digit1");
-	test.info().attach("errors", { body: JSON.stringify(errors) });
-	expect(errors).toEqual([]);
 });
 
 test("starts with both fighters on the ground and in view", async ({ page }) => {
@@ -420,11 +413,6 @@ test("the look can be changed, and is remembered", async ({ page }) => {
 test("the gritty look loads cleanly and draws a fight, in the rain too", async ({ page }) => {
 	// (Slow without a graphics card: see PLAY.)
 	test.setTimeout(240_000);
-	const errors: string[] = [];
-	page.on("pageerror", (e) => errors.push(e.message));
-	page.on("console", (m) => {
-		if (m.type() === "error") errors.push(m.text());
-	});
 	await page.goto("/?training&look=gritty&quality=high");
 	await page.waitForFunction(() => window.__fight?.ready === true, undefined, { timeout: 90_000 });
 	expect(await page.evaluate(() => window.__fight?.app.settings.look)).toBe("gritty");
@@ -480,7 +468,6 @@ test("the gritty look loads cleanly and draws a fight, in the rain too", async (
 	}, shots);
 	expect(without, `grain alone: ${same}`).toBeGreaterThan(same * 1.5);
 	expect(await programs()).toBe(before);
-	expect(errors).toEqual([]);
 });
 
 test("a fight pauses when its tab is hidden", async ({ page }) => {

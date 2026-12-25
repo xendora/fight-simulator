@@ -2,6 +2,7 @@
  * How high each of the crowd's banners is held. A cloth is wider than the room people leave between them, so of two that
  * are across each other as they're seen (from the side, or a row behind) one goes up, clear of the other. Nobody changes
  * for a corner of a cloth, nor again for a while: a crowd that kept moving its banners would be all there was to see.
+ * One that's across something else that ought to be seen goes up as well (`keepClear`).
  *
  * Only to look at. Metres, radians and seconds.
  */
@@ -14,6 +15,9 @@ export const OVER = { at: [0, 0.8, 1.55], tiring: [0, 0.05, 0.35], least: 0.3, r
 
 /** Just gone up, and no height yet (it's in nobody's way till it has one). */
 const NONE = 255;
+
+/** How many things there can be that aren't banners, and that they're held clear of all the same (see `keepClear`). */
+const OTHERS = 2;
 
 export class BannerHeights {
 	/** How much higher than the low ones each of them is, just now. */
@@ -32,17 +36,19 @@ export class BannerHeights {
 	private readonly off: Float32Array;
 	private readonly eye = { x: 0, y: 0, z: 0 };
 
-	constructor(count: number) {
+	constructor(private readonly count: number) {
+		// (The others come after the banners, and stay where they are.)
+		const all = count + OTHERS;
 		this.over = new Float32Array(count);
-		this.level = new Uint8Array(count);
+		this.level = new Uint8Array(all);
 		this.since = new Float32Array(count);
-		this.up = new Uint8Array(count);
-		this.was = new Uint8Array(count);
-		this.way = new Float32Array(count);
-		this.half = new Float32Array(count);
-		this.foot = new Float32Array(count);
-		this.tall = new Float32Array(count);
-		this.off = new Float32Array(count);
+		this.up = new Uint8Array(all);
+		this.was = new Uint8Array(all);
+		this.way = new Float32Array(all);
+		this.half = new Float32Array(all);
+		this.foot = new Float32Array(all);
+		this.tall = new Float32Array(all);
+		this.off = new Float32Array(all);
 	}
 
 	/** Nobody has one up yet (a new fight). */
@@ -60,6 +66,16 @@ export class BannerHeights {
 
 	/** Banner `k` is up: its middle here, its foot (held low) at `y`, this wide (each side of its middle) and this tall. */
 	add(k: number, x: number, y: number, z: number, half: number, tall: number): void {
+		this.put(k, x, y, z, half, tall);
+		if (!this.was[k]) this.level[k] = NONE;
+	}
+
+	/** Something that's to be seen past those in front of it (`n`: the first there is, or the second), put as `add` has it. */
+	keepClear(n: number, x: number, y: number, z: number, half: number, tall: number): void {
+		this.put(this.count + n, x, y, z, half, tall);
+	}
+
+	private put(k: number, x: number, y: number, z: number, half: number, tall: number): void {
 		const dx = x - this.eye.x;
 		const dz = z - this.eye.z;
 		const off = Math.max(0.5, Math.hypot(dx, dz));
@@ -69,7 +85,6 @@ export class BannerHeights {
 		this.tall[k] = tall / off;
 		this.off[k] = off;
 		this.up[k] = 1;
-		if (!this.was[k]) this.level[k] = NONE;
 	}
 
 	/** How much of a cloth, held at this height, is across others as they're seen: 1 is the whole of one. */
@@ -81,6 +96,8 @@ export class BannerHeights {
 		for (let o = 0; o < this.up.length; o++) {
 			const at = this.level[o] as number;
 			if (o === k || !this.up[o] || at === NONE) continue;
+			// (Only what's behind it can be hidden by it.)
+			if (o >= this.count && (off[o] as number) < (off[k] as number)) continue;
 			const round = (way[k] as number) - (way[o] as number);
 			const apart = Math.abs(round - Math.PI * 2 * Math.round(round / (Math.PI * 2)));
 			const [a, b] = [half[k] as number, half[o] as number];
@@ -96,7 +113,7 @@ export class BannerHeights {
 
 	/** Each of them at the height where the least of it's across anybody else's, and on its way there. */
 	settle(dt: number): void {
-		for (let k = 0; k < this.up.length; k++) {
+		for (let k = 0; k < this.count; k++) {
 			if (!this.up[k]) continue;
 			const own = this.level[k] as number;
 			const fresh = own === NONE;

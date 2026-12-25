@@ -1,7 +1,7 @@
-import { expect, type Page, test } from "@playwright/test";
+import type { Page } from "@playwright/test";
 import { Button } from "../src/sim/input";
 import { unfought } from "../tests/support/fights";
-import { byHand, type Frames } from "./support";
+import { byHand, expect, type Frames, test } from "./support";
 
 /**
  * Playing with a gamepad (a made-up one, an Xbox one by what it says it is): everything on screen names its buttons,
