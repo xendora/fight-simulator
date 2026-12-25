@@ -109,6 +109,12 @@ const RUSH_EVERY = 0.5;
  */
 const WHEEL_DUST = { ticks: 45, down: 2, puffs: 26, back: 3 };
 
+/**
+ * What a thrown car does to the street it's going along, faster than `from` (m/s) and no higher over it than `near`
+ * (metres): every so far, under the wheels of one side of it and then the other (a share of the way out to its side).
+ */
+const PLOUGHED = { from: 3, near: 0.25, every: 0.45, wheels: 0.75, crack: 0.45 };
+
 /** What someone's doing when they aren't on their feet, though they may be on the ground: they leave no prints. */
 const OFF_THEIR_FEET: ReadonlySet<ActionKind> = new Set(["launched", "knockdown", "held", "roll", "recover", "ko"]);
 const FEET = ["footL", "footR"] as const;
@@ -319,6 +325,9 @@ export class GameView {
 	private readonly touch = { x: 0, y: 0, z: 0 };
 	/** Of a puff of dust off a car's wheels: how much of the next is due. */
 	private wheelDust = 0;
+	/** How far a thrown car has gone along the street since the last mark it left (metres), and which side of it that was. */
+	private ploughs = 0;
+	private ploughSide = 1;
 	private readonly toSun = new THREE.Vector3();
 	/** What there is to go by from up in the helicopter (see `Flight`). */
 	private readonly below: Below = {
@@ -2070,6 +2079,7 @@ export class GameView {
 			}
 		}
 		for (let i = 0; i < props.count; i++) {
+			if (props.ploughing(i) >= 0) this.ploughed(props, i, dt);
 			const fuse = props.crackling(i);
 			const { shocks } = PROP_SPECS[props.kind(i)];
 			if (fuse >= 0 && shocks) this.effects.spits(props.position(i), props.yaw(i), 1 - fuse / shocks.fuse, dt);
@@ -2082,6 +2092,34 @@ export class GameView {
 		for (const [i, f] of sim.fighters.entries()) {
 			const root = this.fighters[i]?.root.position;
 			if (root && f.action.shocked && f.action.frame < SHOCK.crawls) this.effects.jolts(root, fighterHeight(f.def), dt);
+		}
+	}
+
+	/**
+	 * A car that has been thrown, still going along the ground: the street gives under it. Stone chipped and knocked loose
+	 * all along the way, grit off the front of it, and dust from under its wheels.
+	 */
+	private ploughed(props: Props, i: number, dt: number): void {
+		const v = props.velocity(i);
+		const speed = Math.hypot(v.x, v.z);
+		const at = props.position(i);
+		const h = props.half(i);
+		if (speed < PLOUGHED.from || 2 * at.y - props.top(i) > PLOUGHED.near) return;
+		const [x, z] = [v.x / speed, v.z / speed];
+		// (As far ahead of its middle, and to either side, as it reaches: it may be going broadside.)
+		const yaw = props.yaw(i);
+		const [s, c] = [Math.sin(yaw), Math.cos(yaw)];
+		const nose = Math.abs(x * c - z * s) * h.x + Math.abs(x * s + z * c) * h.z;
+		const wide = Math.abs(x * c - z * s) * h.z + Math.abs(x * s + z * c) * h.x;
+		this.ploughs += dt * speed;
+		for (; this.ploughs >= PLOUGHED.every; this.ploughs -= PLOUGHED.every) {
+			this.ploughSide = -this.ploughSide;
+			const side = this.ploughSide * wide * PLOUGHED.wheels;
+			const from = { x: at.x - z * side, y: 0, z: at.z + x * side };
+			this.effects.scuff({ x: from.x - x * nose * 0.6, y: 0, z: from.z - z * nose * 0.6 }, v.x * 0.5, v.z * 0.5);
+			this.crack(from.x, from.z, PLOUGHED.crack, v.x, v.z);
+			this.city?.ground?.stains?.sweep(from.x, from.z, 0.6);
+			this.ejecta.slide(from.x + x * nose, from.z + z * nose, v.x, v.z);
 		}
 	}
 

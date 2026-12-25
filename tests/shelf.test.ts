@@ -133,7 +133,7 @@ describe("a link to a fight", () => {
 	});
 
 	it("is the last round alone where all of it's too long for a message, unless they want it all", async () => {
-		const tape = three(await everyKind(0));
+		const tape = three(await everyKind(1));
 		const { link, whole, long } = linkTo(tape, HERE);
 		expect([whole, long]).toEqual([false, false]);
 		expect(link.length).toBeLessThanOrEqual(REPLAYS.link);

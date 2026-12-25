@@ -8,7 +8,19 @@ import { bodyScale } from "../../content/fighters";
 import { DUCK } from "../../content/flow";
 import { GETAWAY } from "../../content/getaway";
 import { range } from "../../content/power";
-import { against, bulk, CATCH, canLift, LANDS, landsAs, PROP_SPECS, PUNT, SLING, THROW } from "../../content/props";
+import {
+	against,
+	bulk,
+	CATCH,
+	canLift,
+	LANDS,
+	landsAs,
+	PLOUGH,
+	PROP_SPECS,
+	PUNT,
+	SLING,
+	THROW,
+} from "../../content/props";
 import { carriedAs, type Quat, turned } from "../../content/swings";
 import * as maths from "../../maths";
 import { type CombatContext, hurt, outOfTheWay, runBoost } from "../combat";
@@ -35,6 +47,7 @@ function aim(
 	speed: number,
 	facing = 0,
 	past = 0,
+	falling = 1,
 ): { dir: { x: number; z: number }; vel: Vec3 } {
 	const pace = maths.hypot(at.vel.x, at.vel.z);
 	if (pace > 0.5) {
@@ -46,7 +59,7 @@ function aim(
 	const d = maths.hypot(to.x - from.x, to.z - from.z);
 	const dir =
 		d < 0.5 ? { x: maths.sin(facing), z: maths.cos(facing) } : { x: (to.x - from.x) / d, z: (to.z - from.z) / d };
-	return { dir, vel: { x: dir.x * speed, y: lob(d + past, to.y - from.y, speed, 1.2), z: dir.z * speed } };
+	return { dir, vel: { x: dir.x * speed, y: lob(d + past, to.y - from.y, speed, 1.2, falling), z: dir.z * speed } };
 }
 
 /** The turn from one way of lying to another, the short way: about which axis of the world, as long as it's far (radians). */
@@ -68,7 +81,7 @@ export function throwAt(sim: Works, f: FighterState, opp: FighterState): void {
 	if (!props || i < 0) return;
 	const from = props.position(i);
 	const to = { x: opp.pos.x, y: opp.pos.y + centreOffset(opp.def) * 1.1, z: opp.pos.z };
-	const { half, mass, throwSpeed, bursts, shield, slung } = PROP_SPECS[props.kind(i)];
+	const { half, mass, throwSpeed, bursts, shield, slung, falls } = PROP_SPECS[props.kind(i)];
 	let past = 0;
 	if (slung) {
 		sling(sim, f, opp, i);
@@ -85,7 +98,7 @@ export function throwAt(sim: Works, f: FighterState, opp: FighterState): void {
 		to.y = Math.max(to.y, opp.pos.y + DUCK.tall * bodyScale(opp.def) + deep + CATCH.clear);
 		past = opp.def.radius + deep;
 	}
-	const { vel } = aim(from, to, opp, throwSpeed, f.facing, past);
+	const { vel } = aim(from, to, opp, throwSpeed, f.facing, past, falls);
 	props.release(i, vel, f.index, sim.tick, true);
 	emptyHands(f);
 	sim.events.push({ type: "propThrow", tick: sim.tick, who: f.index, prop: i });
@@ -255,6 +268,8 @@ export function missiles(sim: Works, ctx: CombatContext): void {
 	if (!props) return;
 	props.goOn(sim.tick);
 	for (let i = 0; i < props.count; i++) {
+		bores(sim, i);
+		carriesAlong(sim, i);
 		const by = props.thrownBy(i);
 		// (Kicked, it's held on the foot for a moment first.)
 		if (by < 0 || !props.present(i) || props.waiting(i)) continue;
@@ -266,7 +281,7 @@ export function missiles(sim: Works, ctx: CombatContext): void {
 			continue;
 		}
 		// Into a building: it smashes through, a little slower.
-		if (speed >= SMASH.breakSpeed) {
+		if (speed >= SMASH.breakSpeed && props.mass(i) < PLOUGH.mass) {
 			const now = props.position(i);
 			const ahead = { x: now.x + v.x * DT * 3, y: now.y + v.y * DT * 3, z: now.z + v.z * DT * 3 };
 			const mass = props.mass(i);
@@ -302,6 +317,62 @@ export function missiles(sim: Works, ctx: CombatContext): void {
 		}
 		if (!meetMissile(sim, i, victim, v, on * DT, speed, ctx))
 			missileHit(sim, i, victim, thrower, v, on * DT, speed, ctx);
+	}
+}
+
+/**
+ * A car on its way into a building goes through the front of it, and is slowed by what it takes with it (see PLOUGH):
+ * thrown, and for as long as it's going fast enough, whoever it has hit on the way. (It goes by its nose. By its middle,
+ * two metres behind that, it had hit the wall and been stopped by it before there was anything to break.)
+ */
+function bores(sim: Works, i: number): void {
+	const props = sim.props as Props;
+	const by = props.ploughing(i);
+	if (by < 0 || !sim.destruction) return;
+	const v = props.velocity(i);
+	const speed = maths.hypot(v.x, v.y, v.z);
+	const along = maths.hypot(v.x, v.z);
+	if (along * PLOUGH.throws < SMASH.breakSpeed) return;
+	const x = v.x / along;
+	const z = v.z / along;
+	const at = props.position(i);
+	const nose = reachOf(sim, i, x, z);
+	const wide = (reachOf(sim, i, -z, x) + reachOf(sim, i, z, -x)) / 2;
+	const tall = props.top(i) - at.y;
+	// (To its corners. And a storey's floor that's in its way goes as well, but not one it's only over: `level`.)
+	const hole = Math.min(props.half(i).z, maths.hypot(tall, wide)) + PLOUGH.hole;
+	// (The middle of the hole is as far behind its nose as the hole is deep: so what's by its sides goes too.)
+	const on = Math.max(0, nose - hole) + along * DT * PLOUGH.ahead;
+	const point = { x: at.x + x * on, y: at.y + v.y * DT * PLOUGH.ahead, z: at.z + z * on };
+	const post = { outright: true, same: props.thrownAt(i) * props.count + i, level: tall };
+	const broke = smashAt(sim, point, v, speed * PLOUGH.throws, by === 0 ? 0 : 1, undefined, hole, post);
+	const mass = props.mass(i);
+	if (broke > 0) props.slowed(i, mass / (mass + broke * PLOUGH.chunk));
+}
+
+/**
+ * Whoever a car has hit goes along on the front of it till it has slowed (see PLOUGH): it's as fast as they are, and
+ * once it had caught them up it was solid to nothing of theirs, and sent off sideways round them like a toy.
+ */
+function carriesAlong(sim: Works, i: number): void {
+	const props = sim.props as Props;
+	if (props.ploughing(i) < 0 || props.thrownBy(i) >= 0) return;
+	const v = props.velocity(i);
+	const speed = maths.hypot(v.x, v.z);
+	const { from, within, before } = PLOUGH.carries;
+	if (speed < from) return;
+	const x = v.x / speed;
+	const z = v.z / speed;
+	const at = props.position(i);
+	for (const f of sim.fighters) {
+		const { kind, rocket } = f.action;
+		if ((kind !== "launched" && kind !== "knockdown" && kind !== "ko") || rocket || f.hitStop > 0) continue;
+		if ((f.pos.x - at.x) * x + (f.pos.z - at.z) * z <= 0) continue;
+		if (comesOnto(sim, i, f, { x: v.x * within, y: 0, z: v.z * within }, 2 * centreOffset(f.def)) === null) continue;
+		const more = speed * before - (f.vel.x * x + f.vel.z * z);
+		if (more <= 0) continue;
+		f.vel.x += x * more;
+		f.vel.z += z * more;
 	}
 }
 
@@ -403,6 +474,7 @@ export function propsMeet(sim: Works): void {
 				else if (props.present(j) && props.meets(i, j)) propMeets(sim, i, j, by);
 			}
 		}
+		if (lost >= LANDS.from && by !== null && props.ploughing(i) >= 0) throughThem(sim, i, by);
 		if (lost < LANDS.from || !props.present(i)) continue;
 		const kind = props.kind(i);
 		const spec = PROP_SPECS[kind];
@@ -425,6 +497,27 @@ export function propsMeet(sim: Works): void {
 	}
 }
 
+/**
+ * Somebody caught between a thrown car and another thing doesn't keep the one from the other: its weight goes through
+ * them. (Pinned against a parked car, they stopped the one coming at them dead, and the other hardly stirred.)
+ */
+function throughThem(sim: Works, i: number, by: 0 | 1): void {
+	const props = sim.props as Props;
+	const { x, z } = props.wentWay(i, { x: 0, y: 0, z: 0 });
+	for (const f of sim.fighters) {
+		const { kind } = f.action;
+		if (kind !== "launched" && kind !== "knockdown" && kind !== "ko") continue;
+		const near = f.def.radius + PLOUGH.pinned;
+		const chest = { x: f.pos.x, y: f.pos.y + centreOffset(f.def), z: f.pos.z };
+		if (props.distanceTo(i, chest) > near) continue;
+		for (let j = 0; j < props.count; j++) {
+			if (j === i || !props.pushed(j) || props.distanceTo(j, chest) > near) continue;
+			const at = props.position(j);
+			if ((at.x - chest.x) * x + (at.z - chest.z) * z > 0 && props.meets(i, j)) propMeets(sim, i, j, by);
+		}
+	}
+}
+
 /** Something thrown has met another thing in the street. */
 function propMeets(sim: Works, i: number, j: number, by: 0 | 1): void {
 	const props = sim.props as Props;
@@ -440,7 +533,32 @@ function propMeets(sim: Works, i: number, j: number, by: 0 | 1): void {
 	const shove = { x: ((to.x - from.x) / l) * push, y: 0, z: ((to.z - from.z) / l) * push };
 	const does = against(props.kind(i));
 	const hit = props.hit(j, point, shove, units(does) * fast * thrower.def.power * props.force(i));
-	propWasHit(sim, j, point, Math.min(1, does / 1.75), hit, by);
+	const ram = props.ploughing(i) >= 0;
+	if (ram) ploughs(sim, i, j, point, hit.broke);
+	propWasHit(sim, j, point, Math.min(1, does / 1.75), hit, by, undefined, ram);
+}
+
+/**
+ * A car has hit something else in the street, and weighs what it weighs (see PLOUGH). What breaks it goes through. What
+ * doesn't, it takes with it: they go on together, at what's left between the two of them, the other slewed round.
+ */
+function ploughs(sim: Works, i: number, j: number, point: Readonly<Vec3>, broke: boolean): void {
+	const props = sim.props as Props;
+	const mass = props.mass(i);
+	const other = props.mass(j);
+	const share = mass / (mass + other);
+	if (broke && mass >= PLOUGH.over * other) props.carriesOn(i, share);
+	const way = props.wentWay(i, { x: 0, y: 0, z: 0 });
+	const speed = maths.hypot(way.x, way.z);
+	if (speed < LANDS.from || !props.pushed(j)) return;
+	const x = way.x / speed;
+	const z = way.z / speed;
+	if (!broke) props.carriesOn(i, share);
+	props.nudge(j, x, z, speed * share);
+	const at = props.position(j);
+	const { x: hx, z: hz } = props.half(j);
+	const off = (point.z - at.z) * x - (point.x - at.x) * z;
+	props.slew(j, ((off * speed * share * 3) / (hx * hx + hz * hz)) * PLOUGH.slews);
 }
 
 /** What a prop is touching, as the physics step left it (its colliders). */
@@ -569,11 +687,13 @@ function missileHit(
 	const facing = forwardOf(victim);
 	const front = -(dir.x * facing.x + dir.z * facing.z) > 0.17;
 	const guarded = front && victim.grounded && (victim.action.kind === "guard" || victim.action.kind === "blockstun");
-	victim.hitStop = 7;
 	// Both are held on the contact. Then something light springs back off them, and something heavy goes on through.
 	const mass = props.mass(i);
-	const weighs = mass / (mass + THROW.stand * (guarded ? THROW.braced : 1));
-	const keeps = weighs * (THROW.roll + THROW.bounce) - THROW.bounce;
+	const theirs = THROW.stand * (guarded ? THROW.braced : 1);
+	const weighs = (mass * mass) / (mass * mass + theirs * theirs);
+	victim.hitStop = Math.round(range(THROW.held, weighs));
+	// (With somebody at the wheel, they've their foot on the brake.)
+	const keeps = (weighs * (THROW.roll + THROW.bounce) - THROW.bounce) * (thrower ? 1 : GETAWAY.hits.brakes);
 	// (Not straight back, but off to the side of them it's on: whoever threw it is coming in after it.)
 	const side = (at.x - victim.pos.x) * dir.z - (at.z - victim.pos.z) * dir.x < 0 ? -1 : 1;
 	const [c, s] = keeps < 0 ? [maths.cos(THROW.aside), maths.sin(THROW.aside) * side] : [1, 0];
@@ -582,13 +702,14 @@ function missileHit(
 		y: THROW.hop * (1 - weighs),
 		z: (v.z * c + v.x * s) * keeps,
 	};
-	props.struck(i, on, after, ctx.tick + victim.hitStop + 1);
+	props.struck(i, on, after, ctx.tick + victim.hitStop + 1, Math.max(THROW.spin, keeps));
 	if (guarded) {
 		// Blocked: some gets through, and a shove.
 		chip(victim, damage * DAMAGE.chip * (ctx.damageScale ?? 1));
 		setAction(victim, "blockstun", 16);
-		victim.vel.x = dir.x * 3;
-		victim.vel.z = dir.z * 3;
+		const back = range(THROW.shove, weighs);
+		victim.vel.x = dir.x * back;
+		victim.vel.z = dir.z * back;
 		wearGuard(victim, damage / units(1), ctx.tick);
 		ctx.events.push({
 			type: "block",
@@ -655,5 +776,5 @@ function missileHit(
 	});
 	// Light things break on the hit; heavy ones dent.
 	const hit = props.hit(i, point, { x: 0, y: 0, z: 0 }, units(spec.breaks === "smash" ? 1.5 : 0.75));
-	propWasHit(sim, i, point, strength, hit, thrower ? thrower.index : null);
+	propWasHit(sim, i, point, strength, hit, thrower ? thrower.index : null, undefined, !guarded && mass >= PLOUGH.mass);
 }

@@ -102,9 +102,9 @@ describe("a fight written down", () => {
 	});
 
 	it("is known not to have come out the same, where it didn't", { timeout: WHOLE_ROUNDS }, async () => {
-		const was = await tape(1);
+		const was = await tape(4);
 		const r = was.rounds[0] as Tape["rounds"][0];
-		// (A second of what one of them pressed left out, half way through. A single press can be one that came to nothing.)
+		// (A second of what one of them pressed left out, half way through. A single press can be one that came to nothing; so can a second's, of someone who's lying there.)
 		const from = Math.round(r.log.length / 2);
 		const log = r.log.map((p, t): InputPair => (t >= from && t < from + 60 ? [p[0], NEUTRAL] : p));
 		expect(await holds({ ...was, rounds: [{ ...r, log }] })).toBe(false);

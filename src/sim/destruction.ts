@@ -550,10 +550,14 @@ function frameFor(s: StructureDef): Frame {
 	return frame;
 }
 
-/** How a blow goes for a post (see `Destruction.smash`): it breaks at once; and which it is, if it's more of the same one. */
+/**
+ * How a blow goes for a post (see `Destruction.smash`): it breaks at once; and which it is, if it's more of the same one.
+ * (`level`: how near its height a floor has to be to go too, metres, if that's not to go by the hole.)
+ */
 export interface Smashing {
 	outright?: boolean;
 	same?: number;
+	level?: number;
 }
 
 /** Chunks that have lost their support and are about to come down together, at tick `due`. */
@@ -956,11 +960,12 @@ export class Destruction {
 	 * A post only cracks, unless it's `outright` (see SMASH.postHolds); and
 	 * what keeps coming at it (a thing in flight) is all one blow: `same`.
 	 */
-	smash(point: Vec3, dir: Vec3, speed: number, rng: Rng, hole?: number, { same, outright }: Smashing = {}): number {
+	smash(point: Vec3, dir: Vec3, speed: number, rng: Rng, hole?: number, how: Smashing = {}): number {
 		this.loosened.length = 0;
 		this.outer = 0;
 		this.broken.clear();
 		this.cracks = false;
+		const { same, outright } = how;
 		this.blow = same === undefined ? ++this.blows : -1 - same;
 		const holds = !outright && hole === undefined && speed < SMASH.postHolds.speed;
 		if (speed < SMASH.breakSpeed) return 0;
@@ -968,6 +973,8 @@ export class Destruction {
 		const radius = hole ?? SMASH.radius[0] + (SMASH.radius[1] - SMASH.radius[0]) * k;
 		const len = maths.hypot(dir.x, dir.y, dir.z) || 1;
 		const level = radius * (0.35 + 0.65 * Math.abs(dir.y / len));
+		const inTheWay = ({ center, half }: Readonly<ChunkDef>, d: number): boolean =>
+			how.level === undefined ? d <= level : d <= radius && Math.abs(center.y - point.y) - half.y <= how.level;
 		const fly = speed * SMASH.carry;
 		let broke = 0;
 		this.flung.clear();
@@ -988,7 +995,8 @@ export class Destruction {
 					}
 					continue;
 				}
-				if (boxDistance(c.def, point) > (underfoot(c.def.kind) ? level : radius)) continue;
+				const d = boxDistance(c.def, point);
+				if (underfoot(c.def.kind) ? !inTheWay(c.def, d) : d > radius) continue;
 				this.note(c.def, s);
 				if (holds && this.holds(i, s)) continue;
 				if (c.state === INTACT) broke++;

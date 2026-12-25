@@ -164,7 +164,7 @@ export class Choreography {
 	private t = 0;
 	/** The actor has been doing something other than standing since its act began. */
 	/** How its walk is going (see `step`). */
-	private readonly walked = { x: 0, z: 0, since: 0, until: 0, side: 1 };
+	private readonly walked = { x: 0, z: 0, since: 0, until: 0, side: 1, tries: 0 };
 	/** How long they've been on their feet with something held up at them (ticks). */
 	private held = 0;
 	private left = false;
@@ -384,6 +384,7 @@ export class Choreography {
 		this.held = 0;
 		this.walked.since = 0;
 		this.walked.until = 0;
+		this.walked.tries = 0;
 		this.pressed = false;
 		this.dodged = false;
 		this.beatTick = this.tick;
@@ -564,18 +565,20 @@ export class Choreography {
 	/** A step of a walk that way: or, having got nowhere for a while (a wreck, a post), off to one side for a bit, and then to the other. */
 	private step(self: Readonly<FighterState>, x: number, z: number): InputFrame {
 		const w = this.walked;
+		if (this.t < w.since) w.until = 0;
 		// (Where it was at the start of the walk, and every so often after.)
 		if (w.since === 0 || this.t < w.since || this.t - w.since >= ROUND.look) {
 			if (w.since > 0 && this.t > w.since && maths.hypot(self.pos.x - w.x, self.pos.z - w.z) < ROUND.least) {
 				// (To the other side only if it's going round this one that has got it nowhere.)
 				if (this.t < w.until) w.side = -w.side;
-				w.until = this.t + ROUND.go;
+				// (And further each time: a car's a good way round, and it came straight back to where it had been stopped.)
+				w.until = this.t + ROUND.go * ++w.tries;
 			}
 			w.x = self.pos.x;
 			w.z = self.pos.z;
 			w.since = this.t;
 		}
-		if (this.t >= w.until || w.until > this.t + ROUND.go) return makeInput(x, z, 0);
+		if (this.t >= w.until) return makeInput(x, z, 0);
 		return makeInput(0.35 * x - 0.94 * z * w.side, 0.35 * z + 0.94 * x * w.side, 0);
 	}
 

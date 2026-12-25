@@ -51,7 +51,7 @@ export function incoming(f: Readonly<FighterState>, props: Readonly<Props>): Inc
 		// (Whichever way up it may be by then. But what's thrown flat stays flat.)
 		const { y: hy, z: hz } = props.half(i);
 		const thick = spec.shield ? hy : maths.hypot(hy, hz);
-		const up = p.y + v.y * t + 0.5 * WORLD_GRAVITY * t * t - f.pos.y;
+		const up = p.y + v.y * t + 0.5 * WORLD_GRAVITY * (spec.falls ?? 1) * t * t - f.pos.y;
 		const light = props.mass(i) <= CATCH.mass;
 		return {
 			prop: i,
