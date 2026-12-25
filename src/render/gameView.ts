@@ -64,6 +64,8 @@ import { InPicture } from "./inPicture";
 import { JetView } from "./jetView";
 import { type LightName, lightNamed, look, muted } from "./look";
 import { nextFrame } from "./nextFrame";
+import { carsIn } from "./oneTake";
+import { NOTHING_SAVED, type Saving } from "./optimiser";
 import { INKS } from "./outline";
 import { PhysicsDebugView } from "./physicsDebugView";
 import { PropView } from "./propView";
@@ -226,8 +228,8 @@ export class GameView {
 	outlines = false;
 	/** How hot the fight is (0..1): what a blow does to the street under it grows with it (see HEAT, and `stir`). */
 	heat = 0;
-	/** How much of the player's bullet time there is just now, 0..1 (see `SlowMotion.bullet`). */
-	bullet = 0;
+	/** How much of the player's bullet time there is just now, 0..1 (see `SlowMotion.slowed`). */
+	slowed = 0;
 	/** How long there has been a helicopter over the fight (s; null: there's none): see `Answer.air`. */
 	overhead: number | null = null;
 	readonly helicopter = new HelicopterView();
@@ -425,7 +427,7 @@ export class GameView {
 		const haze = fogNode(lk);
 		view.fog = haze;
 		if (haze) view.scene.fogNode = haze.node;
-		if (lk.grade) view.grade = new Grade(renderer, view.scene, view.camera, lk.grade);
+		if (lk.grade) view.grade = new Grade(renderer, view.scene, view.camera, view.sun, lk.grade);
 		view.setQuality(options.quality ?? QUALITIES.high);
 		view.resize(container.clientWidth, container.clientHeight);
 		return view;
@@ -803,8 +805,14 @@ export class GameView {
 		return this.effects.shake.amount;
 	}
 
+	/** A film shot in one steady take: nothing shakes it, nor its lens. */
+	private get steady(): boolean {
+		return this.directing && this.director.cutting.oneTake === true;
+	}
+
 	/** The lens jolted by the biggest moments, if they're in the picture and near enough (see shake.ts). */
 	private joltLens(events: readonly SimEvent[]): void {
+		if (this.steady) return;
 		for (const e of events) {
 			const big = joltOf(e);
 			if (!big) continue;
@@ -1508,6 +1516,7 @@ export class GameView {
 		fog.near = l.fog.near;
 		fog.far = l.fog.far;
 		this.fog?.relight(l);
+		this.grade?.relight(l);
 		this.fill.color.setHex(l.fill.sky);
 		this.fill.groundColor.setHex(l.fill.ground);
 		this.fill.intensity = l.fill.intensity;
@@ -1680,7 +1689,26 @@ export class GameView {
 	/** As many pixels to the page's own as the graphics setting draws in a window this size (a film's: one). */
 	private sharpen(): void {
 		if (this.heldSize || this.width <= 0) return;
-		this.renderer.setPixelRatio(pixelRatioFor(this.quality, this.width, this.height, window.devicePixelRatio || 1));
+		const screen = window.devicePixelRatio || 1;
+		this.renderer.setPixelRatio(pixelRatioFor(this.quality, this.width, this.height, screen, this.shared));
+	}
+
+	/** What's given up for the sake of the frames (see `Optimiser`), from the next one drawn on. */
+	saving: Saving = NOTHING_SAVED;
+	/** The share of its pixels it's drawn at now. */
+	private shared = 1;
+
+	/**
+	 * Go by `saving`, before anything of a frame is drawn: another size empties the canvas, and done after, that frame
+	 * would have been a black one. Nothing's built for any of it.
+	 */
+	private save(): void {
+		const { share, spare } = this.saving;
+		// (Only by day and in the dry, when there's next to nothing in a puddle but the sky. That, it has anyway.)
+		this.grade?.mirrorRests(spare && this.weather.wet === 0 && this.weather.lamps === 0);
+		if (share === this.shared) return;
+		this.shared = share;
+		this.sharpen();
 	}
 
 	/** Held at a size of its own (a film being made): the page's size is ignored until let go. */
@@ -1792,6 +1820,7 @@ export class GameView {
 		draw = true,
 	): void {
 		const t0 = performance.now();
+		this.save();
 		this.letGo(sim, realDt);
 		// (The biggest blows are held still to be seen: the shake waits. And no numbers over any of them till the colour's back.)
 		const { still, drained } = this.impact;
@@ -1910,7 +1939,10 @@ export class GameView {
 			this.lost[i] = this.hiddenFor[i] > UNSEEN || walled(i);
 		}
 		runSignals((sim.tick + alpha) / TICK_RATE);
-		if (this.props) Object.assign(this.props, { getaway: sim.getaway, flashes: this.flashes });
+		if (this.props) {
+			const sparing = this.saving.spare;
+			Object.assign(this.props, { getaway: sim.getaway, flashes: this.flashes, sparing });
+		}
 		this.props?.update(alpha, dt, this.terrain, this.fighters);
 		// (After the things in the street: one of them's sitting in one.)
 		this.crowdView.update(this.terrain, dt, this.crowdFrame(sim));
@@ -1951,6 +1983,7 @@ export class GameView {
 			if (f) f.rig.worldPosition("chest", this.scratch);
 			near.value.set(this.scratch.x, this.scratch.y, this.scratch.z, f ? 1 : 0);
 		}
+		if (this.steady) this.effects.shake.amount = 0;
 		this.effects.update(dt, realDt, this.camera);
 		this.struck(sim);
 		this.shockwaves.update(dt);
@@ -1985,8 +2018,8 @@ export class GameView {
 		const t3 = performance.now();
 		this.sky?.follow(this.camera);
 		this.splashes.update(this.camera.position, this.camera.getWorldDirection(this.scratch));
-		this.grade?.step(realDt);
-		this.grade?.slowed(this.bullet);
+		this.grade?.step(realDt, dt);
+		this.grade?.slowed(this.slowed);
 		this.grade?.jolted(this.jolt.fringe, this.jolt.lift);
 		this.jolt.flashes = this.flashes;
 		this.jolt.update(realDt);
@@ -2114,6 +2147,7 @@ export class GameView {
 			}),
 		);
 		this.blockerCount = n;
+		if (this.steady) this.director.rig.cars = carsIn(sim.props, this.propBoxes);
 		const height = (i: number) => {
 			const def = sim.fighters[i]?.def;
 			return def ? 2 * centreOffset(def) : 1.8;

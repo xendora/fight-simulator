@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it } from "vitest";
 import { DIFFICULTIES } from "../src/content/ai";
 import { testArena } from "../src/content/arena";
-import { BULLET, bulletNote, bulletSaid, bulletTicks } from "../src/content/bulletTime";
+import { BULLET_TIME, bulletNote, bulletSaid, bulletTicks } from "../src/content/bulletTime";
 import { levelAfter } from "../src/content/levels";
 import type { SimEvent } from "../src/sim/events";
 import { setAction, superParts } from "../src/sim/fighter";
@@ -9,7 +9,7 @@ import { Button, makeInput, NEUTRAL } from "../src/sim/input";
 import { type Rules, Sim } from "../src/sim/sim";
 import { SlowMotion } from "../src/slowmo";
 
-/** Bullet time (see BULLET): the player's alone, for a part of the meter, and less of it with every level. */
+/** Bullet time (see BULLET_TIME): the player's alone, for a part of the meter, and less of it with every level. */
 
 const sims: Sim[] = [];
 afterEach(() => {
@@ -64,7 +64,7 @@ describe("bullet time in a fight", () => {
 
 	it("rests before the next, and says so; and with no part of the meter, that", async () => {
 		const sim = await fight(24);
-		expect(run(sim, 24 + BULLET.rest - 10, (t) => t === 0 || t === 60).refused).toEqual(["slow resting"]);
+		expect(run(sim, 24 + BULLET_TIME.rest - 10, (t) => t === 0 || t === 60).refused).toEqual(["slow resting"]);
 		run(sim, 20, () => false);
 		sim.fighters[0].super = 0.3;
 		const none = run(sim, 5, (t) => t === 0);
@@ -120,9 +120,9 @@ describe("the clock", () => {
 		expect(slow.scale).toBe(1);
 		slow.advance(TICK);
 		expect(slow.scale).toBeLessThan(1);
-		expect(slow.scale).toBeGreaterThan(BULLET.scale);
+		expect(slow.scale).toBeGreaterThan(BULLET_TIME.scale);
 		for (let t = 0; t < 20; t++) slow.advance(TICK);
-		expect(slow.scale).toBeCloseTo(BULLET.scale);
+		expect(slow.scale).toBeCloseTo(BULLET_TIME.scale);
 		slow.watch([said(false)]);
 		for (let t = 0; t < 20; t++) slow.advance(TICK);
 		expect(slow.scale).toBe(1);
@@ -133,7 +133,7 @@ describe("the clock", () => {
 		slow.watch([said(true)]);
 		for (let t = 0; t < 20; t++) slow.advance(TICK);
 		slow.knockout(false);
-		expect(slow.scale).toBeLessThan(BULLET.scale);
+		expect(slow.scale).toBeLessThan(BULLET_TIME.scale);
 		slow.reset();
 		expect(slow.scale).toBe(1);
 	});

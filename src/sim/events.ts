@@ -366,7 +366,7 @@ export type SimEvent =
 			left: number;
 			prop?: number;
 	  }
-	/** Bullet time, begun or over (see BULLET): the clock goes by this (`SlowMotion`). */
+	/** Bullet time, begun or over (see BULLET_TIME): the clock goes by this (`SlowMotion`). */
 	| { type: "bulletTime"; tick: number; who: 0 | 1; on: boolean }
 	/** Started a stomp in the air. */
 	| { type: "stomp"; tick: number; who: 0 | 1 }

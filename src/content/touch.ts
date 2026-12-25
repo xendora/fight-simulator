@@ -23,7 +23,7 @@ export type ThumbButton = ButtonName | "Break" | "Hurl";
  *
  * Tear, the hero's own power, bullet time, Break and Hurl are in the order they have under a health bar, and Hurl's
  * beside Grab, which is where the thumb is when it's wanted. (Where there's no bullet time, there's no button for it:
- * see `BULLET`.) Only Tear, close in to the side, is up where a combo's written on the smallest phones: anything else
+ * see `BULLET_TIME`.) Only Tear, close in to the side, is up where a combo's written on the smallest phones: anything else
  * that high pushes that over into the score. It's a tight fit, worked out to a quarter of a pixel by all that
  * tests/touch.test.ts and e2e/touch.spec.ts ask: there's no room for another out here.
  */

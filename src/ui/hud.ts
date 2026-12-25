@@ -1,6 +1,6 @@
 import type { App } from "../app";
 import { CUES } from "../audio/cues";
-import { BULLET, bulletBudget, LAST_BULLET } from "../content/bulletTime";
+import { BULLET_TIME, bulletBudget, LAST_BULLET } from "../content/bulletTime";
 import { DAMAGE } from "../content/damage";
 import { type FighterDef, fighterHeight, type Moveset } from "../content/fighters";
 import { BURST, GUARD } from "../content/flow";
@@ -480,7 +480,7 @@ export class Hud {
 		const all: readonly (readonly [rest: number, total: number, doing: boolean, fill: number, pays?: boolean])[] = [
 			[f.tearRest, TEAR.rest, kind === "tear", 1, parts >= costs.tear],
 			[f.clapRest, GATHER.rest, isOwnPower(kind), 1, parts >= costs.clap],
-			[f.slowRest, BULLET.rest, f.slowLeft > 0, filled(costs.slow)],
+			[f.slowRest, BULLET_TIME.rest, f.slowLeft > 0, filled(costs.slow)],
 			[f.burstRest, BURST.rest, kind === "burst", filled(costs.burst)],
 			[f.superRest, SUPER_HURL.rest, kind === "superHurl", filled(costs.hurl)],
 		];

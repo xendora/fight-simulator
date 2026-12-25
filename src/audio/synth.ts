@@ -273,7 +273,7 @@ export class Synth {
 		this.burst(to, "bandpass", 2300, 0.28 + 0.2 * strength, 0.055, { q: 0.8 });
 	}
 
-	/** Time slowing down round them, or coming back up to speed (see BULLET): a breath, falling or rising. */
+	/** Time slowing down round them, or coming back up to speed (see BULLET_TIME): a breath, falling or rising. */
 	slowing(v: Voice, on: boolean): void {
 		const to = this.at(v);
 		this.tone(to, "sine", on ? 190 : 62, on ? 55 : 170, 0.22, on ? 0.6 : 0.3);

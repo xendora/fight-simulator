@@ -10,7 +10,7 @@ import { atLeast, levelNumber } from "./levels";
  * does, and what's learned about when to press holds good once there's no more bullet time. The AI sees as late as ever,
  * in ticks: it's only the player who has more time to think.
  */
-export const BULLET = {
+export const BULLET_TIME = {
 	/** How fast the fight goes meanwhile. */
 	scale: 0.4,
 	/** Real seconds that one part of the meter buys, by level. */
@@ -28,15 +28,16 @@ export const BULLET = {
 export const LAST_BULLET: Difficulty = "normal";
 
 /** Ticks of the fight that one part buys on this level (0: there's no bullet time on it). */
-export const bulletTicks = (level: Difficulty): number => Math.round((BULLET.seconds[level] ?? 0) * BULLET.scale * 60);
+export const bulletTicks = (level: Difficulty): number =>
+	Math.round((BULLET_TIME.seconds[level] ?? 0) * BULLET_TIME.scale * 60);
 
 const lasts = (level: Difficulty): string => {
-	const s = BULLET.seconds[level] ?? 0;
+	const s = BULLET_TIME.seconds[level] ?? 0;
 	return `${s} second${s === 1 ? "" : "s"}`;
 };
 
 /** The most and the least that a part of the meter buys: "3 seconds to 1". */
-export const bulletBudget = (): string => `${lasts("gentle")} to ${BULLET.seconds[LAST_BULLET]}`;
+export const bulletBudget = (): string => `${lasts("gentle")} to ${BULLET_TIME.seconds[LAST_BULLET]}`;
 
 /** What the select screen says of it for a level. `ends`: there's none, which is said so that it's seen. */
 export function bulletNote(level: Difficulty): { text: string; ends: boolean } {

@@ -24,7 +24,7 @@ export const POWERS: readonly { id: string; name: string; icon: string }[] = [
 	},
 	{ id: "clap", name: "", icon: "" },
 	{
-		// A clock, and the time it takes going by. (Only where there is any: see BULLET.)
+		// A clock, and the time it takes going by. (Only where there is any: see BULLET_TIME.)
 		id: "slow",
 		name: "Slow",
 		icon: `<circle cx="14" cy="12" r="8.2"/><path d="M14 7.2V12l3.4 2.2M1 7.5h3.2M.8 12h2.4M1 16.5h3.2"/>`,

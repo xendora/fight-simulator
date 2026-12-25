@@ -52,7 +52,7 @@ export function hurlReady(sim: Sim, who: 0 | 1): boolean {
 	return (sim.rules.freeSuper === true || me.super >= 1) && sim.tick >= me.superRest;
 }
 
-/** Is there bullet time to be had, this moment (only ever the first player's: see BULLET)? */
+/** Is there bullet time to be had, this moment (only ever the first player's: see BULLET_TIME)? */
 export function bulletReady(sim: Sim, who: 0 | 1): boolean {
 	const me = sim.fighters[who];
 	if (!sim.rules.bulletTime || who !== 0 || me.slowLeft > 0 || sim.tick < me.slowRest) return false;

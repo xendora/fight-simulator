@@ -22,13 +22,14 @@ import {
 	vec4,
 } from "three/tsl";
 import * as THREE from "three/webgpu";
-import { BULLET } from "../content/bulletTime";
+import { BULLET_TIME } from "../content/bulletTime";
 import type { Smear } from "../content/fighters";
 import { OUTLINES } from "../content/outlines";
 import { CONTACT, contactShade, Eye, lightLeft, seenPast } from "./contactShade";
 import { FIGHTER } from "./fighterLight";
 import type { HalfPass } from "./halfPass";
-import { type Look, look } from "./look";
+import { Haze } from "./haze";
+import { type Light, type Look, look } from "./look";
 import { givenBack, wetMirror } from "./wetMirror";
 
 type GradeSettings = NonNullable<Look["grade"]>;
@@ -114,6 +115,11 @@ export class Grade {
 	/** What a wet street gives back (see wetMirror.ts), and how much of it there is (0..1: a uniform). */
 	private readonly mirror: HalfPass;
 	readonly mirrored: { value: number };
+	/** The sun and the lamps in the haze (see haze.ts), and how much of it there is (0..1: a uniform). */
+	private readonly haze: Haze;
+	readonly hazed: { value: number };
+	/** 0 while that isn't worked out at all (`mirrorRests`). */
+	private readonly mirroring: { value: number };
 	/** How strong the grain is (a uniform: the graphics setting can turn it down). */
 	private readonly grain: { value: number };
 	/** The edges' darkening after a heavy blow, 0..1: it dies away by itself (`step`). */
@@ -145,6 +151,7 @@ export class Grade {
 		private readonly renderer: THREE.WebGPURenderer,
 		scene: THREE.Scene,
 		camera: THREE.PerspectiveCamera,
+		sun: THREE.DirectionalLight,
 		g: GradeSettings,
 	) {
 		const scenePass = pass(scene, camera, { samples: SMOOTHED });
@@ -206,13 +213,22 @@ export class Grade {
 		// And what a wet street gives back there, in the place of so much of its own.
 		const mirrored = uniform(1);
 		this.mirrored = mirrored;
+		const mirroring = uniform(1);
+		this.mirroring = mirroring;
 		const back = Fn(() =>
 			givenBack(this.mirror, color.sample(uv()).a, uv(), eye.point(uv(), eye.away(depth.sample(uv()).r)), eye),
 		)()
-			.mul(mirrored)
+			.mul(mirrored.mul(mirroring))
 			.toVar();
 		type Lit = (own: THREE.Node<"vec3">) => THREE.Node<"vec3">;
-		const inPlace: Lit = (own) => own.mul(left).mul(float(1).sub(back.a)).add(back.rgb);
+		// And in front of all that, the light in the haze.
+		this.haze = new Haze(depth, eye, sun, look());
+		const hazed = uniform(1);
+		this.hazed = hazed;
+		const air = Fn(() => this.haze.before(color.sample(uv()).a))()
+			.mul(hazed)
+			.toVar();
+		const inPlace: Lit = (own) => this.haze.through(own.mul(left).mul(float(1).sub(back.a)).add(back.rgb), air);
 
 		/** `lit`: the scene's own light there, with what's laid over it. */
 		const finish = (linear: THREE.Node<"vec3">, lit: Lit) => {
@@ -386,15 +402,27 @@ export class Grade {
 		this.lined.value = on ? 1 : 0;
 	}
 
-	/** Bullet time, as much as there is of it (0..1: see BULLET): some of the colour goes, and the edges close in. */
+	/** Bullet time, as much as there is of it (0..1: see BULLET_TIME): some of the colour goes, and the edges close in. */
 	slowed(much: number): void {
-		this.saturation.value = this.usual.saturation * (1 - (1 - BULLET.colour) * much);
-		this.edge.value = this.usual.vignette * (1 + (BULLET.edges - 1) * much);
+		this.saturation.value = this.usual.saturation * (1 - (1 - BULLET_TIME.colour) * much);
+		this.edge.value = this.usual.vignette * (1 + (BULLET_TIME.edges - 1) * much);
 	}
 
-	/** Ease the blow's darkening back (call each frame, with real seconds: slow motion doesn't draw it out). */
-	step(dt: number): void {
-		this.blow.value *= Math.exp(-6 * dt);
+	/** Leave out what a wet street gives back, and all the work of it (only a uniform, and a pass that isn't drawn). */
+	mirrorRests(rests: boolean): void {
+		this.mirror.resting = rests;
+		this.mirroring.value = rests ? 0 : 1;
+	}
+
+	/** Ease the blow's darkening back, by real seconds (slow motion doesn't draw it out); and the haze drifts on, by the game's. */
+	step(realDt: number, dt: number): void {
+		this.blow.value *= Math.exp(-6 * realDt);
+		this.haze.step(dt);
+	}
+
+	/** See it in another light (only uniforms change). */
+	relight(l: Light): void {
+		this.haze.relight(l);
 	}
 
 	/** Set from the graphics setting: bloom and full grain on the higher ones. */

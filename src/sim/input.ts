@@ -10,7 +10,7 @@ export const Button = {
 	Dodge: 1 << 5,
 	Tear: 1 << 6,
 	Clap: 1 << 7,
-	/** Bullet time (see BULLET). */
+	/** Bullet time (see BULLET_TIME). */
 	Slow: 1 << 8,
 } as const;
 export type ButtonName = keyof typeof Button;

@@ -454,7 +454,7 @@ export interface FighterState {
 	clapRest: number;
 	superRest: number;
 	burstRest: number;
-	/** Bullet time (see BULLET): asked for this tick, ticks of it left, and none before this tick. */
+	/** Bullet time (see BULLET_TIME): asked for this tick, ticks of it left, and none before this tick. */
 	slowAsked: boolean;
 	slowLeft: number;
 	slowRest: number;

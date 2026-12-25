@@ -240,6 +240,13 @@ export class Choreography {
 		});
 	}
 
+	/** The blow that will end this fight has been thrown, and hasn't landed yet. */
+	coming(fighters: readonly Readonly<FighterState>[]): boolean {
+		const beat = this.current;
+		if (!beat || !this.finishing || beat.act.do === "grab" || !this.lastBlow(fighters)) return false;
+		return fighters[beat.who]?.action.kind === "attack" && fighters[1 - beat.who]?.koed === false;
+	}
+
 	/** The blow on its way is the last of the finish's string, if the script wants it to be that one (see `Beat.finish`). */
 	private lastBlow(fighters: readonly Readonly<FighterState>[]): boolean {
 		const beat = this.current;

@@ -1,4 +1,4 @@
-import { BULLET } from "../content/bulletTime";
+import { BULLET_TIME } from "../content/bulletTime";
 import { SUPER } from "../content/grabs";
 import type { SimEvent } from "./events";
 import { type FighterState, spendSuper, superParts } from "./fighter";
@@ -6,7 +6,7 @@ import { refuse } from "./refused";
 import type { Rules } from "./sim";
 
 /**
- * Bullet time (see BULLET), once a tick: asked for by the player (the first fighter, and nobody else), paid for with a
+ * Bullet time (see BULLET_TIME), once a tick: asked for by the player (the first fighter, and nobody else), paid for with a
  * part of the super meter, and over so many ticks later (`Rules.bulletTime`), or as the round is. It changes nothing in
  * the fight but the meter: how slowly it's seen to go is the clock's business, by the events (see `SlowMotion`).
  */
@@ -22,7 +22,7 @@ export function bulletTime(
 	if (me.slowLeft > 0) {
 		me.slowLeft = over ? 0 : me.slowLeft - 1;
 		if (me.slowLeft > 0) return;
-		me.slowRest = ctx.tick + BULLET.rest;
+		me.slowRest = ctx.tick + BULLET_TIME.rest;
 		ctx.events.push({ type: "bulletTime", tick: ctx.tick, who: me.index, on: false });
 		return;
 	}

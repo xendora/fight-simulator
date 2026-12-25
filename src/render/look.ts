@@ -196,6 +196,8 @@ export type Light = Pick<Look, "sky" | "fog" | "fill" | "sun"> & {
 	wet?: number;
 	/** How hard it's raining (left out: not at all). */
 	rain?: number;
+	/** How thick the haze is that the sun and the lamps show in, as a share of its own (left out: all of it; see `HAZE`). */
+	haze?: number;
 };
 /** A place's light: the plain's dusk and the pit's floodlights (a movie's each), or one of the city's (see content/lights.ts). */
 export type LightName = "dusk" | "floodlit" | CityLight;
@@ -224,6 +226,7 @@ const night = (wet: boolean): Record<LookName, Light> => ({
 		exposure: wet ? 1.75 : 1.6,
 		lamps: 1,
 		farWindows: 0.55,
+		haze: wet ? 1.5 : 1.1,
 		wet: wet ? 1 : 0,
 		rain: wet ? 1 : 0,
 	},
@@ -259,6 +262,7 @@ export const LIGHTS: Record<LightName, Record<LookName, Light>> = {
 			lift: 0.1,
 			exposure: 0.88,
 			setts: 0.8,
+			haze: 0.7,
 		},
 		comic: {
 			sky: { zenith: 0x8ab8f0, horizon: 0xc4dcf4, ground: 0x6b5a48, haze: 0xc4dcf4 },
@@ -284,6 +288,7 @@ export const LIGHTS: Record<LightName, Record<LookName, Light>> = {
 			exposure: 1.12,
 			lamps: 0.55,
 			farWindows: 0.7,
+			haze: 0.85,
 		},
 		comic: {
 			sky: { zenith: 0x4a4a80, horizon: 0xf0a070, ground: 0x6b5048, haze: 0xf0a070 },
@@ -308,6 +313,7 @@ export const LIGHTS: Record<LightName, Record<LookName, Light>> = {
 			lift: 0.16,
 			sting: 0.8,
 			exposure: 1.05,
+			haze: 1.4,
 			lamps: 0.3,
 			wet: 1,
 			rain: 1,
@@ -334,6 +340,7 @@ export const LIGHTS: Record<LightName, Record<LookName, Light>> = {
 			glow: 0,
 			edge: 0.22,
 			lift: 0,
+			haze: 0.6,
 		},
 		comic: {
 			sky: { zenith: 0x24212b, horizon: 0x4c4448, ground: 0x6b5548, haze: 0x5a5052 },
@@ -360,6 +367,7 @@ export const LIGHTS: Record<LightName, Record<LookName, Light>> = {
 			lift: 0.14,
 			sting: 0.6,
 			exposure: 1.15,
+			haze: 0.35,
 		},
 		comic: {
 			sky: { zenith: 0x090b14, horizon: 0x181c28, ground: 0x3a2f26, haze: 0x1c2030 },

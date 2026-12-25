@@ -219,7 +219,7 @@ describe("a fight written down", () => {
 		expect(readTape(writeTape(pressed))).toEqual(pressed);
 	});
 
-	it("from before there was bullet time (see BULLET) is read as ever, and has none", () => {
+	it("from before there was bullet time (see BULLET_TIME) is read as ever, and has none", () => {
 		// (Written by the game as it was then: two rounds, with every button gone down and come up.)
 		const read = readTape("3G3QVhereACWK6PKyJhJSrAxGUTj9BtpJaWEMHAuhCe1I--81bT6aVZ4VZY7lGKv2bbyirR1ZOij6BiH0W-J2tJA");
 		if (typeof read === "string") throw new Error(read);
