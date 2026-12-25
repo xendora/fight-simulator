@@ -11,7 +11,7 @@ import { type Gear, gearPainting } from "../content/gear";
 import { paintBody, paintGear } from "../paint/body/make";
 import { type BodySkin, type Hung, less, type Stuff, shares, together, unpacked } from "../paint/body/pack";
 import { painted } from "../paint/easel";
-import { blend, layer, plainSpec, SUIT_CUTS, type SuitSpec, shade, type Worn } from "./heroSuit";
+import { blend, cutOf, drawnOn, layer, plainSpec, type SuitSpec, shade, type Worn } from "./heroSuit";
 import { muted } from "./look";
 import { BODY_LINE, inflated } from "./outline";
 import { onlyShadow, UNSEEN } from "./shadows";
@@ -29,7 +29,9 @@ export function stuffsOf(hero: HeroLook): Record<Exclude<Stuff, "lens">, { spec:
 	const tone = g ?? hero;
 	// (Colours authored for the comic look are muted for this one; the gritty look's own are used as they are.)
 	const own = (c: number, mute = 1) => (g !== undefined ? c : muted(c, mute));
-	const cut = SUIT_CUTS[hero.emblem];
+	const cut = cutOf(hero);
+	const pattern = drawnOn(hero, "body");
+	const metalness = cut.metal;
 	const primary = own(tone.primary);
 	const second = own(tone.secondary);
 	const trim = own(tone.accent, 0.6);
@@ -37,7 +39,7 @@ export function stuffsOf(hero: HeroLook): Record<Exclude<Stuff, "lens">, { spec:
 	const thread = cut.topstitch ? blend(trim, primary, 0.25) : blend(primary, 0xd8d4c8, 0.22);
 	const sewn = { color: thread, strength: cut.topstitch ? 0.9 : 0.6 };
 	const leatherLayer = layer("leather", 4, [0.36, 0.6], 0.12, 0.13, 0.12);
-	const plates = hero.gear?.plates;
+	const iron = hero.gear?.plates ?? hero.suit?.iron;
 	const scarf = own((g ? g.cape?.color : hero.cape?.color) ?? tone.secondary, 1.1);
 	const lined = own((g ? g.cape?.lining : hero.cape?.lining) ?? tone.secondary, 1.1);
 	const cloth = { ...cut.cape, tile: cut.cape.tile * 2 };
@@ -47,6 +49,8 @@ export function stuffsOf(hero: HeroLook): Record<Exclude<Stuff, "lens">, { spec:
 			under: flesh,
 			spec: {
 				...plainSpec(primary, cut.cloth),
+				metalness,
+				pattern,
 				sheen: cut.sheen,
 				panel: { width: cut.panel, color: blend(second, primary, 0.18), layer: cut.panelLayer },
 				pipe: { width: cut.pipe, color: trim },
@@ -60,6 +64,8 @@ export function stuffsOf(hero: HeroLook): Record<Exclude<Stuff, "lens">, { spec:
 			under: shade(primary, 0.5),
 			spec: {
 				...plainSpec(second, cut.cloth),
+				metalness,
+				pattern,
 				sheen: cut.sheen,
 				stitch: sewn,
 				worn: { roughness: 0.95, metalness: 0, amount: 1 },
@@ -74,6 +80,7 @@ export function stuffsOf(hero: HeroLook): Record<Exclude<Stuff, "lens">, { spec:
 			spec: {
 				...plainSpec(second, leatherLayer),
 				metalness: 0.02,
+				pattern,
 				sheen: 0.06,
 				alt: {
 					on: true,
@@ -115,10 +122,10 @@ export function stuffsOf(hero: HeroLook): Record<Exclude<Stuff, "lens">, { spec:
 			under: null,
 			spec: {
 				...plainSpec(
-					plates?.color ?? blend(second, 0x3c4046, 0.35),
-					layer("paint", 5.5, [...(plates?.rough ?? ([0.3, 0.52] as const))], 0.25, 0.14, 0.18),
+					iron?.color ?? blend(second, 0x3c4046, 0.35),
+					layer("paint", 5.5, [...(iron?.rough ?? ([0.3, 0.52] as const))], 0.25, 0.14, 0.18),
 				),
-				metalness: plates?.metal ?? 0.55,
+				metalness: iron?.metal ?? 0.55,
 				sheen: 0.05,
 				worn: { roughness: 0.3, metalness: 0.8, amount: 1 },
 				dirt: 0.9,

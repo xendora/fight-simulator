@@ -1,4 +1,5 @@
 import { expect, type Page, test } from "@playwright/test";
+import { suitById } from "../src/content/suits";
 
 /** With E2E_BUILD set, these run against the built game, whose paintings are kept (see src/paint/studio.ts). */
 const BUILT = Boolean(process.env.E2E_BUILD);
@@ -58,7 +59,7 @@ for (const [look, pictures, again] of [
 }
 
 for (const look of ["comic", "gritty"]) {
-	test(`so is what an opponent wears, once they're to be fought, and it builds no shader (${look} look)`, async ({
+	test(`so is what an opponent wears, and what's on an earned suit, once they're to be fought in, and neither builds a shader (${look} look)`, async ({
 		page,
 	}) => {
 		test.setTimeout(240_000);
@@ -68,16 +69,37 @@ for (const look of ["comic", "gritty"]) {
 		const programs = () => page.evaluate(() => window.__fight?.app.view.shaderPrograms ?? -1);
 		const before = await programs();
 		expect(before).toBeGreaterThan(10);
-		// (One on each hero's body.)
-		const three = ["magpie", "clamp", "heron"];
-		for (const id of three) {
-			await page.evaluate((id) => window.__fight?.app.startMatch(0, "normal", id), id);
+		// (An opponent on each hero's body, and each hero in one of theirs: what they've to be mastered for.)
+		const three = [
+			["magpie", 0, "kestrel-halo"],
+			["clamp", 1, "basalt-monolith"],
+			["heron", 2, "vesper-nocturne"],
+		] as const;
+		const wanted: string[] = [];
+		for (const [id, hero, worn] of three) {
+			const suit = suitById(worn);
+			await page.evaluate(
+				({ id, hero, name, worn }) => {
+					const { app, keeper } = window.__fight ?? {};
+					if (!app || !keeper) throw new Error("game not ready");
+					// (Really theirs: a fight begun has them in what the player's record says they've earned and put on.)
+					keeper.profile.mastery[name] = 1e6;
+					if (!keeper.wear(worn)) throw new Error(`${worn} isn't theirs`);
+					return app.startMatch(hero, "normal", id);
+				},
+				{ id, hero, name: suit?.hero ?? "", worn },
+			);
 			await page.waitForFunction(() => (window.__fight?.app.sim.tick ?? 0) > 20);
-			expect(await page.evaluate(() => window.__fight?.app.view.fighters[1]?.look.gear?.name)).toBe(id);
-			expect(await programs(), id).toBe(before);
+			const on = await page.evaluate(() => {
+				const { fighters } = window.__fight?.app.view ?? { fighters: [] };
+				return [fighters[0]?.look.suit?.pattern, fighters[1]?.look.gear?.name];
+			});
+			expect(on).toEqual([suit?.make?.pattern, id]);
+			expect(await programs(), `${worn} and ${id}`).toBe(before);
+			wanted.push(`pattern ${suit?.make?.pattern}`, `gear ${id}`);
 		}
 		const { soon, here } = await page.evaluate(() => window.__fight?.paintedBy ?? { soon: [], here: ["nothing"] });
-		expect(soon).toEqual(three.map((id) => `gear ${id}`));
+		expect([...soon].sort()).toEqual(wanted.sort());
 		expect(here).toEqual([]);
 		expect(errors).toEqual([]);
 	});

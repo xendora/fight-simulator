@@ -126,7 +126,7 @@ export function lay(p: Plate, around: Field, to: Dressed): Laid {
 					u: u * wide,
 					v: v * high,
 					side: 1,
-					front: 1,
+					part: 0,
 					wear: 0.25 + 0.6 * (1 - Math.min(ru, rv)),
 					alt: -1,
 					tint: [1, 1, 1],
@@ -175,7 +175,7 @@ export function lay(p: Plate, around: Field, to: Dressed): Laid {
 			to.position.push((pos[i * 3] as number) * s, pos[i * 3 + 1] as number, pos[i * 3 + 2] as number);
 			to.normal.push(n[0] * s, n[1], n[2]);
 			to.uv.push(o.u * s, o.v);
-			to.suit.push(o.side, o.front, o.wear, o.alt);
+			to.suit.push(o.side, o.part, o.wear, o.alt);
 			to.tint.push(...o.tint, sky);
 			for (let q = i * 4; q < i * 4 + 4; q++) {
 				const b = held.bone[q] as number;

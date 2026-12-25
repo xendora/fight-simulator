@@ -15,6 +15,12 @@ export const bump = (v: number, w: number): number => {
 	return t > 0 ? t * t : 0;
 };
 
+/** How far apart two angles are (radians). */
+export const apart = (a: number, b: number): number => {
+	const d = Math.abs(a - b) % (Math.PI * 2);
+	return d > Math.PI ? Math.PI * 2 - d : d;
+};
+
 /** From a frame's own coordinates to the body's. */
 export const out = (f: Frame, p: P): P => [
 	f.o[0] + f.x[0] * p[0] + f.y[0] * p[1] + f.z[0] * p[2],

@@ -168,8 +168,9 @@ export function headPiece(form: Form, design: HeadDesign): Piece {
 				o.u = p[0];
 				o.v = p[1];
 				const [along, up] = eyes.at(local(...p));
+				// (An eye has these two for where in it a point is, and no pattern on it: see heroFace.ts.)
 				o.side = along * IN_FACE;
-				o.front = up * IN_FACE;
+				o.part = up * IN_FACE;
 				o.wear = eyes.droop;
 				o.alt = -1;
 			},
@@ -189,7 +190,7 @@ export function headPiece(form: Form, design: HeadDesign): Piece {
 				// (How far down it, from one lip to the other; and how much of its height in the middle it has there.)
 				const high = tall(x);
 				o.side = clamp(0.5 + (lipLine(x) - y) / (MOUTH.slit * Math.max(high, 0.02)), 0, 1);
-				o.front = high;
+				o.part = high;
 				o.alt = 1;
 			},
 		});

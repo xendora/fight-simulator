@@ -14,9 +14,10 @@ import { cutAlong, type Fine, joined, type Lattice, nets, refine, relax, tidy } 
 export interface Paint {
 	u: number;
 	v: number;
-	/** How far round it is to a side panel's middle line, and to its front line. */
+	/** How far round it is to a side panel's middle line. */
 	side: number;
-	front: number;
+	/** Which part of a suit's pattern it's on (see `PARTS` in ../patterns.ts: 0 for none, and it's plain there). */
+	part: number;
 	/** How much it's rubbed (0..1). */
 	wear: number;
 	/** How far inside the second panel (a plate, a grip): less than 0 is outside it. */
@@ -70,7 +71,7 @@ export interface Dressed {
 	position: number[];
 	normal: number[];
 	uv: number[];
-	/** `side`, `front`, `wear` and `alt` (see `Paint`). */
+	/** `side`, `part`, `wear` and `alt` (see `Paint`). */
 	suit: number[];
 	/** The colour it's multiplied by, and how much of the sky it sees. */
 	tint: number[];
@@ -205,7 +206,7 @@ export function dress(piece: Piece, carry: Carry, around: Field, to: Dressed, ms
 			to.position.push(p[0] * s, p[1], p[2]);
 			to.normal.push(nn[0] * s, nn[1], nn[2]);
 			to.uv.push(u * s, o.v);
-			to.suit.push(o.side, o.front, o.wear, o.alt);
+			to.suit.push(o.side, o.part, o.wear, o.alt);
 			to.tint.push(o.tint[0], o.tint[1], o.tint[2], dark);
 			for (let q = i * 4; q < i * 4 + 4; q++) {
 				const b = held4.bone[q] as number;
@@ -218,7 +219,7 @@ export function dress(piece: Piece, carry: Carry, around: Field, to: Dressed, ms
 	};
 	const face = (mat: string, a: number, b: number, c: number) => to.groups.get(mat)?.push(a, b, c, a + 1, c + 1, b + 1);
 	const painted = (l: Layer, p: P, i: number): Paint => {
-		const o: Paint = { u: 0, v: 0, side: 1, front: 1, wear: 0, alt: -1, tint: [1, 1, 1] };
+		const o: Paint = { u: 0, v: 0, side: 1, part: 0, wear: 0, alt: -1, tint: [1, 1, 1] };
 		l.paint(p, nor[i] as P, o);
 		return o;
 	};

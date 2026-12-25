@@ -24,6 +24,7 @@ import { PROP_SPECS, SHOCK } from "../content/props";
 import type { Show } from "../content/scenes";
 import { heatOver } from "../heat";
 import { paintedSoon } from "../paint/easel";
+import { patternPainting } from "../paint/patterns";
 import { activeHitbox, dashing } from "../sim/combat";
 import { type Crowd, onFoot } from "../sim/crowd";
 import { INTACT } from "../sim/destruction";
@@ -1366,7 +1367,10 @@ export class GameView {
 
 	/** Whatever these wear that's only painted once it's wanted (see `paintSoon`): there, or as good as. To wait for before `setSim`. */
 	async dress(fighters: readonly Readonly<FighterDef>[]): Promise<void> {
-		const wanted = fighters.flatMap(({ look: { gear } }) => (gear ? [gearPainting(gear.name)] : []));
+		const wanted = fighters.flatMap(({ look: { gear, suit } }) => [
+			...(gear ? [gearPainting(gear.name)] : []),
+			...(suit ? [patternPainting(suit.pattern)] : []),
+		]);
 		if (wanted.length > 0) await paintedSoon(wanted);
 	}
 
@@ -2052,8 +2056,8 @@ interface Place {
 	walls: WallDents | null;
 }
 
-/** What a hero's view is kept under: their name and their colours (the same hero in another suit is another view). */
+/** What a hero's view is kept under: their name, their colours and what's drawn on them (the same hero in another suit is another view). */
 function heroKey(def: Readonly<FighterDef>): string {
 	const l = def.look;
-	return `${def.name}:${l.primary}:${l.secondary}:${l.accent}:${l.cape?.color ?? ""}:${l.cape?.lining ?? ""}:${l.eyes ?? ""}`;
+	return `${def.name}:${l.suit?.pattern ?? ""}:${l.primary}:${l.secondary}:${l.accent}:${l.cape?.color ?? ""}:${l.cape?.lining ?? ""}:${l.eyes ?? ""}`;
 }

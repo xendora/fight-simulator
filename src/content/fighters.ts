@@ -1,5 +1,6 @@
 import type { Gear } from "./gear";
 import { MOTIONS, type Motion } from "./motion";
+import type { SuitMake } from "./suits";
 
 /** Shapes for the generated chest emblem. */
 export type Emblem = "chevron" | "diamond" | "star";
@@ -49,6 +50,8 @@ export interface HeroLook {
 	cape?: { color: number; lining: number } & CapeCut;
 	/** What they wear over the body they have, if they're one of the ladder's: it's theirs alone (see gear.ts). */
 	gear?: Gear;
+	/** What's drawn on the suit they've got on, and what it's made of, if it's one that's been earned (see suits.ts). */
+	suit?: SuitMake;
 	/**
 	 * A hood over the cowl, in the cloth and colour of their cape (a scarf, for whoever wears one): fuller than the
 	 * head and down round the neck, the masked face set back in it. It's the head's own shape, inside what clearance

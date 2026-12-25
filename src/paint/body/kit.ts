@@ -3,8 +3,9 @@ import { topEdge } from "../../anim/cape";
 import { type HandShape, WRIST } from "../../anim/hands";
 import { clamp, dot, mix, type P, smooth, sub } from "../../anim/points";
 import { BODY } from "../../anim/skeleton";
+import { PARTS, ROUND_TRUNK } from "../patterns";
 import { alongArm, alongLeg } from "./carry";
-import { Clay, cord, egg, type Field, loft, out, type Section, type Shape, WORLD } from "./clay";
+import { apart, Clay, cord, egg, type Field, loft, out, type Section, type Shape, WORLD } from "./clay";
 import { type Brush, type Carry, type Layer, type Paint, type Piece, TURN } from "./dress";
 import { handOf } from "./ends";
 import type { Form } from "./form";
@@ -17,14 +18,9 @@ import { halfLines, lines } from "./skin";
  */
 
 const Q = Math.PI / 2;
-/** Round a limb the texture is laid as if it were this far round (metres). */
+/** Round a limb the texture is laid as if it were this far round (metres: `ROUND_LIMB` in ../patterns.ts goes by it). */
 const ROUND = TURN / (Math.PI * 2);
 
-/** How far apart two angles are (radians). */
-export const apart = (a: number, b: number): number => {
-	const d = Math.abs(a - b) % (Math.PI * 2);
-	return d > Math.PI ? Math.PI * 2 - d : d;
-};
 /** How far round it is from one angle to another, one way or the other. */
 const round = (a: number, from: number): number => {
 	const d = a - from;
@@ -95,8 +91,9 @@ export function kitOf(form: Form): Kit {
 /** Lays the texture on the trunk: round it and up it; between the legs, where it's level, across and from front to back. */
 export function lay(k: Kit, p: P, o: Paint): void {
 	const s = smooth(0.875, 0.835, p[1]) * smooth(0.075, 0.03, p[0]);
-	o.u = k.trunk(p) * 0.15 * (1 - s) + p[0] * 1.25 * s;
+	o.u = k.trunk(p) * ROUND_TRUNK * (1 - s) + p[0] * 1.25 * s;
 	o.v = p[1] + s * Math.min(0, Math.abs(p[2]) - 0.07);
+	o.part = PARTS.trunk;
 }
 
 /** Round the trunk to the side panel's middle: down from under the arm to the hip. */
@@ -116,7 +113,6 @@ export function cloth(k: Kit): Layer[] {
 				lay(k, p, o);
 				// (The side panel: not between the legs, where that angle comes round too.)
 				o.side = p[0] < 0.07 * k.w ? 1 : Math.max(Math.abs(k.trunk(p) - flank(p[1])) * 0.15, p[1] - 1.33);
-				o.front = Math.abs(p[0]);
 				o.wear = 0.12 * smooth(1.36, 1.42, p[1]);
 			},
 		},
@@ -126,6 +122,7 @@ export function cloth(k: Kit): Layer[] {
 			thick: 0,
 			edge: k.onArm,
 			paint: roundArm(k, (_p, _n, o, t, a) => {
+				o.part = PARTS.arm;
 				o.side = apart(a, ARM_SEAM) * 0.045;
 				o.wear = 0.5 * smooth(0.24, 0.29, t) * smooth(0.34, 0.29, t) * smooth(1, 2.2, Math.abs(a));
 			}),
@@ -136,8 +133,8 @@ export function cloth(k: Kit): Layer[] {
 			thick: 0,
 			edge: k.onLeg,
 			paint: roundLeg(k, (_p, _n, o, t, a) => {
+				o.part = PARTS.leg;
 				o.side = apart(a, LEG_SEAM) * 0.075;
-				o.front = apart(a, 0) * 0.075;
 				o.wear = 0.6 * smooth(0.38, 0.41, t) * smooth(0.46, 0.43, t) * smooth(1.1, 0.2, Math.abs(a));
 			}),
 		},

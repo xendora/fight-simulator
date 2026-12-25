@@ -25,8 +25,8 @@ import * as THREE from "three/webgpu";
 import type { Smear } from "../content/fighters";
 import { OUTLINES } from "../content/outlines";
 import { CONTACT, contactShade, Eye, lightLeft, seenPast } from "./contactShade";
+import { FIGHTER } from "./fighterLight";
 import type { HalfPass } from "./halfPass";
-import { FIGHTER } from "./heroRig";
 import { type Look, look } from "./look";
 import { givenBack, wetMirror } from "./wetMirror";
 

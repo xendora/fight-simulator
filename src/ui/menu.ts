@@ -37,6 +37,7 @@ import { BACK, CROSS, DPAD, PAD_BACK, PAD_PICK, padPicture, START, STICK } from 
 import { canBuzz } from "../input/rumble";
 import { touchOnly } from "../input/touchScreen";
 import { paintSoon } from "../paint/easel";
+import { patternPainting } from "../paint/patterns";
 import { fightOn, isHeld, nextUp, toOpen } from "../progress/block";
 import type { Keeper } from "../progress/keeper";
 import { browserStore, exportCode, importCode, readSetting, writeSetting } from "../progress/profile";
@@ -469,11 +470,7 @@ export class Menu {
 		// (Gone from the keys, a key pressed isn't one being set.)
 		if (screen !== "keys") this.waiting = null;
 		if (screen !== "title") this.titleNote = "";
-		// (Whoever they're about to meet is dressed while they look round: the one that's next, and then the rest.)
-		if (screen === "block" && this.keeper) {
-			const first = this.pickedPlace(this.keeper).owner?.id;
-			paintSoon([...(first ? [first] : []), ...GEAR_NAMES.filter((name) => name !== first)].map(gearPainting));
-		}
+		if (this.keeper) paintSoon(this.wantedSoon(screen, this.keeper));
 		this.screen = screen;
 		this.namedAt = keysVersion;
 		this.deafUntil = 0;
@@ -499,6 +496,18 @@ export class Menu {
 		const more = () => body.classList.toggle("more", this.unread(body, 1) > READ.end);
 		body.addEventListener("scroll", more, { passive: true });
 		more();
+	}
+
+	/**
+	 * What's to be painted while they look round, so that no fight has to wait for it: whatever whoever they're about to
+	 * meet wears (whoever's next, and with the map up then all the rest), and what's drawn on the suits they have on.
+	 */
+	private wantedSoon(screen: Screen, keeper: Keeper): string[] {
+		const map = screen === "block";
+		const next = map ? this.pickedPlace(keeper).owner?.id : screen === "daily" ? keeper.daily.opponent.id : null;
+		const met = [...GEAR_NAMES.filter((name) => name === next), ...GEAR_NAMES.filter((name) => map && name !== next)];
+		const worn = [...this.app.suits.values()].flatMap(({ make }) => (make ? [patternPainting(make.pattern)] : []));
+		return [...met.map(gearPainting), ...worn];
 	}
 
 	/** The pause button's there with no menu up and the screen in hand. */

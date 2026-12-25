@@ -112,7 +112,7 @@ export class FighterView {
 					tone?.lining ?? cape.lining,
 					tone !== null,
 					{ width, length },
-					{ emblem: state.def.look.emblem, wear: this.rig.wearNode, side: this.rig.side },
+					{ of: state.def.look, length: cape.length, who: this.rig.who },
 				);
 				this.loose.push(view.mesh);
 				return view;

@@ -13,7 +13,8 @@ export interface Ask {
 }
 
 /**
- * Things drawn alike: by one shader, told of each what's its own (the buildings' walls: see `facade.ts`).
+ * Things drawn alike: by one shader, told of each what's its own (the buildings' walls: see `facade.ts`; and all that a
+ * fighter wears: `suitMaterial`).
  *
  * Three.js writes a shader out once for every set of nodes it's given, and however alike two buildings are, two sets
  * are written twice. (It was the longest thing left of the wait before the first fight: the walls of fourteen
@@ -23,7 +24,7 @@ export interface Ask {
  * given that one's.
  *
  * So nothing may differ from one to the next but what's asked for so. `tests/walls.test.ts` writes out every building's
- * walls by themselves, and compares.
+ * walls by themselves, and compares, and `tests/suits.test.ts` every suit.
  */
 export class Alike<T, M extends Record<keyof M, THREE.NodeMaterial>> {
 	/** The first one's materials, whose nodes are everybody's. */
@@ -32,8 +33,8 @@ export class Alike<T, M extends Record<keyof M, THREE.NodeMaterial>> {
 	private readonly asked: { value: Value }[] = [];
 	private whose: readonly Value[] | null = null;
 	/** Nothing, added to a colour: it's what has the nodes told, as each mesh is drawn. */
-	private readonly told = uniform(0).onObjectUpdate(({ object }) => {
-		const material = (object as THREE.Mesh | undefined)?.material as THREE.Material | undefined;
+	private readonly told = uniform(0).onObjectUpdate(({ material }) => {
+		// (The one it's being drawn in: a body is one mesh in several of them.)
 		const own = material?.userData.own as readonly Value[] | undefined;
 		if (own && own !== this.whose) {
 			this.whose = own;

@@ -1,10 +1,12 @@
 import { cityArena } from "../content/city";
 import type { Emblem } from "../content/fighters";
 import { GEAR_NAMES, gearPainting } from "../content/gear";
+import { SUITS } from "../content/suits";
 import { paintBody, paintGear } from "./body/make";
 import { paintWallDetail, paintWallFracture } from "./concrete";
 import { paintFabrics } from "./fabrics";
 import { paintInsets } from "./insets";
+import { paintPattern, patternPainting } from "./patterns";
 import type { Picture } from "./picture";
 import { paintRubble } from "./rubble";
 import { paintMask } from "./street";
@@ -36,6 +38,9 @@ export const CATALOGUE: ReadonlyMap<string, Painting> = new Map<string, Painting
 		{ paint: () => paintBody(e) },
 	]),
 	...GEAR_NAMES.map((name): [string, Painting] => [gearPainting(name), { paint: () => paintGear(name) }]),
+	...SUITS.flatMap(({ make }): [string, Painting][] =>
+		make ? [[patternPainting(make.pattern), { paint: () => paintPattern(make.pattern) }]] : [],
+	),
 	["rubble", { paint: paintRubble }],
 	["fabrics", { paint: paintFabrics }],
 	["wall detail", { paint: paintWallDetail }],

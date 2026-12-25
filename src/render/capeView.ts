@@ -1,9 +1,20 @@
-import { uniform } from "three/tsl";
 import * as THREE from "three/webgpu";
 import type { CapeSheet } from "../anim/capeSheet";
-import type { Emblem } from "../content/fighters";
-import { asFighter, bodyMaterial } from "./heroRig";
-import { paintCape, plainSpec, SUIT_CUTS, type SuitSpec, shade, suitMaterial } from "./heroSuit";
+import type { HeroLook } from "../content/fighters";
+import { onSheetAt } from "../paint/patterns";
+import { flatSuit } from "./flatSuit";
+import { bodyMaterial } from "./heroRig";
+import {
+	cutOf,
+	drawnOn,
+	paintCape,
+	plainSpec,
+	type SuitSpec,
+	shade,
+	suitMaterial,
+	type Wearer,
+	wearer,
+} from "./heroSuit";
 import { look, muted } from "./look";
 import { big } from "./shadows";
 
@@ -25,8 +36,11 @@ export class CapeView {
 		authored = false,
 		/** Roughly how wide and long it is (metres), for laying the cloth's weave. */
 		size = { width: 0.5, length: 1 },
-		/** Whose it is (gritty look): the cloth goes with the suit, and it wears with the fight (`HeroRig.wearNode`, `side`). */
-		suit: { emblem: Emblem; wear: THREE.Node<"float">; side: THREE.Node<"float"> } | null = null,
+		/**
+		 * Whose it is: its cloth and what's drawn on it go with the suit they've got on, `length` of it for all of that; and it
+		 * wears with the fight, as that does (`HeroRig.worn`).
+		 */
+		suit: { of: Pick<HeroLook, "emblem" | "suit">; length: number; who: Wearer } | null = null,
 	) {
 		const geo = new THREE.BufferGeometry();
 		const { rows, cols, points, normals, hangs } = sheet;
@@ -67,8 +81,9 @@ export class CapeView {
 				size.width,
 				hangs?.up.map((v) => v * size.length),
 			);
-			const cloth = SUIT_CUTS[suit?.emblem ?? "chevron"].cape;
-			const wear = suit?.wear ?? uniform(0);
+			const cloth = cutOf(suit?.of ?? { emblem: "chevron" }).cape;
+			const who = suit?.who ?? wearer();
+			const cape = { width: size.width, length: suit?.length ?? size.length };
 			const sheet = (hex: number, mute: number, back: boolean): SuitSpec => {
 				const c = authored ? hex : muted(hex, mute);
 				const fine = { ...cloth, tile: cloth.tile * 1.6, relief: cloth.relief * 0.6 };
@@ -82,19 +97,29 @@ export class CapeView {
 					worn: { roughness: 0.97, metalness: 0, amount: 0.8 },
 					dirt: back ? 0.4 : 0.65,
 					rips: 0.7,
+					// (Its lining's plain.)
+					pattern: back || !suit ? null : drawnOn(suit.of, "cape"),
 				};
 			};
-			outer = suitMaterial(sheet(color, 1.1, false), wear);
-			inner = suitMaterial(sheet(lining, 1.2, true), wear, THREE.BackSide);
+			outer = suitMaterial({ spec: sheet(color, 1.1, false), who, cape });
+			inner = suitMaterial({ spec: sheet(lining, 1.2, true), who, cape }, THREE.BackSide);
 		} else {
-			outer = bodyMaterial(color, { side: THREE.FrontSide });
+			// (Comic: what's drawn on it, where on the sheet of that each point of it is.)
+			const { scale, off } = onSheetAt("cape");
+			const long = suit?.length ?? size.length;
+			for (let i = 0; i < uv.length; i += 2) {
+				uv[i] = ((uv[i] as number) / size.width) * scale[0] + off[0];
+				uv[i + 1] = ((uv[i + 1] as number) / long) * scale[1] + off[1];
+			}
+			const make = suit?.of.suit;
+			outer = flatSuit({ color, drawn: make ? { pattern: make.pattern, inks: make.inks.comic.cape } : null });
 			inner = bodyMaterial(lining, { side: THREE.BackSide });
 		}
-		this.mesh = big(new THREE.Mesh(geo, asFighter(outer, suit?.side)));
+		this.mesh = big(new THREE.Mesh(geo, outer));
 		this.mesh.name = "cape";
 		this.mesh.castShadow = true;
 		this.mesh.frustumCulled = false;
-		const back = new THREE.Mesh(geo, asFighter(inner, suit?.side));
+		const back = new THREE.Mesh(geo, inner);
 		back.frustumCulled = false;
 		this.mesh.add(back);
 	}

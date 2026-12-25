@@ -1,9 +1,9 @@
 import { HAND_SHAPES } from "../../anim/bones";
 import { dot, mix, type P, smooth, sub } from "../../anim/points";
-import { bump, type Field } from "./clay";
+import { footPart, HEMS, PARTS, ROUND_TRUNK } from "../patterns";
+import { apart, bump, type Field } from "./clay";
 import type { Carry, Layer, Piece } from "./dress";
 import {
-	apart,
 	armPiece,
 	belt,
 	bodyPiece,
@@ -99,13 +99,13 @@ export const KESTREL_WEARS: Wear = {
 		},
 	},
 	gauntlet: {
-		cuff: (a) => 0.372 - 0.048 * bump(apart(a, 2.3), 1.7),
+		cuff: HEMS.chevron.cuff,
 		flare: 0.0085,
 		strap: { mat: "leather", half: 0.0085 },
 		iron: false,
 	},
 	boot: {
-		top: (a) => 0.55 - 0.05 * Math.cos(a),
+		top: HEMS.chevron.boot,
 		high: 0.52,
 		flare: 0.007,
 		trim: 0.0105,
@@ -145,13 +145,13 @@ export const BASALT_WEARS: Wear = {
 		},
 	},
 	gauntlet: {
-		cuff: (a) => 0.372 - 0.03 * bump(apart(a, 2.3), 1.7),
+		cuff: HEMS.diamond.cuff,
 		flare: 0.01,
 		strap: { mat: "leather", half: 0.0085 },
 		iron: true,
 	},
 	boot: {
-		top: (a) => 0.55 - 0.035 * Math.cos(a),
+		top: HEMS.diamond.boot,
 		high: 0.52,
 		flare: 0.0085,
 		trim: 0.0105,
@@ -193,14 +193,14 @@ export const VESPER_WEARS: Wear = {
 		},
 	},
 	gauntlet: {
-		cuff: (a) => 0.345 - 0.012 * Math.cos(a - Q),
+		cuff: HEMS.star.cuff,
 		flare: 0.0015,
 		strap: { mat: "accent", half: 0.0055 },
 		iron: false,
 	},
 	// (Hers go up over the knee, to the middle of the thigh.)
 	boot: {
-		top: (a) => 0.262 - 0.03 * Math.cos(a - Q),
+		top: HEMS.star.boot,
 		high: 0.72,
 		flare: 0.001,
 		trim: 0.0075,
@@ -241,8 +241,9 @@ const cincher = (k: Kit): Layer => ({
 		return in_ > 0 && k.onArm(x, y, z) > 0 ? -0.05 : in_;
 	},
 	paint: (p, _n, o) => {
-		o.u = k.trunk(p) * 0.15;
+		o.u = k.trunk(p) * ROUND_TRUNK;
 		o.v = p[1];
+		o.part = PARTS.trunk;
 		o.wear = 0.2;
 	},
 });
@@ -263,6 +264,7 @@ function gauntlet(k: Kit, { cuff, flare, strap }: Wear["gauntlet"]): Piece {
 			thick: (p) => 0.0042 + flare * smooth(0.075, 0, past(p)),
 			roll: 0.8,
 			paint: roundArm(k, (_p, _n, o, t, a) => {
+				o.part = PARTS.arm;
 				o.alt = Math.min(0.03 - apart(a, Q * 1.2) * 0.045, t - cuff(a) - 0.034, wrist - 0.032 - t);
 				o.wear = 0.4 * smooth(0.02, 0, t - cuff(a));
 			}),
@@ -308,6 +310,7 @@ function hands(k: Kit, { iron }: Wear["gauntlet"]): Piece[] {
 			mat: "leather",
 			thick: 0.0012,
 			paint: roundArm(k, (p, n, o) => {
+				o.part = PARTS.arm;
 				const back = dot(n, fore.x);
 				o.alt = -0.004 - 0.02 * back;
 				// (All over the palm of a fist, where it hardly shows. Open, that hid the hand: a dark patch and no fingers.)
@@ -348,7 +351,7 @@ function hands(k: Kit, { iron }: Wear["gauntlet"]): Piece[] {
 }
 
 function boots(k: Kit, { top, high, flare, trim, sole, iron }: Wear["boot"]): Piece {
-	const ankle = k.bind.ankle[2];
+	const [middle, , ankle] = k.bind.ankle;
 	const past = (p: P): number => {
 		const [t, a] = k.leg(p);
 		return t - top(a);
@@ -362,6 +365,7 @@ function boots(k: Kit, { top, high, flare, trim, sole, iron }: Wear["boot"]): Pi
 			paint: roundLeg(k, (p, _n, o, t, a) => {
 				if (p[1] < 0.075) o.v = p[2] - p[1];
 				const z = p[2] - ankle;
+				o.part = p[1] < 0.075 ? footPart(Math.hypot(p[0] - middle, z)) : PARTS.leg;
 				o.alt = p[1] < 0.075 ? Math.max(z - 0.115, -0.04 - z) : -1;
 				o.wear = p[1] < 0.06 ? 0.8 * smooth(0.11, 0.168, z) : 0.3 * smooth(0.03, 0, t - top(a));
 			}),

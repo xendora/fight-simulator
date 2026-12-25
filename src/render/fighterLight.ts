@@ -24,6 +24,12 @@ import { type Light, look } from "./look";
  * another one builds nothing.
  */
 
+/**
+ * What a fighter's materials write as their alpha, which an opaque one has no use for: more than sparks over each other
+ * add up to. It's the first of the two's as it is, and the second's below nought, for the grade to know them apart.
+ */
+export const FIGHTER = 100;
+
 type F = THREE.Node<"float">;
 type V3 = THREE.Node<"vec3">;
 

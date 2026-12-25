@@ -86,6 +86,30 @@ export class Seen {
 		}
 	}
 
+	/**
+	 * Every pixel there's something in, of what was last looked at: which it is, the three points of the triangle seen there,
+	 * and how much of each of those it is.
+	 */
+	each(
+		index: ArrayLike<number>,
+		see: (pixel: number, at: readonly [number, number, number], much: readonly [number, number, number]) => void,
+	): void {
+		const { size, nearest } = this;
+		const [X, Y] = this.at;
+		for (let k = 0; k < nearest.length; k++) {
+			const t = nearest[k] as number;
+			if (t < 0) continue;
+			const [x, y] = [k % size, Math.floor(k / size)];
+			const at = [0, 1, 2].map((c) => index[t * 3 + c] as number) as [number, number, number];
+			const [ax, bx, cx] = at.map((i) => X[i] as number) as [number, number, number];
+			const [ay, by, cy] = at.map((i) => Y[i] as number) as [number, number, number];
+			const area = (bx - ax) * (cy - ay) - (cx - ax) * (by - ay);
+			const a = ((bx - x) * (cy - y) - (cx - x) * (by - y)) / area;
+			const b = ((cx - x) * (ay - y) - (ax - x) * (cy - y)) / area;
+			see(k, at, [a, b, 1 - a - b]);
+		}
+	}
+
 	/** How many pixels have something in them. */
 	get covered(): number {
 		let n = 0;
