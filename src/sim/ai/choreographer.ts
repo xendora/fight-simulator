@@ -9,6 +9,7 @@ import { Button, type InputFrame, makeInput, NEUTRAL } from "../input";
 import type { Props } from "../props";
 import { Rng } from "../rng";
 import type { Rules } from "../sim";
+import { FighterAI } from "./fighterAI";
 import { DRIVE_REACH, Hands, RUN_FROM, type SpringThen, type Surroundings, stringNamed } from "./hands";
 import { Trade, type TradeNote } from "./trade";
 
@@ -65,9 +66,18 @@ const FELL = { reach: 1.6, after: 9 } as const;
 /** What can be done to the shades besides a string. */
 const FELLING = new Set(["clap", "stomp", "tear"]);
 
+/** So many more goes at a blow that's to kill (see `Beat.finish`: "last"), if it doesn't. */
+const AGAIN = 4;
+/** Left to fight as they like: how well they both do, and how long (seconds) past its time it may go on for the end it's waiting for. */
+const FREE = { level: "hard", over: 6 } as const;
+
+/** Beaten, but for the last of it: how near they come (metres), and how fast (a share of a walk). */
+const SPENT = { near: 1.6, pace: 0.7 } as const;
+
 /** This long an act may take, for those that take longer than most (seconds). */
 function runsFor(a: Act): number {
 	if (a.do === "wait" || a.do === "leave") return a.seconds;
+	if (a.do === "fight") return a.seconds + FREE.over;
 	return a.do === "trade" || a.do === "fell" ? MOVIE.tradeLimit : 0;
 }
 
@@ -170,6 +180,11 @@ export class Choreography {
 	readonly notes: (TradeNote & { beat: number })[] = [];
 	/** Among the shades: which string is next. */
 	private felling = 0;
+	/** How many more goes at the killing blow there have been. */
+	private again = 0;
+	/** The two of them left to it (see `fight`), and each one's the last time: they go on from what they'd shown. */
+	private minds: [FighterAI, FighterAI] | null = null;
+	private readonly minded: [FighterAI | null, FighterAI | null] = [null, null];
 
 	constructor(
 		readonly scene: Scene,
@@ -263,13 +278,15 @@ export class Choreography {
 	 * then the finish's blows do all a combo can.
 	 */
 	setRules(
-		rules: Pick<Rules, "damageScale" | "noKoBefore" | "fatal" | "sentOff" | "atEase">,
+		rules: Pick<Rules, "damageScale" | "noKoBefore" | "fatal" | "sentOff" | "atEase" | "freeSuper">,
 		fighters: readonly Readonly<FighterState>[],
 		half: number,
 	): void {
 		const may = this.mayKnockOut(fighters, half);
 		rules.sentOff = this.scene.sentOff;
 		rules.atEase = true;
+		// (What's in the script comes off, whatever they've spent. Left to it, they've to earn it, as in any fight.)
+		rules.freeSuper = this.current?.act.do !== "fight";
 		rules.fatal = may && this.ending?.finish === "last";
 		rules.damageScale = may ? MOVIE.finishDamage : this.scene.damage;
 		rules.noKoBefore = may ? 0 : Number.MAX_SAFE_INTEGER;
@@ -298,13 +315,15 @@ export class Choreography {
 		} else if (trading) {
 			out[0] = trading[0];
 			out[1] = trading[1];
+		} else if (this.minds) {
+			return this.fight(beat, this.minds, both, props);
 		} else {
 			out[beat.who] = this.act(beat, self, other, props);
 			out[1 - beat.who] = this.react(beat, other, self);
 		}
 		// Given up on: too long about it (the scene goes on regardless).
 		const limit = runsFor(beat.act) + (beat.pause ?? 0) + MOVIE.beatLimit;
-		if (tick - this.entered > limit * TICKS) this.end(false);
+		if (tick - this.entered > limit * TICKS) this.end(false, other.koed);
 		return out;
 	}
 
@@ -319,9 +338,45 @@ export class Choreography {
 		this.trade = null;
 	}
 
+	/**
+	 * Both of them fighting, by the same minds (and showing off as much) as in cinematic mode. Once it's had its time the
+	 * other one has nothing left (`spent`), and it's over when the beat's own fighter has put
+	 * them down, and is on their feet.
+	 */
+	private fight(
+		beat: Beat,
+		minds: readonly [FighterAI, FighterAI],
+		both: readonly [Readonly<FighterState>, Readonly<FighterState>],
+		props?: Readonly<Props>,
+	): [InputFrame, InputFrame] {
+		const self = both[beat.who];
+		const other = both[1 - beat.who] as Readonly<FighterState>;
+		const over = this.t - (beat.act.do === "fight" ? beat.act.seconds : 0) * TICKS;
+		const down = other.action.kind === "knockdown" && self.action.kind === "free" && self.grounded;
+		if ((over > 0 && down) || over > FREE.over * TICKS) {
+			this.end(true);
+			return [NEUTRAL, NEUTRAL];
+		}
+		const out: [InputFrame, InputFrame] = [
+			minds[0].think(both[0], both[1], props),
+			minds[1].think(both[1], both[0], props),
+		];
+		if (over > 0 && other.action.kind !== "carry") out[1 - beat.who] = this.spent(other, self);
+		return out;
+	}
+
+	/** Somebody with nothing left: they still come at them, on their feet and slowly, and do nothing when they're there. */
+	private spent(self: Readonly<FighterState>, other: Readonly<FighterState>): InputFrame {
+		const [dx, dz] = [other.pos.x - self.pos.x, other.pos.z - self.pos.z];
+		const d = maths.hypot(dx, dz) || 1;
+		if (self.action.kind !== "free" || d < SPENT.near) return NEUTRAL;
+		return makeInput((dx / d) * SPENT.pace, (dz / d) * SPENT.pace, 0);
+	}
+
 	/** On to the next beat. */
 	private next(): void {
 		this.noted();
+		this.minds = null;
 		this.beat++;
 		this.phase = "pause";
 		this.t = 0;
@@ -336,7 +391,15 @@ export class Choreography {
 		for (const h of this.hands) h.cancel();
 	}
 
-	private end(done: boolean): void {
+	/** The beat's over. (A blow that was to kill, and didn't, whatever got in its way, is gone for again.) */
+	private end(done: boolean, killed = true): void {
+		if (!killed && this.current?.finish === "last" && this.again < AGAIN) {
+			this.again++;
+			this.beat--;
+			this.next();
+			return;
+		}
+		this.again = 0;
 		this.log.push({ beat: this.beat, started: this.beatTick, ended: this.tick, done });
 		this.next();
 	}
@@ -357,11 +420,16 @@ export class Choreography {
 		}
 		if (a.do === "enter") {
 			// (A breath first, over the one who's out; then the next of them is on the way down.)
-			if (this.t === Math.round((beat.pause ?? 0) * TICKS) + 1 && !this.world?.enter?.(beat.who)) this.end(false);
+			if (this.t === Math.round((beat.pause ?? 0) * TICKS) + 1) {
+				this.minded[beat.who] = null;
+				if (!this.world?.enter?.(beat.who)) this.end(false);
+			}
 			// (Down, and up out of the landing.)
 			else if (!self.koed && self.action.kind === "free" && self.grounded) this.end(true);
 			return NEUTRAL;
 		}
+		// (Left with something held up from a fight that's over: thrown, before anything else.)
+		if (this.phase !== "acting" && self.action.kind === "carry") return this.letFly(self, other);
 		if (this.phase === "pause") {
 			// The breath before it, once whoever was busy is back on their feet (or lying where a beat wants them).
 			const settled = self.action.kind === "free" && self.grounded;
@@ -394,7 +462,7 @@ export class Choreography {
 		const lasts = a.do === "wait" || a.do === "circle" || a.do === "leave";
 		const long = this.t > (lasts ? a.seconds * TICKS : 0);
 		if (!busy && still && long && (this.left || this.t > 45 || lasts || a.do === "walk" || a.do === "middle"))
-			this.end(true);
+			this.end(true, other.koed);
 		return NEUTRAL;
 	}
 
@@ -410,7 +478,7 @@ export class Choreography {
 			if (!lyingOpen(other) && !(other.action.kind === "launched" && !other.koed)) return NEUTRAL;
 			return a.do === "drop" ? this.walkTo(self, other, START_AT.drop, 1) : true;
 		}
-		if (a.do === "wait" || a.do === "circle" || a.do === "lift" || a.do === "leave") return true;
+		if (a.do === "wait" || a.do === "circle" || a.do === "lift" || a.do === "leave" || a.do === "fight") return true;
 		if (a.do === "call" || a.do === "fell") return true;
 		if (a.do === "walk") return this.walkTo(self, other, a.to, 0);
 		if (a.do === "middle") return this.walkBack(self);
@@ -546,6 +614,18 @@ export class Choreography {
 					if (a.dash && d > MEET_DASH) theirs.dashIn();
 				}
 				return null;
+			}
+			case "fight": {
+				const mind = (who: 0 | 1) => {
+					const ai = new FighterAI(this.scene.seed + 101 * who + 977 * this.beat, FREE.level, this.world);
+					ai.showcase = true;
+					const was = this.minded[who];
+					if (was) ai.resume(was.shownSoFar, ...was.turnsTaken);
+					this.minded[who] = ai;
+					return ai;
+				};
+				this.minds = [mind(0), mind(1)];
+				return NEUTRAL;
 			}
 			case "call":
 				hands.chargeUp(Button.Clap, GATHER.startup + 1);
