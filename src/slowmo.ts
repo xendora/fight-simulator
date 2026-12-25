@@ -41,6 +41,63 @@ export const HIT_SLOWMO = {
 	wall: { seconds: 0.75, scale: 0.18 },
 } as const;
 
+/** How fast time runs, point by point, from the moment of a blow: [real seconds after it, how fast]; straight lines in between. */
+export type Curve = readonly (readonly [number, number])[];
+
+/** What a stretch of bullet time is for. */
+export type BulletKind = "windUp" | "blow" | "release" | "wall" | "ko";
+
+/**
+ * Bullet time: a film shot in one take (`Cutting.oneTake`) doesn't cut to a blow, it all but stops time for it, and the
+ * camera goes round it. Held on the contact, then slowly on as they're sent, then up to speed. A knockout has it from
+ * before it lands, too: the blow's seen coming.
+ */
+export const BULLET: Record<BulletKind, Curve> & { rest: number; hit: { seconds: number; scale: number } } = {
+	windUp: [
+		[0, 1],
+		[0.14, 0.22],
+		[1.5, 0.22],
+		[1.9, 1],
+	],
+	blow: [
+		[0, 0.03],
+		[0.75, 0.05],
+		[1.25, 0.3],
+		[1.6, 1],
+	],
+	release: [
+		[0, 0.06],
+		[0.7, 0.14],
+		[2.4, 0.26],
+		[3, 1],
+	],
+	wall: [
+		[0, 0.03],
+		[1.2, 0.05],
+		[2, 0.25],
+		[2.5, 1],
+	],
+	ko: [
+		[0, 0.02],
+		[1.5, 0.05],
+		[2.8, 0.22],
+		[3.5, 1],
+	],
+	/** Seconds before a blow no bigger than the last has it again: any oftener, and it says nothing. */
+	rest: 5,
+	/** Every other blow that lands: a touch of a hold, so it's felt. */
+	hit: { seconds: 0.05, scale: 0.12 },
+};
+
+/** Seconds into a wind-up that it's held at, till the blow lands. */
+const WOUND = 1;
+
+/** The bullet time that's on: which it is (a number of its own), and what for. */
+export interface BulletMoment {
+	id: number;
+	kind: BulletKind;
+}
+
 export type Beat = "heavy" | "finisher" | "release" | "wall";
 
 /** How much each matters: one that matters more than the last may follow it straight away. */
@@ -74,6 +131,16 @@ export function beatIn(events: readonly SimEvent[]): Beat | null {
 	return best;
 }
 
+/** How fast time's running so long into a curve. */
+export function speedAt(curve: Curve, t: number): number {
+	for (const [i, [at, speed]] of curve.entries()) {
+		if (t > at) continue;
+		const [from, was] = curve[i - 1] ?? [at, speed];
+		return at > from ? was + ((speed - was) * (t - from)) / (at - from) : speed;
+	}
+	return 1;
+}
+
 export class SlowMotion {
 	/** Seconds of slow motion left, and how slow it is. */
 	private left = 0;
@@ -90,11 +157,18 @@ export class SlowMotion {
 	beats = 0;
 	last: Beat | null = null;
 
+	/** Bullet time, in place of a beat of slow motion (see `BULLET`). */
+	bullet = false;
+	private curve: { kind: BulletKind; t: number; held?: number } | null = null;
+	/** The last of it there was (for the camera). */
+	moment: BulletMoment | null = null;
+
 	/** How fast everything goes besides (a movie's beat can be slower than life: see `Beat.pace`). */
 	pace = 1;
 
 	/** How fast the game's clock runs right now: 1, or less in slow motion. */
 	get scale(): number {
+		if (this.curve) return speedAt(BULLET[this.curve.kind], this.curve.t) * this.pace;
 		return (this.left > 0 ? this.slow : 1) * this.pace;
 	}
 
@@ -102,6 +176,10 @@ export class SlowMotion {
 	advance(dt: number): void {
 		if (this.left > 0) this.left -= dt;
 		if (this.rest > 0) this.rest -= dt;
+		const c = this.curve;
+		if (!c) return;
+		c.t += dt;
+		if (c.t >= (BULLET[c.kind].at(-1)?.[0] ?? 0)) this.curve = null;
 	}
 
 	/** A new fight: time runs as usual. */
@@ -110,10 +188,36 @@ export class SlowMotion {
 		this.rest = 0;
 		this.weight = 0;
 		this.pace = 1;
+		this.curve = null;
+		this.moment = null;
+	}
+
+	private stretch(kind: BulletKind): void {
+		this.curve = { kind, t: 0 };
+		this.moment = { id: (this.moment?.id ?? 0) + 1, kind };
+		this.left = 0;
+	}
+
+	/** The blow that ends it is on its way (called for as long as it is): time slows for it before it lands. */
+	windUp(): void {
+		if (!this.bullet || this.curve?.kind === "ko") return;
+		const c = this.curve;
+		if (c?.kind !== "windUp") this.stretch("windUp");
+		// (Slow till it's there, however long that takes: within reason.)
+		else if (c.t > WOUND && (c.held ?? 0) < 2) {
+			c.held = (c.held ?? 0) + c.t - WOUND;
+			c.t = WOUND;
+		}
 	}
 
 	/** A knockout: the long slow motion, which nothing interrupts. */
 	knockout(final: boolean): void {
+		if (this.bullet) {
+			this.stretch("ko");
+			this.rest = BULLET.rest;
+			this.weight = 1;
+			return;
+		}
 		const slow = final ? FINISH_SLOWMO : KO_SLOWMO;
 		this.left = slow.seconds;
 		this.slow = slow.scale;
@@ -126,12 +230,22 @@ export class SlowMotion {
 		const beat = beatIn(events);
 		// (Every blow a moment of its own, unless something longer is already slowing time.)
 		const stop = this.everyHit;
-		if (stop && this.left <= 0 && events.some((e) => e.type === "hit" && e.damage > 0)) {
+		if (stop && this.left <= 0 && !this.curve && events.some((e) => e.type === "hit" && e.damage > 0)) {
 			this.left = stop.seconds;
 			this.slow = stop.scale;
 		}
 		if (beat === null) return null;
-		if ((this.left > 0 || this.rest > 0) && WEIGHT[beat] <= this.weight) return null;
+		if ((this.rest > 0 || (this.left > 0 && !this.bullet)) && WEIGHT[beat] <= this.weight) return null;
+		if (this.bullet) {
+			// (A knockout has its own: nothing takes over from it.)
+			if (this.curve?.kind === "ko") return null;
+			this.stretch(beat === "release" || beat === "wall" ? beat : "blow");
+			this.rest = BULLET.rest;
+			this.weight = WEIGHT[beat];
+			this.beats++;
+			this.last = beat;
+			return beat;
+		}
 		const how = beat === "release" ? HIT_SLOWMO.release : beat === "wall" ? HIT_SLOWMO.wall : HIT_SLOWMO;
 		this.left = how.seconds;
 		this.slow = how.scale;
