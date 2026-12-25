@@ -3,7 +3,6 @@ import * as THREE from "three/webgpu";
 import type { Clearance } from "../anim/clearance";
 import type { FighterState } from "../sim/fighter";
 import { asFighter, type HeroRig, ONLY_LIGHT } from "./heroRig";
-import { look } from "./look";
 
 /**
  * The blades a movie puts in their hands (see `Show` in content/scenes.ts).
@@ -88,21 +87,16 @@ class Blade {
 	private readonly push = { x: 0, y: 0, z: 0 };
 
 	constructor(material: THREE.Material) {
-		const pbr = look().shading === "pbr";
-		const steelMat = pbr
-			? asFighter(
-					new THREE.MeshStandardNodeMaterial({
-						color: 0xe4e8ee,
-						roughness: 0.22,
-						metalness: 0.75,
-						emissive: 0x9aa4b4,
-						emissiveIntensity: 0.35,
-					}),
-				)
-			: new THREE.MeshBasicMaterial({ color: 0xf2f5f8 });
-		const hiltMat = pbr
-			? asFighter(new THREE.MeshStandardNodeMaterial({ color: 0x8a6a2c, roughness: 0.45, metalness: 0.5 }))
-			: new THREE.MeshBasicMaterial({ color: 0x8a6a2c });
+		const steelMat = asFighter(
+			new THREE.MeshStandardNodeMaterial({
+				color: 0xe4e8ee,
+				roughness: 0.22,
+				metalness: 0.75,
+				emissive: 0x9aa4b4,
+				emissiveIntensity: 0.35,
+			}),
+		);
+		const hiltMat = asFighter(new THREE.MeshStandardNodeMaterial({ color: 0x8a6a2c, roughness: 0.45, metalness: 0.5 }));
 		const { steel, hilt } = bladeParts();
 		const parts = [new THREE.Mesh(steel, steelMat), ...hilt.map((g) => new THREE.Mesh(g, hiltMat))];
 		for (const p of parts) {

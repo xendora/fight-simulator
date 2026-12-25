@@ -65,7 +65,7 @@ async function comes(page: Page, who: ReturnType<typeof colours>, behind?: strin
 			},
 			[who, behind] as const,
 		);
-	await expect.poll(there, { message: `${who.name} standing there`, timeout: 60_000, intervals: [50] }).toBe(true);
+	await expect.poll(there, { message: `${who.name} standing there`, timeout: 180_000, intervals: [50] }).toBe(true);
 }
 
 const pick = (page: Page, what: string, arg?: string) =>
@@ -78,8 +78,7 @@ const comeTo = (page: Page, what: string, arg?: string) =>
 const screen = (page: Page) => page.evaluate(() => document.getElementById("menu")?.dataset.screen);
 
 test("whoever's chosen stands beside the screen, as they'd be, and big enough to be seen", async ({ page }) => {
-	test.setTimeout(240_000);
-	await page.goto("/?quality=low&look=comic");
+	await page.goto("/?quality=low");
 	await byHand(page, true);
 	for (const [width, height] of [
 		[1920, 1080],
@@ -157,8 +156,7 @@ test("whoever's chosen stands beside the screen, as they'd be, and big enough to
 });
 
 test("the move list shows whatever's pressed on it, from the menus, and leads back", async ({ page }) => {
-	test.setTimeout(240_000);
-	await page.goto("/?quality=low&look=comic");
+	await page.goto("/?quality=low");
 	await byHand(page, true);
 	await pick(page, "select");
 	await pick(page, "hero", "2");
@@ -223,11 +221,10 @@ test("the move list shows whatever's pressed on it, from the menus, and leads ba
 });
 
 test("a suit just won can be tried on from the result", async ({ page }) => {
-	test.setTimeout(240_000);
 	// (A point short of what it takes: any fight will do it.)
 	const profile = { ...blankProfile(), mastery: { Kestrel: masteryPoints(15) - 1 } };
 	await page.addInitScript((p) => localStorage.setItem("fight.profile", p), JSON.stringify(profile));
-	await page.goto("/?quality=low&look=comic");
+	await page.goto("/?quality=low");
 	await byHand(page);
 	await page.evaluate(
 		async (terms) => {

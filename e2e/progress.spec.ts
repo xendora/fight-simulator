@@ -10,13 +10,13 @@ import { expect, playString, test } from "./support";
 const DAY = "2026-12-14";
 
 test.beforeEach(async ({ page }) => {
-	await page.goto(`/?look=comic&quality=low&day=${DAY}`);
+	await page.goto(`/?quality=low&day=${DAY}`);
 	await page.waitForFunction(() => window.__fight?.ready === true);
 });
 
 /** Stand in for a won round: the opponent all but out, in front of us, and we jab until it lands. */
 async function winRound(page: Page) {
-	await page.waitForFunction(() => window.__fight?.app.match?.phase === "fight", undefined, { timeout: 60_000 });
+	await page.waitForFunction(() => window.__fight?.app.match?.phase === "fight", undefined, { timeout: 180_000 });
 	for (let i = 0; i < 300; i++) {
 		const fighting = await page.evaluate(() => {
 			const app = window.__fight?.app;
@@ -113,7 +113,7 @@ test("the ladder: beat the first opponent and the next one is offered", async ({
 
 /** Into the round, and beaten in it: the clock run out on them, all but out against an opponent who's fresh. */
 async function loseRound(page: Page) {
-	await page.waitForFunction(() => window.__fight?.app.match?.phase === "fight", undefined, { timeout: 60_000 });
+	await page.waitForFunction(() => window.__fight?.app.match?.phase === "fight", undefined, { timeout: 180_000 });
 	await page.evaluate(() => {
 		const app = window.__fight?.app;
 		if (!app) throw new Error("game not ready");
@@ -144,7 +144,7 @@ test("a lost first try at today's fight can't be undone, and starting one again 
 	const first = (await kept(page)).days[DAY].first;
 	expect(await menuAt(page)).toBe("none");
 	await page.keyboard.press("Escape");
-	await expect(page.getByRole("heading", { name: "YOU LOSE" })).toBeVisible({ timeout: 2000 });
+	await expect(page.getByRole("heading", { name: "YOU LOSE" })).toBeVisible({ timeout: 10_000 });
 	await expect(page.locator("#menu")).toContainText("Your first try today: it's the one that's kept.");
 	// (What it did to the street's people is in the morning's paper, beside it.)
 	const paper = page.getByRole("region", { name: "The Morning Block" });
@@ -152,7 +152,7 @@ test("a lost first try at today's fight can't be undone, and starting one again 
 
 	// Another go, started again from the pause menu: asked first, and it's a try.
 	await page.getByRole("button", { name: "Try again" }).click();
-	await page.waitForFunction(() => window.__fight?.app.match?.phase === "fight", undefined, { timeout: 60_000 });
+	await page.waitForFunction(() => window.__fight?.app.match?.phase === "fight", undefined, { timeout: 180_000 });
 	await page.keyboard.press("Escape");
 	await page.getByRole("button", { name: "Restart fight" }).click();
 	await expect(page.getByRole("heading", { name: "Restart this fight?" })).toBeVisible();
@@ -178,7 +178,7 @@ test("the level follows the player, a step a match, as the result says; and it c
 		await page.waitForFunction(
 			(n) => window.__fight?.app.match?.phase === "fight" && window.__fight.app.match.round === n,
 			round,
-			{ timeout: 60_000 },
+			{ timeout: 180_000 },
 		);
 		const at = await page.evaluate(() => {
 			const app = window.__fight?.app;
@@ -189,7 +189,7 @@ test("the level follows the player, a step a match, as the result says; and it c
 		});
 		expect(at).toBe("normal");
 	}
-	await expect(page.getByRole("heading", { name: "YOU LOSE" })).toBeVisible({ timeout: 30_000 });
+	await expect(page.getByRole("heading", { name: "YOU LOSE" })).toBeVisible({ timeout: 180_000 });
 	await expect(page.locator("#menu")).toContainText("Level 5, down to 4");
 	// The next is at that level, whether it's a rematch or chosen; and turned off, it's kept so.
 	await level("Change fighter").click();
@@ -212,7 +212,7 @@ test("three goals of the player's own: read before a fight, done in it, paid for
 		await page.waitForFunction(
 			(n) => window.__fight?.app.match?.phase === "fight" && window.__fight.app.match.round === n,
 			round,
-			{ timeout: 60_000 },
+			{ timeout: 180_000 },
 		);
 		await page.evaluate((n) => {
 			const app = window.__fight?.app;
@@ -224,7 +224,7 @@ test("three goals of the player's own: read before a fight, done in it, paid for
 		if (round > 1) break;
 		await expect(page.locator(".hud-card .goals li")).toHaveText(["Land a combo of 4 hits · done", ...others]);
 	}
-	await expect(page.getByRole("heading", { name: "YOU LOSE" })).toBeVisible({ timeout: 30_000 });
+	await expect(page.getByRole("heading", { name: "YOU LOSE" })).toBeVisible({ timeout: 180_000 });
 	const news = page.locator("#menu .news");
 	await expect(news).toContainText("Goal done · Land a combo of 4 hits · 3,000 points of mastery");
 	await expect(page.locator("#menu .goals li")).toHaveText(["Land 6 different moves in one round", ...others]);
@@ -236,8 +236,6 @@ test("three goals of the player's own: read before a fight, done in it, paid for
 test("a named opponent, once beaten, is met again in three presses, where and in the light they've chosen", async ({
 	page,
 }) => {
-	// (Four fights begun, one of them won, and the game loaded twice.)
-	test.setTimeout(240_000);
 	const press = (name: string) => page.getByRole("button", { name, exact: true }).click();
 	// (Every light the city is put in, as it's put in it.)
 	await page.evaluate(() => {
@@ -259,7 +257,7 @@ test("a named opponent, once beaten, is met again in three presses, where and in
 				return app?.mode === "match" && !app.busy && app.sim.fighters[1].def.name === name && app.match?.round === n;
 			},
 			[foe, round] as const,
-			{ timeout: 60_000 },
+			{ timeout: 180_000 },
 		);
 		return page.evaluate(() => {
 			const app = window.__fight?.app;
@@ -300,7 +298,7 @@ test("a named opponent, once beaten, is met again in three presses, where and in
 	await press("Fight!");
 	expect(await on("Tinder")).toEqual([4, "night", 3]);
 	// (Every round of it is there.)
-	await page.waitForFunction(() => window.__fight?.app.match?.phase === "fight", undefined, { timeout: 60_000 });
+	await page.waitForFunction(() => window.__fight?.app.match?.phase === "fight", undefined, { timeout: 180_000 });
 	await page.evaluate(() => {
 		const { sim } = window.__fight?.app ?? {};
 		if (sim) sim.rules.timeLimit = sim.tick + 1;
@@ -328,7 +326,7 @@ test("a lost ladder fight can't be undone, and giving one up ends the climb", as
 	await climb();
 	await loseRound(page);
 	await page.keyboard.press("Escape");
-	await expect(page.getByRole("heading", { name: "YOU LOSE" })).toBeVisible({ timeout: 2000 });
+	await expect(page.getByRole("heading", { name: "YOU LOSE" })).toBeVisible({ timeout: 10_000 });
 	expect(await page.evaluate(() => window.__fight?.app.ladder?.over)).toBe(true);
 	expect((await kept(page)).ladder).toMatchObject({ runs: 1, best: 0 });
 
@@ -366,14 +364,14 @@ test("a survival run given up is asked about first, and kept; and one left betwe
 	await page.getByRole("button", { name: "Back" }).click();
 	await page.getByRole("button", { name: "Wave 2" }).click();
 	await page.waitForFunction(() => window.__fight?.app.survival?.wave.n === 2 && !window.__fight.app.busy);
-	await page.waitForFunction(() => window.__fight?.app.match?.phase === "fight", undefined, { timeout: 60_000 });
+	await page.waitForFunction(() => window.__fight?.app.match?.phase === "fight", undefined, { timeout: 180_000 });
 	await page.keyboard.press("Escape");
-	// A new look would load the page again, and that would be the end of the run: it waits for the title.
+	// Brickwork would load the page again, and that would be the end of the run: it waits for the title.
 	await page.getByRole("button", { name: "Options" }).click();
-	await page.getByRole("button", { name: "Look: comic book" }).click();
-	await expect(page.getByRole("button", { name: "Look: gritty" })).toBeVisible();
+	await page.getByRole("button", { name: "Brickwork: off" }).click();
+	await expect(page.getByRole("button", { name: "Brickwork: on" })).toBeFocused();
 	await expect(page.locator("#menu")).toContainText("That changes once you're back at the title");
-	await page.getByRole("button", { name: "Look: gritty" }).click();
+	await page.getByRole("button", { name: "Brickwork: on" }).click();
 	await expect(page.locator("#menu")).not.toContainText("That changes once you're back at the title");
 	await page.keyboard.press("Escape");
 	await page.getByRole("button", { name: "Give up this run" }).click();

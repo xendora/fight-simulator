@@ -252,8 +252,7 @@ async function fightOn(phone: Phone): Promise<0 | 1 | null | undefined> {
 }
 
 test("from a link somebody has sent to a round won, by two thumbs; and back", async ({ page }) => {
-	test.setTimeout(240_000);
-	const phone = await Phone.open(page, `&look=comic#fight=${writeTape(unfought(0))}`);
+	const phone = await Phone.open(page, `#fight=${writeTape(unfought(0))}`);
 	expect(await phone.screen()).toBe("sent");
 	await phone.tap("title");
 	await phone.tap("select");
@@ -303,8 +302,7 @@ test("from a link somebody has sent to a round won, by two thumbs; and back", as
 test("every lesson, by two thumbs: the stick, each of the buttons, breaking out and the super hurl", async ({
 	page,
 }) => {
-	test.setTimeout(240_000);
-	const phone = await Phone.open(page, "&look=comic");
+	const phone = await Phone.open(page);
 	await phone.tap("lesson");
 	/** One of them, done by doing this over and over; what's said of the last is gone before the next. */
 	const lesson = async (n: number, name: string, does: (s: Seen) => Promise<unknown>) => {
@@ -414,8 +412,7 @@ test("every lesson, by two thumbs: the stick, each of the buttons, breaking out 
 test("what takes both thumbs at once, or a slide: a string with the stick over, a kick held back, a blow off a run", async ({
 	page,
 }) => {
-	test.setTimeout(240_000);
-	const phone = await Phone.open(page, "&look=comic");
+	const phone = await Phone.open(page);
 	await phone.tap("training");
 	/** Do this, and wait for so many blows of it to have landed. What were they? */
 	const lands = async (many: number, does: () => Promise<unknown>) => {
@@ -550,118 +547,113 @@ const clashes = (page: Page): Promise<string[]> =>
 		return [...new Set(wrong)];
 	}, READ);
 
-for (const look of ["gritty", "comic"] as const)
-	test(`at every size a phone comes in, nothing there is to read is under a thumb or in the way (${look} look)`, async ({
-		page,
-	}) => {
-		test.setTimeout(240_000);
-		await madeUpScreen(page);
-		const phone = await Phone.open(page, `&look=${look}`, false);
-		const still = (paused: boolean) =>
-			page.evaluate((paused) => {
-				(window.__fight as Handle).app.settings.paused = paused;
-			}, paused);
-		/** Look at it as it is now at each of them, with the fight held where it is; `again`: what's to be done over each time. */
-		const everySize = async (what: string, again: () => Promise<unknown> = () => phone.frames(2)) => {
-			await still(true);
-			for (const [width, height] of SIZES) {
-				await page.setViewportSize({ width, height });
-				await page.waitForFunction(([w, h]) => innerWidth === w && innerHeight === h, [width, height]);
-				for (const touchLeft of [false, true])
-					for (const touchBig of [false, true]) {
-						const set = { touchLeft, touchBig };
-						await page.evaluate((s) => Object.assign((window.__fight as Handle).app.settings, s), set);
-						await phone.frames(2);
-						await again();
-						const as = `${what}, ${width} × ${height}${touchBig ? ", bigger" : ""}${touchLeft ? ", under the left" : ""}`;
-						expect.soft(await clashes(page), as).toEqual([]);
-					}
-			}
-			await still(false);
-		};
-		await phone.tap("select");
-		await phone.tap("fight");
-		// (The longest there is to call.)
-		await page.evaluate(() => (window.__fight as Handle).app.match?.wins.fill(1));
-		await phone.frames(40);
-		await expect(page.locator(".hud-banner")).toHaveText("Final round", { ignoreCase: true });
-		await everySize("as the round's called");
-		await phone.till(
-			"the fight",
-			(s) => s.phase === "fight",
-			() => phone.frames(1),
-		);
-		/** As much as there's ever to be said of a blow, by each of these; the last lot have gone (the HUD's clock goes on). */
-		const say = (by: (0 | 1)[]) =>
-			page.evaluate(async (by) => {
-				const { app } = window.__fight as Handle;
-				const { lab } = window as unknown as { lab: Lab };
-				for (let n = 0; n < 8; n++) for (const goOn of app.onFrameListeners) goOn(3);
-				const { tick, fighters } = app.sim;
-				const hit = { type: "hit", damage: 44, counter: true, launch: false, comboDamage: 330 };
-				const events = by.flatMap((attacker) => {
-					const point = { ...fighters[1].pos, y: 1.2 };
-					const blow = { tick, attacker, victim: 1 - attacker, move: "hook", point, strength: 0.4 };
-					return [
-						{ ...hit, ...blow, combo: 14 },
-						{ type: "parry", ...blow },
-					];
-				});
-				for (const hear of app.eventListeners) hear(events as never, app);
-				await lab.frames(2);
-			}, by);
-		// In the thick of it: on both sides at once, with everything there to see.
-		await page.evaluate(() => {
-			for (const f of (window.__fight as Handle).app.sim.fighters) Object.assign(f, { super: 1, guardWorn: 60 });
-		});
-		await everySize("in the thick of it", () => say([0, 1]));
-		// Hold of them, with the whole of the meter there.
-		await page.evaluate(() => {
-			const { fighters } = (window.__fight as Handle).app.sim;
-			fighters[0].super = 1;
-			fighters[0].pos = { ...fighters[1].pos, z: fighters[1].pos.z + 0.9 };
-		});
-		await phone.till(
-			"having hold of them",
-			(s) => s.me === "hold",
-			() => phone.press("Hurl"),
-		);
-		await expect(page.locator(".hud-prompt.p1")).toBeVisible();
-		await everySize("holding them", () => say([]));
-		// Between rounds, with all there is on the card, and the last of the fight still being said.
-		await page.evaluate(async () => {
+test("at every size a phone comes in, nothing there is to read is under a thumb or in the way", async ({ page }) => {
+	await madeUpScreen(page);
+	const phone = await Phone.open(page, "", false);
+	const still = (paused: boolean) =>
+		page.evaluate((paused) => {
+			(window.__fight as Handle).app.settings.paused = paused;
+		}, paused);
+	/** Look at it as it is now at each of them, with the fight held where it is; `again`: what's to be done over each time. */
+	const everySize = async (what: string, again: () => Promise<unknown> = () => phone.frames(2)) => {
+		await still(true);
+		for (const [width, height] of SIZES) {
+			await page.setViewportSize({ width, height });
+			await page.waitForFunction(([w, h]) => innerWidth === w && innerHeight === h, [width, height]);
+			for (const touchLeft of [false, true])
+				for (const touchBig of [false, true]) {
+					const set = { touchLeft, touchBig };
+					await page.evaluate((s) => Object.assign((window.__fight as Handle).app.settings, s), set);
+					await phone.frames(2);
+					await again();
+					const as = `${what}, ${width} × ${height}${touchBig ? ", bigger" : ""}${touchLeft ? ", under the left" : ""}`;
+					expect.soft(await clashes(page), as).toEqual([]);
+				}
+		}
+		await still(false);
+	};
+	await phone.tap("select");
+	await phone.tap("fight");
+	// (The longest there is to call.)
+	await page.evaluate(() => (window.__fight as Handle).app.match?.wins.fill(1));
+	await phone.frames(40);
+	await expect(page.locator(".hud-banner")).toHaveText("Final round", { ignoreCase: true });
+	await everySize("as the round's called");
+	await phone.till(
+		"the fight",
+		(s) => s.phase === "fight",
+		() => phone.frames(1),
+	);
+	/** As much as there's ever to be said of a blow, by each of these; the last lot have gone (the HUD's clock goes on). */
+	const say = (by: (0 | 1)[]) =>
+		page.evaluate(async (by) => {
 			const { app } = window.__fight as Handle;
 			const { lab } = window as unknown as { lab: Lab };
-			const end = { winner: 1, how: "time", perfect: false } as const;
-			const beaten = [{ cause: "grabbed", damage: 90, times: 1, punches: 0, kicks: 0, by: {} } as const];
-			app.match?.endRound({ ...end, stats: app.tally.finish(end, app.sim.tick), beaten });
-			await lab.till("the card", () => document.querySelector(".hud-card:not([hidden])") !== null);
-		});
-		await everySize("between rounds", () => say([1]));
-		// The lesson that has the most to say, with either of them at the other.
-		await page.evaluate(async () => {
-			const { app } = window.__fight as Handle;
-			const { lab } = window as unknown as { lab: Lab };
-			await app.startLesson();
-			while ((app.lesson?.step ?? 99) < 12) {
-				app.skipLesson();
-				await lab.frames(90);
-			}
-		});
-		await everySize("a lesson, hitting them", () => say([0]));
-		await everySize("a lesson, being hit", () => say([1]));
-		// And the trial with the most to do.
-		const longest = trialsFor(heroes()[0].moveset).reduce((a, b) => (b.moves.length > a.moves.length ? b : a));
-		await page.evaluate((path) => (window.__fight as Handle).app.startTrial(path), longest);
-		await everySize("a trial", () => say([0]));
+			for (let n = 0; n < 8; n++) for (const goOn of app.onFrameListeners) goOn(3);
+			const { tick, fighters } = app.sim;
+			const hit = { type: "hit", damage: 44, counter: true, launch: false, comboDamage: 330 };
+			const events = by.flatMap((attacker) => {
+				const point = { ...fighters[1].pos, y: 1.2 };
+				const blow = { tick, attacker, victim: 1 - attacker, move: "hook", point, strength: 0.4 };
+				return [
+					{ ...hit, ...blow, combo: 14 },
+					{ type: "parry", ...blow },
+				];
+			});
+			for (const hear of app.eventListeners) hear(events as never, app);
+			await lab.frames(2);
+		}, by);
+	// In the thick of it: on both sides at once, with everything there to see.
+	await page.evaluate(() => {
+		for (const f of (window.__fight as Handle).app.sim.fighters) Object.assign(f, { super: 1, guardWorn: 60 });
 	});
+	await everySize("in the thick of it", () => say([0, 1]));
+	// Hold of them, with the whole of the meter there.
+	await page.evaluate(() => {
+		const { fighters } = (window.__fight as Handle).app.sim;
+		fighters[0].super = 1;
+		fighters[0].pos = { ...fighters[1].pos, z: fighters[1].pos.z + 0.9 };
+	});
+	await phone.till(
+		"having hold of them",
+		(s) => s.me === "hold",
+		() => phone.press("Hurl"),
+	);
+	await expect(page.locator(".hud-prompt.p1")).toBeVisible();
+	await everySize("holding them", () => say([]));
+	// Between rounds, with all there is on the card, and the last of the fight still being said.
+	await page.evaluate(async () => {
+		const { app } = window.__fight as Handle;
+		const { lab } = window as unknown as { lab: Lab };
+		const end = { winner: 1, how: "time", perfect: false } as const;
+		const beaten = [{ cause: "grabbed", damage: 90, times: 1, punches: 0, kicks: 0, by: {} } as const];
+		app.match?.endRound({ ...end, stats: app.tally.finish(end, app.sim.tick), beaten });
+		await lab.till("the card", () => document.querySelector(".hud-card:not([hidden])") !== null);
+	});
+	await everySize("between rounds", () => say([1]));
+	// The lesson that has the most to say, with either of them at the other.
+	await page.evaluate(async () => {
+		const { app } = window.__fight as Handle;
+		const { lab } = window as unknown as { lab: Lab };
+		await app.startLesson();
+		while ((app.lesson?.step ?? 99) < 12) {
+			app.skipLesson();
+			await lab.frames(90);
+		}
+	});
+	await everySize("a lesson, hitting them", () => say([0]));
+	await everySize("a lesson, being hit", () => say([1]));
+	// And the trial with the most to do.
+	const longest = trialsFor(heroes()[0].moveset).reduce((a, b) => (b.moves.length > a.moves.length ? b : a));
+	await page.evaluate((path) => (window.__fight as Handle).app.startTrial(path), longest);
+	await everySize("a trial", () => say([0]));
+});
 
 test("held upright a fight waits, and says so; Back is the pause button; and nothing on the page moves but the menus", async ({
 	page,
 }) => {
-	test.setTimeout(240_000);
 	await madeUpScreen(page);
-	const phone = await Phone.open(page, "&look=comic", false);
+	const phone = await Phone.open(page, "", false);
 	const asked = () => page.evaluate(() => (window as unknown as { lab: { asked: string[] } }).lab.asked);
 	const goesOn = async (frames = 20) => {
 		const { tick } = await phone.see();
@@ -729,8 +721,7 @@ test("held upright a fight waits, and says so; Back is the pause button; and not
 });
 
 test("the buttons are there for whoever's playing with the screen, and for nobody else", async ({ page }) => {
-	test.setTimeout(240_000);
-	const phone = await Phone.open(page, "&look=comic", false);
+	const phone = await Phone.open(page, "", false);
 	const layer = page.locator("#touch");
 	const punch = page.locator("#touch .touch-button").first();
 	/** Where the powers' icons are: among the buttons, or under the player's bar. */

@@ -4,7 +4,7 @@ import { afterEach, beforeAll, describe, expect, it } from "vitest";
 import { cityArena, type StructureDef, WALL_THICK } from "../src/content/city";
 import { CityView } from "../src/render/cityView";
 import { relightAir } from "../src/render/dust";
-import { type LightName, lightNamed, useLook } from "../src/render/look";
+import { type LightName, lightNamed } from "../src/render/look";
 import {
 	CEILINGS,
 	daylight,
@@ -43,7 +43,6 @@ const relight = (name: LightName | null) => {
 };
 beforeAll(() => {
 	standInCanvas();
-	useLook("gritty");
 	layRooms(city);
 	relight(null);
 });

@@ -2,8 +2,7 @@ import type { Made } from "./city";
 
 /**
  * What hangs in the air when things break: the colour of each stuff's dust, how it takes the light it's in, and the
- * clouds a building raises as it comes down. Only to look at (see `src/render/dust.ts`; the comic look has its star
- * bursts instead). Distances in metres, times in seconds.
+ * clouds a building raises as it comes down. Only to look at (see `src/render/dust.ts`). Distances in metres, times in seconds.
  */
 export const DUST = {
 	/** What each stuff is, ground to powder, in white light. */

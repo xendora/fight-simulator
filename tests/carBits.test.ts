@@ -46,15 +46,13 @@ describe("what comes off cars", () => {
 			car.setDamage(i > 100 ? 1 : i / 100);
 			for (const c of cars) c.update(1 / 60);
 			bits.update(1 / 60);
-			expect(bits.flying.shards).toBeLessThanOrEqual(CAR_BITS.shards);
-			expect(bits.flying.puffs).toBeLessThanOrEqual(CAR_BITS.puffs);
+			expect(bits.flying).toBeLessThanOrEqual(CAR_BITS.shards);
 		}
 		const after = made(bits);
 		expect(after.size).toBe(before.size);
 		for (const x of after) expect(before.has(x)).toBe(true);
 		// (All of them were wanted.)
-		expect(bits.flying.shards).toBe(CAR_BITS.shards);
-		expect(bits.flying.puffs).toBeGreaterThan(CAR_BITS.puffs * 0.8);
+		expect(bits.flying).toBe(CAR_BITS.shards);
 	});
 
 	it("a heavy hit knocks bits off where it lands, in the car's own paint and glass; a light one none", () => {
@@ -62,7 +60,7 @@ describe("what comes off cars", () => {
 		const car = cars[0] as CarModel;
 		const at = { x: half.x, y: half.y, z: 0.4 };
 		car.dent(at, 0.3);
-		expect(bits.flying.shards).toBe(0);
+		expect(bits.flying).toBe(0);
 		car.setDamage(0.8);
 		car.dent(at, 0.95);
 		const shards = shown(bits, THREE.Mesh) as THREE.Mesh<THREE.BufferGeometry, THREE.MeshStandardNodeMaterial>[];
@@ -97,28 +95,15 @@ describe("what comes off cars", () => {
 		expect(shown(bits, THREE.Mesh)).toEqual([]);
 	});
 
-	it("smoke that can still be seen is never taken for the next puff", () => {
-		const bits = new CarBits();
-		const from = new THREE.Vector3(0, 1, 0);
-		for (let i = 0; i < CAR_BITS.puffs * 2; i++) bits.puff(from, false);
-		expect(bits.flying.puffs).toBe(CAR_BITS.puffs);
-		bits.update(0.5);
-		const where = shown(bits, THREE.Sprite).map((s) => s.position.clone());
-		bits.puff(from, false);
-		for (const [i, s] of shown(bits, THREE.Sprite).entries())
-			expect(s.position.equals(where[i] as THREE.Vector3)).toBe(true);
-	});
-
 	it("a new fight starts with none in the street, and the warm-up shows them all without using them up", () => {
 		const { bits, cars } = street(1);
 		(cars[0] as CarModel).dent({ x: half.x, y: half.y, z: 0.4 }, 0.95);
-		bits.puff(new THREE.Vector3(), true);
 		bits.reset();
-		expect(bits.flying).toEqual({ shards: 0, puffs: 0 });
+		expect(bits.flying).toBe(0);
 		expect(bits.group.children.some((o) => o.visible)).toBe(false);
 		bits.showExtras(true);
 		expect(bits.group.children.every((o) => o.visible)).toBe(true);
-		expect(bits.flying).toEqual({ shards: 0, puffs: 0 });
+		expect(bits.flying).toBe(0);
 		bits.showExtras(false);
 		expect(bits.group.children.some((o) => o.visible)).toBe(false);
 	});

@@ -50,7 +50,7 @@ function* shaken(camera: THREE.PerspectiveCamera): Generator<THREE.Frustum> {
 	camera.updateMatrixWorld();
 }
 
-const suns = Object.values(LIGHTS).map(({ gritty }) => new THREE.Vector3(...gritty.sun.from));
+const suns = Object.values(LIGHTS).map(({ sun }) => new THREE.Vector3(...sun.from));
 
 describe("what can be in the picture", () => {
 	it("has all of what is, however a blow turns it", () => {

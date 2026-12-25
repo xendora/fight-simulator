@@ -1,19 +1,13 @@
 import * as THREE from "three/webgpu";
 import type { Terrain } from "../anim/terrain";
 import type { Vec3 } from "../sim/vec";
-import { glassMaterial, paintMaterial, smokeTexture } from "./carModel";
+import { glassMaterial, paintMaterial } from "./carModel";
 import { carAttributes, FINISH } from "./carShapes";
-import { OVER_FIGHTERS } from "./heroRig";
-import { look } from "./look";
 
 /** What there is of each, for all the cars in the street between them. */
 export const CAR_BITS = {
 	/** Bits of bodywork, half of them painted, half of them glass. */
 	shards: 24,
-	/** Balls of smoke and flame: a wreck has some thirty up at a time, burning or burnt out. */
-	puffs: 64,
-	/** How far gone a puff has to be to be the next one, when there's none to spare (0 to 1): next to nothing's seen of it. */
-	spent: 0.9,
 	/** How long a shard lies about (seconds), the last of it shrinking away. */
 	lies: 3.5,
 	shrinks: 1,
@@ -26,19 +20,8 @@ interface Shard {
 	age: number;
 }
 
-interface Puff {
-	sprite: THREE.Sprite;
-	drift: THREE.Vector3;
-	age: number;
-	life: number;
-}
-
-/** What the smoke of a wreck is tinted, in the gritty look. */
-const SOOT = 0x6f6860;
-
 /**
- * What comes off cars: bits of bodywork knocked off by heavy hits, and the
- * smoke and flames of the ones that are done for. They live in the street, not
+ * What comes off cars: bits of bodywork knocked off by heavy hits. They live in the street, not
  * on the car (they mustn't move with it), and they're made once, before the
  * first fight, and used over and over: making a car's as it was hit was eight
  * new shapes for one car, from whole to blown up, in the middle of a fight.
@@ -47,8 +30,7 @@ export class CarBits {
 	readonly group = new THREE.Group();
 	private readonly painted: Shard[] = [];
 	private readonly glazed: Shard[] = [];
-	private readonly puffs: Puff[] = [];
-	/** Who draws their smoke in place of these balls of it (the gritty look's is in the light it's in: see `Grit.wisp`). */
+	/** Who draws the smoke and flames of the ones that are done for (null: nobody; see `Grit.wisp`). */
 	smoking: ((from: Readonly<Vec3>, flame: boolean) => void) | null = null;
 
 	constructor() {
@@ -73,26 +55,11 @@ export class CarBits {
 				age: Number.POSITIVE_INFINITY,
 			});
 		}
-		for (let i = 0; i < CAR_BITS.puffs; i++) {
-			const sprite = new THREE.Sprite(
-				new THREE.SpriteMaterial({
-					map: smokeTexture(),
-					transparent: true,
-					depthWrite: false,
-					opacity: 0.75,
-					...OVER_FIGHTERS,
-				}),
-			);
-			sprite.visible = false;
-			this.group.add(sprite);
-			this.puffs.push({ sprite, drift: new THREE.Vector3(), age: 1, life: 1 });
-		}
 	}
 
 	/** How many are in use (for tests). */
-	get flying(): { shards: number; puffs: number } {
-		const shards = [...this.painted, ...this.glazed].filter((s) => s.age < CAR_BITS.lies).length;
-		return { shards, puffs: this.puffs.filter((p) => p.age < p.life).length };
+	get flying(): number {
+		return [...this.painted, ...this.glazed].filter((s) => s.age < CAR_BITS.lies).length;
 	}
 
 	/** A heavy hit on a car knocks bits of it off: of its paint and its glass, as they now are. */
@@ -118,30 +85,12 @@ export class CarBits {
 		}
 	}
 
-	/**
-	 * A ball of smoke from a car, or of flame (bright, and gone quickly). With as many up as there are, it takes the
-	 * place of one that has all but gone, or there's none: one still to be seen never blinks out.
-	 */
+	/** A puff of smoke from a car, or of flame. */
 	puff(from: THREE.Vector3, flame: boolean): void {
-		if (this.smoking) {
-			this.smoking(from, flame);
-			return;
-		}
-		let p = this.puffs[0] as Puff;
-		for (const other of this.puffs) if (other.age / other.life > p.age / p.life) p = other;
-		if (p.age < p.life * CAR_BITS.spent) return;
-		(p.sprite.material as THREE.SpriteMaterial).color.setHex(
-			flame ? (Math.random() < 0.5 ? 0xffb02e : 0xff5a1f) : look().shading === "pbr" ? SOOT : 0xffffff,
-		);
-		p.age = 0;
-		p.life = flame ? 0.35 + Math.random() * 0.3 : 2.2 + Math.random() * 1.2;
-		p.drift.set((Math.random() - 0.5) * 0.4, 1.1 + Math.random() * 0.5, (Math.random() - 0.5) * 0.4);
-		p.sprite.position.copy(from);
-		p.sprite.scale.setScalar(0.5);
-		p.sprite.visible = true;
+		this.smoking?.(from, flame);
 	}
 
-	/** Bits flying and smoke rising. */
+	/** Bits flying. */
 	update(dt: number, terrain: Terrain | null = null): void {
 		for (const s of [...this.painted, ...this.glazed]) {
 			if (!s.mesh.visible) continue;
@@ -162,15 +111,6 @@ export class CarBits {
 			s.mesh.scale.setScalar(Math.min(1, Math.max(0, left)));
 			s.mesh.visible = left > 0;
 		}
-		for (const p of this.puffs) {
-			if (!p.sprite.visible) continue;
-			p.age += dt;
-			const t = Math.min(1, p.age / p.life);
-			p.sprite.position.addScaledVector(p.drift, dt);
-			p.sprite.scale.setScalar(0.8 + 2.6 * t);
-			(p.sprite.material as THREE.SpriteMaterial).opacity = 0.9 * (1 - t);
-			p.sprite.visible = t < 1;
-		}
 	}
 
 	/** Show one and all (at next to no size), or put away the ones not in use: for warming up. */
@@ -180,17 +120,11 @@ export class CarBits {
 			if (on && !out) s.mesh.scale.setScalar(1e-3);
 			s.mesh.visible = on || out;
 		}
-		for (const p of this.puffs) {
-			const up = p.age < p.life;
-			if (on && !up) p.sprite.scale.setScalar(1e-3);
-			p.sprite.visible = on || up;
-		}
 	}
 
 	/** None in the street (a new fight). */
 	reset(): void {
 		for (const s of [...this.painted, ...this.glazed]) s.age = Number.POSITIVE_INFINITY;
-		for (const p of this.puffs) p.age = p.life;
 		this.showExtras(false);
 	}
 }

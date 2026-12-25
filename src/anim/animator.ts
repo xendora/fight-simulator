@@ -24,7 +24,6 @@ import { liftGone } from "../sim/lifting";
 import { DT } from "../sim/time";
 import { Contact, type Drawn, type Inside, type Place } from "./contact";
 import { dodgePose } from "./dodge";
-import type { Flesh } from "./flesh";
 import { type FlourishMark, Performer, SECOND } from "./flourish";
 import { type Footing, Gait } from "./gait";
 import { Gaze } from "./gaze";
@@ -465,7 +464,7 @@ export class Animator {
 	private loose = Number.POSITIVE_INFINITY;
 	private heldFor = 0;
 	/** Where on the other of them a strike of theirs is touching, and the other as drawn this frame. */
-	private readonly contact: Contact;
+	private readonly contact = new Contact();
 	private foe: Readonly<Drawn> | null = null;
 	private at: Readonly<Place> | null = null;
 	/** Where they'd be drawn with nothing in the way of them. */
@@ -569,12 +568,7 @@ export class Animator {
 	private blowLimb: Limb = "fistL";
 
 	/** @param look whose it is (left out: whoever it's first asked to pose). */
-	/** @param flesh the body they're drawn with (the gritty look's skin, if it isn't said) */
-	constructor(
-		look?: Readonly<HeroLook>,
-		private readonly flesh: Flesh = "skin",
-	) {
-		this.contact = new Contact(flesh);
+	constructor(look?: Readonly<HeroLook>) {
 		if (look) this.be(look);
 	}
 
@@ -1826,7 +1820,7 @@ export class Animator {
 
 	/** How far the middle of a hand is from what it's on (m): an open palm's as far as a fist's front would be (see hands.ts). */
 	private thick(f: Readonly<FighterState>): number {
-		return (this.flesh === "skin" ? FIST * f.def.look.bulk : HOLD.fist) * bodyScale(f.def);
+		return FIST * f.def.look.bulk * bodyScale(f.def);
 	}
 
 	/** Their hands as they are on what they hold: round a post, and flat under anything else. */

@@ -35,7 +35,7 @@ export class KerbView {
 	private readonly stretches: KerbStretch[];
 	private readonly position: THREE.BufferAttribute;
 	private readonly color: THREE.BufferAttribute;
-	private readonly lain: THREE.BufferAttribute | null = null;
+	private readonly lain: THREE.BufferAttribute;
 	private readonly faces: THREE.BufferAttribute;
 	/** What each of the two is drawn in: the stones, and their faces for the shadow. */
 	private readonly drawn: THREE.BufferGeometry;
@@ -49,22 +49,16 @@ export class KerbView {
 	private readonly touched: Uint8Array;
 	private stale = true;
 
-	/**
-	 * @param stones a kerb stone at a time (the paved street, which breaks stone by stone), or bent with the ground
-	 * @param stained whether the ground's material reads what lies on it
-	 */
 	constructor(
 		private readonly terrain: Terrain,
 		levels: Levels,
 		paving: Paving,
 		material: THREE.Material,
-		stones: boolean,
-		stained: boolean,
 	) {
 		this.group.name = "kerbs";
 		this.levels = levels;
-		this.stretches = kerbStretches(levels, paving, stones);
-		const shape = kerbShape(levels, this.stretches, stones);
+		this.stretches = kerbStretches(levels, paving);
+		const shape = kerbShape(levels, this.stretches);
 		this.shape = shape;
 		const count = shape.position.length / 3;
 		this.on = new Int16Array(this.stretches.length * 4);
@@ -106,10 +100,8 @@ export class KerbView {
 		}
 		geo.setAttribute("uv", new THREE.BufferAttribute(uv, 2));
 		geo.setAttribute("color", this.color);
-		if (stained) {
-			this.lain = new THREE.BufferAttribute(new Uint8Array(count * 4), 4, true);
-			geo.setAttribute("stains", this.lain);
-		}
+		this.lain = new THREE.BufferAttribute(new Uint8Array(count * 4), 4, true);
+		geo.setAttribute("stains", this.lain);
 		// (With room for every one of them by itself.)
 		const many = shape.index.length;
 		geo.setIndex(new THREE.BufferAttribute(count > 65535 ? new Uint32Array(many) : new Uint16Array(many), 1));
@@ -151,7 +143,7 @@ export class KerbView {
 		const pos = this.position.array as Float32Array;
 		const col = this.color.array as Float32Array;
 		const face = this.faces.array as Float32Array;
-		const lain = this.lain?.array as Uint8Array | undefined;
+		const lain = this.lain.array as Uint8Array;
 		// (What's changed is sent a stretch at a time, or as one with whatever is between them.)
 		let [from, to] = [Number.POSITIVE_INFINITY, -1];
 		let [first, last] = [Number.POSITIVE_INFINITY, -1];
@@ -174,7 +166,7 @@ export class KerbView {
 				pos[k * 3 + 1] = (shape.position[at * 3 + 1] as number) + (terrain.heights[g] as number);
 				pos[k * 3 + 2] = shape.position[at * 3 + 2] as number;
 				if (color) for (let c = 0; c < 3; c++) col[k * 3 + c] = color[g * 3 + c] as number;
-				if (lain && stains) for (let c = 0; c < 4; c++) lain[k * 4 + c] = stains[g * 4 + c] as number;
+				if (stains) for (let c = 0; c < 4; c++) lain[k * 4 + c] = stains[g * 4 + c] as number;
 			}
 			if (out) for (let k = start; k < end; k++) pos[k * 3 + 1] = pos[start * 3 + 1] as number;
 			// (The first two of a stretch's points are the feet of its two ends: what it's dug by there.)
@@ -193,7 +185,7 @@ export class KerbView {
 		if (to < 0) return;
 		changed(this.position, from, to - from);
 		if (color) changed(this.color, from, to - from);
-		if (this.lain && stains) changed(this.lain, from, to - from);
+		if (stains) changed(this.lain, from, to - from);
 		changed(this.faces, first * 4, (last - first + 1) * 4);
 		if (this.stale) this.stitch();
 	}
@@ -204,10 +196,10 @@ export class KerbView {
 		const start = shape.first[n] as number;
 		const pos = this.position.array;
 		const col = this.color.array;
-		const lain = this.lain?.array;
+		const lain = this.lain.array;
 		for (let k = start; k < start + (shape.count[n] as number); k++) {
 			for (let c = 0; c < 3; c++) if (pos[k * 3 + c] !== shape.position[k * 3 + c] || col[k * 3 + c] !== 1) return true;
-			if (lain) for (let c = 0; c < 4; c++) if (lain[k * 4 + c] !== 0) return true;
+			for (let c = 0; c < 4; c++) if (lain[k * 4 + c] !== 0) return true;
 		}
 		return false;
 	}

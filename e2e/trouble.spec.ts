@@ -7,7 +7,7 @@ import { expect, test } from "./support";
  * error of any other kind fails it, as it would any test.)
  */
 
-const TITLE = "/?look=comic&quality=low";
+const TITLE = "/?quality=low";
 test.use({ meant: /broken on purpose|net::ERR_FAILED/ });
 
 async function load(page: Page, address = TITLE) {

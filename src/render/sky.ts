@@ -69,7 +69,7 @@ const DOME = {
 } as const;
 
 /**
- * The sky of a look that has one: a dome round the camera, darker overhead
+ * The sky: a dome round the camera, darker overhead
  * and hazy at the horizon, with a soft glow where the sun is behind the
  * cloud. Drawn as a shader on a sphere (nothing painted), and the same
  * shader, rendered once into a cube and blurred, lights everything physically
@@ -271,14 +271,12 @@ function farCity(
 
 /**
  * The look's fog as a node: distance fog in the horizon's colour, thickened
- * near the ground by haze lying in the streets. (Null in a look with no
- * ground haze: the scene's plain distance fog does.) Looking up, the haze is
+ * near the ground by haze lying in the streets. Looking up, the haze is
  * the sky's colour that way, toward the zenith's, as the dome is: so a tall
  * tower far off fades into the sky behind it, not into a pale grey against
  * blue. `relight` puts it in another light.
  */
-export function fogNode(lk: Look): { node: THREE.Node; relight: (l: Light) => void } | null {
-	if (lk.heightFog.density <= 0) return null;
+export function fogNode(lk: Look): { node: THREE.Node; relight: (l: Light) => void } {
 	const color = uniform(new THREE.Color(lk.sky.horizon));
 	const zenith = uniform(new THREE.Color(lk.sky.zenith));
 	const near = uniform(lk.fog.near);

@@ -16,8 +16,7 @@ import {
 } from "three/tsl";
 import * as THREE from "three/webgpu";
 import type { CityDef } from "../content/city";
-import { OUTSKIRTS, outskirtsBlocks, type Plot } from "./beyond";
-import { look } from "./look";
+import { outskirtsBlocks, type Plot } from "./beyond";
 import { hashNode } from "./street";
 import { WEATHER } from "./weather";
 
@@ -398,7 +397,7 @@ const within = (x: Fl, lo: Fl | number, hi: Fl | number, w: Fl): Fl => {
 	return smoothstep(a.sub(w), a.add(w), x).mul(float(1).sub(smoothstep(b.sub(w), b.add(w), x)));
 };
 
-/** The gritty look's material for the buildings: their cladding and windows worked out where each point is. */
+/** The buildings' material: their cladding and windows worked out where each point is. */
 function skylineMaterial(): THREE.MeshStandardNodeMaterial {
 	const m = new THREE.MeshStandardNodeMaterial({ roughness: 0.85, metalness: 0 });
 	m.name = "skyline";
@@ -564,32 +563,12 @@ function skylineMaterial(): THREE.MeshStandardNodeMaterial {
 }
 
 /**
- * The skyline: the city's buildings beyond the walls. In the gritty look, clad
- * and windowed (`skylineMaterial`); in the comic look, the same shapes in flat
- * blue-greys, as its sky was.
+ * The skyline: the city's buildings beyond the walls. Clad
+ * and windowed by their material (`skylineMaterial`).
  */
 export function skyline(city: CityDef): THREE.Mesh {
 	const shapes = buildings(city);
-	let mat: THREE.Material;
-	if (look().shading === "pbr") {
-		mat = skylineMaterial();
-	} else {
-		// (Each building its own grey-blue, lighter the further out: the comic look's haze.)
-		const c = new THREE.Color();
-		const p = shapes.position;
-		const facade = shapes.facade;
-		for (let v = 0; v < p.length / 3; v++) {
-			const far = Math.hypot(p[v * 3] as number, p[v * 3 + 2] as number);
-			const own = facade[v * 4 + 1] as number;
-			if (facade[v * 4] === CLAD.beacon) c.setHex(0xd83a2a);
-			else c.setHSL(0.58, 0.08, Math.min(0.78, 0.5 + own * 0.14 + (far / OUTSKIRTS.far) * 0.2));
-			shapes.color[v * 3] = c.r;
-			shapes.color[v * 3 + 1] = c.g;
-			shapes.color[v * 3 + 2] = c.b;
-		}
-		mat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.9 });
-	}
-	const mesh = new THREE.Mesh(shapes.geometry(), mat);
+	const mesh = new THREE.Mesh(shapes.geometry(), skylineMaterial());
 	mesh.name = "skyline";
 	return mesh;
 }

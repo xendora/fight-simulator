@@ -8,15 +8,14 @@ import { SWINGS } from "../content/swings";
 import { runBoost } from "../sim/combat";
 import type { SimEvent } from "../sim/events";
 import type { Sim } from "../sim/sim";
-import { PLAYERS } from "./seats";
 
 /**
  * What the HUD calls out as a fight goes on ("Counter", "Parry", a technique's name), and which of it is up.
  *
- * It's worth nothing if it can't be read. So in the plain look each is on the side of whoever did it, where the player
+ * It's worth nothing if it can't be read. So each is on the side of whoever did it, where the player
  * learns to look, is up for long enough, and only what matters most gets in when there's more than there's room for.
  * (There was one line in the middle for the lot: over one a second, up for most of a fight, and nearly half of them gone
- * inside half a second.) The comic look still shouts them all in the middle, as they come.
+ * inside half a second.)
  */
 export interface Call {
 	/** Whose side it's on: whoever did it (null: both of them did). */
@@ -24,16 +23,12 @@ export interface Call {
 	text: string;
 	/** A line under it. */
 	sub?: string;
-	/** Said under it where it's on nobody's side, in the middle: who it was. */
-	by?: string;
 	/** The colour it's marked with. */
 	color: number;
 	/** How much it matters, 1 to 3. */
 	rank: number;
 	/** Said smaller. */
 	small?: boolean;
-	/** In the comic look: shouted ("COUNTER!"), or hardly said ("missed parry"). In capitals otherwise. */
-	tone?: "shout" | "mutter";
 }
 
 const COLOURS = {
@@ -89,18 +84,16 @@ export function refusal(e: Extract<SimEvent, { type: "refused" }>, def: Readonly
 /**
  * What an event is called, if it's called anything. With somebody playing (`mine`: they're the first fighter) it's
  * said to them: what was done to them says so, and only their own moves are named, or the names of what's coming at
- * them would crowd out what they need to know. (`every`: all of it, as the comic look has it.) With two people playing
+ * them would crowd out what they need to know. (`every`: all of it.) With two people playing
  * each other (`both`) there's no "you": it's all by name, as with nobody playing, but each is still told what became
  * of a press of theirs.
  */
 export function callsOf(e: SimEvent, sim: Readonly<Sim>, mine: boolean, every = !mine, both = false): Call[] {
 	const accent = (who: 0 | 1) => sim.fighters[who].def.look.accent;
 	const name = (who: 0 | 1) => sim.fighters[who].def.name;
-	/** Which of them it was, where that has to be written. (They may both be the same hero.) */
-	const which = (who: 0 | 1) => (both ? PLAYERS[who] : name(who));
 	const named = (who: 0 | 1) => every || who === 0;
 	const shout = (side: 0 | 1 | null, text: string, color: number, rank: number, more: Partial<Call> = {}): Call[] => [
-		{ side, text, color, rank, tone: "shout", ...more },
+		{ side, text, color, rank, ...more },
 	];
 	switch (e.type) {
 		case "hit": {
@@ -175,7 +168,7 @@ export function callsOf(e: SimEvent, sim: Readonly<Sim>, mine: boolean, every = 
 		case "stompImpact":
 			return e.power >= 0.2 ? shout(e.who, e.power >= 0.8 ? "Mega stomp" : "Stomp", accent(e.who), 2) : [];
 		case "grabBreak":
-			return shout(e.who, "Broke free", COLOURS.white, 3, { by: which(e.who) });
+			return shout(e.who, "Broke free", COLOURS.white, 3);
 		case "swing":
 			return named(e.who) ? shout(e.who, SWINGS[e.how].name, accent(e.who), 2) : [];
 		case "propThrow": {
@@ -196,7 +189,7 @@ export function callsOf(e: SimEvent, sim: Readonly<Sim>, mine: boolean, every = 
 				: shout(e.by, "Saved one from you", COLOURS.saved, 2);
 		}
 		case "burst":
-			return shout(e.who, "Broke out", COLOURS.white, 3, { by: which(e.who) });
+			return shout(e.who, "Broke out", COLOURS.white, 3);
 		case "offWall": {
 			// (Said to whoever sent them there: it's an opening, and only for a moment.)
 			const by = (1 - e.who) as 0 | 1;
@@ -204,13 +197,12 @@ export function callsOf(e: SimEvent, sim: Readonly<Sim>, mine: boolean, every = 
 		}
 		case "parryWhiff":
 			if (!named(e.who)) return [];
-			return [{ side: e.who, text: "Missed parry", color: COLOURS.quiet, rank: 1, small: true, tone: "mutter" }];
+			return [{ side: e.who, text: "Missed parry", color: COLOURS.quiet, rank: 1, small: true }];
 		case "refused": {
 			// (Only ever to whoever pressed it.)
 			if (!both && (!mine || e.who !== 0)) return [];
 			const text = refusal(e, sim.fighters[e.who].def);
-			const by = both ? which(e.who) : undefined;
-			return [{ side: e.who, text, by, color: COLOURS.quiet, rank: 2, small: true, tone: "mutter" }];
+			return [{ side: e.who, text, color: COLOURS.quiet, rank: 2, small: true }];
 		}
 		default:
 			return [];

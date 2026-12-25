@@ -55,7 +55,7 @@ export interface Form {
 }
 
 /** How a cape's cut (see `CapeSpec`). */
-export type Cut = Omit<CapeSpec, "bulk" | "flesh">;
+export type Cut = Omit<CapeSpec, "bulk">;
 
 export function sculpt(fig: Figure, cape: Cut): Form {
 	const bind = bindOf(fig.b);

@@ -39,11 +39,11 @@ import { paintGrime, paintSuitCloth, paintWounds, WOUNDS_SPAN } from "../paint/s
 import type { SurfaceKind } from "../paint/surfaces";
 import { Alike, type Ask } from "./alike";
 import { FIGHTER, fighterLight } from "./fighterLight";
-import { look } from "./look";
+import { LOOK } from "./look";
 import { textureOf } from "./pictures";
 
 /**
- * What a hero's suit is made of, in the gritty look: not one cloth all over
+ * What a hero's suit is made of: not one cloth all over
  * but a suit as it's made. A woven or technical fabric, ribbed stretch
  * panels down the sides, leather with rubber grips, seams with stitching
  * along every panel's edge, piping, wear where a suit rubs (knees, elbows,
@@ -201,14 +201,14 @@ const its = ({ value }: Ask, hex: number) => value(new THREE.Color(hex));
 
 /** Nothing drawn: a sheet of one texel. */
 let blank: THREE.Texture | null = null;
-export function noPattern(): THREE.Texture {
+function noPattern(): THREE.Texture {
 	blank ??= textureOf({ width: 1, height: 1, texels: Uint8Array.of(...NOTHING_DRAWN) });
 	return blank;
 }
 
 const sheets = new Map<Pattern, THREE.Texture>();
 /** What a pattern looks like, laid out part by part (see src/paint/patterns.ts). */
-export function patternSheet(pattern: Pattern): THREE.Texture {
+function patternSheet(pattern: Pattern): THREE.Texture {
 	const made = sheets.get(pattern);
 	if (made) return made;
 	const t = textureOf(painted(patternPainting(pattern), () => paintPattern(pattern))[0] as Picture, { anisotropy: 4 });
@@ -297,7 +297,7 @@ function onBody(s: Skin, worn: Worn, ask: Ask): Skin & { sky: F } {
 		.max(smoothstep(0.55, 0.95, tear)) as F;
 	const soaked = smoothstep(0.08, 0.24, gore) as F;
 	const wet = smoothstep(0.35, 0.7, gore) as F;
-	color = mix(color, rgb(look().blood.stain).mul(mix(float(1.7), float(0.9), wet)), soaked.mul(0.92));
+	color = mix(color, rgb(LOOK.blood.stain).mul(mix(float(1.7), float(0.9), wet)), soaked.mul(0.92));
 	rough = mix(rough, mix(float(0.55), float(0.24), wet), soaked);
 	metal = mix(metal, float(0), soaked);
 	// (A crease holds the dark, and the dirt: a little of it in the colour itself, the rest only in what light it gets.)
@@ -321,13 +321,13 @@ export interface Drawn {
 }
 
 /**
- * A suit's material (gritty look): for a body's (`body`: see `HeroBody`, whose points say more than a cape's do), or for
+ * A suit's material: for a body's (`body`: see `HeroBody`, whose points say more than a cape's do), or for
  * one side of a cape (`cape`, and which way it faces).
  * All that there is in one of these is the same, whatever it's made of and whoever's: what differs is asked for, as theirs
  * (see `Alike`). So a body is one shader, written once, whichever suit's put on it, and a cape's two sides are two more.
  */
 export function suitMaterial(drawn: Drawn, side: THREE.Side = THREE.FrontSide): THREE.MeshStandardNodeMaterial {
-	const kind = `${look().name} ${drawn.body ? "body" : "cape"} ${side}`;
+	const kind = `${drawn.body ? "body" : "cape"} ${side}`;
 	const all = kinds.get(kind) ?? new Alike((d: Drawn, ask) => ({ suit: suitNodes(d, ask, side) }));
 	kinds.set(kind, all);
 	return all.of(drawn).suit;
@@ -467,7 +467,7 @@ export function suitNodes(
 	const scuff = dirt.y.mul(smoothstep(0.15, 0.7, much));
 	const blood = smoothstep(float(1).sub(much.mul(0.6)), float(1.08).sub(much.mul(0.6)), dirt.z);
 	col = mix(col, rgb(0x4a443a), dust.mul(0.45)).mul(scuff.mul(0.3).add(1));
-	col = mix(col, rgb(look().blood.stain), blood.mul(0.85));
+	col = mix(col, rgb(LOOK.blood.stain), blood.mul(0.85));
 	rough = mix(mix(rough, float(0.96), dust.mul(0.7)), float(0.42), blood);
 
 	// A cloth's sheen: brighter where it turns away from the eye.
@@ -629,7 +629,7 @@ export function drawnOn({ suit }: Pick<HeroLook, "suit">, on: "body" | "cape"): 
 	const [metal, rough] = on === "body" ? [suit.metal, suit.rough] : [undefined, undefined];
 	return {
 		name: suit.pattern,
-		inks: suit.inks.gritty[on],
+		inks: suit.inks[on],
 		metal: metal ?? [cloth[0], cloth[0]],
 		rough: rough ?? [cloth[1], cloth[1]],
 	};

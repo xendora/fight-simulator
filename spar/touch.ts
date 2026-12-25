@@ -8,8 +8,8 @@ import type { FighterState } from "../src/sim/fighter";
 type P = { x: number; y: number; z: number };
 type Name = keyof Joints;
 
-/** How thick a body is drawn (the gritty look's): along each of its bones (standard body, m), and what of it strikes. */
-const T = THICK.skin;
+/** How thick a body is drawn: along each of its bones (standard body, m), and what of it strikes. */
+const T = THICK;
 const BONES: readonly (readonly [Name, Name, number])[] = [
 	["neck", "chest", T.throat],
 	["chest", "abs", T.ribs],

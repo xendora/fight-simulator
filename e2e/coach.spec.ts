@@ -12,7 +12,7 @@ type Handle = NonNullable<Window["__fight"]>;
 test("lost, it says what beat them, has a drill for it, and the drill leads back to the fight; won, it says nothing", async ({
 	page,
 }) => {
-	await page.goto("/?quality=low&look=comic");
+	await page.goto("/?quality=low");
 	await byHand(page);
 	const got = await page.evaluate(
 		async ({ PUNCH, GRAB }) => {

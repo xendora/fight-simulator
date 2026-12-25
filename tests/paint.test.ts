@@ -1,7 +1,6 @@
 import * as THREE from "three/webgpu";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { GEAR_NAMES, gearPainting } from "../src/content/gear";
-import { LOOK_NAMES } from "../src/content/looks";
 import { CATALOGUE } from "../src/paint/catalogue";
 import type { Done, Order } from "../src/paint/easel";
 import { carried, flipped, type Picture } from "../src/paint/picture";
@@ -49,19 +48,17 @@ describe("the game's textures, painted before they're wanted", () => {
 		vi.useRealTimers();
 	});
 
-	it("knows how to paint everything each look has painted ahead, and has each of them once", async () => {
+	it("knows how to paint everything that's painted ahead, and has each of them once", async () => {
 		const { WANTED } = await easel();
-		for (const look of LOOK_NAMES) {
-			expect(new Set(WANTED[look]).size, look).toBe(WANTED[look].length);
-			for (const name of WANTED[look]) expect(CATALOGUE.has(name), name).toBe(true);
-		}
+		expect(new Set(WANTED).size).toBe(WANTED.length);
+		for (const name of WANTED) expect(CATALOGUE.has(name), name).toBe(true);
 		// (And whatever's only wanted for some fights.)
 		for (const name of GEAR_NAMES) expect(CATALOGUE.has(gearPainting(name)), name).toBe(true);
 	});
 
 	it("deals the painting out, and hands each picture over once", async () => {
 		const { paintAhead, paintingsReady, painted, paintedBy } = await easel();
-		paintAhead("gritty", ["a", "b", "c", "d"]);
+		paintAhead(["a", "b", "c", "d"]);
 		expect(StandIn.all.map((w) => w.asked)).toEqual([["a", "d"], ["b"], ["c"]]);
 		// (One of them clears out what other builds left.)
 		expect(StandIn.all.filter((w) => w.tidies)).toHaveLength(1);
@@ -90,7 +87,7 @@ describe("the game's textures, painted before they're wanted", () => {
 
 	it("paints for itself what a worker can't, or never sends, and waits for none that has gone", async () => {
 		const { paintAhead, paintingsReady, painted } = await easel();
-		paintAhead("gritty", ["a", "b", "c", "d"]);
+		paintAhead(["a", "b", "c", "d"]);
 		const [first, second, third] = StandIn.all as [StandIn, StandIn, StandIn];
 		const all = paintingsReady();
 		// One dies with its work half done, one can't do what it was asked, one does.
@@ -107,7 +104,7 @@ describe("the game's textures, painted before they're wanted", () => {
 	it("gives up on one that says nothing, and has no use for what comes after that", async () => {
 		vi.useFakeTimers();
 		const { paintAhead, paintingsReady, painted, paintedBy } = await easel();
-		paintAhead("gritty", ["a", "b"]);
+		paintAhead(["a", "b"]);
 		const [first, second] = StandIn.all as [StandIn, StandIn];
 		let ready = false;
 		paintingsReady().then(() => {
@@ -186,9 +183,9 @@ describe("the game's textures, painted before they're wanted", () => {
 	it("does without any workers, where there are none", async () => {
 		vi.stubGlobal("Worker", undefined);
 		const { paintAhead, paintingsReady, painted } = await easel();
-		paintAhead("comic");
+		paintAhead();
 		await paintingsReady();
-		expect(painted("walls brick", () => dot(9))).toEqual(dot(9));
+		expect(painted("walls brick:0", () => dot(9))).toEqual(dot(9));
 	});
 
 	it("carries a canvas as a texture has it, the bottom row first", () => {

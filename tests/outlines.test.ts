@@ -76,7 +76,7 @@ describe("a line round each fighter, always the same two colours", () => {
 	});
 
 	it("and two people who have both chosen the same hero aren't in the same suit, whatever the first has on", () => {
-		// (By what most of the body is, in both looks. To somebody who can't tell all colours apart, some heroes haven't
+		// (By what most of the body is, bright and as they're drawn. To somebody who can't tell all colours apart, some heroes haven't
 		// two suits that differ enough: then it's as good as the best of them.)
 		for (const hero of heroes())
 			for (const suit of SUITS.filter((s) => s.hero === hero.name)) {

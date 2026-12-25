@@ -7,7 +7,7 @@ import { setsBack } from "./ragged";
 import { WEATHER } from "./weather";
 
 /**
- * The light in a building's rooms (the gritty look): some of their own, and the day through their windows, by where a
+ * The light in a building's rooms: some of their own, and the day through their windows, by where a
  * point is and which way it faces. The walls' shader asks it, and so do the street's (a ground storey's floor is the
  * street's ground) and the furniture's, so a sofa stands in the light of the room it's in. It's light given off by
  * what's drawn, worked out there: no light of three.js's is ever added for it.

@@ -391,7 +391,7 @@ export function belt(k: Kit, o: Belt): Piece {
 
 /** The line their cape hangs from, behind the shoulders (see `Cape.pin`), wrapped in cloth: the left half of it, from the middle. */
 export function capeLine({ bind, cape }: Form): Shape {
-	const line = topEdge({ ...cape, bulk: bind.b, flesh: "skin" }, 25)
+	const line = topEdge({ ...cape, bulk: bind.b }, 25)
 		.slice(0, 13)
 		.reverse();
 	return cord(

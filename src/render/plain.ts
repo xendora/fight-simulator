@@ -2,7 +2,6 @@ import { attribute, clamp, color, float, materialColor, mix, vec4 } from "three/
 import * as THREE from "three/webgpu";
 import type { CityDef } from "../content/city";
 import { canvasTexture } from "./facade";
-import { look } from "./look";
 import { surfaceNodes } from "./surfaces";
 
 /**
@@ -21,10 +20,8 @@ const CITY = {
 	blocks: 420,
 	low: 2.5,
 	high: 15,
-	gritty: 0x2d272b,
-	hazeGritty: 0x4c4244,
-	comic: 0x383136,
-	hazeComic: 0x4c4448,
+	near: 0x2d272b,
+	haze: 0x4c4244,
 };
 
 /** Steady numbers (the same plain every visit). */
@@ -72,10 +69,6 @@ export function plainSheet(city: CityDef): THREE.CanvasTexture {
  * say how broken it is (pulled toward `dirt`), as the street's do.
  */
 export function plainMaterial(map: THREE.Texture | null, dirt: THREE.Color | null = null): THREE.Material {
-	if (look().shading !== "pbr")
-		return new THREE.MeshStandardMaterial(
-			map ? { map, roughness: 1, vertexColors: true } : { color: EARTH, roughness: 1 },
-		);
 	const m = new THREE.MeshStandardNodeMaterial({
 		color: map ? 0xffffff : EARTH,
 		map,
@@ -131,8 +124,8 @@ export function plainSkyline(): THREE.InstancedMesh {
 	mesh.name = "far city";
 	mesh.frustumCulled = false;
 	const rand = dice(97);
-	const near = new THREE.Color(look().shading === "pbr" ? CITY.gritty : CITY.comic);
-	const haze = new THREE.Color(look().shading === "pbr" ? CITY.hazeGritty : CITY.hazeComic);
+	const near = new THREE.Color(CITY.near);
+	const haze = new THREE.Color(CITY.haze);
 	const at = new THREE.Matrix4();
 	const place = new THREE.Vector3();
 	const turn = new THREE.Quaternion();

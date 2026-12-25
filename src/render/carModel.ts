@@ -39,8 +39,7 @@ import type { CarBits } from "./carBits";
 import { ON_DOORS, plateCell, plateSheet, WORD_LONG } from "./carPlates";
 import { bodyFor, type CarBody, carAttributes, carShapes, FINISH, type Seams } from "./carShapes";
 import { OVER_FIGHTERS } from "./heroRig";
-import { look, muted } from "./look";
-import { INKS, inked, outline } from "./outline";
+import { muted } from "./look";
 import { onlyShadow, plainShape } from "./shadows";
 import { surfaceNodes } from "./surfaces";
 import { BEACON, beamed } from "./weather";
@@ -241,7 +240,7 @@ function bodyPaint(wear: F): V3 {
 	const theirs = fromMaterial("livery", new THREE.Vector4(0, 0, 0, 0));
 	const door = fromMaterial("seamDoor", new THREE.Vector4(0, 0, 0, 0));
 	const { from, tall } = LIVERY.word;
-	const paint = look().shading === "pbr" ? weatheredPaint(LIVERY.white) : new THREE.Color(LIVERY.white);
+	const paint = weatheredPaint(LIVERY.white);
 	return Fn(() => {
 		const c = materialColor.rgb.toVar();
 		const p = inThing;
@@ -310,8 +309,8 @@ const STEEL = vec3(0.28, 0.28, 0.29);
 
 /**
  * Car paint, and everything else on a car that isn't glass, a light or a
- * tyre, which is in its own colour and finish (`FINISH`): one material. In
- * the gritty look it's clear-coated paint, worn: chips and deep scratches
+ * tyre, which is in its own colour and finish (`FINISH`): one material. It's
+ * clear-coated paint, worn: chips and deep scratches
  * go down to primer (more of them the more it's knocked about), road grime
  * and dust rise from the sills, thickest round the wheels, and on the
  * outside of anything else too. What differs between cars and with damage
@@ -323,7 +322,7 @@ const STEEL = vec3(0.28, 0.28, 0.29);
  * Its back faces are what's inside: the inside of the shell in the colour
  * its points carry (door cards, headlining, the engine bay), anything else
  * darker (a seat or an engine cut through). And at a cut, the sheet's torn
- * edge is bare steel. In the comic look, the same without the wear.
+ * edge is bare steel.
  */
 function carPaint(): PaintNodes {
 	if (paintNodes) return paintNodes;
@@ -338,15 +337,6 @@ function carPaint(): PaintNodes {
 	const paint = bodyPaint(wear);
 	const inside = own.mul(mix(float(0.45), float(1), painted)).mul(charred);
 	const sheet = atCut.mul(max(painted, float(1).sub(front)));
-	if (look().shading !== "pbr") {
-		const outer = mix(own, paint, painted).mul(float(1).sub(seam.mul(0.8)));
-		paintNodes = {
-			color: vec4(mix(mix(inside, outer, front), STEEL, sheet), 1),
-			roughness: mix(float(0.85), mix(finish.y, materialRoughness, painted), front),
-			metalness: mix(float(0), mix(ownMetal, materialMetalness, painted), front).mul(float(1).sub(sheet)),
-		};
-		return paintNodes;
-	}
 	const s = surfaceNodes("paint", {
 		mapping: "local",
 		tile: 1.4,
@@ -405,14 +395,13 @@ function glassOpacity(): F {
 	if (glassFade) return glassFade;
 	const facing = abs(normalView.dot(positionView.normalize()));
 	const glancing = float(1).sub(facing).pow(3);
-	glassFade =
-		look().shading === "pbr" ? mix(float(0.4), float(0.96), glancing) : mix(float(0.55), float(0.92), glancing);
+	glassFade = mix(float(0.4), float(0.96), glancing);
 	return glassFade;
 }
 
 const tone = new THREE.Color();
 /**
- * A car's colour in the gritty look: muted, and none as bright as new paint
+ * A car's colour: muted, and none as bright as new paint
  * (the lightest, a white van, comes out a grubby grey-white; a yellow cab a
  * dull mustard), keeping its hue so cars still tell apart.
  */
@@ -422,18 +411,13 @@ function weatheredPaint(hex: number): THREE.Color {
 	return tone.multiplyScalar(l > 0 ? (0.025 + 0.42 * l) / l : 1).clone();
 }
 
-/** The look's car paint, worn as it's found: `setDamage` takes it on from there. */
+/** Its paint, worn as it's found: `setDamage` takes it on from there. */
 const PAINT = { roughness: 0.42, metalness: 0.25, clearcoat: 1, clearcoatRoughness: 0.06 };
-const GRITTY_SCUFFED = new THREE.Color(0x4a4640);
-const GRITTY_WRECKED = new THREE.Color(0x191613);
+const SCUFFED = new THREE.Color(0x4a4640);
+const WRECKED = new THREE.Color(0x191613);
 
-/** The cars' ink outline (as `INK`, but cut with the car). */
-const CAR_INK = cutaway(new THREE.MeshBasicNodeMaterial({ color: 0x0a0a0f, side: THREE.BackSide }));
-INKS.push(CAR_INK);
 /** The deepest any spot can be pushed in, however often it's hit (m). */
 const MAX_DENT = 0.3;
-const WRECKED_PAINT = new THREE.Color(0x231f1c);
-const SCUFFED = new THREE.Color(0x5b534c);
 
 /** A repeatable pseudo-random value in [-1, 1] for a position, so duplicate vertices move together. */
 function hash(x: number, y: number, z: number, k: number): number {
@@ -523,19 +507,6 @@ function crackTexture(shattered: boolean): THREE.CanvasTexture {
 	});
 }
 
-let smokeTex: THREE.CanvasTexture | null = null;
-export function smokeTexture(): THREE.CanvasTexture {
-	smokeTex ??= canvasTexture(64, (g) => {
-		const grad = g.createRadialGradient(32, 32, 0, 32, 32, 32);
-		grad.addColorStop(0, "rgba(58,55,52,0.9)");
-		grad.addColorStop(0.6, "rgba(58,55,52,0.45)");
-		grad.addColorStop(1, "rgba(70,66,62,0)");
-		g.fillStyle = grad;
-		g.fillRect(0, 0, 64, 64);
-	});
-	return smokeTex;
-}
-
 let plain: THREE.CanvasTexture | null = null;
 let cracked: THREE.CanvasTexture | null = null;
 let shattered: THREE.CanvasTexture | null = null;
@@ -567,10 +538,7 @@ export function glassTextures(): THREE.Texture[] {
 /** A car's paint, and everything else solid on it (see `carPaint`). */
 export function paintMaterial(color: THREE.Color): THREE.MeshStandardNodeMaterial {
 	const nodes = carPaint();
-	const paint =
-		look().shading === "pbr"
-			? new THREE.MeshPhysicalNodeMaterial({ color, ...PAINT })
-			: new THREE.MeshStandardNodeMaterial({ color, roughness: 0.35, metalness: 0.4 });
+	const paint = new THREE.MeshPhysicalNodeMaterial({ color, ...PAINT });
 	paint.colorNode = nodes.color;
 	paint.roughnessNode = nodes.roughness;
 	paint.metalnessNode = nodes.metalness;
@@ -586,11 +554,12 @@ export function paintMaterial(color: THREE.Color): THREE.MeshStandardNodeMateria
 
 /** A car's glass: tinted, showing the sky, and what's inside through it. */
 export function glassMaterial(): THREE.MeshStandardNodeMaterial {
-	const glass = new THREE.MeshStandardNodeMaterial(
-		look().shading === "pbr"
-			? { map: plainGlass(), color: 0x9aa3aa, roughness: 0.05, metalness: 0.15 }
-			: { map: plainGlass(), roughness: 0.15, metalness: 0.3 },
-	);
+	const glass = new THREE.MeshStandardNodeMaterial({
+		map: plainGlass(),
+		color: 0x9aa3aa,
+		roughness: 0.05,
+		metalness: 0.15,
+	});
 	Object.assign(glass, OVER_FIGHTERS);
 	glass.transparent = true;
 	glass.depthWrite = false;
@@ -622,8 +591,6 @@ export class CarModel {
 	private readonly panels: Panel[] = [];
 	private readonly paint: THREE.MeshStandardNodeMaterial;
 	private readonly baseColor: THREE.Color;
-	/** Physically based (the gritty look): clear-coated, worn paint. */
-	private readonly pbr: boolean;
 	/** The paint's grime and wear (see `carPaint`). */
 	private readonly grime: THREE.Vector4;
 	private readonly glass: THREE.MeshStandardNodeMaterial;
@@ -683,8 +650,7 @@ export class CarModel {
 		this.belt = shapes.belt;
 		this.roofTop = shapes.roofTop;
 		this.driver = shapes.driver;
-		this.pbr = look().shading === "pbr";
-		this.baseColor = this.pbr ? weatheredPaint(color) : new THREE.Color(color);
+		this.baseColor = weatheredPaint(color);
 		// The paint, and everything else solid on the car in its own colour and finish (see `carPaint`): every car
 		// shares its nodes, and so its shader. Both sides of it are drawn: the back is what's inside.
 		const paint = paintMaterial(this.baseColor);
@@ -729,11 +695,6 @@ export class CarModel {
 		this.wheelAt = shapes.wheelAt;
 		this.tyreSize = shapes.tyre;
 		this.wheelsOut = this.wheelBase.reduce((most, x, i) => (i % 3 === 0 ? Math.max(most, Math.abs(x)) : most), 0);
-		const line = outline(this.wheels, 0.02);
-		if (line) {
-			line.material = CAR_INK;
-			line.userData.cut = this.clip;
-		}
 		this.body.add(blocks);
 		// Where each piece sits in the car, from the ground under it (for the grime: see `inThing`).
 		for (const m of this.body.children) m.userData.offset = new THREE.Vector3(0, h.y, 0).add(m.position);
@@ -797,26 +758,19 @@ export class CarModel {
 		this.level = d;
 		const wrecked = d >= 1;
 		// Paint: scuffed with damage, charred when wrecked.
-		if (this.pbr) {
-			// (Rougher, duller, the clear coat worn through and chipped to primer; a wreck charred matt.
-			// Only values change: the clear coat never quite reaches 0, which would rebuild the shader.)
-			const paint = this.paint as THREE.MeshPhysicalNodeMaterial;
-			paint.color.copy(this.baseColor).lerp(GRITTY_SCUFFED, d * 0.35);
-			if (wrecked) paint.color.copy(GRITTY_WRECKED);
-			paint.roughness = wrecked ? 0.92 : PAINT.roughness + 0.4 * d;
-			paint.metalness = wrecked ? 0.05 : PAINT.metalness * (1 - d);
-			paint.clearcoat = wrecked ? 0.02 : Math.max(0.05, PAINT.clearcoat - 0.85 * d);
-			paint.clearcoatRoughness = PAINT.clearcoatRoughness + 0.4 * d;
-		} else {
-			this.paint.color.copy(this.baseColor).lerp(SCUFFED, d * 0.45);
-			if (wrecked) this.paint.color.copy(WRECKED_PAINT);
-			this.paint.roughness = 0.35 + 0.5 * d;
-			this.paint.metalness = 0.4 * (1 - d);
-		}
+		// (Rougher, duller, the clear coat worn through and chipped to primer; a wreck charred matt.
+		// Only values change: the clear coat never quite reaches 0, which would rebuild the shader.)
+		const paint = this.paint as THREE.MeshPhysicalNodeMaterial;
+		paint.color.copy(this.baseColor).lerp(SCUFFED, d * 0.35);
+		if (wrecked) paint.color.copy(WRECKED);
+		paint.roughness = wrecked ? 0.92 : PAINT.roughness + 0.4 * d;
+		paint.metalness = wrecked ? 0.05 : PAINT.metalness * (1 - d);
+		paint.clearcoat = wrecked ? 0.02 : Math.max(0.05, PAINT.clearcoat - 0.85 * d);
+		paint.clearcoatRoughness = PAINT.clearcoatRoughness + 0.4 * d;
 		this.grime.y = d;
 		// Glass: cracked, then shattered.
 		this.glass.map = d >= 0.7 ? shatteredGlass() : d >= 0.3 ? crackedGlass() : plainGlass();
-		if (this.pbr) this.glass.roughness = d >= 0.3 ? 0.2 : 0.07;
+		this.glass.roughness = d >= 0.3 ? 0.2 : 0.07;
 		// Lights die.
 		this.lights.color.set(d >= 0.55 ? 0x3a3a3a : 0xfff4c2);
 		// Flat tyres on a wreck.
@@ -961,15 +915,6 @@ export class CarModel {
 		geo.translate(-mid.x, -mid.y, -mid.z);
 		const mesh = this.add(new THREE.Mesh(geo, materials));
 		mesh.position.copy(mid);
-		// Its ink outline shares the panel's own shape (so it dents with it), drawn a touch bigger.
-		if (inked()) {
-			const line = new THREE.Mesh(geo, CAR_INK);
-			line.scale.set(1 + 0.05 / size.x, 1 + 0.05 / size.y, 1 + 0.05 / size.z);
-			line.userData.cut = this.clip;
-			// (Torn along the cut where the panel is: see `cutaway`.)
-			line.userData.offset = new THREE.Vector3(0, this.h.y, 0).add(mid);
-			mesh.add(line);
-		}
 		const base = Float32Array.from((geo.getAttribute("position") as THREE.BufferAttribute).array);
 		this.panels.push({ mesh, base, dent: new Float32Array(base.length), half: size.multiplyScalar(0.5), sags });
 	}

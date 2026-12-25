@@ -3,8 +3,8 @@ import { unlike } from "./sight";
 
 /**
  * Suits a player can earn for their hero: other colours for the suit and the
- * cape, in both looks (the comic look's, and the gritty look's own, muted and
- * worn), and something of its own drawn all over each, on a cloth of its own
+ * cape (bright, as the HUD and the menus have them, and muted and worn, as
+ * they're drawn), and something of its own drawn all over each, on a cloth of its own
  * (`SuitMake`): so one's told from another with no colour at all. It's only
  * how they're coloured in. A suit never changes a hero's shape (their body's,
  * and their cape's length and flare, are checked against walls and floors) or
@@ -55,9 +55,9 @@ type Two = readonly [number, number];
 /** What's drawn on a suit, and in what; and how it's made, where that isn't as its hero's own is (see `SUIT_CUTS`). */
 export interface SuitMake {
 	pattern: Pattern;
-	/** The two inks of it on the body, and on the cape: in the comic look's colours, and in the gritty look's own. */
-	inks: Readonly<Record<"comic" | "gritty", { body: Two; cape: Two }>>;
-	/** How much of a metal each ink is on the body, and how rough. (All of this from here on is the gritty look's.) */
+	/** The two inks of it on the body, and on the cape: muted, as the rest of it is. */
+	inks: Readonly<{ body: Two; cape: Two }>;
+	/** How much of a metal each ink is on the body, and how rough. */
 	metal?: Two;
 	rough?: Two;
 	/** The suit's cloth, and the cape's. */
@@ -110,10 +110,7 @@ export const SUITS: readonly Suit[] = [
 		},
 		make: {
 			pattern: "sunset",
-			inks: {
-				comic: { body: [0xffa03d, 0xe2483a], cape: [0xffe08a, 0xf2542e] },
-				gritty: { body: [0xc27a3c, 0x96402a], cape: [0xd9a45c, 0xa84c2a] },
-			},
+			inks: { body: [0xc27a3c, 0x96402a], cape: [0xd9a45c, 0xa84c2a] },
 			panel: { half: 0 },
 		},
 	},
@@ -137,10 +134,7 @@ export const SUITS: readonly Suit[] = [
 		},
 		make: {
 			pattern: "burnt",
-			inks: {
-				comic: { body: [0x26221f, 0xff7a2a], cape: [0x1c1412, 0xffb04a] },
-				gritty: { body: [0x161413, 0xc4602a], cape: [0x0f0b0a, 0xc4602a] },
-			},
+			inks: { body: [0x161413, 0xc4602a], cape: [0x0f0b0a, 0xc4602a] },
 			rough: [0.97, 0.7],
 			cloth: "felt",
 			cape: "felt",
@@ -167,10 +161,7 @@ export const SUITS: readonly Suit[] = [
 		},
 		make: {
 			pattern: "rays",
-			inks: {
-				comic: { body: [0xffe08a, 0xffffff], cape: [0xe86a8a, 0xffffff] },
-				gritty: { body: [0xd2b46c, 0xe8dab0], cape: [0x642838, 0xe8dab0] },
-			},
+			inks: { body: [0xd2b46c, 0xe8dab0], cape: [0x642838, 0xe8dab0] },
 			cloth: "satin",
 			cape: "satin",
 			panel: { half: 0 },
@@ -196,10 +187,7 @@ export const SUITS: readonly Suit[] = [
 		},
 		make: {
 			pattern: "rings",
-			inks: {
-				comic: { body: [0xffc020, 0xffc020], cape: [0xfff6dc, 0xfff6dc] },
-				gritty: { body: [0x98691c, 0x98691c], cape: [0xe6dab6, 0xe6dab6] },
-			},
+			inks: { body: [0x98691c, 0x98691c], cape: [0xe6dab6, 0xe6dab6] },
 			metal: [0.9, 0.9],
 			rough: [0.28, 0.28],
 			cloth: "twill",
@@ -226,10 +214,7 @@ export const SUITS: readonly Suit[] = [
 		},
 		make: {
 			pattern: "wisps",
-			inks: {
-				comic: { body: [0xbaf0ff, 0x5a7a8a], cape: [0x9fe8ff, 0x3a5a68] },
-				gritty: { body: [0xaab6ba, 0x5b6a72], cape: [0x8fa2aa, 0x3a464e] },
-			},
+			inks: { body: [0xaab6ba, 0x5b6a72], cape: [0x8fa2aa, 0x3a464e] },
 			cloth: "gauze",
 			cape: "gauze",
 			panel: { half: 0 },
@@ -256,10 +241,7 @@ export const SUITS: readonly Suit[] = [
 		},
 		make: {
 			pattern: "cracks",
-			inks: {
-				comic: { body: [0xffb03a, 0xd8380e], cape: [0xffb03a, 0xd8380e] },
-				gritty: { body: [0xf08a35, 0x9a3a16], cape: [0xe07a2c, 0x8a3212] },
-			},
+			inks: { body: [0xf08a35, 0x9a3a16], cape: [0xe07a2c, 0x8a3212] },
 			rough: [0.5, 0.8],
 			cloth: "hide",
 			cape: "hide",
@@ -287,10 +269,7 @@ export const SUITS: readonly Suit[] = [
 		},
 		make: {
 			pattern: "scales",
-			inks: {
-				comic: { body: [0xe8b45a, 0xa8e0c8], cape: [0xc89a4a, 0x7ad0b4] },
-				gritty: { body: [0xb08c50, 0x86ab9c], cape: [0x9a7a46, 0x4e7c6c] },
-			},
+			inks: { body: [0xb08c50, 0x86ab9c], cape: [0x9a7a46, 0x4e7c6c] },
 			metal: [0.85, 0],
 			rough: [0.32, 0.85],
 			cloth: "bronze",
@@ -318,10 +297,7 @@ export const SUITS: readonly Suit[] = [
 		},
 		make: {
 			pattern: "slabs",
-			inks: {
-				comic: { body: [0x8fa4bc, 0xf4efe0], cape: [0x46566a, 0xe8e2d0] },
-				gritty: { body: [0x66727f, 0xcfcabb], cape: [0x3c4858, 0xaea795] },
-			},
+			inks: { body: [0x66727f, 0xcfcabb], cape: [0x3c4858, 0xaea795] },
 			cloth: "hide",
 			panel: { half: 0 },
 			iron: { color: 0x4a5058, metal: 0.35, rough: [0.45, 0.7] },
@@ -347,10 +323,7 @@ export const SUITS: readonly Suit[] = [
 		},
 		make: {
 			pattern: "lattice",
-			inks: {
-				comic: { body: [0xf2c84a, 0xf2c84a], cape: [0xf2c84a, 0x1e1e22] },
-				gritty: { body: [0xb8923f, 0xb8923f], cape: [0xb8923f, 0x17151a] },
-			},
+			inks: { body: [0xb8923f, 0xb8923f], cape: [0xb8923f, 0x17151a] },
 			metal: [0.9, 0.9],
 			rough: [0.28, 0.28],
 			cloth: "lacquer",
@@ -379,10 +352,7 @@ export const SUITS: readonly Suit[] = [
 		},
 		make: {
 			pattern: "line",
-			inks: {
-				comic: { body: [0xff4ab0, 0x8a1c5c], cape: [0xff4ab0, 0x8a1c5c] },
-				gritty: { body: [0xcf4a98, 0x5a1c42], cape: [0xb8428a, 0x4a1836] },
-			},
+			inks: { body: [0xcf4a98, 0x5a1c42], cape: [0xb8428a, 0x4a1836] },
 			rough: [0.35, 0.4],
 			cloth: "lacquer",
 			cape: "satin",
@@ -410,10 +380,7 @@ export const SUITS: readonly Suit[] = [
 		},
 		make: {
 			pattern: "wraps",
-			inks: {
-				comic: { body: [0x2a1c14, 0xc0502a], cape: [0x2a120a, 0xe0703a] },
-				gritty: { body: [0x1b1511, 0x80452a], cape: [0x140d0a, 0x8e4c2c] },
-			},
+			inks: { body: [0x1b1511, 0x80452a], cape: [0x140d0a, 0x8e4c2c] },
 			cloth: "linen",
 			cape: "linen",
 			panel: { half: 0 },
@@ -441,10 +408,7 @@ export const SUITS: readonly Suit[] = [
 		},
 		make: {
 			pattern: "fade",
-			inks: {
-				comic: { body: [0xff9ac8, 0xffe0ee], cape: [0x6a2a55, 0xffe6f2] },
-				gritty: { body: [0xb8728c, 0xdfb9c2], cape: [0x42223a, 0xdcb2bc] },
-			},
+			inks: { body: [0xb8728c, 0xdfb9c2], cape: [0x42223a, 0xdcb2bc] },
 			cloth: "satin",
 			cape: "satin",
 			panel: { half: 0 },
@@ -470,10 +434,7 @@ export const SUITS: readonly Suit[] = [
 		},
 		make: {
 			pattern: "sparks",
-			inks: {
-				comic: { body: [0xd8ff5a, 0x5a7a2a], cape: [0x26302a, 0x6a8a3a] },
-				gritty: { body: [0xc6dc62, 0x55692f], cape: [0x222a20, 0x5f6c38] },
-			},
+			inks: { body: [0xc6dc62, 0x55692f], cape: [0x222a20, 0x5f6c38] },
 			cloth: "gauze",
 			panel: { half: 0 },
 		},
@@ -498,10 +459,7 @@ export const SUITS: readonly Suit[] = [
 		},
 		make: {
 			pattern: "staves",
-			inks: {
-				comic: { body: [0xe8edff, 0xe8edff], cape: [0x1c2350, 0x1c2350] },
-				gritty: { body: [0xb9c0d2, 0xb9c0d2], cape: [0x1c2138, 0x1c2138] },
-			},
+			inks: { body: [0xb9c0d2, 0xb9c0d2], cape: [0x1c2138, 0x1c2138] },
 			metal: [0.6, 0.6],
 			rough: [0.35, 0.35],
 			cloth: "satin",
@@ -544,7 +502,7 @@ export function wearing(def: FighterDef, suit: Suit | undefined): FighterDef {
 	return { ...def, look };
 }
 
-/** What's seen of a hero, in both looks: most of the body, and then the rest of their suit and their cape. */
+/** What's seen of a hero, bright and as they're drawn: most of the body, and then the rest of their suit and their cape. */
 function seen({ look }: FighterDef): { most: number[]; rest: number[] } {
 	const cape = (c: { color: number } | undefined) => c?.color ?? look.primary;
 	const plain = look.gritty ?? look;

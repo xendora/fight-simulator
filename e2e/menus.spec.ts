@@ -12,7 +12,7 @@ import { expect, test } from "./support";
 
 type Handle = NonNullable<Window["__fight"]>;
 
-async function load(page: Page, query: string) {
+async function load(page: Page, query = "") {
 	await page.goto(`/?quality=low${query}`);
 	await page.waitForFunction(() => window.__fight?.ready === true);
 }
@@ -31,7 +31,7 @@ const tick = (page: Page) => page.evaluate(() => (window.__fight as Handle).app.
 const mode = (page: Page) => page.evaluate(() => (window.__fight as Handle).app.mode);
 
 test("every screen leads back to where it was opened from: the title, or a fight's pause menu", async ({ page }) => {
-	await load(page, "&look=comic");
+	await load(page);
 	await still(page);
 	const lost = await page.evaluate(async () => {
 		const { app, keeper } = window.__fight as Handle;
@@ -131,7 +131,7 @@ test("every button can be reached by the keys, with the one chosen in view, what
 			localStorage.setItem("fight.fights", JSON.stringify(fights.map((f, i) => [f, i < last ? "" : "k"]))),
 		{ fights, last: REPLAYS.last },
 	);
-	await load(page, "&look=gritty");
+	await load(page);
 	await still(page);
 	for (const [width, height, size] of SIZES) {
 		await page.setViewportSize({ width, height });
@@ -340,7 +340,7 @@ test("every button can be reached by the keys, with the one chosen in view, what
 });
 
 test("what's pressed in the pause menu, or to leave it, is nothing to the fight", async ({ page }) => {
-	await load(page, "&look=comic&training");
+	await load(page, "&training");
 	await page.evaluate(() => {
 		const { app } = window.__fight as Handle;
 		const did: string[] = [];
@@ -373,7 +373,7 @@ test("what's pressed in the pause menu, or to leave it, is nothing to the fight"
 });
 
 test("the move list, another window or a lost gamepad stop the fight till the player is back", async ({ page }) => {
-	await load(page, "&look=comic&training");
+	await load(page, "&training");
 	const stopped = async () => {
 		await expect.poll(() => page.evaluate(() => (window.__fight as Handle).app.settings.paused)).toBe(true);
 		const at = await tick(page);
@@ -426,7 +426,7 @@ test("the move list, another window or a lost gamepad stop the fight till the pl
 test("a result that has just come up takes no key for a moment, so the last punch doesn't pick from it", async ({
 	page,
 }) => {
-	await load(page, "&look=comic");
+	await load(page);
 	await page.evaluate(async () => {
 		const { app } = window.__fight as Handle;
 		document.querySelector<HTMLButtonElement>('#menu button[data-do="training"]')?.click();
@@ -508,7 +508,7 @@ test("a gamepad alone starts the sound, or the menu says what will", async ({ pa
 		Object.assign(window, { pad });
 		navigator.getGamepads = () => [pad as unknown as Gamepad, null, null, null];
 	});
-	await load(page, "&look=comic");
+	await load(page);
 	const line = page.getByRole("status").filter({ hasText: "Press any key for sound" });
 	await expect(line).toBeHidden();
 	/** The sound's own state (private to it): "none" till it's asked to start, then as the browser has it. */
@@ -541,7 +541,7 @@ test.describe("with nothing but a touch screen", () => {
 	test("the title leads with playing, as anywhere else, and there's a way back to it from everything", async ({
 		page,
 	}) => {
-		await load(page, "&look=gritty");
+		await load(page);
 		await still(page);
 		// (All there is on it, but what takes two things to play with; and nothing about keys.)
 		const list = await page.locator("#menu nav button").allTextContents();

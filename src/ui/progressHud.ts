@@ -10,12 +10,9 @@ import { doesGoal, GOAL_KINDS, goalWords } from "../progress/goals";
 import type { Keeper } from "../progress/keeper";
 import { isKept } from "../progress/tally";
 import { trialAfter, trialsFor } from "../progress/trial";
-import { look } from "../render/look";
 import type { SimEvent } from "../sim/events";
 import type { Hud } from "./hud";
 
-/** Seconds a toast ("THROUGH THE BANK") stays up. */
-const TOAST = 1.6;
 /** Seconds after a round ends before its card comes up (the knockout banner has its moment first). */
 const CARD_AFTER = 1.7;
 /** What the card says to press for the next round (anything would do: see `MATCH.skip`). */
@@ -39,7 +36,6 @@ export class ProgressHud {
 	private readonly rank: HTMLElement;
 	private readonly rankName: HTMLElement;
 	private readonly rankBar: HTMLElement;
-	private readonly toast: HTMLElement;
 	private readonly card: HTMLElement;
 	private readonly trial: HTMLElement;
 	/** The guided first fight's panel: the lesson, what to press, and how much of it is done. */
@@ -47,12 +43,10 @@ export class ProgressHud {
 	private lessonKey = "";
 	private shown = 0;
 	private shownRank = -1;
-	private toastTimer = 0;
 	private cardKey = "";
 	private trialKey = "";
 	/** The trial's string was being shown, as of the last frame. */
 	private showing = false;
-	private readonly plain = look().hud === "plain";
 
 	constructor(
 		root: HTMLElement,
@@ -74,7 +68,6 @@ export class ProgressHud {
 		this.rank = this.score.querySelector(".hud-rank") as HTMLElement;
 		this.rankName = this.rank.querySelector("i") as HTMLElement;
 		this.rankBar = this.rank.querySelector(".hud-rank-bar > span") as HTMLElement;
-		this.toast = add(`<div class="hud-toast"></div>`);
 		this.card = add(`<div class="hud-card" hidden></div>`);
 		this.trial = add(`<div class="hud-trial" hidden></div>`);
 		this.lesson = add(`<div class="hud-lesson" hidden></div>`);
@@ -85,8 +78,6 @@ export class ProgressHud {
 	private reset(): void {
 		this.shown = 0;
 		this.shownRank = -1;
-		this.toastTimer = 0;
-		this.toast.classList.remove("show");
 		this.trialKey = "";
 		this.lessonKey = "";
 	}
@@ -95,35 +86,23 @@ export class ProgressHud {
 		const app = this.app;
 		// (Nothing's called over a knockout, or after it: the round's card has it all.)
 		const over = app.sim.fighters.some((f) => f.koed);
-		if (over) {
-			this.toastTimer = 0;
-			this.toast.classList.remove("show");
-		}
 		for (const n of app.tally.takeNews()) {
 			if (n.kind === "building" && app.mode === "match" && !over && !app.forTwo) {
-				this.say(this.plain ? `Through the ${n.name.toLowerCase()}` : `THROUGH THE ${n.name.toUpperCase()}!`);
+				this.say(`Through the ${n.name.toLowerCase()}`);
 			}
 		}
 		const trial = app.trial;
 		if (trial && app.mode === "trial" && trial.watch(events) === "done" && !trial.shown) {
 			const first = this.keeper.passTrial(trial.path);
-			this.say(first ? "TRIAL PASSED!" : "PASSED AGAIN");
+			this.say(first ? "TRIAL PASSED" : "PASSED AGAIN");
 		}
 		const situation = app.situation;
 		if (situation && (app.lesson?.doneFor ?? -1) >= 0) this.keeper.passSituation(situation.id);
 	}
 
-	/** Say something for the player: among their call-outs in the plain look, across the middle in the comic one. */
+	/** Say something for the player: among their call-outs. */
 	private say(text: string): void {
-		if (this.plain) {
-			this.hud.tell(text.replace(/!$/, ""));
-			return;
-		}
-		this.toast.textContent = text;
-		this.toast.classList.remove("pop");
-		void this.toast.offsetWidth;
-		this.toast.classList.add("pop", "show");
-		this.toastTimer = TOAST;
+		this.hud.tell(text);
 	}
 
 	/** Called every frame. */
@@ -151,10 +130,6 @@ export class ProgressHud {
 				}
 			}
 			this.rankBar.style.width = `${Math.round(app.tally.rankFill * 100)}%`;
-		}
-		if (this.toastTimer > 0) {
-			this.toastTimer -= dt;
-			if (this.toastTimer <= 0) this.toast.classList.remove("show");
 		}
 		this.roundCard();
 		this.trialPanel();

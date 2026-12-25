@@ -206,9 +206,6 @@ export const wordSimply = (w: Word): Shape =>
 		return [{ x: [0, rows[0]?.length ?? 0], y: [up, 5 - up] }];
 	});
 
-/** The lamp on a camera by itself, for a look whose light isn't in the material (see `CUT.camera`): just in front of the one on it. */
-export const lamp = (): Shape => box(0.084, 0.054, 0.01, 0, 0.245, 0.131);
-
 const box = (w: number, h: number, d: number, x: number, y: number, z: number): Shape =>
 	new THREE.BoxGeometry(w, h, d).translate(x, y, z);
 

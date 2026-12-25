@@ -1,7 +1,6 @@
 import { mergeGeometries } from "three/addons/utils/BufferGeometryUtils.js";
 import { abs, attribute, cameraPosition, float, mix, positionWorld, smoothstep, step, uniform, vec2 } from "three/tsl";
 import * as THREE from "three/webgpu";
-import { KERB } from "../anim/kerbs";
 import { SEARCH } from "../content/helicopter";
 import { POLICE } from "../content/police";
 import { type Below, Flight } from "../helicopter";
@@ -10,9 +9,7 @@ import { paintMaterial } from "./carModel";
 import { carAttributes, FINISH } from "./carShapes";
 import { leftBefore } from "./dust";
 import { OVER_FIGHTERS } from "./heroRig";
-import { look, muted } from "./look";
-import { outline } from "./outline";
-import { onRoad } from "./roads";
+import { muted } from "./look";
 import { BIG, unseen } from "./shadows";
 import { type Alight, SEARCH_FROM, SEARCH_ON } from "./weather";
 
@@ -39,15 +36,13 @@ export const HELICOPTER_LOOK = {
 	 * it (from all of it, near enough straight ahead, to none: a cosine).
 	 */
 	beam: { wide: 1.8, most: 1.6, foot: [0.4, 2.6], near: [2, 6], ahead: [0.35, 0.05] },
-	/** The comic look's street has no light of its own to fall on it: a flat pale round of it, covering so much of what's there, this far over it. */
-	round: { covers: 0.2, over: 0.04 },
 	/** Its shadow's thrown from no further up the way to the sun than this. */
 	shade: 26,
 } as const;
 const LOOK = HELICOPTER_LOOK;
 
-/** What a piece of the see-through part of it is: a rotor's blur, the beam, a lamp's glare, or that round of light (or one that isn't over a road). */
-const IS = { rotor: 0, beam: 1, glare: 2, round: 3, pavement: 4 } as const;
+/** What a piece of the see-through part of it is: a rotor's blur, the beam, or a lamp's glare. */
+const IS = { rotor: 0, beam: 1, glare: 2 } as const;
 
 /** A tube's rings: how far along it each is (z), how high its middle is, and half how wide and how high it is there. */
 type Ring = readonly [z: number, y: number, w: number, h: number];
@@ -271,12 +266,10 @@ function softly(): THREE.MeshBasicNodeMaterial {
 		.mul(float(b.wide).div(wide).min(b.most))
 		.mul(smoothstep(b.foot[0], b.foot[1], positionWorld.y.sub(SEARCH_ON.y)))
 		.mul(smoothstep(b.near[0], b.near[1], positionWorld.sub(cameraPosition).length()));
-	// A lamp's glare: soft all round, and burnt out in the middle. And the comic look's round of light: flat.
+	// A lamp's glare: soft all round, and burnt out in the middle.
 	const glare = out.oneMinus().max(0).pow(3).mul(1.6);
-	const rim = smoothstep(0.9, 0.94, out).oneMinus();
-	const round = look().shading === "pbr" ? rim : rim.mul(onRoad(positionWorld.xz).mul(step(3.5, is)).oneMinus());
 	m.colorNode = attribute<"vec3">("tint", "vec3");
-	m.opacityNode = mix(mix(rotor, beam, step(0.5, is)), mix(glare, round, step(2.5, is)), step(1.5, is))
+	m.opacityNode = mix(mix(rotor, beam, step(0.5, is)), glare, step(1.5, is))
 		.mul(much)
 		.mul(leftBefore(float(0.35), float(0.4), float(1.1)))
 		.clamp(0, 1);
@@ -393,7 +386,7 @@ export class HelicopterView {
 		light: { color: SEARCH.color, bright: SEARCH.lent.bright, up: 0 },
 	};
 	private readonly body = new THREE.Group();
-	private readonly glows = new Glows(4 + LOOK.lamps.length);
+	private readonly glows = new Glows(2 + LOOK.lamps.length);
 	private readonly shade = unseen(shadowShape());
 	private readonly blades = unseen(bladesShape());
 	/** How far round its rotors are (turns). */
@@ -411,7 +404,6 @@ export class HelicopterView {
 		shell.receiveShadow = true;
 		// (Off the ground, and so with no road's dirt on it: a car's goes by how high up a point is.)
 		shell.userData.offset = new THREE.Vector3(0, 20, 0);
-		outline(shell, 0.05);
 		const blur = new THREE.Mesh(blurs(), softly());
 		blur.renderOrder = 7;
 		this.body.add(shell, blur);
@@ -496,21 +488,6 @@ export class HelicopterView {
 			side.crossVectors(spot, down).normalize();
 			const thick = covers + (wet - covers) * rain;
 			glows.beam(lamp, on, side, [0.2, far * SEARCH.wide * (1 - SEARCH.soft * 0.4)], level * seen * thick);
-			if (look().shading !== "pbr") {
-				// (Longer the way it slants. In the street there are two of them, as that's on two levels: down in the road,
-				// where a pavement hides what's under it; and up on that.)
-				const reach = far * SEARCH.wide * 0.9;
-				const way = Math.atan2(down.x, down.z);
-				const slant = Math.max(0.5, -down.y / far);
-				side.set(Math.cos(way), 0, -Math.sin(way)).multiplyScalar(reach);
-				up.set(Math.sin(way), 0, Math.cos(way)).multiplyScalar(reach / slant);
-				const much = LOOK.round.covers * level;
-				const street = aim.y < STREET;
-				spot.set(on.x, (street ? 0 : aim.y) + LOOK.round.over, on.z);
-				glows.put(spot, side, up, street ? IS.pavement : IS.round, much, SEARCH.color);
-				spot.y -= KERB.down;
-				if (street) glows.put(spot, side, up, IS.round, much, SEARCH.color);
-			}
 		}
 		if (dark > 0) {
 			const glare = (p: THREE.Vector3, size: number, much: number, color: number) => {

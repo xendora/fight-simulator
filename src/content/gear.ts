@@ -15,9 +15,12 @@ export interface Gear {
 	body: Emblem;
 	/** Pieces of that body that aren't there with it. */
 	without: readonly ("yoke" | "head")[];
-	/** And what's on their head in the comic look, whose heads are simple shapes (with none said, their hero's): a cowl with the jaw bare, a mask over all of it, or a flat-topped helm. */
+	/**
+	 * What sort of thing is on their head, and how big it was as a simple shape. (Nothing that's drawn goes by either any
+	 * more. Taking them out would change the rules' own number, `rulesOf` in vite.config.ts, and no fight kept or sent till
+	 * then would play again: so they can go with the next change that does that anyway.)
+	 */
 	head?: "cowl" | "mask" | "helm";
-	/** How big that simple head is, if it has to go under something of theirs (1: as everybody's). */
 	snug?: number;
 	/** Their cape (null: they wear none). */
 	cape: CapeCut | null;
@@ -26,7 +29,7 @@ export interface Gear {
 	 * (metres): their cape keeps off that, and a blow on that arm or leg lands on it.
 	 */
 	stands?: Partial<Record<"fore" | "shin", readonly [number, number]>>;
-	/** What its plates are of, where there's a lot of them (the gritty look; a hero's iron is as dark as their second colour): their colour, and, for what isn't steel, how much of a metal and how rough. */
+	/** What its plates are of, where there's a lot of them (a hero's iron is as dark as their second colour): their colour, and, for what isn't steel, how much of a metal and how rough. */
 	plates?: { color: number; metal?: number; rough?: readonly [number, number] };
 	/** A shield down each forearm, which their guard takes blows on: which way it is from the arm (degrees round it: 0 is its front, 90 the outside, 180 behind), and how far out its face is (metres). */
 	shield?: { turn: number; out: number };

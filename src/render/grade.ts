@@ -27,10 +27,10 @@ import { OUTLINES } from "../content/outlines";
 import { CONTACT, contactShade, Eye, lightLeft, seenPast } from "./contactShade";
 import { FIGHTER } from "./fighterLight";
 import type { HalfPass } from "./halfPass";
-import { type Look, look } from "./look";
+import { LOOK, type Look } from "./look";
 import { givenBack, wetMirror } from "./wetMirror";
 
-type GradeSettings = NonNullable<Look["grade"]>;
+type GradeSettings = Look["grade"];
 
 /** What a heavy blow does to the picture, as it is this frame (see impact.ts). */
 export interface Struck {
@@ -84,8 +84,8 @@ const STRUCK = {
 };
 
 /**
- * What happens to the picture after the scene is drawn, in a look that
- * grades it: the scene into a target of its own (anti-aliased as before),
+ * What happens to the picture after the scene is drawn, as the look grades
+ * it: the scene into a target of its own (anti-aliased as before),
  * bloom off what's brightest, then tone mapping, then the grade (lift,
  * gain and gamma, saturation, a tint in the shadows), a vignette and a
  * little film grain, to the screen.
@@ -174,7 +174,7 @@ export class Grade {
 		this.blown = blown;
 		const lined = uniform(0);
 		this.lined = lined;
-		const darken = uniform(look().overlays.hitDarken);
+		const darken = uniform(LOOK.hit.hitDarken);
 		const grain = uniform(g.grain);
 		this.grain = grain;
 

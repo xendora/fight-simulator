@@ -27,7 +27,6 @@ import type { Crowd, Person } from "../sim/crowd";
 import type { Bolt, Haunt } from "../sim/shades";
 import { BODY } from "./crowdBodies";
 import { loft, type Ring } from "./heroShapes";
-import { look } from "./look";
 
 /**
  * How shades look (see `SHADE` in the simulation): not people but smoke in a body's shape, near black, lit from
@@ -889,8 +888,7 @@ const tris = (g: THREE.BufferGeometry) => (g.index ? g.index.count : (g.getAttri
  * that), and each point of a shape says whether it glows (`lit`: the eyes; twice that, and it never burns through: the
  * heart of a ball of fire). Edges, the
  * front as it rises and what's burning away are cut out (`maskNode`, shadows too) along stirring noise; its outline
- * ripples. Gritty: lit smoke, near black, the glow round its edges, in veins and in what's burning. Comic: flat ink,
- * a band of the glow inside the outline, the same veins and eyes.
+ * ripples. It's lit smoke, near black, the glow round its edges, in veins and in what's burning.
  */
 function shadeMaterial(glow: Glow, clock: Clock): THREE.Material {
 	const A = attribute("shadeA", "vec4");
@@ -928,7 +926,7 @@ function shadeMaterial(glow: Glow, clock: Clock): THREE.Material {
 	// Rising: shown from the feet up, its front ragged.
 	const front = rise.mul(2.7).sub(0.35).add(n.sub(0.5).mul(0.5)).sub(rel.y);
 	const kept = n.sub(eaten);
-	const material = look().shading === "pbr" ? new THREE.MeshStandardNodeMaterial() : new THREE.MeshBasicNodeMaterial();
+	const material = new THREE.MeshStandardNodeMaterial();
 	material.maskNode = kept.greaterThan(0).and(front.greaterThan(0).or(rise.greaterThanEqual(1)));
 	material.positionNode = position;
 	// Burning: what's just inside a cut-away edge (but the outline's own) or the rising front.
@@ -947,31 +945,19 @@ function shadeMaterial(glow: Glow, clock: Clock): THREE.Material {
 	// (A thin line of it round the outline: a band as wide as the fresnel's would fill a thin limb with it.)
 	const rim = smoothstep(0.72, 0.97, edge).mul(body);
 	const eye = mix(glow, vec3(1, 1, 1), 0.3);
-	if (material instanceof THREE.MeshStandardNodeMaterial) {
-		// Smoke, near black, a little lighter where it's thin; the glow only at its edges, in its veins and eyes, and
-		// where it's burning (a wisp's less: flakes of ash, their edges still alight).
-		material.colorNode = mix(vec3(0.005, 0.005, 0.007), vec3(0.03, 0.029, 0.033), n);
-		material.roughnessNode = float(0.9);
-		material.metalnessNode = float(0);
-		material.emissiveNode = glow
-			.mul(
-				rim
-					.mul(flare.mul(1.4).add(1.6))
-					.add(vein.mul(facing).mul(flare.mul(3.4).add(0.45)))
-					.add(burning.mul(body.mul(2.2).add(wisp.mul(0.7)))),
-			)
-			.add(eye.mul(lit).mul(flare.mul(5).add(4.5)));
-	} else {
-		// Ink, a band of the glow inside the outline, an inked line round that.
-		const ink = vec3(0.035, 0.032, 0.05);
-		const band = step(float(0.64).sub(flare.mul(0.12)), edge)
-			.mul(float(1).sub(step(0.9, edge)))
-			.mul(body);
-		let colour = mix(ink, glow.mul(0.85), band);
-		colour = mix(colour, glow.mul(flare.mul(0.7).add(0.6)), vein.mul(float(1).sub(band)));
-		colour = mix(colour, glow.mul(1.3), burning);
-		material.colorNode = mix(colour, eye.mul(1.2), clamp(lit, 0, 1));
-	}
+	// Smoke, near black, a little lighter where it's thin; the glow only at its edges, in its veins and eyes, and
+	// where it's burning (a wisp's less: flakes of ash, their edges still alight).
+	material.colorNode = mix(vec3(0.005, 0.005, 0.007), vec3(0.03, 0.029, 0.033), n);
+	material.roughnessNode = float(0.9);
+	material.metalnessNode = float(0);
+	material.emissiveNode = glow
+		.mul(
+			rim
+				.mul(flare.mul(1.4).add(1.6))
+				.add(vein.mul(facing).mul(flare.mul(3.4).add(0.45)))
+				.add(burning.mul(body.mul(2.2).add(wisp.mul(0.7)))),
+		)
+		.add(eye.mul(lit).mul(flare.mul(5).add(4.5)));
 	return material;
 }
 
