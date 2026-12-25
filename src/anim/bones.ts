@@ -1,3 +1,4 @@
+import { type Hand, type HandShape, shapeOf, WRIST } from "./hands";
 import { turnLimbs } from "./limbs";
 import { add, cross, dot, type Frame, len, mul, type P, smooth, sub, unit } from "./points";
 import { BODY, type Joints, newJoints, type Q } from "./skeleton";
@@ -9,15 +10,23 @@ import { BODY, type Joints, newJoints, type Q } from "./skeleton";
  *
  * Which way every piece of a limb is turned is the skeleton's to say (`turnLimbs`), here as anywhere: the skin is made in
  * one pose (`bindOf`), that pose's own limbs are turned by the same rules, and a bone's turn is what's between the two.
+ *
+ * Of each hand there's one of every shape, each on a bone of its own that turns at the wrist (`HAND_SHAPES`): the one it's
+ * in is there, and the others are nowhere to be seen, in its wrist. (`hand` is the end of the forearm, with its strap.)
+ * And in the head are a jaw and two lips, for whoever's mouth is bare (see `MOUTH`, and `face` in `BodyBones`).
  */
+export const HAND_SHAPES: readonly HandShape[] = ["fist", "grip", "open"];
 export const BONES: readonly string[] = [
 	"pelvis",
 	"spine",
 	"chest",
 	"neck",
 	"head",
+	"jaw",
+	"lipUp",
+	"lipLow",
 	...["L", "R"].flatMap((s) =>
-		["clav", "upper", "upperMid", "upperLow", "elbow", "fore", "foreMid", "hand"].map((n) => n + s),
+		["clav", "upper", "upperMid", "upperLow", "elbow", "fore", "foreMid", "hand", ...HAND_SHAPES].map((n) => n + s),
 	),
 	...["L", "R"].flatMap((s) =>
 		["hipHalf", "thigh", "thighMid", "thighLow", "knee", "shin", "ankle", "foot"].map((n) => n + s),
@@ -29,6 +38,25 @@ export const OTHER: readonly number[] = BONES.map((n, i) => {
 	const other = boneAt(n.replace(/[LR]$/, (s) => (s === "L" ? "R" : "L")));
 	return other < 0 ? i : other;
 });
+
+/**
+ * A mouth: where the jaw turns (in front of the ear) and the middle of either lip's edge, from the middle of the head
+ * (metres). In the pose a body's made in there's a `slit` this high between them, which goes to next to nothing as it's
+ * `shut`. The jaw drops this far (radians), and a lip that's drawn back off the teeth goes this far, the upper and the
+ * lower; the corners go out with that, and in with the jaw dropped, by this share.
+ */
+export const MOUTH = {
+	hinge: [0, -0.014, -0.002] as P,
+	up: [0, -0.0608, 0.09] as P,
+	low: [0, -0.063, 0.0895] as P,
+	slit: 0.0022,
+	shut: 0.0008,
+	drops: 0.22,
+	bares: [0.0032, 0.0044],
+	wider: 0.12,
+	narrower: 0.09,
+} as const;
+
 const ARMS = [boneAt("clavL"), boneAt("clavR")] as const;
 const LEGS = [boneAt("hipHalfL"), boneAt("hipHalfR")] as const;
 
@@ -106,6 +134,9 @@ export function bindOf(b: number): Bind {
 		shin: limbFrame(knee, ankle, forward),
 	};
 }
+
+/** Where the wrist is in that pose: what a hand turns about (see hands.ts). */
+export const wristOf = ({ b, fist, fore }: Bind): P => sub(fist, mul(fore.y, WRIST * b));
 
 // ---- Turns. (Each of these writes into its first argument, which may be any of the others.)
 
@@ -254,29 +285,31 @@ export class BodyBones {
 		const bind = bindOf(bulk);
 		this.bind = bind;
 		const { shoulder, elbow, hip, knee, ankle } = bind;
-		const left = [
+		const arms = [
 			...[shoulder, shoulder, shoulder, shoulder, elbow, elbow, elbow, bind.fist],
-			...[hip, hip, hip, hip, knee, knee, ankle, ankle],
+			...HAND_SHAPES.map(() => wristOf(bind)),
 		];
+		const legs = [hip, hip, hip, hip, knee, knee, ankle, ankle];
 		this.from = [
 			...[bind.pelvis, bind.spine, bind.chest, bind.neck, bind.head],
-			...left.slice(0, 8),
-			...left.slice(0, 8).map(mirrored),
-			...left.slice(8),
-			...left.slice(8).map(mirrored),
+			...[MOUTH.hinge, MOUTH.up, MOUTH.low].map((p) => add(bind.head, p)),
+			...arms,
+			...arms.map(mirrored),
+			...legs,
+			...legs.map(mirrored),
 		];
 		// The pose it's made in, its limbs turned as any pose's are.
 		const j = newJoints();
 		const to = (v: { x: number; y: number; z: number }, [x, y, z]: P) => Object.assign(v, { x, y, z });
 		to(j.shoulderL, shoulder);
 		to(j.elbowL, elbow);
-		to(j.fistL, bind.fist);
+		to(j.foreL, bind.fist);
 		to(j.hipL, hip);
 		to(j.kneeL, knee);
 		to(j.ankleL, ankle);
 		to(j.shoulderR, mirrored(shoulder));
 		to(j.elbowR, mirrored(elbow));
-		to(j.fistR, mirrored(bind.fist));
+		to(j.foreR, mirrored(bind.fist));
 		to(j.hipR, mirrored(hip));
 		to(j.kneeR, mirrored(knee));
 		to(j.ankleR, mirrored(ankle));
@@ -309,6 +342,17 @@ export class BodyBones {
 		this.legs = [leg(j.qThighL, j.qShinL, same), leg(j.qThighR, j.qShinR, mirrored)];
 	}
 
+	/** How far the jaw has dropped and the lips are drawn back off the teeth, as it's next posed (0 to 1 each: see `Expression`). */
+	private jaw = 0;
+	private teeth = 0;
+	/** How far apart the middles of the two lips are then (metres). */
+	apart = 0;
+
+	face(jaw: number, teeth: number): void {
+		this.jaw = jaw;
+		this.teeth = teeth;
+	}
+
 	pose(j: Readonly<Joints>): void {
 		this.put(0, j.qPelvis, j.pelvis);
 		// The stomach: drawn in as the chest leans back from the hips (its front goes flat; the small of the back stays where
@@ -326,10 +370,40 @@ export class BodyBones {
 		part(half, j.qChest, j.qHead, 0.5);
 		this.put(3, half, j.neck);
 		this.put(4, j.qHead, j.head);
-		this.arm(0, j.qChest, j.shoulderL, j.elbowL, j.fistL, j.qArmL, j.qForeL, j.qFistL, j.step);
-		this.arm(1, j.qChest, j.shoulderR, j.elbowR, j.fistR, j.qArmR, j.qForeR, j.qFistR, j.step);
+		this.mouth(j.qHead, j.head);
+		this.arm(0, j.qChest, j.shoulderL, j.elbowL, j.foreL, j.qArmL, j.qForeL, j.qFistL, j.hands[0], j.step);
+		this.arm(1, j.qChest, j.shoulderR, j.elbowR, j.foreR, j.qArmR, j.qForeR, j.qFistR, j.hands[1], j.step);
 		this.leg(0, j.qPelvis, j.hipL, j.kneeL, j.ankleL, j.qThighL, j.qShinL, j.qFootL, j.step);
 		this.leg(1, j.qPelvis, j.hipR, j.kneeR, j.ankleR, j.qThighR, j.qShinR, j.qFootR, j.step);
+	}
+
+	/** The jaw and the lips, by where the head is. */
+	private mouth(q: Readonly<Q>, o: Readonly<V>): void {
+		const { hinge, up, low, slit, shut, drops, bares, wider, narrower } = MOUTH;
+		const { jaw, teeth } = this;
+		const to = (from: Readonly<V>, by: Readonly<Q>, x: number, y: number, z: number) => {
+			turnBy(way, by, x, y, z);
+			moved.x = from.x + way[0];
+			moved.y = from.y + way[1];
+			moved.z = from.z + way[2];
+			return moved;
+		};
+		const closed = shut * Math.max(0, 1 - 4 * jaw - 2 * teeth);
+		const fat = 1 + wider * teeth - narrower * jaw;
+		const lifts = bares[0] * Math.max(teeth, 0.6 * jaw) - closed;
+		const falls = bares[1] * teeth - closed;
+		this.put(6, q, to(o, q, up[0], up[1] + lifts, up[2]), fat, ACROSS);
+		const a = drops * jaw;
+		drop[0] = Math.sin(a / 2);
+		drop[3] = Math.cos(a / 2);
+		times(end, q, drop);
+		this.put(5, end, to(o, q, hinge[0], hinge[1], hinge[2]));
+		jawAt.x = moved.x;
+		jawAt.y = moved.y;
+		jawAt.z = moved.z;
+		const [ly, lz] = [low[1] - hinge[1], low[2] - hinge[2]];
+		this.put(7, end, to(jawAt, end, low[0], ly - falls, lz), fat, ACROSS);
+		this.apart = slit + lifts + falls + lz * Math.sin(a) - ly * (Math.cos(a) - 1);
 	}
 
 	/**
@@ -371,16 +445,17 @@ export class BodyBones {
 		chest: Readonly<Q>,
 		shoulder: Readonly<V>,
 		elbow: Readonly<V>,
-		fist: Readonly<V>,
+		fore: Readonly<V>,
 		a: Readonly<Q>,
 		b: Readonly<Q>,
-		hand: Readonly<Q>,
+		rolled: Readonly<Q>,
+		hand: Readonly<Hand>,
 		step: number,
 	): void {
 		const made = this.arms[side];
 		const at = ARMS[side];
 		const bend = this.limb(made, chest, a, b);
-		times(end, hand, made.end);
+		times(end, rolled, made.end);
 		part(half, chest, swing, 0.42);
 		this.put(at, half, shoulder);
 		const over = this.wrung(side, swing, upper, lies, step);
@@ -397,7 +472,18 @@ export class BodyBones {
 		round(half, lower, next, on * 0.55);
 		this.put(at + 6, half, elbow);
 		// (From its own joint and not the elbow: a limp arm that's caught on something is a little short.)
-		this.put(at + 7, end, fist);
+		this.put(at + 7, end, fore);
+		// The hand, in the shape it's in, on its wrist.
+		const back = WRIST * this.bind.b;
+		moved.x = fore.x - next[0] * back;
+		moved.y = fore.y - next[1] * back;
+		moved.z = fore.z - next[2] * back;
+		times(end, hand.turn, made.end);
+		const now = shapeOf(hand.open);
+		for (const [i, shape] of HAND_SHAPES.entries()) {
+			this.put(at + 8 + i, end, moved);
+			if (shape !== now) this.away(at + 8 + i, moved);
+		}
 	}
 
 	private leg(
@@ -430,6 +516,16 @@ export class BodyBones {
 		part(half, end, foot, 0.5);
 		this.put(at + 6, half, ankle);
 		this.put(at + 7, foot, ankle);
+	}
+
+	/** A bone that isn't there: all that's on it is in the one place, at `o`. */
+	private away(bone: number, o: Readonly<V>): void {
+		const m = this.matrices;
+		const at = bone * 16;
+		for (let i = 0; i < 12; i++) m[at + i] = 0;
+		m[at + 12] = o.x;
+		m[at + 13] = o.y;
+		m[at + 14] = o.z;
 	}
 
 	/** A bone turned by `q` about its own joint, now at `o`; and `fat` times as deep along `axis` (as it was made). */
@@ -471,6 +567,7 @@ interface V {
 	z: number;
 }
 const AHEAD: P = [0, 0, 1];
+const ACROSS: P = [1, 0, 0];
 // (What's worked with, so that posing one makes nothing.)
 const swing: Q = [0, 0, 0, 1];
 const upper: Q = [0, 0, 0, 1];
@@ -481,6 +578,8 @@ const way: P = [0, 0, 0];
 const lies: P = [0, 0, 0];
 const next: P = [0, 0, 0];
 const moved: V = { x: 0, y: 0, z: 0 };
+const jawAt: V = { x: 0, y: 0, z: 0 };
+const drop: Q = [0, 0, 0, 1];
 
 /** A skin's points as they're carried: three numbers each of where they were made, and four bones a point, with a share for each. */
 export interface Carried {

@@ -1,7 +1,8 @@
 import { BONES, BodyBones, carriedPoint } from "../../src/anim/bones";
 import type { CapePlace } from "../../src/anim/cape";
 import type { Clearance } from "../../src/anim/clearance";
-import type { Joints } from "../../src/anim/skeleton";
+import { libraryOf } from "../../src/anim/library";
+import { type Joints, newJoints, solveSkeleton } from "../../src/anim/skeleton";
 import type { Emblem, FighterDef } from "../../src/content/fighters";
 import { makeBody } from "../../src/paint/body/make";
 import type { Stuff } from "../../src/paint/body/pack";
@@ -83,6 +84,35 @@ export function skinFor(def: Readonly<FighterDef>, whole = false): Skin {
 	};
 	made.set(which, skin);
 	return skin;
+}
+
+/** A body's points where a pose puts them (its own frame), and its triangles, with what each of those is. */
+export function posed(def: Readonly<FighterDef>) {
+	const { dressed: d } = bodyFor(def);
+	const index: number[] = [];
+	const stuff: Stuff[] = [];
+	for (const [what, list] of d.groups) {
+		for (const i of list) index.push(i);
+		for (let t = 0; t < list.length; t += 3) stuff.push(what as Stuff);
+	}
+	const bones = new BodyBones(def.look.bulk);
+	const joints = newJoints();
+	const points = new Float32Array(d.position.length);
+	const p = { x: 0, y: 0, z: 0 };
+	const lib = libraryOf(def.look).poses;
+	/** (With their mouth as it's asked for: how far the jaw has dropped, and the lips are off the teeth.) */
+	const into = (name: string, [jaw, teeth]: readonly [number, number] = [0, 0]) => {
+		// (Straight into it, not on the way there from the last.)
+		joints.settled = false;
+		for (let k = 0; k < 3; k++) solveSkeleton(lib[name as keyof typeof lib], def.look.bulk, joints);
+		bones.face(jaw, teeth);
+		bones.pose(joints);
+		for (let i = 0; i < points.length / 3; i++) {
+			carriedPoint(d, i, bones.matrices, p);
+			points.set([p.x, p.y, p.z], i * 3);
+		}
+	};
+	return { index, stuff, joints, bones, points, into, names: Object.keys(lib) };
 }
 
 /** Somebody's skin, as it's drawn: whose it is, and what carries it. */

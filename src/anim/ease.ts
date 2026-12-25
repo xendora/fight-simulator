@@ -13,6 +13,8 @@ const STOOD: Readonly<Pose> = pose({
 	headPitch: 0.08,
 	handL: [0.31, 0.84, 0.05],
 	handR: [-0.31, 0.84, 0.05],
+	openL: 1,
+	openR: 1,
 	elbowL: [0.5, 0, -1],
 	elbowR: [-0.5, 0, -1],
 	footL: [0.15, 0.09, 0.02],

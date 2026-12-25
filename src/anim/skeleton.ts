@@ -1,3 +1,4 @@
+import { askHand, COMES_ROUND, type Hand, keepHand, newHand, reachOn } from "./hands";
 import { solveTwoBone, type V } from "./ik";
 import { type FootPose, type FootRoom, turnLimbs } from "./limbs";
 import type { P3, Pose } from "./pose";
@@ -47,6 +48,10 @@ export interface Joints {
 	points: [V, V, V, V];
 	lowers: [Q, Q, Q, Q];
 	feet: [Q, Q];
+	/** Whether each hand opens (left, right). The comic look's don't, nor one with something in it: they're fists whatever a pose says. */
+	opens: [boolean, boolean];
+	/** What shape each hand is in, and how it's turned (left, right: see hands.ts). */
+	hands: [Hand, Hand];
 	pelvis: V;
 	abs: V;
 	chest: V;
@@ -56,6 +61,10 @@ export interface Joints {
 	shoulderR: V;
 	elbowL: V;
 	elbowR: V;
+	/** The end of each forearm's line, as far from the elbow as the middle of a closed fist on it: what goes by where an arm lies asks these. */
+	foreL: V;
+	foreR: V;
+	/** And where each hand is: the same for a fist; for an open one, where a fist would be that rests on what the palm does. */
 	fistL: V;
 	fistR: V;
 	hipL: V;
@@ -70,7 +79,10 @@ export interface Joints {
 	qSpine: Q;
 	qChest: Q;
 	qHead: Q;
-	/** And each piece of the arms and legs, turned with the bend of the limb it's in: their own y along them, a foot's and a hand's as made. */
+	/**
+	 * And each piece of the arms and legs, turned with the bend of the limb it's in: their own y along them, a foot's and a
+	 * hand's as made. (`qFist` is the end of the forearm, rolled over as its hand has it; an open hand's own is `hands`'.)
+	 */
 	qArmL: Q;
 	qArmR: Q;
 	qForeL: Q;
@@ -98,6 +110,8 @@ export function newJoints(): Joints {
 		points: [v(), v(), v(), v()],
 		lowers: [q(), q(), q(), q()],
 		feet: [q(), q()],
+		opens: [true, true],
+		hands: [newHand(), newHand()],
 		pelvis: v(),
 		abs: v(),
 		chest: v(),
@@ -107,6 +121,8 @@ export function newJoints(): Joints {
 		shoulderR: v(),
 		elbowL: v(),
 		elbowR: v(),
+		foreL: v(),
+		foreR: v(),
 		fistL: v(),
 		fistR: v(),
 		hipL: v(),
@@ -300,6 +316,8 @@ const feet: [FootPose, FootPose] = [
 const pole = v();
 const steady = v();
 const target = v();
+const further = v();
+const fingers = v();
 
 /** Body-frame point → rig space, after whole-body pitch, spin and lift (`out.qBody` first). */
 function placeBody(p: Readonly<Pose>, out: Joints, pt: Readonly<P3>, o: V): V {
@@ -334,7 +352,8 @@ export function solveTrunk(p: Readonly<Pose>, out: Joints): Joints {
 /**
  * Pose → joints. `fixLimb` may move a hand or foot target (in rig space)
  * before the arm or leg is solved: that's how hands and feet are kept out of
- * walls and the floor without bending the rest of the body.
+ * walls and the floor without bending the rest of the body. An open hand is
+ * longer than that knows: `fixHand` says how much further it has to go.
  *
  * @param bulk how broad the hero is (widths scale with it)
  * @param room whether a foot has room, turned some way (left out: on flat ground)
@@ -345,6 +364,7 @@ export function solveSkeleton(
 	out: Joints,
 	fixLimb?: (limb: Limb, at: V) => void,
 	room?: FootRoom,
+	fixHand?: FixHand,
 ): Joints {
 	solveTrunk(p, out);
 	/** Body-frame point → rig space (after whole-body pitch, spin and lift). */
@@ -363,9 +383,38 @@ export function solveSkeleton(
 		// Elbows otherwise go out to the side (never along an arm hanging down and back).
 		rotate(steady, out.qBody, side, 0, -0.2);
 		const elbow = L ? out.elbowL : out.elbowR;
+		const fore = L ? out.foreL : out.foreR;
 		const fist = L ? out.fistL : out.fistR;
-		solveTwoBone(shoulder, target, BODY.upperArm, BODY.forearm, pole, elbow, fist, steady);
-		steadyLimb(out, L ? 0 : 1, shoulder, elbow, fist, BODY.upperArm, BODY.forearm, ELBOW_SPEED);
+		const hand = out.hands[L ? 0 : 1];
+		const open = out.opens[L ? 0 : 1] ? (L ? p.openL : p.openR) : 0;
+		askHand(hand, open, L ? p.palmL : p.palmR, L ? p.postL : p.postR, out.qBody, side);
+		solveTwoBone(shoulder, target, BODY.upperArm, BODY.forearm, pole, elbow, fore, steady);
+		// (An open hand's arm goes on as far as puts the palm there, which goes by how the forearm comes to it; and then as far
+		// back again as its fingers want room.)
+		if (hand.open > 0) {
+			if (!out.settled) hand.was = false;
+			const turns = COMES_ROUND * out.step;
+			for (let i = 0; ; i++) {
+				reachOn(hand, shoulder, ARM, elbow, fore, target, bulk, out.qBody, turns, further);
+				solveTwoBone(shoulder, further, BODY.upperArm, BODY.forearm, pole, elbow, fore, steady);
+				if (i < 1) continue;
+				if (i > ROOM_FOR_HANDS || !fixHand?.(hand, L, elbow, fore, fingers)) break;
+				target.x += fingers.x;
+				target.y += fingers.y;
+				target.z += fingers.z;
+			}
+		}
+		steadyLimb(out, L ? 0 : 1, shoulder, elbow, fore, BODY.upperArm, BODY.forearm, ELBOW_SPEED);
+		keepHand(hand, out.qBody);
+		if (hand.sure > 0) {
+			fist.x = fore.x - (further.x - target.x);
+			fist.y = fore.y - (further.y - target.y);
+			fist.z = fore.z - (further.z - target.z);
+		} else {
+			fist.x = fore.x;
+			fist.y = fore.y;
+			fist.z = fore.z;
+		}
 
 		const hip = L ? out.hipL : out.hipR;
 		rotate(hip, out.qPelvis, side * BODY.hipOut * bulk, -BODY.hipDown, 0, out.pelvis);
@@ -391,6 +440,13 @@ export function solveSkeleton(
 	return out;
 }
 
+/** How far an open hand has to go for all of it to be clear (rig space, `out`), on a forearm from `elbow` to `end`; or false: it is. */
+export type FixHand = (hand: Hand, left: boolean, elbow: Readonly<V>, end: Readonly<V>, out: V) => boolean;
+/** And how often it's asked: out of one thing it may be in another, and an arm at the end of its reach comes round. */
+const ROOM_FOR_HANDS = 3;
+
+/** An arm as far out as it goes. */
+const ARM = BODY.upperArm + BODY.forearm;
 /**
  * An arm folded flat (the hand almost at the shoulder) has no steady
  * direction: a couple of centimetres of hand movement would swing the elbow

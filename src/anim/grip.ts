@@ -1,8 +1,7 @@
-import { HOLD, PROP_SPECS, type PropKind } from "../content/props";
+import { PROP_SPECS, type PropKind } from "../content/props";
 import { halfHeld, isPost, type SwingGone, type SwingPlace, swingOf, swungAs } from "../content/swings";
 import type { FighterState } from "../sim/fighter";
 import type { V } from "./ik";
-import { KERB } from "./kerbs";
 import type { P3 } from "./pose";
 import { newLie, type Terrain } from "./terrain";
 
@@ -19,9 +18,16 @@ export const palmsOf = (kind: PropKind): { readonly under: number; readonly apar
 /**
  * Where a hand coming from a place is on something, wherever it is and however it lies (`held`: its middle, then its
  * rotation): on the nearest of it, which from below is its underside there (a car's floor, not the bottom of its
- * wheels), the thickness of a fist short of it. In `out`, in the world.
+ * wheels), its own thickness (`thick`, metres) short of it. In `out`, and in `way` the way to it from there: in the world.
  */
-export function palmOn(kind: PropKind, held: ArrayLike<number>, from: Readonly<V>, size: number, out: V): void {
+export function palmOn(
+	kind: PropKind,
+	held: ArrayLike<number>,
+	from: Readonly<V>,
+	thick: number,
+	out: V,
+	way?: V,
+): void {
 	const { half, round } = PROP_SPECS[kind];
 	const { under } = palmsOf(kind);
 	const [x, y, z, qx, qy, qz, qw] = held as unknown as readonly [
@@ -45,11 +51,14 @@ export function palmOn(kind: PropKind, held: ArrayLike<number>, from: Readonly<V
 		nz = a.z * k;
 	}
 	const far = Math.hypot(a.x - nx, a.y - ny, a.z - nz);
-	const off = far > 1e-6 ? (HOLD.fist * size) / far : 0;
+	const off = far > 1e-6 ? thick / far : 0;
 	const b = unturned(-qx, -qy, -qz, qw, nx + (a.x - nx) * off, ny + (a.y - ny) * off, nz + (a.z - nz) * off);
 	out.x = x + b.x;
 	out.y = y + b.y;
 	out.z = z + b.z;
+	if (!way) return;
+	const k = 1 / Math.max(1e-6, far);
+	Object.assign(way, unturned(-qx, -qy, -qz, qw, (nx - a.x) * k, (ny - a.y) * k, (nz - a.z) * k));
 }
 const clampTo = (v: number, most: number) => Math.min(most, Math.max(-most, v));
 
@@ -98,17 +107,15 @@ export function rimOf(held: ArrayLike<number>, dx: number, dy: number, dz: numbe
 
 const LIE = newLie();
 /**
- * How much higher what they hold is drawn than it would be by their own feet (m), across a kerb from them: till it's well up
- * in their hands, it's on the ground there is under it. `down` is how far down the ground has them, and `low` how much of
- * that is the road's.
+ * How far from where the simulation has it what they hold is drawn (m: up). Well up in their hands it's as far as they are
+ * themselves (`down`: on a road, or in a crater); till then it's on the ground there is under it, across a kerb maybe.
  */
-export function heldUp(f: Readonly<FighterState>, alpha: number, ground: Terrain, down: number, low: number): number {
+export function heldUp(f: Readonly<FighterState>, alpha: number, ground: Terrain, down: number): number {
 	const kind = f.holdingKind;
-	if (f.holding < 0 || f.holdingPerson || !kind || !ground.levels) return 0;
+	if (f.holding < 0 || f.holdingPerson || !kind) return down;
 	const at = (i: number) => mix(f.heldWas[i] as number, f.heldAt[i] as number, alpha);
 	const [x, y, z, w] = [3, 4, 5, 6].map((i) => f.heldAt[i] as number) as [number, number, number, number];
-	ground.lay({ x: at(0), y: at(1), z: at(2) }, PROP_SPECS[kind].half, { x, y, z, w }, LIE, low);
-	return clampTo(LIE.up - down, KERB.down);
+	return ground.lay({ x: at(0), y: at(1), z: at(2) }, PROP_SPECS[kind].half, { x, y, z, w }, LIE, down).up;
 }
 
 /** Turned back by a rotation (the same one its other way round turns it on). */
@@ -134,17 +141,31 @@ const PUSHED = { apart: 0.45, up: 0.42, back: 0.04 } as const;
 const mix = (a: number, b: number, t: number) => a + (b - a) * t;
 const smooth = (t: number) => t * t * (3 - 2 * t);
 
+/** A hand on something: where it is, the way its palm faces, and the way that runs if it's a post. */
+export interface Grip {
+	readonly at: P3;
+	readonly palm: P3;
+	readonly post: P3;
+}
+export const newGrip = (): Grip => ({ at: [0, 0, 0], palm: [0, 0, 0], post: [0, 0, 0] });
+
+/** The way a post runs (its own y), or nothing, for anything else: turned as it lies (`qx`…). In `out`. */
+export function runs(kind: PropKind, qx: number, qy: number, qz: number, qw: number, out: V): void {
+	Object.assign(out, isPost(kind) ? unturned(-qx, -qy, -qz, qw, 0, 1, 0) : { x: 0, y: 0, z: 0 });
+}
+
 /**
  * Where each hand is on something swung: `at` is where the swing has it, `gone` how far through that is, `size` the
- * body's. In the fighter's own frame (metres: to their left, up from their feet, ahead).
+ * body's and `thick` a hand's (metres). In the fighter's own frame (metres: to their left, up from their feet, ahead).
  */
 export function grips(
 	kind: PropKind,
 	at: Readonly<SwingPlace>,
 	gone: Readonly<SwingGone>,
 	size: number,
-	left: P3,
-	right: P3,
+	thick: number,
+	left: Grip,
+	right: Grip,
 ): void {
 	const half = halfHeld(kind);
 	const { under, apart } = palmsOf(kind);
@@ -155,14 +176,22 @@ export function grips(
 	const s = Math.sin(at.turn);
 	const mx = at.x * c + at.z * s;
 	const mz = -at.x * s + at.z * c;
+	const line = { x: 0, y: 0, z: 0 };
+	runs(kind, q.x, q.y, q.z, q.w, line);
 	for (const side of [1, -1] as const) {
-		const hand = side === 1 ? left : right;
+		const { at: hand, palm, post } = side === 1 ? left : right;
+		post[0] = line.x;
+		post[1] = line.y;
+		post[2] = line.z;
 		// As it's carried: under it (a post lying level: its own y is forward, its z down, and one hand ahead of the other).
 		const x = side * apart;
-		const up = -under - HOLD.fist * size;
+		const up = -under - thick;
 		let hx = isPost(kind) ? 0 : x;
 		let hy = isPost(kind) ? x : up;
 		let hz = isPost(kind) ? -up : 0;
+		// The way its palm faces, in the thing's own frame: to its underside (up, and ahead).
+		let up1 = 1;
+		let on1 = 0;
 		if (how === "round") {
 			let to: readonly [number, number, number];
 			if (isPost(kind)) {
@@ -172,6 +201,8 @@ export function grips(
 			hx = mix(hx, to[0], at.into);
 			hy = mix(hy, to[1], at.into);
 			hz = mix(hz, to[2], at.into);
+			// (A bench's slats have the palms on top of them.)
+			up1 = mix(1, -1, at.into);
 		} else if (how === "down") {
 			// Along its underside as it's drawn back and goes over, and then on the back of it.
 			const w = smooth(gone.wind);
@@ -180,14 +211,21 @@ export function grips(
 			const reach = mix(at.z, 0.45 * size, g);
 			hz = Math.max(-half.z - PUSHED.back, (reach - at.z) / Math.cos(at.tip));
 			hy = mix(hy, -half.y + PUSHED.up, g);
+			up1 = 1 - g;
+			on1 = g;
 		}
 		// Turned as it lies.
-		const ix = q.w * hx + q.y * hz - q.z * hy;
-		const iy = q.w * hy + q.z * hx - q.x * hz;
-		const iz = q.w * hz + q.x * hy - q.y * hx;
-		const iw = -q.x * hx - q.y * hy - q.z * hz;
-		hand[0] = mx + ix * q.w - iw * q.x - iy * q.z + iz * q.y;
-		hand[1] = at.y + iy * q.w - iw * q.y - iz * q.x + ix * q.z;
-		hand[2] = mz + iz * q.w - iw * q.z - ix * q.y + iy * q.x;
+		const p = unturned(-q.x, -q.y, -q.z, q.w, hx, hy, hz);
+		hand[0] = mx + p.x;
+		hand[1] = at.y + p.y;
+		hand[2] = mz + p.z;
+		// (Round a post, it's to the middle of it from wherever they are.)
+		const l = Math.hypot(hx, hz) || 1;
+		const n = isPost(kind)
+			? unturned(-q.x, -q.y, -q.z, q.w, -hx / l, 0, -hz / l)
+			: unturned(-q.x, -q.y, -q.z, q.w, 0, up1, on1);
+		palm[0] = n.x;
+		palm[1] = n.y;
+		palm[2] = n.z;
 	}
 }

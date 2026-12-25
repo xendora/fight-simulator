@@ -1,31 +1,51 @@
 import type { Bind } from "../../anim/bones";
+import { type HandShape, WRIST } from "../../anim/hands";
 import type { Frame, P } from "../../anim/points";
 import { block, Clay, cord, egg, furrow, out, rod, type Shape, WORLD } from "./clay";
 
 /**
- * Fists and feet. A fist is made in the forearm's own frame: y on along the
- * forearm to the knuckles, z to the thumb, x out through the back of the
- * hand.
+ * Hands and feet. A hand is made in the forearm's own frame: y on along the forearm to the knuckles, z to the thumb, x out
+ * through the back of the hand; its middle where a fist's is (`Bind.fist`).
  */
-export function fistOf(bind: Bind, big: number): Clay {
+
+/** Of each finger, the first to the last: its knuckle, how thick it is, and how long a fold of it is. */
+type Finger = [z: number, y: number, x: number, r: number, l: number];
+const FOLDED: readonly Finger[] = [
+	[0.0305, 0.043, 0.012, 0.0112, 0.041],
+	[0.0105, 0.0475, 0.015, 0.0116, 0.0445],
+	[-0.0098, 0.0445, 0.014, 0.0112, 0.042],
+	[-0.0285, 0.037, 0.01, 0.0102, 0.036],
+];
+/** And open: how far apart they lean. */
+type Straight = [z: number, y: number, r: number, l: number, lean: number];
+const STRAIGHT: readonly Straight[] = [
+	[0.031, 0.04, 0.0102, 0.07, 0.1],
+	[0.0105, 0.045, 0.0106, 0.078, 0.02],
+	[-0.0098, 0.042, 0.0102, 0.072, -0.06],
+	[-0.029, 0.034, 0.0092, 0.058, -0.16],
+];
+/**
+ * Round something 13 cm through (an arm, a neck, a post): the middle of that, from the hand's, how far off it the middle of a
+ * finger is, and how far round it the fingers go, and the other way the thumb (degrees, from the back of the hand).
+ */
+const HELD = { x: -0.079, y: 0.004, far: 0.075, round: [12, 81], thumb: [-31, -84] } as const;
+
+/** A hand's own frame, and a place in it in metres of a hand of ordinary size (`big` times that). */
+function handFrame(bind: Bind, big: number): { f: Frame; at: (x: number, y: number, z: number) => P } {
 	const f: Frame = { ...bind.fore, o: bind.fist };
-	const k = big;
-	const at = (x: number, y: number, z: number): P => out(f, [x * k, y * k, z * k]);
+	return { f, at: (x, y, z) => out(f, [x * big, y * big, z * big]) };
+}
+
+/** What's closed of a hand, from the wrist on. */
+function closed(bind: Bind, k: number): Clay {
+	const { f, at } = handFrame(bind, k);
 	const c = new Clay();
-	// The wrist, and the back of the hand and its palm.
-	c.add(0, rod(at(0.002, -0.085, 0), at(0.002, -0.04, 0), 0.024 * k, 0.026 * k, f.z, 1.2));
-	c.add(0.016, block(f, [0.004 * k, -0.004 * k, -0.001 * k], [0.022 * k, 0.045 * k, 0.041 * k], 0.02 * k, [0, 0, -4]));
-	// The heel of the thumb and of the hand.
+	// The back of the hand and its palm, the heel of the thumb and of the hand.
+	c.add(0, block(f, [0.004 * k, -0.004 * k, -0.001 * k], [0.022 * k, 0.045 * k, 0.041 * k], 0.02 * k, [0, 0, -4]));
 	c.add(0.014, egg(f, [-0.012 * k, -0.018 * k, 0.026 * k], [0.02 * k, 0.034 * k, 0.018 * k], [-14, 0, 0]));
 	c.add(0.014, egg(f, [-0.013 * k, -0.016 * k, -0.024 * k], [0.017 * k, 0.032 * k, 0.016 * k], [6, 0, 0]));
 	// Four fingers, each folded twice.
-	const fingers: [z: number, y: number, x: number, r: number, l: number][] = [
-		[0.0305, 0.043, 0.012, 0.0112, 0.041],
-		[0.0105, 0.0475, 0.015, 0.0116, 0.0445],
-		[-0.0098, 0.0445, 0.014, 0.0112, 0.042],
-		[-0.0285, 0.037, 0.01, 0.0102, 0.036],
-	];
-	for (const [z, y, x, r, l] of fingers) {
+	for (const [z, y, x, r, l] of FOLDED) {
 		const one = new Clay();
 		const knuckle = at(x, y, z);
 		const joint = at(x - l, y + 0.0015, z * 0.96);
@@ -42,41 +62,68 @@ export function fistOf(bind: Bind, big: number): Clay {
 	thumb.add(0, rod(at(-0.012, -0.026, 0.033), at(-0.024, 0.002, 0.041), 0.0135 * k, 0.0122 * k));
 	thumb.add(0.006, rod(at(-0.024, 0.002, 0.041), at(-0.041, 0.017, 0.029), 0.0118 * k, 0.0108 * k));
 	thumb.add(0.005, rod(at(-0.041, 0.017, 0.029), at(-0.0465, 0.0165, 0.005), 0.0104 * k, 0.0092 * k));
-	c.add(0.005, thumb);
-	return c;
+	return c.add(0.005, thumb);
 }
 
-/** Fingers open, as for a clap or a grab: the hand's own frame as a fist's. */
-export function palmOf(bind: Bind, big: number): Clay {
-	const f: Frame = { ...bind.fore, o: bind.fist };
-	const k = big;
-	const at = (x: number, y: number, z: number): P => out(f, [x * k, y * k, z * k]);
+/** Where the middle of a finger is, this far round what's held (degrees), or of a thumb, which is `thicker`. */
+function held(round: number, thicker = 0): [x: number, y: number] {
+	const a = (round * Math.PI) / 180;
+	const far = HELD.far + thicker;
+	return [HELD.x + Math.cos(a) * far, HELD.y + Math.sin(a) * far];
+}
+
+/** What's open of one, flat or round something, from the wrist on: nothing of a flat one stands out from its palm. */
+function opened(bind: Bind, k: number, round: boolean): Clay {
+	const { f, at } = handFrame(bind, k);
 	const c = new Clay();
-	c.add(0, rod(at(0.002, -0.085, 0), at(0.002, -0.04, 0), 0.024 * k, 0.026 * k, f.z, 1.2));
-	c.add(0.016, block(f, [0, -0.004 * k, -0.001 * k], [0.016 * k, 0.045 * k, 0.042 * k], 0.015 * k));
-	c.add(0.012, egg(f, [-0.012 * k, -0.016 * k, 0.026 * k], [0.016 * k, 0.034 * k, 0.017 * k], [-18, 0, 0]));
-	const fingers: [z: number, y: number, r: number, l: number, lean: number][] = [
-		[0.031, 0.04, 0.0098, 0.07, 0.1],
-		[0.0105, 0.045, 0.0102, 0.078, 0.02],
-		[-0.0098, 0.042, 0.0098, 0.072, -0.06],
-		[-0.029, 0.034, 0.0088, 0.058, -0.16],
-	];
-	for (const [z, y, r, l, lean] of fingers)
+	c.add(0, block(f, [0, -0.004 * k, -0.001 * k], [0.016 * k, 0.045 * k, 0.042 * k], 0.015 * k));
+	c.add(0.012, egg(f, [-0.007 * k, -0.016 * k, 0.026 * k], [0.0145 * k, 0.034 * k, 0.018 * k], [-18, 0, 0]));
+	c.add(0.012, egg(f, [-0.007 * k, -0.018 * k, -0.026 * k], [0.013 * k, 0.03 * k, 0.015 * k], [8, 0, 0]));
+	for (const [z, y, r, l, lean] of STRAIGHT) {
+		const line: P[] = [at(0.002, y - 0.012, z)];
+		if (round) {
+			const [from, to] = HELD.round;
+			for (const t of [0, 0.36, 0.7, 1]) {
+				const [px, py] = held(from + (to - from) * t * (0.72 + l * 3.6));
+				line.push(at(px, py + (y - 0.041) * (1 - t), z * (1 - 0.12 * t)));
+			}
+		} else line.push(at(0, y + l * 0.45, z + lean * l * 0.45), at(-0.01, y + l, z + lean * l));
+		const thin = line.length - 1;
 		c.add(
 			0.006,
 			cord(
-				[at(0.002, y - 0.01, z), at(0, y + l * 0.45, z + lean * l * 0.45), at(-0.012, y + l, z + lean * l)],
-				[r * 1.05 * k, r * k, r * 0.8 * k],
+				line,
+				line.map((_, i) => r * (1.05 - 0.25 * (i / thin)) * k),
 			),
 		);
-	c.add(
+	}
+	const thumb: P[] = round
+		? [0.03, 0.039, 0.037, 0.03].map((z, i) => {
+				const [from, to] = HELD.thumb;
+				return at(...held(from + ((to - from) * i) / 3, 0.004 * i), z);
+			})
+		: [at(-0.006, -0.03, 0.03), at(-0.009, 0.0, 0.052), at(-0.008, 0.032, 0.068)];
+	return c.add(
 		0.007,
-		cord(
-			[at(-0.012, -0.03, 0.03), at(-0.02, 0.0, 0.052), at(-0.026, 0.032, 0.066)],
-			[0.0135 * k, 0.0115 * k, 0.0095 * k],
-		),
+		cord(thumb, round ? [0.0138 * k, 0.0128 * k, 0.0112 * k, 0.0095 * k] : [0.0135 * k, 0.0115 * k, 0.0095 * k]),
 	);
-	return c;
+}
+
+/** A fist on the end of its arm, for the body as it's sculpted. */
+export function fistOf(bind: Bind, big: number): Clay {
+	const { f, at } = handFrame(bind, big);
+	return new Clay()
+		.add(0, rod(at(0.002, -0.085, 0), at(0.002, -0.04, 0), 0.024 * big, 0.026 * big, f.z, 1.2))
+		.add(0.016, closed(bind, big));
+}
+
+/** A hand of one shape, all of it: what it turns on in the end of its sleeve is a ball, alike however far it's bent back. */
+export function handOf(bind: Bind, big: number, shape: HandShape): Clay {
+	const { f } = handFrame(bind, big);
+	const wrist = egg(f, [0, -WRIST * bind.b, 0], [0.0255 * big, 0.0255 * big, 0.0295 * big]);
+	return new Clay()
+		.add(0, wrist)
+		.add(0.018, shape === "fist" ? closed(bind, big) : opened(bind, big, shape === "grip"));
 }
 
 /**

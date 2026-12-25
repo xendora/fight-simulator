@@ -1,5 +1,7 @@
 import { materialColor, materialEmissive, output, uniform, vec4 } from "three/tsl";
 import * as THREE from "three/webgpu";
+import type { Expression } from "../anim/face";
+import { FIST } from "../anim/hands";
 import type { V } from "../anim/ik";
 import type { Limb } from "../anim/moveAnims";
 import type { Pose } from "../anim/pose";
@@ -10,8 +12,9 @@ import type { Stuff } from "../paint/body/pack";
 import type { SurfaceKind } from "../paint/surfaces";
 import { fighterLight } from "./fighterLight";
 import { bodyOf, HeroBody, type Spot, stuffsOf } from "./heroBody";
+import { HeroFace } from "./heroFace";
 import { chestDrum, headShell } from "./heroShapes";
-import { suitMaterial } from "./heroSuit";
+import { shade, suitMaterial } from "./heroSuit";
 import { look, muted } from "./look";
 import { BODY_LINE, INK, outline } from "./outline";
 import { plainShadow } from "./shadows";
@@ -189,12 +192,6 @@ function emblemTexture(shape: Emblem, color: number, edge: number): THREE.Canvas
 
 const OUT = new THREE.Vector3(0, 0, 1);
 
-/** How bright lit eyes are, at the most (well into the bloom). */
-const EYES = 7;
-/** The eyes as they always are, lit white through the cowl (a little into the bloom). */
-const EYE_WHITE = 0xeef3ff;
-const EYES_LIT = 1.2;
-
 /** A wound spreads no wider than this (metres from its middle). */
 const WOUND_MOST = 0.1;
 /** Wounds a body can show at once (after that, the ones it has get bigger). */
@@ -269,15 +266,18 @@ export class HeroRig {
 		dir.multiplyScalar(Math.cos(lean)).addScaledVector(off.normalize(), Math.sin(lean)).normalize();
 	}
 
-	/** The lenses over the eyes (gritty look), which a movie can light from behind. */
-	private lens: THREE.MeshStandardNodeMaterial | null = null;
+	/** What moves in their face (gritty look): lids over the lenses, which a movie can light from behind, and the mouth. */
+	private features: HeroFace | null = null;
+	private expression: Readonly<Expression> | null = null;
 
 	/** Light in the eyes: how bright (0: none), and of what colour. (Only uniforms change.) */
 	light(level: number, hex: number): void {
-		if (!this.lens) return;
-		// (Lit white as ever; a movie lights them in a colour of its own, brighter.)
-		this.lens.emissive.setHex(level > 0 ? hex : EYE_WHITE);
-		this.lens.emissiveIntensity = EYES_LIT + level * EYES;
+		this.features?.shine(level, hex);
+	}
+
+	/** Look like this, from when they're next put where their joints are. */
+	face(e: Readonly<Expression>): void {
+		this.expression = e;
 	}
 
 	/**
@@ -316,6 +316,8 @@ export class HeroRig {
 	private readonly qHead = new THREE.Quaternion();
 	private readonly qWorld = new THREE.Quaternion();
 	private readonly joints: Joints = newJoints();
+	/** The way each palm faces, as far as it's turned to something. */
+	private readonly palms = { L: new THREE.Vector3(), R: new THREE.Vector3() };
 	/** Where the elbows and knees were last placed (they have no part of their own: the arm and leg bend there). */
 	private readonly bends: Record<"elbowL" | "elbowR" | "kneeL" | "kneeR", THREE.Vector3> = {
 		elbowL: new THREE.Vector3(),
@@ -333,6 +335,8 @@ export class HeroRig {
 			this.body = this.shaped(hero);
 			return;
 		}
+		// (The comic look's hands are mitts: always fists.)
+		this.joints.opens = [false, false];
 		this.simple(hero);
 
 		// Wounds: made now and kept out of sight, so showing one costs nothing.
@@ -427,19 +431,15 @@ export class HeroRig {
 	 * something with no shape, at the joint.
 	 */
 	private shaped(hero: HeroLook): HeroBody {
-		this.lens = asFighter(
-			new THREE.MeshStandardNodeMaterial({
-				color: EYE_WHITE,
-				emissive: EYE_WHITE,
-				emissiveIntensity: EYES_LIT,
-				roughness: 0.2,
-			}),
-			this.side,
-		);
-		const stuffs: Partial<Record<Stuff, THREE.Material>> = { lens: this.lens };
-		for (const { stuff } of bodyOf(hero.emblem).skin.runs) {
+		const { runs } = bodyOf(hero.emblem).skin;
+		const made = stuffsOf(hero);
+		// (Their lids are of whatever it is they've got round their eyes.)
+		const mask = (["iron", "veil", "cowl"] as const).find((s) => runs.some((r) => r.stuff === s)) ?? "cowl";
+		this.features = new HeroFace(shade(made[mask].spec.color, 0.5), shade(made.skin.spec.color, 0.3));
+		const stuffs: Partial<Record<Stuff, THREE.Material>> = { lens: asFighter(this.features.material, this.side) };
+		for (const { stuff } of runs) {
 			if (stuff === "lens") continue;
-			const { spec, ...worn } = stuffsOf(hero)[stuff];
+			const { spec, ...worn } = made[stuff];
 			const m = asFighter(suitMaterial(spec, this.wear, THREE.FrontSide, worn), this.side);
 			m.name = stuff;
 			this.materials.push(m);
@@ -585,6 +585,15 @@ export class HeroRig {
 		return this.part(name).getWorldPosition(out);
 	}
 
+	/**
+	 * The middle of what's in a hand, in the world: so far in front of the palm (metres, a body of ordinary size) of one
+	 * that's turned to it, and in the middle of any other.
+	 */
+	inHand(side: "L" | "R", before: number, out: THREE.Vector3): THREE.Vector3 {
+		out.copy(this.part(`fist${side}`).position).addScaledVector(this.palms[side], FIST * this.bulk + before);
+		return this.root.localToWorld(out);
+	}
+
 	/** The way the chest faces, in the world. */
 	chestForward(out: THREE.Vector3): THREE.Vector3 {
 		return out.set(0, 0, 1).applyQuaternion(this.part("chest").getWorldQuaternion(this.qWorld));
@@ -597,7 +606,13 @@ export class HeroRig {
 
 	/** Place every part from already-solved joints. */
 	applyJoints(j: Readonly<Joints>): void {
-		this.body?.pose(j);
+		if (this.body) {
+			const { bones } = this.body;
+			const e = this.expression;
+			if (e) bones.face(e.jaw, e.teeth);
+			this.body.pose(j);
+			if (e) this.features?.wear(e, bones.apart);
+		}
 		const q = (r: Readonly<Q>, out: THREE.Quaternion) => out.set(r[0], r[1], r[2], r[3]);
 		const qPelvis = q(j.qPelvis, this.qPelvis);
 		const qSpine = q(j.qSpine, this.qSpine);
@@ -625,6 +640,8 @@ export class HeroRig {
 			this.bone(`forearm${s}`, elbow, fist, s === "L" ? j.qForeL : j.qForeR, 0.05);
 			// (The glove's knuckles lead, along the forearm.)
 			this.set(`fist${s}`, at(fist), q(s === "L" ? j.qFistL : j.qFistR, this.qLimb));
+			const { palm, sure } = j.hands[s === "L" ? 0 : 1];
+			this.palms[s].set(palm.x, palm.y, palm.z).multiplyScalar(sure);
 			const hip = s === "L" ? j.hipL : j.hipR;
 			const knee = s === "L" ? j.kneeL : j.kneeR;
 			const ankle = s === "L" ? j.ankleL : j.ankleR;

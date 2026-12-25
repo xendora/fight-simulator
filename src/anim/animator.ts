@@ -28,7 +28,8 @@ import type { Flesh } from "./flesh";
 import { type FlourishMark, Performer, SECOND } from "./flourish";
 import { type Footing, Gait } from "./gait";
 import { Gaze } from "./gaze";
-import { armBehind, grips, palmOn, palmsOf, rimOf } from "./grip";
+import { armBehind, grips, newGrip, palmOn, palmsOf, rimOf, runs } from "./grip";
+import { FIST } from "./hands";
 import type { V } from "./ik";
 import { type Library, libraryOf } from "./library";
 import { ALONG_DIVE, GRAB_ANIMS, type Key, keysFor, type Limb, sampleKeys, strikingLimb } from "./moveAnims";
@@ -406,6 +407,8 @@ const DASH_UP = 6;
 
 /** A plummet's grip: the hands this far either side of where it took hold (m), let go of over this many frames of the drive. */
 const PLUMMET_HANDS = 0.17;
+/** Hands round an ankle: this far either side of the middle of it (m), palms on it. */
+const ANKLE_HANDS = 0.11;
 const PLUMMET_LET_GO = 6;
 /** Frames, once a plummet's freeze is over, by which they're laid out on their back, however far the floor is. */
 const PLUMMET_TUMBLE = 7;
@@ -493,6 +496,7 @@ export class Animator {
 	private outOf: MoveId | null = null;
 	/** The strike being eased into, and how long it has been going (seconds, up to STRIKE_EASE). */
 	private easedFor: FighterState["action"] | null = null;
+	private met = false;
 	private glided = false;
 	private easeIn = STRIKE_EASE;
 	/** The drawn pose's hands, feet and hips last frame (to limit how fast they move). */
@@ -543,14 +547,15 @@ export class Animator {
 	private readonly holds: [number, number] = [1, 1];
 	/** What's in their hands, or was last: how they go on, once it has left them, is by that. */
 	private lastHeld: PropKind = "crate";
-	private readonly gripL: P3 = [0, 0, 0];
-	private readonly gripR: P3 = [0, 0, 0];
+	private readonly gripL = newGrip();
+	private readonly gripR = newGrip();
 	/** What's in their hands as it's drawn (see `heldNow`), and how far between the last two ticks that is; and where a palm is on it. */
 	private readonly held = new Float64Array(7);
 	private alpha = 1;
 	/** Has each hand got to it yet? */
 	private readonly gripped: [boolean, boolean] = [false, false];
 	private readonly palm: V = { x: 0, y: 0, z: 0 };
+	private readonly palmWay: V = { x: 0, y: 0, z: 0 };
 	private readonly bent: V = { x: 0, y: 0, z: 0 };
 	/** How much of the way to the spot a strike's contact last moved the body and limb (see `landJoint`). */
 	private contactHeld = 0;
@@ -561,7 +566,10 @@ export class Animator {
 
 	/** @param look whose it is (left out: whoever it's first asked to pose). */
 	/** @param flesh the body they're drawn with (the gritty look's skin, if it isn't said) */
-	constructor(look?: Readonly<HeroLook>, flesh?: Flesh) {
+	constructor(
+		look?: Readonly<HeroLook>,
+		private readonly flesh: Flesh = "skin",
+	) {
 		this.contact = new Contact(flesh);
 		if (look) this.be(look);
 	}
@@ -670,10 +678,12 @@ export class Animator {
 		// wind-up over its first frames: the whole body setting off at full rate in one frame is a jolt.
 		// (So does whatever else has them somewhere quite different from one frame to the next: see EASED; but not a catch,
 		// where their hands go with what's in them. And lying down on the air for a glide, and up out of it; and coming up
-		// out of a dash into whatever it's for.)
-		const { kind, caught } = f.action;
+		// out of a dash into whatever it's for. And a strike that's met before it was quite out: it's all the way there at once.)
+		const { kind, caught, clashed = false } = f.action;
 		const glides = kind === "free" && f.gliding !== this.glided;
-		if (f.action !== this.easedFor || glides) {
+		const met = clashed && !this.met;
+		this.met = clashed;
+		if (f.action !== this.easedFor || glides || met) {
 			const eased = (kind === "attack" && !exact) || (EASED.has(kind) && !caught) || glides;
 			this.easeIn = eased || this.easedFor?.kind === "dash" ? 0 : STRIKE_EASE;
 			this.easedFor = f.action;
@@ -967,8 +977,9 @@ export class Animator {
 				const p = smashPath(frame);
 				const r = (p.pitch * Math.PI) / 180;
 				copyPose(t, poses.smashBase);
-				t.handL = [0.05, p.hand.up, p.hand.fwd];
-				t.handR = [-0.05, p.hand.up - 0.04, p.hand.fwd];
+				// (Either side of it.)
+				t.handL = [ANKLE_HANDS, p.hand.up, p.hand.fwd];
+				t.handR = [-ANKLE_HANDS, p.hand.up - 0.04, p.hand.fwd];
 				t.lean = 10 + 34 * -Math.sin(r) * (Math.cos(r) < 0 ? 1 : 0.4);
 				t.hip[1] = 0.9 - 0.16 * Math.max(0, -Math.cos(r));
 				t.headPitch = 25 * -Math.sin(r);
@@ -1774,15 +1785,36 @@ export class Animator {
 		if (f.holding >= 0 || frozen) this.holdOn = 1;
 		else this.letGo(dt);
 		if (this.holdOn <= 0) return;
-		grips(kind, at, gone, size, this.gripL, this.gripR);
-		for (let i = 0; i < 3; i++) {
-			// (Drawn, a body stands a hair lower than the simulation has it; and on a road, maybe, by a kerb.)
-			const up = i === 1 ? SKIN + (this.at?.held ?? 0) : 0;
-			this.gripL[i] = ((this.gripL[i] as number) + up) / size;
-			this.gripR[i] = ((this.gripR[i] as number) + up) / size;
-			t.handL[i] = (t.handL[i] as number) + ((this.gripL[i] as number) - (t.handL[i] as number)) * this.holdOn;
-			t.handR[i] = (t.handR[i] as number) + ((this.gripR[i] as number) - (t.handR[i] as number)) * this.holdOn;
+		const { gripL, gripR } = this;
+		grips(kind, at, gone, size, this.thick(f), gripL, gripR);
+		// (Drawn, a body stands a hair lower than the simulation has it; and what it holds may be on the other side of a kerb.)
+		const up = SKIN + (this.at?.held ?? 0) - (this.at?.down ?? 0);
+		for (const [grip, hand, palm, post] of [
+			[gripL, t.handL, t.palmL, t.postL],
+			[gripR, t.handR, t.palmR, t.postR],
+		] as const) {
+			grip.at[1] += up;
+			for (const i of [0, 1, 2] as const) {
+				grip.at[i] /= size;
+				hand[i] = mix(hand[i], grip.at[i], this.holdOn);
+				palm[i] = mix(palm[i], grip.palm[i], this.holdOn);
+				post[i] = mix(post[i], grip.post[i], this.holdOn);
+			}
 		}
+		this.openOn(kind);
+	}
+
+	/** How far the middle of a hand is from what it's on (m): an open palm's as far as a fist's front would be (see hands.ts). */
+	private thick(f: Readonly<FighterState>): number {
+		return (this.flesh === "skin" ? FIST * f.def.look.bulk : HOLD.fist) * bodyScale(f.def);
+	}
+
+	/** Their hands as they are on what they hold: round a post, and flat under anything else. */
+	private openOn(kind: PropKind): void {
+		const t = this.target;
+		const open = isPost(kind) ? 1 : 2;
+		t.openL = mix(t.openL, open, this.holdOn);
+		t.openR = mix(t.openR, open, this.holdOn);
 	}
 
 	/**
@@ -1846,15 +1878,25 @@ export class Animator {
 		for (const side of [1, -1] as const) {
 			const out = post ? mix(LIFT_FROM.post, 0, along) : apart / size + wider;
 			const z = mz + (post ? (side * apart * along) / size : 0);
-			palmOn(kind, this.held, this.fromRig(f, mx + side * out, low, z), size, this.palm);
+			palmOn(kind, this.held, this.fromRig(f, mx + side * out, low, z), this.thick(f), this.palm, this.palmWay);
 			const grip = side === 1 ? this.gripL : this.gripR;
 			const hand = side === 1 ? t.handL : t.handR;
+			const palm = side === 1 ? t.palmL : t.palmR;
+			const line = side === 1 ? t.postL : t.postR;
 			const to = this.toRig(f, this.palm);
-			for (let i = 0; i < 3; i++) {
-				grip[i] = to[i] as number;
-				hand[i] = mix(hand[i] as number, to[i] as number, this.holdOn);
+			// (And the way its palm faces, and the way a post runs, in the rig's own frame.)
+			this.wayInRig(f, this.palmWay, grip.palm);
+			const [, , , qx, qy, qz, qw] = this.held as unknown as readonly number[];
+			runs(kind, qx as number, qy as number, qz as number, qw as number, this.palmWay);
+			this.wayInRig(f, this.palmWay, grip.post);
+			for (const i of [0, 1, 2] as const) {
+				grip.at[i] = to[i];
+				hand[i] = mix(hand[i], to[i], this.holdOn);
+				palm[i] = mix(palm[i], grip.palm[i], this.holdOn);
+				line[i] = mix(line[i], grip.post[i], this.holdOn);
 			}
 		}
+		this.openOn(kind);
 	}
 
 	/** With a cover on their arm: by their side, or held up in front of them, or on its way there. */
@@ -1880,27 +1922,32 @@ export class Animator {
 		const { palm, bent } = this;
 		this.holds[0] = left;
 		this.holds[1] = right;
+		// (Their hands are as the arm brings them, along the back of it and over the edge.)
+		for (const grip of [this.gripL, this.gripR]) {
+			grip.palm.fill(0);
+			grip.post.fill(0);
+		}
 		if (left > 0) {
 			armBehind(this.held, yaw, bodyScale(f.def), palm, bent);
 			const hand = this.toRig(f, palm);
-			for (let i = 0; i < 3; i++) this.gripL[i] = hand[i] as number;
+			for (const i of [0, 1, 2] as const) this.gripL.at[i] = hand[i];
 			const elbow = this.toRig(f, bent);
 			for (let i = 0; i < 3; i++)
-				t.elbowL[i] = mix(t.elbowL[i] as number, (elbow[i] as number) - (this.gripL[i] as number), left * (1 - rim));
+				t.elbowL[i] = mix(t.elbowL[i] as number, (elbow[i] as number) - (this.gripL.at[i] as number), left * (1 - rim));
 			if (rim > 0) {
 				rimOf(this.held, lx, 0, lz, palm);
 				const edge = this.toRig(f, palm);
-				for (let i = 0; i < 3; i++) this.gripL[i] = mix(this.gripL[i] as number, edge[i] as number, rim);
+				for (const i of [0, 1, 2] as const) this.gripL.at[i] = mix(this.gripL.at[i], edge[i], rim);
 			}
-			for (let i = 0; i < 3; i++) t.handL[i] = mix(t.handL[i] as number, this.gripL[i] as number, left);
+			for (const i of [0, 1, 2] as const) t.handL[i] = mix(t.handL[i], this.gripL.at[i], left);
 		}
 		if (right > 0) {
 			if (near) rimOf(this.held, this.root.x - x, 0, this.root.z - z, palm);
 			else rimOf(this.held, -lx, 0, -lz, palm);
 			const edge = this.toRig(f, palm);
-			for (let i = 0; i < 3; i++) {
-				this.gripR[i] = edge[i] as number;
-				t.handR[i] = mix(t.handR[i] as number, this.gripR[i] as number, right);
+			for (const i of [0, 1, 2] as const) {
+				this.gripR.at[i] = edge[i];
+				t.handR[i] = mix(t.handR[i], edge[i], right);
 			}
 		}
 	}
@@ -1913,9 +1960,15 @@ export class Animator {
 			return;
 		}
 		const hand = side === 0 ? this.out.handL : this.out.handR;
+		const palm = side === 0 ? this.out.palmL : this.out.palmR;
+		const post = side === 0 ? this.out.postL : this.out.postR;
 		const grip = side === 0 ? this.gripL : this.gripR;
 		const was = side === 0 ? this.was.handL : this.was.handR;
-		for (let i = 0; i < 3; i++) hand[i] = mix(hand[i] as number, grip[i] as number, on);
+		for (const i of [0, 1, 2] as const) {
+			hand[i] = mix(hand[i], grip.at[i], on);
+			palm[i] = mix(palm[i], grip.palm[i], on);
+			post[i] = mix(post[i], grip.post[i], on);
+		}
 		if (this.gripped[side]) return;
 		const far = Math.hypot(hand[0] - was[0], hand[1] - was[1], hand[2] - was[2]);
 		const step = LIFT_FROM.speed * dt;
@@ -2122,6 +2175,16 @@ export class Animator {
 		o[1] = (p.y - at.y) / s;
 		o[2] = (wx * sn + wz * c) / s;
 		return o;
+	}
+
+	/** A way in the world, in the rig's frame. */
+	private wayInRig(f: Readonly<FighterState>, way: Readonly<V>, out: P3): void {
+		const yaw = this.at?.yaw ?? f.facing;
+		const c = Math.cos(yaw);
+		const s = Math.sin(yaw);
+		out[0] = way.x * c - way.z * s;
+		out[1] = way.y;
+		out[2] = way.x * s + way.z * c;
 	}
 
 	/** The other way about: a spot in the rig's frame, in the world. */

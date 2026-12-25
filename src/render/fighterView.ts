@@ -5,6 +5,7 @@ import { capeOf, type WornCape } from "../anim/capeSheet";
 import type { Clearance } from "../anim/clearance";
 import type { Drawn } from "../anim/contact";
 import { Ease } from "../anim/ease";
+import { Face } from "../anim/face";
 import type { Flesh } from "../anim/flesh";
 import type { Step } from "../anim/gait";
 import { heldUp } from "../anim/grip";
@@ -30,6 +31,8 @@ import { StunStars } from "./stunStars";
 const NOT = { x: 0, y: 0, z: 0 } as const;
 /** How far in front of the shoulders the chest surface is, standard body (a grip lands here). */
 const CHEST_DEPTH = 0.12;
+/** With a hand round it, how far in front of the palm the middle of a neck is, and how far under that its foot (metres). */
+const NECK = { ahead: 0.046, foot: 0.035 } as const;
 /** How much grime a suit gathers for each share of a fighter's health lost (gritty look: 1 is filthy). */
 const GRIME_PER_HEALTH = 1.2;
 /** How fast a held body snaps into the grabber's hands, and eases back to its real place after (1/s). */
@@ -44,6 +47,8 @@ export class FighterView {
 	animator: Animator;
 	/** Standing at ease, when a movie has them so. */
 	readonly ease = new Ease();
+	/** What their face does. */
+	readonly face = new Face();
 	private readonly stars = new StunStars();
 	private readonly glow: ChargeGlow;
 	private readonly glowAt = new THREE.Vector3();
@@ -87,6 +92,7 @@ export class FighterView {
 		const pose = this.animator.out;
 		this.drawn = { state, pose, x: 0, y: 0, z: 0, yaw: 0, scale: bodyScale(state.def), limp: null };
 		this.rig = new HeroRig(state.def.look);
+		this.armed = false;
 		this.bulk = state.def.look.bulk;
 		this.rig.root.name = state.def.name;
 		this.rig.root.scale.setScalar(bodyScale(state.def));
@@ -123,6 +129,13 @@ export class FighterView {
 
 	get root() {
 		return this.rig.root;
+	}
+
+	/** Whether there's a blade in their right hand (a movie's), which stays closed on it then. */
+	set armed(on: boolean) {
+		// (The comic look's hands are mitts.)
+		const opens = this.flesh === "skin";
+		this.joints.opens = [opens, opens && !on];
 	}
 
 	/** The feet of theirs that came down as they were last drawn. */
@@ -163,6 +176,7 @@ export class FighterView {
 	reset(state: Readonly<FighterState>): void {
 		this.animator = new Animator(state.def.look, this.flesh);
 		this.ease.set(0);
+		this.face.reset();
 		this.pose = null;
 		this.ragdoll = null;
 		this.tow = null;
@@ -209,8 +223,8 @@ export class FighterView {
 		d.scale = root.scale.x;
 		d.levels = stand.levels;
 		d.level = stand.level;
-		d.low = stand.low;
-		d.held = this.terrain ? heldUp(state, alpha, this.terrain, stand.down, stand.low) : 0;
+		d.down = stand.down;
+		d.held = this.terrain ? heldUp(state, alpha, this.terrain, stand.down) : 0;
 	}
 	private readonly stand = newStand();
 
@@ -252,6 +266,8 @@ export class FighterView {
 			this.glow.update(0, this.glowAt, dt);
 			this.glowL.update(0, this.glowLAt, dt);
 			this.rig.flash(state.hitStop > 0 ? hitFlash() : 0, look().overlays.bodyFlashColor);
+			this.face.update(state, dt, true);
+			this.rig.face(this.face.now);
 			return;
 		}
 		const able = state.action.kind === "free" && state.grounded && state.jumpCharge <= 0;
@@ -260,6 +276,9 @@ export class FighterView {
 		this.pose = pose;
 		this.drawn.pose = pose;
 		this.rig.apply(pose);
+		if (this.animator.marks.includes("roar")) this.face.roar();
+		this.face.update(state, dt, false, this.animator.performing ? "easy" : null);
+		this.rig.face(this.face.now);
 		this.stars.update(state.action.kind === "stunned" && look().overlays.stunStars, pose.hip[1] + 0.78, dt);
 		this.updateGlow(state, dt);
 
@@ -397,15 +416,16 @@ export class FighterView {
 		this.drawCape(clearance, at);
 	}
 
-	/** World point of the right fist: the one that has a bystander by the neck. */
-	fist(out: THREE.Vector3): THREE.Vector3 {
-		return this.rig.worldPosition("fistR", out);
+	/** World point in the right hand where a bystander's neck is, when it has one by that. */
+	byTheNeck(out: THREE.Vector3): THREE.Vector3 {
+		this.rig.inHand("R", NECK.ahead, out).y -= NECK.foot;
+		return out;
 	}
 
-	/** World point between the fists, where a grab holds on. */
+	/** World point between the hands, where a grab holds on. */
 	gripPoint(out: THREE.Vector3): THREE.Vector3 {
-		this.rig.worldPosition("fistL", out);
-		return out.add(this.rig.worldPosition("fistR", this.vc)).multiplyScalar(0.5);
+		this.rig.inHand("L", 0, out);
+		return out.add(this.rig.inHand("R", 0, this.vc)).multiplyScalar(0.5);
 	}
 
 	/**

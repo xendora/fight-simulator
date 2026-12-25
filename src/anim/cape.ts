@@ -1,4 +1,5 @@
 import type { Flesh } from "./flesh";
+import { FIST, type Hand, WRIST } from "./hands";
 import type { V } from "./ik";
 import { type Joints, type Q, rotateBy } from "./skeleton";
 
@@ -237,8 +238,24 @@ export function newCapeInputs(flesh: Flesh = "skin"): CapeInputs {
 		rods: Array.from({ length: RODS }, () => ({ a: v(), b: v(), r: 0, to: 0 })),
 	};
 }
-const BALLS = 6;
+const BALLS = 8;
 const RODS = 8;
+
+/** What the fingers of a hand are as a ball: how far on from the wrist, how far out of the palm, and how big round. */
+type Fingers = readonly [on: number, off: number, radius: number];
+/** Closed (that's the fist itself), round something, and flat. */
+const FINGERS: readonly [Fingers, Fingers, Fingers] = [
+	[WRIST, 0, FIST],
+	[0.13, 0.045, 0.042],
+	[0.135, 0, 0.04],
+];
+const tips = v();
+function fingersOf(open: number): Fingers {
+	const at = open < 1 ? 0 : 1;
+	const [a, b] = [FINGERS[at] as Fingers, FINGERS[at + 1] as Fingers];
+	const t = open - at;
+	return [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t];
+}
 
 /**
  * From the body as drawn (joints in the rig's own space, and where the rig
@@ -277,8 +294,20 @@ export function capeInputs(j: Readonly<Joints>, place: Readonly<CapePlace>, bulk
 	ball(1, j.neck, 0.06 * bulk);
 	ball(2, j.shoulderL, pad * bulk);
 	ball(3, j.shoulderR, pad * bulk);
-	ball(4, j.fistL, 0.065 * bulk);
-	ball(5, j.fistR, 0.065 * bulk);
+	ball(4, j.fistL, FIST * bulk);
+	ball(5, j.fistR, FIST * bulk);
+	// (And its fingers, open.)
+	const fingers = (i: number, elbow: Readonly<V>, fore: Readonly<V>, { open, turn }: Readonly<Hand>) => {
+		const [on, off, r] = fingersOf(open);
+		const back = (WRIST * bulk) / (Math.hypot(fore.x - elbow.x, fore.y - elbow.y, fore.z - elbow.z) || 1);
+		rotateBy(turn, 0, on * bulk, off * bulk, tips);
+		tips.x += fore.x - (fore.x - elbow.x) * back;
+		tips.y += fore.y - (fore.y - elbow.y) * back;
+		tips.z += fore.z - (fore.z - elbow.z) * back;
+		ball(i, tips, r * bulk);
+	};
+	fingers(6, j.elbowL, j.foreL, j.hands[0]);
+	fingers(7, j.elbowR, j.foreR, j.hands[1]);
 	const rod = (i: number, a: Readonly<V>, b: Readonly<V>, [r, to]: readonly [number, number]) => {
 		const o = out.rods[i] as Rod;
 		world(a, o.a);
@@ -288,8 +317,8 @@ export function capeInputs(j: Readonly<Joints>, place: Readonly<CapePlace>, bulk
 	};
 	rod(0, j.shoulderL, j.elbowL, limbs.arm);
 	rod(1, j.shoulderR, j.elbowR, limbs.arm);
-	rod(2, j.elbowL, j.fistL, limbs.fore);
-	rod(3, j.elbowR, j.fistR, limbs.fore);
+	rod(2, j.elbowL, j.foreL, limbs.fore);
+	rod(3, j.elbowR, j.foreR, limbs.fore);
 	rod(4, j.hipL, j.kneeL, limbs.thigh);
 	rod(5, j.hipR, j.kneeR, limbs.thigh);
 	rod(6, j.kneeL, j.ankleL, limbs.shin);

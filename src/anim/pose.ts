@@ -39,6 +39,15 @@ export interface Pose {
 	downR: number;
 	handL: P3;
 	handR: P3;
+	/** How open each hand is: 0 a fist, 1 round something (or easy), 2 flat (see hands.ts). */
+	openL: number;
+	openR: number;
+	/** The way each palm faces, where that matters (nothing: as the arm brings it). It's put on whatever a fist would have touched. */
+	palmL: P3;
+	palmR: P3;
+	/** The way a post that a hand is round runs, which its fingers go square across (nothing: whichever way the arm has them). */
+	postL: P3;
+	postR: P3;
 	footL: P3;
 	footR: P3;
 	/** Directions the elbows and knees bend toward. */
@@ -48,7 +57,21 @@ export interface Pose {
 	kneeR: P3;
 }
 
-const VEC_KEYS = ["hip", "handL", "handR", "footL", "footR", "elbowL", "elbowR", "kneeL", "kneeR"] as const;
+const VEC_KEYS = [
+	"hip",
+	"handL",
+	"handR",
+	"palmL",
+	"palmR",
+	"postL",
+	"postR",
+	"footL",
+	"footR",
+	"elbowL",
+	"elbowR",
+	"kneeL",
+	"kneeR",
+] as const;
 const NUM_KEYS = [
 	"spin",
 	"bodyPitch",
@@ -63,6 +86,8 @@ const NUM_KEYS = [
 	"toesR",
 	"downL",
 	"downR",
+	"openL",
+	"openR",
 ] as const;
 export const POSE_VEC_KEYS: readonly (typeof VEC_KEYS)[number][] = VEC_KEYS;
 export const POSE_NUM_KEYS: readonly (typeof NUM_KEYS)[number][] = NUM_KEYS;
@@ -85,6 +110,12 @@ export const NEUTRAL_POSE: Readonly<Pose> = {
 	downR: 0,
 	handL: [0.25, 0.85, 0],
 	handR: [-0.25, 0.85, 0],
+	openL: 0,
+	openR: 0,
+	palmL: [0, 0, 0],
+	palmR: [0, 0, 0],
+	postL: [0, 0, 0],
+	postR: [0, 0, 0],
 	footL: [0.12, 0.08, 0],
 	footR: [-0.12, 0.08, 0],
 	elbowL: [0.4, -0.3, -1],

@@ -1,6 +1,6 @@
 import type { V } from "./ik";
 import { keptArrays, type PutBack } from "./kept";
-import type { Levels, Underfoot } from "./kerbs";
+import { type Levels, offGround, type Underfoot } from "./kerbs";
 import type { Flights } from "./treads";
 
 /**
@@ -455,7 +455,6 @@ export class Terrain {
 		out.levels = on ? on.treads : this.levels;
 		out.down = on ? on.down : this.settle(x, z, y);
 		out.level = on ? on.level : (this.levels?.glide(x, z) ?? 0);
-		out.low = on ? on.down : out.level;
 		return out;
 	}
 
@@ -485,14 +484,17 @@ export class Terrain {
 	 * Where to move a thing half so big each way, its middle at `at` and lying so (`q`), for it to be on the ground: one
 	 * answer (`out`) for whoever draws it and whoever keeps clear of it. It rests on the highest of a hole there is under it
 	 * (a car straddles a crater, it doesn't sink into its lip), and across a kerb it leans on that. In somebody's hands it
-	 * goes by how low the road has them (`held`), once it's well up in those.
+	 * goes by how low the ground has them (`held`: down on a road, or in a crater), once it's well up in those.
 	 */
 	lay(at: Readonly<V>, half: Readonly<V>, q: Readonly<Turned>, out: Lie, held?: number): Lie {
 		const yaw = Math.atan2(2 * (q.w * q.y + q.x * q.z), 1 - 2 * (q.y * q.y + q.x * q.x));
+		const up = offGround(at, half, q);
 		out.up = this.highestUnder(at.x, at.z, half.x, half.z, yaw, at.y - half.y);
+		if (held !== undefined) out.up *= 1 - up;
 		const { x, y, z, w } = q;
 		const lean = this.levels?.lie(at, half, q, held);
 		if (lean) out.up += lean.down;
+		else if (held !== undefined) out.up += held * up;
 		if (!lean || (lean.x === 0 && lean.z === 0)) {
 			out.q.x = x;
 			out.q.y = y;
@@ -534,10 +536,8 @@ export interface Stand {
 	/** What's underfoot where that isn't all on one level, and how high it has them, against its own nought. */
 	levels: Underfoot | null;
 	level: number;
-	/** How much of `down` whatever they have in their hands goes down with them. */
-	low: number;
 }
-export const newStand = (): Stand => ({ down: 0, levels: null, level: 0, low: 0 });
+export const newStand = (): Stand => ({ down: 0, levels: null, level: 0 });
 
 interface Turned extends V {
 	w: number;
@@ -558,7 +558,13 @@ interface Lain extends Lie {
 	size: number;
 	held: number | undefined;
 	version: number;
+	/** Let go of: how much lower it was in their hands than it is by itself, and how far it has gone since (m). */
+	over: number;
+	gone: number;
 }
+
+/** Let go of in a hollow, a thing's level with the street again once it has gone this far (m). */
+const OUT_OF_HANDS = 1.6;
 
 /** A lot of things on the ground, each worked out again only when it has moved, or the ground has: most stand where they always have. */
 export class Lying {
@@ -572,12 +578,18 @@ export class Lying {
 		const size = half.x * 3 + half.y * 5 + half.z * 7;
 		let t = this.things[n];
 		if (!t) {
-			t = { ...newLie(), x, y, z, turned, size, held, version: Number.NaN };
+			t = { ...newLie(), x, y, z, turned, size, held, version: Number.NaN, over: 0, gone: 0 };
 			this.things[n] = t;
 		}
 		const same = t.x === x && t.y === y && t.z === z && t.turned === turned && t.size === size;
 		if (same && t.held === held && t.version === version) return t;
+		const was = t.up;
 		ground.lay(at, half, q, t, held);
+		const letGo = t.held !== undefined && held === undefined;
+		if (letGo) t.over = was - t.up;
+		t.gone = letGo ? 0 : t.gone + Math.hypot(x - t.x, y - t.y, z - t.z);
+		if (held !== undefined || t.gone >= OUT_OF_HANDS) t.over = 0;
+		if (t.over !== 0) t.up += t.over * (1 - t.gone / OUT_OF_HANDS);
 		t.x = x;
 		t.y = y;
 		t.z = z;

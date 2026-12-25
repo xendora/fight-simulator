@@ -1,8 +1,14 @@
 import { afterEach, describe, expect, it } from "vitest";
+import { boneAt } from "../src/anim/bones";
 import { palmOn } from "../src/anim/grip";
+import { groundOf } from "../src/anim/groundOf";
+import { FIST } from "../src/anim/hands";
+import { standOn } from "../src/anim/pair";
+import { Lying, type Terrain } from "../src/anim/terrain";
+import { cityArena } from "../src/content/city";
 import { bodyScale, type FighterDef, heroes } from "../src/content/fighters";
 import { plainArena } from "../src/content/plain";
-import { canLift, HOLD, PROP_SPECS, type PropKind } from "../src/content/props";
+import { canLift, PROP_SPECS, type PropKind } from "../src/content/props";
 import { isPost } from "../src/content/swings";
 import { type FighterState, setAction } from "../src/sim/fighter";
 import { Button, makeInput, NEUTRAL } from "../src/sim/input";
@@ -10,6 +16,7 @@ import type { Props } from "../src/sim/props";
 import { Sim } from "../src/sim/sim";
 import type { Vec3 } from "../src/sim/vec";
 import { type Body, DrawnPair } from "./support/drawn";
+import { DrawnSkin } from "./support/skins";
 
 /**
  * Something lifted is in their hands, not over them: on the palms by its own underside, brought up over the near side
@@ -24,30 +31,42 @@ afterEach(() => {
 const KINDS = (Object.keys(PROP_SPECS) as PropKind[]).filter((k) => PROP_SPECS[k].palms);
 
 /** Where they come at it from: which way round it, how far off, and how far along that side of it (0: its middle). */
-const FROM = [
+interface From {
+	round: number;
+	off: number;
+	along: number;
+}
+const FROM: readonly From[] = [
 	{ round: 0, off: 0.1, along: 0 },
 	{ round: 0.45, off: 0.5, along: 0 },
 	{ round: Math.PI / 2, off: 0.1, along: 0.6 },
 	{ round: 2.4, off: 0.8, along: 0 },
 	{ round: Math.PI, off: 0.4, along: 0.6 },
 	{ round: 4.7, off: 0.8, along: 0.6 },
-] as const;
+];
 
-async function beside(who: FighterDef, kind: PropKind, from: (typeof FROM)[number]) {
+/** Somebody beside one of those, `middle` being where that is; and the ground they're drawn on, if it isn't flat. */
+async function beside(
+	who: FighterDef,
+	kind: PropKind,
+	from: Readonly<From>,
+	middle = { x: 0, z: 0 },
+	ground: Terrain | null = null,
+) {
 	const { half } = PROP_SPECS[kind];
 	const post = isPost(kind);
 	const arena = plainArena();
-	arena.props = [{ kind, at: { x: 0, z: 0 }, yaw: 0 }];
+	arena.props = [{ kind, at: middle, yaw: 0 }];
 	arena.spawns = [
-		{ x: 5, y: 0, z: 5 },
-		{ x: 14, y: 0, z: 12 },
+		{ x: middle.x + 5, y: 0, z: middle.z + 5 },
+		{ x: middle.x + 14, y: 0, z: middle.z + 12 },
 	];
 	const sim = await Sim.create({ arena, fighters: [who, heroes()[0]], seed: 1 });
 	sims.push(sim);
 	const props = sim.props as Props;
 	const [me] = sim.fighters;
 	// (A post, snapped off at the foot and lying there.)
-	if (post) props.hit(0, { x: 0, y: 2.2, z: 0 }, { x: 60, y: 0, z: 200 }, 9999);
+	if (post) props.hit(0, { ...middle, y: 2.2 }, { x: 60, y: 0, z: 200 }, 9999);
 	for (let i = 0; i < (post ? 150 : 8); i++) sim.step([NEUTRAL, NEUTRAL]);
 	const at = props.position(0);
 	const lay = props.lay(0);
@@ -74,7 +93,7 @@ async function beside(who: FighterDef, kind: PropKind, from: (typeof FROM)[numbe
 	me.pos.x = at.x + lz * across + lx * along;
 	me.pos.z = at.z - lx * across + lz * along;
 	me.facing = me.prevFacing = Math.atan2(at.x - me.pos.x, at.z - me.pos.z);
-	const drawn = new DrawnPair(sim, arena);
+	const drawn = new DrawnPair(sim, arena, ground);
 	for (let i = 0; i < 4; i++) drawn.pose();
 	return { sim, props, me, drawn };
 }
@@ -134,9 +153,9 @@ function clearOf(f: Readonly<FighterState>, kind: PropKind, body: Body): { air: 
 	return { air, part };
 }
 
-/** How far each hand is off it: from where a fist on its outside would be (m). */
+/** How far each hand is off it: from where a fist on its outside would be, which is where the palm of an open one is on it (m). */
 const offIt = (f: Readonly<FighterState>, kind: PropKind, body: Body): number[] =>
-	[body.fistL, body.fistR].map((p) => Math.abs(fromHeld(f, kind, p) - HOLD.fist * bodyScale(f.def)));
+	[body.fistL, body.fistR].map((p) => Math.abs(fromHeld(f, kind, p) - FIST * f.def.look.bulk * bodyScale(f.def)));
 
 const cm = (m: number) => `${(m * 100).toFixed(1)} cm`;
 
@@ -187,7 +206,109 @@ describe.each(heroes().map((h) => [h.name, h] as const))("%s lifting something",
 	);
 });
 
+/** Something held overhead, or round a post, for a while: how near each hand's skin is to it, and how much of that lies along it. */
+describe.each(heroes().map((h) => [h.name, h] as const))("%s's hands on it", (_, who) => {
+	it.each(KINDS.filter((k) => canLift(k, who)))("are open under a %s, the palms of them on it", async (kind) => {
+		const { sim, me, drawn } = await beside(who, kind, FROM[0] as From);
+		const skin = new DrawnSkin(who, true);
+		sim.step([makeInput(0, 0, Button.Grab), NEUTRAL]);
+		for (let i = 0; i < 70; i++) {
+			drawn.pose();
+			sim.step([NEUTRAL, NEUTRAL]);
+		}
+		drawn.pose();
+		expect(me.action.kind).toBe("carry");
+		const shape = isPost(kind) ? "grip" : "open";
+		const at: Record<"L" | "R", number[]> = { L: [], R: [] };
+		skin.each(drawn.joints[0], drawn.at[0], (p, i) => {
+			for (const side of ["L", "R"] as const)
+				if (skin.boneOf(i) === boneAt(`${shape}${side}`)) at[side].push(fromHeld(me, kind, p));
+		});
+		for (const side of ["L", "R"] as const) {
+			const off = at[side].sort((a, b) => a - b);
+			expect(off.length, `the ${side} hand is ${shape}`).toBeGreaterThan(300);
+			const said = `the ${side} hand's nearest is ${cm(off[0] as number)} off it`;
+			expect(Math.abs(off[0] as number), said).toBeLessThan(0.015);
+			// (Flat on it: a third of it's within a few centimetres. Round a post, most of it is.)
+			expect(off[Math.floor(off.length / 3)] as number, `a third of the ${side} hand`).toBeLessThan(0.04);
+		}
+	});
+});
+
 describe("what's in their hands", () => {
+	// (A road's a kerb lower than what's beside it, and a crater's as low as it's been dug: drawn, they're down there.)
+	const ROAD = { x: 8.7, z: -14 };
+	const KERBSIDE = { x: 6, z: -11.4 };
+	it.each([
+		["out on the road", ROAD, 0],
+		["on the road, and them on the pavement", KERBSIDE, 0],
+		["in a crater", { x: 0, z: 0 }, 0.45],
+		["in a crater in the road", ROAD, 0.3],
+	] as const)("is on their palms wherever they stand: %s", async (_, middle, dug) => {
+		const ground = groundOf(cityArena());
+		if (dug > 0) ground.crater(middle.x, middle.z, 1.6, dug);
+		for (const who of heroes()) {
+			for (const kind of ["crate", "bench", "car"] as const) {
+				if (!canLift(kind, who)) continue;
+				const lying = new Lying();
+				const { half } = PROP_SPECS[kind];
+				const { sim, props, me, drawn } = await beside(
+					who,
+					kind,
+					{ round: Math.PI, off: 0.1, along: 0 },
+					middle,
+					ground,
+				);
+				const said = `${who.name}'s ${kind}`;
+				/** How much higher or lower it's drawn than it is, as `PropView` has it. */
+				const drawnUp = () => {
+					const [x, y, z, qx, qy, qz, qw] = [...props.now.subarray(0, 7)] as [
+						number,
+						number,
+						number,
+						number,
+						number,
+						number,
+						number,
+					];
+					const held = props.heldBy(0) === 0 ? standOn(ground, me).down : undefined;
+					return lying.of(0, ground, { x, y, z }, half, { x: qx, y: qy, z: qz, w: qw }, held).up;
+				};
+				drawnUp();
+				sim.step([makeInput(0, 0, Button.Grab), NEUTRAL]);
+				let off = 0;
+				let looked = 0;
+				for (let i = 0; i < 90; i++) {
+					drawn.pose();
+					const up = drawnUp();
+					if (me.action.kind === "carry") {
+						const { fistL, fistR } = drawn.bodies[0];
+						for (const p of [fistL, fistR]) {
+							const thick = FIST * who.look.bulk * bodyScale(who);
+							looked++;
+							if (Math.abs(fromHeld(me, kind, { ...p, y: p.y - up }) - thick) > 0.03) off++;
+						}
+					}
+					// (Round with it a little, and stood still.)
+					const a = i * 0.09;
+					sim.step([i > 40 && i < 60 ? makeInput(Math.sin(a), Math.cos(a), 0) : NEUTRAL, NEUTRAL]);
+				}
+				expect(looked, said).toBeGreaterThan(80);
+				expect(off / looked, `${said}: a hand off it`).toBeLessThan(0.06);
+				// Thrown, it's by itself again before it's far off, with no jump on the way.
+				let was = drawnUp();
+				sim.step([makeInput(0, 0, Button.Kick), NEUTRAL]);
+				for (let i = 0; i < 40; i++) {
+					const now = drawnUp();
+					expect(Math.abs(now - was), `${said}, ${i} after the press: jumped`).toBeLessThan(0.12);
+					was = now;
+					sim.step([NEUTRAL, NEUTRAL]);
+				}
+				expect(props.heldBy(0), said).toBe(-1);
+			}
+		}
+	});
+
 	it("knocked out of them at any moment of a lift, comes down beside them, not on them", async () => {
 		const [kestrel, basalt] = heroes();
 		for (const kind of ["car", "van"] as const) {

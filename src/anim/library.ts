@@ -1,6 +1,8 @@
 import type { HeroLook } from "../content/fighters";
 import type { Motion, Stance } from "../content/motion";
 import { MOVES, type MoveId } from "../content/moves";
+import type { Flourish } from "./flourish";
+import { FIST, type Hand } from "./hands";
 import { jointOf, type Limb, MOVE_ANIMS, sampleKeys, strikingLimb } from "./moveAnims";
 import { FLOURISHES, type Flourishes } from "./ownFlourishes";
 import { OWN, type Stages } from "./ownPoses";
@@ -100,10 +102,29 @@ function lands(name: PoseName): readonly Limb[] {
 	return struck.get(name) ?? [];
 }
 
+/** From the tips of an open hand's fingers to its heel (metres). */
+const HAND = 0.17;
+/**
+ * A pose has a palm on whatever it's on as a hand of ordinary size would be: a bigger one's as much further off, and a smaller
+ * one nearer. (Basalt's went a centimetre into the ground.)
+ */
+function sized(as: Readonly<Pose>, bulk: number): Pose {
+	const p = clonePose(as);
+	for (const [open, palm, hand] of [
+		[p.openL, p.palmL, p.handL],
+		[p.openR, p.palmR, p.handR],
+	] as const) {
+		const l = Math.hypot(...palm);
+		if (open < 1 || l < 1e-3) continue;
+		for (const k of [0, 1, 2] as const) hand[k] -= (palm[k] / l) * FIST * (bulk - 1);
+	}
+	return p;
+}
+
 /** One of everybody's poses, as somebody who stands like this has it. */
 function carried(name: PoseName, own: Readonly<Pose>, stance: Readonly<Stance>, bulk: number): Pose {
 	const p: Readonly<Pose> = POSES[name];
-	const base = clonePose(p);
+	const base = sized(p, bulk);
 	const theirs: boolean[] = [];
 	for (const [end, bend] of ENDS) {
 		// (Which way it bends goes with where it is: the leg that kicks bends as the kick has it.)
@@ -126,11 +147,12 @@ function carried(name: PoseName, own: Readonly<Pose>, stance: Readonly<Stance>, 
 		j.settled = false;
 		return solveSkeleton(q, bulk, j);
 	};
-	/** How far each hand and foot is from where the pose puts it. */
+	/** How far each hand and foot is from where the pose puts it (with a palm that's only up on its fingers there, its heel). */
 	const short = (q: Readonly<Pose>, s: Readonly<Joints>) =>
-		ENDS.map(([end, , joint]) => {
+		ENDS.map(([end, , joint], i) => {
 			const [x, y, z] = placed(q, q[end]);
-			return Math.hypot(s[joint].x - x, s[joint].y - y, s[joint].z - z);
+			const heel = i < 2 ? HAND * Math.sin((s.hands[i] as Hand).up) : 0;
+			return Math.hypot(s[joint].x - x, s[joint].y - y, s[joint].z - z) + heel;
 		});
 	// (A foot of theirs that the pose's own body can't reach isn't one it can stand on.)
 	const from = short(base, solve(base));
@@ -198,13 +220,19 @@ function make(motion: Motion, bulk: number): Library {
 	const ways = OWN[motion.ways](own);
 	const poses = {} as Record<PoseName, Pose>;
 	for (const name of Object.keys(POSES) as PoseName[]) {
-		poses[name] = name === "guard" ? own : (ways.poses[name] ?? carried(name, own, motion.stance, bulk));
+		const theirs = name === "guard" ? own : ways.poses[name];
+		poses[name] = theirs ? sized(theirs, bulk) : carried(name, own, motion.stance, bulk);
 	}
+	const { enter, wins } = FLOURISHES[motion.ways](poses.guard);
+	const theirs = <F extends Flourish>(f: F): F => ({
+		...f,
+		keys: f.keys.map((k) => (k.pose === poses.guard ? k : { ...k, pose: sized(k.pose, bulk) })),
+	});
 	return {
 		motion,
-		flourishes: FLOURISHES[motion.ways](own),
+		flourishes: { enter: theirs(enter), wins: [theirs(wins[0]), theirs(wins[1])] },
 		poses,
-		spent: ways.spent,
+		spent: sized(ways.spent, bulk),
 		aside: {
 			armL: poses.armAside,
 			armR: mirror(poses.armAside),
@@ -212,7 +240,7 @@ function make(motion: Motion, bulk: number): Library {
 			legR: mirror(poses.legAside),
 		},
 		dashOther: mirror(poses.dash),
-		climb: [[0, poses.down], ...ways.climb, [1, poses.guard]],
+		climb: [[0, poses.down], ...ways.climb.map(([at, p]): Stages[number] => [at, sized(p, bulk)]), [1, poses.guard]],
 		spring: [
 			[0, poses.down],
 			[0.3, poses.springLoad],

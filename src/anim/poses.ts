@@ -61,6 +61,12 @@ export function mirror(p: Readonly<Pose>): Pose {
 		hip: flip(p.hip),
 		handL: flip(p.handR),
 		handR: flip(p.handL),
+		openL: p.openR,
+		openR: p.openL,
+		palmL: flip(p.palmR),
+		palmR: flip(p.palmL),
+		postL: flip(p.postR),
+		postR: flip(p.postL),
 		footL: flip(p.footR),
 		footR: flip(p.footL),
 		elbowL: flip(p.elbowR),
@@ -332,13 +338,13 @@ export const POSES = {
 	// Up out of the roll, still sliding: low and wide, one hand down, the other out behind for balance.
 	skid: pose(
 		{
-			hip: [0, 0.5, -0.1],
-			lean: 48,
+			hip: [0, 0.42, -0.1],
+			lean: 62,
 			twist: 24,
-			side: -6,
-			headPitch: -30,
-			handL: [0.48, 1.02, -0.1],
-			handR: [-0.2, 0.07, 0.5],
+			side: -24,
+			headPitch: -38,
+			handL: [0.42, 0.9, -0.02],
+			handR: [-0.36, 0.07, 0.26],
 			elbowL: [0.2, -1, -0.3],
 			elbowR: [-0.7, 0.1, -0.2],
 			footL: [0.27, 0.08, 0.3],
@@ -352,7 +358,7 @@ export const POSES = {
 	springLoad: pose({
 		hip: [0, 0.95, 0],
 		bodyPitch: -128,
-		lift: -0.5,
+		lift: -0.556,
 		lean: 46,
 		headPitch: 22,
 		handL: [0.27, 1.5, 0.02],
@@ -567,13 +573,13 @@ export const POSES = {
 
 	// Kung fu.
 	tigerPalmWind: pose(
-		{ hip: [0, 0.84, -0.04], lean: 4, twist: -32, handR: [-0.2, 1.28, -0.1], handL: [0.2, 1.3, 0.05] },
+		{ hip: [0, 0.84, -0.04], lean: 4, twist: -32, handR: [-0.26, 1.18, 0.06], handL: [0.25, 1.21, 0.28] },
 		guard,
 	),
 	tigerPalmHit: pose(
 		{
-			hip: [0, 0.8, 0.12],
-			lean: 16,
+			hip: [0, 0.8, 0.18],
+			lean: 22,
 			twist: 12,
 			handR: at(hb.tigerPalm.hitbox.at),
 			handL: [0.14, 1.34, 0.64],
@@ -2238,8 +2244,8 @@ export const POSES = {
 			lean: 18,
 			twist: 0,
 			headPitch: 8,
-			handL: [0.22, 1.22, 0.62],
-			handR: [-0.22, 1.2, 0.6],
+			handL: [0.22, 1.22, 0.58],
+			handR: [-0.22, 1.2, 0.56],
 			elbowL: [0.7, -0.6, 0],
 			elbowR: [-0.7, -0.6, 0],
 			footL: [0.15, 0.42, 0.14],
@@ -2531,8 +2537,8 @@ export const POSES = {
 			lean: 8,
 			twist: 0,
 			headPitch: 6,
-			handL: [0.18, 1.3, 0.56],
-			handR: [-0.18, 1.28, 0.56],
+			handL: [0.18, 1.3, 0.52],
+			handR: [-0.18, 1.28, 0.52],
 			elbowL: [0.6, -0.8, 0],
 			elbowR: [-0.6, -0.8, 0],
 			footL: [0.17, 0.08, 0.28],
@@ -2706,8 +2712,8 @@ export const POSES = {
 			twist: 0,
 			pelvisYaw: 14,
 			headPitch: 4,
-			handL: [0.16, 1.34, 0.36],
-			handR: [-0.14, 1.32, 0.36],
+			handL: [0.17, 1.36, 0.32],
+			handR: [-0.17, 1.34, 0.32],
 			elbowL: [0.9, -0.4, 0],
 			elbowR: [-0.9, -0.4, 0],
 			footL: [0.1, 0.08, -0.14],
@@ -2883,8 +2889,8 @@ export const POSES = {
 			lean: 20,
 			twist: 0,
 			headPitch: 8,
-			handL: [0.045, 1.3, 0.54],
-			handR: [-0.045, 1.3, 0.54],
+			handL: [0.065, 1.3, 0.54],
+			handR: [-0.065, 1.3, 0.54],
 			elbowL: [1, -0.5, 0],
 			elbowR: [-1, -0.5, 0],
 			footL: [0.24, 0.08, 0.32],
@@ -2938,8 +2944,8 @@ export const POSES = {
 			lean: 22,
 			twist: 0,
 			headPitch: 0,
-			handL: [0.045, 1.25, 0.54],
-			handR: [-0.045, 1.25, 0.54],
+			handL: [0.065, 1.25, 0.54],
+			handR: [-0.065, 1.25, 0.54],
 			elbowL: [1, -0.5, 0],
 			elbowR: [-1, -0.5, 0],
 			footL: [0.15, 0.3, -0.26],
@@ -2955,8 +2961,8 @@ export const POSES = {
 			lean: 64,
 			twist: 0,
 			headPitch: -24,
-			handL: [0.045, 0.72, 0.6],
-			handR: [-0.045, 0.72, 0.6],
+			handL: [0.065, 0.72, 0.6],
+			handR: [-0.065, 0.72, 0.6],
 			elbowL: [1, 0, -0.4],
 			elbowR: [-1, 0, -0.4],
 			footL: [0.15, 0.62, -0.5],
@@ -3159,8 +3165,8 @@ export const POSES = {
 			lean: -11,
 			twist: 0,
 			headPitch: -8,
-			handL: [0.76, 1.12, 0.12],
-			handR: [-0.76, 1.12, 0.12],
+			handL: [0.61, 1.17, 0.16],
+			handR: [-0.61, 1.17, 0.16],
 			elbowL: [0.4, -0.7, -0.9],
 			elbowR: [-0.4, -0.7, -0.9],
 			footL: [0.36, 0.08, 0.14],
@@ -3229,8 +3235,8 @@ export const POSES = {
 			bodyPitch: 62,
 			lean: 6,
 			headPitch: -40,
-			handL: [0.3, 1.82, 0.5],
-			handR: [-0.3, 1.8, 0.48],
+			handL: [0.3, 1.71, 0.4],
+			handR: [-0.3, 1.68, 0.36],
 			elbowL: [0.6, -0.4, -0.2],
 			elbowR: [-0.6, -0.4, -0.2],
 			footL: [0.16, 0.16, -0.3],
@@ -3242,10 +3248,10 @@ export const POSES = {
 	),
 	pounceMount: pose(
 		{
-			hip: [0, 0.6, 0.05],
-			lean: 28,
+			hip: [0, 0.57, 0.02],
+			lean: 47,
 			twist: -18,
-			headPitch: 24,
+			headPitch: 8,
 			handL: [0.2, 0.32, 0.5],
 			handR: [-0.24, 1.42, -0.05],
 			elbowL: [0.6, -0.2, 0],
@@ -3259,13 +3265,14 @@ export const POSES = {
 	),
 	pounceSprawl: pose(
 		{
-			hip: [0, 0.52, 0.05],
-			lean: 48,
-			headPitch: 10,
-			handL: [0.3, 0.08, 0.55],
-			handR: [-0.3, 0.08, 0.5],
-			footL: [0.24, 0.08, -0.1],
-			footR: [-0.22, 0.08, -0.4],
+			hip: [0, 0.45, 0],
+			twist: 0,
+			lean: 82,
+			headPitch: -34,
+			handL: [0.28, 0.07, 0.52],
+			handR: [-0.24, 0.07, 0.44],
+			footL: [0.24, 0.08, -0.16],
+			footR: [-0.22, 0.08, -0.66],
 			kneeL: [0.3, -0.5, 1],
 			kneeR: [-0.3, -0.25, 1],
 		},
@@ -3341,8 +3348,8 @@ export const POSES = {
 			lean: 4,
 			twist: 0,
 			headPitch: -8,
-			handL: [0.38, 1.55, 0.48],
-			handR: [-0.38, 1.55, 0.48],
+			handL: [0.34, 1.5, 0.4],
+			handR: [-0.34, 1.5, 0.4],
 			elbowL: [0.9, -0.5, -0.1],
 			elbowR: [-0.9, -0.5, -0.1],
 			footL: [0.21, 0.08, 0.28],
@@ -3358,8 +3365,8 @@ export const POSES = {
 			lean: -4,
 			twist: 0,
 			headPitch: -8,
-			handL: [0.3, 1.96, 0.04],
-			handR: [-0.3, 1.96, 0.04],
+			handL: [0.3, 1.83, 0.04],
+			handR: [-0.3, 1.83, 0.04],
 			elbowL: [0.8, 0, -0.3],
 			elbowR: [-0.8, 0, -0.3],
 			footL: [0.18, 0.08, 0.12],
@@ -3456,8 +3463,8 @@ export const POSES = {
 			lean: -16,
 			twist: 0,
 			headPitch: -12,
-			handL: [0.3, 1.9, -0.28],
-			handR: [-0.3, 1.9, -0.28],
+			handL: [0.3, 1.76, -0.24],
+			handR: [-0.3, 1.76, -0.24],
 			elbowL: [0.8, 0.2, -0.3],
 			elbowR: [-0.8, 0.2, -0.3],
 			footL: [0.2, 0.08, 0.3],
@@ -3472,8 +3479,8 @@ export const POSES = {
 			lean: 6,
 			twist: 0,
 			headPitch: -4,
-			handL: [0.3, 1.98, 0.24],
-			handR: [-0.3, 1.98, 0.24],
+			handL: [0.3, 1.9, 0.22],
+			handR: [-0.3, 1.9, 0.22],
 			elbowL: [0.8, 0, -0.2],
 			elbowR: [-0.8, 0, -0.2],
 			footL: [0.2, 0.1, 0.24],
@@ -3599,7 +3606,7 @@ export const POSES = {
 			lean: -2,
 			twist: 14,
 			headPitch: -10,
-			handR: [-0.06, THROW.neck.height, THROW.neck.reach],
+			handR: [-0.1, THROW.neck.height, THROW.neck.reach - 0.045],
 			elbowR: [-0.8, -0.7, 0],
 			handL: [0.26, 1.12, 0.12],
 			elbowL: [0.7, -0.8, -0.3],
@@ -3614,7 +3621,7 @@ export const POSES = {
 			lean: -12,
 			twist: -34,
 			headPitch: -4,
-			handR: [-0.44, 1.76, 0.08],
+			handR: [-0.36, 1.64, 0.1],
 			elbowR: [-1, -0.4, -0.4],
 			handL: [0.3, 1.3, 0.34],
 			footL: [0.2, 0.08, 0.3],
@@ -3777,10 +3784,10 @@ export const POSES = {
 	}),
 	getupSit: pose({
 		hip: [0, 0.17, -0.05],
-		lean: -18,
-		headPitch: 6,
-		handL: [0.3, 0.075, -0.3],
-		handR: [-0.3, 0.075, -0.3],
+		lean: -33,
+		headPitch: 18,
+		handL: [0.22, 0.07, -0.25],
+		handR: [-0.22, 0.07, -0.25],
 		elbowL: [0.5, 0.2, -1],
 		elbowR: [-0.5, 0.2, -1],
 		footL: [0.17, 0.08, 0.48],
@@ -3790,12 +3797,12 @@ export const POSES = {
 	}),
 	getupRoll: pose({
 		hip: [-0.04, 0.42, 0],
-		lean: 67,
-		twist: -16,
+		lean: 82,
+		twist: -10,
 		side: -8,
-		headPitch: -18,
-		handR: [-0.34, 0.07, 0.38],
-		handL: [-0.06, 0.07, 0.34],
+		headPitch: -28,
+		handR: [-0.24, 0.07, 0.38],
+		handL: [-0.02, 0.07, 0.36],
 		elbowL: [0.6, 0, -0.6],
 		elbowR: [-0.6, 0, -0.6],
 		footL: [0.14, 0.08, -0.1],
@@ -3834,6 +3841,119 @@ export const POSES = {
 		kneeR: [-0.2, 0, 1],
 	}),
 } satisfies Record<string, Pose>;
+
+/**
+ * What a hand is, where it isn't a fist (see hands.ts): how open, the way its palm faces, where that matters, and which way
+ * whatever it's round runs, if that's a post, or a neck.
+ */
+type AHand = readonly [open: number, palm?: Readonly<P3>, post?: Readonly<P3>];
+const FIST: AHand = [0];
+/** Half closed, on nothing: hanging, or as a blow has left it. */
+const LOOSE: AHand = [1];
+/** Flung open. */
+const SPREAD: AHand = [2];
+/** Taking hold of something, and with the palm flat on it. */
+const round = (x: number, y: number, z: number): AHand => [1, [x, y, z]];
+const flat = (x: number, y: number, z: number): AHand => [2, [x, y, z]];
+/** Straight down, and straight ahead, for a body tipped over (`pitch`, as `Pose.bodyPitch`). */
+const down = (pitch: number): P3 => {
+	const t = (pitch * Math.PI) / 180;
+	return [0, -Math.cos(t), Math.sin(t)];
+};
+const ahead = (pitch: number): P3 => {
+	const t = (pitch * Math.PI) / 180;
+	return [0, Math.sin(t), Math.cos(t)];
+};
+const GROUND = flat(0, -1, 0);
+
+/**
+ * The hands of every pose that hasn't two fists, the left one's and then the right one's; or the one, and the other's the same
+ * the other way round.
+ */
+const HANDS: readonly (readonly [names: readonly (keyof typeof POSES)[], left: AHand, right?: AHand])[] = [
+	// In the air, and on the way down from it.
+	[["jumpFall", "springArch", "clapAirOpen"], SPREAD],
+	// (Low, and down toward the ground with it, though not as far as that.)
+	[["sweepWind", "sweepHit", "sweepEnd", "dragonTailWind", "dragonTailHit"], SPREAD, FIST],
+	[["glide"], flat(0, ...(down(58).slice(1) as [number, number]))],
+	[["wallRunA"], flat(0, 0, 1), LOOSE],
+	[["wallRunB"], LOOSE, flat(0, 0, 1)],
+	[["ricochetPush"], [2, ahead(POSES.ricochetPush.bodyPitch)]],
+	[["pounceLeap"], [2, ahead(POSES.pounceLeap.bodyPitch)]],
+	// On the ground, or up off it.
+	[["skid"], SPREAD, GROUND],
+	[["springLoad"], [2, down(POSES.springLoad.bodyPitch)]],
+	[["pounceSprawl", "getupSit", "getupRoll"], GROUND],
+	[["getupCurl"], [2, down(POSES.getupCurl.bodyPitch)]],
+	[["getupKneel"], GROUND, LOOSE],
+	[["pounceCrouch"], LOOSE],
+	[["pounceMount"], GROUND, FIST],
+	// Turning a blow aside, and turned aside.
+	[["parrySweep"], flat(1, 0, 0.35), FIST],
+	[["parryWhiff"], SPREAD, LOOSE],
+	[["armAside", "legAside"], LOOSE],
+	// The strikes that aren't a fist's. (A crane's hands hang from the wrist.)
+	[["tigerPalmWind"], flat(0, 0, 1)],
+	[["tigerPalmHit"], flat(0, 0, 1)],
+	[["craneWind", "craneHit", "craneEnd"], round(-0.35, -1, 0)],
+	// Their head pulled down onto a knee, and held for one of his.
+	[["cometWind", "cometHit", "twinWind", "twinHit", "risingKneeWind", "risingKneeHit"], round(-0.5, -0.5, -0.7)],
+	[["cometEnd", "twinEnd", "risingKneeEnd"], LOOSE],
+	[["ramsHeadWind", "ramsHeadHit"], LOOSE],
+	// Taking hold of somebody, holding them, and letting them go.
+	[["grabReach", "airGrabReach"], flat(-0.7, 0, 0.7)],
+	[["grabWhiff", "throwBow"], LOOSE],
+	[["grabHold", "throwPull", "throwLoad", "plummetDrive", "farewellPlant"], round(-0.7, 0, 0.7)],
+	[["headbuttPull", "headbuttHit", "clinchNeck", "kneeUpR", "kneeUpL"], round(-1, 0, -0.3)],
+	[["throwFollow", "viceSet"], SPREAD],
+	[["takedownLift", "takedownSlam", "driveLoad", "driveRun"], round(-1, 0, 0)],
+	[["kneeShove"], flat(0, 0, 1)],
+	[["farewellKick"], SPREAD, LOOSE],
+	[["viceRound", "viceLift", "viceCrush"], round(-0.3, 0, -1)],
+	[["smashBase"], round(-1, 0, 0)],
+	[["swingHold", "swingDown"], LOOSE],
+	// By the neck.
+	// (From below, so it's round the side of it, and the fingers slant up behind the jaw.)
+	[["neckReach"], LOOSE, flat(0.6, 0, 0.8)],
+	[["neckHold", "neckWind"], LOOSE, [1, [0.9, 0.2, 0.4], [0, 0.9, -0.43]]],
+	[["neckHurl"], LOOSE, SPREAD],
+	// In somebody's hands: at the arms that have them.
+	[["held", "heldPulled", "heldLoaded", "heldOver", "heldLifted", "heldYanked", "heldBent", "heldKneed"], LOOSE],
+	[["heldRound", "heldHugged", "heldCrushed", "heldSet", "dangled", "driven"], LOOSE],
+	// Hit, knocked about and put down.
+	[["hitHigh", "hitBody", "stunned", "launched", "down", "hauled"], LOOSE],
+	[["ko"], [2, down(POSES.ko.bodyPitch)]],
+	[["wallSlump"], GROUND],
+	[["shocked", "thrownFlight", "thrownOff", "burstAir"], SPREAD],
+	[["burst"], flat(1, 0, 0.35)],
+	[["wallSoft", "wallFlat", "wallSlide"], flat(0, 0, -1)],
+	[["wallFace", "wallKneel"], flat(0, 0, 1)],
+	// The powers.
+	[["clapWide", "clapCoil", "clapAirWide", "clapAirCoil"], flat(-0.6, 0, 0.8)],
+	[["clapMeet", "clapAirLevel", "clapAirDown"], flat(-1, 0, 0)],
+	[["lashWind", "lashCoil"], flat(-0.4, -0.2, 1), FIST],
+	[["lashOut"], LOOSE, FIST],
+	// Things: under what's overhead, round the edge of what's carried, and as it goes.
+	[["liftLow", "liftHeavy", "carryOverhead"], flat(0, 1, 0)],
+	[["catchIt", "throwPush", "throwHeave"], flat(0, 0.3, 1)],
+	[["throwWind"], flat(0, 1, 0)],
+	[["coverLow", "coverHeld", "coverUp"], LOOSE],
+	[["discWind"], LOOSE],
+	[["discFling"], LOOSE, SPREAD],
+];
+
+/** A hand of a pose's, opened. */
+export function opened(p: Pose, side: "L" | "R", [open, palm = [0, 0, 0], post = [0, 0, 0]]: AHand): void {
+	p[`open${side}`] = open;
+	p[`palm${side}`] = [...palm];
+	p[`post${side}`] = [...post];
+}
+for (const [names, left, right = [left[0], left[1] && [-left[1][0], left[1][1], left[1][2]]] as AHand] of HANDS) {
+	for (const name of names) {
+		opened(POSES[name], "L", left);
+		opened(POSES[name], "R", right);
+	}
+}
 
 export type PoseName = keyof typeof POSES;
 export const POSE_NAMES = Object.keys(POSES) as PoseName[];

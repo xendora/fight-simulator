@@ -1595,7 +1595,7 @@ export class GameView {
 				if (f.holding < 0 || !props || props.personOf(f.holding) !== k || props.heldBy(f.holding) !== i) continue;
 				// (Not until the hand has got there: it reaches for them first.)
 				if (f.action.kind === "lift" && f.action.frame < f.action.duration * 0.4) return null;
-				return this.fighters[i]?.fist(this.fist) ?? null;
+				return this.fighters[i]?.byTheNeck(this.fist) ?? null;
 			}
 			return null;
 		};
@@ -1830,6 +1830,8 @@ export class GameView {
 		this.shown = s ? { aura: [...s.aura], eyes: [...s.eyes], ease: [...s.ease], blade: [...s.blade] } : null;
 		for (const who of [0, 1] as const) {
 			const held = (s?.blade[who] ?? 0) > 0;
+			const view = this.fighters[who];
+			if (view) view.armed = held;
 			if (held !== (was?.blade[who] ?? 0) > 0)
 				this.blades.hold(who, held, this.fighters[1 - who]?.root.position ?? null);
 			const ease = this.fighters[who]?.ease;

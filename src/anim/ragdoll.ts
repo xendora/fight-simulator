@@ -520,6 +520,12 @@ export class Ragdoll {
 			p.y = y;
 			p.z = x * s + z * c;
 		}
+		Object.assign(out.foreL, out.fistL);
+		Object.assign(out.foreR, out.fistR);
+		for (const h of out.hands) {
+			h.open = 0;
+			h.sure = 0;
+		}
 		// Each part faces the way its points lie: "left" from one side to the other, "up" along the spine.
 		frame(out.qPelvis, sub(out.hipL, out.hipR), sub(out.abs, out.pelvis));
 		frame(out.qSpine, sub(out.shoulderL, out.shoulderR, sub(out.hipL, out.hipR)), sub(out.chest, out.pelvis));

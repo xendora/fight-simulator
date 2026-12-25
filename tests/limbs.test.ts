@@ -49,7 +49,7 @@ const SIDES = ["L", "R"] as const;
 /** The four pads of a body, how far off each is. */
 const pads = (j: Readonly<Joints>) =>
 	SIDES.flatMap((s) => [
-		{ of: `elbow${s}`, off: padOff(j[`shoulder${s}`], j[`elbow${s}`], j[`fist${s}`], j[`qFore${s}`], 1) },
+		{ of: `elbow${s}`, off: padOff(j[`shoulder${s}`], j[`elbow${s}`], j[`fore${s}`], j[`qFore${s}`], 1) },
 		{ of: `knee${s}`, off: padOff(j[`hip${s}`], j[`knee${s}`], j[`ankle${s}`], j[`qShin${s}`], -1) },
 	]);
 /** How far a foot is from square to its shin (degrees). */

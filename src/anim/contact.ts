@@ -22,8 +22,8 @@ export interface Place {
 	/** What's underfoot, where that isn't all on one level (kerbs, stairs), and how high it has them here (see `Stand`). */
 	levels?: Underfoot | null;
 	level?: number;
-	/** How far down what they hold goes with them there, and how much higher it's drawn than by their own feet (m). */
-	low?: number;
+	/** How far from where the simulation has them the ground has them there, and has what's in their hands (m: up). */
+	down?: number;
 	held?: number;
 }
 
@@ -56,8 +56,8 @@ const LEGS: readonly Bone[] = [
 	{ from: "kneeR", to: "ankleR", round: "shin" },
 ];
 const FOREARMS: readonly Bone[] = [
-	{ from: "elbowL", to: "fistL", round: "forearm" },
-	{ from: "elbowR", to: "fistR", round: "forearm" },
+	{ from: "elbowL", to: "foreL", round: "forearm" },
+	{ from: "elbowR", to: "foreR", round: "forearm" },
 ];
 const GUARD = [...FOREARMS, ...LEGS];
 const ALL: readonly Bone[] = [HEAD, ...TRUNK];

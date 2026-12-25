@@ -1,9 +1,12 @@
 import { type Bind, boneAt } from "../../anim/bones";
 import { topEdge } from "../../anim/cape";
+import { type HandShape, WRIST } from "../../anim/hands";
 import { clamp, dot, mix, type P, smooth, sub } from "../../anim/points";
+import { BODY } from "../../anim/skeleton";
 import { alongArm, alongLeg } from "./carry";
-import { Clay, cord, egg, type Field, loft, type Section, type Shape, WORLD } from "./clay";
+import { Clay, cord, egg, type Field, loft, out, type Section, type Shape, WORLD } from "./clay";
 import { type Brush, type Carry, type Layer, type Paint, type Piece, TURN } from "./dress";
+import { handOf } from "./ends";
 import type { Form } from "./form";
 import { both, type Dot, shape } from "./outline";
 import { halfLines, lines } from "./skin";
@@ -189,12 +192,16 @@ export function bodyPiece(
 	};
 }
 
-/** The end of an arm (a gauntlet and the fist in it) from `cuff` down. */
+/** How far down the arm (metres from the shoulder) its wrist is: that's where a gauntlet ends, and the hand in it turns. */
+export const wristAt = ({ bind }: Kit): number => BODY.upperArm + BODY.forearm - WRIST * bind.b;
+
+/** The end of an arm (a gauntlet) from `cuff` down to the wrist. */
 export function armPiece(k: Kit, cuff: (a: number) => number, layers: Layer[]): Piece {
 	const { bind, form } = k;
 	const [fx, fy, fz] = bind.fist;
 	const [ex, ey, ez] = bind.elbow;
 	const cell = 0.0135;
+	const wrist = wristAt(k);
 	return {
 		name: "arm",
 		clay: new Clay().add(0, form.arm).add(0.02, form.fist).f,
@@ -205,12 +212,44 @@ export function armPiece(k: Kit, cuff: (a: number) => number, layers: Layer[]): 
 		},
 		ends: (x, y, z) => {
 			const [t, a] = k.arm([x, y, z]);
-			return t > 0.2 ? Math.min(0.1, t - cuff(a)) : -0.1;
+			return t > 0.2 ? Math.min(t - cuff(a), wrist - t) : -0.1;
 		},
 		hem: 0.007,
 		turn: 0.33,
 		least: 0.007,
 		even: 1,
+		layers,
+	};
+}
+
+/** A hand of one shape, all of it on that shape's own bone: its wrist is in the end of the gauntlet, and turns there. */
+export function handPiece(k: Kit, shape: HandShape, layers: Layer[]): Piece {
+	const { bind, form } = k;
+	const big = form.fig.hand;
+	const clay = handOf(bind, big, shape);
+	const bone = boneAt(`${shape}L`);
+	// (Fingers are thin: cells as fine as they need, and none of them halved after that. A big hand in no more of them than a
+	// small one.)
+	const cell = 0.0096 * Math.max(1, big);
+	const box = [-0.1, 0.05].flatMap((x) =>
+		[-0.105, 0.155].flatMap((y) =>
+			[-0.065, 0.095].map((z) => out({ ...bind.fore, o: bind.fist }, [x * big, y * big, z * big])),
+		),
+	);
+	const along = (i: 0 | 1 | 2) => lines(Math.min(...box.map((p) => p[i])), Math.max(...box.map((p) => p[i])), cell);
+	return {
+		name: shape,
+		clay: clay.f,
+		around: new Clay().add(0, form.arm).add(0, clay).f,
+		carry: (_p, w) => {
+			w.fill(0);
+			w[bone] = 1;
+		},
+		lattice: { x: along(0), y: along(1), z: along(2) },
+		ends: () => 1,
+		turn: 3,
+		least: 1,
+		even: 0,
 		layers,
 	};
 }

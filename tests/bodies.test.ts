@@ -1,55 +1,39 @@
 import { describe, expect, it } from "vitest";
 import { airBetween } from "../spar/touch";
-import { BONES, BodyBones, carriedPoint } from "../src/anim/bones";
+import { BONES, boneAt, HAND_SHAPES } from "../src/anim/bones";
 import { Clearance } from "../src/anim/clearance";
 import { libraryOf } from "../src/anim/library";
 import { strikingLimb } from "../src/anim/moveAnims";
-import { newJoints, solveSkeleton } from "../src/anim/skeleton";
+import { newJoints } from "../src/anim/skeleton";
 import { testArena } from "../src/content/arena";
-import { bodyScale, type FighterDef, heroes } from "../src/content/fighters";
+import { bodyScale, heroes } from "../src/content/fighters";
 import { comboPaths, MOVES, type MoveId, type StrikePart } from "../src/content/moves";
-import { packed, type Stuff, skinOf, unpacked } from "../src/paint/body/pack";
+import { packed, skinOf, unpacked } from "../src/paint/body/pack";
 import type { Picture } from "../src/paint/picture";
 import { DrawnPair } from "./support/drawn";
 import { Seen } from "./support/seen";
-import { bodyFor, DrawnSkin } from "./support/skins";
+import { bodyFor, DrawnSkin, posed } from "./support/skins";
 import { type Attacker, duel, play } from "./support/strings";
 
 const HEROES = heroes().map((h) => [h.name, h] as const);
 type V = { x: number; y: number; z: number };
 
-/** A body's points where a pose puts them (its own frame), and its triangles, with what each of those is. */
-function posed(def: Readonly<FighterDef>) {
-	const { dressed: d } = bodyFor(def);
-	const index: number[] = [];
-	const stuff: Stuff[] = [];
-	for (const [what, list] of d.groups) {
-		for (const i of list) index.push(i);
-		for (let t = 0; t < list.length; t += 3) stuff.push(what as Stuff);
-	}
-	const bones = new BodyBones(def.look.bulk);
-	const joints = newJoints();
-	const points = new Float32Array(d.position.length);
-	const p = { x: 0, y: 0, z: 0 };
-	const lib = libraryOf(def.look).poses;
-	const into = (name: string) => {
-		for (let k = 0; k < 3; k++) solveSkeleton(lib[name as keyof typeof lib], def.look.bulk, joints);
-		bones.pose(joints);
-		for (let i = 0; i < points.length / 3; i++) {
-			carriedPoint(d, i, bones.matrices, p);
-			points.set([p.x, p.y, p.z], i * 3);
-		}
-	};
-	return { index, stuff, joints, points, into, names: Object.keys(lib) };
-}
-
 describe.each(HEROES)("%s's body", (name, def) => {
 	it("is no more than there's time to draw, and every point of it is some bones' to carry", () => {
 		const { dressed, shadow } = bodyFor(def);
 		const skin = skinOf(dressed, shadow);
+		// (Each hand's there in all its shapes, and only the one it's in has any size: see bones.ts.)
 		const points = skin.position.length / 3;
-		expect(points).toBeLessThan(26_000);
-		expect(skin.index.length / 3).toBeLessThan(40_000);
+		expect(points).toBeLessThan(29_000);
+		expect(skin.index.length / 3).toBeLessThan(45_000);
+		for (const now of HAND_SHAPES) {
+			const away = new Set(HAND_SHAPES.filter((s) => s !== now).flatMap((s) => [boneAt(`${s}L`), boneAt(`${s}R`)]));
+			const there = (i: number) => !away.has(dressed.bone[i * 4] as number);
+			const drawn = Array.from({ length: points }, (_, i) => i).filter(there).length;
+			expect(drawn, `with its hands ${now}`).toBeLessThan(26_000);
+			const faces = [...dressed.groups.values()].flatMap((list) => list.filter((_, k) => k % 3 === 0)).filter(there);
+			expect(faces.length, `with its hands ${now}`).toBeLessThan(40_000);
+		}
 		for (const { position, bone, weight, index } of [skin, shadow]) {
 			const n = position.length / 3;
 			expect(Math.max(...index.subarray(0, 60_000)), "the last of its points").toBeLessThan(n);
@@ -168,7 +152,7 @@ describe.each(HEROES)("%s's body", (name, def) => {
 	it("is what a blow of theirs lands with, and what it lands on: skin to skin", async () => {
 		/** The bones that have what strikes. */
 		const OF: Record<StrikePart, RegExp> = {
-			fist: /^hand/,
+			fist: /^(hand|fist|grip|open)/,
 			foot: /^(foot|ankle)/,
 			elbow: /^(elbow|fore|upperLow)/,
 			knee: /^(knee|thighLow|shin)/,

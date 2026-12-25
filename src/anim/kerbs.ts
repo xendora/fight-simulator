@@ -46,6 +46,16 @@ export function raisedGround(city: CityDef): GroundRect[] {
 	return [...pavements(city), { x0: -p, z0: -p, x1: p, z1: p }];
 }
 
+/** How far off the ground a thing is, so big and lying so, by its underside: 0 on it, to 1 where it's clear of any kerb. */
+export function offGround(at: Readonly<V>, half: Readonly<V>, q: Readonly<V & { w: number }>): number {
+	const { x, y, z, w } = q;
+	const under =
+		Math.abs(2 * (x * y + z * w)) * half.x +
+		Math.abs(1 - 2 * (x * x + z * z)) * half.y +
+		Math.abs(2 * (y * z - x * w)) * half.z;
+	return Math.max(0, Math.min(1, (at.y - under) / KERB.clear));
+}
+
 /** Up on a pavement, or down on the road (`Levels.choices`). */
 const UP_FIRST: readonly number[] = [0, -KERB.down];
 const DOWN_FIRST: readonly number[] = [-KERB.down, 0];
@@ -252,7 +262,7 @@ export class Levels implements Underfoot {
 	 * And for something that has a size: its middle at `at`, half so big each way (`half`) and lying so (`q`). With its
 	 * middle out over the road and a side of it on the pavement it leans on the kerb's edge; with its middle on the pavement
 	 * it lies there, sticking out over the road. A car's on its wheels, each of them on the one or the other. (`held`: how
-	 * low the road has whoever has it in their hands, which is what it goes by when it's well up in them.)
+	 * low the ground has whoever has it in their hands, which is what it goes by when it's well up in them.)
 	 */
 	lie(at: Readonly<V>, half: Readonly<V>, q: Readonly<V & { w: number }>, held?: number): Readonly<Lean> {
 		const { x, y, z, w } = q;
@@ -266,7 +276,7 @@ export class Levels implements Underfoot {
 		const steep = (k: number) => rise(k) / Math.max(1e-6, k === 0 ? half.x : k === 1 ? half.y : half.z);
 		const most = steep(0) > steep(1) ? (steep(0) > steep(2) ? 0 : 2) : steep(1) > steep(2) ? 1 : 2;
 		const [n, u, v] = [ways[most], ways[(most + 1) % 3], ways[(most + 2) % 3]] as [Way, Way, Way];
-		const up = Math.max(0, Math.min(1, (at.y - rise(0) - rise(1) - rise(2)) / KERB.clear));
+		const up = offGround(at, half, q);
 		const { lean } = this;
 		lean.x = lean.z = lean.down = 0;
 		if (up < 1) {

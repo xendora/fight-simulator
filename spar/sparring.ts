@@ -118,7 +118,7 @@ const CORE = ["head", "chest", "pelvis"] as const;
 const TORSO = ["pelvis", "abs", "chest", "head"] as const;
 const ALL = [...LIMBS, ...TORSO] as const;
 /** The rest of what a body's surface is worked out from (see `airBetween`). */
-const REST = ["neck", "shoulderL", "shoulderR", "hipL", "hipR"] as const;
+const REST = ["neck", "shoulderL", "shoulderR", "foreL", "foreR", "hipL", "hipR"] as const;
 /** Being hit, launched, dazed: the first frames snap on purpose. */
 const REACTIONS = new Set([
 	"hitstun",

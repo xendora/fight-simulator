@@ -1,7 +1,8 @@
+import { boneAt, MOUTH } from "../../anim/bones";
 import { clamp, type P, smooth } from "../../anim/points";
 import { block, bump, Clay, cord, egg, type Field, facing, gem, loft, smax, WORLD } from "./clay";
 import type { Brush, Layer, Piece } from "./dress";
-import { blade, type Face, HEAD, HEAD_AT, MAN, onHead, skull, within } from "./face";
+import { blade, type Face, HEAD, HEAD_AT, IN_FACE, MAN, onHead, skull, within } from "./face";
 import type { Form } from "./form";
 import { capeLine } from "./kit";
 import { both, type Dot, shape, wrap } from "./outline";
@@ -17,14 +18,26 @@ const local = (x: number, y: number, z: number): P => [x, y - HEAD_AT, z];
 /** Something about a place on a head, in the head's own space. */
 type On = (p: P) => number;
 
+/**
+ * An eye: how far inside the lens a point is, and where that is in it: along it from its inner corner to its outer one (−1
+ * to 1), and up it (by half its height: the lids go by that, see `heroFace.ts`).
+ */
+interface Eyes {
+	inside: On;
+	at: (p: P) => readonly [along: number, up: number];
+	/** How much lower its upper edge is than most (0: not at all). */
+	droop: number;
+}
+
 /** What a head is made of. */
 export interface HeadDesign {
 	/** The head's clay (without the neck). */
 	clay: Clay;
-	/** How far inside the bare part of the face a point is; none: all masked. */
+	/** How far inside the bare part of the face a point is; none: all masked. And whether what's round that is hard, and stays where it is as the jaw goes. */
 	bare?: On;
-	/** The eyes: how far inside a lens a point is. */
-	eyes: On;
+	hard?: boolean;
+	/** The eyes. */
+	eyes: Eyes;
 	/** The mask: how thick it is, what it's made of, and what's drawn on it. */
 	mask: { mat: string; thick: Layer["thick"]; paint?: Brush };
 	/** What else is laid on it. */
@@ -147,14 +160,37 @@ export function headPiece(form: Form, design: HeadDesign): Piece {
 			thick: 0.0004,
 			edge: (x, y, z) => {
 				const p = local(x, y, z);
-				return p[2] > 0.02 && Math.abs(p[1]) < 0.05 ? eyes(p) : -0.05;
+				return p[2] > 0.02 && Math.abs(p[1]) < 0.05 ? eyes.inside(p) : -0.05;
 			},
 			paint: (p, _n, o) => {
 				o.u = p[0];
 				o.v = p[1];
+				const [along, up] = eyes.at(local(...p));
+				o.side = along * IN_FACE;
+				o.front = up * IN_FACE;
+				o.wear = eyes.droop;
+				o.alt = -1;
 			},
 		},
 	);
+	// (Between the lips: what's seen of the mouth, pulled open with them.)
+	if (bare)
+		layers.push({
+			name: "mouth",
+			mat: "lens",
+			thick: 0,
+			edge: (x, y, z) => (z > 0.05 && y < HEAD_AT - 0.03 ? inSlit(local(x, y, z)) : -0.05),
+			paint: (p, _n, o) => {
+				const [x, y] = local(...p);
+				o.u = p[0];
+				o.v = p[1];
+				// (How far down it, from one lip to the other; and how much of its height in the middle it has there.)
+				const high = tall(x);
+				o.side = clamp(0.5 + (lipLine(x) - y) / (MOUTH.slit * Math.max(high, 0.02)), 0, 1);
+				o.front = high;
+				o.alt = 1;
+			},
+		});
 	return {
 		name: "head",
 		clay: clay.f,
@@ -170,8 +206,10 @@ export function headPiece(form: Form, design: HeadDesign): Piece {
 		turn: design.turn,
 		least: 0.0052,
 		want: (x, y, z) => {
-			if (y < 1.55 || y > 1.63 || z < 0.03) return 1;
-			return Math.abs(eyes(local(x, y, z))) < 0.0032 ? 0.002 : 1;
+			if (y < 1.52 || y > 1.63 || z < 0.03) return 1;
+			const p = local(x, y, z);
+			if (y > 1.55) return Math.abs(eyes.inside(p)) < 0.0032 ? 0.002 : 1;
+			return bare && inSlit(p) > -0.0012 ? 0.0014 : 1;
 		},
 		layers,
 		even: 2,
@@ -188,14 +226,63 @@ export function headPiece(form: Form, design: HeadDesign): Piece {
 			w[3] = (1 - head) * up;
 			w[2] = (1 - head) * (1 - up);
 		},
+		parted: bare
+			? (p, w) => {
+					const at = local(...p);
+					jaws(at, design.hard ? bare(at) : 1, w);
+				}
+			: undefined,
 	};
 }
 
+/** The line the lips meet along, by how far out: how high it is; how far out it goes; and how much of its height the slit between them still has there. */
+const lipLine = (x: number): number => -0.0619 - 0.0009 * smooth(0.013, 0.0265, x);
+const CORNER = 0.0255;
+const tall = (x: number): number => Math.sqrt(Math.max(0, 1 - (x / CORNER) ** 2));
+const inSlit = ([x, y]: P): number =>
+	x < CORNER ? (MOUTH.slit / 2) * tall(x) - Math.abs(y - lipLine(x)) : -Math.hypot(x - CORNER, y - lipLine(CORNER));
+
+const HEAD_BONE = boneAt("head");
+const JAW = boneAt("jaw");
+const [UP, LOW] = [boneAt("lipUp"), boneAt("lipLow")];
+
+/**
+ * What of a head goes with its jaw, and with either lip: under a line from the mouth back to where the jaw turns, as far as
+ * the throat. Past the corners of the mouth it's drawn out over the cheek. (`clear`: how far it is from anything hard. A
+ * mask of leather goes with the jaw under it, but iron doesn't, and what's against that stays by it.)
+ */
+function jaws(p: P, clear: number, w: Float32Array): void {
+	const [x, y, z] = p;
+	const [, hy, hz] = MOUTH.hinge;
+	const front = 0.07;
+	const line = lipLine(x) + (hy - lipLine(0)) * clamp((front - z) / (front - hz), 0, 1.1);
+	const under = line - y;
+	// (Between the lips, by how far down it is from the one to the other: or what's painted there would be all in teeth.)
+	const between = x < CORNER && z > 0.06 && inSlit(p) >= -1e-4;
+	const soft = 0.0004 + 0.013 * smooth(CORNER - 0.0005, CORNER + 0.02, x) + 0.006 * smooth(front, 0.03, z);
+	const throat = smooth(-0.016, 0.016, 0.806 * (y + 0.104) + 0.59 * (z - 0.034));
+	const goes = between ? clamp(0.5 + under / (MOUTH.slit * Math.max(tall(x), 0.02)), 0, 1) : smooth(-soft, soft, under);
+	const own = goes * throat * smooth(0, 0.013, clear);
+	const near = smooth(0.04, 0.024, x) * smooth(0.055, 0.068, z) * smooth(0, 0.006, clear);
+	const low = smooth(0.015, 0.002, under) * near;
+	const up = smooth(0.0165, 0.002, -under) * near;
+	const head = w[HEAD_BONE] as number;
+	w[LOW] = head * own * low;
+	w[JAW] = head * own * (1 - low);
+	w[UP] = head * (1 - own) * up;
+	w[HEAD_BONE] = head * (1 - own) * (1 - up);
+}
+
+/** How much longer and higher a lens is than what's seen of it in an easy face. */
+const ROOM = [1.04, 1.24] as const;
+
 /** An almond for an eye: its middle, half-length and half-height, how it's turned (radians), and how much its upper lid comes down. */
-function eye(cx: number, cy: number, l: number, h: number, tilt: number, droop = 0): On {
+function eye(cx: number, cy: number, long: number, high: number, tilt: number, droop = 0): Eyes {
 	const c = Math.cos(tilt);
 	const s = Math.sin(tilt);
 	const at = (x: number, y: number, k = 1): Dot => [cx + x * c - y * s, cy + x * s + y * c, k];
+	// (A little more of it than there is with the lids where they are in an easy face: room for them to go wide.)
+	const [l, h] = [long * ROOM[0], high * ROOM[1]];
 	const f = shape(
 		[
 			at(-l, -h * 0.35, 0),
@@ -207,7 +294,14 @@ function eye(cx: number, cy: number, l: number, h: number, tilt: number, droop =
 		],
 		5,
 	);
-	return (p) => f(p[0], p[1]);
+	return {
+		inside: (p) => f(p[0], p[1]),
+		at: ([px, py]) => {
+			const [x, y] = [px - cx, py - cy];
+			return [(x * c + y * s) / long, (y * c - x * s) / high];
+		},
+		droop,
+	};
 }
 
 /** In front of the line under the jaw where the neck's own part of a mask begins. */
@@ -393,6 +487,7 @@ export function brow(): HeadDesign {
 		mask: { mat: "cowl", thick: 0.0026 },
 		stubble: 0.95,
 		bare,
+		hard: true,
 		eyes: eye(0.035, 0.0005, 0.018, 0.0056, 0.12, 0.35),
 		more: [
 			on(

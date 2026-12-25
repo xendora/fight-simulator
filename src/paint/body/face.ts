@@ -6,6 +6,9 @@ export const HEAD_AT = 1.59;
 export const HEAD: Frame = { ...WORLD, o: [0, HEAD_AT, 0] };
 export const onHead = (x: number, y: number, z: number): P => [x, HEAD_AT + y, z];
 
+/** What's kept of a face in `suit` (see `Dressed`) goes from −1 to 1: an eye's own measure goes a little past that, so it's halved. */
+export const IN_FACE = 0.5;
+
 /** How a face is made: 1 each for a lean, strong man's. */
 export interface Face {
 	/** How wide and heavy the jaw is, and how far the chin comes forward. */

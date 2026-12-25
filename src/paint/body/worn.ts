@@ -1,3 +1,4 @@
+import { HAND_SHAPES } from "../../anim/bones";
 import { dot, mix, type P, smooth, sub } from "../../anim/points";
 import { bump, type Field } from "./clay";
 import type { Carry, Layer, Piece } from "./dress";
@@ -9,10 +10,12 @@ import {
 	bootPiece,
 	cloth,
 	emblem,
+	handPiece,
 	type Kit,
 	lay,
 	roundArm,
 	roundLeg,
+	wristAt,
 	yoke,
 } from "./kit";
 import type { Dot } from "./outline";
@@ -244,13 +247,14 @@ const cincher = (k: Kit): Layer => ({
 	},
 });
 
-function gauntlets(k: Kit, { cuff, flare, strap, iron }: Wear["gauntlet"]): Piece {
-	const { fore, fist } = k.bind;
+/** A gauntlet, down to the wrist, with a strap round the end of it. */
+function gauntlet(k: Kit, { cuff, flare, strap }: Wear["gauntlet"]): Piece {
 	/** How far down past its top a place on it is. */
 	const past = (p: P): number => {
 		const [t, a] = k.arm(p);
 		return t - cuff(a);
 	};
+	const wrist = wristAt(k);
 	const layers: Layer[] = [
 		// Flared, and coming to a point over the outside of the forearm; a guard down that, laid on.
 		{
@@ -259,20 +263,8 @@ function gauntlets(k: Kit, { cuff, flare, strap, iron }: Wear["gauntlet"]): Piec
 			thick: (p) => 0.0042 + flare * smooth(0.075, 0, past(p)),
 			roll: 0.8,
 			paint: roundArm(k, (_p, _n, o, t, a) => {
-				o.alt = Math.min(0.03 - apart(a, Q * 1.2) * 0.045, t - cuff(a) - 0.034, 0.485 - t);
+				o.alt = Math.min(0.03 - apart(a, Q * 1.2) * 0.045, t - cuff(a) - 0.034, wrist - 0.032 - t);
 				o.wear = 0.4 * smooth(0.02, 0, t - cuff(a));
-			}),
-		},
-		// The hand in it: grips on the palm, the knuckles rubbed.
-		{
-			name: "glove",
-			mat: "leather",
-			thick: 0.0012,
-			edge: (x, y, z) => Math.min(0.1, k.arm([x, y, z])[0] - 0.522),
-			paint: roundArm(k, (_p, n, o) => {
-				const back = dot(n, fore.x);
-				o.alt = -0.004 - 0.02 * back;
-				o.wear = 0.75 * smooth(0.5, 0.95, dot(n, fore.y)) + 0.25 * smooth(0.6, 1, back);
 			}),
 		},
 		{
@@ -280,7 +272,7 @@ function gauntlets(k: Kit, { cuff, flare, strap, iron }: Wear["gauntlet"]): Piec
 			mat: strap.mat,
 			thick: 0.0062,
 			roll: 0.9,
-			edge: (x, y, z) => strap.half - Math.abs(k.arm([x, y, z])[0] - 0.514),
+			edge: (x, y, z) => k.arm([x, y, z])[0] - wrist + 2 * strap.half,
 			paint: roundArm(k, (_p, _n, o) => {
 				o.wear = 0.5;
 			}),
@@ -296,27 +288,63 @@ function gauntlets(k: Kit, { cuff, flare, strap, iron }: Wear["gauntlet"]): Piec
 			}),
 		},
 	];
-	if (iron)
-		layers.splice(2, 0, {
-			name: "knuckles",
-			mat: "iron",
-			thick: 0.0052,
-			roll: 0.7,
-			edge: (x, y, z) => {
-				const p: P = [x, y, z];
-				const d = sub(p, fist);
-				return Math.min(
-					dot(d, fore.x) - 0.006,
-					0.05 - Math.abs(dot(d, fore.z)),
-					k.arm(p)[0] - 0.53,
-					0.09 - dot(d, fore.y),
-				);
-			},
-			paint: roundArm(k, (_p, n, o) => {
-				o.wear = 0.35 + 0.5 * smooth(0.4, 0.9, dot(n, fore.y));
-			}),
-		});
 	return armPiece(k, cuff, layers);
+}
+
+/** Where an open hand has grips: the heel of it, and under the roots of the fingers (from its middle, for a hand of 1; metres). */
+const PADS = [
+	{ at: -0.034, half: 0.015 },
+	{ at: 0.02, half: 0.01 },
+] as const;
+
+/** The hands in them, one of each shape: grips on the palm, the knuckles rubbed, and iron over the back of them (`iron`). */
+function hands(k: Kit, { iron }: Wear["gauntlet"]): Piece[] {
+	const { fore, fist } = k.bind;
+	const wrist = wristAt(k);
+	const big = k.form.fig.hand;
+	return HAND_SHAPES.map((shape) => {
+		const glove: Layer = {
+			name: "glove",
+			mat: "leather",
+			thick: 0.0012,
+			paint: roundArm(k, (p, n, o) => {
+				const back = dot(n, fore.x);
+				o.alt = -0.004 - 0.02 * back;
+				// (All over the palm of a fist, where it hardly shows. Open, that hid the hand: a dark patch and no fingers.)
+				if (shape !== "fist") {
+					const y = dot(sub(p, fist), fore.y) / big;
+					o.alt = Math.min(o.alt, Math.max(...PADS.map((pad) => (pad.half - Math.abs(y - pad.at)) * big)));
+				}
+				// (And an open one's palm is rubbed pale by all it has had hold of.)
+				const palm = shape === "fist" ? 0 : 0.8 * smooth(-0.1, -0.75, back);
+				o.wear = Math.max(palm, 0.75 * smooth(0.5, 0.95, dot(n, fore.y))) + 0.25 * smooth(0.6, 1, back);
+			}),
+		};
+		const layers = [glove];
+		// (As far as the knuckles, which a fist has on the end of it.)
+		const [out, on] = shape === "fist" ? [0.006, 0.09] : [0.004, 0.052];
+		if (iron)
+			layers.push({
+				name: "knuckles",
+				mat: "iron",
+				thick: 0.0052,
+				roll: 0.7,
+				edge: (x, y, z) => {
+					const p: P = [x, y, z];
+					const d = sub(p, fist);
+					return Math.min(
+						dot(d, fore.x) - out,
+						0.05 - Math.abs(dot(d, fore.z)),
+						k.arm(p)[0] - wrist - 0.022,
+						on - dot(d, fore.y),
+					);
+				},
+				paint: roundArm(k, (_p, n, o) => {
+					o.wear = 0.35 + 0.5 * smooth(0.4, 0.9, dot(n, fore.y));
+				}),
+			});
+		return handPiece(k, shape, layers);
+	});
 }
 
 function boots(k: Kit, { top, high, flare, trim, sole, iron }: Wear["boot"]): Piece {
@@ -384,7 +412,8 @@ export function dressed(k: Kit, wear: Wear, collar: Field, under: number, carry:
 	const pieces = [
 		bodyPiece(k, layers, { leg: wear.leg, collar, under, want: badge.want }),
 		belt(k, wear.belt),
-		gauntlets(k, wear.gauntlet),
+		gauntlet(k, wear.gauntlet),
+		...hands(k, wear.gauntlet),
 		boots(k, wear.boot),
 	];
 	if (wear.yoke) pieces.push(yoke(k, collar, carry, wear.yoke));

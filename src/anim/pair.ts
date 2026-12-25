@@ -51,9 +51,9 @@ export function posePair(
 		const { pos } = state;
 		const { x, y, z } = shifts?.[i] ?? { x: 0, y: 0, z: 0 };
 		const yaw = state.facing + animators[i].yawed;
-		const { down, levels, level, low } = standOn(ground, state);
-		const held = ground ? heldUp(state, 1, ground, down, low) : 0;
-		return { ...body, x: pos.x + x, y: pos.y - SKIN + down + y, z: pos.z + z, yaw, levels, level, low, held };
+		const { down, levels, level } = standOn(ground, state);
+		const held = ground ? heldUp(state, 1, ground, down) : 0;
+		return { ...body, x: pos.x + x, y: pos.y - SKIN + down + y, z: pos.z + z, yaw, levels, level, down, held };
 	};
 	for (const i of poseOrder(fighters)) {
 		if (limp?.who !== i) animators[i].update(fighters[i], 1, dt, drawn(i), drawn(i === 0 ? 1 : 0));

@@ -57,20 +57,27 @@ function feel(f: Field, x: number, y: number, z: number, h: number): typeof felt
 /** The furthest a point is moved at a time (metres). */
 const STEP = 0.012;
 
-/** A place brought onto the surface, straight along the way given: as far as the field says, and then by how that changed it. */
-function drop(f: Field, p: P, nx: number, ny: number, nz: number, steep = 1): void {
+/** A point this far off the surface once it's been brought onto it (metres) hasn't been: it was in a crack, and went past. */
+const LOST = 0.001;
+
+/**
+ * A place brought onto the surface, straight along the way given: as far as the field says, and then by how that changed it.
+ * Whether it's there.
+ */
+function drop(f: Field, p: P, nx: number, ny: number, nz: number, steep = 1): boolean {
 	const a = f(p[0], p[1], p[2]);
-	if (Math.abs(a) < 2e-5) return;
+	if (Math.abs(a) < 2e-5) return true;
 	const s = clamp(a / steep, -STEP, STEP);
 	p[0] -= nx * s;
 	p[1] -= ny * s;
 	p[2] -= nz * s;
 	const b = f(p[0], p[1], p[2]);
-	if (Math.abs(b) < 5e-5) return;
+	if (Math.abs(b) < 5e-5) return true;
 	const t = clamp(b / clamp((a - b) / s, 0.4, 1.6), -STEP, STEP);
 	p[0] -= nx * t;
 	p[1] -= ny * t;
 	p[2] -= nz * t;
+	return Math.abs(b) < LOST || Math.abs(f(p[0], p[1], p[2])) < LOST;
 }
 
 /** The edges between points, each once, in the order they're come to. */
@@ -285,7 +292,7 @@ export function nets(f: Field, lat: Lattice, want: Field): Skin {
 	return skin;
 }
 
-/** Move a point (`i`: its place in `pos`) by so much along the surface, and back onto it. */
+/** Move a point (`i`: its place in `pos`) by so much along the surface, and back onto it; or leave it, if that loses it. */
 function move(f: Field, s: Skin, i: number, nor: Float64Array, p: P, dx: number, dy: number, dz: number): void {
 	const mid = s.pos[i] === 0;
 	const [nx, ny, nz] = [nor[i] as number, nor[i + 1] as number, nor[i + 2] as number];
@@ -293,7 +300,7 @@ function move(f: Field, s: Skin, i: number, nor: Float64Array, p: P, dx: number,
 	p[0] = mid ? 0 : Math.max(0, (s.pos[i] as number) + dx - nx * off);
 	p[1] = (s.pos[i + 1] as number) + dy - ny * off;
 	p[2] = (s.pos[i + 2] as number) + dz - nz * off;
-	drop(f, p, nx, ny, nz);
+	if (!drop(f, p, nx, ny, nz)) return;
 	s.pos[i] = mid ? 0 : Math.max(0, p[0]);
 	s.pos[i + 1] = p[1];
 	s.pos[i + 2] = p[2];

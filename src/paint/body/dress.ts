@@ -58,6 +58,10 @@ export interface Piece extends Fine {
 	even: number;
 	/** Which bones carry a point, if not as the body's are. */
 	carry?: Carry;
+	/** What's shared out again after that (two lips go two ways: evened out over the skin they'd stick together). */
+	parted?: Carry;
+	/** What's round it, for what shades what, if not the whole body. */
+	around?: Field;
 }
 
 /** A body's skin, both sides of it: a number of each to a point (three, three, two, four, four, four, four), and the triangles in each material. */
@@ -177,12 +181,12 @@ export function dress(piece: Piece, carry: Carry, around: Field, to: Dressed, ms
 		// where the two halves of a chest meet, a dark line would look like a crack in it.)
 		const legs = 0.5 * smooth(0.6, 0.66, p[1]) * smooth(0.88, 0.85, p[1]) * smooth(0.12, 0.07, p[0]);
 		const middle = 0.55 * smooth(0.022, 0.006, p[0]) * smooth(0.93, 0.97, p[1]) * smooth(1.43, 1.39, p[1]);
-		const seen = open(around, p, nor[i] as P);
+		const seen = open(piece.around ?? around, p, nor[i] as P);
 		sky.push(seen + (1 - seen) * Math.max(legs, middle));
 	}
 	lap("sky");
 	const joins = joined(skin);
-	const held4 = carriers(skin.pos, joins, piece.carry ?? carry, piece.even);
+	const held4 = carriers(skin.pos, joins, piece.carry ?? carry, piece.even, piece.parted);
 	lap("bones");
 
 	// The points of each layer, standing off the skin.
@@ -367,6 +371,7 @@ export function carriers(
 	{ start, to }: { start: Int32Array; to: Int32Array },
 	carry: Carry,
 	rounds: number,
+	parted?: Carry,
 ): { bone: Uint8Array; weight: Float32Array } {
 	const n = pos.length / 3;
 	const k = BONES.length;
@@ -389,6 +394,9 @@ export function carriers(
 		}
 		[ws, next] = [next, ws];
 	}
+	if (parted)
+		for (let i = 0; i < n; i++)
+			parted([pos[i * 3] as number, pos[i * 3 + 1] as number, pos[i * 3 + 2] as number], ws.subarray(i * k, i * k + k));
 	const bone = new Uint8Array(n * 4);
 	const weight = new Float32Array(n * 4);
 	for (let i = 0; i < n; i++) {

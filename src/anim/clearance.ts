@@ -1,8 +1,9 @@
 import type { ArenaDef } from "../content/arena";
+import { eachBall, FIST, HAND_BALLS, type Hand, shapeOf, WRIST } from "./hands";
 import type { V } from "./ik";
 import { FOOT, type FootRoom } from "./limbs";
 import type { Pose } from "./pose";
-import { type Joints, type Limb, type Q, rotateBy, solveSkeleton } from "./skeleton";
+import { BODY, type Joints, type Limb, type Q, rotateBy, solveSkeleton } from "./skeleton";
 import { type Lays, Lying } from "./terrain";
 
 /**
@@ -160,9 +161,8 @@ const ESCAPE_WAYS: readonly (readonly [number, number, number])[] = [
 	[0, 0.6, 0],
 ];
 
-/** How many balls a body is, with a few to spare; how big a fist is, by their build (metres); and the left and the right of the middle. */
-const PARTS = 64;
-const FIST = 0.065;
+/** How many balls a body is, with a few to spare; and the left and the right of the middle. */
+const PARTS = 90;
 /** How far behind the middle of their chest what's over the top of their back goes (metres). */
 const BACK = 0.14;
 const SIDES = [1, -1] as const;
@@ -183,6 +183,7 @@ export class Clearance {
 	private readonly parts: Part[] = [];
 	private readonly push: V = { x: 0, y: 0, z: 0 };
 	private readonly world: V = { x: 0, y: 0, z: 0 };
+	private readonly wrist: V = { x: 0, y: 0, z: 0 };
 	/** A point known to be in open space (the body's hips over its feet), to push buried parts back toward. */
 	private readonly open: V = { x: 0, y: 0, z: 0 };
 	private groups: ChunkGroup[] = [];
@@ -232,7 +233,15 @@ export class Clearance {
 	fit(pose: Readonly<Pose>, bulk: number, at: Readonly<Placement>, joints: Joints, shift: V): number {
 		this.setOpen(at);
 		this.refreshMoving();
-		solveSkeleton(pose, bulk, joints, (limb, target) => this.fixLimb(limb, target, bulk, at), this.roomFor(at));
+		this.around(this.open, REACH * at.scale);
+		solveSkeleton(
+			pose,
+			bulk,
+			joints,
+			(limb, target) => this.fixLimb(limb, target, bulk, at),
+			this.roomFor(at),
+			(hand, left, elbow, end, out) => this.fixHand(hand, left, elbow, end, out, bulk, at),
+		);
 		// Start from most of where the body was moved to last time (`shift` as it comes in), not from
 		// scratch: a body squeezed past something is eased back as it comes clear, not snapped back,
 		// and doesn't hop from one side of the thing to the other between frames.
@@ -722,16 +731,52 @@ export class Clearance {
 		const hand = limb === "handL" || limb === "handR";
 		// A fist is a ball; a foot hangs below the ankle, so the ankle keeps its height above the floor.
 		const radius = (hand ? FIST * bulk : 0.08) * at.scale;
-		this.toWorld(target, at, { x: 0, y: 0, z: 0 });
-		if (!this.pushOut(this.world, radius, this.push)) return;
-		// Back into the rig's space (undo the facing and size).
-		const c = Math.cos(at.yaw);
-		const sn = Math.sin(at.yaw);
-		const wx = this.push.x / at.scale;
-		const wz = this.push.z / at.scale;
-		target.x += wx * c - wz * sn;
-		target.y += this.push.y / at.scale;
-		target.z += wx * sn + wz * c;
+		this.toWorld(target, at, NOWHERE);
+		if (!this.pushNear(this.world, radius, this.push)) return;
+		this.toRig(this.push, at);
+		target.x += this.push.x;
+		target.y += this.push.y;
+		target.z += this.push.z;
+	}
+
+	/** An open hand, all of it: how far it has to go to be out of whatever some of it is in (see `FixHand`). */
+	private fixHand(
+		hand: Hand,
+		left: boolean,
+		elbow: Readonly<V>,
+		end: Readonly<V>,
+		out: V,
+		bulk: number,
+		at: Readonly<Placement>,
+	): boolean {
+		let [px, nx, py, ny, pz, nz] = [0, 0, 0, 0, 0, 0];
+		eachBall(hand, left, elbow, end, bulk, (ball, radius) => {
+			this.toWorld(ball, at, NOWHERE);
+			if (!this.pushNear(this.world, radius * at.scale, this.push, this.open)) return;
+			const { x, y, z } = this.push;
+			px = Math.max(px, x);
+			nx = Math.min(nx, x);
+			py = Math.max(py, y);
+			ny = Math.min(ny, y);
+			pz = Math.max(pz, z);
+			nz = Math.min(nz, z);
+		});
+		out.x = px + nx;
+		out.y = py + ny;
+		out.z = pz + nz;
+		if (Math.abs(out.x) + Math.abs(out.y) + Math.abs(out.z) < CLEAR_TOLERANCE) return false;
+		this.toRig(out, at);
+		return true;
+	}
+
+	/** So far in the world, as far in the rig's space (the facing and size undone). */
+	private toRig(way: V, at: Readonly<Placement>): void {
+		const c = Math.cos(at.yaw) / at.scale;
+		const s = Math.sin(at.yaw) / at.scale;
+		const { x, z } = way;
+		way.x = x * c - z * s;
+		way.y /= at.scale;
+		way.z = x * s + z * c;
 	}
 
 	private toWorld(p: Readonly<V>, at: Readonly<Placement>, shift: Readonly<V>): void {
@@ -782,6 +827,9 @@ export class Clearance {
 			off(j.qChest, j.chest, 0.07 * b * s, 0.055, 0.032, 0.093 * b);
 			off(j.qChest, j.chest, 0.1 * b * s, 0.06, -0.03, 0.09 * b);
 			off(j.qChest, j.chest, 0.13 * b * s, 0.15, -0.055, 0.08 * b);
+			// (And where the chest has its shoulders: a yoke, or a hood's mantle, goes with it, and an arm's own joint is drawn
+			// up out of there, or squashed in as a limp body comes down on it.)
+			off(j.qChest, j.chest, BODY.shoulderOut * b * s, BODY.shoulderUp, 0, 0.08 * b);
 		}
 		name = "abs";
 		for (const s of SIDES) off(j.qSpine, j.abs, 0.045 * b * s, 0, 0.004, 0.09 * b);
@@ -795,7 +843,7 @@ export class Clearance {
 		for (const s of ["L", "R"] as const) {
 			const shoulder = s === "L" ? j.shoulderL : j.shoulderR;
 			const elbow = s === "L" ? j.elbowL : j.elbowR;
-			const fist = s === "L" ? j.fistL : j.fistR;
+			const fore = s === "L" ? j.foreL : j.foreR;
 			const hip = s === "L" ? j.hipL : j.hipR;
 			const knee = s === "L" ? j.kneeL : j.kneeR;
 			const ankle = s === "L" ? j.ankleL : j.ankleR;
@@ -803,9 +851,22 @@ export class Clearance {
 			on(shoulder, elbow, 0.36, 0.076 * b);
 			on(shoulder, elbow, 0.7, 0.066 * b);
 			at(elbow, 0.062 * b, `elbow${s}`);
-			on(elbow, fist, 0.3, 0.07 * b);
-			on(elbow, fist, 0.65, 0.058 * b);
-			at(fist, FIST * b, `fist${s}`);
+			on(elbow, fore, 0.3, 0.07 * b);
+			on(elbow, fore, 0.62, 0.05 * b);
+			const hand = j.hands[s === "L" ? 0 : 1];
+			const shape = shapeOf(hand.open);
+			if (shape === "fist") at(fore, FIST * b, `fist${s}`);
+			else {
+				// An open one: its wrist, and from there its palm, fingers and thumb, as it's turned.
+				name = `hand${s}`;
+				const back = (-WRIST * b) / (Math.hypot(fore.x - elbow.x, fore.y - elbow.y, fore.z - elbow.z) || 1);
+				const wrist = this.wrist;
+				wrist.x = fore.x + (fore.x - elbow.x) * back;
+				wrist.y = fore.y + (fore.y - elbow.y) * back;
+				wrist.z = fore.z + (fore.z - elbow.z) * back;
+				for (const [x, y, z, r] of HAND_BALLS[shape])
+					off(hand.turn, wrist, (s === "L" ? x : -x) * b, y * b, z * b, r * b);
+			}
 			at(hip, 0.086 * b, `leg${s}`);
 			on(hip, knee, 0.25, 0.09 * b);
 			on(hip, knee, 0.5, 0.084 * b);

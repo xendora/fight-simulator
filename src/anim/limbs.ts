@@ -1,3 +1,4 @@
+import { type Hand, turnedUp } from "./hands";
 import type { V } from "./ik";
 import type { Joints, Q } from "./skeleton";
 
@@ -31,6 +32,8 @@ const KNEE_HANGS = { x: 0.1, y: 0, z: 1 } as const;
 const PALM_IN = 1.35;
 const FOLDED = 1.5;
 const OUT_STRAIGHT = 0.5;
+/** Half way between as far over as a forearm goes the one way (palm down) and the other (palm up). */
+const OVER = -1.25;
 
 /** A foot off the ground: how far its toes are pointed past square to the shin (degrees), unless a pose says. */
 export const TOES = 24;
@@ -102,8 +105,8 @@ export function turnLimbs(
 	right: Readonly<FootPose> = LIMP,
 	room: FootRoom = onFloor,
 ): void {
-	turnArm(j, 0, j.shoulderL, j.elbowL, j.fistL, 1, j.qArmL, j.qForeL, j.qFistL);
-	turnArm(j, 1, j.shoulderR, j.elbowR, j.fistR, -1, j.qArmR, j.qForeR, j.qFistR);
+	turnArm(j, 0, j.shoulderL, j.elbowL, j.foreL, 1, j.qArmL, j.qForeL, j.qFistL);
+	turnArm(j, 1, j.shoulderR, j.elbowR, j.foreR, -1, j.qArmR, j.qForeR, j.qFistR);
 	turnLeg(j, 2, j.hipL, j.kneeL, j.ankleL, 1, j.qThighL, j.qShinL, j.qFootL, left, room);
 	turnLeg(j, 3, j.hipR, j.kneeR, j.ankleR, -1, j.qThighR, j.qShinR, j.qFootR, right, room);
 }
@@ -125,9 +128,42 @@ function turnArm(
 	along(lower, f, low, 1);
 	mul(j.lowers[which] as Q, undo(j.qChest), lower);
 	// The fist rolls over as the arm goes out: palm in by the chin, palm down at the end of a punch.
-	const a = -PALM_IN * s * smooth((bend - OUT_STRAIGHT) / (FOLDED - OUT_STRAIGHT));
+	let a = -PALM_IN * s * smooth((bend - OUT_STRAIGHT) / (FOLDED - OUT_STRAIGHT));
+	const hand = j.hands[which] as Hand;
+	if (hand.sure > 0) {
+		// With its palm turned a way of its own, the forearm's rolled over so that its wrist only has to bend forward or back:
+		// what goes across it, from the thumb to the little finger, goes across the palm.
+		cross(side, hand.fingers, hand.palm);
+		if (square(side, f)) {
+			cross(toe, f, low);
+			const over = Math.atan2(-(side.x * low.x + side.y * low.y + side.z * low.z), dot(side, toe));
+			a += (OVER * s + short(over - OVER * s) - a) * hand.sure;
+		}
+		if (j.settled) {
+			const most = TURN * j.step;
+			a = hand.rolled + Math.max(-most, Math.min(most, a - hand.rolled));
+		}
+	}
+	hand.rolled = a;
 	rolled(tried, a);
 	mul(fist, lower, tried);
+	if (hand.sure > 0) {
+		turnedUp(hand, side, toe);
+		axes(flat, side, toe);
+		between(hand.turn, fist, flat, hand.sure);
+	} else for (let i = 0; i < 4; i++) hand.turn[i] = fist[i] as number;
+}
+
+/** An angle (radians) as the short way round. */
+const short = (a: number) => a - Math.PI * 2 * Math.round(a / (Math.PI * 2));
+
+const dot = (a: Readonly<V>, b: Readonly<V>) => a.x * b.x + a.y * b.y + a.z * b.z;
+
+/** `o` may be neither. */
+function cross(o: V, a: Readonly<V>, b: Readonly<V>): void {
+	o.x = a.y * b.z - a.z * b.y;
+	o.y = a.z * b.x - a.x * b.z;
+	o.z = a.x * b.y - a.y * b.x;
 }
 
 function turnLeg(
