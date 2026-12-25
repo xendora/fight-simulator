@@ -2874,7 +2874,7 @@ body.look-plain .hud-card .coach {
 	margin: 4px 0;
 }
 
-.menu-greet .today b {
+.menu-greet :is(.today, .block) b {
 	color: #ffd34d;
 	text-transform: uppercase;
 	letter-spacing: 1px;
@@ -3048,6 +3048,7 @@ body.look-plain .menu-note.warn {
 }
 
 .menu table.ladder small {
+	font-size: 14px;
 	color: #9aa3ad;
 	text-transform: uppercase;
 	letter-spacing: 1px;
@@ -3174,6 +3175,11 @@ body.look-plain .menu-note.warn {
 .menu .result td.num {
 	text-align: right;
 	font-variant-numeric: tabular-nums;
+}
+
+/* (A line on how it stands isn't one of the rounds under it.) */
+.menu .result .menu-note + table {
+	margin-top: 8px;
 }
 
 /*
@@ -3497,7 +3503,7 @@ body.look-plain .hud-lesson .hint {
 }
 
 body.look-plain .hud-trial .keys,
-body.look-plain .menu-greet .today b,
+body.look-plain .menu-greet :is(.today, .block) b,
 body.look-plain .menu .result .score,
 body.look-plain .menu .medal.m3 {
 	color: var(--accent);
@@ -3848,6 +3854,724 @@ body.look-plain .menu[data-screen="title"] .menu-hint {
 
 	body .menu .seat .seat-ready {
 		padding-inline: 12px;
+	}
+}
+
+/*
+ * The block (src/ui/blockScreen.ts): a picture of it from above (src/ui/blockMap.ts), a flag over each of its places, and
+ * beside it, or under it where there isn't the width, what there is to know of the one that's picked.
+ */
+.the-block {
+	display: grid;
+	grid-template-areas: "head" "next" "map" "card" "also";
+	gap: 0 24px;
+
+	& > h2 {
+		grid-area: head;
+	}
+
+	& > .block-next {
+		grid-area: next;
+		margin: 0 0 12px;
+		font:
+			600 19px / 1.35 ui-sans-serif,
+			system-ui,
+			sans-serif;
+		color: #ffd34d;
+	}
+
+	& > .block-where {
+		grid-area: map;
+		position: relative;
+		align-self: start;
+	}
+
+	& > .block-card {
+		grid-area: card;
+		min-width: 0;
+		margin-top: 12px;
+	}
+
+	& > .block-also {
+		grid-area: also;
+		margin: 12px 0 0;
+	}
+}
+
+:where(.wide-800) {
+	body .menu-panel.block {
+		width: min(1110px, 96 * var(--vw));
+	}
+
+	/* (The map's as big as leaves nothing on the screen to scroll to, in a window of the usual shape.) */
+	.the-block {
+		grid-template:
+			"head head"
+			"next next"
+			"map card" 1fr
+			"also also"
+			/ min(60%, (96 * var(--vh) - 232px) * 1.365) minmax(0, 1fr);
+	}
+
+	.the-block > .block-card {
+		margin-top: 0;
+	}
+}
+
+/* (Its buttons are more than most screens have, and in one row wherever there's any room for them.) */
+body .menu .menu-panel.block nav button {
+	letter-spacing: 0.06em;
+}
+
+/* (Little height: the map has all there is of it, and stays while what's beside it is read, which alone fades out.) */
+:where(.short-590) {
+	body .menu-panel.block {
+		--map: min(58 * var(--vw), (96 * var(--vh) - 78px) * 1.365);
+		width: min(1110px, 96 * var(--vw));
+	}
+
+	body .menu-panel.block .menu-body.more {
+		mask:
+			linear-gradient(#000, #000) left / calc(var(--pad) + var(--map) + 8px) 100% no-repeat,
+			linear-gradient(#000 calc(100% - 36px), transparent) right / calc(100% - var(--pad) - var(--map) - 8px) 100%
+			no-repeat;
+	}
+
+	body .menu .menu-panel.block nav button {
+		padding-inline: 12px;
+		font-size: 16px;
+		letter-spacing: 0.04em;
+	}
+
+	.the-block {
+		grid-template:
+			"map head"
+			"map next"
+			"map card" 1fr
+			"map also"
+			/ var(--map) minmax(0, 1fr);
+		column-gap: 16px;
+	}
+
+	.the-block > .block-where {
+		position: sticky;
+		top: 0;
+	}
+
+	.the-block > .block-next {
+		margin-bottom: 8px;
+		font-size: 15px;
+	}
+
+	.the-block > .block-card {
+		margin-top: 0;
+	}
+
+	.the-block .block-card h3 {
+		font-size: 20px;
+	}
+}
+
+:where(.thin-720) body .menu .menu-panel.block nav button {
+	padding-inline: 10px;
+	font-size: 15px;
+	letter-spacing: 0.02em;
+}
+
+:where(.thin-480) {
+	body .menu-panel.block {
+		--pad: 14px;
+	}
+
+	body .menu-panel.block .menu-body.more {
+		mask: linear-gradient(#000 calc(100% - 36px), transparent);
+	}
+
+	body .menu .menu-panel.block nav button {
+		padding-inline: 14px;
+		font-size: 16px;
+		letter-spacing: 0.04em;
+	}
+
+	.the-block {
+		grid-template: "head" "next" "map" "card" "also" / minmax(0, 1fr);
+	}
+
+	.the-block > .block-next {
+		font-size: 17px;
+	}
+
+	.the-block > .block-where {
+		position: relative;
+	}
+
+	.the-block > .block-card {
+		margin-top: 12px;
+	}
+}
+
+/* A place: a plate over it, with the flag of whoever has it, on a stem that ends where it is. */
+body .menu button.spot {
+	--in: 5px;
+	position: absolute;
+	display: grid;
+	grid-template: "flag name" auto "flag who" auto / auto auto;
+	align-content: center;
+	column-gap: 5px;
+	min-height: 44px;
+	padding: 3px 8px 3px var(--in);
+	font:
+		600 13px / 1.2 ui-sans-serif,
+		system-ui,
+		sans-serif;
+	letter-spacing: 0;
+	text-align: left;
+	text-transform: none;
+	white-space: nowrap;
+	color: #fff;
+	background: rgb(16 19 26 / 92%);
+	border: 2px solid #000;
+	border-radius: 4px;
+	box-shadow: none;
+	transform: translate(-50%, calc(-100% - 7px));
+	transition: none;
+
+	&::after {
+		content: "";
+		position: absolute;
+		top: 100%;
+		left: calc(50% - 1px);
+		width: 2px;
+		height: 9px;
+		background: #000;
+	}
+
+	& > .flag {
+		grid-area: flag;
+		align-self: center;
+		width: 22px;
+		height: 25px;
+	}
+
+	& > .spot-name {
+		grid-area: name;
+		align-self: end;
+	}
+
+	& > .spot-who {
+		grid-area: who;
+		align-self: start;
+		font-size: 12px;
+		font-weight: 400;
+		color: #c9d1d9;
+	}
+
+	&.mine > .spot-who {
+		color: #ffd34d;
+	}
+
+	& > .spot-tags {
+		position: absolute;
+		right: -4px;
+		bottom: calc(100% - 4px);
+		display: flex;
+		gap: 3px;
+	}
+
+	& > .spot-tags > i {
+		padding: 1px 6px;
+		font-size: 12px;
+		font-style: normal;
+		font-weight: 700;
+		line-height: 1.25;
+		color: #111;
+		background: #ffd34d;
+		border-radius: 3px;
+	}
+}
+
+body .menu button.spot.shut > :is(.flag, .spot-name) {
+	opacity: 0.62;
+}
+
+/* (A tag stands up over its plate's corner, and maybe over the foot of the next.) */
+body .menu button.spot:has(> .spot-tags) {
+	z-index: 1;
+}
+
+/* (The one that's picked; and whichever the keys are on.) */
+body .menu button.spot.on {
+	z-index: 2;
+	border-color: #ffd34d;
+
+	&::after {
+		background: #ffd34d;
+	}
+}
+
+body .menu button.spot:is(:hover, :focus-visible) {
+	z-index: 3;
+	padding-left: var(--in);
+	color: #111;
+	background: #ffd34d;
+	transform: translate(-50%, calc(-100% - 7px));
+
+	& > .spot-who {
+		color: #111;
+	}
+}
+
+/* (A phone held upright has just the room for all nine.) */
+:where(.thin-480) body .menu button.spot {
+	--in: 4px;
+	column-gap: 4px;
+	padding-right: 6px;
+}
+
+:where(.wide-1160) body .menu button.spot {
+	--in: 7px;
+	padding-block: 5px;
+	padding-right: 11px;
+	font-size: 16px;
+	column-gap: 7px;
+
+	& > .flag {
+		width: 28px;
+		height: 32px;
+	}
+
+	& :is(.spot-who, .spot-tags > i) {
+		font-size: 14px;
+	}
+}
+
+.flag {
+	flex: none;
+	overflow: visible;
+
+	& > .pole {
+		fill: none;
+		stroke: #b9bdb8;
+		stroke-width: 2px;
+		stroke-linecap: round;
+	}
+
+	& > .cloth {
+		fill: var(--c);
+		stroke: rgb(0 0 0 / 55%);
+		stroke-width: 1px;
+	}
+
+	& > .band {
+		fill: var(--a);
+	}
+}
+
+/* What there is to know of the place that's picked. */
+.block-card {
+	font:
+		15px / 1.45 ui-sans-serif,
+		system-ui,
+		sans-serif;
+
+	& h3 {
+		display: flex;
+		gap: 10px;
+		align-items: center;
+		margin: 0 0 6px;
+		font:
+			bold 24px / 1.15 "Arial Black",
+			Impact,
+			system-ui,
+			sans-serif;
+		letter-spacing: 1px;
+	}
+
+	& h3 > .flag {
+		width: 28px;
+		height: 32px;
+	}
+
+	& p {
+		margin: 0 0 8px;
+	}
+
+	& .block-line {
+		color: #c9d1d9;
+	}
+
+	& .block-today {
+		padding-left: 10px;
+		border-left: 3px solid #ffd34d;
+	}
+
+	& dl {
+		display: grid;
+		grid-template-columns: auto minmax(0, 1fr);
+		gap: 2px 14px;
+		margin: 0 0 10px;
+
+		& > div {
+			display: contents;
+		}
+	}
+
+	& dt {
+		color: #c9d1d9;
+	}
+
+	& dd {
+		margin: 0;
+	}
+
+	& dd .medal + .medal {
+		margin-left: 8px;
+	}
+}
+
+.block-as {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 6px 10px;
+	align-items: center;
+}
+
+body .menu .block-as button {
+	padding: 4px 10px;
+	font-size: 15px;
+	letter-spacing: 0.04em;
+}
+
+.menu .block-as .levels {
+	flex-wrap: wrap;
+	gap: 6px;
+}
+
+/* (Survival: where it's spent.) */
+.menu .nights {
+	margin: 14px 0;
+
+	& .levels {
+		flex-wrap: wrap;
+		gap: 6px;
+		margin-bottom: 8px;
+	}
+
+	& p {
+		margin: 0;
+	}
+}
+
+body .menu .nights button {
+	padding: 5px 12px;
+	font-size: 16px;
+	letter-spacing: 0.06em;
+}
+
+body.look-plain .the-block > .block-next {
+	font-family: var(--text);
+	font-weight: 500;
+	color: var(--ink);
+}
+
+body.look-plain .menu button.spot {
+	font-family: var(--text);
+	color: var(--ink);
+	background: rgb(17 19 20 / 92%);
+	border: 1px solid rgb(230 230 224 / 30%);
+	border-radius: 2px;
+
+	&::after {
+		background: rgb(230 230 224 / 55%);
+	}
+
+	& > .spot-who {
+		color: var(--dim);
+	}
+
+	&.mine > .spot-who {
+		color: var(--accent);
+	}
+
+	& > .spot-tags > i {
+		background: var(--accent);
+		border-radius: 1px;
+	}
+
+	&.on {
+		border-color: var(--accent);
+		box-shadow: 0 0 0 1px var(--accent);
+
+		&::after {
+			background: var(--accent);
+		}
+	}
+
+	&:is(:hover, :focus-visible) {
+		padding-left: var(--in);
+		color: #14110a;
+		background: var(--ink);
+		border-color: var(--ink);
+
+		& > .spot-who {
+			color: #14110a;
+		}
+	}
+}
+
+body.look-plain .block-card {
+	font-family: var(--text);
+
+	& h3 {
+		font-family: var(--head);
+		font-weight: 400;
+		letter-spacing: 0.1em;
+	}
+
+	& :is(.block-line, dt) {
+		color: var(--dim);
+	}
+
+	& .block-today {
+		border-color: var(--accent);
+	}
+}
+
+/*
+ * The picture itself: everything in it in flat colours, worn in the plain look, bright and inked round in the comic one.
+ */
+.block-map {
+	--ground: #33373a;
+	--walk: #585d60;
+	--square: #6b6961;
+	--paint: #c3c8c6;
+	--ochre: #c39c49;
+	--shade: rgb(0 0 0 / 34%);
+	--pane: #161b1e;
+	--felt: #3f4447;
+	display: block;
+	width: 100%;
+	height: auto;
+	border: 1px solid rgb(0 0 0 / 60%);
+	stroke-linejoin: round;
+
+	& .sky {
+		fill: #23282b;
+	}
+
+	& .far {
+		fill: #31373a;
+	}
+
+	& .road {
+		fill: var(--ground);
+	}
+
+	& .walk {
+		fill: var(--walk);
+	}
+
+	& .plaza {
+		fill: var(--square);
+	}
+
+	& .white {
+		fill: var(--paint);
+		fill-rule: evenodd;
+		opacity: 0.55;
+	}
+
+	& .ochre {
+		fill: var(--ochre);
+		fill-rule: evenodd;
+		opacity: 0.75;
+	}
+
+	& :is(.shade, .under) {
+		fill: var(--shade);
+	}
+
+	& .wall-face {
+		fill: #474c4f;
+	}
+
+	& .wall-top {
+		fill: #7d8283;
+	}
+
+	& g {
+		--wall: #7d4b38;
+		--rim: #a39b8a;
+	}
+
+	& .front {
+		fill: var(--wall);
+	}
+
+	& :is(.coping, .posts) {
+		fill: var(--rim);
+	}
+
+	& .roof {
+		fill: var(--felt);
+	}
+
+	& .panes {
+		fill: var(--pane);
+	}
+
+	& .door {
+		fill: #1d2326;
+	}
+
+	& .skylight {
+		fill: #7d98a3;
+	}
+
+	& .stood {
+		fill: #5f676a;
+	}
+
+	& .lid {
+		fill: #8a9295;
+	}
+
+	& .stood.is-tank {
+		fill: #70533a;
+	}
+
+	& .lid.is-tank {
+		fill: #94714f;
+	}
+
+	& .post {
+		fill: #15181a;
+	}
+
+	& .light {
+		fill: #ffe2a3;
+	}
+
+	& .body {
+		filter: saturate(0.7) brightness(0.9);
+	}
+
+	& .cabin {
+		fill: #1a1e21;
+	}
+
+	& .of-concrete {
+		--wall: #92948f;
+		--rim: #b8b3a6;
+	}
+
+	& .of-stucco {
+		--wall: #c2b089;
+		--rim: #d2c9b1;
+	}
+
+	& .of-glass {
+		--wall: #53666f;
+		--rim: #7d8a8f;
+		--pane: #26404d;
+	}
+
+	& .of-steel {
+		--wall: #2f6a4d;
+		--rim: #3f8763;
+		--felt: #31694d;
+	}
+
+	& :is([data-of="Apartments"], [data-of="Bookshop"]) {
+		--wall: #985c3f;
+		--rim: #b3ab9a;
+	}
+
+	& [data-of="Warehouse"] {
+		--wall: #6d463c;
+	}
+
+	& [data-of="Hotel"] {
+		--wall: #5e564b;
+		--rim: #8d8474;
+		--pane: #2f2a22;
+	}
+
+	& [data-of="Bus shelter"] {
+		--wall: #556462;
+		--rim: #6d7e7b;
+		--felt: #525f5d;
+	}
+
+	& [data-of="Petrol station"] {
+		--wall: #cbc7b8;
+		--rim: #dcd8ca;
+		--felt: #a09d92;
+	}
+}
+
+body.look-comic .block-map {
+	--ground: #5b5f64;
+	--walk: #a9adb1;
+	--square: #cbbf9f;
+	--paint: #fff;
+	--ochre: #ffd34d;
+	--shade: rgb(0 0 0 / 28%);
+	--pane: #27405c;
+	--felt: #757b82;
+	border: 3px solid #000;
+
+	& .sky {
+		fill: #8fc3e6;
+	}
+
+	& .far {
+		fill: #6d93ad;
+	}
+
+	& :is(.front, .coping, .wall-top, .body) {
+		stroke: #000;
+		stroke-width: 0.13px;
+	}
+
+	& .body {
+		filter: none;
+	}
+
+	& .wall-top {
+		fill: #9aa0a6;
+	}
+
+	& g {
+		--wall: #b0563f;
+		--rim: #e0d6c0;
+	}
+
+	& .of-concrete {
+		--wall: #a9adb1;
+		--rim: #d3d6d9;
+	}
+
+	& .of-stucco {
+		--wall: #e6cf9f;
+		--rim: #f4e6c6;
+	}
+
+	& .of-glass {
+		--wall: #7f9fb4;
+		--rim: #b4c8d4;
+		--pane: #2f5d82;
+	}
+
+	& .of-steel {
+		--wall: #1f8a5b;
+		--rim: #2aa872;
+		--felt: #2aa872;
+	}
+
+	& :is([data-of="Apartments"], [data-of="Bookshop"]) {
+		--wall: #c9683f;
+		--rim: #eadfc6;
 	}
 }
 

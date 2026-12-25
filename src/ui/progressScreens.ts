@@ -1,5 +1,6 @@
 import type { App, OwnKind } from "../app";
 import { DIFFICULTIES } from "../content/ai";
+import { HOME, PLACES, placeBy, placeOfTheirs, TOLD } from "../content/block";
 import { CHALLENGES, goalText, MEDALS } from "../content/challenges";
 import { adviceOn, CAUSES, mostly } from "../content/coach";
 import { type FighterDef, heroes } from "../content/fighters";
@@ -14,11 +15,12 @@ import { SITUATIONS } from "../content/situations";
 import { suitsFor, wearing } from "../content/suits";
 import { waveOf } from "../content/survival";
 import { withKeys } from "../input/keyboard";
+import { isHeld, nextUp, placeRecord } from "../progress/block";
 import { beatenBy } from "../progress/coach";
 import { recentDays } from "../progress/daily";
 import { GOAL_KINDS, goalWords } from "../progress/goals";
 import type { Keeper } from "../progress/keeper";
-import { earnedSuits, meets, nextSuit, progressToward, streak } from "../progress/profile";
+import { earnedSuits, type FightNews, meets, nextSuit, progressToward, streak } from "../progress/profile";
 import { isKept, stringById } from "../progress/tally";
 import { TRIALS, trialsFor } from "../progress/trial";
 import { look } from "../render/look";
@@ -67,7 +69,7 @@ export function said(note: string, byHand = ""): string {
 	return note ? `<p class="menu-note" data-said><b>${esc(note)}</b></p>${text}` : "";
 }
 
-/** What the title screen says to someone coming back: today's fight, the run of days, the next suit. */
+/** What the title screen says to someone coming back: today's fight, what's next on the block, the run of days, the next suit. */
 export function titleGreeting(keeper: Keeper): string {
 	const p = keeper.profile;
 	const d = keeper.daily;
@@ -78,6 +80,7 @@ export function titleGreeting(keeper: Keeper): string {
 		`<p class="today"><b>Today's fight</b> ${hero} against ${d.opponent.name} · ${d.twist.name}${
 			today ? ` · your best today ${points(today.best)}` : ""
 		}</p>`,
+		`<p class="block"><b>The block</b> ${nextUp(p, null).brief}</p>`,
 	];
 	if (s.days > 1) lines.push(`<p>${s.days} days of fights in a row${s.today ? "" : ": keep it going today"}</p>`);
 	const next = nextSuit(p);
@@ -162,12 +165,27 @@ export function ladderScreen(app: App, keeper: Keeper, hero: number, btn: Btn): 
 		${rival}
 		<p class="menu-note">${p.ladder.runs > 0 ? `Best: ${p.ladder.best} of ${ROSTER.length} beaten · best run ${points(p.ladder.bestScore)} · ${p.ladder.cleared} cleared` : "Not climbed yet."}</p>`,
 		`<div class="levels">${app.fighterDefs.map(card).join("")}</div>
-		<nav class="row">${btn("Start the climb", "startLadder", { first: true, row: "go" })}${btn("Back", "title", { row: "go" })}</nav>`,
+		<nav class="row">${btn("Start the climb", "startLadder", { first: true, row: "go" })}${btn("Back", "block", { row: "go" })}</nav>`,
 	);
 }
 
-/** Survival: what it is, the best the player has lasted, and the first few waves. */
-export function survivalScreen(app: App, keeper: Keeper, hero: number, btn: Btn): string {
+/** Where a night of survival is spent (`night`, by name): any of the player's own places on the block, home first. */
+function nightRow(keeper: Keeper, night: string, btn: Btn): string {
+	const p = keeper.profile;
+	const own = [HOME, ...PLACES.filter((x) => x !== HOME && isHeld(p, x))];
+	if (own.length === 1)
+		return `<section class="nights"><p class="menu-note">It's spent at the ${HOME.by}, which is home. Any other place you take on the block will do as well.</p></section>`;
+	const { waves } = placeRecord(p, placeBy(night) ?? HOME);
+	const best = waves > 0 ? `Your best at the ${night}: ${waves} ${waves === 1 ? "wave" : "waves"}.` : "";
+	// (With nothing tried anywhere, the foot of the screen says so.)
+	const none = p.survival.runs > 0 ? `Not tried yet at the ${night}.` : "";
+	return `<section class="nights"><h2>Where</h2><div class="levels">${own
+		.map(({ by }) => btn(by, "night", { arg: by, on: by === night, row: "night" }))
+		.join("")}</div><p class="menu-note">${best || none}</p></section>`;
+}
+
+/** Survival: what it is, where it's spent, the best the player has lasted, and the first few waves. */
+export function survivalScreen(app: App, keeper: Keeper, hero: number, night: string, btn: Btn): string {
 	const s = keeper.profile.survival;
 	const rows = ROSTER.map((_, i) => {
 		const w = waveOf(i + 1);
@@ -178,10 +196,11 @@ export function survivalScreen(app: App, keeper: Keeper, hero: number, btn: Btn)
 	return panel(
 		`<h2>Survival</h2>
 		<p class="menu-note">One fight after another, for as long as you last. Each wave is one of the ladder's opponents, and they bring their shades: shadows that rise behind them and run at you, and land blows of their own. Your health carries over, with half a bar given back after each wave. After the last of them they come round again, harder.</p>
+		${nightRow(keeper, night, btn)}
 		<table class="ladder">${rows}</table>
 		<p class="menu-note">${s.runs > 0 ? `Best: ${s.best} ${s.best === 1 ? "wave" : "waves"} · best run ${points(s.bestScore)} · ${s.felled.toLocaleString("en")} shades put down` : "Not tried yet."}</p>`,
 		`<div class="levels">${app.fighterDefs.map(card).join("")}</div>
-		<nav class="row">${btn("Start", "startSurvival", { first: true, row: "go" })}${btn("Back", "title", { row: "go" })}</nav>`,
+		<nav class="row">${btn("Start", "startSurvival", { first: true, row: "go" })}${btn("Back", "block", { row: "go" })}</nav>`,
 	);
 }
 
@@ -438,6 +457,31 @@ export function drilledScreen(app: App, btn: Btn): string {
 	);
 }
 
+/** What the match changed on the block (whose place is whose, whatever kind of fight it was), a line each. */
+function onTheBlock(news: Readonly<FightNews>): string[] {
+	const lines: string[] = [];
+	const say = (line: string) => lines.push(`<li class="new">${line}</li>`);
+	for (const id of news.beaten) {
+		const who = opponentById(id);
+		const at = who && placeOfTheirs(who);
+		if (at) say(TOLD.taken(at, who));
+	}
+	if (news.block.opened) say(TOLD.opens);
+	if (news.block.whole) say(TOLD.whole);
+	const { held } = news.block;
+	const heldAt = held && placeBy(held.place);
+	if (heldAt) say(TOLD.held(heldAt, held.level));
+	return lines;
+}
+
+/** A fight for a place that wasn't won: whose it is, all the same. */
+function notWon(app: App, keeper: Keeper): string {
+	const at = app.kind === "match" ? placeBy(app.forPlace ?? "") : undefined;
+	if (!at?.owner || app.match?.winner === 0) return "";
+	const whose = isHeld(keeper.profile, at) ? TOLD.still(at) : TOLD.kept(at, at.owner);
+	return `<p class="menu-note">${whose}.</p>`;
+}
+
 /** What the match earned, for the result screen (score, records, medals, suits, today's fight, the ladder). */
 export function resultExtras(app: App, keeper: Keeper, btn: Btn): { body: string; nav: string } {
 	const last = keeper.last;
@@ -445,13 +489,9 @@ export function resultExtras(app: App, keeper: Keeper, btn: Btn): { body: string
 	if (!last || !m || app.mode !== "match") return { body: "", nav: "" };
 	const rec = last.record;
 	const best = Math.max(0, ...rec.rounds.map((r) => r.bestRank));
-	const lines: string[] = [];
+	const lines = onTheBlock(last.news);
 	const goals = last.news.goals.map((g) => g.goal);
 	const pays = `${points(GOALS.pays)} points of mastery`;
-	for (const id of last.news.beaten) {
-		const who = opponentById(id)?.name;
-		if (who) lines.push(`<li class="new">Beaten · ${who}: from now on you can meet them in a match, too</li>`);
-	}
 	for (const g of goals) lines.push(`<li class="new">Goal done · ${goalWords(g, keysOf)} · ${pays}</li>`);
 	for (const r of last.news.records) lines.push(`<li class="new">New best · ${r}</li>`);
 	for (const md of last.news.medals) {
@@ -472,7 +512,7 @@ export function resultExtras(app: App, keeper: Keeper, btn: Btn): { body: string
 		if (kind === "technique") lines.push(`<li>First time · ${MOVES[what as MoveId]?.name ?? what}</li>`);
 		else lines.push(`<li>First time · the whole of ${keysOf(stringById(what ?? "")?.inputs ?? "")}</li>`);
 	}
-	let extra = "";
+	let extra = notWon(app, keeper);
 	let nav = "";
 	if (last.day) {
 		extra += `<p class="menu-note">${last.day.first ? "Your first try today: it's the one that's kept." : last.day.best ? "Your best today." : ""}</p>
@@ -499,7 +539,10 @@ export function resultExtras(app: App, keeper: Keeper, btn: Btn): { body: string
 			extra += `<p class="menu-note">Next: <b>${next.opponent.name}</b>, with ${next.shades} shades. You go in with ${Math.round(lasting.health * 100)}% of your health.</p>`;
 		}
 	}
-	if (last.rival) extra += `<p class="menu-note">${RIVAL.name} has met you ${last.rival.met} times. She remembers.</p>`;
+	if (last.rival) {
+		const { met } = last.rival;
+		extra += `<p class="menu-note">${RIVAL.name} has met you ${met === 1 ? "once" : `${met} times`}. She remembers.</p>`;
+	}
 	if (!keeper.saved) {
 		extra += `<p class="menu-note warn">${unkept(keeper)} The save code has all of it: copy it, and it can be loaded again from Records.</p>`;
 		nav += btn("Copy save code", "copyCode", { row: "go" });

@@ -90,6 +90,7 @@ test("today's fight: one round, scored, kept, and ready to share", async ({ page
 });
 
 test("the ladder: beat the first opponent and the next one is offered", async ({ page }) => {
+	await page.getByRole("button", { name: "The block" }).click();
 	await page.getByRole("button", { name: "Ladder" }).click();
 	await expect(page.getByRole("heading", { name: "The ladder" })).toBeVisible();
 	await page.getByRole("button", { name: "Start the climb" }).click();
@@ -284,11 +285,12 @@ test("a named opponent, once beaten, is met again in three presses, where and in
 	await quit();
 
 	// The first of them beaten, on the ladder, where nothing the player has set counts.
+	await press("The block");
 	await press("Ladder");
 	await press("Start the climb");
 	expect(await on("Tinder")).toEqual([1, "day", 1]);
 	await winRound(page);
-	await expect(menu).toContainText("Beaten · Tinder");
+	await expect(menu).toContainText("Beaten · Tinder: the Newsstand is yours");
 	await press("Title");
 	await press("Quit to title");
 
@@ -317,6 +319,7 @@ test("a lost ladder fight can't be undone, and giving one up ends the climb", as
 	const climb = async () => {
 		await page.waitForFunction(() => window.__fight?.app.kind === "ladder" && window.__fight.app.match !== null);
 	};
+	await page.getByRole("button", { name: "The block" }).click();
 	await page.getByRole("button", { name: "Ladder" }).click();
 	await page.getByRole("button", { name: "Start the climb" }).click();
 	await climb();
@@ -345,6 +348,7 @@ test("a lost ladder fight can't be undone, and giving one up ends the climb", as
 });
 
 test("a survival run given up is asked about first, and kept; and one left between waves is too", async ({ page }) => {
+	await page.getByRole("button", { name: "The block" }).click();
 	await page.getByRole("button", { name: "Survival" }).click();
 	await page.getByRole("button", { name: "Start", exact: true }).click();
 	await page.waitForFunction(() => window.__fight?.app.kind === "survival" && window.__fight.app.match !== null);

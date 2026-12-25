@@ -245,6 +245,7 @@ describe("what a clip is called", () => {
 		expect(clipTagline(of({ kind: "ladder", ladder: ladder(6) }), 2)).toBe("Ladder, rung 7 · Round 2");
 		const survival = {
 			hero: 1 as const,
+			place: "Kiosk",
 			wave: waveOf(4),
 			score: 0,
 			health: 0.5,

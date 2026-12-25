@@ -50,7 +50,9 @@ export async function byHand(page: Page, posed = false): Promise<void> {
 		app.view.render = (sim, alpha, dt, realDt) => {
 			if (posed) render(sim, alpha, dt, realDt, false, false, false);
 		};
-		let now = performance.now();
+		// (Always from the same time, and a later one than any page has been up for. How long a frame was goes by it to the
+		// last bit, and by the clock on the wall a round's first blow was now and then allowed a tick later: another fight.)
+		let now = 1_000_000;
 		const lab: Frames = {
 			frames: async (n) => {
 				for (let i = 0; i < n; i++) {

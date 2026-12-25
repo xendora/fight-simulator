@@ -7,6 +7,7 @@ import { SUITS, type Suit, type SuitUnlock } from "../content/suits";
 import { PLAIN_TERMS } from "../content/terms";
 import { MATCH } from "../match";
 import type { HabitsSnapshot } from "../sim/ai/fighterAI";
+import { type BlockNews, type PlaceRecord, playPlaces, readPlaces } from "./block";
 import { type Goals, type GoalUp, goalsNow, playGoals } from "./goals";
 import { readSetting, type Store, writeSetting } from "./settings";
 import type { RoundStats } from "./tally";
@@ -94,8 +95,13 @@ export interface Profile {
 	/** The suit each hero wears (by id). */
 	suits: Record<string, string>;
 	ladder: { runs: number; best: number; bestScore: number; cleared: number };
-	/** The named opponents they've beaten, in any fight (by id): these they can choose to meet again. */
+	/**
+	 * The named opponents they've beaten, in any fight (by id): these they can choose to meet again, and each one's place
+	 * on the block is the player's (see `BLOCK`).
+	 */
 	beaten: string[];
+	/** What's been done at each place on the block, by its name. */
+	places: Record<string, PlaceRecord>;
 	/** Survival: runs, the most waves won in one, its best score, and all the waves won and shades put down. */
 	survival: { runs: number; best: number; bestScore: number; waves: number; felled: number };
 	/** The rival's file on the player: their habits as last seen, and how often they've met and the player won. */
@@ -151,6 +157,7 @@ export function blankProfile(): Profile {
 		suits: {},
 		ladder: { runs: 0, best: 0, bestScore: 0, cleared: 0 },
 		beaten: [],
+		places: {},
 		survival: { runs: 0, best: 0, bestScore: 0, waves: 0, felled: 0 },
 		rival: { habits: null, met: 0, beaten: 0 },
 		mastery: {},
@@ -218,6 +225,7 @@ export function readProfile(text: string | null): Profile {
 		// (The rival's file is all numbers or nothing.)
 		if (!isObj(p.rival.habits)) p.rival.habits = null;
 		if (!isObj(raw) || !("beaten" in raw)) p.beaten = beatenBefore(p);
+		p.places = readPlaces(p.places);
 		p.v = PROFILE_VERSION;
 		return p;
 	} catch {
@@ -325,6 +333,8 @@ export interface FightRecord {
 	 */
 	bent?: boolean;
 	rounds: readonly RoundStats[];
+	/** Where each of them was fought (by its name among the `STARTS`). */
+	places?: readonly string[];
 	won: boolean;
 	/** The fight's score (its rounds', added). */
 	score: number;
@@ -346,8 +356,10 @@ export interface FightNews {
 	feats: { id: string; tier: number }[];
 	/** Goals of their own done in it (each has paid: see `playGoals`). */
 	goals: GoalUp[];
-	/** Named opponents beaten for the first time (by id). */
+	/** Named opponents beaten for the first time (by id): each one's place on the block is the player's from here on. */
 	beaten: string[];
+	/** What else changed there. */
+	block: BlockNews;
 }
 
 /** What one fight changed and the next one after it, told together (of a thing bettered in both, the later). */
@@ -364,6 +376,11 @@ export function bothNews(first: FightNews, then: FightNews): FightNews {
 		feats: [...first.feats.filter((f) => !then.feats.some((x) => x.id === f.id)), ...then.feats],
 		goals: [...first.goals, ...then.goals],
 		beaten: [...first.beaten, ...then.beaten],
+		block: {
+			opened: first.block.opened || then.block.opened,
+			whole: first.block.whole || then.block.whole,
+			held: then.block.held ?? first.block.held,
+		},
 	};
 }
 
@@ -378,7 +395,16 @@ const addAll = (to: string[], from: readonly string[], firsts?: string[], label 
 /** Fold a finished fight into the profile (in place) and say what it changed. */
 export function recordFight(p: Profile, f: FightRecord, today: string): FightNews {
 	const before = earnedSuits(p);
-	const news: FightNews = { records: [], medals: [], suits: [], firsts: [], feats: [], goals: [], beaten: [] };
+	const news: FightNews = {
+		records: [],
+		medals: [],
+		suits: [],
+		firsts: [],
+		feats: [],
+		goals: [],
+		beaten: [],
+		block: { opened: false, whole: false, held: null },
+	};
 	// (Their goals as they were going into it: some are set by the records this is about to change.)
 	p.goals.now = goalsNow(p);
 	const r = p.records;
@@ -390,6 +416,7 @@ export function recordFight(p: Profile, f: FightRecord, today: string): FightNew
 	p.fights++;
 	if (f.won) p.wins++;
 	if (f.won && f.foe) addAll(p.beaten, [f.foe], news.beaten);
+	news.block = playPlaces(p, f, news.beaten.length > 0);
 	if (f.kind === "match" && !f.bent) {
 		const k = `${f.hero}:${f.level}`;
 		const h = p.byHero[k] ?? { played: 0, won: 0 };

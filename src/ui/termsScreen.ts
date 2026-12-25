@@ -19,7 +19,7 @@ import { type Btn, panel } from "./progressScreens";
 export function namedRow(keeper: Keeper, chosen: number | string | null, btn: Btn): string {
 	const beaten = (o: Opponent) => keeper.profile.beaten.includes(o.id);
 	if (!ROSTER.some(beaten))
-		return `<p class="menu-note named">Beat any of the ladder's opponents, there, in survival or in today's fight, and you can meet them here.</p>`;
+		return `<p class="menu-note named">Beat any of the ladder's opponents, for their place on the block or anywhere else, and you can meet them here.</p>`;
 	const all = ROSTER.map((o) =>
 		btn(o.name, "against", { arg: o.id, on: o.id === chosen, row: "named", disabled: !beaten(o) }),
 	);

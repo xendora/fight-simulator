@@ -1,8 +1,9 @@
 import type { AiLevel, Difficulty } from "./content/ai";
+import { HOME, nightAt, type Place, placeBy } from "./content/block";
 import { cityArena, isCity, STARTS, standingAt, startFor } from "./content/city";
 import { CAUSES, type CauseId } from "./content/coach";
 import { type FighterDef, heroes, type Roster } from "./content/fighters";
-import { type Opponent as Named, opponentById, opponentDef, ROSTER } from "./content/ladder";
+import { type Opponent as Named, opponentById, opponentDef, ROSTER, raised } from "./content/ladder";
 import { CITY_LIGHTS, type LightChoice, MATCH_LIGHTS } from "./content/lights";
 import type { ComboPath } from "./content/moves";
 import { WATCHED_FROM, type WatchedFrom } from "./content/replays";
@@ -139,6 +140,8 @@ export interface Versus {
 /** A survival run: who's lasting it, the wave they're on, and how it's gone so far. */
 export interface SurvivalRun {
 	hero: number;
+	/** The place on the block it's spent at (by name): every wave of it starts there. */
+	place: string;
 	/** The wave being fought (from 1), and what it is. */
 	wave: Wave;
 	score: number;
@@ -306,6 +309,8 @@ export class App {
 	foeHero: number | null = null;
 	/** The named opponent they've chosen to meet in one instead (null: a hero). */
 	foeNamed: Named | null = null;
+	/** The place on the block that match was for (by name), if it was fought for one: see `startPlace`. */
+	forPlace: string | null = null;
 	/** The terms of a plain match: where it is, its light, its rules and how long it is, as they've set them. */
 	terms: Readonly<Terms> = PLAIN_TERMS;
 	/** The level the next plain match is at, once one's over: it follows the player (see `levelAfter`; null: as it was). */
@@ -335,9 +340,9 @@ export class App {
 	lesson: LessonRun | null = null;
 	/**
 	 * A drill, if that's what the lesson is: for what beat them (see CAUSES), and the kind of fight it did it in, to go
-	 * back to (see `rematch`).
+	 * back to (see `rematch`; a night of survival's `place`, too).
 	 */
-	drill: { cause: CauseId; kind: OwnKind; daily: Daily | null } | null = null;
+	drill: { cause: CauseId; kind: OwnKind; daily: Daily | null; place?: string } | null = null;
 	/** The combo trial being played (mode "trial"). */
 	trial: TrialRun | null = null;
 	/** Its string being shown, by the player's own fighter ("Show me"; null: the fighter's theirs). */
@@ -530,19 +535,22 @@ export class App {
 	}
 
 	/**
-	 * Start a match against the AI: a hero, by their place in the list (null: the next in it), or a named opponent, by
-	 * their id, who fights at a level of their own. Best of three rounds and all the rest of it as usual, unless there
-	 * are other `terms`.
+	 * Start a match against the AI: a hero, by their place in the list (null: the next in it), or a named opponent (or
+	 * their id), who fights at a level of their own. Best of three rounds and all the rest of it as usual, unless there
+	 * are other `terms`. `forPlace`: it's for a place on the block (see `startPlace`).
 	 */
 	async startMatch(
 		hero: number,
 		difficulty: Difficulty,
-		against: number | string | null = null,
+		against: number | string | Named | null = null,
 		terms: Readonly<Terms> = PLAIN_TERMS,
+		forPlace: string | null = null,
 	): Promise<void> {
 		this.forMatch("match", hero);
-		this.foeNamed = typeof against === "string" ? (opponentById(against) ?? null) : null;
-		if (typeof against !== "string") this.foeHero = against;
+		const named = typeof against === "string" ? opponentById(against) : against;
+		this.foeNamed = named && typeof named === "object" ? named : null;
+		if (typeof against === "number" || against === null) this.foeHero = against;
+		this.forPlace = forPlace;
 		this.foe = this.foeNamed;
 		this.terms = terms;
 		this.twist = twistById(terms.twist);
@@ -553,6 +561,16 @@ export class App {
 		this.match = new Match(terms.wins);
 		this.begin();
 		await this.restart(this.seed + 1);
+	}
+
+	/**
+	 * A fight for a place on the block, against whoever has it, or had it and wants it back on a harder `level`: a match
+	 * against a named opponent like any other, best of three in their own light, but all of it there.
+	 */
+	async startPlace(hero: number, { by, owner }: Readonly<Place>, level: Difficulty | null = null): Promise<void> {
+		if (!owner) return;
+		const foe = level ? raised(owner, level) : owner;
+		await this.startMatch(hero, foe.rating, foe, { ...PLAIN_TERMS, place: by }, by);
 	}
 
 	/**
@@ -612,10 +630,11 @@ export class App {
 		await this.restart(LADDER_SEED + run.rung * 97);
 	}
 
-	/** Survival, from the first wave, as this hero. */
-	async startSurvival(hero: number): Promise<void> {
+	/** Survival, from the first wave, as this hero: a night of it, at one of the places on the block. */
+	async startSurvival(hero: number, place: string = HOME.by): Promise<void> {
 		this.forMatch("survival", hero);
-		this.survival = { hero, wave: waveOf(1), score: 0, health: 1, felled: 0, felledNow: 0, cleared: 0, over: false };
+		const run = { score: 0, health: 1, felled: 0, felledNow: 0, cleared: 0, over: false };
+		this.survival = { hero, place, wave: waveOf(1), ...run };
 		await this.survivalWave();
 	}
 
@@ -645,16 +664,17 @@ export class App {
 	 */
 	async rematch(): Promise<void> {
 		const { kind, daily } = this.drill ?? this;
+		const place = this.drill?.place ?? this.survival?.place;
 		if (this.versus && this.pair) await this.startVersus(this.versus.heroes, this.pair.on);
 		else if (this.watching) await this.watch(this.watching.tape, this.watching.from);
 		else if (this.mode === "movie" && this.movie) await this.startMovie(this.movie.scene);
 		else if (this.mode === "cinematic") await this.startCinematic();
 		else if (kind === "daily" && daily) await this.startDaily(daily);
 		else if (kind === "ladder") await this.startLadder(this.playerHero);
-		else if (kind === "survival") await this.startSurvival(this.playerHero);
+		else if (kind === "survival") await this.startSurvival(this.playerHero, place);
 		else {
 			const level = this.nextLevel ?? this.settings.difficulty;
-			await this.startMatch(this.playerHero, level, this.foeNamed?.id ?? this.foeHero, this.terms);
+			await this.startMatch(this.playerHero, level, this.foeNamed ?? this.foeHero, this.terms, this.forPlace);
 		}
 	}
 
@@ -690,7 +710,11 @@ export class App {
 		if (!m.decided) {
 			const given = { winner: 1, how: "given", perfect: false } as const;
 			const falling = this.sim.crowd?.falling(0);
-			const soFar = () => ({ stats: this.tally.finish(given, this.sim.tick, falling), beaten: this.coach.report() });
+			const soFar = () => ({
+				stats: this.tally.finish(given, this.sim.tick, falling),
+				beaten: this.coach.report(),
+				start: this.roundStart.start,
+			});
 			m.giveUp(m.phase === "roundOver" ? {} : soFar());
 			this.matchOver();
 		}
@@ -708,8 +732,9 @@ export class App {
 	async startDrill(cause: CauseId): Promise<void> {
 		// (Started again, it still leads back to the fight it came from.)
 		const { kind, daily } = this.drill ?? this;
+		const place = this.drill?.place ?? this.survival?.place;
 		this.leaveMatch();
-		this.drill = { cause, kind: kind === "versus" ? "match" : kind, daily };
+		this.drill = { cause, kind: kind === "versus" ? "match" : kind, daily, ...(place ? { place } : {}) };
 		await this.learn(new LessonRun([CAUSES[cause].drill]));
 	}
 
@@ -1129,11 +1154,12 @@ export class App {
 						}
 					: {}),
 			};
-			// (A round is fought somewhere new each time, unless the player has said where; the trials stay in one place,
-			// and training where it's put. A named opponent's fight starts in their own corner. A scene says where it is,
-			// where its fighters start and what they wear.)
+			// (A round is fought somewhere new each time, unless the player has said where, or it's survival, which is all in
+			// one place; the trials stay in one, too, and training where it's put. A named opponent's fight starts in their
+			// own corner. A scene says where it is, where its fighters start and what they wear.)
 			const settled = this.mode === "training" || this.mode === "trial" || this.mode === "lesson";
-			const chosen = this.mode === "match" && this.kind === "match" ? placeOf(this.terms) : null;
+			const night = this.kind === "survival" && this.survival ? nightAt(placeBy(this.survival.place) ?? HOME) : null;
+			const chosen = this.mode === "match" && this.kind === "match" ? placeOf(this.terms) : night;
 			const corner = this.mode === "match" && this.foe && (this.match?.round ?? 1) === 1 ? this.foe.corner : null;
 			const theirs = chosen ?? corner;
 			const goesOn = this.goesOn;
@@ -1429,7 +1455,7 @@ export class App {
 			const stats = this.tally.finish({ winner, how, perfect }, this.sim.tick, this.sim.crowd?.falling(0));
 			// (And lost, what it was that beat them.)
 			const beaten = winner === 1 && this.theirs ? { beaten: this.coach.report() } : {};
-			match.endRound({ winner, how, perfect, stats, ...beaten });
+			match.endRound({ winner, how, perfect, stats, start: this.roundStart.start, ...beaten });
 			if (this.ending && this.mode === "match") {
 				const { tick, hash } = this.ending;
 				this.taped.push({ start: this.roundStart, end: { how, winner, hash }, log: this.sim.inputLog.slice(0, tick) });

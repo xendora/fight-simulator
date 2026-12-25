@@ -60,7 +60,7 @@ test("every screen leads back to where it was opened from: the title, or a fight
 		// Buttons that open another screen (the rest start something, change a setting, or reload the page).
 		// ("Leave" asks whether they're sure, as quitting a fight that counts does.)
 		const opens = new Set(
-			"select two terms daily ladder survival challenges records movie fights controls options access moves keys leave".split(
+			"select two terms daily block ladder survival challenges records movie fights controls options access moves keys leave".split(
 				" ",
 			),
 		);
@@ -192,8 +192,9 @@ test("every button can be reached by the keys, with the one chosen in view, what
 					"select terms",
 					"two",
 					"daily",
-					"ladder",
-					"survival",
+					"block",
+					"block ladder",
+					"block survival",
 					"challenges",
 					"records",
 					"records fights",
@@ -538,8 +539,8 @@ test.describe("with nothing but a touch screen", () => {
 		await still(page);
 		// (All there is on it, but what takes two things to play with; and nothing about keys.)
 		const list = await page.locator("#menu nav button").allTextContents();
-		expect(list.slice(0, 3)).toEqual(["Learn to fight", "Today's fight", "Fight"]);
-		expect(list).toHaveLength(12);
+		expect(list.slice(0, 4)).toEqual(["Learn to fight", "Today's fight", "The block", "Fight"]);
+		expect(list).toHaveLength(11);
 		expect(list).not.toContain("Two players");
 		await expect(page.locator("#menu .menu-hint")).toHaveCount(0);
 		const pause = page.getByRole("button", { name: "Pause", exact: true });
@@ -550,8 +551,9 @@ test.describe("with nothing but a touch screen", () => {
 			["lesson", ["Learn to fight"]],
 			["match", ["Today's fight", "Fight it"]],
 			["match", ["Fight", "Fight!"]],
-			["match", ["Ladder", "Start the climb"]],
-			["match", ["Survival", "Start"]],
+			["match", ["The block", "Fight Tinder"]],
+			["match", ["The block", "Ladder", "Start the climb"]],
+			["match", ["The block", "Survival", "Start"]],
 			["trial", ["Challenges", "Punch Punch Punch Kick"]],
 			["lesson", ["Challenges", "Parry the second blow"]],
 			["training", ["Training"]],

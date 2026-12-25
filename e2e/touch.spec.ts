@@ -260,17 +260,25 @@ test("from a link somebody has sent to a round won, by two thumbs; and back", as
 	await phone.tap("level", "gentle");
 	await phone.tap("fight");
 	expect(await phone.screen()).toBe(null);
-	expect(await fightOn(phone)).toBe(0);
-	// The card of it says to tap for the next, and anywhere will do.
+	// The card of a round says to tap for the next, and anywhere will do.
 	const card = page.locator(".hud-card");
-	await phone.frames(200);
-	await expect(card).toContainText("Tap for the next round");
-	await phone.tapAt(400, 200);
-	await phone.till(
-		"the next round",
-		(s) => s.phase === "fight",
-		() => phone.frames(5),
-	);
+	const next = async () => {
+		await phone.frames(200);
+		await expect(card).toContainText("Tap for the next round");
+		await phone.tapAt(400, 200);
+		await phone.till(
+			"the next round",
+			(s) => s.phase === "fight",
+			() => phone.frames(5),
+		);
+	};
+	// (It's the very same fight at every run, and one that anybody who has only just come can lose, one in five or so. Then
+	// there's the next round of the match, as there is for them.)
+	for (let lost = 0; (await fightOn(phone)) !== 0; lost++) {
+		expect(lost, "rounds lost before one was won").toBeLessThan(1);
+		await next();
+	}
+	await next();
 	// The pause button, its menu, and on with it; and from there to the title.
 	const pause = page.locator("#touch-pause");
 	await pause.tap();

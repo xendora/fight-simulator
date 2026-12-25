@@ -1,11 +1,13 @@
 import type { App } from "../app";
 import { DIFFICULTIES, type Difficulty } from "../content/ai";
+import { STARTS } from "../content/city";
 import { opponentById } from "../content/ladder";
 import { levelAfter } from "../content/levels";
 import type { ComboPath } from "../content/moves";
 import { rankName } from "../content/score";
 import { type Suit, suitById, suitsFor } from "../content/suits";
 import { isBent, readTerms } from "../content/terms";
+import { recordNight } from "./block";
 import { type Daily, dailyFor, shareLine } from "./daily";
 import { type Goal, type GoalKind, goalsNow } from "./goals";
 import {
@@ -228,17 +230,21 @@ export class Keeper {
 	private begun(): void {
 		const app = this.app;
 		const lights = app.lightTurn;
-		const chosen =
-			app.mode === "match" && app.kind === "match"
-				? {
-						hero: app.heroDef(app.playerHero).name,
+		const plain = app.mode === "match" && app.kind === "match";
+		const hero = app.heroDef(app.playerHero).name;
+		// (For a place on the block, only the hero was: whom they last chose to meet, and on what terms, stays as it was.)
+		const chosen = !plain
+			? {}
+			: app.forPlace
+				? { hero }
+				: {
+						hero,
 						foe: app.foeHero === null ? "" : app.heroDef(app.foeHero).name,
 						named: app.foe?.id ?? "",
 						// (A named opponent has a level of their own: the player's waits for their next match against a hero.)
 						...(app.foe ? {} : { level: app.settings.difficulty }),
 						...app.terms,
-					}
-				: {};
+					};
 		this.change((p) => {
 			p.last.begun++;
 			// (The goals as they were read a moment ago: one is for whoever isn't being played, which is about to change.
@@ -258,7 +264,8 @@ export class Keeper {
 		const m = app.match;
 		// (Two people playing each other: it's between the two of them.)
 		if (!m || app.mode !== "match" || app.kind === "versus") return;
-		const rounds = m.results.flatMap((r) => (r.stats ? [r.stats] : []));
+		const fought = m.results.filter((r) => r.stats);
+		const rounds = fought.flatMap((r) => (r.stats ? [r.stats] : []));
 		const score = rounds.reduce((sum, r) => sum + r.score, 0);
 		const level: Difficulty = app.foe?.rating ?? app.settings.difficulty;
 		const hero = app.sim.fighters[0].def.name;
@@ -271,6 +278,7 @@ export class Keeper {
 			level,
 			...(plain && isBent(app.terms) ? { bent: true } : {}),
 			rounds,
+			places: fought.map((r) => STARTS[r.start ?? -1]?.by ?? ""),
 			won,
 			score,
 		};
@@ -316,6 +324,7 @@ export class Keeper {
 				s.best = Math.max(s.best, lasting.cleared);
 				s.bestScore = Math.max(s.bestScore, lasting.score);
 				s.felled += lasting.felledNow;
+				recordNight(p, lasting.place, lasting.cleared);
 			}
 			// (Reaching a rung, lasting a wave, can earn a suit and a feat too.)
 			for (const s of earnedSuits(p)) if (!suited.includes(s) && !news.suits.includes(s)) news.suits.push(s);

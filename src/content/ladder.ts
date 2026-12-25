@@ -10,7 +10,8 @@ import { movedAs, type OwnMotion } from "./motion";
  * one of the heroes' bodies (the same moves, build and reach) in colours
  * of their own, with an AI level, a style (see `AiStyle`) and a signature
  * they go for every round (see `Signature`), a way of standing of their own
- * (see `Motion`), and a corner of the city, where their first round is fought.
+ * (see `Motion`), and a place in the city, where their first round is fought:
+ * theirs on the map, too, till the player has beaten them (see `BLOCK`).
  */
 
 export interface Opponent {
@@ -334,7 +335,7 @@ export const ROSTER: readonly Opponent[] = [
 		},
 		voice: 0.553,
 		rounds: 1,
-		corner: 0,
+		corner: 8,
 		light: "day",
 	},
 	{
@@ -453,6 +454,31 @@ export function opponentById(id: string): Opponent | undefined {
 
 /** The rival (the ladder's last opponent). */
 export const RIVAL = ROSTER.find((o) => o.rival) as Opponent;
+
+/** One of a level's numbers (the first of two, where it's between them), and which way it goes from easy to hard. */
+const numberOf = (level: Readonly<AiLevel>, what: keyof AiLevel): number => {
+	const n = level[what];
+	return Number(Array.isArray(n) ? n[0] : n);
+};
+const better = (what: keyof AiLevel): number =>
+	Math.sign(numberOf(AI_LEVELS.hard, what) - numberOf(AI_LEVELS.easy, what));
+
+/**
+ * The same opponent on a harder level: fighting their own way, as good at everything as that level says, and at
+ * whatever they're better at than their own as good as ever. (What they're worse at than their own has it is their way,
+ * too: how little the one behind a guard comes out from it.)
+ */
+export function raised(o: Opponent, rating: Difficulty): Opponent {
+	const [was, now] = [AI_LEVELS[o.rating], AI_LEVELS[rating]];
+	const level: AiLevel = { ...o.level };
+	for (const what of Object.keys(now) as (keyof AiLevel)[]) {
+		const own = numberOf(o.level, what);
+		const theirWay = better(what) * (own - numberOf(was, what)) < 0;
+		const asGood = better(what) * (own - numberOf(now, what)) >= 0;
+		if (!theirWay && !asGood) Object.assign(level, { [what]: now[what] });
+	}
+	return { ...o, rating, level };
+}
 
 /** The fighter an opponent is: a hero's body and build, under their own name and colours, with a voice of their own. */
 export function opponentDef(o: Opponent): FighterDef {

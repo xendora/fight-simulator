@@ -1,5 +1,6 @@
 import type { App } from "../app";
 import { DIFFICULTIES, type Difficulty } from "../content/ai";
+import { HOME, type Place, placeBy } from "../content/block";
 import { STARTS } from "../content/city";
 import { CAUSES, type CauseId } from "../content/coach";
 import { type FighterDef, heroes } from "../content/fighters";
@@ -34,6 +35,7 @@ import {
 import { BACK, CROSS, DPAD, PAD_BACK, PAD_PICK, padPicture, START, STICK } from "../input/padPictures";
 import { canBuzz } from "../input/rumble";
 import { touchOnly } from "../input/touchScreen";
+import { fightOn, isHeld, nextUp, toOpen } from "../progress/block";
 import type { Keeper } from "../progress/keeper";
 import { browserStore, exportCode, importCode, readSetting, writeSetting } from "../progress/profile";
 import { TRIALS } from "../progress/trial";
@@ -45,6 +47,7 @@ import type { Shelf } from "../replay/shelf";
 import { glanceAt, readTape, sameRules, type TapedRound, writeTape } from "../replay/tape";
 import { DUMMY_MODES, type DummyMode } from "../sim/ai/trainingDummy";
 import type { ButtonName } from "../sim/input";
+import { blockScreen } from "./blockScreen";
 import { CANT, checkingScreen, fightsScreen, sentScreen, watchedScreen, watchPause } from "./fightsScreen";
 import { frontPage } from "./frontPage";
 import { moveListHtml } from "./hud";
@@ -92,6 +95,7 @@ type Screen =
 	| "learned"
 	| "drilled"
 	| "daily"
+	| "block"
 	| "ladder"
 	| "survival"
 	| "challenges"
@@ -333,8 +337,11 @@ export class Menu {
 	private keysNote = "";
 	/** The player's progress (records, suits, today's fight, the ladder), once it's loaded. */
 	keeper: Keeper | null = null;
-	/** The hero chosen for a climb up the ladder. */
+	/** The hero chosen on the map, and so for a climb up the ladder and for survival. */
 	private ladderHero = 0;
+	/** The place picked there (null: the one that's next), and where a night of survival is to be spent (a place's name). */
+	private spot: string | null = null;
+	private nightAt: string = HOME.by;
 	/** A word on what a button on the records or the result did (copied, or not), and what's to be copied by hand. */
 	private note = "";
 	private byHand = "";
@@ -442,6 +449,11 @@ export class Menu {
 		this.against = this.app.foeNamed?.id ?? this.app.foeHero;
 		this.terms = this.app.terms;
 		this.level = keeper.level;
+	}
+
+	/** The place that's picked on the map: the one that's next, till they pick another. */
+	private pickedPlace(keeper: Keeper): Place {
+		return placeBy(this.spot ?? "") ?? nextUp(keeper.profile, keeper.daily).place;
 	}
 
 	/** Is a menu up (so game keys should be left alone)? */
@@ -657,8 +669,7 @@ export class Menu {
 				"select",
 				"two",
 				"daily",
-				"ladder",
-				"survival",
+				"block",
 				"challenges",
 				"records",
 				"movie",
@@ -669,6 +680,7 @@ export class Menu {
 			].includes(this.screen)
 		)
 			this.act("title");
+		else if (this.screen === "ladder" || this.screen === "survival") this.act("block");
 		else if (this.screen === "fights") this.act("fightsBack");
 		else if (this.screen === "checking") this.act("stopFilm");
 	}
@@ -716,7 +728,10 @@ export class Menu {
 		this.onSound?.("move");
 	}
 
-	/** The next button that way in the same row as the one at `at`, or else in another; `round`: past the end, from the start. */
+	/**
+	 * The next button that way in the same row as the one at `at`, or else in another; `round`: past the end, from the
+	 * start. (Of rows with columns to them, the one in its own column.)
+	 */
 	private nextTo(
 		buttons: readonly HTMLButtonElement[],
 		at: number,
@@ -734,7 +749,10 @@ export class Menu {
 			const i = at + by * n;
 			if (!round && (i < 0 || i >= buttons.length)) return undefined;
 			const b = buttons[(i + buttons.length) % buttons.length];
-			if (b && inRow(b) === sameRow) return b;
+			if (!b || inRow(b) !== sameRow) continue;
+			const { row, col } = b.dataset;
+			const under = (x: HTMLButtonElement) => x.dataset.row === row && x.dataset.col === here.dataset.col;
+			return !sameRow && col && here.dataset.col ? (buttons.find(under) ?? b) : b;
 		}
 		return undefined;
 	}
@@ -1165,13 +1183,48 @@ export class Menu {
 				else this.bringResult();
 				break;
 			case "daily":
+			case "block":
 			case "ladder":
 			case "survival":
 			case "challenges":
 			case "records":
 				this.note = "";
 				this.byHand = "";
+				// (The map opens with what's next picked; come back to, as it was. Survival is spent where the player was
+				// looking, if that's theirs.)
+				if (what === "block" && this.screen !== "ladder" && this.screen !== "survival") this.spot = null;
+				if (what === "survival" && this.keeper) {
+					const at = this.pickedPlace(this.keeper);
+					this.nightAt = (this.screen === "block" && isHeld(this.keeper.profile, at) ? at : HOME).by;
+				}
 				this.show(what);
+				break;
+			case "spot":
+				// (Pressed again, it's on to what there is to do there.)
+				if (this.keeper && this.pickedPlace(this.keeper).by === arg)
+					this.el.querySelector<HTMLButtonElement>("button[data-first]")?.focus();
+				else {
+					this.spot = arg ?? null;
+					this.show("block");
+					this.el.querySelector<HTMLButtonElement>(`button[data-do="spot"][data-arg="${arg}"]`)?.focus();
+				}
+				break;
+			case "blockHero":
+				this.ladderHero = this.heroAt(arg);
+				this.show("block");
+				this.el.querySelector<HTMLButtonElement>(`button[data-do="blockHero"][data-arg="${this.ladderHero}"]`)?.focus();
+				break;
+			case "takePlace": {
+				const place = placeBy(arg ?? "");
+				if (!place || !this.keeper || toOpen(this.keeper.profile, place) > 0) break;
+				this.show("none");
+				void app.startPlace(this.ladderHero, place, fightOn(this.keeper.profile, place));
+				break;
+			}
+			case "night":
+				this.nightAt = placeBy(arg ?? "")?.by ?? HOME.by;
+				this.show("survival");
+				this.el.querySelector<HTMLButtonElement>(`button[data-do="night"][data-arg="${this.nightAt}"]`)?.focus();
 				break;
 			case "playDaily":
 				if (!this.keeper) break;
@@ -1208,7 +1261,7 @@ export class Menu {
 				break;
 			case "startSurvival":
 				this.show("none");
-				void app.startSurvival(this.ladderHero);
+				void app.startSurvival(this.ladderHero, this.nightAt);
 				break;
 			case "nextWave":
 				this.show("none");
@@ -1624,12 +1677,13 @@ export class Menu {
 				return `<div class="menu-title"><h1>FIGHT<br><span>SIMULATOR</span></h1>
 					${this.titleNote ? `<p class="menu-hint warn" role="alert">${this.titleNote}</p>` : ""}
 					${keeper ? titleGreeting(keeper) : ""}
-					<nav>${learned ? "" : learn}${keeper ? btn("Today's fight", "daily", { first: learned }) : ""}${btn("Fight", "select", { first: learned && !keeper })}${
+					<nav>${learned ? "" : learn}${
+						// (The map has the ladder and survival on it, as well as the fights for its places.)
+						keeper ? `${btn("Today's fight", "daily", { first: learned })}${btn("The block", "block")}` : ""
+					}${btn("Fight", "select", { first: learned && !keeper })}${
 						// (Two people need two things to play with: a phone alone has one.)
 						touchOnly() ? "" : btn("Two players", "two")
-					}${
-						keeper ? `${btn("Ladder", "ladder")}${btn("Survival", "survival")}${btn("Challenges", "challenges")}` : ""
-					}${btn("Training", "training")}${learned ? learn : ""}${btn("Cinematic mode", "cinematic")}${btn("Movies", "movie")}${keeper ? btn("Records", "records") : ""}${btn("Controls", "controls")}${btn("Options", "options")}</nav>
+					}${keeper ? btn("Challenges", "challenges") : ""}${btn("Training", "training")}${learned ? learn : ""}${btn("Cinematic mode", "cinematic")}${btn("Movies", "movie")}${keeper ? btn("Records", "records") : ""}${btn("Controls", "controls")}${btn("Options", "options")}</nav>
 					${ways ? `<p class="menu-hint">${ways}</p>` : ""}</div>`;
 			}
 			case "select": {
@@ -1859,7 +1913,7 @@ export class Menu {
 				return panel(
 					`<h1>${look().hud === "plain" ? "Ready" : "READY!"}</h1>
 					<p class="menu-note">That's every button. There's far more to find in the move list (${keyFor("moves")} in a fight, or Controls here): strings of each hero's own, strikes in the air, off a run, off a wall, and against someone down.</p>`,
-					`<nav>${btn("Fight the AI, easy", "learnedFight", { first: true })}${btn("Training", "training")}${btn("Title", "title")}</nav>`,
+					`<nav>${btn("Fight the AI, easy", "learnedFight", { first: true })}${keeper ? btn("The block", "block") : ""}${btn("Training", "training")}${btn("Title", "title")}</nav>`,
 					"narrow result won",
 				);
 			case "drilled":
@@ -1884,10 +1938,12 @@ export class Menu {
 			}
 			case "daily":
 				return keeper ? dailyScreen(keeper, btn) : "";
+			case "block":
+				return keeper ? blockScreen(app, keeper, { hero: this.ladderHero, place: this.pickedPlace(keeper) }, btn) : "";
 			case "ladder":
 				return keeper ? ladderScreen(app, keeper, this.ladderHero, btn) : "";
 			case "survival":
-				return keeper ? survivalScreen(app, keeper, this.ladderHero, btn) : "";
+				return keeper ? survivalScreen(app, keeper, this.ladderHero, this.nightAt, btn) : "";
 			case "challenges":
 				return keeper ? challengesScreen(app, keeper, btn) : "";
 			case "records":
@@ -1933,9 +1989,23 @@ export class Menu {
 							? `ladder, rung ${app.ladder.rung + 1}`
 							: app.kind === "survival" && app.survival
 								? `survival, wave ${app.survival.wave.n}`
-								: `${app.foe ? `level ${levelNumber(app.foe.rating)}, their own` : `<b>${levelSaid(was, now, won, keeper?.follows ?? false)}</b>`}${isBent(app.terms) ? ` · ${app.twist.name}` : ""}`;
+								: `${
+										app.foe
+											? // (One who's come back for their place is on a harder level than their own.)
+												`level ${levelNumber(app.foe.rating)}${app.foe.rating === opponentById(app.foe.id)?.rating ? ", their own" : ""}`
+											: `<b>${levelSaid(was, now, won, keeper?.follows ?? false)}</b>`
+									}${isBent(app.terms) ? ` · ${app.twist.name}` : ""}`;
 				const run = app.ladder;
 				const lasting = app.survival;
+				// (To the map, from whatever's started there or changed it, once there's nothing more to be lost. A place taken,
+				// or held, it comes first: what's next is there.)
+				const forPlace = app.kind === "match" && app.forPlace !== null;
+				const taken = forPlace && won === true;
+				const changed = (keeper?.last?.news.beaten.length ?? 0) > 0;
+				const map =
+					keeper && !watching && !versus && !app.atStake && (forPlace || changed || app.kind !== "match")
+						? btn("The block", "block", { first: taken })
+						: "";
 				const go = watching
 					? btn(versus ? "Rematch" : "Watch again", "rematch", { first: true })
 					: app.kind === "daily"
@@ -1948,10 +2018,10 @@ export class Menu {
 								? !lasting.over
 									? btn(`Wave ${lasting.wave.n + 1}`, "nextWave", { first: true })
 									: btn("New run", "rematch", { first: true })
-								: btn("Rematch", "rematch", { first: true });
+								: btn("Rematch", "rematch", { first: !taken });
 				const change = versus
 					? btn("Change fighters", "two")
-					: watching || app.kind !== "match"
+					: watching || app.kind !== "match" || app.forPlace
 						? ""
 						: btn("Change fighter", "select");
 				// (Ended by a knockout, in a fight of the player's own: a clip of it, to keep or to share.)
@@ -1976,7 +2046,7 @@ export class Menu {
 					<table>${rounds}</table>${replay}
 					${keeper && !watching ? goalsBox(keeper, false) : ""}
 					</div>${frontPage(toll, names, app.roundStart.seed)}</div>`,
-					`${noted}${clipped}<nav>${go}${beaten.nav}${clip}${extras.nav}${change}${btn("Title", "title")}</nav>`,
+					`${noted}${clipped}<nav>${taken ? map : ""}${go}${beaten.nav}${clip}${extras.nav}${taken ? "" : map}${change}${btn("Title", "title")}</nav>`,
 					`narrow result paged ${watching || m.winner === 0 ? "won" : m.winner === 1 ? "lost" : ""}`,
 				);
 			}

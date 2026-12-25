@@ -609,6 +609,7 @@ describe("the keeper", () => {
 			match: null as unknown,
 			foe: null,
 			foeNamed: null as { id: string } | null,
+			forPlace: null as string | null,
 			terms: PLAIN_TERMS,
 			daily: null,
 			ladder: null,
@@ -943,6 +944,52 @@ describe("the keeper", () => {
 		expect(next.keeper.last?.record.foe).toBeUndefined();
 		const last = tab(shelf);
 		expect([last.app.foeNamed, last.app.foeHero, last.app.terms.twist]).toEqual([null, 1, "glassJaw"]);
+	});
+
+	it("a fight for a place on the block keeps each round where it was fought, and of what they chose, only the hero", () => {
+		const shelf = new Shelf();
+		const { app, keeper, begin } = tab(shelf);
+		const terms: Terms = { place: "Diner", light: "night", twist: "straight", wins: 1 };
+		Object.assign(app, { terms, foeHero: 2 });
+		begin({ kind: "match" }, "fair");
+		const clamp = ROSTER.find((o) => o.id === "clamp");
+		Object.assign(app, { foe: clamp, foeNamed: clamp, terms: PLAIN_TERMS, forPlace: "Corner shop" });
+		begin({ playerHero: 1 }, "fair");
+		const at = (by: string) => STARTS.findIndex((s) => s.by === by);
+		app.match = {
+			winner: 0,
+			results: [
+				{ stats: round({ score: 700 }), start: at("Corner shop") },
+				{ stats: round({ score: 900 }), start: at("Bank") },
+			],
+		};
+		for (const l of app.matchOverListeners) l();
+		expect(keeper.last?.news.beaten).toEqual(["clamp"]);
+		const { places } = shelf.profile;
+		expect([places["Corner shop"]?.best, places["Corner shop"]?.levels, places.Bank?.best]).toEqual([
+			700,
+			["normal"],
+			900,
+		]);
+		// (Whom they'd last chosen to meet in a match, and how, is there the next time; only not as whom.)
+		const next = tab(shelf);
+		expect([next.app.playerHero, next.app.foeHero, next.app.foeNamed, next.app.terms]).toEqual([1, 2, null, terms]);
+	});
+
+	it("a night of survival is kept with the place it was spent at, too", () => {
+		const shelf = new Shelf();
+		const { app, fight } = tab(shelf);
+		for (const [place, n] of [
+			["Kiosk", 3],
+			["Diner", 2],
+			["Kiosk", 1],
+		] as const) {
+			const survival = { hero: 0, place, wave: waveOf(n), score: 9, felled: 0, felledNow: 0, cleared: n, over: false };
+			Object.assign(app, { kind: "survival", survival });
+			fight({ score: 10 }, true);
+		}
+		expect([shelf.profile.places.Kiosk?.waves, shelf.profile.places.Diner?.waves]).toEqual([3, 2]);
+		expect(shelf.profile.survival.best).toBe(3);
 	});
 
 	it("a profile or a save code from before the level moved has it follow them from the last one they chose", () => {

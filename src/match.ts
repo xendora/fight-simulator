@@ -74,6 +74,8 @@ export interface RoundResult {
 	stats?: RoundStats;
 	/** Lost by player 1: what opened them up, the costliest first (see `Coach`). */
 	beaten?: readonly Opened[];
+	/** Where it was fought (one of `STARTS`). */
+	start?: number;
 }
 
 /** What the match wants the app to do next, once a pause has run its course. */
@@ -185,7 +187,7 @@ export class Match {
 	 * Player 1 gives the match up before it's decided: it's lost, however it stood, and over at once. `soFar` is what
 	 * they'd done in the round under way, and what had opened them up in it (none between two rounds).
 	 */
-	giveUp(soFar: Pick<RoundResult, "stats" | "beaten"> = {}): void {
+	giveUp(soFar: Pick<RoundResult, "stats" | "beaten" | "start"> = {}): void {
 		if (this.decided) return;
 		this.results.push({ winner: 1, how: "given", perfect: false, ...soFar });
 		this.wins[1]++;
