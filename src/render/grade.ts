@@ -117,6 +117,8 @@ export class Grade {
 	/** The sun and the lamps in the haze (see haze.ts), and how much of it there is (0..1: a uniform). */
 	private readonly haze: Haze;
 	readonly hazed: { value: number };
+	/** 0 while that isn't worked out at all (`mirrorRests`). */
+	private readonly mirroring: { value: number };
 	/** How strong the grain is (a uniform: the graphics setting can turn it down). */
 	private readonly grain: { value: number };
 	/** The edges' darkening after a heavy blow, 0..1: it dies away by itself (`step`). */
@@ -203,10 +205,12 @@ export class Grade {
 		// And what a wet street gives back there, in the place of so much of its own.
 		const mirrored = uniform(1);
 		this.mirrored = mirrored;
+		const mirroring = uniform(1);
+		this.mirroring = mirroring;
 		const back = Fn(() =>
 			givenBack(this.mirror, color.sample(uv()).a, uv(), eye.point(uv(), eye.away(depth.sample(uv()).r)), eye),
 		)()
-			.mul(mirrored)
+			.mul(mirrored.mul(mirroring))
 			.toVar();
 		type Lit = (own: THREE.Node<"vec3">) => THREE.Node<"vec3">;
 		// And in front of all that, the light in the haze.
@@ -388,6 +392,12 @@ export class Grade {
 	/** Draw a line round each of them in their side's colour, or don't (only a uniform). */
 	outlined(on: boolean): void {
 		this.lined.value = on ? 1 : 0;
+	}
+
+	/** Leave out what a wet street gives back, and all the work of it (only a uniform, and a pass that isn't drawn). */
+	mirrorRests(rests: boolean): void {
+		this.mirror.resting = rests;
+		this.mirroring.value = rests ? 0 : 1;
 	}
 
 	/** Ease the blow's darkening back, by real seconds (slow motion doesn't draw it out); and the haze drifts on, by the game's. */

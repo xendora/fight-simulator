@@ -439,6 +439,14 @@ export class PropView {
 
 	/** Lights may go on and off (the player can turn it off: see `DevSettings.flashes`). */
 	flashes = true;
+
+	/** The cars throw plain shadows (see `CarModel.plainly`). */
+	set sparing(on: boolean) {
+		if (on === this.spares) return;
+		this.spares = on;
+		for (const m of this.meshes) m.car?.plainly(on);
+	}
+	private spares = false;
 	/** The cars whose alarms are going, and for how many seconds yet. */
 	private readonly alarms = new Map<number, number>();
 

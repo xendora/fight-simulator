@@ -65,6 +65,7 @@ import { JetView } from "./jetView";
 import { type LightName, lightNamed, look, muted } from "./look";
 import { nextFrame } from "./nextFrame";
 import { carsIn } from "./oneTake";
+import { NOTHING_SAVED, type Saving } from "./optimiser";
 import { INKS } from "./outline";
 import { PhysicsDebugView } from "./physicsDebugView";
 import { PropView } from "./propView";
@@ -1686,7 +1687,26 @@ export class GameView {
 	/** As many pixels to the page's own as the graphics setting draws in a window this size (a film's: one). */
 	private sharpen(): void {
 		if (this.heldSize || this.width <= 0) return;
-		this.renderer.setPixelRatio(pixelRatioFor(this.quality, this.width, this.height, window.devicePixelRatio || 1));
+		const screen = window.devicePixelRatio || 1;
+		this.renderer.setPixelRatio(pixelRatioFor(this.quality, this.width, this.height, screen, this.shared));
+	}
+
+	/** What's given up for the sake of the frames (see `Optimiser`), from the next one drawn on. */
+	saving: Saving = NOTHING_SAVED;
+	/** The share of its pixels it's drawn at now. */
+	private shared = 1;
+
+	/**
+	 * Go by `saving`, before anything of a frame is drawn: another size empties the canvas, and done after, that frame
+	 * would have been a black one. Nothing's built for any of it.
+	 */
+	private save(): void {
+		const { share, spare } = this.saving;
+		// (Only by day and in the dry, when there's next to nothing in a puddle but the sky. That, it has anyway.)
+		this.grade?.mirrorRests(spare && this.weather.wet === 0 && this.weather.lamps === 0);
+		if (share === this.shared) return;
+		this.shared = share;
+		this.sharpen();
 	}
 
 	/** Held at a size of its own (a film being made): the page's size is ignored until let go. */
@@ -1798,6 +1818,7 @@ export class GameView {
 		draw = true,
 	): void {
 		const t0 = performance.now();
+		this.save();
 		this.letGo(sim, realDt);
 		// (The biggest blows are held still to be seen: the shake waits. And no numbers over any of them till the colour's back.)
 		const { still, drained } = this.impact;
@@ -1916,7 +1937,10 @@ export class GameView {
 			this.lost[i] = this.hiddenFor[i] > UNSEEN || walled(i);
 		}
 		runSignals((sim.tick + alpha) / TICK_RATE);
-		if (this.props) Object.assign(this.props, { getaway: sim.getaway, flashes: this.flashes });
+		if (this.props) {
+			const sparing = this.saving.spare;
+			Object.assign(this.props, { getaway: sim.getaway, flashes: this.flashes, sparing });
+		}
 		this.props?.update(alpha, dt, this.terrain, this.fighters);
 		// (After the things in the street: one of them's sitting in one.)
 		this.crowdView.update(this.terrain, dt, this.crowdFrame(sim));

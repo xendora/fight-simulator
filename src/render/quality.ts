@@ -71,12 +71,15 @@ export const FEWEST_PIXELS = 300_000;
  * How many pixels to draw across for each of the page's own, on a screen that has `screen` of them: the setting's, or
  * fewer in a window so big that it'd come to more than the setting draws at all, or more in one so small that there'd be
  * next to nothing of it. (A 4K screen's page can be as many pixels as the screen: without that, medium drew just as many
- * there as high did, and low more than high does on most.)
+ * there as high did, and low more than high does on most.) `share`: only so much of that, but never fewer than low draws
+ * (see `Optimiser`).
  */
-export function pixelRatioFor(q: Quality, width: number, height: number, screen: number): number {
+export function pixelRatioFor(q: Quality, width: number, height: number, screen: number, share = 1): number {
 	const page = Math.max(1, width * height);
 	const wanted = Math.max(q.pixelRatio, Math.sqrt(FEWEST_PIXELS / page));
-	return Math.min(screen, wanted, Math.sqrt(q.pixels / page));
+	const all = Math.min(screen, wanted, Math.sqrt(q.pixels / page));
+	if (share >= 1) return all;
+	return Math.min(all, Math.max(all * share, pixelRatioFor(QUALITIES.low, width, height, screen)));
 }
 
 /** What the player picked: one of the settings, or leave it to the game. */

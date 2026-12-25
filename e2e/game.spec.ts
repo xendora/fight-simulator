@@ -373,6 +373,10 @@ test("the graphics setting can be changed, and is remembered", async ({ page }) 
 	await page.getByRole("button", { name: /Graphics/ }).click();
 	await expect(page.getByRole("button", { name: "Graphics: high" })).toBeVisible();
 	expect(await page.evaluate(() => window.__fight?.app.view.quality.name)).toBe("high");
+	// And whether anything's given up to keep the frames coming: turned off, it's the setting just as it is.
+	await page.getByRole("button", { name: "Auto-optimise: on" }).click();
+	await expect(page.getByRole("button", { name: "Auto-optimise: off" })).toBeFocused();
+	expect(await page.evaluate(() => window.__fight?.app.view.saving)).toEqual({ share: 1, spare: false });
 	// And the impact flashes, for anyone who wants none.
 	await page.getByRole("button", { name: "Accessibility" }).click();
 	await page.getByRole("button", { name: "Impact flashes: on" }).click();
@@ -388,6 +392,7 @@ test("the graphics setting can be changed, and is remembered", async ({ page }) 
 	await page.waitForFunction(() => window.__fight?.ready === true);
 	expect(await page.evaluate(() => window.__fight?.app.settings.quality)).toBe("high");
 	expect(await page.evaluate(() => window.__fight?.app.view.quality.name)).toBe("high");
+	expect(await page.evaluate(() => window.__fight?.app.settings.optimise)).toBe(false);
 	expect(await page.evaluate(() => window.__fight?.app.settings.flashes)).toBe(false);
 	expect(await page.evaluate(() => window.__fight?.app.settings.shake)).toBe(0.9);
 });
@@ -608,6 +613,32 @@ for (const look of ["gritty", "comic"]) {
 			await page.getByRole("button", { name: "Resume" }).press("Enter");
 			await waitTicks(page, 10);
 			expect(await programs(), setting).toBe(before);
+		}
+		// Nor for anything that's given up while the frames are slow to come (Auto-optimise), a step at a time, and back.
+		// (On a screen of a pixel a pixel: at the tests' half of that, high draws no more than low, and there's none to give.)
+		const across = () => page.evaluate(() => window.__fight?.app.view.renderer.domElement.width ?? 0);
+		await page.evaluate(() => {
+			Object.defineProperty(window, "devicePixelRatio", { value: 1, configurable: true });
+			const view = window.__fight?.app.view;
+			view?.setQuality(view.quality);
+		});
+		const all = await across();
+		for (const [share, spare] of [
+			[1, true],
+			[0.8, true],
+			[1, false],
+		] as const) {
+			await page.evaluate(
+				([share, spare]) => {
+					const view = window.__fight?.app.view;
+					if (!view) throw new Error("game not ready");
+					view.saving = { share, spare };
+				},
+				[share, spare] as const,
+			);
+			await waitTicks(page, 4);
+			expect(await across()).toBe(Math.floor(all * share));
+			expect(await programs(), `${share} of its pixels`).toBe(before);
 		}
 	});
 }
