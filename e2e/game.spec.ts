@@ -437,23 +437,26 @@ test("the gritty look loads cleanly and draws a fight, in the rain too", async (
 		app.settings.timeScale = 0;
 		await app.trainAt(7);
 	});
-	const picture = async (mirrored: number) => {
+	// (And the same for the light in the haze round those lamps: see haze.ts.)
+	const picture = async (mirrored: number, hazed = 1) => {
 		await page.evaluate(
-			(on) =>
+			([mirrored, hazed]) =>
 				new Promise<void>((drawn) => {
 					const app = window.__fight?.app;
 					if (!app) throw new Error("game not ready");
 					app.view.setLight("nightRain");
-					(app.view as unknown as { grade: { mirrored: { value: number } } }).grade.mirrored.value = on;
+					const { grade } = app.view as unknown as { grade: Record<"mirrored" | "hazed", { value: number }> };
+					grade.mirrored.value = mirrored;
+					grade.hazed.value = hazed;
 					let frames = 0;
 					app.onFrameListeners.push(() => ++frames === 4 && drawn());
 				}),
-			mirrored,
+			[mirrored, hazed] as const,
 		);
 		return (await page.locator("canvas").first().screenshot()).toString("base64");
 	};
-	const shots = [await picture(1), await picture(1), await picture(0)];
-	const [same, without] = await page.evaluate(async (pngs) => {
+	const shots = [await picture(1), await picture(1), await picture(0), await picture(1, 0)];
+	const [same, without, clear] = await page.evaluate(async (pngs) => {
 		const halves: Uint8ClampedArray[] = [];
 		for (const png of pngs) {
 			const img = new Image();
@@ -464,12 +467,13 @@ test("the gritty look loads cleanly and draws a fight, in the rain too", async (
 			g.drawImage(img, 0, 0);
 			halves.push(g.getImageData(0, img.height >> 1, img.width, img.height >> 1).data);
 		}
-		const [a, b, c] = halves as [Uint8ClampedArray, Uint8ClampedArray, Uint8ClampedArray];
+		const [a, b, c, d] = halves as [Uint8ClampedArray, Uint8ClampedArray, Uint8ClampedArray, Uint8ClampedArray];
 		const unlike = (p: Uint8ClampedArray, q: Uint8ClampedArray) =>
 			p.reduce((sum, v, i) => sum + Math.abs(v - (q[i] as number)), 0) / p.length;
-		return [unlike(a, b), unlike(a, c)] as [number, number];
+		return [unlike(a, b), unlike(a, c), unlike(a, d)] as [number, number, number];
 	}, shots);
 	expect(without, `grain alone: ${same}`).toBeGreaterThan(same * 1.5);
+	expect(clear, `grain alone: ${same}`).toBeGreaterThan(same * 1.2);
 	expect(await programs()).toBe(before);
 });
 
