@@ -167,6 +167,9 @@ const PARTS = 90;
 const BACK = 0.14;
 const SIDES = [1, -1] as const;
 
+/** An open hand that's on its way round to how its palm's to be is only known to within this (metres), so it's given that much more room. */
+const ON_ITS_WAY = 0.006;
+
 /** (Not moved at all.) */
 const NOWHERE: Readonly<V> = { x: 0, y: 0, z: 0 };
 /** Nothing of a body is further than this from its middle, 0.9 m up from its feet (metres, a body of ordinary size). */
@@ -750,9 +753,10 @@ export class Clearance {
 		at: Readonly<Placement>,
 	): boolean {
 		let [px, nx, py, ny, pz, nz] = [0, 0, 0, 0, 0, 0];
+		const more = hand.sure < 1 ? ON_ITS_WAY : 0;
 		eachBall(hand, left, elbow, end, bulk, (ball, radius) => {
 			this.toWorld(ball, at, NOWHERE);
-			if (!this.pushNear(this.world, radius * at.scale, this.push, this.open)) return;
+			if (!this.pushNear(this.world, radius * at.scale + more, this.push, this.open)) return;
 			const { x, y, z } = this.push;
 			px = Math.max(px, x);
 			nx = Math.min(nx, x);

@@ -33,6 +33,11 @@ export const BONES: readonly string[] = [
 	),
 ];
 export const boneAt = (name: string): number => BONES.indexOf(name);
+/**
+ * And after those, bones for what's worn over a body and gives way to things (see `Gives`): as many for everybody, whatever
+ * they wear, so that all skins are drawn by the one shader.
+ */
+export const SPARE_BONES = 16;
 /** The bone on the other side (a middle one is its own). */
 export const OTHER: readonly number[] = BONES.map((n, i) => {
 	const other = boneAt(n.replace(/[LR]$/, (s) => (s === "L" ? "R" : "L")));
@@ -269,7 +274,7 @@ const DRAWN_IN = 0.34;
 /** Where every bone of a body's skin is, worked out from solved joints. */
 export class BodyBones {
 	/** The bones as matrices, sixteen numbers each, columns first: from where a point was in the pose it was made in to where it is. */
-	readonly matrices = new Float32Array(BONES.length * 16);
+	readonly matrices = new Float32Array((BONES.length + SPARE_BONES) * 16);
 	readonly bind: Bind;
 	/** Where each bone's own joint was. */
 	private readonly from: P[];

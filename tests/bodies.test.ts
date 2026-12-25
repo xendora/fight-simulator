@@ -12,7 +12,7 @@ import { packed, skinOf, unpacked } from "../src/paint/body/pack";
 import type { Picture } from "../src/paint/picture";
 import { DrawnPair } from "./support/drawn";
 import { Seen } from "./support/seen";
-import { bodyFor, DrawnSkin, posed } from "./support/skins";
+import { between, bodyFor, DrawnSkin, posed } from "./support/skins";
 import { type Attacker, duel, play } from "./support/strings";
 
 const HEROES = heroes().map((h) => [h.name, h] as const);
@@ -219,28 +219,3 @@ describe.each(HEROES)("%s's body", (name, def) => {
 		expect(gaps[Math.floor(gaps.length * 0.8)], "four in five of them").toBeLessThan(0.008);
 	}, 120_000);
 });
-
-/** How far the nearest two points of these are from each other (metres; no further than 20 cm is looked). */
-function between(mine: readonly V[], theirs: readonly V[]): number {
-	const CELL = 0.02;
-	const cell = (p: V, dx = 0, dy = 0, dz = 0) =>
-		`${Math.floor(p.x / CELL) + dx},${Math.floor(p.y / CELL) + dy},${Math.floor(p.z / CELL) + dz}`;
-	const cells = new Map<string, V[]>();
-	for (const p of theirs) {
-		const at = cell(p);
-		const list = cells.get(at);
-		if (list) list.push(p);
-		else cells.set(at, [p]);
-	}
-	let near = 0.2;
-	for (let ring = 0; ring <= 10 && near > (ring - 1) * CELL; ring++)
-		for (const p of mine)
-			for (let x = -ring; x <= ring; x++)
-				for (let y = -ring; y <= ring; y++)
-					for (let z = -ring; z <= ring; z++) {
-						if (Math.max(Math.abs(x), Math.abs(y), Math.abs(z)) !== ring) continue;
-						for (const q of cells.get(cell(p, x, y, z)) ?? [])
-							near = Math.min(near, Math.hypot(p.x - q.x, p.y - q.y, p.z - q.z));
-					}
-	return near;
-}

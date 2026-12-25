@@ -1,6 +1,7 @@
 import * as maths from "../maths";
 import { AI_LEVELS, type AiLevel, type AiStyle, type Difficulty, type Signature } from "./ai";
 import { type FighterDef, type HeroLook, heroes, type Smear } from "./fighters";
+import { GEAR, type GearName } from "./gear";
 import type { CityLight } from "./lights";
 import { movedAs, type OwnMotion } from "./motion";
 
@@ -15,7 +16,8 @@ import { movedAs, type OwnMotion } from "./motion";
  */
 
 export interface Opponent {
-	id: string;
+	/** (And what they wear goes by it: see `GEAR`.) */
+	id: GearName;
 	name: string;
 	/** Whose body they fight in: 0 Kestrel's, 1 Basalt's, 2 Vesper's. */
 	body: number;
@@ -484,13 +486,15 @@ export function raised(o: Opponent, rating: Difficulty): Opponent {
 export function opponentDef(o: Opponent): FighterDef {
 	const base = heroes()[o.body] as FighterDef;
 	const c = o.colors;
+	const gear = GEAR[o.id];
 	const look: HeroLook = {
 		...base.look,
 		motion: movedAs(base.look.motion, o.motion),
 		primary: c.primary,
 		secondary: c.secondary,
 		accent: c.accent,
-		cape: base.look.cape ? { ...base.look.cape, color: c.cape.color, lining: c.cape.lining } : undefined,
+		cape: gear.cape ? { ...gear.cape, color: c.cape.color, lining: c.cape.lining } : undefined,
+		gear,
 		gritty: base.look.gritty ? { ...base.look.gritty, ...c.gritty } : undefined,
 		smear: c.smear,
 	};

@@ -4,6 +4,7 @@ import { HOME, type Place, placeBy } from "../content/block";
 import { STARTS } from "../content/city";
 import { CAUSES, type CauseId } from "../content/coach";
 import { type FighterDef, heroes } from "../content/fighters";
+import { GEAR_NAMES, gearPainting } from "../content/gear";
 import { opponentById, ROSTER } from "../content/ladder";
 import { LEVEL_NOTE, levelNumber, levelSaid } from "../content/levels";
 import { CHOICE_NAMES, LIGHT_CHOICES } from "../content/lights";
@@ -35,6 +36,7 @@ import {
 import { BACK, CROSS, DPAD, PAD_BACK, PAD_PICK, padPicture, START, STICK } from "../input/padPictures";
 import { canBuzz } from "../input/rumble";
 import { touchOnly } from "../input/touchScreen";
+import { paintSoon } from "../paint/easel";
 import { fightOn, isHeld, nextUp, toOpen } from "../progress/block";
 import type { Keeper } from "../progress/keeper";
 import { browserStore, exportCode, importCode, readSetting, writeSetting } from "../progress/profile";
@@ -467,6 +469,11 @@ export class Menu {
 		// (Gone from the keys, a key pressed isn't one being set.)
 		if (screen !== "keys") this.waiting = null;
 		if (screen !== "title") this.titleNote = "";
+		// (Whoever they're about to meet is dressed while they look round: the one that's next, and then the rest.)
+		if (screen === "block" && this.keeper) {
+			const first = this.pickedPlace(this.keeper).owner?.id;
+			paintSoon([...(first ? [first] : []), ...GEAR_NAMES.filter((name) => name !== first)].map(gearPainting));
+		}
 		this.screen = screen;
 		this.namedAt = keysVersion;
 		this.deafUntil = 0;

@@ -57,15 +57,16 @@ const smooth = (a: number, b: number, v: number) => {
 
 /**
  * A cape's (or a scarf's) hem and wear, painted onto its points: its texture
- * coordinates are metres across and up from the hem. A hem round its free
- * edges (sides and bottom), worn along the bottom.
+ * coordinates are metres across and up from the hem (or, with a hem that
+ * isn't level, that's `up`, point by point). A hem round its free edges (sides
+ * and bottom), worn along the bottom.
  */
-export function paintCape(geo: THREE.BufferGeometry, width: number): THREE.BufferGeometry {
+export function paintCape(geo: THREE.BufferGeometry, width: number, up?: ArrayLike<number>): THREE.BufferGeometry {
 	const uvs = geo.getAttribute("uv") as THREE.BufferAttribute;
 	const out = new Float32Array(uvs.count * 4);
 	for (let i = 0; i < uvs.count; i++) {
 		const u = uvs.getX(i);
-		const v = uvs.getY(i);
+		const v = up?.[i] ?? uvs.getY(i);
 		out[i * 4] = Math.min(u, width - u, v);
 		out[i * 4 + 1] = FAR;
 		out[i * 4 + 2] = 0.6 * smooth(0.12, 0, v);

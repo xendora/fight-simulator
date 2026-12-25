@@ -12,6 +12,7 @@ import { type Joints, newJoints, type Q, rotateBy, solveSkeleton } from "../src/
 import { type ArenaDef, testArena } from "../src/content/arena";
 import { cityArena } from "../src/content/city";
 import { bodyScale, type FighterDef, heroes } from "../src/content/fighters";
+import { opponentDef, ROSTER } from "../src/content/ladder";
 import { chestDrum } from "../src/render/heroShapes";
 import { FighterAI } from "../src/sim/ai/fighterAI";
 import { NEUTRAL } from "../src/sim/input";
@@ -27,6 +28,13 @@ afterEach(() => {
 });
 
 const each = heroes().map((h, i) => [h.name, h, heroes()[(i + 1) % heroes().length] as FighterDef] as const);
+/** And everybody else who has one, each cut their own way. */
+const everyone = [
+	...each,
+	...ROSTER.map(opponentDef)
+		.filter((o) => o.look.cape)
+		.map((o) => [o.name, o, heroes()[0]] as const),
+];
 
 /** One hero in their cape, against another: posed, kept clear and their cape laid as the game draws them. */
 async function wearing(who: FighterDef, foe: FighterDef, seed: number, flesh: Flesh = "skin") {
@@ -79,6 +87,39 @@ function turns(points: Float32Array, rows: number, cols: number): number[] {
 			turn(point(points, n - 1), point(points, n), point(points, n + 1));
 		}
 	}
+	return out;
+}
+
+/**
+ * The same of a cape whose hem isn't level, where a row of its points goes up and down even with the cloth lying flat: how
+ * far it's folded along each line between two of its pieces (degrees), by which way those face.
+ */
+function folds(points: Float32Array, rows: number, cols: number): number[] {
+	const faces: (V | null)[] = [];
+	for (let r = 0; r < rows - 1; r++)
+		for (let c = 0; c < cols - 1; c++) {
+			const [a, b, d, e] = [0, 1, cols, cols + 1].map((k) => point(points, r * cols + c + k)) as [V, V, V, V];
+			const [p, q] = [
+				{ x: e.x - a.x, y: e.y - a.y, z: e.z - a.z },
+				{ x: d.x - b.x, y: d.y - b.y, z: d.z - b.z },
+			];
+			const n = { x: p.y * q.z - p.z * q.y, y: p.z * q.x - p.x * q.z, z: p.x * q.y - p.y * q.x };
+			const long = Math.hypot(n.x, n.y, n.z);
+			// (A sliver, where the hem's cut steeply, says little of which way the cloth faces.)
+			const sliver = long < 0.15 * Math.hypot(p.x, p.y, p.z) * Math.hypot(q.x, q.y, q.z);
+			faces.push(long < 1e-8 || sliver ? null : { x: n.x / long, y: n.y / long, z: n.z / long });
+		}
+	const out: number[] = [];
+	const between = (a: V | null | undefined, b: V | null | undefined) => {
+		if (!a || !b) return;
+		out.push((Math.acos(Math.max(-1, Math.min(1, a.x * b.x + a.y * b.y + a.z * b.z))) * 180) / Math.PI);
+	};
+	for (let r = 0; r < rows - 1; r++)
+		for (let c = 0; c < cols - 1; c++) {
+			const i = r * (cols - 1) + c;
+			if (c > 0) between(faces[i - 1], faces[i]);
+			if (r > 0) between(faces[i - cols + 1], faces[i]);
+		}
 	return out;
 }
 
@@ -181,7 +222,7 @@ function through(back: readonly V[], sheet: CapeSheet, joints: Readonly<Joints>,
 }
 
 describe("a cape", () => {
-	it.each(each)("%s's lies on their back as it's drawn, and none of them comes through it", async (_, who, foe) => {
+	it.each(everyone)("%s's lies on their back as it's drawn, and none of them comes through it", async (_, who, foe) => {
 		// (In either look: on the skin, or on the comic look's drum of a chest.)
 		for (const flesh of ["skin", "shapes"] as const) {
 			const { sim, cape, place, draw, joints } = await wearing(who, foe, 3, flesh);
@@ -265,7 +306,7 @@ describe("a cape", () => {
 		},
 	);
 
-	it.each(each)(
+	it.each(everyone)(
 		"%s's swings as cloth through a fight: hardly a corner in it, never over their head, and off their body",
 		async (_, who, foe) => {
 			const { sim, cape, on, place, draw, joints } = await wearing(who, foe, 5);
@@ -296,7 +337,7 @@ describe("a cape", () => {
 				if (t % 2 !== 0) continue;
 				seen.frames++;
 				const coarse = turns(cloth.points, CAPE_ROWS, CAPE_COLS);
-				const fine = turns(sheet.points, sheet.rows, sheet.cols);
+				const fine = (cloth.spec.hem ? folds : turns)(sheet.points, sheet.rows, sheet.cols);
 				seen.corners += coarse.length;
 				seen.sharp += coarse.filter((a) => a > 90).length;
 				seen.fine += fine.length;
@@ -304,7 +345,9 @@ describe("a cape", () => {
 				for (let n = CAPE_COLS; n < CAPE_COLS * CAPE_ROWS; n++) {
 					seen.links++;
 					const far = apart(point(cloth.points, n - CAPE_COLS), point(cloth.points, n)) * (CAPE_ROWS - 1);
-					if (far > 1.2 * cloth.spec.length * place.scale) seen.long++;
+					// (By a fifth; and in a short cape, whose points are near together, by a centimetre and a half at the least.)
+					const more = Math.max(0.2 * cloth.spec.length, 0.015 * (CAPE_ROWS - 1));
+					if (far > (cloth.spec.length + more) * place.scale) seen.long++;
 				}
 				if (t % 10 === 0) {
 					seen.backs++;

@@ -1,15 +1,19 @@
 import { OTHER } from "../../anim/bones";
 import { type Emblem, heroes } from "../../content/fighters";
+import { GEAR, type GearName } from "../../content/gear";
 import type { Picture } from "../picture";
 import { carriedBy } from "./carry";
 import { Clay } from "./clay";
 import { type Carry, carriers, type Dressed, dress, nothing } from "./dress";
 import { BASALT, KESTREL, VESPER } from "./figures";
 import { type Cut, type Figure, type Form, sculpt } from "./form";
+import { GEAR_MADE } from "./gear";
 import { brow, crest, type HeadDesign, headPiece, hemOf, hood } from "./heads";
 import { kitOf } from "./kit";
-import { type Hung, packed, shares, skinOf } from "./pack";
+import { type Hung, hungWith, packed, shares, skinOf } from "./pack";
+import { type Laid, lay } from "./plates";
 import { halfLines, joined, lines, nets, relax } from "./skin";
+import { slack } from "./slack";
 import { BASALT_WEARS, dressed, KESTREL_WEARS, VESPER_WEARS, type Wear } from "./worn";
 
 /** Each hero's body (by its emblem, which goes with the body): their build, their head, and what they wear. */
@@ -73,8 +77,52 @@ export function makeBody(which: Emblem, ms?: Record<string, number>): { dressed:
 	return { dressed: to, shadow };
 }
 
-/** The same as it's kept, and handed to the page (see pack.ts). */
+/** The plates that throw a shadow of their own, as they are. */
+function shadowOf(d: Dressed, laid: readonly Laid[]): Hung {
+	const to = new Map<number, number>();
+	for (const { plate, first, each, much } of laid)
+		if (!plate.close) for (let i = first; i < first + much.length * each; i++) to.set(i, to.size);
+	const of = (list: readonly number[], each: number) =>
+		[...to.keys()].flatMap((i) => list.slice(i * each, i * each + each));
+	const index = [...d.groups.values()].flatMap((list) => list.filter((i) => to.has(i)).map((i) => to.get(i) as number));
+	return {
+		position: Float32Array.from(of(d.position, 3)),
+		bone: Uint16Array.from(of(d.bone, 4)),
+		weight: shares(of(d.weight, 4)),
+		index: Uint16Array.from(index),
+	};
+}
+
+/**
+ * Make what an opponent wears over the body they have (see gear.ts): a skin of its own, on the same bones, to go with the
+ * body's (`together`). With a head of their own, its shadow is all of them.
+ */
+export function makeGear(
+	name: GearName,
+	ms?: Record<string, number>,
+): { dressed: Dressed; shadow: Hung; whole: boolean } {
+	const { body, cape } = GEAR[name];
+	const { figure } = BODIES[body];
+	const form = sculpt(figure, cape ?? capeOf(body));
+	const { head, plates } = GEAR_MADE[name];
+	const to = nothing();
+	const design = head?.();
+	const carry = carriedBy(form);
+	if (design) dress(headPiece(form, design), carry, form.whole.f, to, ms);
+	const t = ms ? performance.now() : 0;
+	const laid = plates(form).map((plate) => lay(plate, form.whole.f, to));
+	to.soft = slack(to, laid, form.bind, design?.square ? to.parts[0] : undefined);
+	if (ms) ms.plates = performance.now() - t;
+	const shadow = shadowOf(to, laid);
+	return { dressed: to, shadow: design ? hungWith(plainly(form, design, carry), shadow) : shadow, whole: !!design };
+}
+
+/** The same as they're kept, and handed to the page (see pack.ts). */
 export function paintBody(which: Emblem): Picture[] {
 	const { dressed: d, shadow } = makeBody(which);
 	return packed(skinOf(d, shadow));
+}
+export function paintGear(name: GearName): Picture[] {
+	const { dressed: d, shadow, whole } = makeGear(name);
+	return packed(skinOf(d, shadow, whole));
 }

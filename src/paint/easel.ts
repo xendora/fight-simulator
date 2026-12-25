@@ -12,6 +12,8 @@ import type { Picture } from "./picture";
  * them gone wrong, it only takes longer.
  *
  * What's painted ahead is in `WANTED`; how each is painted, in catalogue.ts, which nothing on the page has any need of.
+ * And what's only wanted in some fights (an opponent's gear) is asked for once there might be one (`paintSoon`), and waited
+ * for as that's built (`paintedSoon`).
  */
 
 /** What each look has painted ahead, the longest to paint first (so they're dealt out evenly). */
@@ -78,8 +80,16 @@ const wanted = new Set<string>();
 /** Told as each comes, or is given up. */
 const waiting = new Set<() => void>();
 
-/** Where each picture came from: `ahead`, painted by a worker; `kept`, from the last visit; `here`, on the page's thread. */
-export const paintedBy = { ahead: [] as string[], kept: [] as string[], here: [] as string[] };
+/**
+ * Where each picture came from: `ahead`, painted by a worker; `kept`, from the last visit; `here`, on the page's thread; and
+ * `soon`, whichever way it came, not wanted till later on.
+ */
+export const paintedBy = {
+	ahead: [] as string[],
+	kept: [] as string[],
+	here: [] as string[],
+	soon: [] as string[],
+};
 
 /** A picture the views need: what was painted ahead under that name, or else `paint`ed now. (It's handed over once.) */
 export function painted(name: string, paint: () => Picture[]): Picture[] {
@@ -89,6 +99,9 @@ export function painted(name: string, paint: () => Picture[]): Picture[] {
 		return there;
 	}
 	paintedBy.here.push(name);
+	// (On its way after all: it isn't waited for.)
+	coming.get(name)?.over();
+	coming.delete(name);
 	return paint();
 }
 
@@ -97,31 +110,85 @@ function settled(name: string): void {
 	for (const tell of waiting) tell();
 }
 
+/**
+ * A painter with these to paint. `got` is told of each as it comes, and `over` that it's done with, however it went: that
+ * one, or all of those that are left.
+ */
+function painter(order: Order, got: (done: Done, pictures: Picture[]) => void, over: (name: string) => void): void {
+	const givenUp = () => {
+		for (const name of order.names) over(name);
+	};
+	try {
+		const worker = new Worker(new URL("./studio.ts", import.meta.url), { type: "module" });
+		worker.onmessage = ({ data }: MessageEvent<Done>) => {
+			if (data.pictures) got(data, data.pictures);
+			over(data.name);
+		};
+		worker.onerror = givenUp;
+		worker.onmessageerror = givenUp;
+		worker.postMessage(order);
+	} catch {
+		givenUp();
+	}
+}
+
 /** Have a look's pictures painted ahead. Called once, as soon as there's a page. */
 export function paintAhead(look: LookName, names: readonly string[] = WANTED[look]): void {
 	const count = Math.min(WORKERS, Math.max(1, (navigator.hardwareConcurrency ?? 4) - 1), names.length);
 	for (let k = 0; k < count; k++) {
 		const hand = names.filter((_, i) => i % count === k);
 		for (const name of hand) wanted.add(name);
-		const givenUp = () => {
-			for (const name of hand) settled(name);
+		const got = ({ name, kept }: Done, pictures: Picture[]) => {
+			if (!wanted.has(name)) return;
+			ready.set(name, pictures);
+			paintedBy[kept ? "kept" : "ahead"].push(name);
 		};
-		try {
-			const worker = new Worker(new URL("./studio.ts", import.meta.url), { type: "module" });
-			worker.onmessage = ({ data }: MessageEvent<Done>) => {
-				if (data.pictures && wanted.has(data.name)) {
-					ready.set(data.name, data.pictures);
-					paintedBy[data.kept ? "kept" : "ahead"].push(data.name);
-				}
-				settled(data.name);
-			};
-			worker.onerror = givenUp;
-			worker.onmessageerror = givenUp;
-			worker.postMessage({ names: hand, tidy: k === 0 } satisfies Order);
-		} catch {
-			givenUp();
-		}
+		painter({ names: hand, tidy: k === 0 }, got, settled);
 	}
+}
+
+/** What's been asked for since, and is still to come; and all that ever was, which nobody asks for twice. */
+const coming = new Map<string, { here: Promise<void>; over: () => void }>();
+const asked = new Set<string>();
+
+/** Have these painted meanwhile, in this order: they'll be wanted before long. (Any that have been asked for already are let be.) */
+export function paintSoon(names: readonly string[]): void {
+	const fresh = names.filter((name) => !asked.has(name));
+	if (fresh.length === 0) return;
+	for (const name of fresh) {
+		asked.add(name);
+		let over = () => {};
+		const here = new Promise<void>((so) => {
+			over = so;
+		});
+		coming.set(name, { here, over });
+	}
+	const over = (name: string) => {
+		coming.get(name)?.over();
+		coming.delete(name);
+	};
+	const got = ({ name }: Done, pictures: Picture[]) => {
+		// (Not if it's been painted here, for want of it.)
+		if (!coming.has(name)) return;
+		ready.set(name, pictures);
+		paintedBy.soon.push(name);
+	};
+	painter({ names: fresh, tidy: false }, got, over);
+}
+
+/** Once these have come, or it's clear that they won't: whoever asks for one then has it painted there and then. */
+export async function paintedSoon(names: readonly string[]): Promise<void> {
+	paintSoon(names);
+	const all = Promise.all(names.map((name) => coming.get(name)?.here));
+	let patience: ReturnType<typeof setTimeout> | undefined;
+	await Promise.race([
+		all,
+		new Promise((late) => {
+			patience = setTimeout(late, PATIENCE * 1000);
+		}),
+	]);
+	clearTimeout(patience);
+	for (const name of names) coming.delete(name);
 }
 
 /**

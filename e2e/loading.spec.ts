@@ -57,6 +57,32 @@ for (const [look, pictures, again] of [
 	});
 }
 
+for (const look of ["comic", "gritty"]) {
+	test(`so is what an opponent wears, once they're to be fought, and it builds no shader (${look} look)`, async ({
+		page,
+	}) => {
+		test.setTimeout(240_000);
+		const errors: string[] = [];
+		page.on("pageerror", (e) => errors.push(e.message));
+		await opened(page, `/?training&quality=high&look=${look}&seed=1`);
+		const programs = () => page.evaluate(() => window.__fight?.app.view.shaderPrograms ?? -1);
+		const before = await programs();
+		expect(before).toBeGreaterThan(10);
+		// (One on each hero's body.)
+		const three = ["magpie", "clamp", "heron"];
+		for (const id of three) {
+			await page.evaluate((id) => window.__fight?.app.startMatch(0, "normal", id), id);
+			await page.waitForFunction(() => (window.__fight?.app.sim.tick ?? 0) > 20);
+			expect(await page.evaluate(() => window.__fight?.app.view.fighters[1]?.look.gear?.name)).toBe(id);
+			expect(await programs(), id).toBe(before);
+		}
+		const { soon, here } = await page.evaluate(() => window.__fight?.paintedBy ?? { soon: [], here: ["nothing"] });
+		expect(soon).toEqual(three.map((id) => `gear ${id}`));
+		expect(here).toEqual([]);
+		expect(errors).toEqual([]);
+	});
+}
+
 test("with no workers, or with ones that never start, the game paints for itself", async ({ page }) => {
 	await page.addInitScript(() => {
 		// (A worker whose script can't be had: it says so, once.)

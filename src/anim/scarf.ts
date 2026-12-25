@@ -1,4 +1,5 @@
 import { bodyScale } from "../content/fighters";
+import type { Gear } from "../content/gear";
 import { LASH } from "../content/power";
 import type { FighterState } from "../sim/fighter";
 import { type Cape, type CapeInputs, type CapePlace, capeInputs, type KeepOut, newCapeInputs } from "./cape";
@@ -106,8 +107,8 @@ const cross = (a: Readonly<V>, b: Readonly<V>, out: V): V => {
 };
 
 /** Somebody's body, as a scarf goes round it: from their joints, and where they're drawn. */
-export function newCaught(flesh?: Flesh): Caught {
-	return { on: newCapeInputs(flesh), scale: 1, bulk: 1 };
+export function newCaught(flesh?: Flesh, clears?: Gear["stands"]): Caught {
+	return { on: newCapeInputs(flesh, clears), scale: 1, bulk: 1 };
 }
 export function caughtIn(j: Readonly<Joints>, at: Readonly<CapePlace>, bulk: number, out: Caught): Caught {
 	capeInputs(j, at, bulk, out.on);

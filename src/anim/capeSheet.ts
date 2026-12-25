@@ -31,14 +31,13 @@ interface Along {
 	share: Float32Array;
 }
 
-/** So many points to each step along a row of `count` (a cubic spline, through both ends). */
-function spline(count: number, fine: number): Along {
-	const points = (count - 1) * fine + 1;
-	const first = new Int32Array(points);
-	const share = new Float32Array(points * 4);
-	for (let i = 0; i < points; i++) {
-		const k = Math.min(count - 2, Math.floor(i / fine));
-		const t = i / fine - k;
+/** Points at these places along a row of `count`, a step from each to the next (a cubic spline, through both ends). */
+function spline(count: number, places: readonly number[]): Along {
+	const first = new Int32Array(places.length);
+	const share = new Float32Array(places.length * 4);
+	for (const [i, at] of places.entries()) {
+		const k = Math.min(count - 2, Math.floor(at));
+		const t = at - k;
 		const from = Math.max(0, Math.min(count - 4, k - 1));
 		first[i] = from;
 		const put = (n: number, w: number) => {
@@ -62,6 +61,17 @@ function spline(count: number, fine: number): Along {
 		}
 	}
 	return { first, share };
+}
+/** So many to each step. */
+const evenly = (count: number, fine: number) => Array.from({ length: (count - 1) * fine + 1 }, (_, i) => i / fine);
+
+/** How much of a cape's length there is of it at `u` across it (0 to 1), by how its hem's cut: straight from each of those to the next. */
+function hemAt(hem: readonly number[] | undefined, u: number): number {
+	if (!hem) return 1;
+	const at = u * (hem.length - 1);
+	const k = Math.min(hem.length - 2, Math.floor(at));
+	const [a, b] = [hem[k] as number, hem[k + 1] as number];
+	return a + (b - a) * (at - k);
 }
 
 /** How far a fold stands out of the cloth at (u across it, v down it; 0 to 1), as a share of how deep they are: no two alike, wandering as they fall, deeper toward the hem. */
@@ -89,7 +99,7 @@ export class WornCape {
 		private readonly bulk: number,
 		lashes = false,
 	) {
-		this.them = newCaught(spec.flesh);
+		this.them = newCaught(spec.flesh, spec.clears);
 		this.cloth = new Cape(spec);
 		this.sheet = new CapeSheet(this.cloth);
 		this.scarf = lashes ? new Scarf() : null;
@@ -143,8 +153,10 @@ export class WornCape {
 
 /** The cape a hero wears, if they wear one (and what they lash out of it, if that's their own power: see LASH), on whichever body they're drawn with. */
 export function capeOf({ look, moveset }: Readonly<FighterDef>, flesh: Flesh = "skin"): WornCape | null {
-	const { cape, bulk } = look;
-	return cape ? new WornCape({ ...cape, bulk, flesh }, bulk, OWN_POWER[moveset] === "lash") : null;
+	const { cape, bulk, gear } = look;
+	return cape
+		? new WornCape({ ...cape, bulk, flesh, clears: gear?.stands }, bulk, OWN_POWER[moveset] === "lash")
+		: null;
 }
 
 export class CapeSheet {
@@ -153,8 +165,12 @@ export class CapeSheet {
 	/** Its points, row by row from the shoulders down, and which way it faces at each: x, y, z each. */
 	readonly points: Float32Array;
 	readonly normals: Float32Array;
+	/** How far down the cloth each of them is, and how far up from the hem below it (shares of its length). */
+	readonly hangs: { readonly down: Float32Array; readonly up: Float32Array };
 	private readonly downward: Along;
 	private readonly across: Along;
+	/** A hem that isn't level is cut out of it here: the cloth hangs whole, and each column's points go only so far down it. (Cut as cloth, it had slivers in it, which crumpled.) */
+	private readonly cut: Along | null;
 	private readonly folds: Float32Array;
 	/** Which four of the cloth's points each of its own is between (the first of them), and what those are up against (see `Cape.against`). */
 	private readonly between: Int32Array;
@@ -166,7 +182,7 @@ export class CapeSheet {
 	private readonly push: V = { x: 0, y: 0, z: 0 };
 
 	constructor(private readonly cape: Cape) {
-		const { folds } = cape.spec;
+		const { folds, hem } = cape.spec;
 		const fine = Math.max(FINE.least, Math.round((folds * FINE.fold) / (CAPE_COLS - 1)));
 		this.rows = (CAPE_ROWS - 1) * FINE.down + 1;
 		this.cols = (CAPE_COLS - 1) * fine + 1;
@@ -175,18 +191,26 @@ export class CapeSheet {
 		this.normals = new Float32Array(rows * cols * 3);
 		this.flat = new Float32Array(rows * cols * 3);
 		this.part = new Float32Array(rows * CAPE_COLS * 3);
-		this.downward = spline(CAPE_ROWS, FINE.down);
-		this.across = spline(CAPE_COLS, fine);
+		this.downward = spline(CAPE_ROWS, evenly(CAPE_ROWS, FINE.down));
+		this.across = spline(CAPE_COLS, evenly(CAPE_COLS, fine));
 		this.folds = new Float32Array(rows * cols);
 		this.between = new Int32Array(rows * cols);
+		this.hangs = { down: new Float32Array(rows * cols), up: new Float32Array(rows * cols) };
+		const places: number[] = [];
 		for (let r = 0; r < rows; r++)
 			for (let c = 0; c < cols; c++) {
-				const row = Math.min(CAPE_ROWS - 2, Math.floor(r / FINE.down));
+				const long = hemAt(hem, c / (cols - 1));
+				const place = (r / FINE.down) * long;
+				places.push(place);
+				const row = Math.min(CAPE_ROWS - 2, Math.floor(place));
 				this.between[r * cols + c] = row * CAPE_COLS + Math.min(CAPE_COLS - 2, Math.floor(c / fine));
-				const v = r / (rows - 1);
+				const v = (r / (rows - 1)) * long;
+				this.hangs.down[r * cols + c] = v;
+				this.hangs.up[r * cols + c] = long - v;
 				const each = (cape.wideAt(v) / folds) * DEEP.wide;
 				this.folds[r * cols + c] = Math.min(DEEP.most, each) * foldAt(c / (cols - 1), v, folds);
 			}
+		this.cut = hem ? spline(CAPE_ROWS, places) : null;
 	}
 
 	/**
@@ -203,22 +227,34 @@ export class CapeSheet {
 			(at[i + step] as number) * (w[n + 1] as number) +
 			(at[i + 2 * step] as number) * (w[n + 2] as number) +
 			(at[i + 3 * step] as number) * (w[n + 3] as number);
-		const { downward, across, between, near } = this;
+		const { downward, across, cut, between, near } = this;
 		const on = cape.against;
 		for (let k = 0; k < CAPE_COLS * (CAPE_ROWS - 1) - 1; k++)
 			near[k] =
 				(on[k] as number) | (on[k + 1] as number) | (on[k + CAPE_COLS] as number) | (on[k + CAPE_COLS + 1] as number);
-		for (let r = 0; r < rows; r++) {
-			const top = (downward.first[r] as number) * wide;
-			for (let c = 0; c < wide; c++) part[r * wide + c] = mix(from, top + c, wide, downward.share, r * 4);
-		}
+		if (!cut)
+			for (let r = 0; r < rows; r++) {
+				const top = (downward.first[r] as number) * wide;
+				for (let c = 0; c < wide; c++) part[r * wide + c] = mix(from, top + c, wide, downward.share, r * 4);
+			}
 		for (let r = 0; r < rows; r++) {
 			for (let c = 0; c < cols; c++) {
 				const i = (r * cols + c) * 3;
-				const left = r * wide + (across.first[c] as number) * 3;
-				flat[i] = mix(part, left, 3, across.share, c * 4);
-				flat[i + 1] = mix(part, left + 1, 3, across.share, c * 4);
-				flat[i + 2] = mix(part, left + 2, 3, across.share, c * 4);
+				if (cut) {
+					// (No two of its columns go down alike: each point by itself, the four across it and then down those.)
+					const top = (cut.first[i / 3] as number) * wide + (across.first[c] as number) * 3;
+					flat[i] = flat[i + 1] = flat[i + 2] = 0;
+					for (let k = 0; k < 4; k++) {
+						const much = cut.share[(i * 4) / 3 + k] as number;
+						for (let d = 0; d < 3; d++)
+							flat[i + d] = (flat[i + d] as number) + much * mix(from, top + k * wide + d, 3, across.share, c * 4);
+					}
+				} else {
+					const left = r * wide + (across.first[c] as number) * 3;
+					flat[i] = mix(part, left, 3, across.share, c * 4);
+					flat[i + 1] = mix(part, left + 1, 3, across.share, c * 4);
+					flat[i + 2] = mix(part, left + 2, 3, across.share, c * 4);
+				}
 				// (Out of one part of them it can be in another: an arm held up by their head.)
 				const on = near[between[i / 3] as number] as number;
 				if (r > 0 && on & 1 && cape.keepOff(flat, i, LIES)) cape.keepOff(flat, i, LIES);

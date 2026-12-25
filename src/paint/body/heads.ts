@@ -16,7 +16,7 @@ import { halfLines, lines } from "./skin";
 /** From the body's own space to the head's (its middle at nought). */
 const local = (x: number, y: number, z: number): P => [x, y - HEAD_AT, z];
 /** Something about a place on a head, in the head's own space. */
-type On = (p: P) => number;
+export type On = (p: P) => number;
 
 /**
  * An eye: how far inside the lens a point is, and where that is in it: along it from its inner corner to its outer one (−1
@@ -52,6 +52,8 @@ export interface HeadDesign {
 	turn: number;
 	/** Cloth over the head and shoulders, not a mask: carried partly by the chest. */
 	cloth?: boolean;
+	/** It has corners, further out than any head: up against a wall they give, and all of it with them (see `Gives`). */
+	square?: boolean;
 }
 
 /** The face as bare skin is painted: lips, the line between them, the shadow of a beard. */
@@ -78,7 +80,7 @@ const skin =
 const ACROSS = 0.085;
 
 /** A layer of a head, its edge and its paint worked out in the head's own space. */
-const on = (name: string, mat: string, thick: Layer["thick"], edge: On, paint?: Brush, roll = 0.7): Layer => ({
+export const on = (name: string, mat: string, thick: Layer["thick"], edge: On, paint?: Brush, roll = 0.7): Layer => ({
 	name,
 	mat,
 	thick,
@@ -92,7 +94,7 @@ const on = (name: string, mat: string, thick: Layer["thick"], edge: On, paint?: 
 });
 
 /** How sharp an edge a point is on (0: none), so it can be worn there. */
-const sharp =
+export const sharp =
 	(clay: Clay): On =>
 	(p) => {
 		const g: P = [0, 0, 0];
@@ -277,7 +279,7 @@ function jaws(p: P, clear: number, w: Float32Array): void {
 const ROOM = [1.04, 1.24] as const;
 
 /** An almond for an eye: its middle, half-length and half-height, how it's turned (radians), and how much its upper lid comes down. */
-function eye(cx: number, cy: number, long: number, high: number, tilt: number, droop = 0): Eyes {
+export function eye(cx: number, cy: number, long: number, high: number, tilt: number, droop = 0): Eyes {
 	const c = Math.cos(tilt);
 	const s = Math.sin(tilt);
 	const at = (x: number, y: number, k = 1): Dot => [cx + x * c - y * s, cy + x * s + y * c, k];
@@ -308,7 +310,7 @@ function eye(cx: number, cy: number, long: number, high: number, tilt: number, d
 const under = (p: P): number => 0.806 * (p[1] + 0.104) + 0.59 * (p[2] - 0.034);
 
 /** The bare part of a face: an outline drawn on the head unrolled (the left half of it), above the line under the jaw. */
-function opening(half: readonly Dot[], r: number): On {
+export function opening(half: readonly Dot[], r: number): On {
 	const f = shape(both(half));
 	return (p) => -smax(-f(...wrap(p, r)), -under(p), 0.004);
 }
@@ -399,7 +401,7 @@ export function crest(): HeadDesign {
 	};
 }
 
-const HEAVY: Face = {
+export const HEAVY: Face = {
 	...MAN,
 	wide: 1.06,
 	long: 0.98,
@@ -548,7 +550,7 @@ export function brow(): HeadDesign {
 }
 
 /** Vesper's face: all of it masked, smooth, the bones of it showing. */
-const VEILED: Face = {
+export const VEILED: Face = {
 	...MAN,
 	wide: 0.84,
 	long: 0.9,

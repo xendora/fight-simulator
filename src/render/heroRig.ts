@@ -1,5 +1,7 @@
 import { materialColor, materialEmissive, output, uniform, vec4 } from "three/tsl";
 import * as THREE from "three/webgpu";
+import type { CapePlace } from "../anim/cape";
+import type { Clearance } from "../anim/clearance";
 import type { Expression } from "../anim/face";
 import { FIST } from "../anim/hands";
 import type { V } from "../anim/ik";
@@ -11,12 +13,12 @@ import type { Emblem, HeroLook } from "../content/fighters";
 import type { Stuff } from "../paint/body/pack";
 import type { SurfaceKind } from "../paint/surfaces";
 import { fighterLight } from "./fighterLight";
-import { bodyOf, HeroBody, type Spot, stuffsOf } from "./heroBody";
+import { bodyOf, HeroBody, type Spot, stuffsOf, wornOf } from "./heroBody";
 import { HeroFace } from "./heroFace";
 import { chestDrum, headShell } from "./heroShapes";
 import { shade, suitMaterial } from "./heroSuit";
 import { look, muted } from "./look";
-import { BODY_LINE, INK, outline } from "./outline";
+import { BODY_LINE, INK, inked, outline } from "./outline";
 import { plainShadow } from "./shadows";
 import { surfaceNodes } from "./surfaces";
 
@@ -235,6 +237,8 @@ export class HeroRig {
 	private readonly parts: Record<string, THREE.Object3D> = {};
 	/** The body itself, in the gritty look: the parts are only where its joints are. */
 	private readonly body: HeroBody | null = null;
+	/** What a named opponent wears over it, in the comic one. (In the gritty it's part of the body. Nobody else has any: see `wornOf`.) */
+	private worn: HeroBody | null = null;
 
 	/** Where the head is drawn, in the world (a movie's close-up looks it in the eye). */
 	headAt(out: THREE.Vector3): THREE.Vector3 {
@@ -291,11 +295,13 @@ export class HeroRig {
 		this.side.value = index === 1 && colour !== null ? -FIGHTER : FIGHTER;
 		this.ink.color.setHex(colour ?? INK.color.getHex());
 		this.ink.visible = inked || colour !== null;
+		if (this.worn) this.worn.mesh.visible = this.worn.dressed;
 	}
 
 	/** The ink, whether or not it's to be seen now: for warming up (`lineIn` has the say of it again from the next frame). */
 	showInk(): void {
 		this.ink.visible = true;
+		if (this.worn) this.worn.mesh.visible = true;
 	}
 
 	private readonly wounds: THREE.Mesh[] = [];
@@ -394,20 +400,47 @@ export class HeroRig {
 		emblem.position.set(0, 0.04, 0.2 * b * 0.68 * 0.93 + 0.004);
 		this.parts.chest?.add(emblem);
 
+		// What a named opponent wears, each stuff of it in the colour the look has for that.
+		const made = wornOf(hero.gear);
+		const cloth = hero.cape?.color ?? hero.secondary;
+		const plates = hero.gear?.plates?.color ?? hero.secondary;
+		const colours: Partial<Record<Stuff, THREE.Material>> = { body: primary, accent, skin };
+		const own: Partial<Record<Stuff, number>> = { cloak: cloth, lining: hero.cape?.lining, iron: plates };
+		const stuffs = made.skin.runs.map(({ stuff }) => {
+			const colour = own[stuff];
+			return [stuff, colours[stuff] ?? (colour === undefined ? secondary : mat(colour))] as const;
+		});
+		this.worn = new HeroBody(made, b, Object.fromEntries(stuffs), inked() ? this.ink : null);
+		this.root.add(this.worn.mesh);
+
 		capsule("neck", 0.05 * b, 0.08, skin);
+		const kind = hero.gear?.head ?? (hero.hood ? "hood" : "cowl");
+		const r = BODY.headRadius * (hero.gear?.snug ?? 1);
 		// (In a hood, the face is in its shadow.)
-		sphere("head", BODY.headRadius, hero.hood ? secondary : skin);
+		sphere("head", r, kind === "cowl" ? skin : secondary);
+		const over = (geo: THREE.BufferGeometry, m: THREE.Material, line = 0) => {
+			const mesh = new THREE.Mesh(geo, m);
+			this.parts.head?.add(mesh);
+			if (line > 0) outline(mesh, line, this.ink);
+		};
 		// A cowl over all of the head but the jaw, with eye slits; or a hood over all of it but the face, in the scarf's cloth.
-		const mask = new THREE.Mesh(
-			headShell(BODY.headRadius * 1.04, hero.hood === true),
-			hero.hood ? mat(hero.cape?.color ?? hero.secondary) : secondary,
-		);
-		this.parts.head?.add(mask);
-		outline(mask, 0.006, this.ink);
+		if (kind === "cowl") over(headShell(r * 1.04, false), secondary, 0.006);
+		else if (kind === "hood") over(headShell(r * 1.04, true), mat(cloth), 0.006);
+		else if (kind === "mask") {
+			// All of it, with a stripe through the eyes.
+			over(new THREE.SphereGeometry(r * 1.04, 24, 18), secondary, 0.006);
+			over(new THREE.CylinderGeometry(r * 1.06, r * 1.06, 0.034, 20, 1, true, -1, 2).translate(0, 0.015, 0), accent);
+		} else {
+			// Square and flat-topped, with a cross on the front of it.
+			over(new THREE.BoxGeometry(r * 2.1, r * 2.35, r * 2.15).translate(0, r * 0.05, 0), mat(plates), 0.008);
+			over(new THREE.BoxGeometry(r * 2.14, 0.04, r * 2.19).translate(0, 0.015, 0), accent);
+			over(new THREE.BoxGeometry(0.036, r * 2.37, 0.02).translate(0, r * 0.05, r * 1.075), accent);
+		}
 		const eyeMat = new THREE.MeshBasicMaterial({ color: 0xffffff });
+		const front = kind === "helm" ? 1.09 : kind === "mask" ? 1.02 : 0.98;
 		for (const side of [-1, 1]) {
 			const eye = new THREE.Mesh(new THREE.BoxGeometry(0.045, 0.018, 0.02), eyeMat);
-			eye.position.set(side * 0.042, 0.015, BODY.headRadius * 0.98);
+			eye.position.set(side * 0.042, 0.015, r * front);
 			eye.rotation.z = side * -0.25;
 			this.parts.head?.add(eye);
 		}
@@ -431,7 +464,8 @@ export class HeroRig {
 	 * something with no shape, at the joint.
 	 */
 	private shaped(hero: HeroLook): HeroBody {
-		const { runs } = bodyOf(hero.emblem).skin;
+		const whole = bodyOf(hero.emblem, hero.gear);
+		const { runs } = whole.skin;
 		const made = stuffsOf(hero);
 		// (Their lids are of whatever it is they've got round their eyes.)
 		const mask = (["iron", "veil", "cowl"] as const).find((s) => runs.some((r) => r.stuff === s)) ?? "cowl";
@@ -445,8 +479,9 @@ export class HeroRig {
 			this.materials.push(m);
 			stuffs[stuff] = m;
 		}
-		const body = new HeroBody(hero.emblem, hero.bulk, stuffs);
-		this.root.add(body.mesh, body.shadow);
+		const body = new HeroBody(whole, hero.bulk, stuffs);
+		this.root.add(body.mesh);
+		if (body.shadow) this.root.add(body.shadow);
 		for (const name of ["pelvis", "abs", "chest", "neck", "head"]) this.at(name);
 		for (const s of ["L", "R"])
 			for (const name of ["shoulder", "upperArm", "forearm", "fist", "thigh", "shin", "foot"]) this.at(name + s);
@@ -604,6 +639,11 @@ export class HeroRig {
 		this.applyJoints(solveSkeleton(p, this.bulk, this.joints));
 	}
 
+	/** What they wear out of whatever's in its way, with the rig drawn at `at`: once its joints are where they'll be drawn. */
+	keepOut(at: Readonly<CapePlace>, clearance: Clearance): void {
+		(this.body ?? this.worn)?.keepOut(at, clearance);
+	}
+
 	/** Place every part from already-solved joints. */
 	applyJoints(j: Readonly<Joints>): void {
 		if (this.body) {
@@ -613,6 +653,7 @@ export class HeroRig {
 			this.body.pose(j);
 			if (e) this.features?.wear(e, bones.apart);
 		}
+		if (this.worn?.dressed) this.worn.pose(j);
 		const q = (r: Readonly<Q>, out: THREE.Quaternion) => out.set(r[0], r[1], r[2], r[3]);
 		const qPelvis = q(j.qPelvis, this.qPelvis);
 		const qSpine = q(j.qSpine, this.qSpine);

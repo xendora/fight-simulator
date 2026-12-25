@@ -1179,7 +1179,7 @@ export class App {
 				wreck: goesOn ? wreckOf(this.sim, standingAt(start, this.forTwo)) : null,
 				round: this.match?.round ?? 1,
 			};
-			const next = await buildRound(plan);
+			const [next] = await Promise.all([buildRound(plan), this.view.dress(plan.fighters)]);
 			this.sim.dispose();
 			this.sim = next;
 			this.roundStart = plan;

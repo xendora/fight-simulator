@@ -12,6 +12,7 @@ import type { Terrain } from "../../src/anim/terrain";
 import { type ArenaDef, testArena } from "../../src/content/arena";
 import { cityArena, isCity } from "../../src/content/city";
 import { bodyScale, type FighterDef, heroes } from "../../src/content/fighters";
+import { type Opponent, opponentDef, ROSTER } from "../../src/content/ladder";
 import { TrainingDummy } from "../../src/sim/ai/trainingDummy";
 import type { FighterState } from "../../src/sim/fighter";
 import { shielded } from "../../src/sim/guard";
@@ -114,12 +115,14 @@ const ALL: Place[] = Object.values(PLACES).flat();
 /**
  * Who fights in a scene's fight with this seed: the first two heroes with the first seed, and after that the third
  * against one or the other of them (by the scene, `at`, as well), so that each hero's own moves and build are seen
- * in every kind of place.
+ * in every kind of place. And the second of them is one of the ladder's, on that hero's body: the same moves, with all
+ * that they wear over it, each of them in his turn.
  */
 function lineup(seed: number, at: number): [FighterDef, FighterDef] {
-	const [kestrel, basalt, vesper] = heroes() as [FighterDef, FighterDef, FighterDef];
-	if (seed === 1) return [kestrel, basalt];
-	return (seed + at) % 2 === 0 ? [vesper, kestrel] : [basalt, vesper];
+	const all = heroes();
+	const [me, them] = seed === 1 ? [0, 1] : (seed + at) % 2 === 0 ? [2, 0] : [1, 2];
+	const theirs = ROSTER.filter((o) => o.body === them);
+	return [all[me] as FighterDef, opponentDef(theirs[((seed + at) >> 1) % theirs.length] as Opponent)];
 }
 
 /** Where somebody's drawn (as `FighterView` has it): on the ground as that is under them. */

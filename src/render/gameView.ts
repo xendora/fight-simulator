@@ -17,11 +17,13 @@ import { BLAST_LOOK } from "../content/blast";
 import { type CityDef, isCity } from "../content/city";
 import { CLOUD_KINDS } from "../content/dust";
 import { type FighterDef, fighterHeight, KNOCKOUT_SMEAR, type Smear } from "../content/fighters";
+import { gearPainting } from "../content/gear";
 import { BLOW_LIGHT, HEAT } from "../content/heat";
 import { OUTLINES } from "../content/outlines";
 import { PROP_SPECS, SHOCK } from "../content/props";
 import type { Show } from "../content/scenes";
 import { heatOver } from "../heat";
+import { paintedSoon } from "../paint/easel";
 import { activeHitbox, dashing } from "../sim/combat";
 import { type Crowd, onFoot } from "../sim/crowd";
 import { INTACT } from "../sim/destruction";
@@ -1360,6 +1362,12 @@ export class GameView {
 		this.terrain = there?.terrain ?? null;
 		this.walls = there?.walls ?? null;
 		if (this.arena) this.scene.add(this.arena);
+	}
+
+	/** Whatever these wear that's only painted once it's wanted (see `paintSoon`): there, or as good as. To wait for before `setSim`. */
+	async dress(fighters: readonly Readonly<FighterDef>[]): Promise<void> {
+		const wanted = fighters.flatMap(({ look: { gear } }) => (gear ? [gearPainting(gear.name)] : []));
+		if (wanted.length > 0) await paintedSoon(wanted);
 	}
 
 	/** Has this place been drawn before (so there's nothing to warm up for it)? */

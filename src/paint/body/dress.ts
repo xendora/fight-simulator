@@ -1,4 +1,5 @@
 import { BONES, OTHER } from "../../anim/bones";
+import type { Soft } from "../../anim/gives";
 import { clamp, cross, type P, smooth, unit } from "../../anim/points";
 import { type Field, facing } from "./clay";
 import { cutAlong, type Fine, joined, type Lattice, nets, refine, relax, tidy } from "./skin";
@@ -76,6 +77,10 @@ export interface Dressed {
 	bone: number[];
 	weight: number[];
 	groups: Map<string, number[]>;
+	/** Its pieces, in the order they were made: where each one's points begin, and how many there are. */
+	parts: { name: string; start: number; count: number }[];
+	/** What of it gives way to things (see `Gives`). */
+	soft: Soft[];
 }
 
 export const nothing = (): Dressed => ({
@@ -87,6 +92,8 @@ export const nothing = (): Dressed => ({
 	bone: [],
 	weight: [],
 	groups: new Map(),
+	parts: [],
+	soft: [],
 });
 
 /** How far out from a point the sky's looked for, and how much of it each of them is. */
@@ -98,7 +105,7 @@ const LOOK_OUT = [
 ] as const;
 
 /** How much of the sky a point sees, near to (creases) and further off (under an arm): 1 all of it. */
-function open(f: Field, p: P, n: P): number {
+export function skyOver(f: Field, p: P, n: P): number {
 	let dark = 0;
 	for (const [d, w] of LOOK_OUT) {
 		const s = f(p[0] + n[0] * d, p[1] + n[1] * d, p[2] + n[2] * d);
@@ -123,6 +130,7 @@ export function dress(piece: Piece, carry: Carry, around: Field, to: Dressed, ms
 		t0 = t;
 	};
 	const { clay, ends, layers } = piece;
+	const start = to.position.length / 3;
 	const step = ((piece.lattice.x[1] as number) - (piece.lattice.x[0] as number)) * 1.5;
 	let skin = nets(clay, piece.lattice, (x, y, z) => -ends(x, y, z) - step);
 	lap("nets");
@@ -181,7 +189,7 @@ export function dress(piece: Piece, carry: Carry, around: Field, to: Dressed, ms
 		// where the two halves of a chest meet, a dark line would look like a crack in it.)
 		const legs = 0.5 * smooth(0.6, 0.66, p[1]) * smooth(0.88, 0.85, p[1]) * smooth(0.12, 0.07, p[0]);
 		const middle = 0.55 * smooth(0.022, 0.006, p[0]) * smooth(0.93, 0.97, p[1]) * smooth(1.43, 1.39, p[1]);
-		const seen = open(piece.around ?? around, p, nor[i] as P);
+		const seen = skyOver(piece.around ?? around, p, nor[i] as P);
 		sky.push(seen + (1 - seen) * Math.max(legs, middle));
 	}
 	lap("sky");
@@ -362,6 +370,7 @@ export function dress(piece: Piece, carry: Carry, around: Field, to: Dressed, ms
 		face(mat, at1, ab1, bt);
 		face(mat, bt, ab1, bb);
 	}
+	to.parts.push({ name: piece.name, start, count: to.position.length / 3 - start });
 	lap("points");
 }
 

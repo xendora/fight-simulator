@@ -1,3 +1,5 @@
+import type { CapeCut } from "../content/fighters";
+import type { Gear } from "../content/gear";
 import type { Flesh } from "./flesh";
 import { FIST, type Hand, WRIST } from "./hands";
 import type { V } from "./ik";
@@ -12,18 +14,13 @@ import { type Joints, type Q, rotateBy } from "./skeleton";
  * drawn is a finer sheet laid by them (capeSheet.ts).
  */
 
-export interface CapeSpec {
-	/** How far it hangs from the shoulders, metres (standard body). */
-	length: number;
-	/** Width at the shoulders, as a share of the shoulder line; it flares to `flare` times that at the hem. */
-	width: number;
-	flare: number;
-	/** How many folds it hangs in. */
-	folds: number;
+export interface CapeSpec extends CapeCut {
 	/** Its wearer's build (`HeroLook.bulk`): how broad and how deep the back it lies on is. */
 	bulk: number;
 	/** Which body that is (the gritty look's skin, if it isn't said). */
 	flesh?: Flesh;
+	/** What they wear on their arms and legs that it has to stay off (see `Gear.stands`). */
+	clears?: Gear["stands"];
 }
 
 /** Where the body is drawn: its feet, its turn, and its size. */
@@ -218,15 +215,17 @@ export interface CapeInputs {
 	balls: Ball[];
 	/** Each arm's two halves, and each leg's. */
 	rods: Rod[];
-	/** Which body it is. */
+	/** Which body it is, and what's worn on it. */
 	flesh: Flesh;
+	clears: Gear["stands"];
 }
 
 const v = (): V => ({ x: 0, y: 0, z: 0 });
 
-export function newCapeInputs(flesh: Flesh = "skin"): CapeInputs {
+export function newCapeInputs(flesh: Flesh = "skin", clears?: Gear["stands"]): CapeInputs {
 	return {
 		flesh,
+		clears,
 		left: v(),
 		right: v(),
 		back: v(),
@@ -240,6 +239,7 @@ export function newCapeInputs(flesh: Flesh = "skin"): CapeInputs {
 }
 const BALLS = 8;
 const RODS = 8;
+const NOTHING = [0, 0] as const;
 
 /** What the fingers of a hand are as a ball: how far on from the wrist, how far out of the palm, and how big round. */
 type Fingers = readonly [on: number, off: number, radius: number];
@@ -308,21 +308,27 @@ export function capeInputs(j: Readonly<Joints>, place: Readonly<CapePlace>, bulk
 	};
 	fingers(6, j.elbowL, j.foreL, j.hands[0]);
 	fingers(7, j.elbowR, j.foreR, j.hands[1]);
-	const rod = (i: number, a: Readonly<V>, b: Readonly<V>, [r, to]: readonly [number, number]) => {
+	const rod = (
+		i: number,
+		a: Readonly<V>,
+		b: Readonly<V>,
+		[r, to]: readonly [number, number],
+		[worn, end]: readonly [number, number] = NOTHING,
+	) => {
 		const o = out.rods[i] as Rod;
 		world(a, o.a);
 		world(b, o.b);
-		o.r = r * bulk * k;
-		o.to = to * bulk * k;
+		o.r = Math.max(r * bulk, worn) * k;
+		o.to = Math.max(to * bulk, end) * k;
 	};
 	rod(0, j.shoulderL, j.elbowL, limbs.arm);
 	rod(1, j.shoulderR, j.elbowR, limbs.arm);
-	rod(2, j.elbowL, j.foreL, limbs.fore);
-	rod(3, j.elbowR, j.foreR, limbs.fore);
+	rod(2, j.elbowL, j.foreL, limbs.fore, out.clears?.fore);
+	rod(3, j.elbowR, j.foreR, limbs.fore, out.clears?.fore);
 	rod(4, j.hipL, j.kneeL, limbs.thigh);
 	rod(5, j.hipR, j.kneeR, limbs.thigh);
-	rod(6, j.kneeL, j.ankleL, limbs.shin);
-	rod(7, j.kneeR, j.ankleR, limbs.shin);
+	rod(6, j.kneeL, j.ankleL, limbs.shin, out.clears?.shin);
+	rod(7, j.kneeR, j.ankleR, limbs.shin, out.clears?.shin);
 	return out;
 }
 
@@ -426,6 +432,7 @@ export class Cape {
 	private readonly tethers = new Pairs();
 
 	constructor(readonly spec: CapeSpec) {
+		// (Its hem needn't be level: all of it hangs, and it's what's drawn of it that's cut: see `CapeSheet`.)
 		this.down = spec.length / (CAPE_ROWS - 1);
 		this.lies = liesOn(spec.flesh);
 		this.top = topEdge(spec);

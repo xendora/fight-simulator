@@ -18,7 +18,7 @@ export class CapeView {
 	private readonly normal: THREE.BufferAttribute;
 
 	constructor(
-		sheet: Readonly<Pick<CapeSheet, "rows" | "cols" | "points" | "normals">>,
+		sheet: Readonly<Pick<CapeSheet, "rows" | "cols" | "points" | "normals"> & Partial<Pick<CapeSheet, "hangs">>>,
 		color: number,
 		lining: number,
 		/** The colours are the gritty look's own (use them as they are). */
@@ -29,7 +29,7 @@ export class CapeView {
 		suit: { emblem: Emblem; wear: THREE.Node<"float">; side: THREE.Node<"float"> } | null = null,
 	) {
 		const geo = new THREE.BufferGeometry();
-		const { rows, cols, points, normals } = sheet;
+		const { rows, cols, points, normals, hangs } = sheet;
 		this.position = new THREE.BufferAttribute(points, 3);
 		this.position.setUsage(THREE.DynamicDrawUsage);
 		geo.setAttribute("position", this.position);
@@ -51,8 +51,9 @@ export class CapeView {
 		const uv = new Float32Array(cols * rows * 2);
 		for (let r = 0; r < rows; r++) {
 			for (let c = 0; c < cols; c++) {
-				uv[(r * cols + c) * 2] = (c / (cols - 1)) * size.width;
-				uv[(r * cols + c) * 2 + 1] = (1 - r / (rows - 1)) * size.length;
+				const n = r * cols + c;
+				uv[n * 2] = (c / (cols - 1)) * size.width;
+				uv[n * 2 + 1] = (1 - (hangs?.down[n] ?? r / (rows - 1))) * size.length;
 			}
 		}
 		geo.setAttribute("uv", new THREE.BufferAttribute(uv, 2));
@@ -61,7 +62,11 @@ export class CapeView {
 		let inner: THREE.Material;
 		if (look().shading === "pbr") {
 			// (Gritty: the suit's material, its cloth heavy and its hem turned and sewn round the free edges.)
-			paintCape(geo, size.width);
+			paintCape(
+				geo,
+				size.width,
+				hangs?.up.map((v) => v * size.length),
+			);
 			const cloth = SUIT_CUTS[suit?.emblem ?? "chevron"].cape;
 			const wear = suit?.wear ?? uniform(0);
 			const sheet = (hex: number, mute: number, back: boolean): SuitSpec => {

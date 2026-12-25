@@ -33,14 +33,15 @@ const pair = (attacker: Attacker): [FighterDef, FighterDef] => {
 	return [me, them];
 };
 
-/** The two heroes `gap` metres apart in the plain test arena, player 1 at −x. */
-export async function duel(gap: number, attacker: Attacker): Promise<Sim> {
+/** The two heroes `gap` metres apart in the plain test arena, player 1 at −x (or this one as whoever they strike). */
+export async function duel(gap: number, attacker: Attacker, against?: FighterDef): Promise<Sim> {
 	const arena = testArena();
 	arena.spawns = [
 		{ x: -gap / 2, y: 0, z: 0 },
 		{ x: gap / 2, y: 0, z: 0 },
 	];
-	return settle(await Sim.create({ arena, fighters: pair(attacker) }));
+	const [me, them] = pair(attacker);
+	return settle(await Sim.create({ arena, fighters: [me, against ?? them] }));
 }
 
 /**

@@ -1174,7 +1174,9 @@ describe("the ladder", () => {
 			expect(def.name).toBe(o.name);
 			expect(def.maxHp).toBe(body.maxHp);
 			expect(def.radius).toBe(body.radius);
-			expect(def.look.cape?.length).toBe(body.look.cape?.length);
+			// (Their cape's cut to go with what they wear, not as that hero's is: see gear.ts.)
+			expect(def.look.gear?.body).toBe(body.look.emblem);
+			expect(def.look.cape?.length).toBe(def.look.gear?.cape?.length);
 			expect(Object.keys(o.level.style ?? {}).length).toBeGreaterThan(0);
 		}
 	});

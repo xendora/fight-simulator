@@ -4,6 +4,7 @@ import { onTheArm, PROP_SPECS } from "../content/props";
 import { bodyContact, isInFront, isInvulnerable } from "../sim/combat";
 import type { FighterState } from "../sim/fighter";
 import { DT } from "../sim/time";
+import { BodyBones, boneAt } from "./bones";
 import { type Flesh, THICK, type Thick } from "./flesh";
 import { faceOf } from "./grip";
 import type { V } from "./ik";
@@ -87,6 +88,8 @@ const partOf = (limb: Limb) =>
 const WELL_IN = 0.75;
 /** And how far it's pressed into them (m). */
 const GIVE = 0.015;
+/** A blow on an arm with a shield down it lands on that, if the shield's face is at least this square on to it (the cosine of how far it's turned away). */
+const SQUARE = 0.5;
 /** Two bodies may be pressed this far into each other, head against head (m). */
 const PRESSED = 0.015;
 /** A blow up at the head comes in no steeper than this (its rise against what it goes along): under the chin, not up through the neck. */
@@ -294,7 +297,14 @@ export class Contact {
 
 	/** How far the middle of what strikes is from the middle of the part of them it's on, touching. */
 	private between(by: Readonly<FighterState>, on: Drawn, id: MoveId, b: Bone): number {
-		const theirs = b.round === "head" ? this.headTo(on) : this.thick[b.round] * on.state.def.look.bulk;
+		const { gear, bulk } = on.state.def.look;
+		const worn = b.round === "forearm" ? gear?.stands?.fore : b.round === "shin" ? gear?.stands?.shin : undefined;
+		const theirs =
+			b.round === "head"
+				? this.headTo(on)
+				: worn
+					? worn[0] + (worn[1] - worn[0]) * this.along
+					: this.thick[b.round] * bulk;
 		return theirs * on.scale + this.roundOf(by, id) - GIVE;
 	}
 
@@ -435,12 +445,42 @@ export class Contact {
 		}
 		this.world(on, this.joints[b.from] as V, p);
 		this.world(on, this.joints[b.to] as V, q);
-		const k = this.between(by, on, id, b);
+		const k = this.onShield(by, on, id, b) ?? this.between(by, on, id, b);
 		out.x = p.x + (q.x - p.x) * along - way.x * k;
 		out.y = p.y + (q.y - p.y) * along - way.y * k;
 		out.z = p.z + (q.z - p.z) * along - way.z * k;
 		return out;
 	}
+
+	/**
+	 * The same as `between`, on the shield they've on that arm (see `Gear.shield`), or null where there's none, or its back
+	 * or its edge is to the blow.
+	 */
+	private onShield(by: Readonly<FighterState>, on: Drawn, id: MoveId, b: Bone): number | null {
+		const { gear, bulk } = on.state.def.look;
+		const which = FOREARMS.indexOf(b);
+		if (!gear?.shield || which < 0) return null;
+		const { turn, out } = gear.shield;
+		if (this.bones?.bind.b !== bulk) this.bones = new BodyBones(bulk);
+		const { bones, way } = this;
+		bones.pose(this.joints);
+		// Which way it faces: as it was made, and then as that arm's turned.
+		const { x, z } = bones.bind.fore;
+		const a = (turn * Math.PI) / 180;
+		const made = (k: 0 | 1 | 2) => x[k] * Math.sin(a) + z[k] * Math.cos(a);
+		const [mx, my, mz] = [which === 0 ? made(0) : -made(0), made(1), made(2)];
+		const at = boneAt(which === 0 ? "foreMidL" : "foreMidR") * 16;
+		const now = (k: 0 | 1 | 2) =>
+			(bones.matrices[at + k] as number) * mx +
+			(bones.matrices[at + 4 + k] as number) * my +
+			(bones.matrices[at + 8 + k] as number) * mz;
+		const [nx, ny, nz] = [now(0), now(1), now(2)];
+		const c = Math.cos(on.yaw);
+		const s = Math.sin(on.yaw);
+		const square = -(way.x * (nx * c + nz * s) + way.y * ny + way.z * (nz * c - nx * s));
+		return square < SQUARE ? null : (out * on.scale + this.roundOf(by, id) - GIVE) / square;
+	}
+	private bones: BodyBones | null = null;
 
 	private world(on: Place & { scale: number }, j: Readonly<V>, out: V): V {
 		const c = Math.cos(on.yaw);

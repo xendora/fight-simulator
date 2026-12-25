@@ -358,6 +358,7 @@ export class FighterView {
 		limpFrame(ragdoll, this.frameDt, this.tow, clearance, this.bulk, place, this.joints, this.shift);
 		root.position.set(place.x, place.y, place.z);
 		this.rig.applyJoints(this.joints);
+		this.rig.keepOut(place, clearance);
 		this.drawCape(clearance, place);
 	}
 
@@ -413,6 +414,7 @@ export class FighterView {
 		at.x = root.position.x;
 		at.y = root.position.y;
 		at.z = root.position.z;
+		this.rig.keepOut(at, clearance);
 		this.drawCape(clearance, at);
 	}
 

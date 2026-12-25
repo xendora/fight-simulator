@@ -310,6 +310,32 @@ export function turnedUp(h: Hand, fingers: V, palm: V): void {
 	palm.z = pz;
 }
 
+/**
+ * That (`fingers`, `palm`), on the way there from how the arm brings it: the fingers on along the forearm (`x`…), so much of
+ * the way round to where they're to go. (As it's drawn: see `turnArm`, which rolls the forearm so that this is most of it.)
+ */
+function partly(much: number, x: number, y: number, z: number, fingers: V, palm: V): void {
+	const c = x * fingers.x + y * fingers.y + z * fingers.z;
+	if (c > 0.9995 || c < -0.9995) return;
+	const round = Math.acos(c);
+	const from = Math.sin((1 - much) * round) / Math.sin(round);
+	const to = Math.sin(much * round) / Math.sin(round);
+	// What goes across the hand, from the little finger to the thumb, stays as nearly as it can.
+	const sx = fingers.y * palm.z - fingers.z * palm.y;
+	const sy = fingers.z * palm.x - fingers.x * palm.z;
+	const sz = fingers.x * palm.y - fingers.y * palm.x;
+	fingers.x = x * from + fingers.x * to;
+	fingers.y = y * from + fingers.y * to;
+	fingers.z = z * from + fingers.z * to;
+	palm.x = sy * fingers.z - sz * fingers.y;
+	palm.y = sz * fingers.x - sx * fingers.z;
+	palm.z = sx * fingers.y - sy * fingers.x;
+	const l = Math.sqrt(palm.x * palm.x + palm.y * palm.y + palm.z * palm.z) || 1;
+	palm.x /= l;
+	palm.y /= l;
+	palm.z /= l;
+}
+
 const FINGER = v();
 const FACES = v();
 const BALL = v();
@@ -341,6 +367,7 @@ export function eachBall(
 	}
 	if (h.sure < 0.5) return;
 	turnedUp(h, FINGER, FACES);
+	if (h.sure < 1) partly(h.sure, x, y, z, FINGER, FACES);
 	const { x: fx, y: fy, z: fz } = FINGER;
 	const { x: nx, y: ny, z: nz } = FACES;
 	const side = left ? b : -b;

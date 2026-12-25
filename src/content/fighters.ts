@@ -1,3 +1,4 @@
+import type { Gear } from "./gear";
 import { MOTIONS, type Motion } from "./motion";
 
 /** Shapes for the generated chest emblem. */
@@ -18,6 +19,19 @@ export interface Smear {
 /** A knockout's, whoever lands it: red into gold, and blue behind. Nobody else has these. */
 export const KNOCKOUT_SMEAR: Smear = { on: 0xea1714, back: 0x1947f7, into: 0xffb71f };
 
+/**
+ * How a cape's cut: how far it hangs (metres), how wide it is at the top (1: from shoulder to shoulder) and how many times
+ * that at the hem, and how many folds it hangs in. And how much of that length there is of it across the hem, if it isn't
+ * cut level: seven shares, from the left shoulder's side to the right's.
+ */
+export interface CapeCut {
+	length: number;
+	width: number;
+	flare: number;
+	folds: number;
+	hem?: readonly number[];
+}
+
 /** How a hero looks. The simulation never reads this. */
 export interface HeroLook {
 	primary: number;
@@ -31,11 +45,10 @@ export interface HeroLook {
 	bulk: number;
 	/** How they carry themselves. */
 	motion: Motion;
-	/**
-	 * A cape, if they wear one: its colour and lining, how far it hangs (metres), how wide it is at the top (1: from
-	 * shoulder to shoulder) and how many times that at the hem, and how many folds it hangs in.
-	 */
-	cape?: { color: number; lining: number; length: number; width: number; flare: number; folds: number };
+	/** A cape, if they wear one: its colour and lining, and how it's cut. */
+	cape?: { color: number; lining: number } & CapeCut;
+	/** What they wear over the body they have, if they're one of the ladder's: it's theirs alone (see gear.ts). */
+	gear?: Gear;
 	/**
 	 * A hood over the cowl, in the cloth and colour of their cape (a scarf, for whoever wears one): fuller than the
 	 * head and down round the neck, the masked face set back in it. It's the head's own shape, inside what clearance

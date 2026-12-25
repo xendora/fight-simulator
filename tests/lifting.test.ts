@@ -309,6 +309,48 @@ describe("what's in their hands", () => {
 		}
 	});
 
+	// (It's held on the contact for a moment, still over the head of whoever threw it, as they come out of the throw. For a
+	// finger's end up against the underside of it, all of them was once drawn over a metre to one side.)
+	it("thrown at someone right in front, leaves whoever threw it where they are", async () => {
+		const off: string[] = [];
+		let hit = 0;
+		for (const who of heroes()) {
+			for (const kind of KINDS) {
+				// (A motorbike's slung along the ground, and there's no room for one between the two of them.)
+				if (!canLift(kind, who) || PROP_SPECS[kind].slung) continue;
+				for (const gap of [0.85, 1.4, 2.2]) {
+					const { sim, me, drawn } = await beside(who, kind, { round: 0, off: 0.1, along: 0 });
+					const them = sim.fighters[1];
+					sim.step([makeInput(0, 0, Button.Grab), NEUTRAL]);
+					const go = (ticks: number) => {
+						for (let i = 0; i < ticks; i++) {
+							sim.step([NEUTRAL, NEUTRAL]);
+							drawn.pose();
+						}
+					};
+					for (let i = 0; i < 60 && me.action.kind !== "carry"; i++) go(1);
+					go(20);
+					them.pos.x = them.prevPos.x = me.pos.x + Math.sin(me.facing) * gap;
+					them.pos.z = them.prevPos.z = me.pos.z + Math.cos(me.facing) * gap;
+					them.facing = them.prevFacing = me.facing + Math.PI;
+					go(3);
+					sim.step([makeInput(0, 0, Button.Kick), NEUTRAL]);
+					let most = 0;
+					for (let i = 0; i < 30; i++) {
+						drawn.pose();
+						const { x, y, z } = drawn.shifts[0];
+						most = Math.max(most, Math.hypot(x, y, z));
+						if (them.action.kind === "launched" || them.action.kind === "stunned") hit++;
+						sim.step([NEUTRAL, NEUTRAL]);
+					}
+					if (most > 0.13) off.push(`${who.name}'s ${kind} from ${gap} m: ${(most * 100).toFixed(0)} cm`);
+				}
+			}
+		}
+		expect(off).toEqual([]);
+		expect(hit).toBeGreaterThan(500);
+	});
+
 	it("knocked out of them at any moment of a lift, comes down beside them, not on them", async () => {
 		const [kestrel, basalt] = heroes();
 		for (const kind of ["car", "van"] as const) {

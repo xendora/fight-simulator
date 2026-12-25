@@ -49,7 +49,9 @@ test("today's fight: one round, scored, kept, and ready to share", async ({ page
 	await page.getByRole("button", { name: "Today's fight" }).click();
 	await expect(page.getByRole("heading", { name: /Today's fight · day/ })).toBeVisible();
 	await page.getByRole("button", { name: "Fight it" }).click();
-	await page.waitForFunction(() => window.__fight?.app.kind === "daily" && window.__fight.app.match !== null);
+	await page.waitForFunction(
+		() => window.__fight?.app.kind === "daily" && window.__fight.app.match !== null && !window.__fight.app.busy,
+	);
 	const setup = await page.evaluate(() => {
 		const app = window.__fight?.app;
 		const keeper = window.__fight?.keeper;
@@ -94,11 +96,15 @@ test("the ladder: beat the first opponent and the next one is offered", async ({
 	await page.getByRole("button", { name: "Ladder" }).click();
 	await expect(page.getByRole("heading", { name: "The ladder" })).toBeVisible();
 	await page.getByRole("button", { name: "Start the climb" }).click();
-	await page.waitForFunction(() => window.__fight?.app.kind === "ladder" && window.__fight.app.match !== null);
+	await page.waitForFunction(
+		() => window.__fight?.app.kind === "ladder" && window.__fight.app.match !== null && !window.__fight.app.busy,
+	);
 	expect(await page.evaluate(() => window.__fight?.app.sim.fighters[1].def.name)).toBe("Tinder");
 	await winRound(page);
 	await page.getByRole("button", { name: "Next: Magpie" }).click();
-	await page.waitForFunction(() => window.__fight?.app.ladder?.rung === 1 && window.__fight.app.match !== null);
+	await page.waitForFunction(
+		() => window.__fight?.app.ladder?.rung === 1 && window.__fight.app.match !== null && !window.__fight.app.busy,
+	);
 	const run = await page.evaluate(() => {
 		const app = window.__fight?.app;
 		return {
@@ -136,7 +142,9 @@ const kept = (page: Page) =>
 test("a lost first try at today's fight can't be undone, and starting one again counts as a loss", async ({ page }) => {
 	await page.getByRole("button", { name: "Today's fight" }).click();
 	await page.getByRole("button", { name: "Fight it" }).click();
-	await page.waitForFunction(() => window.__fight?.app.kind === "daily" && window.__fight.app.match !== null);
+	await page.waitForFunction(
+		() => window.__fight?.app.kind === "daily" && window.__fight.app.match !== null && !window.__fight.app.busy,
+	);
 	await loseRound(page);
 	// It's counted already, before its result is up; and Esc brings that, not the pause menu.
 	expect((await kept(page)).days[DAY]).toMatchObject({ tries: 1, won: false });
@@ -317,7 +325,9 @@ test("a named opponent, once beaten, is met again in three presses, where and in
 
 test("a lost ladder fight can't be undone, and giving one up ends the climb", async ({ page }) => {
 	const climb = async () => {
-		await page.waitForFunction(() => window.__fight?.app.kind === "ladder" && window.__fight.app.match !== null);
+		await page.waitForFunction(
+			() => window.__fight?.app.kind === "ladder" && window.__fight.app.match !== null && !window.__fight.app.busy,
+		);
 	};
 	await page.getByRole("button", { name: "The block" }).click();
 	await page.getByRole("button", { name: "Ladder" }).click();
@@ -351,7 +361,9 @@ test("a survival run given up is asked about first, and kept; and one left betwe
 	await page.getByRole("button", { name: "The block" }).click();
 	await page.getByRole("button", { name: "Survival" }).click();
 	await page.getByRole("button", { name: "Start", exact: true }).click();
-	await page.waitForFunction(() => window.__fight?.app.kind === "survival" && window.__fight.app.match !== null);
+	await page.waitForFunction(
+		() => window.__fight?.app.kind === "survival" && window.__fight.app.match !== null && !window.__fight.app.busy,
+	);
 	await winRound(page);
 	await expect(page.getByRole("button", { name: "Wave 2" })).toBeVisible();
 	expect((await kept(page)).survival).toMatchObject({ runs: 1, best: 1 });

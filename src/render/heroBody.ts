@@ -1,14 +1,19 @@
 import * as THREE from "three/webgpu";
-import { type Bind, BONES, BodyBones } from "../anim/bones";
+import { type Bind, BONES, BodyBones, SPARE_BONES } from "../anim/bones";
+import type { CapePlace } from "../anim/cape";
+import type { Clearance } from "../anim/clearance";
+import { Gives } from "../anim/gives";
 import { add, dot, type Frame, mul, type P, sub } from "../anim/points";
 import type { Joints } from "../anim/skeleton";
 import { deeper, type Mark } from "../anim/wounds";
 import type { Emblem, HeroLook } from "../content/fighters";
-import { paintBody } from "../paint/body/make";
-import { type BodySkin, type Hung, type Stuff, unpacked } from "../paint/body/pack";
+import { type Gear, gearPainting } from "../content/gear";
+import { paintBody, paintGear } from "../paint/body/make";
+import { type BodySkin, type Hung, less, type Stuff, shares, together, unpacked } from "../paint/body/pack";
 import { painted } from "../paint/easel";
 import { blend, layer, plainSpec, SUIT_CUTS, type SuitSpec, shade, type Worn } from "./heroSuit";
 import { muted } from "./look";
+import { BODY_LINE, inflated } from "./outline";
 import { onlyShadow, UNSEEN } from "./shadows";
 import { changed } from "./uploads";
 
@@ -32,8 +37,9 @@ export function stuffsOf(hero: HeroLook): Record<Exclude<Stuff, "lens">, { spec:
 	const thread = cut.topstitch ? blend(trim, primary, 0.25) : blend(primary, 0xd8d4c8, 0.22);
 	const sewn = { color: thread, strength: cut.topstitch ? 0.9 : 0.6 };
 	const leatherLayer = layer("leather", 4, [0.36, 0.6], 0.12, 0.13, 0.12);
-	const iron = blend(second, 0x3c4046, 0.35);
+	const plates = hero.gear?.plates;
 	const scarf = own((g ? g.cape?.color : hero.cape?.color) ?? tone.secondary, 1.1);
+	const lined = own((g ? g.cape?.lining : hero.cape?.lining) ?? tone.secondary, 1.1);
 	const cloth = { ...cut.cape, tile: cut.cape.tile * 2 };
 	return {
 		// The suit: its cloth, and panels down the sides.
@@ -108,8 +114,11 @@ export function stuffsOf(hero: HeroLook): Record<Exclude<Stuff, "lens">, { spec:
 		iron: {
 			under: null,
 			spec: {
-				...plainSpec(iron, layer("paint", 5.5, [0.3, 0.52], 0.25, 0.14, 0.18)),
-				metalness: 0.55,
+				...plainSpec(
+					plates?.color ?? blend(second, 0x3c4046, 0.35),
+					layer("paint", 5.5, [...(plates?.rough ?? ([0.3, 0.52] as const))], 0.25, 0.14, 0.18),
+				),
+				metalness: plates?.metal ?? 0.55,
 				sheen: 0.05,
 				worn: { roughness: 0.3, metalness: 0.8, amount: 1 },
 				dirt: 0.9,
@@ -151,16 +160,36 @@ export function stuffsOf(hero: HeroLook): Record<Exclude<Stuff, "lens">, { spec:
 				rips: 0.6,
 			},
 		},
+		// And what that's lined with, where it's turned out (a collar's inside).
+		lining: {
+			under: shade(lined, 0.4),
+			spec: {
+				...plainSpec(lined, cloth),
+				sheen: 0.2,
+				alt: { on: true, color: shade(lined, 0.82), layer: cloth, metalness: 0, raised: 0.0015 },
+				worn: { roughness: 0.95, metalness: 0, amount: 0.6 },
+			},
+		},
 	};
 }
 
-/** A skin as it's drawn: its shapes are shared by everybody who has that body. */
+/** A skin as it's drawn: its shapes are shared by everybody who has that body (and wears that over it). */
 interface Made {
 	skin: BodySkin;
 	geometry: THREE.BufferGeometry;
 	shadow: THREE.BufferGeometry;
 }
-const bodies = new Map<Emblem, Made>();
+const bodies = new Map<string, Made>();
+const skins = new Map<string, BodySkin>();
+
+/** A body's own skin, and what's worn over one (once each: painted ahead, or else here and now). */
+function skinOf(name: string, paint: () => ReturnType<typeof paintBody>): BodySkin {
+	const skin = skins.get(name) ?? unpacked(painted(name, paint));
+	skins.set(name, skin);
+	return skin;
+}
+/** What an opponent wears over the body they have, by itself. */
+export const gearOf = ({ name }: Readonly<Gear>): BodySkin => skinOf(gearPainting(name), () => paintGear(name));
 
 function hung(h: Hung): THREE.BufferGeometry {
 	const geo = new THREE.BufferGeometry();
@@ -171,11 +200,54 @@ function hung(h: Hung): THREE.BufferGeometry {
 	return geo;
 }
 
-/** A body's skin, made ready to draw (once: painted ahead, or else here and now). */
-export function bodyOf(which: Emblem): Made {
-	const there = bodies.get(which);
+/** A body's skin, with what's worn over it if there's anything, made ready to draw. */
+export function bodyOf(which: Emblem, gear?: Readonly<Gear>): Made {
+	const name = gear?.name ?? which;
+	const there = bodies.get(name);
 	if (there) return there;
-	const skin = unpacked(painted(`body ${which}`, () => paintBody(which)));
+	const own = skinOf(`body ${which}`, () => paintBody(which));
+	const made = ready(gear ? together(own, gearOf(gear), gear.without) : own);
+	bodies.set(name, made);
+	return made;
+}
+
+/** One triangle of no size, on the bones everybody has. */
+const NOTHING: BodySkin = {
+	position: new Float32Array(9),
+	normal: new Float32Array(9),
+	uv: new Float32Array(6),
+	worn: new Int16Array(24),
+	bone: new Uint16Array(12),
+	weight: shares([1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0]),
+	index: Uint16Array.of(0, 1, 2),
+	runs: [{ stuff: "accent", start: 0, count: 3 }],
+	parts: [],
+	soft: [],
+	shadow: {
+		position: new Float32Array(9),
+		bone: new Uint16Array(12),
+		weight: new Uint16Array(12),
+		index: new Uint16Array(3),
+	},
+	whole: true,
+};
+
+/**
+ * What an opponent wears, by itself: the comic look has it over its simple shapes. (Not a head of its own: that's a simple
+ * shape there, too.) Nobody else wears any, but theirs is a mesh like it with nothing to be seen in it (`NOTHING`): so its
+ * shaders are there from the first fight.
+ */
+export function wornOf(gear?: Readonly<Gear>): Made {
+	const name = `worn ${gear?.name ?? "nothing"}`;
+	const there = bodies.get(name);
+	if (there) return there;
+	const made = ready(gear ? less(gearOf(gear), ["head"]) : NOTHING);
+	bodies.set(name, made);
+	return made;
+}
+
+/** A skin's numbers as something to draw. */
+export function ready(skin: BodySkin): Made {
 	const geometry = hung(skin);
 	geometry.setAttribute("normal", new THREE.BufferAttribute(skin.normal, 3));
 	geometry.setAttribute("uv", new THREE.BufferAttribute(skin.uv, 2));
@@ -186,9 +258,7 @@ export function bodyOf(which: Emblem): Made {
 	const shadow = hung(skin.shadow);
 	// (Every material wants to know which way a point faces, if only to say it doesn't matter.)
 	shadow.setAttribute("normal", new THREE.BufferAttribute(new Float32Array(skin.shadow.position.length), 3));
-	const made = { skin, geometry, shadow };
-	bodies.set(which, made);
-	return made;
+	return { skin, geometry, shadow };
 }
 
 const PLAIN = new THREE.MeshBasicMaterial();
@@ -206,26 +276,33 @@ export type Spot = keyof typeof SPOTS;
 
 export class HeroBody {
 	readonly mesh: THREE.SkinnedMesh;
-	/** What throws its shadow, on every setting: the sun sees that, and the picture doesn't. */
-	readonly shadow: THREE.SkinnedMesh;
+	/** What throws its shadow, on every setting: the sun sees that, and the picture doesn't. (With ink round it, it's `mesh` that does.) */
+	readonly shadow: THREE.SkinnedMesh | null;
 	readonly bones: BodyBones;
 	private readonly skin: BodySkin;
+	/** What's worn over it gives way to things. */
+	private readonly gives: Gives | null;
 	/** What the fight has left on each point of it: this body's own, where the rest of its skin is shared. */
 	private readonly hurt: THREE.BufferAttribute;
 
-	constructor(which: Emblem, bulk: number, materials: Readonly<Partial<Record<Stuff, THREE.Material>>>) {
-		const { skin, geometry, shadow } = bodyOf(which);
+	constructor(
+		{ skin, geometry, shadow }: Readonly<Made>,
+		bulk: number,
+		materials: Readonly<Partial<Record<Stuff, THREE.Material>>>,
+		ink: THREE.Material | null = null,
+	) {
 		this.skin = skin;
 		this.bones = new BodyBones(bulk);
+		this.gives = skin.soft.length > 0 ? new Gives(skin, skin.soft) : null;
 		const own = new THREE.BufferGeometry();
 		for (const [name, a] of Object.entries(geometry.attributes)) own.setAttribute(name, a);
 		own.setIndex(geometry.index);
 		for (const g of geometry.groups) own.addGroup(g.start, g.count, g.materialIndex);
 		this.hurt = new THREE.BufferAttribute(new Uint8Array((skin.position.length / 3) * 4), 4, true);
 		own.setAttribute("hurt", this.hurt);
-		const bones = BONES.map((name) => {
+		const bones = Array.from({ length: BONES.length + SPARE_BONES }, (_, i) => {
 			const b = new THREE.Bone();
-			b.name = name;
+			b.name = BONES[i] ?? "worn";
 			return b;
 		});
 		const skeleton = new THREE.Skeleton(
@@ -247,13 +324,32 @@ export class HeroBody {
 			skin.runs.map((r) => materials[r.stuff] as THREE.Material),
 		);
 		this.mesh.name = "body";
+		if (ink) {
+			const line = hang(inflated(own, BODY_LINE), ink);
+			line.name = "outline";
+			this.mesh.add(line);
+			this.mesh.castShadow = true;
+			this.shadow = null;
+			return;
+		}
 		this.shadow = onlyShadow(hang(shadow, PLAIN));
 		this.shadow.layers.enable(UNSEEN);
+	}
+
+	/** Is there anything to be seen of it? */
+	get dressed(): boolean {
+		return this.skin !== NOTHING;
 	}
 
 	/** Go where these joints are. */
 	pose(j: Readonly<Joints>): void {
 		this.bones.pose(j);
+		this.gives?.hang(this.bones);
+	}
+
+	/** And then, with the body drawn at `at`, what it wears out of whatever's in its way. */
+	keepOut(at: Readonly<CapePlace>, clearance: Clearance): void {
+		this.gives?.keepOut(this.bones, at, clearance);
 	}
 
 	/**

@@ -1,5 +1,6 @@
 import * as THREE from "three/webgpu";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { GEAR_NAMES, gearPainting } from "../src/content/gear";
 import { LOOK_NAMES } from "../src/content/looks";
 import { CATALOGUE } from "../src/paint/catalogue";
 import type { Done, Order } from "../src/paint/easel";
@@ -54,6 +55,8 @@ describe("the game's textures, painted before they're wanted", () => {
 			expect(new Set(WANTED[look]).size, look).toBe(WANTED[look].length);
 			for (const name of WANTED[look]) expect(CATALOGUE.has(name), name).toBe(true);
 		}
+		// (And whatever's only wanted for some fights.)
+		for (const name of GEAR_NAMES) expect(CATALOGUE.has(gearPainting(name)), name).toBe(true);
 	});
 
 	it("deals the painting out, and hands each picture over once", async () => {
@@ -82,7 +85,7 @@ describe("the game's textures, painted before they're wanted", () => {
 		expect(here).not.toHaveBeenCalled();
 		// Asked for again, it's painted: whoever had it keeps it.
 		expect(painted("b", here)).toEqual(dot(9));
-		expect(paintedBy).toEqual({ ahead: ["a", "c", "d"], kept: ["b"], here: ["b"] });
+		expect(paintedBy).toEqual({ ahead: ["a", "c", "d"], kept: ["b"], here: ["b"], soon: [] });
 	});
 
 	it("paints for itself what a worker can't, or never sends, and waits for none that has gone", async () => {
@@ -120,6 +123,64 @@ describe("the game's textures, painted before they're wanted", () => {
 		second.send("b", dot(2));
 		expect(painted("b", () => dot(9))).toEqual(dot(9));
 		expect(paintedBy.ahead).toEqual(["a"]);
+	});
+
+	it("has what's only wanted later on painted meanwhile, each of them once, and waits for it where it's wanted", async () => {
+		const { paintSoon, paintedSoon, painted, paintedBy } = await easel();
+		paintSoon(["x", "y"]);
+		paintSoon(["y", "z"]);
+		paintSoon(["x"]);
+		// (Each lot goes to a worker of its own, in the order it was asked for; and none of them throws out what's kept.)
+		expect(StandIn.all.map((w) => w.asked)).toEqual([["x", "y"], ["z"]]);
+		expect(StandIn.all.some((w) => w.tidies)).toBe(false);
+		const [first, second] = StandIn.all as [StandIn, StandIn];
+		let ready = false;
+		const both = paintedSoon(["x", "z"]).then(() => {
+			ready = true;
+		});
+		first.send("x", dot(1));
+		await new Promise((so) => setTimeout(so));
+		expect(ready).toBe(false);
+		second.send("z", dot(3), true);
+		await both;
+		const here = vi.fn(() => dot(9));
+		expect([painted("x", here), painted("z", here)]).toEqual([dot(1), dot(3)]);
+		expect(here).not.toHaveBeenCalled();
+		// One that's wanted before it's there is painted then, and what comes after that is no use to anybody.
+		expect(painted("y", here)).toEqual(dot(9));
+		first.send("y", dot(2));
+		expect(painted("y", here)).toEqual(dot(9));
+		// Nobody has said it's wanted: it's asked for there and then, and waited for.
+		const late = paintedSoon(["w"]);
+		(StandIn.all[2] as StandIn).send("w", dot(4));
+		await late;
+		expect(painted("w", here)).toEqual(dot(4));
+		expect(paintedBy).toEqual({ ahead: [], kept: [], here: ["y", "y"], soon: ["x", "z", "w"] });
+	});
+
+	it("doesn't wait for what won't come: a worker that dies, one that can't, or one that says nothing for too long", async () => {
+		vi.useFakeTimers();
+		const { paintedSoon, painted } = await easel();
+		const dies = paintedSoon(["a", "b"]);
+		const [first] = StandIn.all as [StandIn];
+		first.send("a", null);
+		first.onerror?.();
+		await dies;
+		let ready = false;
+		const quiet = paintedSoon(["c"]).then(() => {
+			ready = true;
+		});
+		await vi.advanceTimersByTimeAsync(19_000);
+		expect(ready).toBe(false);
+		await vi.advanceTimersByTimeAsync(2_000);
+		await quiet;
+		// (It's no use any more, if it comes at all.)
+		(StandIn.all[1] as StandIn).send("c", dot(3));
+		for (const name of ["a", "b", "c"]) expect(painted(name, () => dot(9))).toEqual(dot(9));
+		// And with none of it to be had, it's painted as it's wanted.
+		vi.stubGlobal("Worker", undefined);
+		await paintedSoon(["d"]);
+		expect(painted("d", () => dot(8))).toEqual(dot(8));
 	});
 
 	it("does without any workers, where there are none", async () => {
