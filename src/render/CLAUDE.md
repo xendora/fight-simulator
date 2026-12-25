@@ -5,7 +5,7 @@ It reacts to the simulation's events (`SimEvent`), and never changes it. There a
 **Its files, and where their notes are** (read those before you change one):
 
 - `gameView.ts`, `quality.ts`, `surfaces.ts`, `outline.ts`, `shadows.ts`, `shadowNodes.ts`, `inPicture.ts`, `uploads.ts`, `nextFrame.ts`: this page.
-- `look.ts`, `sky.ts`, `skyline.ts`, `beyond.ts`, `weather.ts`, `rain.ts`, `splashes.ts`, `grade.ts`, `halfPass.ts`, `contactShade.ts`, `wetMirror.ts`, `fighterLight.ts`: `src/render/light.md`.
+- `look.ts`, `sky.ts`, `skyline.ts`, `beyond.ts`, `weather.ts`, `rain.ts`, `splashes.ts`, `grade.ts`, `halfPass.ts`, `contactShade.ts`, `wetMirror.ts`, `haze.ts`, `fighterLight.ts`: `src/render/light.md`.
 - `fightCamera.ts`, `stairView.ts`, `sideView.ts`, `framing.ts`, `shake.ts`: `src/render/camera.md`. `stageCamera.ts`: `src/app.md`.
 - `hero*.ts`, `flatSuit.ts`, `fighterView.ts`: `src/render/bodies.md`. `capeView.ts`: `src/anim/CLAUDE.md`.
 - `impact.ts`, `blowLight.ts`, `effects.ts`, `chargeGlow.ts`, `trails.ts`, `shockwave.ts`, `damageNumbers.ts`, `stunStars.ts`, `bloodView.ts`: `src/render/blows.md`. A blast's part of `effects.ts`, `fireView.ts`, `jetView.ts`, `canopyLights.ts`, `panes.ts`, `wallView.ts`, `wallMaterial.ts`, `wallPaint.ts`: `src/sim/street.md`.

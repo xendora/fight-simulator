@@ -423,7 +423,7 @@ export class GameView {
 		const haze = fogNode(lk);
 		view.fog = haze;
 		if (haze) view.scene.fogNode = haze.node;
-		if (lk.grade) view.grade = new Grade(renderer, view.scene, view.camera, lk.grade);
+		if (lk.grade) view.grade = new Grade(renderer, view.scene, view.camera, view.sun, lk.grade);
 		view.setQuality(options.quality ?? QUALITIES.high);
 		view.resize(container.clientWidth, container.clientHeight);
 		return view;
@@ -1506,6 +1506,7 @@ export class GameView {
 		fog.near = l.fog.near;
 		fog.far = l.fog.far;
 		this.fog?.relight(l);
+		this.grade?.relight(l);
 		this.fill.color.setHex(l.fill.sky);
 		this.fill.groundColor.setHex(l.fill.ground);
 		this.fill.intensity = l.fill.intensity;
@@ -1983,7 +1984,7 @@ export class GameView {
 		const t3 = performance.now();
 		this.sky?.follow(this.camera);
 		this.splashes.update(this.camera.position, this.camera.getWorldDirection(this.scratch));
-		this.grade?.step(realDt);
+		this.grade?.step(realDt, dt);
 		this.grade?.jolted(this.jolt.fringe, this.jolt.lift);
 		this.jolt.flashes = this.flashes;
 		this.jolt.update(realDt);
