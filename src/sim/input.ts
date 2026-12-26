@@ -10,6 +10,8 @@ export const Button = {
 	Dodge: 1 << 5,
 	Tear: 1 << 6,
 	Clap: 1 << 7,
+	/** Bullet time (see BULLET_TIME). */
+	Slow: 1 << 8,
 } as const;
 export type ButtonName = keyof typeof Button;
 export const BUTTON_NAMES = Object.keys(Button) as ButtonName[];
@@ -32,6 +34,8 @@ export const NEUTRAL: InputFrame = Object.freeze({
 });
 
 const STEPS = 127;
+/** Every button there is. */
+const ALL = Object.values(Button).reduce((all, b) => all | b, 0);
 
 /**
  * Clamp to the unit circle and snap to 1/127 steps so inputs record compactly and replay exactly. (And no minus nought:
@@ -53,7 +57,7 @@ export function makeInput(moveX: number, moveZ: number, buttons: number): InputF
 		qx = Math.trunc(x * STEPS);
 		qz = Math.trunc(z * STEPS);
 	}
-	return { moveX: qx / STEPS + 0, moveZ: qz / STEPS + 0, buttons: buttons & 0xff };
+	return { moveX: qx / STEPS + 0, moveZ: qz / STEPS + 0, buttons: buttons & ALL };
 }
 
 export function isHeld(input: InputFrame, button: number): boolean {

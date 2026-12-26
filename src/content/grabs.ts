@@ -263,7 +263,7 @@ export const SUPER = {
 	saved: 0.1,
 	parts: 3,
 	/** What each thing costs, in parts. */
-	costs: { burst: 1, tear: 1, clap: 1, hurl: 3 },
+	costs: { burst: 1, tear: 1, clap: 1, slow: 1, hurl: 3 },
 } as const;
 
 /**

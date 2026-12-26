@@ -67,7 +67,9 @@ export const RULES: string = typeof __RULES__ === "string" ? __RULES__ : "here";
  * The way it's all written: the first letter of every tape. Change anything of what's below, and it's the next one. (One
  * written the last way is read as well: there was nothing said in it of the city's answer, since there was none.)
  */
-const FORM = "3";
+const FORM = "4";
+/** (And the way before that said nothing of bullet time.) */
+const UNSLOWED = "3";
 const UNANSWERED = "2";
 
 /** No round is longer than this (ticks), no fight has more rounds, and no day is later (from the first of 2026). */
@@ -144,12 +146,21 @@ const SEEN_FROM = [0, 1, "side"] as const;
 const SHADES = ["count", "slingers", "brutes", "first", "every", "blow", "stun"] as const;
 
 /** The rules a match can have (the rest are a movie's, or training's). */
-function rules(bits: Bits, r: Partial<Rules>): Partial<Rules> {
+function rules(bits: Bits, r: Partial<Rules>, slowed: boolean): Partial<Rules> {
 	const seenFrom = oneOf(bits, 0, SEEN_FROM, r.seenFrom ?? 0) ?? 0;
 	const timeLimit = bits.count(TIME, r.timeLimit ?? 0);
 	const damageScale = figure(bits, r.damageScale ?? 1);
 	const freeSuper = bits.bit(YES, r.freeSuper === true);
-	const read = { timeLimit, seenFrom, freeSuper, damageScale, noKoBefore: 0, harmlessFire: false };
+	const slow = slowed && bits.bit(YES + 7, Boolean(r.bulletTime)) ? bits.count(TIME, r.bulletTime) : 0;
+	const read = {
+		timeLimit,
+		seenFrom,
+		freeSuper,
+		damageScale,
+		noKoBefore: 0,
+		harmlessFire: false,
+		...(slow ? { bulletTime: slow } : {}),
+	};
 	if (!bits.bit(YES + 1, r.shades !== undefined)) return read;
 	const caller = bits.bit(YES + 2, r.shades?.caller === 1) ? 1 : 0;
 	const how = Object.fromEntries(SHADES.map((k) => [k, figure(bits, r.shades?.[k] ?? 0)]));
@@ -160,6 +171,7 @@ function rules(bits: Bits, r: Partial<Rules>): Partial<Rules> {
 function fair(r: Partial<Rules>): boolean {
 	const within = (v: number | undefined, least: number, most: number) => v !== undefined && v >= least && v <= most;
 	if (!within(r.timeLimit, 1, LONGEST) || !within(r.damageScale, 0, 10)) return false;
+	if (!within(r.bulletTime ?? 0, 0, 600)) return false;
 	const s = r.shades;
 	if (!s) return true;
 	const many = [s.count, s.slingers, s.brutes].every((n) => within(n, 0, 24));
@@ -174,9 +186,11 @@ function fair(r: Partial<Rules>): boolean {
 
 /**
  * All of a tape, written down, or read back (null: it can't be anything of ours). What it was comes first, and then what
- * was pressed: `whole` is whether to go on to that. (`answered`: it says how far the city had got: see UNANSWERED.)
+ * was pressed: `whole` is whether to go on to that. (`form`: the way it's written, which
+ * says whether it has how far the city had got, and what there was of bullet time: see UNANSWERED.)
  */
-function go(bits: Bits, tape: Tape | null, whole: boolean, answered = true): Tape | null {
+function go(bits: Bits, tape: Tape | null, whole: boolean, form: string = FORM): Tape | null {
+	const answered = form !== UNANSWERED;
 	const first = tape?.rounds[0]?.start;
 	const kind = oneOf(bits, 1, TAPED_KINDS, tape?.kind);
 	const n = bits.count(SMALL, tape?.n);
@@ -190,7 +204,7 @@ function go(bits: Bits, tape: Tape | null, whole: boolean, answered = true): Tap
 		const who = first ? whoIs(first.fighters[i] as FighterDef) : { id: "", suit: "" };
 		return dressed({ id: word(bits, WORD, 6, LETTERS, who.id), suit: word(bits, WORD, 6, LETTERS, who.suit) });
 	});
-	const by = rules(bits, first?.rules ?? {});
+	const by = rules(bits, first?.rules ?? {}, form === FORM);
 	const many = bits.count(SMALL, tape?.rounds.length);
 	if (!kind || !level || light === undefined || !one || !two || !fair(by)) return null;
 	if (day > LAST_DAY || toWin < 1 || toWin > MOST_ROUNDS || many < 1 || many > MOST_ROUNDS) return null;
@@ -233,9 +247,9 @@ function go(bits: Bits, tape: Tape | null, whole: boolean, answered = true): Tap
 	}
 	if (whole)
 		for (const r of rounds) {
-			if (bits instanceof BitWriter) writeInputs(bits, r.log);
+			if (bits instanceof BitWriter) writeInputs(bits, r.log, Boolean(by.bulletTime));
 			else {
-				const log = readInputs(bits, LONGEST);
+				const log = readInputs(bits, LONGEST, Boolean(by.bulletTime));
 				if (!log) return null;
 				r.log = log;
 			}
@@ -304,9 +318,9 @@ function read(text: string, whole: boolean): Tape | Unreadable {
 	if (checkOf(rest) !== sum) return "broken";
 	// (Somebody who's no longer in the game, say, from one with other rules.)
 	const cant = sameRules(text) ? "broken" : "old";
-	if (form !== FORM && form !== UNANSWERED) return cant;
+	if (form !== FORM && form !== UNSLOWED && form !== UNANSWERED) return cant;
 	const bits = new BitReader(unlettered(rest.slice(4)));
-	const tape = go(bits, null, whole, form === FORM);
+	const tape = go(bits, null, whole, form);
 	return tape && !bits.past ? tape : cant;
 }
 

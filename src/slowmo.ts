@@ -1,3 +1,4 @@
+import { BULLET_TIME } from "./content/bulletTime";
 import type { SimEvent } from "./sim/events";
 
 /**
@@ -166,16 +167,26 @@ export class SlowMotion {
 	/** How fast everything goes besides (a movie's beat can be slower than life: see `Beat.pace`). */
 	pace = 1;
 
-	/** How fast the game's clock runs right now: 1, or less in slow motion. */
+	/**
+	 * The player's own bullet time, which they press for (see BULLET_TIME; a film's is `bullet`, above): whether it's on,
+	 * and how much of it there is just now, 0..1, as it comes on and goes over a moment.
+	 */
+	private asked = false;
+	slowed = 0;
+
+	/** How fast the game's clock runs right now: 1, or less in slow motion. (With both, the slower of the two.) */
 	get scale(): number {
-		if (this.curve) return speedAt(BULLET[this.curve.kind], this.curve.t) * this.pace;
-		return (this.left > 0 ? this.slow : 1) * this.pace;
+		const asked = 1 - (1 - BULLET_TIME.scale) * this.slowed;
+		if (this.curve) return Math.min(speedAt(BULLET[this.curve.kind], this.curve.t), asked) * this.pace;
+		return Math.min(this.left > 0 ? this.slow : 1, asked) * this.pace;
 	}
 
 	/** Real time passing. */
 	advance(dt: number): void {
 		if (this.left > 0) this.left -= dt;
 		if (this.rest > 0) this.rest -= dt;
+		const step = dt / BULLET_TIME.ease;
+		this.slowed = this.asked ? Math.min(1, this.slowed + step) : Math.max(0, this.slowed - step);
 		const c = this.curve;
 		if (!c) return;
 		c.t += dt;
@@ -188,6 +199,8 @@ export class SlowMotion {
 		this.rest = 0;
 		this.weight = 0;
 		this.pace = 1;
+		this.asked = false;
+		this.slowed = 0;
 		this.curve = null;
 		this.moment = null;
 	}
@@ -227,6 +240,7 @@ export class SlowMotion {
 
 	/** This frame's events: a blow that matters slows time. Returns the beat, if there was one. */
 	watch(events: readonly SimEvent[]): Beat | null {
+		for (const e of events) if (e.type === "bulletTime") this.asked = e.on;
 		const beat = beatIn(events);
 		// (Every blow a moment of its own, unless something longer is already slowing time.)
 		const stop = this.everyHit;

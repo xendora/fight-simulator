@@ -1,10 +1,11 @@
 import type { App } from "../app";
 import { CUES } from "../audio/cues";
+import { BULLET_TIME, bulletBudget, LAST_BULLET } from "../content/bulletTime";
 import { DAMAGE } from "../content/damage";
 import { type FighterDef, fighterHeight, type Moveset } from "../content/fighters";
 import { BURST, GUARD } from "../content/flow";
 import { FINISHES, OWN_FINISH, type OwnFinish, SUPER, SUPER_HURL } from "../content/grabs";
-import { atLevel } from "../content/levels";
+import { atLevel, levelNumber } from "../content/levels";
 import {
 	type ComboPath,
 	comboPaths,
@@ -438,6 +439,7 @@ export class Hud {
 		const f = sim.fighters[who];
 		if (!f) return;
 		s.powers.classList.toggle("mine", mine);
+		s.powers.classList.toggle("slows", who === 0 && Boolean(sim.rules.bulletTime));
 		const kind = f.action.kind;
 		const free = sim.rules.freeSuper === true;
 		const parts = superParts(f, free);
@@ -446,6 +448,7 @@ export class Hud {
 		const all: readonly (readonly [rest: number, total: number, doing: boolean, fill: number, pays?: boolean])[] = [
 			[f.tearRest, TEAR.rest, kind === "tear", 1, parts >= costs.tear],
 			[f.clapRest, GATHER.rest, isOwnPower(kind), 1, parts >= costs.clap],
+			[f.slowRest, BULLET_TIME.rest, f.slowLeft > 0, filled(costs.slow)],
 			[f.burstRest, BURST.rest, kind === "burst", filled(costs.burst)],
 			[f.superRest, SUPER_HURL.rest, kind === "superHurl", filled(costs.hurl)],
 		];
@@ -491,7 +494,13 @@ export class Hud {
 		this.keysAs = as;
 		for (const [i, s] of this.sides.entries()) {
 			const one = (a: Action) => oneKeyFor(a, on?.[i]);
-			const keys = [one("Tear"), one("Clap"), `${one("Block")}+${one("Grab")}`, `${one("Grab")} › ${one("Jump")}`];
+			const keys = [
+				one("Tear"),
+				one("Clap"),
+				one("Slow"),
+				`${one("Block")}+${one("Grab")}`,
+				`${one("Grab")} › ${one("Jump")}`,
+			];
 			for (const [k, p] of s.power.entries()) p.key.innerHTML = keys[k] ?? "";
 		}
 	}
@@ -837,7 +846,7 @@ export function moveListHtml(def: Readonly<FighterDef>, shows = false): string {
 		<table>${row(`${G} by a crate`, `<b>Pick it up</b>: crates, bins, benches, barriers, fuel drums, a lamp post that's been snapped off, and cars (Basalt can lift a van too). ${G} again sets it down`)}${row(`carrying it, ${P}`, `<b>Swing it</b>, stepping in to reach them. A crate or a bin is broken over them and leaves them reeling (<b>${SWINGS.over.name}</b>); a bench or a post is swept round, and they can duck it (<b>${SWINGS.round.name}</b>); a barrier, a car or a van is brought down on them and left where it lands (<b>${SWINGS.down.name}</b>). A guard holds all of them, and a parry knocks it out of your hands`)}${row(`carrying it, ${K}`, "<b>Throw it</b>. They can block it or dodge it, and whatever else is in its way takes it: a car sets off a petrol pump. A fuel drum blows up on the first thing it meets", "throwIt")}${row(`${K} by a crate`, `<b>${PUNT.name}</b>: with them out of reach and something light at your feet (a crate, a bin, a bench, a fuel drum), kick it at them. Quicker than picking it up, and it does a little less`)}${row(`${G} by a bystander`, `<b>Pick them up</b>, then ${P} or ${K} to throw them: it leaves your opponent dazed where they stand`)}${row(`${G} by a motorbike`, `Pick it up like the rest, but ${K} slings it along the ground (<b>${SLING.name}</b>): it has their legs, ducking or not. They can jump it`)}${row(`${G} by a manhole cover`, `<b>Pull it up</b>, onto your arm. Hold ${L} and nothing comes through it, though a grab goes round it, a blow charged all the way knocks it off your arm, and it takes only so much. ${P} or ${K} throws it flat, at their head (<b>${SHIELD.name}</b>)`)}${row("A green cabinet", "Full of live cable. Broken open (kicked, or with somebody sent into it) it goes off a moment later through everyone standing by it, you too: hurt, and dazed. Off the ground, nobody feels it")}</table>
 		<h2>The SUPER bar</h2>
 		<p>It fills as you deal damage and, a little faster, as you take it, and it's in three parts to spend as you like (in training it's always full).</p>
-		<table>${row(`${breakKeys().join("+")}, being hit`, "One part: <b>Break out</b> of a combo. It throws the two of you apart, on the ground or in the air, and their combo pays no bonus. Not out of a hold, a throw or a daze, and it rests 4 s before the next")}${row(`${T} / ${C}, too soon`, `One part: a tear or your ${theirs} <b>again at once</b>, while it's still resting: press for it all the same. A gold edge along its icon says you can`)}${row(hurlKeys().join(" "), "All three: the <b>super hurl</b>")}</table>
+		<table>${row(`${breakKeys().join("+")}, being hit`, "One part: <b>Break out</b> of a combo. It throws the two of you apart, on the ground or in the air, and their combo pays no bonus. Not out of a hold, a throw or a daze, and it rests 4 s before the next")}${row(`${T} / ${C}, too soon`, `One part: a tear or your ${theirs} <b>again at once</b>, while it's still resting: press for it all the same. A gold edge along its icon says you can`)}${row(keyFor("Slow"), `One part: <b>Bullet time</b>. The whole fight slows for a moment, so you can see what's coming and answer it. Only you have it, never the AI, and only in fights up to level ${levelNumber(LAST_BULLET)}: ${bulletBudget()} of it for each part, less at every level`)}${row(hurlKeys().join(" "), "All three: the <b>super hurl</b>")}</table>
 		<h2>Getting out of trouble</h2>
 		<p>Nothing here needs any of the bar, or a rest. It's all timing.</p>
 		<table>${row(`${L}, just in time`, "<b>Parry</b>: press as a strike is about to land, and hold it there, and it's turned aside. Behind a guard, one try for each blow. They're left open for a moment, longer the heavier the blow: strike into it at once, because late in it they can guard again", "parry")}${row(`${L}, being hit`, "<b>Turn a string</b>: time it to meet the next blow and that one is parried instead. One try a combo")}${row(`${D}, behind a guard`, "<b>Get out from behind it</b>, pushing away. A guard wears: about two whole strings are through it, and overheads wear it twice as fast. What's left of yours shows by the SUPER bar once something has hit it, orange when it's nearly gone. Two seconds with nothing on it and it's whole")}${row(`${D}, no direction`, `<b>Duck</b>: under punches and high kicks. ${P} or ${K} comes straight up out of it. A kick to the body, a sweep, a knee, an overhead or a grab catches you down there`, "duck")}${row(`${D}, knocked flying`, `<b>Flip out of it</b> (${J} does too): press at any point and you turn over and come out upright in the air, with your air moves to spend. Too low for that, and you <b>roll</b> as you land: push away to go further, toward them to stay close. Put up there by a strong stomp, a tear, a thunderclap or a fault line, you can't turn over till something hits you again`)}${row("any button, down", "<b>Spring up</b> off your back. A throw, or a blow that drives you into the ground, always puts you down first")}${row("their own power", `${Object.values(POWER_ANSWERED).map(withKeys).join(". ")}. Whichever it is, hit them while they gather it and it never comes`)}${row(`${P} / ${K}, together`, "<b>Clash</b>: two strikes about as heavy, thrown at once, meet and stop each other (as they will if you both dash in). Keep going: the next of your string follows straight on", "clash")}</table>

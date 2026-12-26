@@ -932,6 +932,9 @@ export class Sfx {
 				case "burst":
 					synth.breakOut(locate(e.point));
 					break;
+				case "bulletTime":
+					synth.slowing(feet(e.who), e.on);
+					break;
 				case "clapStart":
 					synth.whoosh(feet(e.who), 0.5);
 					break;

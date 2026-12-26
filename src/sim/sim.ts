@@ -38,6 +38,8 @@ export interface Rules {
 	sentOff?: readonly [number, number];
 	/** With the other one knocked out, the winner turns the way they walk (a movie's ending), not to whoever is down. */
 	atEase?: boolean;
+	/** Bullet time for the player, the first fighter: the ticks that a part of their meter buys (left out: there's none). */
+	bulletTime?: number;
 	/** Survival: one fighter's shades come for the other, and their blows land (left out: they hurt nobody). */
 	shades?: ShadeRule;
 	/** What's burning is only to look at: it hurts nobody and sets nothing off (a movie, a trial, a lesson). */

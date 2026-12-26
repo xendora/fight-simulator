@@ -2,6 +2,7 @@ import type { App } from "../app";
 import type { Standing } from "../choosing";
 import type { Difficulty } from "../content/ai";
 import { HOME, type Place, placeBy } from "../content/block";
+import { bulletSaid, LAST_BULLET } from "../content/bulletTime";
 import { CHOOSING } from "../content/choosing";
 import { STARTS } from "../content/city";
 import { CAUSES, type CauseId } from "../content/coach";
@@ -264,6 +265,10 @@ export function controls(): [string, string][] {
 		],
 		[`${P} / ${K}, sprinting`, "Running strike: Battering Ram / Comet Knee (the longer the run, the harder it lands)"],
 		[T, "Tear through: a dash through whatever is in the way (walls, cars), on the ground or in the air"],
+		[
+			keyFor("Slow"),
+			`Bullet time: slow the whole fight down for a moment, for a third of the SUPER bar (up to level ${levelNumber(LAST_BULLET)})`,
+		],
 		[C, `Your hero's own power (hold to gather it): ${powers.join(", ")}`],
 		// (On a touch screen it's in the pause menu.)
 		...(touch ? [] : [[keyFor("moves"), "Full move list"] satisfies [string, string]]),
@@ -2076,6 +2081,11 @@ export class Menu {
 												`level ${levelNumber(app.foe.rating)}${app.foe.rating === opponentById(app.foe.id)?.rating ? ", their own" : ""}`
 											: `<b>${levelSaid(was, now, won, keeper?.follows ?? false)}</b>`
 									}${isBent(app.terms) ? ` · ${app.twist.name}` : ""}`;
+				// (And bullet time, which goes by the level: less of it each time, and past Normal none, which has to be seen.)
+				const slower = watching ? null : bulletSaid(was, now);
+				const bullet = slower
+					? `<p class="bullet-said${slower.ends ? " ends" : ""}"><b>${slower.head}</b> ${slower.text}</p>`
+					: "";
 				const run = app.ladder;
 				const lasting = app.survival;
 				// (To the map, from whatever's started there or changed it, once there's nothing more to be lost. A place taken,
@@ -2123,7 +2133,7 @@ export class Menu {
 					`<div class="spread"><div>
 					<h1>${head}</h1>
 					<p class="menu-note">${names[0]} ${m.wins[0]} – ${m.wins[1]} ${names[1]}${between ? between.tally : ` · ${watching ? "cinematic mode" : against}`}</p>
-					${beaten.body}${extras.body}
+					${bullet}${beaten.body}${extras.body}
 					<table>${rounds}</table>${replay}
 					${keeper && !watching ? goalsBox(keeper, false) : ""}
 					</div>${frontPage(toll, names, app.roundStart.seed)}</div>`,
