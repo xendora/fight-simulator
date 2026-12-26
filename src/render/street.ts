@@ -55,7 +55,7 @@ import { beaconWash, LAMP, lampLight, searchWash, WEATHER } from "./weather";
 import { asStreet, MIRROR } from "./wetMirror";
 
 /**
- * The materials of the street in the gritty look (physically based): the
+ * The materials of the street: the
  * ground, and the wet asphalt beyond the block.
  *
  * The ground is one material, one shader program, for the whole block. The
@@ -1028,7 +1028,7 @@ export function pavingMaterial(city: CityDef): THREE.MeshStandardNodeMaterial {
 }
 
 /**
- * The cracks in broken ground (the gritty look): what concrete and tarmac do
+ * The cracks in broken ground: what concrete and tarmac do
  * under a blow. Fine, jagged cracks running out from the hole, each thinner
  * and fainter as it goes and some forking, broken rings of cracks round it
  * where the surface has split into pieces, the edges of the cracks chipped

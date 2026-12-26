@@ -14,12 +14,11 @@ import { inHand } from "./input/inHand";
 import { boundTo, keyFor, keysVersion, loadKeys } from "./input/keyboard";
 import { PadRumble, PhoneBuzz, shakeOf } from "./input/rumble";
 import { touchOnly } from "./input/touchScreen";
-import { chosenLook } from "./lookChoice";
 import { paintedBy, paintingsReady } from "./paint/easel";
 import { Keeper } from "./progress/keeper";
 import { browserStore, loadProfile, readSetting, visitSeed, writeSetting } from "./progress/profile";
 import { GameView } from "./render/gameView";
-import { lightName, look, useLook } from "./render/look";
+import { lightName } from "./render/look";
 import { NOTHING_SAVED, Optimiser, SAVINGS } from "./render/optimiser";
 import {
 	AutoQuality,
@@ -39,7 +38,6 @@ import { initPhysics } from "./sim/physics";
 import type { Sim } from "./sim/sim";
 import { showFatal } from "./ui/fatal";
 import { Hud } from "./ui/hud";
-import { ImpactFrame } from "./ui/impactFrame";
 import { KeyStrip } from "./ui/keyStrip";
 import { Menu } from "./ui/menu";
 import { MovieFrame, movieCard } from "./ui/movieFrame";
@@ -97,8 +95,6 @@ export async function startGame(progress: (done: number, doing: string) => void)
 	const auto = new AutoQuality(startAt(readSetting(store, "fight.auto"), startingQuality()), (level) => {
 		writeSetting(store, "fight.auto", level);
 	});
-	useLook(chosenLook());
-	document.body.classList.add(`look-${look().hud}`);
 	// (The physics engine gets itself ready meanwhile. If it can't, that's said when it's asked for.)
 	initPhysics().catch(() => {});
 	progress(0.5, "Starting the graphics");
@@ -135,15 +131,8 @@ export async function startGame(progress: (done: number, doing: string) => void)
 	const sfx = new Sfx(window);
 	const locate: Locate = (p, glance) => view.locate(p, glance);
 	const underfoot: Tread = (p) => view.underfoot(p);
-	const impact = new ImpactFrame(element("impact"));
 	/** A film, or a knockout's clip, being made: one at a time (the quality isn't stepped down meanwhile, and there's no sound). */
 	let filming: AbortController | null = null;
-	view.effects.onImpact = (at, strength) => {
-		// (Over the page, not in the picture: none while a film's made.)
-		if (!app.settings.flashes || filming) return;
-		const p = view.toScreen(at);
-		impact.show(p.x, p.y, strength);
-	};
 	/** What the fight's events do to the picture and the sound (a clip's replay of it too; the HUD hears only the fight's own). */
 	const hear = (events: readonly SimEvent[], sim: Sim) => {
 		view.effects.handle(events, sim);

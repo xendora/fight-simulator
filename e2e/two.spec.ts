@@ -56,7 +56,7 @@ async function begin(page: Page, seed = 6): Promise<void> {
 			[0, 1, 2, 3].map((i) => (pads.find((p) => p.index === i) as unknown as Gamepad) ?? null);
 		Object.assign(window, { lab: { pads, xbox, sony } });
 	});
-	await page.goto(`/?quality=low&look=comic&seed=${seed}`);
+	await page.goto(`/?quality=low&seed=${seed}`);
 	await byHand(page, true);
 	await page.evaluate(() => {
 		const { app } = window.__fight as Handle;
@@ -125,7 +125,6 @@ async function begin(page: Page, seed = 6): Promise<void> {
 }
 
 test("each moves only their own fighter, whichever of them has what in their hands", async ({ page }) => {
-	test.setTimeout(240_000);
 	// (Each fight where they both have room to walk off: up on the roof, where one in nine starts, they went over the edge.)
 	await begin(page, 2);
 	for (const on of [
@@ -197,7 +196,6 @@ test("each moves only their own fighter, whichever of them has what in their han
 test("either can win, and it's between the two of them: a rematch, others chosen, and nothing kept of it", async ({
 	page,
 }) => {
-	test.setTimeout(240_000);
 	await begin(page);
 	const got = await page.evaluate(async () => {
 		const { app, keeper } = window.__fight as Handle;
@@ -257,7 +255,6 @@ test("either can win, and it's between the two of them: a rematch, others chosen
 });
 
 test("either pauses it, one whose gamepad goes is waited for, and any other will do", async ({ page }) => {
-	test.setTimeout(240_000);
 	await begin(page);
 	const got = await page.evaluate(async () => {
 		const { app } = window.__fight as Handle;
@@ -315,7 +312,6 @@ test("either pauses it, one whose gamepad goes is waited for, and any other will
 const KEYS = /(?<![\w'’.])(J|K|I|L|U|N|W|S|D|A D|Esc|Enter|Space|Shift)(?![\w'’])/g;
 
 test("each side says what to press on what's in the hands of whoever is on it", async ({ page }) => {
-	test.setTimeout(240_000);
 	await begin(page);
 	const read = await page.evaluate(async () => {
 		const { app } = window.__fight as Handle;

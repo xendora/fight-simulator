@@ -8,7 +8,6 @@ import type { StructureDef } from "../content/city";
 import { SIGN_GLOW, SIGNS, type SignDef } from "../content/signs";
 import { css } from "../paint/walls";
 import type { Ask } from "./alike";
-import { pbr } from "./buildingColours";
 import { muted } from "./look";
 import { signPlans } from "./signPlans";
 import { WEATHER } from "./weather";
@@ -22,7 +21,7 @@ let signSheet: { texture: THREE.CanvasTexture; cells: Map<string, [number, numbe
 
 /**
  * Every sign, painted once on one sheet (each board in a cell of its own, each sign down a front in a column), as
- * the look has them (muted in the gritty one). The letters are opaque and the board half so (the other way round on
+ * the look has them (muted). The letters are opaque and the board half so (the other way round on
  * a lit box: `SignDef.box`): that's how the shader knows which lights.
  */
 function signs(): NonNullable<typeof signSheet> {
@@ -32,7 +31,7 @@ function signs(): NonNullable<typeof signSheet> {
 	canvas.height = SIGN_SHEET.height;
 	const g = canvas.getContext("2d") as CanvasRenderingContext2D;
 	const cells = new Map<string, [number, number, number, number]>();
-	const tint = (c: number) => css(pbr() ? muted(c, 0.6) : c);
+	const tint = (c: number) => css(muted(c, 0.6));
 	const [bw, bh] = SIGN_SHEET.board;
 	const [dw, dh] = SIGN_SHEET.down;
 	let board = 0;
@@ -165,7 +164,7 @@ export function signNodes(
 
 /**
  * Paint a building's signs over what a material draws there, their letters lit. A sign is a board: nothing of the
- * wall behind it shows, not its light (a lit room's) nor, in the gritty look, its relief (which goes by `bare` in
+ * wall behind it shows, not its light (a lit room's) nor its relief (which goes by `bare` in
  * `facade`: how far a point isn't on a sign).
  */
 export function signed(m: THREE.MeshStandardNodeMaterial, sign: ReturnType<typeof signNodes>, rough: number): void {

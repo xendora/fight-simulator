@@ -1406,7 +1406,7 @@ export class FightCamera {
 }
 
 /**
- * How big to draw something that marks a blow rather than being part of it (a damage number, a comic burst),
+ * How big to draw something that marks a blow rather than being part of it (a damage number, a spray of sparks),
  * at a point, for the camera at `eye`: full size from the usual view or further, and smaller in close, so
  * that it looks no bigger there and doesn't cover the fight.
  */

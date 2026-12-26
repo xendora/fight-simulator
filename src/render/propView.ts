@@ -28,8 +28,6 @@ import type { AtTheWheel } from "./crowdView";
 import type { Air } from "./dust";
 import type { Lighting } from "./effects";
 import { JetView } from "./jetView";
-import { look } from "./look";
-import { INK, inflated, inked } from "./outline";
 import { ATLAS_H, ATLAS_W, CELLS, propAtlas } from "./propPaint";
 import type { Piece, PropMaterials } from "./propPieces";
 import { lampHead, piecesOf } from "./propShapes";
@@ -39,7 +37,7 @@ import { BEACONS_AT, BEACONS_TURN, LAMP, LAMPS_AT, type LampHead, lampGlass, SIG
 
 type F = THREE.Node<"float">;
 
-/** The nodes of the gritty look's painted metal and its wood, each built once and shared (one shader each). */
+/** The nodes of painted metal and of wood, each built once and shared (one shader each). */
 interface Finish {
 	color: THREE.Node<"vec4">;
 	roughness: F;
@@ -50,8 +48,7 @@ let paintedNodes: Finish | null = null;
 let woodNodes: Finish | null = null;
 
 /**
- * Painted metal left out in the street (the gritty look): the paint faded,
- * chipped and scratched, rust coming through in blotches, along the deepest
+ * Painted metal left out in the street: the paint faded, chipped and scratched, rust coming through in blotches, along the deepest
  * scratches and up from the ground, and grime round the foot. What differs
  * between kinds of prop is in the material's own values (colour, roughness,
  * metalness) and `userData.weather`: x how rusted (0..1), y how grimy at
@@ -97,7 +94,7 @@ function paintedMetal(): Finish {
 	return paintedNodes;
 }
 
-/** Weathered wood (the gritty look): the material's map and colour, grained and checked. */
+/** Weathered wood: the material's map and colour, grained and checked. */
 function weatheredWood(): Finish {
 	if (woodNodes) return woodNodes;
 	const wood = surfaceNodes("wood", {
@@ -141,25 +138,10 @@ function painted(
  * colours and markings come from: so the painted ones differ only in their
  * values, and are one shader between them.
  */
-function streetMaterials(gritty: boolean): PropMaterials {
-	const sheet = propAtlas(gritty);
+function streetMaterials(): PropMaterials {
+	const sheet = propAtlas();
 	const lampHead = lampGlass();
-	const lit = signalled(sheet, gritty ? 0.85 : 1);
-	if (!gritty) {
-		const plain = (roughness: number, metalness = 0) =>
-			new THREE.MeshStandardMaterial({ map: sheet, roughness, metalness });
-		return {
-			wood: plain(0.85),
-			concrete: plain(0.95),
-			metal: plain(0.5, 0.5),
-			bin: plain(0.6, 0.3),
-			drum: plain(0.5, 0.4),
-			hydrant: plain(0.5, 0.3),
-			cabinet: plain(0.4, 0.2),
-			lit,
-			lampHead,
-		};
-	}
+	const lit = signalled(sheet, 0.85);
 	// Worn by the street: weathered wood, cast concrete, and painted metal going to rust.
 	// (Each finish's nodes are shared, so every painted thing is one shader, and every wooden one another.)
 	const concrete = new THREE.MeshStandardNodeMaterial({ map: sheet, metalness: 0 });
@@ -229,7 +211,7 @@ interface PropMesh {
  * are in, instanced, all of them reading one matrix a prop (`matrices`). A
  * prop that isn't there is drawn at no size. So the street is a couple of
  * dozen draws, where a mesh a piece was some two hundred (and as many again
- * for the shadows and the ink).
+ * for the shadows).
  */
 interface Batch {
 	matrices: THREE.InstancedBufferAttribute;
@@ -240,15 +222,14 @@ interface Batch {
 
 /**
  * A kind's pieces as few shapes as can be: those in the same material (and
- * casting a shadow and inked alike) made one.
+ * casting a shadow alike) made one.
  */
 function merged(pieces: readonly Piece[]): Piece[] {
 	const groups = new Map<string, Piece[]>();
 	const ids = new Map<THREE.Material, number>();
 	for (const p of pieces) {
 		if (!ids.has(p.material)) ids.set(p.material, ids.size);
-		// (Whether it's inked only splits a material in a look that inks: otherwise it's a draw for nothing.)
-		const key = `${ids.get(p.material)}:${p.shadow}:${p.ink && inked()}`;
+		const key = `${ids.get(p.material)}:${p.shadow}`;
 		const list = groups.get(key) ?? [];
 		list.push(p);
 		groups.set(key, list);
@@ -268,8 +249,6 @@ const NOTHING = new THREE.Matrix4().makeScale(0, 0, 0);
 const ONE = new THREE.Vector3(1, 1, 1);
 /** The front wheels of a car that's driven: how long it is between them and the back ones (metres), how far they turn at most (radians), and how quickly. */
 const STEERS = { long: 2.6, most: 0.5, quick: 9 };
-/** How far over the road the dark of a shaft is drawn (metres), in a look whose road is one painted sheet. */
-const SHAFT_UP = 0.012;
 
 /**
  * Street props, built from simple shapes and following the simulation.
@@ -288,12 +267,9 @@ export class PropView {
 	/** How lit the street lamps are (0 to 1), which is when a parked car has its side lights on. */
 	private hour = 0;
 	private readonly at = new THREE.Vector3();
-	/** The shafts under the covers that have gone from the road (null: the road's own shader has them). */
-	private shafts: THREE.InstancedMesh | null = null;
 
 	constructor(private props: Props) {
 		this.group.name = "props";
-		const gritty = look().shading === "pbr";
 		// (Both sides, as a car's paint: a tyre cut through is solid rubber.)
 		const tyre = cutaway(
 			new THREE.MeshStandardNodeMaterial({
@@ -303,11 +279,9 @@ export class PropView {
 				shadowSide: THREE.BackSide,
 			}),
 		);
-		if (gritty) {
-			applySurface(tyre, "rubber", { mapping: "local", tile: 0.5, roughness: [0.72, 0.95], variation: 0.25 });
-			tyre.color.setHex(0x161616);
-		}
-		const materials = streetMaterials(gritty);
+		applySurface(tyre, "rubber", { mapping: "local", tile: 0.5, roughness: [0.72, 0.95], variation: 0.25 });
+		tyre.color.setHex(0x161616);
+		const materials = streetMaterials();
 		// How many of each kind there are (each kind is drawn together).
 		const counts = new Map<PropKind, number>();
 		for (let i = 0; i < props.count; i++) {
@@ -326,7 +300,7 @@ export class PropView {
 				mesh.instanceMatrix = matrices;
 				mesh.castShadow = shadow;
 				big(mesh);
-				mesh.receiveShadow = material !== INK;
+				mesh.receiveShadow = true;
 				// (They're all over the street, and move: a bounding sphere would have to be worked out every frame.)
 				mesh.frustumCulled = false;
 				// Where the prop's middle is, up from the ground under it (for the grime and rust: see `inThing`).
@@ -337,7 +311,6 @@ export class PropView {
 			};
 			for (const piece of merged(piecesOf(kind, h, materials, open))) {
 				draw(piece.geo, piece.material, piece.shadow);
-				if (piece.ink && inked()) draw(inflated(piece.geo, 0.02), INK, false).name = "outline";
 			}
 			this.batches.push(batch);
 			return batch;
@@ -345,16 +318,6 @@ export class PropView {
 		for (const [kind, count] of counts) {
 			batches.set(kind, together(kind, count, false));
 			if (PROP_SPECS[kind].shocks) opened.set(kind, together(kind, count, true));
-		}
-		// (Where a cover's gone from the road, in a look whose road is painted: the dark of the shaft. A disc that faces
-		// down, so the ink, which is drawn on the far side of things, is seen from above.)
-		const covers = counts.get("cover") ?? 0;
-		if (covers > 0 && inked()) {
-			const disc = new THREE.CircleGeometry(PROP_SPECS.cover.half.x * 0.94, 20).rotateX(Math.PI / 2);
-			this.shafts = new THREE.InstancedMesh(disc, INK, covers);
-			this.shafts.name = "shafts";
-			this.shafts.frustumCulled = false;
-			this.group.add(this.shafts);
 		}
 		const cars = Array.from({ length: props.count }, (_, i) => props.def(i).kind).some(
 			(k) => k === "car" || k === "van",
@@ -567,13 +530,6 @@ export class PropView {
 				const { x, z } = s.def(i).at;
 				m.jet.update(!present, terrain?.heightAt(x, z) ?? 0, dt, this.air, this.lighting);
 			}
-			if (m.kind === "cover" && this.shafts) {
-				const { x, z } = s.def(i).at;
-				if (s.isSet(i)) m.placed.copy(NOTHING);
-				else m.placed.makeTranslation(x, (terrain?.heightAt(x, z) ?? 0) + SHAFT_UP, z);
-				this.shafts.setMatrixAt(m.slot, m.placed);
-				this.shafts.instanceMatrix.needsUpdate = true;
-			}
 			if (m.opened) NOTHING.toArray(m.opened.matrices.array, m.slot * 16);
 			if (!present) {
 				if (m.batch) NOTHING.toArray(m.batch.matrices.array, m.slot * 16);
@@ -646,7 +602,7 @@ export class PropView {
 	air: Readonly<Air> | null = null;
 	lighting: Lighting | null = null;
 
-	/** Who draws the smoke of cars that are done for (null: it's balls of it, as in the comic look). */
+	/** Who draws the smoke of cars that are done for (null: nobody, and there's none). */
 	set smoking(draws: CarBits["smoking"]) {
 		if (this.carBits) this.carBits.smoking = draws;
 	}

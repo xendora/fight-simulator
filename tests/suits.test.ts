@@ -22,10 +22,8 @@ import {
 	TONES,
 } from "../src/paint/patterns";
 import { Alike, type Ask } from "../src/render/alike";
-import { type Flat, flatNodes, flatSuit } from "../src/render/flatSuit";
 import { bodyOf, stuffsOf } from "../src/render/heroBody";
 import { type Drawn, drawnOn, suitMaterial, suitNodes, wearer } from "../src/render/heroSuit";
-import { useLook } from "../src/render/look";
 import { standInCanvas } from "./support/canvas";
 import { Seen } from "./support/seen";
 import { DrawnSkin } from "./support/skins";
@@ -80,7 +78,7 @@ function onSheet(where: number, u: number, v: number, left: boolean): { part: Pa
 }
 
 /**
- * Somebody stood on guard in the gritty look, from in front and from behind, as light and dark as they'd be in a black and
+ * Somebody stood on guard, from in front and from behind, as light and dark as they'd be in a black and
  * white picture with an even light on them (0 to 100 a pixel; less than 0 where there's nothing of them).
  */
 function inGrey(def: FighterDef): Float32Array[] {
@@ -146,33 +144,32 @@ function inGrey(def: FighterDef): Float32Array[] {
 }
 
 describe("the suits a player earns", () => {
-	it("have each something of its own drawn on it, on the body and on the cape, in both looks", () => {
+	it("have each something of its own drawn on it, on the body and on the cape", () => {
 		expect(EARNED).toHaveLength(SUITS.length - heroes().length);
 		expect(new Set(EARNED.map((s) => s.make.pattern)).size).toBe(EARNED.length);
 		for (const { name, colors, make } of EARNED) {
 			const sheet = sheetOf(make.pattern);
-			for (const [look, inks] of Object.entries(make.inks)) {
-				const on = look === "gritty" ? colors?.gritty : colors;
-				for (const [what, parts, cloth, its] of [
-					["body", ["trunk", "arm", "leg"], on?.primary, inks.body],
-					["cape", ["cape"], on?.cape.color, inks.cape],
-				] as const) {
-					if (cloth === undefined) throw new Error(`${name}'s ${what} has no colour`);
-					// How much lighter or darker the cloth is for it, on average, wherever it's anything at all.
-					let [much, n] = [0, 0];
-					for (const part of parts) {
-						const [x0, y0, wide, high] = LAID[part].at;
-						for (let y = y0; y < y0 + high; y += 4)
-							for (let x = x0; x < x0 + wide; x += 4) {
-								const by = Math.abs(eye(inked(sheet, x, y, cloth, its)) - eye(lit(cloth)));
-								if (by < 0.5) continue;
-								much += by;
-								n++;
-							}
-					}
-					expect(n, `${name}'s ${what}, ${look}`).toBeGreaterThan(1000);
-					expect(much / n, `${name}'s ${what}, ${look}`).toBeGreaterThan(5);
+			const { inks } = make;
+			const on = colors?.gritty;
+			for (const [what, parts, cloth, its] of [
+				["body", ["trunk", "arm", "leg"], on?.primary, inks.body],
+				["cape", ["cape"], on?.cape.color, inks.cape],
+			] as const) {
+				if (cloth === undefined) throw new Error(`${name}'s ${what} has no colour`);
+				// How much lighter or darker the cloth is for it, on average, wherever it's anything at all.
+				let [much, n] = [0, 0];
+				for (const part of parts) {
+					const [x0, y0, wide, high] = LAID[part].at;
+					for (let y = y0; y < y0 + high; y += 4)
+						for (let x = x0; x < x0 + wide; x += 4) {
+							const by = Math.abs(eye(inked(sheet, x, y, cloth, its)) - eye(lit(cloth)));
+							if (by < 0.5) continue;
+							much += by;
+							n++;
+						}
 				}
+				expect(n, `${name}'s ${what}`).toBeGreaterThan(1000);
+				expect(much / n, `${name}'s ${what}`).toBeGreaterThan(5);
 			}
 		}
 	});
@@ -307,7 +304,6 @@ const shared = (w: Written, own: ReadonlySet<unknown>) =>
 
 describe("everything anybody wears", () => {
 	afterEach(() => {
-		useLook("gritty");
 		vi.unstubAllGlobals();
 	});
 
@@ -325,7 +321,7 @@ describe("everything anybody wears", () => {
 		return first?.shader.fragment.length ?? 0;
 	}
 
-	it("is one shader, whoever's body it's on, whatever it's made of and whatever's drawn on it (gritty)", () => {
+	it("is one shader, whoever's body it's on, whatever it's made of and whatever's drawn on it", () => {
 		standInCanvas();
 		const bodies = DRESSED.flatMap(([name, { look }], i) =>
 			Object.entries(stuffsOf(look))
@@ -342,21 +338,6 @@ describe("everything anybody wears", () => {
 			] as const;
 		});
 		expect(oneShader((d: Drawn, ask) => suitNodes(d, ask, THREE.FrontSide), capes)).toBeGreaterThan(5000);
-	});
-
-	it("is one shader in the comic look, too", () => {
-		standInCanvas();
-		useLook("comic");
-		const flats = DRESSED.flatMap(([name, { look }]) =>
-			(["body", "cape"] as const).map((on): [string, Flat] => [
-				`${name}'s ${on}`,
-				{
-					color: look.primary,
-					drawn: look.suit ? { pattern: look.suit.pattern, inks: look.suit.inks.comic[on] } : null,
-				},
-			]),
-		);
-		expect(oneShader(flatNodes, flats)).toBeGreaterThan(500);
 	});
 
 	it("has the same nodes, so that shader's written once", () => {
@@ -377,11 +358,5 @@ describe("everything anybody wears", () => {
 			expect(plain[node], node).not.toBeNull();
 			expect(plain[node], node).toBe(earned[node]);
 		}
-		const [a, b] = [
-			flatSuit({ color: 1, drawn: null }),
-			flatSuit({ color: 2, drawn: { pattern: "rays", inks: [3, 4] } }),
-		];
-		expect(a.colorNode).not.toBeNull();
-		expect(a.colorNode).toBe(b.colorNode);
 	});
 });

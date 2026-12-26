@@ -19,7 +19,7 @@ export function bikePieces(h: Vec3, m: PropMaterials, add: Add): void {
 		color: SwatchName,
 		turn?: THREE.Euler,
 		shadow = true,
-	) => add(plain(placed(geo, at, turn), color), m.cabinet, shadow, shadow);
+	) => add(plain(placed(geo, at, turn), color), m.cabinet, shadow);
 	/** A round bar from one place to another. */
 	const bar = (
 		a: readonly [number, number, number],
@@ -107,7 +107,6 @@ export function bikePieces(h: Vec3, m: PropMaterials, add: Add): void {
 		plain(placed(lying(new THREE.CylinderGeometry(0.09, 0.09, 0.012, 12), "z"), [0, 0.26, 0.64]), "lens"),
 		m.cabinet,
 		false,
-		false,
 	);
 	for (const s of [-1, 1])
 		part(
@@ -182,7 +181,7 @@ export function bikePieces(h: Vec3, m: PropMaterials, add: Add): void {
 	part(seat, [0, 0.205, -0.37], "leather");
 	const tail = new THREE.CylinderGeometry(0.03, 0.1, 0.3, 8, 1).scale(1, 1, 0.62);
 	part(lying(tail, "z").rotateY(Math.PI).rotateX(-0.16), [0, 0.215, -0.735], "bikeRed");
-	add(plain(placed(new THREE.BoxGeometry(0.1, 0.045, 0.03), [0, 0.235, -0.885]), "tailRed"), m.cabinet, false, false);
+	add(plain(placed(new THREE.BoxGeometry(0.1, 0.045, 0.03), [0, 0.235, -0.885]), "tailRed"), m.cabinet, false);
 	const plate = new THREE.BoxGeometry(0.19, 0.12, 0.008);
 	const black = swatch("black");
 	add(
@@ -195,7 +194,6 @@ export function bikePieces(h: Vec3, m: PropMaterials, add: Add): void {
 			CELLS.bikePlate,
 		]),
 		m.cabinet,
-		false,
 		false,
 	);
 	bar([0, 0.2, -0.82], [0, 0.07, -0.9], 0.014, "black", 4, false);

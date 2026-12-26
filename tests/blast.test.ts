@@ -243,7 +243,7 @@ describe("a fireball and its smoke", () => {
 			run(effects, 12, (t) => {
 				if (Math.round(t / TICK) % 60 === 0) effects.blast({ x: t, y: 0.7, z: 0 }, 6, true);
 				effects.burning(wrecks, TICK);
-				for (const w of wrecks) effects.wisps?.(w.at, false);
+				for (const w of wrecks) effects.wisps(w.at, false);
 				seen = Math.max(seen, drawn(effects, "dust").length);
 			});
 			return seen;

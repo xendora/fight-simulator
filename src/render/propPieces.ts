@@ -3,15 +3,14 @@ import { ATLAS_H, ATLAS_W, type Cell, type SwatchName, swatch } from "./propPain
 
 /** What the street furniture's shapes are put together with (see propShapes.ts): laid into cells of the sheet they all read, and set in place. */
 
-/** One piece of a prop: its shape where it sits in the prop, what it's made of, and whether it casts a shadow and is inked. */
+/** One piece of a prop: its shape where it sits in the prop, what it's made of, and whether it casts a shadow. */
 export interface Piece {
 	geo: THREE.BufferGeometry;
 	material: THREE.Material;
 	shadow: boolean;
-	ink: boolean;
 }
 
-/** The materials street furniture is made of (the look's own: see `PropView`). */
+/** The materials street furniture is made of (see `PropView`). */
 export interface PropMaterials {
 	/** Boards: crates, bench slats. */
 	wood: THREE.Material;
@@ -33,8 +32,8 @@ export interface PropMaterials {
 	lampHead: THREE.Material;
 }
 
-/** Another piece of a prop: cast a shadow, and inked, unless it says otherwise. */
-export type Add = (geo: THREE.BufferGeometry, material: THREE.Material, shadow?: boolean, ink?: boolean) => void;
+/** Another piece of a prop: it casts a shadow, unless it says otherwise. */
+export type Add = (geo: THREE.BufferGeometry, material: THREE.Material, shadow?: boolean) => void;
 
 /** A point of a cell (`u`, `v` 0..1 across it, `v` up) as texture coordinates on the sheet. */
 function onSheet(c: Cell, u: number, v: number): [number, number] {

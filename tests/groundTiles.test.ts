@@ -1,19 +1,17 @@
 import * as THREE from "three/webgpu";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { beforeAll, describe, expect, it } from "vitest";
 import { groundOf } from "../src/anim/groundOf";
 import type { Terrain } from "../src/anim/terrain";
 import { cityArena } from "../src/content/city";
 import { plainArena } from "../src/content/plain";
 import { GroundTiles, TILE } from "../src/render/groundTiles";
 import { InPicture } from "../src/render/inPicture";
-import { useLook } from "../src/render/look";
 import { TerrainView } from "../src/render/terrainView";
 import { standInCanvas } from "./support/canvas";
 
 /** Which triangles the ground's drawn in (src/render/groundTiles.ts), and what it goes by (src/render/terrainView.ts). */
 
 beforeAll(standInCanvas);
-afterAll(() => useLook("gritty"));
 
 const city = cityArena();
 const laid = groundOf(city);
@@ -300,68 +298,62 @@ describe("the ground as it's drawn", () => {
 	};
 	const both = (a: number[], b: number[]) => [...new Set([...a, ...b])].sort((p, q) => p - q);
 
-	for (const look of ["gritty", "comic"] as const) {
-		it(`is in full where it's been dug, burnt or stained, and as it was laid for a new fight (${look})`, () => {
-			useLook(look);
-			const terrain = groundOf(city);
-			const view = new TerrainView(terrain, city);
-			const few = drawn(view).count;
-			expect(few / 3).toBeLessThan(1700);
-			view.update();
-			expect(inFull(drawn(view))).toEqual([]);
+	it("is in full where it's been dug, burnt or stained, and as it was laid for a new fight", () => {
+		const terrain = groundOf(city);
+		const view = new TerrainView(terrain, city);
+		const few = drawn(view).count;
+		expect(few / 3).toBeLessThan(1700);
+		view.update();
+		expect(inFull(drawn(view))).toEqual([]);
 
-			terrain.crater(3, 3, 1.1, 0.3);
-			view.update();
-			const one = inFull(drawn(view));
-			expect(one.length).toBeGreaterThan(0);
-			expect(one).toEqual(dug(terrain));
-			expectWhole(drawn(view), "dug");
+		terrain.crater(3, 3, 1.1, 0.3);
+		view.update();
+		const one = inFull(drawn(view));
+		expect(one.length).toBeGreaterThan(0);
+		expect(one).toEqual(dug(terrain));
+		expectWhole(drawn(view), "dug");
 
-			// (Across a kerb, too.)
-			terrain.burn(-14, -9, 2.5);
-			view.update();
-			const two = inFull(drawn(view));
-			expect(two.length).toBeGreaterThan(one.length);
-			expect(two).toEqual(dug(terrain));
+		// (Across a kerb, too.)
+		terrain.burn(-14, -9, 2.5);
+		view.update();
+		const two = inFull(drawn(view));
+		expect(two.length).toBeGreaterThan(one.length);
+		expect(two).toEqual(dug(terrain));
 
-			const { stains } = view;
-			if (!stains) throw new Error("nothing lies on it");
-			stains.settle(12, -20, 1.6, 0.6, 0.4);
-			stains.spread("oil", -4, 21, 1.2);
-			view.update();
-			const three = inFull(drawn(view));
-			expect(three.length).toBeGreaterThan(two.length);
-			// (The comic look has a pool's edge only where it's drawn: the thin of it is as clean as the rest.)
-			const lain = tilesWith((k) => stains.bytes.subarray(k * 4, k * 4 + 4).some((b) => b > 0));
-			if (look === "gritty") expect(three).toEqual(both(dug(terrain), lain));
-			else expect(both(dug(terrain), lain)).toEqual(expect.arrayContaining(three));
-			expectWhole(drawn(view), "stained");
+		const { stains } = view;
+		if (!stains) throw new Error("nothing lies on it");
+		stains.settle(12, -20, 1.6, 0.6, 0.4);
+		stains.spread("oil", -4, 21, 1.2);
+		view.update();
+		const three = inFull(drawn(view));
+		expect(three.length).toBeGreaterThan(two.length);
+		const lain = tilesWith((k) => stains.bytes.subarray(k * 4, k * 4 + 4).some((b) => b > 0));
+		expect(three).toEqual(both(dug(terrain), lain));
+		expectWhole(drawn(view), "stained");
 
-			// A match's next round goes on with it as it is, and it can be put back so (as a knockout's clip has it).
-			const was = [...(drawn(view).index as Uint16Array).slice(0, drawn(view).count)];
-			view.update();
-			expect(drawn(view).count).toBe(was.length);
-			const back = [terrain.asItIs(), view.asItIs()];
-			terrain.crater(-20, 20, 1.4, 0.3);
-			view.update();
-			expect(inFull(drawn(view)).length).toBeGreaterThan(three.length);
-			for (const put of back) put();
-			view.update();
-			expect(inFull(drawn(view))).toEqual(three);
-			expect(drawn(view).count).toBe(was.length);
-			expectWhole(drawn(view), "put back");
+		// A match's next round goes on with it as it is, and it can be put back so (as a knockout's clip has it).
+		const was = [...(drawn(view).index as Uint16Array).slice(0, drawn(view).count)];
+		view.update();
+		expect(drawn(view).count).toBe(was.length);
+		const back = [terrain.asItIs(), view.asItIs()];
+		terrain.crater(-20, 20, 1.4, 0.3);
+		view.update();
+		expect(inFull(drawn(view)).length).toBeGreaterThan(three.length);
+		for (const put of back) put();
+		view.update();
+		expect(inFull(drawn(view))).toEqual(three);
+		expect(drawn(view).count).toBe(was.length);
+		expectWhole(drawn(view), "put back");
 
-			// And a new fight has it as it was laid.
-			terrain.reset();
-			view.reset();
-			view.update();
-			expect(inFull(drawn(view))).toEqual([]);
-			expect(drawn(view).count).toBe(few);
-		});
-	}
+		// And a new fight has it as it was laid.
+		terrain.reset();
+		view.reset();
+		view.update();
+		expect(inFull(drawn(view))).toEqual([]);
+		expect(drawn(view).count).toBe(few);
+	});
 
 	it("sends its triangles only when they've changed, or others of them are in the picture", () => {
-		useLook("gritty");
 		const terrain = groundOf(city);
 		const picture = new InPicture();
 		const view = new TerrainView(terrain, city, picture);
@@ -403,10 +395,11 @@ describe("the ground as it's drawn", () => {
 	});
 
 	it("shows the cracks over a crater wherever any of them can be seen, and no others", () => {
-		useLook("comic");
-		const terrain = groundOf(city);
+		// (Out on the plain, whose ground isn't paved: paving breaks stone by stone, and has none.)
+		const plain = plainArena();
+		const terrain = groundOf(plain);
 		const picture = new InPicture();
-		const view = new TerrainView(terrain, city, picture);
+		const view = new TerrainView(terrain, plain, picture);
 		for (let k = 0; k < 40; k++)
 			terrain.crater(-24 + (k % 8) * 6.8, -22 + Math.floor(k / 8) * 11, 0.8 + (k % 5) * 0.25, 0.3);
 		view.update();
@@ -438,7 +431,6 @@ describe("the ground as it's drawn", () => {
 	});
 
 	it("goes the same way out on the plain, which is all on one level", () => {
-		useLook("gritty");
 		const plain = plainArena();
 		const terrain = groundOf(plain);
 		expect(terrain.n).toBe(n);

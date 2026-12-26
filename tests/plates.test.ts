@@ -4,7 +4,6 @@ import { cityArena } from "../src/content/city";
 import { PLATE_NUMBERS } from "../src/content/plates";
 import type { CarModel } from "../src/render/carModel";
 import { ON_DOORS, plateCell } from "../src/render/carPlates";
-import { useLook } from "../src/render/look";
 import { PropView } from "../src/render/propView";
 import type { Props } from "../src/sim/props";
 import { Sim } from "../src/sim/sim";
@@ -13,7 +12,6 @@ import { standInCanvas } from "./support/canvas";
 let sim: Sim;
 beforeAll(async () => {
 	standInCanvas();
-	useLook("gritty");
 	sim = await Sim.create({ arena: cityArena(), seed: 1 });
 });
 afterAll(() => sim.dispose());

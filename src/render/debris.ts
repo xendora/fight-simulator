@@ -1,7 +1,7 @@
 import * as THREE from "three/webgpu";
 import { fractured } from "./fracture";
 import type { InPicture } from "./inPicture";
-import { look, muted } from "./look";
+import { muted } from "./look";
 import { Dress, rubbleMaterial, type Stuff } from "./rubble";
 import { changed } from "./uploads";
 
@@ -181,9 +181,8 @@ export class Debris {
 		shape = 0,
 		stuff: Stuff = "concrete",
 	): void {
-		// (Colours come as the comic look has them: in the gritty one, worn down to its muted palette.)
-		const pbr = look().shading === "pbr";
-		const base = pbr ? this.base.setHex(muted(color.getHex(), 0.8)) : this.base.copy(color);
+		// (Colours come bright, and are worn down to the look's muted palette.)
+		const base = this.base.setHex(muted(color.getHex(), 0.8));
 		const t: Throw = {
 			x: 0,
 			y: 0,
@@ -224,7 +223,7 @@ export class Debris {
 						: 0.5 + Math.random() * 0.6;
 			t.spin = 4 + Math.random() * 14;
 			// Each a little lighter or darker than the rest.
-			t.color = this.tint.copy(base).multiplyScalar(pbr ? 0.6 + Math.random() * 0.55 : 0.75 + Math.random() * 0.4);
+			t.color = this.tint.copy(base).multiplyScalar(0.6 + Math.random() * 0.55);
 			this.fling(t);
 		}
 	}

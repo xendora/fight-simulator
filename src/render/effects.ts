@@ -17,48 +17,33 @@ import { BLAST_LOOK } from "../content/blast";
 import type { Made } from "../content/city";
 import { DAMAGE } from "../content/damage";
 import { CLOUDS, type Cloud, type CloudKind, DUST } from "../content/dust";
-import { KICKING_PARTS, MOVES, type MoveId } from "../content/moves";
+import { MOVES, type MoveId } from "../content/moves";
 import { PROP_SPECS } from "../content/props";
 import type { SimEvent } from "../sim/events";
 import type { Sim } from "../sim/sim";
 import type { Vec3 } from "../sim/vec";
 import { DamageNumbers, type ScreenBox } from "./damageNumbers";
 import { dustMaterial, leftBefore, SMOKES } from "./dust";
-import { markSize } from "./fightCamera";
 import { noiseTexture } from "./fireView";
 import { OVER_FIGHTERS } from "./heroRig";
 import { heft, showWeight } from "./impact";
-import { look } from "./look";
 import { RAIN } from "./rain";
 import { feltFrom, Shake } from "./shake";
 import { type Alight, WEATHER } from "./weather";
 
-interface Burst {
-	root: THREE.Group;
-	style: BurstStyle;
-	rays: THREE.Mesh[];
-	age: number;
-	life: number;
-	size: number;
-	materials: THREE.MeshBasicMaterial[];
-}
-
-/** Something flat on the ground: a stomp's shockwave or the crater it leaves. */
+/** A crater painted on ground that can't be dug. */
 interface GroundMark {
 	mesh: THREE.Mesh;
 	material: THREE.MeshBasicMaterial;
 	age: number;
 	life: number;
-	/** Shockwave: grows out to this radius. Crater: fixed size, fades at the end. */
-	radius: number;
-	kind: "wave" | "crater";
 }
 
 /** Craters kept at once; the oldest goes first. */
 const MAX_CRATERS = 6;
 
 /** A cracked, scorched patch, drawn once on a canvas. */
-export function craterTexture(): THREE.CanvasTexture {
+function craterTexture(): THREE.CanvasTexture {
 	const size = 256;
 	const canvas = document.createElement("canvas");
 	canvas.width = size;
@@ -114,31 +99,11 @@ export function craterTexture(): THREE.CanvasTexture {
 	return tex;
 }
 
-interface BurstStyle {
-	color: number;
-	core: number;
-	size: number;
-	rays: number;
-	life: number;
-	ring?: boolean;
-}
-
-const STYLES = {
-	hit: { color: 0xffd34d, core: 0xffffff, size: 0.55, rays: 8, life: 0.2 },
-	counter: { color: 0xff6a2b, core: 0xffffff, size: 0.75, rays: 10, life: 0.26 },
-	block: { color: 0x7fb6ff, core: 0xdcecff, size: 0.4, rays: 6, life: 0.16 },
-	parry: { color: 0x4ff3ff, core: 0xffffff, size: 1.0, rays: 12, life: 0.32, ring: true },
-	ko: { color: 0xff3b2b, core: 0xffffff, size: 1.4, rays: 14, life: 0.45, ring: true },
-	dust: { color: 0xb7aa98, core: 0xd8cfc2, size: 0.9, rays: 0, life: 0.35, ring: true },
-	// Live cable: all points, and gone.
-	zap: { color: 0xfff04d, core: 0xffffff, size: 0.9, rays: 9, life: 0.24 },
-	// A fireball, and the smoke it leaves.
-	fire: { color: 0xff7a1a, core: 0xfff2b0, size: 2.2, rays: 16, life: 0.5, ring: true },
-	smoke: { color: 0x2f2b28, core: 0x4a4540, size: 1.6, rays: 9, life: 1.1 },
-} satisfies Record<string, BurstStyle>;
+/** What a burst can be: sparks and flashes off a blow, a block or a parry, a knockout's, or dust. */
+type Burst = "hit" | "counter" | "block" | "parry" | "ko" | "dust";
 
 // ---------------------------------------------------------------------------
-// The gritty look's impacts: sparks, flashes, fire and embers (one additive
+// Impacts: sparks, flashes, fire and embers (one additive
 // instanced mesh) and dust and smoke (one soft, blended one). Two meshes and
 // two shader programs for all of it, built once; a new burst only takes up
 // motes that already exist.
@@ -717,7 +682,7 @@ const UPSTAIRS = 2.6;
 /** The most times a frame it's looked up whether the sun gets to where dust starts. */
 const SUN_ASKS = 8;
 
-/** The gritty look's impacts, by what happened. */
+/** The impacts, by what happened. */
 class Grit {
 	readonly glows = new Motes(MAX_GLOWS, true);
 	readonly puffs = new Motes(MAX_PUFFS, false);
@@ -1587,16 +1552,9 @@ const DRAG_SPARKS = 90;
 /** An aura gives off this many licks of light a second, at its strongest. */
 const AURA = { rate: 210 } as const;
 
-const PUNCHES = ["POW!", "WHAM!", "BAM!", "THWACK!"];
-const KICKS = ["KRAK!", "WHAK!", "KA-THUD!", "BOOT!"];
-const HEADBUTTS = ["KONK!", "KRAK!", "THUNK!"];
-const DRIVES = ["WHUMP!", "KA-THUD!", "SLAM!"];
-const SQUEEZES = ["CRUNCH!", "KRRRK!", "CREAK!"];
-const CLASHES = ["CLASH!", "KRANG!", "KRAK!"];
-
 /**
- * Impacts and camera shake, driven by simulation events: comic star bursts,
- * or in the gritty look sparks, flashes, dust, fire and smoke.
+ * Impacts and camera shake, driven by simulation events: sparks, flashes,
+ * dust, fire and smoke.
  */
 export class Effects {
 	readonly group = new THREE.Group();
@@ -1608,35 +1566,28 @@ export class Effects {
 	 * weren't, and drawn as much lower over one as anybody is.
 	 */
 	set ground(at: ((x: number, z: number, out: THREE.Color) => THREE.Color) | null) {
-		if (this.grit) this.grit.ground = at;
+		this.grit.ground = at;
 	}
 	set height(at: ((x: number, z: number) => number) | null) {
-		if (this.grit) this.grit.height = at;
+		this.grit.height = at;
 	}
 	set levels(l: Levels | null) {
-		this.roads = l;
-		if (this.grit) this.grit.levels = l;
+		this.grit.levels = l;
 	}
-	private roads: Levels | null = null;
 	/** What dust is lit by besides the sky (see `dust.ts`). */
 	set light(l: Lighting | null) {
-		if (this.grit) this.grit.light = l;
+		this.grit.light = l;
 	}
 	/** How much of the clouds off buildings is drawn: less on a lower graphics setting. */
 	set share(s: number) {
-		if (this.grit) this.grit.share = s;
+		this.grit.share = s;
 	}
-	/** The gritty look's sparks and dust (null in the comic look, which has its star bursts). */
-	private readonly grit = look().overlays.bursts === "sparks" ? new Grit() : null;
+	/** The sparks and the dust. */
+	private readonly grit = new Grit();
 	/** The way a blow went (attacker to victim), for the spray off it. */
 	private readonly blow = { x: 0, y: 0, z: 0 };
-	private bursts: Burst[] = [];
-	/**
-	 * Bursts and ground marks that have finished, kept to be shown again:
-	 * making a new one costs a stall mid-fight, reusing one costs nothing.
-	 */
-	private readonly spareBursts = new Map<BurstStyle, Burst[]>();
-	private readonly spareMarks: Record<GroundMark["kind"], GroundMark[]> = { wave: [], crater: [] };
+	/** Craters that have faded, kept to be shown again: making a new one costs a stall mid-fight, reusing one costs nothing. */
+	private readonly spareMarks: GroundMark[] = [];
 	/** The camera shaken by it all (see shake.ts). */
 	readonly shake = new Shake();
 	private still = false;
@@ -1647,40 +1598,30 @@ export class Effects {
 	 * strongest) and how long ago it started (seconds). It swings back and settles (`update`).
 	 */
 	private roll = 0;
-	/** How many slides have kicked up dust (the comic look puffs every other time). */
-	private scuffs = 0;
 	private rolled = 0;
-	private readonly rayGeo = new THREE.PlaneGeometry(0.06, 1);
-	private readonly coreGeo = new THREE.CircleGeometry(0.5, 20);
-	private readonly ringGeo = new THREE.RingGeometry(0.42, 0.5, 32);
 	private marks: GroundMark[] = [];
-	private readonly waveGeo = new THREE.RingGeometry(0.82, 1, 64).rotateX(-Math.PI / 2);
 	private readonly craterGeo = new THREE.PlaneGeometry(1, 1).rotateX(-Math.PI / 2);
 	private crater: THREE.CanvasTexture | null = null;
 	private readonly numbers = new DamageNumbers();
 	/** Damage numbers over the blows (not in a movie: they're the HUD's kind of thing). */
 	showNumbers = true;
-	private wordWait = 0;
 	/** The ground is dug into real craters (the city's), so no flat crater marks are laid on it. */
 	realCraters = false;
-	/** Called for the biggest moments, with where and how big (the impact-frame overlay listens). */
-	onImpact: ((at: Vec3, strength: number) => void) | null = null;
 
 	constructor() {
 		this.group.name = "effects";
 		this.group.add(this.numbers.group);
-		if (this.grit) this.group.add(this.grit.puffs.mesh, this.grit.glows.mesh);
+		this.group.add(this.grit.puffs.mesh, this.grit.glows.mesh);
 	}
 
-	/** A fire of light round one of the two (see `Grit.aura`; the comic look has none). */
+	/** A fire of light round one of the two (see `Grit.aura`). */
 	aura(who: 0 | 1, at: Vec3, tall: number, hex: number, level: number, dt: number): void {
-		if (level > 0 && dt > 0) this.grit?.aura(who, at, tall, hex, level, dt);
+		if (level > 0 && dt > 0) this.grit.aura(who, at, tall, hex, level, dt);
 	}
 
 	/** Blade met blade. */
 	steel(at: Vec3, strength: number): void {
-		if (this.grit) this.grit.steel(at, strength);
-		else this.spawn(at, STYLES.parry, 0.8 + 0.4 * strength);
+		this.grit.steel(at, strength);
 	}
 
 	/** The way from one fighter to the other, flat (null if they're on top of each other). */
@@ -1720,14 +1661,13 @@ export class Effects {
 				case "shade":
 					// (What it's about to do, it shows itself: see `ShadeView`.)
 					if (e.how === "hit" || e.how === "reel")
-						this.spawn({ x: e.point.x, y: e.point.y + 1.1, z: e.point.z }, STYLES.hit, e.kind === "brute" ? 1 : 0.7);
-					else if (e.how === "out") this.spawn(e.point, STYLES.hit, 0.45);
+						this.spawn({ x: e.point.x, y: e.point.y + 1.1, z: e.point.z }, "hit", e.kind === "brute" ? 1 : 0.7);
+					else if (e.how === "out") this.spawn(e.point, "hit", 0.45);
 					else if (e.how !== "rise" && e.how !== "gone") break;
-					else if (this.grit) this.grit.shade(e.point, e.how === "rise");
-					else this.spawn({ x: e.point.x, y: e.point.y + 0.5, z: e.point.z }, STYLES.dust, 0.7);
+					else this.grit.shade(e.point, e.how === "rise");
 					break;
 				case "hit": {
-					if (e.damage > 0 && look().overlays.numbers !== "off" && this.showNumbers && !down)
+					if (e.damage > 0 && this.showNumbers && !down)
 						this.numbers.hit(
 							e.damage,
 							e.point,
@@ -1736,34 +1676,19 @@ export class Effects {
 							(MOVES[e.move as MoveId]?.hits ?? 1) > 1 ? `${e.attacker} ${e.move}` : undefined,
 						);
 					const weight = showWeight(e.move, e.strength);
-					if (weight >= 0.7 && e.move !== "wallSlam") {
-						const kick = e.move in MOVES && KICKING_PARTS.has(MOVES[e.move as MoveId].part);
-						const words =
-							e.move === "headbutt"
-								? HEADBUTTS
-								: e.move === "drive"
-									? DRIVES
-									: e.move === "vice"
-										? SQUEEZES
-										: kick || e.move === "farewell"
-											? KICKS
-											: PUNCHES;
-						this.say(e.point, sim.fighters[e.victim].koed ? ["KA-POW!", "KRAKOOM!"] : words, "#e8312b", weight);
-						this.impact(e.point, weight);
-					}
 					if (weight >= ROLL.from) this.tilt(weight, e.attacker === 0 ? 1 : -1);
 					if (sim.fighters[e.victim].koed) break;
 					// (A spark for an ordinary blow, so it doesn't hide what landed; a burst for a heavy one, and only
 					// those shake the picture.)
 					this.spawn(
 						e.point,
-						e.counter ? STYLES.counter : STYLES.hit,
+						e.counter ? "counter" : "hit",
 						(0.2 + 1.3 * e.strength ** 1.4) * (1 + 0.5 * this.heat),
 						this.way(sim, e.attacker, e.victim),
 					);
 					this.kick((0.03 + 0.5 * heft(weight)) * (1 + 0.3 * this.heat) + (e.counter ? 0.05 : 0) + 0.03 * this.heat);
 					// A heavy blow shakes the dust off them, and the air it pushes raises a ring of it round their feet.
-					if (this.grit && weight >= 0.7) {
+					if (weight >= 0.7) {
 						const v = sim.fighters[e.victim];
 						const dir = this.way(sim, e.attacker, e.victim);
 						this.grit.dust(e.point, Math.round(2 + 4 * weight), 0.45, 3 + 3 * weight, powder, 0.32, 0.5, dir);
@@ -1773,8 +1698,8 @@ export class Effects {
 					if (e.move === "plummet") {
 						// Driven down out of the air into the ground: as a slam, and heavier.
 						const v = sim.fighters[e.victim];
-						this.spawn({ x: v.pos.x, y: v.pos.y + 0.2, z: v.pos.z }, STYLES.dust, 1.4 + e.strength);
-						this.grit?.ring(v.pos, 1.6 + 2 * e.strength, 0.6 + 0.6 * e.strength);
+						this.spawn({ x: v.pos.x, y: v.pos.y + 0.2, z: v.pos.z }, "dust", 1.4 + e.strength);
+						this.grit.ring(v.pos, 1.6 + 2 * e.strength, 0.6 + 0.6 * e.strength);
 						this.craterAt(v.pos, 0.8 + 0.6 * e.strength);
 						this.kick(0.25);
 					}
@@ -1785,58 +1710,39 @@ export class Effects {
 						// On iron: sparks off the face of it, clear of what landed.
 						const way = this.way(sim, e.attacker, e.victim);
 						const s = e.strength;
-						if (this.grit) {
-							this.grit.flash(e.point, 0.1, 0xffffff, 3, 0.05);
-							this.grit.sparks(e.point, Math.round(4 + 12 * s), 5 + 5 * s, 0xffe6c0, 3.4, way, {
-								life: 0.2,
-								clear: 0.13,
-								back: 0.7,
-							});
-						} else this.spawn(e.point, STYLES.block, 0.8 + s * 0.5, way);
-						if (e.strength >= 0.6) this.say(e.point, ["KLANG!", "DONNG!", "BONK!"], "#6b7280", e.strength);
-					} else this.spawn(e.point, STYLES.block, 0.8 + e.strength * 0.5, this.way(sim, e.attacker, e.victim));
+						this.grit.flash(e.point, 0.1, 0xffffff, 3, 0.05);
+						this.grit.sparks(e.point, Math.round(4 + 12 * s), 5 + 5 * s, 0xffe6c0, 3.4, way, {
+							life: 0.2,
+							clear: 0.13,
+							back: 0.7,
+						});
+					} else this.spawn(e.point, "block", 0.8 + e.strength * 0.5, this.way(sim, e.attacker, e.victim));
 					this.kick(0.04 + e.strength * 0.06);
-					break;
-				case "crackle":
-					if (!this.grit) this.spawn(e.point, STYLES.zap, 0.4);
-					this.say({ x: e.point.x, y: e.point.y + 0.9, z: e.point.z }, ["BZZT!", "KZZT!"], "#e0c100", 0.6);
 					break;
 				case "shock": {
 					const at = { x: e.point.x, y: e.point.y + 0.2, z: e.point.z };
-					if (this.grit) this.grit.shock(at, e.radius);
-					else {
-						this.spawn(at, STYLES.zap, 1.8);
-						this.wave({ x: e.point.x, y: 0, z: e.point.z }, e.radius, 0.22);
-					}
-					this.wordWait = 0;
-					this.say({ x: at.x, y: at.y + 1, z: at.z }, ["ZZZAP!", "BZZZRT!", "KRZZAK!"], "#e0c100", 1);
+					this.grit.shock(at, e.radius);
 					this.kick(0.2, e.point);
 					break;
 				}
 				case "parry":
 					// (By how heavy a blow it turned: a jab's is a glint in the exchange, a full swing's rings.)
-					this.spawn(e.point, STYLES.parry, 0.35 + 0.65 * e.strength, this.way(sim, e.attacker, e.victim));
+					this.spawn(e.point, "parry", 0.35 + 0.65 * e.strength, this.way(sim, e.attacker, e.victim));
 					this.kick(0.03 + 0.17 * heft(e.strength));
 					if (e.strength >= ROLL.from) this.tilt(0.6, e.attacker === 0 ? -1 : 1);
 					break;
 				case "catch":
 					// Two hands on it: what a guard gives off, no more (what they've got is the thing to see).
-					this.spawn(e.point, STYLES.block, 0.7 + e.strength * 0.5);
+					this.spawn(e.point, "block", 0.7 + e.strength * 0.5);
 					this.kick(0.06 + e.strength * 0.08);
 					break;
 				case "clash":
 					// Strike on strike: sparks thrown back at both of them, and off two heavy ones a ring of dust round
-					// their feet. (A parry's flash as well, but only in the comic look: in the other, what met is the
-					// thing to see.)
-					if (!this.grit) this.spawn(e.point, STYLES.parry, 0.4 + 0.4 * e.strength);
-					this.spawn(e.point, STYLES.hit, 0.25 + 0.8 * e.strength, this.way(sim, 0, 1));
-					this.spawn(e.point, STYLES.hit, 0.25 + 0.8 * e.strength, this.way(sim, 1, 0));
+					// their feet. (No parry's flash as well: what met is the thing to see.)
+					this.spawn(e.point, "hit", 0.25 + 0.8 * e.strength, this.way(sim, 0, 1));
+					this.spawn(e.point, "hit", 0.25 + 0.8 * e.strength, this.way(sim, 1, 0));
 					this.kick(0.04 + 0.45 * heft(e.strength));
 					if (e.strength >= 0.7) {
-						this.say(e.point, CLASHES, "#ffb02e", e.strength);
-						this.impact(e.point, e.strength);
-					}
-					if (this.grit && e.strength >= 0.7) {
 						const [a, b] = sim.fighters;
 						const under = { x: (a.pos.x + b.pos.x) / 2, y: a.pos.y, z: (a.pos.z + b.pos.z) / 2 };
 						this.grit.ring(under, 1.2 + 1.6 * e.strength, 0.4 + 0.4 * e.strength);
@@ -1844,22 +1750,21 @@ export class Effects {
 					break;
 				case "dash":
 					// Off at them: dust blown back from where the foot pushed off.
-					if (this.grit) this.grit.pushOff(e.point, e.dirX, e.dirZ);
-					else this.spawn({ x: e.point.x, y: e.point.y + 0.12, z: e.point.z }, STYLES.dust, 0.9);
+					this.grit.pushOff(e.point, e.dirX, e.dirZ);
 					break;
 				case "recover":
 					// Rolling up off the ground: the dust of it. (In the air there's none.)
 					if (e.how === "roll") {
-						this.spawn({ x: e.point.x, y: e.point.y + 0.15, z: e.point.z }, STYLES.dust, 0.8);
-						this.grit?.ring(e.point, 1.1, 0.4);
+						this.spawn({ x: e.point.x, y: e.point.y + 0.15, z: e.point.z }, "dust", 0.8);
+						this.grit.ring(e.point, 1.1, 0.4);
 					}
 					break;
 				case "grabbed":
-					this.spawn(e.point, STYLES.block, 0.7);
+					this.spawn(e.point, "block", 0.7);
 					this.kick(0.05);
 					break;
 				case "grabBreak":
-					this.spawn(e.point, STYLES.parry, 0.8);
+					this.spawn(e.point, "parry", 0.8);
 					this.kick(0.1);
 					break;
 				case "burst": {
@@ -1867,39 +1772,32 @@ export class Effects {
 					// them are: it's them flying apart that's the thing to see. Off the ground there's none.)
 					const at = { x: e.point.x, y: sim.fighters[e.who].pos.y, z: e.point.z };
 					if (!e.air) {
-						this.spawn({ x: at.x, y: at.y + 0.15, z: at.z }, STYLES.dust, 1.3);
-						this.grit?.ring(at, 2.4, 0.9);
+						this.spawn({ x: at.x, y: at.y + 0.15, z: at.z }, "dust", 1.3);
+						this.grit.ring(at, 2.4, 0.9);
 					}
-					this.say({ x: at.x, y: e.point.y + 1, z: at.z }, ["ENOUGH!", "RAAAH!", "GET OFF!"], "#f2b632", 0.9);
 					this.kick(0.28);
 					break;
 				}
 				case "ko": {
-					this.numbers.clearNumbers();
+					this.numbers.clear();
 					const v = sim.fighters[e.victim];
-					this.spawn({ x: v.pos.x, y: v.pos.y + 1.2, z: v.pos.z }, STYLES.ko, 1.2);
+					this.spawn({ x: v.pos.x, y: v.pos.y + 1.2, z: v.pos.z }, "ko", 1.2);
 					this.kick(0.55);
 					break;
 				}
 				case "smash":
 					// Breaking through: a burst of dust and chips, and a jolt. (A good part of a wall going raises more: `raise`.)
-					this.spawn(e.point, STYLES.dust, 1.2 + 1.6 * e.strength + Math.min(1, e.chunks / 10), null, DUST.of[e.made]);
+					this.spawn(e.point, "dust", 1.2 + 1.6 * e.strength + Math.min(1, e.chunks / 10), null, DUST.of[e.made]);
 					if (e.chunks > 0) {
-						this.spawn(e.point, STYLES.hit, 0.6 + e.strength);
-						this.say(e.point, ["CRASH!", "KRASH!", "SMASH!"], "#8a5a2b", 0.9);
-						this.impact(e.point, 0.9);
+						this.spawn(e.point, "hit", 0.6 + e.strength);
 					}
 					this.kick(0.12 + 0.3 * e.strength + Math.min(0.2, e.chunks * 0.02), e.point);
 					break;
 				case "collapse":
-					// Part of a building coming down: dust as it goes, and a cloud and a jolt where it lands. (In the gritty
-					// look it's raised from all along what came down: see `raise`.)
+					// Part of a building coming down: dust as it goes, and a cloud and a jolt where it lands. (That's raised from all along what came down: see `raise`.)
 					if (!e.landed) {
-						if (!this.grit) this.spawn(e.point, STYLES.dust, 0.7 + Math.min(1, e.chunks / 12));
 						this.kick(0.04, e.point);
 					} else if (e.strength > 0.05) {
-						if (!this.grit) this.spawn(e.point, STYLES.dust, 1 + 2 * e.strength);
-						if (e.strength >= 0.45) this.say(e.point, ["KRUMBLE!", "CRASH!", "WHUMP!"], "#8a5a2b", 0.9);
 						this.kick(0.08 + 0.35 * e.strength, e.point);
 					}
 					break;
@@ -1907,17 +1805,11 @@ export class Effects {
 					const kind = sim.props?.kind(e.prop);
 					// Sparks off a car or lamp post; dust and splinters off concrete and wood.
 					const what = kind ? PROP_SPECS[kind].material : "concrete";
-					const style = what === "metal" ? STYLES.hit : STYLES.dust;
+					const style = what === "metal" ? "hit" : "dust";
 					this.spawn(e.point, style, 0.5 + e.strength * (e.broke ? 1.6 : 0.9), null, DUST.of[what]);
-					if ((kind === "car" || kind === "van") && e.strength >= 0.6)
-						this.say(e.point, e.broke ? ["KRUNCH!"] : ["CLANG!", "KLONK!"], "#3f6fb5", e.strength);
-					else if (e.broke && what === "wood") this.say(e.point, ["CRACK!", "SPLINTER!"], "#8a5a2b", 0.7);
-					else if (e.broke && kind === "hydrant") this.say(e.point, ["SPLOOSH!", "FWOOSH!"], "#3f8fd0", 0.8);
-					else if (e.broke && what === "metal" && kind !== "barrel")
-						this.say(e.point, ["CLANG!", "KRANG!"], "#6b7280", 0.6);
 					this.kick(0.04 + 0.12 * e.strength + (e.broke ? 0.1 : 0) + (e.ram ? WEIGHT.rams * e.strength : 0), e.point);
 					// (The dust shaken off the street round it: low, and nowhere near what it hit.)
-					if (e.ram && this.grit && e.point.y < 2.5) {
+					if (e.ram && e.point.y < 2.5) {
 						const y = sim.fighters.reduce((least, f) => Math.min(least, f.pos.y), e.point.y);
 						this.grit.ring({ x: e.point.x, y: Math.max(0, y) + 0.1, z: e.point.z }, 2.6, 0.7);
 					}
@@ -1927,44 +1819,33 @@ export class Effects {
 					const p = sim.props?.position(e.prop);
 					if (!p) break;
 					const at = { x: p.x, y: p.y + 0.5, z: p.z };
-					if (this.grit) {
-						// Catching: a flare, and smoke beginning to pour off it.
-						this.grit.fire(at, 0.3);
-						this.grit.smoke(at, 0.45, 5);
-					} else this.spawn(at, STYLES.counter, 1.1);
+					// Catching: a flare, and smoke beginning to pour off it.
+					this.grit.fire(at, 0.3);
+					this.grit.smoke(at, 0.45, 5);
 					break;
 				}
 				case "jet":
-					this.grit?.spray(e.point);
-					this.say(e.point, ["SPLASH!", "WHOOSH!"], "#3f8fd0", 0.6);
+					this.grit.spray(e.point);
 					break;
 				case "doused": {
 					const at = { x: e.point.x, y: e.point.y + 0.2, z: e.point.z };
-					this.grit?.steam(at, e.prop < 0 ? 0.7 : 1);
-					this.say(at, ["FSSSH!", "PSSSH!"], "#7fa9bd", 0.6);
+					this.grit.steam(at, e.prop < 0 ? 0.7 : 1);
 					break;
 				}
 				case "explosion": {
 					const size = e.radius / BLAST_LOOK.radius;
 					const up = { x: e.point.x, y: e.point.y + 0.6, z: e.point.z };
-					// (In the gritty look its fire and smoke are `blast`'s.)
-					if (!this.grit) {
-						this.spawn(up, STYLES.fire, 1.1 * size);
-						this.spawn({ x: up.x, y: up.y + 0.9, z: up.z }, STYLES.smoke, 1.2 * size);
-					}
-					this.spawn(up, STYLES.dust, 2.6 * size);
+					// (Its fire and smoke are `blast`'s.)
+					this.spawn(up, "dust", 2.6 * size);
 					this.wave({ x: e.point.x, y: 0, z: e.point.z }, e.radius, 0.35);
 					this.craterAt({ x: e.point.x, y: 0, z: e.point.z }, 2.2 * size);
-					this.wordWait = 0;
-					this.say({ x: up.x, y: up.y + 0.4, z: up.z }, ["KABOOM!", "KA-BLAM!", "BOOM!"], "#ff7a1a", 1);
-					this.impact(up, 1);
 					this.kick(0.7, e.point);
 					break;
 				}
 				case "land":
-					this.spawn({ x: e.point.x, y: e.point.y + 0.12, z: e.point.z }, STYLES.dust, 0.6 + 0.8 * e.strength);
+					this.spawn({ x: e.point.x, y: e.point.y + 0.12, z: e.point.z }, "dust", 0.6 + 0.8 * e.strength);
 					// (A hard one blows dust out low along the ground, all round.)
-					if (this.grit && e.strength >= 0.3) this.grit.ring(e.point, 0.6 + 1.6 * e.strength, 0.3 + 0.5 * e.strength);
+					if (e.strength >= 0.3) this.grit.ring(e.point, 0.6 + 1.6 * e.strength, 0.3 + 0.5 * e.strength);
 					this.kick(0.03 + 0.15 * e.strength);
 					break;
 				case "fittingLand":
@@ -1974,126 +1855,96 @@ export class Effects {
 						e.type === "propLand"
 							? Math.min(1, Math.max(0, e.strength - WEIGHT.from) / (WEIGHT.most - WEIGHT.from))
 							: 0;
-					this.spawn({ x: e.point.x, y: e.point.y + 0.12, z: e.point.z }, STYLES.dust, 0.5 + 1.2 * e.strength);
-					if (e.type === "fittingLand" && e.strength >= 0.2)
-						this.say(e.point, e.made === "tin" ? ["CLANG!", "CLATTER!"] : ["CRASH!", "WHUMP!"], "#6b7280", 0.6);
+					this.spawn({ x: e.point.x, y: e.point.y + 0.12, z: e.point.z }, "dust", 0.5 + 1.2 * e.strength);
 					// (Something big blows it out along the ground all round.)
-					if (this.grit && e.strength >= 0.3)
+					if (e.strength >= 0.3)
 						this.grit.ring(e.point, 0.8 + 2 * e.strength + WEIGHT.dust * heavy, 0.3 + 0.5 * e.strength);
 					this.kick(0.02 + 0.22 * e.strength + WEIGHT.lands * heavy, e.point);
 					break;
 				}
 				case "slam":
-					this.spawn({ x: e.point.x, y: e.point.y + 0.2, z: e.point.z }, STYLES.dust, 0.9 + e.strength);
-					this.grit?.ring(e.point, 1.2 + 1.8 * e.strength, 0.5 + 0.6 * e.strength);
+					this.spawn({ x: e.point.x, y: e.point.y + 0.2, z: e.point.z }, "dust", 0.9 + e.strength);
+					this.grit.ring(e.point, 1.2 + 1.8 * e.strength, 0.5 + 0.6 * e.strength);
 					this.craterAt(e.point, 0.6 + 0.5 * e.strength);
 					this.kick(0.12 + 0.2 * e.strength);
 					break;
 				case "comboEnd":
-					if (e.bonus > 0 && look().overlays.numbers !== "off" && this.showNumbers && !down) {
+					if (e.bonus > 0 && this.showNumbers && !down) {
 						const v = sim.fighters[e.victim];
 						this.numbers.show(`+${e.bonus}`, { x: v.pos.x, y: v.pos.y + 1.7, z: v.pos.z }, "bonus", 1);
 					}
 					break;
 				case "guardBreak":
-					this.impact(e.point, 0.8);
-					this.spawn(e.point, STYLES.counter, 1.4);
-					this.spawn(e.point, STYLES.block, 1.6);
+					this.spawn(e.point, "counter", 1.4);
+					this.spawn(e.point, "block", 1.6);
 					this.kick(0.3);
 					break;
 				case "stompImpact": {
 					const p = e.power;
-					this.spawn({ x: e.point.x, y: e.point.y + 0.25, z: e.point.z }, STYLES.dust, 1 + 1.4 * p);
+					this.spawn({ x: e.point.x, y: e.point.y + 0.25, z: e.point.z }, "dust", 1 + 1.4 * p);
 					this.wave(e.point, e.radius, 0.3 + 0.2 * p);
 					this.wave(e.point, e.radius * 0.6, 0.22 + 0.15 * p);
 					this.craterAt(e.point, 0.9 + 1.6 * p);
 					this.kick(0.15 + 0.45 * p);
-					if (p >= 0.5) {
-						this.say({ x: e.point.x, y: e.point.y + 0.6, z: e.point.z }, ["THOOM!", "BOOM!"], "#d9822b", p);
-						this.impact(e.point, p);
-					}
 					break;
 				}
 				case "knockdown": {
 					const f = sim.fighters[e.who];
-					this.spawn({ x: f.pos.x, y: f.pos.y + 0.15, z: f.pos.z }, STYLES.dust, 1);
-					this.grit?.ring(f.pos, 1.3, 0.55);
+					this.spawn({ x: f.pos.x, y: f.pos.y + 0.15, z: f.pos.z }, "dust", 1);
+					this.grit.ring(f.pos, 1.3, 0.55);
 					this.kick(0.12);
 					break;
 				}
 				case "wallCrack": {
 					// Into a wall that holds: dust and chips off it, out the way it faces, and a jolt.
-					const out = { x: e.point.x + e.normal.x * 0.3, y: e.point.y, z: e.point.z + e.normal.z * 0.3 };
-					if (this.grit) {
-						// The face spalls: powdered concrete puffs out of the hollow and fans away along the wall either
-						// side (not out over whoever hit it), and a fall of it drifts down to the foot of the wall.
-						const s = e.strength;
-						const at = { x: e.point.x + e.normal.x * 0.12, y: e.point.y, z: e.point.z + e.normal.z * 0.12 };
-						const side = { x: -e.normal.z, y: -0.15, z: e.normal.x };
-						const other = { x: e.normal.z, y: -0.15, z: -e.normal.x };
-						const n = Math.round(2 + 4 * s);
-						this.grit.dust(at, n, 0.35 + 0.45 * s, 1 + 1.8 * s, WALL_DUST, 0.42, 1.2 + 0.6 * s, side);
-						this.grit.dust(at, n, 0.35 + 0.45 * s, 1 + 1.8 * s, WALL_DUST, 0.42, 1.2 + 0.6 * s, other);
-						this.grit.dust(at, Math.round(1 + 3 * s), 0.3 + 0.3 * s, 0.6 + 1.2 * s, WALL_DUST, 0.35, 1, e.normal);
-						const foot = { x: e.point.x + e.normal.x * 0.35, y: 0.2, z: e.point.z + e.normal.z * 0.35 };
-						if (e.point.y > 0.6) this.grit.dust(foot, n, 0.45 + 0.4 * s, 0.4 + 0.8 * s, WALL_DUST, 0.32, 1.6, side);
-					} else this.spawn(out, STYLES.dust, 1 + 1.8 * e.strength);
-					if (e.strength >= 0.6) {
-						// (A body into concrete throws no sparks: only the comic look's burst.)
-						if (!this.grit) this.spawn(out, STYLES.hit, 0.6 + e.strength);
-						this.say(out, ["KRAK!", "WHAM!", "THOOM!"], "#6b7280", e.strength);
-						this.impact(out, e.strength);
-					}
+					// The face spalls: powdered concrete puffs out of the hollow and fans away along the wall either
+					// side (not out over whoever hit it), and a fall of it drifts down to the foot of the wall.
+					const s = e.strength;
+					const at = { x: e.point.x + e.normal.x * 0.12, y: e.point.y, z: e.point.z + e.normal.z * 0.12 };
+					const side = { x: -e.normal.z, y: -0.15, z: e.normal.x };
+					const other = { x: e.normal.z, y: -0.15, z: -e.normal.x };
+					const n = Math.round(2 + 4 * s);
+					this.grit.dust(at, n, 0.35 + 0.45 * s, 1 + 1.8 * s, WALL_DUST, 0.42, 1.2 + 0.6 * s, side);
+					this.grit.dust(at, n, 0.35 + 0.45 * s, 1 + 1.8 * s, WALL_DUST, 0.42, 1.2 + 0.6 * s, other);
+					this.grit.dust(at, Math.round(1 + 3 * s), 0.3 + 0.3 * s, 0.6 + 1.2 * s, WALL_DUST, 0.35, 1, e.normal);
+					const foot = { x: e.point.x + e.normal.x * 0.35, y: 0.2, z: e.point.z + e.normal.z * 0.35 };
+					if (e.point.y > 0.6) this.grit.dust(foot, n, 0.45 + 0.4 * s, 0.4 + 0.8 * s, WALL_DUST, 0.32, 1.6, side);
+					// (A body into concrete throws no sparks.)
 					this.kick(0.1 + 0.4 * e.strength);
 					break;
 				}
 				case "springboard":
 					// Hopping off the one just hit: a puff where the feet pushed off.
-					this.spawn(e.point, STYLES.dust, 0.5);
+					this.spawn(e.point, "dust", 0.5);
 					break;
 				case "armour":
 					// Through it: the grit it knocked off him, and no more (the blow itself is the thing to see).
-					this.grit?.dust(e.point, 4, 0.26, 1.8, WALL_DUST, 0.4, 0.45, this.way(sim, e.attacker, e.who));
-					this.say(e.point, ["TUNK!", "DOOF!"], "#8b929c", 0.4);
+					this.grit.dust(e.point, 4, 0.26, 1.8, WALL_DUST, 0.4, 0.45, this.way(sim, e.attacker, e.who));
 					break;
 				case "superHurl":
-					this.say(e.point, ["FWOOOSH!", "HEAVE!"], "#f2b632", 1);
 					this.kick(0.25);
 					break;
 				case "tear":
-					this.say(
-						{ x: e.point.x, y: e.point.y + 1.4, z: e.point.z },
-						["RRRIP!", "SHRAAK!", "ZWOOSH!"],
-						"#4ff3ff",
-						0.8,
-					);
 					this.kick(0.2);
 					break;
 				case "clap": {
 					// The hands meeting: a crack of light between them, dust off the ground ahead (from off it, that's where it
 					// comes down: `clapLands`), and a jolt.
 					const p = e.power;
-					this.spawn(e.point, STYLES.block, 1 + 0.9 * p);
+					this.spawn(e.point, "block", 1 + 0.9 * p);
 					if (e.down === undefined)
 						this.spawn(
 							{ x: e.point.x + e.dirX * 1.2, y: Math.max(0.15, e.point.y - 1.1), z: e.point.z + e.dirZ * 1.2 },
-							STYLES.dust,
+							"dust",
 							1.2 + 1.6 * p,
 						);
 					this.kick(0.18 + 0.4 * p);
-					this.say(
-						{ x: e.point.x, y: e.point.y + 0.7, z: e.point.z },
-						["KRAKOOM!", "THOOOM!", "BWAMM!"],
-						"#dff6ff",
-						0.6 + 0.4 * p,
-					);
-					if (p >= 0.6) this.impact(e.point, p);
 					break;
 				}
 				case "clapLands": {
 					// One from the air come down on the street: the dust of it out all round, low, and a hole.
 					const s = e.strength;
-					this.spawn({ x: e.point.x, y: e.point.y + 0.2, z: e.point.z }, STYLES.dust, 0.8 + 1.2 * s);
+					this.spawn({ x: e.point.x, y: e.point.y + 0.2, z: e.point.z }, "dust", 0.8 + 1.2 * s);
 					this.wave(e.point, 1.3 + 1.6 * s, 0.26 + 0.14 * s);
 					this.craterAt(e.point, 0.7 + 1.1 * s);
 					this.kick(0.08 + 0.3 * s, e.point);
@@ -2102,17 +1953,10 @@ export class Effects {
 				case "fault": {
 					// His fists going in: the dust of it out all round, low, and a jolt.
 					const p = e.power;
-					this.spawn({ x: e.point.x, y: e.point.y + 0.2, z: e.point.z }, STYLES.dust, 0.9 + 0.9 * p);
+					this.spawn({ x: e.point.x, y: e.point.y + 0.2, z: e.point.z }, "dust", 0.9 + 0.9 * p);
 					this.wave(e.point, 1.2 + 1.4 * p, 0.24 + 0.16 * p);
 					this.craterAt(e.point, 0.8 + 0.8 * p);
 					this.kick(0.16 + 0.34 * p, e.point);
-					this.say(
-						{ x: e.point.x, y: e.point.y + 0.9, z: e.point.z },
-						["KRUMP!", "THOOOM!", "KRAKK!"],
-						"#d9822b",
-						0.45 + 0.4 * p,
-					);
-					if (p >= 0.6) this.impact(e.point, p);
 					break;
 				}
 				case "faultRun": {
@@ -2120,61 +1964,34 @@ export class Effects {
 					// at a time (so it's the ground that's seen to go, not a cloud), and more of it where it ends.
 					const s = e.strength;
 					const at = { x: e.point.x, y: e.point.y + 0.12, z: e.point.z };
-					if (this.grit) {
-						const side = { x: e.dirZ, y: 0.55, z: -e.dirX };
-						const other = { x: -e.dirZ, y: 0.55, z: e.dirX };
-						const n = Math.round(1 + 2 * s);
-						const stone = this.grit.street(at);
-						this.grit.dust(at, n, 0.4 + 0.35 * s, 1.6 + 1.6 * s, stone, 0.4, 0.8 + 0.4 * s, side);
-						this.grit.dust(at, n, 0.4 + 0.35 * s, 1.6 + 1.6 * s, stone, 0.4, 0.8 + 0.4 * s, other);
-						if (e.last) this.grit.dust(at, 5, 0.6 + 0.4 * s, 2.2, stone, 0.42, 1.1);
-					}
-					// (A ring at every step is a row of hoops: in the comic look it's the cracks that run, and a puff at the end.)
-					else if (e.last) this.spawn(at, STYLES.dust, 0.9 + 0.6 * s);
+					const side = { x: e.dirZ, y: 0.55, z: -e.dirX };
+					const other = { x: -e.dirZ, y: 0.55, z: e.dirX };
+					const n = Math.round(1 + 2 * s);
+					const stone = this.grit.street(at);
+					this.grit.dust(at, n, 0.4 + 0.35 * s, 1.6 + 1.6 * s, stone, 0.4, 0.8 + 0.4 * s, side);
+					this.grit.dust(at, n, 0.4 + 0.35 * s, 1.6 + 1.6 * s, stone, 0.4, 0.8 + 0.4 * s, other);
+					if (e.last) this.grit.dust(at, 5, 0.6 + 0.4 * s, 2.2, stone, 0.42, 1.1);
 					this.craterAt(e.point, 0.5 + 0.5 * s);
 					this.kick(0.05 + 0.13 * s, e.point);
 					break;
 				}
-				case "lash":
-					// (The scarf's the thing to see, and all there is to it.)
-					this.say(
-						{ x: e.point.x, y: e.point.y + 0.8, z: e.point.z },
-						["FWIPP!", "SHWIP!", "WHIPP!"],
-						"#e9dfc6",
-						0.45 + 0.3 * e.power,
-					);
-					break;
 				case "lashEnd":
 					// Against something hard: what was lying on it, knocked off. (On somebody, nothing's drawn over it.)
-					if (e.how === "solid") this.spawn(e.point, STYLES.dust, 0.5);
+					if (e.how === "solid") this.spawn(e.point, "dust", 0.5);
 					break;
 				case "lashHauled": {
 					// In front of her, and dug in: the dust off their heels.
 					const v = sim.fighters[e.victim];
 					if (!v.grounded) break;
 					const at = { x: v.pos.x, y: v.pos.y + 0.12, z: v.pos.z };
-					if (this.grit) this.grit.dust(at, 4, 0.4, 1.8, this.grit.street(at), 0.36, 0.8);
-					else this.spawn(at, STYLES.dust, 0.7);
+					this.grit.dust(at, 4, 0.4, 1.8, this.grit.street(at), 0.36, 0.8);
 					break;
 				}
 				case "propSliced":
-					this.say({ x: e.point.x, y: e.point.y + 1, z: e.point.z }, ["SLICE!", "SHINNG!"], "#e8e2d0", 1);
 					this.kick(0.35);
 					break;
 			}
 		}
-	}
-
-	/** A comic word out of a big moment (not too many at once: they'd bury the fight). */
-	private say(at: Vec3, words: readonly string[], fill: string, weight: number): void {
-		if (this.wordWait > 0 || !look().overlays.words) return;
-		this.wordWait = 0.32;
-		this.numbers.word(words[Math.floor(Math.random() * words.length)] as string, at, fill, weight);
-	}
-
-	/** An impact frame: speed lines bursting from the blow (drawn over the game by whoever listens). */
-	private impact(at: Vec3, strength: number): void {
-		if (look().overlays.impactFrame) this.onImpact?.(at, strength);
 	}
 
 	/** Shake the camera (0.7: as hard as anything does), the less the further off it was, if it was somewhere (`at`). */
@@ -2194,56 +2011,32 @@ export class Effects {
 
 	/**
 	 * What has landed, come away or been knocked out of a building since the last frame (see `CityView.broken`): the
-	 * cloud that raises. (The comic look has its bursts for it.)
+	 * cloud that raises.
 	 */
 	raise(kind: CloudKind, bits: readonly Dusty[]): void {
-		this.grit?.cloud(kind, bits);
+		this.grit.cloud(kind, bits);
 	}
 
-	/** `color`: of its dust, where that isn't the ground's. */
-	private spawn(at: Vec3, style: BurstStyle, scale: number, dir: Vec3 | null = null, color?: number): void {
-		if (this.grit) {
-			this.gritty(this.grit, at, style, scale, dir, color);
-			return;
-		}
-		const b = this.spareBursts.get(style)?.pop() ?? this.buildBurst(style);
-		b.root.position.set(at.x, at.y + (this.roads?.glide(at.x, at.z) ?? 0), at.z);
-		// A fresh scatter of rays each time.
-		for (const [i, ray] of b.rays.entries()) {
-			const angle = (i / b.rays.length) * Math.PI * 2 + Math.random() * 0.4;
-			const len = 0.6 + Math.random() * 0.6;
-			ray.scale.set(1, len, 1);
-			ray.position.set(Math.cos(angle) * (0.35 + len / 2), Math.sin(angle) * (0.35 + len / 2), 0);
-			ray.rotation.z = angle - Math.PI / 2;
-		}
-		for (const m of b.materials) m.opacity = 1;
-		b.age = 0;
-		b.life = style.life;
-		b.size = style.size * scale;
-		b.root.scale.setScalar(b.size * 0.55);
-		b.root.visible = true;
-		this.bursts.push(b);
-	}
-
-	/** What a burst is in the gritty look: sparks, flashes, dust, fire or smoke. */
-	private gritty(grit: Grit, at: Vec3, style: BurstStyle, scale: number, dir: Vec3 | null, color?: number): void {
+	/** A burst of sparks, a flash or dust. `color`: of its dust, where that isn't the ground's. */
+	private spawn(at: Vec3, style: Burst, scale: number, dir: Vec3 | null = null, color?: number): void {
+		const { grit } = this;
 		switch (style) {
-			case STYLES.hit:
+			case "hit":
 				grit.hit(at, scale, dir, false);
 				break;
-			case STYLES.counter:
+			case "counter":
 				grit.hit(at, scale, dir, true);
 				break;
-			case STYLES.block:
+			case "block":
 				grit.block(at, scale, dir);
 				break;
-			case STYLES.parry:
+			case "parry":
 				grit.parry(at, scale, dir);
 				break;
-			case STYLES.ko:
+			case "ko":
 				grit.ko(at, at.y - 1.2);
 				break;
-			case STYLES.dust:
+			case "dust":
 				grit.dust(
 					at,
 					Math.min(16, Math.round(3 + 3 * scale)),
@@ -2254,57 +2047,7 @@ export class Effects {
 					0.9 + 0.35 * scale,
 				);
 				break;
-			case STYLES.fire:
-				grit.fire(at, scale);
-				break;
-			// (`shock`'s, in this look.)
-			case STYLES.zap:
-				break;
-			case STYLES.smoke:
-				grit.smoke(at, scale);
-				break;
 		}
-	}
-
-	private buildBurst(style: BurstStyle): Burst {
-		const root = new THREE.Group();
-		const materials: THREE.MeshBasicMaterial[] = [];
-		const mat = (color: number) => {
-			const m = new THREE.MeshBasicMaterial({
-				color,
-				transparent: true,
-				depthWrite: false,
-				depthTest: false,
-				side: THREE.DoubleSide,
-			});
-			materials.push(m);
-			return m;
-		};
-		if (style.rays > 0) {
-			const core = new THREE.Mesh(this.coreGeo, mat(style.core));
-			core.scale.setScalar(0.5);
-			root.add(core);
-		}
-		const rays: THREE.Mesh[] = [];
-		const rayMat = mat(style.color);
-		for (let i = 0; i < style.rays; i++) {
-			const ray = new THREE.Mesh(this.rayGeo, rayMat);
-			rays.push(ray);
-			root.add(ray);
-		}
-		if (style.ring) root.add(new THREE.Mesh(this.ringGeo, mat(style.color)));
-		root.traverse((o) => {
-			o.renderOrder = 20;
-		});
-		this.group.add(root);
-		return { root, style, rays, age: 0, life: style.life, size: style.size, materials };
-	}
-
-	private retire(b: Burst): void {
-		b.root.visible = false;
-		const spare = this.spareBursts.get(b.style);
-		if (spare) spare.push(b);
-		else this.spareBursts.set(b.style, [b]);
 	}
 
 	/**
@@ -2316,107 +2059,66 @@ export class Effects {
 	 */
 	stir(at: Vec3, power: number, light: number, color: Readonly<THREE.Color> | null, flared: boolean): void {
 		if (power <= 0) return;
-		if (this.grit) {
-			this.grit.skirt(at, Math.min(1, power));
-			if (color && flared) this.grit.haze(at, color, light);
-		} else this.spawn({ x: at.x, y: at.y + 0.12, z: at.z }, STYLES.dust, 0.3 + 0.8 * power);
+		this.grit.skirt(at, Math.min(1, power));
+		if (color && flared) this.grit.haze(at, color, light);
 	}
 
-	/** Something blowing up, hurting as far out as `radius` (see `Grit.blast`; the comic look's is a burst: see `handle`). */
+	/** Something blowing up, hurting as far out as `radius` (see `Grit.blast`). */
 	blast(at: Vec3, radius: number, flash: boolean): void {
-		this.grit?.blast({ x: at.x, y: at.y + 0.3, z: at.z }, radius, flash);
+		this.grit.blast({ x: at.x, y: at.y + 0.3, z: at.z }, radius, flash);
 	}
 
-	/** What's burning goes on smoking (in the gritty look). */
+	/** What's burning goes on smoking. */
 	burning(alight: readonly Readonly<Alight>[], dt: number): void {
-		this.grit?.burning(alight, dt);
+		this.grit.burning(alight, dt);
 	}
 
 	/** A box of live cable broken open at `at` (its middle), its doors the way `yaw` goes: so near to going off (0..1). */
 	spits(at: Readonly<Vec3>, yaw: number, soon: number, dt: number): void {
-		if (this.grit) this.grit.spits(at, yaw, soon, dt);
-		else if (Math.random() < dt * (3 + 5 * soon))
-			this.spawn(
-				{ x: at.x + Math.sin(yaw) * 0.25, y: at.y + rnd(-0.2, 0.4), z: at.z + Math.cos(yaw) * 0.25 },
-				STYLES.zap,
-				0.3,
-			);
+		this.grit.spits(at, yaw, soon, dt);
 	}
 
 	/** Whoever that's gone through, for as long as it has them (feet at `at`, so tall). */
 	jolts(at: Readonly<Vec3>, tall: number, dt: number): void {
-		if (this.grit) this.grit.jolts(at, tall, dt);
-		else if (Math.random() < dt * 8)
-			this.spawn(
-				{ x: at.x + rnd(-0.3, 0.3), y: at.y + rnd(0.2, 0.9) * tall, z: at.z + rnd(-0.3, 0.3) },
-				STYLES.zap,
-				0.28,
-			);
+		this.grit.jolts(at, tall, dt);
 	}
 
 	/** Metal dragging over the street, there and at that speed. */
 	drags(at: Readonly<Vec3>, vx: number, vz: number, dt: number): void {
-		if (this.grit) this.grit.drags(at, vx, vz, dt);
-		else if (Math.random() < dt * 10) this.spawn({ x: at.x, y: at.y + 0.06, z: at.z }, STYLES.hit, 0.22);
+		this.grit.drags(at, vx, vz, dt);
 	}
 
-	/** Who draws the smoke of cars that are done for: this, in the gritty look (null: nobody but them). */
-	get wisps(): ((from: Readonly<Vec3>, flame: boolean) => void) | null {
-		const { grit } = this;
-		return grit ? (from, flame) => grit.wisp(from, flame) : null;
-	}
+	/** Draws the smoke of cars that are done for. */
+	readonly wisps = (from: Readonly<Vec3>, flame: boolean): void => this.grit.wisp(from, flame);
 
 	/** Someone dashing past (feet at `at`, going (vx, vz), so tall): what they leave in the air and stir up off the ground. */
 	rush(at: Vec3, vx: number, vz: number, tall: number): void {
 		const speed = Math.hypot(vx, vz);
 		if (speed < 0.5) return;
-		if (this.grit) {
-			this.grit.rush(at, vx / speed, vz / speed, speed, tall);
-			return;
-		}
-		this.scuffs++;
-		if (this.scuffs % 3 === 0) this.spawn({ x: at.x, y: at.y + 0.1, z: at.z }, STYLES.dust, 0.4);
+		this.grit.rush(at, vx / speed, vz / speed, speed, tall);
 	}
 
 	/**
 	 * A body sliding over the ground at `at`, going (vx, vz): dust kicked up
 	 * from under it, left hanging low behind it and drifting on a little the
-	 * way it went. (In the comic look, a small puff every other time.)
+	 * way it went.
 	 */
 	scuff(at: Vec3, vx: number, vz: number): void {
 		const speed = Math.hypot(vx, vz);
 		if (speed < 0.5) return;
-		if (this.grit) {
-			this.grit.scuff(at, vx / speed, vz / speed, speed);
-			return;
-		}
-		this.scuffs++;
-		if (this.scuffs % 2 === 0) this.spawn({ x: at.x, y: at.y + 0.1, z: at.z }, STYLES.dust, 0.45);
+		this.grit.scuff(at, vx / speed, vz / speed, speed);
 	}
 
-	/** A ring racing out across the ground to the shockwave's reach. */
+	/** A low ring of dust racing out across the ground to a shockwave's reach. */
 	private wave(at: Vec3, radius: number, life: number): void {
-		if (this.grit) {
-			// (In the gritty look, a low ring of dust.)
-			this.grit.ring(at, radius, life);
-			return;
-		}
-		const m = this.spareMarks.wave.pop() ?? this.buildMark("wave");
-		m.mesh.position.set(at.x, at.y + 0.04, at.z);
-		m.mesh.scale.set(radius * 0.15, 1, radius * 0.15);
-		m.material.opacity = 0.85;
-		m.mesh.visible = true;
-		m.age = 0;
-		m.life = life;
-		m.radius = radius;
-		this.marks.push(m);
+		this.grit.ring(at, radius, life);
 	}
 
 	/** A cracked crater that stays a while, then fades. */
 	private craterAt(at: Vec3, size: number): void {
 		// (Where the ground itself breaks, the crater is real: nothing to paint over it.)
 		if (this.realCraters) return;
-		const m = this.spareMarks.crater.pop() ?? this.buildMark("crater");
+		const m = this.spareMarks.pop() ?? this.buildMark();
 		m.mesh.position.set(at.x, at.y + 0.012, at.z);
 		m.mesh.rotation.y = Math.random() * Math.PI * 2;
 		m.mesh.scale.setScalar(size);
@@ -2424,80 +2126,50 @@ export class Effects {
 		m.mesh.visible = true;
 		m.age = 0;
 		m.life = 9;
-		m.radius = size;
 		this.marks.push(m);
-		const craters = this.marks.filter((k) => k.kind === "crater");
-		if (craters.length > MAX_CRATERS) {
-			const oldest = craters[0] as GroundMark;
+		if (this.marks.length > MAX_CRATERS) {
+			const oldest = this.marks[0] as GroundMark;
 			oldest.age = Math.max(oldest.age, oldest.life - 0.5);
 		}
 	}
 
-	private buildMark(kind: GroundMark["kind"]): GroundMark {
-		let material: THREE.MeshBasicMaterial;
-		if (kind === "wave") {
-			material = new THREE.MeshBasicMaterial({
-				color: 0xf1e6d2,
-				transparent: true,
-				depthWrite: false,
-				side: THREE.DoubleSide,
-			});
-		} else {
-			this.crater ??= craterTexture();
-			material = new THREE.MeshBasicMaterial({
-				map: this.crater,
-				transparent: true,
-				depthWrite: false,
-				polygonOffset: true,
-				polygonOffsetFactor: -2,
-			});
-		}
-		const mesh = new THREE.Mesh(kind === "wave" ? this.waveGeo : this.craterGeo, material);
-		mesh.renderOrder = kind === "wave" ? 5 : 1;
+	private buildMark(): GroundMark {
+		this.crater ??= craterTexture();
+		const material = new THREE.MeshBasicMaterial({
+			map: this.crater,
+			transparent: true,
+			depthWrite: false,
+			polygonOffset: true,
+			polygonOffsetFactor: -2,
+		});
+		const mesh = new THREE.Mesh(this.craterGeo, material);
+		mesh.renderOrder = 1;
 		this.group.add(mesh);
-		return { mesh, material, age: 0, life: 1, radius: 1, kind };
+		return { mesh, material, age: 0, life: 1 };
 	}
 
 	private updateMarks(dt: number): void {
 		for (const m of this.marks) {
 			m.age += dt;
-			const t = Math.min(1, m.age / m.life);
-			if (m.kind === "wave") {
-				const r = m.radius * (0.15 + 0.85 * (1 - (1 - t) ** 3));
-				m.mesh.scale.set(r, 1, r);
-				m.material.opacity = 0.85 * (1 - t);
-			} else {
-				// Full strength until the last two seconds.
-				m.material.opacity = Math.min(1, (m.life - m.age) / 2);
-			}
+			// Full strength until the last two seconds.
+			m.material.opacity = Math.min(1, (m.life - m.age) / 2);
 		}
 		for (const m of this.marks) {
 			if (m.age < m.life) continue;
 			m.mesh.visible = false;
-			this.spareMarks[m.kind].push(m);
+			this.spareMarks.push(m);
 		}
 		this.marks = this.marks.filter((m) => m.age < m.life);
 	}
 
 	/**
-	 * Animate bursts toward the camera and shake it. Call after the camera has been placed. (`dt`: the game's
+	 * Move it all on, and shake the camera. Call after the camera has been placed. (`dt`: the game's
 	 * seconds. `realDt`: the player's, which is what the shake goes by.)
 	 */
 	update(dt: number, realDt: number, camera: THREE.PerspectiveCamera): void {
-		this.wordWait -= dt;
 		this.updateMarks(dt);
 		this.numbers.update(dt, camera);
-		this.grit?.update(dt, camera);
-		for (const b of this.bursts) {
-			b.age += dt;
-			const t = Math.min(1, b.age / b.life);
-			const grow = b.size * (0.55 + 0.9 * (1 - (1 - t) * (1 - t)));
-			b.root.scale.setScalar(grow * markSize(camera.position, b.root.position));
-			b.root.quaternion.copy(camera.quaternion);
-			for (const m of b.materials) m.opacity = 1 - t * t;
-		}
-		for (const b of this.bursts) if (b.age >= b.life) this.retire(b);
-		this.bursts = this.bursts.filter((b) => b.age < b.life);
+		this.grit.update(dt, camera);
 
 		// The roll: over to one side, a little back past level, and settled, in a fraction of a second.
 		if (this.roll !== 0) {
@@ -2518,23 +2190,21 @@ export class Effects {
 	 * compiled), so nothing has to be made in the middle of it.
 	 */
 	warmUp(at: Vec3): void {
-		for (const style of Object.values(STYLES)) for (let i = 0; i < 3; i++) this.spawn(at, style, 1);
-		for (let i = 0; i < 2; i++) this.wave(at, 1, 0.1);
-		// (The gritty look's motes are two meshes, always drawn: spawning one of each shows them.)
+		// (The motes are two meshes, always drawn: one of each shows them.)
+		this.spawn(at, "hit", 1);
+		this.spawn(at, "dust", 1);
 		for (let i = 0; i < 3; i++) this.craterAt(at, 0.01);
 		this.numbers.warmUp(at);
 	}
 
 	clear(): void {
-		for (const b of this.bursts) this.retire(b);
-		this.bursts = [];
 		for (const m of this.marks) {
 			m.mesh.visible = false;
-			this.spareMarks[m.kind].push(m);
+			this.spareMarks.push(m);
 		}
 		this.marks = [];
 		this.numbers.clear();
-		this.grit?.clear();
+		this.grit.clear();
 		this.shake.reset();
 		this.roll = 0;
 	}

@@ -91,7 +91,7 @@ describe("what a blow leaves on them", () => {
 				const seen: number[] = [];
 				for (const [weight, damage] of LOST) {
 					const way = rng.range(-1.1, 1.1);
-					rig.wound(rng.range(0.4, 1.7), Math.sin(way), Math.cos(way), damage, weight, () => rng.next());
+					rig.wound(rng.range(0.4, 1.7), Math.sin(way), Math.cos(way), weight, () => rng.next());
 					// (Each of them leaves something, wherever the ones before it were.)
 					const m = marked(rig);
 					const now = m.blood + m.torn + m.scuffed;

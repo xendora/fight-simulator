@@ -62,11 +62,10 @@ import { HelicopterView } from "./helicopterView";
 import { type Blow, driven, heft, IMPACTS, Impact, showWeight, weighHit } from "./impact";
 import { InPicture } from "./inPicture";
 import { JetView } from "./jetView";
-import { type LightName, lightNamed, look, muted } from "./look";
+import { type LightName, LOOK, lightNamed, muted } from "./look";
 import { nextFrame } from "./nextFrame";
 import { carsIn } from "./oneTake";
 import { NOTHING_SAVED, type Saving } from "./optimiser";
-import { INKS } from "./outline";
 import { PhysicsDebugView } from "./physicsDebugView";
 import { PropView } from "./propView";
 import { pixelRatioFor, QUALITIES, type Quality } from "./quality";
@@ -218,7 +217,7 @@ export class GameView {
 	/** The light it's all seen in (null: the look's own), and what there is to change it by. */
 	private lit: LightName | null = null;
 	private readonly fill: THREE.HemisphereLight;
-	private fog: ReturnType<typeof fogNode> = null;
+	private readonly fog: ReturnType<typeof fogNode>;
 	/** Blood spilled this fight: drops in the air, stains on the ground. */
 	private readonly blood = new Blood();
 	/** What this fight began on, where that wasn't new: ways of putting it all back so (see `setSim`; null: it was). */
@@ -239,8 +238,8 @@ export class GameView {
 	readonly helicopter = new HelicopterView();
 	/** The lens jolted by the biggest moments (see shake.ts). */
 	readonly jolt = new Jolt();
-	/** The light a blow throws on the ground late in a fight (in a look that has it). */
-	private readonly blowLight = look().blowLight ? new BlowLight() : null;
+	/** The light a blow throws on the ground late in a fight. */
+	private readonly blowLight = new BlowLight();
 	/** Falling rain, shown when the light has it. */
 	private readonly rain = new Rain();
 	private readonly splashes = new Splashes();
@@ -250,18 +249,18 @@ export class GameView {
 	/** What else lights dust and water in the air: what's near them; and whether the sun gets there. */
 	private readonly lighting: Lighting = {
 		near: (x, y, z, out) => {
-			this.streetLamps?.near(x, y, z, out);
-			this.blowLight?.near(x, y, z, out);
+			this.streetLamps.near(x, y, z, out);
+			this.blowLight.near(x, y, z, out);
 		},
 		sunned: (x, y, z) =>
 			!this.city || this.city.sunned(x, y, z, this.toSun.copy(this.sun.position).normalize()) ? 1 : 0,
 	};
-	/** The light the street lamps nearest the fight throw on it (in a look with a blow's light: by night). */
-	private readonly streetLamps = look().blowLight ? new StreetLamps() : null;
+	/** The light the street lamps nearest the fight throw on it (by night). */
+	private readonly streetLamps = new StreetLamps();
 	/** What's asking to have one of them lent to it. */
 	private readonly asking: Alight[] = [];
 	/** The light's lamps, wet and rain (see `setLight`). */
-	private weather = weatherOf(look());
+	private weather = weatherOf(LOOK);
 	private readonly debrisColor = new THREE.Color();
 	/** The height of what each fighter last stood on (blood from a blow in mid-air falls to it). */
 	private readonly stoodOn = [0, 0];
@@ -342,15 +341,15 @@ export class GameView {
 	readonly times = { pose: 0, clear: 0, world: 0, draw: 0 };
 	quality: Quality = QUALITIES.high;
 	private readonly sun: THREE.DirectionalLight;
-	/** The sky dome and its light (in a look that has one), and the grade the picture goes through (likewise). */
-	private sky: Sky | null = null;
-	private grade: Grade | null = null;
+	/** The sky dome and its light, and the grade the picture goes through. */
+	private readonly sky: Sky;
+	private readonly grade: Grade;
 	private width = 0;
 	private height = 0;
 
 	private constructor(renderer: THREE.WebGPURenderer) {
 		this.renderer = renderer;
-		const lk = look();
+		const lk = LOOK;
 		this.scene.background = new THREE.Color(lk.sky.horizon);
 		this.scene.fog = new THREE.Fog(lk.sky.horizon, lk.fog.near, lk.fog.far);
 
@@ -374,8 +373,8 @@ export class GameView {
 		this.airLit = relightAir(lk);
 		relightRooms(lk, this.airLit);
 		this.effects.light = this.lighting;
-		if (this.blowLight) this.scene.add(this.blowLight.light);
-		if (this.streetLamps) this.scene.add(...this.streetLamps.lights);
+		this.scene.add(this.blowLight.light);
+		this.scene.add(...this.streetLamps.lights);
 		this.scene.add(this.rain.mesh, this.splashes.mesh, this.fire.mesh);
 		this.scene.add(this.physicsDebug.lines);
 		this.scene.add(this.effects.group, this.shockwaves.group, this.trails.group, this.blades.group);
@@ -399,42 +398,33 @@ export class GameView {
 			this.hitboxes.push(m);
 			this.scene.add(m);
 		}
+		// The sky, and everything lit by it (built once, here).
+		this.sky = new Sky(lk);
+		this.scene.add(this.sky.mesh);
+		this.scene.environment = this.sky.environment(renderer);
+		this.scene.environmentIntensity = lk.environment;
+		this.fog = fogNode(lk);
+		this.scene.fogNode = this.fog.node;
+		this.grade = new Grade(renderer, this.scene, this.camera, this.sun, lk.grade);
 	}
 
 	static async create(container: HTMLElement, options: GameViewOptions = {}): Promise<GameView> {
-		const lk = look();
+		const lk = LOOK;
 		const renderer = new THREE.WebGPURenderer({
-			// (With a grade, it's the grade's own drawing of the scene that has its edges smoothed (`SMOOTHED`), and what
+			// (It's the grade's own drawing of the scene that has its edges smoothed (`SMOOTHED`), and what
 			// goes to the screen after it is one flat picture. Asked for here as well, the graphics card kept another whole
 			// set of the buffers it takes, for nothing: 44 MB at 1280 by 720, and some 400 MB at four times that across.)
-			antialias: !lk.grade,
+			antialias: false,
 			forceWebGL: options.forceWebGL ?? false,
 		});
 		shortShadows(renderer);
 		renderer.shadowMap.enabled = true;
-		renderer.toneMapping =
-			lk.toneMapping === "aces"
-				? THREE.ACESFilmicToneMapping
-				: lk.toneMapping === "agx"
-					? THREE.AgXToneMapping
-					: THREE.NoToneMapping;
+		renderer.toneMapping = THREE.ACESFilmicToneMapping;
 		renderer.toneMappingExposure = lk.exposure;
 		await renderer.init();
 		container.appendChild(renderer.domElement);
 		await options.painted?.();
 		const view = new GameView(renderer);
-		if (lk.environment > 0) {
-			// The sky, and everything physically based lit by it (built once, here).
-			const sky = new Sky(lk);
-			view.sky = sky;
-			view.scene.add(sky.mesh);
-			view.scene.environment = sky.environment(renderer);
-			view.scene.environmentIntensity = lk.environment;
-		}
-		const haze = fogNode(lk);
-		view.fog = haze;
-		if (haze) view.scene.fogNode = haze.node;
-		if (lk.grade) view.grade = new Grade(renderer, view.scene, view.camera, view.sun, lk.grade);
 		view.setQuality(options.quality ?? QUALITIES.high);
 		view.resize(container.clientWidth, container.clientHeight);
 		return view;
@@ -472,7 +462,6 @@ export class GameView {
 		this.marks.showExtras(true);
 		for (const m of this.hitboxes) m.visible = true;
 		this.marker.visible = true;
-		for (const ink of INKS) ink.visible = true;
 		this.sun.shadow.camera.layers.enableAll();
 		const culled: THREE.Object3D[] = [];
 		this.scene.traverse((o) => {
@@ -480,17 +469,15 @@ export class GameView {
 			o.frustumCulled = false;
 			culled.push(o);
 		});
-		// (As it's drawn in play, and no other way: through the grade, both ways, where there is one. Drawn straight to
+		// (As it's drawn in play, and no other way: through the grade, both ways. Drawn straight to
 		// the screen as well, the scene had smoothing buffers of its own made for that one frame, and kept for good.)
-		if (this.grade) await this.grade.compile();
-		else await this.renderer.compileAsync(this.scene, this.camera);
+		await this.grade.compile();
 		// (Cracked and shattered car glass: on the card now, not at the first car hit.)
 		for (const t of glassTextures()) this.renderer.initTexture(t);
 		// (As a frame of its own: the sun's shadows are drawn once a frame, and for the one this is in they may have been
 		// already, before any of this was there to cast one.)
 		nextFrame(this.renderer);
-		if (this.grade) this.grade.warm();
-		else this.renderer.render(this.scene, this.camera);
+		this.grade.warm();
 		// The graphics card works through all of that in its own time: shaders are compiled and linked as
 		// it gets to them. Wait until it has, so the fight's first frame doesn't (several seconds on a slow
 		// renderer). Reading a pixel back comes after everything sent before it.
@@ -578,7 +565,7 @@ export class GameView {
 			wallDents: this.walls?.made ?? 0,
 			debris: this.debris.count,
 			banners: this.crowdView.bannersUp,
-			flares: this.blowLight?.flare.count ?? 0,
+			flares: this.blowLight.flare.count,
 			wounds: this.fighters.map((f) => f.rig.woundCount),
 		};
 	}
@@ -672,7 +659,7 @@ export class GameView {
 				const shown = showWeight(e.move, e.strength);
 				if (heft(shown) <= 0) continue;
 				this.push(heft(shown));
-				if (shown >= 0.7 && this.flashes) this.grade?.blowLanded(shown);
+				if (shown >= 0.7 && this.flashes) this.grade.blowLanded(shown);
 			} else if (e.type === "ko") {
 				this.impact.landed({ victim: e.victim, weight: 1, move: "ko", ko: true });
 				this.won(e.winner, sim);
@@ -833,8 +820,8 @@ export class GameView {
 				Math.abs(at.y) < 1.15 &&
 				at.z < 1 &&
 				(this.city?.clearTo(camera.position, big.at) ?? 1) > 0.9;
-			const flare = this.blowLight?.flare;
-			if (this.jolt.strike(big.strength, far, seen, flare?.free ?? true) && this.jolt.lift > 0) flare?.flashed();
+			const { flare } = this.blowLight;
+			if (this.jolt.strike(big.strength, far, seen, flare.free) && this.jolt.lift > 0) flare.flashed();
 		}
 	}
 
@@ -860,11 +847,6 @@ export class GameView {
 		this.fightCamera.knock(heft(blow.weight) * this.shake, way);
 	}
 
-	/** The comic look, which has no grade, in a movie's duel: the picture inverted for a moment (`drawMovieCard` does it). */
-	get inverted(): boolean {
-		return !this.grade && this.impact.negative;
-	}
-
 	/**
 	 * The colours that smear off a blow: those of whoever landed it, but for a knockout's own. Two that met: each
 	 * one's on the side they drove the other to.
@@ -879,15 +861,14 @@ export class GameView {
 
 	/** What a heavy blow is doing to the picture. Call it with the camera where it's going to be: it's all round where it landed. */
 	private struck(sim: Sim): void {
-		const grade = this.grade;
-		if (!grade) return;
+		const { grade } = this;
 		const { drained, whole, negative, blow } = this.impact;
 		if (drained <= 0 || !blow) {
 			grade.struck(null);
 			return;
 		}
 		// (A negative is a flash: the light blows throw on the ground waits a while for its next.)
-		if (negative) this.blowLight?.flare.darkened();
+		if (negative) this.blowLight.flare.darkened();
 		const at = blow.at ?? this.between();
 		const camera = this.camera;
 		camera.updateMatrixWorld();
@@ -1008,9 +989,8 @@ export class GameView {
 						"metal",
 					);
 					if (kind === "car" || kind === "van") {
-						// (Glass: pale blue in the comic look, a dull grey-green sliver in the gritty one.)
-						const glass = look().shading === "pbr" ? 0x7c8f92 : 0x9fd0e0;
-						this.debris.burst(e.point, up, n, 4 + 5 * e.strength, 0.05, c.setHex(glass), 1, "glass");
+						// (A dull grey-green sliver.)
+						this.debris.burst(e.point, up, n, 4 + 5 * e.strength, 0.05, c.setHex(0x7c8f92), 1, "glass");
 					}
 				}
 			} else if (e.type === "explosion") {
@@ -1037,13 +1017,13 @@ export class GameView {
 		const eye = this.camera.position;
 		for (const e of events) {
 			// (Live cable going off: a cold flare, held to the same rules as a blow's.)
-			if (e.type === "shock" && this.flashes) this.blowLight?.strike(e.point.x, 0, e.point.z, eye, 0x8fc0ff, 0.8);
+			if (e.type === "shock" && this.flashes) this.blowLight.strike(e.point.x, 0, e.point.z, eye, 0x8fc0ff, 0.8);
 			if (e.type !== "explosion") continue;
 			const over = { x: e.point.x, y: e.point.y + light.up, z: e.point.z };
 			const roof = this.city?.clearTo(over, { ...over, y: over.y + 4 }, true) ?? 1;
 			const seen = this.city?.clearTo(eye, over) ?? 1;
 			const much = (roof < 1 ? light.indoors : 1) * (seen < 0.9 ? light.hidden : 1);
-			const flared = this.flashes && (this.blowLight?.blast(e.point, e.radius, eye, much) ?? false);
+			const flared = this.flashes && this.blowLight.blast(e.point, e.radius, eye, much);
 			this.effects.blast(e.point, e.radius, flared);
 			const far = Math.hypot(e.point.x - eye.x, e.point.y - eye.y, e.point.z - eye.z);
 			const [off, near] = push.from;
@@ -1073,9 +1053,9 @@ export class GameView {
 			const ground = stood < 0.4 && this.terrain ? this.terrain.dugAt(at.x, at.z) : stood;
 			const from = HEAT.from;
 			// The light first (between the two of them, or over where one lies): the dust catches it.
-			const light = this.flashes && this.blowLight ? heatOver(h, from.light) * power : 0;
+			const light = this.flashes ? heatOver(h, from.light) * power : 0;
 			let flared = false;
-			if (light > 0 && this.blowLight) {
+			if (light > 0) {
 				const color = e.type === "clash" ? 0xffffff : sim.fighters[e.attacker].def.look.accent;
 				const mid = who === null ? at : { x: (a.pos.x + b.pos.x) / 2, z: (a.pos.z + b.pos.z) / 2 };
 				const roof =
@@ -1083,8 +1063,8 @@ export class GameView {
 				const much = roof < 1 ? BLOW_LIGHT.indoors : 1;
 				flared = this.blowLight.strike(mid.x, ground, mid.z, this.camera.position, color, light * much);
 			}
-			const glow = this.blowLight?.flare.level ?? 0;
-			const tint = this.blowLight?.light.color ?? null;
+			const glow = this.blowLight.flare.level;
+			const tint = this.blowLight.light.color;
 			this.effects.stir({ x: at.x, y: ground, z: at.z }, heatOver(h, from.dust) * power, glow, tint, flared);
 			const stones = heatOver(h, from.stones) * power;
 			if (stones > 0 && stood < 0.4) this.ejecta.hop(at.x, at.z, 1.6, stones);
@@ -1407,7 +1387,7 @@ export class GameView {
 		this.effects.levels = levels;
 		this.shockwaves.levels = levels;
 		layRoads(levels);
-		this.blowLight?.reset();
+		this.blowLight.reset();
 		this.sprayed.fill(null);
 		for (const f of [...this.fighters, ...this.waiting]) {
 			f.terrain = terrain;
@@ -1420,7 +1400,7 @@ export class GameView {
 		this.crowd = sim.crowd;
 		// (Shades are called up by the second of the two: they take after them.)
 		const dark = sim.fighters[1].def.look;
-		this.crowdView.shadeOf = look().shading === "pbr" ? (dark.gritty?.primary ?? dark.primary) : dark.primary;
+		this.crowdView.shadeOf = dark.gritty?.primary ?? dark.primary;
 		this.crowdView.bind(
 			this.crowd,
 			sim.fighters.map((f) => ({ name: f.def.name, primary: f.def.look.primary, accent: f.def.look.accent })),
@@ -1448,7 +1428,7 @@ export class GameView {
 		this.blades.clear();
 		this.impact.reset();
 		this.jolt.reset();
-		this.grade?.struck(null);
+		this.grade.struck(null);
 	}
 
 	/** The helicopter over a fight that has gone on, for as long as there is one: `p` is whoever the picture is behind. */
@@ -1522,8 +1502,8 @@ export class GameView {
 		fog.color.setHex(l.sky.horizon);
 		fog.near = l.fog.near;
 		fog.far = l.fog.far;
-		this.fog?.relight(l);
-		this.grade?.relight(l);
+		this.fog.relight(l);
+		this.grade.relight(l);
 		this.fill.color.setHex(l.fill.sky);
 		this.fill.groundColor.setHex(l.fill.ground);
 		this.fill.intensity = l.fill.intensity;
@@ -1534,7 +1514,7 @@ export class GameView {
 		this.airLit = relightAir(l);
 		relightRooms(l, this.airLit);
 		if (this.props) this.props.air = this.airLit;
-		this.renderer.toneMappingExposure = look().exposure * (l.exposure ?? 1);
+		this.renderer.toneMappingExposure = LOOK.exposure * (l.exposure ?? 1);
 		// The lamps lit, the street wet, rain: uniforms every material that shows them shares.
 		this.weather = weatherOf(l);
 		WEATHER.lamps.value = this.weather.lamps;
@@ -1543,14 +1523,12 @@ export class GameView {
 		WEATHER.setts.value = l.setts ?? 0;
 		this.rain.set(this.weather.rain);
 		this.splashes.set(this.weather.rain);
-		this.streetLamps?.set(this.weather.lamps);
+		this.streetLamps.set(this.weather.lamps);
 		for (const place of this.places.values()) place.props?.lamps(this.weather.lamps);
 		this.props?.lamps(this.weather.lamps);
-		if (this.sky) {
-			this.sky.relight(l);
-			this.scene.environment = this.sky.environment(this.renderer);
-			this.scene.environmentIntensity = l.environment;
-		}
+		this.sky.relight(l);
+		this.scene.environment = this.sky.environment(this.renderer);
+		this.scene.environmentIntensity = l.environment;
 	}
 
 	/**
@@ -1650,7 +1628,7 @@ export class GameView {
 		}
 	}
 
-	/** How much drawing work to spend: resolution, shadows and outlines. Changes nothing about the fight. */
+	/** How much drawing work to spend: resolution and shadows. Changes nothing about the fight. */
 	setQuality(q: Quality): void {
 		this.quality = q;
 		this.sharpen();
@@ -1665,8 +1643,7 @@ export class GameView {
 		this.splashes.setShare(q.rain);
 		JetView.setShare(q.rain);
 		this.effects.share = q.dust;
-		const grading = look().grade;
-		if (grading) this.grade?.setQuality(q.name !== "low", grading.grain);
+		this.grade.setQuality(q.name !== "low", LOOK.grade.grain);
 	}
 
 	/**
@@ -1676,16 +1653,14 @@ export class GameView {
 	 * just been found too slow.)
 	 */
 	private showDetail(q: Quality): void {
-		for (const ink of INKS) ink.visible = q.outlines;
 		seenBySun(this.sun.shadow.camera.layers, q.shadows === "all");
 	}
 
-	/** The lines round the two of them, each frame as they're wanted: the grade's, or in ink where there's none. */
+	/** The lines round the two of them, each frame as they're wanted: the grade's. */
 	private lineThem(): void {
 		const on = this.outlines && !this.directing;
-		this.grade?.outlined(on);
-		for (const [i, f] of this.fighters.entries())
-			f.rig.lineIn(i, on ? (OUTLINES.colours[i] ?? null) : null, this.quality.outlines);
+		this.grade.outlined(on);
+		for (const [i, f] of this.fighters.entries()) f.rig.lineIn(i, on);
 		// (And the marker over the other one's head, when they're out of sight.)
 		const other = 1 - this.follow;
 		const foe = this.fighters[other];
@@ -1712,7 +1687,7 @@ export class GameView {
 	private save(): void {
 		const { share, spare } = this.saving;
 		// (Only by day and in the dry, when there's next to nothing in a puddle but the sky. That, it has anyway.)
-		this.grade?.mirrorRests(spare && this.weather.wet === 0 && this.weather.lamps === 0);
+		this.grade.mirrorRests(spare && this.weather.wet === 0 && this.weather.lamps === 0);
 		if (share === this.shared) return;
 		this.shared = share;
 		this.sharpen();
@@ -1834,7 +1809,7 @@ export class GameView {
 		this.radiate(sim, dt);
 		this.effects.clearView(drained >= 1, still);
 		this.effects.heat = this.heat;
-		this.blowLight?.update(realDt);
+		this.blowLight.update(realDt);
 		if (dt > 0) {
 			this.furrows(sim);
 			this.rushes(sim);
@@ -1968,7 +1943,7 @@ export class GameView {
 		this.sparks(sim, dt);
 		if (a && b) this.flyOver(dt, a, b);
 		// The street lamps' light, where they stand now, on the fight (by night), and a fire's near it, or a searchlight's.
-		if (this.streetLamps && this.fighters.length >= 2) {
+		if (this.fighters.length >= 2) {
 			const { heads } = this.streetLamps;
 			const { lamps, lit: up } = this.props?.lampsAt(heads) ?? { lamps: 0, lit: 0 };
 			const lit = this.city?.lampsAt(heads, lamps, up) ?? up;
@@ -2023,15 +1998,14 @@ export class GameView {
 			this.physicsDebug.update(vertices, colors);
 		}
 		const t3 = performance.now();
-		this.sky?.follow(this.camera);
+		this.sky.follow(this.camera);
 		this.splashes.update(this.camera.position, this.camera.getWorldDirection(this.scratch));
-		this.grade?.step(realDt, dt);
-		this.grade?.jolted(this.jolt.fringe, this.jolt.lift);
+		this.grade.step(realDt, dt);
+		this.grade.jolted(this.jolt.fringe, this.jolt.lift);
 		this.jolt.flashes = this.flashes;
 		this.jolt.update(realDt);
 		this.lineThem();
-		if (draw && this.grade) this.grade.render();
-		else if (draw) this.renderer.render(this.scene, this.camera);
+		if (draw) this.grade.render();
 		const t = this.times;
 		t.pose = t1 - t0;
 		t.clear = t2 - t1;

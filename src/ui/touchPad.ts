@@ -163,7 +163,7 @@ export class TouchPad {
 		style.setProperty("--off-right", `${page.width - to}px`);
 		style.setProperty("--foot-from", `${left}px`);
 		style.setProperty("--foot-to", `${right}px`);
-		// (What's under the first has as much room as that has, or there's none of it. The comic look shouts there.)
+		// (What's under the first has as much room as that has, or there's none of it.)
 		const [under, over] = free(...SAID.second);
 		style.setProperty("--by-left", `${under}px`);
 		style.setProperty("--by-right", `${page.width - over}px`);

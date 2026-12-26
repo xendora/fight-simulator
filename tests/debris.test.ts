@@ -1,15 +1,14 @@
 import * as THREE from "three/webgpu";
-import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { Debris } from "../src/render/debris";
 import { InPicture } from "../src/render/inPicture";
-import { LIGHTS, useLook } from "../src/render/look";
+import { LIGHTS } from "../src/render/look";
 import type { Stuff } from "../src/render/rubble";
 import { standInCanvas } from "./support/canvas";
 
 /** The bits lying about in the street: how they move, and which of them are drawn (src/render/debris.ts). */
 
 beforeAll(standInCanvas);
-afterAll(() => useLook("gritty"));
 afterEach(() => vi.restoreAllMocks());
 
 const DT = 1 / 60;
@@ -55,75 +54,71 @@ function throwSome(debris: Debris, from: number, count: number, rnd: (from: numb
 }
 
 describe("the bits that are drawn", () => {
-	for (const look of ["gritty", "comic"] as const) {
-		it(`are all of those that can be seen, or their shadows, each once and as it is (${look})`, () => {
-			useLook(look);
-			const [seen, all] = [new Debris(), new Debris()];
-			const picture = new InPicture();
-			const suns = [LIGHTS.day, LIGHTS.evening].map((l) => new THREE.Vector3(...l[look].sun.from));
-			const camera = new THREE.PerspectiveCamera(50, 16 / 9, 0.1, 500);
-			const [frustum, p] = [new THREE.Frustum(), new THREE.Vector3()];
-			const corners = all.mesh.geometry.getAttribute("position");
-			const were = new Set<string>();
-			const did = { drawn: 0, left: 0, come: 0, gone: 0 };
-			let thrown = 0;
-			for (let n = 0; n < 240; n++) {
-				// (More of them than there's room for: the oldest are taken up for the next.)
-				const more = n < 180 && n % 4 === 0 ? 60 : 0;
-				for (const debris of [seen, all]) {
-					throwSome(debris, thrown, more, chance(n + 1));
-					debris.update(DT);
+	it("are all of those that can be seen, or their shadows, each once and as it is", () => {
+		const [seen, all] = [new Debris(), new Debris()];
+		const picture = new InPicture();
+		const suns = [LIGHTS.day, LIGHTS.evening].map((l) => new THREE.Vector3(...l.sun.from));
+		const camera = new THREE.PerspectiveCamera(50, 16 / 9, 0.1, 500);
+		const [frustum, p] = [new THREE.Frustum(), new THREE.Vector3()];
+		const corners = all.mesh.geometry.getAttribute("position");
+		const were = new Set<string>();
+		const did = { drawn: 0, left: 0, come: 0, gone: 0 };
+		let thrown = 0;
+		for (let n = 0; n < 240; n++) {
+			// (More of them than there's room for: the oldest are taken up for the next.)
+			const more = n < 180 && n % 4 === 0 ? 60 : 0;
+			for (const debris of [seen, all]) {
+				throwSome(debris, thrown, more, chance(n + 1));
+				debris.update(DT);
+			}
+			thrown += more;
+			const sun = suns[Math.floor(n / 60) % 2] as THREE.Vector3;
+			camera.position.set(12 * Math.sin(n / 50), 2.3, 12 * Math.cos(n / 50));
+			camera.lookAt(8 * Math.sin(n / 21), 1, 8 * Math.cos(n / 30));
+			seen.look(picture.by(camera, sun));
+			expect(seen.count).toBe(all.count);
+			if (n % 6) continue;
+			frustum.setFromProjectionMatrix(
+				new THREE.Matrix4().multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse),
+			);
+			const [mine, whole] = [drawn(seen), drawn(all)];
+			expect(whole.size).toBe(all.count);
+			for (const [key, { stuff, at }] of mine) {
+				const it = whole.get(key);
+				expect(it?.stuff).toBe(stuff);
+				expect(it?.at.equals(at)).toBe(true);
+				if (!were.has(key)) did.come++;
+			}
+			for (const [key, { at }] of whole) {
+				if (mine.has(key)) {
+					did.drawn++;
+					were.add(key);
+					continue;
 				}
-				thrown += more;
-				const sun = suns[Math.floor(n / 60) % 2] as THREE.Vector3;
-				camera.position.set(12 * Math.sin(n / 50), 2.3, 12 * Math.cos(n / 50));
-				camera.lookAt(8 * Math.sin(n / 21), 1, 8 * Math.cos(n / 30));
-				seen.look(picture.by(camera, sun));
-				expect(seen.count).toBe(all.count);
-				if (n % 6) continue;
-				frustum.setFromProjectionMatrix(
-					new THREE.Matrix4().multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse),
-				);
-				const [mine, whole] = [drawn(seen), drawn(all)];
-				expect(whole.size).toBe(all.count);
-				for (const [key, { stuff, at }] of mine) {
-					const it = whole.get(key);
-					expect(it?.stuff).toBe(stuff);
-					expect(it?.at.equals(at)).toBe(true);
-					if (!were.has(key)) did.come++;
-				}
-				for (const [key, { at }] of whole) {
-					if (mine.has(key)) {
-						did.drawn++;
-						were.add(key);
-						continue;
-					}
-					did.left++;
-					if (were.delete(key)) did.gone++;
-					// None of it's in the picture, nor any of its shadow, on the ground or on something over that.
-					for (let k = 0; k < corners.count; k++) {
-						p.fromBufferAttribute(corners, k).applyMatrix4(at);
-						const down = p.y / 4;
-						for (let step = 0; step <= 4; step++) {
-							if (frustum.containsPoint(p)) throw new Error(`one that's in the picture isn't drawn, at tick ${n}`);
-							p.addScaledVector(sun, -down / sun.y);
-						}
+				did.left++;
+				if (were.delete(key)) did.gone++;
+				// None of it's in the picture, nor any of its shadow, on the ground or on something over that.
+				for (let k = 0; k < corners.count; k++) {
+					p.fromBufferAttribute(corners, k).applyMatrix4(at);
+					const down = p.y / 4;
+					for (let step = 0; step <= 4; step++) {
+						if (frustum.containsPoint(p)) throw new Error(`one that's in the picture isn't drawn, at tick ${n}`);
+						p.addScaledVector(sun, -down / sun.y);
 					}
 				}
 			}
-			expect(all.count).toBe(2400);
-			expect(did.left / (did.left + did.drawn)).toBeGreaterThan(0.4);
-			expect(did.drawn).toBeGreaterThan(5000);
-			expect(Math.min(did.come, did.gone)).toBeGreaterThan(300);
-			seen.reset();
-			expect(drawn(seen).size).toBe(0);
-			throwSome(seen, 0, 5, chance(1));
-			expect(drawn(seen).size).toBe(5);
-		});
-	}
+		}
+		expect(all.count).toBe(2400);
+		expect(did.left / (did.left + did.drawn)).toBeGreaterThan(0.4);
+		expect(did.drawn).toBeGreaterThan(5000);
+		expect(Math.min(did.come, did.gone)).toBeGreaterThan(300);
+		seen.reset();
+		expect(drawn(seen).size).toBe(0);
+		throwSome(seen, 0, 5, chance(1));
+		expect(drawn(seen).size).toBe(5);
+	});
 
 	it("go to the graphics card only as they change", () => {
-		useLook("gritty");
 		const debris = new Debris();
 		const { mesh } = debris;
 		const sent = () =>
@@ -184,7 +179,6 @@ describe("the bits that are drawn", () => {
 
 describe("the bits as they move", () => {
 	it("hang there while it's paused, lie on the ground as it is by now, and fly again once they're taken up", () => {
-		useLook("gritty");
 		const debris = new Debris();
 		let level = 0;
 		const ground = () => level;

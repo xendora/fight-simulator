@@ -116,13 +116,6 @@ describe("architecture", () => {
 
 	it("the page's first script stays small: nothing in it but what it needs to start the rest", () => {
 		const all = [...needs(join(root, "main.ts"))].filter((f) => f.startsWith(root)).map((f) => relative(root, f));
-		expect(all.sort()).toEqual([
-			"content/looks.ts",
-			"lookChoice.ts",
-			"main.ts",
-			"paint/easel.ts",
-			"progress/settings.ts",
-			"ui/fatal.ts",
-		]);
+		expect(all.sort()).toEqual(["main.ts", "paint/easel.ts", "ui/fatal.ts"]);
 	});
 });

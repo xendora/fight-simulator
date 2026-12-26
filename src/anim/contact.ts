@@ -5,7 +5,7 @@ import { bodyContact, isInFront, isInvulnerable } from "../sim/combat";
 import type { FighterState } from "../sim/fighter";
 import { DT } from "../sim/time";
 import { BodyBones, boneAt } from "./bones";
-import { type Flesh, THICK, type Thick } from "./flesh";
+import { THICK, type Thick } from "./flesh";
 import { faceOf } from "./grip";
 import type { V } from "./ik";
 import type { Underfoot } from "./kerbs";
@@ -132,14 +132,8 @@ export class Contact {
 	private readonly plate: V = { x: 0, y: 0, z: 0 };
 	private nearest = 0;
 	private readonly spot: V = { x: 0, y: 0, z: 0 };
-	/** How thick the two of them are, as they're drawn. */
-	private readonly thick: Thick;
 	private readonly undone: Q = [0, 0, 0, 1];
 	private readonly along3: V = { x: 0, y: 0, z: 0 };
-
-	constructor(flesh: Flesh = "skin") {
-		this.thick = THICK[flesh];
-	}
 
 	/**
 	 * Where the joint of what struck them goes (world) for the last blow that landed, or null where it met no
@@ -274,14 +268,14 @@ export class Contact {
 
 	/** About how thick somebody is there, whichever way it's looked at (m, a body of ordinary size). */
 	private about(b: Bone, bulk: number): number {
-		if (b.round !== "head") return this.thick[b.round] * bulk;
-		const [across, up, deep] = this.thick.head;
+		if (b.round !== "head") return THICK[b.round] * bulk;
+		const [across, up, deep] = THICK.head;
 		return (across + up + deep) / 3;
 	}
 
 	/** How far it is from the middle of their head to the outside of it on the side a blow (`way`) comes from (m, an ordinary body). */
 	private headTo(on: Drawn): number {
-		const [across, up, deep] = this.thick.head;
+		const [across, up, deep] = THICK.head;
 		if (across === up && up === deep) return up;
 		const { way, undone, along3 } = this;
 		const c = Math.cos(on.yaw);
@@ -300,11 +294,7 @@ export class Contact {
 		const { gear, bulk } = on.state.def.look;
 		const worn = b.round === "forearm" ? gear?.stands?.fore : b.round === "shin" ? gear?.stands?.shin : undefined;
 		const theirs =
-			b.round === "head"
-				? this.headTo(on)
-				: worn
-					? worn[0] + (worn[1] - worn[0]) * this.along
-					: this.thick[b.round] * bulk;
+			b.round === "head" ? this.headTo(on) : worn ? worn[0] + (worn[1] - worn[0]) * this.along : THICK[b.round] * bulk;
 		return theirs * on.scale + this.roundOf(by, id) - GIVE;
 	}
 
@@ -312,7 +302,7 @@ export class Contact {
 	private roundOf(by: Readonly<FighterState>, id: MoveId): number {
 		const part = partOf(strikingLimb(id));
 		// (Butted with the brow.)
-		const own = part === "head" ? this.thick.head[2] : this.thick[part] * by.def.look.bulk;
+		const own = part === "head" ? THICK.head[2] : THICK[part] * by.def.look.bulk;
 		return (SOLES.has(id) ? SOLE_AT : own) * bodyScale(by.def);
 	}
 

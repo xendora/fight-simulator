@@ -4,7 +4,7 @@ import type { Expression } from "../anim/face";
 import { IN_FACE } from "../paint/body/face";
 
 /**
- * What moves in a hero's face (gritty look): the lids over the lenses of their mask, and what's seen between their lips.
+ * What moves in a hero's face: the lids over the lenses of their mask, and what's seen between their lips.
  * It's all one material, on the parts of their body's skin that are made for it (see `src/paint/body/heads.ts`): where a
  * point is in an eye, or in the mouth, goes with it, and how far the lids are down is a uniform. So there's no more to a face
  * than there was to a pair of lit lenses: one draw, and nothing to be built.

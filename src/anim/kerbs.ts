@@ -498,11 +498,8 @@ export interface KerbStretch {
 	z: number;
 }
 
-/**
- * Every pavement's edge, stone by stone; or no longer than a square of the grid at a time, for where the ground's
- * bent and not broken (`stones` false).
- */
-export function kerbStretches(levels: Levels, paving: Paving, stones = true): KerbStretch[] {
+/** Every pavement's edge, stone by stone. */
+export function kerbStretches(levels: Levels, paving: Paving): KerbStretch[] {
 	const { n, cell, half } = levels;
 	const stretches: KerbStretch[] = [];
 	const middle = (i: number) => -half + (i + 0.5) * cell;
@@ -518,7 +515,7 @@ export function kerbStretches(levels: Levels, paving: Paving, stones = true): Ke
 			for (let line = 0; line < n; line++) {
 				let last: KerbStretch | null = null;
 				const lay = (s: Omit<KerbStretch, "alongX" | "edge" | "out">) => {
-					const on = stones && last?.to === s.from && last.cut1 === 0 && s.cut0 === 0;
+					const on = last?.to === s.from && last.cut1 === 0 && s.cut0 === 0;
 					if (last && on && same(last.stone, s.stone)) {
 						last.to = s.to;
 						last.cut1 = s.cut1;
@@ -571,25 +568,23 @@ export interface KerbShape {
 }
 
 /**
- * The kerb stones in their beds: each stretch the top of the stone, its rounded edge, its face, and its two ends. Or
- * only its top, its edge cut off and its face, in as few points as there can be, for where they're never taken up
- * (`stones` false).
+ * The kerb stones in their beds: each stretch the top of the stone, its rounded edge, its face, and its two ends.
  */
-export function kerbShape(levels: Levels, stretches: readonly KerbStretch[], stones = true): KerbShape {
+export function kerbShape(levels: Levels, stretches: readonly KerbStretch[]): KerbShape {
 	const { face: F, round: R, deep, behind } = KERB_STONE;
 	const W = PAVING.kerb.width - 0.002;
 	// The section of it, from the foot of its face to the foot of its back: how far in from the edge, how high, and which
 	// way it faces there (out to the road, and up). A pair in the same place is a crease.
 	const section: [number, number, number, number][] = [[F, -deep, 1, 0]];
-	const ARC = stones ? 3 : 1;
+	const ARC = 3;
 	for (let k = 0; k <= ARC; k++) {
 		const a = (k / ARC) * (Math.PI / 2);
 		section.push([F + R * (1 - Math.cos(a)), -R + R * Math.sin(a), Math.cos(a), Math.sin(a)]);
 	}
 	section.push([W, 0, 0, 1]);
-	if (stones) section.push([W, 0, -1, 0], [W, -behind, -1, 0]);
+	section.push([W, 0, -1, 0], [W, -behind, -1, 0]);
 	// (Its ends, where they're cut square: the same outline, without the creases.)
-	const outline = stones ? section.filter((_, k) => k !== section.length - 2) : [];
+	const outline = section.filter((_, k) => k !== section.length - 2);
 	const position: number[] = [];
 	const normal: number[] = [];
 	const index: number[] = [];
@@ -632,7 +627,7 @@ export function kerbShape(levels: Levels, stretches: readonly KerbStretch[], sto
 			[s.cut0, s.from, -1],
 			[s.cut1, s.to, 1],
 		] as const) {
-			if (cut !== 0 || !stones) continue;
+			if (cut !== 0) continue;
 			const c = position.length / 3;
 			for (const [inward, y] of outline) put(t, inward, y, 0, 0, way, t);
 			for (let k = 1; k + 1 < outline.length; k++) {
@@ -651,6 +646,6 @@ export function kerbShape(levels: Levels, stretches: readonly KerbStretch[], sto
 		count: new Uint32Array(count),
 		from: new Uint32Array([...from, index.length]),
 		sides,
-		end: Math.max(0, outline.length - 2) * 3,
+		end: (outline.length - 2) * 3,
 	};
 }

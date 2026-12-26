@@ -1,6 +1,5 @@
 import type { CapeCut } from "../content/fighters";
 import type { Gear } from "../content/gear";
-import type { Flesh } from "./flesh";
 import { FIST, type Hand, WRIST } from "./hands";
 import type { V } from "./ik";
 import { type Joints, type Q, rotateBy } from "./skeleton";
@@ -17,8 +16,6 @@ import { type Joints, type Q, rotateBy } from "./skeleton";
 export interface CapeSpec extends CapeCut {
 	/** Its wearer's build (`HeroLook.bulk`): how broad and how deep the back it lies on is. */
 	bulk: number;
-	/** Which body that is (the gritty look's skin, if it isn't said). */
-	flesh?: Flesh;
 	/** What they wear on their arms and legs that it has to stay off (see `Gear.stands`). */
 	clears?: Gear["stands"];
 }
@@ -85,8 +82,6 @@ interface Lies {
 	/** How deep their back is behind that line at the shoulders and at the hips, and how wide (half of it). */
 	deep: (bulk: number) => readonly [number, number];
 	half: (bulk: number) => readonly [number, number];
-	/** How square it is across: an oval, or nearly flat with round corners. */
-	flat: boolean;
 	/** Over the line it's shallower, by so much for each metre, and there's none of it over `top`. */
 	slopes: number;
 	top: number;
@@ -96,38 +91,12 @@ interface Lies {
 }
 
 /**
- * On the comic look's chest, a drum: round the back of the neck, to the top of a shoulder at each end, on the pad there, a
- * little behind the middle of it. (At the nape that's on top of their back as it's drawn, and out near the edge of it: any
- * lower or further in, and the cloth went down through their shoulders and came out of the middle of their back.)
- */
-const NAPE = { up: 0.084, back: 0.13, half: 0.2 } as const;
-const ENDS = { pad: 0.09, back: 0.045 } as const;
-const round = (out: number, width: number) => {
-	const x = (JOINT * width * out) / NAPE.half;
-	return Math.max(ENDS.back, NAPE.back * Math.sqrt(Math.max(0, 1 - x * x)));
-};
-const ON_SHAPES: Lies = {
-	wide: (width) => width,
-	edge: (out, { bulk, width }) => {
-		const aside = JOINT * (1 - width) * bulk;
-		const end = Math.sqrt(Math.max(NAPE.up ** 2, (ENDS.pad ** 2 - round(1, width) ** 2) * bulk ** 2 - aside ** 2));
-		return { back: round(out, width) * bulk, up: NAPE.up + (end - NAPE.up) * out * out };
-	},
-	deep: (bulk) => [0.13 * bulk, 0.124 * bulk],
-	half: (bulk) => [NAPE.half * bulk, 0.168 * bulk],
-	flat: false,
-	slopes: 0.1,
-	top: 0.075,
-	pad: 0.084,
-	limbs: { arm: [0.06, 0.06], fore: [0.055, 0.055], thigh: [0.081, 0.081], shin: [0.067, 0.067] },
-};
-/**
- * On the gritty look's skin: along under the edge of the yoke that's part of it, or of a hood's cloth, which goes over the
+ * On a fighter's skin: along under the edge of the yoke that's part of it, or of a hood's cloth, which goes over the
  * shoulders and down to hide it (`capeLine` in `src/paint/body/kit.ts` is this same line). Their backs are broad and
  * nearly flat, with the blades of the shoulders on them, and about as deep whatever their build.
  */
 const WIDEST = 0.96;
-const ON_SKIN: Lies = {
+const LIES: Lies = {
 	wide: (width) => Math.min(width, WIDEST),
 	edge: (out, { width }) => {
 		// (It goes round as their back does, however wide it is.)
@@ -136,21 +105,18 @@ const ON_SKIN: Lies = {
 	},
 	deep: (bulk) => [0.109 + 0.021 * bulk, 0.109 + 0.021 * bulk],
 	half: (bulk) => [0.215 * bulk, 0.19 * bulk],
-	flat: true,
 	slopes: 0.3,
 	top: 0.075,
 	pad: 0.09,
 	limbs: { arm: [0.081, 0.06], fore: [0.073, 0.05], thigh: [0.095, 0.07], shin: [0.083, 0.05] },
 };
-const liesOn = (flesh: Flesh | undefined): Lies => (flesh === "shapes" ? ON_SHAPES : ON_SKIN);
 
 /** Its top edge, at each of its columns: how far to the left of the middle of the shoulders, behind them and over them (metres, an ordinary body). */
 export function topEdge(spec: Readonly<CapeSpec>, columns = CAPE_COLS): readonly (On & { side: number })[] {
-	const on = liesOn(spec.flesh);
 	return Array.from({ length: columns }, (_, c) => {
 		// (From the left shoulder to the right.)
 		const out = (2 * c) / (columns - 1) - 1;
-		return { side: -JOINT * spec.bulk * on.wide(spec.width) * out, ...on.edge(Math.abs(out), spec) };
+		return { side: -JOINT * spec.bulk * LIES.wide(spec.width) * out, ...LIES.edge(Math.abs(out), spec) };
 	});
 }
 /**
@@ -215,16 +181,14 @@ export interface CapeInputs {
 	balls: Ball[];
 	/** Each arm's two halves, and each leg's. */
 	rods: Rod[];
-	/** Which body it is, and what's worn on it. */
-	flesh: Flesh;
+	/** What's worn on it. */
 	clears: Gear["stands"];
 }
 
 const v = (): V => ({ x: 0, y: 0, z: 0 });
 
-export function newCapeInputs(flesh: Flesh = "skin", clears?: Gear["stands"]): CapeInputs {
+export function newCapeInputs(clears?: Gear["stands"]): CapeInputs {
 	return {
-		flesh,
 		clears,
 		left: v(),
 		right: v(),
@@ -289,7 +253,7 @@ export function capeInputs(j: Readonly<Joints>, place: Readonly<CapePlace>, bulk
 		world(p, b);
 		b.r = r * k;
 	};
-	const { pad, limbs } = liesOn(out.flesh);
+	const { pad, limbs } = LIES;
 	ball(0, j.head, 0.14);
 	ball(1, j.neck, 0.06 * bulk);
 	ball(2, j.shoulderL, pad * bulk);
@@ -420,8 +384,7 @@ export class Cape {
 	/** Its hem in their fist (a scarf about to be lashed out: see scarf.ts): where that is, and how far it has been taken into it (0: it hangs, to 1). */
 	readonly held = { x: 0, y: 0, z: 0, much: 0 };
 	private readonly handWas = { x: 0, y: 0, z: 0 };
-	/** The back it lies on: its top edge, at each column, and how deep and how wide that back is. */
-	private readonly lies: Lies;
+	/** The back it lies on: how deep and how wide. */
 	private readonly top: ReturnType<typeof topEdge>;
 	private readonly deep: readonly [number, number];
 	private readonly half: readonly [number, number];
@@ -437,10 +400,9 @@ export class Cape {
 	constructor(readonly spec: CapeSpec) {
 		// (Its hem needn't be level: all of it hangs, and it's what's drawn of it that's cut: see `CapeSheet`.)
 		this.down = spec.length / (CAPE_ROWS - 1);
-		this.lies = liesOn(spec.flesh);
 		this.top = topEdge(spec);
-		this.deep = this.lies.deep(spec.bulk);
-		this.half = this.lies.half(spec.bulk);
+		this.deep = LIES.deep(spec.bulk);
+		this.half = LIES.half(spec.bulk);
 		this.across = [];
 		for (let r = 0; r < CAPE_ROWS; r++) this.across.push(this.wideAt(r / (CAPE_ROWS - 1)) / (CAPE_COLS - 1));
 		for (let r = 1; r < CAPE_ROWS; r++) {
@@ -463,7 +425,7 @@ export class Cape {
 	/** How wide it is this far down it (0 to 1; metres, an ordinary body). */
 	wideAt(down: number): number {
 		const { bulk, width, flare } = this.spec;
-		const top = this.lies.wide(width);
+		const top = LIES.wide(width);
 		return 2 * JOINT * bulk * (top + (width * flare - top) * down);
 	}
 
@@ -817,7 +779,7 @@ export class Cape {
 	 * over the head. Past the hips it may swing forward again, further the lower it is.
 	 */
 	private offTrunk(pts: Float32Array, i: number, skin: number): void {
-		const { on, scale, t, lies } = this;
+		const { on, scale, t } = this;
 		const { bulk } = this.spec;
 		let x = (pts[i] as number) - t.x;
 		let y = (pts[i + 1] as number) - t.y;
@@ -868,13 +830,13 @@ export class Cape {
 				over -= k;
 			}
 			// (Over the top of the shoulders, there's only the neck: see `offBalls`.)
-			if (over > lies.top * scale + skin) return;
+			if (over > LIES.top * scale + skin) return;
 		}
 		const half = (this.half[0] + (this.half[1] - this.half[0]) * u) * scale + skin;
 		const aside = Math.max(0, x * x + y * y + z * z - off * off) / (half * half);
 		if (aside >= 1) return;
-		const deep = (this.deep[0] + (this.deep[1] - this.deep[0]) * u) * scale - lies.slopes * over * bulk + skin;
-		const round = lies.flat ? Math.sqrt(Math.sqrt(1 - aside * aside)) : Math.sqrt(1 - aside);
+		const deep = (this.deep[0] + (this.deep[1] - this.deep[0]) * u) * scale - LIES.slopes * over * bulk + skin;
+		const round = Math.sqrt(Math.sqrt(1 - aside * aside));
 		const short = deep * round - past * BEHIND.swing - off;
 		if (short <= 0) return;
 		const k = Math.min(BEHIND.most * scale, short);

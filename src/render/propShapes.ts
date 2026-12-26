@@ -90,8 +90,8 @@ function dented(geo: THREE.BufferGeometry, radius: number, top: number): THREE.B
  */
 export function piecesOf(kind: PropKind, h: Vec3, m: PropMaterials, open = false): Piece[] {
 	const out: Piece[] = [];
-	const add = (geo: THREE.BufferGeometry, material: THREE.Material, shadow = true, ink = true) =>
-		out.push({ geo, material, shadow, ink });
+	const add = (geo: THREE.BufferGeometry, material: THREE.Material, shadow = true) =>
+		out.push({ geo, material, shadow });
 	const C = CELLS;
 	const foot = -h.y;
 	if (kind === "lamp") {
@@ -156,7 +156,7 @@ export function piecesOf(kind: PropKind, h: Vec3, m: PropMaterials, open = false
 		// The glass bowl, set up into the hood: lit, it's all that's bright.
 		const glass = new THREE.SphereGeometry(0.13, 10, 3, 0, Math.PI * 2, Math.PI / 2, Math.PI / 2);
 		glass.scale(1, 0.28, 1.75);
-		add(placed(glass, [head.x, head.y + 0.012, head.z]), m.lampHead, false, false);
+		add(placed(glass, [head.x, head.y + 0.012, head.z]), m.lampHead, false);
 	} else if (kind === "barrier") {
 		barrier(h, m, add);
 	} else if (kind === "light") {
@@ -212,7 +212,7 @@ export function piecesOf(kind: PropKind, h: Vec3, m: PropMaterials, open = false
 			const visor = new THREE.CylinderGeometry(0.11, 0.11, 0.12, 8, 1, true, Math.PI / 2, Math.PI);
 			add(plain(placed(bothSides(lying(visor, "z"), 0.006), [0, y, 0.37]), "housing"), m.metal);
 			const lens = lying(new THREE.CylinderGeometry(0.088, 0.088, 0.016, 10), "z");
-			add(mapped(placed(lens, [0, y, 0.318]), part(C.lit, k * 0.25, 0.5, k * 0.25 + 0.25, 1)), m.lit, false, false);
+			add(mapped(placed(lens, [0, y, 0.318]), part(C.lit, k * 0.25, 0.5, k * 0.25 + 0.25, 1)), m.lit, false);
 		}
 		// The crossing's button box, at hand height.
 		const yellow = swatch("yellow");
@@ -275,7 +275,7 @@ export function piecesOf(kind: PropKind, h: Vec3, m: PropMaterials, open = false
 			[0.17, 0.05, 0.036],
 			[-0.18, -0.04, 0.022],
 		] as const)
-			add(plain(placed(new THREE.CylinderGeometry(s, s, 0.014, 8), [x, top + 0.007, z]), "steel"), m.drum, true, false);
+			add(plain(placed(new THREE.CylinderGeometry(s, s, 0.014, 8), [x, top + 0.007, z]), "steel"), m.drum);
 	} else if (kind === "hydrant") {
 		// A pillar hydrant: a flange bolted down, the barrel, a top flange, the bonnet and its five-sided nut,
 		// two hose outlets and the big pumper outlet, capped.
@@ -292,8 +292,6 @@ export function piecesOf(kind: PropKind, h: Vec3, m: PropMaterials, open = false
 					"steel",
 				),
 				m.hydrant,
-				true,
-				false,
 			);
 		}
 		const barrel = 0.52;
@@ -353,8 +351,6 @@ export function piecesOf(kind: PropKind, h: Vec3, m: PropMaterials, open = false
 				"silver",
 			),
 			m.hydrant,
-			true,
-			false,
 		);
 	} else if (kind === "pump") {
 		pump(h, m, add);
@@ -421,13 +417,13 @@ function barrier(h: Vec3, m: PropMaterials, add: Add): void {
 	for (const s of [-1, 1]) {
 		const loop = new THREE.TorusGeometry(0.045, 0.012, 3, 6, Math.PI);
 		loop.rotateY(Math.PI / 2);
-		add(plain(placed(loop, [s * end, 0.05, 0]), "steel"), m.concrete, true, false);
-		add(plain(placed(loop.clone(), [s * end, -0.2, 0]), "steel"), m.concrete, true, false);
+		add(plain(placed(loop, [s * end, 0.05, 0]), "steel"), m.concrete);
+		add(plain(placed(loop.clone(), [s * end, -0.2, 0]), "steel"), m.concrete);
 	}
 	// The lifting eyes on top.
 	for (const x of [-0.45, 0.45]) {
 		const eye = new THREE.TorusGeometry(0.035, 0.009, 3, 6, Math.PI);
-		add(plain(placed(eye, [x, h.y - 0.005, 0]), "steel"), m.concrete, true, false);
+		add(plain(placed(eye, [x, h.y - 0.005, 0]), "steel"), m.concrete);
 	}
 }
 
@@ -510,7 +506,6 @@ function pump(h: Vec3, m: PropMaterials, add: Add): void {
 			mapped(placed(screen, [0, top - body * 0.28, s * (h.z * 0.85 + 0.006)]), part(C.lit, 0, 0.18, 1, 0.5)),
 			m.lit,
 			false,
-			false,
 		);
 	}
 	// A nozzle in its holster on each end, the hose looping down from it and back into the cabinet.
@@ -532,8 +527,6 @@ function pump(h: Vec3, m: PropMaterials, add: Add): void {
 				"steel",
 			),
 			m.cabinet,
-			true,
-			false,
 		);
 		const hose = new THREE.CatmullRomCurve3([
 			new THREE.Vector3(s * 0.4, 0.2, 0.04),

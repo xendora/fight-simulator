@@ -15,7 +15,7 @@
 			body {
 				margin: 0;
 				height: 100%;
-				background: #0b0d14;
+				background: #0d0f10;
 			}
 			#loading {
 				position: fixed;
@@ -24,10 +24,11 @@
 				display: grid;
 				place-content: center;
 				justify-items: center;
-				gap: 22px;
-				background: radial-gradient(ellipse at center, #1b2233, #0b0d14 70%);
-				color: #fff;
-				font-family: "Arial Black", Impact, system-ui, sans-serif;
+				gap: 26px;
+				background: radial-gradient(ellipse at center, #1a1d1e, #0b0c0d 72%);
+				color: #e6e6e0;
+				font-family: "DIN Condensed", "Avenir Next Condensed", "Barlow Condensed", "Roboto Condensed", "Arial Narrow",
+					system-ui, sans-serif;
 				transition: opacity 0.4s;
 			}
 			#loading.done {
@@ -36,28 +37,33 @@
 			}
 			#loading h1 {
 				margin: 0;
-				font-size: clamp(40px, 9vw, 96px);
-				line-height: 0.9;
-				font-style: italic;
+				font-size: clamp(36px, 6vw, 76px);
+				font-weight: 400;
+				line-height: 1;
 				text-align: center;
-				color: #ffd34d;
-				text-shadow: 4px 4px 0 #e8312b, 7px 7px 0 #000;
+				letter-spacing: 0.22em;
+				text-indent: 0.22em;
 			}
 			#loading h1 span {
-				color: #fff;
-				font-size: 0.55em;
-				letter-spacing: 0.12em;
+				display: inline-block;
+				margin-top: 10px;
+				font-family: "Avenir Next Condensed", "Barlow Condensed", "Roboto Condensed", "Arial Narrow", system-ui,
+					sans-serif;
+				font-size: 0.26em;
+				font-weight: 500;
+				letter-spacing: 0.62em;
+				text-indent: 0.62em;
+				color: #9a9c96;
 			}
 			#loading .track {
-				width: min(320px, 70vw);
-				height: 10px;
-				border: 3px solid #000;
-				background: #2a3145;
+				width: min(260px, 60vw);
+				height: 2px;
+				background: rgb(230 230 224 / 12%);
 				overflow: hidden;
 			}
 			#loading-bar {
 				height: 100%;
-				background: #ffd34d;
+				background: #c4a15e;
 				transform-origin: left;
 				transform: scaleX(0.05);
 				transition: transform 0.3s;
@@ -86,50 +92,10 @@
 			}
 			#loading-doing {
 				margin: 0;
-				font: 600 14px system-ui, sans-serif;
-				letter-spacing: 0.04em;
-				color: #b9c2d6;
-			}
-			/* The gritty look's loading screen: plain, spaced capitals, a hairline bar. */
-			body.look-plain {
-				background: #0d0f10;
-			}
-			body.look-plain #loading {
-				gap: 26px;
-				background: radial-gradient(ellipse at center, #1a1d1e, #0b0c0d 72%);
-				color: #e6e6e0;
-				font-family: "DIN Condensed", "Avenir Next Condensed", "Barlow Condensed", "Roboto Condensed", "Arial Narrow",
-					system-ui, sans-serif;
-			}
-			body.look-plain #loading h1 {
-				font-size: clamp(36px, 6vw, 76px);
-				font-weight: 400;
-				line-height: 1;
-				font-style: normal;
-				letter-spacing: 0.22em;
-				text-indent: 0.22em;
-				color: #e6e6e0;
-				text-shadow: none;
-			}
-			body.look-plain #loading h1 span {
-				display: inline-block;
-				margin-top: 10px;
-				font-family: "Avenir Next Condensed", "Barlow Condensed", "Roboto Condensed", "Arial Narrow", system-ui,
-					sans-serif;
-				font-size: 0.26em;
-				font-weight: 500;
-				letter-spacing: 0.62em;
-				text-indent: 0.62em;
+				font: 500 12px "Avenir Next Condensed", "Arial Narrow", system-ui, sans-serif;
+				letter-spacing: 0.2em;
+				text-transform: uppercase;
 				color: #9a9c96;
-			}
-			body.look-plain #loading .track {
-				width: min(260px, 60vw);
-				height: 2px;
-				border: none;
-				background: rgb(230 230 224 / 12%);
-			}
-			body.look-plain #loading-bar {
-				background: #c4a15e;
 			}
 			#loading-doing button {
 				padding: 2px 10px;
@@ -140,12 +106,6 @@
 				letter-spacing: inherit;
 				text-transform: inherit;
 				cursor: pointer;
-			}
-			body.look-plain #loading-doing {
-				font: 500 12px "Avenir Next Condensed", "Arial Narrow", system-ui, sans-serif;
-				letter-spacing: 0.2em;
-				text-transform: uppercase;
-				color: #9a9c96;
 			}
 		</style>
 		<script>
@@ -171,21 +131,7 @@
 			);
 		</script>
 	</head>
-	<body>
-		<script>
-			// The look's class, set before anything downloads so the loading screen wears it (game.ts sets it again).
-			(() => {
-				let name = new URLSearchParams(location.search).get("look");
-				if (name !== "gritty" && name !== "comic") {
-					try {
-						name = localStorage.getItem("fight.look");
-					} catch {
-						name = null;
-					}
-				}
-				document.body.classList.add(name === "comic" ? "look-comic" : "look-plain");
-			})();
-		</script>
+	<body class="look-plain">
 		<div id="loading">
 			<h1>FIGHT<br /><span>SIMULATOR</span></h1>
 			<div class="track"><div id="loading-bar"></div></div>
@@ -193,7 +139,6 @@
 		</div>
 		<noscript>The game needs JavaScript turned on.</noscript>
 		<div id="game"></div>
-		<div id="impact" class="impact"></div>
 		<div id="hud"></div>
 		<div id="touch" class="touch" hidden></div>
 		<p id="upright" class="upright" role="status" hidden>Turn your phone sideways to play</p>

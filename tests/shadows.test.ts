@@ -2,7 +2,7 @@ import * as THREE from "three/webgpu";
 import { describe, expect, it } from "vitest";
 import { PROP_SPECS } from "../src/content/props";
 import { carShapes } from "../src/render/carShapes";
-import { BIG, big, onlyShadow, plainShadow, plainShape } from "../src/render/shadows";
+import { BIG, big, onlyShadow, plainShape } from "../src/render/shadows";
 
 const boxOf = (geos: readonly THREE.BufferGeometry[]) => {
 	const box = new THREE.Box3();
@@ -84,22 +84,10 @@ describe("who the sun sees on low", () => {
 		expect(wall.layers.test(sun)).toBe(true);
 		expect(wall.layers.test(picture)).toBe(true);
 		const arm = new THREE.Mesh(new THREE.CapsuleGeometry(0.07, 0.3, 8, 16));
-		plainShadow(arm);
-		const stand = arm.children[0] as THREE.Mesh;
+		const stand = onlyShadow(new THREE.Mesh(plainShape([arm.geometry], 6)));
 		expect(arm.layers.test(sun)).toBe(false);
 		expect(stand.layers.test(sun)).toBe(true);
 		expect(stand.layers.test(picture)).toBe(false);
 		expect(stand.castShadow).toBe(true);
-		expect(onlyShadow(new THREE.Mesh()).layers.test(picture)).toBe(false);
-	});
-
-	it("many drawn at once have as many stand-ins, each where it is", () => {
-		const legs = new THREE.InstancedMesh(new THREE.CapsuleGeometry(0.07, 0.3, 8, 16), new THREE.Material(), 40);
-		plainShadow(legs);
-		const stand = legs.children[0] as THREE.InstancedMesh;
-		expect(stand.instanceMatrix).toBe(legs.instanceMatrix);
-		expect(stand.count).toBe(40);
-		legs.count = 12;
-		expect(stand.count).toBe(12);
 	});
 });

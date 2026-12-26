@@ -14,7 +14,6 @@ import {
 	max,
 	min,
 	mix,
-	normalWorld,
 	normalWorldGeometry,
 	positionWorld,
 	reflect,
@@ -30,7 +29,7 @@ import { USE_INDEX } from "../anim/floorDamage";
 import { BRICK, INTERIOR, type StructureDef, WALL_THICK } from "../content/city";
 import { SEARCH } from "../content/helicopter";
 import { FRONTS, SKYLIGHTS } from "../content/outside";
-import { GRITTY_KINDS, KINDS, PANE_H, PANE_W, type Palette, SHEETS } from "../paint/walls";
+import { KINDS, PANE_H, PANE_W, type Palette, SHEETS } from "../paint/walls";
 import { Alike, type Ask } from "./alike";
 import {
 	CEILING,
@@ -40,14 +39,13 @@ import {
 	indoor,
 	nameRoll,
 	PLASTER,
-	pbr,
 	SKIRTING,
 	SLAB,
 	sheeted,
 	sheetsFor,
 } from "./buildingColours";
 import { boardShiftNode, FLOOR_ROUGH, floorLaid, upperFloorMarks } from "./floorDamageNodes";
-import { look, muted } from "./look";
+import { muted } from "./look";
 import { SET_BACK, setsBack } from "./ragged";
 import { builtAt, THIN } from "./rest";
 import { ROOF, type RoofUniforms, roofNodes } from "./roofCover";
@@ -67,8 +65,7 @@ import { ACROSS, dayNodes, ROOMS, type RoomUniforms, roomNodes, rowAcross } from
  *
  * Everything is painted once, before the city is built (by src/paint/walls.ts).
  *
- * In a physically based look (the gritty one) every sheet is painted with
- * soot and rain streaks, and beside it a relief sheet laid out the same way:
+ * Every sheet is painted with soot and rain streaks, and beside it a relief sheet laid out the same way:
  * the height of each point (recessed mortar and joins, sills and bands
  * standing proud), turned into normals once, and its roughness. The walls'
  * shader adds grime by where a point is in the world. All of it differs
@@ -88,11 +85,7 @@ export function canvasTexture(w: number, h: number, paint: (g: CanvasRenderingCo
 	return tex;
 }
 
-function kinds(): number {
-	return pbr() ? GRITTY_KINDS : KINDS;
-}
-
-/** The fine surface laid over each palette's wall up close (the gritty look), and how big its tile is (metres). */
+/** The fine surface laid over each palette's wall up close, and how big its tile is (metres). */
 const MICRO: Record<Palette, { kind: SurfaceKind; tile: number; relief: number; colour: number }> = {
 	brick: { kind: "brick", tile: 0.7, relief: 0.55, colour: 0.25 },
 	concrete: { kind: "concrete", tile: 1.1, relief: 0.4, colour: 0.35 },
@@ -103,10 +96,7 @@ const MICRO: Record<Palette, { kind: SurfaceKind; tile: number; relief: number; 
 	steel: { kind: "paint", tile: 0.9, relief: 0.3, colour: 0.25 },
 };
 
-/** By day, how brightly a window in the comic look shows its glass to the room it's in. */
-const COMIC_DAY = 0.75;
-
-/** How strong the painted relief is, and the grime laid on in the shader (the gritty look). */
+/** How strong the painted relief is, and the grime laid on in the shader. */
 export const GRIME = {
 	/** How far a wall's relief tips its normals (1: as baked). */
 	relief: 1,
@@ -126,7 +116,7 @@ export const GRIME = {
 	lamp: 1.1,
 };
 
-/** Weathering laid on in the shader (the gritty look), by where a point is, so it never repeats with the sheet. */
+/** Weathering laid on in the shader, by where a point is, so it never repeats with the sheet. */
 export const WEAR = {
 	/** A broad cloud of weathering over each building: how far across one of its patches is (metres), and how dark. */
 	cloud: 7.3,
@@ -155,7 +145,7 @@ export const WEAR = {
 const ENAMEL = 0.42;
 const LINING = 0xb4b6ac;
 
-/** What a wall is where it has been broken through (the gritty look): rough all over, and dark in its pits. */
+/** What a wall is where it has been broken through: rough all over, and dark in its pits. */
 export const BROKEN = {
 	/** The wall's fine surface, blown up so far (metres to a tile) that its pits and lumps are as big as a fist. */
 	tile: 1.1,
@@ -175,7 +165,7 @@ export const BROKEN = {
 export const NOOK = { dark: 0.5, reach: 0.16 } as const;
 
 /**
- * A glass building's front (the gritty look). It's coated, as an office block's is, so it gives back a good share of
+ * A glass building's front. It's coated, as an office block's is, so it gives back a good share of
  * what's in front of it, more the more it's seen at a slant: seen into, like a window on a dark room, two landmarks
  * were black slabs in the middle of the day. What it gives back is the sky, which is the light's own (so it follows
  * the hour and the weather); and before the sky, across the street, a row of buildings, stood for by blocks each its
@@ -214,8 +204,8 @@ export interface Facade {
 	windows: THREE.MeshStandardNodeMaterial;
 }
 
-/** Every building's walls, by the look they're made for: drawn by one shader, told what's each one's own. */
-const walls = new Map<string, Alike<StructureDef, Facade>>();
+/** Every building's walls: drawn by one shader, told what's each one's own. */
+const walls = new Alike(wallsOf);
 
 /**
  * The two materials a building is drawn with. An instance's colour tints
@@ -223,10 +213,7 @@ const walls = new Map<string, Alike<StructureDef, Facade>>();
  * roof's or the trim's own colour for those, which are otherwise plain.
  */
 export function facade(structure: StructureDef): Facade {
-	const { name } = look();
-	const all = walls.get(name) ?? new Alike(wallsOf);
-	walls.set(name, all);
-	return all.of(structure);
+	return walls.of(structure);
 }
 
 /**
@@ -234,7 +221,6 @@ export function facade(structure: StructureDef): Facade {
  * through `ask`, and nothing else may differ from one to the next (see `Alike`).
  */
 export function wallsOf(structure: StructureDef, ask: Ask): Facade {
-	const worn = pbr();
 	const grid = structure.grid;
 	const colors = coloursOf(structure);
 	const dress = dressOf(structure);
@@ -259,8 +245,8 @@ export function wallsOf(structure: StructureDef, ask: Ask): Facade {
 	const crown = structure.top;
 	const aloft = step(ask.value(crown ? crown.base + 0.002 : 1e6), at.y);
 	const wallTop = mix(ask.value(grid.wallTop + 0.02), ask.value((crown?.wallTop ?? 0) + 0.02), aloft);
-	// (Worn, the wall's normal is bent by its relief: which way a face looks is the face's own.)
-	const face = before(worn ? normalWorldGeometry : normalWorld);
+	// (The wall's normal is bent by its relief: which way a face looks is the face's own.)
+	const face = before(normalWorldGeometry);
 	const facing = abs(face);
 	// On a face that looks along x, the columns run along z.
 	const sideways = step(0.5, facing.x);
@@ -410,9 +396,8 @@ export function wallsOf(structure: StructureDef, ask: Ask): Facade {
 	const litShare = mix(float(0.12), float(0.46), WEATHER.lamps);
 	const litWarm = step(roll, litShare.mul(0.065 / 0.12));
 	const litCold = step(roll, litShare).sub(litWarm);
-	const nKinds = kinds();
 	// (Worn, which of the sheet's two, clean or grubby, has nothing to do with whether it's lit.)
-	const kind = worn ? floor(fract(roll.mul(91.7).add(0.31)).mul(nKinds)) : floor(roll.mul(KINDS));
+	const kind = floor(fract(roll.mul(91.7).add(0.31)).mul(KINDS));
 	// How far up the window: it starts a row above the storey's floor, and is `band` rows tall.
 	const paneRise = clamp(up.sub(storey.mul(perStorey)).sub(1).div(band), 0, 1);
 	// Its opening, where it's set back in the wall (see `windowBlock.ts`): the window at the back of it, its two sides,
@@ -437,9 +422,9 @@ export function wallsOf(structure: StructureDef, ask: Ask): Facade {
 	// (Sampled with the slope of where the point is on the wall, which runs smoothly from one window to the next: the
 	// place on the sheet jumps between them, and would otherwise leave a line of blur down every join. And the sides of
 	// an opening are the stone round it, going on in: they're sampled a little out from its edge.)
-	const slope = vec2(own.div(nKinds), up.div(band));
+	const slope = vec2(own.div(KINDS), up.div(band));
 	const beside = vec2(mix(face.x, face.z, onSide).mul(7 / PANE_W), face.y.mul(14 / PANE_H)).mul(opening);
-	const paneAt = vec2(across.sub(beside.x).add(kind).div(nKinds), paneRise.sub(beside.y));
+	const paneAt = vec2(across.sub(beside.x).add(kind).div(KINDS), paneRise.sub(beside.y));
 	const pane = windowSheet.sample(paneAt).grad(dFdx(slope), dFdy(slope));
 	// A window block's faces: painted as the front of a wall is, and broken through.
 	const faced = max(upright, opening);
@@ -453,30 +438,6 @@ export function wallsOf(structure: StructureDef, ask: Ask): Facade {
 
 	const solid = new THREE.MeshStandardNodeMaterial({ roughness: 0.85, metalness: 0.02 });
 	const windows = new THREE.MeshStandardNodeMaterial({ roughness: 0.85, metalness: 0.02 });
-
-	if (!worn) {
-		const lamp = inRoom.mul(ownLight);
-		solid.emissiveNode = lamp;
-		solid.colorNode = mix(
-			mix(mix(flat, flatIndoors, flatIn), mix(mix(wall, room, plastered), heart, broken), upright),
-			mix(vec3(1, 1, 1), enamel, steel),
-			step(wallTop, at.y),
-		);
-		// (Clear parts of the sheet are black: the window is laid over the wall, not blended with it.)
-		// (From indoors it's the same window, set in the room's wall, and by day the light comes through it.)
-		const front = mix(wall, room, plastered)
-			.mul(float(1).sub(pane.a.mul(isWindow)))
-			.add(pane.rgb.mul(nook).mul(isWindow));
-		windows.colorNode = mix(mix(core, flatIndoors, flatIn), mix(front, core, burst), faced);
-		const through = roomSide.mul(isWindow).mul(pane.a).mul(powered);
-		const day = float(1).sub(WEATHER.lamps).mul(COMIC_DAY);
-		windows.emissiveNode = mix(lamp, pane.rgb.mul(day), through);
-		windows.roughnessNode = mix(float(0.85), float(0.32), pane.a.mul(faced).mul(float(1).sub(burst)));
-		const sign = signNodes(structure, ask, at, face, powered);
-		signed(solid, sign, 0.6);
-		signed(windows, sign, 0.6);
-		return { solid, windows };
-	}
 
 	// ---- Worn: relief, a fine surface up close, grime, roofs, and rooms behind the glass. ----
 	const micro = MICRO[structure.palette];
@@ -878,7 +839,7 @@ export function wallsOf(structure: StructureDef, ask: Ask): Facade {
 						light: DAY.around.rgb.add(roomLight().mul(ROOM_LIGHT.wall)),
 						sheet: (u, v) => {
 							const place = vec2(u, v).mul(over).add(from0);
-							const spot = vec2(place.x.add(kind).div(nKinds), place.y);
+							const spot = vec2(place.x.add(kind).div(KINDS), place.y);
 							const relief = windowsRelief.sample(spot).grad(gx, gy);
 							return vec4(windowSheet.sample(spot).grad(gx, gy).rgb, relief.w);
 						},

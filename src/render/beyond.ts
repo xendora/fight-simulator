@@ -25,7 +25,7 @@ import { surface } from "./surfaces";
 import { LAMP, WEATHER } from "./weather";
 
 /**
- * The streets beyond the walls (the gritty look): the city going on past the
+ * The streets beyond the walls: the city going on past the
  * block, its roads cobbled as the block's are, with kerbs and pavements of
  * flags, and the towers of the skyline (`skyline.ts`) standing in its blocks.
  * Mostly seen from high up and at a glancing angle, so it's worked out in the

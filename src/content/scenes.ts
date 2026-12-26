@@ -227,7 +227,7 @@ export interface Beat {
 	score?: number;
 }
 
-/** A fighter's colours for a scene, in both looks (the gritty one's are used as they are). */
+/** A fighter's colours for a scene: bright ones, and the ones they're drawn in (`gritty`: see `HeroLook`), used as they are. */
 export interface Dressed {
 	primary: number;
 	secondary: number;

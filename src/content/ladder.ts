@@ -26,7 +26,7 @@ export interface Opponent {
 	/** How they rate, for challenges and records (the level they're nearest). */
 	rating: Difficulty;
 	level: AiLevel;
-	/** Their colours, in both looks. */
+	/** Their colours: bright, as the HUD and the menus have them, and as they're drawn (`gritty`: see `HeroLook`). */
 	colors: {
 		primary: number;
 		secondary: number;

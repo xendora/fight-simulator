@@ -23,7 +23,7 @@ test.use({ permissions: ["clipboard-read", "clipboard-write"] });
 
 /** The page up, its frames run by the test from here on. */
 async function open(page: Page, query = "", hash = "", posed = false): Promise<void> {
-	await page.goto(`/?quality=low&look=comic&seed=6${query}${hash}`);
+	await page.goto(`/?quality=low&seed=6${query}${hash}`);
 	await byHand(page, posed);
 	await page.evaluate(() => {
 		const { lab } = window as unknown as { lab: Lab };
@@ -55,7 +55,6 @@ test("a match is put by as it ends, and comes out the same watched again, and by
 	baseURL,
 	faults,
 }) => {
-	test.setTimeout(240_000);
 	await open(page);
 	// A match, played for the player (by the AI: whoever it is, it's what was pressed that's kept).
 	const played = await page.evaluate(async () => {
@@ -148,7 +147,6 @@ test("a match is put by as it ends, and comes out the same watched again, and by
 test("a match goes on in the street as its last round left it, and the next has it as it was built", async ({
 	page,
 }) => {
-	test.setTimeout(240_000);
 	await open(page, "", "", true);
 	const seen = await page.evaluate(async () => {
 		const { app } = window.__fight as Handle;
@@ -215,7 +213,6 @@ test("a match goes on in the street as its last round left it, and the next has 
 test("one from a game with other rules is played through first, and watched only if it still comes out as it did", async ({
 	page,
 }) => {
-	test.setTimeout(240_000);
 	// (Made outside the browser, where the rules have no name of their own: so it's from another game, to this one. It's
 	// one of survival's, with shades, among brick walls.)
 	const tape = await everyKind(3);
@@ -261,7 +258,6 @@ test("one from a game with other rules is played through first, and watched only
 test("a link that isn't all there is said to be, and one that comes in the middle of a fight waits for the title", async ({
 	page,
 }) => {
-	test.setTimeout(240_000);
 	const text = writeTape(await everyKind(0));
 	await open(page, "", `#fight=${text.slice(0, -9)}`);
 	const first = await page.evaluate(async () => {
@@ -299,8 +295,7 @@ test("a link that isn't all there is said to be, and one that comes in the middl
 test("it's watched from behind either of them, from the side or as a film, at any pace, and nothing's built for it", async ({
 	page,
 }) => {
-	test.setTimeout(240_000);
-	await page.goto("/?quality=low&look=comic&seed=6");
+	await page.goto("/?quality=low&seed=6");
 	await page.waitForFunction(() => window.__fight?.ready === true);
 	const tape = await everyKind(0);
 	await page.evaluate(async (tape) => {

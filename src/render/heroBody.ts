@@ -9,16 +9,15 @@ import { deeper, type Mark } from "../anim/wounds";
 import type { Emblem, HeroLook } from "../content/fighters";
 import { type Gear, gearPainting } from "../content/gear";
 import { paintBody, paintGear } from "../paint/body/make";
-import { type BodySkin, type Hung, less, type Stuff, shares, together, unpacked } from "../paint/body/pack";
+import { type BodySkin, type Hung, type Stuff, together, unpacked } from "../paint/body/pack";
 import { painted } from "../paint/easel";
 import { blend, cutOf, drawnOn, layer, plainSpec, type SuitSpec, shade, type Worn } from "./heroSuit";
 import { muted } from "./look";
-import { BODY_LINE, inflated } from "./outline";
 import { onlyShadow, UNSEEN } from "./shadows";
 import { changed } from "./uploads";
 
 /**
- * A hero's body in the gritty look: one skin over the joints the game's skeleton solves, sculpted and dressed in code (see
+ * A hero's body: one skin over the joints the game's skeleton solves, sculpted and dressed in code (see
  * src/paint/body, which the painters do ahead). It's one mesh, drawn once for each stuff it's made of; its bones are worked
  * out from the joints (`BodyBones`), and nothing of it is a part by itself that could come away from the next.
  */
@@ -27,7 +26,7 @@ import { changed } from "./uploads";
 export function stuffsOf(hero: HeroLook): Record<Exclude<Stuff, "lens">, { spec: SuitSpec } & Worn> {
 	const g = hero.gritty;
 	const tone = g ?? hero;
-	// (Colours authored for the comic look are muted for this one; the gritty look's own are used as they are.)
+	// (A suit's bright colours, which the HUD and the menus have, are muted here; the ones it has for this are used as they are.)
 	const own = (c: number, mute = 1) => (g !== undefined ? c : muted(c, mute));
 	const cut = cutOf(hero);
 	const pattern = drawnOn(hero, "body");
@@ -218,41 +217,6 @@ export function bodyOf(which: Emblem, gear?: Readonly<Gear>): Made {
 	return made;
 }
 
-/** One triangle of no size, on the bones everybody has. */
-const NOTHING: BodySkin = {
-	position: new Float32Array(9),
-	normal: new Float32Array(9),
-	uv: new Float32Array(6),
-	worn: new Int16Array(24),
-	bone: new Uint16Array(12),
-	weight: shares([1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0]),
-	index: Uint16Array.of(0, 1, 2),
-	runs: [{ stuff: "accent", start: 0, count: 3 }],
-	parts: [],
-	soft: [],
-	shadow: {
-		position: new Float32Array(9),
-		bone: new Uint16Array(12),
-		weight: new Uint16Array(12),
-		index: new Uint16Array(3),
-	},
-	whole: true,
-};
-
-/**
- * What an opponent wears, by itself: the comic look has it over its simple shapes. (Not a head of its own: that's a simple
- * shape there, too.) Nobody else wears any, but theirs is a mesh like it with nothing to be seen in it (`NOTHING`): so its
- * shaders are there from the first fight.
- */
-export function wornOf(gear?: Readonly<Gear>): Made {
-	const name = `worn ${gear?.name ?? "nothing"}`;
-	const there = bodies.get(name);
-	if (there) return there;
-	const made = ready(gear ? less(gearOf(gear), ["head"]) : NOTHING);
-	bodies.set(name, made);
-	return made;
-}
-
 /** A skin's numbers as something to draw. */
 export function ready(skin: BodySkin): Made {
 	const geometry = hung(skin);
@@ -283,8 +247,8 @@ export type Spot = keyof typeof SPOTS;
 
 export class HeroBody {
 	readonly mesh: THREE.SkinnedMesh;
-	/** What throws its shadow, on every setting: the sun sees that, and the picture doesn't. (With ink round it, it's `mesh` that does.) */
-	readonly shadow: THREE.SkinnedMesh | null;
+	/** What throws its shadow, on every setting: the sun sees that, and the picture doesn't. */
+	readonly shadow: THREE.SkinnedMesh;
 	readonly bones: BodyBones;
 	private readonly skin: BodySkin;
 	/** What's worn over it gives way to things. */
@@ -296,7 +260,6 @@ export class HeroBody {
 		{ skin, geometry, shadow }: Readonly<Made>,
 		bulk: number,
 		materials: Readonly<Partial<Record<Stuff, THREE.Material>>>,
-		ink: THREE.Material | null = null,
 	) {
 		this.skin = skin;
 		this.bones = new BodyBones(bulk);
@@ -331,21 +294,8 @@ export class HeroBody {
 			skin.runs.map((r) => materials[r.stuff] as THREE.Material),
 		);
 		this.mesh.name = "body";
-		if (ink) {
-			const line = hang(inflated(own, BODY_LINE), ink);
-			line.name = "outline";
-			this.mesh.add(line);
-			this.mesh.castShadow = true;
-			this.shadow = null;
-			return;
-		}
 		this.shadow = onlyShadow(hang(shadow, PLAIN));
 		this.shadow.layers.enable(UNSEEN);
-	}
-
-	/** Is there anything to be seen of it? */
-	get dressed(): boolean {
-		return this.skin !== NOTHING;
 	}
 
 	/** Go where these joints are. */

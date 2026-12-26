@@ -1,10 +1,8 @@
-import type { BufferAttribute, BufferGeometry } from "three/webgpu";
 import { afterEach, describe, expect, it } from "vitest";
 import { boneAt } from "../src/anim/bones";
 import { CAPE_COLS, CAPE_ROWS, type CapePlace, capeInputs, newCapeInputs } from "../src/anim/cape";
 import { type CapeSheet, capeOf, type WornCape } from "../src/anim/capeSheet";
 import { Clearance } from "../src/anim/clearance";
-import type { Flesh } from "../src/anim/flesh";
 import type { V } from "../src/anim/ik";
 import { SKIN } from "../src/anim/pair";
 import { POSES } from "../src/anim/poses";
@@ -13,7 +11,6 @@ import { type ArenaDef, testArena } from "../src/content/arena";
 import { cityArena } from "../src/content/city";
 import { bodyScale, type FighterDef, heroes } from "../src/content/fighters";
 import { opponentDef, ROSTER } from "../src/content/ladder";
-import { chestDrum } from "../src/render/heroShapes";
 import { FighterAI } from "../src/sim/ai/fighterAI";
 import { NEUTRAL } from "../src/sim/input";
 import { Rng } from "../src/sim/rng";
@@ -37,15 +34,15 @@ const everyone = [
 ];
 
 /** One hero in their cape, against another: posed, kept clear and their cape laid as the game draws them. */
-async function wearing(who: FighterDef, foe: FighterDef, seed: number, flesh: Flesh = "skin") {
+async function wearing(who: FighterDef, foe: FighterDef, seed: number) {
 	const arena = testArena();
 	const sim = await Sim.create({ seed, arena, fighters: [who, foe] });
 	sims.push(sim);
 	const drawn = new DrawnPair(sim, arena);
 	const clearance = new Clearance(arena);
-	const cape = capeOf(who, flesh) as WornCape;
+	const cape = capeOf(who) as WornCape;
 	const place: CapePlace = { x: 0, y: 0, z: 0, yaw: 0, scale: bodyScale(who) };
-	const on = newCapeInputs(flesh);
+	const on = newCapeInputs();
 	const draw = () => {
 		drawn.pose();
 		const { pos, facing } = sim.fighters[0];
@@ -138,26 +135,6 @@ function within(p: V, on: Readonly<ReturnType<typeof newCapeInputs>>): number {
 	return Math.max(0, deep);
 }
 
-/** The back of a chest drawn as a drum, as `through` wants it: its corners and the middles of its edges. (It's drawn a little over its own joint.) */
-function backOf(chest: BufferGeometry): V[] {
-	const p = chest.getAttribute("position");
-	const index = chest.getIndex() as BufferAttribute;
-	const out: V[] = [];
-	for (let i = 0; i < index.count; i += 3) {
-		const corners = [0, 1, 2].map((k) => index.getX(i + k)) as [number, number, number];
-		for (const [a, b] of [0, 1, 2].flatMap((k) => [
-			[corners[k], corners[k]],
-			[corners[k], corners[(k + 1) % 3]],
-		]) as [number, number][])
-			out.push({
-				x: (p.getX(a) + p.getX(b)) / 2,
-				y: (p.getY(a) + p.getY(b)) / 2 + 0.04,
-				z: (p.getZ(a) + p.getZ(b)) / 2,
-			});
-	}
-	return out;
-}
-
 /** The bones of a trunk, whose back a cape lies on. */
 const TRUNK = ["pelvis", "spine", "chest"].map(boneAt);
 
@@ -223,20 +200,16 @@ function through(back: readonly V[], sheet: CapeSheet, joints: Readonly<Joints>,
 
 describe("a cape", () => {
 	it.each(everyone)("%s's lies on their back as it's drawn, and none of them comes through it", async (_, who, foe) => {
-		// (In either look: on the skin, or on the comic look's drum of a chest.)
-		for (const flesh of ["skin", "shapes"] as const) {
-			const { sim, cape, place, draw, joints } = await wearing(who, foe, 3, flesh);
-			const skin = new DrawnSkin(who);
-			const drum = backOf(chestDrum(who.look.bulk));
-			for (let t = 0; t < 4 / DT; t++) {
-				sim.step([NEUTRAL, NEUTRAL]);
-				sim.drainEvents();
-				draw();
-				if (t < 2 / DT || t % 40 !== 0) continue;
-				const back = flesh === "skin" ? skinOfBack(skin, joints) : drum;
-				expect(back.length).toBeGreaterThan(50);
-				expect(through(back, cape.sheet, joints, place), flesh).toBeLessThan(0);
-			}
+		const { sim, cape, place, draw, joints } = await wearing(who, foe, 3);
+		const skin = new DrawnSkin(who);
+		for (let t = 0; t < 4 / DT; t++) {
+			sim.step([NEUTRAL, NEUTRAL]);
+			sim.drainEvents();
+			draw();
+			if (t < 2 / DT || t % 40 !== 0) continue;
+			const back = skinOfBack(skin, joints);
+			expect(back.length).toBeGreaterThan(50);
+			expect(through(back, cape.sheet, joints, place)).toBeLessThan(0);
 		}
 	});
 

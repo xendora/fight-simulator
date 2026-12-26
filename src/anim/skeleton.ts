@@ -48,7 +48,7 @@ export interface Joints {
 	points: [V, V, V, V];
 	lowers: [Q, Q, Q, Q];
 	feet: [Q, Q];
-	/** Whether each hand opens (left, right). The comic look's don't, nor one with something in it: they're fists whatever a pose says. */
+	/** Whether each hand opens (left, right). One with something in it doesn't: it's a fist whatever a pose says. */
 	opens: [boolean, boolean];
 	/** What shape each hand is in, and how it's turned (left, right: see hands.ts). */
 	hands: [Hand, Hand];

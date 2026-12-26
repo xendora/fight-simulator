@@ -3,7 +3,7 @@ import * as THREE from "three/webgpu";
 import { BLOOD, type Blood, STAIN } from "../anim/blood";
 import type { Terrain } from "../anim/terrain";
 import { asFighter } from "./heroRig";
-import { look } from "./look";
+import { LOOK } from "./look";
 import { onRoad } from "./roads";
 
 /** A splash of blood as seen from above: a ragged blot with a few spots thrown off it. Drawn once. */
@@ -68,8 +68,8 @@ export class BloodView {
 
 	constructor(private readonly blood: Blood) {
 		this.group.name = "blood";
-		// Comic: flat red paint. Gritty: lit, dark, and wet (glossy), so it sits in the light like the rest.
-		const gore = look().blood;
+		// Lit, dark, and wet (glossy), so it sits in the light like the rest.
+		const gore = LOOK.blood;
 		const stain = {
 			color: gore.stain,
 			alphaMap: splatTexture(),
@@ -83,20 +83,16 @@ export class BloodView {
 		// over it, where it would cover what landed.)
 		this.drops = new THREE.InstancedMesh(
 			new THREE.SphereGeometry(1, 6, 5),
-			gore.lit
-				? asFighter(new THREE.MeshStandardNodeMaterial({ color: gore.drop, roughness: gore.roughness }))
-				: new THREE.MeshBasicMaterial({ color: gore.drop }),
+			asFighter(new THREE.MeshStandardNodeMaterial({ color: gore.drop, roughness: gore.roughness })),
 			BLOOD.maxDrops,
 		);
 		const flat = new THREE.PlaneGeometry(2, 2).rotateX(-Math.PI / 2);
 		flat.setAttribute("up", this.up);
-		const material = gore.lit
-			? new THREE.MeshStandardNodeMaterial({ ...stain, roughness: gore.roughness, metalness: 0 })
-			: new THREE.MeshBasicNodeMaterial(stain);
+		const material = new THREE.MeshStandardNodeMaterial({ ...stain, roughness: gore.roughness, metalness: 0 });
 		const over = varying(attribute<"float">("up", "float")).mul(onRoad(positionWorld.xz));
 		material.opacityNode = materialOpacity.mul(float(1).sub(over));
 		this.stains = new THREE.InstancedMesh(flat, material, BLOOD.maxStains);
-		this.stains.receiveShadow = gore.lit;
+		this.stains.receiveShadow = true;
 		this.stains.renderOrder = 2;
 		// (One of each is always drawn, out of sight, so their shaders are ready before the first blow.)
 		this.m.makeScale(0, 0, 0);

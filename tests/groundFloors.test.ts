@@ -8,7 +8,6 @@ import { FLOORS, floorTone } from "../src/render/buildingColours";
 import { Debris } from "../src/render/debris";
 import { floorUseTexture } from "../src/render/floorDamageNodes";
 import { FloorImpacts } from "../src/render/floorImpacts";
-import { useLook } from "../src/render/look";
 import { CEILINGS } from "../src/render/roomLight";
 import { streetColours } from "../src/render/streetPaint";
 import { type Destruction, INTACT } from "../src/sim/destruction";
@@ -47,7 +46,6 @@ describe("the ground storey's floors", () => {
 
 	it("are lit for as long as there's a ceiling over them, and again in the next fight", async () => {
 		standInCanvas();
-		useLook("gritty");
 		const fight = () => Sim.create({ arena: city, seed: 1 });
 		const n = DAMAGE_GRID.size;
 		const sheet = { data: new Uint8Array(n * n * 4), version: 0 };
@@ -89,7 +87,6 @@ describe("the ground storey's floors", () => {
 
 	it("are one tone on the street's sheet, whose pixels are too big for a board, and only their scuffs over it", () => {
 		standInCanvas();
-		useLook("gritty");
 		/** Everything filled with a plain colour, in order (pixels). */
 		const fills: { css: string; x: number; z: number; w: number; d: number }[] = [];
 		const make = document.createElement.bind(document) as unknown as () => { getContext: () => object };

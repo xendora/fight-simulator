@@ -1,5 +1,5 @@
 /**
- * What each building is painted, in the look in use: which of its palette's sheets it has, its colours, and what its rooms
+ * What each building is painted: which of its palette's sheets it has, its colours, and what its rooms
  * and their floors are done in.
  */
 
@@ -7,11 +7,11 @@ import * as THREE from "three/webgpu";
 import type { BuildingUse, StructureDef } from "../content/city";
 import { painted } from "../paint/easel";
 import type { Picture } from "../paint/picture";
-import { type Colors, GRITTY_PALETTES, PALETTES, type Palette, paintWalls, SHEETS, type Sheeted } from "../paint/walls";
-import { look, muted } from "./look";
+import { type Colors, PALETTES, type Palette, paintWalls, SHEETS, type Sheeted } from "../paint/walls";
+import { muted } from "./look";
 import { textureOf } from "./pictures";
 
-/** How each building is dressed (the gritty look): by name, or else by its palette and its name. */
+/** How each building is dressed: by name, or else by its palette and its name. */
 interface Dress {
 	/** Which of its palette's sheets. */
 	sheet: number;
@@ -24,7 +24,7 @@ interface Dress {
 	coping: number;
 	/** Its ground storey grooved, as a bank's or an old house's render is. */
 	rustic: boolean;
-	/** Steel: what it's painted, as the comic look has it (the gritty one mutes it). */
+	/** Steel: what it's painted (muted: see `coloursOf`). */
 	paint: number;
 }
 
@@ -72,52 +72,49 @@ export function sheeted(palette: Palette): Sheeted {
 	return palette === "steel" ? "stucco" : palette;
 }
 
-/** Is the look in use physically based (and so worn, with relief)? */
-export function pbr(): boolean {
-	return look().shading === "pbr";
-}
-
-/** A palette's colours, in the look in use. */
+/** A palette's colours. */
 export function paletteOf(palette: Sheeted): Colors {
-	return (pbr() ? GRITTY_PALETTES : PALETTES)[palette];
+	return PALETTES[palette];
 }
 
-/** A building's own colours, in the look in use: its palette's, or, if it's steel, what it's painted. */
+/** A building's own colours: its palette's, or, if it's steel, what it's painted. */
 export function coloursOf(structure: StructureDef): Colors {
 	if (structure.palette !== "steel") return paletteOf(structure.palette);
 	const paint = muted(dressOf(structure).paint);
 	return { wall: paint, trim: paint, roof: paint };
 }
 
-/** A colour of a room (plaster, floor, skirting), in the look in use: muted in the gritty one. */
+/** A colour of a room (plaster, floor, skirting), muted. */
 export function indoor(hex: number): number {
-	return pbr() ? new THREE.Color(muted(hex, 1.2)).multiplyScalar(0.82).getHex() : hex;
+	return new THREE.Color(muted(hex, 1.2)).multiplyScalar(0.82).getHex();
 }
 
 interface Sheets {
 	wall: THREE.Texture;
 	windows: THREE.Texture;
-	/** Their relief (in a physically based look). */
-	wallRelief: THREE.Texture | null;
-	windowsRelief: THREE.Texture | null;
+	/** Their relief. */
+	wallRelief: THREE.Texture;
+	windowsRelief: THREE.Texture;
 }
 
 const sheets = new Map<string, Sheets>();
 
-/** A palette's wall and its windows (worn: as one of its sheets is painted), made the first time they're asked for. */
+/** A palette's wall and its windows (as one of its sheets is painted), made the first time they're asked for. */
 export function sheetsFor(palette: Sheeted, variant = 0): Sheets {
-	const worn = pbr();
-	const key = worn ? `${palette}:${variant}` : palette;
+	const key = `${palette}:${variant}`;
 	const made = sheets.get(key);
 	if (made) return made;
-	const [wall, windows, wallRelief, windowsRelief] = painted(`walls ${key}`, () =>
-		paintWalls(palette, worn ? variant : null),
-	) as [Picture, Picture, Picture?, Picture?];
+	const [wall, windows, wallRelief, windowsRelief] = painted(`walls ${key}`, () => paintWalls(palette, variant)) as [
+		Picture,
+		Picture,
+		Picture,
+		Picture,
+	];
 	const both: Sheets = {
 		wall: textureOf(wall, { colours: true, repeats: true, anisotropy: 8 }),
 		windows: textureOf(windows, { colours: true, anisotropy: 8 }),
-		wallRelief: wallRelief ? textureOf(wallRelief, { repeats: true, anisotropy: 8 }) : null,
-		windowsRelief: windowsRelief ? textureOf(windowsRelief, { anisotropy: 8 }) : null,
+		wallRelief: textureOf(wallRelief, { repeats: true, anisotropy: 8 }),
+		windowsRelief: textureOf(windowsRelief, { anisotropy: 8 }),
 	};
 	sheets.set(key, both);
 	return both;
@@ -128,7 +125,7 @@ export function sheetsFor(palette: Sheeted, variant = 0): Sheets {
  * tiles, a chequer of tiles, bare concrete. Each is a grid of cells (this
  * big, metres), every one a shade between two colours, with a dark line
  * round it this wide (a share of the cell). Boards are laid staggered.
- * (Its colours are the look's: muted in the gritty one.)
+ * (Its colours are muted.)
  */
 interface Floor {
 	cell: [number, number];

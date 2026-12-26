@@ -22,7 +22,6 @@ import {
 import * as THREE from "three/webgpu";
 import { painted } from "../paint/easel";
 import { CELL, COLS, paintRubble, ROWS } from "../paint/rubble";
-import { look } from "./look";
 import { textureOf } from "./pictures";
 import { furnitureLit, MOST_BUILDINGS } from "./roomLight";
 import { changed } from "./uploads";
@@ -293,11 +292,8 @@ class Tinted extends THREE.MeshStandardNodeMaterial {
 /**
  * What rubble, loose bricks, debris and furniture are drawn in. Every mesh
  * drawn in it is dressed (`Dress`), which says what each instance is.
- * In the comic look, flat-shaded plain colour, as ever.
  */
 export function rubbleMaterial(): THREE.Material {
-	if (look().shading !== "pbr")
-		return new THREE.MeshStandardMaterial({ roughness: 0.95, metalness: 0, flatShading: true });
 	const { normal, detail } = rubbleAtlas();
 	const m = new Tinted({ roughness: 0.95, metalness: 0, flatShading: true });
 	m.name = "rubble";
@@ -360,30 +356,26 @@ export function rubbleMaterial(): THREE.Material {
 
 /**
  * What each instance of a mesh drawn in the rubble's material is made of,
- * how big it is, and its colour. (In the gritty look the colour is an
+ * how big it is, and its colour. (The colour is an
  * attribute of the material's own, not three.js's instance colour: a mesh
  * with instance colours casts its shadow with a shader program of its own.)
  */
 export class Dress {
 	private readonly stuff: THREE.InstancedBufferAttribute;
-	private readonly tint: THREE.InstancedBufferAttribute | null = null;
+	private readonly tint: THREE.InstancedBufferAttribute;
 
 	/** @param sparing nothing of it goes to the graphics card but what `send` says has changed (otherwise all of it, always) */
 	constructor(
-		private readonly mesh: THREE.InstancedMesh,
+		mesh: THREE.InstancedMesh,
 		private readonly sparing = false,
 	) {
 		const n = mesh.instanceMatrix.count;
 		this.stuff = new THREE.InstancedBufferAttribute(new Float32Array(n * 4), 4);
 		if (!sparing) this.stuff.setUsage(THREE.DynamicDrawUsage);
 		mesh.geometry.setAttribute("stuff", this.stuff);
-		if (look().shading === "pbr") {
-			this.tint = new THREE.InstancedBufferAttribute(new Float32Array(n * 3).fill(1), 3);
-			if (!sparing) this.tint.setUsage(THREE.DynamicDrawUsage);
-			mesh.geometry.setAttribute("tint", this.tint);
-		} else {
-			for (let i = 0; i < n; i++) mesh.setColorAt(i, WHITE);
-		}
+		this.tint = new THREE.InstancedBufferAttribute(new Float32Array(n * 3).fill(1), 3);
+		if (!sparing) this.tint.setUsage(THREE.DynamicDrawUsage);
+		mesh.geometry.setAttribute("tint", this.tint);
 	}
 
 	/**
@@ -402,11 +394,6 @@ export class Dress {
 
 	/** Instance `i`'s colour. */
 	paint(i: number, color: THREE.Color): void {
-		if (!this.tint) {
-			this.mesh.setColorAt(i, color);
-			if (this.mesh.instanceColor && !this.sparing) this.mesh.instanceColor.needsUpdate = true;
-			return;
-		}
 		const a = this.tint.array as Float32Array;
 		a[i * 3] = color.r;
 		a[i * 3 + 1] = color.g;
@@ -416,8 +403,6 @@ export class Dress {
 
 	/** So many instances, from this one on, have been painted or set since it was last drawn. */
 	send(from: number, count: number): void {
-		for (const a of [this.stuff, this.tint ?? this.mesh.instanceColor]) if (a) changed(a, from, count);
+		for (const a of [this.stuff, this.tint]) changed(a, from, count);
 	}
 }
-
-const WHITE = new THREE.Color(1, 1, 1);
