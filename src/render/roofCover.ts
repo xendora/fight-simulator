@@ -3,11 +3,11 @@ import * as THREE from "three/webgpu";
 import { WEATHER } from "./weather";
 
 /**
- * The top of a flat roof, in the gritty look: worked out in the buildings' own shader (see `facade`), by
+ * The top of a flat roof: worked out in the buildings' own shader (see `facade`), by
  * where a point is, so every roof is still the same program and what differs is in uniforms.
  */
 
-/** A roof (the gritty look): what's on it and how big (metres). */
+/** A roof: what's on it and how big (metres). */
 export const ROOF = {
 	/** The coping stones along its edge: how wide, how long each, and how deep its face is down the parapet. */
 	coping: 0.3,

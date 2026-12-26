@@ -17,8 +17,6 @@ export interface Quality {
 	shadowMap: number;
 	/** What's drawn into it: everything, or only what's big (see src/render/shadows.ts). There's always a shadow. */
 	shadows: "all" | "big";
-	/** Ink outlines round heroes, cars and props. */
-	outlines: boolean;
 	/** The share of rain's streaks drawn, when it rains (fewer, each a little stronger: see `Rain.setShare`). */
 	rain: number;
 	/** The share of the clouds of dust off a building that comes down (each puff is a good part of the picture: see `CLOUDS`). */
@@ -34,7 +32,6 @@ export const QUALITIES: Record<QualityName, Quality> = {
 		pixels: 1920 * 1080,
 		shadowMap: 1024,
 		shadows: "big",
-		outlines: false,
 		rain: 0.35,
 		dust: 0.4,
 	},
@@ -44,7 +41,6 @@ export const QUALITIES: Record<QualityName, Quality> = {
 		pixels: 2800 * 1575,
 		shadowMap: 1024,
 		shadows: "all",
-		outlines: true,
 		rain: 0.65,
 		dust: 0.7,
 	},
@@ -54,7 +50,6 @@ export const QUALITIES: Record<QualityName, Quality> = {
 		pixels: 3840 * 2160,
 		shadowMap: 2048,
 		shadows: "all",
-		outlines: true,
 		rain: 1,
 		dust: 1,
 	},
@@ -71,12 +66,15 @@ export const FEWEST_PIXELS = 300_000;
  * How many pixels to draw across for each of the page's own, on a screen that has `screen` of them: the setting's, or
  * fewer in a window so big that it'd come to more than the setting draws at all, or more in one so small that there'd be
  * next to nothing of it. (A 4K screen's page can be as many pixels as the screen: without that, medium drew just as many
- * there as high did, and low more than high does on most.)
+ * there as high did, and low more than high does on most.) `share`: only so much of that, but never fewer than low draws
+ * (see `Optimiser`).
  */
-export function pixelRatioFor(q: Quality, width: number, height: number, screen: number): number {
+export function pixelRatioFor(q: Quality, width: number, height: number, screen: number, share = 1): number {
 	const page = Math.max(1, width * height);
 	const wanted = Math.max(q.pixelRatio, Math.sqrt(FEWEST_PIXELS / page));
-	return Math.min(screen, wanted, Math.sqrt(q.pixels / page));
+	const all = Math.min(screen, wanted, Math.sqrt(q.pixels / page));
+	if (share >= 1) return all;
+	return Math.min(all, Math.max(all * share, pixelRatioFor(QUALITIES.low, width, height, screen)));
 }
 
 /** What the player picked: one of the settings, or leave it to the game. */

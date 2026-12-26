@@ -14,8 +14,7 @@ import { lidAt } from "../paint/insets";
  * (and the lit parts through their `emissiveMap`), and the colour of a thing
  * is the sheet's, not the material's: the painted metal's shader is still
  * one program however many colours it's in, and the drums lose their
- * separate bands. The comic look gets the same sheet drawn clean: flat
- * colours, no grime, no rust.
+ * separate bands.
  */
 
 /** A cell of the sheet, in pixels from its top left. */
@@ -70,39 +69,39 @@ export const CELLS = {
 	trestle: cell(1280, 896, 512, 70),
 } as const;
 
-/** Patches of one colour, sixteen to a row in `CELLS.swatches`: [gritty, comic]. */
+/** Patches of one colour, sixteen to a row in `CELLS.swatches`. */
 export const SWATCHES = {
-	darkPaint: ["#30353a", "#3b4048"],
-	galvanised: ["#8b8f8f", "#9aa0a6"],
-	black: ["#1c1d1e", "#24262a"],
-	housing: ["#24302a", "#2c3a30"],
-	drumRed: ["#8a2f22", "#c23a2b"],
-	white: ["#d8d4c8", "#f2f2ee"],
-	silver: ["#a9aba6", "#c8ccd0"],
-	hose: ["#151617", "#1d1e20"],
-	nozzleGreen: ["#2f7a3c", "#34c759"],
-	nozzleBlack: ["#202224", "#2a2c30"],
-	yellow: ["#c9a227", "#f2c21a"],
-	iron: ["#262422", "#33302c"],
-	hydrantRed: ["#9a3028", "#d0342c"],
-	cabinet: ["#b8b6ae", "#e9e7e0"],
-	steel: ["#6e7274", "#8a9096"],
-	brass: ["#8a7340", "#c9a14a"],
-	binGreen: ["#2f4a3a", "#2f5d43"],
-	nozzleRed: ["#a3322a", "#e0453a"],
-	nozzleBlue: ["#2d4f7a", "#3a6fb5"],
-	rubber: ["#121212", "#1a1a1a"],
-	bikeRed: ["#7d1f1a", "#d8302a"],
-	leather: ["#1d1a18", "#2b2522"],
-	chrome: ["#83878a", "#d3d9de"],
-	lens: ["#8f9087", "#f4f2e4"],
-	concrete: ["#97938a", "#d9d6cf"],
-	boxGreen: ["#55614f", "#6d8f6a"],
-	tailRed: ["#8f1712", "#ff3b30"],
-	scorched: ["#1b1815", "#2a2622"],
-	copper: ["#8a5232", "#d98a4e"],
-	cableBlue: ["#2b4a78", "#3a78d8"],
-	cableRed: ["#7a2420", "#e04a3a"],
+	darkPaint: "#30353a",
+	galvanised: "#8b8f8f",
+	black: "#1c1d1e",
+	housing: "#24302a",
+	drumRed: "#8a2f22",
+	white: "#d8d4c8",
+	silver: "#a9aba6",
+	hose: "#151617",
+	nozzleGreen: "#2f7a3c",
+	nozzleBlack: "#202224",
+	yellow: "#c9a227",
+	iron: "#262422",
+	hydrantRed: "#9a3028",
+	cabinet: "#b8b6ae",
+	steel: "#6e7274",
+	brass: "#8a7340",
+	binGreen: "#2f4a3a",
+	nozzleRed: "#a3322a",
+	nozzleBlue: "#2d4f7a",
+	rubber: "#121212",
+	bikeRed: "#7d1f1a",
+	leather: "#1d1a18",
+	chrome: "#83878a",
+	lens: "#8f9087",
+	concrete: "#97938a",
+	boxGreen: "#55614f",
+	tailRed: "#8f1712",
+	scorched: "#1b1815",
+	copper: "#8a5232",
+	cableBlue: "#2b4a78",
+	cableRed: "#7a2420",
 } as const;
 
 export type SwatchName = keyof typeof SWATCHES;
@@ -249,7 +248,7 @@ function worn(
 	y: number,
 	size: number,
 	color: string,
-	o: { wear?: number; gritty: boolean; width?: number; weight?: string; rotate?: number },
+	o: { wear?: number; width?: number; weight?: string; rotate?: number },
 ): void {
 	const c = scratch ?? document.createElement("canvas");
 	scratch = c;
@@ -267,7 +266,7 @@ function worn(
 	s.scale(fit, 1);
 	s.fillText(text, 0, 0);
 	s.restore();
-	if (o.gritty && (o.wear ?? 0.5) > 0) {
+	if ((o.wear ?? 0.5) > 0) {
 		// Stencil bridges, and the paint worn off in specks.
 		s.globalCompositeOperation = "destination-out";
 		for (let k = 0; k < 400 * (o.wear ?? 0.5); k++) {
@@ -279,13 +278,13 @@ function worn(
 	g.save();
 	g.translate(x, y);
 	if (o.rotate) g.rotate(o.rotate);
-	g.globalAlpha = o.gritty ? 0.88 : 1;
+	g.globalAlpha = 0.88;
 	g.drawImage(c, -256, -80);
 	g.restore();
 }
 
 /** A sticker or a flyer: a pale rectangle, some lines of print, torn and faded. */
-function flyer(g: G, x: number, y: number, w: number, h: number, paper: string, ink: string, gritty: boolean): void {
+function flyer(g: G, x: number, y: number, w: number, h: number, paper: string, ink: string): void {
 	g.save();
 	g.translate(x, y);
 	g.rotate(between(-0.12, 0.12));
@@ -294,38 +293,34 @@ function flyer(g: G, x: number, y: number, w: number, h: number, paper: string, 
 	g.fillRect(-w / 2 + w * 0.1, -h / 2 + h * 0.1, w * 0.8, h * 0.18);
 	for (let k = 0; k < 4; k++)
 		g.fillRect(-w / 2 + w * 0.12, -h / 2 + h * (0.4 + k * 0.13), w * between(0.4, 0.75), h * 0.05);
-	if (gritty) {
-		// Weathered: torn off at a corner, faded and dirty.
-		g.globalCompositeOperation = "destination-out";
-		g.beginPath();
-		g.moveTo(w / 2, h / 2);
-		g.lineTo(w / 2 - w * between(0.2, 0.5), h / 2);
-		g.lineTo(w / 2, h / 2 - h * between(0.2, 0.5));
-		g.fill();
-		g.globalCompositeOperation = "source-over";
-		g.globalAlpha = 0.25;
-		g.fillStyle = "#6a6458";
-		g.fillRect(-w / 2, -h / 2, w, h);
-	}
+	// Weathered: torn off at a corner, faded and dirty.
+	g.globalCompositeOperation = "destination-out";
+	g.beginPath();
+	g.moveTo(w / 2, h / 2);
+	g.lineTo(w / 2 - w * between(0.2, 0.5), h / 2);
+	g.lineTo(w / 2, h / 2 - h * between(0.2, 0.5));
+	g.fill();
+	g.globalCompositeOperation = "source-over";
+	g.globalAlpha = 0.25;
+	g.fillStyle = "#6a6458";
+	g.fillRect(-w / 2, -h / 2, w, h);
 	g.restore();
 }
 
 /** Wood: boards along the cell's width with grain, knots and checks; `boards` across its height. */
-function planks(g: G, w: number, h: number, boards: number, base: string, gritty: boolean): void {
+function planks(g: G, w: number, h: number, boards: number, base: string): void {
 	fill(g, base, 0, 0, w, h);
 	const bh = h / boards;
 	for (let b = 0; b < boards; b++) {
 		const y0 = b * bh;
 		// Each board its own shade.
-		g.fillStyle = gritty
-			? `rgba(${between(40, 80) | 0},${between(30, 60) | 0},${between(20, 40) | 0},${between(0.05, 0.25)})`
-			: `rgba(255,220,160,${between(0, 0.15)})`;
+		g.fillStyle = `rgba(${between(40, 80) | 0},${between(30, 60) | 0},${between(20, 40) | 0},${between(0.05, 0.25)})`;
 		g.fillRect(0, y0, w, bh);
 		// Grain: long wavering lines.
 		g.lineWidth = 1;
 		for (let k = 0; k < bh / 2.2; k++) {
 			const yy = y0 + rand() * bh;
-			g.strokeStyle = gritty ? `rgba(40,30,20,${between(0.08, 0.3)})` : `rgba(120,70,30,${between(0.15, 0.35)})`;
+			g.strokeStyle = `rgba(40,30,20,${between(0.08, 0.3)})`;
 			g.beginPath();
 			g.moveTo(0, yy);
 			const amp = between(0.5, 2.5);
@@ -338,48 +333,45 @@ function planks(g: G, w: number, h: number, boards: number, base: string, gritty
 		for (let k = 0; k < (rand() < 0.6 ? 1 : 0); k++) {
 			const kx = rand() * w;
 			const ky = y0 + bh * between(0.3, 0.7);
-			g.strokeStyle = gritty ? "rgba(40,28,18,0.35)" : "rgba(110,60,25,0.4)";
+			g.strokeStyle = "rgba(40,28,18,0.35)";
 			for (let r = 2; r < bh * 0.4; r += 2.5) {
 				g.beginPath();
 				g.ellipse(kx, ky, r * 2.2, r, 0, 0, Math.PI * 2);
 				g.stroke();
 			}
-			g.fillStyle = gritty ? "rgba(35,25,15,0.7)" : "rgba(100,55,20,0.7)";
+			g.fillStyle = "rgba(35,25,15,0.7)";
 			g.beginPath();
 			g.ellipse(kx, ky, 3, 2, 0, 0, Math.PI * 2);
 			g.fill();
 		}
 		// Checks: thin splits along the grain from the board's ends.
-		if (gritty)
-			for (let k = 0; k < 3; k++) {
-				const cy = y0 + rand() * bh;
-				const fromLeft = rand() < 0.5;
-				const len = between(20, w * 0.25);
-				g.strokeStyle = "rgba(20,14,10,0.55)";
-				g.lineWidth = between(0.8, 1.6);
-				g.beginPath();
-				g.moveTo(fromLeft ? 0 : w, cy);
-				g.lineTo(fromLeft ? len : w - len, cy + between(-2, 2));
-				g.stroke();
-			}
+		for (let k = 0; k < 3; k++) {
+			const cy = y0 + rand() * bh;
+			const fromLeft = rand() < 0.5;
+			const len = between(20, w * 0.25);
+			g.strokeStyle = "rgba(20,14,10,0.55)";
+			g.lineWidth = between(0.8, 1.6);
+			g.beginPath();
+			g.moveTo(fromLeft ? 0 : w, cy);
+			g.lineTo(fromLeft ? len : w - len, cy + between(-2, 2));
+			g.stroke();
+		}
 		// The gap between boards.
-		g.fillStyle = gritty ? "rgba(15,11,8,0.9)" : "rgba(90,50,20,0.9)";
+		g.fillStyle = "rgba(15,11,8,0.9)";
 		g.fillRect(0, y0, w, 2);
 	}
-	if (gritty) {
-		speckle(g, w, h, (w * h) / 40, 1.4, "rgba(255,240,220,1)", "rgba(20,15,10,1)", 0.08);
-	}
+	speckle(g, w, h, (w * h) / 40, 1.4, "rgba(255,240,220,1)", "rgba(20,15,10,1)", 0.08);
 }
 
 /** Nail heads in a row. */
-function nails(g: G, pts: [number, number][], gritty: boolean): void {
+function nails(g: G, pts: [number, number][]): void {
 	for (const [x, y] of pts) {
-		g.fillStyle = gritty ? "#3a3a36" : "#555";
+		g.fillStyle = "#3a3a36";
 		g.beginPath();
 		g.arc(x, y, 2.6, 0, Math.PI * 2);
 		g.fill();
-		if (gritty) blot(g, x, y + 4, 5, "rgb(90,45,20)", 0.4, 1.8);
-		g.fillStyle = gritty ? "#77756c" : "#999";
+		blot(g, x, y + 4, 5, "rgb(90,45,20)", 0.4, 1.8);
+		g.fillStyle = "#77756c";
 		g.beginPath();
 		g.arc(x - 0.7, y - 0.7, 1, 0, Math.PI * 2);
 		g.fill();
@@ -387,9 +379,9 @@ function nails(g: G, pts: [number, number][], gritty: boolean): void {
 }
 
 /** Painted metal, worn: the paint's colour with grain, scratches, chips to primer and bare steel, and rust. */
-function paintedPanel(g: G, w: number, h: number, paint: string, gritty: boolean, wear = 1): void {
+function paintedPanel(g: G, w: number, h: number, paint: string, wear = 1): void {
 	fill(g, paint, 0, 0, w, h);
-	if (!gritty) return;
+
 	speckle(g, w, h, (w * h) / 30, 1.2, "rgba(255,255,255,1)", "rgba(0,0,0,1)", 0.06);
 	// Faded in broad patches.
 	for (let k = 0; k < 6; k++) blot(g, rand() * w, rand() * h, between(30, 90), "rgb(200,195,185)", 0.06);
@@ -423,22 +415,22 @@ function edgeChips(g: G, w: number, h: number, under: string, count: number, sid
 }
 
 /** The drum's side: red paint, its label (a placard and a stencil) between the hoops, rust running from the rims. */
-function drumSide(g: G, c: Cell, gritty: boolean): void {
+function drumSide(g: G, c: Cell): void {
 	const { w, h } = c;
-	paintedPanel(g, w, h, gritty ? "#8a2f22" : "#c23a2b", gritty, 1.4);
+	paintedPanel(g, w, h, "#8a2f22", 1.4);
 	// A white stencil on one side and the hazard placard on the other (u runs once round the drum).
-	worn(g, "DIESEL", w * 0.25, h * 0.47, 46, gritty ? "#ddd8cc" : "#ffffff", { gritty, width: w * 0.36 });
-	worn(g, "UN 1202  •  200 L", w * 0.25, h * 0.6, 18, gritty ? "#d3cdbf" : "#ffffff", { gritty, width: w * 0.36 });
+	worn(g, "DIESEL", w * 0.25, h * 0.47, 46, "#ddd8cc", { width: w * 0.36 });
+	worn(g, "UN 1202  •  200 L", w * 0.25, h * 0.6, 18, "#d3cdbf", { width: w * 0.36 });
 	const px = w * 0.72;
 	const py = h * 0.5;
 	g.save();
 	g.translate(px, py);
 	g.rotate(Math.PI / 4);
-	fill(g, gritty ? "#d9d4c4" : "#ffffff", -34, -34, 68, 68);
-	fill(g, gritty ? "#b23a26" : "#e0302a", -30, -30, 60, 60);
+	fill(g, "#d9d4c4", -34, -34, 68, 68);
+	fill(g, "#b23a26", -30, -30, 60, 60);
 	g.restore();
 	// The flame and the class number.
-	g.fillStyle = gritty ? "#e8e1d0" : "#ffffff";
+	g.fillStyle = "#e8e1d0";
 	g.beginPath();
 	g.moveTo(px, py - 26);
 	g.quadraticCurveTo(px + 13, py - 8, px + 7, py + 2);
@@ -449,10 +441,10 @@ function drumSide(g: G, c: Cell, gritty: boolean): void {
 	g.textAlign = "center";
 	g.fillText("3", px, py + 28);
 	// A barcode sticker.
-	fill(g, gritty ? "#cfcabb" : "#ffffff", w * 0.53, h * 0.3, 40, 24);
+	fill(g, "#cfcabb", w * 0.53, h * 0.3, 40, 24);
 	g.fillStyle = "#222";
 	for (let k = 0; k < 14; k++) g.fillRect(w * 0.53 + 4 + k * 2.4, h * 0.3 + 4, rand() < 0.5 ? 1 : 1.8, 14);
-	if (!gritty) return;
+
 	// The rolling hoops scuffed bright (they're what it rolls on), rust running down from rims and hoops.
 	for (const y of [h * 0.33, h * 0.67]) {
 		g.fillStyle = "rgba(120,110,100,0.25)";
@@ -466,10 +458,10 @@ function drumSide(g: G, c: Cell, gritty: boolean): void {
 }
 
 /** The drum's lid: the rim, two bungs' worth of grime, rust pooled where rain stands. */
-function drumTop(g: G, c: Cell, gritty: boolean): void {
+function drumTop(g: G, c: Cell): void {
 	const { w, h } = c;
-	paintedPanel(g, w, h, gritty ? "#842d21" : "#c23a2b", gritty, 1.6);
-	if (!gritty) return;
+	paintedPanel(g, w, h, "#842d21", 1.6);
+
 	// Water stands on a lid: rings of rust and dirt round where it pooled.
 	for (let k = 0; k < 4; k++)
 		blot(g, w * between(0.3, 0.7), h * between(0.3, 0.7), between(25, 60), "rgb(90,45,22)", 0.35);
@@ -482,9 +474,9 @@ function drumTop(g: G, c: Cell, gritty: boolean): void {
 }
 
 /** A litter bin's body: green, with LITTER in gold, the council's crest, stickers, a tag, scuffs. */
-function binBody(g: G, c: Cell, gritty: boolean): void {
+function binBody(g: G, c: Cell): void {
 	const { w, h } = c;
-	paintedPanel(g, w, h, gritty ? "#2f4a3a" : "#2f5d43", gritty, 0.8);
+	paintedPanel(g, w, h, "#2f4a3a", 0.8);
 	// Vertical flutes catch the light: lighter and darker stripes.
 	for (let x = 0; x < w; x += 16) {
 		g.fillStyle = "rgba(255,255,255,0.05)";
@@ -493,11 +485,11 @@ function binBody(g: G, c: Cell, gritty: boolean): void {
 		g.fillRect(x + 11, 0, 3, h);
 	}
 	for (const u of [0.25, 0.75]) {
-		worn(g, "LITTER", w * u, h * 0.32, 40, gritty ? "#c8a64e" : "#f2c21a", { gritty, wear: 0.25, width: w * 0.3 });
+		worn(g, "LITTER", w * u, h * 0.32, 40, "#c8a64e", { wear: 0.25, width: w * 0.3 });
 		// The crest: a shield.
 		const cx = w * u;
 		const cy = h * 0.58;
-		g.fillStyle = gritty ? "#b89a4a" : "#f2c21a";
+		g.fillStyle = "#b89a4a";
 		g.beginPath();
 		g.moveTo(cx - 16, cy - 18);
 		g.lineTo(cx + 16, cy - 18);
@@ -505,14 +497,14 @@ function binBody(g: G, c: Cell, gritty: boolean): void {
 		g.quadraticCurveTo(cx, cy + 22, cx - 16, cy + 2);
 		g.closePath();
 		g.fill();
-		g.fillStyle = gritty ? "#7a2a22" : "#c0392b";
+		g.fillStyle = "#7a2a22";
 		g.fillRect(cx - 12, cy - 14, 24, 8);
 	}
 	// Stickers.
-	flyer(g, w * 0.5, h * 0.45, 34, 26, gritty ? "#cfc9b6" : "#ffffff", "#2a5fa0", gritty);
-	flyer(g, w * 0.06, h * 0.7, 22, 22, gritty ? "#c64b3a" : "#ff5a4a", "#f0f0f0", gritty);
-	flyer(g, w * 0.9, h * 0.5, 28, 18, gritty ? "#d8cc5a" : "#ffe24a", "#222", gritty);
-	if (!gritty) return;
+	flyer(g, w * 0.5, h * 0.45, 34, 26, "#cfc9b6", "#2a5fa0");
+	flyer(g, w * 0.06, h * 0.7, 22, 22, "#c64b3a", "#f0f0f0");
+	flyer(g, w * 0.9, h * 0.5, 28, 18, "#d8cc5a", "#222");
+
 	// A tag, sprayed.
 	g.save();
 	g.strokeStyle = "rgba(225,225,235,0.75)";
@@ -536,35 +528,35 @@ function binBody(g: G, c: Cell, gritty: boolean): void {
 }
 
 /** The bin's rim with its openings (dark), and its domed lid. */
-function binRing(g: G, c: Cell, gritty: boolean): void {
+function binRing(g: G, c: Cell): void {
 	const { w, h } = c;
-	paintedPanel(g, w, h, gritty ? "#2c4637" : "#2f5d43", gritty, 0.6);
+	paintedPanel(g, w, h, "#2c4637", 0.6);
 	// A gold line round its foot.
-	fill(g, gritty ? "#a88d45" : "#f2c21a", 0, h * 0.9, w, h * 0.05);
+	fill(g, "#a88d45", 0, h * 0.9, w, h * 0.05);
 	// The openings: four dark mouths round the rim (u runs once round).
 	for (let k = 0; k < 4; k++) {
 		const x = (k + 0.5) * (w / 4);
 		fill(g, "#060606", x - w * 0.09, h * 0.18, w * 0.18, h * 0.64);
-		if (gritty) blot(g, x, h * 0.85, 14, "rgb(60,50,35)", 0.5, 0.4);
+		blot(g, x, h * 0.85, 14, "rgb(60,50,35)", 0.5, 0.4);
 	}
 }
 
-function binLid(g: G, c: Cell, gritty: boolean): void {
+function binLid(g: G, c: Cell): void {
 	const { w, h } = c;
-	paintedPanel(g, w, h, gritty ? "#2a4335" : "#2f5d43", gritty, 0.8);
-	if (!gritty) return;
+	paintedPanel(g, w, h, "#2a4335", 0.8);
+
 	// Bird droppings and the dust of a dry week.
 	for (let k = 0; k < 6; k++) blot(g, rand() * w, rand() * h, between(2, 5), "rgb(220,215,200)", 0.8);
 	speckle(g, w, h, 600, 1.4, "rgba(150,140,120,1)", "rgba(10,10,10,1)", 0.3);
 }
 
 /** A hydrant's body: red, flaking to old yellow under it, rust at the foot, a reflective band. */
-function hydrantBody(g: G, c: Cell, gritty: boolean): void {
+function hydrantBody(g: G, c: Cell): void {
 	const { w, h } = c;
-	paintedPanel(g, w, h, gritty ? "#9a3028" : "#d0342c", gritty, 1.2);
+	paintedPanel(g, w, h, "#9a3028", 1.2);
 	// A reflective collar near the top.
-	fill(g, gritty ? "#cfcac0" : "#ffffff", 0, h * 0.12, w, h * 0.08);
-	if (!gritty) return;
+	fill(g, "#cfcac0", 0, h * 0.12, w, h * 0.08);
+
 	// Painted over many times: older coats, yellow and silver, show through the flaking.
 	for (let k = 0; k < 30; k++)
 		chip(g, rand() * w, rand() * h, between(2, 7), rand() < 0.5 ? "#a38a3a" : "#8f8f88", "rgb(70,30,18)");
@@ -574,16 +566,16 @@ function hydrantBody(g: G, c: Cell, gritty: boolean): void {
 	blot(g, w * 0.3, h * 0.92, 30, "rgb(70,60,30)", 0.35, 0.4);
 }
 
-function hydrantCap(g: G, c: Cell, gritty: boolean): void {
+function hydrantCap(g: G, c: Cell): void {
 	const { w, h } = c;
-	paintedPanel(g, w, h, gritty ? "#aaa79e" : "#e8e8e8", gritty, 1.6);
-	if (!gritty) return;
+	paintedPanel(g, w, h, "#aaa79e", 1.6);
+
 	for (let k = 0; k < 20; k++) chip(g, rand() * w, rand() * h, between(1.5, 5), "#8a3a2c", "rgb(70,30,18)");
 	speckle(g, w, h, 500, 1.2, "rgba(255,255,255,1)", "rgba(40,30,20,1)", 0.2);
 }
 
 /** What lights: the signals' three lenses, each as it is lit (the material says which of them are) and a pump's price display. */
-function lit(g: G, c: Cell, gritty: boolean): void {
+function lit(g: G, c: Cell): void {
 	const { w, h } = c;
 	fill(g, "#050505", 0, 0, w, h);
 	const lens = (x: number, color: string) => {
@@ -601,52 +593,50 @@ function lit(g: G, c: Cell, gritty: boolean): void {
 			g.stroke();
 		}
 	};
-	lens(32, gritty ? "#ff2a1a" : "#ff3b30");
+	lens(32, "#ff2a1a");
 	lens(96, "#ffb02e");
 	lens(160, "#34c759");
 	// The price display: amber segments on black.
 	fill(g, "#0b0b0a", 0, 64, w, 64);
-	g.fillStyle = gritty ? "#ffb347" : "#ffd27a";
+	g.fillStyle = "#ffb347";
 	g.font = "bold 30px monospace";
 	g.textBaseline = "middle";
 	g.textAlign = "left";
 	g.fillText("1.58", 14, 84);
 	g.font = "bold 18px monospace";
 	g.fillText("€/L", 100, 86);
-	g.fillStyle = gritty ? "#9fe8ff" : "#c6f2ff";
+	g.fillStyle = "#9fe8ff";
 	g.font = "bold 22px monospace";
 	g.fillText("00.00", 150, 84);
 	g.fillStyle = "#3a3a36";
 	g.fillRect(0, 108, w, 20);
-	g.fillStyle = gritty ? "#e8e0c0" : "#ffffff";
+	g.fillStyle = "#e8e0c0";
 	g.font = "bold 14px sans-serif";
 	g.fillText("UNLEADED 95   DIESEL", 12, 118);
 }
 
 /** A concrete road barrier's face: cast concrete, chipped along its arrises, red and white reflective strips, scuffs and grime. */
-function barrierSide(g: G, c: Cell, gritty: boolean): void {
+function barrierSide(g: G, c: Cell): void {
 	const { w, h } = c;
-	fill(g, gritty ? "#b4b0a6" : "#d9d6cf", 0, 0, w, h);
+	fill(g, "#b4b0a6", 0, 0, w, h);
 	// Where the barrier's faces meet (v up from its foot): the toe, the slope's break and the top.
 	const at = (v: number) => h * (1 - v);
 	const lines = [at(0.095), at(0.298), at(0.976)];
-	if (gritty) {
-		// Cast: pours and lift lines, the shutter's marks, pits.
-		for (let k = 0; k < 10; k++) blot(g, rand() * w, rand() * h, between(40, 120), "rgb(150,145,135)", 0.15, 0.4);
-		g.strokeStyle = "rgba(90,85,78,0.25)";
-		g.lineWidth = 1;
-		for (const x of [w * 0.33, w * 0.67]) {
-			g.beginPath();
-			g.moveTo(x, 0);
-			g.lineTo(x + between(-3, 3), h);
-			g.stroke();
-		}
-		speckle(g, w, h, 9000, 1.6, "rgba(235,230,220,1)", "rgba(60,58,54,1)", 0.25);
+	// Cast: pours and lift lines, the shutter's marks, pits.
+	for (let k = 0; k < 10; k++) blot(g, rand() * w, rand() * h, between(40, 120), "rgb(150,145,135)", 0.15, 0.4);
+	g.strokeStyle = "rgba(90,85,78,0.25)";
+	g.lineWidth = 1;
+	for (const x of [w * 0.33, w * 0.67]) {
+		g.beginPath();
+		g.moveTo(x, 0);
+		g.lineTo(x + between(-3, 3), h);
+		g.stroke();
 	}
+	speckle(g, w, h, 9000, 1.6, "rgba(235,230,220,1)", "rgba(60,58,54,1)", 0.25);
 	// A reflective strip along the steep upper face: red and white blocks.
 	const sy = at(0.68);
 	for (let k = 0; k < 12; k++) {
-		fill(g, k % 2 ? (gritty ? "#d8d6cf" : "#ffffff") : gritty ? "#a8251c" : "#e0302a", (k * w) / 12, sy, w / 12, 22);
+		fill(g, k % 2 ? "#d8d6cf" : "#a8251c", (k * w) / 12, sy, w / 12, 22);
 	}
 	// The ends painted in red and white stripes, slanting.
 	g.save();
@@ -656,7 +646,7 @@ function barrierSide(g: G, c: Cell, gritty: boolean): void {
 		g.rect(side ? w - 70 : 0, at(0.95), 70, at(0.36) - at(0.95));
 		g.clip();
 		for (let k = -6; k < 12; k++) {
-			g.fillStyle = k % 2 ? (gritty ? "#d4d0c6" : "#ffffff") : gritty ? "#a3281f" : "#e0302a";
+			g.fillStyle = k % 2 ? "#d4d0c6" : "#a3281f";
 			g.beginPath();
 			const x0 = (side ? w - 70 : 0) + k * 22;
 			g.moveTo(x0, at(0.95));
@@ -669,13 +659,11 @@ function barrierSide(g: G, c: Cell, gritty: boolean): void {
 	}
 	g.restore();
 	// Its number, sprayed through a stencil.
-	worn(g, "B-14", w * 0.5, at(0.5), 40, gritty ? "#2b2a28" : "#333", { gritty, width: 120, wear: 0.4 });
-	worn(g, "HIGHWAYS", w * 0.5, at(0.4), 18, gritty ? "#2b2a28" : "#333", { gritty, width: 120, wear: 0.4 });
-	if (!gritty) return;
-	if (gritty) {
-		// Overspray round the number.
-		blot(g, w * 0.5, at(0.46), 70, "rgb(40,40,40)", 0.12, 0.6);
-	}
+	worn(g, "B-14", w * 0.5, at(0.5), 40, "#2b2a28", { width: 120, wear: 0.4 });
+	worn(g, "HIGHWAYS", w * 0.5, at(0.4), 18, "#2b2a28", { width: 120, wear: 0.4 });
+
+	// Overspray round the number.
+	blot(g, w * 0.5, at(0.46), 70, "rgb(40,40,40)", 0.12, 0.6);
 	// Chipped along the arrises (the edges where the faces meet, and its ends): bright broken aggregate.
 	edgeChips(g, w, h, "#d6d2c8", 40, "y", lines);
 	edgeChips(g, w, h, "#d6d2c8", 14, "x", [0, w]);
@@ -708,10 +696,10 @@ function barrierSide(g: G, c: Cell, gritty: boolean): void {
 	for (let k = 0; k < 14; k++) blot(g, rand() * w, at(between(0, 0.05)), between(6, 16), "rgb(60,75,35)", 0.35, 0.5);
 }
 
-function barrierEnd(g: G, c: Cell, gritty: boolean): void {
+function barrierEnd(g: G, c: Cell): void {
 	const { w, h } = c;
-	fill(g, gritty ? "#ada99f" : "#d9d6cf", 0, 0, w, h);
-	if (!gritty) return;
+	fill(g, "#ada99f", 0, 0, w, h);
+
 	speckle(g, w, h, 2500, 1.6, "rgba(235,230,220,1)", "rgba(60,58,54,1)", 0.25);
 	// The steel of the joint pin's loops, rusting, and the edges knocked off.
 	rustRun(g, w * 0.5, h * 0.2, 80, 6, 0.6);
@@ -720,10 +708,10 @@ function barrierEnd(g: G, c: Cell, gritty: boolean): void {
 	grimeUp(g, w, h, h * 0.35, "rgb(55,52,40)", 0.75);
 }
 
-function barrierTop(g: G, c: Cell, gritty: boolean): void {
+function barrierTop(g: G, c: Cell): void {
 	const { w, h } = c;
-	fill(g, gritty ? "#b8b4aa" : "#e2dfd8", 0, 0, w, h);
-	if (!gritty) return;
+	fill(g, "#b8b4aa", 0, 0, w, h);
+
 	speckle(g, w, h, 2500, 1.6, "rgba(235,230,220,1)", "rgba(60,58,54,1)", 0.3);
 	// The two lifting eyes, and the dirt the rain leaves on top.
 	for (const x of [w * 0.25, w * 0.75]) {
@@ -736,16 +724,15 @@ function barrierTop(g: G, c: Cell, gritty: boolean): void {
 }
 
 /** A pump's front: the cabinet's enamel, the brand panel, the display's bezel, the product buttons, the warning labels. */
-function pumpFront(g: G, c: Cell, gritty: boolean, side: boolean): void {
+function pumpFront(g: G, c: Cell, side: boolean): void {
 	const { w, h } = c;
-	paintedPanel(g, w, h, gritty ? "#b8b6ae" : "#e9e7e0", gritty, 0.5);
+	paintedPanel(g, w, h, "#b8b6ae", 0.5);
 	// The brand's band of colour across the top, and down the corners.
-	fill(g, gritty ? "#a12a20" : "#d8352a", 0, 0, w, h * 0.12);
-	fill(g, gritty ? "#a12a20" : "#d8352a", 0, 0, w * 0.06, h);
-	fill(g, gritty ? "#a12a20" : "#d8352a", w * 0.94, 0, w * 0.06, h);
-	fill(g, gritty ? "#c9a227" : "#f2c21a", 0, h * 0.12, w, h * 0.02);
-	worn(g, side ? "FUEL" : "PETROL", w / 2, h * 0.06, 38, gritty ? "#eae4d4" : "#ffffff", {
-		gritty,
+	fill(g, "#a12a20", 0, 0, w, h * 0.12);
+	fill(g, "#a12a20", 0, 0, w * 0.06, h);
+	fill(g, "#a12a20", w * 0.94, 0, w * 0.06, h);
+	fill(g, "#c9a227", 0, h * 0.12, w, h * 0.02);
+	worn(g, side ? "FUEL" : "PETROL", w / 2, h * 0.06, 38, "#eae4d4", {
 		wear: 0.1,
 		width: w * 0.8,
 	});
@@ -754,9 +741,9 @@ function pumpFront(g: G, c: Cell, gritty: boolean, side: boolean): void {
 		fill(g, "#1a1b1c", w * 0.12, h * 0.18, w * 0.76, h * 0.2);
 		// Product buttons, a card reader and its keypad.
 		const products: [string, string][] = [
-			["95", gritty ? "#2f7a3c" : "#34c759"],
-			["98", gritty ? "#2d4f7a" : "#3a6fb5"],
-			["D", gritty ? "#202224" : "#2a2c30"],
+			["95", "#2f7a3c"],
+			["98", "#2d4f7a"],
+			["D", "#202224"],
 		];
 		products.forEach(([label, color], k) => {
 			const x = w * (0.2 + k * 0.3);
@@ -772,17 +759,17 @@ function pumpFront(g: G, c: Cell, gritty: boolean, side: boolean): void {
 			for (let k = 0; k < 4; k++) fill(g, "#8c8f92", w * 0.33 + k * 23, h * 0.535 + r * 14, 16, 10);
 	} else {
 		// The side: the hose's number and the litres.
-		worn(g, "2", w / 2, h * 0.3, 90, gritty ? "#2a2b2d" : "#333", { gritty, wear: 0.1 });
+		worn(g, "2", w / 2, h * 0.3, 90, "#2a2b2d", { wear: 0.1 });
 	}
 	// Warning labels: no smoking, no phones, engine off.
 	for (let k = 0; k < 3; k++) {
 		const x = w * (0.22 + k * 0.28);
 		const y = h * 0.72;
-		g.fillStyle = gritty ? "#e8e4d8" : "#ffffff";
+		g.fillStyle = "#e8e4d8";
 		g.beginPath();
 		g.arc(x, y, 18, 0, Math.PI * 2);
 		g.fill();
-		g.strokeStyle = gritty ? "#b0281f" : "#e0302a";
+		g.strokeStyle = "#b0281f";
 		g.lineWidth = 4;
 		g.beginPath();
 		g.arc(x, y, 15, 0, Math.PI * 2);
@@ -791,31 +778,30 @@ function pumpFront(g: G, c: Cell, gritty: boolean, side: boolean): void {
 		g.stroke();
 		fill(g, "#222", x - 7, y - 3, 12, 4);
 	}
-	worn(g, "SWITCH OFF ENGINE", w / 2, h * 0.8, 16, gritty ? "#2a2b2d" : "#333", { gritty, wear: 0.1, width: w * 0.8 });
+	worn(g, "SWITCH OFF ENGINE", w / 2, h * 0.8, 16, "#2a2b2d", { wear: 0.1, width: w * 0.8 });
 	// The kick plate at the foot.
-	fill(g, gritty ? "#6e7274" : "#8a9096", 0, h * 0.9, w, h * 0.1);
-	if (!gritty) return;
+	fill(g, "#6e7274", 0, h * 0.9, w, h * 0.1);
+
 	for (let k = 0; k < 12; k++) blot(g, rand() * w, h * between(0.88, 1), between(6, 18), "rgb(20,20,20)", 0.5, 0.6);
 	// Fuel spilt down the front from the nozzle, dirt from hands round the buttons.
 	for (let k = 0; k < 3; k++) rustRun(g, w * between(0.1, 0.9), h * between(0.3, 0.6), between(40, 120), 4, 0.3);
 	grimeUp(g, w, h, h * 0.3, "rgb(40,38,32)", 0.55);
 }
 
-function pumpHead(g: G, c: Cell, gritty: boolean): void {
+function pumpHead(g: G, c: Cell): void {
 	const { w, h } = c;
-	fill(g, gritty ? "#a12a20" : "#d8352a", 0, 0, w, h);
-	fill(g, gritty ? "#c9a227" : "#f2c21a", 0, h * 0.78, w, h * 0.08);
-	for (const u of [0.25, 0.75])
-		worn(g, "FUEL", w * u, h * 0.42, 44, gritty ? "#eee8d8" : "#ffffff", { gritty, wear: 0.1 });
-	if (gritty) speckle(g, w, h, 1500, 1.2, "rgba(255,255,255,1)", "rgba(0,0,0,1)", 0.08);
+	fill(g, "#a12a20", 0, 0, w, h);
+	fill(g, "#c9a227", 0, h * 0.78, w, h * 0.08);
+	for (const u of [0.25, 0.75]) worn(g, "FUEL", w * u, h * 0.42, 44, "#eee8d8", { wear: 0.1 });
+	speckle(g, w, h, 1500, 1.2, "rgba(255,255,255,1)", "rgba(0,0,0,1)", 0.08);
 }
 
 /** The concrete a pump stands on: a yellow and black edge, oil stains. */
-function plinth(g: G, c: Cell, gritty: boolean): void {
+function plinth(g: G, c: Cell): void {
 	const { w, h } = c;
-	fill(g, gritty ? "#a9a59b" : "#d9d6cf", 0, 0, w, h);
+	fill(g, "#a9a59b", 0, 0, w, h);
 	for (let k = -2; k < w / 16 + 2; k++) {
-		g.fillStyle = k % 2 ? (gritty ? "#c9a227" : "#f2c21a") : "#1c1c1c";
+		g.fillStyle = k % 2 ? "#c9a227" : "#1c1c1c";
 		g.beginPath();
 		g.moveTo(k * 16, h * 0.15);
 		g.lineTo(k * 16 + 16, h * 0.15);
@@ -823,21 +809,19 @@ function plinth(g: G, c: Cell, gritty: boolean): void {
 		g.lineTo(k * 16 - 14, h * 0.55);
 		g.fill();
 	}
-	if (!gritty) return;
+
 	speckle(g, w, h, 3000, 1.5, "rgba(235,230,220,1)", "rgba(60,58,54,1)", 0.3);
 	for (let k = 0; k < 40; k++) chip(g, rand() * w, h * between(0.1, 0.6), between(1.5, 4), "#a9a59b");
 	for (let k = 0; k < 6; k++) blot(g, rand() * w, h * between(0.5, 1), between(10, 30), "rgb(25,22,18)", 0.5);
 }
 
 /** The lower part of a post: paint, a band of stickers and flyers at eye level, rust and dirt at the foot. */
-function pole(g: G, c: Cell, gritty: boolean): void {
+function pole(g: G, c: Cell): void {
 	const { w, h } = c;
-	paintedPanel(g, w, h, gritty ? "#30353a" : "#3b4048", gritty, 1.2);
+	paintedPanel(g, w, h, "#30353a", 1.2);
 	// Flyers taped and stapled on, layer over layer (v up: the cell's bottom is the foot).
 	const at = (m: number) => h * (1 - m / 2.6);
-	const papers = gritty
-		? ["#d8d2c0", "#c9b85a", "#c45a48", "#e2dccb", "#9fb7c9", "#d7cfa0"]
-		: ["#ffffff", "#ffe24a", "#ff6a5a", "#ffffff", "#9fd2ff", "#fff3a0"];
+	const papers = ["#d8d2c0", "#c9b85a", "#c45a48", "#e2dccb", "#9fb7c9", "#d7cfa0"];
 	for (let k = 0; k < 9; k++)
 		flyer(
 			g,
@@ -847,7 +831,6 @@ function pole(g: G, c: Cell, gritty: boolean): void {
 			between(40, 80),
 			papers[k % papers.length] as string,
 			k % 3 ? "#222" : "#a02a20",
-			gritty,
 		);
 	// Stickers, small and round and bright.
 	for (let k = 0; k < 12; k++) {
@@ -860,34 +843,28 @@ function pole(g: G, c: Cell, gritty: boolean): void {
 		g.fill();
 	}
 	// Tape and staples left from flyers torn down.
-	if (gritty) {
-		for (let k = 0; k < 8; k++) fill(g, "rgba(200,190,160,0.5)", rand() * w, at(between(1, 2)), 14, 4);
-		for (let k = 0; k < 30; k++) fill(g, "#9a9890", rand() * w, at(between(0.9, 2.1)), 3, 1);
-		grimeUp(g, w, h, h * 0.25, "rgb(60,40,25)", 0.6);
-		for (let k = 0; k < 10; k++) rustRun(g, rand() * w, at(between(0.2, 0.6)), between(20, 50), 3, 0.5);
-		for (let k = 0; k < 8; k++) blot(g, rand() * w, at(between(0, 0.3)), between(8, 22), "rgb(95,45,22)", 0.5);
-	}
+	for (let k = 0; k < 8; k++) fill(g, "rgba(200,190,160,0.5)", rand() * w, at(between(1, 2)), 14, 4);
+	for (let k = 0; k < 30; k++) fill(g, "#9a9890", rand() * w, at(between(0.9, 2.1)), 3, 1);
+	grimeUp(g, w, h, h * 0.25, "rgb(60,40,25)", 0.6);
+	for (let k = 0; k < 10; k++) rustRun(g, rand() * w, at(between(0.2, 0.6)), between(20, 50), 3, 0.5);
+	for (let k = 0; k < 8; k++) blot(g, rand() * w, at(between(0, 0.3)), between(8, 22), "rgb(95,45,22)", 0.5);
 }
 
 /** A lamp post's base: the access door, its bolts, and rust at the ground. */
-function lampBase(g: G, c: Cell, gritty: boolean): void {
+function lampBase(g: G, c: Cell): void {
 	const { w, h } = c;
-	paintedPanel(g, w, h, gritty ? "#30353a" : "#3b4048", gritty, 1.5);
+	paintedPanel(g, w, h, "#30353a", 1.5);
 	// The door (once round the base: u 0.4 to 0.6).
 	g.strokeStyle = "rgba(0,0,0,0.8)";
 	g.lineWidth = 2;
 	g.strokeRect(w * 0.42, h * 0.2, w * 0.16, h * 0.55);
 	fill(g, "rgba(255,255,255,0.08)", w * 0.42 + 2, h * 0.2 + 2, w * 0.16 - 4, 3);
-	nails(
-		g,
-		[
-			[w * 0.5, h * 0.27],
-			[w * 0.5, h * 0.68],
-		],
-		gritty,
-	);
-	worn(g, "L27", w * 0.5, h * 0.12, 14, gritty ? "#c9c3b2" : "#ffffff", { gritty, wear: 0.3 });
-	if (!gritty) return;
+	nails(g, [
+		[w * 0.5, h * 0.27],
+		[w * 0.5, h * 0.68],
+	]);
+	worn(g, "L27", w * 0.5, h * 0.12, 14, "#c9c3b2", { wear: 0.3 });
+
 	grimeUp(g, w, h, h * 0.6, "rgb(60,40,25)", 0.7);
 	for (let k = 0; k < 10; k++) rustRun(g, rand() * w, h * between(0.1, 0.5), between(10, 40), 3, 0.5);
 	// Kicked and pissed on.
@@ -895,38 +872,36 @@ function lampBase(g: G, c: Cell, gritty: boolean): void {
 }
 
 /** The pedestrian crossing's button box: yellow, its sign and button. */
-function button(g: G, c: Cell, gritty: boolean): void {
+function button(g: G, c: Cell): void {
 	const { w, h } = c;
-	paintedPanel(g, w, h, gritty ? "#c9a227" : "#f2c21a", gritty, 0.5);
+	paintedPanel(g, w, h, "#c9a227", 0.5);
 	fill(g, "#1a1a1a", w * 0.2, h * 0.15, w * 0.6, h * 0.3);
-	worn(g, "WAIT", w / 2, h * 0.3, 18, gritty ? "#e8c070" : "#ffd27a", { gritty, wear: 0.1 });
-	g.fillStyle = gritty ? "#cfcac0" : "#ffffff";
+	worn(g, "WAIT", w / 2, h * 0.3, 18, "#e8c070", { wear: 0.1 });
+	g.fillStyle = "#cfcac0";
 	g.beginPath();
 	g.arc(w / 2, h * 0.65, 14, 0, Math.PI * 2);
 	g.fill();
-	worn(g, "PUSH BUTTON", w / 2, h * 0.88, 11, "#222", { gritty, wear: 0.1 });
-	if (gritty) for (let k = 0; k < 6; k++) blot(g, w / 2 + between(-10, 10), h * 0.65, 10, "rgb(40,35,25)", 0.25);
+	worn(g, "PUSH BUTTON", w / 2, h * 0.88, 11, "#222", { wear: 0.1 });
+	for (let k = 0; k < 6; k++) blot(g, w / 2 + between(-10, 10), h * 0.65, 10, "rgb(40,35,25)", 0.25);
 }
 
 /** A signal's backboard: black with a white reflective border. */
-function backplate(g: G, c: Cell, gritty: boolean): void {
+function backplate(g: G, c: Cell): void {
 	const { w, h } = c;
-	fill(g, gritty ? "#d8d4c8" : "#ffffff", 0, 0, w, h);
-	fill(g, gritty ? "#1a1b1c" : "#202226", 8, 8, w - 16, h - 16);
-	if (gritty) {
-		speckle(g, w, h, 300, 1.2, "rgba(255,255,255,1)", "rgba(0,0,0,1)", 0.15);
-		for (let k = 0; k < 4; k++) rustRun(g, rand() * w, 6, between(10, 40), 2, 0.4);
-	}
+	fill(g, "#d8d4c8", 0, 0, w, h);
+	fill(g, "#1a1b1c", 8, 8, w - 16, h - 16);
+	speckle(g, w, h, 300, 1.2, "rgba(255,255,255,1)", "rgba(0,0,0,1)", 0.15);
+	for (let k = 0; k < 4; k++) rustRun(g, rand() * w, 6, between(10, 40), 2, 0.4);
 }
 
 /** A crate's face: horizontal boards, a shipping stencil, wear (`marked`: the faces that carry the stencil). */
-function crateFace(g: G, c: Cell, gritty: boolean, marked: boolean): void {
+function crateFace(g: G, c: Cell, marked: boolean): void {
 	const { w, h } = c;
-	planks(g, w, h, 5, gritty ? "#8c7c62" : "#c58f52", gritty);
+	planks(g, w, h, 5, "#8c7c62");
 	// (Kept clear of the diagonal brace across the middle: in a band at the top and the bottom, and either side.)
-	const ink = gritty ? "#2a2520" : "#222";
+	const ink = "#2a2520";
 	if (marked) {
-		worn(g, "FRAGILE", w / 2, h * 0.16, 40, gritty ? "#7a2620" : "#b0281f", { gritty, wear: 0.6, width: w * 0.46 });
+		worn(g, "FRAGILE", w / 2, h * 0.16, 40, "#7a2620", { wear: 0.6, width: w * 0.46 });
 		// THIS WAY UP: an arrow either side of the brace.
 		g.fillStyle = ink;
 		for (const x of [w * 0.24, w * 0.76]) {
@@ -940,13 +915,13 @@ function crateFace(g: G, c: Cell, gritty: boolean, marked: boolean): void {
 			g.lineTo(x - 18, h * 0.5);
 			g.fill();
 		}
-		worn(g, "No 47 · 38 KG", w / 2, h * 0.84, 22, ink, { gritty, wear: 0.5, width: w * 0.44 });
+		worn(g, "No 47 · 38 KG", w / 2, h * 0.84, 22, ink, { wear: 0.5, width: w * 0.44 });
 	} else {
-		worn(g, "HANDLE WITH", w / 2, h * 0.14, 24, ink, { gritty, wear: 0.7, width: w * 0.44 });
-		worn(g, "CARE", w / 2, h * 0.22, 24, ink, { gritty, wear: 0.7, width: w * 0.44 });
-		worn(g, "ROTTERDAM", w / 2, h * 0.84, 22, ink, { gritty, wear: 0.6, width: w * 0.44 });
+		worn(g, "HANDLE WITH", w / 2, h * 0.14, 24, ink, { wear: 0.7, width: w * 0.44 });
+		worn(g, "CARE", w / 2, h * 0.22, 24, ink, { wear: 0.7, width: w * 0.44 });
+		worn(g, "ROTTERDAM", w / 2, h * 0.84, 22, ink, { wear: 0.6, width: w * 0.44 });
 	}
-	if (!gritty) return;
+
 	// Darker where hands and rain have been, at the foot most of all.
 	for (let k = 0; k < 6; k++) blot(g, rand() * w, rand() * h, between(20, 60), "rgb(50,40,30)", 0.18);
 	grimeUp(g, w, h, h * 0.25, "rgb(45,38,28)", 0.5);
@@ -962,46 +937,40 @@ function crateFace(g: G, c: Cell, gritty: boolean, marked: boolean): void {
 }
 
 /** A crate's top: boards, and a shipping label stapled on. */
-function crateEnd(g: G, c: Cell, gritty: boolean): void {
+function crateEnd(g: G, c: Cell): void {
 	const { w, h } = c;
-	planks(g, w, h, 5, gritty ? "#857660" : "#c58f52", gritty);
-	flyer(g, w * 0.66, h * 0.4, 80, 56, gritty ? "#d8d2c0" : "#ffffff", "#222", gritty);
+	planks(g, w, h, 5, "#857660");
+	flyer(g, w * 0.66, h * 0.4, 80, 56, "#d8d2c0", "#222");
 }
 
 /** A batten or a bench slat: one board along the cell's length, nailed at both ends. */
-function board(g: G, c: Cell, gritty: boolean, base: string, comic: string, nailed: boolean): void {
+function board(g: G, c: Cell, base: string, nailed: boolean): void {
 	const { w, h } = c;
-	planks(g, w, h, 1, gritty ? base : comic, gritty);
+	planks(g, w, h, 1, base);
 	if (nailed)
-		nails(
-			g,
-			[
-				[10, h * 0.35],
-				[10, h * 0.65],
-				[w - 10, h * 0.35],
-				[w - 10, h * 0.65],
-				[w / 2, h / 2],
-			],
-			gritty,
-		);
-	if (gritty) {
-		// Ends darker (end grain drinks the rain), edges worn pale.
-		for (const x of [0, w]) blot(g, x, h / 2, 40, "rgb(40,32,24)", 0.5, 0.4);
-		fill(g, "rgba(220,210,190,0.15)", 0, 0, w, 3);
-	}
+		nails(g, [
+			[10, h * 0.35],
+			[10, h * 0.65],
+			[w - 10, h * 0.35],
+			[w - 10, h * 0.65],
+			[w / 2, h / 2],
+		]);
+	// Ends darker (end grain drinks the rain), edges worn pale.
+	for (const x of [0, w]) blot(g, x, h / 2, 40, "rgb(40,32,24)", 0.5, 0.4);
+	fill(g, "rgba(220,210,190,0.15)", 0, 0, w, 3);
 }
 
 /** Cast iron, from how high and how light it is at each point (u, v: from its middle, 1 at its edge), lit from up and to the left. */
-function cast(g: G, c: Cell, gritty: boolean, at: (u: number, v: number) => { height: number; tone: number }): void {
+function cast(g: G, c: Cell, at: (u: number, v: number) => { height: number; tone: number }): void {
 	const { w, h } = c;
 	const picture = g.createImageData(w, h);
-	const [r, gr, b] = gritty ? [112, 104, 96] : [128, 134, 142];
+	const [r, gr, b] = [112, 104, 96];
 	const go = (i: number, j: number) => at(((i + 0.5) / w) * 2 - 1, ((j + 0.5) / h) * 2 - 1);
 	for (let j = 0; j < h; j++) {
 		for (let i = 0; i < w; i++) {
 			const here = go(i, j);
 			const leans = go(i + 1.5, j + 1.5).height - go(i - 1.5, j - 1.5).height;
-			const light = Math.max(0.05, here.tone * 1.5 - leans * (gritty ? 90 : 60));
+			const light = Math.max(0.05, here.tone * 1.5 - leans * 90);
 			const k = (j * w + i) * 4;
 			picture.data[k] = Math.min(255, r * light);
 			picture.data[k + 1] = Math.min(255, gr * light);
@@ -1014,31 +983,31 @@ function cast(g: G, c: Cell, gritty: boolean, at: (u: number, v: number) => { he
 }
 
 /** A manhole cover's face, as the street has it. */
-function coverTop(g: G, c: Cell, gritty: boolean): void {
-	cast(g, c, gritty, lidAt);
-	if (!gritty) return;
+function coverTop(g: G, c: Cell): void {
+	cast(g, c, lidAt);
+
 	for (let k = 0; k < 9; k++)
 		blot(g, rand() * c.w, rand() * c.h, between(18, 50), "rgb(105,52,24)", between(0.12, 0.3));
 	speckle(g, c.w, c.h, 1800, 1.3, "rgba(200,190,175,1)", "rgba(20,16,12,1)", 0.16);
 }
 
 /** And its back, which nobody has seen: ribs from its middle to its rim, black with damp, the dirt still on it. */
-function coverBack(g: G, c: Cell, gritty: boolean): void {
-	cast(g, c, gritty, (u, v) => {
+function coverBack(g: G, c: Cell): void {
+	cast(g, c, (u, v) => {
 		const r = Math.hypot(u, v);
 		const a = Math.atan2(v, u);
 		const spoke = Math.abs(((a / Math.PI) * 4 + 8.5) % 1) - 0.5;
 		const rib = Math.abs(spoke) * r * 0.78 < 0.045 || Math.abs(r - 0.5) < 0.035 || r > 0.86;
 		return { height: rib ? 0.006 : 0, tone: rib ? 0.42 : 0.24 };
 	});
-	if (!gritty) return;
+
 	for (let k = 0; k < 16; k++)
 		blot(g, rand() * c.w, rand() * c.h, between(12, 44), "rgb(70,40,22)", between(0.2, 0.45));
 	speckle(g, c.w, c.h, 2600, 1.6, "rgba(120,100,80,1)", "rgba(10,8,6,1)", 0.25);
 }
 
 /** The sign for live cable: a bolt in a yellow triangle. */
-function boltSign(g: G, x: number, y: number, size: number, gritty: boolean): void {
+function boltSign(g: G, x: number, y: number, size: number): void {
 	const side = (color: string, s: number) => {
 		g.fillStyle = color;
 		g.beginPath();
@@ -1049,7 +1018,7 @@ function boltSign(g: G, x: number, y: number, size: number, gritty: boolean): vo
 		g.fill();
 	};
 	side("#16150f", size);
-	side(gritty ? "#cfa51f" : "#ffd21f", size * 0.82);
+	side("#cfa51f", size * 0.82);
 	g.fillStyle = "#16150f";
 	g.beginPath();
 	for (const [k, [px, py]] of (
@@ -1078,9 +1047,9 @@ function louvres(g: G, x: number, y: number, w: number, n: number): void {
 }
 
 /** A junction box's doors: two of them, their hinges and their lock, slots at the top, and the sign that says to leave it be. */
-function boxFront(g: G, c: Cell, gritty: boolean): void {
+function boxFront(g: G, c: Cell): void {
 	const { w, h } = c;
-	paintedPanel(g, w, h, gritty ? "#55614f" : "#6d8f6a", gritty, 0.9);
+	paintedPanel(g, w, h, "#55614f", 0.9);
 	g.strokeStyle = "rgba(0,0,0,0.8)";
 	g.lineWidth = 2.5;
 	for (const s of [0, 1]) g.strokeRect(8 + s * (w / 2 - 6), 8, w / 2 - 10, h - 20);
@@ -1089,14 +1058,14 @@ function boxFront(g: G, c: Cell, gritty: boolean): void {
 	for (const x of [3, w - 9]) for (const y of [36, h - 58]) fill(g, "rgba(20,22,18,0.85)", x, y, 6, 20);
 	// The lock: a plate, a turning handle.
 	fill(g, "rgba(20,22,18,0.7)", w / 2 + 6, h * 0.5, 13, 40);
-	fill(g, gritty ? "#8d9088" : "#c4c9c0", w / 2 + 10, h * 0.5 + 6, 5, 26);
-	boltSign(g, w * 0.27, h * 0.48, 34, gritty);
-	fill(g, gritty ? "#cfc9b8" : "#ffffff", w * 0.1, h * 0.66, w * 0.34, 34);
-	worn(g, "DANGER", w * 0.27, h * 0.66 + 11, 17, "#9c1f16", { gritty, wear: 0.25, width: w * 0.3 });
-	worn(g, "LIVE CABLE", w * 0.27, h * 0.66 + 26, 11, "#1c1c1a", { gritty, wear: 0.2, width: w * 0.3 });
-	worn(g, "JB 41", w * 0.76, h * 0.42, 20, gritty ? "#d8d4c4" : "#ffffff", { gritty, wear: 0.5, width: 60 });
-	if (!gritty) return;
-	flyer(g, w * 0.77, h * 0.72, 44, 60, "#c9b85a", "#222", gritty);
+	fill(g, "#8d9088", w / 2 + 10, h * 0.5 + 6, 5, 26);
+	boltSign(g, w * 0.27, h * 0.48, 34);
+	fill(g, "#cfc9b8", w * 0.1, h * 0.66, w * 0.34, 34);
+	worn(g, "DANGER", w * 0.27, h * 0.66 + 11, 17, "#9c1f16", { wear: 0.25, width: w * 0.3 });
+	worn(g, "LIVE CABLE", w * 0.27, h * 0.66 + 26, 11, "#1c1c1a", { wear: 0.2, width: w * 0.3 });
+	worn(g, "JB 41", w * 0.76, h * 0.42, 20, "#d8d4c4", { wear: 0.5, width: 60 });
+
+	flyer(g, w * 0.77, h * 0.72, 44, 60, "#c9b85a", "#222");
 	// Somebody's name on it.
 	g.save();
 	g.translate(w * 0.6, h * 0.6);
@@ -1116,17 +1085,17 @@ function boxFront(g: G, c: Cell, gritty: boolean): void {
 }
 
 /** What's behind them: the back plate, three bars of copper with their fuses, coils, and cable down out of it all; burnt. */
-function boxInside(g: G, c: Cell, gritty: boolean): void {
+function boxInside(g: G, c: Cell): void {
 	const { w, h } = c;
-	fill(g, gritty ? "#2b2a28" : "#3a3c42", 0, 0, w, h);
-	fill(g, gritty ? "#55544f" : "#8b9098", 18, 16, w - 36, h - 44);
-	const copper = gritty ? "#9a5c36" : "#e09a5c";
+	fill(g, "#2b2a28", 0, 0, w, h);
+	fill(g, "#55544f", 18, 16, w - 36, h - 44);
+	const copper = "#9a5c36";
 	for (let k = 0; k < 3; k++) {
 		const y = 40 + k * 26;
 		fill(g, copper, 30, y, w - 60, 8);
 		fill(g, "rgba(255,230,200,0.35)", 30, y, w - 60, 2);
 		for (let n = 0; n < 5; n++) {
-			fill(g, gritty ? "#cfc8b8" : "#f4f1ea", 44 + n * 38, y - 7, 14, 22);
+			fill(g, "#cfc8b8", 44 + n * 38, y - 7, 14, 22);
 			fill(g, "rgba(0,0,0,0.5)", 44 + n * 38, y + 13, 14, 3);
 		}
 	}
@@ -1142,7 +1111,7 @@ function boxInside(g: G, c: Cell, gritty: boolean): void {
 			g.stroke();
 		}
 	}
-	const cables = gritty ? ["#7a2420", "#2b4a78", "#c9a227", "#1b1b1b"] : ["#e04a3a", "#3a78d8", "#f2c21a", "#222"];
+	const cables = ["#7a2420", "#2b4a78", "#c9a227", "#1b1b1b"];
 	for (let k = 0; k < 9; k++) {
 		g.strokeStyle = cables[k % cables.length] as string;
 		g.lineWidth = between(3, 6);
@@ -1153,15 +1122,15 @@ function boxInside(g: G, c: Cell, gritty: boolean): void {
 		g.stroke();
 	}
 	for (let k = 0; k < 8; k++) blot(g, rand() * w, rand() * h, between(20, 60), "rgb(8,7,6)", 0.6);
-	if (gritty) speckle(g, w, h, 1200, 1.4, "rgba(200,190,170,1)", "rgba(0,0,0,1)", 0.2);
+	speckle(g, w, h, 1200, 1.4, "rgba(200,190,170,1)", "rgba(0,0,0,1)", 0.2);
 }
 
 /** Its sides: slots at the top, and what gets stuck on such a thing. */
-function boxSide(g: G, c: Cell, gritty: boolean): void {
+function boxSide(g: G, c: Cell): void {
 	const { w, h } = c;
-	paintedPanel(g, w, h, gritty ? "#515c4b" : "#668762", gritty, 0.9);
+	paintedPanel(g, w, h, "#515c4b", 0.9);
 	louvres(g, w * 0.16, 20, w * 0.68, 5);
-	const papers = gritty ? ["#d8d2c0", "#c45a48", "#9fb7c9"] : ["#ffffff", "#ff6a5a", "#9fd2ff"];
+	const papers = ["#d8d2c0", "#c45a48", "#9fb7c9"];
 	for (let k = 0; k < 3; k++)
 		flyer(
 			g,
@@ -1171,41 +1140,40 @@ function boxSide(g: G, c: Cell, gritty: boolean): void {
 			between(44, 70),
 			papers[k] as string,
 			"#222",
-			gritty,
 		);
-	if (!gritty) return;
+
 	for (let k = 0; k < 5; k++) rustRun(g, rand() * w, h * between(0.1, 0.6), between(20, 60), 4, 0.4);
 	grimeUp(g, w, h, h * 0.3, "rgb(55,45,30)", 0.7);
 }
 
 /** A motorbike's tank (u along it, v round it): its paint, a pale flash with the maker's name in it, a few years of knees and keys. */
-function bikeTank(g: G, c: Cell, gritty: boolean): void {
+function bikeTank(g: G, c: Cell): void {
 	const { w, h } = c;
-	fill(g, gritty ? "#7d1f1a" : "#d8302a", 0, 0, w, h);
+	fill(g, "#7d1f1a", 0, 0, w, h);
 	for (const s of [0.27, 0.73]) {
-		g.fillStyle = gritty ? "#cbc4b2" : "#ffffff";
+		g.fillStyle = "#cbc4b2";
 		g.beginPath();
 		g.moveTo(w * 0.08, h * (s - 0.02));
 		g.quadraticCurveTo(w * 0.5, h * (s - 0.16), w * 0.94, h * (s - 0.03));
 		g.quadraticCurveTo(w * 0.5, h * (s + 0.17), w * 0.08, h * (s + 0.03));
 		g.fill();
-		worn(g, "MERLE 650", w * 0.52, h * s, 19, gritty ? "#231a16" : "#1c1c20", { gritty, wear: 0.15, width: w * 0.46 });
+		worn(g, "MERLE 650", w * 0.52, h * s, 19, "#231a16", { wear: 0.15, width: w * 0.46 });
 	}
-	if (!gritty) return;
+
 	speckle(g, w, h, 900, 1.1, "rgba(255,255,255,1)", "rgba(0,0,0,1)", 0.05);
 	for (let k = 0; k < 12; k++) chip(g, rand() * w, rand() * h, between(0.8, 2.4), "#8b8780");
 }
 
 /** An engine's side: the fins of its barrels, and a polished cover held on by five bolts. */
-function bikeEngine(g: G, c: Cell, gritty: boolean): void {
+function bikeEngine(g: G, c: Cell): void {
 	const { w, h } = c;
-	fill(g, gritty ? "#5e6062" : "#8f959c", 0, 0, w, h);
+	fill(g, "#5e6062", 0, 0, w, h);
 	for (let y = 4; y < h * 0.52; y += 8) {
 		fill(g, "rgba(0,0,0,0.6)", 0, y, w, 4);
 		fill(g, "rgba(255,255,255,0.2)", 0, y + 4, w, 1);
 	}
 	const [x, y, r] = [w * 0.5, h * 0.74, h * 0.23];
-	g.fillStyle = gritty ? "#97999a" : "#c8ced4";
+	g.fillStyle = "#97999a";
 	g.beginPath();
 	g.arc(x, y, r, 0, Math.PI * 2);
 	g.fill();
@@ -1215,22 +1183,21 @@ function bikeEngine(g: G, c: Cell, gritty: boolean): void {
 	nails(
 		g,
 		[0, 1, 2, 3, 4].map((k) => [x + Math.sin(k * 1.257) * r * 0.78, y + Math.cos(k * 1.257) * r * 0.78]),
-		false,
 	);
-	if (gritty) for (let k = 0; k < 10; k++) blot(g, rand() * w, rand() * h, between(8, 22), "rgb(20,16,12)", 0.4);
+	for (let k = 0; k < 10; k++) blot(g, rand() * w, rand() * h, between(8, 22), "rgb(20,16,12)", 0.4);
 }
 
 /** Its number. */
-function bikePlate(g: G, c: Cell, gritty: boolean): void {
+function bikePlate(g: G, c: Cell): void {
 	const { w, h } = c;
 	fill(g, "#1b1b1b", 0, 0, w, h);
-	fill(g, gritty ? "#cdc089" : "#ffe679", 4, 4, w - 8, h - 8);
-	worn(g, "M 650", w / 2, h / 2 + 2, 36, "#1b1b1b", { gritty, wear: 0.15, width: w - 22 });
+	fill(g, "#cdc089", 4, 4, w - 8, h - 8);
+	worn(g, "M 650", w / 2, h / 2 + 2, 36, "#1b1b1b", { wear: 0.15, width: w - 22 });
 }
 
 /** The board of the police's barriers: white, slanted bars of dark blue in from each end, and the word between them. */
-function trestle(g: G, c: Cell, gritty: boolean): void {
-	const [ground, ink] = gritty ? ["#cfccc1", "#1d2a4a"] : ["#f2f2ee", "#1f3f8f"];
+function trestle(g: G, c: Cell): void {
+	const [ground, ink] = ["#cfccc1", "#1d2a4a"];
 	fill(g, ground, 0, 0, c.w, c.h);
 	g.fillStyle = ink;
 	for (const [from, to] of [
@@ -1260,18 +1227,18 @@ function trestle(g: G, c: Cell, gritty: boolean): void {
 	g.scale((c.w * 0.4) / wide, 1.02);
 	g.fillText("POLICE", 0, 0);
 	g.restore();
-	if (!gritty) return;
+
 	blot(g, c.w * 0.2, c.h, c.h * 0.9, "#4a4235", 0.35, 0.5);
 	blot(g, c.w * 0.8, c.h, c.h * 1.1, "#4a4235", 0.3, 0.4);
 	for (let k = 0; k < 14; k++)
 		chip(g, between(0, c.w), rand() < 0.5 ? between(0, 5) : between(c.h - 5, c.h), between(1.5, 4), "#8a7a5e");
 }
 
-let made: { texture: THREE.CanvasTexture; gritty: boolean } | null = null;
+let made: THREE.CanvasTexture | null = null;
 
 /** The sheet, drawn the first time it's asked for (in the look's own style). */
-export function propAtlas(gritty: boolean): THREE.CanvasTexture {
-	if (made && made.gritty === gritty) return made.texture;
+export function propAtlas(): THREE.CanvasTexture {
+	if (made) return made;
 	rand = seeded(1729);
 	const canvas = document.createElement("canvas");
 	canvas.width = ATLAS_W;
@@ -1280,7 +1247,7 @@ export function propAtlas(gritty: boolean): THREE.CanvasTexture {
 	g.fillStyle = "#ffffff";
 	g.fillRect(0, 0, ATLAS_W, ATLAS_H);
 	const C = CELLS;
-	const paint: [Cell, (g: G, c: Cell, gritty: boolean) => void][] = [
+	const paint: [Cell, (g: G, c: Cell) => void][] = [
 		[C.drumSide, drumSide],
 		[C.drumTop, drumTop],
 		[C.binBody, binBody],
@@ -1292,19 +1259,19 @@ export function propAtlas(gritty: boolean): THREE.CanvasTexture {
 		[C.barrierSide, barrierSide],
 		[C.barrierEnd, barrierEnd],
 		[C.barrierTop, barrierTop],
-		[C.pumpFront, (g, c, gr) => pumpFront(g, c, gr, false)],
-		[C.pumpSide, (g, c, gr) => pumpFront(g, c, gr, true)],
+		[C.pumpFront, (g, c) => pumpFront(g, c, false)],
+		[C.pumpSide, (g, c) => pumpFront(g, c, true)],
 		[C.pumpHead, pumpHead],
 		[C.plinth, plinth],
 		[C.pole, pole],
 		[C.lampBase, lampBase],
 		[C.button, button],
 		[C.backplate, backplate],
-		[C.crateA, (g, c, gr) => crateFace(g, c, gr, true)],
-		[C.crateB, (g, c, gr) => crateFace(g, c, gr, false)],
+		[C.crateA, (g, c) => crateFace(g, c, true)],
+		[C.crateB, (g, c) => crateFace(g, c, false)],
 		[C.crateEnd, crateEnd],
-		[C.batten, (g, c, gr) => board(g, c, gr, "#7e6e56", "#b5874f", true)],
-		[C.slat, (g, c, gr) => board(g, c, gr, "#6e5a44", "#8a5a33", true)],
+		[C.batten, (g, c) => board(g, c, "#7e6e56", true)],
+		[C.slat, (g, c) => board(g, c, "#6e5a44", true)],
 		[C.coverTop, coverTop],
 		[C.coverBack, coverBack],
 		[C.boxFront, boxFront],
@@ -1315,16 +1282,16 @@ export function propAtlas(gritty: boolean): THREE.CanvasTexture {
 		[C.bikePlate, bikePlate],
 		[C.trestle, trestle],
 	];
-	for (const [c, draw] of paint) inCell(g, c, () => draw(g, c, gritty));
-	for (const [name, colors] of Object.entries(SWATCHES)) {
+	for (const [c, draw] of paint) inCell(g, c, () => draw(g, c));
+	for (const [name, color] of Object.entries(SWATCHES)) {
 		const s = swatch(name as SwatchName);
-		fill(g, colors[gritty ? 0 : 1], s.x, s.y, s.w, s.h);
+		fill(g, color, s.x, s.y, s.w, s.h);
 	}
 	const texture = new THREE.CanvasTexture(canvas);
 	texture.colorSpace = THREE.SRGBColorSpace;
 	texture.anisotropy = 8;
 	texture.generateMipmaps = true;
 	texture.minFilter = THREE.LinearMipmapLinearFilter;
-	made = { texture, gritty };
+	made = texture;
 	return texture;
 }

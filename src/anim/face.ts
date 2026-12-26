@@ -3,7 +3,7 @@ import { PROP_SPECS } from "../content/props";
 import type { FighterState } from "../sim/fighter";
 
 /**
- * What a fighter's face does (gritty look): the lids over the lenses of their mask, their jaw, and their lips drawn back off
+ * What a fighter's face does: the lids over the lenses of their mask, their jaw, and their lips drawn back off
  * the teeth. It goes by what they're doing and what's being done to them, so it can be read from where the camera is: their
  * eyes narrow as they strike, shut as a blow lands on them, go wide as they're caught out, and with little health left stay
  * half shut, one of them more than the other. Nothing in the fight goes by it.

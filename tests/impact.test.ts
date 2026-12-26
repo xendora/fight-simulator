@@ -12,7 +12,6 @@ import { CLAP, OWN_POWER } from "../src/content/power";
 import { Effects } from "../src/render/effects";
 import { FighterView } from "../src/render/fighterView";
 import { type Blow, driven, heft, IMPACTS, Impact, REST, SEEN } from "../src/render/impact";
-import { useLook } from "../src/render/look";
 import { Shockwaves } from "../src/render/shockwave";
 import type { SimEvent } from "../src/sim/events";
 import { setAction } from "../src/sim/fighter";
@@ -25,7 +24,6 @@ import { standInCanvas } from "./support/canvas";
 const sims: Sim[] = [];
 afterEach(() => {
 	for (const s of sims.splice(0)) s.dispose();
-	useLook("gritty");
 });
 
 async function duel(gap = 1.2, fighters?: [FighterDef, FighterDef]): Promise<Sim> {
@@ -413,55 +411,51 @@ describe("nothing is drawn over a blow that lands", () => {
 	});
 
 	it("the light gathered on a charged fist or foot is out on the tick it lands, and stays out", async () => {
-		for (const name of ["gritty", "comic"] as const)
-			for (const button of [Button.Punch, Button.Kick]) {
-				useLook(name);
-				const sim = await duel();
-				const views = sim.fighters.map((f) => new FighterView(f));
-				const lit = () => views.some((v) => v.root.children.some((c) => c.name === "chargeGlow" && c.visible));
-				let before = false;
-				let landed = -1;
-				for (let t = 0; t < 140 && (landed < 0 || t < landed + 30); t++) {
-					sim.step([makeInput(0, 0, t < 60 ? button : 0), NEUTRAL]);
-					if (sim.drainEvents().some((e) => e.type === "hit") && landed < 0) landed = t;
-					// (Time as slow as a blow can make it: what fades by the clock hardly fades at all.)
-					for (const [i, f] of sim.fighters.entries()) views[i]?.place(f, 1);
-					const dt = landed < 0 ? TICK : TICK / 10;
-					for (const i of poseOrder(sim.fighters)) views[i]?.update(sim.fighters[i], 1, dt, views[1 - i]?.drawn);
-					if (landed < 0) before = lit();
-					else expect(lit(), `${name}: ${t - landed} ticks after it landed`).toBe(false);
-				}
-				expect(landed, name).toBeGreaterThan(0);
-				expect(before, name).toBe(true);
+		for (const button of [Button.Punch, Button.Kick]) {
+			const sim = await duel();
+			const views = sim.fighters.map((f) => new FighterView(f));
+			const lit = () => views.some((v) => v.root.children.some((c) => c.name === "chargeGlow" && c.visible));
+			let before = false;
+			let landed = -1;
+			for (let t = 0; t < 140 && (landed < 0 || t < landed + 30); t++) {
+				sim.step([makeInput(0, 0, t < 60 ? button : 0), NEUTRAL]);
+				if (sim.drainEvents().some((e) => e.type === "hit") && landed < 0) landed = t;
+				// (Time as slow as a blow can make it: what fades by the clock hardly fades at all.)
+				for (const [i, f] of sim.fighters.entries()) views[i]?.place(f, 1);
+				const dt = landed < 0 ? TICK : TICK / 10;
+				for (const i of poseOrder(sim.fighters)) views[i]?.update(sim.fighters[i], 1, dt, views[1 - i]?.drawn);
+				if (landed < 0) before = lit();
+				else expect(lit(), `${t - landed} ticks after it landed`).toBe(false);
 			}
+			expect(landed).toBeGreaterThan(0);
+			expect(before).toBe(true);
+		}
 	});
 
 	it("the light gathered for a power goes on with the hands it's in, let go of, till it's out", async () => {
-		for (const name of ["gritty", "comic"] as const)
-			for (const def of heroes()) {
-				useLook(name);
-				const sim = await duel(9, [def, def]);
-				const [me] = sim.fighters;
-				const view = new FighterView(me);
-				let [held, after] = [0, 0];
-				for (let t = 0; t < 70; t++) {
-					sim.step([makeInput(0, 0, t < 30 ? Button.Clap : 0), NEUTRAL]);
-					sim.drainEvents();
-					view.place(me, 1);
-					view.update(me, 1, TICK);
-					const fists = (["fistL", "fistR"] as const).map((f) => view.rig.localPosition(f, new Vector3()));
-					for (const c of view.root.children) {
-						if (c.name !== "chargeGlow" || !c.visible) continue;
-						const off = Math.min(...fists.map((f) => f.distanceTo(c.position)));
-						expect(off, `${name}, ${def.name}, ${t}: ${me.action.kind} ${me.action.frame}`).toBeLessThan(0.02);
-						if (me.action.connected) after++;
-						else held++;
-					}
+		for (const def of heroes()) {
+			const sim = await duel(9, [def, def]);
+			const [me] = sim.fighters;
+			const view = new FighterView(me);
+			let [held, after] = [0, 0];
+			for (let t = 0; t < 70; t++) {
+				sim.step([makeInput(0, 0, t < 30 ? Button.Clap : 0), NEUTRAL]);
+				sim.drainEvents();
+				view.place(me, 1);
+				view.update(me, 1, TICK);
+				const fists = (["fistL", "fistR"] as const).map((f) => view.rig.localPosition(f, new Vector3()));
+				for (const c of view.root.children) {
+					if (c.name !== "chargeGlow" || !c.visible) continue;
+					const off = Math.min(...fists.map((f) => f.distanceTo(c.position)));
+					expect(off, `${def.name}, ${t}: ${me.action.kind} ${me.action.frame}`).toBeLessThan(0.02);
+					if (me.action.connected) after++;
+					else held++;
 				}
-				expect(held, `${name}, ${def.name}`).toBeGreaterThan(20);
-				// (His goes into the ground with his fists, and is out there and then.)
-				if (OWN_POWER[def.moveset] !== "fault") expect(after, `${name}, ${def.name}`).toBeGreaterThan(5);
 			}
+			expect(held, def.name).toBeGreaterThan(20);
+			// (His goes into the ground with his fists, and is out there and then.)
+			if (OWN_POWER[def.moveset] !== "fault") expect(after, def.name).toBeGreaterThan(5);
+		}
 	});
 
 	it("a thunderclap's wave goes on thin once it's over whoever it hits, and never comes back", async () => {

@@ -1,6 +1,5 @@
 import { BRICK, type StructureDef } from "../content/city";
 import { paletteOf } from "./buildingColours";
-import { look } from "./look";
 import { SET_BACK } from "./ragged";
 
 /**
@@ -44,7 +43,7 @@ const INSIDE = 0x07080a;
 /** Where a window is on its column of the wall, as shares of it: a wall's (`BRICK.pane`), and a glass front's, all of it but its bars. */
 const PUNCHED = BRICK.pane;
 const GLASS = { x0: 0.02, x1: 0.98, y0: 0.01 } as const;
-/** What the frames are painted in the gritty look, by building: pale where `facade` has them pale. */
+/** What the frames are painted, by building: pale where `facade` has them pale. */
 const PALE = 0xb9b5a9;
 const DARK = 0x272c2e;
 const PALE_FRAMES: readonly string[] = ["Apartments", "Bookshop"];
@@ -91,13 +90,7 @@ export function openWindow(structures: readonly StructureDef[], perch: number): 
 			width: across * (x1 - x0),
 			height,
 			back: glass ? 0 : SET_BACK,
-			frame: glass
-				? paletteOf("glass").trim
-				: look().shading !== "pbr"
-					? 0x232d39
-					: PALE_FRAMES.includes(b.name)
-						? PALE
-						: DARK,
+			frame: glass ? paletteOf("glass").trim : PALE_FRAMES.includes(b.name) ? PALE : DARK,
 		};
 	}
 	return null;

@@ -1,6 +1,7 @@
 import type { App } from "../app";
 import { isCity } from "../content/city";
 import { nextFrame } from "../render/nextFrame";
+import { NOTHING_SAVED } from "../render/optimiser";
 
 export interface BenchOptions {
 	/** Frames to run (one simulation tick each). */
@@ -68,6 +69,11 @@ export async function runBench(app: App, options: BenchOptions = {}): Promise<Be
 	renderer.setAnimationLoop(null);
 	const autoReset = renderer.info.autoReset;
 	renderer.info.autoReset = false;
+	// (The graphics setting just as it is, all the way through, or runs wouldn't compare.)
+	const { optimise } = app.settings;
+	app.settings.optimise = false;
+	const { saving } = view;
+	view.saving = NOTHING_SAVED;
 	await app.toTitle(options.seed ?? 1);
 
 	const cols = {
@@ -142,6 +148,8 @@ export async function runBench(app: App, options: BenchOptions = {}): Promise<Be
 	} finally {
 		renderer.info.autoReset = autoReset;
 		app.onFrame = before;
+		app.settings.optimise = optimise;
+		view.saving = saving;
 		await app.toTitle();
 		app.start();
 	}

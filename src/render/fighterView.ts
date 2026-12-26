@@ -6,7 +6,6 @@ import type { Clearance } from "../anim/clearance";
 import type { Drawn } from "../anim/contact";
 import { Ease } from "../anim/ease";
 import { Face } from "../anim/face";
-import type { Flesh } from "../anim/flesh";
 import type { Step } from "../anim/gait";
 import { heldUp } from "../anim/grip";
 import { strikingLimb } from "../anim/moveAnims";
@@ -25,15 +24,14 @@ import { CapeView } from "./capeView";
 import { ChargeGlow } from "./chargeGlow";
 import { hitFlash } from "./fighterLight";
 import { HeroRig } from "./heroRig";
-import { look } from "./look";
-import { StunStars } from "./stunStars";
+import { LOOK } from "./look";
 
 const NOT = { x: 0, y: 0, z: 0 } as const;
 /** How far in front of the shoulders the chest surface is, standard body (a grip lands here). */
 const CHEST_DEPTH = 0.12;
 /** With a hand round it, how far in front of the palm the middle of a neck is, and how far under that its foot (metres). */
 const NECK = { ahead: 0.046, foot: 0.035 } as const;
-/** How much grime a suit gathers for each share of a fighter's health lost (gritty look: 1 is filthy). */
+/** How much grime a suit gathers for each share of a fighter's health lost (1 is filthy). */
 const GRIME_PER_HEALTH = 1.2;
 /** How fast a held body snaps into the grabber's hands, and eases back to its real place after (1/s). */
 const ATTACH_IN = 30;
@@ -49,7 +47,6 @@ export class FighterView {
 	readonly ease = new Ease();
 	/** What their face does. */
 	readonly face = new Face();
-	private readonly stars = new StunStars();
 	private readonly glow: ChargeGlow;
 	private readonly glowAt = new THREE.Vector3();
 	/** A second light, for the other hand of a thunderclap (which gathers in both). */
@@ -80,15 +77,14 @@ export class FighterView {
 	/** Drawing offset that puts a held body in the grabber's hands. */
 	private readonly attach = new THREE.Vector3();
 	/** Which body it is, for whatever goes by how thick they are. */
-	private readonly flesh: Flesh = look().shading === "pbr" ? "skin" : "shapes";
-	private readonly caught = newCaught(this.flesh);
+	private readonly caught = newCaught();
 	private readonly va = new THREE.Vector3();
 	private readonly vb = new THREE.Vector3();
 	private readonly vc = new THREE.Vector3();
 
 	constructor(state: Readonly<FighterState>) {
 		this.look = state.def.look;
-		this.animator = new Animator(this.look, this.flesh);
+		this.animator = new Animator(this.look);
 		const pose = this.animator.out;
 		this.drawn = { state, pose, x: 0, y: 0, z: 0, yaw: 0, scale: bodyScale(state.def), limp: null };
 		this.rig = new HeroRig(state.def.look);
@@ -96,15 +92,13 @@ export class FighterView {
 		this.bulk = state.def.look.bulk;
 		this.rig.root.name = state.def.name;
 		this.rig.root.scale.setScalar(bodyScale(state.def));
-		this.rig.root.add(this.stars.group);
 		this.glow = new ChargeGlow(state.def.look.accent);
 		this.glowL = new ChargeGlow(state.def.look.accent);
 		this.rig.root.add(this.glow.group, this.glowL.group);
 		const cape = state.def.look.cape;
-		this.cape = capeOf(state.def, this.flesh);
+		this.cape = capeOf(state.def);
 		if (cape && this.cape) {
-			// (The gritty look has its own colours for it.)
-			const tone = look().shading === "pbr" ? (state.def.look.gritty?.cape ?? null) : null;
+			const tone = state.def.look.gritty?.cape ?? null;
 			const drawn = (sheet: ConstructorParameters<typeof CapeView>[0], width: number, length: number) => {
 				const view = new CapeView(
 					sheet,
@@ -133,9 +127,7 @@ export class FighterView {
 
 	/** Whether there's a blade in their right hand (a movie's), which stays closed on it then. */
 	set armed(on: boolean) {
-		// (The comic look's hands are mitts.)
-		const opens = this.flesh === "skin";
-		this.joints.opens = [opens, opens && !on];
+		this.joints.opens = [true, !on];
 	}
 
 	/** The feet of theirs that came down as they were last drawn. */
@@ -143,10 +135,8 @@ export class FighterView {
 		if (!this.ragdoll) this.animator.gait.steps(state.index, state.pos.y, out);
 	}
 
-	/** Show (or put away) the parts only seen now and then, the stun stars, the charge glow, the ink: for warming up. */
+	/** Show (or put away) the parts only seen now and then, the charge glow: for warming up. */
 	showExtras(on: boolean): void {
-		if (on) this.rig.showInk();
-		this.stars.group.visible = on;
 		this.glow.group.visible = on;
 		this.glowL.group.visible = on;
 		if (this.scarfView) this.scarfView.mesh.visible = on;
@@ -164,7 +154,7 @@ export class FighterView {
 		const s = Math.sin(state.facing);
 		const fromX = -hit.dirX * c + hit.dirZ * s;
 		const fromZ = -hit.dirX * s - hit.dirZ * c;
-		if (marked) this.rig.wound(hit.height / bodyScale(state.def), fromX, fromZ, damage, weight);
+		if (marked) this.rig.wound(hit.height / bodyScale(state.def), fromX, fromZ, weight);
 		// The suit wears it too: dust, scuffs and blood, more the more they've taken.
 		this.rig.grime += (damage / state.def.maxHp) * GRIME_PER_HEALTH;
 	}
@@ -174,7 +164,7 @@ export class FighterView {
 	 * (not the pose, the limp body, the cape's swing, a grip or a glow).
 	 */
 	reset(state: Readonly<FighterState>): void {
-		this.animator = new Animator(state.def.look, this.flesh);
+		this.animator = new Animator(state.def.look);
 		this.ease.set(0);
 		this.face.reset();
 		this.pose = null;
@@ -192,7 +182,6 @@ export class FighterView {
 		this.shift.x = 0;
 		this.shift.y = 0;
 		this.shift.z = 0;
-		this.stars.reset();
 		this.glow.reset();
 		this.glowL.reset();
 		this.cape?.reset();
@@ -262,10 +251,9 @@ export class FighterView {
 			// The limp body is worked out in keepClear(); the simulation only tows it while it's still on the move.
 			const moving = state.action.kind === "launched" || Math.hypot(state.vel.x, state.vel.z) > 0.6;
 			this.tow = moving ? { x: root.position.x, y: root.position.y, z: root.position.z } : null;
-			this.stars.update(false, 0, dt);
 			this.glow.update(0, this.glowAt, dt);
 			this.glowL.update(0, this.glowLAt, dt);
-			this.rig.flash(state.hitStop > 0 ? hitFlash() : 0, look().overlays.bodyFlashColor);
+			this.rig.flash(state.hitStop > 0 ? hitFlash() : 0, LOOK.hit.bodyFlashColor);
 			this.face.update(state, dt, true);
 			this.rig.face(this.face.now);
 			return;
@@ -279,16 +267,14 @@ export class FighterView {
 		if (this.animator.marks.includes("roar")) this.face.roar();
 		this.face.update(state, dt, false, this.animator.performing ? "easy" : null);
 		this.rig.face(this.face.now);
-		this.stars.update(state.action.kind === "stunned" && look().overlays.stunStars, pose.hip[1] + 0.78, dt);
 		this.updateGlow(state, dt);
 
 		root.position.add(this.attach);
 
-		// White flash on the victim for the freeze after a clean hit.
+		// A warm sting across the victim's body for the freeze after a clean hit, under the sparks.
 		const kind = state.action.kind;
 		const flashing = state.hitStop > 0 && (kind === "hitstun" || kind === "launched" || kind === "knockdown");
-		// (Comic: a white-out. Gritty: a warm sting across the body, under the sparks.)
-		this.rig.flash(flashing ? hitFlash() : 0, look().overlays.bodyFlashColor);
+		this.rig.flash(flashing ? hitFlash() : 0, LOOK.hit.bodyFlashColor);
 	}
 
 	/** Light on what strikes (a fist, foot, elbow, knee, the head or a shoulder) while charging, and through the swing of a charged strike. */

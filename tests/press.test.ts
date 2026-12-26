@@ -9,7 +9,6 @@ import * as kit from "../src/render/crowdKit";
 import { CUT } from "../src/render/crowdMaterial";
 import { type CrowdFrame, CrowdView } from "../src/render/crowdView";
 import { cameraLook, printLook } from "../src/render/crowdWardrobe";
-import { useLook } from "../src/render/look";
 import { Crowd, type Person } from "../src/sim/crowd";
 import { NEUTRAL } from "../src/sim/input";
 import { type Rules, Sim } from "../src/sim/sim";
@@ -19,7 +18,6 @@ import { standInCanvas } from "./support/canvas";
 
 const DT = 1 / 60;
 standInCanvas();
-useLook("gritty");
 const view = new CrowdView();
 const sims: Sim[] = [];
 afterEach(() => {

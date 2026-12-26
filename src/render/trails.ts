@@ -4,7 +4,6 @@ import { type Limb, strikingLimb } from "../anim/moveAnims";
 import { MOVES } from "../content/moves";
 import type { FighterState } from "../sim/fighter";
 import { type HeroRig, OVER_FIGHTERS } from "./heroRig";
-import { look } from "./look";
 
 /**
  * The smear a fist or foot leaves in the air when it's thrown hard: what a
@@ -207,8 +206,8 @@ export class Trails {
 			...OVER_FIGHTERS,
 			fog: true,
 		});
-		// A pale smear of air: a little warm in the gritty look's sun, white in the comic one.
-		const tone = look().shading === "pbr" ? new THREE.Color(0xf2e6d6) : new THREE.Color(0xffffff);
+		// A pale smear of air, a little warm.
+		const tone = new THREE.Color(0xf2e6d6);
 		material.colorNode = vec3(tone.r, tone.g, tone.b);
 		const edge = attribute("edge", "float");
 		material.opacityNode = attribute("fade", "float").mul(float(1).sub(edge.mul(edge)));

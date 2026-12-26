@@ -2,7 +2,7 @@ import * as THREE from "three/webgpu";
 import type { StoneKind } from "../anim/paving";
 import { type Change, PAVING_DAMAGE, STAGE } from "../anim/pavingDamage";
 import type { Debris, Throw } from "./debris";
-import { look, muted } from "./look";
+import { muted } from "./look";
 import { PAVING_COLOURS, stoneColour } from "./streetPaint";
 
 /**
@@ -89,14 +89,13 @@ export class Ejecta {
 
 	/** The ground's colours about a spot: its surface, crushed, and the earth under it. (Round a cover, the road's.) */
 	private tones(x: number, z: number, at: StoneKind | null = null): void {
-		const pbr = look().shading === "pbr";
 		const ground = at === "cover" ? "sett" : at;
 		// (On paving, its stone's colour: the ground's, read once the hole is dug, is blackened there.)
-		if (pbr && ground && ground !== "none") this.surface.setHex(PAVING_COLOURS[ground]);
+		if (ground && ground !== "none") this.surface.setHex(PAVING_COLOURS[ground]);
 		else if (this.colorAt) this.colorAt(x, z, this.surface);
 		else this.surface.setHex(muted(0x8a8580));
-		this.crushed.setHex(pbr ? muted(EJECTA.crushed, 0.8) : EJECTA.crushed).lerp(this.surface, 0.5);
-		this.earth.setHex(pbr ? muted(EJECTA.earth, 0.8) : EJECTA.earth);
+		this.crushed.setHex(muted(EJECTA.crushed, 0.8)).lerp(this.surface, 0.5);
+		this.earth.setHex(muted(EJECTA.earth, 0.8));
 		this.slab.copy(this.surface).lerp(this.earth, 0.18).multiplyScalar(0.82);
 	}
 
@@ -165,7 +164,6 @@ export class Ejecta {
 		const t = this.t;
 		// (More out of a bigger hole: the counts are for one about a metre and a half across.)
 		const n = Math.round(range(spec.count, power) * Math.max(0.6, Math.min(2.5, radius / 0.75)));
-		const pbr = look().shading === "pbr";
 		for (let i = 0; i < n; i++) {
 			const a = Math.random() * Math.PI * 2;
 			// (Slabs come off the rim, levered up; the rest from all over the hole.)
@@ -184,7 +182,7 @@ export class Ejecta {
 			t.vy = Math.sin(tilt) * v * (rim ? 0.8 : 1);
 			t.spin = rim ? rnd(4, 9) : rnd(3, 18);
 			t.color.copy(this.crushed).lerp(color, mix);
-			t.color.multiplyScalar(pbr ? rnd(0.72, 1.18) : rnd(0.85, 1.12));
+			t.color.multiplyScalar(rnd(0.72, 1.18));
 			this.debris.fling(t);
 		}
 	}
@@ -204,7 +202,6 @@ export class Ejecta {
 		const every = Math.ceil(n / O.most);
 		const p = Math.max(0, Math.min(1, power));
 		const t = this.t;
-		const pbr = look().shading === "pbr";
 		let k = 0;
 		for (const c of changes) {
 			if (c.to !== STAGE.gone || k++ % every !== 0) continue;
@@ -250,10 +247,8 @@ export class Ejecta {
 			t.vy = range(O.up, p) * rnd(0.6, 1.1);
 			t.spin = rnd(3, 9);
 			// (The stone's own colour: the ground there, read as the hole was dug, is blackened.)
-			if (pbr) stoneColour(s, t.color);
-			else if (this.colorAt) this.colorAt(s.cx, s.cz, t.color);
-			else t.color.setHex(muted(0x8a8580));
-			t.color.multiplyScalar(pbr ? rnd(0.82, 1.06) : rnd(0.9, 1.08));
+			stoneColour(s, t.color);
+			t.color.multiplyScalar(rnd(0.82, 1.06));
 			t.stuff = s.kind === "cover" ? "metal" : "concrete";
 			this.debris.fling(t);
 		}
@@ -278,7 +273,6 @@ export class Ejecta {
 		const p = Math.max(0, Math.min(1, power));
 		this.tones(x, z);
 		const t = this.t;
-		const pbr = look().shading === "pbr";
 		const n = Math.round(range(H.count, p));
 		for (let i = 0; i < n; i++) {
 			const a = Math.random() * Math.PI * 2;
@@ -295,10 +289,7 @@ export class Ejecta {
 			t.vx = Math.cos(a) * H.out * rnd(0.2, 1);
 			t.vz = Math.sin(a) * H.out * rnd(0.2, 1);
 			t.spin = rnd(4, 18);
-			t.color
-				.copy(this.crushed)
-				.lerp(this.surface, 0.5)
-				.multiplyScalar(pbr ? rnd(0.75, 1.15) : rnd(0.85, 1.1));
+			t.color.copy(this.crushed).lerp(this.surface, 0.5).multiplyScalar(rnd(0.75, 1.15));
 			this.debris.fling(t);
 		}
 	}
@@ -315,7 +306,6 @@ export class Ejecta {
 		const fz = vz / speed;
 		this.tones(x, z);
 		const t = this.t;
-		const pbr = look().shading === "pbr";
 		const n = Math.round(rnd(S.count[0], S.count[1] + 0.99) - 0.49);
 		for (let i = 0; i < n; i++) {
 			// From under the leading edge of the body, a little to one side or the other.
@@ -333,10 +323,7 @@ export class Ejecta {
 			t.vz = fz * ahead + fx * side;
 			t.vy = rnd(S.up[0], S.up[1]);
 			t.spin = rnd(6, 20);
-			t.color
-				.copy(this.crushed)
-				.lerp(this.surface, 0.45)
-				.multiplyScalar(pbr ? rnd(0.75, 1.15) : rnd(0.85, 1.1));
+			t.color.copy(this.crushed).lerp(this.surface, 0.45).multiplyScalar(rnd(0.75, 1.15));
 			this.debris.fling(t);
 		}
 	}

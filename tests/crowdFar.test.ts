@@ -7,7 +7,6 @@ import { addFabricAttributes } from "../src/render/crowdMaterial";
 import { barrel } from "../src/render/crowdShadow";
 import { CrowdView } from "../src/render/crowdView";
 import { InPicture } from "../src/render/inPicture";
-import { useLook } from "../src/render/look";
 import { Crowd, type Person } from "../src/sim/crowd";
 import { standInCanvas } from "./support/canvas";
 import { allRound, apart, type Drawn, outline } from "./support/outline";
@@ -15,7 +14,6 @@ import { allRound, apart, type Drawn, outline } from "./support/outline";
 /** The crowd's shapes as they are for whoever's small in the picture, against the same ones in full. */
 
 standInCanvas();
-useLook("gritty");
 const own = new THREE.Matrix4();
 const faces = (g: THREE.BufferGeometry) => (g.index as THREE.BufferAttribute).count / 3;
 const pairs: [name: string, full: THREE.BufferGeometry, simple: THREE.BufferGeometry][] = [

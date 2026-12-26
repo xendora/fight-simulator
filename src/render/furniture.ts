@@ -2,7 +2,7 @@ import * as THREE from "three/webgpu";
 import { type ChunkDef, FITTING_WAYS, FITTINGS, type FittingKind, INTERIOR, STREET_DOOR } from "../content/city";
 import { CANVAS, OUTSIDE } from "../content/outside";
 import { STOCKED } from "../content/rooms";
-import { look, muted } from "./look";
+import { muted } from "./look";
 import type { Stuff } from "./rubble";
 
 /**
@@ -21,13 +21,13 @@ import type { Stuff } from "./rubble";
  * sofa, the paint on a door); wood is dark enough that it hardly shows on it,
  * and metal, glass and paper take none (`partColour`).
  *
- * In the gritty look every colour is muted (`muted`), a little more than
+ * Every colour is muted (`muted`), a little more than
  * most: worn rooms, not a catalogue.
  */
 
-/** A colour of the furniture's, as the look in use has it. */
+/** A colour of the furniture's, as it's drawn. */
 function tone(hex: number): number {
-	return look().shading === "pbr" ? muted(hex, 1.2) : hex;
+	return muted(hex, 1.2);
 }
 
 /**
@@ -961,7 +961,7 @@ export function furnitureParts(kind: Boxed, variant = 0): readonly FittingPart[]
 			return {
 				place,
 				// (Print is bright, or it doesn't read as print.)
-				color: new THREE.Color(sheets === undefined ? tone(hex) : look().shading === "pbr" ? muted(hex, 0.8) : hex),
+				color: new THREE.Color(sheets === undefined ? tone(hex) : muted(hex, 0.8)),
 				made: madeOf(kind, hex),
 				sheets: sheets ?? null,
 			};
@@ -1005,7 +1005,7 @@ export const STREET_DOORS: Readonly<Record<string, number>> = {
 	Hotel: 0x5c2436,
 	Bookshop: 0xa89a78,
 };
-/** The colour of a fitting's tint (`ChunkDef.tint`), as the look in use has it: a street door's is its building's own. */
+/** The colour of a fitting's tint (`ChunkDef.tint`), as it's drawn: a street door's is its building's own. */
 export function fittingTint(i: number, building: string): number {
 	if (i === STREET_DOOR.tint) return tone(STREET_DOORS[building] ?? 0x33503f);
 	return tone(FITTING_TINTS[i % FITTING_WAYS] as number);

@@ -28,8 +28,6 @@ export const CATALOGUE: ReadonlyMap<string, Painting> = new Map<string, Painting
 	...SURFACE_KINDS.map((kind): [string, Painting] => [`suit ${kind}`, { paint: () => paintSuitCloth(kind) }]),
 	["suit grime", { paint: paintGrime }],
 	["suit wounds", { paint: paintWounds }],
-	// (The comic look has one sheet for each palette; worn, each has a few.)
-	...PALETTES.map((p): [string, Painting] => [`walls ${p}`, { paint: () => paintWalls(p, null), canvas: true }]),
 	...PALETTES.flatMap((p) =>
 		SHEETS[p].map((_, n): [string, Painting] => [`walls ${p}:${n}`, { paint: () => paintWalls(p, n), canvas: true }]),
 	),

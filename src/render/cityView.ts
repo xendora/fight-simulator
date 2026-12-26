@@ -27,7 +27,6 @@ import { fractured } from "./fracture";
 import { type FittingPart, fittingParts, fittingTint, partColour, TINTED, wreckParts } from "./furniture";
 import { barriers, flatGround, surrounds } from "./ground";
 import type { InPicture } from "./inPicture";
-import { look } from "./look";
 import { Panes } from "./panes";
 import { plainBeyond, plainSkyline } from "./plain";
 import { type Lie, lieOf, neighbours, type Piece, ragged, setBack, setsBack } from "./ragged";
@@ -50,7 +49,7 @@ import { windowBlock, windowTurn } from "./windowBlock";
  * grey of its dust (worn: dusty, so dark brick still reads as rubble in the
  * shade). (The look is chosen after this is loaded: asked for when it's built.)
  */
-const broken = () => (look().shading === "pbr" ? { darker: 0.75, dust: 0.32 } : { darker: 0.78, dust: 0 });
+const BROKEN = { darker: 0.75, dust: 0.32 };
 const DUST = new THREE.Color(0x8d887d);
 
 /** What a building's walls are, broken open (see `rubble.ts`), by its palette; and what they shed as grit and chips. */
@@ -70,10 +69,10 @@ const WALL_BITS: Record<StructureDef["palette"], Stuff> = {
 };
 /** What's laid on a building's floors, by what it's for: boards, carpet, tiles, bare concrete. */
 const FINISH: Record<BuildingUse, Stuff> = { home: "wood", office: "cloth", shop: "tiles", store: "screed" };
-/** A glass front's panes, broken (gritty, comic). */
-const GLASS = [0x5f7779, 0x9fd0e0] as const;
-/** Steel, where its paint has gone (gritty, comic). */
-const BARE = [0x5c6064, 0x9aa1a8] as const;
+/** A glass front's panes, broken. */
+const GLASS = 0x5f7779;
+/** Steel, where its paint has gone. */
+const BARE = 0x5c6064;
 
 /**
  * What a chunk is made of, broken open: the stuff of most of it, and of its
@@ -474,10 +473,7 @@ export class CityView {
 		this.lights = new CanopyLights(city);
 		this.group.add(this.lights.mesh);
 		let first = 0;
-		const { darker, dust } = broken();
-		const glassy = GLASS[look().shading === "pbr" ? 0 : 1];
-		const bare = BARE[look().shading === "pbr" ? 0 : 1];
-		const roofsPainted = look().shading === "pbr";
+		const { darker, dust } = BROKEN;
 		for (const structure of city.structures) {
 			const colors = coloursOf(structure);
 			const steel = structure.palette === "steel";
@@ -559,11 +555,8 @@ export class CityView {
 				const index = isWindow ? wi++ : indoors(def.kind) ? ii++ : si++;
 				const base = def.kind === "roof" ? colors.roof : def.kind === "trim" ? colors.trim : colors.wall;
 				const shade = RAND_SHADE[k % RAND_SHADE.length] as number;
-				// (A wall's or a window's look comes from its material, and its instance colour only ever darkens
-				// it; the roof and its trim are plain, in a colour of their own: but for the gritty look's, which
-				// its material paints too, and anything steel.)
-				const plain = (def.kind === "roof" || def.kind === "trim") && !roofsPainted && !steel;
-				const color = plain ? new THREE.Color(base).multiplyScalar(shade) : new THREE.Color(1, 1, 1);
+				// (What it looks like comes from its material, and its instance colour only ever darkens it.)
+				const color = new THREE.Color(1, 1, 1);
 				// Broken open, a piece shows what it's made of: a little darker and duller than its face.
 				// (Indoors: the boards of a floor, the plaster of a wall between rooms, the concrete of a column.)
 				const made =
@@ -580,8 +573,8 @@ export class CityView {
 				// (Glass isn't dusty: it's what catches the light among the rubble.)
 				const broken =
 					what.stuff === "glass"
-						? new THREE.Color(glassy).multiplyScalar(shade)
-						: new THREE.Color(steel ? bare : made).lerp(DUST, dust).multiplyScalar(darker * shade);
+						? new THREE.Color(GLASS).multiplyScalar(shade)
+						: new THREE.Color(steel ? BARE : made).lerp(DUST, dust).multiplyScalar(darker * shade);
 				// (Its face: a floor's boards or tiles, a glass front's frame, what steel's painted.)
 				const skinColor =
 					def.kind === "floor"
@@ -1161,7 +1154,7 @@ export class CityView {
 		}
 		const out = alongX ? Math.sign(def.center.z - building.z) || 1 : Math.sign(def.center.x - building.x) || 1;
 		this.spray.set(alongX ? 0 : out * 0.7, 0.1, alongX ? out * 0.7 : 0);
-		this.bits.setHex(look().shading === "pbr" ? 0x7c8f92 : 0x9fd0e0);
+		this.bits.setHex(0x7c8f92);
 		this.debris.burst(at, this.spray, 12, 3.5, 0.06, this.bits, 1, "glass");
 	}
 
@@ -1630,7 +1623,7 @@ export class CityView {
 			const stuff = paint !== undefined ? under : j === 0 ? slot.skin : slot.stuff;
 			this.shade.copy(j === 0 ? slot.skinColor : slot.broken).multiplyScalar(0.8 + 0.4 * r(50 + j));
 			if (paint !== undefined) this.shade.setHex(paint).multiplyScalar(0.92 + 0.16 * r(50 + j));
-			else if (broken().dust > 0 && stuff !== "glass") this.shade.lerp(DUST, 0.35 * r(60 + j) ** 2);
+			else if (stuff !== "glass") this.shade.lerp(DUST, 0.35 * r(60 + j) ** 2);
 			const dress = this.rubbleDress[shape] as Dress;
 			dress.paint(n, this.shade);
 			dress.set(n, stuff, this.s.x, this.s.y, this.s.z);

@@ -4,7 +4,7 @@ import { DAY } from "./roomLight";
 import { WEATHER } from "./weather";
 
 /**
- * What's seen through a building's windows, in the gritty look: from the street the rooms behind them, and from a room
+ * What's seen through a building's windows: from the street the rooms behind them, and from a room
  * the day (or the night) outside. It's worked out in the buildings' own shader (see `facade`), so every window is still
  * the same program, and what differs from one building to the next is in uniforms.
  */
@@ -16,7 +16,7 @@ type V4 = THREE.Node<"vec4">;
 /** A steady number in 0..1 for a number (and another, from the same one, for each `salt`). */
 const hashOf = (n: F, salt = 0): F => fract(sin(n.mul(12.9898).add(salt * 7.123 + 4.1414)).mul(43758.5453));
 
-/** The rooms seen through windows (the gritty look): how big, and how they're lit. */
+/** The rooms seen through windows: how big, and how they're lit. */
 export const ROOMS = {
 	/** Half as wide as the room is at least, and how deep at least (metres): the roll adds to each. */
 	half: 1.5,
@@ -233,7 +233,7 @@ export function roomNodes(a: RoomAt, U: RoomUniforms): V3 {
 	return seen.mul(U.dressing.w);
 }
 
-/** A window from the room it's in (the gritty look). */
+/** A window from the room it's in. */
 export const OUT = {
 	/** The day through the glass, as whoever's in a dim room sees it: so much brighter than it is (by night, no more). */
 	glare: 1.7,

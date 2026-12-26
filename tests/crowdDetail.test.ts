@@ -5,7 +5,7 @@ import { defaultPair } from "../src/content/fighters";
 import { DETAIL, Detail, IN_FULL, NOT, SIMPLY } from "../src/render/crowdDetail";
 import { CrowdView } from "../src/render/crowdView";
 import { InPicture } from "../src/render/inPicture";
-import { LIGHTS, useLook } from "../src/render/look";
+import { LIGHTS } from "../src/render/look";
 import { seenBySun } from "../src/render/shadows";
 import { Crowd, type Person } from "../src/sim/crowd";
 import { NEUTRAL } from "../src/sim/input";
@@ -17,7 +17,6 @@ import { apart, type Drawn, outline } from "./support/outline";
 
 const DT = 1 / 60;
 standInCanvas();
-useLook("gritty");
 
 const sims: Sim[] = [];
 afterAll(() => {
@@ -121,7 +120,7 @@ describe("the street's people, with a camera going about among them", () => {
 		for (const view of [seen, plain]) view.bind(crowd, sides);
 		const did = { simply: 0, full: 0, not: 0, crossed: 0, phones: 0, banners: 0, peepers: 0, shades: 0, unlit: 0 };
 		const picture = new InPicture();
-		const suns = [LIGHTS.day, LIGHTS.evening].map(({ gritty }) => new THREE.Vector3(...gritty.sun.from));
+		const suns = [LIGHTS.day, LIGHTS.evening].map(({ sun }) => new THREE.Vector3(...sun.from));
 		const how = new Map<number, boolean>();
 		const wrong: string[] = [];
 		const [p, round] = [new THREE.Vector3(), new THREE.Sphere()];
@@ -229,7 +228,7 @@ describe("the street's people, with a camera going about among them", () => {
 		const view = new CrowdView();
 		const crowd = new Crowd(200, [], 1, 5, [], []);
 		const q = crowd.people[0] as Person;
-		const suns = Object.values(LIGHTS).map(({ gritty }) => new THREE.Vector3(...gritty.sun.from).normalize());
+		const suns = Object.values(LIGHTS).map(({ sun }) => new THREE.Vector3(...sun.from).normalize());
 		for (const [k, mood] of (["walk", "watch", "flee"] as const).entries())
 			for (let look = 0; look < 12; look++) {
 				Object.assign(q, { x: 0, y: 0, z: 0, heading: look, scale: 1, look: look * 7 + k, mood, fan: -1 });

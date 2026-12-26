@@ -6,8 +6,8 @@ import type { PropDef } from "./props";
  * The pit: a square of packed earth with concrete round it, and rows of people up behind that on every side, under
  * floodlights. For a movie where more than one of them dies: everybody who goes in is there till the end.
  *
- * In a ring round it stand things to be thrown through, and thrown: walls of brick, concrete gateways, screens of glass,
- * wrecks, crates and drums of fuel. The middle is left clear (`PIT.clear`): it's where the fights are.
+ * In a ring round it stand things to be thrown through, and thrown: screens of glass, wrecks, crates and drums of fuel,
+ * and against its walls lengths of brick and concrete gateways. The middle is left clear (`PIT.clear`): it's where the fights are.
  *
  * To the simulation it's a very small city, and all of it breaks as a city's things do; its walls are as solid (and dent
  * as readily) as the city's own. The people are only drawn (see `src/render/stands.ts`): nothing in here can reach them.
@@ -31,15 +31,18 @@ function standing(): StructureDef[] {
 		const [sx, sz] = alongX ? [4, 0.9] : [0.9, 4];
 		return canopy(name, x, z, sx, sz, 3.6, "concrete", posts, { post: INTERIOR.column * 1.5, roof: 0.5 });
 	};
+	// (Up against the pit's own walls, whatever can't be seen through: with room behind one, that's where they'd end up,
+	// and nobody would see it.)
+	const edge = PIT.half - 0.6;
 	return [
-		lengthOfWall("West wall", -10.6, -4.8, false, 5, 3, "brick"),
-		lengthOfWall("East wall", 10.6, 4.8, false, 5, 3, "brick"),
-		lengthOfWall("North wall", 5, -11.4, true, 5, 3, "brick"),
-		lengthOfWall("South wall", -5, 11.4, true, 5, 3, "brick"),
-		gateway("North gateway", -4.6, -9.6, true),
-		gateway("South gateway", 4.6, 9.6, true),
-		gateway("West gateway", -9.8, 4.4, false),
-		gateway("East gateway", 9.8, -4.4, false),
+		lengthOfWall("West wall", -edge, -6, false, 5, 3, "brick"),
+		lengthOfWall("East wall", edge, 6, false, 5, 3, "brick"),
+		lengthOfWall("North wall", 6, -edge, true, 5, 3, "brick"),
+		lengthOfWall("South wall", -6, edge, true, 5, 3, "brick"),
+		gateway("North gateway", -4.6, -edge, true),
+		gateway("South gateway", 4.6, edge, true),
+		gateway("West gateway", -edge, 4.6, false),
+		gateway("East gateway", edge, -4.6, false),
 		glassScreen("North screen", 0.6, -12.6, true, 3.6, 2.8),
 		glassScreen("South screen", -0.6, 12.6, true, 3.6, 2.8),
 		glassScreen("West screen", -13.2, 0.4, false, 3.6, 2.8),
@@ -51,8 +54,8 @@ function standing(): StructureDef[] {
 const about = (): PropDef[] => [
 	{ kind: "car", at: { x: -9.2, z: 0.05 }, yaw: 0.25, color: 0x8a2f24 },
 	{ kind: "car", at: { x: 9.2, z: -0.05 }, yaw: Math.PI - 0.25, color: 0x3a5c7a },
-	{ kind: "car", at: { x: 10.8, z: 11 }, yaw: 0.8, color: 0xb98a2c },
-	{ kind: "car", at: { x: -10.8, z: -11 }, yaw: 0.8, color: 0x55605a },
+	{ kind: "car", at: { x: 14, z: 14 }, yaw: 0.8, color: 0xb98a2c },
+	{ kind: "car", at: { x: -14, z: -14 }, yaw: 0.8, color: 0x55605a },
 	{ kind: "barrel", at: { x: -8.4, z: -8.2 }, yaw: 0 },
 	{ kind: "barrel", at: { x: -9.1, z: -8.1 }, yaw: 0 },
 	{ kind: "barrel", at: { x: 8.4, z: 8.4 }, yaw: 0 },

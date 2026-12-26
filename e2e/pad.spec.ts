@@ -41,7 +41,7 @@ async function begin(page: Page, query = ""): Promise<void> {
 		navigator.getGamepads = () => [pad as unknown as Gamepad, null, null, null];
 		Object.assign(window, { lab: { pad, shakes } });
 	});
-	await page.goto(`/?quality=low&look=comic${query}`);
+	await page.goto(`/?quality=low${query}`);
 	await ready(page);
 }
 
@@ -330,7 +330,7 @@ test.describe("on a phone", () => {
 	test.use({ hasTouch: true, isMobile: true, viewport: { width: 844, height: 390 } });
 
 	test("they name the buttons there are on the screen, and nothing that isn't there", async ({ page }) => {
-		await page.goto("/?quality=low&look=comic");
+		await page.goto("/?quality=low");
 		await ready(page);
 		const read = (await everywhere(page, ["phone"])).phone ?? [];
 		// (What there isn't on one: a hint in the menus, keys to change, the strip of the main keys, training's debug keys.)

@@ -12,7 +12,7 @@ import { floorTone } from "./buildingColours";
 import { textureOf } from "./pictures";
 
 /**
- * The street of the gritty look, painted once: two sheets over the whole
+ * The street, painted once: two sheets over the whole
  * block, laid onto the ground by where each point is in the world. Where
  * each stone is, and its relief, is the shader's (`street.ts`, by the sums
  * of `src/anim/paving.ts`); these say what colour each place is and what it's
@@ -289,16 +289,9 @@ function paintStreet(city: CityDef): THREE.CanvasTexture {
 
 /**
  * The petrol station's forecourt: concrete, worn by tyres where the cars pull in either side of the pumps, with oil
- * under where they stand, fuel spilt beside each pump, and a bay of it poured again since. (Both looks', each on
- * concrete of its own colour.)
+ * under where they stand, fuel spilt beside each pump, and a bay of it poured again since.
  */
-export function forecourt(
-	g: CanvasRenderingContext2D,
-	px: (m: number) => number,
-	per: number,
-	r: GroundRect,
-	concrete: string = css(CONCRETE),
-): void {
+function forecourt(g: CanvasRenderingContext2D, px: (m: number) => number, per: number, r: GroundRect): void {
 	const rand = dice(37);
 	const within = inset(r, PAVING.kerb.width);
 	const [x0, z0] = [px(within.x0), px(within.z0)];
@@ -307,7 +300,7 @@ export function forecourt(
 	g.beginPath();
 	g.rect(x0, z0, w, d);
 	g.clip();
-	g.fillStyle = concrete;
+	g.fillStyle = css(CONCRETE);
 	g.fillRect(x0, z0, w, d);
 	// (Trowelled in broad sweeps, dirtier here than there.)
 	for (let i = 0; i < 46; i++) {

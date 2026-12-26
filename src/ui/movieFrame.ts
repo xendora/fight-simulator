@@ -12,8 +12,6 @@ export interface MovieCard {
 	/** When the knockout came (null: not yet), and the winner's name. */
 	koAt: number | null;
 	winner: string | null;
-	/** A big blow, in a look that can't draw its own flash (see `GameView.inverted`): the picture inverted. */
-	flash: boolean;
 	/** Cut to black (a beat of the script: see `Beat.black`). */
 	black: boolean;
 	/** How long after the knockout the end card comes (seconds; null: not yet known). */
@@ -31,7 +29,6 @@ export function movieCard(app: App): MovieCard | null {
 		caption: m.caption,
 		koAt: m.koAt,
 		winner: m.winner === null ? null : (app.sim.fighters[m.winner]?.def.name ?? null),
-		flash: app.view.inverted,
 		black: m.seconds < m.blackTill,
 		endAfter: m.endAfter,
 	};
@@ -106,13 +103,6 @@ export function drawMovieCard(
 		ctx.fillRect(0, top + height, w, h - top - height);
 	}
 	const { black, text } = titling(ctx, w, top, height);
-	// A blow landing: the picture turned negative for a frame or two (white over it, in difference).
-	if (card.flash) {
-		ctx.globalCompositeOperation = "difference";
-		ctx.fillStyle = "#fff";
-		ctx.fillRect(0, top, w, height);
-		ctx.globalCompositeOperation = "source-over";
-	}
 	if (card.black) black(1);
 	// In from black.
 	black(1 - t / 1.2);
@@ -196,8 +186,6 @@ export class MovieFrame {
 			this.canvas.height = h;
 		}
 		this.ctx.clearRect(0, 0, w, h);
-		// (Over the game, a flash inverts what's under the canvas: the canvas blends with it.)
-		this.canvas.style.mixBlendMode = card.flash ? "difference" : "normal";
 		drawMovieCard(this.ctx, w, h, card, true);
 	}
 }

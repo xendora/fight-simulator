@@ -96,7 +96,6 @@ export class Part {
 	private readonly shapes: readonly Shape[];
 	/** How each person looks: so many numbers each, and which making of anyone's look that was. */
 	private readonly looks: Float32Array;
-	private readonly each: number;
 	private readonly made: Int32Array;
 	private makings = 0;
 
@@ -107,19 +106,14 @@ export class Part {
 	constructor(
 		[full, simple]: readonly [THREE.BufferGeometry, THREE.BufferGeometry?],
 		material: THREE.Material,
-		gritty: boolean,
 		people: number,
 		has: 1 | 2,
 	) {
-		this.each = gritty ? FABRIC : 3;
-		this.looks = new Float32Array(people * this.each);
+		this.looks = new Float32Array(people * FABRIC);
 		this.made = new Int32Array(people);
 		this.shapes = (simple ? [simple, full] : [full]).map((geometry) => {
-			const looks = gritty ? addFabricAttributes(geometry, people * has) : null;
-			const mesh = new THREE.InstancedMesh(geometry, material, people * has);
-			if (looks) return new Shape(mesh, looks);
-			mesh.instanceColor = new THREE.InstancedBufferAttribute(new Float32Array(people * has * 3), 3);
-			return new Shape(mesh, mesh.instanceColor);
+			const looks = addFabricAttributes(geometry, people * has);
+			return new Shape(new THREE.InstancedMesh(geometry, material, people * has), looks);
 		});
 	}
 
@@ -127,16 +121,15 @@ export class Part {
 		return this.shapes.map((s) => s.mesh);
 	}
 
-	/** What theirs is like: what it's made of (the gritty look), or its colour. */
-	dress(who: number, look: Readonly<Look> | Readonly<THREE.Color>): void {
-		if (look instanceof THREE.Color) look.toArray(this.looks, who * this.each);
-		else fabricOf(look as Look, this.looks, who * this.each);
+	/** What theirs is made of. */
+	dress(who: number, look: Readonly<Look>): void {
+		fabricOf(look, this.looks, who * FABRIC);
 		this.made[who] = ++this.makings;
 	}
 
 	/** How their face is, on a head: how open their mouth is and how far shut their eyes, each 0 to 1. */
 	face(who: number, mouth: number, lids: number): void {
-		faceOf(this.looks, who * this.each, mouth, lids);
+		faceOf(this.looks, who * FABRIC, mouth, lids);
 		this.made[who] = ++this.makings;
 	}
 
@@ -153,7 +146,7 @@ export class Part {
 		const made = this.made[who] as number;
 		if (s.has[place] === made) return;
 		s.has[place] = made;
-		s.wear(place, this.looks, who * this.each, this.each);
+		s.wear(place, this.looks, who * FABRIC, FABRIC);
 	}
 
 	/** Everybody who's in it this frame has been put there. */

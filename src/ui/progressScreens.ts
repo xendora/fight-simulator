@@ -23,7 +23,6 @@ import type { Keeper } from "../progress/keeper";
 import { earnedSuits, type FightNews, nextSuit, progressToward, streak } from "../progress/profile";
 import { isKept, stringById } from "../progress/tally";
 import { TRIALS, trialsFor } from "../progress/trial";
-import { look } from "../render/look";
 import type { HabitsSnapshot } from "../sim/ai/habits";
 import { keysOf, points } from "./progressHud";
 
@@ -430,7 +429,7 @@ export function drilledScreen(app: App, btn: Btn): string {
 	const drill = app.drill;
 	if (!drill) return "";
 	return panel(
-		`<h1>${look().hud === "plain" ? "Done" : "DONE!"}</h1>
+		`<h1>Done</h1>
 		<p class="menu-note">${withKeys(CAUSES[drill.cause].answer)} Now do it in a fight.</p>`,
 		`<nav>${outOfDrill(app, btn, true)}${btn("Title", "title")}</nav>`,
 		"narrow result won",

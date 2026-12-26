@@ -5,7 +5,6 @@ import { BURST } from "../content/flow";
 import { CLAP } from "../content/power";
 import type { SimEvent } from "../sim/events";
 import { ONLY_LIGHT } from "./heroRig";
-import { look } from "./look";
 
 /** How many can be on their way at once (each fighter's, and one still fading). */
 const POOL = 3;
@@ -87,14 +86,13 @@ export class Shockwaves {
 
 	constructor() {
 		this.group.name = "shockwaves";
-		// (The gritty look: light, brighter than white so it blooms. The comic one: a pale sheet.)
-		const hot = look().overlays.bursts === "sparks";
+		// (Light, brighter than white so it blooms.)
 		const material = new THREE.MeshBasicNodeMaterial({
-			color: hot ? new THREE.Color(1, 0.95, 0.86).multiplyScalar(1.25) : new THREE.Color(0xe6f8ff),
+			color: new THREE.Color(1, 0.95, 0.86).multiplyScalar(1.25),
 			transparent: true,
 			depthWrite: false,
 			side: THREE.DoubleSide,
-			...(hot ? ONLY_LIGHT : {}),
+			...ONLY_LIGHT,
 			fog: false,
 		});
 		// Across the arc (u) it fades out at both ends; up it (v) it is strongest low down and thins to nothing
@@ -113,12 +111,7 @@ export class Shockwaves {
 		// (Each ripple's own brightness is carried in the second uv channel.)
 		const ripple = uv(1).x;
 		// (Added light piles up where the ripples overlap, and blooms: it needs far less of it.)
-		material.opacityNode = ends
-			.mul(rise.mul(ribs).add(foot))
-			.mul(ripple)
-			.mul(strength)
-			.mul(hot ? 0.42 : 1)
-			.min(1);
+		material.opacityNode = ends.mul(rise.mul(ribs).add(foot)).mul(ripple).mul(strength).mul(0.42).min(1);
 		this.material = material;
 		const half = Math.atan(CLAP.spread);
 		const waves = strip(half, 48, (i) => i / 48);

@@ -66,8 +66,6 @@ export function junctionPieces(h: Vec3, m: PropMaterials, add: Add, open: boolea
 		add(
 			plain(placed(new THREE.BoxGeometry(0.018, 0.13, 0.016), [0.055, mid - 0.03, front + 0.014]), "silver"),
 			m.cabinet,
-			true,
-			false,
 		);
 		return;
 	}
@@ -95,7 +93,7 @@ export function junctionPieces(h: Vec3, m: PropMaterials, add: Add, open: boolea
 		m.cabinet,
 	);
 	const plate = new THREE.PlaneGeometry(wide - wall * 2, body - wall);
-	add(mapped(placed(plate, [0, mid + wall / 2, -front + wall + 0.045]), CELLS.boxInside), m.cabinet, false, false);
+	add(mapped(placed(plate, [0, mid + wall / 2, -front + wall + 0.045]), CELLS.boxInside), m.cabinet, false);
 	// One of its doors has gone; the other's stove in, hanging by one hinge.
 	const half = wide / 2 - 0.004;
 	const leaf = new THREE.BoxGeometry(half, body - 0.02, 0.014, 3, 3, 1);
@@ -121,12 +119,7 @@ export function junctionPieces(h: Vec3, m: PropMaterials, add: Add, open: boolea
 		[0.1, -0.24],
 		[0.27, -0.2],
 	] as const)
-		add(
-			plain(placed(new THREE.TorusGeometry(0.05, 0.02, 4, 10), [x, y, -front + 0.085]), "copper"),
-			m.cabinet,
-			false,
-			false,
-		);
+		add(plain(placed(new THREE.TorusGeometry(0.05, 0.02, 4, 10), [x, y, -front + 0.085]), "copper"), m.cabinet, false);
 	for (const [color, x, out, down] of [
 		["cableRed", 0.07, 0.05, -0.36],
 		["cableBlue", 0.17, 0.06, -0.47],
@@ -138,6 +131,6 @@ export function junctionPieces(h: Vec3, m: PropMaterials, add: Add, open: boolea
 			new THREE.Vector3(x - 0.02, -0.18, 0.06 + out * 0.6),
 			new THREE.Vector3(x + 0.04, down, front - 0.06 + out),
 		]);
-		add(plain(new THREE.TubeGeometry(hangs, 7, 0.011, 4, false), color), m.cabinet, false, false);
+		add(plain(new THREE.TubeGeometry(hangs, 7, 0.011, 4, false), color), m.cabinet, false);
 	}
 }

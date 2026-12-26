@@ -50,14 +50,12 @@ import {
 	type TeamColours,
 	type TeamDress,
 	toldApart,
-	type Uniform,
 	uniformed,
 	vested,
 } from "./crowdWardrobe";
 import { type OpenWindow, PIECES, windowPieces } from "./crowdWindows";
-import { bodyMaterial } from "./heroRig";
 import { InPicture } from "./inPicture";
-import { look, luminance, muted } from "./look";
+import { luminance, muted } from "./look";
 import { ShadeView, shadePose } from "./shadeView";
 import { applySurface } from "./surfaces";
 import { BEACONS_AT } from "./weather";
@@ -91,17 +89,12 @@ const BANNER = {
 	pale: 0.3,
 };
 
-const SHIRTS = [0xd9534f, 0x3f7fbf, 0xe0a030, 0x4f9d69, 0x8e6bbf, 0xe8e4da, 0x2f3640, 0xd27d9b, 0x3aa6a0, 0xb5651d];
-const TROUSERS = [0x2c3e50, 0x3b3b45, 0x5d4a3a, 0x1f2a44, 0x6b7280, 0x40513b];
-const SKINS = [0xf1c9a5, 0xd9a07a, 0xb97a56, 0x8d5a3b, 0x6b4226];
-const HAIR_COLOURS = [0x2a1c14, 0x14100c, 0x3a2a1c, 0x8a5a2b, 0xb08a4a, 0x6b6560, 0x1c1a1a];
 /** What people wear, by how often: most a shirt or a jacket, some a coat, a dress or a hoodie. */
 const WEAR_ODDS: readonly Wear[] = ["shirt", "shirt", "jacket", "jacket", "coat", "dress", "hoodie", "shirt", "jacket"];
 /** And on their heads: hair, mostly; a cap or a beanie on some; nothing on a few. */
 const HAIR_ODDS: readonly (Hair | null)[] = ["short", "short", "long", "short", "cap", "long", "beanie", null, "short"];
-const SHOES = [0x1c1a18, 0x3a2a1c, 0x2a2c2e, 0xd8d4c8, 0x4a2a20];
-/** A banner's paint in the gritty look: the cloth's colours muted, the lettering off-white. */
-const GRITTY_BANNER = { mute: 0.9, light: "#cdc6b2", dark: "#18191b" };
+/** A banner's paint: the cloth's colours muted, the lettering off-white. */
+const BANNER_PAINT = { mute: 0.9, light: "#cdc6b2", dark: "#18191b" };
 
 /** What somebody is wearing this fight, picked by `look`. */
 interface Dressed {
@@ -110,28 +103,16 @@ interface Dressed {
 	hair: Hair | null;
 	build: Build;
 }
-/** What somebody would wear, picked by `look`: in what they're made of (the gritty look), and their top as it's told from other people's. */
+/** What somebody would wear, picked by `look`: in what they're made of, and their top as it's told from other people's. */
 interface Worn {
 	look: number;
 	wear: Wear;
 	hair: Hair | null;
-	outfit: Outfit | null;
+	outfit: Outfit;
 	top: Pick<Look, "fabric" | "pattern" | "color">;
 }
-const NO_TOP: Worn["top"] = { fabric: "cloth", pattern: 0, color: new THREE.Color(0) };
 /** With somebody dressed the same already, they dress again: so many times at most, by a look so much further on. */
 const AGAIN = { times: 60, by: 101 } as const;
-
-/** The colour of somebody's shirt in the comic look: their side's, more often than not. */
-const shirtOf = (look: number, side: Side | undefined): number =>
-	side && look % 3 !== 0 ? muted(side.primary, 1.2) : (SHIRTS[look % SHIRTS.length] as number);
-
-/** What a uniform is, in the comic look: a colour for each part. */
-function inUniform({ shirt, trousers, shoes, cap }: Uniform): Partial<Record<keyof Outfit, THREE.Color>> {
-	const flat = (c: number) => new THREE.Color(c);
-	const on = { sleeve: flat(shirt), fore: flat(shirt), legs: flat(trousers), shoe: flat(shoes) };
-	return cap === null ? on : { ...on, hair: flat(cap) };
-}
 
 /** What's kept of each person's arms from frame to frame (see `swing`), and the share of the way they go in a second. */
 const ARMS = ["torso", "armL", "armR", "out", "elbowL", "elbowR", "crossL", "crossR"] as const;
@@ -408,8 +389,6 @@ export class CrowdView {
 	private readonly words = new Map<kit.Word, Part>();
 	private readonly cameras: Part;
 	private readonly booms: Part;
-	/** (The lamp on a camera, in the comic look: in the other it's lit by the material.) */
-	private readonly lamps: Part | null;
 	private readonly lost = new kit.LostKit();
 	/**
 	 * What whoever was just posed has in their hands, how far up it is (0 to 1), to which side of them the camera is (1 their
@@ -448,8 +427,6 @@ export class CrowdView {
 	private readonly shades = new ShadeView(MAX_CROWD);
 	/** The heroes the sheet is painted for (it's painted again only when they change). */
 	private painted = "";
-	/** Whether they're drawn in what they're made of (the gritty look), or in flat colours. */
-	private readonly gritty: boolean;
 	private time = 0;
 	/** Where whoever was just posed is, and the way their whole body's turned. */
 	private readonly root = new THREE.Matrix4();
@@ -460,7 +437,6 @@ export class CrowdView {
 	private readonly e = new THREE.Euler();
 	private readonly v = new THREE.Vector3();
 	private readonly s = new THREE.Vector3();
-	private readonly color = new THREE.Color();
 	/** Everybody's limp body (in use only while they're off their feet). */
 	private readonly limp = new LimpBodies(MAX_CROWD);
 	/**
@@ -536,15 +512,12 @@ export class CrowdView {
 
 	constructor() {
 		this.group.name = "crowd";
-		// One material for every part. In the comic look, white: each person's colours are instance colours. In the
-		// gritty look, what each part of each person is made of (cloth, leather, skin, hair...) and its colours are
-		// attributes of its instance (`crowdMaterial`).
-		const gritty = look().shading === "pbr";
-		this.gritty = gritty;
-		const material = gritty ? fabricMaterial() : bodyMaterial(0xffffff, { roughness: 0.8, mute: 0 });
+		// One material for every part: what each part of each person is made of (cloth, leather, skin, hair...) and its
+		// colours are attributes of its instance (`crowdMaterial`).
+		const material = fabricMaterial();
 		type Shape = THREE.BufferGeometry;
 		const part = (has: 1 | 2, full: Shape, simple?: Shape): Part => {
-			const made = new Part([full, simple], material, gritty, MAX_CROWD, has);
+			const made = new Part([full, simple], material, MAX_CROWD, has);
 			this.parts.push(made);
 			this.group.add(...made.meshes);
 			return made;
@@ -560,24 +533,20 @@ export class CrowdView {
 		this.shins = part(2, shin(), far.shin());
 		this.shoes = part(2, shoe());
 		this.phones = part(1, phone());
-		const phones = gritty ? phoneLook() : new THREE.Color(0x14171b);
+		const phones = phoneLook();
 		for (const w of kit.WORDS) this.words.set(w, part(1, kit.word(w), kit.wordSimply(w)));
 		this.cameras = part(1, kit.camera(), kit.cameraSimply());
 		this.booms = part(1, kit.boom(), kit.boomSimply());
-		this.lamps = gritty ? null : part(1, kit.lamp());
-		const [cameras, booms] = gritty
-			? [cameraLook(), boomLook()]
-			: [AT_WORK.kit, AT_WORK.kit].map((c) => new THREE.Color(c));
+		const [cameras, booms] = [cameraLook(), boomLook()];
 		for (let i = 0; i < MAX_CROWD; i++) {
 			this.phones.dress(i, phones);
-			for (const [w, part] of this.words) part.dress(i, gritty ? printLook(w) : new THREE.Color(AT_WORK.says[w]));
-			this.cameras.dress(i, cameras as Look | THREE.Color);
-			this.booms.dress(i, booms as Look | THREE.Color);
-			this.lamps?.dress(i, new THREE.Color(0xfffbe8));
+			for (const [w, part] of this.words) part.dress(i, printLook(w));
+			this.cameras.dress(i, cameras);
+			this.booms.dress(i, booms);
 		}
 		this.group.add(this.shadow.big.mesh, this.shadow.rest.mesh);
 		const pane = flat();
-		if (gritty) addFabricAttributes(pane, MAX_CROWD * 2);
+		addFabricAttributes(pane, MAX_CROWD * 2);
 		this.panes = new THREE.InstancedMesh(pane, material, MAX_CROWD * 2);
 		this.panes.frustumCulled = false;
 		this.panes.count = 0;
@@ -590,22 +559,16 @@ export class CrowdView {
 		this.sheet = new THREE.CanvasTexture(canvas);
 		this.sheet.colorSpace = THREE.SRGBColorSpace;
 		this.sheet.anisotropy = 4;
-		// (Comic: flat, as painted. Gritty: lit cloth, one material for every banner.)
-		let cloth: THREE.Material;
-		if (gritty) {
-			const lit = new THREE.MeshStandardNodeMaterial({ map: this.sheet, roughness: 0.85, metalness: 0 });
-			// (A banner's texture coordinates are the sheet's: about 6.7 m of cloth to one across it.)
-			applySurface(lit, "cloth", {
-				mapping: "uv",
-				tile: 6.7 * 4,
-				roughness: [0.72, 0.95],
-				relief: 0.4,
-				variation: 0.3,
-			});
-			cloth = lit;
-		} else {
-			cloth = new THREE.MeshBasicMaterial({ map: this.sheet });
-		}
+		// (Lit cloth, one material for every banner.)
+		const cloth = new THREE.MeshStandardNodeMaterial({ map: this.sheet, roughness: 0.85, metalness: 0 });
+		// (A banner's texture coordinates are the sheet's: about 6.7 m of cloth to one across it.)
+		applySurface(cloth, "cloth", {
+			mapping: "uv",
+			tile: 6.7 * 4,
+			roughness: [0.72, 0.95],
+			relief: 0.4,
+			variation: 0.3,
+		});
 		const w = BANNER.width / 2;
 		const h = BANNER.height;
 		for (let i = 0; i < MAX_BANNERS; i++) {
@@ -668,10 +631,9 @@ export class CrowdView {
 		g.clearRect(0, 0, BANNER.sheetW, BANNER.sheetH);
 		g.textAlign = "center";
 		g.textBaseline = "middle";
-		const gritty = look().shading === "pbr";
-		const tint = (c: number) => (gritty ? muted(c, GRITTY_BANNER.mute) : c);
-		const light = gritty ? GRITTY_BANNER.light : "#fff8e7";
-		const dark = gritty ? GRITTY_BANNER.dark : "#14161b";
+		const tint = (c: number) => muted(c, BANNER_PAINT.mute);
+		const light = BANNER_PAINT.light;
+		const dark = BANNER_PAINT.dark;
 		g.lineJoin = "round";
 		for (const [side, hero] of sides.entries()) {
 			const slogans = slogansFor(hero.name, sides[1 - side]?.name);
@@ -756,39 +718,40 @@ export class CrowdView {
 		// What everybody's wearing (by their look: the same each time they're seen).
 		this.dressed.length = 0;
 		const worn: Worn[] = [];
-		const outfits: (Outfit | null)[] = [];
+		const outfits = new Map<number, Outfit>();
 		for (const [i, p] of crowd.people.entries()) {
 			if (i >= MAX_CROWD) break;
-			const shade = p.shade >= 0;
-			let own: Worn = { look: p.look, wear: "shirt", hair: null, outfit: null, top: NO_TOP };
-			// (Nobody's anybody's double: they'd dress again.)
-			for (let n = 0; !shade && n < AGAIN.times; n++) {
-				own = this.wornBy(p.look + n * AGAIN.by, sides[p.fan]);
-				if (!worn.some((o) => o.wear === own.wear && o.hair === own.hair && alike(o.top, own.top))) break;
+			// (A shade: drawn by `ShadeView`, and nothing of it by the crowd's own parts.)
+			if (p.shade >= 0) {
+				this.dressed.push({ look: p.look, wear: "shirt", hair: null, build: BUILDS[0] as Build });
+				continue;
 			}
+			let own = this.wornBy(p.look, sides[p.fan]);
+			// (Nobody's anybody's double: they'd dress again.)
+			const seen = () => worn.some((o) => o.wear === own.wear && o.hair === own.hair && alike(o.top, own.top));
+			for (let n = 1; n < AGAIN.times && seen(); n++) own = this.wornBy(p.look + n * AGAIN.by, sides[p.fan]);
 			// (At work, it's all in a vest; and everybody can see whose doubles they are.)
 			const says = p.job && kit.WORD_OF[p.job];
 			if (says) {
 				const uniform = AT_WORK.uniform[says];
-				const o = own.outfit && vested(own.outfit, AT_WORK.vest[says]);
+				const o = vested(own.outfit, AT_WORK.vest[says]);
 				const hair = uniform?.cap ? "cap" : own.hair;
-				own = { ...own, wear: kit.VEST, hair, outfit: o && uniform ? uniformed(o, uniform) : o };
-			} else if (!shade) worn.push(own);
-			outfits.push(own.outfit);
+				own = { ...own, wear: kit.VEST, hair, outfit: uniform ? uniformed(o, uniform) : o };
+			} else worn.push(own);
+			outfits.set(i, own.outfit);
 			const { look: by, wear, hair: top } = own;
-			this.dressed.push({ look: by, wear, hair: top, build: shade ? (BUILDS[0] as Build) : buildOf(p.look) });
+			this.dressed.push({ look: by, wear, hair: top, build: buildOf(p.look) });
 		}
 		let next = 0;
 		for (const [i, p] of crowd.people.entries()) {
 			if (i >= MAX_CROWD) break;
 			const d = this.dressed[i] as Dressed;
-			// (A shade: drawn by `ShadeView`, and nothing of it by the crowd's own parts.)
-			if (p.shade >= 0) continue;
+			// (A shade's drawn by `ShadeView`.)
+			const o = outfits.get(i);
+			if (!o) continue;
+			this.wears(i, d, o);
 			// (Those on a side wear its colour, more often than not.)
 			const side = sides[p.fan];
-			const o = outfits[i];
-			if (o) this.wears(i, d, o);
-			else this.colour(i, d, side, p.job && kit.WORD_OF[p.job]);
 			const over = p.perch >= 0 ? windowAt(p.perch) : null;
 			if (over && (this.opened.length + 1) * PIECES <= MAX_CROWD * 2) this.openUp(i, over);
 			// Whoever's on a side has a banner (as far as the banners go round).
@@ -807,16 +770,14 @@ export class CrowdView {
 				banner.uv.needsUpdate = true;
 			}
 		}
-		if (this.panes.instanceColor) this.panes.instanceColor.needsUpdate = true;
 	}
 
 	/** What somebody who dresses by `look` wears. */
 	private wornBy(look: number, side: Side | undefined): Worn {
 		const wear = WEAR_ODDS[look % WEAR_ODDS.length] as Wear;
 		const top = HAIR_ODDS[Math.floor(look / 7) % HAIR_ODDS.length] ?? null;
-		const o = this.gritty ? outfit(look, wear, top, side) : null;
-		const plain = { ...NO_TOP, color: new THREE.Color(shirtOf(look, side)) };
-		return { look, wear, hair: top, outfit: o, top: o ? o.top : plain };
+		const o = outfit(look, wear, top, side);
+		return { look, wear, hair: top, outfit: o, top: o.top };
 	}
 
 	/** Somebody's window, open: every piece of it in its place on the wall. */
@@ -826,8 +787,7 @@ export class CrowdView {
 		this.panes.count = first + PIECES;
 		this.placeWindow(this.opened.length - 1);
 		for (const [n, piece] of windowPieces(over).entries()) {
-			if (this.gritty) setFabric(this.panes, first + n, painted(piece.color));
-			else this.panes.setColorAt(first + n, this.color.setHex(piece.color));
+			setFabric(this.panes, first + n, painted(piece.color));
 		}
 	}
 
@@ -845,35 +805,8 @@ export class CrowdView {
 		this.panes.instanceMatrix.needsUpdate = true;
 	}
 
-	/** Somebody's colours, in the comic look: flat. (`says`: the word on the vest they've got over their shirt.) */
-	private colour(i: number, d: Dressed, side: Side | undefined, says: kit.Word | null = null): void {
-		const pick = (from: number[], salt: number) => from[(d.look + salt * 7) % from.length] as number;
-		const shirt = shirtOf(d.look, side);
-		const trousers = pick(TROUSERS, 2);
-		const skin = muted(pick(SKINS, 1), 0.25);
-		const hairColour = muted(pick(HAIR_COLOURS, 3), 0.2);
-		const shoeColour = muted(pick(SHOES, 4), 0.3);
-		// (A cap or a beanie is cloth: their shirt's colour, darker, or the trousers'.)
-		const onHead = d.hair === "cap" || d.hair === "beanie" ? (d.look % 2 ? trousers : shirt) : hairColour;
-		// (Sleeves: half of those in a shirt wear short ones. Under a dress, bare legs.)
-		const long = d.wear !== "shirt" || d.look % 2 === 1;
-		const flat = (n: number) => new THREE.Color(n);
-		const uniform = says && AT_WORK.uniform[says];
-		this.wears(i, d, {
-			top: flat(says ? AT_WORK.vest[says] : shirt),
-			sleeve: flat(shirt),
-			fore: flat(long ? shirt : skin),
-			hand: flat(skin),
-			legs: flat(d.wear === "dress" ? skin : trousers),
-			shoe: flat(shoeColour),
-			face: flat(skin),
-			hair: flat(onHead),
-			...(uniform && inUniform(uniform)),
-		});
-	}
-
-	/** Somebody's every part like this: what it's made of (the gritty look), or its colour. */
-	private wears(i: number, d: Dressed, o: Outfit | Record<keyof Outfit, THREE.Color>): void {
+	/** Somebody's every part like this: what it's made of. */
+	private wears(i: number, d: Dressed, o: Outfit): void {
 		this.torsos.get(d.wear)?.dress(i, o.top);
 		this.skirts.get(d.wear as Long)?.dress(i, o.top);
 		this.heads.dress(i, o.face);
@@ -928,7 +861,6 @@ export class CrowdView {
 		for (const [says, part] of this.words) if (part.of(i).length > 0) add(says, part);
 		if (this.cameras.of(i).length > 0) add("camera", this.cameras);
 		if (this.booms.of(i).length > 0) add("boom", this.booms);
-		if (this.lamps && this.lamps.of(i).length > 0) add("lamp", this.lamps);
 		const banner = this.banners[this.bannerOf[i] as number];
 		if (banner?.cloth.visible) {
 			out.push({ part: "cloth", shape: banner.cloth.geometry, place: 0, at: banner.cloth.matrix.clone() });
@@ -978,7 +910,7 @@ export class CrowdView {
 			this.going.levels = levels;
 			this.going.level = levels?.glide(p.x, p.z) ?? 0;
 			this.pose(i, p, terrain && onStreet ? terrain.settle(p.x, p.z, p.y) : 0, dt, frame);
-			if (this.gritty && p.shade < 0) this.face(i, p, dt);
+			if (p.shade < 0) this.face(i, p, dt);
 			const limp = p.mood === "fly" || p.mood === "down" || p.mood === "dead" || p.mood === "held";
 			if (!limp && !this.limp.active(i)) {
 				this.stand(i);
@@ -1056,7 +988,7 @@ export class CrowdView {
 		this.fist = 1;
 		// (Parked, they've their eyes on the fight; under way, on the road.)
 		this.lookOut(i, p, p.heading, dt, frame, this.posed[i] === 0);
-		if (this.gritty) this.face(i, p, dt);
+		this.face(i, p, dt);
 		this.stand(i);
 		// (Out of it, they start afresh.)
 		this.posed[i] = 0;
@@ -1445,7 +1377,6 @@ export class CrowdView {
 		this.holding[i] = 1;
 		if (as === NOT && !this.picture.sees(from.x, from.y, from.z, kit.REACH * s)) return;
 		(this.works === "camera" ? this.cameras : this.booms).put(i, as === NOT ? SIMPLY : as, at);
-		if (this.works === "camera") this.lamps?.put(i, as === NOT ? SIMPLY : as, at);
 	}
 
 	/** A part of somebody where `this.m` has it: drawn as they are, and what throws its shadow, however that is. */

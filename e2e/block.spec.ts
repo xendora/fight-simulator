@@ -12,7 +12,7 @@ import { byHand, expect, type Frames, test } from "./support";
 type Handle = NonNullable<Window["__fight"]>;
 
 /** The page open on a day that's known, with its frames run by the test. */
-async function open(page: Page, query = "&look=comic") {
+async function open(page: Page, query = "") {
 	await page.goto(`/?quality=low&day=2026-12-14${query}`);
 	await byHand(page);
 	await page.evaluate(() => {
@@ -70,7 +70,6 @@ interface Block {
 test("from nothing to all of it: what's next is a press away, and it's its owner, in their own place and light", async ({
 	page,
 }) => {
-	test.setTimeout(300_000);
 	await open(page);
 	const steps = await page.evaluate(async () => {
 		const { app } = window.__fight as Handle;
@@ -132,7 +131,6 @@ test("from nothing to all of it: what's next is a press away, and it's its owner
 test("lost, it can be tried again for nothing; and somebody beaten anywhere else has their place taken too", async ({
 	page,
 }) => {
-	test.setTimeout(240_000);
 	await open(page);
 	const got = await page.evaluate(async () => {
 		const { app } = window.__fight as Handle;
@@ -190,7 +188,6 @@ test("lost, it can be tried again for nothing; and somebody beaten anywhere else
 test("a night of survival is spent at whichever of their places was picked, every wave of it, and kept with it", async ({
 	page,
 }) => {
-	test.setTimeout(240_000);
 	await open(page);
 	const got = await page.evaluate(async () => {
 		const { app, keeper } = window.__fight as Handle;
@@ -254,73 +251,68 @@ const SIZES = [
 	[390, 844, 0],
 ] as const;
 
-test("every place on it can be read and touched, clear of the rest, in whatever window, in either look", async ({
-	page,
-}) => {
-	for (const look of ["comic", "gritty"]) {
-		await open(page, `&look=${look}`);
-		for (const [width, height, size] of SIZES) {
-			await page.setViewportSize({ width, height });
-			const wrong = await page.evaluate(
-				async ({ size, all }) => {
-					const { app, keeper } = window.__fight as Handle;
-					const { lab, block } = window as unknown as { lab: Frames; block: Block };
-					app.settings.size = size;
-					const wrong: string[] = [];
-					// (Nothing taken; and so far that all it says of one is as long as it gets, on a day they've come back for.)
-					for (const beaten of [[], all.slice(0, 5)]) {
-						keeper.profile.beaten = beaten;
-						keeper.profile.played = beaten.length > 0 ? ["2026-12-13"] : [];
-						await lab.frames(1);
-						await lab.pick("block");
-						const zoom = 1 + 0.5 * size;
-						const where = document.querySelector("#menu .block-where")?.getBoundingClientRect();
-						const spots = [...document.querySelectorAll<HTMLElement>("#menu .spot")];
-						if (!where || spots.length !== 9) return [`${spots.length} places`];
-						const boxes = spots.map((s) => ({ by: s.dataset.arg, r: s.getBoundingClientRect() }));
-						for (const [i, a] of boxes.entries()) {
-							if (Math.min(a.r.width, a.r.height) < 43.9) wrong.push(`${a.by} is ${a.r.width} by ${a.r.height}`);
-							if (a.r.left < where.left || a.r.right > where.right || a.r.top < where.top || a.r.bottom > where.bottom)
-								wrong.push(`${a.by} goes out of the picture`);
-							for (const b of boxes.slice(i + 1)) {
-								const across = Math.min(a.r.right, b.r.right) - Math.max(a.r.left, b.r.left);
-								const down = Math.min(a.r.bottom, b.r.bottom) - Math.max(a.r.top, b.r.top);
-								if (across > 1 && down > 1)
-									wrong.push(`${a.by} is over ${b.by} by ${across.toFixed(1)} × ${down.toFixed(1)}`);
-							}
+test("every place on it can be read and touched, clear of the rest, in whatever window", async ({ page }) => {
+	await open(page);
+	for (const [width, height, size] of SIZES) {
+		await page.setViewportSize({ width, height });
+		const wrong = await page.evaluate(
+			async ({ size, all }) => {
+				const { app, keeper } = window.__fight as Handle;
+				const { lab, block } = window as unknown as { lab: Frames; block: Block };
+				app.settings.size = size;
+				const wrong: string[] = [];
+				// (Nothing taken; and so far that all it says of one is as long as it gets, on a day they've come back for.)
+				for (const beaten of [[], all.slice(0, 5)]) {
+					keeper.profile.beaten = beaten;
+					keeper.profile.played = beaten.length > 0 ? ["2026-12-13"] : [];
+					await lab.frames(1);
+					await lab.pick("block");
+					const zoom = 1 + 0.5 * size;
+					const where = document.querySelector("#menu .block-where")?.getBoundingClientRect();
+					const spots = [...document.querySelectorAll<HTMLElement>("#menu .spot")];
+					if (!where || spots.length !== 9) return [`${spots.length} places`];
+					const boxes = spots.map((s) => ({ by: s.dataset.arg, r: s.getBoundingClientRect() }));
+					for (const [i, a] of boxes.entries()) {
+						if (Math.min(a.r.width, a.r.height) < 43.9) wrong.push(`${a.by} is ${a.r.width} by ${a.r.height}`);
+						if (a.r.left < where.left || a.r.right > where.right || a.r.top < where.top || a.r.bottom > where.bottom)
+							wrong.push(`${a.by} goes out of the picture`);
+						for (const b of boxes.slice(i + 1)) {
+							const across = Math.min(a.r.right, b.r.right) - Math.max(a.r.left, b.r.left);
+							const down = Math.min(a.r.bottom, b.r.bottom) - Math.max(a.r.top, b.r.top);
+							if (across > 1 && down > 1)
+								wrong.push(`${a.by} is over ${b.by} by ${across.toFixed(1)} × ${down.toFixed(1)}`);
 						}
-						// (What's next and today's say so on a tag, which stands up off its plate, by another.)
-						for (const tag of document.querySelectorAll("#menu .spot-tags > i")) {
-							const r = tag.getBoundingClientRect();
-							for (const x of [r.left + 3, r.right - 3])
-								for (const y of [r.top + 3, r.bottom - 3])
-									if (document.elementFromPoint(x, y) !== tag) wrong.push(`"${tag.textContent}" is covered`);
-						}
-						const least = innerWidth >= 1280 && innerHeight >= 720 && size === 0 ? 14 : 12;
-						for (const e of document.querySelectorAll<HTMLElement>("#menu .menu-panel *")) {
-							const own = [...e.childNodes].some((n) => n.nodeType === 3 && n.textContent?.trim());
-							if (!own || !e.checkVisibility()) continue;
-							const px = Number.parseFloat(getComputedStyle(e).fontSize) * (size > 0 ? zoom : 1);
-							if (px < least) wrong.push(`${e.textContent?.trim().slice(0, 20)} is ${px} px`);
-							if (e.scrollWidth > e.clientWidth + 1 && e.clientWidth > 0 && getComputedStyle(e).overflow !== "visible")
-								wrong.push(`${e.textContent?.trim().slice(0, 20)} is cut short`);
-						}
-						// What's next is in view as it opens, and so is the place it's about.
-						const body = document.querySelector("#menu .menu-body")?.getBoundingClientRect();
-						for (const css of [".block-next", ".spot.on"]) {
-							const r = document.querySelector(`#menu ${css}`)?.getBoundingClientRect();
-							if (!r || !body || r.top < body.top - 1 || r.bottom > body.bottom + 1)
-								wrong.push(`${css} is out of view`);
-						}
-						if (!block.words(".block-next")[0]) wrong.push("nothing's next");
-						await lab.pick("title");
 					}
-					return wrong;
-				},
-				{ size, all: ROSTER.map((o) => o.id) },
-			);
-			expect(wrong, `${look}, ${width} × ${height}, words at ${100 + 50 * size}%`).toEqual([]);
-		}
+					// (What's next and today's say so on a tag, which stands up off its plate, by another.)
+					for (const tag of document.querySelectorAll("#menu .spot-tags > i")) {
+						const r = tag.getBoundingClientRect();
+						for (const x of [r.left + 3, r.right - 3])
+							for (const y of [r.top + 3, r.bottom - 3])
+								if (document.elementFromPoint(x, y) !== tag) wrong.push(`"${tag.textContent}" is covered`);
+					}
+					const least = innerWidth >= 1280 && innerHeight >= 720 && size === 0 ? 14 : 12;
+					for (const e of document.querySelectorAll<HTMLElement>("#menu .menu-panel *")) {
+						const own = [...e.childNodes].some((n) => n.nodeType === 3 && n.textContent?.trim());
+						if (!own || !e.checkVisibility()) continue;
+						const px = Number.parseFloat(getComputedStyle(e).fontSize) * (size > 0 ? zoom : 1);
+						if (px < least) wrong.push(`${e.textContent?.trim().slice(0, 20)} is ${px} px`);
+						if (e.scrollWidth > e.clientWidth + 1 && e.clientWidth > 0 && getComputedStyle(e).overflow !== "visible")
+							wrong.push(`${e.textContent?.trim().slice(0, 20)} is cut short`);
+					}
+					// What's next is in view as it opens, and so is the place it's about.
+					const body = document.querySelector("#menu .menu-body")?.getBoundingClientRect();
+					for (const css of [".block-next", ".spot.on"]) {
+						const r = document.querySelector(`#menu ${css}`)?.getBoundingClientRect();
+						if (!r || !body || r.top < body.top - 1 || r.bottom > body.bottom + 1) wrong.push(`${css} is out of view`);
+					}
+					if (!block.words(".block-next")[0]) wrong.push("nothing's next");
+					await lab.pick("title");
+				}
+				return wrong;
+			},
+			{ size, all: ROSTER.map((o) => o.id) },
+		);
+		expect(wrong, `${width} × ${height}, words at ${100 + 50 * size}%`).toEqual([]);
 	}
 });
 

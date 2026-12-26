@@ -52,7 +52,7 @@ export function bodyFor({ look: { emblem } }: Readonly<FighterDef>): ReturnType<
 	return body;
 }
 
-/** Their body as the gritty look draws it, with whatever they wear over it: some of its points, or all there are of them (`whole`). */
+/** Their body as it's drawn, with whatever they wear over it: some of its points, or all there are of them (`whole`). */
 export function skinFor({ look: { emblem, gear } }: Readonly<FighterDef>, whole = false): Skin {
 	const which = `${gear?.name ?? emblem}${whole}`;
 	const there = made.get(which);

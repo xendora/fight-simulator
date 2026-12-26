@@ -137,6 +137,8 @@ export type Act =
 	| { do: "string"; inputs: string; dash?: boolean; up?: "plummet" }
 	/** Both at it, blow for blow: each go begins the moment whoever's it is can throw it. */
 	| { do: "trade"; goes: readonly Go[] }
+	/** Both of them fighting as they like, as in cinematic mode, for at least this long: till this one puts the other down. */
+	| { do: "fight"; seconds: number }
 	/** Both throw at the same moment (in off a dash, if there's room for one): the blows meet. */
 	| { do: "meet"; inputs: readonly [string, string]; dash?: boolean }
 	/** Call up so many shades, in ranks behind them (hands brought together: a small clap). */
@@ -225,7 +227,7 @@ export interface Beat {
 	score?: number;
 }
 
-/** A fighter's colours for a scene, in both looks (the gritty one's are used as they are). */
+/** A fighter's colours for a scene: bright ones, and the ones they're drawn in (`gritty`: see `HeroLook`), used as they are. */
 export interface Dressed {
 	primary: number;
 	secondary: number;
@@ -808,8 +810,14 @@ const ASH_AND_GOLD: Scene = {
 /** One more of a rumble's drops in, in the place of whoever's just been killed: their name, and a look at them. */
 const dropsIn = (who: 0 | 1, name: string, score: number): Beat[] => [
 	{ who, act: { do: "enter" }, shot: { kind: "arrival", hold: 2.6 }, caption: name, score },
-	{ who, act: { do: "wait", seconds: 1.1 } },
+	{ who, act: { do: "wait", seconds: 0.3 } },
 ];
+
+/** The two of them left to it for this long, till this one has the other down. */
+const atIt = (who: 0 | 1, seconds: number, score: number): Beat => ({ who, act: { do: "fight", seconds }, score });
+
+/** And the blow that kills, from this one, with everything gone quiet for it. */
+const kills = (who: 0 | 1, act: Act): Beat => ({ who, act, hush: true, score: 0, finish: "last" });
 
 /** And a look at the one who's down, with the crowd gone quiet, while the other goes back to the middle. */
 const liesDead = (who: 0 | 1): Beat => ({
@@ -817,7 +825,7 @@ const liesDead = (who: 0 | 1): Beat => ({
 	act: { do: "middle" },
 	shot: { kind: "alone", on: who, hold: 2 },
 	cuts: [{ kind: "victor", on: (1 - who) as 0 | 1, hold: 4 }],
-	pause: 0.8,
+	pause: 0.5,
 	score: 0.08,
 });
 
@@ -836,8 +844,9 @@ const LAST_ONE_STANDING: Scene = {
 	id: "last-one-standing",
 	title: "Last One Standing",
 	tagline: "A royal rumble · Eleven go in",
-	seed: 41,
-	damage: 0.5,
+	// (The best of 128 takes: how lively it was, and how much of it could be seen.)
+	seed: 153,
+	damage: 0.3,
 	style: "rumble",
 	place: "pit",
 	light: "floodlit",
@@ -870,209 +879,60 @@ const LAST_ONE_STANDING: Scene = {
 		{ x: 5.5, z: 0 },
 	],
 	beats: [
-		{ who: 0, act: { do: "wait", seconds: 5 }, shot: { kind: "lowAngle", hold: 7.4 }, score: 0.12 },
-		{ who: 0, act: { do: "wait", seconds: 2.4 }, caption: "Tinder" },
-		{ who: 1, act: { do: "wait", seconds: 3 }, shot: { kind: "lowAngle", hold: 2.6 }, caption: "Magpie" },
-
-		// 1. Magpie throws whatever is lying about. Tinder comes straight in, all of it at once, and walks onto a kick.
-		{ who: 1, act: { do: "lift", what: "crate" }, score: 0.4 },
-		{ who: 0, act: { do: "string", inputs: "run P P K" }, score: 0.5 },
-		{ who: 0, act: { do: "string", inputs: "P P P P" }, other: "guard", pause: 0.1 },
-		{ who: 1, act: { do: "string", inputs: "→P P K" }, pause: 0.1, score: 0.6 },
-		{ who: 0, act: { do: "string", inputs: "→P K" }, other: "dodge", pause: 0.3 },
-		{
-			who: 1,
-			act: { do: "string", inputs: "K K K" },
-			pause: 0.1,
-			hush: true,
-			score: 0,
-			finish: "last",
-		},
+		{ who: 0, act: { do: "wait", seconds: 5 }, shot: { kind: "lowAngle", hold: 7 }, score: 0.12 },
+		{ who: 0, act: { do: "wait", seconds: 2 }, caption: "Tinder" },
+		{ who: 1, act: { do: "wait", seconds: 2 }, shot: { kind: "lowAngle", hold: 1.8 }, caption: "Magpie" },
+		atIt(1, 15, 0.5),
+		kills(1, { do: "string", inputs: "K K K", dash: true }),
 		liesDead(0),
-
 		// 2. Kestrel, and Magpie never gets going.
 		...dropsIn(0, "Kestrel", 0.4),
-		{ who: 1, act: { do: "lift", what: "barrel" }, score: 0.6 },
-		{ who: 0, act: { do: "string", inputs: "P K P P K" }, pause: 0.5 },
-		{ who: 1, act: { do: "string", inputs: "→P P P" }, other: "guard", pause: 0.3, score: 0.7 },
-		{
-			who: 0,
-			act: { do: "string", inputs: "→P P K K" },
-			hush: true,
-			score: 0,
-			finish: "last",
-		},
+		atIt(0, 12, 0.6),
+		kills(0, { do: "string", inputs: "→P P K K", dash: true }),
 		liesDead(1),
-
 		// 3. Clamp only wants hold of them.
 		...dropsIn(1, "Clamp", 0.4),
 		{ who: 1, act: { do: "grab", finish: "hurl" }, score: 0.6 },
-		{ who: 1, act: { do: "grab", finish: "takedown" }, pause: 0.5 },
-		{ who: 0, act: { do: "string", inputs: "K K P" }, pause: 0.4, score: 0.72 },
-		{ who: 1, act: { do: "string", inputs: "→P P K" }, other: "dodge", pause: 0.3 },
-		{
-			who: 0,
-			act: { do: "charge", button: "kick" },
-			pause: 0.1,
-			hush: true,
-			score: 0,
-			finish: "last",
-		},
+		atIt(0, 12, 0.66),
+		kills(0, { do: "charge", button: "kick" }),
 		liesDead(1),
-
 		// 4. Comet is never on the ground, and it's settled off it.
 		...dropsIn(1, "Comet", 0.45),
-		{ who: 1, act: { do: "glide" }, score: 0.66 },
-		{ who: 1, act: { do: "stomp" }, pause: 0.3 },
-		{ who: 1, act: { do: "string", inputs: "run K K" }, pause: 0.3, score: 0.8 },
-		{ who: 0, act: { do: "string", inputs: "P K P K" }, pause: 0.3 },
-		{ who: 1, act: { do: "air", inputs: "air P P" }, other: "guard", pause: 0.2 },
-		{
-			who: 0,
-			act: { do: "air", inputs: "air P K" },
-			pause: 0.2,
-			hush: true,
-			score: 0,
-			finish: "last",
-		},
+		atIt(0, 14, 0.7),
+		kills(0, { do: "air", inputs: "air P K" }),
 		liesDead(1),
-
 		// 5. Three down to Kestrel, and then Basalt.
 		...dropsIn(1, "Basalt", 0.5),
-		{ who: 0, act: { do: "wait", seconds: 1 } },
-		{
-			who: 0,
-			act: { do: "string", inputs: "→P P K K" },
-			other: "guard",
-			score: 0.7,
-		},
-		{ who: 1, act: { do: "string", inputs: "→P K K" }, pause: 0.2 },
-		{ who: 1, act: { do: "lift", what: "car" }, pause: 0.2, score: 0.8 },
-		{ who: 1, act: { do: "clap", power: 0.8 }, pause: 0.4, score: 0.8 },
-		{
-			who: 0,
-			act: { do: "string", inputs: "run P P K K" },
-			pause: 0.6,
-			score: 0.9,
-		},
-		{ who: 1, act: { do: "grab", finish: "own" }, pause: 0.4 },
-		{ who: 1, act: { do: "wait", seconds: 2 }, shot: { kind: "closeUp", hold: 1.6 }, hush: true, score: 0 },
-		{
-			who: 1,
-			act: { do: "charge", button: "punch" },
-			pause: 0.1,
-			hush: true,
-			finish: "last",
-		},
+		atIt(1, 17, 0.8),
+		kills(1, { do: "charge", button: "punch" }),
 		liesDead(0),
-		{ who: 1, act: { do: "wait", seconds: 2 }, shot: { kind: "field", hold: 2.4 } },
-
 		// 6. Heron darts in and out, and gets caught.
 		...dropsIn(0, "Heron", 0.4),
-		{ who: 0, act: { do: "string", inputs: "run P P K" }, score: 0.66 },
-		{ who: 0, act: { do: "string", inputs: "P P K" }, pause: 0.3 },
-		{ who: 1, act: { do: "string", inputs: "K P" }, other: "dodge", pause: 0.1 },
-		{ who: 0, act: { do: "string", inputs: "K K P K" }, score: 0.78 },
-		{
-			who: 1,
-			act: { do: "grab", finish: "superHurl" },
-			pause: 0.4,
-			hush: true,
-			score: 0,
-			finish: "last",
-		},
+		atIt(1, 11, 0.7),
+		kills(1, { do: "stomp" }),
 		liesDead(0),
-
-		// 7. Bulwark: two walls, one of them behind a guard till it's broken down.
+		// 7. Bulwark: two walls.
 		...dropsIn(0, "Bulwark", 0.4),
-		{
-			who: 1,
-			act: { do: "string", inputs: "→P P P K" },
-			other: "guard",
-			score: 0.66,
-		},
-		{ who: 0, act: { do: "string", inputs: "K P" }, pause: 0.1 },
-		{ who: 0, act: { do: "clap", power: 0.7 }, pause: 0.4, score: 0.78 },
-		{ who: 1, act: { do: "string", inputs: "run P P K" }, pause: 0.5 },
-		{ who: 0, act: { do: "string", inputs: "P K K" }, other: "guard", pause: 0.3 },
-		{
-			who: 1,
-			act: { do: "grab", finish: "headbutt" },
-			pause: 0.2,
-			hush: true,
-			score: 0,
-			finish: "last",
-		},
+		atIt(1, 12, 0.74),
+		kills(1, { do: "grab", finish: "headbutt" }),
 		liesDead(0),
-
 		// 8. Three down to Basalt, and then Vesper, too quick for a big man who's hurt.
 		...dropsIn(0, "Vesper", 0.5),
-		{ who: 1, act: { do: "string", inputs: "→P P K" }, other: "dodge", score: 0.7 },
-		{ who: 0, act: { do: "string", inputs: "→P P P K" }, pause: 0.1 },
-		{ who: 1, act: { do: "string", inputs: "P K P" }, other: "guard", pause: 0.3 },
-		{ who: 0, act: { do: "string", inputs: "K K P K" }, pause: 0.1, score: 0.8 },
-		{ who: 1, act: { do: "grab", finish: "hurl" }, pause: 0.4 },
-		{ who: 0, act: { do: "clap", power: 0.9 }, pause: 0.5 },
-		{ who: 1, act: { do: "string", inputs: "→P P P K" }, pause: 0.4, score: 0.9 },
-		{ who: 0, act: { do: "wait", seconds: 2 }, shot: { kind: "closeUp", hold: 1.6 }, hush: true, score: 0 },
-		{
-			who: 0,
-			act: { do: "string", inputs: "K K K" },
-			hush: true,
-			finish: "last",
-		},
+		atIt(0, 16, 0.84),
+		kills(0, { do: "string", inputs: "K K P K", dash: true }),
 		liesDead(1),
-
-		// 9. Rampart hits like a falling wall, twice.
+		// 9. Rampart hits like a falling wall.
 		...dropsIn(1, "Rampart", 0.45),
-		{ who: 1, act: { do: "lift", what: "car" }, score: 0.72 },
-		{
-			who: 1,
-			act: { do: "string", inputs: "run P P K" },
-			pause: 0.4,
-			score: 0.84,
-		},
-		{ who: 0, act: { do: "string", inputs: "K P P K" }, pause: 0.3 },
-		{ who: 1, act: { do: "string", inputs: "→P K P" }, other: "dodge", pause: 0.4 },
-		{
-			who: 0,
-			act: { do: "string", inputs: "→P P P P" },
-			hush: true,
-			score: 0,
-			finish: "last",
-		},
+		atIt(0, 13, 0.8),
+		kills(0, { do: "string", inputs: "→P P P P", dash: true }),
 		liesDead(1),
-		{ who: 0, act: { do: "wait", seconds: 2.2 }, shot: { kind: "field", hold: 2.6 } },
-
-		// 10. The last to come.
+		// 10. The last to come: Vesper has nothing left, and Nightjar is fresh.
 		...dropsIn(1, "Nightjar", 0.5),
-		{ who: 0, act: { do: "wait", seconds: 1 } },
-		{ who: 1, act: { do: "string", inputs: "→P P K K" }, score: 0.74 },
-		{ who: 1, act: { do: "string", inputs: "P K P K" }, other: "guard", pause: 0.3 },
-		{ who: 0, act: { do: "string", inputs: "K P P K" }, pause: 0.2 },
-		{ who: 1, act: { do: "air", inputs: "air P K" }, pause: 0.4, score: 0.84 },
-		{ who: 1, act: { do: "grab", finish: "takedown" }, pause: 0.3 },
-		{ who: 0, act: { do: "string", inputs: "→P K K" }, other: "guard", pause: 0.6 },
-		{
-			who: 1,
-			act: { do: "string", inputs: "run K K" },
-			pause: 0.5,
-			score: 0.94,
-		},
-		{ who: 1, act: { do: "walk", to: 9 }, pause: 0.4, score: 0.3 },
-		{ who: 1, act: { do: "middle" }, shot: { kind: "closeUp", on: 0, hold: 2.2 }, hush: true, score: 0 },
-		// Up again with everything they have left, and one blow they get under.
-		{ who: 0, act: { do: "string", inputs: "run P P K" }, score: 0.95 },
-		{ who: 1, act: { do: "string", inputs: "→P P" }, other: "dodge", score: 1 },
-		{ who: 0, act: { do: "string", inputs: "P K P P K" }, pause: 0.1 },
-		{
-			who: 0,
-			act: { do: "string", inputs: "run P P P K" },
-			pause: 0.4,
-			hush: true,
-			score: 0,
-			finish: "last",
-		},
+		atIt(1, 20, 0.9),
+		{ who: 1, act: { do: "middle" }, shot: { kind: "closeUp", on: 0, hold: 2 }, hush: true, score: 0 },
+		// Up again with everything they have left.
+		atIt(0, 6, 1),
+		kills(0, { do: "string", inputs: "run P P P K" }),
 
 		// The one who's left, and the ten who aren't.
 		{ who: 0, act: { do: "wait", seconds: 1.4 }, shot: { kind: "alone", on: 1, hold: 2.2 }, pause: 1, score: 0.1 },

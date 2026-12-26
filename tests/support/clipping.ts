@@ -30,7 +30,7 @@ import { DrawnSkin } from "./skins";
 const OPEN_GROUND_MAX_SHIFT = 0.35;
 
 /**
- * How deep in anything the skin itself may be (metres), as the gritty look draws it. It's kept out by the balls that stand
+ * How deep in anything the skin itself may be (metres), as it's drawn. It's kept out by the balls that stand
  * for it (see `Clearance`), and between two of those, and at the odd fold of a boot, it's a little outside them. And how
  * many ticks go by between one look at it and the next.
  */
