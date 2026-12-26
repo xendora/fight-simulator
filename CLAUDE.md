@@ -19,7 +19,7 @@ export PATH="$HOME/.nvm/versions/node/v24.18.0/bin:$PATH"
 - `npm run format`: Biome formatting (tabs, line width 120)
 - `npm run spar`: fights between two of the AI with nothing drawn, and a report on how combat feels (`spar/CLAUDE.md`).
 - In the browser console, `await __fight.bench()` times a fight frame by frame (`src/render/CLAUDE.md`), and `await __fight.film("dust-and-thunder")` makes a film of a movie (`src/movie/CLAUDE.md`).
-- **URL options:** `?training`, `?cinematic`, `?movie[=id]`, `?seed=N`, `?webgl` (force the WebGL 2 backend), `?quality=low|medium|high|auto`, `?optimise=on|off` (off with a `?quality=`), `?look=gritty|comic`, `?light=day|evening|night|rain|nightRain` (the city in another light), `?bricks=1|0` (brickwork), `?debug` (in training, the frame-time readout and a reminder of the debug keys; otherwise only the dev panel's Stats shows them).
+- **URL options:** `?training`, `?cinematic`, `?movie[=id]`, `?seed=N`, `?webgl` (force the WebGL 2 backend), `?quality=low|medium|high|auto`, `?optimise=on|off` (off with a `?quality=`), `?light=day|evening|night|rain|nightRain` (the city in another light), `?bricks=1|0` (brickwork), `?debug` (in training, the frame-time readout and a reminder of the debug keys; otherwise only the dev panel's Stats shows them).
 
 ## What always holds
 
@@ -44,7 +44,7 @@ A folder's `CLAUDE.md` is for whatever is in it, and says which of the others go
 - `src/sim/ai/CLAUDE.md`: the opponents and the practice dummy.
 - `src/content/CLAUDE.md`: which data is whose. `src/content/heroes.md`: the heroes, what each has of their own, the named opponents.
 - `src/anim/CLAUDE.md`: poses, what keeps a body out of a wall, how a blow lands on one, feet, capes. `src/anim/ground.md`: the street and the floors, whole and broken.
-- `src/render/CLAUDE.md`: drawing without a stall. `src/render/light.md`: the two looks, the lights, the city beyond. `src/render/camera.md`. `src/render/bodies.md`: bodies, hands, faces, suits, gear. `src/render/blows.md`: what a blow looks like. `src/render/walls.md`: walls, signs, rubble, dust. `src/render/cars.md`.
+- `src/render/CLAUDE.md`: drawing without a stall. `src/render/light.md`: the look, the lights, the city beyond. `src/render/camera.md`. `src/render/bodies.md`: bodies, hands, faces, suits, gear. `src/render/blows.md`: what a blow looks like. `src/render/walls.md`: walls, signs, rubble, dust. `src/render/cars.md`.
 - `src/ui/CLAUDE.md`: menus, accessibility, the HUD, two players. `src/input/CLAUDE.md`: keys, gamepads, touch.
 - `src/audio/CLAUDE.md`: sound and music. `src/movie/CLAUDE.md`: movies, films and clips. `src/paint/CLAUDE.md`: textures.
 - `src/progress/CLAUDE.md`: scores, levels, lessons, the ladder, survival, the block. `src/replay/CLAUDE.md`: fights kept and sent.

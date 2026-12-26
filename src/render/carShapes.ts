@@ -1011,8 +1011,7 @@ export function carShapes(body: CarBody, half: Readonly<Vec3>): CarShapes {
 
 	// What's set on the front and the back: grille, intake, plate, fog lights; plate, diffuser, bumper. Each has a
 	// layer of its own (`out`: how far out from the skin its face is, millimetres), and what's over something else
-	// stands clear of that: two colours in one plane show through each other. (None has a back. Nobody sees it, and
-	// the comic look's ink, which is the back faces of a car a little bigger, would cover its front with it.)
+	// stands clear of that: two colours in one plane show through each other. (None has a back. Nobody sees it.)
 	{
 		const set = (l: Lamp, out: number, w: number, h: number, x: number, y: number, deep = 0.02) =>
 			open(new THREE.BoxGeometry(w, h, deep), [l.end > 0 ? SIDE.back : SIDE.front]).translate(

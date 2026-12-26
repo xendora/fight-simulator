@@ -14,7 +14,7 @@ import { textureOf } from "./pictures";
  * - `wallMarks`: a sheet of what people leave on a wall in a city: tags,
  *   a throw-up, a piece, posters pasted over posters, a stencil, a patch
  *   painted out, which the material puts here and there along the walls;
- * - `wallCracks`: the cracks running out of a dent (the gritty look).
+ * - `wallCracks`: the cracks running out of a dent.
  */
 
 /** Seeded numbers. */
@@ -415,8 +415,7 @@ function markers(g: CanvasRenderingContext2D, size: number, rand: Rand, pick: Pi
 let cracks: THREE.CanvasTexture | null = null;
 
 /**
- * The cracks round a dent in a concrete wall (laid over it in the gritty
- * look): fine, jagged cracks running out from the rim of the hollow, some
+ * The cracks round a dent in a concrete wall (laid over it): fine, jagged cracks running out from the rim of the hollow, some
  * forking, a broken ring or two where the face has split into plates, the
  * edges chipped pale and a little dust fanned out round them. Nothing in
  * the middle: the hollow is broken concrete in its own right. Painted once.

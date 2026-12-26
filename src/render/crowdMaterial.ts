@@ -36,7 +36,7 @@ import { LAMP, MIC } from "./crowdKit";
 import { textureOf } from "./pictures";
 
 /**
- * What the crowd is made of, in the gritty look: cloth (cotton, denim, knit, wool, leather), skin and hair,
+ * What the crowd is made of: cloth (cotton, denim, knit, wool, leather), skin and hair,
  * with a pattern on some of it (stripes, pinstripes, a check, a tartan, a print), a face on a head, soles and laces on
  * shoes, seams, a placket, a zip or a pocket on what's worn, and denim faded where it wears.
  *
@@ -192,7 +192,7 @@ function line(d: F, w: number): F {
 }
 
 /**
- * The crowd's material (gritty look): base colour, pattern, cut and fabric from each instance's attributes
+ * The crowd's material: base colour, pattern, cut and fabric from each instance's attributes
  * (`setFabric`), so every part of everyone is drawn by the one program.
  */
 export function fabricMaterial(): THREE.MeshStandardNodeMaterial {

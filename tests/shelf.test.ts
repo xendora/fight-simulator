@@ -110,7 +110,7 @@ describe("the player's fights", () => {
 });
 
 describe("a link to a fight", () => {
-	const HERE = "https://somewhere.example/fight/?look=comic&debug#fight=old";
+	const HERE = "https://somewhere.example/fight/?light=night&debug#fight=old";
 	/** One of three rounds, as a match mostly is. */
 	const three = (one: Tape): Tape => {
 		const r = one.rounds[0] as Tape["rounds"][0];

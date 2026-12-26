@@ -14,7 +14,7 @@ export interface Spot {
 	rubble: boolean;
 	/** How the ground is there: below where it was laid once it's dug (m). */
 	height: number;
-	/** What the street's stones and the floors indoors have been through (null: not kept, in the comic look). */
+	/** What the street's stones and the floors indoors have been through (null: not kept). */
 	stones: Pick<PavingDamage, "stateAt"> | null;
 	floors: Pick<FloorDamage, "stateAt"> | null;
 	/** The street wet (0..1). */

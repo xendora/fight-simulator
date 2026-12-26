@@ -9,10 +9,10 @@ import {
 	vec3,
 } from "three/tsl";
 import * as THREE from "three/webgpu";
-import { type Light, look } from "./look";
+import { type Light, LOOK } from "./look";
 
 /**
- * The light only the two fighters are in (gritty look), so that they stand
+ * The light only the two fighters are in, so that they stand
  * out from the street whatever light that's in, and keep the colours that
  * say who is who. There's an edge to them, along whatever of a body turns
  * away from the camera: in the suit's own colour, and strongest on the side
@@ -48,7 +48,7 @@ let sting = 1;
 let edgeNode: V3 | null = null;
 
 function edgeLight(): V3 {
-	const { color, power, side } = look().rim;
+	const { color, power, side } = LOOK.rim;
 	// (By the surface as it's shaped, not as its relief bends it: by that, every thread of a weave caught it.)
 	const turned = float(1).sub(dot(normalViewGeometry, positionViewDirection).abs()).max(0.0001).pow(power);
 	const up = normalWorldGeometry.y.mul(0.4).add(0.6).max(0);
@@ -74,13 +74,13 @@ export function fighterLight(own: V3, much: F = float(1)): V3 {
 	const brightest = own.r.max(own.g).max(own.b).max(0.04);
 	return edgeNode
 		.mul(much)
-		.mul(mix(vec3(1), own.div(brightest), look().rim.own))
+		.mul(mix(vec3(1), own.div(brightest), LOOK.rim.own))
 		.add(own.mul(LIT.lift));
 }
 
 /** The light a place is in (see `Light`): how strong all of that is there, and from where. */
 export function lightFighters(l: Light): void {
-	const { rim } = look();
+	const { rim } = LOOK;
 	LIT.edge.value = l.edge ?? rim.strength;
 	LIT.lift.value = l.lift ?? rim.lift;
 	LIT.from.value.set(...l.sun.from).normalize();
@@ -89,5 +89,5 @@ export function lightFighters(l: Light): void {
 
 /** How white a body goes in the freeze after a clean hit (0 to 1), in the light it's in: the darker that is, the more it shows. */
 export function hitFlash(): number {
-	return look().overlays.bodyFlash * sting;
+	return LOOK.hit.bodyFlash * sting;
 }

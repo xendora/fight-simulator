@@ -17,8 +17,6 @@ export interface Quality {
 	shadowMap: number;
 	/** What's drawn into it: everything, or only what's big (see src/render/shadows.ts). There's always a shadow. */
 	shadows: "all" | "big";
-	/** Ink outlines round heroes, cars and props. */
-	outlines: boolean;
 	/** The share of rain's streaks drawn, when it rains (fewer, each a little stronger: see `Rain.setShare`). */
 	rain: number;
 	/** The share of the clouds of dust off a building that comes down (each puff is a good part of the picture: see `CLOUDS`). */
@@ -34,7 +32,6 @@ export const QUALITIES: Record<QualityName, Quality> = {
 		pixels: 1920 * 1080,
 		shadowMap: 1024,
 		shadows: "big",
-		outlines: false,
 		rain: 0.35,
 		dust: 0.4,
 	},
@@ -44,7 +41,6 @@ export const QUALITIES: Record<QualityName, Quality> = {
 		pixels: 2800 * 1575,
 		shadowMap: 1024,
 		shadows: "all",
-		outlines: true,
 		rain: 0.65,
 		dust: 0.7,
 	},
@@ -54,7 +50,6 @@ export const QUALITIES: Record<QualityName, Quality> = {
 		pixels: 3840 * 2160,
 		shadowMap: 2048,
 		shadows: "all",
-		outlines: true,
 		rain: 1,
 		dust: 1,
 	},

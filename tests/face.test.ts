@@ -1,11 +1,10 @@
-import { afterEach, beforeAll, describe, expect, it } from "vitest";
+import { beforeAll, describe, expect, it } from "vitest";
 import { boneAt } from "../src/anim/bones";
 import { FACES, Face, WIDE } from "../src/anim/face";
 import { newJoints } from "../src/anim/skeleton";
 import { testArena } from "../src/content/arena";
 import { type FighterDef, heroes } from "../src/content/fighters";
 import { HeroRig } from "../src/render/heroRig";
-import { useLook } from "../src/render/look";
 import { FighterAI } from "../src/sim/ai/fighterAI";
 import { Sim } from "../src/sim/sim";
 import { DT } from "../src/sim/time";
@@ -198,23 +197,17 @@ describe("a fighter's face", () => {
 	describe("as it's drawn", () => {
 		beforeAll(standInCanvas);
 
-		afterEach(() => useLook("gritty"));
-
-		it("is one draw, eyes and mouth together, and none of it's in the comic look", () => {
-			for (const which of ["gritty", "comic"] as const) {
-				useLook(which);
-				for (const def of [KESTREL, BASALT, VESPER]) {
-					const rig = new HeroRig(def.look);
-					let faces = 0;
-					rig.root.traverse((o) => {
-						const m = (o as { material?: { name?: string } | { name?: string }[] }).material;
-						for (const one of [m].flat()) if (one?.name === "lens") faces++;
-					});
-					expect(faces, `${def.name}, ${which}`).toBe(which === "gritty" ? 1 : 0);
-					// (Asked for all the same, it does nothing there.)
-					rig.face({ eyes: [0, 0], frown: 1, jaw: 1, teeth: 1, light: [1, 1] });
-					rig.applyJoints(newJoints());
-				}
+		it("is one draw, eyes and mouth together", () => {
+			for (const def of [KESTREL, BASALT, VESPER]) {
+				const rig = new HeroRig(def.look);
+				let faces = 0;
+				rig.root.traverse((o) => {
+					const m = (o as { material?: { name?: string } | { name?: string }[] }).material;
+					for (const one of [m].flat()) if (one?.name === "lens") faces++;
+				});
+				expect(faces, def.name).toBe(1);
+				rig.face({ eyes: [0, 0], frown: 1, jaw: 1, teeth: 1, light: [1, 1] });
+				rig.applyJoints(newJoints());
 			}
 		});
 	});

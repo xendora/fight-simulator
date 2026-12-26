@@ -10,9 +10,10 @@ export default defineConfig({
 	// (The few that are run in every browser there is have settings of their own: playwright.browsers.config.ts.)
 	testIgnore: "browsers.spec.ts",
 	// Generous, to stop a test that hangs, not to judge how fast the computer is: without a graphics card a frame can
-	// take a quarter of a second, and the fight runs several times slower than life.
-	timeout: 120_000,
-	expect: { timeout: 30_000 },
+	// take a second, even on the lowest graphics setting, and the fight runs several times slower than life. (One limit
+	// for all of them: the longest play whole rounds, or load the game more than once.)
+	timeout: 900_000,
+	expect: { timeout: 90_000 },
 	// One at a time: the software renderer can't run two fights at test speed at once. (Each test stands on its own,
 	// so that the suite can be split into parts of about the same length: `--shard`.)
 	workers: 1,

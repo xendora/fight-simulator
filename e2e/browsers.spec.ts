@@ -10,7 +10,7 @@ import { expect, test } from "./support";
 
 type Handle = NonNullable<Window["__fight"]>;
 
-async function load(page: Page, query: string) {
+async function load(page: Page, query = "") {
 	await page.goto(`/?quality=low&${query}`);
 	await page.waitForFunction(() => window.__fight?.ready === true, undefined, { timeout: 200_000 });
 	const backend = await page.evaluate(() => {
@@ -111,30 +111,29 @@ async function drawn(page: Page) {
 }
 
 test("it loads, and the title's up, with a fight behind it", async ({ page }) => {
-	await load(page, "look=gritty");
+	await load(page);
 	await expect(page.getByRole("button", { name: "Fight", exact: true })).toBeVisible();
 	await goesOn(page, 10);
 });
 
-for (const look of ["gritty", "comic"])
-	test(`it draws the two of them in the street, and they fight (${look} look)`, async ({ page }) => {
-		await load(page, `training&look=${look}`);
-		// Stood where they start, with the practice dummy doing nothing, for their picture.
-		await page.keyboard.press("Digit1");
-		await page.evaluate(() => (window.__fight as Handle).app.trainAt(0));
-		const seen = await drawn(page);
-		expect(seen.moves, "it came to rest").toBeLessThan(3);
-		expect(seen.colours).toBeGreaterThan(80);
-		for (const one of seen.each) expect(one, "each of them is there").toBeGreaterThan(12);
-		expect(seen.all, "and it's them that make the difference").toBeLessThan(8);
-		// And then the AI against itself. (An error in any of it fails this, as it does any browser test.)
-		await page.keyboard.press("Digit6");
-		await page.keyboard.press("Digit0");
-		await goesOn(page, 60);
-	});
+test("it draws the two of them in the street, and they fight", async ({ page }) => {
+	await load(page, "training");
+	// Stood where they start, with the practice dummy doing nothing, for their picture.
+	await page.keyboard.press("Digit1");
+	await page.evaluate(() => (window.__fight as Handle).app.trainAt(0));
+	const seen = await drawn(page);
+	expect(seen.moves, "it came to rest").toBeLessThan(3);
+	expect(seen.colours).toBeGreaterThan(80);
+	for (const one of seen.each) expect(one, "each of them is there").toBeGreaterThan(12);
+	expect(seen.all, "and it's them that make the difference").toBeLessThan(8);
+	// And then the AI against itself. (An error in any of it fails this, as it does any browser test.)
+	await page.keyboard.press("Digit6");
+	await page.keyboard.press("Digit0");
+	await goesOn(page, 60);
+});
 
 test("a fight's started from the menu, and then another", async ({ page }) => {
-	await load(page, "look=comic");
+	await load(page);
 	for (const again of [false, true]) {
 		if (again) {
 			await page.keyboard.press("Escape");

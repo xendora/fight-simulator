@@ -3,8 +3,7 @@ import type { P3 } from "./pose";
 import type { Q } from "./skeleton";
 
 /**
- * A hand on the end of its arm: a fist, a hand round something, or one that's flat. (The comic look's are mitts, and are
- * always fists here: see `Joints.opens`.)
+ * A hand on the end of its arm: a fist, a hand round something, or one that's flat.
  *
  * A pose has a hand where a fist would be: the middle of a ball (`FIST`) resting on whatever that's on. An open one is
  * longer and flatter, and bends at the wrist. So where a pose says which way its palm faces, the arm goes on by as much as

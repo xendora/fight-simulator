@@ -1,6 +1,6 @@
 # How the game is run
 
-For what's directly in `src/`: `main.ts`, `game.ts`, `app.ts`, `match.ts`, `round.ts`, `choosing.ts`, `slowmo.ts`, `lookChoice.ts`. (The rest of it: `answer.ts`, `helicopter.ts` and `alarms.ts` are in `src/answer.md` and `src/sim/props.md`, `heat.ts` in `src/render/blows.md`, `maths.ts` in `src/sim/CLAUDE.md`.)
+For what's directly in `src/`: `main.ts`, `game.ts`, `app.ts`, `match.ts`, `round.ts`, `choosing.ts`, `slowmo.ts`. (The rest of it: `answer.ts`, `helicopter.ts` and `alarms.ts` are in `src/answer.md` and `src/sim/props.md`, `heat.ts` in `src/render/blows.md`, `maths.ts` in `src/sim/CLAUDE.md`.)
 
 ## The start
 

@@ -1,4 +1,4 @@
-import { beforeAll, describe, expect, it } from "vitest";
+import { describe, expect, it } from "vitest";
 import { BONES, BodyBones, carriedPoint, SPARE_BONES } from "../src/anim/bones";
 import { capeOf } from "../src/anim/capeSheet";
 import { Clearance } from "../src/anim/clearance";
@@ -12,9 +12,8 @@ import { opponentById, opponentDef, ROSTER } from "../src/content/ladder";
 import { paintGear } from "../src/paint/body/make";
 import { packed, unpacked } from "../src/paint/body/pack";
 import type { Picture } from "../src/paint/picture";
-import { bodyOf, gearOf, wornOf } from "../src/render/heroBody";
+import { bodyOf, gearOf } from "../src/render/heroBody";
 import { HeroRig } from "../src/render/heroRig";
-import { useLook } from "../src/render/look";
 import { Button, makeInput, NEUTRAL } from "../src/sim/input";
 import { DrawnPair } from "./support/drawn";
 import { everyone } from "./support/everyone";
@@ -120,24 +119,6 @@ describe("what the ladder's opponents wear", () => {
 		expect(same.length).toBeGreaterThan(15);
 		expect(same.filter((p) => p.much > 0.93)).toEqual([]);
 	}, 120_000);
-
-	it("in the comic look goes over the simple shapes, but for a head; and what a hero has of it is nothing", () => {
-		for (const [name, { look }] of OPPONENTS) {
-			const { skin } = wornOf(look.gear);
-			expect(
-				skin.parts.some((p) => p.name === "head"),
-				name,
-			).toBe(false);
-			expect(skin.index.length / 3, name).toBeGreaterThan(400);
-			const n = skin.position.length / 3;
-			expect(skin.index.every((i) => i < n)).toBe(true);
-			expect(skin.soft.every((s) => s.points.every((i) => i < n))).toBe(true);
-			expect(Boolean(look.gear?.head), name).toBe(
-				gearOf(GEAR[name.toLowerCase() as "comet"]).parts.some((p) => p.name === "head"),
-			);
-		}
-		expect(wornOf().skin.position.every((v) => v === 0)).toBe(true);
-	});
 });
 
 describe.each(OPPONENTS)("%s's gear", (_, def) => {
@@ -349,8 +330,6 @@ describe("a guard with something on its arms", () => {
 });
 
 describe("their rigs", () => {
-	beforeAll(() => useLook("gritty"));
-
 	it("have a body and what's worn over it in one mesh, on as many bones as anybody's", () => {
 		const bones = (def: FighterDef) => {
 			const rig = new HeroRig(def.look);

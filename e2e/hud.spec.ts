@@ -22,8 +22,8 @@ interface Lab {
 	say: (...events: SimEvent[]) => void;
 }
 
-async function begin(page: Page, look: "gritty" | "comic"): Promise<void> {
-	await page.goto(`/?quality=low&look=${look}`);
+async function begin(page: Page): Promise<void> {
+	await page.goto("/?quality=low");
 	await page.waitForFunction(() => window.__fight?.ready === true);
 	await page.evaluate(() => {
 		const { app } = window.__fight as Handle;
@@ -113,7 +113,7 @@ function faults(all: readonly Word[], width: number, height: number): string[] {
 test("every word of the HUD can be read, and none is on top of another, whatever the size of the window", async ({
 	page,
 }) => {
-	await begin(page, "gritty");
+	await begin(page);
 	const sizes = [
 		[1280, 720],
 		[844, 390],
@@ -244,7 +244,7 @@ test("every word of the HUD can be read, and none is on top of another, whatever
 test("a newcomer is shown the main keys till they've used each, told why a press came to nothing, and shown which way the opponent is", async ({
 	page,
 }) => {
-	await begin(page, "comic");
+	await begin(page);
 	/** The keys along the foot that are to be seen. */
 	const keys = () =>
 		page.evaluate(() =>
@@ -278,7 +278,9 @@ test("a newcomer is shown the main keys till they've used each, told why a press
 		const { lab } = window as unknown as { lab: Lab };
 		const [me] = app.sim.fighters;
 		const said: string[] = [];
-		const callout = document.querySelector(".hud-callout");
+		/** What's up on their side of the HUD. */
+		const called = () =>
+			[...document.querySelectorAll(".hud-side.p1 .hud-call.show")].map((c) => c.textContent).join(" and ");
 		for (const [code, rest, icon] of [
 			["KeyU", "tearRest", "tear"],
 			["KeyN", "clapRest", "clap"],
@@ -287,8 +289,8 @@ test("a newcomer is shown the main keys till they've used each, told why a press
 			me[rest] = app.sim.tick + 400;
 			await lab.key(code);
 			const shook = document.querySelector(`.hud-side.p1 .hud-power.${icon}`)?.classList.contains("refused");
-			said.push(`${callout?.classList.contains("show") ? callout.textContent : ""}, ${shook}, ${me.action.kind}`);
-			await lab.frames(60);
+			said.push(`${called()}, ${shook}, ${me.action.kind}`);
+			await lab.frames(200);
 		}
 		for (const [what, why] of [
 			["hurl", "meter"],
@@ -296,17 +298,18 @@ test("a newcomer is shown the main keys till they've used each, told why a press
 			["lift", "heavy"],
 		] as const) {
 			lab.say({ type: "refused", tick: app.sim.tick, who: 0, what, why, left: 0 });
-			said.push(callout?.textContent ?? "");
-			await lab.frames(60);
+			await lab.frames(1);
+			said.push(called());
+			await lab.frames(200);
 		}
 		return said;
 	});
 	expect(told).toEqual([
-		"tear is resting, true, free",
-		"clap is resting, true, free",
-		"super isn't full",
-		"clap: once a jump",
-		"too heavy for Kestrel",
+		"Tear is resting, true, free",
+		"Clap is resting, true, free",
+		"Super isn't full",
+		"Clap: once a jump",
+		"Too heavy for Kestrel",
 	]);
 	// In a combo with a part of the meter to pay for it, how to break out of it is over their head; done once, it's
 	// never said again. (The opponent's strikes are asked for here, one landing on them after another.)

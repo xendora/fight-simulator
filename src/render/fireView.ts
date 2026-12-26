@@ -1,11 +1,9 @@
 import {
 	attribute,
-	color,
 	float,
 	mix,
 	positionGeometry,
 	smoothstep,
-	step,
 	texture,
 	uniform,
 	uv,
@@ -20,7 +18,6 @@ import type { Fires } from "../sim/fires";
 import type { Props } from "../sim/props";
 import type { Vec3 } from "../sim/vec";
 import { OVER_FIGHTERS } from "./heroRig";
-import { look } from "./look";
 import type { Alight } from "./weather";
 
 /** What a fire is drawn as (metres, seconds): tongues of flame, each a card turned to the camera, and sparks off them. */
@@ -189,22 +186,13 @@ export class FireView {
 			.sub(smoothstep(0.78, 1, uv().x.sub(0.5).abs().mul(2)).mul(2));
 		const dot = float(1).sub(uv().sub(0.5).length().mul(2));
 		const heat = mix(tongue, dot.mul(1.4), spark).toVar();
-		const gritty = look().shading === "pbr";
-		if (gritty) {
-			const much = smoothstep(0, 0.4, heat).mul(level.min(1).sqrt());
-			// Deep red at its edges, orange, and pale at the heart of it: bright enough there for the bloom, and no
-			// brighter for being several deep (it hides most of what's behind it, another flame too).
-			const glow = mix(vec3(0.5, 0.045, 0.008), vec3(1.35, 0.33, 0.04), smoothstep(0.02, 0.45, heat));
-			const lit = mix(glow, vec3(2.3, 1.12, 0.3), smoothstep(0.42, 1.05, heat));
-			material.colorNode = lit.mul(much).mul(mix(float(0.8), float(1.6), spark));
-			material.opacityNode = much.mul(0.72);
-		} else {
-			// Flat, in two colours with a hard edge.
-			const much = step(0.12, heat);
-			const ink = mix(color(0xff6a1a), color(0xffd23f), step(0.5, heat));
-			material.colorNode = ink.mul(much);
-			material.opacityNode = much;
-		}
+		const much = smoothstep(0, 0.4, heat).mul(level.min(1).sqrt());
+		// Deep red at its edges, orange, and pale at the heart of it: bright enough there for the bloom, and no
+		// brighter for being several deep (it hides most of what's behind it, another flame too).
+		const glow = mix(vec3(0.5, 0.045, 0.008), vec3(1.35, 0.33, 0.04), smoothstep(0.02, 0.45, heat));
+		const lit = mix(glow, vec3(2.3, 1.12, 0.3), smoothstep(0.42, 1.05, heat));
+		material.colorNode = lit.mul(much).mul(mix(float(0.8), float(1.6), spark));
+		material.opacityNode = much.mul(0.72);
 		this.mesh = new THREE.InstancedMesh(geometry, material, CARDS);
 		for (let i = 0; i < CARDS; i++) this.mesh.setMatrixAt(i, new THREE.Matrix4());
 		this.mesh.name = "fire";

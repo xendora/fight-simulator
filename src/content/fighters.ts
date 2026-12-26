@@ -62,8 +62,9 @@ export interface HeroLook {
 	eyes?: number;
 	aura?: number;
 	/**
-	 * The gritty look's colours: muted, worn versions of the hero's own (so
-	 * the two are still told apart at a glance), used as they are.
+	 * The colours they're drawn in: muted, worn versions of the hero's own (so
+	 * the two are still told apart at a glance), used as they are. (The others
+	 * are the bright ones the HUD and the menus have.)
 	 */
 	gritty?: {
 		primary: number;

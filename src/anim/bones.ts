@@ -4,7 +4,7 @@ import { add, cross, dot, type Frame, len, mul, type P, smooth, sub, unit } from
 import { BODY, type Joints, newJoints, type Q } from "./skeleton";
 
 /**
- * The bones a body's one skin hangs on (gritty look), and where each of them is with the joints as the skeleton has them.
+ * The bones a body's one skin hangs on, and where each of them is with the joints as the skeleton has them.
  * There are more of them than joints: a shoulder, an elbow, a hip, a knee and an ankle each bend over a half-way bone, and
  * an upper arm, a forearm and a thigh each turn about themselves over three, so nothing folds flat or wrings.
  *

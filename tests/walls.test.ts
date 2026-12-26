@@ -3,7 +3,6 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { cityArena, type StructureDef } from "../src/content/city";
 import { Alike, type Ask } from "../src/render/alike";
 import { type Facade, facade, wallsOf } from "../src/render/facade";
-import { useLook } from "../src/render/look";
 import { Rest } from "../src/render/rest";
 import { standInCanvas } from "./support/canvas";
 import { type Written, written } from "./support/written";
@@ -14,7 +13,6 @@ import { type Written, written } from "./support/written";
  */
 
 const { structures } = cityArena();
-const LOOKS = ["gritty", "comic"] as const;
 const PARTS = ["solid", "windows"] as const;
 
 /** Something drawn in this, as a building's blocks are. */
@@ -52,33 +50,29 @@ const shared = (w: Written, own: ReadonlySet<unknown>) =>
 
 describe("the buildings' walls", () => {
 	afterEach(() => {
-		useLook("gritty");
 		vi.unstubAllGlobals();
 	});
 
-	for (const name of LOOKS) {
-		it(`are the one shader for every building, but for what's asked for as its own (${name})`, () => {
-			standInCanvas();
-			useLook(name);
-			const [first, ...others] = structures.map((s) => {
-				const { walls, own } = byItself(s);
-				return { name: s.name, parts: PARTS.map((p) => written(block(walls[p]))), own };
-			});
-			if (!first) throw new Error("no buildings");
-			expect(others.length).toBeGreaterThan(8);
-			for (const [i, part] of PARTS.entries()) {
-				const one = first.parts[i] as Written;
-				expect(one.fragment.length).toBeGreaterThan(10_000);
-				const same = shared(one, first.own);
-				expect(one.given.length - same.length, `${part}: nothing of its own`).toBeGreaterThan(20);
-				for (const other of others) {
-					const its = other.parts[i] as Written;
-					expect(its.fragment === one.fragment && its.vertex === one.vertex, `${other.name}'s ${part}`).toBe(true);
-					expect(shared(its, other.own), `${other.name}'s ${part}`).toEqual(same);
-				}
-			}
+	it("are the one shader for every building, but for what's asked for as its own", () => {
+		standInCanvas();
+		const [first, ...others] = structures.map((s) => {
+			const { walls, own } = byItself(s);
+			return { name: s.name, parts: PARTS.map((p) => written(block(walls[p]))), own };
 		});
-	}
+		if (!first) throw new Error("no buildings");
+		expect(others.length).toBeGreaterThan(8);
+		for (const [i, part] of PARTS.entries()) {
+			const one = first.parts[i] as Written;
+			expect(one.fragment.length).toBeGreaterThan(10_000);
+			const same = shared(one, first.own);
+			expect(one.given.length - same.length, `${part}: nothing of its own`).toBeGreaterThan(20);
+			for (const other of others) {
+				const its = other.parts[i] as Written;
+				expect(its.fragment === one.fragment && its.vertex === one.vertex, `${other.name}'s ${part}`).toBe(true);
+				expect(shared(its, other.own), `${other.name}'s ${part}`).toEqual(same);
+			}
+		}
+	});
 
 	it("have the same nodes, so that shader's written once", () => {
 		standInCanvas();

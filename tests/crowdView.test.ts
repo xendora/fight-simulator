@@ -28,7 +28,6 @@ import {
 } from "../src/render/crowdBodies";
 import { type CrowdFrame, CrowdView } from "../src/render/crowdView";
 import { openWindow, windowPieces } from "../src/render/crowdWindows";
-import { useLook } from "../src/render/look";
 import { SET_BACK } from "../src/render/ragged";
 import { BEACONS_AT } from "../src/render/weather";
 import { Crowd, type Person } from "../src/sim/crowd";
@@ -41,7 +40,6 @@ import { standInCanvas } from "./support/canvas";
 const DT = 1 / 60;
 const v = new THREE.Vector3();
 standInCanvas();
-useLook("gritty");
 const view = new CrowdView();
 const sides = heroes()
 	.slice(0, 2)
