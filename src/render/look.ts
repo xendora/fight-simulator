@@ -124,6 +124,8 @@ export type Light = Pick<Look, "sky" | "fog" | "fill" | "sun"> & {
 	wet?: number;
 	/** How hard it's raining (left out: not at all). */
 	rain?: number;
+	/** How thick the haze is that the sun and the lamps show in, as a share of its own (left out: all of it; see `HAZE`). */
+	haze?: number;
 };
 /** A place's light: the plain's dusk and the pit's floodlights (a movie's each), or one of the city's (see content/lights.ts). */
 export type LightName = "dusk" | "floodlit" | CityLight;
@@ -151,6 +153,7 @@ const night = (wet: boolean): Light => ({
 	exposure: wet ? 1.75 : 1.6,
 	lamps: 1,
 	farWindows: 0.55,
+	haze: wet ? 1.5 : 1.1,
 	wet: wet ? 1 : 0,
 	rain: wet ? 1 : 0,
 });
@@ -173,6 +176,7 @@ export const LIGHTS: Readonly<Record<LightName, Light>> = {
 		lift: 0.1,
 		exposure: 0.88,
 		setts: 0.8,
+		haze: 0.7,
 	},
 	/** The sun going down at the end of the street: everything lit gold from one side, long shadows, lamps coming on. */
 	evening: {
@@ -189,6 +193,7 @@ export const LIGHTS: Readonly<Record<LightName, Light>> = {
 		exposure: 1.12,
 		lamps: 0.55,
 		farWindows: 0.7,
+		haze: 0.85,
 	},
 	night: night(false),
 	/** Grey and close, the light coming from everywhere at once, the street running with water. */
@@ -203,6 +208,7 @@ export const LIGHTS: Readonly<Record<LightName, Light>> = {
 		lift: 0.16,
 		sting: 0.8,
 		exposure: 1.05,
+		haze: 1.4,
 		lamps: 0.3,
 		wet: 1,
 		rain: 1,
@@ -217,6 +223,7 @@ export const LIGHTS: Readonly<Record<LightName, Light>> = {
 		glow: 0,
 		edge: 0.22,
 		lift: 0,
+		haze: 0.6,
 	},
 	/**
 	 * The pit at night, from the towers at its corners: hard white light from high on one side and a black sky, the
@@ -233,6 +240,7 @@ export const LIGHTS: Readonly<Record<LightName, Light>> = {
 		lift: 0.14,
 		sting: 0.6,
 		exposure: 1.15,
+		haze: 0.35,
 	},
 };
 

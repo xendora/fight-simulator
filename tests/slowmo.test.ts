@@ -6,7 +6,17 @@ import { type ComboPath, comboPaths, hasMove, MOVES, type MoveId } from "../src/
 import type { SimEvent } from "../src/sim/events";
 import { Button, makeInput, NEUTRAL } from "../src/sim/input";
 import { Sim } from "../src/sim/sim";
-import { type Beat, beatIn, FINISH_SLOWMO, HIT_SLOWMO, KO_SLOWMO, SlowMotion } from "../src/slowmo";
+import {
+	type Beat,
+	BULLET,
+	type BulletKind,
+	beatIn,
+	FINISH_SLOWMO,
+	HIT_SLOWMO,
+	KO_SLOWMO,
+	SlowMotion,
+	speedAt,
+} from "../src/slowmo";
 import { type Attacker, duel, play, RUNWAY } from "./support/strings";
 
 const sims: Sim[] = [];
@@ -230,5 +240,66 @@ describe("the super hurl", () => {
 			{ beat: "release", tick: letGo },
 			{ beat: "wall", tick: wall },
 		]);
+	});
+});
+
+describe("bullet time (a rumble's)", () => {
+	const bullets = () => {
+		const slow = new SlowMotion();
+		slow.bullet = true;
+		return slow;
+	};
+	const kinds: BulletKind[] = ["windUp", "blow", "release", "wall", "ko"];
+
+	it("all but stops, never quite, and comes back up to speed without a jolt", () => {
+		for (const kind of kinds) {
+			const curve = BULLET[kind];
+			const end = curve.at(-1)?.[0] ?? 0;
+			let [least, last] = [1, speedAt(curve, 0.2)];
+			for (let t = 0.2; t <= end; t += 1 / 120) {
+				const now = speedAt(curve, t);
+				expect(now, `${kind} ${t}`).toBeGreaterThan(0);
+				expect(Math.abs(now - last), `${kind} ${t}`).toBeLessThan(0.05);
+				least = Math.min(least, now);
+				last = now;
+			}
+			expect(least, kind).toBeLessThan(0.3);
+			expect(speedAt(curve, end), kind).toBeCloseTo(1);
+		}
+	});
+
+	it("slows for the last blow before it lands, holds till it does, and the knockout takes over", () => {
+		const slow = bullets();
+		for (let t = 0; t < 1.8; t += TICK) {
+			slow.windUp();
+			slow.advance(TICK);
+		}
+		expect(slow.moment?.kind).toBe("windUp");
+		expect(slow.scale).toBeLessThan(0.3);
+		slow.knockout(true);
+		expect(slow.moment).toEqual({ id: 2, kind: "ko" });
+		// (Nothing takes it over from there.)
+		slow.windUp();
+		slow.watch([hit({ strength: 1, launch: true, ender: true, combo: 4 })]);
+		expect(slow.moment?.id).toBe(2);
+		for (let t = 0; t < 4; t += TICK) slow.advance(TICK);
+		expect(slow.scale).toBe(1);
+	});
+
+	it("doesn't wait for ever for a blow that never lands", () => {
+		const slow = bullets();
+		let held = 0;
+		for (; held < 10 && (held < 0.5 || slow.scale < 0.9); held += TICK) {
+			slow.windUp();
+			slow.advance(TICK);
+		}
+		expect(held).toBeLessThan(5);
+	});
+
+	it("is nobody else's: with it off, there's no winding up", () => {
+		const slow = new SlowMotion();
+		slow.windUp();
+		expect(slow.moment).toBeNull();
+		expect(slow.scale).toBe(1);
 	});
 });

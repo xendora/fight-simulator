@@ -19,6 +19,7 @@ import { Keeper } from "./progress/keeper";
 import { browserStore, loadProfile, readSetting, visitSeed, writeSetting } from "./progress/profile";
 import { GameView } from "./render/gameView";
 import { lightName } from "./render/look";
+import { NOTHING_SAVED, Optimiser, SAVINGS } from "./render/optimiser";
 import {
 	AutoQuality,
 	QUALITIES,
@@ -122,6 +123,9 @@ export async function startGame(progress: (done: number, doing: string) => void)
 	);
 	app.light = lightName(params.get("light"));
 	app.settings.quality = choice;
+	// (A setting asked for in the address is just that, with nothing given up, unless that's asked for too.)
+	const optimise = params.get("optimise") ?? (params.has("quality") ? "off" : readSetting(store, "fight.optimise"));
+	app.settings.optimise = optimise !== "off" && optimise !== "0";
 	new StatsOverlay(element("stats"), app);
 	const hud = new Hud(element("hud"), app);
 	const sfx = new Sfx(window);
@@ -307,8 +311,11 @@ export async function startGame(progress: (done: number, doing: string) => void)
 	hud.knows = (what) => keeper.profile.tried.includes(what);
 	hud.onLearned = (what) => keeper.used(what);
 	menu.onSound = (what) => sfx.ui(what);
+	const optimiser = new Optimiser();
 	menu.onQuality = () => {
 		const q = app.settings.quality;
+		optimiser.reset();
+		view.saving = NOTHING_SAVED;
 		view.setQuality(QUALITIES[q === "auto" ? auto.level : q]);
 	};
 	// (Turned on, it shakes once: that's what it's like, or this one can't.)
@@ -371,13 +378,25 @@ export async function startGame(progress: (done: number, doing: string) => void)
 	/** Real seconds the last frame took (a film's own, while one's made). */
 	let lastDt = 0;
 	app.onFrameListeners.push((gameDt) => {
-		// Left on auto, the graphics setting steps down if the frames come slowly.
+		// If the frames come slowly, what's hardly missed is given up, and some sharpness; and when there's no more of that
+		// to give up (on Low there's none), the graphics setting steps down, if it's left on auto.
 		const clock = performance.now();
 		lastDt = app.frameDt;
-		const stepped =
-			app.settings.quality === "auto" && !document.hidden && !filming ? auto.frame(clock - lastFrame) : null;
+		// (Nothing's judged by a page nobody sees, nor while a film's made.)
+		const took = document.hidden || filming ? 0 : clock - lastFrame;
 		lastFrame = clock;
-		if (stepped) view.setQuality(QUALITIES[stepped]);
+		const saves = app.settings.optimise && view.quality.name !== "low";
+		if (saves) {
+			const quiet = app.match ? app.match.phase !== "fight" : app.mode === "attract";
+			const step = optimiser.frame(took, quiet);
+			if (step !== null) view.saving = SAVINGS[step] ?? NOTHING_SAVED;
+		}
+		const left = app.settings.quality === "auto" && took > 0 && (!saves || optimiser.leavesIt);
+		const stepped = left ? auto.frame(took) : null;
+		if (stepped) {
+			view.setQuality(QUALITIES[stepped]);
+			optimiser.settle();
+		}
 		// (Everything written, to the window as it is now.)
 		fitPage(app.settings.size);
 		hud.update(app.sim, gameDt);

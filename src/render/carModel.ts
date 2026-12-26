@@ -40,7 +40,7 @@ import { ON_DOORS, plateCell, plateSheet, WORD_LONG } from "./carPlates";
 import { bodyFor, type CarBody, carAttributes, carShapes, FINISH, type Seams } from "./carShapes";
 import { OVER_FIGHTERS } from "./heroRig";
 import { muted } from "./look";
-import { onlyShadow, plainShape } from "./shadows";
+import { onlyShadow, plainShape, UNSEEN } from "./shadows";
 import { surfaceNodes } from "./surfaces";
 import { BEACON, beamed } from "./weather";
 
@@ -614,6 +614,8 @@ export class CarModel {
 	readonly kind: CarBody;
 	/** Where what comes off it goes (see `CarBits`). */
 	private bits: CarBits | null = null;
+	/** What throws its shadow on Low. */
+	private readonly blocks: THREE.Mesh;
 	private level = -1;
 	private smokeClock = 0;
 	/** Heights in the car's frame: the top of the body, and the top of the roof. */
@@ -678,10 +680,12 @@ export class CarModel {
 		this.root.add(this.body);
 		// On Low, two plain blocks throw the whole car's shadow (in its paint, so that a car cut in two throws half; and
 		// made of its shapes as they are now, before each is set about its own middle to be dented).
+		// (And on the other settings, while the frames are slow to come: see `plainly`.)
 		const blocks = onlyShadow(
 			new THREE.Mesh(carAttributes(plainShape([shapes.lower, shapes.cabin], 4), 0, FINISH.paint), this.paint),
 		);
 		blocks.userData.cut = this.clip;
+		this.blocks = blocks;
 		// The body and the cabin, each dented as one piece (the glass and the lights with them).
 		this.panel(shapes.lower, [this.paint, this.lights], false);
 		this.panel(shapes.cabin, [this.paint, this.glass, this.lights], true);
@@ -698,6 +702,13 @@ export class CarModel {
 		this.body.add(blocks);
 		// Where each piece sits in the car, from the ground under it (for the grime: see `inThing`).
 		for (const m of this.body.children) m.userData.offset = new THREE.Vector3(0, h.y, 0).add(m.position);
+	}
+
+	/** Have the plain blocks throw its shadow on every setting, in one draw, or the car itself, in four or five. */
+	plainly(on: boolean): void {
+		if (on) this.blocks.layers.enable(UNSEEN);
+		else this.blocks.layers.disable(UNSEEN);
+		for (const p of this.panels) p.mesh.castShadow = !on;
 	}
 
 	/**

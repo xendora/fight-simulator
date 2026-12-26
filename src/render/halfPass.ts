@@ -11,8 +11,8 @@ let kept: THREE.RendererUtils.RendererState | undefined;
 /**
  * Something worked out over the whole picture at half its size each way (a quarter of the pixels), in one or more
  * steps, after the scene has been drawn and before whatever lays it over the picture asks for it: contact shading
- * (contactShade.ts), and what a wet street gives back (wetMirror.ts). Its steps are made with the grade and drawn in
- * the warm-up; and only for a picture that reads it, so never on Low (see `Grade.render`).
+ * (contactShade.ts), what a wet street gives back (wetMirror.ts), and the light in the haze (haze.ts). Its steps are
+ * made with the grade and drawn in the warm-up; and only for a picture that reads it, so never on Low (see `Grade.render`).
  */
 export class HalfPass extends THREE.Node<"vec4"> {
 	static get type(): string {
@@ -22,6 +22,8 @@ export class HalfPass extends THREE.Node<"vec4"> {
 	/** How big it is, and how big the picture is (pixels), for its steps. */
 	readonly size = uniform(new THREE.Vector2(1, 1));
 	readonly full = uniform(new THREE.Vector2(2, 2));
+	/** Not worked out for now: whatever reads it has to leave it out meanwhile. */
+	resting = false;
 	private readonly targets: THREE.RenderTarget[];
 	private readonly materials: THREE.NodeMaterial[];
 	private readonly result: THREE.TextureNode;
@@ -60,7 +62,7 @@ export class HalfPass extends THREE.Node<"vec4"> {
 	}
 
 	override updateBefore({ renderer }: THREE.NodeFrame): undefined {
-		if (!renderer) return;
+		if (!renderer || this.resting) return;
 		renderer.getDrawingBufferSize(size);
 		this.full.value.copy(size);
 		const w = Math.max(1, Math.ceil(size.x / 2));

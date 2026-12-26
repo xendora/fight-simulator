@@ -19,7 +19,7 @@ export PATH="$HOME/.nvm/versions/node/v24.18.0/bin:$PATH"
 - `npm run format`: Biome formatting (tabs, line width 120)
 - `npm run spar`: fights between two of the AI with nothing drawn, and a report on how combat feels (`spar/CLAUDE.md`).
 - In the browser console, `await __fight.bench()` times a fight frame by frame (`src/render/CLAUDE.md`), and `await __fight.film("dust-and-thunder")` makes a film of a movie (`src/movie/CLAUDE.md`).
-- **URL options:** `?training`, `?cinematic`, `?movie[=id]`, `?seed=N`, `?webgl` (force the WebGL 2 backend), `?quality=low|medium|high|auto`, `?light=day|evening|night|rain|nightRain` (the city in another light), `?bricks=1|0` (brickwork), `?debug` (in training, the frame-time readout and a reminder of the debug keys; otherwise only the dev panel's Stats shows them).
+- **URL options:** `?training`, `?cinematic`, `?movie[=id]`, `?seed=N`, `?webgl` (force the WebGL 2 backend), `?quality=low|medium|high|auto`, `?optimise=on|off` (off with a `?quality=`), `?light=day|evening|night|rain|nightRain` (the city in another light), `?bricks=1|0` (brickwork), `?debug` (in training, the frame-time readout and a reminder of the debug keys; otherwise only the dev panel's Stats shows them).
 
 ## What always holds
 
