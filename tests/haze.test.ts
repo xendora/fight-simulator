@@ -2,7 +2,7 @@ import * as THREE from "three/webgpu";
 import { describe, expect, it } from "vitest";
 import { Eye } from "../src/render/contactShade";
 import { banks, HAZE, Haze } from "../src/render/haze";
-import { LIGHTS, type LightName, LOOKS } from "../src/render/look";
+import { LIGHTS, type LightName, LOOK } from "../src/render/look";
 
 /** The light in the haze (see haze.ts): what can be told of it with no graphics card. */
 
@@ -13,7 +13,7 @@ const at = (b: Uint8Array, x: number, y: number, z: number) =>
 const haze = () => {
 	const sun = new THREE.DirectionalLight();
 	const depth = new THREE.TextureNode(new THREE.DepthTexture(1, 1));
-	return new Haze(depth, new Eye(new THREE.PerspectiveCamera()), sun, LOOKS.gritty);
+	return new Haze(depth, new Eye(new THREE.PerspectiveCamera()), sun, LOOK);
 };
 /** Its uniforms, which are its own. */
 const inside = (h: Haze) =>
@@ -74,7 +74,7 @@ describe("the haze in each light", () => {
 		const h = haze();
 		const { thick, toSun, sunlight } = inside(h);
 		for (const name of Object.keys(LIGHTS) as LightName[]) {
-			const l = LIGHTS[name].gritty;
+			const l = LIGHTS[name];
 			h.relight(l);
 			expect(thick.value, name).toBe(l.haze ?? 1);
 			expect(toSun.value.length(), name).toBeCloseTo(1, 6);
@@ -88,7 +88,7 @@ describe("the haze in each light", () => {
 		// (At its very thickest, right through a bank, from as far off as the camera ever keeps from the player.)
 		const thickest = HAZE.thick * (1 + HAZE.uneven);
 		for (const name of Object.keys(LIGHTS) as LightName[]) {
-			const hidden = 1 - Math.exp(-thickest * (LIGHTS[name].gritty.haze ?? 1) * 8);
+			const hidden = 1 - Math.exp(-thickest * (LIGHTS[name].haze ?? 1) * 8);
 			expect(hidden, name).toBeLessThan(0.12);
 		}
 	});

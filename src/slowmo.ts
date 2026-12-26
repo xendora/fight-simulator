@@ -62,30 +62,30 @@ export const BULLET: Record<BulletKind, Curve> & { rest: number; hit: { seconds:
 	],
 	blow: [
 		[0, 0.03],
-		[0.75, 0.05],
-		[1.25, 0.3],
-		[1.6, 1],
+		[0.5, 0.06],
+		[0.8, 0.35],
+		[1.05, 1],
 	],
 	release: [
 		[0, 0.06],
-		[0.7, 0.14],
-		[2.4, 0.26],
-		[3, 1],
+		[0.5, 0.16],
+		[1.2, 0.35],
+		[1.6, 1],
 	],
 	wall: [
 		[0, 0.03],
-		[1.2, 0.05],
-		[2, 0.25],
-		[2.5, 1],
+		[0.8, 0.06],
+		[1.3, 0.3],
+		[1.7, 1],
 	],
 	ko: [
 		[0, 0.02],
-		[1.5, 0.05],
-		[2.8, 0.22],
-		[3.5, 1],
+		[1.3, 0.05],
+		[2.3, 0.25],
+		[2.9, 1],
 	],
 	/** Seconds before a blow no bigger than the last has it again: any oftener, and it says nothing. */
-	rest: 5,
+	rest: 9,
 	/** Every other blow that lands: a touch of a hold, so it's felt. */
 	hit: { seconds: 0.05, scale: 0.12 },
 };

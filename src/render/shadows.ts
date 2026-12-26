@@ -50,22 +50,6 @@ export function big<T extends THREE.Object3D>(o: T): T {
 /** What the plain shapes are drawn in (only ever into the sun's map). */
 const PLAIN = new THREE.MeshBasicMaterial();
 
-/**
- * Something plain about as big as this throws its shadow on Low (made here, never seen, and nothing on the other
- * settings). It goes wherever this does.
- * @param sides 4 for something boxy, more for something round
- */
-export function plainShadow(of: THREE.Mesh, sides = 6): void {
-	const shape = plainShape([of.geometry], sides);
-	if (of instanceof THREE.InstancedMesh) {
-		// (As many of them as there are of it, each where it is.)
-		const mesh = new THREE.InstancedMesh(shape, PLAIN, of.instanceMatrix.count);
-		mesh.instanceMatrix = of.instanceMatrix;
-		Object.defineProperty(mesh, "count", { get: () => of.count });
-		of.add(onlyShadow(mesh));
-	} else of.add(onlyShadow(new THREE.Mesh(shape, PLAIN)));
-}
-
 /** This is only there for its shadow, and only on Low. */
 export function onlyShadow<T extends THREE.Mesh>(m: T): T {
 	m.layers.set(BIG);

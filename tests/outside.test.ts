@@ -6,7 +6,6 @@ import { CANVAS, COMES_OFF, FRONTS, OUTSIDE, type OutsideKind, outOf, SKYLIGHTS 
 import { CityView } from "../src/render/cityView";
 import { Debris } from "../src/render/debris";
 import { fittingParts, STREET_DOORS, wreckParts } from "../src/render/furniture";
-import { useLook } from "../src/render/look";
 import { ROOF } from "../src/render/roofCover";
 import { frontOf, signPlans } from "../src/render/signPlans";
 import { type Destruction, FITTED, GONE, LOOSE } from "../src/sim/destruction";
@@ -676,7 +675,6 @@ describe("what's on the outside, as drawn", { timeout: WHOLE_CITY }, () => {
 	});
 
 	it("is there from the start, goes where the simulation sends it, and is back for the next fight, with nothing made", async () => {
-		useLook("gritty");
 		const { sim, d } = await at([0, 0], [2, 0]);
 		const view = new CityView(city, d);
 		const debris = new Debris();

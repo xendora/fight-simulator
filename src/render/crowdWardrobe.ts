@@ -5,7 +5,7 @@ import { CUT, type Look, PATTERN } from "./crowdMaterial";
 import { muted } from "./look";
 
 /**
- * What the crowd wears in the gritty look, made of something (see `crowdMaterial`): denim, chinos or suit
+ * What the crowd wears, made of something (see `crowdMaterial`): denim, chinos or suit
  * trousers; a shirt (plain, striped, checked, a flannel's tartan) or a jumper; a leather, denim or canvas jacket; a
  * wool coat, plain, herringbone or checked; a printed dress; a hoodie; trainers, canvas shoes or leather ones. Each
  * person's from their look, the same every time they're seen.
@@ -58,7 +58,7 @@ export type TeamDress<T extends TeamColours> = T & { turned: boolean };
 /** Two colours nearer than this (see `apart`) can't be told apart across a street: Kestrel's teal and Vesper's petrol are 0.11, and teal and brick red 0.22. */
 export const TOLD_APART = 0.18;
 
-/** How much of its colour a supporter's clothing loses in the gritty look (see `muted`). */
+/** How much of its colour a supporter's clothing loses (see `muted`). */
 const WORN = 1.2;
 
 /**

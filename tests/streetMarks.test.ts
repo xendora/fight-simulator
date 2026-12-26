@@ -3,7 +3,6 @@ import { describe, expect, it } from "vitest";
 import { type GroundRect, PAVING, Paving } from "../src/anim/paving";
 import { cityArena, footprints, STARTS } from "../src/content/city";
 import { INSETS, MARKINGS } from "../src/content/streetMarks";
-import { useLook } from "../src/render/look";
 import { INLAY_COLOURS, stoneColour } from "../src/render/streetPaint";
 
 /** What's set into the street (src/content/streetMarks.ts), and where. */
@@ -95,7 +94,6 @@ describe("what's set into the street", () => {
 	});
 
 	it("is made in stone: a marking's setts are paler than the road's, in the road and thrown out of it", () => {
-		useLook("gritty");
 		const c = new THREE.Color();
 		const light = (s: Parameters<typeof stoneColour>[0]) => {
 			stoneColour(s, c);

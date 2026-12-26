@@ -2,17 +2,13 @@ import * as THREE from "three/webgpu";
 import type { PutBack } from "../anim/kept";
 import { Paving, type StoneKind } from "../anim/paving";
 import { type Change, DAMAGE_GRID, PavingDamage, STAGE } from "../anim/pavingDamage";
-import { LAIN, Stains } from "../anim/stains";
+import { Stains } from "../anim/stains";
 import type { Terrain } from "../anim/terrain";
 import { type CityDef, footprints } from "../content/city";
-import { STAINS } from "../content/stains";
 import type { Props } from "../sim/props";
-import { craterTexture } from "./effects";
-import { groundTexture } from "./ground";
 import { GroundTiles } from "./groundTiles";
 import { InPicture } from "./inPicture";
 import { KerbView } from "./kerbView";
-import { look } from "./look";
 import { PavingPieces } from "./pavingPieces";
 import { plainMaterial, plainSheet } from "./plain";
 import { crackMaterial, groundCracks, streetMaterial } from "./street";
@@ -31,16 +27,13 @@ const SAMPLES = 192;
 const DIRT = new THREE.Color(0x5a4c40);
 /** How dark a blast's soot leaves the ground where the street's shader doesn't draw it (a share of its colour). */
 const SOOTY = 0.12;
-/** The comic look's roads are darker than this (linear), and what's paved paler: what lies on them shows by it. */
+/** Where there's no paving to ask, ground darker than this (linear) counts as dark: what lies on it shows by that. */
 const DARK = 0.2;
-/** What dust makes of its ground where it lies thickest there: so many times its red, green and blue. */
-const DUSTED = { road: [5, 4.6, 4], pale: [1.24, 1.18, 1.08] } as const;
 
 interface Crack {
 	mesh: THREE.Mesh;
 	position: THREE.BufferAttribute;
-	/** (Lit only.) */
-	normal: THREE.BufferAttribute | null;
+	normal: THREE.BufferAttribute;
 	x: number;
 	z: number;
 	size: number;
@@ -62,7 +55,7 @@ interface Crack {
  * changes one, by `reshape` or by what lies on it, is seen from then on. And
  * only what can be in the `picture` is drawn at all.
  *
- * The city's paved street in the gritty look breaks stone by stone instead
+ * The city's paved street breaks stone by stone instead
  * (`paving`: see src/anim/pavingDamage.ts): the street's shader cracks, tips
  * and breaks out each stone from the sheet it keeps, the slabs heaved up out
  * of their beds are real pieces (`pieces`), and there's no patch of cracks
@@ -81,8 +74,6 @@ export class TerrainView {
 	private readonly tiles: GroundTiles;
 	private readonly index: THREE.BufferAttribute;
 	private readonly cracks: Crack[] = [];
-	/** Lit (the gritty look): the cracked patches have normals, set from the ground's slope. */
-	private readonly lit = look().shading === "pbr";
 	private nextCrack = 0;
 	private seen = -1;
 	private cratersSeen = 0;
@@ -90,7 +81,7 @@ export class TerrainView {
 	private readonly colours: Uint8ClampedArray;
 	private readonly half: number;
 	private readonly shade = new THREE.Color();
-	/** What each stone of the street has been through (the city's paved street, in the gritty look; otherwise null). */
+	/** What each stone of the street has been through (null out on the plain). */
 	readonly paving: PavingDamage | null = null;
 	/** Which of the covers in the road are in their places, and which have been pulled or blown out (see `PavingDamage.cover`). */
 	covers(props: Props): void {
@@ -128,15 +119,11 @@ export class TerrainView {
 		if (!city.open) {
 			this.stains = new Stains(terrain);
 			this.lain = new THREE.BufferAttribute(this.stains.bytes, 4, true);
-			if (this.lit) geo.setAttribute("stains", this.lain);
+			geo.setAttribute("stains", this.lain);
 		}
-		// (In the gritty look the street's material reads the vertex colours itself, for how broken the ground is.)
-		const sheet = city.open ? plainSheet(city) : this.lit ? streetColours(city) : groundTexture(city);
-		const material = city.open
-			? plainMaterial(sheet, DIRT)
-			: this.lit
-				? streetMaterial(city, DIRT)
-				: new THREE.MeshStandardMaterial({ map: sheet, roughness: 0.95, vertexColors: true });
+		// (The street's material reads the vertex colours itself, for how broken the ground is.)
+		const sheet = city.open ? plainSheet(city) : streetColours(city);
+		const material = city.open ? plainMaterial(sheet, DIRT) : streetMaterial(city, DIRT);
 		// (What's painted covers the whole block, or out on the plain, the ground that can be dug.)
 		this.half = city.open ? terrain.half : city.halfSize;
 		this.colours = sampled(sheet.image as CanvasImageSource);
@@ -148,7 +135,7 @@ export class TerrainView {
 		this.ground.receiveShadow = true;
 		this.ground.frustumCulled = false;
 		this.group.add(this.ground);
-		if (this.lit && !city.open) {
+		if (!city.open) {
 			const data = (damageTexture().image as { data: Uint8Array }).data;
 			this.paving = new PavingDamage(new Paving(city), terrain, data, footprints(city.structures));
 			this.pieces = new PavingPieces(this.paving, terrain, city);
@@ -157,7 +144,7 @@ export class TerrainView {
 		const { levels } = terrain;
 		if (levels) {
 			const laid = this.paving?.paving ?? new Paving(city);
-			this.kerbs = new KerbView(terrain, levels, laid, material, this.lit, this.lit);
+			this.kerbs = new KerbView(terrain, levels, laid, material);
 			this.kerbs.group.position.y = this.ground.position.y;
 			this.group.add(this.kerbs.group);
 		}
@@ -167,16 +154,7 @@ export class TerrainView {
 		// Cracked patches: flat discs whose points are set down onto the ground wherever they're laid. (They have both their
 		// sides, though each is drawn twice for it: where one goes over the rim of its hole, a hair of its back shows along
 		// the top of that, and it's a dark edge to it.)
-		const crackMat = this.lit
-			? crackMaterial(groundCracks())
-			: new THREE.MeshBasicMaterial({
-					map: craterTexture(),
-					transparent: true,
-					depthWrite: false,
-					side: THREE.DoubleSide,
-					polygonOffset: true,
-					polygonOffsetFactor: -2,
-				});
+		const crackMat = crackMaterial(groundCracks());
 		const index: number[] = [];
 		const uv: number[] = [0.5, 0.5];
 		for (let r = 1; r <= RINGS; r++) {
@@ -194,11 +172,8 @@ export class TerrainView {
 			const g = new THREE.BufferGeometry();
 			const position = new THREE.BufferAttribute(new Float32Array((1 + RINGS * SPOKES) * 3), 3);
 			g.setAttribute("position", position);
-			let normal: THREE.BufferAttribute | null = null;
-			if (this.lit) {
-				normal = new THREE.BufferAttribute(new Float32Array((1 + RINGS * SPOKES) * 3), 3);
-				g.setAttribute("normal", normal);
-			}
+			const normal = new THREE.BufferAttribute(new Float32Array((1 + RINGS * SPOKES) * 3), 3);
+			g.setAttribute("normal", normal);
 			g.setAttribute("uv", new THREE.BufferAttribute(new Float32Array(uv), 2));
 			g.setIndex(index);
 			const mesh = new THREE.Mesh(g, crackMat);
@@ -250,7 +225,7 @@ export class TerrainView {
 		return (r + g + b) / 3 < DARK;
 	}
 
-	/** How far into one of the street's own puddles a point is: over a half, it's in it. (The comic look has none.) */
+	/** How far into one of the street's own puddles a point is: over a half, it's in it. (There are none out on the plain.) */
 	puddleAt(x: number, z: number): number {
 		return this.paving ? puddleAt(this.city, x, z) : 0;
 	}
@@ -359,33 +334,10 @@ export class TerrainView {
 		if (!stains?.dirty || !lain) return;
 		const [, , from, to] = stains.dirty;
 		const row = this.terrain.n + 1;
-		if (this.lit) {
-			changed(lain, from * row, (to - from + 1) * row);
-			this.tiles.lookOver(stains.dirty);
-			this.kerbs?.take(stains.dirty, null, stains.bytes);
-		} else this.reshape(stains.dirty);
+		changed(lain, from * row, (to - from + 1) * row);
+		this.tiles.lookOver(stains.dirty);
+		this.kerbs?.take(stains.dirty, null, stains.bytes);
 		stains.clean();
-	}
-
-	/** What lies at a point of the grid, in the comic look: what it makes of the ground's colour. */
-	private stained(k: number, x: number, z: number): THREE.Color {
-		const b = (this.stains as Stains).bytes;
-		const { oil, water } = STAINS.tones;
-		const has = (of: number) => (b[k * 4 + of] as number) / 255;
-		const clean = has(LAIN.dust) + has(LAIN.oil) + has(LAIN.water) === 0;
-		const on = !clean && this.darkAt(x, z) ? "road" : "pale";
-		const s = this.shade.setRGB(1, 1, 1);
-		if (clean) return s;
-		const lay = (tone: readonly number[], much: number) => {
-			s.r *= 1 + ((tone[0] as number) - 1) * much;
-			s.g *= 1 + ((tone[1] as number) - 1) * much;
-			s.b *= 1 + ((tone[2] as number) - 1) * much;
-		};
-		const pool = (v: number) => Math.min(1, Math.max(0, (v - 0.4) / 0.25));
-		lay(DUSTED[on], has(LAIN.dust));
-		lay(water[on], pool(has(LAIN.water)));
-		lay(oil[on], pool(has(LAIN.oil)));
-		return s;
 	}
 
 	/**
@@ -425,11 +377,6 @@ export class TerrainView {
 				col[k * 3] = (1 + (DIRT.r - 1) * dark) * left;
 				col[k * 3 + 1] = this.paving ? 1 - soot : (1 + (DIRT.g - 1) * dark) * left;
 				col[k * 3 + 2] = (1 + (DIRT.b - 1) * dark) * left;
-				if (this.paving || !this.stains) continue;
-				const on = this.stained(k, -t.half + i * t.cell, -t.half + j * t.cell);
-				col[k * 3] = (col[k * 3] as number) * on.r;
-				col[k * 3 + 1] = (col[k * 3 + 1] as number) * on.g;
-				col[k * 3 + 2] = (col[k * 3 + 2] as number) * on.b;
 			}
 		}
 		// (Only the rows that changed are sent to the graphics card: whole, it's 2 MB.)
@@ -446,8 +393,7 @@ export class TerrainView {
 		const col = this.color.array;
 		if (this.position.array[y] !== low || nor[x] !== 0 || nor[z] !== 0) return false;
 		if (col[x] !== 1 || col[y] !== 1 || col[z] !== 1) return false;
-		// (The comic look has what lies on it in those colours.)
-		const b = this.lit && this.stains?.bytes;
+		const b = this.stains?.bytes;
 		return !b || (b[k * 4] === 0 && b[k * 4 + 1] === 0 && b[k * 4 + 2] === 0 && b[k * 4 + 3] === 0);
 	}
 
@@ -488,21 +434,19 @@ export class TerrainView {
 	/** Set a cracked patch's points down onto the ground as it is now. */
 	private lay(c: Crack): void {
 		const p = c.position.array as Float32Array;
-		const n = c.normal ? (c.normal.array as Float32Array) : null;
+		const n = c.normal.array as Float32Array;
 		const t = this.terrain;
 		const put = (k: number, x: number, z: number) => {
 			p[k * 3] = x;
 			p[k * 3 + 1] = t.heightAt(x, z) + 0.02;
 			p[k * 3 + 2] = z;
-			if (n) {
-				// The ground's slope here, a cell either way.
-				const sx = (t.heightAt(x + t.cell, z) - t.heightAt(x - t.cell, z)) / (2 * t.cell);
-				const sz = (t.heightAt(x, z + t.cell) - t.heightAt(x, z - t.cell)) / (2 * t.cell);
-				const l = Math.hypot(sx, 1, sz);
-				n[k * 3] = -sx / l;
-				n[k * 3 + 1] = 1 / l;
-				n[k * 3 + 2] = -sz / l;
-			}
+			// The ground's slope here, a cell either way.
+			const sx = (t.heightAt(x + t.cell, z) - t.heightAt(x - t.cell, z)) / (2 * t.cell);
+			const sz = (t.heightAt(x, z + t.cell) - t.heightAt(x, z - t.cell)) / (2 * t.cell);
+			const l = Math.hypot(sx, 1, sz);
+			n[k * 3] = -sx / l;
+			n[k * 3 + 1] = 1 / l;
+			n[k * 3 + 2] = -sz / l;
 		};
 		put(0, c.x, c.z);
 		for (let r = 1; r <= RINGS; r++) {
@@ -513,7 +457,7 @@ export class TerrainView {
 			}
 		}
 		c.position.needsUpdate = true;
-		if (c.normal) c.normal.needsUpdate = true;
+		c.normal.needsUpdate = true;
 	}
 }
 

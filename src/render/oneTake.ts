@@ -23,6 +23,13 @@ export const ONE_TAKE = {
 	close: 33,
 	/** With them far apart it's a wider one, sooner than be further off than this (metres): up to so wide. */
 	wide: { from: 7.4, most: 62 },
+	/**
+	 * Further apart than this (metres), and it's with one of them: whoever went, thrown across the place or run off. It
+	 * has the other as if they were only so far away: that's where they'll come into the picture, at whoever it's on. The
+	 * further off they are, the closer in it is on that one: for every metre more, so much less, down to `alone`.
+	 */
+	reach: 10,
+	closes: { by: 1.2, alone: 3.5 },
 	/** The nearest it is to them, and round a blow; and the furthest (metres). */
 	near: 3.9,
 	tight: 3.3,
@@ -54,6 +61,8 @@ export const ONE_TAKE = {
 	gently: { quick: 1.5, for: 1.6 },
 	/** And with somebody at the edge of the picture, as quick as this. */
 	hurry: 6.5,
+	/** It goes no faster than this (m/s). */
+	fastest: 14,
 	/** It turns no faster than this, whatever goes by it, and gathers speed for it (or loses it) no quicker (radians a second, and a second each second). */
 	head: { fastest: 2.4, gathers: 11 },
 	/** It never means to go further round than this at once (radians). */
@@ -63,8 +72,12 @@ export const ONE_TAKE = {
 	/** It looks where they'll be so long on (seconds), up to so far (metres). */
 	ahead: 0.16,
 	aheadMost: 1.6,
+	/** Going faster than `from` (m/s: flying, that is), and it looks further on by what it would trail them, all of it by `all`. */
+	leads: { from: 4, all: 9, most: 6 },
 	/** Somebody this high up isn't looked for any higher: they come down into the picture (metres). */
 	sky: 5,
+	/** Going round a blow it can't see, it gives that up after so long (seconds). */
+	blind: 0.15,
 	/** How often it looks for somewhere better (seconds). */
 	think: 0.13,
 	/** Round a blow: how far (radians), and for how long (seconds). */
@@ -213,6 +226,9 @@ export function through(by: readonly Readonly<Vec3>[], t: number): Vec3 {
 	return { x: mix("x"), y: mix("y"), z: mix("z") };
 }
 
+/** How far apart the two of them are, along the ground (metres). */
+const between = ([a, b]: People): number => (a && b ? Math.hypot(a.feet.x - b.feet.x, a.feet.z - b.feet.z) : 0);
+
 type People = { feet: Vec3; head: Vec3; now: Vec3; hips: Vec3; shins: Vec3 }[];
 
 /** How fast a heavy head turns next, with so far to go (radians): as fast as it takes, within what it can do, and in time to stop there. */
@@ -257,7 +273,9 @@ export class OneTake {
 	private rise = 0;
 	private wait = 0;
 	/** The swing round a blow that's on: which one, from where, which way and how far. */
-	private swing: { id: number; kind: BulletKind; t: number; from: number; by: number } | null = null;
+	private swing: { id: number; kind: BulletKind; t: number; from: number; by: number; lost: boolean } | null = null;
+	/** How long whatever it's going round has been out of sight (seconds). */
+	private unseen = 0;
 	private lastSwing = 1;
 	/** Where they were (for where they'll be). */
 	private was: [Vec3, Vec3] | null = null;
@@ -367,19 +385,21 @@ export class OneTake {
 		const calm = gently + (usual - gently) * clamp(this.since / till, 0, 1) ** 2;
 		const settled = clamp(this.since / till, 0, 1) ** 2;
 		const quick = calm + (ONE_TAKE.hurry - calm) * edge * settled;
+		const lead = one === null && ask?.going.of !== "all" ? this.leading(quick) : { x: 0, z: 0 };
 		const look = {
-			x: this.look[0].to(at.x, quick, dt),
+			x: this.look[0].to(at.x + lead.x, quick, dt),
 			y: this.look[1].to(at.y, quick, dt),
-			z: this.look[2].to(at.z, quick, dt),
+			z: this.look[2].to(at.z + lead.z, quick, dt),
 		};
 
 		// A blow that matters: round them, in close.
-		if (moment && moment.id !== this.swing?.id) this.start(moment, look, people, sight, blocked);
+		if (moment && moment.id !== this.swing?.id) this.start(moment, look, people, one, sight, blocked);
 		const swing = this.swing;
 		const on = this.swinging !== null;
 		if (swing) swing.t += dt;
 
 		// How far off.
+
 		const usually = on ? ONE_TAKE.close : (ask?.going.lens ?? ONE_TAKE.lens);
 		const wants = ask?.going.of === "all" ? ONE_TAKE.lens + 8 : this.wants(people, one, look, camera.aspect, usually);
 		const lens = this.lens.to(wants, wants > this.lens.x ? 4 : Q.lens, dt);
@@ -395,9 +415,24 @@ export class OneTake {
 		// How far round.
 		if (swing && on) {
 			const { for: long } = ONE_TAKE.swing[swing.kind];
-			this.to = swing.from + swing.by * smooth(Math.min(1, swing.t / long));
-			this.round.to(this.to, 7, dt);
-			this.wait = 0;
+			const eye = { x: this.eye[0].x, y: this.eye[1].x, z: this.eye[2].x };
+			const seen = this.hides(eye, people, one, sight, blocked) === 0;
+			this.unseen = seen ? 0 : this.unseen + dt;
+			if (this.unseen > ONE_TAKE.blind) swing.lost = true;
+			// (Round behind something, or they've gone behind it: it's no use going on with it.)
+			if (swing.lost) {
+				this.wait -= dt;
+				if (this.wait <= 0) {
+					this.wait = ONE_TAKE.think;
+					this.think(look, far, s, people, one, sight, blocked);
+				}
+				const by = clamp(this.to - this.round.x, -ONE_TAKE.turn, ONE_TAKE.turn);
+				this.round.to(this.round.x + by, 3, dt);
+			} else {
+				this.to = swing.from + swing.by * smooth(Math.min(1, swing.t / long));
+				this.round.to(this.to, 7, dt);
+				this.wait = 0;
+			}
 		} else {
 			this.wait -= dt;
 			if (this.wait <= 0) {
@@ -473,6 +508,15 @@ export class OneTake {
 			y: this.eye[1].to(goal.y, Q.eye, dt),
 			z: this.eye[2].to(goal.z, Q.eye, dt),
 		};
+		// (No faster than a camera could be run along a rail.)
+		const gone = Math.hypot(eye.x - before.x, eye.y - before.y, eye.z - before.z);
+		const held = dt > 0 && gone > ONE_TAKE.fastest * dt ? (ONE_TAKE.fastest * dt) / gone : 1;
+		if (held < 1)
+			for (const [i, axis] of (["x", "y", "z"] as const).entries()) {
+				const spring = this.eye[i] as Spring;
+				spring.x = eye[axis] = before[axis] + (eye[axis] - before[axis]) * held;
+				spring.v *= held;
+			}
 		this.keepOut(before, eye, sight, dt);
 
 		camera.position.set(eye.x, eye.y, eye.z);
@@ -520,6 +564,10 @@ export class OneTake {
 			const h = this.head;
 			h.yawV = turned(about(h.yaw, yaw), h.yawV, dt);
 			h.pitchV = turned(pitch - h.pitch, h.pitchV, dt);
+			// (That's how fast it goes, whichever way: not so fast across and up both.)
+			const over = Math.max(1, Math.hypot(h.yawV, h.pitchV) / ONE_TAKE.head.fastest);
+			h.yawV /= over;
+			h.pitchV /= over;
 			h.yaw += h.yawV * dt;
 			h.pitch += h.pitchV * dt;
 		}
@@ -631,7 +679,7 @@ export class OneTake {
 
 	/** The two of them as they'll be in a moment, feet and head; and what of them is to be seen, as they are. */
 	private people(s: Readonly<Shown>): People {
-		return ([0, 1] as const).map((i) => {
+		const both: People = ([0, 1] as const).map((i) => {
 			const g = this.going[i];
 			const ahead = (v: number) => clamp(v * ONE_TAKE.ahead, -ONE_TAKE.aheadMost, ONE_TAKE.aheadMost);
 			const f = s.feet[i];
@@ -644,6 +692,40 @@ export class OneTake {
 			const shins = { x: f.x, y: Math.min(hips.y, f.y + 0.4), z: f.z };
 			return { feet, head, now, hips, shins };
 		});
+		// Too far apart to have them both: with whoever went (and it stays with them till the other one's there).
+		const apart = between(both);
+		if (apart <= ONE_TAKE.reach) this.with = null;
+		else {
+			const fast = (i: 0 | 1) => Math.hypot(this.going[i].x, this.going[i].z);
+			this.with ??= fast(0) > fast(1) ? 0 : 1;
+			const [who, other] = [both[this.with], both[1 - this.with]] as [People[0], People[0]];
+			const { by, alone } = ONE_TAKE.closes;
+			const k = 1 - Math.max(alone, ONE_TAKE.reach - by * (apart - ONE_TAKE.reach)) / apart;
+			const [x, z] = [(who.feet.x - other.feet.x) * k, (who.feet.z - other.feet.z) * k];
+			both[1 - this.with] = {
+				feet: { ...other.feet, x: other.feet.x + x, z: other.feet.z + z },
+				head: { ...other.head, x: other.head.x + x, z: other.head.z + z },
+				// (Nothing's in the way of somebody who isn't there.)
+				now: who.now,
+				hips: who.hips,
+				shins: who.shins,
+			};
+		}
+		return both;
+	}
+	/** Whichever of them it's with, the two of them being too far apart to have both (null: they aren't). */
+	with: 0 | 1 | null = null;
+
+	/** How much further on to look, for whoever's flying: what it would trail them by, at this quickness. */
+	private leading(quick: number): { x: number; z: number } {
+		const { from, all, most } = ONE_TAKE.leads;
+		const [a, b] = this.going;
+		const who = this.with === null ? null : this.going[this.with];
+		const [x, z] = who ? [who.x, who.z] : [(a.x + b.x) / 2, (a.z + b.z) / 2];
+		const fast = who ? Math.hypot(x, z) : Math.max(Math.hypot(a.x, a.z), Math.hypot(b.x, b.z));
+		const k = (clamp((fast - from) / (all - from), 0, 1) * 2) / quick;
+		const over = Math.max(1, (Math.hypot(x, z) * k) / most);
+		return { x: (x * k) / over, z: (z * k) / over };
 	}
 
 	private middle(s: Readonly<Shown>, people: People, ask: Readonly<{ going: Going; on: 0 | 1 }> | null): Vec3 {
@@ -841,6 +923,7 @@ export class OneTake {
 		moment: Readonly<BulletMoment>,
 		look: Readonly<Vec3>,
 		people: People,
+		one: 0 | 1 | null,
 		sight: Sight | null,
 		blocked: Sight | null,
 	): void {
@@ -855,17 +938,18 @@ export class OneTake {
 				const r = ONE_TAKE.tight + 0.6;
 				const to = from + way * a;
 				const eye = { x: look.x + Math.sin(to) * r, y: ONE_TAKE.low, z: look.z + Math.cos(to) * r };
-				if (this.outOfCar(eye) || this.hides(eye, people, null, sight, blocked) > 0) break;
+				if (this.outOfCar(eye) || this.hides(eye, people, one, sight, blocked) > 0) break;
 				if (sight && sight(this.nearestOf(people, eye), eye) < 1) break;
 				clear = a;
 			}
 			return Math.min(by, clear);
 		};
-		const [one, two] = [room(first), room(-first)];
-		const way = two > one + 0.3 ? -first : first;
+		const [along, other] = [room(first), room(-first)];
+		const way = other > along + 0.3 ? -first : first;
 		// (Hemmed in, it still goes a little way.)
-		const far = Math.max(0.3, one, way === first ? 0 : two);
-		this.swing = { id: moment.id, kind: moment.kind, t: 0, from, by: way * far };
+		const far = Math.max(0.3, along, way === first ? 0 : other);
+		this.swing = { id: moment.id, kind: moment.kind, t: 0, from, by: way * far, lost: false };
+		this.unseen = 0;
 		this.lastSwing = way;
 		this.rise = 0;
 	}

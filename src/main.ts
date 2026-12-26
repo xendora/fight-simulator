@@ -1,5 +1,4 @@
 import "./style.css";
-import { chosenLook } from "./lookChoice";
 import { paintAhead } from "./paint/easel";
 import { hideFatal, showFatal } from "./ui/fatal";
 
@@ -96,7 +95,7 @@ async function boot(): Promise<void> {
 		showFatal("The game can't run here", problem, false);
 		return;
 	}
-	paintAhead(chosenLook());
+	paintAhead();
 	const fetched = fetching(0.05, 0.5);
 	const { startGame } = await import("./game");
 	fetched();

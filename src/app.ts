@@ -33,7 +33,7 @@ import { TrialRun, trialAfter } from "./progress/trial";
 import { Turns } from "./progress/turns";
 import { CUTTING } from "./render/director";
 import type { GameView } from "./render/gameView";
-import { type LightName, type LookName, look } from "./render/look";
+import type { LightName } from "./render/look";
 import type { QualityChoice } from "./render/quality";
 import { cameOut, pressedAt } from "./replay/play";
 import type { Tape, TapedRound } from "./replay/tape";
@@ -217,8 +217,7 @@ export interface DevSettings {
 	camera: "chase" | "side";
 	/**
 	 * Impact flashes: a heavy blow knocking the colour out of the picture, and its negative in a duel (see
-	 * render/impact.ts), the light blows throw on the ground late in a fight (render/blowLight.ts), and the comic
-	 * look's speed lines and inverted frame. Off for anyone they're a danger or a bother to.
+	 * render/impact.ts), and the light blows throw on the ground late in a fight (render/blowLight.ts). Off for anyone they're a danger or a bother to.
 	 */
 	flashes: boolean;
 	/** How much blows shake the camera, 0 (they leave it alone) to 1 (Options' slider). */
@@ -237,8 +236,6 @@ export interface DevSettings {
 	outlines: boolean;
 	/** The light plain matches and cinematic mode are fought in: changing from match to match, or one (see content/lights.ts). */
 	light: LightChoice;
-	/** How the game looks (see render/look.ts): fixed for the page, changed by reloading it. */
-	look: LookName;
 	/**
 	 * Brick walls laid brick by brick (see `BRICK`): off unless the player
 	 * chooses it, since it costs more to simulate and draw. Fixed for the page
@@ -288,7 +285,6 @@ export class App {
 		quality: "auto",
 		optimise: true,
 		camera: "chase",
-		look: look().name,
 		brickwork: false,
 		flashes: true,
 		rumble: true,

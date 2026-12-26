@@ -7,7 +7,7 @@ import { HELICOPTER, SEARCH } from "../src/content/helicopter";
 import { type Below, Flight } from "../src/helicopter";
 import { MATCH } from "../src/match";
 import { HelicopterView, helicopterShape } from "../src/render/helicopterView";
-import { LIGHTS, LOOKS } from "../src/render/look";
+import { LIGHTS, LOOK } from "../src/render/look";
 import { BIG } from "../src/render/shadows";
 import { type Alight, SEARCH_FROM, SEARCH_ON, StreetLamps, searchNear } from "../src/render/weather";
 import { INTACT } from "../src/sim/destruction";
@@ -43,9 +43,9 @@ function sunIn(from: readonly [number, number, number]): Vec3 {
 	return { x: from[0] / n, y: from[1] / n, z: from[2] / n };
 }
 const SUNS = {
-	own: sunIn(LOOKS.gritty.sun.from),
-	day: sunIn(LIGHTS.day.gritty.sun.from),
-	night: sunIn(LIGHTS.night.gritty.sun.from),
+	own: sunIn(LOOK.sun.from),
+	day: sunIn(LIGHTS.day.sun.from),
+	night: sunIn(LIGHTS.night.sun.from),
 };
 
 /** A fight that goes about the block, from where a round starts to another place and on, the picture following behind the one of them. */

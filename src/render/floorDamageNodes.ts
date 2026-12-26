@@ -25,7 +25,7 @@ import { FLOOR_LAYOUT, FLOOR_SALT, USE_INDEX } from "../anim/floorDamage";
 import { CRACK_LINES, DAMAGE_GRID } from "../anim/pavingDamage";
 import type { BuildingUse, CityDef } from "../content/city";
 import { FLOORS, floorTone } from "./buildingColours";
-import { look, muted } from "./look";
+import { muted } from "./look";
 import { CEILINGS, ROOM_LIGHT, roomLit, roomOf } from "./roomLight";
 import { stoneHashNode } from "./street";
 import { type DamageNodes, damageTexture, type StoneNodes } from "./tileDamage";
@@ -67,10 +67,9 @@ const UNDER = {
 	fibre: 0xb8b2a2,
 } as const;
 
-/** A colour of a room, in the look in use (as `indoor` in facade.ts). */
+/** A colour of a room (as `indoor` in facade.ts). */
 function room(hex: number): THREE.Color {
-	const pbr = look().shading === "pbr";
-	return pbr ? new THREE.Color(muted(hex, 1.2)).multiplyScalar(0.82) : new THREE.Color(hex);
+	return new THREE.Color(muted(hex, 1.2)).multiplyScalar(0.82);
 }
 
 /**

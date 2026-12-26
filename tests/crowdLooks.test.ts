@@ -1,5 +1,5 @@
 import * as THREE from "three/webgpu";
-import { afterEach, describe, expect, it } from "vitest";
+import { describe, expect, it } from "vitest";
 import { FIGURE } from "../src/anim/limp";
 import { heroes } from "../src/content/fighters";
 import { ROSTER } from "../src/content/ladder";
@@ -10,7 +10,6 @@ import { HAIRS, WEARS } from "../src/render/crowdBodies";
 import * as far from "../src/render/crowdFar";
 import { CUT, PATTERN } from "../src/render/crowdMaterial";
 import { apart, outfit, type TeamDress, TOLD_APART, toldApart } from "../src/render/crowdWardrobe";
-import { useLook } from "../src/render/look";
 
 describe("the crowd's hair and hats", () => {
 	const material = new THREE.MeshBasicMaterial({ side: THREE.DoubleSide });
@@ -94,8 +93,6 @@ describe("the crowd's clothes", () => {
 });
 
 describe("whose side they're on", () => {
-	afterEach(() => useLook("gritty"));
-
 	interface Colours {
 		name: string;
 		hero: string;
@@ -110,24 +107,22 @@ describe("whose side they're on", () => {
 		[...own, ...suits, ...named].filter((b) => b.hero !== a.hero).map((b) => [a, b] as const),
 	);
 
-	for (const style of ["gritty", "comic"] as const)
-		it(`shows, whoever's fighting: the two sides are never in colours that look alike (${style})`, () => {
-			useLook(style);
-			for (const [a, b] of pairs) {
-				const [x, y] = toldApart<Colours>([a, b]) as [TeamDress<Colours>, TeamDress<Colours>];
-				const who = `${a.name} against ${b.name}`;
-				expect(apart(x.primary, y.primary), who).toBeGreaterThan(TOLD_APART);
-				// A banner the other way about is still plainly one side's.
-				for (const [mine, theirs] of [[x, y] as const, [y, x] as const])
-					if (mine.turned) {
-						expect(apart(mine.accent, theirs.primary), who).toBeGreaterThanOrEqual(TOLD_APART);
-						expect(apart(mine.accent, theirs.accent), who).toBeGreaterThanOrEqual(TOLD_APART);
-					}
-				// Their own two colours, whichever way about.
-				expect([x.primary, x.accent].sort()).toEqual([a.primary, a.accent].sort());
-				expect([y.primary, y.accent].sort()).toEqual([b.primary, b.accent].sort());
-			}
-		});
+	it(`shows, whoever's fighting: the two sides are never in colours that look alike`, () => {
+		for (const [a, b] of pairs) {
+			const [x, y] = toldApart<Colours>([a, b]) as [TeamDress<Colours>, TeamDress<Colours>];
+			const who = `${a.name} against ${b.name}`;
+			expect(apart(x.primary, y.primary), who).toBeGreaterThan(TOLD_APART);
+			// A banner the other way about is still plainly one side's.
+			for (const [mine, theirs] of [[x, y] as const, [y, x] as const])
+				if (mine.turned) {
+					expect(apart(mine.accent, theirs.primary), who).toBeGreaterThanOrEqual(TOLD_APART);
+					expect(apart(mine.accent, theirs.accent), who).toBeGreaterThanOrEqual(TOLD_APART);
+				}
+			// Their own two colours, whichever way about.
+			expect([x.primary, x.accent].sort()).toEqual([a.primary, a.accent].sort());
+			expect([y.primary, y.accent].sort()).toEqual([b.primary, b.accent].sort());
+		}
+	});
 
 	it("leaves a side in its hero's own first colour when the two are easily told apart", () => {
 		const [kestrel, basalt, vesper] = own as [Colours, Colours, Colours];

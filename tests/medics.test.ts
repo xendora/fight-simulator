@@ -4,7 +4,6 @@ import type { Step } from "../src/content/answer";
 import { type CityDef, cityArena, keptOut, STARTS } from "../src/content/city";
 import { CROWD, FEAR, HARM, MEDIC } from "../src/content/crowd";
 import { type CrowdFrame, CrowdView } from "../src/render/crowdView";
-import { useLook } from "../src/render/look";
 import { Crowd, type Person, type Threat } from "../src/sim/crowd";
 import { NEUTRAL } from "../src/sim/input";
 import type { PropBox, Props } from "../src/sim/props";
@@ -17,7 +16,6 @@ import { standInCanvas } from "./support/canvas";
 
 const DT = 1 / 60;
 standInCanvas();
-useLook("gritty");
 const view = new CrowdView();
 const sims: Sim[] = [];
 afterEach(() => {

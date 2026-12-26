@@ -11,7 +11,6 @@ import { GEAR_NAMES, gearPainting } from "../content/gear";
 import { opponentById, ROSTER } from "../content/ladder";
 import { levelNumber, levelSaid } from "../content/levels";
 import { CHOICE_NAMES, LIGHT_CHOICES } from "../content/lights";
-import { LOOK_NAMES, type LookName } from "../content/looks";
 import { OUTLINES } from "../content/outlines";
 import { tollOf } from "../content/paper";
 import { OWN_POWER, POWER_NAMES } from "../content/power";
@@ -46,7 +45,6 @@ import type { Keeper } from "../progress/keeper";
 import { browserStore, exportCode, importCode, readSetting, writeSetting } from "../progress/profile";
 import { TRIALS } from "../progress/trial";
 import type { Room } from "../render/gameView";
-import { look } from "../render/look";
 import { QUALITY_CHOICES } from "../render/quality";
 import { linkSaid, linkTo } from "../replay/link";
 import { holds } from "../replay/play";
@@ -329,10 +327,10 @@ export class Menu {
 	/** Leaving a fight that counts, or a run: how, and the screen it was asked from (the pause menu, or a result). */
 	private leaving: { how: Leaving; from: Screen } = { how: "title", from: "pause" };
 	/**
-	 * The look and brickwork as last chosen, which are the game's as it's running unless they were chosen in the middle
-	 * of one of those: then the page is loaded again for them once the player's back at the title.
+	 * Brickwork as last chosen, which is the game's as it's running unless it was chosen in the middle of one of those:
+	 * then the page is loaded again for it once the player's back at the title.
 	 */
-	private readonly chosen: { look: LookName; bricks: boolean };
+	private chosenBricks: boolean;
 	private reloadDue = false;
 	/** Called when a button is pressed or the choice moves (for sounds). */
 	onSound: ((what: "move" | "pick" | "back") => void) | null = null;
@@ -404,7 +402,7 @@ export class Menu {
 	) {
 		this.el = el;
 		this.level = app.settings.difficulty;
-		this.chosen = { look: app.settings.look, bricks: app.settings.brickwork };
+		this.chosenBricks = app.settings.brickwork;
 		window.addEventListener("pointerdown", (e) => (this.byFinger = e.pointerType !== "mouse"), true);
 		el.addEventListener("click", (e) => {
 			// (A button pressed by a key or the gamepad is a click with no count to it; a mouse's or a finger's has one, but
@@ -1571,14 +1569,6 @@ export class Menu {
 				this.el.querySelector<HTMLButtonElement>('button[data-do="quality"]')?.focus();
 				break;
 			}
-			case "look": {
-				// The look is fixed for the page: a new one is a reload (and it's remembered).
-				const at = LOOK_NAMES.indexOf(this.chosen.look);
-				this.chosen.look = LOOK_NAMES[(at + 1) % LOOK_NAMES.length] ?? "gritty";
-				remember("fight.look", this.chosen.look);
-				this.reload(what);
-				break;
-			}
 			case "light": {
 				// (For plain matches and cinematic mode, from the next one on: a named opponent keeps their own.)
 				const at = LIGHT_CHOICES.indexOf(app.settings.light);
@@ -1590,9 +1580,9 @@ export class Menu {
 			}
 			case "bricks":
 				// Brickwork is part of every fight's city: a change is a reload (and it's remembered).
-				this.chosen.bricks = !this.chosen.bricks;
-				remember("fight.bricks", this.chosen.bricks ? "on" : "off");
-				this.reload(what);
+				this.chosenBricks = !this.chosenBricks;
+				remember("fight.bricks", this.chosenBricks ? "on" : "off");
+				this.reload();
 				break;
 			case "keys":
 				this.waiting = null;
@@ -1725,7 +1715,7 @@ export class Menu {
 		}
 	}
 
-	/** Back to the title (the page loaded again, if a look or brickwork chosen in the middle of a fight is waiting for it). */
+	/** Back to the title (the page loaded again, if brickwork chosen in the middle of a fight is waiting for it). */
 	private toTitle(): void {
 		// (A fight sent in the middle of something else has waited for this. One that has been seen to is done with.)
 		if (this.screen === "sent") this.linkDone();
@@ -1738,21 +1728,20 @@ export class Menu {
 	}
 
 	/**
-	 * A look or brickwork has been chosen: the page is loaded again to have it (without the one in the address, if there
-	 * is one). In a fight that counts, or a run, that waits for the title: it would be the end of it.
+	 * Brickwork has been chosen: the page is loaded again to have it (without what's in the address, if it says).
+	 * In a fight that counts, or a run, that waits for the title: it would be the end of it.
 	 */
-	private reload(what: "look" | "bricks"): void {
+	private reload(): void {
 		const url = new URL(location.href);
-		url.searchParams.delete(what);
+		url.searchParams.delete("bricks");
 		if (!this.app.atStake) {
 			location.replace(url.toString());
 			return;
 		}
 		history.replaceState(null, "", url);
-		const { look, brickwork } = this.app.settings;
-		this.reloadDue = this.chosen.look !== look || this.chosen.bricks !== brickwork;
+		this.reloadDue = this.chosenBricks !== this.app.settings.brickwork;
 		this.show(this.screen);
-		this.el.querySelector<HTMLButtonElement>(`button[data-do="${what}"]`)?.focus();
+		this.el.querySelector<HTMLButtonElement>(`button[data-do="bricks"]`)?.focus();
 	}
 
 	/** Training, paused: what the dummy does, or the AI in its place, and where. (The number keys do the first two as well.) */
@@ -1914,10 +1903,7 @@ export class Menu {
 					<nav>${btn(`Graphics: ${graphics}`, "quality", { first: true })}${btn(
 						`Auto-optimise: ${app.settings.optimise ? "on" : "off"}`,
 						"optimise",
-					)}${btn(
-						`Look: ${this.chosen.look === "gritty" ? "gritty" : "comic book"}`,
-						"look",
-					)}${btn(`City light: ${CHOICE_NAMES[app.settings.light]}`, "light")}${btn(`Brickwork: ${this.chosen.bricks ? "on" : "off"}`, "bricks")}${btn(
+					)}${btn(`City light: ${CHOICE_NAMES[app.settings.light]}`, "light")}${btn(`Brickwork: ${this.chosenBricks ? "on" : "off"}`, "bricks")}${btn(
 						`Camera: ${app.settings.camera === "chase" ? "behind you" : "side on"}`,
 						"camera",
 					)}${
@@ -1925,7 +1911,7 @@ export class Menu {
 					}${btn("Accessibility", "access")}</nav>
 					${this.reloadDue ? `<p class="menu-note" data-said><b>That changes once you're back at the title:</b> it restarts the game, and this fight counts.</p>` : ""}
 					${slider("sound", app.settings.soundVolume)}${slider("music", app.settings.musicVolume)}
-					<p class="menu-note">Graphics on auto finds, in the first few seconds, what this machine can keep up with, and remembers it. Lower settings draw fewer pixels, then plainer shadows and no outlines; the fight itself is the same. Auto-optimise keeps the picture smooth on any of them: when it's slow to come, the cars' shadows get plainer, then the picture a little less sharp, and it all comes back between fights once there's room for it. Turned off, you get the setting exactly as it is. Changing the look restarts the game. The city light is the light your matches are fought in, by day, at sundown, at night or in the rain, from the next match on (each opponent on the ladder, in survival and in today's fight has their own). Brickwork lays brick walls brick by brick, to break a brick at a time and leave loose bricks about: it asks more of the machine, and changing it restarts the game too. The camera behind you keeps your fighter in view and forward is toward your opponent; side on frames both fighters. Accessibility has how big the words are, camera shake, impact flashes, blocking and running without holding a button, and a line round each fighter.</p>`,
+					<p class="menu-note">Graphics on auto finds, in the first few seconds, what this machine can keep up with, and remembers it. Lower settings draw fewer pixels, then plainer shadows; the fight itself is the same. Auto-optimise keeps the picture smooth on any of them: when it's slow to come, the cars' shadows get plainer, then the picture a little less sharp, and it all comes back between fights once there's room for it. Turned off, you get the setting exactly as it is. The city light is the light your matches are fought in, by day, at sundown, at night or in the rain, from the next match on (each opponent on the ladder, in survival and in today's fight has their own). Brickwork lays brick walls brick by brick, to break a brick at a time and leave loose bricks about: it asks more of the machine, and changing it restarts the game. The camera behind you keeps your fighter in view and forward is toward your opponent; side on frames both fighters. Accessibility has how big the words are, camera shake, impact flashes, blocking and running without holding a button, and a line round each fighter.</p>`,
 					`<nav class="row">${btn("Back", "back", { row: "go" })}</nav>`,
 					"narrow",
 				);
@@ -2011,7 +1997,7 @@ export class Menu {
 				);
 			case "learned":
 				return panel(
-					`<h1>${look().hud === "plain" ? "Ready" : "READY!"}</h1>
+					`<h1>Ready</h1>
 					<p class="menu-note">That's every button. There's far more to find in the move list (${keyFor("moves")} in a fight, or Controls here): strings of each hero's own, strikes in the air, off a run, off a wall, and against someone down.</p>`,
 					`<nav>${btn("Fight the AI, easy", "learnedFight", { first: true })}${keeper ? btn("The block", "block") : ""}${btn("Training", "training")}${btn("Title", "title")}</nav>`,
 					"narrow result won",

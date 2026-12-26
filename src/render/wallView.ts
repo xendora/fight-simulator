@@ -2,8 +2,6 @@ import * as THREE from "three/webgpu";
 import { KERB } from "../anim/kerbs";
 import { type RebarPatch, rebarRuns, type Scar, WALL_DENTS, type WallDents, type WallFace } from "../anim/wallDents";
 import type { Debris, Throw } from "./debris";
-import { craterTexture } from "./effects";
-import { look } from "./look";
 import { crackMaterial } from "./street";
 import { changed } from "./uploads";
 import { rebarMaterial, wallMaterial } from "./wallMaterial";
@@ -23,7 +21,6 @@ export const WALL_RECESS = 0.5;
  * dents it and from then on the whole grid: the walls are 240 m of them, and most of it is never hit.
  */
 const STRIP = 24;
-const CONCRETE = new THREE.Color(0xb8b4ab);
 /** The bars bared in a dent: sides round each tube, and the most rings drawn (each a point along a bar). */
 const SIDES = 8;
 const MOST_RINGS = 8000;
@@ -33,8 +30,6 @@ const RUST_DARK = new THREE.Color(0x4f2c18);
 const RUST_BRIGHT = new THREE.Color(0x985428);
 const WIRE = new THREE.Color(0x35302b);
 const PASTE = new THREE.Color(0x7d7870);
-/** What broken concrete looks like against the wall round it, in the comic look (its colour is multiplied by this). */
-const BROKEN = new THREE.Color(0x6a6560);
 
 interface Sheet {
 	face: WallFace;
@@ -68,12 +63,11 @@ interface Crack {
  * spreading from it. All of it is built once and reused: nothing is made
  * when a wall is hit.
  *
- * In the gritty look the wall's material reads what's happened to each
+ * The wall's material reads what's happened to each
  * point from its vertex colour (`wallMaterial`): red is 1 − how blackened,
  * green 1 − how deep (of `WALL_DENTS.maxDepth`), blue 1 − how dusty and
  * alpha how much of the sky it sees (`WallFace.occlusion`), so white is
- * untouched (as the cap and the blocks behind always are). In the comic look
- * the colour simply darkens it.
+ * untouched (as the cap and the blocks behind always are).
  *
  * Where a dent has gone back past the reinforcement, the bars are real
  * (`rebarRuns`): round tubes in one mesh, its room made at the start and
@@ -84,7 +78,6 @@ export class WallView {
 	readonly group = new THREE.Group();
 	private readonly sheets: Sheet[] = [];
 	private readonly cracks: Crack[] = [];
-	private readonly lit: boolean;
 	/**
 	 * What the faces have bared of their reinforcement, a patch to each stretch broken back that far, newest
 	 * last (a stretch is worked out again only when a dent changes it).
@@ -98,21 +91,15 @@ export class WallView {
 
 	constructor(private readonly walls: WallDents) {
 		this.group.name = "walls";
-		const lit = look().shading === "pbr";
-		this.lit = lit;
-		this.bars = new Bars(lit);
+		this.bars = new Bars();
 		this.group.add(this.bars.mesh);
-		const mat = lit
-			? wallMaterial()
-			: new THREE.MeshStandardMaterial({ color: CONCRETE, roughness: 0.9, vertexColors: true });
+		const mat = wallMaterial();
 		for (const face of walls.faces) {
 			const row = face.nu + 1;
 			const count = row * (face.nv + 1);
 			const position = new THREE.BufferAttribute(new Float32Array(count * 3), 3);
 			const normal = new THREE.BufferAttribute(new Float32Array(count * 3), 3);
-			// (Lit: alpha is how much of the sky it sees.)
-			const channels = lit ? 4 : 3;
-			const color = new THREE.BufferAttribute(new Float32Array(count * channels).fill(1), channels);
+			const color = new THREE.BufferAttribute(new Float32Array(count * 4).fill(1), 4);
 			for (let j = 0; j <= face.nv; j++) {
 				for (let i = 0; i <= face.nu; i++) {
 					const k = j * row + i;
@@ -164,7 +151,7 @@ export class WallView {
 				"normal",
 				new THREE.BufferAttribute(new Float32Array([0, 1, 0, 0, 1, 0, 0, 1, 0, 0, 1, 0]), 3),
 			);
-			capGeo.setAttribute("color", new THREE.BufferAttribute(new Float32Array(4 * channels).fill(1), channels));
+			capGeo.setAttribute("color", new THREE.BufferAttribute(new Float32Array(4 * 4).fill(1), 4));
 			capGeo.setIndex([0, 1, 2, 1, 3, 2]);
 			const cap = new THREE.Mesh(capGeo, mat);
 			cap.receiveShadow = true;
@@ -172,16 +159,7 @@ export class WallView {
 		}
 
 		// Cracked patches: discs whose points are set onto the wall wherever they're laid.
-		const crackMat = lit
-			? crackMaterial(wallCracks())
-			: new THREE.MeshBasicMaterial({
-					map: craterTexture(),
-					transparent: true,
-					depthWrite: false,
-					side: THREE.DoubleSide,
-					polygonOffset: true,
-					polygonOffsetFactor: -2,
-				});
+		const crackMat = crackMaterial(wallCracks());
 		const index: number[] = [];
 		const uv: number[] = [0.5, 0.5];
 		for (let r = 1; r <= RINGS; r++) {
@@ -200,12 +178,9 @@ export class WallView {
 			const position = new THREE.BufferAttribute(new Float32Array((1 + RINGS * SPOKES) * 3), 3);
 			position.setUsage(THREE.DynamicDrawUsage);
 			g.setAttribute("position", position);
-			let normal: THREE.BufferAttribute | null = null;
-			if (lit) {
-				// (Lit: facing out of whichever wall it's laid on, set when it is.)
-				normal = new THREE.BufferAttribute(new Float32Array((1 + RINGS * SPOKES) * 3), 3);
-				g.setAttribute("normal", normal);
-			}
+			// (Facing out of whichever wall it's laid on, set when it is.)
+			const normal = new THREE.BufferAttribute(new Float32Array((1 + RINGS * SPOKES) * 3), 3);
+			g.setAttribute("normal", normal);
 			g.setAttribute("uv", new THREE.BufferAttribute(new Float32Array(uv), 2));
 			g.setIndex(index);
 			const mesh = new THREE.Mesh(g, crackMat);
@@ -312,18 +287,10 @@ export class WallView {
 				nor[k * 3 + 2] = (face.nz + face.tz * su) / l;
 				const scorch = face.scorch[k] as number;
 				const dust = face.dust[k] as number;
-				if (this.lit) {
-					col[k * 4] = 1 - scorch;
-					col[k * 4 + 1] = 1 - Math.min(1, depth / WALL_DENTS.maxDepth);
-					col[k * 4 + 2] = 1 - dust;
-					col[k * 4 + 3] = face.occlusion[k] as number;
-				} else {
-					const dark = Math.min(1, Math.max(scorch, dust * 0.3) * (0.55 + depth * 1.4) + depth * 1.2);
-					const sky = 0.45 + 0.55 * (face.occlusion[k] as number);
-					col[k * 3] = (1 + (BROKEN.r / CONCRETE.r - 1) * dark) * sky;
-					col[k * 3 + 1] = (1 + (BROKEN.g / CONCRETE.g - 1) * dark) * sky;
-					col[k * 3 + 2] = (1 + (BROKEN.b / CONCRETE.b - 1) * dark) * sky;
-				}
+				col[k * 4] = 1 - scorch;
+				col[k * 4 + 1] = 1 - Math.min(1, depth / WALL_DENTS.maxDepth);
+				col[k * 4 + 2] = 1 - dust;
+				col[k * 4 + 3] = face.occlusion[k] as number;
 				// A strip with anything on it is drawn whole from now on (the edge between two belongs to both).
 				if (depth > 0 || scorch > 0 || dust > 0) {
 					for (const s of [Math.floor(i / STRIP), Math.ceil(i / STRIP) - 1]) {
@@ -452,7 +419,7 @@ class Bars {
 	/** How many indices are drawn. */
 	private drawn = 0;
 
-	constructor(private readonly lit: boolean) {
+	constructor() {
 		const n = MOST_RINGS * SIDES;
 		this.position = new THREE.BufferAttribute(new Float32Array(n * 3), 3);
 		this.normal = new THREE.BufferAttribute(new Float32Array(n * 3), 3);
@@ -467,7 +434,7 @@ class Bars {
 		g.setAttribute("uv", this.uv);
 		g.setIndex(this.index);
 		g.setDrawRange(0, 0);
-		const mat = lit ? rebarMaterial() : new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.75 });
+		const mat = rebarMaterial();
 		this.mesh = new THREE.Mesh(g, mat);
 		this.mesh.name = "rebar";
 		this.mesh.receiveShadow = true;
@@ -544,7 +511,6 @@ class Bars {
 						tint.copy(RUST_DARK).lerp(RUST_BRIGHT, wave(s * 9.1 + own) * wave(s * 3.7 + own * 2.3));
 						tint.lerp(PASTE, run.paste[p] as number);
 					}
-					const shade = this.lit ? 1 : open * 1.2;
 					const torn = run.torn[p] as boolean;
 					const base = (ring + p) * SIDES;
 					for (let k = 0; k < SIDES; k++) {
@@ -562,10 +528,10 @@ class Bars {
 						nor[q * 3] = nx;
 						nor[q * 3 + 1] = ny;
 						nor[q * 3 + 2] = nz;
-						col[q * 4] = tint.r * shade;
-						col[q * 4 + 1] = tint.g * shade;
-						col[q * 4 + 2] = tint.b * shade;
-						col[q * 4 + 3] = this.lit ? open : 1;
+						col[q * 4] = tint.r;
+						col[q * 4 + 1] = tint.g;
+						col[q * 4 + 2] = tint.b;
+						col[q * 4 + 3] = open;
 						tex[q * 2] = s + shift;
 						tex[q * 2 + 1] = k / SIDES;
 					}
@@ -619,13 +585,8 @@ export function spall(
 	strength: number,
 ): void {
 	const s = Math.max(0, Math.min(1, strength));
-	const pbr = look().shading === "pbr";
 	PALE.setHex(FRESH_HEX);
 	FACE.setHex(FACE_HEX);
-	if (!pbr) {
-		PALE.multiplyScalar(1.2);
-		FACE.multiplyScalar(1.2);
-	}
 	const tint = new THREE.Color();
 	const t: Throw = { x: 0, y: 0, z: 0, vx: 0, vy: 0, vz: 0, size: 0, long: 1, flat: 1, spin: 0, color: tint };
 	// Along the wall (either way) and out of it.
@@ -666,7 +627,7 @@ export function spall(
 			t.flat = 0.5 + Math.random() * 0.5;
 			tint.copy(PALE).multiplyScalar(0.92);
 		}
-		tint.multiplyScalar(pbr ? 0.6 + Math.random() * 0.4 : 0.85 + Math.random() * 0.3);
+		tint.multiplyScalar(0.6 + Math.random() * 0.4);
 		t.spin = 3 + Math.random() * 12;
 		debris.fling(t);
 	}

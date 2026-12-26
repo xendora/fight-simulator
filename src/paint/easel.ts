@@ -1,4 +1,3 @@
-import type { LookName } from "../content/looks";
 import type { Picture } from "./picture";
 
 /**
@@ -16,46 +15,43 @@ import type { Picture } from "./picture";
  * for as that's built (`paintedSoon`).
  */
 
-/** What each look has painted ahead, the longest to paint first (so they're dealt out evenly). */
-export const WANTED: Readonly<Record<LookName, readonly string[]>> = {
-	gritty: [
-		"body diamond",
-		"body chevron",
-		"body star",
-		"street mask",
-		"rubble",
-		"street insets",
-		"fabrics",
-		"walls brick:0",
-		"walls brick:1",
-		"walls brick:2",
-		"walls glass:0",
-		"walls glass:1",
-		"walls stucco:0",
-		"walls stucco:1",
-		"walls concrete:0",
-		"surface concrete",
-		"wall detail",
-		"wall fracture",
-		"surface brick",
-		"suit rib",
-		"surface wood",
-		"suit wounds",
-		"suit grime",
-		"surface granite",
-		"surface rust",
-		"suit weave",
-		"suit paint",
-		"surface paint",
-		"suit leather",
-		"suit grip",
-		"suit cloth",
-		"surface cloth",
-		"surface rubber",
-		"suit rubber",
-	],
-	comic: ["walls brick", "walls stucco", "walls concrete", "walls glass"],
-};
+/** What's painted ahead, the longest to paint first (so they're dealt out evenly). */
+export const WANTED: readonly string[] = [
+	"body diamond",
+	"body chevron",
+	"body star",
+	"street mask",
+	"rubble",
+	"street insets",
+	"fabrics",
+	"walls brick:0",
+	"walls brick:1",
+	"walls brick:2",
+	"walls glass:0",
+	"walls glass:1",
+	"walls stucco:0",
+	"walls stucco:1",
+	"walls concrete:0",
+	"surface concrete",
+	"wall detail",
+	"wall fracture",
+	"surface brick",
+	"suit rib",
+	"surface wood",
+	"suit wounds",
+	"suit grime",
+	"surface granite",
+	"surface rust",
+	"suit weave",
+	"suit paint",
+	"surface paint",
+	"suit leather",
+	"suit grip",
+	"suit cloth",
+	"surface cloth",
+	"surface rubber",
+	"suit rubber",
+];
 
 /** What a worker is asked for, and what it answers for each of them (no pictures: it couldn't). */
 export interface Order {
@@ -133,7 +129,7 @@ function painter(order: Order, got: (done: Done, pictures: Picture[]) => void, o
 }
 
 /** Have a look's pictures painted ahead. Called once, as soon as there's a page. */
-export function paintAhead(look: LookName, names: readonly string[] = WANTED[look]): void {
+export function paintAhead(names: readonly string[] = WANTED): void {
 	const count = Math.min(WORKERS, Math.max(1, (navigator.hardwareConcurrency ?? 4) - 1), names.length);
 	for (let k = 0; k < count; k++) {
 		const hand = names.filter((_, i) => i % count === k);

@@ -136,6 +136,32 @@ describe("movies", () => {
 			).toBe(true);
 	});
 
+	it("a rumble's fights are as quick and as mixed as cinematic mode's: nobody waits about for their turn", {
+		timeout: WHOLE_ROUNDS,
+	}, async () => {
+		const scene = SCENES.find((s) => s.cast) as Scene;
+		const seen = { ticks: 0, idle: 0 };
+		const on: boolean[] = [];
+		const { events } = await play(scene, (sim, script) => {
+			on[sim.tick] = script.current?.act.do === "fight";
+			if (!on[sim.tick]) return;
+			seen.ticks++;
+			if (sim.fighters.every((f) => f.action.kind === "free")) seen.idle++;
+		});
+		const minutes = seen.ticks / 3600;
+		expect(minutes).toBeGreaterThan(2);
+		const thrown = events.flatMap((e) => (e.type === "attack" && on[e.tick] ? [e] : []));
+		// (Cinematic mode has 60 to 90 a minute, and both of them only standing or walking for 4 to 9% of the time.)
+		expect(thrown.length / minutes).toBeGreaterThan(60);
+		expect(seen.idle / seen.ticks).toBeLessThan(0.15);
+		expect(new Set(thrown.map((e) => e.move)).size).toBeGreaterThan(45);
+		for (const type of ["grab", "clash", "parry", "dodge", "stomp", "superHurl", "propLift"] as const)
+			expect(
+				events.some((e) => e.type === type && on[e.tick]),
+				type,
+			).toBe(true);
+	});
+
 	it("the pit's things are clear of each other, of its walls, and of the middle", () => {
 		const { structures, props, halfSize } = pitArena();
 		const feet = [

@@ -5,7 +5,6 @@ import { DAMAGE_GRID, PavingDamage, STAGE } from "../src/anim/pavingDamage";
 import { Terrain } from "../src/anim/terrain";
 import { cityArena, footprints } from "../src/content/city";
 import { INSET_PICTURES } from "../src/paint/insets";
-import { useLook } from "../src/render/look";
 import { PavingPieces } from "../src/render/pavingPieces";
 import { stoneTint } from "../src/render/streetPaint";
 import { PAST } from "../src/render/tileDamage";
@@ -42,7 +41,6 @@ describe("the edges of a hole", () => {
 describe("paving out of its bed", () => {
 	it("is drawn as the stone it was: each piece told which that is, in its own tone", () => {
 		standInCanvas();
-		useLook("gritty");
 		const terrain = new Terrain(city.halfSize, footprints(city.structures));
 		const damage = new PavingDamage(paving, terrain, undefined, footprints(city.structures));
 		const pieces = new PavingPieces(damage, terrain, city);

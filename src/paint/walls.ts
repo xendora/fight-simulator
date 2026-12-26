@@ -2,8 +2,8 @@ import { BRICK, type StructureDef } from "../content/city";
 import { brushOn, onCanvas, type Picture } from "./picture";
 
 /**
- * What the buildings' walls and windows are painted with: a sheet of wall and one of windows for each palette, and,
- * worn (the gritty look), the relief of each. (What's laid on them by the shader, and which building wears which, is
+ * What the buildings' walls and windows are painted with: a sheet of wall and one of windows for each palette, and
+ * the relief of each. (What's laid on them by the shader, and which building wears which, is
  * src/render/facade.ts's.)
  */
 
@@ -12,16 +12,8 @@ export type Palette = StructureDef["palette"];
 export type Sheeted = Exclude<Palette, "steel">;
 export type Colors = { wall: number; trim: number; roof: number };
 
-/** Wall colours for each building palette (the comic look). */
+/** Each palette's colours: sooty brick, stained grey concrete, a dirty grey-green render, dark glass. */
 export const PALETTES: Record<Sheeted, Colors> = {
-	brick: { wall: 0x9c4a36, trim: 0xd9cbb3, roof: 0x4a4a4e },
-	concrete: { wall: 0x9ea2a6, trim: 0x7d8186, roof: 0x55595e },
-	stucco: { wall: 0xe0c9a0, trim: 0xf3ead6, roof: 0x6b5a4c },
-	glass: { wall: 0x7f97a8, trim: 0xc9d3da, roof: 0x4c5660 },
-};
-
-/** The same, worn: sooty brick, stained grey concrete, a dirty grey-green render, dark glass. */
-export const GRITTY_PALETTES: Record<Sheeted, Colors> = {
 	// (Sooty, but light enough to read as brick in full shade under the grade.)
 	brick: { wall: 0x6e4535, trim: 0x77726a, roof: 0x2b2d2f },
 	concrete: { wall: 0x7c7f7e, trim: 0x626665, roof: 0x3a3d3e },
@@ -30,7 +22,7 @@ export const GRITTY_PALETTES: Record<Sheeted, Colors> = {
 };
 
 /**
- * How a sheet of walls and windows is painted, worn: its palette's colours
+ * How a sheet of walls and windows is painted: its palette's colours
  * with any of them changed, and how its windows are glazed. Each palette has
  * a few, and each building is dressed in one of its palette's (`DRESS`), so
  * no two brick buildings need look alike. (A sheet is a texture: a building
@@ -140,21 +132,6 @@ function wrapped(x: number, y: number, reach: number, draw: (x: number, y: numbe
 			if (px < -reach || px > TILE_W + reach || py < -reach || py > TILE_H + reach) continue;
 			draw(px, py);
 		}
-	}
-}
-
-/** Soft patches of light and dark: weather, patching, uneven mixing. */
-function mottle(g: CanvasRenderingContext2D, rand: () => number, count: number, strength: number): void {
-	for (let i = 0; i < count; i++) {
-		const r = 30 + rand() * 90;
-		const dark = rand() > 0.45;
-		wrapped(rand() * TILE_W, rand() * TILE_H, r, (x, y) => {
-			const blot = g.createRadialGradient(x, y, 0, x, y, r);
-			blot.addColorStop(0, dark ? `rgba(0,0,0,${strength})` : `rgba(255,255,255,${strength})`);
-			blot.addColorStop(1, "rgba(0,0,0,0)");
-			g.fillStyle = blot;
-			g.fillRect(x - r, y - r, r * 2, r * 2);
-		});
 	}
 }
 
@@ -377,7 +354,7 @@ function bakeRelief(R: Relief, depth: number, wrap: boolean): Picture {
  * floor), standing a little proud of the wall: lit along its top, with its
  * shadow on the storey below.
  */
-function floorBand(g: CanvasRenderingContext2D, color: number, height: number, R: Relief | null = null): void {
+function floorBand(g: CanvasRenderingContext2D, color: number, height: number, R: Relief): void {
 	const top = TILE_H - height;
 	g.fillStyle = css(color);
 	g.fillRect(0, top, TILE_W, height);
@@ -391,7 +368,6 @@ function floorBand(g: CanvasRenderingContext2D, color: number, height: number, R
 	shade.addColorStop(1, "rgba(0,0,0,0)");
 	g.fillStyle = shade;
 	g.fillRect(0, 0, TILE_W, 16);
-	if (!R) return;
 	// Proud of the wall, with a weathered top (rougher where the rain sits) and a drip at its foot.
 	R.box(0, top, TILE_W, height, 200, 195);
 	R.box(0, top, TILE_W, 5, 215, 235);
@@ -402,7 +378,7 @@ function floorBand(g: CanvasRenderingContext2D, color: number, height: number, R
 }
 
 /**
- * Weather on a wall (the gritty look): soot washed down from the ledge above
+ * Weather on a wall: soot washed down from the ledge above
  * (the band of the storey over this one), streaks where rain has run off it,
  * and dirt gathering over the band at the foot.
  */
@@ -435,42 +411,6 @@ function weather(g: CanvasRenderingContext2D, rand: () => number, band: number, 
 	}
 }
 
-function brick(
-	g: CanvasRenderingContext2D,
-	colors: Colors,
-	R: Relief | null = null,
-	spec: SheetSpec | null = null,
-): void {
-	if (R) {
-		wornBrick(g, colors, R, spec ?? (SHEETS.brick[0] as SheetSpec));
-		return;
-	}
-	const rand = dice(5);
-	g.fillStyle = "#b3a797";
-	g.fillRect(0, 0, TILE_W, TILE_H);
-	const { courses, perRow, h, w } = brickGrid();
-	for (let row = 0; row < courses; row++) {
-		// (A brick cut by the tile's edge is one brick: the same colour both sides.)
-		const shades = Array.from({ length: perRow }, () => {
-			const roll = rand();
-			return roll < 0.08 ? 0.68 + 0.1 * rand() : roll > 0.93 ? 1.16 : 0.88 + 0.24 * rand();
-		});
-		const shift = (courses - 1 - row) % 2 === 1 ? w / 2 : 0;
-		for (let i = -1; i < perRow; i++) {
-			const x = i * w + shift;
-			const shade = shades[(i + perRow) % perRow] as number;
-			g.fillStyle = css(colors.wall, shade);
-			g.fillRect(x + 2, row * h + 2, w - 3, h - 3);
-			// A little light along the top of each, so the courses read from a distance.
-			g.fillStyle = "rgba(255,255,255,0.07)";
-			g.fillRect(x + 2, row * h + 2, w - 3, 3);
-		}
-	}
-	mottle(g, rand, 26, 0.07);
-	// (Two courses deep, so it ends on a joint.)
-	floorBand(g, colors.trim, Math.round(2 * h));
-}
-
 /**
  * The bricks the simulation lays (see BRICK): a tile is a storey of three rows of chunks, and two chunks
  * across, so 36 courses up and 8 bricks across. Counting up from the storey's floor (the bottom of the
@@ -490,7 +430,7 @@ function brickGrid(): { courses: number; perRow: number; h: number; w: number } 
  * each brick above it); soot, and white salt bloomed out of it where it's
  * been wet.
  */
-function wornBrick(g: CanvasRenderingContext2D, colors: Colors, R: Relief, spec: SheetSpec): void {
+function brick(g: CanvasRenderingContext2D, colors: Colors, R: Relief, spec: SheetSpec): void {
 	const rand = dice(spec.seed);
 	const mortar = spec.mortar ?? 0x4b4640;
 	g.fillStyle = css(mortar);
@@ -579,25 +519,23 @@ function wornBrick(g: CanvasRenderingContext2D, colors: Colors, R: Relief, spec:
 	floorBand(g, colors.trim, Math.round(2 * h), R);
 }
 
-function concrete(g: CanvasRenderingContext2D, colors: Colors, R: Relief | null = null): void {
+function concrete(g: CanvasRenderingContext2D, colors: Colors, R: Relief): void {
 	const rand = dice(9);
 	g.fillStyle = css(colors.wall);
 	g.fillRect(0, 0, TILE_W, TILE_H);
-	R?.box(0, 0, TILE_W, TILE_H, 140, 212);
-	if (R) {
-		// Cast against plywood: each pour a cloud of lighter and darker (no shape of its own), the faint seams of
-		// the sheets, and a fine roughness over the face.
-		const cloud = noiseField(TILE_W, TILE_H, 41, 4, 6, 5);
-		overlay(g, TILE_W, TILE_H, (i) => {
-			const c = (cloud[i] as number) - 0.5;
-			return c > 0 ? [20, 18, 15, c * 0.34] : [255, 250, 240, -c * 0.22];
-		});
-		g.fillStyle = "rgba(0,0,0,0.08)";
-		g.fillRect(TILE_W / 4 + TILE_W / 2, 0, 1, TILE_H);
-		g.fillRect(0, TILE_H / 4, TILE_W, 1);
-		const grain = noiseField(TILE_W, TILE_H, 43, 64, 96, 2);
-		nudge(R.h, TILE_W, TILE_H, (i) => ((grain[i] as number) - 0.5) * 14);
-	} else mottle(g, rand, 40, 0.06);
+	R.box(0, 0, TILE_W, TILE_H, 140, 212);
+	// Cast against plywood: each pour a cloud of lighter and darker (no shape of its own), the faint seams of
+	// the sheets, and a fine roughness over the face.
+	const cloud = noiseField(TILE_W, TILE_H, 41, 4, 6, 5);
+	overlay(g, TILE_W, TILE_H, (i) => {
+		const c = (cloud[i] as number) - 0.5;
+		return c > 0 ? [20, 18, 15, c * 0.34] : [255, 250, 240, -c * 0.22];
+	});
+	g.fillStyle = "rgba(0,0,0,0.08)";
+	g.fillRect(TILE_W / 4 + TILE_W / 2, 0, 1, TILE_H);
+	g.fillRect(0, TILE_H / 4, TILE_W, 1);
+	const grain = noiseField(TILE_W, TILE_H, 43, 64, 96, 2);
+	nudge(R.h, TILE_W, TILE_H, (i) => ((grain[i] as number) - 0.5) * 14);
 	for (let i = 0; i < 2600; i++) {
 		g.fillStyle = rand() > 0.5 ? "rgba(255,255,255,0.05)" : "rgba(0,0,0,0.07)";
 		g.fillRect(rand() * TILE_W, rand() * TILE_H, 2, 2);
@@ -611,7 +549,7 @@ function concrete(g: CanvasRenderingContext2D, colors: Colors, R: Relief | null 
 		const len = 50 + rand() * 170;
 		wrapped(x, from, len, (px, py) => {
 			const streak = g.createLinearGradient(0, py, 0, py + len);
-			streak.addColorStop(0, R ? "rgba(0,0,0,0.2)" : "rgba(0,0,0,0.1)");
+			streak.addColorStop(0, "rgba(0,0,0,0.2)");
 			streak.addColorStop(1, "rgba(0,0,0,0)");
 			g.fillStyle = streak;
 			g.fillRect(px, py, 5 + ((i * 7) % 9), len);
@@ -623,10 +561,8 @@ function concrete(g: CanvasRenderingContext2D, colors: Colors, R: Relief | null 
 	g.fillStyle = "rgba(255,255,255,0.14)";
 	g.fillRect(joins.x + 2, 0, 2, TILE_H);
 	g.fillRect(0, (joins.y[0] as number) + 3, TILE_W, 2);
-	if (R) {
-		R.box(joins.x - 2, 0, 5, TILE_H, 40, 245);
-		R.box(0, (joins.y[0] as number) - 1, TILE_W, 5, 40, 245);
-	}
+	R.box(joins.x - 2, 0, 5, TILE_H, 40, 245);
+	R.box(0, (joins.y[0] as number) - 1, TILE_W, 5, 40, 245);
 	// The holes the formwork's ties left.
 	for (const y of [TILE_H * 0.14, TILE_H * 0.36, TILE_H * 0.62, TILE_H * 0.84]) {
 		for (const x of [joins.x + 56, joins.x + TILE_W / 2, joins.x + TILE_W - 56]) {
@@ -639,74 +575,35 @@ function concrete(g: CanvasRenderingContext2D, colors: Colors, R: Relief | null 
 				g.beginPath();
 				g.arc(px + 1, py + 2, 3, 0, Math.PI * 2);
 				g.fill();
-				R?.dot(px, py, 6, 30, 250);
+				R.dot(px, py, 6, 30, 250);
 			});
 		}
 	}
-	if (R) {
-		// Rust bleeding from a few of the ties.
-		for (let i = 0; i < 5; i++) {
-			const x = joins.x + 56 + Math.floor(rand() * 3) * (TILE_W / 2 - 56);
-			const y = TILE_H * ([0.14, 0.36, 0.62, 0.84][Math.floor(rand() * 4)] as number);
-			wrapped(x, y, 10, (px, py) => {
-				const run = g.createLinearGradient(0, py, 0, py + 90);
-				run.addColorStop(0, "rgba(96,52,24,0.32)");
-				run.addColorStop(1, "rgba(96,52,24,0)");
-				g.fillStyle = run;
-				g.fillRect(px - 2, py, 5, 90);
-			});
-		}
-		weather(g, rand, 44, 0.9);
+	// Rust bleeding from a few of the ties.
+	for (let i = 0; i < 5; i++) {
+		const x = joins.x + 56 + Math.floor(rand() * 3) * (TILE_W / 2 - 56);
+		const y = TILE_H * ([0.14, 0.36, 0.62, 0.84][Math.floor(rand() * 4)] as number);
+		wrapped(x, y, 10, (px, py) => {
+			const run = g.createLinearGradient(0, py, 0, py + 90);
+			run.addColorStop(0, "rgba(96,52,24,0.32)");
+			run.addColorStop(1, "rgba(96,52,24,0)");
+			g.fillStyle = run;
+			g.fillRect(px - 2, py, 5, 90);
+		});
 	}
+	weather(g, rand, 44, 0.9);
 	floorBand(g, colors.trim, 44, R);
 }
 
-function stucco(g: CanvasRenderingContext2D, colors: Colors, R: Relief | null = null): void {
-	if (R) {
-		wornStucco(g, colors, R);
-		return;
-	}
-	const rand = dice(13);
-	g.fillStyle = css(colors.wall);
-	g.fillRect(0, 0, TILE_W, TILE_H);
-	mottle(g, rand, 46, 0.05);
-	for (let i = 0; i < 4200; i++) {
-		g.fillStyle = rand() > 0.5 ? "rgba(255,255,255,0.06)" : "rgba(90,60,20,0.07)";
-		g.fillRect(rand() * TILE_W, rand() * TILE_H, 2, 2);
-	}
-	// Hairline cracks.
-	g.strokeStyle = "rgba(70,50,30,0.3)";
-	g.lineWidth = 1.5;
-	for (let i = 0; i < 3; i++) {
-		let x = 60 + rand() * (TILE_W - 120);
-		let y = 90 + rand() * (TILE_H - 420);
-		g.beginPath();
-		g.moveTo(x, y);
-		for (let k = 0; k < 7; k++) {
-			x += (rand() - 0.5) * 34;
-			y += 14 + rand() * 26;
-			g.lineTo(x, y);
-		}
-		g.stroke();
-	}
-	// Grime gathering above the band.
-	const grime = g.createLinearGradient(0, TILE_H - 150, 0, TILE_H - 40);
-	grime.addColorStop(0, "rgba(60,45,25,0)");
-	grime.addColorStop(1, "rgba(60,45,25,0.16)");
-	g.fillStyle = grime;
-	g.fillRect(0, TILE_H - 150, TILE_W, 110);
-	floorBand(g, colors.trim, 40);
-}
-
 /**
- * Worn render: trowelled on, so never quite flat (broad undulations in its
+ * Render: trowelled on, so never quite flat (broad undulations in its
  * relief, a sand grain over them), its colour cloudy where it has weathered
  * unevenly, with no shape to it. (What comes and goes across a building,
  * the soot and the streaks, is laid on in the shader by where a point is,
  * so it doesn't repeat with the sheet: anything with a shape of its own,
  * painted here, came back every two metres like a sticker.)
  */
-function wornStucco(g: CanvasRenderingContext2D, colors: Colors, R: Relief): void {
+function stucco(g: CanvasRenderingContext2D, colors: Colors, R: Relief): void {
 	const rand = dice(13);
 	g.fillStyle = css(colors.wall);
 	g.fillRect(0, 0, TILE_W, TILE_H);
@@ -731,7 +628,7 @@ function wornStucco(g: CanvasRenderingContext2D, colors: Colors, R: Relief): voi
 }
 
 /** A glass building's solid panels (between its bands of windows, and at its corners): dark glass in a frame. */
-function curtainWall(g: CanvasRenderingContext2D, colors: Colors, R: Relief | null = null): void {
+function curtainWall(g: CanvasRenderingContext2D, colors: Colors, R: Relief): void {
 	const cell = TILE_W / 2;
 	for (let col = 0; col < 2; col++) {
 		for (let row = 0; row < 3; row++) {
@@ -742,8 +639,8 @@ function curtainWall(g: CanvasRenderingContext2D, colors: Colors, R: Relief | nu
 			pane.addColorStop(1, css(colors.wall, 0.58));
 			g.fillStyle = pane;
 			g.fillRect(x, y, cell, cell);
-			// (Worn, the sky's reflection is the environment's, not painted.)
-			g.fillStyle = R ? "rgba(255,255,255,0.025)" : "rgba(255,255,255,0.07)";
+			// (The sky's reflection is the environment's, not painted.)
+			g.fillStyle = "rgba(255,255,255,0.025)";
 			g.beginPath();
 			g.moveTo(x + 40, y + cell);
 			g.lineTo(x + 130, y);
@@ -751,16 +648,14 @@ function curtainWall(g: CanvasRenderingContext2D, colors: Colors, R: Relief | nu
 			g.lineTo(x + 86, y + cell);
 			g.fill();
 			// Each pane a touch out of flat, as big glass is, and filmed with dirt toward its foot.
-			R?.box(x, y, cell, cell, 118 + ((col * 3 + row) % 4) * 4, 22 + ((col + row) % 3) * 8);
-			if (R) {
-				const film = g.createLinearGradient(0, y + cell * 0.55, 0, y + cell);
-				film.addColorStop(0, "rgba(40,38,32,0)");
-				film.addColorStop(1, "rgba(40,38,32,0.22)");
-				g.fillStyle = film;
-				g.fillRect(x, y, cell, cell);
-				R.r.fillStyle = "rgba(120,120,120,0.35)";
-				R.r.fillRect(x, y + cell * 0.8, cell, cell * 0.2);
-			}
+			R.box(x, y, cell, cell, 118 + ((col * 3 + row) % 4) * 4, 22 + ((col + row) % 3) * 8);
+			const film = g.createLinearGradient(0, y + cell * 0.55, 0, y + cell);
+			film.addColorStop(0, "rgba(40,38,32,0)");
+			film.addColorStop(1, "rgba(40,38,32,0.22)");
+			g.fillStyle = film;
+			g.fillRect(x, y, cell, cell);
+			R.r.fillStyle = "rgba(120,120,120,0.35)";
+			R.r.fillRect(x, y + cell * 0.8, cell, cell * 0.2);
 		}
 	}
 	frame(g, colors.trim, 2, 3, TILE_W, TILE_H, R);
@@ -774,7 +669,7 @@ function frame(
 	rows: number,
 	w: number,
 	h: number,
-	R: Relief | null = null,
+	R: Relief,
 	ox = 0,
 ): void {
 	const bar = 10;
@@ -784,8 +679,8 @@ function frame(
 		g.fillRect(x - bar / 2, 0, bar, h);
 		g.fillStyle = css(color, 0.7);
 		g.fillRect(x + bar / 2 - 2, 0, 2, h);
-		R?.box(ox + x - bar / 2, 0, bar, h, 205, 120);
-		R?.see(ox + x - bar / 2, 0, bar, h, 0);
+		R.box(ox + x - bar / 2, 0, bar, h, 205, 120);
+		R.see(ox + x - bar / 2, 0, bar, h, 0);
 	}
 	for (let r = 0; r <= rows; r++) {
 		const y = (r * h) / rows;
@@ -793,122 +688,22 @@ function frame(
 		g.fillRect(0, y - bar / 2, w, bar);
 		g.fillStyle = css(color, 0.7);
 		g.fillRect(0, y + bar / 2 - 2, w, 2);
-		R?.box(ox, y - bar / 2, w, bar, 205, 120);
-		R?.see(ox, y - bar / 2, w, bar, 0);
+		R.box(ox, y - bar / 2, w, bar, 205, 120);
+		R.see(ox, y - bar / 2, w, bar, 0);
 	}
 }
 
-/** A sheet of windows is this many across, each a column of chunks wide and a window tall (about 1 m by 2 m). */
-export const KINDS = 4;
 /**
- * Worn, there are two of each window, a clean one and a grubbier: what's behind the glass (a room, the blinds and
- * curtains in it, a lamp on) is worked out in the shader, window by window, and not painted.
+ * A sheet of windows is this many across, each a column of chunks wide and a window tall (about 1 m by 2 m): a clean one
+ * and a grubbier. What's behind the glass (a room, the blinds and curtains in it, a lamp on) is worked out in the shader,
+ * window by window, and not painted.
  */
-export const GRITTY_KINDS = 2;
+export const KINDS = 2;
 export const PANE_W = 256;
 export const PANE_H = 512;
 
-/** Glass, with the sky in it (the comic look: worn, the sky is the reflection's, and the room the shader's). */
-function glass(g: CanvasRenderingContext2D, x: number, y: number, w: number, h: number, dark: number): void {
-	const sky = g.createLinearGradient(x, y, x + w * 0.4, y + h);
-	sky.addColorStop(0, css(0x9fc3e0, dark));
-	sky.addColorStop(0.55, css(0x5d84a8, dark));
-	sky.addColorStop(1, css(0x35506e, dark));
-	g.fillStyle = sky;
-	g.fillRect(x, y, w, h);
-	g.save();
-	g.beginPath();
-	g.rect(x, y, w, h);
-	g.clip();
-	g.fillStyle = "rgba(255,255,255,0.22)";
-	g.beginPath();
-	g.moveTo(x + w * 0.1, y + h);
-	g.lineTo(x + w * 0.55, y);
-	g.lineTo(x + w * 0.8, y);
-	g.lineTo(x + w * 0.35, y + h);
-	g.fill();
-	g.restore();
-}
-
-/**
- * Windows set into a wall, four different ones side by side: a stone
- * surround with a lintel and a sill, and two sashes. Clear round the
- * outside, where the wall shows.
- */
-function punchedWindows(
-	g: CanvasRenderingContext2D,
-	colors: Colors,
-	R: Relief | null = null,
-	spec: SheetSpec | null = null,
-): void {
-	if (R) {
-		wornWindows(g, colors, R, spec ?? (SHEETS.brick[0] as SheetSpec));
-		return;
-	}
-	const rand = dice(21);
-	for (let kind = 0; kind < KINDS; kind++) {
-		const x = kind * PANE_W;
-		surround(g, colors, x, null);
-		// The frame, and the two sashes in it (they meet where the two chunks of the window do).
-		g.fillStyle = "#232d39";
-		g.fillRect(x + 50, 62, 156, 388);
-		const sashes = [
-			{ y: 72, h: 178 },
-			{ y: 262, h: 178 },
-		];
-		const inside = kind === 3 ? 0.5 : kind === 2 ? 0.7 : 1;
-		for (const s of sashes) {
-			glass(g, x + 60, s.y, 64, s.h, inside);
-			glass(g, x + 132, s.y, 64, s.h, inside);
-		}
-		if (kind === 1) {
-			// A blind, most of the way down the top sash.
-			for (let y = 72; y < 226; y += 11) {
-				g.fillStyle = y % 22 === 6 ? "#e6dcc4" : "#d6cab0";
-				g.fillRect(x + 60, y, 136, 9);
-			}
-			g.fillStyle = "#b8ab90";
-			g.fillRect(x + 60, 226, 136, 5);
-		} else if (kind === 2) {
-			// Curtains, drawn back to the sides.
-			g.fillStyle = "#a25448";
-			for (const [edge, dir] of [
-				[60, 1],
-				[196, -1],
-			] as const) {
-				g.beginPath();
-				g.moveTo(x + edge, 72);
-				g.lineTo(x + edge + dir * 52, 72);
-				g.quadraticCurveTo(x + edge + dir * 40, 250, x + edge + dir * 14, 440);
-				g.lineTo(x + edge, 440);
-				g.fill();
-			}
-			g.fillStyle = "#232d39";
-			g.fillRect(x + 60, 250, 136, 12);
-			g.fillRect(x + 124, 72, 8, 368);
-		} else if (kind === 3) {
-			// A lamp on inside, and a box of flowers on the sill.
-			const lamp = g.createRadialGradient(x + 150, 330, 4, x + 150, 330, 90);
-			lamp.addColorStop(0, "rgba(255,205,120,0.85)");
-			lamp.addColorStop(1, "rgba(255,205,120,0)");
-			g.fillStyle = lamp;
-			g.fillRect(x + 60, 262, 136, 178);
-			g.fillStyle = "#232d39";
-			g.fillRect(x + 124, 262, 8, 178);
-			g.fillStyle = "#6a4a32";
-			g.fillRect(x + 56, 426, 144, 24);
-			for (let i = 0; i < 26; i++) {
-				g.fillStyle = i % 4 === 0 ? "#d8433f" : i % 4 === 1 ? "#f0c648" : "#3f7a3c";
-				g.beginPath();
-				g.arc(x + 62 + rand() * 132, 414 + rand() * 14, 6 + rand() * 4, 0, Math.PI * 2);
-				g.fill();
-			}
-		}
-	}
-}
-
 /** A window's stone surround: its reveal, a lintel and a sill a little wider than the opening, and the sill's shadow. */
-function surround(g: CanvasRenderingContext2D, colors: Colors, x: number, R: Relief | null): void {
+function surround(g: CanvasRenderingContext2D, colors: Colors, x: number, R: Relief): void {
 	g.fillStyle = "rgba(0,0,0,0.3)";
 	g.fillRect(x + 30, 478, 196, 12);
 	g.fillStyle = css(colors.trim);
@@ -921,7 +716,6 @@ function surround(g: CanvasRenderingContext2D, colors: Colors, x: number, R: Rel
 	g.fillStyle = css(colors.trim, 0.72);
 	g.fillRect(x + 26, 58, 204, 4);
 	g.fillRect(x + 20, 473, 216, 5);
-	if (!R) return;
 	R.box(x + 36, 44, 184, 414, 172, 205);
 	R.box(x + 26, 28, 204, 34, 214, 200);
 	R.box(x + 20, 450, 216, 28, 222, 232);
@@ -966,7 +760,7 @@ function panesOf(frames: SheetSpec["frames"]): [number, number, number, number][
  * dirt gathered in its corners and along its foot (more of it on the grubbier one), and marked as glass
  * that can be seen through.
  */
-function wornPane(
+function pane(
 	g: CanvasRenderingContext2D,
 	R: Relief,
 	x: number,
@@ -1014,12 +808,12 @@ function wornPane(
 }
 
 /**
- * Worn windows in a wall: a stone surround, the frame in the sheet's colour, and its panes as the sheet
+ * Windows set into a wall: a stone surround, the frame in the sheet's colour, and its panes as the sheet
  * has them glazed (sashes, small panes, or a casement under a top light). Two of each: clean, and grubby.
  */
-function wornWindows(g: CanvasRenderingContext2D, colors: Colors, R: Relief, spec: SheetSpec): void {
+function punched(g: CanvasRenderingContext2D, colors: Colors, R: Relief, spec: SheetSpec): void {
 	const rand = dice(spec.seed + 21);
-	for (let kind = 0; kind < GRITTY_KINDS; kind++) {
+	for (let kind = 0; kind < KINDS; kind++) {
 		const x = kind * PANE_W;
 		const grubby = kind === 1;
 		surround(g, colors, x, R);
@@ -1030,7 +824,7 @@ function wornWindows(g: CanvasRenderingContext2D, colors: Colors, R: Relief, spe
 		g.fillRect(x + 50, 62, 156, 8);
 		R.box(x + 50, 62, 156, 388, 150, 150);
 		for (const [px, py, pw, ph] of panesOf(spec.frames)) {
-			wornPane(g, R, x + px, py, pw, ph, 0x161b1e, grubby);
+			pane(g, R, x + px, py, pw, ph, 0x161b1e, grubby);
 			// The bar under each pane catches the light along its top.
 			g.fillStyle = css(spec.frame, 1.25);
 			g.fillRect(x + px, py + ph, pw, 2);
@@ -1050,78 +844,45 @@ function wornWindows(g: CanvasRenderingContext2D, colors: Colors, R: Relief, spe
 }
 
 /** A glass building's windows: a pane the full width of its column, in the same frame as the panels. */
-function glazing(
-	g: CanvasRenderingContext2D,
-	colors: Colors,
-	R: Relief | null = null,
-	spec: SheetSpec | null = null,
-): void {
-	if (R) {
-		// Worn: what's behind the glass is the shader's; the sheet has the glass, its dirt, and its frame.
-		for (let kind = 0; kind < GRITTY_KINDS; kind++) {
-			const x = kind * PANE_W;
-			wornPane(
-				g,
-				R,
-				x,
-				0,
-				PANE_W,
-				PANE_H,
-				colourOf(lightOf(colors.wall).map((v) => v * 0.55) as [number, number, number]),
-				kind === 1,
-			);
-			g.save();
-			g.translate(x, 0);
-			g.beginPath();
-			g.rect(0, 0, PANE_W, PANE_H);
-			g.clip();
-			const bands = spec?.frames === "bands";
-			frame(g, spec?.frame ?? colors.trim, 1, bands ? 3 : 2, PANE_W, PANE_H, R, x);
-			g.restore();
-		}
-		return;
-	}
+function glazing(g: CanvasRenderingContext2D, colors: Colors, R: Relief, spec: SheetSpec): void {
+	// What's behind the glass is the shader's; the sheet has the glass, its dirt, and its frame.
 	for (let kind = 0; kind < KINDS; kind++) {
 		const x = kind * PANE_W;
-		glass(g, x, 0, PANE_W, PANE_H, [1, 0.82, 0.92, 0.7][kind] as number);
-		if (kind === 2) {
-			// Blinds, part of the way down.
-			for (let y = 8; y < 190; y += 13) {
-				g.fillStyle = "rgba(232,228,214,0.82)";
-				g.fillRect(x + 6, y, PANE_W - 12, 9);
-			}
-		}
+		pane(
+			g,
+			R,
+			x,
+			0,
+			PANE_W,
+			PANE_H,
+			colourOf(lightOf(colors.wall).map((v) => v * 0.55) as [number, number, number]),
+			kind === 1,
+		);
 		g.save();
 		g.translate(x, 0);
 		g.beginPath();
 		g.rect(0, 0, PANE_W, PANE_H);
 		g.clip();
-		frame(g, colors.trim, 1, 2, PANE_W, PANE_H, null, x);
+		const bands = spec.frames === "bands";
+		frame(g, spec.frame ?? colors.trim, 1, bands ? 3 : 2, PANE_W, PANE_H, R, x);
 		g.restore();
 	}
 }
 
-/**
- * A palette's wall and its windows, and, worn, the relief of each. `variant`: which of the palette's sheets, worn; or
- * null, as the comic look has them.
- */
-export function paintWalls(palette: Sheeted, variant: number | null): Picture[] {
-	const worn = variant !== null;
-	const spec = worn ? (SHEETS[palette][variant] ?? (SHEETS[palette][0] as SheetSpec)) : null;
-	const base = (worn ? GRITTY_PALETTES : PALETTES)[palette];
-	const colors: Colors = spec ? { ...base, wall: spec.wall ?? base.wall, trim: spec.trim ?? base.trim } : base;
-	const wallR = worn ? new Relief(TILE_W, TILE_H, false) : null;
+/** A palette's wall and its windows, and the relief of each, as one of its sheets has them (`variant`: which). */
+export function paintWalls(palette: Sheeted, variant: number): Picture[] {
+	const spec = SHEETS[palette][variant] ?? (SHEETS[palette][0] as SheetSpec);
+	const base = PALETTES[palette];
+	const colors: Colors = { ...base, wall: spec.wall ?? base.wall, trim: spec.trim ?? base.trim };
+	const wallR = new Relief(TILE_W, TILE_H, false);
 	const wall = brushOn(TILE_W, TILE_H);
 	if (palette === "brick") brick(wall, colors, wallR, spec);
 	else if (palette === "concrete") concrete(wall, colors, wallR);
 	else if (palette === "stucco") stucco(wall, colors, wallR);
 	else curtainWall(wall, colors, wallR);
-	const n = worn ? GRITTY_KINDS : KINDS;
-	const windowsR = worn ? new Relief(PANE_W * n, PANE_H, true) : null;
-	const windows = brushOn(PANE_W * n, PANE_H);
+	const windowsR = new Relief(PANE_W * KINDS, PANE_H, true);
+	const windows = brushOn(PANE_W * KINDS, PANE_H);
 	if (palette === "glass") glazing(windows, colors, windowsR, spec);
-	else punchedWindows(windows, colors, windowsR, spec);
-	const pictures = [onCanvas(wall), onCanvas(windows)];
-	if (wallR && windowsR) pictures.push(bakeRelief(wallR, 6, true), bakeRelief(windowsR, 6, false));
-	return pictures;
+	else punched(windows, colors, windowsR, spec);
+	return [onCanvas(wall), onCanvas(windows), bakeRelief(wallR, 6, true), bakeRelief(windowsR, 6, false)];
 }

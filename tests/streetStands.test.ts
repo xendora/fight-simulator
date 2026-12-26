@@ -5,7 +5,6 @@ import { type ChunkDef, cityArena, footprints, keptOut, STEEL, type StructureDef
 import { fighterHeight, heroes } from "../src/content/fighters";
 import { CityView } from "../src/render/cityView";
 import { Debris } from "../src/render/debris";
-import { useLook } from "../src/render/look";
 import type { Crowd } from "../src/sim/crowd";
 import { type Destruction, FITTED, GONE, INTACT, LOOSE } from "../src/sim/destruction";
 import { type InputFrame, makeInput, NEUTRAL } from "../src/sim/input";
@@ -192,7 +191,6 @@ describe("the newsstand and the bus shelter, as drawn", { timeout: WHOLE_CITY },
 	camera.position.set(0, 5, 0);
 
 	async function drawn(): Promise<{ sim: Sim; d: Destruction; view: CityView; debris: Debris; look: () => void }> {
-		useLook("gritty");
 		const { sim, d } = await at([0, -4], [0, -2]);
 		const view = new CityView(city, d);
 		const debris = new Debris();
