@@ -1041,6 +1041,9 @@ test("cinematic mode: the AIs fight a match that's made to last", async ({ page 
 	expect(start.chase).toBe(true);
 	expect(start.timer).toBeGreaterThan(100);
 	expect(start.labels).toEqual(["AI", "AI"]);
+	// The bars are there, but not the icons of the moves that rest: there's nobody to press them.
+	await expect(page.locator(".hud-side.p1 .hud-track")).toBeVisible();
+	for (const side of ["p1", "p2"]) await expect(page.locator(`.hud-side.${side} .hud-powers`)).toBeHidden();
 	// Nobody is playing: keys do nothing, and the two of them get on with it.
 	await page.keyboard.down("KeyW");
 	await expect.poll(async () => Math.min(...(await read()).hp), { timeout: 60_000 }).toBeLessThan(0.97);

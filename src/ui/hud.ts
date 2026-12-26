@@ -606,6 +606,8 @@ export class Hud {
 		this.root.classList.toggle("attract", this.app.backdrop);
 		// (A movie has bars, titles and captions of its own: see MovieFrame.)
 		this.root.classList.toggle("movie", mode === "movie");
+		// (Nobody plays a cinematic match, so it does without the power icons: they're for whoever has to press them.)
+		this.root.classList.toggle("cinematic", mode === "cinematic");
 		const who = this.calledWhat;
 		const left = this.app.timeLeft;
 		const time = left === null ? "" : String(left);
