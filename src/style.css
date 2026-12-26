@@ -518,7 +518,8 @@ body:has(#help:not([hidden])) #hud {
 }
 
 #hud.attract > *,
-#hud.movie > * {
+#hud.movie > *,
+#hud.cinematic .hud-powers {
 	display: none;
 }
 
