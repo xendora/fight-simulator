@@ -22,8 +22,11 @@ export const GETAWAY = {
 	picksUp: 4,
 	brakes: 9,
 	corner: { speed: 4.2, round: 2.6 },
-	/** Going at least this fast it knocks down whoever of the two is in front of it: this share of what it would do thrown. */
-	hits: { from: 3, share: 0.4 },
+	/**
+	 * Going at least this fast it knocks down whoever of the two is in front of it: this share of what it would do thrown,
+	 * and with its `brakes` on it goes on after them at this share of what something thrown would.
+	 */
+	hits: { from: 3, share: 0.4, brakes: 0.42 },
 	/** For anybody else in the road (or one of the two, lying there) it stops, so far short of them; so far to either side of it, too. */
 	stops: { short: 0.7, aside: 0.3 },
 	/** Held up, it sounds its horn this often; and held up for so long, whoever's in it gives it up. */

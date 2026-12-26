@@ -1541,6 +1541,11 @@ const PLUMES = 6;
  * whoever it's going through.
  */
 const ARC = { color: 0x9cc8ff, step: 0.16, wide: 0.017, creeps: 0.6, rays: 9, crawls: 26 } as const;
+/**
+ * What a car's weight does to the picture (see PLOUGH): the shake as one comes down, from this hard to as hard as they come (`lands`), and as it
+ * goes into something or somebody (`rams`), on top of what anything does; and how much further its dust is blown (metres).
+ */
+const WEIGHT = { from: 0.42, most: 0.75, lands: 0.3, rams: 0.26, dust: 1.6 } as const;
 /** Sparks a second off metal dragging over stone flat out. */
 const DRAG_SPARKS = 90;
 
@@ -1802,7 +1807,12 @@ export class Effects {
 					const what = kind ? PROP_SPECS[kind].material : "concrete";
 					const style = what === "metal" ? "hit" : "dust";
 					this.spawn(e.point, style, 0.5 + e.strength * (e.broke ? 1.6 : 0.9), null, DUST.of[what]);
-					this.kick(0.04 + 0.12 * e.strength + (e.broke ? 0.1 : 0), e.point);
+					this.kick(0.04 + 0.12 * e.strength + (e.broke ? 0.1 : 0) + (e.ram ? WEIGHT.rams * e.strength : 0), e.point);
+					// (The dust shaken off the street round it: low, and nowhere near what it hit.)
+					if (e.ram && e.point.y < 2.5) {
+						const y = sim.fighters.reduce((least, f) => Math.min(least, f.pos.y), e.point.y);
+						this.grit.ring({ x: e.point.x, y: Math.max(0, y) + 0.1, z: e.point.z }, 2.6, 0.7);
+					}
 					break;
 				}
 				case "ignite": {
@@ -1839,12 +1849,19 @@ export class Effects {
 					this.kick(0.03 + 0.15 * e.strength);
 					break;
 				case "fittingLand":
-				case "propLand":
+				case "propLand": {
+					// (A car: all of its weight, coming down.)
+					const heavy =
+						e.type === "propLand"
+							? Math.min(1, Math.max(0, e.strength - WEIGHT.from) / (WEIGHT.most - WEIGHT.from))
+							: 0;
 					this.spawn({ x: e.point.x, y: e.point.y + 0.12, z: e.point.z }, "dust", 0.5 + 1.2 * e.strength);
 					// (Something big blows it out along the ground all round.)
-					if (e.strength >= 0.3) this.grit.ring(e.point, 0.8 + 2 * e.strength, 0.3 + 0.5 * e.strength);
-					this.kick(0.02 + 0.22 * e.strength, e.point);
+					if (e.strength >= 0.3)
+						this.grit.ring(e.point, 0.8 + 2 * e.strength + WEIGHT.dust * heavy, 0.3 + 0.5 * e.strength);
+					this.kick(0.02 + 0.22 * e.strength + WEIGHT.lands * heavy, e.point);
 					break;
+				}
 				case "slam":
 					this.spawn({ x: e.point.x, y: e.point.y + 0.2, z: e.point.z }, "dust", 0.9 + e.strength);
 					this.grit.ring(e.point, 1.2 + 1.8 * e.strength, 0.5 + 0.6 * e.strength);

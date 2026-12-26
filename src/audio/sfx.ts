@@ -9,7 +9,7 @@ import { isOwnFinish } from "../content/grabs";
 import { HEAT } from "../content/heat";
 import { MOVES, type MoveId } from "../content/moves";
 import { CHARGE, LASH } from "../content/power";
-import { ALARM, bulk, PROP_SPECS } from "../content/props";
+import { ALARM, bulk, PLOUGH, PROP_SPECS } from "../content/props";
 import { swingOf } from "../content/swings";
 import { heatOver } from "../heat";
 import { IMPACTS, showWeight } from "../render/impact";
@@ -1010,6 +1010,8 @@ export class Sfx {
 					}
 					synth.thud(locate(e.point), 0.15 + 0.85 * e.strength);
 					synth.material(locate(e.point), PROP_SPECS[kind].material, 0.2 + 0.6 * e.strength);
+					// (A car: the street shakes with it.)
+					if (PROP_SPECS[kind].mass >= PLOUGH.mass) synth.deep(locate(e.point), e.strength);
 					break;
 				}
 				case "propHit": {
@@ -1022,6 +1024,12 @@ export class Sfx {
 					// (A steel cabinet is thin sheet, and has no windows to go.)
 					else if (kind === "junction") synth.material(locate(e.point), "tin", 0.4 + 0.6 * e.strength, e.broke);
 					else synth.material(locate(e.point), made, 0.3 + 0.7 * e.strength, e.broke);
+					// (With a car behind it: the weight of that, and its bodywork.)
+					if (e.ram) {
+						const at = locate(e.point);
+						synth.impact({ ...at, level: at.level * HEAVY_IMPACT }, 0.6 + 0.4 * e.strength);
+						if (made !== "metal") synth.material(at, "metal", 0.7);
+					}
 					// (And a car's alarm, till it stops or the car's wrecked.)
 					if (alarmed(e, sim) && !this.alarms.some((a) => a.prop === e.prop)) {
 						this.alarms.push({ prop: e.prop, left: ALARM.seconds, wait: 0.3, high: false });
