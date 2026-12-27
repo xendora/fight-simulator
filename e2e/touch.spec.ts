@@ -725,12 +725,12 @@ test("the buttons are there for whoever's playing with the screen, and for nobod
 	const layer = page.locator("#touch");
 	const punch = page.locator("#touch .touch-button").first();
 	/** Where the powers' icons are: among the buttons, or under the player's bar. */
-	const icons = () => page.locator("#touch .hud-power").count();
+	const icons = () => page.locator("#touch .hud-power:not(.slow)").count();
 	await expect(layer).toBeHidden();
 	await phone.tap("training");
 	await expect(punch).toBeVisible();
 	expect(await icons()).toBe(4);
-	for (const b of await page.locator("#touch :is(.touch-button, .hud-power)").all()) {
+	for (const b of await page.locator("#touch :is(.touch-button, .hud-power:not(.slow))").all()) {
 		const at = await b.boundingBox();
 		expect(Math.min(at?.width ?? 0, at?.height ?? 0)).toBeGreaterThanOrEqual(48);
 	}
@@ -739,7 +739,7 @@ test("the buttons are there for whoever's playing with the screen, and for nobod
 	await phone.frames(2);
 	await expect(punch).toBeHidden();
 	expect(await icons()).toBe(0);
-	await expect(page.locator(".hud-side.p1 .hud-power")).toHaveCount(4);
+	await expect(page.locator(".hud-side.p1 .hud-power:not(.slow)")).toHaveCount(4);
 	await expect(page.locator("#touch-pause")).toBeHidden();
 	await phone.tapAt(500, 150);
 	await expect(punch).toBeVisible();

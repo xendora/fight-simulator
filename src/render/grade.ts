@@ -22,6 +22,7 @@ import {
 	vec4,
 } from "three/tsl";
 import * as THREE from "three/webgpu";
+import { BULLET_TIME } from "../content/bulletTime";
 import type { Smear } from "../content/fighters";
 import { OUTLINES } from "../content/outlines";
 import { CONTACT, contactShade, Eye, lightLeft, seenPast } from "./contactShade";
@@ -123,6 +124,10 @@ export class Grade {
 	private readonly grain: { value: number };
 	/** The edges' darkening after a heavy blow, 0..1: it dies away by itself (`step`). */
 	private readonly blow: { value: number };
+	/** How much colour there is, and how dark the edges are; and both as they usually are. */
+	private readonly saturation: { value: number };
+	private readonly edge: { value: number };
+	private readonly usual: Readonly<{ saturation: number; vignette: number }>;
 	/** The lens's jolt (see shake.ts), 0..1 each: the colours parting, and the exposure's kick. */
 	private readonly fringe: { value: number };
 	private readonly lift: { value: number };
@@ -161,6 +166,9 @@ export class Grade {
 		const tintAmount = uniform(g.shadowTintAmount);
 		const edge = uniform(g.vignette);
 		const blow = uniform(0);
+		this.saturation = saturation;
+		this.edge = edge;
+		this.usual = g;
 		this.blow = blow;
 		const fringe = uniform(0);
 		const lift = uniform(0);
@@ -392,6 +400,12 @@ export class Grade {
 	/** Draw a line round each of them in their side's colour, or don't (only a uniform). */
 	outlined(on: boolean): void {
 		this.lined.value = on ? 1 : 0;
+	}
+
+	/** Bullet time, as much as there is of it (0..1: see BULLET_TIME): some of the colour goes, and the edges close in. */
+	slowed(much: number): void {
+		this.saturation.value = this.usual.saturation * (1 - (1 - BULLET_TIME.colour) * much);
+		this.edge.value = this.usual.vignette * (1 + (BULLET_TIME.edges - 1) * much);
 	}
 
 	/** Leave out what a wet street gives back, and all the work of it (only a uniform, and a pass that isn't drawn). */

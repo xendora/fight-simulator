@@ -20,13 +20,16 @@ export const DEFAULT_PAD: Readonly<PadBindings> = {
 	Punch: [2], // X / Square
 	Kick: [3], // Y / Triangle
 	Grab: [1], // B / Circle
-	Block: [5, 7], // RB / R1 and RT / R2
+	Block: [5], // RB / R1
 	Jump: [0], // A / Cross
 	Dodge: [4], // LB / L1
 	Tear: [6], // LT / L2
 	// (The left one leaves the thumb on the punches where it is, and nobody walks while they gather a clap.)
 	Clap: [RIGHT_STICK, LEFT_STICK],
+	Slow: [7], // RT / R2
 };
+/** Every one that can be given to anything, for whoever's own buttons are from before there was bullet time. */
+const SPARE_BUTTONS = [7, 6, 5, 4, LEFT_STICK, RIGHT_STICK, 3, 2, 1, 0];
 
 const copyOf = (p: Readonly<PadBindings>): PadBindings =>
 	Object.fromEntries(BUTTON_NAMES.map((n) => [n, [...p[n]]])) as PadBindings;
@@ -44,7 +47,11 @@ export const PAD: PadBindings = copyOf(DEFAULT_PAD);
  */
 export const KEPT_BUTTONS: ReadonlySet<number> = new Set([BACK, START, ...DPAD, GUIDE]);
 
-const bindings = (pad: PadBindings): Bindings<ButtonName, number> => ({ actions: BUTTON_NAMES, of: (a) => pad[a] });
+const bindings = (pad: PadBindings): Bindings<ButtonName, number> => ({
+	actions: BUTTON_NAMES,
+	of: (a) => pad[a],
+	newer: { action: "Slow", spare: SPARE_BUTTONS },
+});
 
 /** What a button does in a fight, if anything. */
 export function padBoundTo(button: number, pad: PadBindings = PAD): ButtonName | null {
@@ -183,10 +190,10 @@ export class GamepadSource {
 		}
 		const down = (i: number) => pad.buttons[i]?.pressed === true;
 		if (!down(LEFT_STICK)) this.slipped = false;
-		else if (len > SLIP && (this.last & Button.Clap) === 0) this.slipped = true;
+		else if (len > SLIP && (this.last & (Button.Clap | Button.Slow)) === 0) this.slipped = true;
 		let buttons = 0;
 		for (const name of BUTTON_NAMES) {
-			const slip = name === "Clap" && this.slipped;
+			const slip = (name === "Clap" || name === "Slow") && this.slipped;
 			if (this.table[name].some((i) => down(i) && !(slip && i === LEFT_STICK))) buttons |= Button[name];
 		}
 		// D-pad as a fallback stick.

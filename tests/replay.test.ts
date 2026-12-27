@@ -9,7 +9,7 @@ import { readInputs, writeInputs } from "../src/replay/inputs";
 import { holds } from "../src/replay/play";
 import { checkOf, glanceAt, lastRound, readTape, sameRules, type Tape, writeTape } from "../src/replay/tape";
 import { endIn } from "../src/round";
-import { Button, makeInput, NEUTRAL } from "../src/sim/input";
+import { Button, type InputFrame, makeInput, NEUTRAL } from "../src/sim/input";
 import { Rng } from "../src/sim/rng";
 import type { InputPair } from "../src/sim/sim";
 import { everyKind, unfought } from "./support/fights";
@@ -17,19 +17,23 @@ import { WHOLE_ROUNDS } from "./support/limits";
 
 const LETTERS = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
 
-/** Somebody on a stick: it wanders, is let go of and pushed all the way; and buttons go down and up. */
-function onStick(ticks: number, seed: number): InputPair[] {
+/**
+ * Somebody on a stick: it wanders, is let go of and pushed all the way; and buttons go down and up (bullet time's only
+ * for the first of them, and only if they have it).
+ */
+function onStick(ticks: number, seed: number, slows = false): InputPair[] {
 	const rng = new Rng(seed);
 	let [way, far, buttons] = [0, 0, 0];
-	const all = Object.values(Button);
+	const all = Object.values(Button).filter((b) => slows || b !== Button.Slow);
 	const next = () => {
 		way += (rng.next() - 0.5) * 0.3;
 		if (rng.next() < 0.03) far = [0, 0.4, 1, 1][rng.int(0, 3)] as number;
 		if (rng.next() < 0.06) buttons ^= all[rng.int(0, all.length - 1)] as number;
 		return makeInput(maths.sin(way) * far, maths.cos(way) * far, buttons);
 	};
-	return Array.from({ length: ticks }, () => [next(), rng.next() < 0.5 ? next() : NEUTRAL] as const);
+	return Array.from({ length: ticks }, () => [next(), rng.next() < 0.5 ? unslowed(next()) : NEUTRAL] as const);
 }
+const unslowed = (i: InputFrame): InputFrame => ({ ...i, buttons: i.buttons & ~Button.Slow });
 
 describe("bits", () => {
 	it("come back as they were put down, whatever they are", () => {
@@ -59,10 +63,11 @@ describe("bits", () => {
 describe("what was pressed", () => {
 	it("comes back as it was, tick for tick, from a stick as from the keys", () => {
 		for (const seed of [1, 2, 3, 4]) {
-			const log = onStick(1800, seed);
+			const slows = seed > 2;
+			const log = onStick(1800, seed, slows);
 			const w = new BitWriter();
-			writeInputs(w, log);
-			const back = readInputs(new BitReader(w.bytes()), 18_000);
+			writeInputs(w, log, slows);
+			const back = readInputs(new BitReader(w.bytes()), 18_000, slows);
 			expect(back).toEqual(log);
 		}
 	});
@@ -203,6 +208,26 @@ describe("a fight written down", () => {
 			[7024, 4, 3, 0],
 		]);
 		expect(read.rounds.map((r) => r.log.length)).toEqual([5, 5, 5]);
+	});
+
+	it("has every press for bullet time in it, in a fight that has any", () => {
+		const [was, none] = [unfought(0), unfought(4)];
+		expect([was, none].map((t) => t.rounds[0]?.start.rules.bulletTime)).toEqual([24, undefined]);
+		const log = onStick(600, 5, true);
+		expect(log.some(([me]) => me.buttons & Button.Slow)).toBe(true);
+		const pressed = { ...was, rounds: was.rounds.map((r) => ({ ...r, log })) };
+		expect(readTape(writeTape(pressed))).toEqual(pressed);
+	});
+
+	it("from before there was bullet time (see BULLET_TIME) is read as ever, and has none", () => {
+		// (Written by the game as it was then: two rounds, with every button gone down and come up.)
+		const read = readTape("3G3QVhereACWK6PKyJhJSrAxGUTj9BtpJaWEMHAuhCe1I--81bT6aVZ4VZY7lGKv2bbyirR1ZOij6BiH0W-J2tJA");
+		if (typeof read === "string") throw new Error(read);
+		expect(read.rounds.map((r) => r.start.rules.bulletTime)).toEqual([undefined, undefined]);
+		expect(read.rounds.map((r) => r.log.map(([me]) => me.buttons))).toEqual([
+			[0, 1, 128, 0, 255],
+			[0, 1, 128, 0, 255],
+		]);
 	});
 
 	it("says how far the city had got to answering it, and in no room to speak of where that's as it always is", () => {

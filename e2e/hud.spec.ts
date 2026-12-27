@@ -451,3 +451,79 @@ test("a newcomer is shown the main keys till they've used each, told why a press
 	});
 	expect(await keys()).toEqual([]);
 });
+
+test("bullet time is the player's for a part of the meter; past normal it's gone, and that's said", async ({
+	page,
+}) => {
+	await begin(page);
+	const icon = page.locator(".hud-side.p1 .hud-power.slow");
+	const seen = await page.evaluate(async () => {
+		const { app, keeper } = window.__fight as Handle;
+		const { lab } = window as unknown as { lab: Lab };
+		// (From the title, as anybody would, with the opponent stood still.)
+		for (const what of ["select", "fight"])
+			(document.querySelector(`#menu button[data-do="${what}"]`) as HTMLElement).click();
+		await lab.frames(2);
+		(app as unknown as { ai: { think: () => unknown } }).ai.think = () => ({ moveX: 0, moveZ: 0, buttons: 0 });
+		for (let i = 0; i < 400 && app.match?.phase !== "fight"; i++) await lab.frames(1);
+		const [me] = app.sim.fighters;
+		const prompt = document.querySelector(".hud-prompt.p1") as HTMLElement;
+		const slow = () => (app as unknown as { slow: { scale: number } }).slow.scale;
+		const said: unknown[] = [app.settings.difficulty];
+		// (With nothing to pay for it, that's said; with a part of the meter, so is the key, till they've used it.)
+		await lab.key("KeyO");
+		said.push(document.querySelector(".hud-call.show")?.textContent, slow());
+		me.super = 0.5;
+		await lab.frames(2);
+		said.push(prompt.textContent);
+		await lab.key("KeyO");
+		await lab.frames(15);
+		said.push(Math.round(me.super * 3 * 10) / 10, Math.round(slow() * 10) / 10);
+		await lab.frames(120);
+		said.push(slow());
+		me.super = 0.5;
+		await lab.frames(2);
+		said.push(prompt.hidden, keeper.profile.tried.includes("Slow"));
+		return said;
+	});
+	expect(seen).toEqual([
+		"normal",
+		"Not enough super",
+		1,
+		"O bullet time: slow the fight down",
+		0.5,
+		0.4,
+		1,
+		true,
+		true,
+	]);
+	await expect(icon).toBeVisible();
+	await expect(page.locator(".hud-side.p2 .hud-power.slow")).toBeHidden();
+	// The match won, the next is a level past the last that has it: the result makes something of that.
+	await page.evaluate(async () => {
+		const { app } = window.__fight as Handle;
+		const { lab } = window as unknown as { lab: Lab };
+		for (let i = 0; i < 6000 && !app.match?.decided; i++) {
+			const [me, them] = app.sim.fighters;
+			them.hp = Math.min(them.hp, 1);
+			me.hp = me.def.maxHp;
+			if (them.koed || app.match?.phase !== "fight") await lab.frames(1);
+			else {
+				them.pos = { ...me.pos, x: me.pos.x + Math.sin(me.facing) * 0.9, z: me.pos.z + Math.cos(me.facing) * 0.9 };
+				await lab.key("KeyJ");
+				await lab.frames(8);
+			}
+		}
+		await lab.frames(600);
+	});
+	const said = page.locator("#menu .bullet-said.ends");
+	await expect(said).toContainText("No more bullet time");
+	await expect(page.locator("#menu")).toContainText("Level 5, up to 6");
+	await page.evaluate(async () => {
+		const { lab } = window as unknown as { lab: Lab };
+		(document.querySelector('#menu [data-do="rematch"]') as HTMLElement).click();
+		await lab.frames(200);
+	});
+	expect(await page.evaluate(() => (window.__fight as Handle).app.sim.rules.bulletTime)).toBeUndefined();
+	await expect(icon).toBeHidden();
+});

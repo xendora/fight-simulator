@@ -7,6 +7,8 @@ export interface Bindings<A extends string, K> {
 	actions: readonly A[];
 	/** What does this, to be changed in place. */
 	of(action: A): K[];
+	/** An action that a table kept from before may know nothing of, and what else could do it, should its usual one be taken. */
+	readonly newer?: { readonly action: A; readonly spare: readonly K[] };
 }
 
 /** Give something this key. Whatever had it before, if that leaves it with none, is given this one's old ones in its place. */
@@ -55,9 +57,12 @@ export function readInto<A extends string, K>(
 		return false;
 	}
 	if (!read || typeof read !== "object") return false;
+	const { newer } = table;
+	const unheard = newer && !(newer.action in read) ? newer : null;
 	const seen = new Set<K>();
 	let clash = false;
 	for (const a of table.actions) {
+		if (a === unheard?.action) continue;
 		const got = (read as Record<string, unknown>)[a];
 		const keys = Array.isArray(got) && got.length > 0 && got.every(fits) ? (got as K[]) : usual.of(a);
 		for (const k of keys) {
@@ -68,5 +73,29 @@ export function readInto<A extends string, K>(
 		mine.splice(0, mine.length, ...keys);
 	}
 	if (clash) copyTo(table, usual);
+	else if (unheard) settle(table, unheard, usual.of(unheard.action), seen);
 	return true;
+}
+
+/**
+ * Something new to do, for a table from before there was: on its usual key if nobody's using that, or one that whatever
+ * has it can spare (it has another), or on any that's free. What they'd chosen themselves stays as it was.
+ */
+function settle<A extends string, K>(
+	table: Bindings<A, K>,
+	{ action, spare }: NonNullable<Bindings<A, K>["newer"]>,
+	usual: readonly K[],
+	seen: ReadonlySet<K>,
+): void {
+	const mine = table.of(action);
+	const others = table.actions.filter((a) => a !== action).map((a) => table.of(a));
+	const extra = (k: K) => others.some((o) => o.length > 1 && o.includes(k));
+	const key =
+		usual.find((k) => !seen.has(k)) ??
+		usual.find(extra) ??
+		spare.find((k) => !seen.has(k)) ??
+		others.find((o) => o.length > 1)?.at(-1);
+	if (key === undefined) return;
+	for (const o of others) if (o.includes(key)) o.splice(o.indexOf(key), 1);
+	mine.splice(0, mine.length, key);
 }

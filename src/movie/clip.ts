@@ -231,6 +231,7 @@ export async function clip(app: App, options: ClipOptions): Promise<Blob> {
 			}
 			options.hear(events, twin);
 			view.heat = clock.heat.level;
+			view.slowed = clock.slow.slowed;
 			view.overhead = clock.answer.air;
 			if (drawn) nextFrame(view.renderer);
 			view.render(twin, step.alpha, step.gameDt, step.dt, false, false, drawn);

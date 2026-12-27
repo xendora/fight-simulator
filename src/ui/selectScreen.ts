@@ -1,6 +1,7 @@
 import type { App } from "../app";
 import type { Standing } from "../choosing";
 import { DIFFICULTIES, type Difficulty } from "../content/ai";
+import { bulletNote } from "../content/bulletTime";
 import { PICKED } from "../content/choosing";
 import type { FighterDef } from "../content/fighters";
 import { type Opponent, opponentById } from "../content/ladder";
@@ -133,11 +134,12 @@ function level(keeper: Keeper | null, chosen: Chosen, named: Opponent | undefine
 	const goes = keeper?.follows
 		? "The next is a level up if you win, a level down if you lose."
 		: "It stays at this level till you change it.";
+	const bullet = bulletNote(chosen.level);
 	return `<h2>Difficulty</h2><div>${
 		theirs
 			? `<p class="menu-note">${theirs}</p>`
 			: `<div class="levels eight">${levelButtons(btn, "level", "level", (d) => d === chosen.level)}${follows}</div>
-				<p class="menu-note">${LEVEL_NOTE[chosen.level]} ${goes}</p>`
+				<p class="menu-note">${LEVEL_NOTE[chosen.level]} ${goes}${bullet.ends ? "" : ` ${bullet.text}`}</p>${bullet.ends ? `<p class="bullet-said ends brief"><b>${bullet.text}</b></p>` : ""}`
 	}</div>`;
 }
 

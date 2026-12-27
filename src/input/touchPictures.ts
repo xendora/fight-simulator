@@ -29,6 +29,7 @@ export const thumbLetter = (button: ThumbButton): string =>
 export const POWER_ICONS: Readonly<Record<string, ThumbButton>> = {
 	tear: "Tear",
 	clap: "Clap",
+	slow: "Slow",
 	burst: "Break",
 	hurl: "Hurl",
 };

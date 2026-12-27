@@ -71,10 +71,10 @@ describe("changing the gamepad's buttons", () => {
 		expect(rebindPad("Punch", 1, table)).toBe(true);
 		expect(press(1)).toBe(Button.Punch);
 		expect(press(2)).toBe(Button.Grab);
-		// (Block had two: one of them taken, it has the other.)
-		rebindPad("Punch", 5, table);
-		expect(table.Block).toEqual([7]);
-		expect(press(5)).toBe(Button.Punch);
+		// (The hero's own power has two: one of them taken, it has the other.)
+		rebindPad("Punch", LEFT_STICK, table);
+		expect(table.Clap).toEqual([RIGHT_STICK]);
+		expect(press(LEFT_STICK)).toBe(Button.Punch);
 		expect(press(1)).toBe(0);
 		const all = Object.values(table).flat();
 		expect(new Set(all).size).toBe(all.length);
@@ -104,6 +104,14 @@ describe("changing the gamepad's buttons", () => {
 		const odd = fresh();
 		loadPad(JSON.stringify({ Punch: [START], Kick: "3", Grab: [99], Jump: [], Dodge: [1.5], Clap: [10] }), odd);
 		expect(odd).toEqual({ ...DEFAULT_PAD, Clap: [10] });
+		// (Kept from before there was bullet time, when Block had both on the right: it takes the one Block can spare,
+		// and where every one of theirs is only for the one thing, whatever's free. The rest is as they had it.)
+		const { Slow: _, ...before } = { ...DEFAULT_PAD, Punch: [3], Kick: [2], Block: [5, 7] };
+		const older = fresh();
+		loadPad(JSON.stringify(before), older);
+		expect(older).toEqual({ ...DEFAULT_PAD, Punch: [3], Kick: [2] });
+		loadPad(JSON.stringify({ ...before, Block: [7], Clap: [11] }), older);
+		expect([older.Block, older.Clap, older.Slow]).toEqual([[7], [11], [5]]);
 		const clash = fresh();
 		loadPad(JSON.stringify({ Punch: [3] }), clash);
 		expect(clash).toEqual(DEFAULT_PAD);
@@ -206,17 +214,17 @@ describe("what a key is called, for the device in hand", () => {
 		expect(p.human.usedPad).toBe(true);
 		const called = () =>
 			["Punch", "Jump", "Block", "Dodge", "pause", "moves"].map((a) => pictured(keyFor(a as "Punch")));
-		expect(called()).toEqual([["X"], ["A"], ["RB", "RT"], ["LB"], ["Menu"], ["View"]]);
+		expect(called()).toEqual([["X"], ["A"], ["RB"], ["LB"], ["Menu"], ["View"]]);
 		expect(pictured(moveKeys())).toEqual(["left stick"]);
 		expect(pictured(keysOf("→P P K"))).toEqual(["X", "X", "Y"]);
 		p.tap("KeyJ", "j");
 		expect(inHand()).toBe("keyboard");
 		expect(keysOf("→P P K")).toBe("→J J K");
 		p.press(2, 1, IDS.playstation);
-		expect(called()).toEqual([["Square"], ["Cross"], ["R1", "R2"], ["L1"], ["Options"], ["Share"]]);
+		expect(called()).toEqual([["Square"], ["Cross"], ["R1"], ["L1"], ["Options"], ["Share"]]);
 		p.press(2, 2, IDS.nintendo);
 		// (Its letters are Xbox's in other places: this is the button on the left.)
-		expect(called()).toEqual([["Y"], ["B"], ["R", "ZR"], ["L"], ["Plus"], ["Minus"]]);
+		expect(called()).toEqual([["Y"], ["B"], ["R"], ["L"], ["Plus"], ["Minus"]]);
 	});
 
 	it("any button picks the gamepad up, the ones the menus use too; a key that's nothing to the game puts nothing down", () => {

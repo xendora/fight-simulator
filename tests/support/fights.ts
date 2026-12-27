@@ -1,5 +1,6 @@
 import { answerFor } from "../../src/answer";
 import { AI_LEVELS, type Difficulty } from "../../src/content/ai";
+import { bulletTicks } from "../../src/content/bulletTime";
 import { standingAt } from "../../src/content/city";
 import { heroes } from "../../src/content/fighters";
 import { opponentDef, ROSTER } from "../../src/content/ladder";
@@ -88,6 +89,8 @@ export function unfought(i: number, rounds = 1): Tape {
 		damageScale: MATCH.damage * (kind === "daily" ? 1.5 : 1),
 		noKoBefore: 0,
 		harmlessFire: false,
+		// (Bullet time is in a plain match, by its level.)
+		...(kind === "match" ? { bulletTime: bulletTicks("normal") } : {}),
 		...(kind === "survival"
 			? { shades: { caller: 1, count: 5, slingers: 1, brutes: 1, first: INTRO + 90, every: 240, blow: 0.35, stun: 14 } }
 			: {}),

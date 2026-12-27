@@ -1174,7 +1174,7 @@ test("N claps: the shockwave hurls the opponent, and the big moves show their re
 	for (const id of ["tear", "clap", "burst", "hurl"]) await expect(mine(id)).toHaveClass(/ready/);
 	await expect(mine("clap").locator("kbd")).toHaveText("N");
 	await expect(mine("clap").locator("kbd")).toBeVisible();
-	await expect(page.locator(".hud-side.p2 .hud-power")).toHaveCount(4);
+	await expect(page.locator(".hud-side.p2 .hud-power:not(.slow)")).toHaveCount(4);
 	await expect(page.locator(".hud-side.p2 .hud-power.clap kbd")).toBeHidden();
 
 	// Held: it gathers. Let go: the wave goes out, and the dummy is hurt and hurled.

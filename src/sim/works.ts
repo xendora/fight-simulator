@@ -10,6 +10,7 @@ import { MOVES, type MoveId, totalFrames } from "../content/moves";
 import type { Flight } from "../content/stairs";
 import { WRECK } from "../content/wreck";
 import * as maths from "../maths";
+import { bulletTime } from "./bulletTime";
 import type { Wave } from "./clap";
 import {
 	act,
@@ -480,6 +481,7 @@ export class Works {
 			return isFrozen;
 		});
 		for (const f of fighters) readInput(f, inputs[f.index]);
+		bulletTime(fighters[0], this.rules, this.winner !== null || this.timeUp, ctx);
 		if (!frozen[0] && !frozen[1]) breakOut(fighters, ctx);
 		for (const f of fighters) {
 			if (frozen[f.index]) continue;
@@ -734,6 +736,8 @@ export class Works {
 			for (let i = 0; i < DAMAGE.stale.memory; i++) nums.push(MOVE_CODES.indexOf(f.lately[i] as MoveId));
 			nums.push(f.super, f.dazed, f.wallRest, f.sprint, f.sprintKeep, f.tearRest, f.clapRest, f.superRest);
 			nums.push(f.burstRest, f.burstAsk, f.springs, f.airJumps, f.airPowers);
+			// (Only where there is any: a fight kept from before there was still has the fingerprint it had.)
+			if (this.rules.bulletTime) nums.push(f.slowLeft, f.slowRest);
 		}
 		for (const { pos } of this.laid) nums.push(pos.x, pos.y, pos.z);
 		for (const b of this.fires.list) nums.push(b.at.x, b.at.y, b.at.z, b.prop, b.age);
