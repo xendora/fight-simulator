@@ -97,6 +97,27 @@ export class InPicture {
 		return true;
 	}
 
+	/** The same of an upright box, by its corners: closer than a ball round it, for something as long as a building. */
+	seesBox({ min, max }: Readonly<THREE.Box3>, shadow = false): boolean {
+		if (!this.taken) return true;
+		const { sides } = this;
+		const x = (min.x + max.x) / 2;
+		const y = (min.y + max.y) / 2;
+		const z = (min.z + max.z) / 2;
+		const [wide, tall, deep] = [max.x - x, max.y - y, max.z - z];
+		const down = shadow ? Math.max(0, max.y + DEEPEST) : 0;
+		const room = (shadow ? BLUR : 0) + this.shaken(x, y, z, Math.hypot(wide, tall, deep));
+		for (let n = 0; n < SIDES * EACH; n += EACH) {
+			const reach =
+				Math.abs(sides[n] as number) * wide +
+				Math.abs(sides[n + 1] as number) * tall +
+				Math.abs(sides[n + 2] as number) * deep;
+			const inside = this.inside(n, x, y, z) + reach + room;
+			if (inside < 0 && inside + (sides[n + 4] as number) * down < 0) return false;
+		}
+		return true;
+	}
+
 	/**
 	 * Which squares of the ground can be, with as much as `up` above and below them: `across` of them each way, `long`
 	 * metres across, the first of them from `from` on (along x, and z). Into `out`, a row along x at a time: 1 for each that

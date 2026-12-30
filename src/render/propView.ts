@@ -27,6 +27,7 @@ import { CAR_LAMPS, CarModel, cutaway, fromMaterial, inThing } from "./carModel"
 import type { AtTheWheel } from "./crowdView";
 import type { Air } from "./dust";
 import type { Lighting } from "./effects";
+import { InPicture } from "./inPicture";
 import { JetView } from "./jetView";
 import { ATLAS_H, ATLAS_W, CELLS, propAtlas } from "./propPaint";
 import type { Piece, PropMaterials } from "./propPieces";
@@ -198,7 +199,6 @@ interface PropMesh {
 	batch?: Batch;
 	/** What's left standing broken open (a junction box): the same, as they are then. */
 	opened?: Batch;
-	slot: number;
 	/** Where it was drawn this frame (for a lamp's head). */
 	placed: THREE.Matrix4;
 	/** Hydrants: the water that sprays from where it stood once it's broken off. */
@@ -208,16 +208,18 @@ interface PropMesh {
 
 /**
  * Every prop of one kind, drawn together: a mesh for each material its pieces
- * are in, instanced, all of them reading one matrix a prop (`matrices`). A
- * prop that isn't there is drawn at no size. So the street is a couple of
+ * are in, instanced, all of them reading one matrix a prop (`matrices`: those
+ * that are drawn this frame, one after another). So the street is a couple of
  * dozen draws, where a mesh a piece was some two hundred (and as many again
  * for the shadows).
  */
 interface Batch {
 	matrices: THREE.InstancedBufferAttribute;
 	meshes: THREE.InstancedMesh[];
-	/** How many of them are there to be drawn, this frame: with none, there's no draw at all. */
+	/** How many of them can be in the picture this frame, or their shadows can, and are drawn: with none, there's no draw at all. */
 	there: number;
+	/** How far from its middle any of one of them is (metres). */
+	reach: number;
 }
 
 /**
@@ -244,8 +246,8 @@ function merged(pieces: readonly Piece[]): Piece[] {
 	});
 }
 
-/** A matrix that draws a prop at no size: one that isn't there. */
-const NOTHING = new THREE.Matrix4().makeScale(0, 0, 0);
+/** How far past its corners anything on a car goes, a door that's open too (metres). */
+const CAR_OVER = 1;
 const ONE = new THREE.Vector3(1, 1, 1);
 /** The front wheels of a car that's driven: how long it is between them and the back ones (metres), how far they turn at most (radians), and how quickly. */
 const STEERS = { long: 2.6, most: 0.5, quick: 9 };
@@ -268,7 +270,11 @@ export class PropView {
 	private hour = 0;
 	private readonly at = new THREE.Vector3();
 
-	constructor(private props: Props) {
+	/** @param picture what can be in the picture they're drawn for, as it is when they're updated */
+	constructor(
+		private props: Props,
+		private readonly picture: InPicture = new InPicture(),
+	) {
 		this.group.name = "props";
 		// (Both sides, as a car's paint: a tyre cut through is solid rubber.)
 		const tyre = cutaway(
@@ -294,7 +300,7 @@ export class PropView {
 			const h = PROP_SPECS[kind].half;
 			const matrices = new THREE.InstancedBufferAttribute(new Float32Array(count * 16), 16);
 			matrices.setUsage(THREE.DynamicDrawUsage);
-			const batch: Batch = { matrices, meshes: [], there: 0 };
+			const batch: Batch = { matrices, meshes: [], there: 0, reach: 0 };
 			const draw = (geo: THREE.BufferGeometry, material: THREE.Material, shadow: boolean) => {
 				const mesh = new THREE.InstancedMesh(geo, material, count);
 				mesh.instanceMatrix = matrices;
@@ -305,6 +311,9 @@ export class PropView {
 				mesh.frustumCulled = false;
 				// Where the prop's middle is, up from the ground under it (for the grime and rust: see `inThing`).
 				mesh.userData.offset = new THREE.Vector3(0, h.y, 0);
+				geo.computeBoundingSphere();
+				const ball = geo.boundingSphere as THREE.Sphere;
+				batch.reach = Math.max(batch.reach, ball.center.length() + ball.radius);
 				batch.meshes.push(mesh);
 				this.group.add(mesh);
 				return mesh;
@@ -326,7 +335,6 @@ export class PropView {
 			this.carBits = new CarBits();
 			this.group.add(this.carBits.group);
 		}
-		const taken = new Map<PropKind, number>();
 		// Each car has a number of its own, and the slot for its other half (should it be cut in two) has the same.
 		const numbers: number[] = [];
 		let numbered = 0;
@@ -336,11 +344,8 @@ export class PropView {
 			const h = spec.half;
 			const batch = batches.get(def.kind);
 			const other = opened.get(def.kind);
-			const slot = taken.get(def.kind) ?? 0;
-			if (batch) taken.set(def.kind, slot + 1);
 			const mesh: PropMesh = {
 				kind: def.kind,
-				slot: batch ? slot : -1,
 				placed: new THREE.Matrix4(),
 				maxHealth: spec.health,
 				...(batch ? { batch } : {}),
@@ -372,16 +377,27 @@ export class PropView {
 		this.carBits?.showExtras(on);
 		for (const [i, m] of this.meshes.entries()) {
 			m.jet?.warm(on);
-			if (m.car && !this.props.present(i)) m.car.root.visible = on;
+			if (m.car) m.car.root.visible = on || this.props.present(i);
 		}
 		this.warming = on;
 		this.drawn();
 	}
 	private warming = false;
 
-	/** Only the kinds there's any of just now are drawn (or all of them, warming up). */
+	/** Only the kinds there's any of to be seen just now are drawn, and as many as there are (or all of them, warming up). */
 	private drawn(): void {
-		for (const b of this.batches) for (const m of b.meshes) m.visible = this.warming || b.there > 0;
+		for (const b of this.batches) {
+			for (const m of b.meshes) {
+				m.visible = this.warming || b.there > 0;
+				m.count = Math.max(1, b.there);
+			}
+		}
+	}
+
+	/** Can this prop be in the picture, where it's drawn this frame, or its shadow? */
+	private sees(m: PropMesh, reach: number): boolean {
+		const { x, y, z } = this.at.setFromMatrixPosition(m.placed);
+		return this.picture.sees(x, y, z, reach, true);
 	}
 
 	/** Can these meshes stand for that fight's props? (The same kinds, in the same order.) */
@@ -530,9 +546,7 @@ export class PropView {
 				const { x, z } = s.def(i).at;
 				m.jet.update(!present, terrain?.heightAt(x, z) ?? 0, dt, this.air, this.lighting);
 			}
-			if (m.opened) NOTHING.toArray(m.opened.matrices.array, m.slot * 16);
 			if (!present) {
-				if (m.batch) NOTHING.toArray(m.batch.matrices.array, m.slot * 16);
 				if (m.car && this.theirs(i, m.car)) this.beacons(i, police++, m.car, dt);
 				continue;
 			}
@@ -553,15 +567,15 @@ export class PropView {
 			}
 			m.placed.compose(at, q, ONE);
 			if (m.batch) {
-				const open = m.opened !== undefined && s.broken(i);
-				(open ? NOTHING : m.placed).toArray(m.batch.matrices.array, m.slot * 16);
-				if (open) m.placed.toArray((m.opened as Batch).matrices.array, m.slot * 16);
-				((open && m.opened) || m.batch).there++;
+				const batch = m.opened && s.broken(i) ? m.opened : m.batch;
+				if (this.sees(m, batch.reach)) m.placed.toArray(batch.matrices.array, batch.there++ * 16);
 				continue;
 			}
 			const car = m.car as CarModel;
 			car.root.position.copy(at);
 			car.root.quaternion.copy(q);
+			const h = PROP_SPECS[m.kind].half;
+			car.root.visible = this.sees(m, Math.hypot(h.x, h.y, h.z) + CAR_OVER);
 			// Cut in two: only its own part is drawn, and the part cut off it starts out looking as it did.
 			const cut = s.cutOf(i);
 			const from = this.meshes[s.cutFrom(i)]?.car;
@@ -593,7 +607,7 @@ export class PropView {
 	get atTheWheel(): AtTheWheel | null {
 		const g = this.getaway;
 		const car = g && g.phase !== "empty" ? this.meshes[g.car]?.car : null;
-		if (!car?.root.visible) return null;
+		if (!g || !car || !this.props.present(g.car)) return null;
 		car.root.updateMatrixWorld();
 		return { car: car.root.matrixWorld, ...car.driver };
 	}

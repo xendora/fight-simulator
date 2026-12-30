@@ -26,14 +26,14 @@ import { facade } from "./facade";
 import { fractured } from "./fracture";
 import { type FittingPart, fittingParts, fittingTint, partColour, TINTED, wreckParts } from "./furniture";
 import { barriers, flatGround, surrounds } from "./ground";
-import type { InPicture } from "./inPicture";
+import { InPicture } from "./inPicture";
 import { Panes } from "./panes";
 import { plainBeyond, plainSkyline } from "./plain";
 import { type Lie, lieOf, neighbours, type Piece, ragged, setBack, setsBack } from "./ragged";
 import { Rest } from "./rest";
 import { layRooms } from "./roomLight";
 import { Dress, rubbleMaterial, type Stuff } from "./rubble";
-import { big } from "./shadows";
+import { big, drawnFor } from "./shadows";
 import { FAR_CITY } from "./sky";
 import { skyline } from "./skyline";
 import { stands } from "./stands";
@@ -195,6 +195,9 @@ interface BuildingMeshes {
 	slotOf: Int32Array;
 	first: number;
 	box: THREE.Box3;
+	/** The box round all its blocks as they stand, hanging out of true or not; and whether any is on its way down, out of it. */
+	round: THREE.Box3;
+	falls: boolean;
 	/** What's on the outside of it that hides what's behind it (`OutsideDef.hides`), and the box round it and those. */
 	hiding: Fitting[];
 	reach: THREE.Box3;
@@ -324,6 +327,9 @@ const inStreet = (s: Readonly<StructureDef>, c: Readonly<ChunkDef>) => s.open ==
 /** As far as anything in the block can lie in the shade of anything else in it (metres, along the way the sun comes). */
 const SUN_REACH = 70;
 
+/** How far out of its place a block can hang before it comes down (metres: see `CityView.drawChunk`). */
+const HANGS = 0.6;
+
 /** Chunks this close to the line from the camera to a fighter are cut away (metres). */
 const CUT_RADIUS = 2.3;
 /** How fast a chunk shrinks away or comes back (1/s). */
@@ -425,7 +431,7 @@ export class CityView {
 		private destruction: Destruction,
 		private readonly terrain: Terrain | null = null,
 		private readonly walls: WallDents | null = null,
-		picture?: InPicture,
+		private readonly picture: InPicture = new InPicture(),
 	) {
 		this.group.name = "city";
 		if (walls) {
@@ -626,6 +632,13 @@ export class CityView {
 					structure.center.z + structure.size.z / 2,
 				),
 			);
+			const round = new THREE.Box3();
+			for (const { chunk } of slots) {
+				const { center: c, half: h } = destruction.def(chunk);
+				round.expandByPoint(this.p.set(c.x - h.x, c.y - h.y, c.z - h.z));
+				round.expandByPoint(this.p.set(c.x + h.x, c.y + h.y, c.z + h.z));
+			}
+			round.expandByScalar(HANGS);
 			const hiding = fittings.filter((f) => isOutside(f.def.fitting) && OUTSIDE[f.def.fitting].hides);
 			const reach = box.clone();
 			for (const { def } of hiding) {
@@ -649,6 +662,8 @@ export class CityView {
 				slotOf,
 				first,
 				box,
+				round,
+				falls: false,
 				hiding,
 				reach,
 				cut: new Float32Array(slots.length),
@@ -713,7 +728,10 @@ export class CityView {
 
 	/** What isn't drawn until something breaks, drawn once (at no size) before the first fight: see `GameView.warmUp`. */
 	showExtras(on: boolean): void {
-		for (const { spares } of this.buildings) spares.windows.mesh.count = on ? 1 : spares.windows.top;
+		for (const { solid, windows, spares } of this.buildings) {
+			spares.windows.mesh.count = on ? 1 : spares.windows.top;
+			for (const m of [solid, windows, spares.windows.mesh]) drawnFor(m, true, true);
+		}
 		this.ground?.showExtras(on);
 		this.wallView?.showExtras(on);
 	}
@@ -1510,6 +1528,7 @@ export class CityView {
 				this.relay(b);
 				this.hang(b);
 			}
+			b.falls = false;
 			for (const slot of b.slots) {
 				const state = d.state(slot.chunk);
 				if (state === INTACT) {
@@ -1525,6 +1544,7 @@ export class CityView {
 				if (d.joined(i)) {
 					if (away) this.dusty("away", b, slot);
 					this.falling[i] = 1;
+					b.falls = true;
 					this.fall(b, slot, alpha);
 					continue;
 				}
@@ -1551,6 +1571,7 @@ export class CityView {
 			}
 			this.mend(b, alpha);
 			this.cutAway(b, camera, fighters, dt);
+			this.look(b);
 		}
 		this.already = false;
 		for (const [shape, mesh] of this.rubble.entries()) {
@@ -1562,6 +1583,18 @@ export class CityView {
 			mesh.instanceMatrix.needsUpdate = true;
 			if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true;
 		}
+	}
+
+	/**
+	 * Draw a building only if it can be in the picture, or its shadow can. (All of it, while any of it's coming down:
+	 * that can land anywhere.)
+	 */
+	private look(b: BuildingMeshes): void {
+		const seen = b.falls || this.picture.seesBox(b.round);
+		const shade = seen || this.picture.seesBox(b.round, true);
+		drawnFor(b.solid, seen, shade);
+		drawnFor(b.windows, seen, shade);
+		drawnFor(b.spares.windows.mesh, seen, shade);
 	}
 
 	/**

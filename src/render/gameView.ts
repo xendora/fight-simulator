@@ -1611,7 +1611,7 @@ export class GameView {
 			this.arena?.remove(this.props.group);
 			disposeTree(this.props.group);
 		}
-		this.props = sim.props ? new PropView(sim.props) : null;
+		this.props = sim.props ? new PropView(sim.props, this.picture) : null;
 		this.props?.lamps(this.weather.lamps);
 		if (this.props) {
 			this.props.smoking = this.effects.wisps;
