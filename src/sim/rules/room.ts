@@ -5,7 +5,7 @@
 
 import { bodyScale } from "../../content/fighters";
 import { CUT } from "../../content/power";
-import { CARRY, ON_FIGHTER } from "../../content/props";
+import { CARRY, ON_FIGHTER, PROP_SPECS } from "../../content/props";
 import * as maths from "../../maths";
 import { centreOffset, type FighterState } from "../fighter";
 import { RAPIER } from "../physics";
@@ -42,6 +42,8 @@ export function offFighters(sim: Works): void {
 	const at = sim.probe;
 	const side = sim.wayOff;
 	for (let i = 0; i < props.count; i++) {
+		// (What falls faster has less time to be clear of them.)
+		const quick = Math.sqrt(PROP_SPECS[props.kind(i)].falls ?? 1);
 		// (Or it has given way already, and come to rest on them: sent into something that stopped it, say.)
 		const again = props.parted(i) && props.still(i, ON_FIGHTER.still);
 		// (Or it was turned aside, and they've gone in under it since: a van, on its way down onto the two of them.)
@@ -61,7 +63,8 @@ export function offFighters(sim: Works): void {
 			const dz = p.z - f.pos.z;
 			if (maths.hypot(dx, dz) > reach + r || Math.abs(p.y - f.pos.y - height / 2) > reach + height) continue;
 			// (What it falls in the next tick or two counts as there already: it's caught before it's deep.)
-			if (falling < 0) falling = Math.max(0, -props.velocity(i).y) * DT * 2;
+			const drop = Math.max(0, -props.velocity(i).y);
+			if (falling < 0) falling = drop * DT * 2 * quick;
 			at.x = f.pos.x;
 			at.z = f.pos.z;
 			// Bearing on the top of their head...
@@ -73,7 +76,7 @@ export function offFighters(sim: Works): void {
 				if (props.distanceTo(i, at) < r - ON_FIGHTER.depth) touching = true;
 			}
 			// ...or coming down on them where they lie: across their legs, say, and nowhere near the middle of them.
-			const down = falling > ON_FIGHTER.falling * DT * 2;
+			const down = drop > ON_FIGHTER.falling;
 			if (!touching && down) touching = fromLying(sim, i, f) < ON_FIGHTER.lying + falling;
 			if (!touching) continue;
 			on = true;
@@ -102,9 +105,9 @@ export function offFighters(sim: Works): void {
 			most = room;
 			way.x = side.x;
 			way.z = side.z;
-			fast = far / ON_FIGHTER.within;
+			fast = (far / ON_FIGHTER.within) * quick;
 		}
-		if (!again || most > ON_FIGHTER.room) props.giveWay(i, way.x, way.z, fast, ON_FIGHTER.up);
+		if (!again || most > ON_FIGHTER.room) props.giveWay(i, way.x, way.z, fast, ON_FIGHTER.up * quick);
 	}
 }
 

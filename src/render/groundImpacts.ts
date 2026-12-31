@@ -367,7 +367,8 @@ export function groundImpacts(
 				y = e.point.y;
 				if (!street(e.point.y)) break;
 				const s = e.strength;
-				if (s >= M.prop.dig) dig(e.point.x, e.point.z, 0.45 + 0.6 * s, 0.03 + 0.1 * s, 0.3, 0, 0, 0.2 + 0.45 * s);
+				// (Only something as heavy as a car lands as hard as that: and it goes in by its weight.)
+				if (s >= M.prop.dig) dig(e.point.x, e.point.z, 0.45 + 0.8 * s, 0.03 + 0.16 * s * s, 0.3, 0, 0, 0.2 + 0.6 * s);
 				else crack(e.point.x, e.point.z, range(M.prop.size, s / M.prop.dig));
 				break;
 			}

@@ -69,6 +69,12 @@ export interface PropSpec {
 	round?: boolean;
 	/** How well it grips the road (tyres and smooth undersides slide). */
 	friction: number;
+	/**
+	 * It falls this many times as fast as other loose things do. (A crate's fall is a real one, but nobody else's is:
+	 * the two of them come down at three times that. Falling as a crate does, a car hung in the air beside them like a
+	 * balloon.) Bearing down on the street so much harder, it'd stop short, so its `friction` is all there is to hold it.
+	 */
+	falls?: number;
 	/** Thrown at a fighter it leaves them dazed for this many ticks (and on their feet), not knocked back. */
 	stuns?: number;
 	/**
@@ -108,8 +114,9 @@ export const PROP_SPECS: Readonly<Record<PropKind, PropSpec>> = {
 		// (Its floor's two rails, between the wheels.)
 		palms: { under: 0.54, apart: 0.42 },
 		swing: { how: "down", damage: 3.5 },
-		throwSpeed: 11,
-		friction: 0.45,
+		throwSpeed: 15,
+		friction: 0.25,
+		falls: 2.3,
 		explodes: { fuse: 50, radius: 5.5, damage: 2.5 },
 	}),
 	van: spec({
@@ -124,8 +131,9 @@ export const PROP_SPECS: Readonly<Record<PropKind, PropSpec>> = {
 		lift: "strong",
 		palms: { under: 0.75, apart: 0.4 },
 		swing: { how: "down", damage: 4 },
-		throwSpeed: 9,
-		friction: 0.45,
+		throwSpeed: 13,
+		friction: 0.25,
+		falls: 2.3,
 		explodes: { fuse: 50, radius: 6.5, damage: 3 },
 	}),
 	// (Posts and hydrants give way to any body flung into them: nothing thin stops a flying fighter dead. Snapped off,
@@ -529,24 +537,28 @@ export const THROW = {
 	/** It hits once it's this near their body (metres): touching. */
 	touch: 0.01,
 	/**
-	 * What it does after, by its weight against theirs: someone standing up to one counts as `stand` kg
-	 * (`braced` times that behind a guard). Something weightless would spring back off them with `bounce` of its
-	 * speed and a `hop` (m/s); something endlessly heavy would go on with `roll` of it. So a crate comes back (`aside`
+	 * What it does after, by the square of its weight against theirs (`weighs`): someone standing up to one counts as
+	 * `stand` kg (`braced` times that behind a guard). Something weightless would spring back off them with `bounce` of
+	 * its speed and a `hop` (m/s); something endlessly heavy would go on with `roll` of it. So a crate comes back (`aside`
 	 * radians off the way it came, clear of whoever threw it coming in after it), a barrier stops dead, and a car
-	 * rolls on after them, turning over at `spin` of what it was. They're sent off
+	 * goes on through them with four fifths of its speed, turning over at `spin` of what it was at the least. (By weight
+	 * alone, a car of 1300 kg was all but stopped by one person.) They're sent off
 	 * ahead of it: at `off` times its speed, and `up` (m/s), by the same weight, and never more slowly than `least`.
-	 * (Up more than off: a car leaves them in the air long enough to be met on the way down.)
+	 * Behind a guard they're driven back at `shove` (m/s, by the same again).
 	 */
-	stand: 800,
+	stand: 400,
 	braced: 4,
 	bounce: 0.25,
 	aside: 0.9,
-	roll: 0.7,
+	roll: 0.9,
 	hop: 2.5,
 	spin: 0.4,
-	off: 1,
-	up: [5, 11] as const,
+	off: 1.25,
+	up: [5, 9] as const,
 	least: 6,
+	shove: [3, 12] as const,
+	/** Both are held on the contact for so many ticks, by the same weight. */
+	held: [7, 11] as const,
 	/**
 	 * A bystander is held by the neck, in one hand: the hand is this far ahead of the fighter and this
 	 * high (metres, for a fighter of standard size), and `at` is how far up a bystander their neck is.
@@ -720,7 +732,39 @@ export const LANDS = {
 	/** Thrown, it's worn by this much itself, by the hardest there is (units of X): in time it's broken. */
 	wear: 1,
 	/** ...and does this to any other thing it hits, if it's a car (units of X: see `against`). */
-	things: 2.8,
+	things: 3.4,
+} as const;
+
+/**
+ * What a car's weight does, once it's thrown, to what it meets (see `ploughs` and `bores` in rules/thrown.ts): anything
+ * of `mass` kg or more. The physics alone had it stopped dead by a lamp post, slide off over a parked car's roof without
+ * moving it, and bounce off the front of a building.
+ */
+export const PLOUGH = {
+	mass: 1000,
+	/** What breaks, and is this many times lighter, only takes its own share of the car's speed off it: it's gone through. */
+	over: 3,
+	/**
+	 * What doesn't break goes along with it, both at the speed their two weights leave them (the car that's hit, half);
+	 * and is slewed round by where it was caught (`slews`, a share of all it could be).
+	 */
+	slews: 0.45,
+	/**
+	 * Into a building, it takes out what's in the way of its nose, `ahead` ticks before it gets there, and this much more
+	 * all round than it is itself (metres). Each chunk takes off its speed as if so many kg of it went along (`chunk`);
+	 * and it breaks them, and they fly, as if it was going `throws` times as fast.
+	 */
+	ahead: 3,
+	hole: 0.05,
+	chunk: 45,
+	throws: 1.5,
+	/**
+	 * Whoever it has hit is carried along on the front of it, off their feet, for as long as it's going this fast (m/s)
+	 * and would be on them within so many ticks: a little (`before`) faster than it goes itself.
+	 */
+	carries: { from: 3, within: 8, before: 1.08 },
+	/** Somebody's caught between it and another thing with no more than this to spare either side of them (metres). */
+	pinned: 0.3,
 } as const;
 
 /** What something of this kind does to another it's thrown into (units of X), by its weight: a car sets a petrol pump off, a crate doesn't snap a post. */

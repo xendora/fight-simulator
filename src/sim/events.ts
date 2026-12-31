@@ -280,6 +280,8 @@ export type SimEvent =
 			damage: number;
 			broke: boolean;
 			by: 0 | 1 | null;
+			/** With all of a thrown car's weight behind it: it's what the car went into, or the car as it bowled somebody over (see PLOUGH). */
+			ram?: true;
 	  }
 	/** Picked a prop up, or threw it (`kicked`: where it lay, see PUNT). */
 	| { type: "propLift"; tick: number; who: 0 | 1; prop: number }

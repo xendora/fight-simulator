@@ -113,6 +113,7 @@ export function blastProps(
 		if (d > radius || Math.abs(p.y - point.y) > 3) continue;
 		const falloff = 1 - 0.5 * (d / radius);
 		const m = props.mass(i);
+		const quick = Math.sqrt(PROP_SPECS[props.kind(i)].falls ?? 1);
 		const nx = d > 1e-3 ? dx / d : 0;
 		const nz = d > 1e-3 ? dz / d : 0;
 		if (props.isSet(i)) {
@@ -129,7 +130,8 @@ export function blastProps(
 		const hit = props.hit(
 			i,
 			{ x: p.x - nx * 0.3, y: p.y - 0.2, z: p.z - nz * 0.3 },
-			{ x: nx * m * out * falloff, y: m * up * falloff, z: nz * m * out * falloff },
+			// (As high whatever it falls at.)
+			{ x: nx * m * out * falloff, y: m * up * falloff * quick, z: nz * m * out * falloff },
 			damage * falloff,
 		);
 		propWasHit(sim, i, p, Math.min(1, 0.3 + 0.7 * falloff), hit, by);
@@ -145,6 +147,7 @@ export function propWasHit(
 	hit: { damage: number; broke: boolean },
 	by: 0 | 1 | null,
 	fuse = PROP_SPECS[(sim.props as Props).kind(i)].explodes?.fuse,
+	ram = false,
 ): void {
 	sim.events.push({
 		type: "propHit",
@@ -155,6 +158,7 @@ export function propWasHit(
 		damage: hit.damage,
 		broke: hit.broke,
 		by,
+		...(ram ? { ram } : {}),
 	});
 	// (Whatever comes of its breaking is theirs too: see `explosions`.)
 	if (hit.broke) sim.props?.blame(i, by);

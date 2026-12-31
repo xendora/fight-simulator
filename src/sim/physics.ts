@@ -19,10 +19,12 @@ export const DRAG = 0.2;
 
 /**
  * How fast up (m/s) something loose has to leave, going along at `speed`, to have risen `up` metres by the time it has
- * gone `far` (metres), or as near that as it is after `most` seconds. Worked out as the physics steps it, not as a smooth
+ * gone `far` (metres), or as near that as it is after `most` seconds (falling `falling` times as fast as most things: see
+ * `PropSpec.falls`). Worked out as the physics steps it, not as a smooth
  * curve: slowed a little each tick, and the fall in a tick taken in four parts.
  */
-export function lob(far: number, up: number, speed: number, most: number): number {
+export function lob(far: number, up: number, speed: number, most: number, falling = 1): number {
+	const g = WORLD_GRAVITY * falling;
 	const keeps = 1 / (1 + DT * DRAG);
 	// How far it goes, and what gravity gives it, for each m/s it left with.
 	let along = 0;
@@ -31,9 +33,9 @@ export function lob(far: number, up: number, speed: number, most: number): numbe
 	let fell = 0;
 	for (let t = 0; t < most && along * speed < far; t += DT) {
 		along += left * DT;
-		fell += (falls + 0.625 * WORLD_GRAVITY * DT) * DT;
+		fell += (falls + 0.625 * g * DT) * DT;
 		left *= keeps;
-		falls = (falls + WORLD_GRAVITY * DT) * keeps;
+		falls = (falls + g * DT) * keeps;
 	}
 	return (up - fell) / Math.max(along, 0.15);
 }

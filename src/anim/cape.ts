@@ -346,6 +346,9 @@ class Pairs {
 	}
 }
 
+/** How far out of anything solid its way out of things is (metres). */
+const OUT_BY = 0.01;
+
 /** Its top edge's points don't move of themselves: they go where the shoulders do. */
 const PINNED = CAPE_COLS * 3;
 /** Where the points of its hem start. */
@@ -462,6 +465,7 @@ export class Cape {
 		this.open.x = (inp.left.x + inp.right.x) / 2;
 		this.open.y = (inp.left.y + inp.right.y) / 2;
 		this.open.z = (inp.left.z + inp.right.z) / 2;
+		if (keepOut) this.wayOut(inp, keepOut);
 		const steps = dt > 0 ? Math.min(MOST_STEPS, Math.max(1, Math.ceil(dt / STEP - 0.01))) : 0;
 		const h = steps > 0 ? Math.min(STEP, dt / steps) : 0;
 		if (dt > 0) {
@@ -504,6 +508,31 @@ export class Cape {
 		this.handWas.x = this.held.x;
 		this.handWas.y = this.held.y;
 		this.handWas.z = this.held.z;
+	}
+
+	/**
+	 * Swung up into the edge of a floor, their shoulders can be in it, if only just: then the way out's by the nearest place
+	 * to them that isn't, or by the first of their waist and their hips that has one. (All of the cape was put in there with them.)
+	 */
+	private wayOut(inp: Readonly<CapeInputs>, keepOut: KeepOut): void {
+		const { open, p, push } = this;
+		if (!keepOut(open, 0, push)) return;
+		for (const from of [open, inp.waist, inp.hips]) {
+			p.x = from.x;
+			p.y = from.y;
+			p.z = from.z;
+			for (let n = 0; n < 4; n++) {
+				if (!keepOut(p, OUT_BY, push)) {
+					open.x = p.x;
+					open.y = p.y;
+					open.z = p.z;
+					return;
+				}
+				p.x += push.x * 1.01;
+				p.y += push.y * 1.01;
+				p.z += push.z * 1.01;
+			}
+		}
 	}
 
 	/** Its hem in their hand, bunched up in it: `at` is how much of the way that has come since the last frame (0 to 1). */

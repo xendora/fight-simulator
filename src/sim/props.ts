@@ -1,5 +1,5 @@
 import { CUT } from "../content/power";
-import { CATCH, PROP_SPECS, type PropDef, type PropSpec, PUNT, SHIELD, THROW } from "../content/props";
+import { CATCH, PLOUGH, PROP_SPECS, type PropDef, type PropSpec, PUNT, SHIELD, THROW } from "../content/props";
 import { carriedAs, isPost, type Quat, SWUNG } from "../content/swings";
 import { WRECK } from "../content/wreck";
 import * as maths from "../maths";
@@ -181,12 +181,12 @@ export class Props {
 			.setRotation({ x: 0, y: maths.sin(def.yaw / 2), z: 0, w: maths.cos(def.yaw / 2) })
 			.setLinearDamping(DRAG)
 			.setAngularDamping(0.4)
+			.setGravityScale(spec.falls ?? 1)
 			.setCanSleep(true);
 		const body = this.world.createRigidBody(desc);
 		const collider = this.world.createCollider(
-			RAPIER.ColliderDesc.cuboid(spec.half.x, spec.half.y, spec.half.z)
+			gripped(RAPIER.ColliderDesc.cuboid(spec.half.x, spec.half.y, spec.half.z), spec)
 				.setMass(spec.mass)
-				.setFriction(spec.friction)
 				.setRestitution(0.1),
 			body,
 		);
@@ -777,6 +777,7 @@ export class Props {
 				.setRotation(r)
 				.setLinearDamping(CUT.damping)
 				.setAngularDamping(CUT.damping)
+				.setGravityScale(p.spec.falls ?? 1)
 				.setCanSleep(true),
 		);
 		other.collider = this.halfCollider(other, p.spare);
@@ -810,9 +811,8 @@ export class Props {
 			(points && points.length >= 12 ? RAPIER.ColliderDesc.convexHull(points) : null) ??
 			RAPIER.ColliderDesc.cuboid(h.x, h.y, h.z);
 		const collider = this.world.createCollider(
-			shape
+			gripped(shape, p.spec)
 				.setMass(p.spec.mass / 2)
-				.setFriction(p.spec.friction)
 				.setRestitution(0.1)
 				.setCollisionGroups(CLEAR_OF_FIGHTERS),
 			p.body as InstanceType<typeof RAPIER.RigidBody>,
@@ -1147,6 +1147,54 @@ export class Props {
 		b.setAngvel({ x: w.x, y: turn, z: w.z }, true);
 	}
 
+	/** Thrown, and as heavy as a car: what it meets doesn't stop it (see PLOUGH). By whom, or -1. */
+	ploughing(i: number): number {
+		const p = this.list[i] as Prop;
+		return p.spec.mass >= PLOUGH.mass && !p.stopped && p.heldBy < 0 && p.body?.isDynamic() ? p.threw : -1;
+	}
+
+	/** Slowed along the ground to a share of what it's going at. */
+	slowed(i: number, share: number): void {
+		const b = (this.list[i] as Prop).body;
+		if (!b?.isDynamic()) return;
+		const v = b.linvel();
+		b.setLinvel({ x: v.x * share, y: v.y, z: v.z * share }, true);
+	}
+
+	/** On its way as the physics step found it, whatever that step did to it, but for this share of its speed along the ground. */
+	carriesOn(i: number, share: number): void {
+		const o = i * 3;
+		const b = (this.list[i] as Prop).body;
+		if (Number.isNaN(this.going[o]) || !b?.isDynamic()) return;
+		// (Knocked over the top of nothing: it goes no higher for it.)
+		const y = Math.min(b.linvel().y, Math.max(0, this.going[o + 1] as number));
+		b.setLinvel({ x: (this.going[o] as number) * share, y, z: (this.going[o + 2] as number) * share }, true);
+	}
+
+	/** There, loose, and in nobody's hands: something running into it can take it along. */
+	pushed(i: number): boolean {
+		const p = this.list[i] as Prop;
+		return p.heldBy < 0 && !p.stopped && Boolean(p.body?.isDynamic());
+	}
+
+	/** Slewed round where it is (radians a second about up, over what it's turning at). */
+	slew(i: number, by: number): void {
+		const b = (this.list[i] as Prop).body;
+		if (!b?.isDynamic()) return;
+		const w = b.angvel();
+		b.setAngvel({ x: w.x, y: w.y + by, z: w.z }, true);
+	}
+
+	/** How fast it was going along the ground as the physics step began (x, z). */
+	wentWay(i: number, out: Vec3): Vec3 {
+		const o = i * 3;
+		const loose = !Number.isNaN(this.going[o]);
+		out.x = loose ? (this.going[o] as number) : 0;
+		out.y = 0;
+		out.z = loose ? (this.going[o + 2] as number) : 0;
+		return out;
+	}
+
 	/** How fast it's turning over (radians a second about each axis of the world). */
 	spin(i: number): Vec3 {
 		const w = (this.list[i] as Prop).body?.angvel();
@@ -1155,10 +1203,11 @@ export class Props {
 
 	/**
 	 * It has hit someone, this long after the start of the tick (seconds): put where it touches them. It's harmless
-	 * from now. It's held there until this tick, as they are, and then goes on at `vel`, still turning over a little.
+	 * from now. It's held there until this tick, as they are, and then goes on at `vel`, still turning over at that share
+	 * (`left`) of what it was.
 	 * (A bystander goes straight back to the street: see `returnPeople`.)
 	 */
-	struck(i: number, on: number, vel: Vec3, until: number): void {
+	struck(i: number, on: number, vel: Vec3, until: number, left: number = THROW.spin): void {
 		const p = this.list[i] as Prop;
 		p.thrownBy = -1;
 		if (!p.body) return;
@@ -1174,7 +1223,6 @@ export class Props {
 			p.body.setLinvel(vel, true);
 			return;
 		}
-		const left = THROW.spin;
 		p.stopped = { until, vel, spin: { x: w.x * left, y: w.y * left, z: w.z * left } };
 		p.body.setBodyType(RAPIER.RigidBodyType.Fixed, true);
 	}
@@ -1351,7 +1399,8 @@ export class Props {
 		if (!p.body) return;
 		if (p.spec.breaks === "wreck") {
 			if (!p.body.isDynamic()) p.body.setBodyType(RAPIER.RigidBodyType.Dynamic, true);
-			p.body.applyImpulse({ x: 0, y: p.spec.mass * 5.5, z: 0 }, true);
+			// (As high whatever it falls at.)
+			p.body.applyImpulse({ x: 0, y: p.spec.mass * 5.5 * Math.sqrt(p.spec.falls ?? 1), z: 0 }, true);
 			p.body.applyTorqueImpulse({ x: p.spec.mass * 1.2, y: 0, z: p.spec.mass * 0.6 }, true);
 			return;
 		}
@@ -1439,7 +1488,7 @@ export class Props {
 		if (Number.isNaN(this.going[o]) || !b?.isDynamic()) return 0;
 		const v = b.linvel();
 		way.x = v.x - (this.going[o] as number);
-		way.y = v.y - (this.going[o + 1] as number) - WORLD_GRAVITY * DT;
+		way.y = v.y - (this.going[o + 1] as number) - WORLD_GRAVITY * ((this.list[i] as Prop).spec.falls ?? 1) * DT;
 		way.z = v.z - (this.going[o + 2] as number);
 		const lost = maths.hypot(way.x, way.y, way.z);
 		if (lost < 1e-3) return 0;
@@ -1524,6 +1573,12 @@ const TIED_DOWN = 1.6;
  * down much (m/s).
  */
 const DRAGS = { from: 1.5, near: 0.07, level: 1.5 };
+
+/** A collider with the grip its kind has. (What falls faster than the rest slides on what's its own: see `PropSpec.falls`.) */
+function gripped(shape: InstanceType<typeof RAPIER.ColliderDesc>, spec: PropSpec) {
+	shape.setFriction(spec.friction);
+	return spec.falls ? shape.setFrictionCombineRule(RAPIER.CoefficientCombineRule.Min) : shape;
+}
 
 /** A prop that isn't anywhere, and that nothing has been done to. */
 const EMPTY = {
