@@ -47,6 +47,21 @@ export function big<T extends THREE.Object3D>(o: T): T {
 	return o;
 }
 
+/**
+ * Draw something `big` only for what can be in this frame's picture: itself (`seen`), or no more than the shadow it
+ * throws (`shade`), or nothing at all. (By its layers, so there's nothing to build for it.)
+ */
+export function drawnFor(o: THREE.Object3D, seen: boolean, shade: boolean): void {
+	o.visible = seen || shade;
+	if (seen) {
+		o.layers.enable(0);
+		o.layers.disable(UNSEEN);
+	} else {
+		o.layers.disable(0);
+		o.layers.enable(UNSEEN);
+	}
+}
+
 /** What the plain shapes are drawn in (only ever into the sun's map). */
 const PLAIN = new THREE.MeshBasicMaterial();
 

@@ -219,7 +219,8 @@ test("the title screen leads into a match of rounds", async ({ page }) => {
 	await page.goto(TITLE);
 	await page.waitForFunction(() => window.__fight?.ready === true);
 	// The title, over a fight the AI is having with itself.
-	await expect(page.locator("#menu").getByRole("heading", { name: /FIGHT/ })).toBeVisible();
+	await expect(page.locator("#menu").getByRole("heading", { name: "CAPEBRAWL" })).toBeVisible();
+	await expect(page).toHaveTitle(/^Capebrawl/);
 	expect(await page.evaluate(() => window.__fight?.app.mode)).toBe("attract");
 	await page.getByRole("button", { name: "Fight", exact: true }).click();
 	// Choose Basalt (his card: with three heroes there's a row of whom to fight too), and an easy opponent.

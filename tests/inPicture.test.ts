@@ -98,6 +98,48 @@ describe("what can be in the picture", () => {
 		for (const [what, times] of Object.entries(found)) expect(times, what).toBeGreaterThan(2000);
 	});
 
+	it("has all of a box, and of its shadow, that is, and few that are well out of it", () => {
+		const rnd = chances(11);
+		const picture = new InPicture();
+		const [p, ball] = [new THREE.Vector3(), new THREE.Sphere()];
+		const found = { box: 0, shadow: 0, out: 0, kept: 0 };
+		for (const [k, camera] of cameras(rnd, 60).entries()) {
+			const sun = suns[k % suns.length] as THREE.Vector3;
+			picture.by(camera, sun);
+			const taken = [...shaken(camera)];
+			const seen = () => taken.some((f) => f.containsPoint(p));
+			for (let n = 0; n < 300; n++) {
+				// As big as a building is, a long low one or a tower, or as small as a crate.
+				const most = n % 3 ? 7 : 0.5;
+				const half = new THREE.Vector3(rnd(0.2, most), rnd(0.2, most), rnd(0.2, most));
+				const middle = new THREE.Vector3(rnd(-30, 30), half.y + rnd(-0.6, 1), rnd(-30, 30));
+				const box = new THREE.Box3(middle.clone().sub(half), middle.clone().add(half));
+				p.set(rnd(-1, 1), rnd(-1, 1), rnd(-1, 1)).multiply(half).add(middle);
+				if (seen()) {
+					found.box++;
+					expect(picture.seesBox(box), `${middle.toArray()}`).toBe(true);
+				}
+				p.addScaledVector(sun, -(rnd(0, 1) * Math.max(0, p.y + DEEPEST)) / sun.y);
+				if (seen()) {
+					found.shadow++;
+					expect(picture.seesBox(box, true), `the shadow of ${middle.toArray()}`).toBe(true);
+				}
+				// (A box is a closer fit than the ball round it.)
+				box.getBoundingSphere(ball);
+				const { x, y, z } = ball.center;
+				if (!picture.sees(x, y, z, ball.radius)) expect(picture.seesBox(box)).toBe(false);
+				ball.radius *= 1.1;
+				if (taken.some((f) => f.intersectsSphere(ball))) continue;
+				found.out++;
+				if (picture.seesBox(box)) found.kept++;
+			}
+		}
+		expect(found.box).toBeGreaterThan(1000);
+		expect(found.shadow).toBeGreaterThan(1000);
+		expect(found.out).toBeGreaterThan(1000);
+		expect(found.kept / found.out).toBeLessThan(0.05);
+	});
+
 	it("has the end of a low sun's shadow, though what throws it is metres away, and the end's down in a hole", () => {
 		const rnd = chances(5);
 		const picture = new InPicture();
@@ -160,8 +202,11 @@ describe("what can be in the picture", () => {
 		expect(picture.sees(0, 0, -9000, 0.1)).toBe(true);
 		expect(picture.ground(out, 3, 2, -3, 0)).toBe(true);
 		expect([...out]).toEqual([1, 1, 1, 1, 1, 1, 0, 0, 0]);
+		const behind = new THREE.Box3(new THREE.Vector3(-1, 0, 9000), new THREE.Vector3(1, 2, 9002));
+		expect(picture.seesBox(behind)).toBe(false);
 		picture.by(null);
 		expect(picture.sees(0, 0, 9000, 0.1)).toBe(true);
+		expect(picture.seesBox(behind)).toBe(true);
 	});
 
 	it("says how much of its height a metre takes, by how far off that is and how wide it's taken", () => {

@@ -1,4 +1,4 @@
-# Fight Simulator
+# Capebrawl
 
 A superhero fighting game that runs in the browser: you against the AI, one on one, in a city block you can smash each other through. Every model, animation, effect and sound is generated in code, so there are no asset files.
 

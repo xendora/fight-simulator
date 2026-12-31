@@ -1800,7 +1800,7 @@ export class Menu {
 				const learned = readSetting(browserStore(), "fight.learned") === "1";
 				const learn = btn("Learn to fight", "lesson", { first: !learned });
 				const ways = this.waysRound();
-				return `<div class="menu-title"><h1>FIGHT<br><span>SIMULATOR</span></h1>
+				return `<div class="menu-title"><h1>CAPE<span>BRAWL</span></h1>
 					${this.titleNote ? `<p class="menu-hint warn" role="alert">${this.titleNote}</p>` : ""}
 					${keeper ? titleGreeting(keeper) : ""}
 					<nav>${learned ? "" : learn}${
