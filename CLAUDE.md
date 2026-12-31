@@ -1,4 +1,4 @@
-# Fight simulator
+# Capebrawl
 
 A browser superhero fighting game, human vs AI. Three.js (WebGPU with a WebGL2 fallback) and Rapier physics, TypeScript, Vite. Every model, animation, effect and sound is generated in code.
 

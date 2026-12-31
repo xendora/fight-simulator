@@ -97,5 +97,5 @@ export function shareLine(
 		? `won in ${Math.floor(r.seconds / 60)}:${String(Math.floor(r.seconds % 60)).padStart(2, "0")}`
 		: "lost";
 	const rank = r.rank ? ` · ${r.rank}` : "";
-	return `Fight Simulator · Day ${d.number} · ${heroName} vs ${d.opponent.name} (${d.twist.name}) · ${r.score.toLocaleString("en")}${rank} · ${how}`;
+	return `Capebrawl · Day ${d.number} · ${heroName} vs ${d.opponent.name} (${d.twist.name}) · ${r.score.toLocaleString("en")}${rank} · ${how}`;
 }

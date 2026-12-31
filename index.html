@@ -3,8 +3,33 @@
 	<head>
 		<meta charset="utf-8" />
 		<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
-		<title>Fight Simulator</title>
-		<meta name="description" content="A superhero fighting game in the browser: smash through a city, one on one against the AI." />
+		<title>Capebrawl: superhero fighting game in your browser</title>
+		<meta name="description" content="Free superhero fighting game in your browser: smash rivals through walls, cars and whole buildings. Play the AI or a friend, with nothing to install." />
+		<meta name="application-name" content="Capebrawl" />
+		<meta name="apple-mobile-web-app-title" content="Capebrawl" />
+		<!-- For search engines, and whatever shows a link to the game. The page can be put at any address as it is, so none is
+		     written here: once it has one of its own, add rel="canonical", og:url and og:image, which want it in full. -->
+		<meta property="og:type" content="website" />
+		<meta property="og:site_name" content="Capebrawl" />
+		<meta property="og:title" content="Capebrawl: superhero fighting game in your browser" />
+		<meta property="og:description" content="Free superhero fighting game in your browser: smash rivals through walls, cars and whole buildings. Play the AI or a friend, with nothing to install." />
+		<meta name="twitter:card" content="summary" />
+		<script type="application/ld+json">
+			{
+				"@context": "https://schema.org",
+				"@type": ["VideoGame", "WebApplication"],
+				"name": "Capebrawl",
+				"description": "Free superhero fighting game in your browser: smash rivals through walls, cars and whole buildings. Play the AI or a friend, with nothing to install.",
+				"genre": ["Fighting", "Action", "Superhero"],
+				"applicationCategory": "GameApplication",
+				"gamePlatform": "Web browser",
+				"operatingSystem": "Any",
+				"browserRequirements": "Requires JavaScript and WebGPU or WebGL 2",
+				"playMode": ["SinglePlayer", "MultiPlayer"],
+				"inLanguage": "en",
+				"isAccessibleForFree": true
+			}
+		</script>
 		<meta name="theme-color" content="#0b0d14" />
 		<!-- (Filled in as the game is built: see vite.config.ts.) -->
 		<meta name="game-size" content="0" />
@@ -45,15 +70,7 @@
 				text-indent: 0.22em;
 			}
 			#loading h1 span {
-				display: inline-block;
-				margin-top: 10px;
-				font-family: "Avenir Next Condensed", "Barlow Condensed", "Roboto Condensed", "Arial Narrow", system-ui,
-					sans-serif;
-				font-size: 0.26em;
-				font-weight: 500;
-				letter-spacing: 0.62em;
-				text-indent: 0.62em;
-				color: #9a9c96;
+				color: #c4a15e;
 			}
 			#loading .track {
 				width: min(260px, 60vw);
@@ -133,7 +150,7 @@
 	</head>
 	<body class="look-plain">
 		<div id="loading">
-			<h1>FIGHT<br /><span>SIMULATOR</span></h1>
+			<h1>CAPE<span>BRAWL</span></h1>
 			<div class="track"><div id="loading-bar"></div></div>
 			<p id="loading-doing">Loading</p>
 		</div>

@@ -1936,15 +1936,7 @@ body.look-plain .menu h1 {
 }
 
 body.look-plain .menu h1 span {
-	display: inline-block;
-	margin-top: 10px;
-	padding-top: 12px;
-	border-top: 1px solid var(--line);
-	font-family: var(--text);
-	font-size: 0.26em;
-	font-weight: 500;
-	letter-spacing: 0.62em;
-	color: var(--dim);
+	color: var(--accent);
 }
 
 body.look-plain .menu h2 {
