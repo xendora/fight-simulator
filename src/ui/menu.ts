@@ -55,6 +55,7 @@ import type { ButtonName } from "../sim/input";
 import { blockScreen } from "./blockScreen";
 import { CANT, checkingScreen, fightsScreen, sentScreen, watchedScreen, watchPause } from "./fightsScreen";
 import { frontPage } from "./frontPage";
+import { backInWindow, fillScreen, offersWholeScreen } from "./fullScreen";
 import { moveListHtml } from "./hud";
 import { fingersOff, intoFight } from "./phone";
 import {
@@ -535,6 +536,8 @@ export class Menu {
 		if (screen !== "keys") this.waiting = null;
 		if (screen !== "title") this.titleNote = "";
 		if (this.keeper) paintSoon(this.wantedSoon(screen, this.keeper));
+		// (Into a fight, or on with one: a browser may have let go of the whole screen since, and always has on a new visit.)
+		if (screen === "none" && this.screen !== "none" && this.app.settings.fullscreen) void fillScreen();
 		this.screen = screen;
 		this.namedAt = keysVersion;
 		this.deafUntil = 0;
@@ -1670,6 +1673,7 @@ export class Menu {
 				break;
 			}
 			case "optimise":
+			case "fullscreen":
 			case "flashes":
 			case "tapBlock":
 			case "tapRun":
@@ -1681,6 +1685,7 @@ export class Menu {
 				remember(`fight.${what}`, app.settings[what] ? "on" : "off");
 				if (what === "rumble") this.onRumble?.();
 				if (what === "optimise") this.onQuality?.();
+				if (what === "fullscreen") void (app.settings.fullscreen ? fillScreen() : backInWindow());
 				this.show(this.screen);
 				this.el.querySelector<HTMLButtonElement>(`button[data-do="${what}"]`)?.focus();
 				break;
@@ -1906,12 +1911,12 @@ export class Menu {
 					)}${btn(`City light: ${CHOICE_NAMES[app.settings.light]}`, "light")}${btn(`Brickwork: ${this.chosenBricks ? "on" : "off"}`, "bricks")}${btn(
 						`Camera: ${app.settings.camera === "chase" ? "behind you" : "side on"}`,
 						"camera",
-					)}${
+					)}${offersWholeScreen() ? btn(`Fullscreen: ${app.settings.fullscreen ? "on" : "off"}`, "fullscreen") : ""}${
 						shakes ? btn(`${shakes}: ${app.settings.rumble ? "on" : "off"}`, "rumble") : ""
 					}${btn("Accessibility", "access")}</nav>
 					${this.reloadDue ? `<p class="menu-note" data-said><b>That changes once you're back at the title:</b> it restarts the game, and this fight counts.</p>` : ""}
 					${slider("sound", app.settings.soundVolume)}${slider("music", app.settings.musicVolume)}
-					<p class="menu-note">Graphics on auto finds, in the first few seconds, what this machine can keep up with, and remembers it. Lower settings draw fewer pixels, then plainer shadows; the fight itself is the same. Auto-optimise keeps the picture smooth on any of them: when it's slow to come, the cars' shadows get plainer, then the picture a little less sharp, and it all comes back between fights once there's room for it. Turned off, you get the setting exactly as it is. The city light is the light your matches are fought in, by day, at sundown, at night or in the rain, from the next match on (each opponent on the ladder, in survival and in today's fight has their own). Brickwork lays brick walls brick by brick, to break a brick at a time and leave loose bricks about: it asks more of the machine, and changing it restarts the game. The camera behind you keeps your fighter in view and forward is toward your opponent; side on frames both fighters. Accessibility has how big the words are, camera shake, impact flashes, blocking and running without holding a button, and a line round each fighter.</p>`,
+					<p class="menu-note">Graphics on auto finds, in the first few seconds, what this machine can keep up with, and remembers it. Lower settings draw fewer pixels, then plainer shadows; the fight itself is the same. Auto-optimise keeps the picture smooth on any of them: when it's slow to come, the cars' shadows get plainer, then the picture a little less sharp, and it all comes back between fights once there's room for it. Turned off, you get the setting exactly as it is. The city light is the light your matches are fought in, by day, at sundown, at night or in the rain, from the next match on (each opponent on the ladder, in survival and in today's fight has their own). Brickwork lays brick walls brick by brick, to break a brick at a time and leave loose bricks about: it asks more of the machine, and changing it restarts the game. The camera behind you keeps your fighter in view and forward is toward your opponent; side on frames both fighters. ${offersWholeScreen() ? "Fullscreen gives the game your whole screen, and again at the start of each fight if you've left it. " : ""}Accessibility has how big the words are, camera shake, impact flashes, blocking and running without holding a button, and a line round each fighter.</p>`,
 					`<nav class="row">${btn("Back", "back", { row: "go" })}</nav>`,
 					"narrow",
 				);

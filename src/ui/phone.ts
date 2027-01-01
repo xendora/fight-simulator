@@ -1,4 +1,5 @@
 import { handheld } from "../input/touchScreen";
+import { wholeScreen } from "./fullScreen";
 
 /** What there may be to hold the picture sideways by (`lock`: not everywhere, and only with the whole screen). */
 type Turning = ScreenOrientation & { lock?: (way: "landscape") => Promise<void> };
@@ -8,10 +9,10 @@ type Turning = ScreenOrientation & { lock?: (way: "landscape") => Promise<void> 
  * will only do it for a press of something. Where it can't be had (an iPhone has neither), or it isn't allowed, nothing's
  * said, and nothing's lost by it.
  */
-async function fillScreen(): Promise<void> {
+async function holdSideways(): Promise<void> {
+	if (!(await wholeScreen())) return;
 	try {
-		if (!document.fullscreenElement) await document.documentElement.requestFullscreen?.({ navigationUI: "hide" });
-		if (document.fullscreenElement) await (screen.orientation as Turning | undefined)?.lock?.("landscape");
+		await (screen.orientation as Turning | undefined)?.lock?.("landscape");
 	} catch {
 		// (Not here, then.)
 	}
@@ -33,7 +34,7 @@ let held = false;
 /** A tap has begun a fight (or gone on with one): from here on it's a fight on a phone. */
 export function intoFight(): void {
 	if (!handheld()) return;
-	void fillScreen();
+	void holdSideways();
 	if (held) return;
 	held = true;
 	history.pushState(null, "");
@@ -42,7 +43,8 @@ export function intoFight(): void {
 /**
  * Back, on a phone, is a swipe in from the edge of the screen, which is where the thumbs are: in a fight it's the pause
  * button, and only from a menu does it leave the page, as anywhere. And whoever has left the full screen, by that or by
- * a swipe from the top, hasn't a thumb on anything.
+ * a swipe from the top, hasn't a thumb on anything. (On a computer it's left by Esc, which was meant to pause, and which
+ * the browser may keep to itself: see `fullScreen.ts`.)
  */
 export function onLeaving(pause: () => void): void {
 	window.addEventListener("popstate", () => {
@@ -51,6 +53,6 @@ export function onLeaving(pause: () => void): void {
 		pause();
 	});
 	document.addEventListener("fullscreenchange", () => {
-		if (!document.fullscreenElement && handheld()) pause();
+		if (!document.fullscreenElement) pause();
 	});
 }

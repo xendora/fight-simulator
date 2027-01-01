@@ -581,3 +581,42 @@ test.describe("with nothing but a touch screen", () => {
 		}
 	});
 });
+
+test("fullscreen, once it's on, is had by every fight; left in the middle of one, the fight waits", async ({
+	page,
+}) => {
+	await load(page);
+	const whole = () => page.evaluate(() => document.fullscreenElement !== null);
+	const option = (on: boolean) => page.getByRole("button", { name: `Fullscreen: ${on ? "on" : "off"}` });
+	/** Out of it by the browser's own way, which the page hears of only once it's done. */
+	const leave = () => page.evaluate(() => document.exitFullscreen());
+	await page.getByRole("button", { name: "Options" }).click();
+	expect(await whole()).toBe(false);
+	await option(false).click();
+	await expect(option(true)).toBeFocused();
+	await expect.poll(whole).toBe(true);
+	// On a new visit it has to be asked for again, which the first fight does: and not the title.
+	await load(page);
+	expect(await whole()).toBe(false);
+	await page.getByRole("button", { name: "Training", exact: true }).click();
+	await expect.poll(whole).toBe(true);
+	await expect.poll(() => mode(page)).toBe("training");
+	await expect(menu(page)).toBeHidden();
+	// Left, the fight waits for them, and has the whole screen again when they go on with it.
+	await leave();
+	await expect(menu(page)).toHaveAttribute("data-screen", "pause");
+	await page.getByRole("button", { name: "Resume" }).click();
+	await expect.poll(whole).toBe(true);
+	await expect(menu(page)).toBeHidden();
+	// Turned off, it's back in its window, and stays there.
+	await page.keyboard.press("Escape");
+	await expect(menu(page)).toHaveAttribute("data-screen", "pause");
+	await page.getByRole("button", { name: "Options" }).click();
+	await option(true).click();
+	await expect.poll(whole).toBe(false);
+	await expect(menu(page)).toHaveAttribute("data-screen", "options");
+	await page.getByRole("button", { name: "Back" }).click();
+	await page.getByRole("button", { name: "Resume" }).click();
+	await expect(menu(page)).toBeHidden();
+	expect(await whole()).toBe(false);
+});

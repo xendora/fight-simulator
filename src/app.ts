@@ -213,6 +213,8 @@ export interface DevSettings {
 	quality: QualityChoice;
 	/** Give up what's hardly missed, then some sharpness, while the frames are slow to come (see render/optimiser.ts). */
 	optimise: boolean;
+	/** Fights have the whole of the screen, not only the window (see ui/fullScreen.ts). */
+	fullscreen: boolean;
 	/** The view of a fight: from behind the player ("chase"), or from the side with both fighters framed. */
 	camera: "chase" | "side";
 	/**
@@ -284,6 +286,7 @@ export class App {
 		musicVolume: 1,
 		quality: "auto",
 		optimise: true,
+		fullscreen: false,
 		camera: "chase",
 		brickwork: false,
 		flashes: true,

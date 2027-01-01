@@ -336,6 +336,7 @@ export async function startGame(progress: (done: number, doing: string) => void)
 	loadKeys(readSetting(store, "fight.keys"));
 	loadPad(readSetting(store, "fight.pad"));
 	app.settings.rumble = readSetting(store, "fight.rumble") !== "off";
+	app.settings.fullscreen = readSetting(store, "fight.fullscreen") === "on";
 	// The developer's readouts in training, if asked for.
 	app.settings.showStats = params.has("debug");
 	app.settings.camera = readSetting(store, "fight.camera") === "side" ? "side" : "chase";
