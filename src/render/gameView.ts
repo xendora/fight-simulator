@@ -64,6 +64,7 @@ import { InPicture } from "./inPicture";
 import { JetView } from "./jetView";
 import { type LightName, LOOK, lightNamed, muted } from "./look";
 import { nextFrame } from "./nextFrame";
+import { skipNothing } from "./nothing";
 import { carsIn } from "./oneTake";
 import { NOTHING_SAVED, type Saving } from "./optimiser";
 import { PhysicsDebugView } from "./physicsDebugView";
@@ -420,6 +421,7 @@ export class GameView {
 			forceWebGL: options.forceWebGL ?? false,
 		});
 		shortShadows(renderer);
+		skipNothing(renderer);
 		renderer.shadowMap.enabled = true;
 		renderer.toneMapping = THREE.ACESFilmicToneMapping;
 		renderer.toneMappingExposure = lk.exposure;

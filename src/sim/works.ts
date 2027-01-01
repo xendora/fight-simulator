@@ -45,7 +45,7 @@ import { actGrab, breakOut, decideGrab, landThrow, resolveGrabs } from "./grab";
 import { Jets } from "./jets";
 import { hauledIn, resolveLash } from "./lash";
 import { Openings } from "./openings";
-import { initPhysics, RAPIER, tiltXQuat, WORLD_GRAVITY } from "./physics";
+import { initPhysics, RAPIER, stepWorld, tiltXQuat, WORLD_GRAVITY } from "./physics";
 import { landPounce, resolvePounce } from "./pounce";
 import { FIGHTER_GROUPS, type PropBox, Props } from "./props";
 import { Rng } from "./rng";
@@ -111,6 +111,8 @@ function windowSpots(structures: readonly StructureDef[]): WindowSpot[] {
 	return spots;
 }
 
+/** How far out the ground goes on, from the middle of the block (as far as there are streets to be seen), and how thick it is (m). */
+const BEYOND = { far: 200, thick: 4 };
 const MOVE_CODES = Object.keys(MOVES) as MoveId[];
 const ACTION_CODES: ActionKind[] = [
 	"free",
@@ -198,6 +200,8 @@ export class Works {
 	/** The parked car there's somebody in, who'll have had enough of this before long (null: there isn't one). */
 	readonly getaway: Getaway | null = null;
 	readonly crowdBoxes: PropBox[] = [];
+	/** The cosine and the sine of how far round each of those is turned. */
+	readonly crowdTurns: number[] = [];
 	readonly burningAt: Readonly<Vec3>[] = [];
 	/** What a blast has left burning. */
 	readonly fires: Fires;
@@ -312,6 +316,20 @@ export class Works {
 				this.wallTop = Math.min(this.wallTop ?? Number.POSITIVE_INFINITY, block.center.y + block.half.y);
 		}
 
+		// The ground goes on outside the walls: what's sent over them comes down there, and lies still. (With nothing there,
+		// it fell for good, over a kilometre in a fight, and the physics had it to work out all the while.)
+		const { halfSize } = this.arena;
+		const wide = (BEYOND.far - halfSize) / 2;
+		for (const [x, z, halfX, halfZ] of [
+			[halfSize + wide, 0, wide, BEYOND.far],
+			[-halfSize - wide, 0, wide, BEYOND.far],
+			[0, halfSize + wide, halfSize, wide],
+			[0, -halfSize - wide, halfSize, wide],
+		] as const) {
+			const slab = RAPIER.ColliderDesc.cuboid(halfX, BEYOND.thick / 2, halfZ);
+			this.grounds.add(this.world.createCollider(slab.setTranslation(x, -BEYOND.thick / 2, z)).handle);
+		}
+
 		if (isCity(this.arena)) {
 			const destruction = new Destruction(this.world, this.arena.structures, this.arena.brickwork);
 			this.destruction = destruction;
@@ -417,7 +435,7 @@ export class Works {
 	/** What an earlier round left lying is put down where it lay, and comes to rest there before there's anybody about. */
 	comeToRest(destruction: Destruction, props: Props): void {
 		for (let t = 0; t < WRECK.settles; t++) {
-			this.world.step();
+			stepWorld(this.world);
 			if (t % 6 === 5 && destruction.atRest(WRECK.still) && props.atRest(WRECK.still)) break;
 		}
 		destruction.rest();
@@ -623,7 +641,7 @@ export class Works {
 		this.props?.returnPeople();
 		offFighters(this);
 		this.props?.beforeStep();
-		this.world.step();
+		stepWorld(this.world);
 		destruction?.afterStep();
 		this.props?.afterStep();
 		propsMeet(this);

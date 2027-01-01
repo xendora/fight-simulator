@@ -1754,6 +1754,11 @@ export const SMASH = {
 	 */
 	rubble: { size: [0.35, 0.8] as const, kept: 0.5, damping: 0.2, spinDamping: 1.2 },
 	/**
+	 * A blow turns what it knocks loose by where it caught it: how much of its push is there and not spread over the
+	 * whole of it, and no faster than this (radians a second).
+	 */
+	spin: { share: 0.14, most: 12 },
+	/**
 	 * A strike worth at least this much (units of X, charge included) that
 	 * lands on a wall knocks a hole in it; at fullStrike or more the hole is
 	 * as big as a strike makes. Lighter strikes leave walls alone.

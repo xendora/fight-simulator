@@ -128,8 +128,14 @@ describe("combat repetitions: how fights feel", () => {
 			const touches = results.flatMap((r) => r.touches);
 			expect(touches.filter((t) => t.air < FEEL.touch).length / touches.length).toBeGreaterThan(0.85);
 			expect(all("gaps").length / hits, show("gaps").join("\n")).toBeLessThan(0.05);
-			// Body parts move smoothly; the few jumps left are fast swings (being swung by a leg).
-			expect(all("pops").filter((m) => !m.what.includes("legSmash")).length / minutes).toBeLessThan(40);
+			// Body parts move smoothly; the few jumps left are fast swings (being swung by a leg). (A dozen more fights for
+			// these: over a hundred it's 37 to 40 a minute, but in six it's anything from 20 to 80, by where the fight
+			// goes. In any eighteen running of those hundred, it's no more than 49.)
+			for (let seed = 7; seed <= 18; seed++) {
+				results.push(await spar({ seed, maxTicks: 60 * 40, feel: true, endless: true }));
+			}
+			const played = results.reduce((s, r) => s + r.ticks, 0) / 3600;
+			expect(all("pops").filter((m) => !m.what.includes("legSmash")).length / played).toBeLessThan(50);
 		},
 		WHOLE_ROUNDS,
 	);

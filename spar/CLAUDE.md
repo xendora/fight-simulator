@@ -1,6 +1,6 @@
 # Sparring
 
-`spar/`: the sparring runner and its feel measurements (`npm run spar`). It's not part of `npm run check`, but `tests/ai.fights.test.ts` runs a short version. (Its six fights are a small sample: what they're held to allows for luck. Judge how a change feels by a hundred.)
+`spar/`: the sparring runner and its feel measurements (`npm run spar`). It's not part of `npm run check`, but `tests/ai.fights.test.ts` runs a short version. (Its six fights, eighteen for the jumps of a limb, are a small sample: what they're held to allows for luck. Judge how a change feels by a hundred.)
 
 - `npm run spar`: combat repetitions. AI-vs-AI fights run headless and print a report on how combat feels. Settings come from the environment:
   - `SPAR_SEEDS`: number of fights
