@@ -1000,11 +1000,12 @@ export class Destruction {
 				this.note(c.def, s);
 				if (holds && this.holds(i, s)) continue;
 				if (c.state === INTACT) broke++;
-				this.loosen(i, {
+				const sent = {
 					x: (dir.x / len) * fly + rng.range(-1, 1) * SMASH.scatter,
 					y: (dir.y / len) * fly + rng.range(0, 1) * SMASH.scatter,
 					z: (dir.z / len) * fly + rng.range(-1, 1) * SMASH.scatter,
-				});
+				};
+				this.loosen(i, sent, undefined, point);
 				any = true;
 			}
 			if (any) {
@@ -1060,11 +1061,12 @@ export class Destruction {
 				this.note(c.def, s);
 				if (holds && this.holds(i, s)) continue;
 				if (c.state === INTACT) broke++;
-				this.loosen(i, {
+				const sent = {
 					x: (dx / len) * fly + rng.range(-1, 1) * SMASH.scatter,
 					y: (dy / len) * fly + rng.range(0.5, 1.5) * SMASH.scatter,
 					z: (dz / len) * fly + rng.range(-1, 1) * SMASH.scatter,
-				});
+				};
+				this.loosen(i, sent, undefined, point);
 				any = true;
 			}
 			if (any) {
@@ -1921,8 +1923,11 @@ export class Destruction {
 		c.collider = null;
 	}
 
-	/** It breaks loose, at this velocity (and what was hung on a wall, off that at `off` at least). */
-	private loosen(i: number, to: Readonly<Vec3>, off: number = COMES_OFF.off): void {
+	/**
+	 * It breaks loose, at this velocity (and what was hung on a wall, off that at `off` at least), turning as a blow there
+	 * (`from`) has it turn (with none, rolling the way it goes).
+	 */
+	private loosen(i: number, to: Readonly<Vec3>, off: number = COMES_OFF.off, from: Readonly<Vec3> | null = null): void {
 		const c = this.chunks[i] as Chunk;
 		if (c.state !== INTACT && c.state !== FITTED) return;
 		const vel = { ...to };
@@ -1952,7 +1957,7 @@ export class Destruction {
 				.setAngularDamping(c.lump ? SMASH.rubble.spinDamping : 0)
 				.setTranslation(at.x, at.y, at.z)
 				.setLinvel(vel.x, vel.y, vel.z)
-				.setAngvel({ x: vel.z * 0.6, y: 0, z: -vel.x * 0.6 }),
+				.setAngvel(from ? spunBy(c.def, from, vel) : { x: vel.z * 0.6, y: 0, z: -vel.x * 0.6 }),
 		);
 		c.collider = this.world.createCollider(this.shape(this.asIs(c)).setCollisionGroups(RUBBLE), c.body);
 		this.byCollider.set(c.collider.handle, i);
@@ -2354,6 +2359,26 @@ const upward = (half: Readonly<Vec3>, up: number): number => (up < 2 ? half.x : 
 interface Box {
 	min: Vec3;
 	max: Vec3;
+}
+
+/**
+ * How something knocked loose turns (radians a second), sent off at `v` by a blow at `from`: by which part of it the blow
+ * caught, the nearest to where it landed. Beside a hole it swings open, over one it tips back, and square in the way it
+ * hardly turns at all.
+ */
+function spunBy({ center, half }: Readonly<Rect>, from: Readonly<Vec3>, v: Readonly<Vec3>): Vec3 {
+	const near = (k: "x" | "y" | "z") => Math.max(-half[k], Math.min(half[k], from[k] - center[k]));
+	const [x, y, z] = [near("x"), near("y"), near("z")];
+	// (As a box that size takes a push there. Only some of the push is there, and the rest all over the face of it.)
+	const { share, most } = SMASH.spin;
+	const [xx, yy, zz] = [half.x * half.x, half.y * half.y, half.z * half.z];
+	const w = {
+		x: (3 * share * (y * v.z - z * v.y)) / (yy + zz),
+		y: (3 * share * (z * v.x - x * v.z)) / (xx + zz),
+		z: (3 * share * (x * v.y - y * v.x)) / (xx + yy),
+	};
+	const less = Math.min(1, most / (maths.hypot(w.x, w.y, w.z) || 1));
+	return { x: w.x * less, y: w.y * less, z: w.z * less };
 }
 
 /** How much further than a blow's reach to look at a wall laid in brick (a brick's length: one of its bricks may straddle the next). */

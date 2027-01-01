@@ -63,6 +63,8 @@ interface Panel {
 	/** Resting vertex positions, and each vertex's accumulated dent. */
 	base: Float32Array;
 	dent: Float32Array;
+	/** Which way each vertex goes as the panel buckles (-1 to 1, each way). */
+	buckles: Float32Array;
 	half: THREE.Vector3;
 	/** Sags as the car is crushed (the cabin and roof). */
 	sags: boolean;
@@ -888,12 +890,9 @@ export class CarModel {
 				// Buckling: the panels rippled, growing with the damage (never more than a thin panel can take). By where
 				// the point is in the car, so the body and the cabin buckle together where they meet.
 				const wrinkle = 0.08 * d;
-				const cx = (bx + p.mesh.position.x) * BUCKLE;
-				const cy = (by + p.mesh.position.y) * BUCKLE;
-				const cz = (bz + p.mesh.position.z) * BUCKLE;
-				let x = bx + ripple(cx, cy, cz, 0) * wrinkle;
-				let y = by + ripple(cx, cy, cz, 3) * wrinkle;
-				let z = bz + ripple(cx, cy, cz, 7) * wrinkle;
+				let x = bx + (p.buckles[v] as number) * wrinkle;
+				let y = by + (p.buckles[v + 1] as number) * wrinkle;
+				let z = bz + (p.buckles[v + 2] as number) * wrinkle;
 				// The roof and the top of the cabin are pushed down, most in the middle; crushed when wrecked.
 				if (p.sags) {
 					const height = p.mesh.position.y + by;
@@ -927,7 +926,18 @@ export class CarModel {
 		const mesh = this.add(new THREE.Mesh(geo, materials));
 		mesh.position.copy(mid);
 		const base = Float32Array.from((geo.getAttribute("position") as THREE.BufferAttribute).array);
-		this.panels.push({ mesh, base, dent: new Float32Array(base.length), half: size.multiplyScalar(0.5), sags });
+		// (Worked out the once: done afresh at every hit, it was most of what a dent cost, in the frame it landed.)
+		const buckles = new Float32Array(base.length);
+		for (let v = 0; v < base.length; v += 3) {
+			const x = ((base[v] as number) + mid.x) * BUCKLE;
+			const y = ((base[v + 1] as number) + mid.y) * BUCKLE;
+			const z = ((base[v + 2] as number) + mid.z) * BUCKLE;
+			buckles[v] = ripple(x, y, z, 0);
+			buckles[v + 1] = ripple(x, y, z, 3);
+			buckles[v + 2] = ripple(x, y, z, 7);
+		}
+		const dent = new Float32Array(base.length);
+		this.panels.push({ mesh, base, buckles, dent, half: size.multiplyScalar(0.5), sags });
 	}
 
 	/** How big round its wheels are (metres, from the middle). */

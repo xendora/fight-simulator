@@ -12,6 +12,27 @@ export function initPhysics(): Promise<void> {
 	return ready;
 }
 
+/**
+ * The physics, a tick on: what `world.step()` does, but for the last of it. That goes through every body and collider there
+ * is, every tick, for any that a soft body has torn itself into; there are none here, and with the city's four thousand
+ * colliders it took twice as long as the physics did. (What's taken out of the world is seen to as it's taken out.)
+ */
+export function stepWorld(world: InstanceType<typeof RAPIER.World>): void {
+	world.physicsPipeline.step(
+		world.gravity,
+		world.integrationParameters,
+		world.islands,
+		world.broadPhase,
+		world.narrowPhase,
+		world.bodies,
+		world.colliders,
+		world.softBodies,
+		world.impulseJoints,
+		world.multibodyJoints,
+		world.ccdSolver,
+	);
+}
+
 /** Gravity for loose physics objects (fighters use their own, in their defs). */
 export const WORLD_GRAVITY = -9.81;
 /** How quickly anything loose slows down on its way through the air (a share of its speed a second). */

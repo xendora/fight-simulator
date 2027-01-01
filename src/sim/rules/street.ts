@@ -137,6 +137,14 @@ export function stepCrowd(sim: Works): void {
 	}
 	const props = sim.props;
 	const boxes = props ? props.solidBoxes(sim.crowdBoxes) : 0;
+	// (Which way round each is, once: everybody in the street asks it of every one of them.)
+	const turns = sim.crowdTurns;
+	for (let i = 0; i < boxes; i++) {
+		const { q } = sim.crowdBoxes[i] as PropBox;
+		const yaw = maths.atan2(2 * (q.w * q.y + q.x * q.z), 1 - 2 * (q.y * q.y + q.x * q.x));
+		turns[2 * i] = maths.cos(yaw);
+		turns[2 * i + 1] = maths.sin(yaw);
+	}
 	crowd.step(
 		DT,
 		sim.fighters.map((f) => ({
@@ -159,9 +167,8 @@ export function stepCrowd(sim: Works): void {
 				const b = sim.crowdBoxes[i] as PropBox;
 				// (Only what's at their height; and flat on the ground is near enough: its turn about up.)
 				if (Math.abs(p.y - b.center.y) > b.half.y + r) continue;
-				const yaw = maths.atan2(2 * (b.q.w * b.q.y + b.q.x * b.q.z), 1 - 2 * (b.q.y * b.q.y + b.q.x * b.q.x));
-				const c = maths.cos(yaw);
-				const s = maths.sin(yaw);
+				const c = turns[2 * i] as number;
+				const s = turns[2 * i + 1] as number;
 				const dx = p.x + out.x - b.center.x;
 				const dz = p.z + out.z - b.center.z;
 				const lx = dx * c - dz * s;
